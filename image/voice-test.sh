@@ -12,6 +12,11 @@ SAID=$OUT/said.wav
 [ -f "$OUT/qing-data.squashfs" ] || { echo "没有数据盘（image/sherpa/models.sh 再 image/build.sh）" >&2; exit 2; }
 rm -f "$SAID" "$LOG"
 
+# 状态盘和启动分区替身都用新的，别碰真正的账本，也别让旧的常设权限把“允许吗”那一步跳过去。
+export QING_STATE=$OUT/voice-state.img
+rm -f "$QING_STATE"; truncate -s 32M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state "$QING_STATE"
+if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/voice-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
+
 FIFO=$(mktemp -u)
 mkfifo "$FIFO"
 # 让 FIFO 一直开着，不然 QEMU 读到 EOF 就把 stdin 关了。

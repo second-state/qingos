@@ -59,7 +59,35 @@ impl McpProcess {
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         });
-        tokio::spawn(reader(me.clone(), stdout, bus));
+        tokio::spawn(reader(me.clone(), stdout, bus.clone()));
+        // 清单里订阅的系统事件转给它。
+        if !spec.events.is_empty() {
+            let me2 = me.clone();
+            let wanted = spec.events.clone();
+            let mut rx = bus.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    let ev = match rx.recv().await {
+                        Ok(ev) => ev,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(_) => break,
+                    };
+                    let p = match &ev {
+                        Event::Tick(at) if wanted.iter().any(|w| w == "tick") => json!({ "kind": "tick", "at": at }),
+                        Event::Near(on) if wanted.iter().any(|w| w == "near") => json!({ "kind": "near", "on": on }),
+                        Event::Mute(on) if wanted.iter().any(|w| w == "mute") => json!({ "kind": "mute", "on": on }),
+                        Event::Notice { source, text } if wanted.iter().any(|w| w == "notice") => {
+                            json!({ "kind": "notice", "source": source, "text": text })
+                        }
+                        Event::Quit => break,
+                        _ => continue,
+                    };
+                    if me2.notify("notifications/qing/event", p).await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
 
         me.request(
             "initialize",
@@ -137,6 +165,16 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
                 bus.emit(Event::TimerFired(
                     p["label"].as_str().unwrap_or("时间到").to_string(),
                 ));
+            }
+        } else if msg["method"] == "notifications/qing/card" {
+            // app 推来的卡：名字按进程盖掉，ask 的丢掉，剩下交给大脑按节奏放。
+            if let Ok(mut card) = serde_json::from_value::<qing_core::Card>(msg["params"].clone()) {
+                if card.is_ask() {
+                    eprintln!("[mcp] {} 推了一张 ask 卡，丢掉：app 不能问人", me.name);
+                } else {
+                    card.from = me.name.clone();
+                    bus.emit(Event::Pushed(card));
+                }
             }
         }
     }

@@ -32,7 +32,7 @@ jobs:
         run: |
           for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log; do
             [ -f "$f" ] || continue
-            grep -aE "FAIL|error|panick|没通|失败" "$f" | tail -20 | while IFS= read -r l; do echo "::error title=$f::$l"; done
+            grep -aE "FAIL|error|panick|undefined reference|cannot find|not found|没通|失败" "$f" | sed "s/\x1b\[[0-9;]*m//g" | tail -40 | while IFS= read -r l; do echo "::error title=$f::$l"; done
             tail -8 "$f" | while IFS= read -r l; do echo "::warning title=$f tail::$l"; done
           done
       - if: always()

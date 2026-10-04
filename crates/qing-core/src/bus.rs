@@ -29,6 +29,10 @@ pub enum Event {
     Reboot,
     /// 一张卡：能力的结果、守门人的问话。脸拿去画，灯 + 语音只念里面的 spoken（Say / Ask 另外发）。
     Card(crate::card::Card),
+    /// app 自己推来的卡（开会前十分钟、包裹到了）。先到大脑按节奏过一遍，放行了才变成 Card。
+    Pushed(crate::card::Card),
+    /// 每分钟一下：订阅了 tick 的 app 靠它做"开会前十分钟"这类事。带 RFC 3339 的本地时间。
+    Tick(String),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。

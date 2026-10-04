@@ -1,0 +1,234 @@
+# 在擎上开发一个 app
+
+> app 是一包能力加声明。它被调用，不被打开；它"说"，不"画"；它不认识屏幕，也不认识用户。
+
+这页是给开发者的：一个 app 长什么样、怎么声明、怎么跑、怎么调、怎么装。界面的规矩在 [FACE.md](FACE.md)，
+系统和 app 的边界在 [ARCHITECTURE.md](ARCHITECTURE.md)。第一个按这页写的 app 是 [`apps/agenda`](../apps/agenda/)（日程），照着抄就行。
+
+## 一个 app 是什么
+
+一个目录：
+
+```
+agenda/
+  app.toml        清单：我是谁、怎么起我、要什么
+  bin/agenda      一个可执行文件：起来之后在 stdin/stdout 上说 MCP
+```
+
+系统为每个 app **起一个进程**（独立用户、内存上限、要不要网由清单定），通过 MCP 问它"你有哪些能力"，
+之后人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来、记进账本。
+
+app 不能：画像素、拥有页面、自己问人要确认（`ask` 卡只有系统能发）、自己带模型的 key、直接碰硬件、读别人的记忆。
+app 能：声明能力、意图、设置项、简报、订阅事件；返回卡；主动推卡（受系统节奏管）；带一个领域 agent。
+
+## 清单 `app.toml`
+
+```toml
+[app]
+name    = "agenda"                # 进程名、账本里的名字、卡上的"谁发的"。工具都叫 agenda.*
+version = "0.1.0"
+summary = "日程：从你的日历取今天明天的安排，开会前提醒"
+command = "bin/agenda"            # 相对这个目录。系统起它，MCP 挂在 stdio
+network = true                    # 要不要网。false 的进程根本看不到网卡
+memory_mb = 64
+
+# 想收哪些系统事件（没写就一个都收不到）：
+#   tick.minute  每分钟一次（主动提醒靠它）
+#   near         有人走近 / 走开
+#   wake         听到唤醒词
+subscribe = ["tick.minute"]
+
+# 可选：随 app 来的领域 agent。有自己的身份（agent:日程助手）和白名单，默认只能用自家能力
+# [[agent]]
+# name    = "日程助手"
+# aliases = ["日程"]
+# prompt  = "你管日程。……"
+# tools   = ["agenda.today", "agenda.find"]
+```
+
+能力本身（工具、意图、设置项、卡）**不写在清单里**，由进程在 `tools/list` 里声明——代码是唯一的来源，清单只管身份、进程和权限。
+
+## 声明能力
+
+一个能力 = 一个 MCP 工具加几样擎自己的东西（放在 `_meta.qing`）：
+
+| 字段 | 必填 | 是什么 |
+|---|---|---|
+| `name` | 是 | `<app>.<动作>`：`agenda.today`。前缀必须是 app 的名字 |
+| `description` | 是 | 一句话。守门人问人的时候念的是它："要联网查日程，允许吗"——所以要短、要像人话 |
+| `inputSchema` | 是 | JSON Schema，给模型看的参数 |
+| `risk` | 是 | `local`（本地可逆：灯、计时）/ `remote`（出门但可逆：查询）/ `irreversible`（花钱、发出去、开锁） |
+| `preview` | 建议 | 不可逆的事守门人念给人听的模板：`给{to|你的手机}发消息：{text}`。`{参数}`、`{参数|默认值}` |
+| `intents` | 可选 | 本地闭环的句式，见下 |
+| `settings` | 可选 | 设置项，见下 |
+| `briefing` | 可选 | `true` 的话，人打招呼时系统会调它，把 spoken 念出来（天气、今天的安排） |
+
+Rust 里这是 `ToolSpec`；用 `qing-app` 框架的话直接填结构体。别的语言照 JSON 来（见最后一节）。
+
+### 风险档决定一切
+
+| 档 | 守门人怎么做 | 账本 | 撤销 |
+|---|---|---|---|
+| `local` | 不问，做完灯闪一下 | 记 | 要能撤（`qing/undo`） |
+| `remote` | 第一次问："这一次 / 以后都行 / 不行"；人按了常设就不再问 | 记 | 查询类不用撤 |
+| `irreversible` | 每次都问，**只认实体键**，嘴上说"好"不算 | 记，写上谁按的键 | 撤不了，就说撤不了 |
+
+声明错档是最严重的错：把花钱的声明成 `remote`，人就会在没按键的情况下被扣钱。拿不准就往高了报。
+
+### 意图：哪些话是找我的
+
+```json
+"intents": [
+  { "pattern": "今天 有什么 安排", "args": { "day": "今天" } },
+  { "pattern": "明天 有什么 安排", "args": { "day": "明天" } },
+  { "pattern": "{day:word} 几点 {what:text}" }
+]
+```
+
+句式按空格分段：字面段按顺序都要在话里出现（中间可以隔别的字，"把客厅的灯调到三十"能对上 `灯 调到 {b:percent}`）；
+`{名字:类型}` 是槽，取两段字面之间那截。类型：`percent`（0–100）、`number`、`duration`（秒：三十分钟、两小时）、
+`word`（一个词，去掉头尾的虚字）、`text`（原样一句话）。`args` 里是句式里没有的固定参数。
+
+意图是给**本地闭环**用的：`local` 档的能力对上意图就直接做，不上模型、不花钱、不出门。其它档对上了也只是帮模型少猜。
+核心不认任何 app 的词——"灯""日程"这些字只存在于你的声明里。别写太宽的句式（`{x:text}` 一个槽会吃掉所有话）。
+
+### 设置项：系统替你画
+
+```json
+"settings": [
+  { "key": "QING_CALENDAR_URL", "label": "日历地址", "kind": "secret",
+    "hint": "iCal / ICS 的私密链接，Google 日历在「设置 → 私密地址」里" },
+  { "key": "QING_HOME_CITY", "label": "家在哪个城市", "kind": "text" },
+  { "key": "QING_MESSAGE_KIND", "label": "通道类型", "kind": "choice", "choices": ["", "bark", "ntfy"] }
+]
+```
+
+控制台「app 设置」里按声明画表单；值存在设备的状态盘上，**开机当环境变量给你的进程**。`secret` 不回显。
+app 不自己存配置文件，不自己做设置页。
+
+### 结果：卡 + 念出来的话
+
+`tools/call` 返回：
+
+```json
+{
+  "content": [{ "type": "text", "text": "今天 3 个安排" }],
+  "structuredContent": {
+    "result":  { "events": [ … ] },              // 给模型看的原始结果
+    "summary": "查了今天的日程：3 个安排",          // 记进账本的一行字
+    "effect":  "none",                            // none | reversible | permanent：留下什么痕迹
+    "card": {
+      "kind": "list", "title": "今天",
+      "items": [ { "primary": "10:00 产品周会", "secondary": "会议室 A" }, … ],
+      "spoken": "今天三个安排：十点产品周会，下午两点和小明，六点接孩子。"
+    }
+  }
+}
+```
+
+- `card.kind`：`text` / `list` / `kv` / `image` / `progress` / `notice`。字段见 FACE.md。**不能发 `ask`**，发了会被丢掉。
+- `card.spoken` 是要念出来的：**数字和时间用汉字**，不用符号、不列清单。模型会照念或者精简。
+- `from` 不用写，系统盖上你的名字。
+- 没有卡也行（本地动作：灯调了，闪一下就够了）。
+- `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
+
+### 简报
+
+`briefing: true` 的能力，人早上说"早上好"时系统会不带参数调一次，把卡的 `spoken` 接在问候后面念。
+天气、今天的安排是典型。别把不该每天念的声明成简报。
+
+### 订阅事件、主动推卡
+
+清单里 `subscribe` 的事件会以通知的形式进你的进程：
+
+```json
+{ "jsonrpc": "2.0", "method": "notifications/qing/event", "params": { "kind": "tick.minute", "at": "2026-10-05T09:50:00+08:00" } }
+```
+
+你想主动给人看一样东西（开会前十分钟）就反向发一条通知：
+
+```json
+{ "jsonrpc": "2.0", "method": "notifications/qing/card", "params": { "card": { "kind": "notice", "body": "十分钟后产品周会", "spoken": "十分钟后产品周会。" } } }
+```
+
+系统决定什么时候、要不要给人看：静音时只画不念；免打扰时段攒着；一个 app 一天推太多会被静默并记账。
+主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
+
+## 用 `qing-app` 框架写（Rust）
+
+```rust
+use qing_app::prelude::*;
+
+struct Today;
+
+#[async_trait]
+impl Capability for Today {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "agenda.today".into(),
+            description: "联网查今天的日程".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+            risk: Risk::Remote,
+            preview: Some("联网查日程".into()),
+            intents: vec![Intent::with("今天 有什么 安排", json!({ "day": "今天" }))],
+            settings: vec![SettingSpec::secret("QING_CALENDAR_URL", "日历地址", "iCal 私密链接")],
+            briefing: true,
+        }
+    }
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let events = fetch(std::env::var("QING_CALENDAR_URL")?).await?;
+        let card = Card::list("agenda", "今天", items(&events), spoken(&events));
+        Ok(Outcome::with_card(json!({ "events": events }), format!("查了今天的日程：{} 个安排", events.len()), Effect::None, card))
+    }
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    qing_app::run(|app| {
+        app.add(Today);
+        // 订阅的事件在 app.events() 上收；主动推卡用 app.push(card)
+    })
+    .await
+}
+```
+
+`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
+
+## 本地调试
+
+```sh
+qing app check apps/agenda        # 读清单、起进程、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
+qing --app apps/agenda            # 开发机模拟器里多装这一个 app，终端里直接跟它说话
+```
+
+`check` 会把每个能力的声明打成一张表，意图对不上、预览里引用了不存在的参数、`ask` 卡、名字不带前缀，都会红。
+
+## 装到设备上
+
+设备上 app 住在 `/apps/<name>/`（状态盘），系统开机扫这个目录。第一版装法：
+
+```sh
+qing app install <目录或 .tar.gz 或 URL>     # 校验清单、拷进去、下次开机起
+```
+
+装的时候人要点头的：要不要网、订阅哪些事件、带不带 agent。以后有签名和商店，格式不变。
+
+## 不用 Rust：直接说 MCP
+
+任何语言都行，协议就是 MCP over stdio（JSON-RPC 一行一条），加三样擎自己的：
+
+1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。
+2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。
+3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。
+
+通知：`notifications/qing/event`（系统→app）、`notifications/qing/card`（app→系统）。
+别的 MCP 工具（没有 `_meta.qing` 的）也能装，系统按 `readOnlyHint` / `destructiveHint` 猜风险档，猜不出就当不可逆。
+
+## 规矩，再说一遍
+
+- 风险档往高了报。
+- 不要试图画界面：卡就是你的全部界面。
+- spoken 是给喇叭的：汉字数字，一两句。
+- 设置项声明给系统，别自己存。
+- 不要带 key、不要直连模型：要模型找系统要（模型服务，做了会写在这里）。
+- 一个 app 一个名字，工具都带这个前缀；账本上记的、卡上写的都是它。

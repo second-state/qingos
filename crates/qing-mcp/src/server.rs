@@ -29,6 +29,15 @@ pub async fn serve(registry: Registry, bus: Bus) -> Result<()> {
                         });
                         send(&out, &msg).await;
                     }
+                    // app 主动推的卡（docs/APP.md「主动推卡」）。
+                    Ok(Event::Pushed(card)) => {
+                        let msg = json!({
+                            "jsonrpc": "2.0",
+                            "method": "notifications/qing/card",
+                            "params": card
+                        });
+                        send(&out, &msg).await;
+                    }
                     Ok(Event::Quit) | Err(RecvError::Closed) => break,
                     _ => {}
                 }
@@ -50,6 +59,13 @@ pub async fn serve(registry: Registry, bus: Bus) -> Result<()> {
         let id = msg.get("id").cloned();
         let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
+        // 系统转来的事件（清单里订阅的）：放到 app 进程自己的总线上，能力想听就听。
+        if method == "notifications/qing/event" && id.is_none() {
+            if let Some(ev) = event_from_json(&params) {
+                bus.emit(ev);
+            }
+            continue;
+        }
         let reply = match handle(&registry, &method, params).await {
             Ok(v) => id.map(|id| json!({ "jsonrpc": "2.0", "id": id, "result": v })),
             Err(e) => id.map(|id| {
@@ -111,6 +127,20 @@ async fn handle(registry: &Registry, method: &str, params: Value) -> Result<Valu
         }
         _ => Err(anyhow!("method not found: {method}")),
     }
+}
+
+/// 系统发给 app 的事件：`{ kind: tick, at }`、`{ kind: near, on }`、`{ kind: notice, source, text }`、`{ kind: mute, on }`。
+fn event_from_json(p: &Value) -> Option<Event> {
+    Some(match p["kind"].as_str()? {
+        "tick" => Event::Tick(p["at"].as_str()?.to_string()),
+        "near" => Event::Near(p["on"].as_bool()?),
+        "mute" => Event::Mute(p["on"].as_bool()?),
+        "notice" => Event::Notice {
+            source: p["source"].as_str()?.to_string(),
+            text: p["text"].as_str()?.to_string(),
+        },
+        _ => return None,
+    })
 }
 
 /// MCP 的 tool 定义；我们自己的几样（风险档、预览、意图、设置项、简报）放在 `_meta.qing` 里。

@@ -59,9 +59,49 @@ impl Mind {
         let mut awake = false;
         let mut near = false;
         let mut last_greeting: Option<std::time::Instant> = None;
+        // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了就只记不放。
+        let mut pushes: std::collections::HashMap<String, std::collections::VecDeque<std::time::Instant>> =
+            Default::default();
         self.presence.ring(RingState::Idle);
+        // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
+        {
+            let bus = self.bus.clone();
+            tokio::spawn(async move {
+                loop {
+                    let now = chrono::Local::now();
+                    let wait = 60 - now.timestamp() % 60;
+                    tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
+                    bus.emit(Event::Tick(chrono::Local::now().to_rfc3339()));
+                }
+            });
+        }
         loop {
             match rx.recv().await {
+                // app 推来的卡：按节奏放。静音时只画不念。
+                Ok(Event::Pushed(card)) => {
+                    let limit = self
+                        .cfg
+                        .capabilities
+                        .iter()
+                        .find(|c| c.name == card.from)
+                        .map(|c| c.pushes_per_hour)
+                        .unwrap_or(6) as usize;
+                    let q = pushes.entry(card.from.clone()).or_default();
+                    let hour_ago = std::time::Instant::now() - std::time::Duration::from_secs(3600);
+                    while q.front().map(|t| *t < hour_ago).unwrap_or(false) {
+                        q.pop_front();
+                    }
+                    if q.len() >= limit {
+                        eprintln!("[mind] {} 一小时推了 {} 张卡，这张先不放：{}", card.from, q.len(), card.spoken);
+                        continue;
+                    }
+                    q.push_back(std::time::Instant::now());
+                    if muted {
+                        self.bus.emit(Event::Card(card));
+                    } else {
+                        self.presence.card(card);
+                    }
+                }
                 Ok(Event::Wake(_)) => {
                     if muted {
                         continue;
@@ -196,7 +236,7 @@ impl Mind {
         if let Some(a) = agent {
             let all = self.guard.specs();
             if let Some(call) = crate::intent::route(t, &all) {
-                if !a.tools.contains(&call.name) {
+                if !a.allows(&call.name) {
                     let desc = all
                         .iter()
                         .find(|s| s.name == call.name)
@@ -275,7 +315,7 @@ impl Mind {
             None => all,
             Some(a) => all
                 .into_iter()
-                .filter(|s| a.tools.contains(&s.name))
+                .filter(|s| a.allows(&s.name))
                 .collect(),
         }
     }

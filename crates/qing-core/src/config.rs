@@ -21,8 +21,152 @@ pub struct Config {
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
+    /// 写法两种：`[[capability]]` 直接写命令；`[[app]] path = "..."` 读那个目录里的 app.toml。
+    /// 另外 `apps_dirs` 里每个带 app.toml 的子目录也算（出厂 /apps，后装 /var/qing/apps）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
+    #[serde(rename = "app")]
+    pub apps: Vec<AppRef>,
+    pub apps_dirs: Vec<String>,
+}
+
+/// 配置里指到一个 app 目录。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppRef {
+    pub path: String,
+}
+
+/// app 目录里的 app.toml（docs/APP.md）。只写怎么跑、要什么；能做什么由代码运行时声明。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AppManifest {
+    pub app: AppSection,
+    /// 随 app 来的领域 agent（可选）。默认只能用自家的能力：tools 空着就是 `<name>.*` 全部。
+    #[serde(default, rename = "agent")]
+    pub agents: Vec<AgentCfg>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct AppSection {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    pub description: String,
+    /// 可执行文件，相对 app 目录。
+    pub command: String,
+    pub args: Vec<String>,
+    pub memory_mb: u64,
+    pub network: bool,
+    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
+    pub events: Vec<String>,
+    /// 主动推卡的上限（每小时）。
+    pub pushes_per_hour: u32,
+}
+
+impl Default for AppSection {
+    fn default() -> Self {
+        AppSection {
+            name: String::new(),
+            title: String::new(),
+            version: "0.0.0".into(),
+            description: String::new(),
+            command: String::new(),
+            args: vec![],
+            memory_mb: default_memory_mb(),
+            network: false,
+            events: vec![],
+            pushes_per_hour: 6,
+        }
+    }
+}
+
+impl AppManifest {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let path = dir.join("app.toml");
+        let text = std::fs::read_to_string(&path).with_context(|| format!("读不了 {}", path.display()))?;
+        let m: AppManifest = toml::from_str(&text).with_context(|| format!("{} 格式不对", path.display()))?;
+        let a = &m.app;
+        if a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+            anyhow::bail!("{}：name 只能是字母数字和 _ -，不能空", path.display());
+        }
+        if a.command.is_empty() {
+            anyhow::bail!("{}：要有 command", path.display());
+        }
+        for e in &a.events {
+            if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
+                anyhow::bail!("{}：不认识的事件 {e}（只有 tick / near / notice / mute）", path.display());
+            }
+        }
+        Ok(m)
+    }
+
+    /// 变成一个能力进程的描述；命令按 app 目录解析。
+    pub fn process(&self, dir: &Path) -> CapProcess {
+        let a = &self.app;
+        let command = if a.command.starts_with('/') {
+            a.command.clone()
+        } else {
+            dir.join(&a.command).to_string_lossy().into_owned()
+        };
+        CapProcess {
+            name: a.name.clone(),
+            command,
+            args: a.args.clone(),
+            memory_mb: a.memory_mb,
+            network: a.network,
+            uid: None,
+            env: Default::default(),
+            events: a.events.clone(),
+            pushes_per_hour: a.pushes_per_hour,
+            dir: Some(dir.to_string_lossy().into_owned()),
+        }
+    }
+}
+
+impl Config {
+    /// 把 `[[app]]` 和 `apps_dirs` 里找到的 app 都变成能力进程，接在 `[[capability]]` 后面；
+    /// 随 app 来的 agent 接在 `[[agent]]` 后面。同名的后来的覆盖先来的（后装的盖出厂的）。
+    /// 找不到的目录跳过并返回说明。
+    pub fn resolve_apps(&mut self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let mut found: Vec<(String, CapProcess)> = Vec::new();
+        let mut dirs: Vec<std::path::PathBuf> = self.apps.iter().map(|a| std::path::PathBuf::from(&a.path)).collect();
+        // 没写就是出厂的 /apps 和后装的 /var/qing/apps。
+        let default_dirs = ["/apps".to_string(), "/var/qing/apps".to_string()];
+        let scan: &[String] = if self.apps_dirs.is_empty() { &default_dirs } else { &self.apps_dirs };
+        for d in scan {
+            let Ok(rd) = std::fs::read_dir(d) else { continue };
+            let mut subs: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join("app.toml").is_file()).collect();
+            subs.sort();
+            dirs.extend(subs);
+        }
+        for dir in dirs {
+            match AppManifest::load(&dir) {
+                Ok(m) => {
+                    for mut a in m.agents.clone() {
+                        if a.tools.is_empty() {
+                            a.tools = vec![format!("{}.*", m.app.name)];
+                        }
+                        self.agents.retain(|x| x.name != a.name);
+                        self.agents.push(a);
+                    }
+                    found.push((m.app.name.clone(), m.process(&dir)));
+                }
+                Err(e) => notes.push(format!("{}：{e:#}", dir.display())),
+            }
+        }
+        for (name, proc_) in found {
+            if let Some(slot) = self.capabilities.iter_mut().find(|c| c.name == name) {
+                // 配置里写过的 env（出厂默认）留着，别的按清单来。
+                let env = std::mem::take(&mut slot.env);
+                *slot = proc_;
+                slot.env = env;
+            } else {
+                self.capabilities.push(proc_);
+            }
+        }
+        notes
+    }
 }
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
@@ -64,6 +208,19 @@ pub struct CapProcess {
     /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。
     #[serde(default)]
     pub env: std::collections::BTreeMap<String, String>,
+    /// 订阅的系统事件（app.toml 的 events）。
+    #[serde(default)]
+    pub events: Vec<String>,
+    /// 主动推卡每小时上限。
+    #[serde(default = "default_pushes")]
+    pub pushes_per_hour: u32,
+    /// app 目录（从 app.toml 来的才有）。
+    #[serde(default)]
+    pub dir: Option<String>,
+}
+
+fn default_pushes() -> u32 {
+    6
 }
 
 fn default_memory_mb() -> u64 {
@@ -284,9 +441,17 @@ pub struct AgentCfg {
     /// 它的规矩，接在系统提示后面。
     #[serde(default)]
     pub prompt: String,
-    /// 能用的能力。守门人按这个拦，不只是提示里说说；空着就什么都不能用。
+    /// 能用的能力。守门人按这个拦，不只是提示里说说；空着就什么都不能用。`agenda.*` 是一个 app 的全部。
     #[serde(default)]
     pub tools: Vec<String>,
+}
+
+impl AgentCfg {
+    pub fn allows(&self, tool: &str) -> bool {
+        self.tools.iter().any(|t| {
+            t == tool || t.strip_suffix(".*").map(|p| tool.strip_prefix(p).map(|r| r.starts_with('.')).unwrap_or(false)).unwrap_or(false)
+        })
+    }
 }
 
 /// 小屏：可选的脸。设备进程要带 `screen` 特性编译，这里再打开，才有。

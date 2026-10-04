@@ -148,6 +148,45 @@ impl SettingSpec {
 }
 
 impl ToolSpec {
+    /// 从名字、给守门人念的一句话、参数的 JSON Schema 开始；档位默认远端可逆，其它用链式方法补。
+    pub fn new(name: &str, description: &str, parameters: serde_json::Value) -> Self {
+        ToolSpec {
+            name: name.into(),
+            description: description.into(),
+            parameters,
+            risk: Risk::Remote,
+            preview: None,
+            intents: vec![],
+            settings: vec![],
+            briefing: false,
+        }
+    }
+    pub fn risk(mut self, risk: Risk) -> Self {
+        self.risk = risk;
+        self
+    }
+    pub fn preview(mut self, template: &str) -> Self {
+        self.preview = Some(template.into());
+        self
+    }
+    /// 一条意图句式；参数写死的用 [`ToolSpec::intent_with`]。
+    pub fn intent(mut self, pattern: &str) -> Self {
+        self.intents.push(Intent::new(pattern));
+        self
+    }
+    pub fn intent_with(mut self, pattern: &str, args: serde_json::Value) -> Self {
+        self.intents.push(Intent::with(pattern, args));
+        self
+    }
+    pub fn setting(mut self, s: SettingSpec) -> Self {
+        self.settings.push(s);
+        self
+    }
+    pub fn briefing(mut self) -> Self {
+        self.briefing = true;
+        self
+    }
+
     /// 把模板填上参数。没有模板就用名字加参数。
     pub fn render_preview(&self, args: &serde_json::Value) -> String {
         let Some(t) = &self.preview else {

@@ -311,14 +311,55 @@ fn main() -> Result<()> {
     }
 }
 
+/// 采集按这个顺序试：越靠前越省事（不用转）。
+const CAPTURE_TRIES: &[(u32, u32)] = &[
+    (16_000, 1),
+    (16_000, 2),
+    (48_000, 1),
+    (48_000, 2),
+    (44_100, 1),
+    (44_100, 2),
+    (32_000, 1),
+    (32_000, 2),
+    (8_000, 1),
+];
+/// 播放按这个顺序试。
+const PLAYBACK_TRIES: &[(u32, u32)] = &[
+    (48_000, 2),
+    (48_000, 1),
+    (44_100, 2),
+    (44_100, 1),
+    (22_050, 1),
+    (22_050, 2),
+    (16_000, 1),
+    (16_000, 2),
+    (8_000, 1),
+];
+
+/// 一个一个试，开到为止；都不行就把每个为什么不行都说出来。
+fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result<Pcm> {
+    let mut why = Vec::new();
+    for &(rate, ch) in tries {
+        match Pcm::open(card, dev, dir, rate, ch) {
+            Ok(p) => {
+                eprintln!(
+                    "[sense] {} 用 {rate} Hz × {ch} 声道",
+                    if dir == Direction::Capture { "采集" } else { "播放" }
+                );
+                return Ok(p);
+            }
+            Err(e) => why.push(format!("{rate}×{ch}：{e}")),
+        }
+    }
+    anyhow::bail!("声卡没有一种能用的参数：{}", why.join("；"))
+}
+
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。
 fn open_capture(spec: &str) -> Result<mpsc::Receiver<Vec<f32>>> {
     let (card, dev) = alsa::parse_spec(spec, Direction::Capture).context("没有采集设备")?;
-    // 先试单声道 16 kHz，不行就 48 kHz 双声道再自己转。
-    let (mut pcm, native) = match Pcm::open(card, dev, Direction::Capture, SAMPLE_RATE, 1) {
-        Ok(p) => (p, true),
-        Err(_) => (Pcm::open(card, dev, Direction::Capture, 48_000, 2)?, false),
-    };
+    // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
+    let mut pcm = open_any(card, dev, Direction::Capture, CAPTURE_TRIES)?;
+    let native = pcm.rate == SAMPLE_RATE;
     pcm.start()?;
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -350,10 +391,7 @@ fn open_capture(spec: &str) -> Result<mpsc::Receiver<Vec<f32>>> {
 /// 播放线程：收到一段话就放，`hush` 为真立刻停。
 fn open_playback(spec: &str) -> Result<Speaker> {
     let (card, dev) = alsa::parse_spec(spec, Direction::Playback).context("没有播放设备")?;
-    let mut pcm = match Pcm::open(card, dev, Direction::Playback, 48_000, 2) {
-        Ok(p) => p,
-        Err(_) => Pcm::open(card, dev, Direction::Playback, 48_000, 1)?,
-    };
+    let mut pcm = open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)?;
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
     let hush = Arc::new(AtomicBool::new(false));
     let busy = Arc::new(AtomicBool::new(false));

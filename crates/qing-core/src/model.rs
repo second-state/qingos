@@ -6,6 +6,7 @@ use anyhow::{bail, Result};
 use async_trait::async_trait;
 use std::sync::Arc;
 
+pub mod anthropic;
 pub mod mock;
 pub mod openai;
 
@@ -41,6 +42,7 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
     match cfg.backend.as_str() {
         "mock" => Ok(Arc::new(mock::MockModel)),
         "openai" => Ok(Arc::new(openai::OpenAiModel::new(cfg)?)),
-        other => bail!("不认识的模型后端：{other}（可选 mock / openai）"),
+        "anthropic" | "claude" => Ok(Arc::new(anthropic::AnthropicModel::new(cfg)?)),
+        other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic）"),
     }
 }

@@ -89,12 +89,32 @@ impl Default for User {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ModelCfg {
-    /// `mock` 或 `openai`。
+    /// `mock`、`openai`（OpenAI 兼容：OpenAI、DeepSeek、Qwen、Ollama）或 `anthropic`。
     pub backend: String,
     pub base_url: String,
     /// 放 key 的环境变量名，key 本身不进配置文件。
     pub api_key_env: String,
+    /// 环境变量里没有就读这个文件（设备上用；一行，只有 key）。
+    pub api_key_file: String,
     pub model: String,
+}
+
+impl ModelCfg {
+    /// 先看环境变量，再看文件。
+    pub fn api_key(&self) -> Result<String> {
+        if let Ok(k) = std::env::var(&self.api_key_env) {
+            if !k.trim().is_empty() {
+                return Ok(k.trim().to_string());
+            }
+        }
+        let k = std::fs::read_to_string(&self.api_key_file).with_context(|| {
+            format!(
+                "环境变量 {} 和文件 {} 里都没有 key",
+                self.api_key_env, self.api_key_file
+            )
+        })?;
+        Ok(k.trim().to_string())
+    }
 }
 
 impl Default for ModelCfg {
@@ -103,6 +123,7 @@ impl Default for ModelCfg {
             backend: "mock".into(),
             base_url: "https://api.openai.com/v1".into(),
             api_key_env: "QING_MODEL_KEY".into(),
+            api_key_file: "/etc/qing/model.key".into(),
             model: "gpt-4o-mini".into(),
         }
     }

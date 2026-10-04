@@ -8,9 +8,10 @@ language = "zh"
 name = "dragon"    # 账本里写成 user:dragon
 
 [model]
-backend = "mock"   # mock | openai
-# 换真模型：backend = "openai"，然后 export QING_MODEL_KEY=...
-# OpenAI / DeepSeek / Qwen / 本地 Ollama 都走这个接口，改 base_url 和 model 就行。
+backend = "mock"   # mock | openai | anthropic
+# 换真模型：export QING_MODEL_KEY=...，然后——
+#   Claude：        backend = "anthropic"，model = "claude-haiku-4-5-20251001"（或别的 claude-* 型号）
+#   OpenAI 兼容：   backend = "openai"，OpenAI / DeepSeek / Qwen / 本地 Ollama 改 base_url 和 model 就行
 base_url = "https://api.openai.com/v1"
 api_key_env = "QING_MODEL_KEY"
 model = "gpt-4o-mini"

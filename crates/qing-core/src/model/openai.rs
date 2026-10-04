@@ -16,8 +16,7 @@ pub struct OpenAiModel {
 
 impl OpenAiModel {
     pub fn new(cfg: &ModelCfg) -> Result<Self> {
-        let api_key = std::env::var(&cfg.api_key_env)
-            .with_context(|| format!("环境变量 {} 里没有 key", cfg.api_key_env))?;
+        let api_key = cfg.api_key()?;
         Ok(OpenAiModel {
             client: qing_net::http_client()?,
             base_url: cfg.base_url.trim_end_matches('/').to_string(),

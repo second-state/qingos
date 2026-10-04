@@ -373,7 +373,10 @@ impl Mind {
         let all = self.guard.specs();
         match agent {
             None => all,
-            Some(a) => all.into_iter().filter(|s| a.allows(&s.name)).collect(),
+            Some(a) => all
+                .into_iter()
+                .filter(|s| a.allows(&s.name) || s.name.starts_with("qing."))
+                .collect(),
         }
     }
 
@@ -560,11 +563,21 @@ impl Mind {
                 briefings.join("、")
             ));
         }
-        if let Ok(facts) = self.store.facts() {
+        // 记忆：共享的加这个 agent 自己的，带来源（人说的还是谁推的）。
+        let scope = match agent {
+            Some(a) => format!("agent:{}", a.name),
+            None => format!("agent:{}", self.cfg.device.name),
+        };
+        if let Ok(facts) = self.store.facts_for(&scope) {
             if !facts.is_empty() {
-                p.push_str("已知事实：\n");
-                for (k, v) in facts {
-                    p.push_str(&format!("- {k}：{v}\n"));
+                p.push_str("记住的事（括号里是谁说的）：\n");
+                for f in facts {
+                    let who = match f.source.split_once(':') {
+                        Some(("user", _)) => "使用者说的".to_string(),
+                        Some(("agent", n)) => format!("{n}记的"),
+                        _ => f.source.clone(),
+                    };
+                    p.push_str(&format!("- {}（{who}）\n", f.statement));
                 }
             }
         }

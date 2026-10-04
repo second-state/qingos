@@ -275,8 +275,22 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(r).write(&mut sock).await
         }
         ("GET", "/api/facts") => {
-            let f = inner.deps.store.facts().unwrap_or_default();
+            let f = inner.deps.store.facts_all().unwrap_or_default();
             Response::json(json!(f)).write(&mut sock).await
+        }
+        ("POST", "/api/facts/forget") => {
+            // 人能删任何一条：记忆归人管。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = match body["id"].as_i64() {
+                Some(id) => inner
+                    .deps
+                    .store
+                    .forget_id(id)
+                    .map(|_| json!({"ok":true}))
+                    .unwrap_or_else(|e| json!({"ok":false,"error":e.to_string()})),
+                None => json!({"ok":false,"error":"要 id"}),
+            };
+            Response::json(r).write(&mut sock).await
         }
         ("GET", "/api/syslog") => {
             // 开机以来 init 和运行时说的话（/run/qing.log）加内核的（dmesg）。板子上没串口就看这个。

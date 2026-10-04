@@ -37,6 +37,16 @@ impl Runtime {
         store: Arc<Store>,
     ) -> Result<Self> {
         let presence = Presence::new(bus.clone());
+        // 内核自带的能力：记忆。app 换一套它们还在。
+        let mut registry = registry;
+        registry.add(crate::memory::Remember {
+            store: store.clone(),
+            device_agent: cfg.device.name.clone(),
+        });
+        registry.add(crate::memory::Forget {
+            store: store.clone(),
+            device_agent: cfg.device.name.clone(),
+        });
         let guard = Arc::new(
             Guard::new(
                 registry,

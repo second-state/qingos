@@ -246,7 +246,9 @@ async function loadGrants() {
 }
 async function loadFacts() {
   const f = await api('/api/facts');
-  $('#facts tbody').innerHTML = f.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('') || '<tr><td class="hint">还没记住什么</td></tr>';
+  const who = s => s.startsWith('user:') ? '你说的' : s.startsWith('agent:') ? s.slice(6) + ' 记的' : s;
+  $('#facts tbody').innerHTML = f.map(x => `<tr><td>${esc(x.statement)}</td><td class="meta">${esc(who(x.source))}${x.scope === 'shared' ? '' : '，只有 ' + esc(x.scope.slice(6)) + ' 看得到'}</td><td class="meta">${esc(x.ts)}</td><td><button data-forget="${x.id}">忘掉</button></td></tr>`).join('') || '<tr><td class="hint">还没记住什么。说「记住我家在杭州」试试</td></tr>';
+  $('#facts').querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => { await api('/api/facts/forget', {id: +b.dataset.forget}); loadFacts(); });
 }
 async function loadLog() {
   const l = await api('/api/log');
@@ -323,7 +325,7 @@ function listen() {
   es.onmessage = m => {
     const ev = JSON.parse(m.data);
     if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
-    if (ev.t === 'acted') { loadLedger(); loadGrants(); loadUsage(); }
+    if (ev.t === 'acted') { loadLedger(); loadGrants(); loadUsage(); loadFacts(); }
   };
   es.onerror = () => { setTimeout(listen, 3000); };
 }

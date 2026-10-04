@@ -18,6 +18,7 @@ pub mod card;
 pub mod config;
 pub mod guard;
 pub mod intent;
+pub mod memory;
 pub mod mind;
 pub mod model;
 pub mod presence;

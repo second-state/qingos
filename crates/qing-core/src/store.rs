@@ -111,7 +111,10 @@ CREATE TABLE IF NOT EXISTS facts (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL,
   key TEXT NOT NULL,
-  value TEXT NOT NULL
+  value TEXT NOT NULL,
+  source TEXT NOT NULL DEFAULT '',
+  scope TEXT NOT NULL DEFAULT 'shared',
+  gone INTEGER NOT NULL DEFAULT 0
 );
 ";
 
@@ -126,6 +129,14 @@ impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("打不开 {path}"))?;
         conn.execute_batch(SCHEMA)?;
+        // 老库：facts 还没有来源和范围两列。
+        for col in [
+            "source TEXT NOT NULL DEFAULT ''",
+            "scope TEXT NOT NULL DEFAULT 'shared'",
+            "gone INTEGER NOT NULL DEFAULT 0",
+        ] {
+            let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
+        }
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -349,26 +360,84 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
-    // ---- 事实 ----
+    // ---- 记忆（事实）：每条带来源（谁说的）和范围（谁能看）----
+    // 来源是主体：user:dragon 是人说的，agent:旅行助手 是它自己推的。范围 shared 大家都看得到，
+    // agent:<名字> 只有那个 agent 看得到（它自己的命名空间）。
 
-    pub fn remember(&self, key: &str, value: &str) -> Result<()> {
+    /// 记一条。同样的话再记一遍就是更新来源和时间。
+    pub fn remember(&self, statement: &str, source: &str, scope: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO facts (ts, key, value) VALUES (?1, ?2, ?3)",
-            params![now(), key, value],
+            "UPDATE facts SET gone = 1 WHERE key = ?1 AND scope = ?2",
+            params![statement, scope],
+        )?;
+        conn.execute(
+            "INSERT INTO facts (ts, key, value, source, scope) VALUES (?1, ?2, '', ?3, ?4)",
+            params![now(), statement, source, scope],
         )?;
         Ok(())
     }
 
-    /// 每个 key 最新的值。
-    pub fn facts(&self) -> Result<Vec<(String, String)>> {
+    /// 忘掉：按字面找（包含就算），在这个范围里。返回忘了几条。
+    pub fn forget(&self, what: &str, scope: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE facts SET gone = 1 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0",
+            params![scope, what],
+        )?;
+        Ok(n)
+    }
+
+    /// 某个主体看得到的事实：共享的加它自己范围的。(话, 来源, 范围)。
+    pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT key, value FROM facts WHERE id IN (SELECT MAX(id) FROM facts GROUP BY key) ORDER BY key",
+            "SELECT id, ts, key, source, scope FROM facts WHERE gone = 0 AND (scope = 'shared' OR scope = ?1) ORDER BY id",
         )?;
-        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![scope], |r| {
+            Ok(Fact {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                statement: r.get(2)?,
+                source: r.get(3)?,
+                scope: r.get(4)?,
+            })
+        })?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
+
+    /// 全部（控制台看的，人能删）。
+    pub fn facts_all(&self) -> Result<Vec<Fact>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn
+            .prepare("SELECT id, ts, key, source, scope FROM facts WHERE gone = 0 ORDER BY id")?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Fact {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                statement: r.get(2)?,
+                source: r.get(3)?,
+                scope: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    pub fn forget_id(&self, id: i64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE facts SET gone = 1 WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+}
+
+/// 一条记住的事。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Fact {
+    pub id: i64,
+    pub ts: String,
+    pub statement: String,
+    pub source: String,
+    pub scope: String,
 }
 
 const SELECT: &str = "SELECT l.id, l.ts, l.actor, l.on_behalf_of, l.confirmed_by, l.capability, l.args, l.result, l.summary, l.effect, l.undo_of FROM ledger l";

@@ -86,10 +86,23 @@ impl Guard {
             Principal::Agent(n) if *n == self.default_agent || self.default_agent.is_empty() => {
                 true
             }
+            // 内核自带的（记忆）谁都能用，各记各的范围。
+            Principal::Agent(_) if tool.starts_with("qing.") => true,
             Principal::Agent(n) => self
                 .allow
                 .get(n)
-                .map(|t| t.iter().any(|x| x == tool))
+                .map(|t| {
+                    t.iter().any(|x| {
+                        x == tool
+                            || x.strip_suffix(".*")
+                                .map(|p| {
+                                    tool.strip_prefix(p)
+                                        .map(|r| r.starts_with('.'))
+                                        .unwrap_or(false)
+                                })
+                                .unwrap_or(false)
+                    })
+                })
                 .unwrap_or(false),
         }
     }
@@ -129,6 +142,16 @@ impl Guard {
         if !self.allowed(actor, &spec.name) {
             return Performed::Denied(format!("{}不能{}。", actor.name(), spec.description));
         }
+        // 内核自带的能力（qing.*）要知道是谁在做：记忆按主体分来源和范围。app 的能力拿不到这个。
+        let call = &if spec.name.starts_with("qing.") {
+            let mut c = call.clone();
+            if let Value::Object(m) = &mut c.args {
+                m.insert("_by".into(), Value::String(actor.id()));
+            }
+            c
+        } else {
+            call.clone()
+        };
         let mut confirmed_by = None;
         let who = self.who(actor);
 

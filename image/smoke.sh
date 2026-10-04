@@ -94,6 +94,8 @@ console_check() {
       "$CON/api/model"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"后天去上海的航班"}' "$CON/api/say"; echo
     sleep 4
+    # 模型的账：这次走的是 main（假的 Claude），出门了
+    curl -s -H "X-Qing-Code: $code" "$CON/api/model/usage"; echo
     # 升级：从假外网拿包写进槽 b（有启动分区替身的时候）
     if [ -n "${QING_ESP:-}" ]; then
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
@@ -198,6 +200,8 @@ expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
 expect_con '"key":"QING_HOME_CITY","kind":"text","label":"家在哪个城市","set":true,"value":"杭州"'
 expect_con '"capability":"flight.*"'
+expect_con '"principal":"agent:qing"'
+expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"
 expect_con '"model":"anthropic:claude-haiku-4-5-20251001"'

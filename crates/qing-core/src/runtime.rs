@@ -5,7 +5,7 @@ use crate::capability::Registry;
 use crate::config::Config;
 use crate::guard::Guard;
 use crate::mind::Mind;
-use crate::model::{Model, ModelSlot};
+use crate::model::{Model, ModelService};
 use crate::presence::Presence;
 use crate::store::Store;
 use anyhow::Result;
@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 pub struct Runtime {
     pub bus: Bus,
     pub store: Arc<Store>,
-    pub model: Arc<ModelSlot>,
+    pub model: Arc<ModelService>,
     pub guard: Arc<Guard>,
     pub presence: Presence,
     mind: Option<Mind>,
@@ -46,7 +46,7 @@ impl Runtime {
             )
             .with_agents(&cfg.device.name, &cfg.agents),
         );
-        let model = ModelSlot::new(model);
+        let model = ModelService::new(&cfg, model, Some(store.clone()));
         let mind = Mind::new(
             cfg,
             model.clone(),

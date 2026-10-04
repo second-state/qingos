@@ -166,7 +166,7 @@ apps/
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
-docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/APP.md 怎么开发一个 app
+docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/APP.md 怎么开发一个 app；docs/MODEL.md 模型服务
 ```
 
 ## 下一步

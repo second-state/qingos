@@ -96,6 +96,17 @@ CREATE TABLE IF NOT EXISTS settings (
   ts TEXT NOT NULL,
   value TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS model_calls (
+    id INTEGER PRIMARY KEY,
+    ts TEXT NOT NULL,
+    principal TEXT NOT NULL,
+    role TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    model TEXT NOT NULL,
+    input INTEGER NOT NULL,
+    output INTEGER NOT NULL,
+    left_device INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS facts (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL,
@@ -107,6 +118,9 @@ CREATE TABLE IF NOT EXISTS facts (
 fn now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
 }
+
+/// 今天的一行用量：(主体, 后端, 次数, 进, 出, 出门的次数)。
+pub type UsageRow = (String, String, u64, u64, u64, u64);
 
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
@@ -288,6 +302,51 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()?)
+    }
+
+    // ---- 模型的账（docs/MODEL.md）：记元数据，不记内容 ----
+
+    pub fn record_model_call(&self, r: &crate::model::CallRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO model_calls (ts, principal, role, backend, model, input, output, left_device)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![r.ts, r.principal, r.role, r.backend, r.model, r.input as i64, r.output as i64, r.left_device as i64],
+        )?;
+        Ok(())
+    }
+
+    /// 这个主体今天用了多少 token（进 + 出）。
+    pub fn tokens_today(&self, principal: &str) -> Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let n: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(input + output), 0) FROM model_calls WHERE principal = ?1 AND ts LIKE ?2",
+            params![principal, format!("{today}%")],
+            |r| r.get(0),
+        )?;
+        Ok(n.max(0) as u64)
+    }
+
+    /// 今天的用量，按主体和后端：(主体, 后端, 次数, 进, 出, 出门的次数)。
+    pub fn model_usage_today(&self) -> Result<Vec<UsageRow>> {
+        let conn = self.conn.lock().unwrap();
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut st = conn.prepare(
+            "SELECT principal, backend, COUNT(*), SUM(input), SUM(output), SUM(left_device)
+             FROM model_calls WHERE ts LIKE ?1 GROUP BY principal, backend ORDER BY principal, backend",
+        )?;
+        let rows = st.query_map(params![format!("{today}%")], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, i64>(2)? as u64,
+                r.get::<_, i64>(3)? as u64,
+                r.get::<_, i64>(4)? as u64,
+                r.get::<_, i64>(5)? as u64,
+            ))
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
     // ---- 事实 ----

@@ -142,6 +142,8 @@ async fn main() -> Result<()> {
     let model = qing_core::model::from_config(&cfg.model)?;
     let mut rt = Runtime::with_store(cfg.clone(), model, registry, bus.clone(), store.clone())?;
     let model = rt.model.clone();
+    // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
+    model.set_secrets(qing_console::secret_values(&specs, &store));
 
     // 感官进程：耳朵和嘴。没开就只能打字。
     let sense = if cfg.senses.enabled {

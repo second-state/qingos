@@ -30,7 +30,7 @@ pub use capability::{Capability, Effect, Outcome, Registry};
 pub use card::{Card, CardBody, ListItem};
 pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, SensesCfg};
 pub use guard::Guard;
-pub use model::{Message, Model, ModelReply, ModelSlot};
+pub use model::{Message, Model, ModelReply, ModelService};
 pub use presence::Presence;
 pub use runtime::Runtime;
 pub use store::{Entry, Grant, Store};

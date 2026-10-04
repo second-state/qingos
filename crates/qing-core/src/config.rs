@@ -305,9 +305,72 @@ pub struct ModelCfg {
     /// 环境变量里没有就读这个文件（设备上用；一行，只有 key）。
     pub api_key_file: String,
     pub model: String,
+    /// 更多后端（docs/MODEL.md）：上面那个叫 `main`，这些各有名字。
+    pub backends: Vec<BackendCfg>,
+    /// 角色 → 后端名：chat / judge / vision / embed。没写的都是 main。
+    pub roles: std::collections::BTreeMap<String, String>,
+    pub budget: BudgetCfg,
+}
+
+/// 一个额外的模型后端。
+#[derive(Debug, Clone, Deserialize)]
+pub struct BackendCfg {
+    pub name: String,
+    pub backend: String,
+    #[serde(default)]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key_env: String,
+    #[serde(default)]
+    pub api_key_file: String,
+    #[serde(default)]
+    pub model: String,
+}
+
+impl BackendCfg {
+    /// 变成一份 ModelCfg（没写的沿用 main 的）。
+    pub fn to_model_cfg(&self, main: &ModelCfg) -> ModelCfg {
+        let pick = |v: &str, d: &str| {
+            if v.trim().is_empty() {
+                d.to_string()
+            } else {
+                v.to_string()
+            }
+        };
+        ModelCfg {
+            backend: self.backend.clone(),
+            base_url: pick(&self.base_url, &main.base_url),
+            api_key_env: pick(&self.api_key_env, &main.api_key_env),
+            api_key_file: pick(&self.api_key_file, &main.api_key_file),
+            model: pick(&self.model, &main.model),
+            backends: vec![],
+            roles: Default::default(),
+            budget: main.budget.clone(),
+        }
+    }
+}
+
+/// 模型额度：每个主体一天多少 token。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BudgetCfg {
+    pub tokens_per_day: u64,
+}
+
+impl Default for BudgetCfg {
+    fn default() -> Self {
+        BudgetCfg {
+            tokens_per_day: 2_000_000,
+        }
+    }
 }
 
 impl ModelCfg {
+    /// 在哪：按地址判断。本机 / 局域网的后端不要 key 也行，出门前检查也不做。
+    pub fn place(&self) -> crate::model::Place {
+        crate::model::Place::from_url(&self.base_url)
+    }
+
     /// 先看环境变量，再看文件。
     pub fn api_key(&self) -> Result<String> {
         if let Ok(k) = std::env::var(&self.api_key_env) {
@@ -333,6 +396,9 @@ impl Default for ModelCfg {
             api_key_env: "QING_MODEL_KEY".into(),
             api_key_file: "/etc/qing/model.key".into(),
             model: "gpt-4o-mini".into(),
+            backends: vec![],
+            roles: Default::default(),
+            budget: BudgetCfg::default(),
         }
     }
 }
@@ -482,6 +548,9 @@ pub struct AgentCfg {
     /// 能用的能力。守门人按这个拦，不只是提示里说说；空着就什么都不能用。`agenda.*` 是一个 app 的全部。
     #[serde(default)]
     pub tools: Vec<String>,
+    /// 它自己的模型额度（token / 天）。不写就用 [model.budget] 的。
+    #[serde(default)]
+    pub tokens_per_day: Option<u64>,
 }
 
 impl AgentCfg {

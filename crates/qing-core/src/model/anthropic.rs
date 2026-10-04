@@ -95,7 +95,15 @@ impl Model for AnthropicModel {
             }
         }
         let text = (!text.trim().is_empty()).then_some(text);
-        Ok(ModelReply { text, tool_calls })
+        let usage = super::Usage {
+            input: resp["usage"]["input_tokens"].as_u64().unwrap_or(0),
+            output: resp["usage"]["output_tokens"].as_u64().unwrap_or(0),
+        };
+        Ok(ModelReply {
+            text,
+            tool_calls,
+            usage,
+        })
     }
 }
 

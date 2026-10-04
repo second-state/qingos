@@ -111,6 +111,7 @@ th { color: var(--dim); font-weight: 600; }
     <div class="row" id="baseRow"><input id="base_url" type="text" placeholder="base_url，比如 https://api.deepseek.com/v1"></div>
     <div class="row"><input id="key" type="password" placeholder="API key（写进设备上的文件，不回显）" autocomplete="off"><button class="primary" id="modelBtn">用这个</button></div>
     <div class="hint" id="modelHint"></div>
+    <div class="meta" id="modelUsage" style="margin-top:8px"></div>
   </div>
 
   <h2>app 设置</h2>
@@ -261,6 +262,13 @@ $('#modelBtn').onclick = async () => {
   loadState();
 };
 
+async function loadUsage() {
+  const u = await api('/api/model/usage');
+  const roles = Object.entries(u.roles).map(([r, b]) => r + '→' + b).join('　');
+  const backs = u.backends.map(b => `${b.name}：${b.kind} ${b.model}（${{local:'本机',lan:'局域网',cloud:'云'}[b.place]}）`).join('；');
+  const today = u.today.length ? u.today.map(t => `${t.principal} 走 ${t.backend}：${t.calls} 次，进 ${t.input} 出 ${t.output} token${t.left_device ? '，出门 ' + t.left_device + ' 次' : ''}`).join('<br>') : '今天还没用过模型';
+  $('#modelUsage').innerHTML = `后端：${esc(backs)}<br>角色：${esc(roles)}<br>${today}`;
+}
 async function loadSettings() {
   const groups = await api('/api/settings');
   if (!groups.length) return;
@@ -309,13 +317,13 @@ function listen() {
   es.onmessage = m => {
     const ev = JSON.parse(m.data);
     if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
-    if (ev.t === 'acted') { loadLedger(); loadGrants(); }
+    if (ev.t === 'acted') { loadLedger(); loadGrants(); loadUsage(); }
   };
   es.onerror = () => { setTimeout(listen, 3000); };
 }
 
 async function boot() {
-  try { await loadState(); await loadSettings(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
+  try { await loadState(); await loadUsage(); await loadSettings(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
   catch (e) { /* 401 已经弹了配对框 */ }
 }
 boot();

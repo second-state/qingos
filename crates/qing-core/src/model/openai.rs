@@ -16,7 +16,15 @@ pub struct OpenAiModel {
 
 impl OpenAiModel {
     pub fn new(cfg: &ModelCfg) -> Result<Self> {
-        let api_key = cfg.api_key()?;
+        // 局域网 / 本机的（Ollama、vLLM）多半不要 key；云上的必须有。
+        let api_key = match cfg.api_key() {
+            Ok(k) => k,
+            Err(e) if cfg.place() != crate::model::Place::Cloud => {
+                let _ = e;
+                String::new()
+            }
+            Err(e) => return Err(e),
+        };
         Ok(OpenAiModel {
             client: qing_net::http_client()?,
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
@@ -91,7 +99,15 @@ impl Model for OpenAiModel {
             })
             .unwrap_or_default();
 
-        Ok(ModelReply { text, tool_calls })
+        let usage = super::Usage {
+            input: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+            output: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        };
+        Ok(ModelReply {
+            text,
+            tool_calls,
+            usage,
+        })
     }
 }
 

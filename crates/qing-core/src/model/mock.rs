@@ -40,6 +40,7 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: (!spoken.is_empty()).then(|| spoken.join("")),
                 tool_calls: vec![],
+                usage: Default::default(),
             });
         }
 
@@ -64,6 +65,7 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: None,
                 tool_calls: vec![call],
+                usage: Default::default(),
             });
         }
         if is_greeting(text) {
@@ -80,11 +82,13 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: None,
                 tool_calls: calls,
+                usage: Default::default(),
             });
         }
         Ok(ModelReply {
             text: Some("这个我还不会。".into()),
             tool_calls: vec![],
+            usage: Default::default(),
         })
     }
 }

@@ -13,7 +13,7 @@ mod page;
 use anyhow::{Context, Result};
 use http::{Request, Response};
 use qing_core::model::from_config;
-use qing_core::{Bus, Button, Config, Event, ModelSlot, RingState, Store, ToolSpec};
+use qing_core::{Bus, Button, Config, Event, ModelService, RingState, Store, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -37,7 +37,7 @@ pub struct Deps {
     pub cfg: Config,
     pub bus: Bus,
     pub store: Arc<Store>,
-    pub model: Arc<ModelSlot>,
+    pub model: Arc<ModelService>,
     pub procs: Vec<ProcInfo>,
     pub bridge: Option<String>,
     /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
@@ -385,6 +385,17 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("GET", "/api/settings") => Response::json(settings_json(&inner)).write(&mut sock).await,
+        ("GET", "/api/model/usage") => {
+            // 模型的账：今天谁用了多少、走的哪个后端、出没出门。
+            let rows = inner.deps.store.model_usage_today().unwrap_or_default();
+            Response::json(json!({
+                "backends": inner.deps.model.backends(),
+                "roles": inner.deps.model.roles(),
+                "today": rows.iter().map(|(p, b, n, i, o, left)| json!({"principal": p, "backend": b, "calls": n, "input": i, "output": o, "left_device": left})).collect::<Vec<_>>(),
+            }))
+            .write(&mut sock)
+            .await
+        }
         ("POST", "/api/settings") => {
             // 能力的设置项（消息发到哪、家在哪个城市……）：只进设备上的记忆，不进配置文件、不进代码。
             let body: Value = req.json().unwrap_or(Value::Null);
@@ -485,7 +496,7 @@ fn apply_model(inner: &Inner, body: &Value) -> Result<String> {
         std::env::remove_var(&m.api_key_env);
     }
     let model = from_config(&m)?;
-    inner.deps.model.set(model);
+    inner.deps.model.set_main(&m, model);
     store.set_setting("model.backend", &m.backend)?;
     store.set_setting("model.model", &m.model)?;
     store.set_setting("model.base_url", &m.base_url)?;
@@ -538,6 +549,24 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
             None => std::env::set_var(env, val),
         }
     }
+}
+
+/// 设置项里标了 secret 的值（状态盘里的 + 环境变量里的）：出门前要替掉。
+pub fn secret_values(specs: &[ToolSpec], store: &Store) -> Vec<String> {
+    let mut out = Vec::new();
+    for spec in specs {
+        let proc_name = proc_of(&spec.name);
+        for st in spec.settings.iter().filter(|s| s.kind == "secret") {
+            if let Ok(Some(v)) = store.setting(&format!("cap.{proc_name}.{}", st.key)) {
+                out.push(v);
+            }
+            if let Ok(v) = std::env::var(&st.key) {
+                out.push(v);
+            }
+        }
+    }
+    out.retain(|v| !v.trim().is_empty());
+    out
 }
 
 /// 一个能力的进程名：约定工具叫 `<进程>.<动作>`（`message.send` 归 `message` 进程）。

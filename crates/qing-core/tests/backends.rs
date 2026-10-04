@@ -86,6 +86,9 @@ async fn anthropic_wire_format() {
     });
     let (url, seen) = fake_server(reply).await;
     let cfg = ModelCfg {
+        backends: vec![],
+        roles: Default::default(),
+        budget: Default::default(),
         backend: "anthropic".into(),
         base_url: url,
         api_key_env: "QING_TEST_KEY".into(),
@@ -123,6 +126,9 @@ async fn openai_wire_format() {
     });
     let (url, seen) = fake_server(reply).await;
     let cfg = ModelCfg {
+        backends: vec![],
+        roles: Default::default(),
+        budget: Default::default(),
         backend: "openai".into(),
         base_url: format!("{url}/v1"),
         api_key_env: "QING_TEST_KEY2".into(),

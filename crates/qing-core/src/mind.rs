@@ -5,7 +5,7 @@
 use crate::bus::{Bus, Event};
 use crate::config::Config;
 use crate::guard::{Guard, Performed};
-use crate::model::{Message, ModelSlot};
+use crate::model::{Message, ModelRequest, ModelService, Role};
 use crate::presence::Presence;
 use crate::store::Store;
 use crate::types::{Button, Principal, RingState, Risk, ToolSpec};
@@ -16,7 +16,7 @@ use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 pub struct Mind {
     cfg: Config,
-    model: Arc<ModelSlot>,
+    model: Arc<ModelService>,
     guard: Arc<Guard>,
     store: Arc<Store>,
     presence: Presence,
@@ -30,7 +30,7 @@ pub struct Mind {
 impl Mind {
     pub fn new(
         cfg: Config,
-        model: Arc<ModelSlot>,
+        model: Arc<ModelService>,
         guard: Arc<Guard>,
         store: Arc<Store>,
         presence: Presence,
@@ -385,7 +385,16 @@ impl Mind {
 
         for _round in 0..4 {
             self.presence.ring(RingState::Thinking);
-            let reply = self.model.get().complete(&messages, &specs).await?;
+            let reply = self
+                .model
+                .complete(ModelRequest {
+                    principal: &me.id(),
+                    role: Role::Chat,
+                    messages: &messages,
+                    tools: &specs,
+                    local_only: false,
+                })
+                .await?;
 
             if reply.tool_calls.is_empty() {
                 if let Some(t) = reply.text {

@@ -1,0 +1,16 @@
+[package]
+name = "qing-bridge"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "擎 · 桥：和 MCU 之间的串口协议。灯环、按键、静音开关、距离传感器在 MCU 那头"
+
+[[bin]]
+name = "qing-mcu-sim"
+path = "src/bin/qing-mcu-sim.rs"
+
+[dependencies]
+qing-core = { path = "../qing-core" }
+tokio = { workspace = true, features = ["io-util", "net", "time"] }
+anyhow.workspace = true
+libc = "0.2"

@@ -57,6 +57,8 @@ impl Mind {
         let mut muted = false;
         // 耳朵在不在追问窗口里。有感官进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
         let mut awake = false;
+        let mut near = false;
+        let mut last_greeting: Option<std::time::Instant> = None;
         self.presence.ring(RingState::Idle);
         loop {
             match rx.recv().await {
@@ -98,6 +100,25 @@ impl Mind {
                     } else {
                         RingState::Idle
                     });
+                }
+                // 物理静音开关：硬件已经把麦克风断了，这里只是把灯和状态对上。
+                Ok(Event::Mute(on)) => {
+                    muted = on;
+                    self.presence.ring(if on {
+                        RingState::Muted
+                    } else {
+                        RingState::Idle
+                    });
+                }
+                Ok(Event::Distance(cm)) => {
+                    let now_near = cm <= self.cfg.bridge.near_cm;
+                    if now_near != near {
+                        near = now_near;
+                        self.bus.emit(Event::Near(near));
+                        if near && !muted && !awake {
+                            self.greet(&mut last_greeting);
+                        }
+                    }
                 }
                 Ok(Event::TimerFired(label)) => self.presence.say(format!("计时到了：{label}")),
                 Ok(Event::Quit) | Err(RecvError::Closed) => break,
@@ -145,6 +166,29 @@ impl Mind {
         if let Err(e) = self.think(t, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
         }
+    }
+
+    /// 有人走近：隔了够久就打个招呼（07:00 那个场景）。不说第二遍，不烦人。
+    fn greet(&self, last: &mut Option<std::time::Instant>) {
+        if let Some(t) = last {
+            if t.elapsed() < std::time::Duration::from_secs(2 * 3600) {
+                return;
+            }
+        }
+        *last = Some(std::time::Instant::now());
+        let hour = chrono::Local::now()
+            .format("%H")
+            .to_string()
+            .parse::<u32>()
+            .unwrap_or(12);
+        let word = match hour {
+            5..=10 => "早上好",
+            11..=13 => "中午好",
+            14..=18 => "下午好",
+            _ => "晚上好",
+        };
+        self.presence
+            .say(format!("{word}，{}。", self.cfg.user.name));
     }
 
     /// “你刚才做了什么”：读账本，不问模型。

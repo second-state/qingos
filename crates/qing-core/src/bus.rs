@@ -17,6 +17,12 @@ pub enum Event {
     Hush,
     /// 有人按了实体键。
     Button(Button),
+    /// 物理静音开关拨了。
+    Mute(bool),
+    /// 距离传感器：前面多少厘米有东西。
+    Distance(u32),
+    /// 有人走近 / 走开了。
+    Near(bool),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。

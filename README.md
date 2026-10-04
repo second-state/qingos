@@ -4,9 +4,9 @@
 
 系统叫擎（Qing）；代码里一律小写 `qing`。
 
-## 现在是什么样（M1）
+## 现在是什么样（M2）
 
-一个能开机的镜像：自己配的内核（2.6 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 四个能力进程（initramfs 3.5 MB）。QEMU 里不开 KVM 也是 1.2 秒亮灯，串口就是界面。
+一个能开机、能听会说的镜像：自己配的内核（2.7 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 四个能力进程（initramfs 13 MB，语音模型在另一块只读数据盘上）。QEMU 里不开 KVM 也是一秒多亮灯，串口就是界面，第二个串口接 MCU。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、编内核
@@ -37,6 +37,24 @@ image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 ```
 
 `/net` 看网络，`/resolve <名字>`、`/fetch <网址>` 走设备自己的网络栈。
+
+### 语音
+
+耳朵和嘴是一个独立的感官进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存），模型全在本机：[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的唤醒词（「你好小擎」）、VAD、识别（SenseVoice，中英粤日韩）、合成（VITS）。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和核心之间是一条 stdio 上的 JSON 行协议：`wake` / `heard` / `sleep` / `said` 上来，`say` / `hush` 下去。
+
+```sh
+image/sherpa/build.sh    # 静态编 sherpa-onnx（第一次，十来分钟）
+image/sherpa/models.sh   # 下模型到 image/out/models
+image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍：唤醒 → 识别 → 做事 → 说话
+```
+
+说话的时候耳朵只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
+
+### 桥：灯环、按键在 MCU 那头
+
+灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），核心只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qing-bridge` 是核心这头，`firmware/qing-mcu` 是 MCU 那头。
+
+没有板子也能看整条链路：`qing-mcu-sim` 是同一份协议的模拟 MCU，`image/smoke.sh` 里两次确认都是它按的键（QEMU 的第二个串口接到 `image/out/mcu.sock`）。有人走近（距离小于 `near_cm`）会打个招呼，两小时内不说第二遍。
 
 要装的东西：`qemu-system-x86`、`cpio`，编内核要 `flex bison bc libelf-dev libssl-dev`。赶时间可以 `QING_KERNEL=ubuntu image/build.sh` 借 Ubuntu 的通用内核（15 MB，几十秒），或者 `QING_KERNEL=<bzImage>` 指一个现成的。
 
@@ -88,12 +106,17 @@ crates/
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
   qing-caps/     四个样板能力；qing-cap 把其中一个挂成进程
-  qing-device/   设备进程 qing：灯环和按键的终端界面（开发机上就是模拟器）
-image/           build.sh / run.sh / smoke.sh、设备配置
+  qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
+  qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
+  qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
+firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
+image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
 docs/ARCHITECTURE.md   设计说明
 ```
 
 ## 下一步
 
-- **M2** 真语音：sherpa-onnx 做唤醒词、识别、合成，先在开发机的麦克风和音箱上跑。
-- **M3** 上板：Arduino UNO Q，同一份思路配 ARM64 内核加高通板级选项，MCU 固件，Modulino 灯环和按键。
+- 局域网控制台：设备自己起一个小 HTTP 页，联网、填 key、选模型、看账本、管权限。
+- 真能力：天气、真航班、发消息（不可逆的样板）、摄像头「有人」。
+- 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
+- **M3** 上板：Arduino UNO Q，ARM64 内核加高通板级选项，USB 声卡，`/dev/ttyHS1` 接 MCU。

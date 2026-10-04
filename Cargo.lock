@@ -825,6 +825,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qing-bridge"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "qing-core",
+ "tokio",
+]
+
+[[package]]
 name = "qing-caps"
 version = "0.1.0"
 dependencies = [
@@ -857,6 +867,7 @@ name = "qing-device"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "qing-bridge",
  "qing-caps",
  "qing-core",
  "qing-mcp",

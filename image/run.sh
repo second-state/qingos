@@ -31,6 +31,9 @@ EXTRA=()
 [ -f "$OUT/qing-data.squashfs" ] && EXTRA+=(-drive "file=$OUT/qing-data.squashfs,if=virtio,format=raw,readonly=on")
 # 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
 EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
+# 第二个串口（虚拟机里 /dev/ttyS1）接 MCU：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
+# 第一个串口还是你的终端（-nographic 的默认），写明白免得被第二个顶掉。
+EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off" -serial mon:stdio -serial chardev:mcu)
 # 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风。
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}"
 

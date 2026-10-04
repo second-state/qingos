@@ -21,3 +21,8 @@ confirm_timeout_secs = 30   # 等按键最多等多久
 
 [storage]
 path = "qing.db"            # 账本、权限、事实都在这一个文件里
+
+# [bridge]                       # 到 MCU 的串口（灯环、按键、静音开关、距离在那头）。
+# serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qing-mcu-sim --listen 开的 socket
+# baud = 115200
+# near_cm = 80

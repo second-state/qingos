@@ -89,7 +89,25 @@ async fn main() -> Result<()> {
         None
     };
 
-    banner(&cfg, &model.name(), &procs, sense.as_deref());
+    // 桥：串口那头的 MCU 管灯环、按键、静音开关、距离。没配就只有终端上的 /a /b /c。
+    let bridge = match &cfg.bridge.serial {
+        Some(path) => match qing_bridge::Bridge::open(path, cfg.bridge.baud, bus.clone()) {
+            Ok(b) => Some(b),
+            Err(e) => {
+                println!("{DIM}桥起不来：{e}（没有实体键）{RESET}");
+                None
+            }
+        },
+        None => None,
+    };
+
+    banner(
+        &cfg,
+        &model.name(),
+        &procs,
+        sense.as_deref(),
+        bridge.as_deref(),
+    );
     let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
     let mind = rt.spawn();
 
@@ -108,6 +126,7 @@ fn banner(
     model: &str,
     procs: &[Arc<qing_mcp::McpProcess>],
     sense: Option<&qing_mcp::SenseProcess>,
+    bridge: Option<&qing_bridge::Bridge>,
 ) {
     let boot = match std::fs::read_to_string("/proc/uptime") {
         Ok(u) if std::env::var_os("QING_BOOT").is_some() => {
@@ -150,6 +169,9 @@ fn banner(
                 .collect::<Vec<_>>()
                 .join("/")
         );
+    }
+    if let Some(b) = bridge {
+        println!("{DIM}桥：{}，{} 波特{RESET}", b.name, cfg.bridge.baud);
     }
     println!(
         "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
@@ -403,6 +425,11 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
+            Ok(Event::Near(true)) => println!("  {DIM}◌ 有人走近{RESET}"),
+            Ok(Event::Near(false)) => println!("  {DIM}◌ 人走开了{RESET}"),
+            Ok(Event::Mute(on)) => {
+                println!("  {DIM}⌧ 静音开关 {}{RESET}", if on { "开" } else { "关" })
+            }
             // 感官听来的话打印出来；打字的那种本来就在屏幕上。
             Ok(Event::Heard(t)) if show_heard => println!("{BOLD}你> {t}{RESET}"),
             Ok(Event::Quit) | Err(RecvError::Closed) => break,

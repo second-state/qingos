@@ -14,6 +14,7 @@ pub struct Config {
     pub storage: Storage,
     pub net: NetCfg,
     pub senses: SensesCfg,
+    pub bridge: BridgeCfg,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
@@ -212,6 +213,27 @@ impl Default for SensesCfg {
             tts: None,
             uid: 1010,
             memory_mb: 1536,
+        }
+    }
+}
+
+/// 桥：到 MCU 的串口。没配就没有真灯真键（开发机、QEMU 里用模拟 MCU）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BridgeCfg {
+    /// 串口设备；空着就不起桥。
+    pub serial: Option<String>,
+    pub baud: u32,
+    /// 多近算“有人走近”（厘米）。
+    pub near_cm: u32,
+}
+
+impl Default for BridgeCfg {
+    fn default() -> Self {
+        BridgeCfg {
+            serial: None,
+            baud: 115_200,
+            near_cm: 80,
         }
     }
 }

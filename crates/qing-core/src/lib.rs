@@ -26,7 +26,7 @@ pub mod types;
 
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};
-pub use config::{CapProcess, Config, SensesCfg};
+pub use config::{BridgeCfg, CapProcess, Config, SensesCfg};
 pub use guard::Guard;
 pub use model::{Message, Model, ModelReply};
 pub use presence::Presence;

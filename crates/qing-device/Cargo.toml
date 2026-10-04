@@ -16,3 +16,4 @@ tokio.workspace = true
 anyhow.workspace = true
 qing-mcp = { path = "../qing-mcp" }
 qing-net = { path = "../qing-net" }
+qing-bridge = { path = "../qing-bridge" }

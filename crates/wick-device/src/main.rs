@@ -245,8 +245,8 @@ fn print_ps() {
     let _ = writeln!(out, "{DIM}── 进程 ──{RESET}");
     let _ = writeln!(
         out,
-        "{DIM}{:>5}  {:>5}  {:>8}  {:<14} {:<4} {}{RESET}",
-        "pid", "uid", "rss", "cgroup", "net", "cmd"
+        "{DIM}{:>5}  {:>5}  {:>8}  {:<14} {:<4} cmd{RESET}",
+        "pid", "uid", "rss", "cgroup", "net"
     );
     for (pid, uid, rss, cg, net, cmd) in rows {
         let rss = if rss == "?" {

@@ -140,11 +140,14 @@ demo.txt         四件事脚本
 - **M2**（完成）：真语音 + 桥。sherpa-onnx 做唤醒词、VAD、识别、合成，感官进程被隔离，ALSA 用 ioctl；
   QEMU 里用录音当麦克风走通唤醒 → 识别 → 做事 → 说话。桥的协议定了，`qing-mcu-sim` 当 MCU，
   两次确认从它那头按键；固件 `firmware/qing-mcu` 等板子。
-- **M2.5**：局域网控制台（完成：配对口令、对话、账本、权限撤销、换模型填 key）、
-  真能力（完成：天气 Open-Meteo、发消息 webhook；还差真航班、摄像头）、真模型联调。
+- **M2.5**（完成）：局域网控制台（配对口令、对话、账本、权限撤销、换模型填 key、消息通道、升级、日志，`qing.local`）、
+  真能力（天气 Open-Meteo、发消息 Bark/ntfy/webhook；真航班还差数据源）、真模型的路（验收里用假的 Claude 走过）。
 - **M2.6**（完成）：七场景彩排。「它的一天」在开发机上整段走通（`demo-day.sh`），CI 每次跑。
 - **M2.7**（完成）：状态盘。账本、设置、key 在卷标 qing-state 的 ext4 分区上，init 自己读卷标挂；重启还在。
 - **M2.8**（完成）：多 agent。`[[agent]]` 装一个有身份、规矩和能力清单的 agent，守门人按清单拦，权限按名字各记各的。
 - **M2.9**（完成）：小屏。可选的脸（Cargo 特性 + 配置），DRM dumb buffer 直接画，QEMU 里 virtio-gpu 截图验。
 - **M2.10**（完成）：升级。两个槽，写另一个、三次机会、起来 20 秒算成功、崩了自动退回；QEMU 里 FAT 替身验过。
-- **M3**：上板。同一份内核思路配 ARM64 和高通板级选项、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。
+- **M3**（准备好了，等板子）：上板。内核（qualcomm-linux 6.18 + 这块板的设备树）在 QEMU virt 里起来了，
+  sherpa-onnx 交叉编好了，CI 出完整的包，`install.sh` 往出厂 ESP 加启动项不刷机，MCU 固件写好了；
+  上板要看的一张表在 `image/board/unoq/README.md`。带不起来退回自带 Debian，运行时不改。
+- **M4**：板子上的屏（msm drm + anx7625）、Wi‑Fi（ath10k + 固件 + iwd）、加密状态盘、ESP32 眼睛、功耗。

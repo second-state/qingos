@@ -1,0 +1,13 @@
+[package]
+name = "wick-caps"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "wick · 样板能力：灯、计时器、航班、外卖"
+
+[dependencies]
+wick-core = { path = "../wick-core" }
+tokio.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true

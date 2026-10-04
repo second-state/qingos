@@ -1,0 +1,53 @@
+//! 事件总线。系统里所有部分只靠它说话。
+
+use crate::types::{Button, RingState};
+use tokio::sync::broadcast;
+
+#[derive(Debug, Clone)]
+pub enum Event {
+    /// 感官听到了一句话（已经是文字）。
+    Heard(String),
+    /// 有人按了实体键。
+    Button(Button),
+    /// 灯环该变成什么样。
+    Ring(RingState),
+    /// 灯闪一下：本地动作做完了，不说话。
+    Blink,
+    /// 要说的话。
+    Say(String),
+    /// 需要人决定时说的话（灯已经是“问”）。
+    Ask(String),
+    /// 账本里多了一条。
+    Acted { id: i64, summary: String },
+    /// 计时器到点。
+    TimerFired(String),
+    /// 关机。
+    Quit,
+}
+
+#[derive(Clone)]
+pub struct Bus {
+    tx: broadcast::Sender<Event>,
+}
+
+impl Default for Bus {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Bus {
+    pub fn new() -> Self {
+        let (tx, _) = broadcast::channel(512);
+        Bus { tx }
+    }
+
+    pub fn emit(&self, event: Event) {
+        // 没人听也没关系。
+        let _ = self.tx.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+}

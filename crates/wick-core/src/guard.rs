@@ -1,0 +1,218 @@
+//! 守门人：唯一能调能力的入口。
+//!
+//! 每个动作都经过它：查权限 → 该问就问（亮灯等按键）→ 执行 → 记账。
+//! 大脑拿不到能力的登记簿，只能拿到登记簿里的“说明书”（[`Guard::specs`]）。
+
+use crate::bus::Event;
+use crate::capability::{Effect, Registry};
+use crate::presence::Presence;
+use crate::store::{NewEntry, Store};
+use crate::types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
+use anyhow::Result;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast::{error::RecvError, Receiver};
+use tokio::time::Instant;
+
+pub struct Guard {
+    registry: Registry,
+    store: Arc<Store>,
+    presence: Presence,
+    timeout: Duration,
+}
+
+/// 一次动作的下场。
+#[derive(Debug)]
+pub enum Performed {
+    Done {
+        id: i64,
+        summary: String,
+        result: Value,
+        silent: bool,
+    },
+    /// 人没允许、没确认、或没等到。里面是该说给人听的话。
+    Denied(String),
+    /// 能力本身出错了。
+    Failed(String),
+}
+
+enum Key {
+    A,
+    B,
+    Cancel(&'static str),
+}
+
+impl Guard {
+    pub fn new(
+        registry: Registry,
+        store: Arc<Store>,
+        presence: Presence,
+        timeout: Duration,
+    ) -> Self {
+        Guard {
+            registry,
+            store,
+            presence,
+            timeout,
+        }
+    }
+
+    /// 给大脑看的说明书。
+    pub fn specs(&self) -> Vec<ToolSpec> {
+        self.registry.specs()
+    }
+
+    /// `actor` 想替 `user` 做一件事。`rx` 用来等按键。
+    pub async fn perform(
+        &self,
+        call: &ToolCall,
+        actor: &Principal,
+        user: &Principal,
+        rx: &mut Receiver<Event>,
+    ) -> Performed {
+        let Some(cap) = self.registry.get(&call.name) else {
+            return Performed::Failed(format!("没有「{}」这个能力", call.name));
+        };
+        let spec = cap.spec();
+        let mut confirmed_by = None;
+
+        match spec.risk {
+            Risk::Local => {}
+            Risk::Remote => {
+                let granted = match self.store.use_grant(&actor.id(), &spec.name) {
+                    Ok(g) => g.is_some(),
+                    Err(e) => return Performed::Failed(e.to_string()),
+                };
+                if !granted {
+                    self.presence.ask(format!(
+                        "要用「{}」，允许吗？按 A 这一次，B 以后都行，C 不行。",
+                        spec.description
+                    ));
+                    let standing = match self.wait_key(rx).await {
+                        Key::A => false,
+                        Key::B => true,
+                        Key::Cancel(why) => return Performed::Denied(why.into()),
+                    };
+                    if let Err(e) = self.store.grant(&actor.id(), &spec.name, standing) {
+                        return Performed::Failed(e.to_string());
+                    }
+                    if !standing {
+                        // 这一次的额度现在就用掉。
+                        let _ = self.store.use_grant(&actor.id(), &spec.name);
+                    }
+                }
+            }
+            Risk::Irreversible => {
+                self.presence
+                    .ask(format!("{}，确认吗？按确认键。", cap.preview(&call.args)));
+                match self.wait_key(rx).await {
+                    Key::A | Key::B => confirmed_by = Some(user.id()),
+                    Key::Cancel(why) => return Performed::Denied(why.into()),
+                }
+            }
+        }
+
+        self.presence.ring(RingState::Working);
+        let outcome = match cap.call(call.args.clone()).await {
+            Ok(o) => o,
+            Err(e) => return Performed::Failed(e.to_string()),
+        };
+
+        let entry = NewEntry {
+            actor: actor.id(),
+            on_behalf_of: user.id(),
+            confirmed_by,
+            capability: spec.name.clone(),
+            args: call.args.clone(),
+            result: outcome.result.clone(),
+            summary: outcome.summary.clone(),
+            effect: outcome.effect,
+            undo_of: None,
+        };
+        let id = match self.store.append(entry) {
+            Ok(id) => id,
+            Err(e) => return Performed::Failed(format!("记账失败：{e}")),
+        };
+        self.presence.acted(id, &outcome.summary);
+
+        Performed::Done {
+            id,
+            summary: outcome.summary,
+            result: outcome.result,
+            silent: spec.risk == Risk::Local,
+        }
+    }
+
+    /// 撤销最近一件留了痕迹的事。返回该说的话。
+    pub async fn undo_last(&self, actor: &Principal, user: &Principal) -> Result<String> {
+        let Some(entry) = self.store.last_effectful()? else {
+            return Ok("没有能撤的。".into());
+        };
+        if entry.effect == Effect::Permanent {
+            return Ok(format!("「{}」撤不了，已经发出去了。", entry.summary));
+        }
+        let Some(cap) = self.registry.get(&entry.capability) else {
+            return Ok(format!("「{}」用的能力已经不在了，撤不了。", entry.summary));
+        };
+        let msg = cap.undo(&entry.args, &entry.result).await?;
+        let id = self.store.append(NewEntry {
+            actor: actor.id(),
+            on_behalf_of: user.id(),
+            confirmed_by: Some(user.id()),
+            capability: entry.capability.clone(),
+            args: entry.args.clone(),
+            result: json!({ "undo_of": entry.id }),
+            summary: format!("撤销 #{}：{}", entry.id, msg),
+            effect: Effect::Reversible,
+            undo_of: Some(entry.id),
+        })?;
+        self.presence.acted(id, &format!("撤销 #{}", entry.id));
+        Ok(format!("已撤销：{msg}"))
+    }
+
+    /// 等人按键。嘴上说“好”不算；说“算了”算取消。
+    async fn wait_key(&self, rx: &mut Receiver<Event>) -> Key {
+        let deadline = Instant::now() + self.timeout;
+        loop {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Err(_) => return Key::Cancel("没等到你按键，先不做了。"),
+                Ok(Err(RecvError::Closed)) => return Key::Cancel("好，不做。"),
+                Ok(Err(RecvError::Lagged(_))) => continue,
+                Ok(Ok(Event::Button(Button::A))) => return Key::A,
+                Ok(Ok(Event::Button(Button::B))) => return Key::B,
+                Ok(Ok(Event::Button(Button::C))) => return Key::Cancel("好，不做。"),
+                Ok(Ok(Event::Quit)) => return Key::Cancel("好，不做。"),
+                Ok(Ok(Event::Heard(t))) => {
+                    if is_no(&t) {
+                        return Key::Cancel("好，不做。");
+                    } else if is_yes(&t) {
+                        self.presence.say("这个得按键才算。");
+                    } else {
+                        self.presence.say("等你按键呢。");
+                    }
+                }
+                Ok(Ok(_)) => continue,
+            }
+        }
+    }
+}
+
+fn is_yes(t: &str) -> bool {
+    let t = t.trim();
+    [
+        "好", "好的", "是", "确认", "可以", "行", "嗯", "yes", "ok", "y",
+    ]
+    .iter()
+    .any(|w| t.eq_ignore_ascii_case(w))
+        || t.starts_with("好") && t.chars().count() <= 3
+}
+
+fn is_no(t: &str) -> bool {
+    let t = t.trim();
+    ["算了", "不", "不要", "不用", "取消", "别", "no", "n"]
+        .iter()
+        .any(|w| t.eq_ignore_ascii_case(w))
+        || t.starts_with("算了")
+        || t.starts_with("取消")
+}

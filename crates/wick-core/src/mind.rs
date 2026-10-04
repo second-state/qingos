@@ -1,0 +1,229 @@
+//! 大脑：把听到的话加上下文问模型，跑工具调用循环。
+//!
+//! 它碰不到能力，只能请守门人办事。“撤销”和“你刚才做了什么”不经过模型。
+
+use crate::bus::{Bus, Event};
+use crate::config::Config;
+use crate::guard::{Guard, Performed};
+use crate::model::{Message, Model};
+use crate::presence::Presence;
+use crate::store::Store;
+use crate::types::{Button, Principal, RingState, Risk};
+use anyhow::Result;
+use serde_json::json;
+use std::sync::Arc;
+use tokio::sync::broadcast::{error::RecvError, Receiver};
+
+pub struct Mind {
+    cfg: Config,
+    model: Arc<dyn Model>,
+    guard: Arc<Guard>,
+    store: Arc<Store>,
+    presence: Presence,
+    bus: Bus,
+    /// 在构造时就订阅，免得起得慢漏掉第一句话。
+    rx: Receiver<Event>,
+    me: Principal,
+    user: Principal,
+}
+
+impl Mind {
+    pub fn new(
+        cfg: Config,
+        model: Arc<dyn Model>,
+        guard: Arc<Guard>,
+        store: Arc<Store>,
+        presence: Presence,
+        bus: Bus,
+    ) -> Self {
+        let me = Principal::agent(cfg.device.name.clone());
+        let user = Principal::user(cfg.user.name.clone());
+        let rx = bus.subscribe();
+        Mind {
+            cfg,
+            model,
+            guard,
+            store,
+            presence,
+            bus,
+            rx,
+            me,
+            user,
+        }
+    }
+
+    pub async fn run(mut self) {
+        let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
+        let mut muted = false;
+        self.presence.ring(RingState::Idle);
+        loop {
+            match rx.recv().await {
+                Ok(Event::Heard(text)) => {
+                    if muted {
+                        continue;
+                    }
+                    self.presence.ring(RingState::Listening);
+                    self.handle(&text, &mut rx).await;
+                    self.presence.ring(RingState::Idle);
+                }
+                Ok(Event::Button(Button::C)) => {
+                    muted = !muted;
+                    self.presence.ring(if muted {
+                        RingState::Muted
+                    } else {
+                        RingState::Idle
+                    });
+                }
+                Ok(Event::TimerFired(label)) => self.presence.say(format!("计时到了：{label}")),
+                Ok(Event::Quit) | Err(RecvError::Closed) => break,
+                _ => {}
+            }
+        }
+    }
+
+    async fn handle(&self, text: &str, rx: &mut Receiver<Event>) {
+        let t = text.trim();
+        if t.is_empty() {
+            return;
+        }
+        if is_undo(t) {
+            match self.guard.undo_last(&self.me, &self.user).await {
+                Ok(m) => self.presence.say(m),
+                Err(e) => self.presence.say(format!("撤不了：{e}")),
+            }
+            return;
+        }
+        if is_recap(t) {
+            self.recap();
+            return;
+        }
+        if let Err(e) = self.think(t, rx).await {
+            self.presence.say(format!("出了点问题：{e}"));
+        }
+    }
+
+    /// “你刚才做了什么”：读账本，不问模型。
+    fn recap(&self) {
+        let entries = self.store.recent(5).unwrap_or_default();
+        if entries.is_empty() {
+            self.presence.say("还什么都没做。");
+            return;
+        }
+        let lines: Vec<String> = entries
+            .iter()
+            .rev()
+            .map(|e| {
+                if e.confirmed_by.is_some() && e.undo_of.is_none() {
+                    format!("{}（你按键确认的）", e.summary)
+                } else {
+                    e.summary.clone()
+                }
+            })
+            .collect();
+        self.presence.say(format!("刚才：{}。", lines.join("；")));
+    }
+
+    async fn think(&self, text: &str, rx: &mut Receiver<Event>) -> Result<()> {
+        let specs = self.guard.specs();
+        let mut messages = vec![
+            Message::System(self.system_prompt()),
+            Message::User(text.to_string()),
+        ];
+        let mut did_tools = false;
+        let mut all_local = true;
+
+        for _round in 0..4 {
+            self.presence.ring(RingState::Thinking);
+            let reply = self.model.complete(&messages, &specs).await?;
+
+            if reply.tool_calls.is_empty() {
+                if let Some(t) = reply.text {
+                    // 只做了本地动作：灯已经闪过，不说话。
+                    if !(did_tools && all_local) {
+                        self.presence.say(t);
+                    }
+                }
+                return Ok(());
+            }
+
+            messages.push(Message::Assistant {
+                text: reply.text.clone(),
+                tool_calls: reply.tool_calls.clone(),
+            });
+
+            for call in &reply.tool_calls {
+                let risk = specs.iter().find(|s| s.name == call.name).map(|s| s.risk);
+                if risk != Some(Risk::Local) {
+                    all_local = false;
+                }
+                did_tools = true;
+
+                match self.guard.perform(call, &self.me, &self.user, rx).await {
+                    Performed::Done {
+                        summary,
+                        result,
+                        silent,
+                        ..
+                    } => {
+                        if silent {
+                            self.presence.blink();
+                        }
+                        messages.push(Message::Tool {
+                            call_id: call.id.clone(),
+                            content:
+                                json!({ "tool": call.name, "result": result, "summary": summary })
+                                    .to_string(),
+                        });
+                    }
+                    Performed::Denied(why) => {
+                        self.presence.say(why);
+                        return Ok(());
+                    }
+                    Performed::Failed(err) => {
+                        self.presence.say(format!("没成：{err}"));
+                        return Ok(());
+                    }
+                }
+            }
+
+            // 这一轮只做了本地动作：灯闪过就算说完了，不再问模型要话。
+            if all_local {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+
+    fn system_prompt(&self) -> String {
+        let mut p = format!(
+            "你是设备「{d}」上的 agent，名字也叫 {d}。使用者是 {u}。\n\
+             规矩：\n\
+             1. 回答一两句话，不念清单。\n\
+             2. 要做事就调用工具，不要口头答应。本地动作（灯、计时）做完不用说话。\n\
+             3. 不可逆的事（花钱、发出去、开锁）由系统向使用者要实体确认，你不要替他决定，也不要反复追问。\n\
+             4. 不知道就说不知道。\n",
+            d = self.cfg.device.name,
+            u = self.cfg.user.name
+        );
+        if let Ok(facts) = self.store.facts() {
+            if !facts.is_empty() {
+                p.push_str("已知事实：\n");
+                for (k, v) in facts {
+                    p.push_str(&format!("- {k}：{v}\n"));
+                }
+            }
+        }
+        p
+    }
+}
+
+fn is_undo(t: &str) -> bool {
+    ["撤销", "撤回", "撤掉", "undo"]
+        .iter()
+        .any(|w| t.starts_with(w) || t.eq_ignore_ascii_case(w))
+}
+
+fn is_recap(t: &str) -> bool {
+    (t.contains("做了什么") || t.contains("干了什么") || t.contains("做过什么"))
+        || t.eq_ignore_ascii_case("recap")
+}

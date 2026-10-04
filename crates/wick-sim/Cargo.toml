@@ -1,0 +1,16 @@
+[package]
+name = "wick-sim"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "wick · 模拟设备：终端里的灯环和按键"
+
+[[bin]]
+name = "wick-sim"
+path = "src/main.rs"
+
+[dependencies]
+wick-core = { path = "../wick-core" }
+wick-caps = { path = "../wick-caps" }
+tokio.workspace = true
+anyhow.workspace = true

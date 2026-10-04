@@ -1,0 +1,22 @@
+# wick 的唯一配置文件。没有这个文件也能跑（假模型、当前目录的 wick.db）。
+
+[device]
+name = "wick"      # 设备上 agent 的名字，账本里写成 agent:wick
+language = "zh"
+
+[user]
+name = "dragon"    # 账本里写成 user:dragon
+
+[model]
+backend = "mock"   # mock | openai
+# 换真模型：backend = "openai"，然后 export WICK_MODEL_KEY=...
+# OpenAI / DeepSeek / Qwen / 本地 Ollama 都走这个接口，改 base_url 和 model 就行。
+base_url = "https://api.openai.com/v1"
+api_key_env = "WICK_MODEL_KEY"
+model = "gpt-4o-mini"
+
+[guard]
+confirm_timeout_secs = 30   # 等按键最多等多久
+
+[storage]
+path = "wick.db"            # 账本、权限、事实都在这一个文件里

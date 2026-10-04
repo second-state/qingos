@@ -1,0 +1,293 @@
+//! 记忆：一个 SQLite 文件，三样东西——账本、权限、事实。
+//!
+//! 账本只追加不修改：撤销是一条新记录（`undo_of` 指向原记录），
+//! 一次性权限的消耗也是一条新记录（`grant_uses`）。谁做的、谁确认的，永远查得到。
+
+use crate::capability::Effect;
+use anyhow::{Context, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::Mutex;
+
+pub struct Store {
+    conn: Mutex<Connection>,
+}
+
+/// 账本里的一行。
+#[derive(Debug, Clone, Serialize)]
+pub struct Entry {
+    pub id: i64,
+    pub ts: String,
+    /// 谁执行的，一般是 `agent:wick`。
+    pub actor: String,
+    /// 替谁做的。
+    pub on_behalf_of: String,
+    /// 谁按了确认键；没按就是 None。
+    pub confirmed_by: Option<String>,
+    pub capability: String,
+    pub args: Value,
+    pub result: Value,
+    pub summary: String,
+    pub effect: Effect,
+    /// 这条是撤销；指向被撤销的那条。
+    pub undo_of: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewEntry {
+    pub actor: String,
+    pub on_behalf_of: String,
+    pub confirmed_by: Option<String>,
+    pub capability: String,
+    pub args: Value,
+    pub result: Value,
+    pub summary: String,
+    pub effect: Effect,
+    pub undo_of: Option<i64>,
+}
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  actor TEXT NOT NULL,
+  on_behalf_of TEXT NOT NULL,
+  confirmed_by TEXT,
+  capability TEXT NOT NULL,
+  args TEXT NOT NULL,
+  result TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  effect TEXT NOT NULL,
+  undo_of INTEGER
+);
+CREATE TABLE IF NOT EXISTS grants (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  principal TEXT NOT NULL,
+  capability TEXT NOT NULL,
+  standing INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grant_uses (
+  grant_id INTEGER NOT NULL,
+  ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS facts (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  key TEXT NOT NULL,
+  value TEXT NOT NULL
+);
+";
+
+fn now() -> String {
+    chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+impl Store {
+    pub fn open(path: &str) -> Result<Self> {
+        let conn = Connection::open(path).with_context(|| format!("打不开 {path}"))?;
+        conn.execute_batch(SCHEMA)?;
+        Ok(Store {
+            conn: Mutex::new(conn),
+        })
+    }
+
+    pub fn in_memory() -> Result<Self> {
+        Self::open(":memory:")
+    }
+
+    // ---- 账本 ----
+
+    pub fn append(&self, e: NewEntry) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ledger (ts, actor, on_behalf_of, confirmed_by, capability, args, result, summary, effect, undo_of)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                now(),
+                e.actor,
+                e.on_behalf_of,
+                e.confirmed_by,
+                e.capability,
+                e.args.to_string(),
+                e.result.to_string(),
+                e.summary,
+                e.effect.as_str(),
+                e.undo_of,
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// 最近 n 条，新的在前。
+    pub fn recent(&self, n: usize) -> Result<Vec<Entry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY id DESC LIMIT ?1"))?;
+        let rows = stmt.query_map(params![n as i64], row_to_entry)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 最近一条在世界上留了痕迹、还没被撤销的记录。
+    pub fn last_effectful(&self) -> Result<Option<Entry>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "{SELECT} WHERE l.effect != 'none' AND l.undo_of IS NULL
+               AND NOT EXISTS (SELECT 1 FROM ledger u WHERE u.undo_of = l.id)
+             ORDER BY l.id DESC LIMIT 1"
+        );
+        Ok(conn.query_row(&sql, [], row_to_entry).optional()?)
+    }
+
+    pub fn get(&self, id: i64) -> Result<Option<Entry>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!("{SELECT} WHERE l.id = ?1");
+        Ok(conn.query_row(&sql, params![id], row_to_entry).optional()?)
+    }
+
+    // ---- 权限 ----
+
+    /// 给某个主体一条权限。`standing` 为真是常设，否则只能用一次。
+    pub fn grant(&self, principal: &str, capability: &str, standing: bool) -> Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO grants (ts, principal, capability, standing) VALUES (?1, ?2, ?3, ?4)",
+            params![now(), principal, capability, standing as i64],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// 有没有可用的权限。有就返回 Some(是否常设)；一次性的会被这次用掉。
+    pub fn use_grant(&self, principal: &str, capability: &str) -> Result<Option<bool>> {
+        let conn = self.conn.lock().unwrap();
+        let found: Option<(i64, bool)> = conn
+            .query_row(
+                "SELECT g.id, g.standing FROM grants g
+                 WHERE g.principal = ?1 AND g.capability = ?2
+                   AND (g.standing = 1 OR NOT EXISTS (SELECT 1 FROM grant_uses u WHERE u.grant_id = g.id))
+                 ORDER BY g.id DESC LIMIT 1",
+                params![principal, capability],
+                |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
+            )
+            .optional()?;
+        if let Some((id, standing)) = found {
+            if !standing {
+                conn.execute(
+                    "INSERT INTO grant_uses (grant_id, ts) VALUES (?1, ?2)",
+                    params![id, now()],
+                )?;
+            }
+            return Ok(Some(standing));
+        }
+        Ok(None)
+    }
+
+    // ---- 事实 ----
+
+    pub fn remember(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO facts (ts, key, value) VALUES (?1, ?2, ?3)",
+            params![now(), key, value],
+        )?;
+        Ok(())
+    }
+
+    /// 每个 key 最新的值。
+    pub fn facts(&self) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT key, value FROM facts WHERE id IN (SELECT MAX(id) FROM facts GROUP BY key) ORDER BY key",
+        )?;
+        let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+}
+
+const SELECT: &str = "SELECT l.id, l.ts, l.actor, l.on_behalf_of, l.confirmed_by, l.capability, l.args, l.result, l.summary, l.effect, l.undo_of FROM ledger l";
+
+fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
+    let args: String = r.get(6)?;
+    let result: String = r.get(7)?;
+    let effect: String = r.get(9)?;
+    Ok(Entry {
+        id: r.get(0)?,
+        ts: r.get(1)?,
+        actor: r.get(2)?,
+        on_behalf_of: r.get(3)?,
+        confirmed_by: r.get(4)?,
+        capability: r.get(5)?,
+        args: serde_json::from_str(&args).unwrap_or(Value::Null),
+        result: serde_json::from_str(&result).unwrap_or(Value::Null),
+        summary: r.get(8)?,
+        effect: Effect::parse(&effect),
+        undo_of: r.get(10)?,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn entry(cap: &str, effect: Effect) -> NewEntry {
+        NewEntry {
+            actor: "agent:wick".into(),
+            on_behalf_of: "user:test".into(),
+            confirmed_by: None,
+            capability: cap.into(),
+            args: json!({}),
+            result: json!({}),
+            summary: cap.into(),
+            effect,
+            undo_of: None,
+        }
+    }
+
+    #[test]
+    fn ledger_is_append_only_and_undo_is_a_row() {
+        let s = Store::in_memory().unwrap();
+        let a = s.append(entry("light.set", Effect::Reversible)).unwrap();
+        let _q = s.append(entry("flight.search", Effect::None)).unwrap();
+        // 最近一条留了痕迹的是灯，不是查询。
+        assert_eq!(s.last_effectful().unwrap().unwrap().id, a);
+        // 撤销是新的一行。
+        let mut u = entry("light.set", Effect::Reversible);
+        u.undo_of = Some(a);
+        s.append(u).unwrap();
+        assert!(s.last_effectful().unwrap().is_none());
+        assert_eq!(s.recent(10).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn one_time_grant_is_used_once_standing_is_not() {
+        let s = Store::in_memory().unwrap();
+        assert_eq!(s.use_grant("agent:wick", "flight.search").unwrap(), None);
+        s.grant("agent:wick", "flight.search", false).unwrap();
+        assert_eq!(
+            s.use_grant("agent:wick", "flight.search").unwrap(),
+            Some(false)
+        );
+        assert_eq!(s.use_grant("agent:wick", "flight.search").unwrap(), None);
+        s.grant("agent:wick", "flight.search", true).unwrap();
+        assert_eq!(
+            s.use_grant("agent:wick", "flight.search").unwrap(),
+            Some(true)
+        );
+        assert_eq!(
+            s.use_grant("agent:wick", "flight.search").unwrap(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn facts_keep_latest_value() {
+        let s = Store::in_memory().unwrap();
+        s.remember("city", "Beijing").unwrap();
+        s.remember("city", "Singapore").unwrap();
+        assert_eq!(
+            s.facts().unwrap(),
+            vec![("city".to_string(), "Singapore".to_string())]
+        );
+    }
+}

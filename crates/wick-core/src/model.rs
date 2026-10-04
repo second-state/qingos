@@ -1,0 +1,46 @@
+//! 推理接口。大脑只认这一个 trait，后面接谁都行。
+
+use crate::config::ModelCfg;
+use crate::types::{ToolCall, ToolSpec};
+use anyhow::{bail, Result};
+use async_trait::async_trait;
+use std::sync::Arc;
+
+pub mod mock;
+pub mod openai;
+
+/// 对话里的一条消息。内部表示，不绑定任何厂商的格式。
+#[derive(Debug, Clone)]
+pub enum Message {
+    System(String),
+    User(String),
+    Assistant {
+        text: Option<String>,
+        tool_calls: Vec<ToolCall>,
+    },
+    /// 一个工具调用的结果，content 是 JSON 文本。
+    Tool {
+        call_id: String,
+        content: String,
+    },
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModelReply {
+    pub text: Option<String>,
+    pub tool_calls: Vec<ToolCall>,
+}
+
+#[async_trait]
+pub trait Model: Send + Sync {
+    fn name(&self) -> String;
+    async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
+}
+
+pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
+    match cfg.backend.as_str() {
+        "mock" => Ok(Arc::new(mock::MockModel)),
+        "openai" => Ok(Arc::new(openai::OpenAiModel::new(cfg)?)),
+        other => bail!("不认识的模型后端：{other}（可选 mock / openai）"),
+    }
+}

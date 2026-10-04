@@ -1,0 +1,56 @@
+//! 把各部分接起来。设备进程只需要：造一条总线，登记能力，选模型，起运行时。
+
+use crate::bus::Bus;
+use crate::capability::Registry;
+use crate::config::Config;
+use crate::guard::Guard;
+use crate::mind::Mind;
+use crate::model::Model;
+use crate::presence::Presence;
+use crate::store::Store;
+use anyhow::Result;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::task::JoinHandle;
+
+pub struct Runtime {
+    pub bus: Bus,
+    pub store: Arc<Store>,
+    pub guard: Arc<Guard>,
+    pub presence: Presence,
+    mind: Option<Mind>,
+}
+
+impl Runtime {
+    pub fn new(cfg: Config, model: Arc<dyn Model>, registry: Registry, bus: Bus) -> Result<Self> {
+        let store = Arc::new(Store::open(&cfg.storage.path)?);
+        let presence = Presence::new(bus.clone());
+        let guard = Arc::new(Guard::new(
+            registry,
+            store.clone(),
+            presence.clone(),
+            Duration::from_secs(cfg.guard.confirm_timeout_secs),
+        ));
+        let mind = Mind::new(
+            cfg,
+            model,
+            guard.clone(),
+            store.clone(),
+            presence.clone(),
+            bus.clone(),
+        );
+        Ok(Runtime {
+            bus,
+            store,
+            guard,
+            presence,
+            mind: Some(mind),
+        })
+    }
+
+    /// 让大脑开始听。只能调一次。
+    pub fn spawn(&mut self) -> JoinHandle<()> {
+        let mind = self.mind.take().expect("大脑已经在跑了");
+        tokio::spawn(mind.run())
+    }
+}

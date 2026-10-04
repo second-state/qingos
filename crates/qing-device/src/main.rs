@@ -86,7 +86,7 @@ fn banner(cfg: &Config, model: &str, procs: &[Arc<qing_mcp::McpProcess>]) {
         _ => String::new(),
     };
     println!(
-        "{}qing{} · 设备「{}」 · 模型 {} · 账本 {}{}",
+        "{}擎 qing{} · 设备「{}」 · 模型 {} · 账本 {}{}",
         BOLD, RESET, cfg.device.name, model, cfg.storage.path, boot
     );
     if !procs.is_empty() {

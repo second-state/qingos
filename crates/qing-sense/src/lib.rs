@@ -68,3 +68,11 @@ impl Models {
 
 /// 耳朵用的采样率。
 pub const SAMPLE_RATE: u32 = 16_000;
+
+/// 交叉编到 aarch64 静态链接时，gcc-cross 的 libstdc++.a 带着 NLS，异常文案要 `gettext`，
+/// 而链接顺序里没人给它。我们不翻译，原样返回就是。只在那个组合下存在，别处不碰。
+#[cfg(all(target_arch = "aarch64", target_feature = "crt-static"))]
+#[no_mangle]
+pub extern "C" fn gettext(msgid: *const std::ffi::c_char) -> *const std::ffi::c_char {
+    msgid
+}

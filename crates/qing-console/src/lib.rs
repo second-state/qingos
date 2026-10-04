@@ -7,6 +7,7 @@
 //! 不回显；网页上的三个键算不算实体键由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
 mod http;
+pub mod ota;
 mod page;
 
 use anyhow::{Context, Result};
@@ -39,6 +40,13 @@ pub struct Deps {
     pub model: Arc<ModelSlot>,
     pub procs: Vec<ProcInfo>,
     pub bridge: Option<String>,
+}
+
+impl Deps {
+    /// 让设备说一句（升级的进度）。
+    fn presence_say(&self, text: &str) {
+        self.bus.emit(Event::Say(text.to_string()));
+    }
 }
 
 pub struct Console {
@@ -317,6 +325,38 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Notice { source, text });
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/ota") => {
+            // 升级：从网址拿新系统写进另一个槽。慢（下载几十 MB），做完再回。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let url = body["url"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if url.is_empty() {
+                return Response::json(json!({"ok":false,"error":"要 url"}))
+                    .status(400)
+                    .write(&mut sock)
+                    .await;
+            }
+            inner.deps.presence_say("开始升级，别断电。");
+            let r = match ota::upgrade(&url).await {
+                Ok(m) => {
+                    inner.deps.presence_say(&m);
+                    json!({"ok":true,"message":m,"slot":ota::current_slot()})
+                }
+                Err(e) => {
+                    let m = format!("升级没成：{e:#}");
+                    inner.deps.presence_say(&m);
+                    json!({"ok":false,"error":m})
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/reboot") => {
+            inner.deps.bus.emit(Event::Reboot);
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
         ("POST", "/api/channel") => {
             // 消息通道：Bark 的 key 或 ntfy 的话题。只进设备上的记忆，不进配置文件、不进代码。
             let body: Value = req.json().unwrap_or(Value::Null);
@@ -413,6 +453,8 @@ fn state(inner: &Inner) -> Value {
         "senses": cfg.senses.enabled,
         "bridge": inner.deps.bridge,
         "keys": cfg.console.keys,
+        "slot": ota::current_slot(),
+        "esp": std::path::Path::new("/boot/efi/loader/entries").is_dir(),
         "procs": inner.deps.procs,
         "capabilities": cfg.capabilities.iter().map(|c| json!({"name":c.name,"network":c.network,"memory_mb":c.memory_mb})).collect::<Vec<_>>(),
     })

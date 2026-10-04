@@ -72,6 +72,10 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 人和 agent 都是这台设备的使用者，agent 可以不止一个。`qing.toml` 里 `[[agent]]` 装一个：有名字（账本里 `agent:旅行助手`）、自己的规矩、能用的能力清单。清单是守门人拦的，不是提示里说说——模型就算想调别的工具也过不去。叫它的名字就是找它：「让旅行助手查下周去东京的航班」→ 「旅行助手要联网查航班，允许吗」——权限按名字各记各的，给了它不等于给了别人；「让旅行助手点外卖」→ 「旅行助手不能点外卖并付款」。
 
+### 升级：自己写进另一个槽
+
+启动分区（systemd-boot 的 ESP）上两个槽 a、b。控制台「系统」里填一个网址（下面有 `SHA256SUMS`、`Image`、`initramfs.cpio.gz`），擎拿下来校验、写进不在用的那个槽，启动项带三次机会，默认改成它，重启试。新系统起来 20 秒没崩，`qing-init` 把计数去掉；崩三次 systemd-boot 自己退回。板子上的内核、initramfs 都在 ESP 上，所以升级就是几个文件。QEMU 里用一块 FAT 替身走通了这一套（起来、算成功、升级、改默认）。
+
 ### 状态盘：重启还在
 
 账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qing-init` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
@@ -163,4 +167,4 @@ docs/ARCHITECTURE.md   设计说明
 - 更多真能力：真航班（要找个数据源）；ESP32-CAM 的草稿在 `firmware/qing-eye`，等板子。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
 - **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
-- 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、OTA、功耗。
+- 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、功耗。

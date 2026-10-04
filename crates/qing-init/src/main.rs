@@ -38,6 +38,7 @@ fn main() {
     mount_data_disk();
     mount_state_disk();
     seed_state();
+    mount_esp();
     own_devices();
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
@@ -45,6 +46,13 @@ fn main() {
         "qing-init · PID 1 · 文件系统挂好 · 开机 {:.2} 秒",
         uptime().unwrap_or_else(|| t0.elapsed().as_secs_f64())
     ));
+
+    // 这次启动算不算成功：运行时跑满 20 秒没退就算。systemd-boot 的试次数计数靠这个清零，
+    // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
+    std::thread::spawn(|| {
+        sleep(Duration::from_secs(20));
+        bless_boot();
+    });
 
     loop {
         say(&format!("起 {RUNTIME}"));
@@ -59,6 +67,15 @@ fn main() {
         match wait_for(child) {
             Exit::Clean => {
                 say("运行时说关机。再见。");
+                poweroff();
+            }
+            Exit::Reboot => {
+                say("运行时说重启。");
+                sync();
+                let _ = nix::mount::umount(ESP_DIR);
+                let _ = nix::mount::umount("/var/qing");
+                sleep(Duration::from_millis(200));
+                let _ = reboot(RebootMode::RB_AUTOBOOT);
                 poweroff();
             }
             Exit::Crashed(why) => {
@@ -198,6 +215,81 @@ fn seed_state() {
     }
 }
 
+/// ESP（启动分区，FAT）：找里面有 loader/entries 的那块，挂到 /boot/efi，可写。升级和“这次启动算成功”都要它。
+/// 板子上是 eMMC 的第 67 个分区，QEMU 里是 /dev/vdc。没有就算了（开发机上的 QEMU 不一定给）。
+const ESP_DIR: &str = "/boot/efi";
+
+fn mount_esp() {
+    let _ = fs::create_dir_all(ESP_DIR);
+    for dev in block_devices() {
+        if !is_fat(&dev) {
+            continue;
+        }
+        if mount(
+            Some(dev.as_str()),
+            ESP_DIR,
+            Some("vfat"),
+            MsFlags::MS_NOATIME | MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
+            Some("utf8,shortname=mixed"),
+        )
+        .is_err()
+        {
+            continue;
+        }
+        if Path::new(ESP_DIR).join("loader/entries").is_dir() {
+            say(&format!("启动分区 {dev} 挂到 {ESP_DIR}"));
+            return;
+        }
+        let _ = nix::mount::umount(ESP_DIR);
+    }
+}
+
+/// FAT 的引导扇区：0x36 处 "FAT12/16"，或 0x52 处 "FAT32"，末尾 55 AA。
+fn is_fat(dev: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = File::open(dev) else {
+        return false;
+    };
+    let mut b = [0u8; 512];
+    if f.read_exact(&mut b).is_err() || b[510] != 0x55 || b[511] != 0xAA {
+        return false;
+    }
+    &b[0x52..0x57] == b"FAT32" || &b[0x36..0x39] == b"FAT"
+}
+
+/// systemd-boot 的试次数：启动项叫 `qing-a+3.conf` 的，每试一次改一次名（`qing-a+2-1.conf`……），
+/// 我们起来了就把计数去掉（改回 `qing-a.conf`），它就不再倒数。哪个槽在 /proc/cmdline 的 qing.slot 里。
+fn bless_boot() {
+    let entries = Path::new(ESP_DIR).join("loader/entries");
+    if !entries.is_dir() {
+        return;
+    }
+    let slot = fs::read_to_string("/proc/cmdline")
+        .ok()
+        .and_then(|c| {
+            c.split_whitespace()
+                .find_map(|kv| kv.strip_prefix("qing.slot=").map(str::to_string))
+        })
+        .unwrap_or_else(|| "a".into());
+    let prefix = format!("qing-{slot}+");
+    let Ok(dir) = fs::read_dir(&entries) else {
+        return;
+    };
+    for e in dir.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if name.starts_with(&prefix) && name.ends_with(".conf") {
+            let good = entries.join(format!("qing-{slot}.conf"));
+            match fs::rename(e.path(), &good) {
+                Ok(()) => {
+                    sync();
+                    say(&format!("这次启动算成功了：{name} → qing-{slot}.conf"));
+                }
+                Err(err) => say(&format!("记不下“启动成功”：{err}")),
+            }
+        }
+    }
+}
+
 /// /dev 下的块设备：虚拟盘、U 盘、eMMC 分区。
 fn block_devices() -> Vec<String> {
     let mut v = Vec::new();
@@ -260,6 +352,8 @@ fn spawn_runtime(console: &File) -> std::io::Result<std::process::Child> {
 
 enum Exit {
     Clean,
+    /// 退出码 3：运行时要重启（升级之后）。
+    Reboot,
     Crashed(String),
 }
 
@@ -269,6 +363,7 @@ fn wait_for(child: std::process::Child) -> Exit {
     loop {
         match waitpid(Pid::from_raw(-1), Some(WaitPidFlag::empty())) {
             Ok(WaitStatus::Exited(pid, 0)) if pid == mine => return Exit::Clean,
+            Ok(WaitStatus::Exited(pid, 3)) if pid == mine => return Exit::Reboot,
             Ok(WaitStatus::Exited(pid, code)) if pid == mine => {
                 return Exit::Crashed(format!("退出码 {code}"))
             }

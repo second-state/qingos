@@ -22,7 +22,7 @@ LOG=$OUT/boot.log
 TOKEN="hello-from-host-$$-$(date +%s)"
 MSG_LOG=$OUT/messages.log
 rm -f "$MSG_LOG"
-TOKEN=$TOKEN MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8765 &
+TOKEN=$TOKEN MSG_LOG=$MSG_LOG OTA_DIR=$OUT/ota python3 image/fakeweb.py 8765 &
 HTTP_PID=$!
 trap 'kill $HTTP_PID $MCU_PID 2>/dev/null' EXIT
 sleep 1
@@ -87,6 +87,8 @@ console_check() {
       "$CON/api/model"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"后天去上海的航班"}' "$CON/api/say"; echo
     sleep 4
+    # 升级：从假外网拿包写进槽 b
+    curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
     # 小屏：截一张图，看不是黑的
     python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
     sleep 1
@@ -105,9 +107,10 @@ PY
   } > "$CON_LOG" 2>&1
 }
 
-# 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。
+# 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。启动分区替身也拷一份。
 export QING_STATE=$OUT/smoke-state.img
 rm -f "$QING_STATE"; truncate -s 32M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state "$QING_STATE"
+if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
 
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
 feed | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
@@ -205,6 +208,19 @@ expect "你按键确认的"
 echo "== 关机"
 expect "运行时说关机"
 expect "Power down"
+echo "== 启动分区：这次启动算成功 + 升级写进另一个槽"
+expect "启动分区 /dev/vdc 挂到 /boot/efi"
+expect "这次启动算成功了：qing-a+2-1.conf → qing-a.conf"
+expect_con "升级写好了：2 个文件进了槽 b"
+if [ -n "${QING_ESP:-}" ]; then
+  if mdir -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -q "qing-b+3.conf" \
+     && mdir -i "$QING_ESP" ::/qing/b 2>/dev/null | grep -qi "initramfs" \
+     && mtype -i "$QING_ESP" ::/loader/loader.conf 2>/dev/null | grep -q "default qing-b\*"; then
+    echo "  ok   启动分区上有了 qing-b+3.conf、/qing/b/ 和 default qing-b*"
+  else
+    echo "  FAIL 启动分区上没看到升级的东西"; mdir -i "$QING_ESP" ::/loader/entries 2>&1 | tail -5; fail=1
+  fi
+fi
 echo "== 状态盘：重启之后账本还在"
 expect "状态盘 /dev/vdb 挂到 /var/qing"
 if grep -qF "点了咖啡，35 分钟到" "$LOG2" && grep -qF "状态盘 /dev/vdb" "$LOG2"; then
@@ -215,7 +231,7 @@ fi
 
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE" "${QING_ESP:-}"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

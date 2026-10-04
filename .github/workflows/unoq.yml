@@ -37,6 +37,8 @@ jobs:
           key: models-${{ hashFiles('image/sherpa/models.sh') }}
       - run: '[ -d image/out/models ] || image/sherpa/models.sh'
       - run: ARCH=arm64 image/build.sh
+      - name: 升级包的清单（控制台「升级」要它）
+        run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
         run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh
       - if: always()
@@ -53,4 +55,5 @@ jobs:
             image/out/unoq/qrb2210-arduino-imola.dtb
             image/out/unoq/initramfs.cpio.gz
             image/out/unoq/qing-data.squashfs
+            image/out/unoq/SHA256SUMS
             image/board/unoq/install.sh

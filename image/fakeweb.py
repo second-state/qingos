@@ -4,6 +4,7 @@
   GET  /hello.txt                 一行口令（环境变量 TOKEN），证明网络通
   GET  /geo/v1/search?name=X      假的 Open-Meteo 地名接口：北京、上海认识，别的说不认识
   GET  /weather/v1/forecast?...   假的 Open-Meteo 天气：永远晴，二十三度
+  GET  /ota/<文件>                 升级包：从 OTA_DIR 里给文件（SHA256SUMS、Image、initramfs.cpio.gz）
   POST /message                   收消息：正文追加到 MSG_LOG，回 200
   POST /anthropic/v1/messages     假的 Claude（Messages API 的样子）：说航班就调 flight.search，
                                   拿到工具结果就说一句话；x-api-key 记到 MSG_LOG 里，验 key 真的传到了
@@ -14,6 +15,7 @@ import json, os, sys, urllib.parse
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ.get("TOKEN", "hello")
+OTA_DIR = os.environ.get("OTA_DIR", "")
 MSG_LOG = os.environ.get("MSG_LOG", "/dev/null")
 CITIES = {
     "北京": (39.9042, 116.4074),
@@ -37,6 +39,13 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
+        if u.path.startswith("/ota/") and OTA_DIR:
+            name = os.path.basename(u.path)
+            path = os.path.join(OTA_DIR, name)
+            if os.path.isfile(path):
+                with open(path, "rb") as f:
+                    return self._send(200, f.read(), "application/octet-stream")
+            return self._send(404, "no such file\n", "text/plain")
         if u.path == "/hello.txt":
             return self._send(200, TOKEN + "\n", "text/plain")
         if u.path == "/geo/v1/search":

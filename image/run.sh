@@ -33,6 +33,9 @@ EXTRA=()
 # 数据盘：模型（只读）。状态盘：账本、设置、key（可写，重启还在）。
 [ -f "$OUT/qing-data.squashfs" ] && EXTRA+=(-drive "file=$OUT/qing-data.squashfs,if=virtio,format=raw,readonly=on")
 [ -f "$OUT/qing-state.img" ] && EXTRA+=(-drive "file=${QING_STATE:-$OUT/qing-state.img},if=virtio,format=raw")
+# 启动分区的替身（FAT）：验“这次启动算成功”和升级。
+SLOT=""
+[ -f "$OUT/qing-esp.img" ] && EXTRA+=(-drive "file=${QING_ESP:-$OUT/qing-esp.img},if=virtio,format=raw") && SLOT=" qing.slot=a"
 # 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
 EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
 # 小屏：virtio-gpu。没有窗口（-nographic），用 QEMU 的监视器截图看：
@@ -51,7 +54,7 @@ else
 fi
 # 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风；
 # QING_CAP_ENV="K=V K2=V2" 给每个能力进程加环境变量（smoke.sh 用它把天气、消息指到宿主机的假服务器）。
-APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE"
+APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE$SLOT"
 for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。

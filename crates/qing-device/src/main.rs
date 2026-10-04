@@ -203,6 +203,28 @@ async fn main() -> Result<()> {
     let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
     let mind = rt.spawn();
 
+    // 重启：总线上有人说 Reboot，就退出并带个记号（退出码 3），init 看到就重启而不是关机。
+    let reboot = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let reboot = reboot.clone();
+        let bus2 = bus.clone();
+        let mut rx = bus.subscribe();
+        tokio::spawn(async move {
+            loop {
+                match rx.recv().await {
+                    Ok(Event::Reboot) => {
+                        reboot.store(true, std::sync::atomic::Ordering::SeqCst);
+                        println!("{DIM}要重启了{RESET}");
+                        bus2.emit(Event::Quit);
+                        break;
+                    }
+                    Ok(Event::Quit) | Err(RecvError::Closed) => break,
+                    _ => {}
+                }
+            }
+        });
+    }
+
     match &args.script {
         Some(path) => run_script(path, &bus, &store).await?,
         None => run_stdin(bus.clone(), store.clone()).await,
@@ -210,6 +232,9 @@ async fn main() -> Result<()> {
 
     let _ = mind.await;
     let _ = render.await;
+    if reboot.load(std::sync::atomic::Ordering::SeqCst) {
+        std::process::exit(3);
+    }
     Ok(())
 }
 
@@ -334,6 +359,10 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
         }
         "/quit" | "/q" => {
             bus.emit(Event::Quit);
+            return false;
+        }
+        "/reboot" => {
+            bus.emit(Event::Reboot);
             return false;
         }
         s if s.starts_with('#') => {}

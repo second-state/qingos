@@ -120,6 +120,17 @@ th { color: var(--dim); font-weight: 600; }
   <h2>网络</h2>
   <div class="card"><div id="net"></div><div class="hint">现在是有线 / QEMU 的用户态网络；Wi‑Fi 配置下一步做。</div></div>
 
+  <h2>系统</h2>
+  <div class="card">
+    <div class="meta" id="sysNow"></div>
+    <div class="row">
+      <input id="otaUrl" type="text" placeholder="升级包的网址，下面要有 SHA256SUMS、Image、initramfs.cpio.gz">
+      <button id="otaBtn">升级</button>
+      <button id="rebootBtn">重启</button>
+    </div>
+    <div class="hint" id="otaHint">升级写进另一个槽，下次开机试它；起不来三次自动退回。</div>
+  </div>
+
   <h2>进程</h2>
   <div class="card"><table id="procs"><thead><tr><th>种类</th><th>名字</th><th>pid</th><th>隔离</th><th>网络</th></tr></thead><tbody></tbody></table></div>
 
@@ -183,6 +194,8 @@ async function loadState() {
   $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
   $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
   $('#net').textContent = s.net || '没有用设备自己的 DHCP（开发机上走系统的）';
+  $('#sysNow').textContent = '现在在槽 ' + s.slot + (s.esp ? '，启动分区已挂上，可以升级' : '，没挂启动分区（QEMU 里没给，或者板子上没找到），不能升级');
+  $('#otaBtn').disabled = !s.esp;
   $('#channelNow').textContent = (s.channel.has_url ? '已配好' : '还没配') + '，收件人叫「' + s.channel.to + '」';
   $('#chTo').placeholder = s.channel.to;
   $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');
@@ -230,6 +243,20 @@ $('#chBtn').onclick = async () => {
   $('#chUrl').value = '';
   $('#chHint').textContent = r.ok ? ('存好了' + (r.restart ? '，重启设备后生效' : '')) : ('没存成：' + r.error);
   loadState();
+};
+
+$('#otaBtn').onclick = async () => {
+  const url = $('#otaUrl').value.trim(); if (!url) return;
+  $('#otaHint').textContent = '升级中，别断电…'; $('#otaBtn').disabled = true;
+  const r = await api('/api/ota', {url});
+  $('#otaHint').textContent = r.ok ? r.message + '。点「重启」试新的。' : r.error;
+  $('#otaBtn').disabled = false;
+};
+let rebootArmed = 0;
+$('#rebootBtn').onclick = async () => {
+  if (Date.now() - rebootArmed < 5000) { $('#rebootBtn').textContent = '重启中…'; await api('/api/reboot', {}); return; }
+  rebootArmed = Date.now(); $('#rebootBtn').textContent = '再点一次就重启';
+  setTimeout(() => { $('#rebootBtn').textContent = '重启'; }, 5000);
 };
 
 let es;

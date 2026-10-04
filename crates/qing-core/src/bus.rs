@@ -25,6 +25,8 @@ pub enum Event {
     Near(bool),
     /// 外设报的事：门口的摄像头说“有人”。source 是谁报的，text 是念出来的话。
     Notice { source: String, text: String },
+    /// 重启（升级之后）。设备进程退出时带个记号，init 看到就重启而不是关机。
+    Reboot,
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。

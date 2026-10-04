@@ -84,6 +84,26 @@ fi
 echo "== 内核"
 image/get-kernel.sh "$OUT"
 
+if [ "${ARCH:-}" != arm64 ]; then
+  # 启动分区的替身（QEMU 不从它启动，只用来验“这次启动算成功”和升级）：FAT，systemd-boot 的目录结构，
+  # 槽 a 里放现在的内核和 initramfs，启动项故意带着试次数（qing-a+2-1.conf），开机 20 秒后 init 会把它改好。
+  # 升级包放在 image/out/ota/，smoke.sh 用假外网把它递给虚拟机。
+  echo "== 启动分区替身（FAT）+ 升级包"
+  ESP=$OUT/qing-esp.img
+  rm -f "$ESP"; truncate -s 64M "$ESP"; mkfs.vfat -F 32 -n QING-ESP "$ESP" >/dev/null
+  mmd -i "$ESP" ::/loader ::/loader/entries ::/qing ::/qing/a
+  printf 'timeout 3\ndefault qing-a*\n' > "$OUT/loader.conf"
+  printf 'title      擎 qing（a）\nlinux      /qing/a/Image\ninitrd     /qing/a/initramfs.cpio.gz\noptions    console=ttyS0,115200 init=/init qing.slot=a\n' > "$OUT/qing-a+2-1.conf"
+  mcopy -i "$ESP" "$OUT/loader.conf" ::/loader/loader.conf
+  mcopy -i "$ESP" "$OUT/qing-a+2-1.conf" ::/loader/entries/qing-a+2-1.conf
+  mcopy -i "$ESP" "$OUT/vmlinuz" ::/qing/a/Image
+  mcopy -i "$ESP" "$OUT/initramfs.cpio.gz" ::/qing/a/initramfs.cpio.gz
+  rm -f "$OUT/loader.conf" "$OUT/qing-a+2-1.conf"
+  mkdir -p "$OUT/ota"
+  cp "$OUT/vmlinuz" "$OUT/ota/Image"; cp "$OUT/initramfs.cpio.gz" "$OUT/ota/"
+  ( cd "$OUT/ota" && sha256sum Image initramfs.cpio.gz > SHA256SUMS )
+fi
+
 echo "== 产物"
 if [ "${ARCH:-}" = arm64 ]; then
   ls -lh "$OUT/Image" "$OUT"/*.dtb "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'

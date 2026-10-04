@@ -73,6 +73,27 @@ lsblk
 | USB 声卡 | `感官进程：pid ...`，说「你好小擎」 | 要先交叉编 sherpa-onnx（`image/sherpa/build.sh` 的 aarch64 版，待做）；没有就退回打字 |
 | 语音模型 | 放在 U 盘上的 `qing-data.squashfs`（init 会试 `/dev/sda`） | — |
 
+## 以后怎么更新：擎自己升级
+
+装好之后就不用再进出厂系统了。做好新的包（CI 的 `qing-unoq` 那个 zip 解开，或者 `ARCH=arm64 image/build.sh` 的
+`image/out/unoq/`），在电脑上开个 HTTP 服务，控制台「系统」里填地址点「升级」：
+
+```sh
+cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
+python3 -m http.server 8000          # 然后控制台里填 http://<电脑的地址>:8000/
+```
+
+擎把文件拿下来、校验、写进启动分区**另一个槽**（a ↔ b），启动项带三次机会（`qing-b+3.conf`），默认改成它；
+点「重启」试新的。新系统起来 20 秒没崩，init 把计数去掉；崩三次，systemd-boot 自己退回老槽。
+账本和设置在状态盘上，和槽没关系。`curl` 也行：
+
+```sh
+curl -X POST http://<擎>/api/ota -H 'X-Qing-Code: <口令>' -d '{"url":"http://<电脑>:8000"}'
+curl -X POST http://<擎>/api/reboot -H 'X-Qing-Code: <口令>'
+```
+
+这一套在 QEMU 里用一块 FAT 替身验过（`image/smoke.sh`）；板子上的 systemd-boot 真的按计数退回，要上板看一次。
+
 ## 接线
 
 - **Qwiic**：Modulino Pixels（灯环）、Buttons（A/B/C）、Distance 串起来。

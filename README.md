@@ -113,6 +113,9 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 ```sh
 cargo run --bin qing -- --script demo.txt --db :memory:   # 按脚本演示
 cargo run --bin qing                                        # 自己对它说话
+cargo build -p agenda && ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
+QING_CALENDAR_URL=https://… cargo run --bin qing -- --app apps/agenda   # 多装一个 app（日程）跑；怎么写 app 看 docs/APP.md
+cargo run --bin qing -- app check apps/agenda               # 检查一个 app 的清单和声明
 cargo test                                                  # 单元测试 + 四件事 + 跨进程 MCP
 ```
 

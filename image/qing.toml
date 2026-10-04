@@ -42,6 +42,12 @@ near_cm = 80             # 距离传感器报的数小于这个就算“有人�
 enabled = true                       # 小屏：可选的脸。QEMU 里是 virtio-gpu；没屏的设备关掉或者不带 screen 特性编
 device = "/dev/dri/card0"
 
+# 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
+[rhythm]
+quiet_from = ""        # 比如 "22:30"
+quiet_to   = ""        # 比如 "07:00"
+hold_while_talking = true
+
 [console]
 enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上

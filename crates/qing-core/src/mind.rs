@@ -64,6 +64,8 @@ impl Mind {
             String,
             std::collections::VecDeque<std::time::Instant>,
         > = Default::default();
+        // 免打扰时段、人正在说话时攒下的卡。
+        let mut held: std::collections::VecDeque<crate::card::Card> = Default::default();
         self.presence.ring(RingState::Idle);
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
         {
@@ -79,7 +81,7 @@ impl Mind {
         }
         loop {
             match rx.recv().await {
-                // app 推来的卡：按节奏放。静音时只画不念。
+                // app 推来的卡：按节奏放。一小时超了上限先不放；免打扰时段和人说话的时候攒着；静音时只画不念。
                 Ok(Event::Pushed(card)) => {
                     let limit = self
                         .cfg
@@ -103,10 +105,20 @@ impl Mind {
                         continue;
                     }
                     q.push_back(std::time::Instant::now());
-                    if muted {
-                        self.bus.emit(Event::Card(card));
+                    let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
+                    if quiet || (awake && self.cfg.rhythm.hold_while_talking) {
+                        held.push_back(card);
                     } else {
-                        self.presence.card(card);
+                        self.release(card, muted);
+                    }
+                }
+                // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来。
+                Ok(Event::Tick(_)) => {
+                    let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
+                    if !quiet && !awake {
+                        while let Some(card) = held.pop_front() {
+                            self.release(card, muted);
+                        }
                     }
                 }
                 Ok(Event::Wake(_)) => {
@@ -277,6 +289,15 @@ impl Mind {
         }
         if let Err(e) = self.think(t, agent, &me, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
+        }
+    }
+
+    /// 放一张 app 推的卡：静音只画不念。
+    fn release(&self, card: crate::card::Card, muted: bool) {
+        if muted {
+            self.bus.emit(Event::Card(card));
+        } else {
+            self.presence.card(card);
         }
     }
 

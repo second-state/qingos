@@ -17,6 +17,7 @@ pub struct Config {
     pub bridge: BridgeCfg,
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
+    pub rhythm: RhythmCfg,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
@@ -403,6 +404,42 @@ impl Default for ModelCfg {
     }
 }
 
+/// 系统节奏：app 主动推的卡什么时候放。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct RhythmCfg {
+    /// 免打扰时段，"22:30" 到 "07:00"（跨夜也行）。空着就没有。攒着的卡时段一过一起放。
+    pub quiet_from: String,
+    pub quiet_to: String,
+    /// 人正在说话（追问窗口里）时先攒着，说完再放。
+    pub hold_while_talking: bool,
+}
+
+impl Default for RhythmCfg {
+    fn default() -> Self {
+        RhythmCfg {
+            quiet_from: String::new(),
+            quiet_to: String::new(),
+            hold_while_talking: true,
+        }
+    }
+}
+
+impl RhythmCfg {
+    /// 现在在免打扰时段里吗。
+    pub fn is_quiet(&self, now: chrono::NaiveTime) -> bool {
+        let parse = |s: &str| chrono::NaiveTime::parse_from_str(s.trim(), "%H:%M").ok();
+        let (Some(from), Some(to)) = (parse(&self.quiet_from), parse(&self.quiet_to)) else {
+            return false;
+        };
+        if from <= to {
+            now >= from && now < to
+        } else {
+            now >= from || now < to
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct GuardCfg {
@@ -589,5 +626,25 @@ impl Default for ScreenCfg {
                 "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".into(),
             ],
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quiet_hours_wrap_midnight() {
+        let r = RhythmCfg {
+            quiet_from: "22:30".into(),
+            quiet_to: "07:00".into(),
+            hold_while_talking: true,
+        };
+        let t = |h, m| chrono::NaiveTime::from_hms_opt(h, m, 0).unwrap();
+        assert!(r.is_quiet(t(23, 0)));
+        assert!(r.is_quiet(t(3, 0)));
+        assert!(!r.is_quiet(t(7, 0)));
+        assert!(!r.is_quiet(t(12, 0)));
+        assert!(!RhythmCfg::default().is_quiet(t(3, 0)));
     }
 }

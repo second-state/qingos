@@ -13,6 +13,7 @@ path = "src/bin/qing-cap.rs"
 qing-core = { path = "../../crates/qing-core" }
 qing-mcp = { path = "../../crates/qing-mcp" }
 qing-net = { path = "../../crates/qing-net" }
+qing-app = { path = "../../crates/qing-app" }
 reqwest = { version = "0.12", default-features = false }
 tokio.workspace = true
 serde_json.workspace = true

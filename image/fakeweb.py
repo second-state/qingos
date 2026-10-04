@@ -4,6 +4,7 @@
   GET  /hello.txt                 一行口令（环境变量 TOKEN），证明网络通
   GET  /geo/v1/search?name=X      假的 Open-Meteo 地名接口：北京、上海认识，别的说不认识
   GET  /weather/v1/forecast?...   假的 Open-Meteo 天气：永远晴，二十三度
+  GET  /calendar.ics              假的日历：今天 10:00 产品周会、14:00 和小明、18:00 接孩子，外加一条“十分钟后”的（验提醒）
   GET  /ota/<文件>                 升级包：从 OTA_DIR 里给文件（SHA256SUMS、Image、initramfs.cpio.gz）
   POST /message                   收消息：正文追加到 MSG_LOG，回 200
   POST /anthropic/v1/messages     假的 Claude（Messages API 的样子）：说航班就调 flight.search，
@@ -11,7 +12,7 @@
 
   python3 image/fakeweb.py 8765
 """
-import json, os, sys, urllib.parse
+import json, os, sys, urllib.parse, datetime
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 TOKEN = os.environ.get("TOKEN", "hello")
@@ -22,6 +23,29 @@ CITIES = {
     "上海": (31.2304, 121.4737),
     "深圳": (22.5431, 114.0579),
 }
+
+
+def calendar_ics():
+    """本地时间写成 TZID 形式（app 当本地时间解析），所以不用管虚拟机的时区。"""
+    now = datetime.datetime.now().replace(second=0, microsecond=0)
+    soon = now + datetime.timedelta(minutes=10)
+    today = now.strftime("%Y%m%d")
+    tomorrow = (now + datetime.timedelta(days=1)).strftime("%Y%m%d")
+    def ev(start, end, summary, loc=None):
+        lines = ["BEGIN:VEVENT", "DTSTART;TZID=Asia/Shanghai:" + start, "DTEND;TZID=Asia/Shanghai:" + end, "SUMMARY:" + summary]
+        if loc:
+            lines.append("LOCATION:" + loc)
+        lines.append("END:VEVENT")
+        return lines
+    lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//qing fakeweb//"]
+    lines += ev(today + "T100000", today + "T110000", "产品周会", "会议室 A")
+    lines += ev(today + "T140000", today + "T143000", "和小明对需求")
+    lines += ev(today + "T180000", today + "T183000", "接孩子")
+    lines += ev(soon.strftime("%Y%m%dT%H%M%S"), (soon + datetime.timedelta(minutes=30)).strftime("%Y%m%dT%H%M%S"), "站会", "线上")
+    lines += ev(tomorrow + "T093000", tomorrow + "T103000", "牙医", "口腔门诊")
+    lines += ["BEGIN:VEVENT", "DTSTART;VALUE=DATE:" + tomorrow, "SUMMARY:交房租", "END:VEVENT"]
+    lines.append("END:VCALENDAR")
+    return "\r\n".join(lines) + "\r\n"
 
 
 class H(BaseHTTPRequestHandler):
@@ -48,6 +72,8 @@ class H(BaseHTTPRequestHandler):
             return self._send(404, "no such file\n", "text/plain")
         if u.path == "/hello.txt":
             return self._send(200, TOKEN + "\n", "text/plain")
+        if u.path == "/calendar.ics":
+            return self._send(200, calendar_ics(), "text/calendar; charset=utf-8")
         if u.path == "/geo/v1/search":
             name = q.get("name", [""])[0]
             if name in CITIES:

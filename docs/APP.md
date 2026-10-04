@@ -25,25 +25,28 @@ app 能：声明能力、意图、设置项、简报、订阅事件；返回卡�
 
 ```toml
 [app]
-name    = "agenda"                # 进程名、账本里的名字、卡上的"谁发的"。工具都叫 agenda.*
-version = "0.1.0"
-summary = "日程：从你的日历取今天明天的安排，开会前提醒"
-command = "bin/agenda"            # 相对这个目录。系统起它，MCP 挂在 stdio
-network = true                    # 要不要网。false 的进程根本看不到网卡
-memory_mb = 64
+name        = "agenda"            # 进程名、账本里的名字、卡上的"谁发的"。工具都叫 agenda.*
+title       = "日程"
+version     = "0.1.0"
+description = "从你的日历取今天明天的安排，开会前提醒"
+command     = "bin/agenda"        # 相对这个目录。系统起它，MCP 挂在 stdio
+network     = true                # 要不要网。false 的进程根本看不到网卡
+memory_mb   = 64
 
 # 想收哪些系统事件（没写就一个都收不到）：
-#   tick.minute  每分钟一次（主动提醒靠它）
-#   near         有人走近 / 走开
-#   wake         听到唤醒词
-subscribe = ["tick.minute"]
+#   tick    每分钟一次（主动提醒靠它）
+#   near    有人走近 / 走开
+#   notice  外设报的事
+#   mute    静音开关
+events = ["tick"]
+pushes_per_hour = 6               # 主动推卡的上限，超了系统先不放
 
-# 可选：随 app 来的领域 agent。有自己的身份（agent:日程助手）和白名单，默认只能用自家能力
+# 可选：随 app 来的领域 agent。有自己的身份（agent:日程助手）和白名单；tools 不写就是 agenda.* 全部
 # [[agent]]
 # name    = "日程助手"
 # aliases = ["日程"]
 # prompt  = "你管日程。……"
-# tools   = ["agenda.today", "agenda.find"]
+# tools   = ["agenda.list", "agenda.find"]
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由进程在 `tools/list` 里声明——代码是唯一的来源，清单只管身份、进程和权限。
@@ -142,16 +145,16 @@ app 不自己存配置文件，不自己做设置页。
 清单里 `subscribe` 的事件会以通知的形式进你的进程：
 
 ```json
-{ "jsonrpc": "2.0", "method": "notifications/qing/event", "params": { "kind": "tick.minute", "at": "2026-10-05T09:50:00+08:00" } }
+{ "jsonrpc": "2.0", "method": "notifications/qing/event", "params": { "kind": "tick", "at": "2026-10-05T09:50:00+08:00" } }
 ```
 
 你想主动给人看一样东西（开会前十分钟）就反向发一条通知：
 
 ```json
-{ "jsonrpc": "2.0", "method": "notifications/qing/card", "params": { "card": { "kind": "notice", "body": "十分钟后产品周会", "spoken": "十分钟后产品周会。" } } }
+{ "jsonrpc": "2.0", "method": "notifications/qing/card", "params": { "kind": "notice", "body": "十分钟后产品周会", "spoken": "十分钟后产品周会。" } }
 ```
 
-系统决定什么时候、要不要给人看：静音时只画不念；免打扰时段攒着；一个 app 一天推太多会被静默并记账。
+系统决定什么时候、要不要给人看：静音时只画不念；一个 app 一小时超过 `pushes_per_hour` 张就先不放（免打扰时段、攒着晚点放，之后做）。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
 ## 用 `qing-app` 框架写（Rust）
@@ -159,24 +162,21 @@ app 不自己存配置文件，不自己做设置页。
 ```rust
 use qing_app::prelude::*;
 
-struct Today;
+struct List;
 
 #[async_trait]
-impl Capability for Today {
+impl Capability for List {
     fn spec(&self) -> ToolSpec {
-        ToolSpec {
-            name: "agenda.today".into(),
-            description: "联网查今天的日程".into(),
-            parameters: json!({ "type": "object", "properties": {} }),
-            risk: Risk::Remote,
-            preview: Some("联网查日程".into()),
-            intents: vec![Intent::with("今天 有什么 安排", json!({ "day": "今天" }))],
-            settings: vec![SettingSpec::secret("QING_CALENDAR_URL", "日历地址", "iCal 私密链接")],
-            briefing: true,
-        }
+        ToolSpec::new("agenda.list", "联网查日程", json!({ "type": "object", "properties": { "day": { "type": "string" } } }))
+            .risk(Risk::Remote)
+            .preview("联网查日程")
+            .intent_with("今天 有什么 安排", json!({ "day": "今天" }))
+            .setting(SettingSpec::secret("QING_CALENDAR_URL", "日历地址", "iCal 私密链接"))
+            .briefing()
     }
     async fn call(&self, args: Value) -> Result<Outcome> {
-        let events = fetch(std::env::var("QING_CALENDAR_URL")?).await?;
+        let text = qing_app::http()?.get(std::env::var("QING_CALENDAR_URL")?).send().await?.text().await?;
+        let events = parse(&text);
         let card = Card::list("agenda", "今天", items(&events), spoken(&events));
         Ok(Outcome::with_card(json!({ "events": events }), format!("查了今天的日程：{} 个安排", events.len()), Effect::None, card))
     }
@@ -185,23 +185,27 @@ impl Capability for Today {
 #[tokio::main]
 async fn main() -> Result<()> {
     qing_app::run(|app| {
-        app.add(Today);
-        // 订阅的事件在 app.events() 上收；主动推卡用 app.push(card)
+        app.add(List);
+        // 订阅的事件在 app.events() 上收（Event::Tick 这类）；主动推卡用 app.push(card)
     })
     .await
 }
 ```
 
-`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
+`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好；`qing_app::http()` 是联网用的客户端（走底座自己的 DNS）；
+`qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
 
 ## 本地调试
 
 ```sh
+cargo build -p agenda && ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
 qing app check apps/agenda        # 读清单、起进程、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
-qing --app apps/agenda            # 开发机模拟器里多装这一个 app，终端里直接跟它说话
+qing --app apps/agenda            # 开发机模拟器里多装这一个 app，终端里直接跟它说话（样板 app 也在）
+QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 QING_ 开头的环境变量会原样传给 app 进程
 ```
 
-`check` 会把每个能力的声明打成一张表，意图对不上、预览里引用了不存在的参数、`ask` 卡、名字不带前缀，都会红。
+`check` 会把每个能力的声明打成一张表：名字不带前缀、意图句式写错、预览里引用了不存在的参数、不可逆没有预览、
+设置项的 kind 不对、简报能力有必填参数，都会红。
 
 ## 装到设备上
 
@@ -211,7 +215,7 @@ qing --app apps/agenda            # 开发机模拟器里多装这一个 app，�
 qing app install <目录或 .tar.gz 或 URL>     # 校验清单、拷进去、下次开机起
 ```
 
-装的时候人要点头的：要不要网、订阅哪些事件、带不带 agent。以后有签名和商店，格式不变。
+第一版只会拷目录（`/var/qing/apps/<name>`），下次开机起。装的时候人要点头的（要不要网、订阅哪些事件、带不带 agent）、签名、商店，格式不变，之后做。
 
 ## 不用 Rust：直接说 MCP
 

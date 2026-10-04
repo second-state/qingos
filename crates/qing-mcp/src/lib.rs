@@ -12,6 +12,6 @@ pub mod isolate;
 pub mod senses;
 pub mod server;
 
-pub use client::{connect_all, McpProcess, RemoteCapability};
+pub use client::{connect_all, connect_into, McpProcess, RemoteCapability};
 pub use senses::SenseProcess;
 pub use server::serve;

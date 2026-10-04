@@ -26,7 +26,7 @@ TOKEN=$TOKEN MSG_LOG=$MSG_LOG OTA_DIR=$OUT/ota python3 image/fakeweb.py 8765 &
 HTTP_PID=$!
 trap 'kill $HTTP_PID $MCU_PID 2>/dev/null' EXIT
 sleep 1
-export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_URL=http://10.0.2.2:8765/geo QING_MESSAGE_URL=http://10.0.2.2:8765/message QING_MESSAGE_KIND=bark"
+export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_URL=http://10.0.2.2:8765/geo QING_MESSAGE_URL=http://10.0.2.2:8765/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://10.0.2.2:8765/calendar.ics"
 
 # 模拟 MCU：连到 QEMU 第二个串口的 socket。两次确认都从它那头按键，不走终端的 /a /b；
 # 最后拨一下静音开关、报一次“有人走近”。
@@ -38,7 +38,7 @@ mcu() {
   # 等 QEMU 把 socket 建出来
   for _ in $(seq 100); do [ -S "$OUT/mcu.sock" ] && break; sleep 0.2; done
   "$MCU_SIM" --socket "$OUT/mcu.sock" --script \
-    "wait idle;wait needsyou;press B;wait idle;wait needsyou;sleep 3000;press A;wait idle;mute 1;sleep 800;mute 0;sleep 500;dist 42;sleep 500;dist 300;wait needsyou;press B;wait idle;wait needsyou;sleep 1000;press A;sleep 60000" \
+    "wait idle;wait needsyou;press B;wait idle;wait needsyou;sleep 3000;press A;wait idle;mute 1;sleep 800;mute 0;sleep 500;dist 42;sleep 500;dist 300;wait needsyou;press B;wait idle;wait needsyou;press B;wait idle;wait needsyou;sleep 1000;press A;sleep 60000" \
     2> "$MCU_LOG"
 }
 mcu &
@@ -60,6 +60,7 @@ feed() {
   printf '好\n';                sleep 4      # MCU 那头按 A
   printf '撤销\n';              sleep 2
   printf '你刚才做了什么\n';      sleep 4      # 这段时间 MCU 拨静音、报距离
+  printf '今天有什么安排\n';      sleep 5      # 第一个 app（日程）：MCU 那头按 B
   printf '上海明天天气怎么样\n';   sleep 5      # 真能力：MCU 那头按 B
   printf '给小明发消息说我晚点到\n'; sleep 6    # 不可逆：MCU 那头按 A
   console_check                 # 宿主机上用 curl 走一遍控制台
@@ -158,8 +159,8 @@ fi
 echo "== 整台机器只有我们的进程"
 expect "/init"
 expect "/bin/qing --config /etc/qing.toml"
-expect "/bin/qing-cap light"
-expect "/bin/qing-cap order"
+expect "/apps/light/bin/light"
+expect "/apps/order/bin/order"
 expect "/qing/light"            # cgroup
 echo "== 桥：MCU 在第二个串口上"
 if [ "$OUT" = image/out ]; then expect "桥：/dev/ttyS1，115200 波特"; else expect "桥：/dev/hvc0，115200 波特"; fi
@@ -172,6 +173,8 @@ else
   echo "  FAIL MCU 那头没对上（看 $MCU_LOG）"; fail=1
 fi
 echo "== 真能力：天气（Open-Meteo 的接口，这里是假服务器）、发消息（webhook）"
+expect "要联网查日程，允许吗"
+expect "产品周会"
 expect "要联网查天气，允许吗"
 expect "上海现在晴，二十三度；今天大致晴，十六到二十六度；明天小雨，十二到二十度，可能下雨。"
 expect "给小明发消息：我晚点到，确认吗？按确认键。"
@@ -194,7 +197,7 @@ expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
 expect_con '"key":"QING_HOME_CITY","kind":"text","label":"家在哪个城市","set":true,"value":"杭州"'
-expect_con '"capability":"flight.search"'
+expect_con '"capability":"flight.*"'
 expect "灯 → 50%"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"
 expect_con '"model":"anthropic:claude-haiku-4-5-20251001"'

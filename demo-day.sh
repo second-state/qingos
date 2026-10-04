@@ -3,7 +3,8 @@
 # 假模型、假外网（image/fakeweb.py 冒充天气和消息通道），不花钱不联网。
 set -uo pipefail
 cd "$(dirname "$0")"
-cargo build --quiet --bin qing
+cargo build --quiet --bin qing --bin agenda
+mkdir -p apps/agenda/bin && ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
 OUT=image/out; mkdir -p "$OUT"
 MSG_LOG=$OUT/day-messages.log; rm -f "$MSG_LOG"
 MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8767 & WEB=$!
@@ -11,14 +12,16 @@ trap 'kill $WEB 2>/dev/null' EXIT
 sleep 0.5
 LOG=$OUT/day.log
 QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
-QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark \
-  timeout 90 target/debug/qing --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
+QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
+  timeout 200 target/debug/qing --app apps/agenda --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect() { if grep -qF -- "$1" "$LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
-echo "== 07:00 早上好 → 简报（第一次联网要允许）"
+echo "== 07:00 早上好 → 简报：日程 + 天气（第一次联网要允许）"
+expect "要联网查日程，允许吗"
 expect "要联网查天气，允许吗"
 expect "早上好，dragon。"
+expect "上午十点产品周会"
 expect "北京现在晴，二十三度"
 echo "== 07:05 调灯 → 本地闭环"
 expect "灯 → 30%"
@@ -28,6 +31,9 @@ expect "要联网查航班，允许吗"
 expect "下周去东京最早一班C A 一三零二"
 expect "最便宜的两班是M U 五一零二一千四百二十块，C A 一三零二一千六百八十块"
 expect "提醒：去机场（三十分钟后）"
+echo "== 09:35 日程 app：第二个能力不再问；明天"
+expect "站会，今天"
+expect "明天两个安排：全天交房租，上午九点半牙医。"
 echo "== 09:30 多 agent：旅行助手自己的身份和权限"
 expect "旅行助手要联网查航班，允许吗"
 expect "后天去上海最早一班C A 一三零二"
@@ -39,6 +45,8 @@ expect "你的航空里程有二万三千四百五十。"
 echo "== 12:00 门口有人 → 外设接入"
 expect "script：门口有人"
 expect "◆ 门口有人"
+echo "== 12:05 日程 app 自己推卡：开会前提醒"
+expect "分钟后站会，在线上。"
 echo "== 18:00 上次那家 → 本机记忆 + 实体键"
 expect "点一份麻辣烫并付款，确认吗？按确认键。"
 expect "下单了，麻辣烫"

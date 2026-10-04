@@ -1,0 +1,16 @@
+[package]
+name = "qing-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "qing · 写 app 的框架：填声明和 call，剩下的（MCP 进程、事件、推卡）它接"
+
+[dependencies]
+qing-core = { path = "../qing-core" }
+qing-mcp = { path = "../qing-mcp" }
+qing-net = { path = "../qing-net" }
+reqwest = { version = "0.12", default-features = false }
+tokio.workspace = true
+serde_json.workspace = true
+async-trait.workspace = true
+anyhow.workspace = true

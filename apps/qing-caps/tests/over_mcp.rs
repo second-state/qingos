@@ -14,6 +14,9 @@ fn proc_spec(name: &str) -> CapProcess {
         network: false,
         uid: None,
         env: Default::default(),
+        events: vec![],
+        pushes_per_hour: 6,
+        dir: None,
     }
 }
 

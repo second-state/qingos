@@ -83,10 +83,17 @@ impl Default for AppSection {
 impl AppManifest {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("app.toml");
-        let text = std::fs::read_to_string(&path).with_context(|| format!("读不了 {}", path.display()))?;
-        let m: AppManifest = toml::from_str(&text).with_context(|| format!("{} 格式不对", path.display()))?;
+        let text =
+            std::fs::read_to_string(&path).with_context(|| format!("读不了 {}", path.display()))?;
+        let m: AppManifest =
+            toml::from_str(&text).with_context(|| format!("{} 格式不对", path.display()))?;
         let a = &m.app;
-        if a.name.is_empty() || !a.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        if a.name.is_empty()
+            || !a
+                .name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
             anyhow::bail!("{}：name 只能是字母数字和 _ -，不能空", path.display());
         }
         if a.command.is_empty() {
@@ -94,7 +101,10 @@ impl AppManifest {
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
-                anyhow::bail!("{}：不认识的事件 {e}（只有 tick / near / notice / mute）", path.display());
+                anyhow::bail!(
+                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute）",
+                    path.display()
+                );
             }
         }
         Ok(m)
@@ -130,13 +140,27 @@ impl Config {
     pub fn resolve_apps(&mut self) -> Vec<String> {
         let mut notes = Vec::new();
         let mut found: Vec<(String, CapProcess)> = Vec::new();
-        let mut dirs: Vec<std::path::PathBuf> = self.apps.iter().map(|a| std::path::PathBuf::from(&a.path)).collect();
+        let mut dirs: Vec<std::path::PathBuf> = self
+            .apps
+            .iter()
+            .map(|a| std::path::PathBuf::from(&a.path))
+            .collect();
         // 没写就是出厂的 /apps 和后装的 /var/qing/apps。
         let default_dirs = ["/apps".to_string(), "/var/qing/apps".to_string()];
-        let scan: &[String] = if self.apps_dirs.is_empty() { &default_dirs } else { &self.apps_dirs };
+        let scan: &[String] = if self.apps_dirs.is_empty() {
+            &default_dirs
+        } else {
+            &self.apps_dirs
+        };
         for d in scan {
-            let Ok(rd) = std::fs::read_dir(d) else { continue };
-            let mut subs: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join("app.toml").is_file()).collect();
+            let Ok(rd) = std::fs::read_dir(d) else {
+                continue;
+            };
+            let mut subs: Vec<_> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.join("app.toml").is_file())
+                .collect();
             subs.sort();
             dirs.extend(subs);
         }
@@ -165,6 +189,18 @@ impl Config {
                 self.capabilities.push(proc_);
             }
         }
+        // 配置里只给了默认 env、却没有对应 app 目录的：没法起，跳过。
+        self.capabilities.retain(|c| {
+            if c.command.is_empty() {
+                notes.push(format!(
+                    "{}：配置里有它的默认设置，但没找到这个 app（/apps/{} 或 /var/qing/apps/{}）",
+                    c.name, c.name, c.name
+                ));
+                false
+            } else {
+                true
+            }
+        });
         notes
     }
 }
@@ -194,6 +230,8 @@ impl Default for NetCfg {
 #[derive(Debug, Clone, Deserialize)]
 pub struct CapProcess {
     pub name: String,
+    /// 可执行文件。配置里可以不写：只给出厂默认 env，命令由 app 目录的清单来。
+    #[serde(default)]
     pub command: String,
     #[serde(default)]
     pub args: Vec<String>,
@@ -449,7 +487,14 @@ pub struct AgentCfg {
 impl AgentCfg {
     pub fn allows(&self, tool: &str) -> bool {
         self.tools.iter().any(|t| {
-            t == tool || t.strip_suffix(".*").map(|p| tool.strip_prefix(p).map(|r| r.starts_with('.')).unwrap_or(false)).unwrap_or(false)
+            t == tool
+                || t.strip_suffix(".*")
+                    .map(|p| {
+                        tool.strip_prefix(p)
+                            .map(|r| r.starts_with('.'))
+                            .unwrap_or(false)
+                    })
+                    .unwrap_or(false)
         })
     }
 }

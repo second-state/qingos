@@ -196,15 +196,17 @@ impl Store {
 
     /// 有没有可用的权限。有就返回 Some(是否常设)；一次性的会被这次用掉。
     pub fn use_grant(&self, principal: &str, capability: &str) -> Result<Option<bool>> {
+        // 常设的授权是给整个 app 的（`agenda.*`）：允许过"联网查日程"，"几点开会"就不再问。
+        let app_wide = format!("{}.*", capability.split('.').next().unwrap_or(capability));
         let conn = self.conn.lock().unwrap();
         let found: Option<(i64, bool)> = conn
             .query_row(
                 "SELECT g.id, g.standing FROM grants g
-                 WHERE g.principal = ?1 AND g.capability = ?2
+                 WHERE g.principal = ?1 AND g.capability IN (?2, ?3)
                    AND NOT EXISTS (SELECT 1 FROM grant_revocations r WHERE r.grant_id = g.id)
                    AND (g.standing = 1 OR NOT EXISTS (SELECT 1 FROM grant_uses u WHERE u.grant_id = g.id))
                  ORDER BY g.id DESC LIMIT 1",
-                params![principal, capability],
+                params![principal, capability, app_wide],
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()?;

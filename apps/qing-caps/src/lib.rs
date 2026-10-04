@@ -17,7 +17,7 @@
 //! 换一套 App，系统一行不用改。
 
 pub mod real;
-pub mod spoken;
+pub use qing_app::spoken;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;

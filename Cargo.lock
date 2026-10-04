@@ -19,6 +19,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "366ffbaa4442f4684d91e2cd7c5ea7c4ed8add41959a31447066e279e432b618"
 
 [[package]]
+name = "agenda"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "qing-app",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -898,6 +910,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "qing-app"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "qing-core",
+ "qing-mcp",
+ "qing-net",
+ "reqwest",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "qing-bridge"
 version = "0.1.0"
 dependencies = [
@@ -913,6 +939,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "qing-app",
  "qing-core",
  "qing-mcp",
  "qing-net",

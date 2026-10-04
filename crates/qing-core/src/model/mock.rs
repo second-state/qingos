@@ -21,11 +21,24 @@ impl Model for MockModel {
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
-        // 上一条是工具结果：念能力建议的话；没有就不说。
-        if let Some(Message::Tool { content, .. }) = messages.last() {
-            let v: Value = serde_json::from_str(content).unwrap_or(Value::Null);
+        // 上一条是工具结果：念能力建议的话；几个结果连着（简报）就都念；没有就不说。
+        if let Some(Message::Tool { .. }) = messages.last() {
+            let spoken: Vec<String> = messages
+                .iter()
+                .rev()
+                .take_while(|m| matches!(m, Message::Tool { .. }))
+                .filter_map(|m| match m {
+                    Message::Tool { content, .. } => {
+                        narrate(&serde_json::from_str(content).unwrap_or(Value::Null))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
             return Ok(ModelReply {
-                text: narrate(&v),
+                text: (!spoken.is_empty()).then(|| spoken.join("")),
                 tool_calls: vec![],
             });
         }

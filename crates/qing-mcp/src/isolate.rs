@@ -33,6 +33,11 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
         .env_clear()
         .env("PATH", "/bin")
         .kill_on_drop(true);
+    // 开发机上 `QING_HOME_CITY=北京 cargo run` 这种写法也该传到 app 进程里；设备上环境里没有这些，不影响。
+    // 清单和控制台里设的（extra_env）优先。
+    for (k, v) in std::env::vars().filter(|(k, _)| k.starts_with("QING_") && k != "QING_DNS") {
+        cmd.env(k, v);
+    }
     for (k, v) in &spec.extra_env {
         cmd.env(k, v);
     }

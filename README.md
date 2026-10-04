@@ -158,12 +158,15 @@ crates/
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画，灯环、状态、一两行字
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
+  qing-app/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
 apps/
-  qing-caps/     参考应用：四个样板能力 + 两个真的（天气、发消息）。系统不认它们的词，换一套系统不用改
+  agenda/        第一个 app：日程（iCal 链接 → 今天明天的安排、简报、开会前提醒）
+  light/ timer/ flight/ order/ miles/ weather/ message/   七个参考 app，各自一个 app.toml，代码共用 qing-caps
+  qing-caps/     七个参考 app 的代码（一个二进制，省镜像体积）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
-docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）
+docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/APP.md 怎么开发一个 app
 ```
 
 ## 下一步

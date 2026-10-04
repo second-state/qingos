@@ -6,3 +6,4 @@
 .env
 image/out/
 image/out/test/
+apps/*/bin/

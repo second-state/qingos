@@ -155,8 +155,10 @@ crates/
   qing-net/      底座里的网络：ifconfig（ioctl）、dhcp、dns，reqwest 用它解析
   qing-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
   qing-device/   设备进程 qing：灯环和按键的终端界面
+  qing-app/      写 app 的框架（docs/APP.md）
 apps/
-  qing-caps/     参考应用（不是系统的一部分）：light, timer, flight, order, miles, weather, message；bin/qing-cap 把一个挂成进程
+  agenda/        第一个 app：日程
+  <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qing-caps）
 image/           build.sh 做镜像，get-kernel.sh 编内核，kernel.config 内核配置，run.sh 开机，smoke.sh 验收
 docs/            这份文档
 qing.toml        开发机配置样例

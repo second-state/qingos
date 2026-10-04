@@ -154,7 +154,13 @@ impl Guard {
                         Key::B => true,
                         Key::Cancel(why) => return Performed::Denied(why.into()),
                     };
-                    if let Err(e) = self.store.grant(&actor.id(), &spec.name, standing) {
+                    // "以后都行"给的是这个 app 的远端可逆那一档，不是这一个能力；"这一次"只给这一个。
+                    let scope = if standing {
+                        format!("{}.*", spec.name.split('.').next().unwrap_or(&spec.name))
+                    } else {
+                        spec.name.clone()
+                    };
+                    if let Err(e) = self.store.grant(&actor.id(), &scope, standing) {
                         return Performed::Failed(e.to_string());
                     }
                     if !standing {

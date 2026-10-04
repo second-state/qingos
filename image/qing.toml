@@ -56,56 +56,16 @@ aliases = ["小旅"]
 prompt = "你管出行：航班、天气、里程。别的不归你。"
 tools = ["flight.search", "weather.get", "miles.check"]
 
-# 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
+# app：出厂的在 /apps/<name>/（清单 app.toml 说怎么起、要不要网），后装的在 /var/qing/apps/。
+# 运行时开机扫这两个目录，每个 app 一个进程：各自一个 Linux 用户，cgroup 限内存，不要网络的看不到网卡。
+# 这里只写出厂的默认设置（环境变量），别的按清单来。
 [[capability]]
-name = "light"
-command = "/bin/qing-cap"
-args = ["light"]
-memory_mb = 32
-
-[[capability]]
-name = "timer"
-command = "/bin/qing-cap"
-args = ["timer"]
-memory_mb = 32
-
-[[capability]]
-name = "flight"
-command = "/bin/qing-cap"
-args = ["flight"]
-memory_mb = 64
-network = true
-
-[[capability]]
-name = "order"
-command = "/bin/qing-cap"
-args = ["order"]
-memory_mb = 64
-network = true
-
-[[capability]]
-name = "miles"                 # 样板：“用你的账户”这件事本身，每次都要允许
-command = "/bin/qing-cap"
-args = ["miles"]
-memory_mb = 32
-network = true
-
-# 下面两个是真的。
-[[capability]]
-name = "weather"               # Open-Meteo，不要 key
-command = "/bin/qing-cap"
-args = ["weather"]
-memory_mb = 64
-network = true
+name = "weather"
 env = { QING_HOME_CITY = "北京" }   # 不说城市就查这里
 
 [[capability]]
-name = "message"               # 发消息：不可逆，按键才发
-command = "/bin/qing-cap"
-args = ["message"]
-memory_mb = 64
-network = true
-# 发到哪：任何收 POST 的地址。最省事的是 ntfy.sh——手机装 ntfy，订阅一个话题，这里填 https://ntfy.sh/<话题>。
-# 没配就发不了（会说“没配消息通道”）。smoke.sh 里通过内核命令行 qing.cap_env 指到宿主机的假服务器。
+name = "message"
+# 发到哪：任何收 POST 的地址。最省事的是 ntfy.sh——手机装 ntfy，订阅一个话题，控制台「app 设置」里填 https://ntfy.sh/<话题>。
+# 没配就发不了。smoke.sh 里通过内核命令行 qing.cap_env 指到宿主机的假服务器。
 env = { QING_MESSAGE_TO = "你的手机" }
-# env = { QING_MESSAGE_URL = "https://ntfy.sh/qing-dragon", QING_MESSAGE_TO = "你的手机" }
+

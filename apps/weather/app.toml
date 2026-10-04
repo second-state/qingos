@@ -1,0 +1,9 @@
+# 参考 app「天气」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/weather 是指向它的链接。
+[app]
+name        = "weather"
+title       = "天气"
+version     = "0.1.0"
+description = "Open-Meteo 查天气，不要 key；早上简报"
+command     = "bin/weather"
+network     = true
+memory_mb   = 64

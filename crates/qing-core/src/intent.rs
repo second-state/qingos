@@ -42,6 +42,37 @@ pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
     None
 }
 
+/// 句式写得对不对：槽的类型认不认识、两个槽不能挨着、不能只有一个吃掉整句的 text 槽。
+pub fn check_pattern(p: &str) -> Result<(), String> {
+    let pieces = parse_pattern(p);
+    if pieces.is_empty() {
+        return Err("空句式".into());
+    }
+    let mut prev_slot = false;
+    let mut lits = 0;
+    for piece in &pieces {
+        match piece {
+            Piece::Lit(_) => {
+                lits += 1;
+                prev_slot = false;
+            }
+            Piece::Slot { name, kind } => {
+                if !["percent", "number", "duration", "word", "text"].contains(&kind.as_str()) {
+                    return Err(format!("槽 {{{name}:{kind}}} 的类型不认识（percent / number / duration / word / text）"));
+                }
+                if prev_slot {
+                    return Err(format!("槽 {{{name}}} 前面紧挨着另一个槽，中间要有字面"));
+                }
+                prev_slot = true;
+            }
+        }
+    }
+    if lits == 0 {
+        return Err("句式里没有一个字面，什么话都会对上".into());
+    }
+    Ok(())
+}
+
 fn normalize(text: &str) -> String {
     text.trim()
         .trim_end_matches(['。', '！', '？', '.', '!', '?', '，', ',', '吧', '呀', '啊'])

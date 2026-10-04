@@ -1,0 +1,9 @@
+# 参考 app「灯」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/light 是指向它的链接。
+[app]
+name        = "light"
+title       = "灯"
+version     = "0.1.0"
+description = "调房间灯的亮度（样板：本地可逆）"
+command     = "bin/light"
+network     = false
+memory_mb   = 32

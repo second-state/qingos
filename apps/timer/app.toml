@@ -1,0 +1,9 @@
+# 参考 app「计时」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/timer 是指向它的链接。
+[app]
+name        = "timer"
+title       = "计时"
+version     = "0.1.0"
+description = "倒计时、提醒（样板：本地可逆，到点推卡）"
+command     = "bin/timer"
+network     = false
+memory_mb   = 32

@@ -1,0 +1,9 @@
+# 参考 app「发消息」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/message 是指向它的链接。
+[app]
+name        = "message"
+title       = "发消息"
+version     = "0.1.0"
+description = "推送到手机：Bark / ntfy / 任何 webhook。不可逆"
+command     = "bin/message"
+network     = true
+memory_mb   = 64

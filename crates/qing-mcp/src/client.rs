@@ -73,9 +73,15 @@ impl McpProcess {
                         Err(_) => break,
                     };
                     let p = match &ev {
-                        Event::Tick(at) if wanted.iter().any(|w| w == "tick") => json!({ "kind": "tick", "at": at }),
-                        Event::Near(on) if wanted.iter().any(|w| w == "near") => json!({ "kind": "near", "on": on }),
-                        Event::Mute(on) if wanted.iter().any(|w| w == "mute") => json!({ "kind": "mute", "on": on }),
+                        Event::Tick(at) if wanted.iter().any(|w| w == "tick") => {
+                            json!({ "kind": "tick", "at": at })
+                        }
+                        Event::Near(on) if wanted.iter().any(|w| w == "near") => {
+                            json!({ "kind": "near", "on": on })
+                        }
+                        Event::Mute(on) if wanted.iter().any(|w| w == "mute") => {
+                            json!({ "kind": "mute", "on": on })
+                        }
                         Event::Notice { source, text } if wanted.iter().any(|w| w == "notice") => {
                             json!({ "kind": "notice", "source": source, "text": text })
                         }
@@ -308,6 +314,16 @@ pub async fn connect_all(
     bus: &Bus,
 ) -> Result<(Registry, Vec<Arc<McpProcess>>)> {
     let mut registry = Registry::new();
+    let running = connect_into(&mut registry, procs, bus).await?;
+    Ok((registry, running))
+}
+
+/// 同上，但登记到已有的登记簿里（开发机：样板在进程里跑，再加几个 app 进程）。
+pub async fn connect_into(
+    registry: &mut Registry,
+    procs: &[CapProcess],
+    bus: &Bus,
+) -> Result<Vec<Arc<McpProcess>>> {
     let mut running = Vec::new();
     for (i, spec) in procs.iter().enumerate() {
         let uid = spec.uid.unwrap_or(FIRST_UID + i as u32);
@@ -317,5 +333,5 @@ pub async fn connect_all(
         }
         running.push(p);
     }
-    Ok((registry, running))
+    Ok(running)
 }

@@ -12,10 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
+mod appcmd;
+
 struct Args {
     config: PathBuf,
     script: Option<PathBuf>,
     db: Option<String>,
+    /// 开发机上多装几个 app（目录里有 app.toml），各起一个进程。
+    apps: Vec<String>,
 }
 
 fn parse_args() -> Args {
@@ -23,6 +27,7 @@ fn parse_args() -> Args {
         config: PathBuf::from("qing.toml"),
         script: None,
         db: None,
+        apps: vec![],
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -30,8 +35,13 @@ fn parse_args() -> Args {
             "--config" => args.config = it.next().map(PathBuf::from).unwrap_or(args.config),
             "--script" => args.script = it.next().map(PathBuf::from),
             "--db" => args.db = it.next(),
+            "--app" => args.apps.extend(it.next()),
             "-h" | "--help" => {
-                println!("qing [--config qing.toml] [--script demo.txt] [--db qing.db]");
+                println!(
+                    "qing [--config qing.toml] [--script demo.txt] [--db qing.db] [--app 目录]…\n\
+                     qing app check <目录>      检查一个 app 的清单和声明\n\
+                     qing app install <目录>    装到设备上（下次开机起）"
+                );
                 std::process::exit(0);
             }
             _ => {}
@@ -42,10 +52,24 @@ fn parse_args() -> Args {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    // `qing app check/install …`：开发者的工具，不起设备。
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("app") {
+        return appcmd::run(&argv[2..]).await;
+    }
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;
     if let Some(db) = args.db {
         cfg.storage.path = db;
+    }
+    // 配置里没写能力进程：开发机，样板能力放在这个进程里跑。写了：设备，每个 app 一个进程。
+    let builtin = cfg.capabilities.is_empty() && cfg.apps.is_empty();
+    for dir in &args.apps {
+        cfg.apps
+            .push(qing_core::config::AppRef { path: dir.clone() });
+    }
+    for note in cfg.resolve_apps() {
+        println!("{DIM}app：{note}{RESET}");
     }
     // 测试钩子，走内核命令行：
     //   qing.mic=<wav>            用一个文件当麦克风
@@ -103,12 +127,13 @@ async fn main() -> Result<()> {
     // 能力进程的环境变量就从这里来，所以得在起它们之前。
     let store = Arc::new(Store::open(&cfg.storage.path)?);
     qing_console::overlay_settings(&mut cfg, &store);
-    // 设备上：每个能力一个进程，由我们起、我们隔离。开发机上没配就放在这个进程里跑。
-    let (registry, procs) = if cfg.capabilities.is_empty() {
-        (qing_caps::standard(&bus), Vec::new())
+    // 设备上：每个 app 一个进程，由我们起、我们隔离。开发机上没配就把样板放在这个进程里跑（再加 --app 的）。
+    let mut registry = if builtin {
+        qing_caps::standard(&bus)
     } else {
-        qing_mcp::connect_all(&cfg.capabilities, &bus).await?
+        qing_core::Registry::new()
     };
+    let procs = qing_mcp::connect_into(&mut registry, &cfg.capabilities, &bus).await?;
     let specs = registry.specs();
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {

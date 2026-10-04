@@ -25,7 +25,10 @@ mkdir -p "$OUT"
 ROOT=$OUT/rootfs
 
 # 感官进程要 sherpa-onnx 的静态库。板子那份还没交叉编出来的话，先不带耳朵和嘴（开机会退回打字）。
+# app：apps/<name>/ 里有 Cargo.toml 的是自己的二进制（agenda），没有的共用 qing-cap（七个样板）。
+APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
 PKGS="-p qing-init -p qing-device -p qing-caps"
+for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && PKGS="$PKGS -p $a"; done
 if [ -d "$SHERPA/lib" ]; then
   PKGS="$PKGS -p qing-sense"
 else
@@ -42,6 +45,16 @@ mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/qing}
 cp "target/$TARGET/release/qing-init" "$ROOT/init"
 cp "target/$TARGET/release/qing"      "$ROOT/bin/qing"
 cp "target/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
+# 出厂的 app：/apps/<name>/{app.toml,bin/<name>}。运行时开机扫这个目录（docs/APP.md）。
+for a in $APPS; do
+  mkdir -p "$ROOT/apps/$a/bin"
+  cp "apps/$a/app.toml" "$ROOT/apps/$a/"
+  if [ -f "apps/$a/Cargo.toml" ]; then
+    cp "target/$TARGET/release/$a" "$ROOT/apps/$a/bin/$a"
+  else
+    ln -sf /bin/qing-cap "$ROOT/apps/$a/bin/$a"
+  fi
+done
 case "$PKGS" in *qing-sense*) cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense" ;; esac
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh

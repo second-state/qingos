@@ -112,6 +112,11 @@ curl -X POST http://<擎>/api/reboot -H 'X-Qing-Code: <口令>'
 
 这一套在 QEMU 里用一块 FAT 替身验过（`image/smoke.sh`）；板子上的 systemd-boot 真的按计数退回，要上板看一次。
 
+## app 和触摸
+
+- 出厂的 app 在 initramfs 的 `/apps/<name>/`；后装的放状态分区 `/var/qing/apps/<name>/`（`qing app install <目录>`，或者 adb push 进去），开机扫目录各起一个进程。怎么写一个 app 看 `docs/APP.md`。
+- 触摸：扩展坞上接 USB 触摸屏（HID 多点触摸）就有，运行时直接读 `/dev/input/event*`，开机会打印 `触摸 /dev/input/eventN`。板子自带的屏和它的触摸芯片等上板再开。
+
 ## 接线
 
 - **Qwiic**：Modulino Pixels（灯环）、Buttons（A/B/C）、Distance 串起来。

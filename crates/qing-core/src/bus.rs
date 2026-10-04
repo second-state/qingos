@@ -27,6 +27,8 @@ pub enum Event {
     Notice { source: String, text: String },
     /// 重启（升级之后）。设备进程退出时带个记号，init 看到就重启而不是关机。
     Reboot,
+    /// 一张卡：能力的结果、守门人的问话。脸拿去画，灯 + 语音只念里面的 spoken（Say / Ask 另外发）。
+    Card(crate::card::Card),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。

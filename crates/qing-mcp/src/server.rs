@@ -90,7 +90,7 @@ async fn handle(registry: &Registry, method: &str, params: Value) -> Result<Valu
             match cap.call(args).await {
                 Ok(o) => Ok(json!({
                     "content": [{ "type": "text", "text": o.summary }],
-                    "structuredContent": { "result": o.result, "summary": o.summary, "effect": o.effect },
+                    "structuredContent": { "result": o.result, "summary": o.summary, "effect": o.effect, "card": o.card },
                     "isError": false
                 })),
                 Err(e) => Ok(json!({
@@ -113,7 +113,7 @@ async fn handle(registry: &Registry, method: &str, params: Value) -> Result<Valu
     }
 }
 
-/// MCP 的 tool 定义；我们的三样东西放在 `_meta.qing` 里。
+/// MCP 的 tool 定义；我们自己的几样（风险档、预览、意图、设置项、简报）放在 `_meta.qing` 里。
 pub fn tool_json(spec: &ToolSpec) -> Value {
     json!({
         "name": spec.name,
@@ -123,7 +123,10 @@ pub fn tool_json(spec: &ToolSpec) -> Value {
             "destructiveHint": spec.risk == Risk::Irreversible,
             "openWorldHint": spec.risk != Risk::Local
         },
-        "_meta": { "qing": { "risk": spec.risk, "preview": spec.preview } }
+        "_meta": { "qing": {
+            "risk": spec.risk, "preview": spec.preview,
+            "intents": spec.intents, "settings": spec.settings, "briefing": spec.briefing,
+        } }
     })
 }
 

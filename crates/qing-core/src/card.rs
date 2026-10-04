@@ -1,0 +1,265 @@
+//! 卡：App 和系统之间关于"给人看什么"的契约（docs/FACE.md）。
+//!
+//! 卡是结构化数据，不是像素。每张都能念出来（`spoken`），每张都带谁发的（`from`）。
+//! 长什么样是脸的事：灯 + 语音只念 spoken，手环画第一句，桌面终端全画。
+//! `ask` 只有守门人能发；别人发的在总线入口就会被丢掉。
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CardBody {
+    /// 一段话。
+    Text {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        body: String,
+    },
+    /// 几条：几班航班、几件事。
+    List {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        items: Vec<ListItem>,
+    },
+    /// 键值：天气的现在 / 今天 / 明天。
+    Kv {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        pairs: Vec<Pair>,
+    },
+    /// 一张图：门口的画面。data 是 base64，mime 是 image/jpeg 之类。
+    Image {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        mime: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caption: Option<String>,
+    },
+    /// 进度：计时还剩多久、升级到哪了。value 是 0..=1。
+    Progress {
+        title: String,
+        value: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// 外设报的事。
+    Notice { body: String },
+    /// 要人拿主意。系统专用。
+    Ask {
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        options: Vec<AskOption>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ListItem {
+    pub primary: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Pair {
+    pub k: String,
+    pub v: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AskOption {
+    /// A / B / C，对应三个实体键。
+    pub key: String,
+    pub label: String,
+}
+
+/// 一张卡：谁发的 + 内容 + 念出来的话。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Card {
+    /// 能力名或 agent 名。系统画在卡上，App 改不了（守门人会盖掉 App 自己写的）。
+    pub from: String,
+    #[serde(flatten)]
+    pub body: CardBody,
+    /// 念出来的话。屏上有的，一定能说。
+    pub spoken: String,
+}
+
+impl Card {
+    pub fn text(
+        from: impl Into<String>,
+        body: impl Into<String>,
+        spoken: impl Into<String>,
+    ) -> Card {
+        Card {
+            from: from.into(),
+            body: CardBody::Text {
+                title: None,
+                body: body.into(),
+            },
+            spoken: spoken.into(),
+        }
+    }
+
+    pub fn list(
+        from: impl Into<String>,
+        title: impl Into<String>,
+        items: Vec<ListItem>,
+        spoken: impl Into<String>,
+    ) -> Card {
+        Card {
+            from: from.into(),
+            body: CardBody::List {
+                title: Some(title.into()),
+                items,
+            },
+            spoken: spoken.into(),
+        }
+    }
+
+    pub fn kv(
+        from: impl Into<String>,
+        title: impl Into<String>,
+        pairs: Vec<(String, String)>,
+        spoken: impl Into<String>,
+    ) -> Card {
+        Card {
+            from: from.into(),
+            body: CardBody::Kv {
+                title: Some(title.into()),
+                pairs: pairs.into_iter().map(|(k, v)| Pair { k, v }).collect(),
+            },
+            spoken: spoken.into(),
+        }
+    }
+
+    pub fn notice(from: impl Into<String>, body: impl Into<String>) -> Card {
+        let body = body.into();
+        Card {
+            from: from.into(),
+            spoken: body.clone(),
+            body: CardBody::Notice { body },
+        }
+    }
+
+    /// 守门人问人：三个键的含义写在卡上。
+    pub fn ask(
+        title: impl Into<String>,
+        scope: Option<String>,
+        options: &[(&str, &str)],
+        spoken: impl Into<String>,
+    ) -> Card {
+        Card {
+            from: "qing".into(),
+            body: CardBody::Ask {
+                title: title.into(),
+                scope,
+                options: options
+                    .iter()
+                    .map(|(k, l)| AskOption {
+                        key: k.to_string(),
+                        label: l.to_string(),
+                    })
+                    .collect(),
+            },
+            spoken: spoken.into(),
+        }
+    }
+
+    pub fn is_ask(&self) -> bool {
+        matches!(self.body, CardBody::Ask { .. })
+    }
+
+    pub fn title(&self) -> Option<&str> {
+        match &self.body {
+            CardBody::Text { title, .. }
+            | CardBody::List { title, .. }
+            | CardBody::Kv { title, .. }
+            | CardBody::Image { title, .. } => title.as_deref(),
+            CardBody::Progress { title, .. } | CardBody::Ask { title, .. } => Some(title),
+            CardBody::Notice { .. } => None,
+        }
+    }
+
+    /// 给只能显示几行字的脸（手表、终端日志）：一行一条。
+    pub fn lines(&self) -> Vec<String> {
+        match &self.body {
+            CardBody::Text { body, .. } => vec![body.clone()],
+            CardBody::List { items, .. } => items
+                .iter()
+                .map(|i| match (&i.secondary, &i.badge) {
+                    (Some(s), Some(b)) => format!("{}  {s}  {b}", i.primary),
+                    (Some(s), None) => format!("{}  {s}", i.primary),
+                    (None, Some(b)) => format!("{}  {b}", i.primary),
+                    (None, None) => i.primary.clone(),
+                })
+                .collect(),
+            CardBody::Kv { pairs, .. } => {
+                pairs.iter().map(|p| format!("{}：{}", p.k, p.v)).collect()
+            }
+            CardBody::Image { caption, .. } => {
+                vec![caption.clone().unwrap_or_else(|| "（图）".into())]
+            }
+            CardBody::Progress { value, label, .. } => {
+                vec![format!(
+                    "{}%{}",
+                    (value * 100.0).round() as i32,
+                    label
+                        .as_deref()
+                        .map(|l| format!(" {l}"))
+                        .unwrap_or_default()
+                )]
+            }
+            CardBody::Notice { body } => vec![body.clone()],
+            CardBody::Ask { scope, options, .. } => {
+                let mut v = Vec::new();
+                if let Some(s) = scope {
+                    v.push(s.clone());
+                }
+                v.push(
+                    options
+                        .iter()
+                        .map(|o| format!("{} {}", o.key, o.label))
+                        .collect::<Vec<_>>()
+                        .join(" · "),
+                );
+                v
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn roundtrips_json() {
+        let c = Card::kv(
+            "weather",
+            "北京",
+            vec![("现在".into(), "晴 23°".into())],
+            "北京现在晴，二十三度。",
+        );
+        let j = serde_json::to_value(&c).unwrap();
+        assert_eq!(j["kind"], "kv");
+        assert_eq!(j["from"], "weather");
+        let back: Card = serde_json::from_value(j).unwrap();
+        assert_eq!(back, c);
+        assert_eq!(back.lines(), vec!["现在：晴 23°"]);
+    }
+
+    #[test]
+    fn ask_is_special() {
+        let a = Card::ask(
+            "要联网查航班",
+            None,
+            &[("A", "这一次"), ("B", "以后都行"), ("C", "不行")],
+            "要联网查航班，允许吗？",
+        );
+        assert!(a.is_ask());
+        assert_eq!(a.lines(), vec!["A 这一次 · B 以后都行 · C 不行"]);
+    }
+}

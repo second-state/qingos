@@ -99,19 +99,21 @@ async fn main() -> Result<()> {
     }
 
     let bus = Bus::new();
+    // 记忆先开：控制台里改过的设置（选了哪个模型、能力的设置项）叠在配置上——
+    // 能力进程的环境变量就从这里来，所以得在起它们之前。
+    let store = Arc::new(Store::open(&cfg.storage.path)?);
+    qing_console::overlay_settings(&mut cfg, &store);
     // 设备上：每个能力一个进程，由我们起、我们隔离。开发机上没配就放在这个进程里跑。
     let (registry, procs) = if cfg.capabilities.is_empty() {
         (qing_caps::standard(&bus), Vec::new())
     } else {
         qing_mcp::connect_all(&cfg.capabilities, &bus).await?
     };
+    let specs = registry.specs();
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
         cfg.console.code = qing_console::random_code();
     }
-    // 记忆先开：控制台里改过的设置（选了哪个模型）叠在配置上。
-    let store = Arc::new(Store::open(&cfg.storage.path)?);
-    qing_console::overlay_settings(&mut cfg, &store);
     let model = qing_core::model::from_config(&cfg.model)?;
     let mut rt = Runtime::with_store(cfg.clone(), model, registry, bus.clone(), store.clone())?;
     let model = rt.model.clone();
@@ -174,6 +176,7 @@ async fn main() -> Result<()> {
             model: model.clone(),
             procs: infos,
             bridge: bridge.as_ref().map(|b| b.name.clone()),
+            specs: specs.clone(),
         })
         .await
         {
@@ -589,6 +592,14 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
             }
             Ok(Event::Say(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
+            Ok(Event::Card(c)) => {
+                // 卡：标题一行，内容一行一条，角上标谁发的。问话卡的话已经由 Ask 念过了，这里只画选项。
+                let title = c.title().map(|t| format!(" {t}")).unwrap_or_default();
+                println!("  {DIM}┌ [{}]{title}{RESET}", c.from);
+                for l in c.lines() {
+                    println!("  {DIM}│ {l}{RESET}");
+                }
+            }
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
             Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),

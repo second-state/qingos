@@ -14,9 +14,10 @@
 //!   QING_MESSAGE_KIND  bark | ntfy | webhook；不写就按地址猜（api.day.app → bark，ntfy.sh → ntfy）
 //!   QING_MESSAGE_TO    收件人叫什么（念出来用的），默认“你的手机”
 
+use crate::spoken::temp_zh;
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
-use qing_core::{Capability, Effect, Outcome, Risk, ToolSpec};
+use qing_core::{Capability, Card, Effect, Intent, Outcome, Risk, SettingSpec, ToolSpec};
 use serde_json::{json, Value};
 
 fn env_or(key: &str, default: &str) -> String {
@@ -45,15 +46,22 @@ impl Capability for Weather {
             }),
             risk: Risk::Remote,
             preview: Some("联网查天气".into()),
+            // “上海明天天气怎么样”→ city=“上海明天”，下面自己把“明天”这类词去掉；“天气怎么样”→ 家里。
+            intents: vec![Intent::new("{city:word} 天气"), Intent::new("天气")],
+            settings: vec![SettingSpec::text(
+                "QING_HOME_CITY",
+                "家在哪个城市",
+                "没说城市时查这里",
+            )],
+            briefing: true,
         }
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
         let city = args["city"]
             .as_str()
-            .map(str::trim)
+            .map(strip_time_words)
             .filter(|s| !s.is_empty())
-            .map(str::to_string)
             .unwrap_or_else(|| env_or("QING_HOME_CITY", "北京"));
         let client = qing_net::http_client()?;
 
@@ -129,22 +137,69 @@ impl Capability for Weather {
         }
         spoken.push('。');
 
-        Ok(Outcome {
-            result: json!({
+        // 卡：现在 / 今天 / 明天 三行。
+        let mut pairs = vec![(
+            "现在".to_string(),
+            format!("{} {}°", wmo_zh(cur_code), cur_t.round() as i64),
+        )];
+        for (k, d) in [("今天", &today), ("明天", &tomorrow)] {
+            if let Some(d) = d {
+                let rain = if d.rain >= 50 {
+                    format!("，{}% 雨", d.rain)
+                } else {
+                    String::new()
+                };
+                pairs.push((
+                    k.to_string(),
+                    format!(
+                        "{} {}–{}°{rain}",
+                        wmo_zh(d.code),
+                        d.min.round() as i64,
+                        d.max.round() as i64
+                    ),
+                ));
+            }
+        }
+        let card = Card::kv("weather", name.clone(), pairs, spoken);
+
+        Ok(Outcome::with_card(
+            json!({
                 "city": name,
                 "current": { "temp_c": cur_t, "code": cur_code, "desc": wmo_zh(cur_code) },
                 "today": today.as_ref().map(DayWx::json),
                 "tomorrow": tomorrow.as_ref().map(DayWx::json),
-                "spoken": spoken,
             }),
-            summary: format!(
+            format!(
                 "查了{name}的天气：{}，{}度",
                 wmo_zh(cur_code),
                 cur_t.round() as i64
             ),
-            effect: Effect::None,
-        })
+            Effect::None,
+            card,
+        ))
     }
+}
+
+/// 句子里混进来的时间词和虚字去掉：“上海明天”→“上海”，“今天”→“”。
+fn strip_time_words(s: &str) -> String {
+    [
+        "今天",
+        "明天",
+        "后天",
+        "现在",
+        "查",
+        "看",
+        "一下",
+        "的",
+        "问",
+        "下",
+        "怎么样",
+        "如何",
+    ]
+    .iter()
+    .fold(s.trim().to_string(), |acc, w| acc.replace(w, ""))
+    .trim()
+    .to_string()
 }
 
 struct DayWx {
@@ -223,35 +278,6 @@ pub fn wmo_zh(code: u64) -> &'static str {
     }
 }
 
-/// 温度念成汉字：23.4 → 二十三，-5 → 零下五。
-pub fn temp_zh(t: f64) -> String {
-    let n = t.round() as i64;
-    if n < 0 {
-        format!("零下{}", num_zh(n.unsigned_abs()))
-    } else {
-        num_zh(n as u64)
-    }
-}
-
-fn num_zh(n: u64) -> String {
-    const D: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
-    match n {
-        0..=9 => D[n as usize].to_string(),
-        10 => "十".into(),
-        11..=19 => format!("十{}", D[(n - 10) as usize]),
-        20..=99 => format!(
-            "{}十{}",
-            D[(n / 10) as usize],
-            if n.is_multiple_of(10) {
-                ""
-            } else {
-                D[(n % 10) as usize]
-            }
-        ),
-        _ => n.to_string(),
-    }
-}
-
 // ---- 发消息 ----
 
 pub struct MessageSend;
@@ -276,6 +302,22 @@ impl Capability for MessageSend {
                 "给{{to|{}}}发消息：{{text}}",
                 env_or("QING_MESSAGE_TO", "你的手机")
             )),
+            intents: vec![
+                Intent::new("给 {to:word} 发消息 说 {text:text}"),
+                Intent::new("给 {to:word} 发消息 {text:text}"),
+                Intent::new("发消息 给 {to:word} 说 {text:text}"),
+                Intent::new("发消息 {text:text}"),
+            ],
+            settings: vec![
+                SettingSpec::secret(
+                    "QING_MESSAGE_URL",
+                    "消息发到哪",
+                    "Bark 填 https://api.day.app/<key>，ntfy 填 https://ntfy.sh/<话题>，别的 webhook 给个收 POST 的地址",
+                ),
+                SettingSpec::text("QING_MESSAGE_TO", "默认发给谁", "念出来用的，比如“你的手机”"),
+                SettingSpec::choice("QING_MESSAGE_KIND", "通道类型", &["", "bark", "ntfy", "webhook"]),
+            ],
+            briefing: false,
         }
     }
 
@@ -332,11 +374,12 @@ impl Capability for MessageSend {
         if !status.is_success() {
             bail!("对方回了 {status}");
         }
-        Ok(Outcome {
-            result: json!({ "to": to, "text": text, "via": kind, "status": status.as_u16() }),
-            summary: format!("给{to}发了消息：{text}"),
-            effect: Effect::Permanent,
-        })
+        Ok(Outcome::with_card(
+            json!({ "to": to, "text": text, "via": kind, "status": status.as_u16() }),
+            format!("给{to}发了消息：{text}"),
+            Effect::Permanent,
+            Card::text("message", format!("给{to}发了：{text}"), "发出去了。"),
+        ))
     }
 }
 
@@ -345,11 +388,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn temps_in_words() {
-        assert_eq!(temp_zh(23.4), "二十三");
-        assert_eq!(temp_zh(-5.0), "零下五");
-        assert_eq!(temp_zh(10.0), "十");
-        assert_eq!(temp_zh(0.2), "零");
+    fn city_without_time_words() {
+        assert_eq!(strip_time_words("上海明天"), "上海");
+        assert_eq!(strip_time_words("今天"), "");
+        assert_eq!(strip_time_words("看一下北京的"), "北京");
     }
 
     #[test]

@@ -8,7 +8,7 @@ use crate::guard::{Guard, Performed};
 use crate::model::{Message, ModelSlot};
 use crate::presence::Presence;
 use crate::store::Store;
-use crate::types::{Button, Principal, RingState, Risk};
+use crate::types::{Button, Principal, RingState, Risk, ToolSpec};
 use anyhow::Result;
 use serde_json::json;
 use std::sync::Arc;
@@ -140,8 +140,14 @@ impl Mind {
         if t.is_empty() {
             return;
         }
-        if is_undo(t) {
-            match self.guard.undo_last(&self.me, &self.user).await {
+        // “撤销”“把那个提醒取消”：不问模型。有指代就按字面在账本里找，没有就撤最近一件。
+        if let Some(what) = undo_target(t) {
+            let msg = match self.find_entry(what) {
+                Some(entry) => self.guard.undo_entry(entry, &self.me, &self.user).await,
+                None if what.is_empty() => self.guard.undo_last(&self.me, &self.user).await,
+                None => Ok(format!("账本里没找到「{what}」。")),
+            };
+            match msg {
                 Ok(m) => self.presence.say(m),
                 Err(e) => self.presence.say(format!("撤不了：{e}")),
             }
@@ -176,48 +182,20 @@ impl Mind {
                 .say(format!("控制台的口令是{}。", digits.join(" ")));
             return;
         }
-        // “把那个航班提醒取消”：撤掉最近一个计时，不用撤销别的。
-        if t.contains("取消") && (t.contains("提醒") || t.contains("计时") || t.contains("闹钟"))
-        {
-            match self.store.last_of("timer.set") {
-                Ok(Some(entry)) => match self.guard.undo_entry(entry, &self.me, &self.user).await {
-                    Ok(m) => self.presence.say(m),
-                    Err(e) => self.presence.say(format!("撤不了：{e}")),
-                },
-                _ => self.presence.say("没有在计时的提醒。"),
-            }
-            return;
+        // 打招呼：先回一句，再看有没有简报要给（天气这类声明了 briefing 的能力，模型自己会调）。
+        if let Some(g) = greeting(t) {
+            self.presence.say(format!("{g}，{}。", self.cfg.user.name));
         }
-        // “订一份上次那家的外卖”：上次是什么，从账本里找，告诉模型。
-        let mut text_for_model = t.to_string();
-        if t.contains("上次") && (t.contains("外卖") || t.contains("订") || t.contains("点"))
-        {
-            match self.store.last_of("order.place") {
-                Ok(Some(entry)) => {
-                    let item = entry.args["item"].as_str().unwrap_or("外卖").to_string();
-                    self.presence.say(format!("上次是{item}。"));
-                    text_for_model = format!("{t}（上次那家：{item}）");
-                }
-                _ => {
-                    self.presence.say("账本里没有上次点的外卖。");
-                    return;
-                }
-            }
-        }
-        let t = text_for_model.as_str();
         // 点名叫某个装的 agent：“让旅行助手查航班”。剩下的话归它，用它的身份和它能用的能力。
         let (agent, t) = self.pick_agent(t);
         let me = match agent {
             Some(a) => Principal::agent(a.name.clone()),
             None => self.me.clone(),
         };
-        // 装的 agent 被叫去干它不能干的事：规则能看出来的，直接回绝，不用问模型。
+        // 装的 agent 被叫去干它不能干的事：按声明的意图能看出来的，直接回绝，不用问模型。
         if let Some(a) = agent {
             let all = self.guard.specs();
-            let has_any = |name: &str| all.iter().any(|s| s.name == name);
-            let wanted = crate::route::local_call(t, &has_any)
-                .or_else(|| crate::route::remote_call(t, &has_any));
-            if let Some(call) = wanted {
+            if let Some(call) = crate::intent::route(t, &all) {
                 if !a.tools.contains(&call.name) {
                     let desc = all
                         .iter()
@@ -229,29 +207,47 @@ impl Mind {
                 }
             }
         }
-        // 本地闭环：规则能对上本地可逆的能力，就不上远端。
+        // 本地闭环：本地可逆的能力声明的意图对上了，就不上远端，不花钱。
         let specs = self.specs_for(agent);
-        let has = |name: &str| specs.iter().any(|s| s.name == name);
-        if let Some(call) = crate::route::local_call(t, &has) {
-            let local = specs
-                .iter()
-                .any(|s| s.name == call.name && s.risk == Risk::Local);
-            if local {
-                match self.guard.perform(&call, &me, &self.user, rx).await {
-                    Performed::Done { silent, .. } => {
-                        if silent {
-                            self.presence.blink();
-                        }
+        let local: Vec<ToolSpec> = specs
+            .iter()
+            .filter(|s| s.risk == Risk::Local)
+            .cloned()
+            .collect();
+        if let Some(call) = crate::intent::route(t, &local) {
+            match self.guard.perform(&call, &me, &self.user, rx).await {
+                Performed::Done { silent, card, .. } => {
+                    if let Some(c) = card {
+                        self.presence.card(c);
+                    } else if silent {
+                        self.presence.blink();
                     }
-                    Performed::Denied(why) => self.presence.say(why),
-                    Performed::Failed(err) => self.presence.say(format!("没成：{err}")),
                 }
-                return;
+                Performed::Denied(why) => self.presence.say(why),
+                Performed::Failed(err) => self.presence.say(format!("没成：{err}")),
             }
+            return;
         }
         if let Err(e) = self.think(t, agent, &me, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
         }
+    }
+
+    /// 按字面在账本里找最近一件没撤的事：“那个航班提醒”对上计时的标签“提醒我三十分钟后去机场”。
+    /// 不认能力名，只看账本里记的字（摘要、参数、能力名）。
+    fn find_entry(&self, what: &str) -> Option<crate::store::Entry> {
+        if what.is_empty() {
+            return None;
+        }
+        let entries = self.store.recent(50).ok()?;
+        let needles = substrings(what);
+        entries
+            .into_iter()
+            .filter(|e| e.undo_of.is_none() && e.effect != crate::capability::Effect::None)
+            .find(|e| {
+                let hay = format!("{} {} {}", e.summary, e.args, e.capability);
+                needles.iter().any(|n| hay.contains(n.as_str()))
+            })
     }
 
     /// 句子开头点了谁的名：“让旅行助手……”“叫旅行助手……”“旅行助手，……”。返回它和剩下的话。
@@ -373,11 +369,17 @@ impl Mind {
                     Performed::Done {
                         summary,
                         result,
+                        card,
                         silent,
                         ..
                     } => {
                         if silent {
                             self.presence.blink();
+                        }
+                        // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
+                        let card_json = card.as_ref().map(card_for_model);
+                        if let Some(c) = card {
+                            self.bus.emit(Event::Card(c));
                         }
                         messages.push(Message::Tool {
                             call_id: call.id.clone(),
@@ -385,7 +387,8 @@ impl Mind {
                                 "tool": call.name,
                                 "args": call.args,
                                 "result": result,
-                                "summary": summary
+                                "summary": summary,
+                                "card": card_json,
                             })
                             .to_string(),
                         });
@@ -430,8 +433,22 @@ impl Mind {
              2. 要做事就调用工具，不要口头答应。本地动作（灯、计时）做完不用说话。\n\
              3. 不可逆的事（花钱、发出去、开锁）由系统向使用者要实体确认，你不要替他决定，也不要反复追问。\n\
              4. 不知道就说不知道。\n\
-             5. 你的话是要念出来的：不用符号、不用缩写、不列清单，数字和时间用汉字说。\n",
+             5. 你的话是要念出来的：不用符号、不用缩写、不列清单，数字和时间用汉字说。\n\
+             6. 工具结果里的 card.spoken 是这个能力建议念给人听的话，照念或者精简，别重复。\n",
         );
+        let briefings: Vec<String> = self
+            .guard
+            .specs()
+            .into_iter()
+            .filter(|s| s.briefing)
+            .map(|s| s.name)
+            .collect();
+        if !briefings.is_empty() {
+            p.push_str(&format!(
+                "7. 使用者打招呼（早上好这类）时系统已经回过了；你只管调这几个简报能力再念结果：{}。\n",
+                briefings.join("、")
+            ));
+        }
         if let Ok(facts) = self.store.facts() {
             if !facts.is_empty() {
                 p.push_str("已知事实：\n");
@@ -445,7 +462,10 @@ impl Mind {
             if !recent.is_empty() {
                 p.push_str("最近做过（新的在前）：\n");
                 for e in recent {
-                    p.push_str(&format!("- {} {}：{}\n", e.ts, e.capability, e.summary));
+                    p.push_str(&format!(
+                        "- {} {} {}：{}\n",
+                        e.ts, e.capability, e.args, e.summary
+                    ));
                 }
             }
         }
@@ -453,10 +473,76 @@ impl Mind {
     }
 }
 
-fn is_undo(t: &str) -> bool {
-    ["撤销", "撤回", "撤掉", "undo"]
-        .iter()
-        .any(|w| t.starts_with(w) || t.eq_ignore_ascii_case(w))
+/// 是不是在撤销。是就返回指代的东西（“把那个航班提醒取消” → “那个航班提醒”），没指代就是空串。
+fn undo_target(t: &str) -> Option<&str> {
+    if t.eq_ignore_ascii_case("undo") {
+        return Some("");
+    }
+    fn clean(s: &str) -> &str {
+        let mut s = s.trim();
+        loop {
+            let before = s;
+            for w in ["把", "将", "那个", "这个", "刚才的", "刚才"] {
+                s = s.strip_prefix(w).unwrap_or(s).trim();
+            }
+            for w in ["了", "掉", "吧", "。", "了吧"] {
+                s = s.strip_suffix(w).unwrap_or(s).trim();
+            }
+            if s == before {
+                return s;
+            }
+        }
+    }
+    for w in ["撤销", "撤回", "撤掉", "取消"] {
+        // “撤销”“取消那个提醒”
+        if let Some(rest) = t.strip_prefix(w) {
+            return Some(clean(rest));
+        }
+        // “把那个航班提醒取消”“那个提醒取消了”
+        let t2 = clean(t);
+        if let Some(head) = t2.strip_suffix(w) {
+            return Some(clean(head));
+        }
+    }
+    None
+}
+
+/// 打招呼的那几句；返回该回的词。
+fn greeting(t: &str) -> Option<&'static str> {
+    let t = t.trim_end_matches(['！', '!', '。', '，', ',']);
+    [
+        ("早上好", "早上好"),
+        ("早安", "早上好"),
+        ("早啊", "早上好"),
+        ("中午好", "中午好"),
+        ("下午好", "下午好"),
+        ("晚上好", "晚上好"),
+        ("晚安", "晚安"),
+    ]
+    .iter()
+    .find(|(k, _)| t.starts_with(k) || t == *k)
+    .map(|(_, v)| *v)
+}
+
+/// 一个词的所有长度 ≥ 2 的子串，长的在前：“航班提醒” → 航班提醒、航班提、班提醒、航班、班提、提醒。
+fn substrings(s: &str) -> Vec<String> {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = Vec::new();
+    for len in (2..=chars.len()).rev() {
+        for start in 0..=chars.len() - len {
+            out.push(chars[start..start + len].iter().collect());
+        }
+    }
+    out
+}
+
+/// 给模型看的卡：图的数据不给（太大，模型也不看）。
+fn card_for_model(card: &crate::card::Card) -> serde_json::Value {
+    let mut v = serde_json::to_value(card).unwrap_or(serde_json::Value::Null);
+    if v.get("kind").and_then(|k| k.as_str()) == Some("image") {
+        v["data"] = serde_json::Value::String("<图>".into());
+    }
+    v
 }
 
 fn is_recap(t: &str) -> bool {

@@ -11,12 +11,19 @@
 //!
 //! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
 //! | `message.send` 发消息 | 不可逆 | 一个 webhook（ntfy.sh 之类） |
+//!
+//! 这些是**参考应用**，不是系统的一部分：系统不认“灯”“航班”这些词。每个能力自己声明
+//! 哪些话是找它的（`intents`）、有哪些设置项（`settings`）、结果长什么样（`Outcome.card`，见 docs/FACE.md）。
+//! 换一套 App，系统一行不用改。
 
 pub mod real;
+pub mod spoken;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
-use qing_core::{Bus, Capability, Effect, Event, Outcome, Registry, Risk, ToolSpec};
+use qing_core::{
+    Bus, Capability, Card, Effect, Event, Intent, ListItem, Outcome, Registry, Risk, ToolSpec,
+};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -80,6 +87,19 @@ impl Capability for Light {
             }),
             risk: Risk::Local,
             preview: Some("灯调到 {brightness}%".into()),
+            intents: vec![
+                Intent::new("灯 调到 {brightness:percent}"),
+                Intent::with("关灯", json!({ "brightness": 0 })),
+                Intent::with("开灯", json!({ "brightness": 100 })),
+                Intent::with("灯 关", json!({ "brightness": 0 })),
+                Intent::with("灯 开", json!({ "brightness": 100 })),
+                Intent::with("灯 一半", json!({ "brightness": 50 })),
+                Intent::with("灯 最亮", json!({ "brightness": 100 })),
+                Intent::with("灯 暗", json!({ "brightness": 30 })),
+                Intent::with("灯 亮", json!({ "brightness": 100 })),
+            ],
+            settings: vec![],
+            briefing: false,
         }
     }
 
@@ -89,11 +109,12 @@ impl Capability for Light {
             .ok_or_else(|| anyhow!("要有 brightness"))?
             .min(100) as u8;
         let prev = std::mem::replace(&mut *self.level.lock().unwrap(), now);
-        Ok(Outcome {
-            result: json!({ "prev": prev, "now": now }),
-            summary: format!("灯 → {now}%"),
-            effect: Effect::Reversible,
-        })
+        // 本地动作：灯闪一下就够了，不出卡、不说话。
+        Ok(Outcome::silent(
+            json!({ "prev": prev, "now": now }),
+            format!("灯 → {now}%"),
+            Effect::Reversible,
+        ))
     }
 
     async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
@@ -139,6 +160,18 @@ impl Capability for Timer {
             }),
             risk: Risk::Local,
             preview: Some("计时 {seconds} 秒".into()),
+            // 长的句式在前：“提醒我三十分钟后去机场”先于“三十分钟后提醒我”。
+            intents: vec![
+                Intent::new("提醒我 {seconds:duration} 后 {label:text}"),
+                Intent::new("{seconds:duration} 后 提醒我 {label:text}"),
+                Intent::new("{seconds:duration} 后 提醒我"),
+                Intent::new("{seconds:duration} 后 叫我 {label:text}"),
+                Intent::new("{seconds:duration} 后 叫我"),
+                Intent::new("倒计时 {seconds:duration}"),
+                Intent::new("计时 {seconds:duration}"),
+            ],
+            settings: vec![],
+            briefing: false,
         }
     }
 
@@ -147,7 +180,12 @@ impl Capability for Timer {
             .as_u64()
             .ok_or_else(|| anyhow!("要有 seconds"))?
             .max(1);
-        let label = args["label"].as_str().unwrap_or("时间到").to_string();
+        let label = args["label"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("时间到")
+            .to_string();
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let bus = self.bus.clone();
         let fire_label = label.clone();
@@ -159,11 +197,17 @@ impl Capability for Timer {
             bus.emit(Event::TimerFired(fire_label));
         });
         self.running.lock().unwrap().insert(id, handle);
-        Ok(Outcome {
-            result: json!({ "timer_id": id, "seconds": seconds, "label": label }),
-            summary: format!("计时 {seconds} 秒"),
-            effect: Effect::Reversible,
-        })
+        // 账本里记下提醒的是什么：“把那个航班提醒取消”靠这些字找回来。
+        let summary = if label == "时间到" {
+            format!("计时 {seconds} 秒")
+        } else {
+            format!("提醒：{label}（{}后）", spoken::duration(seconds))
+        };
+        Ok(Outcome::silent(
+            json!({ "timer_id": id, "seconds": seconds, "label": label }),
+            summary,
+            Effect::Reversible,
+        ))
     }
 
     async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
@@ -200,6 +244,9 @@ impl Capability for Flight {
             }),
             risk: Risk::Remote,
             preview: Some("查去{to}的航班".into()),
+            intents: flight_intents(),
+            settings: vec![],
+            briefing: false,
         }
     }
 
@@ -214,13 +261,75 @@ impl Capability for Flight {
             { "no": "MU5102", "dep": "13:20", "arr": "19:55", "price": 1420 },
             { "no": "SQ802",  "dep": "16:45", "arr": "23:10", "price": 2150 }
         ]);
-        let n = flights.as_array().map(|a| a.len()).unwrap_or(0);
-        Ok(Outcome {
-            result: json!({ "to": to, "date": date, "flights": flights }),
-            summary: format!("查了{date}去{to}的航班，{n} 班"),
-            effect: Effect::None,
-        })
+        let list = flights.as_array().cloned().unwrap_or_default();
+        let n = list.len();
+        // 卡：一班一条。念的话：最早一班，再报最便宜的两班；航班号拆开念，时间用汉字。
+        let items: Vec<ListItem> = list
+            .iter()
+            .map(|f| ListItem {
+                primary: f["no"].as_str().unwrap_or("").to_string(),
+                secondary: Some(format!(
+                    "{} → {}",
+                    f["dep"].as_str().unwrap_or(""),
+                    f["arr"].as_str().unwrap_or("")
+                )),
+                badge: Some(format!("¥{}", f["price"].as_u64().unwrap_or(0))),
+            })
+            .collect();
+        let mut spoken = match list.first() {
+            Some(first) => format!(
+                "{date}去{to}最早一班{}，{}起飞，一共{}班",
+                spoken::flight_no(first["no"].as_str().unwrap_or("")),
+                spoken::clock(first["dep"].as_str().unwrap_or("")),
+                spoken::cn_num(n as u64)
+            ),
+            None => format!("{date}去{to}没有航班"),
+        };
+        let mut by_price: Vec<&Value> = list.iter().collect();
+        by_price.sort_by_key(|f| f["price"].as_u64().unwrap_or(u64::MAX));
+        let cheap: Vec<String> = by_price
+            .iter()
+            .take(2)
+            .map(|f| {
+                format!(
+                    "{}{}块",
+                    spoken::flight_no(f["no"].as_str().unwrap_or("")),
+                    spoken::cn_num(f["price"].as_u64().unwrap_or(0))
+                )
+            })
+            .collect();
+        if cheap.len() == 2 {
+            spoken.push_str(&format!("；最便宜的两班是{}，{}", cheap[0], cheap[1]));
+        }
+        spoken.push('。');
+        let card = Card::list("flight", format!("{date}去{to}的航班"), items, spoken);
+        Ok(Outcome::with_card(
+            json!({ "to": to, "date": date, "flights": flights }),
+            format!("查了{date}去{to}的航班，{n} 班"),
+            Effect::None,
+            card,
+        ))
     }
+}
+
+/// “明天去上海的航班”“查下周去东京的机票”“去北京的航班”（没说哪天就是今天）。
+fn flight_intents() -> Vec<Intent> {
+    let mut v = Vec::new();
+    for date in ["今天", "明天", "后天", "下周", "下个月", "周末"] {
+        for kw in ["航班", "机票"] {
+            v.push(Intent::with(
+                &format!("{date} 去 {{to:word}} {kw}"),
+                json!({ "date": date }),
+            ));
+        }
+    }
+    for kw in ["航班", "机票"] {
+        v.push(Intent::with(
+            &format!("去 {{to:word}} {kw}"),
+            json!({ "date": "今天" }),
+        ));
+    }
+    v
 }
 
 // ---- 里程（假的；要的是“用你的账户”这件事本身：每次都得允许，一次性授权就是一次） ----
@@ -236,15 +345,29 @@ impl Capability for Miles {
             parameters: json!({ "type": "object", "properties": {} }),
             risk: Risk::Remote,
             preview: Some("用你的航空账户查里程".into()),
+            intents: vec![Intent::new("里程")],
+            settings: vec![],
+            briefing: false,
         }
     }
 
     async fn call(&self, _args: Value) -> Result<Outcome> {
-        Ok(Outcome {
-            result: json!({ "account": "CA****1234", "miles": 23450 }),
-            summary: "查了航空里程：23450".into(),
-            effect: Effect::None,
-        })
+        let miles = 23450u64;
+        let card = Card::kv(
+            "miles",
+            "航空里程",
+            vec![
+                ("账户".into(), "CA****1234".into()),
+                ("里程".into(), miles.to_string()),
+            ],
+            format!("你的航空里程有{}。", spoken::cn_num(miles)),
+        );
+        Ok(Outcome::with_card(
+            json!({ "account": "CA****1234", "miles": miles }),
+            format!("查了航空里程：{miles}"),
+            Effect::None,
+            card,
+        ))
     }
 }
 
@@ -267,17 +390,32 @@ impl Capability for Order {
             }),
             risk: Risk::Irreversible,
             preview: Some("点一份{item}并付款".into()),
+            // “订一份上次那家的外卖”：item 会是“上次那家”，模型拿账本里上一次的参数换掉它。
+            intents: vec![
+                Intent::new("点 {item:word} 外卖"),
+                Intent::new("订 {item:word} 外卖"),
+                Intent::new("来 {item:word} 外卖"),
+            ],
+            settings: vec![],
+            briefing: false,
         }
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
         let item = args["item"].as_str().unwrap_or("外卖").to_string();
         let order_id = format!("O{}", chrono_free_id());
-        Ok(Outcome {
-            result: json!({ "order_id": order_id, "item": item, "eta_min": 35 }),
-            summary: format!("点了{item}，35 分钟到"),
-            effect: Effect::Permanent,
-        })
+        let eta = 35u64;
+        let card = Card::text(
+            "order",
+            format!("下单了：{item}，大约 {eta} 分钟到"),
+            format!("下单了，{item}，大约{}分钟到。", spoken::cn_num(eta)),
+        );
+        Ok(Outcome::with_card(
+            json!({ "order_id": order_id, "item": item, "eta_min": eta }),
+            format!("点了{item}，{eta} 分钟到"),
+            Effect::Permanent,
+            card,
+        ))
     }
 }
 

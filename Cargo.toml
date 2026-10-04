@@ -4,7 +4,7 @@ members = [
     "crates/qing-core",
     "crates/qing-net",
     "crates/qing-mcp",
-    "crates/qing-caps",
+    "apps/qing-caps",
     "crates/qing-device",
     "crates/qing-init",
     "crates/qing-sense",

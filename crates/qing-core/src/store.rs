@@ -266,6 +266,17 @@ impl Store {
         Ok(())
     }
 
+    /// 某个前缀下的全部设置（`cap.` 是能力的设置项）。
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut st = conn.prepare(
+            "SELECT key, value FROM settings WHERE key LIKE ?1 ESCAPE '\\' ORDER BY key",
+        )?;
+        let like = format!("{}%", prefix.replace('%', "\\%").replace('_', "\\_"));
+        let rows = st.query_map(params![like], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         Ok(conn

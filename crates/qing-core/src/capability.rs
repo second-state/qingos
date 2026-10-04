@@ -44,9 +44,37 @@ impl Effect {
 pub struct Outcome {
     /// 给模型看的结果。
     pub result: Value,
-    /// 给人看的一句话，也是账本里的那行字。
+    /// 账本里的那行字。
     pub summary: String,
     pub effect: Effect,
+    /// 给人看的：一张卡，带念出来的话。没有就只记账不说话（本地动作）。
+    pub card: Option<crate::card::Card>,
+}
+
+impl Outcome {
+    /// 只记账、不说话的结果（本地动作）。
+    pub fn silent(result: Value, summary: impl Into<String>, effect: Effect) -> Self {
+        Outcome {
+            result,
+            summary: summary.into(),
+            effect,
+            card: None,
+        }
+    }
+    /// 带一张卡的结果。
+    pub fn with_card(
+        result: Value,
+        summary: impl Into<String>,
+        effect: Effect,
+        card: crate::card::Card,
+    ) -> Self {
+        Outcome {
+            result,
+            summary: summary.into(),
+            effect,
+            card: Some(card),
+        }
+    }
 }
 
 #[async_trait]

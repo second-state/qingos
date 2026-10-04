@@ -61,6 +61,9 @@ fn tools() -> Vec<ToolSpec> {
         parameters: json!({ "type": "object", "properties": { "brightness": { "type": "integer" } } }),
         risk: Risk::Local,
         preview: None,
+        intents: vec![],
+        settings: vec![],
+        briefing: false,
     }]
 }
 

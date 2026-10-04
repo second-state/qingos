@@ -80,6 +80,12 @@ console_check() {
     sleep 2
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
+    # 能力设置：能力声明的项控制台替它画；存一个、改一个密钥、拒一个没声明的
+    curl -s -H "X-Qing-Code: $code" "$CON/api/settings"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"weather","key":"QING_HOME_CITY","value":"杭州"}' "$CON/api/settings"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"QING_MESSAGE_URL","value":"https://ntfy.sh/smoke-topic"}' "$CON/api/settings"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"NOT_DECLARED","value":"x"}' "$CON/api/settings"; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/settings" | grep -o '"key":"QING_HOME_CITY"[^}]*' | head -1; echo
     curl -s "$CON/" | grep -c '<title>擎'
     # 真模型的路：控制台里换成 anthropic 后端、填 key（指到宿主机上假的 Claude），再说一句航班
     curl -s -H "X-Qing-Code: $code" -X POST \
@@ -184,6 +190,10 @@ expect_con "nocode=401"
 expect_con '"device":"qing"'
 expect_con '"name":"light"'
 expect_con '"summary":"灯 → 50%"'
+expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
+expect_con '{"ok":true,"restart":true}'
+expect_con '"error":"没有这个设置项"'
+expect_con '"key":"QING_HOME_CITY","kind":"text","label":"家在哪个城市","set":true,"value":"杭州"'
 expect_con '"capability":"flight.search"'
 expect "灯 → 50%"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"

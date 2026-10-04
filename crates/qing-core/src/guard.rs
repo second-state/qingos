@@ -5,6 +5,7 @@
 
 use crate::bus::Event;
 use crate::capability::{Effect, Registry};
+use crate::card::Card;
 use crate::presence::Presence;
 use crate::store::{NewEntry, Store};
 use crate::types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
@@ -33,6 +34,8 @@ pub enum Performed {
         id: i64,
         summary: String,
         result: Value,
+        /// 给人看的卡（已经由系统填好谁发的）。
+        card: Option<Card>,
         silent: bool,
     },
     /// 人没允许、没确认、或没等到。里面是该说给人听的话。
@@ -129,9 +132,22 @@ impl Guard {
                     Err(e) => return Performed::Failed(e.to_string()),
                 };
                 if !granted {
-                    self.presence.ask(format!(
-                        "{who}要{}，允许吗？按确认键是这一次，常设键是以后都行，取消键是不行。",
-                        spec.description
+                    self.presence.ask(Card::ask(
+                        format!("{who}要{}", spec.description),
+                        Some(format!(
+                            "{}，{}",
+                            spec.risk.label(),
+                            if who.is_empty() {
+                                "替你做".to_string()
+                            } else {
+                                format!("{who}替你做")
+                            }
+                        )),
+                        &[("A", "这一次"), ("B", "以后都行"), ("C", "不行")],
+                        format!(
+                            "{who}要{}，允许吗？按确认键是这一次，常设键是以后都行，取消键是不行。",
+                            spec.description
+                        ),
                     ));
                     let standing = match self.wait_key(rx).await {
                         Key::A => false,
@@ -148,9 +164,12 @@ impl Guard {
                 }
             }
             Risk::Irreversible => {
-                self.presence.ask(format!(
-                    "{who}{}，确认吗？按确认键。",
-                    cap.preview(&call.args)
+                let preview = cap.preview(&call.args);
+                self.presence.ask(Card::ask(
+                    format!("{who}{preview}"),
+                    Some("不可逆，发出去就收不回".into()),
+                    &[("A", "确认"), ("C", "取消")],
+                    format!("{who}{preview}，确认吗？按确认键。"),
                 ));
                 match self.wait_key(rx).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
@@ -182,10 +201,22 @@ impl Guard {
         };
         self.presence.acted(id, &outcome.summary);
 
+        // 能力给人看的卡：谁发的由系统填，App 自己写的不算；App 发不了问话卡。
+        let card = outcome.card.filter(|c| !c.is_ask()).map(|mut c| {
+            c.from = spec
+                .name
+                .split('.')
+                .next()
+                .unwrap_or(&spec.name)
+                .to_string();
+            c
+        });
+
         Performed::Done {
             id,
             summary: outcome.summary,
             result: outcome.result,
+            card,
             silent: spec.risk == Risk::Local,
         }
     }

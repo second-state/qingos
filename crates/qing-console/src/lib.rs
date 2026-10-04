@@ -13,7 +13,7 @@ mod page;
 use anyhow::{Context, Result};
 use http::{Request, Response};
 use qing_core::model::from_config;
-use qing_core::{Bus, Button, Config, Event, ModelSlot, RingState, Store};
+use qing_core::{Bus, Button, Config, Event, ModelSlot, RingState, Store, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -40,6 +40,8 @@ pub struct Deps {
     pub model: Arc<ModelSlot>,
     pub procs: Vec<ProcInfo>,
     pub bridge: Option<String>,
+    /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
+    pub specs: Vec<ToolSpec>,
 }
 
 impl Deps {
@@ -150,6 +152,7 @@ fn event_json(ev: &Event) -> Option<Value> {
         Event::Notice { source, text } => json!({"t":"notice","source":source,"text":text,"ts":ts}),
         Event::Mute(on) => json!({"t":"mute","on":on,"ts":ts}),
         Event::TimerFired(l) => json!({"t":"timer","text":l,"ts":ts}),
+        Event::Card(c) => json!({"t":"card","card":card_json(c),"ts":ts}),
         _ => return None,
     })
 }
@@ -381,36 +384,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Reboot);
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
-        ("POST", "/api/channel") => {
-            // 消息通道：Bark 的 key 或 ntfy 的话题。只进设备上的记忆，不进配置文件、不进代码。
+        ("GET", "/api/settings") => Response::json(settings_json(&inner)).write(&mut sock).await,
+        ("POST", "/api/settings") => {
+            // 能力的设置项（消息发到哪、家在哪个城市……）：只进设备上的记忆，不进配置文件、不进代码。
             let body: Value = req.json().unwrap_or(Value::Null);
-            let url = body["url"].as_str().map(str::trim).unwrap_or("");
-            let to = body["to"].as_str().map(str::trim).unwrap_or("");
-            let store = &inner.deps.store;
-            let r = (|| -> Result<()> {
-                if !url.is_empty() {
-                    if !url.starts_with("https://") && !url.starts_with("http://") {
-                        anyhow::bail!("地址要以 https:// 开头");
-                    }
-                    store.set_setting("message.url", url)?;
-                }
-                if !to.is_empty() {
-                    store.set_setting("message.to", to)?;
-                }
-                Ok(())
-            })();
-            let running = inner.deps.procs.iter().any(|p| p.name == "message");
-            if r.is_ok() && !running {
-                // 开发机：能力就在这个进程里，环境变量改了马上生效。
-                if !url.is_empty() {
-                    std::env::set_var("QING_MESSAGE_URL", url);
-                }
-                if !to.is_empty() {
-                    std::env::set_var("QING_MESSAGE_TO", to);
-                }
-            }
+            let r = set_setting(&inner, &body);
             Response::json(match r {
-                Ok(()) => json!({"ok":true, "restart": running}),
+                Ok(restart) => json!({"ok":true, "restart": restart}),
                 Err(e) => json!({"ok":false,"error":e.to_string()}),
             })
             .write(&mut sock)
@@ -465,15 +445,6 @@ fn state(inner: &Inner) -> Value {
             "key_file": cfg.model.api_key_file,
         },
         "net": net,
-        "channel": {
-            "has_url": inner.deps.store.setting("message.url").ok().flatten().filter(|u| !u.is_empty()).is_some()
-                || cfg.capabilities.iter().any(|c| c.name == "message" && c.env.contains_key("QING_MESSAGE_URL"))
-                || std::env::var("QING_MESSAGE_URL").map(|v| !v.is_empty()).unwrap_or(false),
-            "to": inner.deps.store.setting("message.to").ok().flatten()
-                .or_else(|| cfg.capabilities.iter().find(|c| c.name == "message").and_then(|c| c.env.get("QING_MESSAGE_TO").cloned()))
-                .or_else(|| std::env::var("QING_MESSAGE_TO").ok())
-                .unwrap_or_else(|| "你的手机".into()),
-        },
         "senses": cfg.senses.enabled,
         "bridge": inner.deps.bridge,
         "keys": cfg.console.keys,
@@ -549,26 +520,114 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
             *slot = v;
         }
     }
-    // 消息通道：给 message 能力进程的环境变量。开发机上能力在核心进程里跑，就设给自己。
-    let url = store
-        .setting("message.url")
-        .ok()
-        .flatten()
-        .filter(|v| !v.is_empty());
-    let to = store
-        .setting("message.to")
-        .ok()
-        .flatten()
-        .filter(|v| !v.is_empty());
-    for (key, val) in [("QING_MESSAGE_URL", &url), ("QING_MESSAGE_TO", &to)] {
-        let Some(val) = val else { continue };
-        match cfg.capabilities.iter_mut().find(|c| c.name == "message") {
+    // 能力的设置项：`cap.<进程>.<环境变量>`。给那个能力进程当环境变量；开发机上能力在核心进程里跑，就设给自己。
+    for (key, val) in store.settings_with_prefix("cap.").unwrap_or_default() {
+        let Some(rest) = key.strip_prefix("cap.") else {
+            continue;
+        };
+        let Some((proc_name, env)) = rest.split_once('.') else {
+            continue;
+        };
+        if val.is_empty() {
+            continue;
+        }
+        match cfg.capabilities.iter_mut().find(|c| c.name == proc_name) {
             Some(c) => {
-                c.env.insert(key.into(), val.clone());
+                c.env.insert(env.to_string(), val);
             }
-            None => std::env::set_var(key, val),
+            None => std::env::set_var(env, val),
         }
     }
+}
+
+/// 一个能力的进程名：约定工具叫 `<进程>.<动作>`（`message.send` 归 `message` 进程）。
+fn proc_of(spec_name: &str) -> &str {
+    spec_name.split('.').next().unwrap_or(spec_name)
+}
+
+/// 设置项按能力分组；密钥不回显，只说有没有。
+fn settings_json(inner: &Inner) -> Value {
+    let store = &inner.deps.store;
+    let cfg = &inner.deps.cfg;
+    let mut groups: Vec<Value> = Vec::new();
+    for spec in &inner.deps.specs {
+        if spec.settings.is_empty() {
+            continue;
+        }
+        let proc_name = proc_of(&spec.name);
+        let items: Vec<Value> = spec
+            .settings
+            .iter()
+            .map(|st| {
+                let stored = store
+                    .setting(&format!("cap.{proc_name}.{}", st.key))
+                    .ok()
+                    .flatten();
+                let from_cfg = cfg
+                    .capabilities
+                    .iter()
+                    .find(|c| c.name == proc_name)
+                    .and_then(|c| c.env.get(&st.key).cloned());
+                let from_env = std::env::var(&st.key).ok();
+                let value = stored.or(from_cfg).or(from_env).filter(|v| !v.is_empty());
+                json!({
+                    "key": st.key,
+                    "label": st.label,
+                    "kind": st.kind,
+                    "choices": st.choices,
+                    "hint": st.hint,
+                    "set": value.is_some(),
+                    "value": if st.kind == "secret" { Value::Null } else { json!(value) },
+                })
+            })
+            .collect();
+        groups.push(json!({ "capability": spec.name, "process": proc_name, "description": spec.description, "items": items }));
+    }
+    json!(groups)
+}
+
+/// 存一个设置项。返回要不要重启才生效（能力在单独的进程里跑的时候）。
+fn set_setting(inner: &Inner, body: &Value) -> Result<bool> {
+    let proc_name = body["process"].as_str().map(str::trim).unwrap_or("");
+    let key = body["key"].as_str().map(str::trim).unwrap_or("");
+    let value = body["value"].as_str().map(str::trim).unwrap_or("");
+    // 只收能力声明过的项，别的键一律不认。
+    let spec = inner
+        .deps
+        .specs
+        .iter()
+        .find(|s| proc_of(&s.name) == proc_name && s.settings.iter().any(|st| st.key == key))
+        .ok_or_else(|| anyhow::anyhow!("没有这个设置项"))?;
+    let st = spec.settings.iter().find(|st| st.key == key).unwrap();
+    if st.kind == "choice" && !st.choices.iter().any(|c| c == value) {
+        anyhow::bail!("只能选：{}", st.choices.join(" / "));
+    }
+    if st.kind == "secret" && !value.is_empty() && value.len() < 8 {
+        anyhow::bail!("太短了");
+    }
+    inner
+        .deps
+        .store
+        .set_setting(&format!("cap.{proc_name}.{key}"), value)?;
+    let running = inner.deps.procs.iter().any(|p| p.name == proc_name);
+    if !running {
+        // 开发机：能力就在这个进程里，环境变量改了马上生效。
+        if value.is_empty() {
+            std::env::remove_var(key);
+        } else {
+            std::env::set_var(key, value);
+        }
+    }
+    Ok(running)
+}
+
+/// 给页面的卡：图的数据不推（页面要的话单独拿）。
+fn card_json(c: &qing_core::Card) -> Value {
+    let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
+    if v.get("kind").and_then(|k| k.as_str()) == Some("image") {
+        v["data"] = Value::Null;
+    }
+    v
 }
 
 /// SSE：总线上的事一条一条推给页面。

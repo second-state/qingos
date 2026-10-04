@@ -14,22 +14,24 @@
 
 pub mod bus;
 pub mod capability;
+pub mod card;
 pub mod config;
 pub mod guard;
+pub mod intent;
 pub mod mind;
 pub mod model;
 pub mod presence;
-pub mod route;
 pub mod runtime;
 pub mod store;
 pub mod types;
 
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};
+pub use card::{Card, CardBody, ListItem};
 pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, SensesCfg};
 pub use guard::Guard;
 pub use model::{Message, Model, ModelReply, ModelSlot};
 pub use presence::Presence;
 pub use runtime::Runtime;
 pub use store::{Entry, Grant, Store};
-pub use types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
+pub use types::{Button, Intent, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};

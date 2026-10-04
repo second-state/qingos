@@ -29,10 +29,18 @@ impl Presence {
         }
     }
 
-    /// 需要人决定：灯变“问”，再把问题说出来。
-    pub fn ask(&self, text: impl Into<String>) {
+    /// 需要人决定：灯变“问”，把问话卡发出去，再把问题说出来。
+    pub fn ask(&self, card: crate::card::Card) {
         self.bus.emit(Event::Ring(RingState::NeedsYou));
-        self.bus.emit(Event::Ask(text.into()));
+        self.bus.emit(Event::Ask(card.spoken.clone()));
+        self.bus.emit(Event::Card(card));
+    }
+
+    /// 一张卡：能力给人看的结果。先发卡，再把它念出来。
+    pub fn card(&self, card: crate::card::Card) {
+        let spoken = card.spoken.clone();
+        self.bus.emit(Event::Card(card));
+        self.say(spoken);
     }
 
     /// 关机信号再发一次：等按键的时候收到了关机，让主循环也能看到。

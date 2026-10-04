@@ -9,7 +9,7 @@ pub mod drm;
 use ab_glyph::{point, Font, FontVec, Glyph, PxScale, ScaleFont};
 use anyhow::{Context, Result};
 use drm::{Frame, Screen};
-use qing_core::{Bus, Event, RingState};
+use qing_core::{Bus, Card, Event, RingState};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
@@ -22,6 +22,9 @@ struct View {
     ask: String,
     heard: String,
     note: String,
+    /// 这一轮的卡：能力的结果（docs/FACE.md）。问话卡单独放，它的选项替掉写死的那行。
+    card: Option<Card>,
+    ask_card: Option<Card>,
     blink_until: Option<Instant>,
     /// 底下那行：控制台地址、口令。
     footer: String,
@@ -120,12 +123,21 @@ impl Face {
                         Event::Say(t) => {
                             v.said = t;
                             v.ask.clear();
+                            v.ask_card = None;
                         }
                         Event::Ask(t) => v.ask = t,
+                        Event::Card(c) => {
+                            if c.is_ask() {
+                                v.ask_card = Some(c);
+                            } else {
+                                v.card = Some(c);
+                            }
+                        }
                         Event::Heard(t) => {
                             v.heard = t;
                             v.said.clear();
                             v.note.clear();
+                            v.card = None;
                         }
                         Event::Wake(_) => v.heard.clear(),
                         Event::Near(true) => v.note = "有人走近".into(),
@@ -152,6 +164,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.ask == b.ask
         && a.heard == b.heard
         && a.note == b.note
+        && a.card == b.card
+        && a.ask_card == b.ask_card
         && a.footer == b.footer
         && a.blink_until.is_some() == b.blink_until.is_some()
 }
@@ -252,6 +266,12 @@ impl Painter {
                         w as f32 - 48.0 * s,
                     );
                     y += 8.0 * s;
+                    // 三个键的含义写在问话卡上；没有卡就用通用的那行。
+                    let keys = v
+                        .ask_card
+                        .as_ref()
+                        .map(|c| c.lines().join("　"))
+                        .unwrap_or_else(|| "A 确认 · B 以后都允许 · C 取消".into());
                     y = draw_text(
                         &mut f,
                         font,
@@ -259,20 +279,53 @@ impl Painter {
                         y,
                         16.0 * s,
                         DIM,
-                        "A 确认 · B 以后都允许 · C 取消",
+                        &keys,
                         w as f32 - 48.0 * s,
                     );
-                } else if !v.said.is_empty() {
-                    y = draw_text(
-                        &mut f,
-                        font,
-                        24.0 * s,
-                        y,
-                        24.0 * s,
-                        GREEN,
-                        &v.said,
-                        w as f32 - 48.0 * s,
-                    );
+                } else {
+                    // 卡：角上标谁发的，标题一行，内容一行一条；念的话在下面。
+                    if let Some(c) = &v.card {
+                        let head = match c.title() {
+                            Some(t) => format!("{t}  · {}", c.from),
+                            None => c.from.clone(),
+                        };
+                        y = draw_text(
+                            &mut f,
+                            font,
+                            24.0 * s,
+                            y,
+                            16.0 * s,
+                            DIM,
+                            &head,
+                            w as f32 - 48.0 * s,
+                        );
+                        y += 4.0 * s;
+                        for l in c.lines().iter().take(4) {
+                            y = draw_text(
+                                &mut f,
+                                font,
+                                24.0 * s,
+                                y,
+                                20.0 * s,
+                                FG,
+                                l,
+                                w as f32 - 48.0 * s,
+                            );
+                        }
+                        y += 8.0 * s;
+                    }
+                    if !v.said.is_empty() {
+                        y = draw_text(
+                            &mut f,
+                            font,
+                            24.0 * s,
+                            y,
+                            if v.card.is_some() { 18.0 * s } else { 24.0 * s },
+                            GREEN,
+                            &v.said,
+                            w as f32 - 48.0 * s,
+                        );
+                    }
                 }
                 if !v.note.is_empty() {
                     y += 10.0 * s;

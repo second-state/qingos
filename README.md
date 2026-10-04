@@ -88,7 +88,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 四件事里的能力是样板（假数据）。真的有两个，和样板一样各自一个进程、按档走守门人：
 
 - **查天气** `weather.get`：Open-Meteo，不要 key。「上海明天天气怎么样」→ 第一次问一句「要联网查天气，允许吗」，按 B 以后就不问了 → 「上海现在晴，二十三度；今天大致晴，十六到二十六度；明天小雨，十二到二十度，可能下雨。」数字都念成汉字。
-- **发消息** `message.send`：不可逆，所以嘴上说好不算，必须按确认键。发到手机上的推送：[Bark](https://github.com/Finb/Bark)（`https://api.day.app/<你的 key>`）或 [ntfy](https://ntfy.sh)（`https://ntfy.sh/<话题>`），别的 webhook 也行。地址在控制台「消息通道」里填，只存在设备的状态盘上，不进配置文件；开发机上给环境变量 `QING_MESSAGE_URL`。「给小明发消息说我晚点到」→ 「给小明发消息：我晚点到，确认吗？按确认键。」→ 按 A → 「发出去了。」账本上记着谁按的键。
+- **发消息** `message.send`：不可逆，所以嘴上说好不算，必须按确认键。发到手机上的推送：[Bark](https://github.com/Finb/Bark)（`https://api.day.app/<你的 key>`）或 [ntfy](https://ntfy.sh)（`https://ntfy.sh/<话题>`），别的 webhook 也行。地址在控制台「能力设置」里填（这一项是 message 能力自己声明的，控制台替它画），只存在设备的状态盘上，不进配置文件；开发机上给环境变量 `QING_MESSAGE_URL`。「给小明发消息说我晚点到」→ 「给小明发消息：我晚点到，确认吗？按确认键。」→ 按 A → 「发出去了。」账本上记着谁按的键。
 
 `image/smoke.sh` 用 `image/fakeweb.py` 在宿主机上冒充这两个接口，所以不联外网也能验。能力自己的配置走 `[[capability]]` 里的 `env`，核心不碰。
 
@@ -153,16 +153,17 @@ crates/
   qing-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-caps/     四个样板能力 + 两个真的（天气、发消息）；qing-cap 把其中一个挂成进程
   qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画，灯环、状态、一两行字
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
+apps/
+  qing-caps/     参考应用：四个样板能力 + 两个真的（天气、发消息）。系统不认它们的词，换一套系统不用改
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
-docs/ARCHITECTURE.md   设计说明
+docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）
 ```
 
 ## 下一步

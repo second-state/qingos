@@ -192,6 +192,10 @@ impl RemoteCapability {
                     .unwrap_or_else(|| json!({ "type": "object" })),
                 risk,
                 preview: qing["preview"].as_str().map(str::to_string),
+                // 意图、设置项、简报：都是能力自己声明的，过了这条线原样带过来。
+                intents: serde_json::from_value(qing["intents"].clone()).unwrap_or_default(),
+                settings: serde_json::from_value(qing["settings"].clone()).unwrap_or_default(),
+                briefing: qing["briefing"].as_bool().unwrap_or(false),
             },
             effect_hint,
         }
@@ -231,12 +235,17 @@ impl Capability for RemoteCapability {
                     .as_str()
                     .map(Effect::parse)
                     .unwrap_or(self.effect_hint),
+                // 卡：解析不了的（别人的工具随便写的）就当没有。`ask` 卡守门人会丢。
+                card: sc
+                    .get("card")
+                    .and_then(|c| serde_json::from_value(c.clone()).ok()),
             });
         }
         Ok(Outcome {
             result: json!({ "text": text }),
             summary: text,
             effect: self.effect_hint,
+            card: None,
         })
     }
 

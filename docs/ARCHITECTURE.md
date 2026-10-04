@@ -23,7 +23,8 @@
 └──────────────────────────────────────────────┘
 ```
 
-**内核**：Linux，不自己写。主线 + 板级补丁，只要三样东西：驱动、进程隔离、快启动。
+**内核**：Linux，不自己写，但自己配：`allnoconfig` 之上只开要用的（`image/kernel.config`），没有模块，没有图形。
+只要三样东西：驱动、进程隔离、快启动。x86_64 的 QEMU 版 2.6 MB；板子那份同一思路，加 ARM64 和高通的板级选项。
 
 **底座**：Buildroot 攒出来的镜像。自己写的 init（挂文件系统、起运行时、崩了拉起来）、一个 Wi‑Fi 认证程序（iwd）、固件 blob、文件系统工具。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。目标：镜像 50–100 MB，开机到亮灯 5 秒内，运行时常驻 512 MB 以下。板子自带的 Debian 只是带不起来时的退路。
 
@@ -118,7 +119,7 @@ crates/
   qing-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
   qing-caps/     四个样板能力：light, timer, flight, order；bin/qing-cap 把一个挂成进程
   qing-device/   设备进程 qing：灯环和按键的终端界面
-image/           build.sh 做镜像，run.sh 开机，smoke.sh 验收，qing.toml 设备配置
+image/           build.sh 做镜像，get-kernel.sh 编内核，kernel.config 内核配置，run.sh 开机，smoke.sh 验收
 docs/            这份文档
 qing.toml        开发机配置样例
 demo.txt         四件事脚本
@@ -129,7 +130,7 @@ demo.txt         四件事脚本
 ## 里程碑
 
 - **M0**（完成）：模拟设备上跑通本体。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
-- **M1**（完成）：它成为操作系统。qing-init 当 PID 1，最小镜像在 QEMU 里 2 秒开机到亮灯，
-  能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。内核暂借 Ubuntu 的通用内核。
+- **M1**（完成）：它成为操作系统。qing-init 当 PID 1，自己配的内核（2.6 MB，`image/kernel.config`），
+  最小镜像在 QEMU 里 1.2 秒开机到亮灯，能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。
 - **M2**：真语音。sherpa-onnx 做唤醒词、VAD、识别、合成，先在开发机的麦克风和音箱上跑。
-- **M3**：上板。Buildroot 裁的主线内核、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。
+- **M3**：上板。同一份内核思路配 ARM64 和高通板级选项、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。

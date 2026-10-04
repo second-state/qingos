@@ -6,13 +6,15 @@
 
 ## 现在是什么样（M1）
 
-一个能开机的镜像：内核 + `qing-init`（PID 1）+ `qing`（运行时）+ 四个能力进程。开机 2 秒亮灯，串口就是界面。
+一个能开机的镜像：自己配的内核（2.6 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 四个能力进程（initramfs 3.5 MB）。QEMU 里不开 KVM 也是 1.2 秒亮灯，串口就是界面。
 
 ```sh
-image/build.sh     # 静态编译、打 initramfs、取内核（Ubuntu 的通用内核，先凑合用）
+image/build.sh     # 静态编译、打 initramfs、编内核
 image/run.sh       # 在 QEMU 里开机，串口接到你的终端
 image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 ```
+
+内核是 Linux 6.18 源码按 `image/kernel.config` 编的：`allnoconfig` 之上只开串口、initramfs、cgroup、命名空间、virtio 这几十样，没有模块，没有图形。第一次要从 GitHub 浅克隆源码（约 300 MB）、编三四分钟，之后增量。
 
 开机后整台机器上就这几个进程（`/ps`）：
 
@@ -28,7 +30,7 @@ image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 
 每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。核心和能力之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
 
-要装的东西：`qemu-system-x86`、`cpio`，取内核要 `apt`（或者 `QING_KERNEL=<vmlinuz>` 指一个现成的）。没有 KVM 也能跑。
+要装的东西：`qemu-system-x86`、`cpio`，编内核要 `flex bison bc libelf-dev libssl-dev`。赶时间可以 `QING_KERNEL=ubuntu image/build.sh` 借 Ubuntu 的通用内核（15 MB，几十秒），或者 `QING_KERNEL=<bzImage>` 指一个现成的。
 
 ## 在开发机上跑（不开虚拟机）
 
@@ -85,4 +87,4 @@ docs/ARCHITECTURE.md   设计说明
 ## 下一步
 
 - **M2** 真语音：sherpa-onnx 做唤醒词、识别、合成，先在开发机的麦克风和音箱上跑。
-- **M3** 上板：Arduino UNO Q，Buildroot 裁的主线内核换掉现在借用的 Ubuntu 内核，MCU 固件，Modulino 灯环和按键。
+- **M3** 上板：Arduino UNO Q，同一份思路配 ARM64 内核加高通板级选项，MCU 固件，Modulino 灯环和按键。

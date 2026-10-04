@@ -8,7 +8,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio flex bison bc libelf-dev libssl-dev
+      - name: 内核源码和编译结果（按 kernel.config 缓存）
+        uses: actions/cache@v4
+        with:
+          path: image/out/linux
+          key: kernel-v6.18-${{ hashFiles('image/kernel.config') }}
       - run: cargo test
       - run: image/build.sh
       - run: KEEP=1 image/smoke.sh

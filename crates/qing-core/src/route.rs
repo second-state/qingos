@@ -18,17 +18,21 @@ pub fn local_call(text: &str, has: &dyn Fn(&str) -> bool) -> Option<ToolCall> {
     };
 
     if t.contains('灯') && has("light.set") {
-        // “亮一点”“暗一些”里的“一”不是数。
-        let stripped = t.replace("一点", "").replace("一些", "").replace("一下", "");
+        // “亮一点”“暗一些”“一半”里的“一”不是数。
+        let stripped = t
+            .replace("一点", "")
+            .replace("一些", "")
+            .replace("一下", "")
+            .replace("一半", "");
         let n = number(&stripped);
         let brightness = if t.contains('关') {
             0
-        } else if n.is_some() {
-            n.unwrap().min(100)
-        } else if t.contains('开') || t.contains("最亮") {
-            100
         } else if t.contains("一半") {
             50
+        } else if let Some(n) = n {
+            n.min(100)
+        } else if t.contains('开') || t.contains("最亮") {
+            100
         } else if t.contains('暗') {
             30
         } else if t.contains('亮') {

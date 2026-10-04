@@ -28,6 +28,8 @@ get silero_vad.onnx $R/asr-models/silero_vad.onnx
 get sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 \
     $R/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17.tar.bz2
 get vits-icefall-zh-aishell3 $R/tts-models/vits-icefall-zh-aishell3.tar.bz2
+# 中英混合的那个更好听，但慢（虚拟机里用上面那个）；开发机和板子上试它。int8 的那份会抛异常，只用 fp32。
+get vits-melo-tts-zh_en $R/tts-models/vits-melo-tts-zh_en.tar.bz2
 
 # 识别只用 int8 的那份，大的删掉省地方。
 rm -f sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/model.onnx

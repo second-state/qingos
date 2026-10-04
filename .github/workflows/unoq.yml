@@ -16,12 +16,26 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: aarch64
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu qemu-system-arm cpio flex bison bc libelf-dev libssl-dev squashfs-tools
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends gcc-aarch64-linux-gnu g++-aarch64-linux-gnu qemu-system-arm cpio flex bison bc libelf-dev libssl-dev squashfs-tools
       - name: 板子的内核源码和编译结果（按 board/unoq/kernel.config 缓存）
         uses: actions/cache@v4
         with:
           path: image/out/linux-qcom
           key: kernel-unoq-qcom-6.18.y-${{ hashFiles('image/board/unoq/kernel.config') }}
+      - name: sherpa-onnx 的 aarch64 静态库（按 build.sh 缓存）
+        uses: actions/cache@v4
+        with:
+          path: |
+            image/out/sherpa-aarch64/lib
+            image/out/sherpa-aarch64/include
+          key: sherpa-aarch64-${{ hashFiles('image/sherpa/build.sh') }}
+      - run: '[ -d image/out/sherpa-aarch64/lib ] || ARCH=aarch64 image/sherpa/build.sh'
+      - name: 语音模型（按 models.sh 缓存）
+        uses: actions/cache@v4
+        with:
+          path: image/out/models
+          key: models-${{ hashFiles('image/sherpa/models.sh') }}
+      - run: '[ -d image/out/models ] || image/sherpa/models.sh'
       - run: ARCH=arm64 image/build.sh
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
         run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh
@@ -38,4 +52,5 @@ jobs:
             image/out/unoq/Image
             image/out/unoq/qrb2210-arduino-imola.dtb
             image/out/unoq/initramfs.cpio.gz
+            image/out/unoq/qing-data.squashfs
             image/board/unoq/install.sh

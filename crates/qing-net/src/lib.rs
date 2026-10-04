@@ -1,0 +1,150 @@
+//! 底座里的网络。三件事，全是纯 Rust：
+//!
+//! - [`ifconfig`]：给网卡配地址、拉起来、加默认路由（几个 ioctl）
+//! - [`dhcp`]：DHCP 客户端，发现 → 要 → 拿到地址、网关、DNS
+//! - [`dns`]：最小的 DNS 解析，查 A 记录
+//!
+//! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
+//! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
+
+pub mod dhcp;
+pub mod dns;
+pub mod ifconfig;
+
+use anyhow::{anyhow, Result};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::sync::RwLock;
+use std::time::Duration;
+
+/// 联上网之后的样子。
+#[derive(Debug, Clone)]
+pub struct NetInfo {
+    pub ifname: String,
+    pub ip: Ipv4Addr,
+    pub mask: Ipv4Addr,
+    pub gateway: Option<Ipv4Addr>,
+    pub dns: Vec<Ipv4Addr>,
+    pub lease_secs: u32,
+}
+
+impl std::fmt::Display for NetInfo {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} {}/{}", self.ifname, self.ip, mask_bits(self.mask))?;
+        if let Some(gw) = self.gateway {
+            write!(f, " 网关 {gw}")?;
+        }
+        if !self.dns.is_empty() {
+            let d: Vec<String> = self.dns.iter().map(|d| d.to_string()).collect();
+            write!(f, " DNS {}", d.join(","))?;
+        }
+        Ok(())
+    }
+}
+
+fn mask_bits(m: Ipv4Addr) -> u32 {
+    u32::from(m).count_ones()
+}
+
+static STATE: RwLock<Option<NetInfo>> = RwLock::new(None);
+
+/// 现在联着的网。
+pub fn current() -> Option<NetInfo> {
+    STATE.read().unwrap().clone()
+}
+
+/// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
+pub async fn bring_up(timeout: Duration) -> Result<NetInfo> {
+    let ifname = ifconfig::first_interface()?;
+    ifconfig::up("lo").ok();
+    ifconfig::up(&ifname)?;
+    let mac = ifconfig::hwaddr(&ifname)?;
+
+    let lease = tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac))
+        .await
+        .map_err(|_| anyhow!("DHCP {timeout:?} 内没拿到地址"))??;
+
+    ifconfig::set_addr(&ifname, lease.ip, lease.mask)?;
+    if let Some(gw) = lease.gateway {
+        ifconfig::add_default_route(gw)?;
+    }
+    let info = NetInfo {
+        ifname,
+        ip: lease.ip,
+        mask: lease.mask,
+        gateway: lease.gateway,
+        dns: lease.dns,
+        lease_secs: lease.lease_secs,
+    };
+    *STATE.write().unwrap() = Some(info.clone());
+    Ok(info)
+}
+
+/// 给能力进程的环境变量：它们没有我们的内存，用这个找 DNS。
+pub fn dns_env() -> Option<String> {
+    let dns = dns_servers();
+    (!dns.is_empty()).then(|| {
+        dns.iter()
+            .map(|d| d.to_string())
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
+/// 该用哪些 DNS：先看联网结果，再看 QING_DNS 环境变量。都没有就是空，走系统的。
+pub fn dns_servers() -> Vec<Ipv4Addr> {
+    if let Some(info) = current() {
+        if !info.dns.is_empty() {
+            return info.dns;
+        }
+    }
+    std::env::var("QING_DNS")
+        .ok()
+        .map(|s| s.split(',').filter_map(|p| p.trim().parse().ok()).collect())
+        .unwrap_or_default()
+}
+
+/// 解析一个名字。有自己的 DNS 就用自己的，没有就问系统。
+pub async fn resolve(name: &str) -> Result<Vec<IpAddr>> {
+    if let Ok(ip) = name.parse::<IpAddr>() {
+        return Ok(vec![ip]);
+    }
+    let servers = dns_servers();
+    if servers.is_empty() {
+        let addrs = tokio::net::lookup_host((name, 0)).await?;
+        return Ok(addrs.map(|a| a.ip()).collect());
+    }
+    let mut last = anyhow!("没有 DNS");
+    for server in servers {
+        match dns::lookup_a(name, server, Duration::from_secs(3)).await {
+            Ok(ips) if !ips.is_empty() => return Ok(ips.into_iter().map(IpAddr::V4).collect()),
+            Ok(_) => last = anyhow!("{name} 没有 A 记录"),
+            Err(e) => last = e,
+        }
+    }
+    Err(last)
+}
+
+/// 给 reqwest 用的解析器：`Client::builder().dns_resolver(Arc::new(Resolver))`。
+#[derive(Clone, Copy, Default)]
+pub struct Resolver;
+
+impl reqwest::dns::Resolve for Resolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let ips = resolve(name.as_str())
+                .await
+                .map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
+            let addrs: reqwest::dns::Addrs =
+                Box::new(ips.into_iter().map(|ip| SocketAddr::new(ip, 0)));
+            Ok(addrs)
+        })
+    }
+}
+
+/// 一个用我们 DNS 的 HTTP 客户端。镜像里没有 /etc/ssl，根证书编在程序里。
+pub fn http_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .dns_resolver(std::sync::Arc::new(Resolver))
+        .timeout(Duration::from_secs(20))
+        .build()?)
+}

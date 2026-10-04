@@ -30,6 +30,14 @@ image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 
 每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。核心和能力之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
 
+网络也是自己的：`qing-net` 用几个 ioctl 配网卡，DHCP 客户端和 DNS 解析各一百来行，纯 Rust，镜像里没有 /etc/resolv.conf 也没有 C 的网络库；根证书编在程序里，没有 /etc/ssl。开机联网一秒内：
+
+```
+联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3
+```
+
+`/net` 看网络，`/resolve <名字>`、`/fetch <网址>` 走设备自己的网络栈。
+
 要装的东西：`qemu-system-x86`、`cpio`，编内核要 `flex bison bc libelf-dev libssl-dev`。赶时间可以 `QING_KERNEL=ubuntu image/build.sh` 借 Ubuntu 的通用内核（15 MB，几十秒），或者 `QING_KERNEL=<bzImage>` 指一个现成的。
 
 ## 在开发机上跑（不开虚拟机）
@@ -77,6 +85,7 @@ cargo test                                                  # 单元测试 + 四
 crates/
   qing-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
   qing-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
+  qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
   qing-caps/     四个样板能力；qing-cap 把其中一个挂成进程
   qing-device/   设备进程 qing：灯环和按键的终端界面（开发机上就是模拟器）

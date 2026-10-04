@@ -21,7 +21,9 @@ if [ -e /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
   MACHINE="$MACHINE -enable-kvm"
 fi
 
+# 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
 exec $QEMU $MACHINE -m 256M -smp 2 \
+  -nic user,model=virtio-net-pci \
   -nographic -no-reboot \
   -kernel "$OUT/vmlinuz" \
   -initrd "$OUT/initramfs.cpio.gz" \

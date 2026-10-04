@@ -39,6 +39,11 @@ impl McpProcess {
             .env_clear()
             .env("PATH", "/bin")
             .kill_on_drop(true);
+        if spec.network {
+            if let Some(dns) = qing_net::dns_env() {
+                cmd.env("QING_DNS", dns);
+            }
+        }
         if root {
             let network = spec.network;
             // 顺序要紧：先换网络命名空间（要 root），再降成普通用户。

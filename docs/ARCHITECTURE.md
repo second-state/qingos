@@ -26,7 +26,7 @@
 **内核**：Linux，不自己写，但自己配：`allnoconfig` 之上只开要用的（`image/kernel.config`），没有模块，没有图形。
 只要三样东西：驱动、进程隔离、快启动。x86_64 的 QEMU 版 2.6 MB；板子那份同一思路，加 ARM64 和高通的板级选项。
 
-**底座**：Buildroot 攒出来的镜像。自己写的 init（挂文件系统、起运行时、崩了拉起来）、一个 Wi‑Fi 认证程序（iwd）、固件 blob、文件系统工具。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。目标：镜像 50–100 MB，开机到亮灯 5 秒内，运行时常驻 512 MB 以下。板子自带的 Debian 只是带不起来时的退路。
+**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qing-net`：网卡配置、DHCP、DNS，纯 Rust，不带 C 库）、固件 blob。板子上再加一个 Wi‑Fi 认证程序（iwd）。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。现在 x86_64 的镜像 6 MB（内核 2.6 + initramfs 3.5），QEMU 里 1.2 秒亮灯；板子上的目标是 50 MB 以内、5 秒内。板子自带的 Debian 只是带不起来时的退路。
 
 **运行时**：系统本体，下面细说。
 
@@ -116,6 +116,7 @@
 crates/
   qing-init/     PID 1
   qing-core/     系统本体：bus, types, model, capability, guard, store, presence, mind, runtime
+  qing-net/      底座里的网络：ifconfig（ioctl）、dhcp、dns，reqwest 用它解析
   qing-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
   qing-caps/     四个样板能力：light, timer, flight, order；bin/qing-cap 把一个挂成进程
   qing-device/   设备进程 qing：灯环和按键的终端界面
@@ -130,6 +131,7 @@ demo.txt         四件事脚本
 ## 里程碑
 
 - **M0**（完成）：模拟设备上跑通本体。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
+- **M1.5**（完成）：联网。DHCP、DNS、HTTP 全是自己的，要上网的能力进程拿到 DNS，不要网络的看不到网卡。
 - **M1**（完成）：它成为操作系统。qing-init 当 PID 1，自己配的内核（2.6 MB，`image/kernel.config`），
   最小镜像在 QEMU 里 1.2 秒开机到亮灯，能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。
 - **M2**：真语音。sherpa-onnx 做唤醒词、VAD、识别、合成，先在开发机的麦克风和音箱上跑。

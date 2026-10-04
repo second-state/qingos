@@ -48,6 +48,14 @@ async fn main() -> Result<()> {
         cfg.storage.path = db;
     }
 
+    // 先联网：能力进程要靠它拿 DNS。
+    if cfg.net.dhcp {
+        match qing_net::bring_up(Duration::from_secs(cfg.net.timeout_secs)).await {
+            Ok(info) => println!("{DIM}联网：{info}{RESET}"),
+            Err(e) => println!("{DIM}没联上网：{e}（先离线跑）{RESET}"),
+        }
+    }
+
     let bus = Bus::new();
     // 设备上：每个能力一个进程，由我们起、我们隔离。开发机上没配就放在这个进程里跑。
     let (registry, procs) = if cfg.capabilities.is_empty() {
@@ -104,7 +112,7 @@ fn banner(cfg: &Config, model: &str, procs: &[Arc<qing_mcp::McpProcess>]) {
         println!("{DIM}能力进程：{}{RESET}", list.join(" "));
     }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 看账本 · /ps 看进程 · /quit 退出{}",
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
         DIM, RESET
     );
     println!();
@@ -120,6 +128,34 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
         "/c" => bus.emit(Event::Button(Button::C)),
         "/ledger" => print_ledger(store),
         "/ps" => print_ps(),
+        "/net" => match qing_net::current() {
+            Some(info) => println!("{DIM}网络：{info}{RESET}"),
+            None => println!("{DIM}网络：没有用 DHCP 配过（开发机上走系统的）{RESET}"),
+        },
+        s if s.starts_with("/resolve ") || s.starts_with("/fetch ") => {
+            let (cmd, arg) = s.split_once(' ').unwrap();
+            let (cmd, arg) = (cmd.to_string(), arg.trim().to_string());
+            tokio::spawn(async move {
+                let line = if cmd == "/resolve" {
+                    match qing_net::resolve(&arg).await {
+                        Ok(ips) => format!(
+                            "{arg} → {}",
+                            ips.iter()
+                                .map(|i| i.to_string())
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                        Err(e) => format!("{arg} 解析失败：{e}"),
+                    }
+                } else {
+                    match fetch(&arg).await {
+                        Ok(t) => t,
+                        Err(e) => format!("{arg} 取失败：{e}"),
+                    }
+                };
+                println!("{DIM}{line}{RESET}");
+            });
+        }
         "/quit" | "/q" => {
             bus.emit(Event::Quit);
             return false;
@@ -190,6 +226,19 @@ fn print_ledger(store: &Store) {
         let _ = writeln!(out, "     {}", e.summary);
     }
     let _ = writeln!(out, "{DIM}──{RESET}");
+}
+
+/// 用我们自己的网络栈取一个网址，看前 200 个字。
+async fn fetch(url: &str) -> Result<String> {
+    let resp = qing_net::http_client()?.get(url).send().await?;
+    let status = resp.status();
+    let body = resp.text().await.unwrap_or_default();
+    let head: String = body.chars().take(200).collect();
+    Ok(format!(
+        "{url} → {status}，{} 字节：{}",
+        body.len(),
+        head.replace('\n', " ")
+    ))
 }
 
 /// 整台机器上有什么进程。读 /proc，不靠 ps。

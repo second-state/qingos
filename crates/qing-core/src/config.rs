@@ -12,9 +12,28 @@ pub struct Config {
     pub model: ModelCfg,
     pub guard: GuardCfg,
     pub storage: Storage,
+    pub net: NetCfg,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
+}
+
+/// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct NetCfg {
+    pub dhcp: bool,
+    /// 开机联网最多等多久。
+    pub timeout_secs: u64,
+}
+
+impl Default for NetCfg {
+    fn default() -> Self {
+        NetCfg {
+            dhcp: false,
+            timeout_secs: 15,
+        }
+    }
 }
 
 /// 一个能力进程：由运行时起，独立用户，按声明给资源。

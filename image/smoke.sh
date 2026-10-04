@@ -13,9 +13,24 @@ LOG=$OUT/boot.log
 
 [ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
 
+# 宿主机上起一个小 HTTP 服务，虚拟机里通过 10.0.2.2 取它：证明 DHCP、路由、TCP、HTTP 全通。
+WWW=$(mktemp -d)
+TOKEN="hello-from-host-$$-$(date +%s)"
+echo "$TOKEN" > "$WWW/hello.txt"
+( cd "$WWW" && python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) &
+HTTP_PID=$!
+trap 'kill $HTTP_PID 2>/dev/null; rm -rf "$WWW"' EXIT
+sleep 1
+
 # 等开机，然后一句一句喂进串口。
 feed() {
   sleep "${BOOT_WAIT:-25}"
+  printf '/net\n';              sleep 1
+  printf '/resolve github.com\n'; sleep 3
+  printf '/fetch http://10.0.2.2:8765/hello.txt\n'; sleep 4
+  if [ -n "${SMOKE_TLS:-}" ]; then
+    printf '/fetch https://api.github.com/zen\n'; sleep 8
+  fi
   printf '/ps\n';               sleep 2
   printf '把灯调到 30%%\n';      sleep 3
   printf '明天去北京的航班\n';     sleep 2
@@ -42,6 +57,13 @@ expect() {
 echo "== 开机"
 expect "[init] qing-init · PID 1"
 expect "秒亮灯"
+echo "== 网络（纯 Rust：DHCP、DNS、HTTP）"
+expect "联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3"
+expect "github.com → "
+expect "$TOKEN"
+if [ -n "${SMOKE_TLS:-}" ]; then
+  expect "https://api.github.com/zen → 200 OK"
+fi
 echo "== 整台机器只有我们的进程"
 expect "/init"
 expect "/bin/qing --config /etc/qing.toml"

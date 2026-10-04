@@ -16,6 +16,10 @@ confirm_timeout_secs = 30
 [storage]
 path = "/var/qing/qing.db"
 
+[net]
+dhcp = true          # 第一块网卡用 DHCP；拿到的 DNS 也给要上网的能力进程
+timeout_secs = 15
+
 # 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
 [[capability]]
 name = "light"

@@ -19,7 +19,7 @@ impl OpenAiModel {
         let api_key = std::env::var(&cfg.api_key_env)
             .with_context(|| format!("环境变量 {} 里没有 key", cfg.api_key_env))?;
         Ok(OpenAiModel {
-            client: reqwest::Client::new(),
+            client: qing_net::http_client()?,
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
             api_key,
             model: cfg.model.clone(),

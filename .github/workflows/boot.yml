@@ -16,7 +16,7 @@ jobs:
           key: kernel-v6.18-${{ hashFiles('image/kernel.config') }}
       - run: cargo test
       - run: image/build.sh
-      - run: KEEP=1 image/smoke.sh
+      - run: KEEP=1 SMOKE_TLS=1 image/smoke.sh
       - if: always()
         uses: actions/upload-artifact@v4
         with:

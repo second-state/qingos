@@ -15,3 +15,4 @@ qing-caps = { path = "../qing-caps" }
 tokio.workspace = true
 anyhow.workspace = true
 qing-mcp = { path = "../qing-mcp" }
+qing-net = { path = "../qing-net" }

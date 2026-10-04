@@ -80,9 +80,15 @@ lsblk
 - **D2 → GND**：静音开关（可选）。
 - **JCTL**：调试串口（1.8 V）。
 
+## 已经验过的
+
+- 内核（`Image` 42 MB，不压缩；`qrb2210-arduino-imola.dtb` 52 KB）在 `qemu-system-aarch64 -M virt` 里起来了：
+  PL011 串口、virtio 网卡和硬盘、声卡都在。板子上的驱动（GENI 串口、eMMC、USB、PMIC）只能上板验。
+
 ## 还没做的
 
-- 交叉编译 sherpa-onnx（aarch64 的 onnxruntime 官方有预编译包，照 `image/sherpa/build.sh` 改一份）。
+- 板子上的语音：`ARCH=aarch64 image/sherpa/build.sh` 交叉编 sherpa-onnx 到 `image/out/sherpa-aarch64`，
+  `ARCH=arm64 image/build.sh` 看到它就会把 qing-sense 一起编进去。
 - 存储持久化：账本现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
 - Wi‑Fi（WCN3988，ath10k）：先用有线。
 - 功耗、OTA。

@@ -6,7 +6,18 @@ fn main() {
     if !features.split(',').any(|f| f == "crt-static") {
         return;
     }
-    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    // 交叉编译时用目标的 gcc 找它的 libstdc++.a：CC_aarch64_unknown_linux_gnu，或者按三元组猜。
+    let target = std::env::var("TARGET").unwrap_or_default();
+    let host = std::env::var("HOST").unwrap_or_default();
+    let cc = std::env::var(format!("CC_{}", target.replace('-', "_")))
+        .or_else(|_| std::env::var("CC"))
+        .unwrap_or_else(|_| {
+            if target != host && target.starts_with("aarch64-unknown-linux-gnu") {
+                "aarch64-linux-gnu-gcc".into()
+            } else {
+                "cc".into()
+            }
+        });
     let out = std::process::Command::new(&cc)
         .arg("-print-file-name=libstdc++.a")
         .output()

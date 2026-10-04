@@ -11,12 +11,21 @@
 # 产物：<输出目录>/lib/*.a、include/。之后：
 #   SHERPA_LIB_PATH=$PWD/image/out/sherpa cargo build -p qing-sense
 #
-# 交叉编译到板子（aarch64）：同一个脚本，TARGET=aarch64 加工具链，onnxruntime 换 aarch64 的 zip。
+# 交叉编译到板子：ARCH=aarch64 image/sherpa/build.sh —— 同一个脚本，用 sherpa-onnx 自带的工具链文件，
+# onnxruntime 换 aarch64 的 zip，产物在 image/out/sherpa-aarch64。要 g++-aarch64-linux-gnu。
 
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-OUT=$(realpath -m "${1:-image/out/sherpa}")
-DEPS=$OUT/deps
+ARCH=${ARCH:-x86_64}
+[ "$ARCH" = arm64 ] && ARCH=aarch64
+if [ "$ARCH" = aarch64 ]; then
+  OUT=$(realpath -m "${1:-image/out/sherpa-aarch64}")
+  command -v aarch64-linux-gnu-g++ >/dev/null || { echo "要 g++-aarch64-linux-gnu" >&2; exit 1; }
+else
+  OUT=$(realpath -m "${1:-image/out/sherpa}")
+fi
+# 依赖源码两边共用（SHERPA_DEPS 可以指到别处）。
+DEPS=$(realpath -m "${SHERPA_DEPS:-image/out/sherpa/deps}")
 JOBS=${JOBS:-$(nproc)}
 VERSION=v1.12.9
 mkdir -p "$DEPS" "$OUT"
@@ -46,7 +55,13 @@ clone_sha https://github.com/mborgerding/kissfft           kissfft              
 clone     https://github.com/eigen-mirror/eigen            eigen                3.4.0      # gitlab 的镜像，只要头文件
 
 echo "== onnxruntime 静态库"
-ORT_ZIP=onnxruntime-linux-x64-static_lib-1.17.1-glibc2_17.zip
+if [ "$ARCH" = aarch64 ]; then
+  ORT_ZIP=onnxruntime-linux-aarch64-static_lib-1.17.1.zip
+  TOOLCHAIN=(-DCMAKE_TOOLCHAIN_FILE="$DEPS/sherpa-onnx/toolchains/aarch64-linux-gnu.toolchain.cmake")
+else
+  ORT_ZIP=onnxruntime-linux-x64-static_lib-1.17.1-glibc2_17.zip
+  TOOLCHAIN=()
+fi
 mkdir -p "$HOME/Downloads"
 [ -f "$HOME/Downloads/$ORT_ZIP" ] || curl -sSL -o "$HOME/Downloads/$ORT_ZIP" \
   "https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.17.1/$ORT_ZIP"
@@ -55,6 +70,7 @@ echo "== cmake"
 BUILD=$OUT/build
 mkdir -p "$BUILD" && cd "$BUILD"
 cmake "$DEPS/sherpa-onnx" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OUT" \
+  "${TOOLCHAIN[@]}" \
   -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
   -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \

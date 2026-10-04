@@ -28,7 +28,9 @@ if [ "${ARCH:-}" = arm64 ]; then
     echo "   已有 $OUT/Image（删掉它就会重做）"
     exit 0
   fi
-  SRC=${KERNEL_SRC:-$OUT/linux-qcom}
+  # 源码树和 x86 的那份并排放在 image/out 下，不跟着输出目录走（输出目录是 image/out/unoq）。
+  SRC=$(realpath -m "${KERNEL_SRC:-$HERE/out/linux-qcom}")
+  OUT=$(realpath -m "$OUT")
   BRANCH=${KERNEL_VERSION:-qcom-6.18.y}
   if [ ! -f "$SRC/Makefile" ]; then
     echo "   拉源码 qualcomm-linux/kernel $BRANCH（主线 6.18 + 这块板的设备树；浅克隆，约 2 GB）"

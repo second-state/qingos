@@ -64,6 +64,10 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 | 18:00 | 「订一份上次那家的外卖」→ 「上次是麻辣烫。点一份麻辣烫并付款，确认吗？」→ 按 A | 本机记忆、不可逆动作的实体键 |
 | 22:00 | 「你今天都做了什么」「把那个航班提醒取消」 | 回溯、撤销 |
 
+### 小屏：可选的脸
+
+有屏的设备才有：`qing-device` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架，没有触摸：灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
+
 ### 装的 agent
 
 人和 agent 都是这台设备的使用者，agent 可以不止一个。`qing.toml` 里 `[[agent]]` 装一个：有名字（账本里 `agent:旅行助手`）、自己的规矩、能用的能力清单。清单是守门人拦的，不是提示里说说——模型就算想调别的工具也过不去。叫它的名字就是找它：「让旅行助手查下周去东京的航班」→ 「旅行助手要联网查航班，允许吗」——权限按名字各记各的，给了它不等于给了别人；「让旅行助手点外卖」→ 「旅行助手不能点外卖并付款」。
@@ -146,6 +150,7 @@ crates/
   qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
+  qing-screen/   小屏（可选的脸）：DRM 上直接画，灯环、状态、一两行字
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
@@ -157,4 +162,4 @@ docs/ARCHITECTURE.md   设计说明
 - 更多真能力：真航班（要找个数据源）、摄像头「有人」（ESP32）。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
 - **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
-- 之后：加密状态盘、Wi‑Fi（iwd）、小屏（可选的脸）、OTA、功耗。
+- 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、OTA、功耗。

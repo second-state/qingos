@@ -16,6 +16,7 @@ pub struct Config {
     pub senses: SensesCfg,
     pub bridge: BridgeCfg,
     pub console: ConsoleCfg,
+    pub screen: ScreenCfg,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
@@ -283,4 +284,28 @@ pub struct AgentCfg {
     /// 能用的能力。守门人按这个拦，不只是提示里说说；空着就什么都不能用。
     #[serde(default)]
     pub tools: Vec<String>,
+}
+
+/// 小屏：可选的脸。设备进程要带 `screen` 特性编译，这里再打开，才有。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ScreenCfg {
+    pub enabled: bool,
+    /// DRM 设备。
+    pub device: String,
+    /// 字体文件，按顺序找，第一个找到的用。
+    pub fonts: Vec<String>,
+}
+
+impl Default for ScreenCfg {
+    fn default() -> Self {
+        ScreenCfg {
+            enabled: false,
+            device: "/dev/dri/card0".into(),
+            fonts: vec![
+                "/usr/share/qing/fonts/wqy-microhei.ttc".into(),
+                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".into(),
+            ],
+        }
+    }
 }

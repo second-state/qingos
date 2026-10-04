@@ -37,6 +37,10 @@ serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿�
 baud = 115200
 near_cm = 80             # 距离传感器报的数小于这个就算“有人走近”
 
+[screen]
+enabled = true                       # 小屏：可选的脸。QEMU 里是 virtio-gpu；没屏的设备关掉或者不带 screen 特性编
+device = "/dev/dri/card0"
+
 [console]
 enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上

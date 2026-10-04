@@ -10,6 +10,7 @@ members = [
     "crates/qing-sense",
     "crates/qing-bridge",
     "crates/qing-console",
+    "crates/qing-screen",
 ]
 
 [workspace.package]

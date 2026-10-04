@@ -59,11 +59,14 @@ mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --quiet ) | gzip -9 > "$OUT/initramfs.cpio.gz"
 
-echo "== 数据盘（squashfs，只读）：语音模型 + 测试音频"
+echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频"
 MODELS=image/out/models
+# 小屏的字体：WenQuanYi Micro Hei（Apache-2.0），apt 的 fonts-wqy-microhei 装了就带上。
+mkdir -p image/out/fonts
+[ -f image/out/fonts/wqy-microhei.ttc ] || cp /usr/share/fonts/truetype/wqy/wqy-microhei.ttc image/out/fonts/ 2>/dev/null || true
 if [ -d "$MODELS" ]; then
   mkdir -p image/out/test
-  mksquashfs "$MODELS" image/out/test "$OUT/qing-data.squashfs" \
+  mksquashfs "$MODELS" image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
     -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 else
   echo "   没有 $MODELS（跑 image/sherpa/models.sh），镜像里就没有语音"

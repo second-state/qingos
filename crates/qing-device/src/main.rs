@@ -164,6 +164,28 @@ async fn main() -> Result<()> {
         None
     };
 
+    // 小屏：可选的脸。编译时带了 screen 特性、配置里又打开了，才有。
+    #[cfg(feature = "screen")]
+    let face = if cfg.screen.enabled {
+        let footer = match &console {
+            Some(c) => {
+                format!("控制台 http://{}/  口令 {}", console_addr(c), c.code)
+            }
+            None => String::new(),
+        };
+        match qing_screen::Face::start(&cfg.screen.device, &cfg.screen.fonts, footer, bus.clone()) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(feature = "screen"))]
+    let face: Option<()> = None;
+
     banner(
         &cfg,
         &model.name(),
@@ -172,6 +194,12 @@ async fn main() -> Result<()> {
         bridge.as_deref(),
         console.as_deref(),
     );
+    #[cfg(feature = "screen")]
+    if let Some(f) = &face {
+        println!("{DIM}小屏：{}，{}×{}{RESET}", f.mode, f.size.0, f.size.1);
+    }
+    #[cfg(not(feature = "screen"))]
+    let _ = face;
     let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
     let mind = rt.spawn();
 
@@ -239,18 +267,26 @@ fn banner(
         println!("{DIM}桥：{}，{} 波特{RESET}", b.name, cfg.bridge.baud);
     }
     if let Some(c) = console {
-        // 监听在 0.0.0.0 的话，告诉人家用哪个地址打开。
-        let shown = match (c.addr.strip_prefix("0.0.0.0:"), qing_net::current()) {
-            (Some(port), Some(info)) => format!("{}:{port}", info.ip),
-            _ => c.addr.clone(),
-        };
-        println!("{DIM}控制台：http://{shown}/  口令 {}{RESET}", c.code);
+        println!(
+            "{DIM}控制台：http://{}/  口令 {}{RESET}",
+            console_addr(c),
+            c.code
+        );
     }
     println!(
         "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
         DIM, RESET
     );
     println!();
+}
+
+/// 控制台该用什么地址打开：监听在 0.0.0.0 的话换成设备自己的 IP；80 端口不写。
+fn console_addr(c: &qing_console::Console) -> String {
+    let shown = match (c.addr.strip_prefix("0.0.0.0:"), qing_net::current()) {
+        (Some(port), Some(info)) => format!("{}:{port}", info.ip),
+        _ => c.addr.clone(),
+    };
+    shown.trim_end_matches(":80").to_string()
 }
 
 /// 一行输入。返回 false 表示退出。

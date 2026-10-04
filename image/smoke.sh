@@ -81,6 +81,21 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
     curl -s "$CON/" | grep -c '<title>擎'
+    # 小屏：截一张图，看不是黑的
+    python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
+    sleep 1
+    python3 - "$OUT/screen.ppm" <<'PY'
+import sys
+try:
+    d = open(sys.argv[1], 'rb').read()
+    assert d[:2] == b'P6'
+    parts = d.split(b'\n', 3)
+    w, h = map(int, parts[1].split()); px = parts[3]
+    lit = sum(1 for i in range(0, len(px), 3) if px[i] > 40 or px[i+1] > 40 or px[i+2] > 40)
+    print(f"screen={w}x{h} lit={lit}")
+except Exception as e:
+    print(f"screen=none ({e})")
+PY
   } > "$CON_LOG" 2>&1
 }
 
@@ -146,7 +161,7 @@ else
   echo "  FAIL 宿主机没收到消息"; fail=1
 fi
 echo "== 控制台（宿主机 curl 进虚拟机的 80）"
-expect "控制台：http://10.0.2.15:80/  口令 "
+expect "控制台：http://10.0.2.15/  口令 "
 expect_con() {
   if grep -qF -- "$1" "$CON_LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi
 }
@@ -156,6 +171,13 @@ expect_con '"name":"light"'
 expect_con '"summary":"灯 → 50%"'
 expect_con '"capability":"flight.search"'
 expect "灯 → 50%"
+echo "== 小屏（virtio-gpu，DRM 直接画）"
+expect "小屏：1280x800"
+if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then
+  echo "  ok   截图上有字有灯（$(grep -o 'screen=[^ ]* lit=[0-9]*' "$CON_LOG")）"
+else
+  echo "  FAIL 截图是黑的或者没截到（$(grep -o 'screen=.*' "$CON_LOG")）"; fail=1
+fi
 echo "== 四件事（两次确认都是 MCU 按的键）"
 expect "灯 → 30%"
 expect "闪"

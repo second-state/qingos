@@ -35,6 +35,9 @@ EXTRA=()
 [ -f "$OUT/qing-state.img" ] && EXTRA+=(-drive "file=${QING_STATE:-$OUT/qing-state.img},if=virtio,format=raw")
 # 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
 EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
+# 小屏：virtio-gpu。没有窗口（-nographic），用 QEMU 的监视器截图看：
+#   echo screendump x.ppm | python3 image/monitor.py
+EXTRA+=(-vga none -device virtio-gpu-pci -monitor "unix:${QING_MONITOR:-$OUT/monitor.sock},server=on,wait=off")
 # MCU 那条线：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")
 BRIDGE=""

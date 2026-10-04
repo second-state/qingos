@@ -18,3 +18,9 @@ qing-mcp = { path = "../qing-mcp" }
 qing-net = { path = "../qing-net" }
 qing-bridge = { path = "../qing-bridge" }
 qing-console = { path = "../qing-console" }
+qing-screen = { path = "../qing-screen", optional = true }
+
+[features]
+# 小屏：可选的脸。没屏的设备 --no-default-features 就不带这块代码。
+default = ["screen"]
+screen = ["dep:qing-screen"]

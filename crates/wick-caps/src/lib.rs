@@ -14,17 +14,31 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use tokio::task::JoinHandle;
 use wick_core::{Bus, Capability, Effect, Event, Outcome, Registry, Risk, ToolSpec};
 
-/// 标准的一套。
+/// 标准的一套，全放一个登记簿里（开发机上在核心进程里跑）。
 pub fn standard(bus: &Bus) -> Registry {
-    Registry::new()
-        .with(Light::default())
-        .with(Timer::new(bus.clone()))
-        .with(Flight)
-        .with(Order)
+    let mut r = Registry::new();
+    for name in NAMES {
+        add(&mut r, name, bus);
+    }
+    r
+}
+
+pub const NAMES: [&str; 4] = ["light", "timer", "flight", "order"];
+
+/// 按名字登记一个。设备上每个名字是一个进程。
+pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
+    match name {
+        "light" => r.add(Light::default()),
+        "timer" => r.add(Timer::new(bus.clone())),
+        "flight" => r.add(Flight),
+        "order" => r.add(Order),
+        _ => return false,
+    }
+    true
 }
 
 // ---- 灯 ----
@@ -55,11 +69,8 @@ impl Capability for Light {
                 "required": ["brightness"]
             }),
             risk: Risk::Local,
+            preview: Some("灯调到 {brightness}%".into()),
         }
-    }
-
-    fn preview(&self, args: &Value) -> String {
-        format!("灯调到 {}%", args["brightness"].as_u64().unwrap_or(0))
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
@@ -89,7 +100,7 @@ impl Capability for Light {
 pub struct Timer {
     bus: Bus,
     next: AtomicU64,
-    running: Mutex<HashMap<u64, JoinHandle<()>>>,
+    running: Arc<Mutex<HashMap<u64, JoinHandle<()>>>>,
 }
 
 impl Timer {
@@ -97,7 +108,7 @@ impl Timer {
         Timer {
             bus,
             next: AtomicU64::new(1),
-            running: Mutex::new(HashMap::new()),
+            running: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -117,11 +128,8 @@ impl Capability for Timer {
                 "required": ["seconds"]
             }),
             risk: Risk::Local,
+            preview: Some("计时 {seconds} 秒".into()),
         }
-    }
-
-    fn preview(&self, args: &Value) -> String {
-        format!("计时 {} 秒", args["seconds"].as_u64().unwrap_or(0))
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
@@ -133,8 +141,11 @@ impl Capability for Timer {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let bus = self.bus.clone();
         let fire_label = label.clone();
+        let running = self.running.clone();
         let handle = tokio::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
+            // 到点了就不在“跑着的”里了，这样撤销会说“已经到点了”。
+            running.lock().unwrap().remove(&id);
             bus.emit(Event::TimerFired(fire_label));
         });
         self.running.lock().unwrap().insert(id, handle);
@@ -178,11 +189,8 @@ impl Capability for Flight {
                 "required": ["to"]
             }),
             risk: Risk::Remote,
+            preview: Some("查去{to}的航班".into()),
         }
-    }
-
-    fn preview(&self, args: &Value) -> String {
-        format!("查去{}的航班", args["to"].as_str().unwrap_or("?"))
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
@@ -223,11 +231,8 @@ impl Capability for Order {
                 "required": ["item"]
             }),
             risk: Risk::Irreversible,
+            preview: Some("点一份{item}并付款".into()),
         }
-    }
-
-    fn preview(&self, args: &Value) -> String {
-        format!("点一份{}并付款", args["item"].as_str().unwrap_or("外卖"))
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {

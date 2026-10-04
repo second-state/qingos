@@ -1,0 +1,20 @@
+# 云端试运行：每次推送都做镜像、在 QEMU 里开机、串口上走一遍四件事。
+name: boot
+on: [push, pull_request]
+jobs:
+  boot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends qemu-system-x86 cpio
+      - run: cargo test
+      - run: image/build.sh
+      - run: KEEP=1 image/smoke.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: boot-log
+          path: image/out/boot.log
+          if-no-files-found: ignore

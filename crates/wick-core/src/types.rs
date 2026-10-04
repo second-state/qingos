@@ -57,7 +57,7 @@ impl Risk {
     }
 }
 
-/// 一个能力对外的样子。字段和 MCP 的 tool 定义对齐，多一个 `risk`。
+/// 一个能力对外的样子。字段和 MCP 的 tool 定义对齐，多了 `risk` 和 `preview`。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolSpec {
     pub name: String,
@@ -65,6 +65,36 @@ pub struct ToolSpec {
     /// JSON Schema。
     pub parameters: serde_json::Value,
     pub risk: Risk,
+    /// 要人确认时念的那句话的模板，`{item}` 会换成参数：“点一份{item}并付款”。
+    #[serde(default)]
+    pub preview: Option<String>,
+}
+
+impl ToolSpec {
+    /// 把模板填上参数。没有模板就用名字加参数。
+    pub fn render_preview(&self, args: &serde_json::Value) -> String {
+        let Some(t) = &self.preview else {
+            return format!("{} {}", self.name, args);
+        };
+        let mut out = String::new();
+        let mut rest = t.as_str();
+        while let Some(start) = rest.find('{') {
+            out.push_str(&rest[..start]);
+            let Some(end) = rest[start..].find('}') else {
+                out.push_str(&rest[start..]);
+                return out;
+            };
+            let key = &rest[start + 1..start + end];
+            match &args[key] {
+                serde_json::Value::String(s) => out.push_str(s),
+                serde_json::Value::Null => out.push_str(&format!("{{{key}}}")),
+                other => out.push_str(&other.to_string()),
+            }
+            rest = &rest[start + end + 1..];
+        }
+        out.push_str(rest);
+        out
+    }
 }
 
 /// 模型要求调用一个能力。

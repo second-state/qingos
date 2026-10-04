@@ -1,0 +1,44 @@
+# 设备上的配置。账本放在 /var/wick（M1 里是内存盘，开机清空；M2 换成加密分区）。
+
+[device]
+name = "wick"
+language = "zh"
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"
+
+[guard]
+confirm_timeout_secs = 30
+
+[storage]
+path = "/var/wick/wick.db"
+
+# 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
+[[capability]]
+name = "light"
+command = "/bin/wick-cap"
+args = ["light"]
+memory_mb = 32
+
+[[capability]]
+name = "timer"
+command = "/bin/wick-cap"
+args = ["timer"]
+memory_mb = 32
+
+[[capability]]
+name = "flight"
+command = "/bin/wick-cap"
+args = ["flight"]
+memory_mb = 64
+network = true
+
+[[capability]]
+name = "order"
+command = "/bin/wick-cap"
+args = ["order"]
+memory_mb = 64
+network = true

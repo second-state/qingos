@@ -1,6 +1,7 @@
-//! 模拟设备：终端里的灯环和三个按键。
+//! 设备进程 `wick`：灯环和三个按键的终端界面。
 //!
-//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/quit` 退出。
+//! 在开发机上它就是模拟器；在设备上 wick-init 把它接到串口控制台，是同一个程序。
+//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/quit` 退出（设备上就是关机）。
 //! `--script 文件` 按脚本回放，用来演示和测试。
 
 use anyhow::{Context, Result};
@@ -30,7 +31,7 @@ fn parse_args() -> Args {
             "--script" => args.script = it.next().map(PathBuf::from),
             "--db" => args.db = it.next(),
             "-h" | "--help" => {
-                println!("wick-sim [--config wick.toml] [--script demo.txt] [--db wick.db]");
+                println!("wick [--config wick.toml] [--script demo.txt] [--db wick.db]");
                 std::process::exit(0);
             }
             _ => {}
@@ -48,12 +49,17 @@ async fn main() -> Result<()> {
     }
 
     let bus = Bus::new();
-    let registry = wick_caps::standard(&bus);
+    // 设备上：每个能力一个进程，由我们起、我们隔离。开发机上没配就放在这个进程里跑。
+    let (registry, procs) = if cfg.capabilities.is_empty() {
+        (wick_caps::standard(&bus), Vec::new())
+    } else {
+        wick_mcp::connect_all(&cfg.capabilities, &bus).await?
+    };
     let model = wick_core::model::from_config(&cfg.model)?;
     let mut rt = Runtime::new(cfg.clone(), model.clone(), registry, bus.clone())?;
     let store = rt.store.clone();
 
-    banner(&cfg, &model.name());
+    banner(&cfg, &model.name(), &procs);
     let render = tokio::spawn(render(bus.subscribe()));
     let mind = rt.spawn();
 
@@ -67,13 +73,38 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn banner(cfg: &Config, model: &str) {
+fn banner(cfg: &Config, model: &str, procs: &[Arc<wick_mcp::McpProcess>]) {
+    let boot = match std::fs::read_to_string("/proc/uptime") {
+        Ok(u) if std::env::var_os("WICK_BOOT").is_some() => {
+            let secs: f64 = u
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+            format!(" · 开机 {secs:.2} 秒亮灯")
+        }
+        _ => String::new(),
+    };
     println!(
-        "{}wick-sim{} · 设备「{}」 · 模型 {} · 账本 {}",
-        BOLD, RESET, cfg.device.name, model, cfg.storage.path
+        "{}wick{} · 设备「{}」 · 模型 {} · 账本 {}{}",
+        BOLD, RESET, cfg.device.name, model, cfg.storage.path, boot
     );
+    if !procs.is_empty() {
+        let list: Vec<String> = procs
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}(pid {}{})",
+                    p.name,
+                    p.pid,
+                    if p.isolated { "" } else { " 未隔离" }
+                )
+            })
+            .collect();
+        println!("{DIM}能力进程：{}{RESET}", list.join(" "));
+    }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 看账本 · /quit 退出{}",
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 看账本 · /ps 看进程 · /quit 退出{}",
         DIM, RESET
     );
     println!();
@@ -88,6 +119,7 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
         "/b" => bus.emit(Event::Button(Button::B)),
         "/c" => bus.emit(Event::Button(Button::C)),
         "/ledger" => print_ledger(store),
+        "/ps" => print_ps(),
         "/quit" | "/q" => {
             bus.emit(Event::Quit);
             return false;
@@ -156,6 +188,78 @@ fn print_ledger(store: &Store) {
             RESET
         );
         let _ = writeln!(out, "     {}", e.summary);
+    }
+    let _ = writeln!(out, "{DIM}──{RESET}");
+}
+
+/// 整台机器上有什么进程。读 /proc，不靠 ps。
+fn print_ps() {
+    let mut out = std::io::stdout().lock();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        let _ = writeln!(out, "{DIM}这台机器没有 /proc{RESET}");
+        return;
+    };
+    let netns_of = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
+    let host_net = netns_of(1);
+    let mut rows: Vec<(u32, String, String, String, String, String)> = Vec::new();
+    for e in dir.flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let base = e.path();
+        let cmdline = std::fs::read(base.join("cmdline")).unwrap_or_default();
+        if cmdline.is_empty() {
+            continue; // 内核线程
+        }
+        let cmd = cmdline
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let status = std::fs::read_to_string(base.join("status")).unwrap_or_default();
+        let field = |key: &str| {
+            status
+                .lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("?")
+                .to_string()
+        };
+        let cgroup = std::fs::read_to_string(base.join("cgroup"))
+            .ok()
+            .and_then(|c| {
+                c.lines()
+                    .next()
+                    .map(|l| l.rsplit(':').next().unwrap_or("").to_string())
+            })
+            .unwrap_or_default();
+        let net = match (netns_of(pid), &host_net) {
+            (Some(a), Some(b)) if &a != b => "无网".to_string(),
+            (Some(_), Some(_)) => "有网".to_string(),
+            _ => "-".to_string(),
+        };
+        rows.push((pid, field("Uid:"), field("VmRSS:"), cgroup, net, cmd));
+    }
+    rows.sort();
+    let _ = writeln!(out, "{DIM}── 进程 ──{RESET}");
+    let _ = writeln!(
+        out,
+        "{DIM}{:>5}  {:>5}  {:>8}  {:<14} {:<4} {}{RESET}",
+        "pid", "uid", "rss", "cgroup", "net", "cmd"
+    );
+    for (pid, uid, rss, cg, net, cmd) in rows {
+        let rss = if rss == "?" {
+            "-".to_string()
+        } else {
+            format!("{rss}K")
+        };
+        let cg = if cg.is_empty() || cg == "/" {
+            "-".to_string()
+        } else {
+            cg
+        };
+        let _ = writeln!(out, "{pid:>5}  {uid:>5}  {rss:>8}  {cg:<14} {net:<4} {cmd}");
     }
     let _ = writeln!(out, "{DIM}──{RESET}");
 }

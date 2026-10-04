@@ -53,9 +53,9 @@ pub struct Outcome {
 pub trait Capability: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
-    /// 要人确认时念给人听的那句话：“点一份咖啡外卖并付款”。
+    /// 要人确认时念给人听的那句话：“点一份咖啡并付款”。默认用说明书里的模板。
     fn preview(&self, args: &Value) -> String {
-        format!("{} {}", self.spec().name, args)
+        self.spec().render_preview(args)
     }
 
     async fn call(&self, args: Value) -> Result<Outcome>;

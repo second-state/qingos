@@ -1,0 +1,14 @@
+//! 核心和能力进程之间的线。
+//!
+//! 协议是 MCP（JSON-RPC 2.0，stdio 传输，一行一条）。能力进程这头是 [`serve`]，
+//! 核心这头是 [`McpProcess`]：由核心起、独立 Linux 用户、cgroup 限内存、
+//! 不声明要网络的进程根本看不到网卡。
+//!
+//! 在 MCP 标准之上多了三样我们自己的东西，都在 `_meta.wick` 和 `wick/*` 方法里，
+//! 别人的 MCP 服务没有也能接，只是守门人会按最保守的档对待。
+
+pub mod client;
+pub mod server;
+
+pub use client::{connect_all, McpProcess, RemoteCapability};
+pub use server::serve;

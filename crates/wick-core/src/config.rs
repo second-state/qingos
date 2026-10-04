@@ -12,6 +12,30 @@ pub struct Config {
     pub model: ModelCfg,
     pub guard: GuardCfg,
     pub storage: Storage,
+    /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
+    #[serde(rename = "capability")]
+    pub capabilities: Vec<CapProcess>,
+}
+
+/// 一个能力进程：由运行时起，独立用户，按声明给资源。
+#[derive(Debug, Clone, Deserialize)]
+pub struct CapProcess {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// 内存上限（MB）。
+    #[serde(default = "default_memory_mb")]
+    pub memory_mb: u64,
+    /// 要不要网络。不要的进程根本看不到网卡。
+    #[serde(default)]
+    pub network: bool,
+    /// Linux 用户 id。不写就按顺序从 1001 起分。
+    pub uid: Option<u32>,
+}
+
+fn default_memory_mb() -> u64 {
+    64
 }
 
 #[derive(Debug, Clone, Deserialize)]

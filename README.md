@@ -1,43 +1,64 @@
 # wick
 
-给嵌入式和可穿戴设备用的 agent OS。Linux 内核之上，一个 Rust 用户态接管整台设备：没有桌面，没有应用，人和 agent 是这台设备的两个使用者。推理在远端，权限、确认、记录在本机。
+给嵌入式和可穿戴设备用的 agent OS。Linux 内核之上只有我们自己的用户态：没有发行版，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者；推理在远端，权限、确认、记录在本机。
 
 `wick` 是代号（灯芯），不是产品名。
 
-## 现在能做什么（M0）
+## 现在是什么样（M1）
 
-不接任何硬件，在终端里跑系统本体：
+一个能开机的镜像：内核 + `wick-init`（PID 1）+ `wick`（运行时）+ 四个能力进程。开机 2 秒亮灯，串口就是界面。
 
 ```sh
-cargo run -p wick-sim -- --script demo.txt --db :memory:   # 按脚本演示
-cargo run -p wick-sim                                        # 自己对它说话
-cargo test                                                   # 单元测试 + 四件事的端到端测试
+image/build.sh     # 静态编译、打 initramfs、取内核（Ubuntu 的通用内核，先凑合用）
+image/run.sh       # 在 QEMU 里开机，串口接到你的终端
+image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 ```
 
-交互模式下，打字就是对它说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/quit` 退出。
+开机后整台机器上就这几个进程（`/ps`）：
+
+```
+  pid    uid       rss  cgroup         net  cmd
+    1      0     1056K  -              有网   /init
+   79      0     3928K  -              有网   /bin/wick --config /etc/wick.toml
+   82   1001     1504K  /wick/light    无网   /bin/wick-cap light
+   88   1002     1568K  /wick/timer    无网   /bin/wick-cap timer
+   92   1003     1548K  /wick/flight   有网   /bin/wick-cap flight
+   97   1004     1584K  /wick/order    有网   /bin/wick-cap order
+```
+
+每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。核心和能力之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
+
+要装的东西：`qemu-system-x86`、`cpio`，取内核要 `apt`（或者 `WICK_KERNEL=<vmlinuz>` 指一个现成的）。没有 KVM 也能跑。
+
+## 在开发机上跑（不开虚拟机）
+
+同一个运行时程序，直接在终端里跑，能力放在同一个进程里：
+
+```sh
+cargo run --bin wick -- --script demo.txt --db :memory:   # 按脚本演示
+cargo run --bin wick                                        # 自己对它说话
+cargo test                                                  # 单元测试 + 四件事 + 跨进程 MCP
+```
+
+打字就是对它说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/ps` 看进程；`/quit` 退出。
 
 四件事：
 
 ```
 你> 把灯调到 30%
-  ●●●●●●●●  做
   ▸ 账本 #1  灯 → 30%
   ✦✦✦✦✦✦✦✦  闪                      ← 本地可逆：直接做，不说话
 
 你> 明天去北京的航班
-  ●●●●●●●●  问
   ◆ 要用「联网查航班」，允许吗？按 A 这一次，B 以后都行，C 不行。
 你> /b
-  ▸ 账本 #2  查了明天去北京的航班，3 班
   ◆ 明天去北京最早一班 CA1302，08:05 起飞，一共 3 班。   ← 远端可逆：做了说一句
 
 你> 点一份咖啡外卖
-  ●●●●●●●●  问
   ◆ 点一份咖啡并付款，确认吗？按确认键。
 你> 好
   ◆ 这个得按键才算。                  ← 不可逆：嘴上说好不算
 你> /a
-  ▸ 账本 #4  点了咖啡，35 分钟到
   ◆ 下单了，咖啡，大约 35 分钟到。
 
 你> 撤销
@@ -46,21 +67,22 @@ cargo test                                                   # 单元测试 + �
   ◆ 刚才：灯 → 30%；查了明天去北京的航班，3 班；点了咖啡，35 分钟到（你按键确认的）。
 ```
 
-模型默认是假的（几条规则，不联网）。换真模型：把 `wick.toml` 里 `backend` 改成 `openai`，`export WICK_MODEL_KEY=...`。OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口。
+模型默认是假的（几条规则，不联网）。换真模型：`wick.toml` 里 `backend = "openai"`，`export WICK_MODEL_KEY=...`。OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口。
 
 ## 怎么分的
 
 ```
 crates/
-  wick-core/   系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
-  wick-caps/   四个样板能力：灯、计时器、航班、外卖
-  wick-sim/    模拟设备：终端里的灯环和按键
+  wick-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
+  wick-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
+  wick-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
+  wick-caps/     四个样板能力；wick-cap 把其中一个挂成进程
+  wick-device/   设备进程 wick：灯环和按键的终端界面（开发机上就是模拟器）
+image/           build.sh / run.sh / smoke.sh、设备配置
 docs/ARCHITECTURE.md   设计说明
 ```
 
-设计说明在 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)：分层、七个部分、三档动作、账本、交互。
-
 ## 下一步
 
-- **M1** 真语音：sherpa-onnx 做唤醒词、识别、合成，先在开发机的麦克风和音箱上跑；能力改走 MCP、分进程。
-- **M2** 上板：Arduino UNO Q，Buildroot 底座，MCU 固件，Modulino 灯环和按键。
+- **M2** 真语音：sherpa-onnx 做唤醒词、识别、合成，先在开发机的麦克风和音箱上跑。
+- **M3** 上板：Arduino UNO Q，Buildroot 裁的主线内核换掉现在借用的 Ubuntu 内核，MCU 固件，Modulino 灯环和按键。

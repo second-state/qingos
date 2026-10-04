@@ -49,11 +49,20 @@ wick 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上
 
 ### 进程模型
 
+- **init**（PID 1）：挂文件系统、起核心进程、崩了拉起来、关机。一百多行，没有别的本事。
 - **核心进程**：大脑、守门人、记忆、表情、桥。它们互相信任，放一起最简单。
-- **感官进程**：唤醒词、识别、合成。模型占内存多，也最容易崩，崩了核心不受影响。
-- **能力进程**：每个能力一个。
+- **能力进程**：每个能力一个，由核心起。独立 Linux 用户（1001 起），cgroup 限内存和进程数，
+  不声明要网络的在自己的网络命名空间里，什么网卡都没有。核心和它之间走 MCP（stdio）。
+- **感官进程**：唤醒词、识别、合成。模型占内存多，也最容易崩，崩了核心不受影响。M2 才有。
 
-M0 全在一个进程里；M1 把感官分出去；M1 起能力走 MCP。接口从第一天就按分开的样子定，所以后面只换实现。
+开机后整台机器就是：init、核心、几个能力进程。没有 shell，没有别的服务。
+开发机上没配能力进程时，样板能力放在核心进程里跑，方便调试，接口一样。
+
+### MCP 之上多的三样
+
+能力的 tool 定义是标准 MCP，加了 `_meta.wick`：`risk`（三档）和 `preview`（确认时念的模板）。
+调用结果的 `structuredContent` 里带 `effect`（留了什么痕迹）。撤销是我们自己的方法 `wick/undo`。
+别人的 MCP 服务没有这些也能接：只读的按远端可逆，其余一律按不可逆对待，撤不了。
 
 ## 三档动作
 
@@ -104,18 +113,23 @@ M0 全在一个进程里；M1 把感官分出去；M1 起能力走 MCP。接口�
 
 ```
 crates/
-  wick-core/   系统本体：bus, types, model, capability, guard, store, presence, mind, runtime
-  wick-caps/   四个样板能力：light, timer, flight, order
-  wick-sim/    模拟设备：终端里的灯环和按键
-docs/          这份文档
-wick.toml      配置样例
-demo.txt       M0 验收脚本
+  wick-init/     PID 1
+  wick-core/     系统本体：bus, types, model, capability, guard, store, presence, mind, runtime
+  wick-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
+  wick-caps/     四个样板能力：light, timer, flight, order；bin/wick-cap 把一个挂成进程
+  wick-device/   设备进程 wick：灯环和按键的终端界面
+image/           build.sh 做镜像，run.sh 开机，smoke.sh 验收，wick.toml 设备配置
+docs/            这份文档
+wick.toml        开发机配置样例
+demo.txt         四件事脚本
 ```
 
 硬规矩：运行时**不依赖任何发行版**——静态链接，直接用内核接口，不调系统里的命令。在 Debian 上和在自己的镜像上跑的是同一个文件。
 
 ## 里程碑
 
-- **M0**（现在）：模拟设备上跑通本体。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
-- **M1**：真语音。sherpa-onnx 做唤醒词、VAD、识别、合成，先在开发机的麦克风和音箱上跑；能力改走 MCP、分进程。
-- **M2**：上板。Buildroot 底座、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。
+- **M0**（完成）：模拟设备上跑通本体。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
+- **M1**（完成）：它成为操作系统。wick-init 当 PID 1，最小镜像在 QEMU 里 2 秒开机到亮灯，
+  能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。内核暂借 Ubuntu 的通用内核。
+- **M2**：真语音。sherpa-onnx 做唤醒词、VAD、识别、合成，先在开发机的麦克风和音箱上跑。
+- **M3**：上板。Buildroot 裁的主线内核、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。

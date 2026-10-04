@@ -36,6 +36,8 @@ fn main() {
 
     mounts();
     mount_data_disk();
+    mount_state_disk();
+    seed_state();
     own_devices();
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
@@ -114,11 +116,13 @@ fn own_devices() {
     }
 }
 
-/// 数据盘：第一块虚拟盘 / 板子上的分区，squashfs，只读，放模型。没有就算了。
+/// 数据盘：QEMU 里是第一块虚拟盘，板子上是 U 盘（整盘或第一个分区）。squashfs，只读，放模型。
+/// U 盘要等 USB 枚举，最多等四秒；没有就算了。
 fn mount_data_disk() {
-    const DISKS: [&str; 3] = ["/dev/vda", "/dev/mmcblk0p3", "/dev/sda"];
+    const DISKS: [&str; 3] = ["/dev/vda", "/dev/sda1", "/dev/sda"];
     let _ = fs::create_dir_all(DATA_DIR);
-    for _ in 0..20 {
+    let mut last_err = String::new();
+    for _ in 0..80 {
         for dev in DISKS {
             if !Path::new(dev).exists() {
                 continue;
@@ -134,11 +138,96 @@ fn mount_data_disk() {
                     say(&format!("数据盘 {dev} 挂到 {DATA_DIR}"));
                     return;
                 }
-                Err(e) => say(&format!("{dev} 挂不上：{e}")),
+                Err(e) => last_err = format!("{dev} 挂不上：{e}"),
             }
         }
         sleep(Duration::from_millis(50));
     }
+    if last_err.is_empty() {
+        say("没有数据盘（语音模型不在），只能打字");
+    } else {
+        say(&format!("数据盘没挂上：{last_err}"));
+    }
+}
+
+/// 状态盘：账本、权限、设置、模型 key 住的地方。一个 ext4 分区，卷标 `qing-state`，挂到 /var/qing。
+/// 没有 udev，卷标自己读：ext4 超级块在 1024 字节处，卷标在超级块的 0x78 偏移、16 字节。
+/// 找不到就留在内存盘里（重启就没，开机会说一声）。
+fn mount_state_disk() {
+    const LABEL: &str = "qing-state";
+    for _ in 0..80 {
+        for dev in block_devices() {
+            if ext4_label(&dev).as_deref() != Some(LABEL) {
+                continue;
+            }
+            match mount(
+                Some(dev.as_str()),
+                "/var/qing",
+                Some("ext4"),
+                MsFlags::MS_NOATIME | MsFlags::MS_NODEV | MsFlags::MS_NOSUID,
+                None::<&str>,
+            ) {
+                Ok(()) => {
+                    say(&format!(
+                        "状态盘 {dev} 挂到 /var/qing（账本、设置、key 都在这）"
+                    ));
+                    return;
+                }
+                Err(e) => say(&format!("状态盘 {dev} 挂不上：{e}")),
+            }
+        }
+        sleep(Duration::from_millis(50));
+    }
+    say("没有状态盘（卷标 qing-state 的 ext4），账本在内存里，重启就没");
+}
+
+/// 出厂带的东西放进状态盘：做镜像时给的模型 key（/etc/qing/model.key）。状态盘上已经有就不动。
+fn seed_state() {
+    let _ = fs::create_dir_all("/var/qing");
+    let src = Path::new("/etc/qing/model.key");
+    let dst = Path::new("/var/qing/model.key");
+    if src.exists() && !dst.exists() {
+        match fs::copy(src, dst) {
+            Ok(_) => {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o600));
+                say("模型 key 从镜像放进状态盘");
+            }
+            Err(e) => say(&format!("模型 key 放不进状态盘：{e}")),
+        }
+    }
+}
+
+/// /dev 下的块设备：虚拟盘、U 盘、eMMC 分区。
+fn block_devices() -> Vec<String> {
+    let mut v = Vec::new();
+    let Ok(dir) = fs::read_dir("/dev") else {
+        return v;
+    };
+    for e in dir.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk");
+        if ok && !name.contains("boot") && !name.contains("rpmb") {
+            v.push(format!("/dev/{name}"));
+        }
+    }
+    v.sort();
+    v
+}
+
+fn ext4_label(dev: &str) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut f = File::open(dev).ok()?;
+    f.seek(SeekFrom::Start(1024)).ok()?;
+    let mut sb = [0u8; 1024];
+    f.read_exact(&mut sb).ok()?;
+    // 魔数 0xEF53 在超级块 0x38
+    if u16::from_le_bytes([sb[0x38], sb[0x39]]) != 0xEF53 {
+        return None;
+    }
+    let raw = &sb[0x78..0x88];
+    let end = raw.iter().position(|b| *b == 0).unwrap_or(16);
+    Some(String::from_utf8_lossy(&raw[..end]).to_string())
 }
 
 /// 把 0/1/2 接到 /dev/console。内核给 init 开的可能是空的。

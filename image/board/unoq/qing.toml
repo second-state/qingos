@@ -1,0 +1,88 @@
+# 擎在 Arduino UNO Q 上的配置。和 image/qing.toml（QEMU）只差硬件相关的几行。
+
+[device]
+name = "qing"
+language = "zh"
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"                      # 控制台里换成真模型、填 key；或者做镜像时给 QING_MODEL_KEY
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"   # 状态盘上；做镜像时给的 key 开机会从 /etc/qing/model.key 放过去
+
+[guard]
+confirm_timeout_secs = 45
+
+[storage]
+path = "/var/qing/qing.db"            # 状态盘（卷标 qing-state 的 ext4）上；没有状态盘就在内存里
+
+[net]
+dhcp = true                           # USB 有线网卡（AX88179 / RTL8152 / CDC）；Wi‑Fi 下一步
+timeout_secs = 20
+
+[senses]
+enabled = true                        # 没有 /bin/qing-sense（还没交叉编 sherpa）就自动退回打字
+command = "/bin/qing-sense"
+models = "/usr/share/qing/models"
+alsa = "auto"                         # USB 声卡
+keywords = ["n ǐ h ǎo x iǎo q íng @你好小擎"]
+tts = "vits-icefall-zh-aishell3"
+memory_mb = 1024
+
+[bridge]
+# MPU 和 MCU 之间那条线：主线内核里是 uart2 = serial1 → /dev/ttyMSM1
+#（Arduino 自家内核叫 /dev/ttyHS1）。固件那头是 Serial2。
+serial = "/dev/ttyMSM1"
+baud = 115200
+near_cm = 80
+
+[console]
+enabled = true
+listen = "0.0.0.0:80"
+code = ""                             # 开机随机；串口上印，问它“口令是多少”也会念
+keys = true                           # Modulino 按键接好之后改成 false
+
+[[capability]]
+name = "light"
+command = "/bin/qing-cap"
+args = ["light"]
+memory_mb = 32
+
+[[capability]]
+name = "timer"
+command = "/bin/qing-cap"
+args = ["timer"]
+memory_mb = 32
+
+[[capability]]
+name = "flight"
+command = "/bin/qing-cap"
+args = ["flight"]
+memory_mb = 64
+network = true
+
+[[capability]]
+name = "order"
+command = "/bin/qing-cap"
+args = ["order"]
+memory_mb = 64
+network = true
+
+[[capability]]
+name = "weather"
+command = "/bin/qing-cap"
+args = ["weather"]
+memory_mb = 64
+network = true
+env = { QING_HOME_CITY = "北京" }
+
+[[capability]]
+name = "message"
+command = "/bin/qing-cap"
+args = ["message"]
+memory_mb = 64
+network = true
+env = { QING_MESSAGE_TO = "你的手机" }
+# env = { QING_MESSAGE_URL = "https://ntfy.sh/<话题>", QING_MESSAGE_TO = "你的手机" }

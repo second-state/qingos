@@ -50,6 +50,10 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 说话的时候耳朵只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
 
+### 状态盘：重启还在
+
+账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qing-init` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
+
 ### 两个真能力
 
 四件事里的能力是样板（假数据）。真的有两个，和样板一样各自一个进程、按档走守门人：
@@ -134,4 +138,5 @@ docs/ARCHITECTURE.md   设计说明
 
 - 更多真能力：真航班（要找个数据源）、摄像头「有人」（ESP32）。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
-- **M3** 上板：Arduino UNO Q，ARM64 内核加高通板级选项，USB 声卡，`/dev/ttyHS1` 接 MCU。
+- **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
+- 之后：交叉编 sherpa-onnx 让板子有耳朵和嘴、加密状态盘、Wi‑Fi（iwd）、小屏（可选的脸）、多 agent、OTA、功耗。

@@ -1,4 +1,4 @@
-# 设备上的配置。账本放在 /var/qing（M1 里是内存盘，开机清空；M2 换成加密分区）。
+# 设备上的配置。账本、设置、key 放在 /var/qing：init 把卷标 qing-state 的 ext4 分区挂在这；没有就在内存里。
 
 [device]
 name = "qing"
@@ -10,7 +10,7 @@ name = "dragon"
 [model]
 backend = "mock"                      # 做镜像时给 QING_MODEL_KEY 就换成真模型（见 image/build.sh）
 model = "claude-haiku-4-5-20251001"
-api_key_file = "/etc/qing/model.key"
+api_key_file = "/var/qing/model.key"   # 状态盘上；做镜像时给的 key 开机会从 /etc/qing/model.key 放过去
 
 [guard]
 confirm_timeout_secs = 45     # 问题念完之后等按键多久

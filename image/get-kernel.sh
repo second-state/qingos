@@ -8,6 +8,9 @@
 #   QING_KERNEL=ubuntu           偷懒：从 Ubuntu 的内核包里抽一个通用内核（15 MB，几十秒）
 #   KERNEL_VERSION=v6.18         编哪个版本（默认 v6.18）
 #   KERNEL_SRC=<目录>            源码放哪（默认 <输出目录>/linux，没有就从 GitHub 浅克隆）
+#   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-6.18.y，
+#                                配置是 defconfig + qcom.config + prune.config + image/board/unoq/kernel.config，
+#                                产物 <输出目录>/Image 和 qrb2210-arduino-imola.dtb；要 gcc-aarch64-linux-gnu
 #
 # 产物：<输出目录>/vmlinuz，约 2.6 MB。源码树和编译结果留在 KERNEL_SRC，改配置重编只要增量。
 
@@ -18,6 +21,38 @@ CONFIG=$HERE/kernel.config
 VERSION=${KERNEL_VERSION:-v6.18}
 SRC=${KERNEL_SRC:-$OUT/linux}
 mkdir -p "$OUT"
+
+if [ "${ARCH:-}" = arm64 ]; then
+  DTB=qrb2210-arduino-imola.dtb
+  if [ -f "$OUT/Image" ] && [ -f "$OUT/$DTB" ]; then
+    echo "   已有 $OUT/Image（删掉它就会重做）"
+    exit 0
+  fi
+  SRC=${KERNEL_SRC:-$OUT/linux-qcom}
+  BRANCH=${KERNEL_VERSION:-qcom-6.18.y}
+  if [ ! -f "$SRC/Makefile" ]; then
+    echo "   拉源码 qualcomm-linux/kernel $BRANCH（主线 6.18 + 这块板的设备树；浅克隆，约 2 GB）"
+    git clone -q --depth 1 --branch "$BRANCH" https://github.com/qualcomm-linux/kernel "$SRC"
+  fi
+  export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
+  B=$SRC/build-unoq
+  echo "   配置：defconfig + qcom.config + prune.config + board/unoq/kernel.config"
+  make -s -C "$SRC" O="$B" defconfig qcom.config prune.config >/dev/null
+  "$SRC/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$HERE/board/unoq/kernel.config" >/dev/null
+  make -s -C "$SRC" O="$B" olddefconfig >/dev/null
+  missing=0
+  for key in $(grep '^CONFIG_.*=y' "$HERE/board/unoq/kernel.config" | sed 's/=y//'); do
+    grep -q "^$key=y" "$B/.config" || { echo "   没开上：$key" >&2; missing=1; }
+  done
+  [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
+  JOBS=${JOBS:-$(nproc)}
+  echo "   编译（-j$JOBS，Image 和 $DTB；两核要一个多小时）"
+  make -s -C "$SRC" O="$B" -j"$JOBS" Image "qcom/$DTB"
+  cp "$B/arch/arm64/boot/Image" "$OUT/Image"
+  cp "$B/arch/arm64/boot/dts/qcom/$DTB" "$OUT/$DTB"
+  echo "   Image $(du -h "$OUT/Image" | cut -f1)，$DTB $(du -h "$OUT/$DTB" | cut -f1)"
+  exit 0
+fi
 
 if [ -f "$OUT/vmlinuz" ]; then
   echo "   已有 $OUT/vmlinuz（删掉它就会重做）"

@@ -10,12 +10,13 @@
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
-OUT=image/out
 ARCH=${ARCH:-x86_64}
+[ "$ARCH" = arm64 ] && ARCH=aarch64
 
 case "$ARCH" in
-  x86_64)  QEMU=qemu-system-x86_64;  MACHINE="-M q35" ; CONSOLE=ttyS0 ;;
-  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0 ;;
+  x86_64)  QEMU=qemu-system-x86_64;  MACHINE="-M q35" ; CONSOLE=ttyS0;   OUT=image/out;      KERNEL=$OUT/vmlinuz ;;
+  # 板子的镜像（ARCH=arm64 image/build.sh 做的）先在 virt 机型里跑：同一个内核、同一个 initramfs。
+  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0; OUT=image/out/unoq; KERNEL=$OUT/Image ;;
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
@@ -25,20 +26,29 @@ elif [ "$ARCH" = x86_64 ]; then
   # 没有 KVM 时别给 AVX：TCG 模拟 AVX/AVX-512 慢到语音合成像死了一样；SSE4 的 Nehalem 正常。
   MACHINE="$MACHINE -cpu ${CPU:-Nehalem}"
 else
-  MACHINE="$MACHINE -cpu cortex-a53"
+  MACHINE="$MACHINE -cpu ${CPU:-cortex-a72}"
 fi
 
 EXTRA=()
-# 数据盘：模型。
+# 数据盘：模型（只读）。状态盘：账本、设置、key（可写，重启还在）。
 [ -f "$OUT/qing-data.squashfs" ] && EXTRA+=(-drive "file=$OUT/qing-data.squashfs,if=virtio,format=raw,readonly=on")
+[ -f "$OUT/qing-state.img" ] && EXTRA+=(-drive "file=${QING_STATE:-$OUT/qing-state.img},if=virtio,format=raw")
 # 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
 EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
-# 第二个串口（虚拟机里 /dev/ttyS1）接 MCU：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
-# 第一个串口还是你的终端（-nographic 的默认），写明白免得被第二个顶掉。
-EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off" -serial mon:stdio -serial chardev:mcu)
+# MCU 那条线：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
+EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")
+BRIDGE=""
+if [ "$ARCH" = x86_64 ]; then
+  # q35 有两个串口：第一个还是你的终端（写明白免得被第二个顶掉），第二个（/dev/ttyS1）接 MCU。
+  EXTRA+=(-serial mon:stdio -serial chardev:mcu)
+else
+  # virt 只有一个 PL011，MCU 走 virtio 串口（/dev/hvc0）；内核命令行告诉运行时桥在哪。
+  EXTRA+=(-device virtio-serial-pci -device virtconsole,chardev=mcu)
+  BRIDGE=" qing.bridge=/dev/hvc0"
+fi
 # 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风；
 # QING_CAP_ENV="K=V K2=V2" 给每个能力进程加环境变量（smoke.sh 用它把天气、消息指到宿主机的假服务器）。
-APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}"
+APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE"
 for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
@@ -47,7 +57,7 @@ exec $QEMU $MACHINE -m "${MEM:-1536M}" -smp 2 \
   -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:${QING_CONSOLE_PORT:-8080}-:80" \
   "${EXTRA[@]}" \
   -nographic -no-reboot \
-  -kernel "$OUT/vmlinuz" \
+  -kernel "$KERNEL" \
   -initrd "$OUT/initramfs.cpio.gz" \
   -append "$APPEND" \
   "$@"

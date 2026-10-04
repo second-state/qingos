@@ -1,0 +1,88 @@
+# 上板：Arduino UNO Q
+
+板子是两颗脑袋：**MPU** 高通 QRB2210（4 核 A53，2 GB，跑 Linux）和 **MCU** STM32U585（跑 Arduino 固件）。
+擎跑在 MPU 上，灯环按键归 MCU，中间一条串口（见 [`firmware/qing-mcu`](../../../firmware/qing-mcu/)）。
+
+## 出厂的样子（动手前先弄清楚）
+
+- 启动链：PBL → XBL → ABL → **U-Boot（装成 UEFI）** → **systemd-boot** → Linux。
+  内核、initrd、设备树都在 **ESP（分区 67，挂在 `/boot/efi`）** 上，启动项是 `loader/entries/*.conf`。
+- 根文件系统在分区 68（Debian），`/home/arduino` 在分区 69。
+- 调试串口 **ttyMSM0**，115200，在 JCTL 排针的 4/6 脚（SOC_SE4_TX/RX），**1.8 V 电平**，别接 3.3 V 的串口线。
+- USB‑C 上有 **adb**，不接串口也能进 shell：`adb shell`。
+- 内核命令行必须带 `clk_ignore_unused pd_ignore_unused`，不然固件占着的时钟和电源域会被关掉。
+- 救砖：JCTL 1/2 脚短接（GND 和 USB_BOOT）再插 USB‑C 进 EDL（9008），用 `qdl` 刷出厂镜像。
+
+拿到板子先在出厂系统里看一眼，把结果记下来：
+
+```sh
+adb shell
+cat /proc/cmdline
+ls /boot/efi/loader/entries/ && cat /boot/efi/loader/entries/*.conf
+ls /boot/efi/dtb/qcom/ | grep imola
+ls -l /dev/ttyMSM* /dev/ttyHS* 2>/dev/null       # MCU 那条线在出厂内核里叫什么
+lsblk
+```
+
+## 擎怎么上去
+
+**不刷机。** 出厂的 U-Boot 和 systemd-boot 都留着，往 ESP 里放三个文件、加一条启动项，开机菜单里多一个“擎 qing”。
+选错了、挂了，重启选回出厂那条就行。
+
+1. 做镜像（在 x86 开发机上交叉编译，或者让 CI 做，见下）：
+
+   ```sh
+   rustup target add aarch64-unknown-linux-gnu
+   sudo apt install gcc-aarch64-linux-gnu
+   ARCH=arm64 image/build.sh          # 产物在 image/out/unoq/
+   ```
+
+   内核是 [qualcomm-linux/kernel](https://github.com/qualcomm-linux/kernel) 的 `qcom-6.18.y`（主线 6.18 加这块板的设备树
+   `qrb2210-arduino-imola.dts`），配置 = `defconfig` + `qcom.config` + `prune.config` + [`kernel.config`](kernel.config)：
+   板子要的全编进去，不装模块。两核机器编一个多小时。
+
+2. 先在 QEMU 里跑一遍同一个 `Image` + initramfs（virt 机型，验的是用户态，不是板子的驱动）：
+
+   ```sh
+   ARCH=arm64 image/run.sh
+   ARCH=arm64 image/smoke.sh
+   ```
+
+3. 拷上板子、装启动项：
+
+   ```sh
+   adb push image/out/unoq/Image image/out/unoq/initramfs.cpio.gz \
+            image/out/unoq/qrb2210-arduino-imola.dtb image/board/unoq/install.sh /tmp/qing/
+   adb shell sudo bash /tmp/qing/install.sh          # 加启动项，不改默认
+   adb shell sudo reboot
+   ```
+
+   串口上看启动菜单，选“擎 qing”。看到 `[init] qing-init · PID 1` 就是我们的系统起来了。
+   稳了之后 `sudo bash install.sh --default` 让它成为默认；`--remove` 拆干净。
+
+## 第一次开机要看的
+
+按这个顺序，一样一样来，每一样都是 x86 镜像里早就通了的：
+
+| 看什么 | 怎么看 | 没通的话 |
+|---|---|---|
+| 内核起来、串口有输出 | `[init] ... 开机 x 秒` | 配置或设备树的事：换回出厂的 dtb（启动项里 `devicetree /dtb/qcom/qrb2210-arduino-imola.dtb`）试试 |
+| USB 网卡拿到地址 | `联网：eth0 ...` | `/net`；网卡芯片不在 kernel.config 的列表里就加上 |
+| 控制台 | 手机开 `http://<地址>/`，口令在串口上 | — |
+| MCU 那条线 | 烧好固件，`桥：/dev/ttyMSM1`，`MCU 在线` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
+| USB 声卡 | `感官进程：pid ...`，说「你好小擎」 | 要先交叉编 sherpa-onnx（`image/sherpa/build.sh` 的 aarch64 版，待做）；没有就退回打字 |
+| 语音模型 | 放在 U 盘上的 `qing-data.squashfs`（init 会试 `/dev/sda`） | — |
+
+## 接线
+
+- **Qwiic**：Modulino Pixels（灯环）、Buttons（A/B/C）、Distance 串起来。
+- **USB‑C 集线器**：有线网卡（AX88179 / RTL8152 / CDC‑ECM 都认）、USB 声卡（带麦克风和喇叭口）、U 盘（模型）。
+- **D2 → GND**：静音开关（可选）。
+- **JCTL**：调试串口（1.8 V）。
+
+## 还没做的
+
+- 交叉编译 sherpa-onnx（aarch64 的 onnxruntime 官方有预编译包，照 `image/sherpa/build.sh` 改一份）。
+- 存储持久化：账本现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
+- Wi‑Fi（WCN3988，ath10k）：先用有线。
+- 功耗、OTA。

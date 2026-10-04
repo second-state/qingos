@@ -1,21 +1,40 @@
 #!/usr/bin/env bash
 # 做一个能开机的镜像：内核 + qing-init + qing。没有发行版，没有 shell。
 #
-#   image/build.sh            # x86_64，在 QEMU 里跑
-#   TARGET=aarch64-unknown-linux-musl image/build.sh   # 板子（要装对应工具链）
+#   image/build.sh                 # x86_64，在 QEMU 里跑
+#   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-gnu
+#                                  # 和 gcc-aarch64-linux-gnu；产物在 image/out/unoq/
 #
-# 产物在 image/out/：vmlinuz、initramfs.cpio.gz
+# 产物在 image/out/：vmlinuz、initramfs.cpio.gz（板子：Image、qrb2210-arduino-imola.dtb、initramfs.cpio.gz）
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-TARGET=${TARGET:-x86_64-unknown-linux-gnu}
-OUT=image/out
+if [ "${ARCH:-}" = arm64 ]; then
+  TARGET=aarch64-unknown-linux-gnu
+  OUT=image/out/unoq
+  CONFIG=image/board/unoq/qing.toml
+  SHERPA=image/out/sherpa-aarch64
+else
+  TARGET=${TARGET:-x86_64-unknown-linux-gnu}
+  OUT=image/out
+  CONFIG=image/qing.toml
+  SHERPA=image/out/sherpa
+fi
+mkdir -p "$OUT"
 ROOT=$OUT/rootfs
 
+# 感官进程要 sherpa-onnx 的静态库。板子那份还没交叉编出来的话，先不带耳朵和嘴（开机会退回打字）。
+PKGS="-p qing-init -p qing-device -p qing-caps"
+if [ -d "$SHERPA/lib" ]; then
+  PKGS="$PKGS -p qing-sense"
+else
+  echo "== 没有 $SHERPA/lib，这个镜像先不带感官进程"
+fi
+
 echo "== 编译（静态链接，$TARGET）"
-RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --quiet --target "$TARGET" -p qing-init -p qing-device -p qing-caps -p qing-sense
+SHERPA_LIB_PATH=$PWD/$SHERPA RUSTFLAGS="-C target-feature=+crt-static" \
+  cargo build --release --quiet --target "$TARGET" $PKGS
 
 echo "== 根文件系统"
 rm -rf "$ROOT"
@@ -23,8 +42,8 @@ mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/qing}
 cp "target/$TARGET/release/qing-init" "$ROOT/init"
 cp "target/$TARGET/release/qing"      "$ROOT/bin/qing"
 cp "target/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
-cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense"
-cp image/qing.toml                    "$ROOT/etc/qing.toml"
+case "$PKGS" in *qing-sense*) cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense" ;; esac
+cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then
   mkdir -p "$ROOT/etc/qing"
@@ -41,17 +60,31 @@ mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --quiet ) | gzip -9 > "$OUT/initramfs.cpio.gz"
 
 echo "== 数据盘（squashfs，只读）：语音模型 + 测试音频"
-if [ -d "$OUT/models" ]; then
-  mkdir -p "$OUT/test"
-  mksquashfs "$OUT/models" "$OUT/test" "$OUT/qing-data.squashfs" \
+MODELS=image/out/models
+if [ -d "$MODELS" ]; then
+  mkdir -p image/out/test
+  mksquashfs "$MODELS" image/out/test "$OUT/qing-data.squashfs" \
     -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 else
-  echo "   没有 $OUT/models（跑 image/sherpa/models.sh），镜像里就没有语音"
+  echo "   没有 $MODELS（跑 image/sherpa/models.sh），镜像里就没有语音"
+fi
+
+echo "== 状态盘（ext4，卷标 qing-state）：账本、设置、key"
+if [ ! -f "$OUT/qing-state.img" ]; then
+  truncate -s 64M "$OUT/qing-state.img"
+  mkfs.ext4 -q -F -L qing-state "$OUT/qing-state.img"
+  echo "   新建 $OUT/qing-state.img（删掉它就是恢复出厂）"
+else
+  echo "   已有 $OUT/qing-state.img，账本还在"
 fi
 
 echo "== 内核"
 image/get-kernel.sh "$OUT"
 
 echo "== 产物"
-ls -lh "$OUT/vmlinuz" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
+if [ "${ARCH:-}" = arm64 ]; then
+  ls -lh "$OUT/Image" "$OUT"/*.dtb "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
+else
+  ls -lh "$OUT/vmlinuz" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
+fi
 echo "   $(file -b "$ROOT/init" | cut -d, -f1-3)"

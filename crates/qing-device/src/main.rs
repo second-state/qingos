@@ -50,10 +50,13 @@ async fn main() -> Result<()> {
     // 测试钩子，走内核命令行：
     //   qing.mic=<wav>            用一个文件当麦克风
     //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
+    //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         for kv in cmdline.split_whitespace() {
             if let Some(v) = kv.strip_prefix("qing.mic=") {
                 cfg.senses.wav = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
+                cfg.bridge.serial = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
                 if let Some((k, v)) = v.split_once('=') {
                     for c in &mut cfg.capabilities {

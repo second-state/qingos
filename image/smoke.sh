@@ -8,10 +8,14 @@
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT=image/out
+if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = aarch64 ]; then
+  OUT=image/out/unoq
+  [ -f "$OUT/Image" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=arm64 image/build.sh" >&2; exit 2; }
+else
+  OUT=image/out
+  [ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
+fi
 LOG=$OUT/boot.log
-
-[ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
 
 # 宿主机上起一个假外网（image/fakeweb.py），虚拟机里通过 10.0.2.2 访问：证明 DHCP、路由、TCP、HTTP 全通，
 # 天气和消息两个真能力也打到它上面（内核命令行 qing.cap_env 把接口地址指过去）。
@@ -80,8 +84,21 @@ console_check() {
   } > "$CON_LOG" 2>&1
 }
 
+# 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。
+export QING_STATE=$OUT/smoke-state.img
+rm -f "$QING_STATE"; truncate -s 32M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state "$QING_STATE"
+
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
 feed | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
+
+# 再开一次机：账本还在不在。
+LOG2=$OUT/boot2.log
+feed2() {
+  sleep "${BOOT_WAIT:-25}"
+  printf '/ledger\n';  sleep 2
+  printf '/quit\n';    sleep 6
+}
+feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG2"
 
 fail=0
 expect() {
@@ -109,7 +126,7 @@ expect "/bin/qing-cap light"
 expect "/bin/qing-cap order"
 expect "/qing/light"            # cgroup
 echo "== 桥：MCU 在第二个串口上"
-expect "桥：/dev/ttyS1，115200 波特"
+if [ "$OUT" = image/out ]; then expect "桥：/dev/ttyS1，115200 波特"; else expect "桥：/dev/hvc0，115200 波特"; fi
 expect "MCU 在线 v1，8 颗灯，3 个键"
 expect "静音开关 开"
 expect "有人走近"
@@ -152,10 +169,17 @@ expect "你按键确认的"
 echo "== 关机"
 expect "运行时说关机"
 expect "Power down"
+echo "== 状态盘：重启之后账本还在"
+expect "状态盘 /dev/vdb 挂到 /var/qing"
+if grep -qF "点了咖啡，35 分钟到" "$LOG2" && grep -qF "状态盘 /dev/vdb" "$LOG2"; then
+  echo "  ok   第二次开机账本里还有第一次点的咖啡"
+else
+  echo "  FAIL 第二次开机账本没了（看 $LOG2）"; fail=1
+fi
 
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$MCU_LOG" "$CON_LOG" "$MSG_LOG"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

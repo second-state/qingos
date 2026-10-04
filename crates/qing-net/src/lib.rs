@@ -60,9 +60,32 @@ pub async fn bring_up(timeout: Duration) -> Result<NetInfo> {
     ifconfig::up(&ifname)?;
     let mac = ifconfig::hwaddr(&ifname)?;
 
-    let lease = tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac))
-        .await
-        .map_err(|_| anyhow!("DHCP {timeout:?} 内没拿到地址"))??;
+    let lease = match tokio::time::timeout(timeout, dhcp::obtain(&ifname, mac)).await {
+        Ok(Ok(l)) => l,
+        // 没有 DHCP（网线直接插电脑上）：给自己一个链路本地地址 169.254.x.y，mDNS 照样叫得出名字，
+        // 控制台照样能开；只是上不了外网。地址从 MAC 算，每次一样。
+        other => {
+            let why = match other {
+                Ok(Err(e)) => e.to_string(),
+                _ => format!("{timeout:?} 内没拿到地址"),
+            };
+            let ip = Ipv4Addr::new(169, 254, mac[4].clamp(1, 254), mac[5].clamp(1, 254));
+            let mask = Ipv4Addr::new(255, 255, 0, 0);
+            ifconfig::set_addr(&ifname, ip, mask)?;
+            let info = NetInfo {
+                ifname,
+                ip,
+                mask,
+                gateway: None,
+                dns: Vec::new(),
+                lease_secs: 0,
+            };
+            *STATE.write().unwrap() = Some(info.clone());
+            return Err(anyhow!(
+                "{why}；先用链路本地地址 {ip}（只在局域网里能找到它）"
+            ));
+        }
+    };
 
     ifconfig::set_addr(&ifname, lease.ip, lease.mask)?;
     if let Some(gw) = lease.gateway {

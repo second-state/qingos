@@ -9,7 +9,9 @@ const MDNS_PORT: u16 = 5353;
 /// 起一个线程应答 `<name>.local`。回答里的地址用 `ip`（联网之后知道的）。
 pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
     let sock = bind()?;
-    sock.join_multicast_v4(&MDNS_GROUP, &Ipv4Addr::UNSPECIFIED)?;
+    // 指明用哪块网卡（按地址）：没有默认路由的时候（链路本地地址）用 ANY 会说没设备。
+    sock.join_multicast_v4(&MDNS_GROUP, &ip)?;
+    set_multicast_if(&sock, ip);
     let _ = sock.set_multicast_loop_v4(false);
     let fqdn = format!("{}.local", name.trim_end_matches(".local"));
     let labels = encode_name(&fqdn);
@@ -77,6 +79,23 @@ fn bind() -> std::io::Result<UdpSocket> {
         }
         use std::os::unix::io::FromRawFd;
         Ok(UdpSocket::from_raw_fd(fd))
+    }
+}
+
+fn set_multicast_if(sock: &UdpSocket, ip: Ipv4Addr) {
+    use std::os::unix::io::AsRawFd;
+    let addr = libc::in_addr {
+        s_addr: u32::from(ip).to_be(),
+    };
+    // SAFETY: 标准的 socket 选项调用。
+    unsafe {
+        libc::setsockopt(
+            sock.as_raw_fd(),
+            libc::IPPROTO_IP,
+            libc::IP_MULTICAST_IF,
+            &addr as *const _ as *const libc::c_void,
+            std::mem::size_of::<libc::in_addr>() as u32,
+        );
     }
 }
 
@@ -201,7 +220,7 @@ mod live {
     /// 真的起一个应答器，用单播问一句。
     #[test]
     fn replies_to_a_unicast_query() {
-        start("qing-test", Ipv4Addr::new(192, 168, 7, 7)).expect("起不来（5353 被占？）");
+        start("qing-test", Ipv4Addr::new(127, 0, 0, 1)).expect("起不来（5353 被占？）");
         let q = UdpSocket::bind("127.0.0.1:0").unwrap();
         q.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let mut pkt = vec![0xAB, 0xCD, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
@@ -211,6 +230,6 @@ mod live {
         let mut buf = [0u8; 512];
         let (n, _) = q.recv_from(&mut buf).expect("没回");
         assert_eq!(&buf[..2], &[0xAB, 0xCD]);
-        assert_eq!(&buf[n - 4..n], &[192, 168, 7, 7]);
+        assert_eq!(&buf[n - 4..n], &[127, 0, 0, 1]);
     }
 }

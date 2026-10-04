@@ -80,7 +80,21 @@ async fn main() -> Result<()> {
                     }
                 }
             }
-            Err(e) => println!("{DIM}没联上网：{e}（先离线跑）{RESET}"),
+            Err(e) => {
+                println!("{DIM}没联上网：{e}（先离线跑）{RESET}");
+                // 链路本地地址也值得报个名字：网线直连电脑也能开 http://qing.local/
+                if let Some(info) = qing_net::current() {
+                    if !cfg.net.mdns.trim().is_empty()
+                        && qing_net::mdns::start(cfg.net.mdns.trim(), info.ip).is_ok()
+                    {
+                        println!(
+                            "{DIM}局域网名字：{}.local → {}{RESET}",
+                            cfg.net.mdns.trim(),
+                            info.ip
+                        );
+                    }
+                }
+            }
         }
     }
 

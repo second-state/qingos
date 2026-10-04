@@ -25,8 +25,16 @@ jobs:
       - run: cargo test
       - name: 七场景彩排（开发机模式，假模型假外网）
         run: ./demo-day.sh
-      - run: image/build.sh
-      - run: KEEP=1 SMOKE_TLS=1 image/smoke.sh
+      - run: image/build.sh 2>&1 | tee image/out/build.log
+      - run: KEEP=1 SMOKE_TLS=1 image/smoke.sh 2>&1 | tee image/out/smoke.log
+      - if: failure()
+        name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
+        run: |
+          for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log; do
+            [ -f "$f" ] || continue
+            grep -aE "FAIL|error|panick|没通|失败" "$f" | tail -20 | while IFS= read -r l; do echo "::error title=$f::$l"; done
+            tail -8 "$f" | while IFS= read -r l; do echo "::warning title=$f tail::$l"; done
+          done
       - if: always()
         uses: actions/upload-artifact@v4
         with:

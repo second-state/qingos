@@ -36,11 +36,19 @@ jobs:
           path: image/out/models
           key: models-${{ hashFiles('image/sherpa/models.sh') }}
       - run: '[ -d image/out/models ] || image/sherpa/models.sh'
-      - run: ARCH=arm64 image/build.sh
+      - run: mkdir -p image/out/unoq && ARCH=arm64 image/build.sh 2>&1 | tee image/out/unoq/build.log
       - name: 升级包的清单（控制台「升级」要它）
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
-        run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh
+        run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh 2>&1 | tee image/out/unoq/smoke.log
+      - if: failure()
+        name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
+        run: |
+          for f in image/out/build.log image/out/smoke.log image/out/unoq/build.log image/out/unoq/smoke.log; do
+            [ -f "$f" ] || continue
+            grep -aE "FAIL|error|panick|没通|失败" "$f" | tail -20 | while IFS= read -r l; do echo "::error title=$f::$l"; done
+            tail -8 "$f" | while IFS= read -r l; do echo "::warning title=$f tail::$l"; done
+          done
       - if: always()
         uses: actions/upload-artifact@v4
         with:

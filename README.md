@@ -4,14 +4,17 @@
 
 系统叫擎（Qing）；代码里一律小写 `qing`。
 
-## 现在是什么样（M2）
+## 现在是什么样（M2，等板子）
 
-一个能开机、能听会说的镜像：自己配的内核（2.7 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 四个能力进程（initramfs 13 MB，语音模型在另一块只读数据盘上）。QEMU 里不开 KVM 也是一秒多亮灯，串口就是界面，第二个串口接 MCU。
+一个能开机、能听会说、有脸有手机页、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 七个能力进程（initramfs 14 MB，语音模型和字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
 
 ```sh
-image/build.sh     # 静态编译、打 initramfs、编内核
-image/run.sh       # 在 QEMU 里开机，串口接到你的终端
-image/smoke.sh     # 开机验收：四件事走一遍，检查输出
+image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和启动分区替身
+image/run.sh       # 在 QEMU 里开机，串口接到你的终端；浏览器开 http://127.0.0.1:8080/
+image/smoke.sh     # 开机验收：网络、MCU、控制台、真能力、假 Claude、小屏、升级、四件事、重启后账本还在
+image/voice-test.sh  # 语音验收：录音当麦克风，听、想、问、说
+./demo-day.sh      # 七场景彩排（开发机模式，不开虚拟机）
+ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 ```
 
 内核是 Linux 6.18 源码按 `image/kernel.config` 编的：`allnoconfig` 之上只开串口、initramfs、cgroup、命名空间、virtio 这几十样，没有模块，没有图形。第一次要从 GitHub 浅克隆源码（约 300 MB）、编三四分钟，之后增量。

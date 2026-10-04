@@ -279,7 +279,7 @@ impl Mind {
             None => all,
             Some(a) => all
                 .into_iter()
-                .filter(|s| a.tools.iter().any(|t| *t == s.name))
+                .filter(|s| a.tools.contains(&s.name))
                 .collect(),
         }
     }

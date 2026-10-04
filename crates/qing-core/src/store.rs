@@ -517,13 +517,16 @@ mod tests {
     }
 
     #[test]
-    fn facts_keep_latest_value() {
+    fn facts_have_source_and_scope() {
         let s = Store::in_memory().unwrap();
-        s.remember("city", "Beijing").unwrap();
-        s.remember("city", "Singapore").unwrap();
-        assert_eq!(
-            s.facts().unwrap(),
-            vec![("city".to_string(), "Singapore".to_string())]
-        );
+        s.remember("家在北京", "user:dragon", "shared").unwrap();
+        s.remember("家在北京", "agent:qing", "shared").unwrap(); // 同一句再记：来源更新，不重复
+        s.remember("喜欢靠窗", "agent:旅行助手", "agent:旅行助手").unwrap();
+        let shared = s.facts_for("agent:qing").unwrap();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].source, "agent:qing");
+        assert_eq!(s.facts_for("agent:旅行助手").unwrap().len(), 2);
+        assert_eq!(s.forget("北京", "shared").unwrap(), 1);
+        assert!(s.facts_for("agent:qing").unwrap().is_empty());
     }
 }

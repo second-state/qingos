@@ -153,13 +153,14 @@ crates/
   qing-screen/   小屏（可选的脸）：DRM 上直接画，灯环、状态、一两行字
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
+firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
 docs/ARCHITECTURE.md   设计说明
 ```
 
 ## 下一步
 
-- 更多真能力：真航班（要找个数据源）、摄像头「有人」（ESP32）。
+- 更多真能力：真航班（要找个数据源）；ESP32-CAM 的草稿在 `firmware/qing-eye`，等板子。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
 - **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
 - 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、OTA、功耗。

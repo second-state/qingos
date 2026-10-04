@@ -70,6 +70,8 @@ fn narrate(v: &Value) -> Option<String> {
                 cn_num(flights.len() as u64)
             ))
         }
+        "weather.get" => r["spoken"].as_str().map(str::to_string),
+        "message.send" => Some("发出去了。".into()),
         "order.place" => Some(format!(
             "下单了，{}，大约 {} 分钟到。",
             r["item"].as_str().unwrap_or("外卖"),
@@ -169,7 +171,24 @@ mod tests {
 
     #[test]
     fn unknown_is_text() {
-        assert!(route("今天天气怎么样", &all).is_none());
+        assert!(route("给我讲个笑话", &all).is_none());
+    }
+
+    #[test]
+    fn routes_weather_and_message() {
+        let c = route("上海明天天气怎么样", &all).unwrap();
+        assert_eq!(c.name, "weather.get");
+        assert_eq!(c.args["city"], "上海");
+        let c = route("今天天气怎么样", &all).unwrap();
+        assert_eq!(c.name, "weather.get");
+        assert!(c.args["city"].is_null());
+        let c = route("给小明发消息说我晚点到", &all).unwrap();
+        assert_eq!(c.name, "message.send");
+        assert_eq!(c.args["to"], "小明");
+        assert_eq!(c.args["text"], "我晚点到");
+        let c = route("发消息：到家了", &all).unwrap();
+        assert_eq!(c.args["text"], "到家了");
+        assert!(c.args["to"].is_null());
     }
 
     #[test]

@@ -69,3 +69,23 @@ command = "/bin/qing-cap"
 args = ["order"]
 memory_mb = 64
 network = true
+
+# 下面两个是真的。
+[[capability]]
+name = "weather"               # Open-Meteo，不要 key
+command = "/bin/qing-cap"
+args = ["weather"]
+memory_mb = 64
+network = true
+env = { QING_HOME_CITY = "北京" }   # 不说城市就查这里
+
+[[capability]]
+name = "message"               # 发消息：不可逆，按键才发
+command = "/bin/qing-cap"
+args = ["message"]
+memory_mb = 64
+network = true
+# 发到哪：任何收 POST 的地址。最省事的是 ntfy.sh——手机装 ntfy，订阅一个话题，这里填 https://ntfy.sh/<话题>。
+# 没配就发不了（会说“没配消息通道”）。smoke.sh 里通过内核命令行 qing.cap_env 指到宿主机的假服务器。
+env = { QING_MESSAGE_TO = "你的手机" }
+# env = { QING_MESSAGE_URL = "https://ntfy.sh/qing-dragon", QING_MESSAGE_TO = "你的手机" }

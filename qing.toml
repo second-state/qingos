@@ -31,3 +31,7 @@ path = "qing.db"            # 账本、权限、事实都在这一个文件里
 # listen = "0.0.0.0:8080"
 # code = "1234"                  # 固定口令
 # keys = true                    # 网页上的 A/B/C 算实体键；接好真键之后关掉
+
+# 开发机上能力在核心进程里跑，真能力的配置直接给环境变量：
+#   QING_HOME_CITY=北京 QING_MESSAGE_URL=https://ntfy.sh/<话题> QING_MESSAGE_TO=你的手机 cargo run --bin qing
+# 设备上写在 image/qing.toml 对应 [[capability]] 的 env 里。

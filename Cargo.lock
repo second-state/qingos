@@ -842,6 +842,8 @@ dependencies = [
  "async-trait",
  "qing-core",
  "qing-mcp",
+ "qing-net",
+ "reqwest",
  "serde_json",
  "tokio",
 ]

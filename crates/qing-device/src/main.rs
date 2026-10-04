@@ -47,13 +47,20 @@ async fn main() -> Result<()> {
     if let Some(db) = args.db {
         cfg.storage.path = db;
     }
-    // 测试钩子：内核命令行 qing.mic=<wav> 用一个文件当麦克风。
+    // 测试钩子，走内核命令行：
+    //   qing.mic=<wav>            用一个文件当麦克风
+    //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
-        if let Some(v) = cmdline
-            .split_whitespace()
-            .find_map(|kv| kv.strip_prefix("qing.mic="))
-        {
-            cfg.senses.wav = Some(v.to_string());
+        for kv in cmdline.split_whitespace() {
+            if let Some(v) = kv.strip_prefix("qing.mic=") {
+                cfg.senses.wav = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
+                if let Some((k, v)) = v.split_once('=') {
+                    for c in &mut cfg.capabilities {
+                        c.env.insert(k.to_string(), v.to_string());
+                    }
+                }
+            }
         }
     }
 

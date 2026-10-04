@@ -35,7 +35,11 @@ impl McpProcess {
             uid,
             memory_mb: spec.memory_mb,
             network: spec.network,
-            extra_env: Vec::new(),
+            extra_env: spec
+                .env
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
         })
         .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
         let crate::isolate::Spawned {

@@ -84,10 +84,17 @@ impl ToolSpec {
                 out.push_str(&rest[start..]);
                 return out;
             };
-            let key = &rest[start + 1..start + end];
+            // `{to|你的手机}`：没给 to 就念默认的。
+            let (key, default) = match rest[start + 1..start + end].split_once('|') {
+                Some((k, d)) => (k, Some(d)),
+                None => (&rest[start + 1..start + end], None),
+            };
             match &args[key] {
-                serde_json::Value::String(s) => out.push_str(s),
-                serde_json::Value::Null => out.push_str(&format!("{{{key}}}")),
+                serde_json::Value::String(s) if !s.trim().is_empty() => out.push_str(s),
+                serde_json::Value::String(_) | serde_json::Value::Null => match default {
+                    Some(d) => out.push_str(d),
+                    None => out.push_str(&format!("{{{key}}}")),
+                },
                 other => out.push_str(&other.to_string()),
             }
             rest = &rest[start + end + 1..];

@@ -54,6 +54,9 @@ pub struct CapProcess {
     pub network: bool,
     /// Linux 用户 id。不写就按顺序从 1001 起分。
     pub uid: Option<u32>,
+    /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。
+    #[serde(default)]
+    pub env: std::collections::BTreeMap<String, String>,
 }
 
 fn default_memory_mb() -> u64 {

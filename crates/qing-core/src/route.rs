@@ -79,6 +79,43 @@ pub fn remote_call(text: &str, has: &dyn Fn(&str) -> bool) -> Option<ToolCall> {
         };
         return Some(call("flight.search", json!({ "to": to, "date": date })));
     }
+    if t.contains("天气") && has("weather.get") {
+        // “上海明天天气怎么样” → 上海；“今天天气” → 不说城市（家里）。
+        let before = t.split("天气").next().unwrap_or("");
+        let city = [
+            "今天", "明天", "后天", "现在", "查", "看", "一下", "的", "问", "下",
+        ]
+        .iter()
+        .fold(before.to_string(), |acc, w| acc.replace(w, ""));
+        let city = city.trim();
+        let args = if city.is_empty() {
+            json!({})
+        } else {
+            json!({ "city": city })
+        };
+        return Some(call("weather.get", args));
+    }
+    if (t.contains("发消息") || t.contains("发个消息") || t.contains("发条消息"))
+        && has("message.send")
+    {
+        // “给小明发消息说我晚点到” / “发消息：到家了”
+        let to = t
+            .find('给')
+            .map(|i| &t[i + '给'.len_utf8()..])
+            .and_then(|rest| rest.split('发').next())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let text = ["说", "：", ":", "，"]
+            .iter()
+            .find_map(|m| t.split_once(m).map(|(_, b)| b.trim()))
+            .filter(|s| !s.is_empty());
+        let text = text?;
+        let mut args = json!({ "text": text });
+        if let Some(to) = to {
+            args["to"] = json!(to);
+        }
+        return Some(call("message.send", args));
+    }
     if (t.contains("外卖") || t.starts_with('点')) && has("order.place") {
         let item = ["咖啡", "麻辣烫", "披萨", "奶茶", "面"]
             .iter()

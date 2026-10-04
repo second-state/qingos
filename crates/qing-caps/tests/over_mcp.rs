@@ -13,6 +13,7 @@ fn proc_spec(name: &str) -> CapProcess {
         memory_mb: 32,
         network: false,
         uid: None,
+        env: Default::default(),
     }
 }
 
@@ -34,7 +35,7 @@ async fn capabilities_over_mcp() {
     let (registry, procs) = qing_mcp::connect_all(&specs, &bus)
         .await
         .expect("能力进程起不来");
-    assert_eq!(procs.len(), 4);
+    assert_eq!(procs.len(), qing_caps::NAMES.len());
 
     // 说明书过了线还是原样：档、模板都在。
     let order = registry.get("order.place").expect("order.place");

@@ -36,8 +36,10 @@ EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QIN
 # 第二个串口（虚拟机里 /dev/ttyS1）接 MCU：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
 # 第一个串口还是你的终端（-nographic 的默认），写明白免得被第二个顶掉。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off" -serial mon:stdio -serial chardev:mcu)
-# 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风。
+# 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风；
+# QING_CAP_ENV="K=V K2=V2" 给每个能力进程加环境变量（smoke.sh 用它把天气、消息指到宿主机的假服务器）。
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}"
+for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
 # 宿主机的 127.0.0.1:${QING_CONSOLE_PORT:-8080} 转到虚拟机的 80：浏览器开 http://127.0.0.1:8080/ 就是控制台。

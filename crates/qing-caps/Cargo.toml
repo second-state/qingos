@@ -3,7 +3,7 @@ name = "qing-caps"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "qing · 样板能力：灯、计时器、航班、外卖；qing-cap 把其中一个挂成进程"
+description = "qing · 能力：灯、计时器、航班、外卖（样板），天气、发消息（真的）；qing-cap 把其中一个挂成进程"
 
 [[bin]]
 name = "qing-cap"
@@ -12,6 +12,8 @@ path = "src/bin/qing-cap.rs"
 [dependencies]
 qing-core = { path = "../qing-core" }
 qing-mcp = { path = "../qing-mcp" }
+qing-net = { path = "../qing-net" }
+reqwest = { version = "0.12", default-features = false }
 tokio.workspace = true
 serde_json.workspace = true
 async-trait.workspace = true

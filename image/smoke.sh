@@ -13,14 +13,16 @@ LOG=$OUT/boot.log
 
 [ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
 
-# 宿主机上起一个小 HTTP 服务，虚拟机里通过 10.0.2.2 取它：证明 DHCP、路由、TCP、HTTP 全通。
-WWW=$(mktemp -d)
+# 宿主机上起一个假外网（image/fakeweb.py），虚拟机里通过 10.0.2.2 访问：证明 DHCP、路由、TCP、HTTP 全通，
+# 天气和消息两个真能力也打到它上面（内核命令行 qing.cap_env 把接口地址指过去）。
 TOKEN="hello-from-host-$$-$(date +%s)"
-echo "$TOKEN" > "$WWW/hello.txt"
-( cd "$WWW" && exec python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 ) &
+MSG_LOG=$OUT/messages.log
+rm -f "$MSG_LOG"
+TOKEN=$TOKEN MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8765 &
 HTTP_PID=$!
-trap 'kill $HTTP_PID $MCU_PID 2>/dev/null; rm -rf "$WWW"' EXIT
+trap 'kill $HTTP_PID $MCU_PID 2>/dev/null' EXIT
 sleep 1
+export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_URL=http://10.0.2.2:8765/geo QING_MESSAGE_URL=http://10.0.2.2:8765/message"
 
 # 模拟 MCU：连到 QEMU 第二个串口的 socket。两次确认都从它那头按键，不走终端的 /a /b；
 # 最后拨一下静音开关、报一次“有人走近”。
@@ -32,7 +34,7 @@ mcu() {
   # 等 QEMU 把 socket 建出来
   for _ in $(seq 100); do [ -S "$OUT/mcu.sock" ] && break; sleep 0.2; done
   "$MCU_SIM" --socket "$OUT/mcu.sock" --script \
-    "wait idle;wait needsyou;press B;wait idle;wait needsyou;sleep 3000;press A;wait idle;mute 1;sleep 800;mute 0;sleep 500;dist 42;sleep 500;dist 300;sleep 60000" \
+    "wait idle;wait needsyou;press B;wait idle;wait needsyou;sleep 3000;press A;wait idle;mute 1;sleep 800;mute 0;sleep 500;dist 42;sleep 500;dist 300;wait needsyou;press B;wait idle;wait needsyou;sleep 1000;press A;sleep 60000" \
     2> "$MCU_LOG"
 }
 mcu &
@@ -54,6 +56,8 @@ feed() {
   printf '好\n';                sleep 4      # MCU 那头按 A
   printf '撤销\n';              sleep 2
   printf '你刚才做了什么\n';      sleep 4      # 这段时间 MCU 拨静音、报距离
+  printf '上海明天天气怎么样\n';   sleep 5      # 真能力：MCU 那头按 B
+  printf '给小明发消息说我晚点到\n'; sleep 6    # 不可逆：MCU 那头按 A
   console_check                 # 宿主机上用 curl 走一遍控制台
   printf '/quit\n';             sleep 6
 }
@@ -114,6 +118,16 @@ if grep -q "等到了 ring=needsyou" "$MCU_LOG" && grep -q "按了 A" "$MCU_LOG"
 else
   echo "  FAIL MCU 那头没对上（看 $MCU_LOG）"; fail=1
 fi
+echo "== 真能力：天气（Open-Meteo 的接口，这里是假服务器）、发消息（webhook）"
+expect "要联网查天气，允许吗"
+expect "上海现在晴，二十三度；今天大致晴，十六到二十六度；明天小雨，十二到二十度，可能下雨。"
+expect "给小明发消息：我晚点到，确认吗？按确认键。"
+expect "发出去了。"
+if grep -qF "小明：我晚点到" "$MSG_LOG" 2>/dev/null; then
+  echo "  ok   宿主机收到了那条消息"
+else
+  echo "  FAIL 宿主机没收到消息"; fail=1
+fi
 echo "== 控制台（宿主机 curl 进虚拟机的 80）"
 expect "控制台：http://10.0.2.15:80/  口令 "
 expect_con() {
@@ -141,7 +155,7 @@ expect "Power down"
 
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$MCU_LOG" "$CON_LOG"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$MCU_LOG" "$CON_LOG" "$MSG_LOG"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

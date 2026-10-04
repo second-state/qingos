@@ -7,7 +7,12 @@
 //! | `flight.search` 查航班 | 远端可逆 | 无（只是查） |
 //! | `order.place` 点外卖 | 不可逆 | 撤不了 |
 //!
-//! M0 里它们都是假的：灯是一个数字，航班是写死的表。M1 起换成真的 MCP 服务。
+//! 这四个是样板，假的：灯是一个数字，航班是写死的表。真的在 [`real`] 里：
+//!
+//! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
+//! | `message.send` 发消息 | 不可逆 | 一个 webhook（ntfy.sh 之类） |
+
+pub mod real;
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -27,7 +32,7 @@ pub fn standard(bus: &Bus) -> Registry {
     r
 }
 
-pub const NAMES: [&str; 4] = ["light", "timer", "flight", "order"];
+pub const NAMES: [&str; 6] = ["light", "timer", "flight", "order", "weather", "message"];
 
 /// 按名字登记一个。设备上每个名字是一个进程。
 pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
@@ -36,6 +41,8 @@ pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
         "timer" => r.add(Timer::new(bus.clone())),
         "flight" => r.add(Flight),
         "order" => r.add(Order),
+        "weather" => r.add(real::Weather),
+        "message" => r.add(real::MessageSend),
         _ => return false,
     }
     true

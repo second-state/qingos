@@ -32,6 +32,8 @@ done
 
 mkdir -p "$DST"
 cp "$HERE/Image" "$HERE/initramfs.cpio.gz" "$HERE/qrb2210-arduino-imola.dtb" "$DST/"
+# 退路设备树（USB 硬写成主机）也放过去，万一要换
+[ -f "$HERE/qrb2210-arduino-imola-host.dtb" ] && cp "$HERE/qrb2210-arduino-imola-host.dtb" "$DST/"
 
 # clk_ignore_unused pd_ignore_unused：固件占着一些时钟和电源域，内核数不清，别关。
 # console=ttyMSM0：JCTL 排针上的调试串口（1.8 V！），115200。

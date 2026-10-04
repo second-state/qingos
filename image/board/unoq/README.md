@@ -52,7 +52,8 @@ lsblk
 
    ```sh
    adb push image/out/unoq/Image image/out/unoq/initramfs.cpio.gz \
-            image/out/unoq/qrb2210-arduino-imola.dtb image/board/unoq/install.sh /tmp/qing/
+            image/out/unoq/qrb2210-arduino-imola.dtb image/out/unoq/qrb2210-arduino-imola-host.dtb \
+            image/board/unoq/install.sh /tmp/qing/
    adb shell sudo bash /tmp/qing/install.sh          # 加启动项，不改默认
    adb shell sudo reboot
    ```
@@ -69,7 +70,7 @@ lsblk
 | 看什么 | 怎么看 | 没通的话 |
 |---|---|---|
 | 内核起来、串口有输出 | `[init] ... 开机 x 秒` | 配置或设备树的事：换回出厂的 dtb（启动项里 `devicetree /dtb/qcom/qrb2210-arduino-imola.dtb`）试试 |
-| USB 网卡拿到地址 | `联网：eth0 ...` | 没有 DHCP（网线直接插电脑）会自己用 169.254.x.y，`qing.local` 照样能开；网卡芯片不在 kernel.config 的列表里就加上 |
+| USB 网卡拿到地址 | `联网：eth0 ...` | 扩展坞整个不认（dmesg 里没有 usb 1-1）：Type‑C 没谈拢，启动项换退路设备树 `-host.dtb`；没有 DHCP（网线直接插电脑）会自己用 169.254.x.y，`qing.local` 照样能开；网卡芯片不在 kernel.config 的列表里就加上 |
 | 控制台 | 手机开 `http://qing.local/`（mDNS）或 `http://<地址>/`，口令出厂配置里固定是 1234 | 手机不认 `.local` 就去路由器上找地址 |
 | MCU 那条线 | 烧好固件，`桥：/dev/ttyMSM1`，`MCU 在线` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
 | USB 声卡 | `感官进程：pid ...`，说「你好小擎」 | 要先交叉编 sherpa-onnx（`image/sherpa/build.sh` 的 aarch64 版，待做）；没有就退回打字 |
@@ -117,6 +118,18 @@ curl -X POST http://<擎>/api/reboot -H 'X-Qing-Code: <口令>'
 - **USB‑C 集线器**：有线网卡（AX88179 / RTL8152 / CDC‑ECM 都认）、USB 声卡（带麦克风和喇叭口）、U 盘（模型）。
 - **D2 → GND**：静音开关（可选）。
 - **JCTL**：调试串口（1.8 V）。
+
+## 驱动对过账了
+
+`dt-audit.py` 把这块板设备树里的每个 compatible 和我们内核配置里的驱动对了一遍（`cd image/out/linux-qcom && python3 ../../board/unoq/dt-audit.py`）。
+开机要的全是 =y：串口（GENI）、引脚、时钟、RPM 和电源、互连、SMMU、eMMC、USB（dwc3 + 两个 PHY）、PMIC（按键、复位、RTC）、
+温度、看门狗、cpufreq。差点漏掉的一组是 **USB‑C**：这块板的 dwc3 是 otg + usb-role-switch，谁当主机由 Type‑C 那套决定——
+连接器挂在 ANX7625（DP 桥，也是端口控制器）下面；没有 TCPM / ANX7625 / QMP combo PHY，dwc3 默认当“设备”，扩展坞上的
+网卡声卡一个都看不见。现在都编进去了。万一板子上 Type‑C 没谈拢，还有一份**退路设备树** `qrb2210-arduino-imola-host.dtb`：
+USB 硬写成主机，启动项里把 `devicetree` 换成它就行（代价是 USB‑C 不能当设备用）。
+
+故意没编的（以后要用再开）：Wi‑Fi / 蓝牙（要固件）、板子自己的屏和 GPU、摄像头、视频编解码、LPASS 音频（我们用 USB 声卡）、
+ADSP / modem 远程处理器、给 Arduino 工具用的 SPI 口。
 
 ## 已经验过的
 

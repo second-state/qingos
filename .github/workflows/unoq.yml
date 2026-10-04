@@ -53,6 +53,7 @@ jobs:
           path: |
             image/out/unoq/Image
             image/out/unoq/qrb2210-arduino-imola.dtb
+            image/out/unoq/qrb2210-arduino-imola-host.dtb
             image/out/unoq/initramfs.cpio.gz
             image/out/unoq/qing-data.squashfs
             image/out/unoq/SHA256SUMS

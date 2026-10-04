@@ -35,7 +35,10 @@ fn main() {
     println!("cargo:rustc-link-search=native={}", dir.display());
     // 交叉编译时 libstdc++.a 的 locale 部分要 glibc 的 __strcoll_l、dgettext 这些，而 -lc 排在它前面已经扫过了；
     // 在最后再给一次 -lc，链接器回头把这些补上。
+    // libgcc 也一样（__eqtf2、aarch64 的 outline atomics __aarch64_swp4_acq_rel）。
     if target != host {
         println!("cargo:rustc-link-arg=-lc");
+        println!("cargo:rustc-link-arg=-lgcc");
+        println!("cargo:rustc-link-arg=-lgcc_eh");
     }
 }

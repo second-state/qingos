@@ -44,6 +44,14 @@ listen = "0.0.0.0:80"
 code = ""                             # 开机随机；串口上印，问它“口令是多少”也会念
 keys = true                           # Modulino 按键接好之后改成 false
 
+# 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
+# “让旅行助手查下周去东京的航班”——它第一次用航班能力要单独允许，和自带的 qing 分开记。
+[[agent]]
+name = "旅行助手"
+aliases = ["小旅"]
+prompt = "你管出行：航班、天气、里程。别的不归你。"
+tools = ["flight.search", "weather.get", "miles.check"]
+
 [[capability]]
 name = "light"
 command = "/bin/qing-cap"

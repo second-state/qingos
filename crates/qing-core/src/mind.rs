@@ -205,15 +205,39 @@ impl Mind {
             }
         }
         let t = text_for_model.as_str();
+        // 点名叫某个装的 agent：“让旅行助手查航班”。剩下的话归它，用它的身份和它能用的能力。
+        let (agent, t) = self.pick_agent(t);
+        let me = match agent {
+            Some(a) => Principal::agent(a.name.clone()),
+            None => self.me.clone(),
+        };
+        // 装的 agent 被叫去干它不能干的事：规则能看出来的，直接回绝，不用问模型。
+        if let Some(a) = agent {
+            let all = self.guard.specs();
+            let has_any = |name: &str| all.iter().any(|s| s.name == name);
+            let wanted = crate::route::local_call(t, &has_any)
+                .or_else(|| crate::route::remote_call(t, &has_any));
+            if let Some(call) = wanted {
+                if !a.tools.contains(&call.name) {
+                    let desc = all
+                        .iter()
+                        .find(|s| s.name == call.name)
+                        .map(|s| s.description.clone())
+                        .unwrap_or_default();
+                    self.presence.say(format!("{}不能{desc}。", a.name));
+                    return;
+                }
+            }
+        }
         // 本地闭环：规则能对上本地可逆的能力，就不上远端。
-        let specs = self.guard.specs();
+        let specs = self.specs_for(agent);
         let has = |name: &str| specs.iter().any(|s| s.name == name);
         if let Some(call) = crate::route::local_call(t, &has) {
             let local = specs
                 .iter()
                 .any(|s| s.name == call.name && s.risk == Risk::Local);
             if local {
-                match self.guard.perform(&call, &self.me, &self.user, rx).await {
+                match self.guard.perform(&call, &me, &self.user, rx).await {
                     Performed::Done { silent, .. } => {
                         if silent {
                             self.presence.blink();
@@ -225,8 +249,38 @@ impl Mind {
                 return;
             }
         }
-        if let Err(e) = self.think(t, rx).await {
+        if let Err(e) = self.think(t, agent, &me, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
+        }
+    }
+
+    /// 句子开头点了谁的名：“让旅行助手……”“叫旅行助手……”“旅行助手，……”。返回它和剩下的话。
+    fn pick_agent<'a>(&'a self, t: &'a str) -> (Option<&'a crate::config::AgentCfg>, &'a str) {
+        for a in &self.cfg.agents {
+            for name in std::iter::once(&a.name).chain(a.aliases.iter()) {
+                for prefix in ["让", "叫", "请", ""] {
+                    let head = format!("{prefix}{name}");
+                    if let Some(rest) = t.strip_prefix(head.as_str()) {
+                        let rest = rest.trim_start_matches(['，', ',', '：', ':', ' ']).trim();
+                        if !rest.is_empty() {
+                            return (Some(a), rest);
+                        }
+                    }
+                }
+            }
+        }
+        (None, t)
+    }
+
+    /// 这个 agent 看得到的说明书：自带的全部，装的只有它那份。
+    fn specs_for(&self, agent: Option<&crate::config::AgentCfg>) -> Vec<crate::types::ToolSpec> {
+        let all = self.guard.specs();
+        match agent {
+            None => all,
+            Some(a) => all
+                .into_iter()
+                .filter(|s| a.tools.iter().any(|t| *t == s.name))
+                .collect(),
         }
     }
 
@@ -274,10 +328,16 @@ impl Mind {
         self.presence.say(format!("刚才：{}。", lines.join("；")));
     }
 
-    async fn think(&self, text: &str, rx: &mut Receiver<Event>) -> Result<()> {
-        let specs = self.guard.specs();
+    async fn think(
+        &self,
+        text: &str,
+        agent: Option<&crate::config::AgentCfg>,
+        me: &Principal,
+        rx: &mut Receiver<Event>,
+    ) -> Result<()> {
+        let specs = self.specs_for(agent);
         let mut messages = vec![
-            Message::System(self.system_prompt()),
+            Message::System(self.system_prompt(agent)),
             Message::User(text.to_string()),
         ];
         let mut did_tools = false;
@@ -309,7 +369,7 @@ impl Mind {
                 }
                 did_tools = true;
 
-                match self.guard.perform(call, &self.me, &self.user, rx).await {
+                match self.guard.perform(call, me, &self.user, rx).await {
                     Performed::Done {
                         summary,
                         result,
@@ -349,17 +409,28 @@ impl Mind {
         Ok(())
     }
 
-    fn system_prompt(&self) -> String {
-        let mut p = format!(
-            "你是设备「{d}」上的 agent，名字也叫 {d}。使用者是 {u}。\n\
-             规矩：\n\
+    fn system_prompt(&self, agent: Option<&crate::config::AgentCfg>) -> String {
+        let mut p = match agent {
+            None => format!(
+                "你是设备「{d}」上的 agent，名字也叫 {d}。使用者是 {u}。\n",
+                d = self.cfg.device.name,
+                u = self.cfg.user.name
+            ),
+            Some(a) => format!(
+                "你是设备「{d}」上装的 agent「{n}」。使用者是 {u}。{p}\n你只能用给你的这几个工具，别的事说不归你管。\n",
+                d = self.cfg.device.name,
+                n = a.name,
+                u = self.cfg.user.name,
+                p = a.prompt.trim()
+            ),
+        };
+        p.push_str(
+            "规矩：\n\
              1. 回答一两句话，不念清单。\n\
              2. 要做事就调用工具，不要口头答应。本地动作（灯、计时）做完不用说话。\n\
              3. 不可逆的事（花钱、发出去、开锁）由系统向使用者要实体确认，你不要替他决定，也不要反复追问。\n\
              4. 不知道就说不知道。\n\
              5. 你的话是要念出来的：不用符号、不用缩写、不列清单，数字和时间用汉字说。\n",
-            d = self.cfg.device.name,
-            u = self.cfg.user.name
         );
         if let Ok(facts) = self.store.facts() {
             if !facts.is_empty() {

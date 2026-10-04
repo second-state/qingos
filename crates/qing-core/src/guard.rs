@@ -20,6 +20,10 @@ pub struct Guard {
     store: Arc<Store>,
     presence: Presence,
     timeout: Duration,
+    /// 系统自带的 agent：什么都能用，问人的时候不报名。
+    default_agent: String,
+    /// 装的 agent 各自能用什么。不在表里的 agent 什么都不能用。
+    allow: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// 一次动作的下场。
@@ -55,6 +59,42 @@ impl Guard {
             store,
             presence,
             timeout,
+            default_agent: String::new(),
+            allow: Default::default(),
+        }
+    }
+
+    /// 谁是自带的 agent，装的 agent 各自能用什么。
+    pub fn with_agents(mut self, default_agent: &str, agents: &[crate::config::AgentCfg]) -> Self {
+        self.default_agent = default_agent.to_string();
+        for a in agents {
+            self.allow.insert(a.name.clone(), a.tools.clone());
+        }
+        self
+    }
+
+    /// 这个 agent 能不能用这个能力。
+    pub fn allowed(&self, actor: &Principal, tool: &str) -> bool {
+        match actor {
+            Principal::User(_) => true,
+            Principal::Agent(n) if *n == self.default_agent || self.default_agent.is_empty() => {
+                true
+            }
+            Principal::Agent(n) => self
+                .allow
+                .get(n)
+                .map(|t| t.iter().any(|x| x == tool))
+                .unwrap_or(false),
+        }
+    }
+
+    /// 问人的时候报谁的名：自带的不报，装的报。
+    fn who(&self, actor: &Principal) -> String {
+        match actor {
+            Principal::Agent(n) if *n != self.default_agent && !self.default_agent.is_empty() => {
+                n.clone()
+            }
+            _ => String::new(),
         }
     }
 
@@ -75,7 +115,11 @@ impl Guard {
             return Performed::Failed(format!("没有「{}」这个能力", call.name));
         };
         let spec = cap.spec();
+        if !self.allowed(actor, &spec.name) {
+            return Performed::Denied(format!("{}不能{}。", actor.name(), spec.description));
+        }
         let mut confirmed_by = None;
+        let who = self.who(actor);
 
         match spec.risk {
             Risk::Local => {}
@@ -86,7 +130,7 @@ impl Guard {
                 };
                 if !granted {
                     self.presence.ask(format!(
-                        "要{}，允许吗？按确认键是这一次，常设键是以后都行，取消键是不行。",
+                        "{who}要{}，允许吗？按确认键是这一次，常设键是以后都行，取消键是不行。",
                         spec.description
                     ));
                     let standing = match self.wait_key(rx).await {
@@ -104,8 +148,10 @@ impl Guard {
                 }
             }
             Risk::Irreversible => {
-                self.presence
-                    .ask(format!("{}，确认吗？按确认键。", cap.preview(&call.args)));
+                self.presence.ask(format!(
+                    "{who}{}，确认吗？按确认键。",
+                    cap.preview(&call.args)
+                ));
                 match self.wait_key(rx).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
                     Key::Cancel(why) => return Performed::Denied(why.into()),

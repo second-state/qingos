@@ -22,6 +22,14 @@ confirm_timeout_secs = 30   # 等按键最多等多久
 [storage]
 path = "qing.db"            # 账本、权限、事实都在这一个文件里
 
+# 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
+# “让旅行助手查下周去东京的航班”——它第一次用航班能力要单独允许，和自带的 qing 分开记。
+[[agent]]
+name = "旅行助手"
+aliases = ["小旅"]
+prompt = "你管出行：航班、天气、里程。别的不归你。"
+tools = ["flight.search", "weather.get", "miles.check"]
+
 # [bridge]                       # 到 MCU 的串口（灯环、按键、静音开关、距离在那头）。
 # serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qing-mcu-sim --listen 开的 socket
 # baud = 115200

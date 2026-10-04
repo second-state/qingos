@@ -37,12 +37,15 @@ impl Runtime {
         store: Arc<Store>,
     ) -> Result<Self> {
         let presence = Presence::new(bus.clone());
-        let guard = Arc::new(Guard::new(
-            registry,
-            store.clone(),
-            presence.clone(),
-            Duration::from_secs(cfg.guard.confirm_timeout_secs),
-        ));
+        let guard = Arc::new(
+            Guard::new(
+                registry,
+                store.clone(),
+                presence.clone(),
+                Duration::from_secs(cfg.guard.confirm_timeout_secs),
+            )
+            .with_agents(&cfg.device.name, &cfg.agents),
+        );
         let model = ModelSlot::new(model);
         let mind = Mind::new(
             cfg,

@@ -16,6 +16,9 @@ pub struct Config {
     pub senses: SensesCfg,
     pub bridge: BridgeCfg,
     pub console: ConsoleCfg,
+    /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
+    #[serde(rename = "agent")]
+    pub agents: Vec<AgentCfg>,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
@@ -264,4 +267,20 @@ impl Default for ConsoleCfg {
             keys: true,
         }
     }
+}
+
+/// 一个装上去的 agent。账本里是 `agent:<name>`，权限按它自己的名字给。
+#[derive(Debug, Clone, Deserialize)]
+pub struct AgentCfg {
+    /// 名字，也是叫它的称呼：“让旅行助手查航班”。
+    pub name: String,
+    /// 别的叫法。
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    /// 它的规矩，接在系统提示后面。
+    #[serde(default)]
+    pub prompt: String,
+    /// 能用的能力。守门人按这个拦，不只是提示里说说；空着就什么都不能用。
+    #[serde(default)]
+    pub tools: Vec<String>,
 }

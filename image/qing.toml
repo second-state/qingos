@@ -43,6 +43,14 @@ listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<�
 code = ""                # 空着就每次开机随机四位；想固定就写在这
 keys = true              # 网页上的 A/B/C 算实体键。板子接好 MCU 之后改成 false，不可逆的事只认真键
 
+# 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
+# “让旅行助手查下周去东京的航班”——它第一次用航班能力要单独允许，和自带的 qing 分开记。
+[[agent]]
+name = "旅行助手"
+aliases = ["小旅"]
+prompt = "你管出行：航班、天气、里程。别的不归你。"
+tools = ["flight.search", "weather.get", "miles.check"]
+
 # 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
 [[capability]]
 name = "light"

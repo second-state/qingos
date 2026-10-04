@@ -87,6 +87,11 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"QING_MESSAGE_URL","value":"https://ntfy.sh/smoke-topic"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"NOT_DECLARED","value":"x"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/settings" | grep -o '"key":"QING_HOME_CITY"[^}]*' | head -1; echo
+    # 触摸：问"允许吗"的时候点屏上的 A 键（QMP 往 virtio-tablet 发一下），算人在场
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"顺便看看我的航空里程"}' "$CON/api/say"; echo
+    sleep 3
+    python3 image/tap.py "$QING_QMP" 120 460
+    sleep 3
     curl -s "$CON/" | grep -c '<title>擎'
     # 真模型的路：控制台里换成 anthropic 后端、填 key（指到宿主机上假的 Claude），再说一句航班
     curl -s -H "X-Qing-Code: $code" -X POST \
@@ -122,6 +127,7 @@ PY
 # 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。启动分区替身也拷一份。
 # 数据盘（模型）放在状态盘里当文件，init 用 loop 挂——板子上就是这么放的。
 export QING_STATE=$OUT/smoke-state.img
+export QING_QMP=$OUT/smoke-qmp.sock
 STATE_DIR=$(mktemp -d); [ -f "$OUT/qing-data.squashfs" ] && cp "$OUT/qing-data.squashfs" "$STATE_DIR/"
 rm -f "$QING_STATE"; truncate -s 1200M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$QING_STATE"; rm -rf "$STATE_DIR"
 if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
@@ -203,6 +209,10 @@ expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
 expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
+echo "== 触摸：屏上点 A 算人在场（virtio-tablet → evdev）"
+expect "触摸 /dev/input/event0"
+expect "要用你的航空账户查里程，允许吗"
+expect "查了航空里程：23450"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"
 expect_con '"model":"anthropic:claude-haiku-4-5-20251001"'
 expect "（假的 Claude）查了后天去上海的航班，3 班。"

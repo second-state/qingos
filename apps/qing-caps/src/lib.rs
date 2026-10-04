@@ -194,7 +194,11 @@ impl Capability for Timer {
             tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
             // 到点了就不在“跑着的”里了，这样撤销会说“已经到点了”。
             running.lock().unwrap().remove(&id);
-            bus.emit(Event::TimerFired(fire_label));
+            // 到点了：推一张卡（系统按节奏放；静音只画不念）。
+            bus.emit(Event::Pushed(Card::notice(
+                "timer",
+                format!("计时到了：{fire_label}"),
+            )));
         });
         self.running.lock().unwrap().insert(id, handle);
         // 账本里记下提醒的是什么：“把那个航班提醒取消”靠这些字找回来。

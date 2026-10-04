@@ -151,8 +151,9 @@ fn event_json(ev: &Event) -> Option<Value> {
         Event::Near(on) => json!({"t":"near","on":on,"ts":ts}),
         Event::Notice { source, text } => json!({"t":"notice","source":source,"text":text,"ts":ts}),
         Event::Mute(on) => json!({"t":"mute","on":on,"ts":ts}),
-        Event::TimerFired(l) => json!({"t":"timer","text":l,"ts":ts}),
         Event::Card(c) => json!({"t":"card","card":card_json(c),"ts":ts}),
+        Event::Halt => json!({"t":"halt","ts":ts}),
+        Event::Resume => json!({"t":"resume","ts":ts}),
         _ => return None,
     })
 }
@@ -379,6 +380,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 }
             };
             Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/halt") => {
+            inner.deps.bus.emit(Event::Halt);
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
+        ("POST", "/api/resume") => {
+            inner.deps.bus.emit(Event::Resume);
+            Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/reboot") => {
             inner.deps.bus.emit(Event::Reboot);

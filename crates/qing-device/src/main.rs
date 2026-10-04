@@ -226,7 +226,16 @@ async fn main() -> Result<()> {
             }
             None => String::new(),
         };
-        match qing_screen::Face::start(&cfg.screen.device, &cfg.screen.fonts, footer, bus.clone()) {
+        let t = &cfg.screen.theme;
+        let opts = qing_screen::Options {
+            device: cfg.screen.device.clone(),
+            fonts: cfg.screen.fonts.clone(),
+            footer,
+            form: qing_screen::Form::parse(&cfg.screen.form),
+            theme: qing_screen::Theme::from_strings(&t.bg, &t.fg, &t.dim, &t.accent, &t.ok),
+            front_secs: cfg.screen.front_secs,
+        };
+        match qing_screen::Face::start(opts, bus.clone()) {
             Ok(f) => Some(f),
             Err(e) => {
                 println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
@@ -249,7 +258,17 @@ async fn main() -> Result<()> {
     );
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
-        println!("{DIM}小屏：{}，{}×{}{RESET}", f.mode, f.size.0, f.size.1);
+        println!(
+            "{DIM}小屏：{}，{}×{}{}{RESET}",
+            f.mode,
+            f.size.0,
+            f.size.1,
+            if f.touch_devices.is_empty() {
+                String::new()
+            } else {
+                format!("，触摸 {}", f.touch_devices.join(" "))
+            }
+        );
     }
     #[cfg(not(feature = "screen"))]
     let _ = face;
@@ -352,7 +371,7 @@ fn banner(
         );
     }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
         DIM, RESET
     );
     println!();
@@ -373,6 +392,8 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
     match line {
         "" => {}
         "/a" => bus.emit(Event::Button(Button::A)),
+        "/halt" => bus.emit(Event::Halt),
+        "/resume" => bus.emit(Event::Resume),
         "/b" => bus.emit(Event::Button(Button::B)),
         "/c" => bus.emit(Event::Button(Button::C)),
         "/ledger" => print_ledger(store),
@@ -619,6 +640,8 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
             }
             Ok(Event::Say(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
+            Ok(Event::Halt) => println!("  \x1b[91m■ 全部停下{RESET}"),
+            Ok(Event::Resume) => println!("  {DIM}▶ 继续{RESET}"),
             Ok(Event::Card(c)) => {
                 // 卡：标题一行，内容一行一条，角上标谁发的。问话卡的话已经由 Ask 念过了，这里只画选项。
                 let title = c.title().map(|t| format!(" {t}")).unwrap_or_default();

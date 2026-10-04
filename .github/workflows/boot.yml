@@ -22,6 +22,8 @@ jobs:
             image/out/sherpa/include
           key: sherpa-${{ hashFiles('image/sherpa/build.sh') }}
       - run: '[ -d image/out/sherpa/lib ] || image/sherpa/build.sh'
+      - name: 边界 lint：系统本体里不许出现 app 的词
+        run: python3 scripts/boundary-lint.py
       - run: cargo test
       - name: 七场景彩排（开发机模式，假模型假外网）
         run: ./demo-day.sh

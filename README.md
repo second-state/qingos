@@ -156,7 +156,7 @@ crates/
   qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
-  qing-screen/   小屏（可选的脸）：DRM 上直接画，灯环、状态、一两行字
+  qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
   qing-app/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
 apps/

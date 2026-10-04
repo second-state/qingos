@@ -41,6 +41,8 @@ EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QIN
 # 小屏：virtio-gpu。没有窗口（-nographic），用 QEMU 的监视器截图看：
 #   echo screendump x.ppm | python3 image/monitor.py
 EXTRA+=(-vga none -device virtio-gpu-pci -monitor "unix:${QING_MONITOR:-$OUT/monitor.sock},server=on,wait=off")
+# 触摸：virtio-tablet 是绝对坐标的指针，用户态当触摸屏读（evdev）。监视器里 mouse_move/mouse_button 能模拟点一下。
+EXTRA+=(-device virtio-tablet-pci -qmp "unix:${QING_QMP:-$OUT/qmp.sock},server=on,wait=off")
 # MCU 那条线：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")
 BRIDGE=""

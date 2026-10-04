@@ -25,6 +25,8 @@ pub struct Guard {
     default_agent: String,
     /// 装的 agent 各自能用什么。不在表里的 agent 什么都不能用。
     allow: std::collections::HashMap<String, Vec<String>>,
+    /// 等键的时候收到了"全部停下"：大脑回来后要接着停。
+    halted: std::sync::atomic::AtomicBool,
 }
 
 /// 一次动作的下场。
@@ -58,6 +60,7 @@ impl Guard {
         timeout: Duration,
     ) -> Self {
         Guard {
+            halted: std::sync::atomic::AtomicBool::new(false),
             registry,
             store,
             presence,
@@ -102,6 +105,11 @@ impl Guard {
     }
 
     /// 给大脑看的说明书。
+    /// 等键的时候有没有收到"全部停下"（取走就清掉）。
+    pub fn take_halt(&self) -> bool {
+        self.halted.swap(false, std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.registry.specs()
     }
@@ -149,7 +157,7 @@ impl Guard {
                             spec.description
                         ),
                     ));
-                    let standing = match self.wait_key(rx).await {
+                    let standing = match self.wait_key(rx, true).await {
                         Key::A => false,
                         Key::B => true,
                         Key::Cancel(why) => return Performed::Denied(why.into()),
@@ -177,7 +185,7 @@ impl Guard {
                     &[("A", "确认"), ("C", "取消")],
                     format!("{who}{preview}，确认吗？按确认键。"),
                 ));
-                match self.wait_key(rx).await {
+                match self.wait_key(rx, false).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
                     Key::Cancel(why) => return Performed::Denied(why.into()),
                 }
@@ -265,7 +273,8 @@ impl Guard {
     }
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
-    async fn wait_key(&self, rx: &mut Receiver<Event>) -> Key {
+    /// `touch_ok`：屏上点的键算不算。"允许吗"算（人在场就行）；不可逆的只认实体键。
+    async fn wait_key(&self, rx: &mut Receiver<Event>, touch_ok: bool) -> Key {
         // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
         let mut deadline = Instant::now() + self.timeout * 2;
         loop {
@@ -277,6 +286,17 @@ impl Guard {
                 Ok(Ok(Event::Button(Button::A))) => return Key::A,
                 Ok(Ok(Event::Button(Button::B))) => return Key::B,
                 Ok(Ok(Event::Button(Button::C))) => return Key::Cancel("好，不做。"),
+                Ok(Ok(Event::Touch(Button::C))) => return Key::Cancel("好，不做。"),
+                Ok(Ok(Event::Halt)) => {
+                    self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return Key::Cancel("都停了，不做。");
+                }
+                Ok(Ok(Event::Touch(b))) => {
+                    if touch_ok {
+                        return if b == Button::A { Key::A } else { Key::B };
+                    }
+                    self.presence.say("这个不可逆，屏上点不算，要按实体键。");
+                }
                 Ok(Ok(Event::Quit)) => {
                     self.presence.quit();
                     return Key::Cancel("好，不做。");

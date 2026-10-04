@@ -58,6 +58,8 @@ impl Mind {
         // 耳朵在不在追问窗口里。有感官进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
         let mut awake = false;
         let mut near = false;
+        // 全部停下：安全兜底。停着的时候什么都不做，攒着的卡也不放。
+        let mut halted = false;
         let mut last_greeting: Option<std::time::Instant> = None;
         // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了就只记不放。
         let mut pushes: std::collections::HashMap<
@@ -80,7 +82,31 @@ impl Mind {
             });
         }
         loop {
-            match rx.recv().await {
+            let ev = rx.recv().await;
+            // 停着：只认"继续"（按任何键、控制台）。
+            if halted {
+                match ev {
+                    Ok(Event::Resume) | Ok(Event::Button(_)) => {
+                        halted = false;
+                        self.presence.ring(if muted {
+                            RingState::Muted
+                        } else {
+                            RingState::Idle
+                        });
+                        self.presence.say("继续。");
+                    }
+                    Ok(Event::Quit) | Err(RecvError::Closed) => break,
+                    _ => {}
+                }
+                continue;
+            }
+            match ev {
+                Ok(Event::Halt) => {
+                    halted = true;
+                    self.bus.emit(Event::Hush);
+                    self.presence.ring(RingState::Muted);
+                    self.presence.say("都停了。按一下键继续。");
+                }
                 // app 推来的卡：按节奏放。一小时超了上限先不放；免打扰时段和人说话的时候攒着；静音时只画不念。
                 Ok(Event::Pushed(card)) => {
                     let limit = self
@@ -140,6 +166,13 @@ impl Mind {
                     }
                     self.presence.ring(RingState::Listening);
                     self.handle(&text, &mut rx).await;
+                    // 守门人等键的时候收到了"全部停下"：接着停。
+                    if self.guard.take_halt() {
+                        halted = true;
+                        self.presence.ring(RingState::Muted);
+                        self.presence.say("都停了。按一下键继续。");
+                        continue;
+                    }
                     self.presence.ring(if awake {
                         RingState::Listening
                     } else {
@@ -179,7 +212,6 @@ impl Mind {
                         }
                     }
                 }
-                Ok(Event::TimerFired(label)) => self.presence.say(format!("计时到了：{label}")),
                 // 外设报的事：念出来。静音了就只记着不说。
                 Ok(Event::Notice { source, text }) => {
                     if muted {
@@ -451,8 +483,13 @@ impl Mind {
                             self.presence.blink();
                         }
                         // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
+                        // 简报类能力（天气、日程）的卡钉在家上。
                         let card_json = card.as_ref().map(card_for_model);
                         if let Some(c) = card {
+                            let briefing = specs.iter().any(|s| s.name == call.name && s.briefing);
+                            if briefing {
+                                self.bus.emit(Event::Pinned(c.clone()));
+                            }
                             self.bus.emit(Event::Card(c));
                         }
                         messages.push(Message::Tool {

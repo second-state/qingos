@@ -60,5 +60,14 @@ sleep 1200
 sleep 800
 把那个航班提醒取消
 sleep 800
+# 22:05  安全兜底：C 长按 = 全部停下（这里用 /halt 替）。正在问的事取消；停着时什么都不做；按一下键继续
+点一份披萨外卖
+sleep 800
+/halt
+sleep 600
+把灯调到 10%
+sleep 600
+/a
+sleep 600
 /ledger
 sleep 400

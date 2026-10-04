@@ -16,6 +16,7 @@ QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALEN
   timeout 200 target/debug/qing --app apps/agenda --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
 
 fail=0
+expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }
 expect() { if grep -qF -- "$1" "$LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
 echo "== 07:00 早上好 → 简报：日程 + 天气（第一次联网要允许）"
 expect "要联网查日程，允许吗"
@@ -56,5 +57,10 @@ expect "点了麻辣烫，35 分钟到（你按键确认的）"
 expect "订一份上次那家的外卖"
 expect "点一份麻辣烫并付款，确认吗？按确认键。"
 expect "已撤销：计时取消了"
+echo "== 22:05 全部停下"
+expect "都停了，不做。"
+expect "都停了。按一下键继续。"
+expect_not "灯 → 10%"
+expect "继续。"
 if [ "$fail" = 0 ]; then echo "== 七个场景全过"; rm -f "$LOG" "$MSG_LOG"; else echo "== 有失败，记录在 $LOG" >&2; fi
 exit $fail

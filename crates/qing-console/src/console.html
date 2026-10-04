@@ -31,7 +31,8 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--dim); font-weight: 600; l
 #log .heard { font-weight: 600; }
 #log .say { color: #2f9e44; }
 #log .ask { color: #d9980d; }
-#log .acted, #log .wake, #log .blink, #log .near, #log .notice, #log .mute, #log .button, #log .timer { color: var(--dim); font-size: 13px; }
+#log .halt { color: #e04444; font-weight: 600; }
+#log .acted, #log .wake, #log .blink, #log .near, #log .notice, #log .mute, #log .button { color: var(--dim); font-size: 13px; }
 #log .qcard { margin: 4px 0 4px 14px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--card); border-radius: 0 8px 8px 0; font-size: 13px; }
 #log .qcard .from { color: var(--dim); font-size: 12px; }
 #log .qcard .ttl { font-weight: 600; }
@@ -130,6 +131,8 @@ th { color: var(--dim); font-weight: 600; }
       <input id="otaUrl" type="text" placeholder="升级包的网址，下面要有 SHA256SUMS、Image、initramfs.cpio.gz">
       <button id="otaBtn">升级</button>
       <button id="rebootBtn">重启</button>
+      <button id="haltBtn" style="border-color:#e04444;color:#e04444">全部停下</button>
+      <button id="resumeBtn">继续</button>
     </div>
     <div class="hint" id="otaHint">升级写进另一个槽，下次开机试它；起不来三次自动退回。</div>
   </div>
@@ -193,11 +196,12 @@ function logLine(ev) {
     acted: () => '▸ 账本 #' + ev.id + '  ' + ev.text,
     wake: () => '♪ 听到：' + ev.text,
     blink: () => '✦ 闪',
+    halt: () => '■ 全部停下',
+    resume: () => '▶ 继续',
     near: () => ev.on ? '◌ 有人走近' : '◌ 人走开了',
     notice: () => '◌ ' + ev.source + '：' + ev.text,
     mute: () => '⌧ 静音开关 ' + (ev.on ? '开' : '关'),
     button: () => '⌨ 按了 ' + ev.which,
-    timer: () => '⏰ ' + ev.text,
     ring: () => null,
   }[ev.t];
   const s = text ? text() : null;
@@ -304,6 +308,8 @@ $('#logBtn').onclick = async () => {
   $('#syslog').textContent = '── init 和运行时 ──\n' + l.runtime + '\n\n── 内核 ──\n' + l.kernel;
 };
 let rebootArmed = 0;
+$('#haltBtn').onclick = async () => { await api('/api/halt', {}); };
+$('#resumeBtn').onclick = async () => { await api('/api/resume', {}); };
 $('#rebootBtn').onclick = async () => {
   if (Date.now() - rebootArmed < 5000) { $('#rebootBtn').textContent = '重启中…'; await api('/api/reboot', {}); return; }
   rebootArmed = Date.now(); $('#rebootBtn').textContent = '再点一次就重启';

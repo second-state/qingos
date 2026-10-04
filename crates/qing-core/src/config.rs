@@ -614,6 +614,22 @@ pub struct ScreenCfg {
     pub device: String,
     /// 字体文件，按顺序找，第一个找到的用。
     pub fonts: Vec<String>,
+    /// 形态：desk（桌面终端，全画）/ watch（标题和两行）/ band（只有念的话的第一句）。
+    pub form: String,
+    /// 最前面的卡停多久再退进卡流（秒）。
+    pub front_secs: u64,
+    pub theme: ThemeCfg,
+}
+
+/// 主题：几个颜色，"#rrggbb"。空着用默认。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct ThemeCfg {
+    pub bg: String,
+    pub fg: String,
+    pub dim: String,
+    pub accent: String,
+    pub ok: String,
 }
 
 impl Default for ScreenCfg {
@@ -625,6 +641,9 @@ impl Default for ScreenCfg {
                 "/usr/share/qing/fonts/wqy-microhei.ttc".into(),
                 "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".into(),
             ],
+            form: "desk".into(),
+            front_secs: 45,
+            theme: ThemeCfg::default(),
         }
     }
 }

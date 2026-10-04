@@ -89,8 +89,13 @@ impl Bridge {
                             let _ = w.flush().await;
                         }
                         Some(FromMcu::Button { which, action }) => {
-                            if action == proto::ButtonAction::Down {
-                                bus.emit(Event::Button(which));
+                            match action {
+                                proto::ButtonAction::Down => bus.emit(Event::Button(which)),
+                                // C 长按：全部停下（安全兜底）。
+                                proto::ButtonAction::Hold if which == qing_core::Button::C => {
+                                    bus.emit(Event::Halt)
+                                }
+                                _ => {}
                             }
                         }
                         Some(FromMcu::Mute(on)) => bus.emit(Event::Mute(on)),

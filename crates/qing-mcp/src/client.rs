@@ -165,13 +165,6 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
                 };
                 let _ = tx.send(r);
             }
-        } else if msg["method"] == "notifications/qing/event" {
-            let p = &msg["params"];
-            if p["kind"] == "timer_fired" {
-                bus.emit(Event::TimerFired(
-                    p["label"].as_str().unwrap_or("时间到").to_string(),
-                ));
-            }
         } else if msg["method"] == "notifications/qing/card" {
             // app 推来的卡：名字按进程盖掉，ask 的丢掉，剩下交给大脑按节奏放。
             if let Ok(mut card) = serde_json::from_value::<qing_core::Card>(msg["params"].clone()) {

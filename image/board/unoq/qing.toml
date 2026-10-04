@@ -42,6 +42,10 @@ near_cm = 80
 [screen]
 enabled = true                        # 板子上现在没有 /dev/dri（屏要 msm drm，上板再开），起不来就不画；QEMU virt 里有
 device = "/dev/dri/card0"
+form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
+front_secs = 45                      # 最前面的卡停多久再退进卡流
+# [screen.theme]                     # 主题：几个颜色，"#rrggbb"
+# bg = "#101014"  fg = "#ececec"  dim = "#8a8a92"  accent = "#f5b400"  ok = "#5cc26a"
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]

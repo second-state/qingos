@@ -14,21 +14,13 @@ pub const PROTOCOL: &str = "2025-06-18";
 pub async fn serve(registry: Registry, bus: Bus) -> Result<()> {
     let out = Arc::new(Mutex::new(tokio::io::stdout()));
 
-    // 能力自己发出的事件（计时到点）变成通知发回核心。
+    // app 自己发出的东西（主动推的卡）变成通知发回核心。
     {
         let out = out.clone();
         let mut rx = bus.subscribe();
         tokio::spawn(async move {
             loop {
                 match rx.recv().await {
-                    Ok(Event::TimerFired(label)) => {
-                        let msg = json!({
-                            "jsonrpc": "2.0",
-                            "method": "notifications/qing/event",
-                            "params": { "kind": "timer_fired", "label": label }
-                        });
-                        send(&out, &msg).await;
-                    }
                     // app 主动推的卡（docs/APP.md「主动推卡」）。
                     Ok(Event::Pushed(card)) => {
                         let msg = json!({

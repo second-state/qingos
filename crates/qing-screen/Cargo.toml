@@ -11,3 +11,4 @@ tokio = { workspace = true, features = ["sync", "time"] }
 anyhow.workspace = true
 libc = "0.2"
 ab_glyph = "0.2"
+chrono.workspace = true

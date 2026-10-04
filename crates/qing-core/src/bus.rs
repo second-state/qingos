@@ -24,7 +24,10 @@ pub enum Event {
     /// 有人走近 / 走开了。
     Near(bool),
     /// 外设报的事：门口的摄像头说“有人”。source 是谁报的，text 是念出来的话。
-    Notice { source: String, text: String },
+    Notice {
+        source: String,
+        text: String,
+    },
     /// 重启（升级之后）。设备进程退出时带个记号，init 看到就重启而不是关机。
     Reboot,
     /// 一张卡：能力的结果、守门人的问话。脸拿去画，灯 + 语音只念里面的 spoken（Say / Ask 另外发）。
@@ -33,6 +36,13 @@ pub enum Event {
     Pushed(crate::card::Card),
     /// 每分钟一下：订阅了 tick 的 app 靠它做"开会前十分钟"这类事。带 RFC 3339 的本地时间。
     Tick(String),
+    /// 全部停下（实体键 C 长按、控制台的「停」）：不听、不做、不放卡，直到有人按键或者控制台「继续」。
+    Halt,
+    Resume,
+    /// 屏上点了问话卡的键。算人在场："允许吗"认它；不可逆的事不认（docs/FACE.md 第三条）。
+    Touch(Button),
+    /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。
+    Pinned(crate::card::Card),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。
@@ -42,9 +52,10 @@ pub enum Event {
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
     /// 账本里多了一条。
-    Acted { id: i64, summary: String },
-    /// 计时器到点。
-    TimerFired(String),
+    Acted {
+        id: i64,
+        summary: String,
+    },
     /// 关机。
     Quit,
 }

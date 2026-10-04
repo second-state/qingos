@@ -1,12 +1,12 @@
-# wick
+# qing
 
 给嵌入式和可穿戴设备用的 agent OS。Linux 内核之上只有我们自己的用户态：没有发行版，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者；推理在远端，权限、确认、记录在本机。
 
-`wick` 是代号（灯芯），不是产品名。
+系统叫 Qing；代码里一律小写 `qing`。
 
 ## 现在是什么样（M1）
 
-一个能开机的镜像：内核 + `wick-init`（PID 1）+ `wick`（运行时）+ 四个能力进程。开机 2 秒亮灯，串口就是界面。
+一个能开机的镜像：内核 + `qing-init`（PID 1）+ `qing`（运行时）+ 四个能力进程。开机 2 秒亮灯，串口就是界面。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、取内核（Ubuntu 的通用内核，先凑合用）
@@ -19,24 +19,24 @@ image/smoke.sh     # 开机验收：四件事走一遍，检查输出
 ```
   pid    uid       rss  cgroup         net  cmd
     1      0     1056K  -              有网   /init
-   79      0     3928K  -              有网   /bin/wick --config /etc/wick.toml
-   82   1001     1504K  /wick/light    无网   /bin/wick-cap light
-   88   1002     1568K  /wick/timer    无网   /bin/wick-cap timer
-   92   1003     1548K  /wick/flight   有网   /bin/wick-cap flight
-   97   1004     1584K  /wick/order    有网   /bin/wick-cap order
+   79      0     3928K  -              有网   /bin/qing --config /etc/qing.toml
+   82   1001     1504K  /qing/light    无网   /bin/qing-cap light
+   88   1002     1568K  /qing/timer    无网   /bin/qing-cap timer
+   92   1003     1548K  /qing/flight   有网   /bin/qing-cap flight
+   97   1004     1584K  /qing/order    有网   /bin/qing-cap order
 ```
 
 每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。核心和能力之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
 
-要装的东西：`qemu-system-x86`、`cpio`，取内核要 `apt`（或者 `WICK_KERNEL=<vmlinuz>` 指一个现成的）。没有 KVM 也能跑。
+要装的东西：`qemu-system-x86`、`cpio`，取内核要 `apt`（或者 `QING_KERNEL=<vmlinuz>` 指一个现成的）。没有 KVM 也能跑。
 
 ## 在开发机上跑（不开虚拟机）
 
 同一个运行时程序，直接在终端里跑，能力放在同一个进程里：
 
 ```sh
-cargo run --bin wick -- --script demo.txt --db :memory:   # 按脚本演示
-cargo run --bin wick                                        # 自己对它说话
+cargo run --bin qing -- --script demo.txt --db :memory:   # 按脚本演示
+cargo run --bin qing                                        # 自己对它说话
 cargo test                                                  # 单元测试 + 四件事 + 跨进程 MCP
 ```
 
@@ -67,17 +67,17 @@ cargo test                                                  # 单元测试 + 四
   ◆ 刚才：灯 → 30%；查了明天去北京的航班，3 班；点了咖啡，35 分钟到（你按键确认的）。
 ```
 
-模型默认是假的（几条规则，不联网）。换真模型：`wick.toml` 里 `backend = "openai"`，`export WICK_MODEL_KEY=...`。OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口。
+模型默认是假的（几条规则，不联网）。换真模型：`qing.toml` 里 `backend = "openai"`，`export QING_MODEL_KEY=...`。OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口。
 
 ## 怎么分的
 
 ```
 crates/
-  wick-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
-  wick-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
-  wick-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  wick-caps/     四个样板能力；wick-cap 把其中一个挂成进程
-  wick-device/   设备进程 wick：灯环和按键的终端界面（开发机上就是模拟器）
+  qing-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
+  qing-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
+  qing-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
+  qing-caps/     四个样板能力；qing-cap 把其中一个挂成进程
+  qing-device/   设备进程 qing：灯环和按键的终端界面（开发机上就是模拟器）
 image/           build.sh / run.sh / smoke.sh、设备配置
 docs/ARCHITECTURE.md   设计说明
 ```

@@ -40,14 +40,14 @@ expect() {
 }
 
 echo "== 开机"
-expect "[init] wick-init · PID 1"
+expect "[init] qing-init · PID 1"
 expect "秒亮灯"
 echo "== 整台机器只有我们的进程"
 expect "/init"
-expect "/bin/wick --config /etc/wick.toml"
-expect "/bin/wick-cap light"
-expect "/bin/wick-cap order"
-expect "/wick/light"            # cgroup
+expect "/bin/qing --config /etc/qing.toml"
+expect "/bin/qing-cap light"
+expect "/bin/qing-cap order"
+expect "/qing/light"            # cgroup
 echo "== 四件事"
 expect "灯 → 30%"
 expect "闪"

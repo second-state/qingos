@@ -1,4 +1,4 @@
-# 四件事。cargo run --bin wick -- --script demo.txt --db :memory:
+# 四件事。cargo run --bin qing -- --script demo.txt --db :memory:
 
 # 1. 本地可逆：直接做，灯闪一下，不说话
 把灯调到 30%

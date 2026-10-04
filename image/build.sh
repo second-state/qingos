@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 做一个能开机的镜像：内核 + wick-init + wick。没有发行版，没有 shell。
+# 做一个能开机的镜像：内核 + qing-init + qing。没有发行版，没有 shell。
 #
 #   image/build.sh            # x86_64，在 QEMU 里跑
 #   TARGET=aarch64-unknown-linux-musl image/build.sh   # 板子（要装对应工具链）
@@ -15,15 +15,15 @@ ROOT=$OUT/rootfs
 
 echo "== 编译（静态链接，$TARGET）"
 RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --quiet --target "$TARGET" -p wick-init -p wick-device -p wick-caps
+  cargo build --release --quiet --target "$TARGET" -p qing-init -p qing-device -p qing-caps
 
 echo "== 根文件系统"
 rm -rf "$ROOT"
-mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/wick}
-cp "target/$TARGET/release/wick-init" "$ROOT/init"
-cp "target/$TARGET/release/wick"      "$ROOT/bin/wick"
-cp "target/$TARGET/release/wick-cap"  "$ROOT/bin/wick-cap"
-cp image/wick.toml                    "$ROOT/etc/wick.toml"
+mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/qing}
+cp "target/$TARGET/release/qing-init" "$ROOT/init"
+cp "target/$TARGET/release/qing"      "$ROOT/bin/qing"
+cp "target/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
+cp image/qing.toml                    "$ROOT/etc/qing.toml"
 # 内核给 init 开标准输入输出时要找 /dev/console；devtmpfs 还没挂上，所以先放一个。
 mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true

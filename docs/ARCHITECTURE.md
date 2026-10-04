@@ -1,6 +1,6 @@
-# wick · 设计说明
+# qing · 设计说明
 
-wick 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上，一个 Rust 写的用户态接管整台设备。没有桌面、没有应用、没有发行版。人和 agent 是这台设备的两个使用者，权限、确认、记录永远在本机，推理可以在远端。
+qing 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上，一个 Rust 写的用户态接管整台设备。没有桌面、没有应用、没有发行版。人和 agent 是这台设备的两个使用者，权限、确认、记录永远在本机，推理可以在远端。
 
 这份文档说的是**系统怎么分、各部分管什么、它们之间怎么说话**。方案（为什么做、做给谁、路线图）在另一份文档里。
 
@@ -60,8 +60,8 @@ wick 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上
 
 ### MCP 之上多的三样
 
-能力的 tool 定义是标准 MCP，加了 `_meta.wick`：`risk`（三档）和 `preview`（确认时念的模板）。
-调用结果的 `structuredContent` 里带 `effect`（留了什么痕迹）。撤销是我们自己的方法 `wick/undo`。
+能力的 tool 定义是标准 MCP，加了 `_meta.qing`：`risk`（三档）和 `preview`（确认时念的模板）。
+调用结果的 `structuredContent` 里带 `effect`（留了什么痕迹）。撤销是我们自己的方法 `qing/undo`。
 别人的 MCP 服务没有这些也能接：只读的按远端可逆，其余一律按不可逆对待，撤不了。
 
 ## 三档动作
@@ -86,7 +86,7 @@ wick 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上
 
 ## 身份
 
-人和 agent 都是**主体**（`Principal`）：`user:dragon`、`agent:wick`。账本和权限都挂在主体上。第一版一个人、一个 agent；多 agent 时每个 agent 各自身份、各自权限，接口不变。
+人和 agent 都是**主体**（`Principal`）：`user:dragon`、`agent:qing`。账本和权限都挂在主体上。第一版一个人、一个 agent；多 agent 时每个 agent 各自身份、各自权限，接口不变。
 
 ## 交互
 
@@ -113,14 +113,14 @@ wick 是一个给嵌入式和可穿戴设备用的 agent OS：Linux 内核之上
 
 ```
 crates/
-  wick-init/     PID 1
-  wick-core/     系统本体：bus, types, model, capability, guard, store, presence, mind, runtime
-  wick-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
-  wick-caps/     四个样板能力：light, timer, flight, order；bin/wick-cap 把一个挂成进程
-  wick-device/   设备进程 wick：灯环和按键的终端界面
-image/           build.sh 做镜像，run.sh 开机，smoke.sh 验收，wick.toml 设备配置
+  qing-init/     PID 1
+  qing-core/     系统本体：bus, types, model, capability, guard, store, presence, mind, runtime
+  qing-mcp/      核心和能力进程之间的线：server（能力那头）、client（核心这头，含隔离）
+  qing-caps/     四个样板能力：light, timer, flight, order；bin/qing-cap 把一个挂成进程
+  qing-device/   设备进程 qing：灯环和按键的终端界面
+image/           build.sh 做镜像，run.sh 开机，smoke.sh 验收，qing.toml 设备配置
 docs/            这份文档
-wick.toml        开发机配置样例
+qing.toml        开发机配置样例
 demo.txt         四件事脚本
 ```
 
@@ -129,7 +129,7 @@ demo.txt         四件事脚本
 ## 里程碑
 
 - **M0**（完成）：模拟设备上跑通本体。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
-- **M1**（完成）：它成为操作系统。wick-init 当 PID 1，最小镜像在 QEMU 里 2 秒开机到亮灯，
+- **M1**（完成）：它成为操作系统。qing-init 当 PID 1，最小镜像在 QEMU 里 2 秒开机到亮灯，
   能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。内核暂借 Ubuntu 的通用内核。
 - **M2**：真语音。sherpa-onnx 做唤醒词、VAD、识别、合成，先在开发机的麦克风和音箱上跑。
 - **M3**：上板。Buildroot 裁的主线内核、MCU 固件、Modulino 灯环和按键；带不起来退回自带 Debian，运行时不改。

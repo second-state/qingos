@@ -177,7 +177,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -670,6 +670,63 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "qing-caps"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "qing-core",
+ "qing-mcp",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "qing-core"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "chrono",
+ "reqwest",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "toml",
+]
+
+[[package]]
+name = "qing-device"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "qing-caps",
+ "qing-core",
+ "qing-mcp",
+ "tokio",
+]
+
+[[package]]
+name = "qing-init"
+version = "0.1.0"
+dependencies = [
+ "nix",
+]
+
+[[package]]
+name = "qing-mcp"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "nix",
+ "qing-core",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -1403,63 +1460,6 @@ checksum = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb"
 dependencies = [
  "js-sys",
  "wasm-bindgen",
-]
-
-[[package]]
-name = "wick-caps"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "serde_json",
- "tokio",
- "wick-core",
- "wick-mcp",
-]
-
-[[package]]
-name = "wick-core"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "chrono",
- "reqwest",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "toml",
-]
-
-[[package]]
-name = "wick-device"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "tokio",
- "wick-caps",
- "wick-core",
- "wick-mcp",
-]
-
-[[package]]
-name = "wick-init"
-version = "0.1.0"
-dependencies = [
- "nix",
-]
-
-[[package]]
-name = "wick-mcp"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "nix",
- "serde_json",
- "tokio",
- "wick-core",
 ]
 
 [[package]]

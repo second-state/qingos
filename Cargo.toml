@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/wick-core", "crates/wick-mcp", "crates/wick-caps", "crates/wick-device", "crates/wick-init"]
+members = ["crates/qing-core", "crates/qing-mcp", "crates/qing-caps", "crates/qing-device", "crates/qing-init"]
 
 [workspace.package]
 version = "0.1.0"

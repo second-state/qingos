@@ -1,0 +1,320 @@
+//! 设备进程 `qing`：灯环和三个按键的终端界面。
+//!
+//! 在开发机上它就是模拟器；在设备上 qing-init 把它接到串口控制台，是同一个程序。
+//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/quit` 退出（设备上就是关机）。
+//! `--script 文件` 按脚本回放，用来演示和测试。
+
+use anyhow::{Context, Result};
+use qing_core::{Bus, Button, Config, Event, RingState, Runtime, Store};
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::broadcast::{error::RecvError, Receiver};
+
+struct Args {
+    config: PathBuf,
+    script: Option<PathBuf>,
+    db: Option<String>,
+}
+
+fn parse_args() -> Args {
+    let mut args = Args {
+        config: PathBuf::from("qing.toml"),
+        script: None,
+        db: None,
+    };
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--config" => args.config = it.next().map(PathBuf::from).unwrap_or(args.config),
+            "--script" => args.script = it.next().map(PathBuf::from),
+            "--db" => args.db = it.next(),
+            "-h" | "--help" => {
+                println!("qing [--config qing.toml] [--script demo.txt] [--db qing.db]");
+                std::process::exit(0);
+            }
+            _ => {}
+        }
+    }
+    args
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    let args = parse_args();
+    let mut cfg = Config::load_or_default(&args.config)?;
+    if let Some(db) = args.db {
+        cfg.storage.path = db;
+    }
+
+    let bus = Bus::new();
+    // 设备上：每个能力一个进程，由我们起、我们隔离。开发机上没配就放在这个进程里跑。
+    let (registry, procs) = if cfg.capabilities.is_empty() {
+        (qing_caps::standard(&bus), Vec::new())
+    } else {
+        qing_mcp::connect_all(&cfg.capabilities, &bus).await?
+    };
+    let model = qing_core::model::from_config(&cfg.model)?;
+    let mut rt = Runtime::new(cfg.clone(), model.clone(), registry, bus.clone())?;
+    let store = rt.store.clone();
+
+    banner(&cfg, &model.name(), &procs);
+    let render = tokio::spawn(render(bus.subscribe()));
+    let mind = rt.spawn();
+
+    match &args.script {
+        Some(path) => run_script(path, &bus, &store).await?,
+        None => run_stdin(bus.clone(), store.clone()).await,
+    }
+
+    let _ = mind.await;
+    let _ = render.await;
+    Ok(())
+}
+
+fn banner(cfg: &Config, model: &str, procs: &[Arc<qing_mcp::McpProcess>]) {
+    let boot = match std::fs::read_to_string("/proc/uptime") {
+        Ok(u) if std::env::var_os("QING_BOOT").is_some() => {
+            let secs: f64 = u
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0.0);
+            format!(" · 开机 {secs:.2} 秒亮灯")
+        }
+        _ => String::new(),
+    };
+    println!(
+        "{}qing{} · 设备「{}」 · 模型 {} · 账本 {}{}",
+        BOLD, RESET, cfg.device.name, model, cfg.storage.path, boot
+    );
+    if !procs.is_empty() {
+        let list: Vec<String> = procs
+            .iter()
+            .map(|p| {
+                format!(
+                    "{}(pid {}{})",
+                    p.name,
+                    p.pid,
+                    if p.isolated { "" } else { " 未隔离" }
+                )
+            })
+            .collect();
+        println!("{DIM}能力进程：{}{RESET}", list.join(" "));
+    }
+    println!(
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 看账本 · /ps 看进程 · /quit 退出{}",
+        DIM, RESET
+    );
+    println!();
+}
+
+/// 一行输入。返回 false 表示退出。
+fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
+    let line = line.trim();
+    match line {
+        "" => {}
+        "/a" => bus.emit(Event::Button(Button::A)),
+        "/b" => bus.emit(Event::Button(Button::B)),
+        "/c" => bus.emit(Event::Button(Button::C)),
+        "/ledger" => print_ledger(store),
+        "/ps" => print_ps(),
+        "/quit" | "/q" => {
+            bus.emit(Event::Quit);
+            return false;
+        }
+        s if s.starts_with('#') => {}
+        s => bus.emit(Event::Heard(s.to_string())),
+    }
+    true
+}
+
+async fn run_stdin(bus: Bus, store: Arc<Store>) {
+    tokio::task::spawn_blocking(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines() {
+            let Ok(line) = line else { break };
+            if !handle_line(&line, &bus, &store) {
+                return;
+            }
+        }
+        bus.emit(Event::Quit);
+    })
+    .await
+    .ok();
+}
+
+async fn run_script(path: &PathBuf, bus: &Bus, store: &Store) -> Result<()> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("读不到脚本 {}", path.display()))?;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(n) = line.strip_prefix("sleep ") {
+            let ms: u64 = n.trim().parse().unwrap_or(500);
+            tokio::time::sleep(Duration::from_millis(ms)).await;
+            continue;
+        }
+        if !line.is_empty() && !line.starts_with('#') {
+            println!("{BOLD}你> {line}{RESET}");
+        }
+        if !handle_line(line, bus, store) {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    bus.emit(Event::Quit);
+    Ok(())
+}
+
+fn print_ledger(store: &Store) {
+    let entries = store.recent(20).unwrap_or_default();
+    let mut out = std::io::stdout().lock();
+    let _ = writeln!(out, "{DIM}── 账本（新的在上）──{RESET}");
+    for e in entries {
+        let who = match &e.confirmed_by {
+            Some(c) if e.undo_of.is_none() => format!("{} · {} 按键确认", e.actor, c),
+            _ => format!("{} 替 {}", e.actor, e.on_behalf_of),
+        };
+        let _ = writeln!(
+            out,
+            "{DIM}#{:<3} {}  {:<13} {:<10} {}{}",
+            e.id,
+            e.ts,
+            e.capability,
+            e.effect.as_str(),
+            who,
+            RESET
+        );
+        let _ = writeln!(out, "     {}", e.summary);
+    }
+    let _ = writeln!(out, "{DIM}──{RESET}");
+}
+
+/// 整台机器上有什么进程。读 /proc，不靠 ps。
+fn print_ps() {
+    let mut out = std::io::stdout().lock();
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        let _ = writeln!(out, "{DIM}这台机器没有 /proc{RESET}");
+        return;
+    };
+    let netns_of = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
+    let host_net = netns_of(1);
+    let mut rows: Vec<(u32, String, String, String, String, String)> = Vec::new();
+    for e in dir.flatten() {
+        let Ok(pid) = e.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        let base = e.path();
+        let cmdline = std::fs::read(base.join("cmdline")).unwrap_or_default();
+        if cmdline.is_empty() {
+            continue; // 内核线程
+        }
+        let cmd = cmdline
+            .split(|b| *b == 0)
+            .filter(|p| !p.is_empty())
+            .map(|p| String::from_utf8_lossy(p).to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let status = std::fs::read_to_string(base.join("status")).unwrap_or_default();
+        let field = |key: &str| {
+            status
+                .lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("?")
+                .to_string()
+        };
+        let cgroup = std::fs::read_to_string(base.join("cgroup"))
+            .ok()
+            .and_then(|c| {
+                c.lines()
+                    .next()
+                    .map(|l| l.rsplit(':').next().unwrap_or("").to_string())
+            })
+            .unwrap_or_default();
+        let net = match (netns_of(pid), &host_net) {
+            (Some(a), Some(b)) if &a != b => "无网".to_string(),
+            (Some(_), Some(_)) => "有网".to_string(),
+            _ => "-".to_string(),
+        };
+        rows.push((pid, field("Uid:"), field("VmRSS:"), cgroup, net, cmd));
+    }
+    rows.sort();
+    let _ = writeln!(out, "{DIM}── 进程 ──{RESET}");
+    let _ = writeln!(
+        out,
+        "{DIM}{:>5}  {:>5}  {:>8}  {:<14} {:<4} cmd{RESET}",
+        "pid", "uid", "rss", "cgroup", "net"
+    );
+    for (pid, uid, rss, cg, net, cmd) in rows {
+        let rss = if rss == "?" {
+            "-".to_string()
+        } else {
+            format!("{rss}K")
+        };
+        let cg = if cg.is_empty() || cg == "/" {
+            "-".to_string()
+        } else {
+            cg
+        };
+        let _ = writeln!(out, "{pid:>5}  {uid:>5}  {rss:>8}  {cg:<14} {net:<4} {cmd}");
+    }
+    let _ = writeln!(out, "{DIM}──{RESET}");
+}
+
+// ---- 渲染 ----
+
+const RESET: &str = "\x1b[0m";
+const BOLD: &str = "\x1b[1m";
+const DIM: &str = "\x1b[2m";
+
+fn color(state: RingState) -> &'static str {
+    match state {
+        RingState::Idle => "\x1b[90m",
+        RingState::Listening => "\x1b[97m",
+        RingState::Thinking => "\x1b[94m",
+        RingState::Working => "\x1b[96m",
+        RingState::NeedsYou => "\x1b[93m",
+        RingState::Muted => "\x1b[91m",
+    }
+}
+
+fn ring_line(state: RingState) -> String {
+    let glyph = if state == RingState::Idle {
+        "○"
+    } else {
+        "●"
+    };
+    format!(
+        "  {}{}{}  {}",
+        color(state),
+        glyph.repeat(8),
+        RESET,
+        state.label()
+    )
+}
+
+async fn render(mut rx: Receiver<Event>) {
+    let mut last_ring: Option<RingState> = None;
+    loop {
+        match rx.recv().await {
+            Ok(Event::Ring(s)) => {
+                if last_ring != Some(s) {
+                    println!("{}", ring_line(s));
+                    last_ring = Some(s);
+                }
+            }
+            Ok(Event::Blink) => {
+                println!("  \x1b[97m{}{}  闪", "✦".repeat(8), RESET);
+                last_ring = None;
+            }
+            Ok(Event::Say(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
+            Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
+            Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
+            Ok(Event::Quit) | Err(RecvError::Closed) => break,
+            Ok(_) | Err(RecvError::Lagged(_)) => {}
+        }
+    }
+}

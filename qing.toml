@@ -26,3 +26,8 @@ path = "qing.db"            # 账本、权限、事实都在这一个文件里
 # serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qing-mcu-sim --listen 开的 socket
 # baud = 115200
 # near_cm = 80
+
+# [console]                      # 局域网控制台。默认开着，监听 0.0.0.0:8080，口令开机随机（串口上印，问它也会念）
+# listen = "0.0.0.0:8080"
+# code = "1234"                  # 固定口令
+# keys = true                    # 网页上的 A/B/C 算实体键；接好真键之后关掉

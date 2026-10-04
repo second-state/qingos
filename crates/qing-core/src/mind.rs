@@ -5,7 +5,7 @@
 use crate::bus::{Bus, Event};
 use crate::config::Config;
 use crate::guard::{Guard, Performed};
-use crate::model::{Message, Model};
+use crate::model::{Message, ModelSlot};
 use crate::presence::Presence;
 use crate::store::Store;
 use crate::types::{Button, Principal, RingState, Risk};
@@ -16,7 +16,7 @@ use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 pub struct Mind {
     cfg: Config,
-    model: Arc<dyn Model>,
+    model: Arc<ModelSlot>,
     guard: Arc<Guard>,
     store: Arc<Store>,
     presence: Presence,
@@ -30,7 +30,7 @@ pub struct Mind {
 impl Mind {
     pub fn new(
         cfg: Config,
-        model: Arc<dyn Model>,
+        model: Arc<ModelSlot>,
         guard: Arc<Guard>,
         store: Arc<Store>,
         presence: Presence,
@@ -143,6 +143,31 @@ impl Mind {
             self.recap();
             return;
         }
+        // “控制台口令是多少”：念出来，数字一个一个说。板子上没串口看的时候靠这个配对。
+        if t.contains("口令") && !self.cfg.console.code.is_empty() {
+            let digits: Vec<&str> = self
+                .cfg
+                .console
+                .code
+                .chars()
+                .map(|c| match c {
+                    '0' => "零",
+                    '1' => "一",
+                    '2' => "二",
+                    '3' => "三",
+                    '4' => "四",
+                    '5' => "五",
+                    '6' => "六",
+                    '7' => "七",
+                    '8' => "八",
+                    '9' => "九",
+                    _ => "",
+                })
+                .collect();
+            self.presence
+                .say(format!("控制台的口令是{}。", digits.join(" ")));
+            return;
+        }
         // 本地闭环：规则能对上本地可逆的能力，就不上远端。
         let specs = self.guard.specs();
         let has = |name: &str| specs.iter().any(|s| s.name == name);
@@ -223,7 +248,7 @@ impl Mind {
 
         for _round in 0..4 {
             self.presence.ring(RingState::Thinking);
-            let reply = self.model.complete(&messages, &specs).await?;
+            let reply = self.model.get().complete(&messages, &specs).await?;
 
             if reply.tool_calls.is_empty() {
                 if let Some(t) = reply.text {

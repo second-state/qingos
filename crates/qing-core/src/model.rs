@@ -38,6 +38,28 @@ pub trait Model: Send + Sync {
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
 }
 
+/// 可以换的模型位：控制台上选了别的模型，大脑下一句话就用新的。
+pub struct ModelSlot {
+    inner: std::sync::RwLock<Arc<dyn Model>>,
+}
+
+impl ModelSlot {
+    pub fn new(model: Arc<dyn Model>) -> Arc<Self> {
+        Arc::new(ModelSlot {
+            inner: std::sync::RwLock::new(model),
+        })
+    }
+    pub fn get(&self) -> Arc<dyn Model> {
+        self.inner.read().unwrap().clone()
+    }
+    pub fn set(&self, model: Arc<dyn Model>) {
+        *self.inner.write().unwrap() = model;
+    }
+    pub fn name(&self) -> String {
+        self.get().name()
+    }
+}
+
 pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
     match cfg.backend.as_str() {
         "mock" => Ok(Arc::new(mock::MockModel)),

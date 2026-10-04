@@ -50,6 +50,12 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 说话的时候耳朵只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
 
+### 局域网控制台
+
+设备自己起一个小网页（没有框架，HTTP 自己解析，页面编在程序里）。手机连上同一个局域网打开 `http://<设备地址>/`：看灯环和对话、对它说话、看账本、撤销权限、选模型填 key。第一次要输配对口令——开机随机四位数，印在串口上，问它「口令是多少」它也会念。key 写进设备上的文件，不回显；选过的模型记在记忆里，重启还在。QEMU 里宿主机开 `http://127.0.0.1:8080/` 就是。
+
+网页上的 A/B/C 算不算实体键由 `[console] keys` 决定：板子上接好 MCU 之后关掉，不可逆的事就只认真键。
+
 ### 桥：灯环、按键在 MCU 那头
 
 灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），核心只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qing-bridge` 是核心这头，`firmware/qing-mcu` 是 MCU 那头。
@@ -108,6 +114,7 @@ crates/
   qing-caps/     四个样板能力；qing-cap 把其中一个挂成进程
   qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
+  qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
@@ -116,7 +123,6 @@ docs/ARCHITECTURE.md   设计说明
 
 ## 下一步
 
-- 局域网控制台：设备自己起一个小 HTTP 页，联网、填 key、选模型、看账本、管权限。
 - 真能力：天气、真航班、发消息（不可逆的样板）、摄像头「有人」。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
 - **M3** 上板：Arduino UNO Q，ARM64 内核加高通板级选项，USB 声卡，`/dev/ttyHS1` 接 MCU。

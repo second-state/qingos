@@ -4,6 +4,8 @@
 #   image/run.sh                 # 交互
 #   image/run.sh < demo.txt      # 喂脚本（stdin 关了运行时就退出，init 就关机）
 #
+# 控制台：开机后浏览器打开 http://127.0.0.1:8080/（口令在串口上）。
+#
 # 退出 QEMU：/quit 关机即可；卡住了按 Ctrl-A 再按 X。
 
 set -euo pipefail
@@ -38,8 +40,9 @@ EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=o
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}"
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
+# 宿主机的 127.0.0.1:${QING_CONSOLE_PORT:-8080} 转到虚拟机的 80：浏览器开 http://127.0.0.1:8080/ 就是控制台。
 exec $QEMU $MACHINE -m "${MEM:-1536M}" -smp 2 \
-  -nic user,model=virtio-net-pci \
+  -nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:${QING_CONSOLE_PORT:-8080}-:80" \
   "${EXTRA[@]}" \
   -nographic -no-reboot \
   -kernel "$OUT/vmlinuz" \

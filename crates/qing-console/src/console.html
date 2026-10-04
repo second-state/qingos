@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>擎 · 控制台</title>
+<style>
+:root { --bg:#fff; --fg:#111; --dim:#777; --line:#e4e4e4; --card:#f7f7f7; --accent:#2b6cb0; }
+@media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --dim:#999; --line:#2a2a2a; --card:#1a1a1a; --accent:#7ab3f5; } }
+* { box-sizing: border-box; }
+body { margin:0; background:var(--bg); color:var(--fg); font: 15px/1.5 -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+main { max-width: 760px; margin: 0 auto; padding: 16px; }
+h1 { font-size: 20px; margin: 0 0 4px; display:flex; align-items:baseline; gap:10px; }
+h1 small { color: var(--dim); font-weight: normal; font-size: 13px; }
+h2 { font-size: 15px; margin: 24px 0 8px; color: var(--dim); font-weight: 600; letter-spacing: .04em; }
+.ring { display:flex; align-items:center; gap:10px; margin: 8px 0 2px; }
+.ring .dots { display:flex; gap:4px; }
+.ring .dots i { width:12px; height:12px; border-radius:50%; background:#999; display:block; transition: background .2s; }
+.ring .label { color: var(--dim); font-size: 13px; }
+.ring[data-s=idle] i { background:#9a9a9a; }
+.ring[data-s=listening] i { background:#f2f2f2; box-shadow: 0 0 0 1px #bbb inset; }
+.ring[data-s=thinking] i { background:#4c8ef5; }
+.ring[data-s=working] i { background:#2bc4c4; }
+.ring[data-s=needsyou] i { background:#f5b400; animation: pulse 1s infinite; }
+.ring[data-s=muted] i { background:#e04444; }
+@keyframes pulse { 50% { opacity:.3 } }
+.meta { color: var(--dim); font-size: 13px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
+#log { height: 300px; overflow:auto; font-size: 14px; }
+#log div { padding: 2px 0; }
+#log .heard { font-weight: 600; }
+#log .say { color: #2f9e44; }
+#log .ask { color: #d9980d; }
+#log .acted, #log .wake, #log .blink, #log .near, #log .mute, #log .button, #log .timer { color: var(--dim); font-size: 13px; }
+.row { display:flex; gap:8px; margin-top: 10px; flex-wrap: wrap; }
+input, select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
+input[type=text], input[type=password] { flex: 1; min-width: 160px; }
+button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); cursor: pointer; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+button.key { min-width: 86px; }
+button:disabled { opacity: .5; cursor: default; }
+table { width:100%; border-collapse: collapse; font-size: 13px; }
+td, th { text-align:left; padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+th { color: var(--dim); font-weight: 600; }
+.tag { display:inline-block; white-space:nowrap; padding: 0 6px; border-radius: 6px; background: var(--line); font-size: 12px; }
+.tag.on { background: #2f9e44; color:#fff; }
+.tag.off { background: #e04444; color:#fff; }
+#pair { position: fixed; inset: 0; background: var(--bg); display:flex; align-items:center; justify-content:center; }
+#pair .card { width: 300px; }
+#pair[hidden] { display: none; }
+.hint { color: var(--dim); font-size: 13px; margin-top: 6px; }
+.err { color: #e04444; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="pair" hidden>
+  <div class="card">
+    <h1>擎</h1>
+    <div class="hint">这台设备开机时在串口上印了一个四位口令，输进来就配对了。</div>
+    <div class="row"><input id="code" type="text" inputmode="numeric" placeholder="口令" autofocus><button class="primary" id="pairBtn">配对</button></div>
+    <div class="err" id="pairErr"></div>
+  </div>
+</div>
+
+<main>
+  <h1>擎 <small id="who"></small></h1>
+  <div class="ring" id="ring" data-s="idle"><div class="dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="label" id="ringLabel">息</span></div>
+  <div class="meta" id="meta"></div>
+
+  <h2>对话</h2>
+  <div class="card">
+    <div id="log"></div>
+    <div class="row">
+      <input id="say" type="text" placeholder="对它说句话（和对着麦克风说一样）">
+      <button class="primary" id="sayBtn">说</button>
+    </div>
+    <div class="row" id="keys">
+      <button class="key" data-k="A">A 确认</button>
+      <button class="key" data-k="B">B 常设</button>
+      <button class="key" data-k="C">C 取消</button>
+      <span class="hint" id="keysHint"></span>
+    </div>
+  </div>
+
+  <h2>账本</h2>
+  <div class="card"><table id="ledger"><thead><tr><th>#</th><th>时间</th><th>做了什么</th><th>能力</th><th>谁</th></tr></thead><tbody></tbody></table></div>
+
+  <h2>权限</h2>
+  <div class="card"><table id="grants"><thead><tr><th>#</th><th>时间</th><th>给谁</th><th>能力</th><th>种类</th><th></th></tr></thead><tbody></tbody></table><div class="hint">常设权限是你按 B 给的；撤销也是追加一条记录，原来那条不删。</div></div>
+
+  <h2>模型</h2>
+  <div class="card">
+    <div class="meta" id="modelNow"></div>
+    <div class="row">
+      <select id="backend">
+        <option value="mock">假模型（几条规则，不联网）</option>
+        <option value="anthropic">Claude（anthropic）</option>
+        <option value="openai">OpenAI 兼容（OpenAI / DeepSeek / Qwen / Ollama）</option>
+      </select>
+      <input id="model" type="text" placeholder="型号，比如 claude-haiku-4-5-20251001">
+    </div>
+    <div class="row" id="baseRow"><input id="base_url" type="text" placeholder="base_url，比如 https://api.deepseek.com/v1"></div>
+    <div class="row"><input id="key" type="password" placeholder="API key（写进设备上的文件，不回显）" autocomplete="off"><button class="primary" id="modelBtn">用这个</button></div>
+    <div class="hint" id="modelHint"></div>
+  </div>
+
+  <h2>网络</h2>
+  <div class="card"><div id="net"></div><div class="hint">现在是有线 / QEMU 的用户态网络；Wi‑Fi 配置下一步做。</div></div>
+
+  <h2>进程</h2>
+  <div class="card"><table id="procs"><thead><tr><th>种类</th><th>名字</th><th>pid</th><th>隔离</th><th>网络</th></tr></thead><tbody></tbody></table></div>
+
+  <h2>记住的事</h2>
+  <div class="card"><table id="facts"><tbody></tbody></table></div>
+</main>
+
+<script>
+const $ = s => document.querySelector(s);
+const RING = {idle:'息', listening:'听', thinking:'想', working:'做', needsyou:'问', muted:'静'};
+let paired = true;
+
+async function api(path, body) {
+  const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
+  if (r.status === 401) { showPair(); throw new Error('要先配对'); }
+  return r.json();
+}
+function showPair() { if (paired) { paired = false; $('#pair').hidden = false; $('#code').focus(); } }
+$('#pairBtn').onclick = async () => {
+  const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({code: $('#code').value.trim()})});
+  const j = await r.json();
+  if (j.ok) { paired = true; $('#pair').hidden = true; boot(); } else { $('#pairErr').textContent = j.error || '不对'; }
+};
+$('#code').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pairBtn').click(); });
+
+function esc(s) { return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function logLine(ev) {
+  const el = document.createElement('div');
+  el.className = ev.t;
+  const text = {
+    heard: () => '你> ' + ev.text,
+    say: () => '◆ ' + ev.text,
+    ask: () => '◆ ' + ev.text,
+    acted: () => '▸ 账本 #' + ev.id + '  ' + ev.text,
+    wake: () => '♪ 听到：' + ev.text,
+    blink: () => '✦ 闪',
+    near: () => ev.on ? '◌ 有人走近' : '◌ 人走开了',
+    mute: () => '⌧ 静音开关 ' + (ev.on ? '开' : '关'),
+    button: () => '⌨ 按了 ' + ev.which,
+    timer: () => '⏰ ' + ev.text,
+    ring: () => null,
+  }[ev.t];
+  const s = text ? text() : null;
+  if (s === null || s === undefined) return;
+  el.textContent = s;
+  const log = $('#log');
+  log.appendChild(el);
+  log.scrollTop = log.scrollHeight;
+}
+function setRing(s) { $('#ring').dataset.s = s; $('#ringLabel').textContent = RING[s] || s; }
+
+async function loadState() {
+  const s = await api('/api/state');
+  $('#who').textContent = '设备「' + s.device + '」 · 用户 ' + s.user;
+  setRing(s.ring);
+  $('#meta').textContent = '模型 ' + s.model.name + ' · ' + (s.net || '网络走系统的') + (s.senses ? ' · 有耳朵和嘴' : ' · 只能打字') + (s.bridge ? ' · 桥 ' + s.bridge : '');
+  $('#keys').querySelectorAll('button').forEach(b => b.disabled = !s.keys);
+  $('#keysHint').textContent = s.keys ? '网页上的键算实体键（板子接好 MCU 后在 qing.toml 里关掉）' : '这台设备只认实体键';
+  $('#modelNow').textContent = '现在：' + s.model.name + (s.model.has_key ? '，key 在 ' + s.model.key_file : '，还没有 key');
+  $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
+  $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
+  $('#net').textContent = s.net || '没有用设备自己的 DHCP（开发机上走系统的）';
+  $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');
+}
+async function loadLedger() {
+  const e = await api('/api/ledger?n=50');
+  $('#ledger tbody').innerHTML = e.map(x => {
+    const who = x.confirmed_by && !x.undo_of ? `${esc(x.actor)} · ${esc(x.confirmed_by)} 按键确认` : `${esc(x.actor)} 替 ${esc(x.on_behalf_of)}`;
+    return `<tr><td>${x.id}</td><td>${esc(x.ts)}</td><td>${esc(x.summary)}${x.undo_of ? ' <span class="tag">撤销 #' + x.undo_of + '</span>' : ''}</td><td>${esc(x.capability)}</td><td>${who}</td></tr>`;
+  }).join('') || '<tr><td colspan=5 class="hint">还没做过什么</td></tr>';
+}
+async function loadGrants() {
+  const g = await api('/api/grants');
+  $('#grants tbody').innerHTML = g.map(x => {
+    const kind = x.revoked ? '<span class="tag off">已撤销</span>' : x.standing ? '<span class="tag on">常设</span>' : (x.used ? '<span class="tag">一次，用过了</span>' : '<span class="tag">一次</span>');
+    const btn = (!x.revoked && (x.standing || !x.used)) ? `<button data-revoke="${x.id}">撤销</button>` : '';
+    return `<tr><td>${x.id}</td><td>${esc(x.ts)}</td><td>${esc(x.principal)}</td><td>${esc(x.capability)}</td><td>${kind}</td><td>${btn}</td></tr>`;
+  }).join('') || '<tr><td colspan=6 class="hint">还没给过权限</td></tr>';
+  $('#grants').querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => { await api('/api/grants/revoke', {id: +b.dataset.revoke}); loadGrants(); });
+}
+async function loadFacts() {
+  const f = await api('/api/facts');
+  $('#facts tbody').innerHTML = f.map(([k, v]) => `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join('') || '<tr><td class="hint">还没记住什么</td></tr>';
+}
+async function loadLog() {
+  const l = await api('/api/log');
+  $('#log').innerHTML = '';
+  l.forEach(logLine);
+}
+
+$('#sayBtn').onclick = async () => { const t = $('#say').value.trim(); if (!t) return; $('#say').value = ''; await api('/api/say', {text: t}); };
+$('#say').addEventListener('keydown', e => { if (e.key === 'Enter') $('#sayBtn').click(); });
+$('#keys').querySelectorAll('button').forEach(b => b.onclick = () => api('/api/key', {which: b.dataset.k}));
+$('#backend').onchange = () => { $('#baseRow').style.display = $('#backend').value === 'openai' ? '' : 'none'; };
+$('#modelBtn').onclick = async () => {
+  $('#modelHint').textContent = '换着…';
+  const r = await api('/api/model', {backend: $('#backend').value, model: $('#model').value, base_url: $('#base_url').value, key: $('#key').value});
+  $('#key').value = '';
+  $('#modelHint').textContent = r.ok ? '换好了：' + r.model : '没换成：' + r.error;
+  loadState();
+};
+
+let es;
+function listen() {
+  if (es) es.close();
+  es = new EventSource('/api/events');
+  es.onmessage = m => {
+    const ev = JSON.parse(m.data);
+    if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
+    if (ev.t === 'acted') { loadLedger(); loadGrants(); }
+  };
+  es.onerror = () => { setTimeout(listen, 3000); };
+}
+
+async function boot() {
+  try { await loadState(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
+  catch (e) { /* 401 已经弹了配对框 */ }
+}
+boot();
+</script>
+</body>
+</html>

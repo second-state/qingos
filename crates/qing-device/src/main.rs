@@ -72,9 +72,16 @@ async fn main() -> Result<()> {
     } else {
         qing_mcp::connect_all(&cfg.capabilities, &bus).await?
     };
+    // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
+    if cfg.console.enabled && cfg.console.code.trim().is_empty() {
+        cfg.console.code = qing_console::random_code();
+    }
+    // 记忆先开：控制台里改过的设置（选了哪个模型）叠在配置上。
+    let store = Arc::new(Store::open(&cfg.storage.path)?);
+    qing_console::overlay_settings(&mut cfg, &store);
     let model = qing_core::model::from_config(&cfg.model)?;
-    let mut rt = Runtime::new(cfg.clone(), model.clone(), registry, bus.clone())?;
-    let store = rt.store.clone();
+    let mut rt = Runtime::with_store(cfg.clone(), model, registry, bus.clone(), store.clone())?;
+    let model = rt.model.clone();
 
     // 感官进程：耳朵和嘴。没开就只能打字。
     let sense = if cfg.senses.enabled {
@@ -101,12 +108,59 @@ async fn main() -> Result<()> {
         None => None,
     };
 
+    // 局域网控制台。
+    let console = if cfg.console.enabled {
+        let mut infos: Vec<qing_console::ProcInfo> = procs
+            .iter()
+            .map(|p| qing_console::ProcInfo {
+                kind: "能力",
+                name: p.name.clone(),
+                pid: p.pid,
+                isolated: p.isolated,
+                network: cfg
+                    .capabilities
+                    .iter()
+                    .find(|c| c.name == p.name)
+                    .map(|c| c.network)
+                    .unwrap_or(false),
+            })
+            .collect();
+        if let Some(s) = &sense {
+            infos.push(qing_console::ProcInfo {
+                kind: "感官",
+                name: "qing-sense".into(),
+                pid: s.pid,
+                isolated: s.isolated,
+                network: false,
+            });
+        }
+        match qing_console::Console::start(qing_console::Deps {
+            cfg: cfg.clone(),
+            bus: bus.clone(),
+            store: store.clone(),
+            model: model.clone(),
+            procs: infos,
+            bridge: bridge.as_ref().map(|b| b.name.clone()),
+        })
+        .await
+        {
+            Ok(c) => Some(c),
+            Err(e) => {
+                println!("{DIM}控制台起不来：{e}{RESET}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     banner(
         &cfg,
         &model.name(),
         &procs,
         sense.as_deref(),
         bridge.as_deref(),
+        console.as_deref(),
     );
     let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
     let mind = rt.spawn();
@@ -127,6 +181,7 @@ fn banner(
     procs: &[Arc<qing_mcp::McpProcess>],
     sense: Option<&qing_mcp::SenseProcess>,
     bridge: Option<&qing_bridge::Bridge>,
+    console: Option<&qing_console::Console>,
 ) {
     let boot = match std::fs::read_to_string("/proc/uptime") {
         Ok(u) if std::env::var_os("QING_BOOT").is_some() => {
@@ -172,6 +227,14 @@ fn banner(
     }
     if let Some(b) = bridge {
         println!("{DIM}桥：{}，{} 波特{RESET}", b.name, cfg.bridge.baud);
+    }
+    if let Some(c) = console {
+        // 监听在 0.0.0.0 的话，告诉人家用哪个地址打开。
+        let shown = match (c.addr.strip_prefix("0.0.0.0:"), qing_net::current()) {
+            (Some(port), Some(info)) => format!("{}:{port}", info.ip),
+            _ => c.addr.clone(),
+        };
+        println!("{DIM}控制台：http://{shown}/  口令 {}{RESET}", c.code);
     }
     println!(
         "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",

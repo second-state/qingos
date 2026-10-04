@@ -5,7 +5,7 @@ use crate::capability::Registry;
 use crate::config::Config;
 use crate::guard::Guard;
 use crate::mind::Mind;
-use crate::model::Model;
+use crate::model::{Model, ModelSlot};
 use crate::presence::Presence;
 use crate::store::Store;
 use anyhow::Result;
@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 pub struct Runtime {
     pub bus: Bus,
     pub store: Arc<Store>,
+    pub model: Arc<ModelSlot>,
     pub guard: Arc<Guard>,
     pub presence: Presence,
     mind: Option<Mind>,
@@ -24,6 +25,17 @@ pub struct Runtime {
 impl Runtime {
     pub fn new(cfg: Config, model: Arc<dyn Model>, registry: Registry, bus: Bus) -> Result<Self> {
         let store = Arc::new(Store::open(&cfg.storage.path)?);
+        Self::with_store(cfg, model, registry, bus, store)
+    }
+
+    /// 记忆已经打开了（设备进程要先读里面的设置）。
+    pub fn with_store(
+        cfg: Config,
+        model: Arc<dyn Model>,
+        registry: Registry,
+        bus: Bus,
+        store: Arc<Store>,
+    ) -> Result<Self> {
         let presence = Presence::new(bus.clone());
         let guard = Arc::new(Guard::new(
             registry,
@@ -31,9 +43,10 @@ impl Runtime {
             presence.clone(),
             Duration::from_secs(cfg.guard.confirm_timeout_secs),
         ));
+        let model = ModelSlot::new(model);
         let mind = Mind::new(
             cfg,
-            model,
+            model.clone(),
             guard.clone(),
             store.clone(),
             presence.clone(),
@@ -42,6 +55,7 @@ impl Runtime {
         Ok(Runtime {
             bus,
             store,
+            model,
             guard,
             presence,
             mind: Some(mind),

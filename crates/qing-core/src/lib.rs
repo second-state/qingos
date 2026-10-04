@@ -8,7 +8,7 @@
 //! - 手（[`capability`]）：能力的接口和登记簿
 //! - 表情（[`presence`]）：灯环状态和要说的话，只发事件，不碰硬件
 //! - 记忆（[`store`]）：一个 SQLite 文件——账本、权限、事实
-//! - 桥：M2 才有，MCU 那头
+//! - 桥：不在这个 crate 里（`qing-bridge`），MCU 那头的按键和灯环
 //!
 //! 它们之间只靠 [`Bus`] 上的 [`Event`] 说话。
 
@@ -26,10 +26,10 @@ pub mod types;
 
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};
-pub use config::{BridgeCfg, CapProcess, Config, SensesCfg};
+pub use config::{BridgeCfg, CapProcess, Config, ConsoleCfg, SensesCfg};
 pub use guard::Guard;
-pub use model::{Message, Model, ModelReply};
+pub use model::{Message, Model, ModelReply, ModelSlot};
 pub use presence::Presence;
 pub use runtime::Runtime;
-pub use store::{Entry, Store};
+pub use store::{Entry, Grant, Store};
 pub use types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};

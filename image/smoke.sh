@@ -54,10 +54,30 @@ feed() {
   printf '好\n';                sleep 4      # MCU 那头按 A
   printf '撤销\n';              sleep 2
   printf '你刚才做了什么\n';      sleep 4      # 这段时间 MCU 拨静音、报距离
+  console_check                 # 宿主机上用 curl 走一遍控制台
   printf '/quit\n';             sleep 6
 }
 
-feed | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG"
+# 控制台：口令从串口记录里抠出来，用它登录，说一句话、看账本。结果写到 $CON_LOG，最后一起检查。
+CON_LOG=$OUT/console.log
+CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
+console_check() {
+  {
+    local code
+    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+    echo "code=$code"
+    curl -s -o /dev/null -w "nocode=%{http_code}\n" "$CON/api/state"
+    curl -s -H "X-Qing-Code: $code" "$CON/api/state"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"把灯调到 50%"}' "$CON/api/say"; echo
+    sleep 2
+    curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
+    curl -s "$CON/" | grep -c '<title>擎'
+  } > "$CON_LOG" 2>&1
+}
+
+# 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
+feed | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
 
 fail=0
 expect() {
@@ -94,6 +114,17 @@ if grep -q "等到了 ring=needsyou" "$MCU_LOG" && grep -q "按了 A" "$MCU_LOG"
 else
   echo "  FAIL MCU 那头没对上（看 $MCU_LOG）"; fail=1
 fi
+echo "== 控制台（宿主机 curl 进虚拟机的 80）"
+expect "控制台：http://10.0.2.15:80/  口令 "
+expect_con() {
+  if grep -qF -- "$1" "$CON_LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi
+}
+expect_con "nocode=401"
+expect_con '"device":"qing"'
+expect_con '"name":"light"'
+expect_con '"summary":"灯 → 50%"'
+expect_con '"capability":"flight.search"'
+expect "灯 → 50%"
 echo "== 四件事（两次确认都是 MCU 按的键）"
 expect "灯 → 30%"
 expect "闪"
@@ -110,7 +141,7 @@ expect "Power down"
 
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$MCU_LOG"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$MCU_LOG" "$CON_LOG"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

@@ -37,6 +37,12 @@ serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿�
 baud = 115200
 near_cm = 80             # 距离传感器报的数小于这个就算“有人走近”
 
+[console]
+enabled = true
+listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
+code = ""                # 空着就每次开机随机四位；想固定就写在这
+keys = true              # 网页上的 A/B/C 算实体键。板子接好 MCU 之后改成 false，不可逆的事只认真键
+
 # 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
 [[capability]]
 name = "light"

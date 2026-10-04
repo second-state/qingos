@@ -1,6 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/qing-core", "crates/qing-net", "crates/qing-mcp", "crates/qing-caps", "crates/qing-device", "crates/qing-init", "crates/qing-sense", "crates/qing-bridge"]
+members = [
+    "crates/qing-core",
+    "crates/qing-net",
+    "crates/qing-mcp",
+    "crates/qing-caps",
+    "crates/qing-device",
+    "crates/qing-init",
+    "crates/qing-sense",
+    "crates/qing-bridge",
+    "crates/qing-console",
+]
 
 [workspace.package]
 version = "0.1.0"

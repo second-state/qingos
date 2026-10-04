@@ -15,6 +15,7 @@ pub struct Config {
     pub net: NetCfg,
     pub senses: SensesCfg,
     pub bridge: BridgeCfg,
+    pub console: ConsoleCfg,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
@@ -234,6 +235,30 @@ impl Default for BridgeCfg {
             serial: None,
             baud: 115_200,
             near_cm: 80,
+        }
+    }
+}
+
+/// 局域网控制台：设备自己起的一个小网页。联网、填 key、选模型、看账本、管权限。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct ConsoleCfg {
+    pub enabled: bool,
+    /// 监听地址。设备上 0.0.0.0:80；开发机上默认 8080。
+    pub listen: String,
+    /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
+    pub code: String,
+    /// 网页上的三个键算不算实体键。板子上 MCU 接好之后关掉它，不可逆的事就只能按真键。
+    pub keys: bool,
+}
+
+impl Default for ConsoleCfg {
+    fn default() -> Self {
+        ConsoleCfg {
+            enabled: true,
+            listen: "0.0.0.0:8080".into(),
+            code: String::new(),
+            keys: true,
         }
     }
 }

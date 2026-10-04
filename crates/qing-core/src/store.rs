@@ -34,6 +34,20 @@ pub struct Entry {
     pub undo_of: Option<i64>,
 }
 
+/// 一条权限，给控制台看的。
+#[derive(Debug, Clone, Serialize)]
+pub struct Grant {
+    pub id: i64,
+    pub ts: String,
+    pub principal: String,
+    pub capability: String,
+    pub standing: bool,
+    /// 一次性的用掉了没有。
+    pub used: bool,
+    /// 撤销了没有（撤销也是追加一条记录）。
+    pub revoked: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewEntry {
     pub actor: String,
@@ -71,6 +85,16 @@ CREATE TABLE IF NOT EXISTS grants (
 CREATE TABLE IF NOT EXISTS grant_uses (
   grant_id INTEGER NOT NULL,
   ts TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS grant_revocations (
+  grant_id INTEGER NOT NULL,
+  ts TEXT NOT NULL,
+  by TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  ts TEXT NOT NULL,
+  value TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS facts (
   id INTEGER PRIMARY KEY,
@@ -164,6 +188,7 @@ impl Store {
             .query_row(
                 "SELECT g.id, g.standing FROM grants g
                  WHERE g.principal = ?1 AND g.capability = ?2
+                   AND NOT EXISTS (SELECT 1 FROM grant_revocations r WHERE r.grant_id = g.id)
                    AND (g.standing = 1 OR NOT EXISTS (SELECT 1 FROM grant_uses u WHERE u.grant_id = g.id))
                  ORDER BY g.id DESC LIMIT 1",
                 params![principal, capability],
@@ -180,6 +205,63 @@ impl Store {
             return Ok(Some(standing));
         }
         Ok(None)
+    }
+
+    /// 所有权限，新的在前。
+    pub fn grants(&self) -> Result<Vec<Grant>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT g.id, g.ts, g.principal, g.capability, g.standing,
+                    EXISTS (SELECT 1 FROM grant_uses u WHERE u.grant_id = g.id),
+                    EXISTS (SELECT 1 FROM grant_revocations r WHERE r.grant_id = g.id)
+             FROM grants g ORDER BY g.id DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(Grant {
+                id: r.get(0)?,
+                ts: r.get(1)?,
+                principal: r.get(2)?,
+                capability: r.get(3)?,
+                standing: r.get::<_, i64>(4)? != 0,
+                used: r.get::<_, i64>(5)? != 0,
+                revoked: r.get::<_, i64>(6)? != 0,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+
+    /// 撤销一条权限。追加一条记录，原来那条不动。
+    pub fn revoke(&self, grant_id: i64, by: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO grant_revocations (grant_id, ts, by) VALUES (?1, ?2, ?3)",
+            params![grant_id, now(), by],
+        )?;
+        Ok(())
+    }
+
+    // ---- 设置 ----
+    // 控制台改的东西（选了哪个模型之类）。配置文件是出厂值，这里是用户改过的。
+
+    pub fn set_setting(&self, key: &str, value: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, ts, value) VALUES (?1, ?2, ?3)
+             ON CONFLICT(key) DO UPDATE SET ts = excluded.ts, value = excluded.value",
+            params![key, now(), value],
+        )?;
+        Ok(())
+    }
+
+    pub fn setting(&self, key: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![key],
+                |r| r.get(0),
+            )
+            .optional()?)
     }
 
     // ---- 事实 ----

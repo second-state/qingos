@@ -1,7 +1,7 @@
 //! 两个真模型后端的线上格式：起一个假的 HTTP 服务，看请求对不对、回复能不能解析。
 
 use qing_core::config::ModelCfg;
-use qing_core::model::{Message, Model};
+use qing_core::model::Message;
 use qing_core::{Risk, ToolSpec};
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex};

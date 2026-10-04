@@ -5,7 +5,7 @@
 //! | `agenda.list` | 远端可逆 | 今天 / 明天 / 后天有什么安排。简报里也念它 |
 //! | `agenda.find` | 远端可逆 | "几点开会"：按关键字找一个安排 |
 //!
-//! 还有一件不是能力的事：订阅了 `tick`，开会前十分钟推一张卡。
+//! 还有一件不是能力的事：订阅了 `tick`，开会前十分钟推一张卡；卡上有"再提醒我"，点了开始前再推一次。
 //!
 //! 设置项：`QING_CALENDAR_URL`（iCal / ICS 的私密链接）、`QING_AGENDA_REMIND_MIN`（提前几分钟，默认 10）。
 
@@ -23,6 +23,8 @@ struct Calendar {
     fetched: Option<Instant>,
     /// 已经提醒过的（开始时间 + 标题），别提醒两遍。
     reminded: Vec<String>,
+    /// 最近提醒的那个安排："再提醒我"针对它。
+    last_reminder: Option<ics::Event>,
 }
 
 type Shared = Arc<Mutex<Calendar>>;
@@ -340,12 +342,55 @@ async fn reminders(app_bus: Bus, shared: Shared) {
                 ),
                 None => format!("{}分钟后{}。", spoken::cn_num(left as u64), e.summary),
             };
-            app_bus.emit(Event::Pushed(Card {
-                from: "agenda".into(),
-                body: CardBody::Notice { body },
-                spoken,
-            }));
+            // 卡上两个动作：知道了（没事）、再提醒我（开始前再推一次）。
+            {
+                let mut c = shared.lock().unwrap();
+                c.last_reminder = Some(e.clone());
+            }
+            app_bus.emit(Event::Pushed(
+                Card {
+                    from: "agenda".into(),
+                    body: CardBody::Notice { body },
+                    spoken,
+                    actions: vec![],
+                }
+                .with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]),
+            ));
         }
+    }
+}
+
+/// 卡上的动作：人点了"再提醒我"，到开始前一分钟再推一次（没剩那么多就马上）。
+async fn actions(app_bus: Bus, shared: Shared) {
+    let mut rx = app_bus.subscribe();
+    loop {
+        let ev = match rx.recv().await {
+            Ok(ev) => ev,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(_) => break,
+        };
+        let Event::Action { key, .. } = ev else {
+            continue;
+        };
+        if key != "snooze" {
+            continue;
+        }
+        let Some(e) = shared.lock().unwrap().last_reminder.clone() else {
+            continue;
+        };
+        app_bus.emit(Event::Pushed(Card::notice(
+            "agenda",
+            format!("好，{}开始前再提醒。", e.summary),
+        )));
+        let bus = app_bus.clone();
+        tokio::spawn(async move {
+            let left = (e.start - Local::now()).num_seconds().max(0);
+            tokio::time::sleep(Duration::from_secs(left.saturating_sub(60).max(3) as u64)).await;
+            bus.emit(Event::Pushed(Card::notice(
+                "agenda",
+                format!("该开始了：{}", e.summary),
+            )));
+        });
     }
 }
 
@@ -356,6 +401,7 @@ async fn main() -> Result<()> {
         app.add(List(shared.clone()));
         app.add(Find(shared.clone()));
         tokio::spawn(reminders(app.bus(), shared.clone()));
+        tokio::spawn(actions(app.bus(), shared.clone()));
     })
     .await
 }

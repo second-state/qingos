@@ -649,7 +649,13 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 for l in c.lines() {
                     println!("  {DIM}│ {l}{RESET}");
                 }
+                if !c.actions.is_empty() {
+                    let btns: Vec<String> =
+                        c.actions.iter().map(|a| format!("[{}]", a.label)).collect();
+                    println!("  {DIM}│ {}{RESET}", btns.join(" "));
+                }
             }
+            Ok(Event::Action { from, key }) => println!("  {DIM}☞ {from} 收到动作：{key}{RESET}"),
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
             Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),

@@ -185,7 +185,9 @@ function logLine(ev) {
     const c = ev.card;
     el.className = 'qcard' + (c.kind === 'ask' ? ' ask' : '');
     el.innerHTML = `<div class="from">${esc(c.from)}</div>` + (c.title ? `<div class="ttl">${esc(c.title)}</div>` : '') +
-      cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('');
+      cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('') +
+      ((c.actions || []).length ? `<div class="row">${c.actions.map(a => `<button data-act="${esc(a.key)}" data-from="${esc(c.from)}">${esc(a.label)}</button>`).join('')}</div>` : '');
+    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act}); b.disabled = true; });
     const log = $('#log'); log.appendChild(el); log.scrollTop = log.scrollHeight;
     return;
   }
@@ -197,6 +199,7 @@ function logLine(ev) {
     wake: () => '♪ 听到：' + ev.text,
     blink: () => '✦ 闪',
     halt: () => '■ 全部停下',
+    action: () => '☞ ' + ev.from + ' 的动作：' + ev.key,
     resume: () => '▶ 继续',
     near: () => ev.on ? '◌ 有人走近' : '◌ 人走开了',
     notice: () => '◌ ' + ev.source + '：' + ev.text,

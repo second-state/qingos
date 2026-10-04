@@ -153,6 +153,7 @@ fn event_json(ev: &Event) -> Option<Value> {
         Event::Mute(on) => json!({"t":"mute","on":on,"ts":ts}),
         Event::Card(c) => json!({"t":"card","card":card_json(c),"ts":ts}),
         Event::Halt => json!({"t":"halt","ts":ts}),
+        Event::Action { from, key } => json!({"t":"action","from":from,"key":key,"ts":ts}),
         Event::Resume => json!({"t":"resume","ts":ts}),
         _ => return None,
     })
@@ -394,6 +395,22 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 }
             };
             Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/action") => {
+            // 手机上点了卡上的动作按钮。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let (from, key) = (
+                body["from"].as_str().unwrap_or("").to_string(),
+                body["key"].as_str().unwrap_or("").to_string(),
+            );
+            if from.is_empty() || key.is_empty() {
+                return Response::json(json!({"ok":false,"error":"要 from 和 key"}))
+                    .status(400)
+                    .write(&mut sock)
+                    .await;
+            }
+            inner.deps.bus.emit(Event::Action { from, key });
+            Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/halt") => {
             inner.deps.bus.emit(Event::Halt);

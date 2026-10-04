@@ -125,6 +125,11 @@ async fn handle(registry: &Registry, method: &str, params: Value) -> Result<Valu
 fn event_from_json(p: &Value) -> Option<Event> {
     Some(match p["kind"].as_str()? {
         "tick" => Event::Tick(p["at"].as_str()?.to_string()),
+        // 自己卡上的动作：进程里 from 就写自己（框架里 app 不用管名字）。
+        "action" => Event::Action {
+            from: String::new(),
+            key: p["key"].as_str()?.to_string(),
+        },
         "near" => Event::Near(p["on"].as_bool()?),
         "mute" => Event::Mute(p["on"].as_bool()?),
         "notice" => Event::Notice {

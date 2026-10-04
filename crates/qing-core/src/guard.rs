@@ -31,6 +31,7 @@ pub struct Guard {
 
 /// 一次动作的下场。
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 pub enum Performed {
     Done {
         id: i64,

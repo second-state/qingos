@@ -130,6 +130,8 @@ app 不自己存配置文件，不自己做设置页。
 ```
 
 - `card.kind`：`text` / `list` / `kv` / `image` / `progress` / `notice`。字段见 FACE.md。**不能发 `ask`**，发了会被丢掉。
+- `card.actions`（可选，最多三个）：`[{ "key": "snooze", "label": "再提醒我" }]`。系统画成统一的按钮；人点了、或者**念出标签**，
+  你收到的是 `notifications/qing/event { kind: "action", key }`——动作名，不是坐标。这是 app 唯一的输入方式。
 - `card.spoken` 是要念出来的：**数字和时间用汉字**，不用符号、不列清单。模型会照念或者精简。
 - `from` 不用写，系统盖上你的名字。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
@@ -225,7 +227,7 @@ qing app install <目录或 .tar.gz 或 URL>     # 校验清单、拷进去、�
 2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。
 3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。
 
-通知：`notifications/qing/event`（系统→app）、`notifications/qing/card`（app→系统）。
+通知：`notifications/qing/event`（系统→app：订阅的事件，和自己卡上的动作 `{ kind: "action", key }`）、`notifications/qing/card`（app→系统）。
 别的 MCP 工具（没有 `_meta.qing` 的）也能装，系统按 `readOnlyHint` / `destructiveHint` 猜风险档，猜不出就当不可逆。
 
 ## 规矩，再说一遍

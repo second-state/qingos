@@ -68,6 +68,9 @@ impl Mind {
         > = Default::default();
         // 免打扰时段、人正在说话时攒下的卡。
         let mut held: std::collections::VecDeque<crate::card::Card> = Default::default();
+        // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
+        let mut actions: std::collections::VecDeque<(String, crate::card::Action)> =
+            Default::default();
         self.presence.ring(RingState::Idle);
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
         {
@@ -160,8 +163,24 @@ impl Mind {
                     awake = false;
                     self.presence.ring(RingState::Idle);
                 }
+                Ok(Event::Card(c)) => {
+                    for a in &c.actions {
+                        actions.push_front((c.from.clone(), a.clone()));
+                    }
+                    actions.truncate(9);
+                }
                 Ok(Event::Heard(text)) => {
                     if muted {
+                        continue;
+                    }
+                    // 念了某张卡上的动作标签：就是按了那个按钮。
+                    let t = text.trim().trim_end_matches(['。', '！', '!', '，']);
+                    if let Some((from, a)) = actions.iter().find(|(_, a)| a.label == t) {
+                        self.presence.blink();
+                        self.bus.emit(Event::Action {
+                            from: from.clone(),
+                            key: a.key.clone(),
+                        });
                         continue;
                     }
                     self.presence.ring(RingState::Listening);

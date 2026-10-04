@@ -60,6 +60,34 @@ impl McpProcess {
             next_id: AtomicU64::new(1),
         });
         tokio::spawn(reader(me.clone(), stdout, bus.clone()));
+        // 它自己的卡上的动作，不用订阅也转给它。
+        {
+            let me2 = me.clone();
+            let mine = spec.name.clone();
+            let mut rx = bus.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    match rx.recv().await {
+                        Ok(Event::Action { from, key }) if from == mine => {
+                            if me2
+                                .notify(
+                                    "notifications/qing/event",
+                                    json!({ "kind": "action", "key": key }),
+                                )
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            break
+                        }
+                        _ => {}
+                    }
+                }
+            });
+        }
         // 清单里订阅的系统事件转给它。
         if !spec.events.is_empty() {
             let me2 = me.clone();

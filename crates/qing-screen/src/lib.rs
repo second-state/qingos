@@ -132,6 +132,8 @@ struct View {
 #[derive(Clone, Default)]
 struct Layout {
     keys: Vec<(Button, i32, i32, i32, i32)>,
+    /// 最前面那张卡上 app 声明的动作按钮：(谁的, 动作名, 位置)。
+    actions: Vec<(String, String, i32, i32, i32, i32)>,
 }
 
 pub struct Face {
@@ -191,6 +193,26 @@ impl Face {
                                         .map(|k| k.0);
                                     if let Some(b) = hit {
                                         bus2.emit(Event::Touch(b));
+                                    }
+                                } else {
+                                    // 点了卡上 app 声明的动作：app 收到的是动作名，不是坐标。
+                                    let hit = layout
+                                        .lock()
+                                        .unwrap()
+                                        .actions
+                                        .iter()
+                                        .find(|(_, _, x0, y0, x1, y1)| {
+                                            x >= *x0 && x < *x1 && y >= *y0 && y < *y1
+                                        })
+                                        .map(|a| (a.0.clone(), a.1.clone()));
+                                    if let Some((from, key)) = hit {
+                                        bus2.emit(Event::Action { from, key });
+                                        // 点过了，这张卡退进卡流。
+                                        if let Some(f) = v.front.take() {
+                                            v.stream.push_front(f);
+                                            v.stream.truncate(20);
+                                        }
+                                        v.said.clear();
                                     }
                                 }
                             }
@@ -425,6 +447,7 @@ impl Painter {
         let s = (w as f32 / 640.0).clamp(0.5, 4.0);
         let font = self.font.take();
         let mut keys = Vec::new();
+        let mut actions_layout = Vec::new();
         {
             let mut f = self.screen.back();
             f.fill(th.bg);
@@ -586,6 +609,36 @@ impl Painter {
                     }
                 } else if let Some(front) = &v.front {
                     y = draw_card(&mut f, font, form, &th, front, y, s, mw, true);
+                    // app 声明的动作：系统画成统一的按钮（和问话卡的键长得不一样，颜色也不一样）。
+                    if !front.card.actions.is_empty() && form != Form::Band {
+                        let mut x = 24.0 * s;
+                        let bh = 40.0 * s;
+                        for a in &front.card.actions {
+                            let bw = text_width(font, 17.0 * s, &a.label) + 26.0 * s;
+                            f.rect(x as i32, y as i32, bw as i32, bh as i32, 0x1C1C22);
+                            draw_text(
+                                &mut f,
+                                font,
+                                x + 13.0 * s,
+                                y + 9.0 * s,
+                                17.0 * s,
+                                th.fg,
+                                &a.label,
+                                bw,
+                                1,
+                            );
+                            actions_layout.push((
+                                front.card.from.clone(),
+                                a.key.clone(),
+                                x as i32,
+                                y as i32,
+                                (x + bw) as i32,
+                                (y + bh) as i32,
+                            ));
+                            x += bw + 10.0 * s;
+                        }
+                        y += bh + 10.0 * s;
+                    }
                     if v.info_until.is_some() {
                         y = draw_text(
                             &mut f,
@@ -717,7 +770,11 @@ impl Painter {
             }
         }
         self.font = font;
-        self.layout.lock().unwrap().keys = keys;
+        {
+            let mut l = self.layout.lock().unwrap();
+            l.keys = keys;
+            l.actions = actions_layout;
+        }
         if let Err(e) = self.screen.flip() {
             eprintln!("[screen] 翻页失败：{e}");
         }

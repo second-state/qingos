@@ -85,9 +85,35 @@ pub struct Card {
     pub body: CardBody,
     /// 念出来的话。屏上有的，一定能说。
     pub spoken: String,
+    /// app 声明的动作（最多三个）：系统画成统一的按钮，点了 app 收到的是动作名，不是坐标。
+    /// 语音也能触发：念出标签就行。`ask` 卡没有这个——它的键是系统的。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<Action>,
+}
+
+/// 卡上的一个动作。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Action {
+    /// 回给 app 的名字：snooze。
+    pub key: String,
+    /// 按钮上的字：再提醒我。
+    pub label: String,
 }
 
 impl Card {
+    /// 加动作（最多三个，多了的丢掉）。
+    pub fn with_actions(mut self, actions: &[(&str, &str)]) -> Card {
+        self.actions = actions
+            .iter()
+            .take(3)
+            .map(|(k, l)| Action {
+                key: k.to_string(),
+                label: l.to_string(),
+            })
+            .collect();
+        self
+    }
+
     pub fn text(
         from: impl Into<String>,
         body: impl Into<String>,
@@ -100,6 +126,7 @@ impl Card {
                 body: body.into(),
             },
             spoken: spoken.into(),
+            actions: vec![],
         }
     }
 
@@ -116,6 +143,7 @@ impl Card {
                 items,
             },
             spoken: spoken.into(),
+            actions: vec![],
         }
     }
 
@@ -132,6 +160,7 @@ impl Card {
                 pairs: pairs.into_iter().map(|(k, v)| Pair { k, v }).collect(),
             },
             spoken: spoken.into(),
+            actions: vec![],
         }
     }
 
@@ -141,6 +170,7 @@ impl Card {
             from: from.into(),
             spoken: body.clone(),
             body: CardBody::Notice { body },
+            actions: vec![],
         }
     }
 
@@ -165,6 +195,7 @@ impl Card {
                     .collect(),
             },
             spoken: spoken.into(),
+            actions: vec![],
         }
     }
 

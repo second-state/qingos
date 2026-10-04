@@ -23,6 +23,8 @@ pub enum Event {
     Distance(u32),
     /// 有人走近 / 走开了。
     Near(bool),
+    /// 外设报的事：门口的摄像头说“有人”。source 是谁报的，text 是念出来的话。
+    Notice { source: String, text: String },
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。

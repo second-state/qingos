@@ -31,7 +31,7 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--dim); font-weight: 600; l
 #log .heard { font-weight: 600; }
 #log .say { color: #2f9e44; }
 #log .ask { color: #d9980d; }
-#log .acted, #log .wake, #log .blink, #log .near, #log .mute, #log .button, #log .timer { color: var(--dim); font-size: 13px; }
+#log .acted, #log .wake, #log .blink, #log .near, #log .notice, #log .mute, #log .button, #log .timer { color: var(--dim); font-size: 13px; }
 .row { display:flex; gap:8px; margin-top: 10px; flex-wrap: wrap; }
 input, select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
 input[type=text], input[type=password] { flex: 1; min-width: 160px; }
@@ -104,6 +104,19 @@ th { color: var(--dim); font-weight: 600; }
     <div class="hint" id="modelHint"></div>
   </div>
 
+  <h2>消息通道</h2>
+  <div class="card">
+    <div class="meta" id="channelNow"></div>
+    <div class="row">
+      <input id="chUrl" type="password" placeholder="Bark：https://api.day.app/你的key　ntfy：https://ntfy.sh/话题" autocomplete="off">
+    </div>
+    <div class="row">
+      <input id="chTo" type="text" placeholder="收件人叫什么（念出来用），比如“我的手机”">
+      <button class="primary" id="chBtn">保存</button>
+    </div>
+    <div class="hint" id="chHint">「给小明发消息说我晚点到」就是从这里发出去的；不可逆，每次都要按确认键。地址只存在设备上。</div>
+  </div>
+
   <h2>网络</h2>
   <div class="card"><div id="net"></div><div class="hint">现在是有线 / QEMU 的用户态网络；Wi‑Fi 配置下一步做。</div></div>
 
@@ -144,6 +157,7 @@ function logLine(ev) {
     wake: () => '♪ 听到：' + ev.text,
     blink: () => '✦ 闪',
     near: () => ev.on ? '◌ 有人走近' : '◌ 人走开了',
+    notice: () => '◌ ' + ev.source + '：' + ev.text,
     mute: () => '⌧ 静音开关 ' + (ev.on ? '开' : '关'),
     button: () => '⌨ 按了 ' + ev.which,
     timer: () => '⏰ ' + ev.text,
@@ -169,6 +183,8 @@ async function loadState() {
   $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
   $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
   $('#net').textContent = s.net || '没有用设备自己的 DHCP（开发机上走系统的）';
+  $('#channelNow').textContent = (s.channel.has_url ? '已配好' : '还没配') + '，收件人叫「' + s.channel.to + '」';
+  $('#chTo').placeholder = s.channel.to;
   $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');
 }
 async function loadLedger() {
@@ -206,6 +222,13 @@ $('#modelBtn').onclick = async () => {
   const r = await api('/api/model', {backend: $('#backend').value, model: $('#model').value, base_url: $('#base_url').value, key: $('#key').value});
   $('#key').value = '';
   $('#modelHint').textContent = r.ok ? '换好了：' + r.model : '没换成：' + r.error;
+  loadState();
+};
+
+$('#chBtn').onclick = async () => {
+  const r = await api('/api/channel', {url: $('#chUrl').value, to: $('#chTo').value});
+  $('#chUrl').value = '';
+  $('#chHint').textContent = r.ok ? ('存好了' + (r.restart ? '，重启设备后生效' : '')) : ('没存成：' + r.error);
   loadState();
 };
 

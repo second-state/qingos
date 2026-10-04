@@ -32,7 +32,9 @@ pub fn standard(bus: &Bus) -> Registry {
     r
 }
 
-pub const NAMES: [&str; 6] = ["light", "timer", "flight", "order", "weather", "message"];
+pub const NAMES: [&str; 7] = [
+    "light", "timer", "flight", "order", "miles", "weather", "message",
+];
 
 /// 按名字登记一个。设备上每个名字是一个进程。
 pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
@@ -41,6 +43,7 @@ pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
         "timer" => r.add(Timer::new(bus.clone())),
         "flight" => r.add(Flight),
         "order" => r.add(Order),
+        "miles" => r.add(Miles),
         "weather" => r.add(real::Weather),
         "message" => r.add(real::MessageSend),
         _ => return false,
@@ -215,6 +218,31 @@ impl Capability for Flight {
         Ok(Outcome {
             result: json!({ "to": to, "date": date, "flights": flights }),
             summary: format!("查了{date}去{to}的航班，{n} 班"),
+            effect: Effect::None,
+        })
+    }
+}
+
+// ---- 里程（假的；要的是“用你的账户”这件事本身：每次都得允许，一次性授权就是一次） ----
+
+pub struct Miles;
+
+#[async_trait]
+impl Capability for Miles {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "miles.check".into(),
+            description: "用你的航空账户查里程".into(),
+            parameters: json!({ "type": "object", "properties": {} }),
+            risk: Risk::Remote,
+            preview: Some("用你的航空账户查里程".into()),
+        }
+    }
+
+    async fn call(&self, _args: Value) -> Result<Outcome> {
+        Ok(Outcome {
+            result: json!({ "account": "CA****1234", "miles": 23450 }),
+            summary: "查了航空里程：23450".into(),
             effect: Effect::None,
         })
     }

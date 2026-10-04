@@ -71,6 +71,13 @@ memory_mb = 64
 network = true
 
 [[capability]]
+name = "miles"                 # 样板：“用你的账户”这件事本身，每次都要允许
+command = "/bin/qing-cap"
+args = ["miles"]
+memory_mb = 32
+network = true
+
+[[capability]]
 name = "weather"
 command = "/bin/qing-cap"
 args = ["weather"]

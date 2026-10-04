@@ -121,6 +121,14 @@ impl Mind {
                     }
                 }
                 Ok(Event::TimerFired(label)) => self.presence.say(format!("计时到了：{label}")),
+                // 外设报的事：念出来。静音了就只记着不说。
+                Ok(Event::Notice { source, text }) => {
+                    if muted {
+                        eprintln!("[mind] 静音中，{source}说：{text}");
+                    } else {
+                        self.presence.say(text);
+                    }
+                }
                 Ok(Event::Quit) | Err(RecvError::Closed) => break,
                 _ => {}
             }
@@ -168,6 +176,35 @@ impl Mind {
                 .say(format!("控制台的口令是{}。", digits.join(" ")));
             return;
         }
+        // “把那个航班提醒取消”：撤掉最近一个计时，不用撤销别的。
+        if t.contains("取消") && (t.contains("提醒") || t.contains("计时") || t.contains("闹钟"))
+        {
+            match self.store.last_of("timer.set") {
+                Ok(Some(entry)) => match self.guard.undo_entry(entry, &self.me, &self.user).await {
+                    Ok(m) => self.presence.say(m),
+                    Err(e) => self.presence.say(format!("撤不了：{e}")),
+                },
+                _ => self.presence.say("没有在计时的提醒。"),
+            }
+            return;
+        }
+        // “订一份上次那家的外卖”：上次是什么，从账本里找，告诉模型。
+        let mut text_for_model = t.to_string();
+        if t.contains("上次") && (t.contains("外卖") || t.contains("订") || t.contains("点"))
+        {
+            match self.store.last_of("order.place") {
+                Ok(Some(entry)) => {
+                    let item = entry.args["item"].as_str().unwrap_or("外卖").to_string();
+                    self.presence.say(format!("上次是{item}。"));
+                    text_for_model = format!("{t}（上次那家：{item}）");
+                }
+                _ => {
+                    self.presence.say("账本里没有上次点的外卖。");
+                    return;
+                }
+            }
+        }
+        let t = text_for_model.as_str();
         // 本地闭环：规则能对上本地可逆的能力，就不上远端。
         let specs = self.guard.specs();
         let has = |name: &str| specs.iter().any(|s| s.name == name);
@@ -284,9 +321,13 @@ impl Mind {
                         }
                         messages.push(Message::Tool {
                             call_id: call.id.clone(),
-                            content:
-                                json!({ "tool": call.name, "result": result, "summary": summary })
-                                    .to_string(),
+                            content: json!({
+                                "tool": call.name,
+                                "args": call.args,
+                                "result": result,
+                                "summary": summary
+                            })
+                            .to_string(),
                         });
                     }
                     Performed::Denied(why) => {
@@ -325,6 +366,15 @@ impl Mind {
                 p.push_str("已知事实：\n");
                 for (k, v) in facts {
                     p.push_str(&format!("- {k}：{v}\n"));
+                }
+            }
+        }
+        // 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。
+        if let Ok(recent) = self.store.recent(5) {
+            if !recent.is_empty() {
+                p.push_str("最近做过（新的在前）：\n");
+                for e in recent {
+                    p.push_str(&format!("- {} {}：{}\n", e.ts, e.capability, e.summary));
                 }
             }
         }

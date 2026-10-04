@@ -139,6 +139,7 @@ fn event_json(ev: &Event) -> Option<Value> {
         Event::Acted { id, summary } => json!({"t":"acted","id":id,"text":summary,"ts":ts}),
         Event::Button(b) => json!({"t":"button","which":button_name(*b),"ts":ts}),
         Event::Near(on) => json!({"t":"near","on":on,"ts":ts}),
+        Event::Notice { source, text } => json!({"t":"notice","source":source,"text":text,"ts":ts}),
         Event::Mute(on) => json!({"t":"mute","on":on,"ts":ts}),
         Event::TimerFired(l) => json!({"t":"timer","text":l,"ts":ts}),
         _ => return None,
@@ -292,6 +293,65 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Button(b));
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/event") => {
+            // 外设接入：局域网里的小设备（门口的 ESP32 摄像头）报一件事，设备念出来。
+            // 带口令，和人用的接口一样：POST /api/event {"source":"门口摄像头","text":"门口有人"}
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let text = body["text"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("")
+                .to_string();
+            if text.is_empty() {
+                return Response::json(json!({"ok":false,"error":"要 text"}))
+                    .status(400)
+                    .write(&mut sock)
+                    .await;
+            }
+            let source = body["source"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("外设")
+                .to_string();
+            inner.deps.bus.emit(Event::Notice { source, text });
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
+        ("POST", "/api/channel") => {
+            // 消息通道：Bark 的 key 或 ntfy 的话题。只进设备上的记忆，不进配置文件、不进代码。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let url = body["url"].as_str().map(str::trim).unwrap_or("");
+            let to = body["to"].as_str().map(str::trim).unwrap_or("");
+            let store = &inner.deps.store;
+            let r = (|| -> Result<()> {
+                if !url.is_empty() {
+                    if !url.starts_with("https://") && !url.starts_with("http://") {
+                        anyhow::bail!("地址要以 https:// 开头");
+                    }
+                    store.set_setting("message.url", url)?;
+                }
+                if !to.is_empty() {
+                    store.set_setting("message.to", to)?;
+                }
+                Ok(())
+            })();
+            let running = inner.deps.procs.iter().any(|p| p.name == "message");
+            if r.is_ok() && !running {
+                // 开发机：能力就在这个进程里，环境变量改了马上生效。
+                if !url.is_empty() {
+                    std::env::set_var("QING_MESSAGE_URL", url);
+                }
+                if !to.is_empty() {
+                    std::env::set_var("QING_MESSAGE_TO", to);
+                }
+            }
+            Response::json(match r {
+                Ok(()) => json!({"ok":true, "restart": running}),
+                Err(e) => json!({"ok":false,"error":e.to_string()}),
+            })
+            .write(&mut sock)
+            .await
+        }
         ("POST", "/api/model") => {
             let body: Value = req.json().unwrap_or(Value::Null);
             let r = match apply_model(&inner, &body) {
@@ -341,6 +401,15 @@ fn state(inner: &Inner) -> Value {
             "key_file": cfg.model.api_key_file,
         },
         "net": net,
+        "channel": {
+            "has_url": inner.deps.store.setting("message.url").ok().flatten().filter(|u| !u.is_empty()).is_some()
+                || cfg.capabilities.iter().any(|c| c.name == "message" && c.env.contains_key("QING_MESSAGE_URL"))
+                || std::env::var("QING_MESSAGE_URL").map(|v| !v.is_empty()).unwrap_or(false),
+            "to": inner.deps.store.setting("message.to").ok().flatten()
+                .or_else(|| cfg.capabilities.iter().find(|c| c.name == "message").and_then(|c| c.env.get("QING_MESSAGE_TO").cloned()))
+                .or_else(|| std::env::var("QING_MESSAGE_TO").ok())
+                .unwrap_or_else(|| "你的手机".into()),
+        },
         "senses": cfg.senses.enabled,
         "bridge": inner.deps.bridge,
         "keys": cfg.console.keys,
@@ -412,6 +481,26 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
     ] {
         if let Ok(Some(v)) = store.setting(k) {
             *slot = v;
+        }
+    }
+    // 消息通道：给 message 能力进程的环境变量。开发机上能力在核心进程里跑，就设给自己。
+    let url = store
+        .setting("message.url")
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty());
+    let to = store
+        .setting("message.to")
+        .ok()
+        .flatten()
+        .filter(|v| !v.is_empty());
+    for (key, val) in [("QING_MESSAGE_URL", &url), ("QING_MESSAGE_TO", &to)] {
+        let Some(val) = val else { continue };
+        match cfg.capabilities.iter_mut().find(|c| c.name == "message") {
+            Some(c) => {
+                c.env.insert(key.into(), val.clone());
+            }
+            None => std::env::set_var(key, val),
         }
     }
 }

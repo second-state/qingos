@@ -68,16 +68,26 @@ pub fn remote_call(text: &str, has: &dyn Fn(&str) -> bool) -> Option<ToolCall> {
         name: name.into(),
         args,
     };
+    // 打招呼：顺手报个天气，就是 07:00 那个简报。
+    let greeting = ["早上好", "早安", "早啊", "中午好", "下午好", "晚上好"]
+        .iter()
+        .find(|g| t.starts_with(*g));
+    if let Some(g) = greeting {
+        if has("weather.get") {
+            return Some(call("weather.get", json!({ "greeting": g })));
+        }
+    }
     if (t.contains("航班") || t.contains("机票")) && has("flight.search") {
         let to = after(t, '去').unwrap_or("北京");
-        let date = if t.contains("后天") {
-            "后天"
-        } else if t.contains("明天") {
-            "明天"
-        } else {
-            "今天"
-        };
+        let date = ["后天", "明天", "下周", "下个月", "周末"]
+            .iter()
+            .find(|d| t.contains(*d))
+            .copied()
+            .unwrap_or("今天");
         return Some(call("flight.search", json!({ "to": to, "date": date })));
+    }
+    if t.contains("里程") && has("miles.check") {
+        return Some(call("miles.check", json!({})));
     }
     if t.contains("天气") && has("weather.get") {
         // “上海明天天气怎么样” → 上海；“今天天气” → 不说城市（家里）。
@@ -116,12 +126,20 @@ pub fn remote_call(text: &str, has: &dyn Fn(&str) -> bool) -> Option<ToolCall> {
         }
         return Some(call("message.send", args));
     }
-    if (t.contains("外卖") || t.starts_with('点')) && has("order.place") {
-        let item = ["咖啡", "麻辣烫", "披萨", "奶茶", "面"]
-            .iter()
-            .find(|k| t.contains(*k))
-            .map(|k| k.to_string())
-            .unwrap_or_else(|| "外卖".into());
+    if (t.contains("外卖") || t.starts_with('点') || t.starts_with('订')) && has("order.place")
+    {
+        // “（上次那家：麻辣烫）”是大脑从账本里查出来补在后面的。
+        let last = t
+            .split_once("上次那家：")
+            .map(|(_, b)| b.trim_end_matches(['）', ')']).trim().to_string())
+            .filter(|s| !s.is_empty());
+        let item = last.unwrap_or_else(|| {
+            ["咖啡", "麻辣烫", "披萨", "奶茶", "面"]
+                .iter()
+                .find(|k| t.contains(*k))
+                .map(|k| k.to_string())
+                .unwrap_or_else(|| "外卖".into())
+        });
         return Some(call("order.place", json!({ "item": item })));
     }
     None

@@ -59,7 +59,13 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n).decode("utf-8", "replace")
-        if self.path == "/message":
+        if self.path.startswith("/message"):
+            # 一般 webhook 正文就是消息；Bark 风格是 JSON 的 body
+            if self.headers.get("Content-Type", "").startswith("application/json"):
+                try:
+                    body = json.loads(body).get("body", body)
+                except Exception:
+                    pass
             with open(MSG_LOG, "a") as f:
                 f.write(body + "\n")
             return self._send(200, json.dumps({"ok": True}))

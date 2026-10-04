@@ -163,6 +163,19 @@ impl Store {
         Ok(conn.query_row(&sql, [], row_to_entry).optional()?)
     }
 
+    /// 某个能力最近一件还没撤的事（“上次那家外卖”“那个航班提醒”）。
+    pub fn last_of(&self, capability: &str) -> Result<Option<Entry>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = format!(
+            "{SELECT} WHERE l.capability = ?1 AND l.undo_of IS NULL
+               AND NOT EXISTS (SELECT 1 FROM ledger u WHERE u.undo_of = l.id)
+             ORDER BY l.id DESC LIMIT 1"
+        );
+        Ok(conn
+            .query_row(&sql, params![capability], row_to_entry)
+            .optional()?)
+    }
+
     pub fn get(&self, id: i64) -> Result<Option<Entry>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!("{SELECT} WHERE l.id = ?1");

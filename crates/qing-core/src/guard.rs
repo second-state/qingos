@@ -149,6 +149,16 @@ impl Guard {
         let Some(entry) = self.store.last_effectful()? else {
             return Ok("没有能撤的。".into());
         };
+        self.undo_entry(entry, actor, user).await
+    }
+
+    /// 撤销指定的一件事（“把那个航班提醒取消”）。
+    pub async fn undo_entry(
+        &self,
+        entry: crate::store::Entry,
+        actor: &Principal,
+        user: &Principal,
+    ) -> Result<String> {
         if entry.effect == Effect::Permanent {
             return Ok(format!("「{}」撤不了，已经发出去了。", entry.summary));
         }

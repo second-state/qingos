@@ -70,6 +70,13 @@ args = ["order"]
 memory_mb = 64
 network = true
 
+[[capability]]
+name = "miles"                 # 样板：“用你的账户”这件事本身，每次都要允许
+command = "/bin/qing-cap"
+args = ["miles"]
+memory_mb = 32
+network = true
+
 # 下面两个是真的。
 [[capability]]
 name = "weather"               # Open-Meteo，不要 key

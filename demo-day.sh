@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# 七场景彩排：在开发机上按 demo-day.txt 走一遍“它的一天”，检查每个场景该说的话都说了。
+# 假模型、假外网（image/fakeweb.py 冒充天气和消息通道），不花钱不联网。
+set -uo pipefail
+cd "$(dirname "$0")"
+cargo build --quiet --bin qing
+OUT=image/out; mkdir -p "$OUT"
+MSG_LOG=$OUT/day-messages.log; rm -f "$MSG_LOG"
+MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8767 & WEB=$!
+trap 'kill $WEB 2>/dev/null' EXIT
+sleep 0.5
+LOG=$OUT/day.log
+QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
+QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark \
+  timeout 90 target/debug/qing --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
+
+fail=0
+expect() { if grep -qF -- "$1" "$LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+echo "== 07:00 早上好 → 简报（第一次联网要允许）"
+expect "要联网查天气，允许吗"
+expect "早上好。北京现在晴，二十三度"
+echo "== 07:05 调灯 → 本地闭环"
+expect "灯 → 30%"
+expect "闪"
+echo "== 09:30 航班 → 远端、工具、权限（B 常设）"
+expect "要联网查航班，允许吗"
+expect "下周去东京最早一班C A 一三零二"
+expect "最便宜的两班是M U 五一零二一千四百二十块，C A 一三零二一千六百八十块"
+expect "计时 1800 秒"
+echo "== 09:32 用你的账户 → 最小授权（A 这一次）"
+expect "要用你的航空账户查里程，允许吗"
+expect "你的航空里程有二万三千四百五十。"
+echo "== 12:00 门口有人 → 外设接入"
+expect "script：门口有人"
+expect "◆ 门口有人"
+echo "== 18:00 上次那家 → 本机记忆 + 实体键"
+expect "上次是麻辣烫。"
+expect "点一份麻辣烫并付款，确认吗？按确认键。"
+expect "下单了，麻辣烫"
+echo "== 22:00 回溯、撤销"
+expect "刚才："
+expect "点了麻辣烫，35 分钟到（你按键确认的）"
+expect "已撤销：计时取消了"
+if [ "$fail" = 0 ]; then echo "== 七个场景全过"; rm -f "$LOG" "$MSG_LOG"; else echo "== 有失败，记录在 $LOG" >&2; fi
+exit $fail

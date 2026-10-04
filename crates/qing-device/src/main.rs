@@ -1,7 +1,7 @@
 //! 设备进程 `qing`：灯环和三个按键的终端界面。
 //!
 //! 在开发机上它就是模拟器；在设备上 qing-init 把它接到串口控制台，是同一个程序。
-//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/quit` 退出（设备上就是关机）。
+//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/notice 门口有人` 替外设报事；`/quit` 退出（设备上就是关机）。
 //! `--script 文件` 按脚本回放，用来演示和测试。
 
 use anyhow::{Context, Result};
@@ -262,6 +262,11 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
         "/b" => bus.emit(Event::Button(Button::B)),
         "/c" => bus.emit(Event::Button(Button::C)),
         "/ledger" => print_ledger(store),
+        // 外设报事的替身：`/notice 门口有人`，和门口摄像头从控制台接口报上来的一样。
+        s if s.starts_with("/notice ") => bus.emit(Event::Notice {
+            source: "script".into(),
+            text: s["/notice ".len()..].trim().to_string(),
+        }),
         "/ps" => print_ps(),
         "/net" => match qing_net::current() {
             Some(info) => println!("{DIM}网络：{info}{RESET}"),
@@ -498,6 +503,7 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
+            Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),
             Ok(Event::Near(true)) => println!("  {DIM}◌ 有人走近{RESET}"),
             Ok(Event::Near(false)) => println!("  {DIM}◌ 人走开了{RESET}"),
             Ok(Event::Mute(on)) => {

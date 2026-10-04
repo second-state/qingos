@@ -26,7 +26,7 @@ TOKEN=$TOKEN MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8765 &
 HTTP_PID=$!
 trap 'kill $HTTP_PID $MCU_PID 2>/dev/null' EXIT
 sleep 1
-export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_URL=http://10.0.2.2:8765/geo QING_MESSAGE_URL=http://10.0.2.2:8765/message"
+export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_URL=http://10.0.2.2:8765/geo QING_MESSAGE_URL=http://10.0.2.2:8765/message QING_MESSAGE_KIND=bark"
 
 # 模拟 MCU：连到 QEMU 第二个串口的 socket。两次确认都从它那头按键，不走终端的 /a /b；
 # 最后拨一下静音开关、报一次“有人走近”。

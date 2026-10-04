@@ -9,7 +9,9 @@
 //!   QING_HOME_CITY     没说城市时查哪里
 //!   QING_WEATHER_URL   天气接口的根，默认 https://api.open-meteo.com（测试时指到假服务器）
 //!   QING_GEOCODE_URL   地名接口的根，默认 https://geocoding-api.open-meteo.com
-//!   QING_MESSAGE_URL   消息发到哪：比如 https://ntfy.sh/<你的话题>。没配就发不了
+//!   QING_MESSAGE_URL   消息发到哪：Bark 是 https://api.day.app/<你的 key>，ntfy 是 https://ntfy.sh/<话题>，
+//!                      别的 webhook 给个收 POST 的地址。没配就发不了
+//!   QING_MESSAGE_KIND  bark | ntfy | webhook；不写就按地址猜（api.day.app → bark，ntfy.sh → ntfy）
 //!   QING_MESSAGE_TO    收件人叫什么（念出来用的），默认“你的手机”
 
 use anyhow::{anyhow, bail, Context, Result};
@@ -295,20 +297,43 @@ impl Capability for MessageSend {
             .filter(|v| !v.trim().is_empty())
             .ok_or_else(|| anyhow!("没配消息通道（QING_MESSAGE_URL）"))?;
 
+        let url = url.trim().trim_end_matches('/').to_string();
+        let kind = match env_or("QING_MESSAGE_KIND", "").as_str() {
+            "" => {
+                if url.contains("api.day.app") {
+                    "bark"
+                } else if url.contains("ntfy") {
+                    "ntfy"
+                } else {
+                    "webhook"
+                }
+            }
+            "bark" => "bark",
+            "ntfy" => "ntfy",
+            _ => "webhook",
+        };
         let client = qing_net::http_client()?;
-        let resp = client
-            .post(url.trim())
-            .header("Title", "qing")
-            .header("Content-Type", "text/plain; charset=utf-8")
-            .body(format!("{to}：{text}"))
-            .send()
-            .await?;
+        let req = match kind {
+            // Bark：POST https://api.day.app/<key>，JSON 里 title / body / group。
+            "bark" => client.post(&url).json(&json!({
+                "title": "擎",
+                "body": format!("{to}：{text}"),
+                "group": "qing",
+            })),
+            // ntfy / 一般 webhook：正文就是消息，Title 头给 ntfy 用。
+            _ => client
+                .post(&url)
+                .header("Title", "qing")
+                .header("Content-Type", "text/plain; charset=utf-8")
+                .body(format!("{to}：{text}")),
+        };
+        let resp = req.send().await?;
         let status = resp.status();
         if !status.is_success() {
             bail!("对方回了 {status}");
         }
         Ok(Outcome {
-            result: json!({ "to": to, "text": text, "status": status.as_u16() }),
+            result: json!({ "to": to, "text": text, "via": kind, "status": status.as_u16() }),
             summary: format!("给{to}发了消息：{text}"),
             effect: Effect::Permanent,
         })

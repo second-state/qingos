@@ -61,16 +61,45 @@ fn narrate(v: &Value) -> Option<String> {
             // 这是要念出来的话：航班号拆开念，时间用汉字。
             let no = first["no"].as_str().unwrap_or("");
             let dep = first["dep"].as_str().unwrap_or("");
-            Some(format!(
-                "{}去{}最早一班{}，{}起飞，一共{}班。",
+            let mut s = format!(
+                "{}去{}最早一班{}，{}起飞，一共{}班",
                 r["date"].as_str().unwrap_or("明天"),
                 r["to"].as_str().unwrap_or(""),
                 spoken_flight(no),
                 spoken_time(dep),
                 cn_num(flights.len() as u64)
-            ))
+            );
+            // 最便宜的两班。
+            let mut by_price: Vec<&Value> = flights.iter().collect();
+            by_price.sort_by_key(|f| f["price"].as_u64().unwrap_or(u64::MAX));
+            let cheap: Vec<String> = by_price
+                .iter()
+                .take(2)
+                .map(|f| {
+                    format!(
+                        "{}{}块",
+                        spoken_flight(f["no"].as_str().unwrap_or("")),
+                        cn_num(f["price"].as_u64().unwrap_or(0))
+                    )
+                })
+                .collect();
+            if cheap.len() == 2 {
+                s.push_str(&format!("；最便宜的两班是{}，{}", cheap[0], cheap[1]));
+            }
+            s.push('。');
+            Some(s)
         }
-        "weather.get" => r["spoken"].as_str().map(str::to_string),
+        "weather.get" => {
+            let spoken = r["spoken"].as_str()?;
+            Some(match v["args"]["greeting"].as_str() {
+                Some(g) => format!("{g}。{spoken}"),
+                None => spoken.to_string(),
+            })
+        }
+        "miles.check" => Some(format!(
+            "你的航空里程有{}。",
+            cn_num(r["miles"].as_u64().unwrap_or(0))
+        )),
         "message.send" => Some("发出去了。".into()),
         "order.place" => Some(format!(
             "下单了，{}，大约 {} 分钟到。",
@@ -134,7 +163,23 @@ fn cn_num(n: u64) -> String {
                 cn_num(n % 10)
             }
         ),
+        100..=999 => cn_big(n, 100, "百"),
+        1000..=9999 => cn_big(n, 1000, "千"),
+        10000..=99_999_999 => cn_big(n, 10000, "万"),
         _ => n.to_string(),
+    }
+}
+
+/// 一千四百二十、二万三千四百五十、三百零五。
+fn cn_big(n: u64, unit: u64, name: &str) -> String {
+    let head = cn_num(n / unit);
+    let rest = n % unit;
+    if rest == 0 {
+        format!("{head}{name}")
+    } else if rest < unit / 10 {
+        format!("{head}{name}零{}", cn_num(rest))
+    } else {
+        format!("{head}{name}{}", cn_num(rest))
     }
 }
 
@@ -196,5 +241,22 @@ mod tests {
         assert_eq!(spoken_time("08:05"), "八点零五分");
         assert_eq!(spoken_time("13:20"), "十三点二十分");
         assert_eq!(spoken_flight("CA1302"), "C A 一三零二");
+        assert_eq!(cn_num(1420), "一千四百二十");
+        assert_eq!(cn_num(23450), "二万三千四百五十");
+        assert_eq!(cn_num(305), "三百零五");
+        assert_eq!(cn_num(1000), "一千");
+    }
+
+    #[test]
+    fn greeting_is_a_briefing() {
+        let c = route("早上好", &all).unwrap();
+        assert_eq!(c.name, "weather.get");
+        assert_eq!(c.args["greeting"], "早上好");
+        let c = route("订一份上次那家的外卖（上次那家：麻辣烫）", &all).unwrap();
+        assert_eq!(c.name, "order.place");
+        assert_eq!(c.args["item"], "麻辣烫");
+        let c = route("帮我查一下下周去东京的航班，选两个最便宜的", &all).unwrap();
+        assert_eq!(c.args["to"], "东京");
+        assert_eq!(c.args["date"], "下周");
     }
 }

@@ -23,6 +23,8 @@ jobs:
           key: sherpa-${{ hashFiles('image/sherpa/build.sh') }}
       - run: '[ -d image/out/sherpa/lib ] || image/sherpa/build.sh'
       - run: cargo test
+      - name: 七场景彩排（开发机模式，假模型假外网）
+        run: ./demo-day.sh
       - run: image/build.sh
       - run: KEEP=1 SMOKE_TLS=1 image/smoke.sh
       - if: always()

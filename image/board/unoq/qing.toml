@@ -38,6 +38,10 @@ serial = "/dev/ttyMSM1"
 baud = 115200
 near_cm = 80
 
+[screen]
+enabled = true                        # 板子上现在没有 /dev/dri（屏要 msm drm，上板再开），起不来就不画；QEMU virt 里有
+device = "/dev/dri/card0"
+
 [console]
 enabled = true
 listen = "0.0.0.0:80"

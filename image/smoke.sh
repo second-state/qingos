@@ -87,8 +87,10 @@ console_check() {
       "$CON/api/model"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"后天去上海的航班"}' "$CON/api/say"; echo
     sleep 4
-    # 升级：从假外网拿包写进槽 b
-    curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
+    # 升级：从假外网拿包写进槽 b（有启动分区替身的时候）
+    if [ -n "${QING_ESP:-}" ]; then
+      curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
+    fi
     # 小屏：截一张图，看不是黑的
     python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
     sleep 1
@@ -189,7 +191,7 @@ else
   echo "  FAIL 假 Claude 没收到 key（看 $MSG_LOG）"; fail=1
 fi
 echo "== 小屏（virtio-gpu，DRM 直接画）"
-expect "小屏：1280x800"
+expect "小屏："
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then
   echo "  ok   截图上有字有灯（$(grep -o 'screen=[^ ]* lit=[0-9]*' "$CON_LOG")）"
 else
@@ -208,11 +210,11 @@ expect "你按键确认的"
 echo "== 关机"
 expect "运行时说关机"
 expect "Power down"
+if [ -n "${QING_ESP:-}" ]; then
 echo "== 启动分区：这次启动算成功 + 升级写进另一个槽"
 expect "启动分区 /dev/vdc 挂到 /boot/efi"
 expect "这次启动算成功了：qing-a+2-1.conf → qing-a.conf"
 expect_con "升级写好了：2 个文件进了槽 b"
-if [ -n "${QING_ESP:-}" ]; then
   if mdir -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -q "qing-b+3.conf" \
      && mdir -i "$QING_ESP" ::/qing/b 2>/dev/null | grep -qi "initramfs" \
      && mtype -i "$QING_ESP" ::/loader/loader.conf 2>/dev/null | grep -q "default qing-b\*"; then

@@ -137,6 +137,7 @@ fn own_devices() {
 /// 1. 状态盘上的文件 /var/qing/qing-data.squashfs（板子上的正路：一个分区装下所有东西，升级也能带它）
 /// 2. QEMU 的第一块虚拟盘 /dev/vda
 /// 3. U 盘（整盘或第一个分区）——要等 USB 枚举，最多等四秒
+///
 /// 都没有就算了，只能打字。
 fn mount_data_disk() {
     const DISKS: [&str; 3] = ["/dev/vda", "/dev/sda1", "/dev/sda"];

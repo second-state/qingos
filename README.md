@@ -39,7 +39,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3
 ```
 
-`/net` 看网络，`/resolve <名字>`、`/fetch <网址>` 走设备自己的网络栈。
+`/net` 看网络，`/resolve <名字>`、`/fetch <网址>` 走设备自己的网络栈。联上网之后它在局域网里叫 `qing.local`（自己应答 mDNS，百来行），手机浏览器直接开 `http://qing.local/`。
 
 ### 语音
 

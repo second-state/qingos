@@ -68,7 +68,7 @@ lsblk
 |---|---|---|
 | 内核起来、串口有输出 | `[init] ... 开机 x 秒` | 配置或设备树的事：换回出厂的 dtb（启动项里 `devicetree /dtb/qcom/qrb2210-arduino-imola.dtb`）试试 |
 | USB 网卡拿到地址 | `联网：eth0 ...` | `/net`；网卡芯片不在 kernel.config 的列表里就加上 |
-| 控制台 | 手机开 `http://<地址>/`，口令在串口上 | — |
+| 控制台 | 手机开 `http://qing.local/`（mDNS）或 `http://<地址>/`，口令出厂配置里固定是 1234 | 手机不认 `.local` 就去路由器上找地址 |
 | MCU 那条线 | 烧好固件，`桥：/dev/ttyMSM1`，`MCU 在线` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
 | USB 声卡 | `感官进程：pid ...`，说「你好小擎」 | 要先交叉编 sherpa-onnx（`image/sherpa/build.sh` 的 aarch64 版，待做）；没有就退回打字 |
 | 语音模型 | 放在 U 盘上的 `qing-data.squashfs`（init 会试 `/dev/sda`） | — |

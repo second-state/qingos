@@ -32,6 +32,8 @@ pub struct NetCfg {
     pub dhcp: bool,
     /// 开机联网最多等多久。
     pub timeout_secs: u64,
+    /// 在局域网里叫什么：手机浏览器开 http://<mdns>.local/ 就是控制台。空着就不应答。
+    pub mdns: String,
 }
 
 impl Default for NetCfg {
@@ -39,6 +41,7 @@ impl Default for NetCfg {
         NetCfg {
             dhcp: false,
             timeout_secs: 15,
+            mdns: "qing".into(),
         }
     }
 }

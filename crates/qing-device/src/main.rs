@@ -70,7 +70,16 @@ async fn main() -> Result<()> {
     // 先联网：能力进程要靠它拿 DNS。
     if cfg.net.dhcp {
         match qing_net::bring_up(Duration::from_secs(cfg.net.timeout_secs)).await {
-            Ok(info) => println!("{DIM}联网：{info}{RESET}"),
+            Ok(info) => {
+                println!("{DIM}联网：{info}{RESET}");
+                // 局域网里叫得出名字：http://qing.local/
+                if !cfg.net.mdns.trim().is_empty() {
+                    match qing_net::mdns::start(cfg.net.mdns.trim(), info.ip) {
+                        Ok(()) => println!("{DIM}局域网名字：{}.local{RESET}", cfg.net.mdns.trim()),
+                        Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
+                    }
+                }
+            }
             Err(e) => println!("{DIM}没联上网：{e}（先离线跑）{RESET}"),
         }
     }

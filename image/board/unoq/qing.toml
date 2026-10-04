@@ -21,6 +21,7 @@ path = "/var/qing/qing.db"            # 状态盘（卷标 qing-state 的 ext4�
 [net]
 dhcp = true                           # USB 有线网卡（AX88179 / RTL8152 / CDC）；Wi‑Fi 下一步
 timeout_secs = 20
+mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台，不用找 IP
 
 [senses]
 enabled = true                        # 没有 /bin/qing-sense（还没交叉编 sherpa）就自动退回打字
@@ -45,7 +46,7 @@ device = "/dev/dri/card0"
 [console]
 enabled = true
 listen = "0.0.0.0:80"
-code = ""                             # 开机随机；串口上印，问它“口令是多少”也会念
+code = "1234"                         # 上板调试期间固定：没接串口、语音还没通的时候也进得去。稳了改成 ""（开机随机）
 keys = true                           # Modulino 按键接好之后改成 false
 
 # 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。

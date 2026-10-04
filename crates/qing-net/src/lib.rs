@@ -10,6 +10,7 @@
 pub mod dhcp;
 pub mod dns;
 pub mod ifconfig;
+pub mod mdns;
 
 use anyhow::{anyhow, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

@@ -344,7 +344,11 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
             Ok(p) => {
                 eprintln!(
                     "[sense] {} 用 {rate} Hz × {ch} 声道",
-                    if dir == Direction::Capture { "采集" } else { "播放" }
+                    if dir == Direction::Capture {
+                        "采集"
+                    } else {
+                        "播放"
+                    }
                 );
                 return Ok(p);
             }

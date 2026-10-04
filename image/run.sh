@@ -12,20 +12,34 @@ OUT=image/out
 ARCH=${ARCH:-x86_64}
 
 case "$ARCH" in
-  x86_64)  QEMU=qemu-system-x86_64;  MACHINE="-M q35 -cpu max" ; CONSOLE=ttyS0 ;;
-  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt -cpu cortex-a53" ; CONSOLE=ttyAMA0 ;;
+  x86_64)  QEMU=qemu-system-x86_64;  MACHINE="-M q35" ; CONSOLE=ttyS0 ;;
+  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0 ;;
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
 if [ -e /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
-  MACHINE="$MACHINE -enable-kvm"
+  MACHINE="$MACHINE -enable-kvm -cpu host"
+elif [ "$ARCH" = x86_64 ]; then
+  # 没有 KVM 时别给 AVX：TCG 模拟 AVX/AVX-512 慢到语音合成像死了一样；SSE4 的 Nehalem 正常。
+  MACHINE="$MACHINE -cpu ${CPU:-Nehalem}"
+else
+  MACHINE="$MACHINE -cpu cortex-a53"
 fi
 
+EXTRA=()
+# 数据盘：模型。
+[ -f "$OUT/qing-data.squashfs" ] && EXTRA+=(-drive "file=$OUT/qing-data.squashfs,if=virtio,format=raw,readonly=on")
+# 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
+EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
+# 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风。
+APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}"
+
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
-exec $QEMU $MACHINE -m 256M -smp 2 \
+exec $QEMU $MACHINE -m "${MEM:-1536M}" -smp 2 \
   -nic user,model=virtio-net-pci \
+  "${EXTRA[@]}" \
   -nographic -no-reboot \
   -kernel "$OUT/vmlinuz" \
   -initrd "$OUT/initramfs.cpio.gz" \
-  -append "console=$CONSOLE,115200 quiet loglevel=3 panic=5 init=/init" \
+  -append "$APPEND" \
   "$@"

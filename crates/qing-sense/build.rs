@@ -1,0 +1,25 @@
+//! 做镜像时（crt-static）整个程序要静态链接。sherpa-rs-sys 会要求动态链接 libstdc++，
+//! 镜像里没有 libstdc++.so，进程根本起不来。办法：放一个只有 libstdc++.a 的目录在搜索路径
+//! 前面，链接器在那儿找不到 .so 就会用 .a。
+fn main() {
+    let features = std::env::var("CARGO_CFG_TARGET_FEATURE").unwrap_or_default();
+    if !features.split(',').any(|f| f == "crt-static") {
+        return;
+    }
+    let cc = std::env::var("CC").unwrap_or_else(|_| "cc".into());
+    let out = std::process::Command::new(&cc)
+        .arg("-print-file-name=libstdc++.a")
+        .output()
+        .expect("找不到 C 编译器");
+    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !path.contains('/') {
+        println!("cargo:warning=找不到 libstdc++.a，感官进程会是动态链接的");
+        return;
+    }
+    let dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("static-stdcxx");
+    std::fs::create_dir_all(&dir).unwrap();
+    let link = dir.join("libstdc++.a");
+    let _ = std::fs::remove_file(&link);
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    println!("cargo:rustc-link-search=native={}", dir.display());
+}

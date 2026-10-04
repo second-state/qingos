@@ -900,6 +900,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hound",
+ "libc",
  "serde_json",
  "sherpa-rs",
  "sherpa-rs-sys",

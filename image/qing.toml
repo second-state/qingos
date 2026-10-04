@@ -13,7 +13,7 @@ model = "claude-haiku-4-5-20251001"
 api_key_file = "/etc/qing/model.key"
 
 [guard]
-confirm_timeout_secs = 30
+confirm_timeout_secs = 45     # 问题念完之后等按键多久
 
 [storage]
 path = "/var/qing/qing.db"
@@ -21,6 +21,15 @@ path = "/var/qing/qing.db"
 [net]
 dhcp = true          # 第一块网卡用 DHCP；拿到的 DNS 也给要上网的能力进程
 timeout_secs = 15
+
+[senses]
+enabled = true                       # 耳朵和嘴：qing-sense，被隔离，没有网络
+command = "/bin/qing-sense"
+models = "/usr/share/qing/models"    # 数据盘（squashfs）
+alsa = "auto"                        # 第一块声卡；QEMU 里是 virtio-snd，板子上是 USB 声卡
+keywords = ["n ǐ h ǎo x iǎo q íng @你好小擎"]
+tts = "vits-icefall-zh-aishell3"      # 虚拟机和慢机器用这个快的；板子上试 vits-melo-tts-zh_en
+memory_mb = 1536
 
 # 能力进程：由运行时起，各自一个 Linux 用户，cgroup 限内存；不要网络的看不到网卡。
 [[capability]]

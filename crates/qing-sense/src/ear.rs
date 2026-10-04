@@ -64,6 +64,8 @@ pub struct Ear {
     deadline: u64,
     /// 听的时候留一份最近的音频：VAD 切出来的段会掉开头的辅音，补回去。
     recent: Vec<f32>,
+    /// 嘴正在说话。
+    speaking: bool,
     _keywords_file: tempfile::TempPath,
 }
 
@@ -127,12 +129,18 @@ impl Ear {
             clock: 0,
             deadline: 0,
             recent: Vec::new(),
+            speaking: false,
             _keywords_file: keywords_file,
         })
     }
 
     pub fn is_listening(&self) -> bool {
         self.state == State::Listening
+    }
+
+    /// 嘴在说话的时候：只听唤醒词，不断句、不识别（没有回声消除，别听自己）。
+    pub fn set_speaking(&mut self, speaking: bool) {
+        self.speaking = speaking;
     }
 
     /// 不断句，整段直接识别。调试和测试用。
@@ -155,6 +163,13 @@ impl Ear {
         self.clock += samples.len() as u64;
         match self.state {
             State::Idle => {
+                if let Some(kw) = self.kws.push(samples) {
+                    out.push(EarEvent::Wake(kw));
+                    self.enter_listening();
+                }
+            }
+            State::Listening if self.speaking => {
+                // 自己在说话：只看有没有人叫名字来打断。
                 if let Some(kw) = self.kws.push(samples) {
                     out.push(EarEvent::Wake(kw));
                     self.enter_listening();

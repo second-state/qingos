@@ -193,6 +193,8 @@ pub struct SensesCfg {
     pub out_dir: Option<String>,
     /// ALSA 设备，比如 `hw:0,0`。
     pub alsa: Option<String>,
+    /// 合成模型目录名；空着自动挑（有 MeloTTS 用 MeloTTS）。慢机器用 vits-icefall-zh-aishell3。
+    pub tts: Option<String>,
     pub uid: u32,
     pub memory_mb: u64,
 }
@@ -207,6 +209,7 @@ impl Default for SensesCfg {
             wav: None,
             out_dir: None,
             alsa: None,
+            tts: None,
             uid: 1010,
             memory_mb: 1536,
         }

@@ -16,12 +16,16 @@ use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{dup2, sethostname, sync, Pid};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::AsRawFd;
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 const RUNTIME: &str = "/bin/qing";
 const HOSTNAME: &str = "qing";
+const DATA_DIR: &str = "/usr/share/qing";
+/// 感官进程的用户，和 qing.toml 里 [senses].uid 的默认值一致。
+const SENSES_UID: u32 = 1010;
 
 fn main() {
     let t0 = Instant::now();
@@ -31,6 +35,8 @@ fn main() {
     }
 
     mounts();
+    mount_data_disk();
+    own_devices();
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
     say(&format!(
@@ -93,6 +99,46 @@ fn mounts() {
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
         Some("mode=0620"),
     );
+}
+
+/// 声卡给感官进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
+fn own_devices() {
+    use std::os::unix::fs::{chown, PermissionsExt};
+    let Ok(dir) = fs::read_dir("/dev/snd") else {
+        return;
+    };
+    for e in dir.flatten() {
+        let p = e.path();
+        let _ = chown(&p, Some(SENSES_UID), Some(SENSES_UID));
+        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+    }
+}
+
+/// 数据盘：第一块虚拟盘 / 板子上的分区，squashfs，只读，放模型。没有就算了。
+fn mount_data_disk() {
+    const DISKS: [&str; 3] = ["/dev/vda", "/dev/mmcblk0p3", "/dev/sda"];
+    let _ = fs::create_dir_all(DATA_DIR);
+    for _ in 0..20 {
+        for dev in DISKS {
+            if !Path::new(dev).exists() {
+                continue;
+            }
+            match mount(
+                Some(dev),
+                DATA_DIR,
+                Some("squashfs"),
+                MsFlags::MS_RDONLY,
+                None::<&str>,
+            ) {
+                Ok(()) => {
+                    say(&format!("数据盘 {dev} 挂到 {DATA_DIR}"));
+                    return;
+                }
+                Err(e) => say(&format!("{dev} 挂不上：{e}")),
+            }
+        }
+        sleep(Duration::from_millis(50));
+    }
 }
 
 /// 把 0/1/2 接到 /dev/console。内核给 init 开的可能是空的。

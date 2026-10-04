@@ -47,6 +47,15 @@ async fn main() -> Result<()> {
     if let Some(db) = args.db {
         cfg.storage.path = db;
     }
+    // 测试钩子：内核命令行 qing.mic=<wav> 用一个文件当麦克风。
+    if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
+        if let Some(v) = cmdline
+            .split_whitespace()
+            .find_map(|kv| kv.strip_prefix("qing.mic="))
+        {
+            cfg.senses.wav = Some(v.to_string());
+        }
+    }
 
     // 先联网：能力进程要靠它拿 DNS。
     if cfg.net.dhcp {

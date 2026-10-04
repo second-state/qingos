@@ -6,6 +6,7 @@
 //!
 //! 全在本机跑，音频一个字节都不出门。模型是 sherpa-onnx 的。
 
+pub mod alsa;
 pub mod ear;
 pub mod mouth;
 pub mod wav;
@@ -16,13 +17,20 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone)]
 pub struct Models {
     pub root: PathBuf,
+    /// 合成模型的目录名；空着就自动挑。
+    pub tts_name: Option<String>,
 }
 
 impl Models {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Models {
             root: root.as_ref().to_path_buf(),
+            tts_name: None,
         }
+    }
+    pub fn with_tts(mut self, name: Option<String>) -> Self {
+        self.tts_name = name.filter(|n| !n.is_empty());
+        self
     }
     pub fn kws(&self) -> PathBuf {
         self.root
@@ -35,8 +43,12 @@ impl Models {
         self.root
             .join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17")
     }
-    /// 合成模型：有 MeloTTS 用 MeloTTS（自然得多，44.1 kHz），没有退回 aishell3。
+    /// 合成模型：指定了就用指定的；否则有 MeloTTS 用 MeloTTS（自然得多，44.1 kHz，但慢），
+    /// 没有退回 aishell3（8 kHz，快，慢机器和虚拟机用它）。
     pub fn tts(&self) -> PathBuf {
+        if let Some(n) = &self.tts_name {
+            return self.root.join(n);
+        }
         let melo = self.root.join("vits-melo-tts-zh_en");
         if melo.exists() {
             melo

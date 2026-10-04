@@ -39,6 +39,10 @@ impl SenseProcess {
             args.push("--alsa".into());
             args.push(a.clone());
         }
+        if let Some(t) = &cfg.tts {
+            args.push("--tts".into());
+            args.push(t.clone());
+        }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "sense".into(),
             command: cfg.command.clone(),
@@ -79,9 +83,26 @@ impl SenseProcess {
                         Some("sleep") => bus.emit(Event::Sleep),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[sense] {}", v["what"]),
+                        Some("saying") => eprintln!("[sense] 开始合成 {} 个字", v["chars"]),
+                        Some("synth") => eprintln!(
+                            "[sense] 合成 {:.1} 秒的话用了 {} 毫秒",
+                            v["secs"].as_f64().unwrap_or(0.0),
+                            v["took_ms"]
+                        ),
+                        Some("played") => eprintln!(
+                            "[sense] 放完 {:.1} 秒，用了 {} 毫秒",
+                            v["secs"].as_f64().unwrap_or(0.0),
+                            v["took_ms"]
+                        ),
+                        Some("ready") => eprintln!(
+                            "[sense] 就绪：麦克风 {}，音箱 {}",
+                            v["mic"].as_str().unwrap_or("?"),
+                            v["speaker"].as_str().unwrap_or("?")
+                        ),
                         _ => {}
                     }
                 }
+                eprintln!("[sense] 感官进程退出了");
             });
         }
         // 总线上的：给它。

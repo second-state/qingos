@@ -171,11 +171,13 @@ impl Guard {
         Ok(format!("已撤销：{msg}"))
     }
 
-    /// 等人按键。嘴上说“好”不算；说“算了”算取消。
+    /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     async fn wait_key(&self, rx: &mut Receiver<Event>) -> Key {
-        let deadline = Instant::now() + self.timeout;
+        // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
+        let mut deadline = Instant::now() + self.timeout * 2;
         loop {
             match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(Event::Said)) => deadline = Instant::now() + self.timeout,
                 Err(_) => return Key::Cancel("没等到你按键，先不做了。"),
                 Ok(Err(RecvError::Closed)) => return Key::Cancel("好，不做。"),
                 Ok(Err(RecvError::Lagged(_))) => continue,

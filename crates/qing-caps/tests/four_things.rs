@@ -39,7 +39,7 @@ fn says(evs: &[Event]) -> Vec<String> {
 async fn four_things() {
     let mut cfg = Config::default();
     cfg.storage.path = ":memory:".into();
-    cfg.guard.confirm_timeout_secs = 2;
+    cfg.guard.confirm_timeout_secs = 1;
 
     let bus = Bus::new();
     let registry = qing_caps::standard(&bus);

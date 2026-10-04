@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "擎 · 感官进程：唤醒词、断句、识别、合成（sherpa-onnx），音频不出门"
+build = "build.rs"
 
 [[bin]]
 name = "qing-sense"
@@ -15,3 +16,4 @@ sherpa-rs-sys = { version = "0.6.8", default-features = false, features = ["stat
 serde_json.workspace = true
 anyhow.workspace = true
 hound = "3"
+libc = "0.2"

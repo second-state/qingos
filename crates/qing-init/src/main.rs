@@ -337,17 +337,68 @@ fn attach_console() -> File {
     console
 }
 
+/// 运行时说的话也留一份在 /run/qing.log（内存里），控制台页面能看——板子上没接串口的时候靠这个。
+const LOG_FILE: &str = "/run/qing.log";
+const LOG_CAP: u64 = 256 * 1024;
+
 fn spawn_runtime(console: &File) -> std::io::Result<std::process::Child> {
-    Command::new(RUNTIME)
+    let mut child = Command::new(RUNTIME)
         .arg("--config")
         .arg("/etc/qing.toml")
         .env_clear()
         .env("PATH", "/bin")
         .env("QING_BOOT", "1")
         .stdin(Stdio::from(console.try_clone()?))
-        .stdout(Stdio::from(console.try_clone()?))
-        .stderr(Stdio::from(console.try_clone()?))
-        .spawn()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // 两条管子各一个线程：原样写到控制台，再追加到日志文件。
+    for pipe in [
+        child
+            .stdout
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let mut out = console.try_clone()?;
+        std::thread::spawn(move || tee(pipe, &mut out));
+    }
+    Ok(child)
+}
+
+fn tee(mut from: Box<dyn std::io::Read + Send>, console: &mut File) {
+    use std::io::{Read, Write};
+    let mut buf = [0u8; 4096];
+    loop {
+        let n = match from.read(&mut buf) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => n,
+        };
+        let _ = console.write_all(&buf[..n]);
+        append_log(&buf[..n]);
+    }
+}
+
+fn append_log(bytes: &[u8]) {
+    use std::io::Write;
+    // 太大了就砍一半：留后面的。
+    if let Ok(meta) = fs::metadata(LOG_FILE) {
+        if meta.len() > LOG_CAP {
+            if let Ok(all) = fs::read(LOG_FILE) {
+                let keep = &all[all.len() / 2..];
+                let _ = fs::write(LOG_FILE, keep);
+            }
+        }
+    }
+    if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(LOG_FILE) {
+        let _ = f.write_all(bytes);
+    }
 }
 
 enum Exit {
@@ -399,4 +450,5 @@ fn uptime() -> Option<f64> {
 
 fn say(msg: &str) {
     println!("[init] {msg}");
+    append_log(format!("[init] {msg}\n").as_bytes());
 }

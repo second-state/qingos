@@ -91,6 +91,7 @@ console_check() {
     if [ -n "${QING_ESP:-}" ]; then
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
     fi
+    curl -s -H "X-Qing-Code: $code" "$CON/api/syslog" | head -c 30000; echo
     # 小屏：截一张图，看不是黑的
     python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
     sleep 1
@@ -190,6 +191,9 @@ if grep -q "claude key=sk-smoke-test-key version=2023-06-01" "$MSG_LOG"; then
 else
   echo "  FAIL 假 Claude 没收到 key（看 $MSG_LOG）"; fail=1
 fi
+echo "== 日志从控制台也看得到（板子上没串口就靠它）"
+expect_con "[init] qing-init · PID 1"
+expect_con "Linux version"
 echo "== 小屏（virtio-gpu，DRM 直接画）"
 expect "小屏："
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then

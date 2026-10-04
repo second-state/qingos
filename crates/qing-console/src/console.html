@@ -134,6 +134,9 @@ th { color: var(--dim); font-weight: 600; }
   <h2>进程</h2>
   <div class="card"><table id="procs"><thead><tr><th>种类</th><th>名字</th><th>pid</th><th>隔离</th><th>网络</th></tr></thead><tbody></tbody></table></div>
 
+  <h2>日志 <button id="logBtn" style="font-size:12px;padding:2px 8px">看</button></h2>
+  <div class="card" id="syslogCard" hidden><pre id="syslog" style="font-size:12px;white-space:pre-wrap;max-height:360px;overflow:auto;margin:0"></pre></div>
+
   <h2>记住的事</h2>
   <div class="card"><table id="facts"><tbody></tbody></table></div>
 </main>
@@ -251,6 +254,11 @@ $('#otaBtn').onclick = async () => {
   const r = await api('/api/ota', {url});
   $('#otaHint').textContent = r.ok ? r.message + '。点「重启」试新的。' : r.error;
   $('#otaBtn').disabled = false;
+};
+$('#logBtn').onclick = async () => {
+  const l = await api('/api/syslog');
+  $('#syslogCard').hidden = false;
+  $('#syslog').textContent = '── init 和运行时 ──\n' + l.runtime + '\n\n── 内核 ──\n' + l.kernel;
 };
 let rebootArmed = 0;
 $('#rebootBtn').onclick = async () => {

@@ -173,6 +173,17 @@ fn button_name(b: Button) -> &'static str {
     }
 }
 
+/// 内核的日志：klogctl(SYSLOG_ACTION_READ_ALL)。不是 root 就空。
+fn dmesg() -> String {
+    let mut buf = vec![0u8; 64 * 1024];
+    // SAFETY: 标准调用，缓冲区是我们的。
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).to_string()
+}
+
 fn chrono_now() -> String {
     // 不拉 chrono 进来：秒级时间戳够页面排序用。
     let d = std::time::SystemTime::now()
@@ -262,6 +273,19 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         ("GET", "/api/facts") => {
             let f = inner.deps.store.facts().unwrap_or_default();
             Response::json(json!(f)).write(&mut sock).await
+        }
+        ("GET", "/api/syslog") => {
+            // 开机以来 init 和运行时说的话（/run/qing.log）加内核的（dmesg）。板子上没串口就看这个。
+            let runtime = std::fs::read_to_string("/run/qing.log").unwrap_or_default();
+            let tail = |s: &str, n: usize| -> String {
+                let lines: Vec<&str> = s.lines().collect();
+                let start = lines.len().saturating_sub(n);
+                lines[start..].join("\n")
+            };
+            let kernel = dmesg();
+            Response::json(json!({ "runtime": tail(&runtime, 300), "kernel": tail(&kernel, 300) }))
+                .write(&mut sock)
+                .await
         }
         ("GET", "/api/log") => {
             let v: Vec<Value> = inner.live.lock().unwrap().recent.iter().cloned().collect();

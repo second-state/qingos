@@ -136,7 +136,7 @@ cargo test                                                  # 单元测试 + 四
   ◆ 刚才：灯 → 30%；查了明天去北京的航班，3 班；点了咖啡，35 分钟到（你按键确认的）。
 ```
 
-模型默认是假的（几条规则，不联网）。换真模型：`export QING_MODEL_KEY=...`，`qing.toml` 里 `backend = "anthropic"`（Claude）或 `"openai"`（OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口）。做镜像时 `QING_MODEL_KEY=... image/build.sh`，key 进 `/etc/qing/model.key`，设备开机就用真模型。
+模型默认是假的（几条规则，不联网）。换真模型：`export QING_MODEL_KEY=...`，`qing.toml` 里 `backend = "anthropic"`（Claude）或 `"openai"`（OpenAI、DeepSeek、Qwen、本地 Ollama 都走这一个接口）；设备上在控制台「模型」里选、填 key，key 只进状态盘。做镜像时 `QING_MODEL_KEY=... image/build.sh` 也行，key 进 `/etc/qing/model.key`，开机放进状态盘。真模型那条路在验收里用一个假的 Claude（`image/fakeweb.py` 里几十行，Messages API 的样子）走了一遍：控制台换后端填 key → 请求带着 key 打过去 → 要工具 → 给结果 → 说话。
 
 ## 怎么分的
 

@@ -81,6 +81,12 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
     curl -s "$CON/" | grep -c '<title>擎'
+    # 真模型的路：控制台里换成 anthropic 后端、填 key（指到宿主机上假的 Claude），再说一句航班
+    curl -s -H "X-Qing-Code: $code" -X POST \
+      -d '{"backend":"anthropic","model":"claude-haiku-4-5-20251001","base_url":"http://10.0.2.2:8765/anthropic","key":"sk-smoke-test-key"}' \
+      "$CON/api/model"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"后天去上海的航班"}' "$CON/api/say"; echo
+    sleep 4
     # 小屏：截一张图，看不是黑的
     python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
     sleep 1
@@ -171,6 +177,14 @@ expect_con '"name":"light"'
 expect_con '"summary":"灯 → 50%"'
 expect_con '"capability":"flight.search"'
 expect "灯 → 50%"
+echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"
+expect_con '"model":"anthropic:claude-haiku-4-5-20251001"'
+expect "（假的 Claude）查了后天去上海的航班，3 班。"
+if grep -q "claude key=sk-smoke-test-key version=2023-06-01" "$MSG_LOG"; then
+  echo "  ok   key 和版本头都传到了"
+else
+  echo "  FAIL 假 Claude 没收到 key（看 $MSG_LOG）"; fail=1
+fi
 echo "== 小屏（virtio-gpu，DRM 直接画）"
 expect "小屏：1280x800"
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then

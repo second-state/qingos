@@ -5,6 +5,8 @@
   GET  /geo/v1/search?name=X      假的 Open-Meteo 地名接口：北京、上海认识，别的说不认识
   GET  /weather/v1/forecast?...   假的 Open-Meteo 天气：永远晴，二十三度
   POST /message                   收消息：正文追加到 MSG_LOG，回 200
+  POST /anthropic/v1/messages     假的 Claude（Messages API 的样子）：说航班就调 flight.search，
+                                  拿到工具结果就说一句话；x-api-key 记到 MSG_LOG 里，验 key 真的传到了
 
   python3 image/fakeweb.py 8765
 """
@@ -59,6 +61,8 @@ class H(BaseHTTPRequestHandler):
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n).decode("utf-8", "replace")
+        if self.path == "/anthropic/v1/messages":
+            return self._claude(body)
         if self.path.startswith("/message"):
             # 一般 webhook 正文就是消息；Bark 风格是 JSON 的 body
             if self.headers.get("Content-Type", "").startswith("application/json"):
@@ -70,6 +74,39 @@ class H(BaseHTTPRequestHandler):
                 f.write(body + "\n")
             return self._send(200, json.dumps({"ok": True}))
         return self._send(404, "not here\n", "text/plain")
+
+    def _claude(self, body):
+        """像 Claude 一样回：先要工具，再说话。只认航班，别的说不会。"""
+        key = self.headers.get("x-api-key", "")
+        with open(MSG_LOG, "a") as f:
+            f.write(f"claude key={key} version={self.headers.get('anthropic-version','')}\n")
+        try:
+            req = json.loads(body)
+        except Exception:
+            return self._send(400, json.dumps({"error": "bad json"}))
+        msgs = req.get("messages", [])
+        tools = [t.get("name") for t in req.get("tools", [])]
+        last = msgs[-1] if msgs else {}
+        content = last.get("content")
+        # 工具结果回来了：念一句
+        if isinstance(content, list) and any(c.get("type") == "tool_result" for c in content):
+            res = next(c for c in content if c.get("type") == "tool_result")
+            try:
+                r = json.loads(res.get("content", "{}"))
+            except Exception:
+                r = {}
+            summary = r.get("summary", "")
+            text = f"（假的 Claude）{summary}。"
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
+        user = content if isinstance(content, str) else ""
+        if "航班" in user and "flight.search" in tools:
+            to = "上海" if "上海" in user else "北京"
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_fake1", "name": "flight.search", "input": {"to": to, "date": "后天"}}],
+                "stop_reason": "tool_use"}))
+        return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+            "content": [{"type": "text", "text": "（假的 Claude）这个我不会。"}], "stop_reason": "end_turn"}))
 
 
 if __name__ == "__main__":

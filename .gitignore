@@ -5,3 +5,4 @@
 *.db-shm
 .env
 image/out/
+image/out/test/

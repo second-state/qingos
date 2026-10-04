@@ -86,7 +86,7 @@ impl Guard {
                 };
                 if !granted {
                     self.presence.ask(format!(
-                        "要用「{}」，允许吗？按 A 这一次，B 以后都行，C 不行。",
+                        "要{}，允许吗？按确认键是这一次，常设键是以后都行，取消键是不行。",
                         spec.description
                     ));
                     let standing = match self.wait_key(rx).await {
@@ -182,7 +182,10 @@ impl Guard {
                 Ok(Ok(Event::Button(Button::A))) => return Key::A,
                 Ok(Ok(Event::Button(Button::B))) => return Key::B,
                 Ok(Ok(Event::Button(Button::C))) => return Key::Cancel("好，不做。"),
-                Ok(Ok(Event::Quit)) => return Key::Cancel("好，不做。"),
+                Ok(Ok(Event::Quit)) => {
+                    self.presence.quit();
+                    return Key::Cancel("好，不做。");
+                }
                 Ok(Ok(Event::Heard(t))) => {
                     if is_no(&t) {
                         return Key::Cancel("好，不做。");

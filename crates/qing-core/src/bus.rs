@@ -5,8 +5,16 @@ use tokio::sync::broadcast;
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// 感官听到名字了（或者按了说话键）。里面是唤醒词或“按键”。
+    Wake(String),
     /// 感官听到了一句话（已经是文字）。
     Heard(String),
+    /// 追问窗口过了，耳朵回去只听名字。
+    Sleep,
+    /// 嘴说完了。
+    Said,
+    /// 闭嘴：人打断了。
+    Hush,
     /// 有人按了实体键。
     Button(Button),
     /// 灯环该变成什么样。

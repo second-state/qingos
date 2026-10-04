@@ -13,6 +13,7 @@ pub struct Config {
     pub guard: GuardCfg,
     pub storage: Storage,
     pub net: NetCfg,
+    pub senses: SensesCfg,
     /// 能力进程。空着就把样板能力放在核心进程里跑（开发机方便）。
     #[serde(rename = "capability")]
     pub capabilities: Vec<CapProcess>,
@@ -172,6 +173,42 @@ impl Config {
             Self::load(path)
         } else {
             Ok(Self::default())
+        }
+    }
+}
+
+/// 感官进程：唤醒词、识别、合成。没开就只能打字。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SensesCfg {
+    pub enabled: bool,
+    pub command: String,
+    /// 模型目录。
+    pub models: String,
+    /// 唤醒词，sherpa 的格式：`n ǐ h ǎo x iǎo q íng @你好小擎`。
+    pub keywords: Vec<String>,
+    /// 用一个 WAV 当麦克风（测试）。
+    pub wav: Option<String>,
+    /// 把合成的话写成 WAV 而不是播（测试）。
+    pub out_dir: Option<String>,
+    /// ALSA 设备，比如 `hw:0,0`。
+    pub alsa: Option<String>,
+    pub uid: u32,
+    pub memory_mb: u64,
+}
+
+impl Default for SensesCfg {
+    fn default() -> Self {
+        SensesCfg {
+            enabled: false,
+            command: "/bin/qing-sense".into(),
+            models: "/usr/share/qing/models".into(),
+            keywords: vec!["n ǐ h ǎo x iǎo q íng @你好小擎".into()],
+            wav: None,
+            out_dir: None,
+            alsa: None,
+            uid: 1010,
+            memory_mb: 1536,
         }
     }
 }

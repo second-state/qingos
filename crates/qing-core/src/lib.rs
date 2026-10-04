@@ -19,13 +19,14 @@ pub mod guard;
 pub mod mind;
 pub mod model;
 pub mod presence;
+pub mod route;
 pub mod runtime;
 pub mod store;
 pub mod types;
 
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};
-pub use config::{CapProcess, Config};
+pub use config::{CapProcess, Config, SensesCfg};
 pub use guard::Guard;
 pub use model::{Message, Model, ModelReply};
 pub use presence::Presence;

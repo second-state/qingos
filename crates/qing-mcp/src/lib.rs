@@ -8,7 +8,10 @@
 //! 别人的 MCP 服务没有也能接，只是守门人会按最保守的档对待。
 
 pub mod client;
+pub mod isolate;
+pub mod senses;
 pub mod server;
 
 pub use client::{connect_all, McpProcess, RemoteCapability};
+pub use senses::SenseProcess;
 pub use server::serve;

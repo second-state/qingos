@@ -5,8 +5,6 @@ use async_trait::async_trait;
 use qing_core::{Bus, CapProcess, Capability, Effect, Event, Outcome, Registry, Risk, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -30,54 +28,21 @@ pub struct McpProcess {
 
 impl McpProcess {
     pub async fn spawn(spec: &CapProcess, uid: u32, bus: Bus) -> Result<Arc<Self>> {
-        let root = nix::unistd::geteuid().is_root();
-        let mut cmd = tokio::process::Command::new(&spec.command);
-        cmd.args(&spec.args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .env_clear()
-            .env("PATH", "/bin")
-            .kill_on_drop(true);
-        if spec.network {
-            if let Some(dns) = qing_net::dns_env() {
-                cmd.env("QING_DNS", dns);
-            }
-        }
-        if root {
-            let network = spec.network;
-            // 顺序要紧：先换网络命名空间（要 root），再降成普通用户。
-            // SAFETY: pre_exec 里只有几个系统调用，不分配、不加锁。
-            unsafe {
-                cmd.pre_exec(move || {
-                    if !network {
-                        // 新的网络命名空间里什么网卡都没有。容器里可能没这个权限，那就算了。
-                        match nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET) {
-                            Ok(()) | Err(nix::errno::Errno::EPERM) => {}
-                            Err(e) => return Err(std::io::Error::from(e)),
-                        }
-                    }
-                    let gid = nix::unistd::Gid::from_raw(uid);
-                    nix::unistd::setgroups(&[gid]).map_err(std::io::Error::from)?;
-                    nix::unistd::setgid(gid).map_err(std::io::Error::from)?;
-                    nix::unistd::setuid(nix::unistd::Uid::from_raw(uid))
-                        .map_err(std::io::Error::from)?;
-                    Ok(())
-                });
-            }
-        }
-        let mut child = cmd
-            .spawn()
-            .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
-        let pid = child.id().ok_or_else(|| anyhow!("没拿到 pid"))?;
-
-        let mut isolated = root;
-        if root {
-            if let Err(e) = cgroup(&spec.name, pid, spec.memory_mb) {
-                eprintln!("[qing] {}: cgroup 没设上（{e}），先这么跑", spec.name);
-                isolated = false;
-            }
-        }
+        let spawned = crate::isolate::spawn(&crate::isolate::Spec {
+            name: spec.name.clone(),
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            uid,
+            memory_mb: spec.memory_mb,
+            network: spec.network,
+            extra_env: Vec::new(),
+        })
+        .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
+        let crate::isolate::Spawned {
+            mut child,
+            pid,
+            isolated,
+        } = spawned;
 
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
@@ -176,27 +141,6 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
     for (_, tx) in pending {
         let _ = tx.send(Err(anyhow!("能力进程 {} 退出了", me.name)));
     }
-}
-
-/// cgroup v2：/sys/fs/cgroup/qing/<name>，限内存、限进程数。
-fn cgroup(name: &str, pid: u32, memory_mb: u64) -> std::io::Result<()> {
-    let root = Path::new("/sys/fs/cgroup");
-    if !root.join("cgroup.controllers").exists() {
-        return Err(std::io::Error::other("没有 cgroup2"));
-    }
-    let qing = root.join("qing");
-    std::fs::create_dir_all(&qing)?;
-    // 把 memory 和 pids 控制器往下开；开不了 pids 不算失败。
-    let _ = std::fs::write(root.join("cgroup.subtree_control"), "+memory +pids");
-    std::fs::write(root.join("cgroup.subtree_control"), "+memory")?;
-    let _ = std::fs::write(qing.join("cgroup.subtree_control"), "+memory +pids");
-    std::fs::write(qing.join("cgroup.subtree_control"), "+memory")?;
-    let dir = qing.join(name);
-    std::fs::create_dir_all(&dir)?;
-    std::fs::write(dir.join("memory.max"), (memory_mb << 20).to_string())?;
-    let _ = std::fs::write(dir.join("pids.max"), "16");
-    std::fs::write(dir.join("cgroup.procs"), pid.to_string())?;
-    Ok(())
 }
 
 /// 别的进程里的一个工具，在这边看起来就是普通能力。

@@ -67,8 +67,21 @@ async fn main() -> Result<()> {
     let mut rt = Runtime::new(cfg.clone(), model.clone(), registry, bus.clone())?;
     let store = rt.store.clone();
 
-    banner(&cfg, &model.name(), &procs);
-    let render = tokio::spawn(render(bus.subscribe()));
+    // 感官进程：耳朵和嘴。没开就只能打字。
+    let sense = if cfg.senses.enabled {
+        match qing_mcp::SenseProcess::spawn(&cfg.senses, bus.clone()).await {
+            Ok(p) => Some(p),
+            Err(e) => {
+                println!("{DIM}感官进程起不来：{e}（先打字）{RESET}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
+    banner(&cfg, &model.name(), &procs, sense.as_deref());
+    let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
     let mind = rt.spawn();
 
     match &args.script {
@@ -81,7 +94,12 @@ async fn main() -> Result<()> {
     Ok(())
 }
 
-fn banner(cfg: &Config, model: &str, procs: &[Arc<qing_mcp::McpProcess>]) {
+fn banner(
+    cfg: &Config,
+    model: &str,
+    procs: &[Arc<qing_mcp::McpProcess>],
+    sense: Option<&qing_mcp::SenseProcess>,
+) {
     let boot = match std::fs::read_to_string("/proc/uptime") {
         Ok(u) if std::env::var_os("QING_BOOT").is_some() => {
             let secs: f64 = u
@@ -110,6 +128,19 @@ fn banner(cfg: &Config, model: &str, procs: &[Arc<qing_mcp::McpProcess>]) {
             })
             .collect();
         println!("{DIM}能力进程：{}{RESET}", list.join(" "));
+    }
+    if let Some(s) = sense {
+        println!(
+            "{DIM}感官进程：pid {}{}，唤醒词 {}{RESET}",
+            s.pid,
+            if s.isolated { "" } else { " 未隔离" },
+            cfg.senses
+                .keywords
+                .iter()
+                .map(|k| k.rsplit('@').next().unwrap_or(k))
+                .collect::<Vec<_>>()
+                .join("/")
+        );
     }
     println!(
         "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
@@ -345,7 +376,7 @@ fn ring_line(state: RingState) -> String {
     )
 }
 
-async fn render(mut rx: Receiver<Event>) {
+async fn render(mut rx: Receiver<Event>, show_heard: bool) {
     let mut last_ring: Option<RingState> = None;
     loop {
         match rx.recv().await {
@@ -362,6 +393,9 @@ async fn render(mut rx: Receiver<Event>) {
             Ok(Event::Say(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
+            Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
+            // 感官听来的话打印出来；打字的那种本来就在屏幕上。
+            Ok(Event::Heard(t)) if show_heard => println!("{BOLD}你> {t}{RESET}"),
             Ok(Event::Quit) | Err(RecvError::Closed) => break,
             Ok(_) | Err(RecvError::Lagged(_)) => {}
         }

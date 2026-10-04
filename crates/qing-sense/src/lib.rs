@@ -1,0 +1,58 @@
+//! 感官：耳朵和嘴。
+//!
+//! - [`ear`]：唤醒词 → 断句 → 识别。喂 16 kHz 单声道的样本进去，吐事件出来。
+//! - [`mouth`]：文字 → 声音。
+//! - [`wav`]：读写 WAV、重采样。测试和没有声卡的时候用。
+//!
+//! 全在本机跑，音频一个字节都不出门。模型是 sherpa-onnx 的。
+
+pub mod ear;
+pub mod mouth;
+pub mod wav;
+
+use std::path::{Path, PathBuf};
+
+/// 模型目录里各个模型放哪。
+#[derive(Debug, Clone)]
+pub struct Models {
+    pub root: PathBuf,
+}
+
+impl Models {
+    pub fn new(root: impl AsRef<Path>) -> Self {
+        Models {
+            root: root.as_ref().to_path_buf(),
+        }
+    }
+    pub fn kws(&self) -> PathBuf {
+        self.root
+            .join("sherpa-onnx-kws-zipformer-wenetspeech-3.3M-2024-01-01")
+    }
+    pub fn vad(&self) -> PathBuf {
+        self.root.join("silero_vad.onnx")
+    }
+    pub fn asr(&self) -> PathBuf {
+        self.root
+            .join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17")
+    }
+    /// 合成模型：有 MeloTTS 用 MeloTTS（自然得多，44.1 kHz），没有退回 aishell3。
+    pub fn tts(&self) -> PathBuf {
+        let melo = self.root.join("vits-melo-tts-zh_en");
+        if melo.exists() {
+            melo
+        } else {
+            self.root.join("vits-icefall-zh-aishell3")
+        }
+    }
+    pub fn check(&self) -> anyhow::Result<()> {
+        for p in [self.kws(), self.vad(), self.asr(), self.tts()] {
+            if !p.exists() {
+                anyhow::bail!("缺模型：{}（跑 image/sherpa/models.sh）", p.display());
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 耳朵用的采样率。
+pub const SAMPLE_RATE: u32 = 16_000;

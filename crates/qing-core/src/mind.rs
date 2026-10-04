@@ -55,16 +55,41 @@ impl Mind {
     pub async fn run(mut self) {
         let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
         let mut muted = false;
+        // 耳朵在不在追问窗口里。有感官进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
+        let mut awake = false;
         self.presence.ring(RingState::Idle);
         loop {
             match rx.recv().await {
+                Ok(Event::Wake(_)) => {
+                    if muted {
+                        continue;
+                    }
+                    awake = true;
+                    // 人开口了，嘴上的话停掉。
+                    self.bus.emit(Event::Hush);
+                    self.presence.ring(RingState::Listening);
+                }
+                Ok(Event::Sleep) => {
+                    awake = false;
+                    self.presence.ring(RingState::Idle);
+                }
                 Ok(Event::Heard(text)) => {
                     if muted {
                         continue;
                     }
                     self.presence.ring(RingState::Listening);
                     self.handle(&text, &mut rx).await;
-                    self.presence.ring(RingState::Idle);
+                    self.presence.ring(if awake {
+                        RingState::Listening
+                    } else {
+                        RingState::Idle
+                    });
+                }
+                // 没在等确认的时候按 A：按键说话。
+                Ok(Event::Button(Button::A)) => {
+                    if !muted {
+                        self.bus.emit(Event::Wake("按键".into()));
+                    }
                 }
                 Ok(Event::Button(Button::C)) => {
                     muted = !muted;
@@ -96,6 +121,26 @@ impl Mind {
         if is_recap(t) {
             self.recap();
             return;
+        }
+        // 本地闭环：规则能对上本地可逆的能力，就不上远端。
+        let specs = self.guard.specs();
+        let has = |name: &str| specs.iter().any(|s| s.name == name);
+        if let Some(call) = crate::route::local_call(t, &has) {
+            let local = specs
+                .iter()
+                .any(|s| s.name == call.name && s.risk == Risk::Local);
+            if local {
+                match self.guard.perform(&call, &self.me, &self.user, rx).await {
+                    Performed::Done { silent, .. } => {
+                        if silent {
+                            self.presence.blink();
+                        }
+                    }
+                    Performed::Denied(why) => self.presence.say(why),
+                    Performed::Failed(err) => self.presence.say(format!("没成：{err}")),
+                }
+                return;
+            }
         }
         if let Err(e) = self.think(t, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
@@ -201,7 +246,8 @@ impl Mind {
              1. 回答一两句话，不念清单。\n\
              2. 要做事就调用工具，不要口头答应。本地动作（灯、计时）做完不用说话。\n\
              3. 不可逆的事（花钱、发出去、开锁）由系统向使用者要实体确认，你不要替他决定，也不要反复追问。\n\
-             4. 不知道就说不知道。\n",
+             4. 不知道就说不知道。\n\
+             5. 你的话是要念出来的：不用符号、不用缩写、不列清单，数字和时间用汉字说。\n",
             d = self.cfg.device.name,
             u = self.cfg.user.name
         );

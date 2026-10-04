@@ -35,6 +35,11 @@ impl Presence {
         self.bus.emit(Event::Ask(text.into()));
     }
 
+    /// 关机信号再发一次：等按键的时候收到了关机，让主循环也能看到。
+    pub fn quit(&self) {
+        self.bus.emit(Event::Quit);
+    }
+
     /// 账本里多了一条；有小屏的设备把它显示出来。
     pub fn acted(&self, id: i64, summary: &str) {
         self.bus.emit(Event::Acted {

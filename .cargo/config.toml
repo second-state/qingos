@@ -1,0 +1,4 @@
+# 感官进程链接 sherpa-onnx 的静态库。先跑 image/sherpa/build.sh 把库编出来；
+# 没有这个目录时 sherpa-rs 会自己从源码编（要能访问 GitHub）。
+[env]
+SHERPA_LIB_PATH = { value = "image/out/sherpa", relative = true }

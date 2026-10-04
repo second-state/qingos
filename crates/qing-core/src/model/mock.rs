@@ -5,7 +5,7 @@ use super::{Message, Model, ModelReply};
 use crate::types::{ToolCall, ToolSpec};
 use anyhow::Result;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub struct MockModel;
 
@@ -49,59 +49,7 @@ impl Model for MockModel {
 }
 
 fn route(text: &str, has: &dyn Fn(&str) -> bool) -> Option<ToolCall> {
-    let call = |name: &str, args: Value| ToolCall {
-        id: format!("call_{}", next_id()),
-        name: name.into(),
-        args,
-    };
-
-    if text.contains('灯') && has("light.set") {
-        let brightness = if text.contains('关') {
-            0
-        } else if text.contains('开') && number(text).is_none() {
-            100
-        } else if text.contains('暗') && number(text).is_none() {
-            30
-        } else if text.contains('亮') && number(text).is_none() {
-            100
-        } else {
-            number(text).unwrap_or(50).min(100)
-        };
-        return Some(call("light.set", json!({ "brightness": brightness })));
-    }
-
-    if (text.contains("计时") || text.contains("提醒") || text.contains("叫我")) && has("timer.set")
-    {
-        let n = number(text).unwrap_or(1);
-        let seconds = if text.contains("分钟") { n * 60 } else { n };
-        return Some(call(
-            "timer.set",
-            json!({ "seconds": seconds, "label": text }),
-        ));
-    }
-
-    if (text.contains("航班") || text.contains("机票")) && has("flight.search") {
-        let to = after(text, '去').unwrap_or("北京");
-        let date = if text.contains("后天") {
-            "后天"
-        } else if text.contains("明天") {
-            "明天"
-        } else {
-            "今天"
-        };
-        return Some(call("flight.search", json!({ "to": to, "date": date })));
-    }
-
-    if (text.contains("外卖") || text.starts_with('点')) && has("order.place") {
-        let item = ["咖啡", "麻辣烫", "披萨", "奶茶", "面"]
-            .iter()
-            .find(|k| text.contains(*k))
-            .map(|k| k.to_string())
-            .unwrap_or_else(|| "外卖".into());
-        return Some(call("order.place", json!({ "item": item })));
-    }
-
-    None
+    crate::route::local_call(text, has).or_else(|| crate::route::remote_call(text, has))
 }
 
 fn narrate(v: &Value) -> Option<String> {
@@ -110,13 +58,16 @@ fn narrate(v: &Value) -> Option<String> {
         "flight.search" => {
             let flights = r["flights"].as_array()?;
             let first = flights.first()?;
+            // 这是要念出来的话：航班号拆开念，时间用汉字。
+            let no = first["no"].as_str().unwrap_or("");
+            let dep = first["dep"].as_str().unwrap_or("");
             Some(format!(
-                "{}去{}最早一班 {}，{} 起飞，一共 {} 班。",
+                "{}去{}最早一班{}，{}起飞，一共{}班。",
                 r["date"].as_str().unwrap_or("明天"),
                 r["to"].as_str().unwrap_or(""),
-                first["no"].as_str().unwrap_or(""),
-                first["dep"].as_str().unwrap_or(""),
-                flights.len()
+                spoken_flight(no),
+                spoken_time(dep),
+                cn_num(flights.len() as u64)
             ))
         }
         "order.place" => Some(format!(
@@ -129,33 +80,60 @@ fn narrate(v: &Value) -> Option<String> {
     }
 }
 
-/// 句子里的第一个阿拉伯数字。
-fn number(text: &str) -> Option<u64> {
-    let digits: String = text
+/// “CA1302” → “C A 一三零二”。
+fn spoken_flight(no: &str) -> String {
+    no.chars()
+        .map(|c| {
+            if c.is_ascii_digit() {
+                cn_digit(c).to_string()
+            } else {
+                format!("{c} ")
+            }
+        })
+        .collect::<String>()
+        .trim()
+        .to_string()
+}
+
+/// “08:05” → “八点零五分”。
+fn spoken_time(t: &str) -> String {
+    let Some((h, m)) = t.split_once(':') else {
+        return t.to_string();
+    };
+    let h: u64 = h.parse().unwrap_or(0);
+    let m: u64 = m.parse().unwrap_or(0);
+    if m == 0 {
+        format!("{}点", cn_num(h))
+    } else if m < 10 {
+        format!("{}点零{}分", cn_num(h), cn_num(m))
+    } else {
+        format!("{}点{}分", cn_num(h), cn_num(m))
+    }
+}
+
+fn cn_digit(c: char) -> char {
+    "零一二三四五六七八九"
         .chars()
-        .skip_while(|c| !c.is_ascii_digit())
-        .take_while(|c| c.is_ascii_digit())
-        .collect();
-    digits.parse().ok()
+        .nth(c.to_digit(10).unwrap_or(0) as usize)
+        .unwrap_or(c)
 }
 
-/// “去北京的航班” → “北京”。
-fn after(text: &str, marker: char) -> Option<&str> {
-    let i = text.find(marker)? + marker.len_utf8();
-    let rest = &text[i..];
-    let end = rest
-        .char_indices()
-        .find(|(_, c)| matches!(c, '的' | '，' | ',' | ' ' | '航' | '机'))
-        .map(|(i, _)| i)
-        .unwrap_or(rest.len());
-    let s = rest[..end].trim();
-    (!s.is_empty()).then_some(s)
-}
-
-fn next_id() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static N: AtomicU64 = AtomicU64::new(1);
-    N.fetch_add(1, Ordering::Relaxed)
+fn cn_num(n: u64) -> String {
+    match n {
+        0..=9 => cn_digit(char::from(b'0' + n as u8)).to_string(),
+        10 => "十".into(),
+        11..=19 => format!("十{}", cn_num(n - 10)),
+        20..=99 => format!(
+            "{}十{}",
+            cn_num(n / 10),
+            if n.is_multiple_of(10) {
+                String::new()
+            } else {
+                cn_num(n % 10)
+            }
+        ),
+        _ => n.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -192,5 +170,12 @@ mod tests {
     #[test]
     fn unknown_is_text() {
         assert!(route("今天天气怎么样", &all).is_none());
+    }
+
+    #[test]
+    fn speaks_numbers_in_words() {
+        assert_eq!(spoken_time("08:05"), "八点零五分");
+        assert_eq!(spoken_time("13:20"), "十三点二十分");
+        assert_eq!(spoken_flight("CA1302"), "C A 一三零二");
     }
 }

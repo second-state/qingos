@@ -92,9 +92,15 @@ pub async fn upgrade(url: &str) -> Result<String> {
         if got != *want {
             bail!("{name} 校验不对：要 {want}，拿到 {got}");
         }
-        let tmp = dir.join(format!("{name}.part"));
+        // 数据盘（模型、字体）不进启动分区，进状态盘：旧的还挂着没关系，重启换新的。
+        let target_dir: PathBuf = if name == "qing-data.squashfs" {
+            PathBuf::from("/var/qing")
+        } else {
+            dir.clone()
+        };
+        let tmp = target_dir.join(format!("{name}.part"));
         std::fs::write(&tmp, &bytes).with_context(|| format!("写不了 {}", tmp.display()))?;
-        std::fs::rename(&tmp, dir.join(name))?;
+        std::fs::rename(&tmp, target_dir.join(name))?;
     }
 
     // 3. 启动项：照着现在这个槽的写，路径和槽名换掉，带三次机会

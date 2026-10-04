@@ -111,8 +111,10 @@ PY
 }
 
 # 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。启动分区替身也拷一份。
+# 数据盘（模型）放在状态盘里当文件，init 用 loop 挂——板子上就是这么放的。
 export QING_STATE=$OUT/smoke-state.img
-rm -f "$QING_STATE"; truncate -s 32M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state "$QING_STATE"
+STATE_DIR=$(mktemp -d); [ -f "$OUT/qing-data.squashfs" ] && cp "$OUT/qing-data.squashfs" "$STATE_DIR/"
+rm -f "$QING_STATE"; truncate -s 1200M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$QING_STATE"; rm -rf "$STATE_DIR"
 if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
 
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
@@ -139,6 +141,7 @@ expect() {
 echo "== 开机"
 expect "[init] qing-init · PID 1"
 expect "秒亮灯"
+if [ -f "$OUT/qing-data.squashfs" ]; then expect "数据盘 /var/qing/qing-data.squashfs（/dev/loop0）挂到 /usr/share/qing"; fi
 echo "== 网络（纯 Rust：DHCP、DNS、HTTP）"
 expect "联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3"
 expect "github.com → "

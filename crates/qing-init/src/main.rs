@@ -35,9 +35,9 @@ fn main() {
     }
 
     mounts();
-    mount_data_disk();
     mount_state_disk();
     seed_state();
+    mount_data_disk();
     mount_esp();
     own_devices();
     let _ = sethostname(HOSTNAME);
@@ -133,11 +133,27 @@ fn own_devices() {
     }
 }
 
-/// 数据盘：QEMU 里是第一块虚拟盘，板子上是 U 盘（整盘或第一个分区）。squashfs，只读，放模型。
-/// U 盘要等 USB 枚举，最多等四秒；没有就算了。
+/// 数据盘（squashfs，只读，放模型和字体）。按这个顺序找：
+/// 1. 状态盘上的文件 /var/qing/qing-data.squashfs（板子上的正路：一个分区装下所有东西，升级也能带它）
+/// 2. QEMU 的第一块虚拟盘 /dev/vda
+/// 3. U 盘（整盘或第一个分区）——要等 USB 枚举，最多等四秒
+/// 都没有就算了，只能打字。
 fn mount_data_disk() {
     const DISKS: [&str; 3] = ["/dev/vda", "/dev/sda1", "/dev/sda"];
     let _ = fs::create_dir_all(DATA_DIR);
+    let image = Path::new("/var/qing/qing-data.squashfs");
+    if image.exists() {
+        match loop_mount(image) {
+            Ok(dev) => {
+                say(&format!(
+                    "数据盘 {}（{dev}）挂到 {DATA_DIR}",
+                    image.display()
+                ));
+                return;
+            }
+            Err(e) => say(&format!("状态盘上的数据盘挂不上：{e}")),
+        }
+    }
     let mut last_err = String::new();
     for _ in 0..80 {
         for dev in DISKS {
@@ -165,6 +181,52 @@ fn mount_data_disk() {
     } else {
         say(&format!("数据盘没挂上：{last_err}"));
     }
+}
+
+/// 把一个文件当块设备（loop），挂成 squashfs。没有 losetup，自己 ioctl。
+fn loop_mount(image: &Path) -> Result<String, String> {
+    use std::os::unix::io::AsRawFd;
+    const LOOP_CTL_GET_FREE: libc::c_ulong = 0x4C82;
+    const LOOP_SET_FD: libc::c_ulong = 0x4C00;
+    let ctl = File::open("/dev/loop-control").map_err(|e| format!("/dev/loop-control：{e}"))?;
+    // SAFETY: 标准 ioctl，没有参数。
+    let n = unsafe { libc::ioctl(ctl.as_raw_fd(), LOOP_CTL_GET_FREE as _) };
+    if n < 0 {
+        return Err(format!(
+            "要不到空闲的 loop：{}",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let dev = format!("/dev/loop{n}");
+    // 设备节点可能要等一下才出来。
+    for _ in 0..20 {
+        if Path::new(&dev).exists() {
+            break;
+        }
+        sleep(Duration::from_millis(50));
+    }
+    let backing = File::open(image).map_err(|e| format!("{}：{e}", image.display()))?;
+    let loopdev = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&dev)
+        .map_err(|e| format!("{dev}：{e}"))?;
+    // SAFETY: LOOP_SET_FD 的参数就是文件描述符。
+    if unsafe { libc::ioctl(loopdev.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) } < 0 {
+        return Err(format!("LOOP_SET_FD：{}", std::io::Error::last_os_error()));
+    }
+    // 关掉我们开的那个，不然 mount 要独占它会说忙。loop 设了 fd 之后不关我们也在。
+    drop(loopdev);
+    drop(backing);
+    mount(
+        Some(dev.as_str()),
+        DATA_DIR,
+        Some("squashfs"),
+        MsFlags::MS_RDONLY,
+        None::<&str>,
+    )
+    .map_err(|e| format!("挂 {dev}：{e}"))?;
+    Ok(dev)
 }
 
 /// 状态盘：账本、权限、设置、模型 key 住的地方。一个 ext4 分区，卷标 `qing-state`，挂到 /var/qing。

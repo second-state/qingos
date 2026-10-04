@@ -81,7 +81,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 ### 状态盘：重启还在
 
-账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qing-init` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
+账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qing-init` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。语音模型和字体的那块只读数据盘（`qing-data.squashfs`）也可以当文件放在它上面，init 自己 loop 挂，板子上一个分区就全装下了。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
 
 ### 两个真能力
 

@@ -73,7 +73,20 @@ lsblk
 | 控制台 | 手机开 `http://qing.local/`（mDNS）或 `http://<地址>/`，口令出厂配置里固定是 1234 | 手机不认 `.local` 就去路由器上找地址 |
 | MCU 那条线 | 烧好固件，`桥：/dev/ttyMSM1`，`MCU 在线` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
 | USB 声卡 | `感官进程：pid ...`，说「你好小擎」 | 要先交叉编 sherpa-onnx（`image/sherpa/build.sh` 的 aarch64 版，待做）；没有就退回打字 |
-| 语音模型 | 放在 U 盘上的 `qing-data.squashfs`（init 会试 `/dev/sda`） | — |
+| 语音模型、字体 | `qing-data.squashfs` 放在状态分区根目录（init 用 loop 挂），或者 U 盘（`/dev/sda`） | 升级包里带上它也行（SHA256SUMS 列进去） |
+
+## 状态分区：账本、设置、key、模型
+
+在出厂系统里给擎一个 ext4 分区，卷标 `qing-state`（init 靠卷标找，挂到 `/var/qing`）。最省事是拿 `/home/arduino`
+那个分区（69）改用，或者用 `parted` 从它上面切一块出来：
+
+```sh
+sudo umount /home/arduino                      # 先看 lsblk 确认是哪个
+sudo mkfs.ext4 -L qing-state /dev/mmcblk0p69   # 这一步会清掉它上面的东西
+sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data.squashfs /mnt/ && sudo umount /mnt
+```
+
+没有状态分区也能起，只是账本在内存里、没有语音模型。
 
 ## 以后怎么更新：擎自己升级
 
@@ -84,6 +97,8 @@ lsblk
 cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
 python3 -m http.server 8000          # 然后控制台里填 http://<电脑的地址>:8000/
 ```
+
+清单里列上 `qing-data.squashfs` 的话，模型和字体也一起更新（它写到状态分区，不占启动分区）。
 
 擎把文件拿下来、校验、写进启动分区**另一个槽**（a ↔ b），启动项带三次机会（`qing-b+3.conf`），默认改成它；
 点「重启」试新的。新系统起来 20 秒没崩，init 把计数去掉；崩三次，systemd-boot 自己退回老槽。

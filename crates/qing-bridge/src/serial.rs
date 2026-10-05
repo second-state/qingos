@@ -41,6 +41,7 @@ fn configure(fd: i32, baud: u32) -> Result<()> {
             return Ok(());
         }
         libc::cfmakeraw(&mut t);
+        #[cfg(target_os = "linux")]
         let speed = match baud {
             9600 => libc::B9600,
             19200 => libc::B19200,
@@ -52,6 +53,9 @@ fn configure(fd: i32, baud: u32) -> Result<()> {
             921600 => libc::B921600,
             _ => bail!("不支持的波特率 {baud}"),
         };
+        // Mac 上 speed_t 就是波特率本身，没有 B460800 这些常量。
+        #[cfg(not(target_os = "linux"))]
+        let speed = baud as libc::speed_t;
         // 不用 cfsetispeed/cfsetospeed：glibc 2.42 给它们换了版本号，静态链接找不到旧的那个；
         // 在 Linux 上波特率就是 c_cflag 里的几位（CBAUD），自己填。Mac 上没有这几位，用标准调用。
         #[cfg(target_os = "linux")]

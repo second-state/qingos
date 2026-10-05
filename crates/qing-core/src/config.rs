@@ -588,6 +588,10 @@ pub struct AgentCfg {
     /// 它自己的模型额度（token / 天）。不写就用 [model.budget] 的。
     #[serde(default)]
     pub tokens_per_day: Option<u64>,
+    /// 它订阅的系统事件（tick / near / notice / mute）：来了就让它想一想要不要做点什么。
+    /// 它说的话不直接念，是一张推的卡，按节奏放；要用能力照样过守门人。没写就只在被叫到时动。
+    #[serde(default)]
+    pub events: Vec<String>,
 }
 
 impl AgentCfg {

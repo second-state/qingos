@@ -65,6 +65,7 @@ name = "旅行助手"
 aliases = ["小旅"]
 prompt = "你管出行：航班、天气、里程。别的不归你。"
 tools = ["flight.search", "weather.get", "miles.check"]
+# events = ["near"]   # 订阅了的事件来了让它想一想：它说的话是一张推的卡；假模型不主动做事
 
 # app：出厂的在 /apps/<name>/（清单 app.toml 说怎么起、要不要网），后装的在 /var/qing/apps/。
 # 运行时开机扫这两个目录，每个 app 一个进程：各自一个 Linux 用户，cgroup 限内存，不要网络的看不到网卡。

@@ -60,6 +60,14 @@ impl Model for MockModel {
             })
             .unwrap_or("");
 
+        // 系统事件让 agent 想一想：假模型不主动做事。
+        if text.starts_with("事件：") {
+            return Ok(ModelReply {
+                text: None,
+                tool_calls: vec![],
+                usage: Default::default(),
+            });
+        }
         if let Some(mut call) = route(text, tools) {
             resolve_references(&mut call, system);
             return Ok(ModelReply {

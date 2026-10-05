@@ -141,14 +141,28 @@ impl Mind {
                         self.release(card, muted);
                     }
                 }
-                // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来。
-                Ok(Event::Tick(_)) => {
+                // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
+                Ok(Event::Tick(at)) => {
                     let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
                     if !quiet && !awake {
                         while let Some(card) = held.pop_front() {
                             self.release(card, muted);
                         }
                     }
+                    self.agents_on_event("tick", &format!("现在是 {at}"), &mut rx)
+                        .await;
+                }
+                Ok(Event::Near(on)) => {
+                    self.agents_on_event(
+                        "near",
+                        if on {
+                            "有人走近了"
+                        } else {
+                            "人走开了"
+                        },
+                        &mut rx,
+                    )
+                    .await;
                 }
                 Ok(Event::Wake(_)) => {
                     if muted {
@@ -231,13 +245,15 @@ impl Mind {
                         }
                     }
                 }
-                // 外设报的事：念出来。静音了就只记着不说。
+                // 外设报的事：念出来。静音了就只记着不说。订阅了的 agent 也想一想。
                 Ok(Event::Notice { source, text }) => {
                     if muted {
                         eprintln!("[mind] 静音中，{source}说：{text}");
                     } else {
-                        self.presence.say(text);
+                        self.presence.say(text.clone());
                     }
+                    self.agents_on_event("notice", &format!("{source}报：{text}"), &mut rx)
+                        .await;
                 }
                 Ok(Event::Quit) | Err(RecvError::Closed) => break,
                 _ => {}
@@ -340,6 +356,25 @@ impl Mind {
         }
         if let Err(e) = self.think(t, agent, &me, rx).await {
             self.presence.say(format!("出了点问题：{e}"));
+        }
+    }
+
+    /// 装的 agent 订阅了这类事件的，各自想一想（docs/ARCHITECTURE.md「节奏与预算」）。
+    /// 一个一个来，不并发：守门人一次只问一件事。
+    async fn agents_on_event(&self, kind: &str, what: &str, rx: &mut Receiver<Event>) {
+        let agents: Vec<crate::config::AgentCfg> = self
+            .cfg
+            .agents
+            .iter()
+            .filter(|a| a.events.iter().any(|e| e == kind))
+            .cloned()
+            .collect();
+        for a in agents {
+            let me = Principal::agent(a.name.clone());
+            let text = format!("事件：{what}。这是系统事件，不是使用者在问你。需要你做什么就做；有要告诉使用者的就说一两句；没有就只回「无」。");
+            if let Err(e) = self.think_mode(&text, Some(&a), &me, rx, true).await {
+                eprintln!("[mind] {} 处理事件 {kind} 没成：{e}", a.name);
+            }
         }
     }
 
@@ -450,6 +485,19 @@ impl Mind {
         me: &Principal,
         rx: &mut Receiver<Event>,
     ) -> Result<()> {
+        self.think_mode(text, agent, me, rx, false).await
+    }
+
+    /// `background`：不是人在问，是事件来了让 agent 想一想。它说的话不念，变成一张推的卡（按节奏放）；
+    /// 回"无"就什么都不发生；灯环也不转。
+    async fn think_mode(
+        &self,
+        text: &str,
+        agent: Option<&crate::config::AgentCfg>,
+        me: &Principal,
+        rx: &mut Receiver<Event>,
+        background: bool,
+    ) -> Result<()> {
         let specs = self.specs_for(agent);
         let mut messages = vec![
             Message::System(self.system_prompt(agent)),
@@ -459,7 +507,9 @@ impl Mind {
         let mut all_local = true;
 
         for _round in 0..4 {
-            self.presence.ring(RingState::Thinking);
+            if !background {
+                self.presence.ring(RingState::Thinking);
+            }
             let reply = self
                 .model
                 .complete(ModelRequest {
@@ -473,8 +523,22 @@ impl Mind {
 
             if reply.tool_calls.is_empty() {
                 if let Some(t) = reply.text {
-                    // 只做了本地动作：灯已经闪过，不说话。
-                    if !(did_tools && all_local) {
+                    let t = t.trim().to_string();
+                    if background {
+                        // 事件引出的话：不是回答，是它主动要说的——当一张推的卡，按节奏放。
+                        let nothing = ["无", "没有", "不用", "无。", "没有。", "不用。", ""];
+                        if !nothing.contains(&t.as_str()) {
+                            let from = agent
+                                .map(|a| a.name.clone())
+                                .unwrap_or_else(|| self.cfg.device.name.clone());
+                            self.bus.emit(Event::Pushed(crate::card::Card::text(
+                                from,
+                                t.clone(),
+                                t,
+                            )));
+                        }
+                    } else if !(did_tools && all_local) {
+                        // 只做了本地动作：灯已经闪过，不说话。
                         self.presence.say(t);
                     }
                 }

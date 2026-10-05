@@ -9,7 +9,13 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check --bin qing --bin agenda --bin list --bin qing-cap
+      - name: check（错误放进批注，日志下载不到的时候靠 API 读它）
+        run: |
+          set -o pipefail
+          cargo check --bin qing --bin agenda --bin list --bin qing-cap 2>&1 | tee check.log || {
+            grep -aE "^(error|warning: unused)|^ *--> " check.log | sed "s/\x1b\[[0-9;]*m//g" | head -60 | while IFS= read -r l; do echo "::error title=mac check::$l"; done
+            exit 1
+          }
       - run: cargo test -p qing-core -p qing-app
   boot:
     runs-on: ubuntu-latest

@@ -45,16 +45,15 @@ jobs:
         continue-on-error: true
         run: ARCH=arm64 MEM=3G TIMEOUT=2400 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log | tail -40
       - if: always()
-        name: 语音那步的结果放进批注（成败都看得见）
+        name: 语音那步的结果放进批注（成败都看得见；一步最多十条，所以串口记录放前面）
         run: |
-          [ -f image/out/unoq/voice-run.log ] && tail -45 image/out/unoq/voice-run.log | sed 's/\x1b\[[0-9;]*m//g' | while IFS= read -r l; do echo "::notice title=voice::$l"; done || true
-          ls -la image/out/unoq/ | while IFS= read -r l; do echo "::notice title=files::$l"; done
           if [ -f image/out/unoq/voice.log ]; then
-            echo "::notice title=serial::voice.log 有 $(wc -c < image/out/unoq/voice.log) 字节"
-            head -c 3000 image/out/unoq/voice.log | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' | head -30 | while IFS= read -r l; do echo "::notice title=serial::$l"; done
+            echo "::notice title=serial::voice.log $(wc -c < image/out/unoq/voice.log) 字节"
+            sed 's/\x1b\[[0-9;]*m//g' image/out/unoq/voice.log | tr -d '\r' | grep -v '^\s*$' | head -6 | while IFS= read -r l; do echo "::notice title=serial::$(echo "$l" | cut -c1-300)"; done
           else
             echo "::notice title=serial::没有 voice.log"
           fi
+          [ -f image/out/unoq/voice-run.log ] && grep -E "ok|FAIL|==" image/out/unoq/voice-run.log | head -3 | while IFS= read -r l; do echo "::notice title=voice::$l"; done || true
       - if: failure()
         name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
         run: |

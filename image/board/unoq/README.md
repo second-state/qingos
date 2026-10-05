@@ -24,6 +24,11 @@ ls -l /dev/ttyMSM* /dev/ttyHS* 2>/dev/null       # MCU 那条线在出厂内核�
 lsblk
 ```
 
+## 板子到了第一天
+
+开发机上跑 `image/board/unoq/first-boot.sh`：它通过 adb 把出厂的样子记到 `image/out/unoq-board-notes.txt`、装启动项、
+（问过你之后）建状态分区、重启。每一步先打印再做，会改板子的要你敲回车。下面是它做的事的手工版。
+
 ## 擎怎么上去
 
 **不刷机。** 出厂的 U-Boot 和 systemd-boot 都留着，往 ESP 里放三个文件、加一条启动项，开机菜单里多一个“擎 qing”。

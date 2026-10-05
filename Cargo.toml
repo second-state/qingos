@@ -7,6 +7,7 @@ members = [
     "crates/qing-app",
     "apps/qing-caps",
     "apps/agenda",
+    "apps/list",
     "crates/qing-device",
     "crates/qing-init",
     "crates/qing-sense",

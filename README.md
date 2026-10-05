@@ -164,6 +164,7 @@ crates/
   qing-app/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
 apps/
   agenda/        第一个 app：日程（iCal 链接 → 今天明天的安排、简报、开会前提醒）
+  list/          第二个 app：清单（本地、可撤、自己的数据在状态盘上）
   light/ timer/ flight/ order/ miles/ weather/ message/   七个参考 app，各自一个 app.toml，代码共用 qing-caps
   qing-caps/     七个参考 app 的代码（一个二进制，省镜像体积）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离

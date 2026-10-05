@@ -22,24 +22,41 @@
 use crate::types::{Intent, ToolCall, ToolSpec};
 use serde_json::{json, Map, Value};
 
-/// 这句话是不是在找这个能力。是就给出参数。
+/// 这句话是不是在找这个能力。是就给出参数。几条句式都对得上就取字面最多的那条。
 pub fn match_spec(text: &str, spec: &ToolSpec) -> Option<Value> {
-    let t = normalize(text);
-    spec.intents.iter().find_map(|i| match_intent(&t, i))
+    match_spec_scored(text, spec).map(|(v, _)| v)
 }
 
-/// 在一组能力里找第一个对得上的。顺序就是声明的顺序。
-pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
-    for spec in specs {
-        if let Some(args) = match_spec(text, spec) {
-            return Some(ToolCall {
-                id: format!("intent_{}", next_id()),
-                name: spec.name.clone(),
-                args,
-            });
+fn match_spec_scored(text: &str, spec: &ToolSpec) -> Option<(Value, usize)> {
+    let t = normalize(text);
+    // 一样多的按声明顺序取先来的（max_by_key 会取最后一个，别用）。
+    let mut best: Option<(Value, usize)> = None;
+    for i in &spec.intents {
+        if let Some((v, score)) = match_intent(&t, i) {
+            if best.as_ref().map(|(_, s)| score > *s).unwrap_or(true) {
+                best = Some((v, score));
+            }
         }
     }
-    None
+    best
+}
+
+/// 在一组能力里找对得上的。几个都对得上就取**字面最多**的那条（"牛奶买到了"归"{item} 买到 了"，
+/// 不归"买 {item}"）；一样多就按声明的顺序。
+pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
+    let mut best: Option<(&ToolSpec, Value, usize)> = None;
+    for spec in specs {
+        if let Some((args, score)) = match_spec_scored(text, spec) {
+            if best.as_ref().map(|(_, _, s)| score > *s).unwrap_or(true) {
+                best = Some((spec, args, score));
+            }
+        }
+    }
+    best.map(|(spec, args, _)| ToolCall {
+        id: format!("intent_{}", next_id()),
+        name: spec.name.clone(),
+        args,
+    })
 }
 
 /// 句式写得对不对：槽的类型认不认识、两个槽不能挨着、不能只有一个吃掉整句的 text 槽。
@@ -100,11 +117,19 @@ fn parse_pattern(p: &str) -> Vec<Piece> {
         .collect()
 }
 
-fn match_intent(t: &str, intent: &Intent) -> Option<Value> {
+/// 对上了就给参数和分数（字面一共几个字）。
+fn match_intent(t: &str, intent: &Intent) -> Option<(Value, usize)> {
     let pieces = parse_pattern(&intent.pattern);
     if pieces.is_empty() {
         return None;
     }
+    let score: usize = pieces
+        .iter()
+        .map(|p| match p {
+            Piece::Lit(l) => l.chars().count(),
+            Piece::Slot { .. } => 0,
+        })
+        .sum();
     let mut args: Map<String, Value> = match &intent.args {
         Value::Object(m) => m.clone(),
         _ => Map::new(),
@@ -132,7 +157,7 @@ fn match_intent(t: &str, intent: &Intent) -> Option<Value> {
             }
         }
     }
-    Some(Value::Object(args))
+    Some((Value::Object(args), score))
 }
 
 fn parse_slot(kind: &str, span: &str) -> Option<Value> {
@@ -300,6 +325,28 @@ mod tests {
             30
         );
         assert!(match_spec("今天天气怎么样", &light).is_none());
+    }
+
+    #[test]
+    fn ties_go_to_the_first_declared() {
+        let w = spec(
+            "weather.get",
+            &[("{city:word} 天气", json!({})), ("天气", json!({}))],
+        );
+        assert_eq!(
+            match_spec("上海明天天气怎么样", &w).unwrap()["city"],
+            "上海明天"
+        );
+        assert!(match_spec("天气怎么样", &w).unwrap()["city"].is_null());
+    }
+
+    #[test]
+    fn most_literal_wins() {
+        let add = spec("list.add", &[("买 {item:word}", json!({}))]);
+        let remove = spec("list.remove", &[("{item:word} 买到 了", json!({}))]);
+        let c = route("牛奶买到了", &[add, remove]).unwrap();
+        assert_eq!(c.name, "list.remove");
+        assert_eq!(c.args["item"], "牛奶");
     }
 
     #[test]

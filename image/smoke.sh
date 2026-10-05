@@ -78,6 +78,7 @@ console_check() {
     curl -s -o /dev/null -w "nocode=%{http_code}\n" "$CON/api/state"
     curl -s -H "X-Qing-Code: $code" "$CON/api/state"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"把灯调到 50%"}' "$CON/api/say"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"清单加牛奶"}' "$CON/api/say"; echo   # 第二个 app：数据在状态盘 /var/qing/data/list
     sleep 2
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
@@ -209,6 +210,7 @@ expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
 expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
+expect "清单加了牛奶"
 echo "== 触摸：屏上点 A 算人在场（virtio-tablet → evdev）"
 expect "触摸 /dev/input/event0"
 expect "要用你的航空账户查里程，允许吗"

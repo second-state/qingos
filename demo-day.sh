@@ -3,8 +3,11 @@
 # 假模型、假外网（image/fakeweb.py 冒充天气和消息通道），不花钱不联网。
 set -uo pipefail
 cd "$(dirname "$0")"
-cargo build --quiet --bin qing --bin agenda
-mkdir -p apps/agenda/bin && ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
+cargo build --quiet --bin qing --bin agenda --bin list
+mkdir -p apps/agenda/bin apps/list/bin
+ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
+ln -sfn ../../../target/debug/list apps/list/bin/list
+rm -rf "${TMPDIR:-/tmp}/qing-data/list"      # 清单从空的开始
 OUT=image/out; mkdir -p "$OUT"
 MSG_LOG=$OUT/day-messages.log; rm -f "$MSG_LOG"
 MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8767 & WEB=$!
@@ -13,7 +16,7 @@ sleep 0.5
 LOG=$OUT/day.log
 QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
-  timeout 200 target/debug/qing --app apps/agenda --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
+  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }
@@ -54,6 +57,11 @@ expect "好，站会开始前再提醒。"
 echo "== 18:00 上次那家 → 本机记忆 + 实体键"
 expect "点一份麻辣烫并付款，确认吗？按确认键。"
 expect "下单了，麻辣烫"
+echo "== 15:00 清单 app：本地、可撤、有数据"
+expect "加了牛奶。"
+expect "去掉了牛奶。"
+expect "已撤销：牛奶加回清单了"
+expect "清单上两样：牛奶、鸡蛋。"
 echo "== 22:00 回溯、撤销"
 expect "刚才："
 expect "点了麻辣烫，35 分钟到（你按键确认的）"

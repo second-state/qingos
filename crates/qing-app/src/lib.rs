@@ -28,6 +28,18 @@
 
 pub mod spoken;
 
+/// app 自己的数据放哪：系统给的目录（`QING_DATA_DIR`，设备上在状态盘、只有你能写）；
+/// 没给（直接 cargo run 的时候）就用 <tmp>/qing-data/<name>。
+pub fn data_dir(app: &str) -> std::path::PathBuf {
+    let dir = std::env::var("QING_DATA_DIR")
+        .ok()
+        .filter(|d| !d.trim().is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::env::temp_dir().join("qing-data").join(app));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 /// 联网用的 HTTP 客户端：走底座自己的 DNS，超时二十秒。别自己 new 一个。
 pub fn http() -> Result<reqwest::Client> {
     qing_net::http_client()

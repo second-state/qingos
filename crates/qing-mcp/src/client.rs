@@ -28,6 +28,16 @@ pub struct McpProcess {
 
 impl McpProcess {
     pub async fn spawn(spec: &CapProcess, uid: u32, bus: Bus) -> Result<Arc<Self>> {
+        // app 自己的数据放这：状态盘上 /var/qing/data/<name>，只有它那个用户能写（docs/APP.md「存数据」）。
+        let data_dir = app_data_dir(&spec.name, uid);
+        let mut extra_env: Vec<(String, String)> = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if let Some(d) = &data_dir {
+            extra_env.push(("QING_DATA_DIR".into(), d.clone()));
+        }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: spec.name.clone(),
             command: spec.command.clone(),
@@ -35,11 +45,7 @@ impl McpProcess {
             uid,
             memory_mb: spec.memory_mb,
             network: spec.network,
-            extra_env: spec
-                .env
-                .iter()
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect(),
+            extra_env,
         })
         .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
         let crate::isolate::Spawned {
@@ -210,6 +216,27 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
     for (_, tx) in pending {
         let _ = tx.send(Err(anyhow!("能力进程 {} 退出了", me.name)));
     }
+}
+
+/// app 的数据目录：设备上 /var/qing/data/<name>（状态盘），开发机上 <tmp>/qing-data/<name>
+/// （app 进程换了用户之后要进得去，所以不放在仓库目录下）。建好、归它的用户。
+fn app_data_dir(name: &str, uid: u32) -> Option<String> {
+    let root = if std::path::Path::new("/var/qing").is_dir() && nix::unistd::geteuid().is_root() {
+        std::path::PathBuf::from("/var/qing/data")
+    } else {
+        std::env::temp_dir().join("qing-data")
+    };
+    let dir = root.join(name);
+    std::fs::create_dir_all(&dir).ok()?;
+    if nix::unistd::geteuid().is_root() {
+        let _ = nix::unistd::chown(
+            &dir,
+            Some(nix::unistd::Uid::from_raw(uid)),
+            Some(nix::unistd::Gid::from_raw(uid)),
+        );
+        let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    }
+    Some(dir.canonicalize().ok()?.to_string_lossy().into_owned())
 }
 
 /// 别的进程里的一个工具，在这边看起来就是普通能力。

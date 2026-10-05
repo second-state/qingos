@@ -179,6 +179,12 @@ fn button_name(b: Button) -> &'static str {
 }
 
 /// 内核的日志：klogctl(SYSLOG_ACTION_READ_ALL)。不是 root 就空。
+#[cfg(not(target_os = "linux"))]
+fn dmesg() -> String {
+    String::new()
+}
+
+#[cfg(target_os = "linux")]
 fn dmesg() -> String {
     let mut buf = vec![0u8; 64 * 1024];
     // SAFETY: 标准调用，缓冲区是我们的。

@@ -2,6 +2,15 @@
 name: boot
 on: [push, pull_request]
 jobs:
+  mac:
+    # 开发机模拟器在 Mac 上也得能编（Dragon 在 Mac 上跑 demo-day.sh）：只 check，不开 QEMU。
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --bin qing --bin agenda --bin list --bin qing-cap
+      - run: cargo test -p qing-core -p qing-app
   boot:
     runs-on: ubuntu-latest
     steps:

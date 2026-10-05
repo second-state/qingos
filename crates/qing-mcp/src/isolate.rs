@@ -24,7 +24,8 @@ pub struct Spawned {
 }
 
 pub fn spawn(spec: &Spec) -> Result<Spawned> {
-    let root = nix::unistd::geteuid().is_root();
+    // 隔离（换用户、网络命名空间、cgroup）只在 Linux 上做；Mac 上跑模拟器就不隔离。
+    let root = cfg!(target_os = "linux") && nix::unistd::geteuid().is_root();
     let mut cmd = tokio::process::Command::new(&spec.command);
     cmd.args(&spec.args)
         .stdin(Stdio::piped())
@@ -53,6 +54,7 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
         // SAFETY: pre_exec 里只有几个系统调用，不分配、不加锁。
         unsafe {
             cmd.pre_exec(move || {
+                #[cfg(target_os = "linux")]
                 if !network {
                     // 新的网络命名空间里什么网卡都没有。容器里可能没这个权限，那就算了。
                     match nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET) {
@@ -60,6 +62,8 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
                         Err(e) => return Err(std::io::Error::from(e)),
                     }
                 }
+                #[cfg(not(target_os = "linux"))]
+                let _ = network;
                 let gid = nix::unistd::Gid::from_raw(uid);
                 nix::unistd::setgroups(&[gid]).map_err(std::io::Error::from)?;
                 nix::unistd::setgid(gid).map_err(std::io::Error::from)?;

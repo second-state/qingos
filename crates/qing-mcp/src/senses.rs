@@ -16,7 +16,8 @@ use tokio::sync::Mutex;
 pub struct SenseProcess {
     pub pid: u32,
     pub isolated: bool,
-    _child: Child,
+    /// 进程本身（读它的退出状态的任务也拿着一份）。
+    _child: Arc<tokio::sync::Mutex<Option<Child>>>,
 }
 
 impl SenseProcess {
@@ -60,11 +61,14 @@ impl SenseProcess {
         } = spawned;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
+        let child_status: Arc<tokio::sync::Mutex<Option<Child>>> = Arc::new(tokio::sync::Mutex::new(Some(child)));
+        let child_for_reader = child_status.clone();
         let stdin = Arc::new(Mutex::new(stdin));
 
         // 它说的：进总线。
         {
             let bus = bus.clone();
+            let child_status = child_for_reader;
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stdout).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
@@ -102,7 +106,18 @@ impl SenseProcess {
                         _ => {}
                     }
                 }
-                eprintln!("[sense] 感官进程退出了");
+                // 怎么退出的：退出码还是信号（SIGILL 这种不会自己留话）。
+                match tokio::time::timeout(std::time::Duration::from_secs(3), child_status.lock().await.as_mut().unwrap().wait()).await {
+                    Ok(Ok(st)) => {
+                        use std::os::unix::process::ExitStatusExt;
+                        match (st.code(), st.signal()) {
+                            (Some(c), _) => eprintln!("[sense] 感官进程退出了（退出码 {c}）"),
+                            (None, Some(sig)) => eprintln!("[sense] 感官进程退出了（信号 {sig}{}）", match sig { 4 => "，非法指令：CPU 不支持它编译时假定的指令集", 11 => "，段错误", 9 => "，被杀（内存超了？）", 6 => "，abort", _ => "" }),
+                            _ => eprintln!("[sense] 感官进程退出了"),
+                        }
+                    }
+                    _ => eprintln!("[sense] 感官进程退出了"),
+                }
             });
         }
         // 总线上的：给它。
@@ -133,7 +148,7 @@ impl SenseProcess {
         Ok(Arc::new(SenseProcess {
             pid,
             isolated,
-            _child: child,
+            _child: child_status,
         }))
     }
 }

@@ -26,7 +26,8 @@ elif [ "$ARCH" = x86_64 ]; then
   # 没有 KVM 时别给 AVX：TCG 模拟 AVX/AVX-512 慢到语音合成像死了一样；SSE4 的 Nehalem 正常。
   MACHINE="$MACHINE -cpu ${CPU:-Nehalem}"
 else
-  MACHINE="$MACHINE -cpu ${CPU:-cortex-a72}"
+  # max：全部指令集都给（板子是 A53，没有 dotprod/fp16 这些；要验板子那档用 CPU=cortex-a53）。
+  MACHINE="$MACHINE -cpu ${CPU:-max}"
 fi
 
 EXTRA=()

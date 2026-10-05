@@ -49,7 +49,7 @@ jobs:
         run: |
           if [ -f image/out/unoq/voice.log ]; then
             echo "::notice title=serial::voice.log $(wc -c < image/out/unoq/voice.log) 字节"
-            sed 's/\x1b\[[0-9;]*m//g' image/out/unoq/voice.log | tr -d '\r' | grep -aE "sense|感官|panic|Segmentation|signal|Killed|OOM|out of memory|起不来|擎 qing" | head -7 | while IFS= read -r l; do echo "::notice title=serial::$(echo "$l" | cut -c1-300)"; done
+            sed 's/\x1b\[[0-9;]*m//g' image/out/unoq/voice.log | tr -d '\r' | grep -aE "sense|感官|panic|Segmentation|Illegal|illegal|signal|Killed|OOM|out of memory|起不来|sherpa|onnx|rror|退出" | head -7 | while IFS= read -r l; do echo "::notice title=serial::$(echo "$l" | cut -c1-300)"; done
           else
             echo "::notice title=serial::没有 voice.log"
           fi

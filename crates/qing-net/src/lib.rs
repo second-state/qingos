@@ -7,10 +7,21 @@
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
 
+// 底座的网络（网卡、DHCP、路由、mDNS）直接用 Linux 的 ioctl 和 socket 选项。别的系统（Mac 上跑模拟器）
+// 只有解析和 HTTP 客户端，联网走系统的。
+#[cfg(target_os = "linux")]
 pub mod dhcp;
 pub mod dns;
+#[cfg(target_os = "linux")]
 pub mod ifconfig;
+#[cfg(target_os = "linux")]
 pub mod mdns;
+#[cfg(not(target_os = "linux"))]
+pub mod mdns {
+    pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
+        anyhow::bail!("mDNS 只在 Linux 上")
+    }
+}
 
 use anyhow::{anyhow, Result};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
@@ -54,6 +65,13 @@ pub fn current() -> Option<NetInfo> {
 }
 
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
+#[cfg(not(target_os = "linux"))]
+pub async fn bring_up(_timeout: Duration) -> Result<NetInfo> {
+    Err(anyhow!("底座的联网只在 Linux 上；这里走系统的网络"))
+}
+
+/// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
+#[cfg(target_os = "linux")]
 pub async fn bring_up(timeout: Duration) -> Result<NetInfo> {
     let ifname = ifconfig::first_interface()?;
     ifconfig::up("lo").ok();

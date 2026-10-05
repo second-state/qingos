@@ -5,18 +5,19 @@ jobs:
   mac:
     # 开发机模拟器在 Mac 上也得能编（Dragon 在 Mac 上跑 demo-day.sh）：只 check，不开 QEMU。
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - name: check（错误放进批注，日志下载不到的时候靠 API 读它）
+      - name: check（失败了把日志推到 ci-logs 分支，日志下载不到的时候从那读）
         run: |
           set -o pipefail
           cargo check --bin qing --bin agenda --bin list --bin qing-cap 2>&1 | tee check.log || {
-            echo "::warning::check.log $(wc -l < check.log) 行"
-            # BSD sed 不认 \x1b；CI 里 cargo 本来就不带颜色，不用去。
             grep -aE "^(error|warning: unused)|^ *--> " check.log | head -60 | while IFS= read -r l; do echo "::error title=mac check::$l"; done
-            tail -20 check.log | while IFS= read -r l; do echo "::warning title=mac tail::$l"; done
+            git config user.name ci; git config user.email ci@qing
+            git checkout -q --orphan ci-logs && git rm -rq --cached . && git add -f check.log && git commit -qm "mac check log $(date -u +%FT%TZ)" && git push -qf origin ci-logs
             exit 1
           }
       - run: cargo test -p qing-core -p qing-app

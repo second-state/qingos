@@ -3,6 +3,10 @@
 # 假模型、假外网（image/fakeweb.py 冒充天气和消息通道），不花钱不联网。
 set -uo pipefail
 cd "$(dirname "$0")"
+# Mac 上没有 timeout（brew 的 coreutils 叫 gtimeout）；都没有就不限时，脚本跑完 qing 自己会退出。
+if ! command -v timeout >/dev/null; then
+  if command -v gtimeout >/dev/null; then timeout() { gtimeout "$@"; }; else timeout() { shift; "$@"; }; fi
+fi
 cargo build --quiet --bin qing --bin agenda --bin list
 mkdir -p apps/agenda/bin apps/list/bin
 ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
@@ -16,7 +20,7 @@ sleep 0.5
 LOG=$OUT/day.log
 QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
-  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | sed 's/\x1b\[[0-9;]*m//g' > "$LOG"
+  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 's/\e\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }

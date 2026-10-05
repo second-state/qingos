@@ -14,8 +14,9 @@ jobs:
           set -o pipefail
           cargo check --bin qing --bin agenda --bin list --bin qing-cap 2>&1 | tee check.log || {
             echo "::warning::check.log $(wc -l < check.log) 行"
-            grep -aE "^(error|warning: unused)|^ *--> " check.log | sed "s/\x1b\[[0-9;]*m//g" | head -60 | while IFS= read -r l; do echo "::error title=mac check::$l"; done
-            tail -20 check.log | sed "s/\x1b\[[0-9;]*m//g" | while IFS= read -r l; do echo "::warning title=mac tail::$l"; done
+            # BSD sed 不认 \x1b；CI 里 cargo 本来就不带颜色，不用去。
+            grep -aE "^(error|warning: unused)|^ *--> " check.log | head -60 | while IFS= read -r l; do echo "::error title=mac check::$l"; done
+            tail -20 check.log | while IFS= read -r l; do echo "::warning title=mac tail::$l"; done
             exit 1
           }
       - run: cargo test -p qing-core -p qing-app

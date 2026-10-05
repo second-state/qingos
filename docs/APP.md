@@ -207,6 +207,14 @@ async fn main() -> Result<()> {
 `qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好；`qing_app::http()` 是联网用的客户端（走底座自己的 DNS）；
 `qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
 
+## 从零开始
+
+```sh
+cargo run --bin qing -- app new shopping     # 起一个 apps/shopping/：清单、Cargo.toml、一个会打招呼的能力
+```
+
+然后照它打印的四步：加进 workspace、编、`app check`、`--app` 跑起来说「打个招呼」。
+
 ## 本地调试
 
 ```sh

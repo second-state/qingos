@@ -47,6 +47,7 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
             cmd.env("QING_DNS", dns);
         }
     }
+    #[cfg(target_os = "linux")]
     if root {
         let network = spec.network;
         let uid = spec.uid;
@@ -54,7 +55,6 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
         // SAFETY: pre_exec 里只有几个系统调用，不分配、不加锁。
         unsafe {
             cmd.pre_exec(move || {
-                #[cfg(target_os = "linux")]
                 if !network {
                     // 新的网络命名空间里什么网卡都没有。容器里可能没这个权限，那就算了。
                     match nix::sched::unshare(nix::sched::CloneFlags::CLONE_NEWNET) {
@@ -62,8 +62,6 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
                         Err(e) => return Err(std::io::Error::from(e)),
                     }
                 }
-                #[cfg(not(target_os = "linux"))]
-                let _ = network;
                 let gid = nix::unistd::Gid::from_raw(uid);
                 nix::unistd::setgroups(&[gid]).map_err(std::io::Error::from)?;
                 nix::unistd::setgid(gid).map_err(std::io::Error::from)?;

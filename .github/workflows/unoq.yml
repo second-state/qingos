@@ -44,6 +44,10 @@ jobs:
       - name: 板子镜像的语音链路（交叉编的 sherpa 第一次真跑；全模拟很慢，先不算失败）
         continue-on-error: true
         run: ARCH=arm64 MEM=3G TIMEOUT=2400 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log | tail -40
+      - if: always()
+        name: 语音那步的结果放进批注（成败都看得见）
+        run: |
+          [ -f image/out/unoq/voice-run.log ] && tail -12 image/out/unoq/voice-run.log | sed 's/\x1b\[[0-9;]*m//g' | while IFS= read -r l; do echo "::notice title=voice::$l"; done || true
       - if: failure()
         name: 失败了把要紧的几行放进批注（日志下载不到的时候靠 API 读它）
         run: |

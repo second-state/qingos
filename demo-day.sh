@@ -18,9 +18,10 @@ MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8767 & WEB=$!
 trap 'kill $WEB 2>/dev/null' EXIT
 sleep 0.5
 LOG=$OUT/day.log
+echo "跑着呢，一天走完要两分钟左右（里面有一处等一分钟的闹钟）；另开个窗口 tail -f $LOG 能看进度。"
 QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
-  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 's/\e\[[0-9;]*m//g' > "$LOG"
+  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }

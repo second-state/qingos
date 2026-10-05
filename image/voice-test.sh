@@ -37,7 +37,9 @@ wait_for() {
   done
   return 1
 }
-step() { if wait_for "$1" "${2:-300}"; then echo "  ok   $1 ($SECONDS s)"; else echo "  FAIL $1 ($SECONDS s)"; fail=1; fi; }
+# 全模拟的 aarch64（没有 KVM）比 x86 的 TCG 还慢，每一步的时限按 SLOW 倍放大。
+SLOW=${SLOW:-1}; [ "${ARCH:-}" = arm64 ] && SLOW=${SLOW_ARM64:-4}
+step() { if wait_for "$1" "$(( ${2:-300} * SLOW ))"; then echo "  ok   $1 ($SECONDS s)"; else echo "  FAIL $1 ($SECONDS s)"; fail=1; fi; }
 fail=0
 
 echo "== 开机、联网、感官就绪"

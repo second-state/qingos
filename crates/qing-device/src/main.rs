@@ -20,6 +20,8 @@ struct Args {
     db: Option<String>,
     /// 开发机上多装几个 app（目录里有 app.toml），各起一个进程。
     apps: Vec<String>,
+    /// 临时换个模型后端：`openai`、`anthropic:claude-sonnet-4-5`、`openai:gpt-4o-mini@https://…/v1`。key 还是从 QING_MODEL_KEY 来。
+    model: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -28,6 +30,7 @@ fn parse_args() -> Args {
         script: None,
         db: None,
         apps: vec![],
+        model: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -36,9 +39,10 @@ fn parse_args() -> Args {
             "--script" => args.script = it.next().map(PathBuf::from),
             "--db" => args.db = it.next(),
             "--app" => args.apps.extend(it.next()),
+            "--model" => args.model = it.next(),
             "-h" | "--help" => {
                 println!(
-                    "qing [--config qing.toml] [--script demo.txt] [--db qing.db] [--app 目录]…\n\
+                    "qing [--config qing.toml] [--script demo.txt] [--db qing.db] [--app 目录]… [--model openai:gpt-4o-mini]\n\
                      qing app check <目录>      检查一个 app 的清单和声明\n\
                      qing app install <目录>    装到设备上（下次开机起）"
                 );
@@ -61,6 +65,18 @@ async fn main() -> Result<()> {
     let mut cfg = Config::load_or_default(&args.config)?;
     if let Some(db) = args.db {
         cfg.storage.path = db;
+    }
+    // --model openai:gpt-4o-mini@https://host/v1：后端、型号、地址三段，后两段可省。
+    if let Some(m) = &args.model {
+        let (head, url) = m.split_once('@').map_or((m.as_str(), None), |(h, u)| (h, Some(u)));
+        let (backend, model) = head.split_once(':').unwrap_or((head, ""));
+        cfg.model.backend = backend.to_string();
+        if !model.is_empty() {
+            cfg.model.model = model.to_string();
+        }
+        if let Some(u) = url {
+            cfg.model.base_url = u.to_string();
+        }
     }
     // 配置里没写能力进程：开发机，样板能力放在这个进程里跑。写了：设备，每个 app 一个进程。
     let builtin = cfg.capabilities.is_empty() && cfg.apps.is_empty();

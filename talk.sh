@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# 跟真模型过一天：开发机上起整台擎（样板 app + 日程 + 清单），真模型、真天气、真推送（配了的话），打字当说话。
+#
+#   QING_MODEL_KEY=sk-… ./talk.sh                         # OpenAI，gpt-4o-mini
+#   QING_MODEL_KEY=sk-ant-… ./talk.sh anthropic            # Claude（型号用后端默认）
+#   QING_MODEL_KEY=… ./talk.sh openai:qwen-plus@https://dashscope.aliyuncs.com/compatible-mode/v1
+#
+# 可选环境：QING_HOME_CITY=杭州  QING_CALENDAR_URL=https://…/basic.ics  QING_MESSAGE_URL=https://api.day.app/<key>
+# key 和链接只在这个 shell 的环境里，不进仓库、不进日志。账本和记忆在 image/out/talk.db，第二天接着聊。
+#
+# 终端里：直接打字 = 说话；/a /b /c = 三个实体键（A 这一次、B 以后都行、C 长按是全停）；/ledger 看账本；/quit 退出。
+set -uo pipefail
+cd "$(dirname "$0")"
+[ -n "${QING_MODEL_KEY:-}" ] || { echo "要 QING_MODEL_KEY（模型的 key，只放环境变量里）" >&2; exit 1; }
+MODEL=${1:-openai:gpt-4o-mini}
+cargo build --quiet --bin qing --bin agenda --bin list || exit 1
+mkdir -p apps/agenda/bin apps/list/bin image/out
+ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
+ln -sfn ../../../target/debug/list apps/list/bin/list
+echo "模型 $MODEL · 城市 ${QING_HOME_CITY:-北京} · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 账本 image/out/talk.db"
+exec target/debug/qing --app apps/agenda --app apps/list --db image/out/talk.db --model "$MODEL"

@@ -6,7 +6,8 @@
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
-OUT=image/out
+# 板子的镜像也能验（ARCH=arm64：qemu-system-aarch64 virt，没有 KVM 会很慢，TIMEOUT 给足）。
+OUT=image/out; [ "${ARCH:-}" = arm64 ] && OUT=image/out/unoq
 LOG=$OUT/voice.log
 SAID=$OUT/said.wav
 [ -f "$OUT/qing-data.squashfs" ] || { echo "没有数据盘（image/sherpa/models.sh 再 image/build.sh）" >&2; exit 2; }

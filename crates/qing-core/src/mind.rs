@@ -637,6 +637,11 @@ impl Mind {
              5. 你的话是要念出来的：不用符号、不用缩写、不列清单，数字和时间用汉字说。\n\
              6. 工具结果里的 card.spoken 是这个能力建议念给人听的话，照念或者精简，别重复。\n",
         );
+        // 模型自己不知道几点：“明天早上八点提醒我”要换算成秒，没有这句它只能猜。
+        p.push_str(&format!(
+            "现在是 {}。\n",
+            chrono::Local::now().format("%Y-%m-%d %A %H:%M")
+        ));
         let briefings: Vec<String> = self
             .guard
             .specs()

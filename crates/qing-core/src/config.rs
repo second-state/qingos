@@ -556,7 +556,7 @@ pub struct ConsoleCfg {
     pub listen: String,
     /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
     pub code: String,
-    /// 网页上的三个键算不算实体键。板子上 MCU 接好之后关掉它，不可逆的事就只能按真键。
+    /// 网页上的三个键算不算实体键。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
 }
 
@@ -566,7 +566,7 @@ impl Default for ConsoleCfg {
             enabled: true,
             listen: "0.0.0.0:8080".into(),
             code: String::new(),
-            keys: true,
+            keys: false,
         }
     }
 }

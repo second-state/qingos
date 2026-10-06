@@ -17,7 +17,7 @@ use qing_core::{Bus, Button, Config, Event, ModelService, RingState, Store, Tool
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast::error::RecvError;
@@ -67,6 +67,40 @@ struct Inner {
     code: String,
     started: Instant,
     live: Mutex<Live>,
+    lock: Mutex<Lockout>,
+}
+
+/// 口令猜错的账：一分钟里错五次就锁一分钟。四位数不限速一万次就穷举完了。
+#[derive(Default)]
+struct Lockout {
+    fails: u32,
+    first: Option<Instant>,
+}
+
+const LOCK_AFTER: u32 = 5;
+const LOCK_WINDOW: Duration = Duration::from_secs(60);
+
+impl Lockout {
+    fn locked(&mut self, now: Instant) -> bool {
+        match self.first {
+            Some(t) if now.duration_since(t) >= LOCK_WINDOW => {
+                *self = Lockout::default();
+                false
+            }
+            Some(_) => self.fails >= LOCK_AFTER,
+            None => false,
+        }
+    }
+    fn fail(&mut self, now: Instant) {
+        if self.locked(now) {
+            return;
+        }
+        self.first.get_or_insert(now);
+        self.fails += 1;
+    }
+    fn ok(&mut self) {
+        *self = Lockout::default();
+    }
 }
 
 impl Console {
@@ -88,6 +122,7 @@ impl Console {
                 ring: RingState::Idle,
                 recent: VecDeque::new(),
             }),
+            lock: Mutex::new(Lockout::default()),
         });
 
         // 跟着总线记最近的事。
@@ -235,7 +270,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
     if req.method == "POST" && path == "/api/login" {
         let body: Value = req.json().unwrap_or(Value::Null);
         let code = body["code"].as_str().unwrap_or("").trim();
+        if inner.lock.lock().unwrap().locked(Instant::now()) {
+            return Response::json(json!({"ok":false,"error":"错太多次了，一分钟后再试"}))
+                .status(429)
+                .write(&mut sock)
+                .await;
+        }
         return if code == inner.code {
+            inner.lock.lock().unwrap().ok();
             Response::json(json!({"ok":true}))
                 .header(
                     "Set-Cookie",
@@ -244,6 +286,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await
         } else {
+            inner.lock.lock().unwrap().fail(Instant::now());
             Response::json(json!({"ok":false,"error":"口令不对"}))
                 .status(401)
                 .write(&mut sock)
@@ -472,15 +515,28 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 }
 
 fn authorized(inner: &Inner, req: &Request) -> bool {
-    if let Some(h) = req.header("x-qing-code") {
-        return h.trim() == inner.code;
+    let given = req
+        .header("x-qing-code")
+        .map(|h| h.trim().to_string())
+        .or_else(|| {
+            req.header("cookie").and_then(|c| {
+                c.split(';')
+                    .find_map(|kv| kv.trim().strip_prefix("qing=").map(str::to_string))
+            })
+        });
+    let Some(given) = given else { return false };
+    let mut lock = inner.lock.lock().unwrap();
+    let now = Instant::now();
+    if lock.locked(now) {
+        return false;
     }
-    if let Some(c) = req.header("cookie") {
-        return c
-            .split(';')
-            .any(|kv| kv.trim().strip_prefix("qing=") == Some(inner.code.as_str()));
+    if given == inner.code {
+        lock.ok();
+        true
+    } else {
+        lock.fail(now);
+        false
     }
-    false
 }
 
 fn state(inner: &Inner) -> Value {
@@ -739,4 +795,25 @@ async fn events(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn five_wrong_codes_lock_for_a_minute() {
+        let t0 = Instant::now();
+        let mut l = Lockout::default();
+        for _ in 0..4 {
+            l.fail(t0);
+        }
+        assert!(!l.locked(t0));
+        l.fail(t0);
+        assert!(l.locked(t0 + Duration::from_secs(30)));
+        assert!(!l.locked(t0 + LOCK_WINDOW));
+        l.fail(t0 + LOCK_WINDOW);
+        l.ok();
+        assert!(!l.locked(t0 + LOCK_WINDOW));
+    }
 }

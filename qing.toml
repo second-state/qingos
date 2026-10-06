@@ -45,7 +45,7 @@ hold_while_talking = true
 [console]                      # 局域网控制台。默认开着，监听 0.0.0.0:8080，口令开机随机（串口上印，问它也会念）
 # listen = "0.0.0.0:8080"
 # code = "1234"                  # 固定口令
-# keys = true                    # 网页上的 A/B/C 算实体键；接好真键之后关掉
+keys = true                    # 网页上的 A/B/C 算实体键（默认不算）；开发机上没有真键才开，接好真键之后去掉
 
 # 开发机上能力在核心进程里跑，真能力的配置直接给环境变量：
 #   QING_HOME_CITY=北京 QING_MESSAGE_URL=https://ntfy.sh/<话题> QING_MESSAGE_TO=你的手机 cargo run --bin qing

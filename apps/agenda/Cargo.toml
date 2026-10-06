@@ -16,3 +16,4 @@ serde_json.workspace = true
 async-trait.workspace = true
 anyhow.workspace = true
 chrono.workspace = true
+chrono-tz = "0.10"

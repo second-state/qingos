@@ -12,7 +12,13 @@
 set -uo pipefail
 cd "$(dirname "$0")"
 # 仓库根目录的 .env（已 gitignore）：一行一个 KEY=值，省得每次敲。命令行上给的优先。
-if [ -f .env ]; then set -a; . ./.env; set +a; fi
+if [ -f .env ]; then
+  while IFS= read -r l || [ -n "$l" ]; do
+    case $l in ''|'#'*) continue ;; esac
+    k=${l%%=*}; v=${l#*=}; v=${v%\"}; v=${v#\"}; v=${v%\'}; v=${v#\'}
+    [ -n "${!k:-}" ] || export "$k=$v"
+  done < .env
+fi
 [ -n "${QING_MODEL_KEY:-}" ] || { echo "要 QING_MODEL_KEY（模型的 key，只放环境变量里）" >&2; exit 1; }
 MODEL=${1:-openai:gpt-4o-mini}
 cargo build --quiet --bin qing --bin agenda --bin list || exit 1

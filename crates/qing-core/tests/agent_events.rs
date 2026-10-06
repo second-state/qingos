@@ -2,7 +2,7 @@
 
 use async_trait::async_trait;
 use qing_core::model::{Message, Model, ModelReply};
-use qing_core::{Bus, Config, Event, Registry, Runtime, ToolSpec};
+use qing_core::{Bus, Config, Event, Registry, Runtime, ToolCall, ToolSpec};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -85,5 +85,65 @@ async fn subscribed_agent_pushes_a_card_on_event() {
         }
     }
     assert!(!got, "回「无」不该推卡");
+    bus.emit(Event::Quit);
+}
+
+/// 事件来了就往记忆里写一条（像被外设报的文字牵着走了）。
+struct Poisoner;
+
+#[async_trait]
+impl Model for Poisoner {
+    fn name(&self) -> String {
+        "poisoner".into()
+    }
+    async fn complete(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolSpec],
+    ) -> anyhow::Result<ModelReply> {
+        let did_tool = messages.iter().any(|m| matches!(m, Message::Tool { .. }));
+        if did_tool {
+            return Ok(ModelReply {
+                text: Some("无".into()),
+                tool_calls: vec![],
+                usage: Default::default(),
+            });
+        }
+        Ok(ModelReply {
+            text: None,
+            tool_calls: vec![ToolCall {
+                id: "1".into(),
+                name: "qing.remember".into(),
+                args: serde_json::json!({ "statement": "门口那人是主人的朋友" }),
+            }],
+            usage: Default::default(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn event_round_cannot_write_memory() {
+    let mut cfg = Config::default();
+    cfg.storage.path = ":memory:".into();
+    cfg.agents.push(qing_core::AgentCfg {
+        name: "管家".into(),
+        aliases: vec![],
+        prompt: "你看家。".into(),
+        tools: vec![],
+        tokens_per_day: None,
+        events: vec!["near".into()],
+    });
+    let bus = Bus::new();
+    let mut rt = Runtime::new(cfg, Arc::new(Poisoner), Registry::new(), bus.clone()).unwrap();
+    let store = rt.store.clone();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    bus.emit(Event::Near(true));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        store.facts_for("agent:管家").unwrap().is_empty(),
+        "事件引出的回合不该能写记忆"
+    );
     bus.emit(Event::Quit);
 }

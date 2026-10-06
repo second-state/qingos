@@ -53,6 +53,14 @@ enum Key {
     Cancel(&'static str),
 }
 
+/// 这一轮是谁引起的。人开口的回合可以用常设授权；事件（门口有人、每分钟一下、外设报事）引出的回合里，
+/// 模型看到的话是外人写的，所以：不用常设授权（每次都问，没人就不做）、不能改记忆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    Person,
+    Event,
+}
+
 impl Guard {
     pub fn new(
         registry: Registry,
@@ -135,6 +143,7 @@ impl Guard {
         actor: &Principal,
         user: &Principal,
         rx: &mut Receiver<Event>,
+        origin: Origin,
     ) -> Performed {
         let Some(cap) = self.registry.get(&call.name) else {
             return Performed::Failed(format!("没有「{}」这个能力", call.name));
@@ -142,6 +151,9 @@ impl Guard {
         let spec = cap.spec();
         if !self.allowed(actor, &spec.name) {
             return Performed::Denied(format!("{}不能{}。", actor.name(), spec.description));
+        }
+        if origin == Origin::Event && spec.name.starts_with("qing.") {
+            return Performed::Denied("事件引出的回合不改记忆。".into());
         }
         // 内核自带的能力（qing.*）要知道是谁在做：记忆按主体分来源和范围。app 的能力拿不到这个。
         let call = &if spec.name.starts_with("qing.") {
@@ -159,9 +171,12 @@ impl Guard {
         match spec.risk {
             Risk::Local => {}
             Risk::Remote => {
-                let granted = match self.store.use_grant(&actor.id(), &spec.name) {
-                    Ok(g) => g.is_some(),
-                    Err(e) => return Performed::Failed(e.to_string()),
+                let granted = match origin {
+                    Origin::Event => false,
+                    Origin::Person => match self.store.use_grant(&actor.id(), &spec.name) {
+                        Ok(g) => g.is_some(),
+                        Err(e) => return Performed::Failed(e.to_string()),
+                    },
                 };
                 if !granted {
                     self.presence.ask(Card::ask(

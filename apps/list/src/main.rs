@@ -72,8 +72,12 @@ fn spoken_items(items: &Items) -> String {
 }
 
 fn clean(s: &str) -> String {
-    s.trim()
-        .trim_end_matches(['。', '，', '吧', '了'])
+    let s = s.trim().trim_end_matches(['。', '，', '吧', '了']).trim();
+    // “清单加个面包”：量词不是东西的名字。
+    ["一个", "一些", "一份", "个", "些"]
+        .iter()
+        .find_map(|w| s.strip_prefix(w).filter(|r| !r.is_empty()))
+        .unwrap_or(s)
         .trim()
         .to_string()
 }
@@ -271,6 +275,14 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn measure_words_dropped() {
+        assert_eq!(clean("个面包"), "面包");
+        assert_eq!(clean("一些鸡蛋。"), "鸡蛋");
+        assert_eq!(clean("个"), "个");
+        assert_eq!(clean("牛奶"), "牛奶");
+    }
 
     #[tokio::test]
     async fn add_remove_undo_persist() {

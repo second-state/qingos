@@ -1,12 +1,12 @@
 # 擎 Qing
 
-给嵌入式和可穿戴设备用的 agent OS。Linux 内核之上只有我们自己的用户态：没有发行版，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者；推理在远端，权限、确认、记录在本机。
+给设备用的 agent harness。装在自己的硬件上时是一个完整的操作系统：Linux 内核之上只有我们自己的用户态，没有发行版，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者。模型在远端。权限、确认、记录在本机。统一语言在 [CONTEXT.md](CONTEXT.md)。
 
 系统叫擎（Qing）；代码里一律小写 `qing`。
 
 ## 现在是什么样（M2，等板子）
 
-一个能开机、能听会说、有脸有手机页、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 七个能力进程（initramfs 14 MB，语音模型和字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
+一个能开机、能听会说、有脸有手机页、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 七个 app 进程（initramfs 14 MB，语音模型和字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和启动分区替身
@@ -32,7 +32,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
    97   1004     1584K  /qing/order    有网   /bin/qing-cap order
 ```
 
-每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。核心和能力之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
+每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。运行时和 app 进程之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
 
 网络也是自己的：`qing-net` 用几个 ioctl 配网卡，DHCP 客户端和 DNS 解析各一百来行，纯 Rust，镜像里没有 /etc/resolv.conf 也没有 C 的网络库；根证书编在程序里，没有 /etc/ssl。开机联网一秒内：
 
@@ -44,7 +44,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-耳朵和嘴是一个独立的感官进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存），模型全在本机：[sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 的唤醒词（「你好小擎」）、VAD、识别（SenseVoice，中英粤日韩）、合成（VITS）。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和核心之间是一条 stdio 上的 JSON 行协议：`wake` / `heard` / `sleep` / `said` 上来，`say` / `hush` 下去。
+感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它做唤醒词（「你好小擎」）和断句，用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)。识别和合成在云端，由模型服务的 `listen` 和 `speak` 角色做（2026-10-06 定的，见 docs/adr/0004；代码还是本地识别，等改）。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `heard` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
 image/sherpa/build.sh    # 静态编 sherpa-onnx（第一次，十来分钟）
@@ -52,7 +52,7 @@ image/sherpa/models.sh   # 下模型到 image/out/models
 image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍：唤醒 → 识别 → 做事 → 说话
 ```
 
-说话的时候耳朵只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
+说话的时候感官只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
 
 ### 它的一天：七个场景
 
@@ -60,7 +60,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 | 时间 | 你说 / 发生了什么 | 验证的机制 |
 |---|---|---|
-| 07:00 | 「早上好」→ 「早上好。北京现在晴，二十三度；今天……」 | 唤醒、端侧识别、远端简报（天气） |
+| 07:00 | 「早上好」→ 「早上好。北京现在晴，二十三度；今天……」 | 唤醒、识别、远端简报（天气） |
 | 07:05 | 「把客厅灯调暗一点」→ 灯闪一下，不说话 | 简单意图本地闭环，不联网 |
 | 09:30 | 「查下周去东京的航班，选两个最便宜的」→ 「……最便宜的两班是……」 | 远端规划、工具调用、状态灯；第一次问权限 |
 | 09:32 | 「看看我的航空里程」→ 「要用你的航空账户查里程，允许吗」→ 按 A | 权限请求、最小授权（只这一次） |
@@ -72,9 +72,9 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 有屏的设备才有：`qing-device` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架；触摸直接读 evdev（点、划、长按）。屏上是灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
 
-### 装的 agent
+### 人格
 
-人和 agent 都是这台设备的使用者，agent 可以不止一个。`qing.toml` 里 `[[agent]]` 装一个：有名字（账本里 `agent:旅行助手`）、自己的规矩、能用的能力清单。清单是守门人拦的，不是提示里说说——模型就算想调别的工具也过不去。叫它的名字就是找它：「让旅行助手查下周去东京的航班」→ 「旅行助手要联网查航班，允许吗」——权限按名字各记各的，给了它不等于给了别人；「让旅行助手点外卖」→ 「旅行助手不能点外卖并付款」。
+人格是系统 agent 的一个变体：一段提示词、一张能力白名单、一个名字。`qing.toml` 里 `[[agent]]` 装一个：有名字（账本里 `agent:旅行助手`）、自己的规矩、能用的能力清单。清单是守门人拦的，不是提示里说说——模型就算想调别的工具也过不去。叫它的名字就是找它：「让旅行助手查下周去东京的航班」→ 「旅行助手要联网查航班，允许吗」——权限按名字各记各的，给了它不等于给了别人；「让旅行助手点外卖」→ 「旅行助手不能点外卖并付款」。
 
 ### 升级：自己写进另一个槽
 
@@ -91,7 +91,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 - **查天气** `weather.get`：Open-Meteo，不要 key。「上海明天天气怎么样」→ 第一次问一句「要联网查天气，允许吗」，按 B 以后就不问了 → 「上海现在晴，二十三度；今天大致晴，十六到二十六度；明天小雨，十二到二十度，可能下雨。」数字都念成汉字。
 - **发消息** `message.send`：不可逆，所以嘴上说好不算，必须按确认键。发到手机上的推送：[Bark](https://github.com/Finb/Bark)（`https://api.day.app/<你的 key>`）或 [ntfy](https://ntfy.sh)（`https://ntfy.sh/<话题>`），别的 webhook 也行。地址在控制台「能力设置」里填（这一项是 message 能力自己声明的，控制台替它画），只存在设备的状态盘上，不进配置文件；开发机上给环境变量 `QING_MESSAGE_URL`。「给小明发消息说我晚点到」→ 「给小明发消息：我晚点到，确认吗？按确认键。」→ 按 A → 「发出去了。」账本上记着谁按的键。
 
-`image/smoke.sh` 用 `image/fakeweb.py` 在宿主机上冒充这两个接口，所以不联外网也能验。能力自己的配置走 `[[capability]]` 里的 `env`，核心不碰。
+`image/smoke.sh` 用 `image/fakeweb.py` 在宿主机上冒充这两个接口，所以不联外网也能验。能力自己的配置走 `[[capability]]` 里的 `env`，运行时不碰。
 
 ### 局域网控制台
 
@@ -101,7 +101,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 ### 桥：灯环、按键在 MCU 那头
 
-灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），核心只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qing-bridge` 是核心这头，`firmware/qing-mcu` 是 MCU 那头。
+灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），运行时只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qing-bridge` 是运行时这头，`firmware/qing-mcu` 是 MCU 那头。
 
 没有板子也能看整条链路：`qing-mcu-sim` 是同一份协议的模拟 MCU，`image/smoke.sh` 里两次确认都是它按的键（QEMU 的第二个串口接到 `image/out/mcu.sock`）。有人走近（距离小于 `near_cm`）会打个招呼，两小时内不说第二遍。
 
@@ -155,10 +155,10 @@ cargo test                                                  # 单元测试 + 四
 ```
 crates/
   qing-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
-  qing-core/     系统本体：总线、大脑、守门人、账本、记忆、表情、模型接口
+  qing-core/     运行时：总线、大脑、守门人、存储、表情、模型服务
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
-  qing-mcp/      核心和能力进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-sense/    感官进程：唤醒词、VAD、识别、合成（sherpa-onnx），ALSA 用 ioctl 直接写
+  qing-mcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
+  qing-sense/    感官进程：唤醒词、断句（sherpa-onnx），ALSA 用 ioctl 直接写。识别、合成还在里面，等上云
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题

@@ -2,21 +2,35 @@
 
 擎是一个 agent OS：Linux 内核 + 自己的 Rust 用户态，没有发行版。人和 agent 是同一台设备上的共同使用者；
 推理在远端，权限、确认、账本在本机。先做可穿戴（Arduino UNO Q 板子），也面向嵌入式和手机。
-主人是 Dragon，用中文沟通。方案文档在 docs/（ARCHITECTURE、APP、MODEL、FACE），先读 docs/ARCHITECTURE.md。
+设备的人是 dragon，用中文沟通。方案文档在 docs/（ARCHITECTURE、APP、MODEL、FACE），先读 docs/ARCHITECTURE.md。
+
+## 语言规范
+
+这个项目的文档、提交信息、对话都按 ASD-STE100（简化技术英语）的规则写，落到中文是：
+
+- 一句话只说一件事。一句话不超过 25 个字。
+- 用主动语态。说清楚谁做什么。
+- 一个概念只用一个名字。名字在 `CONTEXT.md`（统一语言）里。那里"不用"列出的词不要用。
+- 不用比喻。不用"闸""地基""只跟不领"这类词。
+- 先给定义，再用这个词。
+- 和 dragon 说话也这样。
 
 ## 铁规矩
 
+- **镜像的规则**：新功能先在开发机上写，在 QEMU 里验证。验证通过之后，再让镜像能跑它。镜像的工作只有一种：让镜像跟上已验证的功能。
+  不为镜像本身加功能。不因为镜像没准备好而推迟功能。
+
 - **任何 key、链接不进仓库、不进日志**：模型 key 只在 `QING_MODEL_KEY` 或 `/var/qing/model.key`；Bark 推送地址、
   Google 日历私密链接只在环境变量 / `.env`（已 gitignore）/ 控制台设置里。提交前 `git diff` 看一眼。
-- **"app" 这个名字保留**，文档和代码里都用 app；"能力/能力包"可以一起用。
-- **系统本体不认任何 app 的词**（灯、外卖、航班……只能出现在 apps/ 里）：`python3 scripts/boundary-lint.py` 必须干净。
+- **"app" 这个名字保留**，文档和代码里都用小写 app。"能力"指 app 提供的一个动作，不指 app 本身。
+- **运行时不认任何 app 的词**（灯、外卖、航班……只能出现在 apps/ 里）：`python3 scripts/boundary-lint.py` 必须干净。
 - 提交信息用中文，说"为什么"；每个 commit 末尾带 `Co-Authored-By` 和 `Claude-Session` 两行（新会话换成自己的）。
 - 做之前不问，做完说结果；只有不可逆、两边都说得通的决定才停下来问。
 
 ## 每次改完要过的
 
 ```sh
-cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py
+cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/language-lint.py
 ./demo-day.sh                 # 七场景彩排，假模型假外网，约两分钟；Mac 上也能跑
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
@@ -36,7 +50,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 现在系统提示给当前时间，计时能力多一个 `at` 钟点参数自己换算）、「清单加个面包」记成「个面包」、demo-day 清掉 talk 的清单。
 已验证：Google 日历周期会议能看到（22 条重复都展开），Bark 推送能发到手机。
 10-06 晚上做了一轮设计评审（docs/research/design-review-2026-10-06.md），按它的第五节改了：事件引出的回合不用常设授权、
-不改记忆；控制台网页键 `keys` **默认不算实体键了**（开发机 qing.toml 里显式开着），口令错五次锁一分钟；撤销只撤同一主体的事；
+不改记忆；控制台的触摸键 `keys` **默认不算实体键了**（开发机 qing.toml 里显式开着），口令错五次锁一分钟；撤销只撤同一主体的事；
 追问窗口里带前几轮对话（Sleep 或两分钟清）；要网的 app 没有本地档。三份 ADR 在 docs/adr/。
 **下一步**：继续找真模型的毛病。已知还没动的：「帮我记一下：买牛奶」走了记忆不是清单；计时只在内存里，重启就没了；
 控制台 8080 被占时只打一行就算了。日程 app 目前只读，"记一个安排"还没有。
@@ -48,7 +62,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 2. 真日历 / 天气 / 推送 ← 都通了
 3. 板子第一天脚本 image/board/unoq/first-boot.sh（板子还没到）
 4. 板子镜像过语音：unoq CI 的 voice 步骤里感官进程在 aarch64 QEMU 上退出，已加退出码/信号诊断，等下一次 CI 看
-5. 之后：外部 agent、多设备、多用户、换系统 agent、状态盘加密、Slint、整页卡、judge 角色、Wi-Fi
+5. 之后：外来 agent、多设备、多用户、换系统 agent、状态盘加密、Slint、整页卡、judge 角色、Wi-Fi
 
 ## 目录速览
 

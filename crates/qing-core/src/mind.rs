@@ -355,7 +355,7 @@ impl Mind {
             return;
         }
         if let Err(e) = self.think(t, agent, &me, rx).await {
-            self.presence.say(format!("出了点问题：{e}"));
+            self.presence.say(format!("出了点问题：{e:#}"));
         }
     }
 
@@ -595,8 +595,12 @@ impl Mind {
                         return Ok(());
                     }
                     Performed::Failed(err) => {
-                        self.presence.say(format!("没成：{err}"));
-                        return Ok(());
+                        // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
+                        messages.push(Message::Tool {
+                            call_id: call.id.clone(),
+                            content: json!({ "tool": call.name, "args": call.args, "error": err })
+                                .to_string(),
+                        });
                     }
                 }
             }

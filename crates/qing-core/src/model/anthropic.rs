@@ -61,12 +61,12 @@ impl Model for AnthropicModel {
         if !tools.is_empty() {
             body["tools"] = tools
                 .iter()
-                .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.parameters }))
+                .map(|t| json!({ "name": super::wire_name(&t.name), "description": t.description, "input_schema": t.parameters }))
                 .collect::<Vec<_>>()
                 .into();
         }
 
-        let resp: Value = self
+        let resp = self
             .client
             .post(format!("{}/v1/messages", self.base_url))
             .header("x-api-key", &self.api_key)
@@ -74,12 +74,8 @@ impl Model for AnthropicModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?
-            .error_for_status()
-            .context("模型返回错误")?
-            .json()
-            .await
-            .context("模型返回的不是 JSON")?;
+            .context("连不上模型")?;
+        let resp: Value = super::read_json(resp).await?;
 
         let mut text = String::new();
         let mut tool_calls = Vec::new();
@@ -88,7 +84,7 @@ impl Model for AnthropicModel {
                 Some("text") => text.push_str(block["text"].as_str().unwrap_or("")),
                 Some("tool_use") => tool_calls.push(ToolCall {
                     id: block["id"].as_str().unwrap_or("").to_string(),
-                    name: block["name"].as_str().unwrap_or("").to_string(),
+                    name: super::our_name(block["name"].as_str().unwrap_or("")),
                     args: block.get("input").cloned().unwrap_or_else(|| json!({})),
                 }),
                 _ => {}
@@ -122,7 +118,7 @@ fn to_wire(messages: &[Message]) -> (Option<String>, Vec<Value>) {
                 }
                 for c in tool_calls {
                     content.push(
-                        json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.args }),
+                        json!({ "type": "tool_use", "id": c.id, "name": super::wire_name(&c.name), "input": c.args }),
                     );
                 }
                 out.push(json!({ "role": "assistant", "content": content }));

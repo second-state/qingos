@@ -26,6 +26,7 @@ QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALEN
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }
 expect() { if grep -qF -- "$1" "$LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+expect_any() { for w in "$@"; do if grep -qF -- "$w" "$LOG"; then echo "  ok   $w"; return; fi; done; echo "  FAIL $1（或 $2）"; fail=1; }
 echo "== 07:00 早上好 → 简报：日程 + 天气（第一次联网要允许）"
 expect "要联网查日程，允许吗"
 expect "要联网查天气，允许吗"
@@ -41,7 +42,8 @@ expect "下周去东京最早一班C A 一三零二"
 expect "最便宜的两班是M U 五一零二一千四百二十块，C A 一三零二一千六百八十块"
 expect "提醒：去机场（三十分钟后）"
 echo "== 09:35 日程 app：第二个能力不再问；明天"
-expect "站会，今天"
+# 假日历把站会放在 8 分钟后；要是正好在产品周会（10:00）开着的时候跑，"几点开会"答正在开的那个也对。
+expect_any "站会，今天" "产品周会，今天"
 expect "明天两个安排：全天交房租，上午九点半牙医。"
 echo "== 09:30 多 agent：旅行助手自己的身份和权限"
 expect "旅行助手要联网查航班，允许吗"

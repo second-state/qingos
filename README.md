@@ -13,7 +13,8 @@ image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和�
 image/run.sh       # 在 QEMU 里开机，串口接到你的终端；浏览器开 http://127.0.0.1:8080/
 image/smoke.sh     # 开机验收：网络、MCU、控制台、真能力、假 Claude、小屏、升级、四件事、重启后账本还在
 image/voice-test.sh  # 语音验收：录音当麦克风，听、想、问、说
-./demo-day.sh      # 七场景彩排（开发机模式，不开虚拟机）
+./demo-day.sh      # 七场景彩排（开发机模式，不开虚拟机；Mac 上也能跑）
+QING_MODEL_KEY=… ./talk.sh [openai:gpt-4o-mini|anthropic]   # 跟真模型过一天：真天气、真日历、真推送，账本在 image/out/talk.db
 ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 ```
 

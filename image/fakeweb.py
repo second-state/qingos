@@ -26,19 +26,28 @@ CITIES = {
 
 
 def calendar_ics():
-    """本地时间写成 TZID 形式（app 当本地时间解析），所以不用管虚拟机的时区。"""
+    """本地时间写成 UTC（带 Z），app 按本机时区换回来，所以不用管虚拟机的时区。
+    还放一条每周重复的（RRULE），顺便考一下展开。"""
     now = datetime.datetime.now().replace(second=0, microsecond=0)
+    off = now - datetime.datetime.utcnow().replace(second=0, microsecond=0)   # 本地 - UTC
+    def z(local_str):
+        t = datetime.datetime.strptime(local_str, "%Y%m%dT%H%M%S") - off
+        return t.strftime("%Y%m%dT%H%M%SZ")
     soon = now + datetime.timedelta(minutes=10)
     today = now.strftime("%Y%m%d")
     tomorrow = (now + datetime.timedelta(days=1)).strftime("%Y%m%d")
-    def ev(start, end, summary, loc=None):
-        lines = ["BEGIN:VEVENT", "DTSTART;TZID=Asia/Shanghai:" + start, "DTEND;TZID=Asia/Shanghai:" + end, "SUMMARY:" + summary]
+    def ev(start, end, summary, loc=None, rrule=None):
+        lines = ["BEGIN:VEVENT", "DTSTART:" + z(start), "DTEND:" + z(end), "SUMMARY:" + summary]
         if loc:
             lines.append("LOCATION:" + loc)
+        if rrule:
+            lines.append("RRULE:" + rrule)
         lines.append("END:VEVENT")
         return lines
     lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//qing fakeweb//"]
-    lines += ev(today + "T100000", today + "T110000", "产品周会", "会议室 A")
+    # 产品周会是每周一次的重复安排，从一周前开始：没展开 RRULE 的话今天就看不到它。
+    lastweek = (now - datetime.timedelta(days=7)).strftime("%Y%m%d")
+    lines += ev(lastweek + "T100000", lastweek + "T110000", "产品周会", "会议室 A", rrule="FREQ=WEEKLY")
     lines += ev(today + "T140000", today + "T143000", "和小明对需求")
     lines += ev(today + "T180000", today + "T183000", "接孩子")
     lines += ev(soon.strftime("%Y%m%dT%H%M%S"), (soon + datetime.timedelta(minutes=30)).strftime("%Y%m%dT%H%M%S"), "站会", "线上")

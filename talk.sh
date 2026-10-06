@@ -6,11 +6,13 @@
 #   QING_MODEL_KEY=… ./talk.sh openai:qwen-plus@https://dashscope.aliyuncs.com/compatible-mode/v1
 #
 # 可选环境：QING_HOME_CITY=杭州  QING_CALENDAR_URL=https://…/basic.ics  QING_MESSAGE_URL=https://api.day.app/<key>
-# key 和链接只在这个 shell 的环境里，不进仓库、不进日志。账本和记忆在 image/out/talk.db，第二天接着聊。
+# 这些也可以写在仓库根目录的 .env 里（一行一个 KEY=值，已 gitignore）。key 和链接不进仓库、不进日志。账本和记忆在 image/out/talk.db，第二天接着聊。
 #
 # 终端里：直接打字 = 说话；/a /b /c = 三个实体键（A 这一次、B 以后都行、C 长按是全停）；/ledger 看账本；/quit 退出。
 set -uo pipefail
 cd "$(dirname "$0")"
+# 仓库根目录的 .env（已 gitignore）：一行一个 KEY=值，省得每次敲。命令行上给的优先。
+if [ -f .env ]; then set -a; . ./.env; set +a; fi
 [ -n "${QING_MODEL_KEY:-}" ] || { echo "要 QING_MODEL_KEY（模型的 key，只放环境变量里）" >&2; exit 1; }
 MODEL=${1:-openai:gpt-4o-mini}
 cargo build --quiet --bin qing --bin agenda --bin list || exit 1

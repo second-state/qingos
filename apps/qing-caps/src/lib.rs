@@ -153,10 +153,10 @@ impl Capability for Timer {
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "seconds": { "type": "integer", "minimum": 1 },
+                    "seconds": { "type": "integer", "minimum": 1, "description": "多少秒后（“十分钟后”这种）" },
+                    "at": { "type": "string", "description": "几点，24 小时制 HH:MM（“明天早上八点”就给 08:00）；已经过了就是明天。和 seconds 给一个" },
                     "label": { "type": "string", "description": "到点时说什么" }
-                },
-                "required": ["seconds"]
+                }
             }),
             risk: Risk::Local,
             preview: Some("计时 {seconds} 秒".into()),
@@ -176,10 +176,14 @@ impl Capability for Timer {
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
-        let seconds = args["seconds"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("要有 seconds"))?
-            .max(1);
+        // 钟点由这里换算：模型算“现在到明早八点几秒”常常算错。
+        let at = args["at"].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let seconds = match (at, args["seconds"].as_u64()) {
+            (Some(at), _) => secs_until(at, chrono::Local::now().naive_local())?,
+            (None, Some(s)) => s,
+            (None, None) => return Err(anyhow!("要有 seconds 或 at")),
+        }
+        .max(1);
         let label = args["label"]
             .as_str()
             .map(str::trim)
@@ -202,10 +206,24 @@ impl Capability for Timer {
         });
         self.running.lock().unwrap().insert(id, handle);
         // 账本里记下提醒的是什么：“把那个航班提醒取消”靠这些字找回来。
-        let summary = if label == "时间到" {
+        // 按钟点设的就说钟点：“明天 08:00”比“十四小时四十五分一秒后”好懂。
+        let when = match at {
+            Some(at) => {
+                let now = chrono::Local::now();
+                let fire = now + chrono::Duration::seconds(seconds as i64);
+                let day = if fire.date_naive() == now.date_naive() {
+                    "今天"
+                } else {
+                    "明天"
+                };
+                format!("{day} {at}")
+            }
+            None => format!("{}后", spoken::duration(seconds)),
+        };
+        let summary = if label == "时间到" && at.is_none() {
             format!("计时 {seconds} 秒")
         } else {
-            format!("提醒：{label}（{}后）", spoken::duration(seconds))
+            format!("提醒：{label}（{when}）")
         };
         Ok(Outcome::silent(
             json!({ "timer_id": id, "seconds": seconds, "label": label }),
@@ -226,6 +244,17 @@ impl Capability for Timer {
             None => Ok("那个计时已经到点了".into()),
         }
     }
+}
+
+/// 从 now 到下一个 HH:MM 有几秒；今天已经过了就是明天的。
+fn secs_until(at: &str, now: chrono::NaiveDateTime) -> Result<u64> {
+    let t = chrono::NaiveTime::parse_from_str(at, "%H:%M")
+        .map_err(|_| anyhow!("at 要是 HH:MM，比如 08:00"))?;
+    let mut when = now.date().and_time(t);
+    if when <= now {
+        when += chrono::Duration::days(1);
+    }
+    Ok((when - now).num_seconds() as u64)
 }
 
 // ---- 航班（假数据） ----
@@ -433,6 +462,17 @@ fn chrono_free_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn at_clock_rolls_to_tomorrow() {
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 10, 6)
+            .unwrap()
+            .and_hms_opt(17, 11, 0)
+            .unwrap();
+        assert_eq!(secs_until("08:00", now).unwrap(), (14 * 60 + 49) * 60);
+        assert_eq!(secs_until("18:00", now).unwrap(), 49 * 60);
+        assert!(secs_until("八点", now).is_err());
+    }
 
     #[tokio::test]
     async fn light_sets_and_undoes() {

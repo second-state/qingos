@@ -80,7 +80,7 @@ async fn anthropic_wire_format() {
     let reply = json!({
         "content": [
             { "type": "text", "text": "好" },
-            { "type": "tool_use", "id": "toolu_1", "name": "light.set", "input": { "brightness": 30 } }
+            { "type": "tool_use", "id": "toolu_1", "name": "light__set", "input": { "brightness": 30 } }
         ],
         "stop_reason": "tool_use"
     });
@@ -106,7 +106,7 @@ async fn anthropic_wire_format() {
     assert_eq!(path, "/v1/messages");
     assert_eq!(body["system"], "规矩");
     assert_eq!(body["messages"][0]["role"], "user");
-    assert_eq!(body["tools"][0]["name"], "light.set");
+    assert_eq!(body["tools"][0]["name"], "light__set");
     assert!(
         body["tools"][0].get("input_schema").is_some(),
         "Anthropic 叫 input_schema"
@@ -121,7 +121,7 @@ async fn openai_wire_format() {
             "role": "assistant",
             "content": null,
             "tool_calls": [{ "id": "call_1", "type": "function",
-                "function": { "name": "light.set", "arguments": "{\"brightness\":30}" } }]
+                "function": { "name": "light__set", "arguments": "{\"brightness\":30}" } }]
         } }]
     });
     let (url, seen) = fake_server(reply).await;
@@ -143,5 +143,5 @@ async fn openai_wire_format() {
     let (path, body) = seen.lock().unwrap().clone().unwrap();
     assert_eq!(path, "/v1/chat/completions");
     assert_eq!(body["messages"][0]["role"], "system");
-    assert_eq!(body["tools"][0]["function"]["name"], "light.set");
+    assert_eq!(body["tools"][0]["function"]["name"], "light__set");
 }

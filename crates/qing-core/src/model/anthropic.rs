@@ -61,7 +61,7 @@ impl Model for AnthropicModel {
         if !tools.is_empty() {
             body["tools"] = tools
                 .iter()
-                .map(|t| json!({ "name": t.name, "description": t.description, "input_schema": t.parameters }))
+                .map(|t| json!({ "name": super::wire_name(&t.name), "description": t.description, "input_schema": t.parameters }))
                 .collect::<Vec<_>>()
                 .into();
         }
@@ -84,7 +84,7 @@ impl Model for AnthropicModel {
                 Some("text") => text.push_str(block["text"].as_str().unwrap_or("")),
                 Some("tool_use") => tool_calls.push(ToolCall {
                     id: block["id"].as_str().unwrap_or("").to_string(),
-                    name: block["name"].as_str().unwrap_or("").to_string(),
+                    name: super::our_name(block["name"].as_str().unwrap_or("")),
                     args: block.get("input").cloned().unwrap_or_else(|| json!({})),
                 }),
                 _ => {}
@@ -118,7 +118,7 @@ fn to_wire(messages: &[Message]) -> (Option<String>, Vec<Value>) {
                 }
                 for c in tool_calls {
                     content.push(
-                        json!({ "type": "tool_use", "id": c.id, "name": c.name, "input": c.args }),
+                        json!({ "type": "tool_use", "id": c.id, "name": super::wire_name(&c.name), "input": c.args }),
                     );
                 }
                 out.push(json!({ "role": "assistant", "content": content }));

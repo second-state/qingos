@@ -371,3 +371,22 @@ pub(crate) async fn read_json(resp: reqwest::Response) -> Result<serde_json::Val
     }
     serde_json::from_str(&body).context("模型返回的不是 JSON")
 }
+
+/// 能力名 `light.set` 带点；Anthropic 和 OpenAI 的工具名只许 `[a-zA-Z0-9_-]`。出门把点换成 `__`，回来换回去。
+pub(crate) fn wire_name(name: &str) -> String {
+    name.replace('.', "__")
+}
+
+pub(crate) fn our_name(wire: &str) -> String {
+    wire.replace("__", ".")
+}
+
+#[cfg(test)]
+mod wire_tests {
+    #[test]
+    fn dots_go_out_as_double_underscores_and_come_back() {
+        assert_eq!(super::wire_name("agenda.today"), "agenda__today");
+        assert_eq!(super::our_name("agenda__today"), "agenda.today");
+        assert_eq!(super::our_name("qing__remember"), "qing.remember");
+    }
+}

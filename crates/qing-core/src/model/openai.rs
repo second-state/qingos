@@ -52,7 +52,7 @@ impl Model for OpenAiModel {
                     json!({
                         "type": "function",
                         "function": {
-                            "name": t.name,
+                            "name": super::wire_name(&t.name),
                             "description": t.description,
                             "parameters": t.parameters,
                         }
@@ -87,7 +87,7 @@ impl Model for OpenAiModel {
                             .unwrap_or_else(|| json!({}));
                         Some(ToolCall {
                             id: c["id"].as_str()?.to_string(),
-                            name: f["name"].as_str()?.to_string(),
+                            name: super::our_name(f["name"].as_str()?),
                             args,
                         })
                     })
@@ -120,7 +120,7 @@ fn to_wire(m: &Message) -> Value {
                         json!({
                             "id": c.id,
                             "type": "function",
-                            "function": { "name": c.name, "arguments": c.args.to_string() }
+                            "function": { "name": super::wire_name(&c.name), "arguments": c.args.to_string() }
                         })
                     })
                     .collect::<Vec<_>>()

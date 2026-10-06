@@ -464,15 +464,21 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
 async fn run_stdin(bus: Bus, store: Arc<Store>) {
     tokio::task::spawn_blocking(move || {
         println!("{DIM}它在等你说话：打一句回车，比如“早上好”“几点开会”“把灯调到 30%”。{RESET}");
+        // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
         let stdin = std::io::stdin();
-        for line in stdin.lock().lines() {
-            let line = match line {
-                Ok(l) => l,
+        let mut stdin = stdin.lock();
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            match stdin.read_until(b'\n', &mut buf) {
+                Ok(0) => break,
+                Ok(_) => {}
                 Err(e) => {
                     println!("{DIM}键盘读不了了：{e}，退出{RESET}");
                     break;
                 }
-            };
+            }
+            let line = String::from_utf8_lossy(&buf).replace('\u{FFFD}', "");
             if !handle_line(&line, &bus, &store) {
                 return;
             }

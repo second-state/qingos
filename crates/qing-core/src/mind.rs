@@ -700,7 +700,11 @@ fn undo_target(t: &str) -> Option<&str> {
                 s = s.strip_suffix(w).unwrap_or(s).trim();
             }
             if s == before {
-                return s;
+                // “撤销上一步”“刚才那个取消”：说的是最近一件，不是账本里叫“上一步”的东西。
+                return match s {
+                    "上一步" | "上一个" | "上一件" | "上一件事" | "一下" => "",
+                    _ => s,
+                };
             }
         }
     }
@@ -759,4 +763,17 @@ fn card_for_model(card: &crate::card::Card) -> serde_json::Value {
 fn is_recap(t: &str) -> bool {
     (t.contains("做了什么") || t.contains("干了什么") || t.contains("做过什么"))
         || t.eq_ignore_ascii_case("recap")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::undo_target;
+
+    #[test]
+    fn undo_last_step_means_most_recent() {
+        assert_eq!(undo_target("撤销上一步"), Some(""));
+        assert_eq!(undo_target("撤销"), Some(""));
+        assert_eq!(undo_target("把刚才那个取消了"), Some(""));
+        assert_eq!(undo_target("取消那个提醒"), Some("提醒"));
+    }
 }

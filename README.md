@@ -44,12 +44,12 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它做唤醒词（「你好小擎」）和断句，用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)。识别和合成在云端，由模型服务的 `listen` 和 `speak` 角色做（2026-10-06 定的，见 docs/adr/0004；代码还是本地识别，等改）。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `heard` / `sleep` / `said` 上来，`say` / `hush` 下去。
+感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它做唤醒词（「你好小擎」）和断句，用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)，两个模型加起来几 MB。每句话的录音写成文件交给运行时。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
 image/sherpa/build.sh    # 静态编 sherpa-onnx（第一次，十来分钟）
 image/sherpa/models.sh   # 下模型到 image/out/models
-image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍：唤醒 → 识别 → 做事 → 说话
+image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：感官起来、听到名字、录下两句话
 ```
 
 说话的时候感官只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
@@ -158,7 +158,7 @@ crates/
   qing-core/     运行时：总线、大脑、守门人、存储、表情、模型服务
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-sense/    感官进程：唤醒词、断句（sherpa-onnx），ALSA 用 ioctl 直接写。识别、合成还在里面，等上云
+  qing-sense/    感官进程：唤醒词、断句（sherpa-onnx），ALSA 用 ioctl 直接写。录音交给运行时
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题

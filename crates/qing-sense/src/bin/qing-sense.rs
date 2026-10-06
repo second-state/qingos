@@ -5,24 +5,23 @@
 //! 它说（stdout）：
 //!   {"event":"ready"}
 //!   {"event":"wake","keyword":"你好小擎"}
-//!   {"event":"heard","text":"把灯调到30%"}
+//!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
 //!   {"event":"said","text":"..."}
 //!
-//! 核心说（stdin）：
-//!   {"cmd":"say","text":"..."}      合成并播放（或写文件）
-//!   {"cmd":"wake"}                  按键说话：当作听到了名字
-//!   {"cmd":"hush"}                  闭嘴
+//! 运行时说（stdin）：
+//!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（合成归运行时）；没有就只回 said
+//!   {"cmd":"wake"}                           按键说话：当作听到了名字
+//!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
 //!
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev）或 `--wav 文件` 当麦克风。
-//! 声音去哪：`--alsa` 的播放端，或 `--out-dir 目录` 写成 WAV。
+//! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
 //! 说话的时候耳朵只听唤醒词，不断句：没有回声消除，别让它听见自己。
 
 use anyhow::{Context, Result};
 use qing_sense::alsa::{self, Direction, Pcm};
 use qing_sense::ear::{Ear, EarConfig, EarEvent};
-use qing_sense::mouth::Mouth;
 use qing_sense::{wav, Models, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
@@ -39,8 +38,6 @@ struct Args {
     keywords: Vec<String>,
     realtime: bool,
     no_ear: bool,
-    transcribe: Option<PathBuf>,
-    tts: Option<String>,
 }
 
 fn parse_args() -> Args {
@@ -52,8 +49,6 @@ fn parse_args() -> Args {
         keywords: Vec::new(),
         realtime: false,
         no_ear: false,
-        transcribe: None,
-        tts: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -65,10 +60,8 @@ fn parse_args() -> Args {
             "--keyword" => a.keywords.extend(it.next()),
             "--realtime" => a.realtime = true,
             "--no-ear" => a.no_ear = true,
-            "--transcribe" => a.transcribe = it.next().map(PathBuf::from),
-            "--tts" => a.tts = it.next(),
             "-h" | "--help" => {
-                println!("qing-sense --models DIR [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--keyword '…@你好小擎'] [--realtime] [--no-ear] [--transcribe FILE]");
+                println!("qing-sense --models DIR [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--keyword '…@你好小擎'] [--realtime] [--no-ear]");
                 std::process::exit(0);
             }
             _ => {}
@@ -95,13 +88,9 @@ enum Mic {
     Alsa(mpsc::Receiver<Vec<f32>>),
 }
 
-/// 音箱：把合成的话放出去。
+/// 音箱：把运行时给的声音文件放出去。
 enum Speaker {
     None,
-    Dir {
-        dir: PathBuf,
-        n: u32,
-    },
     Alsa {
         tx: mpsc::Sender<(Vec<f32>, u32)>,
         hush: Arc<AtomicBool>,
@@ -111,7 +100,7 @@ enum Speaker {
 
 fn main() -> Result<()> {
     let args = parse_args();
-    let models = Models::new(&args.models).with_tts(args.tts.clone());
+    let models = Models::new(&args.models);
     models.check()?;
 
     let mut cfg = EarConfig::default();
@@ -123,16 +112,13 @@ fn main() -> Result<()> {
     } else {
         Some(Ear::new(&models, cfg)?)
     };
-    if let Some(p) = &args.transcribe {
-        let samples = wav::read(p, SAMPLE_RATE)?;
-        let text = ear
-            .as_mut()
-            .context("--transcribe 要有耳朵")?
-            .transcribe(&samples);
-        println!("{text}");
-        return Ok(());
-    }
-    let mut mouth = Mouth::new(&models)?;
+    // 录音放这里，一句一个文件，运行时拿去识别。
+    let out_dir = args
+        .out_dir
+        .clone()
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("qing-sense-{}", std::process::id())));
+    std::fs::create_dir_all(&out_dir).with_context(|| format!("建不了 {}", out_dir.display()))?;
+    let mut recorded = 0u32;
 
     // 核心的命令从 stdin 来，放到一个线程里读。
     let (cmd_tx, cmd_rx) = mpsc::channel::<Value>();
@@ -168,29 +154,23 @@ fn main() -> Result<()> {
     };
 
     // 音箱。
-    let mut speaker = match (&args.out_dir, &args.alsa) {
-        (Some(dir), _) => {
-            std::fs::create_dir_all(dir)?;
-            Speaker::Dir {
-                dir: dir.clone(),
-                n: 0,
-            }
-        }
-        (None, Some(spec)) => match open_playback(spec) {
+    let speaker = match &args.alsa {
+        Some(spec) => match open_playback(spec) {
             Ok(s) => s,
             Err(e) => {
                 emit(json!({ "event": "error", "what": format!("音箱打不开：{e}") }));
                 Speaker::None
             }
         },
-        _ => Speaker::None,
+        None => Speaker::None,
     };
 
     emit(json!({
         "event": "ready",
         "ear": ear.is_some(),
         "mic": match mic { Mic::None => "none", Mic::File { .. } => "file", Mic::Alsa(_) => "alsa" },
-        "speaker": match speaker { Speaker::None => "none", Speaker::Dir { .. } => "dir", Speaker::Alsa { .. } => "alsa" },
+        "speaker": match speaker { Speaker::None => "none", Speaker::Alsa { .. } => "alsa" },
+        "out_dir": out_dir,
     }));
 
     let chunk = (SAMPLE_RATE / 50) as usize;
@@ -201,38 +181,29 @@ fn main() -> Result<()> {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd["cmd"].as_str() {
                 Some("say") => {
-                    let text = speakable(cmd["text"].as_str().unwrap_or(""));
+                    let text = cmd["text"].as_str().unwrap_or("").trim().to_string();
                     if text.is_empty() {
                         continue;
                     }
-                    let t0 = Instant::now();
-                    emit(json!({ "event": "saying", "chars": text.chars().count() }));
-                    match mouth.say(&text) {
-                        Ok(speech) => {
-                            let secs = speech.samples.len() as f32 / speech.sample_rate as f32;
-                            emit(
-                                json!({ "event": "synth", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64 }),
-                            );
-                            match &mut speaker {
-                                Speaker::Dir { dir, n } => {
-                                    *n += 1;
-                                    let path = dir.join(format!("said-{n:03}.wav"));
-                                    wav::write(&path, &speech.samples, speech.sample_rate)?;
-                                    emit(
-                                        json!({ "event": "said", "text": text, "wav": path, "secs": secs }),
-                                    );
-                                }
-                                Speaker::Alsa { tx, hush, .. } => {
-                                    hush.store(false, Ordering::Relaxed);
-                                    let _ = tx.send((speech.samples, speech.sample_rate));
-                                    emit(json!({ "event": "said", "text": text, "secs": secs }));
-                                }
-                                Speaker::None => emit(
-                                    json!({ "event": "said", "text": text, "secs": secs, "silent": true }),
-                                ),
+                    // 声音由运行时给（合成在那边）。给了文件就放；没给就只告诉它说完了。
+                    let sound = match cmd["wav"].as_str() {
+                        Some(p) => match wav::read(p, SAMPLE_RATE) {
+                            Ok(s) => Some(s),
+                            Err(e) => {
+                                emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") }));
+                                None
                             }
+                        },
+                        None => None,
+                    };
+                    match (sound, &speaker) {
+                        (Some(samples), Speaker::Alsa { tx, hush, .. }) => {
+                            let secs = samples.len() as f32 / SAMPLE_RATE as f32;
+                            hush.store(false, Ordering::Relaxed);
+                            let _ = tx.send((samples, SAMPLE_RATE));
+                            emit(json!({ "event": "said", "text": text, "secs": secs }));
                         }
-                        Err(e) => emit(json!({ "event": "error", "what": e.to_string() })),
+                        _ => emit(json!({ "event": "said", "text": text, "silent": true })),
                     }
                 }
                 Some("hush") => {
@@ -280,7 +251,7 @@ fn main() -> Result<()> {
                     if !eof_sent {
                         if let Some(ear) = ear.as_mut() {
                             for ev in ear.flush() {
-                                emit(event_json(ev));
+                                emit(event_json(ev, &out_dir, &mut recorded));
                             }
                         }
                         emit(json!({ "event": "eof" }));
@@ -302,7 +273,7 @@ fn main() -> Result<()> {
         match (got, ear.as_mut()) {
             (Some(samples), Some(ear)) => {
                 for ev in ear.push(&samples) {
-                    emit(event_json(ev));
+                    emit(event_json(ev, &out_dir, &mut recorded));
                 }
             }
             (None, _) => std::thread::sleep(Duration::from_millis(20)),
@@ -448,39 +419,19 @@ fn open_playback(spec: &str) -> Result<Speaker> {
     Ok(Speaker::Alsa { tx, hush, busy })
 }
 
-/// 把念不出来的符号去掉：引号、括号、箭头之类。
-fn speakable(text: &str) -> String {
-    text.chars()
-        .filter(|c| {
-            !matches!(
-                c,
-                '「' | '」'
-                    | '『'
-                    | '』'
-                    | '“'
-                    | '”'
-                    | '‘'
-                    | '’'
-                    | '"'
-                    | '\''
-                    | '《'
-                    | '》'
-                    | '→'
-                    | '·'
-                    | '#'
-                    | '*'
-                    | '`'
-            )
-        })
-        .collect::<String>()
-        .trim()
-        .to_string()
-}
-
-fn event_json(ev: EarEvent) -> Value {
+/// 录音落成文件，路径给运行时。
+fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Value {
     match ev {
         EarEvent::Wake(k) => json!({ "event": "wake", "keyword": k }),
-        EarEvent::Heard(t) => json!({ "event": "heard", "text": t }),
+        EarEvent::Recorded(samples) => {
+            *recorded += 1;
+            let path = out_dir.join(format!("heard-{recorded:03}.wav"));
+            let secs = samples.len() as f32 / SAMPLE_RATE as f32;
+            match wav::write(&path, &samples, SAMPLE_RATE) {
+                Ok(()) => json!({ "event": "recorded", "wav": path, "secs": secs }),
+                Err(e) => json!({ "event": "error", "what": format!("录音写不了 {}：{e}", path.display()) }),
+            }
+        }
         EarEvent::Sleep => json!({ "event": "sleep" }),
     }
 }

@@ -1,36 +1,27 @@
-//! 感官：耳朵和嘴。
+//! 感官：耳朵，和放声音的音箱。
 //!
-//! - [`ear`]：唤醒词 → 断句 → 识别。喂 16 kHz 单声道的样本进去，吐事件出来。
-//! - [`mouth`]：文字 → 声音。
+//! - [`ear`]：唤醒词 → 断句。喂 16 kHz 单声道的样本进去，吐事件出来。录音交给运行时，识别不在这里。
 //! - [`wav`]：读写 WAV、重采样。测试和没有声卡的时候用。
 //!
-//! 全在本机跑，音频一个字节都不出门。模型是 sherpa-onnx 的。
+//! 唤醒词和断句在本机跑，模型是 sherpa-onnx 的，加起来几 MB。识别和合成由运行时的模型服务做（docs/adr/0004）。
 
 pub mod alsa;
 pub mod ear;
-pub mod mouth;
 pub mod wav;
 
 use std::path::{Path, PathBuf};
 
-/// 模型目录里各个模型放哪。
+/// 模型目录里各个模型放哪。只有唤醒词和断句两个。
 #[derive(Debug, Clone)]
 pub struct Models {
     pub root: PathBuf,
-    /// 合成模型的目录名；空着就自动挑。
-    pub tts_name: Option<String>,
 }
 
 impl Models {
     pub fn new(root: impl AsRef<Path>) -> Self {
         Models {
             root: root.as_ref().to_path_buf(),
-            tts_name: None,
         }
-    }
-    pub fn with_tts(mut self, name: Option<String>) -> Self {
-        self.tts_name = name.filter(|n| !n.is_empty());
-        self
     }
     pub fn kws(&self) -> PathBuf {
         self.root
@@ -39,25 +30,8 @@ impl Models {
     pub fn vad(&self) -> PathBuf {
         self.root.join("silero_vad.onnx")
     }
-    pub fn asr(&self) -> PathBuf {
-        self.root
-            .join("sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17")
-    }
-    /// 合成模型：指定了就用指定的；否则有 MeloTTS 用 MeloTTS（自然得多，44.1 kHz，但慢），
-    /// 没有退回 aishell3（8 kHz，快，慢机器和虚拟机用它）。
-    pub fn tts(&self) -> PathBuf {
-        if let Some(n) = &self.tts_name {
-            return self.root.join(n);
-        }
-        let melo = self.root.join("vits-melo-tts-zh_en");
-        if melo.exists() {
-            melo
-        } else {
-            self.root.join("vits-icefall-zh-aishell3")
-        }
-    }
     pub fn check(&self) -> anyhow::Result<()> {
-        for p in [self.kws(), self.vad(), self.asr(), self.tts()] {
+        for p in [self.kws(), self.vad()] {
             if !p.exists() {
                 anyhow::bail!("缺模型：{}（跑 image/sherpa/models.sh）", p.display());
             }

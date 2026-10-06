@@ -499,12 +499,10 @@ pub struct SensesCfg {
     pub keywords: Vec<String>,
     /// 用一个 WAV 当麦克风（测试）。
     pub wav: Option<String>,
-    /// 把合成的话写成 WAV 而不是播（测试）。
+    /// 录音写到哪个目录；空着用临时目录。
     pub out_dir: Option<String>,
     /// ALSA 设备，比如 `hw:0,0`。
     pub alsa: Option<String>,
-    /// 合成模型目录名；空着自动挑（有 MeloTTS 用 MeloTTS）。慢机器用 vits-icefall-zh-aishell3。
-    pub tts: Option<String>,
     pub uid: u32,
     pub memory_mb: u64,
 }
@@ -519,9 +517,8 @@ impl Default for SensesCfg {
             wav: None,
             out_dir: None,
             alsa: None,
-            tts: None,
             uid: 1010,
-            memory_mb: 1536,
+            memory_mb: 256,
         }
     }
 }

@@ -24,13 +24,12 @@ timeout_secs = 15
 mdns = "qing"        # 局域网里叫 qing.local（QEMU 的用户态网络传不出组播，板子上才有用）
 
 [senses]
-enabled = true                       # 耳朵和嘴：qing-sense，被隔离，没有网络
+enabled = true                       # 感官 qing-sense：唤醒词和断句，被隔离，没有网络
 command = "/bin/qing-sense"
 models = "/usr/share/qing/models"    # 数据盘（squashfs）
 alsa = "auto"                        # 第一块声卡；QEMU 里是 virtio-snd，板子上是 USB 声卡
 keywords = ["n ǐ h ǎo x iǎo q íng @你好小擎"]
-tts = "vits-icefall-zh-aishell3"      # 虚拟机和慢机器用这个快的；板子上试 vits-melo-tts-zh_en
-memory_mb = 1536
+memory_mb = 256
 
 [bridge]
 serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿主机上的 unix socket，接 qing-mcu-sim）；

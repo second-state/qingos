@@ -1,7 +1,8 @@
-//! 感官进程这头的桥：起 `qing-sense`，它听到的进总线，总线上要说的话给它。
+//! 感官进程这头：起 `qing-sense`，它听到的进总线，总线上要说的话给它。
 //!
-//! 协议是一行一条 JSON（见 qing-sense 的说明）。感官进程被隔离：独立用户、cgroup、没有网络——
-//! 音频进了它就出不去，这是"本地优先"的硬保证。
+//! 协议是一行一条 JSON（见 qing-sense 的说明）。感官进程被隔离：独立用户、cgroup、没有网络。
+//! 它只做唤醒词和断句。录音它交给运行时；识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
+//! 这两个角色还没有后端：现在录音只记一行日志，`say` 只送文字、不带声音。
 
 use anyhow::{anyhow, Context, Result};
 use qing_core::config::SensesCfg;
@@ -39,10 +40,6 @@ impl SenseProcess {
         if let Some(a) = &cfg.alsa {
             args.push("--alsa".into());
             args.push(a.clone());
-        }
-        if let Some(t) = &cfg.tts {
-            args.push("--tts".into());
-            args.push(t.clone());
         }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "sense".into(),
@@ -84,15 +81,15 @@ impl SenseProcess {
                                 bus.emit(Event::Heard(t.to_string()));
                             }
                         }
+                        // 一句话的录音。`listen` 角色接上之后在这里送去识别，再发 Heard。
+                        Some("recorded") => eprintln!(
+                            "[sense] 录了 {:.1} 秒：{}（识别后端还没接）",
+                            v["secs"].as_f64().unwrap_or(0.0),
+                            v["wav"].as_str().unwrap_or("?")
+                        ),
                         Some("sleep") => bus.emit(Event::Sleep),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[sense] {}", v["what"]),
-                        Some("saying") => eprintln!("[sense] 开始合成 {} 个字", v["chars"]),
-                        Some("synth") => eprintln!(
-                            "[sense] 合成 {:.1} 秒的话用了 {} 毫秒",
-                            v["secs"].as_f64().unwrap_or(0.0),
-                            v["took_ms"]
-                        ),
                         Some("played") => eprintln!(
                             "[sense] 放完 {:.1} 秒，用了 {} 毫秒",
                             v["secs"].as_f64().unwrap_or(0.0),

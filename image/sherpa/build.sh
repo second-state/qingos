@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 编一份静态的 sherpa-onnx（C API + TTS），给感官进程 qing-sense 用。
+# 编一份静态的 sherpa-onnx（只要 C API：唤醒词和断句），给感官进程 qing-sense 用。
 #
 #   image/sherpa/build.sh [输出目录]        默认 image/out/sherpa
 #
@@ -75,7 +75,7 @@ cmake "$DEPS/sherpa-onnx" -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$OU
   -DBUILD_SHARED_LIBS=OFF \
   -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
   -DSHERPA_ONNX_ENABLE_C_API=ON \
-  -DSHERPA_ONNX_ENABLE_TTS=ON \
+  -DSHERPA_ONNX_ENABLE_TTS=OFF \
   -DSHERPA_ONNX_ENABLE_BINARY=OFF \
   -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
   -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \

@@ -1,12 +1,11 @@
-//! 耳朵：唤醒词 → 断句 → 识别。
+//! 耳朵：唤醒词 → 断句。
 //!
-//! 平时只跑唤醒词（3.3M 参数，很省）。听到名字之后开始断句，每段话送去识别；
+//! 平时只跑唤醒词（3.3M 参数，很省）。听到名字之后开始断句，每段话的录音交出去，识别不在这里做；
 //! 说完一句留一个追问窗口，窗口里不用再叫名字；窗口过了就回去只听名字。
 //! 时间全按样本数算，不看表，这样喂文件和喂麦克风行为一样。
 
 use crate::{Models, SAMPLE_RATE};
 use anyhow::{anyhow, bail, Result};
-use sherpa_rs::sense_voice::{SenseVoiceConfig, SenseVoiceRecognizer};
 use sherpa_rs::silero_vad::{SileroVad, SileroVadConfig};
 use std::ffi::{CStr, CString};
 
@@ -14,8 +13,8 @@ use std::ffi::{CStr, CString};
 pub enum EarEvent {
     /// 听到名字了。
     Wake(String),
-    /// 听清了一句话。
-    Heard(String),
+    /// 切出了一句话的录音（16 kHz 单声道）。识别交给运行时。
+    Recorded(Vec<f32>),
     /// 追问窗口过了，回去只听名字。
     Sleep,
 }
@@ -48,14 +47,13 @@ impl Default for EarConfig {
 enum State {
     /// 只听名字。
     Idle,
-    /// 名字之后：断句、识别。
+    /// 名字之后：断句。
     Listening,
 }
 
 pub struct Ear {
     kws: Kws,
     vad: SileroVad,
-    asr: SenseVoiceRecognizer,
     cfg: EarConfig,
     state: State,
     /// 喂进来的样本总数，当钟用。
@@ -106,24 +104,9 @@ impl Ear {
             30.0,
         )
         .map_err(|e| anyhow!("VAD 起不来：{e}"))?;
-        let asr_dir = models.asr();
-        let asr = SenseVoiceRecognizer::new(SenseVoiceConfig {
-            model: asr_dir
-                .join("model.int8.onnx")
-                .to_string_lossy()
-                .to_string(),
-            tokens: asr_dir.join("tokens.txt").to_string_lossy().to_string(),
-            language: "zh".into(),
-            use_itn: true,
-            provider: Some("cpu".into()),
-            num_threads: Some(cfg.threads),
-            debug: false,
-        })
-        .map_err(|e| anyhow!("识别模型起不来：{e}"))?;
         Ok(Ear {
             kws,
             vad,
-            asr,
             cfg,
             state: State::Idle,
             clock: 0,
@@ -138,18 +121,9 @@ impl Ear {
         self.state == State::Listening
     }
 
-    /// 嘴在说话的时候：只听唤醒词，不断句、不识别（没有回声消除，别听自己）。
+    /// 嘴在说话的时候：只听唤醒词，不断句（没有回声消除，别听自己）。
     pub fn set_speaking(&mut self, speaking: bool) {
         self.speaking = speaking;
-    }
-
-    /// 不断句，整段直接识别。调试和测试用。
-    pub fn transcribe(&mut self, samples: &[f32]) -> String {
-        self.asr
-            .transcribe(SAMPLE_RATE, samples)
-            .text
-            .trim()
-            .to_string()
     }
 
     /// 像被叫了名字一样开始听（按键说话用）。
@@ -181,12 +155,7 @@ impl Ear {
                 while !self.vad.is_empty() {
                     let seg = self.vad.front();
                     self.vad.pop();
-                    let audio = self.with_pre_roll(&seg.samples);
-                    let r = self.asr.transcribe(SAMPLE_RATE, &audio);
-                    let text = r.text.trim().to_string();
-                    if !text.is_empty() {
-                        out.push(EarEvent::Heard(text));
-                    }
+                    out.push(EarEvent::Recorded(self.with_pre_roll(&seg.samples)));
                     self.deadline = self.clock + secs(self.cfg.follow_up_secs);
                 }
                 if self.clock >= self.deadline && !self.vad.is_speech() {
@@ -213,16 +182,7 @@ impl Ear {
             while !self.vad.is_empty() {
                 let seg = self.vad.front();
                 self.vad.pop();
-                let audio = self.with_pre_roll(&seg.samples);
-                let text = self
-                    .asr
-                    .transcribe(SAMPLE_RATE, &audio)
-                    .text
-                    .trim()
-                    .to_string();
-                if !text.is_empty() {
-                    out.push(EarEvent::Heard(text));
-                }
+                out.push(EarEvent::Recorded(self.with_pre_roll(&seg.samples)));
             }
         }
         out

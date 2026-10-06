@@ -11,11 +11,12 @@ cargo build --quiet --bin qing --bin agenda --bin list
 mkdir -p apps/agenda/bin apps/list/bin
 ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
 ln -sfn ../../../target/debug/list apps/list/bin/list
-rm -rf "${TMPDIR:-/tmp}/qing-data/list"      # 清单从空的开始
+# app 的数据在开发机上落在 $TMPDIR/qing-data：彩排用自己的一份，清单从空的开始，也不清掉 talk.sh 里攒的。
+export TMPDIR=$(mktemp -d)
 OUT=image/out; mkdir -p "$OUT"
 MSG_LOG=$OUT/day-messages.log; rm -f "$MSG_LOG"
 MSG_LOG=$MSG_LOG python3 image/fakeweb.py 8767 & WEB=$!
-trap 'kill $WEB 2>/dev/null' EXIT
+trap 'kill $WEB 2>/dev/null; rm -rf "$TMPDIR"' EXIT
 sleep 0.5
 LOG=$OUT/day.log
 echo "跑着呢，一天走完要两分钟左右（里面有一处等一分钟的闹钟）；另开个窗口 tail -f $LOG 能看进度。"

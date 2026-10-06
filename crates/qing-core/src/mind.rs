@@ -25,6 +25,44 @@ pub struct Mind {
     rx: Receiver<Event>,
     me: Principal,
     user: Principal,
+    /// 追问窗口里的对话：上一句说了什么、答了什么。窗口关了（耳朵 Sleep，或两分钟没人说话）就清。
+    talk: std::sync::Mutex<Talk>,
+}
+
+/// 最近几轮对话，按轮存：一轮是人的一句加模型的回答和工具往返，截断只按轮截，不会把工具调用和结果拆开。
+#[derive(Default)]
+struct Talk {
+    turns: Vec<Vec<Message>>,
+    last: Option<std::time::Instant>,
+}
+
+const TALK_TURNS: usize = 6;
+const TALK_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
+
+impl Talk {
+    fn recall(&mut self, now: std::time::Instant) -> Vec<Message> {
+        if self
+            .last
+            .is_some_and(|t| now.duration_since(t) > TALK_WINDOW)
+        {
+            self.clear();
+        }
+        self.turns.iter().flatten().cloned().collect()
+    }
+    fn remember(&mut self, turn: Vec<Message>, now: std::time::Instant) {
+        if turn.is_empty() {
+            return;
+        }
+        self.turns.push(turn);
+        if self.turns.len() > TALK_TURNS {
+            self.turns.remove(0);
+        }
+        self.last = Some(now);
+    }
+    fn clear(&mut self) {
+        self.turns.clear();
+        self.last = None;
+    }
 }
 
 impl Mind {
@@ -49,6 +87,7 @@ impl Mind {
             rx,
             me,
             user,
+            talk: Default::default(),
         }
     }
 
@@ -175,6 +214,8 @@ impl Mind {
                 }
                 Ok(Event::Sleep) => {
                     awake = false;
+                    // 追问窗口关了：下一句是新话题。
+                    self.talk.lock().unwrap().clear();
                     self.presence.ring(RingState::Idle);
                 }
                 Ok(Event::Card(c)) => {
@@ -341,7 +382,11 @@ impl Mind {
             .cloned()
             .collect();
         if let Some(call) = crate::intent::route(t, &local) {
-            match self.guard.perform(&call, &me, &self.user, rx, Origin::Person).await {
+            match self
+                .guard
+                .perform(&call, &me, &self.user, rx, Origin::Person)
+                .await
+            {
                 Performed::Done { silent, card, .. } => {
                     if let Some(c) = card {
                         self.presence.card(c);
@@ -499,10 +544,41 @@ impl Mind {
         background: bool,
     ) -> Result<()> {
         let specs = self.specs_for(agent);
-        let mut messages = vec![
-            Message::System(self.system_prompt(agent)),
-            Message::User(text.to_string()),
-        ];
+        // 人在追问窗口里接着说的话，带上前几轮；事件回合和点名的 agent 各说各的，不带。
+        let now = std::time::Instant::now();
+        let with_talk = !background && agent.is_none();
+        let earlier = if with_talk {
+            self.talk.lock().unwrap().recall(now)
+        } else {
+            vec![]
+        };
+        let mut messages = vec![Message::System(self.system_prompt(agent))];
+        messages.extend(earlier);
+        let start = messages.len();
+        messages.push(Message::User(text.to_string()));
+
+        let r = self
+            .rounds(&mut messages, &specs, agent, me, rx, background)
+            .await;
+        if with_talk {
+            self.talk
+                .lock()
+                .unwrap()
+                .remember(messages.split_off(start), std::time::Instant::now());
+        }
+        r
+    }
+
+    /// 问模型、做它要的事，最多四个来回。消息都留在 `messages` 里。
+    async fn rounds(
+        &self,
+        messages: &mut Vec<Message>,
+        specs: &[ToolSpec],
+        agent: Option<&crate::config::AgentCfg>,
+        me: &Principal,
+        rx: &mut Receiver<Event>,
+        background: bool,
+    ) -> Result<()> {
         let mut did_tools = false;
         let mut all_local = true;
 
@@ -515,8 +591,8 @@ impl Mind {
                 .complete(ModelRequest {
                     principal: &me.id(),
                     role: Role::Chat,
-                    messages: &messages,
-                    tools: &specs,
+                    messages,
+                    tools: specs,
                     local_only: false,
                 })
                 .await?;

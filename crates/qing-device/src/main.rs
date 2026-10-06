@@ -463,6 +463,7 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
 
 async fn run_stdin(bus: Bus, store: Arc<Store>) {
     tokio::task::spawn_blocking(move || {
+        println!("{DIM}它在等你说话：打一句回车，比如“早上好”“几点开会”“把灯调到 30%”。{RESET}");
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
             let Ok(line) = line else { break };

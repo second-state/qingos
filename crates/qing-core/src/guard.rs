@@ -276,7 +276,7 @@ impl Guard {
 
     /// 撤销最近一件留了痕迹的事。返回该说的话。
     pub async fn undo_last(&self, actor: &Principal, user: &Principal) -> Result<String> {
-        let Some(entry) = self.store.last_effectful()? else {
+        let Some(entry) = self.store.last_effectful(&actor.id())? else {
             return Ok("没有能撤的。".into());
         };
         self.undo_entry(entry, actor, user).await
@@ -296,10 +296,11 @@ impl Guard {
             return Ok(format!("「{}」用的能力已经不在了，撤不了。", entry.summary));
         };
         let msg = cap.undo(&entry.args, &entry.result).await?;
+        // 撤销没有按键：confirmed_by 只记真按过实体键的，这里不填。
         let id = self.store.append(NewEntry {
             actor: actor.id(),
             on_behalf_of: user.id(),
-            confirmed_by: Some(user.id()),
+            confirmed_by: None,
             capability: entry.capability.clone(),
             args: entry.args.clone(),
             result: json!({ "undo_of": entry.id }),

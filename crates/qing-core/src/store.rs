@@ -178,14 +178,16 @@ impl Store {
     }
 
     /// 最近一条在世界上留了痕迹、还没被撤销的记录。
-    pub fn last_effectful(&self) -> Result<Option<Entry>> {
+    /// 某个主体最近一件留了痕迹、还没撤的事。只看它自己做的：装的 agent 在后台刚做的事，
+    /// 人说「撤销」撤的不该是那件。
+    pub fn last_effectful(&self, actor: &str) -> Result<Option<Entry>> {
         let conn = self.conn.lock().unwrap();
         let sql = format!(
-            "{SELECT} WHERE l.effect != 'none' AND l.undo_of IS NULL
+            "{SELECT} WHERE l.actor = ?1 AND l.effect != 'none' AND l.undo_of IS NULL
                AND NOT EXISTS (SELECT 1 FROM ledger u WHERE u.undo_of = l.id)
              ORDER BY l.id DESC LIMIT 1"
         );
-        Ok(conn.query_row(&sql, [], row_to_entry).optional()?)
+        Ok(conn.query_row(&sql, [actor], row_to_entry).optional()?)
     }
 
     /// 某个能力最近一件还没撤的事（“上次那家外卖”“那个航班提醒”）。
@@ -486,13 +488,18 @@ mod tests {
         let a = s.append(entry("light.set", Effect::Reversible)).unwrap();
         let _q = s.append(entry("flight.search", Effect::None)).unwrap();
         // 最近一条留了痕迹的是灯，不是查询。
-        assert_eq!(s.last_effectful().unwrap().unwrap().id, a);
+        assert_eq!(s.last_effectful("agent:qing").unwrap().unwrap().id, a);
+        // 别的 agent 做的事不在这个主体的「上一步」里。
+        let mut other = entry("timer.set", Effect::Reversible);
+        other.actor = "agent:管家".into();
+        s.append(other).unwrap();
+        assert_eq!(s.last_effectful("agent:qing").unwrap().unwrap().id, a);
         // 撤销是新的一行。
         let mut u = entry("light.set", Effect::Reversible);
         u.undo_of = Some(a);
         s.append(u).unwrap();
-        assert!(s.last_effectful().unwrap().is_none());
-        assert_eq!(s.recent(10).unwrap().len(), 3);
+        assert!(s.last_effectful("agent:qing").unwrap().is_none());
+        assert_eq!(s.recent(10).unwrap().len(), 4);
     }
 
     #[test]

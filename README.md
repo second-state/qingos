@@ -70,7 +70,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里走一遍�
 
 ### 小屏：可选的脸
 
-有屏的设备才有：`qing-device` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架，没有触摸：灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
+有屏的设备才有：`qing-device` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架；触摸直接读 evdev（点、划、长按）。屏上是灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
 
 ### 装的 agent
 

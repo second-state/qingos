@@ -2,7 +2,7 @@
 
 use crate::config::ModelCfg;
 use crate::types::{ToolCall, ToolSpec};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use async_trait::async_trait;
 use std::sync::Arc;
 
@@ -359,4 +359,15 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
         "anthropic" | "claude" => Ok(Arc::new(anthropic::AnthropicModel::new(cfg)?)),
         other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic）"),
     }
+}
+
+/// 把回应读成 JSON；不是 2xx 就把状态码和正文头几行放进错误里（人要看得出是 key 错了还是型号不存在），key 不会在里面。
+pub(crate) async fn read_json(resp: reqwest::Response) -> Result<serde_json::Value> {
+    let status = resp.status();
+    let body = resp.text().await.context("模型的回应读不完")?;
+    if !status.is_success() {
+        let brief: String = body.chars().take(300).collect();
+        bail!("模型返回 {}：{}", status.as_u16(), brief.trim());
+    }
+    serde_json::from_str(&body).context("模型返回的不是 JSON")
 }

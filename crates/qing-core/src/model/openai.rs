@@ -62,19 +62,15 @@ impl Model for OpenAiModel {
                 .into();
         }
 
-        let resp: Value = self
+        let resp = self
             .client
             .post(format!("{}/chat/completions", self.base_url))
             .bearer_auth(&self.api_key)
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?
-            .error_for_status()
-            .context("模型返回错误")?
-            .json()
-            .await
-            .context("模型返回的不是 JSON")?;
+            .context("连不上模型")?;
+        let resp: Value = super::read_json(resp).await?;
 
         let msg = &resp["choices"][0]["message"];
         let text = msg["content"].as_str().map(str::to_string);

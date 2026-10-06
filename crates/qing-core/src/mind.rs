@@ -355,7 +355,7 @@ impl Mind {
             return;
         }
         if let Err(e) = self.think(t, agent, &me, rx).await {
-            self.presence.say(format!("出了点问题：{e}"));
+            self.presence.say(format!("出了点问题：{e:#}"));
         }
     }
 

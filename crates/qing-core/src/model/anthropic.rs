@@ -66,7 +66,7 @@ impl Model for AnthropicModel {
                 .into();
         }
 
-        let resp: Value = self
+        let resp = self
             .client
             .post(format!("{}/v1/messages", self.base_url))
             .header("x-api-key", &self.api_key)
@@ -74,12 +74,8 @@ impl Model for AnthropicModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?
-            .error_for_status()
-            .context("模型返回错误")?
-            .json()
-            .await
-            .context("模型返回的不是 JSON")?;
+            .context("连不上模型")?;
+        let resp: Value = super::read_json(resp).await?;
 
         let mut text = String::new();
         let mut tool_calls = Vec::new();

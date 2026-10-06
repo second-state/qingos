@@ -4,25 +4,24 @@
 //!
 //! 它说（stdout）：
 //!   {"event":"ready"}
-//!   {"event":"wake","keyword":"你好小擎"}
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
 //!   {"event":"said","text":"..."}
 //!
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（合成归运行时）；没有就只回 said
-//!   {"cmd":"wake"}                           按键说话：当作听到了名字
+//!   {"cmd":"wake"}                           人按了说话键：开始听
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
 //!
-//! 音频从哪来：`--alsa 设备`（auto 或 card,dev）或 `--wav 文件` 当麦克风。
+//! 音频从哪来：`--alsa 设备`（auto 或 card,dev）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
-//! 说话的时候耳朵只听唤醒词，不断句：没有回声消除，别让它听见自己。
+//! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 
 use anyhow::{Context, Result};
 use qing_sense::alsa::{self, Direction, Pcm};
 use qing_sense::ear::{Ear, EarConfig, EarEvent};
-use qing_sense::{wav, Models, SAMPLE_RATE};
+use qing_sense::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -31,37 +30,28 @@ use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
 struct Args {
-    models: PathBuf,
     wav: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     alsa: Option<String>,
-    keywords: Vec<String>,
     realtime: bool,
-    no_ear: bool,
 }
 
 fn parse_args() -> Args {
     let mut a = Args {
-        models: PathBuf::from("image/out/models"),
         wav: None,
         out_dir: None,
         alsa: None,
-        keywords: Vec::new(),
         realtime: false,
-        no_ear: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         match k.as_str() {
-            "--models" => a.models = it.next().map(PathBuf::from).unwrap_or(a.models),
             "--wav" => a.wav = it.next().map(PathBuf::from),
             "--out-dir" => a.out_dir = it.next().map(PathBuf::from),
             "--alsa" => a.alsa = it.next(),
-            "--keyword" => a.keywords.extend(it.next()),
             "--realtime" => a.realtime = true,
-            "--no-ear" => a.no_ear = true,
             "-h" | "--help" => {
-                println!("qing-sense --models DIR [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--keyword '…@你好小擎'] [--realtime] [--no-ear]");
+                println!("qing-sense [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -100,18 +90,7 @@ enum Speaker {
 
 fn main() -> Result<()> {
     let args = parse_args();
-    let models = Models::new(&args.models);
-    models.check()?;
-
-    let mut cfg = EarConfig::default();
-    if !args.keywords.is_empty() {
-        cfg.keywords = args.keywords.clone();
-    }
-    let mut ear = if args.no_ear {
-        None
-    } else {
-        Some(Ear::new(&models, cfg)?)
-    };
+    let mut ear = Ear::new(EarConfig::default());
     // 录音放这里，一句一个文件，运行时拿去识别。
     let out_dir = args
         .out_dir
@@ -143,7 +122,7 @@ fn main() -> Result<()> {
             t0: Instant::now(),
             realtime: args.realtime,
         },
-        (None, Some(spec)) if ear.is_some() => match open_capture(spec) {
+        (None, Some(spec)) => match open_capture(spec) {
             Ok(rx) => Mic::Alsa(rx),
             Err(e) => {
                 emit(json!({ "event": "error", "what": format!("麦克风打不开：{e}") }));
@@ -167,7 +146,6 @@ fn main() -> Result<()> {
 
     emit(json!({
         "event": "ready",
-        "ear": ear.is_some(),
         "mic": match mic { Mic::None => "none", Mic::File { .. } => "file", Mic::Alsa(_) => "alsa" },
         "speaker": match speaker { Speaker::None => "none", Speaker::Alsa { .. } => "alsa" },
         "out_dir": out_dir,
@@ -211,25 +189,23 @@ fn main() -> Result<()> {
                         hush.store(true, Ordering::Relaxed);
                     }
                 }
-                Some("wake") => {
-                    if let Some(ear) = ear.as_mut() {
-                        ear.wake();
-                        emit(json!({ "event": "wake", "keyword": "按键" }));
-                    }
-                }
+                Some("wake") => ear.wake(),
                 Some("quit") => return Ok(()),
                 _ => {}
             }
         }
 
-        // 再喂一块音频。说话的时候只听唤醒词。
+        // 再喂一块音频。说话的时候不断句。
         let speaking =
             matches!(&speaker, Speaker::Alsa { busy, .. } if busy.load(Ordering::Relaxed));
-        if let Some(ear) = ear.as_mut() {
-            ear.set_speaking(speaking);
-        }
+        ear.set_speaking(speaking);
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
+            // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。
+            Mic::File { pos, t0, .. } if *pos == 0 && !ear.is_listening() => {
+                *t0 = Instant::now();
+                None
+            }
             Mic::File {
                 samples,
                 pos,
@@ -249,10 +225,8 @@ fn main() -> Result<()> {
                     Some(out)
                 } else {
                     if !eof_sent {
-                        if let Some(ear) = ear.as_mut() {
-                            for ev in ear.flush() {
-                                emit(event_json(ev, &out_dir, &mut recorded));
-                            }
+                        for ev in ear.flush() {
+                            emit(event_json(ev, &out_dir, &mut recorded));
                         }
                         emit(json!({ "event": "eof" }));
                         eof_sent = true;
@@ -270,14 +244,13 @@ fn main() -> Result<()> {
                 }
             },
         };
-        match (got, ear.as_mut()) {
-            (Some(samples), Some(ear)) => {
+        match got {
+            Some(samples) => {
                 for ev in ear.push(&samples) {
                     emit(event_json(ev, &out_dir, &mut recorded));
                 }
             }
-            (None, _) => std::thread::sleep(Duration::from_millis(20)),
-            _ => {}
+            None => std::thread::sleep(Duration::from_millis(20)),
         }
     }
 }
@@ -422,7 +395,6 @@ fn open_playback(spec: &str) -> Result<Speaker> {
 /// 录音落成文件，路径给运行时。
 fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Value {
     match ev {
-        EarEvent::Wake(k) => json!({ "event": "wake", "keyword": k }),
         EarEvent::Recorded(samples) => {
             *recorded += 1;
             let path = out_dir.join(format!("heard-{recorded:03}.wav"));

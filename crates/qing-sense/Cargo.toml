@@ -3,16 +3,13 @@ name = "qing-sense"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "擎 · 感官进程：唤醒词、断句（sherpa-onnx）、放声音。识别和合成由运行时的模型服务做"
-build = "build.rs"
+description = "擎 · 感官进程：按键之后断句、放声音。纯 Rust。识别和合成由运行时的模型服务做"
 
 [[bin]]
 name = "qing-sense"
 path = "src/bin/qing-sense.rs"
 
 [dependencies]
-sherpa-rs = { version = "0.6.8", default-features = false, features = ["static"] }
-sherpa-rs-sys = { version = "0.6.8", default-features = false, features = ["static"] }
 serde_json.workspace = true
 anyhow.workspace = true
 hound = "3"

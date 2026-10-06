@@ -1,360 +1,267 @@
-//! 耳朵：唤醒词 → 断句。
+//! 耳朵：按键之后断句。
 //!
-//! 平时只跑唤醒词（3.3M 参数，很省）。听到名字之后开始断句，每段话的录音交出去，识别不在这里做；
-//! 说完一句留一个追问窗口，窗口里不用再叫名字；窗口过了就回去只听名字。
+//! 平时不听。人按了说话键（运行时发 `wake`）才开始听：按音量找出一句话的起止，把这段录音交出去。
+//! 说完一句留一个追问窗口，窗口里不用再按键；窗口过了就回去不听。
+//! 断句只看音量：连续响过一小段算开口，连续安静过一小段算说完。没有模型，纯 Rust。
 //! 时间全按样本数算，不看表，这样喂文件和喂麦克风行为一样。
 
-use crate::{Models, SAMPLE_RATE};
-use anyhow::{anyhow, bail, Result};
-use sherpa_rs::silero_vad::{SileroVad, SileroVadConfig};
-use std::ffi::{CStr, CString};
+use crate::SAMPLE_RATE;
+use std::collections::VecDeque;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EarEvent {
-    /// 听到名字了。
-    Wake(String),
     /// 切出了一句话的录音（16 kHz 单声道）。识别交给运行时。
     Recorded(Vec<f32>),
-    /// 追问窗口过了，回去只听名字。
+    /// 追问窗口过了，回去不听。
     Sleep,
 }
 
 #[derive(Debug, Clone)]
 pub struct EarConfig {
-    /// 唤醒词，sherpa 的格式：`n ǐ h ǎo q íng @你好擎`，一行一个。
-    pub keywords: Vec<String>,
-    pub keyword_threshold: f32,
-    /// 叫了名字之后最多等多久开口（秒）。
+    /// 按键之后最多等多久开口（秒）。
     pub listen_secs: f32,
     /// 说完一句之后追问窗口（秒）。
     pub follow_up_secs: f32,
-    pub threads: i32,
+    /// 多响算有人说话（RMS，满刻度是 1.0）。环境变量 `QING_VAD_THRESHOLD` 能改。
+    pub threshold: f32,
+    /// 连续响多久算开口（秒）。
+    pub min_speech_secs: f32,
+    /// 连续安静多久算说完（秒）。
+    pub min_silence_secs: f32,
+    /// 一句话最长多久，到了就切（秒）。
+    pub max_speech_secs: f32,
 }
 
 impl Default for EarConfig {
     fn default() -> Self {
         EarConfig {
-            keywords: vec!["n ǐ h ǎo q íng @你好擎".into()],
-            keyword_threshold: 0.2,
             listen_secs: 6.0,
             follow_up_secs: 8.0,
-            threads: 2,
+            threshold: std::env::var("QING_VAD_THRESHOLD")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0.02),
+            min_speech_secs: 0.25,
+            min_silence_secs: 0.5,
+            max_speech_secs: 15.0,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum State {
-    /// 只听名字。
+    /// 不听。
     Idle,
-    /// 名字之后：断句。
+    /// 按键之后：断句。
     Listening,
 }
 
 pub struct Ear {
-    kws: Kws,
-    vad: SileroVad,
     cfg: EarConfig,
     state: State,
     /// 喂进来的样本总数，当钟用。
     clock: u64,
     /// 到这个样本数还没人说话就睡。
     deadline: u64,
-    /// 听的时候留一份最近的音频：VAD 切出来的段会掉开头的辅音，补回去。
-    recent: Vec<f32>,
     /// 嘴正在说话。
     speaking: bool,
-    _keywords_file: tempfile::TempPath,
+    /// 开口前的最近一小段：切出来的话会掉开头的辅音，补回去。
+    pre_roll: VecDeque<f32>,
+    /// 正在录的这句话；空着就是还没开口。
+    seg: Vec<f32>,
+    /// 连续响了多少样本（还没开口时）。
+    loud_run: u64,
+    /// 连续安静了多少样本（开口之后）。
+    quiet_run: u64,
 }
 
 /// 每段话往前补多少（秒）。
 const PRE_ROLL_SECS: f32 = 0.3;
-/// 最多留多少秒最近的音频。
-const RECENT_SECS: f32 = 40.0;
+/// 判断音量用的一帧（20 ms）。
+const FRAME: usize = (SAMPLE_RATE / 50) as usize;
 
 impl Ear {
-    pub fn new(models: &Models, cfg: EarConfig) -> Result<Self> {
-        let kws_dir = models.kws();
-        let keywords_file = tempfile::write(cfg.keywords.join("\n") + "\n")?;
-        let kws = Kws::new(
-            &kws_dir.join("encoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-            &kws_dir.join("decoder-epoch-12-avg-2-chunk-16-left-64.onnx"),
-            &kws_dir.join("joiner-epoch-12-avg-2-chunk-16-left-64.onnx"),
-            &kws_dir.join("tokens.txt"),
-            keywords_file.as_ref(),
-            cfg.keyword_threshold,
-            cfg.threads,
-        )?;
-        let vad = SileroVad::new(
-            SileroVadConfig {
-                model: models.vad().to_string_lossy().to_string(),
-                min_silence_duration: 0.5,
-                min_speech_duration: 0.25,
-                max_speech_duration: 15.0,
-                threshold: std::env::var("QING_VAD_THRESHOLD")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(0.5),
-                sample_rate: SAMPLE_RATE,
-                window_size: 512,
-                provider: Some("cpu".into()),
-                num_threads: Some(1),
-                debug: false,
-            },
-            30.0,
-        )
-        .map_err(|e| anyhow!("VAD 起不来：{e}"))?;
-        Ok(Ear {
-            kws,
-            vad,
+    pub fn new(cfg: EarConfig) -> Self {
+        Ear {
             cfg,
             state: State::Idle,
             clock: 0,
             deadline: 0,
-            recent: Vec::new(),
             speaking: false,
-            _keywords_file: keywords_file,
-        })
+            pre_roll: VecDeque::new(),
+            seg: Vec::new(),
+            loud_run: 0,
+            quiet_run: 0,
+        }
     }
 
     pub fn is_listening(&self) -> bool {
         self.state == State::Listening
     }
 
-    /// 嘴在说话的时候：只听唤醒词，不断句（没有回声消除，别听自己）。
+    /// 嘴在说话的时候不断句（没有回声消除，别听自己）。
     pub fn set_speaking(&mut self, speaking: bool) {
+        if speaking && !self.speaking {
+            self.reset_detector();
+        }
         self.speaking = speaking;
     }
 
-    /// 像被叫了名字一样开始听（按键说话用）。
+    /// 按键说话：开始听。
     pub fn wake(&mut self) {
-        self.enter_listening();
+        self.state = State::Listening;
+        self.reset_detector();
+        self.deadline = self.clock + secs(self.cfg.listen_secs);
     }
 
     /// 喂一段 16 kHz 单声道样本。
     pub fn push(&mut self, samples: &[f32]) -> Vec<EarEvent> {
         let mut out = Vec::new();
         self.clock += samples.len() as u64;
-        match self.state {
-            State::Idle => {
-                if let Some(kw) = self.kws.push(samples) {
-                    out.push(EarEvent::Wake(kw));
-                    self.enter_listening();
+        if self.state == State::Idle {
+            return out;
+        }
+        if self.speaking {
+            return out;
+        }
+        for frame in samples.chunks(FRAME) {
+            let loud = rms(frame) >= self.cfg.threshold;
+            if self.seg.is_empty() {
+                // 还没开口。
+                self.pre_roll.extend(frame.iter().copied());
+                let cap = secs(PRE_ROLL_SECS) as usize + secs(self.cfg.min_speech_secs) as usize;
+                while self.pre_roll.len() > cap {
+                    self.pre_roll.pop_front();
                 }
-            }
-            State::Listening if self.speaking => {
-                // 自己在说话：只看有没有人叫名字来打断。
-                if let Some(kw) = self.kws.push(samples) {
-                    out.push(EarEvent::Wake(kw));
-                    self.enter_listening();
+                self.loud_run = if loud { self.loud_run + frame.len() as u64 } else { 0 };
+                if self.loud_run >= secs(self.cfg.min_speech_secs) {
+                    self.seg = self.pre_roll.drain(..).collect();
+                    self.quiet_run = 0;
                 }
-            }
-            State::Listening => {
-                self.remember(samples);
-                self.vad.accept_waveform(samples.to_vec());
-                while !self.vad.is_empty() {
-                    let seg = self.vad.front();
-                    self.vad.pop();
-                    out.push(EarEvent::Recorded(self.with_pre_roll(&seg.samples)));
+            } else {
+                self.seg.extend_from_slice(frame);
+                self.quiet_run = if loud { 0 } else { self.quiet_run + frame.len() as u64 };
+                let done = self.quiet_run >= secs(self.cfg.min_silence_secs)
+                    || self.seg.len() as u64 >= secs(self.cfg.max_speech_secs);
+                if done {
+                    out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
+                    self.loud_run = 0;
                     self.deadline = self.clock + secs(self.cfg.follow_up_secs);
                 }
-                if self.clock >= self.deadline && !self.vad.is_speech() {
-                    self.state = State::Idle;
-                    self.vad.clear();
-                    out.push(EarEvent::Sleep);
-                }
             }
+        }
+        if self.seg.is_empty() && self.clock >= self.deadline {
+            self.state = State::Idle;
+            self.reset_detector();
+            out.push(EarEvent::Sleep);
         }
         out
     }
 
-    /// 没有更多音频了：把 VAD 里剩下的半句话冲出来。
+    /// 没有更多音频了：正在录的半句话交出去。
     pub fn flush(&mut self) -> Vec<EarEvent> {
         let mut out = Vec::new();
-        if std::env::var_os("QING_SENSE_DEBUG").is_some() {
-            eprintln!(
-                "[ear] 喂了 {} 个样本，唤醒词解码 {} 次，状态 {:?}",
-                self.clock, self.kws.decodes, self.state
-            );
+        if self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
+            out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
         }
-        if self.state == State::Listening {
-            self.vad.flush();
-            while !self.vad.is_empty() {
-                let seg = self.vad.front();
-                self.vad.pop();
-                out.push(EarEvent::Recorded(self.with_pre_roll(&seg.samples)));
-            }
-        }
+        self.reset_detector();
         out
     }
 
-    fn enter_listening(&mut self) {
-        self.state = State::Listening;
-        self.vad.clear();
-        self.kws.reset();
-        self.recent.clear();
-        self.deadline = self.clock + secs(self.cfg.listen_secs);
+    fn reset_detector(&mut self) {
+        self.pre_roll.clear();
+        self.seg.clear();
+        self.loud_run = 0;
+        self.quiet_run = 0;
     }
+}
 
-    fn remember(&mut self, samples: &[f32]) {
-        self.recent.extend_from_slice(samples);
-        let cap = secs(RECENT_SECS) as usize;
-        if self.recent.len() > cap {
-            let drop = self.recent.len() - cap / 2;
-            self.recent.drain(..drop);
-        }
+fn rms(frame: &[f32]) -> f32 {
+    if frame.is_empty() {
+        return 0.0;
     }
-
-    /// 在最近的音频里找到这段话，把它前面 0.3 秒接回去。找不到就原样返回。
-    fn with_pre_roll(&self, seg: &[f32]) -> Vec<f32> {
-        let needle = &seg[..seg.len().min(64)];
-        if needle.len() < 16 {
-            return seg.to_vec();
-        }
-        let Some(at) = self.recent.windows(needle.len()).rposition(|w| w == needle) else {
-            return seg.to_vec();
-        };
-        let pre = secs(PRE_ROLL_SECS) as usize;
-        let from = at.saturating_sub(pre);
-        let mut out = self.recent[from..at].to_vec();
-        out.extend_from_slice(seg);
-        out
-    }
+    (frame.iter().map(|s| s * s).sum::<f32>() / frame.len() as f32).sqrt()
 }
 
 fn secs(s: f32) -> u64 {
     (s * SAMPLE_RATE as f32) as u64
 }
 
-/// 唤醒词：直接用 sherpa 的 C 接口，流式喂，不收尾，命中就重置。
-struct Kws {
-    spotter: *const sherpa_rs_sys::SherpaOnnxKeywordSpotter,
-    stream: *const sherpa_rs_sys::SherpaOnnxOnlineStream,
-    /// 解码过多少次，调试用。
-    decodes: u64,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl Kws {
-    fn new(
-        encoder: &std::path::Path,
-        decoder: &std::path::Path,
-        joiner: &std::path::Path,
-        tokens: &std::path::Path,
-        keywords: &std::path::Path,
-        threshold: f32,
-        threads: i32,
-    ) -> Result<Self> {
-        let c = |p: &std::path::Path| CString::new(p.to_string_lossy().as_bytes()).unwrap();
-        let (encoder, decoder, joiner, tokens, keywords) =
-            (c(encoder), c(decoder), c(joiner), c(tokens), c(keywords));
-        let provider = CString::new("cpu").unwrap();
-        // SAFETY: 全零的配置结构体是合法的起点，下面逐字段填；指针在本函数内有效，
-        // sherpa 在 Create 时就把内容拷走了。
-        let (spotter, stream) = unsafe {
-            let mut cfg: sherpa_rs_sys::SherpaOnnxKeywordSpotterConfig = std::mem::zeroed();
-            cfg.feat_config.sample_rate = SAMPLE_RATE as i32;
-            cfg.feat_config.feature_dim = 80;
-            cfg.model_config.transducer.encoder = encoder.as_ptr();
-            cfg.model_config.transducer.decoder = decoder.as_ptr();
-            cfg.model_config.transducer.joiner = joiner.as_ptr();
-            cfg.model_config.tokens = tokens.as_ptr();
-            cfg.model_config.num_threads = threads;
-            cfg.model_config.provider = provider.as_ptr();
-            cfg.keywords_file = keywords.as_ptr();
-            cfg.max_active_paths = 4;
-            cfg.keywords_score = 1.0;
-            cfg.keywords_threshold = threshold;
-            cfg.num_trailing_blanks = 1;
-            cfg.model_config.debug = std::env::var_os("QING_SENSE_DEBUG").is_some() as i32;
-            let spotter = sherpa_rs_sys::SherpaOnnxCreateKeywordSpotter(&cfg);
-            if spotter.is_null() {
-                bail!("唤醒词模型起不来");
-            }
-            let stream = sherpa_rs_sys::SherpaOnnxCreateKeywordStream(spotter);
-            if stream.is_null() {
-                bail!("唤醒词流起不来");
-            }
-            (spotter, stream)
-        };
-        Ok(Kws {
-            spotter,
-            stream,
-            decodes: 0,
-        })
+    fn quiet(s: f32) -> Vec<f32> {
+        vec![0.0; secs(s) as usize]
     }
-
-    fn push(&mut self, samples: &[f32]) -> Option<String> {
-        // SAFETY: spotter 和 stream 由 new 创建、drop 释放，中间一直有效。
-        unsafe {
-            sherpa_rs_sys::SherpaOnnxOnlineStreamAcceptWaveform(
-                self.stream,
-                SAMPLE_RATE as i32,
-                samples.as_ptr(),
-                samples.len() as i32,
-            );
-            while sherpa_rs_sys::SherpaOnnxIsKeywordStreamReady(self.spotter, self.stream) == 1 {
-                sherpa_rs_sys::SherpaOnnxDecodeKeywordStream(self.spotter, self.stream);
-                self.decodes += 1;
-                let r = sherpa_rs_sys::SherpaOnnxGetKeywordResult(self.spotter, self.stream);
-                if r.is_null() {
-                    continue;
-                }
-                if std::env::var_os("QING_SENSE_DEBUG").is_some() && !(*r).json.is_null() {
-                    eprintln!("[kws] {}", CStr::from_ptr((*r).json).to_string_lossy());
-                }
-                let kw = if (*r).keyword.is_null() {
-                    String::new()
-                } else {
-                    CStr::from_ptr((*r).keyword).to_string_lossy().to_string()
-                };
-                sherpa_rs_sys::SherpaOnnxDestroyKeywordResult(r);
-                if !kw.is_empty() {
-                    sherpa_rs_sys::SherpaOnnxResetKeywordStream(self.spotter, self.stream);
-                    return Some(kw);
-                }
-            }
+    fn loud(s: f32) -> Vec<f32> {
+        (0..secs(s) as usize)
+            .map(|i| if i % 2 == 0 { 0.3 } else { -0.3 })
+            .collect()
+    }
+    fn feed(ear: &mut Ear, audio: &[f32]) -> Vec<EarEvent> {
+        let mut out = Vec::new();
+        for chunk in audio.chunks(FRAME) {
+            out.extend(ear.push(chunk));
         }
-        None
+        out
     }
 
-    fn reset(&mut self) {
-        // SAFETY: 同上。
-        unsafe { sherpa_rs_sys::SherpaOnnxResetKeywordStream(self.spotter, self.stream) }
+    #[test]
+    fn idle_ear_ignores_sound() {
+        let mut ear = Ear::new(EarConfig::default());
+        assert!(feed(&mut ear, &loud(2.0)).is_empty());
+        assert!(!ear.is_listening());
     }
-}
 
-impl Drop for Kws {
-    fn drop(&mut self) {
-        // SAFETY: 只释放一次，释放后不再用。
-        unsafe {
-            sherpa_rs_sys::SherpaOnnxDestroyOnlineStream(self.stream);
-            sherpa_rs_sys::SherpaOnnxDestroyKeywordSpotter(self.spotter);
-        }
+    #[test]
+    fn two_sentences_then_sleep() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        let mut audio = quiet(1.0);
+        audio.extend(loud(1.2));
+        audio.extend(quiet(1.0));
+        audio.extend(loud(0.8));
+        audio.extend(quiet(10.0));
+        let events = feed(&mut ear, &audio);
+        let recorded: Vec<usize> = events
+            .iter()
+            .filter_map(|e| match e {
+                EarEvent::Recorded(s) => Some(s.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(recorded.len(), 2, "{events:?}");
+        // 第一句 1.2 秒，加前面补的 0.3 秒和后面 0.5 秒的安静。
+        let first = recorded[0] as f32 / SAMPLE_RATE as f32;
+        assert!((1.9..2.3).contains(&first), "{first}");
+        assert_eq!(events.last(), Some(&EarEvent::Sleep));
+        assert!(!ear.is_listening());
     }
-}
 
-// SAFETY: sherpa 的对象不跨线程共享；我们只在一个线程里用它。
-unsafe impl Send for Kws {}
-
-/// 写一个临时文件（关键词列表），进程退出时删掉。不想为这个拉一个 crate。
-mod tempfile {
-    use std::path::{Path, PathBuf};
-
-    pub struct TempPath(PathBuf);
-    impl AsRef<Path> for TempPath {
-        fn as_ref(&self) -> &Path {
-            &self.0
-        }
+    #[test]
+    fn nobody_speaks_then_sleep() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        let events = feed(&mut ear, &quiet(7.0));
+        assert_eq!(events, vec![EarEvent::Sleep]);
     }
-    impl Drop for TempPath {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_file(&self.0);
-        }
+
+    #[test]
+    fn short_click_is_not_speech() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        let mut audio = loud(0.1);
+        audio.extend(quiet(1.0));
+        assert!(feed(&mut ear, &audio).is_empty());
     }
-    pub fn write(content: String) -> std::io::Result<TempPath> {
-        let dir = std::env::temp_dir();
-        let path = dir.join(format!("qing-keywords-{}.txt", std::process::id()));
-        std::fs::write(&path, content)?;
-        Ok(TempPath(path))
+
+    #[test]
+    fn flush_hands_over_the_half_sentence() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        feed(&mut ear, &loud(1.0));
+        let events = ear.flush();
+        assert!(matches!(events.as_slice(), [EarEvent::Recorded(_)]));
     }
 }

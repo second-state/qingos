@@ -14,29 +14,21 @@ if [ "${ARCH:-}" = arm64 ]; then
   TARGET=aarch64-unknown-linux-gnu
   OUT=image/out/unoq
   CONFIG=image/board/unoq/qing.toml
-  SHERPA=image/out/sherpa-aarch64
 else
   TARGET=${TARGET:-x86_64-unknown-linux-gnu}
   OUT=image/out
   CONFIG=image/qing.toml
-  SHERPA=image/out/sherpa
 fi
 mkdir -p "$OUT"
 ROOT=$OUT/rootfs
 
-# 感官进程要 sherpa-onnx 的静态库。板子那份还没交叉编出来的话，先不带耳朵和嘴（开机会退回打字）。
 # app：apps/<name>/ 里有 Cargo.toml 的是自己的二进制（agenda），没有的共用 qing-cap（七个样板）。
 APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
-PKGS="-p qing-init -p qing-device -p qing-caps"
+PKGS="-p qing-init -p qing-device -p qing-caps -p qing-sense"
 for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && PKGS="$PKGS -p $a"; done
-if [ -d "$SHERPA/lib" ]; then
-  PKGS="$PKGS -p qing-sense"
-else
-  echo "== 没有 $SHERPA/lib，这个镜像先不带感官进程"
-fi
 
 echo "== 编译（静态链接，$TARGET）"
-SHERPA_LIB_PATH=$PWD/$SHERPA RUSTFLAGS="-C target-feature=+crt-static" \
+RUSTFLAGS="-C target-feature=+crt-static" \
   cargo build --release --quiet --target "$TARGET" $PKGS
 
 echo "== 根文件系统"
@@ -55,7 +47,7 @@ for a in $APPS; do
     ln -sf /bin/qing-cap "$ROOT/apps/$a/bin/$a"
   fi
 done
-case "$PKGS" in *qing-sense*) cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense" ;; esac
+cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then
@@ -73,17 +65,14 @@ mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --quiet ) | gzip -9 > "$OUT/initramfs.cpio.gz"
 
 echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频"
-MODELS=image/out/models
+# 数据盘（squashfs，只读）：字体和测试录音。
 # 小屏的字体：WenQuanYi Micro Hei（Apache-2.0），apt 的 fonts-wqy-microhei 装了就带上。
-mkdir -p image/out/fonts
+mkdir -p image/out/fonts image/out/test
 [ -f image/out/fonts/wqy-microhei.ttc ] || cp /usr/share/fonts/truetype/wqy/wqy-microhei.ttc image/out/fonts/ 2>/dev/null || true
-if [ -d "$MODELS" ]; then
-  mkdir -p image/out/test
-  mksquashfs "$MODELS" image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
-    -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
-else
-  echo "   没有 $MODELS（跑 image/sherpa/models.sh），镜像里就没有语音"
-fi
+# 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
+[ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
+mksquashfs image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
+  -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 
 echo "== 状态盘（ext4，卷标 qing-state）：账本、设置、key"
 if [ ! -f "$OUT/qing-state.img" ]; then

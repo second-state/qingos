@@ -1,8 +1,3 @@
-# 感官进程链接 sherpa-onnx 的静态库。先跑 image/sherpa/build.sh 把库编出来；
-# 没有这个目录时 sherpa-rs 会自己从源码编（要能访问 GitHub）。
-[env]
-SHERPA_LIB_PATH = { value = "image/out/sherpa", relative = true }
-
 # 板子（ARM64）：交叉编译用 Ubuntu 的 gcc-aarch64-linux-gnu 当链接器。
 # 还要 rustup target add aarch64-unknown-linux-gnu。见 image/board/unoq/README.md。
 [target.aarch64-unknown-linux-gnu]

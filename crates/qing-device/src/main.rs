@@ -365,15 +365,9 @@ fn banner(
     }
     if let Some(s) = sense {
         println!(
-            "{DIM}感官进程：pid {}{}，唤醒词 {}{RESET}",
+            "{DIM}感官进程：pid {}{}，按 A 说话{RESET}",
             s.pid,
             if s.isolated { "" } else { " 未隔离" },
-            cfg.senses
-                .keywords
-                .iter()
-                .map(|k| k.rsplit('@').next().unwrap_or(k))
-                .collect::<Vec<_>>()
-                .join("/")
         );
     }
     if let Some(b) = bridge {

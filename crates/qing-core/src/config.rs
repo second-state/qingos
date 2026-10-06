@@ -487,16 +487,12 @@ impl Config {
     }
 }
 
-/// 感官进程：唤醒词、识别、合成。没开就只能打字。
+/// 感官进程：声卡、按键之后断句、放声音。没开就只能打字。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct SensesCfg {
     pub enabled: bool,
     pub command: String,
-    /// 模型目录。
-    pub models: String,
-    /// 唤醒词，sherpa 的格式：`n ǐ h ǎo x iǎo q íng @你好小擎`。
-    pub keywords: Vec<String>,
     /// 用一个 WAV 当麦克风（测试）。
     pub wav: Option<String>,
     /// 录音写到哪个目录；空着用临时目录。
@@ -512,13 +508,11 @@ impl Default for SensesCfg {
         SensesCfg {
             enabled: false,
             command: "/bin/qing-sense".into(),
-            models: "/usr/share/qing/models".into(),
-            keywords: vec!["n ǐ h ǎo x iǎo q íng @你好小擎".into()],
             wav: None,
             out_dir: None,
             alsa: None,
             uid: 1010,
-            memory_mb: 256,
+            memory_mb: 64,
         }
     }
 }

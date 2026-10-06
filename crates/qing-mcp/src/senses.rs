@@ -1,7 +1,7 @@
 //! 感官进程这头：起 `qing-sense`，它听到的进总线，总线上要说的话给它。
 //!
 //! 协议是一行一条 JSON（见 qing-sense 的说明）。感官进程被隔离：独立用户、cgroup、没有网络。
-//! 它只做唤醒词和断句。录音它交给运行时；识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
+//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
 //! 这两个角色还没有后端：现在录音只记一行日志，`say` 只送文字、不带声音。
 
 use anyhow::{anyhow, Context, Result};
@@ -23,11 +23,7 @@ pub struct SenseProcess {
 
 impl SenseProcess {
     pub async fn spawn(cfg: &SensesCfg, bus: Bus) -> Result<Arc<Self>> {
-        let mut args = vec!["--models".to_string(), cfg.models.clone()];
-        for k in &cfg.keywords {
-            args.push("--keyword".into());
-            args.push(k.clone());
-        }
+        let mut args: Vec<String> = Vec::new();
         if let Some(w) = &cfg.wav {
             args.push("--wav".into());
             args.push(w.clone());
@@ -73,9 +69,6 @@ impl SenseProcess {
                         continue;
                     };
                     match v["event"].as_str() {
-                        Some("wake") => {
-                            bus.emit(Event::Wake(v["keyword"].as_str().unwrap_or("").to_string()))
-                        }
                         Some("heard") => {
                             if let Some(t) = v["text"].as_str() {
                                 bus.emit(Event::Heard(t.to_string()));
@@ -96,7 +89,7 @@ impl SenseProcess {
                             v["took_ms"]
                         ),
                         Some("ready") => eprintln!(
-                            "[sense] 就绪：麦克风 {}，音箱 {}",
+                            "[sense] 就绪：麦克风 {}，音箱 {}。按 A 说话",
                             v["mic"].as_str().unwrap_or("?"),
                             v["speaker"].as_str().unwrap_or("?")
                         ),

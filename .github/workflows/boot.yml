@@ -35,14 +35,6 @@ jobs:
         with:
           path: image/out/linux
           key: kernel-v6.18-${{ hashFiles('image/kernel.config') }}
-      - name: sherpa-onnx 静态库（按 build.sh 缓存）
-        uses: actions/cache@v4
-        with:
-          path: |
-            image/out/sherpa/lib
-            image/out/sherpa/include
-          key: sherpa-${{ hashFiles('image/sherpa/build.sh') }}
-      - run: '[ -d image/out/sherpa/lib ] || image/sherpa/build.sh'
       - name: 边界 lint：系统本体里不许出现 app 的词
         run: python3 scripts/boundary-lint.py
       - run: cargo test

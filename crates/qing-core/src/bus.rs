@@ -5,7 +5,7 @@ use tokio::sync::broadcast;
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// 感官听到名字了（或者按了说话键）。里面是唤醒词或“按键”。
+    /// 人要说话了：按了 A 键。里面是来源，现在只有“按键”。
     Wake(String),
     /// 感官听到了一句话（已经是文字）。
     Heard(String),

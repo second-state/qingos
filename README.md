@@ -44,15 +44,13 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它做唤醒词（「你好小擎」）和断句，用 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)，两个模型加起来几 MB。每句话的录音写成文件交给运行时。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
+感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
-image/sherpa/build.sh    # 静态编 sherpa-onnx（第一次，十来分钟）
-image/sherpa/models.sh   # 下模型到 image/out/models
-image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：感官起来、听到名字、录下两句话
+image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：感官起来、按 A、录下两句话
 ```
 
-说话的时候感官只留唤醒词（没有回声消除），说「你好小擎」能打断。追问的窗口里不用再喊名字。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
+它说话的时候不听（没有回声消除）。按 C 能打断。追问的窗口里不用再按键。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
 
 ### 它的一天：七个场景
 
@@ -60,7 +58,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：感�
 
 | 时间 | 你说 / 发生了什么 | 验证的机制 |
 |---|---|---|
-| 07:00 | 「早上好」→ 「早上好。北京现在晴，二十三度；今天……」 | 唤醒、识别、远端简报（天气） |
+| 07:00 | 「早上好」→ 「早上好。北京现在晴，二十三度；今天……」 | 按键说话、识别、远端简报（天气） |
 | 07:05 | 「把客厅灯调暗一点」→ 灯闪一下，不说话 | 简单意图本地闭环，不联网 |
 | 09:30 | 「查下周去东京的航班，选两个最便宜的」→ 「……最便宜的两班是……」 | 远端规划、工具调用、状态灯；第一次问权限 |
 | 09:32 | 「看看我的航空里程」→ 「要用你的航空账户查里程，允许吗」→ 按 A | 权限请求、最小授权（只这一次） |
@@ -158,7 +156,7 @@ crates/
   qing-core/     运行时：总线、大脑、守门人、存储、表情、模型服务
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-sense/    感官进程：唤醒词、断句（sherpa-onnx），ALSA 用 ioctl 直接写。录音交给运行时
+  qing-sense/    感官进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题
@@ -171,7 +169,7 @@ apps/
   qing-caps/     七个参考 app 的代码（一个二进制，省镜像体积）
 firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
 firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
-image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置、sherpa 构建
+image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置
 docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/APP.md 怎么开发一个 app；docs/MODEL.md 模型服务
 ```
 

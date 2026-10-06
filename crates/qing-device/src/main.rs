@@ -466,11 +466,18 @@ async fn run_stdin(bus: Bus, store: Arc<Store>) {
         println!("{DIM}它在等你说话：打一句回车，比如“早上好”“几点开会”“把灯调到 30%”。{RESET}");
         let stdin = std::io::stdin();
         for line in stdin.lock().lines() {
-            let Ok(line) = line else { break };
+            let line = match line {
+                Ok(l) => l,
+                Err(e) => {
+                    println!("{DIM}键盘读不了了：{e}，退出{RESET}");
+                    break;
+                }
+            };
             if !handle_line(&line, &bus, &store) {
                 return;
             }
         }
+        println!("{DIM}键盘那头关了（Ctrl-D 或者输入结束），退出{RESET}");
         bus.emit(Event::Quit);
     })
     .await

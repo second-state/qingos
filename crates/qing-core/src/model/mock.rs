@@ -170,6 +170,9 @@ fn resolve_references(call: &mut ToolCall, system: &str) {
 }
 
 fn narrate(v: &Value) -> Option<String> {
+    if let Some(e) = v["error"].as_str() {
+        return Some(format!("没成：{e}"));
+    }
     v["card"]["spoken"]
         .as_str()
         .filter(|s| !s.is_empty())

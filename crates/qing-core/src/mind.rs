@@ -595,8 +595,12 @@ impl Mind {
                         return Ok(());
                     }
                     Performed::Failed(err) => {
-                        self.presence.say(format!("没成：{err}"));
-                        return Ok(());
+                        // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
+                        messages.push(Message::Tool {
+                            call_id: call.id.clone(),
+                            content: json!({ "tool": call.name, "args": call.args, "error": err })
+                                .to_string(),
+                        });
                     }
                 }
             }

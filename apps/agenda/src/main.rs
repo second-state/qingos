@@ -243,14 +243,7 @@ impl Capability for Find {
         let needle = what.trim_end_matches(['？', '?', '啊', '呀']).to_string();
         let now = Local::now();
         let events = refresh(&self.0, false).await?;
-        let hit = events
-            .iter()
-            .filter(|e| e.end.unwrap_or(e.start) >= now - chrono::Duration::hours(1))
-            .find(|e| {
-                e.summary.contains(&needle)
-                    || needle.contains(&e.summary)
-                    || keyword_hit(&e.summary, &needle)
-            });
+        let hit = find(&events, &needle, now);
         let (card, summary, result) = match hit {
             Some(e) => {
                 let when = if e.start.date_naive() == now.date_naive() {
@@ -294,6 +287,24 @@ impl Capability for Find {
         };
         Ok(Outcome::with_card(result, summary, Effect::None, card))
     }
+}
+
+/// 还没过去的安排里找一个：标题里有原话的先算，再是原话里有标题的，最后才是“会”“医”这种单字对上。
+/// 不分先后的话“周例会”会被更早的“早会”抢走。
+fn find<'a>(
+    events: &'a [ics::Event],
+    needle: &str,
+    now: DateTime<Local>,
+) -> Option<&'a ics::Event> {
+    let upcoming = || {
+        events
+            .iter()
+            .filter(move |e| e.end.unwrap_or(e.start) >= now - chrono::Duration::hours(1))
+    };
+    upcoming()
+        .find(|e| e.summary.contains(needle))
+        .or_else(|| upcoming().find(|e| needle.contains(&e.summary)))
+        .or_else(|| upcoming().find(|e| keyword_hit(&e.summary, needle)))
 }
 
 /// “开会”对得上“产品周会”：两个字里有一个在标题里。
@@ -426,6 +437,24 @@ mod tests {
         assert_eq!(spoken_clock(&t(14, 30)), "下午两点半");
         assert_eq!(spoken_clock(&t(20, 5)), "晚上八点零五分");
         assert_eq!(spoken_clock(&t(12, 15)), "中午十二点十五分");
+    }
+
+    #[test]
+    fn find_prefers_exact_title() {
+        let ev = |d, h, name: &str| ics::Event {
+            start: Local.with_ymd_and_hms(2026, 10, d, h, 0, 0).unwrap(),
+            end: None,
+            all_day: false,
+            summary: name.into(),
+            location: None,
+        };
+        let events = [ev(7, 9, "早会"), ev(7, 12, "MomentAI周例会")];
+        let now = Local.with_ymd_and_hms(2026, 10, 6, 17, 0, 0).unwrap();
+        assert_eq!(
+            find(&events, "周例会", now).unwrap().summary,
+            "MomentAI周例会"
+        );
+        assert_eq!(find(&events, "开会", now).unwrap().summary, "早会");
     }
 
     #[test]

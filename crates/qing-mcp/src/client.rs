@@ -20,6 +20,8 @@ pub struct McpProcess {
     pub pid: u32,
     /// 隔离到位了没有：独立用户、cgroup、网络。开发机上不是 root 就都没有。
     pub isolated: bool,
+    /// 清单里要了网络。要网的 app 没有「本地」档：它的动作可能出门。
+    pub network: bool,
     _child: Child,
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>,
@@ -60,6 +62,7 @@ impl McpProcess {
             name: spec.name.clone(),
             pid,
             isolated,
+            network: spec.network,
             _child: child,
             stdin: tokio::sync::Mutex::new(stdin),
             pending: Mutex::new(HashMap::new()),
@@ -239,6 +242,20 @@ fn app_data_dir(name: &str, uid: u32) -> Option<String> {
     Some(dir.canonicalize().ok()?.to_string_lossy().into_owned())
 }
 
+/// 一个工具算哪一档。app 自己报的档系统核不了，只有一个客观信号：清单要没要网络。
+/// 要了网的 app 不能有本地档——本地档不问人、不记出门，可它的动作可能真出门了。
+fn risk_of(declared: Option<&str>, read_only: bool, destructive: bool, network: bool) -> Risk {
+    match declared {
+        Some("local") if network => Risk::Remote,
+        Some("local") => Risk::Local,
+        Some("remote") => Risk::Remote,
+        Some("irreversible") => Risk::Irreversible,
+        // 别人的工具：只读的算远端可逆，其余按不可逆对待。
+        None if read_only || !destructive => Risk::Remote,
+        _ => Risk::Irreversible,
+    }
+}
+
 /// 别的进程里的一个工具，在这边看起来就是普通能力。
 pub struct RemoteCapability {
     proc: Arc<McpProcess>,
@@ -254,20 +271,11 @@ impl RemoteCapability {
             .as_bool()
             .unwrap_or(true);
         let read_only = t["annotations"]["readOnlyHint"].as_bool().unwrap_or(false);
-        let risk = match qing["risk"].as_str() {
-            Some("local") => Risk::Local,
-            Some("remote") => Risk::Remote,
-            Some("irreversible") => Risk::Irreversible,
-            // 别人的工具：只读的算远端可逆，其余按不可逆对待。
-            None => {
-                if read_only || !destructive {
-                    Risk::Remote
-                } else {
-                    Risk::Irreversible
-                }
-            }
-            Some(_) => Risk::Irreversible,
-        };
+        let name = t["name"].as_str().unwrap_or("?");
+        let risk = risk_of(qing["risk"].as_str(), read_only, destructive, proc.network);
+        if proc.network && qing["risk"].as_str() == Some("local") {
+            eprintln!("[mcp] {name} 声明本地档但 app 要了网络：按远端可逆对待");
+        }
         let effect_hint = if read_only {
             Effect::None
         } else {
@@ -382,4 +390,27 @@ pub async fn connect_into(
         running.push(p);
     }
     Ok(running)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn network_app_has_no_local_tier() {
+        assert_eq!(risk_of(Some("local"), false, true, false), Risk::Local);
+        assert_eq!(risk_of(Some("local"), false, true, true), Risk::Remote);
+        assert_eq!(risk_of(Some("remote"), false, true, false), Risk::Remote);
+        assert_eq!(
+            risk_of(Some("irreversible"), true, false, false),
+            Risk::Irreversible
+        );
+        // 别人的 MCP 工具没声明档：只读算远端，其余不可逆。
+        assert_eq!(risk_of(None, true, true, true), Risk::Remote);
+        assert_eq!(risk_of(None, false, true, true), Risk::Irreversible);
+        assert_eq!(
+            risk_of(Some("whatever"), true, false, false),
+            Risk::Irreversible
+        );
+    }
 }

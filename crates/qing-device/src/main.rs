@@ -463,7 +463,7 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
 
 async fn run_stdin(bus: Bus, store: Arc<Store>) {
     tokio::task::spawn_blocking(move || {
-        println!("{DIM}它在等你说话：打一句回车，比如“早上好”“几点开会”“把灯调到 30%”。{RESET}");
+        println!("{DIM}它在等你说话：打一句回车，比如“早上好”“刚才做了什么”。{RESET}");
         // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
         let stdin = std::io::stdin();
         let mut stdin = stdin.lock();

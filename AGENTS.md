@@ -64,7 +64,8 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 
 1. 真模型跑一天 ← 进行中
 2. 真日历 / 天气 / 推送 ← 都通了
-3. 板子第一天脚本 image/board/unoq/first-boot.sh（板子还没到）
+3. 板子第一天脚本 image/board/unoq/first-boot.sh（板子还没到）。板子到了再接配件，一个一个来：实体键、灯环、距离、声卡。
+   先写一份硬件清单（部件、总线、归 MPU 还是 MCU、支持到哪）对一遍官方规格。桥的协议要不要改通用，接第二个配件时再定
 4. 板子镜像过音频进程：unoq CI 的 voice 步骤。以前的退出是 sherpa 的非法指令，sherpa 已经不在了，等下一次 CI 看
 5. 之后：外来 agent、多设备、多用户、换系统 agent、状态盘加密、Slint、整页卡、judge 角色、Wi-Fi
 

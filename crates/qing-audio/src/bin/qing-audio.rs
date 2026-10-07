@@ -1,4 +1,4 @@
-//! 感官进程 `qing-sense`。
+//! 音频进程 `qing-audio`。
 //!
 //! 由核心起，走 stdio，一行一条 JSON：
 //!
@@ -19,9 +19,9 @@
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 
 use anyhow::{Context, Result};
-use qing_sense::alsa::{self, Direction, Pcm};
-use qing_sense::ear::{Ear, EarConfig, EarEvent};
-use qing_sense::{wav, SAMPLE_RATE};
+use qing_audio::alsa::{self, Direction, Pcm};
+use qing_audio::ear::{Ear, EarConfig, EarEvent};
+use qing_audio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
@@ -51,7 +51,7 @@ fn parse_args() -> Args {
             "--alsa" => a.alsa = it.next(),
             "--realtime" => a.realtime = true,
             "-h" | "--help" => {
-                println!("qing-sense [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--realtime]");
+                println!("qing-audio [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -95,7 +95,7 @@ fn main() -> Result<()> {
     let out_dir = args
         .out_dir
         .clone()
-        .unwrap_or_else(|| std::env::temp_dir().join(format!("qing-sense-{}", std::process::id())));
+        .unwrap_or_else(|| std::env::temp_dir().join(format!("qing-audio-{}", std::process::id())));
     std::fs::create_dir_all(&out_dir).with_context(|| format!("建不了 {}", out_dir.display()))?;
     let mut recorded = 0u32;
 
@@ -287,7 +287,7 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
         match Pcm::open(card, dev, dir, rate, ch) {
             Ok(p) => {
                 eprintln!(
-                    "[sense] {} 用 {rate} Hz × {ch} 声道",
+                    "[audio] {} 用 {rate} Hz × {ch} 声道",
                     if dir == Direction::Capture {
                         "采集"
                     } else {

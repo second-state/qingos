@@ -803,6 +803,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qing-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hound",
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "qing-bridge"
 version = "0.1.0"
 dependencies = [
@@ -914,16 +924,6 @@ dependencies = [
  "libc",
  "qing-core",
  "tokio",
-]
-
-[[package]]
-name = "qing-sense"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "hound",
- "libc",
- "serde_json",
 ]
 
 [[package]]

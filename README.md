@@ -6,7 +6,7 @@
 
 ## 现在是什么样（M2，等板子）
 
-一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 感官进程 + 七个 app 进程（initramfs 14 MB，字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
+一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 音频进程 + 七个 app 进程（initramfs 14 MB，字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和启动分区替身
@@ -44,10 +44,10 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-感官是一个独立进程 `qing-sense`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
+音频进程是一个独立进程 `qing-audio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
-image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：感官起来、按 A、录下两句话
+image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音频进程起来、按 A、录下两句话
 ```
 
 它说话的时候不听（没有回声消除）。按 C 能打断。追问的窗口里不用再按键。守门人问「允许吗」的时候，嘴上说「好」不算，要按键。
@@ -156,7 +156,7 @@ crates/
   qing-core/     运行时：总线、大脑、守门人、存储、表情、模型服务
   qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
   qing-mcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-sense/    感官进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
+  qing-audio/    音频进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
   qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题

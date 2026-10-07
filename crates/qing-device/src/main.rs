@@ -94,7 +94,7 @@ async fn main() -> Result<()> {
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         for kv in cmdline.split_whitespace() {
             if let Some(v) = kv.strip_prefix("qing.mic=") {
-                cfg.senses.wav = Some(v.to_string());
+                cfg.audio.wav = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
@@ -161,12 +161,12 @@ async fn main() -> Result<()> {
     // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
     model.set_secrets(qing_console::secret_values(&specs, &store));
 
-    // 感官进程：耳朵和嘴。没开就只能打字。
-    let sense = if cfg.senses.enabled {
-        match qing_mcp::SenseProcess::spawn(&cfg.senses, bus.clone()).await {
+    // 音频进程：声卡。没开就只能打字。
+    let audio = if cfg.audio.enabled {
+        match qing_mcp::AudioProcess::spawn(&cfg.audio, bus.clone()).await {
             Ok(p) => Some(p),
             Err(e) => {
-                println!("{DIM}感官进程起不来：{e}（先打字）{RESET}");
+                println!("{DIM}音频进程起不来：{e}（先打字）{RESET}");
                 None
             }
         }
@@ -203,10 +203,10 @@ async fn main() -> Result<()> {
                     .unwrap_or(false),
             })
             .collect();
-        if let Some(s) = &sense {
+        if let Some(s) = &audio {
             infos.push(qing_console::ProcInfo {
-                kind: "感官",
-                name: "qing-sense".into(),
+                kind: "音频",
+                name: "qing-audio".into(),
                 pid: s.pid,
                 isolated: s.isolated,
                 network: false,
@@ -268,7 +268,7 @@ async fn main() -> Result<()> {
         &cfg,
         &model.name(),
         &procs,
-        sense.as_deref(),
+        audio.as_deref(),
         bridge.as_deref(),
         console.as_deref(),
     );
@@ -288,7 +288,7 @@ async fn main() -> Result<()> {
     }
     #[cfg(not(feature = "screen"))]
     let _ = face;
-    let render = tokio::spawn(render(bus.subscribe(), cfg.senses.enabled));
+    let render = tokio::spawn(render(bus.subscribe(), cfg.audio.enabled));
     let mind = rt.spawn();
 
     // 重启：总线上有人说 Reboot，就退出并带个记号（退出码 3），init 看到就重启而不是关机。
@@ -330,7 +330,7 @@ fn banner(
     cfg: &Config,
     model: &str,
     procs: &[Arc<qing_mcp::McpProcess>],
-    sense: Option<&qing_mcp::SenseProcess>,
+    audio: Option<&qing_mcp::AudioProcess>,
     bridge: Option<&qing_bridge::Bridge>,
     console: Option<&qing_console::Console>,
 ) {
@@ -363,9 +363,9 @@ fn banner(
             .collect();
         println!("{DIM}能力进程：{}{RESET}", list.join(" "));
     }
-    if let Some(s) = sense {
+    if let Some(s) = audio {
         println!(
-            "{DIM}感官进程：pid {}{}，按 A 说话{RESET}",
+            "{DIM}音频进程：pid {}{}，按 A 说话{RESET}",
             s.pid,
             if s.isolated { "" } else { " 未隔离" },
         );
@@ -688,7 +688,7 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
             Ok(Event::Mute(on)) => {
                 println!("  {DIM}⌧ 静音开关 {}{RESET}", if on { "开" } else { "关" })
             }
-            // 感官听来的话打印出来；打字的那种本来就在屏幕上。
+            // 音频进程听来的话打印出来；打字的那种本来就在屏幕上。
             Ok(Event::Heard(t)) if show_heard => println!("{BOLD}你> {t}{RESET}"),
             Ok(Event::Quit) | Err(RecvError::Closed) => break,
             Ok(_) | Err(RecvError::Lagged(_)) => {}

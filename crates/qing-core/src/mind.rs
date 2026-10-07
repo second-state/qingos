@@ -94,7 +94,7 @@ impl Mind {
     pub async fn run(mut self) {
         let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
         let mut muted = false;
-        // 耳朵在不在追问窗口里。有感官进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
+        // 耳朵在不在追问窗口里。有音频进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
         let mut awake = false;
         let mut near = false;
         // 全部停下：安全兜底。停着的时候什么都不做，攒着的卡也不放。

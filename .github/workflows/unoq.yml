@@ -27,7 +27,7 @@ jobs:
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机
         run: ARCH=arm64 KEEP=1 BOOT_WAIT=60 TIMEOUT=420 image/smoke.sh 2>&1 | tee image/out/unoq/smoke.log
-      - name: 板子镜像的感官进程（声卡和断句；全模拟很慢，先不算失败）
+      - name: 板子镜像的音频进程（声卡和断句；全模拟很慢，先不算失败）
         continue-on-error: true
         run: ARCH=arm64 MEM=3G TIMEOUT=4800 image/voice-test.sh 2>&1 | tee image/out/unoq/voice-run.log | tail -40
       - if: always()
@@ -35,7 +35,7 @@ jobs:
         run: |
           if [ -f image/out/unoq/voice.log ]; then
             echo "::notice title=serial::voice.log $(wc -c < image/out/unoq/voice.log) 字节"
-            sed 's/\x1b\[[0-9;]*m//g' image/out/unoq/voice.log | tr -d '\r' | grep -aE "sense|感官|panic|Segmentation|Illegal|illegal|signal|Killed|OOM|out of memory|起不来|rror|退出" | head -7 | while IFS= read -r l; do echo "::notice title=serial::$(echo "$l" | cut -c1-300)"; done
+            sed 's/\x1b\[[0-9;]*m//g' image/out/unoq/voice.log | tr -d '\r' | grep -aE "audio|音频进程|panic|Segmentation|Illegal|illegal|signal|Killed|OOM|out of memory|起不来|rror|退出" | head -7 | while IFS= read -r l; do echo "::notice title=serial::$(echo "$l" | cut -c1-300)"; done
           else
             echo "::notice title=serial::没有 voice.log"
           fi

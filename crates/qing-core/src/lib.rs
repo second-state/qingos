@@ -2,7 +2,7 @@
 //!
 //! 七个部分，对应 docs/ARCHITECTURE.md 里的说法：
 //!
-//! - 感官（senses）：不在这个 crate 里，由设备进程把听到的东西变成 [`Event::Heard`]
+//! - 音频进程（audio）：不在这个 crate 里，由设备进程把它的录音变成 [`Event::Heard`]
 //! - 大脑（[`mind`]）：拿着上下文问模型，跑工具调用循环
 //! - 守门人（[`guard`]）：唯一能调能力的入口——查权限、要确认、执行、记账
 //! - 手（[`capability`]）：能力的接口和登记簿
@@ -29,7 +29,7 @@ pub mod types;
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};
 pub use card::{Card, CardBody, ListItem};
-pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, SensesCfg};
+pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, AudioCfg};
 pub use guard::Guard;
 pub use model::{Message, Model, ModelReply, ModelService};
 pub use presence::Presence;

@@ -13,7 +13,7 @@ pub struct Config {
     pub guard: GuardCfg,
     pub storage: Storage,
     pub net: NetCfg,
-    pub senses: SensesCfg,
+    pub audio: AudioCfg,
     pub bridge: BridgeCfg,
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
@@ -487,10 +487,10 @@ impl Config {
     }
 }
 
-/// 感官进程：声卡、按键之后断句、放声音。没开就只能打字。
+/// 音频进程：声卡、按键之后断句、放声音。没开就只能打字。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
-pub struct SensesCfg {
+pub struct AudioCfg {
     pub enabled: bool,
     pub command: String,
     /// 用一个 WAV 当麦克风（测试）。
@@ -503,11 +503,11 @@ pub struct SensesCfg {
     pub memory_mb: u64,
 }
 
-impl Default for SensesCfg {
+impl Default for AudioCfg {
     fn default() -> Self {
-        SensesCfg {
+        AudioCfg {
             enabled: false,
-            command: "/bin/qing-sense".into(),
+            command: "/bin/qing-audio".into(),
             wav: None,
             out_dir: None,
             alsa: None,

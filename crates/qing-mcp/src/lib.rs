@@ -9,9 +9,9 @@
 
 pub mod client;
 pub mod isolate;
-pub mod senses;
+pub mod audio;
 pub mod server;
 
 pub use client::{connect_all, connect_into, McpProcess, RemoteCapability};
-pub use senses::SenseProcess;
+pub use audio::AudioProcess;
 pub use server::serve;

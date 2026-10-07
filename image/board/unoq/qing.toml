@@ -23,9 +23,9 @@ dhcp = true                           # USB 有线网卡（AX88179 / RTL8152 / C
 timeout_secs = 20
 mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台，不用找 IP
 
-[senses]
-enabled = true                        # 感官 qing-sense：声卡、按 A 之后断句，被隔离，没有网络
-command = "/bin/qing-sense"
+[audio]
+enabled = true                        # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络
+command = "/bin/qing-audio"
 alsa = "auto"                         # USB 声卡
 memory_mb = 1024
 

@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 const RUNTIME: &str = "/bin/qing";
 const HOSTNAME: &str = "qing";
 const DATA_DIR: &str = "/usr/share/qing";
-/// 感官进程的用户，和 qing.toml 里 [senses].uid 的默认值一致。
+/// 音频进程的用户，和 qing.toml 里 [audio].uid 的默认值一致。
 const SENSES_UID: u32 = 1010;
 
 fn main() {
@@ -120,7 +120,7 @@ fn mounts() {
     );
 }
 
-/// 声卡给感官进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
+/// 声卡给音频进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
 fn own_devices() {
     use std::os::unix::fs::{chown, PermissionsExt};
     let Ok(dir) = fs::read_dir("/dev/snd") else {

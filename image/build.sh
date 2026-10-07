@@ -24,7 +24,7 @@ ROOT=$OUT/rootfs
 
 # app：apps/<name>/ 里有 Cargo.toml 的是自己的二进制（agenda），没有的共用 qing-cap（七个样板）。
 APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
-PKGS="-p qing-init -p qing-device -p qing-caps -p qing-sense"
+PKGS="-p qing-init -p qing-device -p qing-caps -p qing-audio"
 for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && PKGS="$PKGS -p $a"; done
 
 echo "== 编译（静态链接，$TARGET）"
@@ -47,7 +47,7 @@ for a in $APPS; do
     ln -sf /bin/qing-cap "$ROOT/apps/$a/bin/$a"
   fi
 done
-cp "target/$TARGET/release/qing-sense" "$ROOT/bin/qing-sense"
+cp "target/$TARGET/release/qing-audio" "$ROOT/bin/qing-audio"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then

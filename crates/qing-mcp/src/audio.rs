@@ -1,11 +1,11 @@
-//! 感官进程这头：起 `qing-sense`，它听到的进总线，总线上要说的话给它。
+//! 音频进程这头：起 `qing-audio`，它听到的进总线，总线上要说的话给它。
 //!
-//! 协议是一行一条 JSON（见 qing-sense 的说明）。感官进程被隔离：独立用户、cgroup、没有网络。
+//! 协议是一行一条 JSON（见 qing-audio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
 //! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
 //! 这两个角色还没有后端：现在录音只记一行日志，`say` 只送文字、不带声音。
 
 use anyhow::{anyhow, Context, Result};
-use qing_core::config::SensesCfg;
+use qing_core::config::AudioCfg;
 use qing_core::{Bus, Event};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -14,15 +14,15 @@ use tokio::process::Child;
 use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::Mutex;
 
-pub struct SenseProcess {
+pub struct AudioProcess {
     pub pid: u32,
     pub isolated: bool,
     /// 进程本身（读它的退出状态的任务也拿着一份）。
     _child: Arc<tokio::sync::Mutex<Option<Child>>>,
 }
 
-impl SenseProcess {
-    pub async fn spawn(cfg: &SensesCfg, bus: Bus) -> Result<Arc<Self>> {
+impl AudioProcess {
+    pub async fn spawn(cfg: &AudioCfg, bus: Bus) -> Result<Arc<Self>> {
         let mut args: Vec<String> = Vec::new();
         if let Some(w) = &cfg.wav {
             args.push("--wav".into());
@@ -38,7 +38,7 @@ impl SenseProcess {
             args.push(a.clone());
         }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
-            name: "sense".into(),
+            name: "audio".into(),
             command: cfg.command.clone(),
             args,
             uid: cfg.uid,
@@ -46,7 +46,7 @@ impl SenseProcess {
             network: false,
             extra_env: Vec::new(),
         })
-        .with_context(|| format!("起不来感官进程 {}", cfg.command))?;
+        .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
         let crate::isolate::Spawned {
             mut child,
             pid,
@@ -76,20 +76,20 @@ impl SenseProcess {
                         }
                         // 一句话的录音。`listen` 角色接上之后在这里送去识别，再发 Heard。
                         Some("recorded") => eprintln!(
-                            "[sense] 录了 {:.1} 秒：{}（识别后端还没接）",
+                            "[audio] 录了 {:.1} 秒：{}（识别后端还没接）",
                             v["secs"].as_f64().unwrap_or(0.0),
                             v["wav"].as_str().unwrap_or("?")
                         ),
                         Some("sleep") => bus.emit(Event::Sleep),
                         Some("said") => bus.emit(Event::Said),
-                        Some("error") => eprintln!("[sense] {}", v["what"]),
+                        Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(
-                            "[sense] 放完 {:.1} 秒，用了 {} 毫秒",
+                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒",
                             v["secs"].as_f64().unwrap_or(0.0),
                             v["took_ms"]
                         ),
                         Some("ready") => eprintln!(
-                            "[sense] 就绪：麦克风 {}，音箱 {}。按 A 说话",
+                            "[audio] 就绪：麦克风 {}，音箱 {}。按 A 说话",
                             v["mic"].as_str().unwrap_or("?"),
                             v["speaker"].as_str().unwrap_or("?")
                         ),
@@ -101,12 +101,12 @@ impl SenseProcess {
                     Ok(Ok(st)) => {
                         use std::os::unix::process::ExitStatusExt;
                         match (st.code(), st.signal()) {
-                            (Some(c), _) => eprintln!("[sense] 感官进程退出了（退出码 {c}）"),
-                            (None, Some(sig)) => eprintln!("[sense] 感官进程退出了（信号 {sig}{}）", match sig { 4 => "，非法指令：CPU 不支持它编译时假定的指令集", 11 => "，段错误", 9 => "，被杀（内存超了？）", 6 => "，abort", _ => "" }),
-                            _ => eprintln!("[sense] 感官进程退出了"),
+                            (Some(c), _) => eprintln!("[audio] 音频进程退出了（退出码 {c}）"),
+                            (None, Some(sig)) => eprintln!("[audio] 音频进程退出了（信号 {sig}{}）", match sig { 4 => "，非法指令：CPU 不支持它编译时假定的指令集", 11 => "，段错误", 9 => "，被杀（内存超了？）", 6 => "，abort", _ => "" }),
+                            _ => eprintln!("[audio] 音频进程退出了"),
                         }
                     }
-                    _ => eprintln!("[sense] 感官进程退出了"),
+                    _ => eprintln!("[audio] 音频进程退出了"),
                 }
             });
         }
@@ -135,7 +135,7 @@ impl SenseProcess {
                 }
             });
         }
-        Ok(Arc::new(SenseProcess {
+        Ok(Arc::new(AudioProcess {
             pid,
             isolated,
             _child: child_status,

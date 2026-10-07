@@ -55,22 +55,22 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 **下一步**：继续找真模型的毛病。已知还没动的：「帮我记一下：买牛奶」走了记忆不是清单；计时只在内存里，重启就没了；
 控制台 8080 被占时只打一行就算了。日程 app 目前只读，"记一个安排"还没有。
 在 git worktree 里跑 talk.sh 要先 `ln -s <主仓库>/.env .env`（.env 不跟仓库走）。
-10-06 深夜按 docs/adr/0004 和 0007 把本地识别、合成、唤醒词都从感官进程里拿掉了。sherpa 不再依赖，`image/sherpa/` 删了。
-感官现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
-`say` 可以带 `wav` 路径，感官负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
-接后端是下一个代码任务。感官进程在 Mac 上能编、能测。
+10-06 深夜按 docs/adr/0004 和 0007 把本地识别、合成、唤醒词都从音频进程里拿掉了。sherpa 不再依赖，`image/sherpa/` 删了。
+音频进程现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
+`say` 可以带 `wav` 路径，音频进程负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
+接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
 
 ## 待办顺序（上板之前）
 
 1. 真模型跑一天 ← 进行中
 2. 真日历 / 天气 / 推送 ← 都通了
 3. 板子第一天脚本 image/board/unoq/first-boot.sh（板子还没到）
-4. 板子镜像过感官进程：unoq CI 的 voice 步骤。以前的退出是 sherpa 的非法指令，sherpa 已经不在了，等下一次 CI 看
+4. 板子镜像过音频进程：unoq CI 的 voice 步骤。以前的退出是 sherpa 的非法指令，sherpa 已经不在了，等下一次 CI 看
 5. 之后：外来 agent、多设备、多用户、换系统 agent、状态盘加密、Slint、整页卡、judge 角色、Wi-Fi
 
 ## 目录速览
 
-crates/qing-core（总线、大脑 mind、守门 guard、账本 store、意图、卡、记忆、模型服务）· qing-mcp（app 进程：隔离、MCP 客户端/服务端、感官）·
+crates/qing-core（总线、大脑 mind、守门 guard、账本 store、意图、卡、记忆、模型服务）· qing-mcp（app 进程：隔离、MCP 客户端/服务端、音频进程）·
 qing-app（写 app 用的框架）· qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（DRM 小屏 + 触摸）· qing-net · qing-bridge（串口 MCU）·
 apps/（agenda、list 两个真 app；qing-caps 七个样板）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 

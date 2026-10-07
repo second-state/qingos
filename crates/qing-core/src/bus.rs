@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 pub enum Event {
     /// 人要说话了：按了 A 键。里面是来源，现在只有“按键”。
     Wake(String),
-    /// 感官听到了一句话（已经是文字）。
+    /// 听到了一句话（已经是文字）：打字、控制台，或者音频进程的录音识别之后。
     Heard(String),
     /// 追问窗口过了，耳朵回去只听名字。
     Sleep,

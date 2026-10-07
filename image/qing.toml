@@ -23,9 +23,9 @@ dhcp = true          # 第一块网卡用 DHCP；拿到的 DNS 也给要上网�
 timeout_secs = 15
 mdns = "qing"        # 局域网里叫 qing.local（QEMU 的用户态网络传不出组播，板子上才有用）
 
-[senses]
-enabled = true                       # 感官 qing-sense：声卡、按 A 之后断句，被隔离，没有网络
-command = "/bin/qing-sense"
+[audio]
+enabled = true                       # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络
+command = "/bin/qing-audio"
 alsa = "auto"                        # 第一块声卡；QEMU 里是 virtio-snd，板子上是 USB 声卡
 memory_mb = 64
 

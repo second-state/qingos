@@ -220,7 +220,7 @@ async function loadState() {
   const s = await api('/api/state');
   $('#who').textContent = '设备「' + s.device + '」 · 用户 ' + s.user;
   setRing(s.ring);
-  $('#meta').textContent = '模型 ' + s.model.name + ' · ' + (s.net || '网络走系统的') + (s.senses ? ' · 有耳朵和嘴' : ' · 只能打字') + (s.bridge ? ' · 桥 ' + s.bridge : '');
+  $('#meta').textContent = '模型 ' + s.model.name + ' · ' + (s.net || '网络走系统的') + (s.audio ? ' · 有声卡' : ' · 只能打字') + (s.bridge ? ' · 桥 ' + s.bridge : '');
   $('#keys').querySelectorAll('button').forEach(b => b.disabled = !s.keys);
   $('#keysHint').textContent = s.keys ? '网页上的键算实体键（板子接好 MCU 后在 qing.toml 里关掉）' : '这台设备只认实体键';
   $('#modelNow').textContent = '现在：' + s.model.name + (s.model.has_key ? '，key 在 ' + s.model.key_file : '，还没有 key');

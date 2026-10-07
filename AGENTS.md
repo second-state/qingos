@@ -60,7 +60,8 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 `say` 可以带 `wav` 路径，音频进程负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
 接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
 10-07 做了时间同步：`qing-net::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
-`cargo test -p qing-net -- --ignored` 真问一次 pool.ntp.org。还没做的：时区。镜像里没有 tzdata，`chrono::Local` 是 UTC，系统提示里"现在是…"和提醒都按 UTC 算。
+`cargo test -p qing-net -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
+启动时换成 POSIX 格式设 `TZ`，`chrono::Local` 就认了。开发机不写，用系统的。
 
 ## 待办顺序（2026-10-07 排的）
 

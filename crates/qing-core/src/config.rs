@@ -275,6 +275,35 @@ pub struct Device {
     /// 设备上 agent 的名字，也是账本里的 `agent:<name>`。
     pub name: String,
     pub language: String,
+    /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
+    /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。
+    pub timezone: String,
+}
+
+impl Device {
+    /// 把 `+08:00` 变成 `TZ` 环境变量认的 POSIX 格式。POSIX 的符号是反的：`UTC-8` 是东八区。
+    pub fn posix_tz(&self) -> Option<String> {
+        let s = self.timezone.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let (sign, rest) = match s.as_bytes()[0] {
+            b'+' => ('-', &s[1..]),
+            b'-' => ('+', &s[1..]),
+            _ => ('-', s),
+        };
+        let (h, m) = rest.split_once(':').unwrap_or((rest, "0"));
+        let h: u32 = h.parse().ok()?;
+        let m: u32 = m.parse().ok()?;
+        if h > 14 || m > 59 {
+            return None;
+        }
+        Some(if m == 0 {
+            format!("UTC{sign}{h}")
+        } else {
+            format!("UTC{sign}{h}:{m:02}")
+        })
+    }
 }
 
 impl Default for Device {
@@ -282,6 +311,7 @@ impl Default for Device {
         Device {
             name: "qing".into(),
             language: "zh".into(),
+            timezone: String::new(),
         }
     }
 }
@@ -663,5 +693,36 @@ mod tests {
         assert!(!r.is_quiet(t(7, 0)));
         assert!(!r.is_quiet(t(12, 0)));
         assert!(!RhythmCfg::default().is_quiet(t(3, 0)));
+    }
+}
+
+#[cfg(test)]
+mod tz_tests {
+    use super::Device;
+
+    fn dev(tz: &str) -> Device {
+        Device {
+            timezone: tz.into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn posix_tz_flips_the_sign() {
+        assert_eq!(dev("+08:00").posix_tz().as_deref(), Some("UTC-8"));
+        assert_eq!(dev("-05:30").posix_tz().as_deref(), Some("UTC+5:30"));
+        assert_eq!(dev("+0").posix_tz().as_deref(), Some("UTC-0"));
+        assert_eq!(dev("").posix_tz(), None);
+        assert_eq!(dev("Asia/Shanghai").posix_tz(), None);
+        assert_eq!(dev("+25:00").posix_tz(), None);
+    }
+
+    /// chrono::Local 真的认这个格式：设了 TZ，本地时间就偏八小时。
+    #[test]
+    fn chrono_honours_posix_tz() {
+        std::env::set_var("TZ", dev("+08:00").posix_tz().unwrap());
+        let off = chrono::Local::now().offset().local_minus_utc();
+        std::env::remove_var("TZ");
+        assert_eq!(off, 8 * 3600);
     }
 }

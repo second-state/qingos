@@ -63,6 +63,12 @@ async fn main() -> Result<()> {
     }
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;
+    // 时区：内核只有 UTC，镜像没有 tzdata。配置里写 +08:00，这里换成 TZ 的 POSIX 格式，chrono::Local 就认了。
+    match (cfg.device.timezone.trim().is_empty(), cfg.device.posix_tz()) {
+        (true, _) => {}
+        (false, Some(tz)) => std::env::set_var("TZ", tz),
+        (false, None) => println!("时区写错了：{}（要像 +08:00）", cfg.device.timezone),
+    }
     if let Some(db) = args.db {
         cfg.storage.path = db;
     }

@@ -3,6 +3,7 @@
 [device]
 name = "qing"
 language = "zh"
+timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
 
 [user]
 name = "dragon"

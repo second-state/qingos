@@ -3,6 +3,7 @@
 [device]
 name = "qing"      # 设备上 agent 的名字，账本里写成 agent:qing
 language = "zh"
+# timezone = "+08:00"   # 开发机用系统的时区；镜像里要写
 
 [user]
 name = "dragon"    # 账本里写成 user:dragon

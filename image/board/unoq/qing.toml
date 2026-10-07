@@ -22,6 +22,7 @@ path = "/var/qing/qing.db"            # 状态盘（卷标 qing-state 的 ext4�
 dhcp = true                           # USB 有线网卡（AX88179 / RTL8152 / CDC）；Wi‑Fi 下一步
 timeout_secs = 20
 mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台，不用找 IP
+ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
 
 [audio]
 enabled = true                        # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络

@@ -112,6 +112,24 @@ async fn main() -> Result<()> {
         match qing_net::bring_up(Duration::from_secs(cfg.net.timeout_secs)).await {
             Ok(info) => {
                 println!("{DIM}联网：{info}{RESET}");
+                // 设备没有电池供电的时钟：联上网先对时，之后每小时一次。
+                if !cfg.net.ntp.is_empty() {
+                    let servers = cfg.net.ntp.clone();
+                    tokio::spawn(async move {
+                        loop {
+                            match qing_net::sntp::sync(&servers, Duration::from_secs(5)).await {
+                                Ok(t) => println!(
+                                    "{DIM}时间：{}，本机差 {:+.3} 秒{}{RESET}",
+                                    t.server,
+                                    t.offset_secs,
+                                    if t.clock_set { "，已拨准" } else { "，时钟没拨（不是 root）" }
+                                ),
+                                Err(e) => println!("{DIM}对时失败：{e}{RESET}"),
+                            }
+                            tokio::time::sleep(Duration::from_secs(3600)).await;
+                        }
+                    });
+                }
                 // 局域网里叫得出名字：http://qing.local/
                 if !cfg.net.mdns.trim().is_empty() {
                     match qing_net::mdns::start(cfg.net.mdns.trim(), info.ip) {

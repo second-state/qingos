@@ -6,7 +6,7 @@ publish.workspace = true
 description = "擎 · 底座里的网络：网卡配置、DHCP、DNS，纯 Rust，不带任何 C 库"
 
 [dependencies]
-tokio = { workspace = true, features = ["net", "time", "rt"] }
+tokio = { workspace = true, features = ["net", "time", "rt", "macros"] }
 anyhow.workspace = true
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false }

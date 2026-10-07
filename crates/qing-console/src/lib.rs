@@ -558,6 +558,7 @@ fn state(inner: &Inner) -> Value {
             "key_file": cfg.model.api_key_file,
         },
         "net": net,
+        "time": qing_net::sntp::status(),
         "audio": cfg.audio.enabled,
         "bridge": inner.deps.bridge,
         "keys": cfg.console.keys,

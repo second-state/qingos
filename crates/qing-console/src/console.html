@@ -226,7 +226,7 @@ async function loadState() {
   $('#modelNow').textContent = '现在：' + s.model.name + (s.model.has_key ? '，key 在 ' + s.model.key_file : '，还没有 key');
   $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
   $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
-  $('#net').textContent = s.net || '没有用设备自己的 DHCP（开发机上走系统的）';
+  $('#net').textContent = (s.net || '没有用设备自己的 DHCP（开发机上走系统的）') + ' · ' + s.time;
   $('#sysNow').textContent = '现在在槽 ' + s.slot + (s.esp ? '，启动分区已挂上，可以升级' : '，没挂启动分区（QEMU 里没给，或者板子上没找到），不能升级');
   $('#otaBtn').disabled = !s.esp;
   $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');

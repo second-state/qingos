@@ -22,6 +22,7 @@ path = "/var/qing/qing.db"
 dhcp = true          # 第一块网卡用 DHCP；拿到的 DNS 也给要上网的能力进程
 timeout_secs = 15
 mdns = "qing"        # 局域网里叫 qing.local（QEMU 的用户态网络传不出组播，板子上才有用）
+ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
 
 [audio]
 enabled = true                       # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络

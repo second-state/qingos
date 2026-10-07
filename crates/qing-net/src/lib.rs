@@ -3,6 +3,7 @@
 //! - [`ifconfig`]：给网卡配地址、拉起来、加默认路由（几个 ioctl）
 //! - [`dhcp`]：DHCP 客户端，发现 → 要 → 拿到地址、网关、DNS
 //! - [`dns`]：最小的 DNS 解析，查 A 记录
+//! - [`sntp`]：时间同步，联网之后把系统时钟拨准
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
@@ -12,6 +13,7 @@
 #[cfg(target_os = "linux")]
 pub mod dhcp;
 pub mod dns;
+pub mod sntp;
 #[cfg(target_os = "linux")]
 pub mod ifconfig;
 #[cfg(target_os = "linux")]

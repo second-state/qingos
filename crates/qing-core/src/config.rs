@@ -215,6 +215,8 @@ pub struct NetCfg {
     pub timeout_secs: u64,
     /// 在局域网里叫什么：手机浏览器开 http://<mdns>.local/ 就是控制台。空着就不应答。
     pub mdns: String,
+    /// 时间服务器，按顺序试。联网之后对一次时，之后每小时一次。空着就不对时。
+    pub ntp: Vec<String>,
 }
 
 impl Default for NetCfg {
@@ -223,6 +225,7 @@ impl Default for NetCfg {
             dhcp: false,
             timeout_secs: 15,
             mdns: "qing".into(),
+            ntp: vec!["pool.ntp.org".into()],
         }
     }
 }

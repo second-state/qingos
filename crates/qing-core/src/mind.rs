@@ -107,6 +107,8 @@ impl Mind {
         > = Default::default();
         // 免打扰时段、人正在说话时攒下的卡。
         let mut held: std::collections::VecDeque<crate::card::Card> = Default::default();
+        // 人刚点过哪个 app 的动作：它几秒内推的卡是回应，不攒。
+        let mut last_action: Option<(String, std::time::Instant)> = None;
         // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
         let mut actions: std::collections::VecDeque<(String, crate::card::Action, Option<String>)> =
             Default::default();
@@ -181,8 +183,13 @@ impl Mind {
                     }
                     q.push_back(std::time::Instant::now());
                     let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
+                    // 人刚点了这个 app 的按钮，它推回来的卡是回应：现在就放。
+                    let reply = last_action
+                        .as_ref()
+                        .map(|(from, at)| *from == card.from && at.elapsed() < std::time::Duration::from_secs(10))
+                        .unwrap_or(false);
                     // 到点的事不攒：吃药的提醒不能等人说完话、不能等免打扰过了。
-                    if !card.urgent && (quiet || (awake && self.cfg.rhythm.hold_while_talking)) {
+                    if !card.urgent && !reply && (quiet || (awake && self.cfg.rhythm.hold_while_talking)) {
                         held.push_back(card);
                     } else {
                         self.release(card, muted);
@@ -225,6 +232,9 @@ impl Mind {
                     // 追问窗口关了：下一句是新话题。
                     self.talk.lock().unwrap().clear();
                     self.presence.ring(RingState::Idle);
+                }
+                Ok(Event::Action { from, .. }) => {
+                    last_action = Some((from, std::time::Instant::now()));
                 }
                 Ok(Event::Card(c)) => {
                     for a in &c.actions {

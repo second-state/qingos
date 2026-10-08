@@ -239,13 +239,16 @@ QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 QING_ 开头的环
 
 ## 装到设备上
 
-设备上 app 住在 `/apps/<name>/`（状态盘），系统开机扫这个目录。第一版装法：
+出厂的 app 在 `/apps/<name>/`（只读），后装的在 `/var/qing/apps/<name>/`（状态盘）。系统开机扫这两个目录，同名的后装的盖过出厂的。
 
 ```sh
-qing app install <目录或 .tar.gz 或 URL>     # 校验清单、拷进去、下次开机起
+qing app pack apps/family                   # 打成 family-0.1.0.tar.gz
+qing app install family-0.1.0.tar.gz        # 设备上：校验清单、拷进去、下次开机起（目录也行）
 ```
 
-第一版只会拷目录（`/var/qing/apps/<name>`），下次开机起。装的时候人要点头的（要不要网、订阅哪些事件、带不带 agent）、签名、商店，格式不变，之后做。
+人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），
+人点「装上」才装。装和卸都是下次开机生效。出厂的卸不掉。屏上的「设置 → app」能看、能卸。
+签名、商店，格式不变，之后做。
 
 ## 不用 Rust：直接说 MCP
 

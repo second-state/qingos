@@ -9,11 +9,11 @@
 
 主流 harness 在六件事上做法趋同：
 拒绝名单压过一切；只读免问、写要问；工具自报的风险不可信；
-先走确定性代码，模型兜底；压缩上下文时保留最近几轮加结构化摘要；记忆小、由 agent 自己写、有上限。
+先走确定性代码，再给模型；压缩上下文时保留最近几轮加结构化摘要；记忆小、由 agent 自己写、有上限。
 擎这六件事都做了，或者有等价物。擎缺的是三样：
 按调用（能力加参数）算风险档；全文记录（模型进出的话）；人能写的"永远不许"名单。
 擎和别人不同、但有道理的是：不可逆档只认实体键；守门人不调模型；账本记"替谁、谁按的键、留了什么痕迹"。
-设备场景的一手资料很少。Humane 的站点已经没了。Rabbit 的公开资料只说"设备是云端系统的通道"。
+设备场景的一手资料很少。Humane 的站点已经没了。Rabbit 的公开资料只说设备把话送到云端系统。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ### 1. Claude Code
 
-**分层。** 模型在远端。本机有：工具循环、权限规则、hook、CLAUDE.md、auto memory、会话记录。
+**分层。** 模型在远端。本机有六样：工具循环、权限规则、hook、CLAUDE.md、auto memory、会话记录。
 权限判定是一条固定的链。顺序是：hook → deny 规则 → ask 规则 → 权限模式 → allow 规则 → 问人。
 hook 说"允许"不能跳过 deny 和 ask。deny 规则在 `bypassPermissions` 模式下也生效。
 出处：[Agent SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)、
@@ -94,7 +94,7 @@ hook 有五种：命令、HTTP、MCP 工具、单轮模型判断、子 agent。
 ### 2. Claude Agent SDK
 
 和 Claude Code 同一个运行时。多一个 `canUseTool` 回调，放在判定链最后。
-前面任何一步批了，回调就不会被调。文档特意警告这一点。
+前面任何一步批了，SDK 就不调回调。文档特意警告这一点。
 `dontAsk` 模式把所有要问的都改成拒绝。给无人值守的 agent 用。
 子 agent 不能单独拿到 `bypassPermissions`。只有父会话自己是这个模式，子 agent 才是。
 出处：[Agent SDK permissions](https://code.claude.com/docs/en/agent-sdk/permissions)。
@@ -147,7 +147,7 @@ UserPromptSubmit、SubagentStart/Stop、Stop、PreCompact/PostCompact、SessionS
 出处：[Human in the loop](https://openai.github.io/openai-agents-python/human_in_the_loop/)。
 
 **Guardrail。** 分输入、输出、工具三种。输入 guardrail 默认和 agent 并行跑，也可以阻塞跑。
-触发 tripwire 就抛异常停下。输出被拦时，已做的工具调用保留。最终输出替换成占位文字。
+触发 tripwire 就抛异常停下。guardrail 拦下输出时，已做的工具调用保留。最终输出替换成占位文字。
 出处：[Guardrails](https://openai.github.io/openai-agents-python/guardrails/)。
 
 **上下文和记忆。** Session 在每次运行前把历史拼到输入前面，跑完再追加。
@@ -308,7 +308,7 @@ rabbit 的调查说：key 写在源码里；一名员工泄露；当天轮换了
 出处：[rabbit security investigation](https://rabbit.tech/security-investigation-062524)。
 
 和擎的对应：擎有一条铁规矩，任何 key 不进仓库、不进日志。说的正是这件事。
-r1 把动作放在云端浏览器里，设备只是通道。擎把守门人、账本、授权放在本机。这是方向上的不同。
+r1 把动作放在云端浏览器里。设备只送话和收结果。擎把守门人、账本、授权放在本机。这是方向上的不同。
 r1 的公开资料没写动作做之前怎么确认。
 
 ### 3. Home Assistant
@@ -360,7 +360,7 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 出处：[requestConfirmation()](https://developer.apple.com/documentation/appintents/appintent/requestconfirmation())。
 
 **Alexa。** `Dialog.ConfirmIntent` 把整条意图念一遍让人确认。状态 NONE、CONFIRMED、DENIED。
-人拒绝两次就结束会话。文档提醒：只在必要时确认，不要用"are you sure"烦人。
+人拒绝两次就结束会话。文档提醒：只在必要时确认。不要用"are you sure"烦人。
 出处：[Dialog interface reference](https://developer.amazon.com/en-US/docs/alexa/custom-skills/dialog-interface-reference.html)。
 
 **MCP 规格。** 应"always be a human in the loop with the ability to deny tool invocations"。
@@ -374,7 +374,7 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 |---|---|---|
 | 隔离的对象 | 文件系统、网络 | 物理世界。没有 sandbox |
 | 撤销 | git、文件快照 | 发出去的消息、花的钱撤不了 |
-| 确认的通道 | 终端里按 y | 实体键、触摸、嘴上说。只有实体键模型碰不到 |
+| 确认走哪条路 | 终端里按 y | 实体键、触摸、嘴上说。只有实体键模型碰不到 |
 | 旁边的人 | 没有 | 有。Trust Light 是给旁人看的 |
 | 会话边界 | 一个终端一个会话 | 没有自然边界。Hermes 说消息平台上记忆循环不转 |
 | 上下文 | 几万到几十万 token | 一句话加几轮追问 |
@@ -386,7 +386,7 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 
 每条给出至少两个独立来源。
 
-1. **拒绝名单压过一切。** Claude Code：deny 规则在 bypass 模式也生效，hook 批了也拦。
+1. **拒绝名单压过一切。** Claude Code：deny 规则在 bypass 模式也生效。hook 批了也拦。
    Hermes：硬名单连 YOLO 也拦。Goose：Never Allow。
    擎：不可逆档没有常设授权。但擎没有人写的名单。
 
@@ -397,8 +397,8 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 3. **工具自报的风险不可信。** MCP 规格说 annotation "MUST" 当作不可信。
    Claude Code 对 MCP 工具默认问。擎 ADR 0003：app 自报，第三方 MCP 默认不可逆。
 
-4. **先确定性代码，模型兜底。** Home Assistant 句子匹配先走。
-   Hermes 危险命令先查样式表，再给 smart 模型。OpenHands 正则分析器和模型分析器合用，取最高。
+4. **先确定性代码，再给模型。** Home Assistant 句子匹配先走。
+   Hermes 危险命令先查样式表，再给 smart 模型。OpenHands 正则分析器和模型分析器合用。取最高。
    擎：意图匹配先走，守门人不调模型。
 
 5. **第二个模型只用来少问，不用来放行。** Claude Code 的分类器放不了 deny 规则禁的事。
@@ -460,7 +460,7 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 
 | 擎的做法 | 别人 | 为什么有道理 |
 |---|---|---|
-| 不可逆档只认实体键 | 没有一个 harness 有模型碰不到的确认通道。MCP 规格只说"SHOULD"有人在环 | 桌面上终端就是可信路径。设备上只有硬件线路是。design-review 第四节第 1 条 |
+| 不可逆档只认实体键 | 没有一个 harness 有模型碰不到的确认路径。MCP 规格只说"SHOULD"有人在环 | 桌面上终端就是可信路径。设备上只有硬件线路是。design-review 第四节第 1 条 |
 | 守门人不调模型 | Claude Code、Hermes、OpenHands、Goose 都用第二个模型审 | 他们的第二个模型只用来少问。擎的本地档本来就不问。擎少的是"少问"，不是"放行"。离线时守门人照常工作 |
 | 账本记 `on_behalf_of`、`confirmed_by`、`effect` | 全文记录记的是消息和调用，不记"谁按的键"和"留了什么痕迹" | 四个问题里第三个（人在不在乎看得见）要这几个字段。全文记录答不了 |
 | 隔离的是能力提供方（app 进程），不是命令 | Codex 隔离每条命令；Pi 不隔离 | 设备上没有"命令"。动作的后果在物理世界。能隔离的只有谁能碰什么硬件、什么网 |
@@ -470,7 +470,7 @@ ROSA（NASA JPL）和 RAI（RobotecAI）都是 ROS 2 上的 agent 框架。
 
 ### 3. 一句话
 
-擎在"确认"这一件事上比所有被调研的 harness 走得远。擎在"记录"和"按调用算风险"上落后。
+在"确认"这件事上，擎比调研过的所有 harness 做得多。擎在"记录"和"按调用算风险"上落后。
 设备场景的一手资料几乎没有。擎跑两周之后记下的答案，本身就会是一手资料。
 
 ---

@@ -1327,6 +1327,7 @@ dependencies = [
  "qing-app",
  "qing-core",
  "qing-mcp",
+ "serde",
  "serde_json",
  "tokio",
 ]

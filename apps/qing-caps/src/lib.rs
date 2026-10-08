@@ -19,8 +19,6 @@
 pub mod real;
 
 use qing_app::prelude::*;
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 pub const NAMES: [&str; 7] = ["light", "timer", "flight", "order", "miles", "weather", "message"];
@@ -30,8 +28,10 @@ pub fn add(app: &mut App, name: &str) -> bool {
     match name {
         "light" => app.add(Light::default()),
         "timer" => {
-            app.add(Timer::default());
+            app.add(Timer);
             app.on_event(timer_event);
+            // 重启之后：存着的计时接着等，过了点的补一声。
+            re_arm();
         }
         "flight" => app.add(Flight),
         "order" => app.add(Order),
@@ -108,22 +108,62 @@ impl Capability for Light {
 
 // ---- 计时器 ----
 
-/// 跑着的计时：id → 到点说什么。到点了或者取消了就不在这里。
-static TIMERS: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
-static CANCELLED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
+/// 一个计时：到点的时刻（Unix 秒）和到点说什么。存在数据里，重启不丢。
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+struct TimerRec {
+    id: u64,
+    label: String,
+    fire_at: i64,
+}
 
-fn timers() -> std::sync::MutexGuard<'static, Option<HashMap<u64, String>>> {
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default)]
+struct Timers {
+    next: u64,
+    items: Vec<TimerRec>,
+}
+
+static TIMERS: Mutex<Option<Timers>> = Mutex::new(None);
+
+fn timers() -> Timers {
     let mut g = TIMERS.lock().unwrap();
     if g.is_none() {
-        *g = Some(HashMap::new());
+        *g = Some(host::data_read("timers.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
     }
-    g
+    g.clone().unwrap_or_default()
 }
 
-#[derive(Default)]
-pub struct Timer {
-    next: AtomicU64,
+fn save_timers(t: &Timers) {
+    if let Ok(b) = serde_json::to_vec(t) {
+        let _ = host::data_write("timers.json", &b);
+    }
+    *TIMERS.lock().unwrap() = Some(t.clone());
 }
+
+/// 起来的时候：存着的计时按真实时间重新等；已经过了点的现在补一声。
+fn re_arm() {
+    let now = host::now().0;
+    let t = timers();
+    for r in &t.items {
+        let left = r.fire_at - now;
+        if left <= 0 {
+            fire(r.id, true);
+        } else {
+            host::after(left as u64, &format!("timer:{}", r.id));
+        }
+    }
+}
+
+/// 到点了：推一张卡（系统按节奏放；静音只画不念）。取消了的早就不在表里，不会推。
+fn fire(id: u64, late: bool) {
+    let mut t = timers();
+    let Some(pos) = t.items.iter().position(|r| r.id == id) else { return };
+    let r = t.items.remove(pos);
+    save_timers(&t);
+    let text = if late { format!("计时到了（刚才关机时过的点）：{}", r.label) } else { format!("计时到了：{}", r.label) };
+    host::push(Card::notice("timer", text));
+}
+
+pub struct Timer;
 
 impl Capability for Timer {
     fn spec(&self) -> ToolSpec {
@@ -166,8 +206,11 @@ impl Capability for Timer {
         }
         .max(1);
         let label = args["label"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("时间到").to_string();
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        timers().as_mut().unwrap().insert(id, label.clone());
+        let mut t = timers();
+        t.next += 1;
+        let id = t.next;
+        t.items.push(TimerRec { id, label: label.clone(), fire_at: host::now().0 + seconds as i64 });
+        save_timers(&t);
         // 到点运行时给一个 timer 事件，记号里带 id。
         host::after(seconds, &format!("timer:{id}"));
         // 账本里记下提醒的是什么："把那个航班提醒取消"靠这些字找回来。
@@ -186,10 +229,11 @@ impl Capability for Timer {
 
     fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
         let id = result["timer_id"].as_u64().ok_or_else(|| anyhow!("没有 timer_id"))?;
-        match timers().as_mut().unwrap().remove(&id) {
-            Some(_) => {
-                let mut c = CANCELLED.lock().unwrap();
-                c.get_or_insert_with(HashSet::new).insert(id);
+        let mut t = timers();
+        match t.items.iter().position(|r| r.id == id) {
+            Some(pos) => {
+                t.items.remove(pos);
+                save_timers(&t);
                 Ok("计时取消了".into())
             }
             None => Ok("那个计时已经到点了".into()),
@@ -197,19 +241,12 @@ impl Capability for Timer {
     }
 }
 
-/// 到点了：推一张卡（系统按节奏放；静音只画不念）。取消了的不推。
 fn timer_event(ev: &Value) {
     if ev["kind"] != "timer" {
         return;
     }
-    let Some(id) = ev["tag"].as_str().and_then(|t| t.strip_prefix("timer:")).and_then(|s| s.parse::<u64>().ok()) else {
-        return;
-    };
-    if CANCELLED.lock().unwrap().as_mut().map(|c| c.remove(&id)).unwrap_or(false) {
-        return;
-    }
-    if let Some(label) = timers().as_mut().unwrap().remove(&id) {
-        host::push(Card::notice("timer", format!("计时到了：{label}")));
+    if let Some(id) = ev["tag"].as_str().and_then(|t| t.strip_prefix("timer:")).and_then(|s| s.parse::<u64>().ok()) {
+        fire(id, false);
     }
 }
 
@@ -400,14 +437,20 @@ mod tests {
     }
 
     #[test]
-    fn timer_fires_unless_cancelled() {
-        let t = Timer::default();
-        let o = t.call(json!({ "seconds": 5, "label": "喝水" })).unwrap();
+    fn timer_persists_and_cancels() {
+        let o = Timer.call(json!({ "seconds": 5, "label": "喝水" })).unwrap();
         let id = o.result["timer_id"].as_u64().unwrap();
-        assert!(timers().as_ref().unwrap().contains_key(&id));
-        assert_eq!(t.undo(&json!({}), &o.result).unwrap(), "计时取消了");
-        timer_event(&json!({ "kind": "timer", "tag": format!("timer:{id}") }));
-        assert!(!timers().as_ref().unwrap().contains_key(&id));
-        assert_eq!(t.undo(&json!({}), &o.result).unwrap(), "那个计时已经到点了");
+        // 存下来了：清掉内存里的，再读还在。
+        *TIMERS.lock().unwrap() = None;
+        assert!(timers().items.iter().any(|r| r.id == id && r.label == "喝水"));
+        assert_eq!(Timer.undo(&json!({}), &o.result).unwrap(), "计时取消了");
+        assert!(timers().items.is_empty());
+        assert_eq!(Timer.undo(&json!({}), &o.result).unwrap(), "那个计时已经到点了");
+        // 到点：从表里拿掉。
+        let o2 = Timer.call(json!({ "seconds": 1, "label": "泡面" })).unwrap();
+        let id2 = o2.result["timer_id"].as_u64().unwrap();
+        timer_event(&json!({ "kind": "timer", "tag": format!("timer:{id2}") }));
+        assert!(timers().items.is_empty());
+        assert!(id2 > id, "编号不回头");
     }
 }

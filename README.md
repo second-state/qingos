@@ -159,7 +159,8 @@ crates/
   qing-audio/    音频进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
   qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
   qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
-  qing-screen/   小屏（可选的脸）：DRM 上直接画、evdev 直接读；家、卡流、问话卡的键，形态和主题
+  qing-screen/   小屏（可选的脸）：qui 画到 DRM 上、evdev 直接读；家、卡流、设置四页，七种卡
+  qui/           画屏的库：纯 Rust，tiny-skia 画、cosmic-text 排字；纸色底、凹凸按钮、软阴影
   qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
   qing-app/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
 apps/

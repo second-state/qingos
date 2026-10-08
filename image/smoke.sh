@@ -117,7 +117,8 @@ try:
     assert d[:2] == b'P6'
     parts = d.split(b'\n', 3)
     w, h = map(int, parts[1].split()); px = parts[3]
-    lit = sum(1 for i in range(0, len(px), 3) if px[i] > 40 or px[i+1] > 40 or px[i+2] > 40)
+    # 纸色底，字是深灰：数深色像素，有几千个就是有字。
+    lit = sum(1 for i in range(0, len(px), 3) if px[i] < 90 and px[i+1] < 90 and px[i+2] < 90)
     print(f"screen={w}x{h} lit={lit}")
 except Exception as e:
     print(f"screen=none ({e})")
@@ -226,10 +227,10 @@ fi
 echo "== 日志从控制台也看得到（板子上没串口就靠它）"
 expect_con "[init] qing-init · PID 1"
 expect_con "Linux version"
-echo "== 小屏（virtio-gpu，DRM 直接画）"
+echo "== 小屏（virtio-gpu，qui 画到 DRM 上）"
 expect "小屏："
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then
-  echo "  ok   截图上有字有灯（$(grep -o 'screen=[^ ]* lit=[0-9]*' "$CON_LOG")）"
+  echo "  ok   截图上有字（$(grep -o 'screen=[^ ]* lit=[0-9]*' "$CON_LOG")）"
 else
   echo "  FAIL 截图是黑的或者没截到（$(grep -o 'screen=.*' "$CON_LOG")）"; fail=1
 fi

@@ -91,7 +91,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 ## 目录速览
 
 crates/qing-core（总线、大脑 mind、守门 guard、账本 store、意图、卡、记忆、模型服务）· qing-mcp（app 进程：隔离、MCP 客户端/服务端、音频进程）·
-qing-app（写 app 用的框架）· qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（DRM 小屏 + 触摸）· qing-net · qing-bridge（串口 MCU）·
+qing-app（写 app 用的框架）· qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qing-net · qing-bridge（串口 MCU）·
 apps/（agenda、list 两个真 app；qing-caps 七个样板）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills

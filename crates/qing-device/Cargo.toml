@@ -11,7 +11,6 @@ path = "src/main.rs"
 
 [dependencies]
 qing-core = { path = "../qing-core" }
-qing-caps = { path = "../../apps/qing-caps" }
 tokio.workspace = true
 anyhow.workspace = true
 qing-mcp = { path = "../qing-mcp" }

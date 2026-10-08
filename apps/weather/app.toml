@@ -4,6 +4,6 @@ name        = "weather"
 title       = "天气"
 version     = "0.1.0"
 description = "Open-Meteo 查天气，不要 key；早上简报"
-command     = "bin/weather"
+command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64

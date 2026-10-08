@@ -1,4 +1,6 @@
-//! M0 验收：四件事，走完整的总线 → 大脑 → 守门人 → 能力 → 账本。
+//! 四件事，走完整的总线 → 大脑 → 守门人 → 能力 → 账本。样板是装进运行时的 wasm 模块。
+
+mod common;
 
 use qing_core::{Bus, Button, Config, Event, RingState, Runtime};
 use std::time::Duration;
@@ -41,8 +43,9 @@ async fn four_things() {
     cfg.storage.path = ":memory:".into();
     cfg.guard.confirm_timeout_secs = 1;
 
+    let Some(module) = common::module() else { return };
     let bus = Bus::new();
-    let registry = qing_caps::standard(&bus);
+    let (registry, _procs) = qing_mcp::connect_all(&common::all(&module), &bus).await.expect("样板装不上");
     let model = qing_core::model::from_config(&cfg.model).unwrap();
     let mut rt = Runtime::new(cfg, model, registry, bus.clone()).unwrap();
     let store = rt.store.clone();

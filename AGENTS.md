@@ -79,7 +79,12 @@ Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第�
 qui 有字母键盘（`kit::keyboard`）和文字格，后端的增删改在 `ModelService::save_backend / remove_backend`，后装的记在 store 的
 `model.backends`，key 写在 main 的 key 旁边；kit 加了「段」`section`、线条图标 `Glyph`（二十一个）、带图标的行和入口；
 设置不用页签了，一列入口进七页，左上角回去。串口 `/ps` 末尾打整机内存和 CPU。
-app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上只跑二进制；协议是 MCP 走标准输入输出，别的语言不提供框架。
+app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上只跑编好的东西；协议是 MCP，别的语言不提供框架。
+10-09 早上 app 全部改成 **wasm app**（dragon 定的：要纯 Rust，所以是 wasmtime）：app 编成 wasm32，再编成设备的本机码 `.cwasm`，
+运行时装进自己的进程里隔离着跑，只带 wasmtime 的运行时（加 0.8 MB），不带编译器。app 没有系统调用，能用的只有 `host` 里的函数。
+数在 docs/research/wasm-apps-2026-10-09.md。写 app 看 docs/APP.md；`scripts/build-apps.sh` 把所有 app 编好放进各自的 bin/
+（demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qing-caps 一个模块，装成哪个看清单的 name。
+外来 app 还能走进程 + MCP stdio 那条路（qing-mcp::client），擎自己的不用了。
 
 ## 待办顺序（2026-10-07 排的）
 
@@ -108,9 +113,10 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 
 ## 目录速览
 
-crates/qing-core（总线、大脑 mind、守门 guard、账本 store、意图、卡、记忆、模型服务）· qing-mcp（app 进程：隔离、MCP 客户端/服务端、音频进程）·
-qing-app（写 app 用的框架）· qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qing-net · qing-bridge（串口 MCU）·
-apps/（agenda、list 两个真 app；qing-caps 七个样板）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
+crates/qing-types（能力声明、卡、结果：纯数据，运行时和 app 共用）· qing-core（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
+qing-mcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qing-app（写 app 用的框架，编成 wasm）·
+qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qing-net · qing-bridge（串口 MCU）·
+apps/（agenda、list、family 三个真 app；qing-caps 七个样板共用一个模块）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills
 

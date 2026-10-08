@@ -4,6 +4,6 @@ name        = "miles"
 title       = "里程"
 version     = "0.1.0"
 description = "用你的航空账户查里程（样板：每次都要允许）"
-command     = "bin/miles"
+command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 32

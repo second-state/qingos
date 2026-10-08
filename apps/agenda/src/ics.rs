@@ -3,13 +3,13 @@
 //! 认 EXDATE（跳过的那次）和 RECURRENCE-ID（单独改过的那次）。Google 日历的私密链接就是这个样子：
 //! 重复的会议只有一条带 RRULE，不展开就一场都看不见。
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
+use chrono::{DateTime, Datelike, Duration, FixedOffset, NaiveDate, NaiveDateTime, TimeZone, Utc, Weekday};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Event {
-    pub start: DateTime<Local>,
-    pub end: Option<DateTime<Local>>,
+    pub start: DateTime<FixedOffset>,
+    pub end: Option<DateTime<FixedOffset>>,
     pub all_day: bool,
     pub summary: String,
     pub location: Option<String>,
@@ -18,12 +18,13 @@ pub struct Event {
 /// 展开重复安排的范围：往前一天，往后这么多天。
 const HORIZON_DAYS: i64 = 60;
 
-pub fn parse(text: &str) -> Vec<Event> {
-    let now = Local::now();
+/// `now` 是设备的本地时间（带时区）：没写时区的时间按它的时区算，展开的范围也围着它。
+pub fn parse(text: &str, now: DateTime<FixedOffset>) -> Vec<Event> {
     parse_within(text, now - Duration::days(1), now + Duration::days(HORIZON_DAYS))
 }
 
-pub fn parse_within(text: &str, from: DateTime<Local>, to: DateTime<Local>) -> Vec<Event> {
+pub fn parse_within(text: &str, from: DateTime<FixedOffset>, to: DateTime<FixedOffset>) -> Vec<Event> {
+    let local = *from.offset();
     let mut parts: Vec<Partial> = Vec::new();
     let mut cur: Option<Partial> = None;
     let mut default_tz: Option<chrono_tz::Tz> = None;
@@ -47,8 +48,8 @@ pub fn parse_within(text: &str, from: DateTime<Local>, to: DateTime<Local>) -> V
         let p = cur.as_mut().unwrap();
         match key.as_str() {
             "END" if value.eq_ignore_ascii_case("VEVENT") => parts.push(cur.take().unwrap()),
-            "DTSTART" => p.start = parse_time(value, params, default_tz),
-            "DTEND" => p.end = parse_time(value, params, default_tz),
+            "DTSTART" => p.start = parse_time(value, params, default_tz, local),
+            "DTEND" => p.end = parse_time(value, params, default_tz, local),
             "DURATION" => p.duration = parse_duration(value),
             "SUMMARY" => p.summary = unescape(value),
             "LOCATION" => {
@@ -59,12 +60,12 @@ pub fn parse_within(text: &str, from: DateTime<Local>, to: DateTime<Local>) -> V
             "RRULE" => p.rrule = Some(value.trim().to_string()),
             "EXDATE" => {
                 for v in value.split(',') {
-                    if let Some((t, _)) = parse_time(v, params, default_tz) {
+                    if let Some((t, _)) = parse_time(v, params, default_tz, local) {
                         p.exdates.insert(t.timestamp());
                     }
                 }
             }
-            "RECURRENCE-ID" => p.recurrence_id = parse_time(value, params, default_tz).map(|(t, _)| t),
+            "RECURRENCE-ID" => p.recurrence_id = parse_time(value, params, default_tz, local).map(|(t, _)| t),
             "STATUS" => p.cancelled = value.trim().eq_ignore_ascii_case("CANCELLED"),
             _ => {}
         }
@@ -128,15 +129,15 @@ pub fn parse_within(text: &str, from: DateTime<Local>, to: DateTime<Local>) -> V
 
 #[derive(Default)]
 struct Partial {
-    start: Option<(DateTime<Local>, bool)>,
-    end: Option<(DateTime<Local>, bool)>,
+    start: Option<(DateTime<FixedOffset>, bool)>,
+    end: Option<(DateTime<FixedOffset>, bool)>,
     duration: Option<Duration>,
     summary: String,
     location: Option<String>,
     uid: String,
     rrule: Option<String>,
     exdates: HashSet<i64>,
-    recurrence_id: Option<DateTime<Local>>,
+    recurrence_id: Option<DateTime<FixedOffset>>,
     cancelled: bool,
 }
 
@@ -149,7 +150,7 @@ impl Partial {
         }
     }
 
-    fn event_at(&self, start: DateTime<Local>, len: Option<Duration>, all_day: bool) -> Event {
+    fn event_at(&self, start: DateTime<FixedOffset>, len: Option<Duration>, all_day: bool) -> Event {
         Event {
             start,
             end: len.map(|d| start + d),
@@ -167,14 +168,14 @@ impl Partial {
 /// 按 RRULE 从第一次开始数，给出落在 [from, to] 里的每一次（第一次本身也算）。
 fn expand(
     rule: &str,
-    first: DateTime<Local>,
-    from: DateTime<Local>,
-    to: DateTime<Local>,
-) -> Vec<DateTime<Local>> {
+    first: DateTime<FixedOffset>,
+    from: DateTime<FixedOffset>,
+    to: DateTime<FixedOffset>,
+) -> Vec<DateTime<FixedOffset>> {
     let mut freq = "";
     let mut interval: i64 = 1;
     let mut count: Option<usize> = None;
-    let mut until: Option<DateTime<Local>> = None;
+    let mut until: Option<DateTime<FixedOffset>> = None;
     let mut bydays: Vec<Weekday> = Vec::new();
     for part in rule.split(';') {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -182,7 +183,7 @@ fn expand(
             "FREQ" => freq = v,
             "INTERVAL" => interval = v.parse().unwrap_or(1).max(1),
             "COUNT" => count = v.parse().ok(),
-            "UNTIL" => until = parse_time(v, "", None).map(|(t, _)| t),
+            "UNTIL" => until = parse_time(v, "", None, *first.offset()).map(|(t, _)| t),
             "BYDAY" => {
                 bydays = v
                     .split(',')
@@ -213,7 +214,7 @@ fn expand(
                 break;
             }
         }
-        let this_round: Vec<DateTime<Local>> = if weekly_days.is_empty() {
+        let this_round: Vec<DateTime<FixedOffset>> = if weekly_days.is_empty() {
             vec![cursor]
         } else {
             // cursor 是这一周的锚（第一次那天）；同一周里按星期几摆。
@@ -253,7 +254,7 @@ fn expand(
     out
 }
 
-fn add_months(t: DateTime<Local>, months: u32) -> DateTime<Local> {
+fn add_months(t: DateTime<FixedOffset>, months: u32) -> DateTime<FixedOffset> {
     let total = t.month0() + months;
     let year = t.year() + (total / 12) as i32;
     let month = total % 12 + 1;
@@ -265,7 +266,7 @@ fn add_months(t: DateTime<Local>, months: u32) -> DateTime<Local> {
         .map(|d| d.day())
         .unwrap_or(28);
     let date = NaiveDate::from_ymd_opt(year, month, day.min(last)).unwrap_or(t.date_naive());
-    Local
+    t.offset()
         .from_local_datetime(&date.and_time(t.time()))
         .single()
         .unwrap_or(t)
@@ -284,23 +285,22 @@ fn weekday(s: &str) -> Option<Weekday> {
     })
 }
 
-/// `20261005T090000Z`（UTC）、`TZID=Asia/Singapore` 的按那个时区、没写的按日历默认时区或本机、`20261005`（整天）。
+/// `20261005T090000Z`（UTC）、`TZID=Asia/Singapore` 的按那个时区、没写的按日历默认时区或设备时区、`20261005`（整天）。
 fn parse_time(
     value: &str,
     params: &str,
     default_tz: Option<chrono_tz::Tz>,
-) -> Option<(DateTime<Local>, bool)> {
+    local: FixedOffset,
+) -> Option<(DateTime<FixedOffset>, bool)> {
     let v = value.trim();
     if params.to_ascii_uppercase().contains("VALUE=DATE") || v.len() == 8 {
         let d = NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
-        let t = Local
-            .from_local_datetime(&d.and_hms_opt(0, 0, 0)?)
-            .single()?;
+        let t = local.from_local_datetime(&d.and_hms_opt(0, 0, 0)?).single()?;
         return Some((t, true));
     }
     if let Some(utc) = v.strip_suffix('Z') {
         let n = NaiveDateTime::parse_from_str(utc, "%Y%m%dT%H%M%S").ok()?;
-        return Some((Utc.from_utc_datetime(&n).with_timezone(&Local), false));
+        return Some((Utc.from_utc_datetime(&n).with_timezone(&local), false));
     }
     let n = NaiveDateTime::parse_from_str(v, "%Y%m%dT%H%M%S").ok()?;
     let tz = params
@@ -309,8 +309,8 @@ fn parse_time(
         .and_then(|z| z.trim_matches('"').parse::<chrono_tz::Tz>().ok())
         .or(default_tz);
     match tz {
-        Some(tz) => Some((tz.from_local_datetime(&n).single()?.with_timezone(&Local), false)),
-        None => Some((Local.from_local_datetime(&n).single()?, false)),
+        Some(tz) => Some((tz.from_local_datetime(&n).single()?.with_timezone(&local), false)),
+        None => Some((local.from_local_datetime(&n).single()?, false)),
     }
 }
 
@@ -370,11 +370,16 @@ fn unescape(s: &str) -> String {
 mod tests {
     use super::*;
 
+    /// 测试里的"本地"固定在东八区。
+    fn local() -> FixedOffset {
+        FixedOffset::east_opt(8 * 3600).unwrap()
+    }
+
     #[test]
     fn parses_folded_events() {
         let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nDTSTART:20261005T020000Z\r\nDTEND:20261005T030000Z\r\nSUMMARY:产品\r\n 周会\r\nLOCATION:会议室 A\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nDTSTART;VALUE=DATE:20261006\r\nSUMMARY:休假\\, 不在\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
-        let from = Local.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
-        let to = Local.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let from = local().with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+        let to = local().with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
         let ev = parse_within(ics, from, to);
         assert_eq!(ev.len(), 2);
         assert_eq!(ev[0].summary, "产品周会");
@@ -391,8 +396,8 @@ mod tests {
     #[test]
     fn tzid_is_respected() {
         let ics = "BEGIN:VEVENT\r\nDTSTART;TZID=Asia/Singapore:20261007T120000\r\nDTEND;TZID=Asia/Singapore:20261007T130000\r\nSUMMARY:午饭会\r\nEND:VEVENT\r\n";
-        let from = Local.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
-        let to = Local.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+        let from = local().with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap();
+        let to = local().with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
         let ev = parse_within(ics, from, to);
         assert_eq!(ev.len(), 1);
         // 新加坡 12:00 = UTC 04:00
@@ -406,8 +411,8 @@ mod tests {
 BEGIN:VEVENT\r\nUID:a\r\nDTSTART:20261005T100000Z\r\nDTEND:20261005T103000Z\r\nRRULE:FREQ=WEEKLY;BYDAY=MO,WE\r\nEXDATE:20261012T100000Z\r\nSUMMARY:站会\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nUID:a\r\nRECURRENCE-ID:20261014T100000Z\r\nDTSTART:20261014T110000Z\r\nDTEND:20261014T113000Z\r\nSUMMARY:站会（挪了）\r\nEND:VEVENT\r\n\
 END:VCALENDAR\r\n";
-        let from = Utc.with_ymd_and_hms(2026, 10, 5, 0, 0, 0).unwrap().with_timezone(&Local);
-        let to = Utc.with_ymd_and_hms(2026, 10, 19, 0, 0, 0).unwrap().with_timezone(&Local);
+        let from = Utc.with_ymd_and_hms(2026, 10, 5, 0, 0, 0).unwrap().with_timezone(&local());
+        let to = Utc.with_ymd_and_hms(2026, 10, 19, 0, 0, 0).unwrap().with_timezone(&local());
         let ev = parse_within(ics, from, to);
         let got: Vec<String> = ev
             .iter()
@@ -428,8 +433,8 @@ END:VCALENDAR\r\n";
     fn daily_count_and_monthly() {
         let ics = "BEGIN:VEVENT\r\nDTSTART:20261001T080000Z\r\nDURATION:PT1H\r\nRRULE:FREQ=DAILY;COUNT=3\r\nSUMMARY:晨练\r\nEND:VEVENT\r\n\
 BEGIN:VEVENT\r\nDTSTART:20260131T080000Z\r\nRRULE:FREQ=MONTHLY\r\nSUMMARY:交房租\r\nEND:VEVENT\r\n";
-        let from = Utc.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap().with_timezone(&Local);
-        let to = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().with_timezone(&Local);
+        let from = Utc.with_ymd_and_hms(2026, 9, 1, 0, 0, 0).unwrap().with_timezone(&local());
+        let to = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap().with_timezone(&local());
         let ev = parse_within(ics, from, to);
         let got: Vec<String> = ev
             .iter()

@@ -20,6 +20,10 @@ struct Host {
     network: bool,
     bus: Bus,
     limits: StoreLimits,
+    /// 设置项和运行时给的环境变量（清单里的 env、控制台填的）。
+    env: std::collections::HashMap<String, String>,
+    /// app 要的定时：几秒后、带什么记号。运行时到点给它一个 timer 事件。
+    timers: Option<tokio::sync::mpsc::UnboundedSender<(u64, String)>>,
 }
 
 pub struct WasmApp {
@@ -77,7 +81,16 @@ fn data_path(h: &Host, key: &[u8]) -> Option<PathBuf> {
 
 impl WasmApp {
     /// 装上一个 wasm app：读文件、接好导入函数、起一个实例、让它搭好自己。
-    pub fn load(name: &str, path: &str, network: bool, memory_mb: u64, data_dir: Option<PathBuf>, bus: Bus) -> Result<Arc<Self>> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn load(
+        name: &str,
+        path: &str,
+        network: bool,
+        memory_mb: u64,
+        data_dir: Option<PathBuf>,
+        env: std::collections::HashMap<String, String>,
+        bus: Bus,
+    ) -> Result<Arc<Self>> {
         let engine = engine()?;
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，和这里的引擎同一个版本。
@@ -137,6 +150,28 @@ impl WasmApp {
         })?;
         linker.func_wrap("qing", "now", |_c: Caller<'_, Host>| -> i64 { chrono::Local::now().timestamp() })?;
         linker.func_wrap("qing", "tz_offset", |_c: Caller<'_, Host>| -> i32 { chrono::Local::now().offset().local_minus_utc() })?;
+        linker.func_wrap("qing", "setting", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
+            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let key = String::from_utf8_lossy(&bytes(&mem, &c, kp, kn)).into_owned();
+            // 清单和控制台给的优先；没有就看运行时自己的环境变量（开发机上脚本这么给）。
+            match c.data().env.get(&key).cloned().or_else(|| std::env::var(&key).ok()) {
+                Some(v) => give(&mut c, &mem, v.as_bytes()),
+                None => 0,
+            }
+        })?;
+        linker.func_wrap("qing", "name", |mut c: Caller<'_, Host>| -> u64 {
+            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let n = c.data().name.clone();
+            give(&mut c, &mem, n.as_bytes())
+        })?;
+        linker.func_wrap("qing", "after", |mut c: Caller<'_, Host>, secs: u64, tp: u32, tn: u32| {
+            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return };
+            let tag = String::from_utf8_lossy(&bytes(&mem, &c, tp, tn)).into_owned();
+            if let Some(t) = &c.data().timers {
+                let _ = t.send((secs, tag));
+            }
+            let _ = &mut c;
+        })?;
         linker.func_wrap("qing", "http", |mut c: Caller<'_, Host>, p: u32, n: u32| -> u64 {
             let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
             let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
@@ -149,12 +184,22 @@ impl WasmApp {
             give(&mut c, &mem, &v)
         })?;
 
+        // 定时：app 说"几秒后给我一个事件"，这里记着，到点调它。没有运行时（测试里）就不管定时。
+        let (timers, timer_rx) = match tokio::runtime::Handle::try_current() {
+            Ok(_) => {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(u64, String)>();
+                (Some(tx), Some(rx))
+            }
+            Err(_) => (None, None),
+        };
         let host = Host {
             name: name.to_string(),
             data_dir,
             network,
             bus,
             limits: StoreLimitsBuilder::new().memory_size((memory_mb.max(1) as usize) << 20).instances(1).build(),
+            env,
+            timers,
         };
         let mut store = Store::new(engine, host);
         store.limiter(|h| &mut h.limits);
@@ -166,10 +211,24 @@ impl WasmApp {
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qing_init") {
             init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
         }
-        Ok(Arc::new(WasmApp {
+        let me = Arc::new(WasmApp {
             name: name.to_string(),
             inner: Mutex::new(Inner { store, memory, alloc, free, call }),
-        }))
+        });
+        if let Some(mut rx) = timer_rx {
+            let weak = Arc::downgrade(&me);
+            tokio::spawn(async move {
+                while let Some((secs, tag)) = rx.recv().await {
+                    let weak = weak.clone();
+                    tokio::spawn(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                        let Some(app) = weak.upgrade() else { return };
+                        let _ = tokio::task::spawn_blocking(move || app.request("notifications/qing/event", json!({ "kind": "timer", "tag": tag }))).await;
+                    });
+                }
+            });
+        }
+        Ok(me)
     }
 
     /// 一条请求进去，一条回复出来。同步，会占住这个 app 的实例。
@@ -192,24 +251,33 @@ impl WasmApp {
 }
 
 /// 替 app 联网：走底座的 HTTP 客户端。在 app 的线程里同步等。
+/// 请求：`{method, url, headers: [[k, v]], body_b64}`；回复：`{status, body_b64}` 或 `{error}`。
 fn http(req: &Value) -> Value {
     let method = req["method"].as_str().unwrap_or("GET").to_uppercase();
     let url = req["url"].as_str().unwrap_or("").to_string();
-    let body = req["body"].as_str().map(str::to_string);
+    let headers: Vec<(String, String)> = req["headers"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|h| Some((h[0].as_str()?.to_string(), h[1].as_str()?.to_string()))).collect())
+        .unwrap_or_default();
+    let body = req["body_b64"].as_str().and_then(qing_core::card::base64_decode);
     let fut = async move {
         let client = qing_net::http_client()?;
         let mut r = match method.as_str() {
             "POST" => client.post(&url),
             "PUT" => client.put(&url),
+            "DELETE" => client.delete(&url),
             _ => client.get(&url),
         };
+        for (k, v) in headers {
+            r = r.header(k, v);
+        }
         if let Some(b) = body {
-            r = r.header("content-type", "application/json").body(b);
+            r = r.body(b);
         }
         let resp = r.send().await?;
         let status = resp.status().as_u16();
-        let text = resp.text().await?;
-        Ok::<_, anyhow::Error>(json!({ "status": status, "body": text }))
+        let bytes = resp.bytes().await?;
+        Ok::<_, anyhow::Error>(json!({ "status": status, "body_b64": qing_core::card::base64_encode(&bytes) }))
     };
     let r = match tokio::runtime::Handle::try_current() {
         Ok(h) => h.block_on(fut),
@@ -234,7 +302,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, 16, Some(dir.clone()), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

@@ -21,9 +21,8 @@ if [ -f .env ]; then
 fi
 [ -n "${QING_MODEL_KEY:-}" ] || { echo "要 QING_MODEL_KEY（模型的 key，只放环境变量里）" >&2; exit 1; }
 MODEL=${1:-openai:gpt-4o-mini}
-cargo build --quiet --bin qing --bin agenda --bin list || exit 1
-mkdir -p apps/agenda/bin apps/list/bin image/out
-ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
-ln -sfn ../../../target/debug/list apps/list/bin/list
+cargo build --quiet --bin qing || exit 1
+scripts/build-apps.sh || exit 1
+mkdir -p image/out
 echo "模型 $MODEL · 城市 ${QING_HOME_CITY:-北京} · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 账本 image/out/talk.db"
-exec target/debug/qing --app apps/agenda --app apps/list --db image/out/talk.db --model "$MODEL"
+exec target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --db image/out/talk.db --model "$MODEL"

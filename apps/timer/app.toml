@@ -4,6 +4,6 @@ name        = "timer"
 title       = "计时"
 version     = "0.1.0"
 description = "倒计时、提醒（样板：本地可逆，到点推卡）"
-command     = "bin/timer"
+command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = false
 memory_mb   = 32

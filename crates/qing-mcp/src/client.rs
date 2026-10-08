@@ -44,7 +44,8 @@ impl McpProcess {
         let data_dir = app_data_dir(&spec.name, uid);
         // wasm 的 app：不起进程，装成 wasm app。
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
-            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.memory_mb, data_dir.clone().map(Into::into), bus.clone())?;
+            let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
             let me = Arc::new(McpProcess {
                 name: spec.name.clone(),
                 pid: std::process::id(),

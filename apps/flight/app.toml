@@ -4,6 +4,6 @@ name        = "flight"
 title       = "航班"
 version     = "0.1.0"
 description = "查航班（样板：远端可逆，数据是假的）"
-command     = "bin/flight"
+command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64

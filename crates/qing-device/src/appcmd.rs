@@ -54,7 +54,7 @@ async fn check(dir: &Path) -> Result<()> {
     }
     let spec = m.process(dir);
     if !Path::new(&spec.command).is_file() {
-        bail!("可执行文件不存在：{}（先 cargo build）", spec.command);
+        bail!("可执行文件不存在：{}（先 scripts/build-apps.sh）", spec.command);
     }
     let bus = Bus::new();
     let p = qing_mcp::McpProcess::spawn(&spec, 0, bus.clone())
@@ -225,9 +225,9 @@ fn new_app(name: &str) -> Result<()> {
     std::fs::write(
         dir.join("app.toml"),
         format!(
-            "# {name}：写在这里的是身份、进程和权限；能做什么由代码运行时声明（docs/APP.md）。\n\
+            "# {name}：写在这里的是身份和权限；能做什么由代码运行时声明（docs/APP.md）。\n\
              [app]\nname        = \"{name}\"\ntitle       = \"{name}\"\nversion     = \"0.1.0\"\n\
-             description = \"一句话说它干什么\"\ncommand     = \"bin/{name}\"\nnetwork     = false\nmemory_mb   = 32\n\
+             description = \"一句话说它干什么\"\ncommand     = \"bin/{name}.cwasm\"\nnetwork     = false\nmemory_mb   = 16\n\
              # events = [\"tick\"]        # 想收哪些系统事件\n# pushes_per_hour = 6\n"
         ),
     )?;
@@ -235,24 +235,23 @@ fn new_app(name: &str) -> Result<()> {
         dir.join("Cargo.toml"),
         format!(
             "[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n\
-             [[bin]]\nname = \"{name}\"\npath = \"src/main.rs\"\n\n\
-             [dependencies]\nqing-app = {{ path = \"../../crates/qing-app\" }}\ntokio.workspace = true\nserde_json.workspace = true\n\
-             async-trait.workspace = true\nanyhow.workspace = true\n"
+             [lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n\n\
+             [dependencies]\nqing-app = {{ path = \"../../crates/qing-app\" }}\nserde_json.workspace = true\nanyhow.workspace = true\n"
         ),
     )?;
     std::fs::write(
-        dir.join("src/main.rs"),
+        dir.join("src/lib.rs"),
         format!(
             "//! {name}：一个 app。能力在这里声明，系统替你画、替你念、替你问人。\n\n\
              use qing_app::prelude::*;\n\n\
              struct Hello;\n\n\
-             #[async_trait]\nimpl Capability for Hello {{\n\
+             impl Capability for Hello {{\n\
              \x20   fn spec(&self) -> ToolSpec {{\n\
              \x20       ToolSpec::new(\"{name}.hello\", \"打个招呼\", json!({{ \"type\": \"object\", \"properties\": {{}} }}))\n\
              \x20           .risk(Risk::Local)            // local / remote / irreversible：往高了报\n\
              \x20           .intent(\"打个招呼\")           // 哪些话是找我的\n\
              \x20   }}\n\n\
-             \x20   async fn call(&self, _args: Value) -> Result<Outcome> {{\n\
+             \x20   fn call(&self, _args: Value) -> Result<Outcome> {{\n\
              \x20       Ok(Outcome::with_card(\n\
              \x20           json!({{}}),\n\
              \x20           \"打了个招呼\",                 // 记进账本的一行\n\
@@ -261,13 +260,10 @@ fn new_app(name: &str) -> Result<()> {
              \x20       ))\n\
              \x20   }}\n\
              }}\n\n\
-             #[tokio::main]\nasync fn main() -> Result<()> {{\n\
-             \x20   qing_app::run(|app| {{\n\
-             \x20       app.add(Hello);\n\
-             \x20       // 订阅的事件在 app.events() 上；主动推卡用 app.push(card)；数据放 qing_app::data_dir(\"{name}\")\n\
-             \x20   }})\n\
-             \x20   .await\n\
-             }}\n"
+             qing_app::main!(|app| {{\n\
+             \x20   app.add(Hello);\n\
+             \x20   // 订阅的事件：app.on_event(|ev| ...)；主动推卡：host::push(card)；数据：host::data_read / data_write\n\
+             }});\n"
         ),
     )?;
     // workspace 成员：替开发者加上，别让人手改根目录的 Cargo.toml。
@@ -285,7 +281,7 @@ fn new_app(name: &str) -> Result<()> {
     } else {
         println!("  1. Cargo.toml 的 workspace members 里加一行 \"apps/{name}\"");
     }
-    println!("  2. cargo build -p {name} && mkdir -p apps/{name}/bin && ln -sfn ../../../target/debug/{name} apps/{name}/bin/{name}");
+    println!("  2. scripts/build-apps.sh    （编成 wasm，再编成本机码 apps/{name}/bin/{name}.cwasm）");
     println!("  3. cargo run --bin qing -- app check apps/{name}");
     println!("  4. cargo run --bin qing -- --app apps/{name}   然后说「打个招呼」");
     Ok(())

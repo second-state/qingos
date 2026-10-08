@@ -7,10 +7,8 @@ cd "$(dirname "$0")"
 if ! command -v timeout >/dev/null; then
   if command -v gtimeout >/dev/null; then timeout() { gtimeout "$@"; }; else timeout() { shift; "$@"; }; fi
 fi
-cargo build --quiet --bin qing --bin agenda --bin list
-mkdir -p apps/agenda/bin apps/list/bin
-ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
-ln -sfn ../../../target/debug/list apps/list/bin/list
+cargo build --quiet --bin qing
+scripts/build-apps.sh
 # app 的数据在开发机上落在 $TMPDIR/qing-data：彩排用自己的一份，清单从空的开始，也不清掉 talk.sh 里攒的。
 export TMPDIR=$(mktemp -d)
 OUT=image/out; mkdir -p "$OUT"
@@ -22,7 +20,7 @@ LOG=$OUT/day.log
 echo "跑着呢，一天走完要两分钟左右（里面有一处等一分钟的闹钟）；另开个窗口 tail -f $LOG 能看进度。"
 QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
-  timeout 200 target/debug/qing --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
+  timeout 200 target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }

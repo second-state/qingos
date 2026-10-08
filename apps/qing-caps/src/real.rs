@@ -5,7 +5,7 @@
 //! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
 //! | `message.send` 发消息 | 不可逆 | 一个 webhook：ntfy.sh 的话题、Bark、企业微信机器人……任何收 POST 的地址 |
 //!
-//! 环境变量（能力进程从配置里的 `env` 拿到）：
+//! 设置项（清单里声明、控制台里填，或者配置里的 `env`；app 用 `host::setting` 拿）：
 //!   QING_HOME_CITY     没说城市时查哪里
 //!   QING_WEATHER_URL   天气接口的根，默认 https://api.open-meteo.com（测试时指到假服务器）
 //!   QING_GEOCODE_URL   地名接口的根，默认 https://geocoding-api.open-meteo.com
@@ -14,24 +14,17 @@
 //!   QING_MESSAGE_KIND  bark | ntfy | webhook；不写就按地址猜（api.day.app → bark，ntfy.sh → ntfy）
 //!   QING_MESSAGE_TO    收件人叫什么（念出来用的），默认“你的手机”
 
-use crate::spoken::temp_zh;
-use anyhow::{anyhow, bail, Context, Result};
-use async_trait::async_trait;
-use qing_core::{Capability, Card, Effect, Intent, Outcome, Risk, SettingSpec, ToolSpec};
-use serde_json::{json, Value};
+use qing_app::prelude::*;
+use qing_app::spoken::temp_zh;
 
 fn env_or(key: &str, default: &str) -> String {
-    std::env::var(key)
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| default.to_string())
+    host::setting(key).unwrap_or_else(|| default.to_string())
 }
 
 // ---- 天气 ----
 
 pub struct Weather;
 
-#[async_trait]
 impl Capability for Weather {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -57,13 +50,12 @@ impl Capability for Weather {
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
+    fn call(&self, args: Value) -> Result<Outcome> {
         let city = args["city"]
             .as_str()
             .map(strip_time_words)
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| env_or("QING_HOME_CITY", "北京"));
-        let client = qing_net::http_client()?;
 
         // 1. 地名 → 经纬度
         let geo_url = format!(
@@ -72,7 +64,7 @@ impl Capability for Weather {
                 .trim_end_matches('/'),
             urlencode(&city)
         );
-        let geo: Value = get_json(&client, &geo_url).await.context("查地名")?;
+        let geo: Value = host::http_json(&geo_url).context("查地名")?;
         let place = geo["results"]
             .as_array()
             .and_then(|a| a.first())
@@ -92,7 +84,7 @@ impl Capability for Weather {
              &timezone=auto&forecast_days=2",
             env_or("QING_WEATHER_URL", "https://api.open-meteo.com").trim_end_matches('/')
         );
-        let wx: Value = get_json(&client, &wx_url).await.context("查天气")?;
+        let wx: Value = host::http_json(&wx_url).context("查天气")?;
         let cur_t = wx["current"]["temperature_2m"]
             .as_f64()
             .ok_or_else(|| anyhow!("天气接口没给温度"))?;
@@ -228,16 +220,6 @@ impl DayWx {
     }
 }
 
-async fn get_json(client: &reqwest::Client, url: &str) -> Result<Value> {
-    let resp = client.get(url).send().await?;
-    let status = resp.status();
-    let text = resp.text().await?;
-    if !status.is_success() {
-        bail!("{status}：{}", text.chars().take(120).collect::<String>());
-    }
-    Ok(serde_json::from_str(&text)?)
-}
-
 fn urlencode(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
@@ -282,7 +264,6 @@ pub fn wmo_zh(code: u64) -> &'static str {
 
 pub struct MessageSend;
 
-#[async_trait]
 impl Capability for MessageSend {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -321,7 +302,7 @@ impl Capability for MessageSend {
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
+    fn call(&self, args: Value) -> Result<Outcome> {
         let text = args["text"]
             .as_str()
             .map(str::trim)
@@ -334,10 +315,7 @@ impl Capability for MessageSend {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
             .unwrap_or_else(|| env_or("QING_MESSAGE_TO", "你的手机"));
-        let url = std::env::var("QING_MESSAGE_URL")
-            .ok()
-            .filter(|v| !v.trim().is_empty())
-            .ok_or_else(|| anyhow!("没配消息通道（QING_MESSAGE_URL）"))?;
+        let url = host::setting("QING_MESSAGE_URL").ok_or_else(|| anyhow!("没配消息通道（QING_MESSAGE_URL）"))?;
 
         let url = url.trim().trim_end_matches('/').to_string();
         let kind = match env_or("QING_MESSAGE_KIND", "").as_str() {
@@ -354,28 +332,17 @@ impl Capability for MessageSend {
             "ntfy" => "ntfy",
             _ => "webhook",
         };
-        let client = qing_net::http_client()?;
-        let req = match kind {
+        let resp = match kind {
             // Bark：POST https://api.day.app/<key>，JSON 里 title / body / group。
-            "bark" => client.post(&url).json(&json!({
-                "title": "擎",
-                "body": format!("{to}：{text}"),
-                "group": "qing",
-            })),
+            "bark" => host::http_post_json(&url, &json!({ "title": "擎", "body": format!("{to}：{text}"), "group": "qing" }))?,
             // ntfy / 一般 webhook：正文就是消息，Title 头给 ntfy 用。
-            _ => client
-                .post(&url)
-                .header("Title", "qing")
-                .header("Content-Type", "text/plain; charset=utf-8")
-                .body(format!("{to}：{text}")),
+            _ => host::http("POST", &url, &[("Title", "qing"), ("Content-Type", "text/plain; charset=utf-8")], Some(format!("{to}：{text}").as_bytes()))?,
         };
-        let resp = req.send().await?;
-        let status = resp.status();
-        if !status.is_success() {
-            bail!("对方回了 {status}");
+        if !resp.ok() {
+            bail!("对方回了 {}", resp.status);
         }
         Ok(Outcome::with_card(
-            json!({ "to": to, "text": text, "via": kind, "status": status.as_u16() }),
+            json!({ "to": to, "text": text, "via": kind, "status": resp.status }),
             format!("给{to}发了消息：{text}"),
             Effect::Permanent,
             Card::text("message", format!("给{to}发了：{text}"), "发出去了。"),

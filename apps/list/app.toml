@@ -2,8 +2,8 @@
 [app]
 name        = "list"
 title       = "清单"
-version     = "0.1.0"
+version     = "0.2.0"
 description = "购物清单：加一样、去掉一样、念一遍；数据存在设备上"
-command     = "bin/list"
+command     = "bin/list.cwasm"
 network     = false
-memory_mb   = 32
+memory_mb   = 16

@@ -84,8 +84,7 @@ async fn main() -> Result<()> {
             cfg.model.base_url = u.to_string();
         }
     }
-    // 配置里没写能力进程：开发机，样板能力放在这个进程里跑。写了：设备，每个 app 一个进程。
-    let builtin = cfg.capabilities.is_empty() && cfg.apps.is_empty();
+    // 开发机上要哪些 app，--app 一个个说（彩排和家庭时光屏要的不一样）；设备上扫 /apps 和 /var/qing/apps。
     for dir in &args.apps {
         cfg.apps
             .push(qing_core::config::AppRef { path: dir.clone() });
@@ -206,12 +205,8 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open(&cfg.storage.path)?);
     boot("状态盘", true);
     qing_console::overlay_settings(&mut cfg, &store);
-    // 设备上：每个 app 一个进程，由我们起、我们隔离。开发机上没配就把样板放在这个进程里跑（再加 --app 的）。
-    let mut registry = if builtin {
-        qing_caps::standard(&bus)
-    } else {
-        qing_core::Registry::new()
-    };
+    // 每个 app 一个 wasm 模块（或者一个进程），由我们起、我们隔离。
+    let mut registry = qing_core::Registry::new();
     boot("app", false);
     let procs = qing_mcp::connect_into(&mut registry, &cfg.capabilities, &bus).await?;
     boot("app", true);

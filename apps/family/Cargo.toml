@@ -3,16 +3,14 @@ name = "family"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+description = "家庭时光屏：子女远端设提醒、传照片，设备到点提醒爸妈，结果回传"
 
-[[bin]]
-name = "family"
-path = "src/main.rs"
+[lib]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 qing-app = { path = "../../crates/qing-app" }
-tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-async-trait.workspace = true
 anyhow.workspace = true
-chrono.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "alloc"] }

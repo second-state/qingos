@@ -11,12 +11,14 @@
 
 ```
 agenda/
-  app.toml        清单：我是谁、怎么起我、要什么
-  bin/agenda      一个可执行文件：起来之后在 stdin/stdout 上说 MCP
+  app.toml            清单：我是谁、要什么
+  bin/agenda.cwasm    一个 wasm 模块（编成了本机码）：运行时装上它，问它"你有哪些能力"
 ```
 
-系统为每个 app **起一个进程**（独立用户、内存上限、要不要网由清单定），通过 MCP 问它"你有哪些能力"，
-之后人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来、记进账本。
+app 用 Rust 写，编成 wasm32，再编成设备的本机码。运行时把它装进自己的进程里隔离着跑（wasmtime）：
+它没有系统调用，能用的只有运行时给的几个函数（联网、存数据、推卡、时间、日志、定时）。内存上限、要不要网由清单定。
+人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来、记进账本。
+一个 .wasm 到处跑：开发机、QEMU、板子只差编本机码那一步。
 
 app 不能：画像素、拥有页面、自己问人要确认（`ask` 卡只有系统能发）、自己带模型的 key、直接碰硬件、读别人的记忆。
 app 能：声明能力、意图、设置项、简报、订阅事件；返回卡；主动推卡（受系统节奏管）；带一个人格。
@@ -185,7 +187,6 @@ use qing_app::prelude::*;
 
 struct List;
 
-#[async_trait]
 impl Capability for List {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new("agenda.list", "联网查日程", json!({ "type": "object", "properties": { "day": { "type": "string" } } }))
@@ -195,28 +196,36 @@ impl Capability for List {
             .setting(SettingSpec::secret("QING_CALENDAR_URL", "日历地址", "iCal 私密链接"))
             .briefing()
     }
-    async fn call(&self, args: Value) -> Result<Outcome> {
-        let text = qing_app::http()?.get(std::env::var("QING_CALENDAR_URL")?).send().await?.text().await?;
-        let events = parse(&text);
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let url = host::setting("QING_CALENDAR_URL").ok_or_else(|| anyhow!("没配日历地址"))?;
+        let events = parse(&host::http_get(&url)?, host::local_now());
         let card = Card::list("agenda", "今天", items(&events), spoken(&events));
         Ok(Outcome::with_card(json!({ "events": events }), format!("查了今天的日程：{} 个安排", events.len()), Effect::None, card))
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    qing_app::run(|app| {
-        app.add(List);
-        // 订阅的事件在 app.events() 上收（Event::Tick 这类）；主动推卡用 app.push(card)
-    })
-    .await
-}
+qing_app::main!(|app| {
+    app.add(List);
+    // 订阅的事件：app.on_event(|ev| ...)，ev 是 {kind: "tick", at} / {kind: "action", key, item, card} / {kind: "timer", tag}
+});
 ```
 
-卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻。
-`ListItem::new("买牛奶").key("milk")` 是能点的条目。
-`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好；`app.pin(card)` 推常驻卡；`qing_app::http()` 是联网用的客户端（走底座自己的 DNS）；
-`qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
+能力是同步的：一次 `call` 从头做到尾。wasm 里没有线程、没有钟、没有文件，要什么找 `host`：
+
+| `host::` | 干什么 |
+|---|---|
+| `setting(key)` | 设置项（清单里声明、控制台里填的）。开发机上是环境变量 |
+| `http(method, url, headers, body)` / `http_get` / `http_json` / `http_post_json` | 联网。清单里要了 `network` 才通，走底座自己的 DNS |
+| `data_read(key)` / `data_write(key, bytes)` | 自己的数据，按名字存一段字节。设备上在状态盘，只有你看得到 |
+| `now()` / `local_now()` | 现在：Unix 秒和时区偏移 / 设备时区的本地时间。别用 `chrono::Local::now()` |
+| `after(secs, tag)` | 过几秒给我一个 `{kind: "timer", tag}` 事件 |
+| `push(card)` | 主动给人看一张卡。系统按节奏放；常驻的 `card.pinned()` |
+| `log(text)` | 一行日志，前面带你的名字 |
+| `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
+
+卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
+`ListItem::new("买牛奶").key("milk")` 是能点的条目。`qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。
+状态放 `static Mutex<…>` 里：模块起来之后一直在，直到关机。要跨开机的用 `data_write`。
 
 ## 从零开始
 
@@ -224,15 +233,16 @@ async fn main() -> Result<()> {
 cargo run --bin qing -- app new shopping     # 起一个 apps/shopping/：清单、Cargo.toml、一个会打招呼的能力
 ```
 
-然后照它打印的四步：加进 workspace、编、`app check`、`--app` 跑起来说「打个招呼」。
+然后照它打印的四步：加进 workspace、`scripts/build-apps.sh`、`app check`、`--app` 跑起来说「打个招呼」。
 
 ## 本地调试
 
 ```sh
-cargo build -p agenda && ln -sfn ../../../target/debug/agenda apps/agenda/bin/agenda
-qing app check apps/agenda        # 读清单、起进程、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
-qing --app apps/agenda            # 开发机模拟器里多装这一个 app，终端里直接跟它说话（样板 app 也在）
-QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 QING_ 开头的环境变量会原样传给 app 进程
+scripts/build-apps.sh             # 所有 app：编成 wasm32，再编成本机码放进各自的 bin/
+qing app check apps/agenda        # 读清单、装上它、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
+qing --app apps/agenda            # 开发机上装这一个 app，终端里直接跟它说话（要样板的话 --app apps/light 这样一个个加）
+QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 host::setting 读得到运行时的环境变量
+cargo test -p agenda              # 能力的单元测试在本机跑：host 的函数有本机的替身（数据在内存里，不能联网）
 ```
 
 `check` 会把每个能力的声明打成一张表：名字不带前缀、意图句式写错、预览里引用了不存在的参数、不可逆没有预览、
@@ -243,38 +253,26 @@ QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 QING_ 开头的环
 出厂的 app 在 `/apps/<name>/`（只读），后装的在 `/var/qing/apps/<name>/`（状态盘）。系统开机扫这两个目录，同名的后装的盖过出厂的。
 
 ```sh
-qing app pack apps/family                   # 打成 family-0.1.0.tar.gz
+scripts/build-apps.sh x86_64-unknown-linux-gnu   # 给设备编本机码（板子是 aarch64-unknown-linux-gnu）
+qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清单 + bin/family.cwasm）
 qing app install family-0.1.0.tar.gz        # 设备上：校验清单、拷进去、下次开机起（目录也行）
 ```
+
+`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。
 
 人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），
 人点「装上」才装。装和卸都是下次开机生效。出厂的卸不掉。屏上的「设置 → app」能看、能卸。
 签名、商店，格式不变，之后做。
 
-## 编成 wasm，在运行时进程里跑（原型，2026-10-09）
+## 和运行时的约定（ABI）
 
-另一种装法：app 不是一个进程，是一个 wasm 模块，由运行时进程隔离着跑（wasmtime，设备上只带运行时不带编译器）。
-能力、卡、意图、事件、推卡，和进程 app 完全一样；系统看到的也是同一本登记簿里的能力。差别只有三处：
+模块导出 `memory`、`qing_init()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
+（高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
+方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
+导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`now`、`tz_offset`、`http`、`setting`、`name`、`after`，
+签名见 `crates/qing-app/src/lib.rs`。`qing_app::main!` 把这些都接好，自己写 app 不用碰。
 
-- 框架换成 `qing-wasm-app`：能力是同步的 `fn call(&self, args) -> Result<Outcome>`，事件用 `app.on_event(|ev| ...)`。
-- 系统给的东西在 `host` 里：`log`、`push`（推卡）、`data_read / data_write`（自己的数据，按名字存一段字节）、
-  `now`（Unix 秒和时区偏移）、`http`（清单要了网才通）。wasm 模块里没有系统调用，能碰的只有这几个。
-- 清单里 `command = "bin/<name>.cwasm"`。设备上只认编好的本机码；`qing app pack` 替你编。
-
-```sh
-cargo build --release --target wasm32-unknown-unknown -p list-wasm      # 出 .wasm，和机器无关
-qing-wasm-compile target/wasm32-unknown-unknown/release/list_wasm.wasm apps/list-wasm/bin/list.cwasm [目标]
-```
-
-例子：[`apps/list-wasm`](../apps/list-wasm/)，和 `apps/list` 一样的清单 app。`apps/list-wasm/build.sh` 一步编好。
-同名的 app 后扫到的盖过先扫到的，所以编了 wasm 版，起的就是它；删掉 `bin/list.cwasm` 回到原生的。
-
-和运行时的约定（ABI）：模块导出 `memory`、`qing_init()`、`qing_alloc(len)`、`qing_free(ptr, len)`、
-`qing_call(ptr, len) -> u64`（高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，
-`{"result"}` 或 `{"error"}` 出，方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
-导入在 `qing` 模块里，签名见 `crates/qing-wasm-app/src/lib.rs`。
-
-## 不用 Rust：直接说 MCP
+## 不用 Rust：直接说 MCP（外来 app）
 
 任何语言都行，协议就是 MCP over stdio（JSON-RPC 一行一条），加三样擎自己的：
 

@@ -138,18 +138,18 @@ impl AppManifest {
 mod app_scan_tests {
     use super::*;
 
-    /// 仓库里 apps/list 和 apps/list-wasm 同名：编了 wasm 版就用它，没编就跳过它、用原生的。
+    /// 扫 apps/：编了的 app 登记上（command 是 .cwasm），没编的跳过并说一声，别让整台起不来。
     #[test]
-    fn later_dir_overrides_and_unbuilt_is_skipped() {
+    fn unbuilt_app_is_skipped_with_a_note() {
         let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-        let mut cfg = Config::default();
-        cfg.apps_dirs = vec![apps.to_string_lossy().into_owned()];
+        let mut cfg = Config { apps_dirs: vec![apps.to_string_lossy().into_owned()], ..Default::default() };
         let notes = cfg.resolve_apps();
-        let list = cfg.capabilities.iter().find(|c| c.name == "list").expect("有清单 app");
-        if apps.join("list-wasm/bin/list.cwasm").is_file() {
-            assert!(list.command.ends_with("list.cwasm"), "编了 wasm 版就该用它：{}", list.command);
+        if apps.join("list/bin/list.cwasm").is_file() {
+            let list = cfg.capabilities.iter().find(|c| c.name == "list").expect("有清单 app");
+            assert!(list.command.ends_with("list.cwasm"), "{}", list.command);
         } else {
-            assert!(notes.iter().any(|n| n.contains("list-wasm") && n.contains("跳过")), "{notes:?}");
+            assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
+            assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
         }
     }
 }

@@ -4,8 +4,8 @@
 #   apps/family/demo.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
-cargo build --quiet --release --bin qing --bin family
-mkdir -p apps/family/bin && ln -sfn ../../../target/release/family apps/family/bin/family
+cargo build --quiet --release --bin qing
+scripts/build-apps.sh
 export TMPDIR=$(mktemp -d)
 OUT=image/out; mkdir -p "$OUT"
 python3 image/fakeweb.py 8768 & WEB=$!
@@ -36,5 +36,5 @@ expect "再提醒：量血压"
 echo "== 回传到了服务端"
 R=$(curl -s http://127.0.0.1:8768/family/results.json)
 echo "  服务端收到：$R"
-case "$R" in *'"r1"'*'"done"'*) echo "  ok   r1 已完成回传了";; *) echo "  FAIL 没回传 r1"; fail=1;; esac
+if python3 -c 'import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if any(x.get("id")=="r1" and x.get("action")=="done" for x in r) else 1)' "$R"; then echo "  ok   r1 已完成回传了"; else echo "  FAIL 没回传 r1"; fail=1; fi
 [ "$fail" = 0 ] && echo "== 一条线全通" || { echo "== 有没过的，看 $LOG"; exit 1; }

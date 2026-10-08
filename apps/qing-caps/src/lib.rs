@@ -1,62 +1,54 @@
-//! 四个样板能力，一档一个：
+//! 七个样板 app，一个 wasm 模块。装成哪个看清单里的名字（`host::name()`）。
 //!
 //! | 能力 | 档 | 痕迹 |
 //! |---|---|---|
 //! | `light.set` 调灯 | 本地可逆 | 可撤 |
 //! | `timer.set` 计时 | 本地可逆 | 可撤（取消） |
 //! | `flight.search` 查航班 | 远端可逆 | 无（只是查） |
+//! | `miles.check` 查里程 | 远端可逆 | 无（要的是"用你的账户"：每次都得允许） |
 //! | `order.place` 点外卖 | 不可逆 | 撤不了 |
 //!
-//! 这四个是样板，假的：灯是一个数字，航班是写死的表。真的在 [`real`] 里：
+//! 这五个是样板，假的：灯是一个数字，航班是写死的表。真的在 [`real`] 里：
 //!
 //! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
 //! | `message.send` 发消息 | 不可逆 | 一个 webhook（ntfy.sh 之类） |
 //!
-//! 这些是**参考应用**，不是系统的一部分：系统不认“灯”“航班”这些词。每个能力自己声明
+//! 这些是**参考 app**，不是系统的一部分：系统不认"灯""航班"这些词。每个能力自己声明
 //! 哪些话是找它的（`intents`）、有哪些设置项（`settings`）、结果长什么样（`Outcome.card`，见 docs/FACE.md）。
-//! 换一套 App，系统一行不用改。
 
 pub mod real;
-pub use qing_app::spoken;
 
-use anyhow::{anyhow, Result};
-use async_trait::async_trait;
-use qing_core::{
-    Bus, Capability, Card, Effect, Event, Intent, ListItem, Outcome, Registry, Risk, ToolSpec,
-};
-use serde_json::{json, Value};
-use std::collections::HashMap;
+use qing_app::prelude::*;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use tokio::task::JoinHandle;
+use std::sync::Mutex;
 
-/// 标准的一套，全放一个登记簿里（开发机上在核心进程里跑）。
-pub fn standard(bus: &Bus) -> Registry {
-    let mut r = Registry::new();
-    for name in NAMES {
-        add(&mut r, name, bus);
-    }
-    r
-}
+pub const NAMES: [&str; 7] = ["light", "timer", "flight", "order", "miles", "weather", "message"];
 
-pub const NAMES: [&str; 7] = [
-    "light", "timer", "flight", "order", "miles", "weather", "message",
-];
-
-/// 按名字登记一个。设备上每个名字是一个进程。
-pub fn add(r: &mut Registry, name: &str, bus: &Bus) -> bool {
+/// 按名字装一个。不认识的名字返回 false。
+pub fn add(app: &mut App, name: &str) -> bool {
     match name {
-        "light" => r.add(Light::default()),
-        "timer" => r.add(Timer::new(bus.clone())),
-        "flight" => r.add(Flight),
-        "order" => r.add(Order),
-        "miles" => r.add(Miles),
-        "weather" => r.add(real::Weather),
-        "message" => r.add(real::MessageSend),
+        "light" => app.add(Light::default()),
+        "timer" => {
+            app.add(Timer::default());
+            app.on_event(timer_event);
+        }
+        "flight" => app.add(Flight),
+        "order" => app.add(Order),
+        "miles" => app.add(Miles),
+        "weather" => app.add(real::Weather),
+        "message" => app.add(real::MessageSend),
         _ => return false,
     }
     true
 }
+
+qing_app::main!(|app| {
+    let name = host::name();
+    if !add(app, &name) {
+        host::log(&format!("不认识的样板 {name}，能装的：{}", NAMES.join("、")));
+    }
+});
 
 // ---- 灯 ----
 
@@ -66,13 +58,10 @@ pub struct Light {
 
 impl Default for Light {
     fn default() -> Self {
-        Light {
-            level: Mutex::new(100),
-        }
+        Light { level: Mutex::new(100) }
     }
 }
 
-#[async_trait]
 impl Capability for Light {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -103,24 +92,15 @@ impl Capability for Light {
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
-        let now = args["brightness"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("要有 brightness"))?
-            .min(100) as u8;
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let now = args["brightness"].as_u64().ok_or_else(|| anyhow!("要有 brightness"))?.min(100) as u8;
         let prev = std::mem::replace(&mut *self.level.lock().unwrap(), now);
         // 本地动作：灯闪一下就够了，不出卡、不说话。
-        Ok(Outcome::silent(
-            json!({ "prev": prev, "now": now }),
-            format!("灯 → {now}%"),
-            Effect::Reversible,
-        ))
+        Ok(Outcome::silent(json!({ "prev": prev, "now": now }), format!("灯 → {now}%"), Effect::Reversible))
     }
 
-    async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let prev = result["prev"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("没记下之前的亮度"))? as u8;
+    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
+        let prev = result["prev"].as_u64().ok_or_else(|| anyhow!("没记下之前的亮度"))? as u8;
         *self.level.lock().unwrap() = prev;
         Ok(format!("灯回到 {prev}%"))
     }
@@ -128,23 +108,23 @@ impl Capability for Light {
 
 // ---- 计时器 ----
 
-pub struct Timer {
-    bus: Bus,
-    next: AtomicU64,
-    running: Arc<Mutex<HashMap<u64, JoinHandle<()>>>>,
-}
+/// 跑着的计时：id → 到点说什么。到点了或者取消了就不在这里。
+static TIMERS: Mutex<Option<HashMap<u64, String>>> = Mutex::new(None);
+static CANCELLED: Mutex<Option<HashSet<u64>>> = Mutex::new(None);
 
-impl Timer {
-    pub fn new(bus: Bus) -> Self {
-        Timer {
-            bus,
-            next: AtomicU64::new(1),
-            running: Arc::new(Mutex::new(HashMap::new())),
-        }
+fn timers() -> std::sync::MutexGuard<'static, Option<HashMap<u64, String>>> {
+    let mut g = TIMERS.lock().unwrap();
+    if g.is_none() {
+        *g = Some(HashMap::new());
     }
+    g
 }
 
-#[async_trait]
+#[derive(Default)]
+pub struct Timer {
+    next: AtomicU64,
+}
+
 impl Capability for Timer {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -160,7 +140,7 @@ impl Capability for Timer {
             }),
             risk: Risk::Local,
             preview: Some("计时 {seconds} 秒".into()),
-            // 长的句式在前：“提醒我三十分钟后去机场”先于“三十分钟后提醒我”。
+            // 长的句式在前："提醒我三十分钟后去机场"先于"三十分钟后提醒我"。
             intents: vec![
                 Intent::new("提醒我 {seconds:duration} 后 {label:text}"),
                 Intent::new("{seconds:duration} 后 提醒我 {label:text}"),
@@ -175,70 +155,41 @@ impl Capability for Timer {
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
-        // 钟点由这里换算：模型算“现在到明早八点几秒”常常算错。
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let now = host::local_now();
+        // 钟点由这里换算：模型算"现在到明早八点几秒"常常算错。
         let at = args["at"].as_str().map(str::trim).filter(|s| !s.is_empty());
         let seconds = match (at, args["seconds"].as_u64()) {
-            (Some(at), _) => secs_until(at, chrono::Local::now().naive_local())?,
+            (Some(at), _) => secs_until(at, now.naive_local())?,
             (None, Some(s)) => s,
             (None, None) => return Err(anyhow!("要有 seconds 或 at")),
         }
         .max(1);
-        let label = args["label"]
-            .as_str()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .unwrap_or("时间到")
-            .to_string();
-        let id = self.next.fetch_add(1, Ordering::Relaxed);
-        let bus = self.bus.clone();
-        let fire_label = label.clone();
-        let running = self.running.clone();
-        let handle = tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(seconds)).await;
-            // 到点了就不在“跑着的”里了，这样撤销会说“已经到点了”。
-            running.lock().unwrap().remove(&id);
-            // 到点了：推一张卡（系统按节奏放；静音只画不念）。
-            bus.emit(Event::Pushed(Card::notice(
-                "timer",
-                format!("计时到了：{fire_label}"),
-            )));
-        });
-        self.running.lock().unwrap().insert(id, handle);
-        // 账本里记下提醒的是什么：“把那个航班提醒取消”靠这些字找回来。
-        // 按钟点设的就说钟点：“明天 08:00”比“十四小时四十五分一秒后”好懂。
+        let label = args["label"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("时间到").to_string();
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        timers().as_mut().unwrap().insert(id, label.clone());
+        // 到点运行时给一个 timer 事件，记号里带 id。
+        host::after(seconds, &format!("timer:{id}"));
+        // 账本里记下提醒的是什么："把那个航班提醒取消"靠这些字找回来。
+        // 按钟点设的就说钟点："明天 08:00"比"十四小时四十五分一秒后"好懂。
         let when = match at {
             Some(at) => {
-                let now = chrono::Local::now();
                 let fire = now + chrono::Duration::seconds(seconds as i64);
-                let day = if fire.date_naive() == now.date_naive() {
-                    "今天"
-                } else {
-                    "明天"
-                };
+                let day = if fire.date_naive() == now.date_naive() { "今天" } else { "明天" };
                 format!("{day} {at}")
             }
             None => format!("{}后", spoken::duration(seconds)),
         };
-        let summary = if label == "时间到" && at.is_none() {
-            format!("计时 {seconds} 秒")
-        } else {
-            format!("提醒：{label}（{when}）")
-        };
-        Ok(Outcome::silent(
-            json!({ "timer_id": id, "seconds": seconds, "label": label }),
-            summary,
-            Effect::Reversible,
-        ))
+        let summary = if label == "时间到" && at.is_none() { format!("计时 {seconds} 秒") } else { format!("提醒：{label}（{when}）") };
+        Ok(Outcome::silent(json!({ "timer_id": id, "seconds": seconds, "label": label }), summary, Effect::Reversible))
     }
 
-    async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let id = result["timer_id"]
-            .as_u64()
-            .ok_or_else(|| anyhow!("没有 timer_id"))?;
-        match self.running.lock().unwrap().remove(&id) {
-            Some(h) => {
-                h.abort();
+    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
+        let id = result["timer_id"].as_u64().ok_or_else(|| anyhow!("没有 timer_id"))?;
+        match timers().as_mut().unwrap().remove(&id) {
+            Some(_) => {
+                let mut c = CANCELLED.lock().unwrap();
+                c.get_or_insert_with(HashSet::new).insert(id);
                 Ok("计时取消了".into())
             }
             None => Ok("那个计时已经到点了".into()),
@@ -246,10 +197,25 @@ impl Capability for Timer {
     }
 }
 
+/// 到点了：推一张卡（系统按节奏放；静音只画不念）。取消了的不推。
+fn timer_event(ev: &Value) {
+    if ev["kind"] != "timer" {
+        return;
+    }
+    let Some(id) = ev["tag"].as_str().and_then(|t| t.strip_prefix("timer:")).and_then(|s| s.parse::<u64>().ok()) else {
+        return;
+    };
+    if CANCELLED.lock().unwrap().as_mut().map(|c| c.remove(&id)).unwrap_or(false) {
+        return;
+    }
+    if let Some(label) = timers().as_mut().unwrap().remove(&id) {
+        host::push(Card::notice("timer", format!("计时到了：{label}")));
+    }
+}
+
 /// 从 now 到下一个 HH:MM 有几秒；今天已经过了就是明天的。
 fn secs_until(at: &str, now: chrono::NaiveDateTime) -> Result<u64> {
-    let t = chrono::NaiveTime::parse_from_str(at, "%H:%M")
-        .map_err(|_| anyhow!("at 要是 HH:MM，比如 08:00"))?;
+    let t = chrono::NaiveTime::parse_from_str(at, "%H:%M").map_err(|_| anyhow!("at 要是 HH:MM，比如 08:00"))?;
     let mut when = now.date().and_time(t);
     if when <= now {
         when += chrono::Duration::days(1);
@@ -261,7 +227,6 @@ fn secs_until(at: &str, now: chrono::NaiveDateTime) -> Result<u64> {
 
 pub struct Flight;
 
-#[async_trait]
 impl Capability for Flight {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -283,11 +248,8 @@ impl Capability for Flight {
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
-        let to = args["to"]
-            .as_str()
-            .ok_or_else(|| anyhow!("要有目的地"))?
-            .to_string();
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let to = args["to"].as_str().ok_or_else(|| anyhow!("要有目的地"))?.to_string();
         let date = args["date"].as_str().unwrap_or("今天").to_string();
         let flights = json!([
             { "no": "CA1302", "dep": "08:05", "arr": "14:40", "price": 1680 },
@@ -301,13 +263,9 @@ impl Capability for Flight {
             .iter()
             .map(|f| ListItem {
                 primary: f["no"].as_str().unwrap_or("").to_string(),
-                secondary: Some(format!(
-                    "{} → {}",
-                    f["dep"].as_str().unwrap_or(""),
-                    f["arr"].as_str().unwrap_or("")
-                )),
+                secondary: Some(format!("{} → {}", f["dep"].as_str().unwrap_or(""), f["arr"].as_str().unwrap_or(""))),
                 badge: Some(format!("¥{}", f["price"].as_u64().unwrap_or(0))),
-                key: None
+                key: None,
             })
             .collect();
         let mut spoken = match list.first() {
@@ -324,53 +282,35 @@ impl Capability for Flight {
         let cheap: Vec<String> = by_price
             .iter()
             .take(2)
-            .map(|f| {
-                format!(
-                    "{}{}块",
-                    spoken::flight_no(f["no"].as_str().unwrap_or("")),
-                    spoken::cn_num(f["price"].as_u64().unwrap_or(0))
-                )
-            })
+            .map(|f| format!("{}{}块", spoken::flight_no(f["no"].as_str().unwrap_or("")), spoken::cn_num(f["price"].as_u64().unwrap_or(0))))
             .collect();
         if cheap.len() == 2 {
             spoken.push_str(&format!("；最便宜的两班是{}，{}", cheap[0], cheap[1]));
         }
         spoken.push('。');
         let card = Card::list("flight", format!("{date}去{to}的航班"), items, spoken);
-        Ok(Outcome::with_card(
-            json!({ "to": to, "date": date, "flights": flights }),
-            format!("查了{date}去{to}的航班，{n} 班"),
-            Effect::None,
-            card,
-        ))
+        Ok(Outcome::with_card(json!({ "to": to, "date": date, "flights": flights }), format!("查了{date}去{to}的航班，{n} 班"), Effect::None, card))
     }
 }
 
-/// “明天去上海的航班”“查下周去东京的机票”“去北京的航班”（没说哪天就是今天）。
+/// "明天去上海的航班""查下周去东京的机票""去北京的航班"（没说哪天就是今天）。
 fn flight_intents() -> Vec<Intent> {
     let mut v = Vec::new();
     for date in ["今天", "明天", "后天", "下周", "下个月", "周末"] {
         for kw in ["航班", "机票"] {
-            v.push(Intent::with(
-                &format!("{date} 去 {{to:word}} {kw}"),
-                json!({ "date": date }),
-            ));
+            v.push(Intent::with(&format!("{date} 去 {{to:word}} {kw}"), json!({ "date": date })));
         }
     }
     for kw in ["航班", "机票"] {
-        v.push(Intent::with(
-            &format!("去 {{to:word}} {kw}"),
-            json!({ "date": "今天" }),
-        ));
+        v.push(Intent::with(&format!("去 {{to:word}} {kw}"), json!({ "date": "今天" })));
     }
     v
 }
 
-// ---- 里程（假的；要的是“用你的账户”这件事本身：每次都得允许，一次性授权就是一次） ----
+// ---- 里程（假的；要的是"用你的账户"这件事本身：每次都得允许，一次性授权就是一次） ----
 
 pub struct Miles;
 
-#[async_trait]
 impl Capability for Miles {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -385,23 +325,15 @@ impl Capability for Miles {
         }
     }
 
-    async fn call(&self, _args: Value) -> Result<Outcome> {
+    fn call(&self, _args: Value) -> Result<Outcome> {
         let miles = 23450u64;
         let card = Card::kv(
             "miles",
             "航空里程",
-            vec![
-                ("账户".into(), "CA****1234".into()),
-                ("里程".into(), miles.to_string()),
-            ],
+            vec![("账户".into(), "CA****1234".into()), ("里程".into(), miles.to_string())],
             format!("你的航空里程有{}。", spoken::cn_num(miles)),
         );
-        Ok(Outcome::with_card(
-            json!({ "account": "CA****1234", "miles": miles }),
-            format!("查了航空里程：{miles}"),
-            Effect::None,
-            card,
-        ))
+        Ok(Outcome::with_card(json!({ "account": "CA****1234", "miles": miles }), format!("查了航空里程：{miles}"), Effect::None, card))
     }
 }
 
@@ -409,7 +341,6 @@ impl Capability for Miles {
 
 pub struct Order;
 
-#[async_trait]
 impl Capability for Order {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
@@ -417,47 +348,25 @@ impl Capability for Order {
             description: "点外卖并付款".into(),
             parameters: json!({
                 "type": "object",
-                "properties": {
-                    "item": { "type": "string", "description": "点什么" }
-                },
+                "properties": { "item": { "type": "string", "description": "点什么" } },
                 "required": ["item"]
             }),
             risk: Risk::Irreversible,
             preview: Some("点一份{item}并付款".into()),
-            // “订一份上次那家的外卖”：item 会是“上次那家”，模型拿账本里上一次的参数换掉它。
-            intents: vec![
-                Intent::new("点 {item:word} 外卖"),
-                Intent::new("订 {item:word} 外卖"),
-                Intent::new("来 {item:word} 外卖"),
-            ],
+            // "订一份上次那家的外卖"：item 会是"上次那家"，模型拿账本里上一次的参数换掉它。
+            intents: vec![Intent::new("点 {item:word} 外卖"), Intent::new("订 {item:word} 外卖"), Intent::new("来 {item:word} 外卖")],
             settings: vec![],
             briefing: false,
         }
     }
 
-    async fn call(&self, args: Value) -> Result<Outcome> {
+    fn call(&self, args: Value) -> Result<Outcome> {
         let item = args["item"].as_str().unwrap_or("外卖").to_string();
-        let order_id = format!("O{}", chrono_free_id());
+        let order_id = format!("O{}", host::now().0.rem_euclid(100_000));
         let eta = 35u64;
-        let card = Card::text(
-            "order",
-            format!("下单了：{item}，大约 {eta} 分钟到"),
-            format!("下单了，{item}，大约{}分钟到。", spoken::cn_num(eta)),
-        );
-        Ok(Outcome::with_card(
-            json!({ "order_id": order_id, "item": item, "eta_min": eta }),
-            format!("点了{item}，{eta} 分钟到"),
-            Effect::Permanent,
-            card,
-        ))
+        let card = Card::text("order", format!("下单了：{item}，大约 {eta} 分钟到"), format!("下单了，{item}，大约{}分钟到。", spoken::cn_num(eta)));
+        Ok(Outcome::with_card(json!({ "order_id": order_id, "item": item, "eta_min": eta }), format!("点了{item}，{eta} 分钟到"), Effect::Permanent, card))
     }
-}
-
-fn chrono_free_id() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() % 100_000)
-        .unwrap_or(0)
 }
 
 #[cfg(test)]
@@ -466,30 +375,39 @@ mod tests {
 
     #[test]
     fn at_clock_rolls_to_tomorrow() {
-        let now = chrono::NaiveDate::from_ymd_opt(2026, 10, 6)
-            .unwrap()
-            .and_hms_opt(17, 11, 0)
-            .unwrap();
+        let now = chrono::NaiveDate::from_ymd_opt(2026, 10, 6).unwrap().and_hms_opt(17, 11, 0).unwrap();
         assert_eq!(secs_until("08:00", now).unwrap(), (14 * 60 + 49) * 60);
         assert_eq!(secs_until("18:00", now).unwrap(), 49 * 60);
         assert!(secs_until("八点", now).is_err());
     }
 
-    #[tokio::test]
-    async fn light_sets_and_undoes() {
+    #[test]
+    fn light_sets_and_undoes() {
         let l = Light::default();
-        let o = l.call(json!({ "brightness": 30 })).await.unwrap();
+        let o = l.call(json!({ "brightness": 30 })).unwrap();
         assert_eq!(*l.level.lock().unwrap(), 30);
         assert_eq!(o.effect, Effect::Reversible);
-        let msg = l.undo(&json!({}), &o.result).await.unwrap();
+        let msg = l.undo(&json!({}), &o.result).unwrap();
         assert_eq!(*l.level.lock().unwrap(), 100);
         assert!(msg.contains("100"));
     }
 
-    #[tokio::test]
-    async fn order_cannot_be_undone() {
-        let o = Order.call(json!({ "item": "咖啡" })).await.unwrap();
+    #[test]
+    fn order_cannot_be_undone() {
+        let o = Order.call(json!({ "item": "咖啡" })).unwrap();
         assert_eq!(o.effect, Effect::Permanent);
-        assert!(Order.undo(&json!({}), &o.result).await.is_err());
+        assert!(Order.undo(&json!({}), &o.result).is_err());
+    }
+
+    #[test]
+    fn timer_fires_unless_cancelled() {
+        let t = Timer::default();
+        let o = t.call(json!({ "seconds": 5, "label": "喝水" })).unwrap();
+        let id = o.result["timer_id"].as_u64().unwrap();
+        assert!(timers().as_ref().unwrap().contains_key(&id));
+        assert_eq!(t.undo(&json!({}), &o.result).unwrap(), "计时取消了");
+        timer_event(&json!({ "kind": "timer", "tag": format!("timer:{id}") }));
+        assert!(!timers().as_ref().unwrap().contains_key(&id));
+        assert_eq!(t.undo(&json!({}), &o.result).unwrap(), "那个计时已经到点了");
     }
 }

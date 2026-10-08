@@ -1318,6 +1318,7 @@ mod tests {
     /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
     /// QING_SHOTS=目录 会把图存下来看。
     #[test]
+    #[allow(clippy::field_reassign_with_default)]
     fn every_system_screen_renders() {
         let mut q = qui::Qui::new(1280, 800, &fonts());
         let out = std::env::var("QING_SHOTS").ok();

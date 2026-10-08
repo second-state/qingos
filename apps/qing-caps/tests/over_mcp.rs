@@ -1,24 +1,10 @@
-//! 能力分进程：核心和四个 qing-cap 进程之间走 MCP。
-//! 不是 root 时没有隔离，但协议、计时通知、撤销都得通。
+//! 样板装成 wasm app：声明过了线还是原样，调用、撤销、计时到点的通知都得通。
 
-use qing_core::{Bus, CapProcess, Effect, Event, Risk};
+mod common;
+
+use qing_core::{Bus, Effect, Event, Risk};
 use std::time::Duration;
 use tokio::sync::broadcast::Receiver;
-
-fn proc_spec(name: &str) -> CapProcess {
-    CapProcess {
-        name: name.into(),
-        command: env!("CARGO_BIN_EXE_qing-cap").into(),
-        args: vec![name.into()],
-        memory_mb: 32,
-        network: false,
-        uid: None,
-        env: Default::default(),
-        events: vec![],
-        pushes_per_hour: 6,
-        dir: None,
-    }
-}
 
 async fn next_timer(rx: &mut Receiver<Event>) -> String {
     loop {
@@ -34,12 +20,12 @@ async fn next_timer(rx: &mut Receiver<Event>) -> String {
 
 #[tokio::test]
 async fn capabilities_over_mcp() {
+    let Some(module) = common::module() else { return };
     let bus = Bus::new();
     let mut rx = bus.subscribe();
-    let specs: Vec<CapProcess> = qing_caps::NAMES.iter().map(|n| proc_spec(n)).collect();
-    let (registry, procs) = qing_mcp::connect_all(&specs, &bus)
+    let (registry, procs) = qing_mcp::connect_all(&common::all(&module), &bus)
         .await
-        .expect("能力进程起不来");
+        .expect("样板装不上");
     assert_eq!(procs.len(), qing_caps::NAMES.len());
 
     // 说明书过了线还是原样：档、模板都在。

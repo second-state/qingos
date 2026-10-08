@@ -4,6 +4,6 @@ name        = "light"
 title       = "灯"
 version     = "0.1.0"
 description = "调房间灯的亮度（样板：本地可逆）"
-command     = "bin/light"
+command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = false
 memory_mb   = 32

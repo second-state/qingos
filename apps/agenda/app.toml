@@ -4,7 +4,7 @@ name        = "agenda"
 title       = "日程"
 version     = "0.1.0"
 description = "从你的日历取今天明天的安排，开会前十分钟提醒"
-command     = "bin/agenda"
+command     = "bin/agenda.cwasm"
 network     = true
 memory_mb   = 64
 # 每分钟一下，开会前的提醒靠它

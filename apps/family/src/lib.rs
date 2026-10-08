@@ -1,12 +1,12 @@
 //! 家庭时光屏：子女在远端设提醒、传照片；设备到点提醒爸妈，父母点「已完成」或「稍后提醒」，结果回传。
 //!
-//! 全部数据在自己的目录里：断网也照常提醒，联网后补传。每分钟一个 tick：到点的提醒推卡、换一张照片、隔几分钟同步一次。
+//! 全部数据在自己的数据里：断网也照常提醒，联网后补传。每分钟一个 tick：到点的提醒推卡、换一张照片、隔几分钟同步一次。
 //! 这是第一个只看 docs/APP.md 写的 app，写的时候遇到的问题记在 docs/research/first-app-2026-10-08.md。
 
 use qing_app::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 struct Reminder {
@@ -54,41 +54,33 @@ struct State {
     fired: Vec<String>,
 }
 
-struct Shared {
-    dir: PathBuf,
-    state: Mutex<State>,
+static STATE: Mutex<Option<State>> = Mutex::new(None);
+static TICKS: AtomicU64 = AtomicU64::new(0);
+
+fn state() -> State {
+    let mut g = STATE.lock().unwrap();
+    if g.is_none() {
+        *g = Some(host::data_read("state.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default());
+    }
+    g.clone().unwrap_or_default()
 }
 
-impl Shared {
-    fn load() -> Arc<Shared> {
-        let dir = qing_app::data_dir("family");
-        let state = std::fs::read(dir.join("state.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
-        Arc::new(Shared {
-            dir,
-            state: Mutex::new(state),
-        })
+fn save(s: &State) {
+    if let Ok(b) = serde_json::to_vec_pretty(s) {
+        let _ = host::data_write("state.json", &b);
     }
-    fn save(&self, s: &State) {
-        if let Ok(b) = serde_json::to_vec_pretty(s) {
-            let _ = std::fs::write(self.dir.join("state.json"), b);
-        }
-    }
-    fn server() -> Option<String> {
-        std::env::var("QING_FAMILY_SERVER")
-            .ok()
-            .map(|s| s.trim().trim_end_matches('/').to_string())
-            .filter(|s| !s.is_empty())
-    }
+    *STATE.lock().unwrap() = Some(s.clone());
+}
+
+fn server() -> Option<String> {
+    host::setting("QING_FAMILY_SERVER").map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty())
 }
 
 fn today() -> String {
-    chrono::Local::now().format("%Y-%m-%d").to_string()
+    host::local_now().format("%Y-%m-%d").to_string()
 }
 fn now_hm() -> String {
-    chrono::Local::now().format("%H:%M").to_string()
+    host::local_now().format("%H:%M").to_string()
 }
 
 /// "08:05" 念成「八点零五分」。
@@ -110,12 +102,7 @@ fn is_done_today(r: &Reminder) -> bool {
 /// 今天的提醒：一张清单卡，条目能点（点了就是做完了）。
 fn today_card(s: &State) -> Card {
     let t = today();
-    let mut rows: Vec<Reminder> = s
-        .reminders
-        .iter()
-        .filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t.as_str()))
-        .cloned()
-        .collect();
+    let mut rows: Vec<Reminder> = s.reminders.iter().filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t.as_str())).cloned().collect();
     rows.sort_by(|a, b| a.at.cmp(&b.at));
     let items: Vec<ListItem> = rows
         .iter()
@@ -144,9 +131,8 @@ fn today_card(s: &State) -> Card {
 // ---------- 能力 ----------
 
 /// 今天爸妈要做什么。简报：早上打招呼时念。
-struct Today(Arc<Shared>);
+struct Today;
 
-#[async_trait]
 impl Capability for Today {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new("family.today", "看今天的提醒", json!({ "type": "object", "properties": {} }))
@@ -156,8 +142,8 @@ impl Capability for Today {
             .intent("爸妈 今天")
             .briefing()
     }
-    async fn call(&self, _args: Value) -> Result<Outcome> {
-        let s = self.0.state.lock().unwrap().clone();
+    fn call(&self, _args: Value) -> Result<Outcome> {
+        let s = state();
         let card = today_card(&s);
         let n = s.reminders.len();
         Ok(Outcome::with_card(json!({ "reminders": s.reminders }), format!("看了今天的提醒，{n} 条"), Effect::None, card))
@@ -165,9 +151,8 @@ impl Capability for Today {
 }
 
 /// 嘴上加一条：「提醒妈妈八点吃药」。本地可逆：撤销就是去掉。
-struct Add(Arc<Shared>);
+struct Add;
 
-#[async_trait]
 impl Capability for Add {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
@@ -188,7 +173,7 @@ impl Capability for Add {
         .intent("提醒 {who:word} {hour:number} 点 {what:text}")
         .intent("提醒 {who:word} 每天 {hour:number} 点 {what:text}")
     }
-    async fn call(&self, args: Value) -> Result<Outcome> {
+    fn call(&self, args: Value) -> Result<Outcome> {
         let who = args["who"].as_str().unwrap_or("两人").trim().to_string();
         let who = match who.as_str() {
             "妈" | "妈妈" | "我妈" | "母亲" => "妈妈".to_string(),
@@ -202,7 +187,7 @@ impl Capability for Add {
         if what.is_empty() {
             bail!("要提醒什么？");
         }
-        let id = format!("l{}", chrono::Local::now().timestamp());
+        let id = format!("l{}", host::now().0);
         let r = Reminder {
             id: id.clone(),
             who: who.clone(),
@@ -212,53 +197,52 @@ impl Capability for Add {
             local: true,
             ..Default::default()
         };
-        {
-            let mut s = self.0.state.lock().unwrap();
-            s.reminders.push(r);
-            self.0.save(&s);
-        }
+        let mut s = state();
+        s.reminders.push(r);
+        save(&s);
         let spoken = format!("记下了，每天{}提醒{}{}。", spoken_time(&format!("{hour:02}:{minute:02}")), who, what);
         let card = Card::notice("family", format!("每天 {hour:02}:{minute:02} 提醒{who}：{what}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "id": id }), format!("加了提醒：{who} {hour:02}:{minute:02} {what}"), Effect::Reversible, card))
     }
-    async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
+    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
         let id = result["id"].as_str().unwrap_or("");
-        let mut s = self.0.state.lock().unwrap();
+        let mut s = state();
         let before = s.reminders.len();
         s.reminders.retain(|r| r.id != id);
         if s.reminders.len() == before {
             bail!("那条提醒已经不在了");
         }
-        self.0.save(&s);
+        save(&s);
         Ok("提醒去掉了。".into())
     }
 }
 
 /// 同步：拉子女设的计划和照片，把已完成、稍后的结果传回去。远端、可逆（只是读和报告）。
-struct Sync(Arc<Shared>);
+struct Sync;
 
-async fn do_sync(shared: &Shared) -> Result<(usize, usize, usize)> {
-    let Some(server) = Shared::server() else {
+fn do_sync() -> Result<(usize, usize, usize)> {
+    let Some(server) = server() else {
         bail!("还没设服务端地址（QING_FAMILY_SERVER）");
     };
-    let http = qing_app::http()?;
     // 1. 先把结果传回去。
-    let pending: Vec<Outbox> = shared.state.lock().unwrap().outbox.clone();
+    let pending: Vec<Outbox> = state().outbox.clone();
     let mut sent = 0;
     if !pending.is_empty() {
-        let r = http.post(format!("{server}/family/results")).json(&pending).send().await?;
-        if r.status().is_success() {
+        // 按结构体的字段顺序发（id、action、at），别过一遍 Value 把键排了序。
+        let body = serde_json::to_vec(&pending)?;
+        let r = host::http("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body))?;
+        if r.ok() {
             sent = pending.len();
-            let mut s = shared.state.lock().unwrap();
+            let mut s = state();
             s.outbox.clear();
-            shared.save(&s);
+            save(&s);
         }
     }
     // 2. 拉计划。
-    let plan: Value = http.get(format!("{server}/family/plan.json")).send().await?.error_for_status()?.json().await?;
+    let plan: Value = host::http_json(&format!("{server}/family/plan.json"))?;
     let mut got = 0;
     let mut photos_new = 0;
-    let mut s = shared.state.lock().unwrap().clone();
+    let mut s = state();
     if let Some(list) = plan["reminders"].as_array() {
         // 子女设的以服务端为准；本地嘴上加的留着。
         let mine: Vec<Reminder> = s.reminders.iter().filter(|r| r.local).cloned().collect();
@@ -285,40 +269,37 @@ async fn do_sync(shared: &Shared) -> Result<(usize, usize, usize)> {
         fresh.extend(mine);
         s.reminders = fresh;
     }
-    // 3. 照片：没有的下下来。
+    // 3. 照片：没有的下下来，按名字存。
     if let Some(ps) = plan["photos"].as_array() {
-        let dir = shared.dir.join("photos");
-        let _ = std::fs::create_dir_all(&dir);
         let mut names = Vec::new();
         for p in ps.iter().filter_map(|p| p.as_str()) {
-            let path = dir.join(format!("{p}.png"));
-            if !path.exists() {
-                if let Ok(r) = http.get(format!("{server}/family/photo/{p}")).send().await {
-                    if let Ok(b) = r.bytes().await {
-                        if std::fs::write(&path, &b).is_ok() {
-                            photos_new += 1;
-                        }
+            let key = photo_key(p);
+            let mut have = host::data_read(&key).is_some();
+            if !have {
+                if let Ok(r) = host::http("GET", &format!("{server}/family/photo/{p}"), &[], None) {
+                    if r.ok() && host::data_write(&key, &r.body).is_ok() {
+                        photos_new += 1;
+                        have = true;
                     }
                 }
             }
-            if path.exists() {
+            if have {
                 names.push(p.to_string());
             }
         }
         s.photos = names;
     }
     s.synced_at = Some(now_hm());
-    {
-        let mut cur = shared.state.lock().unwrap();
-        // 同步这段时间里点的结果别丢。
-        s.outbox = cur.outbox.clone();
-        *cur = s;
-        shared.save(&cur);
-    }
+    // 同步这段时间里点的结果别丢。
+    s.outbox = state().outbox;
+    save(&s);
     Ok((got, photos_new, sent))
 }
 
-#[async_trait]
+fn photo_key(name: &str) -> String {
+    format!("photo-{}.png", name.replace(['/', '.'], "_"))
+}
+
 impl Capability for Sync {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new("family.sync", "联网同步子女设的提醒和照片", json!({ "type": "object", "properties": {} }))
@@ -328,16 +309,12 @@ impl Capability for Sync {
             .intent("同步 提醒")
             .setting(SettingSpec::text("QING_FAMILY_SERVER", "服务端地址", "子女那边的服务器，http://…"))
     }
-    async fn call(&self, _args: Value) -> Result<Outcome> {
-        let (got, photos, sent) = do_sync(&self.0).await?;
+    fn call(&self, _args: Value) -> Result<Outcome> {
+        let (got, photos, sent) = do_sync()?;
         let card = Card::kv(
             "family",
             "同步",
-            vec![
-                ("提醒".into(), format!("{got} 条")),
-                ("新照片".into(), format!("{photos} 张")),
-                ("回传".into(), format!("{sent} 条")),
-            ],
+            vec![("提醒".into(), format!("{got} 条")), ("新照片".into(), format!("{photos} 张")), ("回传".into(), format!("{sent} 条"))],
             format!("同步好了，{}条提醒，{}张新照片。", spoken::cn_num(got as u64), spoken::cn_num(photos as u64)),
         );
         Ok(Outcome::with_card(json!({ "reminders": got, "photos": photos, "sent": sent }), format!("同步：{got} 条提醒，{photos} 张新照片，回传 {sent} 条"), Effect::None, card))
@@ -345,9 +322,8 @@ impl Capability for Sync {
 }
 
 /// 给子女捎句话。发出去就收不回，不可逆：只认实体键。
-struct Tell(Arc<Shared>);
+struct Tell;
 
-#[async_trait]
 impl Capability for Tell {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
@@ -360,91 +336,77 @@ impl Capability for Tell {
         .intent("告诉 孩子 {text:text}")
         .intent("跟 孩子 说 {text:text}")
     }
-    async fn call(&self, args: Value) -> Result<Outcome> {
+    fn call(&self, args: Value) -> Result<Outcome> {
         let text = args["text"].as_str().unwrap_or("").trim().to_string();
         if text.is_empty() {
             bail!("说什么？");
         }
-        {
-            let mut s = self.0.state.lock().unwrap();
-            s.outbox.push(Outbox {
-                id: "message".into(),
-                action: "message".into(),
-                at: now_hm(),
-                text: Some(text.clone()),
-            });
-            self.0.save(&s);
-        }
+        let mut s = state();
+        s.outbox.push(Outbox { id: "message".into(), action: "message".into(), at: now_hm(), text: Some(text.clone()) });
+        save(&s);
         // 能发就现在发；发不出去留在待传里，下次同步带走。
-        let sent = do_sync(&self.0).await.is_ok();
+        let sent = do_sync().is_ok();
         let spoken = if sent { "捎过去了。".to_string() } else { "记下了，联网后捎过去。".to_string() };
         let card = Card::notice("family", format!("给孩子：{text}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "text": text, "sent": sent }), format!("给子女捎话：{text}"), Effect::Permanent, card))
     }
 }
 
-// ---------- 后台：到点提醒、换照片、同步、收动作 ----------
+// ---------- 事件：到点提醒、换照片、同步、收动作 ----------
 
-async fn background(app_bus: Bus, shared: Arc<Shared>) {
-    let mut rx = app_bus.subscribe();
-    let mut ticks: u64 = 0;
-    loop {
-        let ev = match rx.recv().await {
-            Ok(ev) => ev,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
-            Err(_) => break,
-        };
-        match ev {
-            Event::Tick(at) => {
-                ticks += 1;
-                // 一行日志：到点没到点一眼能看出来（设备上在串口和系统日志里）。
-                {
-                    let s = shared.state.lock().unwrap();
-                    let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
-                    eprintln!("[family] tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，"));
-                }
-                // 刚起来、之后每五分钟：同步一次。失败就算了，下次再来。
-                if ticks == 1 || ticks.is_multiple_of(5) {
-                    if let Err(e) = do_sync(&shared).await {
-                        eprintln!("[family] 同步没成：{e:#}");
-                    }
-                }
-                fire_due(&app_bus, &shared);
-                rotate_photo(&app_bus, &shared, ticks);
-                if ticks == 1 || ticks.is_multiple_of(5) {
-                    let s = shared.state.lock().unwrap().clone();
-                    app_bus.emit(Event::Pushed(today_card(&s)));
+fn on_event(ev: &Value) {
+    match ev["kind"].as_str() {
+        Some("tick") => {
+            let ticks = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+            let at = ev["at"].as_str().unwrap_or("");
+            // 一行日志：到点没到点一眼能看出来（设备上在串口和系统日志里）。
+            {
+                let s = state();
+                let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
+                host::log(&format!("tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，")));
+            }
+            // 刚起来、之后每五分钟：同步一次。失败就算了，下次再来。
+            if ticks == 1 || ticks.is_multiple_of(5) {
+                if let Err(e) = do_sync() {
+                    host::log(&format!("同步没成：{e:#}"));
                 }
             }
-            Event::Action { key, item, card, .. } => {
-                // 「已完成」「稍后提醒」：卡上的按钮，带着提醒的 id；清单上点条目也是已完成。
-                let id = match (key.as_str(), item, card) {
-                    ("item", Some(i), _) => i,
-                    (_, _, Some(c)) => c,
-                    _ => continue,
-                };
-                let action = if key == "snooze" { "snooze" } else { "done" };
-                on_action(&app_bus, &shared, &id, action);
+            fire_due();
+            rotate_photo(ticks);
+            if ticks == 1 || ticks.is_multiple_of(5) {
+                host::push(today_card(&state()));
             }
-            _ => {}
         }
+        Some("action") => {
+            // 「已完成」「稍后提醒」：卡上的按钮，带着提醒的 id；清单上点条目也是已完成。
+            let key = ev["key"].as_str().unwrap_or("");
+            let id = match (key, ev["item"].as_str(), ev["card"].as_str()) {
+                ("item", Some(i), _) => i.to_string(),
+                (_, _, Some(c)) => c.to_string(),
+                _ => return,
+            };
+            let action = if key == "snooze" { "snooze" } else { "done" };
+            on_action(&id, action);
+        }
+        _ => {}
     }
 }
 
 /// 到点的提醒：推一张醒目的卡，两个大按钮。
-fn fire_due(app_bus: &Bus, shared: &Shared) {
+fn fire_due() {
     let hm = now_hm();
     let t = today();
-    let mut s = shared.state.lock().unwrap();
-    let mut due: Vec<Reminder> = Vec::new();
-    for r in &mut s.reminders {
-        let on_day = r.repeat == "daily" || r.date.as_deref() == Some(t.as_str());
-        let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
-        let key = format!("{}@{}", r.id, hm);
-        if on_day && at == hm && !is_done_today(r) && !s_fired_contains(&due, &key) {
-            due.push(r.clone());
-        }
-    }
+    let mut s = state();
+    let due: Vec<Reminder> = s
+        .reminders
+        .iter()
+        .filter(|r| {
+            let on_day = r.repeat == "daily" || r.date.as_deref() == Some(t.as_str());
+            let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
+            on_day && at == hm && !is_done_today(r)
+        })
+        .cloned()
+        .collect();
     let mut pushed = Vec::new();
     for r in due {
         let key = format!("{}@{}", r.id, hm);
@@ -458,7 +420,7 @@ fn fire_due(app_bus: &Bus, shared: &Shared) {
             .with_ref(r.id.clone())
             .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
             .urgent();
-        app_bus.emit(Event::Pushed(card));
+        host::push(card);
     }
     if !pushed.is_empty() {
         s.fired.extend(pushed);
@@ -466,22 +428,18 @@ fn fire_due(app_bus: &Bus, shared: &Shared) {
             let n = s.fired.len() - 200;
             s.fired.drain(..n);
         }
-        shared.save(&s);
+        save(&s);
     }
 }
 
-fn s_fired_contains(due: &[Reminder], key: &str) -> bool {
-    due.iter().any(|r| key.starts_with(&format!("{}@", r.id)))
-}
-
 /// 人点了：记结果，回传留在待传里，卡换成结果。
-fn on_action(app_bus: &Bus, shared: &Shared, id: &str, action: &str) {
-    let mut s = shared.state.lock().unwrap();
+fn on_action(id: &str, action: &str) {
+    let mut s = state();
     let Some(r) = s.reminders.iter_mut().find(|r| r.id == id) else {
         return;
     };
     let (body, spoken) = if action == "snooze" {
-        let later = chrono::Local::now() + chrono::Duration::minutes(10);
+        let later = host::local_now() + chrono::Duration::minutes(10);
         let hm = later.format("%H:%M").to_string();
         r.snooze = Some(hm.clone());
         (format!("{} 再提醒：{}", hm, r.what), format!("好，{}再提醒。", spoken_time(&hm)))
@@ -490,51 +448,37 @@ fn on_action(app_bus: &Bus, shared: &Shared, id: &str, action: &str) {
         r.snooze = None;
         (format!("已完成：{}{}", r.who, r.what), "记下了。".to_string())
     };
-    s.outbox.push(Outbox {
-        id: id.to_string(),
-        action: action.to_string(),
-        at: format!("{} {}", today(), now_hm()),
-        text: None,
-    });
-    shared.save(&s);
-    let today = today_card(&s);
-    drop(s);
-    app_bus.emit(Event::Pushed(Card::notice("family", body).with_spoken(spoken)));
-    app_bus.emit(Event::Pushed(today));
+    s.outbox.push(Outbox { id: id.to_string(), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
+    save(&s);
+    host::push(Card::notice("family", body).with_spoken(spoken));
+    host::push(today_card(&s));
 }
 
 /// 每两分钟换一张照片，钉在家上。
-fn rotate_photo(app_bus: &Bus, shared: &Shared, ticks: u64) {
+fn rotate_photo(ticks: u64) {
     if ticks.is_multiple_of(2) {
         return;
     }
-    let mut s = shared.state.lock().unwrap();
+    let mut s = state();
     if s.photos.is_empty() {
         return;
     }
     let idx = s.photo_idx % s.photos.len();
     let name = s.photos[idx].clone();
     s.photo_idx = idx + 1;
-    shared.save(&s);
-    drop(s);
-    let path = shared.dir.join("photos").join(format!("{name}.png"));
-    if let Ok(bytes) = std::fs::read(&path) {
-        app_bus.emit(Event::Pushed(Card::image("family", "家里的照片", "image/png", &bytes, Some("子女传的".into()), "").with_ref("photo").pinned()));
+    save(&s);
+    if let Some(bytes) = host::data_read(&photo_key(&name)) {
+        host::push(Card::image("family", "家里的照片", "image/png", &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
     }
 }
 
-#[tokio::main]
-async fn main() -> Result<()> {
-    let shared = Shared::load();
-    qing_app::run(|app| {
-        app.add(Today(shared.clone()));
-        app.add(Add(shared.clone()));
-        app.add(Sync(shared.clone()));
-        app.add(Tell(shared.clone()));
-        tokio::spawn(background(app.bus(), shared.clone()));
-    })
-    .await
-}
+qing_app::main!(|app| {
+    app.add(Today);
+    app.add(Add);
+    app.add(Sync);
+    app.add(Tell);
+    app.on_event(on_event);
+});
 
 #[cfg(test)]
 mod tests {

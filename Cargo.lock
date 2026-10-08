@@ -22,12 +22,10 @@ name = "agenda"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "chrono",
  "chrono-tz",
  "qing-app",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -517,12 +515,10 @@ name = "family"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "chrono",
  "qing-app",
  "serde",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1064,19 +1060,7 @@ name = "list"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "qing-app",
- "serde",
- "serde_json",
- "tokio",
-]
-
-[[package]]
-name = "list-wasm"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "qing-wasm-app",
  "serde",
  "serde_json",
 ]
@@ -1309,13 +1293,9 @@ name = "qing-app"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
- "qing-core",
- "qing-mcp",
- "qing-net",
- "reqwest",
+ "chrono",
+ "qing-types",
  "serde_json",
- "tokio",
 ]
 
 [[package]]
@@ -1343,13 +1323,10 @@ name = "qing-caps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "async-trait",
  "chrono",
  "qing-app",
  "qing-core",
  "qing-mcp",
- "qing-net",
- "reqwest",
  "serde_json",
  "tokio",
 ]
@@ -1393,7 +1370,6 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "qing-bridge",
- "qing-caps",
  "qing-console",
  "qing-core",
  "qing-mcp",
@@ -1453,15 +1429,6 @@ name = "qing-types"
 version = "0.1.0"
 dependencies = [
  "serde",
- "serde_json",
-]
-
-[[package]]
-name = "qing-wasm-app"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "qing-types",
  "serde_json",
 ]
 

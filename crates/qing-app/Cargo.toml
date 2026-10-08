@@ -3,14 +3,16 @@ name = "qing-app"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "qing · 写 app 的框架：填声明和 call，剩下的（MCP 进程、事件、推卡）它接"
+description = "qing · 写 wasm app 的框架：和 qing-app 一样的声明和能力，编成一个 .wasm，由运行时进程隔离着跑"
+
+[lib]
+crate-type = ["rlib"]
 
 [dependencies]
-qing-core = { path = "../qing-core" }
-qing-mcp = { path = "../qing-mcp" }
-qing-net = { path = "../qing-net" }
-reqwest = { version = "0.12", default-features = false }
-tokio.workspace = true
+qing-types = { path = "../qing-types" }
 serde_json.workspace = true
-async-trait.workspace = true
 anyhow.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["std", "alloc"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std", "alloc", "clock"] }

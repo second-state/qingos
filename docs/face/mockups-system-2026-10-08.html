@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>擎 · 系统画面效果图</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="mock.css">
+<style>
+.center{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:22px;text-align:center}
+.wordmark{font-size:160px;font-weight:700;letter-spacing:.1em;line-height:1;color:var(--ink)}
+.big{font-size:44px;font-weight:700}
+.sub{font-size:24px;color:var(--ink2)}
+.steps{font-size:20px;color:var(--ink3);letter-spacing:.08em;line-height:1.9}
+.steps b{color:var(--ink2);font-weight:400}
+.track{width:420px;height:22px;border-radius:999px;box-shadow:inset 4px 4px 8px var(--lo),inset -4px -4px 8px var(--hi);position:relative}
+.track i{position:absolute;left:4px;top:4px;bottom:4px;border-radius:999px;background:var(--accent)}
+.code{font-family:"JetBrains Mono",monospace;font-size:120px;font-weight:700;letter-spacing:.25em;color:var(--ink);padding:24px 48px 24px 72px;border-radius:32px;box-shadow:inset 8px 8px 16px var(--lo),inset -8px -8px 16px var(--hi)}
+.ear{width:260px;height:260px;border-radius:50%;box-shadow:12px 12px 24px var(--lo),-12px -12px 24px var(--hi);display:flex;align-items:center;justify-content:center;position:relative}
+.ear::before{content:"";position:absolute;inset:34px;border-radius:50%;box-shadow:inset 8px 8px 16px var(--lo),inset -8px -8px 16px var(--hi)}
+.ear i{width:90px;height:90px;border-radius:50%;background:var(--green);box-shadow:inset 3px 3px 6px rgba(0,0,0,.2),0 0 0 14px var(--paper),0 0 0 15px var(--line);position:relative}
+.bars{display:flex;gap:10px;align-items:flex-end;height:60px}
+.bars b{width:10px;border-radius:5px;background:var(--ink3)}
+.dim{opacity:.35}
+.banner{display:flex;align-items:center;gap:22px;padding:22px 30px;border-radius:var(--r);border-left:6px solid var(--accent)}
+.banner .t{font-size:26px;font-weight:700}
+.banner .m{font-size:20px;color:var(--ink2);margin-top:4px}
+</style>
+</head>
+<body>
+
+<!-- 一、开机 -->
+<section class="screen" id="boot" style="flex-direction:column">
+  <div class="center">
+    <div class="wordmark">擎</div>
+    <div class="sub" style="letter-spacing:.35em">Q I N G</div>
+    <div style="height:30px"></div>
+    <div class="track"><i style="width:58%"></i></div>
+    <div class="steps"><b>内核 ✓</b> · <b>状态盘 ✓</b> · <b>联网 ✓</b> · 对时 … · app 2 / 4</div>
+  </div>
+  <div class="foot" style="padding:0 0 40px 48px">第 1 次开机 · 2026-10-08 21:05 · 1.6 秒亮灯</div>
+</section>
+
+<!-- 二、第一次开机：配对 -->
+<section class="screen" id="pair">
+  <div class="left">
+    <div class="brand">擎 · 配对</div>
+    <div class="clock mono">21:05</div>
+    <div class="date">10 月 8 日 · 周四</div>
+    <div class="tabs"><div class="tab raise">家</div><div class="tab raise">卡流</div><div class="tab sink on">设置</div></div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>用手机连上它</h1><div class="pill raise"><span class="dot"></span>Wi‑Fi 家里</div></div>
+    <div class="center" style="justify-content:flex-start;align-items:flex-start;text-align:left;gap:26px">
+      <div class="sub">手机连同一个 Wi‑Fi，打开 <span class="mono" style="color:var(--ink)">http://qing.local/</span>，输入这四位口令：</div>
+      <div class="code">1697</div>
+      <div class="sub">口令每次开机换。错五次锁一分钟。</div>
+    </div>
+  </div>
+</section>
+
+<!-- 三、在听 -->
+<section class="screen" id="listen">
+  <div class="left">
+    <div class="brand">擎 · 家</div>
+    <div class="clock mono">21:06</div>
+    <div class="date">10 月 8 日 · 周四</div>
+    <div class="tabs"><div class="tab sink on">家</div><div class="tab raise">卡流</div><div class="tab raise">设置</div></div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>在听</h1><div class="pill raise"><span class="dot"></span>在听</div></div>
+    <div class="center">
+      <div class="ear"><i></i></div>
+      <div class="bars"><b style="height:18px"></b><b style="height:34px"></b><b style="height:56px"></b><b style="height:40px"></b><b style="height:22px"></b><b style="height:48px"></b><b style="height:30px"></b></div>
+      <div class="sub">说完停一下就行 · 按 C 取消</div>
+    </div>
+  </div>
+</section>
+
+<!-- 四、全部停下 -->
+<section class="screen" id="halt">
+  <div class="left dim">
+    <div class="brand">擎 · 家</div>
+    <div class="clock mono">21:07</div>
+    <div class="date">10 月 8 日 · 周四</div>
+    <div class="tabs"><div class="tab sink on">家</div><div class="tab raise">卡流</div><div class="tab raise">设置</div></div>
+  </div>
+  <div class="right">
+    <div class="head"><h1 class="dim">今天</h1><div class="pill sink"><span class="dot" style="background:var(--accent)"></span>停了</div></div>
+    <div class="center">
+      <div class="big">都停了</div>
+      <div class="sub">计时、提醒、推卡都不动。账本还在记。</div>
+      <div style="height:10px"></div>
+      <div class="btn raise" style="padding:22px 44px">按一下键继续</div>
+      <div class="steps">长按 C 或者控制台「全部停下」能到这里</div>
+    </div>
+  </div>
+</section>
+
+<!-- 五、升级 -->
+<section class="screen" id="ota">
+  <div class="left">
+    <div class="brand">擎 · 设置</div>
+    <div class="clock mono">03:00</div>
+    <div class="date">10 月 9 日 · 周五</div>
+    <div class="tabs"><div class="tab raise">家</div><div class="tab raise">卡流</div><div class="tab sink on">设置</div></div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>升级</h1><div class="meta mono">0.1.0 → 0.1.1</div></div>
+    <div class="center" style="align-items:flex-start;text-align:left;justify-content:flex-start;gap:18px">
+      <div class="big">正在下载</div>
+      <div class="track" style="width:100%"><i style="width:73%"></i></div>
+      <div class="sub"><span class="mono">38 / 52 MB</span> · 写到 b 槽 · 完了会重启一次，大约 10 秒</div>
+      <div style="height:20px"></div>
+      <div class="steps">升级没成会自动退回现在这版。账本、设置、记住的事都不动。</div>
+    </div>
+  </div>
+</section>
+
+<!-- 六、关机 / 重启 -->
+<section class="screen" id="off" style="flex-direction:column">
+  <div class="center">
+    <div class="wordmark dim" style="font-size:120px">擎</div>
+    <div class="big">正在关机</div>
+    <div class="sub">账本写好了 · 4 个 app 都停了</div>
+  </div>
+</section>
+
+<!-- 七、离线和额度：家上的横条 -->
+<section class="screen" id="offline">
+  <div class="left">
+    <div class="brand">擎 · 家</div>
+    <div class="clock mono">21:09</div>
+    <div class="date">10 月 8 日 · 周四</div>
+    <div class="tabs"><div class="tab sink on">家</div><div class="tab raise">卡流</div><div class="tab raise">设置</div></div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>今天</h1><div class="pill raise"><span class="dot" style="background:var(--ink3)"></span>空闲</div></div>
+    <div class="banner flat"><div><div class="t">没有网络</div><div class="m">先离线跑。灯、计时、清单照常；查天气、航班要等网回来。</div></div></div>
+    <div class="banner flat"><div><div class="t">今天的模型额度用完了</div><div class="m">2,000,000 token · 明天 0 点重置 · 本地的事不受影响</div></div></div>
+    <div class="banner flat" style="border-left-color:var(--green)"><div><div class="t">有人走近</div><div class="m">距离 42 厘米 · 按 A 说话</div></div></div>
+    <div class="card flat"><div class="t">清单</div><div class="h">买牛奶、面包、电池</div><div class="b">3 件没做</div></div>
+  </div>
+</section>
+
+<script>
+const only=new URLSearchParams(location.search).get('only');
+if(only){document.querySelectorAll('.screen').forEach(s=>{if(s.id!==only)s.remove();});
+ document.body.style.background='#ECEAE4';document.querySelector('.screen').style.margin='0';}
+</script>
+</body>
+</html>

@@ -75,6 +75,11 @@ Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第�
 10-08 深夜写了第三个 app「家庭时光屏」（apps/family），只看 APP.md 写，当第一个外来开发者。遇到的问题和改掉的系统
 都在 docs/research/first-app-2026-10-08.md：卡带记号和常驻、动作回传带卡、条目能点、图卡构造、词槽后面能跟数槽。
 `apps/family/demo.sh` 跑通「下发 → 同步 → 到点提醒 → 已完成 → 回传」。装卸做了：`qing app pack / install`，控制台和屏上都有 app 页。
+10-09 凌晨：设置加「模型」「agent」两页（大脑想完一轮发 `Event::Round`，屏留最近五轮）；屏上能加、改、删模型后端，
+qui 有字母键盘（`kit::keyboard`）和文字格，后端的增删改在 `ModelService::save_backend / remove_backend`，后装的记在 store 的
+`model.backends`，key 写在 main 的 key 旁边；kit 加了「段」`section`、线条图标 `Glyph`（二十一个）、带图标的行和入口；
+设置不用页签了，一列入口进七页，左上角回去。串口 `/ps` 末尾打整机内存和 CPU。
+app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上只跑二进制；协议是 MCP 走标准输入输出，别的语言不提供框架。
 
 ## 待办顺序（2026-10-07 排的）
 

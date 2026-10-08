@@ -304,7 +304,7 @@ fn pairing(url: &str, code: &str) -> El {
 fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut content = Vec::new();
     if v.offline {
-        content.push(banner(ACCENT, "没有网络", "先离线跑。灯、计时、清单照常；要网的事等网回来。"));
+        content.push(banner(ACCENT, "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
         content.push(El::Space(0.0, 18.0));
     }
     if v.near_until.is_some() {
@@ -787,4 +787,60 @@ fn listening(phase: u32, status: El, landscape: bool) -> El {
         El::vfill(),
     ];
     right_column(h1("在听"), Some(status), content, landscape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::View;
+    use std::time::Instant;
+
+    fn fonts() -> Vec<String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
+        ["NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"]
+            .iter()
+            .map(|f| format!("{dir}/{f}"))
+            .collect()
+    }
+
+    /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
+    /// QING_SHOTS=目录 会把图存下来看。
+    #[test]
+    fn every_system_screen_renders() {
+        let mut q = qui::Qui::new(1280, 800, &fonts());
+        let out = std::env::var("QING_SHOTS").ok();
+        let data = PageData::default();
+        let mut cases: Vec<(&str, View)> = Vec::new();
+        let mut v = View::default();
+        v.boot_steps = vec![("内核".into(), true), ("联网".into(), true), ("状态盘".into(), false)];
+        cases.push(("boot", v.clone()));
+        v.sys = Sys::None;
+        v.first_boot = true;
+        v.pair = Some(("http://qing.local/".into(), "1697".into()));
+        v.offline = true;
+        v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        cases.push(("home-first", v.clone()));
+        v.ring = Some(RingState::Listening);
+        cases.push(("listening", v.clone()));
+        v.ring = Some(RingState::Idle);
+        v.sys = Sys::Halted;
+        cases.push(("halted", v.clone()));
+        v.sys = Sys::Upgrading { text: "下载 initramfs.cpio.gz（2 / 3）".into(), done: false };
+        cases.push(("upgrading", v.clone()));
+        v.sys = Sys::Off { reboot: true };
+        cases.push(("off", v.clone()));
+        for (name, v) in cases {
+            let tree = build(&v, "21:05", "10 月 8 日 · 周四", &data, Form::Desk, 3, true);
+            let hits = q.render(&tree.el, None);
+            match name {
+                "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
+                "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
+                _ => assert!(hits.len() >= 3),
+            }
+            if let Some(dir) = &out {
+                std::fs::create_dir_all(dir).unwrap();
+                q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
+        }
+    }
 }

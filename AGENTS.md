@@ -68,8 +68,10 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 规则：能点的凸起，按下凹进去，不能点的平。`qing-screen` 用它画，三个入口：家、卡流、设置（系统、权限、账本、记住的事）。
 效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
 Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第一次要编内核，十几分钟）；`brew install qemu` 之后
-`image/screen-tour.sh` 开机走四页截图到 image/out/shots/。字体在数据盘：思源黑体 + JetBrains Mono，image/get-fonts.sh 拉。
-还没有：列表的手指滚动（现在划一下翻几行）、竖屏在真机上看、按下去的动画。
+`image/screen-tour.sh` 开机走一遍截图到 image/out/shots/；`image/demo.sh` 开一个 QEMU 窗口给人看，鼠标点就是触摸，终端是串口。
+字体在数据盘：思源黑体 + JetBrains Mono，image/get-fonts.sh 拉。
+系统画面也有了：开机（小屏在联网前就开）、第一次开机的配对口令、在听、全部停下、升级进度、关机、没网和有人走近的横条。
+还没有：列表的手指滚动（现在划一下翻几行）、竖屏在真机上看、按下去的动画、模型额度用完的横条（没有事件）。
 
 ## 待办顺序（2026-10-07 排的）
 

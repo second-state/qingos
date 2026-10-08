@@ -3,6 +3,22 @@
 use crate::types::{Button, RingState};
 use tokio::sync::broadcast;
 
+/// 大脑的一轮：从听到一句话（或一个事件）到说完。
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Round {
+    /// 谁在想：设备自己的名字，或者人格的名字。
+    pub who: String,
+    /// 听到的那句话，或者事件的描述。
+    pub heard: String,
+    /// 调过的能力，按顺序。
+    pub tools: Vec<String>,
+    /// 最后怎么样：说了什么、被拦、出错。
+    pub outcome: String,
+    pub took_ms: u64,
+    /// 事件引出的（不是人在问）。
+    pub background: bool,
+}
+
 #[derive(Debug, Clone)]
 pub enum Event {
     /// 人要说话了：按了 A 键。里面是来源，现在只有“按键”。
@@ -60,6 +76,8 @@ pub enum Event {
     Say(String),
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
+    /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
+    Round(Round),
     /// 账本里多了一条。
     Acted {
         id: i64,

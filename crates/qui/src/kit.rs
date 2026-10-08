@@ -115,9 +115,9 @@ pub fn segmented(items: &[(u32, &str)], selected: u32) -> El {
                 El::boxed(
                     if on { Surface::Sink } else { Surface::None },
                     RADIUS_S,
-                    El::text(*t, if on { TextStyle::new(22.0, INK).bold().leading(1.0) } else { TextStyle::new(22.0, INK2).leading(1.0) }),
+                    El::text(*t, if on { TextStyle::new(21.0, INK).bold().leading(1.0) } else { TextStyle::new(21.0, INK2).leading(1.0) }),
                 )
-                .pad(Edges::xy(30.0, 14.0))
+                .pad(Edges::xy(20.0, 14.0))
                 .id(*id)
             })
             .collect(),

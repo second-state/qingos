@@ -594,9 +594,23 @@ impl Mind {
         let start = messages.len();
         messages.push(Message::User(text.to_string()));
 
+        let mut log = crate::bus::Round {
+            who: agent.map(|a| a.name.clone()).unwrap_or_else(|| self.cfg.device.name.clone()),
+            heard: text.chars().take(60).collect(),
+            background,
+            ..Default::default()
+        };
         let r = self
-            .rounds(&mut messages, &specs, agent, me, rx, background)
+            .rounds(&mut messages, &specs, agent, me, rx, background, &mut log)
             .await;
+        if let Err(e) = &r {
+            log.outcome = format!("出错：{e}");
+        }
+        if log.outcome.is_empty() {
+            log.outcome = "做完".into();
+        }
+        log.took_ms = now.elapsed().as_millis() as u64;
+        self.bus.emit(Event::Round(log));
         if with_talk {
             self.talk
                 .lock()
@@ -607,6 +621,7 @@ impl Mind {
     }
 
     /// 问模型、做它要的事，最多四个来回。消息都留在 `messages` 里。
+    #[allow(clippy::too_many_arguments)]
     async fn rounds(
         &self,
         messages: &mut Vec<Message>,
@@ -615,6 +630,7 @@ impl Mind {
         me: &Principal,
         rx: &mut Receiver<Event>,
         background: bool,
+        log: &mut crate::bus::Round,
     ) -> Result<()> {
         let mut did_tools = false;
         let mut all_local = true;
@@ -637,6 +653,7 @@ impl Mind {
             if reply.tool_calls.is_empty() {
                 if let Some(t) = reply.text {
                     let t = t.trim().to_string();
+                    log.outcome = format!("说：{}", t.chars().take(60).collect::<String>());
                     if background {
                         // 事件引出的话：不是回答，是它主动要说的——当一张推的卡，按节奏放。
                         let nothing = ["无", "没有", "不用", "无。", "没有。", "不用。", ""];
@@ -664,6 +681,7 @@ impl Mind {
             });
 
             for call in &reply.tool_calls {
+                log.tools.push(call.name.clone());
                 let risk = specs.iter().find(|s| s.name == call.name).map(|s| s.risk);
                 if risk != Some(Risk::Local) {
                     all_local = false;
@@ -709,6 +727,7 @@ impl Mind {
                         });
                     }
                     Performed::Denied(why) => {
+                        log.outcome = format!("被拦：{why}");
                         // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
                         if background {
                             eprintln!("[mind] 事件回合被拦：{why}");

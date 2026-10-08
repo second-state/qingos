@@ -324,6 +324,8 @@ async fn main() -> Result<()> {
             store: Some(store.clone()),
             pair,
             running: procs.iter().map(|p| p.name.clone()).collect(),
+            model: Some(model.clone()),
+            agents: cfg.agents.clone(),
         });
     }
 

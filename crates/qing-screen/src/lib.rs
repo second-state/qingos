@@ -63,6 +63,10 @@ pub struct Ready {
     pub pair: Option<(String, String)>,
     /// 在跑的 app 进程名。
     pub running: Vec<String>,
+    /// 模型服务：设置页「模型」读后端、角色、今天的用量。
+    pub model: Option<Arc<qing_core::ModelService>>,
+    /// 装着的人格。
+    pub agents: Vec<qing_core::config::AgentCfg>,
 }
 
 /// 屏上的一张卡：谁、什么时候。
@@ -116,6 +120,12 @@ pub(crate) struct View {
     pub info: Vec<(String, String)>,
     pub pair: Option<(String, String)>,
     pub running: Vec<String>,
+    pub model: Option<Arc<qing_core::ModelService>>,
+    pub agents: Vec<qing_core::config::AgentCfg>,
+    /// 大脑最近几轮，新的在前。
+    pub rounds: VecDeque<qing_core::bus::Round>,
+    /// agent 页展开的那个人格。
+    pub expanded: Option<String>,
 }
 
 impl Default for View {
@@ -149,6 +159,10 @@ impl Default for View {
             info: Vec::new(),
             pair: None,
             running: Vec::new(),
+            model: None,
+            agents: Vec::new(),
+            rounds: VecDeque::new(),
+            expanded: None,
         }
     }
 }
@@ -180,6 +194,8 @@ impl Face {
         v.info = r.info;
         v.pair = r.pair;
         v.running = r.running;
+        v.model = r.model;
+        v.agents = r.agents;
         v.first_boot = first;
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
@@ -327,7 +343,7 @@ impl Face {
                             let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
                             if stale {
                                 let st = store.lock().unwrap().clone();
-                                data = view::PageData::load(st.as_deref(), &v.info, &v.running);
+                                data = view::PageData::load(st.as_deref(), &v.info, &v.running, v.model.as_deref());
                                 data_at = Some(Instant::now());
                             }
                         }
@@ -450,6 +466,10 @@ impl Face {
                             }
                         }
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
+                        Event::Round(r) => {
+                            v.rounds.push_front(r);
+                            v.rounds.truncate(5);
+                        }
                         Event::Quit => {
                             if !matches!(v.sys, Sys::Off { .. }) {
                                 v.sys = Sys::Off { reboot: false };
@@ -527,6 +547,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.no_model == b.no_model
         && a.near_until.is_some() == b.near_until.is_some()
         && a.first_boot == b.first_boot
+        && a.rounds == b.rounds
+        && a.expanded == b.expanded
         && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()

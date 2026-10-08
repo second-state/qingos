@@ -34,6 +34,8 @@ pub enum Sys {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     System,
+    Model,
+    Agents,
     Perms,
     Ledger,
     Memory,
@@ -56,6 +58,8 @@ pub enum Act {
     Resume,
     /// 卸一个后装的 app。下次开机生效。
     Uninstall(String),
+    /// agent 页：展开 / 收起一个人格。
+    Expand(String),
 }
 
 pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
@@ -99,6 +103,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::Mute(on) => bus.emit(Event::Mute(on)),
         Act::Resume => bus.emit(Event::Resume),
+        Act::Expand(name) => v.expanded = if v.expanded.as_deref() == Some(&name) { None } else { Some(name) },
         Act::Uninstall(name) => {
             if let Err(e) = qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), &name) {
                 eprintln!("[screen] 卸 {name}：{e:#}");
@@ -116,14 +121,46 @@ pub struct PageData {
     pub facts: Vec<(i64, String, String, String)>,
     /// 装着的 app：名字、标题、一行说明、能不能卸。
     pub apps: Vec<(String, String, String, bool)>,
+    /// 模型后端：名字、一行说明。
+    pub backends: Vec<(String, String)>,
+    /// 角色 → 后端。
+    pub roles: Vec<(String, String)>,
+    /// 今天的用量：主体、一行说明。
+    pub usage: Vec<(String, String)>,
 }
 
 impl PageData {
-    pub fn load(store: Option<&Store>, info: &[(String, String)], running: &[String]) -> PageData {
+    pub fn load(store: Option<&Store>, info: &[(String, String)], running: &[String], model: Option<&qing_core::ModelService>) -> PageData {
         let mut d = PageData {
             info: info.to_vec(),
             ..Default::default()
         };
+        if let Some(m) = model {
+            d.backends = m
+                .backends()
+                .into_iter()
+                .map(|b| {
+                    let place = match b.place {
+                        qing_core::model::Place::Local => "本机",
+                        qing_core::model::Place::Lan => "局域网",
+                        qing_core::model::Place::Cloud => "云上",
+                    };
+                    (b.name, format!("{} · {} · {place} · {}", b.kind, b.model, if b.tools { "能用能力" } else { "不能用能力" }))
+                })
+                .collect();
+            d.roles = m.roles().into_iter().collect();
+            if let Some(s) = store {
+                d.usage = s
+                    .model_usage_today()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(p, b, n, i, o, left)| {
+                        let line = format!("{b} · {n} 次 · 进 {i} 出 {o} · 额度 {} · 出门 {left} 次", m.budget_for(&p));
+                        (p, line)
+                    })
+                    .collect();
+            }
+        }
         d.apps = qing_core::apps::installed(&qing_core::apps::AppDirs::default())
             .into_iter()
             .map(|a| {
@@ -625,26 +662,28 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 }
 
 fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
-    let seg = segmented(
-        &[
-            (b.id(Act::Page(Page::System)), "系统"),
-            (b.id(Act::Page(Page::Perms)), "权限"),
-            (b.id(Act::Page(Page::Ledger)), "账本"),
-            (b.id(Act::Page(Page::Memory)), "记住的事"),
-            (b.id(Act::Page(Page::Apps)), "app"),
-        ],
-        match v.page {
-            Page::System => 1,
-            Page::Perms => 2,
-            Page::Ledger => 3,
-            Page::Memory => 4,
-            Page::Apps => 5,
-        } + b.next
-            - 6,
-    );
+    let pages = [
+        (Page::System, "系统"),
+        (Page::Model, "模型"),
+        (Page::Agents, "agent"),
+        (Page::Perms, "权限"),
+        (Page::Ledger, "账本"),
+        (Page::Memory, "记住的事"),
+        (Page::Apps, "app"),
+    ];
+    let ids: Vec<(u32, &str)> = pages.iter().map(|(p, t)| (b.id(Act::Page(*p)), *t)).collect();
+    let selected = ids.iter().zip(pages.iter()).find(|(_, (p, _))| *p == v.page).map(|(i, _)| i.0).unwrap_or(0);
+    // 横屏一行放得下七个；竖屏分两行。
+    let seg = if landscape {
+        segmented(&ids, selected)
+    } else {
+        El::col(vec![segmented(&ids[..4], selected), El::Space(0.0, 10.0), segmented(&ids[4..], selected)]).w(Len::Fit)
+    };
     let _ = status;
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Apps => ("app", vec![]),
+        Page::Model => ("模型", model_rows(d)),
+        Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
             let mut rows: Vec<El> = d
                 .info
@@ -753,13 +792,117 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         (title, rows)
     };
     let total = rows.len();
+    // 模型页、agent 页的行矮，小标题也算行：一页放十行。
+    let per = if matches!(v.page, Page::Model | Page::Agents) { 10 } else { 6 };
     let start = v.list_scroll.min(total.saturating_sub(1));
-    let mut shown: Vec<El> = rows.into_iter().skip(start).take(6).collect();
-    if total > start + 6 {
+    let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
+    if total > start + per {
         shown.push(El::Space(0.0, 14.0));
-        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - 6), TextStyle::new(FS_SMALL, INK3)).center());
+        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(FS_SMALL, INK3)).center());
     }
     right_column(h1(title), Some(seg), shown, landscape)
+}
+
+/// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
+fn model_rows(d: &PageData) -> Vec<El> {
+    let head = |s: &str| El::text(s, TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).pad(Edges::new(14.0, 20.0, 4.0, 20.0));
+    let mut rows = vec![head("后端")];
+    if d.backends.is_empty() {
+        rows.push(El::text("没有模型。", TextStyle::new(FS_BODY, INK2)));
+    }
+    for (name, line) in &d.backends {
+        rows.push(list_row(El::text(name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), vec![]));
+    }
+    if !d.roles.is_empty() {
+        rows.push(head("角色用哪个"));
+        let line = d.roles.iter().map(|(r, b)| format!("{r} → {b}")).collect::<Vec<_>>().join(" · ");
+        rows.push(list_row(El::text(line, TextStyle::new(FS_ROW_H, INK).leading(1.2)), None, vec![]));
+    }
+    rows.push(head("今天"));
+    if d.usage.is_empty() {
+        rows.push(list_row(El::text("今天还没用模型。", TextStyle::new(FS_ROW_H, INK2).leading(1.2)), None, vec![]));
+    }
+    for (who, line) in &d.usage {
+        rows.push(list_row(El::text(who.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), vec![]));
+    }
+    rows.push(El::text("加后端、改地址和 key：在控制台。", TextStyle::new(FS_SMALL, INK3)).pad(Edges::new(16.0, 20.0, 0.0, 20.0)));
+    rows
+}
+
+/// 设置「agent」：第一条是系统 agent（现在在干什么、最近几轮），下面每个人格一条，点开看规矩。
+fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
+    let device = v.info.iter().find(|(k, _)| k == "设备").map(|(_, n)| n.clone()).unwrap_or_else(|| "擎".into());
+    let state = match v.ring {
+        Some(RingState::Listening) => "在听",
+        Some(RingState::Thinking) => "在想",
+        Some(RingState::Working) => "在做",
+        Some(RingState::NeedsYou) => "等你",
+        Some(RingState::Muted) => "静音",
+        _ => "闲着",
+    };
+    let mut rows = vec![list_row(
+        El::row(vec![
+            El::text(device, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+            El::Space(14.0, 0.0),
+            tag("系统 agent", INK2),
+            El::Space(14.0, 0.0),
+            tag(state, ACCENT),
+        ])
+        .w(Len::Fit)
+        .cross(Cross::Center),
+        Some(meta(if v.rounds.is_empty() { "开机以来还没想过".to_string() } else { format!("最近 {} 轮", v.rounds.len()) })),
+        vec![],
+    )];
+    for r in v.rounds.iter().take(3) {
+        let tools = if r.tools.is_empty() { "没调能力".to_string() } else { format!("调了 {}", r.tools.join("、")) };
+        let secs = format!("{:.1} 秒", r.took_ms as f32 / 1000.0);
+        rows.push(
+            El::col(vec![
+                El::row(vec![
+                    El::text(format!("{}{}", if r.background { "事件：" } else { "" }, r.heard), TextStyle::new(25.0, INK).leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                    El::Space(22.0, 0.0),
+                    El::text(format!("{} · {secs}", r.who.to_uppercase()), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)),
+                ])
+                .cross(Cross::Center),
+                El::Space(0.0, 4.0),
+                meta(format!("{tools} · {}", r.outcome)),
+            ])
+            .pad(Edges::new(6.0, 20.0, 10.0, 20.0)),
+        );
+        rows.push(El::Divider);
+    }
+    if !v.agents.is_empty() {
+        rows.push(El::text("人格", TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).pad(Edges::new(14.0, 20.0, 4.0, 20.0)));
+    }
+    for a in &v.agents {
+        let app = d.apps.iter().find(|(name, ..)| a.tools.iter().any(|t| t.starts_with(&format!("{name}.")))).map(|(_, title, ..)| title.clone());
+        let open = v.expanded.as_deref() == Some(&a.name);
+        let mut line = vec![format!("能用 {}", if a.tools.is_empty() { "什么都不能".to_string() } else { a.tools.join("、") })];
+        if let Some(app) = app {
+            line.insert(0, format!("属于 {app}"));
+        }
+        if !a.events.is_empty() {
+            line.push(format!("听 {}", a.events.join("、")));
+        }
+        if let Some(t) = a.tokens_per_day {
+            line.push(format!("额度 {t}/天"));
+        }
+        let mut title = vec![El::text(a.name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2))];
+        for al in &a.aliases {
+            title.push(El::Space(10.0, 0.0));
+            title.push(tag(al, INK2));
+        }
+        rows.push(list_row(
+            El::row(title).w(Len::Fit).cross(Cross::Center),
+            Some(meta(line.join(" · "))),
+            vec![button_s(b.id(Act::Expand(a.name.clone())), if open { "收起" } else { "规矩" })],
+        ));
+        if open {
+            let p = if a.prompt.trim().is_empty() { "没有写规矩。".to_string() } else { a.prompt.trim().to_string() };
+            rows.push(El::text(p, TextStyle::new(FS_META, INK2).leading(1.5).lines(6)).pad(Edges::new(0.0, 20.0, 12.0, 20.0)));
+        }
+    }
+    rows
 }
 
 /// 开机：一个字，一条进度，几步。
@@ -926,8 +1069,50 @@ mod tests {
         cases.push(("upgrading", v.clone()));
         v.sys = Sys::Off { reboot: true };
         cases.push(("off", v.clone()));
+        // 设置里的模型页和 agent 页：填上样子数据。
+        v.sys = Sys::None;
+        v.ring = Some(RingState::Idle);
+        v.tab = Tab::Settings;
+        v.page = Page::Model;
+        let mut data = PageData::default();
+        data.info = vec![("设备".into(), "擎".into())];
+        data.backends = vec![
+            ("main".into(), "anthropic · claude-haiku-4-5 · 云上 · 能用能力".into()),
+            ("home".into(), "openai · qwen3-8b · 局域网 · 能用能力".into()),
+        ];
+        data.roles = vec![("chat".into(), "main".into()), ("judge".into(), "home".into())];
+        data.usage = vec![("agent:擎".into(), "main · 12 次 · 进 18420 出 2210 · 额度 200000 · 出门 12 次".into())];
+        data.apps = vec![("family".into(), "家庭时光屏".into(), String::new(), false)];
+        cases.push(("settings-model", v.clone()));
+        v.page = Page::Agents;
+        v.info = data.info.clone();
+        v.agents = vec![qing_core::AgentCfg {
+            name: "家庭助手".into(),
+            aliases: vec!["小助手".into()],
+            prompt: "你替家里的老人照看提醒和照片。说话短，不催。".into(),
+            tools: vec!["family.*".into()],
+            tokens_per_day: Some(50000),
+            events: vec!["tick".into()],
+        }];
+        v.rounds.push_front(qing_core::bus::Round {
+            who: "擎".into(),
+            heard: "帮我提醒我妈明天早上八点半吃降压药".into(),
+            tools: vec!["family.add".into()],
+            outcome: "说：记下了，明天八点半提醒妈妈吃降压药。".into(),
+            took_ms: 2300,
+            background: false,
+        });
+        v.expanded = Some("家庭助手".into());
+        cases.push(("settings-agents", v.clone()));
+        let mut v2 = v.clone();
+        v2.expanded = None;
+        v2.page = Page::Model;
+        cases.push(("settings-model-portrait", v2));
+        let mut qp = qui::Qui::new(800, 1280, &fonts());
         for (name, v) in cases {
-            let tree = build(&v, "21:05", "10 月 8 日 · 周四", &data, Form::Desk, 3, true);
+            let landscape = !name.ends_with("portrait");
+            let tree = build(&v, "21:05", "10 月 8 日 · 周四", &data, Form::Desk, 3, landscape);
+            let q = if landscape { &mut q } else { &mut qp };
             let hits = q.render(&tree.el, None);
             match name {
                 "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),

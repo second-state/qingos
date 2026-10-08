@@ -265,6 +265,11 @@ impl ModelService {
         Ok((i.clone(), m.clone()))
     }
 
+    /// 这个主体一天的额度（token）。
+    pub fn budget_for(&self, principal: &str) -> u64 {
+        self.agent_budgets.get(principal).copied().unwrap_or(self.budget)
+    }
+
     /// 路由 → 预算 → 出门前检查 → 调用 → 记账。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
         let (info, model) = self.pick(req.role, req.local_only)?;

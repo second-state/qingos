@@ -27,12 +27,17 @@ CITIES = {
 
 # 家庭时光屏（apps/family）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
 FAMILY_RESULTS = []
+FAMILY_PLAN = None
 
 def family_plan():
+    # 第一次问的时候定下来，之后不变：提醒时间是"第一次同步之后一分钟、三分钟"。每次都按现在算的话，时间会一直往后挪，永远到不了点。
+    global FAMILY_PLAN
+    if FAMILY_PLAN is not None:
+        return FAMILY_PLAN
     now = datetime.datetime.now()
     t1 = (now + datetime.timedelta(minutes=1)).strftime("%H:%M")
-    t2 = (now + datetime.timedelta(minutes=2)).strftime("%H:%M")
-    return {
+    t2 = (now + datetime.timedelta(minutes=3)).strftime("%H:%M")
+    FAMILY_PLAN = {
         "reminders": [
             {"id": "r1", "who": "妈妈", "what": "吃降压药", "at": t1, "repeat": "daily"},
             {"id": "r2", "who": "爸爸", "what": "量血压", "at": t2, "repeat": "daily"},
@@ -41,6 +46,7 @@ def family_plan():
         "photos": ["p1", "p2", "p3"],
         "settings": {"font": "large"},
     }
+    return FAMILY_PLAN
 
 def family_photo(name):
     """一张 PNG：纯色底加一个圆，颜色按名字变。不用图片库，自己写 PNG。"""

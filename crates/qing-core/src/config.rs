@@ -347,7 +347,7 @@ pub struct ModelCfg {
 }
 
 /// 一个额外的模型后端。
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct BackendCfg {
     pub name: String,
     pub backend: String,

@@ -12,7 +12,6 @@ mod page;
 
 use anyhow::{Context, Result};
 use http::{Request, Response};
-use qing_core::model::from_config;
 use qing_core::{Bus, Button, Config, Event, ModelService, RingState, Store, ToolSpec};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
@@ -636,56 +635,15 @@ fn state(inner: &Inner) -> Value {
 
 /// 换模型：先把 key 写进文件（有的话），再按新配置造一个模型，成了才换上、才记下来。
 fn apply_model(inner: &Inner, body: &Value) -> Result<String> {
-    let mut m = inner.deps.cfg.model.clone();
-    let store = &inner.deps.store;
-    // 已经改过的先叠上，再叠这次的。
-    for (k, slot) in [
-        ("model.backend", &mut m.backend),
-        ("model.model", &mut m.model),
-        ("model.base_url", &mut m.base_url),
-    ] {
-        if let Ok(Some(v)) = store.setting(k) {
-            *slot = v;
-        }
-    }
-    let pick = |k: &str| body[k].as_str().map(str::trim).filter(|s| !s.is_empty());
-    if let Some(v) = pick("backend") {
-        m.backend = v.to_string();
-    }
-    if let Some(v) = pick("model") {
-        m.model = v.to_string();
-    }
-    if let Some(v) = pick("base_url") {
-        m.base_url = v.to_string();
-    }
-    if let Some(key) = pick("key") {
-        write_key(&m.api_key_file, key)?;
-        // 文件优先于可能过期的环境变量。
-        std::env::remove_var(&m.api_key_env);
-    }
-    let model = from_config(&m)?;
-    inner.deps.model.set_main(&m, model);
-    store.set_setting("model.backend", &m.backend)?;
-    store.set_setting("model.model", &m.model)?;
-    store.set_setting("model.base_url", &m.base_url)?;
-    Ok(inner.deps.model.name())
-}
-
-fn write_key(path: &str, key: &str) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(dir) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(dir).ok();
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("写不了 {path}"))?;
-    writeln!(f, "{key}")?;
-    Ok(())
+    // 不带 name 就是 main。屏上改的也走 ModelService 这一条。
+    let pick = |k: &str| body[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+    inner.deps.model.save_backend(qing_core::model::BackendEdit {
+        name: pick("name").unwrap_or_else(|| "main".into()),
+        backend: pick("backend").unwrap_or_default(),
+        model: pick("model").unwrap_or_default(),
+        base_url: pick("base_url").unwrap_or_default(),
+        key: pick("key"),
+    })
 }
 
 /// 把控制台里改过的设置叠到配置上。设备进程开机时调一次。

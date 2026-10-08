@@ -108,9 +108,23 @@ pub struct BackendInfo {
     pub name: String,
     pub kind: String,
     pub model: String,
+    pub base_url: String,
     pub place: Place,
     pub tools: bool,
 }
+
+/// 人改一个后端：屏上敲的，或者控制台填的。`key` 是 None 就不动原来的。
+#[derive(Debug, Clone, Default)]
+pub struct BackendEdit {
+    pub name: String,
+    pub backend: String,
+    pub model: String,
+    pub base_url: String,
+    pub key: Option<String>,
+}
+
+/// store 里存后装后端的键。
+const SAVED_BACKENDS: &str = "model.backends";
 
 /// 一次请求：谁、什么角色、说什么、有什么约束。
 pub struct ModelRequest<'a> {
@@ -150,6 +164,8 @@ pub struct ModelService {
     /// 出门前要替掉的值（设置项里标了 secret 的）。
     secrets: std::sync::RwLock<Vec<String>>,
     store: Option<Arc<crate::store::Store>>,
+    /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
+    main_cfg: std::sync::RwLock<ModelCfg>,
 }
 
 impl ModelService {
@@ -160,7 +176,18 @@ impl ModelService {
         store: Option<Arc<crate::store::Store>>,
     ) -> Arc<Self> {
         let mut backends = vec![(info("main", &cfg.model, &main), main)];
-        for b in &cfg.model.backends {
+        // 配置文件里的，再叠上人在设备上加的（store 里）。同名的后者盖前者。
+        let mut extra = cfg.model.backends.clone();
+        if let Some(st) = &store {
+            for b in saved_backends(st) {
+                extra.retain(|x| x.name != b.name);
+                extra.push(b);
+            }
+        }
+        for b in &extra {
+            if b.name == "main" {
+                continue;
+            }
             let mc = b.to_model_cfg(&cfg.model);
             match from_config(&mc) {
                 Ok(m) => backends.push((info(&b.name, &mc, &m), m)),
@@ -180,7 +207,120 @@ impl ModelService {
             agent_budgets,
             secrets: std::sync::RwLock::new(vec![]),
             store,
+            main_cfg: std::sync::RwLock::new(cfg.model.clone()),
         })
+    }
+
+    /// 一个后端现在的样子，给人改之前填上。key 不给。
+    pub fn edit_of(&self, name: &str) -> Option<BackendEdit> {
+        self.backends().into_iter().find(|b| b.name == name).map(|b| BackendEdit {
+            name: b.name,
+            backend: b.kind,
+            model: b.model,
+            base_url: b.base_url,
+            key: None,
+        })
+    }
+
+    /// 加或改一个后端。先按新配置造一个模型，成了才换上、才记下来。
+    /// main：改的是 `[model]` 那份，记在 store 的 model.* 里。别的：记在 model.backends 里。
+    /// key 写进文件（main 的是配置里的那个；别的在同一个目录，叫 `<名字>.key`），不进 store。
+    pub fn save_backend(&self, e: BackendEdit) -> Result<String> {
+        let name = e.name.trim().to_string();
+        if name.is_empty() || name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
+            bail!("后端的名字只能是英文字母、数字、- 和 _");
+        }
+        let main = self.main_cfg.read().unwrap().clone();
+        let pick = |v: &str, d: &str| if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() };
+        if name == "main" {
+            let mut m = main.clone();
+            m.backend = pick(&e.backend, &m.backend);
+            m.model = pick(&e.model, &m.model);
+            m.base_url = pick(&e.base_url, &m.base_url);
+            if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+                write_key(&m.api_key_file, key)?;
+                // 文件优先于可能过期的环境变量。
+                std::env::remove_var(&m.api_key_env);
+            }
+            let model = from_config(&m)?;
+            self.set_main(&m, model);
+            if let Some(st) = &self.store {
+                st.set_setting("model.backend", &m.backend)?;
+                st.set_setting("model.model", &m.model)?;
+                st.set_setting("model.base_url", &m.base_url)?;
+            }
+            return Ok(self.name());
+        }
+        let key_file = std::path::Path::new(&main.api_key_file)
+            .parent()
+            .map(|d| d.join(format!("{name}.key")))
+            .unwrap_or_else(|| std::path::PathBuf::from(format!("{name}.key")))
+            .to_string_lossy()
+            .into_owned();
+        let old = self.store.as_ref().map(|st| saved_backends(st)).unwrap_or_default().into_iter().find(|b| b.name == name);
+        let cfg = crate::config::BackendCfg {
+            name: name.clone(),
+            backend: pick(&e.backend, old.as_ref().map(|b| b.backend.as_str()).unwrap_or("openai")),
+            base_url: pick(&e.base_url, old.as_ref().map(|b| b.base_url.as_str()).unwrap_or("")),
+            api_key_env: String::new(),
+            api_key_file: key_file.clone(),
+            model: pick(&e.model, old.as_ref().map(|b| b.model.as_str()).unwrap_or("")),
+        };
+        if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
+            write_key(&key_file, key)?;
+        }
+        let mc = cfg.to_model_cfg(&main);
+        let model = from_config(&mc)?;
+        {
+            let mut b = self.backends.write().unwrap();
+            let entry = (info(&name, &mc, &model), model);
+            match b.iter_mut().find(|(i, _)| i.name == name) {
+                Some(slot) => *slot = entry,
+                None => b.push(entry),
+            }
+        }
+        if let Some(st) = &self.store {
+            let mut list = saved_backends(st);
+            list.retain(|b| b.name != name);
+            list.push(cfg);
+            st.set_setting(SAVED_BACKENDS, &serde_json::to_string(&list)?)?;
+        }
+        Ok(name)
+    }
+
+    /// 删一个后端。main 删不掉。指着它的角色回到 main。key 文件一起删。
+    pub fn remove_backend(&self, name: &str) -> Result<()> {
+        if name == "main" {
+            bail!("main 删不掉，只能改");
+        }
+        let removed = {
+            let mut b = self.backends.write().unwrap();
+            let before = b.len();
+            b.retain(|(i, _)| i.name != name);
+            before != b.len()
+        };
+        if !removed {
+            bail!("没有叫 {name} 的后端");
+        }
+        {
+            let mut r = self.roles.write().unwrap();
+            for v in r.values_mut() {
+                if v == name {
+                    *v = "main".into();
+                }
+            }
+        }
+        if let Some(st) = &self.store {
+            let mut list = saved_backends(st);
+            if let Some(b) = list.iter().find(|b| b.name == name) {
+                if !b.api_key_file.is_empty() {
+                    let _ = std::fs::remove_file(&b.api_key_file);
+                }
+            }
+            list.retain(|b| b.name != name);
+            st.set_setting(SAVED_BACKENDS, &serde_json::to_string(&list)?)?;
+        }
+        Ok(())
     }
 
     /// 只有一个后端、不记账：测试用。
@@ -190,6 +330,7 @@ impl ModelService {
 
     /// 控制台换了 main（填了新 key、选了新型号）。
     pub fn set_main(&self, cfg: &crate::config::ModelCfg, model: Arc<dyn Model>) {
+        *self.main_cfg.write().unwrap() = cfg.clone();
         let mut b = self.backends.write().unwrap();
         let entry = (info("main", cfg, &model), model);
         match b.iter_mut().find(|(i, _)| i.name == "main") {
@@ -338,10 +479,38 @@ impl ModelService {
     }
 }
 
+/// store 里人加的后端。
+fn saved_backends(st: &crate::store::Store) -> Vec<crate::config::BackendCfg> {
+    st.setting(SAVED_BACKENDS)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// key 写进文件：只有本人能读。
+pub fn write_key(path: &str, key: &str) -> Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Some(dir) = std::path::Path::new(path).parent() {
+        std::fs::create_dir_all(dir).ok();
+    }
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("写不了 {path}"))?;
+    writeln!(f, "{key}")?;
+    Ok(())
+}
+
 fn info(name: &str, cfg: &ModelCfg, _model: &Arc<dyn Model>) -> BackendInfo {
     BackendInfo {
         name: name.into(),
         kind: cfg.backend.clone(),
+        base_url: cfg.base_url.clone(),
         model: if cfg.backend == "mock" {
             "mock".into()
         } else {
@@ -384,6 +553,41 @@ pub(crate) fn wire_name(name: &str) -> String {
 
 pub(crate) fn our_name(wire: &str) -> String {
     wire.replace("__", ".")
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::*;
+
+    /// 屏上加一个后端：登记上、记进 store；重开一次还在；删了就没了，角色回到 main。
+    #[test]
+    fn save_and_remove_backend_survive_restart() {
+        let dir = std::env::temp_dir().join(format!("qing-model-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(crate::store::Store::in_memory().unwrap());
+        let mut cfg = crate::config::Config::default();
+        cfg.model.backend = "mock".into();
+        cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
+        let svc = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        let name = svc
+            .save_backend(BackendEdit { name: "home".into(), backend: "mock".into(), model: "m".into(), base_url: String::new(), key: Some("abc".into()) })
+            .unwrap();
+        assert_eq!(name, "home");
+        assert!(svc.backends().iter().any(|b| b.name == "home"));
+        assert_eq!(std::fs::read_to_string(dir.join("home.key")).unwrap().trim(), "abc");
+        assert!(svc.save_backend(BackendEdit { name: "bad name".into(), ..Default::default() }).is_err());
+        assert!(svc.remove_backend("main").is_err());
+        // 重开：从 store 里读回来。
+        let again = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        assert!(again.backends().iter().any(|b| b.name == "home"));
+        svc.roles.write().unwrap().insert("judge".into(), "home".into());
+        svc.remove_backend("home").unwrap();
+        assert!(!svc.backends().iter().any(|b| b.name == "home"));
+        assert_eq!(svc.roles()["judge"], "main");
+        assert!(!dir.join("home.key").exists());
+        assert!(ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store)).backends().iter().all(|b| b.name != "home"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

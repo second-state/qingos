@@ -4,6 +4,7 @@
 use crate::{button_of, first_sentence, Form, Shown, View};
 use qing_core::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
+use qui::kit::Key;
 use qui::theme::*;
 use qui::{Cross, Edges, El, Len, Surface, TextStyle};
 use std::sync::Arc;
@@ -42,6 +43,71 @@ pub enum Page {
     Apps,
 }
 
+/// 屏上正在填的一张表：几格文字，一块键盘。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// 顶上的小字：设置 · 模型 · 加后端。
+    pub crumb: String,
+    pub title: String,
+    pub fields: Vec<Field>,
+    /// 正在填第几格。
+    pub cur: usize,
+    pub shift: bool,
+    pub symbols: bool,
+    /// 后端的种类：anthropic / openai / mock。
+    pub kind: String,
+    /// 填完了做什么。
+    pub what: EntryWhat,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryWhat {
+    /// 加（name 空）或改（name 是哪个）一个模型后端。
+    Backend { name: Option<String> },
+}
+
+impl Entry {
+    fn field(name: &str, value: &str, secret: bool) -> Field {
+        Field { name: name.into(), value: value.into(), secret }
+    }
+    /// 加一个后端：名字、型号、地址、key 都空着。
+    pub fn backend_new() -> Entry {
+        Entry {
+            crumb: "设置 · 模型 · 加后端".into(),
+            title: "加后端".into(),
+            fields: vec![Self::field("名字", "", false), Self::field("型号", "", false), Self::field("地址", "", false), Self::field("key", "", true)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            kind: "openai".into(),
+            what: EntryWhat::Backend { name: None },
+        }
+    }
+    /// 改一个后端：型号、地址填上现在的，key 空着（不填就不动）。
+    pub fn backend_edit(e: &qing_core::model::BackendEdit) -> Entry {
+        Entry {
+            crumb: format!("设置 · 模型 · {}", e.name),
+            title: format!("改 {}", e.name),
+            fields: vec![Self::field("型号", &e.model, false), Self::field("地址", &e.base_url, false), Self::field("key", "", true)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            kind: e.backend.clone(),
+            what: EntryWhat::Backend { name: Some(e.name.clone()) },
+        }
+    }
+    fn value(&self, name: &str) -> String {
+        self.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default()
+    }
+}
+
 /// 点了一个元素之后做什么。
 #[derive(Clone, Debug)]
 pub enum Act {
@@ -60,6 +126,17 @@ pub enum Act {
     Uninstall(String),
     /// agent 页：展开 / 收起一个人格。
     Expand(String),
+    /// 键盘上按了一个键。
+    Type(Key),
+    /// 表上点了第几格。
+    Field(usize),
+    /// 后端的种类。
+    Kind(String),
+    EntryCancel,
+    EntryDone,
+    BackendAdd,
+    BackendEdit(String),
+    BackendDelete(String),
 }
 
 pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
@@ -104,6 +181,88 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Mute(on) => bus.emit(Event::Mute(on)),
         Act::Resume => bus.emit(Event::Resume),
         Act::Expand(name) => v.expanded = if v.expanded.as_deref() == Some(&name) { None } else { Some(name) },
+        Act::Type(k) => {
+            let Some(e) = v.entry.as_mut() else { return };
+            match k {
+                Key::Char(c) => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.push(c);
+                    }
+                    // 大写只管一个字。
+                    e.shift = false;
+                }
+                Key::Space => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.push(' ');
+                    }
+                }
+                Key::Backspace => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.pop();
+                    }
+                }
+                Key::Shift => e.shift = !e.shift,
+                Key::Symbols => e.symbols = !e.symbols,
+                Key::Done => {
+                    // 还有空格没填就跳到下一格；都填了就算完成。
+                    let next = (e.cur + 1..e.fields.len()).find(|i| e.fields[*i].value.is_empty());
+                    match next {
+                        Some(i) => e.cur = i,
+                        None => act(v, Act::EntryDone, bus, store),
+                    }
+                }
+            }
+        }
+        Act::Field(i) => {
+            if let Some(e) = v.entry.as_mut() {
+                e.cur = i.min(e.fields.len().saturating_sub(1));
+            }
+        }
+        Act::Kind(k) => {
+            if let Some(e) = v.entry.as_mut() {
+                e.kind = k;
+            }
+        }
+        Act::EntryCancel => {
+            v.entry = None;
+            v.note.clear();
+        }
+        Act::EntryDone => {
+            let Some(e) = v.entry.clone() else { return };
+            let EntryWhat::Backend { name } = &e.what;
+            let edit = qing_core::model::BackendEdit {
+                name: name.clone().unwrap_or_else(|| e.value("名字")),
+                backend: e.kind.clone(),
+                model: e.value("型号"),
+                base_url: e.value("地址"),
+                key: Some(e.value("key")).filter(|k| !k.is_empty()),
+            };
+            match v.model.as_ref().map(|m| m.save_backend(edit)) {
+                Some(Ok(name)) => {
+                    v.entry = None;
+                    v.note = format!("后端 {name} 存好了");
+                }
+                Some(Err(err)) => v.note = format!("{err:#}"),
+                None => v.note = "没有模型服务".into(),
+            }
+        }
+        Act::BackendAdd => {
+            v.entry = Some(Entry::backend_new());
+            v.note.clear();
+        }
+        Act::BackendEdit(name) => {
+            if let Some(e) = v.model.as_ref().and_then(|m| m.edit_of(&name)) {
+                v.entry = Some(Entry::backend_edit(&e));
+                v.note.clear();
+            }
+        }
+        Act::BackendDelete(name) => {
+            v.note = match v.model.as_ref().map(|m| m.remove_backend(&name)) {
+                Some(Ok(())) => format!("后端 {name} 删了"),
+                Some(Err(err)) => format!("{err:#}"),
+                None => "没有模型服务".into(),
+            };
+        }
         Act::Uninstall(name) => {
             if let Err(e) = qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), &name) {
                 eprintln!("[screen] 卸 {name}：{e:#}");
@@ -262,6 +421,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return Tree { el: off_screen(*reboot), actions: b.actions };
         }
         _ => {}
+    }
+    if let Some(e) = &v.entry {
+        let el = entry_screen(e, &mut b, &v.note, landscape);
+        return Tree { el, actions: b.actions };
     }
     let brand = match v.tab {
         Tab::Home => "擎 · 家",
@@ -682,7 +845,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
     let _ = status;
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Apps => ("app", vec![]),
-        Page::Model => ("模型", model_rows(d)),
+        Page::Model => ("模型", model_rows(b, d)),
         Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
             let mut rows: Vec<El> = d
@@ -804,15 +967,21 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
 }
 
 /// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
-fn model_rows(d: &PageData) -> Vec<El> {
+fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
     let head = |s: &str| El::text(s, TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).pad(Edges::new(14.0, 20.0, 4.0, 20.0));
     let mut rows = vec![head("后端")];
     if d.backends.is_empty() {
         rows.push(El::text("没有模型。", TextStyle::new(FS_BODY, INK2)));
     }
     for (name, line) in &d.backends {
-        rows.push(list_row(El::text(name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), vec![]));
+        let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
+        if name != "main" {
+            right.push(El::Space(10.0, 0.0));
+            right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
+        }
+        rows.push(list_row(El::text(name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), right));
     }
+    rows.push(El::row(vec![button_s(b.id(Act::BackendAdd), "加后端")]).pad(Edges::new(0.0, 12.0, 0.0, 8.0)));
     if !d.roles.is_empty() {
         rows.push(head("角色用哪个"));
         let line = d.roles.iter().map(|(r, b)| format!("{r} → {b}")).collect::<Vec<_>>().join(" · ");
@@ -825,8 +994,64 @@ fn model_rows(d: &PageData) -> Vec<El> {
     for (who, line) in &d.usage {
         rows.push(list_row(El::text(who.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), vec![]));
     }
-    rows.push(El::text("加后端、改地址和 key：在控制台。", TextStyle::new(FS_SMALL, INK3)).pad(Edges::new(16.0, 20.0, 0.0, 20.0)));
     rows
+}
+
+/// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
+fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
+    let kinds = ["anthropic", "openai", "mock"];
+    let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
+    let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
+    let mut col = vec![
+        El::text(e.crumb.clone(), TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
+        El::Space(0.0, 14.0),
+        El::row(vec![
+            h1(e.title.clone()),
+            El::Space(28.0, 0.0),
+            segmented(&ids, selected),
+            El::fill(),
+            button(b.id(Act::EntryCancel), "取消"),
+            El::Space(14.0, 0.0),
+            button_accent(b.id(Act::EntryDone), "完成"),
+        ])
+        .cross(Cross::Center),
+        El::Space(0.0, 14.0),
+    ];
+    // 一格：左边名字，右边凹槽。横屏一行放两格，竖屏一行一格。
+    let mut cells: Vec<El> = e
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            El::row(vec![
+                El::text(f.name.clone(), TextStyle::new(FS_META, INK2).leading(1.0)).w(Len::Px(if landscape { 70.0 } else { 90.0 })),
+                text_field(b.id(Act::Field(i)), &f.value, f.secret, i == e.cur),
+            ])
+            .cross(Cross::Center)
+            .w(Len::Fill(1.0))
+        })
+        .collect();
+    let per = if landscape { 2 } else { 1 };
+    while !cells.is_empty() {
+        let line: Vec<El> = cells.drain(..per.min(cells.len())).collect();
+        col.push(El::row(line).gap(24.0).cross(Cross::Center));
+        col.push(El::Space(0.0, 8.0));
+    }
+    let hint = if !note.is_empty() {
+        note.to_string()
+    } else {
+        match e.fields.get(e.cur).map(|f| f.name.as_str()) {
+            Some("key") => "只存在设备上，不进账本，不进日志。改的时候不填就不动。".into(),
+            Some("地址") => "OpenAI 兼容的地址带 /v1。不填用这种后端的默认。".into(),
+            Some("名字") => "英文字母和数字。".into(),
+            _ => String::new(),
+        }
+    };
+    col.push(El::text(hint, TextStyle::new(FS_SMALL, if note.is_empty() { INK3 } else { ACCENT }).leading(1.0)));
+    col.push(El::vfill());
+    col.push(keyboard(e.shift, e.symbols, &mut |k| b.id(Act::Type(k))));
+    let pad = if landscape { Edges::new(40.0, 28.0, 40.0, 28.0) } else { Edges::new(40.0, 40.0, 40.0, 36.0) };
+    El::col(col).pad(pad).w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }
 
 /// 设置「agent」：第一条是系统 agent（现在在干什么、最近几轮），下面每个人格一条，点开看规矩。
@@ -1108,6 +1333,23 @@ mod tests {
         v2.expanded = None;
         v2.page = Page::Model;
         cases.push(("settings-model-portrait", v2));
+        let mut e = Entry::backend_new();
+        e.fields[0].value = "home".into();
+        e.fields[1].value = "qwen3-8b".into();
+        e.fields[2].value = "http://192.168.1.20:11434/v".into();
+        e.cur = 2;
+        v.entry = Some(e.clone());
+        cases.push(("entry", v.clone()));
+        e.cur = 3;
+        e.fields[2].value.push('1');
+        e.fields[3].value = "sk-ant-api03-Qx7".into();
+        e.shift = true;
+        v.entry = Some(e.clone());
+        cases.push(("entry-key", v.clone()));
+        e.symbols = true;
+        v.entry = Some(e);
+        cases.push(("entry-portrait", v.clone()));
+        v.entry = None;
         let mut qp = qui::Qui::new(800, 1280, &fonts());
         for (name, v) in cases {
             let landscape = !name.ends_with("portrait");

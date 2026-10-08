@@ -28,7 +28,7 @@
 backend = "anthropic"
 model   = "claude-haiku-4-5-20251001"
 
-[[model.backends]]                   # 多个后端：各有名字
+[[model.backends]]                   # 多个后端：各有名字。人在屏上或控制台加的记在状态盘里（model.backends），key 在 main 的 key 旁边，叫 <名字>.key
 name = "home"
 backend = "openai"
 base_url = "http://192.168.1.20:11434/v1"

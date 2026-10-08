@@ -273,3 +273,77 @@ pub fn screen(left: El, right: El, landscape: bool) -> El {
 pub fn is_landscape(w: u32, h: u32) -> bool {
     w as f32 >= h as f32 * 1.1
 }
+
+// ---- 字母键盘 ----
+
+/// 键盘上的一个键按下去是什么。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Char(char),
+    /// 大写层开关。
+    Shift,
+    /// 符号层开关。
+    Symbols,
+    Backspace,
+    Space,
+    Done,
+}
+
+const KEY_H: f32 = 66.0;
+
+/// 一个键帽：凸起，字居中。`w` 是占几份宽。`down` 是层开关开着的样子。
+pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
+    let fs = if small { FS_META } else { 26.0 };
+    El::boxed(if down { Surface::Sink } else { Surface::Raise }, 12.0, El::text(label, TextStyle::new(fs, INK).leading(1.0)))
+        .w(Len::Fill(w))
+        .h(Len::Px(KEY_H))
+        .main(Main::Center)
+        .cross(Cross::Center)
+        .id(id)
+}
+
+/// 整块键盘：数字一行，三行字母（或符号），底下一行。`id` 给每个键一个号。
+pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> El {
+    let rows: [&str; 3] = if symbols {
+        ["@#$%&*()_+", "-=[]{};:'\"", "<>,.?/\\|~`"]
+    } else {
+        ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
+    };
+    fn chars(s: &str, upper: bool, id: &mut dyn FnMut(Key) -> u32) -> Vec<El> {
+        s.chars()
+            .map(|c| {
+                let c = if upper { c.to_ascii_uppercase() } else { c };
+                key_cap(id(Key::Char(c)), &c.to_string(), 1.0, false, false)
+            })
+            .collect()
+    }
+    let upper = shift && !symbols;
+    let digits = chars("1234567890", false, id);
+    let r1 = chars(rows[0], upper, id);
+    let r2 = chars(rows[1], upper, id);
+    let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { "⇧" }, 1.5, shift && !symbols, true)];
+    r3.extend(chars(rows[2], upper, id));
+    r3.push(key_cap(id(Key::Backspace), "⌫", 1.5, false, true));
+    let r4 = vec![
+        key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, symbols, true),
+        key_cap(id(Key::Char('.')), ".", 1.0, false, false),
+        key_cap(id(Key::Space), "空格", 5.0, false, true),
+        key_cap(id(Key::Char('/')), "/", 1.0, false, false),
+        key_cap(id(Key::Done), "完成", 1.5, false, true),
+    ];
+    let row = |keys: Vec<El>, inset: f32| El::row(keys).gap(10.0).pad(Edges::xy(inset, 0.0));
+    El::col(vec![row(digits, 0.0), row(r1, 0.0), row(r2, if symbols { 0.0 } else { 56.0 }), row(r3, 0.0), row(r4, 0.0)])
+        .gap(10.0)
+        .w(Len::Fill(1.0))
+}
+
+/// 一格文字：凹槽，等宽字。`caret` 是正在填的那格。`secret` 用点遮住。
+pub fn text_field(id: u32, value: &str, secret: bool, caret: bool) -> El {
+    let shown = if secret { "•".repeat(value.chars().count()) } else { value.to_string() };
+    let text = if caret { format!("{shown}|") } else if shown.is_empty() { " ".to_string() } else { shown };
+    El::boxed(Surface::Sink, RADIUS_S, mono(text, 28.0, if caret { INK } else { INK2 }))
+        .pad(Edges::xy(22.0, 16.0))
+        .w(Len::Fill(1.0))
+        .cross(Cross::Center)
+        .id(id)
+}

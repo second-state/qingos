@@ -126,6 +126,8 @@ pub(crate) struct View {
     pub rounds: VecDeque<qing_core::bus::Round>,
     /// agent 页展开的那个人格。
     pub expanded: Option<String>,
+    /// 正在屏上填东西（加后端、改 key）：整屏是表和键盘。
+    pub entry: Option<view::Entry>,
 }
 
 impl Default for View {
@@ -163,6 +165,7 @@ impl Default for View {
             agents: Vec::new(),
             rounds: VecDeque::new(),
             expanded: None,
+            entry: None,
         }
     }
 }
@@ -549,6 +552,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.first_boot == b.first_boot
         && a.rounds == b.rounds
         && a.expanded == b.expanded
+        && a.entry == b.entry
         && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()

@@ -1,0 +1,229 @@
+//! 常用的组合：按钮、胶囊、分段、开关、列表行、卡的框、问话卡的键、左列。
+//! 都是用 [`El`] 搭的，只是把尺寸和风格定下来。尺寸按设计稿 1280 × 800，画的时候再缩放。
+
+use crate::theme::*;
+use crate::ui::{Cross, Edges, El, Len, Main, Surface};
+use crate::TextStyle;
+
+pub fn h1(s: impl Into<String>) -> El {
+    El::text(s, TextStyle::new(FS_H1, INK).bold().leading(1.2))
+}
+pub fn body(s: impl Into<String>) -> El {
+    El::text(s, TextStyle::new(FS_BODY, INK))
+}
+pub fn meta(s: impl Into<String>) -> El {
+    El::text(s, TextStyle::new(FS_META, INK2))
+}
+pub fn small(s: impl Into<String>) -> El {
+    El::text(s, TextStyle::new(FS_SMALL, INK3))
+}
+/// 拉开字距的小标题。
+pub fn label(s: impl Into<String>) -> El {
+    El::text(s, TextStyle::new(FS_SMALL, INK2).tracking(0.2))
+}
+pub fn mono(s: impl Into<String>, size: f32, color: Color) -> El {
+    El::text(s, TextStyle::new(size, color).mono())
+}
+
+/// 凸起的按钮。
+pub fn button(id: u32, text: impl Into<String>) -> El {
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, INK).bold().leading(1.0)))
+        .pad(Edges::xy(34.0, 18.0))
+        .id(id)
+}
+/// 小一号的按钮：列表行右边那种。
+pub fn button_s(id: u32, text: impl Into<String>) -> El {
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0)))
+        .pad(Edges::xy(24.0, 12.0))
+        .id(id)
+}
+pub fn button_s_blue(id: u32, text: impl Into<String>) -> El {
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, BLUE).bold().leading(1.0)))
+        .pad(Edges::xy(24.0, 12.0))
+        .id(id)
+}
+/// 砖红的主动作。
+pub fn button_accent(id: u32, text: impl Into<String>) -> El {
+    El::boxed(Surface::Accent, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, ACCENT_INK).bold().leading(1.0)))
+        .pad(Edges::xy(34.0, 18.0))
+        .id(id)
+}
+
+/// 问话卡的一个键：左边一个小字母，右边标签。占满一份宽。
+pub fn ask_key(id: u32, key: &str, text: &str, accent: bool) -> El {
+    let (fg, key_fg, surface) = if accent {
+        (ACCENT_INK, ACCENT_INK.with_alpha(180), Surface::Accent)
+    } else {
+        (INK, INK3, Surface::Raise)
+    };
+    El::boxed(
+        surface,
+        RADIUS_S,
+        El::row(vec![
+            El::text(key, TextStyle::new(FS_SMALL, key_fg).leading(1.0)),
+            El::Space(10.0, 0.0),
+            El::text(text, TextStyle::new(FS_BTN, fg).bold().leading(1.0)),
+        ])
+        .w(Len::Fit),
+    )
+    .pad(Edges::xy(34.0, 18.0))
+    .w(Len::Fill(1.0))
+    .main(Main::Center)
+    .id(id)
+}
+
+/// 右上角的状态胶囊：一颗点加一个词。
+pub fn pill(dot: Color, text: &str, sunk: bool) -> El {
+    El::boxed(
+        if sunk { Surface::Sink } else { Surface::Raise },
+        999.0,
+        El::row(vec![
+            El::Dot { color: dot, d: 14.0 },
+            El::Space(12.0, 0.0),
+            El::text(text, TextStyle::new(22.0, INK2).leading(1.0)),
+        ])
+        .w(Len::Fit),
+    )
+    .pad(Edges::xy(26.0, 14.0))
+}
+
+/// 分段：选中的凹进去。
+pub fn segmented(items: &[(u32, &str)], selected: u32) -> El {
+    El::row(
+        items
+            .iter()
+            .map(|(id, t)| {
+                let on = *id == selected;
+                El::boxed(
+                    if on { Surface::Sink } else { Surface::None },
+                    RADIUS_S,
+                    El::text(*t, if on { TextStyle::new(22.0, INK).bold().leading(1.0) } else { TextStyle::new(22.0, INK2).leading(1.0) }),
+                )
+                .pad(Edges::xy(30.0, 14.0))
+                .id(*id)
+            })
+            .collect(),
+    )
+    .gap(8.0)
+    .w(Len::Fit)
+}
+
+/// 开关：凹槽，里面一颗凸起的点；开了点是砖红。
+pub fn toggle(id: u32, on: bool) -> El {
+    let knob = El::empty_box(if on { Surface::Accent } else { Surface::Raise }, 18.0).w(Len::Px(36.0)).h(Len::Px(36.0));
+    El::boxed(Surface::Sink, 23.0, knob)
+        .pad(Edges::all(5.0))
+        .w(Len::Px(84.0))
+        .h(Len::Px(46.0))
+        .main(if on { Main::End } else { Main::Start })
+        .cross(Cross::Center)
+        .id(id)
+}
+
+/// 凹进去的小标签：角标、风险档。
+pub fn tag(text: &str, color: Color) -> El {
+    El::boxed(Surface::Sink, 999.0, El::text(text, TextStyle::new(FS_TINY, color).bold().leading(1.0)))
+        .pad(Edges::xy(12.0, 6.0))
+}
+
+/// 列表行：左边标题和一行元信息，右边一两个东西。底下一条细线。
+pub fn list_row(title: El, meta_line: Option<El>, right: Vec<El>) -> El {
+    let mut left = vec![title];
+    if let Some(m) = meta_line {
+        left.push(El::Space(0.0, 6.0));
+        left.push(m);
+    }
+    let mut cells = vec![El::col(left).w(Len::Fill(1.0))];
+    for r in right {
+        cells.push(El::Space(22.0, 0.0));
+        cells.push(r);
+    }
+    El::col(vec![
+        El::row(cells).pad(Edges::new(6.0, 26.0, 6.0, 26.0)),
+        El::Divider,
+    ])
+}
+
+/// 卡的框：左上角种类和来源，右上角时间，里面是内容。平的。
+pub fn card_frame(kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
+    let mut col = vec![El::row(vec![
+        El::text(format!("{kind} · {from}"), TextStyle::new(FS_TINY, INK3).tracking(0.12).leading(1.0)),
+        El::fill(),
+        mono(when, FS_TINY, INK3),
+    ])
+    .cross(Cross::Center)];
+    col.push(El::Space(0.0, 10.0));
+    if let Some(t) = title {
+        col.push(label(t));
+        col.push(El::Space(0.0, 6.0));
+    }
+    col.extend(content);
+    if !actions.is_empty() {
+        col.push(El::Space(0.0, 18.0));
+        let mut row = Vec::new();
+        for (i, a) in actions.into_iter().enumerate() {
+            if i > 0 {
+                row.push(El::Space(14.0, 0.0));
+            }
+            row.push(a);
+        }
+        col.push(El::row(row).w(Len::Fit));
+    }
+    El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(28.0, 24.0)).w(Len::Fill(1.0))
+}
+
+/// 卡上 app 声明的动作：比问话卡的键小一号。
+pub fn card_action(id: u32, text: &str) -> El {
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0)))
+        .pad(Edges::xy(24.0, 12.0))
+        .id(id)
+}
+
+/// 左列：品牌、时钟、日期、底下的入口。
+pub fn left_column(brand: &str, clock: &str, date: &str, tabs: Vec<El>, extra: Option<El>) -> El {
+    let mut col = vec![
+        El::text(brand, TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
+        El::Space(0.0, 44.0),
+        El::text(clock, TextStyle::new(FS_CLOCK, INK).mono().leading(1.0).tracking(-0.02).nowrap()),
+        El::Space(0.0, 18.0),
+        El::text(date, TextStyle::new(FS_BODY, INK2).tracking(0.08).leading(1.0)),
+    ];
+    if let Some(e) = extra {
+        col.push(El::Space(0.0, 40.0));
+        col.push(e);
+    }
+    col.push(El::vfill());
+    col.push(El::col(tabs).gap(18.0));
+    El::col(col).pad(Edges::new(48.0, 44.0, 40.0, 40.0)).w(Len::Px(380.0)).h(Len::Fill(1.0))
+}
+
+/// 左列的一个入口：选中的凹进去。
+pub fn tab(id: u32, text: &str, on: bool) -> El {
+    El::boxed(
+        if on { Surface::Sink } else { Surface::Raise },
+        RADIUS,
+        El::text(text, if on { TextStyle::new(26.0, INK).bold().leading(1.0) } else { TextStyle::new(26.0, INK2).leading(1.0) }),
+    )
+    .pad(Edges::xy(30.0, 20.0))
+    .id(id)
+}
+
+/// 右列：标题行加内容。
+pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>) -> El {
+    let mut head = vec![head_left, El::fill()];
+    if let Some(r) = head_right {
+        head.push(r);
+    }
+    let mut col = vec![El::row(head).cross(Cross::Center), El::Space(0.0, 26.0)];
+    col.extend(content);
+    El::col(col).pad(Edges::new(20.0, 44.0, 48.0, 40.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0))
+}
+
+/// 整屏：横屏两列，竖屏一列。
+pub fn screen(left: El, right: El, landscape: bool) -> El {
+    if landscape {
+        El::row(vec![left, right]).h(Len::Fill(1.0)).cross(Cross::Stretch)
+    } else {
+        El::col(vec![left.h(Len::Fit), right]).h(Len::Fill(1.0))
+    }
+}

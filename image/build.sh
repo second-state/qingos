@@ -27,6 +27,8 @@ APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
 PKGS="-p qing-init -p qing-device -p qing-caps -p qing-audio"
 for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && PKGS="$PKGS -p $a"; done
 
+# 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
+TDIR=${CARGO_TARGET_DIR:-target}
 echo "== 编译（静态链接，$TARGET）"
 RUSTFLAGS="-C target-feature=+crt-static" \
   cargo build --release --quiet --target "$TARGET" $PKGS
@@ -34,20 +36,20 @@ RUSTFLAGS="-C target-feature=+crt-static" \
 echo "== 根文件系统"
 rm -rf "$ROOT"
 mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/qing}
-cp "target/$TARGET/release/qing-init" "$ROOT/init"
-cp "target/$TARGET/release/qing"      "$ROOT/bin/qing"
-cp "target/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
+cp "$TDIR/$TARGET/release/qing-init" "$ROOT/init"
+cp "$TDIR/$TARGET/release/qing"      "$ROOT/bin/qing"
+cp "$TDIR/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
 # 出厂的 app：/apps/<name>/{app.toml,bin/<name>}。运行时开机扫这个目录（docs/APP.md）。
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"
   if [ -f "apps/$a/Cargo.toml" ]; then
-    cp "target/$TARGET/release/$a" "$ROOT/apps/$a/bin/$a"
+    cp "$TDIR/$TARGET/release/$a" "$ROOT/apps/$a/bin/$a"
   else
     ln -sf /bin/qing-cap "$ROOT/apps/$a/bin/$a"
   fi
 done
-cp "target/$TARGET/release/qing-audio" "$ROOT/bin/qing-audio"
+cp "$TDIR/$TARGET/release/qing-audio" "$ROOT/bin/qing-audio"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then
@@ -66,9 +68,9 @@ mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 
 echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频"
 # 数据盘（squashfs，只读）：字体和测试录音。
-# 小屏的字体：WenQuanYi Micro Hei（Apache-2.0），apt 的 fonts-wqy-microhei 装了就带上。
+# 小屏的字体：思源黑体 + JetBrains Mono（都是 OFL），image/get-fonts.sh 从 GitHub 拉，拉过就不再拉。
 mkdir -p image/out/fonts image/out/test
-[ -f image/out/fonts/wqy-microhei.ttc ] || cp /usr/share/fonts/truetype/wqy/wqy-microhei.ttc image/out/fonts/ 2>/dev/null || true
+image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），屏上会缺字"
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
 mksquashfs image/out/fonts image/out/test "$OUT/qing-data.squashfs" \

@@ -1,0 +1,10 @@
+[package]
+name = "qui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "擎 · 画屏的库：纯 Rust，tiny-skia 画，cosmic-text 排字，凹凸风格的控件"
+
+[dependencies]
+tiny-skia = "0.12"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }

@@ -1,0 +1,663 @@
+//! 元素树：每帧重新搭，量一遍，画一遍。没有保留的控件对象，没有状态机。
+//!
+//! 能点的元素带 id；画完之后 `hits` 里有它们的位置，点了查一下就知道点中了谁。
+
+use crate::canvas::{Area, Canvas};
+use crate::text::{TextStyle, TextSystem};
+use crate::theme::{self, Color};
+use std::sync::Arc;
+use tiny_skia::Pixmap;
+
+/// 长度：按内容、定死、或者占满剩下的（按权重分）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Len {
+    Fit,
+    Px(f32),
+    Fill(f32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Edges {
+    pub l: f32,
+    pub t: f32,
+    pub r: f32,
+    pub b: f32,
+}
+
+impl Edges {
+    pub const fn all(v: f32) -> Edges {
+        Edges { l: v, t: v, r: v, b: v }
+    }
+    pub const fn xy(x: f32, y: f32) -> Edges {
+        Edges { l: x, t: y, r: x, b: y }
+    }
+    pub const fn new(l: f32, t: f32, r: f32, b: f32) -> Edges {
+        Edges { l, t, r, b }
+    }
+    fn w(&self) -> f32 {
+        self.l + self.r
+    }
+    fn h(&self) -> f32 {
+        self.t + self.b
+    }
+}
+
+/// 交叉轴怎么对齐。
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Cross {
+    #[default]
+    Start,
+    Center,
+    End,
+    Stretch,
+}
+
+/// 主轴怎么分布。
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Main {
+    #[default]
+    Start,
+    Center,
+    End,
+    SpaceBetween,
+}
+
+/// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Surface {
+    #[default]
+    None,
+    Flat,
+    Raise,
+    Sink,
+    Accent,
+    /// 只填一个颜色，不带阴影。
+    Solid(Color),
+}
+
+pub struct Group {
+    pub row: bool,
+    pub children: Vec<El>,
+    pub gap: f32,
+    pub pad: Edges,
+    pub w: Len,
+    pub h: Len,
+    pub cross: Cross,
+    pub main: Main,
+}
+
+pub struct BoxEl {
+    pub surface: Surface,
+    pub radius: f32,
+    pub pad: Edges,
+    pub child: Option<Box<El>>,
+    pub w: Len,
+    pub h: Len,
+    pub id: Option<u32>,
+    /// 子元素在框里怎么放。
+    pub cross: Cross,
+    pub main: Main,
+}
+
+pub struct TextEl {
+    pub text: String,
+    pub style: TextStyle,
+    pub w: Len,
+    pub center: bool,
+}
+
+pub enum El {
+    Group(Group),
+    Box(BoxEl),
+    Text(TextEl),
+    /// 占位：定长的空。
+    Space(f32, f32),
+    /// 细线，横的。
+    Divider,
+    /// 进度条。
+    Progress { value: f32, w: Len },
+    /// 圆点。
+    Dot { color: Color, d: f32 },
+    /// 一张图。
+    Image { img: Arc<Pixmap>, h: f32, radius: f32, w: Len },
+}
+
+impl El {
+    pub fn col(children: Vec<El>) -> El {
+        El::Group(Group {
+            row: false,
+            children,
+            gap: 0.0,
+            pad: Edges::default(),
+            w: Len::Fill(1.0),
+            h: Len::Fit,
+            cross: Cross::Stretch,
+            main: Main::Start,
+        })
+    }
+    pub fn row(children: Vec<El>) -> El {
+        El::Group(Group {
+            row: true,
+            children,
+            gap: 0.0,
+            pad: Edges::default(),
+            w: Len::Fill(1.0),
+            h: Len::Fit,
+            cross: Cross::Center,
+            main: Main::Start,
+        })
+    }
+    pub fn text(s: impl Into<String>, style: TextStyle) -> El {
+        El::Text(TextEl {
+            text: s.into(),
+            style,
+            w: Len::Fit,
+            center: false,
+        })
+    }
+    pub fn boxed(surface: Surface, radius: f32, child: El) -> El {
+        El::Box(BoxEl {
+            surface,
+            radius,
+            pad: Edges::default(),
+            child: Some(Box::new(child)),
+            w: Len::Fit,
+            h: Len::Fit,
+            id: None,
+            cross: Cross::Start,
+            main: Main::Start,
+        })
+    }
+    pub fn empty_box(surface: Surface, radius: f32) -> El {
+        El::Box(BoxEl {
+            surface,
+            radius,
+            pad: Edges::default(),
+            child: None,
+            w: Len::Fit,
+            h: Len::Fit,
+            id: None,
+            cross: Cross::Start,
+            main: Main::Start,
+        })
+    }
+
+    pub fn gap(mut self, g: f32) -> El {
+        if let El::Group(gr) = &mut self {
+            gr.gap = g;
+        }
+        self
+    }
+    pub fn pad(mut self, p: Edges) -> El {
+        match &mut self {
+            El::Group(g) => g.pad = p,
+            El::Box(b) => b.pad = p,
+            _ => {}
+        }
+        self
+    }
+    pub fn w(mut self, w: Len) -> El {
+        match &mut self {
+            El::Group(g) => g.w = w,
+            El::Box(b) => b.w = w,
+            El::Text(t) => t.w = w,
+            El::Progress { w: pw, .. } => *pw = w,
+            El::Image { w: iw, .. } => *iw = w,
+            _ => {}
+        }
+        self
+    }
+    pub fn h(mut self, h: Len) -> El {
+        match &mut self {
+            El::Group(g) => g.h = h,
+            El::Box(b) => b.h = h,
+            _ => {}
+        }
+        self
+    }
+    pub fn cross(mut self, c: Cross) -> El {
+        match &mut self {
+            El::Group(g) => g.cross = c,
+            El::Box(b) => b.cross = c,
+            _ => {}
+        }
+        self
+    }
+    pub fn main(mut self, m: Main) -> El {
+        match &mut self {
+            El::Group(g) => g.main = m,
+            El::Box(b) => b.main = m,
+            _ => {}
+        }
+        self
+    }
+    pub fn id(mut self, id: u32) -> El {
+        if let El::Box(b) = &mut self {
+            b.id = Some(id);
+        }
+        self
+    }
+    pub fn center(mut self) -> El {
+        if let El::Text(t) = &mut self {
+            t.center = true;
+        }
+        self
+    }
+    /// 横向占满剩下的（放在 row 里）。
+    pub fn fill() -> El {
+        El::Group(Group {
+            row: false,
+            children: vec![],
+            gap: 0.0,
+            pad: Edges::default(),
+            w: Len::Fill(1.0),
+            h: Len::Px(0.0),
+            cross: Cross::Start,
+            main: Main::Start,
+        })
+    }
+    /// 纵向占满剩下的（放在 col 里）。
+    pub fn vfill() -> El {
+        El::Group(Group {
+            row: false,
+            children: vec![],
+            gap: 0.0,
+            pad: Edges::default(),
+            w: Len::Px(0.0),
+            h: Len::Fill(1.0),
+            cross: Cross::Start,
+            main: Main::Start,
+        })
+    }
+}
+
+/// 点了哪里：id 和它的位置。
+#[derive(Clone, Copy, Debug)]
+pub struct Hit {
+    pub id: u32,
+    pub area: Area,
+}
+
+/// 一帧：画布、字、点中区、被按着的 id。
+pub struct Frame<'a> {
+    pub cv: &'a mut Canvas,
+    pub text: &'a mut TextSystem,
+    pub hits: Vec<Hit>,
+    pub pressed: Option<u32>,
+    /// 缩放：设计稿 1280 × 800 到实际分辨率。
+    pub s: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Size {
+    w: f32,
+    h: f32,
+}
+
+impl<'a> Frame<'a> {
+    pub fn new(cv: &'a mut Canvas, text: &'a mut TextSystem, pressed: Option<u32>) -> Frame<'a> {
+        let s = (cv.width() / theme::DESIGN_W)
+            .min(cv.height() / theme::DESIGN_H)
+            .max(cv.width().min(cv.height()) / theme::DESIGN_H)
+            .clamp(0.4, 3.0);
+        Frame {
+            cv,
+            text,
+            hits: Vec::new(),
+            pressed,
+            s,
+        }
+    }
+
+    /// 画整棵树，铺满画布。
+    pub fn render(&mut self, root: &El) {
+        self.cv.clear(theme::PAPER);
+        let area = Area::new(0.0, 0.0, self.cv.width(), self.cv.height());
+        self.paint(root, area);
+    }
+
+    pub fn hit(&self, x: f32, y: f32) -> Option<u32> {
+        self.hits.iter().rev().find(|h| h.area.contains(x, y)).map(|h| h.id)
+    }
+
+    fn scaled(&self, st: &TextStyle) -> TextStyle {
+        let mut t = *st;
+        t.size *= self.s;
+        t
+    }
+
+    fn measure(&mut self, el: &El, avail: Size) -> Size {
+        let s = self.s;
+        match el {
+            El::Space(w, h) => Size { w: w * s, h: h * s },
+            El::Divider => Size { w: avail.w, h: 1.0 },
+            El::Dot { d, .. } => Size { w: d * s, h: d * s },
+            El::Progress { w, .. } => Size {
+                w: match w {
+                    Len::Px(p) => p * s,
+                    _ => avail.w,
+                },
+                h: 22.0 * s,
+            },
+            El::Image { h, w, .. } => Size {
+                w: match w {
+                    Len::Px(p) => p * s,
+                    _ => avail.w,
+                },
+                h: h * s,
+            },
+            El::Text(t) => {
+                let st = self.scaled(&t.style);
+                let width = match t.w {
+                    Len::Px(p) => p * s,
+                    _ => avail.w,
+                };
+                let m = self.text.measure(&t.text, &st, width);
+                Size {
+                    w: match t.w {
+                        Len::Fit => m.w.min(width),
+                        _ => width,
+                    },
+                    h: m.h,
+                }
+            }
+            El::Box(b) => {
+                let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);
+                let inner = Size {
+                    w: match b.w {
+                        Len::Px(p) => p * s - pad.w(),
+                        _ => avail.w - pad.w(),
+                    }
+                    .max(0.0),
+                    h: match b.h {
+                        Len::Px(p) => p * s - pad.h(),
+                        _ => avail.h - pad.h(),
+                    }
+                    .max(0.0),
+                };
+                let c = match &b.child {
+                    Some(c) => self.measure(c, inner),
+                    None => Size { w: 0.0, h: 0.0 },
+                };
+                Size {
+                    w: match b.w {
+                        Len::Px(p) => p * s,
+                        Len::Fill(_) => avail.w,
+                        Len::Fit => c.w + pad.w(),
+                    },
+                    h: match b.h {
+                        Len::Px(p) => p * s,
+                        Len::Fill(_) => avail.h,
+                        Len::Fit => c.h + pad.h(),
+                    },
+                }
+            }
+            El::Group(g) => {
+                let pad = Edges::new(g.pad.l * s, g.pad.t * s, g.pad.r * s, g.pad.b * s);
+                let inner = Size {
+                    w: match g.w {
+                        Len::Px(p) => p * s,
+                        _ => avail.w,
+                    } - pad.w(),
+                    h: match g.h {
+                        Len::Px(p) => p * s,
+                        _ => avail.h,
+                    } - pad.h(),
+                };
+                let sizes = self.layout_children(g, inner);
+                let gap = g.gap * s * sizes.len().saturating_sub(1) as f32;
+                // 交叉轴上要占满的孩子不算，它们跟着别人。
+                let cross_of = |i: usize, z: &Size| {
+                    let (_, cl) = child_len(&g.children[i], g.row);
+                    if matches!(cl, Len::Fill(_)) {
+                        0.0
+                    } else if g.row {
+                        z.h
+                    } else {
+                        z.w
+                    }
+                };
+                let (main, cross) = if g.row {
+                    (
+                        sizes.iter().map(|z| z.w).sum::<f32>() + gap,
+                        sizes.iter().enumerate().map(|(i, z)| cross_of(i, z)).fold(0.0, f32::max),
+                    )
+                } else {
+                    (
+                        sizes.iter().map(|z| z.h).sum::<f32>() + gap,
+                        sizes.iter().enumerate().map(|(i, z)| cross_of(i, z)).fold(0.0, f32::max),
+                    )
+                };
+                let (fit_w, fit_h) = if g.row { (main, cross) } else { (cross, main) };
+                Size {
+                    w: match g.w {
+                        Len::Px(p) => p * s,
+                        Len::Fill(_) => avail.w,
+                        Len::Fit => fit_w + pad.w(),
+                    },
+                    h: match g.h {
+                        Len::Px(p) => p * s,
+                        Len::Fill(_) => avail.h,
+                        Len::Fit => fit_h + pad.h(),
+                    },
+                }
+            }
+        }
+    }
+
+    /// 量一组孩子：先量按内容的和定死的，剩下的按权重分给占满的。
+    fn layout_children(&mut self, g: &Group, inner: Size) -> Vec<Size> {
+        let s = self.s;
+        let n = g.children.len();
+        let gap = g.gap * s * n.saturating_sub(1) as f32;
+        let mut sizes: Vec<Size> = Vec::with_capacity(n);
+        let mut fills: Vec<(usize, f32)> = Vec::new();
+        for (i, c) in g.children.iter().enumerate() {
+            let (main_len, _) = child_len(c, g.row);
+            if let Len::Fill(wt) = main_len {
+                fills.push((i, wt));
+                sizes.push(Size { w: 0.0, h: 0.0 });
+            } else {
+                sizes.push(self.measure(c, inner));
+            }
+        }
+        if !fills.is_empty() {
+            let used: f32 = sizes.iter().map(|z| if g.row { z.w } else { z.h }).sum::<f32>() + gap;
+            let total = if g.row { inner.w } else { inner.h };
+            let remain = (total - used).max(0.0);
+            let wsum: f32 = fills.iter().map(|f| f.1).sum();
+            for (i, wt) in fills {
+                let share = remain * wt / wsum;
+                let avail = if g.row {
+                    Size { w: share, h: inner.h }
+                } else {
+                    Size { w: inner.w, h: share }
+                };
+                let mut z = self.measure(&g.children[i], avail);
+                if g.row {
+                    z.w = share;
+                } else {
+                    z.h = share;
+                }
+                sizes[i] = z;
+            }
+        }
+        // 交叉轴 Stretch：拉到容器宽（或高）。
+        for (i, c) in g.children.iter().enumerate() {
+            let (_, cross_len) = child_len(c, g.row);
+            let stretch = g.cross == Cross::Stretch || matches!(cross_len, Len::Fill(_));
+            if stretch {
+                if g.row {
+                    sizes[i].h = inner.h.max(sizes[i].h);
+                } else {
+                    sizes[i].w = inner.w;
+                }
+            }
+        }
+        sizes
+    }
+
+    fn paint(&mut self, el: &El, area: Area) {
+        let s = self.s;
+        match el {
+            El::Space(..) => {}
+            El::Divider => {
+                self.cv.fill_rect(Area::new(area.x, area.y, area.w, 1.0), theme::LINE);
+            }
+            El::Dot { color, d } => {
+                let r = d * s / 2.0;
+                let (cx, cy) = (area.x + r, area.y + area.h / 2.0);
+                // 一个小凹槽，里面一颗有光的点。
+                self.cv.sink(
+                    Area::new(cx - r - 3.0 * s, cy - r - 3.0 * s, 2.0 * r + 6.0 * s, 2.0 * r + 6.0 * s),
+                    r + 3.0 * s,
+                    2.0 * s,
+                    2.0 * s,
+                    theme::PAPER,
+                    theme::LO,
+                    theme::HI,
+                );
+                self.cv.fill_circle(cx, cy, r, *color);
+                self.cv.fill_circle(cx - r * 0.3, cy - r * 0.3, r * 0.35, theme::HI.with_alpha(110));
+            }
+            El::Progress { value, .. } => {
+                let h = 22.0 * s;
+                let track = Area::new(area.x, area.y + (area.h - h) / 2.0, area.w, h);
+                self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::PAPER, theme::LO, theme::HI);
+                let inner = track.inset(4.0 * s, 4.0 * s, 4.0 * s, 4.0 * s);
+                let w = (inner.w * value.clamp(0.0, 1.0)).max(inner.h);
+                self.cv.fill_rrect(Area::new(inner.x, inner.y, w, inner.h), inner.h / 2.0, theme::ACCENT);
+            }
+            El::Image { img, radius, .. } => {
+                self.cv.draw_image(img, area, radius * s);
+            }
+            El::Text(t) => {
+                let st = self.scaled(&t.style);
+                let x = if t.center {
+                    let m = self.text.measure(&t.text, &st, area.w);
+                    area.x + ((area.w - m.w) / 2.0).max(0.0)
+                } else {
+                    area.x
+                };
+                let width = if t.center { area.w - (x - area.x) } else { area.w };
+                self.text.draw(self.cv, x, area.y, width, &t.text, &st);
+            }
+            El::Box(b) => {
+                let radius = b.radius * s;
+                let pressed = b.id.is_some() && b.id == self.pressed;
+                match (b.surface, pressed) {
+                    (Surface::None, _) => {}
+                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::PAPER),
+                    (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
+                    (Surface::Raise, false) => self.cv.raise(
+                        area,
+                        radius,
+                        theme::RAISE_OFFSET * s,
+                        theme::RAISE_SIGMA * s,
+                        theme::PAPER,
+                        theme::LO,
+                        theme::HI,
+                    ),
+                    (Surface::Raise, true) | (Surface::Sink, _) => self.cv.sink(
+                        area,
+                        radius,
+                        theme::SINK_OFFSET * s,
+                        theme::SINK_SIGMA * s,
+                        theme::PAPER,
+                        theme::LO,
+                        theme::HI,
+                    ),
+                    (Surface::Accent, false) => self.cv.raise(
+                        area,
+                        radius,
+                        theme::RAISE_OFFSET * s,
+                        theme::RAISE_SIGMA * s,
+                        theme::ACCENT,
+                        theme::LO,
+                        theme::HI,
+                    ),
+                    (Surface::Accent, true) => {
+                        self.cv.fill_rrect(area, radius, theme::ACCENT);
+                        self.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
+                    }
+                }
+                if let Some(id) = b.id {
+                    self.hits.push(Hit { id, area });
+                }
+                if let Some(c) = &b.child {
+                    let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);
+                    let inner = area.inset(pad.l, pad.t, pad.r, pad.b);
+                    let z = self.measure(c, Size { w: inner.w, h: inner.h });
+                    let (w, h) = (z.w.min(inner.w), z.h.min(inner.h));
+                    let x = match b.main {
+                        Main::Center => inner.x + (inner.w - w) / 2.0,
+                        Main::End => inner.x + inner.w - w,
+                        _ => inner.x,
+                    };
+                    let y = match b.cross {
+                        Cross::Center => inner.y + (inner.h - h) / 2.0,
+                        Cross::End => inner.y + inner.h - h,
+                        _ => inner.y,
+                    };
+                    let (w, h) = if b.cross == Cross::Stretch { (inner.w, inner.h) } else { (w, h) };
+                    self.paint(c, Area::new(x, y, w, h));
+                }
+            }
+            El::Group(g) => {
+                let pad = Edges::new(g.pad.l * s, g.pad.t * s, g.pad.r * s, g.pad.b * s);
+                let inner = area.inset(pad.l, pad.t, pad.r, pad.b);
+                let sizes = self.layout_children(g, Size { w: inner.w, h: inner.h });
+                let n = sizes.len();
+                let gap = g.gap * s;
+                let used: f32 = sizes.iter().map(|z| if g.row { z.w } else { z.h }).sum::<f32>()
+                    + gap * n.saturating_sub(1) as f32;
+                let total = if g.row { inner.w } else { inner.h };
+                let (mut cursor, step) = match g.main {
+                    Main::Start => (0.0, gap),
+                    Main::Center => ((total - used) / 2.0, gap),
+                    Main::End => (total - used, gap),
+                    Main::SpaceBetween => (
+                        0.0,
+                        if n > 1 { (total - used + gap * (n - 1) as f32) / (n - 1) as f32 } else { gap },
+                    ),
+                };
+                for (c, z) in g.children.iter().zip(sizes.iter()) {
+                    let (x, y, w, h) = if g.row {
+                        let y = match g.cross {
+                            Cross::Center => inner.y + (inner.h - z.h) / 2.0,
+                            Cross::End => inner.y + inner.h - z.h,
+                            _ => inner.y,
+                        };
+                        (inner.x + cursor, y, z.w, z.h)
+                    } else {
+                        let x = match g.cross {
+                            Cross::Center => inner.x + (inner.w - z.w) / 2.0,
+                            Cross::End => inner.x + inner.w - z.w,
+                            _ => inner.x,
+                        };
+                        (x, inner.y + cursor, z.w, z.h)
+                    };
+                    self.paint(c, Area::new(x, y, w, h));
+                    cursor += if g.row { z.w } else { z.h } + step;
+                }
+            }
+        }
+    }
+}
+
+/// 一个孩子在主轴、交叉轴上的长度要求。
+fn child_len(c: &El, row: bool) -> (Len, Len) {
+    let (w, h) = match c {
+        El::Group(g) => (g.w, g.h),
+        El::Box(b) => (b.w, b.h),
+        El::Text(t) => (t.w, Len::Fit),
+        El::Progress { w, .. } | El::Image { w, .. } => (*w, Len::Fit),
+        El::Divider => (Len::Fill(1.0), Len::Fit),
+        _ => (Len::Fit, Len::Fit),
+    };
+    if row {
+        (w, h)
+    } else {
+        (h, w)
+    }
+}

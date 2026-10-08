@@ -266,14 +266,24 @@ async fn main() -> Result<()> {
             }
             None => String::new(),
         };
-        let t = &cfg.screen.theme;
+        let mut info = vec![
+            ("设备".to_string(), cfg.device.name.clone()),
+            ("模型".to_string(), model.name()),
+        ];
+        if !cfg.device.timezone.is_empty() {
+            info.push(("时区".to_string(), cfg.device.timezone.clone()));
+        }
+        if let Some(c) = &console {
+            info.push(("控制台".to_string(), format!("http://{}/ · 口令 {}", console_addr(c), c.code)));
+        }
         let opts = qing_screen::Options {
             device: cfg.screen.device.clone(),
             fonts: cfg.screen.fonts.clone(),
             footer,
             form: qing_screen::Form::parse(&cfg.screen.form),
-            theme: qing_screen::Theme::from_strings(&t.bg, &t.fg, &t.dim, &t.accent, &t.ok),
             front_secs: cfg.screen.front_secs,
+            store: Some(store.clone()),
+            info,
         };
         match qing_screen::Face::start(opts, bus.clone()) {
             Ok(f) => Some(f),

@@ -1,0 +1,578 @@
+//! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
+//! 这里只决定"画什么、点了做什么"，不碰像素。
+
+use crate::{button_of, first_sentence, Form, Shown, View};
+use qing_core::{Bus, Card, CardBody, Event, RingState, Store};
+use qui::kit::*;
+use qui::theme::*;
+use qui::{Cross, Edges, El, Len, Surface, TextStyle};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Stream,
+    Settings,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    System,
+    Perms,
+    Ledger,
+    Memory,
+}
+
+/// 点了一个元素之后做什么。
+#[derive(Clone, Debug)]
+pub enum Act {
+    Tab(Tab),
+    Page(Page),
+    /// 问话卡的键：算人在场。
+    Key(qing_core::Button),
+    /// 卡上 app 声明的动作。
+    Action { from: String, key: String },
+    Revoke(i64),
+    Forget(i64),
+    Mute(bool),
+}
+
+pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
+    match a {
+        Act::Tab(t) => {
+            v.tab = t;
+            v.list_scroll = 0;
+        }
+        Act::Page(p) => {
+            v.page = p;
+            v.list_scroll = 0;
+        }
+        Act::Key(b) => bus.emit(Event::Touch(b)),
+        Act::Action { from, key } => {
+            bus.emit(Event::Action { from, key });
+            // 点过了，这张卡退进卡流。
+            if let Some(f) = v.front.take() {
+                v.stream.push_front(f);
+                v.stream.truncate(20);
+            }
+            v.said.clear();
+        }
+        Act::Revoke(id) => {
+            if let Some(s) = store {
+                if let Err(e) = s.revoke(id, "screen:touch") {
+                    eprintln!("[screen] 收回权限：{e:#}");
+                }
+            }
+        }
+        Act::Forget(id) => {
+            if let Some(s) = store {
+                if let Err(e) = s.forget_id(id) {
+                    eprintln!("[screen] 忘记：{e:#}");
+                }
+            }
+        }
+        Act::Mute(on) => bus.emit(Event::Mute(on)),
+    }
+}
+
+/// 设置页要的数据。
+#[derive(Default, Clone)]
+pub struct PageData {
+    pub info: Vec<(String, String)>,
+    pub ledger: Vec<(String, String, String)>,
+    pub grants: Vec<(i64, String, String, bool)>,
+    pub facts: Vec<(i64, String, String, String)>,
+}
+
+impl PageData {
+    pub fn load(store: Option<&Store>, info: &[(String, String)]) -> PageData {
+        let mut d = PageData {
+            info: info.to_vec(),
+            ..Default::default()
+        };
+        let Some(s) = store else { return d };
+        if let Ok(rows) = s.recent(30) {
+            d.ledger = rows
+                .into_iter()
+                .map(|e| {
+                    let when = e.ts.get(11..16).unwrap_or("").to_string();
+                    let who = format!(
+                        "{} 替 {}{}{}",
+                        e.actor,
+                        e.on_behalf_of,
+                        e.confirmed_by.as_deref().map(|c| format!(" · {c} 确认")).unwrap_or_default(),
+                        if e.undo_of.is_some() { " · 撤销" } else { "" }
+                    );
+                    (if e.summary.is_empty() { e.capability.clone() } else { e.summary.clone() }, when, who)
+                })
+                .collect();
+        }
+        if let Ok(g) = s.grants() {
+            d.grants = g
+                .into_iter()
+                .filter(|g| !g.revoked)
+                .map(|g| {
+                    let how = if g.standing { "以后都行" } else if g.used { "这一次，用过了" } else { "这一次" };
+                    (g.id, g.capability, format!("{} · {how} · {}", g.principal, g.ts.get(5..16).unwrap_or("")), g.standing)
+                })
+                .collect();
+        }
+        if let Ok(f) = s.facts_all() {
+            d.facts = f
+                .into_iter()
+                .map(|f| (f.id, f.statement, f.source, f.ts.get(5..10).unwrap_or("").to_string()))
+                .collect();
+        }
+        d
+    }
+}
+
+/// 一棵树和它上面每个可点元素的动作。
+pub struct Tree {
+    pub el: El,
+    pub actions: Vec<(u32, Act)>,
+}
+
+struct B {
+    actions: Vec<(u32, Act)>,
+    next: u32,
+}
+
+impl B {
+    fn id(&mut self, a: Act) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.actions.push((id, a));
+        id
+    }
+}
+
+fn ring_label(r: RingState) -> (&'static str, Color) {
+    match r {
+        RingState::Idle => ("空闲", INK3),
+        RingState::Listening => ("在听", GREEN),
+        RingState::Thinking => ("在想", BLUE),
+        RingState::Working => ("在做", BLUE),
+        RingState::NeedsYou => ("在问", ACCENT),
+        RingState::Muted => ("静音", INK3),
+    }
+}
+
+pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, phase: u32) -> Tree {
+    let mut b = B {
+        actions: Vec::new(),
+        next: 1,
+    };
+    let landscape = true;
+    let brand = match v.tab {
+        Tab::Home => "擎 · 家",
+        Tab::Stream => "擎 · 卡流",
+        Tab::Settings => "擎 · 设置",
+    };
+    // 手环：只有一句话。
+    if form == Form::Band {
+        let line = if !v.ask.is_empty() {
+            v.ask.clone()
+        } else if !v.said.is_empty() {
+            first_sentence(&v.said).to_string()
+        } else {
+            clock.to_string()
+        };
+        let el = El::col(vec![El::text(line, TextStyle::new(FS_CARD_H, INK).bold())]).pad(Edges::all(24.0)).h(Len::Fill(1.0));
+        return Tree { el, actions: b.actions };
+    }
+    let tabs = vec![
+        tab(b.id(Act::Tab(Tab::Home)), "家", v.tab == Tab::Home),
+        tab(b.id(Act::Tab(Tab::Stream)), "卡流", v.tab == Tab::Stream),
+        tab(b.id(Act::Tab(Tab::Settings)), "设置", v.tab == Tab::Settings),
+    ];
+    let left = left_column(brand, clock, date, tabs, None);
+    let ring = v.ring.unwrap_or(RingState::Idle);
+    let (label, color) = ring_label(ring);
+    let blink = v.blink_until.is_some();
+    let color = if blink { HI } else if matches!(ring, RingState::Thinking | RingState::Working) && phase / 4 % 2 == 1 { INK3 } else { color };
+    let status = pill(color, label, ring == RingState::Muted);
+    let right = match v.tab {
+        Tab::Home => home(v, &mut b, status),
+        Tab::Stream => stream(v, &mut b, status),
+        Tab::Settings => settings(v, &mut b, data, status),
+    };
+    Tree {
+        el: screen(left, right, landscape),
+        actions: b.actions,
+    }
+}
+
+/// 卡的一句话：标题和正文。
+fn gist(c: &Card) -> (String, String) {
+    match &c.body {
+        CardBody::Text { title, body } => (title.clone().unwrap_or_else(|| first_sentence(body).to_string()), if title.is_some() { body.clone() } else { String::new() }),
+        CardBody::List { title, items } => (
+            title.clone().unwrap_or_else(|| "清单".into()),
+            items.iter().map(|i| i.primary.as_str()).collect::<Vec<_>>().join("、"),
+        ),
+        CardBody::Kv { title, pairs } => (
+            title.clone().unwrap_or_default(),
+            pairs.iter().map(|p| format!("{} {}", p.k, p.v)).collect::<Vec<_>>().join(" · "),
+        ),
+        CardBody::Image { title, caption, .. } => (title.clone().unwrap_or_else(|| "一张图".into()), caption.clone().unwrap_or_default()),
+        CardBody::Progress { title, label, value } => (title.clone(), label.clone().unwrap_or_else(|| format!("{}%", (value * 100.0) as i32))),
+        CardBody::Notice { body } => (body.clone(), String::new()),
+        CardBody::Ask { title, .. } => (title.clone(), String::new()),
+    }
+}
+
+fn app_name(from: &str) -> &str {
+    from.rsplit(':').next().unwrap_or(from)
+}
+
+fn home(v: &View, b: &mut B, status: El) -> El {
+    let mut content = Vec::new();
+    if !v.note.is_empty() {
+        content.push(El::text(v.note.clone(), TextStyle::new(FS_BODY, ACCENT)));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if !v.said.is_empty() {
+        let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
+        content.push(flat_card("擎", first_sentence(&v.said), rest));
+        content.push(El::Space(0.0, 26.0));
+    }
+    for p in v.pinned.iter().rev().take(3) {
+        let (h, body) = gist(&p.card);
+        content.push(flat_card(app_name(&p.card.from), &h, &body));
+        content.push(El::Space(0.0, 26.0));
+    }
+    if content.is_empty() {
+        content.push(El::text("今天还没有事。按 A 说话。", TextStyle::new(FS_BODY, INK2)));
+    }
+    content.push(El::vfill());
+    if !v.footer.is_empty() {
+        content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
+    }
+    let _ = b;
+    right_column(h1("今天"), Some(status), content)
+}
+
+fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
+    let mut col = vec![label(label_text), El::Space(0.0, 10.0), El::text(head, TextStyle::new(FS_CARD_H, INK).bold().leading(1.3).lines(2))];
+    if !body_text.is_empty() {
+        col.push(El::Space(0.0, 6.0));
+        col.push(El::text(body_text, TextStyle::new(FS_BODY, INK2).lines(2)));
+    }
+    El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0))
+}
+
+fn stream(v: &View, b: &mut B, status: El) -> El {
+    let mut content = Vec::new();
+    if !v.heard.is_empty() {
+        content.push(El::text(format!("你：{}", v.heard), TextStyle::new(FS_META, INK2).lines(1)));
+        content.push(El::Space(0.0, 14.0));
+    }
+    if !v.said.is_empty() && v.ask.is_empty() {
+        content.push(El::text(v.said.clone(), TextStyle::new(FS_BODY, INK).lines(2)));
+        content.push(El::Space(0.0, 18.0));
+    }
+    // 最前面的卡：整张。
+    let mut rows = Vec::new();
+    if let Some(f) = &v.front {
+        content.push(card_el(&f.card, &f.when, b, true));
+        content.push(El::Space(0.0, 22.0));
+    }
+    // 卡流：一行一张。
+    let start = v.scroll.min(v.stream.len().saturating_sub(1));
+    for sh in v.stream.iter().skip(start).take(8) {
+        rows.push(stream_row(sh));
+    }
+    if v.stream.len() > start + 8 {
+        rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - 8), TextStyle::new(FS_SMALL, INK3)).center());
+    }
+    if rows.is_empty() && v.front.is_none() && v.said.is_empty() {
+        rows.push(El::text("还没有卡。", TextStyle::new(FS_BODY, INK2)));
+    }
+    content.push(El::col(rows).h(Len::Fill(1.0)));
+    // 问话卡：凸起，在底下。
+    if !v.ask.is_empty() {
+        content.push(El::Space(0.0, 22.0));
+        content.push(ask_el(v, b));
+    }
+    right_column(h1("最近"), Some(status), content)
+}
+
+fn stream_row(sh: &Shown) -> El {
+    let (h, body) = gist(&sh.card);
+    let line = if body.is_empty() { h } else { format!("{h} · {body}") };
+    El::col(vec![
+        El::row(vec![
+            El::text(app_name(&sh.card.from), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).w(Len::Px(110.0)),
+            El::Space(16.0, 0.0),
+            El::text(line, TextStyle::new(FS_BODY, INK2).lines(1)).w(Len::Fill(1.0)),
+            El::Space(22.0, 0.0),
+            mono(&sh.when, FS_META, INK3),
+        ])
+        .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
+        El::Divider,
+    ])
+}
+
+fn ask_el(v: &View, b: &mut B) -> El {
+    let (title, scope, options): (String, Option<String>, Vec<(String, String)>) = match &v.ask_card {
+        Some(Card {
+            body: CardBody::Ask { title, scope, options },
+            ..
+        }) => (title.clone(), scope.clone(), options.iter().map(|o| (o.key.clone(), o.label.clone())).collect()),
+        _ => (
+            v.ask.clone(),
+            None,
+            vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())],
+        ),
+    };
+    let irreversible = scope.as_deref().map(|s| s.contains("不可逆")).unwrap_or(false);
+    let mut keys = Vec::new();
+    for (i, (k, l)) in options.iter().enumerate() {
+        let Some(btn) = button_of(k) else { continue };
+        if i > 0 {
+            keys.push(El::Space(22.0, 0.0));
+        }
+        let label = if irreversible && k == "A" { format!("按实体键 {k} 确认") } else { l.clone() };
+        keys.push(ask_key(b.id(Act::Key(btn)), k, &label, k == "A"));
+    }
+    let mut col = vec![El::text(title, TextStyle::new(32.0, INK).bold().leading(1.35).lines(2))];
+    let from = v.ask_card.as_ref().map(|c| c.from.clone()).unwrap_or_else(|| "守门人".into());
+    let mut line = from;
+    if let Some(s) = &scope {
+        line = format!("{line} · {s}");
+    }
+    if irreversible {
+        line = format!("{line} · 只认实体键");
+    }
+    col.push(El::Space(0.0, 8.0));
+    col.push(meta(line));
+    col.push(El::Space(0.0, 28.0));
+    col.push(El::row(keys));
+    El::boxed(Surface::Raise, RADIUS, El::col(col)).pad(Edges::xy(34.0, 30.0)).w(Len::Fill(1.0))
+}
+
+/// 一整张卡。
+fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
+    let kind = match &c.body {
+        CardBody::Text { .. } => "TEXT",
+        CardBody::List { .. } => "LIST",
+        CardBody::Kv { .. } => "KV",
+        CardBody::Image { .. } => "IMAGE",
+        CardBody::Progress { .. } => "PROGRESS",
+        CardBody::Notice { .. } => "NOTICE",
+        CardBody::Ask { .. } => "ASK",
+    };
+    let title = c.title().map(str::to_string);
+    let content: Vec<El> = match &c.body {
+        CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(26.0, INK).leading(1.45).lines(4))],
+        CardBody::List { items, .. } => items
+            .iter()
+            .take(6)
+            .map(|i| {
+                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(25.0, INK).leading(1.3).lines(1))];
+                if let Some(s) = &i.secondary {
+                    left.push(El::Space(0.0, 2.0));
+                    left.push(El::text(s.clone(), TextStyle::new(19.0, INK2).leading(1.3).lines(1)));
+                }
+                let mut cells = vec![El::col(left).w(Len::Fill(1.0))];
+                if let Some(bd) = &i.badge {
+                    cells.push(El::Space(16.0, 0.0));
+                    cells.push(tag(bd, INK2));
+                }
+                El::col(vec![El::row(cells).pad(Edges::xy(0.0, 12.0)), El::Divider])
+            })
+            .collect(),
+        CardBody::Kv { pairs, .. } => pairs
+            .iter()
+            .take(6)
+            .map(|p| {
+                El::row(vec![
+                    El::text(p.k.clone(), TextStyle::new(25.0, INK2).leading(1.3)).w(Len::Px(110.0)),
+                    El::text(p.v.clone(), TextStyle::new(25.0, INK).bold().leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                ])
+                .pad(Edges::xy(0.0, 5.0))
+            })
+            .collect(),
+        CardBody::Image { mime, data, caption, .. } => {
+            let mut col = Vec::new();
+            match decode_image(mime, data) {
+                Some(img) => col.push(El::Image { img: Arc::new(img), h: 220.0, radius: RADIUS_S, w: Len::Fill(1.0) }),
+                None => col.push(El::boxed(Surface::Sink, RADIUS_S, El::text("图看不了", TextStyle::new(FS_META, INK3))).pad(Edges::all(24.0)).w(Len::Fill(1.0))),
+            }
+            if let Some(cp) = caption {
+                col.push(El::Space(0.0, 10.0));
+                col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(2)));
+            }
+            col
+        }
+        CardBody::Progress { value, label: lb, .. } => {
+            let mut col = Vec::new();
+            if let Some(l) = lb {
+                col.push(El::text(l.clone(), TextStyle::new(26.0, INK).leading(1.45).lines(1)));
+                col.push(El::Space(0.0, 14.0));
+            }
+            col.push(El::Progress { value: *value, w: Len::Fill(1.0) });
+            col
+        }
+        CardBody::Notice { body } => vec![El::row(vec![
+            El::empty_box(Surface::Solid(ACCENT), 3.0).w(Len::Px(6.0)).h(Len::Px(70.0)),
+            El::Space(22.0, 0.0),
+            El::text(body.clone(), TextStyle::new(28.0, INK).bold().leading(1.35).lines(2)).w(Len::Fill(1.0)),
+        ])
+        .cross(Cross::Center)],
+        CardBody::Ask { .. } => vec![],
+    };
+    let actions: Vec<El> = if with_actions {
+        c.actions
+            .iter()
+            .take(3)
+            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone() }), &a.label))
+            .collect()
+    } else {
+        vec![]
+    };
+    card_frame(kind, &c.from, when, title.as_deref(), content, actions)
+}
+
+fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
+    if !mime.contains("png") {
+        return None;
+    }
+    let bytes = base64_decode(data)?;
+    tiny_skia::Pixmap::decode_png(&bytes).ok()
+}
+
+/// 够用的 base64 解码，不另拉一个库。
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn settings(v: &View, b: &mut B, d: &PageData, status: El) -> El {
+    let seg = segmented(
+        &[
+            (b.id(Act::Page(Page::System)), "系统"),
+            (b.id(Act::Page(Page::Perms)), "权限"),
+            (b.id(Act::Page(Page::Ledger)), "账本"),
+            (b.id(Act::Page(Page::Memory)), "记住的事"),
+        ],
+        match v.page {
+            Page::System => 1,
+            Page::Perms => 2,
+            Page::Ledger => 3,
+            Page::Memory => 4,
+        } + b.next
+            - 5,
+    );
+    let _ = status;
+    let (title, rows): (&str, Vec<El>) = match v.page {
+        Page::System => {
+            let mut rows: Vec<El> = d
+                .info
+                .iter()
+                .map(|(k, val)| list_row(El::text(k.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(val.clone())), vec![]))
+                .collect();
+            rows.push(list_row(
+                El::text("静音", TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                Some(meta("只画不念")),
+                vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
+            ));
+            ("设置", rows)
+        }
+        Page::Perms => (
+            "权限",
+            if d.grants.is_empty() {
+                vec![El::text("还没有授权。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.grants
+                    .iter()
+                    .map(|(id, cap, m, standing)| {
+                        list_row(
+                            El::row(vec![
+                                El::text(cap.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                                El::Space(14.0, 0.0),
+                                tag(if *standing { "常设" } else { "一次" }, INK2),
+                            ])
+                            .w(Len::Fit),
+                            Some(meta(m.clone())),
+                            vec![button_s(b.id(Act::Revoke(*id)), "收回")],
+                        )
+                    })
+                    .collect()
+            },
+        ),
+        Page::Ledger => (
+            "账本",
+            if d.ledger.is_empty() {
+                vec![El::text("账本是空的。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.ledger
+                    .iter()
+                    .map(|(sum, when, who)| {
+                        list_row(
+                            El::row(vec![
+                                El::text(sum.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2).lines(1)).w(Len::Fill(1.0)),
+                                El::Space(14.0, 0.0),
+                                mono(when, FS_META, INK2),
+                            ]),
+                            Some(meta(who.clone())),
+                            vec![],
+                        )
+                    })
+                    .collect()
+            },
+        ),
+        Page::Memory => (
+            "记住的事",
+            if d.facts.is_empty() {
+                vec![El::text("还没记住什么。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.facts
+                    .iter()
+                    .map(|(id, st, src, when)| {
+                        El::col(vec![
+                            El::row(vec![
+                                El::text(st.clone(), TextStyle::new(25.0, INK).leading(1.3).lines(2)).w(Len::Fill(1.0)),
+                                El::Space(22.0, 0.0),
+                                El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)),
+                                El::Space(22.0, 0.0),
+                                button_s(b.id(Act::Forget(*id)), "忘了"),
+                            ])
+                            .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
+                            El::Divider,
+                        ])
+                    })
+                    .collect()
+            },
+        ),
+    };
+    let total = rows.len();
+    let start = v.list_scroll.min(total.saturating_sub(1));
+    let mut shown: Vec<El> = rows.into_iter().skip(start).take(6).collect();
+    if total > start + 6 {
+        shown.push(El::Space(0.0, 14.0));
+        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - 6), TextStyle::new(FS_SMALL, INK3)).center());
+    }
+    right_column(h1(title), Some(seg), shown)
+}

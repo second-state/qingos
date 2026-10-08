@@ -1,22 +1,24 @@
 //! 小屏：可选的脸（docs/FACE.md）。有屏的设备才编进去（qing-device 的 `screen` 特性）、才在配置里打开。
 //!
 //! 画的东西和灯环、语音是同一条状态流：灯环、状态字、卡、它说的话、问人的话。
-//! 家：空闲时是时间 + 常驻卡；卡流：最近的卡，能上滑翻；触摸：直接读 evdev，点问话卡的键算"人在场"。
-//! 形态（desk / watch / band）决定画多少；主题决定颜色。没有窗口系统，没有外部依赖——
-//! 字用一个 TrueType 字体（WenQuanYi Micro Hei，放在数据盘上）；没有字体就只画灯。
+//! 三个入口：家（时间 + 常驻卡）、卡流（最近的卡 + 问话卡）、设置（系统、权限、账本、记住的事）。
+//! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
+//! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
 
 pub mod drm;
 pub mod input;
+mod view;
 
-use ab_glyph::{point, Font, FontVec, Glyph, PxScale, ScaleFont};
 use anyhow::{Context, Result};
-use drm::{Frame, Screen};
+use drm::Screen;
 use input::Gesture;
-use qing_core::{Bus, Button, Card, Event, RingState};
+use qing_core::{Bus, Button, Card, Event, RingState, Store};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
+
+pub use view::{Page, Tab};
 
 /// 形态：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,50 +41,6 @@ impl Form {
     }
 }
 
-/// 主题：几个颜色。
-#[derive(Debug, Clone, Copy)]
-pub struct Theme {
-    pub bg: u32,
-    pub fg: u32,
-    pub dim: u32,
-    pub accent: u32,
-    pub ok: u32,
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Theme {
-            bg: 0x101014,
-            fg: 0xECECEC,
-            dim: 0x8A8A92,
-            accent: 0xF5B400,
-            ok: 0x5CC26A,
-        }
-    }
-}
-
-impl Theme {
-    /// 从 "#rrggbb" 这类字符串来；写错的用默认。
-    pub fn from_strings(bg: &str, fg: &str, dim: &str, accent: &str, ok: &str) -> Theme {
-        let d = Theme::default();
-        let p = |s: &str, def: u32| {
-            let t = s.trim().trim_start_matches('#');
-            if t.len() == 6 {
-                u32::from_str_radix(t, 16).unwrap_or(def)
-            } else {
-                def
-            }
-        };
-        Theme {
-            bg: p(bg, d.bg),
-            fg: p(fg, d.fg),
-            dim: p(dim, d.dim),
-            accent: p(accent, d.accent),
-            ok: p(ok, d.ok),
-        }
-    }
-}
-
 /// 开屏要的东西。
 pub struct Options {
     pub device: String,
@@ -90,50 +48,78 @@ pub struct Options {
     /// 底下那行：控制台地址、口令。
     pub footer: String,
     pub form: Form,
-    pub theme: Theme,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
+    /// 账本、权限、记忆从这里读；没有就不画设置页的这几项。
+    pub store: Option<Arc<Store>>,
+    /// 设置页「系统」那几行：名字、值。
+    pub info: Vec<(String, String)>,
 }
 
 /// 屏上的一张卡：谁、什么时候。
 #[derive(Clone, PartialEq)]
-struct Shown {
-    card: Card,
-    at: Instant,
-    when: String,
+pub(crate) struct Shown {
+    pub card: Card,
+    pub at: Instant,
+    pub when: String,
 }
 
 /// 屏上该有的内容。
-#[derive(Clone, Default)]
-struct View {
-    ring: Option<RingState>,
-    said: String,
-    ask: String,
-    ask_card: Option<Card>,
-    heard: String,
-    note: String,
+#[derive(Clone)]
+pub(crate) struct View {
+    pub ring: Option<RingState>,
+    pub said: String,
+    pub ask: String,
+    pub ask_card: Option<Card>,
+    pub heard: String,
+    pub note: String,
     /// 最前面的卡。
-    front: Option<Shown>,
+    pub front: Option<Shown>,
     /// 卡流：新的在前。
-    stream: VecDeque<Shown>,
-    /// 翻到第几张（0 = 最新）。
-    scroll: usize,
+    pub stream: VecDeque<Shown>,
+    /// 卡流翻到第几张（0 = 最新）。
+    pub scroll: usize,
+    /// 设置页的列表翻到第几行。
+    pub list_scroll: usize,
     /// 钉在家上的：每个 app 一张。
-    pinned: Vec<Shown>,
+    pub pinned: Vec<Shown>,
     /// 长按看"谁、什么时候"：显示到什么时候。
-    info_until: Option<Instant>,
-    blink_until: Option<Instant>,
-    footer: String,
+    pub info_until: Option<Instant>,
+    pub blink_until: Option<Instant>,
+    pub footer: String,
     /// 有触摸设备。
-    touch: bool,
+    pub touch: bool,
+    pub tab: Tab,
+    pub page: Page,
+    pub muted: bool,
+    /// 正按着的元素（按下去的样子）。
+    pub pressed: Option<(u32, Instant)>,
 }
 
-/// 上一帧问话卡三个键的位置：点在哪个上。
-#[derive(Clone, Default)]
-struct Layout {
-    keys: Vec<(Button, i32, i32, i32, i32)>,
-    /// 最前面那张卡上 app 声明的动作按钮：(谁的, 动作名, 位置)。
-    actions: Vec<(String, String, i32, i32, i32, i32)>,
+impl Default for View {
+    fn default() -> Self {
+        View {
+            ring: None,
+            said: String::new(),
+            ask: String::new(),
+            ask_card: None,
+            heard: String::new(),
+            note: String::new(),
+            front: None,
+            stream: VecDeque::new(),
+            scroll: 0,
+            list_scroll: 0,
+            pinned: Vec::new(),
+            info_until: None,
+            blink_until: None,
+            footer: String::new(),
+            touch: false,
+            tab: Tab::Home,
+            page: Page::System,
+            muted: false,
+            pressed: None,
+        }
+    }
 }
 
 pub struct Face {
@@ -142,28 +128,28 @@ pub struct Face {
     pub touch_devices: Vec<String>,
 }
 
+/// 上一帧的可点区，和每个 id 对应的动作。
+#[derive(Default)]
+pub(crate) struct Hits {
+    pub hits: Vec<qui::Hit>,
+    pub actions: Vec<(u32, view::Act)>,
+}
+
 impl Face {
     /// 打开屏，开始跟着总线画。
     pub fn start(opts: Options, bus: Bus) -> Result<Face> {
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
         let size = (screen.width, screen.height);
         let mode = screen.mode_name();
-        let font = opts.fonts.iter().find_map(|p| {
-            std::fs::read(p)
-                .ok()
-                .and_then(|b| FontVec::try_from_vec_and_index(b, 0).ok())
-        });
-        if font.is_none() {
-            eprintln!(
-                "[screen] 没找到字体（{}），只画灯不写字",
-                opts.fonts.join(" / ")
-            );
+        let mut q = qui::Qui::new(size.0, size.1, &opts.fonts);
+        if !q.text.has_fonts() {
+            eprintln!("[screen] 没找到中文字体（{}），字会缺", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View {
             footer: opts.footer.clone(),
             ..Default::default()
         }));
-        let layout = Arc::new(Mutex::new(Layout::default()));
+        let hits = Arc::new(Mutex::new(Hits::default()));
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
@@ -171,8 +157,9 @@ impl Face {
         view.lock().unwrap().touch = !touch_devices.is_empty();
         if !touch_devices.is_empty() {
             let view = view.clone();
-            let layout = layout.clone();
+            let hits = hits.clone();
             let bus2 = bus.clone();
+            let store = opts.store.clone();
             std::thread::Builder::new()
                 .name("qing-gesture".into())
                 .spawn(move || {
@@ -180,40 +167,14 @@ impl Face {
                         let mut v = view.lock().unwrap();
                         match g {
                             Gesture::Tap(x, y) => {
-                                // 点了问话卡的键 → 算人在场（守门人决定认不认）。
-                                if !v.ask.is_empty() {
-                                    let hit = layout
-                                        .lock()
-                                        .unwrap()
-                                        .keys
-                                        .iter()
-                                        .find(|(_, x0, y0, x1, y1)| {
-                                            x >= *x0 && x < *x1 && y >= *y0 && y < *y1
-                                        })
-                                        .map(|k| k.0);
-                                    if let Some(b) = hit {
-                                        bus2.emit(Event::Touch(b));
-                                    }
-                                } else {
-                                    // 点了卡上 app 声明的动作：app 收到的是动作名，不是坐标。
-                                    let hit = layout
-                                        .lock()
-                                        .unwrap()
-                                        .actions
-                                        .iter()
-                                        .find(|(_, _, x0, y0, x1, y1)| {
-                                            x >= *x0 && x < *x1 && y >= *y0 && y < *y1
-                                        })
-                                        .map(|a| (a.0.clone(), a.1.clone()));
-                                    if let Some((from, key)) = hit {
-                                        bus2.emit(Event::Action { from, key });
-                                        // 点过了，这张卡退进卡流。
-                                        if let Some(f) = v.front.take() {
-                                            v.stream.push_front(f);
-                                            v.stream.truncate(20);
-                                        }
-                                        v.said.clear();
-                                    }
+                                let act = {
+                                    let h = hits.lock().unwrap();
+                                    let id = h.hits.iter().rev().find(|h| h.area.contains(x as f32, y as f32)).map(|h| h.id);
+                                    id.and_then(|id| h.actions.iter().find(|(i, _)| *i == id).map(|(_, a)| (id, a.clone())))
+                                };
+                                if let Some((id, act)) = act {
+                                    v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
+                                    view::act(&mut v, act, &bus2, store.as_deref());
                                 }
                             }
                             Gesture::LongPress(_, _) => {
@@ -221,7 +182,13 @@ impl Face {
                             }
                             Gesture::SwipeVertical(dy) => {
                                 // 往上划：看更早的；往下划：回到最新。
-                                if dy > 0 {
+                                if v.tab == Tab::Settings {
+                                    if dy > 0 {
+                                        v.list_scroll += 3;
+                                    } else {
+                                        v.list_scroll = v.list_scroll.saturating_sub(3);
+                                    }
+                                } else if dy > 0 {
                                     v.scroll = (v.scroll + 1).min(v.stream.len().saturating_sub(1));
                                 } else {
                                     v.scroll = v.scroll.saturating_sub(1);
@@ -241,26 +208,25 @@ impl Face {
                 .ok();
         }
 
-        // 画画的线程：一帧一帧画，跟状态走；想和做的时候转圈。
-        let painter = Arc::new(Mutex::new(Painter {
-            screen,
-            font,
-            phase: 0,
-            form: opts.form,
-            theme: opts.theme,
-            layout: layout.clone(),
-        }));
+        // 画画的线程：内容变了才画。
         {
             let view = view.clone();
-            let painter = painter.clone();
+            let hits = hits.clone();
             let front_secs = opts.front_secs;
+            let store = opts.store.clone();
+            let info = opts.info.clone();
+            let form = opts.form;
+            let mut screen = screen;
             std::thread::Builder::new()
                 .name("qing-screen".into())
                 .spawn(move || {
-                    let mut last: Option<(View, u32, String)> = None;
+                    let mut last: Option<(View, String, u32)> = None;
+                    let mut data = view::PageData::default();
+                    let mut data_at: Option<Instant> = None;
+                    let mut phase: u32 = 0;
                     loop {
                         {
-                            // 最前面的卡停够了就退进卡流；长按的提示到点消失。
+                            // 最前面的卡停够了就退进卡流；长按的提示到点消失；按下去的样子到点弹起。
                             let mut v = view.lock().unwrap();
                             let expired = v
                                 .front
@@ -281,31 +247,44 @@ impl Face {
                             if v.blink_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.blink_until = None;
                             }
+                            if v.pressed.map(|(_, t)| t < Instant::now()).unwrap_or(false) {
+                                v.pressed = None;
+                            }
                         }
                         let v = view.lock().unwrap().clone();
                         let clock = chrono_clock();
-                        let mut p = painter.lock().unwrap();
-                        let animating = matches!(
-                            v.ring,
-                            Some(RingState::Thinking)
-                                | Some(RingState::Working)
-                                | Some(RingState::NeedsYou)
-                        ) || v.blink_until.is_some();
+                        // 设置页的数据：进设置页时读一次，之后每两秒读一次。
+                        if v.tab == Tab::Settings {
+                            let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
+                            if stale {
+                                data = view::PageData::load(store.as_deref(), &info);
+                                data_at = Some(Instant::now());
+                            }
+                        }
+                        let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working));
                         if animating {
-                            p.phase = p.phase.wrapping_add(1);
+                            phase = phase.wrapping_add(1);
                         }
                         let changed = match &last {
-                            Some((lv, lp, lc)) => {
-                                !same(lv, &v) || (animating && *lp != p.phase) || *lc != clock
-                            }
+                            Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
                             None => true,
                         };
                         if changed {
-                            p.paint(&v, &clock);
-                            last = Some((v.clone(), p.phase, clock));
+                            let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase);
+                            let pressed = v.pressed.map(|(id, _)| id);
+                            let hs = q.render(&tree.el, pressed);
+                            {
+                                let mut h = hits.lock().unwrap();
+                                h.hits = hs;
+                                h.actions = tree.actions;
+                            }
+                            blit(&mut screen, q.pixels());
+                            if let Err(e) = screen.flip() {
+                                eprintln!("[screen] flip：{e:#}");
+                            }
+                            last = Some((v.clone(), clock, phase / 4));
                         }
-                        drop(p);
-                        std::thread::sleep(Duration::from_millis(if animating { 80 } else { 150 }));
+                        std::thread::sleep(Duration::from_millis(if animating { 100 } else { 60 }));
                     }
                 })
                 .context("起不来画画的线程")?;
@@ -326,20 +305,24 @@ impl Face {
                     match ev {
                         Event::Ring(s) => {
                             v.ring = Some(s);
+                            v.muted = s == RingState::Muted;
                             if s == RingState::Idle || s == RingState::Listening {
                                 v.ask.clear();
                                 v.ask_card = None;
                             }
                         }
-                        Event::Blink => {
-                            v.blink_until = Some(Instant::now() + Duration::from_millis(200))
-                        }
+                        Event::Mute(m) => v.muted = m,
+                        Event::Blink => v.blink_until = Some(Instant::now() + Duration::from_millis(200)),
                         Event::Say(t) => {
                             v.said = t;
                             v.ask.clear();
                             v.ask_card = None;
                         }
-                        Event::Ask(t) => v.ask = t,
+                        Event::Ask(t) => {
+                            v.ask = t;
+                            // 问话来了，切到卡流让人看见。
+                            v.tab = Tab::Stream;
+                        }
                         Event::Card(c) => {
                             if c.is_ask() {
                                 v.ask_card = Some(c);
@@ -354,6 +337,9 @@ impl Face {
                                     v.stream.truncate(20);
                                 }
                                 v.scroll = 0;
+                                if v.tab == Tab::Home {
+                                    v.tab = Tab::Stream;
+                                }
                             }
                         }
                         Event::Pinned(c) => {
@@ -391,8 +377,37 @@ impl Face {
     }
 }
 
+/// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
+fn blit(screen: &mut Screen, rgba: &[u8]) {
+    let f = screen.back();
+    let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
+    for y in 0..h {
+        let src = &rgba[y * w * 4..(y + 1) * w * 4];
+        let dst = &mut f.bytes[y * pitch..y * pitch + w * 4];
+        let (src, _) = src.as_chunks::<4>();
+        let (dst, _) = dst.as_chunks_mut::<4>();
+        for (s, d) in src.iter().zip(dst.iter_mut()) {
+            *d = [s[2], s[1], s[0], 0];
+        }
+    }
+}
+
 fn chrono_clock() -> String {
     chrono::Local::now().format("%H:%M").to_string()
+}
+
+fn chrono_date() -> String {
+    let now = chrono::Local::now();
+    let wd = match chrono::Datelike::weekday(&now) {
+        chrono::Weekday::Mon => "周一",
+        chrono::Weekday::Tue => "周二",
+        chrono::Weekday::Wed => "周三",
+        chrono::Weekday::Thu => "周四",
+        chrono::Weekday::Fri => "周五",
+        chrono::Weekday::Sat => "周六",
+        chrono::Weekday::Sun => "周日",
+    };
+    format!("{} 月 {} 日 · {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))
 }
 
 fn same(a: &View, b: &View) -> bool {
@@ -404,486 +419,28 @@ fn same(a: &View, b: &View) -> bool {
         && a.front == b.front
         && a.stream == b.stream
         && a.scroll == b.scroll
+        && a.list_scroll == b.list_scroll
         && a.pinned == b.pinned
         && a.ask_card == b.ask_card
         && a.footer == b.footer
+        && a.tab == b.tab
+        && a.page == b.page
+        && a.muted == b.muted
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()
-}
-
-struct Painter {
-    screen: Screen,
-    font: Option<FontVec>,
-    phase: u32,
-    form: Form,
-    theme: Theme,
-    layout: Arc<Mutex<Layout>>,
-}
-
-fn ring_color(s: RingState, t: &Theme) -> u32 {
-    match s {
-        RingState::Idle => 0x4A4A52,
-        RingState::Listening => 0xF2F2F2,
-        RingState::Thinking => 0x4C8EF5,
-        RingState::Working => 0x2BC4C4,
-        RingState::NeedsYou => t.accent,
-        RingState::Muted => 0xE04444,
-    }
+        && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)
 }
 
 /// 念的话的第一句（手环只画这个）。
-fn first_sentence(s: &str) -> &str {
+pub(crate) fn first_sentence(s: &str) -> &str {
     s.split(['。', '；', '！', '？']).next().unwrap_or(s)
 }
 
-impl Painter {
-    fn paint(&mut self, v: &View, clock: &str) {
-        let blink = v.blink_until.map(|t| t > Instant::now()).unwrap_or(false);
-        let phase = self.phase;
-        let th = self.theme;
-        let form = self.form;
-        let (w, h) = (self.screen.width as i32, self.screen.height as i32);
-        // 以 640 宽为基准缩放，大屏小屏一个样。
-        let s = (w as f32 / 640.0).clamp(0.5, 4.0);
-        let font = self.font.take();
-        let mut keys = Vec::new();
-        let mut actions_layout = Vec::new();
-        {
-            let mut f = self.screen.back();
-            f.fill(th.bg);
-
-            // 灯环：左上角八颗点围一圈。
-            let (cx, cy, r) = (56.0 * s, 56.0 * s, 32.0 * s);
-            let state = v.ring.unwrap_or(RingState::Idle);
-            let color = if blink {
-                0xFFFFFF
-            } else {
-                ring_color(state, &th)
-            };
-            for i in 0..8 {
-                let ang = std::f32::consts::TAU * (i as f32) / 8.0 - std::f32::consts::FRAC_PI_2;
-                let (px, py) = (cx + r * ang.cos(), cy + r * ang.sin());
-                let lit = match state {
-                    _ if blink => true,
-                    RingState::Idle => i == 0 && (phase / 4).is_multiple_of(2),
-                    RingState::Thinking => i == (phase as usize) % 8,
-                    RingState::Working => {
-                        i == (phase as usize) % 8 || i == ((phase as usize) + 4) % 8
-                    }
-                    RingState::NeedsYou => (phase / 5).is_multiple_of(2),
-                    RingState::Muted => i == 0,
-                    RingState::Listening => true,
-                };
-                f.disc(px, py, 6.0 * s, if lit { color } else { 0x2A2A30 });
-            }
-
-            if let Some(font) = &font {
-                let mw = w as f32 - 48.0 * s;
-                let label = v.ring.map(|r| r.label()).unwrap_or("息");
-                draw_text(
-                    &mut f,
-                    font,
-                    104.0 * s,
-                    44.0 * s,
-                    26.0 * s,
-                    color,
-                    label,
-                    mw,
-                    1,
-                );
-                // 右上角：时间。
-                let tw = text_width(font, 22.0 * s, clock);
-                draw_text(
-                    &mut f,
-                    font,
-                    w as f32 - 24.0 * s - tw,
-                    44.0 * s,
-                    22.0 * s,
-                    th.dim,
-                    clock,
-                    200.0 * s,
-                    1,
-                );
-
-                let mut y = 112.0 * s;
-                // 页脚上面那条线：什么都不许画过去。
-                let bottom = h as f32 - 44.0 * s;
-                let idle = v.front.is_none()
-                    && v.ask.is_empty()
-                    && v.said.is_empty()
-                    && v.heard.is_empty();
-
-                if !v.heard.is_empty() && form != Form::Band {
-                    y = draw_text(
-                        &mut f,
-                        font,
-                        24.0 * s,
-                        y,
-                        18.0 * s,
-                        th.dim,
-                        &format!("你：{}", v.heard),
-                        mw,
-                        2,
-                    );
-                    y += 10.0 * s;
-                }
-
-                if !v.ask.is_empty() {
-                    // 问话卡：标题、范围、三个键（系统画的，点了算人在场）。念的那句长，屏上只画卡的标题。
-                    let title = v
-                        .ask_card
-                        .as_ref()
-                        .and_then(|c| c.title().map(str::to_string))
-                        .unwrap_or_else(|| v.ask.clone());
-                    y = draw_text(
-                        &mut f,
-                        font,
-                        24.0 * s,
-                        y,
-                        24.0 * s,
-                        th.accent,
-                        &title,
-                        mw,
-                        3,
-                    );
-                    y += 8.0 * s;
-                    let opts: Vec<(Button, String)> = match &v.ask_card {
-                        Some(Card {
-                            body: qing_core::CardBody::Ask { options, scope, .. },
-                            ..
-                        }) => {
-                            if let Some(sc) = scope {
-                                y = draw_text(
-                                    &mut f,
-                                    font,
-                                    24.0 * s,
-                                    y,
-                                    16.0 * s,
-                                    th.dim,
-                                    sc,
-                                    mw,
-                                    1,
-                                );
-                                y += 6.0 * s;
-                            }
-                            options
-                                .iter()
-                                .filter_map(|o| {
-                                    let b = match o.key.as_str() {
-                                        "A" => Button::A,
-                                        "B" => Button::B,
-                                        "C" => Button::C,
-                                        _ => return None,
-                                    };
-                                    Some((b, format!("{} {}", o.key, o.label)))
-                                })
-                                .collect()
-                        }
-                        _ => vec![
-                            (Button::A, "A 确认".into()),
-                            (Button::B, "B 以后都允许".into()),
-                            (Button::C, "C 取消".into()),
-                        ],
-                    };
-                    if form != Form::Band {
-                        let mut x = 24.0 * s;
-                        let bh = 44.0 * s;
-                        for (b, label) in &opts {
-                            let bw = text_width(font, 18.0 * s, label) + 28.0 * s;
-                            f.rect(x as i32, y as i32, bw as i32, bh as i32, 0x26262C);
-                            draw_text(
-                                &mut f,
-                                font,
-                                x + 14.0 * s,
-                                y + 10.0 * s,
-                                18.0 * s,
-                                th.fg,
-                                label,
-                                bw,
-                                1,
-                            );
-                            keys.push((*b, x as i32, y as i32, (x + bw) as i32, (y + bh) as i32));
-                            x += bw + 12.0 * s;
-                        }
-                        y += bh + 10.0 * s;
-                    }
-                } else if let Some(front) = &v.front {
-                    y = draw_card(&mut f, font, form, &th, front, y, s, mw, true);
-                    // app 声明的动作：系统画成统一的按钮（和问话卡的键长得不一样，颜色也不一样）。
-                    if !front.card.actions.is_empty() && form != Form::Band {
-                        let mut x = 24.0 * s;
-                        let bh = 40.0 * s;
-                        for a in &front.card.actions {
-                            let bw = text_width(font, 17.0 * s, &a.label) + 26.0 * s;
-                            f.rect(x as i32, y as i32, bw as i32, bh as i32, 0x1C1C22);
-                            draw_text(
-                                &mut f,
-                                font,
-                                x + 13.0 * s,
-                                y + 9.0 * s,
-                                17.0 * s,
-                                th.fg,
-                                &a.label,
-                                bw,
-                                1,
-                            );
-                            actions_layout.push((
-                                front.card.from.clone(),
-                                a.key.clone(),
-                                x as i32,
-                                y as i32,
-                                (x + bw) as i32,
-                                (y + bh) as i32,
-                            ));
-                            x += bw + 10.0 * s;
-                        }
-                        y += bh + 10.0 * s;
-                    }
-                    if v.info_until.is_some() {
-                        y = draw_text(
-                            &mut f,
-                            font,
-                            24.0 * s,
-                            y,
-                            15.0 * s,
-                            th.dim,
-                            &format!("{} 发的，{}", front.card.from, front.when),
-                            mw,
-                            1,
-                        );
-                    }
-                    if !v.said.is_empty() && form != Form::Band {
-                        // 念的话：卡上已经有内容了，下面只给剩下的地方，不压到页脚。
-                        let fit = lines_fit(font, 18.0 * s, bottom - y).min(3);
-                        if fit > 0 {
-                            y = draw_text(
-                                &mut f,
-                                font,
-                                24.0 * s,
-                                y,
-                                18.0 * s,
-                                th.ok,
-                                &v.said,
-                                mw,
-                                fit,
-                            );
-                        }
-                    }
-                } else if !v.said.is_empty() {
-                    let text = if form == Form::Band {
-                        first_sentence(&v.said)
-                    } else {
-                        &v.said
-                    };
-                    let fit = lines_fit(font, 24.0 * s, bottom - y).clamp(1, 4);
-                    y = draw_text(&mut f, font, 24.0 * s, y, 24.0 * s, th.ok, text, mw, fit);
-                }
-
-                if idle && form != Form::Band {
-                    // 家：时间和日期一行，下面常驻卡。
-                    let big = if form == Form::Watch { 48.0 } else { 56.0 } * s;
-                    let date = chrono::Local::now().format("%m月%d日").to_string();
-                    let cw = text_width(font, big, clock);
-                    let after = draw_text(&mut f, font, 24.0 * s, y, big, th.fg, clock, mw, 1);
-                    draw_text(
-                        &mut f,
-                        font,
-                        24.0 * s + cw + 16.0 * s,
-                        y + big * 0.55,
-                        18.0 * s,
-                        th.dim,
-                        &date,
-                        mw,
-                        1,
-                    );
-                    y = after + 8.0 * s;
-                    let n = if form == Form::Watch { 1 } else { 3 };
-                    for p in v.pinned.iter().rev().take(n) {
-                        if y > bottom - 60.0 * s {
-                            break;
-                        }
-                        y = draw_card(&mut f, font, form, &th, p, y, s, mw, false);
-                        y += 6.0 * s;
-                    }
-                } else if idle {
-                    y = draw_text(&mut f, font, 24.0 * s, y, 48.0 * s, th.fg, clock, mw, 1);
-                }
-
-                // 卡流：最近几张，一行一张，上滑翻。
-                if form == Form::Desk && !v.stream.is_empty() && v.ask.is_empty() {
-                    y += 8.0 * s;
-                    let avail = bottom - y;
-                    let line = 22.0 * s * 1.25 + 4.0 * s;
-                    let n = (avail / line).floor().max(0.0) as usize;
-                    let start = v.scroll.min(v.stream.len().saturating_sub(1));
-                    for (i, sh) in v.stream.iter().skip(start).take(n).enumerate() {
-                        let head = match sh.card.title() {
-                            Some(t) => format!("{}  {t}", sh.when),
-                            None => format!(
-                                "{}  {}",
-                                sh.when,
-                                sh.card.lines().first().cloned().unwrap_or_default()
-                            ),
-                        };
-                        let text = format!("{head}  · {}", sh.card.from);
-                        let c = if i == 0 && start == 0 { th.fg } else { th.dim };
-                        y = draw_text(&mut f, font, 24.0 * s, y, 18.0 * s, c, &text, mw, 1);
-                        y += 4.0 * s;
-                    }
-                    if v.stream.len() > n + start && y < bottom - 24.0 * s {
-                        draw_text(
-                            &mut f,
-                            font,
-                            24.0 * s,
-                            y,
-                            14.0 * s,
-                            th.dim,
-                            "↑ 上滑看更早的",
-                            mw,
-                            1,
-                        );
-                    }
-                }
-
-                if !v.note.is_empty() && y < bottom - 30.0 * s {
-                    y += 10.0 * s;
-                    draw_text(&mut f, font, 24.0 * s, y, 18.0 * s, th.fg, &v.note, mw, 2);
-                }
-                if !v.footer.is_empty() && form == Form::Desk {
-                    let foot = if v.touch {
-                        format!("{}  · 触摸", v.footer)
-                    } else {
-                        v.footer.clone()
-                    };
-                    draw_text(
-                        &mut f,
-                        font,
-                        24.0 * s,
-                        h as f32 - 30.0 * s,
-                        15.0 * s,
-                        th.dim,
-                        &foot,
-                        mw,
-                        1,
-                    );
-                }
-            }
-        }
-        self.font = font;
-        {
-            let mut l = self.layout.lock().unwrap();
-            l.keys = keys;
-            l.actions = actions_layout;
-        }
-        if let Err(e) = self.screen.flip() {
-            eprintln!("[screen] 翻页失败：{e}");
-        }
+pub(crate) fn button_of(key: &str) -> Option<Button> {
+    match key {
+        "A" => Some(Button::A),
+        "B" => Some(Button::B),
+        "C" => Some(Button::C),
+        _ => None,
     }
-}
-
-/// 一张卡：角上标谁发的，标题一行，内容一行一条。`big` 是最前面那张。
-#[allow(clippy::too_many_arguments)]
-fn draw_card(
-    f: &mut Frame,
-    font: &FontVec,
-    form: Form,
-    th: &Theme,
-    sh: &Shown,
-    mut y: f32,
-    s: f32,
-    mw: f32,
-    big: bool,
-) -> f32 {
-    let head = match sh.card.title() {
-        Some(t) => format!("{t}  · {}", sh.card.from),
-        None => sh.card.from.clone(),
-    };
-    y = draw_text(f, font, 24.0 * s, y, 16.0 * s, th.dim, &head, mw, 1);
-    y += 4.0 * s;
-    if form == Form::Band {
-        return draw_text(
-            f,
-            font,
-            24.0 * s,
-            y,
-            22.0 * s,
-            th.fg,
-            first_sentence(&sh.card.spoken),
-            mw,
-            2,
-        );
-    }
-    let n = match (form, big) {
-        (Form::Watch, _) => 2,
-        (_, true) => 6,
-        (_, false) => 3,
-    };
-    let px = if big { 20.0 } else { 17.0 } * s;
-    for l in sh.card.lines().iter().take(n) {
-        y = draw_text(f, font, 24.0 * s, y, px, th.fg, l, mw, 2);
-    }
-    y + 8.0 * s
-}
-
-/// 这么高的地方能放几行这么大的字。
-fn lines_fit(font: &FontVec, px: f32, height: f32) -> usize {
-    let sf = font.as_scaled(PxScale::from(px));
-    let line_h = sf.height() * 1.25;
-    if height <= 0.0 {
-        0
-    } else {
-        (height / line_h).floor() as usize
-    }
-}
-
-fn text_width(font: &FontVec, px: f32, text: &str) -> f32 {
-    let sf = font.as_scaled(PxScale::from(px));
-    text.chars().map(|c| sf.h_advance(font.glyph_id(c))).sum()
-}
-
-/// 从 (x, y) 起写一段字（y 是第一行的上沿），太长就折行，最多 max_lines 行。返回下一行的 y。
-#[allow(clippy::too_many_arguments)]
-fn draw_text(
-    f: &mut Frame,
-    font: &FontVec,
-    x: f32,
-    y: f32,
-    px: f32,
-    rgb: u32,
-    text: &str,
-    max_w: f32,
-    max_lines: usize,
-) -> f32 {
-    let scale = PxScale::from(px);
-    let sf = font.as_scaled(scale);
-    let line_h = sf.height() * 1.25;
-    let mut cx = x;
-    let mut cy = y + sf.ascent();
-    let mut lines = 1;
-    for ch in text.chars() {
-        let id = font.glyph_id(ch);
-        let adv = sf.h_advance(id);
-        if cx + adv > x + max_w && cx > x {
-            if lines >= max_lines {
-                break;
-            }
-            cx = x;
-            cy += line_h;
-            lines += 1;
-        }
-        let g: Glyph = id.with_scale_and_position(scale, point(cx, cy));
-        if let Some(og) = font.outline_glyph(g) {
-            let b = og.px_bounds();
-            og.draw(|gx, gy, c| {
-                f.blend(
-                    b.min.x as i32 + gx as i32,
-                    b.min.y as i32 + gy as i32,
-                    rgb,
-                    c,
-                );
-            });
-        }
-        cx += adv;
-    }
-    cy + line_h - sf.ascent()
 }

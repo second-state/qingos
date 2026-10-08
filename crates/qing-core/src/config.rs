@@ -666,8 +666,10 @@ impl Default for ScreenCfg {
             enabled: false,
             device: "/dev/dri/card0".into(),
             fonts: vec![
-                "/usr/share/qing/fonts/wqy-microhei.ttc".into(),
-                "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc".into(),
+                "/usr/share/qing/fonts/NotoSansSC-Regular.otf".into(),
+                "/usr/share/qing/fonts/NotoSansSC-Bold.otf".into(),
+                "/usr/share/qing/fonts/JetBrainsMono-Regular.ttf".into(),
+                "/usr/share/qing/fonts/JetBrainsMono-Bold.ttf".into(),
             ],
             form: "desk".into(),
             front_secs: 45,

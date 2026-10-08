@@ -179,22 +179,39 @@ pub fn card_action(id: u32, text: &str) -> El {
         .id(id)
 }
 
-/// 左列：品牌、时钟、日期、底下的入口。
-pub fn left_column(brand: &str, clock: &str, date: &str, tabs: Vec<El>, extra: Option<El>) -> El {
-    let mut col = vec![
+/// 左列：品牌、时钟、日期、底下的入口。横屏是一列；竖屏变成顶上一条，入口横排。
+pub fn left_column(brand: &str, clock: &str, date: &str, tabs: Vec<El>, extra: Option<El>, landscape: bool) -> El {
+    let head = vec![
         El::text(brand, TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
-        El::Space(0.0, 44.0),
-        El::text(clock, TextStyle::new(FS_CLOCK, INK).mono().leading(1.0).tracking(-0.02).nowrap()),
+        El::Space(0.0, if landscape { 44.0 } else { 24.0 }),
+        El::text(clock, TextStyle::new(if landscape { FS_CLOCK } else { 72.0 }, INK).mono().leading(1.0).tracking(-0.02).nowrap()),
         El::Space(0.0, 18.0),
         El::text(date, TextStyle::new(FS_BODY, INK2).tracking(0.08).leading(1.0)),
     ];
-    if let Some(e) = extra {
-        col.push(El::Space(0.0, 40.0));
-        col.push(e);
+    if landscape {
+        let mut col = head;
+        if let Some(e) = extra {
+            col.push(El::Space(0.0, 40.0));
+            col.push(e);
+        }
+        col.push(El::vfill());
+        col.push(El::col(tabs).gap(18.0));
+        El::col(col).pad(Edges::new(48.0, 44.0, 40.0, 40.0)).w(Len::Px(380.0)).h(Len::Fill(1.0))
+    } else {
+        let mut row = Vec::new();
+        for (i, t) in tabs.into_iter().enumerate() {
+            if i > 0 {
+                row.push(El::Space(18.0, 0.0));
+            }
+            row.push(t);
+        }
+        let mut col = vec![El::row(vec![El::col(head).w(Len::Fill(1.0)), El::row(row).w(Len::Fit)]).cross(Cross::End)];
+        if let Some(e) = extra {
+            col.push(El::Space(0.0, 24.0));
+            col.push(e);
+        }
+        El::col(col).pad(Edges::new(48.0, 44.0, 48.0, 0.0)).w(Len::Fill(1.0))
     }
-    col.push(El::vfill());
-    col.push(El::col(tabs).gap(18.0));
-    El::col(col).pad(Edges::new(48.0, 44.0, 40.0, 40.0)).w(Len::Px(380.0)).h(Len::Fill(1.0))
 }
 
 /// 左列的一个入口：选中的凹进去。
@@ -208,15 +225,16 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
     .id(id)
 }
 
-/// 右列：标题行加内容。
-pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>) -> El {
+/// 右列：标题行加内容。竖屏时在顶条底下，左边留白和顶条对齐。
+pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>, landscape: bool) -> El {
     let mut head = vec![head_left, El::fill()];
     if let Some(r) = head_right {
         head.push(r);
     }
     let mut col = vec![El::row(head).cross(Cross::Center), El::Space(0.0, 26.0)];
     col.extend(content);
-    El::col(col).pad(Edges::new(20.0, 44.0, 48.0, 40.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0))
+    let pad = if landscape { Edges::new(20.0, 44.0, 48.0, 40.0) } else { Edges::new(48.0, 36.0, 48.0, 40.0) };
+    El::col(col).pad(pad).w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }
 
 /// 整屏：横屏两列，竖屏一列。
@@ -224,6 +242,11 @@ pub fn screen(left: El, right: El, landscape: bool) -> El {
     if landscape {
         El::row(vec![left, right]).h(Len::Fill(1.0)).cross(Cross::Stretch)
     } else {
-        El::col(vec![left.h(Len::Fit), right]).h(Len::Fill(1.0))
+        El::col(vec![left, right]).h(Len::Fill(1.0))
     }
+}
+
+/// 宽比高大就是横屏。
+pub fn is_landscape(w: u32, h: u32) -> bool {
+    w as f32 >= h as f32 * 1.1
 }

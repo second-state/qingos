@@ -216,6 +216,7 @@ impl Face {
             let store = opts.store.clone();
             let info = opts.info.clone();
             let form = opts.form;
+            let landscape = qui::kit::is_landscape(size.0, size.1);
             let mut screen = screen;
             std::thread::Builder::new()
                 .name("qing-screen".into())
@@ -270,7 +271,7 @@ impl Face {
                             None => true,
                         };
                         if changed {
-                            let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase);
+                            let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
                             {

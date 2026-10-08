@@ -158,12 +158,11 @@ fn ring_label(r: RingState) -> (&'static str, Color) {
     }
 }
 
-pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, phase: u32) -> Tree {
+pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, phase: u32, landscape: bool) -> Tree {
     let mut b = B {
         actions: Vec::new(),
         next: 1,
     };
-    let landscape = true;
     let brand = match v.tab {
         Tab::Home => "擎 · 家",
         Tab::Stream => "擎 · 卡流",
@@ -186,16 +185,16 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         tab(b.id(Act::Tab(Tab::Stream)), "卡流", v.tab == Tab::Stream),
         tab(b.id(Act::Tab(Tab::Settings)), "设置", v.tab == Tab::Settings),
     ];
-    let left = left_column(brand, clock, date, tabs, None);
+    let left = left_column(brand, clock, date, tabs, None, landscape);
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
     let color = if blink { HI } else if matches!(ring, RingState::Thinking | RingState::Working) && phase / 4 % 2 == 1 { INK3 } else { color };
     let status = pill(color, label, ring == RingState::Muted);
     let right = match v.tab {
-        Tab::Home => home(v, &mut b, status),
-        Tab::Stream => stream(v, &mut b, status),
-        Tab::Settings => settings(v, &mut b, data, status),
+        Tab::Home => home(v, &mut b, status, landscape),
+        Tab::Stream => stream(v, &mut b, status, landscape),
+        Tab::Settings => settings(v, &mut b, data, status, landscape),
     };
     Tree {
         el: screen(left, right, landscape),
@@ -226,7 +225,7 @@ fn app_name(from: &str) -> &str {
     from.rsplit(':').next().unwrap_or(from)
 }
 
-fn home(v: &View, b: &mut B, status: El) -> El {
+fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut content = Vec::new();
     if !v.note.is_empty() {
         content.push(El::text(v.note.clone(), TextStyle::new(FS_BODY, ACCENT)));
@@ -250,7 +249,7 @@ fn home(v: &View, b: &mut B, status: El) -> El {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
     }
     let _ = b;
-    right_column(h1("今天"), Some(status), content)
+    right_column(h1("今天"), Some(status), content, landscape)
 }
 
 fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
@@ -262,7 +261,7 @@ fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
     El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0))
 }
 
-fn stream(v: &View, b: &mut B, status: El) -> El {
+fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut content = Vec::new();
     if !v.heard.is_empty() {
         content.push(El::text(format!("你：{}", v.heard), TextStyle::new(FS_META, INK2).lines(1)));
@@ -295,7 +294,7 @@ fn stream(v: &View, b: &mut B, status: El) -> El {
         content.push(El::Space(0.0, 22.0));
         content.push(ask_el(v, b));
     }
-    right_column(h1("最近"), Some(status), content)
+    right_column(h1("最近"), Some(status), content, landscape)
 }
 
 fn stream_row(sh: &Shown) -> El {
@@ -469,7 +468,7 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn settings(v: &View, b: &mut B, d: &PageData, status: El) -> El {
+fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
     let seg = segmented(
         &[
             (b.id(Act::Page(Page::System)), "系统"),
@@ -574,5 +573,5 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El) -> El {
         shown.push(El::Space(0.0, 14.0));
         shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - 6), TextStyle::new(FS_SMALL, INK3)).center());
     }
-    right_column(h1(title), Some(seg), shown)
+    right_column(h1(title), Some(seg), shown, landscape)
 }

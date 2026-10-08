@@ -15,6 +15,11 @@ fn fonts(dir: &str) -> Vec<String> {
         .collect()
 }
 
+static LANDSCAPE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+fn land() -> bool {
+    LANDSCAPE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn left(brand: &str, on: u32, extra: Option<El>) -> El {
     left_column(
         brand,
@@ -22,6 +27,7 @@ fn left(brand: &str, on: u32, extra: Option<El>) -> El {
         "10 月 8 日 · 周三",
         vec![tab(1, "家", on == 1), tab(2, "卡流", on == 2), tab(3, "设置", on == 3)],
         extra,
+        land(),
     )
 }
 
@@ -53,12 +59,13 @@ fn home() -> El {
             El::vfill(),
             El::text("控制台 http://192.168.1.20:8080 · 口令 7 3 1 9", TextStyle::new(FS_SMALL, INK3).tracking(0.08)),
         ],
+        land(),
     );
     page(left("擎 · 家", 1, None), right)
 }
 
 fn page(l: El, r: El) -> El {
-    El::row(vec![l, r]).h(Len::Fill(1.0)).cross(Cross::Stretch)
+    screen(l, r, land())
 }
 
 fn stream() -> El {
@@ -109,6 +116,7 @@ fn stream() -> El {
             El::Space(0.0, 26.0),
             ask,
         ],
+        land(),
     );
     page(left("擎 · 卡流", 2, None), right)
 }
@@ -135,6 +143,7 @@ fn ledger() -> El {
             row("发消息给「家里群」", "08:12", "agent:qing 替 dragon · 远端 · 问了 · A 键 · 痕迹：一条消息", button_s_blue(33, "看")),
             row("查天气", "07:30", "人格:早安 替 dragon · 远端 · 常设授权", button_s_blue(34, "看")),
         ],
+        land(),
     );
     page(left("擎 · 设置", 3, None), right)
 }
@@ -154,6 +163,7 @@ fn settings() -> El {
             row("触摸算实体键", "实体键接上之前暂时开着", toggle(55, true)),
             row("静音", "只画不念", toggle(56, false)),
         ],
+        land(),
     );
     page(left("擎 · 设置", 3, None), right)
 }
@@ -235,7 +245,7 @@ fn cards() -> El {
         El::Space(0.0, 18.0),
         El::row(vec![pill(ACCENT, "在问", false), El::Space(18.0, 0.0), pill(INK3, "静音", true)]).w(Len::Fit),
     ]);
-    let right = right_column(h1("七种卡"), Some(El::text("text · list · kv · progress · notice", TextStyle::new(FS_META, INK2))), vec![grid]);
+    let right = right_column(h1("七种卡"), Some(El::text("text · list · kv · progress · notice", TextStyle::new(FS_META, INK2))), vec![grid], land());
     page(left("擎 · 卡", 2, Some(ring)), right)
 }
 
@@ -247,6 +257,7 @@ fn main() {
     let h: u32 = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(800);
     std::fs::create_dir_all(&out).ok();
     let t0 = Instant::now();
+    LANDSCAPE.store(is_landscape(w, h), std::sync::atomic::Ordering::Relaxed);
     let mut q = Qui::new(w, h, &fonts(&dir));
     println!("字体加载 {:?}，有中文字体：{}", t0.elapsed(), q.text.has_fonts());
     let pages: Vec<(&str, fn() -> El)> = vec![("home", home), ("stream", stream), ("ledger", ledger), ("settings", settings), ("cards", cards)];

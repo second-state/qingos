@@ -419,7 +419,8 @@ impl Face {
                                 at: Instant::now(),
                                 when: chrono_clock(),
                             };
-                            v.pinned.retain(|p| p.card.from != shown.card.from);
+                            // 同一个 app、同一个记号的顶掉；没记号的按 app 顶。
+                            v.pinned.retain(|p| !(p.card.from == shown.card.from && p.card.ref_ == shown.card.ref_));
                             v.pinned.push(shown);
                             if v.pinned.len() > 4 {
                                 v.pinned.remove(0);

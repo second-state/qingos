@@ -138,7 +138,7 @@ fn today_card(s: &State) -> Card {
         let parts: Vec<String> = left.iter().map(|r| format!("{}{}{}", spoken_time(&r.at), r.who, r.what)).collect();
         format!("今天还有{}件：{}。", spoken::cn_num(left.len() as u64), parts.join("，"))
     };
-    Card::list("family", format!("今天（{}）", rows.len()), items, spoken).pinned()
+    Card::list("family", format!("今天（{}）", rows.len()), items, spoken).with_ref("today").pinned()
 }
 
 // ---------- 能力 ----------
@@ -450,7 +450,8 @@ fn fire_due(app_bus: &Bus, shared: &Shared) {
         let card = Card::notice("family", format!("{}，该{}了", who, r.what))
             .with_spoken(format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
             .with_ref(r.id.clone())
-            .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]);
+            .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
+            .urgent();
         app_bus.emit(Event::Pushed(card));
     }
     if !pushed.is_empty() {
@@ -512,7 +513,7 @@ fn rotate_photo(app_bus: &Bus, shared: &Shared, ticks: u64) {
     drop(s);
     let path = shared.dir.join("photos").join(format!("{name}.png"));
     if let Ok(bytes) = std::fs::read(&path) {
-        app_bus.emit(Event::Pushed(Card::image("family", "家里的照片", "image/png", &bytes, Some("子女传的".into()), "").pinned()));
+        app_bus.emit(Event::Pushed(Card::image("family", "家里的照片", "image/png", &bytes, Some("子女传的".into()), "").with_ref("photo").pinned()));
     }
 }
 

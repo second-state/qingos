@@ -119,9 +119,12 @@ pub struct Card {
     /// app 给这张卡起的记号（提醒的 id）。动作回来时带着它，app 就知道人点的是哪张。
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub ref_: Option<String>,
-    /// 常驻：不进卡流，钉在家上，同一个 app 的新一张顶掉旧的。
+    /// 常驻：不进卡流，钉在家上，同一个 app 的新一张顶掉旧的（带 ref 的按 ref 顶）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pin: bool,
+    /// 到点的事（吃药、开会）：免打扰、人在说话也照样放。静音时还是只画不念。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
 }
 
 /// 卡上的一个动作。
@@ -152,6 +155,12 @@ impl Card {
         self
     }
 
+    /// 到点的事：不攒，现在就放。
+    pub fn urgent(mut self) -> Card {
+        self.urgent = true;
+        self
+    }
+
     /// 一张图：PNG 或 JPEG 的字节。屏上画、手机上画；念的是 spoken。
     pub fn image(
         from: impl Into<String>,
@@ -173,6 +182,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -189,6 +199,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -220,6 +231,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -239,6 +251,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -258,6 +271,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -270,6 +284,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 
@@ -297,6 +312,7 @@ impl Card {
             actions: vec![],
             ref_: None,
             pin: false,
+            urgent: false,
         }
     }
 

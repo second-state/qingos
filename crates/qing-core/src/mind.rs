@@ -181,7 +181,8 @@ impl Mind {
                     }
                     q.push_back(std::time::Instant::now());
                     let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
-                    if quiet || (awake && self.cfg.rhythm.hold_while_talking) {
+                    // 到点的事不攒：吃药的提醒不能等人说完话、不能等免打扰过了。
+                    if !card.urgent && (quiet || (awake && self.cfg.rhythm.hold_while_talking)) {
                         held.push_back(card);
                     } else {
                         self.release(card, muted);

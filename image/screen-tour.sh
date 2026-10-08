@@ -80,8 +80,8 @@ echo "== 在听：按 A"
 tap 194 558
 say '/a'
 shot 11-listening 1.5
-say '/c'
-sleep 1
+# 不按 C：没在问的时候按 C 是静音，静音了后面说话它就不理了。等它自己收听。
+sleep 9
 echo "== 全部停下（控制台）"
 curl -s -o /dev/null -X POST -H "X-Qing-Code: $CODE" "$CON/api/halt" || true
 shot 12-halted 2
@@ -95,7 +95,7 @@ tap 815 700
 shot 15-family-sync 3
 echo "== 家：照片和今天的清单（第一个 tick 之后）"
 tap 194 558
-for i in $(seq 90); do grep -q '同步好了\|家里的照片' "$LOG" 2>/dev/null && break; sleep 1; done
+for i in $(seq 90); do grep -qE '同步好了|家里的照片' "$LOG" 2>/dev/null && break; sleep 1; done
 sleep 65
 shot 16-family-home 1
 echo "== 到点：提醒卡（等下一条到点）"

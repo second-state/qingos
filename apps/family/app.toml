@@ -1,0 +1,11 @@
+# family：写在这里的是身份、进程和权限；能做什么由代码运行时声明（docs/APP.md）。
+[app]
+name        = "family"
+title       = "family"
+version     = "0.1.0"
+description = "一句话说它干什么"
+command     = "bin/family"
+network     = false
+memory_mb   = 32
+# events = ["tick"]        # 想收哪些系统事件
+# pushes_per_hour = 6

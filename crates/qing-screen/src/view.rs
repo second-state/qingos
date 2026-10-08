@@ -47,7 +47,7 @@ pub enum Act {
     /// 问话卡的键：算人在场。
     Key(qing_core::Button),
     /// 卡上 app 声明的动作；点条目是 key = item。
-    Action { from: String, key: String, item: Option<String> },
+    Action { from: String, key: String, item: Option<String>, card: Option<String> },
     Revoke(i64),
     Forget(i64),
     Mute(bool),
@@ -66,9 +66,9 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.list_scroll = 0;
         }
         Act::Key(b) => bus.emit(Event::Touch(b)),
-        Act::Action { from, key, item } => {
+        Act::Action { from, key, item, card } => {
             let is_item = item.is_some();
-            bus.emit(Event::Action { from, key, item });
+            bus.emit(Event::Action { from, key, item, card });
             if is_item {
                 // 点了一条，卡留着，app 会推新的。
                 return;
@@ -332,6 +332,18 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(El::Space(0.0, 26.0));
     }
     for p in v.pinned.iter().rev().take(3) {
+        if let CardBody::Image { mime, data, caption, .. } = &p.card.body {
+            if let Some(img) = decode_image(mime, data) {
+                let mut col = vec![El::Image { img: Arc::new(img), h: 300.0, radius: RADIUS_S, w: Len::Fill(1.0) }];
+                if let Some(cp) = caption {
+                    col.push(El::Space(0.0, 8.0));
+                    col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(1)));
+                }
+                content.push(El::col(col));
+                content.push(El::Space(0.0, 26.0));
+                continue;
+            }
+        }
         let (h, body) = gist(&p.card);
         content.push(flat_card(app_name(&p.card.from), &h, &body));
         content.push(El::Space(0.0, 26.0));
@@ -473,7 +485,7 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                 let mut cells = Vec::new();
                 // 带 key 的条目：左边一个凸起的小方块，点它。
                 if let Some(k) = &i.key {
-                    let id = b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()) });
+                    let id = b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() });
                     cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)).id(id));
                     cells.push(El::Space(18.0, 0.0));
                 }
@@ -529,7 +541,7 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
         c.actions
             .iter()
             .take(3)
-            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None }), &a.label))
+            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() }), &a.label))
             .collect()
     } else {
         vec![]

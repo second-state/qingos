@@ -25,6 +25,46 @@ CITIES = {
 }
 
 
+# 家庭时光屏（apps/family）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
+FAMILY_RESULTS = []
+
+def family_plan():
+    now = datetime.datetime.now()
+    t1 = (now + datetime.timedelta(minutes=1)).strftime("%H:%M")
+    t2 = (now + datetime.timedelta(minutes=2)).strftime("%H:%M")
+    return {
+        "reminders": [
+            {"id": "r1", "who": "妈妈", "what": "吃降压药", "at": t1, "repeat": "daily"},
+            {"id": "r2", "who": "爸爸", "what": "量血压", "at": t2, "repeat": "daily"},
+            {"id": "r3", "who": "两人", "what": "周五小明来吃饭", "at": "18:00", "repeat": "once", "date": now.strftime("%Y-%m-%d")},
+        ],
+        "photos": ["p1", "p2", "p3"],
+        "settings": {"font": "large"},
+    }
+
+def family_photo(name):
+    """一张 PNG：纯色底加一个圆，颜色按名字变。不用图片库，自己写 PNG。"""
+    import zlib, struct
+    w, h = 640, 400
+    palette = {"p1": (214, 160, 120), "p2": (120, 160, 190), "p3": (150, 180, 130)}
+    r0, g0, b0 = palette.get(name, (180, 180, 180))
+    rows = []
+    for y in range(h):
+        row = bytearray([0])
+        for x in range(w):
+            inside = (x - w // 2) ** 2 + (y - h // 2) ** 2 < 120 ** 2
+            if inside:
+                row += bytes((min(r0 + 40, 255), min(g0 + 40, 255), min(b0 + 40, 255)))
+            else:
+                row += bytes((r0, g0, b0))
+        rows.append(bytes(row))
+    raw = b"".join(rows)
+    def chunk(tag, data):
+        c = struct.pack(">I", len(data)) + tag + data
+        return c + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(raw, 9)) + chunk(b"IEND", b""))
+
 def calendar_ics():
     """本地时间写成 UTC（带 Z），app 按本机时区换回来，所以不用管虚拟机的时区。
     还放一条每周重复的（RRULE），顺便考一下展开。"""
@@ -79,6 +119,12 @@ class H(BaseHTTPRequestHandler):
                 with open(path, "rb") as f:
                     return self._send(200, f.read(), "application/octet-stream")
             return self._send(404, "no such file\n", "text/plain")
+        if u.path == "/family/plan.json":
+            return self._send(200, json.dumps(family_plan(), ensure_ascii=False))
+        if u.path.startswith("/family/photo/"):
+            return self._send(200, family_photo(os.path.basename(u.path)), "image/png")
+        if u.path == "/family/results.json":
+            return self._send(200, json.dumps(FAMILY_RESULTS, ensure_ascii=False))
         if u.path == "/hello.txt":
             return self._send(200, TOKEN + "\n", "text/plain")
         if u.path == "/calendar.ics":
@@ -103,6 +149,14 @@ class H(BaseHTTPRequestHandler):
         return self._send(404, "not here\n", "text/plain")
 
     def do_POST(self):
+        if self.path == "/family/results":
+            n = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(n) if n else b""
+            try:
+                FAMILY_RESULTS.extend(json.loads(body.decode("utf-8")))
+            except Exception:
+                return self._send(400, '{"ok":false}')
+            return self._send(200, '{"ok":true}')
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n).decode("utf-8", "replace")
         if self.path == "/anthropic/v1/messages":

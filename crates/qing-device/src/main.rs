@@ -744,7 +744,7 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                     println!("  {DIM}│ {}{RESET}", btns.join(" "));
                 }
             }
-            Ok(Event::Action { from, key, item }) => println!("  {DIM}☞ {from} 收到动作：{key}{}{RESET}", item.map(|i| format!("（{i}）")).unwrap_or_default()),
+            Ok(Event::Action { from, key, item, .. }) => println!("  {DIM}☞ {from} 收到动作：{key}{}{RESET}", item.map(|i| format!("（{i}）")).unwrap_or_default()),
             Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
             Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),

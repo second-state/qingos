@@ -187,9 +187,9 @@ function logLine(ev) {
     el.innerHTML = `<div class="from">${esc(c.from)}</div>` + (c.title ? `<div class="ttl">${esc(c.title)}</div>` : '') +
       cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('') +
       ((c.actions || []).length ? `<div class="row">${c.actions.map(a => `<button data-act="${esc(a.key)}" data-from="${esc(c.from)}">${esc(a.label)}</button>`).join('')}</div>` : '');
-    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act}); b.disabled = true; });
+    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act, card: c.ref || null}); b.disabled = true; });
     // 带 key 的条目：点一行就是点了它。
-    if (c.kind === 'list') el.querySelectorAll('.ln').forEach((ln, i) => { const it = c.items[i]; if (it && it.key) { ln.style.cursor = 'pointer'; ln.onclick = async () => { await api('/api/action', {from: c.from, key: 'item', item: it.key}); ln.style.opacity = .4; }; } });
+    if (c.kind === 'list') el.querySelectorAll('.ln').forEach((ln, i) => { const it = c.items[i]; if (it && it.key) { ln.style.cursor = 'pointer'; ln.onclick = async () => { await api('/api/action', {from: c.from, key: 'item', item: it.key, card: c.ref || null}); ln.style.opacity = .4; }; } });
     const log = $('#log'); log.appendChild(el); log.scrollTop = log.scrollHeight;
     return;
   }

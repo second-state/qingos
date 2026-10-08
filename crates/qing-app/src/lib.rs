@@ -83,6 +83,11 @@ impl App {
         self.bus.emit(Event::Pushed(card));
     }
 
+    /// 常驻卡：钉在家上，不进卡流，同一个 app 的新一张顶掉旧的。照片、今天的安排用它。
+    pub fn pin(&self, card: Card) {
+        self.bus.emit(Event::Pushed(card.pinned()));
+    }
+
     /// 能力之间、后台任务和能力之间传东西用的总线。
     pub fn bus(&self) -> Bus {
         self.bus.clone()

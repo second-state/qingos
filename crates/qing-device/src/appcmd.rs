@@ -269,8 +269,21 @@ fn new_app(name: &str) -> Result<()> {
              }}\n"
         ),
     )?;
+    // workspace 成员：替开发者加上，别让人手改根目录的 Cargo.toml。
+    let ws = Path::new("Cargo.toml");
+    let added = match std::fs::read_to_string(ws) {
+        Ok(text) if text.contains("members = [") && !text.contains(&format!("\"apps/{name}\"")) => {
+            let new = text.replacen("members = [\n", &format!("members = [\n    \"apps/{name}\",\n"), 1);
+            std::fs::write(ws, new).is_ok()
+        }
+        _ => false,
+    };
     println!("起好了：{}\n接下来：", dir.display());
-    println!("  1. Cargo.toml 的 workspace members 里加一行 \"apps/{name}\"");
+    if added {
+        println!("  1. 已经加进 workspace（Cargo.toml 的 members）");
+    } else {
+        println!("  1. Cargo.toml 的 workspace members 里加一行 \"apps/{name}\"");
+    }
     println!("  2. cargo build -p {name} && mkdir -p apps/{name}/bin && ln -sfn ../../../target/debug/{name} apps/{name}/bin/{name}");
     println!("  3. cargo run --bin qing -- app check apps/{name}");
     println!("  4. cargo run --bin qing -- --app apps/{name}   然后说「打个招呼」");

@@ -368,13 +368,9 @@ async fn reminders(app_bus: Bus, shared: Shared) {
                 c.last_reminder = Some(e.clone());
             }
             app_bus.emit(Event::Pushed(
-                Card {
-                    from: "agenda".into(),
-                    body: CardBody::Notice { body },
-                    spoken,
-                    actions: vec![],
-                }
-                .with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]),
+                Card::notice("agenda", body)
+                    .with_spoken(spoken)
+                    .with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]),
             ));
         }
     }

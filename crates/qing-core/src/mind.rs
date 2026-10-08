@@ -108,10 +108,10 @@ impl Mind {
         // 免打扰时段、人正在说话时攒下的卡。
         let mut held: std::collections::VecDeque<crate::card::Card> = Default::default();
         // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
-        let mut actions: std::collections::VecDeque<(String, crate::card::Action)> =
+        let mut actions: std::collections::VecDeque<(String, crate::card::Action, Option<String>)> =
             Default::default();
-        // 最近几张卡上带 key 的条目：谁的、念什么、key。念出条目就是点了它。
-        let mut items: std::collections::VecDeque<(String, String, String)> = Default::default();
+        // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
+        let mut items: std::collections::VecDeque<(String, String, String, Option<String>)> = Default::default();
         self.presence.ring(RingState::Idle);
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
         {
@@ -153,6 +153,11 @@ impl Mind {
                 }
                 // app 推来的卡：按节奏放。一小时超了上限先不放；免打扰时段和人说话的时候攒着；静音时只画不念。
                 Ok(Event::Pushed(card)) => {
+                    // 常驻卡：不进卡流，钉在家上，不受每小时上限管。
+                    if card.pin {
+                        self.bus.emit(Event::Pinned(card));
+                        continue;
+                    }
                     let limit = self
                         .cfg
                         .capabilities
@@ -222,13 +227,13 @@ impl Mind {
                 }
                 Ok(Event::Card(c)) => {
                     for a in &c.actions {
-                        actions.push_front((c.from.clone(), a.clone()));
+                        actions.push_front((c.from.clone(), a.clone(), c.ref_.clone()));
                     }
                     actions.truncate(9);
                     // 带 key 的条目：念出来也算点了。
                     if let crate::card::CardBody::List { items: list, .. } = &c.body {
                         for it in list.iter().filter(|i| i.key.is_some()) {
-                            items.push_front((c.from.clone(), it.primary.clone(), it.key.clone().unwrap()));
+                            items.push_front((c.from.clone(), it.primary.clone(), it.key.clone().unwrap(), c.ref_.clone()));
                         }
                         items.truncate(30);
                     }
@@ -239,21 +244,23 @@ impl Mind {
                     }
                     // 念了某张卡上的动作标签：就是按了那个按钮。
                     let t = text.trim().trim_end_matches(['。', '！', '!', '，']);
-                    if let Some((from, a)) = actions.iter().find(|(_, a)| a.label == t) {
+                    if let Some((from, a, r)) = actions.iter().find(|(_, a, _)| a.label == t) {
                         self.presence.blink();
                         self.bus.emit(Event::Action {
                             from: from.clone(),
                             key: a.key.clone(),
                             item: None,
+                            card: r.clone(),
                         });
                         continue;
                     }
-                    if let Some((from, _, k)) = items.iter().find(|(_, p, _)| p == t) {
+                    if let Some((from, _, k, r)) = items.iter().find(|(_, p, _, _)| p == t) {
                         self.presence.blink();
                         self.bus.emit(Event::Action {
                             from: from.clone(),
                             key: "item".into(),
                             item: Some(k.clone()),
+                            card: r.clone(),
                         });
                         continue;
                     }

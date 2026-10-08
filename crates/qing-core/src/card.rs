@@ -116,6 +116,12 @@ pub struct Card {
     /// 语音也能触发：念出标签就行。`ask` 卡没有这个——它的键是系统的。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// app 给这张卡起的记号（提醒的 id）。动作回来时带着它，app 就知道人点的是哪张。
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    pub ref_: Option<String>,
+    /// 常驻：不进卡流，钉在家上，同一个 app 的新一张顶掉旧的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pin: bool,
 }
 
 /// 卡上的一个动作。
@@ -128,6 +134,64 @@ pub struct Action {
 }
 
 impl Card {
+    /// 换念出来的话（屏上画的不变）。
+    pub fn with_spoken(mut self, s: impl Into<String>) -> Card {
+        self.spoken = s.into();
+        self
+    }
+
+    /// 给这张卡一个记号：动作回来时带着它。
+    pub fn with_ref(mut self, r: impl Into<String>) -> Card {
+        self.ref_ = Some(r.into());
+        self
+    }
+
+    /// 常驻卡：钉在家上。
+    pub fn pinned(mut self) -> Card {
+        self.pin = true;
+        self
+    }
+
+    /// 一张图：PNG 或 JPEG 的字节。屏上画、手机上画；念的是 spoken。
+    pub fn image(
+        from: impl Into<String>,
+        title: impl Into<String>,
+        mime: &str,
+        bytes: &[u8],
+        caption: Option<String>,
+        spoken: impl Into<String>,
+    ) -> Card {
+        Card {
+            from: from.into(),
+            body: CardBody::Image {
+                title: Some(title.into()),
+                mime: mime.to_string(),
+                data: base64_encode(bytes),
+                caption,
+            },
+            spoken: spoken.into(),
+            actions: vec![],
+            ref_: None,
+            pin: false,
+        }
+    }
+
+    /// 进度：0 到 1。
+    pub fn progress(from: impl Into<String>, title: impl Into<String>, value: f32, label: Option<String>, spoken: impl Into<String>) -> Card {
+        Card {
+            from: from.into(),
+            body: CardBody::Progress {
+                title: title.into(),
+                value: value.clamp(0.0, 1.0),
+                label,
+            },
+            spoken: spoken.into(),
+            actions: vec![],
+            ref_: None,
+            pin: false,
+        }
+    }
+
     /// 加动作（最多三个，多了的丢掉）。
     pub fn with_actions(mut self, actions: &[(&str, &str)]) -> Card {
         self.actions = actions
@@ -154,6 +218,8 @@ impl Card {
             },
             spoken: spoken.into(),
             actions: vec![],
+            ref_: None,
+            pin: false,
         }
     }
 
@@ -171,6 +237,8 @@ impl Card {
             },
             spoken: spoken.into(),
             actions: vec![],
+            ref_: None,
+            pin: false,
         }
     }
 
@@ -188,6 +256,8 @@ impl Card {
             },
             spoken: spoken.into(),
             actions: vec![],
+            ref_: None,
+            pin: false,
         }
     }
 
@@ -198,6 +268,8 @@ impl Card {
             spoken: body.clone(),
             body: CardBody::Notice { body },
             actions: vec![],
+            ref_: None,
+            pin: false,
         }
     }
 
@@ -223,6 +295,8 @@ impl Card {
             },
             spoken: spoken.into(),
             actions: vec![],
+            ref_: None,
+            pin: false,
         }
     }
 
@@ -320,4 +394,19 @@ mod tests {
         assert!(a.is_ask());
         assert_eq!(a.lines(), vec!["A 这一次 · B 以后都行 · C 不行"]);
     }
+}
+
+/// 够用的 base64 编码（标准字母表，带 =）。不另拉一个库。
+pub fn base64_encode(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let n = (b[0] as u32) << 16 | (b[1] as u32) << 8 | b[2] as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if chunk.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }

@@ -45,6 +45,8 @@ pub enum Event {
         from: String,
         key: String,
         item: Option<String>,
+        /// 那张卡的记号（`card.ref`），app 给的。
+        card: Option<String>,
     },
     /// 屏上点了问话卡的键。算人在场："允许吗"认它；不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),

@@ -131,7 +131,10 @@ app 不自己存配置文件，不自己做设置页。
 
 - `card.kind`：`text` / `list` / `kv` / `image` / `progress` / `notice`。字段见 FACE.md。**不能发 `ask`**，发了会被丢掉。
 - `card.actions`（可选，最多三个）：`[{ "key": "snooze", "label": "再提醒我" }]`。系统画成统一的按钮；人点了、或者**念出标签**，
-  你收到的是 `notifications/qing/event { kind: "action", key }`——动作名，不是坐标。这是 app 唯一的输入方式。
+  你收到的是 `notifications/qing/event { kind: "action", key, card }`——动作名，不是坐标。这是 app 唯一的输入方式。
+- `card.ref`（可选）：你给这张卡起的记号（提醒的 id）。动作回来时带在 `card` 里，你就知道人点的是哪张。
+- `list` 卡的条目可以带 `key`：带了就能点，屏上点、手机上点、嘴上念条目的字都行。你收到 `{ kind: "action", key: "item", item: <那个 key>, card }`。
+- `card.pin: true`：常驻卡。不进卡流，钉在家上，同一个 app 的新一张顶掉旧的。照片、今天的安排用它。不受每小时上限管。
 - `card.spoken` 是要念出来的：**数字和时间用汉字**，不用符号、不列清单。模型会照念或者精简。
 - `from` 不用写，系统盖上你的名字。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
@@ -144,7 +147,7 @@ app 不自己存配置文件，不自己做设置页。
 
 ### 订阅事件、主动推卡
 
-清单里 `subscribe` 的事件会以通知的形式进你的进程：
+清单里 `events` 写的事件会以通知的形式进你的进程：
 
 ```json
 { "jsonrpc": "2.0", "method": "notifications/qing/event", "params": { "kind": "tick", "at": "2026-10-05T09:50:00+08:00" } }
@@ -204,7 +207,9 @@ async fn main() -> Result<()> {
 }
 ```
 
-`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好；`qing_app::http()` 是联网用的客户端（走底座自己的 DNS）；
+卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻。
+`ListItem::new("买牛奶").key("milk")` 是能点的条目。
+`qing_app::run` 把能力挂成 MCP 进程，事件和推卡都替你接好；`app.pin(card)` 推常驻卡；`qing_app::http()` 是联网用的客户端（走底座自己的 DNS）；
 `qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。开发机上 `cargo run -p agenda` 起来的就是设备上跑的那个进程。
 
 ## 从零开始

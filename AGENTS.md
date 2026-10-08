@@ -63,6 +63,14 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 `cargo test -p qing-net -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
 启动时换成 POSIX 格式设 `TZ`，`chrono::Local` 就认了。开发机不写，用系统的。
 
+10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸风格的手机截图，照着来。
+`crates/qui` 是画屏的库，纯 Rust（tiny-skia 画，cosmic-text 排字），纸色底、凹凸按钮、真高斯模糊的软阴影、一个砖红色。
+规则：能点的凸起，按下凹进去，不能点的平。`qing-screen` 用它画，三个入口：家、卡流、设置（系统、权限、账本、记住的事）。
+效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
+Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第一次要编内核，十几分钟）；`brew install qemu` 之后
+`image/screen-tour.sh` 开机走四页截图到 image/out/shots/。字体在数据盘：思源黑体 + JetBrains Mono，image/get-fonts.sh 拉。
+还没有：列表的手指滚动（现在划一下翻几行）、竖屏在真机上看、按下去的动画。
+
 ## 待办顺序（2026-10-07 排的）
 
 按"对四个要验证的问题的贡献"和"要不要板子"排。四个问题在 docs/research/harness-or-os-2026-10-06.md 第三节。
@@ -74,7 +82,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 
 板子到之后：
 1. image/board/unoq/first-boot.sh 跑一遍；写硬件清单（部件、总线、归 MPU 还是 MCU、支持到哪），对官方规格和实物。
-   8 寸触摸屏先点亮：DRM 出图、evdev 读触摸，qing-screen 的 desk 形态
+   8 寸触摸屏先点亮：DRM 出图、evdev 读触摸。qui 和小屏在 QEMU 里已经跑通，真屏上看字号和触摸
 2. Wi‑Fi（ath10k + iwd）。擎只跑在自己的镜像上，没有退回出厂系统这条路
 3. 配件一个一个接：声卡、灯环、距离。实体键暂时没有：不可逆档只认实体键，没有键就做不了不可逆的事。
    没键期间 qing.toml 开 `keys`，触摸暂算实体键（10-08 定）。接上真键改回 false。桥的协议要不要改通用，接第二个配件时再定

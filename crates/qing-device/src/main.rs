@@ -682,6 +682,41 @@ fn print_ps() {
         let _ = writeln!(out, "{pid:>5}  {uid:>5}  {rss:>8}  {cg:<14} {net:<4} {cmd}");
     }
     let _ = writeln!(out, "{DIM}──{RESET}");
+    print_machine(&mut out);
+}
+
+/// 整机：内存总量、可用、CPU 占用（两次采样隔一秒）。给人看资源够不够。
+fn print_machine(out: &mut impl Write) {
+    let meminfo = std::fs::read_to_string("/proc/meminfo").unwrap_or_default();
+    let kb = |key: &str| -> u64 {
+        meminfo
+            .lines()
+            .find(|l| l.starts_with(key))
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    let (total, avail) = (kb("MemTotal:"), kb("MemAvailable:"));
+    if total > 0 {
+        let _ = writeln!(out, "内存：总 {} MB，用了 {} MB，可用 {} MB", total / 1024, (total - avail) / 1024, avail / 1024);
+    }
+    // /proc/stat 第一行：cpu user nice system idle iowait irq softirq ...
+    let cpu = || -> Option<(u64, u64)> {
+        let s = std::fs::read_to_string("/proc/stat").ok()?;
+        let v: Vec<u64> = s.lines().next()?.split_whitespace().skip(1).filter_map(|x| x.parse().ok()).collect();
+        let idle = v.get(3).copied()? + v.get(4).copied().unwrap_or(0);
+        Some((v.iter().sum(), idle))
+    };
+    if let Some((t0, i0)) = cpu() {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        if let Some((t1, i1)) = cpu() {
+            let (dt, di) = (t1.saturating_sub(t0), i1.saturating_sub(i0));
+            if let Some(pct) = ((dt - di) * 100).checked_div(dt) {
+                let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+                let _ = writeln!(out, "CPU：这一秒 {pct}%，负载 {}", load.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
+            }
+        }
+    }
 }
 
 // ---- 渲染 ----

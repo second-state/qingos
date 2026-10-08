@@ -752,7 +752,7 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
     right_column(h1("升级"), None, content, landscape)
 }
 
-/// 在听：一只耳朵，几根跳动的条。
+/// 在听：一个大圆点，几根跳动的条。
 fn listening(phase: u32, status: El, landscape: bool) -> El {
     let ear = El::boxed(
         Surface::Raise,

@@ -395,8 +395,14 @@ async fn background(app_bus: Bus, shared: Arc<Shared>) {
             Err(_) => break,
         };
         match ev {
-            Event::Tick(_) => {
+            Event::Tick(at) => {
                 ticks += 1;
+                // 一行日志：到点没到点一眼能看出来（设备上在串口和系统日志里）。
+                {
+                    let s = shared.state.lock().unwrap();
+                    let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
+                    eprintln!("[family] tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，"));
+                }
                 // 刚起来、之后每五分钟：同步一次。失败就算了，下次再来。
                 if ticks == 1 || ticks.is_multiple_of(5) {
                     if let Err(e) = do_sync(&shared).await {

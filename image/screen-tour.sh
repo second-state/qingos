@@ -105,6 +105,8 @@ shot 17-family-reminder 2
 echo "== 屏上点「已完成」"
 say '已完成'
 shot 18-family-done 3
+echo "== 系统日志里 family 那几行（排错用）"
+curl -s -H "X-Qing-Code: $CODE" "$CON/api/syslog" | grep -E 'family' | tail -8 || true
 echo "== 设置：app 页"
 tap 194 727
 tap 1158 70

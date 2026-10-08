@@ -62,6 +62,19 @@ pub enum Main {
     SpaceBetween,
 }
 
+/// 系统状态的小图标：画出来的，不用图标字体。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Icon {
+    /// 无线：三道弧。off 是一道斜线划掉。
+    Wifi { on: bool },
+    /// 声音：一个喇叭加两道弧。off 是划掉。
+    Sound { on: bool },
+    /// 模型：一朵云。off 是划掉。
+    Model { on: bool },
+    /// 电量：0 到 1。
+    Battery { level: f32 },
+}
+
 /// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Surface {
@@ -120,6 +133,8 @@ pub enum El {
     Dot { color: Color, d: f32 },
     /// 一张图。
     Image { img: Arc<Pixmap>, h: f32, radius: f32, w: Len },
+    /// 一个小图标，正方形，边长 d。
+    Icon { icon: Icon, d: f32, color: Color },
 }
 
 impl El {
@@ -332,6 +347,7 @@ impl<'a> Frame<'a> {
             El::Space(w, h) => Size { w: w * s, h: h * s },
             El::Divider => Size { w: avail.w, h: 1.0 },
             El::Dot { d, .. } => Size { w: d * s, h: d * s },
+            El::Icon { d, .. } => Size { w: d * s * 1.3, h: d * s },
             El::Progress { w, .. } => Size {
                 w: match w {
                     Len::Px(p) => p * s,
@@ -531,6 +547,9 @@ impl<'a> Frame<'a> {
             El::Image { img, radius, .. } => {
                 self.cv.draw_image(img, area, radius * s);
             }
+            El::Icon { icon, d, color } => {
+                draw_icon(self.cv, *icon, Area::new(area.x, area.y, d * s * 1.3, d * s), *color);
+            }
             El::Text(t) => {
                 let st = self.scaled(&t.style);
                 let x = if t.center {
@@ -659,5 +678,92 @@ fn child_len(c: &El, row: bool) -> (Len, Len) {
         (w, h)
     } else {
         (h, w)
+    }
+}
+
+/// 画一个状态图标。都是线条和圆，粗细按大小走。
+fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
+    use tiny_skia::PathBuilder;
+    let h = a.h;
+    let w = h * 1.3;
+    let (cx, cy) = (a.x + w / 2.0, a.y + h / 2.0);
+    let lw = (h * 0.11).max(1.5);
+    let slash = |cv: &mut Canvas| {
+        let mut p = PathBuilder::new();
+        p.move_to(a.x + w * 0.15, a.y + h * 0.1);
+        p.line_to(a.x + w * 0.85, a.y + h * 0.9);
+        if let Some(p) = p.finish() {
+            // 先用纸色描粗一点，让斜线和图标之间留一条缝。
+            cv.stroke(&p, lw * 3.0, theme::PAPER);
+            cv.stroke(&p, lw, color);
+        }
+    };
+    match icon {
+        Icon::Wifi { on } => {
+            let (ox, oy) = (cx, a.y + h * 0.92);
+            for (i, r) in [0.30, 0.56, 0.82].iter().enumerate() {
+                let r = r * h;
+                let spread = 0.62;
+                if let Some(p) = Canvas::arc_path(ox, oy, r, -std::f32::consts::FRAC_PI_2 - spread, -std::f32::consts::FRAC_PI_2 + spread) {
+                    cv.stroke(&p, lw, color);
+                }
+                let _ = i;
+            }
+            cv.fill_circle(ox, oy - h * 0.06, lw * 0.9, color);
+            if !on {
+                slash(cv);
+            }
+        }
+        Icon::Sound { on } => {
+            // 喇叭：一个小矩形加一个梯形，再两道弧。
+            let mut p = PathBuilder::new();
+            let x0 = a.x + w * 0.12;
+            p.move_to(x0, cy - h * 0.18);
+            p.line_to(x0 + w * 0.18, cy - h * 0.18);
+            p.line_to(x0 + w * 0.40, cy - h * 0.42);
+            p.line_to(x0 + w * 0.40, cy + h * 0.42);
+            p.line_to(x0 + w * 0.18, cy + h * 0.18);
+            p.line_to(x0, cy + h * 0.18);
+            p.close();
+            if let Some(p) = p.finish() {
+                cv.stroke(&p, lw, color);
+            }
+            for r in [0.28, 0.48] {
+                if let Some(p) = Canvas::arc_path(x0 + w * 0.42, cy, r * h, -0.9, 0.9) {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            if !on {
+                slash(cv);
+            }
+        }
+        Icon::Model { on } => {
+            // 云：三个圆加底边。
+            let base = a.y + h * 0.78;
+            let mut p = PathBuilder::new();
+            p.move_to(a.x + w * 0.2, base);
+            p.line_to(a.x + w * 0.82, base);
+            if let Some(p) = p.finish() {
+                cv.stroke(&p, lw, color);
+            }
+            for (x, y, r) in [(0.33, 0.58, 0.22), (0.52, 0.42, 0.3), (0.74, 0.58, 0.2)] {
+                if let Some(p) = Canvas::arc_path(a.x + w * x, a.y + h * y, r * h, std::f32::consts::PI, 2.0 * std::f32::consts::PI) {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            if !on {
+                slash(cv);
+            }
+        }
+        Icon::Battery { level } => {
+            let body = Area::new(a.x + w * 0.08, a.y + h * 0.22, w * 0.72, h * 0.56);
+            if let Some(p) = crate::canvas::rrect_path(body, h * 0.12) {
+                cv.stroke(&p, lw, color);
+            }
+            cv.fill_rrect(Area::new(body.x + body.w + lw * 0.8, cy - h * 0.1, lw * 1.2, h * 0.2), lw * 0.5, color);
+            let inner = body.inset(lw * 1.4, lw * 1.4, lw * 1.4, lw * 1.4);
+            let fill = (inner.w * level.clamp(0.0, 1.0)).max(lw);
+            cv.fill_rrect(Area::new(inner.x, inner.y, fill, inner.h), h * 0.06, color);
+        }
     }
 }

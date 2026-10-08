@@ -167,6 +167,36 @@ impl Canvas {
         self.pix.fill_rect(rect, &paint, Transform::identity(), None);
     }
 
+    /// 描一条路径：线宽 w，圆头。
+    pub fn stroke(&mut self, path: &Path, w: f32, c: Color) {
+        let mut paint = Paint::default();
+        paint.set_color(c.skia());
+        paint.anti_alias = true;
+        let stroke = tiny_skia::Stroke {
+            width: w,
+            line_cap: tiny_skia::LineCap::Round,
+            line_join: tiny_skia::LineJoin::Round,
+            ..Default::default()
+        };
+        self.pix.stroke_path(path, &paint, &stroke, Transform::identity(), None);
+    }
+
+    /// 一段圆弧的路径：圆心、半径、起止角（弧度，顺时针，0 在右）。
+    pub fn arc_path(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
+        let mut p = PathBuilder::new();
+        let n = ((a1 - a0).abs() / 0.35).ceil().max(2.0) as usize;
+        for i in 0..=n {
+            let a = a0 + (a1 - a0) * i as f32 / n as f32;
+            let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
+            if i == 0 {
+                p.move_to(x, y);
+            } else {
+                p.line_to(x, y);
+            }
+        }
+        p.finish()
+    }
+
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color) {
         let Some(path) = PathBuilder::from_circle(cx, cy, radius) else {
             return;

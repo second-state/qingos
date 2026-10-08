@@ -13,7 +13,7 @@ pub mod ui;
 pub use canvas::{Area, Canvas};
 pub use text::{TextStyle, TextSystem};
 pub use theme::Color;
-pub use ui::{Cross, Edges, El, Frame, Hit, Len, Main, Surface};
+pub use ui::{Cross, Edges, El, Frame, Hit, Icon, Len, Main, Surface};
 
 /// 画布加字：一块屏要的全部。
 pub struct Qui {

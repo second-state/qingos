@@ -108,6 +108,8 @@ pub(crate) struct View {
     /// 开机的步骤：名字、做完没。
     pub boot_steps: Vec<(String, bool)>,
     pub offline: bool,
+    /// 模型服务说没有模型（没 key、额度用完）。
+    pub no_model: bool,
     pub near_until: Option<Instant>,
     /// 第一次开机（账本是空的）：家上画配对。
     pub first_boot: bool,
@@ -141,6 +143,7 @@ impl Default for View {
             sys: Sys::Booting,
             boot_steps: vec![("内核".into(), true)],
             offline: false,
+            no_model: false,
             near_until: None,
             first_boot: false,
             info: Vec::new(),
@@ -185,6 +188,10 @@ impl Face {
 
     pub fn offline(&self, off: bool) {
         self.view.lock().unwrap().offline = off;
+    }
+
+    pub fn no_model(&self, on: bool) {
+        self.view.lock().unwrap().no_model = on;
     }
 }
 
@@ -517,6 +524,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.sys == b.sys
         && a.boot_steps == b.boot_steps
         && a.offline == b.offline
+        && a.no_model == b.no_model
         && a.near_until.is_some() == b.near_until.is_some()
         && a.first_boot == b.first_boot
         && a.pair == b.pair

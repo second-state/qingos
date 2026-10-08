@@ -248,7 +248,18 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         tab(b.id(Act::Tab(Tab::Stream)), "卡流", v.tab == Tab::Stream),
         tab(b.id(Act::Tab(Tab::Settings)), "设置", v.tab == Tab::Settings),
     ];
-    let left = left_column(brand, clock, date, tabs, None, landscape);
+    // 状态行：只在出事时有字。
+    let mut alerts: Vec<String> = Vec::new();
+    if v.offline {
+        alerts.push("没网".into());
+    }
+    if v.muted {
+        alerts.push("静音".into());
+    }
+    if v.no_model {
+        alerts.push("没有模型".into());
+    }
+    let left = left_column_with(brand, clock, date, &alerts, tabs, None, landscape);
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
@@ -903,6 +914,8 @@ mod tests {
         v.boot_steps = vec![("内核".into(), true), ("联网".into(), true), ("状态盘".into(), false)];
         cases.push(("boot", v.clone()));
         v.sys = Sys::None;
+        v.muted = true;
+        v.no_model = true;
         v.first_boot = true;
         v.pair = Some(("http://qing.local/".into(), "1697".into()));
         v.offline = true;

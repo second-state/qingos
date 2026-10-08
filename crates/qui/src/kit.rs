@@ -181,13 +181,29 @@ pub fn card_action(id: u32, text: &str) -> El {
 
 /// 左列：品牌、时钟、日期、底下的入口。横屏是一列；竖屏变成顶上一条，入口横排。
 pub fn left_column(brand: &str, clock: &str, date: &str, tabs: Vec<El>, extra: Option<El>, landscape: bool) -> El {
-    let head = vec![
+    left_column_with(brand, clock, date, &[], tabs, extra, landscape)
+}
+
+/// 左列加状态行：日期下面一行，只在出事时有字（没网、静音、没有模型），砖红。正常时什么都不显示。
+pub fn left_column_with(brand: &str, clock: &str, date: &str, alerts: &[String], tabs: Vec<El>, extra: Option<El>, landscape: bool) -> El {
+    let mut head = vec![
         El::text(brand, TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
         El::Space(0.0, if landscape { 44.0 } else { 24.0 }),
         El::text(clock, TextStyle::new(if landscape { FS_CLOCK } else { 72.0 }, INK).mono().leading(1.0).tracking(-0.02).nowrap()),
         El::Space(0.0, 18.0),
         El::text(date, TextStyle::new(FS_BODY, INK2).tracking(0.08).leading(1.0)),
     ];
+    if !alerts.is_empty() {
+        let mut row = Vec::new();
+        for (i, a) in alerts.iter().enumerate() {
+            if i > 0 {
+                row.push(El::Space(10.0, 0.0));
+            }
+            row.push(El::boxed(Surface::Sink, 999.0, El::text(a.clone(), TextStyle::new(FS_SMALL, ACCENT).bold().leading(1.0))).pad(Edges::xy(14.0, 7.0)));
+        }
+        head.push(El::Space(0.0, 18.0));
+        head.push(El::row(row).w(Len::Fit));
+    }
     if landscape {
         let mut col = head;
         if let Some(e) = extra {

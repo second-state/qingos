@@ -40,6 +40,12 @@ impl McpProcess {
         if let Some(d) = &data_dir {
             extra_env.push(("QING_DATA_DIR".into(), d.clone()));
         }
+        // 时区跟设备走：app 里的"几点"要和屏上的一样（docs/APP.md「存数据」）。
+        if let Ok(tz) = std::env::var("TZ") {
+            if !tz.is_empty() && !extra_env.iter().any(|(k, _)| k == "TZ") {
+                extra_env.push(("TZ".into(), tz));
+            }
+        }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: spec.name.clone(),
             command: spec.command.clone(),

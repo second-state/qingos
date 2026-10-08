@@ -23,8 +23,8 @@ pub struct Guard {
     timeout: Duration,
     /// 系统自带的 agent：什么都能用，问人的时候不报名。
     default_agent: String,
-    /// 装的 agent 各自能用什么。不在表里的 agent 什么都不能用。
-    allow: std::collections::HashMap<String, Vec<String>>,
+    /// 装的 agent 各自能用什么（和大脑共用一本）。不在表里的 agent 什么都不能用。
+    agents: crate::config::Agents,
     /// 等键的时候收到了"全部停下"：大脑回来后要接着停。
     halted: std::sync::atomic::AtomicBool,
 }
@@ -75,16 +75,14 @@ impl Guard {
             presence,
             timeout,
             default_agent: String::new(),
-            allow: Default::default(),
+            agents: Default::default(),
         }
     }
 
     /// 谁是自带的 agent，装的 agent 各自能用什么。
-    pub fn with_agents(mut self, default_agent: &str, agents: &[crate::config::AgentCfg]) -> Self {
+    pub fn with_agents(mut self, default_agent: &str, agents: crate::config::Agents) -> Self {
         self.default_agent = default_agent.to_string();
-        for a in agents {
-            self.allow.insert(a.name.clone(), a.tools.clone());
-        }
+        self.agents = agents;
         self
     }
 
@@ -98,8 +96,12 @@ impl Guard {
             // 内核自带的（记忆）谁都能用，各记各的范围。
             Principal::Agent(_) if tool.starts_with("qing.") => true,
             Principal::Agent(n) => self
-                .allow
-                .get(n)
+                .agents
+                .read()
+                .unwrap()
+                .iter()
+                .find(|a| a.name == *n)
+                .map(|a| &a.tools)
                 .map(|t| {
                     t.iter().any(|x| {
                         x == tool

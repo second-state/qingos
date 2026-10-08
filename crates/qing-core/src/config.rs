@@ -621,6 +621,9 @@ impl Default for ConsoleCfg {
     }
 }
 
+/// 装着的人格清单，运行时各处共用一本：装卸 app 时改它。
+pub type Agents = std::sync::Arc<std::sync::RwLock<Vec<AgentCfg>>>;
+
 /// 一个装上去的 agent。账本里是 `agent:<name>`，权限按它自己的名字给。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentCfg {

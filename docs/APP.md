@@ -255,13 +255,13 @@ cargo test -p agenda              # 能力的单元测试在本机跑：host 的
 ```sh
 scripts/build-apps.sh x86_64-unknown-linux-gnu   # 给设备编本机码（板子是 aarch64-unknown-linux-gnu）
 qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清单 + bin/family.cwasm）
-qing app install family-0.1.0.tar.gz        # 设备上：校验清单、拷进去、下次开机起（目录也行）
+qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 
 `.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。
 
 人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），
-人点「装上」才装。装和卸都是下次开机生效。出厂的卸不掉。屏上的「设置 → app」能看、能卸。
+人点「装上」才装。装完立刻起：能力和人格当场登记，不用重启。卸也是立刻停。出厂的卸不掉。屏上的「设置 → app」能看、能卸。
 签名、商店，格式不变，之后做。
 
 ## 和运行时的约定（ABI）

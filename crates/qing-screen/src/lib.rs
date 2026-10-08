@@ -51,7 +51,7 @@ pub struct Options {
 }
 
 /// 开机做完之后才有的东西。
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct Ready {
     /// 底下那行：控制台地址、口令。
     pub footer: String,
@@ -61,12 +61,29 @@ pub struct Ready {
     pub store: Option<Arc<Store>>,
     /// 配对：控制台地址和口令。第一次开机时画在家上。
     pub pair: Option<(String, String)>,
-    /// 在跑的 app 进程名。
-    pub running: Vec<String>,
+    /// 现在跑着哪些 app（名字）。装卸不用重启，所以每次都问。
+    pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// 卸一个 app：停掉、删目录。
+    pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qing_core::ModelService>>,
     /// 装着的人格。
     pub agents: Vec<qing_core::config::AgentCfg>,
+}
+
+impl Default for Ready {
+    fn default() -> Self {
+        Ready {
+            footer: String::new(),
+            info: Vec::new(),
+            store: None,
+            pair: None,
+            running: Arc::new(Vec::new),
+            uninstall: Arc::new(|_| Ok(())),
+            model: None,
+            agents: Vec::new(),
+        }
+    }
 }
 
 /// 屏上的一张卡：谁、什么时候。
@@ -119,7 +136,8 @@ pub(crate) struct View {
     pub first_boot: bool,
     pub info: Vec<(String, String)>,
     pub pair: Option<(String, String)>,
-    pub running: Vec<String>,
+    pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub model: Option<Arc<qing_core::ModelService>>,
     pub agents: Vec<qing_core::config::AgentCfg>,
     /// 大脑最近几轮，新的在前。
@@ -160,7 +178,8 @@ impl Default for View {
             first_boot: false,
             info: Vec::new(),
             pair: None,
-            running: Vec::new(),
+            running: Arc::new(Vec::new),
+            uninstall: Arc::new(|_| Ok(())),
             model: None,
             agents: Vec::new(),
             rounds: VecDeque::new(),
@@ -197,6 +216,7 @@ impl Face {
         v.info = r.info;
         v.pair = r.pair;
         v.running = r.running;
+        v.uninstall = r.uninstall;
         v.model = r.model;
         v.agents = r.agents;
         v.first_boot = first;
@@ -346,7 +366,7 @@ impl Face {
                             let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
                             if stale {
                                 let st = store.lock().unwrap().clone();
-                                data = view::PageData::load(st.as_deref(), &v.info, &v.running, v.model.as_deref());
+                                data = view::PageData::load(st.as_deref(), &v.info, &(v.running)(), v.model.as_deref());
                                 data_at = Some(Instant::now());
                             }
                         }

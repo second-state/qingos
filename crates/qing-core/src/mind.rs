@@ -16,6 +16,8 @@ use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 pub struct Mind {
     cfg: Config,
+    /// 装着的人格，和守门人共用一本。装卸 app 时会变。
+    agents: crate::config::Agents,
     model: Arc<ModelService>,
     guard: Arc<Guard>,
     store: Arc<Store>,
@@ -78,6 +80,7 @@ impl Mind {
         let user = Principal::user(cfg.user.name.clone());
         let rx = bus.subscribe();
         Mind {
+            agents: std::sync::Arc::new(std::sync::RwLock::new(cfg.agents.clone())),
             cfg,
             model,
             guard,
@@ -391,7 +394,8 @@ impl Mind {
             self.presence.say(format!("{g}，{}。", self.cfg.user.name));
         }
         // 点名叫某个装的 agent：“让旅行助手查航班”。剩下的话归它，用它的身份和它能用的能力。
-        let (agent, t) = self.pick_agent(t);
+        let (agent_owned, t) = self.pick_agent(t);
+        let agent = agent_owned.as_ref();
         let me = match agent {
             Some(a) => Principal::agent(a.name.clone()),
             None => self.me.clone(),
@@ -441,12 +445,19 @@ impl Mind {
         }
     }
 
+    /// 人格清单换成和守门人共用的那本。
+    pub fn with_agents(mut self, agents: crate::config::Agents) -> Self {
+        self.agents = agents;
+        self
+    }
+
     /// 装的 agent 订阅了这类事件的，各自想一想（docs/ARCHITECTURE.md「节奏与预算」）。
     /// 一个一个来，不并发：守门人一次只问一件事。
     async fn agents_on_event(&self, kind: &str, what: &str, rx: &mut Receiver<Event>) {
         let agents: Vec<crate::config::AgentCfg> = self
-            .cfg
             .agents
+            .read()
+            .unwrap()
             .iter()
             .filter(|a| a.events.iter().any(|e| e == kind))
             .cloned()
@@ -487,15 +498,16 @@ impl Mind {
     }
 
     /// 句子开头点了谁的名：“让旅行助手……”“叫旅行助手……”“旅行助手，……”。返回它和剩下的话。
-    fn pick_agent<'a>(&'a self, t: &'a str) -> (Option<&'a crate::config::AgentCfg>, &'a str) {
-        for a in &self.cfg.agents {
+    fn pick_agent<'a>(&self, t: &'a str) -> (Option<crate::config::AgentCfg>, &'a str) {
+        let agents = self.agents.read().unwrap();
+        for a in agents.iter() {
             for name in std::iter::once(&a.name).chain(a.aliases.iter()) {
                 for prefix in ["让", "叫", "请", ""] {
                     let head = format!("{prefix}{name}");
                     if let Some(rest) = t.strip_prefix(head.as_str()) {
                         let rest = rest.trim_start_matches(['，', ',', '：', ':', ' ']).trim();
                         if !rest.is_empty() {
-                            return (Some(a), rest);
+                            return (Some(a.clone()), rest);
                         }
                     }
                 }

@@ -21,11 +21,14 @@ cargo build --release --quiet --target wasm32-unknown-unknown -p $PKGS
 cargo build --release --quiet -p qing-mcp --features wasm-compile --bin qing-wasm-compile
 COMPILE="$TDIR/release/qing-wasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
+# .wasm 也放在旁边：它才是 app 的本体，.cwasm 是按 wasmtime 版本编出来的本机码（longzhi/qing#3）。
 mkdir -p apps/qing-caps/bin
+cp "$W/qing_caps.wasm" apps/qing-caps/bin/qing-caps.wasm
 "$COMPILE" "$W/qing_caps.wasm" apps/qing-caps/bin/qing-caps.cwasm $TARGET
 for a in $APPS; do
   pkg=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
   out=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "apps/$a/app.toml")
   mkdir -p "$(dirname "apps/$a/$out")"
+  cp "$W/${pkg//-/_}.wasm" "apps/$a/${out%.cwasm}.wasm"
   "$COMPILE" "$W/${pkg//-/_}.wasm" "apps/$a/$out" $TARGET
 done

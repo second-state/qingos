@@ -48,7 +48,9 @@ cargo build --release --quiet --target wasm32-unknown-unknown -p $WASM_PKGS
 cargo build --release --quiet -p qing-mcp --features wasm-compile --bin qing-wasm-compile
 COMPILE="$TDIR/release/qing-wasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
+# .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qing#3）。
 mkdir -p "$ROOT/apps/qing-caps/bin"
+cp "$W/qing_caps.wasm" "$ROOT/apps/qing-caps/bin/qing-caps.wasm"
 "$COMPILE" "$W/qing_caps.wasm" "$ROOT/apps/qing-caps/bin/qing-caps.cwasm" "$TARGET"
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
@@ -56,6 +58,7 @@ for a in $APPS; do
   if [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml"; then
     PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
     OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "apps/$a/app.toml")
+    cp "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi
 done

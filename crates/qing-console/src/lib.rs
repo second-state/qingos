@@ -37,7 +37,9 @@ pub struct Deps {
     pub bus: Bus,
     pub store: Arc<Store>,
     pub model: Arc<ModelService>,
+    /// app 以外的进程（音频）。app 从 `apps` 问。
     pub procs: Vec<ProcInfo>,
+    pub apps: Arc<qing_mcp::Apps>,
     pub bridge: Option<String>,
     /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
     pub specs: Vec<ToolSpec>,
@@ -418,11 +420,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("GET", "/api/apps") => {
             let dirs = qing_core::apps::AppDirs::default();
-            let running: Vec<&str> = inner.deps.procs.iter().map(|p| p.name.as_str()).collect();
+            let running = inner.deps.apps.names();
             let list: Vec<Value> = qing_core::apps::installed(&dirs)
                 .into_iter()
                 .map(|a| {
-                    let on = running.contains(&a.name.as_str());
+                    let on = running.contains(&a.name);
                     let mut v = serde_json::to_value(&a).unwrap_or(Value::Null);
                     v["running"] = json!(on);
                     v
@@ -457,10 +459,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 json!({"ok":true})
             } else {
                 match qing_core::apps::commit(&dirs, stage) {
-                    Ok(a) => {
-                        inner.deps.presence_say(&format!("装好了{}，重启后起。", a.title));
-                        json!({"ok":true,"app":a})
-                    }
+                    // 装完立刻起：能力和人格当场登记，不用重启。
+                    Ok(a) => match inner.deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
+                        Ok(_) => {
+                            inner.deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
+                            json!({"ok":true,"app":a})
+                        }
+                        Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
+                    },
                     Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
                 }
             };
@@ -470,7 +476,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let name = body["name"].as_str().unwrap_or("");
             let r = match qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), name) {
-                Ok(()) => json!({"ok":true}),
+                Ok(()) => {
+                    // 目录删了，再把跑着的停掉：能力和人格立刻拿掉。
+                    inner.deps.apps.stop(name);
+                    json!({"ok":true})
+                }
                 Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
             };
             Response::json(r).write(&mut sock).await
@@ -628,7 +638,7 @@ fn state(inner: &Inner) -> Value {
         "keys": cfg.console.keys,
         "slot": ota::current_slot(),
         "esp": std::path::Path::new("/boot/efi/loader/entries").is_dir(),
-        "procs": inner.deps.procs,
+        "procs": proc_infos(inner),
         "capabilities": cfg.capabilities.iter().map(|c| json!({"name":c.name,"network":c.network,"memory_mb":c.memory_mb})).collect::<Vec<_>>(),
     })
 }
@@ -644,6 +654,19 @@ fn apply_model(inner: &Inner, body: &Value) -> Result<String> {
         base_url: pick("base_url").unwrap_or_default(),
         key: pick("key"),
     })
+}
+
+/// 进程清单：跑着的 app 加上别的进程（音频）。
+fn proc_infos(inner: &Inner) -> Vec<ProcInfo> {
+    let mut v: Vec<ProcInfo> = inner
+        .deps
+        .apps
+        .running()
+        .iter()
+        .map(|p| ProcInfo { kind: "app", name: p.name.clone(), pid: p.pid, isolated: p.isolated, network: p.network })
+        .collect();
+    v.extend(inner.deps.procs.iter().cloned());
+    v
 }
 
 /// 把控制台里改过的设置叠到配置上。设备进程开机时调一次。
@@ -764,7 +787,7 @@ fn set_setting(inner: &Inner, body: &Value) -> Result<bool> {
         .deps
         .store
         .set_setting(&format!("cap.{proc_name}.{key}"), value)?;
-    let running = inner.deps.procs.iter().any(|p| p.name == proc_name);
+    let running = inner.deps.apps.names().iter().any(|p| *p == proc_name);
     if !running {
         // 开发机：能力就在这个进程里，环境变量改了马上生效。
         if value.is_empty() {

@@ -30,9 +30,10 @@ pub trait Capability: Send + Sync {
 }
 
 /// 登记簿。只有守门人拿着它。
+/// 登记簿。克隆出来的是同一本：装卸 app 时改这本，守门人、大脑立刻看到。
 #[derive(Clone, Default)]
 pub struct Registry {
-    caps: BTreeMap<String, Arc<dyn Capability>>,
+    caps: Arc<std::sync::RwLock<BTreeMap<String, Arc<dyn Capability>>>>,
 }
 
 impl Registry {
@@ -40,21 +41,30 @@ impl Registry {
         Self::default()
     }
 
-    pub fn with(mut self, cap: impl Capability + 'static) -> Self {
+    pub fn with(self, cap: impl Capability + 'static) -> Self {
         self.add(cap);
         self
     }
 
-    pub fn add(&mut self, cap: impl Capability + 'static) {
+    pub fn add(&self, cap: impl Capability + 'static) {
         let cap: Arc<dyn Capability> = Arc::new(cap);
-        self.caps.insert(cap.spec().name, cap);
+        self.caps.write().unwrap().insert(cap.spec().name, cap);
     }
 
     pub fn get(&self, name: &str) -> Option<Arc<dyn Capability>> {
-        self.caps.get(name).cloned()
+        self.caps.read().unwrap().get(name).cloned()
     }
 
     pub fn specs(&self) -> Vec<ToolSpec> {
-        self.caps.values().map(|c| c.spec()).collect()
+        self.caps.read().unwrap().values().map(|c| c.spec()).collect()
+    }
+
+    /// 卸一个 app：它的能力都是 `<app>.` 开头的，一起拿掉。返回拿掉了几个。
+    pub fn remove_app(&self, app: &str) -> usize {
+        let prefix = format!("{app}.");
+        let mut caps = self.caps.write().unwrap();
+        let before = caps.len();
+        caps.retain(|name, _| !name.starts_with(&prefix));
+        before - caps.len()
     }
 }

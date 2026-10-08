@@ -124,7 +124,7 @@ pub enum Act {
     Mute(bool),
     /// 停下之后按一下继续。
     Resume,
-    /// 卸一个后装的 app。下次开机生效。
+    /// 卸一个后装的 app。立刻停。
     Uninstall(String),
     /// agent 页：展开 / 收起一个人格。
     Expand(String),
@@ -270,7 +270,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             };
         }
         Act::Uninstall(name) => {
-            if let Err(e) = qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), &name) {
+            if let Err(e) = (v.uninstall)(&name) {
                 eprintln!("[screen] 卸 {name}：{e:#}");
             }
         }

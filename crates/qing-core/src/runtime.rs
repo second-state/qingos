@@ -19,6 +19,8 @@ pub struct Runtime {
     pub model: Arc<ModelService>,
     pub guard: Arc<Guard>,
     pub presence: Presence,
+    /// 装着的人格，守门人和大脑共用；装卸 app 时改它。
+    pub agents: crate::config::Agents,
     mind: Option<Mind>,
 }
 
@@ -38,7 +40,7 @@ impl Runtime {
     ) -> Result<Self> {
         let presence = Presence::new(bus.clone());
         // 内核自带的能力：记忆。app 换一套它们还在。
-        let mut registry = registry;
+        let registry = registry;
         registry.add(crate::memory::Remember {
             store: store.clone(),
             device_agent: cfg.device.name.clone(),
@@ -47,6 +49,7 @@ impl Runtime {
             store: store.clone(),
             device_agent: cfg.device.name.clone(),
         });
+        let agents: crate::config::Agents = Arc::new(std::sync::RwLock::new(cfg.agents.clone()));
         let guard = Arc::new(
             Guard::new(
                 registry,
@@ -54,7 +57,7 @@ impl Runtime {
                 presence.clone(),
                 Duration::from_secs(cfg.guard.confirm_timeout_secs),
             )
-            .with_agents(&cfg.device.name, &cfg.agents),
+            .with_agents(&cfg.device.name, agents.clone()),
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let mind = Mind::new(
@@ -64,13 +67,15 @@ impl Runtime {
             store.clone(),
             presence.clone(),
             bus.clone(),
-        );
+        )
+        .with_agents(agents.clone());
         Ok(Runtime {
             bus,
             store,
             model,
             guard,
             presence,
+            agents,
             mind: Some(mind),
         })
     }

@@ -205,19 +205,20 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open(&cfg.storage.path)?);
     boot("状态盘", true);
     qing_console::overlay_settings(&mut cfg, &store);
-    // 每个 app 一个 wasm 模块（或者一个进程），由我们起、我们隔离。
-    let mut registry = qing_core::Registry::new();
-    boot("app", false);
-    let procs = qing_mcp::connect_into(&mut registry, &cfg.capabilities, &bus).await?;
-    boot("app", true);
-    let specs = registry.specs();
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
         cfg.console.code = qing_console::random_code();
     }
+    let registry = qing_core::Registry::new();
     let model = qing_core::model::from_config(&cfg.model)?;
-    let mut rt = Runtime::with_store(cfg.clone(), model, registry, bus.clone(), store.clone())?;
+    let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), store.clone())?;
     let model = rt.model.clone();
+    // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
+    let apps = qing_mcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
+    boot("app", false);
+    let procs = apps.start_all(&cfg.capabilities, &cfg.agents).await?;
+    boot("app", true);
+    let specs = registry.specs();
     // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
     model.set_secrets(qing_console::secret_values(&specs, &store));
 
@@ -248,21 +249,7 @@ async fn main() -> Result<()> {
 
     // 局域网控制台。
     let console = if cfg.console.enabled {
-        let mut infos: Vec<qing_console::ProcInfo> = procs
-            .iter()
-            .map(|p| qing_console::ProcInfo {
-                kind: "能力",
-                name: p.name.clone(),
-                pid: p.pid,
-                isolated: p.isolated,
-                network: cfg
-                    .capabilities
-                    .iter()
-                    .find(|c| c.name == p.name)
-                    .map(|c| c.network)
-                    .unwrap_or(false),
-            })
-            .collect();
+        let mut infos: Vec<qing_console::ProcInfo> = Vec::new();
         if let Some(s) = &audio {
             infos.push(qing_console::ProcInfo {
                 kind: "音频",
@@ -278,6 +265,7 @@ async fn main() -> Result<()> {
             store: store.clone(),
             model: model.clone(),
             procs: infos,
+            apps: apps.clone(),
             bridge: bridge.as_ref().map(|b| b.name.clone()),
             specs: specs.clone(),
         })
@@ -318,7 +306,18 @@ async fn main() -> Result<()> {
             info,
             store: Some(store.clone()),
             pair,
-            running: procs.iter().map(|p| p.name.clone()).collect(),
+            running: {
+                let apps = apps.clone();
+                Arc::new(move || apps.names())
+            },
+            uninstall: {
+                let apps = apps.clone();
+                Arc::new(move |name: &str| {
+                    qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), name)?;
+                    apps.stop(name);
+                    Ok(())
+                })
+            },
             model: Some(model.clone()),
             agents: cfg.agents.clone(),
         });

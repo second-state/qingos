@@ -1,0 +1,134 @@
+//! 装着的 app 的总管：起、停、登记能力和人格。装卸不用重启。
+//!
+//! 装一个 app：读清单、起它（wasm 模块装进来，或者起一个进程）、把它的能力登记进登记簿、人格加进人格清单。
+//! 卸一个 app：停它、能力从登记簿拿掉、人格去掉。登记簿和人格清单是和守门人、大脑共用的，改了立刻生效。
+
+use crate::client::McpProcess;
+use anyhow::{Context, Result};
+use qing_core::config::{AgentCfg, Agents, AppManifest, CapProcess};
+use qing_core::{Bus, Registry};
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+const FIRST_UID: u32 = 1001;
+
+/// 一个跑着的 app：它的进程（或者 wasm 实例）和它带来的人格。
+struct Running {
+    proc: Arc<McpProcess>,
+    agents: Vec<String>,
+}
+
+pub struct Apps {
+    registry: Registry,
+    agents: Agents,
+    bus: Bus,
+    running: Mutex<Vec<Running>>,
+    next_uid: AtomicU32,
+}
+
+impl Apps {
+    pub fn new(registry: Registry, agents: Agents, bus: Bus) -> Arc<Self> {
+        Arc::new(Apps {
+            registry,
+            agents,
+            bus,
+            running: Mutex::new(Vec::new()),
+            next_uid: AtomicU32::new(FIRST_UID),
+        })
+    }
+
+    /// 起一个 app。同名的先停掉。人格的 tools 没写就是它自己的全部能力。
+    pub async fn start(&self, spec: &CapProcess, agents: &[AgentCfg]) -> Result<Arc<McpProcess>> {
+        self.stop(&spec.name);
+        let uid = spec.uid.unwrap_or_else(|| self.next_uid.fetch_add(1, Ordering::Relaxed));
+        let p = McpProcess::spawn(spec, uid, self.bus.clone()).await?;
+        for cap in p.tools().await.with_context(|| format!("{} 的能力清单拿不到", spec.name))? {
+            self.registry.add(cap);
+        }
+        let mut names = Vec::new();
+        {
+            let mut all = self.agents.write().unwrap();
+            for a in agents {
+                let mut a = a.clone();
+                if a.tools.is_empty() {
+                    a.tools = vec![format!("{}.*", spec.name)];
+                }
+                all.retain(|x| x.name != a.name);
+                names.push(a.name.clone());
+                all.push(a);
+            }
+        }
+        self.running.lock().unwrap().push(Running { proc: p.clone(), agents: names });
+        Ok(p)
+    }
+
+    /// 按配置把一批都起起来。一个起不来就整体失败（开机时该这样）。
+    pub async fn start_all(&self, specs: &[CapProcess], agents: &[AgentCfg]) -> Result<Vec<Arc<McpProcess>>> {
+        let mut out = Vec::new();
+        for spec in specs {
+            // 清单里带的人格：tools 是 `<app>.*` 的归这个 app。
+            let mine: Vec<AgentCfg> = agents.iter().filter(|a| a.tools.iter().any(|t| t == &format!("{}.*", spec.name) || t.starts_with(&format!("{}.", spec.name)))).cloned().collect();
+            out.push(self.start(spec, &mine).await?);
+        }
+        Ok(out)
+    }
+
+    /// 从一个 app 目录装：读清单、起它。装完立刻能用。
+    pub async fn start_dir(&self, dir: &Path) -> Result<Arc<McpProcess>> {
+        let m = AppManifest::load(dir)?;
+        let spec = m.process(dir);
+        self.start(&spec, &m.agents).await
+    }
+
+    /// 停一个 app：能力和人格都拿掉。没跑着就返回 false。
+    pub fn stop(&self, name: &str) -> bool {
+        let Some(r) = ({
+            let mut running = self.running.lock().unwrap();
+            running.iter().position(|r| r.proc.name == name).map(|i| running.remove(i))
+        }) else {
+            return false;
+        };
+        r.proc.stop();
+        self.registry.remove_app(name);
+        if !r.agents.is_empty() {
+            self.agents.write().unwrap().retain(|a| !r.agents.contains(&a.name));
+        }
+        true
+    }
+
+    pub fn running(&self) -> Vec<Arc<McpProcess>> {
+        self.running.lock().unwrap().iter().map(|r| r.proc.clone()).collect()
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.running.lock().unwrap().iter().map(|r| r.proc.name.clone()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 装一个 app：能力进了登记簿；停了：能力和人格都没了。要先 scripts/build-apps.sh。
+    #[tokio::test]
+    async fn start_registers_and_stop_removes() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/family");
+        if !dir.join("bin/family.cwasm").is_file() {
+            eprintln!("没有 family.cwasm，跳过");
+            return;
+        }
+        let registry = Registry::new();
+        let agents: Agents = Default::default();
+        let apps = Apps::new(registry.clone(), agents.clone(), Bus::new());
+        apps.start_dir(&dir).await.unwrap();
+        assert!(registry.get("family.add").is_some());
+        assert!(agents.read().unwrap().iter().any(|a| a.name == "家庭助手"), "清单里的人格也登记了");
+        assert_eq!(apps.names(), vec!["family"]);
+        assert!(apps.stop("family"));
+        assert!(registry.get("family.add").is_none());
+        assert!(agents.read().unwrap().is_empty());
+        assert!(apps.names().is_empty());
+        assert!(!apps.stop("family"));
+    }
+}

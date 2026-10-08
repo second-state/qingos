@@ -23,6 +23,8 @@ pub struct McpProcess {
     /// 清单里要了网络。要网的 app 没有「本地」档：它的动作可能出门。
     pub network: bool,
     kind: Kind,
+    /// 停了（卸了）：事件不再转给它，进程杀掉，wasm 实例等最后一个引用没了就释放。
+    stopped: std::sync::atomic::AtomicBool,
 }
 
 /// 两种 app：自己一个进程（stdio 上说 MCP），或者一个 wasm 模块（运行时进程）。
@@ -32,7 +34,7 @@ enum Kind {
 }
 
 struct Proc {
-    _child: Child,
+    child: Mutex<Child>,
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>,
     next_id: AtomicU64,
@@ -52,6 +54,7 @@ impl McpProcess {
                 isolated: true,
                 network: spec.network,
                 kind: Kind::Wasm(app),
+                stopped: std::sync::atomic::AtomicBool::new(false),
             });
             Self::forward_events(&me, spec, &bus);
             me.request("initialize", json!({ "protocolVersion": crate::server::PROTOCOL })).await?;
@@ -95,11 +98,12 @@ impl McpProcess {
             isolated,
             network: spec.network,
             kind: Kind::Process(Box::new(Proc {
-                _child: child,
+                child: Mutex::new(child),
                 stdin: tokio::sync::Mutex::new(stdin),
                 pending: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
             })),
+            stopped: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(reader(me.clone(), stdout, bus.clone()));
         Self::forward_events(&me, spec, &bus);
@@ -116,6 +120,18 @@ impl McpProcess {
         .with_context(|| format!("{} 不说 MCP", spec.name))?;
         me.notify("notifications/initialized", json!({})).await?;
         Ok(me)
+    }
+
+    /// 停：以后的事件不转了，进程杀掉。
+    pub fn stop(&self) {
+        self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Kind::Process(p) = &self.kind {
+            let _ = p.child.lock().unwrap().start_kill();
+        }
+    }
+
+    fn is_stopped(&self) -> bool {
+        self.stopped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
@@ -195,6 +211,9 @@ impl McpProcess {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        if self.is_stopped() {
+            bail!("{} 已经停了", self.name);
+        }
         match &self.kind {
             Kind::Wasm(app) => {
                 // wasm 里是同步的，放到阻塞线程上跑，别占住运行时的线程。

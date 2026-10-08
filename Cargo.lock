@@ -1338,6 +1338,7 @@ dependencies = [
  "anyhow",
  "libc",
  "qing-core",
+ "qing-mcp",
  "qing-net",
  "serde",
  "serde_json",

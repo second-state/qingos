@@ -7,6 +7,7 @@ description = "擎 · 局域网控制台：设备自己起的一个小网页。�
 
 [dependencies]
 qing-core = { path = "../qing-core" }
+qing-mcp = { path = "../qing-mcp" }
 qing-net = { path = "../qing-net" }
 tokio = { workspace = true, features = ["io-util", "net"] }
 serde.workspace = true

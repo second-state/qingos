@@ -7,12 +7,14 @@
 //! 在 MCP 标准之上多了三样我们自己的东西，都在 `_meta.qing` 和 `qing/*` 方法里，
 //! 别人的 MCP 服务没有也能接，只是守门人会按最保守的档对待。
 
+pub mod apps;
 pub mod client;
 pub mod isolate;
 pub mod audio;
 pub mod server;
 pub mod wasm;
 
+pub use apps::Apps;
 pub use client::{connect_all, connect_into, McpProcess, RemoteCapability};
 pub use audio::AudioProcess;
 pub use server::serve;

@@ -287,7 +287,7 @@ fn new_app(name: &str) -> Result<()> {
     Ok(())
 }
 
-/// 拷进设备的 app 目录（第一版：目录对目录）。下次开机起。
+/// 拷进设备的 app 目录。这是另一个进程，运行时不知道，下次开机起；要立刻起用控制台装。
 fn install(src: &Path) -> Result<()> {
     let dirs = qing_core::apps::AppDirs::default();
     let staged = if src.is_dir() {
@@ -307,7 +307,7 @@ fn install(src: &Path) -> Result<()> {
         a.agents
     );
     let it = qing_core::apps::commit(&dirs, &staged.id)?;
-    println!("装好了：{}（下次开机起）", it.dir);
+    println!("装好了：{}（下次开机起；要立刻起用控制台装）", it.dir);
     Ok(())
 }
 

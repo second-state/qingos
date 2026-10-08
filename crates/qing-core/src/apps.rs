@@ -1,6 +1,7 @@
 //! 装着的 app：出厂的在 /apps（只读），后装的在 /var/qing/apps（状态盘）。
-//! 装：一个 .tar.gz 或者一个目录，里面有 app.toml。先解到一边校验清单，人点头了再挪进去。下次开机起。
-//! 卸：只能卸后装的。也是下次开机生效。
+//! 装：一个 .tar.gz 或者一个目录，里面有 app.toml。先解到一边校验清单，人点头了再挪进去。
+//! 卸：只能卸后装的。
+//! 这里只管目录。起和停在运行时里（qing-mcp 的 Apps）：控制台和屏上装卸立刻生效；命令行 `qing app install` 是另一个进程，下次开机起。
 
 use crate::config::AppManifest;
 use anyhow::{anyhow, bail, Context, Result};
@@ -132,7 +133,7 @@ pub fn stage_tgz(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
     r
 }
 
-/// 人点头了：挪进后装目录。同名的旧的换掉。下次开机起。
+/// 人点头了：挪进后装目录。同名的旧的换掉。
 pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     if stage_id.contains('/') || stage_id.contains("..") {
         bail!("奇怪的暂存号");
@@ -158,7 +159,7 @@ pub fn discard(dirs: &AppDirs, stage_id: &str) {
     }
 }
 
-/// 卸：只能卸后装的。目录没了，下次开机就不起它。数据目录留着（人可能换个版本回来）。
+/// 卸：只能卸后装的。目录删掉。数据目录留着（人可能换个版本回来）。
 pub fn uninstall(dirs: &AppDirs, name: &str) -> Result<()> {
     if name.is_empty() || name.contains('/') || name.contains("..") {
         bail!("奇怪的名字");

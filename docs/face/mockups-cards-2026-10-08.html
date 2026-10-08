@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>擎 · 卡和系统页效果图</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;700&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="mock.css">
+</head>
+<body>
+
+<!-- 卡一：text / list / kv / 带动作的卡 -->
+<section class="screen" id="cards1">
+  <div class="left">
+    <div class="brand">擎 · 卡</div>
+    <div class="clock mono">20:35</div>
+    <div class="date">10 月 8 日 · 周三</div>
+    <div class="ring" style="margin-top:60px">
+      <div class="pill raise"><span class="dot" style="background:var(--ink3)"></span>空闲</div>
+      <div class="pill raise"><span class="dot"></span>在听</div>
+      <div class="pill raise"><span class="dot" style="background:var(--blue)"></span>在想</div>
+      <div class="pill raise"><span class="dot" style="background:var(--blue)"></span>在说</div>
+      <div class="pill raise"><span class="dot" style="background:var(--accent)"></span>在问</div>
+      <div class="pill sink"><span class="dot" style="background:var(--ink3)"></span>静音</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>七种卡 · 一</h1><div class="meta">text · list · kv</div></div>
+    <div class="cards">
+      <div class="c">
+        <div class="from"><span>TEXT · app:order</span><span class="mono">09:52</span></div>
+        <div class="title">外卖</div>
+        <div class="body">下单了。麻辣香锅一份，预计 35 分钟送到。</div>
+        <div class="acts"><div class="btn raise">看订单</div><div class="btn raise">取消</div></div>
+      </div>
+      <div class="c">
+        <div class="from"><span>LIST · app:list</span><span class="mono">09:50</span></div>
+        <div class="title">清单</div>
+        <div class="li"><div><div class="p">买牛奶</div></div><span class="badge acc">今天</span></div>
+        <div class="li"><div><div class="p">面包</div><div class="s">刚加的</div></div></div>
+        <div class="li"><div><div class="p">电池</div><div class="s">7 号 · 4 节</div></div><span class="badge">2 天</span></div>
+      </div>
+      <div class="c">
+        <div class="from"><span>KV · app:weather</span><span class="mono">07:30</span></div>
+        <div class="title">天气 · 上海</div>
+        <div class="kv">
+          <span class="k">现在</span><span class="v">22° 多云</span>
+          <span class="k">今天</span><span class="v">18° – 25° 傍晚有雨</span>
+          <span class="k">明天</span><span class="v">17° – 23° 晴</span>
+        </div>
+      </div>
+      <div class="c">
+        <div class="from"><span>LIST · app:flight</span><span class="mono">08:40</span></div>
+        <div class="title">上海 → 北京 · 明天</div>
+        <div class="li"><div><div class="p mono">MU5101</div><div class="s">07:00 – 09:15 · 虹桥 T2</div></div><span class="badge">¥ 890</span></div>
+        <div class="li"><div><div class="p mono">CA1858</div><div class="s">08:30 – 10:45 · 虹桥 T2</div></div><span class="badge">¥ 1,120</span></div>
+        <div class="acts"><div class="btn raise">订第一班</div><div class="btn raise">订第二班</div></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 卡二：image / progress / notice / ask -->
+<section class="screen" id="cards2">
+  <div class="left">
+    <div class="brand">擎 · 卡</div>
+    <div class="clock mono">20:35</div>
+    <div class="date">10 月 8 日 · 周三</div>
+    <div class="tabs">
+      <div class="tab raise">家</div>
+      <div class="tab sink on">卡流</div>
+      <div class="tab raise">设置</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>七种卡 · 二</h1><div class="meta">image · progress · notice · ask</div></div>
+    <div class="cards three">
+      <div class="c">
+        <div class="from"><span>IMAGE · app:door</span><span class="mono">18:02</span></div>
+        <div class="title">门口</div>
+        <div class="img"></div>
+        <div class="cap">有人按了门铃 · 18:02:14</div>
+      </div>
+      <div class="c">
+        <div class="from"><span>PROGRESS · app:timer</span><span class="mono">20:31</span></div>
+        <div class="title">计时</div>
+        <div class="body">泡茶 · 还剩 <span class="mono">1:40</span></div>
+        <div class="bar"><i style="width:62%"></i></div>
+        <div class="acts" style="margin-top:22px"><div class="btn raise">停</div></div>
+      </div>
+      <div class="c">
+        <div class="from"><span>NOTICE · app:agenda</span><span class="mono">13:50</span></div>
+        <div class="notice"><div class="body">十分钟后开会 · 周例会 · 会议室 B</div></div>
+      </div>
+    </div>
+    <div class="ask raise" style="padding:24px 30px">
+      <div class="q" style="font-size:28px">订 MU5101，890 元，用存的卡付吗？</div>
+      <div class="from" style="letter-spacing:0;font-size:19px">agent:qing 替 dragon · <b style="color:var(--accent)">不可逆</b> · 只认实体键</div>
+      <div class="keys" style="margin-top:20px">
+        <div class="btn accent"><span class="key" style="color:var(--accent-ink);opacity:.7">A</span>按实体键 A 确认</div>
+        <div class="btn raise"><span class="key">C</span>取消</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- 系统页：权限 -->
+<section class="screen" id="perm">
+  <div class="left">
+    <div class="brand">擎 · 设置</div>
+    <div class="clock mono">20:35</div>
+    <div class="date">10 月 8 日 · 周三</div>
+    <div class="tabs">
+      <div class="tab raise">家</div>
+      <div class="tab raise">卡流</div>
+      <div class="tab sink on">设置</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>权限</h1><div class="seg"><span>系统</span><span class="sink on">权限</span><span>账本</span><span>记住的事</span></div></div>
+    <div class="scroll">
+      <div class="pw"><div class="main"><div class="h">查天气 <span class="tag sink">远端</span></div><div class="m">app:weather · 常设授权 · 10-03 按了 B</div></div><div class="btn sm raise">收回</div></div>
+      <div class="pw"><div class="main"><div class="h">发消息 <span class="tag sink">远端</span></div><div class="m">app:message · 每次问 · 今天问了 2 次</div></div><div class="btn sm raise">以后都行</div></div>
+      <div class="pw"><div class="main"><div class="h">订机票 <span class="tag sink" style="color:var(--accent)">不可逆</span></div><div class="m">app:flight · 每次按实体键 · 不能常设</div></div><div class="btn sm raise" style="opacity:.4">—</div></div>
+      <div class="pw"><div class="main"><div class="h">清单增删 <span class="tag sink">本地</span></div><div class="m">app:list · 直接做 · 可撤销</div></div></div>
+      <div class="pw"><div class="main"><div class="h">人格「早安」 <span class="tag sink">白名单</span></div><div class="m">查天气、看日程 · 订阅 tick · 今天 <span class="mono">12k</span> token</div></div><div class="btn sm raise">改</div></div>
+    </div>
+  </div>
+</section>
+
+<!-- 系统页：记住的事 -->
+<section class="screen" id="memory">
+  <div class="left">
+    <div class="brand">擎 · 设置</div>
+    <div class="clock mono">20:35</div>
+    <div class="date">10 月 8 日 · 周三</div>
+    <div class="tabs">
+      <div class="tab raise">家</div>
+      <div class="tab raise">卡流</div>
+      <div class="tab sink on">设置</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>记住的事</h1><div class="seg"><span>系统</span><span>权限</span><span>账本</span><span class="sink on">记住的事</span></div></div>
+    <div class="scroll">
+      <div class="mem"><div class="q">家在上海，公司在张江</div><div class="who">USER:DRAGON · 10-02</div><div class="btn sm raise">忘了</div></div>
+      <div class="mem"><div class="q">周例会每周三 14:00</div><div class="who">USER:DRAGON · 10-03</div><div class="btn sm raise">忘了</div></div>
+      <div class="mem"><div class="q">不吃香菜</div><div class="who">USER:DRAGON · 10-05</div><div class="btn sm raise">忘了</div></div>
+      <div class="mem"><div class="q">dragon 早上一般 7 点起</div><div class="who">AGENT:早安 · 10-06</div><div class="btn sm raise">忘了</div></div>
+      <div class="mem"><div class="q">常坐早班机，喜欢靠窗</div><div class="who">AGENT:QING · 10-07</div><div class="btn sm raise">忘了</div></div>
+    </div>
+    <div class="foot">agent 自己推的会标出来 · 共 5 条 · 上限 2,000 字</div>
+  </div>
+</section>
+
+<!-- 系统页：进程 / app -->
+<section class="screen" id="apps">
+  <div class="left">
+    <div class="brand">擎 · 设置</div>
+    <div class="clock mono">20:35</div>
+    <div class="date">10 月 8 日 · 周三</div>
+    <div class="tabs">
+      <div class="tab raise">家</div>
+      <div class="tab raise">卡流</div>
+      <div class="tab sink on">设置</div>
+    </div>
+  </div>
+  <div class="right">
+    <div class="head"><h1>app</h1><div class="meta">4 个在跑 · 内存 <span class="mono">41 MB</span></div></div>
+    <div class="proc">
+      <div class="c raise"><div class="n">agenda</div><div class="d">日程 · 读 Google 日历 · 要网</div><div class="st"><span class="tag sink">在跑</span><span class="tag sink mono">6 MB</span></div></div>
+      <div class="c raise"><div class="n">list</div><div class="d">清单 · 本地</div><div class="st"><span class="tag sink">在跑</span><span class="tag sink mono">3 MB</span></div></div>
+      <div class="c raise"><div class="n">weather</div><div class="d">天气 · 要网 · 常设授权</div><div class="st"><span class="tag sink">在跑</span><span class="tag sink mono">4 MB</span></div></div>
+      <div class="c raise"><div class="n">qing-audio</div><div class="d">音频进程 · 声卡 · 按 A 说话</div><div class="st"><span class="tag sink">在跑</span><span class="tag sink mono">28 MB</span></div></div>
+    </div>
+  </div>
+</section>
+
+<script>
+const only=new URLSearchParams(location.search).get('only');
+if(only){document.querySelectorAll('.screen').forEach(s=>{if(s.id!==only)s.remove();});
+ document.body.style.background='#ECEAE4';document.querySelector('.screen').style.margin='0';}
+</script>
+</body>
+</html>

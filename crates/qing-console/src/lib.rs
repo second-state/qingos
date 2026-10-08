@@ -432,7 +432,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             }
             inner.deps.presence_say("开始升级，别断电。");
-            let r = match ota::upgrade(&url).await {
+            let r = match ota::upgrade(&url, &inner.deps.bus).await {
                 Ok(m) => {
                     inner.deps.presence_say(&m);
                     json!({"ok":true,"message":m,"slot":ota::current_slot()})
@@ -440,6 +440,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 Err(e) => {
                     let m = format!("升级没成：{e:#}");
                     inner.deps.presence_say(&m);
+                    inner.deps.bus.emit(Event::Notice {
+                        source: "升级".into(),
+                        text: m.clone(),
+                    });
                     json!({"ok":false,"error":m})
                 }
             };

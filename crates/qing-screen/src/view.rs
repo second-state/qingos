@@ -15,6 +15,22 @@ pub enum Tab {
     Settings,
 }
 
+/// 系统画面：盖住一切的那几种状态。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Sys {
+    #[default]
+    None,
+    Booting,
+    Halted,
+    Upgrading {
+        text: String,
+        done: bool,
+    },
+    Off {
+        reboot: bool,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     System,
@@ -35,6 +51,8 @@ pub enum Act {
     Revoke(i64),
     Forget(i64),
     Mute(bool),
+    /// 停下之后按一下继续。
+    Resume,
 }
 
 pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
@@ -72,6 +90,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::Mute(on) => bus.emit(Event::Mute(on)),
+        Act::Resume => bus.emit(Event::Resume),
     }
 }
 
@@ -163,6 +182,16 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         actions: Vec::new(),
         next: 1,
     };
+    // 开机、关机：整屏只有这一件事。
+    match &v.sys {
+        Sys::Booting => {
+            return Tree { el: boot_screen(v, phase), actions: b.actions };
+        }
+        Sys::Off { reboot } => {
+            return Tree { el: off_screen(*reboot), actions: b.actions };
+        }
+        _ => {}
+    }
     let brand = match v.tab {
         Tab::Home => "擎 · 家",
         Tab::Stream => "擎 · 卡流",
@@ -191,10 +220,15 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let blink = v.blink_until.is_some();
     let color = if blink { HI } else if matches!(ring, RingState::Thinking | RingState::Working) && phase / 4 % 2 == 1 { INK3 } else { color };
     let status = pill(color, label, ring == RingState::Muted);
-    let right = match v.tab {
-        Tab::Home => home(v, &mut b, status, landscape),
-        Tab::Stream => stream(v, &mut b, status, landscape),
-        Tab::Settings => settings(v, &mut b, data, status, landscape),
+    let right = match &v.sys {
+        Sys::Halted => halted(&mut b, landscape),
+        Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
+        _ => match v.tab {
+            Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
+            Tab::Home => home(v, &mut b, status, landscape),
+            Tab::Stream => stream(v, &mut b, status, landscape),
+            Tab::Settings => settings(v, &mut b, data, status, landscape),
+        },
     };
     Tree {
         el: screen(left, right, landscape),
@@ -225,11 +259,67 @@ fn app_name(from: &str) -> &str {
     from.rsplit(':').next().unwrap_or(from)
 }
 
+/// 家上的横条：左边一道色，标题加一行说明。
+fn banner(color: Color, title: &str, line: &str) -> El {
+    El::boxed(
+        Surface::Flat,
+        RADIUS,
+        El::row(vec![
+            El::empty_box(Surface::Solid(color), 3.0).w(Len::Px(6.0)).h(Len::Px(64.0)),
+            El::Space(22.0, 0.0),
+            El::col(vec![
+                El::text(title, TextStyle::new(26.0, INK).bold().leading(1.2)),
+                El::Space(0.0, 4.0),
+                El::text(line, TextStyle::new(FS_META, INK2).lines(2)),
+            ])
+            .w(Len::Fill(1.0)),
+        ])
+        .cross(Cross::Center),
+    )
+    .pad(Edges::new(24.0, 18.0, 30.0, 18.0))
+    .w(Len::Fill(1.0))
+}
+
+/// 第一次开机：用手机连上它。
+fn pairing(url: &str, code: &str) -> El {
+    let digits: String = code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+    El::col(vec![
+        El::text("用手机连上它", TextStyle::new(FS_H1, INK).bold().leading(1.2)),
+        El::Space(0.0, 18.0),
+        El::row(vec![
+            El::text("手机连同一个 Wi‑Fi，打开 ", TextStyle::new(FS_BODY, INK2)),
+            El::text(url, TextStyle::new(FS_BODY, INK).mono()),
+            El::text("，输入口令：", TextStyle::new(FS_BODY, INK2)),
+        ])
+        .w(Len::Fit),
+        El::Space(0.0, 26.0),
+        El::boxed(Surface::Sink, 32.0, El::text(digits, TextStyle::new(120.0, INK).mono().bold().leading(1.0).nowrap()))
+            .pad(Edges::new(60.0, 24.0, 48.0, 24.0))
+            .w(Len::Fit),
+        El::Space(0.0, 26.0),
+        El::text("口令每次开机换。错五次锁一分钟。", TextStyle::new(FS_BODY, INK2)),
+    ])
+}
+
 fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut content = Vec::new();
+    if v.offline {
+        content.push(banner(ACCENT, "没有网络", "先离线跑。灯、计时、清单照常；要网的事等网回来。"));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if v.near_until.is_some() {
+        content.push(banner(GREEN, "有人走近", "按 A 说话。"));
+        content.push(El::Space(0.0, 18.0));
+    }
     if !v.note.is_empty() {
         content.push(El::text(v.note.clone(), TextStyle::new(FS_BODY, ACCENT)));
         content.push(El::Space(0.0, 18.0));
+    }
+    if v.first_boot {
+        if let Some((url, code)) = &v.pair {
+            content.push(pairing(url, code));
+            content.push(El::Space(0.0, 26.0));
+        }
     }
     if !v.said.is_empty() {
         let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
@@ -575,4 +665,126 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - 6), TextStyle::new(FS_SMALL, INK3)).center());
     }
     right_column(h1(title), Some(seg), shown, landscape)
+}
+
+/// 开机：一个字，一条进度，几步。
+fn boot_screen(v: &View, phase: u32) -> El {
+    let done = v.boot_steps.iter().filter(|s| s.1).count();
+    let total = v.boot_steps.len().max(5);
+    let value = (done as f32 / total as f32).max(0.08);
+    let steps = v
+        .boot_steps
+        .iter()
+        .map(|(s, d)| if *d { format!("{s} ✓") } else { format!("{s} …") })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let _ = phase;
+    El::col(vec![
+        El::vfill(),
+        El::text("擎", TextStyle::new(160.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 10.0),
+        El::text("Q I N G", TextStyle::new(FS_BODY, INK2).tracking(0.35).leading(1.0)).center(),
+        El::Space(0.0, 60.0),
+        El::row(vec![El::fill(), El::Progress { value, w: Len::Px(420.0) }, El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text(steps, TextStyle::new(FS_META, INK2).tracking(0.08).leading(1.0)).center(),
+        El::vfill(),
+    ])
+    .h(Len::Fill(1.0))
+}
+
+/// 关机或者重启：字淡下去。
+fn off_screen(reboot: bool) -> El {
+    El::col(vec![
+        El::vfill(),
+        El::text("擎", TextStyle::new(120.0, INK3).bold().leading(1.0)).center(),
+        El::Space(0.0, 30.0),
+        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(44.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 16.0),
+        El::text("账本写好了。", TextStyle::new(FS_BODY, INK2)).center(),
+        El::vfill(),
+    ])
+    .h(Len::Fill(1.0))
+}
+
+/// 全部停下。
+fn halted(b: &mut B, landscape: bool) -> El {
+    let content = vec![
+        El::vfill(),
+        El::text("都停了", TextStyle::new(44.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text("什么都不做了。账本还在记。", TextStyle::new(FS_BODY, INK2)).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![
+            El::fill(),
+            El::boxed(Surface::Raise, RADIUS_S, El::text("按一下键继续", TextStyle::new(FS_BTN, INK).bold().leading(1.0)))
+                .pad(Edges::xy(44.0, 22.0))
+                .id(b.id(Act::Resume)),
+            El::fill(),
+        ]),
+        El::Space(0.0, 24.0),
+        El::text("长按 C 或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, INK3).tracking(0.05)).center(),
+        El::vfill(),
+    ];
+    right_column(El::text("今天", TextStyle::new(FS_H1, INK3).bold().leading(1.2)), Some(pill(ACCENT, "停了", true)), content, landscape)
+}
+
+/// 升级中。
+fn upgrading(text: &str, done: bool, landscape: bool) -> El {
+    // "下载 x（i / n）" 里的 i / n 当进度。
+    let value = text
+        .split_once('（')
+        .and_then(|(_, r)| r.trim_end_matches('）').split_once(" / "))
+        .and_then(|(i, n)| Some(i.trim().parse::<f32>().ok()? / n.trim().parse::<f32>().ok()?))
+        .unwrap_or(if done { 1.0 } else { 0.1 });
+    let content = vec![
+        El::text(if done { "升级写好了" } else { "正在升级" }, TextStyle::new(44.0, INK).bold().leading(1.0)),
+        El::Space(0.0, 26.0),
+        El::Progress { value, w: Len::Fill(1.0) },
+        El::Space(0.0, 18.0),
+        El::text(text, TextStyle::new(FS_BODY, INK2).lines(2)),
+        El::Space(0.0, 30.0),
+        El::text(
+            if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
+            TextStyle::new(FS_SMALL, INK3).tracking(0.05),
+        ),
+    ];
+    right_column(h1("升级"), None, content, landscape)
+}
+
+/// 在听：一只耳朵，几根跳动的条。
+fn listening(phase: u32, status: El, landscape: bool) -> El {
+    let ear = El::boxed(
+        Surface::Raise,
+        130.0,
+        El::boxed(Surface::Sink, 96.0, El::Dot { color: GREEN, d: 90.0 })
+            .w(Len::Px(192.0))
+            .h(Len::Px(192.0))
+            .main(qui::Main::Center)
+            .cross(Cross::Center),
+    )
+    .w(Len::Px(260.0))
+    .h(Len::Px(260.0))
+    .main(qui::Main::Center)
+    .cross(Cross::Center);
+    let heights = [18.0, 34.0, 56.0, 40.0, 22.0, 48.0, 30.0];
+    let mut bars = Vec::new();
+    for (i, h) in heights.iter().enumerate() {
+        if i > 0 {
+            bars.push(El::Space(10.0, 0.0));
+        }
+        let k = ((phase as usize + i) % 4) as f32;
+        let hh = (h * (0.6 + 0.2 * k)).clamp(12.0, 60.0);
+        bars.push(El::empty_box(Surface::Solid(INK3), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
+    }
+    let content = vec![
+        El::vfill(),
+        El::row(vec![El::fill(), ear, El::fill()]),
+        El::Space(0.0, 30.0),
+        El::row(vec![El::fill(), El::row(bars).w(Len::Fit).cross(Cross::End).h(Len::Px(60.0)), El::fill()]),
+        El::Space(0.0, 22.0),
+        El::text("说完停一下就行 · 按 C 取消", TextStyle::new(FS_BODY, INK2)).center(),
+        El::vfill(),
+    ];
+    right_column(h1("在听"), Some(status), content, landscape)
 }

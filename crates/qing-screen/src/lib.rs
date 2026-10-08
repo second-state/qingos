@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::{Page, Tab};
+pub use view::{Page, Sys, Tab};
 
 /// 形态：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,19 +41,26 @@ impl Form {
     }
 }
 
-/// 开屏要的东西。
+/// 开屏要的东西。开机一开始就开屏，画开机画面；别的等 [`Face::ready`]。
 pub struct Options {
     pub device: String,
     pub fonts: Vec<String>,
-    /// 底下那行：控制台地址、口令。
-    pub footer: String,
     pub form: Form,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
-    /// 账本、权限、记忆从这里读；没有就不画设置页的这几项。
-    pub store: Option<Arc<Store>>,
+}
+
+/// 开机做完之后才有的东西。
+#[derive(Default, Clone)]
+pub struct Ready {
+    /// 底下那行：控制台地址、口令。
+    pub footer: String,
     /// 设置页「系统」那几行：名字、值。
     pub info: Vec<(String, String)>,
+    /// 账本、权限、记忆从这里读；没有就不画设置页的这几项。
+    pub store: Option<Arc<Store>>,
+    /// 配对：控制台地址和口令。第一次开机时画在家上。
+    pub pair: Option<(String, String)>,
 }
 
 /// 屏上的一张卡：谁、什么时候。
@@ -94,6 +101,16 @@ pub(crate) struct View {
     pub muted: bool,
     /// 正按着的元素（按下去的样子）。
     pub pressed: Option<(u32, Instant)>,
+    /// 系统画面：开机、停下、升级、关机。有就盖住别的。
+    pub sys: Sys,
+    /// 开机的步骤：名字、做完没。
+    pub boot_steps: Vec<(String, bool)>,
+    pub offline: bool,
+    pub near_until: Option<Instant>,
+    /// 第一次开机（账本是空的）：家上画配对。
+    pub first_boot: bool,
+    pub info: Vec<(String, String)>,
+    pub pair: Option<(String, String)>,
 }
 
 impl Default for View {
@@ -118,6 +135,13 @@ impl Default for View {
             page: Page::System,
             muted: false,
             pressed: None,
+            sys: Sys::Booting,
+            boot_steps: vec![("内核".into(), true)],
+            offline: false,
+            near_until: None,
+            first_boot: false,
+            info: Vec::new(),
+            pair: None,
         }
     }
 }
@@ -126,6 +150,37 @@ pub struct Face {
     pub size: (u32, u32),
     pub mode: String,
     pub touch_devices: Vec<String>,
+    view: Arc<Mutex<View>>,
+    store: Arc<Mutex<Option<Arc<Store>>>>,
+}
+
+impl Face {
+    /// 开机的一步：做完了（done）或者正在做。同名的更新。
+    pub fn boot(&self, step: &str, done: bool) {
+        let mut v = self.view.lock().unwrap();
+        match v.boot_steps.iter_mut().find(|(s, _)| s == step) {
+            Some(s) => s.1 = done,
+            None => v.boot_steps.push((step.to_string(), done)),
+        }
+    }
+
+    /// 开机做完：有了控制台、账本，开始画家。
+    pub fn ready(&self, r: Ready) {
+        let first = r.store.as_ref().map(|s| s.recent(1).map(|e| e.is_empty()).unwrap_or(false)).unwrap_or(false);
+        *self.store.lock().unwrap() = r.store;
+        let mut v = self.view.lock().unwrap();
+        v.footer = r.footer;
+        v.info = r.info;
+        v.pair = r.pair;
+        v.first_boot = first;
+        if v.sys == Sys::Booting {
+            v.sys = Sys::None;
+        }
+    }
+
+    pub fn offline(&self, off: bool) {
+        self.view.lock().unwrap().offline = off;
+    }
 }
 
 /// 上一帧的可点区，和每个 id 对应的动作。
@@ -145,11 +200,9 @@ impl Face {
         if !q.text.has_fonts() {
             eprintln!("[screen] 没找到中文字体（{}），字会缺", opts.fonts.join(" / "));
         }
-        let view = Arc::new(Mutex::new(View {
-            footer: opts.footer.clone(),
-            ..Default::default()
-        }));
+        let view = Arc::new(Mutex::new(View::default()));
         let hits = Arc::new(Mutex::new(Hits::default()));
+        let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
@@ -159,7 +212,7 @@ impl Face {
             let view = view.clone();
             let hits = hits.clone();
             let bus2 = bus.clone();
-            let store = opts.store.clone();
+            let store = store.clone();
             std::thread::Builder::new()
                 .name("qing-gesture".into())
                 .spawn(move || {
@@ -174,7 +227,8 @@ impl Face {
                                 };
                                 if let Some((id, act)) = act {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
-                                    view::act(&mut v, act, &bus2, store.as_deref());
+                                    let st = store.lock().unwrap().clone();
+                                    view::act(&mut v, act, &bus2, st.as_deref());
                                 }
                             }
                             Gesture::LongPress(_, _) => {
@@ -213,8 +267,7 @@ impl Face {
             let view = view.clone();
             let hits = hits.clone();
             let front_secs = opts.front_secs;
-            let store = opts.store.clone();
-            let info = opts.info.clone();
+            let store = store.clone();
             let form = opts.form;
             let landscape = qui::kit::is_landscape(size.0, size.1);
             let mut screen = screen;
@@ -251,6 +304,9 @@ impl Face {
                             if v.pressed.map(|(_, t)| t < Instant::now()).unwrap_or(false) {
                                 v.pressed = None;
                             }
+                            if v.near_until.map(|t| t < Instant::now()).unwrap_or(false) {
+                                v.near_until = None;
+                            }
                         }
                         let v = view.lock().unwrap().clone();
                         let clock = chrono_clock();
@@ -258,11 +314,13 @@ impl Face {
                         if v.tab == Tab::Settings {
                             let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
                             if stale {
-                                data = view::PageData::load(store.as_deref(), &info);
+                                let st = store.lock().unwrap().clone();
+                                data = view::PageData::load(st.as_deref(), &v.info);
                                 data_at = Some(Instant::now());
                             }
                         }
-                        let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working));
+                        let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
+                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. });
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
@@ -313,6 +371,13 @@ impl Face {
                             }
                         }
                         Event::Mute(m) => v.muted = m,
+                        Event::Halt => v.sys = Sys::Halted,
+                        Event::Resume => {
+                            if v.sys == Sys::Halted {
+                                v.sys = Sys::None;
+                            }
+                        }
+                        Event::Reboot => v.sys = Sys::Off { reboot: true },
                         Event::Blink => v.blink_until = Some(Instant::now() + Duration::from_millis(200)),
                         Event::Say(t) => {
                             v.said = t;
@@ -361,9 +426,23 @@ impl Face {
                             v.note.clear();
                         }
                         Event::Wake(_) => v.heard.clear(),
-                        Event::Near(true) => v.note = "有人走近".into(),
+                        Event::Near(true) => v.near_until = Some(Instant::now() + Duration::from_secs(10)),
+                        Event::Notice { source, text } if source == "升级" => {
+                            if text.starts_with("升级没成") {
+                                v.sys = Sys::None;
+                                v.note = text;
+                            } else {
+                                let done = text.starts_with("升级写好了");
+                                v.sys = Sys::Upgrading { text, done };
+                            }
+                        }
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
-                        Event::Quit => break,
+                        Event::Quit => {
+                            if !matches!(v.sys, Sys::Off { .. }) {
+                                v.sys = Sys::Off { reboot: false };
+                            }
+                            break;
+                        }
                         _ => {}
                     }
                 }
@@ -374,6 +453,8 @@ impl Face {
             size,
             mode,
             touch_devices,
+            view,
+            store,
         })
     }
 }
@@ -427,6 +508,12 @@ fn same(a: &View, b: &View) -> bool {
         && a.tab == b.tab
         && a.page == b.page
         && a.muted == b.muted
+        && a.sys == b.sys
+        && a.boot_steps == b.boot_steps
+        && a.offline == b.offline
+        && a.near_until.is_some() == b.near_until.is_some()
+        && a.first_boot == b.first_boot
+        && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()
         && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)

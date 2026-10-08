@@ -113,11 +113,44 @@ async fn main() -> Result<()> {
         }
     }
 
+    let bus = Bus::new();
+    // 小屏先开：开机画面。有屏的设备才编进去、配置里又打开了，才有。
+    #[cfg(feature = "screen")]
+    let face = if cfg.screen.enabled {
+        let opts = qing_screen::Options {
+            device: cfg.screen.device.clone(),
+            fonts: cfg.screen.fonts.clone(),
+            form: qing_screen::Form::parse(&cfg.screen.form),
+            front_secs: cfg.screen.front_secs,
+        };
+        match qing_screen::Face::start(opts, bus.clone()) {
+            Ok(f) => Some(f),
+            Err(e) => {
+                println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+    #[cfg(not(feature = "screen"))]
+    let face: Option<()> = None;
+    #[cfg(feature = "screen")]
+    let boot = |step: &str, done: bool| {
+        if let Some(f) = &face {
+            f.boot(step, done);
+        }
+    };
+    #[cfg(not(feature = "screen"))]
+    let boot = |_: &str, _: bool| {};
+
     // 先联网：能力进程要靠它拿 DNS。
+    boot("联网", false);
     if cfg.net.dhcp {
         match qing_net::bring_up(Duration::from_secs(cfg.net.timeout_secs)).await {
             Ok(info) => {
                 println!("{DIM}联网：{info}{RESET}");
+                boot("联网", true);
                 // 设备没有电池供电的时钟：联上网先对时，之后每小时一次。
                 if !cfg.net.ntp.is_empty() {
                     let servers = cfg.net.ntp.clone();
@@ -146,6 +179,11 @@ async fn main() -> Result<()> {
             }
             Err(e) => {
                 println!("{DIM}没联上网：{e}（先离线跑）{RESET}");
+                boot("联网", true);
+                #[cfg(feature = "screen")]
+                if let Some(f) = &face {
+                    f.offline(true);
+                }
                 // 链路本地地址也值得报个名字：网线直连电脑也能开 http://qing.local/
                 if let Some(info) = qing_net::current() {
                     if !cfg.net.mdns.trim().is_empty()
@@ -162,10 +200,11 @@ async fn main() -> Result<()> {
         }
     }
 
-    let bus = Bus::new();
     // 记忆先开：控制台里改过的设置（选了哪个模型、能力的设置项）叠在配置上——
     // 能力进程的环境变量就从这里来，所以得在起它们之前。
+    boot("状态盘", false);
     let store = Arc::new(Store::open(&cfg.storage.path)?);
+    boot("状态盘", true);
     qing_console::overlay_settings(&mut cfg, &store);
     // 设备上：每个 app 一个进程，由我们起、我们隔离。开发机上没配就把样板放在这个进程里跑（再加 --app 的）。
     let mut registry = if builtin {
@@ -173,7 +212,9 @@ async fn main() -> Result<()> {
     } else {
         qing_core::Registry::new()
     };
+    boot("app", false);
     let procs = qing_mcp::connect_into(&mut registry, &cfg.capabilities, &bus).await?;
+    boot("app", true);
     let specs = registry.specs();
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
@@ -257,13 +298,11 @@ async fn main() -> Result<()> {
         None
     };
 
-    // 小屏：可选的脸。编译时带了 screen 特性、配置里又打开了，才有。
+    // 小屏：开机做完了，给它控制台、账本，开始画家。
     #[cfg(feature = "screen")]
-    let face = if cfg.screen.enabled {
+    if let Some(f) = &face {
         let footer = match &console {
-            Some(c) => {
-                format!("控制台 http://{}/  口令 {}", console_addr(c), c.code)
-            }
+            Some(c) => format!("控制台 http://{}/  口令 {}", console_addr(c), c.code),
             None => String::new(),
         };
         let mut info = vec![
@@ -276,27 +315,14 @@ async fn main() -> Result<()> {
         if let Some(c) = &console {
             info.push(("控制台".to_string(), format!("http://{}/ · 口令 {}", console_addr(c), c.code)));
         }
-        let opts = qing_screen::Options {
-            device: cfg.screen.device.clone(),
-            fonts: cfg.screen.fonts.clone(),
+        let pair = console.as_ref().map(|c| (format!("http://{}/", console_addr(c)), c.code.clone()));
+        f.ready(qing_screen::Ready {
             footer,
-            form: qing_screen::Form::parse(&cfg.screen.form),
-            front_secs: cfg.screen.front_secs,
-            store: Some(store.clone()),
             info,
-        };
-        match qing_screen::Face::start(opts, bus.clone()) {
-            Ok(f) => Some(f),
-            Err(e) => {
-                println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
-                None
-            }
-        }
-    } else {
-        None
-    };
-    #[cfg(not(feature = "screen"))]
-    let face: Option<()> = None;
+            store: Some(store.clone()),
+            pair,
+        });
+    }
 
     banner(
         &cfg,

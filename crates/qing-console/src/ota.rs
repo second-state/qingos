@@ -37,8 +37,15 @@ fn other_slot(slot: &str) -> String {
     }
 }
 
-/// 整个升级。返回该说给人听的话。
-pub async fn upgrade(url: &str) -> Result<String> {
+/// 整个升级。返回该说给人听的话。进度发到总线上（`Notice`，来源「升级」），屏上画。
+pub async fn upgrade(url: &str, bus: &qing_core::Bus) -> Result<String> {
+    let progress = |text: String| {
+        bus.emit(qing_core::Event::Notice {
+            source: "升级".into(),
+            text,
+        })
+    };
+    progress("取清单".into());
     let esp = Path::new(ESP);
     if !esp.join("loader/entries").is_dir() {
         bail!("没挂启动分区（{ESP}/loader/entries），这台机器不能这样升级");
@@ -78,7 +85,9 @@ pub async fn upgrade(url: &str) -> Result<String> {
     std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
 
     // 2. 一个一个拿，校验，写到另一个槽
-    for (name, want) in &files {
+    let total = files.len();
+    for (i, (name, want)) in files.iter().enumerate() {
+        progress(format!("下载 {name}（{} / {total}）", i + 1));
         let bytes = client
             .get(format!("{url}/{name}"))
             .send()
@@ -103,6 +112,7 @@ pub async fn upgrade(url: &str) -> Result<String> {
         std::fs::rename(&tmp, target_dir.join(name))?;
     }
 
+    progress(format!("写启动项，下次开机进槽 {other}"));
     // 3. 启动项：照着现在这个槽的写，路径和槽名换掉，带三次机会
     let entries = esp.join("loader/entries");
     let template = read_entry(&entries, &slot)

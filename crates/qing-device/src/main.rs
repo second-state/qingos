@@ -380,6 +380,11 @@ async fn main() -> Result<()> {
 
     let _ = mind.await;
     let _ = render.await;
+    // 有屏就让"正在关机"停一下再断电，人看得见。
+    #[cfg(feature = "screen")]
+    if face.is_some() {
+        tokio::time::sleep(Duration::from_millis(900)).await;
+    }
     if reboot.load(std::sync::atomic::Ordering::SeqCst) {
         std::process::exit(3);
     }

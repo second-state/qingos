@@ -25,19 +25,14 @@ say() { printf '%s\n' "$1" >&3; }
 tap() { python3 image/touch.py "$1" "$2" >/dev/null; }
 shot() { sleep "${2:-1.5}"; python3 image/shot.py "$SHOTS/$1.png"; }
 
-echo "== 等开机（看串口上出现小屏那一行）；开机画面能截到就截"
+echo "== 等开机（看串口上出现小屏那一行）；开机画面能截到就截几张"
+n=0
 for i in $(seq 480); do
   grep -q '小屏' "$LOG" 2>/dev/null && break
-  if [ -S "$OUT/monitor.sock" ] && grep -q 'qing-init' "$LOG" 2>/dev/null && [ ! -f "$SHOTS/00-boot.png" ]; then
-    python3 image/shot.py "$SHOTS/00-boot.png" >/dev/null 2>&1 || true
-    # 还是黑的就再截（深色像素太多说明屏还没亮）
-    python3 - "$SHOTS/00-boot.png" <<'PY' || rm -f "$SHOTS/00-boot.png"
-import sys
-from PIL import Image
-im = Image.open(sys.argv[1]).convert("L")
-dark = sum(1 for p in im.getdata() if p < 60)
-sys.exit(0 if dark < im.width * im.height // 2 else 1)
-PY
+  if [ -S "$OUT/monitor.sock" ] && grep -q 'qing-init' "$LOG" 2>/dev/null && [ "$n" -lt 4 ]; then
+    n=$((n+1))
+    python3 image/shot.py "$SHOTS/00-boot-$n.png" >/dev/null 2>&1 || true
+    sleep 0.4
   fi
   sleep 0.25
   [ "$i" = 480 ] && { echo "开机超时，串口记录："; tail -20 "$LOG"; exit 1; }
@@ -88,10 +83,10 @@ echo "== 全部停下（控制台）"
 curl -s -o /dev/null -X POST -H "X-Qing-Code: $CODE" "$CON/api/halt" || true
 shot 12-halted 2
 echo "== 按一下继续"
-tap 815 445
+tap 815 482
 shot 13-resumed 2
 echo "== 关机"
 say '/quit'
-shot 14-off 0.4
+shot 14-off 0.3
 echo "== 完。图在 $SHOTS/"
 ls "$SHOTS"

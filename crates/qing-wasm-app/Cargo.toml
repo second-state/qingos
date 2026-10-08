@@ -1,0 +1,14 @@
+[package]
+name = "qing-wasm-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "qing · 写 wasm app 的框架：和 qing-app 一样的声明和能力，编成一个 .wasm，由运行时进程隔离着跑"
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+qing-types = { path = "../qing-types" }
+serde_json.workspace = true
+anyhow.workspace = true

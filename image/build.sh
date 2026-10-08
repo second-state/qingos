@@ -25,7 +25,7 @@ ROOT=$OUT/rootfs
 # app：apps/<name>/ 里有 Cargo.toml 的是自己的二进制（agenda），没有的共用 qing-cap（七个样板）。
 APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
 PKGS="-p qing-init -p qing-device -p qing-caps -p qing-audio"
-for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && PKGS="$PKGS -p $a"; done
+for a in $APPS; do [ -f "apps/$a/Cargo.toml" ] && ! grep -q '\.cwasm' "apps/$a/app.toml" && PKGS="$PKGS -p $a"; done
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
@@ -40,10 +40,24 @@ cp "$TDIR/$TARGET/release/qing-init" "$ROOT/init"
 cp "$TDIR/$TARGET/release/qing"      "$ROOT/bin/qing"
 cp "$TDIR/$TARGET/release/qing-cap"  "$ROOT/bin/qing-cap"
 # 出厂的 app：/apps/<name>/{app.toml,bin/<name>}。运行时开机扫这个目录（docs/APP.md）。
+# wasm 的 app（清单里 command 是 bin/<x>.cwasm）：编成 wasm32，再用 qing-wasm-compile 编成目标机的本机码。
+WASM_APPS=$(for a in $APPS; do grep -q '\.cwasm' "apps/$a/app.toml" && echo "$a"; done; true)
+if [ -n "$WASM_APPS" ]; then
+  echo "== wasm 的 app：$WASM_APPS"
+  cargo build --release --quiet -p qing-mcp --features wasm-compile --bin qing-wasm-compile
+  for a in $WASM_APPS; do
+    PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
+    cargo build --release --quiet --target wasm32-unknown-unknown -p "$PKG"
+  done
+fi
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"
-  if [ -f "apps/$a/Cargo.toml" ]; then
+  if echo "$WASM_APPS" | grep -qx "$a"; then
+    PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
+    OUTW=$(sed -n 's/^command *= *"\(.*\)"/\1/p' "apps/$a/app.toml")
+    "$TDIR/release/qing-wasm-compile" "$TDIR/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
+  elif [ -f "apps/$a/Cargo.toml" ]; then
     cp "$TDIR/$TARGET/release/$a" "$ROOT/apps/$a/bin/$a"
   else
     ln -sf /bin/qing-cap "$ROOT/apps/$a/bin/$a"

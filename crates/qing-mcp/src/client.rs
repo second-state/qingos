@@ -22,6 +22,16 @@ pub struct McpProcess {
     pub isolated: bool,
     /// 清单里要了网络。要网的 app 没有「本地」档：它的动作可能出门。
     pub network: bool,
+    kind: Kind,
+}
+
+/// 两种 app：自己一个进程（stdio 上说 MCP），或者一个 wasm 模块（运行时进程）。
+enum Kind {
+    Process(Box<Proc>),
+    Wasm(Arc<crate::wasm::WasmApp>),
+}
+
+struct Proc {
     _child: Child,
     stdin: tokio::sync::Mutex<ChildStdin>,
     pending: Mutex<HashMap<u64, oneshot::Sender<Result<Value>>>>,
@@ -32,6 +42,20 @@ impl McpProcess {
     pub async fn spawn(spec: &CapProcess, uid: u32, bus: Bus) -> Result<Arc<Self>> {
         // app 自己的数据放这：状态盘上 /var/qing/data/<name>，只有它那个用户能写（docs/APP.md「存数据」）。
         let data_dir = app_data_dir(&spec.name, uid);
+        // wasm 的 app：不起进程，装成 wasm app。
+        if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.memory_mb, data_dir.clone().map(Into::into), bus.clone())?;
+            let me = Arc::new(McpProcess {
+                name: spec.name.clone(),
+                pid: std::process::id(),
+                isolated: true,
+                network: spec.network,
+                kind: Kind::Wasm(app),
+            });
+            Self::forward_events(&me, spec, &bus);
+            me.request("initialize", json!({ "protocolVersion": crate::server::PROTOCOL })).await?;
+            return Ok(me);
+        }
         let mut extra_env: Vec<(String, String)> = spec
             .env
             .iter()
@@ -69,12 +93,32 @@ impl McpProcess {
             pid,
             isolated,
             network: spec.network,
-            _child: child,
-            stdin: tokio::sync::Mutex::new(stdin),
-            pending: Mutex::new(HashMap::new()),
-            next_id: AtomicU64::new(1),
+            kind: Kind::Process(Box::new(Proc {
+                _child: child,
+                stdin: tokio::sync::Mutex::new(stdin),
+                pending: Mutex::new(HashMap::new()),
+                next_id: AtomicU64::new(1),
+            })),
         });
         tokio::spawn(reader(me.clone(), stdout, bus.clone()));
+        Self::forward_events(&me, spec, &bus);
+
+        me.request(
+            "initialize",
+            json!({
+                "protocolVersion": crate::server::PROTOCOL,
+                "capabilities": {},
+                "clientInfo": { "name": "qing", "version": env!("CARGO_PKG_VERSION") }
+            }),
+        )
+        .await
+        .with_context(|| format!("{} 不说 MCP", spec.name))?;
+        me.notify("notifications/initialized", json!({})).await?;
+        Ok(me)
+    }
+
+    /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
+    fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
         // 它自己的卡上的动作，不用订阅也转给它。
         {
             let me2 = me.clone();
@@ -137,19 +181,6 @@ impl McpProcess {
                 }
             });
         }
-
-        me.request(
-            "initialize",
-            json!({
-                "protocolVersion": crate::server::PROTOCOL,
-                "capabilities": {},
-                "clientInfo": { "name": "qing", "version": env!("CARGO_PKG_VERSION") }
-            }),
-        )
-        .await
-        .with_context(|| format!("{} 不说 MCP", spec.name))?;
-        me.notify("notifications/initialized", json!({})).await?;
-        Ok(me)
     }
 
     /// 这个进程提供的工具，已经包成本地能力。
@@ -163,30 +194,49 @@ impl McpProcess {
     }
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending.lock().unwrap().insert(id, tx);
-        self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
-            .await?;
-        match tokio::time::timeout(Duration::from_secs(30), rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => bail!("能力进程 {} 退出了", self.name),
-            Err(_) => {
-                self.pending.lock().unwrap().remove(&id);
-                bail!("能力进程 {} 没回应", self.name)
+        match &self.kind {
+            Kind::Wasm(app) => {
+                // wasm 里是同步的，放到阻塞线程上跑，别占住运行时的线程。
+                let app = app.clone();
+                let method = method.to_string();
+                tokio::task::spawn_blocking(move || app.request(&method, params)).await?
+            }
+            Kind::Process(p) => {
+                let (pending, next_id) = (&p.pending, &p.next_id);
+                let id = next_id.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = oneshot::channel();
+                pending.lock().unwrap().insert(id, tx);
+                self.write(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }))
+                    .await?;
+                match tokio::time::timeout(Duration::from_secs(30), rx).await {
+                    Ok(Ok(r)) => r,
+                    Ok(Err(_)) => bail!("能力进程 {} 退出了", self.name),
+                    Err(_) => {
+                        pending.lock().unwrap().remove(&id);
+                        bail!("能力进程 {} 没回应", self.name)
+                    }
+                }
             }
         }
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
-        self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
-            .await
+        match &self.kind {
+            Kind::Wasm(_) => self.request(method, params).await.map(|_| ()),
+            Kind::Process(_) => {
+                self.write(json!({ "jsonrpc": "2.0", "method": method, "params": params }))
+                    .await
+            }
+        }
     }
 
     async fn write(&self, msg: Value) -> Result<()> {
+        let Kind::Process(p) = &self.kind else {
+            bail!("不是进程");
+        };
         let mut line = msg.to_string();
         line.push('\n');
-        let mut stdin = self.stdin.lock().await;
+        let mut stdin = p.stdin.lock().await;
         stdin.write_all(line.as_bytes()).await?;
         stdin.flush().await?;
         Ok(())
@@ -199,8 +249,11 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
         let Ok(msg) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        let Kind::Process(p) = &me.kind else {
+            return;
+        };
         if let Some(id) = msg["id"].as_u64() {
-            if let Some(tx) = me.pending.lock().unwrap().remove(&id) {
+            if let Some(tx) = p.pending.lock().unwrap().remove(&id) {
                 let r = if let Some(err) = msg.get("error") {
                     Err(anyhow!("{}", err["message"].as_str().unwrap_or("错误")))
                 } else {
@@ -221,7 +274,10 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
         }
     }
     // 进程没了：等着的都告诉一声。
-    let pending: Vec<_> = me.pending.lock().unwrap().drain().collect();
+    let Kind::Process(p) = &me.kind else {
+        return;
+    };
+    let pending: Vec<_> = p.pending.lock().unwrap().drain().collect();
     for (_, tx) in pending {
         let _ = tx.send(Err(anyhow!("能力进程 {} 退出了", me.name)));
     }

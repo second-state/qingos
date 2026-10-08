@@ -15,7 +15,10 @@
 pub mod apps;
 pub mod bus;
 pub mod capability;
-pub mod card;
+/// 卡：定义在 qing-types 里，这里原样导出。
+pub mod card {
+    pub use qing_types::card::*;
+}
 pub mod config;
 pub mod guard;
 pub mod intent;
@@ -25,7 +28,10 @@ pub mod model;
 pub mod presence;
 pub mod runtime;
 pub mod store;
-pub mod types;
+/// 纯数据类型：定义在 qing-types 里，这里原样导出。
+pub mod types {
+    pub use qing_types::types::*;
+}
 
 pub use bus::{Bus, Event};
 pub use capability::{Capability, Effect, Outcome, Registry};

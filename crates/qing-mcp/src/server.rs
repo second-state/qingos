@@ -1,7 +1,7 @@
 //! 能力进程这头：把一个登记簿挂到 stdio 上。
 
 use anyhow::{anyhow, Result};
-use qing_core::{Bus, Event, Registry, Risk, ToolSpec};
+use qing_core::{Bus, Event, Registry, ToolSpec};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Stdout};
@@ -142,21 +142,9 @@ fn event_from_json(p: &Value) -> Option<Event> {
     })
 }
 
-/// MCP 的 tool 定义；我们自己的几样（风险档、预览、意图、设置项、简报）放在 `_meta.qing` 里。
+/// MCP 的 tool 定义。
 pub fn tool_json(spec: &ToolSpec) -> Value {
-    json!({
-        "name": spec.name,
-        "description": spec.description,
-        "inputSchema": spec.parameters,
-        "annotations": {
-            "destructiveHint": spec.risk == Risk::Irreversible,
-            "openWorldHint": spec.risk != Risk::Local
-        },
-        "_meta": { "qing": {
-            "risk": spec.risk, "preview": spec.preview,
-            "intents": spec.intents, "settings": spec.settings, "briefing": spec.briefing,
-        } }
-    })
+    spec.to_mcp_json()
 }
 
 async fn send(out: &Mutex<Stdout>, msg: &Value) {

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
 use std::fmt;
 
 /// 主体：人和 agent 都是主体。账本和权限都挂在主体上。
@@ -259,4 +260,23 @@ pub enum Button {
     A,
     B,
     C,
+}
+
+impl ToolSpec {
+    /// MCP 的 tool 定义；我们自己的几样（风险档、预览、意图、设置项、简报）放在 `_meta.qing` 里。
+    pub fn to_mcp_json(&self) -> Value {
+        json!({
+            "name": self.name,
+            "description": self.description,
+            "inputSchema": self.parameters,
+            "annotations": {
+                "destructiveHint": self.risk == Risk::Irreversible,
+                "openWorldHint": self.risk != Risk::Local
+            },
+            "_meta": { "qing": {
+                "risk": self.risk, "preview": self.preview,
+                "intents": self.intents, "settings": self.settings, "briefing": self.briefing,
+            } }
+        })
+    }
 }

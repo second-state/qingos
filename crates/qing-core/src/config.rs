@@ -134,6 +134,26 @@ impl AppManifest {
     }
 }
 
+#[cfg(test)]
+mod app_scan_tests {
+    use super::*;
+
+    /// 仓库里 apps/list 和 apps/list-wasm 同名：编了 wasm 版就用它，没编就跳过它、用原生的。
+    #[test]
+    fn later_dir_overrides_and_unbuilt_is_skipped() {
+        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+        let mut cfg = Config::default();
+        cfg.apps_dirs = vec![apps.to_string_lossy().into_owned()];
+        let notes = cfg.resolve_apps();
+        let list = cfg.capabilities.iter().find(|c| c.name == "list").expect("有清单 app");
+        if apps.join("list-wasm/bin/list.cwasm").is_file() {
+            assert!(list.command.ends_with("list.cwasm"), "编了 wasm 版就该用它：{}", list.command);
+        } else {
+            assert!(notes.iter().any(|n| n.contains("list-wasm") && n.contains("跳过")), "{notes:?}");
+        }
+    }
+}
+
 impl Config {
     /// 把 `[[app]]` 和 `apps_dirs` 里找到的 app 都变成能力进程，接在 `[[capability]]` 后面；
     /// 随 app 来的 agent 接在 `[[agent]]` 后面。同名的后来的覆盖先来的（后装的盖出厂的）。
@@ -175,7 +195,13 @@ impl Config {
                         self.agents.retain(|x| x.name != a.name);
                         self.agents.push(a);
                     }
-                    found.push((m.app.name.clone(), m.process(&dir)));
+                    let p = m.process(&dir);
+                    // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
+                    if !std::path::Path::new(&p.command).is_file() {
+                        notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
+                        continue;
+                    }
+                    found.push((m.app.name.clone(), p));
                 }
                 Err(e) => notes.push(format!("{}：{e:#}", dir.display())),
             }

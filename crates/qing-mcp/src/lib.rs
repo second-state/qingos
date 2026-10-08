@@ -11,6 +11,7 @@ pub mod client;
 pub mod isolate;
 pub mod audio;
 pub mod server;
+pub mod wasm;
 
 pub use client::{connect_all, connect_into, McpProcess, RemoteCapability};
 pub use audio::AudioProcess;

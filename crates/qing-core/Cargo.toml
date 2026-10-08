@@ -6,6 +6,7 @@ publish.workspace = true
 description = "qing · 系统本体：事件总线、大脑、守门人、账本、记忆、表情"
 
 [dependencies]
+qing-types = { path = "../qing-types" }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

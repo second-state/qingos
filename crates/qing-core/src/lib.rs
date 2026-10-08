@@ -12,6 +12,7 @@
 //!
 //! 它们之间只靠 [`Bus`] 上的 [`Event`] 说话。
 
+pub mod apps;
 pub mod bus;
 pub mod capability;
 pub mod card;

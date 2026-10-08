@@ -61,6 +61,8 @@ pub struct Ready {
     pub store: Option<Arc<Store>>,
     /// 配对：控制台地址和口令。第一次开机时画在家上。
     pub pair: Option<(String, String)>,
+    /// 在跑的 app 进程名。
+    pub running: Vec<String>,
 }
 
 /// 屏上的一张卡：谁、什么时候。
@@ -111,6 +113,7 @@ pub(crate) struct View {
     pub first_boot: bool,
     pub info: Vec<(String, String)>,
     pub pair: Option<(String, String)>,
+    pub running: Vec<String>,
 }
 
 impl Default for View {
@@ -142,6 +145,7 @@ impl Default for View {
             first_boot: false,
             info: Vec::new(),
             pair: None,
+            running: Vec::new(),
         }
     }
 }
@@ -172,6 +176,7 @@ impl Face {
         v.footer = r.footer;
         v.info = r.info;
         v.pair = r.pair;
+        v.running = r.running;
         v.first_boot = first;
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
@@ -315,7 +320,7 @@ impl Face {
                             let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
                             if stale {
                                 let st = store.lock().unwrap().clone();
-                                data = view::PageData::load(st.as_deref(), &v.info);
+                                data = view::PageData::load(st.as_deref(), &v.info, &v.running);
                                 data_at = Some(Instant::now());
                             }
                         }

@@ -16,10 +16,11 @@ pub async fn run(args: &[String]) -> Result<()> {
         }
         Some("install") => install(Path::new(
             args.get(1)
-                .ok_or_else(|| anyhow!("qing app install <目录>"))?,
+                .ok_or_else(|| anyhow!("qing app install <目录或 .tar.gz>"))?,
         )),
+        Some("pack") => pack(Path::new(args.get(1).ok_or_else(|| anyhow!("qing app pack <目录>"))?)),
         Some("new") => new_app(args.get(1).ok_or_else(|| anyhow!("qing app new <名字>"))?),
-        _ => bail!("qing app new <名字> | qing app check <目录> | qing app install <目录>"),
+        _ => bail!("qing app new <名字> | qing app check <目录> | qing app pack <目录> | qing app install <目录或 .tar.gz>"),
     }
 }
 
@@ -292,36 +293,34 @@ fn new_app(name: &str) -> Result<()> {
 
 /// 拷进设备的 app 目录（第一版：目录对目录）。下次开机起。
 fn install(src: &Path) -> Result<()> {
-    let m = AppManifest::load(src)?;
-    let dest_root = ["/var/qing/apps", "/apps"]
-        .iter()
-        .map(PathBuf::from)
-        .find(|d| d.is_dir() || std::fs::create_dir_all(d).is_ok())
-        .ok_or_else(|| anyhow!("没有能写的 app 目录（/var/qing/apps）"))?;
-    let dest = dest_root.join(&m.app.name);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).with_context(|| format!("清不掉旧的 {}", dest.display()))?;
-    }
-    copy_dir(src, &dest)?;
-    println!("装好了：{}（下次开机起）", dest.display());
+    let dirs = qing_core::apps::AppDirs::default();
+    let staged = if src.is_dir() {
+        qing_core::apps::stage_dir(&dirs, src)?
+    } else {
+        let bytes = std::fs::read(src).with_context(|| format!("读不了 {}", src.display()))?;
+        qing_core::apps::stage_tgz(&dirs, &bytes)?
+    };
+    let a = &staged.app;
+    println!(
+        "{} {} v{}  网络 {}  事件 {:?}  人格 {:?}",
+        a.name,
+        a.title,
+        a.version,
+        if a.network { "有" } else { "无" },
+        a.events,
+        a.agents
+    );
+    let it = qing_core::apps::commit(&dirs, &staged.id)?;
+    println!("装好了：{}（下次开机起）", it.dir);
     Ok(())
 }
 
-fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let to = dst.join(e.file_name());
-        let ty = e.file_type()?;
-        if ty.is_dir() {
-            // target/ 这种编译产物不拷
-            if e.file_name() == "target" {
-                continue;
-            }
-            copy_dir(&e.path(), &to)?;
-        } else {
-            std::fs::copy(e.path(), &to)?;
-        }
-    }
+/// 打包成 .tar.gz，放在当前目录：<name>-<version>.tar.gz。发给设备用控制台装。
+fn pack(dir: &Path) -> Result<()> {
+    let m = AppManifest::load(dir)?;
+    let bytes = qing_core::apps::pack(dir)?;
+    let out = format!("{}-{}.tar.gz", m.app.name, m.app.version);
+    std::fs::write(&out, &bytes)?;
+    println!("打好了：{out}（{} KB）", bytes.len() / 1024);
     Ok(())
 }

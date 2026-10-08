@@ -14,11 +14,14 @@ LOG=$OUT/tour.log
 FIFO=$OUT/tour.fifo
 rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
 
+# 假服务端（家庭时光屏的子女那头）：虚拟机里通过 10.0.2.2 访问。
+python3 image/fakeweb.py 8768 > /dev/null 2>&1 & WEB=$!
+export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:8768"
 # 开机。stdin 是 fifo，我们往里写就是在串口上打字。
 ( image/run.sh < "$FIFO" > "$LOG" 2>&1 ) &
 QEMU=$!
 exec 3> "$FIFO"
-cleanup() { printf '/quit\n' >&3 2>/dev/null || true; sleep 2; kill $QEMU 2>/dev/null || true; exec 3>&- || true; rm -f "$FIFO"; }
+cleanup() { printf '/quit\n' >&3 2>/dev/null || true; sleep 2; kill $QEMU $WEB 2>/dev/null || true; exec 3>&- || true; rm -f "$FIFO"; }
 trap cleanup EXIT
 
 say() { printf '%s\n' "$1" >&3; }
@@ -85,6 +88,28 @@ shot 12-halted 2
 echo "== 按一下继续"
 tap 815 482
 shot 13-resumed 2
+echo "== 家庭时光屏：同步（远端，问一次，按 B）"
+say '同步一下'
+sleep 3
+tap 815 700
+shot 15-family-sync 3
+echo "== 家：照片和今天的清单（第一个 tick 之后）"
+tap 194 558
+for i in $(seq 90); do grep -q '同步好了\|家里的照片' "$LOG" 2>/dev/null && break; sleep 1; done
+sleep 65
+shot 16-family-home 1
+echo "== 到点：提醒卡（等下一条到点）"
+for i in $(seq 150); do grep -q '该吃降压药了' "$LOG" 2>/dev/null && break; sleep 1; done
+tap 194 643
+shot 17-family-reminder 2
+echo "== 屏上点「已完成」"
+say '已完成'
+shot 18-family-done 3
+echo "== 设置：app 页"
+tap 194 727
+tap 1158 70
+sleep 1
+shot 19-apps 2
 echo "== 关机"
 say '/quit'
 shot 14-off 0.3

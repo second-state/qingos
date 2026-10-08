@@ -417,6 +417,65 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Notice { source, text });
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("GET", "/api/apps") => {
+            let dirs = qing_core::apps::AppDirs::default();
+            let running: Vec<&str> = inner.deps.procs.iter().map(|p| p.name.as_str()).collect();
+            let list: Vec<Value> = qing_core::apps::installed(&dirs)
+                .into_iter()
+                .map(|a| {
+                    let on = running.contains(&a.name.as_str());
+                    let mut v = serde_json::to_value(&a).unwrap_or(Value::Null);
+                    v["running"] = json!(on);
+                    v
+                })
+                .collect();
+            Response::json(json!(list)).write(&mut sock).await
+        }
+        ("POST", "/api/apps/stage") => {
+            // 装一个 app，第一步：从网址拿包，解开、校验，给人看清单。人点头了再 /api/apps/install。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let url = body["url"].as_str().map(str::trim).unwrap_or("");
+            if url.is_empty() {
+                return Response::json(json!({"ok":false,"error":"要 url"})).status(400).write(&mut sock).await;
+            }
+            let r = async {
+                let bytes = qing_net::http_client()?.get(url).send().await?.error_for_status()?.bytes().await?;
+                qing_core::apps::stage_tgz(&qing_core::apps::AppDirs::default(), &bytes)
+            }
+            .await;
+            let r = match r {
+                Ok(s) => json!({"ok":true,"stage":s.id,"app":s.app}),
+                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/apps/install") => {
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let stage = body["stage"].as_str().unwrap_or("");
+            let dirs = qing_core::apps::AppDirs::default();
+            let r = if body["cancel"].as_bool().unwrap_or(false) {
+                qing_core::apps::discard(&dirs, stage);
+                json!({"ok":true})
+            } else {
+                match qing_core::apps::commit(&dirs, stage) {
+                    Ok(a) => {
+                        inner.deps.presence_say(&format!("装好了{}，重启后起。", a.title));
+                        json!({"ok":true,"app":a})
+                    }
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/apps/uninstall") => {
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let name = body["name"].as_str().unwrap_or("");
+            let r = match qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), name) {
+                Ok(()) => json!({"ok":true}),
+                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/ota") => {
             // 升级：从网址拿新系统写进另一个槽。慢（下载几十 MB），做完再回。
             let body: Value = req.json().unwrap_or(Value::Null);

@@ -115,6 +115,17 @@ th { color: var(--dim); font-weight: 600; }
     <div class="meta" id="modelUsage" style="margin-top:8px"></div>
   </div>
 
+  <h2>app</h2>
+  <div class="card">
+    <div id="apps"><div class="hint">还没扫到</div></div>
+    <div class="row" style="margin-top:8px">
+      <input id="appUrl" type="text" placeholder="app 包的网址（.tar.gz，qing app pack 打的）">
+      <button id="appStageBtn">装</button>
+    </div>
+    <div id="appStage" hidden class="setgrp"></div>
+    <div class="hint">装和卸都是下次开机生效。出厂的卸不掉。</div>
+  </div>
+
   <h2>app 设置</h2>
   <div class="card">
     <div id="settings"><div class="hint">装着的能力没有要设的</div></div>
@@ -280,6 +291,28 @@ async function loadUsage() {
   const today = u.today.length ? u.today.map(t => `${t.principal} 走 ${t.backend}：${t.calls} 次，进 ${t.input} 出 ${t.output} token${t.left_device ? '，出门 ' + t.left_device + ' 次' : ''}`).join('<br>') : '今天还没用过模型';
   $('#modelUsage').innerHTML = `后端：${esc(backs)}<br>角色：${esc(roles)}<br>${today}`;
 }
+async function loadApps() {
+  const list = await api('/api/apps');
+  if (!list.length) { $('#apps').innerHTML = '<div class="hint">一个 app 都没装</div>'; return; }
+  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  $('#apps').querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
+    if (!confirm('卸掉 ' + b.dataset.un + '？下次开机就没它了。')) return;
+    const r = await api('/api/apps/uninstall', {name: b.dataset.un});
+    if (!r.ok) alert(r.error); loadApps();
+  });
+}
+$('#appStageBtn').onclick = async () => {
+  const url = $('#appUrl').value.trim(); if (!url) return;
+  $('#appStage').hidden = false; $('#appStage').innerHTML = '<div class="meta">在拿包…</div>';
+  const r = await api('/api/apps/stage', {url});
+  if (!r.ok) { $('#appStage').innerHTML = '<div class="meta">没拿到：' + esc(r.error) + '</div>'; return; }
+  const a = r.app;
+  $('#appStage').innerHTML = `<h3>${esc(a.title)} <span class="meta">${esc(a.name)} v${esc(a.version)}</span></h3><div class="meta">${esc(a.description)}</div>` +
+    `<div class="meta">它要：${a.network ? '联网' : '不联网'}${a.events.length ? '；收系统事件 ' + a.events.join('、') : ''}${a.agents.length ? '；带人格 ' + a.agents.join('、') : ''}</div>` +
+    `<div class="row"><button id="appOk">装上</button><button id="appNo">不装</button></div>`;
+  $('#appOk').onclick = async () => { const x = await api('/api/apps/install', {stage: r.stage}); $('#appStage').innerHTML = x.ok ? '<div class="meta">装好了，重启后起。</div>' : '<div class="meta">没装成：' + esc(x.error) + '</div>'; loadApps(); };
+  $('#appNo').onclick = async () => { await api('/api/apps/install', {stage: r.stage, cancel: true}); $('#appStage').hidden = true; };
+};
 async function loadSettings() {
   const groups = await api('/api/settings');
   if (!groups.length) return;
@@ -336,7 +369,7 @@ function listen() {
 }
 
 async function boot() {
-  try { await loadState(); await loadUsage(); await loadSettings(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
+  try { await loadState(); await loadUsage(); await loadApps(); await loadSettings(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
   catch (e) { /* 401 已经弹了配对框 */ }
 }
 boot();

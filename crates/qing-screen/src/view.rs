@@ -37,6 +37,7 @@ pub enum Page {
     Perms,
     Ledger,
     Memory,
+    Apps,
 }
 
 /// 点了一个元素之后做什么。
@@ -53,6 +54,8 @@ pub enum Act {
     Mute(bool),
     /// 停下之后按一下继续。
     Resume,
+    /// 卸一个后装的 app。下次开机生效。
+    Uninstall(String),
 }
 
 pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
@@ -96,6 +99,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::Mute(on) => bus.emit(Event::Mute(on)),
         Act::Resume => bus.emit(Event::Resume),
+        Act::Uninstall(name) => {
+            if let Err(e) = qing_core::apps::uninstall(&qing_core::apps::AppDirs::default(), &name) {
+                eprintln!("[screen] 卸 {name}：{e:#}");
+            }
+        }
     }
 }
 
@@ -106,14 +114,35 @@ pub struct PageData {
     pub ledger: Vec<(String, String, String)>,
     pub grants: Vec<(i64, String, String, bool)>,
     pub facts: Vec<(i64, String, String, String)>,
+    /// 装着的 app：名字、标题、一行说明、能不能卸。
+    pub apps: Vec<(String, String, String, bool)>,
 }
 
 impl PageData {
-    pub fn load(store: Option<&Store>, info: &[(String, String)]) -> PageData {
+    pub fn load(store: Option<&Store>, info: &[(String, String)], running: &[String]) -> PageData {
         let mut d = PageData {
             info: info.to_vec(),
             ..Default::default()
         };
+        d.apps = qing_core::apps::installed(&qing_core::apps::AppDirs::default())
+            .into_iter()
+            .map(|a| {
+                let on = running.contains(&a.name);
+                let mut meta = vec![
+                    format!("v{}", a.version),
+                    if a.factory { "出厂".to_string() } else { "后装".to_string() },
+                    if on { "在跑".to_string() } else { "没跑".to_string() },
+                    if a.network { "有网".to_string() } else { "无网".to_string() },
+                ];
+                if !a.events.is_empty() {
+                    meta.push(format!("收 {}", a.events.join("、")));
+                }
+                if !a.agents.is_empty() {
+                    meta.push(format!("人格 {}", a.agents.join("、")));
+                }
+                (a.name.clone(), a.title.clone(), meta.join(" · "), !a.factory)
+            })
+            .collect();
         let Some(s) = store else { return d };
         if let Ok(rows) = s.recent(30) {
             d.ledger = rows
@@ -332,6 +361,12 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(El::Space(0.0, 26.0));
     }
     for p in v.pinned.iter().rev().take(3) {
+        // 清单常驻卡整张画：条目能点。
+        if matches!(p.card.body, CardBody::List { .. }) {
+            content.push(card_el(&p.card, &p.when, b, true));
+            content.push(El::Space(0.0, 26.0));
+            continue;
+        }
         if let CardBody::Image { mime, data, caption, .. } = &p.card.body {
             if let Some(img) = decode_image(mime, data) {
                 let mut col = vec![El::Image { img: Arc::new(img), h: 300.0, radius: RADIUS_S, w: Len::Fill(1.0) }];
@@ -355,7 +390,6 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     if !v.footer.is_empty() {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
     }
-    let _ = b;
     right_column(h1("今天"), Some(status), content, landscape)
 }
 
@@ -590,17 +624,20 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
             (b.id(Act::Page(Page::Perms)), "权限"),
             (b.id(Act::Page(Page::Ledger)), "账本"),
             (b.id(Act::Page(Page::Memory)), "记住的事"),
+            (b.id(Act::Page(Page::Apps)), "app"),
         ],
         match v.page {
             Page::System => 1,
             Page::Perms => 2,
             Page::Ledger => 3,
             Page::Memory => 4,
+            Page::Apps => 5,
         } + b.next
-            - 5,
+            - 6,
     );
     let _ = status;
     let (title, rows): (&str, Vec<El>) = match v.page {
+        Page::Apps => ("app", vec![]),
         Page::System => {
             let mut rows: Vec<El> = d
                 .info
@@ -680,6 +717,33 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                     .collect()
             },
         ),
+    };
+    let (title, rows) = if v.page == Page::Apps {
+        (
+            "app",
+            if d.apps.is_empty() {
+                vec![El::text("一个 app 都没装。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.apps
+                    .iter()
+                    .map(|(name, title, m, removable)| {
+                        let right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
+                        list_row(
+                            El::row(vec![
+                                El::text(title.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                                El::Space(14.0, 0.0),
+                                mono(name, FS_META, INK2),
+                            ])
+                            .w(Len::Fit),
+                            Some(meta(m.clone())),
+                            right,
+                        )
+                    })
+                    .collect()
+            },
+        )
+    } else {
+        (title, rows)
     };
     let total = rows.len();
     let start = v.list_scroll.min(total.saturating_sub(1));

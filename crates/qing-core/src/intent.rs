@@ -67,20 +67,25 @@ pub fn check_pattern(p: &str) -> Result<(), String> {
     }
     let mut prev_slot = false;
     let mut lits = 0;
+    let mut prev_word = false;
     for piece in &pieces {
         match piece {
             Piece::Lit(_) => {
                 lits += 1;
                 prev_slot = false;
+                prev_word = false;
             }
             Piece::Slot { name, kind } => {
                 if !["percent", "number", "duration", "word", "text"].contains(&kind.as_str()) {
                     return Err(format!("槽 {{{name}:{kind}}} 的类型不认识（percent / number / duration / word / text）"));
                 }
-                if prev_slot {
-                    return Err(format!("槽 {{{name}}} 前面紧挨着另一个槽，中间要有字面"));
+                // 两个槽挨着，只有「词 + 数」能分开：词到第一个数字为止（"提醒妈妈八点吃药"）。
+                let numeric = ["percent", "number", "duration"].contains(&kind.as_str());
+                if prev_slot && !(prev_word && numeric) {
+                    return Err(format!("槽 {{{name}}} 前面紧挨着另一个槽，中间要有字面（只有词后面能直接跟数）"));
                 }
                 prev_slot = true;
+                prev_word = kind == "word";
             }
         }
     }
@@ -144,9 +149,16 @@ fn match_intent(t: &str, intent: &Intent) -> Option<(Value, usize)> {
                 i += 1;
             }
             Piece::Slot { name, kind } => {
-                // 槽到下一段字面为止；没有下一段就到结尾。
+                // 槽到下一段字面为止；没有下一段就到结尾。词后面紧跟数：词到第一个数字为止。
                 let end = match pieces.get(i + 1) {
                     Some(Piece::Lit(next)) => pos + t[pos..].find(next.as_str())?,
+                    Some(Piece::Slot { kind: k2, .. }) if kind == "word" && ["percent", "number", "duration"].contains(&k2.as_str()) => {
+                        let rel = t[pos..]
+                            .char_indices()
+                            .find(|(_, c)| c.is_ascii_digit() || cn_digit(*c).is_some() || *c == '十' || *c == '百')
+                            .map(|(i, _)| i)?;
+                        pos + rel
+                    }
                     _ => t.len(),
                 };
                 let span = &t[pos..end];
@@ -280,6 +292,20 @@ fn next_id() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn word_then_number_splits_at_first_digit() {
+        assert!(check_pattern("提醒 {who:word} {hour:number} 点 {what:text}").is_ok());
+        assert!(check_pattern("提醒 {who:word} {what:text}").is_err());
+        let it = Intent::new("提醒 {who:word} {hour:number} 点 {what:text}");
+        let (v, _) = match_intent("提醒妈妈八点吃药", &it).expect("对得上");
+        assert_eq!(v["who"], "妈妈");
+        assert_eq!(v["hour"], 8);
+        assert_eq!(v["what"], "吃药");
+        let (v, _) = match_intent("提醒我爸 18 点量血压", &it).expect("对得上");
+        assert_eq!(v["who"], "爸");
+        assert_eq!(v["hour"], 18);
+    }
     use crate::types::Risk;
 
     fn spec(name: &str, intents: &[(&str, Value)]) -> ToolSpec {

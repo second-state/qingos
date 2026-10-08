@@ -1,11 +1,18 @@
-# family：写在这里的是身份、进程和权限；能做什么由代码运行时声明（docs/APP.md）。
+# 家庭时光屏：放在父母家客厅的屏。子女在远端设提醒、传照片；设备到点提醒，父母点「已完成」，结果回传。
+# 身份、进程和权限写在这里；能做什么由代码运行时声明（docs/APP.md）。
 [app]
 name        = "family"
-title       = "family"
+title       = "家庭时光屏"
 version     = "0.1.0"
-description = "一句话说它干什么"
+description = "子女远程设的提醒和照片：到点提醒爸妈，点了已完成就回传"
 command     = "bin/family"
-network     = false
-memory_mb   = 32
-# events = ["tick"]        # 想收哪些系统事件
-# pushes_per_hour = 6
+network     = true                  # 同步要出门：拉计划、回传结果
+memory_mb   = 48
+events      = ["tick"]              # 每分钟看一眼有没有到点的提醒，顺便换照片、同步
+pushes_per_hour = 30                # 提醒可能密，别被每小时六张卡在外面
+
+# 随 app 来的人格：问它今天爸妈要做什么、帮妈妈加个提醒。只能用 family.* 的能力。
+[[agent]]
+name    = "家庭助手"
+aliases = ["家庭", "时光屏"]
+prompt  = "你是家里这块屏上的助手，替子女照看爸妈的提醒。说话短、慢、清楚，像对老人说话。时间念汉字。"

@@ -321,6 +321,7 @@ async fn main() -> Result<()> {
             info,
             store: Some(store.clone()),
             pair,
+            running: procs.iter().map(|p| p.name.clone()).collect(),
         });
     }
 

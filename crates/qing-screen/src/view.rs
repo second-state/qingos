@@ -6,7 +6,7 @@ use qing_core::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
 use qui::kit::Key;
 use qui::theme::*;
-use qui::{Cross, Edges, El, Len, Surface, TextStyle};
+use qui::{Cross, Edges, El, Glyph, Len, Surface, TextStyle};
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub enum Sys {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// 设置的入口列表。
+    Index,
     System,
     Model,
     Agents,
@@ -144,6 +146,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Tab(t) => {
             v.tab = t;
             v.list_scroll = 0;
+            // 从别处进设置，先看入口列表。
+            if t == Tab::Settings {
+                v.page = Page::Index;
+            }
         }
         Act::Page(p) => {
             v.page = p;
@@ -280,8 +286,8 @@ pub struct PageData {
     pub facts: Vec<(i64, String, String, String)>,
     /// 装着的 app：名字、标题、一行说明、能不能卸。
     pub apps: Vec<(String, String, String, bool)>,
-    /// 模型后端：名字、一行说明。
-    pub backends: Vec<(String, String)>,
+    /// 模型后端：名字、一行说明、在哪（图标）。
+    pub backends: Vec<(String, String, Glyph)>,
     /// 角色 → 后端。
     pub roles: Vec<(String, String)>,
     /// 今天的用量：主体、一行说明。
@@ -299,12 +305,12 @@ impl PageData {
                 .backends()
                 .into_iter()
                 .map(|b| {
-                    let place = match b.place {
-                        qing_core::model::Place::Local => "本机",
-                        qing_core::model::Place::Lan => "局域网",
-                        qing_core::model::Place::Cloud => "云上",
+                    let (place, glyph) = match b.place {
+                        qing_core::model::Place::Local => ("本机", Glyph::Chip),
+                        qing_core::model::Place::Lan => ("局域网", Glyph::Lan),
+                        qing_core::model::Place::Cloud => ("云上", Glyph::Cloud),
                     };
-                    (b.name, format!("{} · {} · {place} · {}", b.kind, b.model, if b.tools { "能用能力" } else { "不能用能力" }))
+                    (b.name, format!("{} · {} · {place} · {}", b.kind, b.model, if b.tools { "能用能力" } else { "不能用能力" }), glyph)
                 })
                 .collect();
             d.roles = m.roles().into_iter().collect();
@@ -444,9 +450,9 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         return Tree { el, actions: b.actions };
     }
     let tabs = vec![
-        tab(b.id(Act::Tab(Tab::Home)), "家", v.tab == Tab::Home),
-        tab(b.id(Act::Tab(Tab::Stream)), "卡流", v.tab == Tab::Stream),
-        tab(b.id(Act::Tab(Tab::Settings)), "设置", v.tab == Tab::Settings),
+        tab_icon(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home),
+        tab_icon(b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
+        tab_icon(b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
     ];
     let left = left_column(brand, clock, date, tabs, None, landscape);
     let ring = v.ring.unwrap_or(RingState::Idle);
@@ -787,7 +793,14 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
     } else {
         vec![]
     };
-    card_frame(kind, &c.from, when, title.as_deref(), content, actions)
+    let glyph = match &c.body {
+        CardBody::List { .. } => Some(Glyph::List),
+        CardBody::Image { .. } => Some(Glyph::Image),
+        CardBody::Progress { .. } => Some(Glyph::Progress),
+        CardBody::Notice { .. } => Some(Glyph::Bell),
+        _ => None,
+    };
+    card_frame_icon(glyph, kind, &c.from, when, title.as_deref(), content, actions)
 }
 
 fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
@@ -824,27 +837,53 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
-    let pages = [
-        (Page::System, "系统"),
-        (Page::Model, "模型"),
-        (Page::Agents, "agent"),
-        (Page::Perms, "权限"),
-        (Page::Ledger, "账本"),
-        (Page::Memory, "记住的事"),
-        (Page::Apps, "app"),
-    ];
-    let ids: Vec<(u32, &str)> = pages.iter().map(|(p, t)| (b.id(Act::Page(*p)), *t)).collect();
-    let selected = ids.iter().zip(pages.iter()).find(|(_, (p, _))| *p == v.page).map(|(i, _)| i.0).unwrap_or(0);
-    // 横屏一行放得下七个；竖屏分两行。
-    let seg = if landscape {
-        segmented(&ids, selected)
-    } else {
-        El::col(vec![segmented(&ids[..4], selected), El::Space(0.0, 10.0), segmented(&ids[4..], selected)]).w(Len::Fit)
+/// 设置的入口列表：每页一行，图标、名字、现在的状态，右边小箭头。横屏两列。
+fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+    let info = |k: &str| d.info.iter().find(|(key, _)| key == k).map(|(_, val)| val.clone()).unwrap_or_default();
+    let system = [info("设备"), info("时区")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let state = match v.ring {
+        Some(RingState::Listening) => "在听",
+        Some(RingState::Thinking) => "在想",
+        Some(RingState::Working) => "在做",
+        Some(RingState::NeedsYou) => "等你",
+        Some(RingState::Muted) => "静音",
+        _ => "闲着",
     };
-    let _ = status;
+    let user_apps = d.apps.iter().filter(|a| a.3).count();
+    let rows = vec![
+        nav_row(b.id(Act::Page(Page::System)), Glyph::Chip, "系统", Some(if v.muted { format!("{system} · 静音") } else { system })),
+        nav_row(
+            b.id(Act::Page(Page::Model)),
+            Glyph::Cloud,
+            "模型",
+            Some(match d.backends.first() {
+                Some((name, ..)) if d.backends.len() == 1 => name.clone(),
+                Some(_) => format!("{} 个后端", d.backends.len()),
+                None => "没有模型".into(),
+            }),
+        ),
+        nav_row(b.id(Act::Page(Page::Agents)), Glyph::Agent, "agent", Some(format!("{state} · {} 个人格", v.agents.len()))),
+        nav_row(b.id(Act::Page(Page::Perms)), Glyph::Key, "权限", Some(format!("{} 条", d.grants.len()))),
+        nav_row(b.id(Act::Page(Page::Ledger)), Glyph::Ledger, "账本", Some(format!("最近 {} 笔", d.ledger.len()))),
+        nav_row(b.id(Act::Page(Page::Memory)), Glyph::Bookmark, "记住的事", Some(format!("{} 条", d.facts.len()))),
+        nav_row(b.id(Act::Page(Page::Apps)), Glyph::Apps, "app", Some(format!("{} 个，{user_apps} 个后装", d.apps.len()))),
+    ];
+    let content = if landscape {
+        let mut left = rows;
+        let right = left.split_off(4);
+        vec![El::row(vec![El::col(left).w(Len::Fill(1.0)), El::Space(40.0, 0.0), El::col(right).w(Len::Fill(1.0))]).cross(Cross::Start)]
+    } else {
+        rows
+    };
+    right_column(h1("设置"), Some(status), content, landscape)
+}
+
+fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+    if v.page == Page::Index {
+        return settings_index(v, b, d, status, landscape);
+    }
     let (title, rows): (&str, Vec<El>) = match v.page {
-        Page::Apps => ("app", vec![]),
+        Page::Index | Page::Apps => ("app", vec![]),
         Page::Model => ("模型", model_rows(b, d)),
         Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
@@ -858,7 +897,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 Some(meta("只画不念")),
                 vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
             ));
-            ("设置", rows)
+            ("系统", rows)
         }
         Page::Perms => (
             "权限",
@@ -937,7 +976,8 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                     .iter()
                     .map(|(name, title, m, removable)| {
                         let right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
-                        list_row(
+                        icon_row(
+                            if *removable { Glyph::Apps } else { Glyph::Box },
                             El::row(vec![
                                 El::text(title.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
                                 El::Space(14.0, 0.0),
@@ -963,14 +1003,8 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         shown.push(El::Space(0.0, 14.0));
         shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(FS_SMALL, INK3)).center());
     }
-    // 竖屏：页签两行，不和标题挤一行，放标题下面。
-    if landscape {
-        right_column(h1(title), Some(seg), shown, landscape)
-    } else {
-        let mut content = vec![seg, El::Space(0.0, 22.0)];
-        content.extend(shown);
-        right_column(h1(title), None, content, landscape)
-    }
+    let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
+    right_column(head, Some(status), shown, landscape)
 }
 
 /// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
@@ -982,12 +1016,12 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
     } else {
         d.backends
             .iter()
-            .map(|(name, line)| {
+            .map(|(name, line, glyph)| {
                 let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
                 if name != "main" {
                     right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
                 }
-                list_row(title(name), Some(meta(line.clone())), right)
+                icon_row(*glyph, title(name), Some(meta(line.clone())), right)
             })
             .collect()
     };
@@ -1006,10 +1040,10 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
     let usage: Vec<El> = if d.usage.is_empty() {
         vec![plain_row("今天还没用模型。")]
     } else {
-        d.usage.iter().map(|(who, line)| list_row(title(who), Some(meta(line.clone())), vec![])).collect()
+        d.usage.iter().map(|(who, line)| icon_row(Glyph::Person, title(who), Some(meta(line.clone())), vec![])).collect()
     };
     vec![
-        section("后端", Some(button_s(b.id(Act::BackendAdd), "加后端")), backends),
+        section("后端", Some(button_s_icon(b.id(Act::BackendAdd), Glyph::Plus, "加后端")), backends),
         section("角色用哪个后端", None, roles),
         section("今天的用量", None, usage),
     ]
@@ -1083,7 +1117,8 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         Some(RingState::Muted) => "静音",
         _ => "闲着",
     };
-    let mut rows = vec![list_row(
+    let mut rows = vec![icon_row(
+        Glyph::Agent,
         El::row(vec![El::text(device, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), El::Space(14.0, 0.0), tag(state, ACCENT)])
             .w(Len::Fit)
             .cross(Cross::Center),
@@ -1127,7 +1162,8 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
             title.push(El::Space(10.0, 0.0));
             title.push(tag(al, INK2));
         }
-        rows.push(list_row(
+        rows.push(icon_row(
+            Glyph::Person,
             El::row(title).w(Len::Fit).cross(Cross::Center),
             Some(meta(line.join(" · "))),
             vec![button_s(b.id(Act::Expand(a.name.clone())), if open { "收起" } else { "规矩" })],
@@ -1285,7 +1321,6 @@ mod tests {
     fn every_system_screen_renders() {
         let mut q = qui::Qui::new(1280, 800, &fonts());
         let out = std::env::var("QING_SHOTS").ok();
-        let data = PageData::default();
         let mut cases: Vec<(&str, View)> = Vec::new();
         let mut v = View::default();
         v.boot_steps = vec![("内核".into(), true), ("联网".into(), true), ("状态盘".into(), false)];
@@ -1315,13 +1350,18 @@ mod tests {
         let mut data = PageData::default();
         data.info = vec![("设备".into(), "擎".into())];
         data.backends = vec![
-            ("main".into(), "anthropic · claude-haiku-4-5 · 云上 · 能用能力".into()),
-            ("home".into(), "openai · qwen3-8b · 局域网 · 能用能力".into()),
+            ("main".into(), "anthropic · claude-haiku-4-5 · 云上 · 能用能力".into(), Glyph::Cloud),
+            ("home".into(), "openai · qwen3-8b · 局域网 · 能用能力".into(), Glyph::Lan),
         ];
         data.roles = vec![("chat".into(), "main".into()), ("judge".into(), "home".into())];
         data.usage = vec![("agent:擎".into(), "main · 12 次 · 进 18420 出 2210 · 额度 200000 · 出门 12 次".into())];
         data.apps = vec![("family".into(), "家庭时光屏".into(), String::new(), false)];
         cases.push(("settings-model", v.clone()));
+        v.page = Page::Index;
+        cases.push(("settings-index", v.clone()));
+        let mut vp = v.clone();
+        vp.page = Page::Index;
+        cases.push(("settings-index-portrait", vp));
         v.page = Page::Agents;
         v.info = data.info.clone();
         v.agents = vec![qing_core::AgentCfg {

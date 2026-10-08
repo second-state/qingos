@@ -149,7 +149,7 @@ impl Default for View {
             footer: String::new(),
             touch: false,
             tab: Tab::Home,
-            page: Page::System,
+            page: Page::Index,
             muted: false,
             pressed: None,
             sys: Sys::Booting,

@@ -291,7 +291,10 @@ mod tests {
         pub struct Dir(PathBuf);
         impl Dir {
             pub fn new() -> Dir {
-                let p = std::env::temp_dir().join(format!("qing-apps-test-{}-{}", std::process::id(), chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)));
+                // 两个测试同时起，时间戳可能一样：加一个计数，别共用一个目录。
+                static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+                let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let p = std::env::temp_dir().join(format!("qing-apps-test-{}-{}-{n}", std::process::id(), chrono::Local::now().timestamp_nanos_opt().unwrap_or(0)));
                 std::fs::create_dir_all(&p).unwrap();
                 Dir(p)
             }

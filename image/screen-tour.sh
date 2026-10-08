@@ -56,20 +56,26 @@ shot 03-ask 5
 echo "== 屏上点 A（触摸暂算实体键）"
 tap 554 700
 shot 04-after-a 4
-echo "== 设置：系统"
+echo "== 设置：入口列表"
 tap 194 727
 shot 05-settings 2
-echo "== 设置：权限"
-tap 912 70
+echo "== 设置：权限（点进去，再回来）"
+tap 598 543
 shot 06-perms 2
+tap 452 70
 echo "== 设置：账本"
-tap 1024 70
+tap 1033 180
 shot 07-ledger 2
+tap 452 70
 echo "== 设置：记住的事"
 say '记住我不吃香菜'
 sleep 3
-tap 1158 70
+tap 1033 300
 shot 08-memory 2
+tap 452 70
+echo "== 设置：模型"
+tap 598 300
+shot 20-model 2
 echo "== 回到家"
 tap 194 558
 shot 09-home-again 2
@@ -109,7 +115,7 @@ echo "== 系统日志里 family 那几行（排错用）"
 curl -s -H "X-Qing-Code: $CODE" "$CON/api/syslog" | grep -E 'family' | tail -8 || true
 echo "== 设置：app 页"
 tap 194 727
-tap 1158 70
+tap 1033 420
 sleep 1
 shot 19-apps 2
 echo "== 关机"

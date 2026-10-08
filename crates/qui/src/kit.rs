@@ -42,6 +42,19 @@ pub fn button_s_blue(id: u32, text: impl Into<String>) -> El {
         .pad(Edges::xy(24.0, 12.0))
         .id(id)
 }
+/// 小按钮，前面一个图标。
+pub fn button_s_icon(id: u32, glyph: crate::Glyph, text: impl Into<String>) -> El {
+    El::boxed(
+        Surface::Raise,
+        RADIUS_S,
+        El::row(vec![El::Icon { icon: crate::Icon::Glyph(glyph), d: 18.0, color: INK }, El::Space(8.0, 0.0), El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0))])
+            .w(Len::Fit)
+            .cross(Cross::Center),
+    )
+    .pad(Edges::new(20.0, 12.0, 24.0, 12.0))
+    .id(id)
+}
+
 /// 砖红的主动作。
 pub fn button_accent(id: u32, text: impl Into<String>) -> El {
     El::boxed(Surface::Accent, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, ACCENT_INK).bold().leading(1.0)))
@@ -181,12 +194,20 @@ pub fn plain_row(text: impl Into<String>) -> El {
 
 /// 卡的框：左上角种类和来源，右上角时间，里面是内容。平的。
 pub fn card_frame(kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
-    let mut col = vec![El::row(vec![
-        El::text(format!("{kind} · {from}"), TextStyle::new(FS_TINY, INK3).tracking(0.12).leading(1.0)),
-        El::fill(),
-        mono(when, FS_TINY, INK3),
-    ])
-    .cross(Cross::Center)];
+    card_frame_icon(None, kind, from, when, title, content, actions)
+}
+
+/// 卡的框，左上角先画一个种类的图标。
+pub fn card_frame_icon(glyph: Option<crate::Glyph>, kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
+    let mut head = Vec::new();
+    if let Some(g) = glyph {
+        head.push(El::Icon { icon: crate::Icon::Glyph(g), d: 18.0, color: INK3 });
+        head.push(El::Space(8.0, 0.0));
+    }
+    head.push(El::text(format!("{kind} · {from}"), TextStyle::new(FS_TINY, INK3).tracking(0.12).leading(1.0)));
+    head.push(El::fill());
+    head.push(mono(when, FS_TINY, INK3));
+    let mut col = vec![El::row(head).cross(Cross::Center)];
     col.push(El::Space(0.0, 10.0));
     if let Some(t) = title {
         col.push(label(t));

@@ -863,19 +863,9 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             }
         }
         Icon::Model { on } => {
-            // 云：三个圆加底边。
-            let base = a.y + h * 0.78;
-            let mut p = PathBuilder::new();
-            p.move_to(a.x + w * 0.2, base);
-            p.line_to(a.x + w * 0.82, base);
-            if let Some(p) = p.finish() {
-                cv.stroke(&p, lw, color);
-            }
-            for (x, y, r) in [(0.33, 0.58, 0.22), (0.52, 0.42, 0.3), (0.74, 0.58, 0.2)] {
-                if let Some(p) = Canvas::arc_path(a.x + w * x, a.y + h * y, r * h, std::f32::consts::PI, 2.0 * std::f32::consts::PI) {
-                    cv.stroke(&p, lw, color);
-                }
-            }
+            // 云：和线条图标里的同一朵，放大一点占满格子。
+            let d = h * 1.15;
+            draw_glyph(cv, Glyph::Cloud, Area::new(cx - d / 2.0, cy - d / 2.0, d, d), color);
             if !on {
                 slash(cv);
             }

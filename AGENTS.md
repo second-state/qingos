@@ -65,7 +65,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 
 10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸风格的手机截图，照着来。
 `crates/qui` 是画屏的库，纯 Rust（tiny-skia 画，cosmic-text 排字），纸色底、凹凸按钮、真高斯模糊的软阴影、一个砖红色。
-规则：能点的凸起，按下凹进去，不能点的平。`qing-screen` 用它画，三个入口：家、卡流、设置（系统、模型、agent、权限、账本、记住的事、app）。
+规则：能点的凸起，按下凹进去，不能点的平。`qing-screen` 用它画，三个入口：家、卡流、设置（一列入口进七页：系统、模型、agent、权限、账本、记住的事、app）。
 效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
 Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第一次要编内核，十几分钟）；`brew install qemu` 之后
 `image/screen-tour.sh` 开机走一遍截图到 image/out/shots/；`image/demo.sh` 开一个 QEMU 窗口给人看，鼠标点就是触摸，终端是串口。

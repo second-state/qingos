@@ -307,6 +307,7 @@ impl Capability for Flight {
                     f["arr"].as_str().unwrap_or("")
                 )),
                 badge: Some(format!("¥{}", f["price"].as_u64().unwrap_or(0))),
+                key: None
             })
             .collect();
         let mut spoken = match list.first() {

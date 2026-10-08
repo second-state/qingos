@@ -169,7 +169,7 @@ function esc(s) { return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt
 function cardLines(c) {
   switch (c.kind) {
     case 'text': return [c.body];
-    case 'list': return c.items.map(i => [i.primary, i.secondary, i.badge].filter(Boolean).join('  '));
+    case 'list': return c.items.map(i => (i.key ? '☐ ' : '') + [i.primary, i.secondary, i.badge].filter(Boolean).join('  '));
     case 'kv': return c.pairs.map(p => p.k + '：' + p.v);
     case 'image': return [c.caption || '（图）'];
     case 'progress': return [Math.round(c.value * 100) + '%' + (c.label ? ' ' + c.label : '')];
@@ -188,6 +188,8 @@ function logLine(ev) {
       cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('') +
       ((c.actions || []).length ? `<div class="row">${c.actions.map(a => `<button data-act="${esc(a.key)}" data-from="${esc(c.from)}">${esc(a.label)}</button>`).join('')}</div>` : '');
     el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act}); b.disabled = true; });
+    // 带 key 的条目：点一行就是点了它。
+    if (c.kind === 'list') el.querySelectorAll('.ln').forEach((ln, i) => { const it = c.items[i]; if (it && it.key) { ln.style.cursor = 'pointer'; ln.onclick = async () => { await api('/api/action', {from: c.from, key: 'item', item: it.key}); ln.style.opacity = .4; }; } });
     const log = $('#log'); log.appendChild(el); log.scrollTop = log.scrollHeight;
     return;
   }

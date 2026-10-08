@@ -40,9 +40,11 @@ pub enum Event {
     Halt,
     Resume,
     /// 人按了某张卡上 app 声明的动作（屏上点的，或者念了标签）。转给那个 app。
+    /// 人点了卡上的动作：卡级别的按钮，或者带 key 的条目（key 是 `item`，item 是条目的 key）。
     Action {
         from: String,
         key: String,
+        item: Option<String>,
     },
     /// 屏上点了问话卡的键。算人在场："允许吗"认它；不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),

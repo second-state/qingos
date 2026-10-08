@@ -129,6 +129,7 @@ fn event_from_json(p: &Value) -> Option<Event> {
         "action" => Event::Action {
             from: String::new(),
             key: p["key"].as_str()?.to_string(),
+            item: p["item"].as_str().map(str::to_string),
         },
         "near" => Event::Near(p["on"].as_bool()?),
         "mute" => Event::Mute(p["on"].as_bool()?),

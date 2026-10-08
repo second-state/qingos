@@ -61,6 +61,33 @@ pub struct ListItem {
     pub secondary: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub badge: Option<String>,
+    /// 带 key 的条目能点。点了 app 收到动作 `item`，带这个 key；念出条目也算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl ListItem {
+    pub fn new(primary: impl Into<String>) -> ListItem {
+        ListItem {
+            primary: primary.into(),
+            secondary: None,
+            badge: None,
+            key: None,
+        }
+    }
+    pub fn secondary(mut self, s: impl Into<String>) -> ListItem {
+        self.secondary = Some(s.into());
+        self
+    }
+    pub fn badge(mut self, b: impl Into<String>) -> ListItem {
+        self.badge = Some(b.into());
+        self
+    }
+    /// 能点：点了 app 收到 `item` 动作，带这个 key。
+    pub fn key(mut self, k: impl Into<String>) -> ListItem {
+        self.key = Some(k.into());
+        self
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

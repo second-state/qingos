@@ -110,6 +110,8 @@ impl Mind {
         // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
         let mut actions: std::collections::VecDeque<(String, crate::card::Action)> =
             Default::default();
+        // 最近几张卡上带 key 的条目：谁的、念什么、key。念出条目就是点了它。
+        let mut items: std::collections::VecDeque<(String, String, String)> = Default::default();
         self.presence.ring(RingState::Idle);
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
         {
@@ -223,6 +225,13 @@ impl Mind {
                         actions.push_front((c.from.clone(), a.clone()));
                     }
                     actions.truncate(9);
+                    // 带 key 的条目：念出来也算点了。
+                    if let crate::card::CardBody::List { items: list, .. } = &c.body {
+                        for it in list.iter().filter(|i| i.key.is_some()) {
+                            items.push_front((c.from.clone(), it.primary.clone(), it.key.clone().unwrap()));
+                        }
+                        items.truncate(30);
+                    }
                 }
                 Ok(Event::Heard(text)) => {
                     if muted {
@@ -235,6 +244,16 @@ impl Mind {
                         self.bus.emit(Event::Action {
                             from: from.clone(),
                             key: a.key.clone(),
+                            item: None,
+                        });
+                        continue;
+                    }
+                    if let Some((from, _, k)) = items.iter().find(|(_, p, _)| p == t) {
+                        self.presence.blink();
+                        self.bus.emit(Event::Action {
+                            from: from.clone(),
+                            key: "item".into(),
+                            item: Some(k.clone()),
                         });
                         continue;
                     }

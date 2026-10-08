@@ -118,6 +118,7 @@ fn item(e: &ics::Event) -> ListItem {
             .end
             .filter(|_| !e.all_day)
             .map(|t| format!("到 {}", t.format("%H:%M"))),
+        key: None,
     }
 }
 

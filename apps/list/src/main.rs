@@ -42,11 +42,7 @@ impl Shared {
         let rows: Vec<ListItem> = items
             .items
             .iter()
-            .map(|i| ListItem {
-                primary: i.clone(),
-                secondary: None,
-                badge: None,
-            })
+            .map(|i| ListItem::new(i.clone()).key(i.clone()))
             .collect();
         Card::list(
             "list",
@@ -248,9 +244,24 @@ async fn actions(app_bus: Bus, shared: Arc<Shared>) {
             Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
             Err(_) => break,
         };
-        let Event::Action { key, .. } = ev else {
+        let Event::Action { key, item, .. } = ev else {
             continue;
         };
+        // 点了一条（屏上点、手机上点、嘴上念）：这件做完了，划掉。
+        if key == "item" {
+            if let Some(name) = item {
+                let mut items = shared.items.lock().unwrap().clone();
+                let before = items.items.len();
+                items.items.retain(|i| *i != name);
+                if items.items.len() < before {
+                    let _ = shared.save(&items);
+                    let spoken = spoken_items(&items);
+                    *shared.items.lock().unwrap() = items.clone();
+                    app_bus.emit(Event::Pushed(shared.card(&items, format!("划掉了{name}。{spoken}"))));
+                }
+            }
+            continue;
+        }
         if key == "clear" {
             let items = Items::default();
             let _ = shared.save(&items);

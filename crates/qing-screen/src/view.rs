@@ -46,8 +46,8 @@ pub enum Act {
     Page(Page),
     /// 问话卡的键：算人在场。
     Key(qing_core::Button),
-    /// 卡上 app 声明的动作。
-    Action { from: String, key: String },
+    /// 卡上 app 声明的动作；点条目是 key = item。
+    Action { from: String, key: String, item: Option<String> },
     Revoke(i64),
     Forget(i64),
     Mute(bool),
@@ -66,8 +66,13 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.list_scroll = 0;
         }
         Act::Key(b) => bus.emit(Event::Touch(b)),
-        Act::Action { from, key } => {
-            bus.emit(Event::Action { from, key });
+        Act::Action { from, key, item } => {
+            let is_item = item.is_some();
+            bus.emit(Event::Action { from, key, item });
+            if is_item {
+                // 点了一条，卡留着，app 会推新的。
+                return;
+            }
             // 点过了，这张卡退进卡流。
             if let Some(f) = v.front.take() {
                 v.stream.push_front(f);
@@ -465,7 +470,14 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                     left.push(El::Space(0.0, 2.0));
                     left.push(El::text(s.clone(), TextStyle::new(19.0, INK2).leading(1.3).lines(1)));
                 }
-                let mut cells = vec![El::col(left).w(Len::Fill(1.0))];
+                let mut cells = Vec::new();
+                // 带 key 的条目：左边一个凸起的小方块，点它。
+                if let Some(k) = &i.key {
+                    let id = b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()) });
+                    cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)).id(id));
+                    cells.push(El::Space(18.0, 0.0));
+                }
+                cells.push(El::col(left).w(Len::Fill(1.0)));
                 if let Some(bd) = &i.badge {
                     cells.push(El::Space(16.0, 0.0));
                     cells.push(tag(bd, INK2));
@@ -517,7 +529,7 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
         c.actions
             .iter()
             .take(3)
-            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone() }), &a.label))
+            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None }), &a.label))
             .collect()
     } else {
         vec![]

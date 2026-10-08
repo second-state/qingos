@@ -77,11 +77,11 @@ impl McpProcess {
             tokio::spawn(async move {
                 loop {
                     match rx.recv().await {
-                        Ok(Event::Action { from, key }) if from == mine => {
+                        Ok(Event::Action { from, key, item }) if from == mine => {
                             if me2
                                 .notify(
                                     "notifications/qing/event",
-                                    json!({ "kind": "action", "key": key }),
+                                    json!({ "kind": "action", "key": key, "item": item }),
                                 )
                                 .await
                                 .is_err()

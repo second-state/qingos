@@ -162,6 +162,23 @@ pub fn list_row(title: El, meta_line: Option<El>, right: Vec<El>) -> El {
     ])
 }
 
+/// 一段：小标题，右边可以有一个动作，下面几行（行自己带底线）。段和段之间留一口气。
+pub fn section(title: &str, right: Option<El>, rows: Vec<El>) -> El {
+    let mut head = vec![El::text(title, TextStyle::new(FS_SMALL, INK2).tracking(0.2).leading(1.0))];
+    if let Some(r) = right {
+        head.push(El::fill());
+        head.push(r);
+    }
+    let mut col = vec![El::row(head).cross(Cross::Center).pad(Edges::new(0.0, 0.0, 0.0, 10.0))];
+    col.extend(rows);
+    El::col(col).pad(Edges::new(0.0, 0.0, 0.0, 26.0))
+}
+
+/// 一段里的一行只有一句话时用：和列表行一样的内边距和底线。
+pub fn plain_row(text: impl Into<String>) -> El {
+    list_row(El::text(text, TextStyle::new(FS_ROW_H, INK2).leading(1.2)), None, vec![])
+}
+
 /// 卡的框：左上角种类和来源，右上角时间，里面是内容。平的。
 pub fn card_frame(kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
     let mut col = vec![El::row(vec![

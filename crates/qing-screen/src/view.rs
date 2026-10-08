@@ -955,7 +955,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         (title, rows)
     };
     let total = rows.len();
-    // 模型页、agent 页的行矮，小标题也算行：一页放十行。
+    // 模型页、agent 页按段放，一段算一行。
     let per = if matches!(v.page, Page::Model | Page::Agents) { 10 } else { 6 };
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
@@ -963,38 +963,56 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         shown.push(El::Space(0.0, 14.0));
         shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(FS_SMALL, INK3)).center());
     }
-    right_column(h1(title), Some(seg), shown, landscape)
+    // 竖屏：页签两行，不和标题挤一行，放标题下面。
+    if landscape {
+        right_column(h1(title), Some(seg), shown, landscape)
+    } else {
+        let mut content = vec![seg, El::Space(0.0, 22.0)];
+        content.extend(shown);
+        right_column(h1(title), None, content, landscape)
+    }
 }
 
 /// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
 fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
-    let head = |s: &str| El::text(s, TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).pad(Edges::new(14.0, 20.0, 4.0, 20.0));
-    let mut rows = vec![head("后端")];
-    if d.backends.is_empty() {
-        rows.push(El::text("没有模型。", TextStyle::new(FS_BODY, INK2)));
-    }
-    for (name, line) in &d.backends {
-        let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
-        if name != "main" {
-            right.push(El::Space(10.0, 0.0));
-            right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
+    let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2));
+    // 后端：每个一行，行尾「改」「删」；段的右上角「加后端」。
+    let backends: Vec<El> = if d.backends.is_empty() {
+        vec![plain_row("没有模型。")]
+    } else {
+        d.backends
+            .iter()
+            .map(|(name, line)| {
+                let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
+                if name != "main" {
+                    right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
+                }
+                list_row(title(name), Some(meta(line.clone())), right)
+            })
+            .collect()
+    };
+    // 角色：四个放一行，每个是「角色名 后端」。
+    let mut pairs: Vec<El> = Vec::new();
+    for (i, (r, be)) in d.roles.iter().enumerate() {
+        if i > 0 {
+            pairs.push(El::Space(34.0, 0.0));
         }
-        rows.push(list_row(El::text(name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), right));
+        pairs.push(El::text(r.clone(), TextStyle::new(FS_BODY, INK).bold().leading(1.2)));
+        pairs.push(El::Space(10.0, 0.0));
+        pairs.push(meta(be.clone()));
     }
-    rows.push(El::row(vec![button_s(b.id(Act::BackendAdd), "加后端")]).pad(Edges::new(0.0, 12.0, 0.0, 8.0)));
-    if !d.roles.is_empty() {
-        rows.push(head("角色用哪个"));
-        let line = d.roles.iter().map(|(r, b)| format!("{r} → {b}")).collect::<Vec<_>>().join(" · ");
-        rows.push(list_row(El::text(line, TextStyle::new(FS_ROW_H, INK).leading(1.2)), None, vec![]));
-    }
-    rows.push(head("今天"));
-    if d.usage.is_empty() {
-        rows.push(list_row(El::text("今天还没用模型。", TextStyle::new(FS_ROW_H, INK2).leading(1.2)), None, vec![]));
-    }
-    for (who, line) in &d.usage {
-        rows.push(list_row(El::text(who.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(line.clone())), vec![]));
-    }
-    rows
+    let roles = vec![list_row(El::row(pairs).w(Len::Fit).cross(Cross::Center), None, vec![])];
+    // 今天：一个主体一行。
+    let usage: Vec<El> = if d.usage.is_empty() {
+        vec![plain_row("今天还没用模型。")]
+    } else {
+        d.usage.iter().map(|(who, line)| list_row(title(who), Some(meta(line.clone())), vec![])).collect()
+    };
+    vec![
+        section("后端", Some(button_s(b.id(Act::BackendAdd), "加后端")), backends),
+        section("角色用哪个后端", None, roles),
+        section("今天的用量", None, usage),
+    ]
 }
 
 /// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
@@ -1066,15 +1084,9 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         _ => "闲着",
     };
     let mut rows = vec![list_row(
-        El::row(vec![
-            El::text(device, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
-            El::Space(14.0, 0.0),
-            tag("系统 agent", INK2),
-            El::Space(14.0, 0.0),
-            tag(state, ACCENT),
-        ])
-        .w(Len::Fit)
-        .cross(Cross::Center),
+        El::row(vec![El::text(device, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), El::Space(14.0, 0.0), tag(state, ACCENT)])
+            .w(Len::Fit)
+            .cross(Cross::Center),
         Some(meta(if v.rounds.is_empty() { "开机以来还没想过".to_string() } else { format!("最近 {} 轮", v.rounds.len()) })),
         vec![],
     )];
@@ -1096,9 +1108,7 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         );
         rows.push(El::Divider);
     }
-    if !v.agents.is_empty() {
-        rows.push(El::text("人格", TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).pad(Edges::new(14.0, 20.0, 4.0, 20.0)));
-    }
+    let system = section("系统 agent", None, std::mem::take(&mut rows));
     for a in &v.agents {
         let app = d.apps.iter().find(|(name, ..)| a.tools.iter().any(|t| t.starts_with(&format!("{name}.")))).map(|(_, title, ..)| title.clone());
         let open = v.expanded.as_deref() == Some(&a.name);
@@ -1124,10 +1134,13 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         ));
         if open {
             let p = if a.prompt.trim().is_empty() { "没有写规矩。".to_string() } else { a.prompt.trim().to_string() };
-            rows.push(El::text(p, TextStyle::new(FS_META, INK2).leading(1.5).lines(6)).pad(Edges::new(0.0, 20.0, 12.0, 20.0)));
+            rows.push(El::text(p, TextStyle::new(FS_META, INK2).leading(1.5).lines(6)).pad(Edges::new(26.0, 0.0, 26.0, 12.0)));
         }
     }
-    rows
+    if rows.is_empty() {
+        rows.push(plain_row("没有装人格。"));
+    }
+    vec![system, section("人格", None, rows)]
 }
 
 /// 开机：一个字，一条进度，几步。

@@ -73,6 +73,34 @@ pub enum Icon {
     Model { on: bool },
     /// 电量：0 到 1。
     Battery { level: f32 },
+    /// 线条画的小图标，正方形。
+    Glyph(Glyph),
+}
+
+/// 线条图标：入口、设置页、列表行、卡的种类都用它。一种风格：一笔线，圆角。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Glyph {
+    Home,
+    Stream,
+    Settings,
+    Chip,
+    Agent,
+    Key,
+    Ledger,
+    Bookmark,
+    Apps,
+    Cloud,
+    Lan,
+    Box,
+    List,
+    Image,
+    Progress,
+    Bell,
+    Back,
+    Forward,
+    Plus,
+    Person,
+    Clock,
 }
 
 /// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
@@ -347,6 +375,7 @@ impl<'a> Frame<'a> {
             El::Space(w, h) => Size { w: w * s, h: h * s },
             El::Divider => Size { w: avail.w, h: 1.0 },
             El::Dot { d, .. } => Size { w: d * s, h: d * s },
+            El::Icon { icon: Icon::Glyph(_), d, .. } => Size { w: d * s, h: d * s },
             El::Icon { d, .. } => Size { w: d * s * 1.3, h: d * s },
             El::Progress { w, .. } => Size {
                 w: match w {
@@ -547,6 +576,9 @@ impl<'a> Frame<'a> {
             El::Image { img, radius, .. } => {
                 self.cv.draw_image(img, area, radius * s);
             }
+            El::Icon { icon: Icon::Glyph(g), d, color } => {
+                draw_glyph(self.cv, *g, Area::new(area.x, area.y, d * s, d * s), *color);
+            }
             El::Icon { icon, d, color } => {
                 draw_icon(self.cv, *icon, Area::new(area.x, area.y, d * s * 1.3, d * s), *color);
             }
@@ -682,6 +714,99 @@ fn child_len(c: &El, row: bool) -> (Len, Len) {
 }
 
 /// 画一个状态图标。都是线条和圆，粗细按大小走。
+/// 一笔：折线（单位坐标，0 到 1）、弧、圆、圆角矩形。
+enum Seg {
+    Line(&'static [(f32, f32)]),
+    Closed(&'static [(f32, f32)]),
+    Arc(f32, f32, f32, f32, f32),
+    Circle(f32, f32, f32),
+    Rect(f32, f32, f32, f32, f32),
+    Dot(f32, f32),
+}
+
+fn glyph_segs(g: Glyph) -> &'static [Seg] {
+    use Seg::*;
+    const PI: f32 = std::f32::consts::PI;
+    match g {
+        Glyph::Home => &[Closed(&[(0.5, 0.12), (0.9, 0.46), (0.82, 0.46), (0.82, 0.88), (0.18, 0.88), (0.18, 0.46), (0.1, 0.46)]), Line(&[(0.42, 0.88), (0.42, 0.62), (0.58, 0.62), (0.58, 0.88)])],
+        Glyph::Stream => &[Rect(0.22, 0.1, 0.68, 0.5, 0.08), Rect(0.1, 0.34, 0.68, 0.5, 0.08)],
+        Glyph::Settings => &[Line(&[(0.12, 0.28), (0.88, 0.28)]), Dot(0.62, 0.28), Line(&[(0.12, 0.5), (0.88, 0.5)]), Dot(0.34, 0.5), Line(&[(0.12, 0.72), (0.88, 0.72)]), Dot(0.7, 0.72)],
+        Glyph::Chip => &[
+            Rect(0.26, 0.26, 0.48, 0.48, 0.06),
+            Line(&[(0.38, 0.26), (0.38, 0.1)]),
+            Line(&[(0.62, 0.26), (0.62, 0.1)]),
+            Line(&[(0.38, 0.74), (0.38, 0.9)]),
+            Line(&[(0.62, 0.74), (0.62, 0.9)]),
+            Line(&[(0.26, 0.38), (0.1, 0.38)]),
+            Line(&[(0.26, 0.62), (0.1, 0.62)]),
+            Line(&[(0.74, 0.38), (0.9, 0.38)]),
+            Line(&[(0.74, 0.62), (0.9, 0.62)]),
+        ],
+        Glyph::Agent => &[Rect(0.18, 0.3, 0.64, 0.5, 0.12), Line(&[(0.5, 0.3), (0.5, 0.12)]), Dot(0.5, 0.1), Dot(0.38, 0.52), Dot(0.62, 0.52), Line(&[(0.4, 0.68), (0.6, 0.68)])],
+        Glyph::Person => &[Circle(0.5, 0.32, 0.17), Arc(0.5, 0.98, 0.36, PI, 2.0 * PI)],
+        Glyph::Key => &[Circle(0.32, 0.5, 0.18), Line(&[(0.48, 0.5), (0.9, 0.5)]), Line(&[(0.76, 0.5), (0.76, 0.66)]), Line(&[(0.88, 0.5), (0.88, 0.62)])],
+        Glyph::Ledger => &[Rect(0.18, 0.1, 0.64, 0.8, 0.08), Line(&[(0.32, 0.34), (0.68, 0.34)]), Line(&[(0.32, 0.5), (0.68, 0.5)]), Line(&[(0.32, 0.66), (0.54, 0.66)])],
+        Glyph::Bookmark => &[Closed(&[(0.24, 0.1), (0.76, 0.1), (0.76, 0.9), (0.5, 0.7), (0.24, 0.9)])],
+        Glyph::Apps => &[Rect(0.12, 0.12, 0.32, 0.32, 0.07), Rect(0.56, 0.12, 0.32, 0.32, 0.07), Rect(0.12, 0.56, 0.32, 0.32, 0.07), Rect(0.56, 0.56, 0.32, 0.32, 0.07)],
+        // 云：三段弧首尾相接，底下一条线。角度是算好的交点。
+        Glyph::Cloud => &[Line(&[(0.3, 0.82), (0.76, 0.82)]), Arc(0.3, 0.66, 0.16, 0.5 * PI, 1.461 * PI), Arc(0.54, 0.52, 0.26, 1.023 * PI, 2.031 * PI), Arc(0.76, 0.68, 0.14, 1.589 * PI, 2.5 * PI)],
+        Glyph::Lan => &[Rect(0.1, 0.14, 0.32, 0.26, 0.06), Rect(0.58, 0.6, 0.32, 0.26, 0.06), Line(&[(0.26, 0.4), (0.26, 0.73), (0.58, 0.73)])],
+        Glyph::Box => &[Closed(&[(0.5, 0.1), (0.9, 0.3), (0.9, 0.7), (0.5, 0.9), (0.1, 0.7), (0.1, 0.3)]), Line(&[(0.1, 0.3), (0.5, 0.5), (0.9, 0.3)]), Line(&[(0.5, 0.5), (0.5, 0.9)])],
+        Glyph::List => &[Dot(0.18, 0.26), Line(&[(0.34, 0.26), (0.88, 0.26)]), Dot(0.18, 0.5), Line(&[(0.34, 0.5), (0.88, 0.5)]), Dot(0.18, 0.74), Line(&[(0.34, 0.74), (0.88, 0.74)])],
+        Glyph::Image => &[Rect(0.1, 0.14, 0.8, 0.72, 0.08), Line(&[(0.14, 0.78), (0.38, 0.5), (0.56, 0.68), (0.68, 0.56), (0.86, 0.78)]), Dot(0.68, 0.32)],
+        Glyph::Progress => &[Arc(0.5, 0.5, 0.36, -PI / 2.0, PI * 0.9), Dot(0.5, 0.5)],
+        Glyph::Bell => &[Line(&[(0.18, 0.7), (0.26, 0.6), (0.26, 0.4)]), Arc(0.5, 0.4, 0.24, PI, 2.0 * PI), Line(&[(0.74, 0.4), (0.74, 0.6), (0.82, 0.7), (0.18, 0.7)]), Arc(0.5, 0.72, 0.1, 0.3, PI - 0.3)],
+        Glyph::Back => &[Line(&[(0.62, 0.18), (0.32, 0.5), (0.62, 0.82)])],
+        Glyph::Forward => &[Line(&[(0.38, 0.18), (0.68, 0.5), (0.38, 0.82)])],
+        Glyph::Plus => &[Line(&[(0.5, 0.14), (0.5, 0.86)]), Line(&[(0.14, 0.5), (0.86, 0.5)])],
+        Glyph::Clock => &[Circle(0.5, 0.5, 0.38), Line(&[(0.5, 0.28), (0.5, 0.52), (0.66, 0.62)])],
+    }
+}
+
+fn draw_glyph(cv: &mut Canvas, g: Glyph, a: Area, color: Color) {
+    use tiny_skia::PathBuilder;
+    let d = a.w.min(a.h);
+    let lw = (d * 0.09).max(1.5);
+    let px = |x: f32| a.x + x * d;
+    let py = |y: f32| a.y + y * d;
+    for seg in glyph_segs(g) {
+        match seg {
+            Seg::Line(pts) | Seg::Closed(pts) => {
+                let mut p = PathBuilder::new();
+                for (i, (x, y)) in pts.iter().enumerate() {
+                    if i == 0 {
+                        p.move_to(px(*x), py(*y));
+                    } else {
+                        p.line_to(px(*x), py(*y));
+                    }
+                }
+                if matches!(seg, Seg::Closed(_)) {
+                    p.close();
+                }
+                if let Some(p) = p.finish() {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            Seg::Arc(cx, cy, r, a0, a1) => {
+                if let Some(p) = Canvas::arc_path(px(*cx), py(*cy), r * d, *a0, *a1) {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            Seg::Circle(cx, cy, r) => {
+                if let Some(p) = Canvas::arc_path(px(*cx), py(*cy), r * d, 0.0, std::f32::consts::TAU) {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            Seg::Rect(x, y, w, h, r) => {
+                if let Some(p) = crate::canvas::rrect_path(Area::new(px(*x), py(*y), w * d, h * d), r * d) {
+                    cv.stroke(&p, lw, color);
+                }
+            }
+            Seg::Dot(x, y) => cv.fill_circle(px(*x), py(*y), lw * 0.95, color),
+        }
+    }
+}
+
 fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
     use tiny_skia::PathBuilder;
     let h = a.h;
@@ -755,6 +880,7 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
                 slash(cv);
             }
         }
+        Icon::Glyph(g) => draw_glyph(cv, g, a, color),
         Icon::Battery { level } => {
             let body = Area::new(a.x + w * 0.08, a.y + h * 0.22, w * 0.72, h * 0.56);
             if let Some(p) = crate::canvas::rrect_path(body, h * 0.12) {

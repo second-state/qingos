@@ -265,6 +265,84 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
     .id(id)
 }
 
+/// 入口按钮带图标：图标在左，字在右。
+pub fn tab_icon(id: u32, glyph: crate::Glyph, text: &str, on: bool) -> El {
+    let color = if on { INK } else { INK2 };
+    El::boxed(
+        if on { Surface::Sink } else { Surface::Raise },
+        RADIUS,
+        El::row(vec![
+            El::Icon { icon: crate::Icon::Glyph(glyph), d: 26.0, color },
+            El::Space(16.0, 0.0),
+            El::text(text, if on { TextStyle::new(26.0, INK).bold().leading(1.0) } else { TextStyle::new(26.0, INK2).leading(1.0) }),
+        ])
+        .w(Len::Fit)
+        .cross(Cross::Center),
+    )
+    .pad(Edges::xy(30.0, 20.0))
+    .id(id)
+}
+
+/// 列表行，左边一个图标。
+pub fn icon_row(glyph: crate::Glyph, title: El, meta_line: Option<El>, right: Vec<El>) -> El {
+    let mut left = vec![title];
+    if let Some(m) = meta_line {
+        left.push(El::Space(0.0, 6.0));
+        left.push(m);
+    }
+    let mut cells = vec![
+        El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: INK2 },
+        El::Space(22.0, 0.0),
+        El::col(left).w(Len::Fill(1.0)),
+    ];
+    for r in right {
+        cells.push(El::Space(22.0, 0.0));
+        cells.push(r);
+    }
+    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(6.0, 26.0, 6.0, 26.0)), El::Divider])
+}
+
+/// 进一页的那种行：左边图标和名字，右边一个小箭头。整行能点。
+pub fn nav_row(id: u32, glyph: crate::Glyph, title: &str, meta_line: Option<String>) -> El {
+    let mut left = vec![El::text(title, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2))];
+    if let Some(m) = meta_line {
+        left.push(El::Space(0.0, 6.0));
+        // 一行放不下就截，别折行把列表撑乱。
+        left.push(El::text(m, TextStyle::new(FS_META, INK2).lines(1)));
+    }
+    El::boxed(
+        Surface::None,
+        0.0,
+        El::col(vec![
+            El::row(vec![
+                El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: INK2 },
+                El::Space(22.0, 0.0),
+                El::col(left).w(Len::Fill(1.0)),
+                El::Space(22.0, 0.0),
+                El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Forward), d: 22.0, color: INK3 },
+            ])
+            .cross(Cross::Center)
+            .pad(Edges::new(6.0, 26.0, 6.0, 26.0)),
+            El::Divider,
+        ]),
+    )
+    .w(Len::Fill(1.0))
+    .id(id)
+}
+
+/// 回上一页：一个小箭头加上一页的名字。
+pub fn back(id: u32, text: &str) -> El {
+    El::boxed(
+        Surface::Raise,
+        RADIUS_S,
+        El::row(vec![El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 20.0, color: INK }, El::Space(6.0, 0.0), El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0))])
+            .w(Len::Fit)
+            .cross(Cross::Center),
+    )
+    .pad(Edges::new(16.0, 12.0, 22.0, 12.0))
+    .id(id)
+}
+
 /// 右列：标题行加内容。竖屏时在顶条底下，左边留白和顶条对齐。
 pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>, landscape: bool) -> El {
     let mut head = vec![head_left, El::fill()];

@@ -267,7 +267,8 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(El::text(format!("你：{}", v.heard), TextStyle::new(FS_META, INK2).lines(1)));
         content.push(El::Space(0.0, 14.0));
     }
-    if !v.said.is_empty() && v.ask.is_empty() {
+    // 它说的话：有整张卡时卡就是答案，不再重复念的那句（念的那句是给耳朵的，数字都拆成字）。
+    if !v.said.is_empty() && v.ask.is_empty() && v.front.is_none() {
         content.push(El::text(v.said.clone(), TextStyle::new(FS_BODY, INK).lines(2)));
         content.push(El::Space(0.0, 18.0));
     }
@@ -285,7 +286,7 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     if v.stream.len() > start + 8 {
         rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - 8), TextStyle::new(FS_SMALL, INK3)).center());
     }
-    if rows.is_empty() && v.front.is_none() && v.said.is_empty() {
+    if rows.is_empty() && v.front.is_none() && v.said.is_empty() && v.ask.is_empty() {
         rows.push(El::text("还没有卡。", TextStyle::new(FS_BODY, INK2)));
     }
     content.push(El::col(rows).h(Len::Fill(1.0)));

@@ -50,7 +50,7 @@ echo "== 家"
 shot 01-home 1
 echo "== 本地可逆的事：灯 → 一张卡"
 say '把灯调到 30%'
-shot 02-card 4
+shot 02-card 2
 echo "== 远端的事：问人"
 say '明天去北京的航班'
 shot 03-ask 5

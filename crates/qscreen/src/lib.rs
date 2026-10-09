@@ -486,7 +486,7 @@ impl Face {
                         Event::Blink(what) => {
                             v.blink_until = Some(Instant::now() + Duration::from_millis(200));
                             if !what.is_empty() {
-                                v.flash = Some((what, Instant::now() + Duration::from_secs(4)));
+                                v.flash = Some((what, Instant::now() + Duration::from_secs(6)));
                             }
                         }
                         Event::Say(t) => {

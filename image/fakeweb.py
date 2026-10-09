@@ -43,7 +43,7 @@ def family_plan():
             {"id": "r2", "who": "爸爸", "what": "量血压", "at": t2, "repeat": "daily"},
             {"id": "r3", "who": "两人", "what": "周五小明来吃饭", "at": "18:00", "repeat": "once", "date": now.strftime("%Y-%m-%d")},
         ],
-        "photos": ["p1", "p2", "p3"],
+        "photos": [],  # 假照片是纯色加一个圆，不好看，演示先不给（2026-10-09 dragon 定）
         "settings": {"font": "large"},
     }
     return FAMILY_PLAN

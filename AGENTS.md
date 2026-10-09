@@ -85,6 +85,8 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 数在 docs/research/wasm-apps-2026-10-09.md。写 app 看 docs/APP.md；`scripts/build-apps.sh` 把所有 app 编好放进各自的 bin/
 （demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qing-caps 一个模块，装成哪个看清单的 name。
 外来 app 还能走进程 + MCP stdio 那条路（qing-mcp::client），擎自己的不用了。
+同一天早上又做了：装卸 app 不用重启（qing-mcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
+计时存进 app 的数据（重启接着等，过点的补一声），包里留着 .wasm（.cwasm 和 wasmtime 版本绑死的事记在 longzhi/qing#3，先放着）。
 
 ## 待办顺序（2026-10-07 排的）
 

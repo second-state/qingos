@@ -1,9 +1,9 @@
-# 参考 app「航班」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/flight 是指向它的链接。
+# 参考 app「航班」。代码在 apps/qcaps（七个样板共用一个二进制，省镜像体积）；bin/flight 是指向它的链接。
 [app]
 name        = "flight"
 title       = "航班"
 version     = "0.1.0"
 description = "查航班（样板：远端可逆，数据是假的）"
-command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
+command     = "../qcaps/bin/qcaps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64

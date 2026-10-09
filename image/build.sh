@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 做一个能开机的镜像：内核 + qing-init + qing。没有发行版，没有 shell。
+# 做一个能开机的镜像：内核 + qinit + qing。没有发行版，没有 shell。
 #
 #   image/build.sh                 # x86_64，在 QEMU 里跑
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-gnu
@@ -22,9 +22,9 @@ fi
 mkdir -p "$OUT"
 ROOT=$OUT/rootfs
 
-# app：apps/<name>/ 里有 app.toml 的都是 app。都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qing-caps。
+# app：apps/<name>/ 里有 app.toml 的都是 app。都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qcaps。
 APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
-PKGS="-p qing-init -p qing-device -p qing-audio"
+PKGS="-p qinit -p qdevice -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
@@ -35,23 +35,23 @@ RUSTFLAGS="-C target-feature=+crt-static" \
 echo "== 根文件系统"
 rm -rf "$ROOT"
 mkdir -p "$ROOT"/{bin,etc,dev,proc,sys,run,tmp,var/qing}
-cp "$TDIR/$TARGET/release/qing-init" "$ROOT/init"
+cp "$TDIR/$TARGET/release/qinit" "$ROOT/init"
 cp "$TDIR/$TARGET/release/qing"      "$ROOT/bin/qing"
 # 出厂的 app：/apps/<name>/{app.toml,bin/<name>.cwasm}。运行时开机扫这个目录（docs/APP.md）。
-# 先编成 wasm32（和机器无关），再用 qing-wasm-compile 编成目标机的本机码（.cwasm）。
-WASM_PKGS="qing-caps"
+# 先编成 wasm32（和机器无关），再用 qwasm-compile 编成目标机的本机码（.cwasm）。
+WASM_PKGS="qcaps"
 for a in $APPS; do
   [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml" && WASM_PKGS="$WASM_PKGS -p $(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)"
 done
 echo "== app（wasm）：$WASM_PKGS"
 cargo build --release --quiet --target wasm32-unknown-unknown -p $WASM_PKGS
-cargo build --release --quiet -p qing-mcp --features wasm-compile --bin qing-wasm-compile
-COMPILE="$TDIR/release/qing-wasm-compile"
+cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
+COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
 # .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qing#3）。
-mkdir -p "$ROOT/apps/qing-caps/bin"
-cp "$W/qing_caps.wasm" "$ROOT/apps/qing-caps/bin/qing-caps.wasm"
-"$COMPILE" "$W/qing_caps.wasm" "$ROOT/apps/qing-caps/bin/qing-caps.cwasm" "$TARGET"
+mkdir -p "$ROOT/apps/qcaps/bin"
+cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
+"$COMPILE" "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.cwasm" "$TARGET"
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"
@@ -62,7 +62,7 @@ for a in $APPS; do
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi
 done
-cp "$TDIR/$TARGET/release/qing-audio" "$ROOT/bin/qing-audio"
+cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then

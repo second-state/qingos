@@ -9,7 +9,7 @@ description = "擎的第一个 app：日程"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-qing-app = { path = "../../crates/qing-app" }
+qapp = { path = "../../crates/qapp" }
 serde_json.workspace = true
 anyhow.workspace = true
 chrono = { version = "0.4", default-features = false, features = ["std", "alloc"] }

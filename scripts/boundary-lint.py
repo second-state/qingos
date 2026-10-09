@@ -6,7 +6,7 @@ CI 跑它；本地：python3 scripts/boundary-lint.py
 """
 import re, sys, pathlib
 
-CORE = ["qing-core", "qing-mcp", "qing-app", "qing-device", "qing-console", "qing-screen", "qing-init", "qing-net", "qing-audio", "qing-bridge"]
+CORE = ["qcore", "qmcp", "qapp", "qdevice", "qconsole", "qscreen", "qinit", "qnet", "qaudio", "qbridge"]
 WORDS = ["灯", "航班", "机票", "外卖", "天气", "里程", "日程", "发消息", "麻辣烫", "咖啡", "东京", "上海", "计时",
          "light.set", "timer.set", "flight.search", "order.place", "miles.check", "weather.get", "message.send", "agenda."]
 # 这些词在系统里有别的意思，不算：灯环是脸的一部分，"亮灯"是开机。

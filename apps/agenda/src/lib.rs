@@ -12,7 +12,7 @@
 mod ics;
 
 use chrono::{DateTime, Datelike, FixedOffset, NaiveDate, Timelike};
-use qing_app::prelude::*;
+use qapp::prelude::*;
 use std::sync::Mutex;
 
 /// 日历的缓存：十五分钟取一次，查和提醒都用它。
@@ -302,7 +302,7 @@ fn on_tick() {
     }
 }
 
-qing_app::main!(|app| {
+qapp::main!(|app| {
     app.add(List);
     app.add(Find);
     app.on_event(on_event);

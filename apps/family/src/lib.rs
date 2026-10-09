@@ -3,7 +3,7 @@
 //! 全部数据在自己的数据里：断网也照常提醒，联网后补传。每分钟一个 tick：到点的提醒推卡、换一张照片、隔几分钟同步一次。
 //! 这是第一个只看 docs/APP.md 写的 app，写的时候遇到的问题记在 docs/research/first-app-2026-10-08.md。
 
-use qing_app::prelude::*;
+use qapp::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -472,7 +472,7 @@ fn rotate_photo(ticks: u64) {
     }
 }
 
-qing_app::main!(|app| {
+qapp::main!(|app| {
     app.add(Today);
     app.add(Add);
     app.add(Sync);

@@ -79,7 +79,7 @@ agent 只在一种情况出现：人的意图从语音进来，需要决定调�
 **内核**：Linux，不自己写，但自己配：`allnoconfig` 之上只开要用的（`image/kernel.config`），没有模块，没有图形。
 只要三样东西：驱动、进程隔离、快启动。x86_64 的 QEMU 版 3.2 MB；板子那份同一思路，加 ARM64 和高通的板级选项。
 
-**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qing-net`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。板子上再加一个 Wi‑Fi 认证程序（iwd）。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。现在 x86_64 的内核 3.2 MB、initramfs 14 MB（语音模型和字体在另一块只读数据盘上），QEMU 里一秒多亮灯；板子上的目标是 50 MB 以内、5 秒内。板子自带的 Debian 只是带不起来时的退路。
+**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qnet`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。板子上再加一个 Wi‑Fi 认证程序（iwd）。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。现在 x86_64 的内核 3.2 MB、initramfs 14 MB（语音模型和字体在另一块只读数据盘上），QEMU 里一秒多亮灯；板子上的目标是 50 MB 以内、5 秒内。板子自带的 Debian 只是带不起来时的退路。
 
 **运行时**：`qing` 这个程序，下面细说。
 
@@ -238,15 +238,15 @@ agent 是常驻的、事件驱动的，所以"什么时候打扰人"是系统的
 
 ```
 crates/
-  qing-init/     PID 1
-  qing-core/     运行时：bus, types, model, capability, guard, store, presence, mind, runtime
-  qing-net/      底座里的网络：ifconfig（ioctl）、dhcp、dns，reqwest 用它解析
-  qing-mcp/      运行时和 app 进程之间的线：server（app 那头）、client（运行时这头，含隔离）
-  qing-device/   设备进程 qing：灯环和按键的终端界面
-  qing-app/      写 app 的框架（docs/APP.md）
+  qinit/     PID 1
+  qcore/     运行时：bus, types, model, capability, guard, store, presence, mind, runtime
+  qnet/      底座里的网络：ifconfig（ioctl）、dhcp、dns，reqwest 用它解析
+  qmcp/      运行时和 app 进程之间的线：server（app 那头）、client（运行时这头，含隔离）
+  qdevice/   设备进程 qing：灯环和按键的终端界面
+  qapp/      写 app 的框架（docs/APP.md）
 apps/
   agenda/        第一个 app：日程
-  <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qing-caps）
+  <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qcaps）
 image/           build.sh 做镜像，get-kernel.sh 编内核，kernel.config 内核配置，run.sh 开机，smoke.sh 验收
 docs/            这份文档
 qing.toml        开发机配置样例
@@ -259,11 +259,11 @@ demo.txt         四件事脚本
 
 - **M0**（完成）：模拟设备上跑通运行时。四件事：调灯直接做、查航班做了说一句、点外卖必须按键、撤销上一步。
 - **M1.5**（完成）：联网。DHCP、DNS、HTTP 全是自己的，要上网的 app 进程拿到 DNS，不要网络的看不到网卡。
-- **M1**（完成）：它成为操作系统。qing-init 当 PID 1，自己配的内核（2.6 MB，`image/kernel.config`），
+- **M1**（完成）：它成为操作系统。qinit 当 PID 1，自己配的内核（2.6 MB，`image/kernel.config`），
   最小镜像在 QEMU 里 1.2 秒开机到亮灯，能力分进程、独立用户、cgroup、网络隔离，串口上四件事照跑。
 - **M2**（完成）：真语音 + 桥。sherpa-onnx 做唤醒词、VAD、识别、合成，音频进程被隔离，ALSA 用 ioctl；
-  QEMU 里用录音当麦克风走通唤醒 → 识别 → 做事 → 说话。桥的协议定了，`qing-mcu-sim` 当 MCU，
-  两次确认从它那头按键；固件 `firmware/qing-mcu` 等板子。
+  QEMU 里用录音当麦克风走通唤醒 → 识别 → 做事 → 说话。桥的协议定了，`qmcu-sim` 当 MCU，
+  两次确认从它那头按键；固件 `firmware/qmcu` 等板子。
 - **M2.5**（完成）：局域网控制台（配对口令、对话、账本、权限撤销、换模型填 key、能力设置、升级、日志，`qing.local`）、
   真能力（天气 Open-Meteo、发消息 Bark/ntfy/webhook；真航班还差数据源）、真模型的路（验收里用假的 Claude 走过）。
 - **M2.6**（完成）：七场景彩排。「它的一天」在开发机上整段走通（`demo-day.sh`），CI 每次跑。

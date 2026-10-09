@@ -9,7 +9,7 @@ description = "家庭时光屏：子女远端设提醒、传照片，设备到�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-qing-app = { path = "../../crates/qing-app" }
+qapp = { path = "../../crates/qapp" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true

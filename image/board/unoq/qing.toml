@@ -26,8 +26,8 @@ mdns = "qing"                         # 手机浏览器开 http://qing.local/ �
 ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
 
 [audio]
-enabled = true                        # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络
-command = "/bin/qing-audio"
+enabled = true                        # 音频进程 qaudio：声卡、按 A 之后断句，被隔离，没有网络
+command = "/bin/qaudio"
 alsa = "auto"                         # USB 声卡
 memory_mb = 1024
 

@@ -26,13 +26,13 @@ mdns = "qing"        # 局域网里叫 qing.local（QEMU 的用户态网络传�
 ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
 
 [audio]
-enabled = true                       # 音频进程 qing-audio：声卡、按 A 之后断句，被隔离，没有网络
-command = "/bin/qing-audio"
+enabled = true                       # 音频进程 qaudio：声卡、按 A 之后断句，被隔离，没有网络
+command = "/bin/qaudio"
 alsa = "auto"                        # 第一块声卡；QEMU 里是 virtio-snd，板子上是 USB 声卡
 memory_mb = 64
 
 [bridge]
-serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿主机上的 unix socket，接 qing-mcu-sim）；
+serial = "/dev/ttyS1"    # 到 MCU 的串口：QEMU 里是第二个串口（宿主机上的 unix socket，接 qmcu-sim）；
                          # UNO Q 上换成 MPU 和 STM32 之间的那条线（上板时定）
 baud = 115200
 near_cm = 80             # 距离传感器报的数小于这个就算“有人走近”

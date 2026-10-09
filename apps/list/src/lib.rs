@@ -1,7 +1,7 @@
 //! 清单：擎的第二个 app。本地、可撤、有自己的数据。能力：`list.add`、`list.remove`、`list.show`，都是本地可逆。
 //! 数据：`host::data_write("list", json)`，运行时存在这个 app 的数据目录里。
 
-use qing_app::prelude::*;
+use qapp::prelude::*;
 use std::sync::Mutex;
 
 #[derive(Default, serde::Serialize, serde::Deserialize, Clone)]
@@ -177,7 +177,7 @@ fn on_event(ev: &Value) {
     }
 }
 
-qing_app::main!(|app| {
+qapp::main!(|app| {
     app.add(Add);
     app.add(Remove);
     app.add(Show);
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn add_remove_undo() {
-        super::qing_init();
+        super::qinit();
         let o = Add.call(json!({ "item": "牛奶" })).unwrap();
         assert_eq!(o.effect, Effect::Reversible);
         Add.call(json!({ "item": "个鸡蛋" })).unwrap();
@@ -199,7 +199,7 @@ mod tests {
         Remove.undo(&json!({}), &r.result).unwrap();
         assert_eq!(load().items, vec!["牛奶", "鸡蛋"]);
         // 走一遍 ABI 那层的分发。
-        let out = qing_app::__call(br#"{"method":"tools/list"}"#);
+        let out = qapp::__call(br#"{"method":"tools/list"}"#);
         let v: Value = serde_json::from_slice(&out).unwrap();
         assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 3);
     }

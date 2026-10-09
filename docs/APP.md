@@ -68,7 +68,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 | `settings` | 可选 | 设置项，见下 |
 | `briefing` | 可选 | `true` 的话，人打招呼时系统会调它，把 spoken 念出来（天气、今天的安排） |
 
-Rust 里这是 `ToolSpec`；用 `qing-app` 框架的话直接填结构体。别的语言照 JSON 来（见最后一节）。
+Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的语言照 JSON 来（见最后一节）。
 
 ### 风险档决定一切
 
@@ -173,17 +173,17 @@ app 不自己存配置文件，不自己做设置页。
 ### 存数据
 
 app 自己的数据放系统给的目录：环境变量 `QING_DATA_DIR`（设备上是状态盘的 `/var/qing/data/<name>`，只有这个 app 的用户能进），
-Rust 里 `qing_app::data_dir("name")`。别写到别处——别处要么没权限，要么升级就没了。清单 app（`apps/list`）是例子：一个 JSON 文件。
+Rust 里 `qapp::data_dir("name")`。别写到别处——别处要么没权限，要么升级就没了。清单 app（`apps/list`）是例子：一个 JSON 文件。
 
 ### 几个 app 都对得上一句话
 
 "牛奶买到了"既对得上清单的 `买 {item}`，也对得上它的 `{item} 买到 了`。系统取**字面最多**的那条（后者），一样多才按声明顺序。
 所以句式尽量写长、写具体；`买 {item}` 这种短的只当兜底。
 
-## 用 `qing-app` 框架写（Rust）
+## 用 `qapp` 框架写（Rust）
 
 ```rust
-use qing_app::prelude::*;
+use qapp::prelude::*;
 
 struct List;
 
@@ -204,7 +204,7 @@ impl Capability for List {
     }
 }
 
-qing_app::main!(|app| {
+qapp::main!(|app| {
     app.add(List);
     // 订阅的事件：app.on_event(|ev| ...)，ev 是 {kind: "tick", at} / {kind: "action", key, item, card} / {kind: "timer", tag}
 });
@@ -224,7 +224,7 @@ qing_app::main!(|app| {
 | `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
 
 卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
-`ListItem::new("买牛奶").key("milk")` 是能点的条目。`qing_app::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。
+`ListItem::new("买牛奶").key("milk")` 是能点的条目。`qapp::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。
 状态放 `static Mutex<…>` 里：模块起来之后一直在，直到关机。要跨开机的用 `data_write`。
 
 ## 从零开始
@@ -266,11 +266,11 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 ## 和运行时的约定（ABI）
 
-模块导出 `memory`、`qing_init()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
+模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`now`、`tz_offset`、`http`、`setting`、`name`、`after`，
-签名见 `crates/qing-app/src/lib.rs`。`qing_app::main!` 把这些都接好，自己写 app 不用碰。
+签名见 `crates/qapp/src/lib.rs`。`qapp::main!` 把这些都接好，自己写 app 不用碰。
 
 ## 不用 Rust：直接说 MCP（外来 app）
 

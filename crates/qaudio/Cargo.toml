@@ -1,0 +1,16 @@
+[package]
+name = "qaudio"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "擎 · 音频进程：按键之后断句、放声音。纯 Rust。识别和合成由运行时的模型服务做"
+
+[[bin]]
+name = "qaudio"
+path = "src/bin/qaudio.rs"
+
+[dependencies]
+serde_json.workspace = true
+anyhow.workspace = true
+hound = "3"
+libc = "0.2"

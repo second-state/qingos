@@ -33,7 +33,7 @@ tools = ["flight.search", "weather.get", "miles.check"]
 # events = ["near"]   # 订阅了的事件来了让它想一想：它说的话是一张推的卡；假模型不主动做事
 
 # [bridge]                       # 到 MCU 的串口（灯环、按键、静音开关、距离在那头）。
-# serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qing-mcu-sim --listen 开的 socket
+# serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qmcu-sim --listen 开的 socket
 # baud = 115200
 # near_cm = 80
 

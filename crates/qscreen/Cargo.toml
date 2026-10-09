@@ -1,0 +1,15 @@
+[package]
+name = "qscreen"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "擎 · 小屏：可选的脸。qui 画到 DRM 上，evdev 读触摸，没有窗口系统"
+
+[dependencies]
+qcore = { path = "../qcore" }
+tokio = { workspace = true, features = ["sync", "time"] }
+anyhow.workspace = true
+libc = "0.2"
+qui = { path = "../qui" }
+tiny-skia = "0.12"
+chrono.workspace = true

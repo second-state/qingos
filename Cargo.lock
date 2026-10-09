@@ -24,7 +24,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "chrono-tz",
- "qing-app",
+ "qapp",
  "serde_json",
 ]
 
@@ -516,7 +516,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "qing-app",
+ "qapp",
  "serde",
  "serde_json",
 ]
@@ -1060,7 +1060,7 @@ name = "list"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "qing-app",
+ "qapp",
  "serde",
  "serde_json",
 ]
@@ -1289,17 +1289,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-app"
+name = "qapp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "qing-types",
+ "qtypes",
  "serde_json",
 ]
 
 [[package]]
-name = "qing-audio"
+name = "qaudio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1309,38 +1309,38 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-bridge"
+name = "qbridge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
- "qing-core",
+ "qcore",
  "tokio",
 ]
 
 [[package]]
-name = "qing-caps"
+name = "qcaps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "qing-app",
- "qing-core",
- "qing-mcp",
+ "qapp",
+ "qcore",
+ "qmcp",
  "serde",
  "serde_json",
  "tokio",
 ]
 
 [[package]]
-name = "qing-console"
+name = "qconsole"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
- "qing-core",
- "qing-mcp",
- "qing-net",
+ "qcore",
+ "qmcp",
+ "qnet",
  "serde",
  "serde_json",
  "sha2",
@@ -1348,15 +1348,15 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-core"
+name = "qcore"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
  "flate2",
- "qing-net",
- "qing-types",
+ "qnet",
+ "qtypes",
  "reqwest",
  "rusqlite",
  "serde",
@@ -1367,21 +1367,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-device"
+name = "qdevice"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "qing-bridge",
- "qing-console",
- "qing-core",
- "qing-mcp",
- "qing-net",
- "qing-screen",
+ "qbridge",
+ "qconsole",
+ "qcore",
+ "qmcp",
+ "qnet",
+ "qscreen",
  "tokio",
 ]
 
 [[package]]
-name = "qing-init"
+name = "qinit"
 version = "0.1.0"
 dependencies = [
  "libc",
@@ -1389,22 +1389,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-mcp"
+name = "qmcp"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
  "chrono",
  "nix",
- "qing-core",
- "qing-net",
+ "qcore",
+ "qnet",
  "serde_json",
  "tokio",
  "wasmtime",
 ]
 
 [[package]]
-name = "qing-net"
+name = "qnet"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1414,20 +1414,20 @@ dependencies = [
 ]
 
 [[package]]
-name = "qing-screen"
+name = "qscreen"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
  "libc",
- "qing-core",
+ "qcore",
  "qui",
  "tiny-skia",
  "tokio",
 ]
 
 [[package]]
-name = "qing-types"
+name = "qtypes"
 version = "0.1.0"
 dependencies = [
  "serde",

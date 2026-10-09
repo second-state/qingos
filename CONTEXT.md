@@ -247,5 +247,5 @@ app 声明、系统替它画、值存在状态盘的配置。`secret` 不回显�
 **验收（smoke）**：
 `image/smoke.sh`。在 QEMU 里开机，检查各部分。
 
-**模拟 MCU（qing-mcu-sim）**：
+**模拟 MCU（qmcu-sim）**：
 开发和 CI 用的假 MCU。镜像里没有。

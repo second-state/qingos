@@ -1,9 +1,9 @@
-# 参考 app「外卖」。代码在 apps/qing-caps（七个样板共用一个二进制，省镜像体积）；bin/order 是指向它的链接。
+# 参考 app「外卖」。代码在 apps/qcaps（七个样板共用一个二进制，省镜像体积）；bin/order 是指向它的链接。
 [app]
 name        = "order"
 title       = "外卖"
 version     = "0.1.0"
 description = "点外卖并付款（样板：不可逆，只认实体键）"
-command     = "../qing-caps/bin/qing-caps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
+command     = "../qcaps/bin/qcaps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64

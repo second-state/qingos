@@ -6,7 +6,7 @@
 
 ## 现在是什么样（M2，等板子）
 
-一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核（3.2 MB）+ `qing-init`（PID 1）+ `qing`（运行时）+ 音频进程 + 七个 app 进程（initramfs 14 MB，字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
+一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核（3.2 MB）+ `qinit`（PID 1）+ `qing`（运行时）+ 音频进程 + 七个 app 进程（initramfs 14 MB，字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和启动分区替身
@@ -34,7 +34,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。运行时和 app 进程之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
 
-网络也是自己的：`qing-net` 用几个 ioctl 配网卡，DHCP 客户端和 DNS 解析各一百来行，纯 Rust，镜像里没有 /etc/resolv.conf 也没有 C 的网络库；根证书编在程序里，没有 /etc/ssl。开机联网一秒内：
+网络也是自己的：`qnet` 用几个 ioctl 配网卡，DHCP 客户端和 DNS 解析各一百来行，纯 Rust，镜像里没有 /etc/resolv.conf 也没有 C 的网络库；根证书编在程序里，没有 /etc/ssl。开机联网一秒内：
 
 ```
 联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3
@@ -44,7 +44,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-音频进程是一个独立进程 `qing-audio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
+音频进程是一个独立进程 `qaudio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
 image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音频进程起来、按 A、录下两句话
@@ -68,7 +68,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音�
 
 ### 小屏：可选的脸
 
-有屏的设备才有：`qing-device` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架；触摸直接读 evdev（点、划、长按）。屏上是灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
+有屏的设备才有：`qdevice` 带 `screen` 特性编译（默认带，`--no-default-features` 去掉），配置里 `[screen] enabled = true`。直接在 DRM 上画——打开 `/dev/dri/card0`，要一块 dumb buffer，自己写像素；字用 WenQuanYi Micro Hei（Apache-2.0，放数据盘上）。没有窗口系统，没有 GUI 框架；触摸直接读 evdev（点、划、长按）。屏上是灯环八颗点、状态、它说的最后一句、问人的那句和三个键的说明、底下一行控制台地址和口令。和灯环、语音是同一条状态流。QEMU 里是 virtio-gpu，`echo "screendump x.ppm" | python3 image/monitor.py` 截图看；验收里也截一张查不是黑的。
 
 ### 人格
 
@@ -76,11 +76,11 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音�
 
 ### 升级：自己写进另一个槽
 
-启动分区（systemd-boot 的 ESP）上两个槽 a、b。控制台「系统」里填一个网址（下面有 `SHA256SUMS`、`Image`、`initramfs.cpio.gz`），擎拿下来校验、写进不在用的那个槽，启动项带三次机会，默认改成它，重启试。新系统起来 20 秒没崩，`qing-init` 把计数去掉；崩三次 systemd-boot 自己退回。板子上的内核、initramfs 都在 ESP 上，所以升级就是几个文件。QEMU 里用一块 FAT 替身走通了这一套（起来、算成功、升级、改默认）。
+启动分区（systemd-boot 的 ESP）上两个槽 a、b。控制台「系统」里填一个网址（下面有 `SHA256SUMS`、`Image`、`initramfs.cpio.gz`），擎拿下来校验、写进不在用的那个槽，启动项带三次机会，默认改成它，重启试。新系统起来 20 秒没崩，`qinit` 把计数去掉；崩三次 systemd-boot 自己退回。板子上的内核、initramfs 都在 ESP 上，所以升级就是几个文件。QEMU 里用一块 FAT 替身走通了这一套（起来、算成功、升级、改默认）。
 
 ### 状态盘：重启还在
 
-账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qing-init` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。语音模型和字体的那块只读数据盘（`qing-data.squashfs`）也可以当文件放在它上面，init 自己 loop 挂，板子上一个分区就全装下了。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
+账本、权限、设置、模型 key 住在一块 ext4 分区上（卷标 `qing-state`），`qinit` 开机自己扫块设备读卷标挂到 `/var/qing`——没有 udev，没有 fstab。语音模型和字体的那块只读数据盘（`qing-data.squashfs`）也可以当文件放在它上面，init 自己 loop 挂，板子上一个分区就全装下了。QEMU 里是 `image/out/qing-state.img`（删掉就是恢复出厂）；板子上在出厂系统里 `mkfs.ext4 -L qing-state` 一个分区就行。没有状态盘就留在内存里，开机会说一声。加密还没做：没有安全元件的话 key 只能放在同一块板上，等上板之后再定怎么弄。
 
 ### 两个真能力
 
@@ -99,9 +99,9 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音�
 
 ### 桥：灯环、按键在 MCU 那头
 
-灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），运行时只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qing-bridge` 是运行时这头，`firmware/qing-mcu` 是 MCU 那头。
+灯环动画、按键去抖、静音开关、距离传感器交给 MCU（UNO Q 上的 STM32），运行时只通过串口告诉它「现在是什么状态」。协议一行一条 ASCII（`RING needsyou`、`BTN A DOWN`、`DIST 42`），串口助手就能调；`crates/qbridge` 是运行时这头，`firmware/qmcu` 是 MCU 那头。
 
-没有板子也能看整条链路：`qing-mcu-sim` 是同一份协议的模拟 MCU，`image/smoke.sh` 里两次确认都是它按的键（QEMU 的第二个串口接到 `image/out/mcu.sock`）。有人走近（距离小于 `near_cm`）会打个招呼，两小时内不说第二遍。
+没有板子也能看整条链路：`qmcu-sim` 是同一份协议的模拟 MCU，`image/smoke.sh` 里两次确认都是它按的键（QEMU 的第二个串口接到 `image/out/mcu.sock`）。有人走近（距离小于 `near_cm`）会打个招呼，两小时内不说第二遍。
 
 要装的东西：`qemu-system-x86`、`cpio`，编内核要 `flex bison bc libelf-dev libssl-dev`。赶时间可以 `QING_KERNEL=ubuntu image/build.sh` 借 Ubuntu 的通用内核（15 MB，几十秒），或者 `QING_KERNEL=<bzImage>` 指一个现成的。
 
@@ -152,31 +152,31 @@ cargo test                                                  # 单元测试 + 四
 
 ```
 crates/
-  qing-init/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
-  qing-core/     运行时：总线、大脑、守门人、存储、表情、模型服务
-  qing-net/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
-  qing-mcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
-  qing-audio/    音频进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
-  qing-bridge/   桥：和 MCU 的串口协议；qing-mcu-sim 是模拟 MCU
-  qing-console/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
-  qing-screen/   小屏（可选的脸）：qui 画到 DRM 上、evdev 直接读；家、卡流、设置四页，七种卡
+  qinit/     PID 1：挂文件系统、起运行时、崩了拉起来、关机（~150 行）
+  qcore/     运行时：总线、大脑、守门人、存储、表情、模型服务
+  qnet/      底座里的网络：网卡配置、DHCP、DNS，纯 Rust
+  qmcp/      运行时和 app 进程之间的线：MCP、独立用户、cgroup、网络命名空间
+  qaudio/    音频进程：声卡（ALSA 用 ioctl 直接写）、按 A 之后断句，录音交给运行时
+  qbridge/   桥：和 MCU 的串口协议；qmcu-sim 是模拟 MCU
+  qconsole/  局域网控制台：自己的 HTTP、一个页面、JSON 接口、事件流
+  qscreen/   小屏（可选的脸）：qui 画到 DRM 上、evdev 直接读；家、卡流、设置四页，七种卡
   qui/           画屏的库：纯 Rust，tiny-skia 画、cosmic-text 排字；纸色底、凹凸按钮、软阴影
-  qing-device/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
-  qing-app/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
+  qdevice/   设备进程 qing：把上面这些串起来，终端界面（开发机上就是模拟器）
+  qapp/      写 app 的框架：填声明和 call，MCP 进程、事件、推卡它接（docs/APP.md）
 apps/
   agenda/        第一个 app：日程（iCal 链接 → 今天明天的安排、简报、开会前提醒）
   list/          第二个 app：清单（本地、可撤、自己的数据在状态盘上）
-  light/ timer/ flight/ order/ miles/ weather/ message/   七个参考 app，各自一个 app.toml，代码共用 qing-caps
-  qing-caps/     七个参考 app 的代码（一个二进制，省镜像体积）
-firmware/qing-mcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
-firmware/qing-eye/     ESP32-CAM：门口有人就报一声，画面不出门
+  light/ timer/ flight/ order/ miles/ weather/ message/   七个参考 app，各自一个 app.toml，代码共用 qcaps
+  qcaps/     七个参考 app 的代码（一个二进制，省镜像体积）
+firmware/qmcu/     UNO Q 上 STM32 的固件：灯环、按键、静音开关、距离
+firmware/qeye/     ESP32-CAM：门口有人就报一声，画面不出门
 image/           build.sh / run.sh / smoke.sh / voice-test.sh、内核配置、设备配置
 docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/APP.md 怎么开发一个 app；docs/MODEL.md 模型服务
 ```
 
 ## 下一步
 
-- 更多真能力：真航班（要找个数据源）；ESP32-CAM 的草稿在 `firmware/qing-eye`，等板子。
+- 更多真能力：真航班（要找个数据源）；ESP32-CAM 的草稿在 `firmware/qeye`，等板子。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
 - **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
 - 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、功耗。

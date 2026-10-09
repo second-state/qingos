@@ -1,0 +1,1443 @@
+//! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
+//! 这里只决定"画什么、点了做什么"，不碰像素。
+
+use crate::{button_of, first_sentence, Form, Shown, View};
+use qcore::{Bus, Card, CardBody, Event, RingState, Store};
+use qui::kit::*;
+use qui::kit::Key;
+use qui::theme::*;
+use qui::{Cross, Edges, El, Glyph, Len, Surface, TextStyle};
+use std::sync::Arc;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Home,
+    Stream,
+    Settings,
+}
+
+/// 系统画面：盖住一切的那几种状态。
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Sys {
+    #[default]
+    None,
+    Booting,
+    Halted,
+    Upgrading {
+        text: String,
+        done: bool,
+    },
+    Off {
+        reboot: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    /// 设置的入口列表。
+    Index,
+    System,
+    Model,
+    Agents,
+    Perms,
+    Ledger,
+    Memory,
+    Apps,
+}
+
+/// 屏上正在填的一张表：几格文字，一块键盘。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Entry {
+    /// 顶上的小字：设置 · 模型 · 加后端。
+    pub crumb: String,
+    pub title: String,
+    pub fields: Vec<Field>,
+    /// 正在填第几格。
+    pub cur: usize,
+    pub shift: bool,
+    pub symbols: bool,
+    /// 后端的种类：anthropic / openai / mock。
+    pub kind: String,
+    /// 填完了做什么。
+    pub what: EntryWhat,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Field {
+    pub name: String,
+    pub value: String,
+    pub secret: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum EntryWhat {
+    /// 加（name 空）或改（name 是哪个）一个模型后端。
+    Backend { name: Option<String> },
+}
+
+impl Entry {
+    fn field(name: &str, value: &str, secret: bool) -> Field {
+        Field { name: name.into(), value: value.into(), secret }
+    }
+    /// 加一个后端：名字、型号、地址、key 都空着。
+    pub fn backend_new() -> Entry {
+        Entry {
+            crumb: "设置 · 模型 · 加后端".into(),
+            title: "加后端".into(),
+            fields: vec![Self::field("名字", "", false), Self::field("型号", "", false), Self::field("地址", "", false), Self::field("key", "", true)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            kind: "openai".into(),
+            what: EntryWhat::Backend { name: None },
+        }
+    }
+    /// 改一个后端：型号、地址填上现在的，key 空着（不填就不动）。
+    pub fn backend_edit(e: &qcore::model::BackendEdit) -> Entry {
+        Entry {
+            crumb: format!("设置 · 模型 · {}", e.name),
+            title: format!("改 {}", e.name),
+            fields: vec![Self::field("型号", &e.model, false), Self::field("地址", &e.base_url, false), Self::field("key", "", true)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            kind: e.backend.clone(),
+            what: EntryWhat::Backend { name: Some(e.name.clone()) },
+        }
+    }
+    fn value(&self, name: &str) -> String {
+        self.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default()
+    }
+}
+
+/// 点了一个元素之后做什么。
+#[derive(Clone, Debug)]
+pub enum Act {
+    Tab(Tab),
+    Page(Page),
+    /// 问话卡的键：算人在场。
+    Key(qcore::Button),
+    /// 卡上 app 声明的动作；点条目是 key = item。
+    Action { from: String, key: String, item: Option<String>, card: Option<String> },
+    Revoke(i64),
+    Forget(i64),
+    Mute(bool),
+    /// 停下之后按一下继续。
+    Resume,
+    /// 卸一个后装的 app。立刻停。
+    Uninstall(String),
+    /// agent 页：展开 / 收起一个人格。
+    Expand(String),
+    /// 键盘上按了一个键。
+    Type(Key),
+    /// 表上点了第几格。
+    Field(usize),
+    /// 后端的种类。
+    Kind(String),
+    EntryCancel,
+    EntryDone,
+    BackendAdd,
+    BackendEdit(String),
+    BackendDelete(String),
+}
+
+pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
+    match a {
+        Act::Tab(t) => {
+            v.tab = t;
+            v.list_scroll = 0;
+            // 从别处进设置，先看入口列表。
+            if t == Tab::Settings {
+                v.page = Page::Index;
+            }
+        }
+        Act::Page(p) => {
+            v.page = p;
+            v.list_scroll = 0;
+        }
+        Act::Key(b) => bus.emit(Event::Touch(b)),
+        Act::Action { from, key, item, card } => {
+            let is_item = item.is_some();
+            bus.emit(Event::Action { from, key, item, card });
+            if is_item {
+                // 点了一条，卡留着，app 会推新的。
+                return;
+            }
+            // 点过了，这张卡退进卡流。
+            if let Some(f) = v.front.take() {
+                v.stream.push_front(f);
+                v.stream.truncate(20);
+            }
+            v.said.clear();
+        }
+        Act::Revoke(id) => {
+            if let Some(s) = store {
+                if let Err(e) = s.revoke(id, "screen:touch") {
+                    eprintln!("[screen] 收回权限：{e:#}");
+                }
+            }
+        }
+        Act::Forget(id) => {
+            if let Some(s) = store {
+                if let Err(e) = s.forget_id(id) {
+                    eprintln!("[screen] 忘记：{e:#}");
+                }
+            }
+        }
+        Act::Mute(on) => bus.emit(Event::Mute(on)),
+        Act::Resume => bus.emit(Event::Resume),
+        Act::Expand(name) => v.expanded = if v.expanded.as_deref() == Some(&name) { None } else { Some(name) },
+        Act::Type(k) => {
+            let Some(e) = v.entry.as_mut() else { return };
+            match k {
+                Key::Char(c) => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.push(c);
+                    }
+                    // 大写只管一个字。
+                    e.shift = false;
+                }
+                Key::Space => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.push(' ');
+                    }
+                }
+                Key::Backspace => {
+                    if let Some(f) = e.fields.get_mut(e.cur) {
+                        f.value.pop();
+                    }
+                }
+                Key::Shift => e.shift = !e.shift,
+                Key::Symbols => e.symbols = !e.symbols,
+                Key::Done => {
+                    // 还有空格没填就跳到下一格；都填了就算完成。
+                    let next = (e.cur + 1..e.fields.len()).find(|i| e.fields[*i].value.is_empty());
+                    match next {
+                        Some(i) => e.cur = i,
+                        None => act(v, Act::EntryDone, bus, store),
+                    }
+                }
+            }
+        }
+        Act::Field(i) => {
+            if let Some(e) = v.entry.as_mut() {
+                e.cur = i.min(e.fields.len().saturating_sub(1));
+            }
+        }
+        Act::Kind(k) => {
+            if let Some(e) = v.entry.as_mut() {
+                e.kind = k;
+            }
+        }
+        Act::EntryCancel => {
+            v.entry = None;
+            v.note.clear();
+        }
+        Act::EntryDone => {
+            let Some(e) = v.entry.clone() else { return };
+            let EntryWhat::Backend { name } = &e.what;
+            let edit = qcore::model::BackendEdit {
+                name: name.clone().unwrap_or_else(|| e.value("名字")),
+                backend: e.kind.clone(),
+                model: e.value("型号"),
+                base_url: e.value("地址"),
+                key: Some(e.value("key")).filter(|k| !k.is_empty()),
+            };
+            match v.model.as_ref().map(|m| m.save_backend(edit)) {
+                Some(Ok(name)) => {
+                    v.entry = None;
+                    v.note = format!("后端 {name} 存好了");
+                }
+                Some(Err(err)) => v.note = format!("{err:#}"),
+                None => v.note = "没有模型服务".into(),
+            }
+        }
+        Act::BackendAdd => {
+            v.entry = Some(Entry::backend_new());
+            v.note.clear();
+        }
+        Act::BackendEdit(name) => {
+            if let Some(e) = v.model.as_ref().and_then(|m| m.edit_of(&name)) {
+                v.entry = Some(Entry::backend_edit(&e));
+                v.note.clear();
+            }
+        }
+        Act::BackendDelete(name) => {
+            v.note = match v.model.as_ref().map(|m| m.remove_backend(&name)) {
+                Some(Ok(())) => format!("后端 {name} 删了"),
+                Some(Err(err)) => format!("{err:#}"),
+                None => "没有模型服务".into(),
+            };
+        }
+        Act::Uninstall(name) => {
+            if let Err(e) = (v.uninstall)(&name) {
+                eprintln!("[screen] 卸 {name}：{e:#}");
+            }
+        }
+    }
+}
+
+/// 设置页要的数据。
+#[derive(Default, Clone)]
+pub struct PageData {
+    pub info: Vec<(String, String)>,
+    pub ledger: Vec<(String, String, String)>,
+    pub grants: Vec<(i64, String, String, bool)>,
+    pub facts: Vec<(i64, String, String, String)>,
+    /// 装着的 app：名字、标题、一行说明、能不能卸。
+    pub apps: Vec<(String, String, String, bool)>,
+    /// 模型后端：名字、一行说明、在哪（图标）。
+    pub backends: Vec<(String, String, Glyph)>,
+    /// 角色 → 后端。
+    pub roles: Vec<(String, String)>,
+    /// 今天的用量：主体、一行说明。
+    pub usage: Vec<(String, String)>,
+}
+
+impl PageData {
+    pub fn load(store: Option<&Store>, info: &[(String, String)], running: &[String], model: Option<&qcore::ModelService>) -> PageData {
+        let mut d = PageData {
+            info: info.to_vec(),
+            ..Default::default()
+        };
+        if let Some(m) = model {
+            d.backends = m
+                .backends()
+                .into_iter()
+                .map(|b| {
+                    let (place, glyph) = match b.place {
+                        qcore::model::Place::Local => ("本机", Glyph::Chip),
+                        qcore::model::Place::Lan => ("局域网", Glyph::Lan),
+                        qcore::model::Place::Cloud => ("云上", Glyph::Cloud),
+                    };
+                    (b.name, format!("{} · {} · {place} · {}", b.kind, b.model, if b.tools { "能用能力" } else { "不能用能力" }), glyph)
+                })
+                .collect();
+            d.roles = m.roles().into_iter().collect();
+            if let Some(s) = store {
+                d.usage = s
+                    .model_usage_today()
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(p, b, n, i, o, left)| {
+                        let line = format!("{b} · {n} 次 · 进 {i} 出 {o} · 额度 {} · 出门 {left} 次", m.budget_for(&p));
+                        (p, line)
+                    })
+                    .collect();
+            }
+        }
+        d.apps = qcore::apps::installed(&qcore::apps::AppDirs::default())
+            .into_iter()
+            .map(|a| {
+                let on = running.contains(&a.name);
+                let mut meta = vec![
+                    format!("v{}", a.version),
+                    if a.factory { "出厂".to_string() } else { "后装".to_string() },
+                    if on { "在跑".to_string() } else { "没跑".to_string() },
+                    if a.network { "有网".to_string() } else { "无网".to_string() },
+                ];
+                if !a.events.is_empty() {
+                    meta.push(format!("收 {}", a.events.join("、")));
+                }
+                if !a.agents.is_empty() {
+                    meta.push(format!("人格 {}", a.agents.join("、")));
+                }
+                (a.name.clone(), a.title.clone(), meta.join(" · "), !a.factory)
+            })
+            .collect();
+        let Some(s) = store else { return d };
+        if let Ok(rows) = s.recent(30) {
+            d.ledger = rows
+                .into_iter()
+                .map(|e| {
+                    let when = e.ts.get(11..16).unwrap_or("").to_string();
+                    let who = format!(
+                        "{} 替 {}{}{}",
+                        e.actor,
+                        e.on_behalf_of,
+                        e.confirmed_by.as_deref().map(|c| format!(" · {c} 确认")).unwrap_or_default(),
+                        if e.undo_of.is_some() { " · 撤销" } else { "" }
+                    );
+                    (if e.summary.is_empty() { e.capability.clone() } else { e.summary.clone() }, when, who)
+                })
+                .collect();
+        }
+        if let Ok(g) = s.grants() {
+            d.grants = g
+                .into_iter()
+                .filter(|g| !g.revoked)
+                .map(|g| {
+                    let how = if g.standing { "以后都行" } else if g.used { "这一次，用过了" } else { "这一次" };
+                    (g.id, g.capability, format!("{} · {how} · {}", g.principal, g.ts.get(5..16).unwrap_or("")), g.standing)
+                })
+                .collect();
+        }
+        if let Ok(f) = s.facts_all() {
+            d.facts = f
+                .into_iter()
+                .map(|f| (f.id, f.statement, f.source, f.ts.get(5..10).unwrap_or("").to_string()))
+                .collect();
+        }
+        d
+    }
+}
+
+/// 一棵树和它上面每个可点元素的动作。
+pub struct Tree {
+    pub el: El,
+    pub actions: Vec<(u32, Act)>,
+}
+
+struct B {
+    actions: Vec<(u32, Act)>,
+    next: u32,
+}
+
+impl B {
+    fn id(&mut self, a: Act) -> u32 {
+        let id = self.next;
+        self.next += 1;
+        self.actions.push((id, a));
+        id
+    }
+}
+
+fn ring_label(r: RingState) -> (&'static str, Color) {
+    match r {
+        RingState::Idle => ("空闲", INK3),
+        RingState::Listening => ("在听", GREEN),
+        RingState::Thinking => ("在想", BLUE),
+        RingState::Working => ("在做", BLUE),
+        RingState::NeedsYou => ("在问", ACCENT),
+        RingState::Muted => ("静音", INK3),
+    }
+}
+
+pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, phase: u32, landscape: bool) -> Tree {
+    let mut b = B {
+        actions: Vec::new(),
+        next: 1,
+    };
+    // 开机、关机：整屏只有这一件事。
+    match &v.sys {
+        Sys::Booting => {
+            return Tree { el: boot_screen(v, phase), actions: b.actions };
+        }
+        Sys::Off { reboot } => {
+            return Tree { el: off_screen(*reboot), actions: b.actions };
+        }
+        _ => {}
+    }
+    if let Some(e) = &v.entry {
+        let el = entry_screen(e, &mut b, &v.note, landscape);
+        return Tree { el, actions: b.actions };
+    }
+    let brand = match v.tab {
+        Tab::Home => "擎 · 家",
+        Tab::Stream => "擎 · 卡流",
+        Tab::Settings => "擎 · 设置",
+    };
+    // 手环：只有一句话。
+    if form == Form::Band {
+        let line = if !v.ask.is_empty() {
+            v.ask.clone()
+        } else if !v.said.is_empty() {
+            first_sentence(&v.said).to_string()
+        } else {
+            clock.to_string()
+        };
+        let el = El::col(vec![El::text(line, TextStyle::new(FS_CARD_H, INK).bold())]).pad(Edges::all(24.0)).h(Len::Fill(1.0));
+        return Tree { el, actions: b.actions };
+    }
+    let tabs = vec![
+        tab_icon(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home),
+        tab_icon(b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
+        tab_icon(b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
+    ];
+    let left = left_column(brand, clock, date, tabs, None, landscape);
+    let ring = v.ring.unwrap_or(RingState::Idle);
+    let (label, color) = ring_label(ring);
+    let blink = v.blink_until.is_some();
+    let color = if blink { HI } else if matches!(ring, RingState::Thinking | RingState::Working) && phase / 4 % 2 == 1 { INK3 } else { color };
+    // 右上角：状态图标一排，然后是灯环状态的胶囊。
+    let status = El::row(vec![
+        status_icons(!v.offline, !v.no_model, !v.muted, None),
+        El::Space(26.0, 0.0),
+        pill(color, label, ring == RingState::Muted),
+    ])
+    .w(Len::Fit)
+    .cross(Cross::Center);
+    let right = match &v.sys {
+        Sys::Halted => halted(&mut b, landscape),
+        Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
+        _ => match v.tab {
+            Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
+            Tab::Home => home(v, &mut b, status, landscape),
+            Tab::Stream => stream(v, &mut b, status, landscape),
+            Tab::Settings => settings(v, &mut b, data, status, landscape),
+        },
+    };
+    Tree {
+        el: screen(left, right, landscape),
+        actions: b.actions,
+    }
+}
+
+/// 卡的一句话：标题和正文。
+fn gist(c: &Card) -> (String, String) {
+    match &c.body {
+        CardBody::Text { title, body } => (title.clone().unwrap_or_else(|| first_sentence(body).to_string()), if title.is_some() { body.clone() } else { String::new() }),
+        CardBody::List { title, items } => (
+            title.clone().unwrap_or_else(|| "清单".into()),
+            items.iter().map(|i| i.primary.as_str()).collect::<Vec<_>>().join("、"),
+        ),
+        CardBody::Kv { title, pairs } => (
+            title.clone().unwrap_or_default(),
+            pairs.iter().map(|p| format!("{} {}", p.k, p.v)).collect::<Vec<_>>().join(" · "),
+        ),
+        CardBody::Image { title, caption, .. } => (title.clone().unwrap_or_else(|| "一张图".into()), caption.clone().unwrap_or_default()),
+        CardBody::Progress { title, label, value } => (title.clone(), label.clone().unwrap_or_else(|| format!("{}%", (value * 100.0) as i32))),
+        CardBody::Notice { body } => (body.clone(), String::new()),
+        CardBody::Ask { title, .. } => (title.clone(), String::new()),
+    }
+}
+
+fn app_name(from: &str) -> &str {
+    from.rsplit(':').next().unwrap_or(from)
+}
+
+/// 家上的横条：左边一道色，标题加一行说明。
+fn banner(color: Color, title: &str, line: &str) -> El {
+    El::boxed(
+        Surface::Flat,
+        RADIUS,
+        El::row(vec![
+            El::empty_box(Surface::Solid(color), 3.0).w(Len::Px(6.0)).h(Len::Px(64.0)),
+            El::Space(22.0, 0.0),
+            El::col(vec![
+                El::text(title, TextStyle::new(26.0, INK).bold().leading(1.2)),
+                El::Space(0.0, 4.0),
+                El::text(line, TextStyle::new(FS_META, INK2).lines(2)),
+            ])
+            .w(Len::Fill(1.0)),
+        ])
+        .cross(Cross::Center),
+    )
+    .pad(Edges::new(24.0, 18.0, 30.0, 18.0))
+    .w(Len::Fill(1.0))
+}
+
+/// 第一次开机：用手机连上它。
+fn pairing(url: &str, code: &str) -> El {
+    let digits: String = code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
+    El::col(vec![
+        El::text("用手机连上它", TextStyle::new(FS_H1, INK).bold().leading(1.2)),
+        El::Space(0.0, 18.0),
+        El::row(vec![
+            El::text("手机连同一个 Wi‑Fi，打开 ", TextStyle::new(FS_BODY, INK2)),
+            El::text(url, TextStyle::new(FS_BODY, INK).mono()),
+            El::text("，输入口令：", TextStyle::new(FS_BODY, INK2)),
+        ])
+        .w(Len::Fit),
+        El::Space(0.0, 26.0),
+        El::boxed(Surface::Sink, 32.0, El::text(digits, TextStyle::new(120.0, INK).mono().bold().leading(1.0).nowrap()))
+            .pad(Edges::new(60.0, 24.0, 48.0, 24.0))
+            .w(Len::Fit),
+        El::Space(0.0, 26.0),
+        El::text("口令每次开机换。错五次锁一分钟。", TextStyle::new(FS_BODY, INK2)),
+    ])
+}
+
+fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+    let mut content = Vec::new();
+    if v.offline {
+        content.push(banner(ACCENT, "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if v.no_model {
+        let why = if v.model_note.is_empty() { "没有 key。设置 → 模型里填。".to_string() } else { v.model_note.clone() };
+        content.push(banner(ACCENT, "模型用不了", &format!("{why} 本地的事照常。")));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if v.near_until.is_some() {
+        content.push(banner(GREEN, "有人走近", "按 A 说话。"));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if !v.note.is_empty() {
+        content.push(El::text(v.note.clone(), TextStyle::new(FS_BODY, ACCENT)));
+        content.push(El::Space(0.0, 18.0));
+    }
+    if v.first_boot {
+        if let Some((url, code)) = &v.pair {
+            content.push(pairing(url, code));
+            content.push(El::Space(0.0, 26.0));
+        }
+    }
+    if !v.said.is_empty() {
+        let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
+        content.push(flat_card("擎", first_sentence(&v.said), rest));
+        content.push(El::Space(0.0, 26.0));
+    }
+    for p in v.pinned.iter().rev().take(3) {
+        // 清单常驻卡整张画：条目能点。
+        if matches!(p.card.body, CardBody::List { .. }) {
+            content.push(card_el(&p.card, &p.when, b, true));
+            content.push(El::Space(0.0, 26.0));
+            continue;
+        }
+        if let CardBody::Image { mime, data, caption, .. } = &p.card.body {
+            if let Some(img) = decode_image(mime, data) {
+                let mut col = vec![El::Image { img: Arc::new(img), h: 300.0, radius: RADIUS_S, w: Len::Fill(1.0) }];
+                if let Some(cp) = caption {
+                    col.push(El::Space(0.0, 8.0));
+                    col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(1)));
+                }
+                content.push(El::col(col));
+                content.push(El::Space(0.0, 26.0));
+                continue;
+            }
+        }
+        let (h, body) = gist(&p.card);
+        content.push(flat_card(app_name(&p.card.from), &h, &body));
+        content.push(El::Space(0.0, 26.0));
+    }
+    if content.is_empty() {
+        content.push(El::text("今天还没有事。按 A 说话。", TextStyle::new(FS_BODY, INK2)));
+    }
+    content.push(El::vfill());
+    if !v.footer.is_empty() {
+        content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
+    }
+    right_column(h1("今天"), Some(status), content, landscape)
+}
+
+fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
+    let mut col = vec![label(label_text), El::Space(0.0, 10.0), El::text(head, TextStyle::new(FS_CARD_H, INK).bold().leading(1.3).lines(2))];
+    if !body_text.is_empty() {
+        col.push(El::Space(0.0, 6.0));
+        col.push(El::text(body_text, TextStyle::new(FS_BODY, INK2).lines(2)));
+    }
+    El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0))
+}
+
+fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+    let mut content = Vec::new();
+    if !v.heard.is_empty() {
+        content.push(El::text(format!("你：{}", v.heard), TextStyle::new(FS_META, INK2).lines(1)));
+        content.push(El::Space(0.0, 14.0));
+    }
+    // 它说的话：有整张卡时卡就是答案，不再重复念的那句（念的那句是给耳朵的，数字都拆成字）。
+    if !v.said.is_empty() && v.ask.is_empty() && v.front.is_none() {
+        content.push(El::text(v.said.clone(), TextStyle::new(FS_BODY, INK).lines(2)));
+        content.push(El::Space(0.0, 18.0));
+    }
+    // 最前面的卡：整张。
+    let mut rows = Vec::new();
+    if let Some(f) = &v.front {
+        content.push(card_el(&f.card, &f.when, b, true));
+        content.push(El::Space(0.0, 22.0));
+    }
+    // 卡流：一行一张。
+    let start = v.scroll.min(v.stream.len().saturating_sub(1));
+    for sh in v.stream.iter().skip(start).take(8) {
+        rows.push(stream_row(sh));
+    }
+    if v.stream.len() > start + 8 {
+        rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - 8), TextStyle::new(FS_SMALL, INK3)).center());
+    }
+    if rows.is_empty() && v.front.is_none() && v.said.is_empty() && v.ask.is_empty() {
+        rows.push(El::text("还没有卡。", TextStyle::new(FS_BODY, INK2)));
+    }
+    content.push(El::col(rows).h(Len::Fill(1.0)));
+    // 问话卡：凸起，在底下。
+    if !v.ask.is_empty() {
+        content.push(El::Space(0.0, 22.0));
+        content.push(ask_el(v, b));
+    }
+    right_column(h1("最近"), Some(status), content, landscape)
+}
+
+fn stream_row(sh: &Shown) -> El {
+    let (h, body) = gist(&sh.card);
+    let line = if body.is_empty() { h } else { format!("{h} · {body}") };
+    El::col(vec![
+        El::row(vec![
+            El::text(app_name(&sh.card.from), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)).w(Len::Px(110.0)),
+            El::Space(16.0, 0.0),
+            El::text(line, TextStyle::new(FS_BODY, INK2).lines(1)).w(Len::Fill(1.0)),
+            El::Space(22.0, 0.0),
+            mono(&sh.when, FS_META, INK3),
+        ])
+        .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
+        El::Divider,
+    ])
+}
+
+fn ask_el(v: &View, b: &mut B) -> El {
+    let (title, scope, options): (String, Option<String>, Vec<(String, String)>) = match &v.ask_card {
+        Some(Card {
+            body: CardBody::Ask { title, scope, options },
+            ..
+        }) => (title.clone(), scope.clone(), options.iter().map(|o| (o.key.clone(), o.label.clone())).collect()),
+        _ => (
+            v.ask.clone(),
+            None,
+            vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())],
+        ),
+    };
+    let irreversible = scope.as_deref().map(|s| s.contains("不可逆")).unwrap_or(false);
+    let mut keys = Vec::new();
+    for (i, (k, l)) in options.iter().enumerate() {
+        let Some(btn) = button_of(k) else { continue };
+        if i > 0 {
+            keys.push(El::Space(22.0, 0.0));
+        }
+        let label = if irreversible && k == "A" { format!("按实体键 {k} 确认") } else { l.clone() };
+        keys.push(ask_key(b.id(Act::Key(btn)), k, &label, k == "A"));
+    }
+    let mut col = vec![El::text(title, TextStyle::new(32.0, INK).bold().leading(1.35).lines(2))];
+    let from = v.ask_card.as_ref().map(|c| c.from.clone()).unwrap_or_else(|| "守门人".into());
+    let mut line = from;
+    if let Some(s) = &scope {
+        line = format!("{line} · {s}");
+    }
+    if irreversible {
+        line = format!("{line} · 只认实体键");
+    }
+    col.push(El::Space(0.0, 8.0));
+    col.push(meta(line));
+    col.push(El::Space(0.0, 28.0));
+    col.push(El::row(keys));
+    El::boxed(Surface::Raise, RADIUS, El::col(col)).pad(Edges::xy(34.0, 30.0)).w(Len::Fill(1.0))
+}
+
+/// 一整张卡。
+fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
+    let kind = match &c.body {
+        CardBody::Text { .. } => "TEXT",
+        CardBody::List { .. } => "LIST",
+        CardBody::Kv { .. } => "KV",
+        CardBody::Image { .. } => "IMAGE",
+        CardBody::Progress { .. } => "PROGRESS",
+        CardBody::Notice { .. } => "NOTICE",
+        CardBody::Ask { .. } => "ASK",
+    };
+    let title = c.title().map(str::to_string);
+    let content: Vec<El> = match &c.body {
+        CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(26.0, INK).leading(1.45).lines(4))],
+        CardBody::List { items, .. } => items
+            .iter()
+            .take(6)
+            .map(|i| {
+                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(25.0, INK).leading(1.3).lines(1))];
+                if let Some(s) = &i.secondary {
+                    left.push(El::Space(0.0, 2.0));
+                    left.push(El::text(s.clone(), TextStyle::new(19.0, INK2).leading(1.3).lines(1)));
+                }
+                let mut cells = Vec::new();
+                // 带 key 的条目：左边一个凸起的小方块，点它。
+                if let Some(k) = &i.key {
+                    let id = b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() });
+                    cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)).id(id));
+                    cells.push(El::Space(18.0, 0.0));
+                }
+                cells.push(El::col(left).w(Len::Fill(1.0)));
+                if let Some(bd) = &i.badge {
+                    cells.push(El::Space(16.0, 0.0));
+                    cells.push(tag(bd, INK2));
+                }
+                El::col(vec![El::row(cells).pad(Edges::xy(0.0, 12.0)), El::Divider])
+            })
+            .collect(),
+        CardBody::Kv { pairs, .. } => pairs
+            .iter()
+            .take(6)
+            .map(|p| {
+                El::row(vec![
+                    El::text(p.k.clone(), TextStyle::new(25.0, INK2).leading(1.3)).w(Len::Px(110.0)),
+                    El::text(p.v.clone(), TextStyle::new(25.0, INK).bold().leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                ])
+                .pad(Edges::xy(0.0, 5.0))
+            })
+            .collect(),
+        CardBody::Image { mime, data, caption, .. } => {
+            let mut col = Vec::new();
+            match decode_image(mime, data) {
+                Some(img) => col.push(El::Image { img: Arc::new(img), h: 220.0, radius: RADIUS_S, w: Len::Fill(1.0) }),
+                None => col.push(El::boxed(Surface::Sink, RADIUS_S, El::text("图看不了", TextStyle::new(FS_META, INK3))).pad(Edges::all(24.0)).w(Len::Fill(1.0))),
+            }
+            if let Some(cp) = caption {
+                col.push(El::Space(0.0, 10.0));
+                col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(2)));
+            }
+            col
+        }
+        CardBody::Progress { value, label: lb, .. } => {
+            let mut col = Vec::new();
+            if let Some(l) = lb {
+                col.push(El::text(l.clone(), TextStyle::new(26.0, INK).leading(1.45).lines(1)));
+                col.push(El::Space(0.0, 14.0));
+            }
+            col.push(El::Progress { value: *value, w: Len::Fill(1.0) });
+            col
+        }
+        CardBody::Notice { body } => vec![El::row(vec![
+            El::empty_box(Surface::Solid(ACCENT), 3.0).w(Len::Px(6.0)).h(Len::Px(70.0)),
+            El::Space(22.0, 0.0),
+            El::text(body.clone(), TextStyle::new(28.0, INK).bold().leading(1.35).lines(2)).w(Len::Fill(1.0)),
+        ])
+        .cross(Cross::Center)],
+        CardBody::Ask { .. } => vec![],
+    };
+    let actions: Vec<El> = if with_actions {
+        c.actions
+            .iter()
+            .take(3)
+            .map(|a| card_action(b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() }), &a.label))
+            .collect()
+    } else {
+        vec![]
+    };
+    let glyph = match &c.body {
+        CardBody::List { .. } => Some(Glyph::List),
+        CardBody::Image { .. } => Some(Glyph::Image),
+        CardBody::Progress { .. } => Some(Glyph::Progress),
+        CardBody::Notice { .. } => Some(Glyph::Bell),
+        _ => None,
+    };
+    card_frame_icon(glyph, kind, &c.from, when, title.as_deref(), content, actions)
+}
+
+fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
+    if !mime.contains("png") {
+        return None;
+    }
+    let bytes = base64_decode(data)?;
+    tiny_skia::Pixmap::decode_png(&bytes).ok()
+}
+
+/// 够用的 base64 解码，不另拉一个库。
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            b'=' | b'\n' | b'\r' | b' ' => continue,
+            _ => return None,
+        } as u32;
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+            acc &= (1 << bits) - 1;
+        }
+    }
+    Some(out)
+}
+
+/// 设置的入口列表：每页一行，图标、名字、现在的状态，右边小箭头。横屏两列。
+fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+    let info = |k: &str| d.info.iter().find(|(key, _)| key == k).map(|(_, val)| val.clone()).unwrap_or_default();
+    let system = [info("设备"), info("时区")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let state = match v.ring {
+        Some(RingState::Listening) => "在听",
+        Some(RingState::Thinking) => "在想",
+        Some(RingState::Working) => "在做",
+        Some(RingState::NeedsYou) => "等你",
+        Some(RingState::Muted) => "静音",
+        _ => "闲着",
+    };
+    let user_apps = d.apps.iter().filter(|a| a.3).count();
+    let rows = vec![
+        nav_row(b.id(Act::Page(Page::System)), Glyph::Chip, "系统", Some(if v.muted { format!("{system} · 静音") } else { system })),
+        nav_row(
+            b.id(Act::Page(Page::Model)),
+            Glyph::Cloud,
+            "模型",
+            Some(match d.backends.first() {
+                Some((name, ..)) if d.backends.len() == 1 => name.clone(),
+                Some(_) => format!("{} 个后端", d.backends.len()),
+                None => "没有模型".into(),
+            }),
+        ),
+        nav_row(b.id(Act::Page(Page::Agents)), Glyph::Agent, "agent", Some(format!("{state} · {} 个人格", v.agents.len()))),
+        nav_row(b.id(Act::Page(Page::Perms)), Glyph::Key, "权限", Some(format!("{} 条", d.grants.len()))),
+        nav_row(b.id(Act::Page(Page::Ledger)), Glyph::Ledger, "账本", Some(format!("最近 {} 笔", d.ledger.len()))),
+        nav_row(b.id(Act::Page(Page::Memory)), Glyph::Bookmark, "记住的事", Some(format!("{} 条", d.facts.len()))),
+        nav_row(b.id(Act::Page(Page::Apps)), Glyph::Apps, "app", Some(format!("{} 个，{user_apps} 个后装", d.apps.len()))),
+    ];
+    let content = if landscape {
+        let mut left = rows;
+        let right = left.split_off(4);
+        vec![El::row(vec![El::col(left).w(Len::Fill(1.0)), El::Space(40.0, 0.0), El::col(right).w(Len::Fill(1.0))]).cross(Cross::Start)]
+    } else {
+        rows
+    };
+    right_column(h1("设置"), Some(status), content, landscape)
+}
+
+fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+    if v.page == Page::Index {
+        return settings_index(v, b, d, status, landscape);
+    }
+    let (title, rows): (&str, Vec<El>) = match v.page {
+        Page::Index | Page::Apps => ("app", vec![]),
+        Page::Model => ("模型", model_rows(b, d)),
+        Page::Agents => ("agent", agent_rows(v, b, d)),
+        Page::System => {
+            let mut rows: Vec<El> = d
+                .info
+                .iter()
+                .map(|(k, val)| list_row(El::text(k.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), Some(meta(val.clone())), vec![]))
+                .collect();
+            rows.push(list_row(
+                El::text("静音", TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                Some(meta("只画不念")),
+                vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
+            ));
+            ("系统", rows)
+        }
+        Page::Perms => (
+            "权限",
+            if d.grants.is_empty() {
+                vec![El::text("还没有授权。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.grants
+                    .iter()
+                    .map(|(id, cap, m, standing)| {
+                        list_row(
+                            El::row(vec![
+                                El::text(cap.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                                El::Space(14.0, 0.0),
+                                tag(if *standing { "常设" } else { "一次" }, INK2),
+                            ])
+                            .w(Len::Fit),
+                            Some(meta(m.clone())),
+                            vec![button_s(b.id(Act::Revoke(*id)), "收回")],
+                        )
+                    })
+                    .collect()
+            },
+        ),
+        Page::Ledger => (
+            "账本",
+            if d.ledger.is_empty() {
+                vec![El::text("账本是空的。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.ledger
+                    .iter()
+                    .map(|(sum, when, who)| {
+                        list_row(
+                            El::row(vec![
+                                El::text(sum.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2).lines(1)).w(Len::Fill(1.0)),
+                                El::Space(14.0, 0.0),
+                                mono(when, FS_META, INK2),
+                            ]),
+                            Some(meta(who.clone())),
+                            vec![],
+                        )
+                    })
+                    .collect()
+            },
+        ),
+        Page::Memory => (
+            "记住的事",
+            if d.facts.is_empty() {
+                vec![El::text("还没记住什么。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.facts
+                    .iter()
+                    .map(|(id, st, src, when)| {
+                        El::col(vec![
+                            El::row(vec![
+                                El::text(st.clone(), TextStyle::new(25.0, INK).leading(1.3).lines(2)).w(Len::Fill(1.0)),
+                                El::Space(22.0, 0.0),
+                                El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)),
+                                El::Space(22.0, 0.0),
+                                button_s(b.id(Act::Forget(*id)), "忘了"),
+                            ])
+                            .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
+                            El::Divider,
+                        ])
+                    })
+                    .collect()
+            },
+        ),
+    };
+    let (title, rows) = if v.page == Page::Apps {
+        (
+            "app",
+            if d.apps.is_empty() {
+                vec![El::text("一个 app 都没装。", TextStyle::new(FS_BODY, INK2))]
+            } else {
+                d.apps
+                    .iter()
+                    .map(|(name, title, m, removable)| {
+                        let right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
+                        icon_row(
+                            if *removable { Glyph::Apps } else { Glyph::Box },
+                            El::row(vec![
+                                El::text(title.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)),
+                                El::Space(14.0, 0.0),
+                                mono(name, FS_META, INK2),
+                            ])
+                            .w(Len::Fit),
+                            Some(meta(m.clone())),
+                            right,
+                        )
+                    })
+                    .collect()
+            },
+        )
+    } else {
+        (title, rows)
+    };
+    let total = rows.len();
+    // 模型页、agent 页按段放，一段算一行。
+    let per = if matches!(v.page, Page::Model | Page::Agents) { 10 } else { 6 };
+    let start = v.list_scroll.min(total.saturating_sub(1));
+    let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
+    if total > start + per {
+        shown.push(El::Space(0.0, 14.0));
+        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(FS_SMALL, INK3)).center());
+    }
+    // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
+    let shown = if matches!(v.page, Page::Model | Page::Agents) {
+        shown
+    } else {
+        let label = match v.page {
+            Page::System => "设备".to_string(),
+            Page::Perms => format!("授权 · {} 条", total),
+            Page::Ledger => format!("最近 · {} 笔", total),
+            Page::Memory => format!("记住的 · {} 条", total),
+            Page::Apps => format!("装着的 · {} 个", total),
+            _ => String::new(),
+        };
+        vec![section(&label, None, shown)]
+    };
+    let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
+    right_column(head, Some(status), shown, landscape)
+}
+
+/// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
+fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
+    let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2));
+    // 后端：每个一行，行尾「改」「删」；段的右上角「加后端」。
+    let backends: Vec<El> = if d.backends.is_empty() {
+        vec![plain_row("没有模型。")]
+    } else {
+        d.backends
+            .iter()
+            .map(|(name, line, glyph)| {
+                let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
+                if name != "main" {
+                    right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
+                }
+                icon_row(*glyph, title(name), Some(meta(line.clone())), right)
+            })
+            .collect()
+    };
+    // 角色：四个放一行，每个是「角色名 后端」。
+    let mut pairs: Vec<El> = Vec::new();
+    for (i, (r, be)) in d.roles.iter().enumerate() {
+        if i > 0 {
+            pairs.push(El::Space(34.0, 0.0));
+        }
+        pairs.push(El::text(r.clone(), TextStyle::new(FS_BODY, INK).bold().leading(1.2)));
+        pairs.push(El::Space(10.0, 0.0));
+        pairs.push(meta(be.clone()));
+    }
+    let roles = vec![list_row(El::row(pairs).w(Len::Fit).cross(Cross::Center), None, vec![])];
+    // 今天：一个主体一行。
+    let usage: Vec<El> = if d.usage.is_empty() {
+        vec![plain_row("今天还没用模型。")]
+    } else {
+        d.usage.iter().map(|(who, line)| icon_row(Glyph::Person, title(who), Some(meta(line.clone())), vec![])).collect()
+    };
+    vec![
+        section("后端", Some(button_s_icon(b.id(Act::BackendAdd), Glyph::Plus, "加后端")), backends),
+        section("角色用哪个后端", None, roles),
+        section("今天的用量", None, usage),
+    ]
+}
+
+/// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
+fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
+    let kinds = ["anthropic", "openai", "mock"];
+    let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
+    let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
+    let mut col = vec![
+        El::text(e.crumb.clone(), TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
+        El::Space(0.0, 14.0),
+        El::row(vec![
+            h1(e.title.clone()),
+            El::Space(28.0, 0.0),
+            segmented(&ids, selected),
+            El::fill(),
+            button(b.id(Act::EntryCancel), "取消"),
+            El::Space(14.0, 0.0),
+            button_accent(b.id(Act::EntryDone), "完成"),
+        ])
+        .cross(Cross::Center),
+        El::Space(0.0, 14.0),
+    ];
+    // 一格：左边名字，右边凹槽。横屏一行放两格，竖屏一行一格。
+    let mut cells: Vec<El> = e
+        .fields
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            El::row(vec![
+                El::text(f.name.clone(), TextStyle::new(FS_META, INK2).leading(1.0)).w(Len::Px(if landscape { 70.0 } else { 90.0 })),
+                text_field(b.id(Act::Field(i)), &f.value, f.secret, i == e.cur),
+            ])
+            .cross(Cross::Center)
+            .w(Len::Fill(1.0))
+        })
+        .collect();
+    let per = if landscape { 2 } else { 1 };
+    while !cells.is_empty() {
+        let line: Vec<El> = cells.drain(..per.min(cells.len())).collect();
+        col.push(El::row(line).gap(24.0).cross(Cross::Center));
+        col.push(El::Space(0.0, 8.0));
+    }
+    let hint = if !note.is_empty() {
+        note.to_string()
+    } else {
+        match e.fields.get(e.cur).map(|f| f.name.as_str()) {
+            Some("key") => "只存在设备上，不进账本，不进日志。改的时候不填就不动。".into(),
+            Some("地址") => "OpenAI 兼容的地址带 /v1。不填用这种后端的默认。".into(),
+            Some("名字") => "英文字母和数字。".into(),
+            _ => String::new(),
+        }
+    };
+    col.push(El::text(hint, TextStyle::new(FS_SMALL, if note.is_empty() { INK3 } else { ACCENT }).leading(1.0)));
+    col.push(El::vfill());
+    col.push(keyboard(e.shift, e.symbols, &mut |k| b.id(Act::Type(k))));
+    let pad = if landscape { Edges::new(40.0, 28.0, 40.0, 28.0) } else { Edges::new(40.0, 40.0, 40.0, 36.0) };
+    El::col(col).pad(pad).w(Len::Fill(1.0)).h(Len::Fill(1.0))
+}
+
+/// 设置「agent」：第一条是系统 agent（现在在干什么、最近几轮），下面每个人格一条，点开看规矩。
+fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
+    let device = v.info.iter().find(|(k, _)| k == "设备").map(|(_, n)| n.clone()).unwrap_or_else(|| "擎".into());
+    let state = match v.ring {
+        Some(RingState::Listening) => "在听",
+        Some(RingState::Thinking) => "在想",
+        Some(RingState::Working) => "在做",
+        Some(RingState::NeedsYou) => "等你",
+        Some(RingState::Muted) => "静音",
+        _ => "闲着",
+    };
+    let mut rows = vec![icon_row(
+        Glyph::Agent,
+        El::row(vec![El::text(device, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2)), El::Space(14.0, 0.0), tag(state, ACCENT)])
+            .w(Len::Fit)
+            .cross(Cross::Center),
+        Some(meta(if v.rounds.is_empty() { "开机以来还没想过".to_string() } else { format!("最近 {} 轮", v.rounds.len()) })),
+        vec![],
+    )];
+    for r in v.rounds.iter().take(3) {
+        let tools = if r.tools.is_empty() { "没调能力".to_string() } else { format!("调了 {}", r.tools.join("、")) };
+        let secs = format!("{:.1} 秒", r.took_ms as f32 / 1000.0);
+        rows.push(
+            El::col(vec![
+                El::row(vec![
+                    El::text(format!("{}{}", if r.background { "事件：" } else { "" }, r.heard), TextStyle::new(25.0, INK).leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                    El::Space(22.0, 0.0),
+                    El::text(format!("{} · {secs}", r.who.to_uppercase()), TextStyle::new(FS_SMALL, INK3).tracking(0.1).leading(1.0)),
+                ])
+                .cross(Cross::Center),
+                El::Space(0.0, 4.0),
+                meta(format!("{tools} · {}", r.outcome)),
+            ])
+            .pad(Edges::new(6.0, 20.0, 10.0, 20.0)),
+        );
+        rows.push(El::Divider);
+    }
+    let system = section("系统 agent", None, std::mem::take(&mut rows));
+    for a in &v.agents {
+        let app = d.apps.iter().find(|(name, ..)| a.tools.iter().any(|t| t.starts_with(&format!("{name}.")))).map(|(_, title, ..)| title.clone());
+        let open = v.expanded.as_deref() == Some(&a.name);
+        let mut line = vec![format!("能用 {}", if a.tools.is_empty() { "什么都不能".to_string() } else { a.tools.join("、") })];
+        if let Some(app) = app {
+            line.insert(0, format!("属于 {app}"));
+        }
+        if !a.events.is_empty() {
+            line.push(format!("听 {}", a.events.join("、")));
+        }
+        if let Some(t) = a.tokens_per_day {
+            line.push(format!("额度 {t}/天"));
+        }
+        let mut title = vec![El::text(a.name.clone(), TextStyle::new(FS_ROW_H, INK).bold().leading(1.2))];
+        for al in &a.aliases {
+            title.push(El::Space(10.0, 0.0));
+            title.push(tag(al, INK2));
+        }
+        rows.push(icon_row(
+            Glyph::Person,
+            El::row(title).w(Len::Fit).cross(Cross::Center),
+            Some(meta(line.join(" · "))),
+            vec![button_s(b.id(Act::Expand(a.name.clone())), if open { "收起" } else { "规矩" })],
+        ));
+        if open {
+            let p = if a.prompt.trim().is_empty() { "没有写规矩。".to_string() } else { a.prompt.trim().to_string() };
+            rows.push(El::text(p, TextStyle::new(FS_META, INK2).leading(1.5).lines(6)).pad(Edges::new(26.0, 0.0, 26.0, 12.0)));
+        }
+    }
+    if rows.is_empty() {
+        rows.push(plain_row("没有装人格。"));
+    }
+    vec![system, section("人格", None, rows)]
+}
+
+/// 开机：一个字，一条进度，几步。
+fn boot_screen(v: &View, phase: u32) -> El {
+    let done = v.boot_steps.iter().filter(|s| s.1).count();
+    let total = v.boot_steps.len().max(5);
+    let value = (done as f32 / total as f32).max(0.08);
+    let steps = v
+        .boot_steps
+        .iter()
+        .map(|(s, d)| if *d { format!("{s} ✓") } else { format!("{s} …") })
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let _ = phase;
+    El::col(vec![
+        El::vfill(),
+        El::text("擎", TextStyle::new(160.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 10.0),
+        El::text("Q I N G", TextStyle::new(FS_BODY, INK2).tracking(0.35).leading(1.0)).center(),
+        El::Space(0.0, 60.0),
+        El::row(vec![El::fill(), El::Progress { value, w: Len::Px(420.0) }, El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text(steps, TextStyle::new(FS_META, INK2).tracking(0.08).leading(1.0)).center(),
+        El::vfill(),
+    ])
+    .h(Len::Fill(1.0))
+}
+
+/// 关机或者重启：字淡下去。
+fn off_screen(reboot: bool) -> El {
+    El::col(vec![
+        El::vfill(),
+        El::text("擎", TextStyle::new(120.0, INK3).bold().leading(1.0)).center(),
+        El::Space(0.0, 30.0),
+        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(44.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 16.0),
+        El::text("账本写好了。", TextStyle::new(FS_BODY, INK2)).center(),
+        El::vfill(),
+    ])
+    .h(Len::Fill(1.0))
+}
+
+/// 全部停下。
+fn halted(b: &mut B, landscape: bool) -> El {
+    let content = vec![
+        El::vfill(),
+        El::text("都停了", TextStyle::new(44.0, INK).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text("什么都不做了。账本还在记。", TextStyle::new(FS_BODY, INK2)).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![
+            El::fill(),
+            El::boxed(Surface::Raise, RADIUS_S, El::text("按一下键继续", TextStyle::new(FS_BTN, INK).bold().leading(1.0)))
+                .pad(Edges::xy(44.0, 22.0))
+                .id(b.id(Act::Resume)),
+            El::fill(),
+        ]),
+        El::Space(0.0, 24.0),
+        El::text("长按 C 或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, INK3).tracking(0.05)).center(),
+        El::vfill(),
+    ];
+    right_column(El::text("今天", TextStyle::new(FS_H1, INK3).bold().leading(1.2)), Some(pill(ACCENT, "停了", true)), content, landscape)
+}
+
+/// 升级中。
+fn upgrading(text: &str, done: bool, landscape: bool) -> El {
+    // "下载 x（i / n）" 里的 i / n 当进度。
+    let value = text
+        .split_once('（')
+        .and_then(|(_, r)| r.trim_end_matches('）').split_once(" / "))
+        .and_then(|(i, n)| Some(i.trim().parse::<f32>().ok()? / n.trim().parse::<f32>().ok()?))
+        .unwrap_or(if done { 1.0 } else { 0.1 });
+    let content = vec![
+        El::text(if done { "升级写好了" } else { "正在升级" }, TextStyle::new(44.0, INK).bold().leading(1.0)),
+        El::Space(0.0, 26.0),
+        El::Progress { value, w: Len::Fill(1.0) },
+        El::Space(0.0, 18.0),
+        El::text(text, TextStyle::new(FS_BODY, INK2).lines(2)),
+        El::Space(0.0, 30.0),
+        El::text(
+            if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
+            TextStyle::new(FS_SMALL, INK3).tracking(0.05),
+        ),
+    ];
+    right_column(h1("升级"), None, content, landscape)
+}
+
+/// 在听：一个大圆点，几根跳动的条。
+fn listening(phase: u32, status: El, landscape: bool) -> El {
+    let ear = El::boxed(
+        Surface::Raise,
+        130.0,
+        El::boxed(Surface::Sink, 96.0, El::Dot { color: GREEN, d: 90.0 })
+            .w(Len::Px(192.0))
+            .h(Len::Px(192.0))
+            .main(qui::Main::Center)
+            .cross(Cross::Center),
+    )
+    .w(Len::Px(260.0))
+    .h(Len::Px(260.0))
+    .main(qui::Main::Center)
+    .cross(Cross::Center);
+    let heights = [18.0, 34.0, 56.0, 40.0, 22.0, 48.0, 30.0];
+    let mut bars = Vec::new();
+    for (i, h) in heights.iter().enumerate() {
+        if i > 0 {
+            bars.push(El::Space(10.0, 0.0));
+        }
+        let k = ((phase as usize + i) % 4) as f32;
+        let hh = (h * (0.6 + 0.2 * k)).clamp(12.0, 60.0);
+        bars.push(El::empty_box(Surface::Solid(INK3), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
+    }
+    let content = vec![
+        El::vfill(),
+        El::row(vec![El::fill(), ear, El::fill()]),
+        El::Space(0.0, 30.0),
+        El::row(vec![El::fill(), El::row(bars).w(Len::Fit).cross(Cross::End).h(Len::Px(60.0)), El::fill()]),
+        El::Space(0.0, 22.0),
+        El::text("说完停一下就行 · 按 C 取消", TextStyle::new(FS_BODY, INK2)).center(),
+        El::vfill(),
+    ];
+    right_column(h1("在听"), Some(status), content, landscape)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::View;
+    use std::time::Instant;
+
+    fn fonts() -> Vec<String> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
+        ["NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"]
+            .iter()
+            .map(|f| format!("{dir}/{f}"))
+            .collect()
+    }
+
+    /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
+    /// QING_SHOTS=目录 会把图存下来看。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn every_system_screen_renders() {
+        let mut q = qui::Qui::new(1280, 800, &fonts());
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut cases: Vec<(&str, View)> = Vec::new();
+        let mut v = View::default();
+        v.boot_steps = vec![("内核".into(), true), ("联网".into(), true), ("状态盘".into(), false)];
+        cases.push(("boot", v.clone()));
+        v.sys = Sys::None;
+        v.muted = true;
+        v.no_model = true;
+        v.first_boot = true;
+        v.pair = Some(("http://qing.local/".into(), "1697".into()));
+        v.offline = true;
+        v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        cases.push(("home-first", v.clone()));
+        v.ring = Some(RingState::Listening);
+        cases.push(("listening", v.clone()));
+        v.ring = Some(RingState::Idle);
+        v.sys = Sys::Halted;
+        cases.push(("halted", v.clone()));
+        v.sys = Sys::Upgrading { text: "下载 initramfs.cpio.gz（2 / 3）".into(), done: false };
+        cases.push(("upgrading", v.clone()));
+        v.sys = Sys::Off { reboot: true };
+        cases.push(("off", v.clone()));
+        // 设置里的模型页和 agent 页：填上样子数据。
+        v.sys = Sys::None;
+        v.ring = Some(RingState::Idle);
+        v.tab = Tab::Settings;
+        v.page = Page::Model;
+        let mut data = PageData::default();
+        data.info = vec![("设备".into(), "擎".into())];
+        data.backends = vec![
+            ("main".into(), "anthropic · claude-haiku-4-5 · 云上 · 能用能力".into(), Glyph::Cloud),
+            ("home".into(), "openai · qwen3-8b · 局域网 · 能用能力".into(), Glyph::Lan),
+        ];
+        data.roles = vec![("chat".into(), "main".into()), ("judge".into(), "home".into())];
+        data.usage = vec![("agent:擎".into(), "main · 12 次 · 进 18420 出 2210 · 额度 200000 · 出门 12 次".into())];
+        data.apps = vec![("family".into(), "家庭时光屏".into(), String::new(), false)];
+        cases.push(("settings-model", v.clone()));
+        v.page = Page::Index;
+        cases.push(("settings-index", v.clone()));
+        let mut vp = v.clone();
+        vp.page = Page::Index;
+        cases.push(("settings-index-portrait", vp));
+        v.page = Page::Agents;
+        v.info = data.info.clone();
+        v.agents = vec![qcore::AgentCfg {
+            name: "家庭助手".into(),
+            aliases: vec!["小助手".into()],
+            prompt: "你替家里的老人照看提醒和照片。说话短，不催。".into(),
+            tools: vec!["family.*".into()],
+            tokens_per_day: Some(50000),
+            events: vec!["tick".into()],
+        }];
+        v.rounds.push_front(qcore::bus::Round {
+            who: "擎".into(),
+            heard: "帮我提醒我妈明天早上八点半吃降压药".into(),
+            tools: vec!["family.add".into()],
+            outcome: "说：记下了，明天八点半提醒妈妈吃降压药。".into(),
+            took_ms: 2300,
+            background: false,
+        });
+        v.expanded = Some("家庭助手".into());
+        cases.push(("settings-agents", v.clone()));
+        let mut v2 = v.clone();
+        v2.expanded = None;
+        v2.page = Page::Model;
+        cases.push(("settings-model-portrait", v2));
+        let mut e = Entry::backend_new();
+        e.fields[0].value = "home".into();
+        e.fields[1].value = "qwen3-8b".into();
+        e.fields[2].value = "http://192.168.1.20:11434/v".into();
+        e.cur = 2;
+        v.entry = Some(e.clone());
+        cases.push(("entry", v.clone()));
+        e.cur = 3;
+        e.fields[2].value.push('1');
+        e.fields[3].value = "sk-ant-api03-Qx7".into();
+        e.shift = true;
+        v.entry = Some(e.clone());
+        cases.push(("entry-key", v.clone()));
+        e.symbols = true;
+        v.entry = Some(e);
+        cases.push(("entry-portrait", v.clone()));
+        v.entry = None;
+        let mut qp = qui::Qui::new(800, 1280, &fonts());
+        for (name, v) in cases {
+            let landscape = !name.ends_with("portrait");
+            let tree = build(&v, "21:05", "10 月 8 日 · 周四", &data, Form::Desk, 3, landscape);
+            let q = if landscape { &mut q } else { &mut qp };
+            let hits = q.render(&tree.el, None);
+            match name {
+                "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
+                "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
+                _ => assert!(hits.len() >= 3),
+            }
+            if let Some(dir) = &out {
+                std::fs::create_dir_all(dir).unwrap();
+                q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
+        }
+    }
+}

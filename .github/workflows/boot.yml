@@ -18,13 +18,13 @@ jobs:
       - name: check（失败了把日志推到 ci-logs 分支，日志下载不到的时候从那读）
         run: |
           set -o pipefail
-          cargo check --workspace --exclude qing-init 2>&1 | tee check.log || {
+          cargo check --workspace --exclude qinit 2>&1 | tee check.log || {
             (grep -aE "^(error|warning: unused)|^ *--> " check.log || true) | head -60 | while IFS= read -r l; do echo "::error title=mac check::$l"; done
             git config user.name ci; git config user.email ci@qing
             git checkout -q --orphan ci-logs && git rm -rq --cached . && git add -f check.log && git commit -qm "mac check log $(date -u +%FT%TZ)" && git push -qf origin ci-logs
             exit 1
           }
-      - run: cargo test -p qing-core -p qing-app
+      - run: cargo test -p qcore -p qapp
   boot:
     runs-on: ubuntu-latest
     steps:

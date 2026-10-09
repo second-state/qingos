@@ -30,8 +30,8 @@ export QING_CAP_ENV="QING_WEATHER_URL=http://10.0.2.2:8765/weather QING_GEOCODE_
 
 # 模拟 MCU：连到 QEMU 第二个串口的 socket。两次确认都从它那头按键，不走终端的 /a /b；
 # 最后拨一下静音开关、报一次“有人走近”。
-cargo build --quiet --bin qing-mcu-sim
-MCU_SIM=target/debug/qing-mcu-sim
+cargo build --quiet --bin qmcu-sim
+MCU_SIM=target/debug/qmcu-sim
 MCU_LOG=$OUT/mcu.log
 rm -f "$OUT/mcu.sock"
 mcu() {
@@ -156,7 +156,7 @@ expect() {
 }
 
 echo "== 开机"
-expect "[init] qing-init · PID 1"
+expect "[init] qinit · PID 1"
 expect "秒亮灯"
 if [ -f "$OUT/qing-data.squashfs" ]; then expect "数据盘 /var/qing/qing-data.squashfs（/dev/loop0）挂到 /usr/share/qing"; fi
 echo "== 网络（纯 Rust：DHCP、DNS、HTTP）"
@@ -225,7 +225,7 @@ else
   echo "  FAIL 假 Claude 没收到 key（看 $MSG_LOG）"; fail=1
 fi
 echo "== 日志从控制台也看得到（板子上没串口就靠它）"
-expect_con "[init] qing-init · PID 1"
+expect_con "[init] qinit · PID 1"
 expect_con "Linux version"
 echo "== 小屏（virtio-gpu，qui 画到 DRM 上）"
 expect "小屏："

@@ -180,7 +180,7 @@ AG-UI 是 agent 后端和前端之间的事件协议。CopilotKit 发起，LangC
 这证明擎 2026-10-04 的决定在主流里有同行。
 
 **按钮由系统画。** OpenAI 的规范说 ChatGPT 总在卡前面加 app 的名字。擎的 `from` 字段也是系统盖上去的。
-出处：https://developers.openai.com/plugins/concepts/ui-guidelines.md · crates/qing-core/src/card.rs
+出处：https://developers.openai.com/plugins/concepts/ui-guidelines.md · crates/qcore/src/card.rs
 
 **一张卡最多几个动作。** OpenAI 限两个，擎限三个。都是"动作是声明，不是像素"。
 
@@ -219,8 +219,8 @@ Intelligent UI 的编译器让界面逐步出现。擎的控制台是 SSE，一�
 `ask` 还是只有守门人能发。大脑组的卡不能有 `ask`。
 
 **MCP Apps 的 HTML。** 如果擎接第三方 MCP 服务器，它可能带 `ui://` 资源。擎要丢掉它，只用 `structuredContent` 里的卡。
-现在 `qing-mcp/src/client.rs` 只读 `structuredContent`，已经是这样。
-出处：crates/qing-mcp/src/client.rs:328
+现在 `qmcp/src/client.rs` 只读 `structuredContent`，已经是这样。
+出处：crates/qmcp/src/client.rs:328
 
 **大屏假设。** Intelligent UI 的例子是地图、并排对比、交互图。擎的第一台设备是手环，可能只有灯和声音。
 这些例子一个都用不上。能用的只有控制台这张脸。
@@ -241,9 +241,9 @@ Intelligent UI 不支持 Voice。OpenAI 把它当"屏的功能"。它不是"回�
 
 | 落点 | 改什么 | 量 |
 |---|---|---|
-| `crates/qing-core/src/mind.rs` | 给模型一个"给人看一张卡"的内置动作，参数就是 `Card` 的 JSON；收到之后盖上 `from = agent:qing`，丢掉 `ask`，发到总线 | 半天 |
-| `crates/qing-core/src/card.rs` | 不改。词汇不变 | 0 |
-| `crates/qing-core/src/guard.rs` | 这个动作是本地档、无痕迹。守门人已经会丢 app 的 `ask`，大脑的也走同一处 | 一小时 |
+| `crates/qcore/src/mind.rs` | 给模型一个"给人看一张卡"的内置动作，参数就是 `Card` 的 JSON；收到之后盖上 `from = agent:qing`，丢掉 `ask`，发到总线 | 半天 |
+| `crates/qcore/src/card.rs` | 不改。词汇不变 | 0 |
+| `crates/qcore/src/guard.rs` | 这个动作是本地档、无痕迹。守门人已经会丢 app 的 `ask`，大脑的也走同一处 | 一小时 |
 | 系统提示 | 告诉模型什么时候组卡、什么时候只说话。要和真模型过几轮 | 一天 |
 | `docs/FACE.md` | 改一句："agent 说话是对话气泡不是卡"改成"agent 可以发卡，`from` 是 agent 名，不能发 `ask`" | 一小时 |
 | `demo-day.txt` | 加一个场景：两个能力的结果合成一张卡 | 半天 |
@@ -255,10 +255,10 @@ Intelligent UI 不支持 Voice。OpenAI 把它当"屏的功能"。它不是"回�
 
 | 落点 | 改什么 | 量 |
 |---|---|---|
-| `crates/qing-core/src/card.rs` | `ListItem` 加可选的 `key`；`Event::Action` 加可选的 `item` | 半天 |
-| `crates/qing-screen/src/lib.rs` | `list` 卡的条目能点；点了发 `Action { from, key, item }` | 一天 |
-| `crates/qing-console/src/console.html` | 同上，条目变按钮 | 半天 |
-| `crates/qing-core/src/mind.rs` | 念条目也能触发，和现在念标签一样 | 半天 |
+| `crates/qcore/src/card.rs` | `ListItem` 加可选的 `key`；`Event::Action` 加可选的 `item` | 半天 |
+| `crates/qscreen/src/lib.rs` | `list` 卡的条目能点；点了发 `Action { from, key, item }` | 一天 |
+| `crates/qconsole/src/console.html` | 同上，条目变按钮 | 半天 |
+| `crates/qcore/src/mind.rs` | 念条目也能触发，和现在念标签一样 | 半天 |
 | `apps/list` | 收到动作把条目标成完成，返回新卡 | 半天 |
 | `docs/FACE.md` | 卡的表里 `list` 加 `key?` | 一小时 |
 

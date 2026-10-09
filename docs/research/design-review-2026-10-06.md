@@ -1,6 +1,6 @@
 # 擎的设计评审（2026-10-06，等板子期间）
 
-读的是 README、docs/ARCHITECTURE、APP、MODEL、FACE、AGENTS.md，并对照了 `guard.rs`、`mind.rs`、`model.rs`、`qing-mcp/client.rs`、`qing-console/lib.rs` 的实现。引用形如 `文件:行`。
+读的是 README、docs/ARCHITECTURE、APP、MODEL、FACE、AGENTS.md，并对照了 `guard.rs`、`mind.rs`、`model.rs`、`qmcp/client.rs`、`qconsole/lib.rs` 的实现。引用形如 `文件:行`。
 
 ## 一、总评
 

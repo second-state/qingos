@@ -1,21 +1,21 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/qing-types",
-    "crates/qing-core",
-    "crates/qing-net",
-    "crates/qing-mcp",
-    "crates/qing-app",
-    "apps/qing-caps",
+    "crates/qtypes",
+    "crates/qcore",
+    "crates/qnet",
+    "crates/qmcp",
+    "crates/qapp",
+    "apps/qcaps",
     "apps/agenda",
     "apps/list",
     "apps/family",
-    "crates/qing-device",
-    "crates/qing-init",
-    "crates/qing-audio",
-    "crates/qing-bridge",
-    "crates/qing-console",
-    "crates/qing-screen",
+    "crates/qdevice",
+    "crates/qinit",
+    "crates/qaudio",
+    "crates/qbridge",
+    "crates/qconsole",
+    "crates/qscreen",
     "crates/qui",
 ]
 

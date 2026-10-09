@@ -1,0 +1,144 @@
+//! 音频进程这头：起 `qaudio`，它听到的进总线，总线上要说的话给它。
+//!
+//! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
+//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
+//! 这两个角色还没有后端：现在录音只记一行日志，`say` 只送文字、不带声音。
+
+use anyhow::{anyhow, Context, Result};
+use qcore::config::AudioCfg;
+use qcore::{Bus, Event};
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::Child;
+use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::Mutex;
+
+pub struct AudioProcess {
+    pub pid: u32,
+    pub isolated: bool,
+    /// 进程本身（读它的退出状态的任务也拿着一份）。
+    _child: Arc<tokio::sync::Mutex<Option<Child>>>,
+}
+
+impl AudioProcess {
+    pub async fn spawn(cfg: &AudioCfg, bus: Bus) -> Result<Arc<Self>> {
+        let mut args: Vec<String> = Vec::new();
+        if let Some(w) = &cfg.wav {
+            args.push("--wav".into());
+            args.push(w.clone());
+            args.push("--realtime".into());
+        }
+        if let Some(d) = &cfg.out_dir {
+            args.push("--out-dir".into());
+            args.push(d.clone());
+        }
+        if let Some(a) = &cfg.alsa {
+            args.push("--alsa".into());
+            args.push(a.clone());
+        }
+        let spawned = crate::isolate::spawn(&crate::isolate::Spec {
+            name: "audio".into(),
+            command: cfg.command.clone(),
+            args,
+            uid: cfg.uid,
+            memory_mb: cfg.memory_mb,
+            network: false,
+            extra_env: Vec::new(),
+        })
+        .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
+        let crate::isolate::Spawned {
+            mut child,
+            pid,
+            isolated,
+        } = spawned;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
+        let child_status: Arc<tokio::sync::Mutex<Option<Child>>> = Arc::new(tokio::sync::Mutex::new(Some(child)));
+        let child_for_reader = child_status.clone();
+        let stdin = Arc::new(Mutex::new(stdin));
+
+        // 它说的：进总线。
+        {
+            let bus = bus.clone();
+            let child_status = child_for_reader;
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(stdout).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let Ok(v) = serde_json::from_str::<Value>(&line) else {
+                        continue;
+                    };
+                    match v["event"].as_str() {
+                        Some("heard") => {
+                            if let Some(t) = v["text"].as_str() {
+                                bus.emit(Event::Heard(t.to_string()));
+                            }
+                        }
+                        // 一句话的录音。`listen` 角色接上之后在这里送去识别，再发 Heard。
+                        Some("recorded") => eprintln!(
+                            "[audio] 录了 {:.1} 秒：{}（识别后端还没接）",
+                            v["secs"].as_f64().unwrap_or(0.0),
+                            v["wav"].as_str().unwrap_or("?")
+                        ),
+                        Some("sleep") => bus.emit(Event::Sleep),
+                        Some("said") => bus.emit(Event::Said),
+                        Some("error") => eprintln!("[audio] {}", v["what"]),
+                        Some("played") => eprintln!(
+                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒",
+                            v["secs"].as_f64().unwrap_or(0.0),
+                            v["took_ms"]
+                        ),
+                        Some("ready") => eprintln!(
+                            "[audio] 就绪：麦克风 {}，音箱 {}。按 A 说话",
+                            v["mic"].as_str().unwrap_or("?"),
+                            v["speaker"].as_str().unwrap_or("?")
+                        ),
+                        _ => {}
+                    }
+                }
+                // 怎么退出的：退出码还是信号（SIGILL 这种不会自己留话）。
+                match tokio::time::timeout(std::time::Duration::from_secs(3), child_status.lock().await.as_mut().unwrap().wait()).await {
+                    Ok(Ok(st)) => {
+                        use std::os::unix::process::ExitStatusExt;
+                        match (st.code(), st.signal()) {
+                            (Some(c), _) => eprintln!("[audio] 音频进程退出了（退出码 {c}）"),
+                            (None, Some(sig)) => eprintln!("[audio] 音频进程退出了（信号 {sig}{}）", match sig { 4 => "，非法指令：CPU 不支持它编译时假定的指令集", 11 => "，段错误", 9 => "，被杀（内存超了？）", 6 => "，abort", _ => "" }),
+                            _ => eprintln!("[audio] 音频进程退出了"),
+                        }
+                    }
+                    _ => eprintln!("[audio] 音频进程退出了"),
+                }
+            });
+        }
+        // 总线上的：给它。
+        {
+            let mut rx = bus.subscribe();
+            let stdin = stdin.clone();
+            tokio::spawn(async move {
+                loop {
+                    let cmd = match rx.recv().await {
+                        Ok(Event::Say(t)) | Ok(Event::Ask(t)) => json!({ "cmd": "say", "text": t }),
+                        Ok(Event::Wake(src)) if src == "按键" => json!({ "cmd": "wake" }),
+                        Ok(Event::Hush) => json!({ "cmd": "hush" }),
+                        Ok(Event::Quit) | Err(RecvError::Closed) => json!({ "cmd": "quit" }),
+                        _ => continue,
+                    };
+                    let quit = cmd["cmd"] == "quit";
+                    let mut line = cmd.to_string();
+                    line.push('\n');
+                    let mut w = stdin.lock().await;
+                    let _ = w.write_all(line.as_bytes()).await;
+                    let _ = w.flush().await;
+                    if quit {
+                        break;
+                    }
+                }
+            });
+        }
+        Ok(Arc::new(AudioProcess {
+            pid,
+            isolated,
+            _child: child_status,
+        }))
+    }
+}

@@ -33,7 +33,7 @@ echo "== 等开机（看串口上出现小屏那一行）；开机画面能截�
 n=0
 for i in $(seq 480); do
   grep -q '小屏' "$LOG" 2>/dev/null && break
-  if [ -S "$OUT/monitor.sock" ] && grep -q 'qing-init' "$LOG" 2>/dev/null && [ "$n" -lt 4 ]; then
+  if [ -S "$OUT/monitor.sock" ] && grep -q 'qinit' "$LOG" 2>/dev/null && [ "$n" -lt 4 ]; then
     n=$((n+1))
     python3 image/shot.py "$SHOTS/00-boot-$n.png" >/dev/null 2>&1 || true
     sleep 0.4

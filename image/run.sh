@@ -46,7 +46,7 @@ RES=${QING_SCREEN:-1280x800}
 EXTRA+=(-vga none -device "virtio-gpu-pci,xres=${RES%x*},yres=${RES#*x}" -monitor "unix:${QING_MONITOR:-$OUT/monitor.sock},server=on,wait=off")
 # 触摸：virtio-tablet 是绝对坐标的指针，用户态当触摸屏读（evdev）。监视器里 mouse_move/mouse_button 能模拟点一下。
 EXTRA+=(-device virtio-tablet-pci -qmp "unix:${QING_QMP:-$OUT/qmp.sock},server=on,wait=off")
-# MCU 那条线：宿主机上是 unix socket，用 qing-mcu-sim --socket 连上去当 MCU。
+# MCU 那条线：宿主机上是 unix socket，用 qmcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")
 BRIDGE=""
 if [ "$ARCH" = x86_64 ]; then

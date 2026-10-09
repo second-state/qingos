@@ -1,0 +1,25 @@
+[package]
+name = "qdevice"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "qing · 设备进程：灯环和按键的终端界面，在开发机上是模拟器，在设备上接串口"
+
+[[bin]]
+name = "qing"
+path = "src/main.rs"
+
+[dependencies]
+qcore = { path = "../qcore" }
+tokio.workspace = true
+anyhow.workspace = true
+qmcp = { path = "../qmcp" }
+qnet = { path = "../qnet" }
+qbridge = { path = "../qbridge" }
+qconsole = { path = "../qconsole" }
+qscreen = { path = "../qscreen", optional = true }
+
+[features]
+# 小屏：可选的脸。没屏的设备 --no-default-features 就不带这块代码。
+default = ["screen"]
+screen = ["dep:qscreen"]

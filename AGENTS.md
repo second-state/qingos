@@ -59,13 +59,13 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 音频进程现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
 `say` 可以带 `wav` 路径，音频进程负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
 接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
-10-07 做了时间同步：`qing-net::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
-`cargo test -p qing-net -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
+10-07 做了时间同步：`qnet::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
+`cargo test -p qnet -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
 启动时换成 POSIX 格式设 `TZ`，`chrono::Local` 就认了。开发机不写，用系统的。
 
 10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸风格的手机截图，照着来。
 `crates/qui` 是画屏的库，纯 Rust（tiny-skia 画，cosmic-text 排字），纸色底、凹凸按钮、真高斯模糊的软阴影、一个砖红色。
-规则：能点的凸起，按下凹进去，不能点的平。`qing-screen` 用它画，三个入口：家、卡流、设置（一列入口进七页：系统、模型、agent、权限、账本、记住的事、app）。
+规则：能点的凸起，按下凹进去，不能点的平。`qscreen` 用它画，三个入口：家、卡流、设置（一列入口进七页：系统、模型、agent、权限、账本、记住的事、app）。
 效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
 Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第一次要编内核，十几分钟）；`brew install qemu` 之后
 `image/screen-tour.sh` 开机走一遍截图到 image/out/shots/；`image/demo.sh` 开一个 QEMU 窗口给人看，鼠标点就是触摸，终端是串口。
@@ -83,9 +83,9 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 10-09 早上 app 全部改成 **wasm app**（dragon 定的：要纯 Rust，所以是 wasmtime）：app 编成 wasm32，再编成设备的本机码 `.cwasm`，
 运行时装进自己的进程里隔离着跑，只带 wasmtime 的运行时（加 0.8 MB），不带编译器。app 没有系统调用，能用的只有 `host` 里的函数。
 数在 docs/research/wasm-apps-2026-10-09.md。写 app 看 docs/APP.md；`scripts/build-apps.sh` 把所有 app 编好放进各自的 bin/
-（demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qing-caps 一个模块，装成哪个看清单的 name。
-外来 app 还能走进程 + MCP stdio 那条路（qing-mcp::client），擎自己的不用了。
-同一天早上又做了：装卸 app 不用重启（qing-mcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
+（demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qcaps 一个模块，装成哪个看清单的 name。
+外来 app 还能走进程 + MCP stdio 那条路（qmcp::client），擎自己的不用了。
+同一天早上又做了：装卸 app 不用重启（qmcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
 计时存进 app 的数据（重启接着等，过点的补一声），包里留着 .wasm（.cwasm 和 wasmtime 版本绑死的事记在 longzhi/qing#3，先放着）。
 
 ## 待办顺序（2026-10-07 排的）
@@ -115,10 +115,10 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 
 ## 目录速览
 
-crates/qing-types（能力声明、卡、结果：纯数据，运行时和 app 共用）· qing-core（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
-qing-mcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qing-app（写 app 用的框架，编成 wasm）·
-qing-device（bin `qing`）· qing-console（局域网控制台）· qing-screen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qing-net · qing-bridge（串口 MCU）·
-apps/（agenda、list、family 三个真 app；qing-caps 七个样板共用一个模块）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
+crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
+qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
+qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qnet · qbridge（串口 MCU）·
+apps/（agenda、list、family 三个真 app；qcaps 七个样板共用一个模块）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills
 

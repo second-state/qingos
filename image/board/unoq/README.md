@@ -1,7 +1,7 @@
 # 上板：Arduino UNO Q
 
 板子是两颗脑袋：**MPU** 高通 QRB2210（4 核 A53，2 GB，跑 Linux）和 **MCU** STM32U585（跑 Arduino 固件）。
-擎跑在 MPU 上，灯环按键归 MCU，中间一条串口（见 [`firmware/qing-mcu`](../../../firmware/qing-mcu/)）。
+擎跑在 MPU 上，灯环按键归 MCU，中间一条串口（见 [`firmware/qmcu`](../../../firmware/qmcu/)）。
 
 ## 出厂的样子（动手前先弄清楚）
 
@@ -63,7 +63,7 @@ lsblk
    adb shell sudo reboot
    ```
 
-   串口上看启动菜单，选“擎 qing”。看到 `[init] qing-init · PID 1` 就是我们的系统起来了。
+   串口上看启动菜单，选“擎 qing”。看到 `[init] qinit · PID 1` 就是我们的系统起来了。
    稳了之后 `sudo bash install.sh --default` 让它成为默认；`--remove` 拆干净。
 
 没接串口也能看开机日志：控制台页面最下面「日志」，init、运行时和内核（dmesg）的都在。

@@ -1,0 +1,368 @@
+//! 真的能力：联网的。
+//!
+//! | 能力 | 档 | 后面是谁 |
+//! |---|---|---|
+//! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
+//! | `message.send` 发消息 | 不可逆 | 一个 webhook：ntfy.sh 的话题、Bark、企业微信机器人……任何收 POST 的地址 |
+//!
+//! 设置项（清单里声明、控制台里填，或者配置里的 `env`；app 用 `host::setting` 拿）：
+//!   QING_HOME_CITY     没说城市时查哪里
+//!   QING_WEATHER_URL   天气接口的根，默认 https://api.open-meteo.com（测试时指到假服务器）
+//!   QING_GEOCODE_URL   地名接口的根，默认 https://geocoding-api.open-meteo.com
+//!   QING_MESSAGE_URL   消息发到哪：Bark 是 https://api.day.app/<你的 key>，ntfy 是 https://ntfy.sh/<话题>，
+//!                      别的 webhook 给个收 POST 的地址。没配就发不了
+//!   QING_MESSAGE_KIND  bark | ntfy | webhook；不写就按地址猜（api.day.app → bark，ntfy.sh → ntfy）
+//!   QING_MESSAGE_TO    收件人叫什么（念出来用的），默认“你的手机”
+
+use qapp::prelude::*;
+use qapp::spoken::temp_zh;
+
+fn env_or(key: &str, default: &str) -> String {
+    host::setting(key).unwrap_or_else(|| default.to_string())
+}
+
+// ---- 天气 ----
+
+pub struct Weather;
+
+impl Capability for Weather {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "weather.get".into(),
+            // 守门人问人的时候念的是这句（“要联网查天气，允许吗”），所以短一点。
+            description: "联网查天气".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "city": { "type": "string", "description": "城市名；不说就是家里。返回现在和今明两天的天气" }
+                }
+            }),
+            risk: Risk::Remote,
+            preview: Some("联网查天气".into()),
+            // “上海明天天气怎么样”→ city=“上海明天”，下面自己把“明天”这类词去掉；“天气怎么样”→ 家里。
+            intents: vec![Intent::new("{city:word} 天气"), Intent::new("天气")],
+            settings: vec![SettingSpec::text(
+                "QING_HOME_CITY",
+                "家在哪个城市",
+                "没说城市时查这里",
+            )],
+            briefing: true,
+        }
+    }
+
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let city = args["city"]
+            .as_str()
+            .map(strip_time_words)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| env_or("QING_HOME_CITY", "北京"));
+
+        // 1. 地名 → 经纬度
+        let geo_url = format!(
+            "{}/v1/search?name={}&count=1&language=zh&format=json",
+            env_or("QING_GEOCODE_URL", "https://geocoding-api.open-meteo.com")
+                .trim_end_matches('/'),
+            urlencode(&city)
+        );
+        let geo: Value = host::http_json(&geo_url).context("查地名")?;
+        let place = geo["results"]
+            .as_array()
+            .and_then(|a| a.first())
+            .ok_or_else(|| anyhow!("不知道{city}在哪"))?;
+        let lat = place["latitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
+        let lon = place["longitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
+        let name = place["name"].as_str().unwrap_or(&city).to_string();
+
+        // 2. 天气
+        let wx_url = format!(
+            "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m\
+             &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max\
+             &timezone=auto&forecast_days=2",
+            env_or("QING_WEATHER_URL", "https://api.open-meteo.com").trim_end_matches('/')
+        );
+        let wx: Value = host::http_json(&wx_url).context("查天气")?;
+        let cur_t = wx["current"]["temperature_2m"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("天气接口没给温度"))?;
+        let cur_code = wx["current"]["weather_code"].as_u64().unwrap_or(0);
+        let day = |i: usize, key: &str| wx["daily"][key].as_array().and_then(|a| a.get(i)).cloned();
+        let today = DayWx::from(
+            day(0, "temperature_2m_min"),
+            day(0, "temperature_2m_max"),
+            day(0, "weather_code"),
+            day(0, "precipitation_probability_max"),
+        );
+        let tomorrow = DayWx::from(
+            day(1, "temperature_2m_min"),
+            day(1, "temperature_2m_max"),
+            day(1, "weather_code"),
+            day(1, "precipitation_probability_max"),
+        );
+
+        // 念出来的话：数字用汉字，温度取整。
+        let mut spoken = format!("{name}现在{}，{}度", wmo_zh(cur_code), temp_zh(cur_t));
+        if let Some(t) = &today {
+            spoken.push_str(&format!(
+                "；今天{}，{}到{}度",
+                wmo_zh(t.code),
+                temp_zh(t.min),
+                temp_zh(t.max)
+            ));
+            if t.rain >= 50 {
+                spoken.push_str("，可能下雨");
+            }
+        }
+        if let Some(t) = &tomorrow {
+            spoken.push_str(&format!(
+                "；明天{}，{}到{}度",
+                wmo_zh(t.code),
+                temp_zh(t.min),
+                temp_zh(t.max)
+            ));
+            if t.rain >= 50 {
+                spoken.push_str("，可能下雨");
+            }
+        }
+        spoken.push('。');
+
+        // 卡：现在 / 今天 / 明天 三行。
+        let mut pairs = vec![(
+            "现在".to_string(),
+            format!("{} {}°", wmo_zh(cur_code), cur_t.round() as i64),
+        )];
+        for (k, d) in [("今天", &today), ("明天", &tomorrow)] {
+            if let Some(d) = d {
+                let rain = if d.rain >= 50 {
+                    format!("，{}% 雨", d.rain)
+                } else {
+                    String::new()
+                };
+                pairs.push((
+                    k.to_string(),
+                    format!(
+                        "{} {}–{}°{rain}",
+                        wmo_zh(d.code),
+                        d.min.round() as i64,
+                        d.max.round() as i64
+                    ),
+                ));
+            }
+        }
+        let card = Card::kv("weather", name.clone(), pairs, spoken);
+
+        Ok(Outcome::with_card(
+            json!({
+                "city": name,
+                "current": { "temp_c": cur_t, "code": cur_code, "desc": wmo_zh(cur_code) },
+                "today": today.as_ref().map(DayWx::json),
+                "tomorrow": tomorrow.as_ref().map(DayWx::json),
+            }),
+            format!(
+                "查了{name}的天气：{}，{}度",
+                wmo_zh(cur_code),
+                cur_t.round() as i64
+            ),
+            Effect::None,
+            card,
+        ))
+    }
+}
+
+/// 句子里混进来的时间词和虚字去掉：“上海明天”→“上海”，“今天”→“”。
+fn strip_time_words(s: &str) -> String {
+    [
+        "今天",
+        "明天",
+        "后天",
+        "现在",
+        "查",
+        "看",
+        "一下",
+        "的",
+        "问",
+        "下",
+        "怎么样",
+        "如何",
+    ]
+    .iter()
+    .fold(s.trim().to_string(), |acc, w| acc.replace(w, ""))
+    .trim()
+    .to_string()
+}
+
+struct DayWx {
+    min: f64,
+    max: f64,
+    code: u64,
+    rain: u64,
+}
+
+impl DayWx {
+    fn from(
+        min: Option<Value>,
+        max: Option<Value>,
+        code: Option<Value>,
+        rain: Option<Value>,
+    ) -> Option<Self> {
+        Some(DayWx {
+            min: min?.as_f64()?,
+            max: max?.as_f64()?,
+            code: code.and_then(|v| v.as_u64()).unwrap_or(0),
+            rain: rain.and_then(|v| v.as_u64()).unwrap_or(0),
+        })
+    }
+    fn json(&self) -> Value {
+        json!({ "min_c": self.min, "max_c": self.max, "code": self.code, "desc": wmo_zh(self.code), "rain_pct": self.rain })
+    }
+}
+
+fn urlencode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+/// WMO 天气代码 → 中文。
+pub fn wmo_zh(code: u64) -> &'static str {
+    match code {
+        0 => "晴",
+        1 => "大致晴",
+        2 => "多云",
+        3 => "阴",
+        45 | 48 => "有雾",
+        51 | 53 | 55 => "毛毛雨",
+        56 | 57 => "冻毛毛雨",
+        61 => "小雨",
+        63 => "中雨",
+        65 => "大雨",
+        66 | 67 => "冻雨",
+        71 => "小雪",
+        73 => "中雪",
+        75 => "大雪",
+        77 => "雪粒",
+        80 | 81 => "阵雨",
+        82 => "强阵雨",
+        85 | 86 => "阵雪",
+        95 => "雷阵雨",
+        96 | 99 => "雷阵雨带冰雹",
+        _ => "天气不明",
+    }
+}
+
+// ---- 发消息 ----
+
+pub struct MessageSend;
+
+impl Capability for MessageSend {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "message.send".into(),
+            description: "给人发一条消息（推送到手机）。发出去就收不回".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "to": { "type": "string", "description": "发给谁；不说就是默认的那个人" },
+                    "text": { "type": "string", "description": "消息内容" }
+                },
+                "required": ["text"]
+            }),
+            risk: Risk::Irreversible,
+            // 没说发给谁就念默认的那个人。模板里带默认值，过了 MCP 那条线核心照样能渲染。
+            preview: Some(format!(
+                "给{{to|{}}}发消息：{{text}}",
+                env_or("QING_MESSAGE_TO", "你的手机")
+            )),
+            intents: vec![
+                Intent::new("给 {to:word} 发消息 说 {text:text}"),
+                Intent::new("给 {to:word} 发消息 {text:text}"),
+                Intent::new("发消息 给 {to:word} 说 {text:text}"),
+                Intent::new("发消息 {text:text}"),
+            ],
+            settings: vec![
+                SettingSpec::secret(
+                    "QING_MESSAGE_URL",
+                    "消息发到哪",
+                    "Bark 填 https://api.day.app/<key>，ntfy 填 https://ntfy.sh/<话题>，别的 webhook 给个收 POST 的地址",
+                ),
+                SettingSpec::text("QING_MESSAGE_TO", "默认发给谁", "念出来用的，比如“你的手机”"),
+                SettingSpec::choice("QING_MESSAGE_KIND", "通道类型", &["", "bark", "ntfy", "webhook"]),
+            ],
+            briefing: false,
+        }
+    }
+
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let text = args["text"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow!("消息得有内容"))?
+            .to_string();
+        let to = args["to"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| env_or("QING_MESSAGE_TO", "你的手机"));
+        let url = host::setting("QING_MESSAGE_URL").ok_or_else(|| anyhow!("没配消息通道（QING_MESSAGE_URL）"))?;
+
+        let url = url.trim().trim_end_matches('/').to_string();
+        let kind = match env_or("QING_MESSAGE_KIND", "").as_str() {
+            "" => {
+                if url.contains("api.day.app") {
+                    "bark"
+                } else if url.contains("ntfy") {
+                    "ntfy"
+                } else {
+                    "webhook"
+                }
+            }
+            "bark" => "bark",
+            "ntfy" => "ntfy",
+            _ => "webhook",
+        };
+        let resp = match kind {
+            // Bark：POST https://api.day.app/<key>，JSON 里 title / body / group。
+            "bark" => host::http_post_json(&url, &json!({ "title": "擎", "body": format!("{to}：{text}"), "group": "qing" }))?,
+            // ntfy / 一般 webhook：正文就是消息，Title 头给 ntfy 用。
+            _ => host::http("POST", &url, &[("Title", "qing"), ("Content-Type", "text/plain; charset=utf-8")], Some(format!("{to}：{text}").as_bytes()))?,
+        };
+        if !resp.ok() {
+            bail!("对方回了 {}", resp.status);
+        }
+        Ok(Outcome::with_card(
+            json!({ "to": to, "text": text, "via": kind, "status": resp.status }),
+            format!("给{to}发了消息：{text}"),
+            Effect::Permanent,
+            Card::text("message", format!("给{to}发了：{text}"), "发出去了。"),
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn city_without_time_words() {
+        assert_eq!(strip_time_words("上海明天"), "上海");
+        assert_eq!(strip_time_words("今天"), "");
+        assert_eq!(strip_time_words("看一下北京的"), "北京");
+    }
+
+    #[test]
+    fn encodes_chinese() {
+        assert_eq!(urlencode("北京"), "%E5%8C%97%E4%BA%AC");
+    }
+}

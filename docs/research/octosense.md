@@ -111,11 +111,11 @@ OctoSense 不是 OS，是**跑在 macOS / Android 之上的 Agent Shell（启动
 
 | 维度 | OctoSense | 擎 Qing |
 |---|---|---|
-| 层次 | 应用层 Shell（Launcher），跑在 macOS/Android/鸿蒙之上；ROM 是 LineageOS + 特权桥（`OS:README.zh-CN.md:5,9-13`） | Linux 内核之上整个用户态：`qing-init` 是 PID 1，无发行版、无 shell（`Qing:README.md:3,9`） |
+| 层次 | 应用层 Shell（Launcher），跑在 macOS/Android/鸿蒙之上；ROM 是 LineageOS + 特权桥（`OS:README.zh-CN.md:5,9-13`） | Linux 内核之上整个用户态：`qinit` 是 PID 1，无发行版、无 shell（`Qing:README.md:3,9`） |
 | 目标硬件 | 手机（OnePlus 6）、桌面 Mac | 嵌入式/可穿戴，arm64 UNO Q，SoC + STM32 MCU（`Qing:docs/ARCHITECTURE.md:22`、`Qing:README.md:103`） |
 | 主交互 | 触屏 GUI：启动器、窗口、glance 卡片、聊天面板 | 灯环 + 语音为默认，小屏可选，手机局域网控制台（`Qing:docs/ARCHITECTURE.md:35,109-111`） |
 | 语言 | Rust（Makepad）+ Java（Android 桥）+ Python 工具 | 纯 Rust，静态链接，不依赖发行版（`Qing:docs/ARCHITECTURE.md:188`） |
-| Agent 运行时 | 外部 octos 内核，系统 agent + 每应用每账号一个 peer 会话 | 自研 `qing-core`：感官→大脑→守门人→手（`Qing:docs/ARCHITECTURE.md:37-49`） |
+| Agent 运行时 | 外部 octos 内核，系统 agent + 每应用每账号一个 peer 会话 | 自研 `qcore`：感官→大脑→守门人→手（`Qing:docs/ARCHITECTURE.md:37-49`） |
 | agent 分类 | 系统 Agent / 应用 Agent / 外部客户端（受限 token） | 系统 agent / 装的 agent / 外部 agent（`Qing:docs/ARCHITECTURE.md:130-143`） |
 | 推理位置 | 远端 provider；iOS 无内核 | 远端为主，假模型兜底；音频不出门（`Qing:docs/ARCHITECTURE.md:164-167`） |
 | 端侧感知 | 只有邮件事件；无语音、无传感器 | sherpa-onnx 唤醒/VAD/ASR/TTS 端侧，MCU 的按键/距离，外设 `POST /api/event`（`Qing:README.md:44-54,66,103`） |

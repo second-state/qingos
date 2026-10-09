@@ -554,6 +554,11 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(banner(ACCENT, "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
         content.push(El::Space(0.0, 18.0));
     }
+    if v.no_model {
+        let why = if v.model_note.is_empty() { "没有 key。设置 → 模型里填。".to_string() } else { v.model_note.clone() };
+        content.push(banner(ACCENT, "模型用不了", &format!("{why} 本地的事照常。")));
+        content.push(El::Space(0.0, 18.0));
+    }
     if v.near_until.is_some() {
         content.push(banner(GREEN, "有人走近", "按 A 说话。"));
         content.push(El::Space(0.0, 18.0));
@@ -1003,6 +1008,20 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         shown.push(El::Space(0.0, 14.0));
         shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(FS_SMALL, INK3)).center());
     }
+    // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
+    let shown = if matches!(v.page, Page::Model | Page::Agents) {
+        shown
+    } else {
+        let label = match v.page {
+            Page::System => "设备".to_string(),
+            Page::Perms => format!("授权 · {} 条", total),
+            Page::Ledger => format!("最近 · {} 笔", total),
+            Page::Memory => format!("记住的 · {} 条", total),
+            Page::Apps => format!("装着的 · {} 个", total),
+            _ => String::new(),
+        };
+        vec![section(&label, None, shown)]
+    };
     let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
     right_column(head, Some(status), shown, landscape)
 }

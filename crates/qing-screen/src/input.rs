@@ -9,6 +9,12 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Gesture {
+    /// 手指落下：按下去的样子从这一刻开始。
+    Down(i32, i32),
+    /// 手指抬起。后面可能跟一个 Tap / LongPress / Swipe。
+    Up,
+    /// 手指按着在竖着挪：离上一次报的位置挪了多少，往上为正。列表跟着手指走。
+    Drag(i32),
     Tap(i32, i32),
     LongPress(i32, i32),
     /// 往上划（手指从下往上）为正。
@@ -16,6 +22,7 @@ pub enum Gesture {
     SwipeHorizontal(i32),
 }
 
+const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
 const ABS_X: u16 = 0;
@@ -103,6 +110,9 @@ fn reader(
     let mut buf = [0u8; 24 * 16];
     let (mut x, mut y) = (0i32, 0i32);
     let mut down: Option<(i32, i32, Instant)> = None;
+    // 拖：按下之后竖着挪过了一段就算拖，之后每挪一点报一点；抬起时不再当成划或点。
+    let mut drag_from: Option<i32> = None;
+    let drag_start = (h / 20).max(12);
     let scale = |v: i32, a: &AbsInfo, n: i32| {
         ((v - a.minimum) as i64 * n as i64 / (a.maximum - a.minimum).max(1) as i64) as i32
     };
@@ -120,10 +130,43 @@ fn reader(
                 (EV_ABS, ABS_MT_POSITION_Y) if mt => y = scale(value, &ay, h),
                 (EV_ABS, ABS_X) if !mt => x = scale(value, &ax, w),
                 (EV_ABS, ABS_Y) if !mt => y = scale(value, &ay, h),
+                (EV_SYN, _) => {
+                    // 一组坐标报完了：按着的话看看是不是在拖。
+                    if let Some((x0, y0, _)) = down {
+                        match drag_from {
+                            Some(last) => {
+                                let d = last - y;
+                                if d.abs() >= 4 {
+                                    drag_from = Some(y);
+                                    if tx.send(Gesture::Drag(d)).is_err() {
+                                        return;
+                                    }
+                                }
+                            }
+                            None if (y - y0).abs() > drag_start && (y - y0).abs() > (x - x0).abs() => {
+                                drag_from = Some(y);
+                                if tx.send(Gesture::Drag(y0 - y)).is_err() {
+                                    return;
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                }
                 (EV_KEY, BTN_TOUCH) | (EV_KEY, BTN_LEFT) => {
                     if value == 1 {
                         down = Some((x, y, Instant::now()));
+                        drag_from = None;
+                        if tx.send(Gesture::Down(x, y)).is_err() {
+                            return;
+                        }
                     } else if let Some((x0, y0, t0)) = down.take() {
+                        if tx.send(Gesture::Up).is_err() {
+                            return;
+                        }
+                        if drag_from.take().is_some() {
+                            continue; // 拖过了：不算划，也不算点
+                        }
                         let (dx, dy) = (x - x0, y - y0);
                         let g = if dy.abs() > h / 8 && dy.abs() > dx.abs() {
                             Gesture::SwipeVertical(-dy)

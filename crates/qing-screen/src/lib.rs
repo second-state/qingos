@@ -124,6 +124,8 @@ pub(crate) struct View {
     pub muted: bool,
     /// 正按着的元素（按下去的样子）。
     pub pressed: Option<(u32, Instant)>,
+    /// 手指拖着列表走：攒下的像素，够一行就翻一行。
+    pub drag_px: i32,
     /// 系统画面：开机、停下、升级、关机。有就盖住别的。
     pub sys: Sys,
     /// 开机的步骤：名字、做完没。
@@ -131,6 +133,8 @@ pub(crate) struct View {
     pub offline: bool,
     /// 模型服务说没有模型（没 key、额度用完）。
     pub no_model: bool,
+    /// 为什么用不了，画在家上的横条里。
+    pub model_note: String,
     pub near_until: Option<Instant>,
     /// 第一次开机（账本是空的）：家上画配对。
     pub first_boot: bool,
@@ -170,10 +174,12 @@ impl Default for View {
             page: Page::Index,
             muted: false,
             pressed: None,
+            drag_px: 0,
             sys: Sys::Booting,
             boot_steps: vec![("内核".into(), true)],
             offline: false,
             no_model: false,
+            model_note: String::new(),
             near_until: None,
             first_boot: false,
             info: Vec::new(),
@@ -267,9 +273,51 @@ impl Face {
             std::thread::Builder::new()
                 .name("qing-gesture".into())
                 .spawn(move || {
+                    // 排错：QING_SCREEN_DEBUG=1（开发机）或内核命令行 qing.screen_debug（QEMU：QING_SCREEN_DEBUG=1 image/run.sh）。
+                    let debug = std::env::var("QING_SCREEN_DEBUG").is_ok()
+                        || std::fs::read_to_string("/proc/cmdline").map(|c| c.contains("qing.screen_debug")).unwrap_or(false);
                     for g in grx {
+                        if debug {
+                            eprintln!("[screen] 手势 {g:?}");
+                        }
                         let mut v = view.lock().unwrap();
                         match g {
+                            // 手指一落下就按下去，抬起才弹回来：不等识别成什么手势。
+                            Gesture::Down(x, y) => {
+                                let id = {
+                                    let h = hits.lock().unwrap();
+                                    h.hits.iter().rev().find(|h| h.area.contains(x as f32, y as f32)).map(|h| h.id)
+                                };
+                                v.pressed = id.map(|id| (id, Instant::now() + Duration::from_secs(10)));
+                                v.drag_px = 0;
+                            }
+                            Gesture::Up => {
+                                if let Some((id, _)) = v.pressed {
+                                    v.pressed = Some((id, Instant::now() + Duration::from_millis(80)));
+                                }
+                            }
+                            Gesture::Drag(dy) => {
+                                // 拖起来就不是按按钮了。每挪过一行的高度翻一行，列表跟着手指走。
+                                v.pressed = None;
+                                v.drag_px += dy;
+                                let step = 90;
+                                while v.drag_px >= step {
+                                    v.drag_px -= step;
+                                    if v.tab == Tab::Settings {
+                                        v.list_scroll += 1;
+                                    } else {
+                                        v.scroll = (v.scroll + 1).min(v.stream.len().saturating_sub(1));
+                                    }
+                                }
+                                while v.drag_px <= -step {
+                                    v.drag_px += step;
+                                    if v.tab == Tab::Settings {
+                                        v.list_scroll = v.list_scroll.saturating_sub(1);
+                                    } else {
+                                        v.scroll = v.scroll.saturating_sub(1);
+                                    }
+                                }
+                            }
                             Gesture::Tap(x, y) => {
                                 let act = {
                                     let h = hits.lock().unwrap();
@@ -488,6 +536,16 @@ impl Face {
                                 v.sys = Sys::Upgrading { text, done };
                             }
                         }
+                        // 模型用不用得了：横条挂上、摘掉。
+                        Event::Notice { source, text } if source == "模型" => {
+                            if text == "好了" {
+                                v.no_model = false;
+                                v.model_note.clear();
+                            } else {
+                                v.no_model = true;
+                                v.model_note = text;
+                            }
+                        }
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
                         Event::Round(r) => {
                             v.rounds.push_front(r);
@@ -568,6 +626,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.boot_steps == b.boot_steps
         && a.offline == b.offline
         && a.no_model == b.no_model
+        && a.model_note == b.model_note
         && a.near_until.is_some() == b.near_until.is_some()
         && a.first_boot == b.first_boot
         && a.rounds == b.rounds

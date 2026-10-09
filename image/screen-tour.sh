@@ -25,7 +25,8 @@ cleanup() { printf '/quit\n' >&3 2>/dev/null || true; sleep 2; kill $QEMU $WEB 2
 trap cleanup EXIT
 
 say() { printf '%s\n' "$1" >&3; }
-tap() { python3 image/touch.py "$1" "$2" >/dev/null; }
+# 点完歇一下：屏要先画出新的一页，下一下才点得到新页上的东西（手指没这么快）。
+tap() { python3 image/touch.py "$1" "$2" >/dev/null; sleep 0.6; }
 shot() { sleep "${2:-1.5}"; python3 image/shot.py "$SHOTS/$1.png"; }
 
 echo "== 等开机（看串口上出现小屏那一行）；开机画面能截到就截几张"
@@ -66,6 +67,13 @@ tap 452 70
 echo "== 设置：账本"
 tap 1033 180
 shot 07-ledger 2
+echo "== 账本：手指往上拖，列表跟着走"
+python3 image/drag.py 800 650 800 200 >/dev/null
+shot 21-ledger-dragged 1.5
+echo "== 按住「家」不松：按下去的样子（凹进去）"
+( python3 image/drag.py 194 558 194 558 2.5 >/dev/null ) &
+shot 22-pressed 1
+sleep 2
 tap 452 70
 echo "== 设置：记住的事"
 say '记住我不吃香菜'

@@ -29,6 +29,8 @@ pub struct Mind {
     user: Principal,
     /// 追问窗口里的对话：上一句说了什么、答了什么。窗口关了（耳朵 Sleep，或两分钟没人说话）就清。
     talk: std::sync::Mutex<Talk>,
+    /// 上一次调模型没成（额度用完、没 key、网不通）。屏上挂着横条，直到下一次成了。
+    model_bad: std::sync::atomic::AtomicBool,
 }
 
 /// 最近几轮对话，按轮存：一轮是人的一句加模型的回答和工具往返，截断只按轮截，不会把工具调用和结果拆开。
@@ -80,6 +82,7 @@ impl Mind {
         let user = Principal::user(cfg.user.name.clone());
         let rx = bus.subscribe();
         Mind {
+            model_bad: std::sync::atomic::AtomicBool::new(false),
             agents: std::sync::Arc::new(std::sync::RwLock::new(cfg.agents.clone())),
             cfg,
             model,
@@ -660,7 +663,21 @@ impl Mind {
                     tools: specs,
                     local_only: false,
                 })
-                .await?;
+                .await;
+            // 模型用不用得了，屏上要看得见：没成就挂横条，成了就摘。
+            let reply = match reply {
+                Ok(r) => {
+                    if self.model_bad.swap(false, std::sync::atomic::Ordering::Relaxed) {
+                        self.bus.emit(Event::Notice { source: "模型".into(), text: "好了".into() });
+                    }
+                    r
+                }
+                Err(e) => {
+                    self.model_bad.store(true, std::sync::atomic::Ordering::Relaxed);
+                    self.bus.emit(Event::Notice { source: "模型".into(), text: e.to_string() });
+                    return Err(e);
+                }
+            };
 
             if reply.tool_calls.is_empty() {
                 if let Some(t) = reply.text {

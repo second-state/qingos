@@ -24,6 +24,8 @@ QING_DISPLAY="cocoa,show-cursor=on" QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0
 打字就是说话。`/a` `/b` `/c` 是三个键。`/quit` 关机。
 
 4. 浏览器开 `http://127.0.0.1:8080/`，这是手机控制台。口令在屏上和终端上。
+   要真用手机开：开机命令前面加 `QING_CONSOLE_BIND=0.0.0.0`，手机连同一个 Wi‑Fi，开 `http://<Mac 的局域网地址>:8080/`。
+   Mac 的地址：`ipconfig getifaddr en0`。
 
 ## 演示顺序
 

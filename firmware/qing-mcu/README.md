@@ -21,8 +21,20 @@ Modulino **Distance**（ToF，报“有人走近”）。都是可选的：没�
 
 ## 烧
 
-- Arduino IDE / App Lab 选 UNO Q，库管理器装 **Modulino**，打开 `qing-mcu.ino` 烧。
-- 或者 `arduino-cli`（板子到了再对一下 FQBN 和 core 名字）。
+- Arduino IDE / App Lab 选 UNO Q，库管理器装 **Arduino_Modulino**，打开 `qing-mcu.ino` 烧。
+- 或者 `arduino-cli`。核是 `arduino:zephyr`，板是 `arduino:zephyr:unoq`：
+
+```sh
+brew install arduino-cli
+arduino-cli core update-index && arduino-cli core install arduino:zephyr
+arduino-cli lib install Arduino_Modulino
+arduino-cli compile -b arduino:zephyr:unoq firmware/qing-mcu      # 2026-10-09 在 Mac 上编过：106 KB，13%
+arduino-cli upload  -b arduino:zephyr:unoq -p <串口> firmware/qing-mcu
+```
+
+Apple Silicon 的 Mac 上，Arduino 自带的 ctags 是 x86 的，没装 Rosetta 就报 `bad CPU type`。
+`brew install universal-ctags`，把 `~/Library/Arduino15/packages/builtin/tools/ctags/5.8-arduino11/ctags`
+换成指向它的链接。它不给返回类型，所以 `qing-mcu.ino` 自己写了函数原型。
 
 烧完串口助手连 Serial2 那条线发 `HELLO`，应回 `HELLO v1 leds=8 buttons=3`；发 `RING needsyou` 灯环变黄闪。
 

@@ -32,6 +32,17 @@ unsigned long blinkUntil = 0;   // BLINK：到这个时刻之前全亮白
 bool manualLed[NUM_LEDS];       // LED i rrggbb 调试：手动点亮，下一次 RING 清掉
 uint32_t manualRgb[NUM_LEDS];
 
+// 函数原型写在这里。Arduino 的构建器自己也会生成，但它的 ctags 只有 x86 的，
+// Apple Silicon 上换成别的 ctags 就生成错。写明了它就不再生成。
+void sendHello();
+Ring ringFromName(const char* s);
+void handleLine(char* line);
+void pollLink();
+void paint(unsigned long now);
+void pollButtons(unsigned long now);
+void pollMute(unsigned long now);
+void pollDistance(unsigned long now);
+
 // ---- 串口收 ----
 char lineBuf[64];
 uint8_t lineLen = 0;

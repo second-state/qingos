@@ -116,6 +116,8 @@ pub(crate) struct View {
     /// 长按看"谁、什么时候"：显示到什么时候。
     pub info_until: Option<Instant>,
     pub blink_until: Option<Instant>,
+    /// 刚做完的事（本地、不说话）或「静音中」：家上留几秒。
+    pub flash: Option<(String, Instant)>,
     pub footer: String,
     /// 有触摸设备。
     pub touch: bool,
@@ -168,6 +170,7 @@ impl Default for View {
             pinned: Vec::new(),
             info_until: None,
             blink_until: None,
+            flash: None,
             footer: String::new(),
             touch: false,
             tab: Tab::Home,
@@ -400,6 +403,9 @@ impl Face {
                             if v.blink_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.blink_until = None;
                             }
+                            if v.flash.as_ref().map(|(_, t)| *t < Instant::now()).unwrap_or(false) {
+                                v.flash = None;
+                            }
                             if v.pressed.map(|(_, t)| t < Instant::now()).unwrap_or(false) {
                                 v.pressed = None;
                             }
@@ -477,7 +483,12 @@ impl Face {
                             }
                         }
                         Event::Reboot => v.sys = Sys::Off { reboot: true },
-                        Event::Blink => v.blink_until = Some(Instant::now() + Duration::from_millis(200)),
+                        Event::Blink(what) => {
+                            v.blink_until = Some(Instant::now() + Duration::from_millis(200));
+                            if !what.is_empty() {
+                                v.flash = Some((what, Instant::now() + Duration::from_secs(4)));
+                            }
+                        }
                         Event::Say(t) => {
                             v.said = t;
                             v.ask.clear();
@@ -546,6 +557,7 @@ impl Face {
                                 v.model_note = text;
                             }
                         }
+                        Event::Notice { source, text } if source == "静音" => v.flash = Some((text, Instant::now() + Duration::from_secs(4))),
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
                         Event::Round(r) => {
                             v.rounds.push_front(r);
@@ -635,6 +647,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()
+        && a.flash.as_ref().map(|f| &f.0) == b.flash.as_ref().map(|f| &f.0)
         && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)
 }
 

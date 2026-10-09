@@ -257,12 +257,13 @@ impl Mind {
                 }
                 Ok(Event::Heard(text)) => {
                     if muted {
+                        self.bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
                         continue;
                     }
                     // 念了某张卡上的动作标签：就是按了那个按钮。
                     let t = text.trim().trim_end_matches(['。', '！', '!', '，']);
                     if let Some((from, a, r)) = actions.iter().find(|(_, a, _)| a.label == t) {
-                        self.presence.blink();
+                        self.presence.blink(a.label.clone());
                         self.bus.emit(Event::Action {
                             from: from.clone(),
                             key: a.key.clone(),
@@ -272,7 +273,7 @@ impl Mind {
                         continue;
                     }
                     if let Some((from, _, k, r)) = items.iter().find(|(_, p, _, _)| p == t) {
-                        self.presence.blink();
+                        self.presence.blink(t.to_string());
                         self.bus.emit(Event::Action {
                             from: from.clone(),
                             key: "item".into(),
@@ -301,6 +302,10 @@ impl Mind {
                     if !muted {
                         self.bus.emit(Event::Wake("按键".into()));
                     }
+                }
+                // 在听的时候按 C：取消在听，回空闲。没在听：静音开关。
+                Ok(Event::Button(Button::C)) if awake && !muted => {
+                    self.bus.emit(Event::Sleep);
                 }
                 Ok(Event::Button(Button::C)) => {
                     muted = !muted;
@@ -431,11 +436,11 @@ impl Mind {
                 .perform(&call, &me, &self.user, rx, Origin::Person)
                 .await
             {
-                Performed::Done { silent, card, .. } => {
+                Performed::Done { silent, card, summary, .. } => {
                     if let Some(c) = card {
                         self.presence.card(c);
                     } else if silent {
-                        self.presence.blink();
+                        self.presence.blink(summary);
                     }
                 }
                 Performed::Denied(why) => self.presence.say(why),
@@ -731,7 +736,7 @@ impl Mind {
                         ..
                     } => {
                         if silent {
-                            self.presence.blink();
+                            self.presence.blink(summary.clone());
                         }
                         // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
                         // 简报类能力（天气、日程）的卡钉在家上。

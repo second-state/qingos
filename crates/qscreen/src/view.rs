@@ -578,6 +578,11 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(flat_card("擎", first_sentence(&v.said), rest));
         content.push(El::Space(0.0, 26.0));
     }
+    // 本地做完的事不说话，屏上留几秒：「灯 → 30%」。
+    if let Some((what, _)) = &v.flash {
+        content.push(flat_card("做了", what, ""));
+        content.push(El::Space(0.0, 26.0));
+    }
     for p in v.pinned.iter().rev().take(3) {
         // 清单常驻卡整张画：条目能点。
         if matches!(p.card.body, CardBody::List { .. }) {

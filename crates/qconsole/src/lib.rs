@@ -177,7 +177,7 @@ fn event_json(ev: &Event) -> Option<Value> {
     let ts = chrono_now();
     Some(match ev {
         Event::Ring(s) => json!({"t":"ring","s":ring_name(*s),"ts":ts}),
-        Event::Blink => json!({"t":"blink","ts":ts}),
+        Event::Blink(what) => json!({"t":"blink","text":what,"ts":ts}),
         Event::Say(t) => json!({"t":"say","text":t,"ts":ts}),
         Event::Ask(t) => json!({"t":"ask","text":t,"ts":ts}),
         Event::Heard(t) => json!({"t":"heard","text":t,"ts":ts}),

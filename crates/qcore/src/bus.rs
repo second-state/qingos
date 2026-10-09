@@ -70,8 +70,8 @@ pub enum Event {
     Pinned(crate::card::Card),
     /// 灯环该变成什么样。
     Ring(RingState),
-    /// 灯闪一下：本地动作做完了，不说话。
-    Blink,
+    /// 灯闪一下：本地动作做完了，不说话。带着做了什么，有屏的设备画一下。
+    Blink(String),
     /// 要说的话。
     Say(String),
     /// 需要人决定时说的话（灯已经是“问”）。

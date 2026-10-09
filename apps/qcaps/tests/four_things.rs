@@ -56,7 +56,7 @@ async fn four_things() {
     // 1. 本地可逆：直接做，灯闪一下，不说话。
     bus.emit(Event::Heard("把灯调到 30%".into()));
     let evs = until(&mut rx, idle).await;
-    assert!(evs.iter().any(|e| matches!(e, Event::Blink)), "灯该闪一下");
+    assert!(evs.iter().any(|e| matches!(e, Event::Blink(_))), "灯该闪一下");
     assert!(says(&evs).is_empty(), "本地动作不该说话：{:?}", says(&evs));
 
     // 2. 远端可逆：第一次要授权，做了说一句；第二次不再问。

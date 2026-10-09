@@ -18,8 +18,8 @@ impl Presence {
     }
 
     /// 本地动作做完了：闪一下，不说话。
-    pub fn blink(&self) {
-        self.bus.emit(Event::Blink);
+    pub fn blink(&self, what: impl Into<String>) {
+        self.bus.emit(Event::Blink(what.into()));
     }
 
     pub fn say(&self, text: impl Into<String>) {

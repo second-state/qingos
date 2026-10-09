@@ -119,7 +119,7 @@ impl Bridge {
                             *last_ring.lock().unwrap() = s;
                             ToMcu::Ring(s)
                         }
-                        Ok(Event::Blink) => ToMcu::Blink,
+                        Ok(Event::Blink(_)) => ToMcu::Blink,
                         Ok(Event::Quit) | Err(RecvError::Closed) => break,
                         _ => continue,
                     };

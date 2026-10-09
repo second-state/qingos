@@ -359,8 +359,8 @@ fn on_event(ev: &Value) {
         Some("tick") => {
             let ticks = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
             let at = ev["at"].as_str().unwrap_or("");
-            // 一行日志：到点没到点一眼能看出来（设备上在串口和系统日志里）。
-            {
+            // 一行日志：到点没到点一眼能看出来。每五分钟一行，不刷屏。
+            if ticks == 1 || ticks.is_multiple_of(5) {
                 let s = state();
                 let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
                 host::log(&format!("tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，")));

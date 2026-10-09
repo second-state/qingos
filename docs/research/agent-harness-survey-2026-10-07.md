@@ -7,6 +7,10 @@
 
 ## 一句话结论
 
+> 2026-10-09 补：各家开源了没有、许可证、语言，核过一遍在 [open-harnesses-2026-10-09.md](open-harnesses-2026-10-09.md)。
+> OpenHands 的仓库已改到 OpenHands/OpenHands，agent 本体在 OpenHands/software-agent-sdk。
+
+
 主流 harness 在六件事上做法趋同：
 拒绝名单压过一切；只读免问、写要问；工具自报的风险不可信；
 先走确定性代码，再给模型；压缩上下文时保留最近几轮加结构化摘要；记忆小、由 agent 自己写、有上限。

@@ -51,7 +51,8 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # tools   = ["agenda.list", "agenda.find"]
 
 # 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。
-# 版式只能选 stack（一列）或 side（第一个槽占一边，其余叠在另一边；竖屏退成一列）。槽一到六个。
+# 版式只能选 stack（一列）、side（第一个槽占一边，其余叠在另一边）或 photo（第一个槽占上面一大块，其余一行在下面）；竖屏都退成一列。槽一到六个。
+# 农历不是系统块：要的 app 用 `qapp::lunar` 算，自己钉一张卡。
 # 设置里存的版面优先；设置里没有时，第一个带 [layout] 的 app 的生效。槽都空着时退回通用家。
 # [layout]
 # style = "side"

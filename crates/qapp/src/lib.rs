@@ -20,6 +20,7 @@
 //! 导入 `qing.log / push / data_read / data_write / now / tz_offset / http`。来回都是 JSON 字节。
 
 pub mod spoken;
+pub mod lunar;
 
 use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};

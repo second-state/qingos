@@ -17,6 +17,8 @@ pub enum Style {
     Stack,
     /// 第一个槽大，占一边；其余叠在另一边。竖屏时退成一列。
     Side,
+    /// 第一个槽（照片）占上面一大块，其余排成一行在下面。竖屏时退成一列。
+    Photo,
 }
 
 /// 槽里放什么。
@@ -115,6 +117,7 @@ mod tests {
     #[test]
     fn manifest_slots_get_app_name() {
         let l: Layout = toml::from_str("style = \"side\"\nslots = [\"photo\", \"today\", \"sys:clock\"]").unwrap();
+        assert_eq!(toml::from_str::<Layout>("style = \"photo\"\nslots = [\"a\"]").unwrap().style, Style::Photo);
         l.check().unwrap();
         let l = l.for_app("family");
         assert_eq!(l.slots, ["family:photo", "family:today", "sys:clock"]);

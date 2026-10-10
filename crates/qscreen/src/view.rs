@@ -664,7 +664,8 @@ fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool)
 fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape: bool) -> Option<El> {
     let slots = l.parsed();
     let side = l.style == Style::Side && landscape && slots.len() > 1;
-    let mut els: Vec<Option<El>> = slots.iter().enumerate().map(|(i, s)| slot_el(s, v, b, clock, date, side && i == 0)).collect();
+    let photo = l.style == Style::Photo && landscape && slots.len() > 1;
+    let mut els: Vec<Option<El>> = slots.iter().enumerate().map(|(i, s)| slot_el(s, v, b, clock, date, (side || photo) && i == 0)).collect();
     let has_card = slots.iter().zip(&els).any(|(s, e)| matches!(s, Slot::Card { .. }) && e.is_some());
     if !has_card {
         return None;
@@ -683,6 +684,17 @@ fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape
     if side {
         let first = els.remove(0).unwrap_or_else(hole);
         Some(El::row(vec![El::col(vec![first]).w(Len::Fill(3.0)), El::Space(32.0, 0.0), stack(els).w(Len::Fill(2.0))]).cross(Cross::Start))
+    } else if photo {
+        // 照片占上面一大块，其余一行排在下面。
+        let first = els.remove(0).unwrap_or_else(hole);
+        let mut row = Vec::new();
+        for (i, e) in els.into_iter().enumerate() {
+            if i > 0 {
+                row.push(El::Space(26.0, 0.0));
+            }
+            row.push(El::col(vec![e.unwrap_or_else(hole)]).w(Len::Fill(1.0)));
+        }
+        Some(El::col(vec![first, El::Space(0.0, 26.0), El::row(row).cross(Cross::Start)]))
     } else {
         Some(stack(els))
     }
@@ -1444,6 +1456,14 @@ mod tests {
         let mut vp = v.clone();
         vp.layout.as_mut().unwrap().style = qcore::layout::Style::Stack;
         cases.push(("home-layout-stack", vp));
+        let mut vp = v.clone();
+        vp.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Photo, slots: vec!["family:photo".into(), "family:today".into(), "family:lunar".into()] });
+        vp.pinned.push(Shown {
+            card: Card::text("family", "农历八月初六 · 丙午马年", "").with_ref("lunar").pinned(),
+            at: Instant::now(),
+            when: "09:30".into(),
+        });
+        cases.push(("home-layout-photo", vp));
         v.layout = None;
         v.pinned.clear();
         v.ring = Some(RingState::Listening);

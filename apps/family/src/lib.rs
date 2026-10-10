@@ -375,6 +375,7 @@ fn on_event(ev: &Value) {
             rotate_photo(ticks);
             if ticks == 1 || ticks.is_multiple_of(5) {
                 host::push(today_card(&state()));
+                host::push(lunar_card());
             }
         }
         Some("action") => {
@@ -452,6 +453,15 @@ fn on_action(id: &str, action: &str) {
     save(&s);
     host::push(Card::notice("family", body).with_spoken(spoken));
     host::push(today_card(&s));
+}
+
+/// 农历：爸妈常看。钉在家上，跟着今天的清单一起推。系统不管农历，app 自己算。
+fn lunar_card() -> Card {
+    let text = match qapp::lunar::from_date(host::local_now().date_naive()) {
+        Some(l) => format!("农历{} · {}", l.month_day(), l.year_name()),
+        None => "农历：这一年不在表里".to_string(),
+    };
+    Card::text("family", text, "").with_ref("lunar").pinned()
 }
 
 /// 每两分钟换一张照片，钉在家上。

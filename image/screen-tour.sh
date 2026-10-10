@@ -14,7 +14,8 @@ LOG=$OUT/tour.log
 FIFO=$OUT/tour.fifo
 rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
 
-# 假服务端（家庭时光屏的子女那头）：虚拟机里通过 10.0.2.2 访问。
+# 假服务端（家庭时光屏的子女那头）：虚拟机里通过 10.0.2.2 访问。上一轮没退干净的先杀，不然端口被占、提醒时间是旧的。
+pkill -f 'fakeweb.py 8768' 2>/dev/null || true
 python3 image/fakeweb.py 8768 > /dev/null 2>&1 & WEB=$!
 export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:8768"
 # 开机。stdin 是 fifo，我们往里写就是在串口上打字。

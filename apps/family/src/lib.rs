@@ -402,15 +402,17 @@ fn fire_due() {
         .reminders
         .iter()
         .filter(|r| {
+            // 到点的，和过了点还没响过的（设备起晚了、刚同步下来）都响。响过一次记在 fired 里。
             let on_day = r.repeat == "daily" || r.date.as_deref() == Some(t.as_str());
             let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
-            on_day && at == hm && !is_done_today(r)
+            on_day && at.as_str() <= hm.as_str() && !is_done_today(r)
         })
         .cloned()
         .collect();
     let mut pushed = Vec::new();
     for r in due {
-        let key = format!("{}@{}", r.id, hm);
+        let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
+        let key = format!("{}@{}@{}", r.id, t, at);
         if s.fired.contains(&key) {
             continue;
         }
@@ -457,11 +459,11 @@ fn on_action(id: &str, action: &str) {
 
 /// 农历：爸妈常看。钉在家上，跟着今天的清单一起推。系统不管农历，app 自己算。
 fn lunar_card() -> Card {
-    let text = match qapp::lunar::from_date(host::local_now().date_naive()) {
-        Some(l) => format!("农历{} · {}", l.month_day(), l.year_name()),
-        None => "农历：这一年不在表里".to_string(),
+    let pairs = match qapp::lunar::from_date(host::local_now().date_naive()) {
+        Some(l) => vec![(l.month_day(), l.year_name())],
+        None => vec![("这一年".to_string(), "不在表里".to_string())],
     };
-    Card::text("family", text, "").with_ref("lunar").pinned()
+    Card::kv("family", "农历", pairs, "").with_ref("lunar").pinned()
 }
 
 /// 每两分钟换一张照片，钉在家上。

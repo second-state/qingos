@@ -1460,7 +1460,7 @@ mod tests {
         let mut vp = v.clone();
         vp.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Photo, slots: vec!["family:photo".into(), "family:today".into(), "family:lunar".into()] });
         vp.pinned.push(Shown {
-            card: Card::text("family", "农历八月初六 · 丙午马年", "").with_ref("lunar").pinned(),
+            card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into())], "").with_ref("lunar").pinned(),
             at: Instant::now(),
             when: "09:30".into(),
         });

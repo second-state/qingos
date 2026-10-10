@@ -119,6 +119,11 @@ shot 17-family-reminder 2
 echo "== 屏上点「已完成」"
 say '已完成'
 shot 18-family-done 3
+echo "== 家按版面摆：清单占一边，照片槽空着（在听时按 C 回空闲）"
+say '/c'
+sleep 2
+tap 194 558
+shot 23-family-layout 2
 echo "== 系统日志里 family 那几行（排错用）"
 curl -s -H "X-Qing-Code: $CODE" "$CON/api/syslog" | grep -E 'family' | tail -8 || true
 echo "== 设置：app 页"

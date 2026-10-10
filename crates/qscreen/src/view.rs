@@ -595,8 +595,14 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
                 Slot::Card { app, .. } => Some(app),
                 Slot::Sys(_) => None,
             });
+            let name = app.as_deref().map(app_name).unwrap_or("它").to_string();
+            let running = app.as_ref().map(|a| (v.running)().contains(a)).unwrap_or(true);
             content.insert(0, El::Space(0.0, 18.0));
-            content.insert(0, banner(ACCENT, "app 没在跑", &format!("{} 还没给家内容。先用通用家。", app.as_deref().map(app_name).unwrap_or("它"))));
+            if running {
+                content.insert(0, banner(INK3, "版面还空着", &format!("{name} 还没给家内容。先用通用家。")));
+            } else {
+                content.insert(0, banner(ACCENT, "app 没在跑", &format!("{name} 没起来。先用通用家。")));
+            }
         }
     }
     if !laid {

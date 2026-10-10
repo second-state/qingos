@@ -87,6 +87,13 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 外来 app 还能走进程 + MCP stdio 那条路（qmcp::client），擎自己的不用了。
 同一天早上又做了：装卸 app 不用重启（qmcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
 计时存进 app 的数据（重启接着等，过点的补一声），包里留着 .wasm（.cwasm 和 wasmtime 版本绑死的事记在 longzhi/qing#3，先放着）。
+10-09 下午到 10-10：模块名从 qing-xxx 改成 q 连写（qcore、qscreen、qui……；bin `qmcu-sim`、`qwasm-compile` 的中间短线留着；ABI 名 qing_* 不变）。
+Modulino 三件套（Pixels、Buttons、Distance）的固件在 firmware/qmcu，Mac 上 arduino-cli 能编（README 里有 ctags 的绕法）。
+dragon 自己走了一遍 16 步演示（docs/demo.md），抓出并修了：本地做完的事屏上留六秒、在听时按 C 是取消、静音时说话有提示、tick 日志只每五分钟一行。
+会话内的定时不可靠，经验在 LESSONS.md。开源 harness 核了一遍（docs/research/open-harnesses-2026-10-09.md）：不拿来用，借三处。
+10-10 晚定了 ADR 0008：app 不接管屏，一个 app 占满屏是家的**版面**（版式 + 槽；槽是 app 的 ref 常驻卡或**系统块** sys:clock / sys:date）。
+`qcore::layout`；清单 `[layout]` 建议，设置 `screen.layout` 优先；app 的槽都空着退回通用家。family 带了建议版面。
+还没做：设置里改版面的页；装 app 时问要不要用它的版面；单 app 产品藏设置入口。
 
 ## 待办顺序（2026-10-07 排的）
 

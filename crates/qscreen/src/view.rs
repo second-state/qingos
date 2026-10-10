@@ -475,8 +475,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Settings => settings(v, &mut b, data, status, landscape),
         },
     };
+    // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。长按进设置。
+    let full = v.tab == Tab::Home && matches!(v.sys, Sys::None) && ring != RingState::Listening && layout_has_content(v);
     Tree {
-        el: screen(left, right, landscape),
+        el: if full { right } else { screen(left, right, landscape) },
         actions: b.actions,
     }
 }
@@ -615,7 +617,21 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if !v.footer.is_empty() {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
     }
+    if laid {
+        // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
+        let head = El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0));
+        return right_column(head, Some(status), content, landscape);
+    }
     right_column(h1("今天"), Some(status), content, landscape)
+}
+
+/// 版面里 app 的槽有没有一张有内容。有，家才按版面占整屏。
+pub(crate) fn layout_has_content(v: &View) -> bool {
+    let Some(l) = &v.layout else { return false };
+    l.parsed().iter().any(|s| match s {
+        Slot::Card { app, ref_ } => v.pinned.iter().any(|p| &p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str())),
+        Slot::Sys(_) => false,
+    })
 }
 
 /// 家上的一张常驻卡：清单整张画（条目能点），图整张画，别的画成一句话。
@@ -1446,7 +1462,7 @@ mod tests {
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
         v.first_boot = false;
         v.pair = None;
-        v.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Side, slots: vec!["family:photo".into(), "family:today".into(), "sys:clock".into()] });
+        v.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Side, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list("family", "今天（2）", vec![qcore::card::ListItem::new("八点半 吃降压药"), qcore::card::ListItem::new("十点 量血压")], "").with_ref("today").pinned(),
@@ -1546,6 +1562,8 @@ mod tests {
             match name {
                 "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
                 "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
+                // 版面占整屏：没有左栏的三个入口；样子数据的清单条目没有 key，所以没有能点的。
+                "home-layout" | "home-layout-stack" | "home-layout-photo" => assert!(hits.is_empty(), "{name} 占整屏，没有入口"),
                 _ => assert!(hits.len() >= 3),
             }
             if let Some(dir) = &out {

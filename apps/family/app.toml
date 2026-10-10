@@ -11,10 +11,10 @@ memory_mb   = 48
 events      = ["tick"]              # 每分钟看一眼有没有到点的提醒，顺便换照片、同步
 pushes_per_hour = 30                # 提醒可能密，别被每小时六张卡在外面
 
-# 建议的版面（docs/adr/0008）：家按它摆。照片占一边，今天的安排和农历叠在另一边。农历是 app 自己算的（qapp::lunar）。
+# 建议的版面（docs/adr/0008）：家按它摆，占整屏。照片占一边；时间、今天的安排、农历叠在另一边。农历是 app 自己算的（qapp::lunar）。
 [layout]
 style = "side"
-slots = ["photo", "today", "lunar"]
+slots = ["photo", "sys:clock", "today", "lunar"]
 
 # 随 app 来的人格：问它今天爸妈要做什么、帮妈妈加个提醒。只能用 family.* 的能力。
 [[agent]]

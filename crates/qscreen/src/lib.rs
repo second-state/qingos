@@ -342,7 +342,13 @@ impl Face {
                                 }
                             }
                             Gesture::LongPress(_, _) => {
-                                v.info_until = Some(Instant::now() + Duration::from_secs(3))
+                                // 家占整屏时没有左栏：长按进设置。别处长按是看「谁、什么时候」。
+                                if v.tab == Tab::Home && view::layout_has_content(&v) {
+                                    v.tab = Tab::Settings;
+                                    v.page = view::Page::Index;
+                                } else {
+                                    v.info_until = Some(Instant::now() + Duration::from_secs(3));
+                                }
                             }
                             Gesture::SwipeVertical(dy) => {
                                 // 往上划：看更早的；往下划：回到最新。

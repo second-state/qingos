@@ -48,6 +48,8 @@ pub struct Options {
     pub form: Form,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
+    /// 主题：名字和 "#rrggbb"，只给要换的。不认识的名字打一行日志，不换。
+    pub theme: Vec<(String, String)>,
 }
 
 /// 开机做完之后才有的东西。
@@ -261,6 +263,16 @@ pub(crate) struct Hits {
 impl Face {
     /// 打开屏，开始跟着总线画。
     pub fn start(opts: Options, bus: Bus) -> Result<Face> {
+        // 主题：开屏前换好。名字或颜色不对的只打一行，不换。
+        if !opts.theme.is_empty() {
+            let mut t = qui::theme::Theme::DEFAULT;
+            for (k, v) in &opts.theme {
+                if !t.set_hex(k, v) {
+                    eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
+                }
+            }
+            qui::theme::set(t);
+        }
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
         let size = (screen.width, screen.height);
         let mode = screen.mode_name();

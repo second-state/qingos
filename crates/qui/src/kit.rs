@@ -6,20 +6,20 @@ use crate::ui::{Cross, Edges, El, Len, Main, Surface};
 use crate::TextStyle;
 
 pub fn h1(s: impl Into<String>) -> El {
-    El::text(s, TextStyle::new(FS_H1, INK).bold().leading(1.2))
+    El::text(s, TextStyle::new(FS_H1, ink()).bold().leading(1.2))
 }
 pub fn body(s: impl Into<String>) -> El {
-    El::text(s, TextStyle::new(FS_BODY, INK))
+    El::text(s, TextStyle::new(FS_BODY, ink()))
 }
 pub fn meta(s: impl Into<String>) -> El {
-    El::text(s, TextStyle::new(FS_META, INK2))
+    El::text(s, TextStyle::new(FS_META, ink2()))
 }
 pub fn small(s: impl Into<String>) -> El {
-    El::text(s, TextStyle::new(FS_SMALL, INK3))
+    El::text(s, TextStyle::new(FS_SMALL, ink3()))
 }
 /// 拉开字距的小标题。
 pub fn label(s: impl Into<String>) -> El {
-    El::text(s, TextStyle::new(FS_SMALL, INK2).tracking(0.2))
+    El::text(s, TextStyle::new(FS_SMALL, ink2()).tracking(0.2))
 }
 pub fn mono(s: impl Into<String>, size: f32, color: Color) -> El {
     El::text(s, TextStyle::new(size, color).mono())
@@ -27,18 +27,18 @@ pub fn mono(s: impl Into<String>, size: f32, color: Color) -> El {
 
 /// 凸起的按钮。
 pub fn button(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, INK).bold().leading(1.0)))
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, ink()).bold().leading(1.0)))
         .pad(Edges::xy(34.0, 18.0))
         .id(id)
 }
 /// 小一号的按钮：列表行右边那种。
 pub fn button_s(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0)))
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, ink()).bold().leading(1.0)))
         .pad(Edges::xy(24.0, 12.0))
         .id(id)
 }
 pub fn button_s_blue(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, BLUE).bold().leading(1.0)))
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, blue()).bold().leading(1.0)))
         .pad(Edges::xy(24.0, 12.0))
         .id(id)
 }
@@ -47,7 +47,7 @@ pub fn button_s_icon(id: u32, glyph: crate::Glyph, text: impl Into<String>) -> E
     El::boxed(
         Surface::Raise,
         RADIUS_S,
-        El::row(vec![El::Icon { icon: crate::Icon::Glyph(glyph), d: 18.0, color: INK }, El::Space(8.0, 0.0), El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0))])
+        El::row(vec![El::Icon { icon: crate::Icon::Glyph(glyph), d: 18.0, color: ink() }, El::Space(8.0, 0.0), El::text(text, TextStyle::new(FS_META, ink()).bold().leading(1.0))])
             .w(Len::Fit)
             .cross(Cross::Center),
     )
@@ -57,7 +57,7 @@ pub fn button_s_icon(id: u32, glyph: crate::Glyph, text: impl Into<String>) -> E
 
 /// 砖红的主动作。
 pub fn button_accent(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Accent, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, ACCENT_INK).bold().leading(1.0)))
+    El::boxed(Surface::Accent, RADIUS_S, El::text(text, TextStyle::new(FS_BTN, accent_ink()).bold().leading(1.0)))
         .pad(Edges::xy(34.0, 18.0))
         .id(id)
 }
@@ -65,9 +65,9 @@ pub fn button_accent(id: u32, text: impl Into<String>) -> El {
 /// 问话卡的一个键：左边一个小字母，右边标签。占满一份宽。
 pub fn ask_key(id: u32, key: &str, text: &str, accent: bool) -> El {
     let (fg, key_fg, surface) = if accent {
-        (ACCENT_INK, ACCENT_INK.with_alpha(180), Surface::Accent)
+        (accent_ink(), accent_ink().with_alpha(180), Surface::Accent)
     } else {
-        (INK, INK3, Surface::Raise)
+        (ink(), ink3(), Surface::Raise)
     };
     El::boxed(
         surface,
@@ -88,7 +88,7 @@ pub fn ask_key(id: u32, key: &str, text: &str, accent: bool) -> El {
 /// 右上角的状态图标：无线、模型、声音、电量。正常淡灰，出事砖红并划掉。电量 None 就不画（没电池）。
 pub fn status_icons(wifi: bool, model: bool, sound: bool, battery: Option<f32>) -> El {
     use crate::ui::Icon;
-    let c = |ok: bool| if ok { INK3 } else { ACCENT };
+    let c = |ok: bool| if ok { ink3() } else { accent() };
     let mut row = vec![
         El::Icon { icon: Icon::Wifi { on: wifi }, d: 22.0, color: c(wifi) },
         El::Space(12.0, 0.0),
@@ -111,7 +111,7 @@ pub fn pill(dot: Color, text: &str, sunk: bool) -> El {
         El::row(vec![
             El::Dot { color: dot, d: 14.0 },
             El::Space(12.0, 0.0),
-            El::text(text, TextStyle::new(22.0, INK2).leading(1.0)),
+            El::text(text, TextStyle::new(22.0, ink2()).leading(1.0)),
         ])
         .w(Len::Fit),
     )
@@ -128,7 +128,7 @@ pub fn segmented(items: &[(u32, &str)], selected: u32) -> El {
                 El::boxed(
                     if on { Surface::Sink } else { Surface::None },
                     RADIUS_S,
-                    El::text(*t, if on { TextStyle::new(21.0, INK).bold().leading(1.0) } else { TextStyle::new(21.0, INK2).leading(1.0) }),
+                    El::text(*t, if on { TextStyle::new(21.0, ink()).bold().leading(1.0) } else { TextStyle::new(21.0, ink2()).leading(1.0) }),
                 )
                 .pad(Edges::xy(20.0, 14.0))
                 .id(*id)
@@ -177,7 +177,7 @@ pub fn list_row(title: El, meta_line: Option<El>, right: Vec<El>) -> El {
 
 /// 一段：小标题，右边可以有一个动作，下面几行（行自己带底线）。段和段之间留一口气。
 pub fn section(title: &str, right: Option<El>, rows: Vec<El>) -> El {
-    let mut head = vec![El::text(title, TextStyle::new(FS_SMALL, INK2).tracking(0.2).leading(1.0))];
+    let mut head = vec![El::text(title, TextStyle::new(FS_SMALL, ink2()).tracking(0.2).leading(1.0))];
     if let Some(r) = right {
         head.push(El::fill());
         head.push(r);
@@ -189,7 +189,7 @@ pub fn section(title: &str, right: Option<El>, rows: Vec<El>) -> El {
 
 /// 一段里的一行只有一句话时用：和列表行一样的内边距和底线。
 pub fn plain_row(text: impl Into<String>) -> El {
-    list_row(El::text(text, TextStyle::new(FS_ROW_H, INK2).leading(1.2)), None, vec![])
+    list_row(El::text(text, TextStyle::new(FS_ROW_H, ink2()).leading(1.2)), None, vec![])
 }
 
 /// 卡的框：左上角种类和来源，右上角时间，里面是内容。平的。
@@ -201,12 +201,12 @@ pub fn card_frame(kind: &str, from: &str, when: &str, title: Option<&str>, conte
 pub fn card_frame_icon(glyph: Option<crate::Glyph>, kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
     let mut head = Vec::new();
     if let Some(g) = glyph {
-        head.push(El::Icon { icon: crate::Icon::Glyph(g), d: 18.0, color: INK3 });
+        head.push(El::Icon { icon: crate::Icon::Glyph(g), d: 18.0, color: ink3() });
         head.push(El::Space(8.0, 0.0));
     }
-    head.push(El::text(format!("{kind} · {from}"), TextStyle::new(FS_TINY, INK3).tracking(0.12).leading(1.0)));
+    head.push(El::text(format!("{kind} · {from}"), TextStyle::new(FS_TINY, ink3()).tracking(0.12).leading(1.0)));
     head.push(El::fill());
-    head.push(mono(when, FS_TINY, INK3));
+    head.push(mono(when, FS_TINY, ink3()));
     let mut col = vec![El::row(head).cross(Cross::Center)];
     col.push(El::Space(0.0, 10.0));
     if let Some(t) = title {
@@ -230,7 +230,7 @@ pub fn card_frame_icon(glyph: Option<crate::Glyph>, kind: &str, from: &str, when
 
 /// 卡上 app 声明的动作：比问话卡的键小一号。
 pub fn card_action(id: u32, text: &str) -> El {
-    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0)))
+    El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, ink()).bold().leading(1.0)))
         .pad(Edges::xy(24.0, 12.0))
         .id(id)
 }
@@ -243,11 +243,11 @@ pub fn left_column(brand: &str, clock: &str, date: &str, tabs: Vec<El>, extra: O
 /// 和 `left_column` 一样（状态改放右上角的图标了，`_alerts` 不用）。
 pub fn left_column_with(brand: &str, clock: &str, date: &str, _alerts: &[String], tabs: Vec<El>, extra: Option<El>, landscape: bool) -> El {
     let head = vec![
-        El::text(brand, TextStyle::new(FS_SMALL, INK2).tracking(0.35).leading(1.0)),
+        El::text(brand, TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0)),
         El::Space(0.0, if landscape { 44.0 } else { 24.0 }),
-        El::text(clock, TextStyle::new(if landscape { FS_CLOCK } else { 72.0 }, INK).mono().leading(1.0).tracking(-0.02).nowrap()),
+        El::text(clock, TextStyle::new(if landscape { FS_CLOCK } else { 72.0 }, ink()).mono().leading(1.0).tracking(-0.02).nowrap()),
         El::Space(0.0, 18.0),
-        El::text(date, TextStyle::new(FS_BODY, INK2).tracking(0.08).leading(1.0)),
+        El::text(date, TextStyle::new(FS_BODY, ink2()).tracking(0.08).leading(1.0)),
     ];
     if landscape {
         let mut col = head;
@@ -280,7 +280,7 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
     El::boxed(
         if on { Surface::Sink } else { Surface::Raise },
         RADIUS,
-        El::text(text, if on { TextStyle::new(26.0, INK).bold().leading(1.0) } else { TextStyle::new(26.0, INK2).leading(1.0) }),
+        El::text(text, if on { TextStyle::new(26.0, ink()).bold().leading(1.0) } else { TextStyle::new(26.0, ink2()).leading(1.0) }),
     )
     .pad(Edges::xy(30.0, 20.0))
     .id(id)
@@ -288,14 +288,14 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
 
 /// 入口按钮带图标：图标在左，字在右。
 pub fn tab_icon(id: u32, glyph: crate::Glyph, text: &str, on: bool) -> El {
-    let color = if on { INK } else { INK2 };
+    let color = if on { ink() } else { ink2() };
     El::boxed(
         if on { Surface::Sink } else { Surface::Raise },
         RADIUS,
         El::row(vec![
             El::Icon { icon: crate::Icon::Glyph(glyph), d: 26.0, color },
             El::Space(16.0, 0.0),
-            El::text(text, if on { TextStyle::new(26.0, INK).bold().leading(1.0) } else { TextStyle::new(26.0, INK2).leading(1.0) }),
+            El::text(text, if on { TextStyle::new(26.0, ink()).bold().leading(1.0) } else { TextStyle::new(26.0, ink2()).leading(1.0) }),
         ])
         .w(Len::Fit)
         .cross(Cross::Center),
@@ -312,7 +312,7 @@ pub fn icon_row(glyph: crate::Glyph, title: El, meta_line: Option<El>, right: Ve
         left.push(m);
     }
     let mut cells = vec![
-        El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: INK2 },
+        El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: ink2() },
         El::Space(22.0, 0.0),
         El::col(left).w(Len::Fill(1.0)),
     ];
@@ -325,22 +325,22 @@ pub fn icon_row(glyph: crate::Glyph, title: El, meta_line: Option<El>, right: Ve
 
 /// 进一页的那种行：左边图标和名字，右边一个小箭头。整行能点。
 pub fn nav_row(id: u32, glyph: crate::Glyph, title: &str, meta_line: Option<String>) -> El {
-    let mut left = vec![El::text(title, TextStyle::new(FS_ROW_H, INK).bold().leading(1.2))];
+    let mut left = vec![El::text(title, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2))];
     if let Some(m) = meta_line {
         left.push(El::Space(0.0, 6.0));
         // 一行放不下就截，别折行把列表撑乱。
-        left.push(El::text(m, TextStyle::new(FS_META, INK2).lines(1)));
+        left.push(El::text(m, TextStyle::new(FS_META, ink2()).lines(1)));
     }
     El::boxed(
         Surface::None,
         0.0,
         El::col(vec![
             El::row(vec![
-                El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: INK2 },
+                El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: ink2() },
                 El::Space(22.0, 0.0),
                 El::col(left).w(Len::Fill(1.0)),
                 El::Space(22.0, 0.0),
-                El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Forward), d: 22.0, color: INK3 },
+                El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Forward), d: 22.0, color: ink3() },
             ])
             .cross(Cross::Center)
             .pad(Edges::new(6.0, 26.0, 6.0, 26.0)),
@@ -356,7 +356,7 @@ pub fn back(id: u32, text: &str) -> El {
     El::boxed(
         Surface::Raise,
         RADIUS_S,
-        El::row(vec![El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 20.0, color: INK }, El::Space(6.0, 0.0), El::text(text, TextStyle::new(FS_META, INK).bold().leading(1.0))])
+        El::row(vec![El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 20.0, color: ink() }, El::Space(6.0, 0.0), El::text(text, TextStyle::new(FS_META, ink()).bold().leading(1.0))])
             .w(Len::Fit)
             .cross(Cross::Center),
     )
@@ -410,7 +410,7 @@ const KEY_H: f32 = 66.0;
 /// 一个键帽：凸起，字居中。`w` 是占几份宽。`down` 是层开关开着的样子。
 pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
     let fs = if small { FS_META } else { 26.0 };
-    El::boxed(if down { Surface::Sink } else { Surface::Raise }, 12.0, El::text(label, TextStyle::new(fs, INK).leading(1.0)))
+    El::boxed(if down { Surface::Sink } else { Surface::Raise }, 12.0, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
         .w(Len::Fill(w))
         .h(Len::Px(KEY_H))
         .main(Main::Center)
@@ -457,7 +457,7 @@ pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> E
 pub fn text_field(id: u32, value: &str, secret: bool, caret: bool) -> El {
     let shown = if secret { "•".repeat(value.chars().count()) } else { value.to_string() };
     let text = if caret { format!("{shown}|") } else if shown.is_empty() { " ".to_string() } else { shown };
-    El::boxed(Surface::Sink, RADIUS_S, mono(text, 28.0, if caret { INK } else { INK2 }))
+    El::boxed(Surface::Sink, RADIUS_S, mono(text, 28.0, if caret { ink() } else { ink2() }))
         .pad(Edges::xy(22.0, 16.0))
         .w(Len::Fill(1.0))
         .cross(Cross::Center)

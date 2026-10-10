@@ -42,8 +42,8 @@ enabled = true                       # 小屏：可选的脸。QEMU 里是 virti
 device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
-# [screen.theme]                     # 主题：几个颜色，"#rrggbb"
-# bg = "#101014"  fg = "#ececec"  dim = "#8a8a92"  accent = "#f5b400"  ok = "#5cc26a"
+# [screen.theme]                     # 主题：一套颜色，"#rrggbb"，只写要换的。产品镜像在这里换，app 不能换
+# paper = "#F4F1E9"  ink = "#151914"  ink2 = "#62695F"  accent = "#AD4D34"  green = "#386748"   # 家庭时光屏的那组
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]

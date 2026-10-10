@@ -22,7 +22,7 @@ fn raise_puts_dark_shadow_bottom_right_and_light_top_left() {
     let tree = El::boxed(Surface::Raise, RADIUS, El::Space(200.0, 80.0)).pad(Edges::all(0.0));
     let root = El::col(vec![tree]).pad(Edges::all(80.0));
     q.render(&root, None);
-    let paper = (PAPER.0, PAPER.1, PAPER.2);
+    let paper = (paper().0, paper().1, paper().2);
     // 框在 (80,80)-(280,160)。右下角外面应该比纸暗，左上角外面应该比纸亮。
     let below = pixel(&q, 180, 168);
     let above = pixel(&q, 180, 74);
@@ -60,7 +60,7 @@ fn buttons_are_hittable_and_pressed_one_sinks() {
 fn fill_shares_the_rest_and_nested_fill_does_not_blow_up() {
     let mut q = qui(1280, 800);
     let root = El::col(vec![
-        El::row(vec![El::text("标题", TextStyle::new(20.0, INK)), El::fill(), El::text("右", TextStyle::new(20.0, INK))]),
+        El::row(vec![El::text("标题", TextStyle::new(20.0, ink())), El::fill(), El::text("右", TextStyle::new(20.0, ink()))]),
         El::boxed(Surface::Flat, 0.0, El::Space(0.0, 0.0)).h(Len::Fill(1.0)).id(1),
         El::boxed(Surface::Flat, 0.0, El::Space(0.0, 0.0)).h(Len::Fill(3.0)).id(2),
     ]);

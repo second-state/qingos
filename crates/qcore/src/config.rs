@@ -684,15 +684,45 @@ pub struct ScreenCfg {
     pub theme: ThemeCfg,
 }
 
-/// 主题：几个颜色，"#rrggbb"。空着用默认。
+/// 主题：一套颜色，"#rrggbb"。空着用默认。产品镜像在这里换，app 不能换。
+/// 名字：paper 底色、ink 正文、ink2 元信息、ink3 更淡、hi 亮边、lo 暗边、accent 强调色、accent_ink 强调色上的字、blue、green、line 细线。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ThemeCfg {
-    pub bg: String,
-    pub fg: String,
-    pub dim: String,
+    pub paper: String,
+    pub ink: String,
+    pub ink2: String,
+    pub ink3: String,
+    pub hi: String,
+    pub lo: String,
     pub accent: String,
-    pub ok: String,
+    pub accent_ink: String,
+    pub blue: String,
+    pub green: String,
+    pub line: String,
+}
+
+impl ThemeCfg {
+    /// 名字和值，只给填了的。
+    pub fn pairs(&self) -> Vec<(&'static str, &str)> {
+        [
+            ("paper", &self.paper),
+            ("ink", &self.ink),
+            ("ink2", &self.ink2),
+            ("ink3", &self.ink3),
+            ("hi", &self.hi),
+            ("lo", &self.lo),
+            ("accent", &self.accent),
+            ("accent_ink", &self.accent_ink),
+            ("blue", &self.blue),
+            ("green", &self.green),
+            ("line", &self.line),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .map(|(k, v)| (k, v.as_str()))
+        .collect()
+    }
 }
 
 impl Default for ScreenCfg {

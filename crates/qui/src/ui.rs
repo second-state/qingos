@@ -354,7 +354,7 @@ impl<'a> Frame<'a> {
 
     /// 画整棵树，铺满画布。
     pub fn render(&mut self, root: &El) {
-        self.cv.clear(theme::PAPER);
+        self.cv.clear(theme::paper());
         let area = Area::new(0.0, 0.0, self.cv.width(), self.cv.height());
         self.paint(root, area);
     }
@@ -547,7 +547,7 @@ impl<'a> Frame<'a> {
         match el {
             El::Space(..) => {}
             El::Divider => {
-                self.cv.fill_rect(Area::new(area.x, area.y, area.w, 1.0), theme::LINE);
+                self.cv.fill_rect(Area::new(area.x, area.y, area.w, 1.0), theme::line());
             }
             El::Dot { color, d } => {
                 let r = d * s / 2.0;
@@ -558,20 +558,20 @@ impl<'a> Frame<'a> {
                     r + 3.0 * s,
                     2.0 * s,
                     2.0 * s,
-                    theme::PAPER,
-                    theme::LO,
-                    theme::HI,
+                    theme::paper(),
+                    theme::lo(),
+                    theme::hi(),
                 );
                 self.cv.fill_circle(cx, cy, r, *color);
-                self.cv.fill_circle(cx - r * 0.3, cy - r * 0.3, r * 0.35, theme::HI.with_alpha(110));
+                self.cv.fill_circle(cx - r * 0.3, cy - r * 0.3, r * 0.35, theme::hi().with_alpha(110));
             }
             El::Progress { value, .. } => {
                 let h = 22.0 * s;
                 let track = Area::new(area.x, area.y + (area.h - h) / 2.0, area.w, h);
-                self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::PAPER, theme::LO, theme::HI);
+                self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::paper(), theme::lo(), theme::hi());
                 let inner = track.inset(4.0 * s, 4.0 * s, 4.0 * s, 4.0 * s);
                 let w = (inner.w * value.clamp(0.0, 1.0)).max(inner.h);
-                self.cv.fill_rrect(Area::new(inner.x, inner.y, w, inner.h), inner.h / 2.0, theme::ACCENT);
+                self.cv.fill_rrect(Area::new(inner.x, inner.y, w, inner.h), inner.h / 2.0, theme::accent());
             }
             El::Image { img, radius, .. } => {
                 self.cv.draw_image(img, area, radius * s);
@@ -598,37 +598,37 @@ impl<'a> Frame<'a> {
                 let pressed = b.id.is_some() && b.id == self.pressed;
                 match (b.surface, pressed) {
                     (Surface::None, _) => {}
-                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::PAPER),
+                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::paper()),
                     (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
                     (Surface::Raise, false) => self.cv.raise(
                         area,
                         radius,
                         theme::RAISE_OFFSET * s,
                         theme::RAISE_SIGMA * s,
-                        theme::PAPER,
-                        theme::LO,
-                        theme::HI,
+                        theme::paper(),
+                        theme::lo(),
+                        theme::hi(),
                     ),
                     (Surface::Raise, true) | (Surface::Sink, _) => self.cv.sink(
                         area,
                         radius,
                         theme::SINK_OFFSET * s,
                         theme::SINK_SIGMA * s,
-                        theme::PAPER,
-                        theme::LO,
-                        theme::HI,
+                        theme::paper(),
+                        theme::lo(),
+                        theme::hi(),
                     ),
                     (Surface::Accent, false) => self.cv.raise(
                         area,
                         radius,
                         theme::RAISE_OFFSET * s,
                         theme::RAISE_SIGMA * s,
-                        theme::ACCENT,
-                        theme::LO,
-                        theme::HI,
+                        theme::accent(),
+                        theme::lo(),
+                        theme::hi(),
                     ),
                     (Surface::Accent, true) => {
-                        self.cv.fill_rrect(area, radius, theme::ACCENT);
+                        self.cv.fill_rrect(area, radius, theme::accent());
                         self.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
                     }
                 }
@@ -819,7 +819,7 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
         p.line_to(a.x + w * 0.85, a.y + h * 0.9);
         if let Some(p) = p.finish() {
             // 先用纸色描粗一点，让斜线和图标之间留一条缝。
-            cv.stroke(&p, lw * 3.0, theme::PAPER);
+            cv.stroke(&p, lw * 3.0, theme::paper());
             cv.stroke(&p, lw, color);
         }
     };

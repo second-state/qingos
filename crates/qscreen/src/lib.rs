@@ -107,6 +107,8 @@ pub(crate) struct View {
     pub front: Option<Shown>,
     /// 卡流：新的在前。
     pub stream: VecDeque<Shown>,
+    /// 排队等着上前的卡：最前面那张带按钮还没人点时，新来的带按钮的卡在这里等。同时到点的两条提醒不互相盖。
+    pub waiting: VecDeque<Shown>,
     /// 卡流翻到第几张（0 = 最新）。
     pub scroll: usize,
     /// 设置页的列表翻到第几行。
@@ -167,6 +169,7 @@ impl Default for View {
             note: String::new(),
             front: None,
             stream: VecDeque::new(),
+            waiting: VecDeque::new(),
             scroll: 0,
             list_scroll: 0,
             pinned: Vec::new(),
@@ -357,10 +360,7 @@ impl Face {
                             }
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
-                                if let Some(f) = v.front.take() {
-                                    v.stream.push_front(f);
-                                    v.stream.truncate(20);
-                                }
+                                v.retire_front();
                                 v.said.clear();
                             }
                         }
@@ -395,10 +395,7 @@ impl Face {
                                 .map(|f| f.at.elapsed() > Duration::from_secs(front_secs))
                                 .unwrap_or(false);
                             if expired && v.ask.is_empty() {
-                                if let Some(f) = v.front.take() {
-                                    v.stream.push_front(f);
-                                    v.stream.truncate(20);
-                                }
+                                v.retire_front();
                                 v.said.clear();
                                 v.heard.clear();
                             }
@@ -514,10 +511,7 @@ impl Face {
                                     at: Instant::now(),
                                     when: chrono_clock(),
                                 };
-                                if let Some(f) = v.front.replace(shown) {
-                                    v.stream.push_front(f);
-                                    v.stream.truncate(20);
-                                }
+                                v.show(shown);
                                 v.scroll = 0;
                                 if v.tab == Tab::Home {
                                     v.tab = Tab::Stream;
@@ -629,6 +623,38 @@ fn chrono_date() -> String {
     format!("{} 月 {} 日 · {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))
 }
 
+impl View {
+    /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
+    pub(crate) fn show(&mut self, shown: Shown) {
+        let busy = self.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false);
+        if busy {
+            if shown.card.actions.is_empty() {
+                self.stream.push_front(shown);
+                self.stream.truncate(20);
+            } else {
+                self.waiting.push_back(shown);
+            }
+            return;
+        }
+        if let Some(f) = self.front.replace(shown) {
+            self.stream.push_front(f);
+            self.stream.truncate(20);
+        }
+    }
+
+    /// 最前面的卡退进卡流（点过了、划走了、停够了）。队里有等着的就上一张，从现在起重新计时。
+    pub(crate) fn retire_front(&mut self) {
+        if let Some(f) = self.front.take() {
+            self.stream.push_front(f);
+            self.stream.truncate(20);
+        }
+        if let Some(mut next) = self.waiting.pop_front() {
+            next.at = Instant::now();
+            self.front = Some(next);
+        }
+    }
+}
+
 fn same(a: &View, b: &View) -> bool {
     a.ring == b.ring
         && a.said == b.said
@@ -636,6 +662,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.heard == b.heard
         && a.note == b.note
         && a.front == b.front
+        && a.waiting.len() == b.waiting.len()
         && a.stream == b.stream
         && a.scroll == b.scroll
         && a.list_scroll == b.list_scroll
@@ -674,5 +701,38 @@ pub(crate) fn button_of(key: &str) -> Option<Button> {
         "B" => Some(Button::B),
         "C" => Some(Button::C),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod queue_tests {
+    use super::*;
+
+    fn shown(c: Card) -> Shown {
+        Shown { card: c, at: Instant::now(), when: "08:30".into() }
+    }
+
+    /// 同时到点的两条提醒：第二条排队，第一条点完才上来；不带按钮的卡照旧直接顶上去。
+    #[test]
+    fn cards_with_actions_wait_their_turn() {
+        let mut v = View::default();
+        let a = Card::notice("x", "妈妈，该吃降压药了").with_ref("1").with_actions(&[("done", "已完成")]);
+        let b = Card::notice("x", "爸爸，该量血压了").with_ref("2").with_actions(&[("done", "已完成")]);
+        v.show(shown(a));
+        v.show(shown(b));
+        assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("1"));
+        assert_eq!(v.waiting.len(), 1);
+        v.retire_front();
+        assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("2"));
+        assert!(v.waiting.is_empty());
+        assert_eq!(v.stream.len(), 1);
+        // 普通卡不排队也不顶：直接进卡流，带按钮的那张留在前面。
+        v.show(shown(Card::text("x", "同步好了", "")));
+        assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("2"));
+        assert_eq!(v.stream.len(), 2);
+        // 前面没人要点时，普通卡照旧顶上去。
+        v.retire_front();
+        v.show(shown(Card::text("x", "又同步了", "")));
+        assert_eq!(v.front.as_ref().unwrap().card.ref_, None);
     }
 }

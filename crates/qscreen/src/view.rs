@@ -164,11 +164,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 // 点了一条，卡留着，app 会推新的。
                 return;
             }
-            // 点过了，这张卡退进卡流。
-            if let Some(f) = v.front.take() {
-                v.stream.push_front(f);
-                v.stream.truncate(20);
-            }
+            // 点过了，这张卡退进卡流；排队的上来。
+            v.retire_front();
             v.said.clear();
         }
         Act::Revoke(id) => {
@@ -724,6 +721,10 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut rows = Vec::new();
     if let Some(f) = &v.front {
         content.push(card_el(&f.card, &f.when, b, true));
+        if !v.waiting.is_empty() {
+            content.push(El::Space(0.0, 10.0));
+            content.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, INK3)));
+        }
         content.push(El::Space(0.0, 22.0));
     }
     // 卡流：一行一张。

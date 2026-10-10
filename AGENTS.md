@@ -111,7 +111,7 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 设备离开家之前：日志持久化、key 的保护、状态盘加密。
 
 等触发再做：模型服务归哪一部分（第一个用模型的 app 或第一个外来 agent 出现时定）；外来 agent、多设备、多用户、
-换系统 agent、Slint、整页卡、judge 角色。
+换系统 agent、Slint、judge 角色。
 
 ## 目录速览
 

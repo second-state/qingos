@@ -418,8 +418,14 @@ fn fire_due() {
         }
         pushed.push(key);
         let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
-        let card = Card::notice("family", format!("{}，该{}了", who, r.what))
-            .with_spoken(format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
+        // 过了点才响的（设备起晚了、刚同步下来）要说明是过了点，不装成准点。
+        let (text, spoken) = if at == hm {
+            (format!("{}，该{}了", who, r.what), format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
+        } else {
+            (format!("过了 {}：{}，{}", at, who, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(&at), r.what))
+        };
+        let card = Card::notice("family", text)
+            .with_spoken(spoken)
             .with_ref(r.id.clone())
             .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
             .urgent();

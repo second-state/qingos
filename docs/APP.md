@@ -49,6 +49,13 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # aliases = ["日程"]
 # prompt  = "你管日程。……"
 # tools   = ["agenda.list", "agenda.find"]
+
+# 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。
+# 版式只能选 stack（一列）或 side（第一个槽占一边，其余叠在另一边；竖屏退成一列）。槽一到六个。
+# 设置里存的版面优先；设置里没有时，第一个带 [layout] 的 app 的生效。槽都空着时退回通用家。
+# [layout]
+# style = "side"
+# slots = ["photo", "today", "sys:clock"]
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由进程在 `tools/list` 里声明——代码是唯一的来源，清单只管身份、进程和权限。

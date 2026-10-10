@@ -113,6 +113,8 @@ pub(crate) struct View {
     pub list_scroll: usize,
     /// 钉在家上的：每个 app 一张。
     pub pinned: Vec<Shown>,
+    /// 版面（docs/adr/0008）：有就按它摆家。没有是通用家。
+    pub layout: Option<qcore::layout::Layout>,
     /// 长按看"谁、什么时候"：显示到什么时候。
     pub info_until: Option<Instant>,
     pub blink_until: Option<Instant>,
@@ -168,6 +170,7 @@ impl Default for View {
             scroll: 0,
             list_scroll: 0,
             pinned: Vec::new(),
+            layout: None,
             info_until: None,
             blink_until: None,
             flash: None,
@@ -219,8 +222,10 @@ impl Face {
     /// 开机做完：有了控制台、账本，开始画家。
     pub fn ready(&self, r: Ready) {
         let first = r.store.as_ref().map(|s| s.recent(1).map(|e| e.is_empty()).unwrap_or(false)).unwrap_or(false);
+        let layout = qcore::layout::Layout::current(r.store.as_deref(), &qcore::apps::AppDirs::default());
         *self.store.lock().unwrap() = r.store;
         let mut v = self.view.lock().unwrap();
+        v.layout = layout;
         v.footer = r.footer;
         v.info = r.info;
         v.pair = r.pair;
@@ -457,6 +462,7 @@ impl Face {
         // 跟着总线改内容。
         {
             let view = view.clone();
+            let store = store.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -527,9 +533,14 @@ impl Face {
                             // 同一个 app、同一个记号的顶掉；没记号的按 app 顶。
                             v.pinned.retain(|p| !(p.card.from == shown.card.from && p.card.ref_ == shown.card.ref_));
                             v.pinned.push(shown);
-                            if v.pinned.len() > 4 {
+                            // 版面的槽各要一张，留够。
+                            let keep = 4.max(v.layout.as_ref().map(|l| l.slots.len() + 1).unwrap_or(0));
+                            if v.pinned.len() > keep {
                                 v.pinned.remove(0);
                             }
+                            // 装卸 app、改设置都可能换版面：钉一张时顺手重读。
+                            let st = store.lock().unwrap().clone();
+                            v.layout = qcore::layout::Layout::current(st.as_deref(), &qcore::apps::AppDirs::default());
                         }
                         Event::Heard(t) => {
                             v.heard = t;
@@ -629,6 +640,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.scroll == b.scroll
         && a.list_scroll == b.list_scroll
         && a.pinned == b.pinned
+        && a.layout == b.layout
         && a.ask_card == b.ask_card
         && a.footer == b.footer
         && a.tab == b.tab

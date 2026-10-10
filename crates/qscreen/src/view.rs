@@ -2,6 +2,7 @@
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
 use crate::{button_of, first_sentence, Form, Shown, View};
+use qcore::layout::{Layout, Slot, Style, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
 use qui::kit::Key;
@@ -472,7 +473,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
-            Tab::Home => home(v, &mut b, status, landscape),
+            Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
             Tab::Settings => settings(v, &mut b, data, status, landscape),
         },
@@ -548,7 +549,7 @@ fn pairing(url: &str, code: &str) -> El {
     ])
 }
 
-fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: bool) -> El {
     let mut content = Vec::new();
     if v.offline {
         content.push(banner(ACCENT, "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
@@ -583,28 +584,26 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(flat_card("做了", what, ""));
         content.push(El::Space(0.0, 26.0));
     }
-    for p in v.pinned.iter().rev().take(3) {
-        // 清单常驻卡整张画：条目能点。
-        if matches!(p.card.body, CardBody::List { .. }) {
-            content.push(card_el(&p.card, &p.when, b, true));
+    // 版面：槽里有东西就按版面摆；一个槽都没有就退回通用家，横条说 app 没在跑。
+    let mut laid = false;
+    if let Some(l) = &v.layout {
+        if let Some(el) = layout_el(l, v, b, clock, date, landscape) {
+            content.push(el);
+            laid = true;
+        } else {
+            let app = l.parsed().into_iter().find_map(|s| match s {
+                Slot::Card { app, .. } => Some(app),
+                Slot::Sys(_) => None,
+            });
+            content.insert(0, El::Space(0.0, 18.0));
+            content.insert(0, banner(ACCENT, "app 没在跑", &format!("{} 还没给家内容。先用通用家。", app.as_deref().map(app_name).unwrap_or("它"))));
+        }
+    }
+    if !laid {
+        for p in v.pinned.iter().rev().take(3) {
+            content.push(pinned_el(&p.card, &p.when, b, 300.0));
             content.push(El::Space(0.0, 26.0));
-            continue;
         }
-        if let CardBody::Image { mime, data, caption, .. } = &p.card.body {
-            if let Some(img) = decode_image(mime, data) {
-                let mut col = vec![El::Image { img: Arc::new(img), h: 300.0, radius: RADIUS_S, w: Len::Fill(1.0) }];
-                if let Some(cp) = caption {
-                    col.push(El::Space(0.0, 8.0));
-                    col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(1)));
-                }
-                content.push(El::col(col));
-                content.push(El::Space(0.0, 26.0));
-                continue;
-            }
-        }
-        let (h, body) = gist(&p.card);
-        content.push(flat_card(app_name(&p.card.from), &h, &body));
-        content.push(El::Space(0.0, 26.0));
     }
     if content.is_empty() {
         content.push(El::text("今天还没有事。按 A 说话。", TextStyle::new(FS_BODY, INK2)));
@@ -614,6 +613,73 @@ fn home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, INK3).tracking(0.08).lines(1)));
     }
     right_column(h1("今天"), Some(status), content, landscape)
+}
+
+/// 家上的一张常驻卡：清单整张画（条目能点），图整张画，别的画成一句话。
+fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32) -> El {
+    if matches!(c.body, CardBody::List { .. }) {
+        return card_el(c, when, b, true);
+    }
+    if let CardBody::Image { mime, data, caption, .. } = &c.body {
+        if let Some(img) = decode_image(mime, data) {
+            let mut col = vec![El::Image { img: Arc::new(img), h: img_h, radius: RADIUS_S, w: Len::Fill(1.0) }];
+            if let Some(cp) = caption {
+                col.push(El::Space(0.0, 8.0));
+                col.push(El::text(cp.clone(), TextStyle::new(FS_META, INK2).lines(1)));
+            }
+            return El::col(col);
+        }
+    }
+    let (h, body) = gist(c);
+    flat_card(app_name(&c.from), &h, &body)
+}
+
+/// 一个槽画成什么。空槽是 None。
+fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool) -> Option<El> {
+    match slot {
+        Slot::Card { app, ref_ } => {
+            let p = v.pinned.iter().rev().find(|p| &p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str()))?;
+            Some(pinned_el(&p.card, &p.when, b, if big { 420.0 } else { 220.0 }))
+        }
+        Slot::Sys(SysBlock::Clock) => Some(
+            El::boxed(Surface::Flat, RADIUS, El::text(clock, TextStyle::new(if big { FS_CLOCK } else { 56.0 }, INK).mono().leading(1.0).tracking(-0.02).nowrap()))
+                .pad(Edges::xy(30.0, 18.0))
+                .w(Len::Fill(1.0)),
+        ),
+        Slot::Sys(SysBlock::Date) => Some(
+            El::boxed(Surface::Flat, RADIUS, El::text(date, TextStyle::new(FS_CARD_H, INK).bold().leading(1.2)))
+                .pad(Edges::xy(30.0, 26.0))
+                .w(Len::Fill(1.0)),
+        ),
+    }
+}
+
+/// 按版式把槽摆好。app 的槽一个都没内容就是 None（系统块总有内容，不算）。空槽画占位。
+fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape: bool) -> Option<El> {
+    let slots = l.parsed();
+    let side = l.style == Style::Side && landscape && slots.len() > 1;
+    let mut els: Vec<Option<El>> = slots.iter().enumerate().map(|(i, s)| slot_el(s, v, b, clock, date, side && i == 0)).collect();
+    let has_card = slots.iter().zip(&els).any(|(s, e)| matches!(s, Slot::Card { .. }) && e.is_some());
+    if !has_card {
+        return None;
+    }
+    let hole = || El::boxed(Surface::Sink, RADIUS, El::text("还没有内容", TextStyle::new(FS_META, INK3))).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0));
+    let stack = |els: Vec<Option<El>>| {
+        let mut col = Vec::new();
+        for (i, e) in els.into_iter().enumerate() {
+            if i > 0 {
+                col.push(El::Space(0.0, 26.0));
+            }
+            col.push(e.unwrap_or_else(hole));
+        }
+        El::col(col).w(Len::Fill(1.0))
+    };
+    if side {
+        let first = els.remove(0).unwrap_or_else(hole);
+        Some(El::row(vec![El::col(vec![first]).w(Len::Fill(3.0)), El::Space(32.0, 0.0), stack(els).w(Len::Fill(2.0))]).cross(Cross::Start))
+    } else {
+        Some(stack(els))
+    }
 }
 
 fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
@@ -1358,6 +1424,22 @@ mod tests {
         v.offline = true;
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
+        // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
+        v.first_boot = false;
+        v.pair = None;
+        v.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Side, slots: vec!["family:photo".into(), "family:today".into(), "sys:clock".into()] });
+        cases.push(("home-layout-empty", v.clone()));
+        v.pinned.push(Shown {
+            card: Card::list("family", "今天（2）", vec![qcore::card::ListItem::new("八点半 吃降压药"), qcore::card::ListItem::new("十点 量血压")], "").with_ref("today").pinned(),
+            at: Instant::now(),
+            when: "09:30".into(),
+        });
+        cases.push(("home-layout", v.clone()));
+        let mut vp = v.clone();
+        vp.layout.as_mut().unwrap().style = qcore::layout::Style::Stack;
+        cases.push(("home-layout-stack", vp));
+        v.layout = None;
+        v.pinned.clear();
         v.ring = Some(RingState::Listening);
         cases.push(("listening", v.clone()));
         v.ring = Some(RingState::Idle);

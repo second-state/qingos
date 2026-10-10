@@ -37,6 +37,8 @@ pub struct Installed {
     pub network: bool,
     pub events: Vec<String>,
     pub agents: Vec<String>,
+    /// 清单里建议的版面。
+    pub layout: Option<crate::layout::Layout>,
 }
 
 fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
@@ -50,6 +52,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         network: m.app.network,
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
+        layout: m.layout.clone(),
     }
 }
 

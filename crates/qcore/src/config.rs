@@ -44,6 +44,9 @@ pub struct AppManifest {
     /// 随 app 来的领域 agent（可选）。默认只能用自家的能力：tools 空着就是 `<name>.*` 全部。
     #[serde(default, rename = "agent")]
     pub agents: Vec<AgentCfg>,
+    /// 建议的版面（docs/adr/0008）：装上之后家可以按它摆。可选。
+    #[serde(default)]
+    pub layout: Option<crate::layout::Layout>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -107,6 +110,9 @@ impl AppManifest {
                     path.display()
                 );
             }
+        }
+        if let Some(l) = &m.layout {
+            l.check().with_context(|| format!("{}：[layout]", path.display()))?;
         }
         Ok(m)
     }

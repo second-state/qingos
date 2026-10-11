@@ -150,6 +150,8 @@ pub(crate) struct View {
     pub near_until: Option<Instant>,
     /// 第一次开机（账本是空的）：家上画配对。
     pub first_boot: bool,
+    /// 最前面的卡是人从版面上点开看的（不是来要人的）。
+    pub opened: bool,
     /// 夜里调暗中。
     pub night: bool,
     /// 免打扰时段，给设置页看。
@@ -203,6 +205,7 @@ impl Default for View {
             model_note: String::new(),
             near_until: None,
             first_boot: false,
+            opened: false,
             night: false,
             quiet: (String::new(), String::new()),
             touched: Instant::now(),
@@ -691,6 +694,7 @@ impl View {
 
     /// 最前面的卡退进卡流（点过了、划走了、停够了）。队里有等着的就上一张，从现在起重新计时。
     pub(crate) fn retire_front(&mut self) {
+        self.opened = false;
         if let Some(f) = self.front.take() {
             self.stream.push_front(f);
             self.stream.truncate(20);
@@ -716,6 +720,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.opened == b.opened
         && a.ask_card == b.ask_card
         && a.footer == b.footer
         && a.tab == b.tab

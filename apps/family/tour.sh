@@ -28,28 +28,8 @@ post /api/reminder "{\"who\":\"妈妈\",\"what\":\"吃降压药\",\"at\":\"$T1\"
 post /api/reminder "{\"who\":\"爸爸\",\"what\":\"量血压\",\"at\":\"$T2\"}"
 post /api/reminder '{"who":"两人","what":"小明周五来吃饭","at":"18:00","repeat":"once","remind":false,"note":"记得买菜"}'
 post /api/settings '{"snooze_minutes": 15}'
-# 一张照片：暖色渐变加一个圆，纯 Python 写 PNG（没有图片库）。
-python3 - "$SRV" <<'EOF'
-import sys, zlib, struct, urllib.request
-w, h = 1280, 800
-rows = []
-for y in range(h):
-    row = bytearray([0])
-    t = y / h
-    for x in range(w):
-        inside = (x - 900) ** 2 + (y - 300) ** 2 < 140 ** 2
-        if inside:
-            row += bytes((240, 220, 160))
-        else:
-            row += bytes((int(205 - 70 * t), int(170 - 80 * t), int(140 - 90 * t)))
-    rows.append(bytes(row))
-raw = b"".join(rows)
-def chunk(tag, data):
-    return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
-png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
-req = urllib.request.Request(sys.argv[1] + "/api/photo", data=png, headers={"X-Name": "sunset.png", "Content-Type": "image/png"}, method="POST")
-urllib.request.urlopen(req).read()
-EOF
+# 一张真照片（apps/family/server/sample/couple.jpg，Unsplash，可自由用）。
+curl -s -X POST "$SRV/api/photo" -H 'X-Name: couple.jpg' -H 'Content-Type: image/jpeg' --data-binary @apps/family/server/sample/couple.jpg > /dev/null
 echo "种好了：$T1 妈妈吃降压药，$T2 爸爸量血压，一条备忘，一张照片。子女端 $SRV/"
 
 export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:$PORT"
@@ -76,11 +56,18 @@ echo "== 等第一个 tick 把卡钉上（最多一分钟）"
 waitlog 'tick 1' 90
 sleep 2
 tap 194 558
-shot 01-time-first 2
+shot 01-clock-hub 2
+echo "== 点「今天的事情」，清单弹出来，再回主屏"
+tap 300 700
+shot 01b-today-open 2
+tap 126 625
+sleep 1
 echo "== 子女端看到设备同步过了"
 curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print("  设备报的版本", s["device"].get("version"), "现在第", s["version"], "版")'
-echo "== 点清单上一条看详情"
-tap 1000 540
+echo "== 点「今天的事情」里的一条看详情"
+tap 300 700
+sleep 1
+tap 600 365
 shot 02-detail 2
 sleep 1
 echo "== 长按进设置 → 屏幕，换成照片优先"

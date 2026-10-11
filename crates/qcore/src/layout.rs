@@ -13,7 +13,11 @@ pub const SETTING: &str = "screen.layout";
 /// 一个节点是下面五种之一（TOML 里写字段名就行，`w` 是在一行里占几分，默认 1）：
 /// - `row = [...]` 一行，从左到右；竖屏时画成一列
 /// - `col = [...]` 一列，从上到下
-/// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的
+/// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的；`look` 是画法：card（带框，默认）、plain（裸字，没框）、
+///   hero（kv 卡：键大字，值在下面）、button（一个大按钮，点了把那张卡弹出来看）；`scale` 字放大几倍（裸字和图）；
+///   `tint` 底色（主题色的名字或 "#rrggbb"，给 card / hero / button）；`label` 按钮上的字
+/// - `text = "……"` 一行静态字（产品自己的话）；`scale` 字放大几倍
+/// - `line = true` 一条细线
 /// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图下半截（字用亮色）；槽里没图就退成一列
 /// - `rest = "col"` 或 `"row"` 还没摆的槽，按列或按行
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,6 +44,26 @@ pub enum Node {
         slot: usize,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         big: bool,
+        #[serde(default, skip_serializing_if = "Look::is_card")]
+        look: Look,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        scale: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Text {
+        text: String,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        scale: f32,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Line {
+        line: bool,
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },
@@ -48,6 +72,23 @@ pub enum Node {
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },
+}
+
+/// 一个槽的画法。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Look {
+    #[default]
+    Card,
+    Plain,
+    Hero,
+    Button,
+}
+
+impl Look {
+    fn is_card(&self) -> bool {
+        *self == Look::Card
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +108,7 @@ fn is_one(w: &f32) -> bool {
 impl Node {
     pub fn w(&self) -> f32 {
         match self {
-            Node::Row { w, .. } | Node::Col { w, .. } | Node::Photo { w, .. } | Node::Slot { w, .. } | Node::Rest { w, .. } => *w,
+            Node::Row { w, .. } | Node::Col { w, .. } | Node::Photo { w, .. } | Node::Slot { w, .. } | Node::Rest { w, .. } | Node::Text { w, .. } | Node::Line { w, .. } => *w,
         }
     }
 
@@ -80,7 +121,7 @@ impl Node {
                 over.iter().for_each(|k| k.named(out));
             }
             Node::Slot { slot, .. } => out.push(*slot),
-            Node::Rest { .. } => {}
+            Node::Rest { .. } | Node::Text { .. } | Node::Line { .. } => {}
         }
     }
 
@@ -120,11 +161,14 @@ pub enum Slot {
     Sys(SysBlock),
 }
 
-/// 系统块的名单。先只有两个。
+/// 系统块的名单。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SysBlock {
     Clock,
+    /// 「10 月 11 日 · 周日」。
     Date,
+    /// 「2026年10月11日 星期日」。
+    DateFull,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -170,7 +214,7 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date）");
+                    bail!("没有系统块 {name}（只有 clock / date / date-full）");
                 }
             } else if s.is_empty() {
                 bail!("槽不能空");
@@ -231,6 +275,7 @@ fn sys_block(name: &str) -> Option<SysBlock> {
     match name {
         "clock" => Some(SysBlock::Clock),
         "date" => Some(SysBlock::Date),
+        "date-full" => Some(SysBlock::DateFull),
         _ => None,
     }
 }
@@ -275,6 +320,10 @@ mod tests {
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), l);
         assert!(!json.contains("\"big\":false"));
+        let fancy = Layout::from_toml("slots = [\"sys:clock\", \"today\"]\n[template]\ncol = [{ text = \"家在\" }, { slot = 1, look = \"plain\", scale = 2.0 }, { line = true }, { slot = 2, look = \"button\", tint = \"#E4EBDD\", label = \"今天的事情\" }]").unwrap();
+        let json = serde_json::to_string(&fancy).unwrap();
+        assert!(json.contains("\"look\":\"button\"") && !json.contains("\"look\":\"card\""));
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), fancy);
         let bad: Layout = toml::from_str("slots = [\"a\"]\n[template]\nslot = 2").unwrap();
         assert!(bad.check().is_err());
         let both: Layout = toml::from_str("style = \"side\"\nslots = [\"a\"]\n[template]\nslot = 1").unwrap();

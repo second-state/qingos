@@ -688,7 +688,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if laid {
         // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
         let head = if v.said.is_empty() || front_needs_you {
-            El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0))
+            El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_TINY, ink3()).tracking(0.35).leading(1.0))
         } else {
             El::text(format!("擎 · {}", v.said), TextStyle::new(FS_META, ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         };
@@ -709,7 +709,7 @@ pub(crate) fn layout_has_content(v: &View) -> bool {
 /// 家上的一张常驻卡：清单整张画（条目能点），图整张画，别的画成一句话。
 fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
-        return card_el(c, when, b, true);
+        return card_bare(c, when, b);
     }
     if let CardBody::Image { mime, data, caption, .. } = &c.body {
         if let Some(img) = decode_image(mime, data) {
@@ -842,13 +842,18 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
         None if st.light => Surface::Solid(hi().with_alpha(56)),
         None => Surface::Solid(card()),
     };
+    // 按钮要有厚度：不在照片上时用带底色的凸起，按下去凹。
+    let button_surface = match (st.light, surface) {
+        (false, Surface::Solid(c)) => Surface::Tint(c),
+        (_, s) => s,
+    };
     let k = st.scale;
     match st.look {
         Look::Card if st.light => slot_on_photo(slot, v, b, c.clock, c.date, st.big),
         Look::Card => match (st.rows, pinned_of(slot, v)) {
             (Some(rows), Some(p)) if matches!(p.card.body, CardBody::List { .. }) => {
                 let (card, hidden) = trimmed(&p.card, rows);
-                let mut col = vec![card_el(&card, &p.when, b, true)];
+                let mut col = vec![card_bare(&card, &p.when, b)];
                 if hidden > 0 {
                     if let Slot::Card { app, ref_ } = slot {
                         let id = b.id(Act::Open { app: app.clone(), ref_: ref_.clone() });
@@ -883,7 +888,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         Some(img) => El::Image { img: Arc::new(img), h: 220.0 * k, radius: RADIUS, w: Len::Fill(1.0) },
                         None => hole(),
                     },
-                    CardBody::List { .. } => card_el(&p.card, &p.when, b, true),
+                    CardBody::List { .. } => card_bare(&p.card, &p.when, b),
                     _ => {
                         let (h, body) = gist(&p.card);
                         El::text(if body.is_empty() { h } else { format!("{h}  {body}") }, TextStyle::new(FS_CARD_H * k, fg).leading(1.2).lines(2))
@@ -928,7 +933,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             let text = st.label.map(str::to_string).or_else(|| pinned_of(slot, v).and_then(|p| p.card.title().map(str::to_string))).unwrap_or_else(|| ref_.clone());
             let id = b.id(Act::Open { app: app.clone(), ref_: ref_.clone() });
             El::boxed(
-                surface,
+                button_surface,
                 RADIUS,
                 El::row(vec![
                     match st.icon.and_then(glyph_named) {
@@ -965,7 +970,7 @@ fn slot_on_photo(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big:
                 return El::text("还没有内容", TextStyle::new(FS_META, hi().with_alpha(160)));
             };
             if matches!(p.card.body, CardBody::List { .. }) {
-                return card_el(&p.card, &p.when, b, true);
+                return card_bare(&p.card, &p.when, b);
             }
             let (h, body) = gist(&p.card);
             let mut col = vec![El::text(h, light)];
@@ -1082,7 +1087,7 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
                 if *shade == Shade::None {
                     // 图当底图，蒙一层纸色，整棵树照常画在上面（字不变亮）。
                     let col = node_el(&Node::Col { col: over.clone(), w: 1.0 }, c, b, false);
-                    let overlay = El::boxed(Surface::Solid(paper().with_alpha(175)), RADIUS, col).pad(Edges::all(28.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+                    let overlay = El::boxed(Surface::Solid(paper().with_alpha(215)), RADIUS, col).pad(Edges::all(28.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0));
                     return El::photo(img, RADIUS, overlay, qui::PhotoShade::None);
                 }
                 if *shade == Shade::Left {
@@ -1224,6 +1229,15 @@ fn ask_el(v: &View, b: &mut B) -> El {
 
 /// 一整张卡。
 fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
+    card_el_in(c, when, b, with_actions, false)
+}
+
+/// 版面里的卡：没有「种类 · app · 时间」那行卡头。
+fn card_bare(c: &Card, when: &str, b: &mut B) -> El {
+    card_el_in(c, when, b, true, true)
+}
+
+fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool) -> El {
     let kind = match &c.body {
         CardBody::Text { .. } => "TEXT",
         CardBody::List { .. } => "LIST",
@@ -1246,11 +1260,11 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                     left.push(El::text(s.clone(), TextStyle::new(19.0, ink2()).leading(1.3).lines(1)));
                 }
                 let mut cells = Vec::new();
-                // 带 key 的条目：左边一个凸起的小方块表示能点；点的区域是整行（老人的手指要大目标）。
+                // 带 key 的条目：左边一个强调色的点表示能点；点的区域是整行（老人的手指要大目标）。
                 let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
                 if id.is_some() {
-                    cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)));
-                    cells.push(El::Space(18.0, 0.0));
+                    cells.push(El::Dot { color: if i.badge.is_some() { ink3() } else { accent() }, d: 14.0 });
+                    cells.push(El::Space(20.0, 0.0));
                 }
                 cells.push(El::col(left).w(Len::Fill(1.0)));
                 if let Some(bd) = &i.badge {
@@ -1321,6 +1335,9 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
         CardBody::Notice { .. } => Some(Glyph::Bell),
         _ => None,
     };
+    if bare {
+        return card_frame_bare(title.as_deref(), content, actions);
+    }
     card_frame_icon(glyph, kind, &c.from, when, title.as_deref(), content, actions)
 }
 
@@ -1329,7 +1346,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
-        return El::col(vec![card_el(c, when, b, true), El::Space(0.0, 22.0), El::row(vec![back])]);
+        return El::col(vec![card_bare(c, when, b), El::Space(0.0, 22.0), El::row(vec![back])]);
     }
     let mut col = vec![El::row(vec![label(app_name(&c.from)), El::Space(18.0, 0.0), mono(when, FS_META, ink3())]).cross(Cross::Center), El::Space(0.0, 22.0)];
     match &c.body {
@@ -2021,7 +2038,7 @@ mod tests {
         // 家庭时光屏设计稿的三个主屏（时间优先、照片优先、农历优先），用 qing.toml 里那种自己写的版式和那组色画。
         // 对照 docs/research/family-display-design-2026-10-10/DESIGN.md 第 3 节。画完换回默认主题，别影响别的用例。
         let mut t = qui::theme::Theme::DEFAULT;
-        for (k, v) in [("paper", "#F4F1E9"), ("card", "#FFFDF8"), ("ink", "#151914"), ("ink2", "#62695F"), ("accent", "#AD4D34"), ("green", "#386748")] {
+        for (k, v) in [("paper", "#F4F1E9"), ("card", "#FFFDF8"), ("ink", "#151914"), ("ink2", "#62695F"), ("ink3", "#9A9E93"), ("accent", "#AD4D34"), ("green", "#386748"), ("line", "#E3DED3")] {
             assert!(t.set_hex(k, v));
         }
         qui::theme::set(t);

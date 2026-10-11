@@ -125,6 +125,8 @@ pub enum Surface {
     Accent,
     /// 只填一个颜色，不带阴影。
     Solid(Color),
+    /// 带底色的凸起：按钮。按下去凹。
+    Tint(Color),
 }
 
 pub struct Group {
@@ -649,6 +651,8 @@ impl<'a> Frame<'a> {
                     (Surface::None, _) => {}
                     (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::card()),
                     (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
+                    (Surface::Tint(c), false) => self.cv.raise(area, radius, theme::RAISE_OFFSET * s, theme::RAISE_SIGMA * s, c, theme::lo(), theme::hi()),
+                    (Surface::Tint(c), true) => self.cv.sink(area, radius, theme::SINK_OFFSET * s, theme::SINK_SIGMA * s, c, theme::lo(), theme::hi()),
                     (Surface::Raise, false) => self.cv.raise(
                         area,
                         radius,

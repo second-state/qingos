@@ -228,6 +228,28 @@ pub fn card_frame_icon(glyph: Option<crate::Glyph>, kind: &str, from: &str, when
     El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(28.0, 24.0)).w(Len::Fill(1.0))
 }
 
+/// 不带卡头的卡：版面里用。只有标题、内容、动作，没有「种类 · app · 时间」那行。
+pub fn card_frame_bare(title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
+    let mut col = Vec::new();
+    if let Some(t) = title {
+        col.push(label(t));
+        col.push(El::Space(0.0, 10.0));
+    }
+    col.extend(content);
+    if !actions.is_empty() {
+        col.push(El::Space(0.0, 18.0));
+        let mut row = Vec::new();
+        for (i, a) in actions.into_iter().enumerate() {
+            if i > 0 {
+                row.push(El::Space(14.0, 0.0));
+            }
+            row.push(a);
+        }
+        col.push(El::row(row).w(Len::Fit));
+    }
+    El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(28.0, 24.0)).w(Len::Fill(1.0))
+}
+
 /// 卡上 app 声明的动作：比问话卡的键小一号。
 pub fn card_action(id: u32, text: &str) -> El {
     El::boxed(Surface::Raise, RADIUS_S, El::text(text, TextStyle::new(FS_META, ink()).bold().leading(1.0)))

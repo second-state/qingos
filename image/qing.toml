@@ -42,9 +42,9 @@ enabled = true                       # 小屏：可选的脸。QEMU 里是 virti
 device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
-# [screen.theme]                     # 主题：一套颜色，"#rrggbb"，只写要换的。产品镜像在这里换，app 不能换
+# [screen.theme]                     # 主题：一套颜色，"#rrggbb"，只写要换的。镜像在这里换，app 不能换
 # paper = "#F4F1E9"  card = "#FFFDF8"  ink = "#151914"  ink2 = "#62695F"  accent = "#AD4D34"  green = "#386748"   # 家庭时光屏的那组
-# [screen.layout]                    # 版面（docs/adr/0008）：产品自己写版式。设置里存的优先；没写时用第一个带 [layout] 的 app 的建议
+# [screen.layout]                    # 版面（docs/adr/0008）：镜像自己写版式。设置里存的优先；没写时用第一个带 [layout] 的 app 的建议
 # slots = ["family:photo", "sys:clock", "family:today", "family:lunar", "sys:date"]
 # template = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }] }   # 设计稿的「时间优先」
 

@@ -25,7 +25,7 @@ impl Color {
     }
 }
 
-/// 一套颜色。默认是纸色、墨色、砖红。产品镜像在 qing.toml 的 `[screen.theme]` 里换，app 不能换。
+/// 一套颜色。默认是纸色、墨色、砖红。镜像在 qing.toml 的 `[screen.theme]` 里换，app 不能换。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Theme {
     /// 纸：底色。

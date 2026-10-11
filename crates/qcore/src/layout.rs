@@ -9,7 +9,7 @@ use crate::store::Store;
 /// 设置里存版面的键。值是 `Layout` 的 JSON。
 pub const SETTING: &str = "screen.layout";
 
-/// 版式：槽怎么摆。一小段数据，不是代码。系统自带三种（`BUILTIN`），产品镜像和 app 清单也能自己写。
+/// 版式：槽怎么摆。一小段数据，不是代码。系统自带三种（`BUILTIN`），镜像的 qing.toml 和 app 清单也能自己写。
 /// 一个节点是下面五种之一（TOML 里写字段名就行，`w` 是在一行里占几分，默认 1）：
 /// - `row = [...]` 一行，从左到右；竖屏时画成一列
 /// - `col = [...]` 一列，从上到下
@@ -184,7 +184,7 @@ impl Layout {
         Some(Slot::Card { app: app.to_string(), ref_: ref_.to_string() })
     }
 
-    /// 从 TOML 读一份版面并检查。清单和产品配置之外，测试也用。
+    /// 从 TOML 读一份版面并检查。清单和 qing.toml 之外，测试也用。
     pub fn from_toml(text: &str) -> Result<Layout> {
         let l: Layout = toml::from_str(text)?;
         l.check()?;
@@ -200,7 +200,7 @@ impl Layout {
         (0..self.slots.len()).filter_map(|i| self.slot(i)).collect()
     }
 
-    /// 现在该用哪个版面：设置里有就用设置的；没有用产品镜像（qing.toml）写的；再没有用第一个带建议版面的 app 的。都没有就是通用家。
+    /// 现在该用哪个版面：设置里有就用设置的；没有用镜像 qing.toml 写的；再没有用第一个带建议版面的 app 的。都没有就是通用家。
     pub fn current(store: Option<&Store>, product: Option<&Layout>, dirs: &crate::apps::AppDirs) -> Option<Layout> {
         if let Some(st) = store {
             if let Ok(Some(v)) = st.setting(SETTING) {

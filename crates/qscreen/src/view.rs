@@ -1609,7 +1609,7 @@ mod tests {
             when: "09:30".into(),
         });
         cases.push(("home-layout-photo", vp.clone()));
-        // 产品：家庭时光屏设计稿的三个主屏（时间优先、照片优先、农历优先），用产品自己写的版式和那组色画。
+        // 家庭时光屏设计稿的三个主屏（时间优先、照片优先、农历优先），用 qing.toml 里那种自己写的版式和那组色画。
         // 对照 docs/research/family-display-design-2026-10-10/DESIGN.md 第 3 节。画完换回默认主题，别影响别的用例。
         let mut t = qui::theme::Theme::DEFAULT;
         for (k, v) in [("paper", "#F4F1E9"), ("card", "#FFFDF8"), ("ink", "#151914"), ("ink2", "#62695F"), ("accent", "#AD4D34"), ("green", "#386748")] {

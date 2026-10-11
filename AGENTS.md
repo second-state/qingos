@@ -93,8 +93,8 @@ dragon 自己走了一遍 16 步演示（docs/demo.md），抓出并修了：本
 会话内的定时不可靠，经验在 LESSONS.md。开源 harness 核了一遍（docs/research/open-harnesses-2026-10-09.md）：不拿来用，借三处。
 10-10 晚定了 ADR 0008：app 不接管屏，一个 app 占满屏是家的**版面**（版式 + 槽；槽是 app 的 ref 常驻卡或**系统块** sys:clock / sys:date）。
 `qcore::layout`；清单 `[layout]` 建议，设置 `screen.layout` 优先；app 的槽都空着退回通用家。family 带了建议版面。
-10-11：版式从枚举改成一小段数据（`qcore::layout::Node`：row / col / slot / photo / rest），三种自带的也是这段数据；产品镜像 `[screen.layout]` 能自己写，
-优先级设置 > 产品 > app 清单。主题加了 `card`。拿家庭时光屏设计稿三个主屏重画验证过（qscreen 截图测试 product-*）。
+10-11：版式从枚举改成一小段数据（`qcore::layout::Node`：row / col / slot / photo / rest），三种自带的也是这段数据；镜像 qing.toml `[screen.layout]` 能自己写，
+优先级设置 > qing.toml > app 清单。「产品」这个词 dragon 说先缓一缓，没进统一语言。主题加了 `card`。拿家庭时光屏设计稿三个主屏重画验证过（qscreen 截图测试 product-*）。
 定了不给 app 自己画界面（ADR 0008 补记）。还没做：设置里改版面的页；装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口。
 
 ## 待办顺序（2026-10-07 排的）

@@ -50,7 +50,7 @@ pub struct Options {
     pub front_secs: u64,
     /// 主题：名字和 "#rrggbb"，只给要换的。不认识的名字打一行日志，不换。
     pub theme: Vec<(String, String)>,
-    /// 产品镜像定的版面：设置里没有时用它。
+    /// 镜像 qing.toml 定的版面：设置里没有时用它。
     pub layout: Option<qcore::layout::Layout>,
 }
 

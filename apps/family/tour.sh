@@ -75,7 +75,7 @@ curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); 
 echo "== 点「今天的事情」里的一条看详情"
 tap 300 700
 sleep 1
-tap 600 365
+tap 600 315
 shot 02-detail 2
 sleep 1
 echo "== 长按进设置 → 屏幕，换成照片优先"

@@ -65,7 +65,8 @@ tap 1190 329
 sleep 0.5
 tap 194 558
 shot 01-clock-hub 2
-echo "== 点「今天的事情」，清单弹出来，再回主屏"
+echo "== 点「今天的事情」，清单弹出来，再回主屏（先等天气卡钉上，画面别在重排）"
+sleep 6
 tap 300 700
 shot 01b-today-open 2
 tap 126 625

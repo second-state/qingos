@@ -419,14 +419,20 @@ fn do_sync() -> Result<(usize, usize, usize)> {
         fresh.extend(mine);
         s.reminders = fresh;
     }
-    // 3. 照片：没有的下下来，按名字存。
+    // 3. 照片：没有的下下来，按「名字@版本」存。同名换了一张，版本变了就重新下；名单里只给名字的（假服务端）版本是空。
     if let Some(ps) = plan["photos"].as_array() {
         let mut names = Vec::new();
-        for p in ps.iter().filter_map(|p| p.as_str()) {
-            let key = photo_key(p);
+        for p in ps {
+            let (name, tag) = match (p.as_str(), p["name"].as_str()) {
+                (Some(n), _) => (n.to_string(), String::new()),
+                (None, Some(n)) => (n.to_string(), p["tag"].as_str().unwrap_or("").to_string()),
+                _ => continue,
+            };
+            let entry = format!("{name}@{tag}");
+            let key = photo_key(&entry);
             let mut have = host::data_read(&key).is_some();
             if !have {
-                if let Ok(r) = host::http("GET", &format!("{server}/family/photo/{p}"), &[], None) {
+                if let Ok(r) = host::http("GET", &format!("{server}/family/photo/{name}"), &[], None) {
                     if r.ok() && host::data_write(&key, &r.body).is_ok() {
                         photos_new += 1;
                         have = true;
@@ -434,7 +440,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 }
             }
             if have {
-                names.push(p.to_string());
+                names.push(entry);
             }
         }
         s.photos = names;
@@ -453,11 +459,13 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     Ok((got, photos_new, sent))
 }
 
-fn photo_key(name: &str) -> String {
-    format!("photo-{}", name.replace('/', "_"))
+/// 存照片用的键：「名字@版本」里的斜杠换掉。
+fn photo_key(entry: &str) -> String {
+    format!("photo-{}", entry.replace('/', "_"))
 }
 
-fn photo_mime(name: &str) -> &'static str {
+fn photo_mime(entry: &str) -> &'static str {
+    let name = entry.split('@').next().unwrap_or(entry);
     if name.to_ascii_lowercase().ends_with(".png") {
         "image/png"
     } else {

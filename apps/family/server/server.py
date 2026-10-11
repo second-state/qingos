@@ -70,9 +70,18 @@ def photo_names():
     return sorted(n for n in os.listdir(PHOTOS) if n.lower().endswith((".jpg", ".jpeg", ".png")))
 
 
+def photo_list():
+    """给设备的名单带版本标记（大小和修改时间）：同名换了一张，设备才知道要重新下。"""
+    out = []
+    for n in photo_names():
+        st = os.stat(os.path.join(PHOTOS, n))
+        out.append({"name": n, "tag": "%d-%d" % (st.st_size, int(st.st_mtime))})
+    return out
+
+
 def device_plan():
     p = plan()
-    return {"version": p["version"], "reminders": p["reminders"], "photos": photo_names(), "settings": p["settings"]}
+    return {"version": p["version"], "reminders": p["reminders"], "photos": photo_list(), "settings": p["settings"]}
 
 
 def results():

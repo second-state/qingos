@@ -681,7 +681,8 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if !laid {
         content.push(El::vfill());
     }
-    if !v.footer.is_empty() {
+    // 底下那行「控制台 … 口令」：版面占整屏时不画，设置 → 系统里有同样的一行。
+    if !v.footer.is_empty() && !laid {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, ink3()).tracking(0.08).lines(1)));
     }
     if laid {

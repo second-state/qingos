@@ -143,8 +143,8 @@ pub enum Act {
     BackendAdd,
     BackendEdit(String),
     BackendDelete(String),
-    /// 设置里选版面：None 是通用家。
-    Layout(Option<Layout>),
+    /// 设置里选版面：None 是通用家；有就是哪个 app 的哪个版面。
+    Layout(Option<qcore::layout::LayoutRef>),
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -181,15 +181,18 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 v.front = Some(next);
             }
         }
-        Act::Layout(l) => {
-            // 存进设置：空串是明确要通用家，盖过镜像和清单的建议。
+        Act::Layout(r) => {
+            // 存进设置：空串是明确要通用家，盖过镜像和清单的建议；有就存「哪个 app 的哪个版面」，画的时候去清单取。
             if let Some(s) = store {
-                let text = l.as_ref().map(|l| serde_json::to_string(l).unwrap_or_default()).unwrap_or_default();
-                if let Err(e) = s.set_setting(qcore::layout::SETTING, &text) {
+                let res = match &r {
+                    Some(r) => r.save(s),
+                    None => s.set_setting(qcore::layout::SETTING, ""),
+                };
+                if let Err(e) = res {
                     eprintln!("[screen] 存版面：{e:#}");
                 }
             }
-            v.layout = l;
+            v.layout = r.and_then(|r| r.resolve(&qcore::apps::AppDirs::default()));
         }
         Act::Key(b) => bus.emit(Event::Touch(b)),
         Act::Action { from, key, item, card } => {
@@ -325,8 +328,8 @@ pub struct PageData {
     pub roles: Vec<(String, String)>,
     /// 今天的用量：主体、一行说明。
     pub usage: Vec<(String, String)>,
-    /// app 清单里带的版面：app 标题、版面名字、版面（槽已带 app 名）。
-    pub layouts: Vec<(String, String, Layout)>,
+    /// app 清单里带的版面：app 名、app 标题、版面名字、版面（槽已带 app 名）。
+    pub layouts: Vec<(String, String, String, Layout)>,
 }
 
 impl PageData {
@@ -365,7 +368,7 @@ impl PageData {
         for a in &installed {
             for (i, l) in a.layouts.iter().enumerate() {
                 let name = l.name.clone().unwrap_or_else(|| l.style.clone().unwrap_or_else(|| format!("版面 {}", i + 1)));
-                d.layouts.push((a.title.clone(), name, l.for_app(&a.name)));
+                d.layouts.push((a.name.clone(), a.title.clone(), name, l.for_app(&a.name)));
             }
         }
         d.apps = installed
@@ -621,9 +624,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     let front_needs_you = v.layout.is_some() && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
     if !v.said.is_empty() && !front_needs_you {
         if v.layout.is_some() {
-            // 有版面：一行就够，别把版面顶出屏。
-            content.push(El::row(vec![label("擎"), El::Space(16.0, 0.0), El::text(v.said.clone(), TextStyle::new(FS_BODY, ink()).lines(1)).w(Len::Fill(1.0))]).cross(Cross::Center));
-            content.push(El::Space(0.0, 16.0));
+            // 有版面：说的话放进顶上那行标题的位置（下面 `head`），不占版面的地方。
         } else {
             let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
             content.push(flat_card("擎", first_sentence(&v.said), rest));
@@ -685,7 +686,11 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     if laid {
         // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
-        let head = El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0));
+        let head = if v.said.is_empty() || front_needs_you {
+            El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0))
+        } else {
+            El::text(format!("擎 · {}", v.said), TextStyle::new(FS_META, ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+        };
         return right_column(head, Some(status), content, landscape);
     }
     right_column(h1("今天"), Some(status), content, landscape)
@@ -1520,26 +1525,26 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
 
 /// 版面在设置里叫什么：「家庭时光屏 · 时间优先」；清单里没有的（镜像写的）叫「镜像的」。
 fn layout_label(l: &Layout, d: &PageData) -> String {
-    d.layouts.iter().find(|(_, _, x)| x == l).map(|(app, name, _)| format!("{app} · {name}")).unwrap_or_else(|| l.name.clone().unwrap_or_else(|| "镜像的".into()))
+    d.layouts.iter().find(|(_, _, _, x)| x == l).map(|(_, title, name, _)| format!("{title} · {name}")).unwrap_or_else(|| l.name.clone().unwrap_or_else(|| "镜像的".into()))
 }
 
 /// 设置「屏幕」：通用家和各 app 带的版面各一行，点「用」换；夜里什么时候暗。
 fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2));
-    let pick = |b: &mut B, on: bool, l: Option<Layout>| -> Vec<El> { if on { vec![tag("在用", green())] } else { vec![button_s(b.id(Act::Layout(l)), "用")] } };
+    let pick = |b: &mut B, on: bool, r: Option<qcore::layout::LayoutRef>| -> Vec<El> { if on { vec![tag("在用", green())] } else { vec![button_s(b.id(Act::Layout(r)), "用")] } };
     let mut rows = vec![{
         let on = v.layout.is_none();
         let right = pick(b, on, None);
         icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right)
     }];
-    for (app, name, l) in &d.layouts {
+    for (app, app_title, name, l) in &d.layouts {
         let on = v.layout.as_ref() == Some(l);
         let slots: Vec<String> = l.slots.iter().map(|s| s.rsplit(':').next().unwrap_or(s).to_string()).collect();
-        let right = pick(b, on, Some(l.clone()));
-        rows.push(icon_row(Glyph::Image, title(&format!("{app} · {name}")), Some(meta(format!("占整屏 · {}", slots.join("、")))), right));
+        let right = pick(b, on, Some(qcore::layout::LayoutRef { app: app.clone(), name: name.clone() }));
+        rows.push(icon_row(Glyph::Image, title(&format!("{app_title} · {name}")), Some(meta(format!("占整屏 · {}", slots.join("、")))), right));
     }
     if let Some(l) = &v.layout {
-        if !d.layouts.iter().any(|(_, _, x)| x == l) {
+        if !d.layouts.iter().any(|(_, _, _, x)| x == l) {
             rows.push(icon_row(Glyph::Image, title(&format!("版面 · {}", layout_label(l, d))), Some(meta("镜像 qing.toml 写的")), vec![tag("在用", green())]));
         }
     }
@@ -2027,10 +2032,10 @@ mod tests {
         data.apps = vec![("family".into(), "家庭时光屏".into(), String::new(), false)];
         cases.push(("settings-model", v.clone()));
         data.layouts = vec![
-            ("家庭时光屏".into(), "时间优先".into(), qcore::layout::Layout::from_toml("name = \"时间优先\"\nstyle = \"side\"\nslots = [\"family:photo\", \"sys:clock\", \"family:today\"]").unwrap()),
-            ("家庭时光屏".into(), "照片优先".into(), qcore::layout::Layout::from_toml("name = \"照片优先\"\nstyle = \"photo\"\nslots = [\"family:photo\", \"sys:clock\"]").unwrap()),
+            ("family".into(), "家庭时光屏".into(), "时间优先".into(), qcore::layout::Layout::from_toml("name = \"时间优先\"\nstyle = \"side\"\nslots = [\"family:photo\", \"sys:clock\", \"family:today\"]").unwrap()),
+            ("family".into(), "家庭时光屏".into(), "照片优先".into(), qcore::layout::Layout::from_toml("name = \"照片优先\"\nstyle = \"photo\"\nslots = [\"family:photo\", \"sys:clock\"]").unwrap()),
         ];
-        v.layout = Some(data.layouts[0].2.clone());
+        v.layout = Some(data.layouts[0].3.clone());
         v.quiet = ("22:30".into(), "07:00".into());
         v.page = Page::Screen;
         cases.push(("settings-screen", v.clone()));

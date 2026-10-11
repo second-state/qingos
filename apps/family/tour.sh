@@ -56,6 +56,14 @@ echo "== 等第一个 tick 把卡钉上（最多一分钟）"
 waitlog 'tick 1' 90
 sleep 2
 tap 194 558
+echo "== 先在设置 → 屏幕里选「时间优先」（状态盘上可能留着上一轮选的）"
+hold 640 400
+sleep 1
+tap 1033 540
+sleep 1
+tap 1190 329
+sleep 0.5
+tap 194 558
 shot 01-clock-hub 2
 echo "== 点「今天的事情」，清单弹出来，再回主屏"
 tap 300 700

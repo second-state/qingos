@@ -6,8 +6,30 @@ use serde::{Deserialize, Serialize};
 
 use crate::store::Store;
 
-/// 设置里存版面的键。值是 `Layout` 的 JSON。
+/// 设置里存版面的键。值有三种：空串是明确要通用家；`{"app":"family","name":"时间优先"}` 是指着某个 app 清单里的版面
+/// （画的时候再去清单取，app 更新了跟着变）；别的是一份完整的 `Layout` JSON。
 pub const SETTING: &str = "screen.layout";
+
+/// 设置里指着的那个版面：哪个 app 的哪个名字。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LayoutRef {
+    pub app: String,
+    pub name: String,
+}
+
+impl LayoutRef {
+    pub fn save(&self, store: &Store) -> Result<()> {
+        store.set_setting(SETTING, &serde_json::to_string(self)?)
+    }
+
+    /// 到装着的 app 里找：清单里同名的那份，槽补上 app 名。
+    pub fn resolve(&self, dirs: &crate::apps::AppDirs) -> Option<Layout> {
+        crate::apps::installed(dirs)
+            .into_iter()
+            .find(|a| a.name == self.app)
+            .and_then(|a| a.layouts.iter().find(|l| l.name.as_deref() == Some(self.name.as_str())).map(|l| l.for_app(&a.name)))
+    }
+}
 
 /// 版式：槽怎么摆。一小段数据，不是代码。系统自带三种（`BUILTIN`），镜像的 qing.toml 和 app 清单也能自己写。
 /// 一个节点是下面五种之一（TOML 里写字段名就行，`w` 是在一行里占几分，默认 1）：
@@ -255,7 +277,12 @@ impl Layout {
                 if v.is_empty() {
                     return None;
                 }
-                if let Ok(l) = serde_json::from_str::<Layout>(&v) {
+                if let Ok(r) = serde_json::from_str::<LayoutRef>(&v) {
+                    // 指着的 app 卸了、版面改名了：当没设，往下退。
+                    if let Some(l) = r.resolve(dirs) {
+                        return Some(l);
+                    }
+                } else if let Ok(l) = serde_json::from_str::<Layout>(&v) {
                     return Some(l);
                 }
             }
@@ -345,5 +372,15 @@ mod tests {
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));
         st.set_setting(SETTING, "").unwrap();
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
+        // 指着一个不存在的 app：当没设，退到镜像的。
+        LayoutRef { app: "nobody".into(), name: "x".into() }.save(&st).unwrap();
+        assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
+        // 指着装着的 app 清单里的版面：取到清单那份。
+        let app = dir.join("f").join("demo");
+        std::fs::create_dir_all(&app).unwrap();
+        std::fs::write(app.join("app.toml"), "[app]\nname = \"demo\"\ncommand = \"bin/demo\"\n[[layout]]\nname = \"甲\"\nstyle = \"stack\"\nslots = [\"a\"]\n[[layout]]\nname = \"乙\"\nstyle = \"side\"\nslots = [\"b\", \"sys:clock\"]\n").unwrap();
+        LayoutRef { app: "demo".into(), name: "乙".into() }.save(&st).unwrap();
+        let got = Layout::current(Some(&st), Some(&product), &dirs).unwrap();
+        assert_eq!((got.name.as_deref(), got.slots.as_slice()), (Some("乙"), &["demo:b".to_string(), "sys:clock".to_string()][..]));
     }
 }

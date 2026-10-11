@@ -625,7 +625,7 @@ fn lunar_card() -> Card {
             pairs.push((name.clone(), "今天".into()));
             spoken.push_str(&format!("今天{name}。"));
         } else {
-            pairs.push((name.clone(), format!("{} 月 {} 日", when.month(), when.day())));
+            pairs.push((name.clone(), format!("{}月{}日", when.month(), when.day())));
         }
     }
     Card::kv("family", "农历", pairs, spoken).with_ref("lunar").pinned()

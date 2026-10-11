@@ -1161,10 +1161,10 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                     left.push(El::text(s.clone(), TextStyle::new(19.0, ink2()).leading(1.3).lines(1)));
                 }
                 let mut cells = Vec::new();
-                // 带 key 的条目：左边一个凸起的小方块，点它。
-                if let Some(k) = &i.key {
-                    let id = b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() });
-                    cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)).id(id));
+                // 带 key 的条目：左边一个凸起的小方块表示能点；点的区域是整行（老人的手指要大目标）。
+                let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
+                if id.is_some() {
+                    cells.push(El::empty_box(Surface::Raise, 10.0).w(Len::Px(34.0)).h(Len::Px(34.0)));
                     cells.push(El::Space(18.0, 0.0));
                 }
                 cells.push(El::col(left).w(Len::Fill(1.0)));
@@ -1172,7 +1172,11 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                     cells.push(El::Space(16.0, 0.0));
                     cells.push(tag(bd, ink2()));
                 }
-                El::col(vec![El::row(cells).pad(Edges::xy(0.0, 12.0)), El::Divider])
+                let mut row = El::row(cells).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
+                if let Some(id) = id {
+                    row = row.id(id);
+                }
+                El::col(vec![row, El::Divider])
             })
             .collect(),
         CardBody::Kv { pairs, .. } => pairs

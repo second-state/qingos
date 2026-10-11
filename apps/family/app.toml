@@ -44,13 +44,13 @@ template = { col = [
 name = "照片优先"
 slots = ["photo", "sys:clock", "next", "lunar", "sys:date", "today"]
 template = { photo = 1, shade = "left", over = [
-  { text = "有家在，日子就是好", scale = 1.1 },
-  { slot = 2, look = "plain", scale = 1.5 },
-  { slot = 5, look = "plain", scale = 1.1 },
+  { text = "有家在，日子就是好" },
+  { slot = 2, look = "plain", scale = 1.3 },
+  { slot = 5, look = "plain" },
   { slot = 4, look = "plain", scale = 0.8 },
   { line = true },
-  { slot = 3, look = "hero", tint = "none", scale = 0.7 },
-  { slot = 6, look = "button", label = "今天的事情", scale = 0.8 }
+  { slot = 3, look = "hero", tint = "none", scale = 0.6 },
+  { slot = 6, look = "button", label = "今天的事情", scale = 0.7 }
 ] }
 
 # 农历优先：照设计稿 lunar-calendar 量的。时钟和日期一行，农历大字（强调色），清单卡在左、照片在右。
@@ -59,8 +59,10 @@ template = { photo = 1, shade = "left", over = [
 name = "农历优先"
 slots = ["photo", "sys:clock", "today", "lunar", "sys:date-full"]
 template = { col = [
-  { row = [{ slot = 2, look = "plain", scale = 1.1, w = 2 }, { slot = 5, look = "plain", scale = 0.8, w = 2 }, { col = [], w = 1 }] },
-  { slot = 4, look = "hero", tint = "none", scale = 1.0, color = "accent" },
+  { row = [
+    { col = [{ slot = 2, look = "plain", scale = 1.1 }, { slot = 5, look = "plain", scale = 0.8 }], w = 2 },
+    { slot = 4, look = "hero", tint = "none", scale = 1.0, color = "accent", w = 3 }
+  ] },
   { row = [{ slot = 3, w = 3 }, { slot = 1, look = "plain", scale = 0.9, w = 2 }] }
 ] }
 

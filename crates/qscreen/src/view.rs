@@ -872,7 +872,8 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         if let Some(first) = pairs.first() {
                             parts.push(format!("{}{} {}", title.clone().unwrap_or_default(), first.k, first.v));
                         }
-                        for pr in pairs.iter().skip(1) {
+                        // 没有键的对子是整句话（节气那句），一行里放不下，只在大字卡里画。
+                        for pr in pairs.iter().skip(1).filter(|p| !p.k.is_empty()) {
                             parts.push(format!("{} {}", pr.k, pr.v));
                         }
                         El::text(parts.join(" ｜ "), TextStyle::new(FS_CARD_H * k, fg).leading(1.2).lines(1))
@@ -2048,7 +2049,7 @@ mod tests {
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            // 时间优先一个按钮；照片优先两个；农历优先两个加「还有 1 条」。
+            // 时间优先一个按钮；照片优先两个；农历优先两个加「还有 2 条」。
             assert_eq!(hits.len(), [1, 2, 3][i], "{name}");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();

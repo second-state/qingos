@@ -126,6 +126,15 @@ fn spoken_time(hm: &str) -> String {
     }
 }
 
+/// 数件数：两件，不是二件。
+fn count_zh(n: usize) -> String {
+    if n == 2 {
+        "两".into()
+    } else {
+        spoken::cn_num(n as u64)
+    }
+}
+
 fn is_done_today(r: &Reminder) -> bool {
     r.done.iter().any(|d| *d == today())
 }
@@ -153,10 +162,10 @@ fn today_card(s: &State) -> Card {
     let spoken = if rows.is_empty() {
         "今天没有提醒。".to_string()
     } else if left.is_empty() {
-        format!("今天{}件事都做完了。", spoken::cn_num(rows.len() as u64))
+        format!("今天{}件事都做完了。", count_zh(rows.len()))
     } else {
         let parts: Vec<String> = left.iter().map(|r| format!("{}{}{}", spoken_time(&r.at), r.who, r.what)).collect();
-        format!("今天还有{}件：{}。", spoken::cn_num(left.len() as u64), parts.join("，"))
+        format!("今天还有{}件：{}。", count_zh(left.len()), parts.join("，"))
     };
     Card::list("family", format!("今天（{}）", rows.len()), items, spoken).with_ref("today").pinned()
 }
@@ -237,8 +246,55 @@ impl Capability for Today {
     fn call(&self, _args: Value) -> Result<Outcome> {
         let s = state();
         let card = today_card(&s);
-        let n = s.reminders.len();
-        Ok(Outcome::with_card(json!({ "reminders": s.reminders }), format!("看了今天的提醒，{n} 条"), Effect::None, card))
+        let t = today();
+        let hm = now_hm();
+        // 给模型的要带状态：现在几点、每条是过了点、做完了、还是等着；哪条是下一条。不然它拿着原始清单自己猜。
+        let rows: Vec<Value> = s
+            .reminders
+            .iter()
+            .filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t.as_str()))
+            .map(|r| {
+                let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
+                let state = if !r.remind {
+                    "备忘，不响"
+                } else if is_done_today(r) {
+                    "已完成"
+                } else if at.as_str() <= hm.as_str() {
+                    "过了点，还没做"
+                } else {
+                    "等着"
+                };
+                json!({ "who": r.who, "what": r.what, "at": at, "note": r.note, "state": state })
+            })
+            .collect();
+        let next = next_reminder(&s).map(|r| json!({ "who": r.who, "what": r.what, "at": r.snooze.clone().unwrap_or_else(|| r.at.clone()) }));
+        let n = rows.len();
+        Ok(Outcome::with_card(json!({ "now": hm, "today": rows, "next": next }), format!("看了今天的提醒，{n} 条"), Effect::None, card))
+    }
+}
+
+/// 农历、干支生肖、节气：本地算，不出门。农历不是系统的事，所以是 app 的一个能力，agent 才答得上「今天农历几号」。
+struct LunarCap;
+
+impl Capability for LunarCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new("family.lunar", "看今天的农历和节气", json!({ "type": "object", "properties": {} }))
+            .risk(Risk::Local)
+            .intent("农历")
+            .intent("今天 农历")
+            .intent("什么 节气")
+            .intent("几号")
+    }
+    fn call(&self, _args: Value) -> Result<Outcome> {
+        let d = host::local_now().date_naive();
+        let card = lunar_card();
+        let lunar = qapp::lunar::from_date(d).map(|l| json!({ "month_day": l.month_day(), "year": l.year_name() }));
+        let term = qapp::lunar::term_of(d).map(|(name, when)| {
+            use chrono::Datelike;
+            json!({ "name": name, "date": format!("{}月{}日", when.month(), when.day()), "today": when == d, "line": qapp::lunar::term_line(&name) })
+        });
+        let summary = card.spoken.clone();
+        Ok(Outcome::with_card(json!({ "lunar": lunar, "term": term }), format!("看了农历：{summary}"), Effect::None, card))
     }
 }
 
@@ -632,6 +688,7 @@ fn lunar_card() -> Card {
             spoken.push_str(&format!("今天{name}。"));
         } else {
             pairs.push((name.clone(), format!("{}月{}日", when.month(), when.day())));
+            spoken.push_str(&format!("{}月{}日{name}。", spoken::cn_num(when.month() as u64), spoken::cn_num(when.day() as u64)));
         }
         // 节气那句话：版面上当辅助文字。
         let line = qapp::lunar::term_line(&name);
@@ -683,6 +740,7 @@ fn rotate_photo(ticks: u64) {
 
 qapp::main!(|app| {
     app.add(Today);
+    app.add(LunarCap);
     app.add(Add);
     app.add(Sync);
     app.add(Tell);

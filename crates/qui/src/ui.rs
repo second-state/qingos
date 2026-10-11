@@ -138,8 +138,10 @@ pub struct BoxEl {
     /// 子元素在框里怎么放。
     pub cross: Cross,
     pub main: Main,
-    /// 底下铺一张照片（盖满、裁圆角），下半截压一层由透明到深的渐变，字叠在上面才看得清。
+    /// 底下铺一张照片（盖满、裁圆角），压一层由透明到深的渐变，字叠在上面才看得清。
     pub photo: Option<Arc<Pixmap>>,
+    /// 渐变压在左边（叠层在左）还是下半截（叠层在底）。
+    pub shade_left: bool,
 }
 
 pub struct TextEl {
@@ -212,6 +214,7 @@ impl El {
             cross: Cross::Start,
             main: Main::Start,
             photo: None,
+            shade_left: false,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -226,10 +229,11 @@ impl El {
             cross: Cross::Start,
             main: Main::Start,
             photo: None,
+            shade_left: false,
         })
     }
-    /// 一张照片铺满的框，子元素叠在照片上（贴底）。照片下半截有渐变遮罩。
-    pub fn photo(img: Arc<Pixmap>, radius: f32, child: El) -> El {
+    /// 一张照片铺满的框，子元素叠在照片上。`left` 是叠在左边（遮罩在左、贴顶），否则贴底（遮罩在下半截）。
+    pub fn photo(img: Arc<Pixmap>, radius: f32, child: El, left: bool) -> El {
         El::Box(BoxEl {
             surface: Surface::None,
             radius,
@@ -238,9 +242,10 @@ impl El {
             w: Len::Fill(1.0),
             h: Len::Fill(1.0),
             id: None,
-            cross: Cross::End,
+            cross: if left { Cross::Start } else { Cross::End },
             main: Main::Start,
             photo: Some(img),
+            shade_left: left,
         })
     }
 
@@ -617,9 +622,15 @@ impl<'a> Frame<'a> {
                 let pressed = b.id.is_some() && b.id == self.pressed;
                 if let Some(img) = &b.photo {
                     self.cv.draw_image(img, area, radius);
-                    // 下半截：从透明到七成黑。
-                    let shade = Area::new(area.x, area.y + area.h * 0.45, area.w, area.h * 0.55);
-                    self.cv.fill_rrect_vgradient(shade, radius, Color(0, 0, 0, 0), Color(0, 0, 0, 180));
+                    if b.shade_left {
+                        // 左边六成：从七成黑到透明。
+                        let shade = Area::new(area.x, area.y, area.w * 0.6, area.h);
+                        self.cv.fill_rrect_hgradient(shade, radius, Color(0, 0, 0, 190), Color(0, 0, 0, 0));
+                    } else {
+                        // 下半截：从透明到七成黑。
+                        let shade = Area::new(area.x, area.y + area.h * 0.45, area.w, area.h * 0.55);
+                        self.cv.fill_rrect_vgradient(shade, radius, Color(0, 0, 0, 0), Color(0, 0, 0, 180));
+                    }
                 }
                 match (b.surface, pressed) {
                     (Surface::None, _) => {}

@@ -50,7 +50,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # prompt  = "你管日程。……"
 # tools   = ["agenda.list", "agenda.find"]
 
-# 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。槽一到六个。
+# 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。槽一到八个。
 # 版式写 style 选自带的一种：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、photo（第一个槽的图铺满，其余叠在图下半截）；
 # 或者写 template 自己摆。template 是一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
 # slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。

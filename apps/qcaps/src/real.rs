@@ -57,51 +57,7 @@ impl Capability for Weather {
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| env_or("QING_HOME_CITY", "北京"));
 
-        // 1. 地名 → 经纬度
-        let geo_url = format!(
-            "{}/v1/search?name={}&count=1&language=zh&format=json",
-            env_or("QING_GEOCODE_URL", "https://geocoding-api.open-meteo.com")
-                .trim_end_matches('/'),
-            urlencode(&city)
-        );
-        let geo: Value = host::http_json(&geo_url).context("查地名")?;
-        let place = geo["results"]
-            .as_array()
-            .and_then(|a| a.first())
-            .ok_or_else(|| anyhow!("不知道{city}在哪"))?;
-        let lat = place["latitude"]
-            .as_f64()
-            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
-        let lon = place["longitude"]
-            .as_f64()
-            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
-        let name = place["name"].as_str().unwrap_or(&city).to_string();
-
-        // 2. 天气
-        let wx_url = format!(
-            "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m\
-             &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max\
-             &timezone=auto&forecast_days=2",
-            env_or("QING_WEATHER_URL", "https://api.open-meteo.com").trim_end_matches('/')
-        );
-        let wx: Value = host::http_json(&wx_url).context("查天气")?;
-        let cur_t = wx["current"]["temperature_2m"]
-            .as_f64()
-            .ok_or_else(|| anyhow!("天气接口没给温度"))?;
-        let cur_code = wx["current"]["weather_code"].as_u64().unwrap_or(0);
-        let day = |i: usize, key: &str| wx["daily"][key].as_array().and_then(|a| a.get(i)).cloned();
-        let today = DayWx::from(
-            day(0, "temperature_2m_min"),
-            day(0, "temperature_2m_max"),
-            day(0, "weather_code"),
-            day(0, "precipitation_probability_max"),
-        );
-        let tomorrow = DayWx::from(
-            day(1, "temperature_2m_min"),
-            day(1, "temperature_2m_max"),
-            day(1, "weather_code"),
-            day(1, "precipitation_probability_max"),
-        );
+        let (name, cur_t, cur_code, today, tomorrow) = look_up(&city)?;
 
         // 念出来的话：数字用汉字，温度取整。
         let mut spoken = format!("{name}现在{}，{}度", wmo_zh(cur_code), temp_zh(cur_t));
@@ -169,6 +125,82 @@ impl Capability for Weather {
             Effect::None,
             card,
         ))
+    }
+}
+
+/// 查一个城市：名字、现在的温度和天气码、今天、明天。能力和 tick 都用它。
+#[allow(clippy::type_complexity)]
+fn look_up(city: &str) -> Result<(String, f64, u64, Option<DayWx>, Option<DayWx>)> {
+        // 1. 地名 → 经纬度
+        let geo_url = format!(
+            "{}/v1/search?name={}&count=1&language=zh&format=json",
+            env_or("QING_GEOCODE_URL", "https://geocoding-api.open-meteo.com")
+                .trim_end_matches('/'),
+            urlencode(city)
+        );
+        let geo: Value = host::http_json(&geo_url).context("查地名")?;
+        let place = geo["results"]
+            .as_array()
+            .and_then(|a| a.first())
+            .ok_or_else(|| anyhow!("不知道{city}在哪"))?;
+        let lat = place["latitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
+        let lon = place["longitude"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
+        let name = place["name"].as_str().unwrap_or(city).to_string();
+
+        // 2. 天气
+        let wx_url = format!(
+            "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m\
+             &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max\
+             &timezone=auto&forecast_days=2",
+            env_or("QING_WEATHER_URL", "https://api.open-meteo.com").trim_end_matches('/')
+        );
+        let wx: Value = host::http_json(&wx_url).context("查天气")?;
+        let cur_t = wx["current"]["temperature_2m"]
+            .as_f64()
+            .ok_or_else(|| anyhow!("天气接口没给温度"))?;
+        let cur_code = wx["current"]["weather_code"].as_u64().unwrap_or(0);
+        let day = |i: usize, key: &str| wx["daily"][key].as_array().and_then(|a| a.get(i)).cloned();
+        let today = DayWx::from(
+            day(0, "temperature_2m_min"),
+            day(0, "temperature_2m_max"),
+            day(0, "weather_code"),
+            day(0, "precipitation_probability_max"),
+        );
+        let tomorrow = DayWx::from(
+            day(1, "temperature_2m_min"),
+            day(1, "temperature_2m_max"),
+            day(1, "weather_code"),
+            day(1, "precipitation_probability_max"),
+        );
+    Ok((name, cur_t, cur_code, today, tomorrow))
+}
+
+static WX_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 订阅了 tick：刚起来和每三十分钟查一次家里的天气，钉一张「now」卡。版面的槽可以写 `weather:now`。
+pub fn weather_event(ev: &Value) {
+    if ev["kind"].as_str() != Some("tick") {
+        return;
+    }
+    let n = WX_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if !n.is_multiple_of(30) {
+        return;
+    }
+    let city = env_or("QING_HOME_CITY", "北京");
+    match look_up(&city) {
+        Ok((name, cur_t, cur_code, today, _)) => {
+            let mut pairs = vec![(format!("{}°", cur_t.round() as i64), wmo_zh(cur_code).to_string())];
+            if let Some(t) = &today {
+                pairs.push(("今天".into(), format!("{} {}–{}°", wmo_zh(t.code), t.min.round() as i64, t.max.round() as i64)));
+            }
+            let spoken = format!("{name}现在{}，{}度。", wmo_zh(cur_code), temp_zh(cur_t));
+            host::push(Card::kv("weather", name, pairs, spoken).with_ref("now").pinned());
+        }
+        Err(e) => host::log(&format!("查天气没成：{e:#}")),
     }
 }
 

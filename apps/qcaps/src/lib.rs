@@ -36,7 +36,10 @@ pub fn add(app: &mut App, name: &str) -> bool {
         "flight" => app.add(Flight),
         "order" => app.add(Order),
         "miles" => app.add(Miles),
-        "weather" => app.add(real::Weather),
+        "weather" => {
+            app.add(real::Weather);
+            app.on_event(real::weather_event);
+        }
         "message" => app.add(real::MessageSend),
         _ => return false,
     }

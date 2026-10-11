@@ -2,7 +2,7 @@
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
 use crate::{button_of, first_sentence, Form, Shown, View};
-use qcore::layout::{Layout, Look, Node, Rest, Slot, SysBlock};
+use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
 use qui::kit::Key;
@@ -774,7 +774,10 @@ struct SlotStyle<'a> {
     look: Look,
     scale: f32,
     tint: Option<&'a str>,
+    color: Option<&'a str>,
     label: Option<&'a str>,
+    /// 叠在照片上：字亮，框半透明。
+    light: bool,
 }
 
 /// 底色：主题色的名字，或 "#rrggbb"。不认识就 None。
@@ -799,15 +802,24 @@ fn tint_color(s: &str) -> Option<Color> {
 /// 按画法画一个槽：plain 是裸字、hero 是键大字、button 是点了弹卡的大按钮；card 就是 `slot_el`。
 fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
     let v = c.v;
-    let tint = st.tint.and_then(tint_color);
-    let surface = Surface::Solid(tint.unwrap_or_else(card));
+    // 字色：写了用写的；叠在照片上用亮色；不然是墨。
+    let fg = st.color.and_then(tint_color).unwrap_or_else(|| if st.light { hi() } else { ink() });
+    let fg2 = if st.light { hi().with_alpha(200) } else { ink2() };
+    // 底色：写了用写的（"none" 是不要）；叠在照片上是半透明的白；不然是卡的底。
+    let surface = match st.tint {
+        Some("none") => Surface::None,
+        Some(t) => tint_color(t).map(Surface::Solid).unwrap_or(Surface::Flat),
+        None if st.light => Surface::Solid(hi().with_alpha(56)),
+        None => Surface::Solid(card()),
+    };
     let k = st.scale;
     match st.look {
+        Look::Card if st.light => slot_on_photo(slot, v, b, c.clock, c.date, st.big),
         Look::Card => slot_el(slot, v, b, c.clock, c.date, st.big).unwrap_or_else(hole),
         Look::Plain => match slot {
-            Slot::Sys(SysBlock::Clock) => El::text(c.clock, TextStyle::new(FS_CLOCK * k, ink()).bold().leading(1.0).tracking(-0.03).nowrap()),
-            Slot::Sys(SysBlock::Date) => El::text(c.date, TextStyle::new(40.0 * k, ink()).bold().leading(1.15).nowrap()),
-            Slot::Sys(SysBlock::DateFull) => El::text(c.date_full.clone(), TextStyle::new(40.0 * k, ink()).bold().leading(1.15).nowrap()),
+            Slot::Sys(SysBlock::Clock) => El::text(c.clock, TextStyle::new(FS_CLOCK * k, fg).bold().leading(1.0).tracking(-0.03).nowrap()),
+            Slot::Sys(SysBlock::Date) => El::text(c.date, TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
+            Slot::Sys(SysBlock::DateFull) => El::text(c.date_full.clone(), TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
             Slot::Card { .. } => {
                 let Some(p) = pinned_of(slot, v) else { return hole() };
                 match &p.card.body {
@@ -820,7 +832,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         for pr in pairs.iter().skip(1) {
                             parts.push(format!("{} {}", pr.k, pr.v));
                         }
-                        El::text(parts.join(" ｜ "), TextStyle::new(FS_CARD_H * k, ink()).leading(1.2).lines(1))
+                        El::text(parts.join(" ｜ "), TextStyle::new(FS_CARD_H * k, fg).leading(1.2).lines(1))
                     }
                     CardBody::Image { mime, data, .. } => match decode_image(mime, data) {
                         Some(img) => El::Image { img: Arc::new(img), h: 220.0 * k, radius: RADIUS, w: Len::Fill(1.0) },
@@ -829,7 +841,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                     CardBody::List { .. } => card_el(&p.card, &p.when, b, true),
                     _ => {
                         let (h, body) = gist(&p.card);
-                        El::text(if body.is_empty() { h } else { format!("{h}  {body}") }, TextStyle::new(FS_CARD_H * k, ink()).leading(1.2).lines(2))
+                        El::text(if body.is_empty() { h } else { format!("{h}  {body}") }, TextStyle::new(FS_CARD_H * k, fg).leading(1.2).lines(2))
                     }
                 }
             }
@@ -838,22 +850,23 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             let Some(p) = pinned_of(slot, v) else { return hole() };
             let col = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
-                    let mut col = vec![label(title.clone().unwrap_or_default()), El::Space(0.0, 8.0)];
-                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, ink()).bold().leading(1.05).nowrap()));
+                    let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(FS_SMALL, fg2).tracking(0.2)), El::Space(0.0, 8.0)];
+                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).bold().leading(1.05).nowrap()));
                     col.push(El::Space(0.0, 8.0));
-                    col.push(El::text(pairs[0].v.clone(), TextStyle::new(FS_CARD_H * k, ink()).bold().leading(1.2).lines(2)));
+                    col.push(El::text(pairs[0].v.clone(), TextStyle::new(FS_CARD_H * k, if st.light { hi() } else { ink() }).bold().leading(1.2).lines(2)));
                     for pr in pairs.iter().skip(1) {
                         col.push(El::Space(0.0, 4.0));
-                        col.push(El::text(format!("{} {}", pr.k, pr.v), TextStyle::new(FS_BODY, ink2()).lines(1)));
+                        col.push(El::text(format!("{} {}", pr.k, pr.v), TextStyle::new(FS_BODY, fg2).lines(1)));
                     }
                     col
                 }
                 _ => {
                     let (h, body) = gist(&p.card);
-                    vec![label(app_name(&p.card.from)), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, ink()).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(FS_BODY, ink2()).lines(2))]
+                    vec![El::text(app_name(&p.card.from), TextStyle::new(FS_SMALL, fg2).tracking(0.2)), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, fg).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(FS_BODY, fg2).lines(2))]
                 }
             };
-            El::boxed(surface, RADIUS, El::col(col)).pad(Edges::xy(36.0, 22.0)).w(Len::Fill(1.0))
+            let pad = if matches!(surface, Surface::None) { Edges::xy(0.0, 0.0) } else { Edges::xy(36.0, 22.0) };
+            El::boxed(surface, RADIUS, El::col(col)).pad(pad).w(Len::Fill(1.0))
         }
         Look::Button => {
             let Slot::Card { app, ref_ } = slot else { return hole() };
@@ -863,8 +876,8 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                 surface,
                 RADIUS,
                 El::row(vec![
-                    El::text(text, TextStyle::new(44.0 * k, ink()).bold().leading(1.0).nowrap()).w(Len::Fill(1.0)),
-                    El::text("›", TextStyle::new(44.0 * k, ink2()).bold().leading(1.0)),
+                    El::text(text, TextStyle::new(44.0 * k, fg).bold().leading(1.0).nowrap()).w(Len::Fill(1.0)),
+                    El::text("›", TextStyle::new(44.0 * k, fg2).bold().leading(1.0)),
                 ])
                 .cross(Cross::Center),
             )
@@ -967,16 +980,17 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
         }
     };
     match n {
-        Node::Slot { slot, big, look, scale, tint, label, .. } => {
+        Node::Slot { slot, big, look, scale, tint, color, label, .. } => {
             let i = slot.wrapping_sub(1);
-            if light || *look == Look::Card && *scale == 1.0 && tint.is_none() {
+            if *look == Look::Card && *scale == 1.0 && tint.is_none() && color.is_none() {
                 return one(i, *big, c, b);
             }
             let Some(s) = c.slots.get(i) else { return hole() };
-            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), label: label.as_deref() };
+            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), light };
             styled_slot(s, c, b, &st)
         }
-        Node::Text { text, scale, .. } => El::text(text.clone(), TextStyle::new(FS_BODY * scale, ink2()).leading(1.2).lines(1)),
+        Node::Text { text, scale, .. } => El::text(text.clone(), TextStyle::new(FS_BODY * scale, if light { hi().with_alpha(220) } else { ink2() }).leading(1.2).lines(1)),
+        Node::Line { .. } if light => El::empty_box(Surface::Solid(hi().with_alpha(110)), 0.0).w(Len::Fill(1.0)).h(Len::Px(1.0)),
         Node::Line { .. } => El::Divider,
         Node::Row { row, .. } => {
             let items = row.iter().map(|k| (node_el(k, c, b, light), k.w())).collect();
@@ -1002,14 +1016,20 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
                 Rest::Row => row_of(items.into_iter().map(|e| (e, 1.0)).collect(), c.landscape),
             }
         }
-        Node::Photo { photo, over, .. } => {
+        Node::Photo { photo, over, shade, .. } => {
             let i = photo.wrapping_sub(1);
             let img = c.slots.get(i).and_then(|s| photo_of(s, c.v));
             if let (Some(img), true) = (img, c.landscape) {
+                if *shade == Shade::Left {
+                    // 图铺满，叠层是左边一列（占四成宽），字用亮色。
+                    let col = node_el(&Node::Col { col: over.clone(), w: 1.0 }, c, b, true);
+                    let overlay = El::row(vec![El::col(vec![col]).w(Len::Fill(9.0)), El::col(vec![]).w(Len::Fill(11.0))]).cross(Cross::Start).pad(Edges::all(40.0)).w(Len::Fill(1.0));
+                    return El::photo(img, RADIUS, overlay, true);
+                }
                 // 图铺满，其余叠在下半截一行，字用亮色。
                 let items = over.iter().map(|k| (node_el(k, c, b, true), k.w())).collect();
                 let overlay = row_of(items, true).pad(Edges::all(36.0));
-                return El::photo(img, RADIUS, overlay);
+                return El::photo(img, RADIUS, overlay, false);
             }
             // 没图或竖屏：照片槽在上，其余一行（竖屏一列）在下。
             let first = one(i, true, c, b);
@@ -1935,47 +1955,37 @@ mod tests {
             assert!(t.set_hex(k, v));
         }
         qui::theme::set(t);
-        let slots = "slots = [\"family:photo\", \"sys:clock\", \"family:today\", \"family:lunar\", \"sys:date\"]\n";
-        let products = [
-            ("product-time", "[template]\nrow = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }]"),
-            ("product-photo", "[template]\nphoto = 1\nover = [{ slot = 2, big = true, w = 2 }, { col = [{ slot = 5 }, { slot = 4 }], w = 2 }, { slot = 3, w = 3 }]"),
-            ("product-lunar", "[template]\nrow = [{ col = [{ slot = 4, big = true }, { row = [{ slot = 2 }, { slot = 5 }] }], w = 3 }, { col = [{ slot = 3 }, { slot = 1 }], w = 2 }]"),
-        ];
-        for (name, tpl) in products {
-            let l = qcore::layout::Layout::from_toml(&format!("{slots}{tpl}")).unwrap();
+        // 设计稿三张：family 清单里的三个版面，真照片、天气卡。第一个还点开清单、回主屏。
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
+        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/server/sample/couple.jpg")).unwrap();
+        vp.pinned.retain(|p| p.card.ref_.as_deref() != Some("photo"));
+        vp.pinned.push(Shown { card: Card::image("family", "家里的照片", "image/jpeg", &jpg, None, "").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("family", "下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("weather", "北京", vec![("22°".into(), "多云".into()), ("今天".into(), "晴 16–26°".into())], "").with_ref("now").pinned(), at: Instant::now(), when: "09:30".into() });
+        for (i, name) in ["product-clock-hub", "product-photo", "product-lunar"].into_iter().enumerate() {
             let mut vq = vp.clone();
-            vq.layout = Some(l);
+            vq.layout = Some(m.layouts[i].for_app("family"));
             vq.offline = false;
             vq.no_model = false;
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert!(hits.is_empty(), "{name} 占整屏，没有入口");
+            assert_eq!(hits.len(), if name == "product-lunar" { 0 } else { 1 }, "{name}：一个大按钮（农历优先没有）");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
             }
         }
-        // 设计稿第一张（大字时钟）：family 清单里的「时间优先」版面，真照片。
+        // 点了「今天的事情」：清单弹出来，底下有「回主屏」；再点回主屏。
         {
-            let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
-            let l = m.layouts.into_iter().next().unwrap().for_app("family");
             let mut vq = vp.clone();
-            vq.layout = Some(l);
+            vq.layout = Some(m.layouts[0].for_app("family"));
             vq.offline = false;
             vq.no_model = false;
             vq.near_until = None;
-            let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/server/sample/couple.jpg")).unwrap();
-            vq.pinned.retain(|p| p.card.ref_.as_deref() != Some("photo"));
-            vq.pinned.push(Shown { card: Card::image("family", "家里的照片", "image/jpeg", &jpg, None, "").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
-            vq.pinned.push(Shown { card: Card::kv("family", "下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
-            vq.pinned.push(Shown { card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
-            let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 1, "一个大按钮");
-            if let Some(dir) = &out {
-                q.save_png(&format!("{dir}/product-clock-hub.png")).unwrap();
-            }
+            q.render(&tree.el, None);
             // 点了「今天的事情」：清单弹出来，底下有「回主屏」。
             let a = tree.actions.iter().find(|(_, a)| matches!(a, Act::Open { .. })).map(|(_, a)| a.clone()).unwrap();
             let bus = Bus::new();

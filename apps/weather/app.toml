@@ -7,3 +7,4 @@ description = "Open-Meteo 查天气，不要 key；早上简报"
 command     = "../qcaps/bin/qcaps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64
+events      = ["tick"]              # 每半小时查一次家里的天气，钉一张「now」卡给版面用

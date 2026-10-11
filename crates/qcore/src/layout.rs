@@ -37,10 +37,11 @@ impl LayoutRef {
 /// - `col = [...]` 一列，从上到下
 /// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的；`look` 是画法：card（带框，默认）、plain（裸字，没框）、
 ///   hero（kv 卡：键大字，值在下面）、button（一个大按钮，点了把那张卡弹出来看）；`scale` 字放大几倍（裸字和图）；
-///   `tint` 底色（主题色的名字或 "#rrggbb"，给 card / hero / button）；`label` 按钮上的字
+///   `tint` 底色（主题色的名字、"#rrggbb" 或 "none"，给 card / hero / button）；`color` 字的颜色（plain / hero 的大字、button 的字）；`label` 按钮上的字
 /// - `text = "……"` 一行静态字（产品自己的话）；`scale` 字放大几倍
 /// - `line = true` 一条细线
-/// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图下半截（字用亮色）；槽里没图就退成一列
+/// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图上，字用亮色：`shade = "bottom"`（默认）是一行叠在下半截，
+///   `shade = "left"` 是一列叠在左边；槽里没图就退成一列
 /// - `rest = "col"` 或 `"row"` 还没摆的槽，按列或按行
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -59,6 +60,8 @@ pub enum Node {
         photo: usize,
         #[serde(default)]
         over: Vec<Node>,
+        #[serde(default, skip_serializing_if = "Shade::is_bottom")]
+        shade: Shade,
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },
@@ -72,6 +75,8 @@ pub enum Node {
         scale: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tint: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
         #[serde(default = "one", skip_serializing_if = "is_one")]
@@ -94,6 +99,21 @@ pub enum Node {
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },
+}
+
+/// 照片上的遮罩和叠层在哪边。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shade {
+    #[default]
+    Bottom,
+    Left,
+}
+
+impl Shade {
+    fn is_bottom(&self) -> bool {
+        *self == Shade::Bottom
+    }
 }
 
 /// 一个槽的画法。
@@ -220,8 +240,8 @@ impl Layout {
     }
 
     pub fn check(&self) -> Result<()> {
-        if self.slots.is_empty() || self.slots.len() > 6 {
-            bail!("槽要一到六个");
+        if self.slots.is_empty() || self.slots.len() > 8 {
+            bail!("槽要一到八个");
         }
         match (&self.style, &self.template) {
             (Some(_), Some(_)) => bail!("style 和 template 只写一个"),
@@ -347,7 +367,9 @@ mod tests {
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), l);
         assert!(!json.contains("\"big\":false"));
-        let fancy = Layout::from_toml("slots = [\"sys:clock\", \"today\"]\n[template]\ncol = [{ text = \"家在\" }, { slot = 1, look = \"plain\", scale = 2.0 }, { line = true }, { slot = 2, look = \"button\", tint = \"#E4EBDD\", label = \"今天的事情\" }]").unwrap();
+        let fancy = Layout::from_toml("slots = [\"sys:clock\", \"today\"]\n[template]\ncol = [{ text = \"家在\" }, { slot = 1, look = \"plain\", scale = 2.0, color = \"accent\" }, { line = true }, { slot = 2, look = \"button\", tint = \"#E4EBDD\", label = \"今天的事情\" }]").unwrap();
+        let on_photo = Layout::from_toml("slots = [\"photo\", \"sys:clock\"]\n[template]\nphoto = 1\nshade = \"left\"\nover = [{ slot = 2, look = \"plain\" }]").unwrap();
+        assert!(serde_json::to_string(&on_photo).unwrap().contains("\"shade\":\"left\""));
         let json = serde_json::to_string(&fancy).unwrap();
         assert!(json.contains("\"look\":\"button\"") && !json.contains("\"look\":\"card\""));
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), fancy);

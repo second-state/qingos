@@ -50,13 +50,18 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # prompt  = "你管日程。……"
 # tools   = ["agenda.list", "agenda.find"]
 
-# 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。
-# 版式只能选 stack（一列）、side（第一个槽占一边，其余叠在另一边）或 photo（第一个槽占上面一大块，其余一行在下面）；竖屏都退成一列。槽一到六个。
+# 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。槽一到六个。
+# 版式写 style 选自带的一种：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、photo（第一个槽的图铺满，其余叠在图下半截）；
+# 或者写 template 自己摆。template 是一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
+# slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。
+# 节点的 w 是在一行里占几分，默认 1。颜色、字号、间距归系统和产品主题，这里写不了。
 # 农历不是系统块：要的 app 用 `qapp::lunar` 算，自己钉一张卡。
-# 设置里存的版面优先；设置里没有时，第一个带 [layout] 的 app 的生效。槽都空着时退回通用家。
+# 设置里存的版面优先；再是产品镜像 qing.toml 的 [screen.layout]；再是第一个带 [layout] 的 app 的。槽都空着时退回通用家。
 # [layout]
 # style = "side"
 # slots = ["photo", "today", "sys:clock"]
+# 自己摆的例子：时钟大的在左上，日期和清单在它下面，照片占右边 2/5。
+# template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由进程在 `tools/list` 里声明——代码是唯一的来源，清单只管身份、进程和权限。

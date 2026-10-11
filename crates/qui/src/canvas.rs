@@ -157,6 +157,24 @@ impl Canvas {
             .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    /// 竖向渐变填一个圆角矩形：上面 `top`，下面 `bottom`。
+    pub fn fill_rrect_vgradient(&mut self, r: Area, radius: f32, top: Color, bottom: Color) {
+        let Some(path) = rrect_path(r, radius) else {
+            return;
+        };
+        let Some(shader) = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(r.x, r.y),
+            tiny_skia::Point::from_xy(r.x, r.y + r.h),
+            vec![tiny_skia::GradientStop::new(0.0, top.skia()), tiny_skia::GradientStop::new(1.0, bottom.skia())],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
     pub fn fill_rect(&mut self, r: Area, c: Color) {
         let Some(rect) = Rect::from_xywh(r.x, r.y, r.w, r.h) else {
             return;

@@ -122,6 +122,7 @@ async fn main() -> Result<()> {
             form: qscreen::Form::parse(&cfg.screen.form),
             front_secs: cfg.screen.front_secs,
             theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            layout: cfg.screen.layout.clone(),
         };
         match qscreen::Face::start(opts, bus.clone()) {
             Ok(f) => Some(f),

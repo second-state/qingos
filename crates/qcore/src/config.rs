@@ -682,14 +682,17 @@ pub struct ScreenCfg {
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
     pub theme: ThemeCfg,
+    /// 产品镜像定的版面（docs/adr/0008）。设置里存的优先；这里的优先于 app 清单的建议。
+    pub layout: Option<crate::layout::Layout>,
 }
 
 /// 主题：一套颜色，"#rrggbb"。空着用默认。产品镜像在这里换，app 不能换。
-/// 名字：paper 底色、ink 正文、ink2 元信息、ink3 更淡、hi 亮边、lo 暗边、accent 强调色、accent_ink 强调色上的字、blue、green、line 细线。
+/// 名字：paper 底色、card 平的卡的底、ink 正文、ink2 元信息、ink3 更淡、hi 亮边、lo 暗边、accent 强调色、accent_ink 强调色上的字、blue、green、line 细线。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct ThemeCfg {
     pub paper: String,
+    pub card: String,
     pub ink: String,
     pub ink2: String,
     pub ink3: String,
@@ -707,6 +710,7 @@ impl ThemeCfg {
     pub fn pairs(&self) -> Vec<(&'static str, &str)> {
         [
             ("paper", &self.paper),
+            ("card", &self.card),
             ("ink", &self.ink),
             ("ink2", &self.ink2),
             ("ink3", &self.ink3),
@@ -739,6 +743,7 @@ impl Default for ScreenCfg {
             form: "desk".into(),
             front_secs: 45,
             theme: ThemeCfg::default(),
+            layout: None,
         }
     }
 }

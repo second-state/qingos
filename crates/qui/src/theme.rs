@@ -30,6 +30,8 @@ impl Color {
 pub struct Theme {
     /// 纸：底色。
     pub paper: Color,
+    /// 平的卡的底。默认和纸一样。
+    pub card: Color,
     /// 墨：正文和标题。
     pub ink: Color,
     /// 淡墨：元信息。
@@ -53,6 +55,7 @@ pub struct Theme {
 impl Theme {
     pub const DEFAULT: Theme = Theme {
         paper: Color::rgb(0xEC, 0xEA, 0xE4),
+        card: Color::rgb(0xEC, 0xEA, 0xE4),
         ink: Color::rgb(0x2A, 0x2A, 0x28),
         ink2: Color::rgb(0x8B, 0x88, 0x82),
         ink3: Color::rgb(0xB4, 0xB1, 0xAA),
@@ -70,6 +73,7 @@ impl Theme {
         let Some(c) = Color::from_hex(hex) else { return false };
         let slot = match name {
             "paper" => &mut self.paper,
+            "card" => &mut self.card,
             "ink" => &mut self.ink,
             "ink2" => &mut self.ink2,
             "ink3" => &mut self.ink3,
@@ -105,6 +109,9 @@ pub fn current() -> Theme {
 
 pub fn paper() -> Color {
     current().paper
+}
+pub fn card() -> Color {
+    current().card
 }
 pub fn ink() -> Color {
     current().ink

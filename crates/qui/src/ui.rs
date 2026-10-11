@@ -138,6 +138,8 @@ pub struct BoxEl {
     /// 子元素在框里怎么放。
     pub cross: Cross,
     pub main: Main,
+    /// 底下铺一张照片（盖满、裁圆角），下半截压一层由透明到深的渐变，字叠在上面才看得清。
+    pub photo: Option<Arc<Pixmap>>,
 }
 
 pub struct TextEl {
@@ -209,6 +211,7 @@ impl El {
             id: None,
             cross: Cross::Start,
             main: Main::Start,
+            photo: None,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -222,6 +225,22 @@ impl El {
             id: None,
             cross: Cross::Start,
             main: Main::Start,
+            photo: None,
+        })
+    }
+    /// 一张照片铺满的框，子元素叠在照片上（贴底）。照片下半截有渐变遮罩。
+    pub fn photo(img: Arc<Pixmap>, radius: f32, child: El) -> El {
+        El::Box(BoxEl {
+            surface: Surface::None,
+            radius,
+            pad: Edges::default(),
+            child: Some(Box::new(child)),
+            w: Len::Fill(1.0),
+            h: Len::Fill(1.0),
+            id: None,
+            cross: Cross::End,
+            main: Main::Start,
+            photo: Some(img),
         })
     }
 
@@ -596,9 +615,15 @@ impl<'a> Frame<'a> {
             El::Box(b) => {
                 let radius = b.radius * s;
                 let pressed = b.id.is_some() && b.id == self.pressed;
+                if let Some(img) = &b.photo {
+                    self.cv.draw_image(img, area, radius);
+                    // 下半截：从透明到七成黑。
+                    let shade = Area::new(area.x, area.y + area.h * 0.45, area.w, area.h * 0.55);
+                    self.cv.fill_rrect_vgradient(shade, radius, Color(0, 0, 0, 0), Color(0, 0, 0, 180));
+                }
                 match (b.surface, pressed) {
                     (Surface::None, _) => {}
-                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::paper()),
+                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::card()),
                     (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
                     (Surface::Raise, false) => self.cv.raise(
                         area,

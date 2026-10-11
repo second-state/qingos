@@ -2,7 +2,7 @@
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
 use crate::{button_of, first_sentence, Form, Shown, View};
-use qcore::layout::{Layout, Slot, Style, SysBlock};
+use qcore::layout::{Layout, Node, Rest, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
 use qui::kit::Key;
@@ -606,14 +606,17 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     if !laid {
         for p in v.pinned.iter().rev().take(3) {
-            content.push(pinned_el(&p.card, &p.when, b, 300.0));
+            content.push(pinned_el(&p.card, &p.when, b, 300.0, false));
             content.push(El::Space(0.0, 26.0));
         }
     }
     if content.is_empty() {
         content.push(El::text("今天还没有事。按 A 说话。", TextStyle::new(FS_BODY, ink2())));
     }
-    content.push(El::vfill());
+    // 版面模式：版面自己占满剩下的高（照片版式要铺满），不再加占满的空位。
+    if !laid {
+        content.push(El::vfill());
+    }
     if !v.footer.is_empty() {
         content.push(El::text(v.footer.clone(), TextStyle::new(FS_SMALL, ink3()).tracking(0.08).lines(1)));
     }
@@ -635,7 +638,7 @@ pub(crate) fn layout_has_content(v: &View) -> bool {
 }
 
 /// 家上的一张常驻卡：清单整张画（条目能点），图整张画，别的画成一句话。
-fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32) -> El {
+fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
         return card_el(c, when, b, true);
     }
@@ -650,15 +653,31 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32) -> El {
         }
     }
     let (h, body) = gist(c);
+    if big {
+        let col = vec![
+            label(app_name(&c.from)),
+            El::Space(0.0, 10.0),
+            El::text(h, TextStyle::new(FS_H1, ink()).bold().leading(1.2).lines(2)),
+            El::Space(0.0, 8.0),
+            El::text(body, TextStyle::new(FS_CARD_H, ink2()).lines(2)),
+        ];
+        return El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0));
+    }
     flat_card(app_name(&c.from), &h, &body)
+}
+
+/// 槽里钉着的那张卡。
+fn pinned_of<'a>(slot: &Slot, v: &'a View) -> Option<&'a Shown> {
+    let Slot::Card { app, ref_ } = slot else { return None };
+    v.pinned.iter().rev().find(|p| &p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str()))
 }
 
 /// 一个槽画成什么。空槽是 None。
 fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool) -> Option<El> {
     match slot {
-        Slot::Card { app, ref_ } => {
-            let p = v.pinned.iter().rev().find(|p| &p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str()))?;
-            Some(pinned_el(&p.card, &p.when, b, if big { 420.0 } else { 220.0 }))
+        Slot::Card { .. } => {
+            let p = pinned_of(slot, v)?;
+            Some(pinned_el(&p.card, &p.when, b, if big { 420.0 } else { 220.0 }, big))
         }
         Slot::Sys(SysBlock::Clock) => Some(
             El::boxed(Surface::Flat, RADIUS, El::text(clock, TextStyle::new(if big { FS_CLOCK } else { 56.0 }, ink()).mono().leading(1.0).tracking(-0.02).nowrap()))
@@ -666,51 +685,139 @@ fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool)
                 .w(Len::Fill(1.0)),
         ),
         Slot::Sys(SysBlock::Date) => Some(
-            El::boxed(Surface::Flat, RADIUS, El::text(date, TextStyle::new(FS_CARD_H, ink()).bold().leading(1.2)))
+            El::boxed(Surface::Flat, RADIUS, El::text(date, TextStyle::new(if big { FS_H1 } else { FS_CARD_H }, ink()).bold().leading(1.2)))
                 .pad(Edges::xy(30.0, 26.0))
                 .w(Len::Fill(1.0)),
         ),
     }
 }
 
+/// 照片槽里钉着的图。
+fn photo_of(slot: &Slot, v: &View) -> Option<Arc<tiny_skia::Pixmap>> {
+    let p = pinned_of(slot, v)?;
+    let CardBody::Image { mime, data, .. } = &p.card.body else { return None };
+    decode_image(mime, data).map(Arc::new)
+}
+
+/// 叠在照片上的一个槽：字用亮色，不带框。清单还是整张卡（条目要能点）。
+fn slot_on_photo(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool) -> El {
+    let light = TextStyle::new(if big { FS_H1 } else { FS_CARD_H }, hi()).bold().leading(1.2);
+    match slot {
+        Slot::Sys(SysBlock::Clock) => El::text(clock, TextStyle::new(if big { FS_CLOCK } else { 56.0 }, hi()).mono().leading(1.0).tracking(-0.02).nowrap()),
+        Slot::Sys(SysBlock::Date) => El::text(date, light),
+        Slot::Card { .. } => {
+            let Some(p) = pinned_of(slot, v) else {
+                return El::text("还没有内容", TextStyle::new(FS_META, hi().with_alpha(160)));
+            };
+            if matches!(p.card.body, CardBody::List { .. }) {
+                return card_el(&p.card, &p.when, b, true);
+            }
+            let (h, body) = gist(&p.card);
+            let mut col = vec![El::text(h, light)];
+            if !body.is_empty() {
+                col.push(El::Space(0.0, 6.0));
+                col.push(El::text(body, TextStyle::new(FS_BODY, hi().with_alpha(210)).lines(2)));
+            }
+            El::col(col)
+        }
+    }
+}
+
+/// 画版式树时带着的东西。
+struct Laying<'a> {
+    slots: &'a [Slot],
+    v: &'a View,
+    clock: &'a str,
+    date: &'a str,
+    landscape: bool,
+    /// 还没被点名的槽号（从 0 数），`rest` 节点一次拿走。
+    rest: Vec<usize>,
+}
+
+fn hole() -> El {
+    El::boxed(Surface::Sink, RADIUS, El::text("还没有内容", TextStyle::new(FS_META, ink3()))).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0))
+}
+
+/// 一行：横屏并排按分占宽；竖屏退成一列。
+fn row_of(items: Vec<(El, f32)>, landscape: bool) -> El {
+    if !landscape {
+        return col_of(items.into_iter().map(|(e, _)| e).collect());
+    }
+    let mut row = Vec::new();
+    for (i, (e, w)) in items.into_iter().enumerate() {
+        if i > 0 {
+            row.push(El::Space(26.0, 0.0));
+        }
+        row.push(El::col(vec![e]).w(Len::Fill(w)));
+    }
+    El::row(row).cross(Cross::Start).w(Len::Fill(1.0))
+}
+
+fn col_of(items: Vec<El>) -> El {
+    let mut col = Vec::new();
+    for (i, e) in items.into_iter().enumerate() {
+        if i > 0 {
+            col.push(El::Space(0.0, 26.0));
+        }
+        col.push(e);
+    }
+    El::col(col).w(Len::Fill(1.0))
+}
+
+/// 版式树的一个节点画成什么。`light` 是叠在照片上（字亮、不带框）。
+fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
+    let one = |i: usize, big: bool, c: &Laying, b: &mut B| -> El {
+        let Some(s) = c.slots.get(i) else { return hole() };
+        if light {
+            slot_on_photo(s, c.v, b, c.clock, c.date, big)
+        } else {
+            slot_el(s, c.v, b, c.clock, c.date, big).unwrap_or_else(hole)
+        }
+    };
+    match n {
+        Node::Slot { slot, big, .. } => one(slot.wrapping_sub(1), *big, c, b),
+        Node::Row { row, .. } => {
+            let items = row.iter().map(|k| (node_el(k, c, b, light), k.w())).collect();
+            row_of(items, c.landscape)
+        }
+        Node::Col { col, .. } => col_of(col.iter().map(|k| node_el(k, c, b, light)).collect()),
+        Node::Rest { rest, .. } => {
+            let mine = std::mem::take(&mut c.rest);
+            let items: Vec<El> = mine.iter().map(|i| one(*i, false, c, b)).collect();
+            match rest {
+                Rest::Col => col_of(items),
+                Rest::Row => row_of(items.into_iter().map(|e| (e, 1.0)).collect(), c.landscape),
+            }
+        }
+        Node::Photo { photo, over, .. } => {
+            let i = photo.wrapping_sub(1);
+            let img = c.slots.get(i).and_then(|s| photo_of(s, c.v));
+            if let (Some(img), true) = (img, c.landscape) {
+                // 图铺满，其余叠在下半截一行，字用亮色。
+                let items = over.iter().map(|k| (node_el(k, c, b, true), k.w())).collect();
+                let overlay = row_of(items, true).pad(Edges::all(36.0));
+                return El::photo(img, RADIUS, overlay);
+            }
+            // 没图或竖屏：照片槽在上，其余一行（竖屏一列）在下。
+            let first = one(i, true, c, b);
+            let items = over.iter().map(|k| (node_el(k, c, b, light), k.w())).collect();
+            col_of(vec![first, row_of(items, c.landscape)])
+        }
+    }
+}
+
 /// 按版式把槽摆好。app 的槽一个都没内容就是 None（系统块总有内容，不算）。空槽画占位。
 fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape: bool) -> Option<El> {
     let slots = l.parsed();
-    let side = l.style == Style::Side && landscape && slots.len() > 1;
-    let photo = l.style == Style::Photo && landscape && slots.len() > 1;
-    let mut els: Vec<Option<El>> = slots.iter().enumerate().map(|(i, s)| slot_el(s, v, b, clock, date, (side || photo) && i == 0)).collect();
-    let has_card = slots.iter().zip(&els).any(|(s, e)| matches!(s, Slot::Card { .. }) && e.is_some());
-    if !has_card {
+    if !slots.iter().any(|s| pinned_of(s, v).is_some()) {
         return None;
     }
-    let hole = || El::boxed(Surface::Sink, RADIUS, El::text("还没有内容", TextStyle::new(FS_META, ink3()))).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0));
-    let stack = |els: Vec<Option<El>>| {
-        let mut col = Vec::new();
-        for (i, e) in els.into_iter().enumerate() {
-            if i > 0 {
-                col.push(El::Space(0.0, 26.0));
-            }
-            col.push(e.unwrap_or_else(hole));
-        }
-        El::col(col).w(Len::Fill(1.0))
-    };
-    if side {
-        let first = els.remove(0).unwrap_or_else(hole);
-        Some(El::row(vec![El::col(vec![first]).w(Len::Fill(3.0)), El::Space(32.0, 0.0), stack(els).w(Len::Fill(2.0))]).cross(Cross::Start))
-    } else if photo {
-        // 照片占上面一大块，其余一行排在下面。
-        let first = els.remove(0).unwrap_or_else(hole);
-        let mut row = Vec::new();
-        for (i, e) in els.into_iter().enumerate() {
-            if i > 0 {
-                row.push(El::Space(26.0, 0.0));
-            }
-            row.push(El::col(vec![e.unwrap_or_else(hole)]).w(Len::Fill(1.0)));
-        }
-        Some(El::col(vec![first, El::Space(0.0, 26.0), El::row(row).cross(Cross::Start)]))
-    } else {
-        Some(stack(els))
-    }
+    let tree = l.tree();
+    let mut named = Vec::new();
+    tree.named(&mut named);
+    let rest = (0..slots.len()).filter(|i| !named.contains(&(i + 1))).collect();
+    let mut c = Laying { slots: &slots, v, clock, date, landscape, rest };
+    Some(node_el(&tree, &mut c, b, false))
 }
 
 fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
@@ -1462,7 +1569,7 @@ mod tests {
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
         v.first_boot = false;
         v.pair = None;
-        v.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Side, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
+        v.layout = Some(qcore::layout::Layout { style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list("family", "今天（2）", vec![qcore::card::ListItem::new("八点半 吃降压药"), qcore::card::ListItem::new("十点 量血压")], "").with_ref("today").pinned(),
@@ -1471,32 +1578,66 @@ mod tests {
         });
         cases.push(("home-layout", v.clone()));
         let mut vp = v.clone();
-        vp.layout.as_mut().unwrap().style = qcore::layout::Style::Stack;
+        vp.layout.as_mut().unwrap().style = Some("stack".into());
         cases.push(("home-layout-stack", vp));
-        // 产品主题：家庭时光屏设计给的那组色。画完换回默认，别影响别的用例。
-        let mut t = qui::theme::Theme::DEFAULT;
-        for (k, v) in [("paper", "#F4F1E9"), ("ink", "#151914"), ("ink2", "#62695F"), ("accent", "#AD4D34"), ("green", "#386748")] {
-            assert!(t.set_hex(k, v));
-        }
-        qui::theme::set(t);
-        {
-            let mut q = qui::Qui::new(1280, 800, &fonts());
-            let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
-            q.render(&tree.el, None);
-            if let Some(dir) = &out {
-                std::fs::create_dir_all(dir).unwrap();
-                q.save_png(&format!("{dir}/home-layout-product.png")).unwrap();
-            }
-        }
-        qui::theme::set(qui::theme::Theme::DEFAULT);
         let mut vp = v.clone();
-        vp.layout = Some(qcore::layout::Layout { style: qcore::layout::Style::Photo, slots: vec!["family:photo".into(), "family:today".into(), "family:lunar".into()] });
+        vp.layout = Some(qcore::layout::Layout { style: Some("photo".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
+        // 一张样子照片：暖色的渐变加一个圆，编成 PNG 钉上。
+        {
+            let mut pm = tiny_skia::Pixmap::new(640, 400).unwrap();
+            for y in 0..400u32 {
+                for x in 0..640u32 {
+                    let t = y as f32 / 400.0;
+                    let (r, g, bl) = ((200.0 - 60.0 * t) as u8, (170.0 - 70.0 * t) as u8, (140.0 - 80.0 * t) as u8);
+                    let i = ((y * 640 + x) * 4) as usize;
+                    pm.data_mut()[i..i + 4].copy_from_slice(&[r, g, bl, 255]);
+                }
+            }
+            let mut paint = tiny_skia::Paint::default();
+            paint.set_color_rgba8(240, 220, 160, 255);
+            pm.fill_path(&tiny_skia::PathBuilder::from_circle(460.0, 150.0, 70.0).unwrap(), &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
+            let png = pm.encode_png().unwrap();
+            vp.pinned.push(Shown {
+                card: Card::image("family", "家里的照片", "image/png", &png, Some("子女传的".into()), "").with_ref("photo").pinned(),
+                at: Instant::now(),
+                when: "09:30".into(),
+            });
+        }
         vp.pinned.push(Shown {
             card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into())], "").with_ref("lunar").pinned(),
             at: Instant::now(),
             when: "09:30".into(),
         });
-        cases.push(("home-layout-photo", vp));
+        cases.push(("home-layout-photo", vp.clone()));
+        // 产品：家庭时光屏设计稿的三个主屏（时间优先、照片优先、农历优先），用产品自己写的版式和那组色画。
+        // 对照 docs/research/family-display-design-2026-10-10/DESIGN.md 第 3 节。画完换回默认主题，别影响别的用例。
+        let mut t = qui::theme::Theme::DEFAULT;
+        for (k, v) in [("paper", "#F4F1E9"), ("card", "#FFFDF8"), ("ink", "#151914"), ("ink2", "#62695F"), ("accent", "#AD4D34"), ("green", "#386748")] {
+            assert!(t.set_hex(k, v));
+        }
+        qui::theme::set(t);
+        let slots = "slots = [\"family:photo\", \"sys:clock\", \"family:today\", \"family:lunar\", \"sys:date\"]\n";
+        let products = [
+            ("product-time", "[template]\nrow = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }]"),
+            ("product-photo", "[template]\nphoto = 1\nover = [{ slot = 2, big = true, w = 2 }, { col = [{ slot = 5 }, { slot = 4 }], w = 2 }, { slot = 3, w = 3 }]"),
+            ("product-lunar", "[template]\nrow = [{ col = [{ slot = 4, big = true }, { row = [{ slot = 2 }, { slot = 5 }] }], w = 3 }, { col = [{ slot = 3 }, { slot = 1 }], w = 2 }]"),
+        ];
+        for (name, tpl) in products {
+            let l = qcore::layout::Layout::from_toml(&format!("{slots}{tpl}")).unwrap();
+            let mut vq = vp.clone();
+            vq.layout = Some(l);
+            vq.offline = false;
+            vq.no_model = false;
+            vq.near_until = None;
+            let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
+            let hits = q.render(&tree.el, None);
+            assert!(hits.is_empty(), "{name} 占整屏，没有入口");
+            if let Some(dir) = &out {
+                std::fs::create_dir_all(dir).unwrap();
+                q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
+        }
+        qui::theme::set(qui::theme::Theme::DEFAULT);
         v.layout = None;
         v.pinned.clear();
         v.ring = Some(RingState::Listening);

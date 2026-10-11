@@ -50,6 +50,8 @@ pub struct Options {
     pub front_secs: u64,
     /// 主题：名字和 "#rrggbb"，只给要换的。不认识的名字打一行日志，不换。
     pub theme: Vec<(String, String)>,
+    /// 产品镜像定的版面：设置里没有时用它。
+    pub layout: Option<qcore::layout::Layout>,
 }
 
 /// 开机做完之后才有的东西。
@@ -212,6 +214,7 @@ pub struct Face {
     pub touch_devices: Vec<String>,
     view: Arc<Mutex<View>>,
     store: Arc<Mutex<Option<Arc<Store>>>>,
+    product_layout: Option<qcore::layout::Layout>,
 }
 
 impl Face {
@@ -227,7 +230,7 @@ impl Face {
     /// 开机做完：有了控制台、账本，开始画家。
     pub fn ready(&self, r: Ready) {
         let first = r.store.as_ref().map(|s| s.recent(1).map(|e| e.is_empty()).unwrap_or(false)).unwrap_or(false);
-        let layout = qcore::layout::Layout::current(r.store.as_deref(), &qcore::apps::AppDirs::default());
+        let layout = qcore::layout::Layout::current(r.store.as_deref(), self.product_layout.as_ref(), &qcore::apps::AppDirs::default());
         *self.store.lock().unwrap() = r.store;
         let mut v = self.view.lock().unwrap();
         v.layout = layout;
@@ -478,6 +481,7 @@ impl Face {
         {
             let view = view.clone();
             let store = store.clone();
+            let product = opts.layout.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -552,7 +556,7 @@ impl Face {
                             }
                             // 装卸 app、改设置都可能换版面：钉一张时顺手重读。
                             let st = store.lock().unwrap().clone();
-                            v.layout = qcore::layout::Layout::current(st.as_deref(), &qcore::apps::AppDirs::default());
+                            v.layout = qcore::layout::Layout::current(st.as_deref(), product.as_ref(), &qcore::apps::AppDirs::default());
                         }
                         Event::Heard(t) => {
                             v.heard = t;
@@ -604,6 +608,7 @@ impl Face {
             touch_devices,
             view,
             store,
+            product_layout: opts.layout,
         })
     }
 }

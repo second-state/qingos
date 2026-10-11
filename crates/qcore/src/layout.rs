@@ -9,16 +9,106 @@ use crate::store::Store;
 /// 设置里存版面的键。值是 `Layout` 的 JSON。
 pub const SETTING: &str = "screen.layout";
 
-/// 版式：槽怎么摆。横屏竖屏各自有画法，屏自己换。
+/// 版式：槽怎么摆。一小段数据，不是代码。系统自带三种（`BUILTIN`），产品镜像和 app 清单也能自己写。
+/// 一个节点是下面五种之一（TOML 里写字段名就行，`w` 是在一行里占几分，默认 1）：
+/// - `row = [...]` 一行，从左到右；竖屏时画成一列
+/// - `col = [...]` 一列，从上到下
+/// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的
+/// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图下半截（字用亮色）；槽里没图就退成一列
+/// - `rest = "col"` 或 `"row"` 还没摆的槽，按列或按行
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Node {
+    Row {
+        row: Vec<Node>,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Col {
+        col: Vec<Node>,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Photo {
+        photo: usize,
+        #[serde(default)]
+        over: Vec<Node>,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Slot {
+        slot: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        big: bool,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+    Rest {
+        rest: Rest,
+        #[serde(default = "one", skip_serializing_if = "is_one")]
+        w: f32,
+    },
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum Style {
-    /// 一列，从上到下。
-    Stack,
-    /// 第一个槽大，占一边；其余叠在另一边。竖屏时退成一列。
-    Side,
-    /// 第一个槽（照片）占上面一大块，其余排成一行在下面。竖屏时退成一列。
-    Photo,
+pub enum Rest {
+    Col,
+    Row,
+}
+
+fn one() -> f32 {
+    1.0
+}
+fn is_one(w: &f32) -> bool {
+    *w == 1.0
+}
+
+impl Node {
+    pub fn w(&self) -> f32 {
+        match self {
+            Node::Row { w, .. } | Node::Col { w, .. } | Node::Photo { w, .. } | Node::Slot { w, .. } | Node::Rest { w, .. } => *w,
+        }
+    }
+
+    /// 这棵树里直接点名的槽号（从 1 数）。
+    pub fn named(&self, out: &mut Vec<usize>) {
+        match self {
+            Node::Row { row: kids, .. } | Node::Col { col: kids, .. } => kids.iter().for_each(|k| k.named(out)),
+            Node::Photo { photo, over, .. } => {
+                out.push(*photo);
+                over.iter().for_each(|k| k.named(out));
+            }
+            Node::Slot { slot, .. } => out.push(*slot),
+            Node::Rest { .. } => {}
+        }
+    }
+
+    fn check(&self, n: usize) -> Result<()> {
+        let mut named = Vec::new();
+        self.named(&mut named);
+        for i in &named {
+            if *i == 0 || *i > n {
+                bail!("版式点了第 {i} 个槽，只有 {n} 个");
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 系统自带的三种版式。名字给清单和设置的 `style` 用。
+pub const BUILTIN: [(&str, &str); 3] = [
+    // 一列，从上到下。
+    ("stack", r#"rest = "col""#),
+    // 第一个槽大，占 3/5；其余叠在另一边。
+    ("side", r#"row = [{ slot = 1, big = true, w = 3 }, { rest = "col", w = 2 }]"#),
+    // 第一个槽的图铺满，其余一行叠在图下半截。
+    ("photo", r#"photo = 1
+over = [{ rest = "row" }]"#),
+];
+
+pub fn builtin(name: &str) -> Option<Node> {
+    BUILTIN.iter().find(|(n, _)| *n == name).and_then(|(_, t)| toml::from_str(t).ok())
 }
 
 /// 槽里放什么。
@@ -37,9 +127,14 @@ pub enum SysBlock {
     Date,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
-    pub style: Style,
+    /// 自带版式的名字：stack / side / photo。和 `template` 二选一。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    /// 自己写的版式。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub template: Option<Node>,
     /// 清单里写 `"photo"`（自家的 ref）、`"sys:clock"`；设置里存的是 `"family:photo"`。
     pub slots: Vec<String>,
 }
@@ -48,7 +143,8 @@ impl Layout {
     /// 清单里的槽没带 app 名：装的时候补上。
     pub fn for_app(&self, app: &str) -> Layout {
         Layout {
-            style: self.style,
+            style: self.style.clone(),
+            template: self.template.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
         }
     }
@@ -56,6 +152,16 @@ impl Layout {
     pub fn check(&self) -> Result<()> {
         if self.slots.is_empty() || self.slots.len() > 6 {
             bail!("槽要一到六个");
+        }
+        match (&self.style, &self.template) {
+            (Some(_), Some(_)) => bail!("style 和 template 只写一个"),
+            (None, None) => bail!("要写 style 或 template"),
+            (Some(name), None) => {
+                if builtin(name).is_none() {
+                    bail!("没有版式 {name}（只有 stack / side / photo）");
+                }
+            }
+            (None, Some(t)) => t.check(self.slots.len())?,
         }
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
@@ -78,12 +184,24 @@ impl Layout {
         Some(Slot::Card { app: app.to_string(), ref_: ref_.to_string() })
     }
 
+    /// 从 TOML 读一份版面并检查。清单和产品配置之外，测试也用。
+    pub fn from_toml(text: &str) -> Result<Layout> {
+        let l: Layout = toml::from_str(text)?;
+        l.check()?;
+        Ok(l)
+    }
+
+    /// 版式的树：自己写的，或自带的那份。
+    pub fn tree(&self) -> Node {
+        self.template.clone().or_else(|| self.style.as_deref().and_then(builtin)).unwrap_or_else(|| builtin("stack").unwrap())
+    }
+
     pub fn parsed(&self) -> Vec<Slot> {
         (0..self.slots.len()).filter_map(|i| self.slot(i)).collect()
     }
 
-    /// 现在该用哪个版面：设置里有就用设置的；没有就用第一个带建议版面的 app 的。都没有就是通用家。
-    pub fn current(store: Option<&Store>, dirs: &crate::apps::AppDirs) -> Option<Layout> {
+    /// 现在该用哪个版面：设置里有就用设置的；没有用产品镜像（qing.toml）写的；再没有用第一个带建议版面的 app 的。都没有就是通用家。
+    pub fn current(store: Option<&Store>, product: Option<&Layout>, dirs: &crate::apps::AppDirs) -> Option<Layout> {
         if let Some(st) = store {
             if let Ok(Some(v)) = st.setting(SETTING) {
                 if v.is_empty() {
@@ -93,6 +211,9 @@ impl Layout {
                     return Some(l);
                 }
             }
+        }
+        if let Some(p) = product {
+            return Some(p.clone());
         }
         crate::apps::installed(dirs).into_iter().find_map(|a| a.layout.map(|l| l.for_app(&a.name)))
     }
@@ -117,7 +238,7 @@ mod tests {
     #[test]
     fn manifest_slots_get_app_name() {
         let l: Layout = toml::from_str("style = \"side\"\nslots = [\"photo\", \"today\", \"sys:clock\"]").unwrap();
-        assert_eq!(toml::from_str::<Layout>("style = \"photo\"\nslots = [\"a\"]").unwrap().style, Style::Photo);
+        assert_eq!(toml::from_str::<Layout>("style = \"photo\"\nslots = [\"a\"]").unwrap().tree(), builtin("photo").unwrap());
         l.check().unwrap();
         let l = l.for_app("family");
         assert_eq!(l.slots, ["family:photo", "family:today", "sys:clock"]);
@@ -127,9 +248,33 @@ mod tests {
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { style: Style::Stack, slots: vec!["sys:weather".into()] };
+        let l = Layout { style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { style: Style::Stack, slots: vec![] }.check().is_err());
+        assert!(Layout { style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
+        assert!(Layout { style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
+    }
+
+    #[test]
+    fn builtin_templates_parse() {
+        for (name, _) in BUILTIN {
+            assert!(builtin(name).is_some(), "{name}");
+        }
+        assert_eq!(builtin("side").unwrap().w(), 1.0);
+    }
+
+    #[test]
+    fn own_template_is_checked_and_round_trips() {
+        let t = "slots = [\"sys:clock\", \"lunar\", \"photo\"]\n[template]\nrow = [{ col = [{ slot = 1, big = true }, { slot = 2 }], w = 3 }, { slot = 3, w = 2 }]";
+        let l: Layout = toml::from_str(t).unwrap();
+        l.check().unwrap();
+        assert_eq!(l.tree().w(), 1.0);
+        let json = serde_json::to_string(&l).unwrap();
+        assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), l);
+        assert!(!json.contains("\"big\":false"));
+        let bad: Layout = toml::from_str("slots = [\"a\"]\n[template]\nslot = 2").unwrap();
+        assert!(bad.check().is_err());
+        let both: Layout = toml::from_str("style = \"side\"\nslots = [\"a\"]\n[template]\nslot = 1").unwrap();
+        assert!(both.check().is_err());
     }
 
     #[test]
@@ -139,11 +284,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
-        assert_eq!(Layout::current(Some(&st), &dirs), None);
-        let l = Layout { style: Style::Stack, slots: vec!["sys:clock".into()] };
+        assert_eq!(Layout::current(Some(&st), None, &dirs), None);
+        let l = Layout { style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
+        let product = Layout { style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
+        assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
-        assert_eq!(Layout::current(Some(&st), &dirs), Some(l));
+        assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));
         st.set_setting(SETTING, "").unwrap();
-        assert_eq!(Layout::current(Some(&st), &dirs), None);
+        assert_eq!(Layout::current(Some(&st), None, &dirs), None);
     }
 }

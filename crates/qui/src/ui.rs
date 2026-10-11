@@ -155,6 +155,8 @@ pub struct BoxEl {
     pub photo: Option<Arc<Pixmap>>,
     /// 渐变压在哪：下半截（叠层在底）、左边（叠层在左）、不压（当底图）。
     pub shade: PhotoShade,
+    /// 垫在下面的一层：先画它，铺满框；再画 child 叠上去。浮层用。
+    pub under: Option<Box<El>>,
 }
 
 pub struct TextEl {
@@ -228,6 +230,24 @@ impl El {
             main: Main::Start,
             photo: None,
             shade: PhotoShade::Bottom,
+            under: None,
+        })
+    }
+    /// 一层叠一层：`under` 铺满，`over` 叠在上面贴底。浮层（捎话、提醒）盖在版面上用。
+    pub fn stack(under: El, over: El) -> El {
+        El::Box(BoxEl {
+            surface: Surface::None,
+            radius: 0.0,
+            pad: Edges::default(),
+            child: Some(Box::new(over)),
+            w: Len::Fill(1.0),
+            h: Len::Fill(1.0),
+            id: None,
+            cross: Cross::End,
+            main: Main::Start,
+            photo: None,
+            shade: PhotoShade::Bottom,
+            under: Some(Box::new(under)),
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -243,6 +263,7 @@ impl El {
             main: Main::Start,
             photo: None,
             shade: PhotoShade::Bottom,
+            under: None,
         })
     }
     /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
@@ -259,6 +280,7 @@ impl El {
             main: Main::Start,
             photo: Some(img),
             shade,
+            under: None,
         })
     }
 
@@ -687,6 +709,10 @@ impl<'a> Frame<'a> {
                 }
                 if let Some(id) = b.id {
                     self.hits.push(Hit { id, area });
+                }
+                if let Some(u) = &b.under {
+                    let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);
+                    self.paint(u, area.inset(pad.l, pad.t, pad.r, pad.b));
                 }
                 if let Some(c) = &b.child {
                     let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);

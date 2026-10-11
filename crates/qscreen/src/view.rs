@@ -149,6 +149,8 @@ pub enum Act {
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
     CloseFront,
+    /// 蒙层：接住点击，什么都不做，底下的版面点不到。
+    Nothing,
 }
 
 pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
@@ -173,6 +175,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 }
             }
         }
+        Act::Nothing => {}
         Act::CloseFront => {
             v.front = None;
             v.opened = false;
@@ -641,16 +644,18 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     let mut laid = false;
     if let Some(l) = &v.layout {
         let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
-        if let Some(f) = needs_you {
-            content.push(El::vfill());
-            content.push(front_big(&f.card, &f.when, b, v.opened));
+        let mut under = layout_el(l, v, b, clock, date, landscape);
+        if let (Some(f), Some(under)) = (needs_you, if needs_you.is_some() { under.take() } else { None }) {
+            // 版面还在，卡从底下浮上来盖一部分：上面蒙一层淡墨，卡带厚度。
+            let mut sheet = vec![front_big(&f.card, &f.when, b, v.opened)];
             if !v.waiting.is_empty() {
-                content.push(El::Space(0.0, 10.0));
-                content.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, ink3())));
+                sheet.push(El::Space(0.0, 10.0));
+                sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, hi())));
             }
-            content.push(El::vfill());
+            let over = El::boxed(Surface::Solid(ink().with_alpha(90)), RADIUS, El::col(sheet)).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::End).id(b.id(Act::Nothing));
+            content.push(El::stack(under, over));
             laid = true;
-        } else if let Some(el) = layout_el(l, v, b, clock, date, landscape) {
+        } else if let Some(el) = under {
             content.push(el);
             laid = true;
         } else {
@@ -1229,15 +1234,16 @@ fn ask_el(v: &View, b: &mut B) -> El {
 
 /// 一整张卡。
 fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
-    card_el_in(c, when, b, with_actions, false)
+    card_el_in(c, when, b, with_actions, false, vec![])
 }
 
 /// 版面里的卡：没有「种类 · app · 时间」那行卡头。
 fn card_bare(c: &Card, when: &str, b: &mut B) -> El {
-    card_el_in(c, when, b, true, true)
+    card_el_in(c, when, b, true, true, vec![])
 }
 
-fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool) -> El {
+/// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。
+fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, extra: Vec<El>) -> El {
     let kind = match &c.body {
         CardBody::Text { .. } => "TEXT",
         CardBody::List { .. } => "LIST",
@@ -1319,7 +1325,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool) -
         .cross(Cross::Center)],
         CardBody::Ask { .. } => vec![],
     };
-    let actions: Vec<El> = if with_actions {
+    let mut actions: Vec<El> = if with_actions {
         c.actions
             .iter()
             .take(3)
@@ -1328,6 +1334,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool) -
     } else {
         vec![]
     };
+    actions.extend(extra);
     let glyph = match &c.body {
         CardBody::List { .. } => Some(Glyph::List),
         CardBody::Image { .. } => Some(Glyph::Image),
@@ -1344,9 +1351,9 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool) -
 /// 版面上要人的卡：接近整屏的大卡，大字，两个大按钮（远处看得清，走近一按就行）。
 fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
-        // 清单整张画（条目能点），底下一个大的「回主屏」。
+        // 清单整张画（条目能点），卡底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
-        return El::col(vec![card_bare(c, when, b), El::Space(0.0, 22.0), El::row(vec![back])]);
+        return card_el_in(c, when, b, true, true, vec![back]);
     }
     let mut col = vec![El::row(vec![label(app_name(&c.from)), El::Space(18.0, 0.0), mono(when, FS_META, ink3())]).cross(Cross::Center), El::Space(0.0, 22.0)];
     match &c.body {
@@ -1391,7 +1398,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
         col.push(El::Space(0.0, 34.0));
         col.push(El::row(vec![El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(b.id(Act::CloseFront))]));
     }
-    El::boxed(Surface::Flat, RADIUS, El::col(col)).pad(Edges::all(44.0)).w(Len::Fill(1.0))
+    El::boxed(Surface::Tint(card()), RADIUS, El::col(col)).pad(Edges::all(44.0)).w(Len::Fill(1.0))
 }
 
 fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
@@ -2090,7 +2097,9 @@ mod tests {
             assert!(vq.opened && vq.front.is_some());
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 1, "样子数据的条目没有 key，只有回主屏能点");
+            let real = |hits: &[qui::Hit], tree: &Tree| hits.iter().filter(|h| tree.actions.iter().any(|(i, a)| *i == h.id && !matches!(a, Act::Nothing))).count();
+            assert!(hits.len() >= 2, "蒙层和回主屏");
+            assert_eq!(real(&hits, &tree), 2, "底下版面的按钮也在（被蒙层盖着），加回主屏");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }
@@ -2112,7 +2121,7 @@ mod tests {
             });
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 1, "捎话：一个「看到了」");
+            assert_eq!(hits.len(), 3, "捎话：版面的按钮、蒙层、「看到了」");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-message.png")).unwrap();
             }
@@ -2130,7 +2139,7 @@ mod tests {
             });
             let tree = build(&vq, "08:30", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 2, "提醒盖在版面上：两个按钮");
+            assert_eq!(hits.len(), 3, "提醒浮在版面上：蒙层、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-reminder.png")).unwrap();
             }

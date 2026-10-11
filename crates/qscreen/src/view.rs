@@ -1983,7 +1983,7 @@ mod tests {
             assert!(vq.opened && vq.front.is_some());
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 3, "两条都整行能点，加一个回主屏");
+            assert_eq!(hits.len(), 1, "样子数据的条目没有 key，只有回主屏能点");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }

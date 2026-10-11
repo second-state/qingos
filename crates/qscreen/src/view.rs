@@ -1172,7 +1172,8 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
                     cells.push(El::Space(16.0, 0.0));
                     cells.push(tag(bd, ink2()));
                 }
-                let mut row = El::row(cells).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
+                // 只有框能带 id：整行套一个没有面的框。
+                let mut row = El::boxed(Surface::None, 0.0, El::row(cells)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
                 if let Some(id) = id {
                     row = row.id(id);
                 }
@@ -1982,7 +1983,7 @@ mod tests {
             assert!(vq.opened && vq.front.is_some());
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert!(hits.iter().any(|_| true), "有回主屏");
+            assert_eq!(hits.len(), 3, "两条都整行能点，加一个回主屏");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }

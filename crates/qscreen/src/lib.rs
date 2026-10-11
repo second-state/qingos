@@ -52,6 +52,8 @@ pub struct Options {
     pub theme: Vec<(String, String)>,
     /// 镜像 qing.toml 定的版面：设置里没有时用它。
     pub layout: Option<qcore::layout::Layout>,
+    /// 免打扰时段（qing.toml 的 [rhythm]）：这段时间屏调暗。要人的卡来了、有人碰了屏，亮回来一会儿。
+    pub quiet: (String, String),
 }
 
 /// 开机做完之后才有的东西。
@@ -148,6 +150,12 @@ pub(crate) struct View {
     pub near_until: Option<Instant>,
     /// 第一次开机（账本是空的）：家上画配对。
     pub first_boot: bool,
+    /// 夜里调暗中。
+    pub night: bool,
+    /// 免打扰时段，给设置页看。
+    pub quiet: (String, String),
+    /// 上次有人碰屏。
+    pub touched: Instant,
     pub info: Vec<(String, String)>,
     pub pair: Option<(String, String)>,
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -195,6 +203,9 @@ impl Default for View {
             model_note: String::new(),
             near_until: None,
             first_boot: false,
+            night: false,
+            quiet: (String::new(), String::new()),
+            touched: Instant::now(),
             info: Vec::new(),
             pair: None,
             running: Arc::new(Vec::new),
@@ -215,6 +226,7 @@ pub struct Face {
     view: Arc<Mutex<View>>,
     store: Arc<Mutex<Option<Arc<Store>>>>,
     product_layout: Option<qcore::layout::Layout>,
+    quiet: (String, String),
 }
 
 impl Face {
@@ -234,6 +246,7 @@ impl Face {
         *self.store.lock().unwrap() = r.store;
         let mut v = self.view.lock().unwrap();
         v.layout = layout;
+        v.quiet = self.quiet.clone();
         v.footer = r.footer;
         v.info = r.info;
         v.pair = r.pair;
@@ -307,6 +320,7 @@ impl Face {
                             eprintln!("[screen] 手势 {g:?}");
                         }
                         let mut v = view.lock().unwrap();
+                        v.touched = Instant::now();
                         match g {
                             // 手指一落下就按下去，抬起才弹回来：不等识别成什么手势。
                             Gesture::Down(x, y) => {
@@ -398,6 +412,7 @@ impl Face {
             let store = store.clone();
             let form = opts.form;
             let landscape = qui::kit::is_landscape(size.0, size.1);
+            let quiet = qcore::config::RhythmCfg { quiet_from: opts.quiet.0.clone(), quiet_to: opts.quiet.1.clone(), hold_while_talking: true };
             let mut screen = screen;
             std::thread::Builder::new()
                 .name("qscreen".into())
@@ -435,6 +450,10 @@ impl Face {
                             if v.near_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.near_until = None;
                             }
+                            // 夜里调暗：在免打扰时段，没有要人的卡，没人在说话，半分钟没人碰屏。
+                            let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
+                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working));
+                            v.night = quiet.is_quiet(chrono::Local::now().time()) && !needs_you && !talking && v.touched.elapsed() > Duration::from_secs(30) && v.sys == Sys::None;
                         }
                         let v = view.lock().unwrap().clone();
                         let clock = chrono_clock();
@@ -465,7 +484,7 @@ impl Face {
                                 h.hits = hs;
                                 h.actions = tree.actions;
                             }
-                            blit(&mut screen, q.pixels());
+                            blit(&mut screen, q.pixels(), v.night);
                             if let Err(e) = screen.flip() {
                                 eprintln!("[screen] flip：{e:#}");
                             }
@@ -535,7 +554,8 @@ impl Face {
                                 };
                                 v.show(shown);
                                 v.scroll = 0;
-                                if v.tab == Tab::Home {
+                                // 家占整屏时留在家：要人的卡盖在版面上画，别的直接进卡流。
+                                if v.tab == Tab::Home && !view::layout_has_content(&v) {
                                     v.tab = Tab::Stream;
                                 }
                             }
@@ -609,21 +629,25 @@ impl Face {
             view,
             store,
             product_layout: opts.layout,
+            quiet: opts.quiet,
         })
     }
 }
 
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
-fn blit(screen: &mut Screen, rgba: &[u8]) {
+/// `dim` 是夜里调暗：每个通道乘 0.3。没有背光可调的屏，这就是调暗。
+fn blit(screen: &mut Screen, rgba: &[u8], dim: bool) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
+    let k = if dim { 77u16 } else { 255 };
     for y in 0..h {
         let src = &rgba[y * w * 4..(y + 1) * w * 4];
         let dst = &mut f.bytes[y * pitch..y * pitch + w * 4];
         let (src, _) = src.as_chunks::<4>();
         let (dst, _) = dst.as_chunks_mut::<4>();
         for (s, d) in src.iter().zip(dst.iter_mut()) {
-            *d = [s[2], s[1], s[0], 0];
+            let m = |c: u8| ((c as u16 * k) >> 8) as u8;
+            *d = [m(s[2]), m(s[1]), m(s[0]), 0];
         }
     }
 }
@@ -691,6 +715,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.list_scroll == b.list_scroll
         && a.pinned == b.pinned
         && a.layout == b.layout
+        && a.night == b.night
         && a.ask_card == b.ask_card
         && a.footer == b.footer
         && a.tab == b.tab

@@ -11,10 +11,25 @@ memory_mb   = 48
 events      = ["tick"]              # 每分钟看一眼有没有到点的提醒，顺便换照片、同步
 pushes_per_hour = 30                # 提醒可能密，别被每小时六张卡在外面
 
-# 建议的版面（docs/adr/0008）：家按它摆，占整屏。照片占一边；时间、今天的安排、农历叠在另一边。农历是 app 自己算的（qapp::lunar）。
-[layout]
-style = "side"
-slots = ["photo", "sys:clock", "today", "lunar"]
+# 建议的版面（docs/adr/0008）：家按它摆，占整屏。三个，照设计稿的三种主屏；第一个是默认的，别的在设备的设置 → 屏幕里选。
+# 槽：照片、时钟、今天的清单、农历、下一条提醒、公历日期。农历和下一条是 app 自己钉的卡，时钟和日期是系统块。
+# 时间优先：大字时钟在左上，日期和农历在它下面，再下面是下一条；照片和清单占右边。
+[[layout]]
+name = "时间优先"
+slots = ["photo", "sys:clock", "today", "lunar", "next", "sys:date"]
+template = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 6 }, { slot = 4 }] }, { slot = 5 }], w = 3 }, { col = [{ slot = 1 }, { slot = 3 }], w = 2 }] }
+
+# 照片优先：照片铺满，时钟、日期、农历、下一条叠在下半截。
+[[layout]]
+name = "照片优先"
+slots = ["photo", "sys:clock", "next", "lunar", "sys:date"]
+template = { photo = 1, over = [{ slot = 2, big = true, w = 2 }, { col = [{ slot = 5 }, { slot = 4 }], w = 2 }, { slot = 3, w = 2 }] }
+
+# 农历优先：农历大字在左上，时钟和日期在它下面；清单和一小块照片在右。
+[[layout]]
+name = "农历优先"
+slots = ["photo", "sys:clock", "today", "lunar", "sys:date"]
+template = { row = [{ col = [{ slot = 4, big = true }, { row = [{ slot = 2 }, { slot = 5 }] }], w = 3 }, { col = [{ slot = 3 }, { slot = 1 }], w = 2 }] }
 
 # 随 app 来的人格：问它今天爸妈要做什么、帮妈妈加个提醒。只能用 family.* 的能力。
 [[agent]]

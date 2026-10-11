@@ -44,9 +44,24 @@ pub struct AppManifest {
     /// 随 app 来的领域 agent（可选）。默认只能用自家的能力：tools 空着就是 `<name>.*` 全部。
     #[serde(default, rename = "agent")]
     pub agents: Vec<AgentCfg>,
-    /// 建议的版面（docs/adr/0008）：装上之后家可以按它摆。可选。
-    #[serde(default)]
-    pub layout: Option<crate::layout::Layout>,
+    /// 建议的版面（docs/adr/0008）：装上之后家可以按它摆。可选。写一个 `[layout]` 或几个 `[[layout]]`；
+    /// 第一个是默认的，别的在设置里选。
+    #[serde(default, rename = "layout", deserialize_with = "one_or_many")]
+    pub layouts: Vec<crate::layout::Layout>,
+}
+
+/// TOML 里 `[layout]`（一个表）和 `[[layout]]`（一列表）都认。
+fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::layout::Layout>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(crate::layout::Layout),
+        Many(Vec<crate::layout::Layout>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(l) => vec![l],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -111,7 +126,7 @@ impl AppManifest {
                 );
             }
         }
-        if let Some(l) = &m.layout {
+        for l in &m.layouts {
             l.check().with_context(|| format!("{}：[layout]", path.display()))?;
         }
         Ok(m)

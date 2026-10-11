@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 struct Reminder {
     id: String,
     /// 爸爸 / 妈妈 / 两人。
@@ -30,12 +30,34 @@ struct Reminder {
     /// 这个人自己嘴上加的（不是子女设的）。
     #[serde(default)]
     local: bool,
+    /// 到点要响、要确认；false 是只在清单里显示的备忘。
+    #[serde(default = "yes")]
+    remind: bool,
+    /// 说明，点开条目看。
+    #[serde(default)]
+    note: String,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Reminder {
+    fn default() -> Self {
+        Reminder { id: String::new(), who: String::new(), what: String::new(), at: String::new(), repeat: String::new(), date: None, done: vec![], snooze: None, local: false, remind: true, note: String::new() }
+    }
+}
+fn twenty() -> u32 {
+    20
 }
 
 /// 要回传给子女的一条结果。
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Outbox {
     id: String,
+    /// 哪一次发生：id@日期@时间。子女端按它去重，重发不会记两条。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    occurrence: Option<String>,
     action: String,
     at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -49,9 +71,18 @@ struct State {
     photo_idx: usize,
     outbox: Vec<Outbox>,
     synced_at: Option<String>,
-    /// 这一分钟已经推过的：id@HH:MM，防重。
+    /// 已经响过的：id@日期@时间，防重。换天时没确认的按它报「没有确认」。
     #[serde(default)]
     fired: Vec<String>,
+    /// 「稍后提醒」推几分钟，子女端设置的。
+    #[serde(default = "twenty")]
+    snooze_minutes: u32,
+    /// 同步到了子女端的第几版。
+    #[serde(default)]
+    plan_version: u64,
+    /// 上次 tick 是哪天：换天要结账。
+    #[serde(default)]
+    last_day: String,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -112,11 +143,13 @@ fn today_card(s: &State) -> Card {
                 it = it.badge("已完成");
             } else if let Some(sn) = &r.snooze {
                 it = it.badge(format!("推到 {sn}"));
+            } else if !r.remind {
+                it = it.badge("备忘");
             }
             it
         })
         .collect();
-    let left: Vec<&Reminder> = rows.iter().filter(|r| !is_done_today(r)).collect();
+    let left: Vec<&Reminder> = rows.iter().filter(|r| !is_done_today(r) && r.remind).collect();
     let spoken = if rows.is_empty() {
         "今天没有提醒。".to_string()
     } else if left.is_empty() {
@@ -126,6 +159,64 @@ fn today_card(s: &State) -> Card {
         format!("今天还有{}件：{}。", spoken::cn_num(left.len() as u64), parts.join("，"))
     };
     Card::list("family", format!("今天（{}）", rows.len()), items, spoken).with_ref("today").pinned()
+}
+
+/// 今天的提醒里，还没做、还没到点的下一条。
+fn next_reminder(s: &State) -> Option<Reminder> {
+    let t = today();
+    let hm = now_hm();
+    let mut rows: Vec<Reminder> = s
+        .reminders
+        .iter()
+        .filter(|r| r.remind && !is_done_today(r) && (r.repeat == "daily" || r.date.as_deref() == Some(t.as_str())))
+        .filter(|r| r.snooze.clone().unwrap_or_else(|| r.at.clone()).as_str() >= hm.as_str())
+        .cloned()
+        .collect();
+    rows.sort_by_key(|r| r.snooze.clone().unwrap_or_else(|| r.at.clone()));
+    rows.into_iter().next()
+}
+
+/// 「下一条提醒」：钉在家上的一张小卡。设计稿主屏要它。
+fn next_card(s: &State) -> Card {
+    let (k, v, spoken) = match next_reminder(s) {
+        Some(r) => {
+            let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
+            (at.clone(), format!("{} {}", r.who, r.what), format!("下一条，{}{}{}。", spoken_time(&at), r.who, r.what))
+        }
+        None => ("今天".to_string(), "没有要响的了".to_string(), "今天没有要响的了。".to_string()),
+    };
+    Card::kv("family", "下一条提醒", vec![(k, v)], spoken).with_ref("next").pinned()
+}
+
+/// 点开一条看详情：时间、谁、说明；要确认的带两个按钮。
+fn detail_card(r: &Reminder) -> Card {
+    let mut pairs = vec![("时间".to_string(), if r.repeat == "daily" { format!("每天 {}", r.at) } else { format!("{} {}", r.date.clone().unwrap_or_default(), r.at) })];
+    if !r.note.is_empty() {
+        pairs.push(("说明".to_string(), r.note.clone()));
+    }
+    let state = if is_done_today(r) {
+        "今天已完成"
+    } else if let Some(sn) = &r.snooze {
+        pairs.push(("推到".to_string(), sn.clone()));
+        "等着再响"
+    } else if r.remind {
+        "到点会响"
+    } else {
+        "备忘，不响"
+    };
+    pairs.push(("状态".to_string(), state.to_string()));
+    let spoken = format!("{}{}，{}。{}", r.who, r.what, spoken_time(&r.at), if r.note.is_empty() { String::new() } else { r.note.clone() });
+    let mut c = Card::kv("family", format!("{} · {}", r.who, r.what), pairs, spoken).with_ref(r.id.clone());
+    if r.remind && !is_done_today(r) {
+        c = c.with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]);
+    }
+    c
+}
+
+/// 同步之后、点了之后：家上的三张卡一起换。
+fn push_home(s: &State) {
+    host::push(today_card(s));
+    host::push(next_card(s));
 }
 
 // ---------- 能力 ----------
@@ -263,6 +354,8 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 done: old.as_ref().map(|o| o.done.clone()).unwrap_or_default(),
                 snooze: old.and_then(|o| o.snooze),
                 local: false,
+                remind: v["remind"].as_bool().unwrap_or(true),
+                note: v["note"].as_str().unwrap_or("").to_string(),
             });
             got += 1;
         }
@@ -289,15 +382,30 @@ fn do_sync() -> Result<(usize, usize, usize)> {
         }
         s.photos = names;
     }
+    if let Some(m) = plan["settings"]["snooze_minutes"].as_u64() {
+        s.snooze_minutes = m.clamp(1, 120) as u32;
+    }
+    s.plan_version = plan["version"].as_u64().unwrap_or(0);
     s.synced_at = Some(now_hm());
     // 同步这段时间里点的结果别丢。
     s.outbox = state().outbox;
     save(&s);
+    // 4. 告诉子女端拿到了第几版：网页上才能分「已保存」和「已同步到设备」。发不出去不算失败。
+    let status = json!({ "version": s.plan_version, "at": format!("{} {}", today(), now_hm()), "reminders": got, "photos": s.photos.len() });
+    let _ = host::http("POST", &format!("{server}/family/status"), &[("content-type", "application/json")], Some(status.to_string().as_bytes()));
     Ok((got, photos_new, sent))
 }
 
 fn photo_key(name: &str) -> String {
-    format!("photo-{}.png", name.replace(['/', '.'], "_"))
+    format!("photo-{}", name.replace('/', "_"))
+}
+
+fn photo_mime(name: &str) -> &'static str {
+    if name.to_ascii_lowercase().ends_with(".png") {
+        "image/png"
+    } else {
+        "image/jpeg"
+    }
 }
 
 impl Capability for Sync {
@@ -342,7 +450,7 @@ impl Capability for Tell {
             bail!("说什么？");
         }
         let mut s = state();
-        s.outbox.push(Outbox { id: "message".into(), action: "message".into(), at: now_hm(), text: Some(text.clone()) });
+        s.outbox.push(Outbox { id: "message".into(), occurrence: None, action: "message".into(), at: format!("{} {}", today(), now_hm()), text: Some(text.clone()) });
         save(&s);
         // 能发就现在发；发不出去留在待传里，下次同步带走。
         let sent = do_sync().is_ok();
@@ -371,23 +479,29 @@ fn on_event(ev: &Value) {
                     host::log(&format!("同步没成：{e:#}"));
                 }
             }
+            close_day();
             fire_due();
             rotate_photo(ticks);
             if ticks == 1 || ticks.is_multiple_of(5) {
-                host::push(today_card(&state()));
+                push_home(&state());
                 host::push(lunar_card());
             }
         }
         Some("action") => {
             // 「已完成」「稍后提醒」：卡上的按钮，带着提醒的 id；清单上点条目也是已完成。
             let key = ev["key"].as_str().unwrap_or("");
-            let id = match (key, ev["item"].as_str(), ev["card"].as_str()) {
-                ("item", Some(i), _) => i.to_string(),
-                (_, _, Some(c)) => c.to_string(),
-                _ => return,
-            };
+            if key == "item" {
+                // 点了清单上的一条：先看详情，按钮在详情卡上。点一下不算做完。
+                if let Some(id) = ev["item"].as_str() {
+                    if let Some(r) = state().reminders.iter().find(|r| r.id == id) {
+                        host::push(detail_card(r));
+                    }
+                }
+                return;
+            }
+            let Some(id) = ev["card"].as_str() else { return };
             let action = if key == "snooze" { "snooze" } else { "done" };
-            on_action(&id, action);
+            on_action(id, action);
         }
         _ => {}
     }
@@ -405,7 +519,7 @@ fn fire_due() {
             // 到点的，和过了点还没响过的（设备起晚了、刚同步下来）都响。响过一次记在 fired 里。
             let on_day = r.repeat == "daily" || r.date.as_deref() == Some(t.as_str());
             let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
-            on_day && at.as_str() <= hm.as_str() && !is_done_today(r)
+            r.remind && on_day && at.as_str() <= hm.as_str() && !is_done_today(r)
         })
         .cloned()
         .collect();
@@ -419,11 +533,15 @@ fn fire_due() {
         pushed.push(key);
         let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
         // 过了点才响的（设备起晚了、刚同步下来）要说明是过了点，不装成准点。
-        let (text, spoken) = if at == hm {
+        let (mut text, mut spoken) = if at == hm {
             (format!("{}，该{}了", who, r.what), format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
         } else {
             (format!("过了 {}：{}，{}", at, who, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(&at), r.what))
         };
+        if !r.note.is_empty() {
+            text.push_str(&format!("（{}）", r.note));
+            spoken.push_str(&r.note);
+        }
         let card = Card::notice("family", text)
             .with_spoken(spoken)
             .with_ref(r.id.clone())
@@ -447,8 +565,9 @@ fn on_action(id: &str, action: &str) {
     let Some(r) = s.reminders.iter_mut().find(|r| r.id == id) else {
         return;
     };
+    let occurrence = format!("{}@{}@{}", id, today(), r.snooze.clone().unwrap_or_else(|| r.at.clone()));
     let (body, spoken) = if action == "snooze" {
-        let later = host::local_now() + chrono::Duration::minutes(10);
+        let later = host::local_now() + chrono::Duration::minutes(s.snooze_minutes as i64);
         let hm = later.format("%H:%M").to_string();
         r.snooze = Some(hm.clone());
         (format!("{} 再提醒：{}", hm, r.what), format!("好，{}再提醒。", spoken_time(&hm)))
@@ -457,19 +576,59 @@ fn on_action(id: &str, action: &str) {
         r.snooze = None;
         (format!("已完成：{}{}", r.who, r.what), "记下了。".to_string())
     };
-    s.outbox.push(Outbox { id: id.to_string(), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
+    s.outbox.push(Outbox { id: id.to_string(), occurrence: Some(occurrence), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
     save(&s);
     host::push(Card::notice("family", body).with_spoken(spoken));
-    host::push(today_card(&s));
+    push_home(&s);
+}
+
+/// 换天：昨天响过、没点「已完成」的，报一条「没有确认」给子女；推迟的清掉。没确认不能算完成。
+fn close_day() {
+    let t = today();
+    let mut s = state();
+    if s.last_day == t {
+        return;
+    }
+    if !s.last_day.is_empty() {
+        let yesterday = s.last_day.clone();
+        let mut report = Vec::new();
+        for key in &s.fired {
+            let parts: Vec<&str> = key.splitn(3, '@').collect();
+            if parts.len() == 3 && parts[1] == yesterday {
+                if let Some(r) = s.reminders.iter().find(|r| r.id == parts[0]) {
+                    if !r.done.contains(&yesterday) {
+                        report.push(Outbox { id: r.id.clone(), occurrence: Some(key.clone()), action: "unconfirmed".into(), at: format!("{yesterday} 23:59"), text: None });
+                    }
+                }
+            }
+        }
+        s.outbox.extend(report);
+        for r in s.reminders.iter_mut() {
+            r.snooze = None;
+        }
+    }
+    s.last_day = t;
+    save(&s);
 }
 
 /// 农历：爸妈常看。钉在家上，跟着今天的清单一起推。系统不管农历，app 自己算。
 fn lunar_card() -> Card {
-    let pairs = match qapp::lunar::from_date(host::local_now().date_naive()) {
-        Some(l) => vec![(l.month_day(), l.year_name())],
-        None => vec![("这一年".to_string(), "不在表里".to_string())],
+    let d = host::local_now().date_naive();
+    let (mut pairs, mut spoken) = match qapp::lunar::from_date(d) {
+        Some(l) => (vec![(l.month_day(), l.year_name())], format!("农历{}，{}。", l.month_day(), l.year_name())),
+        None => (vec![("这一年".to_string(), "不在表里".to_string())], String::new()),
     };
-    Card::kv("family", "农历", pairs, "").with_ref("lunar").pinned()
+    // 节气：今天是就写名字；不是就写下一个和日期。
+    if let Some((name, when)) = qapp::lunar::term_of(d) {
+        use chrono::Datelike;
+        if when == d {
+            pairs.push((name.clone(), "今天".into()));
+            spoken.push_str(&format!("今天{name}。"));
+        } else {
+            pairs.push((name.clone(), format!("{} 月 {} 日", when.month(), when.day())));
+        }
+    }
+    Card::kv("family", "农历", pairs, spoken).with_ref("lunar").pinned()
 }
 
 /// 每两分钟换一张照片，钉在家上。
@@ -486,7 +645,7 @@ fn rotate_photo(ticks: u64) {
     s.photo_idx = idx + 1;
     save(&s);
     if let Some(bytes) = host::data_read(&photo_key(&name)) {
-        host::push(Card::image("family", "家里的照片", "image/png", &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
+        host::push(Card::image("family", "家里的照片", photo_mime(&name), &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
     }
 }
 
@@ -523,5 +682,17 @@ mod tests {
         assert_eq!(items[0].key.as_deref(), Some("a"));
         assert_eq!(items[1].key.as_deref(), Some("b"));
         assert!(c.spoken.contains("八点妈妈吃药"));
+    }
+
+    #[test]
+    fn memo_does_not_count_and_detail_has_buttons_only_when_due() {
+        let memo = Reminder { id: "m".into(), who: "两人".into(), what: "小明来吃饭".into(), at: "18:00".into(), repeat: "daily".into(), remind: false, note: "带水果".into(), ..Default::default() };
+        let s = State { reminders: vec![memo.clone()], ..Default::default() };
+        assert!(today_card(&s).spoken.contains("今天没有提醒") || today_card(&s).spoken.contains("都做完了"));
+        assert!(detail_card(&memo).actions.is_empty());
+        assert!(detail_card(&memo).spoken.contains("带水果"));
+        let due = Reminder { id: "d".into(), who: "妈妈".into(), what: "吃药".into(), at: "08:00".into(), repeat: "daily".into(), remind: true, ..Default::default() };
+        assert_eq!(detail_card(&due).actions.len(), 2);
+        assert!(next_reminder(&State { reminders: vec![memo], ..Default::default() }).is_none());
     }
 }

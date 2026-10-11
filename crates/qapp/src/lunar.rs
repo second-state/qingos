@@ -1,5 +1,5 @@
 //! 农历：公历日期换成农历月日、干支年、生肖。给 app 用（系统不画农历，要的 app 自己钉卡）。
-//! 查表法，1900 到 2050。节气还没有。
+//! 查表法，1900 到 2050。节气用通式算（寿星公式），1901 到 2100，个别年份差一天。
 
 use chrono::NaiveDate;
 
@@ -116,6 +116,43 @@ impl Lunar {
     }
 }
 
+/// 二十四节气，从小寒数起（公历一月的第一个）。
+pub const TERMS: [&str; 24] = [
+    "小寒", "大寒", "立春", "雨水", "惊蛰", "春分", "清明", "谷雨", "立夏", "小满", "芒种", "夏至",
+    "小暑", "大暑", "立秋", "处暑", "白露", "秋分", "寒露", "霜降", "立冬", "小雪", "大雪", "冬至",
+];
+// 寿星公式的世纪常数：日 = [Y × 0.2422 + C] − [Y / 4]，Y 是年份后两位；一二月的用 [(Y − 1) / 4]。
+const C20: [f64; 24] = [6.11, 20.84, 4.6295, 19.4599, 6.3826, 21.4155, 5.59, 20.888, 6.318, 21.86, 6.5, 22.2, 7.928, 23.65, 8.35, 23.95, 8.44, 23.822, 9.098, 24.218, 8.218, 23.08, 7.9, 22.6];
+const C21: [f64; 24] = [5.4055, 20.12, 3.87, 18.73, 5.63, 20.646, 4.81, 20.1, 5.52, 21.04, 5.678, 21.37, 7.108, 22.83, 7.5, 23.13, 7.646, 23.042, 8.318, 23.438, 7.438, 22.36, 7.18, 21.94];
+
+/// 某年第 i 个节气（0 小寒 … 23 冬至）是几月几日。1901 到 2100 之外是 None。
+pub fn term_date(year: i32, i: usize) -> Option<NaiveDate> {
+    let c = match year {
+        1901..=2000 => C20,
+        2001..=2100 => C21,
+        _ => return None,
+    };
+    let y = (year % 100) as f64;
+    let month = (i / 2 + 1) as u32;
+    let leap_fix = if month <= 2 { ((y as i32 - 1) / 4) as f64 } else { (y / 4.0).floor() };
+    let day = (y * 0.2422 + c[i]).floor() - leap_fix;
+    NaiveDate::from_ymd_opt(year, month, day as u32)
+}
+
+/// 今天是哪个节气（是就给名字），不是就给下一个节气的名字和日期。
+pub fn term_of(d: NaiveDate) -> Option<(String, NaiveDate)> {
+    use chrono::Datelike;
+    for y in [d.year(), d.year() + 1] {
+        for (i, name) in TERMS.iter().enumerate() {
+            let t = term_date(y, i)?;
+            if t >= d {
+                return Some((name.to_string(), t));
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,6 +175,18 @@ mod tests {
     fn leap_month_and_known_days() {
         assert_eq!(l(2023, 3, 22).month_day(), "闰二月初一");
         assert_eq!(l(2026, 9, 16).month_day(), "八月初六");
+    }
+
+    #[test]
+    fn solar_terms() {
+        let d = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+        assert_eq!(term_date(2026, 18), Some(d(2026, 10, 8))); // 寒露
+        assert_eq!(term_date(2026, 23), Some(d(2026, 12, 22))); // 冬至
+        assert_eq!(term_date(2024, 2), Some(d(2024, 2, 4))); // 立春
+        assert_eq!(term_date(1999, 5), Some(d(1999, 3, 21))); // 春分
+        assert_eq!(term_of(d(2026, 10, 8)), Some(("寒露".into(), d(2026, 10, 8))));
+        assert_eq!(term_of(d(2026, 10, 11)), Some(("霜降".into(), d(2026, 10, 23))));
+        assert_eq!(term_of(d(2026, 12, 23)).map(|t| t.0), Some("小寒".into()));
         assert_eq!(l(2025, 10, 6).month_day(), "八月十五");
         assert_eq!(l(2024, 12, 31).month_day(), "腊月初一");
     }

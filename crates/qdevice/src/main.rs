@@ -123,6 +123,7 @@ async fn main() -> Result<()> {
             front_secs: cfg.screen.front_secs,
             theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             layout: cfg.screen.layout.clone(),
+            quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
         };
         match qscreen::Face::start(opts, bus.clone()) {
             Ok(f) => Some(f),

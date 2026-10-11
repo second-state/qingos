@@ -129,6 +129,9 @@ pub enum SysBlock {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layout {
+    /// 给人看的名字：清单里带几个版面时，设置里按名字选。比如「时间优先」。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// 自带版式的名字：stack / side / photo。和 `template` 二选一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -143,6 +146,7 @@ impl Layout {
     /// 清单里的槽没带 app 名：装的时候补上。
     pub fn for_app(&self, app: &str) -> Layout {
         Layout {
+            name: self.name.clone(),
             style: self.style.clone(),
             template: self.template.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
@@ -215,7 +219,7 @@ impl Layout {
         if let Some(p) = product {
             return Some(p.clone());
         }
-        crate::apps::installed(dirs).into_iter().find_map(|a| a.layout.map(|l| l.for_app(&a.name)))
+        crate::apps::installed(dirs).into_iter().find_map(|a| a.layouts.first().map(|l| l.for_app(&a.name)))
     }
 
     pub fn save(&self, store: &Store) -> Result<()> {
@@ -248,10 +252,10 @@ mod tests {
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
+        let l = Layout { name: None, style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
-        assert!(Layout { style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
+        assert!(Layout { name: None, style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
+        assert!(Layout { name: None, style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
     }
 
     #[test]
@@ -285,8 +289,8 @@ mod tests {
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
-        let l = Layout { style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
-        let product = Layout { style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
+        let l = Layout { name: None, style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
+        let product = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));

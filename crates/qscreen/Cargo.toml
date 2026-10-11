@@ -12,4 +12,6 @@ anyhow.workspace = true
 libc = "0.2"
 qui = { path = "../qui" }
 tiny-skia = "0.12"
+zune-jpeg = "0.5"            # 照片卡的 JPEG：纯 Rust，手机传的图不用先转 PNG
 chrono.workspace = true
+serde_json.workspace = true

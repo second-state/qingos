@@ -77,6 +77,7 @@ tap 300 700
 sleep 1
 tap 600 315
 shot 02-detail 2
+tap 690 587
 sleep 1
 echo "== 长按进设置 → 屏幕，换成照片优先"
 hold 640 400

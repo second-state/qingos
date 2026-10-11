@@ -643,7 +643,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
         if let Some(f) = needs_you {
             content.push(El::vfill());
-            content.push(front_big(&f.card, &f.when, b));
+            content.push(front_big(&f.card, &f.when, b, v.opened));
             if !v.waiting.is_empty() {
                 content.push(El::Space(0.0, 10.0));
                 content.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, ink3())));
@@ -1260,7 +1260,7 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
 }
 
 /// 版面上要人的卡：接近整屏的大卡，大字，两个大按钮（远处看得清，走近一按就行）。
-fn front_big(c: &Card, when: &str, b: &mut B) -> El {
+fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
@@ -1298,6 +1298,11 @@ fn front_big(c: &Card, when: &str, b: &mut B) -> El {
             let surface = if i == 0 { Surface::Accent } else { Surface::Raise };
             let color = if i == 0 { accent_ink() } else { ink() };
             row.push(El::boxed(surface, RADIUS, El::text(a.label.clone(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(id));
+        }
+        if opened {
+            // 人自己点开看的：不想动也能回去。到点来的提醒没有这个，不确认就是没确认。
+            row.push(El::Space(26.0, 0.0));
+            row.push(El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(b.id(Act::CloseFront)));
         }
         col.push(El::row(row));
     } else {

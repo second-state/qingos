@@ -37,11 +37,12 @@ impl LayoutRef {
 /// - `col = [...]` 一列，从上到下
 /// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的；`look` 是画法：card（带框，默认）、plain（裸字，没框）、
 ///   hero（kv 卡：键大字，值在下面）、button（一个大按钮，点了把那张卡弹出来看）；`scale` 字放大几倍（裸字和图）；
-///   `tint` 底色（主题色的名字、"#rrggbb" 或 "none"，给 card / hero / button）；`color` 字的颜色（plain / hero 的大字、button 的字）；`label` 按钮上的字
+///   `tint` 底色（主题色的名字、"#rrggbb" 或 "none"，给 card / hero / button）；`color` 字的颜色（plain / hero 的大字、button 的字）；`label` 按钮上的字；
+///   `icon` 图标的名字（hero 和 button 的左边：pill / bell / clock / person / list / image）；`rows` 清单卡最多画几条，多的点开看
 /// - `text = "……"` 一行静态字（产品自己的话）；`scale` 字放大几倍
 /// - `line = true` 一条细线
 /// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图上，字用亮色：`shade = "bottom"`（默认）是一行叠在下半截，
-///   `shade = "left"` 是一列叠在左边；槽里没图就退成一列
+///   `shade = "left"` 是一列叠在左边，`shade = "none"` 是图当底图、整棵树叠在上面（字不变亮，图上蒙一层纸色）；槽里没图就退成一列
 /// - `rest = "col"` 或 `"row"` 还没摆的槽，按列或按行
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -79,6 +80,10 @@ pub enum Node {
         color: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<usize>,
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },
@@ -108,6 +113,7 @@ pub enum Shade {
     #[default]
     Bottom,
     Left,
+    None,
 }
 
 impl Shade {

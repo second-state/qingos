@@ -101,6 +101,17 @@ pub enum Glyph {
     Plus,
     Person,
     Clock,
+    /// 药丸：斜着的胶囊，中间一道。
+    Pill,
+}
+
+/// 照片框上的遮罩在哪。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum PhotoShade {
+    #[default]
+    Bottom,
+    Left,
+    None,
 }
 
 /// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
@@ -140,8 +151,8 @@ pub struct BoxEl {
     pub main: Main,
     /// 底下铺一张照片（盖满、裁圆角），压一层由透明到深的渐变，字叠在上面才看得清。
     pub photo: Option<Arc<Pixmap>>,
-    /// 渐变压在左边（叠层在左）还是下半截（叠层在底）。
-    pub shade_left: bool,
+    /// 渐变压在哪：下半截（叠层在底）、左边（叠层在左）、不压（当底图）。
+    pub shade: PhotoShade,
 }
 
 pub struct TextEl {
@@ -214,7 +225,7 @@ impl El {
             cross: Cross::Start,
             main: Main::Start,
             photo: None,
-            shade_left: false,
+            shade: PhotoShade::Bottom,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -229,11 +240,11 @@ impl El {
             cross: Cross::Start,
             main: Main::Start,
             photo: None,
-            shade_left: false,
+            shade: PhotoShade::Bottom,
         })
     }
-    /// 一张照片铺满的框，子元素叠在照片上。`left` 是叠在左边（遮罩在左、贴顶），否则贴底（遮罩在下半截）。
-    pub fn photo(img: Arc<Pixmap>, radius: f32, child: El, left: bool) -> El {
+    /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
+    pub fn photo(img: Arc<Pixmap>, radius: f32, child: El, shade: PhotoShade) -> El {
         El::Box(BoxEl {
             surface: Surface::None,
             radius,
@@ -242,10 +253,10 @@ impl El {
             w: Len::Fill(1.0),
             h: Len::Fill(1.0),
             id: None,
-            cross: if left { Cross::Start } else { Cross::End },
+            cross: if shade == PhotoShade::Bottom { Cross::End } else { Cross::Start },
             main: Main::Start,
             photo: Some(img),
-            shade_left: left,
+            shade,
         })
     }
 
@@ -622,7 +633,9 @@ impl<'a> Frame<'a> {
                 let pressed = b.id.is_some() && b.id == self.pressed;
                 if let Some(img) = &b.photo {
                     self.cv.draw_image(img, area, radius);
-                    if b.shade_left {
+                    if b.shade == PhotoShade::None {
+                        // 底图：不压渐变，叠层自己蒙纸色。
+                    } else if b.shade == PhotoShade::Left {
                         // 左边六成：从七成黑到透明。
                         let shade = Area::new(area.x, area.y, area.w * 0.6, area.h);
                         self.cv.fill_rrect_hgradient(shade, radius, Color(0, 0, 0, 190), Color(0, 0, 0, 0));
@@ -796,6 +809,13 @@ fn glyph_segs(g: Glyph) -> &'static [Seg] {
         Glyph::Forward => &[Line(&[(0.38, 0.18), (0.68, 0.5), (0.38, 0.82)])],
         Glyph::Plus => &[Line(&[(0.5, 0.14), (0.5, 0.86)]), Line(&[(0.14, 0.5), (0.86, 0.5)])],
         Glyph::Clock => &[Circle(0.5, 0.5, 0.38), Line(&[(0.5, 0.28), (0.5, 0.52), (0.66, 0.62)])],
+        Glyph::Pill => &[
+            Arc(0.34, 0.66, 0.17, PI * 0.25, PI * 1.25),
+            Arc(0.66, 0.34, 0.17, PI * 1.25, PI * 2.25),
+            Line(&[(0.22, 0.54), (0.54, 0.22)]),
+            Line(&[(0.46, 0.78), (0.78, 0.46)]),
+            Line(&[(0.38, 0.38), (0.62, 0.62)]),
+        ],
     }
 }
 

@@ -213,10 +213,11 @@ fn detail_card(r: &Reminder) -> Card {
     c
 }
 
-/// 同步之后、点了之后：家上的三张卡一起换。
+/// 同步之后、点了之后：家上的几张卡一起换。
 fn push_home(s: &State) {
     host::push(today_card(s));
     host::push(next_card(s));
+    host::push(contact_card(s));
 }
 
 // ---------- 能力 ----------
@@ -454,6 +455,8 @@ impl Capability for Tell {
         save(&s);
         // 能发就现在发；发不出去留在待传里，下次同步带走。
         let sent = do_sync().is_ok();
+        let _ = host::data_write("last-message", format!("{text}（{}）", now_hm()).as_bytes());
+        host::push(contact_card(&state()));
         let spoken = if sent { "捎过去了。".to_string() } else { "记下了，联网后捎过去。".to_string() };
         let card = Card::notice("family", format!("给孩子：{text}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "text": text, "sent": sent }), format!("给子女捎话：{text}"), Effect::Permanent, card))
@@ -482,6 +485,9 @@ fn on_event(ev: &Value) {
             close_day();
             fire_due();
             rotate_photo(ticks);
+            if ticks == 1 {
+                host::push(backdrop_card());
+            }
             if ticks == 1 || ticks.is_multiple_of(5) {
                 push_home(&state());
                 host::push(lunar_card());
@@ -627,8 +633,34 @@ fn lunar_card() -> Card {
         } else {
             pairs.push((name.clone(), format!("{}月{}日", when.month(), when.day())));
         }
+        // 节气那句话：版面上当辅助文字。
+        let line = qapp::lunar::term_line(&name);
+        if !line.is_empty() {
+            pairs.push(("".into(), line.to_string()));
+        }
     }
     Card::kv("family", "农历", pairs, spoken).with_ref("lunar").pinned()
+}
+
+/// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
+fn contact_card(s: &State) -> Card {
+    let last = s
+        .outbox
+        .iter()
+        .rev()
+        .find(|o| o.action == "message")
+        .map(|o| format!("{}（{}，还没传出去）", o.text.clone().unwrap_or_default(), o.at))
+        .or_else(|| host::data_read("last-message").and_then(|b| String::from_utf8(b).ok()))
+        .unwrap_or_else(|| "还没捎过话".into());
+    let pairs = vec![("捎句话".to_string(), "按 A，说「告诉孩子……」".to_string()), ("上次".to_string(), last)];
+    Card::kv("family", "联系家人", pairs, "按 A，说告诉孩子什么，我捎过去。").with_ref("contact").pinned()
+}
+
+/// 农历优先版面的底图：一幅山水（沈周，公有领域，维基共享）。app 自带，钉成卡，版面当底图。
+const BACKDROP: &[u8] = include_bytes!("../assets/backdrop.jpg");
+
+fn backdrop_card() -> Card {
+    Card::image("family", "山水", "image/jpeg", BACKDROP, None, "").with_ref("backdrop").pinned()
 }
 
 /// 每两分钟换一张照片，钉在家上。

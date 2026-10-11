@@ -25,4 +25,4 @@ cargo build --quiet --bin qing || exit 1
 scripts/build-apps.sh || exit 1
 mkdir -p image/out
 echo "模型 $MODEL · 城市 ${QING_HOME_CITY:-北京} · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 账本 image/out/talk.db"
-exec target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --db image/out/talk.db --model "$MODEL"
+exec target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --app apps/family --db image/out/talk.db --model "$MODEL"

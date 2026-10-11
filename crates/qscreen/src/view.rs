@@ -776,8 +776,37 @@ struct SlotStyle<'a> {
     tint: Option<&'a str>,
     color: Option<&'a str>,
     label: Option<&'a str>,
+    icon: Option<&'a str>,
+    rows: Option<usize>,
     /// 叠在照片上：字亮，框半透明。
     light: bool,
+}
+
+/// 模板里图标的名字。
+fn glyph_named(s: &str) -> Option<Glyph> {
+    Some(match s {
+        "pill" => Glyph::Pill,
+        "bell" => Glyph::Bell,
+        "clock" => Glyph::Clock,
+        "person" => Glyph::Person,
+        "list" => Glyph::List,
+        "image" => Glyph::Image,
+        "home" => Glyph::Home,
+        _ => return None,
+    })
+}
+
+/// 清单卡只画前几条：多的点开看。
+fn trimmed(c: &Card, rows: usize) -> (Card, usize) {
+    let mut c = c.clone();
+    let mut hidden = 0;
+    if let CardBody::List { items, .. } = &mut c.body {
+        if items.len() > rows {
+            hidden = items.len() - rows;
+            items.truncate(rows);
+        }
+    }
+    (c, hidden)
 }
 
 /// 底色：主题色的名字，或 "#rrggbb"。不认识就 None。
@@ -815,7 +844,21 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
     let k = st.scale;
     match st.look {
         Look::Card if st.light => slot_on_photo(slot, v, b, c.clock, c.date, st.big),
-        Look::Card => slot_el(slot, v, b, c.clock, c.date, st.big).unwrap_or_else(hole),
+        Look::Card => match (st.rows, pinned_of(slot, v)) {
+            (Some(rows), Some(p)) if matches!(p.card.body, CardBody::List { .. }) => {
+                let (card, hidden) = trimmed(&p.card, rows);
+                let mut col = vec![card_el(&card, &p.when, b, true)];
+                if hidden > 0 {
+                    if let Slot::Card { app, ref_ } = slot {
+                        let id = b.id(Act::Open { app: app.clone(), ref_: ref_.clone() });
+                        col.push(El::Space(0.0, 8.0));
+                        col.push(El::boxed(Surface::None, 0.0, El::text(format!("还有 {hidden} 条 · 点开看"), TextStyle::new(FS_META, ink2()))).pad(Edges::xy(30.0, 6.0)).id(id));
+                    }
+                }
+                El::col(col)
+            }
+            _ => slot_el(slot, v, b, c.clock, c.date, st.big).unwrap_or_else(hole),
+        },
         Look::Plain => match slot {
             Slot::Sys(SysBlock::Clock) => El::text(c.clock, TextStyle::new(FS_CLOCK * k, fg).bold().leading(1.0).tracking(-0.03).nowrap()),
             Slot::Sys(SysBlock::Date) => El::text(c.date, TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
@@ -866,7 +909,17 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                 }
             };
             let pad = if matches!(surface, Surface::None) { Edges::xy(0.0, 0.0) } else { Edges::xy(36.0, 22.0) };
-            El::boxed(surface, RADIUS, El::col(col)).pad(pad).w(Len::Fill(1.0))
+            let body = match st.icon.and_then(glyph_named) {
+                // 左边一个圆底的图标，像效果图里的药丸。
+                Some(g) => El::row(vec![
+                    El::boxed(Surface::Solid(st.color.and_then(tint_color).unwrap_or_else(accent)), 999.0, El::Icon { icon: qui::Icon::Glyph(g), d: 34.0, color: accent_ink() }).pad(Edges::all(16.0)),
+                    El::Space(22.0, 0.0),
+                    El::col(col).w(Len::Fill(1.0)),
+                ])
+                .cross(Cross::Center),
+                None => El::col(col),
+            };
+            El::boxed(surface, RADIUS, body).pad(pad).w(Len::Fill(1.0))
         }
         Look::Button => {
             let Slot::Card { app, ref_ } = slot else { return hole() };
@@ -876,6 +929,10 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                 surface,
                 RADIUS,
                 El::row(vec![
+                    match st.icon.and_then(glyph_named) {
+                        Some(g) => El::row(vec![El::Icon { icon: qui::Icon::Glyph(g), d: 40.0 * k, color: fg }, El::Space(22.0, 0.0)]),
+                        None => El::Space(0.0, 0.0),
+                    },
                     El::text(text, TextStyle::new(44.0 * k, fg).bold().leading(1.0).nowrap()).w(Len::Fill(1.0)),
                     El::text("›", TextStyle::new(44.0 * k, fg2).bold().leading(1.0)),
                 ])
@@ -980,13 +1037,13 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
         }
     };
     match n {
-        Node::Slot { slot, big, look, scale, tint, color, label, .. } => {
+        Node::Slot { slot, big, look, scale, tint, color, label, icon, rows, .. } => {
             let i = slot.wrapping_sub(1);
-            if *look == Look::Card && *scale == 1.0 && tint.is_none() && color.is_none() {
+            if *look == Look::Card && *scale == 1.0 && tint.is_none() && color.is_none() && rows.is_none() {
                 return one(i, *big, c, b);
             }
             let Some(s) = c.slots.get(i) else { return hole() };
-            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), light };
+            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), icon: icon.as_deref(), rows: *rows, light };
             styled_slot(s, c, b, &st)
         }
         Node::Text { text, scale, .. } => El::text(text.clone(), TextStyle::new(FS_BODY * scale, if light { hi().with_alpha(220) } else { ink2() }).leading(1.2).lines(1)),
@@ -1020,16 +1077,22 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
             let i = photo.wrapping_sub(1);
             let img = c.slots.get(i).and_then(|s| photo_of(s, c.v));
             if let (Some(img), true) = (img, c.landscape) {
+                if *shade == Shade::None {
+                    // 图当底图，蒙一层纸色，整棵树照常画在上面（字不变亮）。
+                    let col = node_el(&Node::Col { col: over.clone(), w: 1.0 }, c, b, false);
+                    let overlay = El::boxed(Surface::Solid(paper().with_alpha(175)), RADIUS, col).pad(Edges::all(28.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+                    return El::photo(img, RADIUS, overlay, qui::PhotoShade::None);
+                }
                 if *shade == Shade::Left {
                     // 图铺满，叠层是左边一列（占四成宽），字用亮色。
                     let col = node_el(&Node::Col { col: over.clone(), w: 1.0 }, c, b, true);
                     let overlay = El::row(vec![El::col(vec![col]).w(Len::Fill(9.0)), El::col(vec![]).w(Len::Fill(11.0))]).cross(Cross::Start).pad(Edges::all(40.0)).w(Len::Fill(1.0));
-                    return El::photo(img, RADIUS, overlay, true);
+                    return El::photo(img, RADIUS, overlay, qui::PhotoShade::Left);
                 }
                 // 图铺满，其余叠在下半截一行，字用亮色。
                 let items = over.iter().map(|k| (node_el(k, c, b, true), k.w())).collect();
                 let overlay = row_of(items, true).pad(Edges::all(36.0));
-                return El::photo(img, RADIUS, overlay, false);
+                return El::photo(img, RADIUS, overlay, qui::PhotoShade::Bottom);
             }
             // 没图或竖屏：照片槽在上，其余一行（竖屏一列）在下。
             let first = one(i, true, c, b);
@@ -1968,6 +2031,15 @@ mod tests {
         vp.pinned.push(Shown { card: Card::kv("family", "下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("weather", "北京", vec![("22°".into(), "多云".into()), ("今天".into(), "晴 16–26°".into())], "").with_ref("now").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("family", "联系家人", vec![("捎句话".into(), "按 A，说「告诉孩子……」".into()), ("上次".into(), "妈妈今天挺好（09:12）".into())], "").with_ref("contact").pinned(), at: Instant::now(), when: "09:30".into() });
+        let ink = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/backdrop.jpg")).unwrap();
+        vp.pinned.push(Shown { card: Card::image("family", "山水", "image/jpeg", &ink, None, "").with_ref("backdrop").pinned(), at: Instant::now(), when: "09:30".into() });
+        // 清单三条，农历优先只画两条。
+        if let Some(p) = vp.pinned.iter_mut().find(|p| p.card.ref_.as_deref() == Some("today")) {
+            if let CardBody::List { items, .. } = &mut p.card.body {
+                items.push(qcore::card::ListItem::new("十八点 小明来吃饭").badge("备忘"));
+            }
+        }
         for (i, name) in ["product-clock-hub", "product-photo", "product-lunar"].into_iter().enumerate() {
             let mut vq = vp.clone();
             vq.layout = Some(m.layouts[i].for_app("family"));
@@ -1976,7 +2048,8 @@ mod tests {
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), if name == "product-lunar" { 0 } else { 1 }, "{name}：一个大按钮（农历优先没有）");
+            // 时间优先一个按钮；照片优先两个；农历优先两个加「还有 1 条」。
+            assert_eq!(hits.len(), [1, 2, 3][i], "{name}");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();

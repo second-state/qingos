@@ -445,6 +445,26 @@ fn do_sync() -> Result<(usize, usize, usize)> {
         }
         s.photos = names;
     }
+    // 4. 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
+    if let Some(ms) = plan["messages"].as_array() {
+        let mut shown = Vec::new();
+        for m in ms {
+            let (Some(id), Some(text)) = (m["id"].as_str(), m["text"].as_str()) else { continue };
+            let key = format!("msg@{id}");
+            if s.fired.contains(&key) {
+                continue;
+            }
+            let from = m["from"].as_str().unwrap_or("孩子");
+            let card = Card::notice("family", format!("{from}说：{text}"))
+                .with_spoken(format!("{from}捎话来：{text}"))
+                .with_ref(id.to_string())
+                .with_actions(&[("seen", "看到了")])
+                .urgent();
+            host::push(card);
+            shown.push(key);
+        }
+        s.fired.extend(shown);
+    }
     if let Some(m) = plan["settings"]["snooze_minutes"].as_u64() {
         s.snooze_minutes = m.clamp(1, 120) as u32;
     }
@@ -570,6 +590,14 @@ fn on_event(ev: &Value) {
                 return;
             }
             let Some(id) = ev["card"].as_str() else { return };
+            if key == "seen" {
+                // 看了子女捎来的话：回传，子女端显示「爸妈看到了」。
+                let mut s = state();
+                s.outbox.push(Outbox { id: id.to_string(), occurrence: None, action: "seen".into(), at: format!("{} {}", today(), now_hm()), text: None });
+                save(&s);
+                host::push(Card::notice("family", "告诉孩子你看到了").with_spoken("好，告诉孩子你看到了。"));
+                return;
+            }
             let action = if key == "snooze" { "snooze" } else { "done" };
             on_action(id, action);
         }

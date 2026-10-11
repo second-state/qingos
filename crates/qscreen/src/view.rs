@@ -2098,6 +2098,25 @@ mod tests {
             act(&mut vq, a, &bus, None);
             assert!(!vq.opened && vq.front.is_none());
         }
+        // 子女捎来的话：盖在版面上，一个「看到了」。
+        {
+            let mut vq = vp.clone();
+            vq.layout = Some(m.layouts[0].for_app("family"));
+            vq.offline = false;
+            vq.no_model = false;
+            vq.near_until = None;
+            vq.front = Some(Shown {
+                card: Card::notice("family", "小明说：周五我回来吃饭，别做太多菜").with_ref("m1").with_actions(&[("seen", "看到了")]).urgent(),
+                at: Instant::now(),
+                when: "19:28".into(),
+            });
+            let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
+            let hits = q.render(&tree.el, None);
+            assert_eq!(hits.len(), 1, "捎话：一个「看到了」");
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/product-message.png")).unwrap();
+            }
+        }
         // 到点的提醒：盖在版面上整张画，两个按钮。
         {
             let mut vq = vp.clone();

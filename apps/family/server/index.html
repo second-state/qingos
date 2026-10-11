@@ -92,6 +92,18 @@
   </section>
 
   <section>
+    <h2>给爸妈捎句话</h2>
+    <form class="row" id="msg">
+      <label>我是</label>
+      <input type="text" name="from" value="小明" style="width:140px">
+      <label>说</label>
+      <input type="text" name="text" placeholder="周五我回来吃饭，别做太多菜" required>
+      <div class="btns"><button type="submit" class="primary">发到屏上</button></div>
+    </form>
+    <ul class="results" id="msgs"></ul>
+  </section>
+
+  <section>
     <h2>设备回传</h2>
     <ul class="results" id="results"></ul>
   </section>
@@ -157,7 +169,22 @@ function render() {
     rs.appendChild(li);
   }
   $('#settings [name=snooze_minutes]').value = s.settings.snooze_minutes ?? 20;
+  const ms = $('#msgs');
+  ms.innerHTML = (s.messages || []).length ? '' : '<li class="muted">还没捎过。设备同步后会弹在屏上，爸妈点「看到了」这里就知道。</li>';
+  for (const m of [...(s.messages || [])].reverse()) {
+    const li = document.createElement('li');
+    li.innerHTML = `<time>${esc(m.at)}</time>${esc(m.from)}：${esc(m.text)} ${m.seen_at ? `<span class="done">爸妈看到了（${esc(m.seen_at)}）</span>` : '<span class="tag wait">还没看</span>'}`;
+    ms.appendChild(li);
+  }
 }
+$('#msg').addEventListener('submit', async e => {
+  e.preventDefault();
+  const fd = new FormData($('#msg'));
+  const r = await api('/api/message', Object.fromEntries(fd.entries()));
+  if (r.error) { alert(r.error); return; }
+  $('#msg [name=text]').value = '';
+  refresh();
+});
 
 async function refresh() {
   try { state = await api('/api/state'); render(); } catch (e) { $('#dev').textContent = '服务端没应答。'; }

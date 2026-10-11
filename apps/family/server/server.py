@@ -55,6 +55,7 @@ def plan():
     p.setdefault("version", 1)
     p.setdefault("reminders", [])
     p.setdefault("settings", {"snooze_minutes": 20})
+    p.setdefault("messages", [])
     return p
 
 
@@ -81,7 +82,9 @@ def photo_list():
 
 def device_plan():
     p = plan()
-    return {"version": p["version"], "reminders": p["reminders"], "photos": photo_list(), "settings": p["settings"]}
+    # 给爸妈的话：只给没看过的，设备点了「看到了」回传 seen 就算看过。
+    msgs = [m for m in p["messages"] if not m.get("seen_at")]
+    return {"version": p["version"], "reminders": p["reminders"], "photos": photo_list(), "settings": p["settings"], "messages": msgs}
 
 
 def results():
@@ -145,6 +148,7 @@ class H(BaseHTTPRequestHandler):
                 "settings": p["settings"],
                 "photos": photo_names(),
                 "results": results()[-50:],
+                "messages": p["messages"][-20:],
                 "device": device(),
                 "now": now_text(),
             })
@@ -161,8 +165,16 @@ class H(BaseHTTPRequestHandler):
             rs = results()
             seen = {(r.get("id"), r.get("occurrence"), r.get("action")) for r in rs}
             added = 0
+            p = plan()
+            changed = False
             for it in items:
                 key = (it.get("id"), it.get("occurrence"), it.get("action"))
+                # 爸妈看了子女的话：记到那条话上。
+                if it.get("action") == "seen":
+                    for m in p["messages"]:
+                        if m.get("id") == it.get("id") and not m.get("seen_at"):
+                            m["seen_at"] = it.get("at") or now_text()
+                            changed = True
                 # 同一次发生的同一个动作只记一次：设备重发不产生重复。捎话没有 occurrence，按内容和时间去重。
                 if key in seen and it.get("action") != "message":
                     continue
@@ -173,6 +185,8 @@ class H(BaseHTTPRequestHandler):
                 seen.add(key)
                 added += 1
             save("results.json", rs)
+            if changed:
+                bump(p)
             return self._json({"ok": True, "added": added})
         if path == "/family/status":
             try:
@@ -229,6 +243,19 @@ class H(BaseHTTPRequestHandler):
                 os.remove(fp)
             bump(plan())
             return self._json({"ok": True})
+        if path == "/api/message":
+            try:
+                m = json.loads(raw.decode("utf-8"))
+            except Exception:
+                return self._send(400, '{"error":"bad json"}')
+            text = (m.get("text") or "").strip()
+            if not text:
+                return self._send(400, '{"error":"话不能空"}')
+            p = plan()
+            p["messages"].append({"id": "m%d" % int(time.time() * 1000), "from": (m.get("from") or "孩子").strip(), "text": text, "at": now_text()})
+            p["messages"] = p["messages"][-50:]
+            bump(p)
+            return self._json({"ok": True, "version": p["version"]})
         if path == "/api/settings":
             s = json.loads(raw.decode("utf-8"))
             p = plan()

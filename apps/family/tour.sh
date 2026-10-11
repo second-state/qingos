@@ -118,6 +118,16 @@ waitlog '该量血压了' 200
 shot 09-reminder-2 2
 tap 428 510
 shot 10-snoozed 3
+echo "== 子女捎话：屏上弹出来，点「看到了」"
+curl -s -X POST "$SRV/api/message" -H 'content-type: application/json' -d '{"from":"小明","text":"周五我回来吃饭，别做太多菜"}' > /dev/null
+say '同步一下'
+sleep 5
+shot 11-message 2
+tap 170 510
+sleep 2
+say '同步一下'
+sleep 4
+curl -s "$SRV/api/state" | python3 -c 'import json,sys; m=json.load(sys.stdin)["messages"]; print("  子女端看到：", [(x["text"], x.get("seen_at")) for x in m])'
 echo "== 回传"
 say '同步一下'
 sleep 4

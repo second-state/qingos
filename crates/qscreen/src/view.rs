@@ -599,9 +599,15 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
     let front_needs_you = v.layout.is_some() && v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false);
     if !v.said.is_empty() && !front_needs_you {
-        let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
-        content.push(flat_card("擎", first_sentence(&v.said), rest));
-        content.push(El::Space(0.0, 26.0));
+        if v.layout.is_some() {
+            // 有版面：一行就够，别把版面顶出屏。
+            content.push(El::row(vec![label("擎"), El::Space(16.0, 0.0), El::text(v.said.clone(), TextStyle::new(FS_BODY, ink()).lines(1)).w(Len::Fill(1.0))]).cross(Cross::Center));
+            content.push(El::Space(0.0, 16.0));
+        } else {
+            let rest = v.said[first_sentence(&v.said).len()..].trim_start_matches(['。', '；', '！', '？']).trim();
+            content.push(flat_card("擎", first_sentence(&v.said), rest));
+            content.push(El::Space(0.0, 26.0));
+        }
     }
     // 本地做完的事不说话，屏上留几秒：「灯 → 30%」。
     if let Some((what, _)) = &v.flash {

@@ -75,6 +75,7 @@ waitlog '同步好了' 60
 echo "== 等第一个 tick 把卡钉上（最多一分钟）"
 waitlog 'tick 1' 90
 sleep 2
+tap 194 558
 shot 01-time-first 2
 echo "== 子女端看到设备同步过了"
 curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print("  设备报的版本", s["device"].get("version"), "现在第", s["version"], "版")'

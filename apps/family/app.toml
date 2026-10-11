@@ -63,10 +63,10 @@ name = "农历优先"
 slots = ["photo", "sys:clock", "today", "lunar", "sys:date-full", "contact", "backdrop"]
 template = { photo = 7, shade = "none", over = [
   { row = [
-    { col = [{ slot = 2, look = "plain", scale = 1.1 }, { slot = 5, look = "plain", scale = 0.8 }], w = 2 },
-    { slot = 4, look = "hero", tint = "none", scale = 0.9, color = "accent", w = 3 }
+    { col = [{ slot = 2, look = "plain" }, { slot = 5, look = "plain", scale = 0.8 }], w = 2 },
+    { slot = 4, look = "hero", tint = "none", scale = 0.8, color = "accent", w = 3 }
   ] },
-  { row = [{ slot = 3, rows = 1, w = 3 }, { slot = 1, look = "plain", scale = 0.7, w = 2 }] },
+  { row = [{ slot = 3, rows = 1, w = 3 }, { slot = 1, look = "plain", scale = 0.6, w = 2 }] },
   { row = [
     { slot = 3, look = "button", tint = "accent", color = "accent_ink", label = "今天的事情", scale = 0.8, icon = "list" },
     { slot = 6, look = "button", tint = "#F3E6D4", label = "联系家人", scale = 0.8, icon = "person" }

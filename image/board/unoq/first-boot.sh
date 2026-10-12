@@ -17,7 +17,7 @@ ask() { read -r -p "$1 [回车继续 / Ctrl-C 退出] " _; }
 
 echo "== 0. 包齐不齐"
 for f in Image initramfs.cpio.gz qrb2210-arduino-imola.dtb; do
-  [ -f "$PKG/$f" ] || { echo "缺 $PKG/$f（先拿 CI 的 qing-unoq.zip 解到那，或者 ARCH=arm64 image/build.sh）" >&2; exit 1; }
+  [ -f "$PKG/$f" ] || { echo "缺 $PKG/${f}（先拿 CI 的 qing-unoq.zip 解到那，或者 ARCH=arm64 image/build.sh）" >&2; exit 1; }
 done
 ls -lh "$PKG"/Image "$PKG"/initramfs.cpio.gz "$PKG"/*.dtb | awk '{print "   " $5 "\t" $9}'
 
@@ -25,7 +25,7 @@ echo "== 1. 板子在不在（USB-C 上的 adb）"
 adb wait-for-device
 adb shell true || { echo "adb 连不上。接 USB-C，出厂系统起来之后再试" >&2; exit 1; }
 
-echo "== 2. 出厂的样子，记到 $NOTES（README 里要对的几样）"
+echo "== 2. 出厂的样子，记到 ${NOTES}（README 里要对的几样）"
 mkdir -p "$(dirname "$NOTES")"
 {
   echo "# $(date)"
@@ -73,7 +73,7 @@ if [ -n "$PART" ]; then
   fi
   echo "   把出厂系统的固件拷到状态盘（/var/qing/firmware：Wi‑Fi 的 ath10k、modem、adsp、GPU）。启动项 firmware_class.path 指着它。"
   adb shell "sudo mount /dev/$PART /mnt && sudo mkdir -p /mnt/firmware && sudo cp -r /lib/firmware/qcom /lib/firmware/ath10k /mnt/firmware/ 2>/dev/null; ls /mnt/firmware; sudo umount /mnt"
-  echo "   状态分区好了：/dev/$PART（卷标 qing-state）"
+  echo "   状态分区好了：/dev/${PART}（卷标 qing-state）"
 fi
 
 echo "== 5. 重启，串口菜单里选「擎 qing」"

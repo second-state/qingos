@@ -844,7 +844,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
     }
     if let CardBody::Image { mime, data, caption, .. } = &c.body {
         if let Some(img) = decode_image(mime, data) {
-            let mut col = vec![El::Image { img: Arc::new(img), h: img_h, radius: RADIUS_S, w: Len::Fill(1.0) }];
+            let mut col = vec![El::Image { img, h: img_h, radius: RADIUS_S, w: Len::Fill(1.0) }];
             if let Some(cp) = caption {
                 col.push(El::Space(0.0, 8.0));
                 col.push(El::text(cp.clone(), TextStyle::new(FS_META, ink2()).lines(1)));
@@ -1016,7 +1016,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         El::text(parts.join(" ｜ "), TextStyle::new(FS_CARD_H * k, fg).leading(1.2).lines(1))
                     }
                     CardBody::Image { mime, data, .. } => match decode_image(mime, data) {
-                        Some(img) => El::Image { img: Arc::new(img), h: 220.0 * k, radius: RADIUS, w: Len::Fill(1.0) },
+                        Some(img) => El::Image { img, h: 220.0 * k, radius: RADIUS, w: Len::Fill(1.0) },
                         None => hole(),
                     },
                     CardBody::List { .. } => card_bare(&p.card, &p.when, b),
@@ -1087,7 +1087,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
 fn photo_of(slot: &Slot, v: &View) -> Option<Arc<tiny_skia::Pixmap>> {
     let p = pinned_of(slot, v)?;
     let CardBody::Image { mime, data, .. } = &p.card.body else { return None };
-    decode_image(mime, data).map(Arc::new)
+    decode_image(mime, data)
 }
 
 /// 叠在照片上的一个槽：字用亮色，不带框。清单还是整张卡（条目要能点）。
@@ -1425,7 +1425,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
         CardBody::Image { mime, data, caption, .. } => {
             let mut col = Vec::new();
             match decode_image(mime, data) {
-                Some(img) => col.push(El::Image { img: Arc::new(img), h: 220.0, radius: RADIUS_S, w: Len::Fill(1.0) }),
+                Some(img) => col.push(El::Image { img, h: 220.0, radius: RADIUS_S, w: Len::Fill(1.0) }),
                 None => col.push(El::boxed(Surface::Sink, RADIUS_S, El::text("图看不了", TextStyle::new(FS_META, ink3()))).pad(Edges::all(24.0)).w(Len::Fill(1.0))),
             }
             if let Some(cp) = caption {
@@ -1542,7 +1542,32 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     El::boxed(Surface::Tint(card()), 28.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0))
 }
 
-fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
+/// 解码过的图留着：同一张图每帧都来问，解一次就够（最多留八张，按内容的散列认）。
+fn decode_image(mime: &str, data: &str) -> Option<Arc<tiny_skia::Pixmap>> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    thread_local! {
+        static CACHE: std::cell::RefCell<Vec<(u64, Arc<tiny_skia::Pixmap>)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+    let mut h = DefaultHasher::new();
+    mime.hash(&mut h);
+    data.hash(&mut h);
+    let key = h.finish();
+    if let Some(img) = CACHE.with(|c| c.borrow().iter().find(|(k, _)| *k == key).map(|(_, i)| i.clone())) {
+        return Some(img);
+    }
+    let img = Arc::new(decode_image_raw(mime, data)?);
+    CACHE.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= 8 {
+            c.remove(0);
+        }
+        c.push((key, img.clone()));
+    });
+    Some(img)
+}
+
+fn decode_image_raw(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
     let bytes = base64_decode(data)?;
     if mime.contains("png") {
         return tiny_skia::Pixmap::decode_png(&bytes).ok();

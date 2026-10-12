@@ -84,6 +84,40 @@ fn rrect_sdf(px: f32, py: f32, r: Area, radius: f32) -> f32 {
     (ox * ox + oy * oy).sqrt() + qx.max(qy).min(0.0) - rad
 }
 
+/// 四通道的一遍盒式模糊：横向（`horizontal`）或纵向，半径 `rad`，边上按实际个数平均。
+fn box_pass(src: &[f32], dst: &mut [f32], w: usize, h: usize, rad: usize, horizontal: bool) {
+    let (n_lines, len) = if horizontal { (h, w) } else { (w, h) };
+    let idx = |line: usize, i: usize| if horizontal { (line * w + i) * 4 } else { (i * w + line) * 4 };
+    for line in 0..n_lines {
+        let mut acc = [0.0f32; 4];
+        for i in 0..rad.min(len) {
+            let p = idx(line, i);
+            for c in 0..4 {
+                acc[c] += src[p + c];
+            }
+        }
+        for i in 0..len {
+            if i + rad < len {
+                let p = idx(line, i + rad);
+                for c in 0..4 {
+                    acc[c] += src[p + c];
+                }
+            }
+            if i > rad {
+                let p = idx(line, i - rad - 1);
+                for c in 0..4 {
+                    acc[c] -= src[p + c];
+                }
+            }
+            let n = ((i + rad).min(len - 1) + 1 - i.saturating_sub(rad)) as f32;
+            let p = idx(line, i);
+            for c in 0..4 {
+                dst[p + c] = acc[c] / n;
+            }
+        }
+    }
+}
+
 /// 三遍盒式模糊，近似高斯。alpha 是 size × size。
 fn blur(alpha: &mut [f32], size: usize, sigma: f32) {
     // 三遍盒式模糊的盒宽：w = sqrt(12σ²/3 + 1)。
@@ -425,44 +459,48 @@ impl Canvas {
 
     /// 把已经画好的一块虚掉（浮层底下用）：先缩到四分之一算，再放大贴回去。σ 按原图的像素算。
     pub fn blur_area(&mut self, r: Area, sigma: f32) {
-        let (pw, ph) = (self.pix.width() as i32, self.pix.height() as i32);
-        let x0 = (r.x.floor() as i32).clamp(0, pw);
-        let y0 = (r.y.floor() as i32).clamp(0, ph);
-        let x1 = ((r.x + r.w).ceil() as i32).clamp(0, pw);
-        let y1 = ((r.y + r.h).ceil() as i32).clamp(0, ph);
-        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
+        let x0 = (r.x.floor().max(0.0) as usize).min(pw);
+        let y0 = (r.y.floor().max(0.0) as usize).min(ph);
+        let x1 = ((r.x + r.w).ceil().max(0.0) as usize).min(pw);
+        let y1 = ((r.y + r.h).ceil().max(0.0) as usize).min(ph);
+        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
         if w < 8 || h < 8 || sigma <= 0.0 {
             return;
         }
         const D: usize = 4;
         let (sw, sh) = (w.div_ceil(D), h.div_ceil(D));
-        let src = self.pix.data();
-        let stride = pw as usize * 4;
-        // 缩小：每格取四乘四的平均。
+        let stride = pw * 4;
+        // 缩小：每格取四乘四的平均（边上不满四的格按实际个数）。整数累加，按行切片。
         let mut small = vec![0.0f32; sw * sh * 4];
-        for sy in 0..sh {
-            for sx in 0..sw {
-                let mut acc = [0.0f32; 4];
-                let mut n = 0.0;
+        {
+            let src = self.pix.data();
+            let mut acc = vec![0u32; sw * 4];
+            let mut cnt = vec![0u32; sw];
+            for sy in 0..sh {
+                acc.iter_mut().for_each(|a| *a = 0);
+                cnt.iter_mut().for_each(|c| *c = 0);
                 for dy in 0..D {
                     let y = sy * D + dy;
                     if y >= h {
                         break;
                     }
-                    for dx in 0..D {
-                        let x = sx * D + dx;
-                        if x >= w {
-                            break;
-                        }
-                        let i = (y0 as usize + y) * stride + (x0 as usize + x) * 4;
-                        for c in 0..4 {
-                            acc[c] += src[i + c] as f32;
-                        }
-                        n += 1.0;
+                    let row = &src[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + x1 * 4];
+                    for (x, px) in row.chunks_exact(4).enumerate() {
+                        let sx = x / D;
+                        let a = &mut acc[sx * 4..sx * 4 + 4];
+                        a[0] += px[0] as u32;
+                        a[1] += px[1] as u32;
+                        a[2] += px[2] as u32;
+                        a[3] += px[3] as u32;
+                        cnt[sx] += 1;
                     }
                 }
-                for c in 0..4 {
-                    small[(sy * sw + sx) * 4 + c] = acc[c] / n;
+                for sx in 0..sw {
+                    let n = cnt[sx].max(1) as f32;
+                    for c in 0..4 {
+                        small[(sy * sw + sx) * 4 + c] = acc[sx * 4 + c] as f32 / n;
+                    }
                 }
             }
         }
@@ -471,81 +509,89 @@ impl Canvas {
         let rad = ((bw - 1.0) / 2.0).round().max(1.0) as usize;
         let mut tmp = vec![0.0f32; small.len()];
         for _ in 0..3 {
-            for y in 0..sh {
+            box_pass(&small, &mut tmp, sw, sh, rad, true);
+            box_pass(&tmp, &mut small, sw, sh, rad, false);
+        }
+        // 放大贴回去：自己做双线性插值，直接写像素（tiny-skia 的缩放管线太慢）。
+        let dst = self.pix.data_mut();
+        let sample_pos = |o: usize, n: usize| -> (usize, usize, f32) {
+            let f = ((o as f32 + 0.5) / D as f32 - 0.5).max(0.0);
+            let i0 = (f as usize).min(n - 1);
+            let i1 = (i0 + 1).min(n - 1);
+            (i0, i1, f - i0 as f32)
+        };
+        let xs: Vec<(usize, usize, f32)> = (0..w).map(|x| sample_pos(x, sw)).collect();
+        for y in 0..h {
+            let (y0i, y1i, fy) = sample_pos(y, sh);
+            let r0 = &small[y0i * sw * 4..(y0i + 1) * sw * 4];
+            let r1 = &small[y1i * sw * 4..(y1i + 1) * sw * 4];
+            let out = &mut dst[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + x1 * 4];
+            for (x, px) in out.chunks_exact_mut(4).enumerate() {
+                let (x0i, x1i, fx) = xs[x];
                 for c in 0..4 {
-                    let at = |x: usize| small[(y * sw + x) * 4 + c];
-                    let mut acc: f32 = (0..rad.min(sw)).map(at).sum();
-                    for x in 0..sw {
-                        if x + rad < sw {
-                            acc += at(x + rad);
-                        }
-                        if x > rad {
-                            acc -= at(x - rad - 1);
-                        }
-                        let n = (x + rad).min(sw - 1) + 1 - x.saturating_sub(rad);
-                        tmp[(y * sw + x) * 4 + c] = acc / n as f32;
-                    }
-                }
-            }
-            for x in 0..sw {
-                for c in 0..4 {
-                    let at = |y: usize| tmp[(y * sw + x) * 4 + c];
-                    let mut acc: f32 = (0..rad.min(sh)).map(at).sum();
-                    for y in 0..sh {
-                        if y + rad < sh {
-                            acc += at(y + rad);
-                        }
-                        if y > rad {
-                            acc -= at(y - rad - 1);
-                        }
-                        let n = (y + rad).min(sh - 1) + 1 - y.saturating_sub(rad);
-                        small[(y * sw + x) * 4 + c] = acc / n as f32;
-                    }
+                    let top = r0[x0i * 4 + c] + (r0[x1i * 4 + c] - r0[x0i * 4 + c]) * fx;
+                    let bot = r1[x0i * 4 + c] + (r1[x1i * 4 + c] - r1[x0i * 4 + c]) * fx;
+                    px[c] = (top + (bot - top) * fy + 0.5).clamp(0.0, 255.0) as u8;
                 }
             }
         }
-        let Some(mut sp) = Pixmap::new(sw as u32, sh as u32) else {
-            return;
-        };
-        for (d, v) in sp.data_mut().iter_mut().zip(small.iter()) {
-            *d = v.round().clamp(0.0, 255.0) as u8;
-        }
-        let paint = tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bilinear,
-            blend_mode: tiny_skia::BlendMode::Source,
-            ..Default::default()
-        };
-        let clip = Rect::from_xywh(x0 as f32, y0 as f32, w as f32, h as f32).and_then(|rc| {
-            let mut m = tiny_skia::Mask::new(self.pix.width(), self.pix.height())?;
-            m.fill_path(&PathBuilder::from_rect(rc), FillRule::Winding, false, Transform::identity());
-            Some(m)
-        });
-        self.pix.draw_pixmap(0, 0, sp.as_ref(), &paint, Transform::from_translate(x0 as f32, y0 as f32).pre_scale(D as f32, D as f32), clip.as_ref());
     }
 
-    /// 画一张图，缩放到 r 里，圆角裁切。
+    /// 画一张图，缩放到 r 里，圆角裁切。自己做双线性缩放、直接写像素，只在四个角按圆角算覆盖
+    /// （tiny-skia 的缩放管线在小机器上太慢）。图没有透明。
     pub fn draw_image(&mut self, img: &Pixmap, r: Area, radius: f32) {
-        let Some(path) = rrect_path(r, radius) else {
+        let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
+        let x0 = (r.x.round().max(0.0) as usize).min(pw);
+        let y0 = (r.y.round().max(0.0) as usize).min(ph);
+        let x1 = ((r.x + r.w).round().max(0.0) as usize).min(pw);
+        let y1 = ((r.y + r.h).round().max(0.0) as usize).min(ph);
+        let (w, h) = (x1.saturating_sub(x0), y1.saturating_sub(y0));
+        if w == 0 || h == 0 || img.width() == 0 || img.height() == 0 {
             return;
+        }
+        let (iw, ih) = (img.width() as usize, img.height() as usize);
+        // 盖满：按长的那边缩，居中裁。
+        let s = (r.w / iw as f32).max(r.h / ih as f32);
+        let ox = (iw as f32 * s - r.w) / 2.0;
+        let oy = (ih as f32 * s - r.h) / 2.0;
+        let pos = |o: usize, off: f32, n: usize| -> (usize, usize, f32) {
+            let f = ((o as f32 + 0.5 + off) / s - 0.5).clamp(0.0, (n - 1) as f32);
+            let i0 = f as usize;
+            let i1 = (i0 + 1).min(n - 1);
+            (i0, i1, f - i0 as f32)
         };
-        let mut mask = tiny_skia::Mask::new(self.pix.width(), self.pix.height()).expect("mask");
-        mask.fill_path(&path, FillRule::Winding, true, Transform::identity());
-        let sx = r.w / img.width() as f32;
-        let sy = r.h / img.height() as f32;
-        let s = sx.max(sy);
-        let ox = r.x + (r.w - img.width() as f32 * s) / 2.0;
-        let oy = r.y + (r.h - img.height() as f32 * s) / 2.0;
-        let paint = tiny_skia::PixmapPaint {
-            quality: tiny_skia::FilterQuality::Bilinear,
-            ..Default::default()
-        };
-        self.pix.draw_pixmap(
-            0,
-            0,
-            img.as_ref(),
-            &paint,
-            Transform::from_translate(ox, oy).pre_scale(s, s),
-            Some(&mask),
-        );
+        let xs: Vec<(usize, usize, f32)> = (0..w).map(|x| pos(x, ox, iw)).collect();
+        let src = img.data();
+        let stride = pw * 4;
+        let rad = radius.max(0.0);
+        let rr = Area::new(0.0, 0.0, w as f32, h as f32);
+        let dst = self.pix.data_mut();
+        for y in 0..h {
+            let (sy0, sy1, fy) = pos(y, oy, ih);
+            let r0 = &src[sy0 * iw * 4..(sy0 + 1) * iw * 4];
+            let r1 = &src[sy1 * iw * 4..(sy1 + 1) * iw * 4];
+            let out = &mut dst[(y0 + y) * stride + x0 * 4..(y0 + y) * stride + x1 * 4];
+            let corner_row = (y as f32) < rad || (y as f32) >= h as f32 - rad;
+            for (x, px) in out.chunks_exact_mut(4).enumerate() {
+                let (sx0, sx1, fx) = xs[x];
+                let mut v = [0.0f32; 4];
+                for (c, vc) in v.iter_mut().enumerate() {
+                    let top = r0[sx0 * 4 + c] as f32 + (r0[sx1 * 4 + c] as f32 - r0[sx0 * 4 + c] as f32) * fx;
+                    let bot = r1[sx0 * 4 + c] as f32 + (r1[sx1 * 4 + c] as f32 - r1[sx0 * 4 + c] as f32) * fx;
+                    *vc = top + (bot - top) * fy;
+                }
+                let in_corner = corner_row && ((x as f32) < rad || (x as f32) >= w as f32 - rad);
+                let cov = if in_corner { (0.5 - rrect_sdf(x as f32 + 0.5, y as f32 + 0.5, rr, rad)).clamp(0.0, 1.0) } else { 1.0 };
+                if cov >= 1.0 {
+                    for c in 0..4 {
+                        px[c] = (v[c] + 0.5).clamp(0.0, 255.0) as u8;
+                    }
+                } else if cov > 0.0 {
+                    for c in 0..4 {
+                        px[c] = (px[c] as f32 + (v[c] - px[c] as f32) * cov + 0.5).clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+        }
     }
 }

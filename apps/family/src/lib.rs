@@ -455,8 +455,8 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 continue;
             }
             let from = m["from"].as_str().unwrap_or("孩子");
-            let card = Card::notice("family", format!("{from}说：{text}"))
-                .with_spoken(format!("{from}捎话来：{text}"))
+            let card = Card::text("family", text, format!("{from}捎话来：{text}"))
+                .with_title(format!("{from}捎话"))
                 .with_ref(id.to_string())
                 .with_actions(&[("seen", "看到了")])
                 .urgent();
@@ -632,16 +632,17 @@ fn fire_due() {
         let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
         // 过了点才响的（设备起晚了、刚同步下来）要说明是过了点，不装成准点。
         let (mut text, mut spoken) = if at == hm {
-            (format!("{}，该{}了", who, r.what), format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
+            (format!("该{}了", r.what), format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
         } else {
-            (format!("过了 {}：{}，{}", at, who, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(&at), r.what))
+            (format!("{} 的{}过了点，还没做", at, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(&at), r.what))
         };
         if !r.note.is_empty() {
-            text.push_str(&format!("（{}）", r.note));
+            text.push_str(&format!("\n{}", r.note));
             spoken.push_str(&r.note);
         }
-        let card = Card::notice("family", text)
-            .with_spoken(spoken)
+        // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
+        let card = Card::text("family", text, spoken)
+            .with_title(format!("给{}的提醒", who))
             .with_ref(r.id.clone())
             .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
             .urgent();

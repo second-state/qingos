@@ -423,6 +423,106 @@ impl Canvas {
         }
     }
 
+    /// 把已经画好的一块虚掉（浮层底下用）：先缩到四分之一算，再放大贴回去。σ 按原图的像素算。
+    pub fn blur_area(&mut self, r: Area, sigma: f32) {
+        let (pw, ph) = (self.pix.width() as i32, self.pix.height() as i32);
+        let x0 = (r.x.floor() as i32).clamp(0, pw);
+        let y0 = (r.y.floor() as i32).clamp(0, ph);
+        let x1 = ((r.x + r.w).ceil() as i32).clamp(0, pw);
+        let y1 = ((r.y + r.h).ceil() as i32).clamp(0, ph);
+        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
+        if w < 8 || h < 8 || sigma <= 0.0 {
+            return;
+        }
+        const D: usize = 4;
+        let (sw, sh) = (w.div_ceil(D), h.div_ceil(D));
+        let src = self.pix.data();
+        let stride = pw as usize * 4;
+        // 缩小：每格取四乘四的平均。
+        let mut small = vec![0.0f32; sw * sh * 4];
+        for sy in 0..sh {
+            for sx in 0..sw {
+                let mut acc = [0.0f32; 4];
+                let mut n = 0.0;
+                for dy in 0..D {
+                    let y = sy * D + dy;
+                    if y >= h {
+                        break;
+                    }
+                    for dx in 0..D {
+                        let x = sx * D + dx;
+                        if x >= w {
+                            break;
+                        }
+                        let i = (y0 as usize + y) * stride + (x0 as usize + x) * 4;
+                        for c in 0..4 {
+                            acc[c] += src[i + c] as f32;
+                        }
+                        n += 1.0;
+                    }
+                }
+                for c in 0..4 {
+                    small[(sy * sw + sx) * 4 + c] = acc[c] / n;
+                }
+            }
+        }
+        // 三遍盒式模糊，横一遍竖一遍。
+        let bw = ((12.0 * (sigma / D as f32).powi(2) / 3.0) + 1.0).sqrt();
+        let rad = ((bw - 1.0) / 2.0).round().max(1.0) as usize;
+        let mut tmp = vec![0.0f32; small.len()];
+        for _ in 0..3 {
+            for y in 0..sh {
+                for c in 0..4 {
+                    let at = |x: usize| small[(y * sw + x) * 4 + c];
+                    let mut acc: f32 = (0..rad.min(sw)).map(at).sum();
+                    for x in 0..sw {
+                        if x + rad < sw {
+                            acc += at(x + rad);
+                        }
+                        if x > rad {
+                            acc -= at(x - rad - 1);
+                        }
+                        let n = (x + rad).min(sw - 1) + 1 - x.saturating_sub(rad);
+                        tmp[(y * sw + x) * 4 + c] = acc / n as f32;
+                    }
+                }
+            }
+            for x in 0..sw {
+                for c in 0..4 {
+                    let at = |y: usize| tmp[(y * sw + x) * 4 + c];
+                    let mut acc: f32 = (0..rad.min(sh)).map(at).sum();
+                    for y in 0..sh {
+                        if y + rad < sh {
+                            acc += at(y + rad);
+                        }
+                        if y > rad {
+                            acc -= at(y - rad - 1);
+                        }
+                        let n = (y + rad).min(sh - 1) + 1 - y.saturating_sub(rad);
+                        small[(y * sw + x) * 4 + c] = acc / n as f32;
+                    }
+                }
+            }
+        }
+        let Some(mut sp) = Pixmap::new(sw as u32, sh as u32) else {
+            return;
+        };
+        for (d, v) in sp.data_mut().iter_mut().zip(small.iter()) {
+            *d = v.round().clamp(0.0, 255.0) as u8;
+        }
+        let paint = tiny_skia::PixmapPaint {
+            quality: tiny_skia::FilterQuality::Bilinear,
+            blend_mode: tiny_skia::BlendMode::Source,
+            ..Default::default()
+        };
+        let clip = Rect::from_xywh(x0 as f32, y0 as f32, w as f32, h as f32).and_then(|rc| {
+            let mut m = tiny_skia::Mask::new(self.pix.width(), self.pix.height())?;
+            m.fill_path(&PathBuilder::from_rect(rc), FillRule::Winding, false, Transform::identity());
+            Some(m)
+        });
+        self.pix.draw_pixmap(0, 0, sp.as_ref(), &paint, Transform::from_translate(x0 as f32, y0 as f32).pre_scale(D as f32, D as f32), clip.as_ref());
+    }
+
     /// 画一张图，缩放到 r 里，圆角裁切。
     pub fn draw_image(&mut self, img: &Pixmap, r: Area, radius: f32) {
         let Some(path) = rrect_path(r, radius) else {

@@ -143,6 +143,16 @@ impl Card {
         self
     }
 
+    /// 给文字、清单、键值、图卡加一行标题（通知卡没有标题，不变）。
+    pub fn with_title(mut self, t: impl Into<String>) -> Card {
+        let t = Some(t.into());
+        match &mut self.body {
+            CardBody::Text { title, .. } | CardBody::List { title, .. } | CardBody::Kv { title, .. } | CardBody::Image { title, .. } => *title = t,
+            _ => {}
+        }
+        self
+    }
+
     /// 给这张卡一个记号：动作回来时带着它。
     pub fn with_ref(mut self, r: impl Into<String>) -> Card {
         self.ref_ = Some(r.into());

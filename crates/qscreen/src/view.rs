@@ -7,7 +7,7 @@ use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
 use qui::kit::Key;
 use qui::theme::*;
-use qui::{Cross, Edges, El, Glyph, Len, Surface, TextStyle};
+use qui::{Cross, Edges, El, Glyph, Len, Main, Surface, TextStyle};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -646,14 +646,17 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
         let mut under = layout_el(l, v, b, clock, date, landscape);
         if let (Some(f), Some(under)) = (needs_you, if needs_you.is_some() { under.take() } else { None }) {
-            // 版面还在，卡从底下浮上来盖一部分：上面蒙一层淡墨，卡带厚度。
+            // 版面还在，底下虚掉、蒙一层墨，卡浮在中间。清单卡宽，别的卡占六成宽。
+            let is_list = matches!(f.card.body, CardBody::List { .. });
             let mut sheet = vec![front_big(&f.card, &f.when, b, v.opened)];
             if !v.waiting.is_empty() {
-                sheet.push(El::Space(0.0, 10.0));
-                sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, hi())));
+                sheet.push(El::Space(0.0, 12.0));
+                sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, paper())).center());
             }
-            let over = El::boxed(Surface::Solid(ink().with_alpha(90)), RADIUS, El::col(sheet)).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::End).id(b.id(Act::Nothing));
-            content.push(El::stack(under, over));
+            let sheet = El::col(sheet).w(Len::Fill(if is_list { 1.0 } else { 0.62 }));
+            let mid = if is_list { El::row(vec![sheet]) } else { El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]) };
+            let over = El::boxed(Surface::Solid(ink().with_alpha(110)), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing));
+            content.push(El::stack(under, over).blur(14.0));
             laid = true;
         } else if let Some(el) = under {
             content.push(el);
@@ -1348,57 +1351,72 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     card_frame_icon(glyph, kind, &c.from, when, title.as_deref(), content, actions)
 }
 
-/// 版面上要人的卡：接近整屏的大卡，大字，两个大按钮（远处看得清，走近一按就行）。
+/// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
+/// 中间一行大字说什么，下面两个大按钮各占一半（远处看得清，走近一按就行）。
 fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），卡底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
         return card_el_in(c, when, b, true, true, vec![back]);
     }
-    let mut col = vec![El::row(vec![label(app_name(&c.from)), El::Space(18.0, 0.0), mono(when, FS_META, ink3())]).cross(Cross::Center), El::Space(0.0, 22.0)];
+    // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
+    let head = c.title().filter(|t| !t.is_empty()).unwrap_or_else(|| app_name(&c.from));
+    let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(FS_CARD_H, accent()).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
     match &c.body {
+        CardBody::Text { title: Some(_), body } => {
+            // 第一行大字，后面的行是说明。
+            let (h, note) = body.split_once('\n').unwrap_or((body.as_str(), ""));
+            col.push(El::text(h.to_string(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(3)));
+            if !note.trim().is_empty() {
+                col.push(El::Space(0.0, 14.0));
+                col.push(El::text(note.trim().to_string(), TextStyle::new(FS_CARD_H, ink2()).lines(2)));
+            }
+        }
         CardBody::Kv { title, pairs } => {
             if let Some(t) = title {
-                col.push(El::text(t.clone(), TextStyle::new(44.0, ink()).bold().leading(1.25).lines(2)));
-                col.push(El::Space(0.0, 18.0));
+                col.push(El::text(t.clone(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
+                col.push(El::Space(0.0, 14.0));
             }
             for p in pairs {
                 col.push(El::row(vec![El::text(p.k.clone(), TextStyle::new(FS_BODY, ink2())).w(Len::Px(120.0)), El::text(p.v.clone(), TextStyle::new(FS_CARD_H, ink()).leading(1.3).lines(2)).w(Len::Fill(1.0))]).cross(Cross::Start));
-                col.push(El::Space(0.0, 10.0));
+                col.push(El::Space(0.0, 8.0));
             }
         }
         _ => {
             let (h, body) = gist(c);
-            col.push(El::text(h, TextStyle::new(44.0, ink()).bold().leading(1.25).lines(3)));
+            col.push(El::text(h, TextStyle::new(52.0, ink()).bold().leading(1.2).lines(3)));
             if !body.is_empty() {
-                col.push(El::Space(0.0, 12.0));
+                col.push(El::Space(0.0, 14.0));
                 col.push(El::text(body, TextStyle::new(FS_CARD_H, ink2()).lines(2)));
             }
         }
     }
-    if !c.actions.is_empty() {
-        col.push(El::Space(0.0, 34.0));
-        let mut row = Vec::new();
-        for (i, a) in c.actions.iter().take(3).enumerate() {
-            if i > 0 {
-                row.push(El::Space(26.0, 0.0));
-            }
-            let id = b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() });
-            let surface = if i == 0 { Surface::Accent } else { Surface::Raise };
-            let color = if i == 0 { accent_ink() } else { ink() };
-            row.push(El::boxed(surface, RADIUS, El::text(a.label.clone(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(id));
+    col.push(El::Space(0.0, 34.0));
+    let button = |text: &str, surface: Surface, color: Color, id: u32| {
+        El::boxed(surface, 22.0, El::text(text.to_string(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)).center())
+            .pad(Edges::xy(24.0, 30.0))
+            .w(Len::Fill(1.0))
+            .main(Main::Center)
+            .id(id)
+    };
+    let mut row = Vec::new();
+    for (i, a) in c.actions.iter().take(3).enumerate() {
+        if i > 0 {
+            row.push(El::Space(20.0, 0.0));
         }
-        if opened {
-            // 人自己点开看的：不想动也能回去。到点来的提醒没有这个，不确认就是没确认。
-            row.push(El::Space(26.0, 0.0));
-            row.push(El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(b.id(Act::CloseFront)));
-        }
-        col.push(El::row(row));
-    } else {
-        col.push(El::Space(0.0, 34.0));
-        col.push(El::row(vec![El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 28.0)).id(b.id(Act::CloseFront))]));
+        let id = b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() });
+        let (surface, color) = if i == 0 { (Surface::Tint(green()), accent_ink()) } else { (Surface::Raise, ink()) };
+        row.push(button(&a.label, surface, color, id));
     }
-    El::boxed(Surface::Tint(card()), RADIUS, El::col(col)).pad(Edges::all(44.0)).w(Len::Fill(1.0))
+    if opened || c.actions.is_empty() {
+        // 人自己点开看的：不想动也能回去。到点来的提醒没有这个，不确认就是没确认。
+        if !row.is_empty() {
+            row.push(El::Space(20.0, 0.0));
+        }
+        row.push(button("回主屏", Surface::Raise, ink(), b.id(Act::CloseFront)));
+    }
+    col.push(El::row(row));
+    El::boxed(Surface::Tint(card()), 28.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0))
 }
 
 fn decode_image(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
@@ -2115,7 +2133,7 @@ mod tests {
             vq.no_model = false;
             vq.near_until = None;
             vq.front = Some(Shown {
-                card: Card::notice("family", "小明说：周五我回来吃饭，别做太多菜").with_ref("m1").with_actions(&[("seen", "看到了")]).urgent(),
+                card: Card::text("family", "周五我回来吃饭，别做太多菜", "").with_title("小明捎话").with_ref("m1").with_actions(&[("seen", "看到了")]).urgent(),
                 at: Instant::now(),
                 when: "19:28".into(),
             });
@@ -2133,7 +2151,7 @@ mod tests {
             vq.no_model = false;
             vq.near_until = None;
             vq.front = Some(Shown {
-                card: Card::notice("family", "妈妈，该吃降压药了（饭后，一粒）").with_ref("r1").with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]).urgent(),
+                card: Card::text("family", "该吃降压药了\n饭后，一粒", "").with_title("给妈妈的提醒").with_ref("r1").with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]).urgent(),
                 at: Instant::now(),
                 when: "08:30".into(),
             });

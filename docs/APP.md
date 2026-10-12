@@ -240,7 +240,7 @@ qapp::main!(|app| {
 | `log(text)` | 一行日志，前面带你的名字 |
 | `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
 
-卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
+卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_title()` 标题（要人的大卡上是强调色的一行小字，正文第一行是大字，后面的行是说明），`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
 `ListItem::new("买牛奶").key("milk")` 是能点的条目。`qapp::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。
 状态放 `static Mutex<…>` 里：模块起来之后一直在，直到关机。要跨开机的用 `data_write`。
 

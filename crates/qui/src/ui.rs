@@ -157,6 +157,8 @@ pub struct BoxEl {
     pub shade: PhotoShade,
     /// 垫在下面的一层：先画它，铺满框；再画 child 叠上去。浮层用。
     pub under: Option<Box<El>>,
+    /// 底下那层画完之后虚掉多少（σ，像素）。0 不虚。
+    pub blur: f32,
 }
 
 pub struct TextEl {
@@ -231,6 +233,7 @@ impl El {
             photo: None,
             shade: PhotoShade::Bottom,
             under: None,
+            blur: 0.0,
         })
     }
     /// 一层叠一层：`under` 铺满，`over` 叠在上面贴底。浮层（捎话、提醒）盖在版面上用。
@@ -248,6 +251,7 @@ impl El {
             photo: None,
             shade: PhotoShade::Bottom,
             under: Some(Box::new(under)),
+            blur: 0.0,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -264,6 +268,7 @@ impl El {
             photo: None,
             shade: PhotoShade::Bottom,
             under: None,
+            blur: 0.0,
         })
     }
     /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
@@ -281,6 +286,7 @@ impl El {
             photo: Some(img),
             shade,
             under: None,
+            blur: 0.0,
         })
     }
 
@@ -336,6 +342,13 @@ impl El {
     pub fn id(mut self, id: u32) -> El {
         if let El::Box(b) = &mut self {
             b.id = Some(id);
+        }
+        self
+    }
+    /// 底下那层虚掉（只对 stack 有用）。
+    pub fn blur(mut self, sigma: f32) -> El {
+        if let El::Box(b) = &mut self {
+            b.blur = sigma;
         }
         self
     }
@@ -713,6 +726,9 @@ impl<'a> Frame<'a> {
                 if let Some(u) = &b.under {
                     let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);
                     self.paint(u, area.inset(pad.l, pad.t, pad.r, pad.b));
+                    if b.blur > 0.0 {
+                        self.cv.blur_area(area, b.blur * s);
+                    }
                 }
                 if let Some(c) = &b.child {
                     let pad = Edges::new(b.pad.l * s, b.pad.t * s, b.pad.r * s, b.pad.b * s);

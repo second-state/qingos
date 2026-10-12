@@ -533,10 +533,137 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     };
     // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。长按进设置。
     let full = v.tab == Tab::Home && matches!(v.sys, Sys::None) && ring != RingState::Listening && layout_has_content(v);
-    Tree {
-        el: if full { right } else { screen(left, right, landscape) },
-        actions: b.actions,
+    // 要人的卡（到点提醒、捎话、人点开的清单）盖在整屏上：底下整个虚掉、蒙一层墨。
+    let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
+    let el = if full {
+        match (needs_you, v.front.as_ref()) {
+            (true, Some(f)) => El::stack(right, overlay(v, f, &mut b, clock)).blur(14.0),
+            _ => right,
+        }
+    } else {
+        screen(left, right, landscape)
+    };
+    Tree { el, actions: b.actions }
+}
+
+/// 整屏的浮层：清单是整页（回主屏、标题、日期、条目、底下的按钮），别的卡居中占六成宽。
+fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
+    if matches!(f.card.body, CardBody::List { .. }) {
+        return list_page(&f.card, b, clock);
     }
+    let mut sheet = vec![front_big(&f.card, &f.when, b, v.opened)];
+    if !v.waiting.is_empty() {
+        sheet.push(El::Space(0.0, 12.0));
+        sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, paper())).center());
+    }
+    let sheet = El::col(sheet).w(Len::Fill(0.62));
+    let mid = El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]);
+    El::boxed(Surface::Solid(ink().with_alpha(110)), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing))
+}
+
+/// 条目开头是「08:30  …」这样的钟点：拆出来单独画一列。
+fn split_time(primary: &str) -> (Option<&str>, &str) {
+    let b = primary.as_bytes();
+    let is_hm = b.len() >= 5 && b[0].is_ascii_digit() && b[1].is_ascii_digit() && b[2] == b':' && b[3].is_ascii_digit() && b[4].is_ascii_digit();
+    if is_hm && (b.len() == 5 || b[5] == b' ') {
+        return (Some(&primary[..5]), primary[5..].trim_start());
+    }
+    (None, primary)
+}
+
+/// 条目的「谁」：一个小胶囊，颜色按名字定（同一个名字永远一个色）。
+fn who_chip(s: &str) -> El {
+    let palette = [green(), accent(), ink2()];
+    let color = palette[s.bytes().map(|b| b as usize).sum::<usize>() % palette.len()];
+    El::boxed(Surface::Solid(color.with_alpha(40)), 999.0, El::text(s.to_string(), TextStyle::new(FS_META, color).bold().leading(1.0))).pad(Edges::xy(18.0, 8.0))
+}
+
+fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
+    let mut cells = Vec::new();
+    if let Some(g) = glyph {
+        cells.push(El::boxed(Surface::Solid(color), 999.0, El::Icon { icon: qui::Icon::Glyph(g), d: 18.0, color: accent_ink() }).pad(Edges::all(5.0)));
+        cells.push(El::Space(10.0, 0.0));
+    }
+    cells.push(El::text(text.to_string(), TextStyle::new(FS_BODY, color).bold().leading(1.0)));
+    El::boxed(Surface::Solid(color.with_alpha(36)), 999.0, El::row(cells).w(Len::Fit).cross(Cross::Center)).pad(Edges::xy(18.0, 8.0))
+}
+
+/// 人点开的清单整页画：左上「回主屏」，右上钟，大标题，日期，条目（钟点、谁、什么、状态），底下卡的按钮。
+fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
+    let CardBody::List { title, items } = &c.body else { return El::Space(0.0, 0.0) };
+    let back = El::boxed(
+        Surface::Raise,
+        999.0,
+        El::row(vec![El::Icon { icon: qui::Icon::Glyph(Glyph::Back), d: 30.0, color: ink() }, El::Space(8.0, 0.0), El::text("回主屏", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.0))]).w(Len::Fit).cross(Cross::Center),
+    )
+    .pad(Edges::xy(26.0, 14.0))
+    .id(b.id(Act::CloseFront));
+    let top = El::row(vec![back, El::fill(), El::text(clock.to_string(), TextStyle::new(56.0, ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
+    let head = title.clone().unwrap_or_else(|| app_name(&c.from).to_string());
+    let mut col = vec![
+        top,
+        El::Space(0.0, 10.0),
+        El::text(head, TextStyle::new(60.0, green()).bold().leading(1.1).lines(1)),
+        El::Space(0.0, 4.0),
+        El::text(date_full_now(), TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
+        El::Space(0.0, 20.0),
+    ];
+    const SHOWN: usize = 5;
+    let mut rows = Vec::new();
+    for (n, i) in items.iter().take(SHOWN).enumerate() {
+        let (time, what) = split_time(&i.primary);
+        let mut cells = Vec::new();
+        if let Some(t) = time {
+            cells.push(El::text(t.to_string(), TextStyle::new(40.0, ink()).bold().leading(1.0).nowrap()).w(Len::Px(136.0)));
+        }
+        if let Some(s) = &i.secondary {
+            cells.push(who_chip(s));
+            cells.push(El::Space(22.0, 0.0));
+        }
+        cells.push(El::text(what.to_string(), TextStyle::new(36.0, ink()).bold().leading(1.1).lines(1)).w(Len::Fill(1.0)));
+        if i.done {
+            cells.push(status_tag(Some(Glyph::Check), i.badge.as_deref().unwrap_or("做完了"), green()));
+        } else if let Some(bd) = &i.badge {
+            cells.push(status_tag(Some(Glyph::Clock), bd, accent()));
+        }
+        let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
+        if id.is_some() {
+            cells.push(El::Space(18.0, 0.0));
+            cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color: ink3() });
+        }
+        let mut row = El::boxed(Surface::None, 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::xy(22.0, 14.0)).w(Len::Fill(1.0));
+        if let Some(id) = id {
+            row = row.id(id);
+        }
+        rows.push(row);
+        if n + 1 < items.len().min(SHOWN) {
+            rows.push(El::Divider);
+        }
+    }
+    if rows.is_empty() {
+        rows.push(El::text("空的", TextStyle::new(FS_BODY, ink2())).pad(Edges::all(22.0)));
+    }
+    col.push(El::boxed(Surface::Tint(card()), RADIUS, El::col(rows)).pad(Edges::all(6.0)).w(Len::Fill(1.0)));
+    if items.len() > SHOWN {
+        col.push(El::Space(0.0, 10.0));
+        col.push(El::text(format!("还有 {} 条", items.len() - SHOWN), TextStyle::new(FS_META, ink2())));
+    }
+    col.push(El::vfill());
+    if !c.actions.is_empty() {
+        let mut row = Vec::new();
+        for (i, a) in c.actions.iter().take(3).enumerate() {
+            if i > 0 {
+                row.push(El::Space(20.0, 0.0));
+            }
+            let id = b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() });
+            let (surface, color) = if i == 0 { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
+            let inner = El::row(vec![El::text(a.label.clone(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)), El::Space(14.0, 0.0), El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color }]).w(Len::Fit).cross(Cross::Center);
+            row.push(El::boxed(surface, RADIUS, inner).pad(Edges::xy(24.0, 26.0)).w(Len::Fill(1.0)).main(Main::Center).id(id));
+        }
+        col.push(El::Space(0.0, 16.0));
+        col.push(El::row(row));
+    }
+    El::boxed(Surface::Solid(paper().with_alpha(150)), 0.0, El::col(col)).pad(Edges::new(40.0, 28.0, 40.0, 32.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
 }
 
 /// 卡的一句话：标题和正文。
@@ -651,20 +778,12 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if let Some(l) = &v.layout {
         let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
         let mut under = layout_el(l, v, b, clock, date, landscape);
-        if let (Some(f), Some(under)) = (needs_you, if needs_you.is_some() { under.take() } else { None }) {
-            // 版面还在，底下虚掉、蒙一层墨，卡浮在中间。清单卡宽，别的卡占六成宽。
-            let is_list = matches!(f.card.body, CardBody::List { .. });
-            let mut sheet = vec![front_big(&f.card, &f.when, b, v.opened)];
-            if !v.waiting.is_empty() {
-                sheet.push(El::Space(0.0, 12.0));
-                sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, paper())).center());
-            }
-            let sheet = El::col(sheet).w(Len::Fill(if is_list { 1.0 } else { 0.62 }));
-            let mid = if is_list { El::row(vec![sheet]) } else { El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]) };
-            let over = El::boxed(Surface::Solid(ink().with_alpha(110)), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing));
-            content.push(El::stack(under, over).blur(14.0));
-            laid = true;
-        } else if let Some(el) = under {
+        if needs_you.is_some() && under.is_none() {
+            // 版面空着也得让人把卡点完：浮层照盖。
+            under = Some(El::vfill());
+        }
+        // 要人的卡来了版面也照画：浮层在 build 里盖到整屏上（标题行也一起虚掉）。
+        if let Some(el) = under {
             content.push(el);
             laid = true;
         } else {
@@ -1246,9 +1365,9 @@ fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
     card_el_in(c, when, b, with_actions, false, vec![])
 }
 
-/// 版面里的卡：没有「种类 · app · 时间」那行卡头。
+/// 版面里的卡：没有「种类 · app · 时间」那行卡头，也不画卡的按钮（按钮在点开的整页上）。
 fn card_bare(c: &Card, when: &str, b: &mut B) -> El {
-    card_el_in(c, when, b, true, true, vec![])
+    card_el_in(c, when, b, false, true, vec![])
 }
 
 /// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。
@@ -2026,7 +2145,18 @@ mod tests {
         v.layout = Some(qcore::layout::Layout { name: None, style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
-            card: Card::list("family", "今天（2）", vec![qcore::card::ListItem::new("八点半 吃降压药"), qcore::card::ListItem::new("十点 量血压")], "").with_ref("today").pinned(),
+            card: Card::list(
+                "family",
+                "今天的事情",
+                vec![
+                    qcore::card::ListItem::new("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(),
+                    qcore::card::ListItem::new("20:00  晚间用药").secondary("妈妈").key("b").badge("待提醒"),
+                ],
+                "",
+            )
+            .with_ref("today")
+            .with_actions(&[("notes", "我的备忘"), ("alarms", "我的闹钟")])
+            .pinned(),
             at: Instant::now(),
             when: "09:30".into(),
         });
@@ -2084,7 +2214,7 @@ mod tests {
         // 清单三条，农历优先只画两条。
         if let Some(p) = vp.pinned.iter_mut().find(|p| p.card.ref_.as_deref() == Some("today")) {
             if let CardBody::List { items, .. } = &mut p.card.body {
-                items.push(qcore::card::ListItem::new("十八点 小明来吃饭").badge("备忘"));
+                items.push(qcore::card::ListItem::new("21:00  记得关好门窗").secondary("两人").key("c").badge("备忘"));
             }
         }
         for (i, name) in ["product-clock-hub", "product-photo", "product-lunar"].into_iter().enumerate() {
@@ -2095,8 +2225,8 @@ mod tests {
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            // 时间优先一个按钮；照片优先两个；农历优先两个加「还有 2 条」。
-            assert_eq!(hits.len(), [1, 2, 3][i], "{name}");
+            // 时间优先一个按钮；照片优先两个；农历优先两个加一条能点的加「还有 2 条」。
+            assert_eq!(hits.len(), [1, 2, 4][i], "{name}");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
@@ -2120,7 +2250,8 @@ mod tests {
             let hits = q.render(&tree.el, None);
             let real = |hits: &[qui::Hit], tree: &Tree| hits.iter().filter(|h| tree.actions.iter().any(|(i, a)| *i == h.id && !matches!(a, Act::Nothing))).count();
             assert!(hits.len() >= 2, "蒙层和回主屏");
-            assert_eq!(real(&hits, &tree), 2, "底下版面的按钮也在（被蒙层盖着），加回主屏");
+            // 底下版面的按钮也在（被蒙层盖着）：1；整页上回主屏 1、三条 3、两个按钮 2。
+            assert_eq!(real(&hits, &tree), 7, "版面按钮、回主屏、三条、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }
@@ -2160,7 +2291,7 @@ mod tests {
             });
             let tree = build(&vq, "08:30", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 3, "提醒浮在版面上：蒙层、两个按钮");
+            assert_eq!(hits.len(), 6, "提醒浮在版面上：版面清单的三条、蒙层、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-reminder.png")).unwrap();
             }
@@ -2256,8 +2387,8 @@ mod tests {
             match name {
                 "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
                 "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
-                // 版面占整屏：没有左栏的三个入口；样子数据的清单条目没有 key，所以没有能点的。
-                "home-layout" | "home-layout-stack" | "home-layout-photo" => assert!(hits.is_empty(), "{name} 占整屏，没有入口"),
+                // 版面占整屏：没有左栏的三个入口；能点的只有样子数据清单的三条。
+                "home-layout" | "home-layout-stack" | "home-layout-photo" => assert_eq!(hits.len(), 2, "{name} 占整屏，没有入口，只有两条能点"),
                 _ => assert!(hits.len() >= 3),
             }
             if let Some(dir) = &out {

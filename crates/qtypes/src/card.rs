@@ -64,6 +64,9 @@ pub struct ListItem {
     /// 带 key 的条目能点。点了 app 收到动作 `item`，带这个 key；念出条目也算。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// 做完了的条目：屏上画成打勾的。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
 }
 
 impl ListItem {
@@ -73,7 +76,13 @@ impl ListItem {
             secondary: None,
             badge: None,
             key: None,
+            done: false,
         }
+    }
+    /// 做完了。
+    pub fn done(mut self) -> ListItem {
+        self.done = true;
+        self
     }
     pub fn secondary(mut self, s: impl Into<String>) -> ListItem {
         self.secondary = Some(s.into());

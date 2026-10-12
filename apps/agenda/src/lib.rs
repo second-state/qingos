@@ -100,6 +100,7 @@ fn item(e: &ics::Event) -> ListItem {
         secondary: e.location.clone(),
         badge: e.end.filter(|_| !e.all_day).map(|t| format!("到 {}", t.format("%H:%M"))),
         key: None,
+        done: false,
     }
 }
 

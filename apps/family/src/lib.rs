@@ -149,11 +149,13 @@ fn today_card(s: &State) -> Card {
         .map(|r| {
             let mut it = ListItem::new(format!("{}  {}", r.at, r.what)).secondary(r.who.clone()).key(r.id.clone());
             if is_done_today(r) {
-                it = it.badge("已完成");
+                it = it.badge("已完成").done();
             } else if let Some(sn) = &r.snooze {
                 it = it.badge(format!("推到 {sn}"));
             } else if !r.remind {
                 it = it.badge("备忘");
+            } else {
+                it = it.badge("待提醒");
             }
             it
         })
@@ -167,7 +169,33 @@ fn today_card(s: &State) -> Card {
         let parts: Vec<String> = left.iter().map(|r| format!("{}{}{}", spoken_time(&r.at), r.who, r.what)).collect();
         format!("今天还有{}件：{}。", count_zh(left.len()), parts.join("，"))
     };
-    Card::list("family", format!("今天（{}）", rows.len()), items, spoken).with_ref("today").pinned()
+    Card::list("family", "今天的事情", items, spoken)
+        .with_ref("today")
+        .with_actions(&[("notes", "我的备忘"), ("alarms", "我的闹钟")])
+        .pinned()
+}
+
+/// 备忘（不响的）或闹钟（每天响的）清单：从今天那页的按钮点开。
+fn sub_list(s: &State, notes: bool) -> Card {
+    let mut rows: Vec<&Reminder> = s.reminders.iter().filter(|r| if notes { !r.remind } else { r.remind && r.repeat == "daily" }).collect();
+    rows.sort_by(|a, b| a.at.cmp(&b.at));
+    let items: Vec<ListItem> = rows
+        .iter()
+        .map(|r| {
+            let mut it = ListItem::new(format!("{}  {}", r.at, r.what)).secondary(r.who.clone()).key(r.id.clone());
+            if notes {
+                if let Some(d) = &r.date {
+                    it = it.badge(d.clone());
+                }
+            } else {
+                it = it.badge("每天");
+            }
+            it
+        })
+        .collect();
+    let (title, what) = if notes { ("我的备忘", "备忘") } else { ("我的闹钟", "闹钟") };
+    let spoken = if rows.is_empty() { format!("没有{what}。") } else { format!("{}个{what}。", count_zh(rows.len())) };
+    Card::list("family", title, items, spoken)
 }
 
 /// 今天的提醒里，还没做、还没到点的下一条。
@@ -590,6 +618,11 @@ fn on_event(ev: &Value) {
                 return;
             }
             let Some(id) = ev["card"].as_str() else { return };
+            if key == "notes" || key == "alarms" {
+                // 今天那页底下的两个按钮：备忘（不响的）和闹钟（每天响的）各一张清单。
+                host::push(sub_list(&state(), key == "notes"));
+                return;
+            }
             if key == "seen" {
                 // 看了子女捎来的话：回传，子女端显示「爸妈看到了」。
                 let mut s = state();

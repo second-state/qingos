@@ -69,16 +69,16 @@ echo "== 点「今天的事情」，清单弹出来，再回主屏（先等天�
 sleep 6
 tap 300 700
 shot 01b-today-open 2
-tap 170 680
+tap 125 57
 sleep 1
 echo "== 子女端看到设备同步过了"
 curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print("  设备报的版本", s["device"].get("version"), "现在第", s["version"], "版")'
 echo "== 点「今天的事情」里的一条看详情"
 tap 300 700
 sleep 1
-tap 600 365
+tap 600 265
 shot 02-detail 2
-tap 690 655
+tap 850 573
 sleep 1
 echo "== 长按进设置 → 屏幕，换成照片优先"
 hold 640 400
@@ -111,19 +111,19 @@ echo "== 等到点：提醒盖在版面上"
 waitlog '该吃降压药了' 240
 shot 07-reminder 4
 echo "== 点「已完成」（卡居中：绿按钮在左半）"
-tap 458 545
+tap 458 520
 shot 08-done 3
 echo "== 第二条：稍后提醒"
 waitlog '该量血压了' 200
 shot 09-reminder-2 4
-tap 794 495
+tap 794 520
 shot 10-snoozed 3
 echo "== 子女捎话：屏上弹出来，点「看到了」"
 curl -s -X POST "$SRV/api/message" -H 'content-type: application/json' -d '{"from":"小明","text":"周五我回来吃饭，别做太多菜"}' > /dev/null
 say '同步一下'
 sleep 5
 shot 11-message 4
-tap 626 545
+tap 640 508
 sleep 2
 say '同步一下'
 sleep 4

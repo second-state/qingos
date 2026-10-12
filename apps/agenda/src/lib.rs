@@ -8,6 +8,7 @@
 //! 还有一件不是能力的事：订阅了 `tick`，开会前十分钟推一张卡；卡上有"再提醒我"，点了开始前再推一次。
 //!
 //! 设置项：`QING_CALENDAR_URL`（iCal / ICS 的私密链接）、`QING_AGENDA_REMIND_MIN`（提前几分钟，默认 10）。
+//! 嘴上记的安排（`agenda.add`）存在 app 自己的数据里（local.json），查和提醒时和日历的合在一起；日历本身只读。
 
 mod ics;
 
@@ -34,7 +35,36 @@ fn with_cal<T>(f: impl FnOnce(&mut Calendar) -> T) -> T {
     f(g.get_or_insert_with(Calendar::default))
 }
 
+/// 嘴上记的一个安排。存成 RFC 3339 的时间，带时区。
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+struct LocalEvent {
+    id: String,
+    summary: String,
+    start: String,
+}
+
+fn local_events() -> Vec<LocalEvent> {
+    host::data_read("local.json").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_local(list: &[LocalEvent]) -> Result<()> {
+    host::data_write("local.json", &serde_json::to_vec(list)?)
+}
+
+fn as_ics(l: &LocalEvent) -> Option<ics::Event> {
+    let start = DateTime::parse_from_rfc3339(&l.start).ok()?;
+    Some(ics::Event { start, end: None, all_day: false, summary: l.summary.clone(), location: None })
+}
+
+/// 日历（远端，缓存十五分钟）加上嘴上记的，按时间排。没配日历地址就只有嘴上记的。
 fn refresh(force: bool) -> Result<Vec<ics::Event>> {
+    let mut all = refresh_calendar(force)?;
+    all.extend(local_events().iter().filter_map(as_ics));
+    all.sort_by_key(|e| e.start);
+    Ok(all)
+}
+
+fn refresh_calendar(force: bool) -> Result<Vec<ics::Event>> {
     let now = host::now().0;
     if !force {
         if let Some(ev) = with_cal(|c| match c.fetched {
@@ -44,7 +74,9 @@ fn refresh(force: bool) -> Result<Vec<ics::Event>> {
             return Ok(ev);
         }
     }
-    let url = host::setting("QING_CALENDAR_URL").ok_or_else(|| anyhow!("没配日历地址（QING_CALENDAR_URL）"))?;
+    let Some(url) = host::setting("QING_CALENDAR_URL").filter(|u| !u.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
     let text = host::http_get(url.trim())?;
     let events = ics::parse(&text, host::local_now());
     // 对不上的时候好查：拿到多大的日历、里面几条 VEVENT、几条带重复、展开后眼前两个月有几次。
@@ -168,6 +200,90 @@ fn ev_json(e: &ics::Event) -> Value {
         "summary": e.summary,
         "location": e.location,
     })
+}
+
+// ---- 记一个安排 ----
+
+struct Add;
+
+impl Capability for Add {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "agenda.add",
+            "记一个安排（存在本机，不写进日历）",
+            json!({
+                "type": "object",
+                "properties": {
+                    "what": { "type": "string", "description": "什么事：开会、牙医" },
+                    "day": { "type": "string", "description": "今天 / 明天 / 后天，不写就是今天" },
+                    "hour": { "type": "integer", "description": "几点，0 到 23" },
+                    "minute": { "type": "integer", "description": "几分，不写是 0" }
+                },
+                "required": ["what", "hour"]
+            }),
+        )
+        .risk(Risk::Local)
+        .preview("记安排：{what}")
+        // 「记一个安排：明天十点开会」「加一个安排十点半牙医」。带天的在前：没说天的，词槽是空的对不上，落到后一条。
+        .intent("记 一个 安排 {day:word} {hour:number} 点 {what:text}")
+        .intent("记 一个 安排 {hour:number} 点 {what:text}")
+        .intent("加 一个 安排 {day:word} {hour:number} 点 {what:text}")
+        .intent("加 一个 安排 {hour:number} 点 {what:text}")
+    }
+
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let mut what = args["what"].as_str().map(str::trim).unwrap_or("").to_string();
+        let day = args["day"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("今天").to_string();
+        let mut hour = args["hour"].as_u64().ok_or_else(|| anyhow!("几点"))? as u32;
+        let mut minute = args["minute"].as_u64().unwrap_or(0) as u32;
+        // 「十点半开会」：半落在事情前面。「下午三点」：说了下午、晚上就按 24 小时算。
+        if let Some(rest) = what.strip_prefix('半') {
+            minute = 30;
+            what = rest.trim().to_string();
+        }
+        if (day.contains("下午") || day.contains("晚上")) && hour < 12 {
+            hour += 12;
+        }
+        if what.is_empty() {
+            bail!("什么事");
+        }
+        if hour > 23 || minute > 59 {
+            bail!("时间不对：{hour} 点 {minute} 分");
+        }
+        let day_word = day.trim_start_matches(['下', '午', '晚', '上', '早']).to_string();
+        let now = host::local_now();
+        let date = (now + chrono::Duration::days(day_offset(if day_word.is_empty() { "今天" } else { &day_word }))).date_naive();
+        let start = date
+            .and_hms_opt(hour, minute, 0)
+            .and_then(|t| t.and_local_timezone(*now.offset()).single())
+            .ok_or_else(|| anyhow!("时间不对"))?;
+        let mut list = local_events();
+        // 同一秒记两条也不能同 id：撤销是按 id 去的。
+        let ev = LocalEvent { id: format!("a{}-{}", host::now().0, list.len()), summary: what.clone(), start: start.to_rfc3339() };
+        list.push(ev.clone());
+        list.retain(|e| DateTime::parse_from_rfc3339(&e.start).map(|t| t > now - chrono::Duration::days(1)).unwrap_or(false));
+        save_local(&list)?;
+        let when = if day_word == "明天" || day_word == "后天" { day_word.clone() } else { "今天".to_string() };
+        let spoken = format!("记下了，{when}{}{what}。", spoken_clock(&start));
+        Ok(Outcome::with_card(
+            json!({ "id": ev.id, "summary": what, "start": ev.start }),
+            format!("记了安排：{when} {} {what}", start.format("%H:%M")),
+            Effect::Reversible,
+            Card::kv("agenda", what.clone(), vec![("时间".into(), format!("{when} {}", start.format("%H:%M")))], spoken),
+        ))
+    }
+
+    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
+        let id = result["id"].as_str().ok_or_else(|| anyhow!("没记下是哪条"))?;
+        let mut list = local_events();
+        let before = list.len();
+        list.retain(|e| e.id != id);
+        if list.len() == before {
+            bail!("那条安排已经不在了");
+        }
+        save_local(&list)?;
+        Ok(format!("去掉了安排：{}", result["summary"].as_str().unwrap_or("")))
+    }
 }
 
 // ---- 几点开会 ----
@@ -299,14 +415,15 @@ fn on_tick() {
             Some(l) => format!("{}分钟后{}，在{l}。", spoken::cn_num(left as u64), e.summary),
             None => format!("{}分钟后{}。", spoken::cn_num(left as u64), e.summary),
         };
-        // 卡上两个动作：知道了（没事）、再提醒我（开始前再推一次）。
-        host::push(Card::notice("agenda", body).with_spoken(spoken).with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]));
+        // 卡上两个动作：知道了（没事）、再提醒我（开始前再推一次）。到点的事：人在说话也不攒，现在就放。
+        host::push(Card::notice("agenda", body).with_spoken(spoken).with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]).urgent());
     }
 }
 
 qapp::main!(|app| {
     app.add(List);
     app.add(Find);
+    app.add(Add);
     app.on_event(on_event);
 });
 

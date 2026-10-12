@@ -25,6 +25,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "qapp",
+ "serde",
  "serde_json",
 ]
 

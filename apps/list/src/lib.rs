@@ -74,6 +74,9 @@ impl Capability for Add {
         .intent("清单 加 {item:word}")
         .intent("加 {item:word} 到 清单")
         .intent("记得 买 {item:word}")
+        // 「帮我记一下：买牛奶」：内核记忆有「记一下 {话}」，字面三个字；这两条更长，才抢得过它。
+        .intent("记一下 买 {item:word}")
+        .intent("记住 买 {item:word}")
         .intent("买 {item:word}")
     }
     fn call(&self, args: Value) -> Result<Outcome> {

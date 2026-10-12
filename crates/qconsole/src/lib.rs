@@ -106,9 +106,19 @@ impl Lockout {
 
 impl Console {
     pub async fn start(deps: Deps) -> Result<Arc<Console>> {
-        let listener = TcpListener::bind(&deps.cfg.console.listen)
-            .await
-            .with_context(|| format!("控制台监听不了 {}", deps.cfg.console.listen))?;
+        let listener = match TcpListener::bind(&deps.cfg.console.listen).await {
+            Ok(l) => l,
+            // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                let host = deps.cfg.console.listen.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
+                let l = TcpListener::bind(format!("{host}:0"))
+                    .await
+                    .with_context(|| format!("控制台监听不了 {}，换空端口也不行", deps.cfg.console.listen))?;
+                eprintln!("[console] {} 被占着，改用 {}", deps.cfg.console.listen, l.local_addr()?);
+                l
+            }
+            Err(e) => return Err(e).with_context(|| format!("控制台监听不了 {}", deps.cfg.console.listen)),
+        };
         let addr = listener.local_addr()?.to_string();
         let code = if deps.cfg.console.code.trim().is_empty() {
             random_code()

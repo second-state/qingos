@@ -193,7 +193,8 @@ fn parse_slot(kind: &str, span: &str) -> Option<Value> {
 
 /// 词两头的虚字：“去北京的” → “北京”，“一下天气” → 天气（这里只去头尾）。
 fn trim_fillers(span: &str) -> String {
-    let mut s = span.trim().to_string();
+    // 「记一个安排：明天十点」：冒号后面才是词。
+    let mut s = span.trim().trim_start_matches(['：', ':', '，', ',']).trim().to_string();
     let heads = [
         "一下", "一个", "一份", "一杯", "一点", "帮我", "我", "请", "把", "的",
     ];

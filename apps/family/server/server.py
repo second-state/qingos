@@ -28,9 +28,13 @@ DATA = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "..", "..", ".."
 PHOTOS = os.path.join(DATA, "photos")
 SOUNDS = os.path.join(DATA, "sounds")
 
-# 合成在子女这边做，设备只放文件。现在用 macOS 自带的 `say`（婷婷，中文）；没有就不带声音，设备只出文字。
-# 换别的合成（Edge TTS、云端）只改这一个函数：给文字，出 16 kHz 单声道 16 位的 WAV。
+# 合成在子女这边做，设备只放文件。先用 Edge 浏览器的朗读接口（`uvx edge-tts`，神经网络音色「晓晓」，免费，不要 key；
+# 它不公开，微软常改令牌，断了就退回 macOS 自带的 `say`）；两个都没有就不带声音，设备只出文字。
+# 换别的合成（云端）只改 synth：给文字，出 16 kHz 单声道 16 位的 WAV。
 SAY = shutil.which("say")
+UVX = shutil.which("uvx")
+FFMPEG = shutil.which("ffmpeg")
+VOICE = os.environ.get("FAMILY_VOICE", "zh-CN-XiaoxiaoNeural")
 
 
 def cn_num(n):
@@ -59,22 +63,48 @@ def reminder_spoken(r):
     return s
 
 
+def synth_edge(text, fp):
+    if not UVX or not FFMPEG:
+        return False
+    mp3 = fp + ".mp3"
+    try:
+        subprocess.run([UVX, "edge-tts", "--voice", VOICE, "--text", text, "--write-media", mp3], check=True, timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run([FFMPEG, "-y", "-loglevel", "error", "-i", mp3, "-ar", "16000", "-ac", "1", "-sample_fmt", "s16", fp],
+                       check=True, timeout=60, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return os.path.isfile(fp)
+    except Exception as e:
+        sys.stderr.write("[family-server] Edge 朗读接口合成不了：%s\n" % e)
+        return False
+    finally:
+        if os.path.isfile(mp3):
+            os.remove(mp3)
+
+
+def synth_say(text, fp):
+    if not SAY:
+        return False
+    try:
+        subprocess.run([SAY, "-v", "Tingting", "-o", fp, "--data-format=LEI16@16000", text], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return os.path.isfile(fp)
+    except Exception as e:
+        sys.stderr.write("[family-server] say 合成不了：%s\n" % e)
+        return False
+
+
 def synth(text):
-    """合成一句，返回文件名；合成不了返回 None。同一句只合成一次（名字是文字的散列）。"""
-    if not SAY or not text:
+    """合成一句，返回文件名；合成不了返回 None。同一句同一音色只合成一次（名字是文字和音色的散列）。"""
+    if not text:
         return None
-    name = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16] + ".wav"
+    name = hashlib.sha1((VOICE + "\n" + text).encode("utf-8")).hexdigest()[:16] + ".wav"
     fp = os.path.join(SOUNDS, name)
     if os.path.isfile(fp):
         return name
     os.makedirs(SOUNDS, exist_ok=True)
-    try:
-        subprocess.run([SAY, "-v", "Tingting", "-o", fp, "--data-format=LEI16@16000", text], check=True, timeout=30,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        sys.stderr.write("[family-server] 合成不了：%s\n" % e)
-        return None
-    return name
+    if synth_edge(text, fp) or synth_say(text, fp):
+        return name
+    return None
 
 
 def now_text():

@@ -122,9 +122,9 @@ qcaps 的天气样板订阅 tick 钉 `weather:now` 卡，时间优先放它；�
 `apps/family/tour.sh` 的点击坐标对着现在的位置。设计稿里没做的只剩「全部 / 爸爸 / 妈妈」筛选（app 的词）。
 10-12 中午定了：**合成不是系统的事**（docs/adr/0004 补记）。卡多一个 `sound`（WAV 字节），系统只放：presence 发 `Event::Sound` 再发 `Say`，
 qmcp/audio.rs 存成文件（0644，临时目录，下一句来时删），`say` 带路径给音频进程。app 怎么拿到声音自己定：设备上调自己的语音服务（key 放 `secret` 设置项），
-或者服务端提前合成。family 用后者：`apps/family/server/server.py` 设提醒、捎话时用 macOS `say`（婷婷）合成 16 kHz WAV，`plan.json` 各条带 `sound` 文件名，
+或者服务端提前合成。family 用后者：`apps/family/server/server.py` 设提醒、捎话时合成 16 kHz WAV：先 `uvx edge-tts`（Edge 浏览器的朗读接口，音色晓晓，不要 key，常断），断了退回 macOS `say`（婷婷），`plan.json` 各条带 `sound` 文件名，
 设备同步时按名字下（`fetch_sound`），准点那句带声音；过了点的说法不一样，只有文字。`speak` 角色从模型服务里拿掉；大脑临场说的话没有声音，这台设备上先不管。
-识别（`listen`）先不做：爸妈用触摸和按钮。issue #1 只剩识别。Edge 浏览器的朗读接口查过：不公开，微软用 Sec-MS-GEC 令牌拦，经常 403，只当可选，没做。
+识别（`listen`）先不做：爸妈用触摸和按钮。issue #1 只剩识别。Edge 的朗读接口不公开，微软用 Sec-MS-GEC 令牌拦，经常 403；dragon 听过 say 说难听，换成它。
 巡礼末尾检查 QEMU 录下的 `image/out/said.wav` 有没有声音，剪一段放 family-shots/said.wav。
 顺手修了：人点开的页（今天那页）自己带按钮，原来被当成要人的卡，详情卡排队上不来；现在 `opened` 的前卡不挡新卡（qscreen `View::show`）。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。

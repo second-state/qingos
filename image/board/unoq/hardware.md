@@ -10,7 +10,7 @@
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | 官方推荐 4 GB 版；README 写 2 GB | — | MPU | **待对**：到货看 `free -m`、`lsblk`。状态分区用分区 69 |
 | MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：主线内核 `/dev/ttyMSM1`（GENI uart2），Arduino 内核叫 `/dev/ttyHS1`；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过，真板**待对**串口名 |
-| Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | — | MPU | **没开**，要固件。先用有线网卡 |
+| Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | 内核编了（ath10k SNOC、Q6V5 远程处理器），固件到货从出厂系统拷。连网的用户态（WPA 握手）还没有。先用有线网卡 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
 | UNO 排针 | — | D2 → GND 当静音开关 | MCU | 固件认 |

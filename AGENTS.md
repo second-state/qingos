@@ -142,6 +142,9 @@ QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐�
 10-12 晚：屏的内核配置和设备树写了、编过、QEMU 里照样开机，**没上板验**：kernel.config 加 DRM_MSM 那组（LLCC、OCMEM 默认 m 会拖 DRM_MSM，关了）、
 面板 jadard、控制芯片 gpio-waveshare-dsi、CCI、goodix；设备树 image/board/unoq/qrb2210-arduino-imola-screen.dts（照 Arduino 的 overlay 改，
 get-kernel.sh 现在编 board/unoq 下所有 .dts；install.sh 和 first-boot.sh 都带上它）。到货：启动项 devicetree 换成 -screen.dtb 试。
+Wi‑Fi 的内核部分也编了（CFG80211、MAC80211、ath10k SNOC、Q6V5 PAS 远程处理器、GLINK；RFKILL 默认 m 会拖 CFG80211，开成 y）；
+固件（ath10k 的、modem.mbn）是高通的，first-boot.sh 第 4 步从出厂系统拷到状态盘 /var/qing/firmware，install.sh 的启动项带 `firmware_class.path`。
+**没有连 Wi‑Fi 的用户态**：WPA 握手要自己用 Rust 写（nl80211 + 四次握手）或者带 wpa_supplicant，dragon 还没定；板子先插有线。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

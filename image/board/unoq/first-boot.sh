@@ -38,6 +38,7 @@ mkdir -p "$(dirname "$NOTES")"
   echo "## 显示（屏是微雪 8-DSI-TOUCH-A：看出厂内核怎么认它）"; adb shell 'ls /dev/dri/ 2>/dev/null; ls /sys/class/backlight/ 2>/dev/null; ls /sys/bus/i2c/devices/ 2>/dev/null; dmesg 2>/dev/null | grep -iE "dsi|panel|goodix|gt9|jd9365|backlight|msm" | head -40; ls /boot/efi/dtb/qcom/overlays/ 2>/dev/null; cat /sys/firmware/devicetree/base/model 2>/dev/null; echo'
   echo "## USB"; adb shell 'lsusb 2>/dev/null || ls /sys/bus/usb/devices/'
   echo "## 内核"; adb shell uname -a
+  echo "## 固件（Wi‑Fi、modem、GPU 要的；出厂系统里有就拷）"; adb shell 'ls -la /lib/firmware/qcom/qcm2290/ /lib/firmware/ath10k/WCN3990/hw1.0/ 2>/dev/null; ls /lib/firmware/ath10k/WCN3990/hw1.0/qcm2290 2>/dev/null; ls /lib/firmware/updates 2>/dev/null'
 } | tee -a "$NOTES"
 echo
 echo "   对一下："
@@ -70,6 +71,8 @@ if [ -n "$PART" ]; then
     adb push "$PKG/qing-data.squashfs" /tmp/qing/ >/dev/null
     adb shell "sudo mount /dev/$PART /mnt && sudo cp /tmp/qing/qing-data.squashfs /mnt/ && sudo umount /mnt"
   fi
+  echo "   把出厂系统的固件拷到状态盘（/var/qing/firmware：Wi‑Fi 的 ath10k、modem、adsp、GPU）。启动项 firmware_class.path 指着它。"
+  adb shell "sudo mount /dev/$PART /mnt && sudo mkdir -p /mnt/firmware && sudo cp -r /lib/firmware/qcom /lib/firmware/ath10k /mnt/firmware/ 2>/dev/null; ls /mnt/firmware; sudo umount /mnt"
   echo "   状态分区好了：/dev/$PART（卷标 qing-state）"
 fi
 

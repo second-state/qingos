@@ -45,7 +45,7 @@ title      擎 qing（$SLOT）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
 devicetree /qing/$SLOT/qrb2210-arduino-imola.dtb
-options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT
+options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware
 EOF
 
 if [ "${1:-}" = --default ]; then

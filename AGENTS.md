@@ -138,7 +138,10 @@ QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐�
 7.2 上 `USB_QCOM_EUD` 默认是 m，会把 DWC3_QCOM 拖成 m，kernel.config 里关掉了。arm64 验收在 7.2 上全过。
 旋转做了：`[screen] rotate = 0/90/180/270`（qscreen `Rotation`：画面按转过的宽高排，blit 时一个点一个点转，evdev 坐标转回来；
 内核命令行 `qing.rotate=`，QEMU 里 `QING_ROTATE=90 QING_SCREEN=800x1280 ARCH=arm64 image/run.sh` 验过，截图和点击都对）。
-板子的 qing.toml 里 rotate 先注释着，90 还是 270 上板看。屏的设备树和内核配置（DRM_MSM、CCI、goodix、面板）还没加，等板子到了对出厂系统再写。
+板子的 qing.toml 里 rotate 先注释着，90 还是 270 上板看；设置 → 屏幕里也能选（存 `screen.rotate`，开机 overlay_settings 叠上，重启生效）。
+10-12 晚：屏的内核配置和设备树写了、编过、QEMU 里照样开机，**没上板验**：kernel.config 加 DRM_MSM 那组（LLCC、OCMEM 默认 m 会拖 DRM_MSM，关了）、
+面板 jadard、控制芯片 gpio-waveshare-dsi、CCI、goodix；设备树 image/board/unoq/qrb2210-arduino-imola-screen.dts（照 Arduino 的 overlay 改，
+get-kernel.sh 现在编 board/unoq 下所有 .dts；install.sh 和 first-boot.sh 都带上它）。到货：启动项 devicetree 换成 -screen.dtb 试。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

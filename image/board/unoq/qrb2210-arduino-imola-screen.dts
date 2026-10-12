@@ -1,0 +1,88 @@
+// 板子自己的屏：UNO Q + Media Carrier + 微雪 8-DSI-TOUCH-A（800×1280，JD9365，触摸 GT9271）。
+// 照 Arduino 出厂内核的 overlay（qrb2210-arduino-imola-carrier-media-panel-8in_touch_a-dsi.dtso）改成一份完整设备树，
+// 驱动都是主线 7.2 的。2026-10-12 写，只编过，没上板验过；到货对出厂系统（first-boot.sh 第二步记的）再改。
+// 来龙去脉在 docs/research/unoq-dsi-screen-2026-10-12.md，部件在 hardware.md。
+// 启动项里把 devicetree 换成这份就用屏；换回 qrb2210-arduino-imola.dtb 就是没屏（USB-C 的 DP 还在）。
+#include <dt-bindings/gpio/gpio.h>
+#include "qcom/qrb2210-arduino-imola.dts"
+
+/ {
+	// 屏的三路电由屏上那颗控制芯片（wsgpio，I2C 0x45）的脚控制。
+	panel_avdd: regulator-panel-avdd {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-avdd";
+		gpios = <&wsgpio 0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	panel_iovcc: regulator-panel-iovcc {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-iovcc";
+		gpios = <&wsgpio 4 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	panel_vcc: regulator-panel-vcc {
+		compatible = "regulator-fixed";
+		regulator-name = "panel-vcc";
+		gpios = <&wsgpio 8 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+	};
+};
+
+// 屏的 I2C 走相机子系统的 CCI 第 0 路（载板 DISPLAY 座 20/21 脚，SoC GPIO 22/23），不走 GENI。
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	clock-frequency = <100000>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	wsgpio: gpio@45 {
+		compatible = "waveshare,dsi-touch-gpio";
+		reg = <0x45>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+
+	touch: touchscreen@5d {
+		compatible = "goodix,gt9271";
+		reg = <0x5d>;
+		reset-gpios = <&wsgpio 9 GPIO_ACTIVE_HIGH>;
+		// 载板的 DSI 座没有中断脚：驱动 17 ms 轮询。
+	};
+};
+
+// DSI 只有一路。给屏用，就从 ANX7625（USB-C 的 DP）上摘下来。Arduino 的底座设备树也是这样。
+&anx7625 {
+	/delete-node/ ports;
+};
+
+&mdss_dsi0 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	panel@0 {
+		compatible = "waveshare,8.0-dsi-touch-a", "jadard,jd9365da-h3";
+		reg = <0>;
+		reset-gpios = <&wsgpio 1 GPIO_ACTIVE_LOW>;
+		vccio-supply = <&panel_iovcc>;
+		vdd-supply = <&panel_avdd>;
+		// 背光也是那颗控制芯片管：它注册成一个 backlight 设备。
+		backlight = <&wsgpio>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&mdss_dsi0_out>;
+			};
+		};
+	};
+};
+
+&mdss_dsi0_out {
+	remote-endpoint = <&panel_in>;
+	data-lanes = <0 1 2 3>;
+};

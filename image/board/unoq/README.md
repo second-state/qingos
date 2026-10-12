@@ -151,7 +151,9 @@ ADSP / modem 远程处理器、给 Arduino 工具用的 SPI 口。
 ## 还没做的
 
 - 板子上的语音：音频进程能起来。合成归 app（卡带声音，2026-10-12 定）；识别先不做。
-- 板子自带的屏（微雪 8 寸 DSI）：没开。部件和支持到哪在 [hardware.md](hardware.md)。
+- 板子自带的屏（微雪 8 寸 DSI）：驱动编进去了（主线 7.2 的 jadard + gpio-waveshare-dsi + goodix + CCI），设备树是
+  [qrb2210-arduino-imola-screen.dts](qrb2210-arduino-imola-screen.dts)，只编过没上板验。启动项里 `devicetree` 换成
+  `/qing/a/qrb2210-arduino-imola-screen.dtb` 就用屏。竖的面板横着用：qing.toml `[screen] rotate = 90`（或 270）。部件在 [hardware.md](hardware.md)。
 - 存储持久化：账本现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
 - Wi‑Fi（WCN3988，ath10k）：先用有线。
 - 功耗、OTA。

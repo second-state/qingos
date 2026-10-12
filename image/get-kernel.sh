@@ -52,12 +52,16 @@ if [ "${ARCH:-}" = arm64 ]; then
   make -s -C "$SRC" O="$B" -j"$JOBS" Image "qcom/$DTB"
   cp "$B/arch/arm64/boot/Image" "$OUT/Image"
   cp "$B/arch/arm64/boot/dts/qcom/$DTB" "$OUT/$DTB"
-  # 退路的设备树：USB 硬写成主机（见 board/unoq/qrb2210-arduino-imola-host.dts）。用内核自己的 dtc。
-  HOST_DTS=$HERE/board/unoq/qrb2210-arduino-imola-host.dts
-  cpp -nostdinc -I "$SRC/include" -I "$SRC/arch/arm64/boot/dts" -undef -D__DTS__ -x assembler-with-cpp "$HOST_DTS" \
-    | "$B/scripts/dtc/dtc" -I dts -O dtb -i "$SRC/arch/arm64/boot/dts/qcom" -o "$OUT/qrb2210-arduino-imola-host.dtb" - 2>/dev/null \
-    && echo "   退路设备树：qrb2210-arduino-imola-host.dtb（USB 硬写成主机）" \
-    || echo "   退路设备树没编出来（dtc）"
+  # 擎自己的设备树（board/unoq/*.dts）：-host 是退路（USB 硬写成主机），-screen 带板子自己的屏。用内核自己的 dtc。
+  for dts in "$HERE"/board/unoq/*.dts; do
+    name=$(basename "$dts" .dts)
+    if cpp -nostdinc -I "$SRC/include" -I "$SRC/arch/arm64/boot/dts" -undef -D__DTS__ -x assembler-with-cpp "$dts" \
+      | "$B/scripts/dtc/dtc" -I dts -O dtb -i "$SRC/arch/arm64/boot/dts/qcom" -o "$OUT/$name.dtb" - 2>"$OUT/$name.dtc.log"; then
+      echo "   设备树：$name.dtb"
+    else
+      echo "   设备树 $name 没编出来：" >&2; head -5 "$OUT/$name.dtc.log" >&2; exit 1
+    fi
+  done
   echo "   Image $(du -h "$OUT/Image" | cut -f1)，$DTB $(du -h "$OUT/$DTB" | cut -f1)"
   exit 0
 fi

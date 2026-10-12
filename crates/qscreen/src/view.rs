@@ -145,6 +145,10 @@ pub enum Act {
     BackendDelete(String),
     /// 设置里选版面：None 是通用家；有就是哪个 app 的哪个版面。
     Layout(Option<qcore::layout::LayoutRef>),
+    /// 设置里选屏转几度用。存进设置，重启生效。
+    Rotate(u32),
+    /// 设置页上的「重启」：转向改了要重启才生效。
+    Reboot,
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -190,6 +194,15 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 v.front = Some(next);
             }
         }
+        Act::Rotate(n) => {
+            if let Some(s) = store {
+                if let Err(e) = s.set_setting(crate::SETTING_ROTATE, &n.to_string()) {
+                    eprintln!("[screen] 存转向：{e:#}");
+                }
+            }
+            v.rotate_saved = (n != v.rotate).then_some(n);
+        }
+        Act::Reboot => bus.emit(Event::Reboot),
         Act::Layout(r) => {
             // 存进设置：空串是明确要通用家，盖过镜像和清单的建议；有就存「哪个 app 的哪个版面」，画的时候去清单取。
             if let Some(s) = store {
@@ -1855,6 +1868,20 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     }
     let night = if v.quiet.0.is_empty() || v.quiet.1.is_empty() { "没设。qing.toml 的 [rhythm] 里写 quiet_from / quiet_to".to_string() } else { format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1) };
     rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    // 转向：竖的面板横着用选 90 或 270。存了和现在跑的不一样，就提示重启、给个「重启」。
+    let chosen = v.rotate_saved.unwrap_or(v.rotate);
+    let mut right: Vec<El> = [0u32, 90, 180, 270]
+        .into_iter()
+        .map(|n| if n == chosen { tag(&format!("{n}°"), green()) } else { button_s(b.id(Act::Rotate(n)), format!("{n}°")) })
+        .collect();
+    let note = match v.rotate_saved {
+        Some(n) => {
+            right.push(button_s(b.id(Act::Reboot), "重启"));
+            format!("现在 {}°，存了 {n}°。重启才生效", v.rotate)
+        }
+        None => format!("现在 {}°。面板是竖的、要横着用就选 90 或 270；哪个对，试一下", v.rotate),
+    };
+    rows.push(icon_row(Glyph::Image, title("转向"), Some(meta(note)), right));
     rows
 }
 
@@ -2376,8 +2403,11 @@ mod tests {
         ];
         v.layout = Some(data.layouts[0].3.clone());
         v.quiet = ("22:30".into(), "07:00".into());
+        v.rotate = 90;
+        v.rotate_saved = Some(270);
         v.page = Page::Screen;
         cases.push(("settings-screen", v.clone()));
+        v.rotate_saved = None;
         v.layout = None;
         v.page = Page::Index;
         cases.push(("settings-index", v.clone()));

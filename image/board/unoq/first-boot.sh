@@ -50,7 +50,9 @@ ask "看完了？"
 echo "== 3. 装启动项（不动出厂系统，菜单里多一个「擎 qing」）"
 adb shell mkdir -p /tmp/qing
 adb push "$PKG/Image" "$PKG/initramfs.cpio.gz" "$PKG/qrb2210-arduino-imola.dtb" /tmp/qing/ >/dev/null
-[ -f "$PKG/qrb2210-arduino-imola-host.dtb" ] && adb push "$PKG/qrb2210-arduino-imola-host.dtb" /tmp/qing/ >/dev/null
+for f in qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb; do
+  [ -f "$PKG/$f" ] && adb push "$PKG/$f" /tmp/qing/ >/dev/null
+done
 adb push "$HERE/install.sh" /tmp/qing/ >/dev/null
 adb shell "sudo bash /tmp/qing/install.sh ${1:-}"
 

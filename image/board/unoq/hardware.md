@@ -27,8 +27,8 @@
 | 部件 | 型号 / 参数 | 总线 / 接在哪 | 归谁 | 擎支持到哪 |
 |---|---|---|---|---|
 | 板子本身 | 叠在 UNO Q 上，JMEDIA + JMISC 各 60 针，直通 | — | — | 主板信号都在 |
-| DSI0 | 22 针，**4 lane**，1.8 V | JMEDIA 的 SOC_MIPI_DSI0，直接到 QRB2210 的 DSI | MPU | **没开**。内核 `DRM_MSM` 没编，面板驱动待定（docs/research/unoq-dsi-screen-2026-10-12.md）。屏是 2 lane 的，接 4 lane 口没问题 |
-| 屏的 I2C（触摸、背光控制） | CCI_I2C0 / CCI_I2C1，1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 哪一条给 DSI 口**待对**原理图（框图上看不清）。CCI 在 QRB2210 上是摄像头子系统的 I2C，内核里是 `i2c-qcom-cci`，**没编** |
+| DSI0 | 22 针，**4 lane**，1.8 V | JMEDIA 的 SOC_MIPI_DSI0，直接到 QRB2210 的 DSI | MPU | 驱动编了（DRM_MSM、面板、控制芯片、CCI、goodix），设备树 `-screen.dts` 写了，**只编过没上板验** |
+| 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
 | 屏的供电 | 数据表没写 DSI 口给几伏 | — | — | **待对**：屏要 5 V ≥0.8 A，看 FPC 针脚定义 |
 | CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
 | 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **没开**：主板编解码走 LPASS，内核里 LPASS 没编（README）。接通要做的事不小。先用 USB 声卡 |

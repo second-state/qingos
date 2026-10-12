@@ -58,6 +58,9 @@ pub struct Options {
     pub rotate: u32,
 }
 
+/// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
+pub const SETTING_ROTATE: &str = "screen.rotate";
+
 /// 画面转到面板上：画面是 w×h，面板是 pw×ph（90 / 270 时宽高对调）。`to_panel` 把画面的点换成面板的点，`to_view` 反过来（触摸用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rotation {
@@ -198,6 +201,10 @@ pub(crate) struct View {
     pub night: bool,
     /// 免打扰时段，给设置页看。
     pub quiet: (String, String),
+    /// 屏现在转着几度用（0 / 90 / 180 / 270）。
+    pub rotate: u32,
+    /// 设置里刚存的转向，和现在跑的不一样：重启才生效。
+    pub rotate_saved: Option<u32>,
     /// 上次有人碰屏。
     pub touched: Instant,
     pub info: Vec<(String, String)>,
@@ -250,6 +257,8 @@ impl Default for View {
             opened: false,
             night: false,
             quiet: (String::new(), String::new()),
+            rotate: 0,
+            rotate_saved: None,
             touched: Instant::now(),
             info: Vec::new(),
             pair: None,
@@ -292,6 +301,11 @@ impl Face {
         let mut v = self.view.lock().unwrap();
         v.layout = layout;
         v.quiet = self.quiet.clone();
+        // 设置里存的转向和现在跑的不一样（改了还没重启）：设置页要说明。
+        v.rotate_saved = self.store.lock().unwrap().as_ref()
+            .and_then(|s| s.setting(SETTING_ROTATE).ok().flatten())
+            .and_then(|s| s.parse::<u32>().ok())
+            .filter(|n| *n != v.rotate);
         v.footer = r.footer;
         v.info = r.info;
         v.pair = r.pair;
@@ -344,6 +358,7 @@ impl Face {
             eprintln!("[screen] 没找到中文字体（{}），字会缺", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View::default()));
+        view.lock().unwrap().rotate = rot.degrees;
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
 

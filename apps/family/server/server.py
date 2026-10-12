@@ -8,6 +8,7 @@
 设备那边（apps/family）用的接口：
   GET  /family/plan.json          提醒、照片名单、设置、版本号
   GET  /family/photo/<名字>        一张照片（JPEG 或 PNG）
+  GET  /family/sound/<名字>        一段提前合成的声音（WAV）：提醒、捎话各一段，设备到点放
   POST /family/results            设备回传：[{id, occurrence, action, at, text?}]，同一条重发不重复记
   POST /family/status             设备报告同步到了哪一版：{version, at}
 浏览器那边用的接口：
@@ -19,12 +20,61 @@
   POST /api/photo/delete          {name}
   POST /api/settings              {snooze_minutes, ...}
 """
-import json, os, sys, time, datetime, re
+import json, os, sys, time, datetime, re, hashlib, shutil, subprocess
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = sys.argv[2] if len(sys.argv) > 2 else os.path.join(HERE, "..", "..", "..", "image", "out", "family-server")
 PHOTOS = os.path.join(DATA, "photos")
+SOUNDS = os.path.join(DATA, "sounds")
+
+# 合成在子女这边做，设备只放文件。现在用 macOS 自带的 `say`（婷婷，中文）；没有就不带声音，设备只出文字。
+# 换别的合成（Edge TTS、云端）只改这一个函数：给文字，出 16 kHz 单声道 16 位的 WAV。
+SAY = shutil.which("say")
+
+
+def cn_num(n):
+    d = "零一二三四五六七八九"
+    if n < 10:
+        return d[n]
+    if n == 10:
+        return "十"
+    if n < 20:
+        return "十" + d[n - 10]
+    return d[n // 10] + "十" + (d[n % 10] if n % 10 else "")
+
+
+def spoken_time(hm):
+    h, _, m = hm.partition(":")
+    h, m = int(h or 0), int(m or 0)
+    return "%s点" % cn_num(h) if m == 0 else "%s点%s分" % (cn_num(h), cn_num(m))
+
+
+def reminder_spoken(r):
+    """设备到点念的那句，和 apps/family 的 fire_due 一个样子。"""
+    who = "爸爸妈妈" if r["who"] == "两人" else r["who"]
+    s = "%s，%s了，该%s了。" % (who, spoken_time(r["at"]), r["what"])
+    if r.get("note"):
+        s += r["note"]
+    return s
+
+
+def synth(text):
+    """合成一句，返回文件名；合成不了返回 None。同一句只合成一次（名字是文字的散列）。"""
+    if not SAY or not text:
+        return None
+    name = hashlib.sha1(text.encode("utf-8")).hexdigest()[:16] + ".wav"
+    fp = os.path.join(SOUNDS, name)
+    if os.path.isfile(fp):
+        return name
+    os.makedirs(SOUNDS, exist_ok=True)
+    try:
+        subprocess.run([SAY, "-v", "Tingting", "-o", fp, "--data-format=LEI16@16000", text], check=True, timeout=30,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except Exception as e:
+        sys.stderr.write("[family-server] 合成不了：%s\n" % e)
+        return None
+    return name
 
 
 def now_text():
@@ -84,6 +134,7 @@ def device_plan():
     p = plan()
     # 给爸妈的话：只给没看过的，设备点了「看到了」回传 seen 就算看过。
     msgs = [m for m in p["messages"] if not m.get("seen_at")]
+    # 提醒、捎话各带 sound（文件名），设备按名字下。没合成的那条没有这个字段。
     return {"version": p["version"], "reminders": p["reminders"], "photos": photo_list(), "settings": p["settings"], "messages": msgs}
 
 
@@ -137,6 +188,13 @@ class H(BaseHTTPRequestHandler):
             with open(fp, "rb") as f:
                 ctype = "image/png" if name.lower().endswith(".png") else "image/jpeg"
                 return self._send(200, f.read(), ctype)
+        if path.startswith("/family/sound/"):
+            name = SAFE.sub("_", os.path.basename(path))
+            fp = os.path.join(SOUNDS, name)
+            if not os.path.isfile(fp):
+                return self._send(404, '{"error":"no such sound"}')
+            with open(fp, "rb") as f:
+                return self._send(200, f.read(), "audio/wav")
         if path == "/family/results.json":
             return self._json(results())
         if path == "/api/state":
@@ -217,6 +275,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, '{"error":"要做什么不能空"}')
             if item["repeat"] == "once" and not item["date"]:
                 item["date"] = datetime.date.today().isoformat()
+            if item["remind"]:
+                item["sound"] = synth(reminder_spoken(item))
             p["reminders"] = [x for x in p["reminders"] if x.get("id") != rid] + [item]
             p["reminders"].sort(key=lambda x: (x.get("at") or "", x.get("id") or ""))
             bump(p)
@@ -252,7 +312,9 @@ class H(BaseHTTPRequestHandler):
             if not text:
                 return self._send(400, '{"error":"话不能空"}')
             p = plan()
-            p["messages"].append({"id": "m%d" % int(time.time() * 1000), "from": (m.get("from") or "孩子").strip(), "text": text, "at": now_text()})
+            sender = (m.get("from") or "孩子").strip()
+            p["messages"].append({"id": "m%d" % int(time.time() * 1000), "from": sender, "text": text, "at": now_text(),
+                                  "sound": synth("%s捎话来：%s" % (sender, text))})
             p["messages"] = p["messages"][-50:]
             bump(p)
             return self._json({"ok": True, "version": p["version"]})

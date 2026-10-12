@@ -10,7 +10,7 @@ SHOTS=$OUT/family-shots
 rm -rf "$SHOTS"; mkdir -p "$SHOTS"
 LOG=$OUT/family-tour.log
 FIFO=$OUT/family-tour.fifo
-rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
+rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock" "$OUT/said.wav"; mkfifo "$FIFO"
 DATA=$(mktemp -d)
 PORT=8768
 SRV=http://127.0.0.1:$PORT
@@ -135,6 +135,22 @@ curl -s "$SRV/family/results.json"
 echo
 echo "== 关机"
 say '/quit'
-sleep 2
+sleep 3
+echo "== 音箱放了什么（QEMU 把播放录在 said.wav；提醒和捎话的声音是子女端合成的）"
+python3 - "$OUT/said.wav" "$SHOTS/said.wav" <<'PY'
+import struct, sys, wave
+b = open(sys.argv[1], 'rb').read()[44:]          # QEMU 被杀时头里的长度是 0，自己按 44100 Hz 立体声 16 位读
+n = len(b) // 4 * 4
+s = struct.unpack('<%dh' % (n // 2), b[:n])
+loud = [i for i in range(0, len(s), 2) if abs(s[i]) > 300]
+secs = len(loud) / 44100
+print('  有声音的时间约 %.1f 秒%s' % (secs, '' if secs > 0.5 else '——没响'))
+if loud:
+    a, z = max(0, loud[0] - 44100), min(len(s), loud[-1] + 44100)
+    a -= a % 2; z -= z % 2
+    w = wave.open(sys.argv[2], 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(44100)
+    w.writeframes(struct.pack('<%dh' % (z - a), *s[a:z])); w.close()
+    print('  剪出来放在', sys.argv[2])
+PY
 echo "== 完。图在 $SHOTS/"
 ls "$SHOTS"

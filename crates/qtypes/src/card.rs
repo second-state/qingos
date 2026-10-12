@@ -143,6 +143,17 @@ pub struct Card {
     /// 到点的事（吃药、开会）：免打扰、人在说话也照样放。静音时还是只画不念。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub urgent: bool,
+    /// 念 `spoken` 用的声音文件。app 自己合成（或者它的服务端提前合成），系统只放。没有就只有文字。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<Sound>,
+}
+
+/// 一段声音：WAV 的字节（base64）。合成不是系统的事，谁的卡谁给声音。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Sound {
+    /// 现在只认 `audio/wav`。
+    pub mime: String,
+    pub data: String,
 }
 
 /// 卡上的一个动作。
@@ -158,6 +169,12 @@ impl Card {
     /// 换念出来的话（屏上画的不变）。
     pub fn with_spoken(mut self, s: impl Into<String>) -> Card {
         self.spoken = s.into();
+        self
+    }
+
+    /// 带上 `spoken` 的声音：app 自己合成好的 WAV 字节。系统放它，不合成。
+    pub fn with_sound(mut self, mime: &str, bytes: &[u8]) -> Card {
+        self.sound = Some(Sound { mime: mime.to_string(), data: base64_encode(bytes) });
         self
     }
 
@@ -211,6 +228,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -228,6 +246,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -260,6 +279,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -280,6 +300,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -300,6 +321,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -313,6 +335,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -341,6 +364,7 @@ impl Card {
             ref_: None,
             pin: false,
             urgent: false,
+            sound: None,
         }
     }
 
@@ -468,6 +492,11 @@ mod tests {
         let back: Card = serde_json::from_value(j).unwrap();
         assert_eq!(back, c);
         assert_eq!(back.lines(), vec!["现在：晴 23°"]);
+        // 没带声音就没有这个字段；带了就原样回来。
+        assert!(serde_json::to_value(&c).unwrap().get("sound").is_none());
+        let with = c.with_sound("audio/wav", b"RIFF....");
+        let back: Card = serde_json::from_value(serde_json::to_value(&with).unwrap()).unwrap();
+        assert_eq!(back.sound.as_ref().map(|s| base64_decode(&s.data).unwrap()), Some(b"RIFF....".to_vec()));
     }
 
     #[test]

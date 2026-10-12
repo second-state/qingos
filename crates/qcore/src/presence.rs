@@ -39,7 +39,11 @@ impl Presence {
     /// 一张卡：能力给人看的结果。先发卡，再把它念出来。
     pub fn card(&self, card: crate::card::Card) {
         let spoken = card.spoken.clone();
+        let sound = card.sound.clone();
         self.bus.emit(Event::Card(card));
+        if let Some(s) = sound.filter(|_| !spoken.trim().is_empty()) {
+            self.bus.emit(Event::Sound(s));
+        }
         self.say(spoken);
     }
 

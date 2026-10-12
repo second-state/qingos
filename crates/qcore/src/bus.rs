@@ -74,6 +74,8 @@ pub enum Event {
     Blink(String),
     /// 要说的话。
     Say(String),
+    /// 紧跟着的那句 Say 用这段声音念（卡带了 `sound`）。音频进程收到就存成文件，放。
+    Sound(crate::card::Sound),
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。

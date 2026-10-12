@@ -27,6 +27,9 @@ struct Reminder {
     /// 「稍后提醒」推到几点（HH:MM）。
     #[serde(default)]
     snooze: Option<String>,
+    /// 到点念的声音：服务端提前合成的 WAV 文件名，同步时下下来存着。没有就只有文字。
+    #[serde(default)]
+    sound: Option<String>,
     /// 这个人自己嘴上加的（不是子女设的）。
     #[serde(default)]
     local: bool,
@@ -44,7 +47,7 @@ fn yes() -> bool {
 
 impl Default for Reminder {
     fn default() -> Self {
-        Reminder { id: String::new(), who: String::new(), what: String::new(), at: String::new(), repeat: String::new(), date: None, done: vec![], snooze: None, local: false, remind: true, note: String::new() }
+        Reminder { id: String::new(), who: String::new(), what: String::new(), at: String::new(), repeat: String::new(), date: None, done: vec![], snooze: None, sound: None, local: false, remind: true, note: String::new() }
     }
 }
 fn twenty() -> u32 {
@@ -453,6 +456,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 date: v["date"].as_str().map(str::to_string),
                 done: old.as_ref().map(|o| o.done.clone()).unwrap_or_default(),
                 snooze: old.and_then(|o| o.snooze),
+                sound: v["sound"].as_str().and_then(|n| fetch_sound(&server, n)),
                 local: false,
                 remind: v["remind"].as_bool().unwrap_or(true),
                 note: v["note"].as_str().unwrap_or("").to_string(),
@@ -498,11 +502,14 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 continue;
             }
             let from = m["from"].as_str().unwrap_or("孩子");
-            let card = Card::text("family", text, format!("{from}捎话来：{text}"))
+            let mut card = Card::text("family", text, format!("{from}捎话来：{text}"))
                 .with_title(format!("{from}捎话"))
                 .with_ref(id.to_string())
                 .with_actions(&[("seen", "看到了")])
                 .urgent();
+            if let Some(bytes) = m["sound"].as_str().and_then(|n| fetch_sound(&server, n)).and_then(|k| host::data_read(&k)) {
+                card = card.with_sound("audio/wav", &bytes);
+            }
             host::push(card);
             shown.push(key);
         }
@@ -523,6 +530,19 @@ fn do_sync() -> Result<(usize, usize, usize)> {
 }
 
 /// 存照片用的键：「名字@版本」里的斜杠换掉。
+/// 服务端合成的一段声音：没有就下下来存着，返回存的键。下不来就没有声音，只剩文字。
+fn fetch_sound(server: &str, name: &str) -> Option<String> {
+    let key = format!("sound-{}", name.replace('/', "_"));
+    if host::data_read(&key).is_some() {
+        return Some(key);
+    }
+    let r = host::http("GET", &format!("{server}/family/sound/{name}"), &[], None).ok()?;
+    if !r.ok() || host::data_write(&key, &r.body).is_err() {
+        return None;
+    }
+    Some(key)
+}
+
 fn photo_key(entry: &str) -> String {
     format!("photo-{}", entry.replace('/', "_"))
 }
@@ -689,11 +709,17 @@ fn fire_due() {
             spoken.push_str(&r.note);
         }
         // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
-        let card = Card::text("family", text, spoken)
+        let mut card = Card::text("family", text, spoken)
             .with_title(format!("给{}的提醒", who))
             .with_ref(r.id.clone())
             .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
             .urgent();
+        // 服务端合成的是准点那句。过了点的说法不一样，没有声音，只有文字。
+        if at == hm {
+            if let Some(bytes) = r.sound.as_deref().and_then(host::data_read) {
+                card = card.with_sound("audio/wav", &bytes);
+            }
+        }
         host::push(card);
     }
     if !pushed.is_empty() {

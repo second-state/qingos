@@ -675,8 +675,9 @@ fn chrono_date() -> String {
 
 impl View {
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
+    /// 人自己点开的页（今天那页，带「我的备忘」这类按钮）不算要人的卡：人点了条目，详情要立刻上来。
     pub(crate) fn show(&mut self, shown: Shown) {
-        let busy = self.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false);
+        let busy = self.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) && !self.opened;
         if busy {
             if shown.card.actions.is_empty() {
                 self.stream.push_front(shown);
@@ -787,5 +788,22 @@ mod queue_tests {
         v.retire_front();
         v.show(shown(Card::text("x", "又同步了", "")));
         assert_eq!(v.front.as_ref().unwrap().card.ref_, None);
+    }
+
+    /// 人点开的页自己带按钮（「我的备忘」）：它不是要人的卡。人点了条目，详情卡要立刻顶上来，不排队。
+    #[test]
+    fn opened_page_does_not_block_detail() {
+        let mut v = View::default();
+        let page = Card::list("x", "今天的事情", vec![], "").with_ref("today").with_actions(&[("notes", "我的备忘")]);
+        v.front = Some(shown(page));
+        v.opened = true;
+        let detail = Card::kv("x", "妈妈 · 吃降压药", vec![], "").with_ref("1").with_actions(&[("done", "已完成")]);
+        v.show(shown(detail));
+        assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("1"));
+        assert!(v.waiting.is_empty());
+        // 真要人的卡在前面时还是排队。
+        v.opened = false;
+        v.show(shown(Card::notice("x", "该量血压了").with_ref("2").with_actions(&[("done", "已完成")])));
+        assert_eq!(v.waiting.len(), 1);
     }
 }

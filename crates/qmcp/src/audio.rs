@@ -1,8 +1,9 @@
 //! 音频进程这头：起 `qaudio`，它听到的进总线，总线上要说的话给它。
 //!
 //! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
-//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004）。
-//! 这两个角色还没有后端：现在录音只记一行日志，`say` 只送文字、不带声音。
+//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别是模型服务 `listen` 角色的事（docs/adr/0004），还没有后端：
+//! 现在录音只记一行日志。合成不是系统的事：卡带了 `sound`（app 自己合成的 WAV），这里存成文件，`say` 带路径让它放；
+//! 没带就只送文字。
 
 use anyhow::{anyhow, Context, Result};
 use qcore::config::AudioCfg;
@@ -115,9 +116,31 @@ impl AudioProcess {
             let mut rx = bus.subscribe();
             let stdin = stdin.clone();
             tokio::spawn(async move {
+                // 卡带的声音：Sound 紧跟着 Say 来，存成文件等下一句用。上一句的文件在这时删。
+                let mut pending: Option<std::path::PathBuf> = None;
+                let mut last: Option<std::path::PathBuf> = None;
                 loop {
                     let cmd = match rx.recv().await {
-                        Ok(Event::Say(t)) | Ok(Event::Ask(t)) => json!({ "cmd": "say", "text": t }),
+                        Ok(Event::Sound(s)) => {
+                            match sound_file(&s) {
+                                Ok(p) => pending = Some(p),
+                                Err(e) => eprintln!("[audio] 卡带的声音放不了：{e}"),
+                            }
+                            continue;
+                        }
+                        Ok(Event::Say(t)) | Ok(Event::Ask(t)) => {
+                            if let Some(p) = last.take() {
+                                let _ = std::fs::remove_file(p);
+                            }
+                            match pending.take() {
+                                Some(p) => {
+                                    let cmd = json!({ "cmd": "say", "text": t, "wav": p });
+                                    last = Some(p);
+                                    cmd
+                                }
+                                None => json!({ "cmd": "say", "text": t }),
+                            }
+                        }
                         Ok(Event::Wake(src)) if src == "按键" => json!({ "cmd": "wake" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),
                         Ok(Event::Quit) | Err(RecvError::Closed) => json!({ "cmd": "quit" }),
@@ -140,5 +163,40 @@ impl AudioProcess {
             isolated,
             _child: child_status,
         }))
+    }
+}
+
+/// 卡带的声音写成文件，给音频进程读。它是另一个用户，所以文件谁都能读；放在临时目录，下一句来时删。
+fn sound_file(s: &qcore::card::Sound) -> Result<std::path::PathBuf> {
+    if s.mime != "audio/wav" {
+        anyhow::bail!("只认 audio/wav，这是 {}", s.mime);
+    }
+    let bytes = qcore::card::base64_decode(&s.data).ok_or_else(|| anyhow!("声音数据不是 base64"))?;
+    if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
+        anyhow::bail!("不是 WAV");
+    }
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let path = std::env::temp_dir().join(format!("qing-say-{}-{n}.wav", std::process::id()));
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o644).open(&path)?;
+        std::io::Write::write_all(&mut f, &bytes)?;
+    }
+    Ok(path)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn sound_file_only_takes_wav() {
+        let bad = qcore::card::Sound { mime: "audio/mpeg".into(), data: String::new() };
+        assert!(super::sound_file(&bad).is_err());
+        let mut wav = b"RIFF".to_vec();
+        wav.extend_from_slice(&[0u8; 60]);
+        let ok = qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&wav) };
+        let p = super::sound_file(&ok).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), wav);
+        let _ = std::fs::remove_file(p);
     }
 }

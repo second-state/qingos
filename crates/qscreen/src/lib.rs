@@ -54,6 +54,48 @@ pub struct Options {
     pub layout: Option<qcore::layout::Layout>,
     /// 免打扰时段（qing.toml 的 [rhythm]）：这段时间屏调暗。要人的卡来了、有人碰了屏，亮回来一会儿。
     pub quiet: (String, String),
+    /// 屏转几度用：0 / 90 / 180 / 270。90 和 270 时画面按面板的宽高对调来排。
+    pub rotate: u32,
+}
+
+/// 画面转到面板上：画面是 w×h，面板是 pw×ph（90 / 270 时宽高对调）。`to_panel` 把画面的点换成面板的点，`to_view` 反过来（触摸用）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rotation {
+    pub degrees: u32,
+    /// 画面的宽高。
+    pub w: i32,
+    pub h: i32,
+}
+
+impl Rotation {
+    pub fn new(degrees: u32, panel_w: u32, panel_h: u32) -> Rotation {
+        let degrees = match degrees {
+            90 | 180 | 270 => degrees,
+            _ => 0,
+        };
+        let (w, h) = if degrees == 90 || degrees == 270 { (panel_h, panel_w) } else { (panel_w, panel_h) };
+        Rotation { degrees, w: w as i32, h: h as i32 }
+    }
+
+    /// 画面的点 → 面板的点。90 是顺时针：画面的上边贴到面板的右边。
+    pub fn to_panel(&self, x: i32, y: i32) -> (i32, i32) {
+        match self.degrees {
+            90 => (self.h - 1 - y, x),
+            180 => (self.w - 1 - x, self.h - 1 - y),
+            270 => (y, self.w - 1 - x),
+            _ => (x, y),
+        }
+    }
+
+    /// 面板的点 → 画面的点。
+    pub fn to_view(&self, px: i32, py: i32) -> (i32, i32) {
+        match self.degrees {
+            90 => (py, self.h - 1 - px),
+            180 => (self.w - 1 - px, self.h - 1 - py),
+            270 => (self.w - 1 - py, px),
+            _ => (px, py),
+        }
+    }
 }
 
 /// 开机做完之后才有的东西。
@@ -293,8 +335,10 @@ impl Face {
             qui::theme::set(t);
         }
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
-        let size = (screen.width, screen.height);
-        let mode = screen.mode_name();
+        // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
+        let rot = Rotation::new(opts.rotate, screen.width, screen.height);
+        let size = (rot.w as u32, rot.h as u32);
+        let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
         let mut q = qui::Qui::new(size.0, size.1, &opts.fonts);
         if !q.text.has_fonts() {
             eprintln!("[screen] 没找到中文字体（{}），字会缺", opts.fonts.join(" / "));
@@ -305,7 +349,7 @@ impl Face {
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
-        let touch_devices = input::start(size.0 as i32, size.1 as i32, gtx);
+        let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx);
         view.lock().unwrap().touch = !touch_devices.is_empty();
         if !touch_devices.is_empty() {
             let view = view.clone();
@@ -487,7 +531,7 @@ impl Face {
                                 h.hits = hs;
                                 h.actions = tree.actions;
                             }
-                            blit(&mut screen, q.pixels(), v.night);
+                            blit(&mut screen, q.pixels(), v.night, rot);
                             if let Err(e) = screen.flip() {
                                 eprintln!("[screen] flip：{e:#}");
                             }
@@ -639,10 +683,27 @@ impl Face {
 
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
 /// `dim` 是夜里调暗：每个通道乘 0.3。没有背光可调的屏，这就是调暗。
-fn blit(screen: &mut Screen, rgba: &[u8], dim: bool) {
+/// `rot` 不是 0 时画面一个点一个点转到面板上（一百万个点，几毫秒）。
+fn blit(screen: &mut Screen, rgba: &[u8], dim: bool, rot: Rotation) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
     let k = if dim { 77u16 } else { 255 };
+    if rot.degrees != 0 {
+        let (vw, vh) = (rot.w as usize, rot.h as usize);
+        let m = |c: u8| ((c as u16 * k) >> 8) as u8;
+        for y in 0..vh {
+            let row = &rgba[y * vw * 4..(y + 1) * vw * 4];
+            for (x, s) in row.chunks_exact(4).enumerate() {
+                let (px, py) = rot.to_panel(x as i32, y as i32);
+                let (px, py) = (px as usize, py as usize);
+                if px < w && py < h {
+                    let o = py * pitch + px * 4;
+                    f.bytes[o..o + 4].copy_from_slice(&[m(s[2]), m(s[1]), m(s[0]), 0]);
+                }
+            }
+        }
+        return;
+    }
     for y in 0..h {
         let src = &rgba[y * w * 4..(y + 1) * w * 4];
         let dst = &mut f.bytes[y * pitch..y * pitch + w * 4];
@@ -788,6 +849,27 @@ mod queue_tests {
         v.retire_front();
         v.show(shown(Card::text("x", "又同步了", "")));
         assert_eq!(v.front.as_ref().unwrap().card.ref_, None);
+    }
+
+    /// 竖面板横着用：画面的点转到面板上，再转回来是同一个点；四个角落到该落的地方。
+    #[test]
+    fn rotation_round_trips() {
+        let r = Rotation::new(90, 800, 1280);
+        assert_eq!((r.w, r.h), (1280, 800));
+        assert_eq!(r.to_panel(0, 0), (799, 0));
+        assert_eq!(r.to_panel(1279, 0), (799, 1279));
+        assert_eq!(r.to_panel(0, 799), (0, 0));
+        for &(x, y) in &[(0, 0), (1279, 799), (553, 700), (120, 460)] {
+            let (px, py) = r.to_panel(x, y);
+            assert!((0..800).contains(&px) && (0..1280).contains(&py));
+            assert_eq!(r.to_view(px, py), (x, y));
+        }
+        for d in [180, 270] {
+            let r = Rotation::new(d, 800, 1280);
+            let (px, py) = r.to_panel(100, 200);
+            assert_eq!(r.to_view(px, py), (100, 200));
+        }
+        assert_eq!(Rotation::new(45, 800, 1280).degrees, 0);
     }
 
     /// 人点开的页自己带按钮（「我的备忘」）：它不是要人的卡。人点了条目，详情卡要立刻顶上来，不排队。

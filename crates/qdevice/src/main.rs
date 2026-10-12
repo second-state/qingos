@@ -96,12 +96,15 @@ async fn main() -> Result<()> {
     //   qing.mic=<wav>            用一个文件当麦克风
     //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
+    //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         for kv in cmdline.split_whitespace() {
             if let Some(v) = kv.strip_prefix("qing.mic=") {
                 cfg.audio.wav = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
+                cfg.screen.rotate = v.parse().unwrap_or(0);
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
                 if let Some((k, v)) = v.split_once('=') {
                     for c in &mut cfg.capabilities {
@@ -124,6 +127,7 @@ async fn main() -> Result<()> {
             theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             layout: cfg.screen.layout.clone(),
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
+            rotate: cfg.screen.rotate,
         };
         match qscreen::Face::start(opts, bus.clone()) {
             Ok(f) => Some(f),

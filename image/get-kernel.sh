@@ -8,7 +8,7 @@
 #   QING_KERNEL=ubuntu           偷懒：从 Ubuntu 的内核包里抽一个通用内核（15 MB，几十秒）
 #   KERNEL_VERSION=v6.18         编哪个版本（默认 v6.18）
 #   KERNEL_SRC=<目录>            源码放哪（默认 <输出目录>/linux，没有就从 GitHub 浅克隆）
-#   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-6.18.y，
+#   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-7.2（2026-10-12 从 6.18 换的：这块屏的驱动 7.2 才有），
 #                                配置是 defconfig + qcom.config + prune.config + image/board/unoq/kernel.config，
 #                                产物 <输出目录>/Image 和 qrb2210-arduino-imola.dtb；要 gcc-aarch64-linux-gnu
 #
@@ -31,9 +31,9 @@ if [ "${ARCH:-}" = arm64 ]; then
   # 源码树和 x86 的那份并排放在 image/out 下，不跟着输出目录走（输出目录是 image/out/unoq）。
   SRC=$(realpath -m "${KERNEL_SRC:-$HERE/out/linux-qcom}")
   OUT=$(realpath -m "$OUT")
-  BRANCH=${KERNEL_VERSION:-qcom-6.18.y}
+  BRANCH=${KERNEL_VERSION:-qcom-7.2}
   if [ ! -f "$SRC/Makefile" ]; then
-    echo "   拉源码 qualcomm-linux/kernel $BRANCH（主线 6.18 + 这块板的设备树；浅克隆，约 2 GB）"
+    echo "   拉源码 qualcomm-linux/kernel $BRANCH（主线 + 这块板的设备树；浅克隆，约 2 GB）"
     git clone -q --depth 1 --branch "$BRANCH" https://github.com/qualcomm-linux/kernel "$SRC"
   fi
   export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}

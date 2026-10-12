@@ -133,7 +133,12 @@ qmcp/audio.rs 存成文件（0644，临时目录，下一句来时删），`say`
 验收脚本修了四处 CI 死掉期间漏的：wasm 之后进程清单、问话卡 A 键坐标（横屏 553,700）、假 Claude 认 `flight__search`、板子内核加 `VIRTIO_INPUT`。
 硬件清单在 image/board/unoq/hardware.md（每个部件接在哪、归 MPU 还是 MCU、支持到哪、到货对什么）。
 屏的调研在 docs/research/unoq-dsi-screen-2026-10-12.md：面板驱动主线 7.2 才有（jadard + gpio-waveshare-dsi），6.18 没有；
-QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐标（QEMU 里就能做）。**等 dragon 定**：留 6.18 搬两个驱动，还是换 `qcom-7.2` 分支。
+QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐标。
+10-12 傍晚 dragon 定了：板子内核换 `qualcomm-linux/kernel` 的 **`qcom-7.2`**（屏的驱动在里面；年底新的长期维护版出来再换过去钉住）。
+7.2 上 `USB_QCOM_EUD` 默认是 m，会把 DWC3_QCOM 拖成 m，kernel.config 里关掉了。arm64 验收在 7.2 上全过。
+旋转做了：`[screen] rotate = 0/90/180/270`（qscreen `Rotation`：画面按转过的宽高排，blit 时一个点一个点转，evdev 坐标转回来；
+内核命令行 `qing.rotate=`，QEMU 里 `QING_ROTATE=90 QING_SCREEN=800x1280 ARCH=arm64 image/run.sh` 验过，截图和点击都对）。
+板子的 qing.toml 里 rotate 先注释着，90 还是 270 上板看。屏的设备树和内核配置（DRM_MSM、CCI、goodix、面板）还没加，等板子到了对出厂系统再写。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

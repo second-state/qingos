@@ -42,6 +42,7 @@ enabled = true                       # 小屏：可选的脸。QEMU 里是 virti
 device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
+# rotate = 90                        # 屏转几度用（0 / 90 / 180 / 270）：竖的面板横着用写 90 或 270，画面和触摸都在用户态转
 [screen.theme]                       # 主题：一套颜色，"#rrggbb"，只写要换的。镜像在这里换，app 不能换。这组是家庭时光屏设计给的；去掉这段就是默认的灰纸色
 paper = "#F4F1E9"
 card = "#FFFDF8"

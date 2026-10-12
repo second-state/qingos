@@ -21,7 +21,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: image/out/linux-qcom
-          key: kernel-unoq-qcom-6.18.y-${{ hashFiles('image/board/unoq/kernel.config') }}
+          key: kernel-unoq-qcom-7.2-${{ hashFiles('image/board/unoq/kernel.config') }}
       - run: mkdir -p image/out/unoq && ARCH=arm64 image/build.sh 2>&1 | tee image/out/unoq/build.log
       - name: 升级包的清单（控制台「升级」要它）
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS

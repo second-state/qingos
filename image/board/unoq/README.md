@@ -44,7 +44,7 @@ lsblk
 
    Mac 上不用装交叉工具链：`ARCH=arm64 image/docker/build.sh`，容器是 arm64 的，本机编（`colima start --cpu 8 --memory 8` 之后内核约二十分钟）。
 
-   内核是 [qualcomm-linux/kernel](https://github.com/qualcomm-linux/kernel) 的 `qcom-6.18.y`（主线 6.18 加这块板的设备树
+   内核是 [qualcomm-linux/kernel](https://github.com/qualcomm-linux/kernel) 的 `qcom-7.2`（主线 7.2 加这块板的设备树
    `qrb2210-arduino-imola.dts`），配置 = `defconfig` + `qcom.config` + `prune.config` + [`kernel.config`](kernel.config)：
    板子要的全编进去，不装模块。两核机器编一个多小时。
 

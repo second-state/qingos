@@ -699,6 +699,9 @@ pub struct ScreenCfg {
     pub theme: ThemeCfg,
     /// 镜像 qing.toml 定的版面（docs/adr/0008）。设置里存的优先；这里的优先于 app 清单的建议。
     pub layout: Option<crate::layout::Layout>,
+    /// 屏转几度用：0 / 90 / 180 / 270。竖的面板（800×1280）横着用写 90 或 270，画面和触摸都在用户态转。
+    /// 硬件转不了（QCM2290 没有旋转器），所以在这里转。
+    pub rotate: u32,
 }
 
 /// 主题：一套颜色，"#rrggbb"。空着用默认。镜像在这里换，app 不能换。
@@ -759,6 +762,7 @@ impl Default for ScreenCfg {
             front_secs: 45,
             theme: ThemeCfg::default(),
             layout: None,
+            rotate: 0,
         }
     }
 }

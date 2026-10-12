@@ -65,6 +65,8 @@ fi
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE$SLOT"
 for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_SCREEN_DEBUG:-}" ] && APPEND="$APPEND qing.screen_debug"
+# 竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280（面板是竖的，画面转过来）。
+[ -n "${QING_ROTATE:-}" ] && APPEND="$APPEND qing.rotate=$QING_ROTATE"
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
 # romfile= 是不要网卡的 PXE ROM（我们不从网络启动；runner 上 aarch64 找不到 efi-virtio.rom 会直接起不来）。

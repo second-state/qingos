@@ -271,7 +271,7 @@ demo.txt         四件事脚本
 - **M2.8**（完成）：多 agent。`[[agent]]` 装一个有身份、规矩和能力清单的 agent，守门人按清单拦，权限按名字各记各的。
 - **M2.9**（完成）：小屏。可选的脸（Cargo 特性 + 配置），DRM dumb buffer 直接画，QEMU 里 virtio-gpu 截图验。
 - **M2.10**（完成）：升级。两个槽，写另一个、三次机会、起来 20 秒算成功、崩了自动退回；QEMU 里 FAT 替身验过。
-- **M3**（准备好了，等板子）：上板。内核（qualcomm-linux 6.18 + 这块板的设备树）在 QEMU virt 里起来了，
+- **M3**（准备好了，等板子）：上板。内核（qualcomm-linux 7.2 + 这块板的设备树）在 QEMU virt 里起来了，
   CI 出完整的包，`install.sh` 往出厂 ESP 加启动项不刷机，MCU 固件写好了；
   上板要看的一张表在 `image/board/unoq/README.md`。带不起来就修内核，不退回出厂系统。
 - **M4**：板子上的屏（msm drm + anx7625）、Wi‑Fi（ath10k + 固件 + iwd）、加密状态盘、ESP32 眼睛、功耗。

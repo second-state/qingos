@@ -4,6 +4,7 @@
 //! - [`dhcp`]：DHCP 客户端，发现 → 要 → 拿到地址、网关、DNS
 //! - [`dns`]：最小的 DNS 解析，查 A 记录
 //! - [`sntp`]：时间同步，联网之后把系统时钟拨准
+//! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
@@ -18,6 +19,8 @@ pub mod sntp;
 pub mod ifconfig;
 #[cfg(target_os = "linux")]
 pub mod mdns;
+#[cfg(target_os = "linux")]
+pub mod wifi;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
     pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
@@ -66,17 +69,41 @@ pub fn current() -> Option<NetInfo> {
     STATE.read().unwrap().clone()
 }
 
-/// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
-#[cfg(not(target_os = "linux"))]
-pub async fn bring_up(_timeout: Duration) -> Result<NetInfo> {
-    Err(anyhow!("底座的联网只在 Linux 上；这里走系统的网络"))
+/// 连哪个 Wi‑Fi（名字和口令）。None 就只用有线。
+#[derive(Clone)]
+pub struct WifiCfg {
+    pub ssid: String,
+    pub psk: String,
 }
 
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
+#[cfg(not(target_os = "linux"))]
+pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
+    Err(anyhow!("底座的联网只在 Linux 上；这里走系统的网络"))
+}
+
+/// 把网卡配好：给了 Wi‑Fi 就先连热点（纯 Rust 的 WPA2 握手），再 DHCP；没给或者没无线网卡就用第一块有线的。
+/// 整个过程最多等 `timeout`。
 #[cfg(target_os = "linux")]
-pub async fn bring_up(timeout: Duration) -> Result<NetInfo> {
-    let ifname = ifconfig::first_interface()?;
+pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
     ifconfig::up("lo").ok();
+    let started = std::time::Instant::now();
+    let ifname = match (wifi, wifi::first_wireless()) {
+        (Some(w), Some(wl)) => {
+            ifconfig::up(&wl)?;
+            let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
+            // 连热点是同步的 socket 活，别占住 tokio 的线程。
+            let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout)).await??;
+            eprintln!("[wifi] 连上 {}（{} dBm）", link.ifname, link.signal_dbm);
+            link.ifname
+        }
+        (Some(_), None) => {
+            eprintln!("[wifi] 配了 Wi‑Fi，可没有无线网卡；用有线");
+            ifconfig::first_interface()?
+        }
+        (None, _) => ifconfig::first_interface()?,
+    };
+    let timeout = timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(5));
     ifconfig::up(&ifname)?;
     let mac = ifconfig::hwaddr(&ifname)?;
 

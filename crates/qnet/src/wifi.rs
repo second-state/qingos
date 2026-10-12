@@ -1,0 +1,1099 @@
+//! Wi‑Fi：连一个 WPA2‑PSK 的热点，纯 Rust，不带 wpa_supplicant。
+//!
+//! 三层：
+//! - `nl`：netlink 的封包和 nl80211 的几条命令（找网卡、扫描、连接、装钥匙、放行）。
+//! - `wpa`：WPA2 的算法（PBKDF2 算 PMK、PRF 算 PTK、HMAC‑SHA1 做 MIC、AES 解钥匙）和 EAPOL‑Key 帧。
+//! - [`connect`]：扫描 → 连接 → 四次握手 → 装钥匙 → 放行。之后 DHCP 照旧。
+//!
+//! 只做 WPA2‑PSK（家里的路由器都是）。WPA3、企业认证、WEP 不做。
+//! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（7.2）。
+
+use anyhow::{anyhow, bail, Context, Result};
+use std::time::{Duration, Instant};
+
+/// 连哪个热点。
+#[derive(Clone)]
+pub struct WifiCfg {
+    pub ssid: String,
+    /// 口令（8 到 63 个字符）。
+    pub psk: String,
+}
+
+/// /sys/class/net 里第一块无线网卡（有 wireless 目录的）。真网卡在前；内核的模拟网卡（mac80211_hwsim，
+/// QEMU 里验握手用的）只有没真的时才用。
+pub fn first_wireless() -> Option<String> {
+    let mut names: Vec<(bool, String)> = std::fs::read_dir("/sys/class/net")
+        .ok()?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
+        .map(|n| {
+            let dev = std::fs::canonicalize(format!("/sys/class/net/{n}/device")).map(|p| p.to_string_lossy().to_string()).unwrap_or_default();
+            (dev.contains("mac80211_hwsim"), n)
+        })
+        .collect();
+    names.sort();
+    names.into_iter().next().map(|(_, n)| n)
+}
+
+fn ifindex(ifname: &str) -> Result<u32> {
+    let s = std::fs::read_to_string(format!("/sys/class/net/{ifname}/ifindex"))?;
+    Ok(s.trim().parse()?)
+}
+
+/// 连上之后知道的事。
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub ifname: String,
+    pub bssid: [u8; 6],
+    pub freq: u32,
+    pub signal_dbm: i32,
+}
+
+/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+    if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
+        bail!("Wi‑Fi 口令要 8 到 63 个字符");
+    }
+    let deadline = Instant::now() + timeout;
+    let idx = ifindex(ifname)?;
+    let own = crate::ifconfig::hwaddr(ifname)?;
+    let mut s = nl::Nl80211::open()?;
+
+    // 1. 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
+    let bss = loop {
+        if let Err(e) = s.trigger_scan(idx, &cfg.ssid) {
+            // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
+            eprintln!("[wifi] {e:#}，等一下再扫");
+            std::thread::sleep(Duration::from_secs(2));
+            if Instant::now() + Duration::from_secs(3) >= deadline {
+                return Err(e);
+            }
+            continue;
+        }
+        let done = s.wait_scan_done(idx, deadline)?;
+        let found = if done { s.scan_results(idx)?.into_iter().filter(|b| b.ssid == cfg.ssid).max_by_key(|b| b.signal_mbm) } else { None };
+        match found {
+            Some(b) => break b,
+            None if Instant::now() + Duration::from_secs(3) < deadline => {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            None => bail!("扫不到热点「{}」", cfg.ssid),
+        }
+    };
+    if !bss.rsn_ccmp_psk {
+        bail!("热点「{}」不是 WPA2‑PSK（CCMP），不会连", cfg.ssid);
+    }
+    eprintln!("[wifi] 扫到 {}：{} dBm，{} MHz", cfg.ssid, bss.signal_mbm / 100, bss.freq);
+
+    // 2. 连接：内核管认证和关联；钥匙由我们握手之后装，所以 802.1X 的门先关着。
+    let eapol = wpa::Eapol::open(idx)?;
+    s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
+    s.wait_connected(idx, deadline)?;
+    eprintln!("[wifi] 关联上了，开始握手");
+
+    // 3. 四次握手。
+    let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
+    let keys = wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline)?;
+
+    // 4. 装钥匙，放行。
+    s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
+    s.new_key_group(idx, keys.gtk_idx, &keys.gtk, &keys.gtk_rsc)?;
+    s.set_default_key(idx, keys.gtk_idx)?;
+    s.set_authorized(idx, &bss.bssid)?;
+    eprintln!("[wifi] 握手好了，钥匙装上了");
+    Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
+}
+
+// ---------------------------------------------------------------------------
+// netlink / nl80211
+// ---------------------------------------------------------------------------
+
+pub mod nl {
+    use super::*;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+
+    const NETLINK_GENERIC: i32 = 16;
+    const GENL_ID_CTRL: u16 = 0x10;
+    const CTRL_CMD_GETFAMILY: u8 = 3;
+    const CTRL_ATTR_FAMILY_ID: u16 = 1;
+    const CTRL_ATTR_FAMILY_NAME: u16 = 2;
+    const CTRL_ATTR_MCAST_GROUPS: u16 = 7;
+    const CTRL_ATTR_MCAST_GRP_NAME: u16 = 1;
+    const CTRL_ATTR_MCAST_GRP_ID: u16 = 2;
+    const NLM_F_REQUEST: u16 = 1;
+    const NLM_F_ACK: u16 = 4;
+    const NLM_F_DUMP: u16 = 0x300;
+    const NLMSG_ERROR: u16 = 2;
+    const NLMSG_DONE: u16 = 3;
+    const NLA_F_NESTED: u16 = 0x8000;
+    const SOL_NETLINK: i32 = 270;
+    const NETLINK_ADD_MEMBERSHIP: i32 = 1;
+
+    // nl80211 的命令和属性（include/uapi/linux/nl80211.h）。
+    pub const CMD_SET_KEY: u8 = 10;
+    pub const CMD_NEW_KEY: u8 = 11;
+    pub const CMD_SET_STATION: u8 = 18;
+    pub const CMD_GET_SCAN: u8 = 32;
+    pub const CMD_TRIGGER_SCAN: u8 = 33;
+    pub const CMD_NEW_SCAN_RESULTS: u8 = 34;
+    pub const CMD_SCAN_ABORTED: u8 = 35;
+    pub const CMD_CONNECT: u8 = 46;
+    pub const CMD_DISCONNECT: u8 = 48;
+    const ATTR_IFINDEX: u16 = 3;
+    const ATTR_MAC: u16 = 6;
+    const ATTR_KEY_DATA: u16 = 7;
+    const ATTR_KEY_IDX: u16 = 8;
+    const ATTR_KEY_CIPHER: u16 = 9;
+    const ATTR_KEY_SEQ: u16 = 10;
+    const ATTR_KEY_DEFAULT: u16 = 11;
+    const ATTR_STA_FLAGS2: u16 = 67;
+    const ATTR_WIPHY_FREQ: u16 = 38;
+    const ATTR_IE: u16 = 42;
+    const ATTR_SCAN_SSIDS: u16 = 45;
+    const ATTR_BSS: u16 = 47;
+    const ATTR_SSID: u16 = 52;
+    const ATTR_AUTH_TYPE: u16 = 53;
+    const ATTR_CONTROL_PORT: u16 = 68;
+    const ATTR_PRIVACY: u16 = 70;
+    const ATTR_STATUS_CODE: u16 = 72;
+    const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
+    const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
+    const ATTR_WPA_VERSIONS: u16 = 75;
+    const ATTR_AKM_SUITES: u16 = 76;
+    const ATTR_CONTROL_PORT_ETHERTYPE: u16 = 102;
+    const ATTR_CONTROL_PORT_NO_ENCRYPT: u16 = 103;
+    const BSS_BSSID: u16 = 1;
+    const BSS_FREQUENCY: u16 = 2;
+    const BSS_INFORMATION_ELEMENTS: u16 = 6;
+    const BSS_SIGNAL_MBM: u16 = 7;
+    const AUTHTYPE_OPEN_SYSTEM: u32 = 0;
+    const WPA_VERSION_2: u32 = 1 << 1;
+    const STA_FLAG_AUTHORIZED: u32 = 1;
+    /// CCMP 和 PSK 的套件号（00‑0F‑AC:4、00‑0F‑AC:2），nl80211 要主机序的 u32。
+    pub const CIPHER_CCMP: u32 = 0x000F_AC04;
+    pub const AKM_PSK: u32 = 0x000F_AC02;
+    const ETH_P_PAE: u32 = 0x888E;
+
+    /// 我们给热点看的 RSN 信息元素：WPA2，组播 CCMP，单播 CCMP，认证 PSK。
+    pub const RSN_IE: [u8; 22] = [
+        0x30, 0x14, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x04, 0x01, 0x00, 0x00, 0x0F, 0xAC, 0x02, 0x00, 0x00,
+    ];
+
+    /// 一条 netlink 消息，边拼边算长度。
+    pub struct Msg {
+        buf: Vec<u8>,
+    }
+
+    impl Msg {
+        pub fn new(family: u16, flags: u16, seq: u32, cmd: u8) -> Msg {
+            let mut buf = Vec::with_capacity(256);
+            buf.extend_from_slice(&0u32.to_ne_bytes()); // 长度，最后填
+            buf.extend_from_slice(&family.to_ne_bytes());
+            buf.extend_from_slice(&(NLM_F_REQUEST | flags).to_ne_bytes());
+            buf.extend_from_slice(&seq.to_ne_bytes());
+            buf.extend_from_slice(&0u32.to_ne_bytes()); // pid：内核填
+            buf.extend_from_slice(&[cmd, 1, 0, 0]); // genlmsghdr：cmd、version、reserved
+            Msg { buf }
+        }
+        pub fn attr(&mut self, ty: u16, data: &[u8]) -> &mut Msg {
+            let len = 4 + data.len();
+            self.buf.extend_from_slice(&(len as u16).to_ne_bytes());
+            self.buf.extend_from_slice(&ty.to_ne_bytes());
+            self.buf.extend_from_slice(data);
+            while !self.buf.len().is_multiple_of(4) {
+                self.buf.push(0);
+            }
+            self
+        }
+        pub fn u32(&mut self, ty: u16, v: u32) -> &mut Msg {
+            self.attr(ty, &v.to_ne_bytes())
+        }
+        pub fn u8(&mut self, ty: u16, v: u8) -> &mut Msg {
+            self.attr(ty, &[v])
+        }
+        pub fn flag(&mut self, ty: u16) -> &mut Msg {
+            self.attr(ty, &[])
+        }
+        /// 嵌套：里面的每一项是 (类型, 数据)。
+        pub fn nested(&mut self, ty: u16, items: &[(u16, &[u8])]) -> &mut Msg {
+            let mut inner = Vec::new();
+            for (t, d) in items {
+                inner.extend_from_slice(&((4 + d.len()) as u16).to_ne_bytes());
+                inner.extend_from_slice(&t.to_ne_bytes());
+                inner.extend_from_slice(d);
+                while !inner.len().is_multiple_of(4) {
+                    inner.push(0);
+                }
+            }
+            self.attr(ty | NLA_F_NESTED, &inner)
+        }
+        fn finish(mut self) -> Vec<u8> {
+            let len = self.buf.len() as u32;
+            self.buf[..4].copy_from_slice(&len.to_ne_bytes());
+            self.buf
+        }
+        /// 属性区（跳过 nlmsghdr 和 genlmsghdr），测试用。
+        pub fn payload(&self) -> &[u8] {
+            &self.buf[20..]
+        }
+    }
+
+    /// 收到的一条消息：类型、序号、genl 命令、属性区。
+    pub struct Reply {
+        pub ty: u16,
+        pub seq: u32,
+        pub cmd: u8,
+        pub attrs: Vec<u8>,
+        /// NLMSG_ERROR 里的错误码（0 是 ack）。
+        pub error: i32,
+    }
+
+    /// 把属性区拆成 (类型, 数据)。嵌套的标志位去掉。
+    pub fn attrs(buf: &[u8]) -> Vec<(u16, &[u8])> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 4 <= buf.len() {
+            let len = u16::from_ne_bytes([buf[i], buf[i + 1]]) as usize;
+            let ty = u16::from_ne_bytes([buf[i + 2], buf[i + 3]]) & !NLA_F_NESTED;
+            if len < 4 || i + len > buf.len() {
+                break;
+            }
+            out.push((ty, &buf[i + 4..i + len]));
+            i += (len + 3) & !3;
+        }
+        out
+    }
+
+    pub fn find<'a>(a: &[(u16, &'a [u8])], ty: u16) -> Option<&'a [u8]> {
+        a.iter().find(|(t, _)| *t == ty).map(|(_, d)| *d)
+    }
+
+    pub struct Nl80211 {
+        fd: OwnedFd,
+        family: u16,
+        seq: u32,
+        mcast_scan: u32,
+        mcast_mlme: u32,
+        /// 等回复时收到的别的事件（扫描完、关联上），先攒着，wait_event 先看它们。
+        pending: Vec<Reply>,
+    }
+
+    impl Nl80211 {
+        pub fn open() -> Result<Nl80211> {
+            // SAFETY: 标准的 socket / bind 调用，参数都是我们填的结构。
+            let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_GENERIC) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error()).context("开不了 netlink");
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+            addr.nl_family = libc::AF_NETLINK as u16;
+            let r = unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as u32) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error()).context("netlink 绑不上");
+            }
+            let mut s = Nl80211 { fd, family: 0, seq: 1, mcast_scan: 0, mcast_mlme: 0, pending: Vec::new() };
+            s.resolve_family()?;
+            s.join(s.mcast_scan)?;
+            s.join(s.mcast_mlme)?;
+            Ok(s)
+        }
+
+        fn resolve_family(&mut self) -> Result<()> {
+            let mut m = Msg::new(GENL_ID_CTRL, NLM_F_ACK, self.seq, CTRL_CMD_GETFAMILY);
+            m.attr(CTRL_ATTR_FAMILY_NAME, b"nl80211\0");
+            let replies = self.request(m)?;
+            let r = replies.first().ok_or_else(|| anyhow!("内核没有 nl80211（CFG80211 没编？）"))?;
+            let a = attrs(&r.attrs);
+            self.family = find(&a, CTRL_ATTR_FAMILY_ID).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).ok_or_else(|| anyhow!("nl80211 的家族号没拿到"))?;
+            if let Some(groups) = find(&a, CTRL_ATTR_MCAST_GROUPS) {
+                for (_, g) in attrs(groups) {
+                    let ga = attrs(g);
+                    let name = find(&ga, CTRL_ATTR_MCAST_GRP_NAME).map(|n| String::from_utf8_lossy(n).trim_end_matches('\0').to_string()).unwrap_or_default();
+                    let id = find(&ga, CTRL_ATTR_MCAST_GRP_ID).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(0);
+                    match name.as_str() {
+                        "scan" => self.mcast_scan = id,
+                        "mlme" => self.mcast_mlme = id,
+                        _ => {}
+                    }
+                }
+            }
+            Ok(())
+        }
+
+        fn join(&self, group: u32) -> Result<()> {
+            let r = unsafe { libc::setsockopt(self.fd.as_raw_fd(), SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group as *const u32 as *const libc::c_void, 4) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error()).context("进不了 nl80211 的组播组");
+            }
+            Ok(())
+        }
+
+        fn send(&mut self, m: Msg) -> Result<u32> {
+            let seq = self.seq;
+            self.seq += 1;
+            let buf = m.finish();
+            let n = unsafe { libc::send(self.fd.as_raw_fd(), buf.as_ptr() as *const libc::c_void, buf.len(), 0) };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error()).context("netlink 发不出去");
+            }
+            Ok(seq)
+        }
+
+        /// 收一条（可能带几条消息），`wait` 内没有就 None。
+        fn recv(&self, wait: Duration) -> Result<Option<Vec<Reply>>> {
+            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let r = unsafe { libc::poll(&mut pfd, 1, wait.as_millis().min(i32::MAX as u128) as i32) };
+            if r == 0 {
+                return Ok(None);
+            }
+            let mut buf = vec![0u8; 65536];
+            let n = unsafe { libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error()).context("netlink 收不到");
+            }
+            buf.truncate(n as usize);
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i + 16 <= buf.len() {
+                let len = u32::from_ne_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize;
+                let ty = u16::from_ne_bytes([buf[i + 4], buf[i + 5]]);
+                let seq = u32::from_ne_bytes([buf[i + 8], buf[i + 9], buf[i + 10], buf[i + 11]]);
+                if len < 16 || i + len > buf.len() {
+                    break;
+                }
+                let body = &buf[i + 16..i + len];
+                let (cmd, attrs, error) = if ty == NLMSG_ERROR {
+                    let e = body.get(..4).map(|d| i32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(0);
+                    (0, Vec::new(), e)
+                } else if ty == NLMSG_DONE || body.len() < 4 {
+                    (0, Vec::new(), 0)
+                } else {
+                    (body[0], body[4..].to_vec(), 0)
+                };
+                out.push(Reply { ty, seq, cmd, attrs, error });
+                i += (len + 3) & !3;
+            }
+            Ok(Some(out))
+        }
+
+        /// 发一条、收齐回复（到 ack 或 DONE 为止）。回复里只留这条的，别的事件先攒着下次看。
+        fn request(&mut self, m: Msg) -> Result<Vec<Reply>> {
+            let seq = self.send(m)?;
+            let mut got = Vec::new();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    bail!("内核没回 netlink");
+                }
+                let Some(replies) = self.recv(left)? else { continue };
+                for r in replies {
+                    if r.seq != seq {
+                        self.pending.push(r);
+                        continue;
+                    }
+                    if r.ty == NLMSG_ERROR {
+                        if r.error != 0 {
+                            let e = std::io::Error::from_raw_os_error(-r.error);
+                            bail!("nl80211 说不行：{e}");
+                        }
+                        return Ok(got);
+                    }
+                    if r.ty == NLMSG_DONE {
+                        return Ok(got);
+                    }
+                    got.push(r);
+                }
+            }
+        }
+
+        fn cmd(&self, flags: u16, cmd: u8) -> Msg {
+            Msg::new(self.family, flags, self.seq, cmd)
+        }
+
+        pub fn trigger_scan(&mut self, idx: u32, ssid: &str) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
+            m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
+            self.request(m).context("扫描起不来")?;
+            Ok(())
+        }
+
+        /// 等自己这块网卡扫描完的事件（scan 组播组；别的网卡的不算）。被打断了回 false，再扫一次就是。
+        pub fn wait_scan_done(&mut self, idx: u32, deadline: Instant) -> Result<bool> {
+            self.wait_event(deadline, |r| {
+                if r.cmd != CMD_NEW_SCAN_RESULTS && r.cmd != CMD_SCAN_ABORTED {
+                    return None;
+                }
+                if event_ifindex(r) != Some(idx) {
+                    return None;
+                }
+                Some(Ok(r.cmd == CMD_NEW_SCAN_RESULTS))
+            })
+            .context("等扫描结果")?
+        }
+
+        pub fn scan_results(&mut self, idx: u32) -> Result<Vec<Bss>> {
+            let mut m = self.cmd(NLM_F_DUMP, CMD_GET_SCAN);
+            m.u32(ATTR_IFINDEX, idx);
+            let replies = self.request(m)?;
+            let mut out = Vec::new();
+            for r in replies {
+                let a = attrs(&r.attrs);
+                let Some(bss) = find(&a, ATTR_BSS) else { continue };
+                let b = attrs(bss);
+                let bssid: [u8; 6] = match find(&b, BSS_BSSID).and_then(|d| d.get(..6)) {
+                    Some(d) => [d[0], d[1], d[2], d[3], d[4], d[5]],
+                    None => continue,
+                };
+                let freq = find(&b, BSS_FREQUENCY).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(0);
+                let signal_mbm = find(&b, BSS_SIGNAL_MBM).and_then(|d| d.get(..4)).map(|d| i32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(-10000);
+                let ies = find(&b, BSS_INFORMATION_ELEMENTS).unwrap_or(&[]);
+                let (ssid, rsn) = parse_ies(ies);
+                out.push(Bss { bssid, freq, signal_mbm, ssid, rsn_ccmp_psk: rsn.map(rsn_is_ccmp_psk).unwrap_or(false) });
+            }
+            Ok(out)
+        }
+
+        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
+            m.u32(ATTR_IFINDEX, idx)
+                .attr(ATTR_SSID, ssid.as_bytes())
+                .attr(ATTR_MAC, bssid)
+                .u32(ATTR_WIPHY_FREQ, freq)
+                .u32(ATTR_AUTH_TYPE, AUTHTYPE_OPEN_SYSTEM)
+                .flag(ATTR_PRIVACY)
+                .u32(ATTR_WPA_VERSIONS, WPA_VERSION_2)
+                .attr(ATTR_CIPHER_SUITES_PAIRWISE, &CIPHER_CCMP.to_ne_bytes())
+                .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
+                .attr(ATTR_AKM_SUITES, &AKM_PSK.to_ne_bytes())
+                .attr(ATTR_IE, &RSN_IE)
+                // 802.1X 的门我们自己开：握手完了再放行；握手帧不加密地过。
+                .flag(ATTR_CONTROL_PORT)
+                .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes())
+                .flag(ATTR_CONTROL_PORT_NO_ENCRYPT);
+            self.request(m).context("连不上热点")?;
+            Ok(())
+        }
+
+        /// 等自己这块网卡的关联结果（mlme 组播组的 CONNECT 事件）。
+        pub fn wait_connected(&mut self, idx: u32, deadline: Instant) -> Result<()> {
+            self.wait_event(deadline, |r| match r.cmd {
+                _ if event_ifindex(r) != Some(idx) => None,
+                CMD_CONNECT => {
+                    let a = attrs(&r.attrs);
+                    let status = find(&a, ATTR_STATUS_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
+                    Some(if status == 0 { Ok(()) } else { Err(anyhow!("热点拒绝了关联（状态码 {status}）")) })
+                }
+                CMD_DISCONNECT => Some(Err(anyhow!("热点断开了"))),
+                _ => None,
+            })
+            .context("等关联")?
+        }
+
+        fn wait_event<T>(&mut self, deadline: Instant, mut f: impl FnMut(&Reply) -> Option<Result<T>>) -> Result<Result<T>> {
+            // 先看攒下的。
+            let pending = std::mem::take(&mut self.pending);
+            for r in &pending {
+                if let Some(v) = f(r) {
+                    return Ok(v);
+                }
+            }
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    bail!("超时");
+                }
+                let Some(replies) = self.recv(left)? else { continue };
+                for r in replies {
+                    if let Some(v) = f(&r) {
+                        return Ok(v);
+                    }
+                }
+            }
+        }
+
+        pub fn new_key_pairwise(&mut self, idx: u32, bssid: &[u8; 6], tk: &[u8]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_NEW_KEY);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_KEY_DATA, tk).u32(ATTR_KEY_CIPHER, CIPHER_CCMP).u8(ATTR_KEY_IDX, 0);
+            self.request(m).context("单播钥匙装不上")?;
+            Ok(())
+        }
+
+        pub fn new_key_group(&mut self, idx: u32, key_idx: u8, gtk: &[u8], rsc: &[u8; 6]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_NEW_KEY);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_KEY_DATA, gtk).u32(ATTR_KEY_CIPHER, CIPHER_CCMP).u8(ATTR_KEY_IDX, key_idx).attr(ATTR_KEY_SEQ, rsc);
+            self.request(m).context("组播钥匙装不上")?;
+            Ok(())
+        }
+
+        pub fn set_default_key(&mut self, idx: u32, key_idx: u8) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_SET_KEY);
+            m.u32(ATTR_IFINDEX, idx).u8(ATTR_KEY_IDX, key_idx).flag(ATTR_KEY_DEFAULT);
+            self.request(m).context("组播钥匙设不成默认")?;
+            Ok(())
+        }
+
+        /// 放行：802.1X 的门开了，数据能走了。
+        pub fn set_authorized(&mut self, idx: u32, bssid: &[u8; 6]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_SET_STATION);
+            // struct nl80211_sta_flag_update { u32 mask; u32 set; }
+            let mut flags = Vec::new();
+            flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
+            flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_STA_FLAGS2, &flags);
+            self.request(m).context("放行不了")?;
+            Ok(())
+        }
+    }
+
+    /// 事件是哪块网卡的。
+    fn event_ifindex(r: &Reply) -> Option<u32> {
+        let a = attrs(&r.attrs);
+        find(&a, ATTR_IFINDEX).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]]))
+    }
+
+    /// 扫到的一个热点。
+    #[derive(Debug, Clone)]
+    pub struct Bss {
+        pub bssid: [u8; 6],
+        pub freq: u32,
+        /// 信号，百分之一 dBm。
+        pub signal_mbm: i32,
+        pub ssid: String,
+        pub rsn_ccmp_psk: bool,
+    }
+
+    /// 信息元素：名字（id 0）和 RSN（id 48）。
+    pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
+        let mut ssid = String::new();
+        let mut rsn = None;
+        let mut i = 0;
+        while i + 2 <= ies.len() {
+            let (id, len) = (ies[i], ies[i + 1] as usize);
+            let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
+            match id {
+                0 => ssid = String::from_utf8_lossy(body).to_string(),
+                48 => rsn = Some(body),
+                _ => {}
+            }
+            i += 2 + len;
+        }
+        (ssid, rsn)
+    }
+
+    /// RSN 元素里有没有「单播 CCMP + 认证 PSK」这一组。
+    pub fn rsn_is_ccmp_psk(rsn: &[u8]) -> bool {
+        // version(2) group(4) pairwise_count(2) pairwise(4×n) akm_count(2) akm(4×n)
+        if rsn.len() < 8 {
+            return false;
+        }
+        let pc = u16::from_le_bytes([rsn[6], rsn[7]]) as usize;
+        let pairwise = (0..pc).filter_map(|k| rsn.get(8 + 4 * k..12 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x04]);
+        let ac_at = 8 + 4 * pc;
+        let Some(ac) = rsn.get(ac_at..ac_at + 2).map(|d| u16::from_le_bytes([d[0], d[1]]) as usize) else { return false };
+        let akm = (0..ac).filter_map(|k| rsn.get(ac_at + 2 + 4 * k..ac_at + 6 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x02]);
+        pairwise && akm
+    }
+}
+
+// ---------------------------------------------------------------------------
+// WPA2：算法和四次握手
+// ---------------------------------------------------------------------------
+
+pub mod wpa {
+    use super::*;
+    use ring::{hmac, pbkdf2};
+    use std::num::NonZeroU32;
+    use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+
+    /// 口令和名字算出 PMK：PBKDF2‑HMAC‑SHA1，4096 轮，32 字节。
+    pub fn pmk(passphrase: &str, ssid: &[u8]) -> [u8; 32] {
+        let mut out = [0u8; 32];
+        pbkdf2::derive(pbkdf2::PBKDF2_HMAC_SHA1, NonZeroU32::new(4096).unwrap(), ssid, passphrase.as_bytes(), &mut out);
+        out
+    }
+
+    fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+        let k = hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, key);
+        let tag = hmac::sign(&k, data);
+        let mut out = [0u8; 20];
+        out.copy_from_slice(tag.as_ref());
+        out
+    }
+
+    /// PRF‑384（IEEE 802.11 的 PRF‑n，用 HMAC‑SHA1）：PTK = KCK(16) ‖ KEK(16) ‖ TK(16)。
+    pub fn prf384(key: &[u8], label: &[u8], data: &[u8]) -> [u8; 48] {
+        let mut out = Vec::with_capacity(60);
+        let mut i: u8 = 0;
+        while out.len() < 48 {
+            let mut m = Vec::with_capacity(label.len() + 1 + data.len() + 1);
+            m.extend_from_slice(label);
+            m.push(0);
+            m.extend_from_slice(data);
+            m.push(i);
+            out.extend_from_slice(&hmac_sha1(key, &m));
+            i += 1;
+        }
+        let mut r = [0u8; 48];
+        r.copy_from_slice(&out[..48]);
+        r
+    }
+
+    /// PTK：两边的 MAC 和两个随机数各取小的在前。
+    pub fn ptk(pmk: &[u8; 32], a: &[u8; 6], b: &[u8; 6], na: &[u8; 32], nb: &[u8; 32]) -> [u8; 48] {
+        let mut data = Vec::with_capacity(76);
+        let (m1, m2) = if a <= b { (a, b) } else { (b, a) };
+        let (n1, n2) = if na <= nb { (na, nb) } else { (nb, na) };
+        data.extend_from_slice(m1);
+        data.extend_from_slice(m2);
+        data.extend_from_slice(n1);
+        data.extend_from_slice(n2);
+        prf384(pmk, b"Pairwise key expansion", &data)
+    }
+
+    /// 握手得到的钥匙。
+    pub struct Keys {
+        pub tk: [u8; 16],
+        pub gtk: Vec<u8>,
+        pub gtk_idx: u8,
+        pub gtk_rsc: [u8; 6],
+    }
+
+    /// EAPOL 走原始 socket：只收发 0x888E 这一种。
+    pub struct Eapol {
+        fd: OwnedFd,
+        ifindex: u32,
+    }
+
+    impl Eapol {
+        pub fn open(ifindex: u32) -> Result<Eapol> {
+            let proto = (0x888Eu16).to_be() as i32;
+            // SAFETY: 标准的 AF_PACKET socket。
+            let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, proto) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error()).context("开不了 EAPOL 的 socket");
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+            let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            addr.sll_family = libc::AF_PACKET as u16;
+            addr.sll_protocol = proto as u16;
+            addr.sll_ifindex = ifindex as i32;
+            let r = unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) };
+            if r < 0 {
+                return Err(std::io::Error::last_os_error()).context("EAPOL 的 socket 绑不上网卡");
+            }
+            Ok(Eapol { fd, ifindex })
+        }
+
+        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+            let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            addr.sll_family = libc::AF_PACKET as u16;
+            addr.sll_protocol = (0x888Eu16).to_be();
+            addr.sll_ifindex = self.ifindex as i32;
+            addr.sll_halen = 6;
+            addr.sll_addr[..6].copy_from_slice(dst);
+            let n = unsafe {
+                libc::sendto(self.fd.as_raw_fd(), frame.as_ptr() as *const libc::c_void, frame.len(), 0, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32)
+            };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error()).context("握手帧发不出去");
+            }
+            Ok(())
+        }
+
+        fn recv(&self, deadline: Instant) -> Result<Vec<u8>> {
+            loop {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    bail!("等握手帧超时");
+                }
+                let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+                let r = unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(i32::MAX as u128) as i32) };
+                if r == 0 {
+                    continue;
+                }
+                let mut buf = vec![0u8; 2048];
+                let n = unsafe { libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+                if n < 0 {
+                    return Err(std::io::Error::last_os_error()).context("握手帧收不到");
+                }
+                buf.truncate(n as usize);
+                return Ok(buf);
+            }
+        }
+    }
+
+    /// EAPOL‑Key 帧的字段（RSN 描述符）。
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct KeyFrame {
+        pub key_info: u16,
+        pub key_len: u16,
+        pub replay: u64,
+        pub nonce: [u8; 32],
+        pub rsc: [u8; 8],
+        pub mic: [u8; 16],
+        pub data: Vec<u8>,
+    }
+
+    pub const KI_PAIRWISE: u16 = 0x0008;
+    pub const KI_INSTALL: u16 = 0x0040;
+    pub const KI_ACK: u16 = 0x0080;
+    pub const KI_MIC: u16 = 0x0100;
+    pub const KI_SECURE: u16 = 0x0200;
+    pub const KI_ENCRYPTED: u16 = 0x1000;
+    /// 描述符版本 2：HMAC‑SHA1‑128 做 MIC，AES Key Wrap 包钥匙（CCMP 用这个）。
+    pub const KI_VERSION_2: u16 = 0x0002;
+
+    /// 解一帧。不是 EAPOL‑Key（type 3）或不是 RSN 描述符（2）就 None。
+    pub fn parse(frame: &[u8]) -> Option<KeyFrame> {
+        if frame.len() < 4 + 95 || frame[1] != 3 || frame[4] != 2 {
+            return None;
+        }
+        let b = &frame[4..];
+        let key_info = u16::from_be_bytes([b[1], b[2]]);
+        let key_len = u16::from_be_bytes([b[3], b[4]]);
+        let replay = u64::from_be_bytes(b[5..13].try_into().ok()?);
+        let mut nonce = [0u8; 32];
+        nonce.copy_from_slice(&b[13..45]);
+        let mut rsc = [0u8; 8];
+        rsc.copy_from_slice(&b[61..69]);
+        let mut mic = [0u8; 16];
+        mic.copy_from_slice(&b[77..93]);
+        let dlen = u16::from_be_bytes([b[93], b[94]]) as usize;
+        let data = b.get(95..95 + dlen)?.to_vec();
+        Some(KeyFrame { key_info, key_len, replay, nonce, rsc, mic, data })
+    }
+
+    /// 拼一帧（MIC 先空着，`sign` 再填）。
+    pub fn build(key_info: u16, replay: u64, nonce: &[u8; 32], data: &[u8]) -> Vec<u8> {
+        let body_len = 95 + data.len();
+        let mut f = Vec::with_capacity(4 + body_len);
+        f.extend_from_slice(&[2, 3]); // EAPOL 版本 2，EAPOL‑Key
+        f.extend_from_slice(&(body_len as u16).to_be_bytes());
+        f.push(2); // RSN 描述符
+        f.extend_from_slice(&key_info.to_be_bytes());
+        f.extend_from_slice(&0u16.to_be_bytes()); // key length：答话里写 0
+        f.extend_from_slice(&replay.to_be_bytes());
+        f.extend_from_slice(nonce);
+        f.extend_from_slice(&[0u8; 16]); // IV
+        f.extend_from_slice(&[0u8; 8]); // RSC
+        f.extend_from_slice(&[0u8; 8]); // ID
+        f.extend_from_slice(&[0u8; 16]); // MIC
+        f.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        f.extend_from_slice(data);
+        f
+    }
+
+    /// MIC：HMAC‑SHA1 整帧（MIC 位置清零），取前 16 字节。
+    pub fn mic(kck: &[u8], frame: &[u8]) -> [u8; 16] {
+        let mut z = frame.to_vec();
+        z[4 + 77..4 + 93].fill(0);
+        let t = hmac_sha1(kck, &z);
+        let mut m = [0u8; 16];
+        m.copy_from_slice(&t[..16]);
+        m
+    }
+
+    pub fn sign(kck: &[u8], frame: &mut [u8]) {
+        let m = mic(kck, frame);
+        frame[4 + 77..4 + 93].copy_from_slice(&m);
+    }
+
+    /// 钥匙数据里找 GTK（KDE：dd len 00‑0F‑AC 01 [idx|tx] 00 gtk…）。
+    pub fn find_gtk(data: &[u8]) -> Option<(u8, Vec<u8>)> {
+        let mut i = 0;
+        while i + 2 <= data.len() {
+            let (id, len) = (data[i], data[i + 1] as usize);
+            let Some(body) = data.get(i + 2..i + 2 + len) else { break };
+            if id == 0xdd && body.len() >= 6 && body[..4] == [0x00, 0x0F, 0xAC, 0x01] {
+                let idx = body[4] & 0x03;
+                return Some((idx, body[6..].to_vec()));
+            }
+            i += 2 + len;
+        }
+        None
+    }
+
+    /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
+    pub fn handshake(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+        let rng = ring::rand::SystemRandom::new();
+        let mut snonce = [0u8; 32];
+        ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("随机数拿不到"))?;
+        // 第 1 帧：带热点的随机数。
+        let (m1, anonce) = loop {
+            let f = sock.recv(deadline)?;
+            if let Some(k) = parse(&f) {
+                if k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0 {
+                    break (k.clone(), k.nonce);
+                }
+            }
+        };
+        let ptk = ptk(pmk, &own, &ap, &anonce, &snonce);
+        let (kck, kek, tk) = (&ptk[..16], &ptk[16..32], &ptk[32..48]);
+        // 第 2 帧：我们的随机数、我们的 RSN 元素，带 MIC。
+        let mut m2 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC, m1.replay, &snonce, &super::nl::RSN_IE);
+        sign(kck, &mut m2);
+        sock.send_to(&ap, &m2)?;
+        // 第 3 帧：验 MIC，解出组播钥匙。
+        let m3 = loop {
+            let f = sock.recv(deadline)?;
+            let Some(k) = parse(&f) else { continue };
+            if k.key_info & KI_PAIRWISE == 0 || k.key_info & KI_MIC == 0 || k.key_info & KI_INSTALL == 0 {
+                continue;
+            }
+            if mic(kck, &f) != k.mic {
+                bail!("握手第三帧的 MIC 对不上：口令多半错了");
+            }
+            if k.replay <= m1.replay && k.replay != m1.replay + 1 {
+                continue;
+            }
+            break k;
+        };
+        let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("组播钥匙解不开"))? } else { m3.data.clone() };
+        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("第三帧里没有组播钥匙"))?;
+        // 第 4 帧：知道了。
+        let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, m3.replay, &[0u8; 32], &[]);
+        sign(kck, &mut m4);
+        sock.send_to(&ap, &m4)?;
+        let mut tk16 = [0u8; 16];
+        tk16.copy_from_slice(tk);
+        let mut rsc = [0u8; 6];
+        rsc.copy_from_slice(&m3.rsc[..6]);
+        Ok(Keys { tk: tk16, gtk, gtk_idx, gtk_rsc: rsc })
+    }
+
+    // ---- AES‑128（只要解一块）和 RFC 3394 Key Unwrap ----
+
+    fn sbox() -> ([u8; 256], [u8; 256]) {
+        // 按 FIPS‑197 算 S 盒：求逆再仿射。
+        let mut s = [0u8; 256];
+        let mut inv = [0u8; 256];
+        let (mut p, mut q) = (1u8, 1u8);
+        loop {
+            // p 乘 3，q 除 3（GF(2^8)）
+            p = p ^ (p << 1) ^ if p & 0x80 != 0 { 0x1B } else { 0 };
+            q ^= q << 1;
+            q ^= q << 2;
+            q ^= q << 4;
+            if q & 0x80 != 0 {
+                q ^= 0x09;
+            }
+            let x = q ^ q.rotate_left(1) ^ q.rotate_left(2) ^ q.rotate_left(3) ^ q.rotate_left(4);
+            s[p as usize] = x ^ 0x63;
+            if p == 1 {
+                break;
+            }
+        }
+        s[0] = 0x63;
+        for (i, v) in s.iter().enumerate() {
+            inv[*v as usize] = i as u8;
+        }
+        (s, inv)
+    }
+
+    fn xtime(x: u8) -> u8 {
+        (x << 1) ^ if x & 0x80 != 0 { 0x1B } else { 0 }
+    }
+
+    fn gmul(a: u8, b: u8) -> u8 {
+        let (mut a, mut b, mut r) = (a, b, 0u8);
+        while b != 0 {
+            if b & 1 != 0 {
+                r ^= a;
+            }
+            a = xtime(a);
+            b >>= 1;
+        }
+        r
+    }
+
+    /// 11 个轮密钥。
+    fn expand(key: &[u8; 16], s: &[u8; 256]) -> [[u8; 16]; 11] {
+        let mut w = [[0u8; 4]; 44];
+        for i in 0..4 {
+            w[i].copy_from_slice(&key[4 * i..4 * i + 4]);
+        }
+        let mut rcon = 1u8;
+        for i in 4..44 {
+            let mut t = w[i - 1];
+            if i % 4 == 0 {
+                t = [s[t[1] as usize] ^ rcon, s[t[2] as usize], s[t[3] as usize], s[t[0] as usize]];
+                rcon = xtime(rcon);
+            }
+            for j in 0..4 {
+                w[i][j] = w[i - 4][j] ^ t[j];
+            }
+        }
+        let mut rk = [[0u8; 16]; 11];
+        for (r, k) in rk.iter_mut().enumerate() {
+            for c in 0..4 {
+                k[4 * c..4 * c + 4].copy_from_slice(&w[4 * r + c]);
+            }
+        }
+        rk
+    }
+
+    /// AES‑128 解一块。
+    pub fn aes128_decrypt_block(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+        let (s, inv) = sbox();
+        let rk = expand(key, &s);
+        let mut st = *block;
+        for i in 0..16 {
+            st[i] ^= rk[10][i];
+        }
+        for round in (0..10).rev() {
+            // InvShiftRows
+            let mut t = st;
+            for c in 0..4 {
+                for r in 0..4 {
+                    t[4 * ((c + r) % 4) + r] = st[4 * c + r];
+                }
+            }
+            // InvSubBytes
+            for b in t.iter_mut() {
+                *b = inv[*b as usize];
+            }
+            // AddRoundKey
+            for i in 0..16 {
+                t[i] ^= rk[round][i];
+            }
+            // InvMixColumns（最后一轮不做）
+            if round > 0 {
+                for c in 0..4 {
+                    let a = [t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]];
+                    t[4 * c] = gmul(a[0], 14) ^ gmul(a[1], 11) ^ gmul(a[2], 13) ^ gmul(a[3], 9);
+                    t[4 * c + 1] = gmul(a[0], 9) ^ gmul(a[1], 14) ^ gmul(a[2], 11) ^ gmul(a[3], 13);
+                    t[4 * c + 2] = gmul(a[0], 13) ^ gmul(a[1], 9) ^ gmul(a[2], 14) ^ gmul(a[3], 11);
+                    t[4 * c + 3] = gmul(a[0], 11) ^ gmul(a[1], 13) ^ gmul(a[2], 9) ^ gmul(a[3], 14);
+                }
+            }
+            st = t;
+        }
+        st
+    }
+
+    /// RFC 3394 的解包：KEK 16 字节，密文是 8 的倍数、至少 24 字节。校验值对不上就 None。
+    pub fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
+        if kek.len() != 16 || wrapped.len() < 24 || !wrapped.len().is_multiple_of(8) {
+            return None;
+        }
+        let mut key = [0u8; 16];
+        key.copy_from_slice(kek);
+        let n = wrapped.len() / 8 - 1;
+        let mut a = [0u8; 8];
+        a.copy_from_slice(&wrapped[..8]);
+        let mut r: Vec<[u8; 8]> = wrapped[8..].chunks(8).map(|c| { let mut b = [0u8; 8]; b.copy_from_slice(c); b }).collect();
+        for j in (0..6).rev() {
+            for i in (1..=n).rev() {
+                let t = (n * j + i) as u64;
+                let mut block = [0u8; 16];
+                let at = u64::from_be_bytes(a) ^ t;
+                block[..8].copy_from_slice(&at.to_be_bytes());
+                block[8..].copy_from_slice(&r[i - 1]);
+                let b = aes128_decrypt_block(&key, &block);
+                a.copy_from_slice(&b[..8]);
+                r[i - 1].copy_from_slice(&b[8..]);
+            }
+        }
+        if a != [0xA6; 8] {
+            return None;
+        }
+        Some(r.concat())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn hex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// IEEE 802.11 附录里的 PBKDF2 向量：口令 password、名字 IEEE。
+    #[test]
+    fn pmk_known_vector() {
+        assert_eq!(wpa::pmk("password", b"IEEE").to_vec(), hex("f42c6fc52df0ebef9ebb4b90b38a5f902e83fe1b135a70e23aed762e9710a12e"));
+    }
+
+    /// FIPS‑197 附录 C.1：AES‑128。
+    #[test]
+    fn aes128_decrypts_fips_vector() {
+        let key: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
+        let ct: [u8; 16] = hex("69c4e0d86a7b0430d8cdb78070b4c55a").try_into().unwrap();
+        assert_eq!(wpa::aes128_decrypt_block(&key, &ct).to_vec(), hex("00112233445566778899aabbccddeeff"));
+    }
+
+    /// RFC 3394 4.1：128 位钥匙包 128 位数据。
+    #[test]
+    fn key_unwrap_rfc3394() {
+        let kek = hex("000102030405060708090A0B0C0D0E0F");
+        let wrapped = hex("1FA68B0A8112B447AEF34BD8FB5A7B829D3E862371D2CFE5");
+        assert_eq!(wpa::aes_key_unwrap(&kek, &wrapped).unwrap(), hex("00112233445566778899AABBCCDDEEFF"));
+        let mut bad = wrapped.clone();
+        bad[3] ^= 1;
+        assert!(wpa::aes_key_unwrap(&kek, &bad).is_none());
+    }
+
+    /// 帧拼出来再解回来是同一帧；MIC 签了能验。
+    #[test]
+    fn key_frame_round_trip_and_mic() {
+        let nonce = [7u8; 32];
+        let mut f = wpa::build(wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_MIC, 5, &nonce, &nl::RSN_IE);
+        let k = wpa::parse(&f).unwrap();
+        assert_eq!(k.replay, 5);
+        assert_eq!(k.nonce, nonce);
+        assert_eq!(k.data, nl::RSN_IE.to_vec());
+        let kck = [1u8; 16];
+        wpa::sign(&kck, &mut f);
+        let k2 = wpa::parse(&f).unwrap();
+        assert_eq!(wpa::mic(&kck, &f), k2.mic);
+        assert!(wpa::parse(&[0u8; 10]).is_none());
+    }
+
+    /// PTK 和两边的先后无关：谁的 MAC、谁的随机数在前都一样。
+    #[test]
+    fn ptk_is_symmetric() {
+        let pmk = wpa::pmk("password", b"IEEE");
+        let (a, b) = ([1u8; 6], [2u8; 6]);
+        let (na, nb) = ([3u8; 32], [4u8; 32]);
+        assert_eq!(wpa::ptk(&pmk, &a, &b, &na, &nb), wpa::ptk(&pmk, &b, &a, &nb, &na));
+        assert_ne!(wpa::ptk(&pmk, &a, &b, &na, &nb), wpa::ptk(&pmk, &a, &b, &nb, &nb));
+    }
+
+    #[test]
+    fn gtk_kde_is_found() {
+        let mut data = vec![0x30, 2, 1, 0]; // 一个别的元素
+        data.extend_from_slice(&[0xdd, 6 + 16, 0x00, 0x0F, 0xAC, 0x01, 0x02, 0x00]);
+        data.extend_from_slice(&[9u8; 16]);
+        let (idx, gtk) = wpa::find_gtk(&data).unwrap();
+        assert_eq!(idx, 2);
+        assert_eq!(gtk, vec![9u8; 16]);
+    }
+
+    #[test]
+    fn rsn_ie_and_ssid_are_parsed() {
+        let mut ies = vec![0, 4, b'h', b'o', b'm', b'e'];
+        ies.extend_from_slice(&nl::RSN_IE);
+        let (ssid, rsn) = nl::parse_ies(&ies);
+        assert_eq!(ssid, "home");
+        assert!(nl::rsn_is_ccmp_psk(rsn.unwrap()));
+        // TKIP 单播 + PSK：不连。
+        let tkip = hex("0100000fac04 0100 000fac02 0100 000fac02 0000".replace(' ', "").as_str());
+        assert!(!nl::rsn_is_ccmp_psk(&tkip));
+    }
+
+    /// netlink 属性拼了能拆回来，嵌套也行。
+    #[test]
+    fn netlink_attrs_round_trip() {
+        let mut m = nl::Msg::new(0x1b, 0, 1, 33);
+        m.u32(3, 7).attr(52, b"home").nested(45, &[(1, b"home")]);
+        let a = nl::attrs(m.payload());
+        assert_eq!(nl::find(&a, 3), Some(&7u32.to_ne_bytes()[..]));
+        assert_eq!(nl::find(&a, 52), Some(&b"home"[..]));
+        let inner = nl::attrs(nl::find(&a, 45).unwrap());
+        assert_eq!(nl::find(&inner, 1), Some(&b"home"[..]));
+    }
+}

@@ -20,6 +20,8 @@ docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET
   if [ "$ARCH" = arm64 ]; then
     echo "== 内核（arm64，$(uname -m) 上编）"
     ARCH=arm64 image/get-kernel.sh image/out/unoq
+    echo "== 测试盘里的热点程序（验 Wi‑Fi 握手用）"
+    image/get-hostapd.sh image/out/test
     echo "== 镜像（板子）"
     ARCH=arm64 image/build.sh
   else

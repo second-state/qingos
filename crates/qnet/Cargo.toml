@@ -10,3 +10,4 @@ tokio = { workspace = true, features = ["net", "time", "rt", "macros"] }
 anyhow.workspace = true
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false }
+ring = "0.17"

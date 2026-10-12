@@ -264,6 +264,10 @@ pub struct NetCfg {
     pub mdns: String,
     /// 时间服务器，按顺序试。联网之后对一次时，之后每小时一次。空着就不对时。
     pub ntp: Vec<String>,
+    /// 连哪个 Wi‑Fi（名字）。空着就只用有线。口令不进配置文件：环境变量或文件。
+    pub wifi_ssid: String,
+    pub wifi_psk_env: String,
+    pub wifi_psk_file: String,
 }
 
 impl Default for NetCfg {
@@ -273,7 +277,31 @@ impl Default for NetCfg {
             timeout_secs: 15,
             mdns: "qing".into(),
             ntp: vec!["pool.ntp.org".into()],
+            wifi_ssid: String::new(),
+            wifi_psk_env: "QING_WIFI_PSK".into(),
+            wifi_psk_file: "/var/qing/wifi.key".into(),
         }
+    }
+}
+
+impl NetCfg {
+    /// Wi‑Fi 的口令：先看环境变量，再看文件。没配名字就 None。
+    pub fn wifi(&self) -> Option<(String, Result<String>)> {
+        let ssid = self.wifi_ssid.trim();
+        if ssid.is_empty() {
+            return None;
+        }
+        let psk = std::env::var(&self.wifi_psk_env)
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(Ok)
+            .unwrap_or_else(|| {
+                std::fs::read_to_string(&self.wifi_psk_file)
+                    .map(|s| s.trim().to_string())
+                    .with_context(|| format!("环境变量 {} 和文件 {} 里都没有 Wi‑Fi 口令", self.wifi_psk_env, self.wifi_psk_file))
+            });
+        Some((ssid.to_string(), psk))
     }
 }
 

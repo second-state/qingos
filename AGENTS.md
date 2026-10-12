@@ -146,7 +146,12 @@ QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐�
 get-kernel.sh 现在编 board/unoq 下所有 .dts；install.sh 和 first-boot.sh 都带上它）。到货：启动项 devicetree 换成 -screen.dtb 试。
 Wi‑Fi 的内核部分也编了（CFG80211、MAC80211、ath10k SNOC、Q6V5 PAS 远程处理器、GLINK；RFKILL 默认 m 会拖 CFG80211，开成 y）；
 固件（ath10k 的、modem.mbn）是高通的，first-boot.sh 第 4 步从出厂系统拷到状态盘 /var/qing/firmware，install.sh 的启动项带 `firmware_class.path`。
-**没有连 Wi‑Fi 的用户态**：WPA 握手要自己用 Rust 写（nl80211 + 四次握手）或者带 wpa_supplicant，dragon 还没定；板子先插有线。
+连 Wi‑Fi 的用户态 dragon 定了自己写（10-12 晚）：`crates/qnet/src/wifi.rs`，纯 Rust，只做 WPA2‑PSK（CCMP）：
+netlink/nl80211 自己封包（编号从 7.2 的头文件抄），扫描 → CONNECT（内核管认证关联，802.1X 门我们开）→ EAPOL 走 AF_PACKET 四次握手
+（PBKDF2 算 PMK、PRF‑384 算 PTK、HMAC‑SHA1 做 MIC，ring 提供；AES‑128 和 RFC 3394 解包自己写）→ NEW_KEY 装 TK / GTK → SET_STATION 放行 → DHCP。
+配置 `[net] wifi_ssid`，口令 `QING_WIFI_PSK` 或 /var/qing/wifi.key。验法：板子内核编进 mac80211_hwsim（板子启动项 radios=0 不建，
+qnet 也让真卡优先），测试盘里放静态编的 hostapd（image/get-hostapd.sh，docker 里编，不进 initramfs），`image/wifi-test.sh` 在 QEMU 里
+两块模拟卡上走完握手。测试钩子：内核命令行 qing.wifi / qing.wifi_psk / qing.exec。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

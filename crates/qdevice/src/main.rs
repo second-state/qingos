@@ -97,10 +97,19 @@ async fn main() -> Result<()> {
     //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
     //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
+    //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
+    //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
+    let mut exec: Option<String> = None;
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         for kv in cmdline.split_whitespace() {
             if let Some(v) = kv.strip_prefix("qing.mic=") {
                 cfg.audio.wav = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.wifi=") {
+                cfg.net.wifi_ssid = v.to_string();
+            } else if let Some(v) = kv.strip_prefix("qing.wifi_psk=") {
+                std::env::set_var(&cfg.net.wifi_psk_env, v);
+            } else if let Some(v) = kv.strip_prefix("qing.exec=") {
+                exec = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
@@ -150,10 +159,28 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "screen"))]
     let boot = |_: &str, _: bool| {};
 
+    // 测试钩子：先起一个程序（QEMU 里是测试盘上的热点程序）。
+    if let Some(line) = exec {
+        let mut parts = line.split(',');
+        let prog = parts.next().unwrap_or_default().to_string();
+        match std::process::Command::new(&prog).args(parts).spawn() {
+            Ok(_) => println!("{DIM}起了 {prog}{RESET}"),
+            Err(e) => println!("{DIM}{prog} 起不来：{e}{RESET}"),
+        }
+    }
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
     if cfg.net.dhcp {
-        match qnet::bring_up(Duration::from_secs(cfg.net.timeout_secs)).await {
+        // Wi‑Fi：配了名字就先连热点（口令在环境变量或文件里，不打印）。口令没有就说一声，走有线。
+        let wifi = match cfg.net.wifi() {
+            Some((ssid, Ok(psk))) => Some(qnet::WifiCfg { ssid, psk }),
+            Some((ssid, Err(e))) => {
+                println!("{DIM}Wi‑Fi「{ssid}」连不了：{e}；用有线{RESET}");
+                None
+            }
+            None => None,
+        };
+        match qnet::bring_up(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
             Ok(info) => {
                 println!("{DIM}联网：{info}{RESET}");
                 boot("联网", true);

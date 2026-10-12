@@ -155,5 +155,5 @@ ADSP / modem 远程处理器、给 Arduino 工具用的 SPI 口。
   [qrb2210-arduino-imola-screen.dts](qrb2210-arduino-imola-screen.dts)，只编过没上板验。启动项里 `devicetree` 换成
   `/qing/a/qrb2210-arduino-imola-screen.dtb` 就用屏。竖的面板横着用：qing.toml `[screen] rotate = 90`（或 270）。部件在 [hardware.md](hardware.md)。
 - 存储持久化：账本现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
-- Wi‑Fi（WCN3988，ath10k）：内核这边编进去了（ath10k SNOC、modem 远程处理器），固件从出厂系统拷到状态盘 /var/qing/firmware（first-boot.sh 第 4 步），启动项 `firmware_class.path` 指过去。**没有连 Wi‑Fi 的用户态**（WPA 握手）：纯 Rust 自己写，或者带 wpa_supplicant，等定。先用有线。
+- Wi‑Fi（WCN3988，ath10k）：内核这边编进去了（ath10k SNOC、modem 远程处理器），固件从出厂系统拷到状态盘 /var/qing/firmware（first-boot.sh 第 4 步），启动项 `firmware_class.path` 指过去。连热点是 qnet::wifi（纯 Rust：nl80211 + WPA2 四次握手），qing.toml `[net] wifi_ssid`，口令在 /var/qing/wifi.key。QEMU 里用模拟网卡和测试盘上的 hostapd 验过（`image/wifi-test.sh`），真卡上板验。
 - 功耗、OTA。

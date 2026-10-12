@@ -551,11 +551,9 @@ fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
     if matches!(f.card.body, CardBody::List { .. }) {
         return list_page(&f.card, b, clock);
     }
-    let mut sheet = vec![front_big(&f.card, &f.when, b, v.opened)];
-    if !v.waiting.is_empty() {
-        sheet.push(El::Space(0.0, 12.0));
-        sheet.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(FS_META, paper())).center());
-    }
+    // 底下那行永远占着位：有没有在等的，卡都在同一个高度。
+    let waiting = if v.waiting.is_empty() { String::new() } else { format!("还有 {} 条在等，点完这条就来", v.waiting.len()) };
+    let sheet = vec![front_big(&f.card, &f.when, b, v.opened), El::Space(0.0, 12.0), El::text(waiting, TextStyle::new(FS_META, paper()).lines(1)).center()];
     let sheet = El::col(sheet).w(Len::Fill(0.62));
     let mid = El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]);
     El::boxed(Surface::Solid(ink().with_alpha(110)), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing))
@@ -1487,32 +1485,35 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
     let head = c.title().filter(|t| !t.is_empty()).unwrap_or_else(|| app_name(&c.from));
     let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(FS_CARD_H, accent()).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
+    // 正文占固定的高：卡的高度不随字数变，按钮永远在同一个地方（走近一按就行，不用先找）。
+    let mut body_col = Vec::new();
     match &c.body {
         CardBody::Text { title: Some(_), body } => {
             // 第一行大字，后面的行是说明。
             let (h, note) = body.split_once('\n').unwrap_or((body.as_str(), ""));
-            col.push(El::text(h.to_string(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(3)));
+            body_col.push(El::text(h.to_string(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
             if !note.trim().is_empty() {
-                col.push(El::Space(0.0, 14.0));
-                col.push(El::text(note.trim().to_string(), TextStyle::new(FS_CARD_H, ink2()).lines(2)));
+                body_col.push(El::Space(0.0, 14.0));
+                body_col.push(El::text(note.trim().to_string(), TextStyle::new(FS_CARD_H, ink2()).lines(2)));
             }
         }
         CardBody::Kv { pairs, .. } => {
             // 标题已经在上面那行小字里了，不再重复一遍大字。
             for p in pairs {
-                col.push(El::row(vec![El::text(p.k.clone(), TextStyle::new(FS_BODY, ink2())).w(Len::Px(120.0)), El::text(p.v.clone(), TextStyle::new(FS_CARD_H, ink()).leading(1.3).lines(2)).w(Len::Fill(1.0))]).cross(Cross::Start));
-                col.push(El::Space(0.0, 8.0));
+                body_col.push(El::row(vec![El::text(p.k.clone(), TextStyle::new(FS_BODY, ink2())).w(Len::Px(120.0)), El::text(p.v.clone(), TextStyle::new(FS_CARD_H, ink()).leading(1.3).lines(2)).w(Len::Fill(1.0))]).cross(Cross::Start));
+                body_col.push(El::Space(0.0, 8.0));
             }
         }
         _ => {
             let (h, body) = gist(c);
-            col.push(El::text(h, TextStyle::new(52.0, ink()).bold().leading(1.2).lines(3)));
+            body_col.push(El::text(h, TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
             if !body.is_empty() {
-                col.push(El::Space(0.0, 14.0));
-                col.push(El::text(body, TextStyle::new(FS_CARD_H, ink2()).lines(2)));
+                body_col.push(El::Space(0.0, 14.0));
+                body_col.push(El::text(body, TextStyle::new(FS_CARD_H, ink2()).lines(2)));
             }
         }
     }
+    col.push(El::col(body_col).h(Len::Px(180.0)));
     col.push(El::Space(0.0, 34.0));
     let button = |text: &str, surface: Surface, color: Color, id: u32| {
         El::boxed(surface, 22.0, El::text(text.to_string(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)).center())

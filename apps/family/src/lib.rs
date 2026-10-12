@@ -160,6 +160,21 @@ fn today_card(s: &State) -> Card {
             it
         })
         .collect();
+    // 明天的一段：每天的和明天那天的，让爸妈提前知道。
+    let tomorrow = host::local_now() + chrono::Duration::days(1);
+    let t2 = tomorrow.format("%Y-%m-%d").to_string();
+    let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&tomorrow).num_days_from_monday() as usize];
+    let section = format!("明天 {}月{}日 {wd}", chrono::Datelike::month(&tomorrow), chrono::Datelike::day(&tomorrow));
+    let mut next_day: Vec<&Reminder> = s.reminders.iter().filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t2.as_str())).collect();
+    next_day.sort_by(|a, b| a.at.cmp(&b.at));
+    let mut items = items;
+    for r in next_day {
+        let mut it = ListItem::new(format!("{}  {}", r.at, r.what)).secondary(r.who.clone()).key(r.id.clone()).section(section.clone());
+        if !r.remind {
+            it = it.badge("备忘");
+        }
+        items.push(it);
+    }
     let left: Vec<&Reminder> = rows.iter().filter(|r| !is_done_today(r) && r.remind).collect();
     let spoken = if rows.is_empty() {
         "今天没有提醒。".to_string()

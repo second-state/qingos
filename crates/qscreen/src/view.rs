@@ -606,9 +606,27 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
         El::text(date_full_now(), TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
         El::Space(0.0, 20.0),
     ];
-    const SHOWN: usize = 5;
+    const SHOWN: usize = 6;
+    let shown: Vec<&qcore::card::ListItem> = items.iter().take(SHOWN).collect();
+    // 按段分框：段名变了，画一行小字，再起一个框。
+    let mut frames: Vec<El> = Vec::new();
     let mut rows = Vec::new();
-    for (n, i) in items.iter().take(SHOWN).enumerate() {
+    let mut cur: Option<&str> = None;
+    let close = |rows: &mut Vec<El>, frames: &mut Vec<El>| {
+        if !rows.is_empty() {
+            frames.push(El::boxed(Surface::Tint(card()), RADIUS, El::col(std::mem::take(rows))).pad(Edges::all(6.0)).w(Len::Fill(1.0)));
+        }
+    };
+    for (n, i) in shown.iter().enumerate() {
+        if i.section.as_deref() != cur {
+            close(&mut rows, &mut frames);
+            if let Some(sec) = &i.section {
+                frames.push(El::Space(0.0, 14.0));
+                frames.push(El::text(sec.clone(), TextStyle::new(FS_BODY, ink2()).bold().leading(1.0).lines(1)));
+                frames.push(El::Space(0.0, 10.0));
+            }
+            cur = i.section.as_deref();
+        }
         let (time, what) = split_time(&i.primary);
         let mut cells = Vec::new();
         if let Some(t) = time {
@@ -633,15 +651,17 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
         if let Some(id) = id {
             row = row.id(id);
         }
-        rows.push(row);
-        if n + 1 < items.len().min(SHOWN) {
+        if !rows.is_empty() {
             rows.push(El::Divider);
         }
+        rows.push(row);
+        let _ = n;
     }
-    if rows.is_empty() {
+    if shown.is_empty() {
         rows.push(El::text("空的", TextStyle::new(FS_BODY, ink2())).pad(Edges::all(22.0)));
     }
-    col.push(El::boxed(Surface::Tint(card()), RADIUS, El::col(rows)).pad(Edges::all(6.0)).w(Len::Fill(1.0)));
+    close(&mut rows, &mut frames);
+    col.extend(frames);
     if items.len() > SHOWN {
         col.push(El::Space(0.0, 10.0));
         col.push(El::text(format!("还有 {} 条", items.len() - SHOWN), TextStyle::new(FS_META, ink2())));
@@ -2177,6 +2197,7 @@ mod tests {
                 vec![
                     qcore::card::ListItem::new("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(),
                     qcore::card::ListItem::new("20:00  晚间用药").secondary("妈妈").key("b").badge("待提醒"),
+                    qcore::card::ListItem::new("08:30  医院复查").secondary("两人").key("d").section("明天 10月13日 星期二"),
                 ],
                 "",
             )
@@ -2240,7 +2261,7 @@ mod tests {
         // 清单三条，农历优先只画两条。
         if let Some(p) = vp.pinned.iter_mut().find(|p| p.card.ref_.as_deref() == Some("today")) {
             if let CardBody::List { items, .. } = &mut p.card.body {
-                items.push(qcore::card::ListItem::new("21:00  记得关好门窗").secondary("两人").key("c").badge("备忘"));
+                items.insert(2, qcore::card::ListItem::new("21:00  记得关好门窗").secondary("两人").key("c").badge("备忘"));
             }
         }
         for (i, name) in ["product-clock-hub", "product-photo", "product-lunar"].into_iter().enumerate() {
@@ -2276,8 +2297,8 @@ mod tests {
             let hits = q.render(&tree.el, None);
             let real = |hits: &[qui::Hit], tree: &Tree| hits.iter().filter(|h| tree.actions.iter().any(|(i, a)| *i == h.id && !matches!(a, Act::Nothing))).count();
             assert!(hits.len() >= 2, "蒙层和回主屏");
-            // 底下版面的按钮也在（被蒙层盖着）：1；整页上回主屏 1、三条 3、两个按钮 2。
-            assert_eq!(real(&hits, &tree), 7, "版面按钮、回主屏、三条、两个按钮");
+            // 底下版面的按钮也在（被蒙层盖着）：1；整页上回主屏 1、四条 4、两个按钮 2。
+            assert_eq!(real(&hits, &tree), 8, "版面按钮、回主屏、四条、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }
@@ -2317,7 +2338,7 @@ mod tests {
             });
             let tree = build(&vq, "08:30", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 6, "提醒浮在版面上：版面清单的三条、蒙层、两个按钮");
+            assert_eq!(hits.len(), 7, "提醒浮在版面上：版面清单的四条、蒙层、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-reminder.png")).unwrap();
             }
@@ -2414,7 +2435,7 @@ mod tests {
                 "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
                 "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
                 // 版面占整屏：没有左栏的三个入口；能点的只有样子数据清单的三条。
-                "home-layout" | "home-layout-stack" | "home-layout-photo" => assert_eq!(hits.len(), 2, "{name} 占整屏，没有入口，只有两条能点"),
+                "home-layout" | "home-layout-stack" | "home-layout-photo" => assert_eq!(hits.len(), 3, "{name} 占整屏，没有入口，只有三条能点"),
                 _ => assert!(hits.len() >= 3),
             }
             if let Some(dir) = &out {

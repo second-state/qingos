@@ -67,6 +67,9 @@ pub struct ListItem {
     /// 做完了的条目：屏上画成打勾的。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub done: bool,
+    /// 这条属于哪一段（「明天 10月13日 星期二」）。段名变了，屏上画一行小字再起一框。没有就是第一段。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub section: Option<String>,
 }
 
 impl ListItem {
@@ -77,7 +80,13 @@ impl ListItem {
             badge: None,
             key: None,
             done: false,
+            section: None,
         }
+    }
+    /// 属于哪一段。
+    pub fn section(mut self, s: impl Into<String>) -> ListItem {
+        self.section = Some(s.into());
+        self
     }
     /// 做完了。
     pub fn done(mut self) -> ListItem {

@@ -203,11 +203,16 @@ class H(BaseHTTPRequestHandler):
             text = f"（假的 Claude）{summary}。"
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
-        user = content if isinstance(content, str) else ""
-        if "航班" in user and "flight.search" in tools:
+        if isinstance(content, list):
+            user = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+        else:
+            user = content if isinstance(content, str) else ""
+        # 能力名出门时点换成了双下划线（Anthropic 的工具名不许带点），两种都认，回的名字照来的写。
+        flight = next((t for t in tools if t in ("flight.search", "flight__search")), None)
+        if "航班" in user and flight:
             to = "上海" if "上海" in user else "北京"
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
-                "content": [{"type": "tool_use", "id": "toolu_fake1", "name": "flight.search", "input": {"to": to, "date": "后天"}}],
+                "content": [{"type": "tool_use", "id": "toolu_fake1", "name": flight, "input": {"to": to, "date": "后天"}}],
                 "stop_reason": "tool_use"}))
         return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
             "content": [{"type": "text", "text": "（假的 Claude）这个我不会。"}], "stop_reason": "end_turn"}))

@@ -127,6 +127,13 @@ qmcp/audio.rs 存成文件（0644，临时目录，下一句来时删），`say`
 识别（`listen`）先不做：爸妈用触摸和按钮。issue #1 只剩识别。Edge 的朗读接口不公开，微软用 Sec-MS-GEC 令牌拦，经常 403；dragon 听过 say 说难听，换成它。
 巡礼末尾检查 QEMU 录下的 `image/out/said.wav` 有没有声音，剪一段放 family-shots/said.wav。
 顺手修了：人点开的页（今天那页）自己带按钮，原来被当成要人的卡，详情卡排队上不来；现在 `opened` 的前卡不挡新卡（qscreen `View::show`）。
+10-12 下午：dragon 说板子约 10-19 到，屏是**微雪 8-DSI-TOUCH-A**（800×1280 竖屏，接 Media Carrier）。查出 **CI 从 10-05 起没跑过**：GitHub Actions 额度用完
+（check-run 批注 "Actions budget"），只有 dragon 能在 Billing 里放开。所以 docker 也能出板子镜像：`ARCH=arm64 image/docker/build.sh`
+（Apple 芯片上容器是 arm64，本机编；colima 调到了 8 核 8 GB）；`ARCH=arm64 image/smoke.sh` 在 Mac 上走 HVF，两分钟一轮，**全过**。
+验收脚本修了四处 CI 死掉期间漏的：wasm 之后进程清单、问话卡 A 键坐标（横屏 553,700）、假 Claude 认 `flight__search`、板子内核加 `VIRTIO_INPUT`。
+硬件清单在 image/board/unoq/hardware.md（每个部件接在哪、归 MPU 还是 MCU、支持到哪、到货对什么）。
+屏的调研在 docs/research/unoq-dsi-screen-2026-10-12.md：面板驱动主线 7.2 才有（jadard + gpio-waveshare-dsi），6.18 没有；
+QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐标（QEMU 里就能做）。**等 dragon 定**：留 6.18 搬两个驱动，还是换 `qcom-7.2` 分支。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

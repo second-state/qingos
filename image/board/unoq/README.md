@@ -42,6 +42,8 @@ lsblk
    ARCH=arm64 image/build.sh          # 产物在 image/out/unoq/
    ```
 
+   Mac 上不用装交叉工具链：`ARCH=arm64 image/docker/build.sh`，容器是 arm64 的，本机编（`colima start --cpu 8 --memory 8` 之后内核约二十分钟）。
+
    内核是 [qualcomm-linux/kernel](https://github.com/qualcomm-linux/kernel) 的 `qcom-6.18.y`（主线 6.18 加这块板的设备树
    `qrb2210-arduino-imola.dts`），配置 = `defconfig` + `qcom.config` + `prune.config` + [`kernel.config`](kernel.config)：
    板子要的全编进去，不装模块。两核机器编一个多小时。
@@ -50,7 +52,7 @@ lsblk
 
    ```sh
    ARCH=arm64 image/run.sh
-   ARCH=arm64 image/smoke.sh
+   ARCH=arm64 image/smoke.sh      # Mac 上要 brew install coreutils e2fsprogs；Apple 芯片上走 HVF，一轮两分钟
    ```
 
 3. 拷上板子、装启动项：

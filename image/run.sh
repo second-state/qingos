@@ -22,6 +22,9 @@ esac
 
 if [ -e /dev/kvm ] && [ "$ARCH" = "$(uname -m)" ]; then
   MACHINE="$MACHINE -enable-kvm -cpu host"
+elif [ "$(uname -s)" = Darwin ] && [ "$ARCH" = aarch64 ] && [ "$(uname -m)" = arm64 ]; then
+  # Apple 芯片的 Mac 跑板子的 arm64 镜像：HVF 加速，比 x86 的纯模拟快几十倍。
+  MACHINE="$MACHINE -accel hvf -cpu host"
 elif [ "$ARCH" = x86_64 ]; then
   # 没有 KVM 时别给 AVX：TCG 模拟 AVX/AVX-512 慢到语音合成像死了一样；SSE4 的 Nehalem 正常。
   MACHINE="$MACHINE -cpu ${CPU:-Nehalem}"

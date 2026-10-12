@@ -8,6 +8,12 @@
 
 set -uo pipefail
 cd "$(dirname "$0")/.."
+# Mac 上：brew install coreutils e2fsprogs。GNU 工具带 g 前缀，mkfs.ext4 不在 PATH 里。
+if [ "$(uname -s)" = Darwin ]; then
+  export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
+  timeout() { gtimeout "$@"; }
+  stdbuf() { gstdbuf "$@"; }
+fi
 if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = aarch64 ]; then
   OUT=image/out/unoq
   [ -f "$OUT/Image" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=arm64 image/build.sh" >&2; exit 2; }
@@ -91,7 +97,7 @@ console_check() {
     # 触摸：问"允许吗"的时候点屏上的 A 键（QMP 往 virtio-tablet 发一下），算人在场
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"顺便看看我的航空里程"}' "$CON/api/say"; echo
     sleep 3
-    python3 image/tap.py "$QING_QMP" 120 460
+    python3 image/tap.py "$QING_QMP" 553 700      # 横屏 1280×800 上问话卡的 A 键（2026-10-12 量的）
     sleep 3
     curl -s "$CON/" | grep -c '<title>擎'
     # 真模型的路：控制台里换成 anthropic 后端、填 key（指到宿主机上假的 Claude），再说一句航班
@@ -169,9 +175,9 @@ fi
 echo "== 整台机器只有我们的进程"
 expect "/init"
 expect "/bin/qing --config /etc/qing.toml"
-expect "/apps/light/bin/light"
-expect "/apps/order/bin/order"
-expect "/qing/light"            # cgroup
+# app 都是 wasm，装在运行时自己的进程里（2026-10-09）；独立进程只剩音频，有自己的 cgroup、没网。
+expect "/bin/qaudio"
+expect "/qing/audio"            # cgroup
 echo "== 桥：MCU 在第二个串口上"
 if [ "$OUT" = image/out ]; then expect "桥：/dev/ttyS1，115200 波特"; else expect "桥：/dev/hvc0，115200 波特"; fi
 expect "MCU 在线 v1，8 颗灯，3 个键"
@@ -180,7 +186,7 @@ expect "有人走近"
 if grep -q "等到了 ring=needsyou" "$MCU_LOG" && grep -q "按了 A" "$MCU_LOG"; then
   echo "  ok   MCU 看到了灯环状态、按了键"
 else
-  echo "  FAIL MCU 那头没对上（看 $MCU_LOG）"; fail=1
+  echo "  FAIL MCU 那头没对上（看 ${MCU_LOG}）"; fail=1
 fi
 echo "== 真能力：天气（Open-Meteo 的接口，这里是假服务器）、发消息（webhook）"
 expect "要联网查日程，允许吗"
@@ -222,11 +228,11 @@ expect "（假的 Claude）查了后天去上海的航班，3 班。"
 if grep -q "claude key=sk-smoke-test-key version=2023-06-01" "$MSG_LOG"; then
   echo "  ok   key 和版本头都传到了"
 else
-  echo "  FAIL 假 Claude 没收到 key（看 $MSG_LOG）"; fail=1
+  echo "  FAIL 假 Claude 没收到 key（看 ${MSG_LOG}）"; fail=1
 fi
 echo "== 日志从控制台也看得到（板子上没串口就靠它）"
 expect_con "[init] qinit · PID 1"
-expect_con "Linux version"
+expect_con '"kernel":"<'            # 内核日志能读到（环满了之后开头那行会被顶掉）
 echo "== 小屏（virtio-gpu，qui 画到 DRM 上）"
 expect "小屏："
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then

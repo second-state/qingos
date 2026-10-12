@@ -1,19 +1,31 @@
 #!/usr/bin/env bash
-# Mac 上出 x86_64 镜像：在 qing-build 容器里跑 image/build.sh。产物在 image/out，QEMU 在 Mac 上跑（brew install qemu）。
+# Mac 上出镜像：在 qing-build 容器里跑 image/build.sh。产物在 image/out（板子：image/out/unoq），QEMU 在 Mac 上跑（brew install qemu）。
 #
-#   image/docker/build.sh
+#   image/docker/build.sh                 # x86_64
+#   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
 #
-# 内核在容器里交叉编译（ARCH=x86_64），源码和编译结果留在 image/out/linux，第二次只增量。
+# 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
+# 容器只有 colima 给的核数：`colima start --cpu 8 --memory 8` 之后板子的内核约二十分钟。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-docker image inspect qing-build >/dev/null 2>&1 || docker build -t qing-build image/docker
+ARCH=${ARCH:-x86_64}
+# Dockerfile 改了就重做容器镜像：标签带它的散列。
+TAG=qing-build:$(shasum image/docker/Dockerfile | cut -c1-12)
+docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/docker
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --git-common-dir)
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" qing-build bash -c '
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
-  echo "== 内核（x86_64，交叉）"
-  ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- image/get-kernel.sh image/out
-  echo "== 镜像"
-  image/build.sh
+  if [ "$ARCH" = arm64 ]; then
+    echo "== 内核（arm64，$(uname -m) 上编）"
+    ARCH=arm64 image/get-kernel.sh image/out/unoq
+    echo "== 镜像（板子）"
+    ARCH=arm64 image/build.sh
+  else
+    echo "== 内核（x86_64，交叉）"
+    ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- image/get-kernel.sh image/out
+    echo "== 镜像"
+    image/build.sh
+  fi
 '

@@ -35,7 +35,7 @@ mkdir -p "$(dirname "$NOTES")"
   echo "## 串口（MCU 那条线叫什么）"; adb shell 'ls -l /dev/ttyMSM* /dev/ttyHS* 2>/dev/null'
   echo "## 分区"; adb shell 'lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT'
   echo "## 输入设备（触摸）"; adb shell 'ls -l /dev/input/ 2>/dev/null; cat /proc/bus/input/devices 2>/dev/null | grep -E "^N:|^H:"'
-  echo "## 显示"; adb shell 'ls /dev/dri/ 2>/dev/null'
+  echo "## 显示（屏是微雪 8-DSI-TOUCH-A：看出厂内核怎么认它）"; adb shell 'ls /dev/dri/ 2>/dev/null; ls /sys/class/backlight/ 2>/dev/null; ls /sys/bus/i2c/devices/ 2>/dev/null; dmesg 2>/dev/null | grep -iE "dsi|panel|goodix|gt9|jd9365|backlight|msm" | head -40; ls /boot/efi/dtb/qcom/overlays/ 2>/dev/null; cat /sys/firmware/devicetree/base/model 2>/dev/null; echo'
   echo "## USB"; adb shell 'lsusb 2>/dev/null || ls /sys/bus/usb/devices/'
   echo "## 内核"; adb shell uname -a
 } | tee -a "$NOTES"
@@ -44,6 +44,7 @@ echo "   对一下："
 echo "   - cmdline 里有没有 clk_ignore_unused pd_ignore_unused（有的话我们的启动项照抄就对）"
 echo "   - 串口：MCU 那条线出厂叫 ttyMSM1 还是别的 → 不一样就改 qing.toml 的 [bridge] serial"
 echo "   - 分区：哪个是 /home/arduino（69）→ 第 4 步要拿它当状态分区"
+echo "   - 显示：dmesg 里面板和触摸叫什么、/dev/dri 有没有 → 擎的内核配置和设备树照它写（board/unoq/hardware.md）"
 ask "看完了？"
 
 echo "== 3. 装启动项（不动出厂系统，菜单里多一个「擎 qing」）"
@@ -55,7 +56,7 @@ adb shell "sudo bash /tmp/qing/install.sh ${1:-}"
 
 echo "== 4. 状态分区（账本、设置、key、app 数据、模型）"
 echo "   方案 A（省事）：把 /home/arduino 那个分区（通常是 mmcblk0p69）格成 ext4、卷标 qing-state。它上面的东西会没。"
-echo "   方案 B：先跳过。没有状态分区也能起，只是账本在内存里、没语音模型。"
+echo "   方案 B：先跳过。没有状态分区也能起，只是账本在内存里、没字体。"
 read -r -p "   要做方案 A 吗？输入分区名（比如 mmcblk0p69）或者直接回车跳过： " PART
 if [ -n "$PART" ]; then
   adb shell "lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/$PART"
@@ -63,7 +64,7 @@ if [ -n "$PART" ]; then
   adb shell "sudo umount /dev/$PART 2>/dev/null || true"
   adb shell "sudo mkfs.ext4 -q -F -L qing-state /dev/$PART"
   if [ -f "$PKG/qing-data.squashfs" ]; then
-    echo "   放语音模型和字体（qing-data.squashfs）"
+    echo "   放字体（qing-data.squashfs）"
     adb push "$PKG/qing-data.squashfs" /tmp/qing/ >/dev/null
     adb shell "sudo mount /dev/$PART /mnt && sudo cp /tmp/qing/qing-data.squashfs /mnt/ && sudo umount /mnt"
   fi

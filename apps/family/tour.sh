@@ -109,21 +109,21 @@ sleep 0.5
 tap 194 558
 echo "== 等到点：提醒盖在版面上"
 waitlog '该吃降压药了' 240
-shot 07-reminder 2
-echo "== 点「已完成」"
-tap 187 655
+shot 07-reminder 4
+echo "== 点「已完成」（卡居中：绿按钮在左半）"
+tap 458 545
 shot 08-done 3
 echo "== 第二条：稍后提醒"
 waitlog '该量血压了' 200
-shot 09-reminder-2 2
-tap 444 655
+shot 09-reminder-2 4
+tap 794 495
 shot 10-snoozed 3
 echo "== 子女捎话：屏上弹出来，点「看到了」"
 curl -s -X POST "$SRV/api/message" -H 'content-type: application/json' -d '{"from":"小明","text":"周五我回来吃饭，别做太多菜"}' > /dev/null
 say '同步一下'
 sleep 5
-shot 11-message 2
-tap 187 655
+shot 11-message 4
+tap 626 545
 sleep 2
 say '同步一下'
 sleep 4

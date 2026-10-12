@@ -169,6 +169,12 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::Open { app, ref_ } => {
             if let Some(p) = v.pinned.iter().rev().find(|p| p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str())).cloned() {
+                // 前面是一张不要人的卡（「同步好了」这种）：人点开的东西顶掉它，不等它停够。
+                let passive = v.front.as_ref().map(|f| f.card.actions.is_empty() && !v.opened).unwrap_or(false);
+                if passive {
+                    v.retire_front();
+                    v.said.clear();
+                }
                 if v.front.is_none() {
                     v.front = Some(Shown { at: Instant::now(), ..p });
                     v.opened = true;
@@ -1372,11 +1378,8 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool) -> El {
                 col.push(El::text(note.trim().to_string(), TextStyle::new(FS_CARD_H, ink2()).lines(2)));
             }
         }
-        CardBody::Kv { title, pairs } => {
-            if let Some(t) = title {
-                col.push(El::text(t.clone(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
-                col.push(El::Space(0.0, 14.0));
-            }
+        CardBody::Kv { pairs, .. } => {
+            // 标题已经在上面那行小字里了，不再重复一遍大字。
             for p in pairs {
                 col.push(El::row(vec![El::text(p.k.clone(), TextStyle::new(FS_BODY, ink2())).w(Len::Px(120.0)), El::text(p.v.clone(), TextStyle::new(FS_CARD_H, ink()).leading(1.3).lines(2)).w(Len::Fill(1.0))]).cross(Cross::Start));
                 col.push(El::Space(0.0, 8.0));

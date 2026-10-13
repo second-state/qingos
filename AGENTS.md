@@ -154,6 +154,8 @@ netlink/nl80211 自己封包（编号从 7.2 的头文件抄），扫描 → CON
 配置 `[net] wifi_ssid`，口令 `QING_WIFI_PSK` 或 /var/qing/wifi.key。验法：板子内核编进 mac80211_hwsim（板子启动项 radios=0 不建，
 qnet 也让真卡优先），测试盘里放静态编的 hostapd（image/get-hostapd.sh，docker 里编，不进 initramfs），`image/wifi-test.sh` 在 QEMU 里
 两块模拟卡上走完握手。测试钩子：内核命令行 qing.wifi / qing.wifi_psk / qing.exec。
+10-13 做了一次 app 框架的只读评审（docs/research/app-framework-review-2026-10-13.md）：三处安全（设置项读到整个环境、wasm 调用没超时、能力名前缀运行时不查）、
+一处架构缺口（app 自己联网不记账）、九处开发者方便度（请求内存泄漏、没有 data_list/delete、同步 http 挡动作……）。都没改，等 dragon 定。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

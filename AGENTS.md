@@ -34,7 +34,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ./demo-day.sh                 # 七场景彩排，假模型假外网，约两分钟；Mac 上也能跑
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
-CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
+**CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
+`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`apps/family/tour.sh`。
+推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 
 ## 跟真模型过一天（现在在做的）

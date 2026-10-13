@@ -36,7 +36,8 @@ export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:$PORT"
 ( image/run.sh < "$FIFO" > "$LOG" 2>&1 ) &
 QEMU=$!
 exec 3> "$FIFO"
-cleanup() { printf '/quit\n' >&3 2>/dev/null || true; sleep 2; kill $QEMU $WEB 2>/dev/null || true; exec 3>&- || true; rm -f "$FIFO"; rm -rf "$DATA"; }
+# 关机那步之后 QEMU 已经走了，再往管道写会收到 SIGPIPE：忽略它，不然脚本退 141。
+cleanup() { trap '' PIPE; printf '/quit\n' >&3 2>/dev/null || true; sleep 2; kill $QEMU $WEB 2>/dev/null || true; exec 3>&- || true; rm -f "$FIFO"; rm -rf "$DATA"; }
 trap cleanup EXIT
 say() { printf '%s\n' "$1" >&3; }
 tap() { python3 image/touch.py "$1" "$2" >/dev/null; sleep 0.6; }

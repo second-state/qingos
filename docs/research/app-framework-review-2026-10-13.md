@@ -173,3 +173,32 @@ app 能用的：声明能力、意图、设置项、简报、人格、版面；�
 7. A3 文档按 wasm 改（半天）。D3 到 D9 顺手。
 
 1 到 4 是安全和稳定，第一个外来 app 之前必须有。5 到 7 是架构完整，可以等板子到了之后。
+
+## 七、10-13 改了什么
+
+dragon 定：A1（app 联网记账）先不做，别的都做。按上面的顺序改完了。
+
+| # | 改法 | 验 |
+|---|---|---|
+| S1 | wasm app 的 `setting` 只认清单和控制台给它的、它自己声明过的 key；`QING_MODEL*`、`QING_WIFI*` 声明了也不给。进程 app 不再继承运行时的 `QING_*`，音频进程只拿 `QING_VAD_THRESHOLD` | `runtime_secrets_are_never_given`；天气 app 补声明了两个接口地址，彩排靠它们指到假服务器 |
+| S2 | 引擎开 epoch，一次调用自己算的时间最多 30 秒，等网络的秒数由 epoch 回调补回；大脑那头 60 秒不回就不等 | `runaway_call_is_cut_and_instance_rebuilt`：手拼的死循环模块，1 秒打断 |
+| S3 | 能力名不是 `<app>.` 开头的，登记时丢掉；app 不能叫 qing；`app check` 照样报 | `tools_must_carry_the_app_prefix` |
+| S6 | trap（超时、panic、内存超）之后实例重建，声明过的设置项带过去 | 同 S2 的测试：打断之后下一次照常回 |
+| D1 | `qing_call` 接管请求的内存，用完释放 | 走 ABI 的测试都过 |
+| D2 | `data_list`、`data_delete`；家庭时光屏同步后删掉计划里没有了的照片和声音 | `tick_sync_runs_on_http_events` |
+| D3 | `host::test::set_http`、`pump`、`reset`、`pending`：本机测要网的逻辑 | 同上 |
+| D4 | `qapp::Event` 和 `app.on(...)`；清单 app 改用它 | `event_parses_every_kind` |
+| D5 | 卡的构造函数不要 `from`；系统代码用 `.with_from(...)` | 全仓库编过 |
+| D6 | `host::after` 记在数据里，重启接着等，过了点起来就给；`host::cancel`。计时样板删了自己那一套 | `timers_are_remembered_until_fired` |
+| D7 | `scripts/build-apps.sh apps/<名字>` 只编一个 | 手跑过 |
+| D8 | APP.md 写了：格式只加字段、`#[serde(default)]` | 文档 |
+| D9 | 数据先写临时文件再换名 | `write_atomic_leaves_no_tmp` |
+| A2 | `host::http_start`，结果以 `Event::Http` 回来。家庭时光屏 tick 里的同步改用它；能力调用（同步一下、捎话）还是当场做 | `tick_sync_runs_on_http_events`；`apps/family/demo.sh` 一条线全通 |
+| A3 | APP.md、ARCHITECTURE.md 按 wasm 改 | 语言检查干净 |
+
+改的时候抓出一个原来就有的毛病：守门人等人按确认键时替大脑读总线，读到 app 的推卡就丢了。
+家庭时光屏的到点提醒正好在这时来，就再也不响（app 记了「响过」）。原来 tick 里同步要等网络，碰巧躲过去；改成异步后露出来。
+现在等按键时推卡攒着，按完放回总线（`cards_pushed_while_waiting_for_a_key_are_kept`）。
+
+`.cwasm` 和引擎配置绑在一起：开了 epoch 之后旧的 `.cwasm` 读不进来，要重编（`scripts/build-apps.sh`）。
+编本机码和装本机码现在用同一个 `qmcp::wasm::config()`。

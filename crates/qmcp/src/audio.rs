@@ -45,7 +45,8 @@ impl AudioProcess {
             uid: cfg.uid,
             memory_mb: cfg.memory_mb,
             network: false,
-            extra_env: Vec::new(),
+            // 断句的门限：开发机上调声卡时用。别的环境变量不传（isolate.rs）。
+            extra_env: std::env::var("QING_VAD_THRESHOLD").map(|v| vec![("QING_VAD_THRESHOLD".to_string(), v)]).unwrap_or_default(),
         })
         .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
         let crate::isolate::Spawned {

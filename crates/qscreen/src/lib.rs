@@ -846,8 +846,8 @@ mod queue_tests {
     #[test]
     fn cards_with_actions_wait_their_turn() {
         let mut v = View::default();
-        let a = Card::notice("x", "妈妈，该吃降压药了").with_ref("1").with_actions(&[("done", "已完成")]);
-        let b = Card::notice("x", "爸爸，该量血压了").with_ref("2").with_actions(&[("done", "已完成")]);
+        let a = Card::notice("妈妈，该吃降压药了").with_from("x").with_ref("1").with_actions(&[("done", "已完成")]);
+        let b = Card::notice("爸爸，该量血压了").with_from("x").with_ref("2").with_actions(&[("done", "已完成")]);
         v.show(shown(a));
         v.show(shown(b));
         assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("1"));
@@ -857,12 +857,12 @@ mod queue_tests {
         assert!(v.waiting.is_empty());
         assert_eq!(v.stream.len(), 1);
         // 普通卡不排队也不顶：直接进卡流，带按钮的那张留在前面。
-        v.show(shown(Card::text("x", "同步好了", "")));
+        v.show(shown(Card::text("同步好了", "").with_from("x")));
         assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("2"));
         assert_eq!(v.stream.len(), 2);
         // 前面没人要点时，普通卡照旧顶上去。
         v.retire_front();
-        v.show(shown(Card::text("x", "又同步了", "")));
+        v.show(shown(Card::text("又同步了", "").with_from("x")));
         assert_eq!(v.front.as_ref().unwrap().card.ref_, None);
     }
 
@@ -891,16 +891,16 @@ mod queue_tests {
     #[test]
     fn opened_page_does_not_block_detail() {
         let mut v = View::default();
-        let page = Card::list("x", "今天的事情", vec![], "").with_ref("today").with_actions(&[("notes", "我的备忘")]);
+        let page = Card::list("今天的事情", vec![], "").with_from("x").with_ref("today").with_actions(&[("notes", "我的备忘")]);
         v.front = Some(shown(page));
         v.opened = true;
-        let detail = Card::kv("x", "妈妈 · 吃降压药", vec![], "").with_ref("1").with_actions(&[("done", "已完成")]);
+        let detail = Card::kv("妈妈 · 吃降压药", vec![], "").with_from("x").with_ref("1").with_actions(&[("done", "已完成")]);
         v.show(shown(detail));
         assert_eq!(v.front.as_ref().unwrap().card.ref_.as_deref(), Some("1"));
         assert!(v.waiting.is_empty());
         // 真要人的卡在前面时还是排队。
         v.opened = false;
-        v.show(shown(Card::notice("x", "该量血压了").with_ref("2").with_actions(&[("done", "已完成")])));
+        v.show(shown(Card::notice("该量血压了").with_from("x").with_ref("2").with_actions(&[("done", "已完成")])));
         assert_eq!(v.waiting.len(), 1);
     }
 }

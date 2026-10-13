@@ -41,11 +41,12 @@ impl Capability for Weather {
             preview: Some("联网查天气".into()),
             // “上海明天天气怎么样”→ city=“上海明天”，下面自己把“明天”这类词去掉；“天气怎么样”→ 家里。
             intents: vec![Intent::new("{city:word} 天气"), Intent::new("天气")],
-            settings: vec![SettingSpec::text(
-                "QING_HOME_CITY",
-                "家在哪个城市",
-                "没说城市时查这里",
-            )],
+            // 两个接口地址一般不用改。也要声明：没声明的设置项 app 读不到（测试时指到假服务器靠它们）。
+            settings: vec![
+                SettingSpec::text("QING_HOME_CITY", "家在哪个城市", "没说城市时查这里"),
+                SettingSpec::text("QING_WEATHER_URL", "天气接口", "一般不用改，默认 https://api.open-meteo.com"),
+                SettingSpec::text("QING_GEOCODE_URL", "地名接口", "一般不用改，默认 https://geocoding-api.open-meteo.com"),
+            ],
             briefing: true,
         }
     }
@@ -108,7 +109,7 @@ impl Capability for Weather {
                 ));
             }
         }
-        let card = Card::kv("weather", name.clone(), pairs, spoken);
+        let card = Card::kv(name.clone(), pairs, spoken);
 
         Ok(Outcome::with_card(
             json!({
@@ -198,7 +199,7 @@ pub fn weather_event(ev: &Value) {
                 pairs.push(("今天".into(), format!("{} {}–{}°", wmo_zh(t.code), t.min.round() as i64, t.max.round() as i64)));
             }
             let spoken = format!("{name}现在{}，{}度。", wmo_zh(cur_code), temp_zh(cur_t));
-            host::push(Card::kv("weather", name, pairs, spoken).with_ref("now").pinned());
+            host::push(Card::kv(name, pairs, spoken).with_ref("now").pinned());
         }
         Err(e) => host::log(&format!("查天气没成：{e:#}")),
     }
@@ -377,7 +378,7 @@ impl Capability for MessageSend {
             json!({ "to": to, "text": text, "via": kind, "status": resp.status }),
             format!("给{to}发了消息：{text}"),
             Effect::Permanent,
-            Card::text("message", format!("给{to}发了：{text}"), "发出去了。"),
+            Card::text(format!("给{to}发了：{text}"), "发出去了。"),
         ))
     }
 }

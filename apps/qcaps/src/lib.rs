@@ -29,9 +29,8 @@ pub fn add(app: &mut App, name: &str) -> bool {
         "light" => app.add(Light::default()),
         "timer" => {
             app.add(Timer);
+            // 重启之后接着等、过了点的补一声：host::after 自己记着（qapp），不用这里管。
             app.on_event(timer_event);
-            // 重启之后：存着的计时接着等，过了点的补一声。
-            re_arm();
         }
         "flight" => app.add(Flight),
         "order" => app.add(Order),
@@ -142,20 +141,6 @@ fn save_timers(t: &Timers) {
     *TIMERS.lock().unwrap() = Some(t.clone());
 }
 
-/// 起来的时候：存着的计时按真实时间重新等；已经过了点的现在补一声。
-fn re_arm() {
-    let now = host::now().0;
-    let t = timers();
-    for r in &t.items {
-        let left = r.fire_at - now;
-        if left <= 0 {
-            fire(r.id, true);
-        } else {
-            host::after(left as u64, &format!("timer:{}", r.id));
-        }
-    }
-}
-
 /// 到点了：推一张卡（系统按节奏放；静音只画不念）。取消了的早就不在表里，不会推。
 fn fire(id: u64, late: bool) {
     let mut t = timers();
@@ -163,7 +148,7 @@ fn fire(id: u64, late: bool) {
     let r = t.items.remove(pos);
     save_timers(&t);
     let text = if late { format!("计时到了（刚才关机时过的点）：{}", r.label) } else { format!("计时到了：{}", r.label) };
-    host::push(Card::notice("timer", text));
+    host::push(Card::notice(text));
 }
 
 pub struct Timer;
@@ -237,6 +222,7 @@ impl Capability for Timer {
             Some(pos) => {
                 t.items.remove(pos);
                 save_timers(&t);
+                host::cancel(&format!("timer:{id}"));
                 Ok("计时取消了".into())
             }
             None => Ok("那个计时已经到点了".into()),
@@ -249,7 +235,9 @@ fn timer_event(ev: &Value) {
         return;
     }
     if let Some(id) = ev["tag"].as_str().and_then(|t| t.strip_prefix("timer:")).and_then(|s| s.parse::<u64>().ok()) {
-        fire(id, false);
+        // 晚了一分钟以上：是关机的时候过的点，起来才补的。
+        let late = timers().items.iter().find(|r| r.id == id).is_some_and(|r| host::now().0 - r.fire_at > 60);
+        fire(id, late);
     }
 }
 
@@ -330,7 +318,7 @@ impl Capability for Flight {
             spoken.push_str(&format!("；最便宜的两班是{}，{}", cheap[0], cheap[1]));
         }
         spoken.push('。');
-        let card = Card::list("flight", format!("{date}去{to}的航班"), items, spoken);
+        let card = Card::list(format!("{date}去{to}的航班"), items, spoken);
         Ok(Outcome::with_card(json!({ "to": to, "date": date, "flights": flights }), format!("查了{date}去{to}的航班，{n} 班"), Effect::None, card))
     }
 }
@@ -370,7 +358,6 @@ impl Capability for Miles {
     fn call(&self, _args: Value) -> Result<Outcome> {
         let miles = 23450u64;
         let card = Card::kv(
-            "miles",
             "航空里程",
             vec![("账户".into(), "CA****1234".into()), ("里程".into(), miles.to_string())],
             format!("你的航空里程有{}。", spoken::cn_num(miles)),
@@ -406,7 +393,7 @@ impl Capability for Order {
         let item = args["item"].as_str().unwrap_or("外卖").to_string();
         let order_id = format!("O{}", host::now().0.rem_euclid(100_000));
         let eta = 35u64;
-        let card = Card::text("order", format!("下单了：{item}，大约 {eta} 分钟到"), format!("下单了，{item}，大约{}分钟到。", spoken::cn_num(eta)));
+        let card = Card::text(format!("下单了：{item}，大约 {eta} 分钟到"), format!("下单了，{item}，大约{}分钟到。", spoken::cn_num(eta)));
         Ok(Outcome::with_card(json!({ "order_id": order_id, "item": item, "eta_min": eta }), format!("点了{item}，{eta} 分钟到"), Effect::Permanent, card))
     }
 }

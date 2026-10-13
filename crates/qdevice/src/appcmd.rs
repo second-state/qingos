@@ -60,14 +60,21 @@ async fn check(dir: &Path) -> Result<()> {
     let p = qmcp::McpProcess::spawn(&spec, 0, bus.clone())
         .await
         .context("进程起不来")?;
+    let names = p.tool_names().await.context("tools/list")?;
     let tools = p.tools().await.context("tools/list")?;
     let mut bad = 0;
     let mut warn = |msg: String| {
         println!("  \x1b[91m✗ {msg}\x1b[0m");
         bad += 1;
     };
-    if tools.is_empty() {
+    if names.is_empty() {
         warn("一个能力都没声明".into());
+    }
+    // 前缀不对的，运行时登记时会丢掉，下面的表里就没有它们。
+    for n in &names {
+        if !n.starts_with(&format!("{}.", a.name)) {
+            warn(format!("{n}：名字要以 {}. 开头，不然装上也会被丢掉", a.name));
+        }
     }
     for t in &tools {
         let s = t.spec();
@@ -77,9 +84,6 @@ async fn check(dir: &Path) -> Result<()> {
             risk_name(s.risk),
             s.description
         );
-        if !s.name.starts_with(&format!("{}.", a.name)) {
-            warn(format!("{}：名字要以 {}. 开头", s.name, a.name));
-        }
         if s.description.trim().is_empty() || s.description.chars().count() > 30 {
             warn(format!(
                 "{}：description 是守门人念的一句话，要短（现在 {} 字）",
@@ -256,7 +260,7 @@ fn new_app(name: &str) -> Result<()> {
              \x20           json!({{}}),\n\
              \x20           \"打了个招呼\",                 // 记进账本的一行\n\
              \x20           Effect::None,\n\
-             \x20           Card::text(\"{name}\", \"你好\", \"你好。\"),   // 屏上画的、念出来的\n\
+             \x20           Card::text(\"你好\", \"你好。\"),   // 屏上画的、念出来的\n\
              \x20       ))\n\
              \x20   }}\n\
              }}\n\n\
@@ -281,7 +285,7 @@ fn new_app(name: &str) -> Result<()> {
     } else {
         println!("  1. Cargo.toml 的 workspace members 里加一行 \"apps/{name}\"");
     }
-    println!("  2. scripts/build-apps.sh    （编成 wasm，再编成本机码 apps/{name}/bin/{name}.cwasm）");
+    println!("  2. scripts/build-apps.sh apps/{name}    （只编这一个：wasm，再编成本机码 apps/{name}/bin/{name}.cwasm）");
     println!("  3. cargo run --bin qing -- app check apps/{name}");
     println!("  4. cargo run --bin qing -- --app apps/{name}   然后说「打个招呼」");
     Ok(())

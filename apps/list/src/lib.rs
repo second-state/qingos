@@ -27,7 +27,7 @@ fn save(items: &Items) -> Result<()> {
 
 fn card(items: &Items, spoken: String) -> Card {
     let rows: Vec<ListItem> = items.items.iter().map(|i| ListItem::new(i.clone()).key(i.clone())).collect();
-    Card::list("list", format!("清单（{}）", items.items.len()), rows, spoken).with_actions(&[("clear", "清空")])
+    Card::list(format!("清单（{}）", items.items.len()), rows, spoken).with_actions(&[("clear", "清空")])
 }
 
 fn cn_num(n: u64) -> String {
@@ -160,23 +160,20 @@ impl Capability for Show {
 }
 
 /// 卡上的动作：点了一条就划掉；「清空」清空。
-fn on_event(ev: &Value) {
-    if ev["kind"] != "action" {
-        return;
-    }
-    let key = ev["key"].as_str().unwrap_or("");
+fn on_event(ev: Event) {
+    let Event::Action { key, item, .. } = ev else { return };
     if key == "item" {
-        if let Some(name) = ev["item"].as_str() {
+        if let Some(name) = item {
             let mut items = load();
             let before = items.items.len();
-            items.items.retain(|i| i != name);
+            items.items.retain(|i| *i != name);
             if items.items.len() < before && save(&items).is_ok() {
                 let spoken = spoken_items(&items);
                 host::push(card(&items, format!("划掉了{name}。{spoken}")));
             }
         }
     } else if key == "clear" && save(&Items::default()).is_ok() {
-        host::push(Card::notice("list", "清单清空了"));
+        host::push(Card::notice("清单清空了"));
     }
 }
 
@@ -184,7 +181,7 @@ qapp::main!(|app| {
     app.add(Add);
     app.add(Remove);
     app.add(Show);
-    app.on_event(on_event);
+    app.on(on_event);
 });
 
 #[cfg(test)]

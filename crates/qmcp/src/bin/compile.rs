@@ -6,7 +6,7 @@ fn main() -> anyhow::Result<()> {
         (Some(i), Some(o)) => (i, o),
         _ => anyhow::bail!("用法：qwasm-compile <in.wasm> <out.cwasm> [target]"),
     };
-    let mut cfg = wasmtime::Config::new();
+    let mut cfg = qmcp::wasm::config();
     if let Some(t) = args.get(3) {
         cfg.target(t)?;
     }

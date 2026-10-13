@@ -187,7 +187,7 @@ fn today_card(s: &State) -> Card {
         let parts: Vec<String> = left.iter().map(|r| format!("{}{}{}", spoken_time(&r.at), r.who, r.what)).collect();
         format!("今天还有{}件：{}。", count_zh(left.len()), parts.join("，"))
     };
-    Card::list("family", "今天的事情", items, spoken)
+    Card::list("今天的事情", items, spoken)
         .with_ref("today")
         .with_actions(&[("notes", "我的备忘"), ("alarms", "我的闹钟")])
         .pinned()
@@ -213,7 +213,7 @@ fn sub_list(s: &State, notes: bool) -> Card {
         .collect();
     let (title, what) = if notes { ("我的备忘", "备忘") } else { ("我的闹钟", "闹钟") };
     let spoken = if rows.is_empty() { format!("没有{what}。") } else { format!("{}个{what}。", count_zh(rows.len())) };
-    Card::list("family", title, items, spoken)
+    Card::list(title, items, spoken)
 }
 
 /// 今天的提醒里，还没做、还没到点的下一条。
@@ -240,7 +240,7 @@ fn next_card(s: &State) -> Card {
         }
         None => ("今天".to_string(), "没有要响的了".to_string(), "今天没有要响的了。".to_string()),
     };
-    Card::kv("family", "下一条提醒", vec![(k, v)], spoken).with_ref("next").pinned()
+    Card::kv("下一条提醒", vec![(k, v)], spoken).with_ref("next").pinned()
 }
 
 /// 点开一条看详情：时间、谁、说明；要确认的带两个按钮。
@@ -261,7 +261,7 @@ fn detail_card(r: &Reminder) -> Card {
     };
     pairs.push(("状态".to_string(), state.to_string()));
     let spoken = format!("{}{}，{}。{}", r.who, r.what, spoken_time(&r.at), if r.note.is_empty() { String::new() } else { r.note.clone() });
-    let mut c = Card::kv("family", format!("{} · {}", r.who, r.what), pairs, spoken).with_ref(r.id.clone());
+    let mut c = Card::kv(format!("{} · {}", r.who, r.what), pairs, spoken).with_ref(r.id.clone());
     if r.remind && !is_done_today(r) {
         c = c.with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]);
     }
@@ -395,7 +395,7 @@ impl Capability for Add {
         s.reminders.push(r);
         save(&s);
         let spoken = format!("记下了，每天{}提醒{}{}。", spoken_time(&format!("{hour:02}:{minute:02}")), who, what);
-        let card = Card::notice("family", format!("每天 {hour:02}:{minute:02} 提醒{who}：{what}")).with_spoken(spoken);
+        let card = Card::notice(format!("每天 {hour:02}:{minute:02} 提醒{who}：{what}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "id": id }), format!("加了提醒：{who} {hour:02}:{minute:02} {what}"), Effect::Reversible, card))
     }
     fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
@@ -414,29 +414,62 @@ impl Capability for Add {
 /// 同步：拉子女设的计划和照片，把已完成、稍后的结果传回去。远端、可逆（只是读和报告）。
 struct Sync;
 
-fn do_sync() -> Result<(usize, usize, usize)> {
-    let Some(server) = server() else {
-        bail!("还没设服务端地址（QING_FAMILY_SERVER）");
-    };
-    // 1. 先把结果传回去。
-    let pending: Vec<Outbox> = state().outbox.clone();
-    let mut sent = 0;
-    if !pending.is_empty() {
-        // 按结构体的字段顺序发（id、action、at），别过一遍 Value 把键排了序。
-        let body = serde_json::to_vec(&pending)?;
-        let r = host::http("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body))?;
-        if r.ok() {
-            sent = pending.len();
-            let mut s = state();
-            s.outbox.clear();
-            save(&s);
+/// 照片、声音这些文件怎么拿：人等着的（能力调用）当场下；tick 里的发出去就走，回来再存。
+#[derive(Clone, Copy, PartialEq)]
+enum Fetch {
+    Now,
+    Later,
+}
+
+/// tick 里的一轮同步：还有几个请求没回来、要不要再拉一次计划（捎话的声音刚下好）、哪些文件下不来。
+#[derive(Default)]
+struct Round {
+    inflight: usize,
+    started: i64,
+    replan: bool,
+    failed: Vec<String>,
+}
+
+static ROUND: Mutex<Option<Round>> = Mutex::new(None);
+
+fn round<R>(f: impl FnOnce(&mut Round) -> R) -> R {
+    let mut g = ROUND.lock().unwrap();
+    f(g.get_or_insert_with(Round::default))
+}
+
+/// 有这个文件没有：有就 true。没有的话，`Now` 当场下，`Later` 发个请求下次再看。
+fn fetch(how: Fetch, server: &str, key: &str, url_path: &str) -> bool {
+    if host::data_read(key).is_some() {
+        return true;
+    }
+    match how {
+        Fetch::Now => match host::http("GET", &format!("{server}{url_path}"), &[], None) {
+            Ok(r) if r.ok() => host::data_write(key, &r.body).is_ok(),
+            _ => false,
+        },
+        Fetch::Later => {
+            if round(|r| r.failed.iter().any(|k| k == key)) {
+                return false;
+            }
+            if host::http_start("GET", &format!("{server}{url_path}"), &[], None, &format!("get:{key}")) > 0 {
+                round(|r| r.inflight += 1);
+            }
+            false
         }
     }
-    // 2. 拉计划。
-    let plan: Value = host::http_json(&format!("{server}/family/plan.json"))?;
+}
+
+fn sound_key(name: &str) -> String {
+    format!("sound-{}", name.replace('/', "_"))
+}
+
+/// 拉回来的计划落到本地：提醒、照片、捎话、设置。返回（几条提醒，几张新照片）。
+/// 计划里没有了的照片和声音，从数据里删掉（不然换一次图留一张，状态盘会满）。
+fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
     let mut got = 0;
     let mut photos_new = 0;
     let mut s = state();
+    let mut keep: Vec<String> = Vec::new();
     if let Some(list) = plan["reminders"].as_array() {
         // 子女设的以服务端为准；本地嘴上加的留着。
         let mine: Vec<Reminder> = s.reminders.iter().filter(|r| r.local).cloned().collect();
@@ -447,6 +480,13 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 continue;
             }
             let old = s.reminders.iter().find(|r| r.id == id).cloned();
+            // 声音存的是键：还没下好的到点就只有文字。
+            let sound = v["sound"].as_str().map(|n| {
+                let key = sound_key(n);
+                fetch(how, server, &key, &format!("/family/sound/{n}"));
+                keep.push(key.clone());
+                key
+            });
             fresh.push(Reminder {
                 id: id.clone(),
                 who: v["who"].as_str().unwrap_or("两人").to_string(),
@@ -456,7 +496,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
                 date: v["date"].as_str().map(str::to_string),
                 done: old.as_ref().map(|o| o.done.clone()).unwrap_or_default(),
                 snooze: old.and_then(|o| o.snooze),
-                sound: v["sound"].as_str().and_then(|n| fetch_sound(&server, n)),
+                sound,
                 local: false,
                 remind: v["remind"].as_bool().unwrap_or(true),
                 note: v["note"].as_str().unwrap_or("").to_string(),
@@ -466,7 +506,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
         fresh.extend(mine);
         s.reminders = fresh;
     }
-    // 3. 照片：没有的下下来，按「名字@版本」存。同名换了一张，版本变了就重新下；名单里只给名字的（假服务端）版本是空。
+    // 照片：没有的下下来，按「名字@版本」存。同名换了一张，版本变了就重新下；名单里只给名字的（假服务端）版本是空。
     if let Some(ps) = plan["photos"].as_array() {
         let mut names = Vec::new();
         for p in ps {
@@ -477,22 +517,19 @@ fn do_sync() -> Result<(usize, usize, usize)> {
             };
             let entry = format!("{name}@{tag}");
             let key = photo_key(&entry);
-            let mut have = host::data_read(&key).is_some();
-            if !have {
-                if let Ok(r) = host::http("GET", &format!("{server}/family/photo/{name}"), &[], None) {
-                    if r.ok() && host::data_write(&key, &r.body).is_ok() {
-                        photos_new += 1;
-                        have = true;
-                    }
+            keep.push(key.clone());
+            let had = host::data_read(&key).is_some();
+            if fetch(how, server, &key, &format!("/family/photo/{name}")) {
+                if !had {
+                    photos_new += 1;
                 }
-            }
-            if have {
                 names.push(entry);
             }
         }
         s.photos = names;
     }
-    // 4. 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
+    // 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
+    // 带声音的等声音下好再弹（tick 里下好了会再拉一次计划）；下不来的只弹文字。
     if let Some(ms) = plan["messages"].as_array() {
         let mut shown = Vec::new();
         for m in ms {
@@ -501,13 +538,26 @@ fn do_sync() -> Result<(usize, usize, usize)> {
             if s.fired.contains(&key) {
                 continue;
             }
+            let sound = m["sound"].as_str().map(|n| (sound_key(n), n));
+            if let Some((k, _)) = &sound {
+                keep.push(k.clone());
+            }
+            let have = match &sound {
+                None => true,
+                Some((k, n)) => fetch(how, server, k, &format!("/family/sound/{n}")),
+            };
+            let given_up = sound.as_ref().is_some_and(|(k, _)| how == Fetch::Now || round(|r| r.failed.contains(k)));
+            if !have && !given_up {
+                round(|r| r.replan = true);
+                continue;
+            }
             let from = m["from"].as_str().unwrap_or("孩子");
-            let mut card = Card::text("family", text, format!("{from}捎话来：{text}"))
+            let mut card = Card::text(text, format!("{from}捎话来：{text}"))
                 .with_title(format!("{from}捎话"))
                 .with_ref(id.to_string())
                 .with_actions(&[("seen", "看到了")])
                 .urgent();
-            if let Some(bytes) = m["sound"].as_str().and_then(|n| fetch_sound(&server, n)).and_then(|k| host::data_read(&k)) {
+            if let Some(bytes) = sound.and_then(|(k, _)| host::data_read(&k)) {
                 card = card.with_sound("audio/wav", &bytes);
             }
             host::push(card);
@@ -523,26 +573,145 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     // 同步这段时间里点的结果别丢。
     s.outbox = state().outbox;
     save(&s);
-    // 4. 告诉子女端拿到了第几版：网页上才能分「已保存」和「已同步到设备」。发不出去不算失败。
+    // 计划里没有了的照片和声音：删掉。
+    for k in host::data_list() {
+        if (k.starts_with("photo-") || k.starts_with("sound-")) && !keep.contains(&k) {
+            let _ = host::data_delete(&k);
+        }
+    }
+    // 告诉子女端拿到了第几版：网页上才能分「已保存」和「已同步到设备」。发不出去不算失败。
     let status = json!({ "version": s.plan_version, "at": format!("{} {}", today(), now_hm()), "reminders": got, "photos": s.photos.len() });
-    let _ = host::http("POST", &format!("{server}/family/status"), &[("content-type", "application/json")], Some(status.to_string().as_bytes()));
+    let body = status.to_string();
+    let url = format!("{server}/family/status");
+    match how {
+        Fetch::Now => {
+            let _ = host::http("POST", &url, &[("content-type", "application/json")], Some(body.as_bytes()));
+        }
+        Fetch::Later => {
+            host::http_start("POST", &url, &[("content-type", "application/json")], Some(body.as_bytes()), "status");
+        }
+    }
+    (got, photos_new)
+}
+
+/// 人等着的同步（「同步一下」、捎话）：当场做完。返回（几条提醒，几张新照片，回传了几条）。
+fn do_sync() -> Result<(usize, usize, usize)> {
+    let Some(server) = server() else {
+        bail!("还没设服务端地址（QING_FAMILY_SERVER）");
+    };
+    // 1. 先把结果传回去。
+    let pending: Vec<Outbox> = state().outbox.clone();
+    let mut sent = 0;
+    if !pending.is_empty() {
+        // 按结构体的字段顺序发（id、action、at），别过一遍 Value 把键排了序。
+        let body = serde_json::to_vec(&pending)?;
+        let r = host::http("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body))?;
+        if r.ok() {
+            sent = pending.len();
+            sent_out(sent);
+        }
+    }
+    // 2. 拉计划，落到本地。
+    let plan: Value = host::http_json(&format!("{server}/family/plan.json"))?;
+    let (got, photos_new) = apply_plan(Fetch::Now, &server, &plan);
     Ok((got, photos_new, sent))
 }
 
-/// 存照片用的键：「名字@版本」里的斜杠换掉。
-/// 服务端合成的一段声音：没有就下下来存着，返回存的键。下不来就没有声音，只剩文字。
-fn fetch_sound(server: &str, name: &str) -> Option<String> {
-    let key = format!("sound-{}", name.replace('/', "_"));
-    if host::data_read(&key).is_some() {
-        return Some(key);
-    }
-    let r = host::http("GET", &format!("{server}/family/sound/{name}"), &[], None).ok()?;
-    if !r.ok() || host::data_write(&key, &r.body).is_err() {
-        return None;
-    }
-    Some(key)
+/// 待传的前 n 条传出去了：去掉。传的这段时间里新点的留着。
+fn sent_out(n: usize) {
+    let mut s = state();
+    let n = n.min(s.outbox.len());
+    s.outbox.drain(..n);
+    save(&s);
 }
 
+/// tick 里的同步：只发请求，马上返回。回来的在 `on_http` 里接着做。人这时点按钮不用等网络。
+fn start_sync() {
+    let Some(server) = server() else {
+        host::log("还没设服务端地址（QING_FAMILY_SERVER），不同步");
+        return;
+    };
+    let now = host::now().0;
+    // 上一轮还没完（两分钟内）：这次不发。
+    let busy = round(|r| r.inflight > 0 && now - r.started < 120);
+    if busy {
+        return;
+    }
+    round(|r| *r = Round { started: now, ..Default::default() });
+    let pending = state().outbox;
+    if !pending.is_empty() {
+        if let Ok(body) = serde_json::to_vec(&pending) {
+            let tag = format!("results:{}", pending.len());
+            if host::http_start("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body), &tag) > 0 {
+                round(|r| r.inflight += 1);
+            }
+        }
+    }
+    if host::http_start("GET", &format!("{server}/family/plan.json"), &[], None, "plan") > 0 {
+        round(|r| r.inflight += 1);
+    }
+}
+
+/// tick 里发出去的请求回来了。
+fn on_http(tag: &str, result: Result<host::Response, String>) {
+    if tag == "status" {
+        return;
+    }
+    round(|r| r.inflight = r.inflight.saturating_sub(1));
+    let ok = match &result {
+        Ok(r) if r.ok() => Some(r),
+        Ok(r) => {
+            host::log(&format!("同步 {tag}：回了 {}", r.status));
+            None
+        }
+        Err(e) => {
+            host::log(&format!("同步 {tag} 没成：{e}"));
+            None
+        }
+    };
+    if let Some(n) = tag.strip_prefix("results:") {
+        if ok.is_some() {
+            sent_out(n.parse().unwrap_or(0));
+        }
+    } else if tag == "plan" {
+        let plan = ok.and_then(|r| r.json().ok());
+        if let (Some(plan), Some(server)) = (plan, server()) {
+            apply_plan(Fetch::Later, &server, &plan);
+            // 刚同步下来的、已经到点的：现在就响，不等下一个 tick。
+            fire_due();
+            push_home(&state());
+        }
+    } else if let Some(key) = tag.strip_prefix("get:") {
+        match ok {
+            Some(r) if host::data_write(key, &r.body).is_ok() => {
+                // 新照片下好了：加进轮换。
+                if let Some(entry) = key.strip_prefix("photo-") {
+                    let mut s = state();
+                    if !s.photos.iter().any(|p| photo_key(p) == key) {
+                        s.photos.push(entry.to_string());
+                        save(&s);
+                        // 第一张：现在就钉上，不等下一次轮换。
+                        if s.photos.len() == 1 {
+                            rotate_photo(1);
+                        }
+                    }
+                }
+            }
+            _ => round(|r| r.failed.push(key.to_string())),
+        }
+    }
+    // 这一轮的都回来了，有捎话在等声音：再拉一次计划，这回声音在了（下不来的记在 failed 里，只弹文字）。
+    let again = round(|r| r.inflight == 0 && std::mem::take(&mut r.replan));
+    if again {
+        if let Some(server) = server() {
+            if host::http_start("GET", &format!("{server}/family/plan.json"), &[], None, "plan") > 0 {
+                round(|r| r.inflight += 1);
+            }
+        }
+    }
+}
+
+/// 存照片用的键：「名字@版本」里的斜杠换掉。
 fn photo_key(entry: &str) -> String {
     format!("photo-{}", entry.replace('/', "_"))
 }
@@ -568,7 +737,6 @@ impl Capability for Sync {
     fn call(&self, _args: Value) -> Result<Outcome> {
         let (got, photos, sent) = do_sync()?;
         let card = Card::kv(
-            "family",
             "同步",
             vec![("提醒".into(), format!("{got} 条")), ("新照片".into(), format!("{photos} 张")), ("回传".into(), format!("{sent} 条"))],
             format!("同步好了，{}条提醒，{}张新照片。", spoken::cn_num(got as u64), spoken::cn_num(photos as u64)),
@@ -605,7 +773,7 @@ impl Capability for Tell {
         let _ = host::data_write("last-message", format!("{text}（{}）", now_hm()).as_bytes());
         host::push(contact_card(&state()));
         let spoken = if sent { "捎过去了。".to_string() } else { "记下了，联网后捎过去。".to_string() };
-        let card = Card::notice("family", format!("给孩子：{text}")).with_spoken(spoken);
+        let card = Card::notice(format!("给孩子：{text}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "text": text, "sent": sent }), format!("给子女捎话：{text}"), Effect::Permanent, card))
     }
 }
@@ -623,11 +791,9 @@ fn on_event(ev: &Value) {
                 let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
                 host::log(&format!("tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，")));
             }
-            // 刚起来、之后每五分钟：同步一次。失败就算了，下次再来。
+            // 刚起来、之后每五分钟：同步一次。只发请求，回来的在 on_http 里做；人这时点按钮不用等网络。
             if ticks == 1 || ticks.is_multiple_of(5) {
-                if let Err(e) = do_sync() {
-                    host::log(&format!("同步没成：{e:#}"));
-                }
+                start_sync();
             }
             close_day();
             fire_due();
@@ -638,6 +804,11 @@ fn on_event(ev: &Value) {
             if ticks == 1 || ticks.is_multiple_of(5) {
                 push_home(&state());
                 host::push(lunar_card());
+            }
+        }
+        Some("http") => {
+            if let qapp::Event::Http { tag, result, .. } = qapp::Event::parse(ev) {
+                on_http(&tag, result);
             }
         }
         Some("action") => {
@@ -663,7 +834,7 @@ fn on_event(ev: &Value) {
                 let mut s = state();
                 s.outbox.push(Outbox { id: id.to_string(), occurrence: None, action: "seen".into(), at: format!("{} {}", today(), now_hm()), text: None });
                 save(&s);
-                host::push(Card::notice("family", "告诉孩子你看到了").with_spoken("好，告诉孩子你看到了。"));
+                host::push(Card::notice("告诉孩子你看到了").with_spoken("好，告诉孩子你看到了。"));
                 return;
             }
             let action = if key == "snooze" { "snooze" } else { "done" };
@@ -709,7 +880,7 @@ fn fire_due() {
             spoken.push_str(&r.note);
         }
         // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
-        let mut card = Card::text("family", text, spoken)
+        let mut card = Card::text(text, spoken)
             .with_title(format!("给{}的提醒", who))
             .with_ref(r.id.clone())
             .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
@@ -751,7 +922,7 @@ fn on_action(id: &str, action: &str) {
     };
     s.outbox.push(Outbox { id: id.to_string(), occurrence: Some(occurrence), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
     save(&s);
-    host::push(Card::notice("family", body).with_spoken(spoken));
+    host::push(Card::notice(body).with_spoken(spoken));
     push_home(&s);
 }
 
@@ -807,7 +978,7 @@ fn lunar_card() -> Card {
             pairs.push(("".into(), line.to_string()));
         }
     }
-    Card::kv("family", "农历", pairs, spoken).with_ref("lunar").pinned()
+    Card::kv("农历", pairs, spoken).with_ref("lunar").pinned()
 }
 
 /// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
@@ -821,14 +992,14 @@ fn contact_card(s: &State) -> Card {
         .or_else(|| host::data_read("last-message").and_then(|b| String::from_utf8(b).ok()))
         .unwrap_or_else(|| "还没捎过话".into());
     let pairs = vec![("捎句话".to_string(), "按 A，说「告诉孩子……」".to_string()), ("上次".to_string(), last)];
-    Card::kv("family", "联系家人", pairs, "按 A，说告诉孩子什么，我捎过去。").with_ref("contact").pinned()
+    Card::kv("联系家人", pairs, "按 A，说告诉孩子什么，我捎过去。").with_ref("contact").pinned()
 }
 
 /// 农历优先版面的底图：一幅山水（沈周，公有领域，维基共享）。app 自带，钉成卡，版面当底图。
 const BACKDROP: &[u8] = include_bytes!("../assets/backdrop.jpg");
 
 fn backdrop_card() -> Card {
-    Card::image("family", "山水", "image/jpeg", BACKDROP, None, "").with_ref("backdrop").pinned()
+    Card::image("山水", "image/jpeg", BACKDROP, None, "").with_ref("backdrop").pinned()
 }
 
 /// 每两分钟换一张照片，钉在家上。
@@ -845,7 +1016,7 @@ fn rotate_photo(ticks: u64) {
     s.photo_idx = idx + 1;
     save(&s);
     if let Some(bytes) = host::data_read(&photo_key(&name)) {
-        host::push(Card::image("family", "家里的照片", photo_mime(&name), &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
+        host::push(Card::image("家里的照片", photo_mime(&name), &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
     }
 }
 
@@ -861,6 +1032,49 @@ qapp::main!(|app| {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// tick 里的同步：请求发出去就回，结果一条条回来。计划落地、照片和声音下好、
+    /// 带声音的捎话等声音到了才弹、计划里没有了的旧照片删掉。
+    #[test]
+    fn tick_sync_runs_on_http_events() {
+        super::qinit();
+        qapp::host::test::reset();
+        std::env::set_var("QING_FAMILY_SERVER", "http://kids");
+        host::data_write("photo-old.jpg@", b"old").unwrap();
+        host::data_write("state.json", b"{}").unwrap();
+        *STATE.lock().unwrap() = None;
+        qapp::host::test::set_http(|req| {
+            let url = req["url"].as_str().unwrap_or("");
+            let body: Vec<u8> = match url {
+                "http://kids/family/plan.json" => serde_json::to_vec(&json!({
+                    "version": 7,
+                    "reminders": [{ "id": "r1", "who": "妈妈", "what": "吃药", "at": "23:59", "sound": "s1.wav" }],
+                    "photos": [{ "name": "a.jpg", "tag": "1" }],
+                    "messages": [{ "id": "m1", "from": "小明", "text": "周五回来", "sound": "m1.wav" }]
+                }))
+                .unwrap(),
+                "http://kids/family/photo/a.jpg" => b"jpg".to_vec(),
+                "http://kids/family/sound/s1.wav" | "http://kids/family/sound/m1.wav" => b"RIFF".to_vec(),
+                "http://kids/family/status" => b"{}".to_vec(),
+                _ => return Ok(host::Response { status: 404, body: vec![] }),
+            };
+            Ok(host::Response { status: 200, body })
+        });
+        start_sync();
+        // 第一轮：计划回来，发出照片、两段声音的请求；捎话等声音。
+        assert_eq!(qapp::host::test::pump(), 1);
+        assert!(!state().fired.contains(&"msg@m1".to_string()), "声音没到，捎话先不弹");
+        // 文件都回来了：再拉一次计划，这回捎话弹出来。
+        while qapp::host::test::pump() > 0 {}
+        let s = state();
+        assert_eq!(s.plan_version, 7);
+        assert_eq!(s.reminders[0].sound.as_deref(), Some("sound-s1.wav"));
+        assert_eq!(s.photos, vec!["a.jpg@1".to_string()]);
+        assert!(s.fired.contains(&"msg@m1".to_string()));
+        let keys = host::data_list();
+        assert!(keys.contains(&"photo-a.jpg@1".to_string()) && keys.contains(&"sound-m1.wav".to_string()));
+        assert!(!keys.contains(&"photo-old.jpg@".to_string()), "计划里没有的旧照片删掉了：{keys:?}");
+    }
 
     #[test]
     fn time_is_spoken_in_chinese() {

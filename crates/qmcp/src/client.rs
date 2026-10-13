@@ -200,12 +200,27 @@ impl McpProcess {
         }
     }
 
+    /// 它在 tools/list 里报的全部名字，没过滤（`qing app check` 用）。
+    pub async fn tool_names(&self) -> Result<Vec<String>> {
+        let r = self.request("tools/list", json!({})).await?;
+        Ok(r["tools"].as_array().into_iter().flatten().filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+    }
+
     /// 这个进程提供的工具，已经包成本地能力。
+    /// 名字不是 `<app>.` 开头的丢掉：不然它能登记别的 app 的名字，顶掉人家的能力
+    /// （docs/research/app-framework-review-2026-10-13.md S3）。
     pub async fn tools(self: &Arc<Self>) -> Result<Vec<RemoteCapability>> {
         let r = self.request("tools/list", json!({})).await?;
         let tools = r["tools"].as_array().cloned().unwrap_or_default();
         Ok(tools
             .iter()
+            .filter(|t| {
+                let ok = own_tool(&self.name, t["name"].as_str().unwrap_or(""));
+                if !ok {
+                    eprintln!("[mcp] {} 声明了 {}：名字要以 {}. 开头，丢掉", self.name, t["name"], self.name);
+                }
+                ok
+            })
             .map(|t| RemoteCapability::from_json(self.clone(), t))
             .collect())
     }
@@ -217,9 +232,14 @@ impl McpProcess {
         match &self.kind {
             Kind::Wasm(app) => {
                 // wasm 里是同步的，放到阻塞线程上跑，别占住运行时的线程。
+                // app 自己算的时间 wasm.rs 限了；等网络的不限。一直不回的，这里不等了（那条线程等它自己回来）。
                 let app = app.clone();
-                let method = method.to_string();
-                tokio::task::spawn_blocking(move || app.request(&method, params)).await?
+                let m = method.to_string();
+                let job = tokio::task::spawn_blocking(move || app.request(&m, params));
+                match tokio::time::timeout(Duration::from_secs(2 * crate::wasm::DEADLINE_SECS), job).await {
+                    Ok(r) => r?,
+                    Err(_) => bail!("{} 没回应（{method}）", self.name),
+                }
             }
             Kind::Process(p) => {
                 let (pending, next_id) = (&p.pending, &p.next_id);
@@ -322,6 +342,11 @@ fn app_data_dir(name: &str, uid: u32) -> Option<String> {
         let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     }
     Some(dir.canonicalize().ok()?.to_string_lossy().into_owned())
+}
+
+/// 工具名是不是这个 app 的：`<app>.<动作>`，动作不空。
+fn own_tool(app: &str, tool: &str) -> bool {
+    tool.strip_prefix(app).and_then(|r| r.strip_prefix('.')).is_some_and(|r| !r.is_empty())
 }
 
 /// 一个工具算哪一档。app 自己报的档系统核不了，只有一个客观信号：清单要没要网络。
@@ -477,6 +502,15 @@ pub async fn connect_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_must_carry_the_app_prefix() {
+        assert!(own_tool("family", "family.add"));
+        assert!(!own_tool("family", "familyx.add"));
+        assert!(!own_tool("family", "family."));
+        assert!(!own_tool("evil", "family.tell"));
+        assert!(!own_tool("evil", "qing.remember"));
+    }
 
     #[test]
     fn network_app_has_no_local_tier() {

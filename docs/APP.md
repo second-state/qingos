@@ -17,6 +17,8 @@ agenda/
 
 app 用 Rust 写，编成 wasm32，再编成设备的本机码。运行时把它装进自己的进程里隔离着跑（wasmtime）：
 它没有系统调用，能用的只有运行时给的几个函数（联网、存数据、推卡、时间、日志、定时）。内存上限、要不要网由清单定。
+一次调用（能力、事件）自己算的时间最多三十秒，等网络的时间不算。超了、或者 panic 了，运行时打断这次调用、把 app 重新装一遍：
+内存里的状态（`static` 里的）丢掉，数据（`data_write` 存的）还在。
 人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来、记进账本。
 一个 .wasm 到处跑：开发机、QEMU、板子只差编本机码那一步。
 
@@ -27,13 +29,13 @@ app 能：声明能力、意图、设置项、简报、订阅事件；返回卡�
 
 ```toml
 [app]
-name        = "agenda"            # 进程名、账本里的名字、卡上的"谁发的"。工具都叫 agenda.*
+name        = "agenda"            # 账本里的名字、卡上的"谁发的"。能力都叫 agenda.*，别的前缀装上时丢掉。不能叫 qing
 title       = "日程"
 version     = "0.1.0"
 description = "从你的日历取今天明天的安排，开会前提醒"
-command     = "bin/agenda"        # 相对这个目录。系统起它，MCP 挂在 stdio
-network     = true                # 要不要网。false 的进程根本看不到网卡
-memory_mb   = 64
+command     = "bin/agenda.cwasm"  # 相对这个目录：编好的 wasm 模块（scripts/build-apps.sh 出）
+network     = true                # 要不要网。false 的 app 调 http 只拿到错
+memory_mb   = 64                  # wasm 的内存上限
 
 # 想收哪些系统事件（没写就一个都收不到）：
 #   tick    每分钟一次（主动提醒靠它）
@@ -68,7 +70,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
 ```
 
-能力本身（工具、意图、设置项、卡）**不写在清单里**，由进程在 `tools/list` 里声明——代码是唯一的来源，清单只管身份、进程和权限。
+能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。
 
 ## 声明能力
 
@@ -76,7 +78,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 
 | 字段 | 必填 | 是什么 |
 |---|---|---|
-| `name` | 是 | `<app>.<动作>`：`agenda.today`。前缀必须是 app 的名字 |
+| `name` | 是 | `<app>.<动作>`：`agenda.today`。前缀必须是 app 的名字：不是的，运行时登记时丢掉（不然一个 app 能顶掉别人的能力） |
 | `description` | 是 | 一句话。守门人问人的时候念的是它："要联网查日程，允许吗"——所以要短、要像人话 |
 | `inputSchema` | 是 | JSON Schema，给模型看的参数 |
 | `risk` | 是 | `local`（本地可逆：灯、计时）/ `remote`（出门但可逆：查询）/ `irreversible`（花钱、发出去、开锁） |
@@ -128,8 +130,10 @@ Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的�
 ]
 ```
 
-控制台「app 设置」里按声明画表单；值存在设备的状态盘上，**开机当环境变量给你的进程**。`secret` 不回显。
+控制台「app 设置」里按声明画表单；值存在设备的状态盘上，`host::setting(key)` 读得到。`secret` 不回显。
 app 不自己存配置文件，不自己做设置页。
+**只读得到自己声明过的 key。** 没声明的 key 一律是空，就算运行时的环境里有。开发机上声明过的 key 也看运行时的环境变量
+（`QING_CALENDAR_URL=… qing --app apps/agenda`），但模型的 key（`QING_MODEL*`）和 Wi‑Fi 口令（`QING_WIFI*`）声明了也拿不到。
 
 ### 结果：卡 + 念出来的话
 
@@ -162,7 +166,7 @@ app 不自己存配置文件，不自己做设置页。
 - `card.sound`（可选）：念 `spoken` 用的声音，`{ "mime": "audio/wav", "data": <base64> }`（qapp：`.with_sound("audio/wav", &bytes)`）。
   **合成不是系统的事**：你自己合成（设备上调你的语音服务，或者你的服务端提前合成好、同步时下下来），系统只放。
   没带就只有文字。16 kHz 单声道 16 位的 WAV 最省。家庭时光屏的做法：子女端设提醒时合成一次，设备同步时和照片一起下。
-- `from` 不用写，系统盖上你的名字。
+- `from` 不用写，系统盖上你的名字（`Card::text` 这些构造函数也不要它）。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
 - `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
 
@@ -173,7 +177,7 @@ app 不自己存配置文件，不自己做设置页。
 
 ### 订阅事件、主动推卡
 
-清单里 `events` 写的事件会以通知的形式进你的进程：
+清单里 `events` 写的事件会以通知的形式进你的 app：
 
 ```json
 { "jsonrpc": "2.0", "method": "notifications/qing/event", "params": { "kind": "tick", "at": "2026-10-05T09:50:00+08:00" } }
@@ -187,13 +191,17 @@ app 不自己存配置文件，不自己做设置页。
 
 系统决定什么时候、要不要给人看：静音时只画不念；一个 app 一小时超过 `pushes_per_hour` 张就先不放（没写是 6；提醒类的 app 写大一点）。
 免打扰时段和人说话的时候先攒着，过了一起放。常驻卡（`pin`）不算在上限里。
-进程的时区跟设备走（`[device] timezone`），`chrono::Local::now()` 就是设备的本地时间；tick 的 `at` 也是本地时间。
+时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
 ### 存数据
 
-app 自己的数据放系统给的目录：环境变量 `QING_DATA_DIR`（设备上是状态盘的 `/var/qing/data/<name>`，只有这个 app 的用户能进），
-Rust 里 `qapp::data_dir("name")`。别写到别处——别处要么没权限，要么升级就没了。清单 app（`apps/list`）是例子：一个 JSON 文件。
+app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`、`data_read`、`data_list`、`data_delete`。
+设备上在状态盘的 `/var/qing/data/<name>/`，只有这个 app 看得到，升级不丢，卸了 app 也留着。名字是一个文件名：没有斜杠，不以 `.` 开头。
+写是整个换掉的：先写临时文件再换名，拔电不会留下半个。清单 app（`apps/list`）是例子：一个 JSON 文件。
+- **不用了的要删。** 按版本存的东西（照片、声音）换一次留一份，状态盘会满。家庭时光屏每次同步后用 `data_list` 找出计划里没有了的删掉。
+- **格式只加字段，不改、不删。** 新字段写 `#[serde(default)]`。不然升级后读不出旧数据，`unwrap_or_default()` 会把它当空的丢掉。
+- `timers.qapp.json` 归 qapp（定时的账），别用这个名字。
 
 ### 几个 app 都对得上一句话
 
@@ -217,16 +225,17 @@ impl Capability for List {
             .briefing()
     }
     fn call(&self, args: Value) -> Result<Outcome> {
-        let url = host::setting("QING_CALENDAR_URL").ok_or_else(|| anyhow!("没配日历地址"))?;
+        let url = host::setting("QING_CALENDAR_URL").ok_or_else(|| anyhow!("没配日历地址"))?;   // 上面声明过，才读得到
         let events = parse(&host::http_get(&url)?, host::local_now());
-        let card = Card::list("agenda", "今天", items(&events), spoken(&events));
+        let card = Card::list("今天", items(&events), spoken(&events));
         Ok(Outcome::with_card(json!({ "events": events }), format!("查了今天的日程：{} 个安排", events.len()), Effect::None, card))
     }
 }
 
 qapp::main!(|app| {
     app.add(List);
-    // 订阅的事件：app.on_event(|ev| ...)，ev 是 {kind: "tick", at} / {kind: "action", key, item, card} / {kind: "timer", tag}
+    // 订阅的事件：app.on(|ev| match ev { Event::Tick { .. } => …, Event::Action { key, item, card } => …, _ => {} })
+    // 要原始 JSON 的用 app.on_event(|v: &Value| …)
 });
 ```
 
@@ -234,11 +243,12 @@ qapp::main!(|app| {
 
 | `host::` | 干什么 |
 |---|---|
-| `setting(key)` | 设置项（清单里声明、控制台里填的）。开发机上是环境变量 |
-| `http(method, url, headers, body)` / `http_get` / `http_json` / `http_post_json` | 联网。清单里要了 `network` 才通，走底座自己的 DNS |
-| `data_read(key)` / `data_write(key, bytes)` | 自己的数据，按名字存一段字节。设备上在状态盘，只有你看得到 |
+| `setting(key)` | 设置项：只认你声明过的 key。开发机上声明过的也看环境变量 |
+| `http(method, url, headers, body)` / `http_get` / `http_json` / `http_post_json` | 联网，同步：等的时候你的 app 收不到别的（人点的按钮排在后面）。清单里要了 `network` 才通，走底座自己的 DNS，二十秒超时 |
+| `http_start(method, url, headers, body, tag)` | 联网，异步：马上回，做完给你一个 `Event::Http { tag, result }`。tick 里同步一堆东西的用它 |
+| `data_read(key)` / `data_write(key, bytes)` / `data_list()` / `data_delete(key)` | 自己的数据，按名字存一段字节 |
 | `now()` / `local_now()` | 现在：Unix 秒和时区偏移 / 设备时区的本地时间。别用 `chrono::Local::now()` |
-| `after(secs, tag)` | 过几秒给我一个 `{kind: "timer", tag}` 事件 |
+| `after(secs, tag)` / `cancel(tag)` | 过几秒给我一个 `Event::Timer { tag }`。记在数据里：重启之后接着等，过了点的起来就给。同一个 tag 只留最后一个 |
 | `push(card)` | 主动给人看一张卡。系统按节奏放；常驻的 `card.pinned()` |
 | `log(text)` | 一行日志，前面带你的名字 |
 | `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
@@ -248,7 +258,11 @@ qapp::main!(|app| {
 条目开头写「08:30  」这样的钟点，人点开清单看整页时，钟点单独画一列，`secondary` 画成小胶囊（谁）。
 `.section("明天 10月13日 星期二")` 说这条属于哪一段：段名变了，整页上画一行小字再起一个框；没有段的条目在第一框。
 清单卡的按钮（`with_actions`）只在点开的整页底下画，版面里的清单不画它们。`qapp::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。
-状态放 `static Mutex<…>` 里：模块起来之后一直在，直到关机。要跨开机的用 `data_write`。
+状态放 `static Mutex<…>` 里：模块起来之后一直在，直到关机或这次调用出错被重装。要留住的用 `data_write`。
+
+**什么时候用异步联网。** 能力被调用时，人在等结果，同步的 `http` 就好。tick 里的活（同步、拉照片）人没在等，
+用 `http_start`：发出去就返回，结果作为事件回来。不然一次同步十几秒，这期间人点按钮没反应。家庭时光屏两种都有：
+`family.sync` 当场下完（`do_sync`），tick 里只发请求（`start_sync`），回来的在 `on_http` 里落地。
 
 ## 从零开始
 
@@ -265,8 +279,13 @@ scripts/build-apps.sh             # 所有 app：编成 wasm32，再编成本机
 qing app check apps/agenda        # 读清单、装上它、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
 qing --app apps/agenda            # 开发机上装这一个 app，终端里直接跟它说话（要样板的话 --app apps/light 这样一个个加）
 QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 host::setting 读得到运行时的环境变量
-cargo test -p agenda              # 能力的单元测试在本机跑：host 的函数有本机的替身（数据在内存里，不能联网）
+scripts/build-apps.sh apps/agenda # 只编这一个，快
+cargo test -p agenda              # 能力的单元测试在本机跑：host 的函数有本机的替身（数据在内存里）
 ```
+
+本机测要网的逻辑：`host::test::set_http(|req| …)` 装一个假的联网（按 `req["url"]` 回 `host::Response`），
+`http` 和 `http_start` 都走它；`http_start` 的结果攒着，`host::test::pump()` 送进 app；`host::test::reset()` 清掉数据。
+例子在 `apps/family/src/lib.rs` 的 `tick_sync_runs_on_http_events`。
 
 `check` 会把每个能力的声明打成一张表：名字不带前缀、意图句式写错、预览里引用了不存在的参数、不可逆没有预览、
 设置项的 kind 不对、简报能力有必填参数，都会红。
@@ -292,12 +311,16 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
-导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`now`、`tz_offset`、`http`、`setting`、`name`、`after`，
-签名见 `crates/qapp/src/lib.rs`。`qapp::main!` 把这些都接好，自己写 app 不用碰。
+导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
+`setting`、`name`、`after`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
+`qapp::main!` 把这些都接好，自己写 app 不用碰。
 
 ## 不用 Rust：直接说 MCP（外来 app）
 
-任何语言都行，协议就是 MCP over stdio（JSON-RPC 一行一条），加三样擎自己的：
+任何语言都行，协议就是 MCP over stdio（JSON-RPC 一行一条），加三样擎自己的。
+这种 app 是一个进程：独立 Linux 用户，cgroup 限内存，不要网络就没有网卡。它只拿到清单和控制台给它的环境变量，
+运行时自己的一个都不给；数据目录在环境变量 `QING_DATA_DIR`。一次请求三十秒不回就算失败。
 
 1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。
 2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。

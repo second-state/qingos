@@ -57,7 +57,7 @@ impl Capability for Remember {
             json!({ "statement": st, "source": by, "scope": scope }),
             format!("记住了：{st}"),
             Effect::Reversible,
-            Card::text("qing", format!("记住了：{st}"), "记住了。"),
+            Card::text(format!("记住了：{st}"), "记住了。").with_from("qing"),
         ))
     }
 
@@ -115,7 +115,7 @@ impl Capability for Forget {
             json!({ "what": what, "forgot": n }),
             summary.clone(),
             Effect::Permanent,
-            Card::text("qing", summary, spoken),
+            Card::text(summary, spoken).with_from("qing"),
         ))
     }
 }

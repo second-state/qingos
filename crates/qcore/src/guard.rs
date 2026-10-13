@@ -317,6 +317,16 @@ impl Guard {
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     /// `touch_ok`：屏上点的键算不算。"允许吗"算（人在场就行）；不可逆的只认实体键。
     async fn wait_key(&self, rx: &mut Receiver<Event>, touch_ok: bool) -> Key {
+        // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
+        let mut held = Vec::new();
+        let key = self.wait_key_inner(rx, touch_ok, &mut held).await;
+        for card in held {
+            self.presence.repush(card);
+        }
+        key
+    }
+
+    async fn wait_key_inner(&self, rx: &mut Receiver<Event>, touch_ok: bool, held: &mut Vec<crate::card::Card>) -> Key {
         // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
         let mut deadline = Instant::now() + self.timeout * 2;
         loop {
@@ -343,6 +353,7 @@ impl Guard {
                     self.presence.quit();
                     return Key::Cancel("好，不做。");
                 }
+                Ok(Ok(Event::Pushed(card))) => held.push(card),
                 Ok(Ok(Event::Heard(t))) => {
                     if is_no(&t) {
                         return Key::Cancel("好，不做。");
@@ -375,4 +386,27 @@ fn is_no(t: &str) -> bool {
         .any(|w| t.eq_ignore_ascii_case(w))
         || t.starts_with("算了")
         || t.starts_with("取消")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 等按键的时候 app 推来的卡（到点吃药的提醒）不能丢：按完键放回总线，大脑照常放。
+    #[tokio::test]
+    async fn cards_pushed_while_waiting_for_a_key_are_kept() {
+        let bus = crate::bus::Bus::new();
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_secs(5));
+        let mut rx = bus.subscribe();
+        let b = bus.clone();
+        tokio::spawn(async move {
+            b.emit(Event::Pushed(Card::text("该吃药了", "该吃药了。").with_from("family")));
+            b.emit(Event::Button(Button::A));
+        });
+        assert!(matches!(g.wait_key(&mut rx, false).await, Key::A));
+        match rx.recv().await.unwrap() {
+            Event::Pushed(c) => assert_eq!(c.from, "family"),
+            e => panic!("要的是放回来的推卡，来的是 {e:?}"),
+        }
+    }
 }

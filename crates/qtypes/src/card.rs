@@ -166,6 +166,12 @@ pub struct Action {
 }
 
 impl Card {
+    /// 谁发的。app 不用写：系统按 app 的名字盖上。系统自己发卡时用它。
+    pub fn with_from(mut self, from: impl Into<String>) -> Card {
+        self.from = from.into();
+        self
+    }
+
     /// 换念出来的话（屏上画的不变）。
     pub fn with_spoken(mut self, s: impl Into<String>) -> Card {
         self.spoken = s.into();
@@ -208,7 +214,6 @@ impl Card {
 
     /// 一张图：PNG 或 JPEG 的字节。屏上画、手机上画；念的是 spoken。
     pub fn image(
-        from: impl Into<String>,
         title: impl Into<String>,
         mime: &str,
         bytes: &[u8],
@@ -216,7 +221,7 @@ impl Card {
         spoken: impl Into<String>,
     ) -> Card {
         Card {
-            from: from.into(),
+            from: String::new(),
             body: CardBody::Image {
                 title: Some(title.into()),
                 mime: mime.to_string(),
@@ -233,9 +238,9 @@ impl Card {
     }
 
     /// 进度：0 到 1。
-    pub fn progress(from: impl Into<String>, title: impl Into<String>, value: f32, label: Option<String>, spoken: impl Into<String>) -> Card {
+    pub fn progress(title: impl Into<String>, value: f32, label: Option<String>, spoken: impl Into<String>) -> Card {
         Card {
-            from: from.into(),
+            from: String::new(),
             body: CardBody::Progress {
                 title: title.into(),
                 value: value.clamp(0.0, 1.0),
@@ -264,12 +269,11 @@ impl Card {
     }
 
     pub fn text(
-        from: impl Into<String>,
         body: impl Into<String>,
         spoken: impl Into<String>,
     ) -> Card {
         Card {
-            from: from.into(),
+            from: String::new(),
             body: CardBody::Text {
                 title: None,
                 body: body.into(),
@@ -284,13 +288,12 @@ impl Card {
     }
 
     pub fn list(
-        from: impl Into<String>,
         title: impl Into<String>,
         items: Vec<ListItem>,
         spoken: impl Into<String>,
     ) -> Card {
         Card {
-            from: from.into(),
+            from: String::new(),
             body: CardBody::List {
                 title: Some(title.into()),
                 items,
@@ -305,13 +308,12 @@ impl Card {
     }
 
     pub fn kv(
-        from: impl Into<String>,
         title: impl Into<String>,
         pairs: Vec<(String, String)>,
         spoken: impl Into<String>,
     ) -> Card {
         Card {
-            from: from.into(),
+            from: String::new(),
             body: CardBody::Kv {
                 title: Some(title.into()),
                 pairs: pairs.into_iter().map(|(k, v)| Pair { k, v }).collect(),
@@ -325,10 +327,10 @@ impl Card {
         }
     }
 
-    pub fn notice(from: impl Into<String>, body: impl Into<String>) -> Card {
+    pub fn notice(body: impl Into<String>) -> Card {
         let body = body.into();
         Card {
-            from: from.into(),
+            from: String::new(),
             spoken: body.clone(),
             body: CardBody::Notice { body },
             actions: vec![],
@@ -480,12 +482,7 @@ mod tests {
 
     #[test]
     fn roundtrips_json() {
-        let c = Card::kv(
-            "weather",
-            "北京",
-            vec![("现在".into(), "晴 23°".into())],
-            "北京现在晴，二十三度。",
-        );
+        let c = Card::kv("北京", vec![("现在".into(), "晴 23°".into())], "北京现在晴，二十三度。").with_from("weather");
         let j = serde_json::to_value(&c).unwrap();
         assert_eq!(j["kind"], "kv");
         assert_eq!(j["from"], "weather");

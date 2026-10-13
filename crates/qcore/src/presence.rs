@@ -47,6 +47,11 @@ impl Presence {
         self.say(spoken);
     }
 
+    /// app 推的卡再发一次：等按键的时候守门人替大脑读着总线，推卡攒下了，等完放回去，大脑按节奏放。
+    pub fn repush(&self, card: crate::card::Card) {
+        self.bus.emit(Event::Pushed(card));
+    }
+
     /// 关机信号再发一次：等按键的时候收到了关机，让主循环也能看到。
     pub fn quit(&self) {
         self.bus.emit(Event::Quit);

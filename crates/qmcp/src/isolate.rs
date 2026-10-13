@@ -34,11 +34,8 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
         .env_clear()
         .env("PATH", "/bin")
         .kill_on_drop(true);
-    // 开发机上 `QING_HOME_CITY=北京 cargo run` 这种写法也该传到 app 进程里；设备上环境里没有这些，不影响。
-    // 清单和控制台里设的（extra_env）优先。
-    for (k, v) in std::env::vars().filter(|(k, _)| k.starts_with("QING_") && k != "QING_DNS") {
-        cmd.env(k, v);
-    }
+    // 只传给它的（清单、控制台、测试钩子）。运行时自己的环境变量一个都不传：
+    // 里面有模型 key、别的 app 的 secret（docs/research/app-framework-review-2026-10-13.md S1）。
     for (k, v) in &spec.extra_env {
         cmd.env(k, v);
     }

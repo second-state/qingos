@@ -2,16 +2,27 @@
 //!
 //! 和进程 app 的差别只在传输：进程 app 走 stdio 的 MCP，wasm app 走一个导出函数 `qing_call`，
 //! 来回都是同样的 JSON（方法名也一样）。wasm 模块里没有系统调用，app 能用的只有 `qing` 模块里这几个导入函数：
-//! `log`、`push`（推卡）、`data_read / data_write`（自己的数据目录）、`now / tz_offset`、`http`（清单要了网才通）。
+//! `log`、`push`（推卡）、`data_read / data_write / data_list / data_delete`（自己的数据目录）、`now / tz_offset`、
+//! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`。
 //!
 //! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `wasm-compile` 特性时也能直接装 `.wasm`。
+//!
+//! 一次调用最多 [`DEADLINE_SECS`] 秒：到了就 trap。trap 之后（死循环、panic）实例重建：app 内存里的状态丢，数据目录里的还在。
 
 use anyhow::{anyhow, bail, Context, Result};
 use qcore::{Bus, Event};
 use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use wasmtime::{Caller, Engine, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc};
+
+/// 一次调用最多几秒。进程 app 是 30 秒，这里一样。
+pub const DEADLINE_SECS: u64 = 30;
+
+/// 现在用的超时。只有测试改它。
+static DEADLINE: AtomicU64 = AtomicU64::new(DEADLINE_SECS);
 
 /// wasm 外给 app 的东西。
 struct Host {
@@ -21,13 +32,36 @@ struct Host {
     bus: Bus,
     limits: StoreLimits,
     /// 设置项和运行时给的环境变量（清单里的 env、控制台填的）。
-    env: std::collections::HashMap<String, String>,
+    env: HashMap<String, String>,
+    /// app 在 tools/list 里声明过的设置项。`setting` 只认这些和 `env` 里的，别的 key 一律回空。
+    declared: HashSet<String>,
     /// app 要的定时：几秒后、带什么记号。运行时到点给它一个 timer 事件。
     timers: Option<tokio::sync::mpsc::UnboundedSender<(u64, String)>>,
+    /// app 要的异步联网：编号、记号、请求。做完给它一个 http 事件。
+    http: Option<tokio::sync::mpsc::UnboundedSender<(u64, String, Value)>>,
+    next_http: Arc<AtomicU64>,
+    /// 这次调用里在 host 函数里等了几秒（等网络）。到点时补回来，不算 app 的。
+    waited: u64,
+}
+
+/// 重建实例要的全部：模块、导入函数、Host 的参数。
+struct Blueprint {
+    module: Module,
+    linker: Linker<Host>,
+    name: String,
+    data_dir: Option<PathBuf>,
+    network: bool,
+    memory_mb: u64,
+    env: HashMap<String, String>,
+    bus: Bus,
+    timers: Option<tokio::sync::mpsc::UnboundedSender<(u64, String)>>,
+    http: Option<tokio::sync::mpsc::UnboundedSender<(u64, String, Value)>>,
+    next_http: Arc<AtomicU64>,
 }
 
 pub struct WasmApp {
     pub name: String,
+    blueprint: Blueprint,
     inner: Mutex<Inner>,
 }
 
@@ -39,14 +73,31 @@ struct Inner {
     call: TypedFunc<(u32, u32), u64>,
 }
 
-/// wasm 的引擎：全局一个。
+/// 引擎的配置。编本机码（qwasm-compile）和装本机码必须用同一份，不然 .cwasm 读不进来。
+pub fn config() -> wasmtime::Config {
+    let mut cfg = wasmtime::Config::new();
+    // 一次调用的超时靠它：编出来的代码在循环和函数入口查 epoch。
+    cfg.epoch_interruption(true);
+    cfg
+}
+
+/// wasm 的引擎：全局一个。开着 epoch：一条线程每秒加一，调用前设 deadline，到了就 trap。
 fn engine() -> Result<&'static Engine> {
     static ENGINE: std::sync::OnceLock<Engine> = std::sync::OnceLock::new();
     if let Some(e) = ENGINE.get() {
         return Ok(e);
     }
-    let e = Engine::new(&wasmtime::Config::new()).context("起不来 wasm 引擎")?;
-    let _ = ENGINE.set(e);
+    let e = Engine::new(&config()).context("起不来 wasm 引擎")?;
+    if ENGINE.set(e).is_ok() {
+        let e = ENGINE.get().unwrap();
+        std::thread::Builder::new()
+            .name("wasm-epoch".into())
+            .spawn(move || loop {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                e.increment_epoch();
+            })
+            .context("起不来 epoch 线程")?;
+    }
     Ok(ENGINE.get().unwrap())
 }
 
@@ -71,12 +122,90 @@ fn give(caller: &mut Caller<'_, Host>, mem: &Memory, v: &[u8]) -> u64 {
     ((p as u64) << 32) | v.len() as u64
 }
 
+fn memory_of(c: &mut Caller<'_, Host>) -> Option<Memory> {
+    c.get_export("memory").and_then(|e| e.into_memory())
+}
+
+/// 数据的 key 只能是一个文件名：没有斜杠、没有 `..`、不以 `.` 开头（临时文件用它）。
 fn data_path(h: &Host, key: &[u8]) -> Option<PathBuf> {
     let key = String::from_utf8(key.to_vec()).ok()?;
-    if key.is_empty() || key.contains('/') || key.contains("..") {
+    if key.is_empty() || key.contains('/') || key.contains("..") || key.starts_with('.') {
         return None;
     }
     Some(h.data_dir.as_ref()?.join(key))
+}
+
+/// 写一个文件：先写临时的，再换名。设备会被拔电，不能留下半个文件。
+fn write_atomic(path: &std::path::Path, val: &[u8]) -> std::io::Result<()> {
+    let Some(dir) = path.parent() else {
+        return Err(std::io::Error::other("没有目录"));
+    };
+    std::fs::create_dir_all(dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.tmp"));
+    std::fs::write(&tmp, val)?;
+    std::fs::rename(&tmp, path)
+}
+
+/// 运行时自己的秘密：模型的 key、Wi‑Fi 口令。app 声明了同名的设置项也拿不到环境里的值。
+fn runtime_secret(key: &str) -> bool {
+    key.starts_with("QING_MODEL") || key.starts_with("QING_WIFI")
+}
+
+/// `tools/list` 的回复里，app 声明的设置项的 key。
+fn declared_settings(reply: &Value) -> HashSet<String> {
+    let mut out = HashSet::new();
+    for t in reply["tools"].as_array().into_iter().flatten() {
+        for s in t["_meta"]["qing"]["settings"].as_array().into_iter().flatten() {
+            if let Some(k) = s["key"].as_str() {
+                out.insert(k.to_string());
+            }
+        }
+    }
+    out
+}
+
+impl Blueprint {
+    fn host(&self) -> Host {
+        Host {
+            name: self.name.clone(),
+            data_dir: self.data_dir.clone(),
+            network: self.network,
+            bus: self.bus.clone(),
+            limits: StoreLimitsBuilder::new().memory_size((self.memory_mb.max(1) as usize) << 20).instances(1).build(),
+            env: self.env.clone(),
+            declared: HashSet::new(),
+            timers: self.timers.clone(),
+            http: self.http.clone(),
+            next_http: self.next_http.clone(),
+            waited: 0,
+        }
+    }
+
+    /// 起一个实例、让它搭好自己。
+    fn instantiate(&self, declared: HashSet<String>) -> Result<Inner> {
+        let engine = engine()?;
+        let mut host = self.host();
+        host.declared = declared;
+        let mut store = Store::new(engine, host);
+        store.limiter(|h| &mut h.limits);
+        // 到点了：等过网络的补上等的秒数接着跑；没等过的就是自己算了这么久，打断。
+        store.epoch_deadline_callback(|mut ctx| {
+            let w = std::mem::take(&mut ctx.data_mut().waited);
+            Ok(if w > 0 { wasmtime::UpdateDeadline::Continue(w) } else { wasmtime::UpdateDeadline::Interrupt })
+        });
+        store.set_epoch_deadline(DEADLINE.load(Ordering::Relaxed));
+        let name = &self.name;
+        let instance: Instance = self.linker.instantiate(&mut store, &self.module).with_context(|| format!("{name} 起不来"))?;
+        let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} 没导出 memory"))?;
+        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").context("没有 qing_alloc")?;
+        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").context("没有 qing_free")?;
+        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").context("没有 qing_call")?;
+        if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
+            init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
+        }
+        Ok(Inner { store, memory, alloc, free, call })
+    }
 }
 
 impl WasmApp {
@@ -88,7 +217,7 @@ impl WasmApp {
         network: bool,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
-        env: std::collections::HashMap<String, String>,
+        env: HashMap<String, String>,
         bus: Bus,
     ) -> Result<Arc<Self>> {
         let engine = engine()?;
@@ -105,15 +234,13 @@ impl WasmApp {
         };
         let mut linker: Linker<Host> = Linker::new(engine);
         linker.func_wrap("qing", "log", |mut c: Caller<'_, Host>, p: u32, n: u32| {
-            let mem = c.get_export("memory").and_then(|e| e.into_memory());
-            if let Some(mem) = mem {
+            if let Some(mem) = memory_of(&mut c) {
                 let s = String::from_utf8_lossy(&bytes(&mem, &c, p, n)).into_owned();
                 eprintln!("[{}] {s}", c.data().name);
             }
-            let _ = &mut c;
         })?;
         linker.func_wrap("qing", "push", |mut c: Caller<'_, Host>, p: u32, n: u32| {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return };
+            let Some(mem) = memory_of(&mut c) else { return };
             let raw = bytes(&mem, &c, p, n);
             match serde_json::from_slice::<qcore::Card>(&raw) {
                 Ok(mut card) => {
@@ -126,10 +253,9 @@ impl WasmApp {
                 }
                 Err(e) => eprintln!("[wasm] {} 推的卡不认识：{e}", c.data().name),
             }
-            let _ = &mut c;
         })?;
         linker.func_wrap("qing", "data_read", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let Some(mem) = memory_of(&mut c) else { return 0 };
             let key = bytes(&mem, &c, kp, kn);
             let Some(path) = data_path(c.data(), &key) else { return 0 };
             match std::fs::read(&path) {
@@ -138,83 +264,117 @@ impl WasmApp {
             }
         })?;
         linker.func_wrap("qing", "data_write", |mut c: Caller<'_, Host>, kp: u32, kn: u32, vp: u32, vn: u32| -> i32 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 1 };
+            let Some(mem) = memory_of(&mut c) else { return 1 };
             let key = bytes(&mem, &c, kp, kn);
             let val = bytes(&mem, &c, vp, vn);
             let Some(path) = data_path(c.data(), &key) else { return 1 };
-            if let Some(d) = path.parent() {
-                let _ = std::fs::create_dir_all(d);
+            if write_atomic(&path, &val).is_ok() { 0 } else { 1 }
+        })?;
+        linker.func_wrap("qing", "data_delete", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return 1 };
+            let key = bytes(&mem, &c, kp, kn);
+            let Some(path) = data_path(c.data(), &key) else { return 1 };
+            match std::fs::remove_file(&path) {
+                Ok(()) => 0,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => 0,
+                Err(_) => 1,
             }
-            let _ = &mut c;
-            if std::fs::write(&path, val).is_ok() { 0 } else { 1 }
+        })?;
+        // 数据目录里有哪些 key：JSON 数组。临时文件（. 开头）不算。
+        linker.func_wrap("qing", "data_list", |mut c: Caller<'_, Host>| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let mut keys: Vec<String> = c
+                .data()
+                .data_dir
+                .as_ref()
+                .and_then(|d| std::fs::read_dir(d).ok())
+                .map(|rd| rd.flatten().filter_map(|e| e.file_name().to_str().map(str::to_string)).filter(|n| !n.starts_with('.')).collect())
+                .unwrap_or_default();
+            keys.sort();
+            let v = serde_json::to_vec(&keys).unwrap_or_default();
+            give(&mut c, &mem, &v)
         })?;
         linker.func_wrap("qing", "now", |_c: Caller<'_, Host>| -> i64 { chrono::Local::now().timestamp() })?;
         linker.func_wrap("qing", "tz_offset", |_c: Caller<'_, Host>| -> i32 { chrono::Local::now().offset().local_minus_utc() })?;
         linker.func_wrap("qing", "setting", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let Some(mem) = memory_of(&mut c) else { return 0 };
             let key = String::from_utf8_lossy(&bytes(&mem, &c, kp, kn)).into_owned();
-            // 清单和控制台给的优先；没有就看运行时自己的环境变量（开发机上脚本这么给）。
-            match c.data().env.get(&key).cloned().or_else(|| std::env::var(&key).ok()) {
+            let h = c.data();
+            // 清单和控制台给这个 app 的，直接给。别的 key 要它自己声明过（tools/list 的 settings），
+            // 声明过的才看运行时的环境变量（开发机上脚本这么给）。运行时环境里别的东西（模型 key、别的 app 的 secret）它拿不到。
+            let v = match h.env.get(&key) {
+                Some(v) => Some(v.clone()),
+                None if h.declared.contains(&key) && !runtime_secret(&key) => std::env::var(&key).ok(),
+                None => None,
+            };
+            match v {
                 Some(v) => give(&mut c, &mem, v.as_bytes()),
                 None => 0,
             }
         })?;
         linker.func_wrap("qing", "name", |mut c: Caller<'_, Host>| -> u64 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let Some(mem) = memory_of(&mut c) else { return 0 };
             let n = c.data().name.clone();
             give(&mut c, &mem, n.as_bytes())
         })?;
         linker.func_wrap("qing", "after", |mut c: Caller<'_, Host>, secs: u64, tp: u32, tn: u32| {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return };
+            let Some(mem) = memory_of(&mut c) else { return };
             let tag = String::from_utf8_lossy(&bytes(&mem, &c, tp, tn)).into_owned();
             if let Some(t) = &c.data().timers {
                 let _ = t.send((secs, tag));
             }
-            let _ = &mut c;
         })?;
         linker.func_wrap("qing", "http", |mut c: Caller<'_, Host>, p: u32, n: u32| -> u64 {
-            let Some(mem) = c.get_export("memory").and_then(|e| e.into_memory()) else { return 0 };
+            let Some(mem) = memory_of(&mut c) else { return 0 };
             let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
-            let reply = if !c.data().network {
-                json!({ "error": "清单里没要网络" })
-            } else {
-                http(&req)
-            };
+            let t = std::time::Instant::now();
+            let reply = if !c.data().network { json!({ "error": "清单里没要网络" }) } else { http(&req) };
+            // 等网络的时间不算 app 的：记下来，到点时 epoch 回调补给它。超时只管 app 自己算的那部分（死循环）。
+            c.data_mut().waited += t.elapsed().as_secs() + 1;
             let v = serde_json::to_vec(&reply).unwrap_or_default();
             give(&mut c, &mem, &v)
         })?;
+        // 异步联网：记下请求就回，做完给 app 一个 `{kind: "http", id, tag, status, body_b64}` 事件。回 0 是没发出去。
+        linker.func_wrap("qing", "http_start", |mut c: Caller<'_, Host>, p: u32, n: u32| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
+            let h = c.data();
+            if !h.network {
+                return 0;
+            }
+            let Some(tx) = &h.http else { return 0 };
+            let id = h.next_http.fetch_add(1, Ordering::Relaxed) + 1;
+            let tag = req["tag"].as_str().unwrap_or("").to_string();
+            if tx.send((id, tag, req)).is_err() {
+                return 0;
+            }
+            id
+        })?;
 
-        // 定时：app 说"几秒后给我一个事件"，这里记着，到点调它。没有运行时（测试里）就不管定时。
-        let (timers, timer_rx) = match tokio::runtime::Handle::try_current() {
+        // 定时和异步联网都要运行时：没有（测试里）就不管。
+        let (timers, timer_rx, http_tx, http_rx) = match tokio::runtime::Handle::try_current() {
             Ok(_) => {
                 let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<(u64, String)>();
-                (Some(tx), Some(rx))
+                let (htx, hrx) = tokio::sync::mpsc::unbounded_channel::<(u64, String, Value)>();
+                (Some(tx), Some(rx), Some(htx), Some(hrx))
             }
-            Err(_) => (None, None),
+            Err(_) => (None, None, None, None),
         };
-        let host = Host {
+        let blueprint = Blueprint {
+            module,
+            linker,
             name: name.to_string(),
             data_dir,
             network,
-            bus,
-            limits: StoreLimitsBuilder::new().memory_size((memory_mb.max(1) as usize) << 20).instances(1).build(),
+            memory_mb,
             env,
+            bus,
             timers,
+            http: http_tx,
+            next_http: Arc::new(AtomicU64::new(0)),
         };
-        let mut store = Store::new(engine, host);
-        store.limiter(|h| &mut h.limits);
-        let instance: Instance = linker.instantiate(&mut store, &module).with_context(|| format!("{name} 起不来"))?;
-        let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} 没导出 memory"))?;
-        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").context("没有 qing_alloc")?;
-        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").context("没有 qing_free")?;
-        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").context("没有 qing_call")?;
-        if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
-            init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
-        }
-        let me = Arc::new(WasmApp {
-            name: name.to_string(),
-            inner: Mutex::new(Inner { store, memory, alloc, free, call }),
-        });
+        let inner = blueprint.instantiate(HashSet::new())?;
+        let me = Arc::new(WasmApp { name: name.to_string(), blueprint, inner: Mutex::new(inner) });
         if let Some(mut rx) = timer_rx {
             let weak = Arc::downgrade(&me);
             tokio::spawn(async move {
@@ -228,31 +388,72 @@ impl WasmApp {
                 }
             });
         }
+        if let Some(mut rx) = http_rx {
+            let weak = Arc::downgrade(&me);
+            tokio::spawn(async move {
+                while let Some((id, tag, req)) = rx.recv().await {
+                    let weak = weak.clone();
+                    tokio::spawn(async move {
+                        let mut reply = http_async(req).await;
+                        reply["kind"] = json!("http");
+                        reply["id"] = json!(id);
+                        reply["tag"] = json!(tag);
+                        let Some(app) = weak.upgrade() else { return };
+                        let _ = tokio::task::spawn_blocking(move || app.request("notifications/qing/event", reply)).await;
+                    });
+                }
+            });
+        }
         Ok(me)
     }
 
     /// 一条请求进去，一条回复出来。同步，会占住这个 app 的实例。
+    /// 超过 [`DEADLINE_SECS`] 或 app 自己 trap 了（panic）：实例重建，这次报错。
     pub fn request(&self, method: &str, params: Value) -> Result<Value> {
         let req = serde_json::to_vec(&json!({ "method": method, "params": params }))?;
         let mut g = self.inner.lock().unwrap();
-        let Inner { store, memory, alloc, free, call } = &mut *g;
-        let p = alloc.call(&mut *store, req.len() as u32)?;
-        memory.write(&mut *store, p as usize, &req)?;
-        let packed = call.call(&mut *store, (p, req.len() as u32)).with_context(|| format!("{} 在 wasm 里出错", self.name))?;
-        let (rp, rn) = ((packed >> 32) as u32, (packed & 0xffff_ffff) as u32);
-        let out = bytes(memory, &*store, rp, rn);
-        let _ = free.call(&mut *store, (rp, rn));
+        let r = Self::call_once(&mut g, &req);
+        let out = match r {
+            Ok(out) => out,
+            Err(e) => {
+                // trap：死循环到点、panic、内存超了。这个实例不能再用，重建一个。
+                eprintln!("[wasm] {} 在 wasm 里出错，实例重建：{e:#}", self.name);
+                let declared = std::mem::take(&mut g.store.data_mut().declared);
+                match self.blueprint.instantiate(declared) {
+                    Ok(inner) => *g = inner,
+                    Err(e2) => eprintln!("[wasm] {} 重建不了：{e2:#}", self.name),
+                }
+                bail!("{} 在 wasm 里出错：{e}", self.name);
+            }
+        };
         let v: Value = serde_json::from_slice(&out).context("app 回的不是 JSON")?;
         if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
             bail!("{e}");
         }
-        Ok(v["result"].clone())
+        let result = v["result"].clone();
+        if method == "tools/list" {
+            g.store.data_mut().declared = declared_settings(&result);
+        }
+        Ok(result)
+    }
+
+    fn call_once(g: &mut Inner, req: &[u8]) -> Result<Vec<u8>> {
+        let Inner { store, memory, alloc, free, call } = g;
+        store.data_mut().waited = 0;
+        store.set_epoch_deadline(DEADLINE.load(Ordering::Relaxed));
+        let p = alloc.call(&mut *store, req.len() as u32)?;
+        memory.write(&mut *store, p as usize, req)?;
+        let packed = call.call(&mut *store, (p, req.len() as u32))?;
+        let (rp, rn) = ((packed >> 32) as u32, (packed & 0xffff_ffff) as u32);
+        let out = bytes(memory, &*store, rp, rn);
+        let _ = free.call(&mut *store, (rp, rn));
+        Ok(out)
     }
 }
 
-/// 替 app 联网：走底座的 HTTP 客户端。在 app 的线程里同步等。
+/// 替 app 联网：走底座的 HTTP 客户端。
 /// 请求：`{method, url, headers: [[k, v]], body_b64}`；回复：`{status, body_b64}` 或 `{error}`。
-fn http(req: &Value) -> Value {
+async fn http_async(req: Value) -> Value {
     let method = req["method"].as_str().unwrap_or("GET").to_uppercase();
     let url = req["url"].as_str().unwrap_or("").to_string();
     let headers: Vec<(String, String)> = req["headers"]
@@ -279,13 +480,21 @@ fn http(req: &Value) -> Value {
         let bytes = resp.bytes().await?;
         Ok::<_, anyhow::Error>(json!({ "status": status, "body_b64": qcore::card::base64_encode(&bytes) }))
     };
-    let r = match tokio::runtime::Handle::try_current() {
-        Ok(h) => h.block_on(fut),
-        Err(_) => tokio::runtime::Runtime::new().map_err(anyhow::Error::from).and_then(|rt| rt.block_on(fut)),
-    };
-    match r {
+    match fut.await {
         Ok(v) => v,
         Err(e) => json!({ "error": e.to_string() }),
+    }
+}
+
+/// 同步的那个：在 app 的线程里等。
+fn http(req: &Value) -> Value {
+    let fut = http_async(req.clone());
+    match tokio::runtime::Handle::try_current() {
+        Ok(h) => h.block_on(fut),
+        Err(_) => match tokio::runtime::Runtime::new() {
+            Ok(rt) => rt.block_on(fut),
+            Err(e) => json!({ "error": e.to_string() }),
+        },
     }
 }
 
@@ -293,12 +502,83 @@ fn http(req: &Value) -> Value {
 mod tests {
     use super::*;
 
-    /// 量一下：装一个 wasm app 要多久，一次能力调用要多久。要先 `apps/list-wasm/build.sh`。
+    #[test]
+    fn declared_settings_are_read_from_tools_list() {
+        let reply = json!({ "tools": [
+            { "name": "a.x", "_meta": { "qing": { "settings": [{ "key": "QING_A" }, { "key": "QING_B" }] } } },
+            { "name": "a.y" }
+        ] });
+        let d = declared_settings(&reply);
+        assert!(d.contains("QING_A") && d.contains("QING_B") && d.len() == 2);
+    }
+
+    #[test]
+    fn runtime_secrets_are_never_given() {
+        assert!(runtime_secret("QING_MODEL_KEY") && runtime_secret("QING_WIFI_PSK"));
+        assert!(!runtime_secret("QING_CALENDAR_URL"));
+    }
+
+    #[test]
+    fn data_keys_are_plain_file_names() {
+        let h = Host {
+            name: "t".into(),
+            data_dir: Some(PathBuf::from("/tmp/x")),
+            network: false,
+            bus: Bus::new(),
+            limits: StoreLimitsBuilder::new().build(),
+            env: Default::default(),
+            declared: Default::default(),
+            timers: None,
+            http: None,
+            next_http: Arc::new(AtomicU64::new(0)),
+            waited: 0,
+        };
+        assert!(data_path(&h, b"state.json").is_some());
+        assert!(data_path(&h, b"a/b").is_none());
+        assert!(data_path(&h, b"..").is_none());
+        assert!(data_path(&h, b".state.json.tmp").is_none());
+        assert!(data_path(&h, b"").is_none());
+    }
+
+    #[test]
+    fn write_atomic_leaves_no_tmp() {
+        let dir = std::env::temp_dir().join(format!("qing-wasm-wa-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("k");
+        write_atomic(&p, b"1").unwrap();
+        write_atomic(&p, b"22").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"22");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 一个手拼的模块：请求长于 40 字节就死循环，短的回 `{"result":1}`。
+    /// 死循环的那次到点被打断、报错；实例重建之后，下一次照常回。
+    #[cfg(feature = "wasm-compile")]
+    #[test]
+    fn runaway_call_is_cut_and_instance_rebuilt() {
+        const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
+        let bytes: Vec<u8> = (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect();
+        let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        DEADLINE.store(1, Ordering::Relaxed);
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
+        let t = std::time::Instant::now();
+        let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
+        assert!(t.elapsed() < std::time::Duration::from_secs(5), "到点要打断：{:?}", t.elapsed());
+        assert!(e.to_string().contains("出错"), "{e}");
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "重建之后照常回");
+        DEADLINE.store(DEADLINE_SECS, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 量一下：装一个 wasm app 要多久，一次能力调用要多久。要先 scripts/build-apps.sh。
     ///   cargo test -p qmcp --release wasm_bench -- --ignored --nocapture
     #[test]
     #[ignore]
     fn wasm_bench() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list-wasm/bin/list.cwasm");
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list/bin/list.cwasm");
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();

@@ -2219,7 +2219,6 @@ mod tests {
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list(
-                "family",
                 "今天的事情",
                 vec![
                     qcore::card::ListItem::new("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(),
@@ -2228,6 +2227,7 @@ mod tests {
                 ],
                 "",
             )
+            .with_from("family")
             .with_ref("today")
             .with_actions(&[("notes", "我的备忘"), ("alarms", "我的闹钟")])
             .pinned(),
@@ -2256,13 +2256,13 @@ mod tests {
             pm.fill_path(&tiny_skia::PathBuilder::from_circle(460.0, 150.0, 70.0).unwrap(), &paint, tiny_skia::FillRule::Winding, tiny_skia::Transform::identity(), None);
             let png = pm.encode_png().unwrap();
             vp.pinned.push(Shown {
-                card: Card::image("family", "家里的照片", "image/png", &png, Some("子女传的".into()), "").with_ref("photo").pinned(),
+                card: Card::image("家里的照片", "image/png", &png, Some("子女传的".into()), "").with_from("family").with_ref("photo").pinned(),
                 at: Instant::now(),
                 when: "09:30".into(),
             });
         }
         vp.pinned.push(Shown {
-            card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into())], "").with_ref("lunar").pinned(),
+            card: Card::kv("农历", vec![("八月初六".into(), "丙午马年".into())], "").with_from("family").with_ref("lunar").pinned(),
             at: Instant::now(),
             when: "09:30".into(),
         });
@@ -2278,13 +2278,13 @@ mod tests {
         let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
         let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/server/sample/couple.jpg")).unwrap();
         vp.pinned.retain(|p| p.card.ref_.as_deref() != Some("photo"));
-        vp.pinned.push(Shown { card: Card::image("family", "家里的照片", "image/jpeg", &jpg, None, "").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
-        vp.pinned.push(Shown { card: Card::kv("family", "下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
-        vp.pinned.push(Shown { card: Card::kv("family", "农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
-        vp.pinned.push(Shown { card: Card::kv("weather", "北京", vec![("22°".into(), "多云".into()), ("今天".into(), "晴 16–26°".into())], "").with_ref("now").pinned(), at: Instant::now(), when: "09:30".into() });
-        vp.pinned.push(Shown { card: Card::kv("family", "联系家人", vec![("捎句话".into(), "按 A，说「告诉孩子……」".into()), ("上次".into(), "妈妈今天挺好（09:12）".into())], "").with_ref("contact").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::image("家里的照片", "image/jpeg", &jpg, None, "").with_from("family").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_from("family").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_from("family").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("北京", vec![("22°".into(), "多云".into()), ("今天".into(), "晴 16–26°".into())], "").with_from("weather").with_ref("now").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::kv("联系家人", vec![("捎句话".into(), "按 A，说「告诉孩子……」".into()), ("上次".into(), "妈妈今天挺好（09:12）".into())], "").with_from("family").with_ref("contact").pinned(), at: Instant::now(), when: "09:30".into() });
         let ink = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/backdrop.jpg")).unwrap();
-        vp.pinned.push(Shown { card: Card::image("family", "山水", "image/jpeg", &ink, None, "").with_ref("backdrop").pinned(), at: Instant::now(), when: "09:30".into() });
+        vp.pinned.push(Shown { card: Card::image("山水", "image/jpeg", &ink, None, "").with_from("family").with_ref("backdrop").pinned(), at: Instant::now(), when: "09:30".into() });
         // 清单三条，农历优先只画两条。
         if let Some(p) = vp.pinned.iter_mut().find(|p| p.card.ref_.as_deref() == Some("today")) {
             if let CardBody::List { items, .. } = &mut p.card.body {
@@ -2341,7 +2341,7 @@ mod tests {
             vq.no_model = false;
             vq.near_until = None;
             vq.front = Some(Shown {
-                card: Card::text("family", "周五我回来吃饭，别做太多菜", "").with_title("小明捎话").with_ref("m1").with_actions(&[("seen", "看到了")]).urgent(),
+                card: Card::text("周五我回来吃饭，别做太多菜", "").with_from("family").with_title("小明捎话").with_ref("m1").with_actions(&[("seen", "看到了")]).urgent(),
                 at: Instant::now(),
                 when: "19:28".into(),
             });
@@ -2359,7 +2359,7 @@ mod tests {
             vq.no_model = false;
             vq.near_until = None;
             vq.front = Some(Shown {
-                card: Card::text("family", "该吃降压药了\n饭后，一粒", "").with_title("给妈妈的提醒").with_ref("r1").with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]).urgent(),
+                card: Card::text("该吃降压药了\n饭后，一粒", "").with_from("family").with_title("给妈妈的提醒").with_ref("r1").with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]).urgent(),
                 at: Instant::now(),
                 when: "08:30".into(),
             });

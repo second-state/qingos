@@ -115,6 +115,10 @@ impl AppManifest {
         {
             anyhow::bail!("{}：name 只能是字母数字和 _ -，不能空", path.display());
         }
+        // qing.* 是运行时自带的能力（记忆），守门人对所有 agent 放行。app 不能叫这个名字。
+        if a.name == "qing" {
+            anyhow::bail!("{}：name 不能是 qing，这个名字归运行时", path.display());
+        }
         if a.command.is_empty() {
             anyhow::bail!("{}：要有 command", path.display());
         }

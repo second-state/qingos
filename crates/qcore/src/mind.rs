@@ -695,11 +695,7 @@ impl Mind {
                             let from = agent
                                 .map(|a| a.name.clone())
                                 .unwrap_or_else(|| self.cfg.device.name.clone());
-                            self.bus.emit(Event::Pushed(crate::card::Card::text(
-                                from,
-                                t.clone(),
-                                t,
-                            )));
+                            self.bus.emit(Event::Pushed(crate::card::Card::text(t.clone(), t).with_from(from)));
                         }
                     } else if !(did_tools && all_local) {
                         // 只做了本地动作：灯已经闪过，不说话。

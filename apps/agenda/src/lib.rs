@@ -182,7 +182,7 @@ impl Capability for List {
         let events = on_day(&refresh(false)?, date);
         let items: Vec<ListItem> = events.iter().map(item).collect();
         let title = format!("{day} {}月{}日", date.month(), date.day());
-        let card = Card::list("agenda", title, items, spoken_list(&day, &events));
+        let card = Card::list(title, items, spoken_list(&day, &events));
         Ok(Outcome::with_card(
             json!({ "day": day, "date": date.to_string(), "events": events.iter().map(ev_json).collect::<Vec<_>>() }),
             format!("查了{day}的日程：{} 个安排", events.len()),
@@ -269,7 +269,7 @@ impl Capability for Add {
             json!({ "id": ev.id, "summary": what, "start": ev.start }),
             format!("记了安排：{when} {} {what}", start.format("%H:%M")),
             Effect::Reversible,
-            Card::kv("agenda", what.clone(), vec![("时间".into(), format!("{when} {}", start.format("%H:%M")))], spoken),
+            Card::kv(what.clone(), vec![("时间".into(), format!("{when} {}", start.format("%H:%M")))], spoken),
         ))
     }
 
@@ -331,13 +331,13 @@ impl Capability for Find {
                     None => format!("{}，{when}。", e.summary),
                 };
                 (
-                    Card::kv("agenda", e.summary.clone(), pairs, spoken),
+                    Card::kv(e.summary.clone(), pairs, spoken),
                     format!("查了日程：{}在{}", e.summary, e.start.format("%m-%d %H:%M")),
                     json!({ "found": ev_json(e) }),
                 )
             }
             None => (
-                Card::text("agenda", format!("日程里没有「{needle}」"), format!("日程里没找到{needle}。")),
+                Card::text(format!("日程里没有「{needle}」"), format!("日程里没找到{needle}。")),
                 format!("查了日程：没有{needle}"),
                 json!({ "found": null }),
             ),
@@ -370,13 +370,13 @@ fn on_event(ev: &Value) {
         // 人点了"再提醒我"：到开始前一分钟再推一次（没剩那么多就马上）。
         Some("action") if ev["key"] == "snooze" => {
             let Some(e) = with_cal(|c| c.last_reminder.clone()) else { return };
-            host::push(Card::notice("agenda", format!("好，{}开始前再提醒。", e.summary)));
+            host::push(Card::notice(format!("好，{}开始前再提醒。", e.summary)));
             let left = (e.start - host::local_now()).num_seconds().max(0);
             host::after(left.saturating_sub(60).max(3) as u64, &format!("start:{}", e.summary));
         }
         Some("timer") => {
             if let Some(name) = ev["tag"].as_str().and_then(|t| t.strip_prefix("start:")) {
-                host::push(Card::notice("agenda", format!("该开始了：{name}")));
+                host::push(Card::notice(format!("该开始了：{name}")));
             }
         }
         _ => {}
@@ -416,7 +416,7 @@ fn on_tick() {
             None => format!("{}分钟后{}。", spoken::cn_num(left as u64), e.summary),
         };
         // 卡上两个动作：知道了（没事）、再提醒我（开始前再推一次）。到点的事：人在说话也不攒，现在就放。
-        host::push(Card::notice("agenda", body).with_spoken(spoken).with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]).urgent());
+        host::push(Card::notice(body).with_spoken(spoken).with_actions(&[("ok", "知道了"), ("snooze", "再提醒我")]).urgent());
     }
 }
 

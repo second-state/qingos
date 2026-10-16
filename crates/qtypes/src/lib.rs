@@ -6,8 +6,10 @@
 
 pub mod card;
 pub mod outcome;
+pub mod page;
 pub mod types;
 
 pub use card::{Card, CardBody, ListItem};
 pub use outcome::{Effect, Outcome};
+pub use page::{Node, Page};
 pub use types::{Button, Intent, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};

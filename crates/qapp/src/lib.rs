@@ -27,13 +27,15 @@ use anyhow::{anyhow, bail, Result};
 use serde_json::{json, Value};
 use std::sync::Mutex;
 
-pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Outcome, Principal, Risk, SettingSpec, ToolSpec};
+pub use qtypes::page::{Gap, Size, Tone};
+pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Node, Outcome, Page, Principal, Risk, SettingSpec, ToolSpec};
 
 pub mod prelude {
     pub use crate::host;
     pub use crate::spoken;
     pub use crate::{App, Capability, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
+    pub use qtypes::page::{Gap, Node, Page, Size, Tone};
     pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Risk, SettingSpec, ToolSpec};
     pub use serde_json::{json, Value};
 }
@@ -232,6 +234,7 @@ pub mod host {
         extern "C" {
             pub fn log(ptr: u32, len: u32);
             pub fn push(ptr: u32, len: u32);
+            pub fn page(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
             pub fn data_write(kptr: u32, klen: u32, vptr: u32, vlen: u32) -> i32;
             pub fn data_list() -> u64;
@@ -277,6 +280,21 @@ pub mod host {
         {
             let _ = s;
             eprintln!("[wasm-app] 推卡：{}", card.title().unwrap_or(""));
+        }
+    }
+
+    /// 交一页（ADR 0009）：一整屏的界面树，系统画。同一个 ref 的新页顶掉旧的；
+    /// 人正看着这一页就立刻换。版面上指向这个 ref 的按钮会打开它。按钮点了，app 收到 `action`，card 是这个 ref。
+    pub fn page(p: Page) {
+        let s = serde_json::to_vec(&p).unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::page(s.as_ptr() as u32, s.len() as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = s;
+            native::PAGES.lock().unwrap().push(p);
         }
     }
 
@@ -568,6 +586,7 @@ pub mod host {
         pub static HTTP: Mutex<Option<HttpFn>> = Mutex::new(None);
         pub static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
+        pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
     }
 
     /// 本机测试用的替身。
@@ -596,10 +615,16 @@ pub mod host {
             native::EVENTS.lock().unwrap().clone()
         }
 
+        /// app 交过的页，按交的顺序。
+        pub fn pages() -> Vec<crate::Page> {
+            native::PAGES.lock().unwrap().clone()
+        }
+
         /// 清空内存里的数据（一个测试一个干净的开始）。
         pub fn reset() {
             native::DATA.lock().unwrap().clear();
             native::EVENTS.lock().unwrap().clear();
+            native::PAGES.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
         }
     }

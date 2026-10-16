@@ -216,6 +216,69 @@ fn sub_list(s: &State, notes: bool) -> Card {
     Card::list(title, items, spoken)
 }
 
+/// 「今天的事情」那一页现在看的是哪一段：页里往回走归 app（ADR 0009）。
+#[derive(Clone, Copy, PartialEq)]
+enum Sub {
+    Today,
+    Notes,
+    Alarms,
+}
+
+static SUB: Mutex<Sub> = Mutex::new(Sub::Today);
+
+/// 「今天的事情」这一页：app 出界面树，系统画。备忘、闹钟在同一页里换，底下一个「回到今天」。
+/// 条目和念的话跟清单卡同一个来源，卡留着给版面的槽和语音用。
+fn today_page(s: &State) -> Page {
+    let sub = *SUB.lock().unwrap();
+    let c = match sub {
+        Sub::Today => today_card(s),
+        Sub::Notes => sub_list(s, true),
+        Sub::Alarms => sub_list(s, false),
+    };
+    let CardBody::List { title, items } = &c.body else { unreachable!() };
+    let now = host::local_now();
+    let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&now).num_days_from_monday() as usize];
+    let mut col = vec![
+        Node::text(title.clone().unwrap_or_default()).size(Size::Title).tone(Tone::Green).bold(),
+        Node::text(format!("{}月{}日 {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))).size(Size::Large).bold(),
+    ];
+    // 按段分框：段名变了另起一框。最多六条，屏放不下更多。
+    let mut group: Vec<Node> = Vec::new();
+    let mut section: Option<String> = None;
+    for it in items.iter().take(6) {
+        if it.section != section && !group.is_empty() {
+            col.push(Node::group(section.as_deref(), std::mem::take(&mut group)));
+        }
+        section = it.section.clone();
+        let mut n = Node::item(it.primary.clone());
+        if let Some(x) = &it.secondary {
+            n = n.secondary(x.clone());
+        }
+        if let Some(x) = &it.badge {
+            n = n.badge(x.clone());
+        }
+        if it.done {
+            n = n.done();
+        }
+        if let Some(k) = &it.key {
+            n = n.key(k.clone());
+        }
+        group.push(n);
+    }
+    if group.is_empty() && items.is_empty() {
+        group.push(Node::text("空的").tone(Tone::Soft));
+    }
+    if !group.is_empty() {
+        col.push(Node::group(section.as_deref(), group));
+    }
+    col.push(Node::fill());
+    col.push(match sub {
+        Sub::Today => Node::row(vec![Node::button("我的备忘", "notes").primary(), Node::button("我的闹钟", "alarms")]),
+        _ => Node::row(vec![Node::button("回到今天", "back").primary()]),
+    });
+    Page::new("today", "今天的事情", Node::col(col)).with_spoken(c.spoken.clone())
+}
+
 /// 今天的提醒里，还没做、还没到点的下一条。
 fn next_reminder(s: &State) -> Option<Reminder> {
     let t = today();
@@ -271,6 +334,7 @@ fn detail_card(r: &Reminder) -> Card {
 /// 同步之后、点了之后：家上的几张卡一起换。
 fn push_home(s: &State) {
     host::push(today_card(s));
+    host::page(today_page(s));
     host::push(next_card(s));
     host::push(contact_card(s));
 }
@@ -824,9 +888,14 @@ fn on_event(ev: &Value) {
                 return;
             }
             let Some(id) = ev["card"].as_str() else { return };
-            if key == "notes" || key == "alarms" {
-                // 今天那页底下的两个按钮：备忘（不响的）和闹钟（每天响的）各一张清单。
-                host::push(sub_list(&state(), key == "notes"));
+            if key == "notes" || key == "alarms" || key == "back" {
+                // 今天那页底下的按钮：在同一页里换成备忘（不响的）、闹钟（每天响的），或者回到今天。
+                *SUB.lock().unwrap() = match key {
+                    "notes" => Sub::Notes,
+                    "alarms" => Sub::Alarms,
+                    _ => Sub::Today,
+                };
+                host::page(today_page(&state()));
                 return;
             }
             if key == "seen" {
@@ -1035,8 +1104,12 @@ mod tests {
 
     /// tick 里的同步：请求发出去就回，结果一条条回来。计划落地、照片和声音下好、
     /// 带声音的捎话等声音到了才弹、计划里没有了的旧照片删掉。
+    /// 数据、假联网、交过的页都是全局的：用它们的测试排队。
+    static GLOBALS: Mutex<()> = Mutex::new(());
+
     #[test]
     fn tick_sync_runs_on_http_events() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         super::qinit();
         qapp::host::test::reset();
         std::env::set_var("QING_FAMILY_SERVER", "http://kids");
@@ -1074,6 +1147,31 @@ mod tests {
         let keys = host::data_list();
         assert!(keys.contains(&"photo-a.jpg@1".to_string()) && keys.contains(&"sound-m1.wav".to_string()));
         assert!(!keys.contains(&"photo-old.jpg@".to_string()), "计划里没有的旧照片删掉了：{keys:?}");
+    }
+
+    /// 「今天的事情」是 app 交的页（ADR 0009）：点「我的备忘」在同一页里换，「回到今天」换回来。
+    #[test]
+    fn today_page_switches_in_place() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        let memo = Reminder { id: "m".into(), who: "两人".into(), what: "小明来吃饭".into(), at: "18:00".into(), repeat: "daily".into(), remind: false, ..Default::default() };
+        let pill = Reminder { id: "p".into(), who: "妈妈".into(), what: "吃药".into(), at: "08:00".into(), repeat: "daily".into(), remind: true, ..Default::default() };
+        *STATE.lock().unwrap() = Some(State { reminders: vec![memo, pill], ..Default::default() });
+        *SUB.lock().unwrap() = Sub::Today;
+        push_home(&state());
+        let last = || qapp::host::test::pages().pop().expect("交了页");
+        let p = last();
+        assert_eq!(p.ref_, "today");
+        assert!(p.lines().iter().any(|l| l == "08:00  吃药  妈妈  待提醒"), "{:?}", p.lines());
+        assert_eq!(p.buttons().iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["notes", "alarms"]);
+        assert!(p.spoken.contains("八点妈妈吃药"), "没屏也能念");
+        on_event(&json!({ "kind": "action", "key": "notes", "card": "today" }));
+        let p = last();
+        assert_eq!(p.lines()[1], "我的备忘");
+        assert!(p.lines().iter().any(|l| l.contains("小明来吃饭")) && !p.lines().iter().any(|l| l.contains("吃药")));
+        assert_eq!(p.buttons(), vec![("回到今天".to_string(), "back".to_string())]);
+        on_event(&json!({ "kind": "action", "key": "back", "card": "today" }));
+        assert_eq!(last().buttons().len(), 2);
     }
 
     #[test]

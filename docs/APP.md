@@ -194,6 +194,29 @@ app 不自己存配置文件，不自己做设置页。
 时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
+### 自己的页（ADR 0009）
+
+卡的形状是系统定的。想要一整屏自己排，交一**页**：一棵界面树，系统照着画。
+
+```rust
+let tree = Node::col(vec![
+    Node::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
+    Node::group(None, vec![Node::item("08:00  吃药").secondary("妈妈").badge("待提醒").key("r1")]),
+    Node::fill(),
+    Node::row(vec![Node::button("我的备忘", "notes").primary(), Node::button("我的闹钟", "alarms")]),
+]);
+host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
+```
+
+- 节点只有这几种：`col`、`row`、`text`、`button`、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
+- 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
+- 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
+- 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。
+  页里往回走归你：收到动作就交一页新的（家庭时光屏的「我的备忘」「回到今天」就是这样）。回主屏归系统，在系统栏上，你拦不住。
+- 页上方那条系统栏写着你的名字（清单里的 `title`）。要人的卡、在听、全部停下都盖在页上面。
+- `spoken` 要写：没有屏的设备、agent 都靠它和页上的字。
+- 本机测试里 `qapp::host::test::pages()` 拿到交过的页。
+
 ### 存数据
 
 app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`、`data_read`、`data_list`、`data_delete`。

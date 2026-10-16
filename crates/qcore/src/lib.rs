@@ -19,6 +19,10 @@ pub mod capability;
 pub mod card {
     pub use qtypes::card::*;
 }
+/// 页（ADR 0009）：定义在 qtypes 里，这里原样导出。
+pub mod page {
+    pub use qtypes::page::*;
+}
 pub mod config;
 pub mod guard;
 pub mod intent;

@@ -197,6 +197,14 @@ pub(crate) struct View {
     pub first_boot: bool,
     /// 最前面的卡是人从版面上点开看的（不是来要人的）。
     pub opened: bool,
+    /// app 交来的页（ADR 0009）：每个 app 每个 ref 一页。
+    pub pages: Vec<qcore::page::Page>,
+    /// 前台的页：(app, ref)。None 是家。存的是名字不是拷贝：app 换了页，前台跟着换。
+    pub fore: Option<(String, String)>,
+    /// 交过页的 app 叫什么（清单里的 title）：系统栏写名字，不写代号。
+    pub app_titles: Vec<(String, String)>,
+    /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
+    pub page_tap: Option<(String, Instant)>,
     /// 夜里调暗中。
     pub night: bool,
     /// 免打扰时段，给设置页看。
@@ -255,6 +263,10 @@ impl Default for View {
             near_until: None,
             first_boot: false,
             opened: false,
+            pages: Vec::new(),
+            fore: None,
+            app_titles: Vec::new(),
+            page_tap: None,
             night: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
@@ -622,6 +634,14 @@ impl Face {
                                 }
                             }
                         }
+                        Event::Page(p) => {
+                            if !v.app_titles.iter().any(|(a, _)| *a == p.from) {
+                                let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == p.from).map(|a| a.title).unwrap_or_else(|| p.from.clone());
+                                v.app_titles.push((p.from.clone(), title));
+                            }
+                            v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
+                            v.pages.push(p);
+                        }
                         Event::Pinned(c) => {
                             let shown = Shown {
                                 card: c,
@@ -753,6 +773,8 @@ impl View {
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
     /// 人自己点开的页（今天那页，带「我的备忘」这类按钮）不算要人的卡：人点了条目，详情要立刻上来。
     pub(crate) fn show(&mut self, shown: Shown) {
+        // 人在页上点了一条，app 紧跟着推来详情：算人点开的，不想动也能收起回到页。
+        let tapped = self.fore.is_some() && self.page_tap.as_ref().map(|(a, t)| *a == shown.card.from && t.elapsed() < Duration::from_secs(10)).unwrap_or(false);
         let busy = self.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) && !self.opened;
         if busy {
             if shown.card.actions.is_empty() {
@@ -766,6 +788,10 @@ impl View {
         if let Some(f) = self.front.replace(shown) {
             self.stream.push_front(f);
             self.stream.truncate(20);
+        }
+        if tapped && !self.front.as_ref().map(|f| f.card.actions.is_empty()).unwrap_or(true) {
+            self.opened = true;
+            self.page_tap = None;
         }
     }
 
@@ -798,6 +824,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.layout == b.layout
         && a.night == b.night
         && a.opened == b.opened
+        && a.pages == b.pages
+        && a.fore == b.fore
         && a.ask_card == b.ask_card
         && a.footer == b.footer
         && a.tab == b.tab

@@ -68,6 +68,8 @@ pub enum Event {
     Touch(Button),
     /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。
     Pinned(crate::card::Card),
+    /// app 交来的一页（ADR 0009）。同一个 app 同一个 ref 的新页顶掉旧的；正在前台就立刻换。
+    Page(crate::page::Page),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。带着做了什么，有屏的设备画一下。

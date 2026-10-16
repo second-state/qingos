@@ -66,7 +66,7 @@ tap 1190 329
 sleep 0.5
 tap 194 558
 shot 01-clock-hub 2
-echo "== 点「今天的事情」，清单弹出来，再回主屏（先等天气卡钉上，画面别在重排）"
+echo "== 点「今天的事情」，打开 app 交的页，再点系统栏的回主屏（先等天气卡钉上，画面别在重排）"
 sleep 6
 tap 300 700
 shot 01b-today-open 2
@@ -79,7 +79,11 @@ tap 300 700
 sleep 1
 tap 600 265
 shot 02-detail 2
+# 详情卡第三个按钮是「返回」：回到页；再点系统栏的回主屏。
 tap 850 573
+sleep 1
+shot 02b-back-to-page 1
+tap 125 57
 sleep 1
 echo "== 长按进设置 → 屏幕，换成照片优先"
 hold 640 400

@@ -254,6 +254,18 @@ impl WasmApp {
                 Err(e) => eprintln!("[wasm] {} 推的卡不认识：{e}", c.data().name),
             }
         })?;
+        // 交一页（ADR 0009）：谁的页由运行时盖章，app 写的 from 不算。
+        linker.func_wrap("qing", "page", |mut c: Caller<'_, Host>, p: u32, n: u32| {
+            let Some(mem) = memory_of(&mut c) else { return };
+            let raw = bytes(&mem, &c, p, n);
+            match serde_json::from_slice::<qcore::page::Page>(&raw) {
+                Ok(page) => {
+                    let page = page.with_from(&c.data().name);
+                    c.data().bus.emit(Event::Page(page));
+                }
+                Err(e) => eprintln!("[wasm] {} 交的页不认识：{e}", c.data().name),
+            }
+        })?;
         linker.func_wrap("qing", "data_read", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let key = bytes(&mem, &c, kp, kn);

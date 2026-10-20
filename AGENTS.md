@@ -88,7 +88,7 @@ app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上�
 运行时装进自己的进程里隔离着跑，只带 wasmtime 的运行时（加 0.8 MB），不带编译器。app 没有系统调用，能用的只有 `host` 里的函数。
 数在 docs/research/wasm-apps-2026-10-09.md。写 app 看 docs/APP.md；`scripts/build-apps.sh` 把所有 app 编好放进各自的 bin/
 （demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qcaps 一个模块，装成哪个看清单的 name。
-外来 app 还能走进程 + MCP stdio 那条路（qmcp::client），擎自己的不用了。
+外来 app 还能走进程 + MCP stdio 那条路（qmcp::client），擎自己的不用了。设备上进程 app 只在开发者模式下起（ADR 0010）。
 同一天早上又做了：装卸 app 不用重启（qmcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
 计时存进 app 的数据（重启接着等，过点的补一声），包里留着 .wasm（.cwasm 和 wasmtime 版本绑死的事记在 longzhi/qing#3，先放着）。
 10-09 下午到 10-10：模块名从 qing-xxx 改成 q 连写（qcore、qscreen、qui……；bin `qmcu-sim`、`qwasm-compile` 的中间短线留着；ABI 名 qing_* 不变）。
@@ -174,7 +174,12 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 **看板子的日志不用回出厂系统**：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|state] [词]`，走控制台，只读。
 `prev` 是上次开机的（qinit 存在状态盘 /var/qing/log），`state` 是远程处理器、等着的驱动、声卡、网卡、进程这些的快照。
 转正做了一半：「回出厂系统」有了（串口 `/factory`，设置 → 系统），install.sh 默认设备树换成了 `-screen.dtb`；还没在板子上跑 `--default`、没验回得去。
-下一步：转正（上板验 `/factory` 回得去再 `--default`）、耳麦口的麦克风、口令框加「显示口令」、mDNS 答 IPv6 的否定。
+口令框能「显示」、mDNS 答 IPv6 的否定（qing.local 不再等 5 秒）也做了，没上板验。
+10-20 晚 dragon 定了 ADR 0010：擎是嵌入式操作系统，**设备上不兼容别的 Linux 程序**，只认 wasm app。调试靠**开发者模式**：
+状态盘上 `/var/qing/dev-mode` 在就开（`install.sh --dev` 或屏上设置 → 系统点两次，重启生效），开着时串口 `/sh` 进开发盘
+（`qing-dev.squashfs`，静态的 busybox、strace，`image/get-devtools.sh` 编）里的 shell，控制台口令用 `dev_code`（1234），能起进程 app；
+关着时口令开机随机。右上角一直标着，开关和进出 shell 记账。QEMU 里 `QING_DEV=1` 开，arm64 验收走一遍 shell。
+下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

@@ -17,6 +17,8 @@ qmcp = { path = "../qmcp" }
 qnet = { path = "../qnet" }
 qbridge = { path = "../qbridge" }
 qconsole = { path = "../qconsole" }
+libc = "0.2"
+serde_json.workspace = true
 qscreen = { path = "../qscreen", optional = true }
 
 [features]

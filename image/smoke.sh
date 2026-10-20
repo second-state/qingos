@@ -60,6 +60,13 @@ feed() {
     printf '/fetch https://api.github.com/zen\n'; sleep 8
   fi
   printf '/ps\n';               sleep 2
+  if [ -n "$DEV" ]; then
+    # 开发者模式：串口进 shell，跑两条，exit 回来。后面的话照常说，说明运行时没被打断。
+    printf '/sh\n';                         sleep 2
+    printf 'echo qing-shell-$((40+2))\n';   sleep 1
+    printf 'strace -V | head -1\n';         sleep 2
+    printf 'exit\n';                        sleep 2
+  fi
   printf '把灯调到 30%%\n';      sleep 3
   printf '明天去北京的航班\n';     sleep 5      # MCU 那头按 B
   printf '点一份咖啡外卖\n';      sleep 2
@@ -140,17 +147,20 @@ PY
 export QING_STATE=$OUT/smoke-state.img
 export QING_QMP=$OUT/smoke-qmp.sock
 STATE_DIR=$(mktemp -d); [ -f "$OUT/qing-data.squashfs" ] && cp "$OUT/qing-data.squashfs" "$STATE_DIR/"
+# 开发盘有就放进状态盘，第一次开机用开发者模式；第二次开机不开，/sh 进不去。
+DEV=; [ -f "$OUT/qing-dev.squashfs" ] && cp "$OUT/qing-dev.squashfs" "$STATE_DIR/" && DEV=1
 rm -f "$QING_STATE"; truncate -s 1200M "$QING_STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$QING_STATE"; rm -rf "$STATE_DIR"
 if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
 
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
-feed | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
+feed | QING_DEV=$DEV timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
 
 # 再开一次机：账本还在不在。
 LOG2=$OUT/boot2.log
 feed2() {
   sleep "${BOOT_WAIT:-25}"
   printf '/ledger\n';  sleep 2
+  printf '/sh\n';      sleep 1
   printf '/quit\n';    sleep 6
 }
 feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG2"
@@ -272,6 +282,20 @@ expect_con "升级写好了：2 个文件进了槽 b"
   else
     echo "  FAIL 启动分区上没看到升级的东西"; mdir -i "$QING_ESP" ::/loader/entries 2>&1 | tail -5; fail=1
   fi
+fi
+if [ -n "$DEV" ]; then
+echo "== 开发者模式：串口上的 shell"
+expect "开发者模式开着"
+expect "开发盘 /var/qing/qing-dev.squashfs"
+expect "进 shell（/tools/bin/sh）"
+expect "qing-shell-42"
+expect "strace -- version"
+expect "回到擎"
+if grep -qF "shell 要开发者模式" "$LOG2" && grep -qF "串口上的 shell 关了" "$LOG2"; then
+  echo "  ok   第二次开机不是开发者模式，/sh 进不去；账本里记着上次进出 shell"
+else
+  echo "  FAIL 第二次开机 /sh 的回答或者账本不对（看 $LOG2）"; fail=1
+fi
 fi
 echo "== 状态盘：重启之后账本还在"
 expect "状态盘 /dev/vdb 挂到 /var/qing"

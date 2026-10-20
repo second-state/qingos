@@ -665,6 +665,8 @@ pub struct ConsoleCfg {
     pub listen: String,
     /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
     pub code: String,
+    /// 开发者模式下的口令，盖过 `code`。空着就不盖。
+    pub dev_code: String,
     /// 网页上的三个键算不算实体键。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
 }
@@ -675,6 +677,7 @@ impl Default for ConsoleCfg {
             enabled: true,
             listen: "0.0.0.0:8080".into(),
             code: String::new(),
+            dev_code: String::new(),
             keys: false,
         }
     }

@@ -181,6 +181,8 @@ pub enum Act {
     Reboot,
     /// 系统页的「回出厂系统」：第一次点问一句，确定了改启动分区再重启。false 是取消。
     Factory(bool),
+    /// 系统页的开发者模式开关：第一次点问一句，确定了改开关再重启。false 是取消。
+    Dev(bool),
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -272,6 +274,15 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             match (v.factory)() {
                 Ok(_) => bus.emit(Event::Reboot),
                 Err(e) => v.note = format!("回不了出厂系统：{e:#}"),
+            }
+        }
+        Act::Dev(false) => v.dev_ask = false,
+        Act::Dev(true) if !v.dev_ask => v.dev_ask = true,
+        Act::Dev(true) => {
+            v.dev_ask = false;
+            match (v.dev_set)(!v.dev) {
+                Ok(()) => bus.emit(Event::Reboot),
+                Err(e) => v.note = format!("改不了开发者模式：{e:#}"),
             }
         }
         Act::Layout(r) => {
@@ -624,11 +635,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let blink = v.blink_until.is_some();
     let color = if blink { hi() } else if matches!(ring, RingState::Thinking | RingState::Working) && phase / 4 % 2 == 1 { ink3() } else { color };
     // 右上角：状态图标一排，然后是灯环状态的胶囊。
-    let status = El::row(vec![
-        status_icons(!v.offline, !v.no_model, !v.muted, None),
-        El::Space(26.0, 0.0),
-        pill(color, label, ring == RingState::Muted),
-    ])
+    let mut status = Vec::new();
+    // 开发者模式开着：每一页的右上角都标着（docs/adr/0010）。
+    if v.dev {
+        status.extend([tag("开发者模式", accent()), El::Space(20.0, 0.0)]);
+    }
+    status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
+    let status = El::row(status)
     .w(Len::Fit)
     .cross(Cross::Center);
     let right = match &v.sys {
@@ -987,6 +1000,9 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             content.push(banner(accent(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
         }
+    }
+    if v.dev && full {
+        hints.push("开发者模式".into());
     }
     if v.no_model {
         if full {
@@ -1972,6 +1988,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 ("重启进板子出厂的系统", vec![button_s(b.id(Act::Factory(true)), "回出厂系统")])
             };
             rows.push(list_row(El::text("出厂系统", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(line)), right));
+            // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
+            let (line, right) = match (v.dev, v.dev_ask) {
+                (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), "取消"), button_s(b.id(Act::Dev(true)), "打开")]),
+                (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), "取消"), button_s(b.id(Act::Dev(true)), "关掉")]),
+                (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), "打开")]),
+                (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), "关掉")]),
+            };
+            rows.push(list_row(El::text("开发者模式", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(line)), right));
             ("系统", rows)
         }
         Page::Perms => (
@@ -2876,6 +2900,14 @@ mod tests {
         cases.push(("entry-wifi-shown", v.clone()));
         v.entry = None;
         v.wifi = crate::WifiView::default();
+        // 开发者模式开着：右上角标着；系统页上问要不要关。
+        v.page = Page::System;
+        v.dev = true;
+        cases.push(("settings-system-dev", v.clone()));
+        v.dev_ask = true;
+        cases.push(("settings-system-dev-ask-portrait", v.clone()));
+        v.dev = false;
+        v.dev_ask = false;
         v.page = Page::Index;
         let mut qp = qui::Qui::new(800, 1280, &fonts());
         for (name, v) in cases {
@@ -2931,5 +2963,34 @@ mod tests {
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+    }
+
+    #[test]
+    fn dev_mode_asks_twice() {
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        let g = got.clone();
+        v.dev_set = Arc::new(move |on| {
+            g.lock().unwrap().push(on);
+            Ok(())
+        });
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        // 第一次点只问；取消不改。
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert!(v.dev_ask);
+        act(&mut v, Act::Dev(false), &bus, None);
+        assert!(!v.dev_ask && got.lock().unwrap().is_empty());
+        // 再点、确定：关着的打开，然后重启。
+        act(&mut v, Act::Dev(true), &bus, None);
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert_eq!(*got.lock().unwrap(), vec![true]);
+        assert!(matches!(rx.try_recv(), Ok(Event::Reboot)));
+        // 开着的点两次是关掉。
+        v.dev = true;
+        act(&mut v, Act::Dev(true), &bus, None);
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert_eq!(*got.lock().unwrap(), vec![true, false]);
     }
 }

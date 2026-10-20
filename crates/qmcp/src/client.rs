@@ -60,6 +60,10 @@ impl McpProcess {
             me.request("initialize", json!({ "protocolVersion": crate::server::PROTOCOL })).await?;
             return Ok(me);
         }
+        // 进程 app 直接调内核，隔离比 wasm 弱：设备上只在开发者模式下起（docs/adr/0010）。
+        if !qcore::process_apps_allowed() {
+            anyhow::bail!("{} 是进程 app，这台设备只跑 wasm app（开发者模式下才能起进程 app）", spec.name);
+        }
         let mut extra_env: Vec<(String, String)> = spec
             .env
             .iter()

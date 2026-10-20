@@ -11,10 +11,21 @@
 #               loader.conf 里出厂的 default 那行先注释掉，备份在 loader.conf.qing-bak。
 #   --check     不装擎，只验 --try 靠的那套：复制一条出厂启动项，带 +1 计数、排在最前，重启后看它改没改名
 #   --remove    拆掉：删启动项和文件，loader.conf 还原
+#   --dev       再加这一个：打开开发者模式（串口 /sh 进 shell，docs/adr/0010）。可以和上面的一起用，比如 --try --dev。
+#               关掉在擎的设置 → 系统里，或者删 $STATE/dev-mode。
 
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ESP=${ESP:-/boot/efi}
+# 擎的状态盘借的是出厂系统 home 分区里的这个目录（启动项里的 qing.state=home:qing-state）。
+STATE=${STATE:-/home/arduino/qing-state}
+# --dev 能放在任何位置；剩下的第一个参数是装法。
+DEV=
+ARGS=()
+for a in "$@"; do
+  if [ "$a" = --dev ]; then DEV=1; else ARGS+=("$a"); fi
+done
+set -- "${ARGS[@]+"${ARGS[@]}"}"
 # 两个槽：a、b。第一次装进 a；以后的升级由擎自己写进另一个槽（控制台「升级」），起不来三次自动退回。
 SLOT=${SLOT:-a}
 # 用哪份设备树：默认带微雪屏的（第一台设备就是带屏的）；没接屏用 DTB=qrb2210-arduino-imola.dtb
@@ -69,6 +80,17 @@ if [ -f "$HERE/qing-data-device.squashfs" ]; then
   cp "$HERE/qing-data-device.squashfs" "$ESP/qing/qing-data.squashfs"
 elif [ -f "$HERE/qing-data.squashfs" ]; then
   cp "$HERE/qing-data.squashfs" "$ESP/qing/"
+fi
+
+# 开发盘（静态的 busybox、strace）：放进状态盘，开发者模式开着时 init 才挂。屏上打开开发者模式也要它在。
+if [ -f "$HERE/qing-dev.squashfs" ]; then
+  mkdir -p "$STATE"
+  cp "$HERE/qing-dev.squashfs" "$STATE/"
+fi
+if [ -n "$DEV" ]; then
+  mkdir -p "$STATE"
+  echo "install.sh --dev" > "$STATE/dev-mode"
+  echo "开发者模式打开了：擎的串口上 /sh 进 shell。"
 fi
 
 # clk_ignore_unused pd_ignore_unused：固件占着一些时钟和电源域，内核数不清，别关。

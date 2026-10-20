@@ -48,3 +48,16 @@ pub use presence::Presence;
 pub use runtime::Runtime;
 pub use store::{Entry, Grant, Store};
 pub use types::{Button, Intent, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
+
+/// 开发者模式的开关文件（在状态盘上）：在就开。屏上的开关和 install.sh --dev 写它，qinit 开机读它（docs/adr/0010）。
+pub const DEV_FLAG: &str = "/var/qing/dev-mode";
+
+/// 这次开机是不是开发者模式：qinit 开机定，用环境变量 QING_DEV=1 告诉运行时。
+pub fn dev_mode() -> bool {
+    std::env::var("QING_DEV").as_deref() == Ok("1")
+}
+
+/// 进程 app 绕过 wasm 的隔离，直接调内核：设备上只在开发者模式下能起。开发机上（不是 qinit 起的）都能起。
+pub fn process_apps_allowed() -> bool {
+    std::env::var_os("QING_BOOT").is_none() || dev_mode()
+}

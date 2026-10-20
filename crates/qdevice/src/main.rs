@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 mod appcmd;
+mod shell;
 
 struct Args {
     config: PathBuf,
@@ -173,6 +174,11 @@ async fn main() -> Result<()> {
     boot("状态盘", false);
     let store = Arc::new(Store::open(&cfg.storage.path)?);
     boot("状态盘", true);
+    let user = qcore::Principal::user(cfg.user.name.clone()).id();
+    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看）；关着就照常（空着是开机随机）。
+    if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
+        cfg.console.code = cfg.console.dev_code.clone();
+    }
     qconsole::overlay_settings(&mut cfg, &store);
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
     if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
@@ -331,6 +337,11 @@ async fn main() -> Result<()> {
                 Arc::new(move || apps.names())
             },
             factory: Arc::new(qconsole::ota::boot_factory_next),
+            dev: qcore::dev_mode(),
+            dev_set: {
+                let (store, user) = (store.clone(), user.clone());
+                Arc::new(move |on: bool| set_dev_mode(on, &store, &user))
+            },
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {
@@ -410,8 +421,8 @@ async fn main() -> Result<()> {
     }
 
     match &args.script {
-        Some(path) => run_script(path, &bus, &store).await?,
-        None => run_stdin(bus.clone(), store.clone()).await,
+        Some(path) => run_script(path, &bus, &store, &user).await?,
+        None => run_stdin(bus.clone(), store.clone(), user.clone()).await,
     }
 
     let _ = mind.await;
@@ -612,8 +623,32 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
     }
 }
 
+/// 屏上的开发者模式开关：写或删状态盘上的开关文件，记账。重启后生效（qinit 开机读它）。
+#[cfg(feature = "screen")]
+fn set_dev_mode(on: bool, store: &Store, user: &str) -> Result<()> {
+    if on {
+        std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("写不了 {}", qcore::DEV_FLAG))?;
+    } else if std::path::Path::new(qcore::DEV_FLAG).exists() {
+        std::fs::remove_file(qcore::DEV_FLAG).with_context(|| format!("删不了 {}", qcore::DEV_FLAG))?;
+    }
+    let what = if on { "打开" } else { "关掉" };
+    println!("{DIM}屏上{what}了开发者模式，重启后生效{RESET}");
+    store.append(qcore::store::NewEntry {
+        actor: user.to_string(),
+        on_behalf_of: user.to_string(),
+        confirmed_by: None,
+        capability: "system.dev_mode".into(),
+        args: serde_json::json!({ "on": on }),
+        result: serde_json::json!({}),
+        summary: format!("{what}开发者模式（重启后生效）"),
+        effect: qcore::Effect::None,
+        undo_of: None,
+    })?;
+    Ok(())
+}
+
 /// 一行输入。返回 false 表示退出。
-fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
+fn handle_line(line: &str, bus: &Bus, store: &Store, user: &str) -> bool {
     let line = line.trim();
     match line {
         "" => {}
@@ -634,6 +669,31 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
             text: s["/notice ".len()..].trim().to_string(),
         }),
         "/ps" => print_ps(),
+        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都记账，里面打了什么不记。
+        "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
+        "/sh" => {
+            let ledger = |summary: String| {
+                let _ = store.append(qcore::store::NewEntry {
+                    actor: user.to_string(),
+                    on_behalf_of: user.to_string(),
+                    confirmed_by: None,
+                    capability: "system.shell".into(),
+                    args: serde_json::json!({}),
+                    result: serde_json::json!({}),
+                    summary,
+                    effect: qcore::Effect::None,
+                    undo_of: None,
+                });
+            };
+            ledger("串口上进了 shell".into());
+            println!("{DIM}进 shell（{}）。exit 回到擎。{RESET}", shell::SHELL);
+            let t = std::time::Instant::now();
+            match shell::run() {
+                Ok(()) => println!("\r\n{DIM}回到擎{RESET}"),
+                Err(e) => println!("{DIM}shell 没起来：{e:#}{RESET}"),
+            }
+            ledger(format!("串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs()));
+        }
         "/net" => match qnet::current() {
             Some(info) => println!("{DIM}网络：{info}{RESET}"),
             None => println!("{DIM}网络：没有用 DHCP 配过（开发机上走系统的）{RESET}"),
@@ -685,7 +745,7 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
     true
 }
 
-async fn run_stdin(bus: Bus, store: Arc<Store>) {
+async fn run_stdin(bus: Bus, store: Arc<Store>, user: String) {
     tokio::task::spawn_blocking(move || {
         println!("{DIM}它在等你说话：打一句回车，比如“早上好”“刚才做了什么”。{RESET}");
         // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
@@ -703,7 +763,7 @@ async fn run_stdin(bus: Bus, store: Arc<Store>) {
                 }
             }
             let line = String::from_utf8_lossy(&buf).replace('\u{FFFD}', "");
-            if !handle_line(&line, &bus, &store) {
+            if !handle_line(&line, &bus, &store, &user) {
                 return;
             }
         }
@@ -714,7 +774,7 @@ async fn run_stdin(bus: Bus, store: Arc<Store>) {
     .ok();
 }
 
-async fn run_script(path: &PathBuf, bus: &Bus, store: &Store) -> Result<()> {
+async fn run_script(path: &PathBuf, bus: &Bus, store: &Store, user: &str) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("读不到脚本 {}", path.display()))?;
     for line in text.lines() {
@@ -727,7 +787,7 @@ async fn run_script(path: &PathBuf, bus: &Bus, store: &Store) -> Result<()> {
         if !line.is_empty() && !line.starts_with('#') {
             println!("{BOLD}你> {line}{RESET}");
         }
-        if !handle_line(line, bus, store) {
+        if !handle_line(line, bus, store, user) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(350)).await;

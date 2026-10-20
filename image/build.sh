@@ -92,6 +92,12 @@ mksquashfs image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
 mksquashfs image/out/fonts "$OUT/qing-data-device.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 
+# 开发盘：静态的 busybox、strace（image/get-devtools.sh 编的，只有板子的 arm64）。开发者模式下才挂（docs/adr/0010）。
+if [ "${ARCH:-}" = arm64 ] && [ -x image/out/dev/bin/busybox ]; then
+  mksquashfs image/out/dev "$OUT/qing-dev.squashfs" -noappend -quiet -no-progress -all-root >/dev/null
+  echo "   开发盘 $OUT/qing-dev.squashfs（$(du -h "$OUT/qing-dev.squashfs" | cut -f1)）"
+fi
+
 echo "== 状态盘（ext4，卷标 qing-state）：账本、设置、key"
 if [ ! -f "$OUT/qing-state.img" ]; then
   truncate -s 64M "$OUT/qing-state.img"

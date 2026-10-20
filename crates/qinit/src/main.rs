@@ -9,6 +9,7 @@
 //! 5. 顺手收掉别人留下的僵尸进程
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
+//! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
 
 use nix::mount::{mount, MsFlags};
 use nix::sys::reboot::{reboot, RebootMode};
@@ -24,6 +25,8 @@ use std::time::{Duration, Instant};
 const RUNTIME: &str = "/bin/qing";
 const HOSTNAME: &str = "qing";
 const DATA_DIR: &str = "/usr/share/qing";
+/// 开发盘挂在这：开发者模式下才挂。
+const DEV_DIR: &str = "/tools";
 /// 音频进程的用户，和 qing.toml 里 [audio].uid 的默认值一致。
 const SENSES_UID: u32 = 1010;
 
@@ -51,6 +54,10 @@ fn main() {
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
     mount_data_disk();
+    let dev = dev_mode();
+    if dev {
+        mount_dev_disk();
+    }
     // 声卡的设备文件交给音频进程。板载声卡开机十几秒才出来（adsp 起来以后），USB 声卡随时插：三秒看一次。
     std::thread::spawn(|| loop {
         own_devices();
@@ -78,7 +85,7 @@ fn main() {
 
     loop {
         say(&format!("起 {RUNTIME}"));
-        let child = match spawn_runtime(&console) {
+        let child = match spawn_runtime(&console, dev) {
             Ok(c) => c,
             Err(e) => {
                 say(&format!("起不来：{e}，两秒后再试"));
@@ -172,7 +179,7 @@ fn mount_data_disk() {
         if !image.exists() {
             continue;
         }
-        match loop_mount(image) {
+        match loop_mount(image, DATA_DIR) {
             Ok(dev) => {
                 say(&format!(
                     "数据盘 {}（{dev}）挂到 {DATA_DIR}",
@@ -212,8 +219,34 @@ fn mount_data_disk() {
     }
 }
 
+/// 开发者模式：启动项带 `qing.dev=1`（QEMU 里验收用），或者状态盘上有 /var/qing/dev-mode（屏上的开关和 install.sh --dev 写它）。
+/// 开机定一次，用环境变量 QING_DEV=1 告诉运行时。改了要重启。
+fn dev_mode() -> bool {
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let on = cmdline.split_whitespace().any(|kv| kv == "qing.dev=1") || Path::new("/var/qing/dev-mode").exists();
+    if on {
+        say("开发者模式开着：串口上 /sh 能进 shell");
+    }
+    on
+}
+
+/// 开发盘：静态编的 busybox、strace，只给人调试用。状态盘上的优先，其次启动分区上的。
+fn mount_dev_disk() {
+    let _ = fs::create_dir_all(DEV_DIR);
+    for image in [Path::new("/var/qing/qing-dev.squashfs"), Path::new("/boot/efi/qing/qing-dev.squashfs")] {
+        if !image.exists() {
+            continue;
+        }
+        match loop_mount(image, DEV_DIR) {
+            Ok(dev) => return say(&format!("开发盘 {}（{dev}）挂到 {DEV_DIR}", image.display())),
+            Err(e) => say(&format!("开发盘 {} 挂不上：{e}", image.display())),
+        }
+    }
+    say("没有开发盘（qing-dev.squashfs），/sh 用不了");
+}
+
 /// 把一个文件当块设备（loop），挂成 squashfs。没有 losetup，自己 ioctl。
-fn loop_mount(image: &Path) -> Result<String, String> {
+fn loop_mount(image: &Path, target: &str) -> Result<String, String> {
     use std::os::unix::io::AsRawFd;
     const LOOP_CTL_GET_FREE: libc::c_ulong = 0x4C82;
     const LOOP_SET_FD: libc::c_ulong = 0x4C00;
@@ -249,7 +282,7 @@ fn loop_mount(image: &Path) -> Result<String, String> {
     drop(backing);
     mount(
         Some(dev.as_str()),
-        DATA_DIR,
+        target,
         Some("squashfs"),
         MsFlags::MS_RDONLY,
         None::<&str>,
@@ -607,13 +640,13 @@ fn attach_console() -> File {
 const LOG_FILE: &str = "/run/qing.log";
 const LOG_CAP: u64 = 256 * 1024;
 
-fn spawn_runtime(console: &File) -> std::io::Result<std::process::Child> {
-    let mut child = Command::new(RUNTIME)
-        .arg("--config")
-        .arg("/etc/qing.toml")
-        .env_clear()
-        .env("PATH", "/bin")
-        .env("QING_BOOT", "1")
+fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Child> {
+    let mut cmd = Command::new(RUNTIME);
+    cmd.arg("--config").arg("/etc/qing.toml").env_clear().env("PATH", "/bin").env("QING_BOOT", "1");
+    if dev {
+        cmd.env("QING_DEV", "1");
+    }
+    let mut child = cmd
         .stdin(Stdio::from(console.try_clone()?))
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

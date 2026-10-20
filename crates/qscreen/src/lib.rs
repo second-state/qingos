@@ -118,6 +118,10 @@ pub struct Ready {
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     /// 下次开机进出厂系统（改启动分区）。返回出厂启动项的名字。
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
+    /// 这次开机是不是开发者模式（docs/adr/0010）。开着时屏顶一直标着。
+    pub dev: bool,
+    /// 开、关开发者模式（写状态盘上的开关文件、记账）。重启后生效。
+    pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -194,6 +198,8 @@ impl Default for Ready {
             running: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
+            dev: false,
+            dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -286,6 +292,10 @@ pub(crate) struct View {
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
     pub factory_ask: bool,
+    pub dev: bool,
+    pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
+    /// 点了开发者模式的开关，等人再确定一次。
+    pub dev_ask: bool,
     pub model: Option<Arc<qcore::ModelService>>,
     pub agents: Vec<qcore::config::AgentCfg>,
     /// 大脑最近几轮，新的在前。
@@ -349,6 +359,9 @@ impl Default for View {
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
+            dev: false,
+            dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
+            dev_ask: false,
             model: None,
             agents: Vec::new(),
             rounds: VecDeque::new(),
@@ -399,6 +412,8 @@ impl Face {
         v.running = r.running;
         v.uninstall = r.uninstall;
         v.factory = r.factory;
+        v.dev = r.dev;
+        v.dev_set = r.dev_set;
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;
@@ -935,6 +950,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.entry == b.entry
         && a.wifi == b.wifi
         && a.factory_ask == b.factory_ask
+        && a.dev == b.dev
+        && a.dev_ask == b.dev_ask
         && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()

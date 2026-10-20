@@ -342,7 +342,8 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 ## 不用 Rust：直接说 MCP（外来 app）
 
 任何语言都行，协议就是 MCP over stdio（JSON-RPC 一行一条），加三样擎自己的。
-这种 app 是一个进程：独立 Linux 用户，cgroup 限内存，不要网络就没有网卡。它只拿到清单和控制台给它的环境变量，
+这种 app 是一个进程：独立 Linux 用户，cgroup 限内存，不要网络就没有网卡。
+它直接调内核，隔离比 wasm 弱：设备上只在开发者模式下起（docs/adr/0010），开发机上照常能起。它只拿到清单和控制台给它的环境变量，
 运行时自己的一个都不给；数据目录在环境变量 `QING_DATA_DIR`。一次请求三十秒不回就算失败。
 
 1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。

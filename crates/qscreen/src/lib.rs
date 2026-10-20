@@ -110,8 +110,6 @@ pub struct Ready {
     pub info: Vec<(String, String)>,
     /// 账本、权限、记忆从这里读；没有就不画设置页的这几项。
     pub store: Option<Arc<Store>>,
-    /// 配对：控制台地址和口令。第一次开机时画在家上。
-    pub pair: Option<(String, String)>,
     /// 现在跑着哪些 app（名字）。装卸不用重启，所以每次都问。
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     /// 卸一个 app：停掉、删目录。
@@ -170,7 +168,7 @@ impl WifiHandle {
         f(&mut self.view.lock().unwrap().wifi);
     }
 
-    /// 联上网了：摘掉「没有网络」，配对和控制台换成新地址。
+    /// 联上网了：摘掉「没有网络」，控制台换成新地址。
     pub fn online(&self, url: Option<(String, String)>) {
         let mut v = self.view.lock().unwrap();
         v.offline = false;
@@ -179,7 +177,6 @@ impl WifiHandle {
             if let Some(i) = v.info.iter_mut().find(|(k, _)| k == "控制台") {
                 i.1 = format!("{url} · 口令 {code}");
             }
-            v.pair = Some((url, code));
         }
     }
 
@@ -194,7 +191,6 @@ impl Default for Ready {
             footer: String::new(),
             info: Vec::new(),
             store: None,
-            pair: None,
             running: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
@@ -263,8 +259,6 @@ pub(crate) struct View {
     /// 为什么用不了，画在家上的横条里。
     pub model_note: String,
     pub near_until: Option<Instant>,
-    /// 第一次开机（账本是空的）：家上画配对。
-    pub first_boot: bool,
     /// 最前面的卡是人从版面上点开看的（不是来要人的）。
     pub opened: bool,
     /// app 交来的页（ADR 0009）：每个 app 每个 ref 一页。
@@ -286,7 +280,6 @@ pub(crate) struct View {
     /// 上次有人碰屏。
     pub touched: Instant,
     pub info: Vec<(String, String)>,
-    pub pair: Option<(String, String)>,
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
@@ -342,7 +335,6 @@ impl Default for View {
             no_model: false,
             model_note: String::new(),
             near_until: None,
-            first_boot: false,
             opened: false,
             pages: Vec::new(),
             fore: None,
@@ -354,7 +346,6 @@ impl Default for View {
             rotate_saved: None,
             touched: Instant::now(),
             info: Vec::new(),
-            pair: None,
             running: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
@@ -395,7 +386,6 @@ impl Face {
 
     /// 开机做完：有了控制台、账本，开始画家。
     pub fn ready(&self, r: Ready) {
-        let first = r.store.as_ref().map(|s| s.recent(1).map(|e| e.is_empty()).unwrap_or(false)).unwrap_or(false);
         let layout = qcore::layout::Layout::current(r.store.as_deref(), self.product_layout.as_ref(), &qcore::apps::AppDirs::default());
         *self.store.lock().unwrap() = r.store;
         let mut v = self.view.lock().unwrap();
@@ -408,7 +398,6 @@ impl Face {
             .filter(|n| *n != v.rotate);
         v.footer = r.footer;
         v.info = r.info;
-        v.pair = r.pair;
         v.running = r.running;
         v.uninstall = r.uninstall;
         v.factory = r.factory;
@@ -417,7 +406,6 @@ impl Face {
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;
-        v.first_boot = first;
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
         }
@@ -944,7 +932,6 @@ fn same(a: &View, b: &View) -> bool {
         && a.no_model == b.no_model
         && a.model_note == b.model_note
         && a.near_until.is_some() == b.near_until.is_some()
-        && a.first_boot == b.first_boot
         && a.rounds == b.rounds
         && a.expanded == b.expanded
         && a.entry == b.entry
@@ -952,7 +939,6 @@ fn same(a: &View, b: &View) -> bool {
         && a.factory_ask == b.factory_ask
         && a.dev == b.dev
         && a.dev_ask == b.dev_ask
-        && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()
         && a.flash.as_ref().map(|f| &f.0) == b.flash.as_ref().map(|f| &f.0)

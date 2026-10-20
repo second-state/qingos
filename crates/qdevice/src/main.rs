@@ -328,14 +328,12 @@ async fn main() -> Result<()> {
         if let Some(c) = &console {
             info.push(("控制台".to_string(), format!("http://{}/ · 口令 {}", console_addr(c), c.code)));
         }
-        let pair = console.as_ref().map(|c| (format!("http://{}/", console_addr(c)), c.code.clone()));
         // 真模型但没 key：屏上状态行提醒。假模型不算。
         f.no_model(cfg.model.backend != "mock" && cfg.model.api_key().is_err());
         f.ready(qscreen::Ready {
             footer,
             info,
             store: Some(store.clone()),
-            pair,
             running: {
                 let apps = apps.clone();
                 Arc::new(move || apps.names())

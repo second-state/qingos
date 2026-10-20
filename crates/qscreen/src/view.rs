@@ -173,6 +173,8 @@ pub enum Act {
     WifiPick(String),
     /// 家上「没有网络」的横条：直接去 Wi‑Fi 页。
     WifiOpen,
+    /// 家上「模型用不了」的横条：直接去设置的模型页。
+    ModelOpen,
     /// 设置里选版面：None 是通用家；有就是哪个 app 的哪个版面。
     Layout(Option<qcore::layout::LayoutRef>),
     /// 设置里选屏转几度用。存进设置，重启生效。
@@ -214,6 +216,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::WifiOpen => {
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Wifi), bus, store);
+        }
+        Act::ModelOpen => {
+            v.tab = Tab::Settings;
+            act(v, Act::Page(Page::Model), bus, store);
         }
         Act::WifiScan => {
             if v.wifi.busy.is_none() {
@@ -958,36 +964,8 @@ fn banner(color: Color, title: &str, line: &str) -> El {
     .w(Len::Fill(1.0))
 }
 
-/// 第一次开机：用手机连上它。
-/// 没联网时配对：网址手机打不开（链路本地地址只有网线直连的电脑找得到），先说要联网。
-fn pairing_offline() -> El {
-    El::col(vec![
-        El::text("用手机连上它", TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
-        El::Space(0.0, 18.0),
-        El::text("它还没联网，手机找不到它。先点上面的「没有网络」连 Wi‑Fi；联上网以后，这里会出现手机要打开的网址和口令。", TextStyle::new(FS_BODY, ink2())),
-    ])
-}
-
-fn pairing(url: &str, code: &str) -> El {
-    let digits: String = code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
-    El::col(vec![
-        El::text("用手机连上它", TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
-        El::Space(0.0, 18.0),
-        El::row(vec![
-            El::text("手机连同一个 Wi‑Fi，打开 ", TextStyle::new(FS_BODY, ink2())),
-            El::text(url, TextStyle::new(FS_BODY, ink()).mono()),
-            El::text("，输入口令：", TextStyle::new(FS_BODY, ink2())),
-        ])
-        .w(Len::Fit),
-        El::Space(0.0, 26.0),
-        El::boxed(Surface::Sink, 32.0, El::text(digits, TextStyle::new(120.0, ink()).mono().bold().leading(1.0).nowrap()))
-            .pad(Edges::new(60.0, 24.0, 48.0, 24.0))
-            .w(Len::Fit),
-        El::Space(0.0, 26.0),
-        El::text("口令每次开机换。错五次锁一分钟。", TextStyle::new(FS_BODY, ink2())),
-    ])
-}
-
+/// 家。有屏的设备第一次开机不靠手机：没网、没模型的横条点了直接去设置的那一页（2026-10-20 dragon 定）。
+/// 控制台的地址和口令在设置 → 系统里。
 fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: bool) -> El {
     let mut content = Vec::new();
     // 版面占整屏时横条不占版面的地方，缩成顶上那行的一句话；不然版面被挤出屏（2026-10-20 上板看到的）。
@@ -995,7 +973,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     let mut hints: Vec<String> = Vec::new();
     if v.offline {
         if full {
-            hints.push(if v.first_boot { "没有网络，联网后用手机配对".into() } else { "没有网络".into() });
+            hints.push("没有网络".into());
         } else {
             content.push(banner(accent(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
@@ -1008,8 +986,8 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push("模型用不了".into());
         } else {
-            let why = if v.model_note.is_empty() { "没有 key。设置 → 模型里填。".to_string() } else { v.model_note.clone() };
-            content.push(banner(accent(), "模型用不了", &format!("{why} 本地的事照常。")));
+            let why = if v.model_note.is_empty() { "没有 key。点这里去填。".to_string() } else { v.model_note.clone() };
+            content.push(banner(accent(), "模型用不了", &format!("{why} 本地的事照常。")).id(b.id(Act::ModelOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1020,21 +998,6 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if !v.note.is_empty() {
         content.push(El::text(v.note.clone(), TextStyle::new(FS_BODY, accent())));
         content.push(El::Space(0.0, 18.0));
-    }
-    if v.first_boot {
-        if let Some((url, code)) = &v.pair {
-            if full {
-                if !v.offline {
-                    hints.insert(0, format!("手机打开 {url} 口令 {code}"));
-                }
-            } else if v.offline {
-                content.push(pairing_offline());
-                content.push(El::Space(0.0, 26.0));
-            } else {
-                content.push(pairing(url, code));
-                content.push(El::Space(0.0, 26.0));
-            }
-        }
     }
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
     let front_needs_you = v.layout.is_some() && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
@@ -2539,14 +2502,10 @@ mod tests {
         v.sys = Sys::None;
         v.muted = true;
         v.no_model = true;
-        v.first_boot = true;
-        v.pair = Some(("http://qing.local/".into(), "1697".into()));
         v.offline = true;
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
-        v.first_boot = false;
-        v.pair = None;
         v.layout = Some(qcore::layout::Layout { name: None, style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
@@ -2638,15 +2597,13 @@ mod tests {
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
             }
         }
-        // 板子第一次开机：没联网、还没配对，版面照样占满（配对缩成一行横条），「今天的事情」按钮还在屏里。
+        // 板子第一次开机：没联网，版面照样占满（没网缩成一行横条），「今天的事情」按钮还在屏里。
         {
             let mut vq = vp.clone();
             vq.layout = Some(m.layouts[0].for_app("family"));
             vq.offline = true;
             vq.no_model = false;
             vq.near_until = None;
-            vq.first_boot = true;
-            vq.pair = Some(("http://169.254.1.1/".into(), "1234".into()));
             let tree = build(&vq, "10:07", "1 月 1 日 · 周四", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
             let open = tree.actions.iter().find(|(_, a)| matches!(a, Act::Open { .. })).map(|(i, _)| *i).unwrap();
@@ -2992,5 +2949,13 @@ mod tests {
         act(&mut v, Act::Dev(true), &bus, None);
         act(&mut v, Act::Dev(true), &bus, None);
         assert_eq!(*got.lock().unwrap(), vec![true, false]);
+    }
+
+    #[test]
+    fn model_banner_opens_model_page() {
+        let mut v = View::default();
+        let bus = Bus::new();
+        act(&mut v, Act::ModelOpen, &bus, None);
+        assert_eq!((v.tab, v.page), (Tab::Settings, Page::Model));
     }
 }

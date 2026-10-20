@@ -6,7 +6,7 @@ use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
 const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_PORT: u16 = 5353;
 
-/// 起一个线程应答 `<name>.local`。回答里的地址用 `ip`（联网之后知道的）。
+/// 起一个线程应答 `<name>.local`。回答里的地址先用 `ip`，之后跟着现在联着的地址走。
 pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
     let sock = bind()?;
     // 指明用哪块网卡（按地址）：没有默认路由的时候（链路本地地址）用 ANY 会说没设备。
@@ -20,11 +20,21 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
     let announce = build_answer(0, &labels, ip);
     let _ = sock.send_to(&announce, SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
 
+    // 两秒醒一次，看地址变没变（屏上换了 Wi‑Fi、开机先拿了链路本地地址后来才联上网）。
+    let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(2)));
     std::thread::Builder::new()
         .name("qing-mdns".into())
         .spawn(move || {
+            let mut ip = ip;
             let mut buf = [0u8; 1500];
             loop {
+                // 地址变了：在新地址上重新进组、从新地址发，再喊一声。旧地址已经没了，从它发不出去。
+                if let Some(now) = crate::current().map(|i| i.ip).filter(|now| *now != ip) {
+                    let _ = sock.join_multicast_v4(&MDNS_GROUP, &now);
+                    set_multicast_if(&sock, now);
+                    let _ = sock.send_to(&build_answer(0, &labels, now), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
+                    ip = now;
+                }
                 let Ok((n, from)) = sock.recv_from(&mut buf) else {
                     continue;
                 };
@@ -32,9 +42,7 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
                 let Some(id) = asks_for(pkt, &fqdn) else {
                     continue;
                 };
-                // 屏上换了 Wi‑Fi 地址会变：回现在的地址。
-                let now = crate::current().map(|i| i.ip).unwrap_or(ip);
-                let reply = build_answer(id, &labels, now);
+                let reply = build_answer(id, &labels, ip);
                 // 老式单播查询（源端口不是 5353）要单播回；别的回组播。
                 let dst: SocketAddr = if from.port() != MDNS_PORT {
                     from

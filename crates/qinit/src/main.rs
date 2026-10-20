@@ -36,7 +36,13 @@ fn main() {
 
     mounts();
     // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
-    led("unoq:bt-blue2", true);
+    // 灯的驱动可能比 init 起得晚：头五分钟每秒点一次。
+    std::thread::spawn(|| {
+        for _ in 0..300 {
+            led("unoq:bt-blue2", true);
+            sleep(Duration::from_secs(1));
+        }
+    });
     wait_for_emmc();
     mount_state_disk();
     seed_state();

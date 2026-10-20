@@ -19,6 +19,8 @@ ESP=${ESP:-/boot/efi}
 SLOT=${SLOT:-a}
 # 用哪份设备树：默认没屏的；接了微雪屏用 DTB=qrb2210-arduino-imola-screen.dtb
 DTB=${DTB:-qrb2210-arduino-imola.dtb}
+# 多加的启动参数（排查用，比如 initcall_blacklist=...）
+EXTRA=${EXTRA:-}
 DST=$ESP/qing/$SLOT
 ENTRY=$ESP/loader/entries/qing-$SLOT.conf
 
@@ -79,7 +81,7 @@ title      擎 qing（$SLOT）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
 devicetree /qing/$SLOT/$DTB
-options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused deferred_probe_timeout=30 init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0${TRIAL}
+options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused deferred_probe_timeout=30 init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0${TRIAL}${EXTRA:+ $EXTRA}
 EOF
 
 if [ "${1:-}" = --try ]; then

@@ -35,6 +35,7 @@ fn main() {
     }
 
     mounts();
+    wait_for_emmc();
     mount_state_disk();
     seed_state();
     mount_data_disk();
@@ -51,6 +52,7 @@ fn main() {
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
     std::thread::spawn(|| {
         sleep(Duration::from_secs(20));
+        ensure_esp();
         bless_boot();
     });
     // 试装时没有串口线也没有状态盘：把日志抄到启动分区上，回出厂系统后 adb 能读。
@@ -311,6 +313,32 @@ fn mount_esp() {
     }
 }
 
+/// 启动分区挂上了没有；没有就再找一次（板子上 eMMC 起得慢，开机那一下可能还没出来）。
+fn ensure_esp() -> bool {
+    if !Path::new(ESP_DIR).join("loader/entries").is_dir() {
+        mount_esp();
+    }
+    Path::new(ESP_DIR).join("loader/entries").is_dir()
+}
+
+/// 板子上 eMMC 的驱动起得慢（出厂系统的启动参数专门带 deferred_probe_timeout=30）。
+/// 有 MMC 控制器、还没有分区的时候，最多等 20 秒。QEMU 里没有 MMC 控制器，不等。
+fn wait_for_emmc() {
+    let has_host = fs::read_dir("/sys/class/mmc_host").map(|mut d| d.next().is_some()).unwrap_or(false);
+    if !has_host {
+        return;
+    }
+    let t0 = Instant::now();
+    while t0.elapsed() < Duration::from_secs(20) {
+        if block_devices().iter().any(|d| d.starts_with("/dev/mmcblk") && d.contains('p')) {
+            say(&format!("eMMC 出来了（等了 {:.1} 秒）", t0.elapsed().as_secs_f64()));
+            return;
+        }
+        sleep(Duration::from_millis(200));
+    }
+    say("等了 20 秒没见到 eMMC 分区");
+}
+
 /// FAT 的引导扇区：0x36 处 "FAT12/16"，或 0x52 处 "FAT32"，末尾 55 AA。
 fn is_fat(dev: &str) -> bool {
     use std::io::Read;
@@ -373,7 +401,7 @@ fn keep_trial_log() {
     let path = Path::new(ESP_DIR).join("qing/trial.log");
     for _ in 0..40 {
         sleep(Duration::from_secs(15));
-        if !Path::new(ESP_DIR).join("loader/entries").is_dir() {
+        if !ensure_esp() {
             continue;
         }
         let mut out = fs::read(LOG_FILE).unwrap_or_default();

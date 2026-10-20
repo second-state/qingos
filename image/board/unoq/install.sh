@@ -79,7 +79,7 @@ title      擎 qing（$SLOT）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
 devicetree /qing/$SLOT/$DTB
-options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0${TRIAL}
+options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused deferred_probe_timeout=30 init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0${TRIAL}
 EOF
 
 if [ "${1:-}" = --try ]; then

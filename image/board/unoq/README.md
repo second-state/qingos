@@ -81,7 +81,7 @@ lsblk
 | 控制台 | 手机开 `http://qing.local/`（mDNS）或 `http://<地址>/`，口令出厂配置里固定是 1234 | 手机不认 `.local` 就去路由器上找地址 |
 | MCU 那条线 | 烧好固件，`桥：/dev/ttyHS1`，`MCU 在线` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
 | USB 声卡 | `音频进程：pid ...`，按 A 说话 | 声卡打不开会在串口上说原因；没有就退回打字 |
-| 字体、测试录音 | `qing-data.squashfs` 放在状态分区根目录（init 用 loop 挂），或者 U 盘（`/dev/sda`） | 升级包里带上它也行（SHA256SUMS 列进去） |
+| 字体 | 设备用 `qing-data-device.squashfs`（只有字体；`qing-data.squashfs` 还带 QEMU 验收用的测试文件）。install.sh 把它放到启动分区；也能放状态分区根目录，改名 `qing-data.squashfs`（init 用 loop 挂） | 升级包里带上它也行（SHA256SUMS 列进去） |
 
 ## 状态分区：账本、设置、key、模型
 
@@ -91,7 +91,7 @@ lsblk
 ```sh
 sudo umount /home/arduino                      # 先看 lsblk 确认是哪个
 sudo mkfs.ext4 -L qing-state /dev/mmcblk0p69   # 这一步会清掉它上面的东西
-sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data.squashfs /mnt/ && sudo umount /mnt
+sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data-device.squashfs /mnt/qing-data.squashfs && sudo umount /mnt
 ```
 
 没有状态分区也能起，只是账本在内存里、没有语音模型。

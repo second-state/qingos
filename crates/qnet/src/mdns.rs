@@ -39,10 +39,13 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
                     continue;
                 };
                 let pkt = &buf[..n];
-                let Some(id) = asks_for(pkt, &fqdn) else {
+                let Some((id, ask)) = asks_for(pkt, &fqdn) else {
                     continue;
                 };
-                let reply = build_answer(id, &labels, ip);
+                let reply = match ask {
+                    Ask::V4 => build_answer(id, &labels, ip),
+                    Ask::V6 => build_no_v6(id, &labels, ip),
+                };
                 // 老式单播查询（源端口不是 5353）要单播回；别的回组播。
                 let dst: SocketAddr = if from.port() != MDNS_PORT {
                     from
@@ -119,8 +122,17 @@ fn encode_name(fqdn: &str) -> Vec<u8> {
     v
 }
 
-/// 这个包是不是在问我们的名字（A 或 ANY）。是就返回它的 id。
-fn asks_for(pkt: &[u8], fqdn: &str) -> Option<u16> {
+/// 问的是哪种地址。
+#[derive(Debug, PartialEq)]
+enum Ask {
+    /// A 或 ANY：回 IPv4 地址。
+    V4,
+    /// AAAA：我们没有 IPv6。不回的话 Mac 要干等 5 秒才只用 IPv4，所以明说没有（RFC 6762 6.1 节）。
+    V6,
+}
+
+/// 这个包是不是在问我们的名字。是就返回它的 id 和问的哪种。
+fn asks_for(pkt: &[u8], fqdn: &str) -> Option<(u16, Ask)> {
     if pkt.len() < 12 {
         return None;
     }
@@ -138,8 +150,12 @@ fn asks_for(pkt: &[u8], fqdn: &str) -> Option<u16> {
         }
         let qtype = u16::from_be_bytes([pkt[next], pkt[next + 1]]);
         off = next + 4;
-        if name.eq_ignore_ascii_case(fqdn) && (qtype == 1 || qtype == 255) {
-            return Some(id);
+        if name.eq_ignore_ascii_case(fqdn) {
+            match qtype {
+                1 | 255 => return Some((id, Ask::V4)),
+                28 => return Some((id, Ask::V6)),
+                _ => {}
+            }
         }
     }
     None
@@ -192,6 +208,32 @@ fn build_answer(id: u16, labels: &[u8], ip: Ipv4Addr) -> Vec<u8> {
     v
 }
 
+/// 回 AAAA：一条 NSEC 说「这个名字只有 A」，附加段带上 A。
+fn build_no_v6(id: u16, labels: &[u8], ip: Ipv4Addr) -> Vec<u8> {
+    let mut v = Vec::with_capacity(96);
+    v.extend_from_slice(&id.to_be_bytes());
+    v.extend_from_slice(&0x8400u16.to_be_bytes()); // 回答，权威
+    v.extend_from_slice(&0u16.to_be_bytes()); // 问题 0
+    v.extend_from_slice(&1u16.to_be_bytes()); // 回答 1：NSEC
+    v.extend_from_slice(&0u16.to_be_bytes());
+    v.extend_from_slice(&1u16.to_be_bytes()); // 附加 1：A
+    v.extend_from_slice(labels);
+    v.extend_from_slice(&47u16.to_be_bytes()); // NSEC
+    v.extend_from_slice(&0x8001u16.to_be_bytes()); // IN，cache-flush
+    v.extend_from_slice(&120u32.to_be_bytes());
+    // 内容：下一个名字（就是自己）+ 类型位图：窗口 0，长 1 字节，只有 A（类型 1 → 0x40）。
+    v.extend_from_slice(&((labels.len() + 3) as u16).to_be_bytes());
+    v.extend_from_slice(labels);
+    v.extend_from_slice(&[0, 1, 0x40]);
+    v.extend_from_slice(labels);
+    v.extend_from_slice(&1u16.to_be_bytes()); // A
+    v.extend_from_slice(&0x8001u16.to_be_bytes());
+    v.extend_from_slice(&120u32.to_be_bytes());
+    v.extend_from_slice(&4u16.to_be_bytes());
+    v.extend_from_slice(&ip.octets());
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,19 +248,31 @@ mod tests {
 
     #[test]
     fn answers_only_our_name() {
-        assert_eq!(
-            asks_for(&query("qing.local", 1), "qing.local"),
-            Some(0x1234)
-        );
-        assert_eq!(
-            asks_for(&query("QING.LOCAL", 255), "qing.local"),
-            Some(0x1234)
-        );
+        assert_eq!(asks_for(&query("qing.local", 1), "qing.local"), Some((0x1234, Ask::V4)));
+        assert_eq!(asks_for(&query("QING.LOCAL", 255), "qing.local"), Some((0x1234, Ask::V4)));
         assert_eq!(asks_for(&query("other.local", 1), "qing.local"), None);
-        assert_eq!(asks_for(&query("qing.local", 28), "qing.local"), None); // AAAA 不答
+        assert_eq!(asks_for(&query("qing.local", 28), "qing.local"), Some((0x1234, Ask::V6)));
+        assert_eq!(asks_for(&query("qing.local", 16), "qing.local"), None); // TXT 不答
         let ans = build_answer(1, &encode_name("qing.local"), Ipv4Addr::new(10, 0, 2, 15));
         assert_eq!(asks_for(&ans, "qing.local"), None); // 回答不当问题
         assert_eq!(&ans[ans.len() - 4..], &[10, 0, 2, 15]);
+    }
+
+    #[test]
+    fn no_v6_says_only_a() {
+        let labels = encode_name("qing.local");
+        let p = build_no_v6(7, &labels, Ipv4Addr::new(192, 168, 1, 34));
+        // 头：回答 1、附加 1。
+        assert_eq!(&p[4..12], &[0, 0, 0, 1, 0, 0, 0, 1]);
+        // NSEC 的类型、长度、位图。
+        let at = 12 + labels.len();
+        assert_eq!(&p[at..at + 2], &[0, 47]);
+        let rdlen = u16::from_be_bytes([p[at + 8], p[at + 9]]) as usize;
+        assert_eq!(rdlen, labels.len() + 3);
+        assert_eq!(&p[at + 10 + labels.len()..at + 10 + rdlen], &[0, 1, 0x40]);
+        // 附加段最后是 A 的地址。
+        assert_eq!(&p[p.len() - 4..], &[192, 168, 1, 34]);
+        assert_eq!(asks_for(&p, "qing.local"), None);
     }
 }
 

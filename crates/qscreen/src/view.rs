@@ -62,6 +62,8 @@ pub struct Entry {
     pub cur: usize,
     pub shift: bool,
     pub symbols: bool,
+    /// 口令、key 明着显示（人要看自己输对没有）。默认是圆点。
+    pub reveal: bool,
     /// 后端的种类：anthropic / openai / mock。
     pub kind: String,
     /// 填完了做什么。
@@ -96,6 +98,7 @@ impl Entry {
             cur: 0,
             shift: false,
             symbols: false,
+            reveal: false,
             kind: "openai".into(),
             what: EntryWhat::Backend { name: None },
         }
@@ -109,6 +112,7 @@ impl Entry {
             cur: 0,
             shift: false,
             symbols: false,
+            reveal: false,
             kind: e.backend.clone(),
             what: EntryWhat::Backend { name: Some(e.name.clone()) },
         }
@@ -122,6 +126,7 @@ impl Entry {
             cur: 0,
             shift: false,
             symbols: false,
+            reveal: false,
             kind: String::new(),
             what: EntryWhat::Wifi { ssid: ssid.into() },
         }
@@ -157,6 +162,8 @@ pub enum Act {
     Kind(String),
     EntryCancel,
     EntryDone,
+    /// 表上的「显示」「隐藏」：口令明着看还是圆点。
+    Reveal,
     BackendAdd,
     BackendEdit(String),
     BackendDelete(String),
@@ -354,6 +361,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Kind(k) => {
             if let Some(e) = v.entry.as_mut() {
                 e.kind = k;
+            }
+        }
+        Act::Reveal => {
+            if let Some(e) = v.entry.as_mut() {
+                e.reveal = !e.reveal;
             }
         }
         Act::EntryCancel => {
@@ -2220,6 +2232,12 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
     let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
     let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
     let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };
+    // 有口令格才有「显示」：输错了看得出来。
+    let reveal = if e.fields.iter().any(|f| f.secret) {
+        El::row(vec![button(b.id(Act::Reveal), if e.reveal { "隐藏" } else { "显示" }), El::Space(14.0, 0.0)]).w(Len::Fit)
+    } else {
+        El::Space(0.0, 0.0)
+    };
     let mut col = vec![
         El::text(e.crumb.clone(), TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0)),
         El::Space(0.0, 14.0),
@@ -2228,6 +2246,7 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
             El::Space(28.0, 0.0),
             kind_picker,
             El::fill(),
+            reveal,
             button(b.id(Act::EntryCancel), "取消"),
             El::Space(14.0, 0.0),
             button_accent(b.id(Act::EntryDone), "完成"),
@@ -2243,7 +2262,7 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
         .map(|(i, f)| {
             El::row(vec![
                 El::text(f.name.clone(), TextStyle::new(FS_META, ink2()).leading(1.0)).w(Len::Px(if landscape { 70.0 } else { 90.0 })),
-                text_field(b.id(Act::Field(i)), &f.value, f.secret, i == e.cur),
+                text_field(b.id(Act::Field(i)), &f.value, f.secret && !e.reveal, i == e.cur),
             ])
             .cross(Cross::Center)
             .w(Len::Fill(1.0))
@@ -2851,6 +2870,10 @@ mod tests {
         v.entry = Some(e);
         cases.push(("entry-wifi", v.clone()));
         cases.push(("entry-wifi-portrait", v.clone()));
+        if let Some(e) = v.entry.as_mut() {
+            e.reveal = true;
+        }
+        cases.push(("entry-wifi-shown", v.clone()));
         v.entry = None;
         v.wifi = crate::WifiView::default();
         v.page = Page::Index;
@@ -2897,6 +2920,11 @@ mod tests {
         act(&mut v, Act::EntryDone, &bus, None);
         assert!(v.note.contains("8 到 63"), "{}", v.note);
         assert_eq!(got.lock().unwrap().len(), 1);
+        // 「显示」来回点：只换样子，口令不变。
+        act(&mut v, Act::Reveal, &bus, None);
+        assert!(v.entry.as_ref().unwrap().reveal);
+        act(&mut v, Act::Reveal, &bus, None);
+        assert!(!v.entry.as_ref().unwrap().reveal);
         // 够长了，按键盘的「完成」：口令原样交出去（空格也算），表收起，页上说在连。
         act(&mut v, Act::Type(Key::Char('4')), &bus, None);
         act(&mut v, Act::Type(Key::Done), &bus, None);

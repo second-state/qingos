@@ -88,6 +88,9 @@ image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
 mksquashfs image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
+# 真设备用的数据盘只有字体：测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
+mksquashfs image/out/fonts "$OUT/qing-data-device.squashfs" \
+  -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 
 echo "== 状态盘（ext4，卷标 qing-state）：账本、设置、key"
 if [ ! -f "$OUT/qing-state.img" ]; then

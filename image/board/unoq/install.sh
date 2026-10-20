@@ -63,6 +63,9 @@ for f in qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb qrb2210
   [ -f "$HERE/$f" ] && cp "$HERE/$f" "$DST/"
 done
 
+# 数据盘（字体）：没有状态盘时放在启动分区上，init 从这里挂。两个槽共用一份。
+[ -f "$HERE/qing-data.squashfs" ] && cp "$HERE/qing-data.squashfs" "$ESP/qing/"
+
 # clk_ignore_unused pd_ignore_unused：固件占着一些时钟和电源域，内核数不清，别关。
 # console=ttyMSM0：JCTL 排针上的调试串口（1.8 V！），115200。
 rm -f "$ESP"/loader/entries/qing-$SLOT*.conf

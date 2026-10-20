@@ -367,7 +367,9 @@ impl Face {
         let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
         let mut q = qui::Qui::new(size.0, size.1, &opts.fonts);
         if !q.text.has_fonts() {
-            eprintln!("[screen] 没找到中文字体（{}），字会缺", opts.fonts.join(" / "));
+            // 一个字体都没有，排版库会直接 panic，整个运行时跟着退出（2026-10-20 上板，没有数据盘时一直重启）。
+            // 不开屏，别的照常跑。
+            anyhow::bail!("没找到字体（{}），不开屏", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View::default()));
         view.lock().unwrap().rotate = rot.degrees;

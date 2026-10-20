@@ -46,8 +46,9 @@ fn main() {
     wait_for_emmc();
     mount_state_disk();
     seed_state();
-    mount_data_disk();
+    // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
+    mount_data_disk();
     own_devices();
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
@@ -156,8 +157,11 @@ fn own_devices() {
 fn mount_data_disk() {
     const DISKS: [&str; 3] = ["/dev/vda", "/dev/sda1", "/dev/sda"];
     let _ = fs::create_dir_all(DATA_DIR);
-    let image = Path::new("/var/qing/qing-data.squashfs");
-    if image.exists() {
+    // 状态盘上的优先（升级会换它），其次启动分区上的（板子还没有状态盘时 install.sh 放在这）。
+    for image in [Path::new("/var/qing/qing-data.squashfs"), Path::new("/boot/efi/qing/qing-data.squashfs")] {
+        if !image.exists() {
+            continue;
+        }
         match loop_mount(image) {
             Ok(dev) => {
                 say(&format!(
@@ -166,7 +170,7 @@ fn mount_data_disk() {
                 ));
                 return;
             }
-            Err(e) => say(&format!("状态盘上的数据盘挂不上：{e}")),
+            Err(e) => say(&format!("数据盘 {} 挂不上：{e}", image.display())),
         }
     }
     let mut last_err = String::new();

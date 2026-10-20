@@ -38,6 +38,10 @@ impl AudioProcess {
             args.push("--alsa".into());
             args.push(a.clone());
         }
+        for m in &cfg.mixer {
+            args.push("--mixer".into());
+            args.push(m.clone());
+        }
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "audio".into(),
             command: cfg.command.clone(),

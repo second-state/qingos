@@ -46,10 +46,15 @@ fn main() {
     wait_for_emmc();
     mount_state_disk();
     seed_state();
+    std::thread::spawn(start_remoteprocs);
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
     mount_data_disk();
-    own_devices();
+    // 声卡的设备文件交给音频进程。板载声卡开机十几秒才出来（adsp 起来以后），USB 声卡随时插：三秒看一次。
+    std::thread::spawn(|| loop {
+        own_devices();
+        sleep(Duration::from_secs(3));
+    });
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
     say(&format!(
@@ -288,6 +293,30 @@ fn mount_state_disk() {
         sleep(Duration::from_millis(50));
     }
     say("没有状态盘（卷标 qing-state 的 ext4），账本在内存里，重启就没");
+}
+
+/// 远程处理器（板子上的 adsp 这些）：内核开机零点几秒就要它们的固件，那时状态盘还没挂，固件在状态盘上，
+/// 要不到就不再要（2026-10-20 板载声音不响，查到 adsp 没起来）。盘挂好以后补起一次。
+/// modem 不在这里起：它要 rmtfs、TFTP 先在（运行时的 qnet::modem 起它）。
+fn start_remoteprocs() {
+    let Ok(dir) = fs::read_dir("/sys/class/remoteproc") else {
+        return;
+    };
+    for e in dir.flatten() {
+        let p = e.path();
+        let alias = fs::read_to_string(p.join("device/modalias")).unwrap_or_default();
+        if alias.contains("-mpss-pas") || alias.contains("-mss-pil") {
+            continue;
+        }
+        if fs::read_to_string(p.join("state")).map(|s| s.trim() != "offline").unwrap_or(true) {
+            continue;
+        }
+        let name = fs::read_to_string(p.join("name")).unwrap_or_default();
+        match fs::write(p.join("state"), "start") {
+            Ok(()) => say(&format!("远程处理器 {} 起了", name.trim())),
+            Err(e) => say(&format!("远程处理器 {} 起不来：{e}", name.trim())),
+        }
+    }
 }
 
 /// 借来的分区挂在这里，状态盘是它下面一个目录绑到 /var/qing。

@@ -30,7 +30,21 @@ ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没
 [audio]
 enabled = true                        # 音频进程 qaudio：声卡、按 A 之后断句，被隔离，没有网络
 command = "/bin/qaudio"
-alsa = "auto"                         # USB 声卡
+# 板载声卡：载板的 Line out 口（下面右边那个）。卡 0 的第 1 个播放端是 MultiMedia2。
+# 通路照 Arduino 出厂系统的 UCM（Qualcomm/qcm2290/HiFi.conf 的 LineOut），10-20 在出厂系统里放过测试音。
+# 换 USB 声卡：alsa 改 "auto"，mixer 删掉。
+alsa = "0,1"
+mixer = [
+  "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2=1",
+  "RX_HPH PWR Mode=LOHIFI",
+  "RX_MACRO RX0 MUX=AIF1_PB",
+  "RX INT0_1 MIX1 INP0=RX0",
+  "RX INT0 DEM MUX=CLSH_DSM_OUT",
+  "RX_COMP1 Switch=1",
+  "HPHL Switch=1",
+  "HPHR Switch=1",
+  "LO_RDAC Switch=1",
+]
 memory_mb = 1024
 
 [bridge]

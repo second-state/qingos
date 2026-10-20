@@ -31,7 +31,7 @@
 | 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
 | 屏的供电 | DSI 口只给 3.3 V（第 22 针），够屏上的控制芯片，不够背光 | — | — | 10-20 对过：屏背面白色 2 针座（红 5V、黑 GND），用屏附带的 2 针转 3 针线加两根公对公杜邦线，接 UNO Q 排母的 5V、GND。USB‑C 接 Mac 供电够用 |
 | CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
-| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **没开**：主板编解码走 LPASS，内核里 LPASS 没编（README）。10-20 查了：出厂 7.0 内核模块都加载了（pm4125、lpass 宏、sm8250 声卡），设备树有 `qcom,qrb2210-sndcard`，`aplay -l` 还是没有声卡，Arduino 自己也没通。先用 USB 声卡（插扩展坞）。喇叭插着没信号会有电流声 |
+| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **10-20 通了（只放）**：Line out 是载板**下面右边**那个口（有源喇叭插这里，响了）。走 adsp 的 APR/Q6，声卡 `Arduino-Imola-HPH-LOUT`，播放是卡 0 第 1 个端（MultiMedia2），通路是板子 qing.toml 的 `[audio] mixer` 九条。麦克风（耳麦口）还没接 |
 | 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0 | JMISC | MPU | 不用 |
 | I2C | CCI（MPU，1.8 V）和 MCU 的 I2C4（3.3 V） | — | 两边 | — |
 | GPIO | SoC 1.8 V、MCU 3.3 V；MCU 的 PSSI 并口 | JMISC | 两边 | 不用 |
@@ -102,6 +102,16 @@
 - 坑：开机没网时 mDNS 在链路本地地址上起，联上以后地址换了发不出去。改成两秒看一次地址，变了重新进组（60cd41c）。
   Mac 上 `qing.local` 要等 5 秒：Mac 先问 IPv6，擎只答 IPv4。
 - 日志里少 `regulatory.db`：不影响，5 GHz 照样连。
+
+## 2026-10-20 板载声音
+
+- 出厂系统：有一次开机声卡没出来，另一次出来了（时序）。Arduino 带了 UCM（`/usr/share/alsa/ucm2/Qualcomm/qcm2290/HiFi.conf`），
+  照它的 LineOut 设控件、`speaker-test -D plughw:0,1` 放音，下面右边的口响了。
+- 擎：内核加 APR/Q6、LPASS 宏、PM4125、soundwire、LPASS 引脚和时钟（kernel.config「板载声音」一节）。
+  `SND_SOC_QDSP6_USB` 默认 m 会把声卡驱动拖成 m，关掉。
+- 坑：内核开机 0.47 秒就要 adsp 的固件，那时状态盘没挂，要不到就不再要，声卡一直等 DSP。qinit 挂好状态盘以后补起没起的远程处理器（modem 除外）。
+- qaudio 在播放线程里等声卡（两秒一次，最多 90 秒），先设混音器再开播放端（没接通路时开会失败）。qinit 每三秒把 /dev/snd 交给音频进程。
+- 串口控制台 `/beep` 放一秒 440 Hz 试音。
 
 ## 到货第一天对的顺序
 

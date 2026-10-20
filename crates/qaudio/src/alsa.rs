@@ -391,3 +391,156 @@ pub fn parse_spec(spec: &str, dir: Direction) -> Option<(u32, u32)> {
 pub fn exists() -> bool {
     Path::new("/dev/snd").exists()
 }
+
+// --- 混音器（/dev/snd/controlC<n>）：按名字设一个控件 ---
+//
+// 板载声卡（不是 USB 声卡）开机时通路是断的：要设一串控件，声音才从某个口出来。
+// 设哪些由板子的 qing.toml 给（[audio] mixer），这里只按名字设，不认任何板子。
+
+const CTL_IFACE_MIXER: i32 = 2;
+const CTL_TYPE_BOOLEAN: i32 = 1;
+const CTL_TYPE_INTEGER: i32 = 2;
+const CTL_TYPE_ENUMERATED: i32 = 3;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ElemId {
+    numid: u32,
+    iface: i32,
+    device: u32,
+    subdevice: u32,
+    name: [u8; 44],
+    index: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct ElemInfo {
+    id: ElemId,
+    ty: i32,
+    access: u32,
+    count: u32,
+    owner: i32,
+    /// 联合体：整数是 min、max、step（各 8 字节）；选项是 items、item、name[64]。
+    value: [u64; 16],
+    reserved: [u8; 64],
+}
+
+#[repr(C)]
+struct ElemValue {
+    id: ElemId,
+    indirect: u32,
+    /// 联合体：整数是 long[128]，选项是 u32[128]。
+    value: [u64; 128],
+    reserved: [u8; 128],
+}
+
+// 布局和 sound/asound.h 对得上（64 位）。
+const _: () = assert!(std::mem::size_of::<ElemId>() == 64);
+const _: () = assert!(std::mem::size_of::<ElemInfo>() == 272);
+const _: () = assert!(std::mem::size_of::<ElemValue>() == 1224);
+
+const fn iowr(nr: u64, size: usize) -> libc::c_ulong {
+    ((3u64 << 30) | ((size as u64) << 16) | ((b'U' as u64) << 8) | nr) as libc::c_ulong
+}
+const IOCTL_CTL_ELEM_INFO: libc::c_ulong = iowr(0x11, std::mem::size_of::<ElemInfo>());
+const IOCTL_CTL_ELEM_WRITE: libc::c_ulong = iowr(0x13, std::mem::size_of::<ElemValue>());
+
+fn info_bytes(info: &ElemInfo) -> [u8; 128] {
+    let mut b = [0u8; 128];
+    for (i, w) in info.value.iter().enumerate() {
+        b[i * 8..i * 8 + 8].copy_from_slice(&w.to_ne_bytes());
+    }
+    b
+}
+
+/// 设一个混音器控件：开关写 on/off（或 1/0），数值写数字，选项写选项的名字。每个声道都设成一样。
+pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
+    let ctl = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/snd/controlC{card}"))
+        .with_context(|| format!("打不开声卡 {card} 的混音器"))?;
+    let fd = ctl.as_raw_fd();
+    if name.len() >= 44 {
+        bail!("控件名太长：{name}");
+    }
+    let mut id = ElemId { numid: 0, iface: CTL_IFACE_MIXER, device: 0, subdevice: 0, name: [0; 44], index: 0 };
+    id.name[..name.len()].copy_from_slice(name.as_bytes());
+    let mut info = ElemInfo { id, ty: 0, access: 0, count: 0, owner: 0, value: [0; 16], reserved: [0; 64] };
+    ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "找控件").with_context(|| format!("没有控件「{name}」"))?;
+    let count = (info.count as usize).min(128);
+    let mut v = ElemValue { id: info.id, indirect: 0, value: [0; 128], reserved: [0; 128] };
+    match info.ty {
+        CTL_TYPE_BOOLEAN => {
+            let on = match value {
+                "1" | "on" | "true" => 1,
+                "0" | "off" | "false" => 0,
+                _ => bail!("「{name}」是开关，值「{value}」不认"),
+            };
+            v.value[..count].fill(on);
+        }
+        CTL_TYPE_INTEGER => {
+            let n: i64 = value.parse().with_context(|| format!("「{name}」要数字，值「{value}」不认"))?;
+            let b = info_bytes(&info);
+            let min = i64::from_ne_bytes(b[0..8].try_into().unwrap());
+            let max = i64::from_ne_bytes(b[8..16].try_into().unwrap());
+            if n < min || n > max {
+                bail!("「{name}」要 {min} 到 {max}，给的是 {n}");
+            }
+            v.value[..count].fill(n as u64);
+        }
+        CTL_TYPE_ENUMERATED => {
+            let items = u32::from_ne_bytes(info_bytes(&info)[0..4].try_into().unwrap());
+            let mut found = None;
+            for i in 0..items {
+                let mut q = info;
+                // 问第 i 个选项叫什么：item 在联合体的第 4 字节起。
+                q.value[0] = (q.value[0] & 0xffff_ffff) | ((i as u64) << 32);
+                ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut q as *mut _ as *mut libc::c_void, "问选项")?;
+                let b = info_bytes(&q);
+                let raw = &b[8..72];
+                let end = raw.iter().position(|&c| c == 0).unwrap_or(raw.len());
+                if &raw[..end] == value.as_bytes() {
+                    found = Some(i);
+                    break;
+                }
+            }
+            let i = found.ok_or_else(|| anyhow!("「{name}」没有选项「{value}」"))?;
+            // 选项的值是 u32 数组，和整数共用一块地方。
+            for ch in 0..count {
+                let w = &mut v.value[ch / 2];
+                let shift = (ch % 2) * 32;
+                *w = (*w & !(0xffff_ffffu64 << shift)) | ((i as u64) << shift);
+            }
+        }
+        other => bail!("「{name}」的类型 {other} 不支持"),
+    }
+    ioctl(fd, IOCTL_CTL_ELEM_WRITE, &mut v as *mut _ as *mut libc::c_void, "设控件").with_context(|| format!("设不了「{name}」"))?;
+    Ok(())
+}
+
+/// 混音器打得开没有（声卡出来了，设备文件也交给了我们）。
+pub fn mixer_ready(card: u32) -> bool {
+    OpenOptions::new().read(true).write(true).open(format!("/dev/snd/controlC{card}")).is_ok()
+}
+
+/// `名字=值` → (名字, 值)。名字里没有等号，值里可以有空格。
+pub fn parse_mixer(s: &str) -> Option<(&str, &str)> {
+    let (k, v) = s.split_once('=')?;
+    let (k, v) = (k.trim(), v.trim());
+    (!k.is_empty() && !v.is_empty()).then_some((k, v))
+}
+
+#[cfg(test)]
+mod mixer_tests {
+    use super::*;
+
+    #[test]
+    fn mixer_lines() {
+        assert_eq!(parse_mixer("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2=1"), Some(("RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2", "1")));
+        assert_eq!(parse_mixer("RX_HPH PWR Mode = LOHIFI"), Some(("RX_HPH PWR Mode", "LOHIFI")));
+        assert_eq!(parse_mixer("HPHL Switch"), None);
+        assert_eq!(parse_mixer("=1"), None);
+    }
+}

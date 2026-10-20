@@ -168,8 +168,10 @@ qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修�
 板子上 `/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的），文件放 /home/arduino/qing。
 10-20 下午**擎在板子上自己连上 Wi‑Fi**：modem 要主系统帮两件事（rmtfs、TFTP），擎没有发行版，所以 `qnet::modem` 用 Rust 自己做；
 屏上「设置 → Wi‑Fi」能扫、能输口令连，连上才存，下次开机自己连。对时、`qing.local`、控制台都通。细节在 hardware.md「2026-10-20 联网」。
-查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）；载板的 3.5 mm 在出厂系统里也没声卡，声音先走 USB 声卡。
-下一步：声音（USB 声卡插扩展坞）、转正（`install.sh --default`，默认设备树换成 `-screen.dtb`）、口令框加「显示口令」、mDNS 答 IPv6 的否定。
+查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）。
+10-20 晚**板载声音通了**：载板下面右边的口是 Line out，有源喇叭插这里；adsp 要 qinit 在状态盘挂好后补起（固件在状态盘上）；
+qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音。细节在 hardware.md「2026-10-20 板载声音」。
+下一步：转正（`install.sh --default`，默认设备树换成 `-screen.dtb`）、耳麦口的麦克风、口令框加「显示口令」、mDNS 答 IPv6 的否定。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

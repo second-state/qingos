@@ -33,6 +33,8 @@ struct Args {
     wav: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     alsa: Option<String>,
+    /// 声卡开好以后要设的混音器控件：`名字=值`。
+    mixer: Vec<String>,
     realtime: bool,
 }
 
@@ -41,6 +43,7 @@ fn parse_args() -> Args {
         wav: None,
         out_dir: None,
         alsa: None,
+        mixer: Vec::new(),
         realtime: false,
     };
     let mut it = std::env::args().skip(1);
@@ -49,9 +52,10 @@ fn parse_args() -> Args {
             "--wav" => a.wav = it.next().map(PathBuf::from),
             "--out-dir" => a.out_dir = it.next().map(PathBuf::from),
             "--alsa" => a.alsa = it.next(),
+            "--mixer" => a.mixer.extend(it.next()),
             "--realtime" => a.realtime = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--wav FILE] [--out-dir DIR] [--realtime]");
+                println!("qaudio [--alsa auto|card,dev] [--mixer 名字=值]... [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -134,13 +138,7 @@ fn main() -> Result<()> {
 
     // 音箱。
     let speaker = match &args.alsa {
-        Some(spec) => match open_playback(spec) {
-            Ok(s) => s,
-            Err(e) => {
-                emit(json!({ "event": "error", "what": format!("音箱打不开：{e}") }));
-                Speaker::None
-            }
-        },
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone()),
         None => Speaker::None,
     };
 
@@ -336,16 +334,40 @@ fn open_capture(spec: &str) -> Result<mpsc::Receiver<Vec<f32>>> {
     Ok(rx)
 }
 
-/// 播放线程：收到一段话就放，`hush` 为真立刻停。
-fn open_playback(spec: &str) -> Result<Speaker> {
-    let (card, dev) = alsa::parse_spec(spec, Direction::Playback).context("没有播放设备")?;
-    let mut pcm = open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)?;
+/// 开音箱，起播放线程：收到一段话就放，`hush` 为真立刻停。板载声卡开机后十几秒才出来（adsp 起来以后），所以在播放线程里等它：两秒试一次，最多 90 秒。
+/// 开好以后先设混音器（板子的通路），再一直灌静音，有话就放。等的时候来的话排着队。
+fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
     let hush = Arc::new(AtomicBool::new(false));
     let busy = Arc::new(AtomicBool::new(false));
     let (hush2, busy2) = (hush.clone(), busy.clone());
-    // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。
     std::thread::spawn(move || {
+        let t0 = Instant::now();
+        let mut mixed = false;
+        let mut pcm = loop {
+            let opened = alsa::parse_spec(&spec, Direction::Playback).context("没有播放设备").and_then(|(card, dev)| {
+                // 通路要先接上再开：板载声卡没接通路时开播放端会失败（no backend DAIs enabled）。
+                if !mixed {
+                    if !mixer.is_empty() && !alsa::mixer_ready(card) {
+                        anyhow::bail!("声卡 {card} 的混音器还打不开");
+                    }
+                    set_mixer(card, &mixer);
+                    mixed = true;
+                }
+                open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)
+            });
+            match opened {
+                Ok(p) => break p,
+                Err(_) if t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
+                Err(e) => {
+                    emit(json!({ "event": "error", "what": format!("音箱打不开：{e:#}") }));
+                    // 没有音箱：来的话收下扔掉，别堵着发的那头。
+                    while rx.recv().is_ok() {}
+                    return;
+                }
+            }
+        };
+        // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。
         let ch = pcm.channels as usize;
         let step = pcm.period_frames as usize;
         let silence = vec![0i16; step * ch];
@@ -389,7 +411,7 @@ fn open_playback(spec: &str) -> Result<Speaker> {
             busy2.store(false, Ordering::Relaxed);
         }
     });
-    Ok(Speaker::Alsa { tx, hush, busy })
+    Speaker::Alsa { tx, hush, busy }
 }
 
 /// 录音落成文件，路径给运行时。
@@ -405,5 +427,18 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Va
             }
         }
         EarEvent::Sleep => json!({ "event": "sleep" }),
+    }
+}
+
+/// 设混音器：一条一条设，设不上的报出来，接着设下一条。
+fn set_mixer(card: u32, mixer: &[String]) {
+    for m in mixer {
+        let r = match alsa::parse_mixer(m) {
+            Some((name, value)) => alsa::mixer_set(card, name, value),
+            None => Err(anyhow::anyhow!("混音器设置要写成 名字=值：{m}")),
+        };
+        if let Err(e) = r {
+            emit(json!({ "event": "error", "what": format!("混音器：{e:#}") }));
+        }
     }
 }

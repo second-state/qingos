@@ -614,6 +614,8 @@ pub struct AudioCfg {
     pub out_dir: Option<String>,
     /// ALSA 设备，比如 `hw:0,0`。
     pub alsa: Option<String>,
+    /// 声卡开好以后设的混音器控件，`名字=值`。板载声卡开机时通路是断的，要它接上；USB 声卡不用。
+    pub mixer: Vec<String>,
     pub uid: u32,
     pub memory_mb: u64,
 }
@@ -626,6 +628,7 @@ impl Default for AudioCfg {
             wav: None,
             out_dir: None,
             alsa: None,
+            mixer: Vec::new(),
             uid: 1010,
             memory_mb: 64,
         }

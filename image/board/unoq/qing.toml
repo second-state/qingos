@@ -34,9 +34,9 @@ alsa = "auto"                         # USB 声卡
 memory_mb = 1024
 
 [bridge]
-# MPU 和 MCU 之间那条线：主线内核里是 uart2 = serial1 → /dev/ttyMSM1
+# MPU 和 MCU 之间那条线：uart2 = serial1。它是 geni-uart，不是调试口，驱动起名 ttyHS → /dev/ttyHS1（2026-10-20 出厂系统上对过）
 #（Arduino 自家内核叫 /dev/ttyHS1）。固件那头是 Serial2。
-serial = "/dev/ttyMSM1"
+serial = "/dev/ttyHS1"
 baud = 115200
 near_cm = 80
 

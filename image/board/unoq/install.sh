@@ -6,22 +6,46 @@
 #   然后：sudo bash install.sh [--default]
 #
 #   --default   以后开机默认进擎（出厂系统在菜单里还能选）
-#   --remove    拆掉：删启动项和文件
+#   --try       只进一次擎，下次开机自己回出厂系统（没有串口线时用）。靠 systemd-boot 的试次数：
+#               启动项叫 qing-a+1.conf、排在最前，试过一次就沉到最后；擎不记成功（qing.trial）。
+#               loader.conf 里出厂的 default 那行先注释掉，备份在 loader.conf.qing-bak。
+#   --check     不装擎，只验 --try 靠的那套：复制一条出厂启动项，带 +1 计数、排在最前，重启后看它改没改名
+#   --remove    拆掉：删启动项和文件，loader.conf 还原
 
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 ESP=${ESP:-/boot/efi}
 # 两个槽：a、b。第一次装进 a；以后的升级由擎自己写进另一个槽（控制台「升级」），起不来三次自动退回。
 SLOT=${SLOT:-a}
+# 用哪份设备树：默认没屏的；接了微雪屏用 DTB=qrb2210-arduino-imola-screen.dtb
+DTB=${DTB:-qrb2210-arduino-imola.dtb}
 DST=$ESP/qing/$SLOT
 ENTRY=$ESP/loader/entries/qing-$SLOT.conf
 
 [ "$(id -u)" = 0 ] || { echo "要 sudo" >&2; exit 1; }
 [ -d "$ESP/loader/entries" ] || { echo "$ESP 下没有 loader/entries：这不是 systemd-boot 的 ESP？看 README" >&2; exit 1; }
 
+# 出厂的 default 那行注释掉，不然它总是赢；原样留一份，拆的时候还原。
+park_default() {
+  [ -f "$ESP/loader/loader.conf.qing-bak" ] || cp "$ESP/loader/loader.conf" "$ESP/loader/loader.conf.qing-bak"
+  sed -i 's/^default /#default /' "$ESP/loader/loader.conf"
+}
+
+if [ "${1:-}" = --check ]; then
+  # 最新的那条出厂启动项（版本号最大的）。
+  src=$(ls "$ESP"/loader/entries/*.conf | grep -v '/qing-' | sort -V | tail -1)
+  [ -n "$src" ] || { echo "没找到出厂启动项" >&2; exit 1; }
+  rm -f "$ESP"/loader/entries/qing-check*.conf
+  { echo "sort-key   0check"; grep -v -e '^sort-key' -e '^title' "$src"; echo "title      试次数检查（还是出厂系统）"; } > "$ESP/loader/entries/qing-check+1.conf"
+  park_default
+  echo "装了 qing-check+1.conf（还是出厂系统）。重启后看 ls $ESP/loader/entries：变成 qing-check+0-1.conf 就说明计数能用。"
+  exit 0
+fi
+
 if [ "${1:-}" = --remove ]; then
   rm -rf "$ESP/qing" "$ESP"/loader/entries/qing-*.conf
   sed -i '/^default qing-/d' "$ESP/loader/loader.conf" 2>/dev/null || true
+  [ -f "$ESP/loader/loader.conf.qing-bak" ] && mv "$ESP/loader/loader.conf.qing-bak" "$ESP/loader/loader.conf"
   echo "拆掉了。"
   exit 0
 fi
@@ -40,15 +64,27 @@ done
 # clk_ignore_unused pd_ignore_unused：固件占着一些时钟和电源域，内核数不清，别关。
 # console=ttyMSM0：JCTL 排针上的调试串口（1.8 V！），115200。
 rm -f "$ESP"/loader/entries/qing-$SLOT*.conf
+TRIAL=
+SORT=
+if [ "${1:-}" = --try ]; then
+  rm -f "$ESP"/loader/entries/qing-check*.conf
+  ENTRY=$ESP/loader/entries/qing-$SLOT+1.conf
+  TRIAL=" qing.trial"
+  SORT="sort-key   0qing"
+  park_default
+fi
 cat > "$ENTRY" <<EOF
+${SORT}
 title      擎 qing（$SLOT）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
-devicetree /qing/$SLOT/qrb2210-arduino-imola.dtb
-options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0
+devicetree /qing/$SLOT/$DTB
+options    console=ttyMSM0,115200 clk_ignore_unused pd_ignore_unused init=/init quiet loglevel=4 panic=10 qing.slot=$SLOT firmware_class.path=/var/qing/firmware mac80211_hwsim.radios=0${TRIAL}
 EOF
 
-if [ "${1:-}" = --default ]; then
+if [ "${1:-}" = --try ]; then
+  echo "装好了，只试一次：重启进擎，再重启（或断电再上电）回出厂系统。"
+elif [ "${1:-}" = --default ]; then
   touch "$ESP/loader/loader.conf"
   sed -i '/^default /d' "$ESP/loader/loader.conf"
   echo "default qing-$SLOT*" >> "$ESP/loader/loader.conf"

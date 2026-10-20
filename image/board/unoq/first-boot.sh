@@ -14,6 +14,7 @@ NOTES=$HERE/../../out/unoq-board-notes.txt
 need() { command -v "$1" >/dev/null || { echo "要 $1" >&2; exit 1; }; }
 need adb
 ask() { read -r -p "$1 [回车继续 / Ctrl-C 退出] " _; }
+# 出厂系统的 sudo 要密码：带 -t 给它一个终端，密码在你的终端里敲。
 
 echo "== 0. 包齐不齐"
 for f in Image initramfs.cpio.gz qrb2210-arduino-imola.dtb; do
@@ -43,7 +44,7 @@ mkdir -p "$(dirname "$NOTES")"
 echo
 echo "   对一下："
 echo "   - cmdline 里有没有 clk_ignore_unused pd_ignore_unused（有的话我们的启动项照抄就对）"
-echo "   - 串口：MCU 那条线出厂叫 ttyMSM1 还是别的 → 不一样就改 qing.toml 的 [bridge] serial"
+echo "   - 串口：MCU 那条线出厂叫 ttyHS1（2026-10-20 对过）→ 不一样就改 qing.toml 的 [bridge] serial"
 echo "   - 分区：哪个是 /home/arduino（69）→ 第 4 步要拿它当状态分区"
 echo "   - 显示：dmesg 里面板和触摸叫什么、/dev/dri 有没有 → 擎的内核配置和设备树照它写（board/unoq/hardware.md）"
 ask "看完了？"
@@ -55,7 +56,7 @@ for f in qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb; do
   [ -f "$PKG/$f" ] && adb push "$PKG/$f" /tmp/qing/ >/dev/null
 done
 adb push "$HERE/install.sh" /tmp/qing/ >/dev/null
-adb shell "sudo bash /tmp/qing/install.sh ${1:-}"
+adb shell -t "sudo bash /tmp/qing/install.sh ${1:-}"
 
 echo "== 4. 状态分区（账本、设置、key、app 数据、模型）"
 echo "   方案 A（省事）：把 /home/arduino 那个分区（通常是 mmcblk0p69）格成 ext4、卷标 qing-state。它上面的东西会没。"
@@ -64,15 +65,15 @@ read -r -p "   要做方案 A 吗？输入分区名（比如 mmcblk0p69）或者
 if [ -n "$PART" ]; then
   adb shell "lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/$PART"
   ask "就是它？上面的数据会清掉。"
-  adb shell "sudo umount /dev/$PART 2>/dev/null || true"
-  adb shell "sudo mkfs.ext4 -q -F -L qing-state /dev/$PART"
+  adb shell -t "sudo umount /dev/$PART 2>/dev/null || true"
+  adb shell -t "sudo mkfs.ext4 -q -F -L qing-state /dev/$PART"
   if [ -f "$PKG/qing-data.squashfs" ]; then
     echo "   放字体（qing-data.squashfs）"
     adb push "$PKG/qing-data.squashfs" /tmp/qing/ >/dev/null
-    adb shell "sudo mount /dev/$PART /mnt && sudo cp /tmp/qing/qing-data.squashfs /mnt/ && sudo umount /mnt"
+    adb shell -t "sudo mount /dev/$PART /mnt && sudo cp /tmp/qing/qing-data.squashfs /mnt/ && sudo umount /mnt"
   fi
   echo "   把出厂系统的固件拷到状态盘（/var/qing/firmware：Wi‑Fi 的 ath10k、modem、adsp、GPU）。启动项 firmware_class.path 指着它。"
-  adb shell "sudo mount /dev/$PART /mnt && sudo mkdir -p /mnt/firmware && sudo cp -r /lib/firmware/qcom /lib/firmware/ath10k /mnt/firmware/ 2>/dev/null; ls /mnt/firmware; sudo umount /mnt"
+  adb shell -t "sudo mount /dev/$PART /mnt && sudo mkdir -p /mnt/firmware && sudo cp -r /lib/firmware/qcom /lib/firmware/ath10k /mnt/firmware/ 2>/dev/null; ls /mnt/firmware; sudo umount /mnt"
   echo "   状态分区好了：/dev/${PART}（卷标 qing-state）"
 fi
 
@@ -80,5 +81,5 @@ echo "== 5. 重启，串口菜单里选「擎 qing」"
 echo "   串口在 JCTL 4/6 脚，1.8 V，115200；没串口就等一分钟开手机 http://qing.local/（口令 1234）。"
 echo "   起不来：按 README「第一次开机要看的」那张表一样一样对；救砖：JCTL 1/2 短接进 EDL。"
 ask "重启？"
-adb shell sudo reboot || true
+adb shell -t sudo reboot || true
 echo "   重启了。"

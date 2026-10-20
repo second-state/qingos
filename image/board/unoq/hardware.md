@@ -8,8 +8,8 @@
 | 部件 | 型号 | 总线 / 接在哪 | 归谁 | 擎支持到哪 |
 |---|---|---|---|---|
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
-| 内存 / eMMC | 官方推荐 4 GB 版；README 写 2 GB | — | MPU | **待对**：到货看 `free -m`、`lsblk`。状态分区用分区 69 |
-| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：主线内核 `/dev/ttyMSM1`（GENI uart2），Arduino 内核叫 `/dev/ttyHS1`；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过，真板**待对**串口名 |
+| 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
+| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过。串口名 10-20 在出厂系统上对过 |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | 内核编了（ath10k SNOC、Q6V5 远程处理器），固件到货从出厂系统拷。连热点是 qnet::wifi（纯 Rust 的 WPA2 握手），QEMU 模拟网卡上验过，真卡**待对** |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
@@ -29,7 +29,7 @@
 | 板子本身 | 叠在 UNO Q 上，JMEDIA + JMISC 各 60 针，直通 | — | — | 主板信号都在 |
 | DSI0 | 22 针，**4 lane**，1.8 V | JMEDIA 的 SOC_MIPI_DSI0，直接到 QRB2210 的 DSI | MPU | 驱动编了（DRM_MSM、面板、控制芯片、CCI、goodix），设备树 `-screen.dts` 写了，**只编过没上板验** |
 | 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
-| 屏的供电 | 数据表没写 DSI 口给几伏 | — | — | **待对**：屏要 5 V ≥0.8 A，看 FPC 针脚定义 |
+| 屏的供电 | DSI 口只给 3.3 V（第 22 针），够屏上的控制芯片，不够背光 | — | — | 10-20 对过：屏背面白色 2 针座（红 5V、黑 GND），用屏附带的 2 针转 3 针线加两根公对公杜邦线，接 UNO Q 排母的 5V、GND。USB‑C 接 Mac 供电够用 |
 | CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
 | 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **没开**：主板编解码走 LPASS，内核里 LPASS 没编（README）。接通要做的事不小。先用 USB 声卡 |
 | 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0 | JMISC | MPU | 不用 |
@@ -45,9 +45,9 @@
 | 分辨率 | 800×1280，IPS，**竖屏** | 设计稿是 1280×800 横的。要定旋转在哪做：内核 panel orientation，还是 qscreen 自己转 |
 | 面板驱动 IC | JD9365 | 面板驱动待调研 |
 | 控制芯片 | I2C 地址 0x45，寄存器 0x86 调背光 | 和树莓派官方屏一个路数。内核要有对应的面板驱动 |
-| 触摸 IC | GT9271，十点电容 | 内核 goodix 驱动（`CONFIG_TOUCHSCREEN_GOODIX`）。**待对**中断脚和 I2C 地址 |
+| 触摸 IC | GT9271，十点电容 | 内核 goodix 驱动（`CONFIG_TOUCHSCREEN_GOODIX`）。10-20 对过：CCI 上 0x5d，没接中断，轮询 |
 | DSI | 2 lane，22 针 FPC | Media Carrier 的 22 针 4 lane 口，用两条 |
-| 供电 | 5 V，≥0.8 A | 从哪取电**待对**（Media Carrier 的 DSI 口带不带 5 V） |
+| 供电 | 5 V，≥0.8 A | 载板 DSI 口不带 5 V，从 UNO Q 排母取（见上面「屏的供电」） |
 | 树莓派上的 overlay | `vc4-kms-dsi-waveshare-panel-v2,8_0_inch_a` | 参考它的设备树节点写我们的 |
 
 ## 配件（Qwiic 串起来，归 MCU）
@@ -65,6 +65,18 @@
 | 有线网卡 AX88179 / RTL8152 / CDC‑ECM | 驱动编了，没上板验 |
 | USB 声卡（麦克风 + 喇叭口） | 音频进程 qaudio 认 ALSA 第一块声卡。Media Carrier 的 3.5 mm 能用的话就不要它 |
 | U 盘 `/dev/sda` | 放 qing-data.squashfs（字体）也行 |
+
+## 2026-10-20 上板记录
+
+- 出厂系统是 Debian 13 + 6.16.7，**不认这块屏**。sudo 第一次用时密码是「过期」状态，直接设新的。
+- 出厂系统点屏：连 Wi‑Fi（`nmcli --ask device wifi connect`），`apt-get install linux-image-7.0.0-g122c2c22d838 arduino-linux-config`
+  （装总包 `arduino-unoq` 会因为 alsa-ucm-conf 的版本冲突失败；`arduino-app-cli system update` 也失败），
+  `arduino-linux-config carrier enable media-carrier display=8-dsi-touch-a`，重启。
+  结果：`card0-DSI-1` 800×1280 connected，背光 0x45，Goodix 触摸，屏有画面。硬件这一层全通。
+- 叠法：载板在下，UNO Q 在上，UNO Q 背面的高速连接器插进载板的 JMEDIA、JMISC。排线用两头 22 针的白排线，蓝色加强板朝上。
+- 板子别直接放在屏的金属背板上：载板底面有针脚露着。
+- 屏背面的螺母座是树莓派的孔距，装不了 UNO。
+- 出厂 efivarfs 是只读的（U-Boot 不支持运行时写变量），`bootctl set-oneshot` 用不了。没有串口线时进擎靠 `install.sh --try`。
 
 ## 到货第一天对的顺序
 

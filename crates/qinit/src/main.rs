@@ -327,8 +327,13 @@ fn bless_boot() {
     if !entries.is_dir() {
         return;
     }
-    let slot = fs::read_to_string("/proc/cmdline")
-        .ok()
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    // 试装（install.sh --try）：不记成功，计数照样往下数，下次开机自己回出厂系统。没有串口线时靠它。
+    if cmdline.split_whitespace().any(|kv| kv == "qing.trial") {
+        say("试装：不记启动成功，下次开机回出厂系统");
+        return;
+    }
+    let slot = Some(cmdline)
         .and_then(|c| {
             c.split_whitespace()
                 .find_map(|kv| kv.strip_prefix("qing.slot=").map(str::to_string))

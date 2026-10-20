@@ -6,3 +6,9 @@
 	dr_mode = "host";
 	/delete-property/ usb-role-switch;
 };
+
+// 没有串口线时看灯：板边第一颗灯的绿色心跳 = 我们的内核在跑。init 再用第二颗灯报它走到了哪
+// （qinit 的 led()：蓝 = init 起来了，再加绿 = 试装日志写进了启动分区；红 = 内核 panic）。
+&ledg {
+	linux,default-trigger = "heartbeat";
+};

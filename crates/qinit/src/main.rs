@@ -35,6 +35,8 @@ fn main() {
     }
 
     mounts();
+    // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
+    led("unoq:bt-blue2", true);
     wait_for_emmc();
     mount_state_disk();
     seed_state();
@@ -313,6 +315,13 @@ fn mount_esp() {
     }
 }
 
+/// 点亮或关掉板子上的一颗灯（/sys/class/leds）。先把触发器摘掉，不然内核会改回去。没有这颗灯（QEMU）就算了。
+fn led(name: &str, on: bool) {
+    let dir = Path::new("/sys/class/leds").join(name);
+    let _ = fs::write(dir.join("trigger"), "none");
+    let _ = fs::write(dir.join("brightness"), if on { "1" } else { "0" });
+}
+
 /// 启动分区挂上了没有；没有就再找一次（板子上 eMMC 起得慢，开机那一下可能还没出来）。
 fn ensure_esp() -> bool {
     if !Path::new(ESP_DIR).join("loader/entries").is_dir() {
@@ -415,6 +424,8 @@ fn keep_trial_log() {
         let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(ESP_DIR)));
         if fs::write(&path, &out).is_ok() {
             sync();
+            // 第二颗灯再加绿（青色）= 日志写进了启动分区。
+            led("unoq:wlan-green2", true);
         }
     }
 }

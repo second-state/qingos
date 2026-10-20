@@ -78,6 +78,17 @@
 - 屏背面的螺母座是树莓派的孔距，装不了 UNO。
 - 出厂 efivarfs 是只读的（U-Boot 不支持运行时写变量），`bootctl set-oneshot` 用不了。没有串口线时进擎靠 `install.sh --try`。
 
+## 2026-10-20 擎第一次在板子上开机
+
+- 没有 1.8 V 串口线、efivarfs 只读，进擎靠 `install.sh --try`（只试一次）。systemd-boot 的试次数计数在这块板子上能用（先用出厂系统自己验过）。
+- 看得见：设备树让第一颗灯的绿色心跳跟内核；init 点第二颗灯（蓝 = init 起来，加绿 = 日志写进启动分区）；
+  `-gadget.dtb` + `console=ttyGS0` 把 USB-C 变成 USB 串口，Mac 上读 `/dev/cu.usbmodem*`；试装时日志写到 ESP 的 `qing/trial.log`。
+- 卡住的原因：agatti.dtsi 让 CPU 簇的电源域挂在 MPM 下面，qcom-7.2 的 MPM 驱动不注册电源域，psci 死循环。`qing-board.dtsi` 删掉这一行。
+- 显示被 GPU 拖垮（adreno 找不到 core_clk）：关掉 GPU。QRTR 编进内核（Wi‑Fi、modem 的 QMI 要它）。
+- 没有字体时排版库 panic：现在不开屏；数据盘放在启动分区上。状态盘借出厂系统 home 分区的 `qing-state` 目录（`qing.state=home:qing-state`）。
+- 结果：开机 4.3 秒挂好盘，10.7 秒运行时亮灯，小屏 800×1280 出画面，触摸 /dev/input/event1，到 MCU 的串口 /dev/ttyHS1 打开。
+- 还没有：网（Wi‑Fi 固件没拷、USB-C 这次当串口）、对时（时间是 1970）、声卡。
+
 ## 到货第一天对的顺序
 
 1. `image/board/unoq/first-boot.sh`：记出厂的样子（cmdline、启动项、串口名、分区、`/dev/dri`、输入设备）。

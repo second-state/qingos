@@ -162,6 +162,11 @@ wasm app 的设置项只给它声明过的 key（模型 key、Wi‑Fi 口令声�
 10-16 定了 ADR 0009：app 和 agent 都能出**页**（一整屏的界面树，系统画；画布做退路；改状态只走能力；回家是系统栏按钮；颜色字号只能选主题里的）。
 原型：家庭时光屏「今天的事情」改成 app 交的页（`host::page`、`qtypes::page::Node`、qscreen `page_el`），结果写在 ADR 0009 末尾。
 还没做：agent 读页、画布、页上按钮走能力和记账。agent 画页暂缓，先做 agent 发卡（ADR 0009 第 8 条）。
+10-20 板子到了，**擎第一次在 UNO Q 上开机，小屏出画面**（800×1280 竖屏，触摸认到）。过程和坑在 image/board/unoq/hardware.md「2026-10-20」两节：
+出厂系统升到 7.0 内核点亮屏验过硬件；没有串口线，用 install.sh --try 只试一次、灯、USB 当串口（-gadget.dtb）看开机；
+qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修掉；GPU 关掉；没字体不再崩；数据盘放 ESP，状态盘借 home 分区的目录。
+板子上 `/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的），文件放 /home/arduino/qing。
+下一步：网（Wi‑Fi 固件拷到状态盘，或有线）、对时、横竖屏定、触摸验。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

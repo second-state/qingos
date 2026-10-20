@@ -10,13 +10,13 @@
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
 | MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过。串口名 10-20 在出厂系统上对过 |
-| Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | 内核编了（ath10k SNOC、Q6V5 远程处理器），固件到货从出厂系统拷。连热点是 qnet::wifi（纯 Rust 的 WPA2 握手），QEMU 模拟网卡上验过，真卡**待对** |
+| Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
 | UNO 排针 | — | D2 → GND 当静音开关 | MCU | 固件认 |
 | 底部高速连接器 | JMEDIA、JMISC | 接 Media Carrier | MPU | 直通，主板信号都在 |
 | 调试串口 | ttyMSM0，115200，**1.8 V** | JCTL 排针 4/6 脚 | MPU | 内核 console。串口线要 1.8 V 的 |
-| RTC | PMIC 里的 | Media Carrier 的 VCOIN 可接纽扣电池 | MPU | 驱动编了。没电池，开机对 SNTP |
+| RTC | PMIC 里的（rtc-pm8xxx，compatible qcom,pm8941-rtc） | Media Carrier 的 VCOIN 可接纽扣电池 | MPU | **只能读不能写**：设备树没有 allow-set-time，出厂系统也写不进去，断电后从 1970 重走。开机靠 SNTP。要没网也对：纽扣电池 + 记「真实时间 − RTC」的差（dragon 10-20 说先不做） |
 | 供电 | USB‑C 5 V / 3 A；或 VIN 7–24 V | 扩展坞或 Media Carrier 的 J13 | — | — |
 
 ## Media Carrier（ASX00083）
@@ -31,7 +31,7 @@
 | 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
 | 屏的供电 | DSI 口只给 3.3 V（第 22 针），够屏上的控制芯片，不够背光 | — | — | 10-20 对过：屏背面白色 2 针座（红 5V、黑 GND），用屏附带的 2 针转 3 针线加两根公对公杜邦线，接 UNO Q 排母的 5V、GND。USB‑C 接 Mac 供电够用 |
 | CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
-| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **没开**：主板编解码走 LPASS，内核里 LPASS 没编（README）。接通要做的事不小。先用 USB 声卡 |
+| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **没开**：主板编解码走 LPASS，内核里 LPASS 没编（README）。10-20 查了：出厂 7.0 内核模块都加载了（pm4125、lpass 宏、sm8250 声卡），设备树有 `qcom,qrb2210-sndcard`，`aplay -l` 还是没有声卡，Arduino 自己也没通。先用 USB 声卡（插扩展坞）。喇叭插着没信号会有电流声 |
 | 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0 | JMISC | MPU | 不用 |
 | I2C | CCI（MPU，1.8 V）和 MCU 的 I2C4（3.3 V） | — | 两边 | — |
 | GPIO | SoC 1.8 V、MCU 3.3 V；MCU 的 PSSI 并口 | JMISC | 两边 | 不用 |
@@ -88,6 +88,20 @@
 - 没有字体时排版库 panic：现在不开屏；数据盘放在启动分区上。状态盘借出厂系统 home 分区的 `qing-state` 目录（`qing.state=home:qing-state`）。
 - 结果：开机 4.3 秒挂好盘，10.7 秒运行时亮灯，小屏 800×1280 出画面，触摸 /dev/input/event1，到 MCU 的串口 /dev/ttyHS1 打开。
 - 还没有：网（Wi‑Fi 固件没拷、USB-C 这次当串口）、对时（时间是 1970）、声卡。
+
+## 2026-10-20 联网
+
+- 出厂系统里停掉 rmtfs：modem 起来约 40 秒后看门狗报 `DOG detects stalled initialization`。只停 tqftpserv：45 秒等不到 Wi‑Fi（两个都在时 5 秒）。
+  所以擎自己做这两个（`crates/qnet/src/modem.rs`，Rust）。内核加 `QCOM_RMTFS_MEM`（共用内存在 0x89b01000，2 MB）。
+- modem 开机要的：rmtfs 读 modemst1、modemst2、fsg 三个分区（只读，写的留内存，和出厂的 `rmtfs -r` 一样）；
+  TFTP 要 `/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn`，存一个 `/readwrite/server_check.txt`。
+- 固件：出厂系统的 `/lib/firmware/qcom/qcm2290` 和 `ath10k/WCN3990/hw1.0` 拷到状态盘的 firmware 目录（`cp -rL`：wlanmdsp.mbn 原来是链接）。
+  拷和写口令用板子上的 `/home/arduino/qing/wifi-setup.sh`（要 sudo，口令 dragon 自己输）。
+- 结果：4.4 秒 modem 起来，9.7 秒 ath10k 好，约 15 秒握手、DHCP、对时完。第一次就通。
+- 屏上连：开机没网时点「没有网络」进设置 → Wi‑Fi，选网络、屏上键盘输口令。连上了才存（名字进设置 `net.wifi_ssid`，口令进 `/var/qing/wifi.key`），下次开机自己连。
+- 坑：开机没网时 mDNS 在链路本地地址上起，联上以后地址换了发不出去。改成两秒看一次地址，变了重新进组（60cd41c）。
+  Mac 上 `qing.local` 要等 5 秒：Mac 先问 IPv6，擎只答 IPv4。
+- 日志里少 `regulatory.db`：不影响，5 GHz 照样连。
 
 ## 到货第一天对的顺序
 

@@ -166,7 +166,10 @@ wasm app 的设置项只给它声明过的 key（模型 key、Wi‑Fi 口令声�
 出厂系统升到 7.0 内核点亮屏验过硬件；没有串口线，用 install.sh --try 只试一次、灯、USB 当串口（-gadget.dtb）看开机；
 qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修掉；GPU 关掉；没字体不再崩；数据盘放 ESP，状态盘借 home 分区的目录。
 板子上 `/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的），文件放 /home/arduino/qing。
-下一步：网（Wi‑Fi 固件拷到状态盘，或有线）、对时、横竖屏定、触摸验。
+10-20 下午**擎在板子上自己连上 Wi‑Fi**：modem 要主系统帮两件事（rmtfs、TFTP），擎没有发行版，所以 `qnet::modem` 用 Rust 自己做；
+屏上「设置 → Wi‑Fi」能扫、能输口令连，连上才存，下次开机自己连。对时、`qing.local`、控制台都通。细节在 hardware.md「2026-10-20 联网」。
+查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）；载板的 3.5 mm 在出厂系统里也没声卡，声音先走 USB 声卡。
+下一步：声音（USB 声卡插扩展坞）、转正（`install.sh --default`，默认设备树换成 `-screen.dtb`）、口令框加「显示口令」、mDNS 答 IPv6 的否定。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

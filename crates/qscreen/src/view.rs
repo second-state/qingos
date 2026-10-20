@@ -866,6 +866,15 @@ fn banner(color: Color, title: &str, line: &str) -> El {
 }
 
 /// 第一次开机：用手机连上它。
+/// 没联网时配对：网址手机打不开（链路本地地址只有网线直连的电脑找得到），先说要联网。
+fn pairing_offline() -> El {
+    El::col(vec![
+        El::text("用手机连上它", TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
+        El::Space(0.0, 18.0),
+        El::text("它还没联网，手机找不到它。先给它插上网线；联上网以后，这里会出现手机要打开的网址和口令。", TextStyle::new(FS_BODY, ink2())),
+    ])
+}
+
 fn pairing(url: &str, code: &str) -> El {
     let digits: String = code.chars().map(|c| c.to_string()).collect::<Vec<_>>().join(" ");
     El::col(vec![
@@ -893,7 +902,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     let mut hints: Vec<String> = Vec::new();
     if v.offline {
         if full {
-            hints.push("没有网络".into());
+            hints.push(if v.first_boot { "没有网络，联网后用手机配对".into() } else { "没有网络".into() });
         } else {
             content.push(banner(accent(), "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
             content.push(El::Space(0.0, 18.0));
@@ -919,7 +928,12 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     if v.first_boot {
         if let Some((url, code)) = &v.pair {
             if full {
-                hints.insert(0, format!("手机打开 {url} 口令 {code}"));
+                if !v.offline {
+                    hints.insert(0, format!("手机打开 {url} 口令 {code}"));
+                }
+            } else if v.offline {
+                content.push(pairing_offline());
+                content.push(El::Space(0.0, 26.0));
             } else {
                 content.push(pairing(url, code));
                 content.push(El::Space(0.0, 26.0));

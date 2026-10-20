@@ -12,3 +12,9 @@
 &ledg {
 	linux,default-trigger = "heartbeat";
 };
+
+// 3. 不用 GPU。msm 的显示驱动绑定时要先把 GPU 拉起来，qcom-7.2 里 adreno 找不到 core_clk
+//    （_opp_set_clknames 报 -ENOENT），显示也跟着失败，没有 /dev/dri/card0。擎画屏用 CPU（qui），不要 GPU。
+&gpu {
+	status = "disabled";
+};

@@ -1,14 +1,9 @@
 // 退路：USB 口硬写成主机。Type-C 那套（ANX7625 + TCPM）要是在板子上没谈拢，扩展坞就看不见；
 // 启动项里把 devicetree 换成这份，dwc3 不等谁来定角色，直接当主机。代价是 USB-C 不能当设备用。
 #include "qcom/qrb2210-arduino-imola.dts"
+#include "qing-board.dtsi"
 
 &usb_dwc3 {
 	dr_mode = "host";
 	/delete-property/ usb-role-switch;
-};
-
-// 没有串口线时看灯：板边第一颗灯的绿色心跳 = 我们的内核在跑。init 再用第二颗灯报它走到了哪
-// （qinit 的 led()：蓝 = init 起来了，再加绿 = 试装日志写进了启动分区；红 = 内核 panic）。
-&ledg {
-	linux,default-trigger = "heartbeat";
 };

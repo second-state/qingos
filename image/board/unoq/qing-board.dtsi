@@ -1,0 +1,14 @@
+// 擎的几份板子设备树（-screen、-host、-gadget）都带的修正。
+//
+// 1. CPU 簇的电源域不挂在 MPM 下面。agatti.dtsi 写的是 cluster_pd 的 power-domains = <&mpm>，
+//    但 qcom-7.2 的 irq-qcom-mpm.c 不把自己注册成电源域，CPU 电源域永远等不到上级：
+//    psci 建好四个子域又失败、触发重试，死循环，内核走不到 init（2026-10-20 上板用 USB 串口看到的）。
+//    Arduino 的 7.0 内核里 MPM 会注册，等一下就好。代价：CPU 进最深省电时不经过 MPM 协调。
+// 2. 没有串口线时看灯：板边第一颗灯的绿色心跳 = 我们的内核在跑。
+&cluster_pd {
+	/delete-property/ power-domains;
+};
+
+&ledg {
+	linux,default-trigger = "heartbeat";
+};

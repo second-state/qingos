@@ -5,6 +5,7 @@
 // 启动项里把 devicetree 换成这份就用屏；换回 qrb2210-arduino-imola.dtb 就是没屏（USB-C 的 DP 还在）。
 #include <dt-bindings/gpio/gpio.h>
 #include "qcom/qrb2210-arduino-imola.dts"
+#include "qing-board.dtsi"
 
 / {
 	// 屏的三路电由屏上那颗控制芯片（wsgpio，I2C 0x45）的脚控制。
@@ -85,10 +86,4 @@
 &mdss_dsi0_out {
 	remote-endpoint = <&panel_in>;
 	data-lanes = <0 1 2 3>;
-};
-
-// 没有串口线时看灯：板边第一颗灯的绿色心跳 = 我们的内核在跑。init 再用第二颗灯报它走到了哪
-// （qinit 的 led()：蓝 = init 起来了，再加绿 = 试装日志写进了启动分区；红 = 内核 panic）。
-&ledg {
-	linux,default-trigger = "heartbeat";
 };

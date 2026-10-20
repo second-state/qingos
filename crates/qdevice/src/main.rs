@@ -14,6 +14,9 @@ use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 mod appcmd;
 mod shell;
+// 没屏的设备现在还没有换网的入口（以后是热点配网页）。
+#[cfg_attr(not(feature = "screen"), allow(dead_code))]
+mod wifi;
 
 struct Args {
     config: PathBuf,
@@ -199,6 +202,7 @@ async fn main() -> Result<()> {
             }
             None => None,
         };
+        #[cfg(feature = "screen")]
         let wifi_ssid = wifi.as_ref().map(|w| w.ssid.clone());
         match qnet::bring_up(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
             Ok(info) => {
@@ -567,19 +571,10 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
             }),
         },
         qscreen::WifiReq::Join { ssid, psk } => {
-            // 连不上时回到原来那个：设置里存的，或者开机配的。
-            let mut before = net.clone();
-            if let Ok(Some(s)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
-                before.wifi_ssid = s;
-            }
-            let before = before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p }));
-            let timeout = Duration::from_secs(net.timeout_secs.max(20));
             println!("{DIM}屏上连 Wi‑Fi「{ssid}」{RESET}");
-            match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.clone(), psk: psk.clone() })).await {
-                Ok(info) => {
+            match wifi::join(net, store, &ssid, &psk).await {
+                wifi::Joined::Ok { info, saved } => {
                     println!("{DIM}联网：{info}{RESET}");
-                    // 连上了才存：口令写文件（只有 root 能读），名字进设置。下次开机连它。
-                    let saved = qcore::model::write_key(&net.wifi_psk_file, &psk).and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &ssid));
                     let ip = info.ip.to_string();
                     h.update(|w| {
                         w.busy = None;
@@ -592,19 +587,8 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));
                     after_online(net, info.ip);
                 }
-                Err(e) => {
-                    println!("{DIM}屏上连「{ssid}」没成：{e:#}{RESET}");
-                    let mut why = format!("连不上 {ssid}：{e:#}");
-                    if why.contains("握手") {
-                        why.push_str("。口令对吗？");
-                    }
-                    let back = match before.filter(|b| b.ssid != ssid) {
-                        Some(b) => {
-                            let old = b.ssid.clone();
-                            qnet::bring_up(timeout, Some(b)).await.ok().map(|i| (old, i))
-                        }
-                        None => None,
-                    };
+                wifi::Joined::Failed { mut why, back } => {
+                    println!("{DIM}屏上连「{ssid}」没成：{why}{RESET}");
                     match &back {
                         Some((old, i)) => {
                             why.push_str(&format!(" 回到 {old} 了。"));

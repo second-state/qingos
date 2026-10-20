@@ -67,6 +67,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_SCREEN_DEBUG:-}" ] && APPEND="$APPEND qing.screen_debug"
 # 竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280（面板是竖的，画面转过来）。
 [ -n "${QING_ROTATE:-}" ] && APPEND="$APPEND qing.rotate=$QING_ROTATE"
+# 试装（板子上 install.sh --try）：不记启动成功，日志抄到启动分区的 qing/trial.log。
+[ -n "${QING_TRIAL:-}" ] && APPEND="$APPEND qing.trial"
 # Wi‑Fi 握手的验收（image/wifi-test.sh）：模拟网卡两块，测试盘上的 hostapd 当热点，擎连它。
 [ -n "${QING_WIFI:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.wifi=$QING_WIFI qing.wifi_psk=${QING_WIFI_PSK:-qing-test-12345678} qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
 

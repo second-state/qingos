@@ -53,6 +53,10 @@ fn main() {
         sleep(Duration::from_secs(20));
         bless_boot();
     });
+    // 试装时没有串口线也没有状态盘：把日志抄到启动分区上，回出厂系统后 adb 能读。
+    if trial() {
+        std::thread::spawn(keep_trial_log);
+    }
 
     loop {
         say(&format!("起 {RUNTIME}"));
@@ -329,7 +333,7 @@ fn bless_boot() {
     }
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     // 试装（install.sh --try）：不记成功，计数照样往下数，下次开机自己回出厂系统。没有串口线时靠它。
-    if cmdline.split_whitespace().any(|kv| kv == "qing.trial") {
+    if trial() {
         say("试装：不记启动成功，下次开机回出厂系统");
         return;
     }
@@ -354,6 +358,35 @@ fn bless_boot() {
                 }
                 Err(err) => say(&format!("记不下“启动成功”：{err}")),
             }
+        }
+    }
+}
+
+/// 启动项带 `qing.trial`：这是 install.sh --try 装的「只试一次」。
+fn trial() -> bool {
+    fs::read_to_string("/proc/cmdline").map(|c| c.split_whitespace().any(|kv| kv == "qing.trial")).unwrap_or(false)
+}
+
+/// 试装时每 15 秒把 init 和运行时的日志、内核日志写到启动分区的 qing/trial.log（整个换掉）。
+/// 写十分钟就停：FAT 不经写，十分钟够看开机。
+fn keep_trial_log() {
+    let path = Path::new(ESP_DIR).join("qing/trial.log");
+    for _ in 0..40 {
+        sleep(Duration::from_secs(15));
+        if !Path::new(ESP_DIR).join("loader/entries").is_dir() {
+            continue;
+        }
+        let mut out = fs::read(LOG_FILE).unwrap_or_default();
+        out.extend_from_slice(b"\n== dmesg ==\n");
+        let mut buf = vec![0u8; 256 * 1024];
+        // SAFETY: klogctl(SYSLOG_ACTION_READ_ALL)，缓冲区是我们的。
+        let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
+        if n > 0 {
+            out.extend_from_slice(&buf[..n as usize]);
+        }
+        let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(ESP_DIR)));
+        if fs::write(&path, &out).is_ok() {
+            sync();
         }
     }
 }

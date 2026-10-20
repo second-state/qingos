@@ -177,6 +177,7 @@ expect() {
 echo "== 开机"
 expect "[init] qinit · PID 1"
 expect "秒亮灯"
+expect "秒没喂就重启"           # 看门狗喂上了（停喂会不会真重启看 image/watchdog-test.sh）
 if [ -f "$OUT/qing-data.squashfs" ]; then expect "数据盘 /var/qing/qing-data.squashfs（/dev/loop0）挂到 /usr/share/qing"; fi
 echo "== 网络（纯 Rust：DHCP、DNS、HTTP）"
 expect "联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3"

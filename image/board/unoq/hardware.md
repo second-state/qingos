@@ -120,6 +120,7 @@
   头十分钟十五秒一次，之后十分钟一次，运行时退出、关机、重启前各一次。debugfs 挂在 /sys/kernel/debug（看 devices_deferred）。
 - 开发者模式（docs/adr/0010）：`install.sh --try --dev`，或者设置 → 系统「开发者模式」（点两次，重启）。开着时口令是 1234，
   串口上 `/sh` 进 shell（开发盘里的 busybox 和 strace，挂在 /tools），`exit` 回到擎；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
+- 硬件看门狗（qcom_wdt）：qinit 开机就喂，30 秒没喂板子重启。验法：启动项加 `qing.watchdog_stop=20`，开机 20 秒后停喂，再过 30 秒内应该重启。
 - 回出厂系统：串口 `/factory`，或者设置 → 系统「回出厂系统」（点两次）。改的是启动分区 loader.conf 的 default；回擎在出厂系统里 `install.sh --default`。
 
 ## 到货第一天对的顺序

@@ -32,3 +32,12 @@ USB 当串口（g_serial + console=ttyGS0）、日志写到启动分区。看得
 
 **规则**：板子上的固件放状态盘（firmware_class.path），所以开机早期要固件的东西都可能失败一次。
 新接一个要固件的部件，先在 trial.log 里查「Direct firmware load ... failed」，再查别的。
+
+## QEMU 里重启就是退出（2026-10-20）
+
+**发生了什么**：验看门狗，停喂之后等「第二次开机」，等了五分钟没等到，以为看门狗没用。
+其实 `image/run.sh` 带着 `-no-reboot`：虚拟机一重启，QEMU 就退出。看门狗早就生效了。
+
+**规则**：在 QEMU 里验「会不会重启」，看 QEMU 进程是不是自己退了，不等第二次开机。
+再看退之前内核有没有说 `reboot: Restarting`，分清是硬件拉的还是软件重启。
+

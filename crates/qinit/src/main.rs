@@ -7,6 +7,7 @@
 //! 3. 起运行时 `/bin/qing`，等它
 //! 4. 运行时正常退出就关机；崩了就两秒后再起
 //! 5. 顺手收掉别人留下的僵尸进程
+//! 6. 喂硬件看门狗：内核卡死、qinit 停了，硬件自己重启
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
 //! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
@@ -38,6 +39,7 @@ fn main() {
     }
 
     mounts();
+    std::thread::spawn(watchdog);
     // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
     // 灯的驱动可能比 init 起得晚：头五分钟每秒点一次。
     std::thread::spawn(|| {
@@ -216,6 +218,55 @@ fn mount_data_disk() {
         say("没有数据盘（语音模型不在），只能打字");
     } else {
         say(&format!("数据盘没挂上：{last_err}"));
+    }
+}
+
+/// 硬件看门狗多久没喂就重启。
+const WATCHDOG_SECS: i32 = 30;
+
+/// 硬件看门狗：开了就要一直喂，停喂 WATCHDOG_SECS 秒硬件重启整台机器。内核卡死、qinit 没了，都靠它把设备救回来；
+/// 设备放在别人家里没人去拔电。运行时崩了不靠它：qinit 自己两秒后再起。没有看门狗（开发机）就说一声，不管。
+fn watchdog() {
+    // 驱动可能比 init 晚一点出来。
+    let dev = (0..50).find_map(|_| {
+        let f = ["/dev/watchdog0", "/dev/watchdog"].iter().find_map(|d| OpenOptions::new().write(true).open(d).ok().map(|f| (f, *d)));
+        if f.is_none() {
+            sleep(Duration::from_millis(200));
+        }
+        f
+    });
+    let Some((mut f, path)) = dev else {
+        return say("没有看门狗（/dev/watchdog0），卡死了不会自己重启");
+    };
+    // WDIOC_SETTIMEOUT：_IOWR('W', 6, int)。驱动会改成它做得到的值，写回来。
+    const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
+    let mut secs = WATCHDOG_SECS;
+    // SAFETY: 参数是一个 int 的地址。
+    if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut secs) } < 0 {
+        say(&format!("看门狗设不了超时：{}，用驱动默认的", std::io::Error::last_os_error()));
+    }
+    let name = fs::read_to_string("/sys/class/watchdog/watchdog0/identity").unwrap_or_default();
+    say(&format!("看门狗 {path}（{}）：{secs} 秒没喂就重启", name.trim()));
+    // 测试钩子：启动参数 `qing.watchdog_stop=<秒>`，过这么久停喂，看硬件是不是真的重启（image/watchdog-test.sh）。
+    let stop = fs::read_to_string("/proc/cmdline")
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|kv| kv.strip_prefix("qing.watchdog_stop=").and_then(|v| v.parse::<u64>().ok()));
+    let t0 = Instant::now();
+    // 超时的三分之一喂一次。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
+    let every = Duration::from_secs((secs.max(3) / 3) as u64);
+    loop {
+        if stop.is_some_and(|s| t0.elapsed() >= Duration::from_secs(s)) {
+            say(&format!("测试：不喂看门狗了，{secs} 秒后应该重启"));
+            loop {
+                sleep(Duration::from_secs(3600));
+            }
+        }
+        use std::io::Write;
+        if let Err(e) = f.write_all(b"\0") {
+            say(&format!("喂看门狗失败：{e}"));
+        }
+        sleep(every);
     }
 }
 

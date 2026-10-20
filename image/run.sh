@@ -48,6 +48,8 @@ EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QIN
 RES=${QING_SCREEN:-1280x800}
 EXTRA+=(-vga none -device "virtio-gpu-pci,xres=${RES%x*},yres=${RES#*x}" -monitor "unix:${QING_MONITOR:-$OUT/monitor.sock},server=on,wait=off")
 # 触摸：virtio-tablet 是绝对坐标的指针，用户态当触摸屏读（evdev）。监视器里 mouse_move/mouse_button 能模拟点一下。
+# 看门狗：qinit 停喂 30 秒就重启虚拟机（和板子上的硬件看门狗一样）。
+EXTRA+=(-device i6300esb -action watchdog=reset)
 EXTRA+=(-device virtio-tablet-pci -qmp "unix:${QING_QMP:-$OUT/qmp.sock},server=on,wait=off")
 # MCU 那条线：宿主机上是 unix socket，用 qmcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")
@@ -71,6 +73,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_TRIAL:-}" ] && APPEND="$APPEND qing.trial"
 # 开发者模式（docs/adr/0010）：串口上 /sh 进开发盘里的 shell。开发盘 qing-dev.squashfs 要在状态盘上。
 [ -n "${QING_DEV:-}" ] && APPEND="$APPEND qing.dev=1"
+# 看门狗验收：开机这么多秒后 qinit 停喂（image/watchdog-test.sh）。
+[ -n "${QING_WATCHDOG_STOP:-}" ] && APPEND="$APPEND qing.watchdog_stop=$QING_WATCHDOG_STOP"
 # Wi‑Fi 握手的验收（image/wifi-test.sh）：模拟网卡两块，测试盘上的 hostapd 当热点，擎连它。
 [ -n "${QING_WIFI:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.wifi=$QING_WIFI qing.wifi_psk=${QING_WIFI_PSK:-qing-test-12345678} qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
 

@@ -59,7 +59,7 @@ done
 mkdir -p "$DST"
 cp "$HERE/Image" "$HERE/initramfs.cpio.gz" "$HERE/qrb2210-arduino-imola.dtb" "$DST/"
 # 退路设备树（USB 硬写成主机）和带屏的设备树也放过去，启动项里 devicetree 换一行就能切
-for f in qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb; do
+for f in qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb qrb2210-arduino-imola-gadget.dtb; do
   [ -f "$HERE/$f" ] && cp "$HERE/$f" "$DST/"
 done
 

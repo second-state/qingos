@@ -362,7 +362,15 @@ impl Face {
         }
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
-        let rot = Rotation::new(opts.rotate, screen.width, screen.height);
+        // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
+        // 板子的 qing.toml 写着 90，同一份 initramfs 在 QEMU 里验收时不该跟着转（2026-10-20 验收挂过）。
+        let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height {
+            eprintln!("[screen] 面板已经是横的（{}×{}），不转 {}°", screen.width, screen.height, opts.rotate);
+            0
+        } else {
+            opts.rotate
+        };
+        let rot = Rotation::new(rotate, screen.width, screen.height);
         let size = (rot.w as u32, rot.h as u32);
         let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
         let mut q = qui::Qui::new(size.0, size.1, &opts.fonts);

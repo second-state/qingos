@@ -65,6 +65,15 @@ fn mask_bits(m: Ipv4Addr) -> u32 {
 }
 
 static STATE: RwLock<Option<NetInfo>> = RwLock::new(None);
+/// 想连的 Wi‑Fi（最后一次 bring_up 给的）。掉线了 [`keep`] 照它重连。
+#[cfg(target_os = "linux")]
+static WANT: std::sync::Mutex<Option<WifiCfg>> = std::sync::Mutex::new(None);
+/// 租约是什么时候拿的：过半就续。
+#[cfg(target_os = "linux")]
+static LEASED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// 同一时刻只有一个在配网卡（开机、屏上换网、掉线重连）。
+#[cfg(target_os = "linux")]
+static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// 现在联着的网。
 pub fn current() -> Option<NetInfo> {
@@ -110,6 +119,8 @@ pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetI
 /// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。
 #[cfg(target_os = "linux")]
 pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
+    let _busy = BUSY.lock().await;
+    *WANT.lock().unwrap() = wifi.clone();
     ifconfig::up("lo").ok();
     let started = std::time::Instant::now();
     // UNO Q 的无线网卡要等 modem 起来才有：先起 modem 的两个帮手，让 modem 启动，再等网卡出来。
@@ -169,6 +180,12 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         }
     };
 
+    apply(ifname, lease)
+}
+
+/// 用一个租约：设地址、默认路由，记下来。
+#[cfg(target_os = "linux")]
+fn apply(ifname: String, lease: dhcp::Lease) -> Result<NetInfo> {
     ifconfig::set_addr(&ifname, lease.ip, lease.mask)?;
     if let Some(gw) = lease.gateway {
         ifconfig::add_default_route(gw)?;
@@ -182,7 +199,95 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         lease_secs: lease.lease_secs,
     };
     *STATE.write().unwrap() = Some(info.clone());
+    *LEASED_AT.lock().unwrap() = Some(std::time::Instant::now());
     Ok(info)
+}
+
+/// [`keep`] 看到的变化。
+pub enum Change {
+    /// 网断了（网卡没有载波：热点没了、网线拔了）。里面是网卡名。
+    Lost(String),
+    /// 重连上了，或者续租以后地址变了。
+    Back(NetInfo),
+}
+
+/// 网卡有没有连着（热点关联着，或者网线插着）。
+#[cfg(target_os = "linux")]
+fn carrier(ifname: &str) -> bool {
+    std::fs::read_to_string(format!("/sys/class/net/{ifname}/carrier")).map(|s| s.trim() == "1").unwrap_or(false)
+}
+
+/// 一直看着网：每 10 秒看一次网卡。断了就照最后一次的配置重连，间隔 10 秒起、每次翻倍、最多 5 分钟；
+/// 开机就没联上的也算断了，一样重试。租约过了一半就续（重新要一次地址）。有变化调 `on`。
+/// 别人在配网卡（屏上换网）时不插手。设备上开机联网之后调一次，不返回。
+#[cfg(target_os = "linux")]
+pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
+    const TICK: Duration = Duration::from_secs(10);
+    const MAX_WAIT: Duration = Duration::from_secs(300);
+    let mut lost = false;
+    let mut wait = TICK;
+    let mut next_try = std::time::Instant::now();
+    loop {
+        tokio::time::sleep(TICK).await;
+        if BUSY.try_lock().is_err() {
+            continue;
+        }
+        // 链路本地地址（lease_secs 是 0）不算联上：DHCP 没拿到，接着试。
+        let now_up = current().filter(|i| i.lease_secs > 0 && carrier(&i.ifname));
+        if let Some(info) = now_up {
+            lost = false;
+            wait = TICK;
+            let half = Duration::from_secs(u64::from(info.lease_secs) / 2);
+            if LEASED_AT.lock().unwrap().is_some_and(|t| t.elapsed() >= half) {
+                match renew(&info.ifname, timeout).await {
+                    Ok(new) if new.ip != info.ip => {
+                        eprintln!("[net] 续租，地址换了：{} → {}", info.ip, new.ip);
+                        on(Change::Back(new));
+                    }
+                    Ok(_) => eprintln!("[net] 续租了（{}）", info.ip),
+                    // 续不上不动地址：下一轮再续；租约真到期之前多半能续上。
+                    Err(e) => eprintln!("[net] 续租没成：{e:#}"),
+                }
+            }
+            continue;
+        }
+        if !lost {
+            lost = true;
+            let name = current().map(|i| i.ifname).unwrap_or_default();
+            eprintln!("[net] 网断了（{name}），{}秒后重连", wait.as_secs());
+            on(Change::Lost(name));
+            next_try = std::time::Instant::now() + wait;
+        }
+        if std::time::Instant::now() < next_try {
+            continue;
+        }
+        let want = WANT.lock().unwrap().clone();
+        match bring_up(timeout, want).await {
+            Ok(info) => {
+                eprintln!("[net] 重连上了：{info}");
+                lost = false;
+                wait = TICK;
+                on(Change::Back(info));
+            }
+            Err(e) => {
+                wait = (wait * 2).min(MAX_WAIT);
+                next_try = std::time::Instant::now() + wait;
+                eprintln!("[net] 重连没成：{e:#}；{} 秒后再试", wait.as_secs());
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn keep(_timeout: Duration, _on: impl Fn(Change)) {}
+
+/// 续租：在同一块网卡上重新要一次地址。
+#[cfg(target_os = "linux")]
+async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
+    let _busy = BUSY.lock().await;
+    let mac = ifconfig::hwaddr(ifname)?;
+    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac)).await.map_err(|_| anyhow!("{timeout:?} 内没续上"))??;
+    apply(ifname.to_string(), lease)
 }
 
 /// 等无线网卡出来（modem 刚启动时还没有）。

@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
 **CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
-`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/watchdog-test.sh`、`apps/family/tour.sh`。
+`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`apps/family/tour.sh`。
 推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 
@@ -185,7 +185,10 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 **升级包签名**：SHA256SUMS.sig 是清单的 Ed25519 签名，设备只认 /etc/qing-ota 里的公钥（image/ota-keys/，dragon.pub 是真的；
 私钥在 dragon 的 Mac 上 ~/.config/qing/ota-signing.key）。QEMU 的镜像多一把测试钥匙（image/out/ota-test.pem），smoke 验了改过的清单被拒。
 出板子的包：`scripts/ota-pack.sh`。
-做嵌入式操作系统还缺的（10-20 排的）：Wi‑Fi 掉线重连（先拔路由器复现）、断电测试（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
+**掉线重连、续租**（10-21）：`qnet::keep` 每 10 秒看网卡的载波，断了照最后一次的配置重连（10 秒起翻倍，最多 5 分钟；
+开机就没联上、只有链路本地地址的也算断），租约过半续租；屏上「没有网络」跟着变。`image/wifi-reconnect-test.sh` 在 QEMU 里
+用开发者模式的 shell 当路由器那头（udhcpd、杀 hostapd 再开）验过。板子上还要拔一次真路由器看。
+做嵌入式操作系统还缺的（10-20 排的）：断电测试（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
 下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 

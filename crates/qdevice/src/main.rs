@@ -378,6 +378,40 @@ async fn main() -> Result<()> {
         });
     }
 
+    // 一直看着网：掉线了自己重连，租约过半就续（qnet::keep）。设备上才有（开发机走系统的网络）。
+    if cfg.net.dhcp {
+        let net = cfg.net.clone();
+        let store = store.clone();
+        #[cfg(feature = "screen")]
+        let h = face.as_ref().map(|f| f.wifi_handle());
+        #[cfg(feature = "screen")]
+        let pair = console.as_ref().map(|c| (format!("http://{}/", shown_addr(&c.addr)), c.code.clone()));
+        tokio::spawn(async move {
+            qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
+                qnet::Change::Lost(ifname) => {
+                    println!("{DIM}网断了（{ifname}），自己重连{RESET}");
+                    #[cfg(feature = "screen")]
+                    if let Some(h) = &h {
+                        h.offline();
+                    }
+                }
+                qnet::Change::Back(info) => {
+                    println!("{DIM}网回来了：{info}{RESET}");
+                    #[cfg(feature = "screen")]
+                    if let Some(h) = &h {
+                        h.online(pair.clone());
+                        if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
+                            let ssid = store.setting(qcore::config::SETTING_WIFI_SSID).ok().flatten().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| net.wifi_ssid.clone());
+                            let ip = info.ip.to_string();
+                            h.update(|w| w.current = Some((ssid, ip)));
+                        }
+                    }
+                    after_online(&net, info.ip);
+                }
+            })
+            .await;
+        });
+    }
     banner(
         &cfg,
         &model.name(),

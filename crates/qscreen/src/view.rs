@@ -172,6 +172,8 @@ pub enum Act {
     Rotate(u32),
     /// 设置页上的「重启」：转向改了要重启才生效。
     Reboot,
+    /// 系统页的「回出厂系统」：第一次点问一句，确定了改启动分区再重启。false 是取消。
+    Factory(bool),
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -256,6 +258,15 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.rotate_saved = (n != v.rotate).then_some(n);
         }
         Act::Reboot => bus.emit(Event::Reboot),
+        Act::Factory(false) => v.factory_ask = false,
+        Act::Factory(true) if !v.factory_ask => v.factory_ask = true,
+        Act::Factory(true) => {
+            v.factory_ask = false;
+            match (v.factory)() {
+                Ok(_) => bus.emit(Event::Reboot),
+                Err(e) => v.note = format!("回不了出厂系统：{e:#}"),
+            }
+        }
         Act::Layout(r) => {
             // 存进设置：空串是明确要通用家，盖过镜像和清单的建议；有就存「哪个 app 的哪个版面」，画的时候去清单取。
             if let Some(s) = store {
@@ -1942,6 +1953,13 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 Some(meta("只画不念")),
                 vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
             ));
+            // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
+            let (line, right) = if v.factory_ask {
+                ("下次开机进出厂系统，现在重启。回擎要在出厂系统里装。", vec![button_s(b.id(Act::Factory(false)), "取消"), button_s(b.id(Act::Factory(true)), "确定")])
+            } else {
+                ("重启进板子出厂的系统", vec![button_s(b.id(Act::Factory(true)), "回出厂系统")])
+            };
+            rows.push(list_row(El::text("出厂系统", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(line)), right));
             ("系统", rows)
         }
         Page::Perms => (

@@ -113,6 +113,9 @@ console_check() {
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
     fi
     curl -s -H "X-Qing-Code: $code" "$CON/api/syslog" | head -c 30000; echo
+    # 调试用的只读快照和纯文字日志（scripts/board-log.sh 读的就是这两个）
+    curl -s -H "X-Qing-Code: $code" "$CON/api/syslog?format=text&n=0" | head -c 3000; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/debug" | head -c 30000; echo
     # 小屏：截一张图，看不是黑的
     python3 image/monitor.py "$OUT/monitor.sock" "screendump $OUT/screen.ppm" >/dev/null 2>&1
     sleep 1
@@ -233,6 +236,10 @@ fi
 echo "== 日志从控制台也看得到（板子上没串口就靠它）"
 expect_con "[init] qinit · PID 1"
 expect_con '"kernel":"<'            # 内核日志能读到（环满了之后开头那行会被顶掉）
+expect_con "== 运行时 =="
+expect_con "== 远程处理器 =="
+expect_con "== 等着的驱动（devices_deferred） =="
+expect_con "qaudio"                  # 进程表里有音频进程
 echo "== 小屏（virtio-gpu，qui 画到 DRM 上）"
 expect "小屏："
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then

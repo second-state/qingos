@@ -46,6 +46,7 @@ fn main() {
     wait_for_emmc();
     mount_state_disk();
     seed_state();
+    rotate_boot_log();
     std::thread::spawn(start_remoteprocs);
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
@@ -73,6 +74,7 @@ fn main() {
     if trial() {
         std::thread::spawn(keep_trial_log);
     }
+    std::thread::spawn(keep_boot_log);
 
     loop {
         say(&format!("起 {RUNTIME}"));
@@ -87,10 +89,12 @@ fn main() {
         match wait_for(child) {
             Exit::Clean => {
                 say("运行时说关机。再见。");
+                save_boot_log();
                 poweroff();
             }
             Exit::Reboot => {
                 say("运行时说重启。");
+                save_boot_log();
                 unmount_disks();
                 sleep(Duration::from_millis(200));
                 let _ = reboot(RebootMode::RB_AUTOBOOT);
@@ -98,6 +102,7 @@ fn main() {
             }
             Exit::Crashed(why) => {
                 say(&format!("运行时退出了（{why}），两秒后再起"));
+                save_boot_log();
                 sleep(Duration::from_secs(2));
             }
         }
@@ -108,9 +113,11 @@ fn main() {
 fn mounts() {
     let none: Option<&str> = None;
     let nodev = MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC | MsFlags::MS_NODEV;
-    let table: [(&str, &str, &str, MsFlags, Option<&str>); 7] = [
+    let table: [(&str, &str, &str, MsFlags, Option<&str>); 8] = [
         ("proc", "/proc", "proc", nodev, none),
         ("sysfs", "/sys", "sysfs", nodev, none),
+        // 调试时看「谁在等谁」（devices_deferred）：控制台的 /api/debug 读它。只有 root 能读。
+        ("debugfs", "/sys/kernel/debug", "debugfs", nodev, none),
         (
             "devtmpfs",
             "/dev",
@@ -491,6 +498,47 @@ fn trial() -> bool {
 
 /// 试装时每 15 秒把 init 和运行时的日志、内核日志写到启动分区的 qing/trial.log（整个换掉）。
 /// 写十分钟就停：FAT 不经写，十分钟够看开机。
+/// 日志的一张快照：init 和运行时说的（/run/qing.log），再加内核的整个缓冲区。
+fn log_snapshot() -> Vec<u8> {
+    let mut out = fs::read(LOG_FILE).unwrap_or_default();
+    out.extend_from_slice(b"\n== dmesg ==\n");
+    // SAFETY: klogctl(SYSLOG_ACTION_SIZE_BUFFER) 不碰缓冲区；READ_ALL 的缓冲区是我们的。
+    let size = unsafe { libc::klogctl(10, std::ptr::null_mut(), 0) }.clamp(64 * 1024, 4 << 20);
+    let mut buf = vec![0u8; size as usize];
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
+    if n > 0 {
+        out.extend_from_slice(&buf[..n as usize]);
+    }
+    out
+}
+
+/// 这次开机的日志存在状态盘上（boot.log），上次的改名留着（boot.prev.log）。板子起来以后从控制台读，
+/// 不用回出厂系统：上次为什么崩、为什么重启，都在 boot.prev.log 里。没有状态盘时 /var/qing 在内存里，重启就没。
+const BOOT_LOG_DIR: &str = "/var/qing/log";
+
+fn rotate_boot_log() {
+    let dir = Path::new(BOOT_LOG_DIR);
+    let _ = fs::create_dir_all(dir);
+    let _ = fs::rename(dir.join("boot.log"), dir.join("boot.prev.log"));
+}
+
+fn save_boot_log() {
+    let dir = Path::new(BOOT_LOG_DIR);
+    let tmp = dir.join("boot.log.tmp");
+    // 先写临时文件再改名：存到一半断电，boot.log 还是上一份完整的。
+    if fs::write(&tmp, log_snapshot()).is_ok() {
+        let _ = fs::rename(&tmp, dir.join("boot.log"));
+    }
+}
+
+/// 头十分钟十五秒存一次（开机出事多在这时），之后十分钟一次，少写 eMMC。运行时退出、关机、重启前另外各存一次。
+fn keep_boot_log() {
+    for i in 0u32.. {
+        sleep(Duration::from_secs(if i < 40 { 15 } else { 600 }));
+        save_boot_log();
+    }
+}
+
 fn keep_trial_log() {
     let path = Path::new(ESP_DIR).join("qing/trial.log");
     for _ in 0..40 {
@@ -498,14 +546,7 @@ fn keep_trial_log() {
         if !ensure_esp() {
             continue;
         }
-        let mut out = fs::read(LOG_FILE).unwrap_or_default();
-        out.extend_from_slice(b"\n== dmesg ==\n");
-        let mut buf = vec![0u8; 256 * 1024];
-        // SAFETY: klogctl(SYSLOG_ACTION_READ_ALL)，缓冲区是我们的。
-        let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
-        if n > 0 {
-            out.extend_from_slice(&buf[..n as usize]);
-        }
+        let out = log_snapshot();
         let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(ESP_DIR)));
         if fs::write(&path, &out).is_ok() {
             sync();

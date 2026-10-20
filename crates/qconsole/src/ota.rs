@@ -150,6 +150,56 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
     ))
 }
 
+/// 下次开机进出厂系统：loader.conf 的 default 换成出厂系统最新的那条启动项。擎的启动项和文件都不动；
+/// 回到擎是在出厂系统里跑 `install.sh --default`。返回出厂启动项的名字。
+pub fn boot_factory_next() -> Result<String> {
+    let esp = Path::new(ESP);
+    let entries: Vec<String> = std::fs::read_dir(esp.join("loader/entries"))
+        .with_context(|| format!("没挂启动分区（{ESP}/loader/entries）"))?
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    let loader = esp.join("loader/loader.conf");
+    let (conf, entry) = factory_conf(&std::fs::read_to_string(&loader).unwrap_or_default(), &entries)?;
+    std::fs::write(&loader, conf)?;
+    nix_sync();
+    Ok(entry)
+}
+
+/// 出厂系统最新的启动项（不是 qing- 开头的，版本号最大的），和换好 default 的 loader.conf。
+fn factory_conf(conf: &str, entries: &[String]) -> Result<(String, String)> {
+    let entry = entries
+        .iter()
+        .filter(|n| n.ends_with(".conf") && !n.starts_with("qing-"))
+        .max_by(|a, b| version_cmp(a, b))
+        .cloned()
+        .context("启动分区上没有出厂系统的启动项")?;
+    let mut lines: Vec<&str> = conf.lines().filter(|l| !l.trim_start().starts_with("default ")).collect();
+    let line = format!("default {entry}");
+    lines.push(&line);
+    Ok((lines.join("\n") + "\n", entry))
+}
+
+/// 按版本号比：数字一段一段按大小比（7.0.0 比 6.16.7 新，10 比 9 大）。
+fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    fn parts(s: &str) -> Vec<Result<u64, String>> {
+        let mut out = Vec::new();
+        let mut cur = String::new();
+        for c in s.chars() {
+            if !cur.is_empty() && cur.chars().next().unwrap().is_ascii_digit() != c.is_ascii_digit() {
+                out.push(cur.parse::<u64>().map_err(|_| cur.clone()));
+                cur.clear();
+            }
+            cur.push(c);
+        }
+        if !cur.is_empty() {
+            out.push(cur.parse::<u64>().map_err(|_| cur.clone()));
+        }
+        out
+    }
+    parts(a).cmp(&parts(b))
+}
+
 fn read_entry(entries: &Path, slot: &str) -> Option<String> {
     let mut cands: Vec<PathBuf> = std::fs::read_dir(entries)
         .ok()?
@@ -189,4 +239,25 @@ fn hex(b: &[u8]) -> String {
 fn nix_sync() {
     // SAFETY: sync 没有参数，怎么调都安全。
     unsafe { libc::sync() }
+}
+
+#[cfg(test)]
+mod factory_tests {
+    use super::*;
+
+    #[test]
+    fn factory_picks_newest_vendor_entry() {
+        let entries = vec![
+            "qing-a.conf".to_string(),
+            "3e66-6.16.7-g0dd6551ae96b.conf".to_string(),
+            "3e66-7.0.0-g122c2c22d838.conf".to_string(),
+            "notes.txt".to_string(),
+        ];
+        let conf = "timeout 3\n#default 3e66-*\ndefault qing-a*\n";
+        let (new, entry) = factory_conf(conf, &entries).unwrap();
+        assert_eq!(entry, "3e66-7.0.0-g122c2c22d838.conf");
+        assert_eq!(new, "timeout 3\n#default 3e66-*\ndefault 3e66-7.0.0-g122c2c22d838.conf\n");
+        assert!(factory_conf(conf, &["qing-a.conf".to_string()]).is_err());
+        assert_eq!(version_cmp("x-10.0.conf", "x-9.9.conf"), std::cmp::Ordering::Greater);
+    }
 }

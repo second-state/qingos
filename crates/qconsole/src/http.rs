@@ -113,6 +113,14 @@ impl Response {
             body: s.as_bytes().to_vec(),
         }
     }
+    pub fn text(s: &str) -> Self {
+        Response {
+            status: 200,
+            content_type: "text/plain; charset=utf-8",
+            extra: Vec::new(),
+            body: s.as_bytes().to_vec(),
+        }
+    }
     pub fn json(v: Value) -> Self {
         Response {
             status: 200,

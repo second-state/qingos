@@ -5,7 +5,7 @@
 #   把 image/out/unoq/ 里的 Image、initramfs.cpio.gz、qrb2210-arduino-imola.dtb 和这个脚本一起拷到板子上，
 #   然后：sudo bash install.sh [--default]
 #
-#   --default   以后开机默认进擎（出厂系统在菜单里还能选）
+#   --default   以后开机默认进擎（出厂系统在菜单里还能选）。回出厂系统：擎的串口 /factory，或者设置 → 系统「回出厂系统」
 #   --try       只进一次擎，下次开机自己回出厂系统（没有串口线时用）。靠 systemd-boot 的试次数：
 #               启动项叫 qing-a+1.conf、排在最前，试过一次就沉到最后；擎不记成功（qing.trial）。
 #               loader.conf 里出厂的 default 那行先注释掉，备份在 loader.conf.qing-bak。
@@ -17,8 +17,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 ESP=${ESP:-/boot/efi}
 # 两个槽：a、b。第一次装进 a；以后的升级由擎自己写进另一个槽（控制台「升级」），起不来三次自动退回。
 SLOT=${SLOT:-a}
-# 用哪份设备树：默认没屏的；接了微雪屏用 DTB=qrb2210-arduino-imola-screen.dtb
-DTB=${DTB:-qrb2210-arduino-imola.dtb}
+# 用哪份设备树：默认带微雪屏的（第一台设备就是带屏的）；没接屏用 DTB=qrb2210-arduino-imola.dtb
+DTB=${DTB:-qrb2210-arduino-imola-screen.dtb}
 # 多加的启动参数（排查用，比如 initcall_blacklist=...）
 EXTRA=${EXTRA:-}
 DST=$ESP/qing/$SLOT
@@ -52,7 +52,7 @@ if [ "${1:-}" = --remove ]; then
   exit 0
 fi
 
-for f in Image initramfs.cpio.gz qrb2210-arduino-imola.dtb; do
+for f in Image initramfs.cpio.gz qrb2210-arduino-imola.dtb "$DTB"; do
   [ -f "$HERE/$f" ] || { echo "缺 $HERE/$f" >&2; exit 1; }
 done
 

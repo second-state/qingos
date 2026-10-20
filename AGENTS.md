@@ -171,7 +171,10 @@ qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修�
 查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）。
 10-20 晚**板载声音通了**：载板下面右边的口是 Line out，有源喇叭插这里；adsp 要 qinit 在状态盘挂好后补起（固件在状态盘上）；
 qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音。细节在 hardware.md「2026-10-20 板载声音」。
-下一步：转正（`install.sh --default`，默认设备树换成 `-screen.dtb`）、耳麦口的麦克风、口令框加「显示口令」、mDNS 答 IPv6 的否定。
+**看板子的日志不用回出厂系统**：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|state] [词]`，走控制台，只读。
+`prev` 是上次开机的（qinit 存在状态盘 /var/qing/log），`state` 是远程处理器、等着的驱动、声卡、网卡、进程这些的快照。
+转正做了一半：「回出厂系统」有了（串口 `/factory`，设置 → 系统），install.sh 默认设备树换成了 `-screen.dtb`；还没在板子上跑 `--default`、没验回得去。
+下一步：转正（上板验 `/factory` 回得去再 `--default`）、耳麦口的麦克风、口令框加「显示口令」、mDNS 答 IPv6 的否定。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

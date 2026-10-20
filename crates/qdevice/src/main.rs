@@ -330,6 +330,7 @@ async fn main() -> Result<()> {
                 let apps = apps.clone();
                 Arc::new(move || apps.names())
             },
+            factory: Arc::new(qconsole::ota::boot_factory_next),
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {
@@ -669,6 +670,15 @@ fn handle_line(line: &str, bus: &Bus, store: &Store) -> bool {
             bus.emit(Event::Reboot);
             return false;
         }
+        // 回出厂系统：下次开机进它，然后重启。回擎在出厂系统里跑 install.sh --default。
+        "/factory" => match qconsole::ota::boot_factory_next() {
+            Ok(entry) => {
+                println!("{DIM}下次开机进出厂系统（{entry}），现在重启{RESET}");
+                bus.emit(Event::Reboot);
+                return false;
+            }
+            Err(e) => println!("{DIM}回不了出厂系统：{e:#}{RESET}"),
+        },
         s if s.starts_with('#') => {}
         s => bus.emit(Event::Heard(s.to_string())),
     }

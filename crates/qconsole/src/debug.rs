@@ -1,0 +1,160 @@
+//! 调试用，只读：日志和系统现在的样子。板子上没有 shell、没有 adb，开发机用控制台的口令从网上读
+//!（`scripts/board-log.sh`），不用回出厂系统。只读白名单里的文件；口令、key 不在里面。
+
+/// 上次开机存在状态盘上的日志（qinit 写的）。
+pub const PREV_BOOT_LOG: &str = "/var/qing/log/boot.prev.log";
+
+/// 最后 `n` 行；`n` 是 0 就全要。
+pub fn tail(s: &str, n: usize) -> String {
+    if n == 0 {
+        return s.to_string();
+    }
+    let lines: Vec<&str> = s.lines().collect();
+    lines[lines.len().saturating_sub(n)..].join("\n")
+}
+
+/// 内核的整个日志缓冲区：klogctl。不是 root 就空。
+#[cfg(target_os = "linux")]
+pub fn dmesg() -> String {
+    // SAFETY: SIZE_BUFFER（10）不碰缓冲区；READ_ALL（3）的缓冲区是我们的。
+    let size = unsafe { libc::klogctl(10, std::ptr::null_mut(), 0) }.clamp(64 * 1024, 4 << 20);
+    let mut buf = vec![0u8; size as usize];
+    let n = unsafe { libc::klogctl(3, buf.as_mut_ptr() as *mut libc::c_char, buf.len() as i32) };
+    if n <= 0 {
+        return String::new();
+    }
+    String::from_utf8_lossy(&buf[..n as usize]).to_string()
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn dmesg() -> String {
+    String::new()
+}
+
+/// 启动参数里测试用的 Wi‑Fi 口令（qing.wifi_psk=）换成星号。
+pub fn redact_cmdline(s: &str) -> String {
+    s.split_whitespace()
+        .map(|kv| match kv.split_once('=') {
+            Some((k, _)) if k == "qing.wifi_psk" => format!("{k}=***"),
+            _ => kv.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn file(p: &str) -> String {
+    std::fs::read_to_string(p).map(|s| s.trim_end().to_string()).unwrap_or_else(|e| format!("（读不了 {p}：{e}）"))
+}
+
+fn first_lines(s: String, n: usize) -> String {
+    s.lines().take(n).collect::<Vec<_>>().join("\n")
+}
+
+/// 一个目录下每一项读几个属性：`名字  属性=值 …`。
+fn each(dir: &str, attrs: &[&str]) -> String {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return format!("（没有 {dir}）");
+    };
+    let mut names: Vec<_> = rd.flatten().map(|e| e.path()).collect();
+    names.sort();
+    names
+        .iter()
+        .map(|p| {
+            let vals: Vec<String> = attrs
+                .iter()
+                .map(|a| format!("{a}={}", std::fs::read_to_string(p.join(a)).map(|v| v.trim().to_string()).unwrap_or_else(|_| "-".into())))
+                .collect();
+            format!("{}  {}", p.file_name().unwrap_or_default().to_string_lossy(), vals.join(" "))
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// 设备文件：名字、属主、权限（声卡交给音频进程没有，一眼看出来）。
+fn devices(dir: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return format!("（没有 {dir}）");
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter_map(|e| {
+            let m = e.metadata().ok()?;
+            Some(format!("{}  uid={} mode={:o}", e.file_name().to_string_lossy(), m.uid(), m.mode() & 0o7777))
+        })
+        .collect();
+    out.sort();
+    out.join("\n")
+}
+
+/// 进程：pid、名字、状态、占的内存。
+fn processes() -> String {
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return String::new();
+    };
+    let mut rows: Vec<(u32, String)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let pid: u32 = e.file_name().to_str()?.parse().ok()?;
+            let status = std::fs::read_to_string(e.path().join("status")).ok()?;
+            let field = |k: &str| status.lines().find_map(|l| l.strip_prefix(k)).map(|v| v.trim().to_string()).unwrap_or_default();
+            Some((pid, format!("{pid:>6}  {:<16} {:<12} {}", field("Name:"), field("State:"), field("VmRSS:"))))
+        })
+        .collect();
+    rows.sort();
+    rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>().join("\n")
+}
+
+/// 系统现在的样子，一段一段：标题和内容。都是只读的文件，读不了就写为什么。
+pub fn snapshot() -> Vec<(&'static str, String)> {
+    vec![
+        ("启动参数", redact_cmdline(&file("/proc/cmdline"))),
+        ("开机多久（秒）", file("/proc/uptime")),
+        ("负载", file("/proc/loadavg")),
+        ("内存", first_lines(file("/proc/meminfo"), 5)),
+        ("挂载", file("/proc/mounts")),
+        ("远程处理器", each("/sys/class/remoteproc", &["name", "state", "firmware"])),
+        ("等着的驱动（devices_deferred）", file("/sys/kernel/debug/devices_deferred")),
+        ("声卡", format!("{}\n{}", file("/proc/asound/cards"), file("/proc/asound/pcm"))),
+        ("/dev/snd", devices("/dev/snd")),
+        ("网卡", each("/sys/class/net", &["operstate", "carrier", "address"])),
+        ("无线", file("/proc/net/wireless")),
+        ("屏", format!("{}\n{}", devices("/dev/dri"), each("/sys/class/drm", &["status", "enabled"]))),
+        ("输入设备", file("/proc/bus/input/devices")),
+        ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
+        ("进程", processes()),
+    ]
+}
+
+/// 快照排成文字：`== 标题 ==` 再内容。
+pub fn snapshot_text() -> String {
+    snapshot()
+        .into_iter()
+        .map(|(t, c)| format!("== {t} ==\n{}\n", if c.trim().is_empty() { "（空）" } else { c.as_str() }))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cmdline_hides_test_psk() {
+        assert_eq!(redact_cmdline("quiet qing.wifi=home qing.wifi_psk=secret123 loglevel=4\n"), "quiet qing.wifi=home qing.wifi_psk=*** loglevel=4");
+    }
+
+    #[test]
+    fn tail_keeps_last_lines() {
+        assert_eq!(tail("a\nb\nc", 2), "b\nc");
+        assert_eq!(tail("a\nb\nc", 0), "a\nb\nc");
+        assert_eq!(tail("a", 5), "a");
+    }
+
+    #[test]
+    fn snapshot_reads_without_failing() {
+        // Mac 上大多读不了：每段都在，写着为什么。
+        let s = snapshot_text();
+        assert!(s.contains("== 远程处理器 =="));
+    }
+}

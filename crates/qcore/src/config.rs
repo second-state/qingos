@@ -258,6 +258,9 @@ impl Config {
 }
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
+/// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
+pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct NetCfg {

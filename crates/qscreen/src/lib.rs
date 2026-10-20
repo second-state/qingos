@@ -120,6 +120,66 @@ pub struct Ready {
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
     pub agents: Vec<qcore::config::AgentCfg>,
+    /// 设置「Wi‑Fi」要做的事（扫、连）。运行时去做，做完用 [`WifiHandle`] 把结果写回屏上。
+    pub wifi: Arc<dyn Fn(WifiReq) + Send + Sync>,
+}
+
+/// 屏上要运行时做的 Wi‑Fi 的事。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WifiReq {
+    Scan,
+    /// 连这个网络。口令只经过这里，存在设备上，不进账本、不进日志。
+    Join { ssid: String, psk: String },
+}
+
+/// 附近的一个网络。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WifiNet {
+    pub ssid: String,
+    pub signal_dbm: i32,
+    /// 是 WPA2‑PSK：我们只连得了这种。
+    pub wpa2: bool,
+}
+
+/// 设置「Wi‑Fi」那页看到的：连着哪个、附近有哪些、正在做什么。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WifiView {
+    /// 连着的名字和地址。
+    pub current: Option<(String, String)>,
+    pub nearby: Vec<WifiNet>,
+    /// 正在扫、正在连：给人看的一句话。
+    pub busy: Option<String>,
+    /// 上一次做完的结果，或者为什么没成。
+    pub note: String,
+}
+
+/// 运行时用它把 Wi‑Fi 的结果写回屏上（扫、连都在别的线程里做）。
+#[derive(Clone)]
+pub struct WifiHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl WifiHandle {
+    pub fn update(&self, f: impl FnOnce(&mut WifiView)) {
+        f(&mut self.view.lock().unwrap().wifi);
+    }
+
+    /// 联上网了：摘掉「没有网络」，配对和控制台换成新地址。
+    pub fn online(&self, url: Option<(String, String)>) {
+        let mut v = self.view.lock().unwrap();
+        v.offline = false;
+        if let Some((url, code)) = url {
+            v.footer = format!("控制台 {url}  口令 {code}");
+            if let Some(i) = v.info.iter_mut().find(|(k, _)| k == "控制台") {
+                i.1 = format!("{url} · 口令 {code}");
+            }
+            v.pair = Some((url, code));
+        }
+    }
+
+    pub fn offline(&self) {
+        self.view.lock().unwrap().offline = true;
+    }
 }
 
 impl Default for Ready {
@@ -133,6 +193,7 @@ impl Default for Ready {
             uninstall: Arc::new(|_| Ok(())),
             model: None,
             agents: Vec::new(),
+            wifi: Arc::new(|_| {}),
         }
     }
 }
@@ -227,6 +288,10 @@ pub(crate) struct View {
     pub expanded: Option<String>,
     /// 正在屏上填东西（加后端、改 key）：整屏是表和键盘。
     pub entry: Option<view::Entry>,
+    /// 设置「Wi‑Fi」那页的样子。
+    pub wifi: WifiView,
+    /// 扫、连 Wi‑Fi：交给运行时。
+    pub wifi_req: Arc<dyn Fn(WifiReq) + Send + Sync>,
 }
 
 impl Default for View {
@@ -281,6 +346,8 @@ impl Default for View {
             rounds: VecDeque::new(),
             expanded: None,
             entry: None,
+            wifi: WifiView::default(),
+            wifi_req: Arc::new(|_| {}),
         }
     }
 }
@@ -325,6 +392,7 @@ impl Face {
         v.uninstall = r.uninstall;
         v.model = r.model;
         v.agents = r.agents;
+        v.wifi_req = r.wifi;
         v.first_boot = first;
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
@@ -333,6 +401,11 @@ impl Face {
 
     pub fn offline(&self, off: bool) {
         self.view.lock().unwrap().offline = off;
+    }
+
+    /// 给运行时写回 Wi‑Fi 结果用。
+    pub fn wifi_handle(&self) -> WifiHandle {
+        WifiHandle { view: self.view.clone() }
     }
 
     pub fn no_model(&self, on: bool) {
@@ -851,6 +924,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.rounds == b.rounds
         && a.expanded == b.expanded
         && a.entry == b.entry
+        && a.wifi == b.wifi
         && a.pair == b.pair
         && a.info_until.is_some() == b.info_until.is_some()
         && a.blink_until.is_some() == b.blink_until.is_some()

@@ -649,11 +649,15 @@ mod sys {
         firmware_roots().iter().flat_map(|r| dirs.iter().map(move |d| r.join(d).join(file))).find(|p| p.is_file())
     }
 
-    /// 发布两个服务，再让 modem 启动。没有 modem 返回 false。
+    /// 发布两个服务，再让 modem 启动。没有 modem 返回 false。再调一次（屏上换网络）什么都不做。
     pub fn start() -> Result<bool> {
+        static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         let Some(rproc) = find_modem() else {
             return Ok(false);
         };
+        if STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return Ok(true);
+        }
         let mem = SharedMem::open()?;
         eprintln!("[modem] 共用内存 {:#x}，{} KB", mem.addr, mem.size / 1024);
         let rmtfs = Rmtfs::new(mem, Box::new(read_partition));

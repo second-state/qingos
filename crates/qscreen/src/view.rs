@@ -1,7 +1,7 @@
 //! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
-use crate::{button_of, first_sentence, Form, Shown, View};
+use crate::{button_of, first_sentence, Form, Shown, View, WifiReq};
 use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
@@ -47,6 +47,8 @@ pub enum Page {
     Apps,
     /// 屏幕：版面选哪个、夜里什么时候暗。
     Screen,
+    /// Wi‑Fi：连着哪个、附近有哪些，点一个输口令连。
+    Wifi,
 }
 
 /// 屏上正在填的一张表：几格文字，一块键盘。
@@ -77,6 +79,8 @@ pub struct Field {
 pub enum EntryWhat {
     /// 加（name 空）或改（name 是哪个）一个模型后端。
     Backend { name: Option<String> },
+    /// 连这个 Wi‑Fi：填口令。
+    Wifi { ssid: String },
 }
 
 impl Entry {
@@ -107,6 +111,19 @@ impl Entry {
             symbols: false,
             kind: e.backend.clone(),
             what: EntryWhat::Backend { name: Some(e.name.clone()) },
+        }
+    }
+    /// 连一个 Wi‑Fi：只有一格口令。
+    pub fn wifi(ssid: &str) -> Entry {
+        Entry {
+            crumb: "设置 · Wi‑Fi".into(),
+            title: format!("连 {ssid}"),
+            fields: vec![Self::field("口令", "", true)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            kind: String::new(),
+            what: EntryWhat::Wifi { ssid: ssid.into() },
         }
     }
     fn value(&self, name: &str) -> String {
@@ -143,6 +160,12 @@ pub enum Act {
     BackendAdd,
     BackendEdit(String),
     BackendDelete(String),
+    /// Wi‑Fi 页的「再扫」。
+    WifiScan,
+    /// 点了附近的一个网络：开表填口令。
+    WifiPick(String),
+    /// 家上「没有网络」的横条：直接去 Wi‑Fi 页。
+    WifiOpen,
     /// 设置里选版面：None 是通用家；有就是哪个 app 的哪个版面。
     Layout(Option<qcore::layout::LayoutRef>),
     /// 设置里选屏转几度用。存进设置，重启生效。
@@ -172,6 +195,24 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Page(p) => {
             v.page = p;
             v.list_scroll = 0;
+            // 进 Wi‑Fi 页就扫一遍。
+            if p == Page::Wifi {
+                act(v, Act::WifiScan, bus, store);
+            }
+        }
+        Act::WifiOpen => {
+            v.tab = Tab::Settings;
+            act(v, Act::Page(Page::Wifi), bus, store);
+        }
+        Act::WifiScan => {
+            if v.wifi.busy.is_none() {
+                v.wifi.busy = Some("在扫附近的网络…".into());
+                (v.wifi_req)(WifiReq::Scan);
+            }
+        }
+        Act::WifiPick(ssid) => {
+            v.entry = Some(Entry::wifi(&ssid));
+            v.note.clear();
         }
         Act::Open { app, ref_ } => {
             // app 给这个 ref 交过页：开页，不开卡（ADR 0009）。
@@ -310,7 +351,23 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::EntryDone => {
             let Some(e) = v.entry.clone() else { return };
-            let EntryWhat::Backend { name } = &e.what;
+            let name = match &e.what {
+                EntryWhat::Backend { name } => name,
+                EntryWhat::Wifi { ssid } => {
+                    // 口令原样用：前后的空格也算。
+                    let psk = e.fields.first().map(|f| f.value.clone()).unwrap_or_default();
+                    if !(8..=63).contains(&psk.len()) {
+                        v.note = format!("口令要 8 到 63 个字符，现在是 {} 个。", psk.chars().count());
+                        return;
+                    }
+                    v.entry = None;
+                    v.note.clear();
+                    v.wifi.busy = Some(format!("在连 {ssid}…"));
+                    v.wifi.note.clear();
+                    (v.wifi_req)(WifiReq::Join { ssid: ssid.clone(), psk });
+                    return;
+                }
+            };
             let edit = qcore::model::BackendEdit {
                 name: name.clone().unwrap_or_else(|| e.value("名字")),
                 backend: e.kind.clone(),
@@ -871,7 +928,7 @@ fn pairing_offline() -> El {
     El::col(vec![
         El::text("用手机连上它", TextStyle::new(FS_H1, ink()).bold().leading(1.2)),
         El::Space(0.0, 18.0),
-        El::text("它还没联网，手机找不到它。先给它插上网线；联上网以后，这里会出现手机要打开的网址和口令。", TextStyle::new(FS_BODY, ink2())),
+        El::text("它还没联网，手机找不到它。先点上面的「没有网络」连 Wi‑Fi；联上网以后，这里会出现手机要打开的网址和口令。", TextStyle::new(FS_BODY, ink2())),
     ])
 }
 
@@ -904,7 +961,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push(if v.first_boot { "没有网络，联网后用手机配对".into() } else { "没有网络".into() });
         } else {
-            content.push(banner(accent(), "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
+            content.push(banner(accent(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1820,6 +1877,16 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
     let rows = vec![
         nav_row(b.id(Act::Page(Page::System)), Glyph::Chip, "系统", Some(if v.muted { format!("{system} · 静音") } else { system })),
         nav_row(
+            b.id(Act::Page(Page::Wifi)),
+            Glyph::Wifi,
+            "Wi‑Fi",
+            Some(match &v.wifi.current {
+                Some((ssid, _)) => format!("连着 {ssid}"),
+                None if v.offline => "没有网络".into(),
+                None => "没连 Wi‑Fi".into(),
+            }),
+        ),
+        nav_row(
             b.id(Act::Page(Page::Model)),
             Glyph::Cloud,
             "模型",
@@ -1861,6 +1928,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Index | Page::Apps => ("app", vec![]),
         Page::Screen => ("屏幕", screen_rows(v, b, d)),
+        Page::Wifi => ("Wi‑Fi", wifi_rows(v, b)),
         Page::Model => ("模型", model_rows(b, d)),
         Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
@@ -1991,9 +2059,11 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
             Page::Memory => format!("记住的 · {} 条", total),
             Page::Apps => format!("装着的 · {} 个", total),
             Page::Screen => "家怎么摆".to_string(),
+            Page::Wifi => format!("附近 · {} 个", v.wifi.nearby.len()),
             _ => String::new(),
         };
-        vec![section(&label, None, shown)]
+        let right = (v.page == Page::Wifi).then(|| button_s(b.id(Act::WifiScan), "再扫"));
+        vec![section(&label, right, shown)]
     };
     let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
     right_column(head, Some(status), shown, landscape)
@@ -2043,6 +2113,46 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     rows
 }
 
+/// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连」输口令。
+fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
+    let w = &v.wifi;
+    let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2).lines(1));
+    let mut rows = Vec::new();
+    if let Some(busy) = &w.busy {
+        rows.push(plain_row(busy));
+    } else if !w.note.is_empty() {
+        rows.push(El::text(w.note.clone(), TextStyle::new(FS_BODY, accent()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
+    }
+    if let Some((ssid, ip)) = &w.current {
+        if !w.nearby.iter().any(|n| &n.ssid == ssid) {
+            rows.push(icon_row(Glyph::Wifi, title(ssid), Some(meta(ip.clone())), vec![tag("连着", green())]));
+        }
+    }
+    for n in &w.nearby {
+        let strength = match n.signal_dbm {
+            s if s >= -60 => "信号强",
+            s if s >= -72 => "信号中",
+            _ => "信号弱",
+        };
+        let here = w.current.as_ref().filter(|(s, _)| *s == n.ssid);
+        let line = match here {
+            Some((_, ip)) => format!("{strength} · {ip}"),
+            None if n.wpa2 => format!("{strength} · {} dBm", n.signal_dbm),
+            None => format!("{strength} · 不是 WPA2，连不了"),
+        };
+        let right = match here {
+            Some(_) => vec![tag("连着", green())],
+            None if n.wpa2 && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), "连")],
+            None => vec![],
+        };
+        rows.push(icon_row(if n.wpa2 { Glyph::Lock } else { Glyph::Wifi }, title(&n.ssid), Some(meta(line)), right));
+    }
+    if rows.is_empty() {
+        rows.push(plain_row("附近没有扫到网络。点「再扫」。"));
+    }
+    rows
+}
+
 /// 设置「模型」：后端、角色各走哪个、今天谁用了多少。增删改在控制台，这里只看。
 fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
     let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2));
@@ -2087,16 +2197,18 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
 
 /// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
 fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
-    let kinds = ["anthropic", "openai", "mock"];
+    // 后端才选种类；Wi‑Fi 只有口令。
+    let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "mock"] } else { &[] };
     let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
     let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
+    let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };
     let mut col = vec![
         El::text(e.crumb.clone(), TextStyle::new(FS_SMALL, ink2()).tracking(0.35).leading(1.0)),
         El::Space(0.0, 14.0),
         El::row(vec![
             h1(e.title.clone()),
             El::Space(28.0, 0.0),
-            segmented(&ids, selected),
+            kind_picker,
             El::fill(),
             button(b.id(Act::EntryCancel), "取消"),
             El::Space(14.0, 0.0),
@@ -2132,6 +2244,7 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
             Some("key") => "只存在设备上，不进账本，不进日志。改的时候不填就不动。".into(),
             Some("地址") => "OpenAI 兼容的地址带 /v1。不填用这种后端的默认。".into(),
             Some("名字") => "英文字母和数字。".into(),
+            Some("口令") => "8 到 63 个字符。只存在设备上，不进账本，不进日志。".into(),
             _ => String::new(),
         }
     };
@@ -2701,6 +2814,28 @@ mod tests {
         v.entry = Some(e);
         cases.push(("entry-portrait", v.clone()));
         v.entry = None;
+        // Wi‑Fi：连着一个，附近四个，有一个不是 WPA2。
+        let net = |ssid: &str, signal_dbm: i32, wpa2: bool| crate::WifiNet { ssid: ssid.into(), signal_dbm, wpa2 };
+        v.page = Page::Wifi;
+        v.wifi = crate::WifiView {
+            current: Some(("ByteTrade".into(), "192.168.1.34".into())),
+            nearby: vec![net("ByteTrade", -47, true), net("SINGTEL-97WD", -52, true), net("ByteTrade Guest", -60, false), net("楼下的网", -81, true)],
+            busy: None,
+            note: String::new(),
+        };
+        cases.push(("settings-wifi", v.clone()));
+        cases.push(("settings-wifi-portrait", v.clone()));
+        let mut vb = v.clone();
+        vb.wifi.busy = Some("在连 SINGTEL-97WD…".into());
+        cases.push(("settings-wifi-busy", vb));
+        let mut e = Entry::wifi("SINGTEL-97WD");
+        e.fields[0].value = "abc12345".into();
+        v.entry = Some(e);
+        cases.push(("entry-wifi", v.clone()));
+        cases.push(("entry-wifi-portrait", v.clone()));
+        v.entry = None;
+        v.wifi = crate::WifiView::default();
+        v.page = Page::Index;
         let mut qp = qui::Qui::new(800, 1280, &fonts());
         for (name, v) in cases {
             let landscape = !name.ends_with("portrait");
@@ -2719,5 +2854,36 @@ mod tests {
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn wifi_page_scans_and_joins() {
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<WifiReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        let g = got.clone();
+        v.wifi_req = Arc::new(move |r| g.lock().unwrap().push(r));
+        let bus = Bus::new();
+        // 点「没有网络」：去 Wi‑Fi 页，扫一遍；扫着的时候再点「再扫」不重复扫。
+        v.offline = true;
+        act(&mut v, Act::WifiOpen, &bus, None);
+        act(&mut v, Act::WifiScan, &bus, None);
+        assert_eq!((v.tab, v.page), (Tab::Settings, Page::Wifi));
+        assert_eq!(*got.lock().unwrap(), vec![WifiReq::Scan]);
+        v.wifi.busy = None;
+        // 点一个网络，口令太短：不连，说为什么。
+        act(&mut v, Act::WifiPick("ByteTrade".into()), &bus, None);
+        for c in "abc 123".chars() {
+            act(&mut v, Act::Type(if c == ' ' { Key::Space } else { Key::Char(c) }), &bus, None);
+        }
+        act(&mut v, Act::EntryDone, &bus, None);
+        assert!(v.note.contains("8 到 63"), "{}", v.note);
+        assert_eq!(got.lock().unwrap().len(), 1);
+        // 够长了，按键盘的「完成」：口令原样交出去（空格也算），表收起，页上说在连。
+        act(&mut v, Act::Type(Key::Char('4')), &bus, None);
+        act(&mut v, Act::Type(Key::Done), &bus, None);
+        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
+        assert!(v.entry.is_none());
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
     }
 }

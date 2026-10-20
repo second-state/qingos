@@ -78,6 +78,28 @@ pub struct WifiCfg {
     pub psk: String,
 }
 
+/// 附近的一个 Wi‑Fi（同名的几个热点算一个）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Network {
+    pub ssid: String,
+    pub signal_dbm: i32,
+    /// 是 WPA2‑PSK（CCMP）。别的（开放的、WPA3、企业认证）我们连不了。
+    pub wpa2: bool,
+}
+
+/// 扫一遍附近的 Wi‑Fi，信号强的在前。没有无线网卡就报错。
+#[cfg(target_os = "linux")]
+pub async fn scan_wifi(timeout: Duration) -> Result<Vec<Network>> {
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    ifconfig::up(&wl)?;
+    tokio::task::spawn_blocking(move || wifi::scan(&wl, timeout)).await?
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
+    Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+}
+
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
 #[cfg(not(target_os = "linux"))]
 pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
@@ -85,7 +107,7 @@ pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetI
 }
 
 /// 把网卡配好：给了 Wi‑Fi 就先连热点（纯 Rust 的 WPA2 握手），再 DHCP；没给或者没无线网卡就用第一块有线的。
-/// 整个过程最多等 `timeout`。
+/// 整个过程最多等 `timeout`。开机调一次；屏上换 Wi‑Fi 时再调。
 #[cfg(target_os = "linux")]
 pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
     ifconfig::up("lo").ok();
@@ -102,6 +124,8 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
     let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
+            // 屏上换网络时 bring_up 会再来一次：先断开现在连着的。
+            wifi::disconnect(&wl)?;
             let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
             // 连热点是同步的 socket 活，别占住 tokio 的线程。
             let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout)).await??;

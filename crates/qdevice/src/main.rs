@@ -168,6 +168,19 @@ async fn main() -> Result<()> {
             Err(e) => println!("{DIM}{prog} 起不来：{e}{RESET}"),
         }
     }
+    // 记忆先开（在联网之前：屏上连过的 Wi‑Fi 存在这里）：控制台里改过的设置（选了哪个模型、能力的设置项）叠在配置上——
+    // 能力进程的环境变量就从这里来，所以得在起它们之前。
+    boot("状态盘", false);
+    let store = Arc::new(Store::open(&cfg.storage.path)?);
+    boot("状态盘", true);
+    qconsole::overlay_settings(&mut cfg, &store);
+    // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
+    if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
+        if !ssid.trim().is_empty() {
+            cfg.net.wifi_ssid = ssid;
+        }
+    }
+
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
     if cfg.net.dhcp {
@@ -180,35 +193,20 @@ async fn main() -> Result<()> {
             }
             None => None,
         };
+        let wifi_ssid = wifi.as_ref().map(|w| w.ssid.clone());
         match qnet::bring_up(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
             Ok(info) => {
                 println!("{DIM}联网：{info}{RESET}");
                 boot("联网", true);
-                // 设备没有电池供电的时钟：联上网先对时，之后每小时一次。
-                if !cfg.net.ntp.is_empty() {
-                    let servers = cfg.net.ntp.clone();
-                    tokio::spawn(async move {
-                        loop {
-                            match qnet::sntp::sync(&servers, Duration::from_secs(5)).await {
-                                Ok(t) => println!(
-                                    "{DIM}时间：{}，本机差 {:+.3} 秒{}{RESET}",
-                                    t.server,
-                                    t.offset_secs,
-                                    if t.clock_set { "，已拨准" } else { "，时钟没拨（不是 root）" }
-                                ),
-                                Err(e) => println!("{DIM}对时失败：{e}{RESET}"),
-                            }
-                            tokio::time::sleep(Duration::from_secs(3600)).await;
-                        }
-                    });
-                }
-                // 局域网里叫得出名字：http://qing.local/
-                if !cfg.net.mdns.trim().is_empty() {
-                    match qnet::mdns::start(cfg.net.mdns.trim(), info.ip) {
-                        Ok(()) => println!("{DIM}局域网名字：{}.local{RESET}", cfg.net.mdns.trim()),
-                        Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
+                #[cfg(feature = "screen")]
+                if let (Some(f), Some(ssid)) = (&face, wifi_ssid) {
+                    // 配了 Wi‑Fi 也可能走的有线（没有无线网卡）：看联上的那块是不是无线的。
+                    if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
+                        let ip = info.ip.to_string();
+                        f.wifi_handle().update(|w| w.current = Some((ssid, ip)));
                     }
                 }
+                after_online(&cfg.net, info.ip);
             }
             Err(e) => {
                 println!("{DIM}没联上网：{e}（先离线跑）{RESET}");
@@ -216,29 +214,17 @@ async fn main() -> Result<()> {
                 #[cfg(feature = "screen")]
                 if let Some(f) = &face {
                     f.offline(true);
+                    let why = format!("开机没连上：{e:#}");
+                    f.wifi_handle().update(|w| w.note = why);
                 }
                 // 链路本地地址也值得报个名字：网线直连电脑也能开 http://qing.local/
                 if let Some(info) = qnet::current() {
-                    if !cfg.net.mdns.trim().is_empty()
-                        && qnet::mdns::start(cfg.net.mdns.trim(), info.ip).is_ok()
-                    {
-                        println!(
-                            "{DIM}局域网名字：{}.local → {}{RESET}",
-                            cfg.net.mdns.trim(),
-                            info.ip
-                        );
-                    }
+                    start_mdns(&cfg.net, info.ip);
                 }
             }
         }
     }
 
-    // 记忆先开：控制台里改过的设置（选了哪个模型、能力的设置项）叠在配置上——
-    // 能力进程的环境变量就从这里来，所以得在起它们之前。
-    boot("状态盘", false);
-    let store = Arc::new(Store::open(&cfg.storage.path)?);
-    boot("状态盘", true);
-    qconsole::overlay_settings(&mut cfg, &store);
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
         cfg.console.code = qconsole::random_code();
@@ -354,6 +340,22 @@ async fn main() -> Result<()> {
             },
             model: Some(model.clone()),
             agents: cfg.agents.clone(),
+            wifi: {
+                let h = f.wifi_handle();
+                let rt = tokio::runtime::Handle::current();
+                let net = cfg.net.clone();
+                let store = store.clone();
+                let console = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
+                // 一次只做一件：连着的时候点了「再扫」，等连完再扫。
+                let one = Arc::new(tokio::sync::Mutex::new(()));
+                Arc::new(move |req: qscreen::WifiReq| {
+                    let (h, net, store, console, one) = (h.clone(), net.clone(), store.clone(), console.clone(), one.clone());
+                    rt.spawn(async move {
+                        let _one = one.lock().await;
+                        wifi_request(req, &h, &net, &store, console).await;
+                    });
+                })
+            },
         });
     }
 
@@ -487,11 +489,126 @@ fn banner(
 
 /// 控制台该用什么地址打开：监听在 0.0.0.0 的话换成设备自己的 IP；80 端口不写。
 fn console_addr(c: &qconsole::Console) -> String {
-    let shown = match (c.addr.strip_prefix("0.0.0.0:"), qnet::current()) {
+    shown_addr(&c.addr)
+}
+
+/// 控制台听在 0.0.0.0 上：给人看的地址换成现在联着的 IP。
+fn shown_addr(addr: &str) -> String {
+    let shown = match (addr.strip_prefix("0.0.0.0:"), qnet::current()) {
         (Some(port), Some(info)) => format!("{}:{port}", info.ip),
-        _ => c.addr.clone(),
+        _ => addr.to_string(),
     };
     shown.trim_end_matches(":80").to_string()
+}
+
+/// 联上网之后：对时（之后每小时一次）、局域网里报名字。开机和屏上连 Wi‑Fi 都走这里，各只起一次。
+fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
+    static CLOCK: std::sync::Once = std::sync::Once::new();
+    // 设备没有电池供电的时钟：联上网先对时。
+    if !net.ntp.is_empty() {
+        let servers = net.ntp.clone();
+        CLOCK.call_once(|| {
+            tokio::spawn(async move {
+                loop {
+                    match qnet::sntp::sync(&servers, Duration::from_secs(5)).await {
+                        Ok(t) => println!(
+                            "{DIM}时间：{}，本机差 {:+.3} 秒{}{RESET}",
+                            t.server,
+                            t.offset_secs,
+                            if t.clock_set { "，已拨准" } else { "，时钟没拨（不是 root）" }
+                        ),
+                        Err(e) => println!("{DIM}对时失败：{e}{RESET}"),
+                    }
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                }
+            });
+        });
+    }
+    start_mdns(net, ip);
+}
+
+/// 局域网里叫得出名字：http://qing.local/。只起一次；地址变了，它回答现在的地址。
+fn start_mdns(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
+    static MDNS: std::sync::Once = std::sync::Once::new();
+    let name = net.mdns.trim().to_string();
+    if !name.is_empty() {
+        MDNS.call_once(|| match qnet::mdns::start(&name, ip) {
+            Ok(()) => println!("{DIM}局域网名字：{name}.local → {ip}{RESET}"),
+            Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
+        });
+    }
+}
+
+/// 屏上「Wi‑Fi」页要做的事：扫，或者连一个。结果写回屏上。口令不打印。
+#[cfg(feature = "screen")]
+async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<(String, String)>) {
+    match req {
+        qscreen::WifiReq::Scan => match qnet::scan_wifi(Duration::from_secs(10)).await {
+            Ok(list) => h.update(|w| {
+                w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, wpa2: n.wpa2 }).collect();
+                w.busy = None;
+                w.note.clear();
+            }),
+            Err(e) => h.update(|w| {
+                w.busy = None;
+                w.note = format!("扫不了：{e:#}");
+            }),
+        },
+        qscreen::WifiReq::Join { ssid, psk } => {
+            // 连不上时回到原来那个：设置里存的，或者开机配的。
+            let mut before = net.clone();
+            if let Ok(Some(s)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
+                before.wifi_ssid = s;
+            }
+            let before = before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p }));
+            let timeout = Duration::from_secs(net.timeout_secs.max(20));
+            println!("{DIM}屏上连 Wi‑Fi「{ssid}」{RESET}");
+            match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.clone(), psk: psk.clone() })).await {
+                Ok(info) => {
+                    println!("{DIM}联网：{info}{RESET}");
+                    // 连上了才存：口令写文件（只有 root 能读），名字进设置。下次开机连它。
+                    let saved = qcore::model::write_key(&net.wifi_psk_file, &psk).and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &ssid));
+                    let ip = info.ip.to_string();
+                    h.update(|w| {
+                        w.busy = None;
+                        w.current = Some((ssid.clone(), ip));
+                        w.note = match saved {
+                            Ok(()) => format!("连上 {ssid} 了。下次开机也连它。"),
+                            Err(e) => format!("连上 {ssid} 了，可是没存住：{e:#}"),
+                        };
+                    });
+                    h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));
+                    after_online(net, info.ip);
+                }
+                Err(e) => {
+                    println!("{DIM}屏上连「{ssid}」没成：{e:#}{RESET}");
+                    let mut why = format!("连不上 {ssid}：{e:#}");
+                    if why.contains("握手") {
+                        why.push_str("。口令对吗？");
+                    }
+                    let back = match before.filter(|b| b.ssid != ssid) {
+                        Some(b) => {
+                            let old = b.ssid.clone();
+                            qnet::bring_up(timeout, Some(b)).await.ok().map(|i| (old, i))
+                        }
+                        None => None,
+                    };
+                    match &back {
+                        Some((old, i)) => {
+                            why.push_str(&format!(" 回到 {old} 了。"));
+                            println!("{DIM}回到「{old}」：{i}{RESET}");
+                        }
+                        None => h.offline(),
+                    }
+                    h.update(|w| {
+                        w.busy = None;
+                        w.note = why;
+                        w.current = back.map(|(s, i)| (s, i.ip.to_string()));
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// 一行输入。返回 false 表示退出。

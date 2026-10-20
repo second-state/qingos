@@ -32,7 +32,9 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
                 let Some(id) = asks_for(pkt, &fqdn) else {
                     continue;
                 };
-                let reply = build_answer(id, &labels, ip);
+                // 屏上换了 Wi‑Fi 地址会变：回现在的地址。
+                let now = crate::current().map(|i| i.ip).unwrap_or(ip);
+                let reply = build_answer(id, &labels, now);
                 // 老式单播查询（源端口不是 5353）要单播回；别的回组播。
                 let dst: SocketAddr = if from.port() != MDNS_PORT {
                     from

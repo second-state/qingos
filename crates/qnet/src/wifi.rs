@@ -50,6 +50,47 @@ pub struct Link {
     pub signal_dbm: i32,
 }
 
+/// 扫一遍附近的网络（不限名字）。同名的几个热点只留信号最强的，信号强的在前；藏起来没名字的不要。
+pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
+    let deadline = Instant::now() + timeout;
+    let idx = ifindex(ifname)?;
+    let mut s = nl::Nl80211::open()?;
+    // 网卡正忙（刚起来、正在连）时扫描起不来：等一下再试。
+    while let Err(e) = s.trigger_scan(idx, "") {
+        if Instant::now() + Duration::from_secs(2) >= deadline {
+            return Err(e);
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
+    // 被打断（回 false）也照样读：内核留着上一次的结果。
+    s.wait_scan_done(idx, deadline)?;
+    Ok(networks(s.scan_results(idx)?))
+}
+
+/// 扫描结果 → 给人看的网络列表。
+pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
+    let mut out: Vec<crate::Network> = Vec::new();
+    for b in found.into_iter().filter(|b| !b.ssid.is_empty()) {
+        let dbm = b.signal_mbm / 100;
+        match out.iter_mut().find(|n| n.ssid == b.ssid) {
+            Some(n) if n.signal_dbm >= dbm => {}
+            Some(n) => *n = crate::Network { ssid: b.ssid, signal_dbm: dbm, wpa2: b.rsn_ccmp_psk },
+            None => out.push(crate::Network { ssid: b.ssid, signal_dbm: dbm, wpa2: b.rsn_ccmp_psk }),
+        }
+    }
+    out.sort_by(|a, b| b.signal_dbm.cmp(&a.signal_dbm));
+    out
+}
+
+/// 断开现在连着的热点。本来就没连也算成功。
+pub fn disconnect(ifname: &str) -> Result<()> {
+    let mut s = nl::Nl80211::open()?;
+    match s.disconnect(ifindex(ifname)?) {
+        Err(e) if format!("{e:#}").contains("not connected") || format!("{e:#}").contains("os error 107") => Ok(()),
+        r => r,
+    }
+}
+
 /// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
@@ -454,6 +495,13 @@ pub mod nl {
                 out.push(Bss { bssid, freq, signal_mbm, ssid, rsn_ccmp_psk: rsn.map(rsn_is_ccmp_psk).unwrap_or(false) });
             }
             Ok(out)
+        }
+
+        pub fn disconnect(&mut self, idx: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_DISCONNECT);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).context("断不开")?;
+            Ok(())
         }
 
         pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {

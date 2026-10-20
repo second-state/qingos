@@ -23,7 +23,7 @@ path = "/var/qing/qing.db"            # 状态盘（卷标 qing-state 的 ext4�
 dhcp = true                           # USB 有线网卡（AX88179 / RTL8152 / CDC），或者下面的 Wi‑Fi
 # wifi_ssid = "家里的热点"             # 写了就先连它（WPA2‑PSK，纯 Rust 的握手）。口令不进这个文件：
 # wifi_psk_file = "/var/qing/wifi.key" # 一行口令，放状态盘；或者环境变量 QING_WIFI_PSK
-timeout_secs = 20
+timeout_secs = 40                     # 板子上先要等 modem 起来（5–10 秒）才有无线网卡
 mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台，不用找 IP
 ntp = ["pool.ntp.org"]  # 联网之后对时，之后每小时一次；设备没有电池供电的时钟
 

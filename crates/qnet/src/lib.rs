@@ -5,6 +5,7 @@
 //! - [`dns`]：最小的 DNS 解析，查 A 记录
 //! - [`sntp`]：时间同步，联网之后把系统时钟拨准
 //! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
+//! - [`modem`]：UNO Q 的 Wi‑Fi 跑在 modem 上，modem 要的两个帮手（rmtfs、TFTP）
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
@@ -14,6 +15,7 @@
 #[cfg(target_os = "linux")]
 pub mod dhcp;
 pub mod dns;
+pub mod modem;
 pub mod sntp;
 #[cfg(target_os = "linux")]
 pub mod ifconfig;
@@ -88,7 +90,16 @@ pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetI
 pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInfo> {
     ifconfig::up("lo").ok();
     let started = std::time::Instant::now();
-    let ifname = match (wifi, wifi::first_wireless()) {
+    // UNO Q 的无线网卡要等 modem 起来才有：先起 modem 的两个帮手，让 modem 启动，再等网卡出来。
+    let modem = match tokio::task::spawn_blocking(modem::start).await? {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[modem] 起不来：{e:#}");
+            false
+        }
+    };
+    let wireless = if wifi.is_some() && modem { wait_wireless(timeout.min(Duration::from_secs(30))).await } else { wifi::first_wireless() };
+    let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
             let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
@@ -148,6 +159,22 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
     };
     *STATE.write().unwrap() = Some(info.clone());
     Ok(info)
+}
+
+/// 等无线网卡出来（modem 刚启动时还没有）。
+#[cfg(target_os = "linux")]
+async fn wait_wireless(wait: Duration) -> Option<String> {
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        if let Some(w) = wifi::first_wireless() {
+            return Some(w);
+        }
+        if std::time::Instant::now() >= deadline {
+            eprintln!("[wifi] modem 起了，{wait:?} 内没等到无线网卡");
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
 }
 
 /// 给能力进程的环境变量：它们没有我们的内存，用这个找 DNS。

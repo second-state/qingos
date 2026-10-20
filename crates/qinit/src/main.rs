@@ -86,9 +86,7 @@ fn main() {
             }
             Exit::Reboot => {
                 say("运行时说重启。");
-                sync();
-                let _ = nix::mount::umount(ESP_DIR);
-                let _ = nix::mount::umount("/var/qing");
+                unmount_disks();
                 sleep(Duration::from_millis(200));
                 let _ = reboot(RebootMode::RB_AUTOBOOT);
                 poweroff();
@@ -251,9 +249,22 @@ fn loop_mount(image: &Path) -> Result<String, String> {
 /// 状态盘：账本、权限、设置、模型 key 住的地方。一个 ext4 分区，卷标 `qing-state`，挂到 /var/qing。
 /// 没有 udev，卷标自己读：ext4 超级块在 1024 字节处，卷标在超级块的 0x78 偏移、16 字节。
 /// 找不到就留在内存盘里（重启就没，开机会说一声）。
+///
+/// 还没有自己的分区时可以借别人的：启动参数 `qing.state=<卷标>:<目录>`，比如板子上出厂系统还留着时
+/// `qing.state=home:qing-state`，挂上卷标 home 的那个 ext4（不格式化），只用它下面的 qing-state 目录。
 fn mount_state_disk() {
     const LABEL: &str = "qing-state";
+    let borrow = fs::read_to_string("/proc/cmdline").ok().and_then(|c| {
+        c.split_whitespace()
+            .find_map(|kv| kv.strip_prefix("qing.state="))
+            .and_then(|v| v.split_once(':').map(|(l, d)| (l.to_string(), d.to_string())))
+    });
     for _ in 0..80 {
+        if let Some((label, dir)) = &borrow {
+            if borrow_state_dir(label, dir) {
+                return;
+            }
+        }
         for dev in block_devices() {
             if ext4_label(&dev).as_deref() != Some(LABEL) {
                 continue;
@@ -277,6 +288,41 @@ fn mount_state_disk() {
         sleep(Duration::from_millis(50));
     }
     say("没有状态盘（卷标 qing-state 的 ext4），账本在内存里，重启就没");
+}
+
+/// 借来的分区挂在这里，状态盘是它下面一个目录绑到 /var/qing。
+const HOST_DIR: &str = "/run/qing-host";
+
+fn borrow_state_dir(label: &str, dir: &str) -> bool {
+    let Some(dev) = block_devices().into_iter().find(|d| ext4_label(d).as_deref() == Some(label)) else {
+        return false;
+    };
+    let _ = fs::create_dir_all(HOST_DIR);
+    if let Err(e) = mount(Some(dev.as_str()), HOST_DIR, Some("ext4"), MsFlags::MS_NOATIME | MsFlags::MS_NODEV | MsFlags::MS_NOSUID, None::<&str>) {
+        say(&format!("借的分区 {dev}（卷标 {label}）挂不上：{e}"));
+        return false;
+    }
+    let src = Path::new(HOST_DIR).join(dir);
+    let _ = fs::create_dir_all(&src);
+    match mount(Some(src.as_path()), "/var/qing", None::<&str>, MsFlags::MS_BIND, None::<&str>) {
+        Ok(()) => {
+            say(&format!("状态盘借 {dev}（卷标 {label}）的 {dir} 目录，挂到 /var/qing（账本、设置、key 都在这）"));
+            true
+        }
+        Err(e) => {
+            say(&format!("借的目录 {} 绑不上：{e}", src.display()));
+            let _ = nix::mount::umount(HOST_DIR);
+            false
+        }
+    }
+}
+
+/// 关机、重启前把盘卸干净：借来的分区是别的系统的，别留下没写完的东西。
+fn unmount_disks() {
+    sync();
+    let _ = nix::mount::umount(ESP_DIR);
+    let _ = nix::mount::umount("/var/qing");
+    let _ = nix::mount::umount(HOST_DIR);
 }
 
 /// 出厂带的东西放进状态盘：做镜像时给的模型 key（/etc/qing/model.key）。状态盘上已经有就不动。
@@ -580,7 +626,7 @@ fn wait_for(child: std::process::Child) -> Exit {
 }
 
 fn poweroff() -> ! {
-    sync();
+    unmount_disks();
     sleep(Duration::from_millis(200));
     let _ = reboot(RebootMode::RB_POWER_OFF);
     // 关不掉就停在这里，别让内核 panic。

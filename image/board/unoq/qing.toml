@@ -45,7 +45,7 @@ enabled = true                        # 板子上现在没有 /dev/dri（屏要 
 device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
-# rotate = 90                        # 微雪 8 寸屏是竖的（800×1280），横着用写 90 或 270；哪个对上板看。QCM2290 硬件转不了，这里转
+rotate = 90                          # 微雪 8 寸屏是竖的（800×1280），横着用。2026-10-20 上板看过：90 是正的。QCM2290 硬件转不了，这里转
 # [screen.theme]                     # 主题：几个颜色，"#rrggbb"
 # bg = "#101014"  fg = "#ececec"  dim = "#8a8a92"  accent = "#f5b400"  ok = "#5cc26a"
 

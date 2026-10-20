@@ -888,16 +888,27 @@ fn pairing(url: &str, code: &str) -> El {
 
 fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: bool) -> El {
     let mut content = Vec::new();
+    // 版面占整屏时横条不占版面的地方，缩成顶上那行的一句话；不然版面被挤出屏（2026-10-20 上板看到的）。
+    let full = layout_has_content(v);
+    let mut hints: Vec<String> = Vec::new();
     if v.offline {
-        content.push(banner(accent(), "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
-        content.push(El::Space(0.0, 18.0));
+        if full {
+            hints.push("没有网络".into());
+        } else {
+            content.push(banner(accent(), "没有网络", "先离线跑。本地的事照常；要网的事等网回来。"));
+            content.push(El::Space(0.0, 18.0));
+        }
     }
     if v.no_model {
-        let why = if v.model_note.is_empty() { "没有 key。设置 → 模型里填。".to_string() } else { v.model_note.clone() };
-        content.push(banner(accent(), "模型用不了", &format!("{why} 本地的事照常。")));
-        content.push(El::Space(0.0, 18.0));
+        if full {
+            hints.push("模型用不了".into());
+        } else {
+            let why = if v.model_note.is_empty() { "没有 key。设置 → 模型里填。".to_string() } else { v.model_note.clone() };
+            content.push(banner(accent(), "模型用不了", &format!("{why} 本地的事照常。")));
+            content.push(El::Space(0.0, 18.0));
+        }
     }
-    if v.near_until.is_some() {
+    if v.near_until.is_some() && !full {
         content.push(banner(green(), "有人走近", "按 A 说话。"));
         content.push(El::Space(0.0, 18.0));
     }
@@ -907,8 +918,12 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     if v.first_boot {
         if let Some((url, code)) = &v.pair {
-            content.push(pairing(url, code));
-            content.push(El::Space(0.0, 26.0));
+            if full {
+                hints.insert(0, format!("手机打开 {url} 口令 {code}"));
+            } else {
+                content.push(pairing(url, code));
+                content.push(El::Space(0.0, 26.0));
+            }
         }
     }
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
@@ -975,7 +990,11 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     if laid {
         // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
-        let head = if v.said.is_empty() || front_needs_you {
+        let head = if !v.said.is_empty() && !front_needs_you {
+            El::text(format!("擎 · {}", v.said), TextStyle::new(FS_META, ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+        } else if !hints.is_empty() {
+            El::text(format!("擎 · {} · 长按进设置", hints.join(" · ")), TextStyle::new(FS_META, accent()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+        } else if v.said.is_empty() || front_needs_you {
             El::text("擎 · 家 · 长按进设置", TextStyle::new(FS_TINY, ink3()).tracking(0.35).leading(1.0))
         } else {
             El::text(format!("擎 · {}", v.said), TextStyle::new(FS_META, ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
@@ -2429,6 +2448,24 @@ mod tests {
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
+        }
+        // 板子第一次开机：没联网、还没配对，版面照样占满（配对缩成一行横条），「今天的事情」按钮还在屏里。
+        {
+            let mut vq = vp.clone();
+            vq.layout = Some(m.layouts[0].for_app("family"));
+            vq.offline = true;
+            vq.no_model = false;
+            vq.near_until = None;
+            vq.first_boot = true;
+            vq.pair = Some(("http://169.254.1.1/".into(), "1234".into()));
+            let tree = build(&vq, "10:07", "1 月 1 日 · 周四", &PageData::default(), Form::Desk, 3, true);
+            let hits = q.render(&tree.el, None);
+            let open = tree.actions.iter().find(|(_, a)| matches!(a, Act::Open { .. })).map(|(i, _)| *i).unwrap();
+            let area = hits.iter().find(|h| h.id == open).map(|h| h.area).expect("「今天的事情」画出来了");
+            assert!(area.y + area.h <= 800.0, "按钮在屏里：{area:?}");
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/product-first-boot.png")).unwrap();
             }
         }
         // 点了「今天的事情」：清单弹出来，底下有「回主屏」；再点回主屏。

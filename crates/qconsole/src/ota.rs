@@ -5,12 +5,59 @@
 //! 新系统起来 20 秒没崩，init 把 `+3` 去掉；崩三次，systemd-boot 自己退回老槽。
 //!
 //! 网址下面要有 SHA256SUMS（`sha256sum Image initramfs.cpio.gz ...` 的输出），列到的文件都拿、都校验。
+//! 还要有 SHA256SUMS.sig：清单的 Ed25519 签名（base64）。镜像里放着认哪几把公钥（/etc/qing-ota/*.pub），
+//! 签名对不上就不装。私钥只在出包的人手上（`qing ota keygen`、`qing ota sign`），不进仓库、不进镜像。
 
 use anyhow::{bail, Context, Result};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
 const ESP: &str = "/boot/efi";
+/// 认的升级公钥：每个文件一把（32 字节，base64）。出镜像时放进去：image/ota-keys/，QEMU 的还有一把测试用的。
+pub const KEYS_DIR: &str = "/etc/qing-ota";
+
+/// 读一个目录下的公钥（*.pub）。坏的跳过。
+pub fn load_keys(dir: &Path) -> Vec<Vec<u8>> {
+    let mut keys = Vec::new();
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.extension().is_some_and(|x| x == "pub") {
+            if let Some(k) = std::fs::read_to_string(&p).ok().and_then(|s| qcore::card::base64_decode(s.trim())).filter(|k| k.len() == 32) {
+                keys.push(k);
+            }
+        }
+    }
+    keys
+}
+
+/// 清单的签名对不对：有一把公钥认就算对。
+pub fn verify(sums: &[u8], sig_b64: &str, keys: &[Vec<u8>]) -> Result<()> {
+    use ring::signature::{UnparsedPublicKey, ED25519};
+    if keys.is_empty() {
+        bail!("这台设备没有升级公钥（{KEYS_DIR}），不能在线升级");
+    }
+    let sig = qcore::card::base64_decode(sig_b64.trim()).context("签名不是 base64")?;
+    if keys.iter().any(|k| UnparsedPublicKey::new(&ED25519, k).verify(sums, &sig).is_ok()) {
+        Ok(())
+    } else {
+        bail!("清单的签名不对：不是认的那几把私钥签的，或者清单被改过")
+    }
+}
+
+/// 新的一对钥匙：(私钥 PKCS#8，公钥 32 字节)。
+pub fn keygen() -> Result<(Vec<u8>, Vec<u8>)> {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    let rng = ring::rand::SystemRandom::new();
+    let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).map_err(|_| anyhow::anyhow!("生成不了钥匙"))?;
+    let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).map_err(|_| anyhow::anyhow!("钥匙读不回来"))?;
+    Ok((pkcs8.as_ref().to_vec(), pair.public_key().as_ref().to_vec()))
+}
+
+/// 用私钥（PKCS#8）签一份清单，返回 base64。
+pub fn sign(sums: &[u8], pkcs8: &[u8]) -> Result<String> {
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("私钥读不了（要 PKCS#8 的 Ed25519）"))?;
+    Ok(qcore::card::base64_encode(pair.sign(sums).as_ref()))
+}
 
 pub struct Plan {
     pub slot: String,
@@ -63,6 +110,17 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         .context("SHA256SUMS")?
         .text()
         .await?;
+    let sig = client
+        .get(format!("{url}/SHA256SUMS.sig"))
+        .send()
+        .await
+        .context("取 SHA256SUMS.sig")?
+        .error_for_status()
+        .context("没有签名（SHA256SUMS.sig）：不装")?
+        .text()
+        .await?;
+    verify(sums.as_bytes(), &sig, &load_keys(Path::new(KEYS_DIR)))?;
+    progress("清单的签名对".into());
     let mut files: Vec<(String, String)> = Vec::new();
     for line in sums.lines() {
         let mut it = line.split_whitespace();
@@ -242,8 +300,21 @@ fn nix_sync() {
 }
 
 #[cfg(test)]
-mod factory_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn signature_must_match() {
+        let (sk, pk) = keygen().unwrap();
+        let (_, other) = keygen().unwrap();
+        let sums = b"abc  Image\n";
+        let sig = sign(sums, &sk).unwrap();
+        verify(sums, &sig, &[other.clone(), pk.clone()]).unwrap();
+        assert!(verify(b"abd  Image\n", &sig, &[pk.clone()]).is_err(), "清单改了一个字");
+        assert!(verify(sums, &sig, &[other]).is_err(), "不认的钥匙");
+        assert!(verify(sums, &sig, &[]).unwrap_err().to_string().contains("没有升级公钥"));
+        assert!(verify(sums, "不是base64", &[pk]).is_err());
+    }
 
     #[test]
     fn factory_picks_newest_vendor_entry() {

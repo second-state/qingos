@@ -1342,6 +1342,7 @@ dependencies = [
  "qcore",
  "qmcp",
  "qnet",
+ "ring",
  "serde",
  "serde_json",
  "sha2",

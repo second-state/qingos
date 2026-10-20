@@ -99,12 +99,16 @@ sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data-device.squashfs /mnt/qing-d
 ## 以后怎么更新：擎自己升级
 
 装好之后就不用再进出厂系统了。做好新的包（CI 的 `qing-unoq` 那个 zip 解开，或者 `ARCH=arm64 image/build.sh` 的
-`image/out/unoq/`），在电脑上开个 HTTP 服务，控制台「系统」里填地址点「升级」：
+`image/out/unoq/`），签好名，在电脑上开个 HTTP 服务，控制台「系统」里填地址点「升级」：
 
 ```sh
-cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb > SHA256SUMS
-python3 -m http.server 8000          # 然后控制台里填 http://<电脑的地址>:8000/
+scripts/ota-pack.sh                  # 拷到 image/out/unoq-ota，写 SHA256SUMS，用 ~/.config/qing/ota-signing.key 签
+cd image/out/unoq-ota && python3 -m http.server 8000   # 然后控制台里填 http://<电脑的地址>:8000/
 ```
+
+**升级包要签名**（2026-10-20）：设备只装镜像里带着的公钥（`image/ota-keys/*.pub`，装在 /etc/qing-ota）认的包。
+SHA256SUMS.sig 没有、对不上，就不装。私钥只在出包的电脑上：`cargo run -p qdevice -- ota keygen <私钥> image/ota-keys/<名字>.pub`
+生成，`qing ota sign <目录> <私钥>` 签。私钥丢了，带旧公钥的设备只能回出厂系统重装。
 
 清单里列上 `qing-data.squashfs` 的话，模型和字体也一起更新（它写到状态分区，不占启动分区）。
 

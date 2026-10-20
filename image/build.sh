@@ -64,6 +64,14 @@ for a in $APPS; do
 done
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
+# 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。
+# QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。
+mkdir -p "$ROOT/etc/qing-ota"
+cp image/ota-keys/*.pub "$ROOT/etc/qing-ota/" 2>/dev/null || true
+if [ "${ARCH:-}" != arm64 ]; then
+  [ -f image/out/ota-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/ota-test.pem
+  openssl pkey -in image/out/ota-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-ota/qemu-test.pub"
+fi
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then
   mkdir -p "$ROOT/etc/qing"
@@ -128,6 +136,8 @@ if [ "${ARCH:-}" != arm64 ]; then
   mkdir -p "$OUT/ota"
   cp "$OUT/vmlinuz" "$OUT/ota/Image"; cp "$OUT/initramfs.cpio.gz" "$OUT/ota/"
   ( cd "$OUT/ota" && sha256sum Image initramfs.cpio.gz > SHA256SUMS )
+  # 签名：和 `qing ota sign` 出的一样（Ed25519，base64）。
+  openssl pkeyutl -sign -inkey image/out/ota-test.pem -rawin -in "$OUT/ota/SHA256SUMS" | base64 -w0 > "$OUT/ota/SHA256SUMS.sig"
 fi
 
 echo "== 产物"

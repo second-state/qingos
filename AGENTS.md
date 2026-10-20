@@ -182,7 +182,10 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 10-20 夜里：有屏的设备第一次开机不靠手机（家上不画配对，没网、没模型的横条点了去设置那一页）；换 Wi‑Fi 的逻辑挪到 qdevice/wifi.rs。
 **硬件看门狗**：qinit 一开机就喂 /dev/watchdog0（板子上 qcom_wdt，QEMU 里 i6300esb），30 秒没喂硬件重启；内核卡死、qinit 没了靠它。
 运行时卡死（没崩、不动）还不归它管。`image/watchdog-test.sh` 在 QEMU 里停喂验过真重启；板子上 `qing.watchdog_stop=<秒>` 同样能验。
-做嵌入式操作系统还缺的（10-20 排的）：Wi‑Fi 掉线重连（先拔路由器复现）、升级包签名、断电测试（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
+**升级包签名**：SHA256SUMS.sig 是清单的 Ed25519 签名，设备只认 /etc/qing-ota 里的公钥（image/ota-keys/，dragon.pub 是真的；
+私钥在 dragon 的 Mac 上 ~/.config/qing/ota-signing.key）。QEMU 的镜像多一把测试钥匙（image/out/ota-test.pem），smoke 验了改过的清单被拒。
+出板子的包：`scripts/ota-pack.sh`。
+做嵌入式操作系统还缺的（10-20 排的）：Wi‑Fi 掉线重连（先拔路由器复现）、断电测试（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
 下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 

@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# 出板子的升级包：内核、initramfs、设备树拷到一个目录，写 SHA256SUMS，用私钥签（SHA256SUMS.sig）。
+# 这个目录放到设备够得着的网址下面，控制台「升级」填那个网址。设备只装镜像里带着的公钥（image/ota-keys/）认的包。
+#
+#   scripts/ota-pack.sh [输出目录]        # 默认 image/out/unoq-ota；要先 ARCH=arm64 image/docker/build.sh
+#   QING_OTA_KEY=<私钥文件>              # 默认 ~/.config/qing/ota-signing.key（qing ota keygen 生成的）
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SRC=image/out/unoq
+OUT=${1:-image/out/unoq-ota}
+KEY=${QING_OTA_KEY:-$HOME/.config/qing/ota-signing.key}
+[ -f "$KEY" ] || { echo "没有私钥 $KEY（cargo run -p qdevice -- ota keygen $KEY image/ota-keys/<名字>.pub）" >&2; exit 1; }
+rm -rf "$OUT"; mkdir -p "$OUT"
+cp "$SRC/Image" "$SRC/initramfs.cpio.gz" "$SRC"/*.dtb "$OUT/"
+( cd "$OUT" && shasum -a 256 Image initramfs.cpio.gz ./*.dtb | sed 's| \./| |' > SHA256SUMS )
+cargo run -q -p qdevice -- ota sign "$OUT" "$KEY"
+ls -lh "$OUT"

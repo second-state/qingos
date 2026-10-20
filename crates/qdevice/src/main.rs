@@ -13,6 +13,7 @@ use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
 mod appcmd;
+mod otacmd;
 mod shell;
 // 没屏的设备现在还没有换网的入口（以后是热点配网页）。
 #[cfg_attr(not(feature = "screen"), allow(dead_code))]
@@ -64,6 +65,10 @@ async fn main() -> Result<()> {
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("app") {
         return appcmd::run(&argv[2..]).await;
+    }
+    // `qing ota keygen/sign`：出升级包的工具。
+    if argv.get(1).map(String::as_str) == Some("ota") {
+        return otacmd::run(&argv[2..]);
     }
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;

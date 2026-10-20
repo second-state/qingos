@@ -117,6 +117,7 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" "$CON/api/model/usage"; echo
     # 升级：从假外网拿包写进槽 b（有启动分区替身的时候）
     if [ -n "${QING_ESP:-}" ]; then
+      curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota-tamper"}' "$CON/api/ota"; echo   # 清单被改过：不装
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
     fi
     curl -s -H "X-Qing-Code: $code" "$CON/api/syslog" | head -c 30000; echo
@@ -275,8 +276,11 @@ if [ -n "${QING_ESP:-}" ]; then
 echo "== 启动分区：这次启动算成功 + 升级写进另一个槽"
 expect "启动分区 /dev/vdc 挂到 /boot/efi"
 expect "这次启动算成功了：qing-a+2-1.conf → qing-a.conf"
+expect_con "清单的签名不对"
 expect_con "升级写好了：2 个文件进了槽 b"
-  if mdir -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -q "qing-b+3.conf" \
+  if ! command -v mdir >/dev/null; then
+    echo "  跳过 启动分区里面没看（没有 mtools：brew install mtools）"
+  elif mdir -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -q "qing-b+3.conf" \
      && mdir -i "$QING_ESP" ::/qing/b 2>/dev/null | grep -qi "initramfs" \
      && mtype -i "$QING_ESP" ::/loader/loader.conf 2>/dev/null | grep -q "default qing-b\*"; then
     echo "  ok   启动分区上有了 qing-b+3.conf、/qing/b/ 和 default qing-b*"

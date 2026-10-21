@@ -126,3 +126,65 @@ async fn mock_is_local_and_free() {
     .await
     .unwrap();
 }
+
+/// 调不通的后端：云断了。
+struct Down;
+
+#[async_trait]
+impl Model for Down {
+    fn name(&self) -> String {
+        "down".into()
+    }
+    async fn complete(&self, _: &[Message], _: &[ToolSpec]) -> anyhow::Result<ModelReply> {
+        anyhow::bail!("连不上")
+    }
+}
+
+fn chained(roles: &str) -> Config {
+    let mut cfg: Config = toml::from_str(&format!(
+        "[model]\nbackend = \"openai\"\nbase_url = \"https://api.example.com/v1\"\n\
+         [[model.backends]]\nname = \"home\"\nbackend = \"mock\"\n\
+         [model.roles]\n{roles}\n"
+    ))
+    .unwrap();
+    cfg.storage.path = ":memory:".into();
+    cfg
+}
+
+/// chat = ["main", "home"]：main 断了换 home，账本记的是 home。
+#[tokio::test]
+async fn falls_back_along_the_chain() {
+    let store = Arc::new(Store::open(":memory:").unwrap());
+    let svc = ModelService::new(&chained("chat = [\"main\", \"home\"]"), Arc::new(Down), Some(store.clone()));
+    assert_eq!(svc.roles()["chat"], "main → home");
+    let msgs = vec![Message::User("你好".into())];
+    svc.complete(ModelRequest { principal: "user:x", role: Role::Chat, messages: &msgs, tools: &[], local_only: false })
+        .await
+        .unwrap();
+    let usage = store.model_usage_today().unwrap();
+    assert_eq!(usage[0].1, "home");
+}
+
+/// 只绑了 main，main 断了就报错，不去用没绑的 home。
+#[tokio::test]
+async fn does_not_use_a_backend_the_role_did_not_name() {
+    let svc = ModelService::new(&chained("chat = \"main\""), Arc::new(Down), None);
+    let msgs = vec![Message::User("你好".into())];
+    let e = svc
+        .complete(ModelRequest { principal: "user:x", role: Role::Chat, messages: &msgs, tools: &[], local_only: false })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("连不上"), "{e}");
+}
+
+/// 名字写错了：报错，不悄悄换成第一个后端（原来会换到云上的 main）。
+#[tokio::test]
+async fn a_misnamed_backend_is_an_error() {
+    let svc = ModelService::new(&chained("judge = \"hoem\""), Arc::new(qcore::model::mock::MockModel), None);
+    let msgs = vec![Message::User("你好".into())];
+    let e = svc
+        .complete(ModelRequest { principal: "user:x", role: Role::Judge, messages: &msgs, tools: &[], local_only: false })
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("hoem"), "{e}");
+}

@@ -424,8 +424,28 @@ pub struct ModelCfg {
     /// 更多后端（docs/MODEL.md）：上面那个叫 `main`，这些各有名字。
     pub backends: Vec<BackendCfg>,
     /// 角色 → 后端名：chat / judge / vision / embed。没写的都是 main。
-    pub roles: std::collections::BTreeMap<String, String>,
+    /// 可以写一串：`chat = ["main", "home"]`，前一个调不通换下一个。
+    pub roles: std::collections::BTreeMap<String, Chain>,
     pub budget: BudgetCfg,
+}
+
+/// 一个角色用的后端，按顺序试。配置里写一个名字或者一串都行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for Chain {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+        Ok(Chain(match OneOrMany::deserialize(d)? {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        }))
+    }
 }
 
 /// 一个额外的模型后端。

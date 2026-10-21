@@ -158,7 +158,8 @@ pub trait Model: Send + Sync {
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
 pub struct ModelService {
     backends: std::sync::RwLock<Vec<(BackendInfo, Arc<dyn Model>)>>,
-    roles: std::sync::RwLock<std::collections::BTreeMap<String, String>>,
+    /// 角色 → 按顺序试的后端名。
+    roles: std::sync::RwLock<std::collections::BTreeMap<String, Vec<String>>>,
     budget: u64,
     agent_budgets: std::collections::BTreeMap<String, u64>,
     /// 出门前要替掉的值（设置项里标了 secret 的）。
@@ -194,7 +195,15 @@ impl ModelService {
                 Err(e) => eprintln!("[model] 后端 {} 起不来：{e}", b.name),
             }
         }
-        let roles = cfg.model.roles.clone();
+        let roles: std::collections::BTreeMap<String, Vec<String>> =
+            cfg.model.roles.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        for (role, chain) in &roles {
+            for n in chain {
+                if !backends.iter().any(|(i, _)| i.name == *n) {
+                    eprintln!("[model] 角色 {role} 绑的后端 {n} 没有：不会用它，也不会换成别的");
+                }
+            }
+        }
         let agent_budgets = cfg
             .agents
             .iter()
@@ -305,8 +314,9 @@ impl ModelService {
         {
             let mut r = self.roles.write().unwrap();
             for v in r.values_mut() {
-                if v == name {
-                    *v = "main".into();
+                v.retain(|n| n != name);
+                if v.is_empty() {
+                    v.push("main".into());
                 }
             }
         }
@@ -347,6 +357,7 @@ impl ModelService {
     /// chat 角色绑的那个后端叫什么（终端和控制台显示用）。
     pub fn name(&self) -> String {
         self.pick(Role::Chat, false)
+            .and_then(|c| c.into_iter().next().ok_or_else(|| anyhow::anyhow!("没有模型")))
             .map(|(i, m)| {
                 format!(
                     "{}{}",
@@ -370,40 +381,50 @@ impl ModelService {
             .collect()
     }
 
+    /// 角色 → 后端（给人看）：一串的用「 → 」连起来。
     pub fn roles(&self) -> std::collections::BTreeMap<String, String> {
-        let mut r = self.roles.read().unwrap().clone();
+        let mut r: std::collections::BTreeMap<String, String> =
+            self.roles.read().unwrap().iter().map(|(k, v)| (k.clone(), v.join(" → "))).collect();
         for role in [Role::Chat, Role::Judge, Role::Vision, Role::Embed] {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
     }
 
-    fn pick(&self, role: Role, local_only: bool) -> Result<(BackendInfo, Arc<dyn Model>)> {
+    /// 这个角色按顺序试哪些后端。只用角色绑了的；绑的名字都没有就报错，不换成别的。
+    fn pick(&self, role: Role, local_only: bool) -> Result<Vec<(BackendInfo, Arc<dyn Model>)>> {
         let backends = self.backends.read().unwrap();
         if backends.is_empty() {
             bail!("没有模型");
         }
-        let want = self
+        let chain = self
             .roles
             .read()
             .unwrap()
             .get(role.key())
             .cloned()
-            .unwrap_or_else(|| "main".into());
-        let chosen = backends
+            .unwrap_or_else(|| vec!["main".into()]);
+        let chosen: Vec<_> = chain
             .iter()
-            .find(|(i, _)| i.name == want)
-            .or_else(|| backends.first());
-        let (i, m) = chosen.ok_or_else(|| anyhow::anyhow!("没有模型"))?;
-        if local_only && i.place != Place::Local {
-            // 这事不出门：找一个本机的，没有就拒绝，不偷偷发出去。
+            .filter_map(|n| backends.iter().find(|(i, _)| i.name == *n))
+            .map(|(i, m)| (i.clone(), m.clone()))
+            .collect();
+        if chosen.is_empty() {
+            bail!("{} 绑的后端（{}）一个都没有", role.key(), chain.join("、"));
+        }
+        if local_only {
+            // 这事不出门：只用本机的。绑的里面没有，找一个本机的，没有就拒绝，不偷偷发出去。
+            let local: Vec<_> = chosen.into_iter().filter(|(i, _)| i.place == Place::Local).collect();
+            if !local.is_empty() {
+                return Ok(local);
+            }
             return backends
                 .iter()
                 .find(|(i, _)| i.place == Place::Local)
-                .map(|(i, m)| (i.clone(), m.clone()))
+                .map(|(i, m)| vec![(i.clone(), m.clone())])
                 .ok_or_else(|| anyhow::anyhow!("这事不能出门，可本机没有模型"));
         }
-        Ok((i.clone(), m.clone()))
+        Ok(chosen)
     }
 
     /// 这个主体一天的额度（token）。
@@ -411,9 +432,9 @@ impl ModelService {
         self.agent_budgets.get(principal).copied().unwrap_or(self.budget)
     }
 
-    /// 路由 → 预算 → 出门前检查 → 调用 → 记账。
+    /// 路由 → 预算 → 出门前检查 → 调用 → 记账。调不通换角色绑的下一个后端。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
-        let (info, model) = self.pick(req.role, req.local_only)?;
+        let chain = self.pick(req.role, req.local_only)?;
         // 预算：这个主体今天用了多少。
         if let Some(store) = &self.store {
             let limit = self
@@ -426,29 +447,40 @@ impl ModelService {
                 bail!("今天的模型额度用完了（{used} / {limit}）");
             }
         }
-        // 出门前检查：不在本机的，密钥一律不带。
-        let leaves = info.place != Place::Local;
-        let scrubbed;
-        let messages: &[Message] = if leaves {
-            scrubbed = self.scrub(req.messages);
-            &scrubbed
-        } else {
-            req.messages
-        };
-        let reply = model.complete(messages, req.tools).await?;
-        if let Some(store) = &self.store {
-            let _ = store.record_model_call(&CallRecord {
-                ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                principal: req.principal.to_string(),
-                role: req.role.key().to_string(),
-                backend: info.name.clone(),
-                model: info.model.clone(),
-                input: reply.usage.input,
-                output: reply.usage.output,
-                left_device: leaves,
-            });
+        let mut last_err = None;
+        for (info, model) in chain {
+            // 出门前检查：不在本机的，密钥一律不带。
+            let leaves = info.place != Place::Local;
+            let scrubbed;
+            let messages: &[Message] = if leaves {
+                scrubbed = self.scrub(req.messages);
+                &scrubbed
+            } else {
+                req.messages
+            };
+            let reply = match model.complete(messages, req.tools).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("[model] {} 调不通：{e:#}", info.name);
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            if let Some(store) = &self.store {
+                let _ = store.record_model_call(&CallRecord {
+                    ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    principal: req.principal.to_string(),
+                    role: req.role.key().to_string(),
+                    backend: info.name.clone(),
+                    model: info.model.clone(),
+                    input: reply.usage.input,
+                    output: reply.usage.output,
+                    left_device: leaves,
+                });
+            }
+            return Ok(reply);
         }
-        Ok(reply)
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }
 
     fn scrub(&self, messages: &[Message]) -> Vec<Message> {
@@ -567,7 +599,7 @@ mod backend_tests {
         // 重开：从 store 里读回来。
         let again = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
         assert!(again.backends().iter().any(|b| b.name == "home"));
-        svc.roles.write().unwrap().insert("judge".into(), "home".into());
+        svc.roles.write().unwrap().insert("judge".into(), vec!["home".into()]);
         svc.remove_backend("home").unwrap();
         assert!(!svc.backends().iter().any(|b| b.name == "home"));
         assert_eq!(svc.roles()["judge"], "main");

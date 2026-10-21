@@ -312,19 +312,19 @@ align = "center"
 leading = 1.25
 shadow = ["#00000060", 0, 1, 3]
 
-# 两个大按钮
+# 三个大按钮：今天的事情、联系家人、问 AI（系统的，tap = "sys:ask"：点了开始听，问擎的 agent）。
 [[item]]
-at = [43, 660, 587, 124]
+at = [43, 660, 384, 124]
 radius = 14
 fill = "linear(110, #8E4134 0, #82392D 1)"
 drop = ["#00000070", 0, 6, 14]
 tap = "today"
 [[item]]
-at = [166, 693, 60, 58]
+at = [81, 693, 60, 58]
 image = "asset:icon-calendar-dot-white.png"
 fit = "contain"
 [[item]]
-at = [262, 690, 250, 64]
+at = [159, 690, 250, 64]
 text = "今天的事情"
 font = "serif"
 weight = 900
@@ -332,23 +332,19 @@ size = 46
 color = "#FFFFFF"
 leading = 1.0
 valign = "middle"
-[[item]]
-at = [541, 701, 28, 42]
-image = "asset:icon-chevron-white.png"
-fit = "contain"
 
 [[item]]
-at = [651, 660, 586, 124]
+at = [448, 660, 385, 124]
 radius = 14
 fill = "linear(110, #2F2720 0, #29221C 1)"
 drop = ["#00000070", 0, 6, 14]
 tap = "contact"
 [[item]]
-at = [795, 694, 74, 58]
+at = [502, 694, 74, 58]
 image = "asset:icon-people-tan.png"
 fit = "contain"
 [[item]]
-at = [911, 685, 220, 64]
+at = [594, 685, 220, 64]
 text = "联系家人"
 font = "serif"
 weight = 900
@@ -356,10 +352,26 @@ size = 46
 color = "#E8D9C6"
 leading = 1.0
 valign = "middle"
+
 [[item]]
-at = [1146, 701, 28, 42]
-image = "asset:icon-chevron-tan.png"
+at = [853, 660, 384, 124]
+radius = 14
+fill = "linear(110, #2C4A33 0, #26402C 1)"
+drop = ["#00000070", 0, 6, 14]
+tap = "sys:ask"
+[[item]]
+at = [957, 690, 46, 62]
+image = "asset:icon-mic-white.png"
 fit = "contain"
+[[item]]
+at = [1021, 690, 180, 64]
+text = "问 AI"
+font = "serif"
+weight = 900
+size = 46
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
 
 # 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
 [overlay]

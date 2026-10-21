@@ -150,7 +150,10 @@ impl AudioProcess {
                                 None => json!({ "cmd": "say", "text": t }),
                             }
                         }
-                        Ok(Event::Wake(src)) if src == "按键" => json!({ "cmd": "wake" }),
+                        Ok(Event::Wake(src)) if src == "按键" || src == "屏" => json!({ "cmd": "wake" }),
+                        Ok(Event::Done) => json!({ "cmd": "done" }),
+                        // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
+                        Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),
                         Ok(Event::Quit) | Err(RecvError::Closed) => json!({ "cmd": "quit" }),
                         _ => continue,

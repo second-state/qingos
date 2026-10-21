@@ -170,6 +170,29 @@ color = "#FFFFFF"
 leading = 1.0
 valign = "middle"
 
+[[item]]
+at = [709, 680, 302, 100]
+radius = 20
+frost = 16
+fill = "linear(110, #44744F99 0, #38634399 1)"
+border = ["#FFFFFF50", 1.2]
+tap = "sys:ask"
+
+[[item]]
+at = [776, 706, 36, 48]
+image = "asset:icon-mic-white.png"
+fit = "contain"
+
+[[item]]
+at = [834, 709, 160, 44]
+text = "问 AI"
+font = "sans"
+weight = 500
+size = 32
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
+
 # 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
 [overlay]
 width = 825

@@ -218,6 +218,8 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 素材 apps/family/assets/cut.py 从设计图切；`QING_SHOTS=目录 cargo test -p qscreen family_design` 出图，
 `python3 -I apps/family/compare.py 目录 clock-hub` 逐元素比（数在 docs/research/family-pixel-2026-10-21.md）。
 控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
+同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四屏
+（`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

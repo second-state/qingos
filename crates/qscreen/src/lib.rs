@@ -301,6 +301,8 @@ pub(crate) struct View {
     pub app_titles: Vec<(String, String)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
+    /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
+    pub asking: Option<view::Asking>,
     /// 夜里调暗中。
     pub night: bool,
     /// 免打扰时段，给设置页看。
@@ -375,6 +377,7 @@ impl Default for View {
             fore: None,
             app_titles: Vec::new(),
             page_tap: None,
+            asking: None,
             night: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
@@ -662,7 +665,7 @@ impl Face {
                             }
                             // 夜里调暗：在免打扰时段，没有要人的卡，没人在说话，半分钟没人碰屏。
                             let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
-                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working));
+                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
                             v.night = quiet.is_quiet(chrono::Local::now().time()) && !needs_you && !talking && v.touched.elapsed() > Duration::from_secs(30) && v.sys == Sys::None;
                         }
                         let v = view.lock().unwrap().clone();
@@ -677,6 +680,7 @@ impl Face {
                             }
                         }
                         let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
+                            || matches!(v.asking, Some(view::Asking::Listen | view::Asking::Wait(_)))
                             || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. });
                         if animating {
                             phase = phase.wrapping_add(1);
@@ -727,6 +731,8 @@ impl Face {
                         Err(RecvError::Closed) => break,
                     };
                     let mut v = view.lock().unwrap();
+                    // 屏上问 agent 走到哪一步（问答那几屏）。
+                    view::follow_ask(&mut v, &ev);
                     match ev {
                         Event::Ring(s) => {
                             v.ring = Some(s);
@@ -966,6 +972,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.asking == b.asking
         && a.opened == b.opened
         && a.pages == b.pages
         && a.fore == b.fore

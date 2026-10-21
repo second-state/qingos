@@ -1317,7 +1317,7 @@ fn lunar_card() -> Card {
     c
 }
 
-/// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
+/// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，点「问 AI」或按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
 fn contact_card(s: &State) -> Card {
     let last = s
         .outbox
@@ -1329,11 +1329,11 @@ fn contact_card(s: &State) -> Card {
         .unwrap_or_else(|| "还没捎过话".into());
     let pairs = vec![
         ("点一句".to_string(), "点下面的，就捎给孩子".to_string()),
-        ("说一句".to_string(), "按 A，说「告诉孩子……」".to_string()),
+        ("说一句".to_string(), "点「问 AI」，说「告诉孩子……」".to_string()),
         ("上次".to_string(), last),
     ];
     let actions: Vec<(&str, &str)> = QUICK.iter().map(|(k, t)| (*k, *t)).collect();
-    Card::kv("联系家人", pairs, "点下面一句，或者按 A 说告诉孩子什么，我捎过去。").with_ref("contact").with_actions(&actions).pinned()
+    Card::kv("联系家人", pairs, "点下面一句，或者点「问 AI」说告诉孩子什么，我捎过去。").with_ref("contact").with_actions(&actions).pinned()
 }
 
 /// 不用说话就能捎的几句：屏上点。板子上的麦克风现在录不到，爸妈靠这个。

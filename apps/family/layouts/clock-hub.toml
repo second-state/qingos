@@ -176,68 +176,76 @@ weight = 700
 size = 36
 color = "#5A4A3E"
 
-# 两个大按钮
+# 三个大按钮：今天的事情（砖红）、联系家人（米色）、问 AI（绿）。照「首页新增问 AI」那张图：图标在上，字在下。
+# 问 AI 是系统的（tap = "sys:ask"）：点了开始听，回答走擎的 agent 和模型服务，屏画在听、等待、回答、没连上几屏。
 [[item]]
-at = [26, 624, 610, 150]
+at = [26, 624, 398, 150]
 radius = 18
-fill = "linear(110, #D2D7C3 0, #D9DDCA 1)"
-drop = ["#9AA08A30", 0, 6, 14]
+fill = "linear(110, #C2604C 0, #B0503E 1)"
+drop = ["#8A3A2E40", 0, 6, 14]
 tap = "today"
 
 [[item]]
-at = [86, 652, 94, 90]
-image = "asset:icon-calendar-green.png"
+at = [181, 642, 84, 60]
+image = "asset:icon-calendar-white.png"
 fit = "contain"
 
 [[item]]
-at = [200, 660, 1.5, 80]
-fill = "#B9C0A9"
-
-[[item]]
-at = [222, 661, 330, 76]
+at = [26, 708, 398, 52]
 text = "今天的事情"
 font = "sans"
 weight = 900
-size = 58
-color = "#2F3D27"
+size = 44
+color = "#FFFFFF"
+align = "center"
 leading = 1.0
 valign = "middle"
 
 [[item]]
-at = [562, 677, 32, 46]
-image = "asset:icon-chevron-green.png"
-fit = "contain"
-
-[[item]]
-at = [653, 624, 601, 150]
+at = [441, 624, 398, 150]
 radius = 18
-fill = "linear(110, #EFDBC7 0, #E4CBB1 1)"
-drop = ["#B89A7E30", 0, 6, 14]
+fill = "linear(110, #F3E7D8 0, #EADBC8 1)"
+drop = ["#B8A08440", 0, 6, 14]
 tap = "contact"
 
 [[item]]
-at = [722, 660, 102, 80]
-image = "asset:icon-people-brown.png"
+at = [596, 645, 88, 56]
+image = "asset:icon-people-red.png"
 fit = "contain"
 
 [[item]]
-at = [850, 660, 1.5, 80]
-fill = "#D7BEA6"
-
-[[item]]
-at = [890, 662, 290, 76]
+at = [441, 708, 398, 52]
 text = "联系家人"
 font = "sans"
 weight = 900
-size = 58
-color = "#6B4030"
+size = 44
+color = "#8E3B2C"
+align = "center"
 leading = 1.0
 valign = "middle"
 
 [[item]]
-at = [1180, 677, 32, 46]
-image = "asset:icon-chevron-brown.png"
+at = [856, 624, 398, 150]
+radius = 18
+fill = "linear(110, #44744F 0, #386343 1)"
+drop = ["#2F4A3640", 0, 6, 14]
+tap = "sys:ask"
+
+[[item]]
+at = [1030, 638, 50, 66]
+image = "asset:icon-mic-white.png"
 fit = "contain"
+
+[[item]]
+at = [856, 708, 398, 52]
+text = "问 AI"
+font = "sans"
+weight = 900
+size = 44
+color = "#FFFFFF"
+align = "center"
+leading = 1.0
+valign = "middle"
 
 # 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
 [overlay]

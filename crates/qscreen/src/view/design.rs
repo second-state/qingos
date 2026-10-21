@@ -342,17 +342,19 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         }
     };
     if let Some(t) = &it.tap {
-        let (app, ref_) = match t.split_once(':') {
-            Some((a, r)) => (a.to_string(), r.to_string()),
+        // `sys:ask` 是系统的：开始听，问 agent。别的是一张常驻卡（`today`、`family:today`）。
+        let act = match t.split_once(':') {
+            Some(("sys", "ask")) => Act::Listen,
+            Some((a, r)) => Act::Open { app: a.to_string(), ref_: r.to_string() },
             None => {
                 let app = c.layout.parsed().iter().find_map(|s| match s {
                     Slot::Card { app, ref_ } if ref_ == t => Some(app.clone()),
                     _ => None,
                 })?;
-                (app, t.clone())
+                Act::Open { app, ref_: t.clone() }
             }
         };
-        let id = b.id(Act::Open { app, ref_ });
+        let id = b.id(act);
         el = match el {
             El::Box(_) => el.id(id),
             other => El::boxed(Surface::None, it.radius.unwrap_or(0.0), other).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Stretch).id(id),

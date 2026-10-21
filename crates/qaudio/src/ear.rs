@@ -114,6 +114,23 @@ impl Ear {
         self.deadline = self.clock + secs(self.cfg.listen_secs);
     }
 
+    /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着是追问窗口，和自己停下一样。
+    pub fn done(&mut self) -> Vec<EarEvent> {
+        let mut out = Vec::new();
+        if self.state == State::Listening && self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
+            out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
+            self.deadline = self.clock + secs(self.cfg.follow_up_secs);
+        }
+        self.reset_detector();
+        out
+    }
+
+    /// 不听了：录了一半的不要。
+    pub fn sleep(&mut self) {
+        self.state = State::Idle;
+        self.reset_detector();
+    }
+
     /// 喂一段 16 kHz 单声道样本。
     pub fn push(&mut self, samples: &[f32]) -> Vec<EarEvent> {
         let mut out = Vec::new();
@@ -237,6 +254,21 @@ mod tests {
         assert!((1.9..2.3).contains(&first), "{first}");
         assert_eq!(events.last(), Some(&EarEvent::Sleep));
         assert!(!ear.is_listening());
+    }
+
+    /// 人点了「说完了」：话没停也交出去；点了「取消」：录了一半的不要。
+    #[test]
+    fn done_hands_over_and_sleep_drops() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        assert!(feed(&mut ear, &loud(1.5)).is_empty(), "还在说，没断句");
+        let got = ear.done();
+        assert!(matches!(got.as_slice(), [EarEvent::Recorded(s)] if s.len() as f32 / SAMPLE_RATE as f32 > 1.4), "{got:?}");
+        assert!(ear.is_listening(), "交出去之后是追问窗口");
+        feed(&mut ear, &loud(1.0));
+        ear.sleep();
+        assert!(!ear.is_listening());
+        assert!(ear.done().is_empty(), "取消了，录的那半句不要");
     }
 
     #[test]

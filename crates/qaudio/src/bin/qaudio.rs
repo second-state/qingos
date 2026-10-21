@@ -11,6 +11,8 @@
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
 //!   {"cmd":"wake"}                           人按了说话键：开始听
+//!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
+//!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
 //!
@@ -186,6 +188,12 @@ fn main() -> Result<()> {
                     }
                 }
                 Some("wake") => ear.wake(),
+                Some("done") => {
+                    for ev in ear.done() {
+                        emit(event_json(ev, &out_dir, &mut recorded));
+                    }
+                }
+                Some("sleep") => ear.sleep(),
                 Some("quit") => return Ok(()),
                 _ => {}
             }

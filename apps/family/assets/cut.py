@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """从设计图（docs/research/family-display-design-2026-10-10/preview/）里切家庭时光屏的素材，放进这个目录。
 
-单色图标（日历、两个人、箭头、叶子、列表）按「底色 + 图标色」把每个像素的透明度算回来，换颜色只换图标色。
+单色图标（日历、两个人、叶子、列表）按「底色 + 图标色」把每个像素的透明度算回来，换颜色只换图标色。
 彩色的（天气、药丸圆章、印章）照形状切，边缘羽化。照片和底图另见 photos()、backdrop()。
 
   python3 -I apps/family/assets/cut.py
@@ -94,15 +94,9 @@ def save_patch(rgb, box, name, feather=6, shape=None):
 def icons():
     clock = load("clock-hub.png")
     a, fg = unmix(clock, (95, 848, 205, 952))
-    save_mask(a, fg, "icon-calendar-green.png")
     save_mask(a, (255, 255, 255), "icon-calendar-white.png")
     a, fg = unmix(clock, (848, 856, 968, 950))
-    save_mask(a, fg, "icon-people-brown.png")
     save_mask(a, (255, 255, 255), "icon-people-white.png")
-    a, fg = unmix(clock, (664, 876, 702, 932))
-    save_mask(a, fg, "icon-chevron-green.png")
-    save_mask(a, (92, 58, 36), "icon-chevron-brown.png")
-    save_mask(a, (255, 255, 255), "icon-chevron-white.png")
     a, fg = unmix(clock, (660, 512, 718, 580))
     # 叶子是渐变的绿，透明度按深浅算，颜色用原图的（叶脉自然淡掉）。
     x0, y0, x1, y1 = 660, 512, 718, 580
@@ -126,15 +120,8 @@ def icons():
     a, fg = unmix(clock, (848, 856, 968, 950))
     save_mask(a, (146, 62, 44), "icon-people-red.png")
     # 夜里用的浅色：深底上看得清。
-    a, fg = unmix(clock, (95, 848, 205, 952))
-    save_mask(a, (174, 187, 156), "icon-calendar-sage.png")
-    a, fg = unmix(clock, (664, 876, 702, 932))
-    save_mask(a, (174, 187, 156), "icon-chevron-sage.png")
-    save_mask(a, (214, 178, 150), "icon-chevron-tan.png")
     a, fg = unmix(clock, (848, 856, 968, 950))
     save_mask(a, (214, 178, 150), "icon-people-tan.png")
-    a, fg = unmix(clock, (664, 876, 702, 932))
-    save_mask(a, (146, 62, 44), "icon-chevron-red.png")
 
 
 def box_blur(a, r):
@@ -286,7 +273,23 @@ def connected(mask, seed):
     return out
 
 
+def mic():
+    """「问 AI」按钮上的白话筒（设计图里的太小，照它的样子画）：圆头胶囊、托着的弧、杆、底座。四倍大画再缩，边是软的。"""
+    from PIL import ImageDraw
+    k = 4
+    w, h = 104 * k, 136 * k
+    img = Image.new("L", (w, h), 0)
+    d = ImageDraw.Draw(img)
+    d.rounded_rectangle((30 * k, 4 * k, 74 * k, 86 * k), radius=22 * k, fill=255)
+    d.arc((12 * k, 36 * k, 92 * k, 108 * k), 0, 180, fill=255, width=9 * k)
+    d.rectangle((47.5 * k, 104 * k, 56.5 * k, 124 * k), fill=255)
+    d.rounded_rectangle((26 * k, 120 * k, 78 * k, 130 * k), radius=5 * k, fill=255)
+    a = np.array(img.resize((104, 136), Image.LANCZOS)).astype(np.float32) / 255.0
+    save_mask(a, (255, 255, 255), "icon-mic-white.png")
+
+
 if __name__ == "__main__":
+    mic()
     icons()
     photos()
     backdrop()

@@ -16,11 +16,14 @@ struct Reminder {
     what: String,
     /// HH:MM。
     at: String,
-    /// daily / once。
+    /// daily / once / weekly。
     repeat: String,
     /// once 的日期 YYYY-MM-DD。
     #[serde(default)]
     date: Option<String>,
+    /// weekly 的星期几：1 是星期一，7 是星期日。
+    #[serde(default)]
+    days: Vec<u8>,
     /// 哪几天点过「已完成」。
     #[serde(default)]
     done: Vec<String>,
@@ -47,9 +50,20 @@ fn yes() -> bool {
 
 impl Default for Reminder {
     fn default() -> Self {
-        Reminder { id: String::new(), who: String::new(), what: String::new(), at: String::new(), repeat: String::new(), date: None, done: vec![], snooze: None, sound: None, local: false, remind: true, note: String::new() }
+        Reminder { id: String::new(), who: String::new(), what: String::new(), at: String::new(), repeat: String::new(), date: None, days: vec![], done: vec![], snooze: None, sound: None, local: false, remind: true, note: String::new() }
     }
 }
+impl Reminder {
+    /// 这一天（YYYY-MM-DD）有没有这条。
+    fn on(&self, day: &str) -> bool {
+        match self.repeat.as_str() {
+            "once" => self.date.as_deref() == Some(day),
+            "weekly" => chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").is_ok_and(|d| self.days.contains(&(chrono::Datelike::weekday(&d).number_from_monday() as u8))),
+            _ => true,
+        }
+    }
+}
+
 fn twenty() -> u32 {
     20
 }
@@ -86,6 +100,18 @@ struct State {
     /// 上次 tick 是哪天：换天要结账。
     #[serde(default)]
     last_day: String,
+    /// 设备的口令：拿配对码跟服务端换的。没有就不带（本机的假服务端不要）。
+    #[serde(default)]
+    token: Option<String>,
+    /// 试过、不对的配对码：同一个码不再每分钟去试。
+    #[serde(default)]
+    bad_code: String,
+    /// 家庭的名字，配对时服务端给的。
+    #[serde(default)]
+    family: String,
+    /// 照片的说明：「名字@版本」→ 子女写的那句。
+    #[serde(default)]
+    captions: std::collections::BTreeMap<String, String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -108,6 +134,76 @@ fn save(s: &State) {
 
 fn server() -> Option<String> {
     host::setting("QING_FAMILY_SERVER").map(|s| s.trim().trim_end_matches('/').to_string()).filter(|s| !s.is_empty())
+}
+
+/// 子女给的六位配对码：设置里填。换成口令以后就不用了。
+fn pair_code() -> Option<String> {
+    host::setting("QING_FAMILY_CODE").map(|s| s.chars().filter(|c| c.is_ascii_digit()).collect::<String>()).filter(|s| s.len() == 6)
+}
+
+/// 请求服务端：配过对的带上设备口令。
+fn call(method: &str, url: &str, body: Option<&[u8]>) -> Result<host::Response> {
+    let auth = state().token.map(|t| format!("Bearer {t}"));
+    let mut h: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+    if let Some(a) = &auth {
+        h.push(("authorization", a));
+    }
+    host::http(method, url, &h, body)
+}
+
+/// 同上，发出去就走，回来的在 on_http 里。
+fn call_start(method: &str, url: &str, body: Option<&[u8]>, tag: &str) -> u64 {
+    let auth = state().token.map(|t| format!("Bearer {t}"));
+    let mut h: Vec<(&str, &str)> = vec![("content-type", "application/json")];
+    if let Some(a) = &auth {
+        h.push(("authorization", a));
+    }
+    host::http_start(method, url, &h, body, tag)
+}
+
+/// 要不要先配对：没口令、设置里有一个没试坏的配对码。
+fn want_pair(s: &State) -> Option<String> {
+    let code = pair_code()?;
+    (s.token.is_none() && s.bad_code != code).then_some(code)
+}
+
+fn pair_body(code: &str) -> Vec<u8> {
+    json!({ "code": code, "name": "家里的屏" }).to_string().into_bytes()
+}
+
+/// 配对的回话：成了存口令；码不对记下，别再试；别的（网不通）下次再试。返回成没成。
+fn paired(code: &str, r: &host::Response) -> bool {
+    let mut s = state();
+    if r.ok() {
+        let v: Value = r.json().unwrap_or_default();
+        if let Some(t) = v["token"].as_str() {
+            s.token = Some(t.to_string());
+            s.family = v["family"].as_str().unwrap_or("").to_string();
+            // 换了家：上一家的版本号作废。
+            s.plan_version = 0;
+            save(&s);
+            host::log(&format!("配对好了：{}", s.family));
+            host::push(Card::notice(format!("配对好了，这是{}的屏", s.family)).with_spoken("配对好了。"));
+            return true;
+        }
+    }
+    if r.status == 404 {
+        s.bad_code = code.to_string();
+        save(&s);
+        host::push(Card::notice("配对码不对。请孩子在手机上看一下新的码，到设置里重填。").with_spoken("配对码不对。"));
+    }
+    false
+}
+
+/// 服务端说口令不认（设备被解除了）：丢掉口令，等新的配对码。
+fn unpaired() {
+    let mut s = state();
+    if s.token.take().is_some() {
+        s.bad_code = pair_code().unwrap_or_default();
+        save(&s);
+        host::log("服务端不认这台设备了，要重新配对");
+        host::push(Card::notice("这块屏和孩子那边断开了。请孩子在手机上给一个新的配对码，到设置里填。").with_spoken("要重新配对。"));
+    }
 }
 
 fn today() -> String {
@@ -145,7 +241,7 @@ fn is_done_today(r: &Reminder) -> bool {
 /// 今天的提醒：一张清单卡，条目能点（点了就是做完了）。
 fn today_card(s: &State) -> Card {
     let t = today();
-    let mut rows: Vec<Reminder> = s.reminders.iter().filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t.as_str())).cloned().collect();
+    let mut rows: Vec<Reminder> = s.reminders.iter().filter(|r| r.on(&t)).cloned().collect();
     rows.sort_by(|a, b| a.at.cmp(&b.at));
     let items: Vec<ListItem> = rows
         .iter()
@@ -168,7 +264,7 @@ fn today_card(s: &State) -> Card {
     let t2 = tomorrow.format("%Y-%m-%d").to_string();
     let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&tomorrow).num_days_from_monday() as usize];
     let section = format!("明天 {}月{}日 {wd}", chrono::Datelike::month(&tomorrow), chrono::Datelike::day(&tomorrow));
-    let mut next_day: Vec<&Reminder> = s.reminders.iter().filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t2.as_str())).collect();
+    let mut next_day: Vec<&Reminder> = s.reminders.iter().filter(|r| r.on(&t2)).collect();
     next_day.sort_by(|a, b| a.at.cmp(&b.at));
     let mut items = items;
     for r in next_day {
@@ -195,7 +291,7 @@ fn today_card(s: &State) -> Card {
 
 /// 备忘（不响的）或闹钟（每天响的）清单：从今天那页的按钮点开。
 fn sub_list(s: &State, notes: bool) -> Card {
-    let mut rows: Vec<&Reminder> = s.reminders.iter().filter(|r| if notes { !r.remind } else { r.remind && r.repeat == "daily" }).collect();
+    let mut rows: Vec<&Reminder> = s.reminders.iter().filter(|r| if notes { !r.remind } else { r.remind && r.repeat != "once" }).collect();
     rows.sort_by(|a, b| a.at.cmp(&b.at));
     let items: Vec<ListItem> = rows
         .iter()
@@ -206,7 +302,7 @@ fn sub_list(s: &State, notes: bool) -> Card {
                     it = it.badge(d.clone());
                 }
             } else {
-                it = it.badge("每天");
+                it = it.badge(repeat_label(r));
             }
             it
         })
@@ -214,6 +310,16 @@ fn sub_list(s: &State, notes: bool) -> Card {
     let (title, what) = if notes { ("我的备忘", "备忘") } else { ("我的闹钟", "闹钟") };
     let spoken = if rows.is_empty() { format!("没有{what}。") } else { format!("{}个{what}。", count_zh(rows.len())) };
     Card::list(title, items, spoken)
+}
+
+/// 每天、每周一三五。
+fn repeat_label(r: &Reminder) -> String {
+    const WD: [&str; 7] = ["一", "二", "三", "四", "五", "六", "日"];
+    match r.repeat.as_str() {
+        "weekly" => format!("每周{}", r.days.iter().filter_map(|d| WD.get((*d as usize).wrapping_sub(1))).copied().collect::<Vec<_>>().join("")),
+        "once" => r.date.clone().unwrap_or_default(),
+        _ => "每天".into(),
+    }
 }
 
 /// 「今天的事情」那一页现在看的是哪一段：页里往回走归 app（ADR 0009）。
@@ -225,6 +331,9 @@ enum Sub {
 }
 
 static SUB: Mutex<Sub> = Mutex::new(Sub::Today);
+/// 只看谁的：全部、爸爸、妈妈。「两人」的两边都算。
+static WHO: Mutex<&str> = Mutex::new("全部");
+const WHO_KEYS: [(&str, &str); 3] = [("who:all", "全部"), ("who:dad", "爸爸"), ("who:mom", "妈妈")];
 
 /// 「今天的事情」这一页：app 出界面树，系统画。备忘、闹钟在同一页里换，底下一个「回到今天」。
 /// 条目和念的话跟清单卡同一个来源，卡留着给版面的槽和语音用。
@@ -236,12 +345,18 @@ fn today_page(s: &State) -> Page {
         Sub::Alarms => sub_list(s, false),
     };
     let CardBody::List { title, items } = &c.body else { unreachable!() };
+    let who = *WHO.lock().unwrap();
+    let items: Vec<&ListItem> = items.iter().filter(|it| who == "全部" || matches!(it.secondary.as_deref(), Some(w) if w == who || w == "两人")).collect();
     let now = host::local_now();
     let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&now).num_days_from_monday() as usize];
     let mut col = vec![
         Node::text(title.clone().unwrap_or_default()).size(Size::Title).tone(Tone::Green).bold(),
         Node::text(format!("{}月{}日 {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))).size(Size::Large).bold(),
     ];
+    // 今天那段上面一排：只看谁的。选中的那个凸出来。
+    if sub == Sub::Today {
+        col.push(Node::row(WHO_KEYS.iter().map(|(k, l)| if *l == who { Node::button(l, k).primary() } else { Node::button(l, k) }).collect()));
+    }
     // 按段分框：段名变了另起一框。最多六条，屏放不下更多。
     let mut group: Vec<Node> = Vec::new();
     let mut section: Option<String> = None;
@@ -286,7 +401,7 @@ fn next_reminder(s: &State) -> Option<Reminder> {
     let mut rows: Vec<Reminder> = s
         .reminders
         .iter()
-        .filter(|r| r.remind && !is_done_today(r) && (r.repeat == "daily" || r.date.as_deref() == Some(t.as_str())))
+        .filter(|r| r.remind && !is_done_today(r) && r.on(&t))
         .filter(|r| r.snooze.clone().unwrap_or_else(|| r.at.clone()).as_str() >= hm.as_str())
         .cloned()
         .collect();
@@ -308,7 +423,7 @@ fn next_card(s: &State) -> Card {
 
 /// 点开一条看详情：时间、谁、说明；要确认的带两个按钮。
 fn detail_card(r: &Reminder) -> Card {
-    let mut pairs = vec![("时间".to_string(), if r.repeat == "daily" { format!("每天 {}", r.at) } else { format!("{} {}", r.date.clone().unwrap_or_default(), r.at) })];
+    let mut pairs = vec![("时间".to_string(), format!("{} {}", repeat_label(r), r.at))];
     if !r.note.is_empty() {
         pairs.push(("说明".to_string(), r.note.clone()));
     }
@@ -362,7 +477,7 @@ impl Capability for Today {
         let rows: Vec<Value> = s
             .reminders
             .iter()
-            .filter(|r| r.repeat == "daily" || r.date.as_deref() == Some(t.as_str()))
+            .filter(|r| r.on(&t))
             .map(|r| {
                 let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
                 let state = if !r.remind {
@@ -507,7 +622,7 @@ fn fetch(how: Fetch, server: &str, key: &str, url_path: &str) -> bool {
         return true;
     }
     match how {
-        Fetch::Now => match host::http("GET", &format!("{server}{url_path}"), &[], None) {
+        Fetch::Now => match call("GET", &format!("{server}{url_path}"), None) {
             Ok(r) if r.ok() => host::data_write(key, &r.body).is_ok(),
             _ => false,
         },
@@ -515,7 +630,7 @@ fn fetch(how: Fetch, server: &str, key: &str, url_path: &str) -> bool {
             if round(|r| r.failed.iter().any(|k| k == key)) {
                 return false;
             }
-            if host::http_start("GET", &format!("{server}{url_path}"), &[], None, &format!("get:{key}")) > 0 {
+            if call_start("GET", &format!("{server}{url_path}"), None, &format!("get:{key}")) > 0 {
                 round(|r| r.inflight += 1);
             }
             false
@@ -558,6 +673,7 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
                 at: v["at"].as_str().unwrap_or("08:00").to_string(),
                 repeat: v["repeat"].as_str().unwrap_or("daily").to_string(),
                 date: v["date"].as_str().map(str::to_string),
+                days: v["days"].as_array().map(|a| a.iter().filter_map(|d| d.as_u64()).map(|d| d as u8).collect()).unwrap_or_default(),
                 done: old.as_ref().map(|o| o.done.clone()).unwrap_or_default(),
                 snooze: old.and_then(|o| o.snooze),
                 sound,
@@ -573,6 +689,7 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
     // 照片：没有的下下来，按「名字@版本」存。同名换了一张，版本变了就重新下；名单里只给名字的（假服务端）版本是空。
     if let Some(ps) = plan["photos"].as_array() {
         let mut names = Vec::new();
+        let mut captions = std::collections::BTreeMap::new();
         for p in ps {
             let (name, tag) = match (p.as_str(), p["name"].as_str()) {
                 (Some(n), _) => (n.to_string(), String::new()),
@@ -581,6 +698,7 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
             };
             let entry = format!("{name}@{tag}");
             let key = photo_key(&entry);
+            captions.insert(entry.clone(), p["caption"].as_str().unwrap_or("").to_string());
             keep.push(key.clone());
             let had = host::data_read(&key).is_some();
             if fetch(how, server, &key, &format!("/family/photo/{name}")) {
@@ -591,6 +709,7 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
             }
         }
         s.photos = names;
+        s.captions = captions;
     }
     // 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
     // 带声音的等声音下好再弹（tick 里下好了会再拉一次计划）；下不来的只弹文字。
@@ -644,15 +763,17 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
         }
     }
     // 告诉子女端拿到了第几版：网页上才能分「已保存」和「已同步到设备」。发不出去不算失败。
-    let status = json!({ "version": s.plan_version, "at": format!("{} {}", today(), now_hm()), "reminders": got, "photos": s.photos.len() });
+    // 爸妈嘴上加的也报上去：子女端能看到。
+    let local: Vec<Value> = s.reminders.iter().filter(|r| r.local).map(|r| json!({ "who": r.who, "what": r.what, "at": r.at })).collect();
+    let status = json!({ "version": s.plan_version, "at": format!("{} {}", today(), now_hm()), "reminders": got, "photos": s.photos.len(), "local": local });
     let body = status.to_string();
     let url = format!("{server}/family/status");
     match how {
         Fetch::Now => {
-            let _ = host::http("POST", &url, &[("content-type", "application/json")], Some(body.as_bytes()));
+            let _ = call("POST", &url, Some(body.as_bytes()));
         }
         Fetch::Later => {
-            host::http_start("POST", &url, &[("content-type", "application/json")], Some(body.as_bytes()), "status");
+            call_start("POST", &url, Some(body.as_bytes()), "status");
         }
     }
     (got, photos_new)
@@ -663,20 +784,39 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     let Some(server) = server() else {
         bail!("还没设服务端地址（QING_FAMILY_SERVER）");
     };
+    // 0. 有配对码还没口令：先配对。
+    if let Some(code) = want_pair(&state()) {
+        let r = host::http("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)))?;
+        if !paired(&code, &r) {
+            bail!("配对没成（{}）", r.status);
+        }
+    }
     // 1. 先把结果传回去。
     let pending: Vec<Outbox> = state().outbox.clone();
     let mut sent = 0;
     if !pending.is_empty() {
         // 按结构体的字段顺序发（id、action、at），别过一遍 Value 把键排了序。
         let body = serde_json::to_vec(&pending)?;
-        let r = host::http("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body))?;
+        let r = call("POST", &format!("{server}/family/results"), Some(&body))?;
+        if r.status == 401 {
+            unpaired();
+            bail!("服务端不认这台设备，要重新配对");
+        }
         if r.ok() {
             sent = pending.len();
             sent_out(sent);
         }
     }
     // 2. 拉计划，落到本地。
-    let plan: Value = host::http_json(&format!("{server}/family/plan.json"))?;
+    let r = call("GET", &format!("{server}/family/plan.json"), None)?;
+    if r.status == 401 {
+        unpaired();
+        bail!("服务端不认这台设备，要重新配对");
+    }
+    if !r.ok() {
+        bail!("服务端回了 {}", r.status);
+    }
+    let plan: Value = r.json()?;
     let (got, photos_new) = apply_plan(Fetch::Now, &server, &plan);
     Ok((got, photos_new, sent))
 }
@@ -702,16 +842,25 @@ fn start_sync() {
         return;
     }
     round(|r| *r = Round { started: now, ..Default::default() });
+    // 有配对码还没口令：先配对，回来接着同步。
+    if let Some(code) = want_pair(&state()) {
+        if host::http_start("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)), &format!("pair:{code}")) > 0 {
+            round(|r| r.inflight += 1);
+        }
+        return;
+    }
     let pending = state().outbox;
     if !pending.is_empty() {
         if let Ok(body) = serde_json::to_vec(&pending) {
             let tag = format!("results:{}", pending.len());
-            if host::http_start("POST", &format!("{server}/family/results"), &[("content-type", "application/json")], Some(&body), &tag) > 0 {
+            if call_start("POST", &format!("{server}/family/results"), Some(&body), &tag) > 0 {
                 round(|r| r.inflight += 1);
             }
         }
     }
-    if host::http_start("GET", &format!("{server}/family/plan.json"), &[], None, "plan") > 0 {
+    // 带上手里的版本：没变服务端回 304，不用再传一遍。
+    let v = state().plan_version;
+    if call_start("GET", &format!("{server}/family/plan.json?v={v}"), None, "plan") > 0 {
         round(|r| r.inflight += 1);
     }
 }
@@ -722,6 +871,26 @@ fn on_http(tag: &str, result: Result<host::Response, String>) {
         return;
     }
     round(|r| r.inflight = r.inflight.saturating_sub(1));
+    if let Some(code) = tag.strip_prefix("pair:") {
+        match &result {
+            Ok(r) if paired(code, r) => {
+                round(|r| r.started = 0);
+                start_sync();
+            }
+            Ok(r) => host::log(&format!("配对：回了 {}", r.status)),
+            Err(e) => host::log(&format!("配对没成：{e}")),
+        }
+        return;
+    }
+    if matches!(&result, Ok(r) if r.status == 401) {
+        unpaired();
+        return;
+    }
+    // 计划没变。
+    if tag == "plan" && matches!(&result, Ok(r) if r.status == 304) {
+        state_synced();
+        return;
+    }
     let ok = match &result {
         Ok(r) if r.ok() => Some(r),
         Ok(r) => {
@@ -768,11 +937,18 @@ fn on_http(tag: &str, result: Result<host::Response, String>) {
     let again = round(|r| r.inflight == 0 && std::mem::take(&mut r.replan));
     if again {
         if let Some(server) = server() {
-            if host::http_start("GET", &format!("{server}/family/plan.json"), &[], None, "plan") > 0 {
+            if call_start("GET", &format!("{server}/family/plan.json"), None, "plan") > 0 {
                 round(|r| r.inflight += 1);
             }
         }
     }
+}
+
+/// 问过了、计划没变：记一下同步的时间。
+fn state_synced() {
+    let mut s = state();
+    s.synced_at = Some(now_hm());
+    save(&s);
 }
 
 /// 存照片用的键：「名字@版本」里的斜杠换掉。
@@ -797,6 +973,7 @@ impl Capability for Sync {
             .intent("同步 一下")
             .intent("同步 提醒")
             .setting(SettingSpec::text("QING_FAMILY_SERVER", "服务端地址", "子女那边的服务器，http://…"))
+            .setting(SettingSpec::text("QING_FAMILY_CODE", "配对码", "孩子手机上看到的六位数字"))
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         let (got, photos, sent) = do_sync()?;
@@ -855,10 +1032,9 @@ fn on_event(ev: &Value) {
                 let next: Vec<String> = s.reminders.iter().filter(|r| !is_done_today(r)).map(|r| format!("{}{}", r.snooze.clone().unwrap_or_else(|| r.at.clone()), r.what)).collect();
                 host::log(&format!("tick {ticks} {at} 现在 {} · 等着：{}", now_hm(), next.join("，")));
             }
-            // 刚起来、之后每五分钟：同步一次。只发请求，回来的在 on_http 里做；人这时点按钮不用等网络。
-            if ticks == 1 || ticks.is_multiple_of(5) {
-                start_sync();
-            }
+            // 每分钟同步一次：计划没变服务端回 304，不费流量；子女捎的话、改的提醒一分钟内到。
+            // 只发请求，回来的在 on_http 里做；人这时点按钮不用等网络。
+            start_sync();
             close_day();
             fire_due();
             rotate_photo(ticks);
@@ -888,6 +1064,11 @@ fn on_event(ev: &Value) {
                 return;
             }
             let Some(id) = ev["card"].as_str() else { return };
+            if let Some((_, l)) = WHO_KEYS.iter().find(|(k, _)| *k == key) {
+                *WHO.lock().unwrap() = l;
+                host::page(today_page(&state()));
+                return;
+            }
             if key == "notes" || key == "alarms" || key == "back" {
                 // 今天那页底下的按钮：在同一页里换成备忘（不响的）、闹钟（每天响的），或者回到今天。
                 *SUB.lock().unwrap() = match key {
@@ -896,6 +1077,10 @@ fn on_event(ev: &Value) {
                     _ => Sub::Today,
                 };
                 host::page(today_page(&state()));
+                return;
+            }
+            if key.starts_with("say:") {
+                quick_reply(key);
                 return;
             }
             if key == "seen" {
@@ -923,7 +1108,7 @@ fn fire_due() {
         .iter()
         .filter(|r| {
             // 到点的，和过了点还没响过的（设备起晚了、刚同步下来）都响。响过一次记在 fired 里。
-            let on_day = r.repeat == "daily" || r.date.as_deref() == Some(t.as_str());
+            let on_day = r.on(&t);
             let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
             r.remind && on_day && at.as_str() <= hm.as_str() && !is_done_today(r)
         })
@@ -935,6 +1120,10 @@ fn fire_due() {
         let key = format!("{}@{}@{}", r.id, t, at);
         if s.fired.contains(&key) {
             continue;
+        }
+        // 响了也回传：子女端看到「响了，还没确认」，久了没人点服务端会推给子女。爸妈自己加的不报。
+        if !r.local {
+            s.outbox.push(Outbox { id: r.id.clone(), occurrence: Some(key.clone()), action: "fired".into(), at: format!("{t} {hm}"), text: None });
         }
         pushed.push(key);
         let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
@@ -1060,8 +1249,28 @@ fn contact_card(s: &State) -> Card {
         .map(|o| format!("{}（{}，还没传出去）", o.text.clone().unwrap_or_default(), o.at))
         .or_else(|| host::data_read("last-message").and_then(|b| String::from_utf8(b).ok()))
         .unwrap_or_else(|| "还没捎过话".into());
-    let pairs = vec![("捎句话".to_string(), "按 A，说「告诉孩子……」".to_string()), ("上次".to_string(), last)];
-    Card::kv("联系家人", pairs, "按 A，说告诉孩子什么，我捎过去。").with_ref("contact").pinned()
+    let pairs = vec![
+        ("点一句".to_string(), "点下面的，就捎给孩子".to_string()),
+        ("说一句".to_string(), "按 A，说「告诉孩子……」".to_string()),
+        ("上次".to_string(), last),
+    ];
+    let actions: Vec<(&str, &str)> = QUICK.iter().map(|(k, t)| (*k, *t)).collect();
+    Card::kv("联系家人", pairs, "点下面一句，或者按 A 说告诉孩子什么，我捎过去。").with_ref("contact").with_actions(&actions).pinned()
+}
+
+/// 不用说话就能捎的几句：屏上点。板子上的麦克风现在录不到，爸妈靠这个。
+const QUICK: [(&str, &str); 3] = [("say:ok", "我们都好"), ("say:call", "给我打个电话"), ("say:miss", "想你们了")];
+
+/// 点了一句：放进待传，马上同步一次。人自己点的，不用再问。
+fn quick_reply(key: &str) {
+    let Some((_, text)) = QUICK.iter().find(|(k, _)| *k == key) else { return };
+    let mut s = state();
+    s.outbox.push(Outbox { id: "message".into(), occurrence: None, action: "message".into(), at: format!("{} {}", today(), now_hm()), text: Some(text.to_string()) });
+    save(&s);
+    let _ = host::data_write("last-message", format!("{text}（{}）", now_hm()).as_bytes());
+    start_sync();
+    host::push(Card::notice(format!("给孩子：{text}")).with_spoken("好，捎过去。"));
+    host::push(contact_card(&state()));
 }
 
 /// 农历优先版面的底图：一幅山水（沈周，公有领域，维基共享）。app 自带，钉成卡，版面当底图。
@@ -1085,7 +1294,8 @@ fn rotate_photo(ticks: u64) {
     s.photo_idx = idx + 1;
     save(&s);
     if let Some(bytes) = host::data_read(&photo_key(&name)) {
-        host::push(Card::image("家里的照片", photo_mime(&name), &bytes, Some("子女传的".into()), "").with_ref("photo").pinned());
+        let caption = s.captions.get(&name).filter(|c| !c.is_empty()).cloned().unwrap_or_else(|| "子女传的".into());
+        host::push(Card::image("家里的照片", photo_mime(&name), &bytes, Some(caption), "").with_ref("photo").pinned());
     }
 }
 
@@ -1118,7 +1328,7 @@ mod tests {
         *STATE.lock().unwrap() = None;
         qapp::host::test::set_http(|req| {
             let url = req["url"].as_str().unwrap_or("");
-            let body: Vec<u8> = match url {
+            let body: Vec<u8> = match url.split('?').next().unwrap_or(url) {
                 "http://kids/family/plan.json" => serde_json::to_vec(&json!({
                     "version": 7,
                     "reminders": [{ "id": "r1", "who": "妈妈", "what": "吃药", "at": "23:59", "sound": "s1.wav" }],
@@ -1163,7 +1373,11 @@ mod tests {
         let p = last();
         assert_eq!(p.ref_, "today");
         assert!(p.lines().iter().any(|l| l == "08:00  吃药  妈妈  待提醒"), "{:?}", p.lines());
-        assert_eq!(p.buttons().iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["notes", "alarms"]);
+        assert_eq!(p.buttons().iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["who:all", "who:dad", "who:mom", "notes", "alarms"]);
+        // 只看爸爸的：妈妈的吃药不在，两人的备忘不在今天这段（它不响，但条目在）。
+        on_event(&json!({ "kind": "action", "key": "who:dad", "card": "today" }));
+        assert!(!last().lines().iter().any(|l| l.contains("吃药")));
+        on_event(&json!({ "kind": "action", "key": "who:all", "card": "today" }));
         assert!(p.spoken.contains("八点妈妈吃药"), "没屏也能念");
         on_event(&json!({ "kind": "action", "key": "notes", "card": "today" }));
         let p = last();
@@ -1171,7 +1385,80 @@ mod tests {
         assert!(p.lines().iter().any(|l| l.contains("小明来吃饭")) && !p.lines().iter().any(|l| l.contains("吃药")));
         assert_eq!(p.buttons(), vec![("回到今天".to_string(), "back".to_string())]);
         on_event(&json!({ "kind": "action", "key": "back", "card": "today" }));
-        assert_eq!(last().buttons().len(), 2);
+        assert_eq!(last().buttons().len(), 5);
+    }
+
+    /// 配对：设置里有配对码、没口令，先拿码换口令，之后每个请求带口令；计划没变回 304；服务端不认了就丢口令。
+    #[test]
+    fn pairs_then_sends_token() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        std::env::set_var("QING_FAMILY_SERVER", "http://kids");
+        std::env::set_var("QING_FAMILY_CODE", "123 456");
+        host::data_write("state.json", b"{}").unwrap();
+        *STATE.lock().unwrap() = None;
+        round(|r| *r = Round::default());
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        SEEN.lock().unwrap().clear();
+        qapp::host::test::set_http(|req| {
+            let url = req["url"].as_str().unwrap_or("").to_string();
+            let auth = req["headers"].as_array().into_iter().flatten().find(|h| h[0] == "authorization").and_then(|h| h[1].as_str()).unwrap_or("").to_string();
+            SEEN.lock().unwrap().push(format!("{url} {auth}"));
+            let (status, body) = match url.as_str() {
+                "http://kids/family/pair" => (200, json!({ "token": "T", "family": "我们家" })),
+                "http://kids/family/plan.json?v=0" if auth == "Bearer T" => (200, json!({ "version": 3, "reminders": [] })),
+                "http://kids/family/plan.json?v=3" if auth == "Bearer T" => (304, json!(null)),
+                "http://kids/family/status" => (200, json!({})),
+                _ => (401, json!(null)),
+            };
+            Ok(host::Response { status, body: if body.is_null() { vec![] } else { body.to_string().into_bytes() } })
+        });
+        start_sync();
+        while qapp::host::test::pump() > 0 {}
+        let s = state();
+        assert_eq!(s.token.as_deref(), Some("T"));
+        assert_eq!(s.family, "我们家");
+        assert_eq!(s.plan_version, 3);
+        round(|r| *r = Round::default());
+        start_sync();
+        while qapp::host::test::pump() > 0 {}
+        assert!(SEEN.lock().unwrap().iter().any(|l| l == "http://kids/family/plan.json?v=3 Bearer T"), "{:?}", SEEN.lock().unwrap());
+        assert_eq!(state().plan_version, 3, "304 什么都不改");
+        // 服务端把这台解除了：401，口令丢掉，同一个码不再去试。
+        let mut s = state();
+        s.token = Some("old".into());
+        save(&s);
+        round(|r| *r = Round::default());
+        start_sync();
+        while qapp::host::test::pump() > 0 {}
+        assert!(state().token.is_none());
+        assert!(want_pair(&state()).is_none());
+        std::env::remove_var("QING_FAMILY_CODE");
+    }
+
+    /// 每周的只在那几天；响了回传 fired；点一句捎话进待传。
+    #[test]
+    fn weekly_fired_and_quick_reply() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        std::env::remove_var("QING_FAMILY_SERVER");
+        let r = Reminder { id: "w".into(), who: "爸爸".into(), what: "复查".into(), at: "00:00".into(), repeat: "weekly".into(), days: vec![3], ..Default::default() };
+        assert!(r.on("2026-10-21"), "10-21 是星期三");
+        assert!(!r.on("2026-10-22"));
+        assert_eq!(repeat_label(&Reminder { days: vec![1, 3, 5], ..r.clone() }), "每周一三五");
+        let daily = Reminder { id: "d".into(), who: "妈妈".into(), what: "吃药".into(), at: "00:00".into(), repeat: "daily".into(), ..Default::default() };
+        *STATE.lock().unwrap() = Some(State { reminders: vec![daily], ..Default::default() });
+        fire_due();
+        let s = state();
+        assert_eq!(s.outbox.len(), 1);
+        assert_eq!(s.outbox[0].action, "fired");
+        assert_eq!(s.outbox[0].occurrence.as_deref(), Some(format!("d@{}@00:00", today()).as_str()));
+        fire_due();
+        assert_eq!(state().outbox.len(), 1, "响过的不再响");
+        on_event(&json!({ "kind": "action", "key": "say:call", "card": "contact" }));
+        let o = state().outbox;
+        assert_eq!(o.last().unwrap().text.as_deref(), Some("给我打个电话"));
+        assert!(contact_card(&state()).actions.iter().any(|a| a.label == "我们都好"));
     }
 
     #[test]

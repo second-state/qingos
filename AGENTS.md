@@ -202,6 +202,12 @@ Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都�
 下一步：板子上验在线升级、恢复出厂（掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级的退回 10-21 修了：只写 `default qing-b*` 会一直选坏掉的 b，改成启动项带 sort-key、version，`default qing-*`（ota.rs 开头）；独立安装（分区方案要 dragon 定）。
 **麦克风**（10-21）：耳麦口录不到，出厂系统也录不到，耳机检测的中断一直是 0（hardware.md「2026-10-21 麦克风」）。
 qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用录音先插 USB 声卡。
+10-21 晚**家庭时光屏三端做全**（apps/family/README.md）：服务端从 Python 换成 Rust（`apps/family/server`，axum，crate `family-server`）：
+家庭、邀请码、成员口令、屏的六位配对码（用一次就换），口令只存散列；计划带版本号，屏每分钟问一次，没变回 304；
+屏到点回传 `fired`，响了半小时没人点、屏半小时没联网、确认了、爸妈捎话，都推到子女的 Bark。网页子女端改成登录用。
+`apps/family/ios` 是 SwiftUI 的子女端（xcodegen 出工程），「今天」照设计站的手机稿。屏这边加了配对（设置项 `QING_FAMILY_CODE`）、
+每周几的提醒、照片说明、今天那页的「全部 / 爸爸 / 妈妈」、「联系家人」卡上点一下就捎的三句。`apps/family/server/dev.sh` 给脚本起服务端、建家庭；
+`apps/family/demo.sh` 现在走真服务端，全过。这台 Mac 没装 iOS 模拟器的运行时，iOS 只编过，没在模拟器里跑过。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

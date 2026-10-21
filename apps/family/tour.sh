@@ -15,24 +15,23 @@ DATA=$(mktemp -d)
 PORT=8768
 SRV=http://127.0.0.1:$PORT
 
-pkill -f "server.py $PORT" 2>/dev/null || true
 pkill -f "fakeweb.py $PORT" 2>/dev/null || true
-python3 apps/family/server/server.py $PORT "$DATA" > "$OUT/family-server.log" 2>&1 & WEB=$!
-sleep 0.5
+SERVER_LOG=$OUT/family-server.log
+. apps/family/server/dev.sh
 
 # 子女端种数据：提醒时间按"现在"算，开机加同步约一分半，第一条两分半后到点，第二条四分钟后。
 T1=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=3)).strftime("%H:%M"))')
 T2=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=5)).strftime("%H:%M"))')
-post() { curl -s -X POST "$SRV$1" -H 'content-type: application/json' -d "$2" > /dev/null; }
 post /api/reminder "{\"who\":\"妈妈\",\"what\":\"吃降压药\",\"at\":\"$T1\",\"note\":\"饭后，一粒\"}"
 post /api/reminder "{\"who\":\"爸爸\",\"what\":\"量血压\",\"at\":\"$T2\"}"
 post /api/reminder '{"who":"两人","what":"小明周五来吃饭","at":"18:00","repeat":"once","remind":false,"note":"记得买菜"}'
 post /api/settings '{"snooze_minutes": 15}'
 # 一张真照片（apps/family/server/sample/couple.jpg，Unsplash，可自由用）。
-curl -s -X POST "$SRV/api/photo" -H 'X-Name: couple.jpg' -H 'Content-Type: image/jpeg' --data-binary @apps/family/server/sample/couple.jpg > /dev/null
+curl -s -X POST "$SRV/api/photo?name=couple.jpg&caption=%E5%9B%BD%E5%BA%86%E5%9C%A8%E8%A5%BF%E6%B9%96" -H "Authorization: Bearer $KID" -H 'Content-Type: image/jpeg' --data-binary @apps/family/server/sample/couple.jpg > /dev/null
 echo "种好了：$T1 妈妈吃降压药，$T2 爸爸量血压，一条备忘，一张照片。子女端 $SRV/"
 
-export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:$PORT"
+# 设备拿配对码换口令：第一次同步时做。
+export QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0.2.2:$PORT QING_FAMILY_CODE=$PAIR"
 ( image/run.sh < "$FIFO" > "$LOG" 2>&1 ) &
 QEMU=$!
 exec 3> "$FIFO"
@@ -73,7 +72,7 @@ shot 01b-today-open 2
 tap 125 57
 sleep 1
 echo "== 子女端看到设备同步过了"
-curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); print("  设备报的版本", s["device"].get("version"), "现在第", s["version"], "版")'
+kidget /api/state | python3 -c 'import json,sys; s=json.load(sys.stdin); d=s["family"]["devices"][0]; print("  设备", d["name"], "在线" if d["online"] else "离线", "报的版本", d["version"], "现在第", s["version"], "版")'
 echo "== 点「今天的事情」里的一条看详情"
 tap 300 700
 sleep 1
@@ -124,7 +123,7 @@ shot 09-reminder-2 4
 tap 794 527
 shot 10-snoozed 3
 echo "== 子女捎话：屏上弹出来，点「看到了」"
-curl -s -X POST "$SRV/api/message" -H 'content-type: application/json' -d '{"from":"小明","text":"周五我回来吃饭，别做太多菜"}' > /dev/null
+post /api/message '{"text":"周五我回来吃饭，别做太多菜"}'
 say '同步一下'
 sleep 5
 shot 11-message 4
@@ -132,11 +131,11 @@ tap 640 527
 sleep 2
 say '同步一下'
 sleep 4
-curl -s "$SRV/api/state" | python3 -c 'import json,sys; m=json.load(sys.stdin)["messages"]; print("  子女端看到：", [(x["text"], x.get("seen_at")) for x in m])'
+kidget /api/state | python3 -c 'import json,sys; m=json.load(sys.stdin)["messages"]; print("  子女端看到：", [(x["text"], x.get("seen_at")) for x in m])'
 echo "== 回传"
 say '同步一下'
 sleep 4
-curl -s "$SRV/family/results.json"
+kidget /api/state | python3 -c 'import json,sys; s=json.load(sys.stdin); print("  回传：", [(x["action"], x["id"]) for x in s["results"]]); print("  今天：", [(x["what"], x["state"]) for x in s["today"]])'
 echo
 echo "== 关机"
 say '/quit'

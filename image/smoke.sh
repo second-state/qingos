@@ -206,6 +206,8 @@ expect "/bin/qing --config /etc/qing.toml"
 # app 都是 wasm，装在运行时自己的进程里（2026-10-09）；独立进程只剩音频，有自己的 cgroup、没网。
 expect "/bin/qaudio"
 expect "/qing/audio"            # cgroup
+echo "== 家庭时光屏连设计稿一起装上了（清单里的设计稿、图少一个，app 就起不来）"
+expect "[family] tick 1"
 echo "== 桥：MCU 在第二个串口上"
 if [ "$OUT" = image/out ]; then expect "桥：/dev/ttyS1，115200 波特"; else expect "桥：/dev/hvc0，115200 波特"; fi
 expect "MCU 在线 v1，8 颗灯，3 个键"

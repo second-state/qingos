@@ -6,6 +6,9 @@ night = "layouts/family-photo-night.toml"
 [[item]]
 at = [0, 0, 1280, 800]
 image = "{photo}"
+placeholder = "#3A332C|照片同步后在这里"
+size = 22
+color = "#A39A8F"
 veil = [["left", 0.62, "#1C1712", 0.72, 0.0], ["bottom", 0.34, "#E6E1D9", 0.55, 0.0]]
 soften = [["left", 0.48, 16], ["bottom", 0.26, 12]]
 

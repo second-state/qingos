@@ -209,6 +209,8 @@ pub struct TextFx {
     pub shadow: Option<Drop>,
     /// 顺时针转多少度。
     pub rotate: f32,
+    /// 字号按给的宽算：一行字正好撑满（时钟和下面几行一样宽）。
+    pub fit: bool,
 }
 
 pub struct TextEl {
@@ -569,6 +571,29 @@ impl<'a> Frame<'a> {
         t
     }
 
+    /// 撑满宽度：字号不动（高不变），多出来的宽摊进字距；放不下才缩字号。
+    fn fitted(&mut self, text: &str, st: &TextStyle, width: f32) -> TextStyle {
+        let mut wide = *st;
+        wide.nowrap = true;
+        let m = self.text.measure(text, &wide, 1.0e5);
+        let mut out = *st;
+        let n = text.chars().count();
+        if m.w <= 1.0 || width <= 1.0 || n < 2 {
+            return out;
+        }
+        if m.w > width {
+            out.size = st.size * width / m.w;
+            return out;
+        }
+        // 字距按 em 算，加在每个字后面（最后一个字后面也有）：摊给 n 份，末尾那份让量出来的宽多出一点，留着不管。
+        out.tracking = st.tracking + (width - m.w) / (n as f32 - 1.0) / st.size;
+        let check = self.text.measure(text, &TextStyle { nowrap: true, ..out }, 1.0e5);
+        if check.w > width + 1.0 {
+            out.tracking -= (check.w - width) / n as f32 / st.size;
+        }
+        out
+    }
+
     /// 带效果的字：先画成 alpha 图，影子、柔光虚开垫在下面，再按角度贴上去。
     #[allow(clippy::too_many_arguments)]
     fn text_fx(&mut self, t: &TextEl, st: &TextStyle, x: f32, y: f32, width: f32, tw: f32, th: f32) {
@@ -692,6 +717,7 @@ impl<'a> Frame<'a> {
             },
             El::Text(t) => {
                 let st = self.scaled(&t.style);
+                let st = if t.fx.fit { self.fitted(&t.text, &st, avail.w) } else { st };
                 let width = match t.w {
                     Len::Px(p) => p * s,
                     _ => avail.w,
@@ -883,6 +909,7 @@ impl<'a> Frame<'a> {
             }
             El::Text(t) => {
                 let st = self.scaled(&t.style);
+                let st = if t.fx.fit { self.fitted(&t.text, &st, area.w) } else { st };
                 let m = self.text.measure(&t.text, &st, area.w);
                 let x = match t.align {
                     Align::Center => area.x + ((area.w - m.w) / 2.0).max(0.0),
@@ -890,7 +917,7 @@ impl<'a> Frame<'a> {
                     Align::Left => area.x,
                 };
                 let width = if t.align == Align::Left { area.w } else { area.w - (x - area.x) };
-                if t.fx == TextFx::default() {
+                if (TextFx { fit: false, ..t.fx }) == TextFx::default() {
                     self.text.draw(self.cv, x, area.y, width, &t.text, &st);
                 } else {
                     self.text_fx(t, &st, x, area.y, width, m.w.max(1.0), m.h.max(1.0));

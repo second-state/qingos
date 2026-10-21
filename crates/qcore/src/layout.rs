@@ -508,6 +508,12 @@ pub struct Item {
     /// 宽度放不下就缩字号。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub shrink: bool,
+    /// 撑满 `at` 的宽：字是字号按宽算，一行正好撑满（几行一样宽）；spans 是几段两端对齐。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub justify: bool,
+    /// 图没有（照片还没同步来）时画什么：底色，或一句话写在框中间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
     /// 竖排：一个字一行。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub vertical: bool,

@@ -29,8 +29,9 @@ align = "right"
 
 # 大字时钟
 [[item]]
-at = [43, 76, 700, 230]
+at = [50, 77, 644, 230]
 text = "{sys.clock}"
+justify = true
 font = "display"
 weight = 900
 size = 252
@@ -41,8 +42,9 @@ glow = ["#00000000", 26]
 
 # 年月日 星期
 [[item]]
-at = [49, 316, 680, 76]
+at = [50, 316, 644, 76]
 text = "{sys.date-full}"
+justify = true
 font = "sans"
 weight = 700
 size = 64
@@ -52,8 +54,9 @@ glow = ["#00000000", 18]
 
 # 农历一行：农历八月初六　丙午马年 ｜ 叶子 白露
 [[item]]
-at = [46, 398, 680, 54]
+at = [50, 398, 644, 54]
 gap = 18
+justify = true
 [[item.span]]
 text = "农历{lunar.md}  {lunar.year}"
 font = "sans"
@@ -117,8 +120,10 @@ leading = 1.0
 [[item]]
 at = [748, 96, 506, 322]
 image = "{photo}"
+placeholder = "#E9E3D8|照片同步后在这里"
+size = 22
+color = "#A39A8F"
 radius = 16
-opacity = 0.72
 
 # 下一条提醒
 [[item]]

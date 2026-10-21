@@ -1826,6 +1826,8 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
     }
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
     let head = c.title().filter(|t| !t.is_empty()).unwrap_or_else(|| app_name(&c.from));
+    // 标题后面是事情的钟点（卡的 time 字段，提醒是几点的），没有就是卡来的时候。
+    let when = c.fields.get("time").map(String::as_str).unwrap_or(when);
     let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(title_size, title_color).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
     // 正文占固定的高：卡的高度不随字数变，按钮永远在同一个地方（走近一按就行，不用先找）。
     let mut body_col = Vec::new();
@@ -1856,7 +1858,16 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
         }
     }
     // 设计稿的浮层：正文只占字的高；系统的占固定的高。
-    let body_h = if style.is_some() { head_size * 1.2 + if body_size > 0.0 { body_size * 1.4 + 14.0 } else { 0.0 } } else { 180.0 };
+    // 大字估一下要几行（按卡宽、字数），两行就把正文的高留够，不压按钮。
+    let head_lines = match (&c.body, o.width) {
+        (CardBody::Text { body, .. }, Some(w)) => {
+            let h = body.split('\n').next().unwrap_or("");
+            let per_line = ((w - 2.0 * o.pad.unwrap_or(40.0)) / head_size).floor().max(1.0);
+            if h.chars().map(|ch| if ch.is_ascii() { 0.55 } else { 1.0 }).sum::<f32>() > per_line { 2.0 } else { 1.0 }
+        }
+        _ => 1.0,
+    };
+    let body_h = if style.is_some() { head_size * 1.2 * head_lines + if body_size > 0.0 { body_size * 1.4 + 14.0 } else { 0.0 } } else { 180.0 };
     col.push(El::col(body_col).h(Len::Px(body_h)));
     col.push(El::Space(0.0, if style.is_some() { 30.0 } else { 34.0 }));
     let button = |text: &str, surface: Surface, color: Color, id: u32, fill: Option<qui::Fill>, border: Option<(Color, f32)>| {
@@ -2680,8 +2691,11 @@ mod tests {
                 let first = t0.elapsed();
                 // 再画一帧（钟走了一分钟）：照片没换，画好的照片直接贴。
                 let t1 = Instant::now();
-                let again = build(&v, "19:29", "", &PageData::default(), Form::Desk, 0, true);
+                let again = build(&v, "19:08", "", &PageData::default(), Form::Desk, 0, true);
                 q.render(&again.el, None);
+                if let (Some(dir), false) = (&out, night) {
+                    q.save_png(&format!("{dir}/{file}-1908.png")).unwrap();
+                }
                 eprintln!("[shots] {file} 画一帧 {first:?}，照片没换再画 {:?}", t1.elapsed());
                 let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, true);
                 let hits = q.render(&tree.el, None);
@@ -2807,8 +2821,8 @@ mod tests {
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            // 时间优先一个按钮；照片优先两个；农历优先两个加一条能点的加「还有 2 条」。
-            assert_eq!(hits.len(), [1, 2, 4][i], "{name}");
+            // 设计稿（ADR 0011）：三种都是两个大按钮（今天的事情、联系家人）；农历优先的时间线卡也能点，开今天的事情。
+            assert_eq!(hits.len(), [2, 2, 3][i], "{name}");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
@@ -2850,8 +2864,8 @@ mod tests {
             eprintln!("[shots] 清单页画一帧 {:?}", t0.elapsed());
             let real = |hits: &[qui::Hit], tree: &Tree| hits.iter().filter(|h| tree.actions.iter().any(|(i, a)| *i == h.id && !matches!(a, Act::Nothing))).count();
             assert!(hits.len() >= 2, "蒙层和回主屏");
-            // 底下版面的按钮也在（被蒙层盖着）：1；整页上回主屏 1、四条 4、两个按钮 2。
-            assert_eq!(real(&hits, &tree), 8, "版面按钮、回主屏、四条、两个按钮");
+            // 底下版面的两个按钮也在（被蒙层盖着）：2；整页上回主屏 1、四条 4、两个按钮 2。
+            assert_eq!(real(&hits, &tree), 9, "版面按钮、回主屏、四条、两个按钮");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-open.png")).unwrap();
             }
@@ -2942,7 +2956,7 @@ mod tests {
             });
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            assert_eq!(hits.len(), 3, "捎话：版面的按钮、蒙层、「看到了」");
+            assert_eq!(hits.len(), 4, "捎话：版面的两个按钮、蒙层、「看到了」");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-message.png")).unwrap();
             }

@@ -637,7 +637,8 @@ impl Face {
                             let expired = v
                                 .front
                                 .as_ref()
-                                .map(|f| f.at.elapsed() > Duration::from_secs(front_secs))
+                                // 到点的事（带按钮、urgent）要人点：不自己收走。没确认就是没确认，卡一直等着。
+                                .map(|f| f.at.elapsed() > Duration::from_secs(front_secs) && !(f.card.urgent && !f.card.actions.is_empty()))
                                 .unwrap_or(false);
                             if expired && v.ask.is_empty() {
                                 v.retire_front();

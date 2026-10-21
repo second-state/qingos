@@ -190,17 +190,17 @@ at = [251, 450, 1.5, 56]
 fill = "#E6DDD3"
 when = "{today.t1_time}"
 [[item]]
-at = [280, 446, 86, 40]
+at = [275, 443, 90, 42]
 radius = 8
 fill = "{today.t1_who}"
 colors = { "妈妈" = "#F2DAD6", "爸爸" = "#E2E9DA", "两人" = "#DCE4EF" }
 when = "{today.t1_who}"
 [[item]]
-at = [280, 446, 86, 40]
+at = [275, 443, 90, 42]
 text = "{today.t1_who}"
 font = "serif"
 weight = 500
-size = 24
+size = 28
 color = "{today.t1_who}"
 colors = { "妈妈" = "#A33B2B", "爸爸" = "#4D6B3E", "两人" = "#3F5578" }
 align = "center"
@@ -254,17 +254,17 @@ at = [251, 556, 1.5, 56]
 fill = "#E6DDD3"
 when = "{today.t2_time}"
 [[item]]
-at = [280, 548, 86, 40]
+at = [275, 546, 90, 42]
 radius = 8
 fill = "{today.t2_who}"
 colors = { "妈妈" = "#F2DAD6", "爸爸" = "#E2E9DA", "两人" = "#DCE4EF" }
 when = "{today.t2_who}"
 [[item]]
-at = [280, 548, 86, 40]
+at = [275, 546, 90, 42]
 text = "{today.t2_who}"
 font = "serif"
 weight = 500
-size = 24
+size = 28
 color = "{today.t2_who}"
 colors = { "妈妈" = "#A33B2B", "爸爸" = "#4D6B3E", "两人" = "#3F5578" }
 align = "center"
@@ -291,6 +291,9 @@ leading = 1.0
 [[item]]
 at = [817, 420, 421, 222]
 image = "{photo}"
+placeholder = "#ECE5DAC0|照片同步后在这里"
+size = 22
+color = "#A39A8F"
 radius = 16
 drop = ["#8C7A6430", 0, 4, 12]
 

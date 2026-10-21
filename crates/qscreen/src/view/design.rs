@@ -209,6 +209,7 @@ fn text_el(text: &str, it: &Item, c: &Ctx) -> El {
         glow: it.glow.as_ref().and_then(|(col, r)| Some((color_of(col)?, *r))),
         shadow: it.shadow.as_ref().and_then(drop_of),
         rotate: it.rotate.unwrap_or(0.0),
+        fit: it.justify,
     };
     El::text(text, st).align(align_of(it)).fx(fx)
 }
@@ -241,6 +242,14 @@ fn spans_el(it: &Item, c: &Ctx) -> El {
         Some("bottom") => qui::Cross::End,
         _ => qui::Cross::Center,
     };
+    // 两端对齐：别的段间距不变，第一段字撑满剩下的宽（多出来的摊进它的字距）。
+    if it.justify {
+        if let Some(El::Text(t)) = row.first_mut() {
+            t.fx.fit = true;
+            t.w = Len::Fill(1.0);
+        }
+        return El::row(row).w(Len::Fill(1.0)).cross(cross);
+    }
     let row = El::row(row).w(Len::Fit).cross(cross);
     match align_of(it) {
         Align::Left => row,
@@ -296,7 +305,15 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         };
         Some(El::boxed(Surface::None, 0.0, el.w(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(cross).main(qui::Main::Start))
     } else if let Some(img) = &it.image {
-        let img = image_of(img, c)?;
+        let Some(img) = image_of(img, c) else {
+            // 图还没来（照片没同步）：有 placeholder 就画一个框，写一句话；没有就不画。
+            let p = it.placeholder.as_ref()?;
+            let fill = fill_of(p.split('|').next().unwrap_or(""));
+            let note = p.split('|').nth(1).unwrap_or("").to_string();
+            let text = El::text(note, TextStyle::new(it.size.unwrap_or(22.0), it.color.as_deref().and_then(color_of).unwrap_or_else(ink3)).leading(1.2)).align(Align::Center);
+            let el = El::boxed(Surface::None, it.radius.unwrap_or(0.0), text.w(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Center).paint(fill, None, None, 0.0);
+            return Some(el);
+        };
         let fit = match it.fit.as_deref() {
             Some("contain") => Fit::Contain,
             Some("fill") => Fit::Stretch,

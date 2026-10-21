@@ -55,6 +55,12 @@ cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"
+  # 设计稿和它用的图（docs/adr/0011）：清单里写着文件名，少了 app 起不来。切素材的脚本、样板照片不带。
+  for sub in layouts assets; do
+    [ -d "apps/$a/$sub" ] || continue
+    mkdir -p "$ROOT/apps/$a/$sub"
+    find "apps/$a/$sub" -maxdepth 1 -type f \( -name '*.toml' -o -name '*.png' -o -name '*.jpg' \) ! -name '*.compare.toml' ! -name 'sample-*' -exec cp {} "$ROOT/apps/$a/$sub/" \;
+  done
   if [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml"; then
     PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
     OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "apps/$a/app.toml")

@@ -109,6 +109,9 @@ struct State {
     /// 家庭的名字，配对时服务端给的。
     #[serde(default)]
     family: String,
+    /// 每条提醒第一次收到是哪天几点（"YYYY-MM-DD HH:MM"）：那之前已经过了的点不补响（刚加的、改过钟点的）。
+    #[serde(default)]
+    first_seen: std::collections::BTreeMap<String, String>,
     /// 照片的说明：「名字@版本」→ 子女写的那句。
     #[serde(default)]
     captions: std::collections::BTreeMap<String, String>,
@@ -723,6 +726,15 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
             got += 1;
         }
         fresh.extend(mine);
+        // 新来的（或钟点改了的）记下收到的时刻；不在了的忘掉。
+        let stamp = format!("{} {}", today(), now_hm());
+        let prev = std::mem::take(&mut s.first_seen);
+        for r in &fresh {
+            let old = s.reminders.iter().find(|o| o.id == r.id);
+            let same = old.is_some_and(|o| o.at == r.at);
+            let v = if same { prev.get(&r.id).cloned() } else { None };
+            s.first_seen.insert(r.id.clone(), v.unwrap_or_else(|| stamp.clone()));
+        }
         s.reminders = fresh;
     }
     // 照片：没有的下下来，按「名字@版本」存。同名换了一张，版本变了就重新下；名单里只给名字的（假服务端）版本是空。
@@ -1149,7 +1161,9 @@ fn fire_due() {
             // 到点的，和过了点还没响过的（设备起晚了、刚同步下来）都响。响过一次记在 fired 里。
             let on_day = r.on(&t);
             let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
-            r.remind && on_day && at.as_str() <= hm.as_str() && !is_done_today(r)
+            // 今天才收到的、收到时已经过了点的：不补响（稍后提醒推出来的点照响）。
+            let late_added = r.snooze.is_none() && s.first_seen.get(&r.id).is_some_and(|f| f.as_str() > format!("{t} {at}").as_str());
+            r.remind && on_day && at.as_str() <= hm.as_str() && !is_done_today(r) && !late_added
         })
         .cloned()
         .collect();
@@ -1180,6 +1194,7 @@ fn fire_due() {
         let (done, later) = action_labels(&r, s.snooze_minutes);
         // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
         let mut card = Card::text(text, spoken)
+            .with_field("time", at.clone())
             .with_title(format!("给{}的提醒", who))
             .with_ref(r.id.clone())
             .with_actions(&[("done", &done), ("snooze", &later)])
@@ -1523,6 +1538,16 @@ mod tests {
         assert_eq!(s.outbox[0].occurrence.as_deref(), Some(format!("d@{}@00:00", today()).as_str()));
         fire_due();
         assert_eq!(state().outbox.len(), 1, "响过的不再响");
+        // 今天才收到、收到时已经过了点的：不补响。早就收到的（设备关机错过了）照样补。
+        let late = Reminder { id: "late".into(), who: "爸爸".into(), what: "散步".into(), at: "00:00".into(), repeat: "daily".into(), ..Default::default() };
+        let old = Reminder { id: "old".into(), ..late.clone() };
+        let mut st = State { reminders: vec![late, old], ..Default::default() };
+        st.first_seen.insert("late".into(), format!("{} 00:01", today()));
+        st.first_seen.insert("old".into(), "2026-01-01 08:00".into());
+        *STATE.lock().unwrap() = Some(st);
+        fire_due();
+        let fired: Vec<String> = state().outbox.iter().filter(|o| o.action == "fired").map(|o| o.id.clone()).collect();
+        assert_eq!(fired, ["old"], "刚加的不补响");
         on_event(&json!({ "kind": "action", "key": "say:call", "card": "contact" }));
         let o = state().outbox;
         assert_eq!(o.last().unwrap().text.as_deref(), Some("给我打个电话"));

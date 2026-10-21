@@ -129,6 +129,14 @@
 - 硬件看门狗（qcom_wdt）：qinit 开机就喂，30 秒没喂板子重启。验法：启动项加 `qing.watchdog_stop=20`，开机 20 秒后停喂，再过 30 秒内应该重启。
 - 回出厂系统：串口 `/factory`，或者设置 → 系统「回出厂系统」（点两次）。改的是启动分区 loader.conf 的 default；回擎在出厂系统里 `install.sh --default`。
 
+## 2026-10-21 转正
+
+- 出厂系统里 `sudo EXTRA=console=ttyGS0,115200 bash /home/arduino/qing/install.sh --default --dev`：开机默认进擎，出厂系统的启动项留着。
+- 控制台放在 USB 串口（Gadget Serial）上，带屏的设备树下也有。Mac 上是 `/dev/cu.usbmodem1101`，115200，回车用 `\r`。
+- 上板验过：`/sh`；看门狗 active、30 秒；启动分区 `ro`；qing.local 0.7 秒打开；`kill -STOP` 运行时 60 秒后被杀掉重起；
+  `qing.watchdog_stop=40` 停喂后硬件重启；`/factory` 把 loader.conf 的 default 改成出厂 7.0 的启动项；控制台 `/api/reboot` 重启后还进擎。
+- 当天修的：屏上、控制台要重启时，运行时卡在读串口的线程上退不出来（QEMU 只验过串口的 /reboot）。
+
 ## 到货第一天对的顺序
 
 1. `image/board/unoq/first-boot.sh`：记出厂的样子（cmdline、启动项、串口名、分区、`/dev/dri`、输入设备）。

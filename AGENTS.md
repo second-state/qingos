@@ -173,7 +173,7 @@ qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修�
 qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音。细节在 hardware.md「2026-10-20 板载声音」。
 **看板子的日志不用回出厂系统**：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|state] [词]`，走控制台，只读。
 `prev` 是上次开机的（qinit 存在状态盘 /var/qing/log），`state` 是远程处理器、等着的驱动、声卡、网卡、进程这些的快照。
-转正做了一半：「回出厂系统」有了（串口 `/factory`，设置 → 系统），install.sh 默认设备树换成了 `-screen.dtb`；还没在板子上跑 `--default`、没验回得去。
+「回出厂系统」：串口 `/factory`，设置 → 系统。install.sh 默认设备树是 `-screen.dtb`。
 口令框能「显示」、mDNS 答 IPv6 的否定（qing.local 不再等 5 秒）也做了，没上板验。
 10-20 晚 dragon 定了 ADR 0010：擎是嵌入式操作系统，**设备上不兼容别的 Linux 程序**，只认 wasm app。调试靠**开发者模式**：
 状态盘上 `/var/qing/dev-mode` 在就开（`install.sh --dev` 或屏上设置 → 系统点两次，重启生效），开着时串口 `/sh` 进开发盘
@@ -195,7 +195,11 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 启动项、升级包、app 数据、modem 存的文件。启动分区（FAT）平时只读挂，记「启动成功」、升级、回出厂系统、试装日志那一下才换成可写。
 `image/powercut-test.sh` 在 QEMU 里随机 kill -9 八次再开机：状态盘、账本、启动分区都好。板子上还要真拔几次电。
 做嵌入式操作系统还缺的（10-20 排的）：不靠出厂 Debian 的独立安装（要 dragon 一起定分区）。
-下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
+**10-21 转正了**：板子开机默认进擎（`EXTRA=console=ttyGS0,115200 install.sh --default --dev`）。控制台在 USB 串口上：
+Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都走它。上板验过：`/sh`、启动分区只读、qing.local 不等、
+卡死杀掉重起、硬件看门狗、`/factory`、控制台重启（当天修了：屏上、控制台要重启时运行时卡在读串口的线程上退不出来）。
+装新版：出厂系统里装（先 `/factory` 回去），或者控制台在线升级（`scripts/ota-pack.sh`，还没在板子上试）。
+下一步：板子上验掉线重连（拔路由器）、断电（拔电几次）、在线升级、恢复出厂；独立安装（分区方案要 dragon 定）；耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

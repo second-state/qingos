@@ -61,3 +61,13 @@ pub fn dev_mode() -> bool {
 pub fn process_apps_allowed() -> bool {
     std::env::var_os("QING_BOOT").is_none() || dev_mode()
 }
+
+/// 恢复出厂的标记（在状态盘上）：写了它再重启，qinit 开机时清状态盘。
+pub const RESET_FLAG: &str = "/var/qing/reset-requested";
+
+/// 要恢复出厂：写标记。调用的人接着重启。
+pub fn request_factory_reset() -> anyhow::Result<()> {
+    use anyhow::Context;
+    std::fs::write(RESET_FLAG, "要恢复出厂\n").with_context(|| format!("写不了 {RESET_FLAG}"))
+}
+

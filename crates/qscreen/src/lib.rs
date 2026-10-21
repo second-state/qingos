@@ -116,6 +116,8 @@ pub struct Ready {
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     /// 下次开机进出厂系统（改启动分区）。返回出厂启动项的名字。
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
+    /// 恢复出厂：写标记（qinit 下次开机清状态盘）。调完重启。
+    pub reset: Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
     /// 这次开机是不是开发者模式（docs/adr/0010）。开着时屏顶一直标着。
     pub dev: bool,
     /// 开、关开发者模式（写状态盘上的开关文件、记账）。重启后生效。
@@ -194,6 +196,7 @@ impl Default for Ready {
             running: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
+            reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             model: None,
@@ -285,6 +288,9 @@ pub(crate) struct View {
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
     pub factory_ask: bool,
+    pub reset: Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
+    /// 点了「恢复出厂」，等人再确定一次。
+    pub reset_ask: bool,
     pub dev: bool,
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 点了开发者模式的开关，等人再确定一次。
@@ -350,6 +356,8 @@ impl Default for View {
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
+            reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
+            reset_ask: false,
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
@@ -401,6 +409,7 @@ impl Face {
         v.running = r.running;
         v.uninstall = r.uninstall;
         v.factory = r.factory;
+        v.reset = r.reset;
         v.dev = r.dev;
         v.dev_set = r.dev_set;
         v.model = r.model;
@@ -937,6 +946,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.entry == b.entry
         && a.wifi == b.wifi
         && a.factory_ask == b.factory_ask
+        && a.reset_ask == b.reset_ask
         && a.dev == b.dev
         && a.dev_ask == b.dev_ask
         && a.info_until.is_some() == b.info_until.is_some()

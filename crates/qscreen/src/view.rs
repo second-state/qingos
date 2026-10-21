@@ -183,6 +183,8 @@ pub enum Act {
     Reboot,
     /// 系统页的「回出厂系统」：第一次点问一句，确定了改启动分区再重启。false 是取消。
     Factory(bool),
+    /// 系统页的「恢复出厂」：第一次点问一句，确定了写标记再重启。false 是取消。
+    Reset(bool),
     /// 系统页的开发者模式开关：第一次点问一句，确定了改开关再重启。false 是取消。
     Dev(bool),
     /// 版面上的按钮：把那张常驻卡弹出来看。
@@ -280,6 +282,15 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             match (v.factory)() {
                 Ok(_) => bus.emit(Event::Reboot),
                 Err(e) => v.note = format!("回不了出厂系统：{e:#}"),
+            }
+        }
+        Act::Reset(false) => v.reset_ask = false,
+        Act::Reset(true) if !v.reset_ask => v.reset_ask = true,
+        Act::Reset(true) => {
+            v.reset_ask = false;
+            match (v.reset)() {
+                Ok(()) => bus.emit(Event::Reboot),
+                Err(e) => v.note = format!("恢复出厂没成：{e:#}"),
             }
         }
         Act::Dev(false) => v.dev_ask = false,
@@ -1951,6 +1962,13 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 ("重启进板子出厂的系统", vec![button_s(b.id(Act::Factory(true)), "回出厂系统")])
             };
             rows.push(list_row(El::text("出厂系统", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(line)), right));
+            // 恢复出厂：清人的数据，固件和数据盘留着。点一次问一句，再点才做。
+            let (line, right) = if v.reset_ask {
+                ("账本、设置、key、Wi‑Fi 口令、后装的 app 都清掉，找不回来。现在重启。", vec![button_s(b.id(Act::Reset(false)), "取消"), button_s(b.id(Act::Reset(true)), "清掉")])
+            } else {
+                ("清掉这台设备上人的数据", vec![button_s(b.id(Act::Reset(true)), "恢复出厂")])
+            };
+            rows.push(list_row(El::text("恢复出厂", TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(line)), right));
             // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
             let (line, right) = match (v.dev, v.dev_ask) {
                 (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), "取消"), button_s(b.id(Act::Dev(true)), "打开")]),
@@ -2863,6 +2881,10 @@ mod tests {
         cases.push(("settings-system-dev", v.clone()));
         v.dev_ask = true;
         cases.push(("settings-system-dev-ask-portrait", v.clone()));
+        v.dev_ask = false;
+        v.reset_ask = true;
+        cases.push(("settings-system-reset-ask", v.clone()));
+        v.reset_ask = false;
         v.dev = false;
         v.dev_ask = false;
         v.page = Page::Index;
@@ -2957,5 +2979,26 @@ mod tests {
         let bus = Bus::new();
         act(&mut v, Act::ModelOpen, &bus, None);
         assert_eq!((v.tab, v.page), (Tab::Settings, Page::Model));
+    }
+
+    #[test]
+    fn reset_asks_twice() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let n = Arc::new(AtomicUsize::new(0));
+        let mut v = View::default();
+        let m = n.clone();
+        v.reset = Arc::new(move || {
+            m.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        act(&mut v, Act::Reset(true), &bus, None);
+        act(&mut v, Act::Reset(false), &bus, None);
+        assert_eq!(n.load(Ordering::SeqCst), 0, "取消了不清");
+        act(&mut v, Act::Reset(true), &bus, None);
+        act(&mut v, Act::Reset(true), &bus, None);
+        assert_eq!(n.load(Ordering::SeqCst), 1);
+        assert!(matches!(rx.try_recv(), Ok(Event::Reboot)));
     }
 }

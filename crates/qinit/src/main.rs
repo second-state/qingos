@@ -50,6 +50,7 @@ fn main() {
     });
     wait_for_emmc();
     mount_state_disk();
+    factory_reset();
     seed_state();
     rotate_boot_log();
     std::thread::spawn(start_remoteprocs);
@@ -446,6 +447,43 @@ fn unmount_disks() {
 }
 
 /// 出厂带的东西放进状态盘：做镜像时给的模型 key（/etc/qing/model.key）。状态盘上已经有就不动。
+/// 恢复出厂：屏上或串口要了（状态盘上有 reset-requested），开机时运行时还没开账本，这里清。
+/// 只留不属于这个人的东西：固件、modem 的文件、日志、数据盘、开发盘。账本、设置、key、Wi‑Fi 口令、
+/// 后装的 app 和 app 的数据、开发者模式的开关都删。
+fn factory_reset() {
+    let state = Path::new("/var/qing");
+    if !state.join(RESET_FLAG).exists() {
+        return;
+    }
+    let gone = wipe_state(state);
+    say(&format!("恢复出厂：清掉了 {} 样（{}）", gone.len(), gone.join("、")));
+}
+
+/// 状态盘上要了恢复出厂的标记。
+const RESET_FLAG: &str = "reset-requested";
+/// 恢复出厂时留着的：都不是人的数据。
+const KEEP_ON_RESET: [&str; 6] = ["firmware", "modem", "log", "qing-data.squashfs", "qing-dev.squashfs", "lost+found"];
+
+/// 删掉状态盘下除了 KEEP_ON_RESET 以外的所有东西（标记也删）。返回删了什么。
+fn wipe_state(state: &Path) -> Vec<String> {
+    let mut gone = Vec::new();
+    for e in fs::read_dir(state).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        if KEEP_ON_RESET.contains(&name.as_str()) {
+            continue;
+        }
+        let p = e.path();
+        let r = if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
+        match r {
+            Ok(()) => gone.push(name),
+            Err(err) => say(&format!("恢复出厂：{name} 删不掉：{err}")),
+        }
+    }
+    gone.sort();
+    sync();
+    gone
+}
+
 fn seed_state() {
     let _ = fs::create_dir_all("/var/qing");
     let src = Path::new("/etc/qing/model.key");
@@ -801,4 +839,28 @@ fn uptime() -> Option<f64> {
 fn say(msg: &str) {
     println!("[init] {msg}");
     append_log(format!("[init] {msg}\n").as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reset_keeps_only_what_is_not_the_users() {
+        let dir = std::env::temp_dir().join(format!("qing-reset-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for d in ["firmware/qcom", "apps/list", "data/list", "log", "modem"] {
+            fs::create_dir_all(dir.join(d)).unwrap();
+        }
+        for f in ["qing.db", "qing.db-wal", "model.key", "wifi.key", "dev-mode", RESET_FLAG, "qing-data.squashfs", "firmware/qcom/a.mbn", "log/boot.log"] {
+            fs::write(dir.join(f), "x").unwrap();
+        }
+        let gone = wipe_state(&dir);
+        assert_eq!(gone, ["apps", "data", "dev-mode", "model.key", "qing.db", "qing.db-wal", RESET_FLAG, "wifi.key"]);
+        let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+        left.sort();
+        assert_eq!(left, ["firmware", "log", "modem", "qing-data.squashfs"]);
+        assert!(dir.join("firmware/qcom/a.mbn").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

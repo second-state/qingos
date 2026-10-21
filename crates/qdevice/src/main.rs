@@ -344,6 +344,7 @@ async fn main() -> Result<()> {
                 Arc::new(move || apps.names())
             },
             factory: Arc::new(qconsole::ota::boot_factory_next),
+            reset: Arc::new(qcore::request_factory_reset),
             dev: qcore::dev_mode(),
             dev_set: {
                 let (store, user) = (store.clone(), user.clone());
@@ -751,6 +752,16 @@ fn handle_line(line: &str, bus: &Bus, store: &Store, user: &str) -> bool {
             bus.emit(Event::Reboot);
             return false;
         }
+        // 恢复出厂：清掉账本、设置、key、Wi‑Fi 口令、后装的 app（qinit 下次开机清）。要再打一遍「/reset 确定」。
+        "/reset" => println!("{DIM}恢复出厂会清掉账本、设置、key、Wi‑Fi 口令、后装的 app，清了找不回来。确定就打：/reset 确定{RESET}"),
+        "/reset 确定" => match qcore::request_factory_reset() {
+            Ok(()) => {
+                println!("{DIM}恢复出厂：现在重启，开机时清{RESET}");
+                bus.emit(Event::Reboot);
+                return false;
+            }
+            Err(e) => println!("{DIM}恢复出厂没成：{e:#}{RESET}"),
+        },
         // 回出厂系统：下次开机进它，然后重启。回擎在出厂系统里跑 install.sh --default。
         "/factory" => match qconsole::ota::boot_factory_next() {
             Ok(entry) => {

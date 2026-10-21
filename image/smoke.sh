@@ -162,9 +162,18 @@ feed2() {
   sleep "${BOOT_WAIT:-25}"
   printf '/ledger\n';  sleep 2
   printf '/sh\n';      sleep 1
-  printf '/quit\n';    sleep 6
+  printf '/reset 确定\n'; sleep 6   # 恢复出厂：写标记、重启（QEMU 退出），第三次开机时清
 }
 feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG2"
+
+# 第三次开机：恢复出厂清过了，账本是空的，数据盘还在。
+LOG3=$OUT/boot3.log
+feed3() {
+  sleep "${BOOT_WAIT:-25}"
+  printf '/ledger\n';  sleep 2
+  printf '/quit\n';    sleep 6
+}
+feed3 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG3"
 
 fail=0
 expect() {
@@ -310,9 +319,17 @@ else
   echo "  FAIL 第二次开机账本没了（看 $LOG2）"; fail=1
 fi
 
+echo "== 恢复出厂：第三次开机清掉了人的数据，数据盘还在"
+if grep -qF "恢复出厂：现在重启" "$LOG2" && grep -q "恢复出厂：清掉了.*qing.db" "$LOG3" \
+   && ! grep -qF "点了咖啡" "$LOG3" && grep -qF "数据盘 /var/qing/qing-data.squashfs" "$LOG3"; then
+  echo "  ok   账本空了，数据盘照样挂上"
+else
+  echo "  FAIL 恢复出厂不对（看 $LOG2、$LOG3）"; fail=1
+fi
+
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE" "${QING_ESP:-}"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$LOG3" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE" "${QING_ESP:-}"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

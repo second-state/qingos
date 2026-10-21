@@ -148,7 +148,20 @@
 - 试过：录音时 debugfs 里整条通路都上电；四个 SoundWire 通道轮流试，只有 `SWR_MIC1` 有数据；ADC2 增益开大，底噪跟着大十倍。
   可是对着苹果耳机（四段）说话，电平一点不动。插拔耳机，PM4125 的耳机检测中断（mbhc sw、Elect Insert/Remove）一直是 0。
 - 出厂系统（7.0 内核、Arduino 的 UCM、arecord）录一样的东西，也只有底噪。所以不是擎的问题。
-- 还没查：耳机检测为什么不响（载板的 HS_DET 接没接、设备树少不少配置）；换一副耳机。录音要先用就插 USB 声卡。
+- 原理图对过（载板第 10 页、第 2 页；主板第 1 页、第 20 页）：线都接了。
+  - 耳麦口 J6 是 CTIA 线序。插座第 1 脚是麦克风，经 R34（2.2k）接 BIAS，同时接 INP；INN、HPH_REF 接地。
+  - JMISC 针号两边一致：MIC2_INP 29、INN 31、BIAS 33、HPH_L 36、HPH_R 38、HPH_REF 40、HS_DET 42。主板上串的都是 0 Ω，没有不焊的。
+  - 主板上 HS_DET 直通 PM4125 编解码的 HS_DET 脚（C23），MIC_BIAS2（G23）直通 MIC2_BIAS。
+  - HS_DET 来自插座第 10 脚的机械开关，经 R14（10k）下拉。看符号，开关平时和 HPH_L 碰着，插头插进去才断开（常闭）。
+- 录音时 PM4125 的寄存器（debugfs regmap `sdw:3:0:0217:010c:00:3-pm4125_csr`）：
+  MICB_1_2_EN（0x3040）= 0x04，MICB2 开着；MBIAS_EN（0x30b4）= 0x30，全局偏置开着；TX_ANA_MODE（0x344b）= 0x30，ADC2 开着。
+  LDO_1_SETTING（0x3042）= 0x11：上游驱动照 wcd 的算法算 1.8 V，没移位，实际是 1.7 V。
+  下游驱动（rouleur.c）是 `(mv - 1600) / 50` 再左移 3 位，1.8 V 应该写 0x20。差 0.1 V，不像是录不到的原因。
+- 设备树（PM4125 那一节）缺的：没写 `qcom,hphl-jack-type-normally-closed`，驱动按常开处理，和原理图相反；
+  没写 `qcom,mbhc-buttons-vthreshold-microvolt`（开机有警告）。插拔时连编解码的总中断 `pm4125_codec` 也是 0 次。
+- 没解开的：按原理图，麦克风有没有声音只看偏置和 ADC2，不靠插入检测。这两样都开着，还是录不到。
+- 往下的顺序（10-21 dragon 说先放一放）：换一副安卓的四段耳机；录音时用万用表量麦克风那一环对地的电压（应该在 1.5 V 左右）；
+  设备树加常闭那一条，重出镜像看插拔有没有中断；到 Arduino 论坛问（出厂系统也录不到）。录音要先用就插 USB 声卡。
 - qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
 
 ## 到货第一天对的顺序

@@ -208,6 +208,16 @@ qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用�
 `apps/family/ios` 是 SwiftUI 的子女端（xcodegen 出工程），「今天」照设计站的手机稿。屏这边加了配对（设置项 `QING_FAMILY_CODE`）、
 每周几的提醒、照片说明、今天那页的「全部 / 爸爸 / 妈妈」、「联系家人」卡上点一下就捎的三句。`apps/family/server/dev.sh` 给脚本起服务端、建家庭；
 `apps/family/demo.sh` 现在走真服务端，全过。这台 Mac 没装 iOS 模拟器的运行时，iOS 只编过，没在模拟器里跑过。
+10-21 夜里 dragon 定：**家庭时光屏是第一个产品，照设计图像素级做**，系统做不到的一起定方案再补。设计图在设计站（要登录），
+三张原图存进 docs/research/family-display-design-2026-10-10/preview/。dragon 选的：开源近似字体、按宽缩（竖向收空白）、
+夜里照设计稿深色底自己做一版、素材从设计图切。为它做了 ADR 0011：版面多一种写法**设计稿**（`design = "layouts/x.toml"`），
+每个元素写位置、字体、颜色、效果，动态的字从常驻卡的**字段**取（`Card::with_field`，`{next.time}`）；qui 多了按坐标摆的层、
+带透明和遮罩的图、渐变框、毛玻璃、字的柔光和转角度、按角色选字体（`qui::Font`：黑、宋、楷、手写、大数字）。
+字体目录整个载入（`[screen] fonts` 默认 `/usr/share/qing/fonts`），新字体 image/get-fonts.sh 拉、image/font-subset.py 裁到常用字。
+family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别手改）、提醒浮层（设计稿的 `[overlay]`）都照设计图写了；
+素材 apps/family/assets/cut.py 从设计图切；`QING_SHOTS=目录 cargo test -p qscreen family_design` 出图，
+`python3 -I apps/family/compare.py 目录 clock-hub` 逐元素比（数在 docs/research/family-pixel-2026-10-21.md）。
+控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

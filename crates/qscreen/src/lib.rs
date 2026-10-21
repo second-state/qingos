@@ -25,6 +25,18 @@ static LAST_FRAME: Mutex<Option<Vec<u8>>> = Mutex::new(None);
 /// 有人要看：下一帧画完编一张。平时不编，省得每帧多花几十毫秒。
 static WANT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 往手势通道里塞的口：开发者模式下控制台替人点屏（/api/touch）。
+static INJECT: Mutex<Option<std::sync::mpsc::Sender<Gesture>>> = Mutex::new(None);
+
+/// 替人点一下（`hold` 是长按）：坐标是画面上的（转过之后的），和截图（snapshot_png）对得上。没有屏就是 false。
+pub fn inject_touch(x: i32, y: i32, hold: bool) -> bool {
+    let Some(tx) = INJECT.lock().ok().and_then(|g| g.clone()) else { return false };
+    let _ = tx.send(Gesture::Down(x, y));
+    std::thread::sleep(Duration::from_millis(if hold { 900 } else { 120 }));
+    let _ = tx.send(Gesture::Up);
+    tx.send(if hold { Gesture::LongPress(x, y) } else { Gesture::Tap(x, y) }).is_ok()
+}
+
 /// 要一张屏上现在的样子。画屏的线程下一次画完编好；屏没变就重画一帧。等最多两秒。
 pub fn snapshot_png() -> Option<Vec<u8>> {
     WANT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -497,9 +509,11 @@ impl Face {
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
+        *INJECT.lock().unwrap() = Some(gtx.clone());
         let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx);
         view.lock().unwrap().touch = !touch_devices.is_empty();
-        if !touch_devices.is_empty() {
+        // 没有触摸设备也起手势线程：控制台注入的点也走它。
+        {
             let view = view.clone();
             let hits = hits.clone();
             let bus2 = bus.clone();

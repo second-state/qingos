@@ -12,6 +12,12 @@ KEY=${QING_OTA_KEY:-$HOME/.config/qing/ota-signing.key}
 [ -f "$KEY" ] || { echo "没有私钥 $KEY（cargo run -p qdevice -- ota keygen $KEY image/ota-keys/<名字>.pub）" >&2; exit 1; }
 rm -rf "$OUT"; mkdir -p "$OUT"
 cp "$SRC/Image" "$SRC/initramfs.cpio.gz" "$SRC"/*.dtb "$OUT/"
-( cd "$OUT" && shasum -a 256 Image initramfs.cpio.gz ./*.dtb | sed 's| \./| |' > SHA256SUMS )
+# 数据盘（字体）也带上：设备写进状态盘（/var/qing），不占启动分区。真设备用的那份没有测试文件。
+DATA=""
+if [ -f "$SRC/qing-data-device.squashfs" ]; then
+  cp "$SRC/qing-data-device.squashfs" "$OUT/qing-data.squashfs"
+  DATA=qing-data.squashfs
+fi
+( cd "$OUT" && shasum -a 256 Image initramfs.cpio.gz ./*.dtb $DATA | sed 's| \./| |' > SHA256SUMS )
 cargo run -q -p qdevice -- ota sign "$OUT" "$KEY"
 ls -lh "$OUT"

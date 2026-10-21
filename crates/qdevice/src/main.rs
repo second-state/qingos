@@ -325,6 +325,16 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            touch: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::inject_touch) as Arc<dyn Fn(i32, i32, bool) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
         })
         .await
         {

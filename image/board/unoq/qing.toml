@@ -33,6 +33,10 @@ command = "/bin/qaudio"
 # 板载声卡：载板的 Line out 口（下面右边那个）。卡 0 的第 1 个播放端是 MultiMedia2。
 # 通路照 Arduino 出厂系统的 UCM（Qualcomm/qcm2290/HiFi.conf 的 LineOut），10-20 在出厂系统里放过测试音。
 # 换 USB 声卡：alsa 改 "auto"，mixer 删掉。
+# 录音（耳麦口的麦克风）没开：通路都通，可只录到底噪，出厂系统也一样（hardware.md「2026-10-21 麦克风」）。
+# 录得到以后：加 capture = "0,2"，mixer 加出厂系统 UCM（Arduino-Imola.conf 的 Headset）那九条：
+#   MultiMedia3 Mixer TX_CODEC_DMA_TX_3=1、TX DEC0 MUX=SWR_MIC、TX SMIC MUX0=SWR_MIC1、TX_AIF1_CAP Mixer DEC0=1、
+#   DEC0 MODE=ADC_DEFAULT、TX_DEC0 Volume=110、ADC2_MIXER Switch=1、ADC2 MUX=INP2、ADC2 Switch=1
 alsa = "0,1"
 mixer = [
   "RX_CODEC_DMA_RX_0 Audio Mixer MultiMedia2=1",

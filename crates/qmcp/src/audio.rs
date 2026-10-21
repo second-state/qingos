@@ -38,6 +38,10 @@ impl AudioProcess {
             args.push("--alsa".into());
             args.push(a.clone());
         }
+        if let Some(c) = &cfg.capture {
+            args.push("--capture".into());
+            args.push(c.clone());
+        }
         for m in &cfg.mixer {
             args.push("--mixer".into());
             args.push(m.clone());

@@ -31,7 +31,7 @@
 | 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
 | 屏的供电 | DSI 口只给 3.3 V（第 22 针），够屏上的控制芯片，不够背光 | — | — | 10-20 对过：屏背面白色 2 针座（红 5V、黑 GND），用屏附带的 2 针转 3 针线加两根公对公杜邦线，接 UNO Q 排母的 5V、GND。USB‑C 接 Mac 供电够用 |
 | CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
-| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **10-20 通了（只放）**：Line out 是载板**下面右边**那个口（有源喇叭插这里，响了）。走 adsp 的 APR/Q6，声卡 `Arduino-Imola-HPH-LOUT`，播放是卡 0 第 1 个端（MultiMedia2），通路是板子 qing.toml 的 `[audio] mixer` 九条。麦克风（耳麦口）还没接 |
+| 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **10-20 通了（只放）**：Line out 是载板**下面右边**那个口（有源喇叭插这里，响了）。走 adsp 的 APR/Q6，声卡 `Arduino-Imola-HPH-LOUT`，播放是卡 0 第 1 个端（MultiMedia2），通路是板子 qing.toml 的 `[audio] mixer` 九条。麦克风（耳麦口）**10-21 录不到**，见下面「2026-10-21 麦克风」 |
 | 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0 | JMISC | MPU | 不用 |
 | I2C | CCI（MPU，1.8 V）和 MCU 的 I2C4（3.3 V） | — | 两边 | — |
 | GPIO | SoC 1.8 V、MCU 3.3 V；MCU 的 PSSI 并口 | JMISC | 两边 | 不用 |
@@ -136,6 +136,20 @@
 - 上板验过：`/sh`；看门狗 active、30 秒；启动分区 `ro`；qing.local 0.7 秒打开；`kill -STOP` 运行时 60 秒后被杀掉重起；
   `qing.watchdog_stop=40` 停喂后硬件重启；`/factory` 把 loader.conf 的 default 改成出厂 7.0 的启动项；控制台 `/api/reboot` 重启后还进擎。
 - 当天修的：屏上、控制台要重启时，运行时卡在读串口的线程上退不出来（QEMU 只验过串口的 /reboot）。
+- 掉线重连自然验过一次：开机约 2.5 小时路由器把板子踢下线（PREV_AUTH_NOT_VALID），18 秒后自己连回来。
+
+## 2026-10-21 麦克风
+
+- 三个 3.5 mm 口看图标认：**上面**（JMISC 旁边）是耳朵加声波，Ear out，只出声；**下面左边**是带麦克风的耳机，耳麦口；
+  **下面右边**是向下箭头加声波，Line out，有源喇叭插这里。第一次把耳机插到了上面，录到的全是 0.0002 的底噪。
+- 录音通路照出厂系统的 UCM（`/usr/share/alsa/ucm2/Qualcomm/qcm2290/Arduino-Imola.conf` 的 Headset）：
+  卡 0 第 2 个端（MultiMedia3）← TX_CODEC_DMA_TX_3 ← TX DEC0 ← SoundWire `SWR_MIC1` ← PM4125 ADC2 ← AMIC2（MIC BIAS2）。
+  7.2 的 tx 宏是 v9.2，`TX SMIC MUX0` 的选项叫 `SWR_MIC0..11`，alsa-ucm-conf 里写的 `ADC1` 不认。
+- 试过：录音时 debugfs 里整条通路都上电；四个 SoundWire 通道轮流试，只有 `SWR_MIC1` 有数据；ADC2 增益开大，底噪跟着大十倍。
+  可是对着苹果耳机（四段）说话，电平一点不动。插拔耳机，PM4125 的耳机检测中断（mbhc sw、Elect Insert/Remove）一直是 0。
+- 出厂系统（7.0 内核、Arduino 的 UCM、arecord）录一样的东西，也只有底噪。所以不是擎的问题。
+- 还没查：耳机检测为什么不响（载板的 HS_DET 接没接、设备树少不少配置）；换一副耳机。录音要先用就插 USB 声卡。
+- qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
 
 ## 到货第一天对的顺序
 

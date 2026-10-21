@@ -14,7 +14,7 @@
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
 //!
-//! 音频从哪来：`--alsa 设备`（auto 或 card,dev）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
+//! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 
@@ -33,6 +33,8 @@ struct Args {
     wav: Option<PathBuf>,
     out_dir: Option<PathBuf>,
     alsa: Option<String>,
+    /// 录音端；没给用 `alsa`。
+    capture: Option<String>,
     /// 声卡开好以后要设的混音器控件：`名字=值`。
     mixer: Vec<String>,
     realtime: bool,
@@ -43,6 +45,7 @@ fn parse_args() -> Args {
         wav: None,
         out_dir: None,
         alsa: None,
+        capture: None,
         mixer: Vec::new(),
         realtime: false,
     };
@@ -52,10 +55,11 @@ fn parse_args() -> Args {
             "--wav" => a.wav = it.next().map(PathBuf::from),
             "--out-dir" => a.out_dir = it.next().map(PathBuf::from),
             "--alsa" => a.alsa = it.next(),
+            "--capture" => a.capture = it.next(),
             "--mixer" => a.mixer.extend(it.next()),
             "--realtime" => a.realtime = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--mixer 名字=值]... [--wav FILE] [--out-dir DIR] [--realtime]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -118,7 +122,7 @@ fn main() -> Result<()> {
     });
 
     // 麦克风。
-    let mut mic = match (&args.wav, &args.alsa) {
+    let mut mic = match (&args.wav, args.capture.as_ref().or(args.alsa.as_ref())) {
         (Some(p), _) => Mic::File {
             samples: wav::read(p, SAMPLE_RATE)
                 .with_context(|| format!("读不了 {}", p.display()))?,
@@ -126,13 +130,7 @@ fn main() -> Result<()> {
             t0: Instant::now(),
             realtime: args.realtime,
         },
-        (None, Some(spec)) => match open_capture(spec) {
-            Ok(rx) => Mic::Alsa(rx),
-            Err(e) => {
-                emit(json!({ "event": "error", "what": format!("麦克风打不开：{e}") }));
-                Mic::None
-            }
-        },
+        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone())),
         _ => Mic::None,
     };
 
@@ -235,8 +233,8 @@ fn main() -> Result<()> {
             Mic::Alsa(rx) => match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(v) => Some(v),
                 Err(mpsc::RecvTimeoutError::Timeout) => None,
+                // 为什么没了，采集线程已经说过。
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    emit(json!({ "event": "error", "what": "麦克风没了" }));
                     mic = Mic::None;
                     None
                 }
@@ -300,21 +298,37 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
     anyhow::bail!("声卡没有一种能用的参数：{}", why.join("；"))
 }
 
-/// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。
-fn open_capture(spec: &str) -> Result<mpsc::Receiver<Vec<f32>>> {
-    let (card, dev) = alsa::parse_spec(spec, Direction::Capture).context("没有采集设备")?;
-    // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
-    let mut pcm = open_any(card, dev, Direction::Capture, CAPTURE_TRIES)?;
-    let native = pcm.rate == SAMPLE_RATE;
-    pcm.start()?;
+/// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
+/// 打不开或者读断了，说一声，线程停，接收那头就知道麦克风没了。
+fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
+        let t0 = Instant::now();
+        let mut pcm = loop {
+            // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
+            let opened = alsa::parse_spec(&spec, Direction::Capture)
+                .context("没有采集设备")
+                .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
+                .and_then(|mut p| p.start().map(|_| p));
+            match opened {
+                Ok(p) => break p,
+                Err(_) if t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
+                Err(e) => {
+                    emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
+                    return;
+                }
+            }
+        };
+        let native = pcm.rate == SAMPLE_RATE;
         let frames = pcm.period_frames as usize;
         let mut buf = vec![0i16; frames * pcm.channels as usize];
         loop {
             let n = match pcm.read(&mut buf) {
                 Ok(n) => n,
-                Err(_) => break,
+                Err(e) => {
+                    emit(json!({ "event": "error", "what": format!("麦克风没了：{e:#}") }));
+                    break;
+                }
             };
             let ch = pcm.channels as usize;
             let mono: Vec<f32> = buf[..n * ch]
@@ -331,7 +345,7 @@ fn open_capture(spec: &str) -> Result<mpsc::Receiver<Vec<f32>>> {
             }
         }
     });
-    Ok(rx)
+    rx
 }
 
 /// 开音箱，起播放线程：收到一段话就放，`hush` 为真立刻停。板载声卡开机后十几秒才出来（adsp 起来以后），所以在播放线程里等它：两秒试一次，最多 90 秒。

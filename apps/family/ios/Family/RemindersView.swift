@@ -24,11 +24,14 @@ struct RemindersView: View {
                             }
                         }
                     }
+                    .buttonStyle(.plain)
                     .swipeActions {
                         Button("删", role: .destructive) { Task { await model.delete(r) } }
                     }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.paper)
             .safeAreaInset(edge: .top) { ErrorBanner() }
             .refreshable { await model.refresh() }
             .navigationTitle("提醒")
@@ -79,6 +82,7 @@ struct ReminderEditor: View {
                         Text("每周").tag("weekly")
                         Text("某一天").tag("once")
                     }
+                    .pickerStyle(.segmented)
                     if reminder.repeat == "weekly" {
                         HStack {
                             ForEach(1...7, id: \.self) { d in

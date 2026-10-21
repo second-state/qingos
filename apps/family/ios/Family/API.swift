@@ -83,7 +83,12 @@ struct Reminder: Codable, Identifiable, Hashable {
     var repeatText: String {
         switch self.repeat {
         case "once": return date ?? "某一天"
-        case "weekly": return "每周" + (days ?? []).sorted().map { Weekday.short($0) }.joined()
+        case "weekly":
+            let ds = Set(days ?? [])
+            if ds.count == 7 { return "每天" }
+            if ds == [1, 2, 3, 4, 5] { return "工作日" }
+            if ds == [6, 7] { return "周末" }
+            return "每周" + ds.sorted().map { Weekday.short($0) }.joined()
         default: return "每天"
         }
     }

@@ -25,15 +25,17 @@ struct PhotosView: View {
                 LazyVGrid(columns: cols, spacing: 10) {
                     ForEach(photos) { p in
                         VStack(alignment: .leading, spacing: 4) {
-                            Group {
-                                if let img = model.thumbs[p.id] {
-                                    Image(uiImage: img).resizable().scaledToFill()
-                                } else {
-                                    Color.card.overlay(ProgressView())
+                            // 格子先定大小，图在里面铺满再裁：不然横图会把格子撑宽。
+                            Color.card
+                                .frame(height: 110).frame(maxWidth: .infinity)
+                                .overlay {
+                                    if let img = model.thumbs[p.id] {
+                                        Image(uiImage: img).resizable().scaledToFill()
+                                    } else {
+                                        ProgressView()
+                                    }
                                 }
-                            }
-                            .frame(height: 110).frame(maxWidth: .infinity).clipped()
-                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
                             Text(p.caption.isEmpty ? "没写说明" : p.caption).font(.caption).foregroundStyle(p.caption.isEmpty ? Color.ink2 : .primary).lineLimit(1)
                         }
                         .contextMenu {

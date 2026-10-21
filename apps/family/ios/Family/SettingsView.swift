@@ -74,6 +74,8 @@ struct SettingsView: View {
                     Text("退出后要用邀请码重新加入。")
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.paper)
             .safeAreaInset(edge: .top) { ErrorBanner() }
             .navigationTitle("设置")
             .onAppear(perform: load)

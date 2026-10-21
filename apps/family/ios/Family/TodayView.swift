@@ -85,6 +85,13 @@ struct DeviceCard: View {
     }
 }
 
+struct RowData: Hashable {
+    var label: String
+    var title: String
+    var sub: String
+    var color: Color
+}
+
 struct TodayView: View {
     @Environment(AppModel.self) private var model
     @State private var adding: Reminder?
@@ -98,15 +105,13 @@ struct TodayView: View {
                     Text("今天").font(.largeTitle.weight(.bold)).padding(.bottom, 16)
                     DeviceCard().padding(.bottom, 6)
                     let s = model.state
-                    ForEach(s?.today ?? []) { t in
-                        let (sub, color) = stateText(t.state, at: t.stateAt)
-                        DayRow(label: t.at, title: "\(t.who) · \(t.what)", sub: t.note.isEmpty ? sub : "\(sub) · \(t.note)", subColor: color)
+                    // 子女设的和爸妈在屏上自己加的，按钟点排在一起。
+                    let rows = todayRows(s)
+                    ForEach(rows, id: \.self) { r in
+                        DayRow(label: r.label, title: r.title, sub: r.sub, subColor: r.color)
                     }
-                    if (s?.today ?? []).isEmpty {
+                    if rows.isEmpty {
                         DayRow(label: "今天", title: "没有要提醒的", sub: "点下面新建一条")
-                    }
-                    ForEach(model.device?.local ?? [], id: \.self) { l in
-                        DayRow(label: l.at, title: "\(l.who) · \(l.what)", sub: "爸妈在屏上自己加的")
                     }
                     // 明天的：上午的叫「明早」。
                     ForEach(s?.tomorrow ?? []) { t in
@@ -140,5 +145,15 @@ struct TodayView: View {
             .toolbar(.hidden, for: .navigationBar)
             .sheet(item: $adding) { r in ReminderEditor(reminder: r) }
         }
+    }
+
+    private func todayRows(_ s: FamilyState?) -> [RowData] {
+        var rows: [RowData] = (s?.today ?? []).map { t in
+            let (sub, color) = stateText(t.state, at: t.stateAt)
+            return RowData(label: t.at, title: "\(t.who) · \(t.what)", sub: t.note.isEmpty ? sub : "\(sub) · \(t.note)", color: color)
+        }
+        rows += (model.device?.local ?? []).map { RowData(label: $0.at, title: "\($0.who) · \($0.what)", sub: "爸妈在屏上自己加的", color: .ink2) }
+        // 稳定排序：同一个钟点保持原来的先后。
+        return rows.enumerated().sorted { ($0.element.label, $0.offset) < ($1.element.label, $1.offset) }.map(\.element)
     }
 }

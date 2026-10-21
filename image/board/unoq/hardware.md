@@ -140,6 +140,12 @@
   `recovery complete`，账本编号连着，启动分区还是只读、没有没卸干净的提示。
   抓到一个毛病：断电前一秒写下的账本开机后没了。SQLite 默认删回滚日志算提交，删完不刷目录，
   断电后日志回来，最后一次提交被退掉。改成 `synchronous = EXTRA` 以后再拔：断电前不到半秒写下的那条也在。
+- 在线升级（10-21 傍晚）：先修了退回（只写 `default qing-b*` 会一直选坏的 b，见 README「以后怎么更新」），回出厂系统装上新版，再走控制台升级。
+  - 正常包：`scripts/ota-pack.sh`，Mac 上 `python3 -m http.server` 递出去，`/api/ota` 17 秒下载、校验、写进 b 槽（`qing-b+3.conf`，version 2），
+    启动分区写完换回只读。`/api/reboot` 后进 b，20 秒后记成功（`qing-b.conf`）。
+  - 坏包：initramfs 换成乱码、照样签名，写进 a 槽（version 3）。重启后 a 试了三次（解不开 initramfs，内核 panic，10 秒后重启），
+    第四次 systemd-boot 自己选了 b，84 秒回到擎。a 的启动项成了 `qing-a+0-3.conf`。
+  - 再推一次正常包，从 b 升回 a，成功。
 - 掉线重连自然验过一次：开机约 2.5 小时路由器把板子踢下线（PREV_AUTH_NOT_VALID），18 秒后自己连回来。
 
 ## 2026-10-21 麦克风

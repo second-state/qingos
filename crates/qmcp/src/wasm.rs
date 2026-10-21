@@ -135,16 +135,9 @@ fn data_path(h: &Host, key: &[u8]) -> Option<PathBuf> {
     Some(h.data_dir.as_ref()?.join(key))
 }
 
-/// 写一个文件：先写临时的，再换名。设备会被拔电，不能留下半个文件。
+/// 写一个文件：设备会被拔电，不能留下半个文件（qcore::write_atomic 先写临时的、刷盘，再换名）。
 fn write_atomic(path: &std::path::Path, val: &[u8]) -> std::io::Result<()> {
-    let Some(dir) = path.parent() else {
-        return Err(std::io::Error::other("没有目录"));
-    };
-    std::fs::create_dir_all(dir)?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let tmp = dir.join(format!(".{name}.tmp"));
-    std::fs::write(&tmp, val)?;
-    std::fs::rename(&tmp, path)
+    qcore::write_atomic(path, val, None)
 }
 
 /// 运行时自己的秘密：模型的 key、Wi‑Fi 口令。app 声明了同名的设置项也拿不到环境里的值。

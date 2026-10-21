@@ -71,3 +71,51 @@ pub fn request_factory_reset() -> anyhow::Result<()> {
     std::fs::write(RESET_FLAG, "要恢复出厂\n").with_context(|| format!("写不了 {RESET_FLAG}"))
 }
 
+/// 断电也不留半个文件地写：先写同目录的临时文件、刷盘，再换名、刷目录。断在哪一步，留下的不是旧的就是新的。
+/// `mode` 给了就用它建临时文件（key 用 0600）。设备随时会被拔电，状态盘和启动分区上要留的文件都走这里。
+pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => std::path::Path::new("."),
+    };
+    std::fs::create_dir_all(dir)?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.tmp"));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    if let Some(m) = mode {
+        opts.mode(m);
+    }
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    // 换名本身也要落盘：刷一下目录。有的文件系统不让开目录来刷，那就算了。
+    if let Ok(d) = std::fs::File::open(dir) {
+        let _ = d.sync_all();
+    }
+    Ok(())
+}
+
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn write_atomic_replaces_whole_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("qing-atomic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let p = dir.join("wifi.key");
+        super::write_atomic(&p, b"old-password\n", Some(0o600)).unwrap();
+        super::write_atomic(&p, b"new\n", Some(0o600)).unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"new\n");
+        assert_eq!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o600);
+        // 临时文件不留。
+        let names: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(names, ["wifi.key"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

@@ -618,6 +618,23 @@ mod sys {
     }
 
     /// modem 的 remoteproc 目录（modalias 带 -mpss-pas 或 -mss-pil，和上游 rmtfs 一样认）。
+    /// modem 存的文件（它自己的状态）：先写临时的、刷盘，再换名。断电不能留半个。
+    /// 和 qcore::write_atomic 一样；qnet 在 qcore 下面一层，用不到它。
+    fn write_atomic(path: &Path, data: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let tmp = dir.join(format!(".{}.tmp", path.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()));
+        let mut f = File::create(&tmp)?;
+        f.write_all(data)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)?;
+        if let Ok(d) = File::open(dir) {
+            let _ = d.sync_all();
+        }
+        Ok(())
+    }
+
     fn find_modem() -> Option<PathBuf> {
         std::fs::read_dir("/sys/class/remoteproc").ok()?.flatten().map(|e| e.path()).find(|p| {
             let m = std::fs::read_to_string(p.join("device/modalias")).unwrap_or_default();
@@ -854,7 +871,7 @@ mod sys {
                 sock.send(&tftp::ack(expect))?;
             }
             if done {
-                std::fs::write(path, &data)?;
+                write_atomic(path, &data)?;
                 eprintln!("[modem] TFTP 存 {} → {}（{} 字节）", req.path, path.display(), data.len());
                 return Ok(());
             }

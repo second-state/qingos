@@ -139,6 +139,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
 
     let slot = current_slot();
     let other = other_slot(&slot);
+    let _rw = EspWritable::new()?;
     let dir = esp.join("qing").join(&other);
     std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
 
@@ -165,9 +166,8 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         } else {
             dir.clone()
         };
-        let tmp = target_dir.join(format!("{name}.part"));
-        std::fs::write(&tmp, &bytes).with_context(|| format!("写不了 {}", tmp.display()))?;
-        std::fs::rename(&tmp, target_dir.join(name))?;
+        let path = target_dir.join(name);
+        qcore::write_atomic(&path, &bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
     }
 
     progress(format!("写启动项，下次开机进槽 {other}"));
@@ -188,7 +188,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
             let _ = std::fs::remove_file(e.path());
         }
     }
-    std::fs::write(entries.join(format!("qing-{other}+3.conf")), new_entry)?;
+    qcore::write_atomic(&entries.join(format!("qing-{other}+3.conf")), new_entry.as_bytes(), None)?;
 
     // 4. 默认进新槽
     let loader = esp.join("loader/loader.conf");
@@ -199,7 +199,8 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         .map(str::to_string)
         .collect();
     conf.push(format!("default qing-{other}*"));
-    std::fs::write(&loader, conf.join("\n") + "\n")?;
+    // 启动菜单的默认项：断电不能留下半个 loader.conf。
+    qcore::write_atomic(&loader, (conf.join("\n") + "\n").as_bytes(), None)?;
     nix_sync();
 
     Ok(format!(
@@ -219,8 +220,8 @@ pub fn boot_factory_next() -> Result<String> {
         .collect();
     let loader = esp.join("loader/loader.conf");
     let (conf, entry) = factory_conf(&std::fs::read_to_string(&loader).unwrap_or_default(), &entries)?;
-    std::fs::write(&loader, conf)?;
-    nix_sync();
+    let _rw = EspWritable::new()?;
+    qcore::write_atomic(&loader, conf.as_bytes(), None)?;
     Ok(entry)
 }
 
@@ -292,6 +293,48 @@ fn default_entry(slot: &str, dtb: bool) -> String {
 
 fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+/// 启动分区平时只读挂着（qinit 这样挂，断电不坏）。要写时拿一个：换成可写；放下时刷盘、换回只读。
+struct EspWritable;
+
+impl EspWritable {
+    fn new() -> Result<Self> {
+        esp_remount(false).context("启动分区换不成可写")?;
+        Ok(EspWritable)
+    }
+}
+
+impl Drop for EspWritable {
+    fn drop(&mut self) {
+        nix_sync();
+        if let Err(e) = esp_remount(true) {
+            eprintln!("[ota] 启动分区换不回只读：{e}");
+        }
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn esp_remount(_ro: bool) -> std::io::Result<()> {
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn esp_remount(ro: bool) -> std::io::Result<()> {
+    use std::ffi::CString;
+    let target = CString::new(ESP).unwrap();
+    let opts = CString::new("utf8,shortname=mixed").unwrap();
+    let mut flags = libc::MS_REMOUNT | libc::MS_NOATIME | libc::MS_NODEV | libc::MS_NOSUID | libc::MS_NOEXEC;
+    if ro {
+        flags |= libc::MS_RDONLY;
+    }
+    // SAFETY: 字符串都是以 0 结尾的；source、fstype 换挂载时不用，给空指针。
+    let r = unsafe { libc::mount(std::ptr::null(), target.as_ptr(), std::ptr::null(), flags, opts.as_ptr().cast()) };
+    if r == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
 }
 
 fn nix_sync() {

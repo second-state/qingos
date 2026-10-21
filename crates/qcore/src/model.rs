@@ -488,22 +488,9 @@ fn saved_backends(st: &crate::store::Store) -> Vec<crate::config::BackendCfg> {
         .unwrap_or_default()
 }
 
-/// key 写进文件：只有本人能读。
+/// key 写进文件：只有本人能读。断电不留空文件（空的 Wi‑Fi 口令文件，开机就连不上网）。
 pub fn write_key(path: &str, key: &str) -> Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    if let Some(dir) = std::path::Path::new(path).parent() {
-        std::fs::create_dir_all(dir).ok();
-    }
-    let mut f = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("写不了 {path}"))?;
-    writeln!(f, "{key}")?;
-    Ok(())
+    crate::write_atomic(std::path::Path::new(path), format!("{key}\n").as_bytes(), Some(0o600)).with_context(|| format!("写不了 {path}"))
 }
 
 fn info(name: &str, cfg: &ModelCfg, _model: &Arc<dyn Model>) -> BackendInfo {

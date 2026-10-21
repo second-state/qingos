@@ -41,3 +41,10 @@ USB 当串口（g_serial + console=ttyGS0）、日志写到启动分区。看得
 **规则**：在 QEMU 里验「会不会重启」，看 QEMU 进程是不是自己退了，不等第二次开机。
 再看退之前内核有没有说 `reboot: Restarting`，分清是硬件拉的还是软件重启。
 
+## pipefail 下管道里别用 grep -q（2026-10-21）
+
+**发生了什么**：断电验收里 `sed ... | grep -q "这次启动算成功了"` 判失败，手动跑同一行却是成功。
+grep -q 找到就退出，sed 还在写，收到 SIGPIPE；脚本开着 `set -o pipefail`，整条管道算失败。
+
+**规则**：开了 pipefail 的脚本，管道末尾用 `grep ... >/dev/null`，不用 `grep -q`。直接读文件（`grep -q 词 文件`）没这事。
+

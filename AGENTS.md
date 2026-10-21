@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
 **CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
-`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`apps/family/tour.sh`。
+`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/powercut-test.sh`（x86）、`apps/family/tour.sh`。
 推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 
@@ -190,7 +190,10 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 用开发者模式的 shell 当路由器那头（udhcpd、杀 hostapd 再开）验过。板子上还要拔一次真路由器看。
 **恢复出厂**（10-21）：设置 → 系统点两次，或串口 `/reset 确定`。写状态盘上的 reset-requested 再重启，qinit 开机时
 （运行时开账本之前）删掉状态盘上除固件、modem、日志、数据盘、开发盘以外的一切。smoke 第三次开机验过。
-做嵌入式操作系统还缺的（10-20 排的）：断电测试（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
+**断电**（10-21）：要留的文件都走 `qcore::write_atomic`（临时文件、刷盘、换名、刷目录）：Wi‑Fi 口令、模型 key、loader.conf、
+启动项、升级包、app 数据、modem 存的文件。启动分区（FAT）平时只读挂，记「启动成功」、升级、回出厂系统、试装日志那一下才换成可写。
+`image/powercut-test.sh` 在 QEMU 里随机 kill -9 八次再开机：状态盘、账本、启动分区都好。板子上还要真拔几次电。
+做嵌入式操作系统还缺的（10-20 排的）：（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
 下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 

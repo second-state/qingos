@@ -500,9 +500,27 @@ fn seed_state() {
     }
 }
 
-/// ESP（启动分区，FAT）：找里面有 loader/entries 的那块，挂到 /boot/efi，可写。升级和“这次启动算成功”都要它。
+/// ESP（启动分区，FAT）：找里面有 loader/entries 的那块，挂到 /boot/efi。升级和“这次启动算成功”都要它。
 /// 板子上是 eMMC 的第 67 个分区，QEMU 里是 /dev/vdc。没有就算了（开发机上的 QEMU 不一定给）。
+/// 平时只读挂：FAT 没有日志，挂成可写时断电就算没卸干净。要写时 [`esp_writable`] 换成可写，写完刷盘换回来。
 const ESP_DIR: &str = "/boot/efi";
+const ESP_FLAGS: MsFlags = MsFlags::MS_NOATIME.union(MsFlags::MS_NODEV).union(MsFlags::MS_NOSUID).union(MsFlags::MS_NOEXEC);
+const ESP_OPTS: &str = "utf8,shortname=mixed";
+
+/// 启动分区换成可写（true）或者刷盘以后换回只读（false）。换不了说一声，返回 false。
+fn esp_writable(rw: bool) -> bool {
+    if !rw {
+        sync();
+    }
+    let flags = MsFlags::MS_REMOUNT | ESP_FLAGS | if rw { MsFlags::empty() } else { MsFlags::MS_RDONLY };
+    match mount(None::<&str>, ESP_DIR, None::<&str>, flags, Some(ESP_OPTS)) {
+        Ok(()) => true,
+        Err(e) => {
+            say(&format!("启动分区换成{}不行：{e}", if rw { "可写" } else { "只读" }));
+            false
+        }
+    }
+}
 
 fn mount_esp() {
     let _ = fs::create_dir_all(ESP_DIR);
@@ -514,15 +532,15 @@ fn mount_esp() {
             Some(dev.as_str()),
             ESP_DIR,
             Some("vfat"),
-            MsFlags::MS_NOATIME | MsFlags::MS_NODEV | MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
-            Some("utf8,shortname=mixed"),
+            ESP_FLAGS | MsFlags::MS_RDONLY,
+            Some(ESP_OPTS),
         )
         .is_err()
         {
             continue;
         }
         if Path::new(ESP_DIR).join("loader/entries").is_dir() {
-            say(&format!("启动分区 {dev} 挂到 {ESP_DIR}"));
+            say(&format!("启动分区 {dev} 挂到 {ESP_DIR}（只读，要写时才换）"));
             return;
         }
         let _ = nix::mount::umount(ESP_DIR);
@@ -602,13 +620,14 @@ fn bless_boot() {
         let name = e.file_name().to_string_lossy().to_string();
         if name.starts_with(&prefix) && name.ends_with(".conf") {
             let good = entries.join(format!("qing-{slot}.conf"));
+            if !esp_writable(true) {
+                return;
+            }
             match fs::rename(e.path(), &good) {
-                Ok(()) => {
-                    sync();
-                    say(&format!("这次启动算成功了：{name} → qing-{slot}.conf"));
-                }
+                Ok(()) => say(&format!("这次启动算成功了：{name} → qing-{slot}.conf")),
                 Err(err) => say(&format!("记不下“启动成功”：{err}")),
             }
+            esp_writable(false);
         }
     }
 }
@@ -669,9 +688,13 @@ fn keep_trial_log() {
             continue;
         }
         let out = log_snapshot();
+        if !esp_writable(true) {
+            continue;
+        }
         let _ = fs::create_dir_all(path.parent().unwrap_or(Path::new(ESP_DIR)));
-        if fs::write(&path, &out).is_ok() {
-            sync();
+        let ok = fs::write(&path, &out).is_ok();
+        esp_writable(false);
+        if ok {
             // 第二颗灯再加绿（青色）= 日志写进了启动分区。
             led("unoq:wlan-green2", true);
         }

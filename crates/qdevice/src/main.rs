@@ -70,6 +70,17 @@ async fn main() -> Result<()> {
     if argv.get(1).map(String::as_str) == Some("ota") {
         return otacmd::run(&argv[2..]);
     }
+    // 心跳：qinit 看它，超过一分钟没变就当运行时卡住了（杀掉重起）。跑在异步执行器上：执行器堵住了，心跳就停。
+    if std::env::var_os("QING_BOOT").is_some() {
+        tokio::spawn(async {
+            let mut n: u64 = 0;
+            loop {
+                n += 1;
+                let _ = std::fs::write("/run/qing.alive", n.to_string());
+                tokio::time::sleep(Duration::from_secs(5)).await;
+            }
+        });
+    }
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;
     // 时区：内核只有 UTC，镜像没有 tzdata。配置里写 +08:00，这里换成 TZ 的 POSIX 格式，chrono::Local 就认了。

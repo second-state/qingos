@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
 **CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
-`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/powercut-test.sh`（x86）、`apps/family/tour.sh`。
+`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/hang-test.sh`、`image/powercut-test.sh`（x86）、`apps/family/tour.sh`。
 推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 
@@ -181,7 +181,8 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 关着时口令开机随机。右上角一直标着，开关和进出 shell 记账。QEMU 里 `QING_DEV=1` 开，arm64 验收走一遍 shell。
 10-20 夜里：有屏的设备第一次开机不靠手机（家上不画配对，没网、没模型的横条点了去设置那一页）；换 Wi‑Fi 的逻辑挪到 qdevice/wifi.rs。
 **硬件看门狗**：qinit 一开机就喂 /dev/watchdog0（板子上 qcom_wdt，QEMU 里 i6300esb），30 秒没喂硬件重启；内核卡死、qinit 没了靠它。
-运行时卡死（没崩、不动）还不归它管。`image/watchdog-test.sh` 在 QEMU 里停喂验过真重启；板子上 `qing.watchdog_stop=<秒>` 同样能验。
+**运行时卡死**（10-21）：运行时在异步执行器上每 5 秒往 /run/qing.alive 写一个往上数的数；qinit 看内容 60 秒不变
+（`qing.hang_secs` 可改）就杀掉重起，十分钟卡三次就停喂看门狗让硬件重启。`image/hang-test.sh` 用 kill -STOP 验过。`image/watchdog-test.sh` 在 QEMU 里停喂验过真重启；板子上 `qing.watchdog_stop=<秒>` 同样能验。
 **升级包签名**：SHA256SUMS.sig 是清单的 Ed25519 签名，设备只认 /etc/qing-ota 里的公钥（image/ota-keys/，dragon.pub 是真的；
 私钥在 dragon 的 Mac 上 ~/.config/qing/ota-signing.key）。QEMU 的镜像多一把测试钥匙（image/out/ota-test.pem），smoke 验了改过的清单被拒。
 出板子的包：`scripts/ota-pack.sh`。
@@ -193,7 +194,7 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 **断电**（10-21）：要留的文件都走 `qcore::write_atomic`（临时文件、刷盘、换名、刷目录）：Wi‑Fi 口令、模型 key、loader.conf、
 启动项、升级包、app 数据、modem 存的文件。启动分区（FAT）平时只读挂，记「启动成功」、升级、回出厂系统、试装日志那一下才换成可写。
 `image/powercut-test.sh` 在 QEMU 里随机 kill -9 八次再开机：状态盘、账本、启动分区都好。板子上还要真拔几次电。
-做嵌入式操作系统还缺的（10-20 排的）：（FAT 上的写）、恢复出厂、不靠出厂 Debian 的独立安装。
+做嵌入式操作系统还缺的（10-20 排的）：不靠出厂 Debian 的独立安装（要 dragon 一起定分区）。
 下一步：转正（`install.sh --try --dev` 装新版，验 shell、`/factory` 回得去，再 `--default --dev`）、耳麦口的麦克风。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 

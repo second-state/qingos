@@ -75,6 +75,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_DEV:-}" ] && APPEND="$APPEND qing.dev=1"
 # 看门狗验收：开机这么多秒后 qinit 停喂（image/watchdog-test.sh）。
 [ -n "${QING_WATCHDOG_STOP:-}" ] && APPEND="$APPEND qing.watchdog_stop=$QING_WATCHDOG_STOP"
+# 运行时卡死的验收：心跳多少秒不变算卡住（默认 60，image/hang-test.sh 用 15）。
+[ -n "${QING_HANG_SECS:-}" ] && APPEND="$APPEND qing.hang_secs=$QING_HANG_SECS"
 # Wi‑Fi 握手的验收（image/wifi-test.sh）：模拟网卡两块，测试盘上的 hostapd 当热点，擎连它。
 [ -n "${QING_WIFI:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.wifi=$QING_WIFI qing.wifi_psk=${QING_WIFI_PSK:-qing-test-12345678} qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
 

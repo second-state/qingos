@@ -8,12 +8,15 @@
 //! 4. 运行时正常退出就关机；崩了就两秒后再起
 //! 5. 顺手收掉别人留下的僵尸进程
 //! 6. 喂硬件看门狗：内核卡死、qinit 停了，硬件自己重启
+//! 7. 看运行时的心跳：卡住了（没崩、不动）就杀掉重起；十分钟卡三次就停喂看门狗，让硬件重启整台
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
 //! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
 
 use nix::mount::{mount, MsFlags};
 use nix::sys::reboot::{reboot, RebootMode};
+use nix::sys::signal::{kill, Signal};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{dup2, sethostname, sync, Pid};
 use std::fs::{self, File, OpenOptions};
@@ -85,18 +88,25 @@ fn main() {
         std::thread::spawn(keep_trial_log);
     }
     std::thread::spawn(keep_boot_log);
+    std::thread::spawn(watch_runtime);
 
     loop {
         say(&format!("起 {RUNTIME}"));
+        let _ = fs::remove_file(ALIVE_FILE);
         let child = match spawn_runtime(&console, dev) {
-            Ok(c) => c,
+            Ok(c) => {
+                RUNTIME_PID.store(c.id() as i32, Ordering::SeqCst);
+                c
+            }
             Err(e) => {
                 say(&format!("起不来：{e}，两秒后再试"));
                 sleep(Duration::from_secs(2));
                 continue;
             }
         };
-        match wait_for(child) {
+        let exit = wait_for(child);
+        RUNTIME_PID.store(0, Ordering::SeqCst);
+        match exit {
             Exit::Clean => {
                 say("运行时说关机。再见。");
                 save_boot_log();
@@ -224,6 +234,12 @@ fn mount_data_disk() {
 
 /// 硬件看门狗多久没喂就重启。
 const WATCHDOG_SECS: i32 = 30;
+/// 现在的运行时进程号；0 是没在跑。
+static RUNTIME_PID: AtomicI32 = AtomicI32::new(0);
+/// 停喂看门狗：运行时卡死、重起也救不回来时，让硬件重启整台。
+static STARVE: AtomicBool = AtomicBool::new(false);
+/// 运行时的心跳：每 5 秒写一个往上数的数（qdevice）。看内容变没变，不看文件时间：对时会拨钟。
+const ALIVE_FILE: &str = "/run/qing.alive";
 
 /// 硬件看门狗：开了就要一直喂，停喂 WATCHDOG_SECS 秒硬件重启整台机器。内核卡死、qinit 没了，都靠它把设备救回来；
 /// 设备放在别人家里没人去拔电。运行时崩了不靠它：qinit 自己两秒后再起。没有看门狗（开发机）就说一声，不管。
@@ -257,6 +273,12 @@ fn watchdog() {
     // 超时的三分之一喂一次。写什么都算喂；不写 'V'，qinit 没了就是真没了，要重启。
     let every = Duration::from_secs((secs.max(3) / 3) as u64);
     loop {
+        if STARVE.load(Ordering::SeqCst) {
+            say(&format!("不喂看门狗了，{secs} 秒后硬件重启"));
+            loop {
+                sleep(Duration::from_secs(3600));
+            }
+        }
         if stop.is_some_and(|s| t0.elapsed() >= Duration::from_secs(s)) {
             say(&format!("测试：不喂看门狗了，{secs} 秒后应该重启"));
             loop {
@@ -268,6 +290,46 @@ fn watchdog() {
             say(&format!("喂看门狗失败：{e}"));
         }
         sleep(every);
+    }
+}
+
+/// 运行时卡住了没有：心跳（ALIVE_FILE 的内容）超过限度没变，就杀掉它，主循环会重起。
+/// 刚起的运行时还没跳也按起的时候算，开机卡住一样管。限度默认 60 秒，启动参数 `qing.hang_secs=<秒>` 改（验收用）。
+/// 十分钟里卡了三次：重起救不回来，停喂看门狗，让硬件重启整台。
+fn watch_runtime() {
+    let limit = fs::read_to_string("/proc/cmdline")
+        .unwrap_or_default()
+        .split_whitespace()
+        .find_map(|kv| kv.strip_prefix("qing.hang_secs=").and_then(|v| v.parse::<u64>().ok()))
+        .map_or(Duration::from_secs(60), Duration::from_secs);
+    let (mut pid, mut beat, mut since) = (0, String::new(), Instant::now());
+    let mut hangs: Vec<Instant> = Vec::new();
+    loop {
+        sleep(Duration::from_secs(5));
+        let now_pid = RUNTIME_PID.load(Ordering::SeqCst);
+        if now_pid == 0 {
+            continue;
+        }
+        if now_pid != pid {
+            (pid, beat, since) = (now_pid, String::new(), Instant::now());
+        }
+        let b = fs::read_to_string(ALIVE_FILE).unwrap_or_default();
+        if b != beat {
+            (beat, since) = (b, Instant::now());
+            continue;
+        }
+        if since.elapsed() < limit {
+            continue;
+        }
+        say(&format!("运行时 {} 秒没心跳，卡住了：杀掉重起", since.elapsed().as_secs()));
+        let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
+        hangs.retain(|t| t.elapsed() < Duration::from_secs(600));
+        hangs.push(Instant::now());
+        if hangs.len() >= 3 {
+            say("十分钟里卡了三次，重起救不回来：停喂看门狗，让硬件重启整台");
+            STARVE.store(true, Ordering::SeqCst);
+        }
+        since = Instant::now();
     }
 }
 

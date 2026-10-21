@@ -166,14 +166,18 @@ feed2() {
 }
 feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG2"
 
-# 第三次开机：恢复出厂清过了，账本是空的，数据盘还在。
+# 第三次开机：恢复出厂清过了，账本是空的，数据盘还在。最后从控制台要重启（不走串口）：运行时得自己退出来，
+# qinit 说「运行时说重启」（2026-10-21 板子上屏、控制台的重启卡在读串口的线程上，没生效）。
 LOG3=$OUT/boot3.log
 feed3() {
   sleep "${BOOT_WAIT:-25}"
   printf '/ledger\n';  sleep 2
-  printf '/quit\n';    sleep 6
+  local code
+  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  curl -s -m 5 -H "X-Qing-Code: $code" -X POST "$CON/api/reboot" >/dev/null; sleep 8
 }
-feed3 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG3"
+# 行缓冲：feed3 要在跑的当中从 $LOG3 里读口令。
+feed3 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG3"
 
 fail=0
 expect() {
@@ -325,6 +329,12 @@ if grep -qF "恢复出厂：现在重启" "$LOG2" && grep -q "恢复出厂：清
   echo "  ok   账本空了，数据盘照样挂上"
 else
   echo "  FAIL 恢复出厂不对（看 $LOG2、$LOG3）"; fail=1
+fi
+echo "== 控制台要重启：运行时自己退出来"
+if grep -qF "运行时说重启" "$LOG3"; then
+  echo "  ok   qinit 收到了重启"
+else
+  echo "  FAIL 控制台要了重启，运行时没退出（看 $LOG3）"; fail=1
 fi
 
 if [ "$fail" = 0 ]; then

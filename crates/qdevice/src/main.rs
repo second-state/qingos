@@ -473,9 +473,17 @@ async fn main() -> Result<()> {
         });
     }
 
+    // 屏上、控制台要重启或关机时，读串口的线程还卡在读上：不能等它，收到退出就往下走。
+    let mut quit_rx = bus.subscribe();
+    let quit = async move {
+        while !matches!(quit_rx.recv().await, Ok(Event::Quit) | Err(RecvError::Closed)) {}
+    };
     match &args.script {
         Some(path) => run_script(path, &bus, &store, &user).await?,
-        None => run_stdin(bus.clone(), store.clone(), user.clone()).await,
+        None => tokio::select! {
+            _ = run_stdin(bus.clone(), store.clone(), user.clone()) => {}
+            _ = quit => {}
+        },
     }
 
     let _ = mind.await;
@@ -485,10 +493,9 @@ async fn main() -> Result<()> {
     if face.is_some() {
         tokio::time::sleep(Duration::from_millis(900)).await;
     }
-    if reboot.load(std::sync::atomic::Ordering::SeqCst) {
-        std::process::exit(3);
-    }
-    Ok(())
+    // 直接退出：tokio 收尾时会一直等那个卡在读串口的线程（2026-10-21 板子上屏、控制台的重启都没生效）。
+    let _ = std::io::stdout().flush();
+    std::process::exit(if reboot.load(std::sync::atomic::Ordering::SeqCst) { 3 } else { 0 });
 }
 
 fn banner(

@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::guard::{Guard, Origin, Performed};
 use crate::model::{Message, ModelRequest, ModelService, Role};
 use crate::presence::Presence;
-use crate::store::Store;
+use crate::store::ReadOnly;
 use crate::types::{Button, Principal, RingState, Risk, ToolSpec};
 use anyhow::Result;
 use serde_json::json;
@@ -20,7 +20,8 @@ pub struct Mind {
     agents: crate::config::Agents,
     model: Arc<ModelService>,
     guard: Arc<Guard>,
-    store: Arc<Store>,
+    /// 只读：账本只有守门人写。
+    store: ReadOnly,
     presence: Presence,
     bus: Bus,
     /// 在构造时就订阅，免得起得慢漏掉第一句话。
@@ -74,7 +75,7 @@ impl Mind {
         cfg: Config,
         model: Arc<ModelService>,
         guard: Arc<Guard>,
-        store: Arc<Store>,
+        store: ReadOnly,
         presence: Presence,
         bus: Bus,
     ) -> Self {

@@ -38,7 +38,7 @@ pub mod types {
     pub use qtypes::types::*;
 }
 
-pub use bus::{Bus, Event};
+pub use bus::{Bus, Event, KeyPad, Keys};
 pub use capability::{Capability, Effect, Outcome, Registry};
 pub use card::{Card, CardBody, ListItem};
 pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, AudioCfg};

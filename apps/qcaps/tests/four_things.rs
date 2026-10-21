@@ -47,7 +47,8 @@ async fn four_things() {
     let bus = Bus::new();
     let (registry, _procs) = qmcp::connect_all(&common::all(&module), &bus).await.expect("样板装不上");
     let model = qcore::model::from_config(&cfg.model).unwrap();
-    let mut rt = Runtime::new(cfg, model, registry, bus.clone()).unwrap();
+    let keys = qcore::Keys::new(&bus);
+    let mut rt = Runtime::new(cfg, model, registry, bus.clone(), &keys).unwrap();
     let store = rt.store.clone();
     let mut rx = bus.subscribe();
     let _mind = rt.spawn();
@@ -62,7 +63,7 @@ async fn four_things() {
     // 2. 远端可逆：第一次要授权，做了说一句；第二次不再问。
     bus.emit(Event::Heard("明天去北京的航班".into()));
     until(&mut rx, asked).await;
-    bus.emit(Event::Button(Button::B));
+    keys.physical().press(Button::B);
     let evs = until(&mut rx, idle).await;
     assert!(
         says(&evs).iter().any(|s| s.contains("北京")),
@@ -80,7 +81,7 @@ async fn four_things() {
     bus.emit(Event::Heard("好".into()));
     let evs = until(&mut rx, |e| matches!(e, Event::Say(_))).await;
     assert!(says(&evs)[0].contains("按键"), "说“好”不算，得提醒按键");
-    bus.emit(Event::Button(Button::A));
+    keys.physical().press(Button::A);
     let evs = until(&mut rx, idle).await;
     assert!(says(&evs).iter().any(|s| s.contains("下单")));
 

@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::Value;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 pub struct Store {
     conn: Mutex<Connection>,
@@ -124,6 +124,24 @@ fn now() -> String {
 
 /// 今天的一行用量：(主体, 后端, 次数, 进, 出, 出门的次数)。
 pub type UsageRow = (String, String, u64, u64, u64, u64);
+
+/// 只能读的账本和记忆，给大脑。大脑写账本只能通过守门人，写记忆只能通过 `qing.remember` 这个能力。
+#[derive(Clone)]
+pub struct ReadOnly(Arc<Store>);
+
+impl ReadOnly {
+    pub fn new(store: Arc<Store>) -> Self {
+        ReadOnly(store)
+    }
+
+    pub fn recent(&self, n: usize) -> Result<Vec<Entry>> {
+        self.0.recent(n)
+    }
+
+    pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
+        self.0.facts_for(scope)
+    }
+}
 
 impl Store {
     pub fn open(path: &str) -> Result<Self> {

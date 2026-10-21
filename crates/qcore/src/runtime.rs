@@ -1,6 +1,6 @@
 //! 把各部分接起来。设备进程只需要：造一条总线，登记能力，选模型，起运行时。
 
-use crate::bus::Bus;
+use crate::bus::{Bus, Keys};
 use crate::capability::Registry;
 use crate::config::Config;
 use crate::guard::Guard;
@@ -25,9 +25,10 @@ pub struct Runtime {
 }
 
 impl Runtime {
-    pub fn new(cfg: Config, model: Arc<dyn Model>, registry: Registry, bus: Bus) -> Result<Self> {
+    /// `keys`：守门人从这里认按键。按键的那几头（桥、串口、屏）由设备进程从同一个 `Keys` 拿。
+    pub fn new(cfg: Config, model: Arc<dyn Model>, registry: Registry, bus: Bus, keys: &Keys) -> Result<Self> {
         let store = Arc::new(Store::open(&cfg.storage.path)?);
-        Self::with_store(cfg, model, registry, bus, store)
+        Self::with_store(cfg, model, registry, bus, keys, store)
     }
 
     /// 记忆已经打开了（设备进程要先读里面的设置）。
@@ -36,6 +37,7 @@ impl Runtime {
         model: Arc<dyn Model>,
         registry: Registry,
         bus: Bus,
+        keys: &Keys,
         store: Arc<Store>,
     ) -> Result<Self> {
         let presence = Presence::new(bus.clone());
@@ -57,14 +59,15 @@ impl Runtime {
                 presence.clone(),
                 Duration::from_secs(cfg.guard.confirm_timeout_secs),
             )
-            .with_agents(&cfg.device.name, agents.clone()),
+            .with_agents(&cfg.device.name, agents.clone())
+            .with_keys(keys.watch()),
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let mind = Mind::new(
             cfg,
             model.clone(),
             guard.clone(),
-            store.clone(),
+            crate::store::ReadOnly::new(store.clone()),
             presence.clone(),
             bus.clone(),
         )

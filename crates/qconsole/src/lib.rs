@@ -36,6 +36,8 @@ pub struct ProcInfo {
 pub struct Deps {
     pub cfg: Config,
     pub bus: Bus,
+    /// 控制台的 A、B、C 算实体键时才有（qing.toml 的 `[console] keys`）。
+    pub keys: Option<qcore::KeyPad>,
     pub store: Arc<Store>,
     pub model: Arc<ModelService>,
     /// app 以外的进程（音频）。app 从 `apps` 问。
@@ -370,12 +372,12 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/key") => {
-            if !inner.deps.cfg.console.keys {
+            let Some(keys) = &inner.deps.keys else {
                 return Response::json(json!({"ok":false,"error":"这台设备只认实体键"}))
                     .status(403)
                     .write(&mut sock)
                     .await;
-            }
+            };
             let body: Value = req.json().unwrap_or(Value::Null);
             let b = match body["which"].as_str() {
                 Some("A") => Button::A,
@@ -388,7 +390,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                         .await
                 }
             };
-            inner.deps.bus.emit(Event::Button(b));
+            keys.press(b);
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/event") => {

@@ -3,7 +3,7 @@
 //! 每个动作都经过它：查权限 → 该问就问（亮灯等按键）→ 执行 → 记账。
 //! 大脑拿不到能力的登记簿，只能拿到登记簿里的“说明书”（[`Guard::specs`]）。
 
-use crate::bus::Event;
+use crate::bus::{Event, KeyWatch, Press};
 use crate::capability::{Effect, Registry};
 use crate::card::Card;
 use crate::presence::Presence;
@@ -27,6 +27,8 @@ pub struct Guard {
     agents: crate::config::Agents,
     /// 等键的时候收到了"全部停下"：大脑回来后要接着停。
     halted: std::sync::atomic::AtomicBool,
+    /// 按键从这里来（实体键、屏上点的）。没有就等不到键，该问的都不做。
+    keys: Option<KeyWatch>,
 }
 
 /// 一次动作的下场。
@@ -76,7 +78,14 @@ impl Guard {
             timeout,
             default_agent: String::new(),
             agents: Default::default(),
+            keys: None,
         }
+    }
+
+    /// 按键从哪来。
+    pub fn with_keys(mut self, keys: KeyWatch) -> Self {
+        self.keys = Some(keys);
+        self
     }
 
     /// 谁是自带的 agent，装的 agent 各自能用什么。
@@ -181,6 +190,7 @@ impl Guard {
                     },
                 };
                 if !granted {
+                    let mut keys = self.keys.as_ref().map(|k| k.subscribe());
                     self.presence.ask(Card::ask(
                         format!("{who}要{}", spec.description),
                         Some(format!(
@@ -198,7 +208,7 @@ impl Guard {
                             spec.description
                         ),
                     ));
-                    let standing = match self.wait_key(rx, true).await {
+                    let standing = match self.wait_key(rx, &mut keys, true).await {
                         Key::A => false,
                         Key::B => true,
                         Key::Cancel(why) => return Performed::Denied(why.into()),
@@ -220,13 +230,14 @@ impl Guard {
             }
             Risk::Irreversible => {
                 let preview = cap.preview(&call.args);
+                let mut keys = self.keys.as_ref().map(|k| k.subscribe());
                 self.presence.ask(Card::ask(
                     format!("{who}{preview}"),
                     Some("不可逆，发出去就收不回".into()),
                     &[("A", "确认"), ("C", "取消")],
                     format!("{who}{preview}，确认吗？按确认键。"),
                 ));
-                match self.wait_key(rx, false).await {
+                match self.wait_key(rx, &mut keys, false).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
                     Key::Cancel(why) => return Performed::Denied(why.into()),
                 }
@@ -315,55 +326,81 @@ impl Guard {
     }
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
+    /// `keys` 是问之前订的按键通道：问之前按的不算。总线上的 `Button` / `Touch` 不认：总线谁都能发。
     /// `touch_ok`：屏上点的键算不算。"允许吗"算（人在场就行）；不可逆的只认实体键。
-    async fn wait_key(&self, rx: &mut Receiver<Event>, touch_ok: bool) -> Key {
+    async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>, touch_ok: bool) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
         let mut held = Vec::new();
-        let key = self.wait_key_inner(rx, touch_ok, &mut held).await;
+        let key = self.wait_key_inner(rx, keys, touch_ok, &mut held).await;
         for card in held {
             self.presence.repush(card);
         }
         key
     }
 
-    async fn wait_key_inner(&self, rx: &mut Receiver<Event>, touch_ok: bool, held: &mut Vec<crate::card::Card>) -> Key {
+    async fn wait_key_inner(
+        &self,
+        rx: &mut Receiver<Event>,
+        keys: &mut Option<Receiver<Press>>,
+        touch_ok: bool,
+        held: &mut Vec<crate::card::Card>,
+    ) -> Key {
         // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
         let mut deadline = Instant::now() + self.timeout * 2;
         loop {
-            match tokio::time::timeout_at(deadline, rx.recv()).await {
-                Ok(Ok(Event::Said)) => deadline = Instant::now() + self.timeout,
-                Err(_) => return Key::Cancel("没等到你按键，先不做了。"),
-                Ok(Err(RecvError::Closed)) => return Key::Cancel("好，不做。"),
-                Ok(Err(RecvError::Lagged(_))) => continue,
-                Ok(Ok(Event::Button(Button::A))) => return Key::A,
-                Ok(Ok(Event::Button(Button::B))) => return Key::B,
-                Ok(Ok(Event::Button(Button::C))) => return Key::Cancel("好，不做。"),
-                Ok(Ok(Event::Touch(Button::C))) => return Key::Cancel("好，不做。"),
-                Ok(Ok(Event::Halt)) => {
-                    self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
-                    return Key::Cancel("都停了，不做。");
-                }
-                Ok(Ok(Event::Touch(b))) => {
-                    if touch_ok {
-                        return if b == Button::A { Key::A } else { Key::B };
+            let press = async {
+                let Some(k) = keys.as_mut() else { return std::future::pending().await };
+                loop {
+                    match k.recv().await {
+                        Ok(p) => return p,
+                        Err(RecvError::Lagged(_)) => continue,
+                        Err(RecvError::Closed) => return std::future::pending().await,
                     }
-                    self.presence.say("这个不可逆，屏上点不算，要按实体键。");
                 }
-                Ok(Ok(Event::Quit)) => {
-                    self.presence.quit();
-                    return Key::Cancel("好，不做。");
+            };
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => return Key::Cancel("没等到你按键，先不做了。"),
+                p = press => {
+                    // 这一下在总线上也有一份（KeyPad 先发通道再发总线）。吃掉它，免得大脑以为 A 是要开口。
+                    while let Ok(ev) = rx.try_recv() {
+                        match ev {
+                            Event::Pushed(card) => held.push(card),
+                            Event::Button(_) | Event::Touch(_) => break,
+                            _ => {}
+                        }
+                    }
+                    match p {
+                        Press { button: Button::C, .. } => return Key::Cancel("好，不做。"),
+                        Press { button, physical } if physical || touch_ok => {
+                            return if button == Button::A { Key::A } else { Key::B };
+                        }
+                        Press { .. } => self.presence.say("这个不可逆，屏上点不算，要按实体键。"),
+                    }
                 }
-                Ok(Ok(Event::Pushed(card))) => held.push(card),
-                Ok(Ok(Event::Heard(t))) => {
-                    if is_no(&t) {
+                ev = rx.recv() => match ev {
+                    Ok(Event::Said) => deadline = Instant::now() + self.timeout,
+                    Err(RecvError::Closed) => return Key::Cancel("好，不做。"),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Ok(Event::Halt) => {
+                        self.halted.store(true, std::sync::atomic::Ordering::SeqCst);
+                        return Key::Cancel("都停了，不做。");
+                    }
+                    Ok(Event::Quit) => {
+                        self.presence.quit();
                         return Key::Cancel("好，不做。");
-                    } else if is_yes(&t) {
-                        self.presence.say("这个得按键才算。");
-                    } else {
-                        self.presence.say("等你按键呢。");
                     }
-                }
-                Ok(Ok(_)) => continue,
+                    Ok(Event::Pushed(card)) => held.push(card),
+                    Ok(Event::Heard(t)) => {
+                        if is_no(&t) {
+                            return Key::Cancel("好，不做。");
+                        } else if is_yes(&t) {
+                            self.presence.say("这个得按键才算。");
+                        } else {
+                            self.presence.say("等你按键呢。");
+                        }
+                    }
+                    Ok(_) => continue,
+                },
             }
         }
     }
@@ -392,21 +429,72 @@ fn is_no(t: &str) -> bool {
 mod tests {
     use super::*;
 
+    fn guard(bus: &crate::bus::Bus, keys: &crate::bus::Keys) -> Guard {
+        Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_secs(5))
+            .with_keys(keys.watch())
+    }
+
     /// 等按键的时候 app 推来的卡（到点吃药的提醒）不能丢：按完键放回总线，大脑照常放。
     #[tokio::test]
     async fn cards_pushed_while_waiting_for_a_key_are_kept() {
         let bus = crate::bus::Bus::new();
-        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_secs(5));
+        let keys = crate::bus::Keys::new(&bus);
+        let g = guard(&bus, &keys);
         let mut rx = bus.subscribe();
+        let mut k = Some(keys.watch().subscribe());
         let b = bus.clone();
+        let pad = keys.physical();
         tokio::spawn(async move {
             b.emit(Event::Pushed(Card::text("该吃药了", "该吃药了。").with_from("family")));
-            b.emit(Event::Button(Button::A));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            pad.press(Button::A);
         });
-        assert!(matches!(g.wait_key(&mut rx, false).await, Key::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::A));
         match rx.recv().await.unwrap() {
             Event::Pushed(c) => assert_eq!(c.from, "family"),
             e => panic!("要的是放回来的推卡，来的是 {e:?}"),
         }
+    }
+
+    /// 总线上的 Button 谁都能发（大脑也拿着总线），守门人不认它。
+    #[tokio::test]
+    async fn a_button_on_the_bus_is_not_a_key() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(100))
+            .with_keys(keys.watch());
+        let mut rx = bus.subscribe();
+        let mut k = Some(keys.watch().subscribe());
+        bus.emit(Event::Button(Button::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+    }
+
+    /// 屏上点的：允许吗算，不可逆不算。
+    #[tokio::test]
+    async fn a_touch_counts_only_where_presence_is_enough() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(100))
+            .with_keys(keys.watch());
+        let mut rx = bus.subscribe();
+        let mut k = Some(keys.watch().subscribe());
+        keys.touch().press(Button::A);
+        assert!(matches!(g.wait_key(&mut rx, &mut k, true).await, Key::A));
+        let mut k = Some(keys.watch().subscribe());
+        keys.touch().press(Button::A);
+        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+    }
+
+    /// 问之前按的键不算：订阅在问之前，旧的按键进不来。
+    #[tokio::test]
+    async fn a_press_before_the_question_does_not_count() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(100))
+            .with_keys(keys.watch());
+        keys.physical().press(Button::A);
+        let mut rx = bus.subscribe();
+        let mut k = Some(keys.watch().subscribe());
+        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
     }
 }

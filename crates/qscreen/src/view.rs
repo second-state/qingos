@@ -315,7 +315,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
             v.layout = r.and_then(|r| r.resolve(&qcore::apps::AppDirs::default()));
         }
-        Act::Key(b) => bus.emit(Event::Touch(b)),
+        // 问话卡的键不走这里：手势线程直接交给按键通道（lib.rs）。
+        Act::Key(_) => {}
         Act::Action { from, key, item, card } => {
             // 页上的按钮：页留着，app 会交新的页或者推卡。
             let on_page = v.fore.as_ref().map(|(a, r)| *a == from && Some(r) == card.as_ref()).unwrap_or(false);

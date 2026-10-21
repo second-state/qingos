@@ -47,7 +47,7 @@ async fn subscribed_agent_pushes_a_card_on_event() {
         events: vec!["near".into()],
     });
     let bus = Bus::new();
-    let mut rt = Runtime::new(cfg, Arc::new(Watchful), Registry::new(), bus.clone()).unwrap();
+    let mut rt = Runtime::new(cfg, Arc::new(Watchful), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
     let mut rx = bus.subscribe();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -134,7 +134,7 @@ async fn event_round_cannot_write_memory() {
         events: vec!["near".into()],
     });
     let bus = Bus::new();
-    let mut rt = Runtime::new(cfg, Arc::new(Poisoner), Registry::new(), bus.clone()).unwrap();
+    let mut rt = Runtime::new(cfg, Arc::new(Poisoner), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
     let store = rt.store.clone();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;

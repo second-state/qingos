@@ -31,7 +31,7 @@ pub enum Event {
     Said,
     /// 闭嘴：人打断了。
     Hush,
-    /// 有人按了实体键。
+    /// 有人按了实体键。只是告诉大家；守门人认确认走 [`Keys`]，不认这个。
     Button(Button),
     /// 物理静音开关拨了。
     Mute(bool),
@@ -64,7 +64,7 @@ pub enum Event {
         /// 那张卡的记号（`card.ref`），app 给的。
         card: Option<String>,
     },
-    /// 屏上点了问话卡的键。算人在场："允许吗"认它；不可逆的事不认（docs/FACE.md 第三条）。
+    /// 屏上点了问话卡的键。只是告诉大家；守门人从 [`Keys`] 认："允许吗"认它，不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),
     /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。
     Pinned(crate::card::Card),
@@ -114,6 +114,71 @@ impl Bus {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+}
+
+/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    pub button: Button,
+    pub physical: bool,
+}
+
+/// 按键的通道。守门人只从这里认确认，不从总线认：总线谁都能发，大脑也拿着。
+/// 设备进程开机造一个，把 [`KeyPad`] 发给桥、串口、屏（屏只拿点按的），把 [`KeyWatch`] 给守门人。
+pub struct Keys {
+    tx: broadcast::Sender<Press>,
+    bus: Bus,
+}
+
+impl Keys {
+    pub fn new(bus: &Bus) -> Self {
+        let (tx, _) = broadcast::channel(16);
+        Keys { tx, bus: bus.clone() }
+    }
+
+    /// 实体键那头：桥、串口。
+    pub fn physical(&self) -> KeyPad {
+        KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: true }
+    }
+
+    /// 屏上点的：算人在场，不算实体键。
+    pub fn touch(&self) -> KeyPad {
+        KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: false }
+    }
+
+    /// 守门人用：只能听，不能发。
+    pub fn watch(&self) -> KeyWatch {
+        KeyWatch { tx: self.tx.clone() }
+    }
+}
+
+/// 能发按键的一头。
+#[derive(Clone)]
+pub struct KeyPad {
+    tx: broadcast::Sender<Press>,
+    bus: Bus,
+    physical: bool,
+}
+
+impl KeyPad {
+    /// 按一下：先进按键通道，再在总线上告诉大家（大脑听 A 开始听，脸画出来）。
+    pub fn press(&self, button: Button) {
+        let _ = self.tx.send(Press { button, physical: self.physical });
+        self.bus.emit(if self.physical { Event::Button(button) } else { Event::Touch(button) });
+    }
+}
+
+/// 只能听的一头。
+#[derive(Clone)]
+pub struct KeyWatch {
+    tx: broadcast::Sender<Press>,
+}
+
+impl KeyWatch {
+    /// 从现在起按的键。问人之前订：问之前按的不算。
+    pub fn subscribe(&self) -> broadcast::Receiver<Press> {
         self.tx.subscribe()
     }
 }

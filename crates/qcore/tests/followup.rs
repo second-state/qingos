@@ -46,6 +46,7 @@ async fn follow_up_sees_earlier_turns_until_sleep() {
         Arc::new(Recorder(seen.clone())),
         Registry::new(),
         bus.clone(),
+        &qcore::Keys::new(&bus),
     )
     .unwrap();
     rt.spawn();

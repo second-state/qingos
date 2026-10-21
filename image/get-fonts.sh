@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # 小屏的字体：思源黑体（OFL）两个字重，JetBrains Mono（OFL）两个字重。放到 image/out/fonts，进数据盘。
+# 设计稿（apps 的版面 design）还按角色要几款，都是 OFL：思源黑体另三个字重、思源宋体四个字重、霞鹜文楷、龙藏体（手写）、
+# Inter Display（大数字）。这些裁到常用字（image/font-subset.py，要 fonttools），一款一两 MB。
 #
 #   image/get-fonts.sh
 set -euo pipefail
@@ -13,5 +15,20 @@ if [ ! -f "$D/JetBrainsMono-Regular.ttf" ]; then
   echo "   拉 JetBrains Mono"
   curl -sSL -o "$D/jbm.zip" https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
   (cd "$D" && unzip -qo jbm.zip 'fonts/ttf/JetBrainsMono-Regular.ttf' 'fonts/ttf/JetBrainsMono-Bold.ttf' && mv fonts/ttf/*.ttf . && rm -rf fonts jbm.zip)
+fi
+# 设计稿的字体：原版下到临时目录，裁好放进来。
+T=$(mktemp -d)
+trap 'rm -rf "$T"' EXIT
+sub() { [ -f "$D/$1" ] || { echo "   拉 $1"; curl -sSfL -o "$T/$1" "$2" && python3 -I "$(dirname "$0")/font-subset.py" "$T/$1" "$D/$1" ${3:-} >/dev/null; }; }
+for w in Light Medium Black; do sub NotoSansSC-$w.otf $N/NotoSansSC-$w.otf; done
+S=https://github.com/notofonts/noto-cjk/raw/main/Serif/SubsetOTF/SC
+for w in Regular SemiBold Bold Black; do sub NotoSerifSC-$w.otf $S/NotoSerifSC-$w.otf; done
+for w in Regular Medium; do sub LXGWWenKai-$w.ttf https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-$w.ttf; done
+sub LongCang-Regular.ttf https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf
+if [ ! -f "$D/InterDisplay-Black.ttf" ]; then
+  echo "   拉 Inter Display"
+  curl -sSfL -o "$T/inter.zip" https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+  (cd "$T" && unzip -qo inter.zip 'extras/ttf/InterDisplay-*.ttf')
+  for w in Regular Medium SemiBold Bold ExtraBold Black; do python3 -I "$(dirname "$0")/font-subset.py" "$T/extras/ttf/InterDisplay-$w.ttf" "$D/InterDisplay-$w.ttf" latin >/dev/null; done
 fi
 ls -la "$D"

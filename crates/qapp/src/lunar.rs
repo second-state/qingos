@@ -184,9 +184,41 @@ pub fn term_of(d: NaiveDate) -> Option<(String, NaiveDate)> {
     None
 }
 
+/// 现在在哪个节气里：今天或之前最近的那个（9 月 16 日在白露里）。给名字、在二十四个里的序号、那天的日期。
+pub fn term_now(d: NaiveDate) -> Option<(String, usize, NaiveDate)> {
+    use chrono::Datelike;
+    for y in [d.year(), d.year() - 1] {
+        for i in (0..24).rev() {
+            let t = term_date(y, i)?;
+            if t <= d {
+                return Some((TERMS[i].to_string(), i, t));
+            }
+        }
+    }
+    None
+}
+
+/// 节气在哪个季节：立春到谷雨是春，立夏到大暑是夏，立秋到霜降是秋，其余是冬。
+pub fn season_of(term_index: usize) -> &'static str {
+    match term_index {
+        2..=7 => "春",
+        8..=13 => "夏",
+        14..=19 => "秋",
+        _ => "冬",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn term_now_is_the_one_we_are_in() {
+        let (n, i, t) = term_now(NaiveDate::from_ymd_opt(2026, 9, 16).unwrap()).unwrap();
+        assert_eq!((n.as_str(), season_of(i)), ("白露", "秋"));
+        assert!(t <= NaiveDate::from_ymd_opt(2026, 9, 16).unwrap());
+        assert_eq!(term_now(NaiveDate::from_ymd_opt(2026, 1, 2).unwrap()).unwrap().0, "冬至");
+    }
 
     fn l(y: i32, m: u32, d: u32) -> Lunar {
         from_date(NaiveDate::from_ymd_opt(y, m, d).unwrap()).unwrap()

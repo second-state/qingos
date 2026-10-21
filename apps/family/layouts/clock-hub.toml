@@ -1,0 +1,250 @@
+# 时间优先：照设计图 clock-hub（docs/research/family-display-design-2026-10-10/preview/clock-hub.png）。
+# 坐标是 1280 × 800 的设计单位：设计图 1501 宽按 0.853 缩，竖着收掉一些空白（屏比设计图扁）。
+background = "#F4F1E9"
+night = "layouts/clock-hub-night.toml"
+
+# 左上手写的一句和下面一笔
+[[item]]
+at = [58, 18, 300, 52]
+text = "家在　日子就很美"
+font = "hand"
+size = 40
+color = "#8F877B"
+tracking = 0.06
+
+[[item]]
+at = [82, 72, 206, 12]
+image = "asset:stroke-hand.png"
+fit = "fill"
+
+# 右上一行小字
+[[item]]
+at = [860, 34, 390, 28]
+text = "平凡的每一天　都是好时光　——"
+font = "serif"
+size = 19
+color = "#6F675C"
+tracking = 0.22
+align = "right"
+
+# 大字时钟
+[[item]]
+at = [43, 76, 700, 230]
+text = "{sys.clock}"
+font = "display"
+weight = 900
+size = 252
+color = "#2A1E16"
+tracking = 0.018
+leading = 1.0
+glow = ["#FFFFFFB0", 26]
+
+# 年月日 星期
+[[item]]
+at = [49, 316, 680, 76]
+text = "{sys.date-full}"
+font = "sans"
+weight = 700
+size = 64
+color = "#2C221B"
+leading = 1.0
+glow = ["#FFFFFF99", 18]
+
+# 农历一行：农历八月初六　丙午马年 ｜ 叶子 白露
+[[item]]
+at = [46, 398, 680, 54]
+gap = 18
+[[item.span]]
+text = "农历{lunar.md}  {lunar.year}"
+font = "sans"
+weight = 500
+size = 46
+color = "#3B362F"
+[[item.span]]
+at = [0, 0, 2, 40]
+fill = "#CFC7BA"
+[[item.span]]
+at = [0, 0, 40, 46]
+image = "asset:icon-leaf.png"
+[[item.span]]
+text = "{lunar.term}"
+font = "sans"
+weight = 500
+size = 46
+color = "#7F8B70"
+
+# 细线
+[[item]]
+at = [48, 470, 642, 2]
+fill = "linear(90, #D8CCBC 0, #E2D7C8 0.8, #E2D7C800 1)"
+
+# 天气
+[[item]]
+at = [36, 480, 150, 120]
+image = "asset:icon-weather-{weather:now.icon}.png"
+fit = "contain"
+when = "{weather:now.temp}"
+
+[[item]]
+at = [213, 497, 200, 64]
+text = "{weather:now.temp}"
+font = "display"
+weight = 600
+size = 68
+color = "#2C221B"
+leading = 1.0
+
+[[item]]
+at = [388, 519, 200, 40]
+text = "{weather:now.text}"
+font = "sans"
+weight = 500
+size = 32
+color = "#3B362F"
+leading = 1.0
+
+[[item]]
+at = [213, 573, 400, 30]
+text = "{weather:now.tip}"
+font = "sans"
+weight = 400
+size = 25
+color = "#ABA195"
+tracking = 0.02
+leading = 1.0
+
+# 右边照片
+[[item]]
+at = [748, 96, 506, 322]
+image = "{photo}"
+radius = 16
+
+# 下一条提醒
+[[item]]
+at = [748, 434, 506, 168]
+radius = 18
+fill = "linear(110, #F9EDE1 0, #F6E5D5 1)"
+drop = ["#C8A78A30", 0, 6, 14]
+when = "{next.time}"
+
+[[item]]
+at = [770, 466, 104, 104]
+image = "asset:icon-pill-disc.png"
+when = "{next.time}"
+
+[[item]]
+at = [900, 456, 2, 122]
+fill = "#E6D3C2"
+when = "{next.time}"
+
+[[item]]
+at = [931, 469, 300, 62]
+text = "{next.time}"
+font = "display"
+weight = 600
+size = 54
+color = "#2A1E16"
+leading = 1.0
+
+[[item]]
+at = [931, 535, 316, 50]
+text = "{next.who}  {next.what}"
+font = "sans"
+weight = 700
+size = 40
+color = "#2A1E16"
+leading = 1.0
+shrink = true
+
+[[item]]
+at = [748, 434, 506, 168]
+radius = 18
+fill = "linear(110, #F9EDE1 0, #F6E5D5 1)"
+when = "{next.none}"
+
+[[item]]
+at = [780, 494, 460, 50]
+text = "{next.none}"
+font = "sans"
+weight = 700
+size = 36
+color = "#5A4A3E"
+
+# 两个大按钮
+[[item]]
+at = [26, 624, 610, 150]
+radius = 18
+fill = "linear(110, #D2D7C3 0, #D9DDCA 1)"
+drop = ["#9AA08A30", 0, 6, 14]
+tap = "today"
+
+[[item]]
+at = [86, 652, 94, 90]
+image = "asset:icon-calendar-green.png"
+fit = "contain"
+
+[[item]]
+at = [200, 660, 1.5, 80]
+fill = "#B9C0A9"
+
+[[item]]
+at = [222, 661, 330, 76]
+text = "今天的事情"
+font = "sans"
+weight = 900
+size = 58
+color = "#2F3D27"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [562, 677, 32, 46]
+image = "asset:icon-chevron-green.png"
+fit = "contain"
+
+[[item]]
+at = [653, 624, 601, 150]
+radius = 18
+fill = "linear(110, #EFDBC7 0, #E4CBB1 1)"
+drop = ["#B89A7E30", 0, 6, 14]
+tap = "contact"
+
+[[item]]
+at = [722, 660, 102, 80]
+image = "asset:icon-people-brown.png"
+fit = "contain"
+
+[[item]]
+at = [850, 660, 1.5, 80]
+fill = "#D7BEA6"
+
+[[item]]
+at = [890, 662, 290, 76]
+text = "联系家人"
+font = "sans"
+weight = 900
+size = 58
+color = "#6B4030"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [1180, 677, 32, 46]
+image = "asset:icon-chevron-brown.png"
+fit = "contain"
+
+# 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
+[overlay]
+width = 825
+radius = 36
+pad = 56
+card = "#FFFDF8"
+title = [29, "#B4533A"]
+head = [60, "#1D1C19"]
+body = [25, "#6E675F"]
+button = [84, 16, 26]
+primary = ["#3D6A47", "#FFFFFF"]
+secondary = ["#F0E8DE", "#2C2620"]
+secondary_border = "#E3D7C9"
+dim = "#140F0A33"
+blur = 18

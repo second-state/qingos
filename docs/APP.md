@@ -68,6 +68,19 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 # 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。apps/family/app.toml 有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
+# 要照设计图像素级摆（docs/adr/0011），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
+#   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
+#   [[item]] 一个元素：at = [x, y, 宽, 高]（1280 × 800 的设计单位），内容三选一：
+#     text = "{next.time}"（字；{ref.字段} 从槽里那张常驻卡取，{sys.clock} / date / date-full / weekday / ymd / md 是系统的）
+#     image = "asset:icon.png" 或 "{photo}"（槽里那张图卡的图）
+#     [[item.span]] 一行几段（字、图、竖线），gap 是段间距
+#   字：font = sans / serif / kai / hand / display / mono，weight = 100–900，size，color，tracking，leading，align，valign，
+#     shrink（放不下缩字号），vertical（竖排），rotate（度），glow = [颜色, 散开]，shadow = [颜色, x, y, 散开]
+#   框：radius，fill = "#rrggbb(aa)" 或 "linear(角度, 颜色 位置, …)" / "radial(cx, cy, r, 颜色 位置, …)"，border，drop（影子），frost（毛玻璃）
+#   图：fit = cover / contain / fill，opacity，veil = [[边, 占几成, 颜色, 起点透明度, 终点透明度]]，soften = [[边, 占几成, 最虚多少]]
+#   行为：tap = "today"（点了开那张常驻卡），when = "{next.time}"（空了不画），colors = { "妈妈" = "#F2DAD6" }（color、fill 写绑定时按值查）
+#   [overlay] 到点的提醒盖在版面上的样子：width、radius、pad、card、title / head / body = [字号, 颜色]、button = [高, 圆角, 字号]、primary / secondary = [底, 字]、dim、blur
+# 卡给设计稿的值用 `.with_field("time", "20:00")`。apps/family/layouts/ 有三份照设计图写的。
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。
@@ -208,7 +221,7 @@ let tree = Node::col(vec![
 host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
+- 节点只有这几种：`col`、`row`、`text`、`button`、`item`（清单的一条）、`group`（一个框）、`choice`（几选一，比如只看谁的：一排胶囊，点了收到那项的 key）、`fill`（把后面的推到底）。
 - 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
 - 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
 - 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。

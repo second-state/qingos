@@ -11,9 +11,9 @@ pub mod theme;
 pub mod ui;
 
 pub use canvas::{Area, Canvas};
-pub use text::{TextStyle, TextSystem};
+pub use text::{Font, TextStyle, TextSystem};
 pub use theme::Color;
-pub use ui::{Glyph, Cross, Edges, El, Frame, Hit, Icon, Len, Main, PhotoShade, Surface};
+pub use ui::{Align, Cross, Drop, Edges, El, Fill, Fit, Frame, Glyph, Hit, Icon, Layer, Len, Main, PhotoShade, Picture, Side, Surface, TextFx};
 
 /// 画布加字：一块屏要的全部。
 pub struct Qui {
@@ -47,6 +47,11 @@ impl Qui {
     /// 预乘 RGBA，一行 width × 4 字节。底色不透明，所以就是 RGB。
     pub fn pixels(&self) -> &[u8] {
         self.canvas.pix.data()
+    }
+
+    /// 现在这一帧编成 PNG（控制台给开发者看屏用）。
+    pub fn encode_png(&self) -> Result<Vec<u8>, String> {
+        self.canvas.pix.encode_png().map_err(|e| e.to_string())
     }
 
     pub fn save_png(&self, path: &str) -> Result<(), String> {

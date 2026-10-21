@@ -130,7 +130,11 @@ impl AppManifest {
                 );
             }
         }
-        for l in &m.layouts {
+        let mut m = m;
+        for l in m.layouts.iter_mut() {
+            if let Some(d) = &l.design {
+                l.design = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
+            }
             l.check().with_context(|| format!("{}：[layout]", path.display()))?;
         }
         Ok(m)
@@ -796,12 +800,8 @@ impl Default for ScreenCfg {
         ScreenCfg {
             enabled: false,
             device: "/dev/dri/card0".into(),
-            fonts: vec![
-                "/usr/share/qing/fonts/NotoSansSC-Regular.otf".into(),
-                "/usr/share/qing/fonts/NotoSansSC-Bold.otf".into(),
-                "/usr/share/qing/fonts/JetBrainsMono-Regular.ttf".into(),
-                "/usr/share/qing/fonts/JetBrainsMono-Bold.ttf".into(),
-            ],
+            // 整个字体目录：黑体、等宽之外，设计稿用的宋、楷、手写、大数字也在里面。
+            fonts: vec!["/usr/share/qing/fonts".into()],
             form: "desk".into(),
             front_secs: 45,
             theme: ThemeCfg::default(),

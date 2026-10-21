@@ -20,6 +20,23 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub use view::{Page, Sys, Tab};
 
+/// 屏上最后画的一帧，编好的 PNG（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
+static LAST_FRAME: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+/// 有人要看：下一帧画完编一张。平时不编，省得每帧多花几十毫秒。
+static WANT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 要一张屏上现在的样子。画屏的线程下一次画完编好；屏没变就重画一帧。等最多两秒。
+pub fn snapshot_png() -> Option<Vec<u8>> {
+    WANT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        if !WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
+            return LAST_FRAME.lock().ok()?.clone();
+        }
+    }
+    None
+}
+
 /// 形态：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -649,10 +666,12 @@ impl Face {
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
-                        let changed = match &last {
-                            Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
-                            None => true,
-                        };
+                        let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
+                        let changed = want
+                            || match &last {
+                                Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
+                                None => true,
+                            };
                         if changed {
                             let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
@@ -662,7 +681,12 @@ impl Face {
                                 h.hits = hs;
                                 h.actions = tree.actions;
                             }
-                            blit(&mut screen, q.pixels(), v.night, rot);
+                            // 设计稿有夜里那份：照它画，不再整体压暗。
+                            blit(&mut screen, q.pixels(), v.night && !view::designed_night(&v), rot);
+                            if want {
+                                *LAST_FRAME.lock().unwrap() = q.encode_png().ok();
+                                WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
+                            }
                             if let Err(e) = screen.flip() {
                                 eprintln!("[screen] flip：{e:#}");
                             }

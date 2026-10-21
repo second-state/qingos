@@ -99,8 +99,22 @@ pub enum Node {
         title: Option<String>,
         items: Vec<Node>,
     },
+    /// 几个里选一个（只看谁的、按什么排）：一排胶囊，选中的那个凸出来，不带「去别处」的箭头。
+    /// 点了 app 收到 `action`，key 是那一项的 key。
+    Choice {
+        options: Vec<Opt>,
+        /// 现在选的那项的 key。
+        selected: String,
+    },
     /// 占住剩下的地方：后面的东西推到底（竖着）或推到右边（横着）。
     Fill,
+}
+
+/// `Choice` 的一项。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Opt {
+    pub label: String,
+    pub key: String,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -169,6 +183,11 @@ impl Node {
 
     pub fn fill() -> Self {
         Node::Fill
+    }
+
+    /// 几选一：(名字, key)，`selected` 是选中那项的 key。
+    pub fn choice(options: &[(&str, &str)], selected: &str) -> Self {
+        Node::Choice { options: options.iter().map(|(l, k)| Opt { label: l.to_string(), key: k.to_string() }).collect(), selected: selected.into() }
     }
 
     /// 行和列：东西之间空多少。
@@ -253,6 +272,7 @@ impl Node {
                 out.push(s);
             }
             Node::Button { label, .. } => out.push(format!("[{label}]")),
+            Node::Choice { options, selected } => out.push(options.iter().map(|o| if o.key == *selected { format!("({})", o.label) } else { o.label.clone() }).collect::<Vec<_>>().join(" ")),
             Node::Fill => {}
         }
     }
@@ -261,6 +281,7 @@ impl Node {
         match self {
             Node::Col { items, .. } | Node::Row { items, .. } | Node::Group { items, .. } => items.iter().for_each(|n| n.buttons(out)),
             Node::Button { label, key, .. } => out.push((label.clone(), key.clone())),
+            Node::Choice { options, .. } => out.extend(options.iter().map(|o| (o.label.clone(), o.key.clone()))),
             _ => {}
         }
     }

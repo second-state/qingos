@@ -1,0 +1,188 @@
+# 夜里的family-photo：make-night.py 从 family-photo.toml 换出来的，别手改。
+# 照片优先：照设计图 family-photo（docs/research/family-display-design-2026-10-10/preview/family-photo.png）。
+# 照片铺满整屏，左边压暗、越往左越虚，底下起一层雾；左边一列白字叠在上面，底下两个毛玻璃按钮。
+background = "#2A2520"
+
+[[item]]
+at = [0, 0, 1280, 800]
+image = "{photo}"
+veil = [["left", 0.62, "#1C1712", 0.72, 0.0], ["bottom", 0.34, "#3A332C", 0.55, 0.0]]
+soften = [["left", 0.48, 16], ["bottom", 0.26, 12]]
+
+[[item]]
+at = [0, 0, 1280, 800]
+fill = "#0A080690"
+
+# 底下那层雾：左下更浓。
+[[item]]
+at = [0, 600, 1280, 200]
+fill = "linear(0, #2A221A00 0, #2A221A40 0.6, #2A221A66 1)"
+
+# 标题、副标题
+[[item]]
+at = [62, 68, 400, 50]
+text = "家庭照片陪伴屏"
+font = "kai"
+weight = 500
+size = 38
+color = "#F4EEE4"
+tracking = 0.12
+shadow = ["#00000060", 0, 1, 3]
+
+[[item]]
+at = [63, 113, 400, 34]
+text = "有家在，日子就是好"
+font = "kai"
+size = 23
+color = "#E2DACE"
+tracking = 0.16
+shadow = ["#00000060", 0, 1, 3]
+
+# 时钟
+[[item]]
+at = [46, 168, 520, 150]
+text = "{sys.clock}"
+font = "display"
+weight = 600
+size = 166
+color = "#FFFFFF"
+tracking = 0.005
+leading = 1.0
+shadow = ["#00000050", 0, 2, 8]
+
+# 日期、农历
+[[item]]
+at = [64, 366, 500, 54]
+text = "{sys.date}"
+font = "sans"
+weight = 500
+size = 43
+color = "#FFFFFF"
+leading = 1.0
+shadow = ["#00000050", 0, 1, 4]
+
+[[item]]
+at = [65, 442, 500, 48]
+text = "农历{lunar.md}"
+font = "sans"
+weight = 500
+size = 38
+color = "#FFFFFF"
+leading = 1.0
+shadow = ["#00000050", 0, 1, 4]
+
+[[item]]
+at = [66, 506, 500, 34]
+text = "{lunar.year} · {lunar.term}"
+font = "sans"
+size = 24
+color = "#D9D1C6"
+leading = 1.0
+shadow = ["#00000050", 0, 1, 3]
+
+# 细线
+[[item]]
+at = [64, 572, 356, 1.2]
+fill = "linear(90, #FFFFFF60 0, #FFFFFF40 0.7, #FFFFFF00 1)"
+
+# 下一条提醒
+[[item]]
+at = [57, 600, 56, 56]
+image = "asset:icon-pill-disc-brown.png"
+when = "{next.time}"
+
+[[item]]
+at = [132, 600, 300, 30]
+text = "{next.time}"
+font = "display"
+weight = 500
+size = 26
+color = "#FFFFFF"
+leading = 1.0
+
+[[item]]
+at = [132, 634, 360, 30]
+text = "{next.who}  {next.what}"
+font = "sans"
+weight = 500
+size = 24
+color = "#FFFFFF"
+leading = 1.0
+
+[[item]]
+at = [132, 612, 360, 30]
+text = "{next.none}"
+font = "sans"
+size = 24
+color = "#FFFFFF"
+
+# 两个毛玻璃按钮
+[[item]]
+at = [49, 680, 302, 100]
+radius = 20
+frost = 16
+fill = "linear(110, #5A4E4466 0, #4A403866 1)"
+border = ["#FFFFFF50", 1.2]
+tap = "today"
+
+[[item]]
+at = [104, 716, 34, 6]
+fill = "#FFFFFF"
+radius = 3
+[[item]]
+at = [104, 728, 34, 6]
+fill = "#FFFFFF"
+radius = 3
+[[item]]
+at = [104, 740, 34, 6]
+fill = "#FFFFFF"
+radius = 3
+
+[[item]]
+at = [160, 709, 200, 44]
+text = "今天的事情"
+font = "sans"
+weight = 500
+size = 32
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [374, 680, 312, 100]
+radius = 20
+frost = 16
+fill = "linear(110, #5A4E4466 0, #4A403866 1)"
+border = ["#FFFFFF50", 1.2]
+tap = "contact"
+
+[[item]]
+at = [440, 711, 44, 36]
+image = "asset:icon-people-white.png"
+fit = "contain"
+
+[[item]]
+at = [513, 709, 200, 44]
+text = "联系家人"
+font = "sans"
+weight = 500
+size = 32
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
+
+# 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
+[overlay]
+width = 825
+radius = 36
+pad = 56
+card = "#1E1B17"
+title = [29, "#B4533A"]
+head = [60, "#EFE7DA"]
+body = [25, "#A79E92"]
+button = [84, 16, 26]
+primary = ["#3D6A47", "#FFFFFF"]
+secondary = ["#2C2620", "#E6DCCD"]
+secondary_border = "#433A31"
+dim = "#140F0A33"
+blur = 18

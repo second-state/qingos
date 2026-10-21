@@ -11,6 +11,8 @@ use qui::{Cross, Edges, El, Glyph, Len, Main, Surface, TextStyle};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod design;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Home,
@@ -667,6 +669,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
+            Tab::Home if designed(v) => design_home(v, &mut b, clock),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
             Tab::Settings => settings(v, &mut b, data, status, landscape),
@@ -678,7 +681,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
     let el = if full {
         match (needs_you, v.front.as_ref()) {
-            (true, Some(f)) => El::stack(right, overlay(v, f, &mut b, clock)).blur(14.0),
+            (true, Some(f)) => El::stack(right, overlay(v, f, &mut b, clock)).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)),
             _ => right,
         }
     } else {
@@ -694,10 +697,27 @@ fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
     }
     // 底下那行永远占着位：有没有在等的，卡都在同一个高度。
     let waiting = if v.waiting.is_empty() { String::new() } else { format!("还有 {} 条在等，点完这条就来", v.waiting.len()) };
-    let sheet = vec![front_big(&f.card, &f.when, b, v.opened, if v.fore.is_some() { "返回" } else { "回主屏" }), El::Space(0.0, 12.0), El::text(waiting, TextStyle::new(FS_META, paper()).lines(1)).center()];
-    let sheet = El::col(sheet).w(Len::Fill(0.62));
-    let mid = El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]);
-    El::boxed(Surface::Solid(ink().with_alpha(110)), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing))
+    let style = overlay_style(v);
+    let sheet = vec![front_big(&f.card, &f.when, b, v.opened, if v.fore.is_some() { "返回" } else { "回主屏" }, style), El::Space(0.0, 12.0), El::text(waiting, TextStyle::new(FS_META, paper()).lines(1)).center()];
+    let (sheet, mid) = match style.and_then(|o| o.width) {
+        // 设计稿写了卡宽：定宽居中。
+        Some(w) => (El::col(sheet).w(Len::Px(w)), None),
+        None => (El::col(sheet).w(Len::Fill(0.62)), Some(())),
+    };
+    let mid = match mid {
+        Some(()) => El::row(vec![El::fill().w(Len::Fill(0.19)), sheet, El::fill().w(Len::Fill(0.19))]),
+        None => El::row(vec![El::fill(), sheet, El::fill()]),
+    };
+    let dim = style.and_then(|o| o.dim.as_deref()).and_then(design::color_of).unwrap_or_else(|| ink().with_alpha(110));
+    El::boxed(Surface::Solid(dim), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing))
+}
+
+/// 设计稿写的浮层样子（照设计稿画的家上才有）。
+fn overlay_style(v: &View) -> Option<&qcore::layout::Overlay> {
+    if !designed(v) {
+        return None;
+    }
+    v.layout.as_ref()?.design.as_ref()?.get()?.overlay.as_ref()
 }
 
 /// 条目开头是「08:30  …」这样的钟点：拆出来单独画一列。
@@ -849,6 +869,24 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
                 Some(t) => El::col(vec![El::text(t.clone(), TextStyle::new(FS_BODY, ink2()).bold().leading(1.0).lines(1)), frame]).gap(10.0),
                 None => frame,
             }
+        }
+        N::Choice { options, selected } => {
+            // 一排胶囊，都能点所以都凸起；选中的带强调色。几选一不是去别处，不画箭头。
+            let pills = options
+                .iter()
+                .map(|o| {
+                    let id = act(b, &o.key, None);
+                    let on = o.key == *selected;
+                    let (surface, color) = if on { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
+                    El::boxed(surface, RADIUS, El::text(o.label.clone(), TextStyle::new(FS_BODY, color).bold().leading(1.0)))
+                        // 设计稿：能点的至少 64 高。
+                        .pad(Edges::xy(40.0, 22.0))
+                        .w(Len::Fit)
+                        .main(Main::Center)
+                        .id(id)
+                })
+                .collect();
+            El::row(pills).gap(12.0).w(Len::Fill(1.0))
         }
         N::Fill if in_row => El::fill(),
         N::Fill => El::vfill(),
@@ -1088,6 +1126,43 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     right_column(h1("今天"), Some(status), content, landscape)
 }
 
+/// 版面是设计稿、槽里有内容：家就照设计稿画满整屏，系统栏收起。
+pub(crate) fn designed(v: &View) -> bool {
+    v.layout.as_ref().and_then(|l| l.design.as_ref()).and_then(|d| d.get()).is_some() && layout_has_content(v)
+}
+
+/// 夜里设计稿有自己那份：屏就不再整体压暗。
+pub(crate) fn designed_night(v: &View) -> bool {
+    designed(v) && v.layout.as_ref().and_then(|l| l.design.as_ref()).and_then(|d| d.get()).is_some_and(|d| d.night.is_some())
+}
+
+/// 照设计稿画的家。系统的事（没网、说的话、开发者模式）缩成顶上居中的一个小胶囊，不正常才有。
+fn design_home(v: &View, b: &mut B, clock: &str) -> El {
+    let l = v.layout.as_ref().expect("有版面");
+    let d = l.design.as_ref().and_then(|d| d.get()).expect("有设计稿");
+    let c = design::Ctx { layout: l, v, clock };
+    let page = design::design_el(d, &c, b);
+    let mut notes: Vec<String> = Vec::new();
+    if !v.said.is_empty() {
+        notes.push(first_sentence(&v.said).to_string());
+    }
+    if v.offline {
+        notes.push("没有网络".into());
+    }
+    if v.no_model {
+        notes.push("模型用不了".into());
+    }
+    if v.dev {
+        notes.push("开发者模式".into());
+    }
+    if notes.is_empty() {
+        return page;
+    }
+    let pill = El::boxed(Surface::Solid(ink().with_alpha(170)), 999.0, El::text(notes.join(" · "), TextStyle::new(FS_SMALL, paper()).leading(1.0).lines(1))).pad(Edges::xy(22.0, 10.0));
+    let top = El::row(vec![El::fill(), pill, El::fill()]).pad(Edges::new(0.0, 14.0, 0.0, 0.0));
+    El::stack(page, El::col(vec![top, El::vfill()]).h(Len::Fill(1.0))).cross(Cross::Start)
+}
+
 /// 版面里 app 的槽有没有一张有内容。有，家才按版面占整屏。
 pub(crate) fn layout_has_content(v: &View) -> bool {
     let Some(l) = &v.layout else { return false };
@@ -1202,7 +1277,7 @@ fn trimmed(c: &Card, rows: usize) -> (Card, usize) {
 }
 
 /// 底色：主题色的名字，或 "#rrggbb"。不认识就 None。
-fn tint_color(s: &str) -> Option<Color> {
+pub(crate) fn tint_color(s: &str) -> Option<Color> {
     Some(match s {
         "paper" => paper(),
         "card" => card(),
@@ -1737,7 +1812,13 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
 /// 中间一行大字说什么，下面两个大按钮各占一半（远处看得清，走近一按就行）。
 /// `back`：收起按钮上的字。前台是页时收起回到页，叫「返回」。
-fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str) -> El {
+fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: Option<&qcore::layout::Overlay>) -> El {
+    let o = style.cloned().unwrap_or_default();
+    let col_of = |s: &Option<(f32, String)>, size: f32, color: Color| s.as_ref().map(|(z, c)| (*z, design::color_of(c).unwrap_or(color))).unwrap_or((size, color));
+    let (title_size, title_color) = col_of(&o.title, FS_CARD_H, accent());
+    let (head_size, head_color) = col_of(&o.head, 52.0, ink());
+    let (body_size, body_color) = col_of(&o.body, FS_CARD_H, ink2());
+    let (btn_h, btn_r, btn_size) = o.button.unwrap_or((0.0, 22.0, FS_CARD_H));
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），卡底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, RADIUS, El::text("回主屏", TextStyle::new(FS_CARD_H, ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
@@ -1745,17 +1826,17 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str) -> El {
     }
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
     let head = c.title().filter(|t| !t.is_empty()).unwrap_or_else(|| app_name(&c.from));
-    let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(FS_CARD_H, accent()).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
+    let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(title_size, title_color).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
     // 正文占固定的高：卡的高度不随字数变，按钮永远在同一个地方（走近一按就行，不用先找）。
     let mut body_col = Vec::new();
     match &c.body {
         CardBody::Text { title: Some(_), body } => {
             // 第一行大字，后面的行是说明。
             let (h, note) = body.split_once('\n').unwrap_or((body.as_str(), ""));
-            body_col.push(El::text(h.to_string(), TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
+            body_col.push(El::text(h.to_string(), TextStyle::new(head_size, head_color).bold().leading(1.2).lines(2)));
             if !note.trim().is_empty() {
                 body_col.push(El::Space(0.0, 14.0));
-                body_col.push(El::text(note.trim().to_string(), TextStyle::new(FS_CARD_H, ink2()).lines(2)));
+                body_col.push(El::text(note.trim().to_string(), TextStyle::new(body_size, body_color).lines(2)));
             }
         }
         CardBody::Kv { pairs, .. } => {
@@ -1767,40 +1848,62 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str) -> El {
         }
         _ => {
             let (h, body) = gist(c);
-            body_col.push(El::text(h, TextStyle::new(52.0, ink()).bold().leading(1.2).lines(2)));
+            body_col.push(El::text(h, TextStyle::new(head_size, head_color).bold().leading(1.2).lines(2)));
             if !body.is_empty() {
                 body_col.push(El::Space(0.0, 14.0));
-                body_col.push(El::text(body, TextStyle::new(FS_CARD_H, ink2()).lines(2)));
+                body_col.push(El::text(body, TextStyle::new(body_size, body_color).lines(2)));
             }
         }
     }
-    col.push(El::col(body_col).h(Len::Px(180.0)));
-    col.push(El::Space(0.0, 34.0));
-    let button = |text: &str, surface: Surface, color: Color, id: u32| {
-        El::boxed(surface, 22.0, El::text(text.to_string(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)).center())
-            .pad(Edges::xy(24.0, 30.0))
-            .w(Len::Fill(1.0))
-            .main(Main::Center)
-            .id(id)
+    // 设计稿的浮层：正文只占字的高；系统的占固定的高。
+    let body_h = if style.is_some() { head_size * 1.2 + if body_size > 0.0 { body_size * 1.4 + 14.0 } else { 0.0 } } else { 180.0 };
+    col.push(El::col(body_col).h(Len::Px(body_h)));
+    col.push(El::Space(0.0, if style.is_some() { 30.0 } else { 34.0 }));
+    let button = |text: &str, surface: Surface, color: Color, id: u32, fill: Option<qui::Fill>, border: Option<(Color, f32)>| {
+        let el = El::boxed(surface, btn_r, El::text(text.to_string(), TextStyle::new(btn_size, color).bold().leading(1.0)).center()).w(Len::Fill(1.0)).main(Main::Center).id(id);
+        let el = if btn_h > 0.0 { el.h(Len::Px(btn_h)).cross(Cross::Center) } else { el.pad(Edges::xy(24.0, 30.0)) };
+        if fill.is_some() || border.is_some() {
+            el.paint(fill, border, None, 0.0)
+        } else {
+            el
+        }
     };
+    let pick = |p: &Option<(String, String)>| p.as_ref().and_then(|(f, c)| Some((design::fill_of(f)?, design::color_of(c)?)));
+    let border = o.secondary_border.as_deref().and_then(design::color_of).map(|c| (c, 1.2));
     let mut row = Vec::new();
     for (i, a) in c.actions.iter().take(3).enumerate() {
         if i > 0 {
             row.push(El::Space(20.0, 0.0));
         }
         let id = b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() });
-        let (surface, color) = if i == 0 { (Surface::Tint(green()), accent_ink()) } else { (Surface::Raise, ink()) };
-        row.push(button(&a.label, surface, color, id));
+        let styled = if i == 0 { pick(&o.primary) } else { pick(&o.secondary) };
+        match styled {
+            Some((fill, color)) => row.push(button(&a.label, Surface::None, color, id, Some(fill), if i == 0 { None } else { border })),
+            None => {
+                let (surface, color) = if i == 0 { (Surface::Tint(green()), accent_ink()) } else { (Surface::Raise, ink()) };
+                row.push(button(&a.label, surface, color, id, None, None));
+            }
+        }
     }
     if opened || c.actions.is_empty() {
         // 人自己点开看的：不想动也能回去。到点来的提醒没有这个，不确认就是没确认。
         if !row.is_empty() {
             row.push(El::Space(20.0, 0.0));
         }
-        row.push(button(back, Surface::Raise, ink(), b.id(Act::CloseFront)));
+        let id = b.id(Act::CloseFront);
+        match pick(&o.secondary) {
+            Some((fill, color)) => row.push(button(back, Surface::None, color, id, Some(fill), border)),
+            None => row.push(button(back, Surface::Raise, ink(), id, None, None)),
+        }
     }
     col.push(El::row(row));
-    El::boxed(Surface::Tint(card()), 28.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0))
+    match style {
+        Some(_) => {
+            let fill = o.card.as_deref().and_then(design::fill_of).unwrap_or(qui::Fill::Solid(card()));
+            El::boxed(Surface::None, o.radius.unwrap_or(28.0), El::col(col)).pad(Edges::all(o.pad.unwrap_or(40.0))).w(Len::Fill(1.0)).paint(Some(fill), None, Some(qui::Drop { color: Color(0, 0, 0, 60), dx: 0.0, dy: 14.0, sigma: 30.0 }), 0.0)
+        }
+        None => El::boxed(Surface::Tint(card()), 28.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0)),
+    }
 }
 
 /// 解码过的图留着：同一张图每帧都来问，解一次就够（最多留八张，按内容的散列认）。
@@ -1829,13 +1932,16 @@ fn decode_image(mime: &str, data: &str) -> Option<Arc<tiny_skia::Pixmap>> {
 }
 
 fn decode_image_raw(mime: &str, data: &str) -> Option<tiny_skia::Pixmap> {
-    let bytes = base64_decode(data)?;
+    decode_image_bytes(mime, &base64_decode(data)?)
+}
+
+fn decode_image_bytes(mime: &str, bytes: &[u8]) -> Option<tiny_skia::Pixmap> {
     if mime.contains("png") {
-        return tiny_skia::Pixmap::decode_png(&bytes).ok();
+        return tiny_skia::Pixmap::decode_png(bytes).ok();
     }
     if mime.contains("jpeg") || mime.contains("jpg") {
         let opts = zune_jpeg::zune_core::options::DecoderOptions::new_fast().jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
-        let mut dec = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(&bytes[..]), opts);
+        let mut dec = zune_jpeg::JpegDecoder::new_with_options(std::io::Cursor::new(bytes), opts);
         let rgba = dec.decode().ok()?;
         let info = dec.info()?;
         let mut pm = tiny_skia::Pixmap::new(info.width as u32, info.height as u32)?;
@@ -2506,6 +2612,99 @@ mod tests {
             .collect()
     }
 
+    /// 设计稿要用的所有字体：字体目录整个载入。
+    fn all_fonts() -> Vec<String> {
+        vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()]
+    }
+
+    /// family 照设计稿的三张主屏，卡和设计图里一样（9 月 16 日、19:28）。QING_SHOTS=目录 存成 design-*.png，
+    /// apps/family/compare.py 拿它和设计图逐个元素比。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn family_design_screens_render() {
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
+        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets");
+        let photo = |name: &str| Card::image("家里的照片", "image/jpeg", &std::fs::read(format!("{assets}/{name}")).unwrap(), Some("国庆在西湖".into()), "").with_from("family").with_ref("photo").pinned();
+        let sh = |c: Card| Shown { card: c, at: Instant::now(), when: "19:28".into() };
+        let cards = [
+            Card::kv("下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_from("family").with_ref("next").pinned().with_field("time", "20:00").with_field("who", "妈妈").with_field("what", "饭后服药"),
+            Card::kv("农历", vec![("八月初六".into(), "丙午马年".into())], "")
+                .with_from("family")
+                .with_ref("lunar")
+                .pinned()
+                .with_field("md", "八月初六")
+                .with_field("year", "丙午马年")
+                .with_field("term", "白露")
+                .with_field("line1", "白露至，秋风起")
+                .with_field("line2", "一叶知秋，万物从容")
+                .with_field("poem1", "白露秋意浓")
+                .with_field("poem2", "家常皆安好")
+                .with_field("poem3", "人间烟火")
+                .with_field("poem4", "日日是好日"),
+            Card::kv("北京", vec![("22°".into(), "多云".into())], "").with_from("weather").with_ref("now").pinned().with_field("temp", "22°C").with_field("text", "多云").with_field("tip", "天气舒适　适合散步").with_field("icon", "cloudy"),
+            Card::list("今天的事情", vec![qcore::ListItem::new("20:00  饭后服药").secondary("妈妈")], "")
+                .with_from("family")
+                .with_ref("today")
+                .pinned()
+                .with_field("t1_time", "20:00")
+                .with_field("t1_day", "今天")
+                .with_field("t1_who", "妈妈")
+                .with_field("t1_what", "饭后服药")
+                .with_field("t1_note", "记得用温水，吃完后稍作休息")
+                .with_field("t2_time", "08:30")
+                .with_field("t2_day", "明早")
+                .with_field("t2_who", "两人")
+                .with_field("t2_what", "去医院复查")
+                .with_field("t2_note", "带上医保卡和上次的检查报告"),
+            Card::kv("联系家人", vec![("捎句话".into(), "按 A".into())], "").with_from("family").with_ref("contact").pinned(),
+        ];
+        *design::TODAY.lock().unwrap() = chrono::NaiveDate::from_ymd_opt(2026, 9, 16);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut q = qui::Qui::new(1280, 800, &all_fonts());
+        for (i, (file, photo_name)) in [("design-clock-hub", "sample-couple.jpg"), ("design-family-photo", "sample-family.jpg"), ("design-lunar-calendar", "sample-elders.jpg")].iter().enumerate() {
+            let Some(l) = m.layouts.get(i) else { continue };
+            if l.design.is_none() {
+                continue;
+            }
+            for night in [false, true] {
+                let mut v = View::default();
+                v.sys = Sys::None;
+                v.layout = Some(l.for_app("family"));
+                v.pinned = cards.iter().cloned().map(sh).collect();
+                v.pinned.push(sh(photo(photo_name)));
+                v.night = night;
+                assert!(designed(&v), "{file} 照设计稿画");
+                let t0 = Instant::now();
+                let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, true);
+                q.render(&tree.el, None);
+                let first = t0.elapsed();
+                // 再画一帧（钟走了一分钟）：照片没换，画好的照片直接贴。
+                let t1 = Instant::now();
+                let again = build(&v, "19:29", "", &PageData::default(), Form::Desk, 0, true);
+                q.render(&again.el, None);
+                eprintln!("[shots] {file} 画一帧 {first:?}，照片没换再画 {:?}", t1.elapsed());
+                let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, true);
+                let hits = q.render(&tree.el, None);
+                let opens: Vec<&Act> = hits.iter().filter_map(|h| tree.actions.iter().find(|(id, _)| *id == h.id).map(|(_, a)| a)).collect();
+                if let Some(dir) = &out {
+                    q.save_png(&format!("{dir}/{file}{}.png", if night { "-night" } else { "" })).unwrap();
+                }
+                // 到点的提醒盖在版面上。
+                if !night {
+                    let mut vr = v.clone();
+                    let rem = Card::text("该饭后服药了\n饭后服用 1 片。设备会同时用语音播报这条提醒。", "").with_title("给妈妈的提醒").with_from("family").with_ref("r1").with_actions(&[("done", "已经吃了"), ("snooze", "20分钟后提醒")]).urgent();
+                    vr.front = Some(sh(rem));
+                    let tree = build(&vr, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+                    q.render(&tree.el, None);
+                    if let Some(dir) = &out {
+                        q.save_png(&format!("{dir}/{file}-reminder.png")).unwrap();
+                    }
+                }
+                assert!(opens.iter().any(|a| matches!(a, Act::Open { ref_, .. } if ref_ == "today")), "「今天的事情」能点：{opens:?} {:?}", tree.actions);
+            }
+        }
+    }
+
     /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
     /// QING_SHOTS=目录 会把图存下来看。
     #[test]
@@ -2524,7 +2723,7 @@ mod tests {
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
-        v.layout = Some(qcore::layout::Layout { name: None, style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
+        v.layout = Some(qcore::layout::Layout { name: None, design: None, style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list(
@@ -2548,7 +2747,7 @@ mod tests {
         vp.layout.as_mut().unwrap().style = Some("stack".into());
         cases.push(("home-layout-stack", vp));
         let mut vp = v.clone();
-        vp.layout = Some(qcore::layout::Layout { name: None, style: Some("photo".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
+        vp.layout = Some(qcore::layout::Layout { name: None, design: None, style: Some("photo".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
         // 一张样子照片：暖色的渐变加一个圆，编成 PNG 钉上。
         {
             let mut pm = tiny_skia::Pixmap::new(640, 400).unwrap();
@@ -2675,6 +2874,7 @@ mod tests {
                 N::col(vec![
                     N::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
                     N::text("10月12日 星期一").size(Size::Large).bold(),
+                    N::choice(&[("全部", "who:all"), ("爸爸", "who:dad"), ("妈妈", "who:mom")], "who:all"),
                     N::group(None, vec![N::item("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(), N::item("20:00  晚间用药").secondary("妈妈").key("b").badge("待提醒")]),
                     N::group(Some("明天 10月13日 星期二"), vec![N::item("08:30  医院复查").secondary("两人").key("d")]),
                     N::fill(),
@@ -2696,8 +2896,8 @@ mod tests {
             let hits = q.render(&tree.el, None);
             let took = t0.elapsed();
             let real: Vec<&Act> = hits.iter().filter_map(|h| tree.actions.iter().find(|(i, _)| *i == h.id).map(|(_, a)| a)).filter(|a| !matches!(a, Act::Nothing)).collect();
-            // 回主屏 1、三条 3、两个按钮 2。底下的版面不画：页是前台。
-            assert_eq!(real.len(), 6, "{real:?}");
+            // 回主屏 1、只看谁的 3、三条 3、两个按钮 2。底下的版面不画：页是前台。
+            assert_eq!(real.len(), 9, "{real:?}");
             eprintln!("[shots] 页画一帧 {took:?}");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-page.png")).unwrap();

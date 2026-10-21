@@ -146,6 +146,25 @@ pub struct Group {
     pub main: Main,
 }
 
+/// 框的底：一个颜色或渐变。设计稿用。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Fill {
+    Solid(Color),
+    /// 角度（0 是从上到下，90 是从左到右），几个 (位置 0–1, 颜色)。
+    Linear(f32, Vec<(f32, Color)>),
+    /// 圆心、半径按框的比例（0–1），几个 (位置, 颜色)。
+    Radial(f32, f32, f32, Vec<(f32, Color)>),
+}
+
+/// 框的影子：颜色、x、y、散开多少（σ）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Drop {
+    pub color: Color,
+    pub dx: f32,
+    pub dy: f32,
+    pub sigma: f32,
+}
+
 pub struct BoxEl {
     pub surface: Surface,
     pub radius: f32,
@@ -165,13 +184,73 @@ pub struct BoxEl {
     pub under: Option<Box<El>>,
     /// 底下那层画完之后虚掉多少（σ，像素）。0 不虚。
     pub blur: f32,
+    /// 设计稿的框：底（颜色、渐变）、描边、影子、毛玻璃（先把框里已经画好的虚掉）。
+    pub fill: Option<Fill>,
+    pub border: Option<(Color, f32)>,
+    pub drop: Option<Drop>,
+    pub frost: f32,
+}
+
+/// 字怎么横着放。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Align {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
+/// 字的效果：柔光、影子、转角度。都要先把字画成 alpha 图。
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct TextFx {
+    /// 一圈柔光：颜色、σ。
+    pub glow: Option<(Color, f32)>,
+    /// 影子：颜色、x、y、σ。
+    pub shadow: Option<Drop>,
+    /// 顺时针转多少度。
+    pub rotate: f32,
 }
 
 pub struct TextEl {
     pub text: String,
     pub style: TextStyle,
     pub w: Len,
-    pub center: bool,
+    pub align: Align,
+    pub fx: TextFx,
+}
+
+/// 设计稿里的一张图：怎么放进框、透明度、圆角，边上的渐变和越来越虚。
+pub struct Picture {
+    pub img: Arc<Pixmap>,
+    pub radius: f32,
+    pub fit: Fit,
+    pub opacity: f32,
+    /// 盖在图上的渐变：从哪边、占几成、颜色、起点和终点的透明度（0–1）。
+    pub veils: Vec<(Side, f32, Color, f32, f32)>,
+    /// 越往边上越虚：从哪边、占几成、最虚多少（σ，设计单位）。
+    pub softens: Vec<(Side, f32, f32)>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Fit {
+    #[default]
+    Cover,
+    Contain,
+    Stretch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Side {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+/// 按坐标摆的一个孩子：(x, y, 宽, 高) 是设计单位，相对这一层的左上角。
+pub struct Layer {
+    pub at: (f32, f32, f32, f32),
+    pub el: El,
 }
 
 pub enum El {
@@ -190,6 +269,10 @@ pub enum El {
     Image { img: Arc<Pixmap>, h: f32, radius: f32, w: Len },
     /// 一个小图标，正方形，边长 d。
     Icon { icon: Icon, d: f32, color: Color },
+    /// 设计稿的图（带透明、怎么放、渐变遮罩）。占满给它的地方。
+    Picture(Picture),
+    /// 一层层按坐标摆（设计稿）。占满给它的地方，后面的盖在前面的上面。
+    Layers(Vec<Layer>),
 }
 
 impl El {
@@ -222,7 +305,8 @@ impl El {
             text: s.into(),
             style,
             w: Len::Fit,
-            center: false,
+            align: Align::Left,
+            fx: TextFx::default(),
         })
     }
     pub fn boxed(surface: Surface, radius: f32, child: El) -> El {
@@ -240,6 +324,10 @@ impl El {
             shade: PhotoShade::Bottom,
             under: None,
             blur: 0.0,
+            fill: None,
+            border: None,
+            drop: None,
+            frost: 0.0,
         })
     }
     /// 一层叠一层：`under` 铺满，`over` 叠在上面贴底。浮层（捎话、提醒）盖在版面上用。
@@ -258,6 +346,10 @@ impl El {
             shade: PhotoShade::Bottom,
             under: Some(Box::new(under)),
             blur: 0.0,
+            fill: None,
+            border: None,
+            drop: None,
+            frost: 0.0,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -275,6 +367,10 @@ impl El {
             shade: PhotoShade::Bottom,
             under: None,
             blur: 0.0,
+            fill: None,
+            border: None,
+            drop: None,
+            frost: 0.0,
         })
     }
     /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
@@ -293,6 +389,10 @@ impl El {
             shade,
             under: None,
             blur: 0.0,
+            fill: None,
+            border: None,
+            drop: None,
+            frost: 0.0,
         })
     }
 
@@ -360,7 +460,29 @@ impl El {
     }
     pub fn center(mut self) -> El {
         if let El::Text(t) = &mut self {
-            t.center = true;
+            t.align = Align::Center;
+        }
+        self
+    }
+    pub fn align(mut self, a: Align) -> El {
+        if let El::Text(t) = &mut self {
+            t.align = a;
+        }
+        self
+    }
+    pub fn fx(mut self, fx: TextFx) -> El {
+        if let El::Text(t) = &mut self {
+            t.fx = fx;
+        }
+        self
+    }
+    /// 设计稿的框：底、描边、影子、毛玻璃。
+    pub fn paint(mut self, fill: Option<Fill>, border: Option<(Color, f32)>, drop: Option<Drop>, frost: f32) -> El {
+        if let El::Box(b) = &mut self {
+            b.fill = fill;
+            b.border = border;
+            b.drop = drop;
+            b.frost = frost;
         }
         self
     }
@@ -447,6 +569,104 @@ impl<'a> Frame<'a> {
         t
     }
 
+    /// 带效果的字：先画成 alpha 图，影子、柔光虚开垫在下面，再按角度贴上去。
+    #[allow(clippy::too_many_arguments)]
+    fn text_fx(&mut self, t: &TextEl, st: &TextStyle, x: f32, y: f32, width: f32, tw: f32, th: f32) {
+        let s = self.s;
+        let pad = [t.fx.glow.map(|g| g.1 * 3.0), t.fx.shadow.map(|d| d.sigma * 3.0 + d.dx.abs().max(d.dy.abs()))].iter().flatten().fold(0.0f32, |a, b| a.max(*b)) * s;
+        let pad = pad.ceil() as usize + 2;
+        let (w, h) = (tw.ceil() as usize + 2 * pad, th.ceil() as usize + 2 * pad);
+        let mask = self.text.mask(&t.text, st, width, w + width as usize, h);
+        // 字排在 (0,0)，挪到 (pad, pad)：mask 按 w + width 宽排的，这里重新取一块。
+        let mut m = vec![0f32; w * h];
+        let mw = w + width as usize;
+        for yy in 0..h.saturating_sub(pad) {
+            for xx in 0..(w - pad) {
+                let v = mask[yy * mw + xx];
+                if v > 0 {
+                    m[(yy + pad) * w + xx + pad] = v as f32 / 255.0;
+                }
+            }
+        }
+        let mut layers: Vec<(Vec<f32>, Color, f32, f32)> = Vec::new();
+        if let Some(d) = t.fx.shadow {
+            let mut b = m.clone();
+            crate::canvas::blur_plane(&mut b, w, h, d.sigma * s);
+            layers.push((b, d.color, d.dx * s, d.dy * s));
+        }
+        if let Some((c, sigma)) = t.fx.glow {
+            let mut b = m.clone();
+            crate::canvas::blur_plane(&mut b, w, h, sigma * s);
+            // 柔光要亮：虚开以后加强一倍。
+            b.iter_mut().for_each(|v| *v = (*v * 2.0).min(1.0));
+            layers.push((b, c, 0.0, 0.0));
+        }
+        layers.push((m, st.color, 0.0, 0.0));
+        let (ox, oy) = (x - pad as f32, y - pad as f32);
+        for (plane, color, dx, dy) in layers {
+            self.cv.blit_plane(&plane, w, h, ox + dx, oy + dy, t.fx.rotate, color);
+        }
+    }
+
+    fn picture(&mut self, p: &Picture, area: Area) {
+        let s = self.s;
+        // 带渐变、渐虚的照片画一次挺费（整屏一张要几百毫秒，小板子上更久）：同一张图、同一个地方，画好的留着直接贴。
+        if !p.softens.is_empty() || !p.veils.is_empty() {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (Arc::as_ptr(&p.img) as usize).hash(&mut h);
+            for v in [area.x, area.y, area.w, area.h, s, p.radius, p.opacity] {
+                v.to_bits().hash(&mut h);
+            }
+            format!("{:?}{:?}{:?}", p.fit, p.veils, p.softens).hash(&mut h);
+            let key = h.finish();
+            let (x, y) = (area.x.round() as i32, area.y.round() as i32);
+            let (w, hgt) = (area.w.round().max(1.0) as u32, area.h.round().max(1.0) as u32);
+            let cached = self.cv.cached(key);
+            let pm = match cached {
+                Some(pm) => pm,
+                None => {
+                    let mut tmp = Canvas::new(w, hgt);
+                    let local = Area::new(0.0, 0.0, w as f32, hgt as f32);
+                    let mut f = Frame { cv: &mut tmp, text: self.text, hits: Vec::new(), pressed: None, s };
+                    f.picture_now(p, local);
+                    let pm = Arc::new(tmp.pix);
+                    self.cv.keep(key, pm.clone());
+                    pm
+                }
+            };
+            self.cv.blit_rgba(x, y, pm.width() as usize, pm.height() as usize, pm.data());
+            return;
+        }
+        self.picture_now(p, area);
+    }
+
+    fn picture_now(&mut self, p: &Picture, area: Area) {
+        let s = self.s;
+        self.cv.draw_picture(&p.img, area, p.radius * s, p.fit, p.opacity);
+        for (side, frac, sigma) in &p.softens {
+            self.cv.soften(area, *side, *frac, sigma * s);
+        }
+        for (side, frac, color, a0, a1) in &p.veils {
+            let r = match side {
+                Side::Left => Area::new(area.x, area.y, area.w * frac, area.h),
+                Side::Right => Area::new(area.x + area.w * (1.0 - frac), area.y, area.w * frac, area.h),
+                Side::Top => Area::new(area.x, area.y, area.w, area.h * frac),
+                Side::Bottom => Area::new(area.x, area.y + area.h * (1.0 - frac), area.w, area.h * frac),
+            };
+            let c0 = color.with_alpha((a0 * 255.0) as u8);
+            let c1 = color.with_alpha((a1 * 255.0) as u8);
+            // 起点在那条边上，往里淡。
+            let (angle, stops) = match side {
+                Side::Left => (90.0, vec![(0.0, c0), (1.0, c1)]),
+                Side::Right => (90.0, vec![(0.0, c1), (1.0, c0)]),
+                Side::Top => (0.0, vec![(0.0, c0), (1.0, c1)]),
+                Side::Bottom => (0.0, vec![(0.0, c1), (1.0, c0)]),
+            };
+            self.cv.fill_rrect_paint(r, 0.0, &Fill::Linear(angle, stops));
+        }
+    }
+
     fn measure(&mut self, el: &El, avail: Size) -> Size {
         let s = self.s;
         match el {
@@ -462,6 +682,7 @@ impl<'a> Frame<'a> {
                 },
                 h: 22.0 * s,
             },
+            El::Picture(_) | El::Layers(_) => avail,
             El::Image { h, w, .. } => Size {
                 w: match w {
                     Len::Px(p) => p * s,
@@ -662,14 +883,25 @@ impl<'a> Frame<'a> {
             }
             El::Text(t) => {
                 let st = self.scaled(&t.style);
-                let x = if t.center {
-                    let m = self.text.measure(&t.text, &st, area.w);
-                    area.x + ((area.w - m.w) / 2.0).max(0.0)
-                } else {
-                    area.x
+                let m = self.text.measure(&t.text, &st, area.w);
+                let x = match t.align {
+                    Align::Center => area.x + ((area.w - m.w) / 2.0).max(0.0),
+                    Align::Right => area.x + (area.w - m.w).max(0.0),
+                    Align::Left => area.x,
                 };
-                let width = if t.center { area.w - (x - area.x) } else { area.w };
-                self.text.draw(self.cv, x, area.y, width, &t.text, &st);
+                let width = if t.align == Align::Left { area.w } else { area.w - (x - area.x) };
+                if t.fx == TextFx::default() {
+                    self.text.draw(self.cv, x, area.y, width, &t.text, &st);
+                } else {
+                    self.text_fx(t, &st, x, area.y, width, m.w.max(1.0), m.h.max(1.0));
+                }
+            }
+            El::Picture(p) => self.picture(p, area),
+            El::Layers(ls) => {
+                for l in ls {
+                    let (x, y, w, h) = l.at;
+                    self.paint(&l.el, Area::new(area.x + x * s, area.y + y * s, w * s, h * s));
+                }
             }
             El::Box(b) => {
                 let radius = b.radius * s;
@@ -686,6 +918,24 @@ impl<'a> Frame<'a> {
                         // 下半截：从透明到七成黑。
                         let shade = Area::new(area.x, area.y + area.h * 0.45, area.w, area.h * 0.55);
                         self.cv.fill_rrect_vgradient(shade, radius, Color(0, 0, 0, 0), Color(0, 0, 0, 180));
+                    }
+                }
+                if let Some(d) = b.drop {
+                    self.cv.shadow(area, radius, d.dx * s, d.dy * s, d.sigma * s, false, d.color);
+                }
+                if b.frost > 0.0 {
+                    self.cv.frost(area, radius, b.frost * s);
+                }
+                if let Some(f) = &b.fill {
+                    // 按着的框暗一点：设计稿的按钮没有凹凸，用这个表示按下去了。
+                    self.cv.fill_rrect_paint(area, radius, f);
+                    if pressed {
+                        self.cv.fill_rrect(area, radius, Color(0, 0, 0, 28));
+                    }
+                }
+                if let Some((c, w)) = b.border {
+                    if let Some(p) = crate::canvas::rrect_path(area.inset(w * s / 2.0, w * s / 2.0, w * s / 2.0, w * s / 2.0), radius) {
+                        self.cv.stroke(&p, w * s, c);
                     }
                 }
                 match (b.surface, pressed) {

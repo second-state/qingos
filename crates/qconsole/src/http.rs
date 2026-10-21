@@ -129,6 +129,14 @@ impl Response {
             body: v.to_string().into_bytes(),
         }
     }
+    pub fn bytes(body: Vec<u8>, content_type: &'static str) -> Self {
+        Response {
+            status: 200,
+            content_type,
+            extra: Vec::new(),
+            body,
+        }
+    }
     pub fn status(mut self, s: u16) -> Self {
         self.status = s;
         self

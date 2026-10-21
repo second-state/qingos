@@ -146,6 +146,10 @@ pub struct Card {
     /// 念 `spoken` 用的声音文件。app 自己合成（或者它的服务端提前合成），系统只放。没有就只有文字。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<Sound>,
+    /// 给版面的设计稿用的几个字段（「time」→「20:00」）：设计稿写 `{next.time}`，系统填进去画。
+    /// 只是数据：画在哪、什么字、什么颜色归设计稿，app 不管。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub fields: std::collections::BTreeMap<String, String>,
 }
 
 /// 一段声音：WAV 的字节（base64）。合成不是系统的事，谁的卡谁给声音。
@@ -194,6 +198,12 @@ impl Card {
         self
     }
 
+    /// 加一个给设计稿用的字段。
+    pub fn with_field(mut self, k: impl Into<String>, v: impl Into<String>) -> Card {
+        self.fields.insert(k.into(), v.into());
+        self
+    }
+
     /// 给这张卡一个记号：动作回来时带着它。
     pub fn with_ref(mut self, r: impl Into<String>) -> Card {
         self.ref_ = Some(r.into());
@@ -234,6 +244,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -252,6 +263,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -284,6 +296,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -304,6 +317,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -324,6 +338,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -338,6 +353,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 
@@ -367,6 +383,7 @@ impl Card {
             pin: false,
             urgent: false,
             sound: None,
+            fields: Default::default(),
         }
     }
 

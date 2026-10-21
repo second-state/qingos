@@ -44,6 +44,8 @@ pub struct Deps {
     pub bridge: Option<String>,
     /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
     pub specs: Vec<ToolSpec>,
+    /// 屏上现在的样子（PNG）。有屏的设备才有；只在开发者模式下给（/api/screen）。
+    pub screen: Option<Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>>,
 }
 
 impl Deps {
@@ -351,6 +353,20 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 return Response::text(&format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")).write(&mut sock).await;
             }
             Response::json(json!({ "runtime": runtime, "kernel": kernel })).write(&mut sock).await
+        }
+        ("GET", "/api/screen") => {
+            // 开发者看真屏：屏上有家里的照片、提醒，所以只在开发者模式下给。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let shot = match inner.deps.screen.clone() {
+                Some(f) => tokio::task::spawn_blocking(move || f()).await.ok().flatten(),
+                None => None,
+            };
+            match shot {
+                Some(png) => Response::bytes(png, "image/png").write(&mut sock).await,
+                None => Response::json(json!({"ok":false,"error":"没有屏，或者屏没画出来"})).status(404).write(&mut sock).await,
+            }
         }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
         ("GET", "/api/log") => {

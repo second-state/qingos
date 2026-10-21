@@ -199,7 +199,16 @@ pub fn weather_event(ev: &Value) {
                 pairs.push(("今天".into(), format!("{} {}–{}°", wmo_zh(t.code), t.min.round() as i64, t.max.round() as i64)));
             }
             let spoken = format!("{name}现在{}，{}度。", wmo_zh(cur_code), temp_zh(cur_t));
-            host::push(Card::kv(name, pairs, spoken).with_ref("now").pinned());
+            // 给设计稿的字段：温度、天气、一句建议、图标（cloudy / sunny / rain / snow / fog）。
+            let (icon, tip) = weather_tip(cur_t, cur_code);
+            let card = Card::kv(name, pairs, spoken)
+                .with_ref("now")
+                .pinned()
+                .with_field("temp", format!("{}°C", cur_t.round() as i64))
+                .with_field("text", wmo_zh(cur_code))
+                .with_field("tip", tip)
+                .with_field("icon", icon);
+            host::push(card);
         }
         Err(e) => host::log(&format!("查天气没成：{e:#}")),
     }
@@ -267,6 +276,28 @@ fn urlencode(s: &str) -> String {
 }
 
 /// WMO 天气代码 → 中文。
+/// 天气的图标名和一句建议：设计稿的天气块用。
+pub fn weather_tip(t: f64, code: u64) -> (&'static str, &'static str) {
+    let icon = match code {
+        0 | 1 => "sunny",
+        2 | 3 => "cloudy",
+        45 | 48 => "fog",
+        71..=77 | 85 | 86 => "snow",
+        51..=67 | 80..=82 | 95..=99 => "rain",
+        _ => "cloudy",
+    };
+    let tip = match (icon, t) {
+        ("rain", _) => "有雨　出门带伞",
+        ("snow", _) => "下雪　路滑慢走",
+        ("fog", _) => "有雾　出门慢行",
+        (_, t) if t >= 30.0 => "天热　少晒多喝水",
+        (_, t) if t <= 5.0 => "天冷　出门多穿",
+        (_, t) if t <= 15.0 => "有点凉　添件衣服",
+        _ => "天气舒适　适合散步",
+    };
+    (icon, tip)
+}
+
 pub fn wmo_zh(code: u64) -> &'static str {
     match code {
         0 => "晴",

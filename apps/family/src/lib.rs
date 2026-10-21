@@ -283,8 +283,24 @@ fn today_card(s: &State) -> Card {
         let parts: Vec<String> = left.iter().map(|r| format!("{}{}{}", spoken_time(&r.at), r.who, r.what)).collect();
         format!("今天还有{}件：{}。", count_zh(left.len()), parts.join("，"))
     };
-    Card::list("今天的事情", items, spoken)
-        .with_ref("today")
+    // 给设计稿的字段：接下来的两件（今天还没做的，不够再拿明天的）：t1_time、t1_day（今天 / 明早 / 明天）、t1_who、t1_what、t1_note。
+    let hm = now_hm();
+    let mut upcoming: Vec<(&str, &Reminder)> = rows.iter().filter(|r| !is_done_today(r) && r.snooze.clone().unwrap_or_else(|| r.at.clone()) >= hm).map(|r| ("今天", r)).collect();
+    let mut tomorrow_rows: Vec<&Reminder> = s.reminders.iter().filter(|r| r.on(&t2)).collect();
+    tomorrow_rows.sort_by(|a, b| a.at.cmp(&b.at));
+    upcoming.extend(tomorrow_rows.into_iter().map(|r| (if r.at.as_str() < "12:00" { "明早" } else { "明天" }, r)));
+    let mut card = Card::list("今天的事情", items, spoken);
+    for (i, (day, r)) in upcoming.iter().take(2).enumerate() {
+        let n = i + 1;
+        let at = if *day == "今天" { r.snooze.clone().unwrap_or_else(|| r.at.clone()) } else { r.at.clone() };
+        card = card
+            .with_field(format!("t{n}_time"), at)
+            .with_field(format!("t{n}_day"), *day)
+            .with_field(format!("t{n}_who"), r.who.clone())
+            .with_field(format!("t{n}_what"), r.what.clone())
+            .with_field(format!("t{n}_note"), r.note.clone());
+    }
+    card.with_ref("today")
         .with_actions(&[("notes", "我的备忘"), ("alarms", "我的闹钟")])
         .pinned()
 }
@@ -355,7 +371,9 @@ fn today_page(s: &State) -> Page {
     ];
     // 今天那段上面一排：只看谁的。选中的那个凸出来。
     if sub == Sub::Today {
-        col.push(Node::row(WHO_KEYS.iter().map(|(k, l)| if *l == who { Node::button(l, k).primary() } else { Node::button(l, k) }).collect()));
+        let opts: Vec<(&str, &str)> = WHO_KEYS.iter().map(|(k, l)| (*l, *k)).collect();
+        let sel = WHO_KEYS.iter().find(|(_, l)| *l == who).map(|(k, _)| *k).unwrap_or("who:all");
+        col.push(Node::choice(&opts, sel));
     }
     // 按段分框：段名变了另起一框。最多六条，屏放不下更多。
     let mut group: Vec<Node> = Vec::new();
@@ -411,14 +429,34 @@ fn next_reminder(s: &State) -> Option<Reminder> {
 
 /// 「下一条提醒」：钉在家上的一张小卡。设计稿主屏要它。
 fn next_card(s: &State) -> Card {
-    let (k, v, spoken) = match next_reminder(s) {
+    let next = next_reminder(s);
+    let (k, v, spoken) = match &next {
         Some(r) => {
             let at = r.snooze.clone().unwrap_or_else(|| r.at.clone());
             (at.clone(), format!("{} {}", r.who, r.what), format!("下一条，{}{}{}。", spoken_time(&at), r.who, r.what))
         }
         None => ("今天".to_string(), "没有要响的了".to_string(), "今天没有要响的了。".to_string()),
     };
-    Card::kv("下一条提醒", vec![(k, v)], spoken).with_ref("next").pinned()
+    // 给设计稿的字段：几点、谁、做什么。没有下一条时 time 空着，设计稿换一句话。
+    let mut c = Card::kv("下一条提醒", vec![(k.clone(), v)], spoken).with_ref("next").pinned();
+    match &next {
+        Some(r) => {
+            c = c.with_field("time", k).with_field("who", r.who.clone()).with_field("what", r.what.clone()).with_field("note", r.note.clone());
+        }
+        None => c = c.with_field("none", "今天没有要响的了"),
+    }
+    c
+}
+
+/// 提醒卡上两个按钮的字：吃药的说「已经吃了」，别的说「已完成」；「稍后」写几分钟后再提醒。
+fn action_labels(r: &Reminder, snooze_minutes: u32) -> (String, String) {
+    let done = if r.what.contains('药') { "已经吃了" } else { "已完成" };
+    (done.to_string(), format!("{}分钟后提醒", snooze_minutes))
+}
+
+/// 「稍后」推几分钟：只看已经读进来的状态，不去读数据（画详情卡时不该动状态）。
+fn s_snooze() -> u32 {
+    STATE.lock().unwrap().as_ref().map(|s| s.snooze_minutes).unwrap_or(20)
 }
 
 /// 点开一条看详情：时间、谁、说明；要确认的带两个按钮。
@@ -441,7 +479,8 @@ fn detail_card(r: &Reminder) -> Card {
     let spoken = format!("{}{}，{}。{}", r.who, r.what, spoken_time(&r.at), if r.note.is_empty() { String::new() } else { r.note.clone() });
     let mut c = Card::kv(format!("{} · {}", r.who, r.what), pairs, spoken).with_ref(r.id.clone());
     if r.remind && !is_done_today(r) {
-        c = c.with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")]);
+        let (done, later) = action_labels(r, s_snooze());
+        c = c.with_actions(&[("done", &done), ("snooze", &later)]);
     }
     c
 }
@@ -1137,11 +1176,13 @@ fn fire_due() {
             text.push_str(&format!("\n{}", r.note));
             spoken.push_str(&r.note);
         }
+        // 按钮的字照设计稿：吃药的是「已经吃了」，「稍后」写清几分钟。人念按钮上的字也算点了。
+        let (done, later) = action_labels(&r, s.snooze_minutes);
         // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
         let mut card = Card::text(text, spoken)
             .with_title(format!("给{}的提醒", who))
             .with_ref(r.id.clone())
-            .with_actions(&[("done", "已完成"), ("snooze", "稍后提醒")])
+            .with_actions(&[("done", &done), ("snooze", &later)])
             .urgent();
         // 服务端合成的是准点那句。过了点的说法不一样，没有声音，只有文字。
         if at == hm {
@@ -1236,7 +1277,29 @@ fn lunar_card() -> Card {
             pairs.push(("".into(), line.to_string()));
         }
     }
-    Card::kv("农历", pairs, spoken).with_ref("lunar").pinned()
+    let mut c = Card::kv("农历", pairs, spoken).with_ref("lunar").pinned();
+    // 给设计稿的字段：农历月日、年、现在的节气，和按季节说的几句（设计稿的右栏和节气那两行）。
+    if let Some(l) = qapp::lunar::from_date(d) {
+        c = c.with_field("md", l.month_day()).with_field("year", l.year_name());
+    }
+    if let Some((term, i, _)) = qapp::lunar::term_now(d) {
+        let season = qapp::lunar::season_of(i);
+        let line2 = match season {
+            "春" => "春风拂面，万物生长",
+            "夏" => "绿树成荫，日长人闲",
+            "秋" => "一叶知秋，万物从容",
+            _ => "围炉煮茶，岁月静好",
+        };
+        c = c
+            .with_field("term", term.clone())
+            .with_field("line1", format!("{term}至，{season}风起"))
+            .with_field("line2", line2)
+            .with_field("poem1", format!("{term}{season}意浓"))
+            .with_field("poem2", "家常皆安好")
+            .with_field("poem3", "人间烟火")
+            .with_field("poem4", "日日是好日");
+    }
+    c
 }
 
 /// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
@@ -1322,6 +1385,9 @@ mod tests {
         let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
         super::qinit();
         qapp::host::test::reset();
+        // 别的测试留下的同步轮次、配对码清掉：这个测试从头同步。
+        round(|r| *r = Round::default());
+        std::env::remove_var("QING_FAMILY_CODE");
         std::env::set_var("QING_FAMILY_SERVER", "http://kids");
         host::data_write("photo-old.jpg@", b"old").unwrap();
         host::data_write("state.json", b"{}").unwrap();
@@ -1392,6 +1458,8 @@ mod tests {
     #[test]
     fn pairs_then_sends_token() {
         let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        // 联网回话要交给 on_event：先登记（别的测试先跑过时已经登记了，单独跑时没有）。
+        super::qinit();
         qapp::host::test::reset();
         std::env::set_var("QING_FAMILY_SERVER", "http://kids");
         std::env::set_var("QING_FAMILY_CODE", "123 456");
@@ -1416,7 +1484,7 @@ mod tests {
         start_sync();
         while qapp::host::test::pump() > 0 {}
         let s = state();
-        assert_eq!(s.token.as_deref(), Some("T"));
+        assert_eq!(s.token.as_deref(), Some("T"), "{:?} {:?}", SEEN.lock().unwrap(), s.bad_code);
         assert_eq!(s.family, "我们家");
         assert_eq!(s.plan_version, 3);
         round(|r| *r = Round::default());

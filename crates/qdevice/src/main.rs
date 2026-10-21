@@ -314,6 +314,17 @@ async fn main() -> Result<()> {
             apps: apps.clone(),
             bridge: bridge.as_ref().map(|b| b.name.clone()),
             specs: specs.clone(),
+            // 开发者模式下控制台能看屏上现在的样子。
+            screen: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::snapshot_png) as Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
         })
         .await
         {

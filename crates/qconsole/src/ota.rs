@@ -1,8 +1,12 @@
 //! 升级（OTA）：从一个网址拿新的内核和 initramfs，写进启动分区的另一个槽，下次开机试它。
 //!
 //! 启动分区上是 systemd-boot：`/qing/a/`、`/qing/b/` 两个槽，启动项 `qing-a.conf`、`qing-b.conf`。
-//! 升级写到不在用的那个槽，启动项写成 `qing-b+3.conf`（三次机会），loader.conf 里 `default qing-b*`。
+//! 升级写到不在用的那个槽，启动项写成 `qing-b+3.conf`（三次机会），loader.conf 里 `default qing-*`。
 //! 新系统起来 20 秒没崩，init 把 `+3` 去掉；崩三次，systemd-boot 自己退回老槽。
+//!
+//! 退回靠排序：擎的启动项都带 `sort-key qing` 和一个往上数的 `version`。systemd-boot（257）先把三次用完的
+//! 排到最后，再按 version 从新到旧排；`default qing-*` 取排在最前的那条。只写 `default qing-b*` 不行：
+//! 三次用完的 b 还叫 `qing-b…`，照样被选中，板子就一直进坏的槽。
 //!
 //! 网址下面要有 SHA256SUMS（`sha256sum Image initramfs.cpio.gz ...` 的输出），列到的文件都拿、都校验。
 //! 还要有 SHA256SUMS.sig：清单的 Ed25519 签名（base64）。镜像里放着认哪几把公钥（/etc/qing-ota/*.pub），
@@ -175,7 +179,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
     let entries = esp.join("loader/entries");
     let template = read_entry(&entries, &slot)
         .unwrap_or_else(|| default_entry(&slot, files.iter().any(|(n, _)| n.ends_with(".dtb"))));
-    let new_entry = template
+    let new_entry = ordered_entry(&template, next_version(&entries))
         .replace(&format!("/qing/{slot}/"), &format!("/qing/{other}/"))
         .replace(&format!("qing.slot={slot}"), &format!("qing.slot={other}"))
         .replace(
@@ -198,7 +202,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         .filter(|l| !l.trim_start().starts_with("default "))
         .map(str::to_string)
         .collect();
-    conf.push(format!("default qing-{other}*"));
+    conf.push("default qing-*".to_string());
     // 启动菜单的默认项：断电不能留下半个 loader.conf。
     qcore::write_atomic(&loader, (conf.join("\n") + "\n").as_bytes(), None)?;
     nix_sync();
@@ -257,6 +261,28 @@ fn version_cmp(a: &str, b: &str) -> std::cmp::Ordering {
         out
     }
     parts(a).cmp(&parts(b))
+}
+
+/// 擎的启动项里最大的 version 加一。没有就是 1。
+fn next_version(entries: &Path) -> u64 {
+    let texts = std::fs::read_dir(entries)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|e| e.file_name().to_string_lossy().starts_with("qing-"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok());
+    texts.filter_map(|t| entry_version(&t)).max().unwrap_or(0) + 1
+}
+
+fn entry_version(entry: &str) -> Option<u64> {
+    entry.lines().find_map(|l| l.trim().strip_prefix("version")?.trim().parse().ok())
+}
+
+/// 换掉启动项的排序两行：`sort-key qing`、`version <n>`，放在最前。
+fn ordered_entry(template: &str, version: u64) -> String {
+    let rest: Vec<&str> =
+        template.lines().filter(|l| !l.starts_with("sort-key") && !l.starts_with("version")).collect();
+    format!("sort-key   qing\nversion    {version}\n{}\n", rest.join("\n"))
 }
 
 fn read_entry(entries: &Path, slot: &str) -> Option<String> {
@@ -357,6 +383,17 @@ mod tests {
         assert!(verify(sums, &sig, &[other]).is_err(), "不认的钥匙");
         assert!(verify(sums, &sig, &[]).unwrap_err().to_string().contains("没有升级公钥"));
         assert!(verify(sums, "不是base64", &[pk]).is_err());
+    }
+
+    #[test]
+    fn new_slot_sorts_before_old() {
+        let old = "sort-key   qing\nversion    4\ntitle      擎 qing（a）\noptions    qing.slot=a\n";
+        let new = ordered_entry(old, 5);
+        assert_eq!(new, "sort-key   qing\nversion    5\ntitle      擎 qing（a）\noptions    qing.slot=a\n");
+        assert_eq!(entry_version(old), Some(4));
+        // install.sh 老版本写的没有这两行。
+        assert_eq!(entry_version("title      擎 qing（a）\n"), None);
+        assert!(ordered_entry("title x\n", 1).starts_with("sort-key   qing\nversion    1\ntitle x"));
     }
 
     #[test]

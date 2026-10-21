@@ -126,8 +126,8 @@ if [ "${ARCH:-}" != arm64 ]; then
   ESP=$OUT/qing-esp.img
   rm -f "$ESP"; truncate -s 64M "$ESP"; mkfs.vfat -F 32 -n QING-ESP "$ESP" >/dev/null
   mmd -i "$ESP" ::/loader ::/loader/entries ::/qing ::/qing/a
-  printf 'timeout 3\ndefault qing-a*\n' > "$OUT/loader.conf"
-  printf 'title      擎 qing（a）\nlinux      /qing/a/Image\ninitrd     /qing/a/initramfs.cpio.gz\noptions    console=ttyS0,115200 init=/init qing.slot=a\n' > "$OUT/qing-a+2-1.conf"
+  printf 'timeout 3\ndefault qing-*\n' > "$OUT/loader.conf"
+  printf 'sort-key   qing\nversion    1\ntitle      擎 qing（a）\nlinux      /qing/a/Image\ninitrd     /qing/a/initramfs.cpio.gz\noptions    console=ttyS0,115200 init=/init qing.slot=a\n' > "$OUT/qing-a+2-1.conf"
   mcopy -i "$ESP" "$OUT/loader.conf" ::/loader/loader.conf
   mcopy -i "$ESP" "$OUT/qing-a+2-1.conf" ::/loader/entries/qing-a+2-1.conf
   mcopy -i "$ESP" "$OUT/vmlinuz" ::/qing/a/Image

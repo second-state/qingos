@@ -96,8 +96,12 @@ fi
 # clk_ignore_unused pd_ignore_unused：固件占着一些时钟和电源域，内核数不清，别关。
 # console=ttyMSM0：JCTL 排针上的调试串口（1.8 V！），115200。
 rm -f "$ESP"/loader/entries/qing-$SLOT*.conf
+# 排序：擎的启动项都带 sort-key 和往上数的 version，loader.conf 写 default qing-*。systemd-boot 把三次用完的排到最后，
+# 再按 version 从新到旧排，取最前的那条：升级的新槽起不来就退回老槽（crates/qconsole/src/ota.rs 开头）。
+LAST=$(cat "$ESP"/loader/entries/qing-*.conf 2>/dev/null | sed -n 's/^version *\([0-9][0-9]*\).*/\1/p' | sort -n | tail -1 || true)
+VERSION=$(( ${LAST:-0} + 1 ))
 TRIAL=
-SORT=
+SORT="sort-key   qing"
 if [ "${1:-}" = --try ]; then
   rm -f "$ESP"/loader/entries/qing-check*.conf
   ENTRY=$ESP/loader/entries/qing-$SLOT+1.conf
@@ -107,6 +111,7 @@ if [ "${1:-}" = --try ]; then
 fi
 cat > "$ENTRY" <<EOF
 ${SORT}
+version    $VERSION
 title      擎 qing（$SLOT）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
@@ -119,7 +124,7 @@ if [ "${1:-}" = --try ]; then
 elif [ "${1:-}" = --default ]; then
   touch "$ESP/loader/loader.conf"
   sed -i '/^default /d' "$ESP/loader/loader.conf"
-  echo "default qing-$SLOT*" >> "$ESP/loader/loader.conf"
+  echo "default qing-*" >> "$ESP/loader/loader.conf"
   echo "装好了，以后默认进擎。"
 else
   echo "装好了。重启，串口上的启动菜单里选“擎 qing（$SLOT）”；稳了再 --default。"

@@ -295,8 +295,9 @@ expect_con "升级写好了：2 个文件进了槽 b"
     echo "  跳过 启动分区里面没看（没有 mtools：brew install mtools）"
   elif mdir -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -q "qing-b+3.conf" \
      && mdir -i "$QING_ESP" ::/qing/b 2>/dev/null | grep -qi "initramfs" \
-     && mtype -i "$QING_ESP" ::/loader/loader.conf 2>/dev/null | grep -q "default qing-b\*"; then
-    echo "  ok   启动分区上有了 qing-b+3.conf、/qing/b/ 和 default qing-b*"
+     && mtype -i "$QING_ESP" ::/loader/loader.conf 2>/dev/null | grep -q "default qing-\*" \
+     && mtype -i "$QING_ESP" "::/loader/entries/qing-b+3.conf" 2>/dev/null | grep -q "^version *2"; then
+    echo "  ok   启动分区上有了 qing-b+3.conf（version 2）、/qing/b/ 和 default qing-*"
   else
     echo "  FAIL 启动分区上没看到升级的东西"; mdir -i "$QING_ESP" ::/loader/entries 2>&1 | tail -5; fail=1
   fi

@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
 **CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
-`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/hang-test.sh`、`image/powercut-test.sh`（x86）、`apps/family/tour.sh`。
+`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/hang-test.sh`、`image/powercut-test.sh`（x86）、`image/boot-fallback-test.sh`（升级退回，真的 systemd-boot）、`apps/family/tour.sh`。
 推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 
@@ -199,7 +199,7 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都走它。上板验过：`/sh`、启动分区只读、qing.local 不等、
 卡死杀掉重起、硬件看门狗、`/factory`、控制台重启（当天修了：屏上、控制台要重启时运行时卡在读串口的线程上退不出来）。
 装新版：出厂系统里装（先 `/factory` 回去），或者控制台在线升级（`scripts/ota-pack.sh`，还没在板子上试）。
-下一步：板子上验在线升级、恢复出厂（掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级之前先核实 systemd-boot 三次用完以后 `default qing-b*` 还会不会选坏掉的 b 槽；独立安装（分区方案要 dragon 定）。
+下一步：板子上验在线升级、恢复出厂（掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级的退回 10-21 修了：只写 `default qing-b*` 会一直选坏掉的 b，改成启动项带 sort-key、version，`default qing-*`（ota.rs 开头）；独立安装（分区方案要 dragon 定）。
 **麦克风**（10-21）：耳麦口录不到，出厂系统也录不到，耳机检测的中断一直是 0（hardware.md「2026-10-21 麦克风」）。
 qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用录音先插 USB 声卡。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。

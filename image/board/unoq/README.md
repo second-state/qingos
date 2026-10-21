@@ -114,6 +114,9 @@ SHA256SUMS.sig 没有、对不上，就不装。私钥只在出包的电脑上�
 
 擎把文件拿下来、校验、写进启动分区**另一个槽**（a ↔ b），启动项带三次机会（`qing-b+3.conf`），默认改成它；
 点「重启」试新的。新系统起来 20 秒没崩，init 把计数去掉；崩三次，systemd-boot 自己退回老槽。
+退回靠排序：擎的启动项都带 `sort-key qing` 和往上数的 `version`，loader.conf 写 `default qing-*`。
+systemd-boot 把三次用完的排到最后，再按 version 从新到旧排，取最前的。只写 `default qing-b*` 退不回去：
+三次用完的 b 还叫 `qing-b…`，照样被选中（10-21 对着 systemd-boot 257.8 的源码核实的）。
 账本和设置在状态盘上，和槽没关系。`curl` 也行：
 
 ```sh

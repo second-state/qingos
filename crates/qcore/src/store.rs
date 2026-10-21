@@ -128,6 +128,9 @@ pub type UsageRow = (String, String, u64, u64, u64, u64);
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
         let conn = Connection::open(path).with_context(|| format!("打不开 {path}"))?;
+        // 提交 = 删掉回滚日志。默认（FULL）删完不刷目录，断电后日志回来，最后一次提交被退掉。
+        // EXTRA 删完再刷一次目录：屏上说记下了，断电也在（2026-10-21 板子上拔电抓到的）。
+        conn.execute_batch("PRAGMA synchronous = EXTRA;")?;
         conn.execute_batch(SCHEMA)?;
         // 老库：facts 还没有来源和范围两列。
         for col in [
@@ -480,6 +483,17 @@ mod tests {
             effect,
             undo_of: None,
         }
+    }
+
+    #[test]
+    fn commit_survives_power_loss() {
+        // 删回滚日志之后还要刷目录（EXTRA = 3），不然断电后日志回来，最后一次提交被退掉。
+        let dir = std::env::temp_dir().join(format!("qing-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let s = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
+        let level: i64 = s.conn.lock().unwrap().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(level, 3);
     }
 
     #[test]

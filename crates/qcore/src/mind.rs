@@ -871,7 +871,7 @@ const SHOW_MAX_CHARS: usize = 200;
 fn show_spec() -> ToolSpec {
     ToolSpec::new(
         SHOW,
-        "在屏上放一张卡：几条（list）、键值（kv）或一段话（text）。放查到的结果，方便人看。卡上没有按钮；要做事请调能力。放完还要说一句话。",
+        "在屏上放一张卡：几条（list）、键值（kv）或一段话（text）。用在几个能力的结果要拼在一起、或者要整理过才好看的时候；能力已经自己放了卡的，不要再放一张一样的。卡上没有按钮；要做事请调能力。放完还要说一句话。",
         json!({
             "type": "object",
             "properties": {

@@ -87,6 +87,8 @@ impl Place {
 pub enum Role {
     Chat,
     Judge,
+    /// 识别：录音变文字（ADR 0004）。
+    Listen,
     Vision,
     Embed,
 }
@@ -96,6 +98,7 @@ impl Role {
         match self {
             Role::Chat => "chat",
             Role::Judge => "judge",
+            Role::Listen => "listen",
             Role::Vision => "vision",
             Role::Embed => "embed",
         }
@@ -167,6 +170,11 @@ pub struct CallRecord {
 pub trait Model: Send + Sync {
     fn name(&self) -> String;
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
+
+    /// 识别一段录音（WAV）。会的后端才实现。
+    async fn transcribe(&self, _wav: &std::path::Path) -> Result<String> {
+        bail!("{} 不会识别", self.name())
+    }
 }
 
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
@@ -399,7 +407,7 @@ impl ModelService {
     pub fn roles(&self) -> std::collections::BTreeMap<String, String> {
         let mut r: std::collections::BTreeMap<String, String> =
             self.roles.read().unwrap().iter().map(|(k, v)| (k.clone(), v.join(" → "))).collect();
-        for role in [Role::Chat, Role::Judge, Role::Vision, Role::Embed] {
+        for role in [Role::Chat, Role::Judge, Role::Listen, Role::Vision, Role::Embed] {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
@@ -493,6 +501,44 @@ impl ModelService {
                 });
             }
             return Ok(reply);
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 识别：路由 → 预算 → 调用 → 记账，和 `complete` 一样。录音出门记在 `model_calls` 里（token 记 0）。
+    /// 调用方是语音这张脸，不是 agent（ADR 0011）。
+    pub async fn listen(&self, principal: &str, wav: &std::path::Path) -> Result<String> {
+        let chain = self.pick(Role::Listen, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!("今天的模型额度用完了（{used} / {limit}）");
+            }
+        }
+        let mut last_err = None;
+        for (info, model) in chain {
+            match model.transcribe(wav).await {
+                Ok(text) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Listen.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: 0,
+                            output: 0,
+                            left_device: info.place != Place::Local,
+                        });
+                    }
+                    return Ok(text);
+                }
+                Err(e) => {
+                    eprintln!("[model] {} 识别不了：{e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }

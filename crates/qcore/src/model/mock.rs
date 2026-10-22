@@ -20,6 +20,14 @@ impl Model for MockModel {
         "mock".into()
     }
 
+    /// 录音旁边有同名的 .txt 就当识别结果：测试和验收用。
+    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
+        let txt = wav.with_extension("txt");
+        std::fs::read_to_string(&txt)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| anyhow::anyhow!("假模型识别要 {}：{e}", txt.display()))
+    }
+
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
         // 上一条是工具结果：念能力建议的话；几个结果连着（简报）就都念；没有就不说。
         if let Some(Message::Tool { .. }) = messages.last() {

@@ -12,7 +12,7 @@
 | `chat` | 对话和规划：拿着上下文和能力说明书，决定说什么、调什么 | 配置里的大模型（云 / 局域网 / 本机） |
 | `judge` | 小判断：这句话归谁、要不要打扰人、一段话的要点 | 默认和 chat 同一个；有本机小模型就绑本机 |
 | `vision` | 看图：门口的画面是谁 | 还没有 |
-| `listen` | 识别：录音变文字 | 云端的识别后端。音频进程只做断句 |
+| `listen` | 识别：录音变文字 | OpenAI 兼容的 `/audio/transcriptions`（OpenAI、Groq、硅基流动……）。音频进程只做断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
 | `speak` | 合成：文字变声音 | **不做了**（2026-10-12）：合成是 app 的事，卡带 `sound`，系统只放。大脑临场说的话还没有声音 |
 | `embed` | 记忆检索的嵌入 | 还没有 |
 
@@ -34,9 +34,17 @@ backend = "openai"
 base_url = "http://192.168.1.20:11434/v1"
 model = "qwen3:8b"
 
+[[model.backends]]                   # 识别用的：OpenAI 兼容接口，型号写识别模型
+name = "audio"
+backend = "openai"
+base_url = "https://api.openai.com/v1"
+api_key_env = "QING_AUDIO_KEY"
+model = "gpt-4o-mini-transcribe"
+
 [model.roles]                        # 角色 → 后端
 chat  = ["main", "home"]             # 写一串：前一个调不通换下一个（云断了换家里那台）
 judge = "home"
+listen = "audio"
 
 [model.budget]
 tokens_per_day = 2000000             # 每个主体一天的额度；人格在 [[agent]] 里可以单独写 tokens_per_day

@@ -39,7 +39,7 @@ app 是 wasm 模块，装在运行时进程里，没有系统调用，只能用�
 
 ### 语音
 
-音频进程是一个独立进程 `qaudio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别由模型服务的 `listen` 角色做（docs/adr/0004），还没有后端：现在录音只记日志。合成是 app 的事：卡带 `sound`，音频进程只放。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
+音频进程是一个独立进程 `qaudio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别由模型服务的 `listen` 角色做（docs/adr/0004）：运行时把录音送到 OpenAI 兼容的 `/audio/transcriptions`，认出来当作人说的话。合成是 app 的事：卡带 `sound`，音频进程只放。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
 image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音频进程起来、按 A、录下两句话

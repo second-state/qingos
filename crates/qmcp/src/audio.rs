@@ -1,8 +1,8 @@
 //! 音频进程这头：起 `qaudio`，它听到的进总线，总线上要说的话给它。
 //!
 //! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
-//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时。识别是模型服务 `listen` 角色的事（docs/adr/0004），还没有后端：
-//! 现在录音只记一行日志。合成不是系统的事：卡带了 `sound`（app 自己合成的 WAV），这里存成文件，`say` 带路径让它放；
+//! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时（总线上的 `Recorded`）。
+//! 识别是模型服务 `listen` 角色的事（docs/adr/0004），运行时做。合成不是系统的事：卡带了 `sound`（app 自己合成的 WAV），这里存成文件，`say` 带路径让它放；
 //! 没带就只送文字。
 
 use anyhow::{anyhow, Context, Result};
@@ -84,12 +84,15 @@ impl AudioProcess {
                                 bus.emit(Event::Heard(t.to_string()));
                             }
                         }
-                        // 一句话的录音。`listen` 角色接上之后在这里送去识别，再发 Heard。
-                        Some("recorded") => eprintln!(
-                            "[audio] 录了 {:.1} 秒：{}（识别后端还没接）",
-                            v["secs"].as_f64().unwrap_or(0.0),
-                            v["wav"].as_str().unwrap_or("?")
-                        ),
+                        // 一句话的录音：交给运行时去识别。
+                        Some("recorded") => {
+                            let secs = v["secs"].as_f64().unwrap_or(0.0);
+                            let wav = v["wav"].as_str().unwrap_or("").to_string();
+                            eprintln!("[audio] 录了 {secs:.1} 秒：{wav}");
+                            if !wav.is_empty() {
+                                bus.emit(Event::Recorded { wav, secs });
+                            }
+                        }
                         Some("sleep") => bus.emit(Event::Sleep),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),

@@ -61,7 +61,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 在 git worktree 里跑 talk.sh 要先 `ln -s <主仓库>/.env .env`（.env 不跟仓库走）。
 10-06 深夜按 docs/adr/0004 和 0007 把本地识别、合成、唤醒词都从音频进程里拿掉了。sherpa 不再依赖，`image/sherpa/` 删了。
 音频进程现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
-`say` 可以带 `wav` 路径，音频进程负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
+`say` 可以带 `wav` 路径，音频进程负责放。`listen` 的后端 10-22 接上了（见下面 10-22 那段），`speak` 后来拿掉了（合成是 app 的事）。
 接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
 10-07 做了时间同步：`qnet::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
 `cargo test -p qnet -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
@@ -204,7 +204,7 @@ Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都�
 qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用录音先插 USB 声卡。
 **10-22 可信路径和模型路由**（按网页「操作系统十问」第 10 问）：按键单开一条通道（`bus::Keys`），守门人只从它认确认，
 总线上的 `Button` 不算；大脑的账本只读（`store::ReadOnly`）。角色能绑一串后端（`chat = ["main", "home"]`），调不通换下一个，绑错名字报错。
-wasm app 自己联网进账本（ADR 0006 补记）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
+wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
 板子上不可逆的确认现在只能走控制台网页的键（`[console] keys = true`）；dragon 定了接 Modulino Buttons，要他在场插线、刷 MCU。
 守门人拆成单独进程等外来 agent 要来再做（拆守门人，不拆大脑）。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。

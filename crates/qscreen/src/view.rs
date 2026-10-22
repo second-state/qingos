@@ -240,6 +240,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     v.retire_front();
                     v.said.clear();
                 }
+                bus.emit(Event::Foreground(Some((app.clone(), ref_.clone()))));
                 v.fore = Some((app, ref_));
                 return;
             }
@@ -257,7 +258,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::Nothing => {}
-        Act::Home => v.fore = None,
+        Act::Home => {
+            if v.fore.take().is_some() {
+                bus.emit(Event::Foreground(None));
+            }
+        }
         Act::CloseFront => {
             v.front = None;
             v.opened = false;

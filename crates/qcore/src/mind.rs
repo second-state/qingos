@@ -35,6 +35,14 @@ pub struct Mind {
     model_bad: std::sync::atomic::AtomicBool,
     /// 语音这张脸的状态（静音、在听），只读。
     voice: Arc<crate::voice::VoiceState>,
+    /// 屏上前台是哪一页、各 app 最新交的页：提示里告诉模型人眼前是什么（只读，不能按）。
+    screen: std::sync::Mutex<Screen>,
+}
+
+#[derive(Default)]
+struct Screen {
+    fore: Option<(String, String)>,
+    pages: std::collections::HashMap<(String, String), crate::page::Page>,
 }
 
 /// 最近几轮对话，按轮存：一轮是人的一句加模型的回答和工具往返，截断只按轮截，不会把工具调用和结果拆开。
@@ -100,6 +108,7 @@ impl Mind {
             user,
             talk: Default::default(),
             voice,
+            screen: Default::default(),
         }
     }
 
@@ -227,6 +236,10 @@ impl Mind {
                 }
                 // 追问窗口关了：下一句是新话题。
                 Ok(Event::Sleep) => self.talk.lock().unwrap().clear(),
+                Ok(Event::Page(p)) => {
+                    self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
+                }
+                Ok(Event::Foreground(f)) => self.screen.lock().unwrap().fore = f,
                 Ok(Event::Action { from, .. }) => {
                     last_action = Some((from, std::time::Instant::now()));
                 }
@@ -752,6 +765,16 @@ impl Mind {
                         _ => f.source.clone(),
                     };
                     p.push_str(&format!("- {}（{who}）\n", f.statement));
+                }
+            }
+        }
+        // 屏上开着的页：人说「第二条」「这个」，模型知道指什么。只给它看，不让它按（页上的按钮还不走能力）。
+        {
+            let screen = self.screen.lock().unwrap();
+            if let Some(page) = screen.fore.as_ref().and_then(|k| screen.pages.get(k)) {
+                p.push_str(&format!("屏上现在开着 {} 的一页，人看得见：\n", page.from));
+                for l in page.lines().iter().take(15) {
+                    p.push_str(&format!("- {}\n", l.chars().take(80).collect::<String>()));
                 }
             }
         }

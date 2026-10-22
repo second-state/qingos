@@ -80,3 +80,62 @@ async fn the_agent_puts_a_card_on_the_screen() {
     assert!(model.results.lock().unwrap()[0].contains("放上屏了"));
     assert!(store.recent(10).unwrap().is_empty(), "放卡不是动作，不进账本");
 }
+
+/// 记下系统提示，回一句话。
+struct Reader(Mutex<String>);
+
+#[async_trait]
+impl Model for Reader {
+    fn name(&self) -> String {
+        "reader".into()
+    }
+    async fn complete(&self, messages: &[Message], _tools: &[ToolSpec]) -> anyhow::Result<ModelReply> {
+        if let Some(Message::System(s)) = messages.first() {
+            *self.0.lock().unwrap() = s.clone();
+        }
+        Ok(ModelReply { text: Some("好。".into()), tool_calls: vec![], usage: Default::default() })
+    }
+}
+
+/// agent 读前台的页（ADR 0009 第 7 条）：屏上开着哪一页，提示里写着；回了家就不写。
+#[tokio::test]
+async fn the_agent_sees_the_page_on_screen() {
+    let mut cfg = Config::default();
+    cfg.storage.path = ":memory:".into();
+    let bus = Bus::new();
+    let model = Arc::new(Reader(Mutex::new(String::new())));
+    let mut rt = Runtime::new(cfg, model.clone(), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    let mut rx = bus.subscribe();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let page = qcore::page::Page {
+        from: "family".into(),
+        ref_: "today".into(),
+        title: "今天的事情".into(),
+        tree: qcore::page::Node::text("08:00 吃药 妈妈"),
+        spoken: String::new(),
+    };
+    bus.emit(Event::Page(page));
+    bus.emit(Event::Foreground(Some(("family".into(), "today".into()))));
+    let said = |rx: &mut tokio::sync::broadcast::Receiver<Event>| {
+        let mut rx = rx.resubscribe();
+        async move {
+            loop {
+                if let Ok(Event::Say(_)) = rx.recv().await {
+                    return;
+                }
+            }
+        }
+    };
+    let wait = said(&mut rx);
+    bus.emit(Event::Heard("第一条是什么".into()));
+    tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap();
+    let p = model.0.lock().unwrap().clone();
+    assert!(p.contains("屏上现在开着 family 的一页") && p.contains("08:00 吃药 妈妈"), "{p}");
+
+    bus.emit(Event::Foreground(None));
+    let wait = said(&mut rx);
+    bus.emit(Event::Heard("你好".into()));
+    tokio::time::timeout(Duration::from_secs(2), wait).await.unwrap();
+    assert!(!model.0.lock().unwrap().contains("屏上现在开着"), "回家了就不写");
+}

@@ -188,3 +188,21 @@ async fn a_misnamed_backend_is_an_error() {
         .unwrap_err();
     assert!(e.to_string().contains("hoem"), "{e}");
 }
+
+/// [model.reach]：judge 不能出家里。绑的 main 在云上，换成近的 home；一个近的都没有就拒绝，不偷偷发出去。
+#[tokio::test]
+async fn reach_keeps_a_role_near() {
+    let store = Arc::new(Store::open(":memory:").unwrap());
+    let cfg = chained("judge = \"main\"\n[model.reach]\njudge = \"lan\"");
+    let svc = ModelService::new(&cfg, Arc::new(Down), Some(store.clone()));
+    let msgs = vec![Message::User("这句话归谁".into())];
+    let req = || ModelRequest { principal: "user:x", role: Role::Judge, messages: &msgs, tools: &[], local_only: false };
+    svc.complete(req()).await.unwrap();
+    assert_eq!(store.model_usage_today().unwrap()[0].1, "home");
+
+    let mut only_cloud = cloud_cfg();
+    only_cloud.model.reach.insert("judge".into(), "lan".into());
+    let svc = ModelService::new(&only_cloud, Arc::new(Down), None);
+    let e = svc.complete(req()).await.unwrap_err();
+    assert!(e.to_string().contains("不能出局域网"), "{e}");
+}

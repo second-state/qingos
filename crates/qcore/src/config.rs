@@ -426,6 +426,9 @@ pub struct ModelCfg {
     /// 角色 → 后端名：chat / judge / vision / embed。没写的都是 main。
     /// 可以写一串：`chat = ["main", "home"]`，前一个调不通换下一个。
     pub roles: std::collections::BTreeMap<String, Chain>,
+    /// 角色的话最远能出到哪：local（不出本机）/ lan（不出家里）/ cloud。没写的是 cloud。
+    /// 出门前检查的第一步（2026-10-22）：比如 `judge = "lan"`，小判断只给家里那台。
+    pub reach: std::collections::BTreeMap<String, String>,
     pub budget: BudgetCfg,
 }
 
@@ -481,6 +484,7 @@ impl BackendCfg {
             model: pick(&self.model, &main.model),
             backends: vec![],
             roles: Default::default(),
+            reach: Default::default(),
             budget: main.budget.clone(),
         }
     }
@@ -534,6 +538,7 @@ impl Default for ModelCfg {
             model: "gpt-4o-mini".into(),
             backends: vec![],
             roles: Default::default(),
+            reach: Default::default(),
             budget: BudgetCfg::default(),
         }
     }

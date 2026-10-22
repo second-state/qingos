@@ -41,7 +41,8 @@ pub struct Usage {
 }
 
 /// 后端在哪。决定要不要做出门前检查、要不要 key。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+/// 由近到远：本机 < 局域网 < 云。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     Local,
@@ -50,6 +51,27 @@ pub enum Place {
 }
 
 impl Place {
+    /// 配置里的写法。认不出的当本机：写错了宁可不出门。
+    pub fn parse(s: &str) -> Place {
+        match s.trim() {
+            "cloud" | "云" => Place::Cloud,
+            "lan" | "局域网" => Place::Lan,
+            "local" | "本机" => Place::Local,
+            other => {
+                eprintln!("[model] reach 写的「{other}」认不出，当本机：不出门");
+                Place::Local
+            }
+        }
+    }
+
+    fn zh(self) -> &'static str {
+        match self {
+            Place::Local => "本机",
+            Place::Lan => "局域网",
+            Place::Cloud => "云",
+        }
+    }
+
     /// 按地址猜：localhost / 127. / unix 是本机；10. / 192.168. / 172.16–31. / .local 是局域网；别的是云。
     pub fn from_url(url: &str) -> Place {
         let host = url
@@ -182,6 +204,8 @@ pub struct ModelService {
     backends: std::sync::RwLock<Vec<(BackendInfo, Arc<dyn Model>)>>,
     /// 角色 → 按顺序试的后端名。
     roles: std::sync::RwLock<std::collections::BTreeMap<String, Vec<String>>>,
+    /// 角色最远能出到哪（`[model.reach]`）。没写的是云。
+    reach: std::collections::BTreeMap<String, Place>,
     budget: u64,
     agent_budgets: std::collections::BTreeMap<String, u64>,
     /// 出门前要替掉的值（设置项里标了 secret 的）。
@@ -234,6 +258,7 @@ impl ModelService {
         Arc::new(ModelService {
             backends: std::sync::RwLock::new(backends),
             roles: std::sync::RwLock::new(roles),
+            reach: cfg.model.reach.iter().map(|(k, v)| (k.clone(), Place::parse(v))).collect(),
             budget: cfg.model.budget.tokens_per_day,
             agent_budgets,
             secrets: std::sync::RwLock::new(vec![]),
@@ -434,19 +459,27 @@ impl ModelService {
         if chosen.is_empty() {
             bail!("{} 绑的后端（{}）一个都没有", role.key(), chain.join("、"));
         }
+        // 最远能到哪：角色配的（`[model.reach]`）和这次请求要的（不出门）取近的。
+        let mut limit = self.reach.get(role.key()).copied().unwrap_or(Place::Cloud);
         if local_only {
-            // 这事不出门：只用本机的。绑的里面没有，找一个本机的，没有就拒绝，不偷偷发出去。
-            let local: Vec<_> = chosen.into_iter().filter(|(i, _)| i.place == Place::Local).collect();
-            if !local.is_empty() {
-                return Ok(local);
-            }
-            return backends
-                .iter()
-                .find(|(i, _)| i.place == Place::Local)
-                .map(|(i, m)| vec![(i.clone(), m.clone())])
-                .ok_or_else(|| anyhow::anyhow!("这事不能出门，可本机没有模型"));
+            limit = Place::Local;
         }
-        Ok(chosen)
+        if limit == Place::Cloud {
+            return Ok(chosen);
+        }
+        // 只用不超过它的。绑的里面没有，找一个近的，没有就拒绝，不偷偷发出去。
+        let near: Vec<_> = chosen.into_iter().filter(|(i, _)| i.place <= limit).collect();
+        if !near.is_empty() {
+            return Ok(near);
+        }
+        backends
+            .iter()
+            .find(|(i, _)| i.place <= limit)
+            .map(|(i, m)| vec![(i.clone(), m.clone())])
+            .ok_or_else(|| match limit {
+                Place::Local => anyhow::anyhow!("这事不能出门，可本机没有模型"),
+                l => anyhow::anyhow!("{} 不能出{}，可{}以内没有模型", role.key(), l.zh(), l.zh()),
+            })
     }
 
     /// 这个主体一天的额度（token）。

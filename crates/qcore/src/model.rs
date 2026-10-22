@@ -664,15 +664,17 @@ pub fn write_key(path: &str, key: &str) -> Result<()> {
     crate::write_atomic(std::path::Path::new(path), format!("{key}\n").as_bytes(), Some(0o600)).with_context(|| format!("写不了 {path}"))
 }
 
-fn info(name: &str, cfg: &ModelCfg, _model: &Arc<dyn Model>) -> BackendInfo {
+fn info(name: &str, cfg: &ModelCfg, model: &Arc<dyn Model>) -> BackendInfo {
     BackendInfo {
         name: name.into(),
         kind: cfg.backend.clone(),
         base_url: cfg.base_url.clone(),
-        model: if cfg.backend == "mock" {
-            "mock".into()
-        } else {
-            cfg.model.clone()
+        // 记真在用的型号：后端会自己换（配置写 gpt-4o-mini、种类是 anthropic，用的是 Claude 的默认型号）。
+        // 后端的名字是「种类:型号」，取后半；没有冒号的（假模型、测试替身）照配置。
+        model: match model.name().split_once(':') {
+            Some((_, m)) => m.to_string(),
+            None if cfg.backend == "mock" => "mock".into(),
+            None => cfg.model.clone(),
         },
         // 假模型不出门。
         place: if cfg.backend == "mock" {
@@ -755,5 +757,21 @@ mod wire_tests {
         assert_eq!(super::wire_name("agenda.today"), "agenda__today");
         assert_eq!(super::our_name("agenda__today"), "agenda.today");
         assert_eq!(super::our_name("qing__remember"), "qing.remember");
+    }
+
+    /// 账本和 model_calls 记真在用的型号：anthropic 后端配了别家的型号名，用的是它的默认型号。
+    #[test]
+    fn info_records_the_model_actually_used() {
+        let mut cfg = crate::config::Config::default();
+        cfg.model.backend = "anthropic".into();
+        cfg.model.model = "gpt-4o-mini".into();
+        // 假 key 放临时文件，不碰环境变量（测试并行跑）。
+        let key = std::env::temp_dir().join(format!("qing-test-key-{}", std::process::id()));
+        std::fs::write(&key, "test").unwrap();
+        cfg.model.api_key_env = "QING_TEST_NO_SUCH_KEY".into();
+        cfg.model.api_key_file = key.to_string_lossy().into();
+        let main = super::from_config(&cfg.model).unwrap();
+        let svc = super::ModelService::new(&cfg, main, None);
+        assert_eq!(svc.backends()[0].model, super::anthropic::DEFAULT_MODEL);
     }
 }

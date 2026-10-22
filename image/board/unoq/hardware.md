@@ -174,6 +174,30 @@
   设备树加常闭那一条，重出镜像看插拔有没有中断；到 Arduino 论坛问（出厂系统也录不到）。录音要先用就插 USB 声卡。
 - qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
 
+## 接实体键（2026-10-22 准备好，还没做）
+
+为什么：板子上没有实体键，不可逆的事现在只能从控制台网页确认（`[console] keys = true`），
+局域网里知道口令的都能按。接上 Modulino Buttons 之后关掉它。
+
+已经核对过的：
+- 固件 `firmware/qmcu` 10-22 在 Mac 上又编过（106 KB）。没接 Modulino 也能跑：`HELLO` 里 `buttons=0`。
+- 刷 MCU 走 `remoteocd`：Mac 上的 `arduino-cli upload` 通过 adb 让板子上的 openocd 走 SWD 刷 STM32。
+  所以要在**出厂系统**里刷（擎里没有 adb、openocd）。刷完 MCU 的固件留着，回擎照样跑。
+- MCU 那头的线：Zephyr 核的设备树里 `serials = usart1, lpuart1, usart3`，`arduino,router-serial = lpuart1`。
+  固件用 `Serial2` = lpuart1，Linux 这头是 `/dev/ttyHS1`。
+  **没在板子上验过**：Zephyr 的 loader 会不会自己占着 lpuart1 跑 Router，要刷上去看 `HELLO` 回不回。
+
+步骤（要 dragon 在场的标了）：
+1. 串口 `/factory`，板子回出厂系统（改启动项，先问 dragon）。
+2. Mac 上：`arduino-cli board list` 找板子（adb 序列号），
+   `arduino-cli upload -b arduino:zephyr:unoq -p <序列号> firmware/qmcu`。
+3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
+4. 回擎：出厂系统里 `sudo -n EXTRA=console=ttyGS0,115200 /usr/bin/bash /home/arduino/qing/install.sh --default --dev`，重启。
+5. 看日志：`QING_CODE=1234 scripts/board-log.sh now bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。
+6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
+   账本那一行的 `confirmed_by` 要是人。
+7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。
+
 ## 到货第一天对的顺序
 
 1. `image/board/unoq/first-boot.sh`：记出厂的样子（cmdline、启动项、串口名、分区、`/dev/dri`、输入设备）。

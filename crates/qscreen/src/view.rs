@@ -831,6 +831,19 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
             let inner = El::row(vec![El::text(label.clone(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)), El::Space(14.0, 0.0), El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color }]).w(Len::Fit).cross(Cross::Center);
             El::boxed(surface, RADIUS, inner).pad(Edges::xy(24.0, 26.0)).w(Len::Fill(1.0)).main(Main::Center).id(id)
         }
+        N::Choice { items, on } => {
+            // 胶囊形的小钮，选着的那个是强调色；不撑满，靠左排。
+            let pills = items
+                .iter()
+                .map(|c| {
+                    let id = act(b, &c.key, None);
+                    let sel = c.key == *on;
+                    let (surface, color) = if sel { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
+                    El::boxed(surface, 999.0, El::text(c.label.clone(), TextStyle::new(FS_BODY, color).bold().leading(1.0).nowrap())).pad(Edges::xy(30.0, 14.0)).id(id)
+                })
+                .collect();
+            El::row(pills).gap(14.0).cross(Cross::Center).w(Len::Fit)
+        }
         N::Item { primary, secondary, badge, done, key } => {
             let id = key.as_deref().map(|k| act(b, "item", Some(k)));
             El::boxed(Surface::Tint(card()), RADIUS, list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id)).pad(Edges::all(6.0)).w(Len::Fill(1.0))
@@ -2681,7 +2694,7 @@ mod tests {
                 N::col(vec![
                     N::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
                     N::text("10月12日 星期一").size(Size::Large).bold(),
-                    N::row(vec![N::button("全部", "who_all").primary(), N::button("爸爸", "who_dad"), N::button("妈妈", "who_mom")]),
+                    N::choice(&[("全部", "who_all"), ("爸爸", "who_dad"), ("妈妈", "who_mom")], "who_all"),
                     N::group(None, vec![N::item("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(), N::item("20:00  晚间用药").secondary("妈妈").key("b").badge("待提醒")]),
                     N::group(Some("明天 10月13日 星期二"), vec![N::item("08:30  医院复查").secondary("两人").key("d")]),
                     N::fill(),

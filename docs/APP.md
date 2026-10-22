@@ -211,7 +211,7 @@ let tree = Node::col(vec![
 host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
+- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
 - 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
 - 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
 - 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。

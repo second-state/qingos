@@ -1057,7 +1057,19 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 // 卡：标题一行，内容一行一条，角上标谁发的。问话卡的话已经由 Ask 念过了，这里只画选项。
                 let title = c.title().map(|t| format!(" {t}")).unwrap_or_default();
                 println!("  {DIM}┌ [{}]{title}{RESET}", c.from);
-                for l in c.lines() {
+                // 清单里段名变了（「明天」「周五 10月23日」）先打一行段名，和屏上分框一样。
+                let sections: Vec<Option<String>> = match &c.body {
+                    qcore::CardBody::List { items, .. } => items.iter().map(|i| i.section.clone()).collect(),
+                    _ => vec![],
+                };
+                let mut last: Option<String> = None;
+                for (i, l) in c.lines().into_iter().enumerate() {
+                    if let Some(Some(s)) = sections.get(i) {
+                        if last.as_ref() != Some(s) {
+                            println!("  {DIM}│ ── {s}{RESET}");
+                        }
+                    }
+                    last = sections.get(i).cloned().flatten();
                     println!("  {DIM}│ {l}{RESET}");
                 }
                 if !c.actions.is_empty() {

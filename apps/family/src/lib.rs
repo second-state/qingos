@@ -245,15 +245,8 @@ fn today_page(s: &State) -> Page {
     let now = host::local_now();
     let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&now).num_days_from_monday() as usize];
     let who = *WHO.lock().unwrap();
-    let filter = Node::row(
-        WHO_BUTTONS
-            .iter()
-            .map(|(label, key, w)| {
-                let b = Node::button(label, key);
-                if *w == who { b.primary() } else { b }
-            })
-            .collect(),
-    );
+    let on = WHO_BUTTONS.iter().find(|(_, _, w)| *w == who).map(|(_, k, _)| *k).unwrap_or("who_all");
+    let filter = Node::choice(&WHO_BUTTONS.map(|(l, k, _)| (l, k)), on);
     let mut col = vec![
         Node::text(title.clone().unwrap_or_default()).size(Size::Title).tone(Tone::Green).bold(),
         Node::text(format!("{}月{}日 {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))).size(Size::Large).bold(),

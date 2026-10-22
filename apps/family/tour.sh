@@ -77,7 +77,7 @@ curl -s "$SRV/api/state" | python3 -c 'import json,sys; s=json.load(sys.stdin); 
 echo "== 点「今天的事情」里的一条看详情"
 tap 300 700
 sleep 1
-tap 600 380   # 第一条（顶上多了「全部 / 爸爸 / 妈妈」一行，条目从 344 起）
+tap 600 345   # 第一条（顶上多了「全部 / 爸爸 / 妈妈」一行小切换钮，条目从 310 起）
 shot 02-detail 2
 # 详情卡第三个按钮是「返回」：回到页；再点系统栏的回主屏。
 tap 850 573

@@ -309,8 +309,14 @@ $('#appStageBtn').onclick = async () => {
   const a = r.app;
   $('#appStage').innerHTML = `<h3>${esc(a.title)} <span class="meta">${esc(a.name)} v${esc(a.version)}</span></h3><div class="meta">${esc(a.description)}</div>` +
     `<div class="meta">它要：${a.network ? '联网' : '不联网'}${a.events.length ? '；收系统事件 ' + a.events.join('、') : ''}${a.agents.length ? '；带人格 ' + a.agents.join('、') : ''}</div>` +
+    (a.layouts.length ? `<label class="meta"><input type="checkbox" id="appLayout"${r.home_generic ? ' checked' : ''}> 家用它的版面（${esc(a.layouts[0].name || '它自带的')}）；不勾就保持现在的家</label>` : '') +
     `<div class="row"><button id="appOk">装上</button><button id="appNo">不装</button></div>`;
-  $('#appOk').onclick = async () => { const x = await api('/api/apps/install', {stage: r.stage}); $('#appStage').innerHTML = x.ok ? '<div class="meta">装好了，重启后起。</div>' : '<div class="meta">没装成：' + esc(x.error) + '</div>'; loadApps(); };
+  $('#appOk').onclick = async () => {
+    const body = {stage: r.stage};
+    if ($('#appLayout')) body.use_layout = $('#appLayout').checked;
+    const x = await api('/api/apps/install', body);
+    $('#appStage').innerHTML = x.ok ? '<div class="meta">装好了，现在就能用。</div>' : '<div class="meta">没装成：' + esc(x.error) + '</div>'; loadApps();
+  };
   $('#appNo').onclick = async () => { await api('/api/apps/install', {stage: r.stage, cancel: true}); $('#appStage').hidden = true; };
 };
 async function loadSettings() {

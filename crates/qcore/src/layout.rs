@@ -322,6 +322,24 @@ impl Layout {
     pub fn save(&self, store: &Store) -> Result<()> {
         store.set_setting(SETTING, &serde_json::to_string(self)?)
     }
+
+    /// 装了一个带版面的 app 之后（ADR 0008 补记）。`first`：它清单里的第一个版面；`before`：装之前在用的家（None 是通用家）。
+    /// 用它：存它的第一个版面。不用：设置里还没有的话，把装之前的家存下来定住，后装的 app 换不掉它。
+    pub fn after_install(store: &Store, app: &str, first: &Layout, use_it: bool, before: Option<&Layout>) -> Result<()> {
+        if use_it {
+            return match &first.name {
+                Some(n) => LayoutRef { app: app.to_string(), name: n.clone() }.save(store),
+                None => first.for_app(app).save(store),
+            };
+        }
+        if store.setting(SETTING)?.is_some() {
+            return Ok(());
+        }
+        match before {
+            Some(l) => l.save(store),
+            None => store.set_setting(SETTING, ""),
+        }
+    }
 }
 
 fn sys_block(name: &str) -> Option<SysBlock> {
@@ -383,6 +401,23 @@ mod tests {
         assert!(bad.check().is_err());
         let both: Layout = toml::from_str("style = \"side\"\nslots = [\"a\"]\n[template]\nslot = 1").unwrap();
         assert!(both.check().is_err());
+    }
+
+    /// 装带版面的 app（ADR 0008 补记）：勾了用它的；没勾就把装之前的家定住；人选过的不改。
+    #[test]
+    fn install_asks_and_freezes_the_home() {
+        let st = Store::in_memory().unwrap();
+        let theirs = Layout { name: Some("时间优先".into()), style: Some("stack".into()), template: None, slots: vec!["today".into()] };
+        // 通用家，没勾：存成空串（明确是通用家），后装的 app 不会接管。
+        Layout::after_install(&st, "family", &theirs, false, None).unwrap();
+        assert_eq!(st.setting(SETTING).unwrap().as_deref(), Some(""));
+        // 勾了：指向它的版面（清单改了跟着变）。
+        Layout::after_install(&st, "family", &theirs, true, None).unwrap();
+        assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
+        // 人选过了，再装一个不勾：不动。
+        let other = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["x".into()] };
+        Layout::after_install(&st, "other", &other, false, None).unwrap();
+        assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
     }
 
     #[test]

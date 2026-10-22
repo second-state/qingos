@@ -34,12 +34,13 @@ backend = "openai"
 base_url = "http://192.168.1.20:11434/v1"
 model = "qwen3:8b"
 
-[[model.backends]]                   # 识别用的：OpenAI 兼容接口，型号写识别模型
-name = "audio"
+[[model.backends]]                   # 识别用的：OpenAI 兼容接口，型号写识别模型。推荐硅基流动：国内直连，中文识别
+name = "audio"                       # （2026-10-22 定的推荐，还没用真 key 试过）
 backend = "openai"
-base_url = "https://api.openai.com/v1"
+base_url = "https://api.siliconflow.cn/v1"
 api_key_env = "QING_AUDIO_KEY"
-model = "gpt-4o-mini-transcribe"
+model = "FunAudioLLM/SenseVoiceSmall"
+# 用 OpenAI：base_url = "https://api.openai.com/v1"，model = "gpt-4o-mini-transcribe"
 
 [model.roles]                        # 角色 → 后端
 chat  = ["main", "home"]             # 写一串：前一个调不通换下一个（云断了换家里那台）

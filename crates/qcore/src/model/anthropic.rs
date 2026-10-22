@@ -49,22 +49,7 @@ impl Model for AnthropicModel {
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
-        let (system, msgs) = to_wire(messages);
-        let mut body = json!({
-            "model": self.model,
-            "max_tokens": 1024,
-            "messages": msgs,
-        });
-        if let Some(s) = system {
-            body["system"] = Value::String(s);
-        }
-        if !tools.is_empty() {
-            body["tools"] = tools
-                .iter()
-                .map(|t| json!({ "name": super::wire_name(&t.name), "description": t.description, "input_schema": t.parameters }))
-                .collect::<Vec<_>>()
-                .into();
-        }
+        let body = request_body(&self.model, messages, tools);
 
         let resp = self
             .client
@@ -91,15 +76,45 @@ impl Model for AnthropicModel {
             }
         }
         let text = (!text.trim().is_empty()).then_some(text);
-        let usage = super::Usage {
-            input: resp["usage"]["input_tokens"].as_u64().unwrap_or(0),
-            output: resp["usage"]["output_tokens"].as_u64().unwrap_or(0),
-        };
+        let usage = usage_of(&resp["usage"]);
         Ok(ModelReply {
             text,
             tool_calls,
             usage,
         })
+    }
+}
+
+/// 请求体。系统提示带缓存标记（docs/adr/0013）：Anthropic 按 能力说明 → 系统提示 → 消息 的顺序拼，
+/// 标在系统提示末尾，前面两块一个任务里不变，下一次请求从缓存读，价格约一折。
+/// 前缀不到模型的最低长度（Haiku 4.5 是 4096 token）就不缓存，也不报错。
+fn request_body(model: &str, messages: &[Message], tools: &[ToolSpec]) -> Value {
+    let (system, msgs) = to_wire(messages);
+    let mut body = json!({
+        "model": model,
+        "max_tokens": 1024,
+        "messages": msgs,
+    });
+    if let Some(s) = system {
+        body["system"] = json!([{ "type": "text", "text": s, "cache_control": { "type": "ephemeral" } }]);
+    }
+    if !tools.is_empty() {
+        body["tools"] = tools
+            .iter()
+            .map(|t| json!({ "name": super::wire_name(&t.name), "description": t.description, "input_schema": t.parameters }))
+            .collect::<Vec<_>>()
+            .into();
+    }
+    body
+}
+
+/// 用量：`input_tokens` 只是没走缓存的那部分，三样加起来才是整个提示。
+fn usage_of(u: &Value) -> super::Usage {
+    let n = |k: &str| u[k].as_u64().unwrap_or(0);
+    super::Usage {
+        input: n("input_tokens") + n("cache_creation_input_tokens") + n("cache_read_input_tokens"),
+        output: n("output_tokens"),
+        cached: n("cache_read_input_tokens"),
     }
 }
 
@@ -203,5 +218,14 @@ mod tests {
         assert_eq!(wire.len(), 1);
         assert_eq!(wire[0]["content"][0]["text"], "现在是十点");
         assert_eq!(wire[0]["content"][1]["text"], "开灯");
+    }
+
+    #[test]
+    fn system_prompt_carries_a_cache_mark_and_usage_counts_cache() {
+        let body = request_body("claude-haiku-4-5", &[Message::System("规矩".into()), Message::User("开灯".into())], &[]);
+        assert_eq!(body["system"][0]["text"], "规矩");
+        assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        let u = usage_of(&json!({ "input_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 20 }));
+        assert_eq!((u.input, u.cached, u.output), (5300, 5000, 20));
     }
 }

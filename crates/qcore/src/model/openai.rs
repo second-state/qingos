@@ -102,6 +102,8 @@ impl Model for OpenAiModel {
         let usage = super::Usage {
             input: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
             output: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+            // OpenAI 自己按前缀缓存，不用标记；读了多少在这里。
+            cached: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
         };
         Ok(ModelReply {
             text,

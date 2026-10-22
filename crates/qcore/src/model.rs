@@ -39,8 +39,11 @@ pub struct ModelReply {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
+    /// 整个提示多少 token（含从缓存读的）。预算按它算。
     pub input: u64,
     pub output: u64,
+    /// 其中从模型那边的缓存读的（价格约一折）。
+    pub cached: u64,
 }
 
 /// 后端在哪。决定要不要做出门前检查、要不要 key。
@@ -203,6 +206,8 @@ pub struct CallRecord {
     pub model: String,
     pub input: u64,
     pub output: u64,
+    /// 输入里从缓存读的。
+    pub cached: u64,
     pub left_device: bool,
 }
 
@@ -569,6 +574,7 @@ impl ModelService {
                     model: info.model.clone(),
                     input: reply.usage.input,
                     output: reply.usage.output,
+                    cached: reply.usage.cached,
                     left_device: leaves,
                 });
             }
@@ -601,6 +607,7 @@ impl ModelService {
                             model: info.model.clone(),
                             input: 0,
                             output: 0,
+                            cached: 0,
                             left_device: info.place != Place::Local,
                         });
                     }

@@ -105,7 +105,9 @@ async fn anthropic_wire_format() {
 
     let (path, body) = seen.lock().unwrap().clone().unwrap();
     assert_eq!(path, "/v1/messages");
-    assert_eq!(body["system"], "规矩");
+    // 系统提示是一段带缓存标记的字（ADR 0013）。
+    assert_eq!(body["system"][0]["text"], "规矩");
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["messages"][0]["role"], "user");
     assert_eq!(body["tools"][0]["name"], "light__set");
     assert!(

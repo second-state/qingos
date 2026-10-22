@@ -29,6 +29,7 @@ impl Model for Spy {
             usage: Usage {
                 input: 5,
                 output: 3,
+                cached: 0,
             },
         })
     }

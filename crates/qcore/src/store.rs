@@ -113,7 +113,8 @@ CREATE TABLE IF NOT EXISTS model_calls (
     model TEXT NOT NULL,
     input INTEGER NOT NULL,
     output INTEGER NOT NULL,
-    left_device INTEGER NOT NULL
+    left_device INTEGER NOT NULL,
+    cached INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS facts (
   id INTEGER PRIMARY KEY,
@@ -188,6 +189,7 @@ impl Store {
         ] {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
         }
+        let _ = conn.execute("ALTER TABLE model_calls ADD COLUMN cached INTEGER NOT NULL DEFAULT 0", []);
         for col in ["agent TEXT", "model TEXT"] {
             let _ = conn.execute(&format!("ALTER TABLE ledger ADD COLUMN {col}"), []);
         }
@@ -386,9 +388,9 @@ impl Store {
     pub fn record_model_call(&self, r: &crate::model::CallRecord) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO model_calls (ts, principal, role, backend, model, input, output, left_device)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![r.ts, r.principal, r.role, r.backend, r.model, r.input as i64, r.output as i64, r.left_device as i64],
+            "INSERT INTO model_calls (ts, principal, role, backend, model, input, output, left_device, cached)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![r.ts, r.principal, r.role, r.backend, r.model, r.input as i64, r.output as i64, r.left_device as i64, r.cached as i64],
         )?;
         Ok(())
     }

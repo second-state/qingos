@@ -1,0 +1,158 @@
+//! 拦截点（docs/adr/0013）：主循环在固定的位置调这些函数。
+//!
+//! - 下一步之前（`before_step`）：步数到了就停。
+//! - 执行能力前（`before_call`）：`qing.show` 大脑自己放卡；别的交给守门人，它查授权、该问就问、记账。
+//! - 执行能力后（`after_call`）：私事替掉、卡交给脸、简报钉在家上，拼好给模型看的结果。
+//! - 回合结束（`turn_end`）：人在问就念；事件引出的话变成推的卡，回"无"就算了。
+//!
+//! 调模型成没成（`model_ok` / `model_failed`）：屏上的横条跟着挂、摘。
+
+use super::{show, Mind};
+use crate::bus::Event;
+use crate::guard::{Origin, Performed, Stamp};
+use crate::transcript::Transcript;
+use crate::types::{Principal, Risk, ToolCall, ToolSpec};
+use serde_json::{json, Value};
+use tokio::sync::broadcast::Receiver;
+
+/// 一个回合里攒的：做没做过事、做的是不是都是本地的。
+pub(super) struct TurnState {
+    pub did_tools: bool,
+    pub all_local: bool,
+}
+
+impl Default for TurnState {
+    fn default() -> Self {
+        TurnState { did_tools: false, all_local: true }
+    }
+}
+
+/// 一个调用的去向。
+pub(super) enum Call {
+    /// 给模型看的结果（成了、没成都是结果，模型可以换个说法接着做）。
+    Result(Value),
+    /// 被拦下：这个回合停，告诉人为什么。
+    Stop(String),
+}
+
+/// 下一步之前：一个回合最多问模型几次（`[mind] max_steps`）。
+pub(super) fn before_step(m: &Mind, step: usize, log: &mut crate::bus::Round, rec: &mut Transcript) -> bool {
+    if step < m.cfg.mind.max_steps {
+        return true;
+    }
+    rec.line(json!({ "type": "stop", "why": "max_steps", "steps": step }));
+    if log.outcome.is_empty() {
+        log.outcome = format!("走满 {step} 步");
+    }
+    false
+}
+
+/// 模型用不用得了，屏上要看得见：没成就挂横条，成了就摘。
+pub(super) fn model_ok(m: &Mind) {
+    if m.model_bad.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        m.bus.emit(Event::Notice { source: "模型".into(), text: "好了".into() });
+    }
+}
+
+pub(super) fn model_failed(m: &Mind, e: &anyhow::Error) {
+    m.model_bad.store(true, std::sync::atomic::Ordering::Relaxed);
+    m.bus.emit(Event::Notice { source: "模型".into(), text: e.to_string() });
+}
+
+/// 执行能力前。
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn before_call(
+    m: &Mind,
+    call: &ToolCall,
+    specs: &[ToolSpec],
+    agent: Option<&crate::config::AgentCfg>,
+    me: &Principal,
+    rx: &mut Receiver<Event>,
+    background: bool,
+    stamp: &Stamp,
+    turn: &mut TurnState,
+) -> Call {
+    turn.did_tools = true;
+    let from = agent.map(|a| a.name.clone()).unwrap_or_else(|| m.cfg.device.name.clone());
+    if call.name == show::SHOW {
+        // 放完卡还要模型说一句：没有屏的设备只听得到话。
+        turn.all_local = false;
+        return Call::Result(match show::card_from_show(&call.args) {
+            Ok(card) => {
+                let card = card.with_from(from);
+                // 事件引出的回合：没人在问，当推的卡按节奏放。
+                m.bus.emit(if background { Event::Pushed(card) } else { Event::Card(card) });
+                json!({ "tool": show::SHOW, "result": "放上屏了" })
+            }
+            Err(e) => json!({ "tool": show::SHOW, "error": e.to_string() }),
+        });
+    }
+    if specs.iter().find(|s| s.name == call.name).map(|s| s.risk) != Some(Risk::Local) {
+        turn.all_local = false;
+    }
+    let origin = if background { Origin::Event } else { Origin::Person };
+    match m.guard.perform_by(call, me, &m.user, rx, origin, stamp).await {
+        Performed::Done { summary, result, card, silent, .. } => {
+            Call::Result(after_call(m, call, specs, summary, result, card, silent))
+        }
+        Performed::Denied(why) => Call::Stop(why),
+        // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
+        Performed::Failed(err) => Call::Result(json!({ "tool": call.name, "args": call.args, "error": err })),
+    }
+}
+
+/// 执行能力后：结果交给模型之前。
+fn after_call(
+    m: &Mind,
+    call: &ToolCall,
+    specs: &[ToolSpec],
+    summary: String,
+    mut result: Value,
+    card: Option<crate::card::Card>,
+    silent: bool,
+) -> Value {
+    if silent {
+        m.presence.blink(summary.clone());
+    }
+    // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
+    let card_json = card.as_ref().map(show::card_for_model);
+    // app 标的私事（`_private`）：不给模型看这个字段，值记下，出门前替掉（卡和结果里的都替）。
+    if let Some(p) = result.as_object_mut().and_then(|o| o.remove("_private")) {
+        let values = p.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+        m.model.mark_private(values);
+    }
+    if let Some(c) = card {
+        // 简报类能力（天气、日程）的卡钉在家上。
+        if specs.iter().any(|s| s.name == call.name && s.briefing) {
+            m.bus.emit(Event::Pinned(c.clone()));
+        }
+        m.bus.emit(Event::Card(c));
+    }
+    json!({ "tool": call.name, "args": call.args, "result": result, "summary": summary, "card": card_json })
+}
+
+/// 回合结束：模型不再要做事，只有一句话（或者什么都没有）。
+pub(super) fn turn_end(
+    m: &Mind,
+    text: Option<String>,
+    agent: Option<&crate::config::AgentCfg>,
+    background: bool,
+    turn: &TurnState,
+    log: &mut crate::bus::Round,
+    rec: &mut Transcript,
+) {
+    let Some(t) = text.map(|t| t.trim().to_string()) else { return };
+    log.outcome = format!("说：{}", t.chars().take(60).collect::<String>());
+    if background {
+        // 事件引出的话：不是回答，是它主动要说的——当一张推的卡，按节奏放。
+        let nothing = ["无", "没有", "不用", "无。", "没有。", "不用。", ""];
+        if !nothing.contains(&t.as_str()) {
+            let from = agent.map(|a| a.name.clone()).unwrap_or_else(|| m.cfg.device.name.clone());
+            rec.line(json!({ "type": "pushed", "text": t }));
+            m.bus.emit(Event::Pushed(crate::card::Card::text(t.clone(), t).with_from(from)));
+        }
+    } else if !(turn.did_tools && turn.all_local) {
+        // 只做了本地动作：灯已经闪过，不说话。
+        m.say(rec, t);
+    }
+}

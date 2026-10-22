@@ -18,6 +18,8 @@ pub struct Config {
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
     pub rhythm: RhythmCfg,
+    /// 系统 agent 的循环（docs/adr/0013）。
+    pub mind: MindCfg,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
@@ -541,6 +543,22 @@ impl Default for ModelCfg {
             reach: Default::default(),
             budget: BudgetCfg::default(),
         }
+    }
+}
+
+/// 系统 agent 的循环。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MindCfg {
+    /// agent 包的目录（`agent.toml` + `prompts/`）。空着用编进运行时的那份。
+    pub pack: String,
+    /// 一个回合最多问模型几次。
+    pub max_steps: usize,
+}
+
+impl Default for MindCfg {
+    fn default() -> Self {
+        MindCfg { pack: String::new(), max_steps: 4 }
     }
 }
 

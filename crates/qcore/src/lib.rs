@@ -12,6 +12,7 @@
 //!
 //! 它们之间只靠 [`Bus`] 上的 [`Event`] 说话。
 
+pub mod agent_pack;
 pub mod apps;
 pub mod bus;
 pub mod capability;
@@ -33,6 +34,7 @@ pub mod model;
 pub mod presence;
 pub mod runtime;
 pub mod store;
+pub mod transcript;
 pub mod voice;
 /// 纯数据类型：定义在 qtypes 里，这里原样导出。
 pub mod types {

@@ -208,7 +208,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
         if isinstance(content, list):
-            user = " ".join(c.get("text", "") for c in content if isinstance(c, dict))
+            # 前面一段是擎的回合上下文，人说的话是最后一段。
+            texts = [c.get("text", "") for c in content if isinstance(c, dict) and c.get("type") == "text"]
+            user = texts[-1] if texts else ""
         else:
             user = content if isinstance(content, str) else ""
         # 能力名出门时点换成了双下划线（Anthropic 的工具名不许带点），两种都认，回的名字照来的写。

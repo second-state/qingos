@@ -207,6 +207,10 @@ qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用�
 wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
 板子上不可逆的确认现在只能走控制台网页的键（`[console] keys = true`）；dragon 定了接 Modulino Buttons，要他在场插线、刷 MCU；步骤在 hardware.md「接实体键」。
 守门人拆成单独进程等外来 agent 要来再做，设计在 ADR 0012（提议）：拆出去的是守门人、账本、app 宿主、桥、模型服务，大脑和几张脸留在运行时。agent 能往屏上放卡了（`qing.show`，ADR 0009 补记）。语音这张脸从 `mind.rs` 挪到 `qcore::voice`（issue #2）：`Heard` 先到它，放行的变成 `Request` 给大脑；大脑只读 `VoiceState`（静音、在听）。dragon 定了不做：页上的按钮进账本、每天打扰的总次数。10-22 下午：agent 能读前台的页（只读，ADR 0009 补记）；家庭时光屏有了「全部 / 爸爸 / 妈妈」；按 A 开始听叮一声；装带版面的 app 时控制台问「家用它的版面」（ADR 0008 补记）；真模型跑出「这周」只查两天的毛病，日程现在认这周、下周。识别推荐硅基流动（MODEL.md）。出门前检查做了两步（dragon 10-22 定的顺序）：角色能限最远出到哪（`[model.reach]`）；app 在结果里标 `_private`，发去局域网、云上之前替成 `<私事>`（APP.md）。本机小模型找私事没做。Agent Harness（ADR 0012）等 dragon 再谈；模型服务按 ADR 0011 留在运行时。issue #3 定了：设备上不带编译器，换 wasmtime 的升级前在开发机重新打包后装的 app；开机起不来的 app 跳过并提示（APP.md）。
+10-22 晚按调研（docs/research/agent-design-2026-10-22.md，参考 OpenClaw、Hermes、Codex、Pi、Goose、Claude Code）做了**系统 agent 的精简框架**（ADR 0013，dragon 定）：
+`mind.rs` 拆成操作表（`mind/ops.rs`）、主循环（`mind/turn.rs`，一百多行）、拦截点（`mind/hooks.rs`）；提示分两块，时间、屏上的页、最近做过的事、相关记忆放进回合上下文（`Message::Context`），系统提示不变；
+提示词挪到仓库根的 `agent/`（agent 包，编进运行时，`[mind] pack` 能换）；每个回合一份全文记录（账本库旁边的 `transcripts/`）；
+记忆分常驻（上限 2,000 字）和带日期（`until`，对得上才带，过期不带）；账本每条记 agent 包和模型。放到后面的：长任务、agent 包单独下发、看记录的页面、向量检索、后台复盘。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

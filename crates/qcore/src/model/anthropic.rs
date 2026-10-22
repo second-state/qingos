@@ -110,7 +110,17 @@ fn to_wire(messages: &[Message]) -> (Option<String>, Vec<Value>) {
     for m in messages {
         match m {
             Message::System(s) => system = Some(s.clone()),
-            Message::User(s) => out.push(json!({ "role": "user", "content": s })),
+            // 回合上下文和人说的话合成一条 user 消息：上下文一段，话一段。
+            Message::Context(s) => out.push(json!({ "role": "user", "content": [{ "type": "text", "text": s }] })),
+            Message::User(s) => match out.last_mut() {
+                Some(last)
+                    if last["role"] == "user"
+                        && last["content"].as_array().is_some_and(|a| a.iter().all(|b| b["type"] == "text")) =>
+                {
+                    last["content"].as_array_mut().unwrap().push(json!({ "type": "text", "text": s }));
+                }
+                _ => out.push(json!({ "role": "user", "content": s })),
+            },
             Message::Assistant { text, tool_calls } => {
                 let mut content = Vec::new();
                 if let Some(t) = text.as_ref().filter(|t| !t.trim().is_empty()) {
@@ -184,5 +194,14 @@ mod tests {
         assert_eq!(wire[2]["role"], "user");
         assert_eq!(wire[2]["content"].as_array().unwrap().len(), 2);
         assert_eq!(wire[2]["content"][1]["tool_use_id"], "b");
+    }
+
+    #[test]
+    fn context_and_words_go_in_one_user_message() {
+        let msgs = vec![Message::System("规矩".into()), Message::Context("现在是十点".into()), Message::User("开灯".into())];
+        let (_, wire) = to_wire(&msgs);
+        assert_eq!(wire.len(), 1);
+        assert_eq!(wire[0]["content"][0]["text"], "现在是十点");
+        assert_eq!(wire[0]["content"][1]["text"], "开灯");
     }
 }

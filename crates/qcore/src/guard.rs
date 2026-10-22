@@ -63,6 +63,23 @@ pub enum Origin {
     Event,
 }
 
+impl Origin {
+    /// 记忆里记的回合类别。
+    pub fn key(self) -> &'static str {
+        match self {
+            Origin::Person => "person",
+            Origin::Event => "event",
+        }
+    }
+}
+
+/// 账本这一行是谁提议的：agent 包（`qing@版本#散列`）和模型（`后端:型号`）。人直接做的为空。
+#[derive(Debug, Clone, Default)]
+pub struct Stamp {
+    pub agent: Option<String>,
+    pub model: Option<String>,
+}
+
 impl Guard {
     pub fn new(
         registry: Registry,
@@ -156,6 +173,19 @@ impl Guard {
         rx: &mut Receiver<Event>,
         origin: Origin,
     ) -> Performed {
+        self.perform_by(call, actor, user, rx, origin, &Stamp::default()).await
+    }
+
+    /// 和 `perform` 一样，账本这一行多记是哪个 agent 包、哪个模型提议的。
+    pub async fn perform_by(
+        &self,
+        call: &ToolCall,
+        actor: &Principal,
+        user: &Principal,
+        rx: &mut Receiver<Event>,
+        origin: Origin,
+        stamp: &Stamp,
+    ) -> Performed {
         let Some(cap) = self.registry.get(&call.name) else {
             return Performed::Failed(format!("没有「{}」这个能力", call.name));
         };
@@ -166,11 +196,13 @@ impl Guard {
         if origin == Origin::Event && spec.name.starts_with("qing.") {
             return Performed::Denied("事件引出的回合不改记忆。".into());
         }
-        // 内核自带的能力（qing.*）要知道是谁在做：记忆按主体分来源和范围。app 的能力拿不到这个。
+        // 内核自带的能力（qing.*）要知道是谁在做、哪类回合：记忆按主体分来源和范围，按回合记类别。
+        // 模型自己写的 `_by`、`_origin` 被盖掉。app 的能力拿不到这些。
         let call = &if spec.name.starts_with("qing.") {
             let mut c = call.clone();
             if let Value::Object(m) = &mut c.args {
                 m.insert("_by".into(), Value::String(actor.id()));
+                m.insert("_origin".into(), Value::String(origin.key().into()));
             }
             c
         } else {
@@ -260,6 +292,8 @@ impl Guard {
             summary: outcome.summary.clone(),
             effect: outcome.effect,
             undo_of: None,
+            agent: stamp.agent.clone(),
+            model: stamp.model.clone(),
         };
         let id = match self.store.append(entry) {
             Ok(id) => id,
@@ -320,6 +354,8 @@ impl Guard {
             summary: format!("撤销 #{}：{}", entry.id, msg),
             effect: Effect::Reversible,
             undo_of: Some(entry.id),
+            agent: None,
+            model: None,
         })?;
         self.presence.acted(id, &format!("撤销 #{}", entry.id));
         Ok(format!("已撤销：{msg}"))

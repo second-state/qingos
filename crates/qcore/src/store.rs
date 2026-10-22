@@ -32,6 +32,10 @@ pub struct Entry {
     pub effect: Effect,
     /// 这条是撤销；指向被撤销的那条。
     pub undo_of: Option<i64>,
+    /// 哪个 agent 包提议的（`qing@2026.10.22#1a2b3c4d`）；人直接做的、app 自己做的为空。
+    pub agent: Option<String>,
+    /// 哪个模型提议的（`后端:型号`）。
+    pub model: Option<String>,
 }
 
 /// 一条权限，给控制台看的。
@@ -59,6 +63,8 @@ pub struct NewEntry {
     pub summary: String,
     pub effect: Effect,
     pub undo_of: Option<i64>,
+    pub agent: Option<String>,
+    pub model: Option<String>,
 }
 
 const SCHEMA: &str = "
@@ -73,7 +79,9 @@ CREATE TABLE IF NOT EXISTS ledger (
   result TEXT NOT NULL,
   summary TEXT NOT NULL,
   effect TEXT NOT NULL,
-  undo_of INTEGER
+  undo_of INTEGER,
+  agent TEXT,
+  model TEXT
 );
 CREATE TABLE IF NOT EXISTS grants (
   id INTEGER PRIMARY KEY,
@@ -114,9 +122,18 @@ CREATE TABLE IF NOT EXISTS facts (
   value TEXT NOT NULL,
   source TEXT NOT NULL DEFAULT '',
   scope TEXT NOT NULL DEFAULT 'shared',
-  gone INTEGER NOT NULL DEFAULT 0
+  gone INTEGER NOT NULL DEFAULT 0,
+  kind TEXT NOT NULL DEFAULT 'resident',
+  valid_until TEXT,
+  last_used TEXT,
+  origin TEXT NOT NULL DEFAULT ''
 );
 ";
+
+/// 常驻记忆的上限（字）：每次都进系统提示，所以要小。满了让 agent 先合并、删掉旧的（docs/adr/0013）。
+pub const RESIDENT_MAX_CHARS: usize = 2000;
+/// 带日期的记忆一个回合最多带几条。
+pub const DATED_PER_TURN: usize = 5;
 
 fn now() -> String {
     chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string()
@@ -139,8 +156,16 @@ impl ReadOnly {
         self.0.recent_acts(n)
     }
 
+    /// 常驻的记忆：每次都进系统提示。
     pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
         self.0.facts_for(scope)
+    }
+
+    /// 和这句话相关、还没过期的带日期记忆。找出来的记下「用过」：这是大脑唯一能写的，只碰时间。
+    pub fn dated_for(&self, scope: &str, text: &str) -> Result<Vec<Fact>> {
+        let found = self.0.dated_for(scope, text, DATED_PER_TURN)?;
+        self.0.mark_used(&found.iter().map(|f| f.id).collect::<Vec<_>>())?;
+        Ok(found)
     }
 }
 
@@ -151,13 +176,20 @@ impl Store {
         // EXTRA 删完再刷一次目录：屏上说记下了，断电也在（2026-10-21 板子上拔电抓到的）。
         conn.execute_batch("PRAGMA synchronous = EXTRA;")?;
         conn.execute_batch(SCHEMA)?;
-        // 老库：facts 还没有来源和范围两列。
+        // 老库：缺的列补上。已有的记忆都算常驻（`kind` 的默认值）。
         for col in [
             "source TEXT NOT NULL DEFAULT ''",
             "scope TEXT NOT NULL DEFAULT 'shared'",
             "gone INTEGER NOT NULL DEFAULT 0",
+            "kind TEXT NOT NULL DEFAULT 'resident'",
+            "valid_until TEXT",
+            "last_used TEXT",
+            "origin TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
+        }
+        for col in ["agent TEXT", "model TEXT"] {
+            let _ = conn.execute(&format!("ALTER TABLE ledger ADD COLUMN {col}"), []);
         }
         Ok(Store {
             conn: Mutex::new(conn),
@@ -173,8 +205,8 @@ impl Store {
     pub fn append(&self, e: NewEntry) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO ledger (ts, actor, on_behalf_of, confirmed_by, capability, args, result, summary, effect, undo_of)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "INSERT INTO ledger (ts, actor, on_behalf_of, confirmed_by, capability, args, result, summary, effect, undo_of, agent, model)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 now(),
                 e.actor,
@@ -186,6 +218,8 @@ impl Store {
                 e.summary,
                 e.effect.as_str(),
                 e.undo_of,
+                e.agent,
+                e.model,
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -396,18 +430,36 @@ impl Store {
     // 来源是主体：user:dragon 是人说的，agent:旅行助手 是它自己推的。范围 shared 大家都看得到，
     // agent:<名字> 只有那个 agent 看得到（它自己的命名空间）。
 
-    /// 记一条。同样的话再记一遍就是更新来源和时间。
-    pub fn remember(&self, statement: &str, source: &str, scope: &str) -> Result<()> {
+    /// 记一条。`until` 有值就是带日期的记忆，过了那天不再给 agent 看；没有就是常驻的。
+    /// `origin` 是哪类回合写的（人开口的回合 `person`、控制台 `console`），由守门人填，模型改不了。
+    /// 同样的话已经记着：不再记一遍（防止 agent 把读到的记忆再记成自己的）。常驻的满了报错。
+    pub fn remember(&self, statement: &str, source: &str, scope: &str, until: Option<&str>, origin: &str) -> Result<Remembered> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "UPDATE facts SET gone = 1 WHERE key = ?1 AND scope = ?2",
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM facts WHERE gone = 0 AND key = ?1 AND scope = ?2)",
             params![statement, scope],
+            |r| r.get(0),
         )?;
+        if exists {
+            return Ok(Remembered::Already);
+        }
+        let kind = if until.is_some() { "dated" } else { "resident" };
+        if until.is_none() {
+            let used: i64 = conn.query_row(
+                "SELECT COALESCE(SUM(LENGTH(key)), 0) FROM facts WHERE gone = 0 AND kind = 'resident' AND scope = ?1",
+                params![scope],
+                |r| r.get(0),
+            )?;
+            let n = statement.chars().count();
+            if used as usize + n > RESIDENT_MAX_CHARS {
+                return Ok(Remembered::Full { used: used as usize });
+            }
+        }
         conn.execute(
-            "INSERT INTO facts (ts, key, value, source, scope) VALUES (?1, ?2, '', ?3, ?4)",
-            params![now(), statement, source, scope],
+            "INSERT INTO facts (ts, key, value, source, scope, kind, valid_until, origin) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7)",
+            params![now(), statement, source, scope, kind, until, origin],
         )?;
-        Ok(())
+        Ok(Remembered::New)
     }
 
     /// 忘掉：按字面找（包含就算），在这个范围里。返回忘了几条。
@@ -424,34 +476,47 @@ impl Store {
     pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, ts, key, source, scope FROM facts WHERE gone = 0 AND (scope = 'shared' OR scope = ?1) ORDER BY id",
+            &format!("{FACT} WHERE gone = 0 AND kind = 'resident' AND (scope = 'shared' OR scope = ?1) ORDER BY id"),
         )?;
-        let rows = stmt.query_map(params![scope], |r| {
-            Ok(Fact {
-                id: r.get(0)?,
-                ts: r.get(1)?,
-                statement: r.get(2)?,
-                source: r.get(3)?,
-                scope: r.get(4)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![scope], row_to_fact)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// 带日期、还没过期、和这句话有字对得上的记忆，最多 `n` 条，对上的多的在前。
+    /// 条数少（一家人几百条），全表扫；中文按相邻两个字比，「出差」对得上「这周出差」。
+    pub fn dated_for(&self, scope: &str, text: &str, n: usize) -> Result<Vec<Fact>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "{FACT} WHERE gone = 0 AND kind = 'dated' AND (scope = 'shared' OR scope = ?1)
+               AND (valid_until IS NULL OR valid_until >= ?2) ORDER BY id DESC"
+        ))?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let rows = stmt.query_map(params![scope, today], row_to_fact)?;
+        let want = pairs(text);
+        let mut hits: Vec<(usize, Fact)> = rows
+            .filter_map(|r| r.ok())
+            .map(|f| (pairs(&f.statement).intersection(&want).count(), f))
+            .filter(|(score, _)| *score > 0)
+            .collect();
+        hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+        Ok(hits.into_iter().take(n).map(|(_, f)| f).collect())
+    }
+
+    /// 这几条刚被用过。
+    pub fn mark_used(&self, ids: &[i64]) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        for id in ids {
+            conn.execute("UPDATE facts SET last_used = ?1 WHERE id = ?2", params![now(), id])?;
+        }
+        Ok(())
     }
 
     /// 全部（控制台看的，人能删）。
     pub fn facts_all(&self) -> Result<Vec<Fact>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn
-            .prepare("SELECT id, ts, key, source, scope FROM facts WHERE gone = 0 ORDER BY id")?;
-        let rows = stmt.query_map([], |r| {
-            Ok(Fact {
-                id: r.get(0)?,
-                ts: r.get(1)?,
-                statement: r.get(2)?,
-                source: r.get(3)?,
-                scope: r.get(4)?,
-            })
-        })?;
+            .prepare(&format!("{FACT} WHERE gone = 0 ORDER BY id"))?;
+        let rows = stmt.query_map([], row_to_fact)?;
         Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
@@ -470,9 +535,57 @@ pub struct Fact {
     pub statement: String,
     pub source: String,
     pub scope: String,
+    /// `resident` 常驻，`dated` 带日期。
+    pub kind: String,
+    /// 过了这天不再成立（`YYYY-MM-DD`）。常驻的为空。
+    pub valid_until: Option<String>,
+    pub last_used: Option<String>,
+    /// 哪类回合写的：`person`、`console`；老库里的为空。
+    pub origin: String,
 }
 
-const SELECT: &str = "SELECT l.id, l.ts, l.actor, l.on_behalf_of, l.confirmed_by, l.capability, l.args, l.result, l.summary, l.effect, l.undo_of FROM ledger l";
+/// 记一条的结果。
+#[derive(Debug, PartialEq)]
+pub enum Remembered {
+    New,
+    /// 同样的话已经记着。
+    Already,
+    /// 常驻的满了：已经用了多少字。
+    Full { used: usize },
+}
+
+const FACT: &str = "SELECT id, ts, key, source, scope, kind, valid_until, last_used, origin FROM facts";
+
+fn row_to_fact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
+    Ok(Fact {
+        id: r.get(0)?,
+        ts: r.get(1)?,
+        statement: r.get(2)?,
+        source: r.get(3)?,
+        scope: r.get(4)?,
+        kind: r.get(5)?,
+        valid_until: r.get(6)?,
+        last_used: r.get(7)?,
+        origin: r.get(8)?,
+    })
+}
+
+/// 一段字里相邻的两个字（中文）和整个的词（字母数字）。
+fn pairs(s: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    let chars: Vec<char> = s.chars().filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation() && !"，。、！？：；“”（）".contains(*c)).collect();
+    for w in chars.windows(2) {
+        if !w[0].is_ascii() || !w[1].is_ascii() {
+            out.insert(w.iter().collect());
+        }
+    }
+    for word in s.split(|c: char| !c.is_ascii_alphanumeric()).filter(|w| w.len() >= 2) {
+        out.insert(word.to_lowercase());
+    }
+    out
+}
+
+const SELECT: &str = "SELECT l.id, l.ts, l.actor, l.on_behalf_of, l.confirmed_by, l.capability, l.args, l.result, l.summary, l.effect, l.undo_of, l.agent, l.model FROM ledger l";
 
 fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let args: String = r.get(6)?;
@@ -490,6 +603,8 @@ fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         summary: r.get(8)?,
         effect: Effect::parse(&effect),
         undo_of: r.get(10)?,
+        agent: r.get(11)?,
+        model: r.get(12)?,
     })
 }
 
@@ -509,6 +624,8 @@ mod tests {
             summary: cap.into(),
             effect,
             undo_of: None,
+            agent: None,
+            model: None,
         }
     }
 
@@ -567,15 +684,56 @@ mod tests {
     #[test]
     fn facts_have_source_and_scope() {
         let s = Store::in_memory().unwrap();
-        s.remember("家在北京", "user:dragon", "shared").unwrap();
-        s.remember("家在北京", "agent:qing", "shared").unwrap(); // 同一句再记：来源更新，不重复
-        s.remember("喜欢靠窗", "agent:旅行助手", "agent:旅行助手")
+        s.remember("家在北京", "user:dragon", "shared", None, "person").unwrap();
+        // 同一句再记：不再记一遍，来源还是人（agent 不能把人说的记成自己的）。
+        assert_eq!(s.remember("家在北京", "agent:qing", "shared", None, "person").unwrap(), Remembered::Already);
+        s.remember("喜欢靠窗", "agent:旅行助手", "agent:旅行助手", None, "person")
             .unwrap();
         let shared = s.facts_for("agent:qing").unwrap();
         assert_eq!(shared.len(), 1);
-        assert_eq!(shared[0].source, "agent:qing");
+        assert_eq!(shared[0].source, "user:dragon");
+        assert_eq!(shared[0].origin, "person");
         assert_eq!(s.facts_for("agent:旅行助手").unwrap().len(), 2);
         assert_eq!(s.forget("北京", "shared").unwrap(), 1);
         assert!(s.facts_for("agent:qing").unwrap().is_empty());
+    }
+
+    #[test]
+    fn resident_memory_has_a_cap() {
+        let s = Store::in_memory().unwrap();
+        let long = "长".repeat(RESIDENT_MAX_CHARS - 1);
+        assert_eq!(s.remember(&long, "user:dragon", "shared", None, "person").unwrap(), Remembered::New);
+        assert!(matches!(s.remember("家在北京", "user:dragon", "shared", None, "person").unwrap(), Remembered::Full { .. }));
+        // 带日期的不占常驻的字数。
+        assert_eq!(s.remember("这周出差", "user:dragon", "shared", Some("2999-01-01"), "person").unwrap(), Remembered::New);
+    }
+
+    #[test]
+    fn dated_memory_is_found_by_words_and_expires() {
+        let s = Store::in_memory().unwrap();
+        s.remember("这周去上海出差", "user:dragon", "shared", Some("2999-01-01"), "person").unwrap();
+        s.remember("周三体检", "user:dragon", "shared", Some("2999-01-01"), "person").unwrap();
+        s.remember("上周去北京出差", "user:dragon", "shared", Some("2000-01-01"), "person").unwrap();
+        // 常驻的不在这里找。
+        assert!(s.facts_for("agent:qing").unwrap().is_empty());
+        let found = s.dated_for("agent:qing", "我出差几号回来", 5).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].statement, "这周去上海出差");
+        assert!(s.dated_for("agent:qing", "开灯", 5).unwrap().is_empty());
+        let ro = ReadOnly::new(Arc::new(s));
+        let used = ro.dated_for("agent:qing", "体检要空腹吗").unwrap();
+        assert!(ro.0.facts_all().unwrap().iter().any(|f| f.id == used[0].id && f.last_used.is_some()));
+    }
+
+    #[test]
+    fn ledger_remembers_agent_pack_and_model() {
+        let s = Store::in_memory().unwrap();
+        let mut e = entry("light.set", Effect::Reversible);
+        e.agent = Some("qing@1#abcd".into());
+        e.model = Some("main:claude".into());
+        s.append(e).unwrap();
+        let got = s.recent(1).unwrap();
+        assert_eq!(got[0].agent.as_deref(), Some("qing@1#abcd"));
+        assert_eq!(got[0].model.as_deref(), Some("main:claude"));
     }
 }

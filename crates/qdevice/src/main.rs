@@ -695,6 +695,8 @@ fn set_dev_mode(on: bool, store: &Store, user: &str) -> Result<()> {
         summary: format!("{what}开发者模式（重启后生效）"),
         effect: qcore::Effect::None,
         undo_of: None,
+        agent: None,
+        model: None,
     })?;
     Ok(())
 }
@@ -735,6 +737,8 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
                     summary,
                     effect: qcore::Effect::None,
                     undo_of: None,
+                    agent: None,
+                    model: None,
                 });
             };
             ledger("串口上进了 shell".into());

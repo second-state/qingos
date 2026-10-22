@@ -77,6 +77,12 @@ feed() {
   printf '上海明天天气怎么样\n';   sleep 5      # 真能力：MCU 那头按 B
   printf '给小明发消息说我晚点到\n'; sleep 6    # 不可逆：MCU 那头按 A
   console_check                 # 宿主机上用 curl 走一遍控制台
+  if [ -n "$DEV" ]; then
+    # 全文记录（ADR 0013）：状态盘上有，里面有人说的话和模型的回答。
+    printf '/sh\n';                         sleep 2
+    printf 'grep -q "明天去北京的航班" /var/qing/transcripts/*.jsonl && grep -q "\\"type\\":\\"reply\\"" /var/qing/transcripts/*.jsonl && echo transcripts-$((1+1))-ok\n'; sleep 2
+    printf 'exit\n';                        sleep 2
+  fi
   printf '/quit\n';             sleep 6
 }
 
@@ -243,6 +249,7 @@ expect_con '"error":"没有这个设置项"'
 expect_con '"key":"QING_HOME_CITY","kind":"text","label":"家在哪个城市","set":true,"value":"杭州"'
 expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
+expect_con '"agent":"qing@'
 expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
 expect "清单加了牛奶"
@@ -309,6 +316,7 @@ expect "开发盘 /var/qing/qing-dev.squashfs"
 expect "进 shell（/tools/bin/sh）"
 expect "qing-shell-42"
 expect "strace -- version"
+expect "transcripts-2-ok"
 expect "回到擎"
 if grep -qF "shell 要开发者模式" "$LOG2" && grep -qF "串口上的 shell 关了" "$LOG2"; then
   echo "  ok   第二次开机不是开发者模式，/sh 进不去；账本里记着上次进出 shell"

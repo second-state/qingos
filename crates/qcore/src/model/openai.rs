@@ -138,7 +138,7 @@ impl OpenAiModel {
 fn to_wire(m: &Message) -> Value {
     match m {
         Message::System(s) => json!({ "role": "system", "content": s }),
-        Message::User(s) => json!({ "role": "user", "content": s }),
+        Message::Context(s) | Message::User(s) => json!({ "role": "user", "content": s }),
         Message::Assistant { text, tool_calls } => {
             let mut v = json!({ "role": "assistant", "content": text });
             if !tool_calls.is_empty() {

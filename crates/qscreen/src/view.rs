@@ -573,7 +573,14 @@ impl PageData {
         if let Ok(f) = s.facts_all() {
             d.facts = f
                 .into_iter()
-                .map(|f| (f.id, f.statement, f.source, f.ts.get(5..10).unwrap_or("").to_string()))
+                // 带日期的记忆在日期那一栏写到哪天为止。
+                .map(|f| {
+                    let when = match &f.valid_until {
+                        Some(u) => format!("到 {}", u.get(5..10).unwrap_or(u)),
+                        None => f.ts.get(5..10).unwrap_or("").to_string(),
+                    };
+                    (f.id, f.statement, f.source, when)
+                })
                 .collect();
         }
         d

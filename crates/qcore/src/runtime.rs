@@ -133,6 +133,8 @@ async fn record_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, sto
             summary: format!("{app} 联网：{host}"),
             effect: crate::capability::Effect::None,
             undo_of: None,
+            agent: None,
+            model: None,
         });
         if let Err(e) = r {
             eprintln!("[runtime] 记 app 联网：{e:#}");

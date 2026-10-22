@@ -14,6 +14,9 @@ pub mod openai;
 #[derive(Debug, Clone)]
 pub enum Message {
     System(String),
+    /// 回合上下文：现在几点、屏上开着什么、最近做过什么、相关的记忆。放在人说的话前面，
+    /// 系统提示因此不变，模型那边的前缀缓存能用上（docs/adr/0013）。后端当成使用者那边的一段字。
+    Context(String),
     User(String),
     Assistant {
         text: Option<String>,
@@ -170,8 +173,15 @@ impl ModelCaller {
         ModelCaller(svc)
     }
 
-    pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
-        self.0.complete(req).await
+    /// 回答，加上是哪个模型答的（`后端:型号`，账本和全文记录要）。
+    pub async fn complete(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
+        self.0.complete_named(req).await
+    }
+
+    /// 出门前替私事和 key 的那份名单，全文记录也用它。
+    pub fn scrubber(&self) -> crate::transcript::Scrub {
+        let svc = self.0.clone();
+        std::sync::Arc::new(move |s: &str| svc.scrub_text(s))
     }
 
     /// 能力结果里 app 标了私事的值：以后出门前都替掉。
@@ -513,6 +523,11 @@ impl ModelService {
 
     /// 路由 → 预算 → 出门前检查 → 调用 → 记账。调不通换角色绑的下一个后端。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
+        self.complete_named(req).await.map(|(r, _)| r)
+    }
+
+    /// 和 `complete` 一样，多给是哪个后端、哪个型号答的。
+    pub async fn complete_named(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
         let chain = self.pick(req.role, req.local_only)?;
         // 预算：这个主体今天用了多少。
         if let Some(store) = &self.store {
@@ -557,7 +572,7 @@ impl ModelService {
                     left_device: leaves,
                 });
             }
-            return Ok(reply);
+            return Ok((reply, format!("{}:{}", info.name, info.model)));
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }
@@ -600,23 +615,27 @@ impl ModelService {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }
 
-    fn scrub(&self, messages: &[Message]) -> Vec<Message> {
+    /// 一段字里的 key 换成 `<secret>`、私事换成 `<私事>`。
+    pub fn scrub_text(&self, s: &str) -> String {
         let secrets = self.secrets.read().unwrap();
         let private = self.private.read().unwrap();
         if secrets.is_empty() && private.is_empty() {
-            return messages.to_vec();
+            return s.to_string();
         }
         // 长的先换：一个私事是另一个的一部分时，不留半截。
         let mut private: Vec<&String> = private.iter().collect();
         private.sort_by_key(|v| std::cmp::Reverse(v.len()));
-        let fix = |s: &str| {
-            let s = secrets.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"));
-            private.iter().fold(s, |acc, v| acc.replace(v.as_str(), "<私事>"))
-        };
+        let s = secrets.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"));
+        private.iter().fold(s, |acc, v| acc.replace(v.as_str(), "<私事>"))
+    }
+
+    fn scrub(&self, messages: &[Message]) -> Vec<Message> {
+        let fix = |s: &str| self.scrub_text(s);
         messages
             .iter()
             .map(|m| match m {
                 Message::System(s) => Message::System(fix(s)),
+                Message::Context(s) => Message::Context(fix(s)),
                 Message::User(s) => Message::User(fix(s)),
                 Message::Assistant { text, tool_calls } => Message::Assistant {
                     text: text.as_deref().map(fix),

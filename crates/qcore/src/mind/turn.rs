@@ -1,0 +1,136 @@
+//! 主循环（docs/adr/0013）：一个回合里一步一步走。一步 = 问模型一次，再把它要做的事交给守门人。
+//!
+//! 只做五件事：拼提示、问模型、交出去、写回结果、决定停不停。别的都在拦截点上（hooks.rs）。
+//! 每一样都写进这个回合的全文记录。
+
+use super::hooks::{self, Call};
+use super::{show, Mind};
+use crate::bus::Event;
+use crate::guard::Stamp;
+use crate::model::{Message, ModelRequest, Role};
+use crate::transcript::Transcript;
+use crate::types::{Principal, RingState};
+use anyhow::Result;
+use serde_json::json;
+use tokio::sync::broadcast::Receiver;
+
+impl Mind {
+    /// 问模型，直到回合停下。`background`：不是人在问，是事件来了让 agent 想一想。
+    /// 它说的话不念，变成一张推的卡（按节奏放）；回"无"就什么都不发生；灯环也不转。
+    pub(super) async fn think(
+        &self,
+        text: &str,
+        agent: Option<&crate::config::AgentCfg>,
+        me: &Principal,
+        rx: &mut Receiver<Event>,
+        background: bool,
+        rec: &mut Transcript,
+    ) -> Result<()> {
+        let mut specs = self.specs_for(agent);
+        specs.push(show::spec(&self.pack));
+        // 人在追问窗口里接着说的话，带上前几轮；事件回合和点名的 agent 各说各的，不带。
+        let now = std::time::Instant::now();
+        let with_talk = !background && agent.is_none();
+        let earlier = if with_talk { self.talk.lock().unwrap().recall(now) } else { vec![] };
+        let system = self.system_prompt(agent);
+        rec.system(&system);
+        let context = self.turn_context(agent, text);
+        rec.line(json!({ "type": "context", "text": context }));
+        let mut messages = vec![Message::System(system)];
+        messages.extend(earlier);
+        let start = messages.len();
+        messages.push(Message::Context(context));
+        messages.push(Message::User(text.to_string()));
+
+        let mut log = crate::bus::Round {
+            who: agent.map(|a| a.name.clone()).unwrap_or_else(|| self.cfg.device.name.clone()),
+            heard: text.chars().take(60).collect(),
+            background,
+            ..Default::default()
+        };
+        let r = self.steps(&mut messages, &specs, agent, me, rx, background, &mut log, rec).await;
+        if let Err(e) = &r {
+            log.outcome = format!("出错：{e}");
+        }
+        if log.outcome.is_empty() {
+            log.outcome = "做完".into();
+        }
+        rec.line(json!({ "type": "end", "outcome": log.outcome }));
+        log.took_ms = now.elapsed().as_millis() as u64;
+        self.bus.emit(Event::Round(log));
+        if with_talk {
+            self.talk.lock().unwrap().remember(messages.split_off(start), std::time::Instant::now());
+        }
+        r
+    }
+
+    /// 一步一步走。消息都留在 `messages` 里。
+    #[allow(clippy::too_many_arguments)]
+    async fn steps(
+        &self,
+        messages: &mut Vec<Message>,
+        specs: &[crate::types::ToolSpec],
+        agent: Option<&crate::config::AgentCfg>,
+        me: &Principal,
+        rx: &mut Receiver<Event>,
+        background: bool,
+        log: &mut crate::bus::Round,
+        rec: &mut Transcript,
+    ) -> Result<()> {
+        let mut turn = hooks::TurnState::default();
+        for step in 0.. {
+            if !hooks::before_step(self, step, log, rec) {
+                return Ok(());
+            }
+            if !background {
+                self.presence.ring(RingState::Thinking);
+            }
+            let req = ModelRequest { principal: &me.id(), role: Role::Chat, messages, tools: specs, local_only: false };
+            let (reply, model) = match self.model.complete(req).await {
+                Ok(r) => {
+                    hooks::model_ok(self);
+                    r
+                }
+                Err(e) => {
+                    hooks::model_failed(self, &e);
+                    rec.line(json!({ "type": "error", "error": e.to_string() }));
+                    return Err(e);
+                }
+            };
+            rec.line(json!({ "type": "reply", "model": model, "text": reply.text, "calls": reply.tool_calls }));
+
+            if reply.tool_calls.is_empty() {
+                hooks::turn_end(self, reply.text, agent, background, &turn, log, rec);
+                return Ok(());
+            }
+            messages.push(Message::Assistant { text: reply.text.clone(), tool_calls: reply.tool_calls.clone() });
+
+            let stamp = Stamp { agent: Some(self.pack.stamp()), model: Some(model) };
+            for call in &reply.tool_calls {
+                log.tools.push(call.name.clone());
+                match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
+                    Call::Result(content) => {
+                        rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
+                        messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
+                    }
+                    Call::Stop(why) => {
+                        rec.line(json!({ "type": "denied", "tool": call.name, "why": why }));
+                        log.outcome = format!("被拦：{why}");
+                        // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
+                        if background {
+                            eprintln!("[mind] 事件回合被拦：{why}");
+                        } else {
+                            self.say(rec, why);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+            // 这一步只做了本地动作：灯闪过就算说完了，不再问模型要话。
+            if turn.all_local {
+                return Ok(());
+            }
+        }
+        Ok(())
+    }
+}

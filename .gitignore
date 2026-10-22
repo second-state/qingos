@@ -8,3 +8,5 @@ image/out/
 image/out/test/
 apps/*/bin/
 /target-linux
+# 全文记录：开发机上跑在账本库旁边（ADR 0013）
+transcripts/

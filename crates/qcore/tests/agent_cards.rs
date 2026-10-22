@@ -81,7 +81,7 @@ async fn the_agent_puts_a_card_on_the_screen() {
     assert!(store.recent(10).unwrap().is_empty(), "放卡不是动作，不进账本");
 }
 
-/// 记下系统提示，回一句话。
+/// 记下回合上下文，回一句话。
 struct Reader(Mutex<String>);
 
 #[async_trait]
@@ -90,7 +90,8 @@ impl Model for Reader {
         "reader".into()
     }
     async fn complete(&self, messages: &[Message], _tools: &[ToolSpec]) -> anyhow::Result<ModelReply> {
-        if let Some(Message::System(s)) = messages.first() {
+        // 屏上的页在回合上下文里（最后一块是现在的）。
+        if let Some(Message::Context(s)) = messages.iter().rev().find(|m| matches!(m, Message::Context(_))) {
             *self.0.lock().unwrap() = s.clone();
         }
         Ok(ModelReply { text: Some("好。".into()), tool_calls: vec![], usage: Default::default() })

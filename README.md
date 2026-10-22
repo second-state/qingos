@@ -4,9 +4,12 @@
 
 系统叫擎（Qing）；代码里一律小写 `qing`。
 
-## 现在是什么样（M2，等板子）
+## 现在是什么样（M3，板子上跑着）
 
-一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核（3.2 MB）+ `qinit`（PID 1）+ `qing`（运行时）+ 音频进程 + 七个 app 进程（initramfs 14 MB，字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
+2026-10-21 起，Arduino UNO Q 开机默认进擎：8 寸竖屏、触摸、Wi‑Fi、板载声音都通了，在线升级和坏包退回在板子上验过。
+细节在 [image/board/unoq/hardware.md](image/board/unoq/hardware.md)。
+
+一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核 + `qinit`（PID 1）+ `qing`（运行时，wasm app 都在它里面）+ 音频进程（字体在一块只读数据盘上，账本在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
 
 ```sh
 image/build.sh     # 静态编译、打 initramfs、编内核、做状态盘和启动分区替身
@@ -20,19 +23,11 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 内核是 Linux 6.18 源码按 `image/kernel.config` 编的：`allnoconfig` 之上只开串口、initramfs、cgroup、命名空间、virtio 这几十样，没有模块，没有图形。第一次要从 GitHub 浅克隆源码（约 300 MB）、编三四分钟，之后增量。
 
-开机后整台机器上就这几个进程（`/ps`）：
+开机后整台机器上就三个进程（`/ps`）：`/init`、`/bin/qing`（运行时）、`qaudio`（音频进程，自己的 uid，没有网络）。
 
-```
-  pid    uid       rss  cgroup         net  cmd
-    1      0     1056K  -              有网   /init
-   79      0     3928K  -              有网   /bin/qing --config /etc/qing.toml
-   82   1001     1504K  /qing/light    无网   /bin/qing-cap light
-   88   1002     1568K  /qing/timer    无网   /bin/qing-cap timer
-   92   1003     1548K  /qing/flight   有网   /bin/qing-cap flight
-   97   1004     1584K  /qing/order    有网   /bin/qing-cap order
-```
-
-每个能力一个进程，由运行时起：独立 Linux 用户、cgroup 限内存、不声明要网络的进程根本看不到网卡。运行时和 app 进程之间走 MCP。`/quit` 就是关机——运行时退出，init 断电。
+app 是 wasm 模块，装在运行时进程里，没有系统调用，只能用运行时给的函数（docs/APP.md）。
+外来的 app 可以是进程（独立 Linux 用户、cgroup、没要网络的看不到网卡、走 MCP），只在开发者模式下起（ADR 0010）。
+`/quit` 就是关机——运行时退出，init 断电。
 
 网络也是自己的：`qnet` 用几个 ioctl 配网卡，DHCP 客户端和 DNS 解析各一百来行，纯 Rust，镜像里没有 /etc/resolv.conf 也没有 C 的网络库；根证书编在程序里，没有 /etc/ssl。开机联网一秒内：
 
@@ -44,7 +39,7 @@ ARCH=arm64 image/build.sh   # 板子的镜像，见 image/board/unoq/README.md
 
 ### 语音
 
-音频进程是一个独立进程 `qaudio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别和合成由模型服务的 `listen` 和 `speak` 角色做（docs/adr/0004）。这两个角色还没有后端：现在录音只记日志，说话只出文字。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
+音频进程是一个独立进程 `qaudio`（uid 1010，没有网络，cgroup 限内存）。它管声卡。人按 A 之后它开始听，按音量断句，每句话的录音写成文件交给运行时。没有唤醒词（docs/adr/0007）。纯 Rust，没有模型。识别由模型服务的 `listen` 角色做（docs/adr/0004），还没有后端：现在录音只记日志。合成是 app 的事：卡带 `sound`，音频进程只放。声卡走 ALSA 的 ioctl，自己写的，没有 alsa-lib。它和运行时之间是一条 stdio 上的 JSON 行协议：`wake` / `recorded` / `sleep` / `said` 上来，`say` / `hush` 下去。
 
 ```sh
 image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音频进程起来、按 A、录下两句话
@@ -178,5 +173,5 @@ docs/ARCHITECTURE.md   设计说明；docs/FACE.md 界面系统（卡）；docs/
 
 - 更多真能力：真航班（要找个数据源）；ESP32-CAM 的草稿在 `firmware/qeye`，等板子。
 - 真模型联调（有 key 就能跑，`backend = "anthropic"`）。
-- **M3** 上板：Arduino UNO Q。镜像、内核、启动项、接线都写在 [image/board/unoq/README.md](image/board/unoq/README.md)，`ARCH=arm64 image/build.sh` 做，CI（`unoq` 工作流）也会做好一个包。不刷机，往出厂系统的 ESP 里加一条启动项。
-- 之后：加密状态盘、Wi‑Fi（iwd）、板子上的屏（DP 走 USB‑C，要 msm drm）、功耗。
+- 板子上：接 MCU 和配件（实体键、灯环、距离）、USB 声卡和识别后端、恢复出厂上板验、不靠出厂 Debian 的独立安装。
+- 之后：加密状态盘、功耗。

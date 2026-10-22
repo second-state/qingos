@@ -5,7 +5,7 @@
 use crate::bus::{Bus, Event};
 use crate::config::Config;
 use crate::guard::{Guard, Origin, Performed};
-use crate::model::{Message, ModelRequest, ModelService, Role};
+use crate::model::{Message, ModelCaller, ModelRequest, Role};
 use crate::presence::Presence;
 use crate::store::ReadOnly;
 use crate::types::{Button, Principal, RingState, Risk, ToolSpec};
@@ -18,7 +18,8 @@ pub struct Mind {
     cfg: Config,
     /// 装着的人格，和守门人共用一本。装卸 app 时会变。
     agents: crate::config::Agents,
-    model: Arc<ModelService>,
+    /// 只能调模型，不能改后端。
+    model: ModelCaller,
     guard: Arc<Guard>,
     /// 只读：账本只有守门人写。
     store: ReadOnly,
@@ -73,7 +74,7 @@ impl Talk {
 impl Mind {
     pub fn new(
         cfg: Config,
-        model: Arc<ModelService>,
+        model: ModelCaller,
         guard: Arc<Guard>,
         store: ReadOnly,
         presence: Presence,

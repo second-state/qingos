@@ -68,7 +68,7 @@ impl Runtime {
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
         let mind = Mind::new(
             cfg,
-            model.clone(),
+            crate::model::ModelCaller::new(model.clone()),
             guard.clone(),
             crate::store::ReadOnly::new(store.clone()),
             presence.clone(),

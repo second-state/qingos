@@ -136,6 +136,20 @@ pub struct ModelRequest<'a> {
     pub local_only: bool,
 }
 
+/// 只能调模型的一头，给大脑。加、删、换后端是控制台和屏的事，大脑碰不到（ADR 0011）。
+#[derive(Clone)]
+pub struct ModelCaller(Arc<ModelService>);
+
+impl ModelCaller {
+    pub fn new(svc: Arc<ModelService>) -> Self {
+        ModelCaller(svc)
+    }
+
+    pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
+        self.0.complete(req).await
+    }
+}
+
 /// 一次调用的账：记元数据，不记内容。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CallRecord {

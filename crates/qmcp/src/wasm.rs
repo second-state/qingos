@@ -44,6 +44,24 @@ struct Host {
     waited: u64,
 }
 
+impl Host {
+    /// 告诉运行时：这个 app 要联网了，连哪里。运行时记账（ADR 0006 补记）。
+    fn said_net(&self, req: &Value) {
+        self.bus.emit(Event::AppNet {
+            app: self.name.clone(),
+            method: req["method"].as_str().unwrap_or("GET").to_uppercase(),
+            host: host_of(req["url"].as_str().unwrap_or("")),
+        });
+    }
+}
+
+/// 地址里的主机名（带端口），不要路径和参数：账本只记连了哪里，不记问了什么。
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority).to_string()
+}
+
 /// 重建实例要的全部：模块、导入函数、Host 的参数。
 struct Blueprint {
     module: Module,
@@ -333,7 +351,12 @@ impl WasmApp {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
             let t = std::time::Instant::now();
-            let reply = if !c.data().network { json!({ "error": "清单里没要网络" }) } else { http(&req) };
+            let reply = if !c.data().network {
+                json!({ "error": "清单里没要网络" })
+            } else {
+                c.data().said_net(&req);
+                http(&req)
+            };
             // 等网络的时间不算 app 的：记下来，到点时 epoch 回调补给它。超时只管 app 自己算的那部分（死循环）。
             c.data_mut().waited += t.elapsed().as_secs() + 1;
             let v = serde_json::to_vec(&reply).unwrap_or_default();
@@ -350,6 +373,7 @@ impl WasmApp {
             let Some(tx) = &h.http else { return 0 };
             let id = h.next_http.fetch_add(1, Ordering::Relaxed) + 1;
             let tag = req["tag"].as_str().unwrap_or("").to_string();
+            h.said_net(&req);
             if tx.send((id, tag, req)).is_err() {
                 return 0;
             }
@@ -506,6 +530,13 @@ fn http(req: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_host_goes_into_the_ledger() {
+        assert_eq!(host_of("https://u:p@api.example.com:8443/v1/x?k=secret#f"), "api.example.com:8443");
+        assert_eq!(host_of("http://192.168.1.5/plan.json"), "192.168.1.5");
+        assert_eq!(host_of("nonsense"), "nonsense");
+    }
 
     #[test]
     fn declared_settings_are_read_from_tools_list() {

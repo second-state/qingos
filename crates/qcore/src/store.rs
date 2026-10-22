@@ -134,8 +134,9 @@ impl ReadOnly {
         ReadOnly(store)
     }
 
+    /// 人和 agent 做的事。app 自己联网的行不给大脑：「刚才做了什么」不该被它们占满。
     pub fn recent(&self, n: usize) -> Result<Vec<Entry>> {
-        self.0.recent(n)
+        self.0.recent_acts(n)
     }
 
     pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
@@ -188,6 +189,14 @@ impl Store {
             ],
         )?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// 最近 n 条人和 agent 做的事，新的在前。app 自己联网的那些行不算。
+    pub fn recent_acts(&self, n: usize) -> Result<Vec<Entry>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("{SELECT} WHERE l.actor NOT LIKE 'app:%' ORDER BY l.id DESC LIMIT ?1"))?;
+        let rows = stmt.query_map(params![n as i64], row_to_entry)?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
     }
 
     /// 最近 n 条，新的在前。

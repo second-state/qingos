@@ -82,6 +82,12 @@ pub enum Event {
     Ask(String),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
+    /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。
+    AppNet {
+        app: String,
+        method: String,
+        host: String,
+    },
     /// 账本里多了一条。
     Acted {
         id: i64,

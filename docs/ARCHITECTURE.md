@@ -79,14 +79,16 @@ agent 只在一种情况出现：人的意图从语音进来，需要决定调�
 **内核**：Linux，不自己写，但自己配：`allnoconfig` 之上只开要用的（`image/kernel.config`），没有模块，没有图形。
 只要三样东西：驱动、进程隔离、快启动。x86_64 的 QEMU 版 3.2 MB；板子那份同一思路，加 ARM64 和高通的板级选项。
 
-**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qnet`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。板子上再加一个 Wi‑Fi 认证程序（iwd）。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。现在 x86_64 的内核 3.2 MB、initramfs 14 MB（语音模型和字体在另一块只读数据盘上），QEMU 里一秒多亮灯；板子上的目标是 50 MB 以内、5 秒内。板子自带的 Debian 只是带不起来时的退路。
+**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qnet`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。Wi‑Fi 的 WPA2 握手也是 `qnet` 自己做（nl80211 + EAPOL），不用 wpa_supplicant、iwd；板子上的 modem 要的 rmtfs、TFTP 由 `qnet::modem` 做。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。字体在另一块只读数据盘上。QEMU 里一秒多亮灯；板子上 4.3 秒挂好盘，10.7 秒运行时起来、小屏出画面（2026-10-20）。
+qinit 还管两件事：喂硬件看门狗（30 秒不喂，硬件重启），看运行时有没有卡死（60 秒心跳不变就杀掉重起）。
+板子现在借住在出厂 Debian 上（启动分区、home 分区的一个目录），Debian 只用来装擎、救急；不靠它的独立安装还没做。
 
 **运行时**：`qing` 这个程序，下面细说。
 
 **能力**：app 提供的动作。擎自己的 app 是 wasm 模块，装在运行时进程里，没有系统调用，只能用运行时给的函数。
 外来的 app 可以是一个进程，说 MCP。app 声明自己需要什么（网络）才给什么。只有守门人能调能力。
 
-**界面**：三张脸，看的是同一份状态。灯和语音永远在；小屏一次只显示一件事；局域网控制台是运行时里内置的小 HTTP 服务，做设置、权限、账本、装能力。
+**界面**：三张脸，看的是同一份状态。没有屏的设备，灯和语音是默认的脸；板子上现在的主脸是小屏（灯环、麦克风还没接）；小屏一次只显示一件事；局域网控制台是运行时里内置的小 HTTP 服务，做设置、权限、账本、装能力。
 
 ## 运行时
 
@@ -109,8 +111,10 @@ agent 只在一种情况出现：人的意图从语音进来，需要决定调�
 
 ### 进程模型
 
-- **init**（PID 1）：挂文件系统。起运行时进程。崩了拉起来。关机。一百多行。
-- **运行时进程**：大脑、守门人、存储、模型服务、表情、桥、控制台。它们互相信任，放在一个进程里。见 ADR 0001。
+- **init**（PID 1）：挂文件系统。起运行时进程。崩了、卡死了拉起来。喂硬件看门狗。关机。
+- **运行时进程**：大脑、守门人、存储、模型服务、表情、桥、控制台、小屏。放在一个进程里，见 ADR 0001。
+  进程里也分得开的两处（2026-10-22）：按键走单独的通道（`bus::Keys`），守门人只从那里认确认，不认总线上的 `Button`；
+  大脑拿到的账本只读（`store::ReadOnly`），账本只有守门人写。
 - **wasm app**：擎自己的 app。不是进程：运行时进程里一个 wasmtime 实例一个 app，内存按清单限。
   它能用的只有运行时给的函数（联网、数据、推卡、时间、定时、设置项、日志）。没要网络的调联网只拿到错。
   设置项只给它声明过的。一次调用自己算的时间最多三十秒，超了或 panic 了，运行时打断这次、重装这个实例。
@@ -120,7 +124,8 @@ agent 只在一种情况出现：人的意图从语音进来，需要决定调�
 - **音频进程**：管声卡。人按 A 之后开始听，断句，把录音交给运行时。没有唤醒词（docs/adr/0007）。识别在云端，由模型服务的 `listen` 角色做。合成由 app 做：卡带 `sound`，音频进程只放。
   音频进程有自己的 uid，没有网络，cgroup 限内存。声卡设备在 init 里 chown 给它。
 
-开机后整台机器就是：init、运行时（app 都在它里面）、音频进程。外来的 app 进程有几个算几个。没有 shell，没有别的服务。
+开机后整台机器就是：init、运行时（app 都在它里面）、音频进程。外来的 app 进程有几个算几个（只在开发者模式下起）。没有别的服务。
+shell 只在开发者模式下有，只走串口（ADR 0010）。
 开发机上也一样：app 是 wasm 模块，`scripts/build-apps.sh` 编好，运行时装进来。
 
 ### MCP 之上多的三样
@@ -243,19 +248,26 @@ agent 是常驻的、事件驱动的，所以"什么时候打扰人"是系统的
 
 ```
 crates/
-  qinit/     PID 1
-  qcore/     运行时：bus, types, model, capability, guard, store, presence, mind, runtime
-  qnet/      底座里的网络：ifconfig（ioctl）、dhcp、dns，reqwest 用它解析
-  qmcp/      运行时和 app 之间的线：wasm（装 wasm app）、server（进程 app 那头）、client（运行时这头，含隔离）
-  qdevice/   设备进程 qing：灯环和按键的终端界面
+  qinit/     PID 1：挂盘、起运行时、看门狗、卡死检测
+  qtypes/    能力声明、卡、页、结果：纯数据，运行时和 app 共用
+  qcore/     运行时：bus（含按键通道）, model, capability, guard, store, presence, mind, runtime
+  qnet/      底座里的网络：网卡、DHCP、DNS、SNTP、Wi‑Fi（WPA2）、modem 要的 rmtfs / TFTP
+  qmcp/      运行时和 app 之间的线：wasm（装 wasm app）、server / client（进程 app，含隔离）、音频进程的管理
+  qaudio/    音频进程：声卡、断句、放音
+  qdevice/   设备进程 qing：把各部分接起来；串口上的终端
+  qconsole/  局域网控制台、在线升级
+  qscreen/   小屏：DRM 画、evdev 读触摸
+  qui/       画屏的库
+  qbridge/   到 MCU 的串口
   qapp/      写 app 的框架（docs/APP.md）
 apps/
-  agenda/        第一个 app：日程
+  agenda/ list/ family/   真 app：日程、清单、家庭时光屏
   <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qcaps）
-image/           build.sh 做镜像，get-kernel.sh 编内核，kernel.config 内核配置，run.sh 开机，smoke.sh 验收
+image/           镜像、QEMU、验收脚本；board/unoq/ 是板子的
 docs/            这份文档
 qing.toml        开发机配置样例
 demo.txt         四件事脚本
+demo-day.txt     七场景彩排的脚本
 ```
 
 硬规矩：运行时**不依赖任何发行版**——静态链接，直接用内核接口，不调系统里的命令。擎只跑在自己的镜像上，没有别的宿主。
@@ -276,7 +288,8 @@ demo.txt         四件事脚本
 - **M2.8**（完成）：多 agent。`[[agent]]` 装一个有身份、规矩和能力清单的 agent，守门人按清单拦，权限按名字各记各的。
 - **M2.9**（完成）：小屏。可选的脸（Cargo 特性 + 配置），DRM dumb buffer 直接画，QEMU 里 virtio-gpu 截图验。
 - **M2.10**（完成）：升级。两个槽，写另一个、三次机会、起来 20 秒算成功、崩了自动退回；QEMU 里 FAT 替身验过。
-- **M3**（准备好了，等板子）：上板。内核（qualcomm-linux 7.2 + 这块板的设备树）在 QEMU virt 里起来了，
-  CI 出完整的包，`install.sh` 往出厂 ESP 加启动项不刷机，MCU 固件写好了；
-  上板要看的一张表在 `image/board/unoq/README.md`。带不起来就修内核，不退回出厂系统。
-- **M4**：板子上的屏（msm drm + anx7625）、Wi‑Fi（ath10k + 固件 + iwd）、加密状态盘、ESP32 眼睛、功耗。
+- **M3**（完成，2026-10-20 / 21）：上板。qcom-7.2 内核，`install.sh` 往出厂 ESP 加启动项不刷机。
+  小屏（DSI，jadard 面板）、触摸、Wi‑Fi（自己做的 WPA2）、板载声音（Line out）都通了。10-21 转正：开机默认进擎。
+  板子上验过：看门狗、卡死重起、拔电、在线升级和坏包退回。细节在 `image/board/unoq/hardware.md`。
+- **M4**：MCU 和配件（灯环、实体键、距离）、麦克风（板载的录不到，先用 USB 声卡）、识别后端、
+  独立安装（不靠出厂 Debian）、加密状态盘、功耗。

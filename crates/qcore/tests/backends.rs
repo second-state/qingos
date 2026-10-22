@@ -88,6 +88,7 @@ async fn anthropic_wire_format() {
     let cfg = ModelCfg {
         backends: vec![],
         roles: Default::default(),
+        reach: Default::default(),
         budget: Default::default(),
         backend: "anthropic".into(),
         base_url: url,
@@ -128,6 +129,7 @@ async fn openai_wire_format() {
     let cfg = ModelCfg {
         backends: vec![],
         roles: Default::default(),
+        reach: Default::default(),
         budget: Default::default(),
         backend: "openai".into(),
         base_url: format!("{url}/v1"),

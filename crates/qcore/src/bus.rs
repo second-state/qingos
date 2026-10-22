@@ -25,6 +25,8 @@ pub enum Event {
     Wake(String),
     /// 听到了一句话（已经是文字）：打字、控制台，或者音频进程的录音识别之后。
     Heard(String),
+    /// 交给大脑的一句话：语音这张脸放行的 `Heard`（没静音、不是念卡上的按钮名）。
+    Request(String),
     /// 音频进程录下一句话（WAV 路径、几秒）。运行时送去识别，认出来再发 `Heard`。
     Recorded {
         wav: String,

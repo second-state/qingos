@@ -390,7 +390,7 @@ impl Guard {
                         return Key::Cancel("好，不做。");
                     }
                     Ok(Event::Pushed(card)) => held.push(card),
-                    Ok(Event::Heard(t)) => {
+                    Ok(Event::Request(t)) => {
                         if is_no(&t) {
                             return Key::Cancel("好，不做。");
                         } else if is_yes(&t) {

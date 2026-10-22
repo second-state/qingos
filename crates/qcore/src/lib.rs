@@ -33,6 +33,7 @@ pub mod model;
 pub mod presence;
 pub mod runtime;
 pub mod store;
+pub mod voice;
 /// 纯数据类型：定义在 qtypes 里，这里原样导出。
 pub mod types {
     pub use qtypes::types::*;

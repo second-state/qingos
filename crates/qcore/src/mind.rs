@@ -8,7 +8,7 @@ use crate::guard::{Guard, Origin, Performed};
 use crate::model::{Message, ModelCaller, ModelRequest, Role};
 use crate::presence::Presence;
 use crate::store::ReadOnly;
-use crate::types::{Button, Principal, RingState, Risk, ToolSpec};
+use crate::types::{Principal, RingState, Risk, ToolSpec};
 use anyhow::Result;
 use serde_json::json;
 use std::sync::Arc;
@@ -33,6 +33,8 @@ pub struct Mind {
     talk: std::sync::Mutex<Talk>,
     /// 上一次调模型没成（额度用完、没 key、网不通）。屏上挂着横条，直到下一次成了。
     model_bad: std::sync::atomic::AtomicBool,
+    /// 语音这张脸的状态（静音、在听），只读。
+    voice: Arc<crate::voice::VoiceState>,
 }
 
 /// 最近几轮对话，按轮存：一轮是人的一句加模型的回答和工具往返，截断只按轮截，不会把工具调用和结果拆开。
@@ -79,6 +81,7 @@ impl Mind {
         store: ReadOnly,
         presence: Presence,
         bus: Bus,
+        voice: Arc<crate::voice::VoiceState>,
     ) -> Self {
         let me = Principal::agent(cfg.device.name.clone());
         let user = Principal::user(cfg.user.name.clone());
@@ -96,18 +99,14 @@ impl Mind {
             me,
             user,
             talk: Default::default(),
+            voice,
         }
     }
 
     pub async fn run(mut self) {
         let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
-        let mut muted = false;
-        // 耳朵在不在追问窗口里。有音频进程时由它的 Wake/Sleep 决定；没有时每句话都算醒着。
-        let mut awake = false;
-        let mut near = false;
         // 全部停下：安全兜底。停着的时候什么都不做，攒着的卡也不放。
         let mut halted = false;
-        let mut last_greeting: Option<std::time::Instant> = None;
         // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了就只记不放。
         let mut pushes: std::collections::HashMap<
             String,
@@ -117,11 +116,6 @@ impl Mind {
         let mut held: std::collections::VecDeque<crate::card::Card> = Default::default();
         // 人刚点过哪个 app 的动作：它几秒内推的卡是回应，不攒。
         let mut last_action: Option<(String, std::time::Instant)> = None;
-        // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
-        let mut actions: std::collections::VecDeque<(String, crate::card::Action, Option<String>)> =
-            Default::default();
-        // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
-        let mut items: std::collections::VecDeque<(String, String, String, Option<String>)> = Default::default();
         self.presence.ring(RingState::Idle);
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
         {
@@ -141,8 +135,13 @@ impl Mind {
             if halted {
                 match ev {
                     Ok(Event::Resume) | Ok(Event::Button(_)) => {
+                        let by_key = matches!(ev, Ok(Event::Button(_)));
                         halted = false;
-                        self.presence.ring(if muted {
+                        if by_key {
+                            // 告诉语音这张脸：不停了（它停着时不把按键当开口）。
+                            self.bus.emit(Event::Resume);
+                        }
+                        self.presence.ring(if self.voice.muted() {
                             RingState::Muted
                         } else {
                             RingState::Idle
@@ -197,18 +196,18 @@ impl Mind {
                         .map(|(from, at)| *from == card.from && at.elapsed() < std::time::Duration::from_secs(10))
                         .unwrap_or(false);
                     // 到点的事不攒：吃药的提醒不能等人说完话、不能等免打扰过了。
-                    if !card.urgent && !reply && (quiet || (awake && self.cfg.rhythm.hold_while_talking)) {
+                    if !card.urgent && !reply && (quiet || (self.voice.awake() && self.cfg.rhythm.hold_while_talking)) {
                         held.push_back(card);
                     } else {
-                        self.release(card, muted);
+                        self.release(card, self.voice.muted());
                     }
                 }
                 // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
                 Ok(Event::Tick(at)) => {
                     let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
-                    if !quiet && !awake {
+                    if !quiet && !self.voice.awake() {
                         while let Some(card) = held.pop_front() {
-                            self.release(card, muted);
+                            self.release(card, self.voice.muted());
                         }
                     }
                     self.agents_on_event("tick", &format!("现在是 {at}"), &mut rx)
@@ -226,64 +225,13 @@ impl Mind {
                     )
                     .await;
                 }
-                Ok(Event::Wake(_)) => {
-                    if muted {
-                        continue;
-                    }
-                    awake = true;
-                    // 人开口了，嘴上的话停掉。
-                    self.bus.emit(Event::Hush);
-                    self.presence.ring(RingState::Listening);
-                }
-                Ok(Event::Sleep) => {
-                    awake = false;
-                    // 追问窗口关了：下一句是新话题。
-                    self.talk.lock().unwrap().clear();
-                    self.presence.ring(RingState::Idle);
-                }
+                // 追问窗口关了：下一句是新话题。
+                Ok(Event::Sleep) => self.talk.lock().unwrap().clear(),
                 Ok(Event::Action { from, .. }) => {
                     last_action = Some((from, std::time::Instant::now()));
                 }
-                Ok(Event::Card(c)) => {
-                    for a in &c.actions {
-                        actions.push_front((c.from.clone(), a.clone(), c.ref_.clone()));
-                    }
-                    actions.truncate(9);
-                    // 带 key 的条目：念出来也算点了。
-                    if let crate::card::CardBody::List { items: list, .. } = &c.body {
-                        for it in list.iter().filter(|i| i.key.is_some()) {
-                            items.push_front((c.from.clone(), it.primary.clone(), it.key.clone().unwrap(), c.ref_.clone()));
-                        }
-                        items.truncate(30);
-                    }
-                }
-                Ok(Event::Heard(text)) => {
-                    if muted {
-                        self.bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
-                        continue;
-                    }
-                    // 念了某张卡上的动作标签：就是按了那个按钮。
-                    let t = text.trim().trim_end_matches(['。', '！', '!', '，']);
-                    if let Some((from, a, r)) = actions.iter().find(|(_, a, _)| a.label == t) {
-                        self.presence.blink(a.label.clone());
-                        self.bus.emit(Event::Action {
-                            from: from.clone(),
-                            key: a.key.clone(),
-                            item: None,
-                            card: r.clone(),
-                        });
-                        continue;
-                    }
-                    if let Some((from, _, k, r)) = items.iter().find(|(_, p, _, _)| p == t) {
-                        self.presence.blink(t.to_string());
-                        self.bus.emit(Event::Action {
-                            from: from.clone(),
-                            key: "item".into(),
-                            item: Some(k.clone()),
-                            card: r.clone(),
-                        });
-                        continue;
-                    }
+                // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
+                Ok(Event::Request(text)) => {
                     self.presence.ring(RingState::Listening);
                     self.handle(&text, &mut rx).await;
                     // 守门人等键的时候收到了"全部停下"：接着停。
@@ -293,52 +241,15 @@ impl Mind {
                         self.presence.say("都停了。按一下键继续。");
                         continue;
                     }
-                    self.presence.ring(if awake {
+                    self.presence.ring(if self.voice.awake() {
                         RingState::Listening
                     } else {
                         RingState::Idle
                     });
                 }
-                // 没在等确认的时候按 A：按键说话。
-                Ok(Event::Button(Button::A)) => {
-                    if !muted {
-                        self.bus.emit(Event::Wake("按键".into()));
-                    }
-                }
-                // 在听的时候按 C：取消在听，回空闲。没在听：静音开关。
-                Ok(Event::Button(Button::C)) if awake && !muted => {
-                    self.bus.emit(Event::Sleep);
-                }
-                Ok(Event::Button(Button::C)) => {
-                    muted = !muted;
-                    self.presence.ring(if muted {
-                        RingState::Muted
-                    } else {
-                        RingState::Idle
-                    });
-                }
-                // 物理静音开关：硬件已经把麦克风断了，这里只是把灯和状态对上。
-                Ok(Event::Mute(on)) => {
-                    muted = on;
-                    self.presence.ring(if on {
-                        RingState::Muted
-                    } else {
-                        RingState::Idle
-                    });
-                }
-                Ok(Event::Distance(cm)) => {
-                    let now_near = cm <= self.cfg.bridge.near_cm;
-                    if now_near != near {
-                        near = now_near;
-                        self.bus.emit(Event::Near(near));
-                        if near && !muted && !awake {
-                            self.greet(&mut last_greeting);
-                        }
-                    }
-                }
                 // 外设报的事：念出来。静音了就只记着不说。订阅了的 agent 也想一想。
                 Ok(Event::Notice { source, text }) => {
-                    if muted {
+                    if self.voice.muted() {
                         eprintln!("[mind] 静音中，{source}说：{text}");
                     } else {
                         self.presence.say(text.clone());
@@ -536,29 +447,6 @@ impl Mind {
                 .filter(|s| a.allows(&s.name) || s.name.starts_with("qing."))
                 .collect(),
         }
-    }
-
-    /// 有人走近：隔了够久就打个招呼（07:00 那个场景）。不说第二遍，不烦人。
-    fn greet(&self, last: &mut Option<std::time::Instant>) {
-        if let Some(t) = last {
-            if t.elapsed() < std::time::Duration::from_secs(2 * 3600) {
-                return;
-            }
-        }
-        *last = Some(std::time::Instant::now());
-        let hour = chrono::Local::now()
-            .format("%H")
-            .to_string()
-            .parse::<u32>()
-            .unwrap_or(12);
-        let word = match hour {
-            5..=10 => "早上好",
-            11..=13 => "中午好",
-            14..=18 => "下午好",
-            _ => "晚上好",
-        };
-        self.presence
-            .say(format!("{word}，{}。", self.cfg.user.name));
     }
 
     /// “你刚才做了什么”：读账本，不问模型。

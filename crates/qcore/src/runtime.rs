@@ -24,6 +24,8 @@ pub struct Runtime {
     mind: Option<Mind>,
     /// 设备替谁做事（账本的 on_behalf_of）。
     user: String,
+    /// 语音这张脸，和大脑一起起。
+    voice: Option<(Arc<crate::voice::VoiceState>, crate::voice::VoiceCfg)>,
 }
 
 impl Runtime {
@@ -66,6 +68,8 @@ impl Runtime {
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
+        let (cfg_user_name, near_cm) = (cfg.user.name.clone(), cfg.bridge.near_cm);
+        let voice = Arc::new(crate::voice::VoiceState::default());
         let mind = Mind::new(
             cfg,
             crate::model::ModelCaller::new(model.clone()),
@@ -73,8 +77,10 @@ impl Runtime {
             crate::store::ReadOnly::new(store.clone()),
             presence.clone(),
             bus.clone(),
+            voice.clone(),
         )
         .with_agents(agents.clone());
+        let voice_cfg = crate::voice::VoiceCfg { user: cfg_user_name, near_cm };
         Ok(Runtime {
             bus,
             store,
@@ -84,6 +90,7 @@ impl Runtime {
             agents,
             mind: Some(mind),
             user,
+            voice: Some((voice, voice_cfg)),
         })
     }
 
@@ -92,6 +99,9 @@ impl Runtime {
         let mind = self.mind.take().expect("大脑已经在跑了");
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
+        if let Some((state, cfg)) = self.voice.take() {
+            tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
+        }
         tokio::spawn(mind.run())
     }
 }

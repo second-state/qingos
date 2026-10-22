@@ -206,7 +206,7 @@ qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用�
 总线上的 `Button` 不算；大脑的账本只读（`store::ReadOnly`）。角色能绑一串后端（`chat = ["main", "home"]`），调不通换下一个，绑错名字报错。
 wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
 板子上不可逆的确认现在只能走控制台网页的键（`[console] keys = true`）；dragon 定了接 Modulino Buttons，要他在场插线、刷 MCU；步骤在 hardware.md「接实体键」。
-守门人拆成单独进程等外来 agent 要来再做（拆守门人，不拆大脑）。
+守门人拆成单独进程等外来 agent 要来再做（拆守门人，不拆大脑）。agent 能往屏上放卡了（`qing.show`，ADR 0009 补记）。dragon 定了不做：页上的按钮进账本、每天打扰的总次数。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）

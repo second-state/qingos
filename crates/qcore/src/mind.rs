@@ -602,7 +602,9 @@ impl Mind {
         rx: &mut Receiver<Event>,
         background: bool,
     ) -> Result<()> {
-        let specs = self.specs_for(agent);
+        let mut specs = self.specs_for(agent);
+        // agent 发卡（ADR 0009 第 8 条）：大脑自己处理，不进登记簿，不过守门人，不记账。和说话一样是表达，不是动作。
+        specs.push(show_spec());
         // 人在追问窗口里接着说的话，带上前几轮；事件回合和点名的 agent 各说各的，不带。
         let now = std::time::Instant::now();
         let with_talk = !background && agent.is_none();
@@ -714,6 +716,23 @@ impl Mind {
 
             for call in &reply.tool_calls {
                 log.tools.push(call.name.clone());
+                if call.name == SHOW {
+                    // 放完卡还要模型说一句：没有屏的设备只听得到话。
+                    did_tools = true;
+                    all_local = false;
+                    let from = agent.map(|a| a.name.clone()).unwrap_or_else(|| self.cfg.device.name.clone());
+                    let content = match card_from_show(&call.args) {
+                        Ok(card) => {
+                            let card = card.with_from(from);
+                            // 事件引出的回合：没人在问，当推的卡按节奏放。
+                            self.bus.emit(if background { Event::Pushed(card) } else { Event::Card(card) });
+                            json!({ "tool": SHOW, "result": "放上屏了" })
+                        }
+                        Err(e) => json!({ "tool": SHOW, "error": e.to_string() }),
+                    };
+                    messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
+                    continue;
+                }
                 let risk = specs.iter().find(|s| s.name == call.name).map(|s| s.risk);
                 if risk != Some(Risk::Local) {
                     all_local = false;
@@ -932,6 +951,79 @@ fn substrings(s: &str) -> Vec<String> {
 }
 
 /// 给模型看的卡：图的数据不给（太大，模型也不看）。
+/// agent 往屏上放卡用的工具名。不是能力：不在登记簿里，app 不能叫这个名字（`qing.` 是内核的）。
+const SHOW: &str = "qing.show";
+/// 一张卡最多几条、每段字最多多长：模型写多了截掉，屏上放不下。
+const SHOW_MAX_ROWS: usize = 12;
+const SHOW_MAX_CHARS: usize = 200;
+
+fn show_spec() -> ToolSpec {
+    ToolSpec::new(
+        SHOW,
+        "在屏上放一张卡：几条（list）、键值（kv）或一段话（text）。放查到的结果，方便人看。卡上没有按钮；要做事请调能力。放完还要说一句话。",
+        json!({
+            "type": "object",
+            "properties": {
+                "kind": { "type": "string", "enum": ["list", "kv", "text"] },
+                "title": { "type": "string" },
+                "body": { "type": "string", "description": "kind = text 时的正文" },
+                "items": { "type": "array", "description": "kind = list 时的条目",
+                    "items": { "type": "object", "properties": { "text": { "type": "string" }, "note": { "type": "string" } }, "required": ["text"] } },
+                "pairs": { "type": "array", "description": "kind = kv 时的键值",
+                    "items": { "type": "object", "properties": { "k": { "type": "string" }, "v": { "type": "string" } }, "required": ["k", "v"] } }
+            },
+            "required": ["kind", "title"]
+        }),
+    )
+    .risk(Risk::Local)
+}
+
+/// 模型给的参数 → 一张固定形状的卡。没有按钮、没有声音；念的话由模型最后那句说。
+fn card_from_show(args: &serde_json::Value) -> Result<crate::card::Card> {
+    use crate::card::{Card, ListItem};
+    let cut = |v: &serde_json::Value| -> String { v.as_str().unwrap_or("").trim().chars().take(SHOW_MAX_CHARS).collect() };
+    let title = cut(&args["title"]);
+    if title.is_empty() {
+        anyhow::bail!("卡要有标题");
+    }
+    let rows = |key: &str| args[key].as_array().map(|a| a.iter().take(SHOW_MAX_ROWS).cloned().collect::<Vec<_>>()).unwrap_or_default();
+    let card = match args["kind"].as_str() {
+        Some("text") => {
+            let body = cut(&args["body"]);
+            if body.is_empty() {
+                anyhow::bail!("text 卡要有 body");
+            }
+            Card::text(body, "").with_title(title)
+        }
+        Some("list") => {
+            let items: Vec<ListItem> = rows("items")
+                .iter()
+                .filter_map(|r| {
+                    let t = cut(&r["text"]);
+                    (!t.is_empty()).then(|| {
+                        let note = cut(&r["note"]);
+                        if note.is_empty() { ListItem::new(t) } else { ListItem::new(t).secondary(note) }
+                    })
+                })
+                .collect();
+            if items.is_empty() {
+                anyhow::bail!("list 卡要有 items");
+            }
+            Card::list(title, items, "")
+        }
+        Some("kv") => {
+            let pairs: Vec<(String, String)> =
+                rows("pairs").iter().map(|r| (cut(&r["k"]), cut(&r["v"]))).filter(|(k, _)| !k.is_empty()).collect();
+            if pairs.is_empty() {
+                anyhow::bail!("kv 卡要有 pairs");
+            }
+            Card::kv(title, pairs, "")
+        }
+        _ => anyhow::bail!("kind 只能是 list、kv、text"),
+    };
+    Ok(card)
+}
+
 fn card_for_model(card: &crate::card::Card) -> serde_json::Value {
     let mut v = serde_json::to_value(card).unwrap_or(serde_json::Value::Null);
     if v.get("kind").and_then(|k| k.as_str()) == Some("image") {

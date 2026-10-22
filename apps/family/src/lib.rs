@@ -226,6 +226,12 @@ enum Sub {
 
 static SUB: Mutex<Sub> = Mutex::new(Sub::Today);
 
+/// 页上只看谁的：设计稿「今天的事情」顶上的「全部 / 爸爸 / 妈妈」。「两人」的事谁都看得到。
+static WHO: Mutex<Option<&'static str>> = Mutex::new(None);
+
+/// 筛选的三个按钮：(字, 动作的 key, 只看谁)。
+const WHO_BUTTONS: [(&str, &str, Option<&str>); 3] = [("全部", "who_all", None), ("爸爸", "who_dad", Some("爸爸")), ("妈妈", "who_mom", Some("妈妈"))];
+
 /// 「今天的事情」这一页：app 出界面树，系统画。备忘、闹钟在同一页里换，底下一个「回到今天」。
 /// 条目和念的话跟清单卡同一个来源，卡留着给版面的槽和语音用。
 fn today_page(s: &State) -> Page {
@@ -238,14 +244,33 @@ fn today_page(s: &State) -> Page {
     let CardBody::List { title, items } = &c.body else { unreachable!() };
     let now = host::local_now();
     let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][chrono::Datelike::weekday(&now).num_days_from_monday() as usize];
+    let who = *WHO.lock().unwrap();
+    let filter = Node::row(
+        WHO_BUTTONS
+            .iter()
+            .map(|(label, key, w)| {
+                let b = Node::button(label, key);
+                if *w == who { b.primary() } else { b }
+            })
+            .collect(),
+    );
     let mut col = vec![
         Node::text(title.clone().unwrap_or_default()).size(Size::Title).tone(Tone::Green).bold(),
         Node::text(format!("{}月{}日 {wd}", chrono::Datelike::month(&now), chrono::Datelike::day(&now))).size(Size::Large).bold(),
+        filter,
     ];
+    let items: Vec<&ListItem> = items
+        .iter()
+        .filter(|it| match (who, it.secondary.as_deref()) {
+            (None, _) => true,
+            (Some(w), Some(x)) => x == w || x == "两人",
+            (Some(_), None) => true,
+        })
+        .collect();
     // 按段分框：段名变了另起一框。最多六条，屏放不下更多。
     let mut group: Vec<Node> = Vec::new();
     let mut section: Option<String> = None;
-    for it in items.iter().take(6) {
+    for it in items.iter().copied().take(6) {
         if it.section != section && !group.is_empty() {
             col.push(Node::group(section.as_deref(), std::mem::take(&mut group)));
         }
@@ -888,6 +913,12 @@ fn on_event(ev: &Value) {
                 return;
             }
             let Some(id) = ev["card"].as_str() else { return };
+            if let Some((_, _, w)) = WHO_BUTTONS.iter().find(|(_, k, _)| *k == key) {
+                // 只看爸爸的、妈妈的，或者全部：同一页里换。
+                *WHO.lock().unwrap() = *w;
+                host::page(today_page(&state()));
+                return;
+            }
             if key == "notes" || key == "alarms" || key == "back" {
                 // 今天那页底下的按钮：在同一页里换成备忘（不响的）、闹钟（每天响的），或者回到今天。
                 *SUB.lock().unwrap() = match key {
@@ -1163,15 +1194,33 @@ mod tests {
         let p = last();
         assert_eq!(p.ref_, "today");
         assert!(p.lines().iter().any(|l| l == "08:00  吃药  妈妈  待提醒"), "{:?}", p.lines());
-        assert_eq!(p.buttons().iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["notes", "alarms"]);
+        assert_eq!(p.buttons().iter().map(|b| b.1.as_str()).collect::<Vec<_>>(), ["who_all", "who_dad", "who_mom", "notes", "alarms"]);
         assert!(p.spoken.contains("八点妈妈吃药"), "没屏也能念");
         on_event(&json!({ "kind": "action", "key": "notes", "card": "today" }));
         let p = last();
         assert_eq!(p.lines()[1], "我的备忘");
         assert!(p.lines().iter().any(|l| l.contains("小明来吃饭")) && !p.lines().iter().any(|l| l.contains("吃药")));
-        assert_eq!(p.buttons(), vec![("回到今天".to_string(), "back".to_string())]);
+        assert_eq!(p.buttons().last(), Some(&("回到今天".to_string(), "back".to_string())));
         on_event(&json!({ "kind": "action", "key": "back", "card": "today" }));
-        assert_eq!(last().buttons().len(), 2);
+        assert_eq!(last().buttons().len(), 5);
+    }
+
+    /// 「全部 / 爸爸 / 妈妈」：只看爸爸的，妈妈的不在；「两人」的谁都看得到；回到全部都在。
+    #[test]
+    fn today_page_filters_by_who() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        let r = |id: &str, who: &str, what: &str, at: &str| Reminder { id: id.into(), who: who.into(), what: what.into(), at: at.into(), repeat: "daily".into(), remind: true, ..Default::default() };
+        *STATE.lock().unwrap() = Some(State { reminders: vec![r("a", "妈妈", "吃药", "08:00"), r("b", "爸爸", "量血压", "09:00"), r("c", "两人", "散步", "17:00")], ..Default::default() });
+        *SUB.lock().unwrap() = Sub::Today;
+        *WHO.lock().unwrap() = None;
+        let last = || qapp::host::test::pages().pop().expect("交了页");
+        on_event(&json!({ "kind": "action", "key": "who_dad", "card": "today" }));
+        let lines = last().lines();
+        assert!(lines.iter().any(|l| l.contains("量血压")) && lines.iter().any(|l| l.contains("散步")), "{lines:?}");
+        assert!(!lines.iter().any(|l| l.contains("吃药")), "{lines:?}");
+        on_event(&json!({ "kind": "action", "key": "who_all", "card": "today" }));
+        assert!(last().lines().iter().any(|l| l.contains("吃药")));
     }
 
     #[test]

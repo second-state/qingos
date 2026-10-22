@@ -2681,6 +2681,7 @@ mod tests {
                 N::col(vec![
                     N::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
                     N::text("10月12日 星期一").size(Size::Large).bold(),
+                    N::row(vec![N::button("全部", "who_all").primary(), N::button("爸爸", "who_dad"), N::button("妈妈", "who_mom")]),
                     N::group(None, vec![N::item("08:00  晨间散步").secondary("爸爸").key("a").badge("已完成").done(), N::item("20:00  晚间用药").secondary("妈妈").key("b").badge("待提醒")]),
                     N::group(Some("明天 10月13日 星期二"), vec![N::item("08:30  医院复查").secondary("两人").key("d")]),
                     N::fill(),
@@ -2702,8 +2703,8 @@ mod tests {
             let hits = q.render(&tree.el, None);
             let took = t0.elapsed();
             let real: Vec<&Act> = hits.iter().filter_map(|h| tree.actions.iter().find(|(i, _)| *i == h.id).map(|(_, a)| a)).filter(|a| !matches!(a, Act::Nothing)).collect();
-            // 回主屏 1、三条 3、两个按钮 2。底下的版面不画：页是前台。
-            assert_eq!(real.len(), 6, "{real:?}");
+            // 回主屏 1、筛选 3、三条 3、两个按钮 2。底下的版面不画：页是前台。
+            assert_eq!(real.len(), 9, "{real:?}");
             eprintln!("[shots] 页画一帧 {took:?}");
             if let Some(dir) = &out {
                 q.save_png(&format!("{dir}/product-today-page.png")).unwrap();

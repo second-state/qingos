@@ -206,3 +206,25 @@ async fn reach_keeps_a_role_near() {
     let e = svc.complete(req()).await.unwrap_err();
     assert!(e.to_string().contains("不能出局域网"), "{e}");
 }
+
+/// app 标的私事：发去云上的替成 <私事>；本机的后端看得到原文。太短的不收。
+#[tokio::test]
+async fn private_values_do_not_leave_the_device() {
+    let msgs = vec![Message::Tool { call_id: "c".into(), content: "{\"location\":\"杭州市西湖区文三路 90 号\",\"who\":\"妈妈\"}".into() }];
+    let req = |m| ModelRequest { principal: "user:x", role: Role::Chat, messages: m, tools: &[], local_only: false };
+    let spy = Arc::new(Spy { seen: Mutex::new(vec![]) });
+    let svc = ModelService::new(&cloud_cfg(), spy.clone(), None);
+    svc.mark_private(vec!["杭州市西湖区文三路 90 号".to_string(), "妈妈".to_string()]);
+    svc.complete(req(&msgs)).await.unwrap();
+    let sent = format!("{:?}", spy.seen.lock().unwrap()[0]);
+    assert!(sent.contains("<私事>") && !sent.contains("文三路"), "{sent}");
+    assert!(sent.contains("妈妈"), "两个字的不替");
+
+    let local = Arc::new(Spy { seen: Mutex::new(vec![]) });
+    let mut cfg = cloud_cfg();
+    cfg.model.base_url = "http://localhost:11434/v1".into();
+    let svc = ModelService::new(&cfg, local.clone(), None);
+    svc.mark_private(vec!["杭州市西湖区文三路 90 号".to_string()]);
+    svc.complete(req(&msgs)).await.unwrap();
+    assert!(format!("{:?}", local.seen.lock().unwrap()[0]).contains("文三路"), "本机的看得到");
+}

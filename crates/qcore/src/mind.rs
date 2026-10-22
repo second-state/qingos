@@ -659,6 +659,12 @@ impl Mind {
                         // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
                         // 简报类能力（天气、日程）的卡钉在家上。
                         let card_json = card.as_ref().map(card_for_model);
+                        // app 标的私事（`_private`）：不给模型看这个字段，值记下，出门前替掉（卡和结果里的都替）。
+                        let mut result = result;
+                        if let Some(p) = result.as_object_mut().and_then(|m| m.remove("_private")) {
+                            let values = p.as_array().map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_string)).collect::<Vec<_>>()).unwrap_or_default();
+                            self.model.mark_private(values);
+                        }
                         if let Some(c) = card {
                             let briefing = specs.iter().any(|s| s.name == call.name && s.briefing);
                             if briefing {
@@ -768,6 +774,7 @@ impl Mind {
                 }
             }
         }
+        p.push_str("工具结果里的 <私事> 是不出设备的内容（地址、电话这类），人在屏上看得到。别猜它是什么，要提就说「在屏上」。\n");
         // 屏上开着的页：人说「第二条」「这个」，模型知道指什么。只给它看，不让它按（页上的按钮还不走能力）。
         {
             let screen = self.screen.lock().unwrap();

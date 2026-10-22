@@ -232,7 +232,9 @@ impl Capability for List {
         };
         let card = Card::list(title, items, spoken);
         Ok(Outcome::with_card(
-            json!({ "day": day, "from": first.to_string(), "to": last.to_string(), "events": events.iter().map(ev_json).collect::<Vec<_>>() }),
+            // 地点多半是地址：标成私事，发去云上的模型之前系统替掉（屏上照样看得到）。
+            json!({ "day": day, "from": first.to_string(), "to": last.to_string(), "events": events.iter().map(ev_json).collect::<Vec<_>>(),
+                    "_private": events.iter().filter_map(|e| e.location.clone()).collect::<Vec<_>>() }),
             format!("查了{day}的日程：{} 个安排", events.len()),
             Effect::None,
             card,

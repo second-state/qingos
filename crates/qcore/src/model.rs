@@ -173,7 +173,15 @@ impl ModelCaller {
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
         self.0.complete(req).await
     }
+
+    /// 能力结果里 app 标了私事的值：以后出门前都替掉。
+    pub fn mark_private(&self, values: impl IntoIterator<Item = String>) {
+        self.0.mark_private(values)
+    }
 }
+
+/// 记最近多少个私事。
+const PRIVATE_KEEP: usize = 200;
 
 /// 一次调用的账：记元数据，不记内容。
 #[derive(Debug, Clone, serde::Serialize)]
@@ -210,6 +218,8 @@ pub struct ModelService {
     agent_budgets: std::collections::BTreeMap<String, u64>,
     /// 出门前要替掉的值（设置项里标了 secret 的）。
     secrets: std::sync::RwLock<Vec<String>>,
+    /// 能力结果里 app 标了 `_private` 的值（地址、电话）：出门前替成 `<私事>`。只留最近的一些。
+    private: std::sync::RwLock<std::collections::VecDeque<String>>,
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
@@ -262,6 +272,7 @@ impl ModelService {
             budget: cfg.model.budget.tokens_per_day,
             agent_budgets,
             secrets: std::sync::RwLock::new(vec![]),
+            private: Default::default(),
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
         })
@@ -397,6 +408,19 @@ impl ModelService {
     }
 
     /// 出门前要替掉的值：设置项里 secret 的那些。设备进程开机、控制台改了设置都调一次。
+    /// app 标成私事的值（出门前检查的第二步，2026-10-22）。太短的不收（两个字的「妈妈」会把话替得没法懂）。
+    pub fn mark_private(&self, values: impl IntoIterator<Item = String>) {
+        let mut p = self.private.write().unwrap();
+        for v in values.into_iter().map(|v| v.trim().to_string()).filter(|v| v.chars().count() >= 4) {
+            if !p.contains(&v) {
+                p.push_back(v);
+            }
+        }
+        while p.len() > PRIVATE_KEEP {
+            p.pop_front();
+        }
+    }
+
     pub fn set_secrets(&self, values: Vec<String>) {
         *self.secrets.write().unwrap() = values.into_iter().filter(|v| v.len() >= 8).collect();
     }
@@ -578,13 +602,16 @@ impl ModelService {
 
     fn scrub(&self, messages: &[Message]) -> Vec<Message> {
         let secrets = self.secrets.read().unwrap();
-        if secrets.is_empty() {
+        let private = self.private.read().unwrap();
+        if secrets.is_empty() && private.is_empty() {
             return messages.to_vec();
         }
+        // 长的先换：一个私事是另一个的一部分时，不留半截。
+        let mut private: Vec<&String> = private.iter().collect();
+        private.sort_by_key(|v| std::cmp::Reverse(v.len()));
         let fix = |s: &str| {
-            secrets
-                .iter()
-                .fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"))
+            let s = secrets.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"));
+            private.iter().fold(s, |acc, v| acc.replace(v.as_str(), "<私事>"))
         };
         messages
             .iter()

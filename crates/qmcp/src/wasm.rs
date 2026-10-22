@@ -234,7 +234,14 @@ impl WasmApp {
         let engine = engine()?;
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，和这里的引擎同一个版本。
-            unsafe { Module::deserialize_file(engine, path) }.with_context(|| format!("读不了 {path}"))?
+            unsafe { Module::deserialize_file(engine, path) }.map_err(|e| {
+                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qing#3）。说清楚怎么办。
+                if format!("{e:#}").contains("incompatible") {
+                    anyhow::anyhow!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
+                } else {
+                    e.context(format!("读不了 {path}"))
+                }
+            })?
         } else {
             #[cfg(feature = "wasm-compile")]
             {
@@ -530,6 +537,23 @@ fn http(req: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 运行时换了 wasmtime 版本：旧的 .cwasm 认不了，错里要说清楚去重新打包（longzhi/qing#3）。
+    #[test]
+    fn a_cwasm_from_another_wasmtime_says_repack() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list/bin/list.cwasm");
+        let Ok(mut bytes) = std::fs::read(path) else { return }; // 没跑过 scripts/build-apps.sh
+        // 引擎段里记着编它的 wasmtime 版本（「37.0.3」这样），改掉它的主版本号。
+        let Some(i) = bytes.windows(3).position(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit()) else { panic!("找不到版本号") };
+        bytes[i] = if bytes[i] == b'1' { b'2' } else { b'1' };
+        let dir = std::env::temp_dir().join(format!("qing-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("list.cwasm");
+        std::fs::write(&stale, &bytes).unwrap();
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn only_the_host_goes_into_the_ledger() {

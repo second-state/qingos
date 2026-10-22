@@ -264,8 +264,12 @@ async fn main() -> Result<()> {
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);
-    let procs = apps.start_all(&cfg.capabilities, &cfg.agents).await?;
+    let (procs, failed) = apps.start_all(&cfg.capabilities, &cfg.agents).await;
     boot("app", true);
+    // 起不来的 app 跳过，屏上、嘴上说一声：别的照常用。
+    for (name, e) in &failed {
+        eprintln!("[app] {name} 起不来，跳过：{e:#}");
+    }
     let specs = registry.specs();
     // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
     model.set_secrets(qconsole::secret_values(&specs, &store));
@@ -454,6 +458,10 @@ async fn main() -> Result<()> {
     let _ = face;
     let render = tokio::spawn(render(bus.subscribe(), cfg.audio.enabled));
     let mind = rt.spawn();
+    // 大脑起来了再说：开机时跳过的 app。
+    for (name, _) in &failed {
+        bus.emit(Event::Notice { source: "app".into(), text: format!("{name} 起不来，先跳过。") });
+    }
 
     // 重启：总线上有人说 Reboot，就退出并带个记号（退出码 3），init 看到就重启而不是关机。
     let reboot = Arc::new(std::sync::atomic::AtomicBool::new(false));

@@ -63,15 +63,19 @@ impl Apps {
         Ok(p)
     }
 
-    /// 按配置把一批都起起来。一个起不来就整体失败（开机时该这样）。
-    pub async fn start_all(&self, specs: &[CapProcess], agents: &[AgentCfg]) -> Result<Vec<Arc<McpProcess>>> {
-        let mut out = Vec::new();
+    /// 按配置把一批都起起来。起不来的跳过，和原因一起交回去：一个 app 坏了不能让整台起不来
+    /// （运行时升级后旧的 .cwasm 认不了，整台起不来会被当成升级失败退回去，longzhi/qing#3）。
+    pub async fn start_all(&self, specs: &[CapProcess], agents: &[AgentCfg]) -> (Vec<Arc<McpProcess>>, Vec<(String, anyhow::Error)>) {
+        let (mut out, mut failed) = (Vec::new(), Vec::new());
         for spec in specs {
             // 清单里带的人格：tools 是 `<app>.*` 的归这个 app。
             let mine: Vec<AgentCfg> = agents.iter().filter(|a| a.tools.iter().any(|t| t == &format!("{}.*", spec.name) || t.starts_with(&format!("{}.", spec.name)))).cloned().collect();
-            out.push(self.start(spec, &mine).await?);
+            match self.start(spec, &mine).await {
+                Ok(p) => out.push(p),
+                Err(e) => failed.push((spec.name.clone(), e)),
+            }
         }
-        Ok(out)
+        (out, failed)
     }
 
     /// 从一个 app 目录装：读清单、起它。装完立刻能用。

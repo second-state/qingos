@@ -64,6 +64,7 @@
 |---|---|
 | 有线网卡 AX88179 / RTL8152 / CDC‑ECM | 驱动编了，没上板验 |
 | USB 声卡（麦克风 + 喇叭口） | 音频进程 qaudio 认 ALSA 第一块声卡。Media Carrier 的 3.5 mm 能用的话就不要它 |
+| M5 Atom（AtomS3R‑CAM + Atomic Voice Base），固件 qatom | 一个 USB 设备里有标准摄像头（UVC，MJPEG 640×480）和标准声卡（UAC2，麦克风、喇叭各 1 路，48 kHz）。Mac 上验过；板子上还没插，要先把 USB 口换成主机模式。见下面「2026-10-23」 |
 | U 盘 `/dev/sda` | 放 qing-data.squashfs（字体）也行 |
 
 ## 2026-10-20 上板记录
@@ -173,6 +174,17 @@
 - 往下的顺序（10-21 dragon 说先放一放）：换一副安卓的四段耳机；录音时用万用表量麦克风那一环对地的电压（应该在 1.5 V 左右）；
   设备树加常闭那一条，重出镜像看插拔有没有中断；到 Arduino 论坛问（出厂系统也录不到）。录音要先用就插 USB 声卡。
 - qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
+
+## 2026-10-23 M5 Atom 当摄像头和声卡
+
+- dragon 手上有一块 AtomS3R‑CAM（ESP32‑S3，GC0308 摄像头），下面叠 Atomic Voice Base（ES8311、NS4150B、一个模拟麦克风、一个喇叭）。
+  它不是裸模组：摄像头和声音都接在 ESP32‑S3 上，不能直接接 Media Carrier 的 CSI 或 DMIC。
+- 定了走 USB：ESP32‑S3 刷 `firmware/qatom`，变成一个标准 USB 设备，里面是一个摄像头加一块声卡。板子内核的 `USB_VIDEO_CLASS`、`SND_USB_AUDIO` 都编了，不用加驱动。
+  录音可以不走耳麦口（见上面「2026-10-21 麦克风」）。
+- Mac 上验过：Photo Booth 有画面，声音设置里麦克风有音量，喇叭响。
+- 还没做：插到板子上。UNO Q 只有一个 USB‑C，现在当 USB 串口（控制台、`/sh`）。要接扩展坞就得用主机模式的设备树（`-host.dtb`），
+  那时串口没了，日志走 `scripts/board-log.sh`。主机模式还没上板验过。
+- Atom 刷了 qatom 以后，再刷要先按住复位键 2 秒进下载模式，刷完拔插。出厂固件的备份在 dragon 的 Mac 上：`~/m5-backup/`。
 
 ## 接实体键（2026-10-22 准备好，还没做）
 

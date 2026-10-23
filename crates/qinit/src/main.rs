@@ -825,7 +825,7 @@ fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Chi
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
-    // 两条管子各一个线程：原样写到控制台，再追加到日志文件。
+    // 两条管子各一个线程：先追加到日志文件，再写到控制台（写不进去就丢，见 console_writer）。
     for pipe in [
         child
             .stdout
@@ -839,13 +839,22 @@ fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Chi
     .into_iter()
     .flatten()
     {
-        let mut out = console.try_clone()?;
-        std::thread::spawn(move || tee(pipe, &mut out));
+        let out = console_writer();
+        std::thread::spawn(move || tee(pipe, out));
     }
     Ok(child)
 }
 
-fn tee(mut from: Box<dyn std::io::Read + Send>, console: &mut File) {
+/// 运行时的话写到控制台用的：另开一份，不阻塞。控制台是串口，那头没人读（板子上是 USB 串口，
+/// 电脑没开着读）时缓冲会满；阻塞着写，这里一卡，管子满了，运行时每一句 eprintln 都卡住，定时器跟着停
+/// （2026-10-23 板子上卡了七个小时：不同步、不重连、不对时，日志文件也没写）。
+/// 另开一份是因为不阻塞是跟着打开的那一份走的，0/1/2 那份（运行时的 stdin 读串口）不能变。
+fn console_writer() -> Option<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open("/dev/console").ok()
+}
+
+fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
     use std::io::{Read, Write};
     let mut buf = [0u8; 4096];
     loop {
@@ -853,18 +862,29 @@ fn tee(mut from: Box<dyn std::io::Read + Send>, console: &mut File) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        let _ = console.write_all(&buf[..n]);
         append_log(&buf[..n]);
+        // 写多少算多少；满了（WouldBlock）这一段就不往控制台写了，日志文件里有。
+        if let Some(c) = console.as_mut() {
+            let mut rest = &buf[..n];
+            while !rest.is_empty() {
+                match c.write(rest) {
+                    Ok(0) | Err(_) => break,
+                    Ok(k) => rest = &rest[k..],
+                }
+            }
+        }
     }
 }
 
 fn append_log(bytes: &[u8]) {
     use std::io::Write;
-    // 太大了就砍一半：留后面的。
+    // 太大了就砍一半：留后面的，从一行的开头留（不切在一个字的中间）。
     if let Ok(meta) = fs::metadata(LOG_FILE) {
         if meta.len() > LOG_CAP {
             if let Ok(all) = fs::read(LOG_FILE) {
-                let keep = &all[all.len() / 2..];
+                let half = all.len() / 2;
+                let start = all[half..].iter().position(|&b| b == b'\n').map_or(half, |i| half + i + 1);
+                let keep = &all[start..];
                 let _ = fs::write(LOG_FILE, keep);
             }
         }

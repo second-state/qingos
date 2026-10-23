@@ -777,8 +777,9 @@ impl Face {
                                 };
                                 v.show(shown);
                                 v.scroll = 0;
-                                // 家占整屏时留在家：要人的卡盖在版面上画，别的直接进卡流。
-                                if v.tab == Tab::Home && !view::layout_has_content(&v) {
+                                // 有版面就留在家：要人的卡盖在版面上画。开机时版面的卡还没到也一样
+                                // （2026-10-23 板子上：开机先来一张过了点的提醒，屏切到卡流就一直停在那）。
+                                if v.tab == Tab::Home && v.layout.is_none() {
                                     v.tab = Tab::Stream;
                                 }
                             }

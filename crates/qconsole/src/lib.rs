@@ -346,10 +346,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             // n=行数（0 是全部，默认 300）；prev=1 是上次开机存在状态盘上的；format=text 给命令行看。
             let n = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(300);
             if req.query("prev").as_deref() == Some("1") {
-                let prev = std::fs::read_to_string(debug::PREV_BOOT_LOG).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
+                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
                 return Response::text(&debug::tail(&prev, n)).write(&mut sock).await;
             }
-            let runtime = debug::tail(&std::fs::read_to_string("/run/qing.log").unwrap_or_default(), n);
+            // 按字节读：日志里有半个字（截断、串口乱码）也照样看，不能整段读不出来。
+            let runtime = debug::tail(&String::from_utf8_lossy(&std::fs::read("/run/qing.log").unwrap_or_default()), n);
             let kernel = debug::tail(&debug::dmesg(), n);
             if req.query("format").as_deref() == Some("text") {
                 return Response::text(&format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")).write(&mut sock).await;

@@ -61,7 +61,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 在 git worktree 里跑 talk.sh 要先 `ln -s <主仓库>/.env .env`（.env 不跟仓库走）。
 10-06 深夜按 docs/adr/0004 和 0007 把本地识别、合成、唤醒词都从音频进程里拿掉了。sherpa 不再依赖，`image/sherpa/` 删了。
 音频进程现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
-`say` 可以带 `wav` 路径，音频进程负责放。模型服务的 `listen`、`speak` 角色还没有后端：录音现在只记一行日志，说话只出文字。
+`say` 可以带 `wav` 路径，音频进程负责放。`listen` 的后端 10-22 接上了（见下面 10-22 那段），`speak` 后来拿掉了（合成是 app 的事）。
 接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
 10-07 做了时间同步：`qnet::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
 `cargo test -p qnet -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
@@ -198,8 +198,8 @@ qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音
 **10-21 转正了**：板子开机默认进擎（`EXTRA=console=ttyGS0,115200 install.sh --default --dev`）。控制台在 USB 串口上：
 Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都走它。上板验过：`/sh`、启动分区只读、qing.local 不等、
 卡死杀掉重起、硬件看门狗、`/factory`、控制台重启（当天修了：屏上、控制台要重启时运行时卡在读串口的线程上退不出来）。
-装新版：出厂系统里装（先 `/factory` 回去），或者控制台在线升级（`scripts/ota-pack.sh`，还没在板子上试）。
-下一步：板子上验在线升级、恢复出厂（掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级的退回 10-21 修了：只写 `default qing-b*` 会一直选坏掉的 b，改成启动项带 sort-key、version，`default qing-*`（ota.rs 开头）；独立安装（分区方案要 dragon 定）。
+装新版：出厂系统里装（先 `/factory` 回去），或者控制台在线升级（`scripts/ota-pack.sh` 出包，Mac 上 `python3 -m http.server` 递出去，`/api/ota` 再 `/api/reboot`；10-21 上板验过）。
+下一步：板子上验恢复出厂（在线升级 10-21 验过：正常包、坏包三次后退回老槽都走通；掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级的退回 10-21 修了：只写 `default qing-b*` 会一直选坏掉的 b，改成启动项带 sort-key、version，`default qing-*`（ota.rs 开头）；独立安装（分区方案要 dragon 定）。
 **麦克风**（10-21）：耳麦口录不到，出厂系统也录不到，耳机检测的中断一直是 0（hardware.md「2026-10-21 麦克风」）。
 qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用录音先插 USB 声卡。
 10-21 晚**家庭时光屏三端做全**（apps/family/README.md）：服务端从 Python 换成 Rust（`apps/family/server`，axum，crate `family-server`）：
@@ -210,7 +210,7 @@ qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用�
 `apps/family/demo.sh` 现在走真服务端，全过。这台 Mac 没装 iOS 模拟器的运行时，iOS 只编过，没在模拟器里跑过。
 10-21 夜里 dragon 定：**家庭时光屏是第一个产品，照设计图像素级做**，系统做不到的一起定方案再补。设计图在设计站（要登录），
 三张原图存进 docs/research/family-display-design-2026-10-10/preview/。dragon 选的：开源近似字体、按宽缩（竖向收空白）、
-夜里照设计稿深色底自己做一版、素材从设计图切。为它做了 ADR 0011：版面多一种写法**设计稿**（`design = "layouts/x.toml"`），
+夜里照设计稿深色底自己做一版、素材从设计图切。为它做了 ADR 0014：版面多一种写法**设计稿**（`design = "layouts/x.toml"`），
 每个元素写位置、字体、颜色、效果，动态的字从常驻卡的**字段**取（`Card::with_field`，`{next.time}`）；qui 多了按坐标摆的层、
 带透明和遮罩的图、渐变框、毛玻璃、字的柔光和转角度、按角色选字体（`qui::Font`：黑、宋、楷、手写、大数字）。
 字体目录整个载入（`[screen] fonts` 默认 `/usr/share/qing/fonts`），新字体 image/get-fonts.sh 拉、image/font-subset.py 裁到常用字。
@@ -220,6 +220,15 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
 同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四屏
 （`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
+**10-22 可信路径和模型路由**（按网页「操作系统十问」第 10 问）：按键单开一条通道（`bus::Keys`），守门人只从它认确认，
+总线上的 `Button` 不算；大脑的账本只读（`store::ReadOnly`）。角色能绑一串后端（`chat = ["main", "home"]`），调不通换下一个，绑错名字报错。
+wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
+板子上不可逆的确认现在只能走控制台网页的键（`[console] keys = true`）；dragon 定了接 Modulino Buttons，要他在场插线、刷 MCU；步骤在 hardware.md「接实体键」。
+守门人拆成单独进程等外来 agent 要来再做，设计在 ADR 0012（提议）：拆出去的是守门人、账本、app 宿主、桥、模型服务，大脑和几张脸留在运行时。agent 能往屏上放卡了（`qing.show`，ADR 0009 补记）。语音这张脸从 `mind.rs` 挪到 `qcore::voice`（issue #2）：`Heard` 先到它，放行的变成 `Request` 给大脑；大脑只读 `VoiceState`（静音、在听）。dragon 定了不做：页上的按钮进账本、每天打扰的总次数。10-22 下午：agent 能读前台的页（只读，ADR 0009 补记）；家庭时光屏有了「全部 / 爸爸 / 妈妈」；按 A 开始听叮一声；装带版面的 app 时控制台问「家用它的版面」（ADR 0008 补记）；真模型跑出「这周」只查两天的毛病，日程现在认这周、下周。识别推荐硅基流动（MODEL.md）。出门前检查做了两步（dragon 10-22 定的顺序）：角色能限最远出到哪（`[model.reach]`）；app 在结果里标 `_private`，发去局域网、云上之前替成 `<私事>`（APP.md）。本机小模型找私事没做。Agent Harness（ADR 0012）等 dragon 再谈；模型服务按 ADR 0011 留在运行时。issue #3 定了：设备上不带编译器，换 wasmtime 的升级前在开发机重新打包后装的 app；开机起不来的 app 跳过并提示（APP.md）。
+10-22 晚按调研（docs/research/agent-design-2026-10-22.md，参考 OpenClaw、Hermes、Codex、Pi、Goose、Claude Code）做了**系统 agent 的精简框架**（ADR 0013，dragon 定）：
+`mind.rs` 拆成操作表（`mind/ops.rs`）、主循环（`mind/turn.rs`，一百多行）、拦截点（`mind/hooks.rs`）；提示分两块，时间、屏上的页、最近做过的事、相关记忆放进回合上下文（`Message::Context`），系统提示不变；
+提示词挪到仓库根的 `agent/`（agent 包，编进运行时，`[mind] pack` 能换）；每个回合一份全文记录（账本库旁边的 `transcripts/`）；
+记忆分常驻（上限 2,000 字）和带日期（`until`，对得上才带，过期不带）；账本每条记 agent 包和模型。放到后面的：长任务、agent 包单独下发、看记录的页面、向量检索、后台复盘。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）
@@ -236,7 +245,7 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
    8 寸触摸屏先点亮：DRM 出图、evdev 读触摸。qui 和小屏在 QEMU 里已经跑通，真屏上看字号和触摸
 2. Wi‑Fi（ath10k + iwd）。擎只跑在自己的镜像上，没有退回出厂系统这条路
 3. 配件一个一个接：声卡、灯环、距离。实体键暂时没有：不可逆档只认实体键，没有键就做不了不可逆的事。
-   没键期间 qing.toml 开 `keys`，触摸暂算实体键（10-08 定）。接上真键改回 false。桥的协议要不要改通用，接第二个配件时再定
+   没键期间 qing.toml 开 `[console] keys`，控制台网页的 A/B/C 算实体键（屏上点的不算）。接上真键改回 false。桥的协议要不要改通用，接第二个配件时再定
 4. 电源管理：先定电池板怎么接、电量从哪读，再写设计（操作系统给什么、运行时的策略、MCU 管唤醒），再实测
 5. 计时持久化（写到 app 数据目录，起来读回，过点的补发；对时之后按真实时间重算）；管理操作记账
 6. 开始记四个问题的答案
@@ -244,7 +253,7 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 
 设备离开家之前：日志持久化、key 的保护、状态盘加密。
 
-等触发再做：模型服务归哪一部分（第一个用模型的 app 或第一个外来 agent 出现时定）；外来 agent、多设备、多用户、
+等触发再做：外来 agent、多设备、多用户、
 换系统 agent、Slint、judge 角色。
 
 ## 目录速览

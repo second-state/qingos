@@ -88,6 +88,7 @@ async fn anthropic_wire_format() {
     let cfg = ModelCfg {
         backends: vec![],
         roles: Default::default(),
+        reach: Default::default(),
         budget: Default::default(),
         backend: "anthropic".into(),
         base_url: url,
@@ -104,7 +105,9 @@ async fn anthropic_wire_format() {
 
     let (path, body) = seen.lock().unwrap().clone().unwrap();
     assert_eq!(path, "/v1/messages");
-    assert_eq!(body["system"], "规矩");
+    // 系统提示是一段带缓存标记的字（ADR 0013）。
+    assert_eq!(body["system"][0]["text"], "规矩");
+    assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
     assert_eq!(body["messages"][0]["role"], "user");
     assert_eq!(body["tools"][0]["name"], "light__set");
     assert!(
@@ -128,6 +131,7 @@ async fn openai_wire_format() {
     let cfg = ModelCfg {
         backends: vec![],
         roles: Default::default(),
+        reach: Default::default(),
         budget: Default::default(),
         backend: "openai".into(),
         base_url: format!("{url}/v1"),
@@ -144,4 +148,59 @@ async fn openai_wire_format() {
     assert_eq!(path, "/v1/chat/completions");
     assert_eq!(body["messages"][0]["role"], "system");
     assert_eq!(body["tools"][0]["function"]["name"], "light__set");
+}
+
+/// 识别：multipart 发到 /audio/transcriptions，带 model 和录音，回的 text 去掉空白。
+#[tokio::test]
+async fn openai_transcription_wire_format() {
+    std::env::set_var("QING_TEST_KEY3", "k");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(None::<(String, Vec<u8>)>));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let (head_end, len) = loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                let len = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                break (i + 4, len);
+            }
+        };
+        while buf.len() < head_end + len {
+            let n = sock.read(&mut tmp).await.unwrap();
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        *seen2.lock().unwrap() = Some((head, buf[head_end..head_end + len].to_vec()));
+        let out = json!({ "text": " 把灯关了 " }).to_string();
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{out}", out.len());
+        sock.write_all(resp.as_bytes()).await.unwrap();
+        sock.shutdown().await.ok();
+    });
+    let cfg = ModelCfg {
+        backend: "openai".into(),
+        base_url: format!("http://{addr}/v1"),
+        api_key_env: "QING_TEST_KEY3".into(),
+        api_key_file: "/nonexistent".into(),
+        model: "whisper-1".into(),
+        ..Default::default()
+    };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    let dir = std::env::temp_dir().join(format!("qing-listen-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let wav = dir.join("heard.wav");
+    std::fs::write(&wav, b"RIFF....WAVEfmt ").unwrap();
+    assert_eq!(m.transcribe(&wav).await.unwrap(), "把灯关了");
+    let (head, body) = seen.lock().unwrap().take().unwrap();
+    assert!(head.starts_with("POST /v1/audio/transcriptions"), "{head}");
+    assert!(head.to_ascii_lowercase().contains("multipart/form-data; boundary="));
+    let body = String::from_utf8_lossy(&body);
+    assert!(body.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"), "{body}");
+    assert!(body.contains("filename=\"heard.wav\"") && body.contains("RIFF....WAVEfmt "));
+    let _ = std::fs::remove_dir_all(&dir);
 }

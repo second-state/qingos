@@ -103,6 +103,22 @@ fn day_offset(day: &str) -> i64 {
     }
 }
 
+/// 查哪几天。一天的：今天、明天、后天、昨天；几天的：这周（今天到周日）、下周（下周一到周日）。
+/// 认不出的词报错：原来一律当今天，模型问「这周」拿回今天的，还当成一周说（2026-10-22 真模型抓到的）。
+fn days_of(word: &str, today: NaiveDate) -> Result<Vec<NaiveDate>> {
+    let to_sunday = 6 - today.weekday().num_days_from_monday() as i64;
+    let span = |from: i64, to: i64| (from..=to).map(|d| today + chrono::Duration::days(d)).collect::<Vec<_>>();
+    Ok(match word.trim() {
+        "" | "今天" => span(0, 0),
+        "明天" => span(1, 1),
+        "后天" => span(2, 2),
+        "昨天" => span(-1, -1),
+        "这周" | "本周" | "这个星期" => span(0, to_sunday),
+        "下周" | "下个星期" => span(to_sunday + 1, to_sunday + 7),
+        w => bail!("day 只认今天、明天、后天、昨天、这周、下周，不认「{w}」"),
+    })
+}
+
 fn on_day(events: &[ics::Event], date: NaiveDate) -> Vec<ics::Event> {
     events.iter().filter(|e| e.start.date_naive() == date).cloned().collect()
 }
@@ -145,8 +161,12 @@ fn spoken_list(day: &str, events: &[ics::Event]) -> String {
         .iter()
         .map(|e| if e.all_day { format!("全天{}", e.summary) } else { format!("{}{}", spoken_clock(&e.start), e.summary) })
         .collect();
-    let n = if events.len() == 2 { "两".to_string() } else { spoken::cn_num(events.len() as u64) };
-    format!("{day}{n}个安排：{}。", parts.join("，"))
+    format!("{day}{}个安排：{}。", count(events.len()), parts.join("，"))
+}
+
+/// 几个：二念成「两」。
+fn count(n: usize) -> String {
+    if n == 2 { "两".to_string() } else { spoken::cn_num(n as u64) }
 }
 
 // ---- 今天有什么安排 ----
@@ -160,7 +180,7 @@ impl Capability for List {
             "联网查日程",
             json!({
                 "type": "object",
-                "properties": { "day": { "type": "string", "description": "今天 / 明天 / 后天，不写就是今天" } }
+                "properties": { "day": { "type": "string", "description": "今天 / 明天 / 后天 / 这周 / 下周，不写就是今天" } }
             }),
         )
         .risk(Risk::Remote)
@@ -168,6 +188,8 @@ impl Capability for List {
         .intent_with("今天 有什么 安排", json!({ "day": "今天" }))
         .intent_with("明天 有什么 安排", json!({ "day": "明天" }))
         .intent_with("后天 有什么 安排", json!({ "day": "后天" }))
+        .intent_with("这周 有什么 安排", json!({ "day": "这周" }))
+        .intent_with("下周 有什么 安排", json!({ "day": "下周" }))
         .intent_with("今天 的 日程", json!({ "day": "今天" }))
         .intent_with("明天 的 日程", json!({ "day": "明天" }))
         .intent_with("日程", json!({ "day": "今天" }))
@@ -178,13 +200,41 @@ impl Capability for List {
 
     fn call(&self, args: Value) -> Result<Outcome> {
         let day = args["day"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("今天").to_string();
-        let date = (host::local_now() + chrono::Duration::days(day_offset(&day))).date_naive();
-        let events = on_day(&refresh(false)?, date);
-        let items: Vec<ListItem> = events.iter().map(item).collect();
-        let title = format!("{day} {}月{}日", date.month(), date.day());
-        let card = Card::list(title, items, spoken_list(&day, &events));
+        let dates = days_of(&day, host::local_now().date_naive())?;
+        let all = refresh(false)?;
+        let (first, last) = (dates[0], dates[dates.len() - 1]);
+        let (events, items, title, spoken) = if dates.len() == 1 {
+            let events = on_day(&all, first);
+            let items: Vec<ListItem> = events.iter().map(item).collect();
+            let spoken = spoken_list(&day, &events);
+            (events, items, format!("{day} {}月{}日", first.month(), first.day()), spoken)
+        } else {
+            // 几天的：按天分段，段名是「周三 10月22日」；念的时候每条带星期几。
+            let wd = |d: NaiveDate| ["周一", "周二", "周三", "周四", "周五", "周六", "周日"][d.weekday().num_days_from_monday() as usize];
+            let mut events = Vec::new();
+            let mut items = Vec::new();
+            for d in &dates {
+                for e in on_day(&all, *d) {
+                    items.push(item(&e).section(format!("{} {}月{}日", wd(*d), d.month(), d.day())));
+                    events.push(e);
+                }
+            }
+            let spoken = if events.is_empty() {
+                format!("{day}没有安排。")
+            } else {
+                let parts: Vec<String> = events
+                    .iter()
+                    .map(|e| format!("{}{}{}", wd(e.start.date_naive()), if e.all_day { "全天".to_string() } else { spoken_clock(&e.start) }, e.summary))
+                    .collect();
+                format!("{day}{}个安排：{}。", count(events.len()), parts.join("，"))
+            };
+            (events, items, format!("{day} {}月{}日到{}月{}日", first.month(), first.day(), last.month(), last.day()), spoken)
+        };
+        let card = Card::list(title, items, spoken);
         Ok(Outcome::with_card(
-            json!({ "day": day, "date": date.to_string(), "events": events.iter().map(ev_json).collect::<Vec<_>>() }),
+            // 地点多半是地址：标成私事，发去云上的模型之前系统替掉（屏上照样看得到）。
+            json!({ "day": day, "from": first.to_string(), "to": last.to_string(), "events": events.iter().map(ev_json).collect::<Vec<_>>(),
+                    "_private": events.iter().filter_map(|e| e.location.clone()).collect::<Vec<_>>() }),
             format!("查了{day}的日程：{} 个安排", events.len()),
             Effect::None,
             card,
@@ -458,6 +508,19 @@ mod tests {
         let now = local().with_ymd_and_hms(2026, 10, 6, 17, 0, 0).unwrap();
         assert_eq!(find(&events, "周例会", now).unwrap().summary, "MomentAI周例会");
         assert_eq!(find(&events, "开会", now).unwrap().summary, "早会");
+    }
+
+    /// 2026-10-22 是周四：这周是周四到周日，下周是下周一到周日；认不出的词不当今天。
+    #[test]
+    fn days_of_a_week() {
+        let thu = NaiveDate::from_ymd_opt(2026, 10, 22).unwrap();
+        let d = |m, day| NaiveDate::from_ymd_opt(2026, m, day).unwrap();
+        assert_eq!(days_of("今天", thu).unwrap(), [thu]);
+        assert_eq!(days_of("这周", thu).unwrap(), [d(10, 22), d(10, 23), d(10, 24), d(10, 25)]);
+        let next = days_of("下周", thu).unwrap();
+        assert_eq!((next[0], next[6], next.len()), (d(10, 26), d(11, 1), 7));
+        assert!(days_of("月底", thu).is_err());
+        assert_eq!(count(2), "两");
     }
 
     #[test]

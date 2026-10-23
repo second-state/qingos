@@ -3,10 +3,13 @@
 //! 记忆是系统的，不是 app 的：每条带来源（谁说的）和范围（谁能看）。人说的记在共享里；
 //! 装的 agent 自己推出来的记在它自己的命名空间里，别的 agent 看不到。守门人把主体放进参数（`_by`），
 //! 这里按它定来源和范围。本地可逆：记了能撤（撤销 = 忘掉）。
+//!
+//! 两种（docs/adr/0013）：常驻的每次都进系统提示，有字数上限；带 `until` 的是带日期的，
+//! 不常驻，回合里和人说的话对得上才带上，过了那天就不再给 agent 看。忘掉和过期都不删，只标记。
 
 use crate::capability::{Capability, Effect, Outcome};
 use crate::card::Card;
-use crate::store::Store;
+use crate::store::{Remembered, Store, RESIDENT_MAX_CHARS};
 use crate::types::{Risk, ToolSpec};
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -35,7 +38,10 @@ impl Capability for Remember {
             "记住一件事",
             json!({
                 "type": "object",
-                "properties": { "statement": { "type": "string", "description": "要记住的话，一句：我家在杭州、小明不吃辣" } },
+                "properties": {
+                    "statement": { "type": "string", "description": "要记住的话，一句：我家在杭州、小明不吃辣" },
+                    "until": { "type": "string", "description": "会过期的事写到哪天为止，YYYY-MM-DD：这周出差写到周日。长期的不写" }
+                },
                 "required": ["statement"]
             }),
         )
@@ -51,10 +57,31 @@ impl Capability for Remember {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| anyhow!("记什么"))?;
         let by = args["_by"].as_str().unwrap_or("user:?");
+        let origin = args["_origin"].as_str().unwrap_or("");
         let scope = scope_of(by, &self.device_agent);
-        self.store.remember(st, by, &scope)?;
+        let until = match args["until"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            None => None,
+            Some(u) => {
+                let day = chrono::NaiveDate::parse_from_str(u.get(..10).unwrap_or(u), "%Y-%m-%d")
+                    .map_err(|_| anyhow!("until 要写成 YYYY-MM-DD：{u}"))?;
+                if day < chrono::Local::now().date_naive() {
+                    return Err(anyhow!("until 已经过了：{u}"));
+                }
+                Some(day.format("%Y-%m-%d").to_string())
+            }
+        };
+        match self.store.remember(st, by, &scope, until.as_deref(), origin)? {
+            Remembered::New => {}
+            // 不算做了一件事：没有新的一行，也没什么可撤。
+            Remembered::Already => return Err(anyhow!("已经记着了：{st}")),
+            Remembered::Full { used } => {
+                return Err(anyhow!(
+                    "常驻记忆满了（{used} / {RESIDENT_MAX_CHARS} 字）。先用 qing.forget 删掉或合并旧的，再记"
+                ))
+            }
+        }
         Ok(Outcome::with_card(
-            json!({ "statement": st, "source": by, "scope": scope }),
+            json!({ "statement": st, "source": by, "scope": scope, "until": until }),
             format!("记住了：{st}"),
             Effect::Reversible,
             Card::text(format!("记住了：{st}"), "记住了。").with_from("qing"),
@@ -154,5 +181,21 @@ mod tests {
             .unwrap();
         assert_eq!(o.result["forgot"], 1);
         assert!(store.facts_for("agent:qing").unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn until_makes_it_dated_and_bad_dates_are_refused() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let r = Remember { store: store.clone(), device_agent: "qing".into() };
+        let o = r
+            .call(json!({ "statement": "这周去上海出差", "until": "2999-01-01", "_by": "user:dragon", "_origin": "person" }))
+            .await
+            .unwrap();
+        assert_eq!(o.result["until"], "2999-01-01");
+        assert!(store.facts_for("agent:qing").unwrap().is_empty(), "带日期的不常驻");
+        assert_eq!(store.dated_for("agent:qing", "出差", 5).unwrap()[0].origin, "person");
+        assert!(r.call(json!({ "statement": "昨天的事", "until": "2000-01-01", "_by": "user:dragon" })).await.is_err());
+        assert!(r.call(json!({ "statement": "乱写", "until": "下周", "_by": "user:dragon" })).await.is_err());
+        assert!(r.call(json!({ "statement": "这周去上海出差", "until": "2999-01-01", "_by": "agent:qing" })).await.is_err(), "已经记着了");
     }
 }

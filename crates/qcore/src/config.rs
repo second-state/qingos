@@ -18,6 +18,8 @@ pub struct Config {
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
     pub rhythm: RhythmCfg,
+    /// 系统 agent 的循环（docs/adr/0013）。
+    pub mind: MindCfg,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
@@ -428,8 +430,31 @@ pub struct ModelCfg {
     /// 更多后端（docs/MODEL.md）：上面那个叫 `main`，这些各有名字。
     pub backends: Vec<BackendCfg>,
     /// 角色 → 后端名：chat / judge / vision / embed。没写的都是 main。
-    pub roles: std::collections::BTreeMap<String, String>,
+    /// 可以写一串：`chat = ["main", "home"]`，前一个调不通换下一个。
+    pub roles: std::collections::BTreeMap<String, Chain>,
+    /// 角色的话最远能出到哪：local（不出本机）/ lan（不出家里）/ cloud。没写的是 cloud。
+    /// 出门前检查的第一步（2026-10-22）：比如 `judge = "lan"`，小判断只给家里那台。
+    pub reach: std::collections::BTreeMap<String, String>,
     pub budget: BudgetCfg,
+}
+
+/// 一个角色用的后端，按顺序试。配置里写一个名字或者一串都行。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chain(pub Vec<String>);
+
+impl<'de> Deserialize<'de> for Chain {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum OneOrMany {
+            One(String),
+            Many(Vec<String>),
+        }
+        Ok(Chain(match OneOrMany::deserialize(d)? {
+            OneOrMany::One(s) => vec![s],
+            OneOrMany::Many(v) => v,
+        }))
+    }
 }
 
 /// 一个额外的模型后端。
@@ -465,6 +490,7 @@ impl BackendCfg {
             model: pick(&self.model, &main.model),
             backends: vec![],
             roles: Default::default(),
+            reach: Default::default(),
             budget: main.budget.clone(),
         }
     }
@@ -518,8 +544,25 @@ impl Default for ModelCfg {
             model: "gpt-4o-mini".into(),
             backends: vec![],
             roles: Default::default(),
+            reach: Default::default(),
             budget: BudgetCfg::default(),
         }
+    }
+}
+
+/// 系统 agent 的循环。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct MindCfg {
+    /// agent 包的目录（`agent.toml` + `prompts/`）。空着用编进运行时的那份。
+    pub pack: String,
+    /// 一个回合最多问模型几次。
+    pub max_steps: usize,
+}
+
+impl Default for MindCfg {
+    fn default() -> Self {
+        MindCfg { pack: String::new(), max_steps: 4 }
     }
 }
 

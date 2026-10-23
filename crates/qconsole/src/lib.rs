@@ -36,6 +36,8 @@ pub struct ProcInfo {
 pub struct Deps {
     pub cfg: Config,
     pub bus: Bus,
+    /// 控制台的 A、B、C 算实体键时才有（qing.toml 的 `[console] keys`）。
+    pub keys: Option<qcore::KeyPad>,
     pub store: Arc<Store>,
     pub model: Arc<ModelService>,
     /// app 以外的进程（音频）。app 从 `apps` 问。
@@ -402,12 +404,12 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/key") => {
-            if !inner.deps.cfg.console.keys {
+            let Some(keys) = &inner.deps.keys else {
                 return Response::json(json!({"ok":false,"error":"这台设备只认实体键"}))
                     .status(403)
                     .write(&mut sock)
                     .await;
-            }
+            };
             let body: Value = req.json().unwrap_or(Value::Null);
             let b = match body["which"].as_str() {
                 Some("A") => Button::A,
@@ -420,7 +422,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                         .await
                 }
             };
-            inner.deps.bus.emit(Event::Button(b));
+            keys.press(b);
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("POST", "/api/event") => {
@@ -473,8 +475,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 qcore::apps::stage_tgz(&qcore::apps::AppDirs::default(), &bytes)
             }
             .await;
+            // 家现在是不是通用家：装带版面的 app 时，「家用它的版面」默认勾不勾（ADR 0008 补记）。
+            let home_generic = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &qcore::apps::AppDirs::default()).is_none();
             let r = match r {
-                Ok(s) => json!({"ok":true,"stage":s.id,"app":s.app}),
+                Ok(s) => json!({"ok":true,"stage":s.id,"app":s.app,"home_generic":home_generic}),
                 Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
             };
             Response::json(r).write(&mut sock).await
@@ -487,10 +491,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 qcore::apps::discard(&dirs, stage);
                 json!({"ok":true})
             } else {
+                // 装之前在用的家：不用它的版面时把这个定住。
+                let before = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &dirs);
                 match qcore::apps::commit(&dirs, stage) {
                     // 装完立刻起：能力和人格当场登记，不用重启。
                     Ok(a) => match inner.deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
                         Ok(_) => {
+                            if let Some(first) = a.layouts.first() {
+                                let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
+                                if let Err(e) = qcore::layout::Layout::after_install(&inner.deps.store, &a.name, first, use_it, before.as_ref()) {
+                                    eprintln!("[console] 存版面：{e:#}");
+                                }
+                            }
                             inner.deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
                             json!({"ok":true,"app":a})
                         }

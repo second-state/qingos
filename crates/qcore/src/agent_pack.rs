@@ -1,0 +1,176 @@
+//! agent 包（docs/adr/0013）：系统 agent 的提示词和参数，放在代码外面。
+//!
+//! 仓库根目录的 `agent/` 编进运行时，是自带的那份。配置 `[mind] pack` 指一个目录时读那个目录；
+//! 读不了、缺文件、宿主不认，就退回自带的，并在日志里说一句。账本每条动作记包的版本和散列。
+
+use anyhow::{bail, Context, Result};
+use std::collections::BTreeMap;
+use std::path::Path;
+
+/// 这个运行时提供的宿主接口版本。包的 `host` 比它新，就是给更新的运行时写的，不认。
+pub const HOST_API: &str = "2026-10-22";
+
+/// 包里必须有的提示词。
+const PROMPTS: &[&str] = &["system", "persona", "rules", "briefing", "memory", "context", "event", "show"];
+
+const BUILTIN_TOML: &str = include_str!("../../../agent/agent.toml");
+const BUILTIN: &[(&str, &str)] = &[
+    ("system", include_str!("../../../agent/prompts/system.md")),
+    ("persona", include_str!("../../../agent/prompts/persona.md")),
+    ("rules", include_str!("../../../agent/prompts/rules.md")),
+    ("briefing", include_str!("../../../agent/prompts/briefing.md")),
+    ("memory", include_str!("../../../agent/prompts/memory.md")),
+    ("context", include_str!("../../../agent/prompts/context.md")),
+    ("event", include_str!("../../../agent/prompts/event.md")),
+    ("show", include_str!("../../../agent/prompts/show.md")),
+];
+
+#[derive(Debug, Clone)]
+pub struct AgentPack {
+    pub name: String,
+    pub version: String,
+    pub host: String,
+    /// 全部内容的散列（FNV-1a，十六进制）：同一个版本号改过内容也看得出来。
+    pub hash: String,
+    prompts: BTreeMap<String, String>,
+}
+
+#[derive(serde::Deserialize)]
+struct Manifest {
+    name: String,
+    version: String,
+    host: String,
+}
+
+impl AgentPack {
+    /// 自带的那份。
+    pub fn builtin() -> Self {
+        let files = BUILTIN.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        Self::from_parts(BUILTIN_TOML, files).expect("自带的 agent 包坏了")
+    }
+
+    /// 读一个目录：`agent.toml` 加 `prompts/<名字>.md`。
+    pub fn load(dir: &Path) -> Result<Self> {
+        let toml = std::fs::read_to_string(dir.join("agent.toml")).with_context(|| format!("读 {}/agent.toml", dir.display()))?;
+        let mut files = BTreeMap::new();
+        for name in PROMPTS {
+            let p = dir.join("prompts").join(format!("{name}.md"));
+            let text = std::fs::read_to_string(&p).with_context(|| format!("读 {}", p.display()))?;
+            files.insert(name.to_string(), text);
+        }
+        Self::from_parts(&toml, files)
+    }
+
+    /// 配置指了目录就读它，不行就退回自带的。
+    pub fn pick(dir: &str) -> Self {
+        if dir.is_empty() {
+            return Self::builtin();
+        }
+        match Self::load(Path::new(dir)) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[agent] {dir} 用不了（{e:#}），用自带的包");
+                Self::builtin()
+            }
+        }
+    }
+
+    fn from_parts(toml: &str, prompts: BTreeMap<String, String>) -> Result<Self> {
+        let m: Manifest = toml::from_str(toml).context("agent.toml")?;
+        // 日期串按字面比：2026-10-22 < 2026-11-01。
+        if m.host.as_str() > HOST_API {
+            bail!("包要宿主接口 {}，这个运行时只有 {HOST_API}", m.host);
+        }
+        for name in PROMPTS {
+            if !prompts.contains_key(*name) {
+                bail!("包里少了 prompts/{name}.md");
+            }
+        }
+        let mut h = Fnv::default();
+        h.write(toml.as_bytes());
+        for (k, v) in &prompts {
+            h.write(k.as_bytes());
+            h.write(v.as_bytes());
+        }
+        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), prompts })
+    }
+
+    /// 账本和全文记录里写的那一串：`qing@2026.10.22#1a2b3c4d`。
+    pub fn stamp(&self) -> String {
+        format!("{}@{}#{}", self.name, self.version, &self.hash[..8])
+    }
+
+    /// 一段提示词，`{名字}` 换成给的值。末尾的换行去掉，拼的人自己加。
+    pub fn text(&self, name: &str, vars: &[(&str, &str)]) -> String {
+        let mut t = self.prompts.get(name).map(|s| s.trim_end().to_string()).unwrap_or_default();
+        for (k, v) in vars {
+            t = t.replace(&format!("{{{k}}}"), v);
+        }
+        t
+    }
+}
+
+/// FNV-1a 64 位：认内容用，不防人改（防人改靠签名，以后单独下发时做）。
+struct Fnv(u64);
+
+impl Default for Fnv {
+    fn default() -> Self {
+        Fnv(0xcbf29ce484222325)
+    }
+}
+
+impl Fnv {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 ^= *b as u64;
+            self.0 = self.0.wrapping_mul(0x100000001b3);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builtin_has_every_prompt() {
+        let p = AgentPack::builtin();
+        assert_eq!(p.name, "qing");
+        for name in PROMPTS {
+            assert!(!p.text(name, &[]).is_empty(), "{name}");
+        }
+        assert!(p.text("system", &[("device", "擎"), ("user", "dragon")]).contains("使用者是 dragon"));
+    }
+
+    fn write_pack(dir: &Path, host: &str, skip: Option<&str>) {
+        std::fs::create_dir_all(dir.join("prompts")).unwrap();
+        std::fs::write(dir.join("agent.toml"), format!("name = \"qing\"\nversion = \"9\"\nhost = \"{host}\"\n")).unwrap();
+        for (k, v) in BUILTIN {
+            if Some(*k) != skip {
+                std::fs::write(dir.join("prompts").join(format!("{k}.md")), v.replace("规矩", "新规矩")).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_dir_pack_is_read_and_changes_the_hash() {
+        let dir = std::env::temp_dir().join(format!("qing-pack-{}", std::process::id()));
+        write_pack(&dir, HOST_API, None);
+        let p = AgentPack::pick(dir.to_str().unwrap());
+        assert_eq!(p.version, "9");
+        assert!(p.text("rules", &[]).starts_with("新规矩"));
+        assert_ne!(p.hash, AgentPack::builtin().hash);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_bad_pack_falls_back_to_builtin() {
+        let dir = std::env::temp_dir().join(format!("qing-pack-bad-{}", std::process::id()));
+        write_pack(&dir, "2099-01-01", None);
+        assert_eq!(AgentPack::pick(dir.to_str().unwrap()).version, AgentPack::builtin().version);
+        std::fs::remove_dir_all(&dir).ok();
+        write_pack(&dir, HOST_API, Some("rules"));
+        assert_eq!(AgentPack::pick(dir.to_str().unwrap()).version, AgentPack::builtin().version);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+}

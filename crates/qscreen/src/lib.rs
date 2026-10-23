@@ -475,7 +475,8 @@ pub(crate) struct Hits {
 
 impl Face {
     /// 打开屏，开始跟着总线画。
-    pub fn start(opts: Options, bus: Bus) -> Result<Face> {
+    /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
+    pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或颜色不对的只打一行，不换。
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;
@@ -520,6 +521,7 @@ impl Face {
             let view = view.clone();
             let hits = hits.clone();
             let bus2 = bus.clone();
+            let touch = touch.clone();
             let store = store.clone();
             std::thread::Builder::new()
                 .name("qing-gesture".into())
@@ -578,8 +580,12 @@ impl Face {
                                 };
                                 if let Some((id, act)) = act {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
-                                    let st = store.lock().unwrap().clone();
-                                    view::act(&mut v, act, &bus2, st.as_deref());
+                                    if let view::Act::Key(b) = act {
+                                        touch.press(b);
+                                    } else {
+                                        let st = store.lock().unwrap().clone();
+                                        view::act(&mut v, act, &bus2, st.as_deref());
+                                    }
                                 }
                             }
                             Gesture::LongPress(_, _) => {

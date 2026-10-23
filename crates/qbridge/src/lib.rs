@@ -27,7 +27,7 @@ pub mod serial;
 
 use anyhow::{Context, Result};
 use proto::{FromMcu, ToMcu};
-use qcore::{Bus, Event, RingState};
+use qcore::{Bus, Event, KeyPad, RingState};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast::error::RecvError;
@@ -39,8 +39,8 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    /// 在一对异步读写流上起桥。
-    pub fn start<R, W>(name: impl Into<String>, reader: R, writer: W, bus: Bus) -> Arc<Self>
+    /// 在一对异步读写流上起桥。`keys`：MCU 上的键是实体键，按下走按键通道。
+    pub fn start<R, W>(name: impl Into<String>, reader: R, writer: W, bus: Bus, keys: KeyPad) -> Arc<Self>
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -90,7 +90,7 @@ impl Bridge {
                         }
                         Some(FromMcu::Button { which, action }) => {
                             match action {
-                                proto::ButtonAction::Down => bus.emit(Event::Button(which)),
+                                proto::ButtonAction::Down => keys.press(which),
                                 // C 长按：全部停下（安全兜底）。
                                 proto::ButtonAction::Hold if which == qcore::Button::C => {
                                     bus.emit(Event::Halt)
@@ -136,7 +136,7 @@ impl Bridge {
     }
 
     /// 打开到 MCU 的线：真机是串口；路径是个 unix socket 就连 socket（开发机上接模拟 MCU）。
-    pub fn open(path: &str, baud: u32, bus: Bus) -> Result<Arc<Self>> {
+    pub fn open(path: &str, baud: u32, bus: Bus, keys: KeyPad) -> Result<Arc<Self>> {
         let is_socket = std::fs::metadata(path)
             .map(|m| {
                 use std::os::unix::fs::FileTypeExt;
@@ -149,9 +149,9 @@ impl Bridge {
             s.set_nonblocking(true)?;
             let s = tokio::net::UnixStream::from_std(s)?;
             let (r, w) = s.into_split();
-            return Ok(Self::start(path, r, w, bus));
+            return Ok(Self::start(path, r, w, bus, keys));
         }
         let (r, w) = serial::open(path, baud).with_context(|| format!("打不开串口 {path}"))?;
-        Ok(Self::start(path, r, w, bus))
+        Ok(Self::start(path, r, w, bus, keys))
     }
 }

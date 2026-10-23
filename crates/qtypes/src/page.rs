@@ -81,6 +81,13 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "is_false")]
         primary: bool,
     },
+    /// 一组切换钮：几个里选一个，`on` 是选着的那个的 key。比按钮小，没有箭头（「全部 / 爸爸 / 妈妈」）。
+    /// 点了 app 收到 `action`，key 是那一个的 key；换哪个选着由 app 交新的页。
+    Choice {
+        items: Vec<ChoiceItem>,
+        #[serde(default)]
+        on: String,
+    },
     /// 清单里的一条。开头是「08:30」这样的钟点会单独画一列。带 key 的能点：app 收到 key = item。
     Item {
         primary: String,
@@ -99,20 +106,13 @@ pub enum Node {
         title: Option<String>,
         items: Vec<Node>,
     },
-    /// 几个里选一个（只看谁的、按什么排）：一排胶囊，选中的那个凸出来，不带「去别处」的箭头。
-    /// 点了 app 收到 `action`，key 是那一项的 key。
-    Choice {
-        options: Vec<Opt>,
-        /// 现在选的那项的 key。
-        selected: String,
-    },
     /// 占住剩下的地方：后面的东西推到底（竖着）或推到右边（横着）。
     Fill,
 }
 
-/// `Choice` 的一项。
+/// 切换钮里的一个。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Opt {
+pub struct ChoiceItem {
     pub label: String,
     pub key: String,
 }
@@ -173,6 +173,11 @@ impl Node {
         Node::Button { label: label.into(), key: key.into(), primary: false }
     }
 
+    /// 一组切换钮：`(字, key)`，`on` 是选着的 key。
+    pub fn choice(items: &[(&str, &str)], on: &str) -> Self {
+        Node::Choice { items: items.iter().map(|(l, k)| ChoiceItem { label: l.to_string(), key: k.to_string() }).collect(), on: on.into() }
+    }
+
     pub fn item(primary: impl Into<String>) -> Self {
         Node::Item { primary: primary.into(), secondary: None, badge: None, done: false, key: None }
     }
@@ -183,11 +188,6 @@ impl Node {
 
     pub fn fill() -> Self {
         Node::Fill
-    }
-
-    /// 几选一：(名字, key)，`selected` 是选中那项的 key。
-    pub fn choice(options: &[(&str, &str)], selected: &str) -> Self {
-        Node::Choice { options: options.iter().map(|(l, k)| Opt { label: l.to_string(), key: k.to_string() }).collect(), selected: selected.into() }
     }
 
     /// 行和列：东西之间空多少。
@@ -272,7 +272,9 @@ impl Node {
                 out.push(s);
             }
             Node::Button { label, .. } => out.push(format!("[{label}]")),
-            Node::Choice { options, selected } => out.push(options.iter().map(|o| if o.key == *selected { format!("({})", o.label) } else { o.label.clone() }).collect::<Vec<_>>().join(" ")),
+            Node::Choice { items, on } => {
+                out.push(items.iter().map(|c| if c.key == *on { format!("[{}]", c.label) } else { c.label.clone() }).collect::<Vec<_>>().join(" / "))
+            }
             Node::Fill => {}
         }
     }
@@ -281,7 +283,7 @@ impl Node {
         match self {
             Node::Col { items, .. } | Node::Row { items, .. } | Node::Group { items, .. } => items.iter().for_each(|n| n.buttons(out)),
             Node::Button { label, key, .. } => out.push((label.clone(), key.clone())),
-            Node::Choice { options, .. } => out.extend(options.iter().map(|o| (o.label.clone(), o.key.clone()))),
+            Node::Choice { items, .. } => out.extend(items.iter().map(|c| (c.label.clone(), c.key.clone()))),
             _ => {}
         }
     }

@@ -40,6 +40,10 @@ impl Model for OpenAiModel {
         format!("openai:{}", self.model)
     }
 
+    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
+        self.transcribe_wav(wav).await
+    }
+
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
         let mut body = json!({
             "model": self.model,
@@ -98,6 +102,8 @@ impl Model for OpenAiModel {
         let usage = super::Usage {
             input: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
             output: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+            // OpenAI 自己按前缀缓存，不用标记；读了多少在这里。
+            cached: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
         };
         Ok(ModelReply {
             text,
@@ -107,10 +113,34 @@ impl Model for OpenAiModel {
     }
 }
 
+impl OpenAiModel {
+    /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model。reqwest 没开 multipart，自己拼。
+    async fn transcribe_wav(&self, wav: &std::path::Path) -> Result<String> {
+        let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
+        let boundary = format!("qing{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        let mut body = Vec::with_capacity(audio.len() + 512);
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n", self.model).as_bytes());
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"heard.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
+        body.extend_from_slice(&audio);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let resp = self
+            .client
+            .post(format!("{}/audio/transcriptions", self.base_url))
+            .bearer_auth(&self.api_key)
+            .header("Content-Type", format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .context("连不上识别后端")?;
+        let resp: Value = super::read_json(resp).await?;
+        resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")
+    }
+}
+
 fn to_wire(m: &Message) -> Value {
     match m {
         Message::System(s) => json!({ "role": "system", "content": s }),
-        Message::User(s) => json!({ "role": "user", "content": s }),
+        Message::Context(s) | Message::User(s) => json!({ "role": "user", "content": s }),
         Message::Assistant { text, tool_calls } => {
             let mut v = json!({ "role": "assistant", "content": text });
             if !tool_calls.is_empty() {

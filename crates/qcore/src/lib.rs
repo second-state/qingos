@@ -12,6 +12,7 @@
 //!
 //! 它们之间只靠 [`Bus`] 上的 [`Event`] 说话。
 
+pub mod agent_pack;
 pub mod apps;
 pub mod bus;
 pub mod capability;
@@ -33,12 +34,14 @@ pub mod model;
 pub mod presence;
 pub mod runtime;
 pub mod store;
+pub mod transcript;
+pub mod voice;
 /// 纯数据类型：定义在 qtypes 里，这里原样导出。
 pub mod types {
     pub use qtypes::types::*;
 }
 
-pub use bus::{Bus, Event};
+pub use bus::{Bus, Event, KeyPad, Keys};
 pub use capability::{Capability, Effect, Outcome, Registry};
 pub use card::{Card, CardBody, ListItem};
 pub use config::{AgentCfg, BridgeCfg, CapProcess, Config, ConsoleCfg, ScreenCfg, AudioCfg};

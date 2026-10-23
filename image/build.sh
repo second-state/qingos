@@ -55,7 +55,7 @@ cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"
-  # 设计稿和它用的图（docs/adr/0011）：清单里写着文件名，少了 app 起不来。切素材的脚本、样板照片不带。
+  # 设计稿和它用的图（docs/adr/0014）：清单里写着文件名，少了 app 起不来。切素材的脚本、样板照片不带。
   for sub in layouts assets; do
     [ -d "apps/$a/$sub" ] || continue
     mkdir -p "$ROOT/apps/$a/$sub"

@@ -187,7 +187,14 @@ fn main() -> Result<()> {
                         hush.store(true, Ordering::Relaxed);
                     }
                 }
-                Some("wake") => ear.wake(),
+                Some("wake") => {
+                    // 叮一声：人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
+                    if let Speaker::Alsa { tx, hush, .. } = &speaker {
+                        hush.store(false, Ordering::Relaxed);
+                        let _ = tx.send((listen_tone(), SAMPLE_RATE));
+                    }
+                    ear.wake();
+                }
                 Some("done") => {
                     for ev in ear.done() {
                         emit(event_json(ev, &out_dir, &mut recorded));
@@ -358,6 +365,18 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
 
 /// 开音箱，起播放线程：收到一段话就放，`hush` 为真立刻停。板载声卡开机后十几秒才出来（adsp 起来以后），所以在播放线程里等它：两秒试一次，最多 90 秒。
 /// 开好以后先设混音器（板子的通路），再一直灌静音，有话就放。等的时候来的话排着队。
+/// 开始听的提示音：880 Hz 一声，0.12 秒，头尾各 15 毫秒渐入渐出（不然喇叭会「啪」一下）。
+fn listen_tone() -> Vec<f32> {
+    let n = (SAMPLE_RATE as f32 * 0.12) as usize;
+    let fade = (SAMPLE_RATE as f32 * 0.015) as usize;
+    (0..n)
+        .map(|i| {
+            let edge = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+            0.3 * edge * (2.0 * std::f32::consts::PI * 880.0 * i as f32 / SAMPLE_RATE as f32).sin()
+        })
+        .collect()
+}
+
 fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
     let hush = Arc::new(AtomicBool::new(false));
@@ -462,5 +481,18 @@ fn set_mixer(card: u32, mixer: &[String]) {
         if let Err(e) = r {
             emit(json!({ "event": "error", "what": format!("混音器：{e:#}") }));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// 提示音：短、有声、头尾是零（不「啪」）。
+    #[test]
+    fn listen_tone_is_short_and_soft_at_the_edges() {
+        let t = super::listen_tone();
+        assert_eq!(t.len(), 1920);
+        assert!(t[0].abs() < 1e-3 && t[t.len() - 1].abs() < 0.02);
+        let peak = t.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!(peak > 0.25 && peak <= 0.3, "{peak}");
     }
 }

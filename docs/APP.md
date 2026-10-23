@@ -68,7 +68,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 # 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。apps/family/app.toml 有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
-# 要照设计图像素级摆（docs/adr/0011），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
+# 要照设计图像素级摆（docs/adr/0014），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
 #   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
 #   [[item]] 一个元素：at = [x, y, 宽, 高]（1280 × 800 的设计单位），内容三选一：
 #     text = "{next.time}"（字；{ref.字段} 从槽里那张常驻卡取，{sys.clock} / date / date-full / weekday / ymd / md 是系统的）
@@ -182,6 +182,9 @@ app 不自己存配置文件，不自己做设置页。
 - `from` 不用写，系统盖上你的名字（`Card::text` 这些构造函数也不要它）。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
 - `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
+- `result._private`（可选）：一串不该出设备的值，比如地址、电话：`"_private": ["杭州市西湖区文三路 90 号"]`。
+  系统不把这个字段给模型；这些值发去局域网、云上的模型之前替成 `<私事>`（结果、卡里的都替），本机的模型看得到原文。
+  屏上的卡照样画原文。少于四个字的不收：「妈妈」这种词替掉了话就没法懂。日程 app 把会议地点标成私事。
 
 ### 简报
 
@@ -221,7 +224,7 @@ let tree = Node::col(vec![
 host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`item`（清单的一条）、`group`（一个框）、`choice`（几选一，比如只看谁的：一排胶囊，点了收到那项的 key）、`fill`（把后面的推到底）。
+- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
 - 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
 - 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
 - 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。
@@ -336,7 +339,10 @@ qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清�
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 
-`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。
+`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。2026-10-22 定了就这样（longzhi/qing#3 的第二条路）：
+设备上不带编译器；换了 wasmtime 版本的升级，出包前在开发机上把后装的 app 也重新编、重新打包，升级后再装一次。
+没重装的 app 开机时起不来：运行时跳过它，屏上说一声「某某起不来」，别的照常用（不会因为它让整台起不来、把升级退回去）。
+错里写着要重新打包。包里一直留着 `.wasm`，以后要换成设备上编，格式不用改。
 
 人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），
 人点「装上」才装。装完立刻起：能力和人格当场登记，不用重启。卸也是立刻停。出厂的卸不掉。屏上的「设置 → app」能看、能卸。

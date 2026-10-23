@@ -5,7 +5,7 @@
 //! `--script 文件` 按脚本回放，用来演示和测试。
 
 use anyhow::{Context, Result};
-use qcore::{Bus, Button, Config, Event, RingState, Runtime, Store};
+use qcore::{Bus, Button, Config, Event, KeyPad, Keys, RingState, Runtime, Store};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -145,6 +145,8 @@ async fn main() -> Result<()> {
     }
 
     let bus = Bus::new();
+    // 按键的通道：守门人只从这里认确认。实体键（桥、串口）拿 physical，屏拿 touch，大脑什么都不拿。
+    let keys = Keys::new(&bus);
     // 小屏先开：开机画面。有屏的设备才编进去、配置里又打开了，才有。
     #[cfg(feature = "screen")]
     let face = if cfg.screen.enabled {
@@ -158,7 +160,7 @@ async fn main() -> Result<()> {
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
         };
-        match qscreen::Face::start(opts, bus.clone()) {
+        match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),
             Err(e) => {
                 println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
@@ -257,13 +259,17 @@ async fn main() -> Result<()> {
     }
     let registry = qcore::Registry::new();
     let model = qcore::model::from_config(&cfg.model)?;
-    let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), store.clone())?;
+    let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), &keys, store.clone())?;
     let model = rt.model.clone();
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);
-    let procs = apps.start_all(&cfg.capabilities, &cfg.agents).await?;
+    let (procs, failed) = apps.start_all(&cfg.capabilities, &cfg.agents).await;
     boot("app", true);
+    // 起不来的 app 跳过，屏上、嘴上说一声：别的照常用。
+    for (name, e) in &failed {
+        eprintln!("[app] {name} 起不来，跳过：{e:#}");
+    }
     let specs = registry.specs();
     // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
     model.set_secrets(qconsole::secret_values(&specs, &store));
@@ -283,7 +289,7 @@ async fn main() -> Result<()> {
 
     // 桥：串口那头的 MCU 管灯环、按键、静音开关、距离。没配就只有终端上的 /a /b /c。
     let bridge = match &cfg.bridge.serial {
-        Some(path) => match qbridge::Bridge::open(path, cfg.bridge.baud, bus.clone()) {
+        Some(path) => match qbridge::Bridge::open(path, cfg.bridge.baud, bus.clone(), keys.physical()) {
             Ok(b) => Some(b),
             Err(e) => {
                 println!("{DIM}桥起不来：{e}（没有实体键）{RESET}");
@@ -308,6 +314,8 @@ async fn main() -> Result<()> {
         match qconsole::Console::start(qconsole::Deps {
             cfg: cfg.clone(),
             bus: bus.clone(),
+            // 控制台的 A、B、C 算实体键：只有 qing.toml 显式开了才给它发按键的那头。
+            keys: cfg.console.keys.then(|| keys.physical()),
             store: store.clone(),
             model: model.clone(),
             procs: infos,
@@ -471,6 +479,10 @@ async fn main() -> Result<()> {
     let _ = face;
     let render = tokio::spawn(render(bus.subscribe(), cfg.audio.enabled));
     let mind = rt.spawn();
+    // 大脑起来了再说：开机时跳过的 app。
+    for (name, _) in &failed {
+        bus.emit(Event::Notice { source: "app".into(), text: format!("{name} 起不来，先跳过。") });
+    }
 
     // 重启：总线上有人说 Reboot，就退出并带个记号（退出码 3），init 看到就重启而不是关机。
     let reboot = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -500,9 +512,9 @@ async fn main() -> Result<()> {
         while !matches!(quit_rx.recv().await, Ok(Event::Quit) | Err(RecvError::Closed)) {}
     };
     match &args.script {
-        Some(path) => run_script(path, &bus, &store, &user).await?,
+        Some(path) => run_script(path, &bus, &keys.physical(), &store, &user).await?,
         None => tokio::select! {
-            _ = run_stdin(bus.clone(), store.clone(), user.clone()) => {}
+            _ = run_stdin(bus.clone(), keys.physical(), store.clone(), user.clone()) => {}
             _ = quit => {}
         },
     }
@@ -704,20 +716,22 @@ fn set_dev_mode(on: bool, store: &Store, user: &str) -> Result<()> {
         summary: format!("{what}开发者模式（重启后生效）"),
         effect: qcore::Effect::None,
         undo_of: None,
+        agent: None,
+        model: None,
     })?;
     Ok(())
 }
 
-/// 一行输入。返回 false 表示退出。
-fn handle_line(line: &str, bus: &Bus, store: &Store, user: &str) -> bool {
+/// 一行输入。返回 false 表示退出。串口和终端要插着线、坐在跟前，所以 /a /b /c 算实体键。
+fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) -> bool {
     let line = line.trim();
     match line {
         "" => {}
-        "/a" => bus.emit(Event::Button(Button::A)),
+        "/a" => keys.press(Button::A),
         "/halt" => bus.emit(Event::Halt),
         "/resume" => bus.emit(Event::Resume),
-        "/b" => bus.emit(Event::Button(Button::B)),
-        "/c" => bus.emit(Event::Button(Button::C)),
+        "/b" => keys.press(Button::B),
+        "/c" => keys.press(Button::C),
         "/ledger" => print_ledger(store),
         // 试音：一秒 440 Hz，走和卡带声音一样的路（Sound 再 Say），听喇叭响不响。
         "/beep" => {
@@ -744,6 +758,8 @@ fn handle_line(line: &str, bus: &Bus, store: &Store, user: &str) -> bool {
                     summary,
                     effect: qcore::Effect::None,
                     undo_of: None,
+                    agent: None,
+                    model: None,
                 });
             };
             ledger("串口上进了 shell".into());
@@ -816,7 +832,7 @@ fn handle_line(line: &str, bus: &Bus, store: &Store, user: &str) -> bool {
     true
 }
 
-async fn run_stdin(bus: Bus, store: Arc<Store>, user: String) {
+async fn run_stdin(bus: Bus, keys: KeyPad, store: Arc<Store>, user: String) {
     tokio::task::spawn_blocking(move || {
         println!("{DIM}它在等你说话：打一句回车，比如“早上好”“刚才做了什么”。{RESET}");
         // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
@@ -834,7 +850,7 @@ async fn run_stdin(bus: Bus, store: Arc<Store>, user: String) {
                 }
             }
             let line = String::from_utf8_lossy(&buf).replace('\u{FFFD}', "");
-            if !handle_line(&line, &bus, &store, &user) {
+            if !handle_line(&line, &bus, &keys, &store, &user) {
                 return;
             }
         }
@@ -845,7 +861,7 @@ async fn run_stdin(bus: Bus, store: Arc<Store>, user: String) {
     .ok();
 }
 
-async fn run_script(path: &PathBuf, bus: &Bus, store: &Store, user: &str) -> Result<()> {
+async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("读不到脚本 {}", path.display()))?;
     for line in text.lines() {
@@ -858,7 +874,7 @@ async fn run_script(path: &PathBuf, bus: &Bus, store: &Store, user: &str) -> Res
         if !line.is_empty() && !line.starts_with('#') {
             println!("{BOLD}你> {line}{RESET}");
         }
-        if !handle_line(line, bus, store, user) {
+        if !handle_line(line, bus, keys, store, user) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -1066,7 +1082,19 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 // 卡：标题一行，内容一行一条，角上标谁发的。问话卡的话已经由 Ask 念过了，这里只画选项。
                 let title = c.title().map(|t| format!(" {t}")).unwrap_or_default();
                 println!("  {DIM}┌ [{}]{title}{RESET}", c.from);
-                for l in c.lines() {
+                // 清单里段名变了（「明天」「周五 10月23日」）先打一行段名，和屏上分框一样。
+                let sections: Vec<Option<String>> = match &c.body {
+                    qcore::CardBody::List { items, .. } => items.iter().map(|i| i.section.clone()).collect(),
+                    _ => vec![],
+                };
+                let mut last: Option<String> = None;
+                for (i, l) in c.lines().into_iter().enumerate() {
+                    if let Some(Some(s)) = sections.get(i) {
+                        if last.as_ref() != Some(s) {
+                            println!("  {DIM}│ ── {s}{RESET}");
+                        }
+                    }
+                    last = sections.get(i).cloned().flatten();
                     println!("  {DIM}│ {l}{RESET}");
                 }
                 if !c.actions.is_empty() {

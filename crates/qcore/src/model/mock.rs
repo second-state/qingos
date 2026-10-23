@@ -3,7 +3,7 @@
 //!
 //! 它模仿真模型会做的三件事：
 //! - 对意图：本地能力优先（和核心的本地闭环一个顺序），然后其它能力。
-//! - 指代：参数里出现"上次""刚才""那家"这类词，就去系统提示里"最近做过"的那几行找同一个能力上次的参数。
+//! - 指代：参数里出现"上次""刚才""那家"这类词，就去回合上下文里"最近做过"的那几行找同一个能力上次的参数。
 //! - 打招呼：调所有声明了 `briefing` 的能力，把它们的 spoken 念出来。
 
 use super::{Message, Model, ModelReply};
@@ -18,6 +18,14 @@ pub struct MockModel;
 impl Model for MockModel {
     fn name(&self) -> String {
         "mock".into()
+    }
+
+    /// 录音旁边有同名的 .txt 就当识别结果：测试和验收用。
+    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
+        let txt = wav.with_extension("txt");
+        std::fs::read_to_string(&txt)
+            .map(|t| t.trim().to_string())
+            .map_err(|e| anyhow::anyhow!("假模型识别要 {}：{e}", txt.display()))
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
@@ -52,13 +60,16 @@ impl Model for MockModel {
                 _ => None,
             })
             .unwrap_or("");
-        let system = messages
+        // 系统提示和回合上下文都算：「最近做过」在回合上下文里。
+        let system: String = messages
             .iter()
-            .find_map(|m| match m {
-                Message::System(s) => Some(s.as_str()),
+            .filter_map(|m| match m {
+                Message::System(s) | Message::Context(s) => Some(s.as_str()),
                 _ => None,
             })
-            .unwrap_or("");
+            .collect::<Vec<_>>()
+            .join("\n");
+        let system = system.as_str();
 
         // 系统事件让 agent 想一想：假模型不主动做事。
         if text.starts_with("事件：") {
@@ -126,7 +137,7 @@ fn is_greeting(t: &str) -> bool {
     .any(|g| t.starts_with(g))
 }
 
-/// "上次那家"：从系统提示的"最近做过"里找同一个能力上次的参数，替掉带指代的那些。
+/// "上次那家"：从回合上下文的"最近做过"里找同一个能力上次的参数，替掉带指代的那些。
 fn resolve_references(call: &mut ToolCall, system: &str) {
     let Value::Object(args) = &mut call.args else {
         return;

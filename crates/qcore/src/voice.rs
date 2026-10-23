@@ -1,0 +1,218 @@
+//! 语音这张脸（issue #2）：按 A 开始听、追问窗口、按 C 打断或静音、静音开关、有人走近打招呼、
+//! 念出卡上的按钮名等于按了它。它和小屏、控制台一样是一张脸，不是大脑。
+//!
+//! 大脑只收这张脸放行的话（`Request`），出文字和卡。听到的话（`Heard`，来自识别、打字、控制台）先到这里：
+//! 静音了不放行；念的是卡上的按钮名就直接发动作；别的交给大脑。
+//! 大脑要知道的两件事（静音了没有、人是不是正在说话）在 [`VoiceState`] 里，只读。
+
+use crate::bus::{Bus, Event};
+use crate::presence::Presence;
+use crate::types::{Button, RingState};
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast::error::RecvError;
+
+/// 这张脸的状态，大脑只读：推的卡人说话时攒着、静音时只画不念。
+#[derive(Default)]
+pub struct VoiceState {
+    muted: AtomicBool,
+    awake: AtomicBool,
+}
+
+impl VoiceState {
+    pub fn muted(&self) -> bool {
+        self.muted.load(Ordering::Relaxed)
+    }
+
+    /// 在追问窗口里：人刚说完，可能还要接着说。
+    pub fn awake(&self) -> bool {
+        self.awake.load(Ordering::Relaxed)
+    }
+}
+
+/// 打招呼要的：叫人什么、多近算走近。
+pub struct VoiceCfg {
+    pub user: String,
+    pub near_cm: u32,
+}
+
+pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: VoiceCfg) {
+    let mut rx = bus.subscribe();
+    // 守门人在问：A、C 是给它的（走按键通道），这里不当成开口、静音。
+    let mut asking = false;
+    // 全部停下：按键是「继续」，大脑管。
+    let mut halted = false;
+    let mut near = false;
+    let mut last_greeting: Option<Instant> = None;
+    // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
+    let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();
+    // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
+    let mut items: VecDeque<(String, String, String, Option<String>)> = VecDeque::new();
+    let set_muted = |on: bool| {
+        state.muted.store(on, Ordering::Relaxed);
+        presence.ring(if on { RingState::Muted } else { RingState::Idle });
+    };
+    loop {
+        match rx.recv().await {
+            Ok(Event::Ring(r)) => asking = r == RingState::NeedsYou,
+            Ok(Event::Halt) => halted = true,
+            Ok(Event::Resume) => halted = false,
+            Ok(Event::Wake(_)) => {
+                if state.muted() {
+                    continue;
+                }
+                state.awake.store(true, Ordering::Relaxed);
+                // 人开口了，嘴上的话停掉。
+                bus.emit(Event::Hush);
+                presence.ring(RingState::Listening);
+            }
+            Ok(Event::Sleep) => {
+                state.awake.store(false, Ordering::Relaxed);
+                presence.ring(RingState::Idle);
+            }
+            // 没在问、没停着的时候按 A：按键说话。
+            Ok(Event::Button(Button::A)) if !asking && !halted => {
+                if !state.muted() {
+                    bus.emit(Event::Wake("按键".into()));
+                }
+            }
+            // 在听的时候按 C：取消在听。没在听：静音开关。
+            Ok(Event::Button(Button::C)) if !asking && !halted => {
+                if state.awake() && !state.muted() {
+                    bus.emit(Event::Sleep);
+                } else {
+                    set_muted(!state.muted());
+                }
+            }
+            // 物理静音开关：硬件已经把麦克风断了，这里只是把灯和状态对上。
+            Ok(Event::Mute(on)) => set_muted(on),
+            Ok(Event::Distance(cm)) => {
+                let now_near = cm <= cfg.near_cm;
+                if now_near != near {
+                    near = now_near;
+                    bus.emit(Event::Near(near));
+                    if near && !state.muted() && !state.awake() {
+                        greet(&presence, &cfg.user, &mut last_greeting);
+                    }
+                }
+            }
+            Ok(Event::Card(c)) => {
+                for a in &c.actions {
+                    actions.push_front((c.from.clone(), a.clone(), c.ref_.clone()));
+                }
+                actions.truncate(9);
+                if let crate::card::CardBody::List { items: list, .. } = &c.body {
+                    for it in list.iter().filter(|i| i.key.is_some()) {
+                        items.push_front((c.from.clone(), it.primary.clone(), it.key.clone().unwrap(), c.ref_.clone()));
+                    }
+                    items.truncate(30);
+                }
+            }
+            Ok(Event::Heard(text)) => {
+                if state.muted() {
+                    bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
+                    continue;
+                }
+                // 念了某张卡上的动作标签：就是按了那个按钮。
+                let t = text.trim().trim_end_matches(['。', '！', '!', '，']);
+                if let Some((from, a, r)) = actions.iter().find(|(_, a, _)| a.label == t) {
+                    presence.blink(a.label.clone());
+                    bus.emit(Event::Action { from: from.clone(), key: a.key.clone(), item: None, card: r.clone() });
+                    continue;
+                }
+                if let Some((from, _, k, r)) = items.iter().find(|(_, p, _, _)| p == t) {
+                    presence.blink(t.to_string());
+                    bus.emit(Event::Action { from: from.clone(), key: "item".into(), item: Some(k.clone()), card: r.clone() });
+                    continue;
+                }
+                bus.emit(Event::Request(text));
+            }
+            Ok(Event::Quit) | Err(RecvError::Closed) => return,
+            _ => {}
+        }
+    }
+}
+
+/// 有人走近：隔了够久就打个招呼（07:00 那个场景）。不说第二遍，不烦人。
+fn greet(presence: &Presence, user: &str, last: &mut Option<Instant>) {
+    if last.is_some_and(|t| t.elapsed() < Duration::from_secs(2 * 3600)) {
+        return;
+    }
+    *last = Some(Instant::now());
+    let hour = chrono::Local::now().format("%H").to_string().parse::<u32>().unwrap_or(12);
+    let word = match hour {
+        5..=10 => "早上好",
+        11..=13 => "中午好",
+        14..=18 => "下午好",
+        _ => "晚上好",
+    };
+    presence.say(format!("{word}，{user}。"));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn face() -> (Bus, Arc<VoiceState>, tokio::sync::broadcast::Receiver<Event>) {
+        let bus = Bus::new();
+        let state = Arc::new(VoiceState::default());
+        let rx = bus.subscribe();
+        tokio::spawn(run(bus.clone(), Presence::new(bus.clone()), state.clone(), VoiceCfg { user: "dragon".into(), near_cm: 80 }));
+        tokio::task::yield_now().await;
+        (bus, state, rx)
+    }
+
+    /// 等到第一个满足条件的事件；一秒没等到就是 None。
+    async fn next(rx: &mut tokio::sync::broadcast::Receiver<Event>, f: impl Fn(&Event) -> bool) -> Option<Event> {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if let Ok(e) = rx.recv().await {
+                    if f(&e) {
+                        return e;
+                    }
+                }
+            }
+        })
+        .await
+        .ok()
+    }
+
+    #[tokio::test]
+    async fn heard_goes_to_the_brain_unless_muted() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::Heard("明天天气".into()));
+        assert!(matches!(next(&mut rx, |e| matches!(e, Event::Request(_))).await, Some(Event::Request(t)) if t == "明天天气"));
+        bus.emit(Event::Button(Button::C));
+        assert!(next(&mut rx, |e| matches!(e, Event::Ring(RingState::Muted))).await.is_some());
+        assert!(state.muted());
+        bus.emit(Event::Heard("关灯".into()));
+        assert!(next(&mut rx, |e| matches!(e, Event::Notice { .. })).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn saying_a_button_label_presses_it() {
+        let (bus, _, mut rx) = face().await;
+        bus.emit(Event::Card(crate::card::Card::text("该吃药了", "该吃药了。").with_from("family").with_actions(&[("later", "再提醒我")])));
+        bus.emit(Event::Heard("再提醒我。".into()));
+        match next(&mut rx, |e| matches!(e, Event::Action { .. } | Event::Request(_))).await {
+            Some(Event::Action { from, key, .. }) => assert_eq!((from.as_str(), key.as_str()), ("family", "later")),
+            e => panic!("该是动作：{e:?}"),
+        }
+    }
+
+    /// 守门人在问的时候，A 是确认，不是开口。
+    #[tokio::test]
+    async fn a_while_asked_is_not_wake() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::Ring(RingState::NeedsYou));
+        bus.emit(Event::Button(Button::A));
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_none());
+        bus.emit(Event::Ring(RingState::Idle));
+        bus.emit(Event::Button(Button::A));
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_some());
+        assert!(next(&mut rx, |e| matches!(e, Event::Ring(RingState::Listening))).await.is_some());
+        assert!(state.awake());
+    }
+}

@@ -262,6 +262,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     v.retire_front();
                     v.said.clear();
                 }
+                bus.emit(Event::Foreground(Some((app.clone(), ref_.clone()))));
                 v.fore = Some((app, ref_));
                 return;
             }
@@ -279,7 +280,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::Nothing => {}
-        Act::Home => v.fore = None,
+        Act::Home => {
+            if v.fore.take().is_some() {
+                bus.emit(Event::Foreground(None));
+            }
+        }
         Act::Listen => {
             if v.muted {
                 v.flash = Some(("静音中，没有听。".into(), Instant::now() + std::time::Duration::from_secs(4)));
@@ -360,7 +365,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
             v.layout = r.and_then(|r| r.resolve(&qcore::apps::AppDirs::default()));
         }
-        Act::Key(b) => bus.emit(Event::Touch(b)),
+        // 问话卡的键不走这里：手势线程直接交给按键通道（lib.rs）。
+        Act::Key(_) => {}
         Act::Action { from, key, item, card } => {
             // 页上的按钮：页留着，app 会交新的页或者推卡。
             let on_page = v.fore.as_ref().map(|(a, r)| *a == from && Some(r) == card.as_ref()).unwrap_or(false);
@@ -612,7 +618,14 @@ impl PageData {
         if let Ok(f) = s.facts_all() {
             d.facts = f
                 .into_iter()
-                .map(|f| (f.id, f.statement, f.source, f.ts.get(5..10).unwrap_or("").to_string()))
+                // 带日期的记忆在日期那一栏写到哪天为止。
+                .map(|f| {
+                    let when = match &f.valid_until {
+                        Some(u) => format!("到 {}", u.get(5..10).unwrap_or(u)),
+                        None => f.ts.get(5..10).unwrap_or("").to_string(),
+                    };
+                    (f.id, f.statement, f.source, when)
+                })
                 .collect();
         }
         d
@@ -897,6 +910,19 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
             let inner = El::row(vec![El::text(label.clone(), TextStyle::new(FS_CARD_H, color).bold().leading(1.0)), El::Space(14.0, 0.0), El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color }]).w(Len::Fit).cross(Cross::Center);
             El::boxed(surface, RADIUS, inner).pad(Edges::xy(24.0, 26.0)).w(Len::Fill(1.0)).main(Main::Center).id(id)
         }
+        N::Choice { items, on } => {
+            // 胶囊形的小钮，选着的那个是强调色；不撑满，靠左排。
+            let pills = items
+                .iter()
+                .map(|c| {
+                    let id = act(b, &c.key, None);
+                    let sel = c.key == *on;
+                    let (surface, color) = if sel { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
+                    El::boxed(surface, 999.0, El::text(c.label.clone(), TextStyle::new(FS_BODY, color).bold().leading(1.0).nowrap())).pad(Edges::xy(30.0, 14.0)).id(id)
+                })
+                .collect();
+            El::row(pills).gap(14.0).cross(Cross::Center).w(Len::Fit)
+        }
         N::Item { primary, secondary, badge, done, key } => {
             let id = key.as_deref().map(|k| act(b, "item", Some(k)));
             El::boxed(Surface::Tint(card()), RADIUS, list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id)).pad(Edges::all(6.0)).w(Len::Fill(1.0))
@@ -921,24 +947,6 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
                 Some(t) => El::col(vec![El::text(t.clone(), TextStyle::new(FS_BODY, ink2()).bold().leading(1.0).lines(1)), frame]).gap(10.0),
                 None => frame,
             }
-        }
-        N::Choice { options, selected } => {
-            // 一排胶囊，都能点所以都凸起；选中的带强调色。几选一不是去别处，不画箭头。
-            let pills = options
-                .iter()
-                .map(|o| {
-                    let id = act(b, &o.key, None);
-                    let on = o.key == *selected;
-                    let (surface, color) = if on { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
-                    El::boxed(surface, RADIUS, El::text(o.label.clone(), TextStyle::new(FS_BODY, color).bold().leading(1.0)))
-                        // 设计稿：能点的至少 64 高。
-                        .pad(Edges::xy(40.0, 22.0))
-                        .w(Len::Fit)
-                        .main(Main::Center)
-                        .id(id)
-                })
-                .collect();
-            El::row(pills).gap(12.0).w(Len::Fill(1.0))
         }
         N::Fill if in_row => El::fill(),
         N::Fill => El::vfill(),
@@ -3128,7 +3136,7 @@ mod tests {
             vq.near_until = None;
             let tree = build(&vq, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 3, true);
             let hits = q.render(&tree.el, None);
-            // 设计稿（ADR 0011）：三种都是三个大按钮（今天的事情、联系家人、问 AI）；农历优先的时间线卡也能点，开今天的事情。
+            // 设计稿（ADR 0014）：三种都是三个大按钮（今天的事情、联系家人、问 AI）；农历优先的时间线卡也能点，开今天的事情。
             assert_eq!(hits.len(), [3, 3, 4][i], "{name}");
             if let Some(dir) = &out {
                 std::fs::create_dir_all(dir).unwrap();

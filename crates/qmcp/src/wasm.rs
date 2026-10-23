@@ -44,6 +44,24 @@ struct Host {
     waited: u64,
 }
 
+impl Host {
+    /// 告诉运行时：这个 app 要联网了，连哪里。运行时记账（ADR 0006 补记）。
+    fn said_net(&self, req: &Value) {
+        self.bus.emit(Event::AppNet {
+            app: self.name.clone(),
+            method: req["method"].as_str().unwrap_or("GET").to_uppercase(),
+            host: host_of(req["url"].as_str().unwrap_or("")),
+        });
+    }
+}
+
+/// 地址里的主机名（带端口），不要路径和参数：账本只记连了哪里，不记问了什么。
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.rsplit_once('@').map(|(_, h)| h).unwrap_or(authority).to_string()
+}
+
 /// 重建实例要的全部：模块、导入函数、Host 的参数。
 struct Blueprint {
     module: Module,
@@ -216,7 +234,14 @@ impl WasmApp {
         let engine = engine()?;
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，和这里的引擎同一个版本。
-            unsafe { Module::deserialize_file(engine, path) }.with_context(|| format!("读不了 {path}"))?
+            unsafe { Module::deserialize_file(engine, path) }.map_err(|e| {
+                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qing#3）。说清楚怎么办。
+                if format!("{e:#}").contains("incompatible") {
+                    anyhow::anyhow!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
+                } else {
+                    e.context(format!("读不了 {path}"))
+                }
+            })?
         } else {
             #[cfg(feature = "wasm-compile")]
             {
@@ -333,7 +358,12 @@ impl WasmApp {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
             let t = std::time::Instant::now();
-            let reply = if !c.data().network { json!({ "error": "清单里没要网络" }) } else { http(&req) };
+            let reply = if !c.data().network {
+                json!({ "error": "清单里没要网络" })
+            } else {
+                c.data().said_net(&req);
+                http(&req)
+            };
             // 等网络的时间不算 app 的：记下来，到点时 epoch 回调补给它。超时只管 app 自己算的那部分（死循环）。
             c.data_mut().waited += t.elapsed().as_secs() + 1;
             let v = serde_json::to_vec(&reply).unwrap_or_default();
@@ -350,6 +380,7 @@ impl WasmApp {
             let Some(tx) = &h.http else { return 0 };
             let id = h.next_http.fetch_add(1, Ordering::Relaxed) + 1;
             let tag = req["tag"].as_str().unwrap_or("").to_string();
+            h.said_net(&req);
             if tx.send((id, tag, req)).is_err() {
                 return 0;
             }
@@ -506,6 +537,30 @@ fn http(req: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 运行时换了 wasmtime 版本：旧的 .cwasm 认不了，错里要说清楚去重新打包（longzhi/qing#3）。
+    #[test]
+    fn a_cwasm_from_another_wasmtime_says_repack() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list/bin/list.cwasm");
+        let Ok(mut bytes) = std::fs::read(path) else { return }; // 没跑过 scripts/build-apps.sh
+        // 引擎段里记着编它的 wasmtime 版本（「37.0.3」这样），改掉它的主版本号。
+        let Some(i) = bytes.windows(3).position(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit()) else { panic!("找不到版本号") };
+        bytes[i] = if bytes[i] == b'1' { b'2' } else { b'1' };
+        let dir = std::env::temp_dir().join(format!("qing-stale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stale = dir.join("list.cwasm");
+        std::fs::write(&stale, &bytes).unwrap();
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_host_goes_into_the_ledger() {
+        assert_eq!(host_of("https://u:p@api.example.com:8443/v1/x?k=secret#f"), "api.example.com:8443");
+        assert_eq!(host_of("http://192.168.1.5/plan.json"), "192.168.1.5");
+        assert_eq!(host_of("nonsense"), "nonsense");
+    }
 
     #[test]
     fn declared_settings_are_read_from_tools_list() {

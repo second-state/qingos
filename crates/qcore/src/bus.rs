@@ -25,6 +25,13 @@ pub enum Event {
     Wake(String),
     /// 听到了一句话（已经是文字）：打字、控制台，或者音频进程的录音识别之后。
     Heard(String),
+    /// 交给大脑的一句话：语音这张脸放行的 `Heard`（没静音、不是念卡上的按钮名）。
+    Request(String),
+    /// 音频进程录下一句话（WAV 路径、几秒）。运行时送去识别，认出来再发 `Heard`。
+    Recorded {
+        wav: String,
+        secs: f64,
+    },
     /// 追问窗口过了，耳朵回去只听名字。
     Sleep,
     /// 人点了「说完了」：正在录的这句现在交出去，不等安静。
@@ -33,7 +40,7 @@ pub enum Event {
     Said,
     /// 闭嘴：人打断了。
     Hush,
-    /// 有人按了实体键。
+    /// 有人按了实体键。只是告诉大家；守门人认确认走 [`Keys`]，不认这个。
     Button(Button),
     /// 物理静音开关拨了。
     Mute(bool),
@@ -66,12 +73,14 @@ pub enum Event {
         /// 那张卡的记号（`card.ref`），app 给的。
         card: Option<String>,
     },
-    /// 屏上点了问话卡的键。算人在场："允许吗"认它；不可逆的事不认（docs/FACE.md 第三条）。
+    /// 屏上点了问话卡的键。只是告诉大家；守门人从 [`Keys`] 认："允许吗"认它，不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),
     /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。
     Pinned(crate::card::Card),
     /// app 交来的一页（ADR 0009）。同一个 app 同一个 ref 的新页顶掉旧的；正在前台就立刻换。
     Page(crate::page::Page),
+    /// 屏上前台换了：哪个 app 的哪一页（`(from, ref)`），回家是 None。大脑据此知道人眼前是什么（ADR 0009 第 7 条）。
+    Foreground(Option<(String, String)>),
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。带着做了什么，有屏的设备画一下。
@@ -84,6 +93,12 @@ pub enum Event {
     Ask(String),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
+    /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。
+    AppNet {
+        app: String,
+        method: String,
+        host: String,
+    },
     /// 账本里多了一条。
     Acted {
         id: i64,
@@ -116,6 +131,71 @@ impl Bus {
     }
 
     pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+}
+
+/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Press {
+    pub button: Button,
+    pub physical: bool,
+}
+
+/// 按键的通道。守门人只从这里认确认，不从总线认：总线谁都能发，大脑也拿着。
+/// 设备进程开机造一个，把 [`KeyPad`] 发给桥、串口、屏（屏只拿点按的），把 [`KeyWatch`] 给守门人。
+pub struct Keys {
+    tx: broadcast::Sender<Press>,
+    bus: Bus,
+}
+
+impl Keys {
+    pub fn new(bus: &Bus) -> Self {
+        let (tx, _) = broadcast::channel(16);
+        Keys { tx, bus: bus.clone() }
+    }
+
+    /// 实体键那头：桥、串口。
+    pub fn physical(&self) -> KeyPad {
+        KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: true }
+    }
+
+    /// 屏上点的：算人在场，不算实体键。
+    pub fn touch(&self) -> KeyPad {
+        KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: false }
+    }
+
+    /// 守门人用：只能听，不能发。
+    pub fn watch(&self) -> KeyWatch {
+        KeyWatch { tx: self.tx.clone() }
+    }
+}
+
+/// 能发按键的一头。
+#[derive(Clone)]
+pub struct KeyPad {
+    tx: broadcast::Sender<Press>,
+    bus: Bus,
+    physical: bool,
+}
+
+impl KeyPad {
+    /// 按一下：先进按键通道，再在总线上告诉大家（大脑听 A 开始听，脸画出来）。
+    pub fn press(&self, button: Button) {
+        let _ = self.tx.send(Press { button, physical: self.physical });
+        self.bus.emit(if self.physical { Event::Button(button) } else { Event::Touch(button) });
+    }
+}
+
+/// 只能听的一头。
+#[derive(Clone)]
+pub struct KeyWatch {
+    tx: broadcast::Sender<Press>,
+}
+
+impl KeyWatch {
+    /// 从现在起按的键。问人之前订：问之前按的不算。
+    pub fn subscribe(&self) -> broadcast::Receiver<Press> {
         self.tx.subscribe()
     }
 }

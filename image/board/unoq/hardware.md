@@ -140,6 +140,12 @@
   `recovery complete`，账本编号连着，启动分区还是只读、没有没卸干净的提示。
   抓到一个毛病：断电前一秒写下的账本开机后没了。SQLite 默认删回滚日志算提交，删完不刷目录，
   断电后日志回来，最后一次提交被退掉。改成 `synchronous = EXTRA` 以后再拔：断电前不到半秒写下的那条也在。
+- 在线升级（10-21 傍晚）：先修了退回（只写 `default qing-b*` 会一直选坏的 b，见 README「以后怎么更新」），回出厂系统装上新版，再走控制台升级。
+  - 正常包：`scripts/ota-pack.sh`，Mac 上 `python3 -m http.server` 递出去，`/api/ota` 17 秒下载、校验、写进 b 槽（`qing-b+3.conf`，version 2），
+    启动分区写完换回只读。`/api/reboot` 后进 b，20 秒后记成功（`qing-b.conf`）。
+  - 坏包：initramfs 换成乱码、照样签名，写进 a 槽（version 3）。重启后 a 试了三次（解不开 initramfs，内核 panic，10 秒后重启），
+    第四次 systemd-boot 自己选了 b，84 秒回到擎。a 的启动项成了 `qing-a+0-3.conf`。
+  - 再推一次正常包，从 b 升回 a，成功。
 - 掉线重连自然验过一次：开机约 2.5 小时路由器把板子踢下线（PREV_AUTH_NOT_VALID），18 秒后自己连回来。
 
 ## 2026-10-21 麦克风
@@ -167,6 +173,30 @@
 - 往下的顺序（10-21 dragon 说先放一放）：换一副安卓的四段耳机；录音时用万用表量麦克风那一环对地的电压（应该在 1.5 V 左右）；
   设备树加常闭那一条，重出镜像看插拔有没有中断；到 Arduino 论坛问（出厂系统也录不到）。录音要先用就插 USB 声卡。
 - qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
+
+## 接实体键（2026-10-22 准备好，还没做）
+
+为什么：板子上没有实体键，不可逆的事现在只能从控制台网页确认（`[console] keys = true`），
+局域网里知道口令的都能按。接上 Modulino Buttons 之后关掉它。
+
+已经核对过的：
+- 固件 `firmware/qmcu` 10-22 在 Mac 上又编过（106 KB）。没接 Modulino 也能跑：`HELLO` 里 `buttons=0`。
+- 刷 MCU 走 `remoteocd`：Mac 上的 `arduino-cli upload` 通过 adb 让板子上的 openocd 走 SWD 刷 STM32。
+  所以要在**出厂系统**里刷（擎里没有 adb、openocd）。刷完 MCU 的固件留着，回擎照样跑。
+- MCU 那头的线：Zephyr 核的设备树里 `serials = usart1, lpuart1, usart3`，`arduino,router-serial = lpuart1`。
+  固件用 `Serial2` = lpuart1，Linux 这头是 `/dev/ttyHS1`。
+  **没在板子上验过**：Zephyr 的 loader 会不会自己占着 lpuart1 跑 Router，要刷上去看 `HELLO` 回不回。
+
+步骤（要 dragon 在场的标了）：
+1. 串口 `/factory`，板子回出厂系统（改启动项，先问 dragon）。
+2. Mac 上：`arduino-cli board list` 找板子（adb 序列号），
+   `arduino-cli upload -b arduino:zephyr:unoq -p <序列号> firmware/qmcu`。
+3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
+4. 回擎：出厂系统里 `sudo -n EXTRA=console=ttyGS0,115200 /usr/bin/bash /home/arduino/qing/install.sh --default --dev`，重启。
+5. 看日志：`QING_CODE=1234 scripts/board-log.sh now bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。
+6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
+   账本那一行的 `confirmed_by` 要是人。
+7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。
 
 ## 到货第一天对的顺序
 

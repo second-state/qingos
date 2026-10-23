@@ -14,6 +14,9 @@ pub mod openai;
 #[derive(Debug, Clone)]
 pub enum Message {
     System(String),
+    /// 回合上下文：现在几点、屏上开着什么、最近做过什么、相关的记忆。放在人说的话前面，
+    /// 系统提示因此不变，模型那边的前缀缓存能用上（docs/adr/0013）。后端当成使用者那边的一段字。
+    Context(String),
     User(String),
     Assistant {
         text: Option<String>,
@@ -36,12 +39,16 @@ pub struct ModelReply {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Usage {
+    /// 整个提示多少 token（含从缓存读的）。预算按它算。
     pub input: u64,
     pub output: u64,
+    /// 其中从模型那边的缓存读的（价格约一折）。
+    pub cached: u64,
 }
 
 /// 后端在哪。决定要不要做出门前检查、要不要 key。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+/// 由近到远：本机 < 局域网 < 云。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Place {
     Local,
@@ -50,6 +57,27 @@ pub enum Place {
 }
 
 impl Place {
+    /// 配置里的写法。认不出的当本机：写错了宁可不出门。
+    pub fn parse(s: &str) -> Place {
+        match s.trim() {
+            "cloud" | "云" => Place::Cloud,
+            "lan" | "局域网" => Place::Lan,
+            "local" | "本机" => Place::Local,
+            other => {
+                eprintln!("[model] reach 写的「{other}」认不出，当本机：不出门");
+                Place::Local
+            }
+        }
+    }
+
+    fn zh(self) -> &'static str {
+        match self {
+            Place::Local => "本机",
+            Place::Lan => "局域网",
+            Place::Cloud => "云",
+        }
+    }
+
     /// 按地址猜：localhost / 127. / unix 是本机；10. / 192.168. / 172.16–31. / .local 是局域网；别的是云。
     pub fn from_url(url: &str) -> Place {
         let host = url
@@ -87,6 +115,8 @@ impl Place {
 pub enum Role {
     Chat,
     Judge,
+    /// 识别：录音变文字（ADR 0004）。
+    Listen,
     Vision,
     Embed,
 }
@@ -96,6 +126,7 @@ impl Role {
         match self {
             Role::Chat => "chat",
             Role::Judge => "judge",
+            Role::Listen => "listen",
             Role::Vision => "vision",
             Role::Embed => "embed",
         }
@@ -136,6 +167,35 @@ pub struct ModelRequest<'a> {
     pub local_only: bool,
 }
 
+/// 只能调模型的一头，给大脑。加、删、换后端是控制台和屏的事，大脑碰不到（ADR 0011）。
+#[derive(Clone)]
+pub struct ModelCaller(Arc<ModelService>);
+
+impl ModelCaller {
+    pub fn new(svc: Arc<ModelService>) -> Self {
+        ModelCaller(svc)
+    }
+
+    /// 回答，加上是哪个模型答的（`后端:型号`，账本和全文记录要）。
+    pub async fn complete(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
+        self.0.complete_named(req).await
+    }
+
+    /// 出门前替私事和 key 的那份名单，全文记录也用它。
+    pub fn scrubber(&self) -> crate::transcript::Scrub {
+        let svc = self.0.clone();
+        std::sync::Arc::new(move |s: &str| svc.scrub_text(s))
+    }
+
+    /// 能力结果里 app 标了私事的值：以后出门前都替掉。
+    pub fn mark_private(&self, values: impl IntoIterator<Item = String>) {
+        self.0.mark_private(values)
+    }
+}
+
+/// 记最近多少个私事。
+const PRIVATE_KEEP: usize = 200;
+
 /// 一次调用的账：记元数据，不记内容。
 #[derive(Debug, Clone, serde::Serialize)]
 pub struct CallRecord {
@@ -146,6 +206,8 @@ pub struct CallRecord {
     pub model: String,
     pub input: u64,
     pub output: u64,
+    /// 输入里从缓存读的。
+    pub cached: u64,
     pub left_device: bool,
 }
 
@@ -153,16 +215,26 @@ pub struct CallRecord {
 pub trait Model: Send + Sync {
     fn name(&self) -> String;
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
+
+    /// 识别一段录音（WAV）。会的后端才实现。
+    async fn transcribe(&self, _wav: &std::path::Path) -> Result<String> {
+        bail!("{} 不会识别", self.name())
+    }
 }
 
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
 pub struct ModelService {
     backends: std::sync::RwLock<Vec<(BackendInfo, Arc<dyn Model>)>>,
-    roles: std::sync::RwLock<std::collections::BTreeMap<String, String>>,
+    /// 角色 → 按顺序试的后端名。
+    roles: std::sync::RwLock<std::collections::BTreeMap<String, Vec<String>>>,
+    /// 角色最远能出到哪（`[model.reach]`）。没写的是云。
+    reach: std::collections::BTreeMap<String, Place>,
     budget: u64,
     agent_budgets: std::collections::BTreeMap<String, u64>,
     /// 出门前要替掉的值（设置项里标了 secret 的）。
     secrets: std::sync::RwLock<Vec<String>>,
+    /// 能力结果里 app 标了 `_private` 的值（地址、电话）：出门前替成 `<私事>`。只留最近的一些。
+    private: std::sync::RwLock<std::collections::VecDeque<String>>,
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
@@ -194,7 +266,15 @@ impl ModelService {
                 Err(e) => eprintln!("[model] 后端 {} 起不来：{e}", b.name),
             }
         }
-        let roles = cfg.model.roles.clone();
+        let roles: std::collections::BTreeMap<String, Vec<String>> =
+            cfg.model.roles.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        for (role, chain) in &roles {
+            for n in chain {
+                if !backends.iter().any(|(i, _)| i.name == *n) {
+                    eprintln!("[model] 角色 {role} 绑的后端 {n} 没有：不会用它，也不会换成别的");
+                }
+            }
+        }
         let agent_budgets = cfg
             .agents
             .iter()
@@ -203,9 +283,11 @@ impl ModelService {
         Arc::new(ModelService {
             backends: std::sync::RwLock::new(backends),
             roles: std::sync::RwLock::new(roles),
+            reach: cfg.model.reach.iter().map(|(k, v)| (k.clone(), Place::parse(v))).collect(),
             budget: cfg.model.budget.tokens_per_day,
             agent_budgets,
             secrets: std::sync::RwLock::new(vec![]),
+            private: Default::default(),
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
         })
@@ -305,8 +387,9 @@ impl ModelService {
         {
             let mut r = self.roles.write().unwrap();
             for v in r.values_mut() {
-                if v == name {
-                    *v = "main".into();
+                v.retain(|n| n != name);
+                if v.is_empty() {
+                    v.push("main".into());
                 }
             }
         }
@@ -340,6 +423,19 @@ impl ModelService {
     }
 
     /// 出门前要替掉的值：设置项里 secret 的那些。设备进程开机、控制台改了设置都调一次。
+    /// app 标成私事的值（出门前检查的第二步，2026-10-22）。太短的不收（两个字的「妈妈」会把话替得没法懂）。
+    pub fn mark_private(&self, values: impl IntoIterator<Item = String>) {
+        let mut p = self.private.write().unwrap();
+        for v in values.into_iter().map(|v| v.trim().to_string()).filter(|v| v.chars().count() >= 4) {
+            if !p.contains(&v) {
+                p.push_back(v);
+            }
+        }
+        while p.len() > PRIVATE_KEEP {
+            p.pop_front();
+        }
+    }
+
     pub fn set_secrets(&self, values: Vec<String>) {
         *self.secrets.write().unwrap() = values.into_iter().filter(|v| v.len() >= 8).collect();
     }
@@ -347,6 +443,7 @@ impl ModelService {
     /// chat 角色绑的那个后端叫什么（终端和控制台显示用）。
     pub fn name(&self) -> String {
         self.pick(Role::Chat, false)
+            .and_then(|c| c.into_iter().next().ok_or_else(|| anyhow::anyhow!("没有模型")))
             .map(|(i, m)| {
                 format!(
                     "{}{}",
@@ -370,40 +467,58 @@ impl ModelService {
             .collect()
     }
 
+    /// 角色 → 后端（给人看）：一串的用「 → 」连起来。
     pub fn roles(&self) -> std::collections::BTreeMap<String, String> {
-        let mut r = self.roles.read().unwrap().clone();
-        for role in [Role::Chat, Role::Judge, Role::Vision, Role::Embed] {
+        let mut r: std::collections::BTreeMap<String, String> =
+            self.roles.read().unwrap().iter().map(|(k, v)| (k.clone(), v.join(" → "))).collect();
+        for role in [Role::Chat, Role::Judge, Role::Listen, Role::Vision, Role::Embed] {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
     }
 
-    fn pick(&self, role: Role, local_only: bool) -> Result<(BackendInfo, Arc<dyn Model>)> {
+    /// 这个角色按顺序试哪些后端。只用角色绑了的；绑的名字都没有就报错，不换成别的。
+    fn pick(&self, role: Role, local_only: bool) -> Result<Vec<(BackendInfo, Arc<dyn Model>)>> {
         let backends = self.backends.read().unwrap();
         if backends.is_empty() {
             bail!("没有模型");
         }
-        let want = self
+        let chain = self
             .roles
             .read()
             .unwrap()
             .get(role.key())
             .cloned()
-            .unwrap_or_else(|| "main".into());
-        let chosen = backends
+            .unwrap_or_else(|| vec!["main".into()]);
+        let chosen: Vec<_> = chain
             .iter()
-            .find(|(i, _)| i.name == want)
-            .or_else(|| backends.first());
-        let (i, m) = chosen.ok_or_else(|| anyhow::anyhow!("没有模型"))?;
-        if local_only && i.place != Place::Local {
-            // 这事不出门：找一个本机的，没有就拒绝，不偷偷发出去。
-            return backends
-                .iter()
-                .find(|(i, _)| i.place == Place::Local)
-                .map(|(i, m)| (i.clone(), m.clone()))
-                .ok_or_else(|| anyhow::anyhow!("这事不能出门，可本机没有模型"));
+            .filter_map(|n| backends.iter().find(|(i, _)| i.name == *n))
+            .map(|(i, m)| (i.clone(), m.clone()))
+            .collect();
+        if chosen.is_empty() {
+            bail!("{} 绑的后端（{}）一个都没有", role.key(), chain.join("、"));
         }
-        Ok((i.clone(), m.clone()))
+        // 最远能到哪：角色配的（`[model.reach]`）和这次请求要的（不出门）取近的。
+        let mut limit = self.reach.get(role.key()).copied().unwrap_or(Place::Cloud);
+        if local_only {
+            limit = Place::Local;
+        }
+        if limit == Place::Cloud {
+            return Ok(chosen);
+        }
+        // 只用不超过它的。绑的里面没有，找一个近的，没有就拒绝，不偷偷发出去。
+        let near: Vec<_> = chosen.into_iter().filter(|(i, _)| i.place <= limit).collect();
+        if !near.is_empty() {
+            return Ok(near);
+        }
+        backends
+            .iter()
+            .find(|(i, _)| i.place <= limit)
+            .map(|(i, m)| vec![(i.clone(), m.clone())])
+            .ok_or_else(|| match limit {
+                Place::Local => anyhow::anyhow!("这事不能出门，可本机没有模型"),
+                l => anyhow::anyhow!("{} 不能出{}，可{}以内没有模型", role.key(), l.zh(), l.zh()),
+            })
     }
 
     /// 这个主体一天的额度（token）。
@@ -411,9 +526,14 @@ impl ModelService {
         self.agent_budgets.get(principal).copied().unwrap_or(self.budget)
     }
 
-    /// 路由 → 预算 → 出门前检查 → 调用 → 记账。
+    /// 路由 → 预算 → 出门前检查 → 调用 → 记账。调不通换角色绑的下一个后端。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
-        let (info, model) = self.pick(req.role, req.local_only)?;
+        self.complete_named(req).await.map(|(r, _)| r)
+    }
+
+    /// 和 `complete` 一样，多给是哪个后端、哪个型号答的。
+    pub async fn complete_named(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
+        let chain = self.pick(req.role, req.local_only)?;
         // 预算：这个主体今天用了多少。
         if let Some(store) = &self.store {
             let limit = self
@@ -426,45 +546,103 @@ impl ModelService {
                 bail!("今天的模型额度用完了（{used} / {limit}）");
             }
         }
-        // 出门前检查：不在本机的，密钥一律不带。
-        let leaves = info.place != Place::Local;
-        let scrubbed;
-        let messages: &[Message] = if leaves {
-            scrubbed = self.scrub(req.messages);
-            &scrubbed
-        } else {
-            req.messages
-        };
-        let reply = model.complete(messages, req.tools).await?;
-        if let Some(store) = &self.store {
-            let _ = store.record_model_call(&CallRecord {
-                ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
-                principal: req.principal.to_string(),
-                role: req.role.key().to_string(),
-                backend: info.name.clone(),
-                model: info.model.clone(),
-                input: reply.usage.input,
-                output: reply.usage.output,
-                left_device: leaves,
-            });
+        let mut last_err = None;
+        for (info, model) in chain {
+            // 出门前检查：不在本机的，密钥一律不带。
+            let leaves = info.place != Place::Local;
+            let scrubbed;
+            let messages: &[Message] = if leaves {
+                scrubbed = self.scrub(req.messages);
+                &scrubbed
+            } else {
+                req.messages
+            };
+            let reply = match model.complete(messages, req.tools).await {
+                Ok(r) => r,
+                Err(e) => {
+                    eprintln!("[model] {} 调不通：{e:#}", info.name);
+                    last_err = Some(e);
+                    continue;
+                }
+            };
+            if let Some(store) = &self.store {
+                let _ = store.record_model_call(&CallRecord {
+                    ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                    principal: req.principal.to_string(),
+                    role: req.role.key().to_string(),
+                    backend: info.name.clone(),
+                    model: info.model.clone(),
+                    input: reply.usage.input,
+                    output: reply.usage.output,
+                    cached: reply.usage.cached,
+                    left_device: leaves,
+                });
+            }
+            return Ok((reply, format!("{}:{}", info.name, info.model)));
         }
-        Ok(reply)
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 识别：路由 → 预算 → 调用 → 记账，和 `complete` 一样。录音出门记在 `model_calls` 里（token 记 0）。
+    /// 调用方是语音这张脸，不是 agent（ADR 0011）。
+    pub async fn listen(&self, principal: &str, wav: &std::path::Path) -> Result<String> {
+        let chain = self.pick(Role::Listen, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!("今天的模型额度用完了（{used} / {limit}）");
+            }
+        }
+        let mut last_err = None;
+        for (info, model) in chain {
+            match model.transcribe(wav).await {
+                Ok(text) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Listen.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: 0,
+                            output: 0,
+                            cached: 0,
+                            left_device: info.place != Place::Local,
+                        });
+                    }
+                    return Ok(text);
+                }
+                Err(e) => {
+                    eprintln!("[model] {} 识别不了：{e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 一段字里的 key 换成 `<secret>`、私事换成 `<私事>`。
+    pub fn scrub_text(&self, s: &str) -> String {
+        let secrets = self.secrets.read().unwrap();
+        let private = self.private.read().unwrap();
+        if secrets.is_empty() && private.is_empty() {
+            return s.to_string();
+        }
+        // 长的先换：一个私事是另一个的一部分时，不留半截。
+        let mut private: Vec<&String> = private.iter().collect();
+        private.sort_by_key(|v| std::cmp::Reverse(v.len()));
+        let s = secrets.iter().fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"));
+        private.iter().fold(s, |acc, v| acc.replace(v.as_str(), "<私事>"))
     }
 
     fn scrub(&self, messages: &[Message]) -> Vec<Message> {
-        let secrets = self.secrets.read().unwrap();
-        if secrets.is_empty() {
-            return messages.to_vec();
-        }
-        let fix = |s: &str| {
-            secrets
-                .iter()
-                .fold(s.to_string(), |acc, v| acc.replace(v.as_str(), "<secret>"))
-        };
+        let fix = |s: &str| self.scrub_text(s);
         messages
             .iter()
             .map(|m| match m {
                 Message::System(s) => Message::System(fix(s)),
+                Message::Context(s) => Message::Context(fix(s)),
                 Message::User(s) => Message::User(fix(s)),
                 Message::Assistant { text, tool_calls } => Message::Assistant {
                     text: text.as_deref().map(fix),
@@ -493,15 +671,17 @@ pub fn write_key(path: &str, key: &str) -> Result<()> {
     crate::write_atomic(std::path::Path::new(path), format!("{key}\n").as_bytes(), Some(0o600)).with_context(|| format!("写不了 {path}"))
 }
 
-fn info(name: &str, cfg: &ModelCfg, _model: &Arc<dyn Model>) -> BackendInfo {
+fn info(name: &str, cfg: &ModelCfg, model: &Arc<dyn Model>) -> BackendInfo {
     BackendInfo {
         name: name.into(),
         kind: cfg.backend.clone(),
         base_url: cfg.base_url.clone(),
-        model: if cfg.backend == "mock" {
-            "mock".into()
-        } else {
-            cfg.model.clone()
+        // 记真在用的型号：后端会自己换（配置写 gpt-4o-mini、种类是 anthropic，用的是 Claude 的默认型号）。
+        // 后端的名字是「种类:型号」，取后半；没有冒号的（假模型、测试替身）照配置。
+        model: match model.name().split_once(':') {
+            Some((_, m)) => m.to_string(),
+            None if cfg.backend == "mock" => "mock".into(),
+            None => cfg.model.clone(),
         },
         // 假模型不出门。
         place: if cfg.backend == "mock" {
@@ -567,7 +747,7 @@ mod backend_tests {
         // 重开：从 store 里读回来。
         let again = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
         assert!(again.backends().iter().any(|b| b.name == "home"));
-        svc.roles.write().unwrap().insert("judge".into(), "home".into());
+        svc.roles.write().unwrap().insert("judge".into(), vec!["home".into()]);
         svc.remove_backend("home").unwrap();
         assert!(!svc.backends().iter().any(|b| b.name == "home"));
         assert_eq!(svc.roles()["judge"], "main");
@@ -584,5 +764,21 @@ mod wire_tests {
         assert_eq!(super::wire_name("agenda.today"), "agenda__today");
         assert_eq!(super::our_name("agenda__today"), "agenda.today");
         assert_eq!(super::our_name("qing__remember"), "qing.remember");
+    }
+
+    /// 账本和 model_calls 记真在用的型号：anthropic 后端配了别家的型号名，用的是它的默认型号。
+    #[test]
+    fn info_records_the_model_actually_used() {
+        let mut cfg = crate::config::Config::default();
+        cfg.model.backend = "anthropic".into();
+        cfg.model.model = "gpt-4o-mini".into();
+        // 假 key 放临时文件，不碰环境变量（测试并行跑）。
+        let key = std::env::temp_dir().join(format!("qing-test-key-{}", std::process::id()));
+        std::fs::write(&key, "test").unwrap();
+        cfg.model.api_key_env = "QING_TEST_NO_SUCH_KEY".into();
+        cfg.model.api_key_file = key.to_string_lossy().into();
+        let main = super::from_config(&cfg.model).unwrap();
+        let svc = super::ModelService::new(&cfg, main, None);
+        assert_eq!(svc.backends()[0].model, super::anthropic::DEFAULT_MODEL);
     }
 }

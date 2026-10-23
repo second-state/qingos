@@ -253,7 +253,16 @@ fn main() -> Result<()> {
                     emit(event_json(ev, &out_dir, &mut recorded));
                 }
             }
-            None => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                std::thread::sleep(Duration::from_millis(20));
+                // 没有麦克风（没配、打不开、断了）：耳朵的钟靠样本走，按墙上的时间喂静音，
+                // 追问窗口照样会过完。不然按了 A 就一直停在「听」，灯环也一直是听的样子。
+                if matches!(mic, Mic::None) && ear.is_listening() {
+                    for ev in ear.push(&vec![0.0; chunk]) {
+                        emit(event_json(ev, &out_dir, &mut recorded));
+                    }
+                }
+            }
         }
     }
 }

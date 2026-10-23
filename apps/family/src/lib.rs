@@ -1179,33 +1179,7 @@ fn fire_due() {
             s.outbox.push(Outbox { id: r.id.clone(), occurrence: Some(key.clone()), action: "fired".into(), at: format!("{t} {hm}"), text: None });
         }
         pushed.push(key);
-        let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
-        // 过了点才响的（设备起晚了、刚同步下来）要说明是过了点，不装成准点。
-        let (mut text, mut spoken) = if at == hm {
-            (format!("该{}了", r.what), format!("{}，{}了，该{}了。", who, spoken_time(&r.at), r.what))
-        } else {
-            (format!("{} 的{}过了点，还没做", at, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(&at), r.what))
-        };
-        if !r.note.is_empty() {
-            text.push_str(&format!("\n{}", r.note));
-            spoken.push_str(&r.note);
-        }
-        // 按钮的字照设计稿：吃药的是「已经吃了」，「稍后」写清几分钟。人念按钮上的字也算点了。
-        let (done, later) = action_labels(&r, s.snooze_minutes);
-        // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
-        let mut card = Card::text(text, spoken)
-            .with_field("time", at.clone())
-            .with_title(format!("给{}的提醒", who))
-            .with_ref(r.id.clone())
-            .with_actions(&[("done", &done), ("snooze", &later)])
-            .urgent();
-        // 服务端合成的是准点那句。过了点的说法不一样，没有声音，只有文字。
-        if at == hm {
-            if let Some(bytes) = r.sound.as_deref().and_then(host::data_read) {
-                card = card.with_sound("audio/wav", &bytes);
-            }
-        }
-        host::push(card);
+        host::push(due_card(&r, &at, &hm, s.snooze_minutes));
     }
     if !pushed.is_empty() {
         s.fired.extend(pushed);
@@ -1215,6 +1189,38 @@ fn fire_due() {
         }
         save(&s);
     }
+}
+
+/// 到点那张卡：`at` 是这次响的钟点（稍后提醒推过就是推到的点），`hm` 是现在。
+fn due_card(r: &Reminder, at: &str, hm: &str, snooze_minutes: u32) -> Card {
+    let who = if r.who == "两人" { "爸爸妈妈".to_string() } else { r.who.clone() };
+    // 过了点才响的（设备起晚了、刚同步下来）要说明是过了点，不装成准点。念的是这次响的钟点，不是原来的。
+    let (mut text, mut spoken) = if at == hm {
+        (format!("该{}了", r.what), format!("{}，{}了，该{}了。", who, spoken_time(at), r.what))
+    } else {
+        (format!("{} 的{}过了点，还没做", at, r.what), format!("{}，{}的{}过了点，还没做。", who, spoken_time(at), r.what))
+    };
+    if !r.note.is_empty() {
+        text.push_str(&format!("\n{}", r.note));
+        spoken.push_str(&r.note);
+    }
+    // 按钮的字照设计稿：吃药的是「已经吃了」，「稍后」写清几分钟。人念按钮上的字也算点了。
+    let (done, later) = action_labels(r, snooze_minutes);
+    // 带标题的文字卡：标题说给谁，第一行说什么，后面是备注。屏上要人的大卡就按这三行画。
+    let mut card = Card::text(text, spoken)
+        .with_field("time", at.to_string())
+        .with_title(format!("给{}的提醒", who))
+        .with_ref(r.id.clone())
+        .with_actions(&[("done", &done), ("snooze", &later)])
+        .urgent();
+    // 服务端合成的是原来那个钟点准点的那句。过了点的、稍后再响的说法不一样，没有声音，只有文字
+    // （2026-10-23 板子上：19:20 的推到 11:18 再响，念的还是「十九点二十分了」）。
+    if at == hm && at == r.at {
+        if let Some(bytes) = r.sound.as_deref().and_then(host::data_read) {
+            card = card.with_sound("audio/wav", &bytes);
+        }
+    }
+    card
 }
 
 /// 人点了：记结果，回传留在待传里，卡换成结果。
@@ -1552,6 +1558,22 @@ mod tests {
         let o = state().outbox;
         assert_eq!(o.last().unwrap().text.as_deref(), Some("给我打个电话"));
         assert!(contact_card(&state()).actions.iter().any(|a| a.label == "我们都好"));
+    }
+
+    /// 稍后再响的：念这次的钟点，不放服务端合成的那句（那句说的是原来的钟点）。准点响的照放。
+    #[test]
+    fn snoozed_reminder_speaks_the_new_time() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        host::data_write("sound-r1.wav", b"RIFF").unwrap();
+        let r = Reminder { id: "r1".into(), who: "妈妈".into(), what: "吃降压药".into(), at: "19:20".into(), sound: Some("sound-r1.wav".into()), snooze: Some("11:18".into()), ..Default::default() };
+        let c = due_card(&r, "11:18", "11:18", 20);
+        assert!(c.spoken.contains("十一点十八分了"), "{}", c.spoken);
+        assert!(c.sound.is_none(), "原来那句说的是十九点二十分");
+        let on_time = Reminder { snooze: None, ..r };
+        let c = due_card(&on_time, "19:20", "19:20", 20);
+        assert!(c.spoken.contains("十九点二十分了"), "{}", c.spoken);
+        assert!(c.sound.is_some(), "准点的放服务端合成的");
     }
 
     #[test]

@@ -2452,7 +2452,7 @@ fn halted(b: &mut B, landscape: bool) -> El {
             El::fill(),
         ]),
         El::Space(0.0, 24.0),
-        El::text("长按 C 或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, ink3()).tracking(0.05)).center(),
+        El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, ink3()).tracking(0.05)).center(),
         El::vfill(),
     ];
     right_column(El::text("今天", TextStyle::new(FS_H1, ink3()).bold().leading(1.2)), Some(pill(accent(), "停了", true)), content, landscape)

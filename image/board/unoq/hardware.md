@@ -1,6 +1,6 @@
 # 第一台设备的硬件清单（2026-10-12，板子到货前写）
 
-设备 = Arduino UNO Q + UNO Media Carrier + 微雪 8-DSI-TOUCH-A 触摸屏 + Modulino 三件套 + USB‑C 扩展坞。
+设备 = Arduino UNO Q + UNO Media Carrier + 微雪 8-DSI-TOUCH-A 触摸屏 + Modulino 三件套（Pixels、Buttons、Knob）+ USB‑C 扩展坞。
 每一行：部件、总线、归 MPU 还是 MCU、擎现在支持到哪。「待对」= 到货后对实物。来源在最后。
 
 ## 主板 UNO Q（ABX00162）
@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
-| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过。串口名 10-20 在出厂系统上对过 |
+| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：擎的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
@@ -54,9 +54,10 @@
 
 | 部件 | 作用 | 擎支持到哪 |
 |---|---|---|
-| Modulino Pixels | 8 颗灯 = 灯环 | 固件画，协议验过 |
-| Modulino Buttons | A 确认 / B 常设 / C 取消·静音 | 同上。真键接上之后 qing.toml 的 `keys` 改回 false |
-| Modulino Distance | ToF，报「有人走近」 | 同上 |
+| Modulino Pixels | 8 颗灯 = 灯环。闲着是氛围灯（三种风格），有事是状态灯 | 10-23 上板认到 |
+| Modulino Buttons | 短按：A 确认 / B 常设 / C 取消·静音。长按一秒：换氛围灯风格 | 10-23 上板认到。真键接上之后 qing.toml 的 `keys` 改回 false |
+| Modulino Knob | 转：灯的亮度。按住三秒：全部停下 | 10-23 上板认到 |
+| Modulino Distance | ToF，报「有人走近」 | 没买。固件认，接上就报 |
 
 ## 扩展坞上的（归 MPU，USB）
 
@@ -186,7 +187,7 @@
   那时串口没了，日志走 `scripts/board-log.sh`。主机模式还没上板验过。
 - Atom 刷了 qatom 以后，再刷要先按住复位键 2 秒进下载模式，刷完拔插。出厂固件的备份在 dragon 的 Mac 上：`~/m5-backup/`。
 
-## 接实体键（2026-10-22 准备好，还没做）
+## 接实体键（2026-10-22 准备好，10-23 做到第 5 步）
 
 为什么：板子上没有实体键，不可逆的事现在只能从控制台网页确认（`[console] keys = true`），
 局域网里知道口令的都能按。接上 Modulino Buttons 之后关掉它。
@@ -197,15 +198,17 @@
   所以要在**出厂系统**里刷（擎里没有 adb、openocd）。刷完 MCU 的固件留着，回擎照样跑。
 - MCU 那头的线：Zephyr 核的设备树里 `serials = usart1, lpuart1, usart3`，`arduino,router-serial = lpuart1`。
   固件用 `Serial2` = lpuart1，Linux 这头是 `/dev/ttyHS1`。
-  **没在板子上验过**：Zephyr 的 loader 会不会自己占着 lpuart1 跑 Router，要刷上去看 `HELLO` 回不回。
+  10-23 验过：loader 不占 lpuart1，`HELLO` 回来了。
+- 10-23 卡了一阵的两件事（细节在 firmware/qmcu/README.md「坑」）：编的时候不带 `wait_linux_boot=no`，
+  loader 等 Linux 拉高 PG13 才跑程序，擎不拉；固件里的 `delay(50)` 让它停在初始化，去掉所有 `delay` 才好。
 
 步骤（要 dragon 在场的标了）：
 1. 串口 `/factory`，板子回出厂系统（改启动项，先问 dragon）。
-2. Mac 上：`arduino-cli board list` 找板子（adb 序列号），
-   `arduino-cli upload -b arduino:zephyr:unoq -p <序列号> firmware/qmcu`。
+2. Mac 上：`arduino-cli board list` 找板子的口，
+   `arduino-cli upload -b arduino:zephyr:unoq --board-options wait_linux_boot=no -p <口> firmware/qmcu`。
 3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
 4. 回擎：出厂系统里 `sudo -n EXTRA=console=ttyGS0,115200 /usr/bin/bash /home/arduino/qing/install.sh --default --dev`，重启。
-5. 看日志：`QING_CODE=1234 scripts/board-log.sh now bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。
+5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
    账本那一行的 `confirmed_by` 要是人。
 7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。

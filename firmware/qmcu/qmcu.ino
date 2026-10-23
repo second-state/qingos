@@ -1,45 +1,58 @@
 // 擎 · MCU 端固件（Arduino UNO Q 上的 STM32U585）
 //
-// 它管实时的东西：灯环动画、按键去抖、静音开关、距离传感器。核心（Linux 那边的 qing）
+// 它管实时的东西：灯环、按键、旋钮、静音开关、距离传感器。核心（Linux 那边的 qing）
 // 只告诉它“现在是什么状态”，灯怎么画它自己定，核心忙着的时候灯也不卡。
 //
 // 线：UNO Q 的 MPU（Linux）和 MCU 之间有一条专用串口——Linux 侧 /dev/ttyHS1，MCU 侧 Serial2
 // （LPUART1）。Arduino 官方 Linux 上这条线被 Router Bridge 占着；我们自己的 Linux 没有那个东西，
 // 这条线就是桥。波特率 115200，一行一条 ASCII，`\n` 结尾（协议见 crates/qbridge/src/lib.rs）。
 //
-// 硬件：Qwiic 口接 Modulino Pixels（8 颗灯）、Modulino Buttons（A B C）、Modulino Distance（ToF）。
-// 静音开关接 D2 到 GND（拨到 GND = 静音），没接就当没静音。
+// 硬件：Qwiic 口串着 Modulino Pixels（8 颗灯）、Buttons（A B C）、Knob（旋钮）、Distance（ToF）。
+// 哪块没接都行。静音开关接 D2 到 GND（拨到 GND = 静音），没接就当没静音。
 //
-// 烧录：Arduino IDE 选 UNO Q，装 Modulino 库；或者 arduino-cli compile -b arduino:zephyr:unoq（看 README）。
+// 三块小板子怎么用（2026-10-23 dragon 定的）：
+// - 灯环：核心闲着时是氛围灯（三种风格），核心在听、在想、在做、要你确认、静音时换成状态灯。
+// - A B C 短按：核心的实体键（确认、以后都允许、取消·静音），松手时报。
+//   长按一秒：换氛围灯风格 1 2 3，只在本地，不报。
+// - 旋钮：转是灯的亮度，只在本地。按住三秒报 `KNOB HOLD`，核心全部停下。
+//
+// 烧录：看 README。一定要带 --board-options wait_linux_boot=no：默认它等 Linux 拉高一根线才跑，擎不拉。
+// 不要用 delay()：这块板子上它会醒得很晚（README「坑」）。要等就看 millis()。
 
 #include <Modulino.h>
 
-#define QING_LINK Serial2       // 到 Linux 的那条线。调试时改成 Serial 走 USB 看。
+#define QING_LINK Serial2       // 到 Linux 的那条线
 #define QING_BAUD 115200
 #define MUTE_PIN 2              // 静音开关：接地 = 静音
 #define NUM_LEDS 8
+#define HOLD_MS 1000            // 按键按这么久算长按
+#define HALT_MS 3000            // 旋钮按这么久算全部停下
 
 ModulinoPixels   leds;
 ModulinoButtons  buttons;
+ModulinoKnob     knob;
 ModulinoDistance tof;
-bool haveButtons = false, haveDistance = false;
+bool haveButtons = false, haveKnob = false, haveDistance = false;
 
 // ---- 状态 ----
 enum Ring { IDLE, LISTENING, THINKING, WORKING, NEEDSYOU, MUTED };
 Ring ring = IDLE;
-uint8_t bright = 60;            // 0..100（Modulino 的亮度单位）
+uint8_t bright = 40;            // 0..100（Modulino 的亮度单位），旋钮调
+uint8_t style = 0;              // 氛围灯风格 0..2，长按 A B C 换
 unsigned long blinkUntil = 0;   // BLINK：到这个时刻之前全亮白
-bool manualLed[NUM_LEDS];       // LED i rrggbb 调试：手动点亮，下一次 RING 清掉
-uint32_t manualRgb[NUM_LEDS];
 
 // 函数原型写在这里。Arduino 的构建器自己也会生成，但它的 ctags 只有 x86 的，
 // Apple Silicon 上换成别的 ctags 就生成错。写明了它就不再生成。
+void setup();
+void loop();
 void sendHello();
 Ring ringFromName(const char* s);
 void handleLine(char* line);
 void pollLink();
+void ambient(int i, unsigned long now, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& lvl);
 void paint(unsigned long now);
 void pollButtons(unsigned long now);
+void pollKnob(unsigned long now);
 void pollMute(unsigned long now);
 void pollDistance(unsigned long now);
 
@@ -51,7 +64,9 @@ void sendHello() {
   QING_LINK.print("HELLO v1 leds=");
   QING_LINK.print(NUM_LEDS);
   QING_LINK.print(" buttons=");
-  QING_LINK.println(haveButtons ? 3 : 0);
+  QING_LINK.print(haveButtons ? 3 : 0);
+  QING_LINK.print(" knob=");
+  QING_LINK.println(haveKnob ? 1 : 0);
 }
 
 Ring ringFromName(const char* s) {
@@ -80,24 +95,8 @@ void handleLine(char* line) {
     QING_LINK.println("PONG");
   } else if (!strcmp(line, "RING") && arg) {
     ring = ringFromName(arg);
-    memset(manualLed, 0, sizeof manualLed);
   } else if (!strcmp(line, "BLINK")) {
     blinkUntil = millis() + 150;
-  } else if (!strcmp(line, "BRIGHT") && arg) {
-    long b = atol(arg);           // 协议里是 0..255
-    if (b < 0) b = 0;
-    if (b > 255) b = 255;
-    bright = (uint8_t)(b * 100 / 255);
-  } else if (!strcmp(line, "LED") && arg) {
-    char* hex = strchr(arg, ' ');
-    if (hex) {
-      *hex++ = 0;
-      int i = atoi(arg);
-      if (i >= 0 && i < NUM_LEDS) {
-        manualLed[i] = true;
-        manualRgb[i] = strtoul(hex, nullptr, 16);
-      }
-    }
   }
   // 别的不认识：不理
 }
@@ -117,11 +116,47 @@ void pollLink() {
   }
 }
 
-// ---- 灯环动画 ----
-// 每个状态一种“动法”；颜色和核心终端上的一样：息灰、听白、想蓝、做青、问黄、静红。
+// ---- 灯环 ----
+// 氛围灯三种：0 暖光呼吸，1 彩虹慢转，2 烛光摇曳。
+uint8_t flicker[NUM_LEDS];
+unsigned long flickerAt = 0;
+
+void ambient(int i, unsigned long now, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& lvl) {
+  switch (style) {
+    case 0: {   // 暖光呼吸：全部一起，4 秒一个来回
+      uint16_t ph = (now / 8) % 512;
+      uint16_t tri = ph < 256 ? ph : 511 - ph;            // 0..255..0
+      r = 255; g = 140; b = 50;
+      lvl = (uint16_t)bright * (64 + tri * 3 / 4) / 256;
+      break;
+    }
+    case 1: {   // 彩虹慢转：色相沿着灯环走，8 秒一圈
+      uint16_t hue = ((now / 31) + i * 96) % 768;          // 三段：红→绿→蓝→红
+      uint8_t x = hue % 256;
+      if (hue < 256)      { r = 255 - x; g = x;       b = 0; }
+      else if (hue < 512) { r = 0;       g = 255 - x; b = x; }
+      else                { r = x;       g = 0;       b = 255 - x; }
+      lvl = bright;
+      break;
+    }
+    default: {  // 烛光：每颗灯自己随机地明暗，80 ms 换一次
+      r = 255; g = 100; b = 20;
+      lvl = (uint16_t)bright * flicker[i] / 255;
+      break;
+    }
+  }
+}
+
 void paint(unsigned long now) {
-  uint8_t ph = (now / 16) & 0xFF;             // 慢相位
-  uint8_t pulse = (ph < 128) ? ph * 2 : (255 - ph) * 2;   // 三角波 0..255..0
+  if (style == 2 && now - flickerAt >= 80) {
+    flickerAt = now;
+    for (int i = 0; i < NUM_LEDS; i++) {
+      int v = flicker[i] + random(-60, 61);
+      flicker[i] = v < 90 ? 90 : v > 255 ? 255 : v;
+    }
+  }
+  uint8_t ph = (now / 16) & 0xFF;                           // 慢相位
+  uint8_t pulse = (ph < 128) ? ph * 2 : (255 - ph) * 2;     // 三角波 0..255..0
   int chase = (now / 90) % NUM_LEDS;
 
   for (int i = 0; i < NUM_LEDS; i++) {
@@ -129,11 +164,9 @@ void paint(unsigned long now) {
     uint8_t lvl = bright;
     if (now < blinkUntil) {
       r = g = b = 255;
-    } else if (manualLed[i]) {
-      r = manualRgb[i] >> 16; g = manualRgb[i] >> 8; b = manualRgb[i];
     } else switch (ring) {
-      case IDLE:        // 一颗暖灯慢慢呼吸
-        if (i == 0) { r = 255; g = 120; b = 40; lvl = 2 + pulse / 32; } else lvl = 0;
+      case IDLE:        // 闲着：氛围灯
+        ambient(i, now, r, g, b, lvl);
         break;
       case LISTENING:   // 全白，轻轻呼吸
         r = g = b = 255; lvl = bright / 2 + (uint16_t)bright * pulse / 512;
@@ -144,11 +177,11 @@ void paint(unsigned long now) {
       case WORKING:     // 青色两个点对转
         g = 220; b = 255; lvl = (i == chase || i == (chase + NUM_LEDS / 2) % NUM_LEDS) ? bright : 0;
         break;
-      case NEEDSYOU:    // 全黄，明显地一闪一闪：要你了
-        r = 255; g = 170; lvl = (pulse > 128) ? bright : bright / 6;
+      case NEEDSYOU:    // 全黄，明显地一闪一闪：要你了。亮度调到最低也看得见。
+        r = 255; g = 170; lvl = (pulse > 128) ? max(bright, (uint8_t)20) : bright / 6;
         break;
       case MUTED:       // 一颗红灯常亮
-        if (i == 0) { r = 255; lvl = bright / 3; } else lvl = 0;
+        if (i == 0) { r = 255; lvl = max(bright / 3, 5); } else lvl = 0;
         break;
     }
     leds.set(i, ModulinoColor(r, g, b), lvl);
@@ -160,27 +193,59 @@ void paint(unsigned long now) {
 const char BTN_NAME[3] = { 'A', 'B', 'C' };
 bool btnDown[3];
 unsigned long btnSince[3];
-bool btnHeldSent[3];
+bool btnLong[3];
 
+// 短按松手时报 DOWN 再报 UP：按下那一刻还不知道是不是长按，长按不能先触发核心的键。
 void pollButtons(unsigned long now) {
   if (!haveButtons) return;
   if (buttons.update()) {
     for (int i = 0; i < 3; i++) {
       bool down = buttons.isPressed(i) == HIGH;
-      if (down != btnDown[i]) {
-        btnDown[i] = down;
+      if (down == btnDown[i]) continue;
+      btnDown[i] = down;
+      if (down) {
         btnSince[i] = now;
-        btnHeldSent[i] = false;
-        QING_LINK.print("BTN "); QING_LINK.print(BTN_NAME[i]); QING_LINK.println(down ? " DOWN" : " UP");
+        btnLong[i] = false;
+      } else if (!btnLong[i]) {
+        QING_LINK.print("BTN "); QING_LINK.print(BTN_NAME[i]); QING_LINK.println(" DOWN");
+        QING_LINK.print("BTN "); QING_LINK.print(BTN_NAME[i]); QING_LINK.println(" UP");
       }
     }
     buttons.setLeds(btnDown[0], btnDown[1], btnDown[2]);  // 按下去键上的小灯亮，手感
   }
   for (int i = 0; i < 3; i++) {
-    if (btnDown[i] && !btnHeldSent[i] && now - btnSince[i] > 800) {
-      btnHeldSent[i] = true;
-      QING_LINK.print("BTN "); QING_LINK.print(BTN_NAME[i]); QING_LINK.println(" HOLD");
+    if (btnDown[i] && !btnLong[i] && now - btnSince[i] >= HOLD_MS) {
+      btnLong[i] = true;
+      style = i;
+      blinkUntil = now + 150;   // 闪一下：换好了
     }
+  }
+}
+
+int16_t knobPos = 0;
+bool knobDown = false, knobHaltSent = false;
+unsigned long knobSince = 0, knobAt = 0;
+
+// 转一格亮度变 5。位置是 16 位计数，相减自己处理回绕。正负哪边是顺时针上板对过。
+void pollKnob(unsigned long now) {
+  if (!haveKnob || now - knobAt < 20) return;   // 走 I2C，20 ms 读一次够了
+  knobAt = now;
+  int16_t pos = knob.get();
+  bool down = knob.isPressed();
+  int16_t delta = (int16_t)(pos - knobPos);
+  if (delta != 0) {
+    knobPos = pos;
+    int v = bright + delta * 5;
+    bright = v < 0 ? 0 : v > 100 ? 100 : v;
+  }
+  if (down != knobDown) {
+    knobDown = down;
+    knobSince = now;
+    knobHaltSent = false;
+  }
+  if (knobDown && !knobHaltSent && now - knobSince >= HALT_MS) {
+    knobHaltSent = true;
+    QING_LINK.println("KNOB HOLD");
   }
 }
 
@@ -216,14 +281,14 @@ void pollDistance(unsigned long now) {
 // ---- 主程序 ----
 void setup() {
   QING_LINK.begin(QING_BAUD);
-  pinMode(MUTE_PIN, INPUT_PULLUP);
-
   Modulino.begin();            // UNO Q 上默认 Wire1（Qwiic 口）
   leds.begin();
   haveButtons = buttons.begin();
+  haveKnob = knob.begin();
+  if (haveKnob) knobPos = knob.get();
   haveDistance = tof.begin();
-
-  delay(50);
+  pinMode(MUTE_PIN, INPUT_PULLUP);
+  for (int i = 0; i < NUM_LEDS; i++) flicker[i] = 200;
   sendHello();                 // 上电说一声；Linux 那头起来以后还会再问一遍
 }
 
@@ -231,6 +296,7 @@ void loop() {
   unsigned long now = millis();
   pollLink();
   pollButtons(now);
+  pollKnob(now);
   pollMute(now);
   pollDistance(now);
 

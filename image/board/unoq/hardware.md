@@ -207,7 +207,9 @@
 2. Mac 上：`arduino-cli board list` 找板子的口，
    `arduino-cli upload -b arduino:zephyr:unoq --board-options wait_linux_boot=no -p <口> firmware/qmcu`。
 3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
-4. 回擎：出厂系统里 `sudo -n EXTRA=console=ttyGS0,115200 /usr/bin/bash /home/arduino/qing/install.sh --default --dev`，重启。
+4. 回擎：出厂系统里 `sudo -n /usr/bin/bash /home/arduino/qing/install.sh --back`，重启。只改默认启动项，不装文件。
+   **不要用 `--default`**：它把 `/home/arduino/qing` 里的旧文件装进 a 槽、版本号设成最高，在线升级装的新版就被顶掉了（10-23 踩过，靠把 b 槽的 version 调高救回来）。
+   板子上那份 install.sh 要是还没有 `--back`，先 `adb push image/board/unoq/install.sh /home/arduino/qing/`。
 5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
    账本那一行的 `confirmed_by` 要是人。

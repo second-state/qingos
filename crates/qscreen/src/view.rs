@@ -3113,7 +3113,7 @@ mod tests {
         qui::theme::set(t);
         // 设计稿三张：family 清单里的三个版面，真照片、天气卡。第一个还点开清单、回主屏。
         let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
-        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/server/sample/couple.jpg")).unwrap();
+        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/sample-couple.jpg")).unwrap();
         vp.pinned.retain(|p| p.card.ref_.as_deref() != Some("photo"));
         vp.pinned.push(Shown { card: Card::image("家里的照片", "image/jpeg", &jpg, None, "").with_from("family").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_from("family").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });

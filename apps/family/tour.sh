@@ -17,7 +17,7 @@ SRV=http://127.0.0.1:$PORT
 
 pkill -f "fakeweb.py $PORT" 2>/dev/null || true
 SERVER_LOG=$OUT/family-server.log
-. apps/family/server/dev.sh
+. apps/family/with-server.sh
 
 # 子女端种数据：提醒时间按"现在"算，开机加同步约一分半，第一条两分半后到点，第二条四分钟后。
 T1=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=3)).strftime("%H:%M"))')
@@ -26,8 +26,8 @@ post /api/reminder "{\"who\":\"妈妈\",\"what\":\"吃降压药\",\"at\":\"$T1\"
 post /api/reminder "{\"who\":\"爸爸\",\"what\":\"量血压\",\"at\":\"$T2\"}"
 post /api/reminder '{"who":"两人","what":"小明周五来吃饭","at":"18:00","repeat":"once","remind":false,"note":"记得买菜"}'
 post /api/settings '{"snooze_minutes": 15}'
-# 一张真照片（apps/family/server/sample/couple.jpg，Unsplash，可自由用）。
-curl -s -X POST "$SRV/api/photo?name=couple.jpg&caption=%E5%9B%BD%E5%BA%86%E5%9C%A8%E8%A5%BF%E6%B9%96" -H "Authorization: Bearer $KID" -H 'Content-Type: image/jpeg' --data-binary @apps/family/server/sample/couple.jpg > /dev/null
+# 一张照片（apps/family/assets/sample-couple.jpg，从设计图里切的）。
+curl -s -X POST "$SRV/api/photo?name=couple.jpg&caption=%E5%9B%BD%E5%BA%86%E5%9C%A8%E8%A5%BF%E6%B9%96" -H "Authorization: Bearer $KID" -H 'Content-Type: image/jpeg' --data-binary @apps/family/assets/sample-couple.jpg > /dev/null
 echo "种好了：$T1 妈妈吃降压药，$T2 爸爸量血压，一条备忘，一张照片。子女端 $SRV/"
 
 # 设备拿配对码换口令：第一次同步时做。

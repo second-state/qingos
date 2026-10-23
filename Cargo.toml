@@ -10,7 +10,6 @@ members = [
     "apps/agenda",
     "apps/list",
     "apps/family",
-    "apps/family/server",
     "crates/qdevice",
     "crates/qinit",
     "crates/qaudio",

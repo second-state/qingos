@@ -15,7 +15,7 @@ PORT=8768
 DATA=image/out/family-server
 mkdir -p "$DATA"
 SERVER_LOG=/dev/stderr
-. apps/family/server/dev.sh
+. apps/family/with-server.sh
 trap 'kill $WEB 2>/dev/null' EXIT
 INVITE=$(kidget /api/state | python3 -c 'import json,sys;print(json.load(sys.stdin)["family"]["invite_code"])')
 echo "子女端：浏览器开 $SRV/ 用邀请码 $INVITE 加入；iOS 模拟器里服务端填 $SRV"

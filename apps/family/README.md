@@ -6,9 +6,12 @@
 
 | 端 | 在哪 | 是什么 |
 |---|---|---|
-| 屏 | `apps/family/src` | 擎上的 wasm app。版面、提醒、照片、捎话、今天的事情 |
-| 服务端 | `apps/family/server` | Rust（axum）。家庭、成员、配对、计划、回传、推送。网页子女端也在这里 |
-| iOS | `apps/family/ios` | SwiftUI，子女用。今天、提醒、照片、捎话、设置 |
+| 屏 | `apps/family/src` | 擎上的 wasm app。版面、提醒、照片、捎话、今天的事情、问 AI |
+| 服务端 | `family-moments/server` | Rust（axum）。家庭、成员、配对、计划、回传、推送。网页子女端也在这里 |
+| iOS | `family-moments/ios` | SwiftUI，子女用。今天、提醒、照片、捎话、设置 |
+
+服务端和 iOS 不在擎的仓库里：在另一个项目 `family-moments`，和擎的仓库平级放（`../family-moments`）。
+擎的仓库只放屏这一头。接口在 `family-moments/server/src/main.rs` 开头，改接口两边一起改。
 
 ## 一条线
 
@@ -21,30 +24,20 @@
 
 ## 跑起来
 
-```sh
-cargo run --release -p family-server -- --port 8768 --data image/out/family-server
-```
-
-网页子女端：浏览器开 `http://127.0.0.1:8768/`。
-
-iOS（要 xcodegen）：
-
-```sh
-cd apps/family/ios && xcodegen && open Family.xcodeproj
-```
-
-在模拟器里服务端填 `http://127.0.0.1:8768`。真机填 Mac 的局域网地址，服务端默认听 `0.0.0.0`。
+服务端和 iOS 怎么起，见 `family-moments/README.md`。屏这一头：开发机上 `./talk.sh`，或者 `apps/family/play.sh`（起服务端和 QEMU，人来玩）。
 
 ## 验
 
 - `apps/family/demo.sh`：真服务端加开发机上的擎，约四分钟。建家庭、配对、到点、已完成、稍后、捎话两头、回传不重复。
 - `apps/family/tour.sh`：真服务端加 QEMU，屏上每一步截图。
 - `apps/family/play.sh`：起服务端和 QEMU，人来玩。打出邀请码和配对码。
-- `cargo test -p family -p family-server`。
+- `cargo test -p family`；服务端的在 `family-moments/server` 里 `cargo test`。
+
+这几个脚本 `source apps/family/with-server.sh` 起服务端：它找 `FAMILY_MOMENTS`，没设就找擎仓库旁边的 `family-moments`。
 
 ## 数据和口令
 
-服务端数据在一个目录里，都是 JSON（`server/src/store.rs` 开头有说明）。口令只存 SHA-256。
+服务端数据在一个目录里，都是 JSON（`family-moments/server/src/store.rs` 开头有说明）。口令只存 SHA-256。
 推送地址（Bark）是每个子女自己在设置里填的，存在服务端的数据目录里，不进仓库。
 
-上线前要做：服务端前面放 https（iOS 现在允许 http，`project.yml` 里的 `NSAllowsArbitraryLoads` 要去掉）。
+上线前要做：服务端前面放 https（iOS 现在允许 http，`family-moments/ios/project.yml` 里的 `NSAllowsArbitraryLoads` 要去掉）。

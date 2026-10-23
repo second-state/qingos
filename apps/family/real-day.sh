@@ -20,7 +20,7 @@ scripts/build-apps.sh || exit 1
 DATA=$(mktemp -d)
 # app 的数据也放临时目录：上一遍嘴上加的提醒别带到这一遍。
 export TMPDIR=$(mktemp -d)
-. apps/family/server/dev.sh
+. apps/family/with-server.sh
 trap 'kill $WEB 2>/dev/null; rm -rf "$DATA" "$TMPDIR"' EXIT
 post /api/reminder '{"who":"妈妈","what":"吃降压药","at":"08:30","note":"饭后，一粒"}'
 post /api/reminder '{"who":"爸爸","what":"量血压","at":"10:00"}'

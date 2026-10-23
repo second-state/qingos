@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 家庭时光屏的一遍：假模型、真服务端（apps/family/server），约三分钟。检查那条线通不通：下发 → 同步 → 到点提醒 → 已完成 → 回传。
+# 家庭时光屏的一遍：假模型、真服务端（family-moments/server，和擎的仓库平级），约三分钟。检查那条线通不通：下发 → 同步 → 到点提醒 → 已完成 → 回传。
 #
 #   apps/family/demo.sh
 set -uo pipefail
@@ -12,7 +12,7 @@ OUT=image/out; mkdir -p "$OUT"
 PORT=8768
 DATA=$(mktemp -d)
 FAMILY_VOICE=off
-. apps/family/server/dev.sh
+. apps/family/with-server.sh
 trap 'kill $WEB 2>/dev/null; rm -rf "$TMPDIR" "$DATA"' EXIT
 T1=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=1)).strftime("%H:%M"))')
 T2=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=3)).strftime("%H:%M"))')

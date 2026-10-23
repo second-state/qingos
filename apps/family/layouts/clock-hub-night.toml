@@ -1,0 +1,265 @@
+# 夜里的clock-hub：make-night.py 从 clock-hub.toml 换出来的，别手改。
+# 时间优先：照设计图 clock-hub（docs/research/family-display-design-2026-10-10/preview/clock-hub.png）。
+# 坐标是 1280 × 800 的设计单位：设计图 1501 宽按 0.853 缩，竖着收掉一些空白（屏比设计图扁）。
+background = "#111512"
+
+# 左上手写的一句和下面一笔
+[[item]]
+at = [58, 18, 300, 52]
+text = "家在　日子就很美"
+font = "hand"
+size = 40
+color = "#8A8276"
+tracking = 0.06
+
+[[item]]
+at = [82, 72, 206, 12]
+image = "asset:stroke-hand.png"
+fit = "fill"
+
+# 右上一行小字
+[[item]]
+at = [860, 34, 390, 28]
+text = "平凡的每一天　都是好时光　——"
+font = "serif"
+size = 19
+color = "#7D766B"
+tracking = 0.22
+align = "right"
+
+# 大字时钟
+[[item]]
+at = [50, 77, 644, 230]
+text = "{sys.clock}"
+justify = true
+font = "display"
+weight = 900
+size = 252
+color = "#ECE4D6"
+tracking = 0.018
+leading = 1.0
+glow = ["#00000000", 26]
+
+# 年月日 星期
+[[item]]
+at = [50, 316, 644, 76]
+text = "{sys.date-full}"
+justify = true
+font = "sans"
+weight = 700
+size = 64
+color = "#ECE4D6"
+leading = 1.0
+glow = ["#00000000", 18]
+
+# 农历一行：农历八月初六　丙午马年 ｜ 叶子 白露
+[[item]]
+at = [50, 398, 644, 54]
+gap = 18
+justify = true
+[[item.span]]
+text = "农历{lunar.md}  {lunar.year}"
+font = "sans"
+weight = 500
+size = 46
+color = "#CFC6B8"
+[[item.span]]
+at = [0, 0, 2, 40]
+fill = "#3A362F"
+[[item.span]]
+at = [0, 0, 40, 46]
+image = "asset:icon-leaf.png"
+[[item.span]]
+text = "{lunar.term}"
+font = "sans"
+weight = 500
+size = 46
+color = "#A3B192"
+
+# 细线
+[[item]]
+at = [48, 470, 642, 2]
+fill = "linear(90, #3A342D 0, #3A342D 0.8, #3A342D00 1)"
+
+# 天气
+[[item]]
+at = [36, 480, 150, 120]
+image = "asset:icon-weather-night-{weather:now.icon}.png"
+fit = "contain"
+when = "{weather:now.temp}"
+
+[[item]]
+at = [213, 497, 200, 64]
+text = "{weather:now.temp}"
+font = "display"
+weight = 600
+size = 68
+color = "#ECE4D6"
+leading = 1.0
+
+[[item]]
+at = [388, 519, 200, 40]
+text = "{weather:now.text}"
+font = "sans"
+weight = 500
+size = 32
+color = "#CFC6B8"
+leading = 1.0
+
+[[item]]
+at = [213, 573, 400, 30]
+text = "{weather:now.tip}"
+font = "sans"
+weight = 400
+size = 25
+color = "#7E776C"
+tracking = 0.02
+leading = 1.0
+
+# 右边照片
+[[item]]
+at = [748, 96, 506, 322]
+image = "{photo}"
+placeholder = "#E9E3D8|照片同步后在这里"
+size = 22
+color = "#A39A8F"
+radius = 16
+
+# 下一条提醒
+[[item]]
+at = [748, 434, 506, 168]
+radius = 18
+fill = "linear(110, #262019 0, #211C17 1)"
+drop = ["#00000060", 0, 6, 14]
+when = "{next.time}"
+
+[[item]]
+at = [770, 466, 104, 104]
+image = "asset:icon-pill-disc.png"
+opacity = 0.8
+when = "{next.time}"
+
+[[item]]
+at = [900, 456, 2, 122]
+fill = "#3D342C"
+when = "{next.time}"
+
+[[item]]
+at = [931, 469, 300, 62]
+text = "{next.time}"
+font = "display"
+weight = 600
+size = 54
+color = "#ECE4D6"
+leading = 1.0
+
+[[item]]
+at = [931, 535, 316, 50]
+text = "{next.who}  {next.what}"
+font = "sans"
+weight = 700
+size = 40
+color = "#ECE4D6"
+leading = 1.0
+shrink = true
+
+[[item]]
+at = [748, 434, 506, 168]
+radius = 18
+fill = "linear(110, #262019 0, #211C17 1)"
+when = "{next.none}"
+
+[[item]]
+at = [780, 494, 460, 50]
+text = "{next.none}"
+font = "sans"
+weight = 700
+size = 36
+color = "#CDBCAB"
+
+# 三个大按钮：今天的事情（砖红）、联系家人（米色）、问 AI（绿）。照「首页新增问 AI」那张图：图标在上，字在下。
+# 问 AI 是系统的（tap = "sys:ask"）：点了开始听，回答走擎的 agent 和模型服务，屏画在听、等待、回答、没连上几屏。
+[[item]]
+at = [26, 624, 398, 150]
+radius = 18
+fill = "linear(110, #8E4134 0, #82392D 1)"
+drop = ["#00000070", 0, 6, 14]
+tap = "today"
+
+[[item]]
+at = [181, 642, 84, 60]
+image = "asset:icon-calendar-white.png"
+fit = "contain"
+
+[[item]]
+at = [26, 708, 398, 52]
+text = "今天的事情"
+font = "sans"
+weight = 900
+size = 44
+color = "#FFFFFF"
+align = "center"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [441, 624, 398, 150]
+radius = 18
+fill = "linear(110, #2F2720 0, #29221C 1)"
+drop = ["#00000070", 0, 6, 14]
+tap = "contact"
+
+[[item]]
+at = [596, 645, 88, 56]
+image = "asset:icon-people-tan.png"
+fit = "contain"
+
+[[item]]
+at = [441, 708, 398, 52]
+text = "联系家人"
+font = "sans"
+weight = 900
+size = 44
+color = "#E8D9C6"
+align = "center"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [856, 624, 398, 150]
+radius = 18
+fill = "linear(110, #2C4A33 0, #26402C 1)"
+drop = ["#00000070", 0, 6, 14]
+tap = "sys:ask"
+
+[[item]]
+at = [1030, 638, 50, 66]
+image = "asset:icon-mic-white.png"
+fit = "contain"
+
+[[item]]
+at = [856, 708, 398, 52]
+text = "问 AI"
+font = "sans"
+weight = 900
+size = 44
+color = "#FFFFFF"
+align = "center"
+leading = 1.0
+valign = "middle"
+
+# 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
+[overlay]
+width = 825
+radius = 36
+pad = 56
+card = "#1E1B17"
+title = [29, "#B4533A"]
+head = [60, "#EFE7DA"]
+body = [25, "#A79E92"]
+button = [84, 16, 26]
+primary = ["#3D6A47", "#FFFFFF"]
+secondary = ["#2C2620", "#E6DCCD"]
+secondary_border = "#433A31"
+dim = "#140F0A33"
+blur = 18

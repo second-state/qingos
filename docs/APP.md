@@ -68,6 +68,19 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统先不�
 # template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 # 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。apps/family/app.toml 有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
+# 要照设计图像素级摆（docs/adr/0014），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
+#   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
+#   [[item]] 一个元素：at = [x, y, 宽, 高]（1280 × 800 的设计单位），内容三选一：
+#     text = "{next.time}"（字；{ref.字段} 从槽里那张常驻卡取，{sys.clock} / date / date-full / weekday / ymd / md 是系统的）
+#     image = "asset:icon.png" 或 "{photo}"（槽里那张图卡的图）
+#     [[item.span]] 一行几段（字、图、竖线），gap 是段间距
+#   字：font = sans / serif / kai / hand / display / mono，weight = 100–900，size，color，tracking，leading，align，valign，
+#     shrink（放不下缩字号），vertical（竖排），rotate（度），glow = [颜色, 散开]，shadow = [颜色, x, y, 散开]
+#   框：radius，fill = "#rrggbb(aa)" 或 "linear(角度, 颜色 位置, …)" / "radial(cx, cy, r, 颜色 位置, …)"，border，drop（影子），frost（毛玻璃）
+#   图：fit = cover / contain / fill，opacity，veil = [[边, 占几成, 颜色, 起点透明度, 终点透明度]]，soften = [[边, 占几成, 最虚多少]]
+#   行为：tap = "today"（点了开那张常驻卡；tap = "sys:ask" 是系统的说话按钮：点了开始听，问擎的 agent，屏画在听、等回答、回答、没连上几屏），when = "{next.time}"（空了不画），colors = { "妈妈" = "#F2DAD6" }（color、fill 写绑定时按值查）
+#   [overlay] 到点的提醒盖在版面上的样子：width、radius、pad、card、title / head / body = [字号, 颜色]、button = [高, 圆角, 字号]、primary / secondary = [底, 字]、dim、blur
+# 卡给设计稿的值用 `.with_field("time", "20:00")`。apps/family/layouts/ 有三份照设计图写的。
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。

@@ -47,6 +47,8 @@ struct TemplateKey {
 pub struct Canvas {
     pub pix: Pixmap,
     templates: HashMap<TemplateKey, std::sync::Arc<Template>>,
+    /// 画好的几块（照片加了渐变渐虚），下一帧没变就直接贴。最多留四块。
+    kept: Vec<(u64, std::sync::Arc<Pixmap>)>,
 }
 
 /// 圆角矩形的路径。
@@ -160,12 +162,62 @@ fn blur(alpha: &mut [f32], size: usize, sigma: f32) {
     }
 }
 
+/// 一张 w × h 的单通道图（0–1）就地虚开 σ。字的柔光、影子用。
+pub fn blur_plane(p: &mut [f32], w: usize, h: usize, sigma: f32) {
+    let bw = ((12.0 * sigma * sigma / 3.0) + 1.0).sqrt();
+    let r = ((bw - 1.0) / 2.0).round() as usize;
+    if r == 0 || w == 0 || h == 0 {
+        return;
+    }
+    let mut tmp = vec![0.0f32; p.len()];
+    let pass = |src: &[f32], dst: &mut [f32], horizontal: bool| {
+        let (lines, len) = if horizontal { (h, w) } else { (w, h) };
+        let at = |line: usize, i: usize| if horizontal { line * w + i } else { i * w + line };
+        for line in 0..lines {
+            let mut acc: f32 = (0..r.min(len)).map(|i| src[at(line, i)]).sum();
+            for i in 0..len {
+                if i + r < len {
+                    acc += src[at(line, i + r)];
+                }
+                if i > r {
+                    acc -= src[at(line, i - r - 1)];
+                }
+                dst[at(line, i)] = acc / (2 * r + 1) as f32;
+            }
+        }
+    };
+    for _ in 0..3 {
+        pass(p, &mut tmp, true);
+        pass(&tmp, p, false);
+    }
+}
+
+fn mix(dst: &mut [u8], c: Color, a: f32) {
+    let inv = 1.0 - a;
+    dst[0] = (c.0 as f32 * a + dst[0] as f32 * inv) as u8;
+    dst[1] = (c.1 as f32 * a + dst[1] as f32 * inv) as u8;
+    dst[2] = (c.2 as f32 * a + dst[2] as f32 * inv) as u8;
+    dst[3] = (255.0 * a + dst[3] as f32 * inv) as u8;
+}
+
 impl Canvas {
     pub fn new(w: u32, h: u32) -> Canvas {
         Canvas {
             pix: Pixmap::new(w.max(1), h.max(1)).expect("位图"),
             templates: HashMap::new(),
+            kept: Vec::new(),
         }
+    }
+
+    pub fn cached(&self, key: u64) -> Option<std::sync::Arc<Pixmap>> {
+        self.kept.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone())
+    }
+
+    pub fn keep(&mut self, key: u64, p: std::sync::Arc<Pixmap>) {
+        if self.kept.len() >= 4 {
+            self.kept.remove(0);
+        }
+        self.kept.push((key, p));
     }
 
     pub fn width(&self) -> f32 {
@@ -177,6 +229,225 @@ impl Canvas {
 
     pub fn clear(&mut self, c: Color) {
         self.pix.fill(c.skia());
+    }
+
+    /// 按设计稿的底填一个圆角矩形：纯色、线性渐变、径向渐变。
+    pub fn fill_rrect_paint(&mut self, r: Area, radius: f32, f: &crate::ui::Fill) {
+        use crate::ui::Fill;
+        let Some(path) = rrect_path(r, radius) else { return };
+        let stops = |v: &[(f32, Color)]| v.iter().map(|(p, c)| tiny_skia::GradientStop::new(*p, c.skia())).collect::<Vec<_>>();
+        let shader = match f {
+            Fill::Solid(c) => return self.fill_rrect(r, radius, *c),
+            Fill::Linear(deg, v) => {
+                // 0 度从上到下，90 度从左到右：在框里取过中心的那条线。
+                let a = deg.to_radians();
+                let (dx, dy) = (a.sin(), a.cos());
+                let half = (r.w * dx.abs() + r.h * dy.abs()) / 2.0;
+                let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+                tiny_skia::LinearGradient::new(
+                    tiny_skia::Point::from_xy(cx - dx * half, cy - dy * half),
+                    tiny_skia::Point::from_xy(cx + dx * half, cy + dy * half),
+                    stops(v),
+                    tiny_skia::SpreadMode::Pad,
+                    Transform::identity(),
+                )
+            }
+            Fill::Radial(fx, fy, fr, v) => {
+                let c = tiny_skia::Point::from_xy(r.x + r.w * fx, r.y + r.h * fy);
+                tiny_skia::RadialGradient::new(c, 0.0, c, (r.w.max(r.h) * fr).max(1.0), stops(v), tiny_skia::SpreadMode::Pad, Transform::identity())
+            }
+        };
+        let Some(shader) = shader else { return };
+        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    }
+
+    /// 毛玻璃：把圆角矩形里已经画好的虚掉 σ，圆角外面不动。
+    pub fn frost(&mut self, r: Area, radius: f32, sigma: f32) {
+        let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
+        let x0 = (r.x.floor().max(0.0) as usize).min(pw);
+        let y0 = (r.y.floor().max(0.0) as usize).min(ph);
+        let x1 = ((r.x + r.w).ceil().max(0.0) as usize).min(pw);
+        let y1 = ((r.y + r.h).ceil().max(0.0) as usize).min(ph);
+        let before: Vec<u8> = (y0..y1).flat_map(|y| self.pix.data()[(y * pw + x0) * 4..(y * pw + x1) * 4].to_vec()).collect();
+        self.blur_area(r, sigma);
+        let stride = (x1 - x0) * 4;
+        let data = self.pix.data_mut();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let cov = (0.5 - rrect_sdf(x as f32 + 0.5, y as f32 + 0.5, r, radius)).clamp(0.0, 1.0);
+                if cov >= 1.0 {
+                    continue;
+                }
+                let i = (y * pw + x) * 4;
+                let j = (y - y0) * stride + (x - x0) * 4;
+                for c in 0..4 {
+                    data[i + c] = (before[j + c] as f32 + (data[i + c] as f32 - before[j + c] as f32) * cov) as u8;
+                }
+            }
+        }
+    }
+
+    /// 贴一张单通道图（0–1）：左上角在 (x, y)，绕图的中心顺时针转 `deg` 度，按颜色上色。
+    #[allow(clippy::too_many_arguments)]
+    pub fn blit_plane(&mut self, p: &[f32], w: usize, h: usize, x: f32, y: f32, deg: f32, c: Color) {
+        let (pw, ph) = (self.pix.width() as i32, self.pix.height() as i32);
+        let ca = c.3 as f32 / 255.0;
+        let data = self.pix.data_mut();
+        if deg == 0.0 {
+            let (xi, yi) = (x.round() as i32, y.round() as i32);
+            for row in 0..h as i32 {
+                let py = yi + row;
+                if py < 0 || py >= ph {
+                    continue;
+                }
+                for col in 0..w as i32 {
+                    let px = xi + col;
+                    let a = p[row as usize * w + col as usize] * ca;
+                    if px < 0 || px >= pw || a <= 0.002 {
+                        continue;
+                    }
+                    let i = ((py * pw + px) * 4) as usize;
+                    mix(&mut data[i..i + 4], c, a.min(1.0));
+                }
+            }
+            return;
+        }
+        let (sn, cs) = deg.to_radians().sin_cos();
+        let (cx, cy) = (x + w as f32 / 2.0, y + h as f32 / 2.0);
+        let half = ((w * w + h * h) as f32).sqrt() / 2.0;
+        let sample = |sx: f32, sy: f32| -> f32 {
+            if sx < 0.0 || sy < 0.0 || sx > (w - 1) as f32 || sy > (h - 1) as f32 {
+                return 0.0;
+            }
+            let (x0, y0) = (sx as usize, sy as usize);
+            let (x1, y1) = ((x0 + 1).min(w - 1), (y0 + 1).min(h - 1));
+            let (fx, fy) = (sx - x0 as f32, sy - y0 as f32);
+            let t = p[y0 * w + x0] + (p[y0 * w + x1] - p[y0 * w + x0]) * fx;
+            let b = p[y1 * w + x0] + (p[y1 * w + x1] - p[y1 * w + x0]) * fx;
+            t + (b - t) * fy
+        };
+        for py in ((cy - half).floor() as i32).max(0)..((cy + half).ceil() as i32).min(ph) {
+            for px in ((cx - half).floor() as i32).max(0)..((cx + half).ceil() as i32).min(pw) {
+                // 反着转回去，看落在原图哪里。
+                let (dx, dy) = (px as f32 + 0.5 - cx, py as f32 + 0.5 - cy);
+                let (sx, sy) = (dx * cs + dy * sn + w as f32 / 2.0 - 0.5, -dx * sn + dy * cs + h as f32 / 2.0 - 0.5);
+                let a = sample(sx, sy) * ca;
+                if a <= 0.002 {
+                    continue;
+                }
+                let i = ((py * pw + px) * 4) as usize;
+                mix(&mut data[i..i + 4], c, a.min(1.0));
+            }
+        }
+    }
+
+    /// 设计稿的图：带透明（预乘），按 fit 放进 r，圆角裁，整体透明度 `opacity`。
+    pub fn draw_picture(&mut self, img: &Pixmap, r: Area, radius: f32, fit: crate::ui::Fit, opacity: f32) {
+        use crate::ui::Fit;
+        let (iw, ih) = (img.width() as f32, img.height() as f32);
+        if iw == 0.0 || ih == 0.0 || r.w <= 0.0 || r.h <= 0.0 {
+            return;
+        }
+        // 图占的地方（可能比 r 大，裁掉；或比 r 小，居中）。
+        let (sx, sy) = match fit {
+            Fit::Cover => {
+                let k = (r.w / iw).max(r.h / ih);
+                (k, k)
+            }
+            Fit::Contain => {
+                let k = (r.w / iw).min(r.h / ih);
+                (k, k)
+            }
+            Fit::Stretch => (r.w / iw, r.h / ih),
+        };
+        let (dw, dh) = (iw * sx, ih * sy);
+        let (dx, dy) = (r.x + (r.w - dw) / 2.0, r.y + (r.h - dh) / 2.0);
+        let clip = Area::new(r.x.max(dx), r.y.max(dy), r.w.min(dw), r.h.min(dh));
+        let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
+        let x0 = (clip.x.floor().max(0.0) as usize).min(pw);
+        let y0 = (clip.y.floor().max(0.0) as usize).min(ph);
+        let x1 = ((clip.x + clip.w).ceil().max(0.0) as usize).min(pw);
+        let y1 = ((clip.y + clip.h).ceil().max(0.0) as usize).min(ph);
+        let (iwu, ihu) = (img.width() as usize, img.height() as usize);
+        let src = img.data();
+        let pos = |o: f32, start: f32, k: f32, n: usize| -> (usize, usize, f32) {
+            let f = ((o + 0.5 - start) / k - 0.5).clamp(0.0, (n - 1) as f32);
+            let i0 = f as usize;
+            (i0, (i0 + 1).min(n - 1), f - i0 as f32)
+        };
+        let xs: Vec<(usize, usize, f32)> = (x0..x1).map(|x| pos(x as f32, dx, sx, iwu)).collect();
+        let rad = radius.max(0.0);
+        let data = self.pix.data_mut();
+        for y in y0..y1 {
+            let (r0, r1, fy) = pos(y as f32, dy, sy, ihu);
+            let near_y = (y as f32) < clip.y + rad || (y as f32) >= clip.y + clip.h - rad;
+            for (k, x) in (x0..x1).enumerate() {
+                let (c0, c1, fx) = xs[k];
+                let mut v = [0.0f32; 4];
+                for (c, vc) in v.iter_mut().enumerate() {
+                    let t = src[(r0 * iwu + c0) * 4 + c] as f32 + (src[(r0 * iwu + c1) * 4 + c] as f32 - src[(r0 * iwu + c0) * 4 + c] as f32) * fx;
+                    let b = src[(r1 * iwu + c0) * 4 + c] as f32 + (src[(r1 * iwu + c1) * 4 + c] as f32 - src[(r1 * iwu + c0) * 4 + c] as f32) * fx;
+                    *vc = t + (b - t) * fy;
+                }
+                let mut cov = opacity;
+                if near_y && ((x as f32) < clip.x + rad || (x as f32) >= clip.x + clip.w - rad) {
+                    cov *= (0.5 - rrect_sdf(x as f32 + 0.5, y as f32 + 0.5, clip, rad)).clamp(0.0, 1.0);
+                }
+                // 边上不满一个像素的按覆盖算。
+                cov *= ((x as f32 + 1.0).min(clip.x + clip.w) - (x as f32).max(clip.x)).clamp(0.0, 1.0);
+                cov *= ((y as f32 + 1.0).min(clip.y + clip.h) - (y as f32).max(clip.y)).clamp(0.0, 1.0);
+                if cov <= 0.0 {
+                    continue;
+                }
+                // 预乘的源：out = src·cov + dst·(1 − a·cov)。
+                let a = v[3] / 255.0 * cov;
+                let i = (y * pw + x) * 4;
+                for c in 0..4 {
+                    data[i + c] = (v[c] * cov + data[i + c] as f32 * (1.0 - a) + 0.5).clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    /// 越往 `side` 那边越虚：r 里靠那边的 `frac` 一段，从不虚渐到 σ。
+    pub fn soften(&mut self, r: Area, side: crate::ui::Side, frac: f32, sigma: f32) {
+        use crate::ui::Side;
+        let band = match side {
+            Side::Left => Area::new(r.x, r.y, r.w * frac, r.h),
+            Side::Right => Area::new(r.x + r.w * (1.0 - frac), r.y, r.w * frac, r.h),
+            Side::Top => Area::new(r.x, r.y, r.w, r.h * frac),
+            Side::Bottom => Area::new(r.x, r.y + r.h * (1.0 - frac), r.w, r.h * frac),
+        };
+        let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
+        let x0 = (band.x.floor().max(0.0) as usize).min(pw);
+        let y0 = (band.y.floor().max(0.0) as usize).min(ph);
+        let x1 = ((band.x + band.w).ceil().max(0.0) as usize).min(pw);
+        let y1 = ((band.y + band.h).ceil().max(0.0) as usize).min(ph);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let sharp: Vec<u8> = (y0..y1).flat_map(|y| self.pix.data()[(y * pw + x0) * 4..(y * pw + x1) * 4].to_vec()).collect();
+        self.blur_area(band, sigma);
+        let stride = (x1 - x0) * 4;
+        let data = self.pix.data_mut();
+        for y in y0..y1 {
+            for x in x0..x1 {
+                // t：0 在里面那条边（不虚），1 在外面那条边（最虚）。
+                let t = match side {
+                    Side::Left => 1.0 - (x - x0) as f32 / (x1 - x0) as f32,
+                    Side::Right => (x - x0) as f32 / (x1 - x0) as f32,
+                    Side::Top => 1.0 - (y - y0) as f32 / (y1 - y0) as f32,
+                    Side::Bottom => (y - y0) as f32 / (y1 - y0) as f32,
+                };
+                let t = t * t * (3.0 - 2.0 * t);
+                let i = (y * pw + x) * 4;
+                let j = (y - y0) * stride + (x - x0) * 4;
+                for c in 0..4 {
+                    data[i + c] = (sharp[j + c] as f32 + (data[i + c] as f32 - sharp[j + c] as f32) * t) as u8;
+                }
+            }
+        }
     }
 
     /// 填一个圆角矩形。

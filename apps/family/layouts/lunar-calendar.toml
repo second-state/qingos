@@ -1,0 +1,386 @@
+# 农历优先：照设计图 lunar-calendar（docs/research/family-display-design-2026-10-10/preview/lunar-calendar.png）。
+# 底图是设计图去掉字和卡留下的桂花、山水和雾（assets/backdrop-lunar.jpg）。字用宋体，农历大字是砖红。
+background = "asset:backdrop-lunar.jpg"
+night = "layouts/lunar-calendar-night.toml"
+
+# 抬头
+[[item]]
+at = [48, 22, 320, 44]
+text = "中国日历生活屏"
+font = "serif"
+weight = 900
+size = 37
+color = "#2E2925"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [352, 30, 1.5, 28]
+fill = "#CFC6BA"
+
+[[item]]
+at = [376, 26, 420, 36]
+text = "让每一天的生活，更从容"
+font = "serif"
+size = 19
+color = "#A39C93"
+tracking = 0.12
+leading = 1.0
+valign = "middle"
+
+# 右栏竖着的小诗
+[[item]]
+at = [1120, 50, 160, 30]
+text = "{lunar.poem1}"
+font = "serif"
+size = 22
+color = "#857D73"
+tracking = 0.1
+[[item]]
+at = [1120, 82, 160, 30]
+text = "{lunar.poem2}"
+font = "serif"
+size = 22
+color = "#857D73"
+tracking = 0.1
+[[item]]
+at = [1122, 124, 16, 1.2]
+fill = "#B9B0A4"
+[[item]]
+at = [1121, 142, 160, 24]
+text = "{lunar.poem3}"
+font = "serif"
+size = 15
+color = "#A39A8F"
+tracking = 0.2
+[[item]]
+at = [1121, 166, 160, 24]
+text = "{lunar.poem4}"
+font = "serif"
+size = 15
+color = "#A39A8F"
+tracking = 0.2
+
+# 时钟、星期、日期
+[[item]]
+at = [40, 56, 480, 180]
+text = "{sys.clock}"
+font = "serif"
+weight = 900
+size = 186
+color = "#2C2724"
+leading = 1.0
+tracking = -0.035
+glow = ["#FFFFFF90", 14]
+
+[[item]]
+at = [517, 132, 2, 82]
+fill = "#CBC1B4"
+
+[[item]]
+at = [550, 130, 300, 52]
+text = "{sys.weekday}"
+font = "serif"
+weight = 600
+size = 41
+color = "#2E2925"
+leading = 1.0
+
+[[item]]
+at = [551, 190, 320, 40]
+text = "{sys.ymd}"
+font = "serif"
+weight = 600
+size = 28
+color = "#2E2925"
+leading = 1.0
+
+# 节气印章、农历大字
+[[item]]
+at = [46, 254, 55, 119]
+image = "asset:seal-jieqi.png"
+fit = "contain"
+
+[[item]]
+at = [135, 250, 600, 84]
+text = "农历{lunar.md}"
+font = "serif"
+weight = 900
+size = 66
+color = "#A33B2B"
+leading = 1.0
+glow = ["#FFFFFF80", 12]
+
+# 丙午马年 ｜ 白露 ｜ 两句
+[[item]]
+at = [136, 340, 760, 70]
+gap = 28
+[[item.span]]
+text = "{lunar.year}"
+font = "serif"
+weight = 500
+size = 38
+color = "#8A837B"
+tracking = 0.06
+[[item.span]]
+at = [0, 0, 1.5, 38]
+fill = "#CFC6BA"
+[[item.span]]
+text = "{lunar.term}"
+font = "serif"
+weight = 600
+size = 38
+color = "#B04A3A"
+tracking = 0.06
+[[item.span]]
+at = [0, 0, 1.5, 38]
+fill = "#CFC6BA"
+
+[[item]]
+at = [510, 340, 300, 30]
+text = "{lunar.line1}"
+font = "serif"
+size = 21
+color = "#A39A8F"
+tracking = 0.14
+[[item]]
+at = [510, 370, 320, 30]
+text = "{lunar.line2}"
+font = "serif"
+size = 21
+color = "#A39A8F"
+tracking = 0.14
+
+# 时间线卡
+[[item]]
+at = [44, 420, 752, 222]
+radius = 18
+fill = "#FFFDF9C8"
+drop = ["#B4A49030", 0, 4, 12]
+tap = "today"
+
+[[item]]
+at = [87, 476, 2, 82]
+fill = "#E2D6CC"
+when = "{today.t2_time}"
+
+[[item]]
+at = [79, 456, 18, 18]
+radius = 9
+fill = "#A33B2B"
+when = "{today.t1_time}"
+
+[[item]]
+at = [128, 444, 140, 40]
+text = "{today.t1_time}"
+font = "serif"
+weight = 700
+size = 36
+color = "#2E2925"
+leading = 1.0
+[[item]]
+at = [129, 486, 140, 26]
+text = "{today.t1_day}"
+font = "serif"
+size = 19
+color = "#5E5750"
+leading = 1.0
+[[item]]
+at = [251, 450, 1.5, 56]
+fill = "#E6DDD3"
+when = "{today.t1_time}"
+[[item]]
+at = [275, 443, 90, 42]
+radius = 8
+fill = "{today.t1_who}"
+colors = { "妈妈" = "#F2DAD6", "爸爸" = "#E2E9DA", "两人" = "#DCE4EF" }
+when = "{today.t1_who}"
+[[item]]
+at = [275, 443, 90, 42]
+text = "{today.t1_who}"
+font = "serif"
+weight = 500
+size = 28
+color = "{today.t1_who}"
+colors = { "妈妈" = "#A33B2B", "爸爸" = "#4D6B3E", "两人" = "#3F5578" }
+align = "center"
+valign = "middle"
+leading = 1.0
+[[item]]
+at = [396, 444, 380, 40]
+text = "{today.t1_what}"
+font = "serif"
+weight = 700
+size = 30
+color = "#2E2925"
+leading = 1.0
+[[item]]
+at = [397, 484, 380, 28]
+text = "{today.t1_note}"
+font = "serif"
+size = 19
+color = "#7E766D"
+tracking = 0.04
+leading = 1.0
+
+[[item]]
+at = [84, 532, 690, 1]
+fill = "#EDE5DC"
+when = "{today.t2_time}"
+
+[[item]]
+at = [79, 563, 18, 18]
+radius = 9
+fill = "#C9C3BD"
+when = "{today.t2_time}"
+[[item]]
+at = [129, 548, 140, 26]
+text = "{today.t2_day}"
+font = "serif"
+weight = 500
+size = 21
+color = "#2E2925"
+leading = 1.0
+[[item]]
+at = [128, 574, 140, 40]
+text = "{today.t2_time}"
+font = "serif"
+weight = 700
+size = 36
+color = "#2E2925"
+leading = 1.0
+[[item]]
+at = [251, 556, 1.5, 56]
+fill = "#E6DDD3"
+when = "{today.t2_time}"
+[[item]]
+at = [275, 546, 90, 42]
+radius = 8
+fill = "{today.t2_who}"
+colors = { "妈妈" = "#F2DAD6", "爸爸" = "#E2E9DA", "两人" = "#DCE4EF" }
+when = "{today.t2_who}"
+[[item]]
+at = [275, 546, 90, 42]
+text = "{today.t2_who}"
+font = "serif"
+weight = 500
+size = 28
+color = "{today.t2_who}"
+colors = { "妈妈" = "#A33B2B", "爸爸" = "#4D6B3E", "两人" = "#3F5578" }
+align = "center"
+valign = "middle"
+leading = 1.0
+[[item]]
+at = [396, 548, 380, 40]
+text = "{today.t2_what}"
+font = "serif"
+weight = 700
+size = 30
+color = "#2E2925"
+leading = 1.0
+[[item]]
+at = [397, 590, 380, 28]
+text = "{today.t2_note}"
+font = "serif"
+size = 19
+color = "#7E766D"
+tracking = 0.04
+leading = 1.0
+
+# 照片，右下角斜着一句手写
+[[item]]
+at = [817, 420, 421, 222]
+image = "{photo}"
+placeholder = "#ECE5DAC0|照片同步后在这里"
+size = 22
+color = "#A39A8F"
+radius = 16
+drop = ["#8C7A6430", 0, 4, 12]
+
+[[item]]
+at = [1078, 566, 170, 64]
+text = "有家在\n就是最好的日子"
+font = "hand"
+size = 21
+color = "#FFFFFF"
+rotate = -12
+align = "center"
+leading = 1.25
+shadow = ["#00000060", 0, 1, 3]
+
+# 三个大按钮：今天的事情、联系家人、问 AI（系统的，tap = "sys:ask"：点了开始听，问擎的 agent）。
+[[item]]
+at = [43, 660, 384, 124]
+radius = 14
+fill = "linear(110, #B85B4C 0, #A94B3D 1)"
+drop = ["#8A3A2E40", 0, 6, 14]
+tap = "today"
+[[item]]
+at = [81, 693, 60, 58]
+image = "asset:icon-calendar-dot-white.png"
+fit = "contain"
+[[item]]
+at = [159, 690, 250, 64]
+text = "今天的事情"
+font = "serif"
+weight = 900
+size = 46
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [448, 660, 385, 124]
+radius = 14
+fill = "linear(110, #F0E3D2 0, #E8D7C2 1)"
+drop = ["#B8A08440", 0, 6, 14]
+tap = "contact"
+[[item]]
+at = [502, 694, 74, 58]
+image = "asset:icon-people-red.png"
+fit = "contain"
+[[item]]
+at = [594, 685, 220, 64]
+text = "联系家人"
+font = "serif"
+weight = 900
+size = 46
+color = "#3A302A"
+leading = 1.0
+valign = "middle"
+
+[[item]]
+at = [853, 660, 384, 124]
+radius = 14
+fill = "linear(110, #44744F 0, #386343 1)"
+drop = ["#2F4A3640", 0, 6, 14]
+tap = "sys:ask"
+[[item]]
+at = [957, 690, 46, 62]
+image = "asset:icon-mic-white.png"
+fit = "contain"
+[[item]]
+at = [1021, 690, 180, 64]
+text = "问 AI"
+font = "serif"
+weight = 900
+size = 46
+color = "#FFFFFF"
+leading = 1.0
+valign = "middle"
+
+# 到点的提醒、捎话盖在版面上：照设计站的弹窗（白卡、红的一行、大字、绿按钮）。
+[overlay]
+width = 825
+radius = 36
+pad = 56
+card = "#FFFDF8"
+title = [29, "#B4533A"]
+head = [60, "#1D1C19"]
+body = [25, "#6E675F"]
+button = [84, 16, 26]
+primary = ["#3D6A47", "#FFFFFF"]
+secondary = ["#F0E8DE", "#2C2620"]
+secondary_border = "#E3D7C9"
+dim = "#140F0A33"
+blur = 18

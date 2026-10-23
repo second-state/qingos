@@ -224,6 +224,10 @@ pub struct Layout {
     /// 给人看的名字：清单里带几个版面时，设置里按名字选。比如「时间优先」。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// 设计稿：照设计图一个一个摆元素（`Design`）。清单里写文件名（app 目录下的 TOML），装的时候读进来。
+    /// 和 `style`、`template` 三选一。有设计稿的版面占满整屏，系统栏收起。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design: Option<DesignRef>,
     /// 自带版式的名字：stack / side / photo。和 `template` 二选一。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -239,6 +243,7 @@ impl Layout {
     pub fn for_app(&self, app: &str) -> Layout {
         Layout {
             name: self.name.clone(),
+            design: self.design.clone(),
             style: self.style.clone(),
             template: self.template.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
@@ -249,9 +254,18 @@ impl Layout {
         if self.slots.is_empty() || self.slots.len() > 8 {
             bail!("槽要一到八个");
         }
+        if let Some(d) = &self.design {
+            if self.style.is_some() || self.template.is_some() {
+                bail!("design、style、template 只写一个");
+            }
+            if let DesignRef::Loaded(d) = d {
+                d.check()?;
+            }
+            return self.check_slots();
+        }
         match (&self.style, &self.template) {
             (Some(_), Some(_)) => bail!("style 和 template 只写一个"),
-            (None, None) => bail!("要写 style 或 template"),
+            (None, None) => bail!("要写 style、template 或 design"),
             (Some(name), None) => {
                 if builtin(name).is_none() {
                     bail!("没有版式 {name}（只有 stack / side / photo）");
@@ -259,6 +273,10 @@ impl Layout {
             }
             (None, Some(t)) => t.check(self.slots.len())?,
         }
+        self.check_slots()
+    }
+
+    fn check_slots(&self) -> Result<()> {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
@@ -342,6 +360,229 @@ impl Layout {
     }
 }
 
+/// 清单里的设计稿：写的是文件名，装的时候读成 `Design`。设置里存的是读好的。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DesignRef {
+    Loaded(Box<Design>),
+    File(String),
+}
+
+impl DesignRef {
+    pub fn get(&self) -> Option<&Design> {
+        match self {
+            DesignRef::Loaded(d) => Some(d),
+            DesignRef::File(_) => None,
+        }
+    }
+
+    /// 读文件：相对 app 目录。夜里的那份（`night`）一起读；图片从 app 目录的 assets/ 里找。
+    pub fn load(&self, app_dir: &std::path::Path) -> Result<DesignRef> {
+        let DesignRef::File(name) = self else { return Ok(self.clone()) };
+        let read = |n: &str| -> Result<Design> {
+            let p = app_dir.join(n);
+            let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("读不了设计稿 {}：{e}", p.display()))?;
+            let mut d: Design = toml::from_str(&text).map_err(|e| anyhow::anyhow!("设计稿 {} 格式不对：{e}", p.display()))?;
+            d.assets = Some(app_dir.join("assets").to_string_lossy().into_owned());
+            Ok(d)
+        };
+        let mut d = read(name)?;
+        if let Some(n) = d.night_file.take() {
+            d.night = Some(Box::new(read(&n)?));
+        }
+        d.check()?;
+        Ok(DesignRef::Loaded(Box::new(d)))
+    }
+}
+
+/// 设计稿：照着设计图，一个元素一个元素摆。坐标、尺寸、字号都是设计单位（1280 × 800，系统按屏缩放），
+/// 后写的盖在先写的上面。动态的字从卡里取：`{next.time}` 是 ref 为 next 的那张卡的字段 time
+/// （kv 卡自带 k1、v1、k2…，文字卡有 body，图卡有 caption），`{sys.clock}` 是系统块
+/// （clock、date、date-full、weekday、ymd、md）。这是数据：画还是系统画（docs/adr/0008）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Design {
+    /// 底色（"#rrggbb"）或底图（"asset:名字.png"）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+    #[serde(default, rename = "item", skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<Item>,
+    /// 夜里（免打扰时段）换的那份：文件名。读进来放在 `night`。
+    #[serde(default, rename = "night", skip_serializing)]
+    pub night_file: Option<String>,
+    #[serde(default, rename = "night_design", skip_serializing_if = "Option::is_none")]
+    pub night: Option<Box<Design>>,
+    /// app 的 assets/ 目录：读文件时填。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assets: Option<String>,
+    /// 要人的卡（到点提醒、捎话）盖在版面上的样子。不写用系统的。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlay: Option<Overlay>,
+}
+
+/// 浮层的样子：卡多宽、多圆、字多大、按钮什么色。画还是系统画，这里只是数。颜色写 "#rrggbb(aa)"。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Overlay {
+    /// 卡宽（设计单位）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pad: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<String>,
+    /// [字号, 颜色]：上面一行（给谁、几点）、大字、说明。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<(f32, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<(f32, String)>,
+    /// 按钮：高、圆角、字号。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<(f32, f32, f32)>,
+    /// [底色, 字色]：第一个按钮（已完成）、别的按钮。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary: Option<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<(String, String)>,
+    /// 别的按钮的描边。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary_border: Option<String>,
+    /// 底下版面压一层什么色、虚多少。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dim: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blur: Option<f32>,
+}
+
+impl Design {
+    pub fn check(&self) -> Result<()> {
+        if self.items.is_empty() {
+            bail!("设计稿里一个元素都没有");
+        }
+        for (i, it) in self.items.iter().enumerate() {
+            let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty()].iter().filter(|b| **b).count();
+            if kinds > 1 {
+                bail!("第 {} 个元素：text、image、spans 只写一个", i + 1);
+            }
+            if let Some(f) = &it.font {
+                if !FONTS.contains(&f.as_str()) {
+                    bail!("第 {} 个元素：没有字体 {f}（只有 {}）", i + 1, FONTS.join(" / "));
+                }
+            }
+        }
+        if let Some(n) = &self.night {
+            n.check()?;
+        }
+        Ok(())
+    }
+}
+
+/// 设计稿能用的字体：都是能随设备发的开源字体，数据盘里带着。
+pub const FONTS: [&str; 6] = ["sans", "serif", "kai", "hand", "display", "mono"];
+
+/// 设计稿的一个元素。`at` 是位置和大小；内容是字（`text`）、图（`image`）、一行几段（`spans`）三选一，
+/// 都不写就是一个框（`fill`、`border`、`drop` 画框）。
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Item {
+    /// [x, y, 宽, 高]，设计单位。spans 里的一段不用写。
+    #[serde(default)]
+    pub at: [f32; 4],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// "asset:名字.png"（app 自带），或 "{ref}"：那张图卡的图。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// 一行里的几段：字、图、竖线，从左往右排，各占各的宽。
+    #[serde(default, rename = "span", skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<Item>,
+    /// spans 里每段之间空多少。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap: Option<f32>,
+    // —— 字 ——
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    /// 100 到 900。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<u16>,
+    /// "#rrggbb"、"#rrggbbaa"，或主题色的名字；可以写 `{绑定}`，值在 `colors` 里查。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// left / center / right。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub align: Option<String>,
+    /// top / middle / bottom。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valign: Option<String>,
+    /// 字距，em。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracking: Option<f32>,
+    /// 行高倍数。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leading: Option<f32>,
+    /// 宽度放不下就缩字号。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shrink: bool,
+    /// 撑满 `at` 的宽：字是字号按宽算，一行正好撑满（几行一样宽）；spans 是几段两端对齐。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub justify: bool,
+    /// 图没有（照片还没同步来）时画什么：底色，或一句话写在框中间。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placeholder: Option<String>,
+    /// 竖排：一个字一行。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub vertical: bool,
+    /// 转多少度（顺时针）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotate: Option<f32>,
+    /// 字后面一圈柔光：[颜色, 散开多少]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub glow: Option<(String, f32)>,
+    /// 字的影子：[颜色, x, y, 散开多少]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<(String, f32, f32, f32)>,
+    // —— 框 ——
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius: Option<f32>,
+    /// "#rrggbb(aa)"，或 "linear(角度, 颜色 位置, 颜色 位置…)"、"radial(cx, cy, r, 颜色 位置…)"（cx、cy、r 按框的比例）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// 描边：[颜色, 粗细]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border: Option<(String, f32)>,
+    /// 框的影子：[颜色, x, y, 散开多少]。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drop: Option<(String, f32, f32, f32)>,
+    /// 毛玻璃：先把框底下已经画好的虚掉多少，再填 `fill`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frost: Option<f32>,
+    // —— 图 ——
+    /// cover（盖满裁掉，默认）/ contain（全放下）/ fill（拉伸）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fit: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// 盖在图上的渐变：[[边, 占几成, 颜色, 起点透明度, 终点透明度], …]，边是 left / right / top / bottom。
+    #[serde(default, rename = "veil", skip_serializing_if = "Vec::is_empty")]
+    pub veils: Vec<(String, f32, String, f32, f32)>,
+    /// 越往边上越虚：[[边, 占几成, 最虚多少], …]。
+    #[serde(default, rename = "soften", skip_serializing_if = "Vec::is_empty")]
+    pub softens: Vec<(String, f32, f32)>,
+    // —— 行为 ——
+    /// 点了打开哪张卡（槽的 ref，或 "app:ref"）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tap: Option<String>,
+    /// 这个绑定是空的就不画（"{next.time}"）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub when: Option<String>,
+    /// `color` / `fill` 写了绑定时，按值查颜色：{ "妈妈" = "#F3DCD6" }。
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub colors: std::collections::BTreeMap<String, String>,
+}
+
 fn sys_block(name: &str) -> Option<SysBlock> {
     match name {
         "clock" => Some(SysBlock::Clock),
@@ -368,10 +609,10 @@ mod tests {
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { name: None, style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
+        let l = Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { name: None, style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
-        assert!(Layout { name: None, style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
+        assert!(Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
+        assert!(Layout { name: None, design: None, style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
     }
 
     #[test]
@@ -407,7 +648,7 @@ mod tests {
     #[test]
     fn install_asks_and_freezes_the_home() {
         let st = Store::in_memory().unwrap();
-        let theirs = Layout { name: Some("时间优先".into()), style: Some("stack".into()), template: None, slots: vec!["today".into()] };
+        let theirs = Layout { name: Some("时间优先".into()), style: Some("stack".into()), template: None, slots: vec!["today".into()], design: None };
         // 通用家，没勾：存成空串（明确是通用家），后装的 app 不会接管。
         Layout::after_install(&st, "family", &theirs, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().as_deref(), Some(""));
@@ -415,7 +656,7 @@ mod tests {
         Layout::after_install(&st, "family", &theirs, true, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
         // 人选过了，再装一个不勾：不动。
-        let other = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["x".into()] };
+        let other = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["x".into()], design: None };
         Layout::after_install(&st, "other", &other, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
     }
@@ -428,8 +669,8 @@ mod tests {
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
-        let l = Layout { name: None, style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
-        let product = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
+        let l = Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
+        let product = Layout { name: None, design: None, style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));

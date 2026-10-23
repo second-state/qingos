@@ -58,6 +58,7 @@ impl McpProcess {
             });
             Self::forward_events(&me, spec, &bus);
             me.request("initialize", json!({ "protocolVersion": crate::server::PROTOCOL })).await?;
+            Self::first_tick(&me, spec);
             return Ok(me);
         }
         // 进程 app 直接调内核，隔离比 wasm 弱：设备上只在开发者模式下起（docs/adr/0010）。
@@ -123,7 +124,20 @@ impl McpProcess {
         .await
         .with_context(|| format!("{} 不说 MCP", spec.name))?;
         me.notify("notifications/initialized", json!({})).await?;
+        Self::first_tick(&me, spec);
         Ok(me)
+    }
+
+    /// 订阅了 tick 的：一起来先给一个，不等下一个整分钟。不然开机后家上空着，最多等一分钟
+    /// （2026-10-23 板子上：开机四十多秒家上才有东西）。tick 本来就每分钟来，app 自己认响没响过。
+    fn first_tick(me: &Arc<Self>, spec: &CapProcess) {
+        if !spec.events.iter().any(|e| e == "tick") {
+            return;
+        }
+        let me = me.clone();
+        tokio::spawn(async move {
+            let _ = me.notify("notifications/qing/event", json!({ "kind": "tick", "at": chrono::Local::now().to_rfc3339() })).await;
+        });
     }
 
     /// 停：以后的事件不转了，进程杀掉。
@@ -138,6 +152,13 @@ impl McpProcess {
         self.stopped.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// 事件不用再转了：停了（卸了），或者进程 app 写不进去（进程没了）。
+    /// wasm app 一次调用出错（超时、panic）不算：实例已经重建，下一个事件照样给它（2026-10-23 板子上，
+    /// 断网时 family 超时一次，之后再也收不到 tick，七个小时没同步）。
+    fn gone(&self) -> bool {
+        self.is_stopped() || matches!(self.kind, Kind::Process(_))
+    }
+
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
     fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
         // 它自己的卡上的动作，不用订阅也转给它。
@@ -149,15 +170,17 @@ impl McpProcess {
                 loop {
                     match rx.recv().await {
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
-                            if me2
+                            if let Err(e) = me2
                                 .notify(
                                     "notifications/qing/event",
                                     json!({ "kind": "action", "key": key, "item": item, "card": card }),
                                 )
                                 .await
-                                .is_err()
                             {
-                                break;
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住动作 {key}：{e:#}");
                             }
                         }
                         Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -196,8 +219,11 @@ impl McpProcess {
                         Event::Quit => break,
                         _ => continue,
                     };
-                    if me2.notify("notifications/qing/event", p).await.is_err() {
-                        break;
+                    if let Err(e) = me2.notify("notifications/qing/event", p).await {
+                        if me2.gone() {
+                            break;
+                        }
+                        eprintln!("[app] {} 没接住事件：{e:#}", me2.name);
                     }
                 }
             });
@@ -506,6 +532,32 @@ pub async fn connect_into(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 手拼的 wasm app：请求长于 200 字节就 trap；短的把调用次数加一，回 `{"result":次数}`（次数一位数）。
+    /// 订阅了 tick。第一个 tick 的 at 很长，它 trap、实例重建；第二个 tick 短，照样得送到它手里。
+    /// 2026-10-23 板子上：断网时 family 超时一次，转事件的循环就退了，之后七个小时收不到 tick。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test]
+    async fn events_keep_coming_after_a_wasm_trap() {
+        const COUNT: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e03040300010205030100010606017f0141000b072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a310305004180100b02000b2600200141c8014b0440000b230041016a2400418a20230041306a3a0000428c8080808080040b0b1301004180200b0c7b22726573756c74223a307d";
+        let bytes: Vec<u8> = (0..COUNT.len()).step_by(2).map(|i| u8::from_str_radix(&COUNT[i..i + 2], 16).unwrap()).collect();
+        let path = std::env::temp_dir().join(format!("qing-count-{}.wasm", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let spec: CapProcess = serde_json::from_value(json!({ "name": "count", "command": path.to_str().unwrap(), "events": ["tick"] })).unwrap();
+        let bus = Bus::new();
+        let app = McpProcess::spawn(&spec, 0, bus.clone()).await.unwrap();
+        let settle = || tokio::time::sleep(Duration::from_millis(300));
+        // 一起来先收到一个 tick（first_tick）：等它过去。
+        settle().await;
+        assert_eq!(app.request("y", Value::Null).await.unwrap(), json!(3), "initialize、起来的那个 tick、这一次");
+        bus.emit(Event::Tick("x".repeat(200)));
+        settle().await;
+        // trap 之后实例重建，次数从 0 起。
+        bus.emit(Event::Tick("x".into()));
+        settle().await;
+        assert_eq!(app.request("y", Value::Null).await.unwrap(), json!(2), "第二个 tick 送到了（1 次 tick + 这一次）");
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn tools_must_carry_the_app_prefix() {

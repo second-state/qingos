@@ -20,6 +20,35 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub use view::{Page, Sys, Tab};
 
+/// 屏上最后画的一帧，编好的 PNG（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
+static LAST_FRAME: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+/// 有人要看：下一帧画完编一张。平时不编，省得每帧多花几十毫秒。
+static WANT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 往手势通道里塞的口：开发者模式下控制台替人点屏（/api/touch）。
+static INJECT: Mutex<Option<std::sync::mpsc::Sender<Gesture>>> = Mutex::new(None);
+
+/// 替人点一下（`hold` 是长按）：坐标是画面上的（转过之后的），和截图（snapshot_png）对得上。没有屏就是 false。
+pub fn inject_touch(x: i32, y: i32, hold: bool) -> bool {
+    let Some(tx) = INJECT.lock().ok().and_then(|g| g.clone()) else { return false };
+    let _ = tx.send(Gesture::Down(x, y));
+    std::thread::sleep(Duration::from_millis(if hold { 900 } else { 120 }));
+    let _ = tx.send(Gesture::Up);
+    tx.send(if hold { Gesture::LongPress(x, y) } else { Gesture::Tap(x, y) }).is_ok()
+}
+
+/// 要一张屏上现在的样子。画屏的线程下一次画完编好；屏没变就重画一帧。等最多两秒。
+pub fn snapshot_png() -> Option<Vec<u8>> {
+    WANT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
+    for _ in 0..40 {
+        std::thread::sleep(Duration::from_millis(50));
+        if !WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
+            return LAST_FRAME.lock().ok()?.clone();
+        }
+    }
+    None
+}
+
 /// 形态：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
@@ -272,6 +301,8 @@ pub(crate) struct View {
     pub app_titles: Vec<(String, String)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
+    /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
+    pub asking: Option<view::Asking>,
     /// 夜里调暗中。
     pub night: bool,
     /// 免打扰时段，给设置页看。
@@ -346,6 +377,7 @@ impl Default for View {
             fore: None,
             app_titles: Vec::new(),
             page_tap: None,
+            asking: None,
             night: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
@@ -481,9 +513,11 @@ impl Face {
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
+        *INJECT.lock().unwrap() = Some(gtx.clone());
         let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx);
         view.lock().unwrap().touch = !touch_devices.is_empty();
-        if !touch_devices.is_empty() {
+        // 没有触摸设备也起手势线程：控制台注入的点也走它。
+        {
             let view = view.clone();
             let hits = hits.clone();
             let bus2 = bus.clone();
@@ -612,7 +646,8 @@ impl Face {
                             let expired = v
                                 .front
                                 .as_ref()
-                                .map(|f| f.at.elapsed() > Duration::from_secs(front_secs))
+                                // 到点的事（带按钮、urgent）要人点：不自己收走。没确认就是没确认，卡一直等着。
+                                .map(|f| f.at.elapsed() > Duration::from_secs(front_secs) && !(f.card.urgent && !f.card.actions.is_empty()))
                                 .unwrap_or(false);
                             if expired && v.ask.is_empty() {
                                 v.retire_front();
@@ -636,7 +671,7 @@ impl Face {
                             }
                             // 夜里调暗：在免打扰时段，没有要人的卡，没人在说话，半分钟没人碰屏。
                             let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
-                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working));
+                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
                             v.night = quiet.is_quiet(chrono::Local::now().time()) && !needs_you && !talking && v.touched.elapsed() > Duration::from_secs(30) && v.sys == Sys::None;
                         }
                         let v = view.lock().unwrap().clone();
@@ -651,14 +686,17 @@ impl Face {
                             }
                         }
                         let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
+                            || matches!(v.asking, Some(view::Asking::Listen | view::Asking::Wait(_)))
                             || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. });
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
-                        let changed = match &last {
-                            Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
-                            None => true,
-                        };
+                        let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
+                        let changed = want
+                            || match &last {
+                                Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
+                                None => true,
+                            };
                         if changed {
                             let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
@@ -668,7 +706,12 @@ impl Face {
                                 h.hits = hs;
                                 h.actions = tree.actions;
                             }
-                            blit(&mut screen, q.pixels(), v.night, rot);
+                            // 设计稿有夜里那份：照它画，不再整体压暗。
+                            blit(&mut screen, q.pixels(), v.night && !view::designed_night(&v), rot);
+                            if want {
+                                *LAST_FRAME.lock().unwrap() = q.encode_png().ok();
+                                WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
+                            }
                             if let Err(e) = screen.flip() {
                                 eprintln!("[screen] flip：{e:#}");
                             }
@@ -694,6 +737,8 @@ impl Face {
                         Err(RecvError::Closed) => break,
                     };
                     let mut v = view.lock().unwrap();
+                    // 屏上问 agent 走到哪一步（问答那几屏）。
+                    view::follow_ask(&mut v, &ev);
                     match ev {
                         Event::Ring(s) => {
                             v.ring = Some(s);
@@ -738,8 +783,9 @@ impl Face {
                                 };
                                 v.show(shown);
                                 v.scroll = 0;
-                                // 家占整屏时留在家：要人的卡盖在版面上画，别的直接进卡流。
-                                if v.tab == Tab::Home && !view::layout_has_content(&v) {
+                                // 有版面就留在家：要人的卡盖在版面上画。开机时版面的卡还没到也一样
+                                // （2026-10-23 板子上：开机先来一张过了点的提醒，屏切到卡流就一直停在那）。
+                                if v.tab == Tab::Home && v.layout.is_none() {
                                     v.tab = Tab::Stream;
                                 }
                             }
@@ -933,6 +979,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.asking == b.asking
         && a.opened == b.opened
         && a.pages == b.pages
         && a.fore == b.fore

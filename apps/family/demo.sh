@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 家庭时光屏的一遍：假模型、假服务端，约三分钟。检查那条线通不通：下发 → 同步 → 到点提醒 → 已完成 → 回传。
+# 家庭时光屏的一遍：假模型、真服务端（family-moments/server，和擎的仓库平级），约三分钟。检查那条线通不通：下发 → 同步 → 到点提醒 → 已完成 → 回传。
 #
 #   apps/family/demo.sh
 set -uo pipefail
@@ -8,12 +8,21 @@ cargo build --quiet --release --bin qing
 scripts/build-apps.sh
 export TMPDIR=$(mktemp -d)
 OUT=image/out; mkdir -p "$OUT"
-python3 image/fakeweb.py 8768 & WEB=$!
-trap 'kill $WEB 2>/dev/null; rm -rf "$TMPDIR"' EXIT
-sleep 0.5
+# 真服务端：子女建家庭、设两条一会儿就到点的提醒、捎一句话；设备拿配对码配对。
+PORT=8768
+DATA=$(mktemp -d)
+FAMILY_VOICE=off
+. apps/family/with-server.sh
+trap 'kill $WEB 2>/dev/null; rm -rf "$TMPDIR" "$DATA"' EXIT
+T1=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=1)).strftime("%H:%M"))')
+T2=$(python3 -c 'import datetime;print((datetime.datetime.now()+datetime.timedelta(minutes=3)).strftime("%H:%M"))')
+post /api/reminder "{\"who\":\"妈妈\",\"what\":\"吃降压药\",\"at\":\"$T1\"}"
+post /api/reminder "{\"who\":\"爸爸\",\"what\":\"量血压\",\"at\":\"$T2\"}"
+post /api/reminder '{"who":"两人","what":"周五小明来吃饭","at":"18:00","repeat":"once","remind":false}'
+post /api/message '{"text":"周五我回来吃饭"}'
 LOG=$OUT/family.log
 echo "跑着呢，约三分钟（等两条提醒到点）；tail -f $LOG 能看进度。"
-QING_FAMILY_SERVER=http://127.0.0.1:8768 \
+QING_FAMILY_SERVER=$SRV QING_FAMILY_CODE=$PAIR \
   target/release/qing --app apps/family --script apps/family/demo.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
 
 fail=0
@@ -33,8 +42,16 @@ expect "该吃降压药了"
 expect "已完成：妈妈吃降压药"
 expect "该量血压了"
 expect "再提醒：量血压"
-echo "== 回传到了服务端"
-R=$(curl -s http://127.0.0.1:8768/family/results.json)
-echo "  服务端收到：$R"
-if python3 -c 'import json,sys; r=json.loads(sys.argv[1]); sys.exit(0 if any(x.get("id")=="r1" and x.get("action")=="done" for x in r) else 1)' "$R"; then echo "  ok   r1 已完成回传了"; else echo "  FAIL 没回传 r1"; fail=1; fi
+echo "== 配对、捎话"
+expect "配对好了：我们家"
+expect "小明捎话"
+echo "== 回传到了服务端，子女端看到的"
+R=$(kidget /api/state)
+check() { if python3 -c "import json,sys; s=json.loads(sys.argv[1]); sys.exit(0 if ($2) else 1)" "$R"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi; }
+check "设备配对了、同步到最新" 's["family"]["devices"] and s["family"]["devices"][0]["synced"]'
+check "妈妈吃降压药：已确认完成" 'any(t["what"]=="吃降压药" and t["state"]=="done" for t in s["today"])'
+check "爸爸量血压：稍后再提醒" 'any(t["what"]=="量血压" and t["state"]=="snoozed" for t in s["today"])'
+check "爸妈看到了捎话" 's["messages"][0].get("seen_at")'
+check "爸妈捎的话到了" 'any(r["action"]=="message" and "挺好" in (r.get("text") or "") for r in s["results"])'
+check "回传不重复" 'len([r for r in s["results"] if r["action"]=="done"])==1'
 [ "$fail" = 0 ] && echo "== 一条线全通" || { echo "== 有没过的，看 $LOG"; exit 1; }

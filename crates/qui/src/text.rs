@@ -1,4 +1,5 @@
 //! 字：cosmic-text 排版，swash 出字形。中文用思源黑体，数字和编号用 JetBrains Mono。
+//! 设计稿还能按角色选字体（`Font`）：数字、宋、楷、手写，数据盘里带着开源的那几款。
 //! 没有字体文件时从系统字体里找。
 
 use crate::canvas::Canvas;
@@ -9,11 +10,46 @@ use cosmic_text::{
 };
 use std::collections::HashMap;
 
+/// 字体的角色：设计稿按角色选，系统按装着的字体找最近的那款。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Font {
+    /// 黑体：思源黑体。
+    #[default]
+    Sans,
+    /// 等宽：JetBrains Mono。
+    Mono,
+    /// 宋体：思源宋体。
+    Serif,
+    /// 楷体：霞鹜文楷。
+    Kai,
+    /// 手写：龙藏体。
+    Hand,
+    /// 大数字：Inter Display（只有拉丁字母和数字，汉字退到黑体）。
+    Display,
+}
+
+impl Font {
+    pub fn named(s: &str) -> Option<Font> {
+        Some(match s {
+            "sans" => Font::Sans,
+            "mono" => Font::Mono,
+            "serif" => Font::Serif,
+            "kai" => Font::Kai,
+            "hand" => Font::Hand,
+            "display" => Font::Display,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
     pub size: f32,
     pub bold: bool,
     pub mono: bool,
+    pub font: Font,
+    /// 100 到 900；0 是按 `bold` 来（700 或 400）。
+    pub weight: u16,
     pub color: Color,
     /// 字距，单位 em。
     pub tracking: f32,
@@ -30,6 +66,8 @@ impl TextStyle {
             size,
             bold: false,
             mono: false,
+            font: Font::Sans,
+            weight: 0,
             color,
             tracking: 0.0,
             leading: 1.4,
@@ -47,6 +85,14 @@ impl TextStyle {
     }
     pub const fn mono(mut self) -> Self {
         self.mono = true;
+        self
+    }
+    pub const fn font(mut self, f: Font) -> Self {
+        self.font = f;
+        self
+    }
+    pub const fn weight(mut self, w: u16) -> Self {
+        self.weight = w;
         self
     }
     pub const fn tracking(mut self, em: f32) -> Self {
@@ -69,6 +115,8 @@ impl TextStyle {
             size: (self.size * 4.0) as u32,
             bold: self.bold,
             mono: self.mono,
+            font: self.font,
+            weight: self.weight,
             tracking: (self.tracking * 1000.0) as i32,
             leading: (self.leading * 100.0) as u32,
             max_lines: self.max_lines,
@@ -82,6 +130,8 @@ struct StyleKey {
     size: u32,
     bold: bool,
     mono: bool,
+    font: Font,
+    weight: u16,
     tracking: i32,
     leading: u32,
     max_lines: Option<usize>,
@@ -101,6 +151,8 @@ pub struct TextSystem {
     layouts: HashMap<LayoutKey, Buffer>,
     has_sans: bool,
     has_mono: bool,
+    /// 各角色找到的字体名（装着才有）。
+    roles: HashMap<Font, &'static str>,
 }
 
 /// 排好的一段字的大小。
@@ -117,8 +169,20 @@ impl TextSystem {
         let mut db = fontdb::Database::new();
         let mut loaded = 0;
         for p in fonts {
-            if db.load_font_file(p).is_ok() {
-                loaded += 1;
+            // 写的是目录：里面的字体都载入（数据盘的 fonts/ 放着几种角色的字体）。
+            let path = std::path::Path::new(p);
+            let files: Vec<std::path::PathBuf> = if path.is_dir() {
+                let mut v: Vec<_> = std::fs::read_dir(path).map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).collect()).unwrap_or_default();
+                v.retain(|f| matches!(f.extension().and_then(|e| e.to_str()), Some("otf" | "ttf" | "ttc")));
+                v.sort();
+                v
+            } else {
+                vec![path.to_path_buf()]
+            };
+            for f in files {
+                if db.load_font_file(&f).is_ok() {
+                    loaded += 1;
+                }
             }
         }
         if loaded == 0 {
@@ -137,12 +201,24 @@ impl TextSystem {
         if let Some(m) = &mono {
             db.set_monospace_family(m.clone());
         }
+        let mut roles = HashMap::new();
+        for (role, cands) in [
+            (Font::Serif, &["Noto Serif SC", "Noto Serif CJK SC", "Source Han Serif SC", "Songti SC"][..]),
+            (Font::Kai, &["LXGW WenKai", "Kaiti SC", "STKaiti"][..]),
+            (Font::Hand, &["Long Cang", "Ma Shan Zheng", "Zhi Mang Xing"][..]),
+            (Font::Display, &["Inter Display", "Inter", "SF Pro Display"][..]),
+        ] {
+            if let Some(n) = pick(cands) {
+                roles.insert(role, &*Box::leak(n.into_boxed_str()));
+            }
+        }
         TextSystem {
             fs: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
             cache: SwashCache::new(),
             layouts: HashMap::new(),
             has_sans: sans.is_some(),
             has_mono: mono.is_some(),
+            roles,
         }
     }
 
@@ -151,14 +227,21 @@ impl TextSystem {
     }
 
     fn attrs(&self, st: &TextStyle) -> Attrs<'static> {
-        let family = if st.mono && self.has_mono {
+        let family = if (st.mono || st.font == Font::Mono) && self.has_mono {
             Family::Monospace
+        } else if let Some(n) = self.roles.get(&st.font) {
+            Family::Name(n)
         } else {
             Family::SansSerif
         };
-        let mut a = Attrs::new()
-            .family(family)
-            .weight(if st.bold { Weight::BOLD } else { Weight::NORMAL });
+        let w = if st.weight > 0 {
+            Weight(st.weight)
+        } else if st.bold {
+            Weight::BOLD
+        } else {
+            Weight::NORMAL
+        };
+        let mut a = Attrs::new().family(family).weight(w);
         if st.tracking != 0.0 {
             a = a.letter_spacing(st.tracking);
         }
@@ -211,6 +294,53 @@ impl TextSystem {
             h: n as f32 * lh,
             lines: n,
         }
+    }
+
+    /// 排好的字画成一张 alpha 图（w × h，左上角对着 (0, 0)）：柔光、影子、转角度要先有它。
+    pub fn mask(&mut self, text: &str, st: &TextStyle, width: f32, w: usize, h: usize) -> Vec<u8> {
+        let mut out = vec![0u8; w * h];
+        if text.is_empty() || w == 0 || h == 0 {
+            return out;
+        }
+        let key = LayoutKey {
+            text: text.to_string(),
+            style: st.key(),
+            width: width.max(0.0).round() as u32,
+        };
+        self.buffer(text, st, width);
+        let b = self.layouts.get(&key).expect("刚排的");
+        let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b.layout_runs().map(|run| (run.line_y, run.glyphs.iter().map(|g| g.physical((0.0, 0.0), 1.0)).collect())).collect();
+        for (line_y, glyphs) in runs {
+            for g in glyphs {
+                let Some(img) = self.cache.get_image(&mut self.fs, g.cache_key) else { continue };
+                let (gw, gh) = (img.placement.width as usize, img.placement.height as usize);
+                let gx = g.x + img.placement.left;
+                let gy = g.y + line_y.round() as i32 - img.placement.top;
+                for row in 0..gh {
+                    let py = gy + row as i32;
+                    if py < 0 || py as usize >= h {
+                        continue;
+                    }
+                    for col in 0..gw {
+                        let px = gx + col as i32;
+                        if px < 0 || px as usize >= w {
+                            continue;
+                        }
+                        let m = match img.content {
+                            SwashContent::Mask => img.data[row * gw + col],
+                            SwashContent::SubpixelMask => {
+                                let i = (row * gw + col) * 3;
+                                ((img.data[i] as u16 + img.data[i + 1] as u16 + img.data[i + 2] as u16) / 3) as u8
+                            }
+                            SwashContent::Color => img.data[(row * gw + col) * 4 + 3],
+                        };
+                        let o = &mut out[py as usize * w + px as usize];
+                        *o = (*o).max(m);
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// 画到 (x, y)（左上角），在 width 宽度里排。

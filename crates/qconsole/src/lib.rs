@@ -46,6 +46,10 @@ pub struct Deps {
     pub bridge: Option<String>,
     /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
     pub specs: Vec<ToolSpec>,
+    /// 屏上现在的样子（PNG）。有屏的设备才有；只在开发者模式下给（/api/screen）。
+    pub screen: Option<Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>>,
+    /// 替人点屏（x, y, 长按）。也只在开发者模式下给（/api/touch）。
+    pub touch: Option<Arc<dyn Fn(i32, i32, bool) -> bool + Send + Sync>>,
 }
 
 impl Deps {
@@ -344,15 +348,43 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             // n=行数（0 是全部，默认 300）；prev=1 是上次开机存在状态盘上的；format=text 给命令行看。
             let n = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(300);
             if req.query("prev").as_deref() == Some("1") {
-                let prev = std::fs::read_to_string(debug::PREV_BOOT_LOG).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
+                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
                 return Response::text(&debug::tail(&prev, n)).write(&mut sock).await;
             }
-            let runtime = debug::tail(&std::fs::read_to_string("/run/qing.log").unwrap_or_default(), n);
+            // 按字节读：日志里有半个字（截断、串口乱码）也照样看，不能整段读不出来。
+            let runtime = debug::tail(&String::from_utf8_lossy(&std::fs::read("/run/qing.log").unwrap_or_default()), n);
             let kernel = debug::tail(&debug::dmesg(), n);
             if req.query("format").as_deref() == Some("text") {
                 return Response::text(&format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")).write(&mut sock).await;
             }
             Response::json(json!({ "runtime": runtime, "kernel": kernel })).write(&mut sock).await
+        }
+        ("GET", "/api/screen") => {
+            // 开发者看真屏：屏上有家里的照片、提醒，所以只在开发者模式下给。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let shot = match inner.deps.screen.clone() {
+                Some(f) => tokio::task::spawn_blocking(move || f()).await.ok().flatten(),
+                None => None,
+            };
+            match shot {
+                Some(png) => Response::bytes(png, "image/png").write(&mut sock).await,
+                None => Response::json(json!({"ok":false,"error":"没有屏，或者屏没画出来"})).status(404).write(&mut sock).await,
+            }
+        }
+        ("POST", "/api/touch") => {
+            // 开发者远程点屏：{"x":..,"y":..,"hold":false}，坐标和 /api/screen 的截图对得上。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let (x, y, hold) = (body["x"].as_i64().unwrap_or(-1) as i32, body["y"].as_i64().unwrap_or(-1) as i32, body["hold"].as_bool().unwrap_or(false));
+            let ok = match inner.deps.touch.clone() {
+                Some(f) if x >= 0 && y >= 0 => tokio::task::spawn_blocking(move || f(x, y, hold)).await.unwrap_or(false),
+                _ => false,
+            };
+            Response::json(json!({"ok": ok})).write(&mut sock).await
         }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
         ("GET", "/api/log") => {

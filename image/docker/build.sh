@@ -9,8 +9,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 ARCH=${ARCH:-x86_64}
-# Dockerfile 改了就重做容器镜像：标签带它的散列。
-TAG=qing-build:$(shasum image/docker/Dockerfile | cut -c1-12)
+# Dockerfile 或 musl-cc.sh 改了就重做容器镜像：标签带它们的散列。
+TAG=qing-build:$(cat image/docker/Dockerfile image/docker/musl-cc.sh | shasum | cut -c1-12)
 docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/docker
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --git-common-dir)

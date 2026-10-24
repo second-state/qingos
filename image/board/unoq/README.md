@@ -37,8 +37,9 @@ lsblk
 1. 做镜像（在 x86 开发机上交叉编译，或者让 CI 做，见下）：
 
    ```sh
-   rustup target add aarch64-unknown-linux-gnu
-   sudo apt install gcc-aarch64-linux-gnu
+   rustup target add aarch64-unknown-linux-musl
+   sudo apt install gcc-aarch64-linux-gnu    # 当链接器
+   sudo image/docker/musl-cc.sh              # musl 的 C 编译器（zig 的），编 ring 这类带 C 代码的库
    ARCH=arm64 image/build.sh          # 产物在 image/out/unoq/
    ```
 

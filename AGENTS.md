@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 CI：`.github/workflows/boot.yml`（lint、test、demo-day、QEMU 镜像开机验收、macOS cargo check）和 `unoq.yml`（板子的 arm64 镜像）。
 **CI 从 2026-10-05 起停着**：GitHub Actions 的额度用完，dragon 10-13 说不调预算。所以验收都在本机做：
-`ARCH=arm64 image/docker/build.sh` 出板子镜像，`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/hang-test.sh`、`image/powercut-test.sh`（x86）、`image/boot-fallback-test.sh`（升级退回，真的 systemd-boot）、`apps/family/tour.sh`。
+`ARCH=arm64 image/docker/build.sh` 出板子镜像（设备上的程序用 musl 静态链接，运行时用 mimalloc，ADR 0015），`ARCH=arm64 image/smoke.sh` 开机验收（Mac 上 HVF，两分钟），`image/wifi-test.sh`、`image/wifi-reconnect-test.sh`、`image/watchdog-test.sh`、`image/hang-test.sh`、`image/powercut-test.sh`（x86）、`image/boot-fallback-test.sh`（升级退回，真的 systemd-boot）、`apps/family/tour.sh`。
 推上去的红叉不用看。CI 日志下载经常不通，失败时要紧的几行会放进 check-run 的 annotations（`gh api repos/longzhi/qing/check-runs/<job>/annotations`），
 mac 任务的完整日志推到 `ci-logs` 分支。
 

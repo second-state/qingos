@@ -2,7 +2,7 @@
 # 开发机上把所有 app 编成 wasm，再编成本机码放到各自的 bin/ 里。之后 cargo run --bin qing、demo-day.sh、talk.sh 起的就是它们。
 #
 #   scripts/build-apps.sh                 # 本机（Mac 或 Linux）
-#   scripts/build-apps.sh <目标>          # 给别的机器编，比如 x86_64-unknown-linux-gnu
+#   scripts/build-apps.sh <目标>          # 给别的机器编，比如 x86_64-unknown-linux-musl
 #   scripts/build-apps.sh apps/list [目标] # 只编一个 app（写 app 时用，快）
 set -euo pipefail
 cd "$(dirname "$0")/.."

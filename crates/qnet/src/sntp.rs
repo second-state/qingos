@@ -160,7 +160,7 @@ fn set_clock(unix: f64) -> Result<()> {
         return Ok(());
     }
     let ts = libc::timespec {
-        tv_sec: unix.floor() as libc::time_t,
+        tv_sec: unix.floor() as _,
         tv_nsec: ((unix - unix.floor()) * 1e9) as libc::c_long,
     };
     // SAFETY: timespec 是本地变量，调用期间有效。

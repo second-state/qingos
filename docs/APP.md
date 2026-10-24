@@ -334,7 +334,7 @@ cargo test -p agenda              # 能力的单元测试在本机跑：host 的
 出厂的 app 在 `/apps/<name>/`（只读），后装的在 `/var/qing/apps/<name>/`（状态盘）。系统开机扫这两个目录，同名的后装的盖过出厂的。
 
 ```sh
-scripts/build-apps.sh x86_64-unknown-linux-gnu   # 给设备编本机码（板子是 aarch64-unknown-linux-gnu）
+scripts/build-apps.sh x86_64-unknown-linux-musl   # 给设备编本机码（板子是 aarch64-unknown-linux-musl）
 qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清单 + bin/family.cwasm）
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```

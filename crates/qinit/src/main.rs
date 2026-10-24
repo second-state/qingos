@@ -858,20 +858,36 @@ fn console_writer() -> Option<File> {
 
 fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
     use std::io::{Read, Write};
+    use std::os::fd::AsRawFd;
     let mut buf = [0u8; 4096];
+    // 上次等了也写不进去：没人读。之后写不进去就直接丢，不再等，直到又写进去一次。
+    let mut stuck = false;
     loop {
         let n = match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
         append_log(&buf[..n]);
-        // 写多少算多少；满了（WouldBlock）这一段就不往控制台写了，日志文件里有。
+        // 满了（WouldBlock）先等串口最多 200 毫秒：读得慢的（QEMU 里 arm64 的串口，开机一下子说很多）照样写出去。
+        // 等不到这一段就不往控制台写了，日志文件里有。
         if let Some(c) = console.as_mut() {
             let mut rest = &buf[..n];
             while !rest.is_empty() {
                 match c.write(rest) {
-                    Ok(0) | Err(_) => break,
-                    Ok(k) => rest = &rest[k..],
+                    Ok(0) => break,
+                    Ok(k) => {
+                        rest = &rest[k..];
+                        stuck = false;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !stuck => {
+                        let mut p = libc::pollfd { fd: c.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                        // SAFETY: 一个 pollfd，fd 是 c 的。
+                        if unsafe { libc::poll(&mut p, 1, 200) } <= 0 {
+                            stuck = true;
+                            break;
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
         }

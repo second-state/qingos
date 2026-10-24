@@ -10,6 +10,7 @@
 //!
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
+//!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
 //!   {"cmd":"wake"}                           人按了说话键：开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
@@ -180,6 +181,17 @@ fn main() -> Result<()> {
                             emit(json!({ "event": "said", "text": text, "secs": secs }));
                         }
                         _ => emit(json!({ "event": "said", "text": text, "silent": true })),
+                    }
+                }
+                Some("play") => {
+                    let Some(p) = cmd["wav"].as_str() else { continue };
+                    match (wav::read(p, SAMPLE_RATE), &speaker) {
+                        (Ok(samples), Speaker::Alsa { tx, hush, .. }) => {
+                            hush.store(false, Ordering::Relaxed);
+                            let _ = tx.send((samples, SAMPLE_RATE));
+                        }
+                        (Err(e), _) => emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") })),
+                        _ => {}
                     }
                 }
                 Some("hush") => {

@@ -12,6 +12,7 @@ pub struct OpenAiModel {
     base_url: String,
     api_key: String,
     model: String,
+    voice: String,
 }
 
 impl OpenAiModel {
@@ -30,6 +31,7 @@ impl OpenAiModel {
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
             api_key,
             model: cfg.model.clone(),
+            voice: cfg.voice.clone(),
         })
     }
 }
@@ -42,6 +44,31 @@ impl Model for OpenAiModel {
 
     async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
         self.transcribe_wav(wav).await
+    }
+
+    /// `/audio/speech`：要 WAV。音色没配就不带，后端用它自己的默认。
+    async fn synthesize(&self, text: &str) -> Result<Vec<u8>> {
+        let mut body = json!({ "model": self.model, "input": text, "response_format": "wav" });
+        if !self.voice.is_empty() {
+            body["voice"] = self.voice.clone().into();
+        }
+        let resp = self
+            .client
+            .post(format!("{}/audio/speech", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .context("连不上合成后端")?;
+        let status = resp.status();
+        let bytes = resp.bytes().await.context("合成后端的回复读不完")?;
+        if !status.is_success() {
+            anyhow::bail!("合成后端回 {status}：{}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)]));
+        }
+        if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
+            anyhow::bail!("合成后端回的不是 WAV（{} 字节）", bytes.len());
+        }
+        Ok(bytes.to_vec())
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {

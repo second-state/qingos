@@ -2,8 +2,9 @@
 //!
 //! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
 //! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时（总线上的 `Recorded`）。
-//! 识别是模型服务 `listen` 角色的事（docs/adr/0004），运行时做。合成不是系统的事：卡带了 `sound`（app 自己合成的 WAV），这里存成文件，`say` 带路径让它放；
-//! 没带就只送文字。
+//! 识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004），运行时做，音频进程不联网。
+//! 声音有两种来路，这里都存成文件让它放：卡带的 `sound`（app 自己合成的），`say` 带路径；
+//! 系统合成的一句（`Speech`），`play` 带路径。
 
 use anyhow::{anyhow, Context, Result};
 use qcore::config::AudioCfg;
@@ -131,8 +132,24 @@ impl AudioProcess {
                 // 卡带的声音：Sound 紧跟着 Say 来，存成文件等下一句用。上一句的文件在这时删。
                 let mut pending: Option<std::path::PathBuf> = None;
                 let mut last: Option<std::path::PathBuf> = None;
+                // 系统合成的句子：音频进程收到 play 就读进内存，留最近几个文件就够，旧的删。
+                let mut played: std::collections::VecDeque<std::path::PathBuf> = Default::default();
                 loop {
                     let cmd = match rx.recv().await {
+                        Ok(Event::Speech(s)) => match sound_file(&s) {
+                            Ok(p) => {
+                                let cmd = json!({ "cmd": "play", "wav": p });
+                                played.push_back(p);
+                                while played.len() > 4 {
+                                    let _ = std::fs::remove_file(played.pop_front().unwrap());
+                                }
+                                cmd
+                            }
+                            Err(e) => {
+                                eprintln!("[audio] 合成的声音放不了：{e}");
+                                continue;
+                            }
+                        },
                         Ok(Event::Sound(s)) => {
                             match sound_file(&s) {
                                 Ok(p) => pending = Some(p),

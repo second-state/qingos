@@ -91,6 +91,8 @@ pub enum Event {
     Sound(crate::card::Sound),
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
+    /// 系统合成的一句话的声音（`speak` 角色，ADR 0004 补记 2026-10-24）。只放，不带文字：文字已经在 Say / Ask 里。
+    Speech(crate::card::Sound),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
     /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。

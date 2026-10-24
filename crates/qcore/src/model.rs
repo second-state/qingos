@@ -117,6 +117,8 @@ pub enum Role {
     Judge,
     /// 识别：录音变文字（ADR 0004）。
     Listen,
+    /// 合成：文字变声音（ADR 0004 补记 2026-10-24）。要在 `[model.roles]` 里绑了才用，不退回 main。
+    Speak,
     Vision,
     Embed,
 }
@@ -127,6 +129,7 @@ impl Role {
             Role::Chat => "chat",
             Role::Judge => "judge",
             Role::Listen => "listen",
+            Role::Speak => "speak",
             Role::Vision => "vision",
             Role::Embed => "embed",
         }
@@ -219,6 +222,11 @@ pub trait Model: Send + Sync {
     /// 识别一段录音（WAV）。会的后端才实现。
     async fn transcribe(&self, _wav: &std::path::Path) -> Result<String> {
         bail!("{} 不会识别", self.name())
+    }
+
+    /// 合成一句话，回 WAV 的字节。会的后端才实现。
+    async fn synthesize(&self, _text: &str) -> Result<Vec<u8>> {
+        bail!("{} 不会合成", self.name())
     }
 }
 
@@ -347,6 +355,7 @@ impl ModelService {
             api_key_env: String::new(),
             api_key_file: key_file.clone(),
             model: pick(&e.model, old.as_ref().map(|b| b.model.as_str()).unwrap_or("")),
+            voice: old.as_ref().map(|b| b.voice.clone()).unwrap_or_default(),
         };
         if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             write_key(&key_file, key)?;
@@ -475,6 +484,11 @@ impl ModelService {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
+    }
+
+    /// 这个角色在 `[model.roles]` 里绑了没有。没绑的 `speak` 不合成：main 多半是对话模型，不会合成。
+    pub fn bound(&self, role: Role) -> bool {
+        self.roles.read().unwrap().contains_key(role.key())
     }
 
     /// 这个角色按顺序试哪些后端。只用角色绑了的；绑的名字都没有就报错，不换成别的。
@@ -615,6 +629,50 @@ impl ModelService {
                 }
                 Err(e) => {
                     eprintln!("[model] {} 识别不了：{e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 合成：路由 → 预算 → 出门前检查 → 调用 → 记账，和 `listen` 一样。`input` 记字数。
+    /// 出门前检查不替换：一句里有 key 或私事就不发出去，报错，这句只在屏上显示。替成 `<私事>` 再念，人听到的是错的话。
+    pub async fn speak(&self, principal: &str, text: &str) -> Result<Vec<u8>> {
+        let chain = self.pick(Role::Speak, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!("今天的模型额度用完了（{used} / {limit}）");
+            }
+        }
+        let private = self.scrub_text(text) != text;
+        let mut last_err = None;
+        for (info, model) in chain {
+            if private && info.place != Place::Local {
+                last_err = Some(anyhow::anyhow!("这句有私事，不发去{}合成", info.place.zh()));
+                continue;
+            }
+            match model.synthesize(text).await {
+                Ok(wav) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Speak.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: text.chars().count() as u64,
+                            output: 0,
+                            cached: 0,
+                            left_device: info.place != Place::Local,
+                        });
+                    }
+                    return Ok(wav);
+                }
+                Err(e) => {
+                    eprintln!("[model] {} 合成不了：{e:#}", info.name);
                     last_err = Some(e);
                 }
             }

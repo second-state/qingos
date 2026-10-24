@@ -13,6 +13,10 @@ backend = "mock"                      # 做镜像时给 QING_MODEL_KEY 就换成
 model = "claude-haiku-4-5-20251001"
 api_key_file = "/var/qing/model.key"   # 状态盘上；做镜像时给的 key 开机会从 /etc/qing/model.key 放过去
 
+[model.roles]
+speak = "main"     # 系统的话合成出声。假模型合成一段 440 Hz 的短音，smoke.sh 在 QEMU 录下的喇叭里找它。
+                   # 真合成要一个会合成的后端（docs/MODEL.md）；main 换成 Claude 以后它不会合成，日志里报一次
+
 [guard]
 confirm_timeout_secs = 45     # 问题念完之后等按键多久
 

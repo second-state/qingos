@@ -89,6 +89,7 @@ async fn anthropic_wire_format() {
         backends: vec![],
         roles: Default::default(),
         reach: Default::default(),
+        voice: String::new(),
         budget: Default::default(),
         backend: "anthropic".into(),
         base_url: url,
@@ -132,6 +133,7 @@ async fn openai_wire_format() {
         backends: vec![],
         roles: Default::default(),
         reach: Default::default(),
+        voice: String::new(),
         budget: Default::default(),
         backend: "openai".into(),
         base_url: format!("{url}/v1"),
@@ -203,4 +205,78 @@ async fn openai_transcription_wire_format() {
     assert!(body.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"), "{body}");
     assert!(body.contains("filename=\"heard.wav\"") && body.contains("RIFF....WAVEfmt "));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 合成：JSON 发到 /audio/speech，带 model、input、voice、要 WAV；回的字节原样交出去。
+#[tokio::test]
+async fn openai_speech_wire_format() {
+    std::env::set_var("QING_TEST_KEY4", "k");
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let seen = Arc::new(Mutex::new(None::<(String, Value)>));
+    let seen2 = seen.clone();
+    let wav: Vec<u8> = b"RIFF".iter().copied().chain(std::iter::repeat(0u8).take(60)).collect();
+    let wav2 = wav.clone();
+    tokio::spawn(async move {
+        let (mut sock, _) = listener.accept().await.unwrap();
+        let mut buf = Vec::new();
+        let mut tmp = [0u8; 4096];
+        let (head_end, len) = loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            buf.extend_from_slice(&tmp[..n]);
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                let head = String::from_utf8_lossy(&buf[..i]).to_ascii_lowercase();
+                let len = head.lines().find_map(|l| l.strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
+                break (i + 4, len);
+            }
+        };
+        while buf.len() < head_end + len {
+            let n = sock.read(&mut tmp).await.unwrap();
+            buf.extend_from_slice(&tmp[..n]);
+        }
+        let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+        let body: Value = serde_json::from_slice(&buf[head_end..head_end + len]).unwrap();
+        *seen2.lock().unwrap() = Some((head, body));
+        let resp = format!("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", wav2.len());
+        sock.write_all(resp.as_bytes()).await.unwrap();
+        sock.write_all(&wav2).await.unwrap();
+        sock.shutdown().await.ok();
+    });
+    let cfg = ModelCfg {
+        backend: "openai".into(),
+        base_url: format!("http://{addr}/v1"),
+        api_key_env: "QING_TEST_KEY4".into(),
+        api_key_file: "/nonexistent".into(),
+        model: "tts-1".into(),
+        voice: "alloy".into(),
+        ..Default::default()
+    };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    assert_eq!(m.synthesize("你好").await.unwrap(), wav);
+    let (head, body) = seen.lock().unwrap().take().unwrap();
+    assert!(head.starts_with("POST /v1/audio/speech"), "{head}");
+    assert_eq!(body, json!({"model": "tts-1", "input": "你好", "voice": "alloy", "response_format": "wav"}));
+}
+
+/// 有私事的句子不发去云上合成：报错，不替成 <私事> 再念。没有私事的照常（这里连不上，报的是连不上）。
+#[tokio::test]
+async fn private_sentences_are_not_sent_out_to_synthesize() {
+    std::env::set_var("QING_TEST_KEY5", "k");
+    let mut cfg = qcore::config::Config::default();
+    cfg.model.backends.push(qcore::config::BackendCfg {
+        name: "voice".into(),
+        backend: "openai".into(),
+        base_url: "https://api.example.invalid/v1".into(),
+        api_key_env: "QING_TEST_KEY5".into(),
+        api_key_file: String::new(),
+        model: "tts-1".into(),
+        voice: String::new(),
+    });
+    cfg.model.roles.insert("speak".into(), qcore::config::Chain(vec!["voice".into()]));
+    let svc = qcore::model::ModelService::new(&cfg, Arc::new(qcore::model::mock::MockModel), None);
+    svc.mark_private(["朝阳区望京街 8 号".to_string()]);
+    let err = svc.speak("user:dragon", "家在朝阳区望京街 8 号。").await.unwrap_err();
+    assert!(err.to_string().contains("私事"), "{err}");
+    let err = svc.speak("user:dragon", "明天晴。").await.unwrap_err();
+    assert!(!err.to_string().contains("私事"), "{err}");
 }

@@ -160,7 +160,7 @@ rm -f "$QING_STATE"; truncate -s 1200M "$QING_STATE"; mkfs.ext4 -q -F -L qing-st
 if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
 
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
-feed | QING_DEV=$DEV timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
+feed | QING_DEV=$DEV QING_SAID=$OUT/smoke-said.wav timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
 
 # 再开一次机：账本还在不在。
 LOG2=$OUT/boot2.log
@@ -291,6 +291,30 @@ expect "这个得按键才算"
 expect "下单了，咖啡"
 expect "撤不了，已经发出去了"
 expect "你按键确认的"
+echo "== 喇叭：系统的话合成了放出来（第一次开机 QEMU 录下的喇叭）"
+# 假模型合成的是 440 Hz，一个字 60 毫秒；按 A 的叮一声是 880 Hz、0.12 秒。数 440 Hz 的有几秒。
+# 只有 x86 的镜像验：arm64 的用板子的配置，音箱指着板载声卡，QEMU 里没有；speak 也没绑（板子上还没有合成后端）。
+if [ "$OUT" != image/out ]; then echo "  跳过（arm64 用板子的配置，QEMU 里没有音箱）"
+elif python3 -I - "$OUT/smoke-said.wav" <<'PY'
+import sys, struct, array
+# QEMU 被杀时头里的长度是 0，wave 打不开：声道、采样率从头里取，数据从第 44 字节读到底（apps/family/tour.sh 也这么读）
+b = open(sys.argv[1], "rb").read()
+ch, rate = struct.unpack("<HI", b[22:28])
+d = b[44:]
+a = array.array("h", d[:len(d) // 2 * 2])
+mono = a[::ch]
+win = rate // 50
+secs = 0.0
+for i in range(0, len(mono) - win, win):
+    x = mono[i:i + win]
+    rms = (sum(v * v for v in x) / win) ** 0.5 / 32768
+    zc = sum(1 for j in range(1, win) if (x[j - 1] < 0) != (x[j] < 0)) * 50
+    if rms > 0.02 and 700 < zc < 1100:
+        secs += 0.02
+print(f"  440 Hz 共 {secs:.1f} 秒")
+sys.exit(0 if secs >= 2.0 else 1)
+PY
+then echo "  ok   系统的话有声音"; else echo "  FAIL 系统的话没有声音"; fail=1; fi
 echo "== 关机"
 expect "运行时说关机"
 expect "Power down"

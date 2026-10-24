@@ -427,6 +427,8 @@ pub struct ModelCfg {
     /// 环境变量里没有就读这个文件（设备上用；一行，只有 key）。
     pub api_key_file: String,
     pub model: String,
+    /// 合成用的音色（`speak` 角色的后端才看）。
+    pub voice: String,
     /// 更多后端（docs/MODEL.md）：上面那个叫 `main`，这些各有名字。
     pub backends: Vec<BackendCfg>,
     /// 角色 → 后端名：chat / judge / vision / embed。没写的都是 main。
@@ -470,6 +472,8 @@ pub struct BackendCfg {
     pub api_key_file: String,
     #[serde(default)]
     pub model: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub voice: String,
 }
 
 impl BackendCfg {
@@ -488,6 +492,7 @@ impl BackendCfg {
             api_key_env: pick(&self.api_key_env, &main.api_key_env),
             api_key_file: pick(&self.api_key_file, &main.api_key_file),
             model: pick(&self.model, &main.model),
+            voice: self.voice.clone(),
             backends: vec![],
             roles: Default::default(),
             reach: Default::default(),
@@ -542,6 +547,7 @@ impl Default for ModelCfg {
             api_key_env: "QING_MODEL_KEY".into(),
             api_key_file: "/etc/qing/model.key".into(),
             model: "gpt-4o-mini".into(),
+            voice: String::new(),
             backends: vec![],
             roles: Default::default(),
             reach: Default::default(),

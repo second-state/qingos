@@ -13,7 +13,7 @@
 | `judge` | 小判断：这句话归谁、要不要打扰人、一段话的要点 | 默认和 chat 同一个；有本机小模型就绑本机 |
 | `vision` | 看图：门口的画面是谁 | 还没有 |
 | `listen` | 识别：录音变文字 | OpenAI 兼容的 `/audio/transcriptions`（OpenAI、Groq、硅基流动……）。音频进程只做断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
-| `speak` | 合成：文字变声音 | **不做了**（2026-10-12）：合成是 app 的事，卡带 `sound`，系统只放。大脑临场说的话还没有声音 |
+| `speak` | 合成：文字变声音 | OpenAI 兼容的 `/audio/speech`（要 WAV）。**要绑了才用**，不退回 main。系统要说的话切成句子，一句一句合成、一句一句放（2026-10-24 加回来，ADR 0004 补记）。app 的卡带 `sound` 的照旧放 app 的 |
 | `embed` | 记忆检索的嵌入 | 还没有 |
 
 ## 后端：一张能力表
@@ -42,10 +42,19 @@ api_key_env = "QING_AUDIO_KEY"
 model = "FunAudioLLM/SenseVoiceSmall"
 # 用 OpenAI：base_url = "https://api.openai.com/v1"，model = "gpt-4o-mini-transcribe"
 
+[[model.backends]]                   # 合成用的：同一家，型号写合成模型，多一个音色 voice
+name = "voice"                       # （2026-10-24 加的，型号名和音色名还没照硅基流动的文档核对）
+backend = "openai"
+base_url = "https://api.siliconflow.cn/v1"
+api_key_env = "QING_AUDIO_KEY"
+model = "FunAudioLLM/CosyVoice2-0.5B"
+voice = "FunAudioLLM/CosyVoice2-0.5B:anna"
+
 [model.roles]                        # 角色 → 后端
 chat  = ["main", "home"]             # 写一串：前一个调不通换下一个（云断了换家里那台）
 judge = "home"
 listen = "audio"
+speak = "voice"                      # 不写就不合成：系统的话只有文字
 
 [model.reach]                        # 角色的话最远能出到哪：local / lan / cloud，没写是 cloud（2026-10-22）
 judge = "lan"                        # 小判断只给家里那台；绑的后端太远就换近的，近的都没有就拒绝
@@ -66,6 +75,7 @@ tokens_per_day = 2000000             # 每个主体一天的额度；人格在 [
 3. **出门前检查**（后端不在本机才做）：设置项里标了 `secret` 的值（日历链接、推送 key）一律替成 `<secret>`；
    能力结果里 app 标了 `_private` 的值（地址、电话）替成 `<私事>`（2026-10-22，APP.md）；
    图的数据不带。上下文是被管理的资源，这里是它离开设备前的最后一道。
+   合成不替换：一句里有 key 或私事，这一句不发出去，只在屏上显示（替成 `<私事>` 再念，人听到的是错的话）。
 4. **调用**。调不通（网断了、对方出错）换这个角色绑的下一个后端，每个都要重新过第 3 步。
 5. **记账**：每次调用记一行 `model_calls`——时间、主体、角色、后端、型号、进出 token、有没有出门。
    `cached` 记输入里从模型那边的缓存读了多少（价格约一折）。型号记后端真在用的那个。

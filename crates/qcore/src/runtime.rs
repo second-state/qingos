@@ -100,6 +100,7 @@ impl Runtime {
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         if let Some((state, cfg)) = self.voice.take() {
+            tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone()));
             tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
         }
         tokio::spawn(mind.run())
@@ -165,6 +166,99 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
     }
 }
 
+/// 系统要说的话变成声音：`Say`、`Ask` 切成句子，一句一句送模型服务的 `speak` 角色，合成好一句发一个 `Speech`。
+/// 前面紧跟着 `Sound` 的那句跳过（app 的卡自己带了声音）。静音了不合成。`speak` 没绑也不合成。
+/// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。
+async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    // 第几轮话：打断一次加一。合成的那头只放当前这一轮的。
+    let round = Arc::new(AtomicU64::new(0));
+    let (tx, mut todo) = tokio::sync::mpsc::unbounded_channel::<(u64, String)>();
+    {
+        let (bus, round, model) = (bus.clone(), round.clone(), model.clone());
+        tokio::spawn(async move {
+            let mut warned = false;
+            while let Some((n, text)) = todo.recv().await {
+                if n != round.load(Ordering::Relaxed) {
+                    continue;
+                }
+                match model.speak(&user, &text).await {
+                    Ok(wav) if n == round.load(Ordering::Relaxed) => bus.emit(Event::Speech(crate::card::Sound {
+                        mime: "audio/wav".into(),
+                        data: crate::card::base64_encode(&wav),
+                    })),
+                    Ok(_) => {}
+                    Err(e) if !warned => {
+                        eprintln!("[speak] {e:#}");
+                        warned = true;
+                    }
+                    Err(_) => {}
+                }
+            }
+        });
+    }
+    let mut rx = bus.subscribe();
+    let mut app_sound = false;
+    loop {
+        let text = match rx.recv().await {
+            Ok(Event::Sound(_)) => {
+                app_sound = true;
+                continue;
+            }
+            Ok(Event::Say(t)) | Ok(Event::Ask(t)) => t,
+            Ok(Event::Wake(_)) | Ok(Event::Hush) => {
+                round.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        if std::mem::take(&mut app_sound) || voice.muted() || !model.bound(crate::model::Role::Speak) {
+            continue;
+        }
+        let n = round.load(Ordering::Relaxed);
+        for s in sentences(&text) {
+            let _ = tx.send((n, s));
+        }
+    }
+}
+
+/// 一段话切成句子，好一句一句合成：按句末的标点和换行切。太短的并进下一句（一句一次调用，太碎了慢），
+/// 太长的按逗号再切（第一声别等太久）。
+fn sentences(text: &str) -> Vec<String> {
+    const SHORT: usize = 6;
+    const LONG: usize = 60;
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let push = |cur: &mut String, out: &mut Vec<String>| {
+        let s = cur.trim().to_string();
+        cur.clear();
+        if !s.is_empty() {
+            out.push(s);
+        }
+    };
+    for c in text.chars() {
+        if c == '\n' {
+            push(&mut cur, &mut out);
+            continue;
+        }
+        cur.push(c);
+        let n = cur.trim().chars().count();
+        let end = matches!(c, '。' | '！' | '？' | '；' | '!' | '?' | ';' | '…');
+        let comma = matches!(c, '，' | '、' | ',' | '：' | ':');
+        if (end && n >= SHORT) || (comma && n >= LONG) {
+            push(&mut cur, &mut out);
+        }
+    }
+    push(&mut cur, &mut out);
+    // 最后一句太短，并回前一句。
+    if out.len() > 1 && out.last().is_some_and(|s| s.chars().count() < SHORT) {
+        let last = out.pop().unwrap();
+        out.last_mut().unwrap().push_str(&last);
+    }
+    out
+}
+
 /// 同一个 app、同一个地址，多久记一行。
 const APP_NET_EVERY: Duration = Duration::from_secs(3600);
 
@@ -190,6 +284,73 @@ mod tests {
         assert_eq!(rows[1].actor, "app:family");
         assert_eq!(rows[1].summary, "family 联网：192.168.1.5:8000");
         assert!(crate::store::ReadOnly::new(store).recent(10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn sentences_split_at_ends_merge_short_ones_and_cut_long_ones() {
+        assert_eq!(sentences("明天北京晴，最高二十度。记得出门带伞！"), vec!["明天北京晴，最高二十度。", "记得出门带伞！"]);
+        assert_eq!(sentences("好的。我记下了买牛奶。"), vec!["好的。我记下了买牛奶。"], "太短的并进下一句");
+        assert_eq!(sentences("已经设好闹钟了。好。"), vec!["已经设好闹钟了。好。"], "最后一句太短并回去");
+        assert_eq!(sentences("第一行没有标点\n第二行也没有"), vec!["第一行没有标点", "第二行也没有"]);
+        let long = format!("{}，后面还有半句话。", "很".repeat(70));
+        assert_eq!(sentences(&long).len(), 2, "太长的按逗号再切");
+        assert!(sentences("  ").is_empty());
+    }
+
+    fn speaking_model() -> Arc<ModelService> {
+        let mut cfg = Config::default();
+        cfg.model.roles.insert("speak".into(), crate::config::Chain(vec!["main".into()]));
+        ModelService::new(&cfg, Arc::new(crate::model::mock::MockModel), None)
+    }
+
+    /// 收总线上的 Speech，等到 `wait` 没有新的为止。
+    async fn speeches(rx: &mut tokio::sync::broadcast::Receiver<Event>, wait: Duration) -> usize {
+        let mut n = 0;
+        while let Ok(ev) = tokio::time::timeout(wait, rx.recv()).await {
+            if let Ok(Event::Speech(s)) = ev {
+                assert_eq!(s.mime, "audio/wav");
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// 说一段话：一句一个 Speech。app 带了声音的那句不再合成；没绑 speak 的不合成。
+    #[tokio::test]
+    async fn say_becomes_one_speech_per_sentence() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Say("明天北京晴，最高二十度。记得出门带伞！".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 2);
+        bus.emit(Event::Sound(crate::card::Sound { mime: "audio/wav".into(), data: String::new() }));
+        bus.emit(Event::Say("到点了，该吃药了。".into()));
+        bus.emit(Event::Ask("要删掉这条提醒吗？".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 1, "带声音的那句跳过，问话照念");
+
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let plain = ModelService::single(Arc::new(crate::model::mock::MockModel));
+        tokio::spawn(speak(bus.clone(), plain, "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Say("没绑 speak 的不出声音。".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 0);
+    }
+
+    /// 人开口了：还没合成的句子不要了。
+    #[tokio::test]
+    async fn wake_drops_sentences_not_yet_spoken() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        let many: String = (0..50).map(|i| format!("这是第{i}句话。")).collect();
+        bus.emit(Event::Say(many));
+        bus.emit(Event::Wake("按键".into()));
+        assert!(speeches(&mut rx, Duration::from_millis(300)).await < 50);
     }
 
     /// 录音旁边有同名 .txt（假模型的识别）：认出来发 Heard，录音删掉。

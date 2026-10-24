@@ -817,6 +817,8 @@ const LOG_CAP: u64 = 256 * 1024;
 fn spawn_runtime(console: &File, dev: bool) -> std::io::Result<std::process::Child> {
     let mut cmd = Command::new(RUNTIME);
     cmd.arg("--config").arg("/etc/qing.toml").env_clear().env("PATH", "/bin").env("QING_BOOT", "1");
+    // 运行时的分配器 mimalloc 少占内存：要来的内存先不提交，空出来的马上还给系统（ADR 0015 量过）。
+    cmd.env("MIMALLOC_ARENA_EAGER_COMMIT", "0").env("MIMALLOC_PURGE_DELAY", "0");
     if dev {
         cmd.env("QING_DEV", "1");
     }

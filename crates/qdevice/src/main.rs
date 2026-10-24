@@ -12,6 +12,11 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 
+/// 设备上用 mimalloc（ADR 0015）。少占内存的两个设置由 qinit 放进环境变量。开发机用系统的。
+#[cfg(target_env = "musl")]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 mod appcmd;
 mod otacmd;
 mod shell;

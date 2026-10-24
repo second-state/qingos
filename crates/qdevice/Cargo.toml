@@ -21,6 +21,10 @@ libc = "0.2"
 serde_json.workspace = true
 qscreen = { path = "../qscreen", optional = true }
 
+# 设备上（musl）换掉 musl 自带的分配器：它多线程时有一把全局锁，四条线程分配内存慢十几倍（ADR 0015）。
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false }
+
 [features]
 # 小屏：可选的脸。没屏的设备 --no-default-features 就不带这块代码。
 default = ["screen"]

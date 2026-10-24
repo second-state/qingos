@@ -2,8 +2,8 @@
 # 做一个能开机的镜像：内核 + qinit + qing。没有发行版，没有 shell。
 #
 #   image/build.sh                 # x86_64，在 QEMU 里跑
-#   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-gnu
-#                                  # 和 gcc-aarch64-linux-gnu；产物在 image/out/unoq/
+#   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、
+#                                  # gcc-aarch64-linux-gnu（链接）和 musl 的 C 编译器（见 image/docker/Dockerfile）；产物在 image/out/unoq/
 #
 # 产物在 image/out/：vmlinuz、initramfs.cpio.gz（板子：Image、qrb2210-arduino-imola.dtb、initramfs.cpio.gz）
 
@@ -11,11 +11,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 if [ "${ARCH:-}" = arm64 ]; then
-  TARGET=aarch64-unknown-linux-gnu
+  TARGET=aarch64-unknown-linux-musl
   OUT=image/out/unoq
   CONFIG=image/board/unoq/qing.toml
 else
-  TARGET=${TARGET:-x86_64-unknown-linux-gnu}
+  TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=image/out
   CONFIG=image/qing.toml
 fi
@@ -28,9 +28,9 @@ PKGS="-p qinit -p qdevice -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
+# musl 的目标默认就是静态链接。
 echo "== 编译（静态链接，$TARGET）"
-RUSTFLAGS="-C target-feature=+crt-static" \
-  cargo build --release --quiet --target "$TARGET" $PKGS
+cargo build --release --quiet --target "$TARGET" $PKGS
 
 echo "== 根文件系统"
 rm -rf "$ROOT"

@@ -199,6 +199,11 @@ async fn main() -> Result<()> {
     // 能力进程的环境变量就从这里来，所以得在起它们之前。
     boot("状态盘", false);
     let store = Arc::new(Store::open(&cfg.storage.path)?);
+    // 所在地（docs/adr/0016）：设置里的优先，没有用配置里的。app 起来之前读好。
+    match qcore::place::load(&store, cfg.device.place.as_ref()) {
+        Some(p) => println!("{DIM}家在 {}{RESET}", p.label()),
+        None => println!("{DIM}还没设家在哪：屏上设置 → 系统，或者控制台{RESET}"),
+    }
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     // 开发者模式下控制台口令用固定的那个（不用每次去屏上看）；关着就照常（空着是开机随机）。
@@ -421,6 +426,21 @@ async fn main() -> Result<()> {
                     });
                 })
             },
+            place: {
+                let h = f.place_handle();
+                let rt = tokio::runtime::Handle::current();
+                let (url, store, user) = (cfg.device.geocode_url.clone(), store.clone(), user.clone());
+                Arc::new(move |req: qscreen::PlaceReq| {
+                    let (h, url, store, user) = (h.clone(), url.clone(), store.clone(), user.clone());
+                    rt.spawn(async move { place_request(req, &h, &url, &store, &user).await });
+                })
+            },
+        });
+        // 开机读到的所在地写上屏；还没设就挂横条（docs/adr/0016）。
+        let label = qcore::place::current().map(|p| p.label());
+        f.place_handle().update(|p| {
+            p.unset = label.is_none();
+            p.current = label;
         });
     }
 
@@ -646,6 +666,40 @@ fn start_mdns(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
             Ok(()) => println!("{DIM}局域网名字：{name}.local → {ip}{RESET}"),
             Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
         });
+    }
+}
+
+/// 屏上「家在哪」页要做的事：搜地名，或者存人点的那个。结果写回屏上。
+#[cfg(feature = "screen")]
+async fn place_request(req: qscreen::PlaceReq, h: &qscreen::PlaceHandle, url: &str, store: &Store, user: &str) {
+    match req {
+        qscreen::PlaceReq::Search(q) => match qcore::place::search(url, &q).await {
+            Ok(found) => h.update(|p| {
+                p.busy = None;
+                p.note = if found.is_empty() { format!("没找到「{q}」，换个说法试试。") } else { String::new() };
+                p.found = found;
+            }),
+            Err(e) => h.update(|p| {
+                p.busy = None;
+                p.note = format!("搜不了：{e:#}");
+            }),
+        },
+        qscreen::PlaceReq::Pick(place) => {
+            let r = qcore::place::save(store, &place, user, "屏上");
+            println!("{DIM}屏上设了家在哪：{}{RESET}", place.label());
+            h.update(|p| {
+                p.busy = None;
+                p.found.clear();
+                match r {
+                    Ok(()) => {
+                        p.current = Some(place.label());
+                        p.unset = false;
+                        p.note = "存好了。".into();
+                    }
+                    Err(e) => p.note = format!("没存住：{e:#}"),
+                }
+            });
+        }
     }
 }
 

@@ -28,7 +28,7 @@ use serde_json::{json, Value};
 use std::sync::Mutex;
 
 pub use qtypes::page::{Gap, Size, Tone};
-pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Node, Outcome, Page, Principal, Risk, SettingSpec, ToolSpec};
+pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Node, Outcome, Page, Place, Principal, Risk, SettingSpec, ToolSpec};
 
 pub mod prelude {
     pub use crate::host;
@@ -36,7 +36,7 @@ pub mod prelude {
     pub use crate::{App, Capability, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
     pub use qtypes::page::{Gap, Node, Page, Size, Tone};
-    pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Risk, SettingSpec, ToolSpec};
+    pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Place, Risk, SettingSpec, ToolSpec};
     pub use serde_json::{json, Value};
 }
 
@@ -244,6 +244,7 @@ pub mod host {
             pub fn http(ptr: u32, len: u32) -> u64;
             pub fn http_start(ptr: u32, len: u32) -> u64;
             pub fn setting(kptr: u32, klen: u32) -> u64;
+            pub fn location() -> u64;
             pub fn name() -> u64;
             pub fn after(secs: u64, tptr: u32, tlen: u32);
         }
@@ -485,6 +486,18 @@ pub mod host {
         }
     }
 
+    /// 设备的所在地（docs/adr/0016）：清单里写了 `location = true` 才有；人还没设也是 None。
+    pub fn location() -> Option<crate::Place> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            take(unsafe { ffi::location() }).and_then(|b| serde_json::from_slice(&b).ok())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::PLACE.lock().unwrap().clone()
+        }
+    }
+
     /// 这个 app 叫什么（清单里的 name）。一个模块装成几个 app 时靠它分。
     pub fn name() -> String {
         #[cfg(target_arch = "wasm32")]
@@ -587,6 +600,7 @@ pub mod host {
         pub static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
+        pub static PLACE: Mutex<Option<crate::Place>> = Mutex::new(None);
     }
 
     /// 本机测试用的替身。
@@ -620,12 +634,18 @@ pub mod host {
             native::PAGES.lock().unwrap().clone()
         }
 
+        /// 设一个所在地，之后 `host::location` 回它。
+        pub fn set_place(p: Option<crate::Place>) {
+            *native::PLACE.lock().unwrap() = p;
+        }
+
         /// 清空内存里的数据（一个测试一个干净的开始）。
         pub fn reset() {
             native::DATA.lock().unwrap().clear();
             native::EVENTS.lock().unwrap().clear();
             native::PAGES.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
+            *native::PLACE.lock().unwrap() = None;
         }
     }
 }

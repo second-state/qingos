@@ -103,10 +103,15 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
     # 能力设置：能力声明的项控制台替它画；存一个、改一个密钥、拒一个没声明的
     curl -s -H "X-Qing-Code: $code" "$CON/api/settings"; echo
-    curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"weather","key":"QING_HOME_CITY","value":"杭州"}' "$CON/api/settings"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"QING_MESSAGE_TO","value":"小明的手机"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"QING_MESSAGE_URL","value":"https://ntfy.sh/smoke-topic"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"NOT_DECLARED","value":"x"}' "$CON/api/settings"; echo
-    curl -s -H "X-Qing-Code: $code" "$CON/api/settings" | grep -o '"key":"QING_HOME_CITY"[^}]*' | head -1; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/settings" | grep -o '"key":"QING_MESSAGE_TO"[^}]*' | head -1; echo
+    # 所在地（docs/adr/0016）：配置里给的是北京；控制台换成杭州，记一条账；经纬度不对的不收
+    curl -s -H "X-Qing-Code: $code" "$CON/api/place"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"杭州","region":"浙江","country":"中国","lat":30.29,"lon":120.16}' "$CON/api/place"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"哪","lat":300,"lon":0}' "$CON/api/place"; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=1"; echo
     # 触摸：问"允许吗"的时候点屏上的 A 键（QMP 往 virtio-tablet 发一下），算人在场
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"顺便看看我的航空里程"}' "$CON/api/say"; echo
     sleep 3
@@ -248,7 +253,12 @@ expect_con '"summary":"灯 → 50%"'
 expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
-expect_con '"key":"QING_HOME_CITY","kind":"text","label":"家在哪个城市","set":true,"value":"杭州"'
+expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set":true,"value":"小明的手机"'
+# 板子的配置不写所在地：第一次开机是没设的；QEMU 的配置给了北京
+if [ "${ARCH:-}" = arm64 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
+expect_con '{"label":"杭州 · 浙江 · 中国","ok":true}'
+expect_con '"error":"要地名和经纬度"'
+expect_con '"capability":"system.place"'
 expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
 expect_con '"agent":"qing@'

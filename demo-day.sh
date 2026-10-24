@@ -18,7 +18,7 @@ trap 'kill $WEB 2>/dev/null; rm -rf "$TMPDIR"' EXIT
 sleep 0.5
 LOG=$OUT/day.log
 echo "跑着呢，一天走完要两分钟左右（里面有一处等一分钟的闹钟）；另开个窗口 tail -f $LOG 能看进度。"
-QING_HOME_CITY=北京 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
+QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
   timeout 200 target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
 

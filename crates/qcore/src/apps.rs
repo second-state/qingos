@@ -35,6 +35,8 @@ pub struct Installed {
     /// 出厂的：卸不掉。
     pub factory: bool,
     pub network: bool,
+    /// 要知道所在地（docs/adr/0016）。
+    pub location: bool,
     pub events: Vec<String>,
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
@@ -50,6 +52,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         dir: dir.to_string_lossy().into_owned(),
         factory,
         network: m.app.network,
+        location: m.app.location,
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),

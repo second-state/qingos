@@ -4,6 +4,7 @@
 name = "qing"
 language = "zh"
 timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
+# 所在地不写：第一次开机家上挂「还没设家在哪」，人在屏上或控制台设（docs/adr/0016）
 
 [user]
 name = "dragon"
@@ -93,10 +94,6 @@ tools = ["flight.search", "weather.get", "miles.check"]
 # app：出厂的在 /apps/<name>/（清单 app.toml 说怎么起、要不要网），后装的在 /var/qing/apps/。
 # 运行时开机扫这两个目录，每个 app 一个进程：各自一个 Linux 用户，cgroup 限内存，不要网络的看不到网卡。
 # 这里只写出厂的默认设置（环境变量），别的按清单来。
-[[capability]]
-name = "weather"
-env = { QING_HOME_CITY = "北京" }   # 不说城市就查这里
-
 [[capability]]
 name = "message"
 # 发到哪：任何收 POST 的地址。Bark 填 https://api.day.app/<key>，ntfy 填 https://ntfy.sh/<话题>，控制台「app 设置」里填，不进这个文件。

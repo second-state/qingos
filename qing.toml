@@ -4,6 +4,7 @@
 name = "qing"      # 设备上 agent 的名字，账本里写成 agent:qing
 language = "zh"
 # timezone = "+08:00"   # 开发机用系统的时区；镜像里要写
+place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # 所在地的默认值（docs/adr/0016）：屏上、控制台设了的优先
 
 [user]
 name = "dragon"    # 账本里写成 user:dragon
@@ -49,5 +50,5 @@ hold_while_talking = true
 keys = true                    # 网页上的 A/B/C 算实体键（默认不算）；开发机上没有真键才开，接好真键之后去掉
 
 # 开发机上能力在核心进程里跑，真能力的配置直接给环境变量：
-#   QING_HOME_CITY=北京 QING_MESSAGE_URL=https://ntfy.sh/<话题> QING_MESSAGE_TO=你的手机 cargo run --bin qing
+#   QING_MESSAGE_URL=https://ntfy.sh/<话题> QING_MESSAGE_TO=你的手机 cargo run --bin qing
 # 设备上写在 image/qing.toml 对应 [[capability]] 的 env 里。

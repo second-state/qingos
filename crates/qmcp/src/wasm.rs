@@ -29,6 +29,8 @@ struct Host {
     name: String,
     data_dir: Option<PathBuf>,
     network: bool,
+    /// 清单里要了所在地（docs/adr/0016）。
+    location: bool,
     bus: Bus,
     limits: StoreLimits,
     /// 设置项和运行时给的环境变量（清单里的 env、控制台填的）。
@@ -69,6 +71,7 @@ struct Blueprint {
     name: String,
     data_dir: Option<PathBuf>,
     network: bool,
+    location: bool,
     memory_mb: u64,
     env: HashMap<String, String>,
     bus: Bus,
@@ -182,6 +185,7 @@ impl Blueprint {
             name: self.name.clone(),
             data_dir: self.data_dir.clone(),
             network: self.network,
+            location: self.location,
             bus: self.bus.clone(),
             limits: StoreLimitsBuilder::new().memory_size((self.memory_mb.max(1) as usize) << 20).instances(1).build(),
             env: self.env.clone(),
@@ -226,6 +230,7 @@ impl WasmApp {
         name: &str,
         path: &str,
         network: bool,
+        location: bool,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
         env: HashMap<String, String>,
@@ -342,6 +347,15 @@ impl WasmApp {
                 None => 0,
             }
         })?;
+        // 所在地：清单里要了才给，人还没设也回空。人换了马上就是新的（qcore::place 一个进程一份）。
+        linker.func_wrap("qing", "location", |mut c: Caller<'_, Host>| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let p = if c.data().location { qcore::place::current() } else { None };
+            match p.and_then(|p| serde_json::to_vec(&p).ok()) {
+                Some(v) => give(&mut c, &mem, &v),
+                None => 0,
+            }
+        })?;
         linker.func_wrap("qing", "name", |mut c: Caller<'_, Host>| -> u64 {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let n = c.data().name.clone();
@@ -402,6 +416,7 @@ impl WasmApp {
             name: name.to_string(),
             data_dir,
             network,
+            location,
             memory_mb,
             env,
             bus,
@@ -550,7 +565,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -584,6 +599,7 @@ mod tests {
             name: "t".into(),
             data_dir: Some(PathBuf::from("/tmp/x")),
             network: false,
+            location: false,
             bus: Bus::new(),
             limits: StoreLimitsBuilder::new().build(),
             env: Default::default(),
@@ -622,7 +638,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
@@ -642,7 +658,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

@@ -589,6 +589,38 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
         ("GET", "/api/settings") => Response::json(settings_json(&inner)).write(&mut sock).await,
+        // 所在地（docs/adr/0016）：看、搜地名、设。搜的时候只把人输的几个字发给地名接口。
+        ("GET", "/api/place") => Response::json(json!({ "place": qcore::place::current().map(|p| json!({ "label": p.label(), "place": p })) }))
+            .write(&mut sock)
+            .await,
+        ("POST", "/api/place/search") => {
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let q = body["q"].as_str().unwrap_or("").trim().to_string();
+            let r = if q.is_empty() {
+                json!({ "ok": false, "error": "输个地名" })
+            } else {
+                match qcore::place::search(&inner.deps.cfg.device.geocode_url, &q).await {
+                    Ok(found) => json!({ "ok": true, "found": found.iter().map(|p| json!({ "label": p.label(), "place": p })).collect::<Vec<_>>() }),
+                    Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/place") => {
+            let r = req
+                .json()
+                .ok()
+                .and_then(|v| serde_json::from_value::<qcore::Place>(v).ok())
+                .filter(|p| !p.name.trim().is_empty() && (-90.0..=90.0).contains(&p.lat) && (-180.0..=180.0).contains(&p.lon))
+                .ok_or_else(|| anyhow::anyhow!("要地名和经纬度"))
+                .and_then(|p| qcore::place::save(&inner.deps.store, &p, &format!("console:{}", inner.deps.cfg.user.name), "控制台").map(|_| p));
+            Response::json(match r {
+                Ok(p) => json!({ "ok": true, "label": p.label() }),
+                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+            })
+            .write(&mut sock)
+            .await
+        }
         ("GET", "/api/model/usage") => {
             // 模型的账：今天谁用了多少、走的哪个后端、出没出门。
             let rows = inner.deps.store.model_usage_today().unwrap_or_default();

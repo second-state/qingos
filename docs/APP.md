@@ -35,6 +35,7 @@ version     = "0.1.0"
 description = "从你的日历取今天明天的安排，开会前提醒"
 command     = "bin/agenda.cwasm"  # 相对这个目录：编好的 wasm 模块（scripts/build-apps.sh 出）
 network     = true                # 要不要网。false 的 app 调 http 只拿到错
+location    = false               # 要不要知道设备的所在地（家在哪）。true 才拿得到，装的时候人看得到
 memory_mb   = 64                  # wasm 的内存上限
 
 # 想收哪些系统事件（没写就一个都收不到）：
@@ -138,7 +139,7 @@ Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的�
 "settings": [
   { "key": "QING_CALENDAR_URL", "label": "日历地址", "kind": "secret",
     "hint": "iCal / ICS 的私密链接，Google 日历在「设置 → 私密地址」里" },
-  { "key": "QING_HOME_CITY", "label": "家在哪个城市", "kind": "text" },
+  { "key": "QING_MESSAGE_TO", "label": "默认发给谁", "kind": "text" },
   { "key": "QING_MESSAGE_KIND", "label": "通道类型", "kind": "choice", "choices": ["", "bark", "ntfy"] }
 ]
 ```
@@ -147,6 +148,12 @@ Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的�
 app 不自己存配置文件，不自己做设置页。
 **只读得到自己声明过的 key。** 没声明的 key 一律是空，就算运行时的环境里有。开发机上声明过的 key 也看运行时的环境变量
 （`QING_CALENDAR_URL=… qing --app apps/agenda`），但模型的 key（`QING_MODEL*`）和 Wi‑Fi 口令（`QING_WIFI*`）声明了也拿不到。
+
+### 所在地：系统给，不用自己做设置项
+
+设备放在哪是**设备设置**（所在地，docs/adr/0016）：人第一次开机时在屏上或控制台设一次，所有 app 共用。
+清单里写 `location = true`，`host::location()` 就回 `Place { name, region, country, lat, lon }`；人还没设、没声明都是 `None`。
+人换了马上就是新的。别自己再做一个「家在哪个城市」的设置项。开发机上在 qing.toml 的 `[device] place` 写一个。
 
 ### 结果：卡 + 念出来的话
 
@@ -354,7 +361,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
-`setting`、`name`、`after`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+`setting`、`location`、`name`、`after`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 

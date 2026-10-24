@@ -19,6 +19,7 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         args: vec![],
         memory_mb: 16,
         network: false,
+        location: false,
         uid: None,
         env: Default::default(),
         events: vec![],

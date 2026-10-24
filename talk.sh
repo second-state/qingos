@@ -5,7 +5,7 @@
 #   QING_MODEL_KEY=sk-ant-… ./talk.sh anthropic            # Claude（型号用后端默认）
 #   QING_MODEL_KEY=… ./talk.sh openai:qwen-plus@https://dashscope.aliyuncs.com/compatible-mode/v1
 #
-# 可选环境：QING_HOME_CITY=杭州  QING_CALENDAR_URL=https://…/basic.ics  QING_MESSAGE_URL=https://api.day.app/<key>
+# 家在哪看 qing.toml 的 [device] place。可选环境：QING_CALENDAR_URL=https://…/basic.ics  QING_MESSAGE_URL=https://api.day.app/<key>
 # 这些也可以写在仓库根目录的 .env 里（一行一个 KEY=值，已 gitignore）。key 和链接不进仓库、不进日志。账本和记忆在 image/out/talk.db，第二天接着聊。
 #
 # 终端里：直接打字 = 说话；/a /b /c = 三个实体键（A 这一次、B 以后都行、C 长按是全停）；/ledger 看账本；/quit 退出。
@@ -24,5 +24,5 @@ MODEL=${1:-openai:gpt-4o-mini}
 cargo build --quiet --bin qing || exit 1
 scripts/build-apps.sh || exit 1
 mkdir -p image/out
-echo "模型 $MODEL · 城市 ${QING_HOME_CITY:-北京} · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 账本 image/out/talk.db"
+echo "模型 $MODEL · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 账本 image/out/talk.db"
 exec target/debug/qing --app apps/light --app apps/timer --app apps/flight --app apps/order --app apps/miles --app apps/weather --app apps/message --app apps/agenda --app apps/list --app apps/family --db image/out/talk.db --model "$MODEL"

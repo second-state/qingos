@@ -42,7 +42,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 ## 跟真模型过一天（现在在做的）
 
 ```sh
-./talk.sh anthropic            # key、QING_CALENDAR_URL、QING_HOME_CITY、QING_MESSAGE_URL 都在 .env 里
+./talk.sh anthropic            # key、QING_CALENDAR_URL、QING_MESSAGE_URL 都在 .env 里；家在哪在 qing.toml 的 [device] place
 ```
 打字就是说话；`/a /b /c` 三个实体键；`/ledger` 账本；账本和记忆在 image/out/talk.db。
 `qing --model openai:<型号>@<地址>` 可以换任何 OpenAI 兼容的后端（本地 Qwen 也行）。
@@ -222,6 +222,9 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 （`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
 10-23 dragon 定：**服务端和 iOS 子女端搬出擎的仓库**，在平级的 `../family-moments`（自己一个 git 仓库）；擎的仓库只留屏那一头（`apps/family`）。
 `apps/family/` 的 demo、play、tour、real-day 用 `with-server.sh` 去那边起服务端（`FAMILY_MOMENTS` 可改路径）。
+10-24：设备上的程序换成 musl 静态链接，运行时用 mimalloc（ADR 0015）。**所在地是设备设置**（ADR 0016，dragon 定）：
+`device.place` 存地名和经纬度，屏上「设置 → 家在哪」用拼音搜、控制台「家在哪」也能设，没设时家上挂横条；
+app 清单写 `location = true` 才能用 `host::location()`；天气样板改用它，`QING_HOME_CITY` 拿掉了。开发机、QEMU 在 `[device] place` 写。
 **10-22 可信路径和模型路由**（按网页「操作系统十问」第 10 问）：按键单开一条通道（`bus::Keys`），守门人只从它认确认，
 总线上的 `Button` 不算；大脑的账本只读（`store::ReadOnly`）。角色能绑一串后端（`chat = ["main", "home"]`），调不通换下一个，绑错名字报错。
 wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。

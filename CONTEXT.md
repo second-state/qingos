@@ -26,6 +26,10 @@
 设备的一个开关，开着时能调试：串口上能进 shell，能起进程 app，控制台口令固定。
 开关是状态盘上的 `/var/qing/dev-mode`，重启生效（docs/adr/0010）。
 
+**所在地（Place）**：
+设备放在哪：一个地名加经纬度。是设备设置，第一次开机时设一次，存在状态盘上。
+app 在清单里写 `location = true` 才拿得到（docs/adr/0016）。屏上叫「家在哪」。
+
 **开发盘**：
 只读的 squashfs 文件 `qing-dev.squashfs`，放静态编的 busybox 和 strace。开发者模式下才挂，挂在 `/tools`。
 

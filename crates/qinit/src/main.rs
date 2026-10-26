@@ -857,8 +857,7 @@ fn console_writer() -> Option<File> {
 }
 
 fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
-    use std::io::{Read, Write};
-    use std::os::fd::AsRawFd;
+    use std::io::Read;
     let mut buf = [0u8; 4096];
     // 上次等了也写不进去：没人读。之后写不进去就直接丢，不再等，直到又写进去一次。
     let mut stuck = false;
@@ -868,28 +867,34 @@ fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
             Ok(n) => n,
         };
         append_log(&buf[..n]);
-        // 满了（WouldBlock）先等串口最多 200 毫秒：读得慢的（QEMU 里 arm64 的串口，开机一下子说很多）照样写出去。
-        // 等不到这一段就不往控制台写了，日志文件里有。
         if let Some(c) = console.as_mut() {
-            let mut rest = &buf[..n];
-            while !rest.is_empty() {
-                match c.write(rest) {
-                    Ok(0) => break,
-                    Ok(k) => {
-                        rest = &rest[k..];
-                        stuck = false;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !stuck => {
-                        let mut p = libc::pollfd { fd: c.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
-                        // SAFETY: 一个 pollfd，fd 是 c 的。
-                        if unsafe { libc::poll(&mut p, 1, 200) } <= 0 {
-                            stuck = true;
-                            break;
-                        }
-                    }
-                    Err(_) => break,
+            write_console(c, &buf[..n], &mut stuck);
+        }
+    }
+}
+
+/// 往不阻塞的控制台写一段。满了（WouldBlock）先等串口最多 200 毫秒：读得慢的（QEMU 里 arm64 的串口，
+/// 开机一下子说很多）照样写出去。等不到这一段就不往控制台写了，日志文件里有；`stuck` 记下来，下次不再等。
+fn write_console(c: &mut File, bytes: &[u8], stuck: &mut bool) {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        match c.write(rest) {
+            Ok(0) => break,
+            Ok(k) => {
+                rest = &rest[k..];
+                *stuck = false;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && !*stuck => {
+                let mut p = libc::pollfd { fd: c.as_raw_fd(), events: libc::POLLOUT, revents: 0 };
+                // SAFETY: 一个 pollfd，fd 是 c 的。
+                if unsafe { libc::poll(&mut p, 1, 200) } <= 0 {
+                    *stuck = true;
+                    break;
                 }
             }
+            Err(_) => break,
         }
     }
 }
@@ -959,9 +964,22 @@ fn uptime() -> Option<f64> {
         .ok()
 }
 
+/// qinit 自己的话：也走不阻塞的控制台。控制台是 USB 串口（ttyGS0）、电脑没连着时，内核说可写的空间是 0，
+/// 阻塞着写第一个字就永远卡住（2026-10-26 板子只插充电器、接扩展坞，qinit 卡在第一句，屏一直黑）。
 fn say(msg: &str) {
-    println!("[init] {msg}");
-    append_log(format!("[init] {msg}\n").as_bytes());
+    static CONSOLE: std::sync::Mutex<(Option<File>, bool)> = std::sync::Mutex::new((None, false));
+    let line = format!("[init] {msg}\n");
+    if let Ok(mut c) = CONSOLE.lock() {
+        let (file, stuck) = &mut *c;
+        // /dev 可能还没挂上：打不开下次再试。
+        if file.is_none() {
+            *file = console_writer();
+        }
+        if let Some(f) = file.as_mut() {
+            write_console(f, line.as_bytes(), stuck);
+        }
+    }
+    append_log(line.as_bytes());
 }
 
 #[cfg(test)]

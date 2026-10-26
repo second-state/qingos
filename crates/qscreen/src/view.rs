@@ -2749,8 +2749,10 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
     match ev {
         // 开口了（屏上点的，或者按键）：在听。
         Event::Wake(_) if v.tab == Tab::Home && designed(v) => v.asking = Some(Asking::Listen),
-        // 没说话就过了：回家。回答还在屏上的不动，人自己点回去。
-        Event::Sleep if v.asking == Some(Asking::Listen) => v.asking = None,
+        // 点了「说完了」：马上换到等回答。听到的字还没回来，先空着；识别不了时系统说的话也接得住。
+        Event::Done if v.asking == Some(Asking::Listen) => v.asking = Some(Asking::Wait(String::new())),
+        // 没说话就过了（或者点了「说完了」可手里没话）：回家。回答还在屏上的不动，人自己点回去。
+        Event::Sleep if matches!(&v.asking, Some(Asking::Listen)) || v.asking == Some(Asking::Wait(String::new())) => v.asking = None,
         // 听到了（识别出来的字，或者「再试一次」重发的那句）：等回答。
         Event::Heard(t) if v.asking.is_some() => v.asking = Some(Asking::Wait(t.clone())),
         Event::Say(t) => {
@@ -2821,6 +2823,8 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     let asked = |ls: &mut Vec<qui::Layer>, q: &str| {
         let who = El::boxed(Surface::None, 46.0, mid(icon(Glyph::Person, 54.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, None, 0.0);
         ls.push(qui::Layer { at: (150.0, 132.0, 92.0, 92.0), el: who });
+        // 听到的字还没回来（刚点了「说完了」）：先画省略号。
+        let q = if q.is_empty() { "……" } else { q };
         let bubble = El::boxed(Surface::None, 26.0, El::text(q.to_string(), TextStyle::new(42.0, Color(0x2C, 0x26, 0x20, 255)).weight(700).leading(1.0).lines(1)))
             .pad(Edges::xy(40.0, 26.0))
             .w(Len::Fit)
@@ -3090,6 +3094,8 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Wake(ref s)) if s == "屏"), "屏上点的：音频进程开始录");
         act(&mut v, Act::Spoken, &bus, None);
         assert!(matches!(rx.try_recv(), Ok(Event::Done)));
+        follow_ask(&mut v, &Event::Done);
+        assert_eq!(v.asking, Some(Asking::Wait(String::new())), "点了说完了马上换页，不等识别");
         let q = "帮我想一道简单的家常菜".to_string();
         follow_ask(&mut v, &Event::Heard(q.clone()));
         assert_eq!(v.asking, Some(Asking::Wait(q.clone())));
@@ -3678,4 +3684,19 @@ mod tests {
         assert_eq!(n.load(Ordering::SeqCst), 1);
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)));
     }
+
+    /// 识别后端没接：点了「说完了」换到等回答，系统说「识别还没接上」就显示出来；手里没话再点，回家。
+    #[test]
+    fn spoken_without_recognizer_shows_what_the_system_says() {
+        let mut v = View::default();
+        v.asking = Some(Asking::Listen);
+        follow_ask(&mut v, &Event::Done);
+        follow_ask(&mut v, &Event::Say("识别还没接上，先打字或者点屏。".into()));
+        assert_eq!(v.asking, Some(Asking::Answer { q: String::new(), a: "识别还没接上，先打字或者点屏。".into() }));
+        v.asking = Some(Asking::Listen);
+        follow_ask(&mut v, &Event::Done);
+        follow_ask(&mut v, &Event::Sleep);
+        assert_eq!(v.asking, None);
+    }
+
 }

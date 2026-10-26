@@ -127,11 +127,15 @@ impl Ear {
     }
 
     /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着是追问窗口，和自己停下一样。
+    /// 手里没有正在录的话（那句已经自己断出去了，或者根本没说）：人说的是「不说了」，这次听就结束。
     pub fn done(&mut self) -> Vec<EarEvent> {
         let mut out = Vec::new();
         if self.state == State::Listening && self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
             out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
             self.deadline = self.clock + secs(self.cfg.follow_up_secs);
+        } else if self.state == State::Listening {
+            self.state = State::Idle;
+            out.push(EarEvent::Sleep);
         }
         self.reset_detector();
         out
@@ -296,6 +300,9 @@ mod tests {
         let got = ear.done();
         assert!(matches!(got.as_slice(), [EarEvent::Recorded(s)] if s.len() as f32 / SAMPLE_RATE as f32 > 1.4), "{got:?}");
         assert!(ear.is_listening(), "交出去之后是追问窗口");
+        assert_eq!(ear.done(), vec![EarEvent::Sleep], "手里没话了再点：这次听结束");
+        assert!(!ear.is_listening());
+        ear.wake();
         feed(&mut ear, &loud(1.0));
         ear.sleep();
         assert!(!ear.is_listening());

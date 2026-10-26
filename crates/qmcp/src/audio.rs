@@ -94,7 +94,14 @@ impl AudioProcess {
                                 bus.emit(Event::Recorded { wav, secs });
                             }
                         }
-                        Some("sleep") => bus.emit(Event::Sleep),
+                        Some("sleep") => {
+                            // 麦克风这次多响：没听到人说话时分得清是没信号（全是 0）还是太小（没到门限）。
+                            if let (Some(p), Some(l), Some(t)) = (v["peak"].as_f64(), v["loudest"].as_f64(), v["threshold"].as_f64()) {
+                                eprintln!("[audio] 这次听完：最大的样本 {p:.4}，最响的一帧 {l:.4}，门限 {t:.4}");
+                            }
+                            bus.emit(Event::Sleep)
+                        }
+                        Some("mixer") => eprintln!("[audio] 声卡 {} 的混音器：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(

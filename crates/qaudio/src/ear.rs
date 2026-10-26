@@ -73,6 +73,9 @@ pub struct Ear {
     loud_run: u64,
     /// 连续安静了多少样本（开口之后）。
     quiet_run: u64,
+    /// 这次听的时候最大的样本、最响的一帧（RMS）：没听到人说话时看麦克风是没信号还是太小。
+    peak: f32,
+    loudest: f32,
 }
 
 /// 每段话往前补多少（秒）。
@@ -92,7 +95,14 @@ impl Ear {
             seg: Vec::new(),
             loud_run: 0,
             quiet_run: 0,
+            peak: 0.0,
+            loudest: 0.0,
         }
+    }
+
+    /// 这次听的时候麦克风有多响：(最大的样本, 最响的一帧的 RMS)，满刻度是 1.0。按键开始听时清零。
+    pub fn level(&self) -> (f32, f32) {
+        (self.peak, self.loudest)
     }
 
     pub fn is_listening(&self) -> bool {
@@ -112,6 +122,8 @@ impl Ear {
         self.state = State::Listening;
         self.reset_detector();
         self.deadline = self.clock + secs(self.cfg.listen_secs);
+        self.peak = 0.0;
+        self.loudest = 0.0;
     }
 
     /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着是追问窗口，和自己停下一样。
@@ -142,7 +154,10 @@ impl Ear {
             return out;
         }
         for frame in samples.chunks(FRAME) {
-            let loud = rms(frame) >= self.cfg.threshold;
+            let r = rms(frame);
+            self.loudest = self.loudest.max(r);
+            self.peak = frame.iter().fold(self.peak, |m, s| m.max(s.abs()));
+            let loud = r >= self.cfg.threshold;
             if self.seg.is_empty() {
                 // 还没开口。
                 self.pre_roll.extend(frame.iter().copied());
@@ -222,6 +237,22 @@ mod tests {
             out.extend(ear.push(chunk));
         }
         out
+    }
+
+    /// 没听到人说话也报得出麦克风多响：太小（没到门限）和没信号（全是 0）分得开；按键重新开始听时清零。
+    #[test]
+    fn level_tells_too_quiet_from_silent() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.02, ..EarConfig::default() });
+        ear.wake();
+        let soft: Vec<f32> = (0..secs(7.0) as usize).map(|i| if i % 2 == 0 { 0.01 } else { -0.01 }).collect();
+        let events = feed(&mut ear, &soft);
+        assert_eq!(events, vec![EarEvent::Sleep], "太小，没开口就睡");
+        let (peak, loudest) = ear.level();
+        assert!((peak - 0.01).abs() < 1e-6 && (loudest - 0.01).abs() < 1e-3, "{peak} {loudest}");
+        ear.wake();
+        assert_eq!(ear.level(), (0.0, 0.0));
+        feed(&mut ear, &quiet(7.0));
+        assert_eq!(ear.level(), (0.0, 0.0), "没信号就是 0");
     }
 
     #[test]

@@ -388,6 +388,12 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 Err(e) => Response::json(json!({"ok":false,"error":e.to_string()})).status(500).write(&mut sock).await,
             }
         }
+        ("POST", "/api/beep") => {
+            // 试音：一秒 440 Hz，和串口的 /beep 一样走卡带声音的路。听喇叭响不响。
+            inner.deps.bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::beep_wav()) }));
+            inner.deps.bus.emit(Event::Say("试音".into()));
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
         ("POST", "/api/audio") => {
             // 音频进程用哪块声卡：{"alsa":"1,0","capture":"1,0","mixer":[]}；{"reset":true} 回到 qing.toml。重启生效。
             let body: Value = req.json().unwrap_or(Value::Null);

@@ -101,7 +101,9 @@ enum Speaker {
 
 fn main() -> Result<()> {
     let args = parse_args();
-    let mut ear = Ear::new(EarConfig::default());
+    let ear_cfg = EarConfig::default();
+    let threshold = ear_cfg.threshold;
+    let mut ear = Ear::new(ear_cfg);
     // 录音放这里，一句一个文件，运行时拿去识别。
     let out_dir = args
         .out_dir
@@ -209,7 +211,7 @@ fn main() -> Result<()> {
                 }
                 Some("done") => {
                     for ev in ear.done() {
-                        emit(event_json(ev, &out_dir, &mut recorded));
+                        emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                     }
                 }
                 Some("sleep") => ear.sleep(),
@@ -249,7 +251,7 @@ fn main() -> Result<()> {
                 } else {
                     if !eof_sent {
                         for ev in ear.flush() {
-                            emit(event_json(ev, &out_dir, &mut recorded));
+                            emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                         }
                         emit(json!({ "event": "eof" }));
                         eof_sent = true;
@@ -270,7 +272,7 @@ fn main() -> Result<()> {
         match got {
             Some(samples) => {
                 for ev in ear.push(&samples) {
-                    emit(event_json(ev, &out_dir, &mut recorded));
+                    emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                 }
             }
             None => {
@@ -279,7 +281,7 @@ fn main() -> Result<()> {
                 // 追问窗口照样会过完。不然按了 A 就一直停在「听」，灯环也一直是听的样子。
                 if matches!(mic, Mic::None) && ear.is_listening() {
                     for ev in ear.push(&vec![0.0; chunk]) {
-                        emit(event_json(ev, &out_dir, &mut recorded));
+                        emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                     }
                 }
             }
@@ -340,45 +342,55 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        let mut pcm = loop {
-            // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
-            let opened = alsa::parse_spec(&spec, Direction::Capture)
-                .context("没有采集设备")
-                .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
-                .and_then(|mut p| p.start().map(|_| p));
-            match opened {
-                Ok(p) => break p,
-                Err(_) if t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
-                Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
+        // 第一次开等声卡出来，最多 90 秒；开过以后读出错（USB 声卡偶尔会）就两秒后重开，一直试。
+        let mut opened_once = false;
+        loop {
+            let mut pcm = loop {
+                // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
+                let opened = alsa::parse_spec(&spec, Direction::Capture)
+                    .context("没有采集设备")
+                    .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
+                    .and_then(|mut p| p.start().map(|_| p));
+                match opened {
+                    Ok(p) => break p,
+                    Err(_) if opened_once || t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
+                    Err(e) => {
+                        emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
+                        return;
+                    }
+                }
+            };
+            if opened_once {
+                emit(json!({ "event": "error", "what": "麦克风重新打开了" }));
+            }
+            opened_once = true;
+            let native = pcm.rate == SAMPLE_RATE;
+            let frames = pcm.period_frames as usize;
+            let mut buf = vec![0i16; frames * pcm.channels as usize];
+            loop {
+                let n = match pcm.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        emit(json!({ "event": "error", "what": format!("麦克风读不了：{e:#}，两秒后重开") }));
+                        break;
+                    }
+                };
+                let ch = pcm.channels as usize;
+                let mono: Vec<f32> = buf[..n * ch]
+                    .chunks(ch)
+                    .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
+                    .collect();
+                let out = if native {
+                    mono
+                } else {
+                    wav::resample(&mono, pcm.rate, SAMPLE_RATE)
+                };
+                if tx.send(out).is_err() {
                     return;
                 }
             }
-        };
-        let native = pcm.rate == SAMPLE_RATE;
-        let frames = pcm.period_frames as usize;
-        let mut buf = vec![0i16; frames * pcm.channels as usize];
-        loop {
-            let n = match pcm.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("麦克风没了：{e:#}") }));
-                    break;
-                }
-            };
-            let ch = pcm.channels as usize;
-            let mono: Vec<f32> = buf[..n * ch]
-                .chunks(ch)
-                .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
-                .collect();
-            let out = if native {
-                mono
-            } else {
-                wav::resample(&mono, pcm.rate, SAMPLE_RATE)
-            };
-            if tx.send(out).is_err() {
-                break;
-            }
+            drop(pcm);
+            std::thread::sleep(Duration::from_secs(2));
         }
     });
     rx
@@ -415,6 +427,10 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
                     }
                     set_mixer(card, &mixer);
                     mixed = true;
+                    // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
+                    if let Ok(list) = alsa::mixer_list(card, 32) {
+                        emit(json!({ "event": "mixer", "card": card, "controls": list }));
+                    }
                 }
                 open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)
             });
@@ -477,7 +493,8 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
 }
 
 /// 录音落成文件，路径给运行时。
-fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Value {
+/// `level`：这次听的时候麦克风多响（最大的样本、最响的一帧）和断句的门限，跟着 sleep 一起报：没听到人说话时分得清是没信号还是太小。
+fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32, level: (f32, f32, f32)) -> Value {
     match ev {
         EarEvent::Recorded(samples) => {
             *recorded += 1;
@@ -488,7 +505,7 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Va
                 Err(e) => json!({ "event": "error", "what": format!("录音写不了 {}：{e}", path.display()) }),
             }
         }
-        EarEvent::Sleep => json!({ "event": "sleep" }),
+        EarEvent::Sleep => json!({ "event": "sleep", "peak": level.0, "loudest": level.1, "threshold": level.2 }),
     }
 }
 

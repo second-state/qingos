@@ -444,6 +444,7 @@ const fn iowr(nr: u64, size: usize) -> libc::c_ulong {
     ((3u64 << 30) | ((size as u64) << 16) | ((b'U' as u64) << 8) | nr) as libc::c_ulong
 }
 const IOCTL_CTL_ELEM_INFO: libc::c_ulong = iowr(0x11, std::mem::size_of::<ElemInfo>());
+const IOCTL_CTL_ELEM_READ: libc::c_ulong = iowr(0x12, std::mem::size_of::<ElemValue>());
 const IOCTL_CTL_ELEM_WRITE: libc::c_ulong = iowr(0x13, std::mem::size_of::<ElemValue>());
 
 fn info_bytes(info: &ElemInfo) -> [u8; 128] {
@@ -518,6 +519,56 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
     }
     ioctl(fd, IOCTL_CTL_ELEM_WRITE, &mut v as *mut _ as *mut libc::c_void, "设控件").with_context(|| format!("设不了「{name}」"))?;
     Ok(())
+}
+
+/// 列出声卡的混音器控件和现在的值，一行一个：`名字 = 值`（数值带范围）。控件多于 `max` 个就不列（板载声卡有几百个）。
+/// USB 声卡没声音时看它：音量是不是被设到最低、是不是静音了。
+pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
+    let ctl = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/snd/controlC{card}"))
+        .with_context(|| format!("打不开声卡 {card} 的混音器"))?;
+    let fd = ctl.as_raw_fd();
+    let mut out = Vec::new();
+    // 编号从 1 起，一般连着；连着几个没有就当完了。
+    let mut misses = 0;
+    for numid in 1u32.. {
+        if misses >= 4 {
+            break;
+        }
+        if out.len() > max {
+            return Ok(vec![format!("（控件多于 {max} 个，不列）")]);
+        }
+        let id = ElemId { numid, iface: 0, device: 0, subdevice: 0, name: [0; 44], index: 0 };
+        let mut info = ElemInfo { id, ty: 0, access: 0, count: 0, owner: 0, value: [0; 16], reserved: [0; 64] };
+        if ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "找控件").is_err() {
+            misses += 1;
+            continue;
+        }
+        misses = 0;
+        let end = info.id.name.iter().position(|&c| c == 0).unwrap_or(44);
+        let name = String::from_utf8_lossy(&info.id.name[..end]).to_string();
+        let mut v = ElemValue { id: info.id, indirect: 0, value: [0; 128], reserved: [0; 128] };
+        let count = (info.count as usize).min(8);
+        let value = if ioctl(fd, IOCTL_CTL_ELEM_READ, &mut v as *mut _ as *mut libc::c_void, "读控件").is_err() {
+            "读不了".to_string()
+        } else {
+            match info.ty {
+                CTL_TYPE_BOOLEAN => v.value[..count].iter().map(|&x| if x != 0 { "on" } else { "off" }).collect::<Vec<_>>().join(","),
+                CTL_TYPE_INTEGER => {
+                    let b = info_bytes(&info);
+                    let (min, max) = (i64::from_ne_bytes(b[0..8].try_into().unwrap()), i64::from_ne_bytes(b[8..16].try_into().unwrap()));
+                    let vals: Vec<String> = v.value[..count].iter().map(|&x| (x as i64).to_string()).collect();
+                    format!("{}（{min} 到 {max}）", vals.join(","))
+                }
+                CTL_TYPE_ENUMERATED => (0..count).map(|ch| ((v.value[ch / 2] >> ((ch % 2) * 32)) & 0xffff_ffff).to_string()).collect::<Vec<_>>().join(","),
+                other => format!("类型 {other}"),
+            }
+        };
+        out.push(format!("{name} = {value}"));
+    }
+    Ok(out)
 }
 
 /// 混音器打得开没有（声卡出来了，设备文件也交给了我们）。

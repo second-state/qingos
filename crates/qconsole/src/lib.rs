@@ -901,9 +901,11 @@ fn set_audio(store: &qcore::store::Store, body: &Value) -> Result<()> {
             None | Some(Value::Null) => Ok(None),
             Some(v) => {
                 let s = v.as_str().map(str::trim).unwrap_or("");
-                let ok = s.is_empty() || s == "auto" || s.split_once(',').is_some_and(|(c, d)| c.parse::<u32>().is_ok() && d.parse::<u32>().is_ok());
+                // 卡可以写号或名字（qatom,0）：卡号每次开机可能变，名字不变。
+                let card_ok = |c: &str| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                let ok = s.is_empty() || s == "auto" || s.split_once(',').is_some_and(|(c, d)| card_ok(c) && d.parse::<u32>().is_ok());
                 if !ok {
-                    anyhow::bail!("{k} 要写 card,dev（比如 1,0）或 auto");
+                    anyhow::bail!("{k} 要写 card,dev（比如 qatom,0 或 1,0）或 auto");
                 }
                 Ok(Some(s.to_string()))
             }

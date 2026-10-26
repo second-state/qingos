@@ -379,13 +379,28 @@ pub fn find(dir: Direction) -> Option<(u32, u32)> {
     None
 }
 
-/// 解析配置里的设备写法：`auto`、`0,0`、`1,0`。
+/// 解析配置里的设备写法：`auto`、`0,0`、`1,0`，或者用声卡的名字 `qatom,0`。
+/// 卡号每次开机可能不一样（USB 声卡和板载声卡谁先出来不一定，2026-10-26 板子上两次开机就换了），名字不变。
+/// 名字对应的声卡还没出来就返回 None，调用的地方会过一会儿再试。
 pub fn parse_spec(spec: &str, dir: Direction) -> Option<(u32, u32)> {
     if spec == "auto" || spec.is_empty() {
         return find(dir);
     }
     let (c, d) = spec.split_once(',')?;
-    Some((c.trim().parse().ok()?, d.trim().parse().ok()?))
+    let card = match c.trim().parse() {
+        Ok(n) => n,
+        Err(_) => card_by_name(&std::fs::read_to_string("/proc/asound/cards").ok()?, c.trim())?,
+    };
+    Some((card, d.trim().parse().ok()?))
+}
+
+/// 在 /proc/asound/cards 的内容里按名字找卡号。行形如 ` 1 [qatom          ]: USB-Audio - qatom`。
+fn card_by_name(cards: &str, name: &str) -> Option<u32> {
+    cards.lines().find_map(|l| {
+        let (num, rest) = l.trim_start().split_once(' ')?;
+        let id = rest.trim_start().strip_prefix('[')?.split(']').next()?.trim();
+        (id == name).then(|| num.parse().ok()).flatten()
+    })
 }
 
 pub fn exists() -> bool {
@@ -586,6 +601,15 @@ pub fn parse_mixer(s: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod mixer_tests {
     use super::*;
+
+    #[test]
+    fn card_names_are_looked_up_in_proc_cards() {
+        let cards = " 0 [ArduinoImolaHPH]: qcm2290 - Arduino-Imola-HPH-LOUT\n                      Arduino-Imola-1.0\n 1 [qatom          ]: USB-Audio - qatom\n                      Qing qatom at usb-xhci-hcd.1.auto-1.4, full speed\n";
+        assert_eq!(super::card_by_name(cards, "qatom"), Some(1));
+        assert_eq!(super::card_by_name(cards, "ArduinoImolaHPH"), Some(0));
+        assert_eq!(super::card_by_name(cards, "qa"), None);
+        assert_eq!(super::parse_spec("2,1", super::Direction::Playback), Some((2, 1)));
+    }
 
     #[test]
     fn mixer_lines() {

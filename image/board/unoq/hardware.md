@@ -65,7 +65,7 @@
 |---|---|
 | 有线网卡 AX88179 / RTL8152 / CDC‑ECM | 驱动编了，没上板验 |
 | USB 声卡（麦克风 + 喇叭口） | 音频进程 qaudio 认 ALSA 第一块声卡。Media Carrier 的 3.5 mm 能用的话就不要它 |
-| M5 Atom（AtomS3R‑CAM + Atomic Voice Base），固件 qatom | 一个 USB 设备里有标准摄像头（UVC，MJPEG 640×480）和标准声卡（UAC2，麦克风、喇叭各 1 路，48 kHz）。Mac 上验过；板子上还没插，要先把 USB 口换成主机模式。见下面「2026-10-23」 |
+| M5 Atom（AtomS3R‑CAM + Atomic Voice Base），固件 qatom | 一个 USB 设备里有标准摄像头（UVC，MJPEG 640×480）和标准声卡（UAC2，麦克风、喇叭各 1 路，48 kHz）。Mac 上验过；10-26 主机模式下板子认到了摄像头和声卡，还没真的录、放、拍。见下面「2026-10-23」「2026-10-26」 |
 | U 盘 `/dev/sda` | 放 qing-data.squashfs（字体）也行 |
 
 ## 2026-10-20 上板记录
@@ -183,9 +183,22 @@
 - 定了走 USB：ESP32‑S3 刷 `firmware/qatom`，变成一个标准 USB 设备，里面是一个摄像头加一块声卡。板子内核的 `USB_VIDEO_CLASS`、`SND_USB_AUDIO` 都编了，不用加驱动。
   录音可以不走耳麦口（见上面「2026-10-21 麦克风」）。
 - Mac 上验过：Photo Booth 有画面，声音设置里麦克风有音量，喇叭响。
-- 还没做：插到板子上。UNO Q 只有一个 USB‑C，现在当 USB 串口（控制台、`/sh`）。要接扩展坞就得用主机模式的设备树（`-host.dtb`），
-  那时串口没了，日志走 `scripts/board-log.sh`。主机模式还没上板验过。
+- 10-26 插到板子上了，见下面「2026-10-26 扩展坞和主机模式」。
 - Atom 刷了 qatom 以后，再刷要先按住复位键 2 秒进下载模式，刷完拔插。出厂固件的备份在 dragon 的 Mac 上：`~/m5-backup/`。
+
+## 2026-10-26 扩展坞和主机模式
+
+- **板子不接电脑开不了机**（修了）：扩展坞、只插充电器，屏都黑，不上网；接 Mac 就好。蓝灯（qinit 起来了）亮着。
+  控制台在 USB 串口上（`console=ttyGS0`），没电脑连着时内核的 `gs_write_room` 回 0，qinit 的 `say()` 阻塞着写，第一句就卡死。
+  改成不阻塞以后，只插充电器能开机（a 槽，10-26 验过）。LESSONS.md 记了一条。
+- **`-screen.dtb` 切不成主机**：USB 靠 Type‑C 芯片 ANX7625 定角色，它在 7.2 上起不来（`fail to parse DT : -19`），口一直是设备。
+  新加 `-screen-host.dtb`：屏加上 USB 硬写成主机。
+- **主机模式上板验过**（只试一次的启动项 `qing-h+1.conf`，带 `qing.trial`，下次开机回 `qing-a`）：
+  扩展坞（PD 充电器插在扩展坞上）供电正常；xhci 起来，扩展坞的集线器认到；扩展坞的网口认成 eth0（`cdc_ncm`）；
+  Atom 认成摄像头（`Found UVC 1.50 device qatom`）和声卡 1（`USB-Audio - qatom`，`pcmC1D0p`、`pcmC1D0c`，qinit 交给了音频进程）。
+  Atom 上电先以 ESP32‑S3 自带的 USB 串口出现，固件起来后换成摄像头加声卡，所以开机后断一次再连，是正常的。
+- 还没验：真的录一段、放一段、拍一张。音频进程现在用的还是板载声卡（`alsa = "0,1"`），擎里也没有拍照的程序。
+- 主机模式下没有 USB 串口，开发者模式的 shell 进不去。改启动项要先回到 `qing-a`（接 Mac），或者回出厂系统。
 
 ## 接实体键（2026-10-22 准备好，10-23 做到第 5 步）
 

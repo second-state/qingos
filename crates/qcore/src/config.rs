@@ -78,6 +78,8 @@ pub struct AppSection {
     pub args: Vec<String>,
     pub memory_mb: u64,
     pub network: bool,
+    /// 要知道设备的所在地（docs/adr/0016）。不写就拿不到。
+    pub location: bool,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
     /// 主动推卡的上限（每小时）。
@@ -95,6 +97,7 @@ impl Default for AppSection {
             args: vec![],
             memory_mb: default_memory_mb(),
             network: false,
+            location: false,
             events: vec![],
             pushes_per_hour: 6,
         }
@@ -156,6 +159,7 @@ impl AppManifest {
             args: a.args.clone(),
             memory_mb: a.memory_mb,
             network: a.network,
+            location: a.location,
             uid: None,
             env: Default::default(),
             events: a.events.clone(),
@@ -333,6 +337,9 @@ pub struct CapProcess {
     /// 要不要网络。不要的进程根本看不到网卡。
     #[serde(default)]
     pub network: bool,
+    /// 要知道所在地（清单的 location）。只给 wasm app。
+    #[serde(default)]
+    pub location: bool,
     /// Linux 用户 id。不写就按顺序从 1001 起分。
     pub uid: Option<u32>,
     /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。
@@ -366,6 +373,11 @@ pub struct Device {
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
     /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。
     pub timezone: String,
+    /// 所在地的默认值（docs/adr/0016）：设置里没有才用它。开发机和 QEMU 写在这里，不用联网。
+    /// `place = { name = "北京", lat = 39.9, lon = 116.4 }`
+    pub place: Option<crate::Place>,
+    /// 地名换经纬度的接口（Open-Meteo 的格式）。只在人搜所在地时调。
+    pub geocode_url: String,
 }
 
 impl Device {
@@ -400,6 +412,8 @@ impl Default for Device {
             name: "qing".into(),
             language: "zh".into(),
             timezone: String::new(),
+            place: None,
+            geocode_url: "https://geocoding-api.open-meteo.com".into(),
         }
     }
 }

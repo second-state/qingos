@@ -5,8 +5,9 @@
 //! | `weather.get` 查天气 | 远端可逆 | Open-Meteo，不要 key |
 //! | `message.send` 发消息 | 不可逆 | 一个 webhook：ntfy.sh 的话题、Bark、企业微信机器人……任何收 POST 的地址 |
 //!
+//! 没说城市时查设备的所在地（`host::location`，清单里 `location = true`，docs/adr/0016）。
+//!
 //! 设置项（清单里声明、控制台里填，或者配置里的 `env`；app 用 `host::setting` 拿）：
-//!   QING_HOME_CITY     没说城市时查哪里
 //!   QING_WEATHER_URL   天气接口的根，默认 https://api.open-meteo.com（测试时指到假服务器）
 //!   QING_GEOCODE_URL   地名接口的根，默认 https://geocoding-api.open-meteo.com
 //!   QING_MESSAGE_URL   消息发到哪：Bark 是 https://api.day.app/<你的 key>，ntfy 是 https://ntfy.sh/<话题>，
@@ -43,7 +44,6 @@ impl Capability for Weather {
             intents: vec![Intent::new("{city:word} 天气"), Intent::new("天气")],
             // 两个接口地址一般不用改。也要声明：没声明的设置项 app 读不到（测试时指到假服务器靠它们）。
             settings: vec![
-                SettingSpec::text("QING_HOME_CITY", "家在哪个城市", "没说城市时查这里"),
                 SettingSpec::text("QING_WEATHER_URL", "天气接口", "一般不用改，默认 https://api.open-meteo.com"),
                 SettingSpec::text("QING_GEOCODE_URL", "地名接口", "一般不用改，默认 https://geocoding-api.open-meteo.com"),
             ],
@@ -52,13 +52,14 @@ impl Capability for Weather {
     }
 
     fn call(&self, args: Value) -> Result<Outcome> {
-        let city = args["city"]
-            .as_str()
-            .map(strip_time_words)
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| env_or("QING_HOME_CITY", "北京"));
-
-        let (name, cur_t, cur_code, today, tomorrow) = look_up(&city)?;
+        let city = args["city"].as_str().map(strip_time_words).filter(|s| !s.is_empty());
+        // 说了城市查地名；没说用所在地的经纬度，不再查地名。
+        let place = match city {
+            Some(c) => geocode(&c)?,
+            None => host::location().ok_or_else(|| anyhow!("还没设家在哪（设置 → 系统），也没说哪个城市"))?,
+        };
+        let (cur_t, cur_code, today, tomorrow) = forecast(place.lat, place.lon)?;
+        let name = place.name;
 
         // 念出来的话：数字用汉字，温度取整。
         let mut spoken = format!("{name}现在{}，{}度", wmo_zh(cur_code), temp_zh(cur_t));
@@ -129,10 +130,8 @@ impl Capability for Weather {
     }
 }
 
-/// 查一个城市：名字、现在的温度和天气码、今天、明天。能力和 tick 都用它。
-#[allow(clippy::type_complexity)]
-fn look_up(city: &str) -> Result<(String, f64, u64, Option<DayWx>, Option<DayWx>)> {
-        // 1. 地名 → 经纬度
+/// 地名 → 经纬度。人说了别的城市时用。
+fn geocode(city: &str) -> Result<Place> {
         let geo_url = format!(
             "{}/v1/search?name={}&count=1&language=zh&format=json",
             env_or("QING_GEOCODE_URL", "https://geocoding-api.open-meteo.com")
@@ -151,8 +150,11 @@ fn look_up(city: &str) -> Result<(String, f64, u64, Option<DayWx>, Option<DayWx>
             .as_f64()
             .ok_or_else(|| anyhow!("地名接口没给坐标"))?;
         let name = place["name"].as_str().unwrap_or(city).to_string();
+        Ok(Place { name, region: String::new(), country: String::new(), lat, lon })
+}
 
-        // 2. 天气
+/// 一个经纬度的天气：现在的温度和天气码、今天、明天。能力和 tick 都用它。
+fn forecast(lat: f64, lon: f64) -> Result<(f64, u64, Option<DayWx>, Option<DayWx>)> {
         let wx_url = format!(
             "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m\
              &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max\
@@ -177,10 +179,12 @@ fn look_up(city: &str) -> Result<(String, f64, u64, Option<DayWx>, Option<DayWx>
             day(1, "weather_code"),
             day(1, "precipitation_probability_max"),
         );
-    Ok((name, cur_t, cur_code, today, tomorrow))
+    Ok((cur_t, cur_code, today, tomorrow))
 }
 
 static WX_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 上次钉卡用的所在地。
+static WX_PLACE: std::sync::Mutex<Option<Place>> = std::sync::Mutex::new(None);
 
 /// 订阅了 tick：刚起来和每三十分钟查一次家里的天气，钉一张「now」卡。版面的槽可以写 `weather:now`。
 pub fn weather_event(ev: &Value) {
@@ -188,12 +192,22 @@ pub fn weather_event(ev: &Value) {
         return;
     }
     let n = WX_TICKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    if !n.is_multiple_of(30) {
+    // 所在地换了马上重查，不等三十分钟。
+    let place = host::location();
+    let moved = *WX_PLACE.lock().unwrap() != place;
+    if !n.is_multiple_of(30) && !moved {
         return;
     }
-    let city = env_or("QING_HOME_CITY", "北京");
-    match look_up(&city) {
-        Ok((name, cur_t, cur_code, today, _)) => {
+    *WX_PLACE.lock().unwrap() = place.clone();
+    let Some(place) = place else {
+        if n == 0 {
+            host::log("还没设家在哪，天气卡先不钉");
+        }
+        return;
+    };
+    let name = place.name;
+    match forecast(place.lat, place.lon) {
+        Ok((cur_t, cur_code, today, _)) => {
             let mut pairs = vec![(format!("{}°", cur_t.round() as i64), wmo_zh(cur_code).to_string())];
             if let Some(t) = &today {
                 pairs.push(("今天".into(), format!("{} {}–{}°", wmo_zh(t.code), t.min.round() as i64, t.max.round() as i64)));
@@ -428,5 +442,29 @@ mod tests {
     #[test]
     fn encodes_chinese() {
         assert_eq!(urlencode("北京"), "%E5%8C%97%E4%BA%AC");
+    }
+
+    /// 没说城市：用所在地的经纬度直接查天气，不查地名。没设所在地就说清楚（docs/adr/0016）。
+    #[test]
+    fn home_weather_uses_the_place() {
+        use std::sync::{Arc, Mutex};
+        host::test::reset();
+        let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let a = asked.clone();
+        host::test::set_http(move |req| {
+            let url = req["url"].as_str().unwrap_or("").to_string();
+            a.lock().unwrap().push(url);
+            let body = json!({ "current": { "temperature_2m": 21.6, "weather_code": 3 }, "daily": {} });
+            Ok(host::Response { status: 200, body: body.to_string().into_bytes() })
+        });
+        let e = Weather.call(json!({})).err().expect("没设所在地该说");
+        assert!(format!("{e}").contains("家在哪"), "{e}");
+        host::test::set_place(Some(Place { name: "杭州".into(), region: "浙江".into(), country: "中国".into(), lat: 30.29, lon: 120.16 }));
+        let out = Weather.call(json!({})).unwrap();
+        assert_eq!(out.result["city"], "杭州");
+        let asked = asked.lock().unwrap();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(asked[0].contains("latitude=30.29&longitude=120.16"), "{}", asked[0]);
+        host::test::reset();
     }
 }

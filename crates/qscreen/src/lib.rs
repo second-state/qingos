@@ -157,6 +157,41 @@ pub struct Ready {
     pub agents: Vec<qcore::config::AgentCfg>,
     /// 设置「Wi‑Fi」要做的事（扫、连）。运行时去做，做完用 [`WifiHandle`] 把结果写回屏上。
     pub wifi: Arc<dyn Fn(WifiReq) + Send + Sync>,
+    /// 设置「家在哪」要做的事（搜、存）。运行时去做，做完用 [`PlaceHandle`] 写回屏上。
+    pub place: Arc<dyn Fn(PlaceReq) + Send + Sync>,
+}
+
+/// 屏上要运行时做的「家在哪」的事（docs/adr/0016）。
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaceReq {
+    /// 搜一个地名：只把这几个字发给地名接口。
+    Search(String),
+    /// 人点了这一个：存下。
+    Pick(qcore::Place),
+}
+
+/// 设置「家在哪」那页看到的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlaceView {
+    /// 现在设的：杭州 · 浙江 · 中国。
+    pub current: Option<String>,
+    /// 运行时说了还没设：家上挂横条。默认不挂（开机还没读完时不闪）。
+    pub unset: bool,
+    pub found: Vec<qcore::Place>,
+    pub busy: Option<String>,
+    pub note: String,
+}
+
+/// 运行时用它把「家在哪」的结果写回屏上。
+#[derive(Clone)]
+pub struct PlaceHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl PlaceHandle {
+    pub fn update(&self, f: impl FnOnce(&mut PlaceView)) {
+        f(&mut self.view.lock().unwrap().place);
+    }
 }
 
 /// 屏上要运行时做的 Wi‑Fi 的事。
@@ -231,6 +266,7 @@ impl Default for Ready {
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
+            place: Arc::new(|_| {}),
         }
     }
 }
@@ -338,6 +374,10 @@ pub(crate) struct View {
     pub wifi: WifiView,
     /// 扫、连 Wi‑Fi：交给运行时。
     pub wifi_req: Arc<dyn Fn(WifiReq) + Send + Sync>,
+    /// 设置「家在哪」那页的样子。
+    pub place: PlaceView,
+    /// 搜地名、存所在地：交给运行时。
+    pub place_req: Arc<dyn Fn(PlaceReq) + Send + Sync>,
 }
 
 impl Default for View {
@@ -400,6 +440,8 @@ impl Default for View {
             entry: None,
             wifi: WifiView::default(),
             wifi_req: Arc::new(|_| {}),
+            place: PlaceView::default(),
+            place_req: Arc::new(|_| {}),
         }
     }
 }
@@ -447,6 +489,7 @@ impl Face {
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;
+        v.place_req = r.place;
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
         }
@@ -459,6 +502,11 @@ impl Face {
     /// 给运行时写回 Wi‑Fi 结果用。
     pub fn wifi_handle(&self) -> WifiHandle {
         WifiHandle { view: self.view.clone() }
+    }
+
+    /// 给运行时写回「家在哪」用。
+    pub fn place_handle(&self) -> PlaceHandle {
+        PlaceHandle { view: self.view.clone() }
     }
 
     pub fn no_model(&self, on: bool) {
@@ -673,6 +721,14 @@ impl Face {
                             let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
                             let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
                             v.night = quiet.is_quiet(chrono::Local::now().time()) && !needs_you && !talking && v.touched.elapsed() > Duration::from_secs(30) && v.sys == Sys::None;
+                        }
+                        // 所在地可能是控制台设的：跟着系统的那份（docs/adr/0016）。
+                        if let Some(label) = qcore::place::current().map(|p| p.label()) {
+                            let mut g = view.lock().unwrap();
+                            if g.place.current.as_deref() != Some(label.as_str()) {
+                                g.place.current = Some(label);
+                                g.place.unset = false;
+                            }
                         }
                         let v = view.lock().unwrap().clone();
                         let clock = chrono_clock();
@@ -998,6 +1054,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.expanded == b.expanded
         && a.entry == b.entry
         && a.wifi == b.wifi
+        && a.place == b.place
         && a.factory_ask == b.factory_ask
         && a.reset_ask == b.reset_ask
         && a.dev == b.dev

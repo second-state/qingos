@@ -1,7 +1,7 @@
 //! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
-use crate::{button_of, first_sentence, Form, Shown, View, WifiReq};
+use crate::{button_of, first_sentence, Form, PlaceReq, Shown, View, WifiReq};
 use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
@@ -63,6 +63,8 @@ pub enum Page {
     Screen,
     /// Wi‑Fi：连着哪个、附近有哪些，点一个输口令连。
     Wifi,
+    /// 家在哪（所在地，docs/adr/0016）：现在设的是哪，搜一个地名，点一个结果存下。
+    Place,
 }
 
 /// 屏上正在填的一张表：几格文字，一块键盘。
@@ -97,6 +99,8 @@ pub enum EntryWhat {
     Backend { name: Option<String> },
     /// 连这个 Wi‑Fi：填口令。
     Wifi { ssid: String },
+    /// 搜家在哪：填地名。
+    Place,
 }
 
 impl Entry {
@@ -145,6 +149,20 @@ impl Entry {
             what: EntryWhat::Wifi { ssid: ssid.into() },
         }
     }
+    /// 搜家在哪：一格地名。屏上的键盘只有字母，拼音搜（hangzhou）。
+    pub fn place() -> Entry {
+        Entry {
+            crumb: "设置 · 家在哪".into(),
+            title: "搜地名（拼音）".into(),
+            fields: vec![Self::field("地名", "", false)],
+            cur: 0,
+            shift: false,
+            symbols: false,
+            reveal: false,
+            kind: String::new(),
+            what: EntryWhat::Place,
+        }
+    }
     fn value(&self, name: &str) -> String {
         self.fields.iter().find(|f| f.name == name).map(|f| f.value.trim().to_string()).unwrap_or_default()
     }
@@ -189,6 +207,12 @@ pub enum Act {
     WifiOpen,
     /// 家上「模型用不了」的横条：直接去设置的模型页。
     ModelOpen,
+    /// 家上「还没设家在哪」的横条：直接去家在哪那页。
+    PlaceOpen,
+    /// 家在哪那页的「搜」：开表填地名。
+    PlaceSearch,
+    /// 点了搜出来的第几个：存下。
+    PlacePick(usize),
     /// 设置里选版面：None 是通用家；有就是哪个 app 的哪个版面。
     Layout(Option<qcore::layout::LayoutRef>),
     /// 设置里选屏转几度用。存进设置，重启生效。
@@ -244,6 +268,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::ModelOpen => {
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Model), bus, store);
+        }
+        Act::PlaceOpen => {
+            v.tab = Tab::Settings;
+            act(v, Act::Page(Page::Place), bus, store);
+        }
+        Act::PlaceSearch => {
+            v.entry = Some(Entry::place());
+            v.note.clear();
+        }
+        Act::PlacePick(i) => {
+            if let Some(p) = v.place.found.get(i).cloned() {
+                v.place.busy = Some(format!("在存 {}…", p.label()));
+                (v.place_req)(PlaceReq::Pick(p));
+            }
         }
         Act::WifiScan => {
             if v.wifi.busy.is_none() {
@@ -455,6 +493,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             let Some(e) = v.entry.clone() else { return };
             let name = match &e.what {
                 EntryWhat::Backend { name } => name,
+                EntryWhat::Place => {
+                    let q = e.value("地名");
+                    if q.is_empty() {
+                        v.note = "输个地名，拼音就行：hangzhou。".into();
+                        return;
+                    }
+                    v.entry = None;
+                    v.note.clear();
+                    v.place.busy = Some(format!("在搜 {q}…"));
+                    v.place.found.clear();
+                    v.place.note.clear();
+                    (v.place_req)(PlaceReq::Search(q));
+                    return;
+                }
                 EntryWhat::Wifi { ssid } => {
                     // 口令原样用：前后的空格也算。
                     let psk = e.fields.first().map(|f| f.value.clone()).unwrap_or_default();
@@ -1100,6 +1152,14 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             content.push(El::Space(0.0, 18.0));
         }
     }
+    if v.place.unset {
+        if full {
+            hints.push("还没设家在哪".into());
+        } else {
+            content.push(banner(accent(), "还没设家在哪", "点这里设。要用它的 app 才拿得到。").id(b.id(Act::PlaceOpen)));
+            content.push(El::Space(0.0, 18.0));
+        }
+    }
     if v.near_until.is_some() && !full {
         content.push(banner(green(), "有人走近", "按 A 说话。"));
         content.push(El::Space(0.0, 18.0));
@@ -1211,6 +1271,9 @@ fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     }
     if v.no_model {
         notes.push("模型用不了".into());
+    }
+    if v.place.unset {
+        notes.push("还没设家在哪".into());
     }
     if v.dev {
         notes.push("开发者模式".into());
@@ -2092,6 +2155,7 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
                 None => "没连 Wi‑Fi".into(),
             }),
         ),
+        nav_row(b.id(Act::Page(Page::Place)), Glyph::Home, "家在哪", Some(v.place.current.clone().unwrap_or_else(|| "还没设".into()))),
         nav_row(
             b.id(Act::Page(Page::Model)),
             Glyph::Cloud,
@@ -2119,7 +2183,7 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
     ];
     let content = if landscape {
         let mut left = rows;
-        let right = left.split_off(4);
+        let right = left.split_off(5);
         vec![El::row(vec![El::col(left).w(Len::Fill(1.0)), El::Space(40.0, 0.0), El::col(right).w(Len::Fill(1.0))]).cross(Cross::Start)]
     } else {
         rows
@@ -2135,6 +2199,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         Page::Index | Page::Apps => ("app", vec![]),
         Page::Screen => ("屏幕", screen_rows(v, b, d)),
         Page::Wifi => ("Wi‑Fi", wifi_rows(v, b)),
+        Page::Place => ("家在哪", place_rows(v, b)),
         Page::Model => ("模型", model_rows(b, d)),
         Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
@@ -2288,9 +2353,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
             Page::Apps => format!("装着的 · {} 个", total),
             Page::Screen => "家怎么摆".to_string(),
             Page::Wifi => format!("附近 · {} 个", v.wifi.nearby.len()),
+            Page::Place => "所在地".to_string(),
             _ => String::new(),
         };
-        let right = (v.page == Page::Wifi).then(|| button_s(b.id(Act::WifiScan), "再扫"));
+        let right = match v.page {
+            Page::Wifi => Some(button_s(b.id(Act::WifiScan), "再扫")),
+            Page::Place if v.place.busy.is_none() => Some(button_s(b.id(Act::PlaceSearch), "搜")),
+            _ => None,
+        };
         vec![section(&label, right, shown)]
     };
     let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
@@ -2377,6 +2447,27 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     }
     if rows.is_empty() {
         rows.push(plain_row("附近没有扫到网络。点「再扫」。"));
+    }
+    rows
+}
+
+/// 设置「家在哪」：现在是哪，搜出来的几个。点一个存下。
+fn place_rows(v: &View, b: &mut B) -> Vec<El> {
+    let p = &v.place;
+    let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2).lines(1));
+    let mut rows = Vec::new();
+    if let Some(busy) = &p.busy {
+        rows.push(plain_row(busy));
+    } else if !p.note.is_empty() {
+        rows.push(El::text(p.note.clone(), TextStyle::new(FS_BODY, accent()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
+    }
+    match &p.current {
+        Some(label) => rows.push(icon_row(Glyph::Home, title(label), Some(meta("声明了要它的 app 用它")), vec![tag("现在", green())])),
+        None => rows.push(plain_row("还没设。点「搜」，用拼音输城市名。")),
+    }
+    for (i, f) in p.found.iter().enumerate() {
+        let right = if p.busy.is_none() { vec![button_s(b.id(Act::PlacePick(i)), "就是这里")] } else { vec![] };
+        rows.push(icon_row(Glyph::Home, title(&f.label()), Some(meta(format!("{:.2}, {:.2}", f.lat, f.lon))), right));
     }
     rows
 }
@@ -3404,6 +3495,25 @@ mod tests {
         cases.push(("entry-wifi-shown", v.clone()));
         v.entry = None;
         v.wifi = crate::WifiView::default();
+        // 家在哪：还没设时家上的横条；搜出来三个；设好了。
+        let pl = |name: &str, region: &str, lat: f64, lon: f64| qcore::Place { name: name.into(), region: region.into(), country: "中国".into(), lat, lon };
+        let mut vh = v.clone();
+        vh.tab = Tab::Home;
+        vh.place.unset = true;
+        cases.push(("home-no-place", vh));
+        v.page = Page::Place;
+        v.place = crate::PlaceView { unset: true, found: vec![pl("杭州", "浙江", 30.29, 120.16), pl("杭州湾新区", "浙江", 30.31, 121.27), pl("杭州镇", "湖北", 30.86, 113.9)], ..Default::default() };
+        cases.push(("settings-place", v.clone()));
+        cases.push(("settings-place-portrait", v.clone()));
+        v.place = crate::PlaceView { current: Some(pl("杭州", "浙江", 30.29, 120.16).label()), note: "存好了。".into(), ..Default::default() };
+        cases.push(("settings-place-set", v.clone()));
+        v.entry = Some(Entry::place());
+        if let Some(e) = v.entry.as_mut() {
+            e.fields[0].value = "hangzhou".into();
+        }
+        cases.push(("entry-place", v.clone()));
+        v.entry = None;
+        v.place = crate::PlaceView::default();
         // 开发者模式开着：右上角标着；系统页上问要不要关。
         v.page = Page::System;
         v.dev = true;
@@ -3500,6 +3610,44 @@ mod tests {
         act(&mut v, Act::Dev(true), &bus, None);
         act(&mut v, Act::Dev(true), &bus, None);
         assert_eq!(*got.lock().unwrap(), vec![true, false]);
+    }
+
+    /// 还没设家在哪：家上有横条，点了去那页；搜、点一个、存好了横条就没了（docs/adr/0016）。
+    #[test]
+    fn place_banner_search_and_pick() {
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<PlaceReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        let g = got.clone();
+        v.place_req = Arc::new(move |r| g.lock().unwrap().push(r));
+        v.sys = Sys::None;
+        let bus = Bus::new();
+        let banner_on = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).actions.iter().any(|(_, a)| matches!(a, Act::PlaceOpen));
+        assert!(!banner_on(&v), "开机还没读完不挂");
+        v.place.unset = true;
+        assert!(banner_on(&v));
+        act(&mut v, Act::PlaceOpen, &bus, None);
+        assert_eq!((v.tab, v.page), (Tab::Settings, Page::Place));
+        // 空着点完成：不搜，说为什么。
+        act(&mut v, Act::PlaceSearch, &bus, None);
+        act(&mut v, Act::EntryDone, &bus, None);
+        assert!(got.lock().unwrap().is_empty() && v.note.contains("拼音"), "{}", v.note);
+        for c in "hangzhou".chars() {
+            act(&mut v, Act::Type(Key::Char(c)), &bus, None);
+        }
+        act(&mut v, Act::Type(Key::Done), &bus, None);
+        assert_eq!(*got.lock().unwrap(), vec![PlaceReq::Search("hangzhou".into())]);
+        assert!(v.entry.is_none() && v.place.busy.is_some());
+        // 运行时写回两个结果；点第二个就存第二个。
+        let hz = |name: &str| qcore::Place { name: name.into(), region: "浙江".into(), country: "中国".into(), lat: 30.29, lon: 120.16 };
+        v.place.busy = None;
+        v.place.found = vec![hz("杭州"), hz("余杭")];
+        act(&mut v, Act::PlacePick(1), &bus, None);
+        assert_eq!(got.lock().unwrap().last(), Some(&PlaceReq::Pick(hz("余杭"))));
+        v.place.current = Some(hz("余杭").label());
+        v.place.unset = false;
+        v.tab = Tab::Home;
+        assert!(!banner_on(&v));
     }
 
     #[test]

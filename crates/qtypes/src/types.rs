@@ -280,3 +280,30 @@ impl ToolSpec {
         })
     }
 }
+
+/// 所在地：设备放在哪（docs/adr/0016）。设备设置里存一份，声明了 `location` 的 app 用 `host::location()` 拿。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// 地名：杭州。
+    pub name: String,
+    /// 省（或州）：浙江。
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub region: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub country: String,
+    pub lat: f64,
+    pub lon: f64,
+}
+
+impl Place {
+    /// 给人看的一行：杭州 · 浙江 · 中国。省和地名一样（北京）就不重复。
+    pub fn label(&self) -> String {
+        let mut parts = vec![self.name.as_str()];
+        for p in [self.region.as_str(), self.country.as_str()] {
+            if !p.is_empty() && !parts.contains(&p) {
+                parts.push(p);
+            }
+        }
+        parts.join(" · ")
+    }
+}

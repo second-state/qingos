@@ -30,6 +30,7 @@ pub mod intent;
 pub mod layout;
 pub mod memory;
 pub mod mind;
+pub mod place;
 pub mod model;
 pub mod presence;
 pub mod runtime;
@@ -50,7 +51,7 @@ pub use model::{Message, Model, ModelReply, ModelService};
 pub use presence::Presence;
 pub use runtime::Runtime;
 pub use store::{Entry, Grant, Store};
-pub use types::{Button, Intent, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
+pub use types::{Button, Intent, Place, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
 
 /// 开发者模式的开关文件（在状态盘上）：在就开。屏上的开关和 install.sh --dev 写它，qinit 开机读它（docs/adr/0010）。
 pub const DEV_FLAG: &str = "/var/qing/dev-mode";

@@ -112,6 +112,9 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"杭州","region":"浙江","country":"中国","lat":30.29,"lon":120.16}' "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"哪","lat":300,"lon":0}' "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=1"; echo
+    # 摄像头和声卡（扩展坞上的 USB 设备，2026-10-26）：QEMU 里没有摄像头，接口照样答话；声卡写错的不收
+    curl -s -H "X-Qing-Code: $code" "$CON/api/camera"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"alsa":"hw:1"}' "$CON/api/audio"; echo
     # 触摸：问"允许吗"的时候点屏上的 A 键（QMP 往 virtio-tablet 发一下），算人在场
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"顺便看看我的航空里程"}' "$CON/api/say"; echo
     sleep 3
@@ -253,6 +256,8 @@ expect_con '"summary":"灯 → 50%"'
 expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
+if [ -n "$DEV" ]; then expect_con '没有摄像头'; else expect_con '要开发者模式'; fi
+expect_con '要写 card,dev'
 expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set":true,"value":"小明的手机"'
 # 板子的配置不写所在地：第一次开机是没设的；QEMU 的配置给了北京
 if [ "${ARCH:-}" = arm64 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi

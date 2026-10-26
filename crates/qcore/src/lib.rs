@@ -66,6 +66,14 @@ pub fn process_apps_allowed() -> bool {
     std::env::var_os("QING_BOOT").is_none() || dev_mode()
 }
 
+/// 时钟可信吗：早于 2025 年的时间不会是真的（擎 2026 年才有）。板子的 RTC 写不进，断电后从 1970 年走起，
+/// 联网对时以后才准。没对准以前不发走表：按钟点做事的 app 会把 1970-01-01 08:00 当成早上八点
+/// （2026-10-26 板子上开机就响了八点的提醒）。看年份不看「对过时没有」：开发机不对时，时钟本来就准。
+pub fn clock_ok(now: chrono::DateTime<chrono::Local>) -> bool {
+    use chrono::Datelike;
+    now.year() >= 2025
+}
+
 /// 恢复出厂的标记（在状态盘上）：写了它再重启，qinit 开机时清状态盘。
 pub const RESET_FLAG: &str = "/var/qing/reset-requested";
 
@@ -107,6 +115,14 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clock_before_sync_is_not_trusted() {
+        use chrono::TimeZone;
+        let at = |y, mo, d, h| chrono::Local.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap();
+        assert!(!super::clock_ok(at(1970, 1, 1, 8)), "板子断电后从 1970 年走起");
+        assert!(super::clock_ok(at(2026, 10, 26, 8)));
+    }
+
     #[test]
     fn write_atomic_replaces_whole_file() {
         use std::os::unix::fs::PermissionsExt;

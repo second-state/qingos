@@ -148,15 +148,24 @@ impl Mind {
         // 人刚点过哪个 app 的动作：它几秒内推的卡是回应，不攒。
         let mut last_action: Option<(String, std::time::Instant)> = None;
         self.presence.ring(RingState::Idle);
-        // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
+        // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。时钟没对准（开机还没联网对时）不发，对准了接着发。
         {
             let bus = self.bus.clone();
             tokio::spawn(async move {
+                let mut said = false;
                 loop {
                     let now = chrono::Local::now();
                     let wait = 60 - now.timestamp() % 60;
                     tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
-                    bus.emit(Event::Tick(chrono::Local::now().to_rfc3339()));
+                    let now = chrono::Local::now();
+                    if !crate::clock_ok(now) {
+                        if !said {
+                            eprintln!("[mind] 时钟还没对准（{}），对时以前不发走表", now.format("%Y-%m-%d %H:%M"));
+                            said = true;
+                        }
+                        continue;
+                    }
+                    bus.emit(Event::Tick(now.to_rfc3339()));
                 }
             });
         }

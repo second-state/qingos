@@ -50,6 +50,8 @@ EXTRA+=(-vga none -device "virtio-gpu-pci,xres=${RES%x*},yres=${RES#*x}" -monito
 # 触摸：virtio-tablet 是绝对坐标的指针，用户态当触摸屏读（evdev）。监视器里 mouse_move/mouse_button 能模拟点一下。
 # 看门狗：qinit 停喂 30 秒就重启虚拟机（和板子上的硬件看门狗一样）。
 EXTRA+=(-device i6300esb -action watchdog=reset)
+# 开机时钟从哪起：QING_RTC=1970-01-01T00:00:00 模拟板子断电后（RTC 写不进，从 1970 年走起），验对时以前不发走表。
+[ -n "${QING_RTC:-}" ] && EXTRA+=(-rtc "base=$QING_RTC")
 EXTRA+=(-device virtio-tablet-pci -qmp "unix:${QING_QMP:-$OUT/qmp.sock},server=on,wait=off")
 # MCU 那条线：宿主机上是 unix socket，用 qmcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")

@@ -129,7 +129,9 @@ esp_err_t voice_init(void)
         return ESP_FAIL;
     }
     esp_codec_dev_set_out_vol(s_codec, 70);
-    esp_codec_dev_set_in_gain(s_codec, 30.0);
+    // 麦克风增益开到 ES8311 的最大 42 dB。30 dB 时在板子上离 Atom 一臂说话，最响的一帧只有满刻度的 0.02 到 0.03，
+    // 刚碰到断句的门限（2026-10-26 量的）。在模拟这一段放大，比主机那头用软件放大少带底噪。
+    esp_codec_dev_set_in_gain(s_codec, 42.0);
     ESP_LOGI(TAG, "ES8311 %d Hz", DEFAULT_SAMPLE_RATE);
     return ESP_OK;
 }

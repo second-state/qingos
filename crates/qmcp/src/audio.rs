@@ -181,7 +181,7 @@ impl AudioProcess {
                         }
                         Ok(Event::Wake(src)) if src == "按键" || src == "屏" => json!({ "cmd": "wake" }),
                         Ok(Event::Done) => json!({ "cmd": "done" }),
-                        Ok(Event::Answered) => json!({ "cmd": "follow" }),
+                        Ok(Event::Answered { asks }) => json!({ "cmd": "follow", "open": asks }),
                         Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),

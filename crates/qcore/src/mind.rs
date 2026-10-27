@@ -324,8 +324,17 @@ impl Mind {
         rec.line(json!({ "type": "input", "text": t }));
         let mut ask = ops::Ask { text: t.to_string(), agent: None, me: self.me.clone() };
         for op in ops::OPS {
+            let t0 = std::time::Instant::now();
             if let ops::Next::Done = ops::run(*op, self, &mut ask, rx, &mut rec).await {
                 rec.line(json!({ "type": "end", "by": op.name() }));
+                // 没问模型也是人问的一轮：发 Round，嘴那头念完就结束这次听（不然音频进程要干等一分钟）。
+                self.bus.emit(Event::Round(crate::bus::Round {
+                    who: self.cfg.device.name.clone(),
+                    heard: t.chars().take(60).collect(),
+                    outcome: format!("本地做完（{}）", op.name()),
+                    took_ms: t0.elapsed().as_millis() as u64,
+                    ..Default::default()
+                }));
                 return;
             }
         }

@@ -13,7 +13,7 @@
 //!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
 //!   {"cmd":"wake"}                           人按了说话键：在放的停掉，叮一声，开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
-//!   {"cmd":"follow"}                         回答都交过来了：前面的放完就开追问窗口
+//!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"hush"}                           闭嘴
@@ -30,7 +30,7 @@ use qaudio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -106,8 +106,8 @@ enum Speaker {
         /// 编号比它小的不放了（闭嘴）。只停闭嘴以前发的：闭嘴之后紧跟着的叮不受影响。
         cut: Arc<AtomicU64>,
         busy: Arc<AtomicBool>,
-        /// 排在 follow 前面的都放完了。
-        followed: Arc<AtomicBool>,
+        /// 排在 follow 前面的都放完了：0 还没有，1 结束这次听，2 开追问窗口。
+        followed: Arc<AtomicU8>,
         /// 放的时候每个样本乘它（f32 的位）。
         gain: Arc<AtomicU32>,
     },
@@ -118,6 +118,13 @@ impl Speaker {
     fn send(&self, samples: Vec<f32>) {
         if let Speaker::Alsa { tx, sent, .. } = self {
             let _ = tx.send((samples, SAMPLE_RATE, sent.fetch_add(1, Ordering::Relaxed)));
+        }
+    }
+
+    /// 排一个记号：前面的放完了就告诉耳朵回答念完了。记号是空的声音，`open` 放在采样率那一格。
+    fn mark(&self, open: bool) {
+        if let Speaker::Alsa { tx, sent, .. } = self {
+            let _ = tx.send((Vec::new(), open as u32, sent.fetch_add(1, Ordering::Relaxed)));
         }
     }
 
@@ -242,10 +249,17 @@ fn main() -> Result<()> {
                     }
                 }
                 // 在放的后面排一个空的当记号，放到它就是回答念完了。没有音箱就是现在。
-                Some("follow") => match &speaker {
-                    Speaker::Alsa { .. } => speaker.send(Vec::new()),
-                    Speaker::None => ear.follow(),
-                },
+                Some("follow") => {
+                    let open = cmd["open"].as_bool().unwrap_or(false);
+                    match &speaker {
+                        Speaker::Alsa { .. } => speaker.mark(open),
+                        Speaker::None => {
+                            for ev in ear.follow(open) {
+                                emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                            }
+                        }
+                    }
+                }
                 Some("volume") => {
                     if let (Some(level), Speaker::Alsa { busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
                         gain.store(gain_of(level as u32).to_bits(), Ordering::Relaxed);
@@ -264,8 +278,13 @@ fn main() -> Result<()> {
         let speaking =
             matches!(&speaker, Speaker::Alsa { busy, .. } if busy.load(Ordering::Relaxed));
         ear.set_speaking(speaking);
-        if matches!(&speaker, Speaker::Alsa { followed, .. } if followed.swap(false, Ordering::Relaxed)) {
-            ear.follow();
+        if let Speaker::Alsa { followed, .. } = &speaker {
+            let f = followed.swap(0, Ordering::Relaxed);
+            if f != 0 {
+                for ev in ear.follow(f == 2) {
+                    emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                }
+            }
         }
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
@@ -467,7 +486,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
     let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
-    let followed = Arc::new(AtomicBool::new(false));
+    let followed = Arc::new(AtomicU8::new(0));
     let gain = Arc::new(AtomicU32::new(gain.to_bits()));
     let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
     std::thread::spawn(move || {
@@ -521,7 +540,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
                 continue;
             }
             if samples.is_empty() {
-                followed2.store(true, Ordering::Relaxed);
+                followed2.store(if rate == 1 { 2 } else { 1 }, Ordering::Relaxed);
                 continue;
             }
             busy2.store(true, Ordering::Relaxed);

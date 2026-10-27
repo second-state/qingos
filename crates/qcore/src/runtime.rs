@@ -26,6 +26,8 @@ pub struct Runtime {
     user: String,
     /// 语音这张脸，和大脑一起起。
     voice: Option<(Arc<crate::voice::VoiceState>, crate::voice::VoiceCfg)>,
+    /// 开机时的喇叭音量（qing.toml 叠上设置）。
+    volume: u32,
 }
 
 impl Runtime {
@@ -68,7 +70,7 @@ impl Runtime {
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
-        let (cfg_user_name, near_cm) = (cfg.user.name.clone(), cfg.bridge.near_cm);
+        let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
         let voice = Arc::new(crate::voice::VoiceState::default());
         let mind = Mind::new(
             cfg,
@@ -91,6 +93,7 @@ impl Runtime {
             mind: Some(mind),
             user,
             voice: Some((voice, voice_cfg)),
+            volume,
         })
     }
 
@@ -99,6 +102,7 @@ impl Runtime {
         let mind = self.mind.take().expect("大脑已经在跑了");
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
+        tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
             tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone()));
             tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
@@ -140,6 +144,28 @@ async fn record_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, sto
         if let Err(e) = r {
             eprintln!("[runtime] 记 app 联网：{e:#}");
         }
+    }
+}
+
+/// 转旋钮调喇叭音量：一格 5，0..100。改了存进设置 `audio.volume`（开机叠上来），发 `Volume` 给音频进程。
+async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
+    const STEP: i32 = 5;
+    let mut rx = bus.subscribe();
+    loop {
+        let steps = match rx.recv().await {
+            Ok(Event::Knob(n)) => n,
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        let next = (level as i32 + steps * STEP).clamp(0, 100) as u32;
+        if next == level {
+            continue;
+        }
+        level = next;
+        if let Err(e) = store.set_setting("audio.volume", &level.to_string()) {
+            eprintln!("[runtime] 存不了音量：{e:#}");
+        }
+        bus.emit(Event::Volume(level));
     }
 }
 
@@ -383,6 +409,27 @@ mod tests {
         bus.emit(Event::Say(many));
         bus.emit(Event::Wake("按键".into()));
         assert!(speeches(&mut rx, Duration::from_millis(300)).await < 50);
+    }
+
+    /// 转旋钮：一格 5，到头不再变，存进设置。
+    #[tokio::test]
+    async fn knob_turns_volume_and_saves_it() {
+        let bus = Bus::new();
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        let mut rx = bus.subscribe();
+        tokio::spawn(volume(bus.clone(), store.clone(), 90));
+        tokio::task::yield_now().await;
+        for n in [1, 3, -2] {
+            bus.emit(Event::Knob(n));
+        }
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            if let Event::Volume(v) = ev {
+                seen.push(v);
+            }
+        }
+        assert_eq!(seen, [95, 100, 90], "到 100 停住，多转的不算");
+        assert_eq!(store.setting("audio.volume").unwrap().as_deref(), Some("90"));
     }
 
     /// 录音旁边有同名 .txt（假模型的识别）：认出来发 Heard，录音删掉。

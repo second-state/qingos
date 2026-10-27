@@ -685,6 +685,8 @@ pub struct AudioCfg {
     pub capture: Option<String>,
     /// 声卡开好以后设的混音器控件，`名字=值`。板载声卡开机时通路是断的，要它接上；USB 声卡不用。
     pub mixer: Vec<String>,
+    /// 喇叭音量 0..100。旋钮转了存在设置 `audio.volume` 里，开机叠上来。
+    pub volume: u32,
     pub uid: u32,
     pub memory_mb: u64,
 }
@@ -699,6 +701,7 @@ impl Default for AudioCfg {
             alsa: None,
             capture: None,
             mixer: Vec::new(),
+            volume: 100,
             uid: 1010,
             memory_mb: 64,
         }

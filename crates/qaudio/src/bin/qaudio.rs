@@ -14,6 +14,7 @@
 //!   {"cmd":"wake"}                           人按了说话键：开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"follow"}                         回答都交过来了：前面的放完就开追问窗口
+//!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
@@ -29,7 +30,7 @@ use qaudio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -41,6 +42,8 @@ struct Args {
     capture: Option<String>,
     /// 声卡开好以后要设的混音器控件：`名字=值`。
     mixer: Vec<String>,
+    /// 喇叭音量 0..100。
+    volume: u32,
     realtime: bool,
 }
 
@@ -51,6 +54,7 @@ fn parse_args() -> Args {
         alsa: None,
         capture: None,
         mixer: Vec::new(),
+        volume: 100,
         realtime: false,
     };
     let mut it = std::env::args().skip(1);
@@ -61,9 +65,10 @@ fn parse_args() -> Args {
             "--alsa" => a.alsa = it.next(),
             "--capture" => a.capture = it.next(),
             "--mixer" => a.mixer.extend(it.next()),
+            "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--wav FILE] [--out-dir DIR] [--realtime]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -99,7 +104,15 @@ enum Speaker {
         busy: Arc<AtomicBool>,
         /// 排在 follow 前面的都放完了。
         followed: Arc<AtomicBool>,
+        /// 放的时候每个样本乘它（f32 的位）。
+        gain: Arc<AtomicU32>,
     },
+}
+
+/// 音量 0..100 换成乘的倍数。按平方走：耳朵对响度是按比例听的，一格一格转下去，小声那头不至于一下就没了。
+fn gain_of(volume: u32) -> f32 {
+    let v = volume.min(100) as f32 / 100.0;
+    v * v
 }
 
 fn main() -> Result<()> {
@@ -144,7 +157,7 @@ fn main() -> Result<()> {
 
     // 音箱。
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume)),
         None => Speaker::None,
     };
 
@@ -224,6 +237,14 @@ fn main() -> Result<()> {
                     }
                     Speaker::None => ear.follow(),
                 },
+                Some("volume") => {
+                    if let (Some(level), Speaker::Alsa { tx, busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
+                        gain.store(gain_of(level as u32).to_bits(), Ordering::Relaxed);
+                        if !busy.load(Ordering::Relaxed) {
+                            let _ = tx.send((tick_tone(), SAMPLE_RATE));
+                        }
+                    }
+                }
                 Some("sleep") => ear.sleep(),
                 Some("quit") => return Ok(()),
                 _ => {}
@@ -413,7 +434,12 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
 /// 开好以后先设混音器（板子的通路），再一直灌静音，有话就放。等的时候来的话排着队。
 /// 开始听的提示音：880 Hz 一声，0.12 秒，头尾各 15 毫秒渐入渐出（不然喇叭会「啪」一下）。
 fn listen_tone() -> Vec<f32> {
-    let n = (SAMPLE_RATE as f32 * 0.12) as usize;
+    tone(0.12)
+}
+
+/// 880 Hz 的一声，`secs` 秒，两头淡入淡出（不咔一下）。
+fn tone(secs: f32) -> Vec<f32> {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
     let fade = (SAMPLE_RATE as f32 * 0.015) as usize;
     (0..n)
         .map(|i| {
@@ -423,12 +449,18 @@ fn listen_tone() -> Vec<f32> {
         .collect()
 }
 
-fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
+/// 转音量时的嘀一声：短，人听得出现在多响。
+fn tick_tone() -> Vec<f32> {
+    tone(0.05)
+}
+
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
     let hush = Arc::new(AtomicBool::new(false));
     let busy = Arc::new(AtomicBool::new(false));
     let followed = Arc::new(AtomicBool::new(false));
-    let (hush2, busy2, followed2) = (hush.clone(), busy.clone(), followed.clone());
+    let gain = Arc::new(AtomicU32::new(gain.to_bits()));
+    let (hush2, busy2, followed2, gain2) = (hush.clone(), busy.clone(), followed.clone(), gain.clone());
     std::thread::spawn(move || {
         let t0 = Instant::now();
         let mut mixed = false;
@@ -490,8 +522,10 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
                     break;
                 }
                 let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
+                // 每一块现读：放着的时候转旋钮，马上听得出来。
+                let g = f32::from_bits(gain2.load(Ordering::Relaxed));
                 for &s in frame_chunk {
-                    let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                    let v = ((s * g).clamp(-1.0, 1.0) * 32767.0) as i16;
                     for _ in 0..ch {
                         buf.push(v);
                     }
@@ -507,7 +541,7 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
             busy2.store(false, Ordering::Relaxed);
         }
     });
-    Speaker::Alsa { tx, hush, busy, followed }
+    Speaker::Alsa { tx, hush, busy, followed, gain }
 }
 
 /// 录音落成文件，路径给运行时。
@@ -543,6 +577,14 @@ fn set_mixer(card: u32, mixer: &[String]) {
 #[cfg(test)]
 mod tests {
     /// 提示音：短、有声、头尾是零（不「啪」）。
+    #[test]
+    fn volume_goes_by_square() {
+        assert_eq!(super::gain_of(100), 1.0);
+        assert_eq!(super::gain_of(0), 0.0);
+        assert!((super::gain_of(50) - 0.25).abs() < 1e-6);
+        assert_eq!(super::gain_of(300), 1.0, "超过 100 按 100");
+    }
+
     #[test]
     fn listen_tone_is_short_and_soft_at_the_edges() {
         let t = super::listen_tone();

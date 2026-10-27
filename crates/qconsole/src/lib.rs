@@ -815,6 +815,9 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
             cfg.audio.mixer = m;
         }
     }
+    if let Some(v) = store.setting("audio.volume").ok().flatten().and_then(|v| v.parse::<u32>().ok()) {
+        cfg.audio.volume = v.min(100);
+    }
     // 能力的设置项：`cap.<进程>.<环境变量>`。给那个能力进程当环境变量；开发机上能力在核心进程里跑，就设给自己。
     for (key, val) in store.settings_with_prefix("cap.").unwrap_or_default() {
         let Some(rest) = key.strip_prefix("cap.") else {

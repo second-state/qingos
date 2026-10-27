@@ -14,7 +14,8 @@
 // - 灯环：核心闲着时是氛围灯（三种风格），核心在听、在想、在做、要你确认、静音时换成状态灯。
 // - A B C 短按：核心的实体键（确认、以后都允许、取消·静音），松手时报。
 //   长按一秒：换氛围灯风格 1 2 3，只在本地，不报。
-// - 旋钮：转是灯的亮度，只在本地。按住三秒报 `KNOB HOLD`，核心全部停下。
+// - 旋钮：转是喇叭音量，报 `KNOB +n` / `KNOB -n`（几格，顺时针为正），核心调（2026-10-27 dragon 改的）。
+//   按住三秒报 `KNOB HOLD`，核心全部停下。
 //
 // 烧录：看 README。一定要带 --board-options wait_linux_boot=no：默认它等 Linux 拉高一根线才跑，擎不拉。
 // 不要用 delay()：这块板子上它会醒得很晚（README「坑」）。要等就看 millis()。
@@ -37,7 +38,7 @@ bool haveButtons = false, haveKnob = false, haveDistance = false;
 // ---- 状态 ----
 enum Ring { IDLE, LISTENING, THINKING, WORKING, NEEDSYOU, MUTED };
 Ring ring = IDLE;
-uint8_t bright = 40;            // 0..100（Modulino 的亮度单位），旋钮调
+uint8_t bright = 40;            // 0..100（Modulino 的亮度单位）
 uint8_t style = 0;              // 氛围灯风格 0..2，长按 A B C 换
 unsigned long blinkUntil = 0;   // BLINK：到这个时刻之前全亮白
 
@@ -226,7 +227,8 @@ int16_t knobPos = 0;
 bool knobDown = false, knobHaltSent = false;
 unsigned long knobSince = 0, knobAt = 0;
 
-// 转一格亮度变 5。位置是 16 位计数，相减自己处理回绕。正负哪边是顺时针上板对过。
+// 转了几格报给核心（喇叭音量）。位置是 16 位计数，相减自己处理回绕。正负哪边是顺时针上板对过。
+// 20 ms 读一次，转得快的一次报几格，不一格一行刷串口。
 void pollKnob(unsigned long now) {
   if (!haveKnob || now - knobAt < 20) return;   // 走 I2C，20 ms 读一次够了
   knobAt = now;
@@ -235,8 +237,9 @@ void pollKnob(unsigned long now) {
   int16_t delta = (int16_t)(pos - knobPos);
   if (delta != 0) {
     knobPos = pos;
-    int v = bright + delta * 5;
-    bright = v < 0 ? 0 : v > 100 ? 100 : v;
+    QING_LINK.print("KNOB ");
+    if (delta > 0) QING_LINK.print("+");
+    QING_LINK.println(delta);
   }
   if (down != knobDown) {
     knobDown = down;

@@ -47,6 +47,8 @@ impl AudioProcess {
             args.push("--mixer".into());
             args.push(m.clone());
         }
+        args.push("--volume".into());
+        args.push(cfg.volume.to_string());
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "audio".into(),
             command: cfg.command.clone(),
@@ -180,6 +182,7 @@ impl AudioProcess {
                         Ok(Event::Wake(src)) if src == "按键" || src == "屏" => json!({ "cmd": "wake" }),
                         Ok(Event::Done) => json!({ "cmd": "done" }),
                         Ok(Event::Answered) => json!({ "cmd": "follow" }),
+                        Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),

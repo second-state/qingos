@@ -56,7 +56,7 @@
 |---|---|---|
 | Modulino Pixels | 8 颗灯 = 灯环。闲着是氛围灯（三种风格），有事是状态灯 | 10-23 上板认到 |
 | Modulino Buttons | 短按：A 确认 / B 常设 / C 取消·静音。长按一秒：换氛围灯风格 | 10-23 上板认到。真键接上之后 qing.toml 的 `keys` 改回 false |
-| Modulino Knob | 转：灯的亮度。按住三秒：全部停下 | 10-23 上板认到 |
+| Modulino Knob | 转：喇叭音量（10-27 起，要重刷 MCU）。按住三秒：全部停下 | 10-23 上板认到 |
 | Modulino Distance | ToF，报「有人走近」 | 没买。固件认，接上就报 |
 
 ## 扩展坞上的（归 MPU，USB）

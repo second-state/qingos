@@ -161,6 +161,7 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
             continue;
         }
         level = next;
+        eprintln!("[runtime] 音量 → {level}");
         if let Err(e) = store.set_setting("audio.volume", &level.to_string()) {
             eprintln!("[runtime] 存不了音量：{e:#}");
         }

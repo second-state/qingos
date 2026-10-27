@@ -11,7 +11,7 @@
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
 //!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
-//!   {"cmd":"wake"}                           人按了说话键：开始听
+//!   {"cmd":"wake"}                           人按了说话键：在放的停掉，叮一声，开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"follow"}                         回答都交过来了：前面的放完就开追问窗口
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
@@ -30,7 +30,7 @@ use qaudio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -99,14 +99,34 @@ enum Mic {
 enum Speaker {
     None,
     Alsa {
-        tx: mpsc::Sender<(Vec<f32>, u32)>,
-        hush: Arc<AtomicBool>,
+        /// 要放的声音、采样率、第几个。
+        tx: mpsc::Sender<(Vec<f32>, u32, u64)>,
+        /// 发出去了几个。
+        sent: AtomicU64,
+        /// 编号比它小的不放了（闭嘴）。只停闭嘴以前发的：闭嘴之后紧跟着的叮不受影响。
+        cut: Arc<AtomicU64>,
         busy: Arc<AtomicBool>,
         /// 排在 follow 前面的都放完了。
         followed: Arc<AtomicBool>,
         /// 放的时候每个样本乘它（f32 的位）。
         gain: Arc<AtomicU32>,
     },
+}
+
+impl Speaker {
+    /// 排一段声音。没有音箱就扔掉。
+    fn send(&self, samples: Vec<f32>) {
+        if let Speaker::Alsa { tx, sent, .. } = self {
+            let _ = tx.send((samples, SAMPLE_RATE, sent.fetch_add(1, Ordering::Relaxed)));
+        }
+    }
+
+    /// 闭嘴：在放的和排着的都不要了。
+    fn hush(&self) {
+        if let Speaker::Alsa { sent, cut, .. } = self {
+            cut.store(sent.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
 }
 
 /// 音量 0..100 换成乘的倍数。按平方走：耳朵对响度是按比例听的，一格一格转下去，小声那头不至于一下就没了。
@@ -192,10 +212,9 @@ fn main() -> Result<()> {
                         None => None,
                     };
                     match (sound, &speaker) {
-                        (Some(samples), Speaker::Alsa { tx, hush, .. }) => {
+                        (Some(samples), Speaker::Alsa { .. }) => {
                             let secs = samples.len() as f32 / SAMPLE_RATE as f32;
-                            hush.store(false, Ordering::Relaxed);
-                            let _ = tx.send((samples, SAMPLE_RATE));
+                            speaker.send(samples);
                             emit(json!({ "event": "said", "text": text, "secs": secs }));
                         }
                         _ => emit(json!({ "event": "said", "text": text, "silent": true })),
@@ -204,25 +223,17 @@ fn main() -> Result<()> {
                 Some("play") => {
                     let Some(p) = cmd["wav"].as_str() else { continue };
                     match (wav::read(p, SAMPLE_RATE), &speaker) {
-                        (Ok(samples), Speaker::Alsa { tx, hush, .. }) => {
-                            hush.store(false, Ordering::Relaxed);
-                            let _ = tx.send((samples, SAMPLE_RATE));
-                        }
+                        (Ok(samples), Speaker::Alsa { .. }) => speaker.send(samples),
                         (Err(e), _) => emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") })),
                         _ => {}
                     }
                 }
-                Some("hush") => {
-                    if let Speaker::Alsa { hush, .. } = &speaker {
-                        hush.store(true, Ordering::Relaxed);
-                    }
-                }
+                Some("hush") => speaker.hush(),
                 Some("wake") => {
-                    // 叮一声：人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
-                    if let Speaker::Alsa { tx, hush, .. } = &speaker {
-                        hush.store(false, Ordering::Relaxed);
-                        let _ = tx.send((listen_tone(), SAMPLE_RATE));
-                    }
+                    // 人开口了：在放的停掉，再叮一声，人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
+                    // 停和叮在这里按顺序做：以前停是总线上另发的 Hush，晚到一步，把叮也停了（2026-10-27 板子上听不到叮）。
+                    speaker.hush();
+                    speaker.send(listen_tone());
                     ear.wake();
                 }
                 Some("done") => {
@@ -232,16 +243,14 @@ fn main() -> Result<()> {
                 }
                 // 在放的后面排一个空的当记号，放到它就是回答念完了。没有音箱就是现在。
                 Some("follow") => match &speaker {
-                    Speaker::Alsa { tx, .. } => {
-                        let _ = tx.send((Vec::new(), SAMPLE_RATE));
-                    }
+                    Speaker::Alsa { .. } => speaker.send(Vec::new()),
                     Speaker::None => ear.follow(),
                 },
                 Some("volume") => {
-                    if let (Some(level), Speaker::Alsa { tx, busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
+                    if let (Some(level), Speaker::Alsa { busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
                         gain.store(gain_of(level as u32).to_bits(), Ordering::Relaxed);
                         if !busy.load(Ordering::Relaxed) {
-                            let _ = tx.send((tick_tone(), SAMPLE_RATE));
+                            speaker.send(tick_tone());
                         }
                     }
                 }
@@ -455,12 +464,12 @@ fn tick_tone() -> Vec<f32> {
 }
 
 fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
-    let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
-    let hush = Arc::new(AtomicBool::new(false));
+    let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
+    let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
     let followed = Arc::new(AtomicBool::new(false));
     let gain = Arc::new(AtomicU32::new(gain.to_bits()));
-    let (hush2, busy2, followed2, gain2) = (hush.clone(), busy.clone(), followed.clone(), gain.clone());
+    let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
     std::thread::spawn(move || {
         let t0 = Instant::now();
         let mut mixed = false;
@@ -495,18 +504,22 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
         let ch = pcm.channels as usize;
         let step = pcm.period_frames as usize;
         let silence = vec![0i16; step * ch];
-        let mut queue: std::collections::VecDeque<(Vec<f32>, u32)> =
+        let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
         loop {
             while let Ok(item) = rx.try_recv() {
                 queue.push_back(item);
             }
-            let Some((samples, rate)) = queue.pop_front() else {
+            let Some((samples, rate, n)) = queue.pop_front() else {
                 if pcm.write(&silence).is_err() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 continue;
             };
+            let stale = || n < cut2.load(Ordering::Relaxed);
+            if stale() {
+                continue;
+            }
             if samples.is_empty() {
                 followed2.store(true, Ordering::Relaxed);
                 continue;
@@ -516,9 +529,8 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
             let samples = wav::resample(&samples, rate, pcm.rate);
             let mut cut = false;
             for frame_chunk in samples.chunks(step) {
-                if hush2.load(Ordering::Relaxed) {
+                if stale() {
                     cut = true;
-                    queue.clear();
                     break;
                 }
                 let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
@@ -541,7 +553,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
             busy2.store(false, Ordering::Relaxed);
         }
     });
-    Speaker::Alsa { tx, hush, busy, followed, gain }
+    Speaker::Alsa { tx, sent: AtomicU64::new(0), cut, busy, followed, gain }
 }
 
 /// 录音落成文件，路径给运行时。

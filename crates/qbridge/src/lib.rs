@@ -99,7 +99,10 @@ impl Bridge {
                         // 旋钮按住三秒：全部停下（安全兜底）。
                         Some(FromMcu::KnobHold) => bus.emit(Event::Halt),
                         Some(FromMcu::Knob(steps)) => bus.emit(Event::Knob(steps)),
-                        Some(FromMcu::KnobClick) => bus.emit(Event::KnobClick),
+                        Some(FromMcu::KnobClick) => {
+                            eprintln!("[bridge] 旋钮点了一下");
+                            bus.emit(Event::KnobClick)
+                        }
                         Some(FromMcu::Mute(on)) => bus.emit(Event::Mute(on)),
                         Some(FromMcu::Distance(cm)) => bus.emit(Event::Distance(cm)),
                         Some(FromMcu::Pong) => {}

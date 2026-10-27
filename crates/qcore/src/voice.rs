@@ -64,8 +64,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     continue;
                 }
                 state.awake.store(true, Ordering::Relaxed);
-                // 人开口了，嘴上的话停掉。
-                bus.emit(Event::Hush);
+                // 嘴上的话不用在这里停：音频进程收到 wake 自己先停再叮，合成那头看到 Wake 也丢掉没念的。
+                // 这里另发 Hush 会晚一步到，把叮也停了（2026-10-27）。
                 presence.ring(RingState::Listening);
             }
             Ok(Event::Sleep) => {

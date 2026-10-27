@@ -141,7 +141,8 @@ impl AudioProcess {
                 // 卡带的声音：Sound 紧跟着 Say 来，存成文件等下一句用。上一句的文件在这时删。
                 let mut pending: Option<std::path::PathBuf> = None;
                 let mut last: Option<std::path::PathBuf> = None;
-                // 系统合成的句子：音频进程收到 play 就读进内存，留最近几个文件就够，旧的删。
+                // 系统合成的声音：音频进程收到 play 就读进内存，留最近一些文件就够，旧的删。
+                // 一句边收边放切成好几段，一下来好几段时音频进程还没读，留少了会删掉它没读的。
                 let mut played: std::collections::VecDeque<std::path::PathBuf> = Default::default();
                 loop {
                     let cmd = match rx.recv().await {
@@ -149,7 +150,7 @@ impl AudioProcess {
                             Ok(p) => {
                                 let cmd = json!({ "cmd": "play", "wav": p });
                                 played.push_back(p);
-                                while played.len() > 4 {
+                                while played.len() > 32 {
                                     let _ = std::fs::remove_file(played.pop_front().unwrap());
                                 }
                                 cmd

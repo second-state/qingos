@@ -253,7 +253,9 @@ async fn openai_speech_wire_format() {
         ..Default::default()
     };
     let m = qcore::model::from_config(&cfg).unwrap();
-    assert_eq!(m.synthesize("你好").await.unwrap(), wav);
+    let mut got = Vec::new();
+    m.synthesize("你好", &mut |b: &[u8]| got.extend_from_slice(b)).await.unwrap();
+    assert_eq!(got, wav);
     let (head, body) = seen.lock().unwrap().take().unwrap();
     assert!(head.starts_with("POST /v1/audio/speech"), "{head}");
     assert_eq!(body, json!({"model": "tts-1", "input": "你好", "voice": "alloy", "response_format": "wav"}));
@@ -276,8 +278,8 @@ async fn private_sentences_are_not_sent_out_to_synthesize() {
     cfg.model.roles.insert("speak".into(), qcore::config::Chain(vec!["voice".into()]));
     let svc = qcore::model::ModelService::new(&cfg, Arc::new(qcore::model::mock::MockModel), None);
     svc.mark_private(["朝阳区望京街 8 号".to_string()]);
-    let err = svc.speak("user:dragon", "家在朝阳区望京街 8 号。").await.unwrap_err();
+    let err = svc.speak("user:dragon", "家在朝阳区望京街 8 号。", &mut |_: &[u8]| {}).await.unwrap_err();
     assert!(err.to_string().contains("私事"), "{err}");
-    let err = svc.speak("user:dragon", "明天晴。").await.unwrap_err();
+    let err = svc.speak("user:dragon", "明天晴。", &mut |_: &[u8]| {}).await.unwrap_err();
     assert!(!err.to_string().contains("私事"), "{err}");
 }

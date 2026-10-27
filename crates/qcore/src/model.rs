@@ -229,10 +229,13 @@ pub trait Model: Send + Sync {
         bail!("{} 不会识别", self.name())
     }
 
-    /// 合成一句话，回 WAV 的字节。会的后端才实现。
-    async fn synthesize(&self, _text: &str) -> Result<Vec<u8>> {
+    /// 合成一句话。WAV 的字节边收边交给 `out`：后端边合成边发的，第一块早到，早出声。会的后端才实现。
+    async fn synthesize(&self, _text: &str, _out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         bail!("{} 不会合成", self.name())
     }
+
+    /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
+    async fn warm(&self) {}
 }
 
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
@@ -679,7 +682,8 @@ impl ModelService {
 
     /// 合成：路由 → 预算 → 出门前检查 → 调用 → 记账，和 `listen` 一样。`input` 记字数。
     /// 出门前检查不替换：一句里有 key 或私事就不发出去，报错，这句只在屏上显示。替成 `<私事>` 再念，人听到的是错的话。
-    pub async fn speak(&self, principal: &str, text: &str) -> Result<Vec<u8>> {
+    /// 声音边收边交给 `out`。一个后端已经交出声音以后再失败，不换下一个：换了会从头再念一遍。
+    pub async fn speak(&self, principal: &str, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         let chain = self.pick(Role::Speak, false)?;
         if let Some(store) = &self.store {
             let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
@@ -695,8 +699,15 @@ impl ModelService {
                 last_err = Some(anyhow::anyhow!("这句有私事，不发去{}合成", info.place.zh()));
                 continue;
             }
-            match model.synthesize(text).await {
-                Ok(wav) => {
+            let mut sent = false;
+            let r = model
+                .synthesize(text, &mut |b: &[u8]| {
+                    sent = true;
+                    out(b)
+                })
+                .await;
+            match r {
+                Ok(()) => {
                     if let Some(store) = &self.store {
                         let _ = store.record_model_call(&CallRecord {
                             ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -710,8 +721,9 @@ impl ModelService {
                             left_device: info.place != Place::Local,
                         });
                     }
-                    return Ok(wav);
+                    return Ok(());
                 }
+                Err(e) if sent => return Err(e.context(format!("{} 合成到一半断了", info.name))),
                 Err(e) => {
                     eprintln!("[model] {} 合成不了：{e:#}", info.name);
                     last_err = Some(e);
@@ -719,6 +731,13 @@ impl ModelService {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 人开始说话时调：这个角色排第一的后端先连上。回答要等人说完、模型想完，这段时间够连好。
+    pub async fn warm(&self, role: Role) {
+        if let Some((_, model)) = self.pick(role, false).ok().and_then(|c| c.into_iter().next()) {
+            model.warm().await;
+        }
     }
 
     /// 一段字里的 key 换成 `<secret>`、私事换成 `<私事>`。

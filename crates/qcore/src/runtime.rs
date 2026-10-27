@@ -192,47 +192,49 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
     }
 }
 
-/// 系统要说的话变成声音：`Say`、`Ask` 切成句子，一句一句送模型服务的 `speak` 角色，合成好一句发一个 `Speech`。
+/// 系统要说的话变成声音：`Say`、`Ask` 切成句子，几句一起送模型服务的 `speak` 角色合成，按句子的顺序发 `Speech`。
+/// 一句的声音边收边发，一段一个 `Speech`（`WavPieces`）：第一声不等整句合成完，句子之间不等下一句开始合成。
 /// 前面紧跟着 `Sound` 的那句跳过（app 的卡自己带了声音）。静音了不合成。`speak` 没绑也不合成。
-/// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。
-/// 人问的一轮想完（`Round`），排在最后的那句合成好以后发 `Answered`：音频进程放完回答才结束这次听。
+/// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。人开口时先和识别、合成的后端连上。
+/// 人问的一轮想完（`Round`），排在最后的那句发完以后发 `Answered`：音频进程放完回答才结束这次听。
 /// 最后一句是问话（`Ask`，或者以问号结尾），`Answered` 带 `asks`：人要回它，开追问窗口。
 async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    // 第几轮话：打断一次加一。合成的那头只放当前这一轮的。
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use tokio::sync::mpsc;
+    /// 同时合成几句：再多后端可能限流，前面的句子反而慢。
+    const AT_ONCE: usize = 3;
+    // 第几轮话：打断一次加一。发的那头只发当前这一轮的。
     let round = Arc::new(AtomicU64::new(0));
-    // 要合成的一句（`Ok`）；`Err(asks)` 是这一轮的话到这里为止，带最后一句是不是问话。
-    let (tx, mut todo) = tokio::sync::mpsc::unbounded_channel::<(u64, Result<String, bool>)>();
+    // 按顺序排的：一句的声音从它自己的管子里一段一段来（`Ok`）；`Err(asks)` 是这一轮的话到这里为止，带最后一句是不是问话。
+    let (tx, mut todo) = mpsc::unbounded_channel::<(u64, Result<mpsc::UnboundedReceiver<Vec<u8>>, bool>)>();
     {
-        let (bus, round, model) = (bus.clone(), round.clone(), model.clone());
+        let (bus, round) = (bus.clone(), round.clone());
         tokio::spawn(async move {
-            let mut warned = false;
-            while let Some((n, text)) = todo.recv().await {
+            while let Some((n, item)) = todo.recv().await {
                 if n != round.load(Ordering::Relaxed) {
                     continue;
                 }
-                let text = match text {
-                    Ok(t) => t,
-                    Err(asks) => {
-                        bus.emit(Event::Answered { asks });
-                        continue;
+                match item {
+                    Ok(mut pieces) => {
+                        while let Some(wav) = pieces.recv().await {
+                            if n != round.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            bus.emit(Event::Speech(crate::card::Sound {
+                                mime: "audio/wav".into(),
+                                data: crate::card::base64_encode(&wav),
+                            }));
+                        }
                     }
-                };
-                match model.speak(&user, &text).await {
-                    Ok(wav) if n == round.load(Ordering::Relaxed) => bus.emit(Event::Speech(crate::card::Sound {
-                        mime: "audio/wav".into(),
-                        data: crate::card::base64_encode(&wav),
-                    })),
-                    Ok(_) => {}
-                    Err(e) if !warned => {
-                        eprintln!("[speak] {e:#}");
-                        warned = true;
-                    }
-                    Err(_) => {}
+                    Err(asks) => bus.emit(Event::Answered { asks }),
                 }
             }
         });
     }
+    let gate = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+    let warned = Arc::new(AtomicBool::new(false));
+    // 这一轮在合成的句子：人开口时停掉，不占着合成的名额。
+    let mut jobs: Vec<tokio::task::JoinHandle<()>> = Vec::new();
     let mut rx = bus.subscribe();
     let mut app_sound = false;
     // 这一轮最后说的那句是不是问话。
@@ -251,8 +253,15 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 asks = t.trim_end().ends_with(['？', '?']);
                 t
             }
-            Ok(Event::Wake(_)) | Ok(Event::Hush) => {
+            Ok(ev @ (Event::Wake(_) | Event::Hush)) => {
                 round.fetch_add(1, Ordering::Relaxed);
+                jobs.drain(..).for_each(|j| j.abort());
+                if matches!(ev, Event::Wake(_)) {
+                    let model = model.clone();
+                    tokio::spawn(async move {
+                        tokio::join!(model.warm(crate::model::Role::Listen), model.warm(crate::model::Role::Speak));
+                    });
+                }
                 continue;
             }
             Ok(Event::Round(r)) if !r.background => {
@@ -266,9 +275,118 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
             continue;
         }
         let n = round.load(Ordering::Relaxed);
+        jobs.retain(|j| !j.is_finished());
         for s in sentences(&text) {
-            let _ = tx.send((n, Ok(s)));
+            let (out, pieces) = mpsc::unbounded_channel();
+            let _ = tx.send((n, Ok(pieces)));
+            let (model, user, gate, warned) = (model.clone(), user.clone(), gate.clone(), warned.clone());
+            jobs.push(tokio::spawn(async move {
+                let Ok(_permit) = gate.acquire_owned().await else { return };
+                let mut wav = WavPieces::default();
+                let r = model
+                    .speak(&user, &s, &mut |b: &[u8]| {
+                        if let Some(p) = wav.push(b) {
+                            let _ = out.send(p);
+                        }
+                    })
+                    .await;
+                if let Some(p) = wav.finish() {
+                    let _ = out.send(p);
+                }
+                if let Err(e) = r {
+                    if !warned.swap(true, Ordering::Relaxed) {
+                        eprintln!("[speak] {e:#}");
+                    }
+                }
+            }));
         }
+    }
+}
+
+/// 后端流式发来的 WAV 字节切成一段一段完整的小 WAV（原来的格式块 + 一段数据），音频进程收一段放一段。
+/// 头里写的长度不信：边合成边发的不知道总长，填的是占位的最大值（bec 网关的 qwen3-tts，2026-10-27）。
+#[derive(Default)]
+struct WavPieces {
+    buf: Vec<u8>,
+    /// 原来的 `fmt ` 块（带块头）。数据开始以前是 `None`。
+    fmt: Option<Vec<u8>>,
+    /// 一帧几个字节：切在帧上。
+    align: usize,
+    /// 攒够这么多字节才发一段（半秒）：太碎了文件多、日志多。
+    min: usize,
+}
+
+impl WavPieces {
+    fn push(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.buf.extend_from_slice(bytes);
+        if self.fmt.is_none() && !self.head() {
+            return None;
+        }
+        if self.buf.len() >= self.min {
+            self.take()
+        } else {
+            None
+        }
+    }
+
+    /// 收完了：剩下的发掉。
+    fn finish(&mut self) -> Option<Vec<u8>> {
+        if self.fmt.is_none() {
+            if !self.buf.is_empty() {
+                eprintln!("[speak] 合成回的 WAV 读不出格式（{} 字节）", self.buf.len());
+            }
+            return None;
+        }
+        self.take()
+    }
+
+    /// 读到 `data` 块的开头：记下格式，前面的字节扔掉。还没收全就等下一块。
+    fn head(&mut self) -> bool {
+        let w = &self.buf;
+        if w.len() < 12 {
+            return false;
+        }
+        let mut fmt: Option<Vec<u8>> = None;
+        let mut i = 12;
+        while i + 8 <= w.len() {
+            let n = u32::from_le_bytes(w[i + 4..i + 8].try_into().unwrap()) as usize;
+            if &w[i..i + 4] == b"data" {
+                let Some(f) = fmt else { return false };
+                if f.len() < 24 {
+                    return false;
+                }
+                self.align = (u16::from_le_bytes([f[20], f[21]]) as usize).max(1);
+                self.min = u32::from_le_bytes(f[16..20].try_into().unwrap()) as usize / 2;
+                self.fmt = Some(f);
+                self.buf.drain(..i + 8);
+                return true;
+            }
+            if i + 8 + n > w.len() {
+                return false;
+            }
+            if &w[i..i + 4] == b"fmt " {
+                fmt = Some(w[i..i + 8 + n].to_vec());
+            }
+            i += 8 + n + (n & 1);
+        }
+        false
+    }
+
+    fn take(&mut self) -> Option<Vec<u8>> {
+        let n = self.buf.len() / self.align * self.align;
+        if n == 0 {
+            return None;
+        }
+        let fmt = self.fmt.as_ref()?;
+        let mut w = Vec::with_capacity(12 + fmt.len() + 8 + n);
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&((4 + fmt.len() + 8 + n) as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVE");
+        w.extend_from_slice(fmt);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(n as u32).to_le_bytes());
+        w.extend(self.buf.drain(..n));
+        Some(w)
     }
 }
 
@@ -333,6 +451,33 @@ mod tests {
         assert_eq!(rows[1].actor, "app:family");
         assert_eq!(rows[1].summary, "family 联网：192.168.1.5:8000");
         assert!(crate::store::ReadOnly::new(store).recent(10).unwrap().is_empty());
+    }
+
+    /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。
+    #[test]
+    fn streamed_wav_becomes_whole_pieces() {
+        let mut w = b"RIFF".to_vec();
+        w.extend_from_slice(&0x7fff_ffbfu32.to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        // PCM，单声道，8000 Hz，每秒 16000 字节，一帧 2 字节，16 位。
+        w.extend_from_slice(&[1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&0x7fff_ff9bu32.to_le_bytes());
+        let data: Vec<u8> = (0..20001u32).map(|i| i as u8).collect();
+        w.extend_from_slice(&data);
+        let mut p = WavPieces::default();
+        let mut pieces: Vec<Vec<u8>> = w.chunks(997).filter_map(|c| p.push(c)).collect();
+        pieces.extend(p.finish());
+        assert!(pieces.len() >= 2, "半秒一段");
+        let mut got = Vec::new();
+        for piece in &pieces {
+            let u32_at = |i: usize| u32::from_le_bytes(piece[i..i + 4].try_into().unwrap()) as usize;
+            assert_eq!((&piece[..4], &piece[36..40]), (&b"RIFF"[..], &b"data"[..]));
+            assert_eq!((u32_at(4), u32_at(24), u32_at(40)), (piece.len() - 8, 8000, piece.len() - 44));
+            got.extend_from_slice(&piece[44..]);
+        }
+        assert_eq!(got, data[..20000], "最后半帧不要");
     }
 
     #[test]

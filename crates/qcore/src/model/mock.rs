@@ -29,8 +29,9 @@ impl Model for MockModel {
     }
 
     /// 一个字 60 毫秒的短音：测试和验收看得出有没有声音、长短对不对。
-    async fn synthesize(&self, text: &str) -> Result<Vec<u8>> {
-        Ok(tone_wav(text.chars().count()))
+    async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
+        out(&tone_wav(text.chars().count()));
+        Ok(())
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {

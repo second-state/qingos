@@ -528,6 +528,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 model: e.value("型号"),
                 base_url: e.value("地址"),
                 key: Some(e.value("key")).filter(|k| !k.is_empty()),
+                voice: None,
             };
             match v.model.as_ref().map(|m| m.save_backend(edit)) {
                 Some(Ok(name)) => {

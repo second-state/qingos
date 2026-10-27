@@ -68,7 +68,7 @@ impl Model for OpenAiModel {
         if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
             anyhow::bail!("合成后端回的不是 WAV（{} 字节）", bytes.len());
         }
-        Ok(bytes.to_vec())
+        Ok(fix_wav_lengths(bytes.to_vec()))
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
@@ -188,5 +188,49 @@ fn to_wire(m: &Message) -> Value {
         Message::Tool { call_id, content } => {
             json!({ "role": "tool", "tool_call_id": call_id, "content": content })
         }
+    }
+}
+
+/// 流式出的 WAV（边合成边发）头里不知道总长，RIFF 和 data 的长度填的是占位的最大值（bec 网关的 qwen3-tts，2026-10-27）。
+/// 照着它读会读过头报错：按收到的字节数改成真的长度。长度本来就对的不动。
+fn fix_wav_lengths(mut w: Vec<u8>) -> Vec<u8> {
+    let u32_at = |w: &[u8], i: usize| u32::from_le_bytes(w[i..i + 4].try_into().unwrap()) as usize;
+    if w.len() < 12 || &w[8..12] != b"WAVE" {
+        return w;
+    }
+    let mut i = 12;
+    while i + 8 <= w.len() {
+        let n = u32_at(&w, i + 4);
+        if &w[i..i + 4] == b"data" {
+            let real = w.len() - (i + 8);
+            if n > real {
+                w[i + 4..i + 8].copy_from_slice(&(real as u32).to_le_bytes());
+            }
+            break;
+        }
+        i += 8 + n + (n & 1);
+    }
+    let riff = (w.len() - 8) as u32;
+    w[4..8].copy_from_slice(&riff.to_le_bytes());
+    w
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn streamed_wav_lengths_are_fixed_to_what_arrived() {
+        let mut w = b"RIFF".to_vec();
+        w.extend_from_slice(&0x7fff_ffbfu32.to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        w.extend_from_slice(&[1, 0, 1, 0, 0xc0, 0x5d, 0, 0, 0x80, 0xbb, 0, 0, 2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&0x7fff_ff9bu32.to_le_bytes());
+        w.extend_from_slice(&[1, 0, 2, 0, 3, 0]);
+        let f = super::fix_wav_lengths(w.clone());
+        assert_eq!(u32::from_le_bytes(f[4..8].try_into().unwrap()) as usize, f.len() - 8);
+        assert_eq!(u32::from_le_bytes(f[40..44].try_into().unwrap()), 6);
+        let ok = super::fix_wav_lengths(f.clone());
+        assert_eq!(ok, f, "长度对的不动");
     }
 }

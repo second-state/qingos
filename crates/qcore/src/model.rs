@@ -155,10 +155,15 @@ pub struct BackendEdit {
     pub model: String,
     pub base_url: String,
     pub key: Option<String>,
+    /// 合成的音色；None 不动原来的。
+    pub voice: Option<String>,
 }
 
 /// store 里存后装后端的键。
 const SAVED_BACKENDS: &str = "model.backends";
+/// store 里存人在设备上绑的角色（角色 → 后端名一串，JSON）。开机时盖过 qing.toml 的 `[model.roles]`：
+/// 后端地址不进仓库，绑定也就不能只写在仓库里的 qing.toml 里。
+const SAVED_ROLES: &str = "model.roles";
 
 /// 一次请求：谁、什么角色、说什么、有什么约束。
 pub struct ModelRequest<'a> {
@@ -274,8 +279,11 @@ impl ModelService {
                 Err(e) => eprintln!("[model] 后端 {} 起不来：{e}", b.name),
             }
         }
-        let roles: std::collections::BTreeMap<String, Vec<String>> =
+        let mut roles: std::collections::BTreeMap<String, Vec<String>> =
             cfg.model.roles.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        if let Some(st) = &store {
+            roles.extend(saved_roles(st));
+        }
         for (role, chain) in &roles {
             for n in chain {
                 if !backends.iter().any(|(i, _)| i.name == *n) {
@@ -309,6 +317,7 @@ impl ModelService {
             model: b.model,
             base_url: b.base_url,
             key: None,
+            voice: None,
         })
     }
 
@@ -355,7 +364,7 @@ impl ModelService {
             api_key_env: String::new(),
             api_key_file: key_file.clone(),
             model: pick(&e.model, old.as_ref().map(|b| b.model.as_str()).unwrap_or("")),
-            voice: old.as_ref().map(|b| b.voice.clone()).unwrap_or_default(),
+            voice: e.voice.clone().unwrap_or_else(|| old.as_ref().map(|b| b.voice.clone()).unwrap_or_default()),
         };
         if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             write_key(&key_file, key)?;
@@ -411,6 +420,13 @@ impl ModelService {
             }
             list.retain(|b| b.name != name);
             st.set_setting(SAVED_BACKENDS, &serde_json::to_string(&list)?)?;
+            // 存着的绑定里也拿掉它；一串都空了的角色不再存，开机照 qing.toml。
+            let mut roles = saved_roles(st);
+            for v in roles.values_mut() {
+                v.retain(|n| n != name);
+            }
+            roles.retain(|_, v| !v.is_empty());
+            st.set_setting(SAVED_ROLES, &serde_json::to_string(&roles)?)?;
         }
         Ok(())
     }
@@ -484,6 +500,28 @@ impl ModelService {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
+    }
+
+    /// 人在设备上把角色绑到一串后端（控制台）：当场生效，存进 store，开机时盖过 qing.toml。
+    /// 绑的名字得是现在有的后端；角色只认模型服务知道的那几个。
+    pub fn bind_role(&self, role: &str, chain: Vec<String>) -> Result<()> {
+        let known = [Role::Chat, Role::Judge, Role::Listen, Role::Speak, Role::Vision, Role::Embed];
+        if !known.iter().any(|r| r.key() == role) {
+            bail!("没有这个角色：{role}");
+        }
+        {
+            let backends = self.backends.read().unwrap();
+            if let Some(n) = chain.iter().find(|n| !backends.iter().any(|(i, _)| i.name == **n)) {
+                bail!("没有后端 {n}");
+            }
+        }
+        self.roles.write().unwrap().insert(role.to_string(), chain.clone());
+        if let Some(st) = &self.store {
+            let mut saved = saved_roles(st);
+            saved.insert(role.to_string(), chain);
+            st.set_setting(SAVED_ROLES, &serde_json::to_string(&saved)?)?;
+        }
+        Ok(())
     }
 
     /// 这个角色在 `[model.roles]` 里绑了没有。没绑的 `speak` 不合成：main 多半是对话模型，不会合成。
@@ -716,6 +754,14 @@ impl ModelService {
 }
 
 /// store 里人加的后端。
+fn saved_roles(st: &crate::store::Store) -> std::collections::BTreeMap<String, Vec<String>> {
+    st.setting(SAVED_ROLES)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 fn saved_backends(st: &crate::store::Store) -> Vec<crate::config::BackendCfg> {
     st.setting(SAVED_BACKENDS)
         .ok()
@@ -795,7 +841,7 @@ mod backend_tests {
         cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
         let svc = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
         let name = svc
-            .save_backend(BackendEdit { name: "home".into(), backend: "mock".into(), model: "m".into(), base_url: String::new(), key: Some("abc".into()) })
+            .save_backend(BackendEdit { name: "home".into(), backend: "mock".into(), model: "m".into(), base_url: String::new(), key: Some("abc".into()), voice: None })
             .unwrap();
         assert_eq!(name, "home");
         assert!(svc.backends().iter().any(|b| b.name == "home"));
@@ -811,6 +857,32 @@ mod backend_tests {
         assert_eq!(svc.roles()["judge"], "main");
         assert!(!dir.join("home.key").exists());
         assert!(ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store)).backends().iter().all(|b| b.name != "home"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 控制台加识别、合成的后端：音色记下来；角色绑上当场生效，重开还在；删了后端，存着的绑定也拿掉。
+    #[test]
+    fn bound_roles_survive_restart_and_follow_removal() {
+        let dir = std::env::temp_dir().join(format!("qing-roles-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(crate::store::Store::in_memory().unwrap());
+        let mut cfg = crate::config::Config::default();
+        cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
+        let svc = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        svc.save_backend(BackendEdit { name: "voice".into(), backend: "mock".into(), voice: Some("Cherry".into()), ..Default::default() }).unwrap();
+        assert!(!svc.bound(Role::Speak));
+        svc.bind_role("speak", vec!["voice".into()]).unwrap();
+        assert!(svc.bound(Role::Speak));
+        assert!(svc.bind_role("sing", vec!["voice".into()]).is_err(), "没有这个角色");
+        assert!(svc.bind_role("listen", vec!["nobody".into()]).is_err(), "没有这个后端");
+
+        let again = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        assert_eq!(again.roles()["speak"], "voice");
+        assert_eq!(saved_backends(&store).iter().find(|b| b.name == "voice").unwrap().voice, "Cherry");
+
+        again.remove_backend("voice").unwrap();
+        let third = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store));
+        assert!(!third.bound(Role::Speak), "后端删了，存着的绑定也没了");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

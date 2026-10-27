@@ -754,16 +754,22 @@ fn state(inner: &Inner) -> Value {
 }
 
 /// 换模型：先把 key 写进文件（有的话），再按新配置造一个模型，成了才换上、才记下来。
+/// 带 `roles`（比如 `["listen"]`）就把这些角色绑到这个后端：识别、合成的后端地址不进仓库，绑定也在设备上做。
 fn apply_model(inner: &Inner, body: &Value) -> Result<String> {
     // 不带 name 就是 main。屏上改的也走 ModelService 这一条。
     let pick = |k: &str| body[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    inner.deps.model.save_backend(qcore::model::BackendEdit {
+    let name = inner.deps.model.save_backend(qcore::model::BackendEdit {
         name: pick("name").unwrap_or_else(|| "main".into()),
         backend: pick("backend").unwrap_or_default(),
         model: pick("model").unwrap_or_default(),
         base_url: pick("base_url").unwrap_or_default(),
         key: pick("key"),
-    })
+        voice: pick("voice"),
+    })?;
+    for role in body["roles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        inner.deps.model.bind_role(role, vec![name.clone()])?;
+    }
+    Ok(name)
 }
 
 /// 进程清单：跑着的 app 加上别的进程（音频）。

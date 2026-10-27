@@ -103,6 +103,9 @@ struct State {
     /// 设备的口令：拿配对码跟服务端换的。没有就不带（本机的假服务端不要）。
     #[serde(default)]
     token: Option<String>,
+    /// 口令、待传的是哪个服务端的。设置里换了地址，它们就作废。
+    #[serde(default)]
+    server: Option<String>,
     /// 试过、不对的配对码：同一个码不再每分钟去试。
     #[serde(default)]
     bad_code: String,
@@ -196,6 +199,22 @@ fn paired(code: &str, r: &host::Response) -> bool {
         host::push(Card::notice("配对码不对。请孩子在手机上看一下新的码，到设置里重填。").with_spoken("配对码不对。"));
     }
     false
+}
+
+/// 同步前对一下地址：换了服务端（没记过地址的也算：老版本留下的待传不知道是给哪家的），
+/// 上一家的口令、坏码、待传的都丢掉，按设置里的配对码重配。
+fn bind_server(server: &str) {
+    let mut s = state();
+    if s.server.as_deref() == Some(server) {
+        return;
+    }
+    host::log(&format!("服务端换成了 {server}：丢掉上一家的口令和 {} 条待传的", s.outbox.len()));
+    s.token = None;
+    s.bad_code.clear();
+    s.outbox.clear();
+    s.plan_version = 0;
+    s.server = Some(server.to_string());
+    save(&s);
 }
 
 /// 服务端说口令不认（设备被解除了）：丢掉口令，等新的配对码。
@@ -835,6 +854,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     let Some(server) = server() else {
         bail!("还没设服务端地址（QING_FAMILY_SERVER）");
     };
+    bind_server(&server);
     // 0. 有配对码还没口令：先配对。
     if let Some(code) = want_pair(&state()) {
         let r = host::http("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)))?;
@@ -893,6 +913,7 @@ fn start_sync() {
         return;
     }
     round(|r| *r = Round { started: now, ..Default::default() });
+    bind_server(&server);
     // 有配对码还没口令：先配对，回来接着同步。
     if let Some(code) = want_pair(&state()) {
         if host::http_start("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)), &format!("pair:{code}")) > 0 {
@@ -1522,6 +1543,48 @@ mod tests {
         while qapp::host::test::pump() > 0 {}
         assert!(state().token.is_none());
         assert!(want_pair(&state()).is_none());
+        std::env::remove_var("QING_FAMILY_CODE");
+    }
+
+    /// 换了服务端地址：上一家的口令、坏码、待传的都丢掉，拿设置里的配对码重新配。没记过地址的（老版本留下的，有没有口令）也一样。
+    #[test]
+    fn new_server_drops_old_pairing() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        super::qinit();
+        qapp::host::test::reset();
+        std::env::set_var("QING_FAMILY_SERVER", "http://kids/");
+        std::env::set_var("QING_FAMILY_CODE", "123456");
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        qapp::host::test::set_http(|req| {
+            let url = req["url"].as_str().unwrap_or("").to_string();
+            let auth = req["headers"].as_array().into_iter().flatten().find(|h| h[0] == "authorization").and_then(|h| h[1].as_str()).unwrap_or("").to_string();
+            SEEN.lock().unwrap().push(format!("{url} {auth}"));
+            let (status, body) = match url.as_str() {
+                "http://kids/family/pair" => (200, json!({ "token": "T", "family": "我们家" })),
+                "http://kids/family/plan.json?v=0" if auth == "Bearer T" => (200, json!({ "version": 3, "reminders": [] })),
+                _ => (401, json!(null)),
+            };
+            Ok(host::Response { status, body: if body.is_null() { vec![] } else { body.to_string().into_bytes() } })
+        });
+        for (old, token) in [(json!("http://old:8770"), json!("OLD")), (json!(null), json!("OLD")), (json!(null), json!(null))] {
+            let s = json!({
+                "reminders": [], "photos": [], "photo_idx": 0, "synced_at": null,
+                "server": old, "token": token, "bad_code": "123456", "plan_version": 14,
+                "outbox": [{ "id": "r1", "action": "fired", "at": "2026-10-26 19:20" }],
+            });
+            host::data_write("state.json", s.to_string().as_bytes()).unwrap();
+            *STATE.lock().unwrap() = None;
+            round(|r| *r = Round::default());
+            SEEN.lock().unwrap().clear();
+            start_sync();
+            while qapp::host::test::pump() > 0 {}
+            let s = state();
+            let seen = SEEN.lock().unwrap().clone();
+            assert_eq!(s.token.as_deref(), Some("T"), "{old}: {seen:?}");
+            assert_eq!(s.server.as_deref(), Some("http://kids"));
+            assert!(s.outbox.is_empty(), "{old}: {:?}", s.outbox);
+            assert!(!seen.iter().any(|l| l.contains("/family/results") || l.contains("OLD")), "{old}: {seen:?}");
+        }
         std::env::remove_var("QING_FAMILY_CODE");
     }
 

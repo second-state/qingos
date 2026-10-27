@@ -95,6 +95,8 @@ pub enum Event {
     Speech(crate::card::Sound),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
+    /// 人问的这一轮，要念的都合成好、发过 `Speech` 了。音频进程放完它们再开追问窗口。
+    Answered,
     /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。
     AppNet {
         app: String,

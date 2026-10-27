@@ -13,6 +13,7 @@
 //!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
 //!   {"cmd":"wake"}                           人按了说话键：开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
+//!   {"cmd":"follow"}                         回答都交过来了：前面的放完就开追问窗口
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
@@ -96,6 +97,8 @@ enum Speaker {
         tx: mpsc::Sender<(Vec<f32>, u32)>,
         hush: Arc<AtomicBool>,
         busy: Arc<AtomicBool>,
+        /// 排在 follow 前面的都放完了。
+        followed: Arc<AtomicBool>,
     },
 }
 
@@ -214,6 +217,13 @@ fn main() -> Result<()> {
                         emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                     }
                 }
+                // 在放的后面排一个空的当记号，放到它就是回答念完了。没有音箱就是现在。
+                Some("follow") => match &speaker {
+                    Speaker::Alsa { tx, .. } => {
+                        let _ = tx.send((Vec::new(), SAMPLE_RATE));
+                    }
+                    Speaker::None => ear.follow(),
+                },
                 Some("sleep") => ear.sleep(),
                 Some("quit") => return Ok(()),
                 _ => {}
@@ -224,6 +234,9 @@ fn main() -> Result<()> {
         let speaking =
             matches!(&speaker, Speaker::Alsa { busy, .. } if busy.load(Ordering::Relaxed));
         ear.set_speaking(speaking);
+        if matches!(&speaker, Speaker::Alsa { followed, .. } if followed.swap(false, Ordering::Relaxed)) {
+            ear.follow();
+        }
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
             // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。
@@ -414,7 +427,8 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
     let hush = Arc::new(AtomicBool::new(false));
     let busy = Arc::new(AtomicBool::new(false));
-    let (hush2, busy2) = (hush.clone(), busy.clone());
+    let followed = Arc::new(AtomicBool::new(false));
+    let (hush2, busy2, followed2) = (hush.clone(), busy.clone(), followed.clone());
     std::thread::spawn(move || {
         let t0 = Instant::now();
         let mut mixed = false;
@@ -461,6 +475,10 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
                 }
                 continue;
             };
+            if samples.is_empty() {
+                followed2.store(true, Ordering::Relaxed);
+                continue;
+            }
             busy2.store(true, Ordering::Relaxed);
             let t0 = Instant::now();
             let samples = wav::resample(&samples, rate, pcm.rate);
@@ -489,7 +507,7 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
             busy2.store(false, Ordering::Relaxed);
         }
     });
-    Speaker::Alsa { tx, hush, busy }
+    Speaker::Alsa { tx, hush, busy, followed }
 }
 
 /// 录音落成文件，路径给运行时。

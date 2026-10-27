@@ -197,12 +197,13 @@ async fn openai_transcription_wire_format() {
     std::fs::create_dir_all(&dir).unwrap();
     let wav = dir.join("heard.wav");
     std::fs::write(&wav, b"RIFF....WAVEfmt ").unwrap();
-    assert_eq!(m.transcribe(&wav).await.unwrap(), "把灯关了");
+    assert_eq!(m.transcribe(&wav, "zh").await.unwrap(), "把灯关了");
     let (head, body) = seen.lock().unwrap().take().unwrap();
     assert!(head.starts_with("POST /v1/audio/transcriptions"), "{head}");
     assert!(head.to_ascii_lowercase().contains("multipart/form-data; boundary="));
     let body = String::from_utf8_lossy(&body);
     assert!(body.contains("name=\"model\"\r\n\r\nwhisper-1\r\n"), "{body}");
+    assert!(body.contains("name=\"language\"\r\n\r\nzh\r\n"), "说是哪种语言，后端不用猜：{body}");
     assert!(body.contains("filename=\"heard.wav\"") && body.contains("RIFF....WAVEfmt "));
     let _ = std::fs::remove_dir_all(&dir);
 }

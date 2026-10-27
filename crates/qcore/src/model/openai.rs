@@ -42,8 +42,8 @@ impl Model for OpenAiModel {
         format!("openai:{}", self.model)
     }
 
-    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
-        self.transcribe_wav(wav).await
+    async fn transcribe(&self, wav: &std::path::Path, language: &str) -> Result<String> {
+        self.transcribe_wav(wav, language).await
     }
 
     /// `/audio/speech`：要 WAV。音色没配就不带，后端用它自己的默认。
@@ -141,12 +141,15 @@ impl Model for OpenAiModel {
 }
 
 impl OpenAiModel {
-    /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model。reqwest 没开 multipart，自己拼。
-    async fn transcribe_wav(&self, wav: &std::path::Path) -> Result<String> {
+    /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model、一个 language（空着不带）。reqwest 没开 multipart，自己拼。
+    async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<String> {
         let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
         let boundary = format!("qing{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let mut body = Vec::with_capacity(audio.len() + 512);
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n", self.model).as_bytes());
+        if !language.is_empty() {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n").as_bytes());
+        }
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"heard.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
         body.extend_from_slice(&audio);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());

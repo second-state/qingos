@@ -224,8 +224,8 @@ pub trait Model: Send + Sync {
     fn name(&self) -> String;
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
 
-    /// 识别一段录音（WAV）。会的后端才实现。
-    async fn transcribe(&self, _wav: &std::path::Path) -> Result<String> {
+    /// 识别一段录音（WAV）。`language` 是设备的语言（`[device] language`，如 `zh`）。会的后端才实现。
+    async fn transcribe(&self, _wav: &std::path::Path, _language: &str) -> Result<String> {
         bail!("{} 不会识别", self.name())
     }
 
@@ -251,6 +251,8 @@ pub struct ModelService {
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
+    /// 设备的语言，识别时告诉后端：不告诉它就自己猜，短句会猜成别的语言（2026-10-27 板子上把一句认成了丹麦语）。
+    language: String,
 }
 
 impl ModelService {
@@ -306,6 +308,7 @@ impl ModelService {
             private: Default::default(),
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
+            language: cfg.device.language.clone(),
         })
     }
 
@@ -648,7 +651,7 @@ impl ModelService {
         }
         let mut last_err = None;
         for (info, model) in chain {
-            match model.transcribe(wav).await {
+            match model.transcribe(wav, &self.language).await {
                 Ok(text) => {
                     if let Some(store) = &self.store {
                         let _ = store.record_model_call(&CallRecord {

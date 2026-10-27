@@ -21,7 +21,7 @@ impl Model for MockModel {
     }
 
     /// 录音旁边有同名的 .txt 就当识别结果：测试和验收用。
-    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
+    async fn transcribe(&self, wav: &std::path::Path, _language: &str) -> Result<String> {
         let txt = wav.with_extension("txt");
         std::fs::read_to_string(&txt)
             .map(|t| t.trim().to_string())

@@ -169,11 +169,13 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
 /// 系统要说的话变成声音：`Say`、`Ask` 切成句子，一句一句送模型服务的 `speak` 角色，合成好一句发一个 `Speech`。
 /// 前面紧跟着 `Sound` 的那句跳过（app 的卡自己带了声音）。静音了不合成。`speak` 没绑也不合成。
 /// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。
+/// 人问的一轮想完（`Round`），排在最后的那句合成好以后发 `Answered`：追问窗口等回答念完才开。
 async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
     use std::sync::atomic::{AtomicU64, Ordering};
     // 第几轮话：打断一次加一。合成的那头只放当前这一轮的。
     let round = Arc::new(AtomicU64::new(0));
-    let (tx, mut todo) = tokio::sync::mpsc::unbounded_channel::<(u64, String)>();
+    // 要合成的一句；`None` 是这一轮的话到这里为止。
+    let (tx, mut todo) = tokio::sync::mpsc::unbounded_channel::<(u64, Option<String>)>();
     {
         let (bus, round, model) = (bus.clone(), round.clone(), model.clone());
         tokio::spawn(async move {
@@ -182,6 +184,10 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 if n != round.load(Ordering::Relaxed) {
                     continue;
                 }
+                let Some(text) = text else {
+                    bus.emit(Event::Answered);
+                    continue;
+                };
                 match model.speak(&user, &text).await {
                     Ok(wav) if n == round.load(Ordering::Relaxed) => bus.emit(Event::Speech(crate::card::Sound {
                         mime: "audio/wav".into(),
@@ -210,6 +216,10 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 round.fetch_add(1, Ordering::Relaxed);
                 continue;
             }
+            Ok(Event::Round(r)) if !r.background => {
+                let _ = tx.send((round.load(Ordering::Relaxed), None));
+                continue;
+            }
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
@@ -218,7 +228,7 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
         }
         let n = round.load(Ordering::Relaxed);
         for s in sentences(&text) {
-            let _ = tx.send((n, s));
+            let _ = tx.send((n, Some(s)));
         }
     }
 }
@@ -337,6 +347,28 @@ mod tests {
         tokio::task::yield_now().await;
         bus.emit(Event::Say("没绑 speak 的不出声音。".into()));
         assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 0);
+    }
+
+    /// 人问的一轮想完：最后一句的 Speech 发出去以后才发 Answered（追问窗口等回答念完才开）。事件引出的一轮不发。
+    #[tokio::test]
+    async fn answered_comes_after_the_last_speech() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Round(crate::bus::Round { background: true, ..Default::default() }));
+        bus.emit(Event::Say("今天是十月二十七号，星期二。我在待命，随时听您吩咐。".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            match ev {
+                Event::Speech(_) => seen.push("speech"),
+                Event::Answered => seen.push("answered"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["speech", "speech", "answered"]);
     }
 
     /// 人开口了：还没合成的句子不要了。

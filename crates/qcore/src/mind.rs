@@ -97,6 +97,10 @@ impl Talk {
     }
 }
 
+
+/// 这些来源的 `Notice` 是系统自己的状态，只给屏看：升级进度（qconsole 的 ota）、模型能不能用（hooks.rs）。
+const SCREEN_ONLY: &[&str] = &["升级", "模型"];
+
 impl Mind {
     pub fn new(
         cfg: Config,
@@ -291,6 +295,9 @@ impl Mind {
                         RingState::Idle
                     });
                 }
+                // 系统自己的状态（升级进度、模型能不能用）：屏上画就够了，不念，也不叫 agent 想。
+                // 以前都念：合成接上以后，升级每一步都念一遍，模型恢复了念「好了」（2026-10-27 板子上）。
+                Ok(Event::Notice { source, .. }) if SCREEN_ONLY.contains(&source.as_str()) => {}
                 // 外设报的事：念出来。静音了就只记着不说。订阅了的 agent 也想一想。
                 Ok(Event::Notice { source, text }) => {
                     if self.voice.muted() {

@@ -147,3 +147,26 @@ async fn event_round_cannot_write_memory() {
     );
     bus.emit(Event::Quit);
 }
+
+/// 系统自己的状态（升级进度、模型好了）只给屏看，不念；外设报的事照念。
+#[tokio::test]
+async fn system_status_notices_are_not_spoken() {
+    let mut cfg = Config::default();
+    cfg.storage.path = ":memory:".into();
+    let bus = Bus::new();
+    let mut rt = Runtime::new(cfg, Arc::new(Watchful), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    let mut rx = bus.subscribe();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    bus.emit(Event::Notice { source: "升级".into(), text: "取清单".into() });
+    bus.emit(Event::Notice { source: "模型".into(), text: "好了".into() });
+    bus.emit(Event::Notice { source: "门铃".into(), text: "门口有人按铃".into() });
+    let mut said = vec![];
+    while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
+        if let Event::Say(t) = ev {
+            said.push(t);
+        }
+    }
+    assert_eq!(said, ["门口有人按铃"]);
+}

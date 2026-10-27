@@ -572,10 +572,9 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .write(&mut sock)
                     .await;
             }
-            inner.deps.presence_say("开始升级，别断电。");
+            // 升级不念：进度和结果都在屏上的升级页，控制台也回了。念出来没用（2026-10-27 dragon）。
             let r = match ota::upgrade(&url, &inner.deps.bus).await {
                 Ok(m) => {
-                    inner.deps.presence_say(&m);
                     // 屏上的升级页靠它换成「写好了」：以前只念不发，屏一直停在「正在升级 · 别断电」（2026-10-26 板子上）。
                     inner.deps.bus.emit(Event::Notice {
                         source: "升级".into(),
@@ -585,7 +584,6 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 }
                 Err(e) => {
                     let m = format!("升级没成：{e:#}");
-                    inner.deps.presence_say(&m);
                     inner.deps.bus.emit(Event::Notice {
                         source: "升级".into(),
                         text: m.clone(),

@@ -15,7 +15,7 @@
 // - A B C 短按：核心的实体键（确认、以后都允许、取消·静音），松手时报。
 //   长按一秒：换氛围灯风格 1 2 3，只在本地，不报。
 // - 旋钮：转是喇叭音量，报 `KNOB +n` / `KNOB -n`（几格，顺时针为正），核心调（2026-10-27 dragon 改的）。
-//   按住三秒报 `KNOB HOLD`，核心全部停下。
+//   点一下（一秒内松开、按着时没转）报 `KNOB CLICK`，核心开始听，在听时就是说完了。按住三秒报 `KNOB HOLD`，核心全部停下。
 //
 // 烧录：看 README。一定要带 --board-options wait_linux_boot=no：默认它等 Linux 拉高一根线才跑，擎不拉。
 // 不要用 delay()：这块板子上它会醒得很晚（README「坑」）。要等就看 millis()。
@@ -224,7 +224,7 @@ void pollButtons(unsigned long now) {
 }
 
 int16_t knobPos = 0;
-bool knobDown = false, knobHaltSent = false;
+bool knobDown = false, knobHaltSent = false, knobTurned = false;
 unsigned long knobSince = 0, knobAt = 0;
 
 // 转了几格报给核心（喇叭音量）。位置是 16 位计数，相减自己处理回绕。正负哪边是顺时针上板对过。
@@ -240,11 +240,15 @@ void pollKnob(unsigned long now) {
     QING_LINK.print("KNOB ");
     if (delta > 0) QING_LINK.print("+");
     QING_LINK.println(delta);
+    if (knobDown) knobTurned = true;
   }
   if (down != knobDown) {
+    // 松手：按得短、中间没转，算点一下。
+    if (!down && !knobHaltSent && !knobTurned && now - knobSince < HOLD_MS) QING_LINK.println("KNOB CLICK");
     knobDown = down;
     knobSince = now;
     knobHaltSent = false;
+    knobTurned = false;
   }
   if (knobDown && !knobHaltSent && now - knobSince >= HALT_MS) {
     knobHaltSent = true;

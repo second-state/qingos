@@ -1,4 +1,4 @@
-//! 语音这张脸（issue #2）：按 A 开始听、追问窗口、按 C 打断或静音、静音开关、有人走近打招呼、
+//! 语音这张脸（issue #2）：按 A 或点旋钮开始听、在听时点旋钮是说完了、追问窗口、按 C 打断或静音、静音开关、有人走近打招呼、
 //! 念出卡上的按钮名等于按了它。它和小屏、控制台一样是一张脸，不是大脑。
 //!
 //! 大脑只收这张脸放行的话（`Request`），出文字和卡。听到的话（`Heard`，来自识别、打字、控制台）先到这里：
@@ -77,6 +77,11 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                 if !state.muted() {
                     bus.emit(Event::Wake("按键".into()));
                 }
+            }
+            // 点旋钮：没在听就开始听（和 A 一样）；在听就是说完了，和屏上「说完了」一样。
+            // 说话放在旋钮上，A 以后可以只管确认（2026-10-27 dragon 定的，A 先照旧）。
+            Ok(Event::KnobClick) if !asking && !halted && !state.muted() => {
+                bus.emit(if state.awake() { Event::Done } else { Event::Wake("按键".into()) });
             }
             // 在听的时候按 C：取消在听。没在听：静音开关。
             Ok(Event::Button(Button::C)) if !asking && !halted => {
@@ -200,6 +205,17 @@ mod tests {
             Some(Event::Action { from, key, .. }) => assert_eq!((from.as_str(), key.as_str()), ("family", "later")),
             e => panic!("该是动作：{e:?}"),
         }
+    }
+
+    /// 点旋钮：没在听是开始听，在听是说完了。
+    #[tokio::test]
+    async fn knob_click_wakes_then_finishes() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::KnobClick);
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_some());
+        assert!(state.awake());
+        bus.emit(Event::KnobClick);
+        assert!(next(&mut rx, |e| matches!(e, Event::Done)).await.is_some());
     }
 
     /// 守门人在问的时候，A 是确认，不是开口。

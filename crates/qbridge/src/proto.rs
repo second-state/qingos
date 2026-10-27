@@ -69,6 +69,8 @@ pub enum FromMcu {
     },
     /// 旋钮按住了三秒：全部停下。
     KnobHold,
+    /// 旋钮点了一下：开始听，或者说完了。
+    KnobClick,
     /// 旋钮转了几格，顺时针是正（`KNOB +2`、`KNOB -1`）。运行时拿它调喇叭音量。
     Knob(i32),
     Mute(bool),
@@ -118,6 +120,7 @@ pub fn parse(line: &str) -> Option<FromMcu> {
         }
         "KNOB" => match it.next()? {
             "HOLD" => Some(FromMcu::KnobHold),
+            "CLICK" => Some(FromMcu::KnobClick),
             n => n.trim_start_matches('+').parse().ok().filter(|&d: &i32| d != 0).map(FromMcu::Knob),
         },
         "MUTE" => Some(FromMcu::Mute(it.next()? == "1")),
@@ -168,6 +171,7 @@ mod tests {
             })
         );
         assert_eq!(parse("KNOB HOLD"), Some(FromMcu::KnobHold));
+        assert_eq!(parse("KNOB CLICK"), Some(FromMcu::KnobClick));
         assert_eq!(parse("KNOB +2"), Some(FromMcu::Knob(2)));
         assert_eq!(parse("KNOB -1"), Some(FromMcu::Knob(-1)));
         assert_eq!(parse("KNOB 0"), None);

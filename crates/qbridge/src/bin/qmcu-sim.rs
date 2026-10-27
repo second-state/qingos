@@ -7,7 +7,7 @@
 //!                                       [bridge] serial 指到这个路径）
 //!   qmcu-sim ... --script "wait needsyou;press A;wait idle;quit"
 //!                                       按脚本动作：wait <state> 等灯环到某个状态，press <A|B|C> 按键，
-//!                                       mute <0|1> 拨开关，dist <cm> 报距离，halt 按住旋钮，turn <格> 转旋钮（音量），
+//!                                       mute <0|1> 拨开关，dist <cm> 报距离，halt 按住旋钮，turn <格> 转旋钮（音量），click 点旋钮，
 //!                                       sleep <ms>，quit
 //!
 //! 它收到的灯环状态打印到 stderr：`[mcu] ring=needsyou`。
@@ -127,6 +127,7 @@ fn main() -> Result<()> {
                     "dist" => send(&format!("DIST {arg}\n")),
                     "halt" => send("KNOB HOLD\n"),
                     "turn" => send(&format!("KNOB {arg}\n")),
+                    "click" => send("KNOB CLICK\n"),
                     "sleep" => {
                         std::thread::sleep(Duration::from_millis(arg.parse().unwrap_or(500)))
                     }

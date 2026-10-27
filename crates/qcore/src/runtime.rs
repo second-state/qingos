@@ -152,12 +152,11 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
     const STEP: i32 = 5;
     let mut rx = bus.subscribe();
     loop {
-        let steps = match rx.recv().await {
-            Ok(Event::Knob(n)) => n,
+        let next = match rx.recv().await {
+            Ok(Event::Knob(n)) => (level as i32 + n * STEP).clamp(0, 100) as u32,
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        let next = (level as i32 + steps * STEP).clamp(0, 100) as u32;
         if next == level {
             continue;
         }

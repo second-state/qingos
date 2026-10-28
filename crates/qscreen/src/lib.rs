@@ -339,6 +339,8 @@ pub(crate) struct View {
     pub page_tap: Option<(String, Instant)>,
     /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
     pub asking: Option<view::Asking>,
+    /// 本地动作做完的回答：到这个时候自己回家。那只是一句确认，留着没用（2026-10-28 板子上停在「提醒」那屏）。
+    pub ask_home_at: Option<Instant>,
     /// 夜里调暗中。
     pub night: bool,
     /// 免打扰时段，给设置页看。
@@ -418,6 +420,7 @@ impl Default for View {
             app_titles: Vec::new(),
             page_tap: None,
             asking: None,
+            ask_home_at: None,
             night: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
@@ -704,6 +707,12 @@ impl Face {
                             }
                             if v.info_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.info_until = None;
+                            }
+                            if v.ask_home_at.is_some_and(|t| t < Instant::now()) {
+                                v.ask_home_at = None;
+                                if matches!(v.asking, Some(view::Asking::Answer { .. })) {
+                                    v.asking = None;
+                                }
                             }
                             if v.blink_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.blink_until = None;

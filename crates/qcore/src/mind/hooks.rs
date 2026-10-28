@@ -71,6 +71,7 @@ pub(super) async fn before_call(
     background: bool,
     stamp: &Stamp,
     turn: &mut TurnState,
+    rec: &mut Transcript,
 ) -> Call {
     turn.did_tools = true;
     let from = agent.map(|a| a.name.clone()).unwrap_or_else(|| m.cfg.device.name.clone());
@@ -93,7 +94,7 @@ pub(super) async fn before_call(
     let origin = if background { Origin::Event } else { Origin::Person };
     match m.guard.perform_by(call, me, &m.user, rx, origin, stamp).await {
         Performed::Done { summary, result, card, silent, .. } => {
-            Call::Result(after_call(m, call, specs, summary, result, card, silent))
+            Call::Result(after_call(m, call, specs, summary, result, card, silent, rec))
         }
         Performed::Denied(why) => Call::Stop(why),
         // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
@@ -102,6 +103,7 @@ pub(super) async fn before_call(
 }
 
 /// 执行能力后：结果交给模型之前。
+#[allow(clippy::too_many_arguments)]
 fn after_call(
     m: &Mind,
     call: &ToolCall,
@@ -110,9 +112,10 @@ fn after_call(
     mut result: Value,
     card: Option<crate::card::Card>,
     silent: bool,
+    rec: &mut Transcript,
 ) -> Value {
     if silent {
-        m.presence.blink(summary.clone());
+        m.done_quietly(rec, summary.clone());
     }
     // 卡给脸去画；念什么由模型定（卡里的 spoken 是能力建议的说法）。
     let card_json = card.as_ref().map(show::card_for_model);

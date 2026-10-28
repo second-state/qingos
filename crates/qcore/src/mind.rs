@@ -48,6 +48,8 @@ pub struct Mind {
     model_bad: std::sync::atomic::AtomicBool,
     /// 语音这张脸的状态（静音、在听），只读。
     voice: Arc<crate::voice::VoiceState>,
+    /// 这个回合是人说出来的：本地动作做完不光闪灯，还念一句。只在人问的回合里开着。
+    spoken: std::sync::atomic::AtomicBool,
     /// 屏上前台是哪一页、各 app 最新交的页：提示里告诉模型人眼前是什么（只读，不能按）。
     screen: std::sync::Mutex<Screen>,
     /// 提示词和参数（agent 包）。
@@ -133,6 +135,7 @@ impl Mind {
             user,
             talk: Default::default(),
             voice,
+            spoken: Default::default(),
             screen: Default::default(),
             pack,
             transcripts,
@@ -280,7 +283,9 @@ impl Mind {
                 // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
                 Ok(Event::Request(text)) => {
                     self.presence.ring(RingState::Listening);
+                    self.spoken.store(self.voice.spoken(), std::sync::atomic::Ordering::Relaxed);
                     self.handle(&text, &mut rx).await;
+                    self.spoken.store(false, std::sync::atomic::Ordering::Relaxed);
                     // 守门人等键的时候收到了"全部停下"：接着停。
                     if self.guard.take_halt() {
                         halted = true;
@@ -382,6 +387,14 @@ impl Mind {
 
 
     /// 说一句话，也记进这个回合的全文记录。
+    /// 本地动作做完了：闪一下灯。人是说话问的就再念一句，说话的人看不见灯。
+    fn done_quietly(&self, rec: &mut Transcript, summary: String) {
+        self.presence.blink(summary.clone());
+        if self.spoken.load(std::sync::atomic::Ordering::Relaxed) {
+            self.say(rec, summary);
+        }
+    }
+
     fn say(&self, rec: &mut Transcript, text: impl Into<String>) {
         let text = text.into();
         rec.line(json!({ "type": "said", "text": text }));

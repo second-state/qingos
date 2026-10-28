@@ -3,7 +3,7 @@
 //!
 //! 大脑只收这张脸放行的话（`Request`），出文字和卡。听到的话（`Heard`，来自识别、打字、控制台）先到这里：
 //! 静音了不放行；念的是卡上的按钮名就直接发动作；别的交给大脑。
-//! 大脑要知道的两件事（静音了没有、人是不是正在说话）在 [`VoiceState`] 里，只读。
+//! 大脑要知道的三件事（静音了没有、人是不是正在说话、这句是不是说出来的）在 [`VoiceState`] 里，只读。
 
 use crate::bus::{Bus, Event};
 use crate::presence::Presence;
@@ -19,6 +19,7 @@ use tokio::sync::broadcast::error::RecvError;
 pub struct VoiceState {
     muted: AtomicBool,
     awake: AtomicBool,
+    spoken: AtomicBool,
 }
 
 impl VoiceState {
@@ -29,6 +30,12 @@ impl VoiceState {
     /// 在追问窗口里：人刚说完，可能还要接着说。
     pub fn awake(&self) -> bool {
         self.awake.load(Ordering::Relaxed)
+    }
+
+    /// 刚放行的那句是说出来的（录音认出来的），不是打字、控制台来的。
+    /// 说话的人看不见灯闪，本地动作做完要念一句（2026-10-28 板子上设了闹钟，一声没出）。
+    pub fn spoken(&self) -> bool {
+        self.spoken.load(Ordering::Relaxed)
     }
 }
 
@@ -46,6 +53,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
     let mut halted = false;
     let mut near = false;
     let mut last_greeting: Option<Instant> = None;
+    // 交出去一段录音：下一句听到的话是它认出来的。
+    let mut recorded = false;
     // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
     let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();
     // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
@@ -115,7 +124,9 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     items.truncate(30);
                 }
             }
+            Ok(Event::Recorded { .. }) => recorded = true,
             Ok(Event::Heard(text)) => {
+                let spoken = std::mem::take(&mut recorded);
                 if state.muted() {
                     bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
                     continue;
@@ -132,6 +143,7 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     bus.emit(Event::Action { from: from.clone(), key: "item".into(), item: Some(k.clone()), card: r.clone() });
                     continue;
                 }
+                state.spoken.store(spoken, Ordering::Relaxed);
                 bus.emit(Event::Request(text));
             }
             Ok(Event::Quit) | Err(RecvError::Closed) => return,

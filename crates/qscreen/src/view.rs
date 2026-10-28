@@ -2747,12 +2747,17 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         Some(Asking::Wait(q)) => Some(q.clone()),
         _ => None,
     };
+    // 本地做完的确认在屏上留几秒；人又开口了就不算它的。
+    let home_soon = || Some(Instant::now() + std::time::Duration::from_secs(6));
+    if matches!(ev, Event::Wake(_) | Event::Heard(_)) {
+        v.ask_home_at = None;
+    }
     match ev {
         // 开口了（屏上点的，或者按键）：在听。
         Event::Wake(_) if v.tab == Tab::Home && designed(v) => v.asking = Some(Asking::Listen),
         // 点了「说完了」：马上换到等回答。听到的字还没回来，先空着；识别不了时系统说的话也接得住。
         Event::Done if v.asking == Some(Asking::Listen) => v.asking = Some(Asking::Wait(String::new())),
-        // 没说话就过了（或者点了「说完了」可手里没话）：回家。回答还在屏上的不动，人自己点回去。
+        // 没说话就过了（或者点了「说完了」可手里没话）：回家。模型的回答还在屏上的不动，人自己点回去。
         Event::Sleep if matches!(&v.asking, Some(Asking::Listen)) || v.asking == Some(Asking::Wait(String::new())) => v.asking = None,
         // 听到了（识别出来的字，或者「再试一次」重发的那句）：等回答。
         Event::Heard(t) if v.asking.is_some() => v.asking = Some(Asking::Wait(t.clone())),
@@ -2765,6 +2770,7 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         Event::Blink(what) if !what.is_empty() => {
             if let Some(q) = waiting {
                 v.asking = Some(Asking::Answer { q, a: what.clone() });
+                v.ask_home_at = home_soon();
             }
         }
         Event::Notice { source, text } if source == "模型" && text != "好了" => {
@@ -2775,7 +2781,12 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         // 这一轮想完了还没说话：出错就是没连上；只做了事不说话，就说好了。
         Event::Round(r) if !r.background => {
             if let Some(q) = waiting.filter(|q| q.chars().take(60).collect::<String>() == r.heard) {
-                v.asking = Some(if r.outcome.starts_with("出错") { Asking::Failed(q) } else { Asking::Answer { q, a: "好了。".into() } });
+                if r.outcome.starts_with("出错") {
+                    v.asking = Some(Asking::Failed(q));
+                } else {
+                    v.asking = Some(Asking::Answer { q, a: "好了。".into() });
+                    v.ask_home_at = home_soon();
+                }
             }
         }
         _ => {}
@@ -3116,6 +3127,15 @@ mod tests {
         v.asking = Some(Asking::Wait(q.clone()));
         follow_ask(&mut v, &Event::Round(qcore::bus::Round { heard: q.clone(), outcome: "做完".into(), ..Default::default() }));
         assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "好了。".into() }));
+        assert!(v.ask_home_at.is_some(), "只是一句确认：过几秒自己回家");
+        // 本地做完（计时）：做了什么就是回答，也过几秒回家。
+        v.asking = Some(Asking::Wait(q.clone()));
+        v.ask_home_at = None;
+        follow_ask(&mut v, &Event::Blink("今天 16:00 提醒你：闹钟时间到了".into()));
+        assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "今天 16:00 提醒你：闹钟时间到了".into() }));
+        assert!(v.ask_home_at.is_some());
+        follow_ask(&mut v, &Event::Wake("按键".into()));
+        assert!(v.ask_home_at.is_none(), "又开口了：不再自己回家");
         v.asking = Some(Asking::Wait(q.clone()));
         follow_ask(&mut v, &Event::Round(qcore::bus::Round { heard: q.clone(), outcome: "出错：超时".into(), ..Default::default() }));
         assert_eq!(v.asking, Some(Asking::Failed(q.clone())));

@@ -203,15 +203,16 @@ impl Capability for Timer {
         host::after(seconds, &format!("timer:{id}"));
         // 账本里记下提醒的是什么："把那个航班提醒取消"靠这些字找回来。
         // 按钟点设的就说钟点："明天 08:00"比"十四小时四十五分一秒后"好懂。
+        // 时间放前头：「提醒：闹钟时间到了（今天 16:00）」读着像已经响了（2026-10-28 板子上）。
         let when = match at {
             Some(at) => {
                 let fire = now + chrono::Duration::seconds(seconds as i64);
                 let day = if fire.date_naive() == now.date_naive() { "今天" } else { "明天" };
-                format!("{day} {at}")
+                format!("{day} {at} ")
             }
             None => format!("{}后", spoken::duration(seconds)),
         };
-        let summary = if label == "时间到" && at.is_none() { format!("计时 {seconds} 秒") } else { format!("提醒：{label}（{when}）") };
+        let summary = if label == "时间到" && at.is_none() { format!("计时 {seconds} 秒") } else { format!("{when}提醒你：{label}") };
         Ok(Outcome::silent(json!({ "timer_id": id, "seconds": seconds, "label": label }), summary, Effect::Reversible))
     }
 

@@ -1,4 +1,4 @@
-//! 追问窗口：接着说的话带上前几轮；耳朵 Sleep 之后是新话题。
+//! 最近的对话：接着说的话带上前几轮；Sleep 之后也带，两分钟没人说话才清。
 
 use async_trait::async_trait;
 use qcore::model::{Message, Model, ModelReply};
@@ -36,7 +36,7 @@ impl Model for Recorder {
 }
 
 #[tokio::test]
-async fn follow_up_sees_earlier_turns_until_sleep() {
+async fn follow_up_sees_earlier_turns_after_sleep() {
     let mut cfg = Config::default();
     cfg.storage.path = ":memory:".into();
     let seen = Arc::new(Mutex::new(vec![]));
@@ -64,7 +64,7 @@ async fn follow_up_sees_earlier_turns_until_sleep() {
     let seen = seen.lock().unwrap().clone();
     assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(seen[1], vec!["明天去北京的航班", "第二班呢"]);
-    assert_eq!(seen[2], vec!["今天天气"]);
+    assert_eq!(seen[2], vec!["明天去北京的航班", "第二班呢", "今天天气"], "Sleep 不清：人再按一下接着说");
     bus.emit(Event::Quit);
 }
 

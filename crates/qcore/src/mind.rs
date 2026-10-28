@@ -41,7 +41,8 @@ pub struct Mind {
     rx: Receiver<Event>,
     me: Principal,
     user: Principal,
-    /// 追问窗口里的对话：上一句说了什么、答了什么。窗口关了（耳朵 Sleep，或两分钟没人说话）就清。
+    /// 最近的对话：上一句说了什么、答了什么。两分钟没人说话就清。
+    /// Sleep 不清：现在每次回答念完都 Sleep，人再按一下接着说，大脑要记得刚才在说什么（2026-10-28 板子上设闹钟，问了时间就忘了）。
     talk: std::sync::Mutex<Talk>,
     /// 上一次调模型没成（额度用完、没 key、网不通）。屏上挂着横条，直到下一次成了。
     model_bad: std::sync::atomic::AtomicBool,
@@ -269,8 +270,6 @@ impl Mind {
                     )
                     .await;
                 }
-                // 追问窗口关了：下一句是新话题。
-                Ok(Event::Sleep) => self.talk.lock().unwrap().clear(),
                 Ok(Event::Page(p)) => {
                     self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
                 }

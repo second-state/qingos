@@ -229,7 +229,7 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
 /// 前面紧跟着 `Sound` 的那句跳过（app 的卡自己带了声音）。静音了不合成。`speak` 没绑也不合成。
 /// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。人开口时先和识别、合成的后端连上。
 /// 人问的一轮想完（`Round`），排在最后的那句发完以后发 `Answered`：音频进程放完回答才结束这次听。
-/// 最后一句是问话（`Ask`，或者以问号结尾），`Answered` 带 `asks`：人要回它，开追问窗口。
+/// 最后一句是问话（`Ask`，或者带问号），`Answered` 带 `asks`：人要回它，开追问窗口。
 async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tokio::sync::mpsc;
@@ -282,7 +282,8 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 t
             }
             Ok(Event::Say(t)) => {
-                asks = t.trim_end().ends_with(['？', '?']);
+                // 问号在中间也算：「几点叫你？告诉我时间，我就设。」（2026-10-28 板子上没开窗口）。
+                asks = t.contains(['？', '?']);
                 t
             }
             Ok(ev @ (Event::Wake(_) | Event::Hush)) => {
@@ -566,7 +567,7 @@ mod tests {
     }
 
     /// 人问的一轮想完：最后一句的 Speech 发出去以后才发 Answered（放完回答才结束这次听）。事件引出的一轮不发。
-    /// 最后一句是问话的，Answered 带 asks（开追问窗口）。
+    /// 最后一句是问话的（问号在中间也算），Answered 带 asks（开追问窗口）。
     #[tokio::test]
     async fn answered_comes_after_the_last_speech() {
         let bus = Bus::new();
@@ -577,7 +578,7 @@ mod tests {
         bus.emit(Event::Round(crate::bus::Round { background: true, ..Default::default() }));
         bus.emit(Event::Say("今天是十月二十七号，星期二。我在待命，随时听您吩咐。".into()));
         bus.emit(Event::Round(crate::bus::Round::default()));
-        bus.emit(Event::Say("要不要帮您去掉？".into()));
+        bus.emit(Event::Say("几点叫你？告诉我时间，我就设。".into()));
         bus.emit(Event::Round(crate::bus::Round::default()));
         let mut seen = vec![];
         while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {

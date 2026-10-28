@@ -105,6 +105,7 @@ impl Runtime {
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
             tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone()));
+            tokio::spawn(voice_timing(self.bus.subscribe()));
             tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
         }
         tokio::spawn(mind.run())
@@ -143,6 +144,37 @@ async fn record_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, sto
         });
         if let Err(e) = r {
             eprintln!("[runtime] 记 app 联网：{e:#}");
+        }
+    }
+}
+
+/// 人说完一句到听见回答，时间花在哪：一轮打一行（识别、想、合成第一段）。
+/// 从录音交出来（`Recorded`）算起，到认出来（`Heard`）、大脑第一句话（`Say` / `Ask`）、第一段声音（`Speech`）。
+/// 没有声音的（静音、没绑 `speak`）不打。人又开口（`Wake`）就重新算。
+async fn voice_timing(mut rx: tokio::sync::broadcast::Receiver<Event>) {
+    use std::time::Instant;
+    let (mut done, mut heard, mut said): (Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None);
+    loop {
+        match rx.recv().await {
+            Ok(Event::Recorded { .. }) => (done, heard, said) = (Some(Instant::now()), None, None),
+            Ok(Event::Heard(_)) if done.is_some() && heard.is_none() => heard = Some(Instant::now()),
+            Ok(Event::Say(_) | Event::Ask(_)) if heard.is_some() && said.is_none() => said = Some(Instant::now()),
+            Ok(Event::Speech(_)) => {
+                if let (Some(d), Some(h), Some(s)) = (done.take(), heard, said) {
+                    let secs = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32();
+                    let now = Instant::now();
+                    eprintln!(
+                        "[voice] 说完到出声 {:.1} 秒：识别 {:.1}，想 {:.1}，合成第一段 {:.1}",
+                        secs(d, now),
+                        secs(d, h),
+                        secs(h, s),
+                        secs(s, now)
+                    );
+                }
+            }
+            Ok(Event::Wake(_)) => done = None,
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => {}
         }
     }
 }

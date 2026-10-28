@@ -525,11 +525,16 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
         let silence = vec![0i16; step * ch];
         let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
+        // 连着放的一串（一句回答切成好几段）：放空了才报一次 played。用的时间比声音长，就是中间等过下一段。
+        let mut run: Option<(f32, Instant, bool)> = None;
         loop {
             while let Ok(item) = rx.try_recv() {
                 queue.push_back(item);
             }
             let Some((samples, rate, n)) = queue.pop_front() else {
+                if let Some((secs, t0, cut)) = run.take() {
+                    emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
+                }
                 if pcm.write(&silence).is_err() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
@@ -544,7 +549,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
                 continue;
             }
             busy2.store(true, Ordering::Relaxed);
-            let t0 = Instant::now();
+            run.get_or_insert((0.0, Instant::now(), false));
             let samples = wav::resample(&samples, rate, pcm.rate);
             let mut cut = false;
             for frame_chunk in samples.chunks(step) {
@@ -566,9 +571,10 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
                     break;
                 }
             }
-            emit(
-                json!({ "event": "played", "secs": samples.len() as f32 / pcm.rate as f32, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }),
-            );
+            if let Some(r) = run.as_mut() {
+                r.0 += samples.len() as f32 / pcm.rate as f32;
+                r.2 |= cut;
+            }
             busy2.store(false, Ordering::Relaxed);
         }
     });

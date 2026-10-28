@@ -107,7 +107,7 @@ impl AudioProcess {
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(
-                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒",
+                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒（多出来的是等下一段）",
                             v["secs"].as_f64().unwrap_or(0.0),
                             v["took_ms"]
                         ),

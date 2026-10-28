@@ -1176,7 +1176,8 @@ fn on_event(ev: &Value) {
                 let mut s = state();
                 s.outbox.push(Outbox { id: id.to_string(), occurrence: None, action: "seen".into(), at: format!("{} {}", today(), now_hm()), text: None });
                 save(&s);
-                host::push(Card::notice("告诉孩子你看到了").with_spoken("好，告诉孩子你看到了。"));
+                // 人自己点的：卡上写一句就够，不念（点了再念一遍是多余的）。
+                host::push(Card::notice("告诉孩子你看到了").with_spoken(""));
                 return;
             }
             let action = if key == "snooze" { "snooze" } else { "done" };
@@ -1284,26 +1285,26 @@ fn due_card(r: &Reminder, at: &str, hm: &str, snooze_minutes: u32) -> Card {
     card
 }
 
-/// 人点了：记结果，回传留在待传里，卡换成结果。
+/// 人点了：记结果，回传留在待传里，卡换成结果。人自己点的，卡上写就够，不念。
 fn on_action(id: &str, action: &str) {
     let mut s = state();
     let Some(r) = s.reminders.iter_mut().find(|r| r.id == id) else {
         return;
     };
     let occurrence = format!("{}@{}@{}", id, today(), r.snooze.clone().unwrap_or_else(|| r.at.clone()));
-    let (body, spoken) = if action == "snooze" {
+    let body = if action == "snooze" {
         let later = host::local_now() + chrono::Duration::minutes(s.snooze_minutes as i64);
         let hm = later.format("%H:%M").to_string();
         r.snooze = Some(hm.clone());
-        (format!("{} 再提醒：{}", hm, r.what), format!("好，{}再提醒。", spoken_time(&hm)))
+        format!("{} 再提醒：{}", hm, r.what)
     } else {
         r.done.push(today());
         r.snooze = None;
-        (format!("已完成：{}{}", r.who, r.what), "记下了。".to_string())
+        format!("已完成：{}{}", r.who, r.what)
     };
     s.outbox.push(Outbox { id: id.to_string(), occurrence: Some(occurrence), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
     save(&s);
-    host::push(Card::notice(body).with_spoken(spoken));
+    host::push(Card::notice(body).with_spoken(""));
     push_home(&s);
 }
 
@@ -1406,7 +1407,7 @@ fn contact_card(s: &State) -> Card {
 /// 不用说话就能捎的几句：屏上点。板子上的麦克风现在录不到，爸妈靠这个。
 const QUICK: [(&str, &str); 3] = [("say:ok", "我们都好"), ("say:call", "给我打个电话"), ("say:miss", "想你们了")];
 
-/// 点了一句：放进待传，马上同步一次。人自己点的，不用再问。
+/// 点了一句：放进待传，马上同步一次。人自己点的，不用再问，也不念。
 fn quick_reply(key: &str) {
     let Some((_, text)) = QUICK.iter().find(|(k, _)| *k == key) else { return };
     let mut s = state();
@@ -1414,7 +1415,7 @@ fn quick_reply(key: &str) {
     save(&s);
     let _ = host::data_write("last-message", format!("{text}（{}）", now_hm()).as_bytes());
     start_sync();
-    host::push(Card::notice(format!("给孩子：{text}")).with_spoken("好，捎过去。"));
+    host::push(Card::notice(format!("给孩子：{text}")).with_spoken(""));
     host::push(contact_card(&state()));
 }
 

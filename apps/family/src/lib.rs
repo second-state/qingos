@@ -118,6 +118,20 @@ struct State {
     /// 照片的说明：「名字@版本」→ 子女写的那句。
     #[serde(default)]
     captions: std::collections::BTreeMap<String, String>,
+    /// 计划里还没看的捎话：捎话 id → 卡上要的。点「再听一遍」照它再推一次卡。
+    #[serde(default)]
+    said: std::collections::BTreeMap<String, Said>,
+}
+
+/// 一条捎话：谁捎的、说的什么、几秒（手机上录的语音才有，没有字）、声音存在哪（app 数据的键）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct Said {
+    from: String,
+    text: String,
+    #[serde(default)]
+    secs: Option<u64>,
+    #[serde(default)]
+    sound: Option<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -783,17 +797,21 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
     }
     // 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
     // 带声音的等声音下好再弹（tick 里下好了会再拉一次计划）；下不来的只弹文字。
+    // 声音留到爸妈点了「看到了」（计划里没有这条了）：这之前能「再听一遍」。
     if let Some(ms) = plan["messages"].as_array() {
         let mut shown = Vec::new();
+        let mut said = std::collections::BTreeMap::new();
         for m in ms {
             let (Some(id), Some(text)) = (m["id"].as_str(), m["text"].as_str()) else { continue };
-            let key = format!("msg@{id}");
-            if s.fired.contains(&key) {
-                continue;
-            }
             let sound = m["sound"].as_str().map(|n| (sound_key(n), n));
             if let Some((k, _)) = &sound {
                 keep.push(k.clone());
+            }
+            let one = Said { from: m["from"].as_str().unwrap_or("孩子").to_string(), text: text.to_string(), secs: m["secs"].as_u64(), sound: sound.as_ref().map(|(k, _)| k.clone()) };
+            said.insert(id.to_string(), one.clone());
+            let key = format!("msg@{id}");
+            if s.fired.contains(&key) {
+                continue;
             }
             let have = match &sound {
                 None => true,
@@ -804,19 +822,11 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
                 round(|r| r.replan = true);
                 continue;
             }
-            let from = m["from"].as_str().unwrap_or("孩子");
-            let mut card = Card::text(text, format!("{from}捎话来：{text}"))
-                .with_title(format!("{from}捎话"))
-                .with_ref(id.to_string())
-                .with_actions(&[("seen", "看到了")])
-                .urgent();
-            if let Some(bytes) = sound.and_then(|(k, _)| host::data_read(&k)) {
-                card = card.with_sound("audio/wav", &bytes);
-            }
-            host::push(card);
+            host::push(message_card(id, &one, !quiet(&now_hm())));
             shown.push(key);
         }
         s.fired.extend(shown);
+        s.said = said;
     }
     if let Some(m) = plan["settings"]["snooze_minutes"].as_u64() {
         s.snooze_minutes = m.clamp(1, 120) as u32;
@@ -1155,6 +1165,12 @@ fn on_event(ev: &Value) {
                 quick_reply(key);
                 return;
             }
+            if key == "replay" {
+                if let Some(m) = state().said.get(id) {
+                    host::push(message_card(id, m, true));
+                }
+                return;
+            }
             if key == "seen" {
                 // 看了子女捎来的话：回传，子女端显示「爸妈看到了」。
                 let mut s = state();
@@ -1168,6 +1184,30 @@ fn on_event(ev: &Value) {
         }
         _ => {}
     }
+}
+
+/// 夜里（22:00 到 7:00）：子女捎来的话只弹卡，不出声，免得吓着睡觉的人。要听点「再听一遍」。
+fn quiet(hm: &str) -> bool {
+    !("07:00".."22:00").contains(&hm)
+}
+
+/// 捎话卡。只有声音没有字的（手机上录的）写「谁发来一段话（几秒）」。`play` 是带上声音、推出来就放。
+fn message_card(id: &str, m: &Said, play: bool) -> Card {
+    let voice = m.text.is_empty();
+    let (body, spoken) = if voice {
+        let secs = m.secs.map(|n| format!("（{n} 秒）")).unwrap_or_default();
+        (format!("{}发来一段话{secs}", m.from), format!("{}发来一段话", m.from))
+    } else {
+        (m.text.clone(), format!("{}捎话来：{}", m.from, m.text))
+    };
+    let bytes = m.sound.as_deref().and_then(host::data_read);
+    let seen = if voice { "听到了" } else { "看到了" };
+    let mut card = Card::text(body, spoken).with_title(format!("{}捎话", m.from)).with_ref(id.to_string()).urgent();
+    card = if bytes.is_some() { card.with_actions(&[("replay", "再听一遍"), ("seen", seen)]) } else { card.with_actions(&[("seen", seen)]) };
+    if let Some(b) = bytes.filter(|_| play) {
+        card = card.with_sound("audio/wav", &b);
+    }
+    card
 }
 
 /// 到点的提醒：推一张醒目的卡，两个大按钮。
@@ -1441,11 +1481,11 @@ mod tests {
                     "version": 7,
                     "reminders": [{ "id": "r1", "who": "妈妈", "what": "吃药", "at": "23:59", "sound": "s1.wav" }],
                     "photos": [{ "name": "a.jpg", "tag": "1" }],
-                    "messages": [{ "id": "m1", "from": "小明", "text": "周五回来", "sound": "m1.wav" }]
+                    "messages": [{ "id": "m1", "from": "小明", "text": "周五回来", "sound": "m1.wav" }, { "id": "m2", "from": "小明", "text": "", "sound": "m2.wav", "secs": 3 }]
                 }))
                 .unwrap(),
                 "http://kids/family/photo/a.jpg" => b"jpg".to_vec(),
-                "http://kids/family/sound/s1.wav" | "http://kids/family/sound/m1.wav" => b"RIFF".to_vec(),
+                "http://kids/family/sound/s1.wav" | "http://kids/family/sound/m1.wav" | "http://kids/family/sound/m2.wav" => b"RIFF".to_vec(),
                 "http://kids/family/status" => b"{}".to_vec(),
                 _ => return Ok(host::Response { status: 404, body: vec![] }),
             };
@@ -1461,10 +1501,30 @@ mod tests {
         assert_eq!(s.plan_version, 7);
         assert_eq!(s.reminders[0].sound.as_deref(), Some("sound-s1.wav"));
         assert_eq!(s.photos, vec!["a.jpg@1".to_string()]);
-        assert!(s.fired.contains(&"msg@m1".to_string()));
+        assert!(s.fired.contains(&"msg@m1".to_string()) && s.fired.contains(&"msg@m2".to_string()));
+        assert_eq!(s.said["m2"], Said { from: "小明".into(), text: "".into(), secs: Some(3), sound: Some("sound-m2.wav".into()) }, "录的语音记下了，「再听一遍」用");
         let keys = host::data_list();
         assert!(keys.contains(&"photo-a.jpg@1".to_string()) && keys.contains(&"sound-m1.wav".to_string()));
         assert!(!keys.contains(&"photo-old.jpg@".to_string()), "计划里没有的旧照片删掉了：{keys:?}");
+    }
+
+    /// 语音捎话的卡：写谁发来、几秒；有「再听一遍」；`play` 才带声音。字的捎话照旧。
+    #[test]
+    fn voice_message_card() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        host::data_write("sound-v.wav", b"RIFFwav").unwrap();
+        let v = Said { from: "小明".into(), text: "".into(), secs: Some(12), sound: Some("sound-v.wav".into()) };
+        let c = message_card("v", &v, true);
+        assert!(matches!(&c.body, qapp::CardBody::Text { body, .. } if body == "小明发来一段话（12 秒）"), "{:?}", c.body);
+        let keys: Vec<(&str, &str)> = c.actions.iter().map(|a| (a.key.as_str(), a.label.as_str())).collect();
+        assert_eq!(keys, vec![("replay", "再听一遍"), ("seen", "听到了")]);
+        assert!(c.sound.is_some() && c.urgent && c.ref_.as_deref() == Some("v"));
+        assert!(message_card("v", &v, false).sound.is_none(), "夜里不带声音");
+        let t = message_card("t", &Said { from: "小明".into(), text: "周五回来".into(), ..Default::default() }, true);
+        assert!(matches!(&t.body, qapp::CardBody::Text { body, .. } if body == "周五回来"));
+        assert_eq!(t.actions.len(), 1);
+        assert!(quiet("22:00") && quiet("06:59") && !quiet("07:00") && !quiet("21:59"));
     }
 
     /// 「今天的事情」是 app 交的页（ADR 0009）：点「我的备忘」在同一页里换，「回到今天」换回来。

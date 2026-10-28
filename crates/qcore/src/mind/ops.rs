@@ -165,7 +165,7 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
             if let Some(c) = card {
                 m.presence.card(c);
             } else if silent {
-                m.done_quietly(rec, summary);
+                m.presence.blink(summary);
             }
         }
         Performed::Denied(why) => m.say(rec, why),

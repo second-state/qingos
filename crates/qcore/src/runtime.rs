@@ -230,6 +230,8 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
 /// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。人开口时先和识别、合成的后端连上。
 /// 人问的一轮想完（`Round`），排在最后的那句发完以后发 `Answered`：音频进程放完回答才结束这次听。
 /// 最后一句是问话（`Ask`，或者带问号），`Answered` 带 `asks`：人要回它，开追问窗口。
+/// 人说出来的那一轮（`Request` 时语音这张脸记着），本地动作做完的 `Blink` 也念：说话的人看不见灯。
+/// 在这里念而不在语音这张脸念：`Blink` 和 `Round` 在同一条流里按顺序来，念的话排在 `Answered` 前面。
 async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tokio::sync::mpsc;
@@ -271,6 +273,8 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
     let mut app_sound = false;
     // 这一轮最后说的那句是不是问话。
     let mut asks = false;
+    // 这一轮是人说出来的。
+    let mut spoken = false;
     loop {
         let text = match rx.recv().await {
             Ok(Event::Sound(_)) => {
@@ -297,7 +301,16 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 }
                 continue;
             }
+            Ok(Event::Request(_)) => {
+                spoken = voice.spoken.load(Ordering::Relaxed);
+                continue;
+            }
+            Ok(Event::Blink(t)) if spoken && !t.is_empty() => {
+                asks = false;
+                t
+            }
             Ok(Event::Round(r)) if !r.background => {
+                spoken = false;
                 let _ = tx.send((round.load(Ordering::Relaxed), Err(std::mem::take(&mut asks))));
                 continue;
             }
@@ -590,6 +603,34 @@ mod tests {
             }
         }
         assert_eq!(seen, ["speech", "speech", "answered", "speech", "asks"], "回答是问话才开追问窗口");
+    }
+
+    /// 本地动作做完的 Blink：人说出来的那一轮念，排在 Answered 前面；打字来的不念。
+    #[tokio::test]
+    async fn blink_is_spoken_only_in_a_spoken_round() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Request("开灯".into()));
+        bus.emit(Event::Blink("灯开了".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        // 语音这张脸先记再放 Request：等嘴读完上一轮再改。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        voice.spoken.store(true, std::sync::atomic::Ordering::Relaxed);
+        bus.emit(Event::Request("今天下午4点".into()));
+        bus.emit(Event::Blink("今天 16:00 提醒你：闹钟时间到了".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            match ev {
+                Event::Speech(_) => seen.push("speech"),
+                Event::Answered { .. } => seen.push("answered"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["answered", "speech", "answered"], "打字的那轮只闪灯；说出来的那轮念完才算答完");
     }
 
     /// 人开口了：还没合成的句子不要了。

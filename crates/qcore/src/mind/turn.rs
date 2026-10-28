@@ -108,7 +108,7 @@ impl Mind {
             let stamp = Stamp { agent: Some(self.pack.stamp()), model: Some(model) };
             for call in &reply.tool_calls {
                 log.tools.push(call.name.clone());
-                match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn, rec).await {
+                match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
                     Call::Result(content) => {
                         rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
                         messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });

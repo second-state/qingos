@@ -379,13 +379,28 @@ pub fn find(dir: Direction) -> Option<(u32, u32)> {
     None
 }
 
-/// 解析配置里的设备写法：`auto`、`0,0`、`1,0`。
+/// 解析配置里的设备写法：`auto`、`0,0`、`1,0`，或者用声卡的名字 `qatom,0`。
+/// 卡号每次开机可能不一样（USB 声卡和板载声卡谁先出来不一定，2026-10-26 板子上两次开机就换了），名字不变。
+/// 名字对应的声卡还没出来就返回 None，调用的地方会过一会儿再试。
 pub fn parse_spec(spec: &str, dir: Direction) -> Option<(u32, u32)> {
     if spec == "auto" || spec.is_empty() {
         return find(dir);
     }
     let (c, d) = spec.split_once(',')?;
-    Some((c.trim().parse().ok()?, d.trim().parse().ok()?))
+    let card = match c.trim().parse() {
+        Ok(n) => n,
+        Err(_) => card_by_name(&std::fs::read_to_string("/proc/asound/cards").ok()?, c.trim())?,
+    };
+    Some((card, d.trim().parse().ok()?))
+}
+
+/// 在 /proc/asound/cards 的内容里按名字找卡号。行形如 ` 1 [qatom          ]: USB-Audio - qatom`。
+fn card_by_name(cards: &str, name: &str) -> Option<u32> {
+    cards.lines().find_map(|l| {
+        let (num, rest) = l.trim_start().split_once(' ')?;
+        let id = rest.trim_start().strip_prefix('[')?.split(']').next()?.trim();
+        (id == name).then(|| num.parse().ok()).flatten()
+    })
 }
 
 pub fn exists() -> bool {
@@ -444,6 +459,7 @@ const fn iowr(nr: u64, size: usize) -> libc::c_ulong {
     ((3u64 << 30) | ((size as u64) << 16) | ((b'U' as u64) << 8) | nr) as libc::c_ulong
 }
 const IOCTL_CTL_ELEM_INFO: libc::c_ulong = iowr(0x11, std::mem::size_of::<ElemInfo>());
+const IOCTL_CTL_ELEM_READ: libc::c_ulong = iowr(0x12, std::mem::size_of::<ElemValue>());
 const IOCTL_CTL_ELEM_WRITE: libc::c_ulong = iowr(0x13, std::mem::size_of::<ElemValue>());
 
 fn info_bytes(info: &ElemInfo) -> [u8; 128] {
@@ -520,6 +536,56 @@ pub fn mixer_set(card: u32, name: &str, value: &str) -> Result<()> {
     Ok(())
 }
 
+/// 列出声卡的混音器控件和现在的值，一行一个：`名字 = 值`（数值带范围）。控件多于 `max` 个就不列（板载声卡有几百个）。
+/// USB 声卡没声音时看它：音量是不是被设到最低、是不是静音了。
+pub fn mixer_list(card: u32, max: usize) -> Result<Vec<String>> {
+    let ctl = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(format!("/dev/snd/controlC{card}"))
+        .with_context(|| format!("打不开声卡 {card} 的混音器"))?;
+    let fd = ctl.as_raw_fd();
+    let mut out = Vec::new();
+    // 编号从 1 起，一般连着；连着几个没有就当完了。
+    let mut misses = 0;
+    for numid in 1u32.. {
+        if misses >= 4 {
+            break;
+        }
+        if out.len() > max {
+            return Ok(vec![format!("（控件多于 {max} 个，不列）")]);
+        }
+        let id = ElemId { numid, iface: 0, device: 0, subdevice: 0, name: [0; 44], index: 0 };
+        let mut info = ElemInfo { id, ty: 0, access: 0, count: 0, owner: 0, value: [0; 16], reserved: [0; 64] };
+        if ioctl(fd, IOCTL_CTL_ELEM_INFO, &mut info as *mut _ as *mut libc::c_void, "找控件").is_err() {
+            misses += 1;
+            continue;
+        }
+        misses = 0;
+        let end = info.id.name.iter().position(|&c| c == 0).unwrap_or(44);
+        let name = String::from_utf8_lossy(&info.id.name[..end]).to_string();
+        let mut v = ElemValue { id: info.id, indirect: 0, value: [0; 128], reserved: [0; 128] };
+        let count = (info.count as usize).min(8);
+        let value = if ioctl(fd, IOCTL_CTL_ELEM_READ, &mut v as *mut _ as *mut libc::c_void, "读控件").is_err() {
+            "读不了".to_string()
+        } else {
+            match info.ty {
+                CTL_TYPE_BOOLEAN => v.value[..count].iter().map(|&x| if x != 0 { "on" } else { "off" }).collect::<Vec<_>>().join(","),
+                CTL_TYPE_INTEGER => {
+                    let b = info_bytes(&info);
+                    let (min, max) = (i64::from_ne_bytes(b[0..8].try_into().unwrap()), i64::from_ne_bytes(b[8..16].try_into().unwrap()));
+                    let vals: Vec<String> = v.value[..count].iter().map(|&x| (x as i64).to_string()).collect();
+                    format!("{}（{min} 到 {max}）", vals.join(","))
+                }
+                CTL_TYPE_ENUMERATED => (0..count).map(|ch| ((v.value[ch / 2] >> ((ch % 2) * 32)) & 0xffff_ffff).to_string()).collect::<Vec<_>>().join(","),
+                other => format!("类型 {other}"),
+            }
+        };
+        out.push(format!("{name} = {value}"));
+    }
+    Ok(out)
+}
+
 /// 混音器打得开没有（声卡出来了，设备文件也交给了我们）。
 pub fn mixer_ready(card: u32) -> bool {
     OpenOptions::new().read(true).write(true).open(format!("/dev/snd/controlC{card}")).is_ok()
@@ -535,6 +601,15 @@ pub fn parse_mixer(s: &str) -> Option<(&str, &str)> {
 #[cfg(test)]
 mod mixer_tests {
     use super::*;
+
+    #[test]
+    fn card_names_are_looked_up_in_proc_cards() {
+        let cards = " 0 [ArduinoImolaHPH]: qcm2290 - Arduino-Imola-HPH-LOUT\n                      Arduino-Imola-1.0\n 1 [qatom          ]: USB-Audio - qatom\n                      Qing qatom at usb-xhci-hcd.1.auto-1.4, full speed\n";
+        assert_eq!(super::card_by_name(cards, "qatom"), Some(1));
+        assert_eq!(super::card_by_name(cards, "ArduinoImolaHPH"), Some(0));
+        assert_eq!(super::card_by_name(cards, "qa"), None);
+        assert_eq!(super::parse_spec("2,1", super::Direction::Playback), Some((2, 1)));
+    }
 
     #[test]
     fn mixer_lines() {

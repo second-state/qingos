@@ -146,7 +146,14 @@ fn persona(m: &Mind, ask: &mut Ask, rec: &mut Transcript) -> Next {
     Next::Pass
 }
 
+/// 本地意图只认短的指令。长的多半是一段聊天（语音窗口录进来的），句式碰巧对上也不该直接做，交给模型判断
+/// （2026-10-27 板子上一段 15 秒的聊天里有「买了…」，被清单记成了一条）。
+const LOCAL_MAX_CHARS: usize = 30;
+
 async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcript) -> Next {
+    if ask.text.chars().count() > LOCAL_MAX_CHARS {
+        return Next::Pass;
+    }
     let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();
     let Some(call) = crate::intent::route(&ask.text, &local) else { return Next::Pass };
     rec.line(json!({ "type": "call", "by": "local", "tool": call.name, "args": call.args }));

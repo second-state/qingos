@@ -1,9 +1,10 @@
-//! 语音这张脸（issue #2）：按 A 开始听、追问窗口、按 C 打断或静音、静音开关、有人走近打招呼、
+//! 语音这张脸（issue #2）：按 A 或点旋钮开始听、在听时点旋钮是说完了、追问窗口、按 C 打断或静音、静音开关、有人走近打招呼、
 //! 念出卡上的按钮名等于按了它。它和小屏、控制台一样是一张脸，不是大脑。
 //!
 //! 大脑只收这张脸放行的话（`Request`），出文字和卡。听到的话（`Heard`，来自识别、打字、控制台）先到这里：
 //! 静音了不放行；念的是卡上的按钮名就直接发动作；别的交给大脑。
 //! 大脑要知道的两件事（静音了没有、人是不是正在说话）在 [`VoiceState`] 里，只读。
+//! 放行的那句是不是说出来的也记在那里：本地动作做完大脑只闪灯（`Blink`），说出来的那一轮嘴还要念出来。
 
 use crate::bus::{Bus, Event};
 use crate::presence::Presence;
@@ -19,6 +20,8 @@ use tokio::sync::broadcast::error::RecvError;
 pub struct VoiceState {
     muted: AtomicBool,
     awake: AtomicBool,
+    /// 最近放行的那句是说出来的（录音认出来的），不是打字、控制台来的。
+    pub(crate) spoken: AtomicBool,
 }
 
 impl VoiceState {
@@ -46,6 +49,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
     let mut halted = false;
     let mut near = false;
     let mut last_greeting: Option<Instant> = None;
+    // 交出去一段录音：下一句听到的话是它认出来的。
+    let mut recorded = false;
     // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
     let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();
     // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
@@ -64,8 +69,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     continue;
                 }
                 state.awake.store(true, Ordering::Relaxed);
-                // 人开口了，嘴上的话停掉。
-                bus.emit(Event::Hush);
+                // 嘴上的话不用在这里停：音频进程收到 wake 自己先停再叮，合成那头看到 Wake 也丢掉没念的。
+                // 这里另发 Hush 会晚一步到，把叮也停了（2026-10-27）。
                 presence.ring(RingState::Listening);
             }
             Ok(Event::Sleep) => {
@@ -77,6 +82,11 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                 if !state.muted() {
                     bus.emit(Event::Wake("按键".into()));
                 }
+            }
+            // 点旋钮：没在听就开始听（和 A 一样）；在听就是说完了，和屏上「说完了」一样。
+            // 说话放在旋钮上，A 以后可以只管确认（2026-10-27 dragon 定的，A 先照旧）。
+            Ok(Event::KnobClick) if !asking && !halted && !state.muted() => {
+                bus.emit(if state.awake() { Event::Done } else { Event::Wake("按键".into()) });
             }
             // 在听的时候按 C：取消在听。没在听：静音开关。
             Ok(Event::Button(Button::C)) if !asking && !halted => {
@@ -110,7 +120,9 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     items.truncate(30);
                 }
             }
+            Ok(Event::Recorded { .. }) => recorded = true,
             Ok(Event::Heard(text)) => {
+                let spoken = std::mem::take(&mut recorded);
                 if state.muted() {
                     bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
                     continue;
@@ -127,6 +139,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     bus.emit(Event::Action { from: from.clone(), key: "item".into(), item: Some(k.clone()), card: r.clone() });
                     continue;
                 }
+                // 先记再放：嘴收到 Request 时读它。
+                state.spoken.store(spoken, Ordering::Relaxed);
                 bus.emit(Event::Request(text));
             }
             Ok(Event::Quit) | Err(RecvError::Closed) => return,
@@ -191,6 +205,19 @@ mod tests {
         assert!(next(&mut rx, |e| matches!(e, Event::Notice { .. })).await.is_some());
     }
 
+    /// 录音认出来的那句记成说出来的；打字来的不算。
+    #[tokio::test]
+    async fn recorded_heard_is_spoken() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::Recorded { wav: String::new(), secs: 1.0 });
+        bus.emit(Event::Heard("开灯".into()));
+        assert!(next(&mut rx, |e| matches!(e, Event::Request(_))).await.is_some());
+        assert!(state.spoken.load(Ordering::Relaxed));
+        bus.emit(Event::Heard("关灯".into()));
+        assert!(next(&mut rx, |e| matches!(e, Event::Request(_))).await.is_some());
+        assert!(!state.spoken.load(Ordering::Relaxed));
+    }
+
     #[tokio::test]
     async fn saying_a_button_label_presses_it() {
         let (bus, _, mut rx) = face().await;
@@ -200,6 +227,17 @@ mod tests {
             Some(Event::Action { from, key, .. }) => assert_eq!((from.as_str(), key.as_str()), ("family", "later")),
             e => panic!("该是动作：{e:?}"),
         }
+    }
+
+    /// 点旋钮：没在听是开始听，在听是说完了。
+    #[tokio::test]
+    async fn knob_click_wakes_then_finishes() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::KnobClick);
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_some());
+        assert!(state.awake());
+        bus.emit(Event::KnobClick);
+        assert!(next(&mut rx, |e| matches!(e, Event::Done)).await.is_some());
     }
 
     /// 守门人在问的时候，A 是确认，不是开口。

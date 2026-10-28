@@ -1,6 +1,6 @@
 # 第一台设备的硬件清单（2026-10-12，板子到货前写）
 
-设备 = Arduino UNO Q + UNO Media Carrier + 微雪 8-DSI-TOUCH-A 触摸屏 + Modulino 三件套 + USB‑C 扩展坞。
+设备 = Arduino UNO Q + UNO Media Carrier + 微雪 8-DSI-TOUCH-A 触摸屏 + Modulino 三件套（Pixels、Buttons、Knob）+ USB‑C 扩展坞。
 每一行：部件、总线、归 MPU 还是 MCU、擎现在支持到哪。「待对」= 到货后对实物。来源在最后。
 
 ## 主板 UNO Q（ABX00162）
@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
-| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，Mac 上编过。协议用 qmcu-sim 验过。串口名 10-20 在出厂系统上对过 |
+| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：擎的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
@@ -54,9 +54,10 @@
 
 | 部件 | 作用 | 擎支持到哪 |
 |---|---|---|
-| Modulino Pixels | 8 颗灯 = 灯环 | 固件画，协议验过 |
-| Modulino Buttons | A 确认 / B 常设 / C 取消·静音 | 同上。真键接上之后 qing.toml 的 `keys` 改回 false |
-| Modulino Distance | ToF，报「有人走近」 | 同上 |
+| Modulino Pixels | 8 颗灯 = 灯环。闲着是氛围灯（三种风格），有事是状态灯 | 10-23 上板认到 |
+| Modulino Buttons | 短按：A 确认 / B 常设 / C 取消·静音。长按一秒：换氛围灯风格 | 10-23 上板认到。真键接上之后 qing.toml 的 `keys` 改回 false |
+| Modulino Knob | 转：喇叭音量。点一下：开始听，在听时是说完了（这两样 10-27 起，要重刷 MCU）。按住三秒：全部停下 | 10-23 上板认到 |
+| Modulino Distance | ToF，报「有人走近」 | 没买。固件认，接上就报 |
 
 ## 扩展坞上的（归 MPU，USB）
 
@@ -64,6 +65,7 @@
 |---|---|
 | 有线网卡 AX88179 / RTL8152 / CDC‑ECM | 驱动编了，没上板验 |
 | USB 声卡（麦克风 + 喇叭口） | 音频进程 qaudio 认 ALSA 第一块声卡。Media Carrier 的 3.5 mm 能用的话就不要它 |
+| M5 Atom（AtomS3R‑CAM + Atomic Voice Base），固件 qatom | 一个 USB 设备里有标准摄像头（UVC，MJPEG 640×480）和标准声卡（UAC2，麦克风、喇叭各 1 路，48 kHz）。Mac 上验过；10-26 主机模式下板子认到了摄像头和声卡，还没真的录、放、拍。见下面「2026-10-23」「2026-10-26」 |
 | U 盘 `/dev/sda` | 放 qing-data.squashfs（字体）也行 |
 
 ## 2026-10-20 上板记录
@@ -174,7 +176,45 @@
   设备树加常闭那一条，重出镜像看插拔有没有中断；到 Arduino 论坛问（出厂系统也录不到）。录音要先用就插 USB 声卡。
 - qaudio 现在能分开配录音端（`[audio] capture`），录音端也等声卡出来再开。板子 qing.toml 里录音没开。
 
-## 接实体键（2026-10-22 准备好，还没做）
+## 2026-10-23 M5 Atom 当摄像头和声卡
+
+- dragon 手上有一块 AtomS3R‑CAM（ESP32‑S3，GC0308 摄像头），下面叠 Atomic Voice Base（ES8311、NS4150B、一个模拟麦克风、一个喇叭）。
+  它不是裸模组：摄像头和声音都接在 ESP32‑S3 上，不能直接接 Media Carrier 的 CSI 或 DMIC。
+- 定了走 USB：ESP32‑S3 刷 `firmware/qatom`，变成一个标准 USB 设备，里面是一个摄像头加一块声卡。板子内核的 `USB_VIDEO_CLASS`、`SND_USB_AUDIO` 都编了，不用加驱动。
+  录音可以不走耳麦口（见上面「2026-10-21 麦克风」）。
+- Mac 上验过：Photo Booth 有画面，声音设置里麦克风有音量，喇叭响。
+- 10-26 插到板子上了，见下面「2026-10-26 扩展坞和主机模式」。
+- Atom 刷了 qatom 以后，再刷要先按住复位键 2 秒进下载模式，刷完拔插。出厂固件的备份在 dragon 的 Mac 上：`~/m5-backup/`。
+
+## 2026-10-26 扩展坞和主机模式
+
+- **板子不接电脑开不了机**（修了）：扩展坞、只插充电器，屏都黑，不上网；接 Mac 就好。蓝灯（qinit 起来了）亮着。
+  控制台在 USB 串口上（`console=ttyGS0`），没电脑连着时内核的 `gs_write_room` 回 0，qinit 的 `say()` 阻塞着写，第一句就卡死。
+  改成不阻塞以后，只插充电器能开机（a 槽，10-26 验过）。LESSONS.md 记了一条。
+- **`-screen.dtb` 切不成主机**：USB 靠 Type‑C 芯片 ANX7625 定角色，它在 7.2 上起不来（`fail to parse DT : -19`），口一直是设备。
+  新加 `-screen-host.dtb`：屏加上 USB 硬写成主机。
+- **主机模式上板验过**（只试一次的启动项 `qing-h+1.conf`，带 `qing.trial`，下次开机回 `qing-a`）：
+  扩展坞（PD 充电器插在扩展坞上）供电正常；xhci 起来，扩展坞的集线器认到；扩展坞的网口认成 eth0（`cdc_ncm`）；
+  Atom 认成摄像头（`Found UVC 1.50 device qatom`）和声卡 1（`USB-Audio - qatom`，`pcmC1D0p`、`pcmC1D0c`，qinit 交给了音频进程）。
+  Atom 上电先以 ESP32‑S3 自带的 USB 串口出现，固件起来后换成摄像头加声卡，所以开机后断一次再连，是正常的。
+- **主机模式转正**（dragon 10-26 定）：a、b 两个槽的启动项都用 `-screen-host.dtb`，去掉了 `console=ttyGS0`。在线升级照着现在的槽写，
+  新槽也是主机模式，装新版、看日志、重启全走 Wi‑Fi。代价：没有 USB 串口，开发者模式的 shell 进不去。
+  Wi‑Fi 也不通时，屏上「设置 → 系统 → 回出厂系统」，在出厂系统里用 adb 改启动项。
+- **真的录、放、拍都验过了**（10-26）：
+  - 摄像头：控制台 `GET /api/camera`（开发者模式）取到 640×480 的 JPEG。
+  - 喇叭：控制台 `POST /api/beep` 放一秒 440 Hz，听得到。Linux 这头 `PCM Playback Volume = 50`（最大）、没静音。
+    按 A 的「叮」（0.12 秒）听不到，多半是太短，开头被 Atom 吞掉了。没修。
+  - 麦克风：qatom 原来的增益 30 dB 太小，一臂远说话最响的一帧只有 0.02 到 0.03，刚碰到断句的门限，断句不开口。
+    固件改成 ES8311 的最大 42 dB 以后，最响的一帧 0.13 到 0.29，录得到整句（「录了 4.0 秒」）。有一次最大的样本到了 1.0（削顶）；
+    接上识别后端以后听效果，常削顶就退到 36 dB。取过照片以后照样能录。
+- **声卡要按名字指定**：Atom 和板载声卡谁先出来不一定，两次开机卡号就换了。音频进程的设备写 `qatom,0`（控制台 `POST /api/audio`），
+  板子的 qing.toml 写 `ArduinoImolaHPH,1`。现在板子上存的是 `qatom,0`：放音、录音都走 Atom。
+- 有一次取过照片以后麦克风报了 `I/O error`，后来没再出现。音频进程现在读出错会两秒后重开。
+- 「开机就响 08:00 的提醒」（修了）：开机还没对时，时钟从 1970-01-01 08:00 走起，家庭时光屏第一次走表就是 08:00。
+  现在年份早于 2025 就不发走表（`qcore::clock_ok`），对时以后接着发。10-26 板子上拔电验过：对时差了约 57 年，第一个走表是 15:50，没响。
+- 屏上的升级页装完不换（修了）：升级成功只念不发，屏一直停在「正在升级 · 别断电」。以前装完都马上重启，没看见。
+
+## 接实体键（2026-10-22 准备好，10-23 做到第 5 步）
 
 为什么：板子上没有实体键，不可逆的事现在只能从控制台网页确认（`[console] keys = true`），
 局域网里知道口令的都能按。接上 Modulino Buttons 之后关掉它。
@@ -185,15 +225,19 @@
   所以要在**出厂系统**里刷（擎里没有 adb、openocd）。刷完 MCU 的固件留着，回擎照样跑。
 - MCU 那头的线：Zephyr 核的设备树里 `serials = usart1, lpuart1, usart3`，`arduino,router-serial = lpuart1`。
   固件用 `Serial2` = lpuart1，Linux 这头是 `/dev/ttyHS1`。
-  **没在板子上验过**：Zephyr 的 loader 会不会自己占着 lpuart1 跑 Router，要刷上去看 `HELLO` 回不回。
+  10-23 验过：loader 不占 lpuart1，`HELLO` 回来了。
+- 10-23 卡了一阵的两件事（细节在 firmware/qmcu/README.md「坑」）：编的时候不带 `wait_linux_boot=no`，
+  loader 等 Linux 拉高 PG13 才跑程序，擎不拉；固件里的 `delay(50)` 让它停在初始化，去掉所有 `delay` 才好。
 
 步骤（要 dragon 在场的标了）：
 1. 串口 `/factory`，板子回出厂系统（改启动项，先问 dragon）。
-2. Mac 上：`arduino-cli board list` 找板子（adb 序列号），
-   `arduino-cli upload -b arduino:zephyr:unoq -p <序列号> firmware/qmcu`。
+2. Mac 上：`arduino-cli board list` 找板子的口，
+   `arduino-cli upload -b arduino:zephyr:unoq --board-options wait_linux_boot=no -p <口> firmware/qmcu`。
 3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
-4. 回擎：出厂系统里 `sudo -n EXTRA=console=ttyGS0,115200 /usr/bin/bash /home/arduino/qing/install.sh --default --dev`，重启。
-5. 看日志：`QING_CODE=1234 scripts/board-log.sh now bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。
+4. 回擎：出厂系统里 `sudo -n /usr/bin/bash /home/arduino/qing/install.sh --back`，重启。只改默认启动项，不装文件。
+   **不要用 `--default`**：它把 `/home/arduino/qing` 里的旧文件装进 a 槽、版本号设成最高，在线升级装的新版就被顶掉了（10-23 踩过，靠把 b 槽的 version 调高救回来）。
+   板子上那份 install.sh 要是还没有 `--back`，先 `adb push image/board/unoq/install.sh /home/arduino/qing/`。
+5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
    账本那一行的 `confirmed_by` 要是人。
 7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。

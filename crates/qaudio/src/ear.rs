@@ -1,7 +1,9 @@
 //! 耳朵：按键之后断句。
 //!
 //! 平时不听。人按了说话键（运行时发 `wake`）才开始听：按音量找出一句话的起止，把这段录音交出去。
-//! 说完一句留一个追问窗口，窗口里不用再按键；窗口过了就回去不听。
+//! 交出一句以后先不听，等回答念完（运行时发 `follow`）：回答是问话才开追问窗口，窗口里不用再按键；
+//! 不是问话就回去不听，再问要再按（2026-10-27 dragon 定的，和 Siri 一样：一直开窗口会把屋里的聊天当成问题）。
+//! 等回答的这几秒不听：识别、想、合成要七八秒，这时屋里的声音会被当成下一句（2026-10-27 板子上答了两次）。
 //! 断句只看音量：连续响过一小段算开口，连续安静过一小段算说完。没有模型，纯 Rust。
 //! 时间全按样本数算，不看表，这样喂文件和喂麦克风行为一样。
 
@@ -20,8 +22,10 @@ pub enum EarEvent {
 pub struct EarConfig {
     /// 按键之后最多等多久开口（秒）。
     pub listen_secs: f32,
-    /// 说完一句之后追问窗口（秒）。
+    /// 回答是问话时，念完之后的追问窗口（秒）。
     pub follow_up_secs: f32,
+    /// 交出一句以后最多等回答多久（秒）。回答一直没来（没认出来、出错）就回去不听。
+    pub answer_secs: f32,
     /// 多响算有人说话（RMS，满刻度是 1.0）。环境变量 `QING_VAD_THRESHOLD` 能改。
     pub threshold: f32,
     /// 连续响多久算开口（秒）。
@@ -36,7 +40,8 @@ impl Default for EarConfig {
     fn default() -> Self {
         EarConfig {
             listen_secs: 6.0,
-            follow_up_secs: 8.0,
+            follow_up_secs: 5.0,
+            answer_secs: 60.0,
             threshold: std::env::var("QING_VAD_THRESHOLD")
                 .ok()
                 .and_then(|v| v.parse().ok())
@@ -52,8 +57,10 @@ impl Default for EarConfig {
 enum State {
     /// 不听。
     Idle,
-    /// 按键之后：断句。
+    /// 按键之后、追问窗口里：断句。
     Listening,
+    /// 交出一句以后等回答：不听。
+    Waiting,
 }
 
 pub struct Ear {
@@ -61,7 +68,7 @@ pub struct Ear {
     state: State,
     /// 喂进来的样本总数，当钟用。
     clock: u64,
-    /// 到这个样本数还没人说话就睡。
+    /// 到这个样本数还没人说话（等回答时：回答还没来）就睡。
     deadline: u64,
     /// 嘴正在说话。
     speaking: bool,
@@ -73,6 +80,9 @@ pub struct Ear {
     loud_run: u64,
     /// 连续安静了多少样本（开口之后）。
     quiet_run: u64,
+    /// 这次听的时候最大的样本、最响的一帧（RMS）：没听到人说话时看麦克风是没信号还是太小。
+    peak: f32,
+    loudest: f32,
 }
 
 /// 每段话往前补多少（秒）。
@@ -92,11 +102,43 @@ impl Ear {
             seg: Vec::new(),
             loud_run: 0,
             quiet_run: 0,
+            peak: 0.0,
+            loudest: 0.0,
         }
     }
 
+    /// 这次听的时候麦克风有多响：(最大的样本, 最响的一帧的 RMS)，满刻度是 1.0。按键开始听时清零。
+    pub fn level(&self) -> (f32, f32) {
+        (self.peak, self.loudest)
+    }
+
+    /// 这次听还没结束：在断句，或者在等回答。
     pub fn is_listening(&self) -> bool {
-        self.state == State::Listening
+        self.state != State::Idle
+    }
+
+    /// 回答念完了：`open`（回答是问话）就开追问窗口，不是就结束这次听。不在等回答（人又按了键、已经睡了）就不管。
+    pub fn follow(&mut self, open: bool) -> Vec<EarEvent> {
+        if self.state != State::Waiting {
+            return vec![];
+        }
+        self.reset_detector();
+        if open {
+            self.state = State::Listening;
+            self.deadline = self.clock + secs(self.cfg.follow_up_secs);
+            vec![]
+        } else {
+            self.state = State::Idle;
+            vec![EarEvent::Sleep]
+        }
+    }
+
+    /// 交出一句：接着等回答。
+    fn hand_over(&mut self, out: &mut Vec<EarEvent>) {
+        out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
+        self.state = State::Waiting;
+        self.reset_detector();
+        self.deadline = self.clock + secs(self.cfg.answer_secs);
     }
 
     /// 嘴在说话的时候不断句（没有回声消除，别听自己）。
@@ -112,16 +154,21 @@ impl Ear {
         self.state = State::Listening;
         self.reset_detector();
         self.deadline = self.clock + secs(self.cfg.listen_secs);
+        self.peak = 0.0;
+        self.loudest = 0.0;
     }
 
-    /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着是追问窗口，和自己停下一样。
+    /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着等回答，和自己停下一样。
+    /// 手里没有正在录的话（那句已经自己断出去了，或者根本没说）：人说的是「不说了」，这次听就结束。
     pub fn done(&mut self) -> Vec<EarEvent> {
         let mut out = Vec::new();
         if self.state == State::Listening && self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
-            out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
-            self.deadline = self.clock + secs(self.cfg.follow_up_secs);
+            self.hand_over(&mut out);
+        } else if self.state == State::Listening {
+            self.state = State::Idle;
+            self.reset_detector();
+            out.push(EarEvent::Sleep);
         }
-        self.reset_detector();
         out
     }
 
@@ -138,11 +185,18 @@ impl Ear {
         if self.state == State::Idle {
             return out;
         }
-        if self.speaking {
+        if self.state == State::Waiting || self.speaking {
+            if self.state == State::Waiting && self.clock >= self.deadline {
+                self.state = State::Idle;
+                out.push(EarEvent::Sleep);
+            }
             return out;
         }
         for frame in samples.chunks(FRAME) {
-            let loud = rms(frame) >= self.cfg.threshold;
+            let r = rms(frame);
+            self.loudest = self.loudest.max(r);
+            self.peak = frame.iter().fold(self.peak, |m, s| m.max(s.abs()));
+            let loud = r >= self.cfg.threshold;
             if self.seg.is_empty() {
                 // 还没开口。
                 self.pre_roll.extend(frame.iter().copied());
@@ -161,9 +215,8 @@ impl Ear {
                 let done = self.quiet_run >= secs(self.cfg.min_silence_secs)
                     || self.seg.len() as u64 >= secs(self.cfg.max_speech_secs);
                 if done {
-                    out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
-                    self.loud_run = 0;
-                    self.deadline = self.clock + secs(self.cfg.follow_up_secs);
+                    self.hand_over(&mut out);
+                    break;
                 }
             }
         }
@@ -224,6 +277,22 @@ mod tests {
         out
     }
 
+    /// 没听到人说话也报得出麦克风多响：太小（没到门限）和没信号（全是 0）分得开；按键重新开始听时清零。
+    #[test]
+    fn level_tells_too_quiet_from_silent() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.02, ..EarConfig::default() });
+        ear.wake();
+        let soft: Vec<f32> = (0..secs(7.0) as usize).map(|i| if i % 2 == 0 { 0.01 } else { -0.01 }).collect();
+        let events = feed(&mut ear, &soft);
+        assert_eq!(events, vec![EarEvent::Sleep], "太小，没开口就睡");
+        let (peak, loudest) = ear.level();
+        assert!((peak - 0.01).abs() < 1e-6 && (loudest - 0.01).abs() < 1e-3, "{peak} {loudest}");
+        ear.wake();
+        assert_eq!(ear.level(), (0.0, 0.0));
+        feed(&mut ear, &quiet(7.0));
+        assert_eq!(ear.level(), (0.0, 0.0), "没信号就是 0");
+    }
+
     #[test]
     fn idle_ear_ignores_sound() {
         let mut ear = Ear::new(EarConfig::default());
@@ -231,15 +300,16 @@ mod tests {
         assert!(!ear.is_listening());
     }
 
+    /// 交出一句以后等回答：这时屋里的声音不算下一句。回答念完（follow）才开追问窗口，窗口里接着说不用按键。
     #[test]
-    fn two_sentences_then_sleep() {
+    fn waits_for_the_answer_then_follows_up() {
         let mut ear = Ear::new(EarConfig::default());
         ear.wake();
         let mut audio = quiet(1.0);
         audio.extend(loud(1.2));
         audio.extend(quiet(1.0));
         audio.extend(loud(0.8));
-        audio.extend(quiet(10.0));
+        audio.extend(quiet(3.0));
         let events = feed(&mut ear, &audio);
         let recorded: Vec<usize> = events
             .iter()
@@ -248,12 +318,38 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(recorded.len(), 2, "{events:?}");
+        assert_eq!(recorded.len(), 1, "等回答时的声音不是下一句：{events:?}");
         // 第一句 1.2 秒，加前面补的 0.3 秒和后面 0.5 秒的安静。
         let first = recorded[0] as f32 / SAMPLE_RATE as f32;
         assert!((1.9..2.3).contains(&first), "{first}");
-        assert_eq!(events.last(), Some(&EarEvent::Sleep));
+        assert!(ear.is_listening(), "还在等回答");
+        assert!(ear.follow(true).is_empty(), "回答是问话：开追问窗口");
+        let mut audio = loud(0.8);
+        audio.extend(quiet(1.0));
+        let events = feed(&mut ear, &audio);
+        assert!(matches!(events.as_slice(), [EarEvent::Recorded(_)]), "追问窗口里接着说：{events:?}");
+        assert!(ear.follow(true).is_empty());
+        assert_eq!(feed(&mut ear, &quiet(10.0)), vec![EarEvent::Sleep], "窗口过了没人说话");
         assert!(!ear.is_listening());
+        ear.wake();
+        feed(&mut ear, &loud(1.0));
+        feed(&mut ear, &quiet(1.0));
+        assert_eq!(ear.follow(false), vec![EarEvent::Sleep], "回答不是问话：念完就不听了");
+        assert!(!ear.is_listening());
+    }
+
+    /// 回答一直没来（没认出来、出错）：等够了回去不听。不在等回答时 follow 不管用。
+    #[test]
+    fn no_answer_then_sleep() {
+        let mut ear = Ear::new(EarConfig { answer_secs: 5.0, ..EarConfig::default() });
+        assert!(ear.follow(true).is_empty());
+        assert!(!ear.is_listening(), "没在等回答");
+        ear.wake();
+        let mut audio = loud(1.0);
+        audio.extend(quiet(1.0));
+        audio.extend(quiet(5.0));
+        let events = feed(&mut ear, &audio);
+        assert!(matches!(events.as_slice(), [EarEvent::Recorded(_), EarEvent::Sleep]), "{events:?}");
     }
 
     /// 人点了「说完了」：话没停也交出去；点了「取消」：录了一半的不要。
@@ -264,7 +360,12 @@ mod tests {
         assert!(feed(&mut ear, &loud(1.5)).is_empty(), "还在说，没断句");
         let got = ear.done();
         assert!(matches!(got.as_slice(), [EarEvent::Recorded(s)] if s.len() as f32 / SAMPLE_RATE as f32 > 1.4), "{got:?}");
-        assert!(ear.is_listening(), "交出去之后是追问窗口");
+        assert!(ear.is_listening(), "交出去之后等回答");
+        assert!(ear.done().is_empty(), "等回答时再点：接着等");
+        ear.follow(true);
+        assert_eq!(ear.done(), vec![EarEvent::Sleep], "追问窗口里手里没话再点：这次听结束");
+        assert!(!ear.is_listening());
+        ear.wake();
         feed(&mut ear, &loud(1.0));
         ear.sleep();
         assert!(!ear.is_listening());

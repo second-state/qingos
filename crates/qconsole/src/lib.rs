@@ -6,6 +6,7 @@
 //! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
 //! 不回显；网页上的三个键算不算实体键由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
+mod camera;
 mod http;
 pub mod debug;
 pub mod ota;
@@ -373,6 +374,37 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 None => Response::json(json!({"ok":false,"error":"没有屏，或者屏没画出来"})).status(404).write(&mut sock).await,
             }
         }
+        ("GET", "/api/camera") => {
+            // 开发者看接上的摄像头好不好用：拍到的是家里，所以只在开发者模式下给。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let w = req.query("w").and_then(|v| v.parse().ok()).unwrap_or(640);
+            let h = req.query("h").and_then(|v| v.parse().ok()).unwrap_or(480);
+            match tokio::task::spawn_blocking(move || camera::snapshot(w, h)).await {
+                Ok(Ok(jpeg)) if camera::looks_like_jpeg(&jpeg) => Response::bytes(jpeg, "image/jpeg").write(&mut sock).await,
+                Ok(Ok(bad)) => Response::json(json!({"ok":false,"error":format!("拿到 {} 字节，不是完整的 JPEG", bad.len())})).status(502).write(&mut sock).await,
+                Ok(Err(e)) => Response::json(json!({"ok":false,"error":format!("{e:#}")})).status(404).write(&mut sock).await,
+                Err(e) => Response::json(json!({"ok":false,"error":e.to_string()})).status(500).write(&mut sock).await,
+            }
+        }
+        ("POST", "/api/beep") => {
+            // 试音：一秒 440 Hz，和串口的 /beep 一样走卡带声音的路。听喇叭响不响。
+            inner.deps.bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::beep_wav()) }));
+            inner.deps.bus.emit(Event::Say("试音".into()));
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
+        ("POST", "/api/audio") => {
+            // 音频进程用哪块声卡：{"alsa":"1,0","capture":"1,0","mixer":[]}；{"reset":true} 回到 qing.toml。重启生效。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = set_audio(&inner.deps.store, &body);
+            Response::json(match r {
+                Ok(()) => json!({"ok":true,"restart":true}),
+                Err(e) => json!({"ok":false,"error":e.to_string()}),
+            })
+            .write(&mut sock)
+            .await
+        }
         ("POST", "/api/touch") => {
             // 开发者远程点屏：{"x":..,"y":..,"hold":false}，坐标和 /api/screen 的截图对得上。
             if !qcore::dev_mode() {
@@ -540,15 +572,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .write(&mut sock)
                     .await;
             }
-            inner.deps.presence_say("开始升级，别断电。");
+            // 升级不念：进度和结果都在屏上的升级页，控制台也回了。念出来没用（2026-10-27 dragon）。
             let r = match ota::upgrade(&url, &inner.deps.bus).await {
                 Ok(m) => {
-                    inner.deps.presence_say(&m);
+                    // 屏上的升级页靠它换成「写好了」：以前只念不发，屏一直停在「正在升级 · 别断电」（2026-10-26 板子上）。
+                    inner.deps.bus.emit(Event::Notice {
+                        source: "升级".into(),
+                        text: m.clone(),
+                    });
                     json!({"ok":true,"message":m,"slot":ota::current_slot()})
                 }
                 Err(e) => {
                     let m = format!("升级没成：{e:#}");
-                    inner.deps.presence_say(&m);
                     inner.deps.bus.emit(Event::Notice {
                         source: "升级".into(),
                         text: m.clone(),
@@ -717,16 +752,22 @@ fn state(inner: &Inner) -> Value {
 }
 
 /// 换模型：先把 key 写进文件（有的话），再按新配置造一个模型，成了才换上、才记下来。
+/// 带 `roles`（比如 `["listen"]`）就把这些角色绑到这个后端：识别、合成的后端地址不进仓库，绑定也在设备上做。
 fn apply_model(inner: &Inner, body: &Value) -> Result<String> {
     // 不带 name 就是 main。屏上改的也走 ModelService 这一条。
     let pick = |k: &str| body[k].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
-    inner.deps.model.save_backend(qcore::model::BackendEdit {
+    let name = inner.deps.model.save_backend(qcore::model::BackendEdit {
         name: pick("name").unwrap_or_else(|| "main".into()),
         backend: pick("backend").unwrap_or_default(),
         model: pick("model").unwrap_or_default(),
         base_url: pick("base_url").unwrap_or_default(),
         key: pick("key"),
-    })
+        voice: pick("voice"),
+    })?;
+    for role in body["roles"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        inner.deps.model.bind_role(role, vec![name.clone()])?;
+    }
+    Ok(name)
 }
 
 /// 进程清单：跑着的 app 加上别的进程（音频）。
@@ -758,6 +799,22 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
         if let Ok(n) = v.parse::<u32>() {
             cfg.screen.rotate = n;
         }
+    }
+    // 音频进程用哪块声卡：控制台 /api/audio 存的，盖过 qing.toml。接扩展坞上的 USB 声卡时用。空着就照 qing.toml。
+    for (k, slot) in [("audio.alsa", &mut cfg.audio.alsa), ("audio.capture", &mut cfg.audio.capture)] {
+        if let Ok(Some(v)) = store.setting(k) {
+            if !v.is_empty() {
+                *slot = Some(v);
+            }
+        }
+    }
+    if let Ok(Some(v)) = store.setting("audio.mixer") {
+        if let Ok(m) = serde_json::from_str::<Vec<String>>(&v) {
+            cfg.audio.mixer = m;
+        }
+    }
+    if let Some(v) = store.setting("audio.volume").ok().flatten().and_then(|v| v.parse::<u32>().ok()) {
+        cfg.audio.volume = v.min(100);
     }
     // 能力的设置项：`cap.<进程>.<环境变量>`。给那个能力进程当环境变量；开发机上能力在核心进程里跑，就设给自己。
     for (key, val) in store.settings_with_prefix("cap.").unwrap_or_default() {
@@ -843,6 +900,47 @@ fn settings_json(inner: &Inner) -> Value {
     json!(groups)
 }
 
+/// 存音频进程用哪块声卡（`audio.alsa`、`audio.capture`、`audio.mixer`）。设备写 `card,dev` 或 auto；空值 = 照 qing.toml。
+fn set_audio(store: &qcore::store::Store, body: &Value) -> Result<()> {
+    if body["reset"].as_bool() == Some(true) {
+        for k in ["audio.alsa", "audio.capture", "audio.mixer"] {
+            store.set_setting(k, "")?;
+        }
+        return Ok(());
+    }
+    let device = |k: &str| -> Result<Option<String>> {
+        match body.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(v) => {
+                let s = v.as_str().map(str::trim).unwrap_or("");
+                // 卡可以写号或名字（qatom,0）：卡号每次开机可能变，名字不变。
+                let card_ok = |c: &str| !c.is_empty() && c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
+                let ok = s.is_empty() || s == "auto" || s.split_once(',').is_some_and(|(c, d)| card_ok(c) && d.parse::<u32>().is_ok());
+                if !ok {
+                    anyhow::bail!("{k} 要写 card,dev（比如 qatom,0 或 1,0）或 auto");
+                }
+                Ok(Some(s.to_string()))
+            }
+        }
+    };
+    let (alsa, capture) = (device("alsa")?, device("capture")?);
+    let mixer = match body.get("mixer") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(a)) => Some(a.iter().map(|v| v.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("mixer 是一串 名字=值"))).collect::<Result<Vec<_>>>()?),
+        Some(_) => anyhow::bail!("mixer 是一串 名字=值"),
+    };
+    if let Some(v) = alsa {
+        store.set_setting("audio.alsa", &v)?;
+    }
+    if let Some(v) = capture {
+        store.set_setting("audio.capture", &v)?;
+    }
+    if let Some(m) = mixer {
+        store.set_setting("audio.mixer", &serde_json::to_string(&m)?)?;
+    }
+    Ok(())
+}
+
 /// 存一个设置项。返回要不要重启才生效（能力在单独的进程里跑的时候）。
 fn set_setting(inner: &Inner, body: &Value) -> Result<bool> {
     let proc_name = body["process"].as_str().map(str::trim).unwrap_or("");
@@ -926,6 +1024,32 @@ async fn events(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 控制台换声卡：存下来，开机叠到配置上；写错的不收；reset 回到 qing.toml。
+    #[test]
+    fn audio_device_settings_overlay_the_config() {
+        let store = qcore::store::Store::in_memory().unwrap();
+        let board = || {
+            let mut c = Config::default();
+            c.audio.alsa = Some("0,1".into());
+            c.audio.mixer = vec!["HPHL Switch=1".into()];
+            c
+        };
+        set_audio(&store, &json!({"alsa": "1,0", "capture": "1,0", "mixer": []})).unwrap();
+        let mut cfg = board();
+        overlay_settings(&mut cfg, &store);
+        assert_eq!((cfg.audio.alsa.as_deref(), cfg.audio.capture.as_deref()), (Some("1,0"), Some("1,0")));
+        assert!(cfg.audio.mixer.is_empty(), "USB 声卡不要板载声卡的混音器控件");
+
+        assert!(set_audio(&store, &json!({"alsa": "hw:1"})).is_err());
+        assert!(set_audio(&store, &json!({"mixer": "x"})).is_err());
+
+        set_audio(&store, &json!({"reset": true})).unwrap();
+        let mut cfg = board();
+        overlay_settings(&mut cfg, &store);
+        assert_eq!((cfg.audio.alsa.as_deref(), cfg.audio.capture.as_deref()), (Some("0,1"), None));
+        assert_eq!(cfg.audio.mixer, vec!["HPHL Switch=1".to_string()]);
+    }
 
     #[test]
     fn five_wrong_codes_lock_for_a_minute() {

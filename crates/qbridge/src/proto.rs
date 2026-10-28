@@ -53,7 +53,6 @@ pub fn ring_from_name(s: &str) -> Option<RingState> {
 pub enum ButtonAction {
     Down,
     Up,
-    Hold,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -62,11 +61,18 @@ pub enum FromMcu {
         version: u32,
         leds: u32,
         buttons: u32,
+        knob: bool,
     },
     Button {
         which: Button,
         action: ButtonAction,
     },
+    /// 旋钮按住了三秒：全部停下。
+    KnobHold,
+    /// 旋钮点了一下：开始听，或者说完了。
+    KnobClick,
+    /// 旋钮转了几格，顺时针是正（`KNOB +2`、`KNOB -1`）。运行时拿它调喇叭音量。
+    Knob(i32),
     Mute(bool),
     Distance(u32),
     Pong,
@@ -79,6 +85,7 @@ pub fn parse(line: &str) -> Option<FromMcu> {
             let mut version = 1;
             let mut leds = 0;
             let mut buttons = 0;
+            let mut knob = false;
             for tok in it {
                 if let Some(v) = tok.strip_prefix('v') {
                     version = v.parse().unwrap_or(1);
@@ -86,12 +93,15 @@ pub fn parse(line: &str) -> Option<FromMcu> {
                     leds = v.parse().unwrap_or(0);
                 } else if let Some(v) = tok.strip_prefix("buttons=") {
                     buttons = v.parse().unwrap_or(0);
+                } else if let Some(v) = tok.strip_prefix("knob=") {
+                    knob = v == "1";
                 }
             }
             Some(FromMcu::Hello {
                 version,
                 leds,
                 buttons,
+                knob,
             })
         }
         "BTN" => {
@@ -104,11 +114,15 @@ pub fn parse(line: &str) -> Option<FromMcu> {
             let action = match it.next().unwrap_or("DOWN") {
                 "DOWN" => ButtonAction::Down,
                 "UP" => ButtonAction::Up,
-                "HOLD" => ButtonAction::Hold,
                 _ => return None,
             };
             Some(FromMcu::Button { which, action })
         }
+        "KNOB" => match it.next()? {
+            "HOLD" => Some(FromMcu::KnobHold),
+            "CLICK" => Some(FromMcu::KnobClick),
+            n => n.trim_start_matches('+').parse().ok().filter(|&d: &i32| d != 0).map(FromMcu::Knob),
+        },
         "MUTE" => Some(FromMcu::Mute(it.next()? == "1")),
         "DIST" => Some(FromMcu::Distance(it.next()?.parse().ok()?)),
         "PONG" => Some(FromMcu::Pong),
@@ -143,9 +157,26 @@ mod tests {
             Some(FromMcu::Hello {
                 version: 1,
                 leds: 8,
-                buttons: 3
+                buttons: 3,
+                knob: false
             })
         );
+        assert_eq!(
+            parse("HELLO v1 leds=8 buttons=3 knob=1"),
+            Some(FromMcu::Hello {
+                version: 1,
+                leds: 8,
+                buttons: 3,
+                knob: true
+            })
+        );
+        assert_eq!(parse("KNOB HOLD"), Some(FromMcu::KnobHold));
+        assert_eq!(parse("KNOB CLICK"), Some(FromMcu::KnobClick));
+        assert_eq!(parse("KNOB +2"), Some(FromMcu::Knob(2)));
+        assert_eq!(parse("KNOB -1"), Some(FromMcu::Knob(-1)));
+        assert_eq!(parse("KNOB 0"), None);
+        assert_eq!(parse("KNOB x"), None);
+        assert_eq!(parse("BTN A HOLD"), None);
         assert_eq!(
             parse("BTN A DOWN\r"),
             Some(FromMcu::Button {

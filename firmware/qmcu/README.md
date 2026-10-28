@@ -1,6 +1,6 @@
 # qmcu · MCU 端固件
 
-跑在 Arduino UNO Q 的 STM32U585 上。管灯环、按键、静音开关、距离传感器；
+跑在 Arduino UNO Q 的 STM32U585 上。管灯环、按键、旋钮、静音开关、距离传感器；
 Linux 那边的核心（`qing`）通过串口告诉它状态，它自己画灯。协议见
 [`crates/qbridge/src/lib.rs`](../../crates/qbridge/src/lib.rs)，一行一条、人眼能读。
 
@@ -15,9 +15,21 @@ Linux 那边的核心（`qing`）通过串口告诉它状态，它自己画灯�
 
 ## 接什么
 
-Qwiic 口串起来：Modulino **Pixels**（8 颗灯 = 灯环）、Modulino **Buttons**（A 确认 / B 常设 / C 取消·静音）、
-Modulino **Distance**（ToF，报“有人走近”）。都是可选的：没接上的，`HELLO` 里 `buttons=0`，
+Qwiic 口一块接一块串起来，顺序随便：Modulino **Pixels**（8 颗灯 = 灯环）、**Buttons**（A B C）、
+**Knob**（旋钮）、**Distance**（ToF，报“有人走近”）。都是可选的：没接上的，`HELLO` 里 `buttons=0`、`knob=0`，
 距离就不报。静音开关接 **D2 → GND**（拨到地 = 静音），没接就当没静音。
+
+怎么用（2026-10-23 dragon 定的）：
+
+| 动作 | 结果 | 谁管 |
+|---|---|---|
+| 短按 A / B / C | 核心的实体键：确认 / 以后都允许 / 取消·静音。松手时报 | 核心 |
+| 长按 A / B / C 一秒 | 氛围灯换成风格 1 暖光呼吸 / 2 彩虹慢转 / 3 烛光摇曳，白闪一下 | MCU |
+| 转旋钮 | 喇叭音量，一格 5%（报 `KNOB +n` / `KNOB -n`，2026-10-27 改） | 核心 |
+| 点一下旋钮 | 开始听（和按 A 一样）；在听的时候再点是「说完了」（报 `KNOB CLICK`） | 核心 |
+| 按住旋钮三秒 | 全部停下（报 `KNOB HOLD`） | 核心 |
+
+风格只在 MCU 的内存里，断电回到风格 1。灯的亮度固定 40%。音量存在核心的设置 `audio.volume` 里，重启还在。
 
 ## 烧
 
@@ -28,15 +40,26 @@ Modulino **Distance**（ToF，报“有人走近”）。都是可选的：没�
 brew install arduino-cli
 arduino-cli core update-index && arduino-cli core install arduino:zephyr
 arduino-cli lib install Arduino_Modulino
-arduino-cli compile -b arduino:zephyr:unoq firmware/qmcu      # 2026-10-09 在 Mac 上编过：106 KB，13%
-arduino-cli upload  -b arduino:zephyr:unoq -p <串口> firmware/qmcu
+arduino-cli compile -b arduino:zephyr:unoq --board-options wait_linux_boot=no firmware/qmcu
+arduino-cli upload  -b arduino:zephyr:unoq --board-options wait_linux_boot=no -p <串口> firmware/qmcu
 ```
 
 Apple Silicon 的 Mac 上，Arduino 自带的 ctags 是 x86 的，没装 Rosetta 就报 `bad CPU type`。
 `brew install universal-ctags`，把 `~/Library/Arduino15/packages/builtin/tools/ctags/5.8-arduino11/ctags`
 换成指向它的链接。它不给返回类型，所以 `qmcu.ino` 自己写了函数原型。
 
-烧完串口助手连 Serial2 那条线发 `HELLO`，应回 `HELLO v1 leds=8 buttons=3`；发 `RING needsyou` 灯环变黄闪。
+`-p` 是出厂系统起来以后 `arduino-cli board list` 里的那个口：上传走 adb，让板子上的 openocd 经 SWD 刷 STM32。
+所以要在出厂系统里刷（擎里没有 adb 和 openocd）。刷完回擎，桥的日志里应有 `MCU 在线 v1，8 颗灯，3 个键，有旋钮`。
+
+## 坑（2026-10-23 上板踩的）
+
+- **`wait_linux_boot=no` 一定要带。** 默认是「等 Linux」：loader 等 MCU 的 PG13 被 Linux 拉高才跑程序。
+  出厂系统里有服务拉它，擎不拉，程序就永远不跑：灯不亮，桥收不到一个字。
+- **不用 `delay()`。** 旧固件在 `setup()` 里有一个 `delay(50)`，一直停在初始化，进不了主循环。
+  同样的初始化放进一个只数数的小程序，`delay(100)` 又是好的。原因没查到。
+  去掉所有 `delay`、要等就比 `millis()` 以后，固件就跑起来了。
+- 上板查问题：出厂系统里 `/opt/openocd/bin/openocd -s /opt/openocd/share/openocd/scripts -s /opt/openocd -f openocd_gpiod.cfg -c "init; ..."`
+  不停 CPU 也能 `read_memory` 读全局变量。编的时候加 `link_mode=static`，全局变量的地址用 `arm-zephyr-eabi-nm` 查。
 
 ## 先在电脑上看
 

@@ -12,6 +12,7 @@ pub struct OpenAiModel {
     base_url: String,
     api_key: String,
     model: String,
+    voice: String,
 }
 
 impl OpenAiModel {
@@ -30,6 +31,7 @@ impl OpenAiModel {
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
             api_key,
             model: cfg.model.clone(),
+            voice: cfg.voice.clone(),
         })
     }
 }
@@ -40,8 +42,45 @@ impl Model for OpenAiModel {
         format!("openai:{}", self.model)
     }
 
-    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
-        self.transcribe_wav(wav).await
+    async fn transcribe(&self, wav: &std::path::Path, language: &str) -> Result<String> {
+        self.transcribe_wav(wav, language).await
+    }
+
+    /// `/audio/speech`：要 WAV。音色没配就不带，后端用它自己的默认。收到一块交一块。
+    async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
+        let mut body = json!({ "model": self.model, "input": text, "response_format": "wav" });
+        if !self.voice.is_empty() {
+            body["voice"] = self.voice.clone().into();
+        }
+        let mut resp = self
+            .client
+            .post(format!("{}/audio/speech", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .context("连不上合成后端")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let bytes = resp.bytes().await.unwrap_or_default();
+            anyhow::bail!("合成后端回 {status}：{}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)]));
+        }
+        let mut first = true;
+        while let Some(chunk) = resp.chunk().await.context("合成后端的回复读不完")? {
+            if first && !chunk.starts_with(b"RIFF") {
+                anyhow::bail!("合成后端回的不是 WAV");
+            }
+            first = false;
+            out(&chunk);
+        }
+        Ok(())
+    }
+
+    /// 随便问一下后端的地址，连接留在连接池里。回什么都不管。
+    async fn warm(&self) {
+        if let Ok(resp) = self.client.get(&self.base_url).send().await {
+            let _ = resp.bytes().await;
+        }
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
@@ -114,12 +153,15 @@ impl Model for OpenAiModel {
 }
 
 impl OpenAiModel {
-    /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model。reqwest 没开 multipart，自己拼。
-    async fn transcribe_wav(&self, wav: &std::path::Path) -> Result<String> {
+    /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model、一个 language（空着不带）。reqwest 没开 multipart，自己拼。
+    async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<String> {
         let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
         let boundary = format!("qing{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let mut body = Vec::with_capacity(audio.len() + 512);
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n", self.model).as_bytes());
+        if !language.is_empty() {
+            body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"language\"\r\n\r\n{language}\r\n").as_bytes());
+        }
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"heard.wav\"\r\nContent-Type: audio/wav\r\n\r\n").as_bytes());
         body.extend_from_slice(&audio);
         body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());

@@ -130,8 +130,9 @@ impl McpProcess {
 
     /// 订阅了 tick 的：一起来先给一个，不等下一个整分钟。不然开机后家上空着，最多等一分钟
     /// （2026-10-23 板子上：开机四十多秒家上才有东西）。tick 本来就每分钟来，app 自己认响没响过。
+    /// 时钟没对准（开机还没联网对时）不给：等对准了，每分钟的 tick 会来。
     fn first_tick(me: &Arc<Self>, spec: &CapProcess) {
-        if !spec.events.iter().any(|e| e == "tick") {
+        if !spec.events.iter().any(|e| e == "tick") || !qcore::clock_ok(chrono::Local::now()) {
             return;
         }
         let me = me.clone();

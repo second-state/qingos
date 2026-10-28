@@ -8,7 +8,7 @@
 # 家在哪看 qing.toml 的 [device] place。可选环境：QING_CALENDAR_URL=https://…/basic.ics  QING_MESSAGE_URL=https://api.day.app/<key>
 # 这些也可以写在仓库根目录的 .env 里（一行一个 KEY=值，已 gitignore）。key 和链接不进仓库、不进日志。账本和记忆在 image/out/talk.db，第二天接着聊。
 #
-# 终端里：直接打字 = 说话；/a /b /c = 三个实体键（A 这一次、B 以后都行、C 长按是全停）；/ledger 看账本；/quit 退出。
+# 终端里：直接打字 = 说话；/a /b /c = 三个实体键（A 这一次、B 以后都行、C 取消；全停是 /halt）；/ledger 看账本；/quit 退出。
 set -uo pipefail
 cd "$(dirname "$0")"
 # 仓库根目录的 .env（已 gitignore）：一行一个 KEY=值，省得每次敲。命令行上给的优先。

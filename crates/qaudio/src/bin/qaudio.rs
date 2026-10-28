@@ -10,8 +10,11 @@
 //!
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
-//!   {"cmd":"wake"}                           人按了说话键：开始听
+//!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
+//!   {"cmd":"wake"}                           人按了说话键：在放的停掉，叮一声，开始听
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
+//!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
+//!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
@@ -27,7 +30,7 @@ use qaudio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
@@ -39,6 +42,8 @@ struct Args {
     capture: Option<String>,
     /// 声卡开好以后要设的混音器控件：`名字=值`。
     mixer: Vec<String>,
+    /// 喇叭音量 0..100。
+    volume: u32,
     realtime: bool,
 }
 
@@ -49,6 +54,7 @@ fn parse_args() -> Args {
         alsa: None,
         capture: None,
         mixer: Vec::new(),
+        volume: 100,
         realtime: false,
     };
     let mut it = std::env::args().skip(1);
@@ -59,9 +65,10 @@ fn parse_args() -> Args {
             "--alsa" => a.alsa = it.next(),
             "--capture" => a.capture = it.next(),
             "--mixer" => a.mixer.extend(it.next()),
+            "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--wav FILE] [--out-dir DIR] [--realtime]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime]");
                 std::process::exit(0);
             }
             _ => {}
@@ -92,15 +99,54 @@ enum Mic {
 enum Speaker {
     None,
     Alsa {
-        tx: mpsc::Sender<(Vec<f32>, u32)>,
-        hush: Arc<AtomicBool>,
+        /// 要放的声音、采样率、第几个。
+        tx: mpsc::Sender<(Vec<f32>, u32, u64)>,
+        /// 发出去了几个。
+        sent: AtomicU64,
+        /// 编号比它小的不放了（闭嘴）。只停闭嘴以前发的：闭嘴之后紧跟着的叮不受影响。
+        cut: Arc<AtomicU64>,
         busy: Arc<AtomicBool>,
+        /// 排在 follow 前面的都放完了：0 还没有，1 结束这次听，2 开追问窗口。
+        followed: Arc<AtomicU8>,
+        /// 放的时候每个样本乘它（f32 的位）。
+        gain: Arc<AtomicU32>,
     },
+}
+
+impl Speaker {
+    /// 排一段声音。没有音箱就扔掉。
+    fn send(&self, samples: Vec<f32>) {
+        if let Speaker::Alsa { tx, sent, .. } = self {
+            let _ = tx.send((samples, SAMPLE_RATE, sent.fetch_add(1, Ordering::Relaxed)));
+        }
+    }
+
+    /// 排一个记号：前面的放完了就告诉耳朵回答念完了。记号是空的声音，`open` 放在采样率那一格。
+    fn mark(&self, open: bool) {
+        if let Speaker::Alsa { tx, sent, .. } = self {
+            let _ = tx.send((Vec::new(), open as u32, sent.fetch_add(1, Ordering::Relaxed)));
+        }
+    }
+
+    /// 闭嘴：在放的和排着的都不要了。
+    fn hush(&self) {
+        if let Speaker::Alsa { sent, cut, .. } = self {
+            cut.store(sent.load(Ordering::Relaxed), Ordering::Relaxed);
+        }
+    }
+}
+
+/// 音量 0..100 换成乘的倍数。按平方走：耳朵对响度是按比例听的，一格一格转下去，小声那头不至于一下就没了。
+fn gain_of(volume: u32) -> f32 {
+    let v = volume.min(100) as f32 / 100.0;
+    v * v
 }
 
 fn main() -> Result<()> {
     let args = parse_args();
-    let mut ear = Ear::new(EarConfig::default());
+    let ear_cfg = EarConfig::default();
+    let threshold = ear_cfg.threshold;
+    let mut ear = Ear::new(ear_cfg);
     // 录音放这里，一句一个文件，运行时拿去识别。
     let out_dir = args
         .out_dir
@@ -138,7 +184,7 @@ fn main() -> Result<()> {
 
     // 音箱。
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume)),
         None => Speaker::None,
     };
 
@@ -173,31 +219,53 @@ fn main() -> Result<()> {
                         None => None,
                     };
                     match (sound, &speaker) {
-                        (Some(samples), Speaker::Alsa { tx, hush, .. }) => {
+                        (Some(samples), Speaker::Alsa { .. }) => {
                             let secs = samples.len() as f32 / SAMPLE_RATE as f32;
-                            hush.store(false, Ordering::Relaxed);
-                            let _ = tx.send((samples, SAMPLE_RATE));
+                            speaker.send(samples);
                             emit(json!({ "event": "said", "text": text, "secs": secs }));
                         }
                         _ => emit(json!({ "event": "said", "text": text, "silent": true })),
                     }
                 }
-                Some("hush") => {
-                    if let Speaker::Alsa { hush, .. } = &speaker {
-                        hush.store(true, Ordering::Relaxed);
+                Some("play") => {
+                    let Some(p) = cmd["wav"].as_str() else { continue };
+                    match (wav::read(p, SAMPLE_RATE), &speaker) {
+                        (Ok(samples), Speaker::Alsa { .. }) => speaker.send(samples),
+                        (Err(e), _) => emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") })),
+                        _ => {}
                     }
                 }
+                Some("hush") => speaker.hush(),
                 Some("wake") => {
-                    // 叮一声：人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
-                    if let Speaker::Alsa { tx, hush, .. } = &speaker {
-                        hush.store(false, Ordering::Relaxed);
-                        let _ = tx.send((listen_tone(), SAMPLE_RATE));
-                    }
+                    // 人开口了：在放的停掉，再叮一声，人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
+                    // 停和叮在这里按顺序做：以前停是总线上另发的 Hush，晚到一步，把叮也停了（2026-10-27 板子上听不到叮）。
+                    speaker.hush();
+                    speaker.send(listen_tone());
                     ear.wake();
                 }
                 Some("done") => {
                     for ev in ear.done() {
-                        emit(event_json(ev, &out_dir, &mut recorded));
+                        emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                    }
+                }
+                // 在放的后面排一个空的当记号，放到它就是回答念完了。没有音箱就是现在。
+                Some("follow") => {
+                    let open = cmd["open"].as_bool().unwrap_or(false);
+                    match &speaker {
+                        Speaker::Alsa { .. } => speaker.mark(open),
+                        Speaker::None => {
+                            for ev in ear.follow(open) {
+                                emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                            }
+                        }
+                    }
+                }
+                Some("volume") => {
+                    if let (Some(level), Speaker::Alsa { busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
+                        gain.store(gain_of(level as u32).to_bits(), Ordering::Relaxed);
+                        if !busy.load(Ordering::Relaxed) {
+                            speaker.send(tick_tone());
+                        }
                     }
                 }
                 Some("sleep") => ear.sleep(),
@@ -210,6 +278,14 @@ fn main() -> Result<()> {
         let speaking =
             matches!(&speaker, Speaker::Alsa { busy, .. } if busy.load(Ordering::Relaxed));
         ear.set_speaking(speaking);
+        if let Speaker::Alsa { followed, .. } = &speaker {
+            let f = followed.swap(0, Ordering::Relaxed);
+            if f != 0 {
+                for ev in ear.follow(f == 2) {
+                    emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                }
+            }
+        }
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
             // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。
@@ -237,7 +313,7 @@ fn main() -> Result<()> {
                 } else {
                     if !eof_sent {
                         for ev in ear.flush() {
-                            emit(event_json(ev, &out_dir, &mut recorded));
+                            emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                         }
                         emit(json!({ "event": "eof" }));
                         eof_sent = true;
@@ -258,10 +334,19 @@ fn main() -> Result<()> {
         match got {
             Some(samples) => {
                 for ev in ear.push(&samples) {
-                    emit(event_json(ev, &out_dir, &mut recorded));
+                    emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                 }
             }
-            None => std::thread::sleep(Duration::from_millis(20)),
+            None => {
+                std::thread::sleep(Duration::from_millis(20));
+                // 没有麦克风（没配、打不开、断了）：耳朵的钟靠样本走，按墙上的时间喂静音，
+                // 追问窗口照样会过完。不然按了 A 就一直停在「听」，灯环也一直是听的样子。
+                if matches!(mic, Mic::None) && ear.is_listening() {
+                    for ev in ear.push(&vec![0.0; chunk]) {
+                        emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                    }
+                }
+            }
         }
     }
 }
@@ -319,45 +404,55 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        let mut pcm = loop {
-            // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
-            let opened = alsa::parse_spec(&spec, Direction::Capture)
-                .context("没有采集设备")
-                .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
-                .and_then(|mut p| p.start().map(|_| p));
-            match opened {
-                Ok(p) => break p,
-                Err(_) if t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
-                Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
+        // 第一次开等声卡出来，最多 90 秒；开过以后读出错（USB 声卡偶尔会）就两秒后重开，一直试。
+        let mut opened_once = false;
+        loop {
+            let mut pcm = loop {
+                // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
+                let opened = alsa::parse_spec(&spec, Direction::Capture)
+                    .context("没有采集设备")
+                    .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
+                    .and_then(|mut p| p.start().map(|_| p));
+                match opened {
+                    Ok(p) => break p,
+                    Err(_) if opened_once || t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
+                    Err(e) => {
+                        emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
+                        return;
+                    }
+                }
+            };
+            if opened_once {
+                emit(json!({ "event": "error", "what": "麦克风重新打开了" }));
+            }
+            opened_once = true;
+            let native = pcm.rate == SAMPLE_RATE;
+            let frames = pcm.period_frames as usize;
+            let mut buf = vec![0i16; frames * pcm.channels as usize];
+            loop {
+                let n = match pcm.read(&mut buf) {
+                    Ok(n) => n,
+                    Err(e) => {
+                        emit(json!({ "event": "error", "what": format!("麦克风读不了：{e:#}，两秒后重开") }));
+                        break;
+                    }
+                };
+                let ch = pcm.channels as usize;
+                let mono: Vec<f32> = buf[..n * ch]
+                    .chunks(ch)
+                    .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
+                    .collect();
+                let out = if native {
+                    mono
+                } else {
+                    wav::resample(&mono, pcm.rate, SAMPLE_RATE)
+                };
+                if tx.send(out).is_err() {
                     return;
                 }
             }
-        };
-        let native = pcm.rate == SAMPLE_RATE;
-        let frames = pcm.period_frames as usize;
-        let mut buf = vec![0i16; frames * pcm.channels as usize];
-        loop {
-            let n = match pcm.read(&mut buf) {
-                Ok(n) => n,
-                Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("麦克风没了：{e:#}") }));
-                    break;
-                }
-            };
-            let ch = pcm.channels as usize;
-            let mono: Vec<f32> = buf[..n * ch]
-                .chunks(ch)
-                .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
-                .collect();
-            let out = if native {
-                mono
-            } else {
-                wav::resample(&mono, pcm.rate, SAMPLE_RATE)
-            };
-            if tx.send(out).is_err() {
-                break;
-            }
+            drop(pcm);
+            std::thread::sleep(Duration::from_secs(2));
         }
     });
     rx
@@ -367,7 +462,12 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
 /// 开好以后先设混音器（板子的通路），再一直灌静音，有话就放。等的时候来的话排着队。
 /// 开始听的提示音：880 Hz 一声，0.12 秒，头尾各 15 毫秒渐入渐出（不然喇叭会「啪」一下）。
 fn listen_tone() -> Vec<f32> {
-    let n = (SAMPLE_RATE as f32 * 0.12) as usize;
+    tone(0.12)
+}
+
+/// 880 Hz 的一声，`secs` 秒，两头淡入淡出（不咔一下）。
+fn tone(secs: f32) -> Vec<f32> {
+    let n = (SAMPLE_RATE as f32 * secs) as usize;
     let fade = (SAMPLE_RATE as f32 * 0.015) as usize;
     (0..n)
         .map(|i| {
@@ -377,11 +477,18 @@ fn listen_tone() -> Vec<f32> {
         .collect()
 }
 
-fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
-    let (tx, rx) = mpsc::channel::<(Vec<f32>, u32)>();
-    let hush = Arc::new(AtomicBool::new(false));
+/// 转音量时的嘀一声：短，人听得出现在多响。
+fn tick_tone() -> Vec<f32> {
+    tone(0.05)
+}
+
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
+    let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
+    let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
-    let (hush2, busy2) = (hush.clone(), busy.clone());
+    let followed = Arc::new(AtomicU8::new(0));
+    let gain = Arc::new(AtomicU32::new(gain.to_bits()));
+    let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
     std::thread::spawn(move || {
         let t0 = Instant::now();
         let mut mixed = false;
@@ -394,6 +501,10 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
                     }
                     set_mixer(card, &mixer);
                     mixed = true;
+                    // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
+                    if let Ok(list) = alsa::mixer_list(card, 32) {
+                        emit(json!({ "event": "mixer", "card": card, "controls": list }));
+                    }
                 }
                 open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)
             });
@@ -412,31 +523,45 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
         let ch = pcm.channels as usize;
         let step = pcm.period_frames as usize;
         let silence = vec![0i16; step * ch];
-        let mut queue: std::collections::VecDeque<(Vec<f32>, u32)> =
+        let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
+        // 连着放的一串（一句回答切成好几段）：放空了才报一次 played。用的时间比声音长，就是中间等过下一段。
+        let mut run: Option<(f32, Instant, bool)> = None;
         loop {
             while let Ok(item) = rx.try_recv() {
                 queue.push_back(item);
             }
-            let Some((samples, rate)) = queue.pop_front() else {
+            let Some((samples, rate, n)) = queue.pop_front() else {
+                if let Some((secs, t0, cut)) = run.take() {
+                    emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
+                }
                 if pcm.write(&silence).is_err() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 continue;
             };
+            let stale = || n < cut2.load(Ordering::Relaxed);
+            if stale() {
+                continue;
+            }
+            if samples.is_empty() {
+                followed2.store(if rate == 1 { 2 } else { 1 }, Ordering::Relaxed);
+                continue;
+            }
             busy2.store(true, Ordering::Relaxed);
-            let t0 = Instant::now();
+            run.get_or_insert((0.0, Instant::now(), false));
             let samples = wav::resample(&samples, rate, pcm.rate);
             let mut cut = false;
             for frame_chunk in samples.chunks(step) {
-                if hush2.load(Ordering::Relaxed) {
+                if stale() {
                     cut = true;
-                    queue.clear();
                     break;
                 }
                 let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
+                // 每一块现读：放着的时候转旋钮，马上听得出来。
+                let g = f32::from_bits(gain2.load(Ordering::Relaxed));
                 for &s in frame_chunk {
-                    let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+                    let v = ((s * g).clamp(-1.0, 1.0) * 32767.0) as i16;
                     for _ in 0..ch {
                         buf.push(v);
                     }
@@ -446,17 +571,19 @@ fn open_playback(spec: String, mixer: Vec<String>) -> Speaker {
                     break;
                 }
             }
-            emit(
-                json!({ "event": "played", "secs": samples.len() as f32 / pcm.rate as f32, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }),
-            );
+            if let Some(r) = run.as_mut() {
+                r.0 += samples.len() as f32 / pcm.rate as f32;
+                r.2 |= cut;
+            }
             busy2.store(false, Ordering::Relaxed);
         }
     });
-    Speaker::Alsa { tx, hush, busy }
+    Speaker::Alsa { tx, sent: AtomicU64::new(0), cut, busy, followed, gain }
 }
 
 /// 录音落成文件，路径给运行时。
-fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Value {
+/// `level`：这次听的时候麦克风多响（最大的样本、最响的一帧）和断句的门限，跟着 sleep 一起报：没听到人说话时分得清是没信号还是太小。
+fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32, level: (f32, f32, f32)) -> Value {
     match ev {
         EarEvent::Recorded(samples) => {
             *recorded += 1;
@@ -467,7 +594,7 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32) -> Va
                 Err(e) => json!({ "event": "error", "what": format!("录音写不了 {}：{e}", path.display()) }),
             }
         }
-        EarEvent::Sleep => json!({ "event": "sleep" }),
+        EarEvent::Sleep => json!({ "event": "sleep", "peak": level.0, "loudest": level.1, "threshold": level.2 }),
     }
 }
 
@@ -487,6 +614,14 @@ fn set_mixer(card: u32, mixer: &[String]) {
 #[cfg(test)]
 mod tests {
     /// 提示音：短、有声、头尾是零（不「啪」）。
+    #[test]
+    fn volume_goes_by_square() {
+        assert_eq!(super::gain_of(100), 1.0);
+        assert_eq!(super::gain_of(0), 0.0);
+        assert!((super::gain_of(50) - 0.25).abs() < 1e-6);
+        assert_eq!(super::gain_of(300), 1.0, "超过 100 按 100");
+    }
+
     #[test]
     fn listen_tone_is_short_and_soft_at_the_edges() {
         let t = super::listen_tone();

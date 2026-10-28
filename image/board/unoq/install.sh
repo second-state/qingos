@@ -11,6 +11,7 @@
 #               loader.conf 里出厂的 default 那行先注释掉，备份在 loader.conf.qing-bak。
 #   --check     不装擎，只验 --try 靠的那套：复制一条出厂启动项，带 +1 计数、排在最前，重启后看它改没改名
 #   --remove    拆掉：删启动项和文件，loader.conf 还原
+#   --back      /factory 之后回擎：只把默认改回擎，不拷文件。板子在线升级过就用它，不用 --default（那会装回这里的旧文件）
 #   --dev       再加这一个：打开开发者模式（串口 /sh 进 shell，docs/adr/0010）。可以和上面的一起用，比如 --try --dev。
 #               关掉在擎的设置 → 系统里，或者删 $STATE/dev-mode。
 
@@ -60,6 +61,15 @@ if [ "${1:-}" = --remove ]; then
   sed -i '/^default qing-/d' "$ESP/loader/loader.conf" 2>/dev/null || true
   [ -f "$ESP/loader/loader.conf.qing-bak" ] && mv "$ESP/loader/loader.conf.qing-bak" "$ESP/loader/loader.conf"
   echo "拆掉了。"
+  exit 0
+fi
+
+# 从出厂系统回擎（/factory 之后），不装文件：槽里已经是在线升级装上的版本，再装一遍会把它换成这里的旧文件（2026-10-23 踩过）。
+if [ "${1:-}" = --back ]; then
+  ls "$ESP"/loader/entries/qing-*.conf >/dev/null 2>&1 || { echo "没有擎的启动项，先装" >&2; exit 1; }
+  sed -i '/^default /d' "$ESP/loader/loader.conf"
+  echo "default qing-*" >> "$ESP/loader/loader.conf"
+  echo "下次开机默认进擎（版本最高的槽）。"
   exit 0
 fi
 

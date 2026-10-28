@@ -528,6 +528,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 model: e.value("型号"),
                 base_url: e.value("地址"),
                 key: Some(e.value("key")).filter(|k| !k.is_empty()),
+                voice: None,
             };
             match v.model.as_ref().map(|m| m.save_backend(edit)) {
                 Some(Ok(name)) => {
@@ -2710,7 +2711,7 @@ fn halted(b: &mut B, landscape: bool) -> El {
             El::fill(),
         ]),
         El::Space(0.0, 24.0),
-        El::text("长按 C 或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, ink3()).tracking(0.05)).center(),
+        El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(FS_SMALL, ink3()).tracking(0.05)).center(),
         El::vfill(),
     ];
     right_column(El::text("今天", TextStyle::new(FS_H1, ink3()).bold().leading(1.2)), Some(pill(accent(), "停了", true)), content, landscape)
@@ -2746,11 +2747,18 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         Some(Asking::Wait(q)) => Some(q.clone()),
         _ => None,
     };
+    // 本地做完的确认在屏上留几秒；人又开口了就不算它的。
+    let home_soon = || Some(Instant::now() + std::time::Duration::from_secs(6));
+    if matches!(ev, Event::Wake(_) | Event::Heard(_)) {
+        v.ask_home_at = None;
+    }
     match ev {
         // 开口了（屏上点的，或者按键）：在听。
         Event::Wake(_) if v.tab == Tab::Home && designed(v) => v.asking = Some(Asking::Listen),
-        // 没说话就过了：回家。回答还在屏上的不动，人自己点回去。
-        Event::Sleep if v.asking == Some(Asking::Listen) => v.asking = None,
+        // 点了「说完了」：马上换到等回答。听到的字还没回来，先空着；识别不了时系统说的话也接得住。
+        Event::Done if v.asking == Some(Asking::Listen) => v.asking = Some(Asking::Wait(String::new())),
+        // 没说话就过了（或者点了「说完了」可手里没话）：回家。模型的回答还在屏上的不动，人自己点回去。
+        Event::Sleep if matches!(&v.asking, Some(Asking::Listen)) || v.asking == Some(Asking::Wait(String::new())) => v.asking = None,
         // 听到了（识别出来的字，或者「再试一次」重发的那句）：等回答。
         Event::Heard(t) if v.asking.is_some() => v.asking = Some(Asking::Wait(t.clone())),
         Event::Say(t) => {
@@ -2762,6 +2770,7 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         Event::Blink(what) if !what.is_empty() => {
             if let Some(q) = waiting {
                 v.asking = Some(Asking::Answer { q, a: what.clone() });
+                v.ask_home_at = home_soon();
             }
         }
         Event::Notice { source, text } if source == "模型" && text != "好了" => {
@@ -2772,7 +2781,12 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         // 这一轮想完了还没说话：出错就是没连上；只做了事不说话，就说好了。
         Event::Round(r) if !r.background => {
             if let Some(q) = waiting.filter(|q| q.chars().take(60).collect::<String>() == r.heard) {
-                v.asking = Some(if r.outcome.starts_with("出错") { Asking::Failed(q) } else { Asking::Answer { q, a: "好了。".into() } });
+                if r.outcome.starts_with("出错") {
+                    v.asking = Some(Asking::Failed(q));
+                } else {
+                    v.asking = Some(Asking::Answer { q, a: "好了。".into() });
+                    v.ask_home_at = home_soon();
+                }
             }
         }
         _ => {}
@@ -2821,6 +2835,8 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     let asked = |ls: &mut Vec<qui::Layer>, q: &str| {
         let who = El::boxed(Surface::None, 46.0, mid(icon(Glyph::Person, 54.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, None, 0.0);
         ls.push(qui::Layer { at: (150.0, 132.0, 92.0, 92.0), el: who });
+        // 听到的字还没回来（刚点了「说完了」）：先画省略号。
+        let q = if q.is_empty() { "……" } else { q };
         let bubble = El::boxed(Surface::None, 26.0, El::text(q.to_string(), TextStyle::new(42.0, Color(0x2C, 0x26, 0x20, 255)).weight(700).leading(1.0).lines(1)))
             .pad(Edges::xy(40.0, 26.0))
             .w(Len::Fit)
@@ -3090,6 +3106,8 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Wake(ref s)) if s == "屏"), "屏上点的：音频进程开始录");
         act(&mut v, Act::Spoken, &bus, None);
         assert!(matches!(rx.try_recv(), Ok(Event::Done)));
+        follow_ask(&mut v, &Event::Done);
+        assert_eq!(v.asking, Some(Asking::Wait(String::new())), "点了说完了马上换页，不等识别");
         let q = "帮我想一道简单的家常菜".to_string();
         follow_ask(&mut v, &Event::Heard(q.clone()));
         assert_eq!(v.asking, Some(Asking::Wait(q.clone())));
@@ -3109,6 +3127,15 @@ mod tests {
         v.asking = Some(Asking::Wait(q.clone()));
         follow_ask(&mut v, &Event::Round(qcore::bus::Round { heard: q.clone(), outcome: "做完".into(), ..Default::default() }));
         assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "好了。".into() }));
+        assert!(v.ask_home_at.is_some(), "只是一句确认：过几秒自己回家");
+        // 本地做完（计时）：做了什么就是回答，也过几秒回家。
+        v.asking = Some(Asking::Wait(q.clone()));
+        v.ask_home_at = None;
+        follow_ask(&mut v, &Event::Blink("今天 16:00 提醒你：闹钟时间到了".into()));
+        assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "今天 16:00 提醒你：闹钟时间到了".into() }));
+        assert!(v.ask_home_at.is_some());
+        follow_ask(&mut v, &Event::Wake("按键".into()));
+        assert!(v.ask_home_at.is_none(), "又开口了：不再自己回家");
         v.asking = Some(Asking::Wait(q.clone()));
         follow_ask(&mut v, &Event::Round(qcore::bus::Round { heard: q.clone(), outcome: "出错：超时".into(), ..Default::default() }));
         assert_eq!(v.asking, Some(Asking::Failed(q.clone())));
@@ -3678,4 +3705,19 @@ mod tests {
         assert_eq!(n.load(Ordering::SeqCst), 1);
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)));
     }
+
+    /// 识别后端没接：点了「说完了」换到等回答，系统说「识别还没接上」就显示出来；手里没话再点，回家。
+    #[test]
+    fn spoken_without_recognizer_shows_what_the_system_says() {
+        let mut v = View::default();
+        v.asking = Some(Asking::Listen);
+        follow_ask(&mut v, &Event::Done);
+        follow_ask(&mut v, &Event::Say("识别还没接上，先打字或者点屏。".into()));
+        assert_eq!(v.asking, Some(Asking::Answer { q: String::new(), a: "识别还没接上，先打字或者点屏。".into() }));
+        v.asking = Some(Asking::Listen);
+        follow_ask(&mut v, &Event::Done);
+        follow_ask(&mut v, &Event::Sleep);
+        assert_eq!(v.asking, None);
+    }
+
 }

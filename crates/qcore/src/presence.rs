@@ -65,3 +65,31 @@ impl Presence {
         });
     }
 }
+
+/// 试音用的一秒 440 Hz：16 kHz、单声道、16 位的 WAV，头尾各 20 毫秒渐入渐出，不咔哒。
+pub fn beep_wav() -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let n = RATE as usize;
+    let fade = RATE as usize / 50;
+    let mut pcm = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let env = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+        let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / RATE as f32).sin() * 0.3 * env;
+        pcm.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+    }
+    let mut w = Vec::with_capacity(44 + pcm.len());
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    w.extend_from_slice(&1u16.to_le_bytes()); // 单声道
+    w.extend_from_slice(&RATE.to_le_bytes());
+    w.extend_from_slice(&(RATE * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
+    w.extend_from_slice(&pcm);
+    w
+}

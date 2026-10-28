@@ -2,8 +2,9 @@
 //!
 //! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
 //! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时（总线上的 `Recorded`）。
-//! 识别是模型服务 `listen` 角色的事（docs/adr/0004），运行时做。合成不是系统的事：卡带了 `sound`（app 自己合成的 WAV），这里存成文件，`say` 带路径让它放；
-//! 没带就只送文字。
+//! 识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004），运行时做，音频进程不联网。
+//! 声音有两种来路，这里都存成文件让它放：卡带的 `sound`（app 自己合成的），`say` 带路径；
+//! 系统合成的一句（`Speech`），`play` 带路径。
 
 use anyhow::{anyhow, Context, Result};
 use qcore::config::AudioCfg;
@@ -46,6 +47,8 @@ impl AudioProcess {
             args.push("--mixer".into());
             args.push(m.clone());
         }
+        args.push("--volume".into());
+        args.push(cfg.volume.to_string());
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "audio".into(),
             command: cfg.command.clone(),
@@ -93,11 +96,18 @@ impl AudioProcess {
                                 bus.emit(Event::Recorded { wav, secs });
                             }
                         }
-                        Some("sleep") => bus.emit(Event::Sleep),
+                        Some("sleep") => {
+                            // 麦克风这次多响：没听到人说话时分得清是没信号（全是 0）还是太小（没到门限）。
+                            if let (Some(p), Some(l), Some(t)) = (v["peak"].as_f64(), v["loudest"].as_f64(), v["threshold"].as_f64()) {
+                                eprintln!("[audio] 这次听完：最大的样本 {p:.4}，最响的一帧 {l:.4}，门限 {t:.4}");
+                            }
+                            bus.emit(Event::Sleep)
+                        }
+                        Some("mixer") => eprintln!("[audio] 声卡 {} 的混音器：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(
-                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒",
+                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒（多出来的是等下一段）",
                             v["secs"].as_f64().unwrap_or(0.0),
                             v["took_ms"]
                         ),
@@ -131,8 +141,25 @@ impl AudioProcess {
                 // 卡带的声音：Sound 紧跟着 Say 来，存成文件等下一句用。上一句的文件在这时删。
                 let mut pending: Option<std::path::PathBuf> = None;
                 let mut last: Option<std::path::PathBuf> = None;
+                // 系统合成的声音：音频进程收到 play 就读进内存，留最近一些文件就够，旧的删。
+                // 一句边收边放切成好几段，一下来好几段时音频进程还没读，留少了会删掉它没读的。
+                let mut played: std::collections::VecDeque<std::path::PathBuf> = Default::default();
                 loop {
                     let cmd = match rx.recv().await {
+                        Ok(Event::Speech(s)) => match sound_file(&s) {
+                            Ok(p) => {
+                                let cmd = json!({ "cmd": "play", "wav": p });
+                                played.push_back(p);
+                                while played.len() > 32 {
+                                    let _ = std::fs::remove_file(played.pop_front().unwrap());
+                                }
+                                cmd
+                            }
+                            Err(e) => {
+                                eprintln!("[audio] 合成的声音放不了：{e}");
+                                continue;
+                            }
+                        },
                         Ok(Event::Sound(s)) => {
                             match sound_file(&s) {
                                 Ok(p) => pending = Some(p),
@@ -155,6 +182,8 @@ impl AudioProcess {
                         }
                         Ok(Event::Wake(src)) if src == "按键" || src == "屏" => json!({ "cmd": "wake" }),
                         Ok(Event::Done) => json!({ "cmd": "done" }),
+                        Ok(Event::Answered { asks }) => json!({ "cmd": "follow", "open": asks }),
+                        Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),

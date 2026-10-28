@@ -112,6 +112,9 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"杭州","region":"浙江","country":"中国","lat":30.29,"lon":120.16}' "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"哪","lat":300,"lon":0}' "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=1"; echo
+    # 摄像头和声卡（扩展坞上的 USB 设备，2026-10-26）：QEMU 里没有摄像头，接口照样答话；声卡写错的不收
+    curl -s -H "X-Qing-Code: $code" "$CON/api/camera"; echo
+    curl -s -H "X-Qing-Code: $code" -X POST -d '{"alsa":"hw:1"}' "$CON/api/audio"; echo
     # 触摸：问"允许吗"的时候点屏上的 A 键（QMP 往 virtio-tablet 发一下），算人在场
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"顺便看看我的航空里程"}' "$CON/api/say"; echo
     sleep 3
@@ -165,7 +168,7 @@ rm -f "$QING_STATE"; truncate -s 1200M "$QING_STATE"; mkfs.ext4 -q -F -L qing-st
 if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT/qing-esp.img" "$QING_ESP"; fi
 
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
-feed | QING_DEV=$DEV timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
+feed | QING_DEV=$DEV QING_SAID=$OUT/smoke-said.wav timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
 
 # 再开一次机：账本还在不在。
 LOG2=$OUT/boot2.log
@@ -253,6 +256,8 @@ expect_con '"summary":"灯 → 50%"'
 expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
+if [ -n "$DEV" ]; then expect_con '没有摄像头'; else expect_con '要开发者模式'; fi
+expect_con '要写 card,dev'
 expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set":true,"value":"小明的手机"'
 # 板子的配置不写所在地：第一次开机是没设的；QEMU 的配置给了北京
 if [ "${ARCH:-}" = arm64 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
@@ -301,6 +306,30 @@ expect "这个得按键才算"
 expect "下单了，咖啡"
 expect "撤不了，已经发出去了"
 expect "你按键确认的"
+echo "== 喇叭：系统的话合成了放出来（第一次开机 QEMU 录下的喇叭）"
+# 假模型合成的是 440 Hz，一个字 60 毫秒；按 A 的叮一声是 880 Hz、0.12 秒。数 440 Hz 的有几秒。
+# 只有 x86 的镜像验：arm64 的用板子的配置，音箱指着板载声卡，QEMU 里没有；speak 也没绑（板子上还没有合成后端）。
+if [ "$OUT" != image/out ]; then echo "  跳过（arm64 用板子的配置，QEMU 里没有音箱）"
+elif python3 -I - "$OUT/smoke-said.wav" <<'PY'
+import sys, struct, array
+# QEMU 被杀时头里的长度是 0，wave 打不开：声道、采样率从头里取，数据从第 44 字节读到底（apps/family/tour.sh 也这么读）
+b = open(sys.argv[1], "rb").read()
+ch, rate = struct.unpack("<HI", b[22:28])
+d = b[44:]
+a = array.array("h", d[:len(d) // 2 * 2])
+mono = a[::ch]
+win = rate // 50
+secs = 0.0
+for i in range(0, len(mono) - win, win):
+    x = mono[i:i + win]
+    rms = (sum(v * v for v in x) / win) ** 0.5 / 32768
+    zc = sum(1 for j in range(1, win) if (x[j - 1] < 0) != (x[j] < 0)) * 50
+    if rms > 0.02 and 700 < zc < 1100:
+        secs += 0.02
+print(f"  440 Hz 共 {secs:.1f} 秒")
+sys.exit(0 if secs >= 2.0 else 1)
+PY
+then echo "  ok   系统的话有声音"; else echo "  FAIL 系统的话没有声音"; fail=1; fi
 echo "== 关机"
 expect "运行时说关机"
 expect "Power down"

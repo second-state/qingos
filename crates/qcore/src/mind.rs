@@ -41,7 +41,8 @@ pub struct Mind {
     rx: Receiver<Event>,
     me: Principal,
     user: Principal,
-    /// 追问窗口里的对话：上一句说了什么、答了什么。窗口关了（耳朵 Sleep，或两分钟没人说话）就清。
+    /// 最近的对话：上一句说了什么、答了什么。两分钟没人说话就清。
+    /// Sleep 不清：现在每次回答念完都 Sleep，人再按一下接着说，大脑要记得刚才在说什么（2026-10-28 板子上设闹钟，问了时间就忘了）。
     talk: std::sync::Mutex<Talk>,
     /// 上一次调模型没成（额度用完、没 key、网不通）。屏上挂着横条，直到下一次成了。
     model_bad: std::sync::atomic::AtomicBool,
@@ -97,6 +98,10 @@ impl Talk {
     }
 }
 
+
+/// 这些来源的 `Notice` 是系统自己的状态，只给屏看：升级进度（qconsole 的 ota）、模型能不能用（hooks.rs）。
+const SCREEN_ONLY: &[&str] = &["升级", "模型"];
+
 impl Mind {
     pub fn new(
         cfg: Config,
@@ -148,15 +153,24 @@ impl Mind {
         // 人刚点过哪个 app 的动作：它几秒内推的卡是回应，不攒。
         let mut last_action: Option<(String, std::time::Instant)> = None;
         self.presence.ring(RingState::Idle);
-        // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。
+        // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。时钟没对准（开机还没联网对时）不发，对准了接着发。
         {
             let bus = self.bus.clone();
             tokio::spawn(async move {
+                let mut said = false;
                 loop {
                     let now = chrono::Local::now();
                     let wait = 60 - now.timestamp() % 60;
                     tokio::time::sleep(std::time::Duration::from_secs(wait as u64)).await;
-                    bus.emit(Event::Tick(chrono::Local::now().to_rfc3339()));
+                    let now = chrono::Local::now();
+                    if !crate::clock_ok(now) {
+                        if !said {
+                            eprintln!("[mind] 时钟还没对准（{}），对时以前不发走表", now.format("%Y-%m-%d %H:%M"));
+                            said = true;
+                        }
+                        continue;
+                    }
+                    bus.emit(Event::Tick(now.to_rfc3339()));
                 }
             });
         }
@@ -256,8 +270,6 @@ impl Mind {
                     )
                     .await;
                 }
-                // 追问窗口关了：下一句是新话题。
-                Ok(Event::Sleep) => self.talk.lock().unwrap().clear(),
                 Ok(Event::Page(p)) => {
                     self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
                 }
@@ -282,6 +294,9 @@ impl Mind {
                         RingState::Idle
                     });
                 }
+                // 系统自己的状态（升级进度、模型能不能用）：屏上画就够了，不念，也不叫 agent 想。
+                // 以前都念：合成接上以后，升级每一步都念一遍，模型恢复了念「好了」（2026-10-27 板子上）。
+                Ok(Event::Notice { source, .. }) if SCREEN_ONLY.contains(&source.as_str()) => {}
                 // 外设报的事：念出来。静音了就只记着不说。订阅了的 agent 也想一想。
                 Ok(Event::Notice { source, text }) => {
                     if self.voice.muted() {
@@ -308,8 +323,17 @@ impl Mind {
         rec.line(json!({ "type": "input", "text": t }));
         let mut ask = ops::Ask { text: t.to_string(), agent: None, me: self.me.clone() };
         for op in ops::OPS {
+            let t0 = std::time::Instant::now();
             if let ops::Next::Done = ops::run(*op, self, &mut ask, rx, &mut rec).await {
                 rec.line(json!({ "type": "end", "by": op.name() }));
+                // 没问模型也是人问的一轮：发 Round，嘴那头念完就结束这次听（不然音频进程要干等一分钟）。
+                self.bus.emit(Event::Round(crate::bus::Round {
+                    who: self.cfg.device.name.clone(),
+                    heard: t.chars().take(60).collect(),
+                    outcome: format!("本地做完（{}）", op.name()),
+                    took_ms: t0.elapsed().as_millis() as u64,
+                    ..Default::default()
+                }));
                 return;
             }
         }

@@ -1,6 +1,6 @@
 //! 桥：核心和 MCU 之间的一条线。
 //!
-//! MCU（UNO Q 上的 STM32）管实时的东西：灯环的动画、按键去抖、静音开关、距离传感器。
+//! MCU（UNO Q 上的 STM32）管实时的东西：灯环的动画、按键去抖、旋钮、静音开关、距离传感器。
 //! 核心只告诉它"现在是什么状态"，它自己把灯画出来；这样核心忙着的时候灯也不会卡。
 //!
 //! 协议是一行一条 ASCII，`\n` 结尾，人眼能读，串口助手能调：
@@ -14,8 +14,9 @@
 //!   `PING`
 //!
 //! MCU → 核心
-//!   `HELLO v1 leds=8 buttons=3`      上电 / 复位
-//!   `BTN A|B|C DOWN|UP|HOLD`         按键
+//!   `HELLO v1 leds=8 buttons=3 knob=1`  上电 / 复位（knob 没有就当 0）
+//!   `BTN A|B|C DOWN|UP`              按键（短按，松手时报；长按换灯的风格，MCU 自己管）
+//!   `KNOB HOLD`                      旋钮按住三秒：全部停下
 //!   `MUTE 0|1`                       物理静音开关
 //!   `DIST <cm>`                      距离变了
 //!   `PONG`
@@ -78,9 +79,11 @@ impl Bridge {
                             version,
                             leds,
                             buttons,
+                            knob,
                         }) => {
                             eprintln!(
-                                "[bridge] {tag}：MCU 在线 v{version}，{leds} 颗灯，{buttons} 个键"
+                                "[bridge] {tag}：MCU 在线 v{version}，{leds} 颗灯，{buttons} 个键{}",
+                                if knob { "，有旋钮" } else { "" }
                             );
                             // 它刚复位（或者刚被我们问到），把当前状态补给它。
                             let ring = *last_ring.lock().unwrap();
@@ -89,14 +92,16 @@ impl Bridge {
                             let _ = w.flush().await;
                         }
                         Some(FromMcu::Button { which, action }) => {
-                            match action {
-                                proto::ButtonAction::Down => keys.press(which),
-                                // C 长按：全部停下（安全兜底）。
-                                proto::ButtonAction::Hold if which == qcore::Button::C => {
-                                    bus.emit(Event::Halt)
-                                }
-                                _ => {}
+                            if action == proto::ButtonAction::Down {
+                                keys.press(which);
                             }
+                        }
+                        // 旋钮按住三秒：全部停下（安全兜底）。
+                        Some(FromMcu::KnobHold) => bus.emit(Event::Halt),
+                        Some(FromMcu::Knob(steps)) => bus.emit(Event::Knob(steps)),
+                        Some(FromMcu::KnobClick) => {
+                            eprintln!("[bridge] 旋钮点了一下");
+                            bus.emit(Event::KnobClick)
                         }
                         Some(FromMcu::Mute(on)) => bus.emit(Event::Mute(on)),
                         Some(FromMcu::Distance(cm)) => bus.emit(Event::Distance(cm)),

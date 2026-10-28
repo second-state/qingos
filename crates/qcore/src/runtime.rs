@@ -26,6 +26,8 @@ pub struct Runtime {
     user: String,
     /// 语音这张脸，和大脑一起起。
     voice: Option<(Arc<crate::voice::VoiceState>, crate::voice::VoiceCfg)>,
+    /// 开机时的喇叭音量（qing.toml 叠上设置）。
+    volume: u32,
 }
 
 impl Runtime {
@@ -68,7 +70,7 @@ impl Runtime {
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
-        let (cfg_user_name, near_cm) = (cfg.user.name.clone(), cfg.bridge.near_cm);
+        let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
         let voice = Arc::new(crate::voice::VoiceState::default());
         let mind = Mind::new(
             cfg,
@@ -91,6 +93,7 @@ impl Runtime {
             mind: Some(mind),
             user,
             voice: Some((voice, voice_cfg)),
+            volume,
         })
     }
 
@@ -99,7 +102,10 @@ impl Runtime {
         let mind = self.mind.take().expect("大脑已经在跑了");
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
+        tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
+            tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone()));
+            tokio::spawn(voice_timing(self.bus.subscribe()));
             tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
         }
         tokio::spawn(mind.run())
@@ -142,6 +148,59 @@ async fn record_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, sto
     }
 }
 
+/// 人说完一句到听见回答，时间花在哪：一轮打一行（识别、想、合成第一段）。
+/// 从录音交出来（`Recorded`）算起，到认出来（`Heard`）、大脑第一句话（`Say` / `Ask`）、第一段声音（`Speech`）。
+/// 没有声音的（静音、没绑 `speak`）不打。人又开口（`Wake`）就重新算。
+async fn voice_timing(mut rx: tokio::sync::broadcast::Receiver<Event>) {
+    use std::time::Instant;
+    let (mut done, mut heard, mut said): (Option<Instant>, Option<Instant>, Option<Instant>) = (None, None, None);
+    loop {
+        match rx.recv().await {
+            Ok(Event::Recorded { .. }) => (done, heard, said) = (Some(Instant::now()), None, None),
+            Ok(Event::Heard(_)) if done.is_some() && heard.is_none() => heard = Some(Instant::now()),
+            Ok(Event::Say(_) | Event::Ask(_)) if heard.is_some() && said.is_none() => said = Some(Instant::now()),
+            Ok(Event::Speech(_)) => {
+                if let (Some(d), Some(h), Some(s)) = (done.take(), heard, said) {
+                    let secs = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32();
+                    let now = Instant::now();
+                    eprintln!(
+                        "[voice] 说完到出声 {:.1} 秒：识别 {:.1}，想 {:.1}，合成第一段 {:.1}",
+                        secs(d, now),
+                        secs(d, h),
+                        secs(h, s),
+                        secs(s, now)
+                    );
+                }
+            }
+            Ok(Event::Wake(_)) => done = None,
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => {}
+        }
+    }
+}
+
+/// 转旋钮调喇叭音量：一格 5，0..100。改了存进设置 `audio.volume`（开机叠上来），发 `Volume` 给音频进程。
+async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
+    const STEP: i32 = 5;
+    let mut rx = bus.subscribe();
+    loop {
+        let next = match rx.recv().await {
+            Ok(Event::Knob(n)) => (level as i32 + n * STEP).clamp(0, 100) as u32,
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        if next == level {
+            continue;
+        }
+        level = next;
+        eprintln!("[runtime] 音量 → {level}");
+        if let Err(e) = store.set_setting("audio.volume", &level.to_string()) {
+            eprintln!("[runtime] 存不了音量：{e:#}");
+        }
+        bus.emit(Event::Volume(level));
+    }
+}
+
 /// 语音这张脸的识别：录音送模型服务的 `listen` 角色，认出来发 `Heard`。录音用完就删。
 async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
     let mut rx = bus.subscribe();
@@ -163,6 +222,254 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
             }
         }
     }
+}
+
+/// 系统要说的话变成声音：`Say`、`Ask` 切成句子，几句一起送模型服务的 `speak` 角色合成，按句子的顺序发 `Speech`。
+/// 一句的声音边收边发，一段一个 `Speech`（`WavPieces`）：第一声不等整句合成完，句子之间不等下一句开始合成。
+/// 前面紧跟着 `Sound` 的那句跳过（app 的卡自己带了声音）。静音了不合成。`speak` 没绑也不合成。
+/// 人开口（`Wake`）或打断（`Hush`）时，还没合成的和正在合成的都不要了。人开口时先和识别、合成的后端连上。
+/// 人问的一轮想完（`Round`），排在最后的那句发完以后发 `Answered`：音频进程放完回答才结束这次听。
+/// 最后一句是问话（`Ask`，或者带问号），`Answered` 带 `asks`：人要回它，开追问窗口。
+/// 人说出来的那一轮（`Request` 时语音这张脸记着），本地动作做完的 `Blink` 也念：说话的人看不见灯。
+/// 在这里念而不在语音这张脸念：`Blink` 和 `Round` 在同一条流里按顺序来，念的话排在 `Answered` 前面。
+async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use tokio::sync::mpsc;
+    /// 同时合成几句：再多后端可能限流，前面的句子反而慢。
+    const AT_ONCE: usize = 3;
+    // 第几轮话：打断一次加一。发的那头只发当前这一轮的。
+    let round = Arc::new(AtomicU64::new(0));
+    // 按顺序排的：一句的声音从它自己的管子里一段一段来（`Ok`）；`Err(asks)` 是这一轮的话到这里为止，带最后一句是不是问话。
+    let (tx, mut todo) = mpsc::unbounded_channel::<(u64, Result<mpsc::UnboundedReceiver<Vec<u8>>, bool>)>();
+    {
+        let (bus, round) = (bus.clone(), round.clone());
+        tokio::spawn(async move {
+            while let Some((n, item)) = todo.recv().await {
+                if n != round.load(Ordering::Relaxed) {
+                    continue;
+                }
+                match item {
+                    Ok(mut pieces) => {
+                        while let Some(wav) = pieces.recv().await {
+                            if n != round.load(Ordering::Relaxed) {
+                                break;
+                            }
+                            bus.emit(Event::Speech(crate::card::Sound {
+                                mime: "audio/wav".into(),
+                                data: crate::card::base64_encode(&wav),
+                            }));
+                        }
+                    }
+                    Err(asks) => bus.emit(Event::Answered { asks }),
+                }
+            }
+        });
+    }
+    let gate = Arc::new(tokio::sync::Semaphore::new(AT_ONCE));
+    let warned = Arc::new(AtomicBool::new(false));
+    // 这一轮在合成的句子：人开口时停掉，不占着合成的名额。
+    let mut jobs: Vec<tokio::task::JoinHandle<()>> = Vec::new();
+    let mut rx = bus.subscribe();
+    let mut app_sound = false;
+    // 这一轮最后说的那句是不是问话。
+    let mut asks = false;
+    // 这一轮是人说出来的。
+    let mut spoken = false;
+    loop {
+        let text = match rx.recv().await {
+            Ok(Event::Sound(_)) => {
+                app_sound = true;
+                continue;
+            }
+            Ok(Event::Ask(t)) => {
+                asks = true;
+                t
+            }
+            Ok(Event::Say(t)) => {
+                // 问号在中间也算：「几点叫你？告诉我时间，我就设。」（2026-10-28 板子上没开窗口）。
+                asks = t.contains(['？', '?']);
+                t
+            }
+            Ok(ev @ (Event::Wake(_) | Event::Hush)) => {
+                round.fetch_add(1, Ordering::Relaxed);
+                jobs.drain(..).for_each(|j| j.abort());
+                if matches!(ev, Event::Wake(_)) {
+                    let model = model.clone();
+                    tokio::spawn(async move {
+                        tokio::join!(model.warm(crate::model::Role::Listen), model.warm(crate::model::Role::Speak));
+                    });
+                }
+                continue;
+            }
+            Ok(Event::Request(_)) => {
+                spoken = voice.spoken.load(Ordering::Relaxed);
+                continue;
+            }
+            Ok(Event::Blink(t)) if spoken && !t.is_empty() => {
+                asks = false;
+                t
+            }
+            Ok(Event::Round(r)) if !r.background => {
+                spoken = false;
+                let _ = tx.send((round.load(Ordering::Relaxed), Err(std::mem::take(&mut asks))));
+                continue;
+            }
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        if std::mem::take(&mut app_sound) || voice.muted() || !model.bound(crate::model::Role::Speak) {
+            continue;
+        }
+        let n = round.load(Ordering::Relaxed);
+        jobs.retain(|j| !j.is_finished());
+        for s in sentences(&text) {
+            let (out, pieces) = mpsc::unbounded_channel();
+            let _ = tx.send((n, Ok(pieces)));
+            let (model, user, gate, warned) = (model.clone(), user.clone(), gate.clone(), warned.clone());
+            jobs.push(tokio::spawn(async move {
+                let Ok(_permit) = gate.acquire_owned().await else { return };
+                let mut wav = WavPieces::default();
+                let r = model
+                    .speak(&user, &s, &mut |b: &[u8]| {
+                        if let Some(p) = wav.push(b) {
+                            let _ = out.send(p);
+                        }
+                    })
+                    .await;
+                if let Some(p) = wav.finish() {
+                    let _ = out.send(p);
+                }
+                if let Err(e) = r {
+                    if !warned.swap(true, Ordering::Relaxed) {
+                        eprintln!("[speak] {e:#}");
+                    }
+                }
+            }));
+        }
+    }
+}
+
+/// 后端流式发来的 WAV 字节切成一段一段完整的小 WAV（原来的格式块 + 一段数据），音频进程收一段放一段。
+/// 头里写的长度不信：边合成边发的不知道总长，填的是占位的最大值（bec 网关的 qwen3-tts，2026-10-27）。
+#[derive(Default)]
+struct WavPieces {
+    buf: Vec<u8>,
+    /// 原来的 `fmt ` 块（带块头）。数据开始以前是 `None`。
+    fmt: Option<Vec<u8>>,
+    /// 一帧几个字节：切在帧上。
+    align: usize,
+    /// 攒够这么多字节才发一段（半秒）：太碎了文件多、日志多。
+    min: usize,
+}
+
+impl WavPieces {
+    fn push(&mut self, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.buf.extend_from_slice(bytes);
+        if self.fmt.is_none() && !self.head() {
+            return None;
+        }
+        if self.buf.len() >= self.min {
+            self.take()
+        } else {
+            None
+        }
+    }
+
+    /// 收完了：剩下的发掉。
+    fn finish(&mut self) -> Option<Vec<u8>> {
+        if self.fmt.is_none() {
+            if !self.buf.is_empty() {
+                eprintln!("[speak] 合成回的 WAV 读不出格式（{} 字节）", self.buf.len());
+            }
+            return None;
+        }
+        self.take()
+    }
+
+    /// 读到 `data` 块的开头：记下格式，前面的字节扔掉。还没收全就等下一块。
+    fn head(&mut self) -> bool {
+        let w = &self.buf;
+        if w.len() < 12 {
+            return false;
+        }
+        let mut fmt: Option<Vec<u8>> = None;
+        let mut i = 12;
+        while i + 8 <= w.len() {
+            let n = u32::from_le_bytes(w[i + 4..i + 8].try_into().unwrap()) as usize;
+            if &w[i..i + 4] == b"data" {
+                let Some(f) = fmt else { return false };
+                if f.len() < 24 {
+                    return false;
+                }
+                self.align = (u16::from_le_bytes([f[20], f[21]]) as usize).max(1);
+                self.min = u32::from_le_bytes(f[16..20].try_into().unwrap()) as usize / 2;
+                self.fmt = Some(f);
+                self.buf.drain(..i + 8);
+                return true;
+            }
+            if i + 8 + n > w.len() {
+                return false;
+            }
+            if &w[i..i + 4] == b"fmt " {
+                fmt = Some(w[i..i + 8 + n].to_vec());
+            }
+            i += 8 + n + (n & 1);
+        }
+        false
+    }
+
+    fn take(&mut self) -> Option<Vec<u8>> {
+        let n = self.buf.len() / self.align * self.align;
+        if n == 0 {
+            return None;
+        }
+        let fmt = self.fmt.as_ref()?;
+        let mut w = Vec::with_capacity(12 + fmt.len() + 8 + n);
+        w.extend_from_slice(b"RIFF");
+        w.extend_from_slice(&((4 + fmt.len() + 8 + n) as u32).to_le_bytes());
+        w.extend_from_slice(b"WAVE");
+        w.extend_from_slice(fmt);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&(n as u32).to_le_bytes());
+        w.extend(self.buf.drain(..n));
+        Some(w)
+    }
+}
+
+/// 一段话切成句子，好一句一句合成：按句末的标点和换行切。太短的并进下一句（一句一次调用，太碎了慢），
+/// 太长的按逗号再切（第一声别等太久）。
+fn sentences(text: &str) -> Vec<String> {
+    const SHORT: usize = 6;
+    const LONG: usize = 60;
+    let mut out: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    let push = |cur: &mut String, out: &mut Vec<String>| {
+        let s = cur.trim().to_string();
+        cur.clear();
+        if !s.is_empty() {
+            out.push(s);
+        }
+    };
+    for c in text.chars() {
+        if c == '\n' {
+            push(&mut cur, &mut out);
+            continue;
+        }
+        cur.push(c);
+        let n = cur.trim().chars().count();
+        let end = matches!(c, '。' | '！' | '？' | '；' | '!' | '?' | ';' | '…');
+        let comma = matches!(c, '，' | '、' | ',' | '：' | ':');
+        if (end && n >= SHORT) || (comma && n >= LONG) {
+            push(&mut cur, &mut out);
+        }
+    }
+    push(&mut cur, &mut out);
+    // 最后一句太短，并回前一句。
+    if out.len() > 1 && out.last().is_some_and(|s| s.chars().count() < SHORT) {
+        let last = out.pop().unwrap();
+        out.last_mut().unwrap().push_str(&last);
+    }
+    out
 }
 
 /// 同一个 app、同一个地址，多久记一行。
@@ -190,6 +497,175 @@ mod tests {
         assert_eq!(rows[1].actor, "app:family");
         assert_eq!(rows[1].summary, "family 联网：192.168.1.5:8000");
         assert!(crate::store::ReadOnly::new(store).recent(10).unwrap().is_empty());
+    }
+
+    /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。
+    #[test]
+    fn streamed_wav_becomes_whole_pieces() {
+        let mut w = b"RIFF".to_vec();
+        w.extend_from_slice(&0x7fff_ffbfu32.to_le_bytes());
+        w.extend_from_slice(b"WAVEfmt ");
+        w.extend_from_slice(&16u32.to_le_bytes());
+        // PCM，单声道，8000 Hz，每秒 16000 字节，一帧 2 字节，16 位。
+        w.extend_from_slice(&[1, 0, 1, 0, 0x40, 0x1f, 0, 0, 0x80, 0x3e, 0, 0, 2, 0, 16, 0]);
+        w.extend_from_slice(b"data");
+        w.extend_from_slice(&0x7fff_ff9bu32.to_le_bytes());
+        let data: Vec<u8> = (0..20001u32).map(|i| i as u8).collect();
+        w.extend_from_slice(&data);
+        let mut p = WavPieces::default();
+        let mut pieces: Vec<Vec<u8>> = w.chunks(997).filter_map(|c| p.push(c)).collect();
+        pieces.extend(p.finish());
+        assert!(pieces.len() >= 2, "半秒一段");
+        let mut got = Vec::new();
+        for piece in &pieces {
+            let u32_at = |i: usize| u32::from_le_bytes(piece[i..i + 4].try_into().unwrap()) as usize;
+            assert_eq!((&piece[..4], &piece[36..40]), (&b"RIFF"[..], &b"data"[..]));
+            assert_eq!((u32_at(4), u32_at(24), u32_at(40)), (piece.len() - 8, 8000, piece.len() - 44));
+            got.extend_from_slice(&piece[44..]);
+        }
+        assert_eq!(got, data[..20000], "最后半帧不要");
+    }
+
+    #[test]
+    fn sentences_split_at_ends_merge_short_ones_and_cut_long_ones() {
+        assert_eq!(sentences("明天北京晴，最高二十度。记得出门带伞！"), vec!["明天北京晴，最高二十度。", "记得出门带伞！"]);
+        assert_eq!(sentences("好的。我记下了买牛奶。"), vec!["好的。我记下了买牛奶。"], "太短的并进下一句");
+        assert_eq!(sentences("已经设好闹钟了。好。"), vec!["已经设好闹钟了。好。"], "最后一句太短并回去");
+        assert_eq!(sentences("第一行没有标点\n第二行也没有"), vec!["第一行没有标点", "第二行也没有"]);
+        let long = format!("{}，后面还有半句话。", "很".repeat(70));
+        assert_eq!(sentences(&long).len(), 2, "太长的按逗号再切");
+        assert!(sentences("  ").is_empty());
+    }
+
+    fn speaking_model() -> Arc<ModelService> {
+        let mut cfg = Config::default();
+        cfg.model.roles.insert("speak".into(), crate::config::Chain(vec!["main".into()]));
+        ModelService::new(&cfg, Arc::new(crate::model::mock::MockModel), None)
+    }
+
+    /// 收总线上的 Speech，等到 `wait` 没有新的为止。
+    async fn speeches(rx: &mut tokio::sync::broadcast::Receiver<Event>, wait: Duration) -> usize {
+        let mut n = 0;
+        while let Ok(ev) = tokio::time::timeout(wait, rx.recv()).await {
+            if let Ok(Event::Speech(s)) = ev {
+                assert_eq!(s.mime, "audio/wav");
+                n += 1;
+            }
+        }
+        n
+    }
+
+    /// 说一段话：一句一个 Speech。app 带了声音的那句不再合成；没绑 speak 的不合成。
+    #[tokio::test]
+    async fn say_becomes_one_speech_per_sentence() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Say("明天北京晴，最高二十度。记得出门带伞！".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 2);
+        bus.emit(Event::Sound(crate::card::Sound { mime: "audio/wav".into(), data: String::new() }));
+        bus.emit(Event::Say("到点了，该吃药了。".into()));
+        bus.emit(Event::Ask("要删掉这条提醒吗？".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 1, "带声音的那句跳过，问话照念");
+
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let plain = ModelService::single(Arc::new(crate::model::mock::MockModel));
+        tokio::spawn(speak(bus.clone(), plain, "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Say("没绑 speak 的不出声音。".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 0);
+    }
+
+    /// 人问的一轮想完：最后一句的 Speech 发出去以后才发 Answered（放完回答才结束这次听）。事件引出的一轮不发。
+    /// 最后一句是问话的（问号在中间也算），Answered 带 asks（开追问窗口）。
+    #[tokio::test]
+    async fn answered_comes_after_the_last_speech() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Round(crate::bus::Round { background: true, ..Default::default() }));
+        bus.emit(Event::Say("今天是十月二十七号，星期二。我在待命，随时听您吩咐。".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        bus.emit(Event::Say("几点叫你？告诉我时间，我就设。".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            match ev {
+                Event::Speech(_) => seen.push("speech"),
+                Event::Answered { asks: false } => seen.push("answered"),
+                Event::Answered { asks: true } => seen.push("asks"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["speech", "speech", "answered", "speech", "asks"], "回答是问话才开追问窗口");
+    }
+
+    /// 本地动作做完的 Blink：人说出来的那一轮念，排在 Answered 前面；打字来的不念。
+    #[tokio::test]
+    async fn blink_is_spoken_only_in_a_spoken_round() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Request("开灯".into()));
+        bus.emit(Event::Blink("灯开了".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        // 语音这张脸先记再放 Request：等嘴读完上一轮再改。
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        voice.spoken.store(true, std::sync::atomic::Ordering::Relaxed);
+        bus.emit(Event::Request("今天下午4点".into()));
+        bus.emit(Event::Blink("今天 16:00 提醒你：闹钟时间到了".into()));
+        bus.emit(Event::Round(crate::bus::Round::default()));
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(300), rx.recv()).await {
+            match ev {
+                Event::Speech(_) => seen.push("speech"),
+                Event::Answered { .. } => seen.push("answered"),
+                _ => {}
+            }
+        }
+        assert_eq!(seen, ["answered", "speech", "answered"], "打字的那轮只闪灯；说出来的那轮念完才算答完");
+    }
+
+    /// 人开口了：还没合成的句子不要了。
+    #[tokio::test]
+    async fn wake_drops_sentences_not_yet_spoken() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::task::yield_now().await;
+        let many: String = (0..50).map(|i| format!("这是第{i}句话。")).collect();
+        bus.emit(Event::Say(many));
+        bus.emit(Event::Wake("按键".into()));
+        assert!(speeches(&mut rx, Duration::from_millis(300)).await < 50);
+    }
+
+    /// 转旋钮：一格 5，到头不再变，存进设置。
+    #[tokio::test]
+    async fn knob_turns_volume_and_saves_it() {
+        let bus = Bus::new();
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        let mut rx = bus.subscribe();
+        tokio::spawn(volume(bus.clone(), store.clone(), 90));
+        tokio::task::yield_now().await;
+        for n in [1, 3, -2] {
+            bus.emit(Event::Knob(n));
+        }
+        let mut seen = vec![];
+        while let Ok(Ok(ev)) = tokio::time::timeout(Duration::from_millis(100), rx.recv()).await {
+            if let Event::Volume(v) = ev {
+                seen.push(v);
+            }
+        }
+        assert_eq!(seen, [95, 100, 90], "到 100 停住，多转的不算");
+        assert_eq!(store.setting("audio.volume").unwrap().as_deref(), Some("90"));
     }
 
     /// 录音旁边有同名 .txt（假模型的识别）：认出来发 Heard，录音删掉。

@@ -117,6 +117,8 @@ pub enum Role {
     Judge,
     /// 识别：录音变文字（ADR 0004）。
     Listen,
+    /// 合成：文字变声音（ADR 0004 补记 2026-10-24）。要在 `[model.roles]` 里绑了才用，不退回 main。
+    Speak,
     Vision,
     Embed,
 }
@@ -127,6 +129,7 @@ impl Role {
             Role::Chat => "chat",
             Role::Judge => "judge",
             Role::Listen => "listen",
+            Role::Speak => "speak",
             Role::Vision => "vision",
             Role::Embed => "embed",
         }
@@ -152,10 +155,15 @@ pub struct BackendEdit {
     pub model: String,
     pub base_url: String,
     pub key: Option<String>,
+    /// 合成的音色；None 不动原来的。
+    pub voice: Option<String>,
 }
 
 /// store 里存后装后端的键。
 const SAVED_BACKENDS: &str = "model.backends";
+/// store 里存人在设备上绑的角色（角色 → 后端名一串，JSON）。开机时盖过 qing.toml 的 `[model.roles]`：
+/// 后端地址不进仓库，绑定也就不能只写在仓库里的 qing.toml 里。
+const SAVED_ROLES: &str = "model.roles";
 
 /// 一次请求：谁、什么角色、说什么、有什么约束。
 pub struct ModelRequest<'a> {
@@ -216,10 +224,18 @@ pub trait Model: Send + Sync {
     fn name(&self) -> String;
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
 
-    /// 识别一段录音（WAV）。会的后端才实现。
-    async fn transcribe(&self, _wav: &std::path::Path) -> Result<String> {
+    /// 识别一段录音（WAV）。`language` 是设备的语言（`[device] language`，如 `zh`）。会的后端才实现。
+    async fn transcribe(&self, _wav: &std::path::Path, _language: &str) -> Result<String> {
         bail!("{} 不会识别", self.name())
     }
+
+    /// 合成一句话。WAV 的字节边收边交给 `out`：后端边合成边发的，第一块早到，早出声。会的后端才实现。
+    async fn synthesize(&self, _text: &str, _out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
+        bail!("{} 不会合成", self.name())
+    }
+
+    /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
+    async fn warm(&self) {}
 }
 
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
@@ -238,6 +254,8 @@ pub struct ModelService {
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
+    /// 设备的语言，识别时告诉后端：不告诉它就自己猜，短句会猜成别的语言（2026-10-27 板子上把一句认成了丹麦语）。
+    language: String,
 }
 
 impl ModelService {
@@ -266,8 +284,11 @@ impl ModelService {
                 Err(e) => eprintln!("[model] 后端 {} 起不来：{e}", b.name),
             }
         }
-        let roles: std::collections::BTreeMap<String, Vec<String>> =
+        let mut roles: std::collections::BTreeMap<String, Vec<String>> =
             cfg.model.roles.iter().map(|(k, v)| (k.clone(), v.0.clone())).collect();
+        if let Some(st) = &store {
+            roles.extend(saved_roles(st));
+        }
         for (role, chain) in &roles {
             for n in chain {
                 if !backends.iter().any(|(i, _)| i.name == *n) {
@@ -290,6 +311,7 @@ impl ModelService {
             private: Default::default(),
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
+            language: cfg.device.language.clone(),
         })
     }
 
@@ -301,6 +323,7 @@ impl ModelService {
             model: b.model,
             base_url: b.base_url,
             key: None,
+            voice: None,
         })
     }
 
@@ -347,6 +370,7 @@ impl ModelService {
             api_key_env: String::new(),
             api_key_file: key_file.clone(),
             model: pick(&e.model, old.as_ref().map(|b| b.model.as_str()).unwrap_or("")),
+            voice: e.voice.clone().unwrap_or_else(|| old.as_ref().map(|b| b.voice.clone()).unwrap_or_default()),
         };
         if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
             write_key(&key_file, key)?;
@@ -402,6 +426,13 @@ impl ModelService {
             }
             list.retain(|b| b.name != name);
             st.set_setting(SAVED_BACKENDS, &serde_json::to_string(&list)?)?;
+            // 存着的绑定里也拿掉它；一串都空了的角色不再存，开机照 qing.toml。
+            let mut roles = saved_roles(st);
+            for v in roles.values_mut() {
+                v.retain(|n| n != name);
+            }
+            roles.retain(|_, v| !v.is_empty());
+            st.set_setting(SAVED_ROLES, &serde_json::to_string(&roles)?)?;
         }
         Ok(())
     }
@@ -475,6 +506,33 @@ impl ModelService {
             r.entry(role.key().into()).or_insert_with(|| "main".into());
         }
         r
+    }
+
+    /// 人在设备上把角色绑到一串后端（控制台）：当场生效，存进 store，开机时盖过 qing.toml。
+    /// 绑的名字得是现在有的后端；角色只认模型服务知道的那几个。
+    pub fn bind_role(&self, role: &str, chain: Vec<String>) -> Result<()> {
+        let known = [Role::Chat, Role::Judge, Role::Listen, Role::Speak, Role::Vision, Role::Embed];
+        if !known.iter().any(|r| r.key() == role) {
+            bail!("没有这个角色：{role}");
+        }
+        {
+            let backends = self.backends.read().unwrap();
+            if let Some(n) = chain.iter().find(|n| !backends.iter().any(|(i, _)| i.name == **n)) {
+                bail!("没有后端 {n}");
+            }
+        }
+        self.roles.write().unwrap().insert(role.to_string(), chain.clone());
+        if let Some(st) = &self.store {
+            let mut saved = saved_roles(st);
+            saved.insert(role.to_string(), chain);
+            st.set_setting(SAVED_ROLES, &serde_json::to_string(&saved)?)?;
+        }
+        Ok(())
+    }
+
+    /// 这个角色在 `[model.roles]` 里绑了没有。没绑的 `speak` 不合成：main 多半是对话模型，不会合成。
+    pub fn bound(&self, role: Role) -> bool {
+        self.roles.read().unwrap().contains_key(role.key())
     }
 
     /// 这个角色按顺序试哪些后端。只用角色绑了的；绑的名字都没有就报错，不换成别的。
@@ -596,7 +654,7 @@ impl ModelService {
         }
         let mut last_err = None;
         for (info, model) in chain {
-            match model.transcribe(wav).await {
+            match model.transcribe(wav, &self.language).await {
                 Ok(text) => {
                     if let Some(store) = &self.store {
                         let _ = store.record_model_call(&CallRecord {
@@ -620,6 +678,66 @@ impl ModelService {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 合成：路由 → 预算 → 出门前检查 → 调用 → 记账，和 `listen` 一样。`input` 记字数。
+    /// 出门前检查不替换：一句里有 key 或私事就不发出去，报错，这句只在屏上显示。替成 `<私事>` 再念，人听到的是错的话。
+    /// 声音边收边交给 `out`。一个后端已经交出声音以后再失败，不换下一个：换了会从头再念一遍。
+    pub async fn speak(&self, principal: &str, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
+        let chain = self.pick(Role::Speak, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!("今天的模型额度用完了（{used} / {limit}）");
+            }
+        }
+        let private = self.scrub_text(text) != text;
+        let mut last_err = None;
+        for (info, model) in chain {
+            if private && info.place != Place::Local {
+                last_err = Some(anyhow::anyhow!("这句有私事，不发去{}合成", info.place.zh()));
+                continue;
+            }
+            let mut sent = false;
+            let r = model
+                .synthesize(text, &mut |b: &[u8]| {
+                    sent = true;
+                    out(b)
+                })
+                .await;
+            match r {
+                Ok(()) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Speak.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: text.chars().count() as u64,
+                            output: 0,
+                            cached: 0,
+                            left_device: info.place != Place::Local,
+                        });
+                    }
+                    return Ok(());
+                }
+                Err(e) if sent => return Err(e.context(format!("{} 合成到一半断了", info.name))),
+                Err(e) => {
+                    eprintln!("[model] {} 合成不了：{e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 人开始说话时调：这个角色排第一的后端先连上。回答要等人说完、模型想完，这段时间够连好。
+    pub async fn warm(&self, role: Role) {
+        if let Some((_, model)) = self.pick(role, false).ok().and_then(|c| c.into_iter().next()) {
+            model.warm().await;
+        }
     }
 
     /// 一段字里的 key 换成 `<secret>`、私事换成 `<私事>`。
@@ -658,6 +776,14 @@ impl ModelService {
 }
 
 /// store 里人加的后端。
+fn saved_roles(st: &crate::store::Store) -> std::collections::BTreeMap<String, Vec<String>> {
+    st.setting(SAVED_ROLES)
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
 fn saved_backends(st: &crate::store::Store) -> Vec<crate::config::BackendCfg> {
     st.setting(SAVED_BACKENDS)
         .ok()
@@ -737,7 +863,7 @@ mod backend_tests {
         cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
         let svc = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
         let name = svc
-            .save_backend(BackendEdit { name: "home".into(), backend: "mock".into(), model: "m".into(), base_url: String::new(), key: Some("abc".into()) })
+            .save_backend(BackendEdit { name: "home".into(), backend: "mock".into(), model: "m".into(), base_url: String::new(), key: Some("abc".into()), voice: None })
             .unwrap();
         assert_eq!(name, "home");
         assert!(svc.backends().iter().any(|b| b.name == "home"));
@@ -753,6 +879,32 @@ mod backend_tests {
         assert_eq!(svc.roles()["judge"], "main");
         assert!(!dir.join("home.key").exists());
         assert!(ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store)).backends().iter().all(|b| b.name != "home"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 控制台加识别、合成的后端：音色记下来；角色绑上当场生效，重开还在；删了后端，存着的绑定也拿掉。
+    #[test]
+    fn bound_roles_survive_restart_and_follow_removal() {
+        let dir = std::env::temp_dir().join(format!("qing-roles-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = Arc::new(crate::store::Store::in_memory().unwrap());
+        let mut cfg = crate::config::Config::default();
+        cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
+        let svc = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        svc.save_backend(BackendEdit { name: "voice".into(), backend: "mock".into(), voice: Some("Cherry".into()), ..Default::default() }).unwrap();
+        assert!(!svc.bound(Role::Speak));
+        svc.bind_role("speak", vec!["voice".into()]).unwrap();
+        assert!(svc.bound(Role::Speak));
+        assert!(svc.bind_role("sing", vec!["voice".into()]).is_err(), "没有这个角色");
+        assert!(svc.bind_role("listen", vec!["nobody".into()]).is_err(), "没有这个后端");
+
+        let again = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store.clone()));
+        assert_eq!(again.roles()["speak"], "voice");
+        assert_eq!(saved_backends(&store).iter().find(|b| b.name == "voice").unwrap().voice, "Cherry");
+
+        again.remove_backend("voice").unwrap();
+        let third = ModelService::new(&cfg, Arc::new(mock::MockModel), Some(store));
+        assert!(!third.bound(Role::Speak), "后端删了，存着的绑定也没了");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

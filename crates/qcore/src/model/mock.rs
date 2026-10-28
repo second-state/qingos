@@ -21,11 +21,17 @@ impl Model for MockModel {
     }
 
     /// 录音旁边有同名的 .txt 就当识别结果：测试和验收用。
-    async fn transcribe(&self, wav: &std::path::Path) -> Result<String> {
+    async fn transcribe(&self, wav: &std::path::Path, _language: &str) -> Result<String> {
         let txt = wav.with_extension("txt");
         std::fs::read_to_string(&txt)
             .map(|t| t.trim().to_string())
             .map_err(|e| anyhow::anyhow!("假模型识别要 {}：{e}", txt.display()))
+    }
+
+    /// 一个字 60 毫秒的短音：测试和验收看得出有没有声音、长短对不对。
+    async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
+        out(&tone_wav(text.chars().count()));
+        Ok(())
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
@@ -289,4 +295,29 @@ mod tests {
             .unwrap();
         assert_eq!(r.text.as_deref(), Some("北京晴。"));
     }
+}
+
+/// 16 kHz 单声道 16 位的 WAV：440 Hz，一个字 60 毫秒，最短 0.2 秒。
+fn tone_wav(chars: usize) -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let n = (RATE as usize * 60 / 1000 * chars).max(RATE as usize / 5);
+    let data = (n * 2) as u32;
+    let mut w = Vec::with_capacity(44 + n * 2);
+    w.extend_from_slice(b"RIFF");
+    w.extend_from_slice(&(36 + data).to_le_bytes());
+    w.extend_from_slice(b"WAVEfmt ");
+    w.extend_from_slice(&16u32.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&1u16.to_le_bytes());
+    w.extend_from_slice(&RATE.to_le_bytes());
+    w.extend_from_slice(&(RATE * 2).to_le_bytes());
+    w.extend_from_slice(&2u16.to_le_bytes());
+    w.extend_from_slice(&16u16.to_le_bytes());
+    w.extend_from_slice(b"data");
+    w.extend_from_slice(&data.to_le_bytes());
+    for i in 0..n {
+        let v = (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 0.2 * i16::MAX as f32;
+        w.extend_from_slice(&(v as i16).to_le_bytes());
+    }
+    w
 }

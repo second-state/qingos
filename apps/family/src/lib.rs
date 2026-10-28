@@ -103,6 +103,9 @@ struct State {
     /// 设备的口令：拿配对码跟服务端换的。没有就不带（本机的假服务端不要）。
     #[serde(default)]
     token: Option<String>,
+    /// 口令、待传的是哪个服务端的。设置里换了地址，它们就作废。
+    #[serde(default)]
+    server: Option<String>,
     /// 试过、不对的配对码：同一个码不再每分钟去试。
     #[serde(default)]
     bad_code: String,
@@ -115,6 +118,20 @@ struct State {
     /// 照片的说明：「名字@版本」→ 子女写的那句。
     #[serde(default)]
     captions: std::collections::BTreeMap<String, String>,
+    /// 计划里还没看的捎话：捎话 id → 卡上要的。点「再听一遍」照它再推一次卡。
+    #[serde(default)]
+    said: std::collections::BTreeMap<String, Said>,
+}
+
+/// 一条捎话：谁捎的、说的什么、几秒（手机上录的语音才有，没有字）、声音存在哪（app 数据的键）。
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+struct Said {
+    from: String,
+    text: String,
+    #[serde(default)]
+    secs: Option<u64>,
+    #[serde(default)]
+    sound: Option<String>,
 }
 
 static STATE: Mutex<Option<State>> = Mutex::new(None);
@@ -196,6 +213,22 @@ fn paired(code: &str, r: &host::Response) -> bool {
         host::push(Card::notice("配对码不对。请孩子在手机上看一下新的码，到设置里重填。").with_spoken("配对码不对。"));
     }
     false
+}
+
+/// 同步前对一下地址：换了服务端（没记过地址的也算：老版本留下的待传不知道是给哪家的），
+/// 上一家的口令、坏码、待传的都丢掉，按设置里的配对码重配。
+fn bind_server(server: &str) {
+    let mut s = state();
+    if s.server.as_deref() == Some(server) {
+        return;
+    }
+    host::log(&format!("服务端换成了 {server}：丢掉上一家的口令和 {} 条待传的", s.outbox.len()));
+    s.token = None;
+    s.bad_code.clear();
+    s.outbox.clear();
+    s.plan_version = 0;
+    s.server = Some(server.to_string());
+    save(&s);
 }
 
 /// 服务端说口令不认（设备被解除了）：丢掉口令，等新的配对码。
@@ -764,17 +797,21 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
     }
     // 子女捎来的话：没看过的每条推一张要人看的卡，点「看到了」回传。推过的记在 fired 里，别重复弹。
     // 带声音的等声音下好再弹（tick 里下好了会再拉一次计划）；下不来的只弹文字。
+    // 声音留到爸妈点了「看到了」（计划里没有这条了）：这之前能「再听一遍」。
     if let Some(ms) = plan["messages"].as_array() {
         let mut shown = Vec::new();
+        let mut said = std::collections::BTreeMap::new();
         for m in ms {
             let (Some(id), Some(text)) = (m["id"].as_str(), m["text"].as_str()) else { continue };
-            let key = format!("msg@{id}");
-            if s.fired.contains(&key) {
-                continue;
-            }
             let sound = m["sound"].as_str().map(|n| (sound_key(n), n));
             if let Some((k, _)) = &sound {
                 keep.push(k.clone());
+            }
+            let one = Said { from: m["from"].as_str().unwrap_or("孩子").to_string(), text: text.to_string(), secs: m["secs"].as_u64(), sound: sound.as_ref().map(|(k, _)| k.clone()) };
+            said.insert(id.to_string(), one.clone());
+            let key = format!("msg@{id}");
+            if s.fired.contains(&key) {
+                continue;
             }
             let have = match &sound {
                 None => true,
@@ -785,19 +822,11 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
                 round(|r| r.replan = true);
                 continue;
             }
-            let from = m["from"].as_str().unwrap_or("孩子");
-            let mut card = Card::text(text, format!("{from}捎话来：{text}"))
-                .with_title(format!("{from}捎话"))
-                .with_ref(id.to_string())
-                .with_actions(&[("seen", "看到了")])
-                .urgent();
-            if let Some(bytes) = sound.and_then(|(k, _)| host::data_read(&k)) {
-                card = card.with_sound("audio/wav", &bytes);
-            }
-            host::push(card);
+            host::push(message_card(id, &one, !quiet(&now_hm())));
             shown.push(key);
         }
         s.fired.extend(shown);
+        s.said = said;
     }
     if let Some(m) = plan["settings"]["snooze_minutes"].as_u64() {
         s.snooze_minutes = m.clamp(1, 120) as u32;
@@ -835,6 +864,7 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     let Some(server) = server() else {
         bail!("还没设服务端地址（QING_FAMILY_SERVER）");
     };
+    bind_server(&server);
     // 0. 有配对码还没口令：先配对。
     if let Some(code) = want_pair(&state()) {
         let r = host::http("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)))?;
@@ -893,6 +923,7 @@ fn start_sync() {
         return;
     }
     round(|r| *r = Round { started: now, ..Default::default() });
+    bind_server(&server);
     // 有配对码还没口令：先配对，回来接着同步。
     if let Some(code) = want_pair(&state()) {
         if host::http_start("POST", &format!("{server}/family/pair"), &[("content-type", "application/json")], Some(&pair_body(&code)), &format!("pair:{code}")) > 0 {
@@ -1134,12 +1165,19 @@ fn on_event(ev: &Value) {
                 quick_reply(key);
                 return;
             }
+            if key == "replay" {
+                if let Some(m) = state().said.get(id) {
+                    host::push(message_card(id, m, true));
+                }
+                return;
+            }
             if key == "seen" {
                 // 看了子女捎来的话：回传，子女端显示「爸妈看到了」。
                 let mut s = state();
                 s.outbox.push(Outbox { id: id.to_string(), occurrence: None, action: "seen".into(), at: format!("{} {}", today(), now_hm()), text: None });
                 save(&s);
-                host::push(Card::notice("告诉孩子你看到了").with_spoken("好，告诉孩子你看到了。"));
+                // 人自己点的：卡上写一句就够，不念（点了再念一遍是多余的）。
+                host::push(Card::notice("告诉孩子你看到了").with_spoken(""));
                 return;
             }
             let action = if key == "snooze" { "snooze" } else { "done" };
@@ -1147,6 +1185,30 @@ fn on_event(ev: &Value) {
         }
         _ => {}
     }
+}
+
+/// 夜里（22:00 到 7:00）：子女捎来的话只弹卡，不出声，免得吓着睡觉的人。要听点「再听一遍」。
+fn quiet(hm: &str) -> bool {
+    !("07:00".."22:00").contains(&hm)
+}
+
+/// 捎话卡。只有声音没有字的（手机上录的）写「谁发来一段话（几秒）」。`play` 是带上声音、推出来就放。
+fn message_card(id: &str, m: &Said, play: bool) -> Card {
+    let voice = m.text.is_empty();
+    let (body, spoken) = if voice {
+        let secs = m.secs.map(|n| format!("（{n} 秒）")).unwrap_or_default();
+        (format!("{}发来一段话{secs}", m.from), format!("{}发来一段话", m.from))
+    } else {
+        (m.text.clone(), format!("{}捎话来：{}", m.from, m.text))
+    };
+    let bytes = m.sound.as_deref().and_then(host::data_read);
+    let seen = if voice { "听到了" } else { "看到了" };
+    let mut card = Card::text(body, spoken).with_title(format!("{}捎话", m.from)).with_ref(id.to_string()).urgent();
+    card = if bytes.is_some() { card.with_actions(&[("replay", "再听一遍"), ("seen", seen)]) } else { card.with_actions(&[("seen", seen)]) };
+    if let Some(b) = bytes.filter(|_| play) {
+        card = card.with_sound("audio/wav", &b);
+    }
+    card
 }
 
 /// 到点的提醒：推一张醒目的卡，两个大按钮。
@@ -1223,26 +1285,26 @@ fn due_card(r: &Reminder, at: &str, hm: &str, snooze_minutes: u32) -> Card {
     card
 }
 
-/// 人点了：记结果，回传留在待传里，卡换成结果。
+/// 人点了：记结果，回传留在待传里，卡换成结果。人自己点的，卡上写就够，不念。
 fn on_action(id: &str, action: &str) {
     let mut s = state();
     let Some(r) = s.reminders.iter_mut().find(|r| r.id == id) else {
         return;
     };
     let occurrence = format!("{}@{}@{}", id, today(), r.snooze.clone().unwrap_or_else(|| r.at.clone()));
-    let (body, spoken) = if action == "snooze" {
+    let body = if action == "snooze" {
         let later = host::local_now() + chrono::Duration::minutes(s.snooze_minutes as i64);
         let hm = later.format("%H:%M").to_string();
         r.snooze = Some(hm.clone());
-        (format!("{} 再提醒：{}", hm, r.what), format!("好，{}再提醒。", spoken_time(&hm)))
+        format!("{} 再提醒：{}", hm, r.what)
     } else {
         r.done.push(today());
         r.snooze = None;
-        (format!("已完成：{}{}", r.who, r.what), "记下了。".to_string())
+        format!("已完成：{}{}", r.who, r.what)
     };
     s.outbox.push(Outbox { id: id.to_string(), occurrence: Some(occurrence), action: action.to_string(), at: format!("{} {}", today(), now_hm()), text: None });
     save(&s);
-    host::push(Card::notice(body).with_spoken(spoken));
+    host::push(Card::notice(body).with_spoken(""));
     push_home(&s);
 }
 
@@ -1345,7 +1407,7 @@ fn contact_card(s: &State) -> Card {
 /// 不用说话就能捎的几句：屏上点。板子上的麦克风现在录不到，爸妈靠这个。
 const QUICK: [(&str, &str); 3] = [("say:ok", "我们都好"), ("say:call", "给我打个电话"), ("say:miss", "想你们了")];
 
-/// 点了一句：放进待传，马上同步一次。人自己点的，不用再问。
+/// 点了一句：放进待传，马上同步一次。人自己点的，不用再问，也不念。
 fn quick_reply(key: &str) {
     let Some((_, text)) = QUICK.iter().find(|(k, _)| *k == key) else { return };
     let mut s = state();
@@ -1353,7 +1415,7 @@ fn quick_reply(key: &str) {
     save(&s);
     let _ = host::data_write("last-message", format!("{text}（{}）", now_hm()).as_bytes());
     start_sync();
-    host::push(Card::notice(format!("给孩子：{text}")).with_spoken("好，捎过去。"));
+    host::push(Card::notice(format!("给孩子：{text}")).with_spoken(""));
     host::push(contact_card(&state()));
 }
 
@@ -1420,11 +1482,11 @@ mod tests {
                     "version": 7,
                     "reminders": [{ "id": "r1", "who": "妈妈", "what": "吃药", "at": "23:59", "sound": "s1.wav" }],
                     "photos": [{ "name": "a.jpg", "tag": "1" }],
-                    "messages": [{ "id": "m1", "from": "小明", "text": "周五回来", "sound": "m1.wav" }]
+                    "messages": [{ "id": "m1", "from": "小明", "text": "周五回来", "sound": "m1.wav" }, { "id": "m2", "from": "小明", "text": "", "sound": "m2.wav", "secs": 3 }]
                 }))
                 .unwrap(),
                 "http://kids/family/photo/a.jpg" => b"jpg".to_vec(),
-                "http://kids/family/sound/s1.wav" | "http://kids/family/sound/m1.wav" => b"RIFF".to_vec(),
+                "http://kids/family/sound/s1.wav" | "http://kids/family/sound/m1.wav" | "http://kids/family/sound/m2.wav" => b"RIFF".to_vec(),
                 "http://kids/family/status" => b"{}".to_vec(),
                 _ => return Ok(host::Response { status: 404, body: vec![] }),
             };
@@ -1440,10 +1502,30 @@ mod tests {
         assert_eq!(s.plan_version, 7);
         assert_eq!(s.reminders[0].sound.as_deref(), Some("sound-s1.wav"));
         assert_eq!(s.photos, vec!["a.jpg@1".to_string()]);
-        assert!(s.fired.contains(&"msg@m1".to_string()));
+        assert!(s.fired.contains(&"msg@m1".to_string()) && s.fired.contains(&"msg@m2".to_string()));
+        assert_eq!(s.said["m2"], Said { from: "小明".into(), text: "".into(), secs: Some(3), sound: Some("sound-m2.wav".into()) }, "录的语音记下了，「再听一遍」用");
         let keys = host::data_list();
         assert!(keys.contains(&"photo-a.jpg@1".to_string()) && keys.contains(&"sound-m1.wav".to_string()));
         assert!(!keys.contains(&"photo-old.jpg@".to_string()), "计划里没有的旧照片删掉了：{keys:?}");
+    }
+
+    /// 语音捎话的卡：写谁发来、几秒；有「再听一遍」；`play` 才带声音。字的捎话照旧。
+    #[test]
+    fn voice_message_card() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        qapp::host::test::reset();
+        host::data_write("sound-v.wav", b"RIFFwav").unwrap();
+        let v = Said { from: "小明".into(), text: "".into(), secs: Some(12), sound: Some("sound-v.wav".into()) };
+        let c = message_card("v", &v, true);
+        assert!(matches!(&c.body, qapp::CardBody::Text { body, .. } if body == "小明发来一段话（12 秒）"), "{:?}", c.body);
+        let keys: Vec<(&str, &str)> = c.actions.iter().map(|a| (a.key.as_str(), a.label.as_str())).collect();
+        assert_eq!(keys, vec![("replay", "再听一遍"), ("seen", "听到了")]);
+        assert!(c.sound.is_some() && c.urgent && c.ref_.as_deref() == Some("v"));
+        assert!(message_card("v", &v, false).sound.is_none(), "夜里不带声音");
+        let t = message_card("t", &Said { from: "小明".into(), text: "周五回来".into(), ..Default::default() }, true);
+        assert!(matches!(&t.body, qapp::CardBody::Text { body, .. } if body == "周五回来"));
+        assert_eq!(t.actions.len(), 1);
+        assert!(quiet("22:00") && quiet("06:59") && !quiet("07:00") && !quiet("21:59"));
     }
 
     /// 「今天的事情」是 app 交的页（ADR 0009）：点「我的备忘」在同一页里换，「回到今天」换回来。
@@ -1522,6 +1604,48 @@ mod tests {
         while qapp::host::test::pump() > 0 {}
         assert!(state().token.is_none());
         assert!(want_pair(&state()).is_none());
+        std::env::remove_var("QING_FAMILY_CODE");
+    }
+
+    /// 换了服务端地址：上一家的口令、坏码、待传的都丢掉，拿设置里的配对码重新配。没记过地址的（老版本留下的，有没有口令）也一样。
+    #[test]
+    fn new_server_drops_old_pairing() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        super::qinit();
+        qapp::host::test::reset();
+        std::env::set_var("QING_FAMILY_SERVER", "http://kids/");
+        std::env::set_var("QING_FAMILY_CODE", "123456");
+        static SEEN: Mutex<Vec<String>> = Mutex::new(Vec::new());
+        qapp::host::test::set_http(|req| {
+            let url = req["url"].as_str().unwrap_or("").to_string();
+            let auth = req["headers"].as_array().into_iter().flatten().find(|h| h[0] == "authorization").and_then(|h| h[1].as_str()).unwrap_or("").to_string();
+            SEEN.lock().unwrap().push(format!("{url} {auth}"));
+            let (status, body) = match url.as_str() {
+                "http://kids/family/pair" => (200, json!({ "token": "T", "family": "我们家" })),
+                "http://kids/family/plan.json?v=0" if auth == "Bearer T" => (200, json!({ "version": 3, "reminders": [] })),
+                _ => (401, json!(null)),
+            };
+            Ok(host::Response { status, body: if body.is_null() { vec![] } else { body.to_string().into_bytes() } })
+        });
+        for (old, token) in [(json!("http://old:8770"), json!("OLD")), (json!(null), json!("OLD")), (json!(null), json!(null))] {
+            let s = json!({
+                "reminders": [], "photos": [], "photo_idx": 0, "synced_at": null,
+                "server": old, "token": token, "bad_code": "123456", "plan_version": 14,
+                "outbox": [{ "id": "r1", "action": "fired", "at": "2026-10-26 19:20" }],
+            });
+            host::data_write("state.json", s.to_string().as_bytes()).unwrap();
+            *STATE.lock().unwrap() = None;
+            round(|r| *r = Round::default());
+            SEEN.lock().unwrap().clear();
+            start_sync();
+            while qapp::host::test::pump() > 0 {}
+            let s = state();
+            let seen = SEEN.lock().unwrap().clone();
+            assert_eq!(s.token.as_deref(), Some("T"), "{old}: {seen:?}");
+            assert_eq!(s.server.as_deref(), Some("http://kids"));
+            assert!(s.outbox.is_empty(), "{old}: {:?}", s.outbox);
+            assert!(!seen.iter().any(|l| l.contains("/family/results") || l.contains("OLD")), "{old}: {seen:?}");
+        }
         std::env::remove_var("QING_FAMILY_CODE");
     }
 

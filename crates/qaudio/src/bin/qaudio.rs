@@ -6,6 +6,7 @@
 //!   {"event":"ready"}
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
+//!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
 //!   {"event":"said","text":"..."}
 //!
 //! 运行时说（stdin）：
@@ -16,15 +17,19 @@
 //!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
+//!   {"cmd":"record","id":7}                  给 app 录一段（ADR 0017）：在听的不听了，叮一声开始录，不断句，最长 60 秒
+//!   {"cmd":"stop","id":7,"send":true}        停下这一段：send 就交出去，不然扔掉
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"quit"}
 //!
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
+//! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 
 use anyhow::{Context, Result};
 use qaudio::alsa::{self, Direction, Pcm};
+use qaudio::clip::Clip;
 use qaudio::ear::{Ear, EarConfig, EarEvent};
 use qaudio::{wav, SAMPLE_RATE};
 use serde_json::{json, Value};
@@ -154,6 +159,9 @@ fn main() -> Result<()> {
         .unwrap_or_else(|| std::env::temp_dir().join(format!("qaudio-{}", std::process::id())));
     std::fs::create_dir_all(&out_dir).with_context(|| format!("建不了 {}", out_dir.display()))?;
     let mut recorded = 0u32;
+    // 给 app 录的那一段：编号和录音。
+    let mut clip: Option<(u64, Clip)> = None;
+    let mut clips = 0u32;
 
     // 核心的命令从 stdin 来，放到一个线程里读。
     let (cmd_tx, cmd_rx) = mpsc::channel::<Value>();
@@ -219,7 +227,7 @@ fn main() -> Result<()> {
                         None => None,
                     };
                     match (sound, &speaker) {
-                        (Some(samples), Speaker::Alsa { .. }) => {
+                        (Some(samples), Speaker::Alsa { .. }) if clip.is_none() => {
                             let secs = samples.len() as f32 / SAMPLE_RATE as f32;
                             speaker.send(samples);
                             emit(json!({ "event": "said", "text": text, "secs": secs }));
@@ -229,6 +237,9 @@ fn main() -> Result<()> {
                 }
                 Some("play") => {
                     let Some(p) = cmd["wav"].as_str() else { continue };
+                    if clip.is_some() {
+                        continue;
+                    }
                     match (wav::read(p, SAMPLE_RATE), &speaker) {
                         (Ok(samples), Speaker::Alsa { .. }) => speaker.send(samples),
                         (Err(e), _) => emit(json!({ "event": "error", "what": format!("读不了 {p}：{e}") })),
@@ -237,12 +248,16 @@ fn main() -> Result<()> {
                 }
                 Some("hush") => speaker.hush(),
                 Some("wake") => {
+                    if let Some(c) = clip.take() {
+                        emit(clip_json(c, true, &out_dir, &mut clips));
+                    }
                     // 人开口了：在放的停掉，再叮一声，人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
                     // 停和叮在这里按顺序做：以前停是总线上另发的 Hush，晚到一步，把叮也停了（2026-10-27 板子上听不到叮）。
                     speaker.hush();
                     speaker.send(listen_tone());
                     ear.wake();
                 }
+                Some("done") if clip.is_some() => emit(clip_json(clip.take().unwrap(), true, &out_dir, &mut clips)),
                 Some("done") => {
                     for ev in ear.done() {
                         emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
@@ -263,12 +278,34 @@ fn main() -> Result<()> {
                 Some("volume") => {
                     if let (Some(level), Speaker::Alsa { busy, gain, .. }) = (cmd["level"].as_u64(), &speaker) {
                         gain.store(gain_of(level as u32).to_bits(), Ordering::Relaxed);
-                        if !busy.load(Ordering::Relaxed) {
+                        if !busy.load(Ordering::Relaxed) && clip.is_none() {
                             speaker.send(tick_tone());
                         }
                     }
                 }
                 Some("sleep") => ear.sleep(),
+                Some("record") => {
+                    let id = cmd["id"].as_u64().unwrap_or(0);
+                    if clip.is_some() {
+                        emit(json!({ "event": "clip", "id": id, "error": "已经有一段在录" }));
+                    } else if matches!(mic, Mic::None) {
+                        emit(json!({ "event": "clip", "id": id, "error": "没有麦克风" }));
+                    } else {
+                        // 大脑在听：不听了，录了一半的不要。运行时收到 sleep 把灯和状态放回去。
+                        if ear.is_listening() {
+                            ear.sleep();
+                            emit(json!({ "event": "sleep" }));
+                        }
+                        speaker.hush();
+                        speaker.send(listen_tone());
+                        clip = Some((id, Clip::new(CLIP_MAX_SECS)));
+                    }
+                }
+                Some("stop") => {
+                    if clip.as_ref().is_some_and(|(id, _)| Some(*id) == cmd["id"].as_u64()) {
+                        emit(clip_json(clip.take().unwrap(), cmd["send"].as_bool().unwrap_or(false), &out_dir, &mut clips));
+                    }
+                }
                 Some("quit") => return Ok(()),
                 _ => {}
             }
@@ -289,7 +326,7 @@ fn main() -> Result<()> {
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
             // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。
-            Mic::File { pos, t0, .. } if *pos == 0 && !ear.is_listening() => {
+            Mic::File { pos, t0, .. } if *pos == 0 && !ear.is_listening() && clip.is_none() => {
                 *t0 = Instant::now();
                 None
             }
@@ -326,7 +363,7 @@ fn main() -> Result<()> {
                 // 100 ms 没来一块：声卡拔了，采集线程在等它插回来。听着的时候喂 100 ms 静音，
                 // 理由和下面没有麦克风一样。
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    ear.is_listening().then(|| vec![0.0; (SAMPLE_RATE / 10) as usize])
+                    (ear.is_listening() || clip.is_some()).then(|| vec![0.0; (SAMPLE_RATE / 10) as usize])
                 }
                 // 为什么没了，采集线程已经说过。
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
@@ -336,6 +373,12 @@ fn main() -> Result<()> {
             },
         };
         match got {
+            Some(samples) if clip.is_some() => {
+                let (_, c) = clip.as_mut().unwrap();
+                if c.push(&samples, speaking) {
+                    emit(clip_json(clip.take().unwrap(), true, &out_dir, &mut clips));
+                }
+            }
             Some(samples) => {
                 for ev in ear.push(&samples) {
                     emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
@@ -676,6 +719,23 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32, level
             }
         }
         EarEvent::Sleep => json!({ "event": "sleep", "peak": level.0, "loudest": level.1, "threshold": level.2 }),
+    }
+}
+
+/// 给 app 录的一段最长几秒。
+const CLIP_MAX_SECS: u32 = 60;
+
+/// 给 app 录的一段完了：`send` 就落成文件、路径给运行时；不然扔掉，告诉它不发了。
+fn clip_json((id, c): (u64, Clip), send: bool, out_dir: &std::path::Path, n: &mut u32) -> Value {
+    if !send {
+        return json!({ "event": "clip", "id": id, "error": "不发了" });
+    }
+    *n += 1;
+    let path = out_dir.join(format!("clip-{n:03}.wav"));
+    let secs = c.secs();
+    match wav::write(&path, &c.finish(), SAMPLE_RATE) {
+        Ok(()) => json!({ "event": "clip", "id": id, "wav": path, "secs": secs }),
+        Err(e) => json!({ "event": "clip", "id": id, "error": format!("录音写不了 {}：{e}", path.display()) }),
     }
 }
 

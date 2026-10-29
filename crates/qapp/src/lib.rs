@@ -60,6 +60,8 @@ pub enum Event {
     Timer { tag: String },
     /// `host::http_start` 做完了。`tag` 是你发请求时给的。
     Http { id: u64, tag: String, result: Result<host::Response, String> },
+    /// `host::record_start` 录的那段完了：成功是整段 WAV 的字节（16 kHz、单声道、16 位），不成是为什么（包括「不发了」）。
+    Recorded { id: u64, tag: String, result: Result<Vec<u8>, String> },
     /// 有人走近（true）/ 走开。
     Near { on: bool },
     /// 静音开关。
@@ -86,6 +88,14 @@ impl Event {
                         status: v["status"].as_u64().unwrap_or(0) as u16,
                         body: v["body_b64"].as_str().and_then(qtypes::card::base64_decode).unwrap_or_default(),
                     }),
+                },
+            },
+            Some("recorded") => Event::Recorded {
+                id: v["id"].as_u64().unwrap_or(0),
+                tag: s("tag").unwrap_or_default(),
+                result: match s("error") {
+                    Some(e) => Err(e),
+                    None => Ok(v["wav_b64"].as_str().and_then(qtypes::card::base64_decode).unwrap_or_default()),
                 },
             },
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
@@ -247,6 +257,8 @@ pub mod host {
             pub fn location() -> u64;
             pub fn name() -> u64;
             pub fn after(secs: u64, tptr: u32, tlen: u32);
+            pub fn record_start(tptr: u32, tlen: u32) -> u64;
+            pub fn record_stop(id: u64, send: u32);
         }
     }
 
@@ -454,6 +466,36 @@ pub mod host {
         }
     }
 
+    /// 开始录一段话（docs/adr/0017）：系统叮一声开始录，录完给你一个 [`Event::Recorded`]（带你给的 `tag`）。
+    /// 最长 60 秒，到了自己停、交给你。返回这段的编号；0 是没开始：清单没要 `mic`、不是在处理人点的按钮（[`Event::Action`]）、
+    /// 已经有一段在录。
+    pub fn record_start(tag: &str) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::record_start(tag.as_ptr() as u32, tag.len() as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut c = native::CLIP.lock().unwrap();
+            if c.is_some() {
+                return 0;
+            }
+            let id = native::NEXT_HTTP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            *c = Some((id, tag.to_string()));
+            id
+        }
+    }
+
+    /// 停下自己在录的那一段。`send` 是 true：录的交给你（[`Event::Recorded`]）；false 是「不发了」，扔掉，事件里是错。
+    pub fn record_stop(id: u64, send: bool) {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::record_stop(id, send as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::STOPS.lock().unwrap().push((id, send));
+    }
+
     /// GET 一个地址，要字符串。不是 2xx 就报错。
     pub fn http_get(url: &str) -> Result<String> {
         let r = http("GET", url, &[], None)?;
@@ -601,6 +643,10 @@ pub mod host {
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
         pub static PLACE: Mutex<Option<crate::Place>> = Mutex::new(None);
+        /// 在录的那一段：编号、记号。
+        pub static CLIP: Mutex<Option<(u64, String)>> = Mutex::new(None);
+        /// app 调过的 `record_stop`：编号、要不要。
+        pub static STOPS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
     }
 
     /// 本机测试用的替身。
@@ -639,6 +685,29 @@ pub mod host {
             *native::PLACE.lock().unwrap() = p;
         }
 
+        /// 在录的那一段（编号、记号），没在录是 None。
+        pub fn recording() -> Option<(u64, String)> {
+            native::CLIP.lock().unwrap().clone()
+        }
+
+        /// app 调过的 `record_stop`（编号、要不要），按顺序。
+        pub fn stops() -> Vec<(u64, bool)> {
+            native::STOPS.lock().unwrap().clone()
+        }
+
+        /// 在录的那一段完了：把结果排进队列（`pump` 送进 app）。没在录就什么都不做。
+        pub fn finish_record(result: std::result::Result<Vec<u8>, String>) {
+            let Some((id, tag)) = native::CLIP.lock().unwrap().take() else { return };
+            let mut ev = match result {
+                Ok(b) => json!({ "wav_b64": qtypes::card::base64_encode(&b) }),
+                Err(e) => json!({ "error": e }),
+            };
+            ev["kind"] = json!("recorded");
+            ev["id"] = json!(id);
+            ev["tag"] = json!(tag);
+            native::EVENTS.lock().unwrap().push(ev);
+        }
+
         /// 清空内存里的数据（一个测试一个干净的开始）。
         pub fn reset() {
             native::DATA.lock().unwrap().clear();
@@ -646,6 +715,8 @@ pub mod host {
             native::PAGES.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
             *native::PLACE.lock().unwrap() = None;
+            *native::CLIP.lock().unwrap() = None;
+            native::STOPS.lock().unwrap().clear();
         }
     }
 }
@@ -671,6 +742,11 @@ mod tests {
             Event::Http { result: Err(e), .. } => assert_eq!(e, "断了"),
             e => panic!("{e:?}"),
         }
+        match Event::parse(&json!({ "kind": "recorded", "id": 5, "tag": "voice", "wav_b64": "UklGRg==" })) {
+            Event::Recorded { id: 5, tag, result: Ok(b) } => assert_eq!((tag.as_str(), b.as_slice()), ("voice", &b"RIFF"[..])),
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(Event::parse(&json!({ "kind": "recorded", "id": 6, "error": "不发了" })), Event::Recorded { result: Err(_), .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "tick", "at": "x" })), Event::Tick { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));

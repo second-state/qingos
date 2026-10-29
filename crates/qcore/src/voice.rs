@@ -51,6 +51,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
     let mut last_greeting: Option<Instant> = None;
     // 交出去一段录音：下一句听到的话是它认出来的。
     let mut recorded = false;
+    // 在给 app 录的那一段（ADR 0017）：A、旋钮是发送，C 是不发了。
+    let mut clip: Option<u64> = None;
     // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
     let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();
     // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
@@ -63,6 +65,21 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
         match rx.recv().await {
             Ok(Event::Ring(r)) => asking = r == RingState::NeedsYou,
             Ok(Event::Halt) => halted = true,
+            Ok(Event::Record { id, .. }) => {
+                if state.muted() {
+                    bus.emit(Event::RecordStop { id, send: false });
+                    bus.emit(Event::Notice { source: "静音".into(), text: "静音中，录不了。按 C 解开。".into() });
+                } else {
+                    clip = Some(id);
+                }
+            }
+            Ok(Event::Clip { id, .. }) if clip == Some(id) => clip = None,
+            Ok(Event::Button(Button::A)) | Ok(Event::KnobClick) if clip.is_some() && !asking && !halted => {
+                bus.emit(Event::RecordStop { id: clip.unwrap(), send: true });
+            }
+            Ok(Event::Button(Button::C)) if clip.is_some() && !asking && !halted => {
+                bus.emit(Event::RecordStop { id: clip.unwrap(), send: false });
+            }
             Ok(Event::Resume) => halted = false,
             Ok(Event::Wake(_)) => {
                 if state.muted() {
@@ -238,6 +255,33 @@ mod tests {
         assert!(state.awake());
         bus.emit(Event::KnobClick);
         assert!(next(&mut rx, |e| matches!(e, Event::Done)).await.is_some());
+    }
+
+    /// 给 app 录的时候：旋钮、A 是发送，C 是不发了，都不叫醒大脑。录完了旋钮回去管听。
+    #[tokio::test]
+    async fn knob_sends_the_clip_while_recording() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::Record { app: "family".into(), id: 7 });
+        bus.emit(Event::KnobClick);
+        match next(&mut rx, |e| matches!(e, Event::RecordStop { .. } | Event::Wake(_))).await {
+            Some(Event::RecordStop { id: 7, send: true }) => {}
+            e => panic!("该是发送：{e:?}"),
+        }
+        bus.emit(Event::Button(Button::C));
+        assert!(matches!(next(&mut rx, |e| matches!(e, Event::RecordStop { .. })).await, Some(Event::RecordStop { id: 7, send: false })));
+        assert!(!state.awake() && !state.muted(), "C 在录的时候不是静音");
+        bus.emit(Event::Clip { id: 7, result: Err("不发了".into()) });
+        bus.emit(Event::KnobClick);
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_some());
+    }
+
+    /// 静音时开始录：马上不发了，屏上说静音了。
+    #[tokio::test]
+    async fn muted_clip_is_dropped() {
+        let (bus, _, mut rx) = face().await;
+        bus.emit(Event::Mute(true));
+        bus.emit(Event::Record { app: "family".into(), id: 8 });
+        assert!(matches!(next(&mut rx, |e| matches!(e, Event::RecordStop { .. })).await, Some(Event::RecordStop { id: 8, send: false })));
     }
 
     /// 守门人在问的时候，A 是确认，不是开口。

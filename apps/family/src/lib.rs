@@ -121,6 +121,21 @@ struct State {
     /// 计划里还没看的捎话：捎话 id → 卡上要的。点「再听一遍」照它再推一次卡。
     #[serde(default)]
     said: std::collections::BTreeMap<String, Said>,
+    /// 爸妈录的、还没传出去的语音。和 outbox 分开：一段一个请求，传成一段去一段。
+    #[serde(default)]
+    voices: Vec<Voice>,
+}
+
+/// 爸妈录的一段：屏上起的 id（服务端按它去重）、几点录的、几秒。声音在 app 数据的 `voice-<id>.wav`。
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+struct Voice {
+    id: String,
+    at: String,
+    secs: u64,
+}
+
+fn voice_key(id: &str) -> String {
+    format!("voice-{id}.wav")
 }
 
 /// 一条捎话：谁捎的、说的什么、几秒（手机上录的语音才有，没有字）、声音存在哪（app 数据的键）。
@@ -222,10 +237,13 @@ fn bind_server(server: &str) {
     if s.server.as_deref() == Some(server) {
         return;
     }
-    host::log(&format!("服务端换成了 {server}：丢掉上一家的口令和 {} 条待传的", s.outbox.len()));
+    host::log(&format!("服务端换成了 {server}：丢掉上一家的口令和 {} 条待传的、{} 段语音", s.outbox.len(), s.voices.len()));
     s.token = None;
     s.bad_code.clear();
     s.outbox.clear();
+    for v in s.voices.drain(..) {
+        let _ = host::data_delete(&voice_key(&v.id));
+    }
     s.plan_version = 0;
     s.server = Some(server.to_string());
     save(&s);
@@ -833,8 +851,9 @@ fn apply_plan(how: Fetch, server: &str, plan: &Value) -> (usize, usize) {
     }
     s.plan_version = plan["version"].as_u64().unwrap_or(0);
     s.synced_at = Some(now_hm());
-    // 同步这段时间里点的结果别丢。
+    // 同步这段时间里点的结果、录的语音别丢。
     s.outbox = state().outbox;
+    s.voices = state().voices;
     save(&s);
     // 计划里没有了的照片和声音：删掉。
     for k in host::data_list() {
@@ -872,7 +891,10 @@ fn do_sync() -> Result<(usize, usize, usize)> {
             bail!("配对没成（{}）", r.status);
         }
     }
-    // 1. 先把结果传回去。
+    // 1. 先把结果传回去：录的语音一段一段传，再传别的。
+    for v in state().voices {
+        send_voice(&server, &v, None);
+    }
     let pending: Vec<Outbox> = state().outbox.clone();
     let mut sent = 0;
     if !pending.is_empty() {
@@ -900,6 +922,60 @@ fn do_sync() -> Result<(usize, usize, usize)> {
     let plan: Value = r.json()?;
     let (got, photos_new) = apply_plan(Fetch::Now, &server, &plan);
     Ok((got, photos_new, sent))
+}
+
+/// 传一段语音：`POST /family/voice?id=&at=`，正文是 WAV。`tag` 有就是 tick 里发出去（回来在 on_http），返回发没发出去；
+/// 没有就当场传完。声音文件没了（不该有）：这段丢掉。
+fn send_voice(server: &str, v: &Voice, tag: Option<&str>) -> bool {
+    let Some(wav) = host::data_read(&voice_key(&v.id)) else {
+        voice_sent(&v.id, &Err("声音文件没了".into()));
+        return false;
+    };
+    let url = format!("{server}/family/voice?id={}&at={}", v.id, v.at.replace(' ', "%20"));
+    let auth = state().token.map(|t| format!("Bearer {t}"));
+    let mut h: Vec<(&str, &str)> = vec![("content-type", "audio/wav")];
+    if let Some(a) = &auth {
+        h.push(("authorization", a));
+    }
+    match tag {
+        Some(tag) => host::http_start("POST", &url, &h, Some(&wav), tag) > 0,
+        None => {
+            let r = host::http("POST", &url, &h, Some(&wav)).map_err(|e| e.to_string());
+            if matches!(&r, Ok(r) if r.status == 401) {
+                unpaired();
+            }
+            voice_sent(&v.id, &r);
+            true
+        }
+    }
+}
+
+/// 一段语音传的结果：传上了（服务端重复的也回 2xx）、或者服务端不收（太大、不是 WAV，再传也一样）就去掉；
+/// 网不通、服务端出错、口令不认的留着下次再传。
+fn voice_sent(id: &str, result: &Result<host::Response, String>) {
+    let done = match result {
+        Ok(r) if r.status == 401 => false,
+        Ok(r) if r.ok() || (400..500).contains(&r.status) => {
+            if !r.ok() {
+                host::log(&format!("语音 {id}：服务端不收（{}），丢掉", r.status));
+            }
+            true
+        }
+        Ok(r) => {
+            host::log(&format!("语音 {id}：回了 {}，下次再传", r.status));
+            false
+        }
+        Err(e) => {
+            host::log(&format!("语音 {id}：{e}"));
+            e == "声音文件没了"
+        }
+    };
+    if done {
+        let mut s = state();
+        s.voices.retain(|v| v.id != id);
+        save(&s);
+        let _ = host::data_delete(&voice_key(id));
+    }
 }
 
 /// 待传的前 n 条传出去了：去掉。传的这段时间里新点的留着。
@@ -930,6 +1006,11 @@ fn start_sync() {
             round(|r| r.inflight += 1);
         }
         return;
+    }
+    for v in state().voices {
+        if send_voice(&server, &v, Some(&format!("voice:{}", v.id))) {
+            round(|r| r.inflight += 1);
+        }
     }
     let pending = state().outbox;
     if !pending.is_empty() {
@@ -984,7 +1065,9 @@ fn on_http(tag: &str, result: Result<host::Response, String>) {
             None
         }
     };
-    if let Some(n) = tag.strip_prefix("results:") {
+    if let Some(id) = tag.strip_prefix("voice:") {
+        voice_sent(id, &result);
+    } else if let Some(n) = tag.strip_prefix("results:") {
         if ok.is_some() {
             sent_out(n.parse().unwrap_or(0));
         }
@@ -1133,6 +1216,18 @@ fn on_event(ev: &Value) {
                 on_http(&tag, result);
             }
         }
+        Some("recorded") => {
+            if let qapp::Event::Recorded { id, result, .. } = qapp::Event::parse(ev) {
+                on_recorded(id, result);
+            }
+        }
+        // 录音一直没回来（音频进程没起、重启了）：别一直停在「正在录」。
+        Some("timer") if ev["tag"] == "voice-timeout" => {
+            if REC.lock().unwrap().take().is_some() {
+                host::log("录音没回来，不等了");
+                host::push(contact_card(&state()));
+            }
+        }
         Some("action") => {
             // 「已完成」「稍后提醒」：卡上的按钮，带着提醒的 id；清单上点条目也是已完成。
             let key = ev["key"].as_str().unwrap_or("");
@@ -1163,6 +1258,10 @@ fn on_event(ev: &Value) {
             }
             if key.starts_with("say:") {
                 quick_reply(key);
+                return;
+            }
+            if key.starts_with("voice:") {
+                on_voice_key(key);
                 return;
             }
             if key == "replay" {
@@ -1385,7 +1484,7 @@ fn lunar_card() -> Card {
     c
 }
 
-/// 「联系家人」：这块屏联系子女的办法是捎话（family.tell，点「问 AI」或按 A 说「告诉孩子……」）。卡上写怎么说、上次捎的是什么。
+/// 「联系家人」：这块屏联系子女的办法是捎话：录一段话，点一句，或者按 A 说「告诉孩子……」（family.tell）。卡上写怎么说、上次捎的是什么。
 fn contact_card(s: &State) -> Card {
     let last = s
         .outbox
@@ -1395,16 +1494,88 @@ fn contact_card(s: &State) -> Card {
         .map(|o| format!("{}（{}，还没传出去）", o.text.clone().unwrap_or_default(), o.at))
         .or_else(|| host::data_read("last-message").and_then(|b| String::from_utf8(b).ok()))
         .unwrap_or_else(|| "还没捎过话".into());
+    let last = match s.voices.last() {
+        Some(v) if v.at > last_at(&s) => format!("一段话（{} 秒，{}，还没传出去）", v.secs, v.at),
+        _ => last,
+    };
     let pairs = vec![
+        ("录一段".to_string(), "点「录一段话」，说完点「发送」".to_string()),
         ("点一句".to_string(), "点下面的，就捎给孩子".to_string()),
-        ("说一句".to_string(), "点「问 AI」，说「告诉孩子……」".to_string()),
         ("上次".to_string(), last),
     ];
-    let actions: Vec<(&str, &str)> = QUICK.iter().map(|(k, t)| (*k, *t)).collect();
-    Card::kv("联系家人", pairs, "点下面一句，或者点「问 AI」说告诉孩子什么，我捎过去。").with_ref("contact").with_actions(&actions).pinned()
+    let mut actions: Vec<(&str, &str)> = vec![("voice:start", "录一段话")];
+    actions.extend(QUICK.iter().map(|(k, t)| (*k, *t)));
+    Card::kv("联系家人", pairs, "点「录一段话」，或者点下面一句，我捎给孩子。").with_ref("contact").with_actions(&actions).pinned()
 }
 
-/// 不用说话就能捎的几句：屏上点。板子上的麦克风现在录不到，爸妈靠这个。
+/// 待传的字里最后一条是几点的（比语音新的显示字）。
+fn last_at(s: &State) -> String {
+    s.outbox.iter().rev().find(|o| o.action == "message").map(|o| o.at.clone()).unwrap_or_default()
+}
+
+/// 正在给孩子录的那一段的编号（ADR 0017：系统录，录完给一个 recorded 事件）。
+static REC: Mutex<Option<u64>> = Mutex::new(None);
+
+/// 「录一段话」「发送」「不发了」。人自己点的，卡上写就够，不念。
+fn on_voice_key(key: &str) {
+    let rec = *REC.lock().unwrap();
+    match (key, rec) {
+        ("voice:start", None) => {
+            let id = host::record_start("voice");
+            if id == 0 {
+                host::push(Card::notice("现在录不了。等一下再点。").with_spoken(""));
+                return;
+            }
+            *REC.lock().unwrap() = Some(id);
+            host::after(VOICE_MAX_SECS + 15, "voice-timeout");
+            let pairs = vec![("正在录".to_string(), "说完点「发送」，最长一分钟".to_string())];
+            host::push(Card::kv("联系家人", pairs, "").with_ref("contact").with_actions(&[("voice:send", "发送"), ("voice:cancel", "不发了")]).pinned());
+        }
+        ("voice:send", Some(id)) => host::record_stop(id, true),
+        ("voice:cancel", Some(id)) => host::record_stop(id, false),
+        _ => {}
+    }
+}
+
+/// 一段最长几秒：系统到了自己停（ADR 0017）。
+const VOICE_MAX_SECS: u64 = 60;
+
+/// 录完了：够一秒就放进待传，马上同步一次；不发了、太短、没录上就说一声。卡换回「联系家人」。
+fn on_recorded(id: u64, result: std::result::Result<Vec<u8>, String>) {
+    if *REC.lock().unwrap() != Some(id) {
+        return;
+    }
+    *REC.lock().unwrap() = None;
+    host::cancel("voice-timeout");
+    // 16 kHz、单声道、16 位：一秒 32000 字节，头 44 字节。
+    let note = match result {
+        Ok(wav) if wav.len().saturating_sub(44) / 32000 >= 1 => {
+            let secs = (wav.len() as u64 - 44 + 16000) / 32000;
+            let vid = format!("v{}-{id}", host::now().0);
+            if host::data_write(&voice_key(&vid), &wav).is_err() {
+                "没存下，再录一次吧".to_string()
+            } else {
+                let mut s = state();
+                s.voices.push(Voice { id: vid, at: format!("{} {}", today(), now_hm()), secs });
+                save(&s);
+                let _ = host::data_write("last-message", format!("一段话，{secs} 秒（{}）", now_hm()).as_bytes());
+                start_sync();
+                if secs >= VOICE_MAX_SECS {
+                    format!("到一分钟了，已经发给孩子（{secs} 秒）")
+                } else {
+                    format!("给孩子：一段话（{secs} 秒）")
+                }
+            }
+        }
+        Ok(_) => "太短了，没发".to_string(),
+        Err(e) if e == "不发了" => "没发".to_string(),
+        Err(e) => format!("没录上：{e}"),
+    };
+    host::push(Card::notice(note).with_spoken(""));
+    host::push(contact_card(&state()));
+}
+
+/// 不用录音就能捎的几句：屏上点。卡上只画得下三个按钮，「录一段话」占第一个，最后一句只能念出来（念按钮名等于点它）。
 const QUICK: [(&str, &str); 3] = [("say:ok", "我们都好"), ("say:call", "给我打个电话"), ("say:miss", "想你们了")];
 
 /// 点了一句：放进待传，马上同步一次。人自己点的，不用再问，也不念。
@@ -1462,6 +1633,83 @@ mod tests {
     /// 带声音的捎话等声音到了才弹、计划里没有了的旧照片删掉。
     /// 数据、假联网、交过的页都是全局的：用它们的测试排队。
     static GLOBALS: Mutex<()> = Mutex::new(());
+
+    /// 爸妈录一段话：点「录一段话」开始，点「发送」交出去；录好的放进待传，同步时一段一个请求传上去。
+    /// 断网时留着，联网后补传，传上了就删。「不发了」、不到一秒的不传。
+    #[test]
+    fn recorded_voice_is_queued_and_uploaded() {
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        super::qinit();
+        qapp::host::test::reset();
+        round(|r| *r = Round::default());
+        *REC.lock().unwrap() = None;
+        std::env::remove_var("QING_FAMILY_CODE");
+        std::env::set_var("QING_FAMILY_SERVER", "http://kids");
+        host::data_write("state.json", br#"{"reminders": [], "photos": [], "photo_idx": 0, "outbox": [], "server": "http://kids", "plan_version": 3}"#).unwrap();
+        *STATE.lock().unwrap() = None;
+        let online = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let up: std::sync::Arc<Mutex<Vec<(String, usize)>>> = Default::default();
+        let (on, got) = (online.clone(), up.clone());
+        qapp::host::test::set_http(move |req| {
+            if !on.load(Ordering::Relaxed) {
+                anyhow::bail!("连不上");
+            }
+            let url = req["url"].as_str().unwrap_or("");
+            if url.starts_with("http://kids/family/voice?") {
+                // 正文是 base64：长度看得出传了多少字节。
+                got.lock().unwrap().push((url.to_string(), req["body_b64"].as_str().unwrap_or("").len()));
+                return Ok(host::Response { status: 200, body: b"{}".to_vec() });
+            }
+            Ok(host::Response { status: 304, body: vec![] })
+        });
+        let tap = |key: &str| on_event(&json!({ "kind": "action", "key": key, "card": "contact" }));
+        let wav = |secs: usize| {
+            let mut w = b"RIFF".to_vec();
+            w.resize(44 + secs * 32000, 0);
+            w
+        };
+
+        // 点了开始：系统在录；再点开始不会开第二段。
+        tap("voice:start");
+        let (id, tag) = qapp::host::test::recording().expect("该在录");
+        assert_eq!(tag, "voice");
+        tap("voice:start");
+        tap("voice:send");
+        assert_eq!(qapp::host::test::stops(), vec![(id, true)]);
+        // 录完了：断着网，留在待传里。
+        qapp::host::test::finish_record(Ok(wav(8)));
+        while qapp::host::test::pump() > 0 {}
+        let s = state();
+        assert_eq!(s.voices.len(), 1);
+        assert_eq!(s.voices[0].secs, 8);
+        let key = voice_key(&s.voices[0].id);
+        assert!(host::data_read(&key).is_some());
+        assert!(serde_json::to_string(&contact_card(&s)).unwrap().contains("8 秒"), "卡上写着还没传出去的那段");
+
+        // 不发了、太短的：不进待传。
+        tap("voice:start");
+        let (id2, _) = qapp::host::test::recording().unwrap();
+        tap("voice:cancel");
+        assert_eq!(qapp::host::test::stops().last(), Some(&(id2, false)));
+        qapp::host::test::finish_record(Err("不发了".into()));
+        while qapp::host::test::pump() > 0 {}
+        tap("voice:start");
+        qapp::host::test::finish_record(Ok(wav(0)));
+        while qapp::host::test::pump() > 0 {}
+        assert_eq!(state().voices.len(), 1);
+
+        // 联网了：下一轮同步传上去，传上了就删。
+        online.store(true, Ordering::Relaxed);
+        round(|r| *r = Round::default());
+        start_sync();
+        while qapp::host::test::pump() > 0 {}
+        let sent = up.lock().unwrap().clone();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].0.contains(&format!("id={}", s.voices[0].id)) && sent[0].0.contains("&at=") && !sent[0].0.contains(' '));
+        assert_eq!(sent[0].1, (44 + 8 * 32000 + 2) / 3 * 4);
+        assert!(state().voices.is_empty());
+        assert!(host::data_read(&key).is_none());
+    }
 
     #[test]
     fn tick_sync_runs_on_http_events() {

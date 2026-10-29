@@ -104,6 +104,21 @@ pub enum Event {
     /// 人问的这一轮，要念的都合成好、发过 `Speech` 了。音频进程放完它们：`asks`（最后一句是问话）就开追问窗口，
     /// 不是就结束这次听。
     Answered { asks: bool },
+    /// app 要录一段话（人点了它的按钮，ADR 0017）。`id` 全系统不重。音频进程收到就叮一声开始录。
+    Record {
+        app: String,
+        id: u64,
+    },
+    /// 停下在录的那一段。`send` 是要不要交给 app：false 是「不发了」。
+    RecordStop {
+        id: u64,
+        send: bool,
+    },
+    /// 录完了一段：成功是 WAV 路径和秒数，不成是为什么。运行时交给要它的 app。
+    Clip {
+        id: u64,
+        result: Result<(String, f64), String>,
+    },
     /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。
     AppNet {
         app: String,

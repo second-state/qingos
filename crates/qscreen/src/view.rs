@@ -870,13 +870,13 @@ fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done
     let (time, what) = split_time(primary);
     let mut cells = Vec::new();
     if let Some(t) = time {
-        cells.push(El::text(t.to_string(), TextStyle::new(40.0, ink()).bold().leading(1.0).nowrap()).w(Len::Px(136.0)));
+        cells.push(El::text(t.to_string(), TextStyle::new(fs_px(40.0), ink()).bold().leading(1.0).nowrap()).w(Len::Px(136.0)));
     }
     if let Some(s) = secondary {
         cells.push(who_chip(s));
         cells.push(El::Space(22.0, 0.0));
     }
-    cells.push(El::text(what.to_string(), TextStyle::new(36.0, ink()).bold().leading(1.1).lines(1)).w(Len::Fill(1.0)));
+    cells.push(El::text(what.to_string(), TextStyle::new(fs_px(36.0), ink()).bold().leading(1.1).lines(1)).w(Len::Fill(1.0)));
     if done {
         cells.push(status_tag(Some(Glyph::Check), badge.unwrap_or("做完了"), green()));
     } else if let Some(bd) = badge {
@@ -911,7 +911,7 @@ fn page_el(v: &View, p: &qcore::page::Page, b: &mut B, clock: &str) -> El {
     .id(b.id(Act::Home));
     let title = v.app_titles.iter().find(|(a, _)| *a == p.from).map(|(_, t)| t.as_str()).unwrap_or(app_name(&p.from));
     let who = El::text(title.to_string(), TextStyle::new(fs_meta(), ink3()).leading(1.0).lines(1));
-    let top = El::row(vec![home, El::Space(20.0, 0.0), who, El::fill(), El::text(clock.to_string(), TextStyle::new(56.0, ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
+    let top = El::row(vec![home, El::Space(20.0, 0.0), who, El::fill(), El::text(clock.to_string(), TextStyle::new(fs_px(56.0), ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
     let mut col = vec![top, El::Space(0.0, 14.0), tree_el(&p.tree, p, b, false).h(Len::Fill(1.0))];
     // 不要人的卡（「记下了」）：页底下一条，到时候自己退进卡流。
     if let Some(f) = v.front.as_ref().filter(|f| f.card.actions.is_empty()) {
@@ -1016,12 +1016,12 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
     )
     .pad(Edges::xy(26.0, 14.0))
     .id(b.id(Act::CloseFront));
-    let top = El::row(vec![back, El::fill(), El::text(clock.to_string(), TextStyle::new(56.0, ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
+    let top = El::row(vec![back, El::fill(), El::text(clock.to_string(), TextStyle::new(fs_px(56.0), ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
     let head = title.clone().unwrap_or_else(|| app_name(&c.from).to_string());
     let mut col = vec![
         top,
         El::Space(0.0, 10.0),
-        El::text(head, TextStyle::new(60.0, green()).bold().leading(1.1).lines(1)),
+        El::text(head, TextStyle::new(fs_px(60.0), green()).bold().leading(1.1).lines(1)),
         El::Space(0.0, 4.0),
         El::text(date_full_now(), TextStyle::new(fs_h1(), ink()).bold().leading(1.2)),
         El::Space(0.0, 20.0),
@@ -1114,7 +1114,7 @@ fn banner(color: Color, title: &str, line: &str) -> El {
             El::empty_box(Surface::Solid(color), 3.0).w(Len::Px(6.0)).h(Len::Px(64.0)),
             El::Space(22.0, 0.0),
             El::col(vec![
-                El::text(title, TextStyle::new(26.0, ink()).bold().leading(1.2)),
+                El::text(title, TextStyle::new(fs_px(26.0), ink()).bold().leading(1.2)),
                 El::Space(0.0, 4.0),
                 El::text(line, TextStyle::new(fs_meta(), ink2()).lines(2)),
             ])
@@ -1324,7 +1324,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         let col = vec![
             label(lab),
             El::Space(0.0, 10.0),
-            El::text(h, TextStyle::new(64.0, ink()).bold().leading(1.15).lines(2)),
+            El::text(h, TextStyle::new(fs_px(64.0), ink()).bold().leading(1.15).lines(2)),
             El::Space(0.0, 8.0),
             El::text(body, TextStyle::new(fs_card_h(), ink2()).lines(2)),
         ];
@@ -1801,7 +1801,7 @@ fn ask_el(v: &View, b: &mut B) -> El {
         let label = if irreversible && k == "A" { format!("按实体键 {k} 确认") } else { l.clone() };
         keys.push(ask_key(b.id(Act::Key(btn)), k, &label, k == "A"));
     }
-    let mut col = vec![El::text(title, TextStyle::new(32.0, ink()).bold().leading(1.35).lines(2))];
+    let mut col = vec![El::text(title, TextStyle::new(fs_px(32.0), ink()).bold().leading(1.35).lines(2))];
     let from = v.ask_card.as_ref().map(|c| c.from.clone()).unwrap_or_else(|| "守门人".into());
     let mut line = from;
     if let Some(s) = &scope {
@@ -1840,15 +1840,15 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     };
     let title = c.title().map(str::to_string);
     let content: Vec<El> = match &c.body {
-        CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(26.0, ink()).leading(1.45).lines(4))],
+        CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(fs_px(26.0), ink()).leading(1.45).lines(4))],
         CardBody::List { items, .. } => items
             .iter()
             .take(6)
             .map(|i| {
-                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(25.0, ink()).leading(1.3).lines(1))];
+                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(1))];
                 if let Some(s) = &i.secondary {
                     left.push(El::Space(0.0, 2.0));
-                    left.push(El::text(s.clone(), TextStyle::new(19.0, ink2()).leading(1.3).lines(1)));
+                    left.push(El::text(s.clone(), TextStyle::new(fs_px(19.0), ink2()).leading(1.3).lines(1)));
                 }
                 let mut cells = Vec::new();
                 // 带 key 的条目：左边一个强调色的点表示能点；点的区域是整行（老人的手指要大目标）。
@@ -1875,8 +1875,8 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
             .take(6)
             .map(|p| {
                 El::row(vec![
-                    El::text(p.k.clone(), TextStyle::new(25.0, ink2()).leading(1.3)).w(Len::Px(110.0)),
-                    El::text(p.v.clone(), TextStyle::new(25.0, ink()).bold().leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                    El::text(p.k.clone(), TextStyle::new(fs_px(25.0), ink2()).leading(1.3)).w(Len::Px(110.0)),
+                    El::text(p.v.clone(), TextStyle::new(fs_px(25.0), ink()).bold().leading(1.3).lines(1)).w(Len::Fill(1.0)),
                 ])
                 .pad(Edges::xy(0.0, 5.0))
             })
@@ -1896,7 +1896,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
         CardBody::Progress { value, label: lb, .. } => {
             let mut col = Vec::new();
             if let Some(l) = lb {
-                col.push(El::text(l.clone(), TextStyle::new(26.0, ink()).leading(1.45).lines(1)));
+                col.push(El::text(l.clone(), TextStyle::new(fs_px(26.0), ink()).leading(1.45).lines(1)));
                 col.push(El::Space(0.0, 14.0));
             }
             col.push(El::Progress { value: *value, w: Len::Fill(1.0) });
@@ -1905,7 +1905,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
         CardBody::Notice { body } => vec![El::row(vec![
             El::empty_box(Surface::Solid(accent()), 3.0).w(Len::Px(6.0)).h(Len::Px(70.0)),
             El::Space(22.0, 0.0),
-            El::text(body.clone(), TextStyle::new(28.0, ink()).bold().leading(1.35).lines(2)).w(Len::Fill(1.0)),
+            El::text(body.clone(), TextStyle::new(fs_px(28.0), ink()).bold().leading(1.35).lines(2)).w(Len::Fill(1.0)),
         ])
         .cross(Cross::Center)],
         CardBody::Ask { .. } => vec![],
@@ -2053,7 +2053,8 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
             let fill = o.card.as_deref().and_then(design::fill_of).unwrap_or(qui::Fill::Solid(card()));
             El::boxed(Surface::None, o.radius.unwrap_or(28.0), El::col(col)).pad(Edges::all(o.pad.unwrap_or(40.0))).w(Len::Fill(1.0)).paint(Some(fill), None, Some(qui::Drop { color: Color(0, 0, 0, 60), dx: 0.0, dy: 14.0, sigma: 30.0 }), 0.0)
         }
-        None => El::boxed(Surface::Tint(card()), 28.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0)),
+        // 浮层的卡比一般的卡圆一点：主题的大圆角再加 6。
+        None => El::boxed(Surface::Tint(card()), radius() + 6.0, El::col(col)).pad(Edges::all(40.0)).w(Len::Fill(1.0)),
     }
 }
 
@@ -2291,7 +2292,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                     .map(|(id, st, src, when)| {
                         El::col(vec![
                             El::row(vec![
-                                El::text(st.clone(), TextStyle::new(25.0, ink()).leading(1.3).lines(2)).w(Len::Fill(1.0)),
+                                El::text(st.clone(), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(2)).w(Len::Fill(1.0)),
                                 El::Space(22.0, 0.0),
                                 El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(fs_small(), ink3()).tracking(0.1).leading(1.0)),
                                 El::Space(22.0, 0.0),
@@ -2607,7 +2608,7 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         rows.push(
             El::col(vec![
                 El::row(vec![
-                    El::text(format!("{}{}", if r.background { "事件：" } else { "" }, r.heard), TextStyle::new(25.0, ink()).leading(1.3).lines(1)).w(Len::Fill(1.0)),
+                    El::text(format!("{}{}", if r.background { "事件：" } else { "" }, r.heard), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(1)).w(Len::Fill(1.0)),
                     El::Space(22.0, 0.0),
                     El::text(format!("{} · {secs}", r.who.to_uppercase()), TextStyle::new(fs_small(), ink3()).tracking(0.1).leading(1.0)),
                 ])
@@ -2669,7 +2670,7 @@ fn boot_screen(v: &View, phase: u32) -> El {
     let _ = phase;
     El::col(vec![
         El::vfill(),
-        El::text("擎", TextStyle::new(160.0, ink()).bold().leading(1.0)).center(),
+        El::text("擎", TextStyle::new(fs_px(160.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 10.0),
         El::text("Q I N G", TextStyle::new(fs_body(), ink2()).tracking(0.35).leading(1.0)).center(),
         El::Space(0.0, 60.0),
@@ -2685,9 +2686,9 @@ fn boot_screen(v: &View, phase: u32) -> El {
 fn off_screen(reboot: bool) -> El {
     El::col(vec![
         El::vfill(),
-        El::text("擎", TextStyle::new(120.0, ink3()).bold().leading(1.0)).center(),
+        El::text("擎", TextStyle::new(fs_px(120.0), ink3()).bold().leading(1.0)).center(),
         El::Space(0.0, 30.0),
-        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(44.0, ink()).bold().leading(1.0)).center(),
+        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
         El::text("账本写好了。", TextStyle::new(fs_body(), ink2())).center(),
         El::vfill(),
@@ -2699,7 +2700,7 @@ fn off_screen(reboot: bool) -> El {
 fn halted(b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
-        El::text("都停了", TextStyle::new(44.0, ink()).bold().leading(1.0)).center(),
+        El::text("都停了", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
         El::text("什么都不做了。账本还在记。", TextStyle::new(fs_body(), ink2())).center(),
         El::Space(0.0, 36.0),
@@ -2726,7 +2727,7 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
         .and_then(|(i, n)| Some(i.trim().parse::<f32>().ok()? / n.trim().parse::<f32>().ok()?))
         .unwrap_or(if done { 1.0 } else { 0.1 });
     let content = vec![
-        El::text(if done { "升级写好了" } else { "正在升级" }, TextStyle::new(44.0, ink()).bold().leading(1.0)),
+        El::text(if done { "升级写好了" } else { "正在升级" }, TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)),
         El::Space(0.0, 26.0),
         El::Progress { value, w: Len::Fill(1.0) },
         El::Space(0.0, 18.0),

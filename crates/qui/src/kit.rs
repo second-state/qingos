@@ -111,7 +111,7 @@ pub fn pill(dot: Color, text: &str, sunk: bool) -> El {
         El::row(vec![
             El::Dot { color: dot, d: 14.0 },
             El::Space(12.0, 0.0),
-            El::text(text, TextStyle::new(22.0, ink2()).leading(1.0)),
+            El::text(text, TextStyle::new(fs_px(22.0), ink2()).leading(1.0)),
         ])
         .w(Len::Fit),
     )
@@ -128,7 +128,7 @@ pub fn segmented(items: &[(u32, &str)], selected: u32) -> El {
                 El::boxed(
                     if on { Surface::Sink } else { Surface::None },
                     radius_s(),
-                    El::text(*t, if on { TextStyle::new(21.0, ink()).bold().leading(1.0) } else { TextStyle::new(21.0, ink2()).leading(1.0) }),
+                    El::text(*t, if on { TextStyle::new(fs_px(21.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(21.0), ink2()).leading(1.0) }),
                 )
                 .pad(Edges::xy(20.0, 14.0))
                 .id(*id)
@@ -267,7 +267,7 @@ pub fn left_column_with(brand: &str, clock: &str, date: &str, _alerts: &[String]
     let head = vec![
         El::text(brand, TextStyle::new(fs_small(), ink2()).tracking(0.35).leading(1.0)),
         El::Space(0.0, if landscape { 44.0 } else { 24.0 }),
-        El::text(clock, TextStyle::new(if landscape { fs_clock() } else { 72.0 }, ink()).mono().leading(1.0).tracking(-0.02).nowrap()),
+        El::text(clock, TextStyle::new(if landscape { fs_clock() } else { fs_px(72.0) }, ink()).mono().leading(1.0).tracking(-0.02).nowrap()),
         El::Space(0.0, 18.0),
         El::text(date, TextStyle::new(fs_body(), ink2()).tracking(0.08).leading(1.0)),
     ];
@@ -302,7 +302,7 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
     El::boxed(
         if on { Surface::Sink } else { Surface::Raise },
         radius(),
-        El::text(text, if on { TextStyle::new(26.0, ink()).bold().leading(1.0) } else { TextStyle::new(26.0, ink2()).leading(1.0) }),
+        El::text(text, if on { TextStyle::new(fs_px(26.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(26.0), ink2()).leading(1.0) }),
     )
     .pad(Edges::xy(30.0, 20.0))
     .id(id)
@@ -317,7 +317,7 @@ pub fn tab_icon(id: u32, glyph: crate::Glyph, text: &str, on: bool) -> El {
         El::row(vec![
             El::Icon { icon: crate::Icon::Glyph(glyph), d: 26.0, color },
             El::Space(16.0, 0.0),
-            El::text(text, if on { TextStyle::new(26.0, ink()).bold().leading(1.0) } else { TextStyle::new(26.0, ink2()).leading(1.0) }),
+            El::text(text, if on { TextStyle::new(fs_px(26.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(26.0), ink2()).leading(1.0) }),
         ])
         .w(Len::Fit)
         .cross(Cross::Center),
@@ -431,8 +431,9 @@ const KEY_H: f32 = 66.0;
 
 /// 一个键帽：凸起，字居中。`w` 是占几份宽。`down` 是层开关开着的样子。
 pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
-    let fs = if small { fs_meta() } else { 26.0 };
-    El::boxed(if down { Surface::Sink } else { Surface::Raise }, 12.0, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
+    let fs = if small { fs_meta() } else { fs_px(26.0) };
+    // 键比按钮小一号，圆角也跟着小：主题的小圆角的四分之三。
+    El::boxed(if down { Surface::Sink } else { Surface::Raise }, radius_s() * 0.75, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
         .w(Len::Fill(w))
         .h(Len::Px(KEY_H))
         .main(Main::Center)
@@ -479,7 +480,7 @@ pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> E
 pub fn text_field(id: u32, value: &str, secret: bool, caret: bool) -> El {
     let shown = if secret { "•".repeat(value.chars().count()) } else { value.to_string() };
     let text = if caret { format!("{shown}|") } else if shown.is_empty() { " ".to_string() } else { shown };
-    El::boxed(Surface::Well, radius_s(), mono(text, 28.0, if caret { ink() } else { ink2() }))
+    El::boxed(Surface::Well, radius_s(), mono(text, fs_px(28.0), if caret { ink() } else { ink2() }))
         .pad(Edges::xy(22.0, 16.0))
         .w(Len::Fill(1.0))
         .cross(Cross::Center)

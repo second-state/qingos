@@ -51,7 +51,8 @@ pub enum CardLook {
     Frost,
 }
 
-/// 字号，按用途。设计稿的单位（1280 × 800），画的时候再缩放。
+/// 字号，按用途：桌面形态下的大小，设计稿的单位（1280 × 800）。用途之间的比例归主题；
+/// 别的形态乘它自己的倍数（`text_scale`），画的时候再按屏缩放。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sizes {
     pub clock: f32,
@@ -320,7 +321,17 @@ pub fn line() -> Color {
 pub const DESIGN_W: f32 = 1280.0;
 pub const DESIGN_H: f32 = 800.0;
 
-/// 圆角、阴影、字号都在主题里（ADR 0017）。
+static TEXT_SCALE: std::sync::RwLock<f32> = std::sync::RwLock::new(1.0);
+
+/// 形态给的字的基准倍数（ADR 0017：多大归形态）。主题里的字号是桌面形态下的大小，画的时候乘它。
+pub fn set_text_scale(k: f32) {
+    *TEXT_SCALE.write().unwrap() = k;
+}
+pub fn text_scale() -> f32 {
+    *TEXT_SCALE.read().unwrap()
+}
+
+/// 圆角、阴影、字号的比例在主题里（ADR 0017）；字的基准大小归形态（`text_scale`）。
 pub fn radius() -> f32 {
     current().radius
 }
@@ -336,32 +347,36 @@ pub fn press() -> Press {
 pub fn card_look() -> CardLook {
     current().card_look
 }
+/// 没有用途名字的字号（控件里写的 21、26 这种）：跟着主题的正文按比例变，再乘形态的倍数。默认主题下就是它本身。
+pub fn fs_px(px: f32) -> f32 {
+    px * current().size.body / Theme::DEFAULT.size.body * text_scale()
+}
 pub fn fs_clock() -> f32 {
-    current().size.clock
+    current().size.clock * text_scale()
 }
 pub fn fs_h1() -> f32 {
-    current().size.head
+    current().size.head * text_scale()
 }
 pub fn fs_card_h() -> f32 {
-    current().size.card_title
+    current().size.card_title * text_scale()
 }
 pub fn fs_row_h() -> f32 {
-    current().size.row
+    current().size.row * text_scale()
 }
 pub fn fs_body() -> f32 {
-    current().size.body
+    current().size.body * text_scale()
 }
 pub fn fs_btn() -> f32 {
-    current().size.button
+    current().size.button * text_scale()
 }
 pub fn fs_meta() -> f32 {
-    current().size.meta
+    current().size.meta * text_scale()
 }
 pub fn fs_small() -> f32 {
-    current().size.small
+    current().size.small * text_scale()
 }
 pub fn fs_tiny() -> f32 {
-    current().size.tiny
+    current().size.tiny * text_scale()
 }
 
 #[cfg(test)]

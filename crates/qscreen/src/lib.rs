@@ -61,11 +61,19 @@ pub enum Form {
 }
 
 impl Form {
-    /// 主题里最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
+    /// 画出来最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
     pub fn min_text(self) -> f32 {
         match self {
             Form::Desk => 14.0,
             Form::Watch | Form::Band => 12.0,
+        }
+    }
+
+    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归形态）。
+    /// 手表、手环还没有真机，先和桌面一样；做手表时照真屏定。
+    pub fn text_scale(self) -> f32 {
+        match self {
+            Form::Desk | Form::Watch | Form::Band => 1.0,
         }
     }
 }
@@ -539,6 +547,8 @@ impl Face {
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
+        // 字的基准大小归形态，主题只给用途之间的比例。
+        qui::theme::set_text_scale(opts.form.text_scale());
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;
             for (k, v) in &opts.theme {
@@ -546,7 +556,7 @@ impl Face {
                     eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
                 }
             }
-            for why in t.check(opts.form.min_text()) {
+            for why in t.check(opts.form.min_text() / opts.form.text_scale()) {
                 eprintln!("[screen] 主题：{why}");
             }
             qui::theme::set(t);

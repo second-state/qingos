@@ -1225,7 +1225,7 @@ fn on_event(ev: &Value) {
         Some("timer") if ev["tag"] == "voice-timeout" => {
             if REC.lock().unwrap().take().is_some() {
                 host::log("录音没回来，不等了");
-                host::push(contact_card(&state()));
+                host::push(voice_card("没录上，再点一次「录一段话」"));
             }
         }
         Some("action") => {
@@ -1528,13 +1528,18 @@ fn on_voice_key(key: &str) {
             }
             *REC.lock().unwrap() = Some(id);
             host::after(VOICE_MAX_SECS + 15, "voice-timeout");
-            let pairs = vec![("正在录".to_string(), "说完点「发送」，最长一分钟".to_string())];
-            host::push(Card::kv("联系家人", pairs, "").with_ref("contact").with_actions(&[("voice:send", "发送"), ("voice:cancel", "不发了")]).pinned());
+            // 弹出来、等人点：屏上点完「录一段话」那张卡就收起了，这张要一直在，直到点了「发送」或「不发了」。
+            host::push(voice_card("正在录，请说。说完点「发送」，最长一分钟。").with_actions(&[("voice:send", "发送"), ("voice:cancel", "不发了")]).urgent());
         }
         ("voice:send", Some(id)) => host::record_stop(id, true),
         ("voice:cancel", Some(id)) => host::record_stop(id, false),
         _ => {}
     }
+}
+
+/// 录音那张卡：记号都是 voice，录好了的那句换掉「正在录」（用旋钮发送时它还在前面）。
+fn voice_card(text: &str) -> Card {
+    Card::notice(text).with_ref("voice").with_spoken("")
 }
 
 /// 一段最长几秒：系统到了自己停（ADR 0017）。
@@ -1571,7 +1576,7 @@ fn on_recorded(id: u64, result: std::result::Result<Vec<u8>, String>) {
         Err(e) if e == "不发了" => "没发".to_string(),
         Err(e) => format!("没录上：{e}"),
     };
-    host::push(Card::notice(note).with_spoken(""));
+    host::push(voice_card(&note));
     host::push(contact_card(&state()));
 }
 

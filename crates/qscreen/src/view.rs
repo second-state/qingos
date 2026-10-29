@@ -757,7 +757,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         tab_icon(b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
         tab_icon(b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
     ];
-    let left = left_column(brand, clock, date, tabs, None, landscape);
+    let left = left_column_sized(brand, clock, date, tabs, None, landscape, v.tab == Tab::Home);
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
@@ -766,7 +766,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let mut status = Vec::new();
     // 开发者模式开着：每一页的右上角都标着（docs/adr/0010）。
     if v.dev {
-        status.extend([tag("开发者模式", accent()), El::Space(20.0, 0.0)]);
+        status.extend([tag("开发者模式", red()), El::Space(20.0, 0.0)]);
     }
     status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
     let status = El::row(status)
@@ -1203,7 +1203,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push("没有网络".into());
         } else {
-            content.push(banner(accent(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
+            content.push(banner(red(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1215,7 +1215,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             hints.push("模型用不了".into());
         } else {
             let why = if v.model_note.is_empty() { "没有 key。点这里去填。".to_string() } else { v.model_note.clone() };
-            content.push(banner(accent(), "模型用不了", &format!("{why} 本地的事照常。")).id(b.id(Act::ModelOpen)));
+            content.push(banner(red(), "模型用不了", &format!("{why} 本地的事照常。")).id(b.id(Act::ModelOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1223,7 +1223,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push("还没设家在哪".into());
         } else {
-            content.push(banner(accent(), "还没设家在哪", "点这里设。要用它的 app 才拿得到。").id(b.id(Act::PlaceOpen)));
+            content.push(banner(red(), "还没设家在哪", "点这里设。要用它的 app 才拿得到。").id(b.id(Act::PlaceOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1232,7 +1232,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::Space(0.0, 18.0));
     }
     if !v.note.is_empty() {
-        content.push(El::text(v.note.clone(), TextStyle::new(fs_body(), accent())));
+        content.push(El::text(v.note.clone(), TextStyle::new(fs_body(), red())));
         content.push(El::Space(0.0, 18.0));
     }
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
@@ -1276,7 +1276,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             if running {
                 content.insert(0, banner(ink3(), "版面还空着", &format!("{name} 还没给家内容。先用通用家。")));
             } else {
-                content.insert(0, banner(accent(), "app 没在跑", &format!("{name} 没起来。先用通用家。")));
+                content.insert(0, banner(red(), "app 没在跑", &format!("{name} 没起来。先用通用家。")));
             }
         }
     }
@@ -1295,16 +1295,16 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     // 底下那行「控制台 … 口令」：版面占整屏时不画，设置 → 系统里有同样的一行。
     if !v.footer.is_empty() && !laid {
-        content.push(El::text(v.footer.clone(), TextStyle::new(fs_small(), ink3()).tracking(0.08).lines(1)));
+        content.push(El::text(v.footer.clone(), TextStyle::new(fs_small(), ink3()).lines(1)));
     }
     if laid {
         // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
         let head = if !v.said.is_empty() && !front_needs_you {
             El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if !hints.is_empty() {
-            El::text(format!("擎 · {} · 长按进设置", hints.join(" · ")), TextStyle::new(fs_meta(), accent()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            El::text(format!("擎 · {} · 长按进设置", hints.join(" · ")), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if v.said.is_empty() || front_needs_you {
-            El::text("擎 · 家 · 长按进设置", TextStyle::new(fs_tiny(), ink3()).tracking(0.35).leading(1.0))
+            El::text("擎 · 家 · 长按进设置", TextStyle::new(fs_tiny(), ink3()).leading(1.0))
         } else {
             El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         };
@@ -1556,7 +1556,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             let Some(p) = pinned_of(slot, v) else { return hole() };
             let col = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
-                    let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2).tracking(0.2)), El::Space(0.0, 8.0)];
+                    let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0)];
                     col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).bold().leading(1.05).nowrap()));
                     col.push(El::Space(0.0, 8.0));
                     col.push(El::text(pairs[0].v.clone(), TextStyle::new(fs_card_h() * k, if st.light { hi() } else { ink() }).bold().leading(1.2).lines(2)));
@@ -1568,7 +1568,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                 }
                 _ => {
                     let (h, body) = gist(&p.card);
-                    vec![El::text(app_name(&p.card.from), TextStyle::new(fs_small(), fg2).tracking(0.2)), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, fg).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(fs_body(), fg2).lines(2))]
+                    vec![El::text(app_name(&p.card.from), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, fg).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(fs_body(), fg2).lines(2))]
                 }
             };
             let pad = if matches!(surface, Surface::None) { Edges::xy(0.0, 0.0) } else { Edges::xy(36.0, 22.0) };
@@ -1834,7 +1834,7 @@ fn stream_row(sh: &Shown) -> El {
     let line = if body.is_empty() { h } else { format!("{h} · {body}") };
     El::col(vec![
         El::row(vec![
-            El::text(app_name(&sh.card.from), TextStyle::new(fs_small(), ink3()).tracking(0.1).leading(1.0)).w(Len::Px(110.0)),
+            El::text(app_name(&sh.card.from), TextStyle::new(fs_small(), ink3()).leading(1.0)).w(Len::Px(110.0)),
             El::Space(16.0, 0.0),
             El::text(line, TextStyle::new(fs_body(), ink2()).lines(1)).w(Len::Fill(1.0)),
             El::Space(22.0, 0.0),
@@ -2252,9 +2252,9 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
     let content = if landscape {
         let mut left = rows;
         let right = left.split_off(5);
-        vec![El::row(vec![El::col(left).w(Len::Fill(1.0)), El::Space(40.0, 0.0), El::col(right).w(Len::Fill(1.0))]).cross(Cross::Start)]
+        vec![El::row(vec![group(left), El::Space(28.0, 0.0), group(right)]).cross(Cross::Start)]
     } else {
-        rows
+        vec![group(rows)]
     };
     right_column(h1("设置"), Some(status), content, landscape)
 }
@@ -2360,7 +2360,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                             El::row(vec![
                                 El::text(st.clone(), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(2)).w(Len::Fill(1.0)),
                                 El::Space(22.0, 0.0),
-                                El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(fs_small(), ink3()).tracking(0.1).leading(1.0)),
+                                El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(fs_small(), ink3()).leading(1.0)),
                                 El::Space(22.0, 0.0),
                                 button_s(b.id(Act::Forget(*id)), "忘了"),
                             ])
@@ -2487,7 +2487,7 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     if let Some(busy) = &w.busy {
         rows.push(plain_row(busy));
     } else if !w.note.is_empty() {
-        rows.push(El::text(w.note.clone(), TextStyle::new(fs_body(), accent()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
+        rows.push(El::text(w.note.clone(), TextStyle::new(fs_body(), red()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
     }
     if let Some((ssid, ip)) = &w.current {
         if !w.nearby.iter().any(|n| &n.ssid == ssid) {
@@ -2527,7 +2527,7 @@ fn place_rows(v: &View, b: &mut B) -> Vec<El> {
     if let Some(busy) = &p.busy {
         rows.push(plain_row(busy));
     } else if !p.note.is_empty() {
-        rows.push(El::text(p.note.clone(), TextStyle::new(fs_body(), accent()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
+        rows.push(El::text(p.note.clone(), TextStyle::new(fs_body(), red()).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
     }
     match &p.current {
         Some(label) => rows.push(icon_row(Glyph::Home, title(label), Some(meta("声明了要它的 app 用它")), vec![tag("现在", green())])),
@@ -2596,7 +2596,7 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
         El::Space(0.0, 0.0)
     };
     let mut col = vec![
-        El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).tracking(0.35).leading(1.0)),
+        El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0)),
         El::Space(0.0, 14.0),
         El::row(vec![
             h1(e.title.clone()),
@@ -2642,7 +2642,7 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
             _ => String::new(),
         }
     };
-    col.push(El::text(hint, TextStyle::new(fs_small(), if note.is_empty() { ink3() } else { accent() }).leading(1.0)));
+    col.push(El::text(hint, TextStyle::new(fs_small(), if note.is_empty() { ink3() } else { red() }).leading(1.0)));
     col.push(El::vfill());
     col.push(keyboard(e.shift, e.symbols, &mut |k| b.id(Act::Type(k))));
     let pad = if landscape { Edges::new(40.0, 28.0, 40.0, 28.0) } else { Edges::new(40.0, 40.0, 40.0, 36.0) };
@@ -2676,7 +2676,7 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
                 El::row(vec![
                     El::text(format!("{}{}", if r.background { "事件：" } else { "" }, r.heard), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(1)).w(Len::Fill(1.0)),
                     El::Space(22.0, 0.0),
-                    El::text(format!("{} · {secs}", r.who.to_uppercase()), TextStyle::new(fs_small(), ink3()).tracking(0.1).leading(1.0)),
+                    El::text(format!("{} · {secs}", r.who.to_uppercase()), TextStyle::new(fs_small(), ink3()).leading(1.0)),
                 ])
                 .cross(Cross::Center),
                 El::Space(0.0, 4.0),
@@ -2742,7 +2742,7 @@ fn boot_screen(v: &View, phase: u32) -> El {
         El::Space(0.0, 60.0),
         El::row(vec![El::fill(), El::Progress { value, w: Len::Px(420.0) }, El::fill()]),
         El::Space(0.0, 24.0),
-        El::text(steps, TextStyle::new(fs_meta(), ink2()).tracking(0.08).leading(1.0)).center(),
+        El::text(steps, TextStyle::new(fs_meta(), ink2()).leading(1.0)).center(),
         El::vfill(),
     ])
     .h(Len::Fill(1.0))
@@ -2778,10 +2778,10 @@ fn halted(b: &mut B, landscape: bool) -> El {
             El::fill(),
         ]),
         El::Space(0.0, 24.0),
-        El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(fs_small(), ink3()).tracking(0.05)).center(),
+        El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
-    right_column(El::text("今天", TextStyle::new(fs_h1(), ink3()).bold().leading(1.2)), Some(pill(accent(), "停了", true)), content, landscape)
+    right_column(El::text("今天", TextStyle::new(fs_h1(), ink3()).bold().leading(1.2)), Some(pill(red(), "停了", true)), content, landscape)
 }
 
 /// 升级中。
@@ -2801,7 +2801,7 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
         El::Space(0.0, 30.0),
         El::text(
             if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
-            TextStyle::new(fs_small(), ink3()).tracking(0.05),
+            TextStyle::new(fs_small(), ink3()),
         ),
     ];
     right_column(h1("升级"), None, content, landscape)
@@ -3024,7 +3024,7 @@ mod tests {
 
     fn fonts() -> Vec<String> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
-        ["NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf"]
+        ["NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf", "InterDisplay-Regular.ttf", "InterDisplay-Medium.ttf", "InterDisplay-Bold.ttf"]
             .iter()
             .map(|f| format!("{dir}/{f}"))
             .collect()

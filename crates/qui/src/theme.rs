@@ -1,5 +1,5 @@
 //! 主题（`Theme`）：颜色、圆角、阴影、字号、字体、按钮和卡的画法，都能换（ADR 0017）。
-//! 默认是纸色底、深灰字、一个砖红强调色，凹凸的阴影一亮一暗。
+//! 默认是纸色底、亮一档的卡、深灰字、一个黛蓝强调色，凹凸的阴影一亮一暗。
 
 use crate::text::Font;
 
@@ -66,7 +66,7 @@ pub struct Sizes {
     pub tiny: f32,
 }
 
-/// 主题：设备上所有画面长什么样（ADR 0017）。默认是纸色、墨色、砖红、凹凸。
+/// 主题：设备上所有画面长什么样（ADR 0017）。默认是纸色、墨色、黛蓝、凹凸。
 /// 镜像在 qing.toml 的 `[screen.theme]` 里按名字换，app 不能换。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -84,12 +84,14 @@ pub struct Theme {
     pub hi: Color,
     /// 凸起的暗边。
     pub lo: Color,
-    /// 强调色：只给一个主动作。默认砖红。
+    /// 强调色：只给能点的主动作。不给状态、不给出错。
     pub accent: Color,
     /// 强调色上的字。
     pub accent_ink: Color,
     pub blue: Color,
     pub green: Color,
+    /// 出错、要人注意：没网、模型用不了、停了。只给状态，不给按钮。
+    pub red: Color,
     /// 行与行之间的细线。
     pub line: Color,
     /// 圆角：卡用大的，按钮用小的。
@@ -107,29 +109,31 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// 默认主题：最初那套（2026-10-08 定）。纸色底、墨色字、砖红强调、凹凸的按钮。
-    /// dragon 2026-10-29 定：保留它做默认主题，不改。产品要别的样子在镜像的 `[screen.theme]` 里写。
+    /// 默认主题：最初那套（2026-10-08 定）的纸色、墨色、凹凸。2026-10-29 dragon 定保留它做默认主题。
+    /// 2026-10-30 dragon 定改几处：卡比纸亮一档（一组行放一张卡）；强调色从砖红换成黛蓝，只给能点的主动作；
+    /// 出错另用红色；绿色压暗；数字换成比例字体；阴影浅一些。产品要别的样子在镜像的 `[screen.theme]` 里写。
     pub const DEFAULT: Theme = Theme {
         paper: Color::rgb(0xEC, 0xEA, 0xE4),
-        card: Color::rgb(0xEC, 0xEA, 0xE4),
+        card: Color::rgb(0xF7, 0xF6, 0xF2),
         ink: Color::rgb(0x2A, 0x2A, 0x28),
-        ink2: Color::rgb(0x8B, 0x88, 0x82),
-        ink3: Color::rgb(0xB4, 0xB1, 0xAA),
+        ink2: Color::rgb(0x80, 0x7D, 0x77),
+        ink3: Color::rgb(0xAE, 0xAB, 0xA4),
         hi: Color::rgb(0xFF, 0xFF, 0xFF),
-        lo: Color::rgb(0xCB, 0xC8, 0xC0),
-        accent: Color::rgb(0xA3, 0x48, 0x2C),
-        accent_ink: Color::rgb(0xF6, 0xEF, 0xEA),
+        lo: Color::rgb(0xCF, 0xCC, 0xC4),
+        accent: Color::rgb(0x2F, 0x4B, 0x6E),
+        accent_ink: Color::rgb(0xF4, 0xF6, 0xF9),
         blue: Color::rgb(0x3E, 0x5C, 0x8E),
-        green: Color::rgb(0x6D, 0xBE, 0x6A),
-        line: Color::rgb(0xD8, 0xD5, 0xCE),
+        green: Color::rgb(0x3F, 0x87, 0x5A),
+        red: Color::rgb(0xB8, 0x3B, 0x30),
+        line: Color::rgb(0xE2, 0xDF, 0xD8),
         radius: 22.0,
         radius_s: 16.0,
-        shadow: 1.0,
+        shadow: 0.75,
         press: Press::Raise,
         card_look: CardLook::Flat,
         font_text: Font::Sans,
         font_title: Font::Sans,
-        font_number: Font::Mono,
+        font_number: Font::Display,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
     };
 
@@ -198,6 +202,7 @@ impl Theme {
             "accent_ink" => &mut self.accent_ink,
             "blue" => &mut self.blue,
             "green" => &mut self.green,
+            "red" => &mut self.red,
             "line" => &mut self.line,
             _ => return None,
         })
@@ -312,6 +317,9 @@ pub fn blue() -> Color {
 }
 pub fn green() -> Color {
     current().green
+}
+pub fn red() -> Color {
+    current().red
 }
 pub fn line() -> Color {
     current().line

@@ -144,7 +144,7 @@ pub enum PhotoShade {
     None,
 }
 
-/// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
+/// 面：平的（纸色）、凸起、凹进去、强调色凸起、透明。
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Surface {
     #[default]
@@ -896,7 +896,9 @@ impl<'a> Frame<'a> {
 
     /// 底怎么画看主题（ADR 0017）：卡平、凸起或毛玻璃；能点的凸起、实心或描边。按下去都有变化。
     fn surface(&mut self, surface: Surface, area: Area, radius: f32, pressed: bool, s: f32) {
-        let k = theme::shadow() * s;
+        // 阴影跟着东西的大小走：小按钮的影子不能比按钮还大。短边 80（设计稿单位）以上是满的。
+        let size_k = (area.w.min(area.h) / (80.0 * s)).clamp(0.45, 1.0);
+        let k = theme::shadow() * s * size_k;
         let (ro, rs, so, ss) = (9.0 * k, 9.0 * k, 6.0 * k, 6.0 * k);
         let (lo, hi) = (theme::lo(), theme::hi());
         let dim = Color(0, 0, 0, 28);
@@ -904,7 +906,9 @@ impl<'a> Frame<'a> {
         let press = |me: &mut Self, fill: Color, down: bool, accent: bool| match theme::press() {
             theme::Press::Raise if accent && down => {
                 me.cv.fill_rrect(area, radius, fill);
-                me.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
+                // 按下去的内影：强调色压暗一半。
+                let dark = Color(fill.0 / 2, fill.1 / 2, fill.2 / 2, 255);
+                me.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, dark);
             }
             theme::Press::Raise if down => me.cv.sink(area, radius, so, ss, fill, lo, hi),
             theme::Press::Raise => me.cv.raise(area, radius, ro, rs, fill, lo, hi),
@@ -968,20 +972,10 @@ impl<'a> Frame<'a> {
                 self.cv.fill_rect(Area::new(area.x, area.y, area.w, 1.0), theme::line());
             }
             El::Dot { color, d } => {
-                let r = d * s / 2.0;
-                let (cx, cy) = (area.x + r, area.y + area.h / 2.0);
-                // 一个小凹槽，里面一颗有光的点。
-                self.cv.sink(
-                    Area::new(cx - r - 3.0 * s, cy - r - 3.0 * s, 2.0 * r + 6.0 * s, 2.0 * r + 6.0 * s),
-                    r + 3.0 * s,
-                    2.0 * s,
-                    2.0 * s,
-                    theme::paper(),
-                    theme::lo(),
-                    theme::hi(),
-                );
+                // 一颗平的点：只是个记号，不能点，不画凹凸。
+                let r = d * s / 2.0 * 0.8;
+                let (cx, cy) = (area.x + d * s / 2.0, area.y + area.h / 2.0);
                 self.cv.fill_circle(cx, cy, r, *color);
-                self.cv.fill_circle(cx - r * 0.3, cy - r * 0.3, r * 0.35, theme::hi().with_alpha(110));
             }
             El::Progress { value, .. } => {
                 let h = 22.0 * s;

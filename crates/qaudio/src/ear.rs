@@ -72,6 +72,8 @@ pub struct Ear {
     deadline: u64,
     /// 嘴正在说话。
     speaking: bool,
+    /// 嘴停了以后到这个样本数还不听：放出去的声音过一会儿才从麦克风回来。
+    deaf_until: u64,
     /// 开口前的最近一小段：切出来的话会掉开头的辅音，补回去。
     pre_roll: VecDeque<f32>,
     /// 正在录的这句话；空着就是还没开口。
@@ -87,6 +89,9 @@ pub struct Ear {
 
 /// 每段话往前补多少（秒）。
 const PRE_ROLL_SECS: f32 = 0.3;
+/// 嘴停了以后再聋多久（秒）。放音和录音两头各缓冲 4 个 20 ms 的周期，USB 声卡还有自己的延迟：
+/// 提示音写完了，过一两百毫秒才从喇叭出来、回到麦克风（2026-10-29 板子上不说话也量到最大样本 1.0）。
+const ECHO_TAIL_SECS: f32 = 0.3;
 /// 判断音量用的一帧（20 ms）。
 const FRAME: usize = (SAMPLE_RATE / 50) as usize;
 
@@ -98,6 +103,7 @@ impl Ear {
             clock: 0,
             deadline: 0,
             speaking: false,
+            deaf_until: 0,
             pre_roll: VecDeque::new(),
             seg: Vec::new(),
             loud_run: 0,
@@ -141,10 +147,13 @@ impl Ear {
         self.deadline = self.clock + secs(self.cfg.answer_secs);
     }
 
-    /// 嘴在说话的时候不断句（没有回声消除，别听自己）。
+    /// 嘴在说话的时候不断句（没有回声消除，别听自己）。停了以后再聋一小会儿，等回声过去。
     pub fn set_speaking(&mut self, speaking: bool) {
         if speaking && !self.speaking {
             self.reset_detector();
+        }
+        if !speaking && self.speaking {
+            self.deaf_until = self.clock + secs(ECHO_TAIL_SECS);
         }
         self.speaking = speaking;
     }
@@ -185,7 +194,7 @@ impl Ear {
         if self.state == State::Idle {
             return out;
         }
-        if self.state == State::Waiting || self.speaking {
+        if self.state == State::Waiting || self.speaking || self.clock <= self.deaf_until {
             if self.state == State::Waiting && self.clock >= self.deadline {
                 self.state = State::Idle;
                 out.push(EarEvent::Sleep);
@@ -291,6 +300,25 @@ mod tests {
         assert_eq!(ear.level(), (0.0, 0.0));
         feed(&mut ear, &quiet(7.0));
         assert_eq!(ear.level(), (0.0, 0.0), "没信号就是 0");
+    }
+
+    /// 提示音放完以后从麦克风回来的那一下：不算开口，也不算进音量。之后说的话照样听。
+    #[test]
+    fn echo_after_speaking_is_not_heard() {
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        ear.set_speaking(true);
+        feed(&mut ear, &quiet(0.1));
+        ear.set_speaking(false);
+        let mut audio = loud(0.28);
+        audio.extend(quiet(0.5));
+        assert!(feed(&mut ear, &audio).is_empty(), "回声不算开口");
+        assert_eq!(ear.level(), (0.0, 0.0), "回声不算进音量");
+        let mut audio = loud(1.0);
+        audio.extend(quiet(1.0));
+        let events = feed(&mut ear, &audio);
+        assert!(matches!(events.as_slice(), [EarEvent::Recorded(_)]), "{events:?}");
+        assert!(ear.level().0 > 0.29);
     }
 
     #[test]

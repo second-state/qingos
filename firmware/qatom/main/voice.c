@@ -129,10 +129,10 @@ esp_err_t voice_init(void)
         return ESP_FAIL;
     }
     esp_codec_dev_set_out_vol(s_codec, 70);
-    // 麦克风增益 36 dB。30 dB 时在板子上离 Atom 一臂说话，最响的一帧只有满刻度的 0.02 到 0.03，
-    // 刚碰到断句的门限（2026-10-26 量的）。42 dB（ES8311 的最大）近处说话常削顶，最大的样本到 1.0，
-    // 最响的一帧 0.86（2026-10-28）。在模拟这一段放大，比主机那头用软件放大少带底噪。
-    esp_codec_dev_set_in_gain(s_codec, 36.0);
+    // 麦克风增益开到 ES8311 的最大 42 dB。30 dB 时在板子上离 Atom 一臂说话，最响的一帧只有满刻度的 0.02 到 0.03，
+    // 刚碰到断句的门限（2026-10-26 量的）。36 dB 时近处说话也过不了门限（2026-10-29）。
+    // 10-28 量到的「削顶」是开始听时的提示音从喇叭灌进麦克风，不是人声。在模拟这一段放大，比主机那头用软件放大少带底噪。
+    esp_codec_dev_set_in_gain(s_codec, 42.0);
     ESP_LOGI(TAG, "ES8311 %d Hz", DEFAULT_SAMPLE_RATE);
     return ESP_OK;
 }

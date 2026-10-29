@@ -940,7 +940,7 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
                 Size::Small => fs_meta(),
                 Size::Body => fs_body(),
                 Size::Large => fs_h1(),
-                Size::Title => 60.0,
+                Size::Title => fs_px(60.0),
                 Size::Huge => fs_clock(),
             };
             let color = match tone {
@@ -3055,18 +3055,24 @@ mod tests {
                             Pg::new(
                                 "now",
                                 "北京的天气",
+                                // 和天气 app 的 detail_page 一样的树（apps/qcaps/src/real.rs）。
                                 N::col(vec![
-                                    N::text("22°").size(Size::Huge).bold(),
-                                    N::text("多云 · 微风").size(Size::Large).bold(),
-                                    N::text("天气舒适　适合散步").tone(Tone::Soft),
-                                    N::group(
-                                        Some("这几天"),
-                                        [("今天", "多云 16–26°", ""), ("明天", "小雨 15–24°", "下雨 70%"), ("后天", "晴 14–22°", "")]
+                                    N::fill(),
+                                    N::row(vec![N::text("22°").size(Size::Huge).bold(), N::col(vec![N::text("多云").size(Size::Title).bold(), N::text("北京 · 微风").size(Size::Large).tone(Tone::Soft)])]),
+                                    N::text("天气舒适　适合散步").size(Size::Large),
+                                    N::fill(),
+                                    N::row(
+                                        [("今天", "多云", "16–26°", None), ("明天", "小雨", "15–24°", Some("下雨 70%")), ("后天", "晴", "14–22°", None)]
                                             .into_iter()
-                                            .map(|(k, d, r)| N::row(vec![N::text(k).size(Size::Large).bold(), N::text(d).size(Size::Large), N::fill(), N::text(r).tone(Tone::Blue)]))
+                                            .map(|(k, w, t, r)| {
+                                                let rain = match r {
+                                                    Some(r) => N::text(r).tone(Tone::Blue).bold(),
+                                                    None => N::text("不会下雨").tone(Tone::Faint),
+                                                };
+                                                N::group(None, vec![N::col(vec![N::text(k).tone(Tone::Soft).bold(), N::text(w).size(Size::Title).bold(), N::text(t).size(Size::Large), rain])])
+                                            })
                                             .collect(),
                                     ),
-                                    N::fill(),
                                 ]),
                             )
                             .with_from("weather"),

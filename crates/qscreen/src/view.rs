@@ -3044,6 +3044,43 @@ mod tests {
                 if let Some(dir) = &out {
                     q.save_png(&format!("{dir}/{file}{}.png", if night { "-night" } else { "" })).unwrap();
                 }
+                // 时间优先的天气整块能点：天气 app 交过 now 这一页，就开页（详情是天气 app 出的，不是 family）。
+                if *file == "design-clock-hub" {
+                    let weather = Act::Open { app: "weather".into(), ref_: "now".into() };
+                    assert!(opens.iter().any(|a| matches!(a, Act::Open { app, ref_ } if app == "weather" && ref_ == "now")), "{file}：天气能点 {opens:?}");
+                    if !night {
+                        use qcore::page::{Node as N, Page as Pg, Size, Tone};
+                        let mut vw = v.clone();
+                        vw.pages.push(
+                            Pg::new(
+                                "now",
+                                "北京的天气",
+                                N::col(vec![
+                                    N::text("22°").size(Size::Huge).bold(),
+                                    N::text("多云 · 微风").size(Size::Large).bold(),
+                                    N::text("天气舒适　适合散步").tone(Tone::Soft),
+                                    N::group(
+                                        Some("这几天"),
+                                        [("今天", "多云 16–26°", ""), ("明天", "小雨 15–24°", "下雨 70%"), ("后天", "晴 14–22°", "")]
+                                            .into_iter()
+                                            .map(|(k, d, r)| N::row(vec![N::text(k).size(Size::Large).bold(), N::text(d).size(Size::Large), N::fill(), N::text(r).tone(Tone::Blue)]))
+                                            .collect(),
+                                    ),
+                                    N::fill(),
+                                ]),
+                            )
+                            .with_from("weather"),
+                        );
+                        vw.app_titles.push(("weather".into(), "天气".into()));
+                        act(&mut vw, weather, &Bus::new(), None);
+                        assert_eq!(vw.fore, Some(("weather".into(), "now".into())), "开的是天气的页");
+                        let tree = build(&vw, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, true);
+                        q.render(&tree.el, None);
+                        if let Some(dir) = &out {
+                            q.save_png(&format!("{dir}/{file}-weather.png")).unwrap();
+                        }
+                    }
+                }
                 // 到点的提醒盖在版面上。
                 if !night {
                     let mut vr = v.clone();

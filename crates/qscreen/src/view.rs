@@ -866,9 +866,13 @@ fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
 }
 
 /// 清单的一行：钟点一列、谁、什么、状态；能点的末尾一个箭头。人点开的清单和 app 的页共用。
-fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, id: Option<u32>) -> El {
+fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, id: Option<u32>, icon: Option<Glyph>) -> El {
     let (time, what) = split_time(primary);
     let mut cells = Vec::new();
+    if let Some(g) = icon {
+        cells.push(El::Icon { icon: qui::Icon::Glyph(g), d: 40.0, color: ink() });
+        cells.push(El::Space(20.0, 0.0));
+    }
     if let Some(t) = time {
         cells.push(El::text(t.to_string(), TextStyle::new(fs_px(40.0), ink()).bold().leading(1.0).nowrap()).w(Len::Px(136.0)));
     }
@@ -925,6 +929,21 @@ fn page_el(v: &View, p: &qcore::page::Page, b: &mut B, clock: &str) -> El {
 /// 界面树的一个节点画成 qui 的元素。字号和颜色只按主题取。
 fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool) -> El {
     use qcore::page::{Gap, Node as N, Size, Tone};
+    let size_px = |size: &Size| match size {
+        Size::Small => fs_meta(),
+        Size::Body => fs_body(),
+        Size::Large => fs_h1(),
+        Size::Title => fs_px(60.0),
+        Size::Huge => fs_clock(),
+    };
+    let tone_color = |tone: &Tone| match tone {
+        Tone::Ink => ink(),
+        Tone::Soft => ink2(),
+        Tone::Faint => ink3(),
+        Tone::Accent => accent(),
+        Tone::Green => green(),
+        Tone::Blue => blue(),
+    };
     let gap = |g: Gap| match g {
         Gap::None => 0.0,
         Gap::Small => 8.0,
@@ -936,31 +955,22 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
         N::Col { items, gap: g } => El::col(items.iter().map(|x| tree_el(x, p, b, false)).collect()).gap(gap(*g)),
         N::Row { items, gap: g } => El::row(items.iter().map(|x| tree_el(x, p, b, true)).collect()).gap(gap(*g)).cross(Cross::Center),
         N::Text { text, size, tone, bold } => {
-            let px = match size {
-                Size::Small => fs_meta(),
-                Size::Body => fs_body(),
-                Size::Large => fs_h1(),
-                Size::Title => fs_px(60.0),
-                Size::Huge => fs_clock(),
-            };
-            let color = match tone {
-                Tone::Ink => ink(),
-                Tone::Soft => ink2(),
-                Tone::Faint => ink3(),
-                Tone::Accent => accent(),
-                Tone::Green => green(),
-                Tone::Blue => blue(),
-            };
-            let mut st = TextStyle::new(px, color).leading(1.15);
+            let mut st = TextStyle::new(size_px(size), tone_color(tone)).leading(1.15);
             if *bold {
                 st = st.bold();
             }
             El::text(text.clone(), st)
         }
-        N::Button { label, key, primary } => {
+        N::Button { label, key, primary, icon } => {
             let id = act(b, key, None);
             let (surface, color) = if *primary { (Surface::Tint(accent()), accent_ink()) } else { (Surface::Raise, ink()) };
-            let inner = El::row(vec![El::text(label.clone(), TextStyle::new(fs_card_h(), color).bold().leading(1.0)), El::Space(14.0, 0.0), El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color }]).w(Len::Fit).cross(Cross::Center);
+            let mut cells = Vec::new();
+            if let Some(i) = icon {
+                cells.push(El::Icon { icon: qui::Icon::Glyph(page_glyph(*i)), d: fs_card_h() * 1.15, color });
+                cells.push(El::Space(14.0, 0.0));
+            }
+            cells.extend([El::text(label.clone(), TextStyle::new(fs_card_h(), color).bold().leading(1.0)), El::Space(14.0, 0.0), El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 26.0, color }]);
+            let inner = El::row(cells).w(Len::Fit).cross(Cross::Center);
             El::boxed(surface, radius(), inner).pad(Edges::xy(24.0, 26.0)).w(Len::Fill(1.0)).main(Main::Center).id(id)
         }
         N::Choice { items, on } => {
@@ -976,10 +986,31 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
                 .collect();
             El::row(pills).gap(14.0).cross(Cross::Center).w(Len::Fit)
         }
-        N::Item { primary, secondary, badge, done, key } => {
+        N::Item { primary, secondary, badge, done, key, icon } => {
             let id = key.as_deref().map(|k| act(b, "item", Some(k)));
-            El::boxed(Surface::Tint(card()), radius(), list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id)).pad(Edges::all(6.0)).w(Len::Fill(1.0))
+            El::boxed(Surface::Tint(card()), radius(), list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id, icon.map(page_glyph))).pad(Edges::all(6.0)).w(Len::Fill(1.0))
         }
+        N::Icon { icon, size, tone } => El::Icon { icon: qui::Icon::Glyph(page_glyph(*icon)), d: size_px(size) * 1.15, color: tone_color(tone) },
+        N::Tag { text, tone, icon } => status_tag(icon.map(page_glyph), text, tone_color(tone)),
+        N::Progress { value, label } => {
+            let bar = El::Progress { value: value.clamp(0.0, 1.0), w: Len::Fill(1.0) };
+            match label {
+                Some(l) => El::col(vec![
+                    El::row(vec![El::text(l.clone(), TextStyle::new(fs_body(), ink()).bold().leading(1.0).lines(1)), El::fill(), El::text(format!("{}%", (value * 100.0).round() as i64), TextStyle::new(fs_body(), ink2()).mono().leading(1.0).nowrap())]),
+                    bar,
+                ])
+                .gap(12.0),
+                None => bar,
+            }
+        }
+        N::Switch { label, key, on } => {
+            let id = act(b, key, None);
+            El::boxed(Surface::None, 0.0, El::row(vec![El::text(label.clone(), TextStyle::new(fs_card_h(), ink()).bold().leading(1.1).lines(1)).w(Len::Fill(1.0)), El::Space(20.0, 0.0), qui::kit::toggle(id, *on)]).cross(Cross::Center))
+                .pad(Edges::xy(0.0, 8.0))
+                .w(Len::Fill(1.0))
+                .id(id)
+        }
+        N::Divider => El::Divider,
         N::Group { title, items } => {
             let mut rows = Vec::new();
             for x in items {
@@ -988,9 +1019,9 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
                 }
                 // 框里的条目不再各自套框。
                 rows.push(match x {
-                    N::Item { primary, secondary, badge, done, key } => {
+                    N::Item { primary, secondary, badge, done, key, icon } => {
                         let id = key.as_deref().map(|k| act(b, "item", Some(k)));
-                        list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id)
+                        list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id, icon.map(page_glyph))
                     }
                     other => tree_el(other, p, b, false).pad(Edges::xy(22.0, 14.0)),
                 });
@@ -1003,6 +1034,41 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
         }
         N::Fill if in_row => El::fill(),
         N::Fill => El::vfill(),
+    }
+}
+
+/// 页上的图标名对到 qui 的线条图标。
+fn page_glyph(i: qcore::page::Icon) -> Glyph {
+    use qcore::page::Icon as I;
+    match i {
+        I::Sun => Glyph::Sun,
+        I::Moon => Glyph::Moon,
+        I::Cloud => Glyph::Cloud,
+        I::PartlyCloudy => Glyph::SunCloud,
+        I::Rain => Glyph::Rain,
+        I::Snow => Glyph::Snow,
+        I::Thunder => Glyph::Thunder,
+        I::Fog => Glyph::Fog,
+        I::Wind => Glyph::Wind,
+        I::Home => Glyph::Home,
+        I::Bell => Glyph::Bell,
+        I::Clock => Glyph::Clock,
+        I::Calendar => Glyph::Calendar,
+        I::Check => Glyph::Check,
+        I::Plus => Glyph::Plus,
+        I::Person => Glyph::Person,
+        I::Phone => Glyph::Phone,
+        I::Message => Glyph::Message,
+        I::Heart => Glyph::Heart,
+        I::Star => Glyph::Star,
+        I::Pill => Glyph::Pill,
+        I::List => Glyph::List,
+        I::Image => Glyph::Image,
+        I::Mic => Glyph::Mic,
+        I::Lock => Glyph::Lock,
+        I::Location => Glyph::Location,
+        I::Warning => Glyph::Warning,
+        I::Info => Glyph::Info,
     }
 }
 
@@ -1048,7 +1114,7 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
             cur = i.section.as_deref();
         }
         let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, id);
+        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, id, None);
         if !rows.is_empty() {
             rows.push(El::Divider);
         }
@@ -2969,6 +3035,47 @@ mod tests {
         vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()]
     }
 
+    /// 页上所有的控件画一页（ADR 0009）：竖屏、横屏各一张。QING_SHOTS=目录 存成 page-controls-*.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn page_controls_render() {
+        use qcore::page::{Gap, Icon, Node as N, Page as Pg, Size, Tone};
+        let tree = N::col(vec![
+            N::row(vec![N::icon(Icon::Sun).size(Size::Title).tone(Tone::Accent), N::text("控件").size(Size::Title).bold(), N::fill(), N::tag("新的").tone(Tone::Green).with_icon(Icon::Star)]),
+            N::row(vec![N::tag("下雨 70%").tone(Tone::Blue).with_icon(Icon::Rain), N::tag("做完了").tone(Tone::Green).with_icon(Icon::Check), N::tag("注意").tone(Tone::Accent).with_icon(Icon::Warning), N::tag("小标签").tone(Tone::Faint)]).gap(Gap::Small),
+            N::choice(&[("全部", "all"), ("爸爸", "dad"), ("妈妈", "mom")], "all"),
+            N::group(
+                Some("今天"),
+                vec![
+                    N::item("08:00  吃药").secondary("妈妈").done().with_icon(Icon::Pill),
+                    N::item("15:00  打电话给小明").badge("待提醒").key("r2").with_icon(Icon::Phone),
+                    N::switch("早上念天气", "morning", true),
+                    N::switch("夜里也提醒", "night", false),
+                ],
+            ),
+            N::progress(0.62).label("照片同步"),
+            N::divider(),
+            N::row([Icon::Sun, Icon::Moon, Icon::Cloud, Icon::PartlyCloudy, Icon::Rain, Icon::Snow, Icon::Thunder, Icon::Fog, Icon::Wind].into_iter().map(|i| N::icon(i).size(Size::Large).tone(Tone::Soft)).collect()),
+            N::row([Icon::Home, Icon::Bell, Icon::Clock, Icon::Calendar, Icon::Person, Icon::Message, Icon::Heart, Icon::Location, Icon::Info].into_iter().map(|i| N::icon(i).size(Size::Large).tone(Tone::Soft)).collect()),
+            N::fill(),
+            N::row(vec![N::button("打电话", "call").with_icon(Icon::Phone).primary(), N::button("捎句话", "msg").with_icon(Icon::Message)]),
+        ]);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.pages.push(Pg::new("controls", "控件", tree).with_from("demo"));
+        v.fore = Some(("demo".into(), "controls".into()));
+        let out = std::env::var("QING_SHOTS").ok();
+        for (name, w, h) in [("page-controls-portrait", 800, 1280), ("page-controls", 1280, 800)] {
+            let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, w > h);
+            let mut q = qui::Qui::new(w, h, &all_fonts());
+            q.render(&tree.el, None);
+            assert!(tree.actions.len() >= 9, "{name}：按钮、切换钮、能点的一条、开关都能点，{} 个", tree.actions.len());
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
+        }
+    }
+
     /// family 照设计稿的三张主屏，卡和设计图里一样（9 月 16 日、19:28）。QING_SHOTS=目录 存成 design-*.png，
     /// apps/family/compare.py 拿它和设计图逐个元素比。
     #[test]
@@ -3049,7 +3156,7 @@ mod tests {
                     let weather = Act::Open { app: "weather".into(), ref_: "now".into() };
                     assert!(opens.iter().any(|a| matches!(a, Act::Open { app, ref_ } if app == "weather" && ref_ == "now")), "{file}：天气能点 {opens:?}");
                     if !night {
-                        use qcore::page::{Node as N, Page as Pg, Size, Tone};
+                        use qcore::page::{Gap, Icon, Node as N, Page as Pg, Size, Tone};
                         let mut vw = v.clone();
                         vw.pages.push(
                             Pg::new(
@@ -3058,18 +3165,23 @@ mod tests {
                                 // 和天气 app 的 detail_page 一样的树（apps/qcaps/src/real.rs）。
                                 N::col(vec![
                                     N::fill(),
-                                    N::row(vec![N::text("22°").size(Size::Huge).bold(), N::col(vec![N::text("多云").size(Size::Title).bold(), N::text("北京 · 微风").size(Size::Large).tone(Tone::Soft)])]),
+                                    N::row(vec![
+                                        N::icon(Icon::PartlyCloudy).size(Size::Huge),
+                                        N::text("22°").size(Size::Huge).bold(),
+                                        N::col(vec![N::text("多云").size(Size::Title).bold(), N::text("北京 · 微风").size(Size::Large).tone(Tone::Soft)]),
+                                    ])
+                                    .gap(Gap::Large),
                                     N::text("天气舒适　适合散步").size(Size::Large),
                                     N::fill(),
                                     N::row(
-                                        [("今天", "多云", "16–26°", None), ("明天", "小雨", "15–24°", Some("下雨 70%")), ("后天", "晴", "14–22°", None)]
+                                        [("今天", Icon::PartlyCloudy, "多云", "16–26°", None), ("明天", Icon::Rain, "小雨", "15–24°", Some("下雨 70%")), ("后天", Icon::Sun, "晴", "14–22°", None)]
                                             .into_iter()
-                                            .map(|(k, w, t, r)| {
+                                            .map(|(k, i, w, t, r)| {
                                                 let rain = match r {
-                                                    Some(r) => N::text(r).tone(Tone::Blue).bold(),
-                                                    None => N::text("不会下雨").tone(Tone::Faint),
+                                                    Some(r) => N::tag(r).tone(Tone::Blue).with_icon(Icon::Rain),
+                                                    None => N::tag("不会下雨").tone(Tone::Soft).with_icon(Icon::Check),
                                                 };
-                                                N::group(None, vec![N::col(vec![N::text(k).tone(Tone::Soft).bold(), N::text(w).size(Size::Title).bold(), N::text(t).size(Size::Large), rain])])
+                                                N::group(None, vec![N::col(vec![N::text(k).tone(Tone::Soft).bold(), N::icon(i).size(Size::Title), N::text(w).size(Size::Large).bold(), N::text(t).size(Size::Large), N::row(vec![rain])])])
                                             })
                                             .collect(),
                                     ),

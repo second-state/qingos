@@ -101,9 +101,31 @@ fn sheet() -> El {
         (Glyph::Back, "回"),
         (Glyph::Forward, "进"),
         (Glyph::Plus, "加"),
+        (Glyph::Pill, "药"),
+        (Glyph::Check, "做完了"),
+        (Glyph::Wifi, "Wi‑Fi"),
+        (Glyph::Lock, "锁"),
+        (Glyph::Mic, "话筒"),
+        (Glyph::Retry, "再来"),
+        (Glyph::Sun, "晴"),
+        (Glyph::Moon, "夜里"),
+        (Glyph::SunCloud, "多云"),
+        (Glyph::Rain, "雨"),
+        (Glyph::Snow, "雪"),
+        (Glyph::Thunder, "雷"),
+        (Glyph::Fog, "雾"),
+        (Glyph::Wind, "风"),
+        (Glyph::Calendar, "日历"),
+        (Glyph::Phone, "电话"),
+        (Glyph::Message, "捎话"),
+        (Glyph::Heart, "心"),
+        (Glyph::Star, "星"),
+        (Glyph::Location, "在哪"),
+        (Glyph::Warning, "注意"),
+        (Glyph::Info, "说明"),
     ];
     let mut rows: Vec<El> = Vec::new();
-    for chunk in all.chunks(7) {
+    for chunk in all.chunks(9) {
         let cells: Vec<El> = chunk
             .iter()
             .map(|(g, name)| {
@@ -116,7 +138,7 @@ fn sheet() -> El {
             })
             .collect();
         rows.push(El::row(cells).gap(10.0));
-        rows.push(El::Space(0.0, 54.0));
+        rows.push(El::Space(0.0, 34.0));
     }
     let mut col = vec![h1("图标"), El::Space(0.0, 40.0)];
     col.extend(rows);

@@ -2794,16 +2794,23 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
     }
 }
 
-/// 问答的四屏（照家庭时光屏「问 AI」的设计图）：左上「返回首页」，右上钟，中间按状态画。
-/// 坐标是设计单位（1280×800），qui 按屏缩放。颜色取设计稿浮层的主次按钮色。
+/// 两个颜色按比例混：`k` 是 `b` 占多少。
+fn mix(a: Color, b: Color, k: f32) -> Color {
+    let m = |x: u8, y: u8| (x as f32 * (1.0 - k) + y as f32 * k).round() as u8;
+    Color(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2), 255)
+}
+
+/// 问答的四个画面（在听、等回答、回答、没连上；照家庭时光屏「问 AI」的设计图）：左上「返回首页」，右上钟，中间按状态画。
+/// 坐标是设计单位（1280×800），qui 按屏缩放。主次按钮的颜色先取设计稿浮层的，没写就用主题的；别的颜色都从主题来（ADR 0017）。
 fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     let o = overlay_style(v).cloned().unwrap_or_default();
     let pick = |p: &Option<(String, String)>, fill: Color, ink: Color| p.as_ref().map(|(f, c)| (design::color_of(f).unwrap_or(fill), design::color_of(c).unwrap_or(ink))).unwrap_or((fill, ink));
-    let (green_fill, green_ink) = pick(&o.primary, Color(0x3D, 0x6A, 0x47, 255), Color(255, 255, 255, 255));
-    let (beige_fill, beige_ink) = pick(&o.secondary, Color(0xF0, 0xE8, 0xDE, 255), Color(0x2C, 0x26, 0x20, 255));
-    let line = o.secondary_border.as_deref().and_then(design::color_of).unwrap_or(Color(0xE3, 0xD7, 0xC9, 255));
-    let head = Color(0x1D, 0x1C, 0x19, 255);
-    let soft = Color(0x6E, 0x67, 0x5F, 255);
+    let (green_fill, green_ink) = pick(&o.primary, accent(), accent_ink());
+    let (beige_fill, beige_ink) = pick(&o.secondary, card(), ink());
+    let line = o.secondary_border.as_deref().and_then(design::color_of).unwrap_or_else(line);
+    let (head, soft) = (ink(), ink2());
+    // 影子用墨色，主题说没有阴影就不画。
+    let shade = |a: u8| (shadow() > 0.0).then(|| ink().with_alpha(a));
     let fill = |c: Color| Some(qui::Fill::Solid(c));
     let mid = |el: El| El::boxed(Surface::None, 0.0, el).w(Len::Fill(1.0)).h(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center);
     let icon = |g: Glyph, d: f32, color: Color| El::Icon { icon: qui::Icon::Glyph(g), d, color };
@@ -2819,29 +2826,29 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
         El::boxed(Surface::None, 20.0, el)
             .w(Len::Fill(1.0))
             .h(Len::Fill(1.0))
-            .paint(fill(bg), if primary { None } else { Some((line, 1.2)) }, Some(qui::Drop { color: Color(0x8C, 0x7A, 0x64, 40), dx: 0.0, dy: 4.0, sigma: 10.0 }), 0.0)
+            .paint(fill(bg), if primary { None } else { Some((line, 1.2)) }, shade(24).map(|color| qui::Drop { color, dx: 0.0, dy: 4.0, sigma: 10.0 }), 0.0)
             .id(id)
     };
     let lay = |at: (f32, f32, f32, f32), el: El| qui::Layer { at, el };
     // 底下的家虚掉之后再铺一层暖白，字才清楚。
-    let mut ls = vec![lay((0.0, 0.0, 1280.0, 800.0), El::empty_box(Surface::Solid(Color(0xF8, 0xF2, 0xEA, 150)), 0.0).w(Len::Fill(1.0)).h(Len::Fill(1.0)))];
+    let mut ls = vec![lay((0.0, 0.0, 1280.0, 800.0), El::empty_box(Surface::Solid(paper().with_alpha(150)), 0.0).w(Len::Fill(1.0)).h(Len::Fill(1.0)))];
     let back = El::boxed(Surface::None, 36.0, mid(El::row(vec![icon(Glyph::Back, 34.0, beige_ink), El::Space(10.0, 0.0), El::text("返回首页", TextStyle::new(32.0, beige_ink).weight(700).leading(1.0))]).w(Len::Fit).cross(Cross::Center)))
         .w(Len::Fill(1.0))
         .h(Len::Fill(1.0))
-        .paint(fill(Color(0xFF, 0xFD, 0xF8, 200)), Some((line, 1.2)), None, 0.0)
+        .paint(fill(card().with_alpha(200)), Some((line, 1.2)), None, 0.0)
         .id(b.id(Act::AskBack));
     ls.push(lay((36.0, 26.0, 236.0, 72.0), back));
-    ls.push(lay((960.0, 22.0, 284.0, 80.0), El::text(clock.to_string(), TextStyle::new(60.0, head).font(qui::Font::Display).weight(700).leading(1.0).lines(1)).align(qui::Align::Right)));
+    ls.push(lay((960.0, 22.0, 284.0, 80.0), El::text(clock.to_string(), TextStyle::new(60.0, head).mono().weight(700).leading(1.0).lines(1)).align(qui::Align::Right)));
     // 谁问的：绿圆里一个人，后面淡绿的一条是那句话。
     let asked = |ls: &mut Vec<qui::Layer>, q: &str| {
         let who = El::boxed(Surface::None, 46.0, mid(icon(Glyph::Person, 54.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, None, 0.0);
         ls.push(qui::Layer { at: (150.0, 132.0, 92.0, 92.0), el: who });
         // 听到的字还没回来（刚点了「说完了」）：先画省略号。
         let q = if q.is_empty() { "……" } else { q };
-        let bubble = El::boxed(Surface::None, 26.0, El::text(q.to_string(), TextStyle::new(42.0, Color(0x2C, 0x26, 0x20, 255)).weight(700).leading(1.0).lines(1)))
+        let bubble = El::boxed(Surface::None, 26.0, El::text(q.to_string(), TextStyle::new(42.0, head).weight(700).leading(1.0).lines(1)))
             .pad(Edges::xy(40.0, 26.0))
             .w(Len::Fit)
-            .paint(fill(Color(0xE3, 0xEE, 0xDF, 235)), None, None, 0.0);
+            .paint(fill(mix(card(), green_fill, 0.14).with_alpha(235)), None, None, 0.0);
         ls.push(qui::Layer { at: (268.0, 130.0, 880.0, 96.0), el: El::row(vec![bubble, El::fill()]) });
     };
     match a {
@@ -2850,10 +2857,10 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
             let k = (phase / 2 % 4) as f32;
             let ring = 250.0 + 14.0 * k;
             ls.push(lay((640.0 - ring / 2.0, 250.0 - ring / 2.0, ring, ring), El::empty_box(Surface::Solid(green_fill.with_alpha(40)), ring / 2.0).w(Len::Fill(1.0)).h(Len::Fill(1.0))));
-            let disc = El::boxed(Surface::None, 110.0, mid(icon(Glyph::Mic, 120.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, Some(qui::Drop { color: Color(0x2F, 0x4A, 0x36, 70), dx: 0.0, dy: 8.0, sigma: 18.0 }), 0.0);
+            let disc = El::boxed(Surface::None, 110.0, mid(icon(Glyph::Mic, 120.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, shade(45).map(|color| qui::Drop { color, dx: 0.0, dy: 8.0, sigma: 18.0 }), 0.0);
             ls.push(lay((530.0, 140.0, 220.0, 220.0), disc));
             ls.push(lay((140.0, 400.0, 1000.0, 80.0), text("请说出你的问题", 60.0, head, 700)));
-            let (said, color) = if v.heard.is_empty() { ("说完点「说完了」，停一下也行", soft) } else { (v.heard.as_str(), Color(0x2C, 0x26, 0x20, 255)) };
+            let (said, color) = if v.heard.is_empty() { ("说完点「说完了」，停一下也行", soft) } else { (v.heard.as_str(), head) };
             ls.push(lay((140.0, 494.0, 1000.0, 50.0), text(said, 34.0, color, 400)));
             ls.push(lay((240.0, 610.0, 390.0, 112.0), button("说完了", Some(Glyph::Check), true, b.id(Act::Spoken))));
             ls.push(lay((650.0, 610.0, 390.0, 112.0), button("取消", None, false, b.id(Act::AskBack))));
@@ -2866,7 +2873,7 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
                 let ang = i as f32 / 8.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
                 let (x, y) = (640.0 + 42.0 * ang.cos(), 338.0 + 42.0 * ang.sin());
                 let age = (lead - i).rem_euclid(8) as f32;
-                let c = if age == 0.0 { green_fill } else { Color(0xB8, 0xC2, 0xB4, (230.0 - age * 22.0) as u8) };
+                let c = if age == 0.0 { green_fill } else { ink3().with_alpha((230.0 - age * 22.0) as u8) };
                 ls.push(lay((x - 10.0, y - 10.0, 20.0, 20.0), El::empty_box(Surface::Solid(c), 10.0).w(Len::Fill(1.0)).h(Len::Fill(1.0))));
             }
             ls.push(lay((140.0, 426.0, 1000.0, 80.0), text("正在准备回答", 58.0, head, 700)));
@@ -2879,25 +2886,25 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
                 .pad(Edges::xy(48.0, 40.0))
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
-                .paint(o.card.as_deref().and_then(design::fill_of).or(fill(Color(0xFF, 0xFD, 0xF8, 255))), None, Some(qui::Drop { color: Color(0x8C, 0x7A, 0x64, 50), dx: 0.0, dy: 8.0, sigma: 20.0 }), 0.0);
+                .paint(o.card.as_deref().and_then(design::fill_of).or(fill(card())), None, shade(30).map(|color| qui::Drop { color, dx: 0.0, dy: 8.0, sigma: 20.0 }), 0.0);
             ls.push(lay((90.0, 256.0, 1100.0, 346.0), card));
             ls.push(lay((90.0, 630.0, 540.0, 112.0), button("再问一句", Some(Glyph::Mic), true, b.id(Act::Listen))));
             ls.push(lay((650.0, 630.0, 540.0, 112.0), button("返回首页", None, false, b.id(Act::AskBack))));
         }
         Asking::Failed(q) => {
             let g = if v.offline { Glyph::Wifi } else { Glyph::Cloud };
-            let disc = El::boxed(Surface::None, 105.0, mid(icon(g, 120.0, Color(0x6F, 0x6A, 0x64, 255)))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(Color(0xE9, 0xE4, 0xDD, 255)), None, None, 0.0);
+            let disc = El::boxed(Surface::None, 105.0, mid(icon(g, 120.0, soft))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(line), None, None, 0.0);
             ls.push(lay((535.0, 58.0, 210.0, 210.0), disc));
-            ls.push(lay((580.0, 103.0, 120.0, 120.0), icon(Glyph::Slash, 120.0, Color(0xC0, 0x50, 0x3E, 255))));
+            ls.push(lay((580.0, 103.0, 120.0, 120.0), icon(Glyph::Slash, 120.0, accent())));
             let title = if v.offline { "请检查网络，稍后再试" } else { "现在连不上，稍后再试" };
             ls.push(lay((90.0, 296.0, 1100.0, 86.0), text(title, 64.0, head, 700)));
             ls.push(lay((90.0, 392.0, 1100.0, 50.0), text("已经设好的提醒照常会响。", 34.0, soft, 400)));
-            let kept = El::boxed(Surface::None, 22.0, El::row(vec![icon(Glyph::Ledger, 40.0, soft), El::Space(20.0, 0.0), El::text(format!("问题已保留：{q}"), TextStyle::new(34.0, Color(0x2C, 0x26, 0x20, 255)).leading(1.0).lines(1)).w(Len::Fill(1.0))]).cross(Cross::Center))
+            let kept = El::boxed(Surface::None, 22.0, El::row(vec![icon(Glyph::Ledger, 40.0, soft), El::Space(20.0, 0.0), El::text(format!("问题已保留：{q}"), TextStyle::new(34.0, head).leading(1.0).lines(1)).w(Len::Fill(1.0))]).cross(Cross::Center))
                 .pad(Edges::xy(36.0, 0.0))
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
                 .cross(Cross::Center)
-                .paint(fill(Color(0xFF, 0xFD, 0xF8, 190)), Some((line, 1.2)), None, 0.0);
+                .paint(fill(card().with_alpha(190)), Some((line, 1.2)), None, 0.0);
             ls.push(lay((90.0, 470.0, 1100.0, 100.0), kept));
             ls.push(lay((90.0, 610.0, 600.0, 124.0), button("再试一次", Some(Glyph::Retry), true, b.id(Act::Retry))));
             ls.push(lay((712.0, 610.0, 478.0, 124.0), button("返回首页", None, false, b.id(Act::AskBack))));
@@ -3057,7 +3064,7 @@ mod tests {
                     if let Some(dir) = &out {
                         q.save_png(&format!("{dir}/{file}-contact.png")).unwrap();
                     }
-                    // 问 AI：版面上能点；在听、等回答、回答了、没连上四屏，每屏都能回首页。
+                    // 问 AI：版面上能点；在听、等回答、回答了、没连上四个画面，每个都能回首页。
                     assert!(opens.iter().any(|a| matches!(a, Act::Listen)), "{file}：「问 AI」能点");
                     let q1 = "帮我想一道简单的家常菜".to_string();
                     let answer = "番茄炒蛋：两个番茄切块，三个鸡蛋打散。先炒蛋盛出，再炒番茄出汁，倒回鸡蛋，加一点盐和糖，翻匀就好。".to_string();

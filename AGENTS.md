@@ -218,7 +218,7 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 素材 apps/family/assets/cut.py 从设计图切；`QING_SHOTS=目录 cargo test -p qscreen family_design` 出图，
 `python3 -I apps/family/compare.py 目录 clock-hub` 逐元素比（数在 docs/research/family-pixel-2026-10-21.md）。
 控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
-同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四屏
+同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四个画面
 （`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
 10-23 dragon 定：**服务端和 iOS 子女端搬出擎的仓库**，在平级的 `../family-moments`（自己一个 git 仓库）；擎的仓库只留屏那一头（`apps/family`）。
 `apps/family/` 的 demo、play、tour、real-day 用 `with-server.sh` 去那边起服务端（`FAMILY_MOMENTS` 可改路径）。

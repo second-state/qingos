@@ -818,46 +818,28 @@ pub struct ScreenCfg {
     pub rotate: u32,
 }
 
-/// 主题：一套颜色，"#rrggbb"。空着用默认。镜像在这里换，app 不能换。
-/// 名字：paper 底色、card 平的卡的底、ink 正文、ink2 元信息、ink3 更淡、hi 亮边、lo 暗边、accent 强调色、accent_ink 强调色上的字、blue、green、line 细线。
+/// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
+/// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
+/// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
+/// font_text、font_title、font_number（sans / mono / serif / kai / hand / display）；size_clock、size_head、size_card_title、
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）。
 #[derive(Debug, Clone, Deserialize, Default)]
-#[serde(default)]
-pub struct ThemeCfg {
-    pub paper: String,
-    pub card: String,
-    pub ink: String,
-    pub ink2: String,
-    pub ink3: String,
-    pub hi: String,
-    pub lo: String,
-    pub accent: String,
-    pub accent_ink: String,
-    pub blue: String,
-    pub green: String,
-    pub line: String,
-}
+#[serde(transparent)]
+pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);
 
 impl ThemeCfg {
-    /// 名字和值，只给填了的。
-    pub fn pairs(&self) -> Vec<(&'static str, &str)> {
-        [
-            ("paper", &self.paper),
-            ("card", &self.card),
-            ("ink", &self.ink),
-            ("ink2", &self.ink2),
-            ("ink3", &self.ink3),
-            ("hi", &self.hi),
-            ("lo", &self.lo),
-            ("accent", &self.accent),
-            ("accent_ink", &self.accent_ink),
-            ("blue", &self.blue),
-            ("green", &self.green),
-            ("line", &self.line),
-        ]
-        .into_iter()
-        .filter(|(_, v)| !v.is_empty())
-        .map(|(k, v)| (k, v.as_str()))
-        .collect()
+    /// 名字和值，值都换成字。
+    pub fn pairs(&self) -> Vec<(&str, String)> {
+        self.0
+            .iter()
+            .map(|(k, v)| {
+                let v = match v {
+                    toml::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                };
+                (k.as_str(), v)
+            })
+            .collect()
     }
 }
 

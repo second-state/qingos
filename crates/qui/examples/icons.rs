@@ -42,18 +42,18 @@ fn settings_list(landscape: bool) -> El {
 
 /// 模型：从设置进来的一页，左上角回去。
 fn model_page(landscape: bool) -> El {
-    let title = |s: &str| El::text(s, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2));
+    let title = |s: &str| El::text(s, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2));
     let backends = vec![
         icon_row(Glyph::Cloud, title("main"), Some(meta("anthropic · claude-haiku-4-5 · 云上 · 能用能力")), vec![button_s(20, "改")]),
         icon_row(Glyph::Lan, title("home"), Some(meta("openai · qwen3-8b · 局域网 · 能用能力")), vec![button_s(21, "改"), button_s(22, "删")]),
     ];
     let roles = vec![list_row(
         El::row(vec![
-            El::text("chat", TextStyle::new(FS_BODY, ink()).bold().leading(1.2)),
+            El::text("chat", TextStyle::new(fs_body(), ink()).bold().leading(1.2)),
             El::Space(10.0, 0.0),
             meta("main"),
             El::Space(34.0, 0.0),
-            El::text("judge", TextStyle::new(FS_BODY, ink()).bold().leading(1.2)),
+            El::text("judge", TextStyle::new(fs_body(), ink()).bold().leading(1.2)),
             El::Space(10.0, 0.0),
             meta("home"),
         ])
@@ -65,8 +65,8 @@ fn model_page(landscape: bool) -> El {
     let usage = vec![icon_row(Glyph::Person, title("agent:擎"), Some(meta("main · 12 次 · 进 18420 出 2210 · 额度 200000 · 出门 12 次")), vec![])];
     let add = El::boxed(
         qui::Surface::Raise,
-        RADIUS_S,
-        El::row(vec![El::Icon { icon: Icon::Glyph(Glyph::Plus), d: 18.0, color: ink() }, El::Space(8.0, 0.0), El::text("加后端", TextStyle::new(FS_META, ink()).bold().leading(1.0))])
+        radius_s(),
+        El::row(vec![El::Icon { icon: Icon::Glyph(Glyph::Plus), d: 18.0, color: ink() }, El::Space(8.0, 0.0), El::text("加后端", TextStyle::new(fs_meta(), ink()).bold().leading(1.0))])
             .w(Len::Fit)
             .cross(Cross::Center),
     )
@@ -110,7 +110,7 @@ fn sheet() -> El {
                 El::col(vec![
                     El::row(vec![El::fill(), El::Icon { icon: Icon::Glyph(*g), d: 44.0, color: ink() }, El::fill()]),
                     El::Space(0.0, 12.0),
-                    El::text(*name, TextStyle::new(FS_SMALL, ink2()).leading(1.0)).center(),
+                    El::text(*name, TextStyle::new(fs_small(), ink2()).leading(1.0)).center(),
                 ])
                 .w(Len::Fill(1.0))
             })

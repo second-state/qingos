@@ -1,5 +1,7 @@
-//! 颜色和尺寸。颜色是一套可换的主题（`Theme`），尺寸是常量。
-//! 纸色底、深灰字、一个砖红强调色。凹凸的阴影一亮一暗。
+//! 主题（`Theme`）：颜色、圆角、阴影、字号、字体、按钮和卡的画法，都能换（ADR 0017）。
+//! 默认是纸色底、深灰字、一个砖红强调色，凹凸的阴影一亮一暗。
+
+use crate::text::Font;
 
 /// 不预乘的 RGBA。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -25,8 +27,47 @@ impl Color {
     }
 }
 
-/// 一套颜色。默认是纸色、墨色、砖红。镜像在 qing.toml 的 `[screen.theme]` 里换，app 不能换。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// 能点的东西怎么画（ADR 0017）。哪种都让能点的和不能点的看得出来；按下去都有变化。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Press {
+    /// 凸起：一亮一暗两道阴影，按下凹进去。
+    #[default]
+    Raise,
+    /// 实心：填暗边色，带一道往下的软影，按下压暗。
+    Solid,
+    /// 描边：卡的底加一圈细线，按下填暗边色。
+    Outline,
+}
+
+/// 卡怎么画。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CardLook {
+    /// 平：只填卡的底。
+    #[default]
+    Flat,
+    /// 凸起：和按钮一样的两道阴影。
+    Raise,
+    /// 毛玻璃：底下的画面虚掉，再盖一层半透明的卡的底。
+    Frost,
+}
+
+/// 字号，按用途。设计稿的单位（1280 × 800），画的时候再缩放。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Sizes {
+    pub clock: f32,
+    pub head: f32,
+    pub card_title: f32,
+    pub row: f32,
+    pub body: f32,
+    pub button: f32,
+    pub meta: f32,
+    pub small: f32,
+    pub tiny: f32,
+}
+
+/// 主题：设备上所有画面长什么样（ADR 0017）。默认是纸色、墨色、砖红、凹凸。
+/// 镜像在 qing.toml 的 `[screen.theme]` 里按名字换，app 不能换。
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
     /// 纸：底色。
     pub paper: Color,
@@ -50,9 +91,23 @@ pub struct Theme {
     pub green: Color,
     /// 行与行之间的细线。
     pub line: Color,
+    /// 圆角：卡用大的，按钮用小的。
+    pub radius: f32,
+    pub radius_s: f32,
+    /// 阴影深浅：偏移和散开都乘它。0 是没有阴影。
+    pub shadow: f32,
+    pub press: Press,
+    pub card_look: CardLook,
+    /// 正文、标题（粗的字）、数字和编号用哪种字体。
+    pub font_text: Font,
+    pub font_title: Font,
+    pub font_number: Font,
+    pub size: Sizes,
 }
 
 impl Theme {
+    /// 默认主题：最初那套（2026-10-08 定）。纸色底、墨色字、砖红强调、凹凸的按钮。
+    /// dragon 2026-10-29 定：保留它做默认主题，不改。产品要别的样子在镜像的 `[screen.theme]` 里写。
     pub const DEFAULT: Theme = Theme {
         paper: Color::rgb(0xEC, 0xEA, 0xE4),
         card: Color::rgb(0xEC, 0xEA, 0xE4),
@@ -66,12 +121,71 @@ impl Theme {
         blue: Color::rgb(0x3E, 0x5C, 0x8E),
         green: Color::rgb(0x6D, 0xBE, 0x6A),
         line: Color::rgb(0xD8, 0xD5, 0xCE),
+        radius: 22.0,
+        radius_s: 16.0,
+        shadow: 1.0,
+        press: Press::Raise,
+        card_look: CardLook::Flat,
+        font_text: Font::Sans,
+        font_title: Font::Sans,
+        font_number: Font::Mono,
+        size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
     };
 
-    /// 按名字换一个颜色："#rrggbb"。名字不认识或颜色不对就不换，返回 false。
-    pub fn set_hex(&mut self, name: &str, hex: &str) -> bool {
-        let Some(c) = Color::from_hex(hex) else { return false };
-        let slot = match name {
+    /// 按名字换一个值。颜色写 "#rrggbb"，尺寸写数，画法和字体写名字。
+    /// 名字不认识或值不对就不换，返回 false。
+    pub fn put(&mut self, name: &str, value: &str) -> bool {
+        let num = || value.trim().parse::<f32>().ok().filter(|n| n.is_finite() && *n >= 0.0);
+        if let Some(slot) = self.color_mut(name) {
+            let Some(c) = Color::from_hex(value) else { return false };
+            *slot = c;
+            return true;
+        }
+        if let Some(slot) = self.size_mut(name) {
+            let Some(n) = num() else { return false };
+            *slot = n;
+            return true;
+        }
+        match name {
+            "radius" | "radius_small" | "shadow" => {
+                let Some(n) = num() else { return false };
+                *match name {
+                    "radius" => &mut self.radius,
+                    "radius_small" => &mut self.radius_s,
+                    _ => &mut self.shadow,
+                } = n;
+            }
+            "press" => {
+                self.press = match value {
+                    "raise" => Press::Raise,
+                    "solid" => Press::Solid,
+                    "outline" => Press::Outline,
+                    _ => return false,
+                }
+            }
+            "card_look" => {
+                self.card_look = match value {
+                    "flat" => CardLook::Flat,
+                    "raise" => CardLook::Raise,
+                    "frost" => CardLook::Frost,
+                    _ => return false,
+                }
+            }
+            "font_text" | "font_title" | "font_number" => {
+                let Some(f) = Font::named(value) else { return false };
+                *match name {
+                    "font_text" => &mut self.font_text,
+                    "font_title" => &mut self.font_title,
+                    _ => &mut self.font_number,
+                } = f;
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn color_mut(&mut self, name: &str) -> Option<&mut Color> {
+        Some(match name {
             "paper" => &mut self.paper,
             "card" => &mut self.card,
             "ink" => &mut self.ink,
@@ -84,11 +198,69 @@ impl Theme {
             "blue" => &mut self.blue,
             "green" => &mut self.green,
             "line" => &mut self.line,
-            _ => return false,
-        };
-        *slot = c;
-        true
+            _ => return None,
+        })
     }
+
+    fn size_mut(&mut self, name: &str) -> Option<&mut f32> {
+        let s = &mut self.size;
+        Some(match name {
+            "size_clock" => &mut s.clock,
+            "size_head" => &mut s.head,
+            "size_card_title" => &mut s.card_title,
+            "size_row" => &mut s.row,
+            "size_body" => &mut s.body,
+            "size_button" => &mut s.button,
+            "size_meta" => &mut s.meta,
+            "size_small" => &mut s.small,
+            "size_tiny" => &mut s.tiny,
+            _ => return None,
+        })
+    }
+
+    /// 颜色按名字取：设计稿写 `{theme.accent}` 用。
+    pub fn color(&self, name: &str) -> Option<Color> {
+        let mut t = *self;
+        t.color_mut(name).copied()
+    }
+
+    /// 查底线（ADR 0017 第 5 条）：字和底的对比度不低于 4.5:1，最小的字不小于 `min_size`。
+    /// 不合格的值退回默认值。返回每一处退回的说明。
+    pub fn check(&mut self, min_size: f32) -> Vec<String> {
+        let mut out = Vec::new();
+        let d = Theme::DEFAULT;
+        for (fg, bg) in [("ink", "paper"), ("ink", "card"), ("accent_ink", "accent")] {
+            let (f, b) = (self.color(fg).unwrap(), self.color(bg).unwrap());
+            let r = contrast(f, b);
+            if r < 4.5 {
+                out.push(format!("{fg} 在 {bg} 上对比度 {r:.1}，不够 4.5，两个都用默认的"));
+                *self.color_mut(fg).unwrap() = d.color(fg).unwrap();
+                *self.color_mut(bg).unwrap() = d.color(bg).unwrap();
+            }
+        }
+        for name in ["size_clock", "size_head", "size_card_title", "size_row", "size_body", "size_button", "size_meta", "size_small", "size_tiny"] {
+            let v = *self.size_mut(name).unwrap();
+            if v < min_size {
+                let back = *Theme::DEFAULT.clone().size_mut(name).unwrap();
+                out.push(format!("{name} = {v} 小于 {min_size}，用默认的 {back}"));
+                *self.size_mut(name).unwrap() = back;
+            }
+        }
+        out
+    }
+}
+
+/// 两个颜色的对比度（WCAG 的算法），1 到 21。
+pub fn contrast(a: Color, b: Color) -> f32 {
+    fn lum(c: Color) -> f32 {
+        let ch = |v: u8| {
+            let x = v as f32 / 255.0;
+            if x <= 0.03928 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * ch(c.0) + 0.7152 * ch(c.1) + 0.0722 * ch(c.2)
+    }
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 impl Default for Theme {
@@ -148,23 +320,85 @@ pub fn line() -> Color {
 pub const DESIGN_W: f32 = 1280.0;
 pub const DESIGN_H: f32 = 800.0;
 
-/// 圆角。
-pub const RADIUS: f32 = 22.0;
-pub const RADIUS_S: f32 = 16.0;
-/// 凸起：阴影偏多少、散多少（高斯 σ）。
-pub const RAISE_OFFSET: f32 = 9.0;
-pub const RAISE_SIGMA: f32 = 9.0;
-/// 凹进去：内阴影。
-pub const SINK_OFFSET: f32 = 6.0;
-pub const SINK_SIGMA: f32 = 6.0;
+/// 圆角、阴影、字号都在主题里（ADR 0017）。
+pub fn radius() -> f32 {
+    current().radius
+}
+pub fn radius_s() -> f32 {
+    current().radius_s
+}
+pub fn shadow() -> f32 {
+    current().shadow
+}
+pub fn press() -> Press {
+    current().press
+}
+pub fn card_look() -> CardLook {
+    current().card_look
+}
+pub fn fs_clock() -> f32 {
+    current().size.clock
+}
+pub fn fs_h1() -> f32 {
+    current().size.head
+}
+pub fn fs_card_h() -> f32 {
+    current().size.card_title
+}
+pub fn fs_row_h() -> f32 {
+    current().size.row
+}
+pub fn fs_body() -> f32 {
+    current().size.body
+}
+pub fn fs_btn() -> f32 {
+    current().size.button
+}
+pub fn fs_meta() -> f32 {
+    current().size.meta
+}
+pub fn fs_small() -> f32 {
+    current().size.small
+}
+pub fn fs_tiny() -> f32 {
+    current().size.tiny
+}
 
-/// 字号。
-pub const FS_CLOCK: f32 = 112.0;
-pub const FS_H1: f32 = 30.0;
-pub const FS_CARD_H: f32 = 34.0;
-pub const FS_ROW_H: f32 = 28.0;
-pub const FS_BODY: f32 = 24.0;
-pub const FS_BTN: f32 = 24.0;
-pub const FS_META: f32 = 20.0;
-pub const FS_SMALL: f32 = 18.0;
-pub const FS_TINY: f32 = 17.0;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_change_values() {
+        let mut t = Theme::DEFAULT;
+        assert!(t.put("accent", "#2F6FD6"));
+        assert!(t.put("radius", "6"));
+        assert!(t.put("press", "outline"));
+        assert!(t.put("card_look", "frost"));
+        assert!(t.put("font_text", "serif"));
+        assert!(t.put("size_body", "26"));
+        assert_eq!(t.accent, Color::rgb(0x2F, 0x6F, 0xD6));
+        assert_eq!((t.radius, t.press, t.card_look, t.font_text, t.size.body), (6.0, Press::Outline, CardLook::Frost, Font::Serif, 26.0));
+        // 不认识的名字、不对的值都不换。
+        assert!(!t.put("shade", "1"));
+        assert!(!t.put("press", "flat"));
+        assert!(!t.put("radius", "-1"));
+        assert!(!t.put("ink", "red"));
+        assert_eq!(t.radius, 6.0);
+    }
+
+    #[test]
+    fn default_passes_the_floor() {
+        assert!(Theme::DEFAULT.clone().check(14.0).is_empty());
+    }
+
+    #[test]
+    fn floor_puts_back_defaults() {
+        let mut t = Theme::DEFAULT;
+        t.put("ink", "#D0D0D0");
+        t.put("size_tiny", "9");
+        let why = t.check(14.0);
+        assert_eq!(why.len(), 2, "{why:?}");
+        assert_eq!((t.ink, t.paper, t.size.tiny), (Theme::DEFAULT.ink, Theme::DEFAULT.paper, 17.0));
+    }
+}

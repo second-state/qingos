@@ -19,7 +19,7 @@ fn pixel(q: &Qui, x: u32, y: u32) -> (u8, u8, u8) {
 fn raise_puts_dark_shadow_bottom_right_and_light_top_left() {
     // 1280 × 800 是设计稿的尺寸，缩放是 1，坐标好算。
     let mut q = qui(1280, 800);
-    let tree = El::boxed(Surface::Raise, RADIUS, El::Space(200.0, 80.0)).pad(Edges::all(0.0));
+    let tree = El::boxed(Surface::Raise, radius(), El::Space(200.0, 80.0)).pad(Edges::all(0.0));
     let root = El::col(vec![tree]).pad(Edges::all(80.0));
     q.render(&root, None);
     let paper = (paper().0, paper().1, paper().2);
@@ -35,7 +35,7 @@ fn raise_puts_dark_shadow_bottom_right_and_light_top_left() {
 #[test]
 fn sink_is_darker_inside_top_left() {
     let mut q = qui(1280, 800);
-    let root = El::col(vec![El::boxed(Surface::Sink, RADIUS, El::Space(200.0, 80.0))]).pad(Edges::all(80.0));
+    let root = El::col(vec![El::boxed(Surface::Sink, radius(), El::Space(200.0, 80.0))]).pad(Edges::all(80.0));
     q.render(&root, None);
     let inside_tl = pixel(&q, 86, 86);
     let center = pixel(&q, 180, 120);

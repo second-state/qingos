@@ -61,6 +61,16 @@ pub enum Form {
 }
 
 impl Form {
+    /// 主题里最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
+    pub fn min_text(self) -> f32 {
+        match self {
+            Form::Desk => 14.0,
+            Form::Watch | Form::Band => 12.0,
+        }
+    }
+}
+
+impl Form {
     pub fn parse(s: &str) -> Form {
         match s.trim() {
             "watch" | "手表" => Form::Watch,
@@ -528,13 +538,16 @@ impl Face {
     /// 打开屏，开始跟着总线画。
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
-        // 主题：开屏前换好。名字或颜色不对的只打一行，不换。
+        // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;
             for (k, v) in &opts.theme {
-                if !t.set_hex(k, v) {
+                if !t.put(k, v) {
                     eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
                 }
+            }
+            for why in t.check(opts.form.min_text()) {
+                eprintln!("[screen] 主题：{why}");
             }
             qui::theme::set(t);
         }

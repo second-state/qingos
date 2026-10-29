@@ -133,7 +133,10 @@ pub enum Surface {
     None,
     Flat,
     Raise,
+    /// 按下去、选中了。
     Sink,
+    /// 凹下去的格子，不能点：输入框、开关的槽、小标签、空着的占位。凸起的主题里和按下去一样。
+    Well,
     Accent,
     /// 只填一个颜色，不带阴影。
     Solid(Color),
@@ -873,6 +876,72 @@ impl<'a> Frame<'a> {
         sizes
     }
 
+    /// 底怎么画看主题（ADR 0017）：卡平、凸起或毛玻璃；能点的凸起、实心或描边。按下去都有变化。
+    fn surface(&mut self, surface: Surface, area: Area, radius: f32, pressed: bool, s: f32) {
+        let k = theme::shadow() * s;
+        let (ro, rs, so, ss) = (9.0 * k, 9.0 * k, 6.0 * k, 6.0 * k);
+        let (lo, hi) = (theme::lo(), theme::hi());
+        let dim = Color(0, 0, 0, 28);
+        // 能点的那几种：底色、按下了没有。
+        let press = |me: &mut Self, fill: Color, down: bool, accent: bool| match theme::press() {
+            theme::Press::Raise if accent && down => {
+                me.cv.fill_rrect(area, radius, fill);
+                me.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
+            }
+            theme::Press::Raise if down => me.cv.sink(area, radius, so, ss, fill, lo, hi),
+            theme::Press::Raise => me.cv.raise(area, radius, ro, rs, fill, lo, hi),
+            theme::Press::Solid => {
+                let fill = if fill == theme::paper() { lo } else { fill };
+                if !down && k > 0.0 {
+                    me.cv.shadow(area, radius, 0.0, 4.0 * k, 8.0 * k, false, lo);
+                }
+                me.cv.fill_rrect(area, radius, fill);
+                if down {
+                    me.cv.fill_rrect(area, radius, dim);
+                }
+            }
+            theme::Press::Outline => {
+                let plain = fill == theme::paper();
+                me.cv.fill_rrect(area, radius, if plain && down { lo } else { fill });
+                if !plain && down {
+                    me.cv.fill_rrect(area, radius, dim);
+                }
+                if plain {
+                    let w = 2.0 * s;
+                    if let Some(p) = crate::canvas::rrect_path(area.inset(w / 2.0, w / 2.0, w / 2.0, w / 2.0), radius) {
+                        me.cv.stroke(&p, w, theme::ink3());
+                    }
+                }
+            }
+        };
+        match surface {
+            Surface::None => {}
+            Surface::Solid(c) => self.cv.fill_rrect(area, radius, c),
+            Surface::Flat => match theme::card_look() {
+                theme::CardLook::Flat => self.cv.fill_rrect(area, radius, theme::card()),
+                theme::CardLook::Raise => self.cv.raise(area, radius, ro, rs, theme::card(), lo, hi),
+                theme::CardLook::Frost => {
+                    self.cv.frost(area, radius, 16.0 * s);
+                    self.cv.fill_rrect(area, radius, theme::card().with_alpha(0xB0));
+                }
+            },
+            Surface::Tint(c) => press(self, c, pressed, false),
+            Surface::Raise => press(self, theme::paper(), pressed, false),
+            Surface::Sink => press(self, theme::paper(), true, false),
+            Surface::Well => match theme::press() {
+                theme::Press::Raise => self.cv.sink(area, radius, so, ss, theme::paper(), lo, hi),
+                theme::Press::Solid => self.cv.fill_rrect(area, radius, theme::line()),
+                theme::Press::Outline => {
+                    let w = 1.5 * s;
+                    if let Some(p) = crate::canvas::rrect_path(area.inset(w / 2.0, w / 2.0, w / 2.0, w / 2.0), radius) {
+                        self.cv.stroke(&p, w, theme::line());
+                    }
+                }
+            },
+            Surface::Accent => press(self, theme::accent(), pressed, true),
+        }
+    }
+
     fn paint(&mut self, el: &El, area: Area) {
         let s = self.s;
         match el {
@@ -971,44 +1040,7 @@ impl<'a> Frame<'a> {
                         self.cv.stroke(&p, w * s, c);
                     }
                 }
-                match (b.surface, pressed) {
-                    (Surface::None, _) => {}
-                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::card()),
-                    (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
-                    (Surface::Tint(c), false) => self.cv.raise(area, radius, theme::RAISE_OFFSET * s, theme::RAISE_SIGMA * s, c, theme::lo(), theme::hi()),
-                    (Surface::Tint(c), true) => self.cv.sink(area, radius, theme::SINK_OFFSET * s, theme::SINK_SIGMA * s, c, theme::lo(), theme::hi()),
-                    (Surface::Raise, false) => self.cv.raise(
-                        area,
-                        radius,
-                        theme::RAISE_OFFSET * s,
-                        theme::RAISE_SIGMA * s,
-                        theme::paper(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Raise, true) | (Surface::Sink, _) => self.cv.sink(
-                        area,
-                        radius,
-                        theme::SINK_OFFSET * s,
-                        theme::SINK_SIGMA * s,
-                        theme::paper(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Accent, false) => self.cv.raise(
-                        area,
-                        radius,
-                        theme::RAISE_OFFSET * s,
-                        theme::RAISE_SIGMA * s,
-                        theme::accent(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Accent, true) => {
-                        self.cv.fill_rrect(area, radius, theme::accent());
-                        self.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
-                    }
-                }
+                self.surface(b.surface, area, radius, pressed, s);
                 if let Some(id) = b.id {
                     self.hits.push(Hit { id, area });
                 }

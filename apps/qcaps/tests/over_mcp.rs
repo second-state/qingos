@@ -10,7 +10,7 @@ async fn next_timer(rx: &mut Receiver<Event>) -> String {
     loop {
         match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
             Ok(Ok(Event::Pushed(c))) => {
-                return c.spoken.trim_start_matches("计时到了：").to_string()
+                return c.spoken.trim_start_matches("提醒你：").to_string()
             }
             Ok(Ok(_)) => continue,
             _ => panic!("计时通知没过来"),

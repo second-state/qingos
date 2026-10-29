@@ -147,8 +147,13 @@ fn fire(id: u64, late: bool) {
     let Some(pos) = t.items.iter().position(|r| r.id == id) else { return };
     let r = t.items.remove(pos);
     save_timers(&t);
-    let text = if late { format!("计时到了（刚才关机时过的点）：{}", r.label) } else { format!("计时到了：{}", r.label) };
-    host::push(Card::notice(text));
+    host::push(Card::notice(fired_text(&r.label, late)));
+}
+
+/// 到点说的话。不再写「计时到了：」打头：标签常常自己就是「闹钟时间到了」，连起来说两遍（2026-10-28 板子上）。
+fn fired_text(label: &str, late: bool) -> String {
+    let text = if label == "时间到" { "计时到了".to_string() } else { format!("提醒你：{label}") };
+    if late { format!("{text}（刚才关机时过的点）") } else { text }
 }
 
 pub struct Timer;
@@ -427,6 +432,13 @@ mod tests {
         let o = Order.call(json!({ "item": "咖啡" })).unwrap();
         assert_eq!(o.effect, Effect::Permanent);
         assert!(Order.undo(&json!({}), &o.result).is_err());
+    }
+
+    #[test]
+    fn fired_text_says_it_once() {
+        assert_eq!(fired_text("闹钟时间到了", false), "提醒你：闹钟时间到了");
+        assert_eq!(fired_text("时间到", false), "计时到了");
+        assert_eq!(fired_text("喝水", true), "提醒你：喝水（刚才关机时过的点）");
     }
 
     #[test]

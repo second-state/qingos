@@ -2,6 +2,7 @@
 //! 都是用 [`El`] 搭的，只是把尺寸和风格定下来。尺寸按设计稿 1280 × 800，画的时候再缩放。
 
 use crate::theme::*;
+use crate::theme::Press;
 use crate::ui::{Cross, Edges, El, Len, Main, Surface};
 use crate::TextStyle;
 
@@ -25,20 +26,29 @@ pub fn mono(s: impl Into<String>, size: f32, color: Color) -> El {
     El::text(s, TextStyle::new(size, color).mono())
 }
 
-/// 凸起的按钮。
+/// 次要按钮的字色：凸起的主题里是墨色；平的主题照 iOS，灰底上强调色的字。
+fn btn_ink() -> Color {
+    if press() == Press::Raise {
+        ink()
+    } else {
+        accent()
+    }
+}
+
+/// 凸起的按钮（平的主题里是灰底的胶囊）。
 pub fn button(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, radius_s(), El::text(text, TextStyle::new(fs_btn(), ink()).bold().leading(1.0)))
+    El::boxed(Surface::Raise, radius_b(), El::text(text, TextStyle::new(fs_btn(), btn_ink()).bold().leading(1.0)))
         .pad(Edges::xy(34.0, 18.0))
         .id(id)
 }
 /// 小一号的按钮：列表行右边那种。高 60（设计稿单位），手指点得准。
 pub fn button_s(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, radius_s(), El::text(text, TextStyle::new(fs_body(), ink()).bold().leading(1.0)))
+    El::boxed(Surface::Raise, radius_b(), El::text(text, TextStyle::new(fs_body(), btn_ink()).bold().leading(1.0)))
         .pad(Edges::xy(28.0, 18.0))
         .id(id)
 }
 pub fn button_s_blue(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Raise, radius_s(), El::text(text, TextStyle::new(fs_body(), blue()).bold().leading(1.0)))
+    El::boxed(Surface::Raise, radius_b(), El::text(text, TextStyle::new(fs_body(), blue()).bold().leading(1.0)))
         .pad(Edges::xy(28.0, 18.0))
         .id(id)
 }
@@ -46,8 +56,8 @@ pub fn button_s_blue(id: u32, text: impl Into<String>) -> El {
 pub fn button_s_icon(id: u32, glyph: crate::Glyph, text: impl Into<String>) -> El {
     El::boxed(
         Surface::Raise,
-        radius_s(),
-        El::row(vec![El::Icon { icon: crate::Icon::Glyph(glyph), d: 22.0, color: ink() }, El::Space(8.0, 0.0), El::text(text, TextStyle::new(fs_body(), ink()).bold().leading(1.0))])
+        radius_b(),
+        El::row(vec![El::Icon { icon: crate::Icon::Glyph(glyph), d: 22.0, color: btn_ink() }, El::Space(8.0, 0.0), El::text(text, TextStyle::new(fs_body(), btn_ink()).bold().leading(1.0))])
             .w(Len::Fit)
             .cross(Cross::Center),
     )
@@ -57,7 +67,7 @@ pub fn button_s_icon(id: u32, glyph: crate::Glyph, text: impl Into<String>) -> E
 
 /// 强调色的主动作。
 pub fn button_accent(id: u32, text: impl Into<String>) -> El {
-    El::boxed(Surface::Accent, radius_s(), El::text(text, TextStyle::new(fs_btn(), accent_ink()).bold().leading(1.0)))
+    El::boxed(Surface::Accent, radius_b(), El::text(text, TextStyle::new(fs_btn(), accent_ink()).bold().leading(1.0)))
         .pad(Edges::xy(34.0, 18.0))
         .id(id)
 }
@@ -71,7 +81,7 @@ pub fn ask_key(id: u32, key: &str, text: &str, accent: bool) -> El {
     };
     El::boxed(
         surface,
-        radius_s(),
+        radius_b(),
         El::row(vec![
             El::text(key, TextStyle::new(fs_small(), key_fg).leading(1.0)),
             El::Space(10.0, 0.0),
@@ -119,31 +129,45 @@ pub fn pill(dot: Color, text: &str, _sunk: bool) -> El {
     .pad(Edges::xy(12.0, 14.0))
 }
 
-/// 分段：选中的凹进去。
+/// 分段（照 iOS）：一条灰槽，选中的那段是一块卡色的底，字黑；别的字淡。几个里选一个用它。
 pub fn segmented(items: &[(u32, &str)], selected: u32) -> El {
-    El::row(
-        items
-            .iter()
-            .map(|(id, t)| {
-                let on = *id == selected;
-                El::boxed(
-                    if on { Surface::Sink } else { Surface::None },
-                    radius_s(),
-                    El::text(*t, if on { TextStyle::new(fs_px(21.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(21.0), ink2()).leading(1.0) }),
-                )
-                .pad(Edges::xy(20.0, 14.0))
-                .id(*id)
-            })
-            .collect(),
-    )
-    .gap(8.0)
-    .w(Len::Fit)
+    let r = radius_s();
+    let segs = items
+        .iter()
+        .map(|(id, t)| {
+            let on = *id == selected;
+            El::boxed(
+                if on { Surface::Solid(card()) } else { Surface::None },
+                r - 4.0,
+                El::text(*t, if on { TextStyle::new(fs_px(21.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(21.0), ink2()).leading(1.0) }),
+            )
+            .pad(Edges::xy(22.0, 14.0))
+            .id(*id)
+        })
+        .collect();
+    El::boxed(Surface::Solid(lo()), r, El::row(segs).gap(4.0).w(Len::Fit)).pad(Edges::all(4.0))
 }
 
-/// 开关：凹槽，里面一颗凸起的点；开了点是强调色。
+/// 选着的那一个：强调色的勾（照 iOS 的选择列表）。不用绿色的标签。
+pub fn check_mark() -> El {
+    El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Check), d: 30.0, color: accent() }
+}
+
+/// 开关（照 iOS）：开了整条槽是绿的，关了是灰的；里面一颗白点。凸起的主题里点是凸起的。
 pub fn toggle(id: u32, on: bool) -> El {
-    let knob = El::empty_box(if on { Surface::Accent } else { Surface::Raise }, 18.0).w(Len::Px(36.0)).h(Len::Px(36.0));
-    El::boxed(Surface::Well, 23.0, knob)
+    let raise = press() == Press::Raise;
+    let knob = match (raise, on) {
+        (true, true) => Surface::Accent,
+        (true, false) => Surface::Raise,
+        (false, _) => Surface::Solid(hi()),
+    };
+    let track = match (raise, on) {
+        (true, _) => Surface::Well,
+        (false, true) => Surface::Solid(green()),
+        (false, false) => Surface::Solid(lo()),
+    };
+    let knob = El::empty_box(knob, 18.0).w(Len::Px(36.0)).h(Len::Px(36.0));
+    El::boxed(track, 23.0, knob)
         .pad(Edges::all(5.0))
         .w(Len::Px(84.0))
         .h(Len::Px(46.0))
@@ -170,20 +194,17 @@ pub fn list_row(title: El, meta_line: Option<El>, right: Vec<El>) -> El {
         cells.push(El::Space(22.0, 0.0));
         cells.push(r);
     }
-    El::col(vec![
-        El::row(cells).pad(Edges::new(6.0, 26.0, 6.0, 26.0)),
-        El::Divider,
-    ])
+    El::col(vec![El::row(cells).pad(Edges::new(22.0, 24.0, 18.0, 24.0)), row_line(22.0)])
 }
 
 /// 一段：小标题，右边可以有一个动作，下面几行放在一张卡里（行之间有线）。段和段之间留一口气。
 pub fn section(title: &str, right: Option<El>, rows: Vec<El>) -> El {
-    let mut head = vec![El::text(title, TextStyle::new(fs_small(), ink2()).leading(1.0))];
+    let mut head = vec![El::text(title, TextStyle::new(fs_meta(), ink2()).leading(1.0))];
     if let Some(r) = right {
         head.push(El::fill());
         head.push(r);
     }
-    let mut col = vec![El::row(head).cross(Cross::Center).pad(Edges::new(4.0, 0.0, 0.0, 12.0))];
+    let mut col = vec![El::row(head).cross(Cross::Center).pad(Edges::new(28.0, 0.0, 0.0, 12.0))];
     col.push(group(rows));
     El::col(col).pad(Edges::new(0.0, 0.0, 0.0, 30.0))
 }
@@ -196,11 +217,21 @@ pub fn group(mut rows: Vec<El>) -> El {
     El::boxed(Surface::Flat, radius(), El::col(rows)).pad(Edges::xy(6.0, 4.0)).w(Len::Fill(1.0))
 }
 
-/// 去掉一行末尾的线：行是一列，最后一个是线；或者是框，框里是这样一列。
+/// 行底下的线：从字开始，不从卡边开始（照 iOS）。`inset` 是线左边空多少。
+fn row_line(inset: f32) -> El {
+    El::row(vec![El::Space(inset, 0.0), El::Divider])
+}
+
+/// 去掉一行末尾的线：行是一列，最后一个是线（或一行只有空和线）；或者是框，框里是这样一列。
 fn drop_last_divider(el: &mut El) {
     match el {
         El::Group(g) => {
-            if matches!(g.children.last(), Some(El::Divider)) {
+            let is_line = |c: &El| match c {
+                El::Divider => true,
+                El::Group(r) => r.row && matches!(r.children.last(), Some(El::Divider)),
+                _ => false,
+            };
+            if g.children.last().is_some_and(is_line) {
                 g.children.pop();
             }
         }
@@ -328,7 +359,7 @@ pub fn left_column_sized(brand: &str, clock: &str, date: &str, tabs: Vec<El>, ex
     }
 }
 
-/// 左列的一个入口：选中的凹进去。
+/// 左列的一个入口：选中的凹进去（平的主题里是强调色的底，照 iPad 的侧栏）。
 pub fn tab(id: u32, text: &str, on: bool) -> El {
     El::boxed(
         if on { Surface::Sink } else { Surface::Raise },
@@ -341,14 +372,21 @@ pub fn tab(id: u32, text: &str, on: bool) -> El {
 
 /// 入口按钮带图标：图标在左，字在右。
 pub fn tab_icon(id: u32, glyph: crate::Glyph, text: &str, on: bool) -> El {
-    let color = if on { ink() } else { ink2() };
+    let raise = press() == Press::Raise;
+    // 平的主题：选着的是强调色的底、白字；没选的不带底，字是墨色（照 iPad 的侧栏）。
+    let (surface, color, text_color) = match (raise, on) {
+        (true, true) => (Surface::Sink, ink(), ink()),
+        (true, false) => (Surface::Raise, ink2(), ink2()),
+        (false, true) => (Surface::Tint(accent()), accent_ink(), accent_ink()),
+        (false, false) => (Surface::None, ink(), ink()),
+    };
     El::boxed(
-        if on { Surface::Sink } else { Surface::Raise },
+        surface,
         radius(),
         El::row(vec![
             El::Icon { icon: crate::Icon::Glyph(glyph), d: 26.0, color },
             El::Space(16.0, 0.0),
-            El::text(text, if on { TextStyle::new(fs_px(26.0), ink()).bold().leading(1.0) } else { TextStyle::new(fs_px(26.0), ink2()).leading(1.0) }),
+            El::text(text, if on { TextStyle::new(fs_px(26.0), text_color).bold().leading(1.0) } else { TextStyle::new(fs_px(26.0), text_color).leading(1.0) }),
         ])
         .w(Len::Fit)
         .cross(Cross::Center),
@@ -373,48 +411,40 @@ pub fn icon_row(glyph: crate::Glyph, title: El, meta_line: Option<El>, right: Ve
         cells.push(El::Space(22.0, 0.0));
         cells.push(r);
     }
-    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(6.0, 26.0, 6.0, 26.0)), El::Divider])
+    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(22.0, 22.0, 18.0, 22.0)), row_line(74.0)])
 }
 
-/// 进一页的那种行：左边图标和名字，右边一个小箭头。整行能点。
+/// 进一页的那种行：左边图标和名字，右边淡色的现在的值和一个小箭头。整行能点（照 iOS 的设置）。
 pub fn nav_row(id: u32, glyph: crate::Glyph, title: &str, meta_line: Option<String>) -> El {
-    let mut left = vec![El::text(title, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2))];
-    if let Some(m) = meta_line {
-        left.push(El::Space(0.0, 6.0));
-        // 一行放不下就截，别折行把列表撑乱。
-        left.push(El::text(m, TextStyle::new(fs_meta(), ink2()).lines(1)));
-    }
-    El::boxed(
-        Surface::None,
-        0.0,
-        El::col(vec![
-            El::row(vec![
-                El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: ink2() },
-                El::Space(22.0, 0.0),
-                El::col(left).w(Len::Fill(1.0)),
-                El::Space(22.0, 0.0),
-                El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Forward), d: 22.0, color: ink3() },
-            ])
-            .cross(Cross::Center)
-            .pad(Edges::new(6.0, 26.0, 6.0, 26.0)),
-            El::Divider,
-        ]),
-    )
-    .w(Len::Fill(1.0))
-    .id(id)
+    nav_row_tile(id, glyph, None, title, meta_line)
 }
 
-/// 回上一页：一个小箭头加上一页的名字。
-pub fn back(id: u32, text: &str) -> El {
-    El::boxed(
-        Surface::Raise,
-        radius_s(),
-        El::row(vec![El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 24.0, color: ink() }, El::Space(6.0, 0.0), El::text(text, TextStyle::new(fs_body(), ink()).bold().leading(1.0))])
-            .w(Len::Fit)
-            .cross(Cross::Center),
-    )
-    .pad(Edges::new(18.0, 18.0, 26.0, 18.0))
-    .id(id)
+/// 和 `nav_row` 一样，图标放在一块彩色的小方块里，白色的线（iOS 设置的样子）。`tile` 是 None 就是淡色的线图标。
+pub fn nav_row_tile(id: u32, glyph: crate::Glyph, tile: Option<Color>, title: &str, value: Option<String>) -> El {
+    let icon = match tile {
+        Some(c) => El::boxed(Surface::Solid(c), 10.0, El::Icon { icon: crate::Icon::Glyph(glyph), d: 26.0, color: hi() }).pad(Edges::all(8.0)),
+        None => El::Icon { icon: crate::Icon::Glyph(glyph), d: 30.0, color: ink2() },
+    };
+    let mut cells = vec![icon, El::Space(20.0, 0.0), El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1))];
+    cells.push(El::Space(20.0, 0.0));
+    // 值靠右，一行放不下就截，别折行把列表撑乱。
+    cells.push(match value {
+        Some(v) => El::text(v, TextStyle::new(fs_row_h(), ink2()).leading(1.2).lines(1)).w(Len::Fill(1.0)).align(crate::ui::Align::Right),
+        None => El::fill(),
+    });
+    cells.push(El::Space(14.0, 0.0));
+    cells.push(El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Forward), d: 22.0, color: ink3() });
+    El::boxed(Surface::None, 0.0, El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(18.0, 20.0, 18.0, 20.0)), row_line(80.0)])).w(Len::Fill(1.0)).id(id)
+}
+
+/// 回上一页：一个圆钮，里面一个箭头（照 iOS）。`_text` 不再画：上一页叫什么，屏上标题旁边的小字有。
+pub fn back(id: u32, _text: &str) -> El {
+    El::boxed(Surface::Raise, 999.0, El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 30.0, color: ink() })
+        .w(Len::Px(64.0))
+        .h(Len::Px(64.0))
+        .main(Main::Center)
+        .cross(Cross::Center)
+        .id(id)
 }
 
 /// 右列：标题行加内容。竖屏时在顶条底下，左边留白和顶条对齐。
@@ -464,7 +494,15 @@ const KEY_H: f32 = 66.0;
 pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
     let fs = if small { fs_meta() } else { fs_px(26.0) };
     // 键比按钮小一号，圆角也跟着小：主题的小圆角的四分之三。
-    El::boxed(if down { Surface::Sink } else { Surface::Raise }, radius_s() * 0.75, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
+    // 平的主题照 iOS：字母键是卡色（白），功能键是灰的；按下去压暗。凸起的主题里凸起、按下凹进去。
+    let surface = match (press() == Press::Raise, down, small) {
+        (true, true, _) => Surface::Sink,
+        (true, false, _) => Surface::Raise,
+        (false, true, _) => Surface::Tint(ink3()),
+        (false, false, true) => Surface::Tint(lo()),
+        (false, false, false) => Surface::Tint(card()),
+    };
+    El::boxed(surface, radius_s() * 0.75, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
         .w(Len::Fill(w))
         .h(Len::Px(KEY_H))
         .main(Main::Center)

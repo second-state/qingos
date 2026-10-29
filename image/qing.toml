@@ -61,6 +61,7 @@ green = "#386748"
 line = "#E3DED3"
 radius = 18                          # 设计图的卡和按钮都是 18
 radius_small = 14
+radius_button = 14
 press = "solid"                      # 设计图的按钮是实心带软影，没有凹凸
 card_look = "flat"
 font_number = "display"              # 设计图的钟和数字用 Inter Display

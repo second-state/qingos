@@ -980,7 +980,12 @@ impl<'a> Frame<'a> {
             El::Progress { value, .. } => {
                 let h = 22.0 * s;
                 let track = Area::new(area.x, area.y + (area.h - h) / 2.0, area.w, h);
-                self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::paper(), theme::lo(), theme::hi());
+                // 槽：凸起的主题里凹进去；平的主题里是一条灰的。
+                if theme::press() == theme::Press::Raise {
+                    self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::paper(), theme::lo(), theme::hi());
+                } else {
+                    self.cv.fill_rrect(track, h / 2.0, theme::lo());
+                }
                 let inner = track.inset(4.0 * s, 4.0 * s, 4.0 * s, 4.0 * s);
                 let w = (inner.w * value.clamp(0.0, 1.0)).max(inner.h);
                 self.cv.fill_rrect(Area::new(inner.x, inner.y, w, inner.h), inner.h / 2.0, theme::accent());

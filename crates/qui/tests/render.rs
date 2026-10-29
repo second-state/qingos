@@ -17,6 +17,8 @@ fn pixel(q: &Qui, x: u32, y: u32) -> (u8, u8, u8) {
 
 #[test]
 fn raise_puts_dark_shadow_bottom_right_and_light_top_left() {
+    // 凸起只在凹凸的主题里有（默认主题照 iOS，是平的）。
+    set(Theme::RAISED);
     // 1280 × 800 是设计稿的尺寸，缩放是 1，坐标好算。
     let mut q = qui(1280, 800);
     let tree = El::boxed(Surface::Raise, radius(), El::Space(200.0, 80.0)).pad(Edges::all(0.0));
@@ -34,6 +36,7 @@ fn raise_puts_dark_shadow_bottom_right_and_light_top_left() {
 
 #[test]
 fn sink_is_darker_inside_top_left() {
+    set(Theme::RAISED);
     let mut q = qui(1280, 800);
     let root = El::col(vec![El::boxed(Surface::Sink, radius(), El::Space(200.0, 80.0))]).pad(Edges::all(80.0));
     q.render(&root, None);

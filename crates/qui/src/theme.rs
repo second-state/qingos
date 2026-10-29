@@ -1,5 +1,5 @@
 //! 主题（`Theme`）：颜色、圆角、阴影、字号、字体、按钮和卡的画法，都能换（ADR 0017）。
-//! 默认是纸色底、亮一档的卡、深灰字、一个黛蓝强调色，凹凸的阴影一亮一暗。
+//! 默认照 iOS：冷灰的底、白卡、近黑的字、一个蓝色强调色，按钮是平的实心，没有阴影。
 
 use crate::text::Font;
 
@@ -66,7 +66,7 @@ pub struct Sizes {
     pub tiny: f32,
 }
 
-/// 主题：设备上所有画面长什么样（ADR 0017）。默认是纸色、墨色、黛蓝、凹凸。
+/// 主题：设备上所有画面长什么样（ADR 0017）。默认照 iOS。
 /// 镜像在 qing.toml 的 `[screen.theme]` 里按名字换，app 不能换。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Theme {
@@ -92,11 +92,16 @@ pub struct Theme {
     pub green: Color,
     /// 出错、要人注意：没网、模型用不了、停了。只给状态，不给按钮。
     pub red: Color,
+    /// 设置入口的图标底色（iOS 设置里那种彩色小方块）。不给字用。
+    pub orange: Color,
+    pub purple: Color,
     /// 行与行之间的细线。
     pub line: Color,
     /// 圆角：卡用大的，按钮用小的。
     pub radius: f32,
     pub radius_s: f32,
+    /// 按钮的圆角。999 是胶囊（iOS 的按钮）。
+    pub radius_b: f32,
     /// 阴影深浅：偏移和散开都乘它。0 是没有阴影。
     pub shadow: f32,
     pub press: Press,
@@ -109,10 +114,41 @@ pub struct Theme {
 }
 
 impl Theme {
-    /// 默认主题：最初那套（2026-10-08 定）的纸色、墨色、凹凸。2026-10-29 dragon 定保留它做默认主题。
-    /// 2026-10-30 dragon 定改几处：卡比纸亮一档（一组行放一张卡）；强调色从砖红换成黛蓝，只给能点的主动作；
-    /// 出错另用红色；绿色压暗；数字换成比例字体；阴影浅一些。产品要别的样子在镜像的 `[screen.theme]` 里写。
+    /// 默认主题：2026-10-30 dragon 定照 iOS 的设计语言对齐。颜色取 iOS 浅色模式的系统色（底 F2F2F7、卡白、
+    /// 字 1C1C1E、分隔线、灰的按钮底）；蓝、红取 Apple 能过 4.5:1 的那一档（白底上要读得清）。
+    /// 绿是 iOS 的系统绿，给开关和打勾的底；小标签上的绿字画的时候压暗一些。卡的圆角大、按钮是胶囊。
+    /// 按钮平的实心、没有阴影；字号的比例照 iOS 的字号表（正文 17 对 24）。
+    /// 最初那套纸色、凹凸的值写在 ADR 0017「最初那套」里，镜像想要可以在 `[screen.theme]` 里写回去。
     pub const DEFAULT: Theme = Theme {
+        paper: Color::rgb(0xF2, 0xF2, 0xF7),
+        card: Color::rgb(0xFF, 0xFF, 0xFF),
+        ink: Color::rgb(0x1C, 0x1C, 0x1E),
+        ink2: Color::rgb(0x6E, 0x6E, 0x73),
+        ink3: Color::rgb(0xAE, 0xAE, 0xB2),
+        hi: Color::rgb(0xFF, 0xFF, 0xFF),
+        lo: Color::rgb(0xE5, 0xE5, 0xEA),
+        accent: Color::rgb(0x00, 0x71, 0xE3),
+        accent_ink: Color::rgb(0xFF, 0xFF, 0xFF),
+        blue: Color::rgb(0x00, 0x71, 0xE3),
+        green: Color::rgb(0x34, 0xC7, 0x59),
+        red: Color::rgb(0xD7, 0x00, 0x15),
+        orange: Color::rgb(0xFF, 0x95, 0x00),
+        purple: Color::rgb(0xAF, 0x52, 0xDE),
+        line: Color::rgb(0xE3, 0xE3, 0xE8),
+        radius: 32.0,
+        radius_s: 16.0,
+        radius_b: 999.0,
+        shadow: 0.0,
+        press: Press::Solid,
+        card_look: CardLook::Flat,
+        font_text: Font::Sans,
+        font_title: Font::Sans,
+        font_number: Font::Display,
+        size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
+    };
+
+    /// 最初那套（2026-10-08 到 10-30 的默认）：纸色底、凹凸的按钮、黛蓝强调。镜像想要就在 `[screen.theme]` 里照着写。
+    pub const RAISED: Theme = Theme {
         paper: Color::rgb(0xEC, 0xEA, 0xE4),
         card: Color::rgb(0xF7, 0xF6, 0xF2),
         ink: Color::rgb(0x2A, 0x2A, 0x28),
@@ -125,9 +161,12 @@ impl Theme {
         blue: Color::rgb(0x3E, 0x5C, 0x8E),
         green: Color::rgb(0x3F, 0x87, 0x5A),
         red: Color::rgb(0xB8, 0x3B, 0x30),
+        orange: Color::rgb(0xC0, 0x7A, 0x2C),
+        purple: Color::rgb(0x7A, 0x5C, 0x9E),
         line: Color::rgb(0xE2, 0xDF, 0xD8),
         radius: 22.0,
         radius_s: 16.0,
+        radius_b: 16.0,
         shadow: 0.75,
         press: Press::Raise,
         card_look: CardLook::Flat,
@@ -152,11 +191,12 @@ impl Theme {
             return true;
         }
         match name {
-            "radius" | "radius_small" | "shadow" => {
+            "radius" | "radius_small" | "radius_button" | "shadow" => {
                 let Some(n) = num() else { return false };
                 *match name {
                     "radius" => &mut self.radius,
                     "radius_small" => &mut self.radius_s,
+                    "radius_button" => &mut self.radius_b,
                     _ => &mut self.shadow,
                 } = n;
             }
@@ -203,6 +243,8 @@ impl Theme {
             "blue" => &mut self.blue,
             "green" => &mut self.green,
             "red" => &mut self.red,
+            "orange" => &mut self.orange,
+            "purple" => &mut self.purple,
             "line" => &mut self.line,
             _ => return None,
         })
@@ -346,6 +388,15 @@ pub fn radius() -> f32 {
 pub fn radius_s() -> f32 {
     current().radius_s
 }
+pub fn radius_b() -> f32 {
+    current().radius_b
+}
+pub fn orange() -> Color {
+    current().orange
+}
+pub fn purple() -> Color {
+    current().purple
+}
 pub fn shadow() -> f32 {
     current().shadow
 }
@@ -422,6 +473,6 @@ mod tests {
         t.put("size_tiny", "9");
         let why = t.check(14.0);
         assert_eq!(why.len(), 2, "{why:?}");
-        assert_eq!((t.ink, t.paper, t.size.tiny), (Theme::DEFAULT.ink, Theme::DEFAULT.paper, 17.0));
+        assert_eq!((t.ink, t.paper, t.size.tiny), (Theme::DEFAULT.ink, Theme::DEFAULT.paper, Theme::DEFAULT.size.tiny));
     }
 }

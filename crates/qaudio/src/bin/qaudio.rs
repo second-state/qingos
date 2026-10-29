@@ -323,7 +323,11 @@ fn main() -> Result<()> {
             }
             Mic::Alsa(rx) => match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(v) => Some(v),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
+                // 100 ms 没来一块：声卡拔了，采集线程在等它插回来。听着的时候喂 100 ms 静音，
+                // 理由和下面没有麦克风一样。
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    ear.is_listening().then(|| vec![0.0; (SAMPLE_RATE / 10) as usize])
+                }
                 // 为什么没了，采集线程已经说过。
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     mic = Mic::None;
@@ -399,13 +403,11 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
 }
 
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
-/// 打不开或者读断了，说一声，线程停，接收那头就知道麦克风没了。
+/// USB 声卡什么时候插上都行，拔了再插也行：打不开就两秒试一次，一直试；读断了也两秒后重开。
 fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
-        let t0 = Instant::now();
-        // 第一次开等声卡出来，最多 90 秒；开过以后读出错（USB 声卡偶尔会）就两秒后重开，一直试。
-        let mut opened_once = false;
+        let mut watch = Watch::new("麦克风", Instant::now() + BOOT_GRACE);
         loop {
             let mut pcm = loop {
                 // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
@@ -415,17 +417,17 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
                     .and_then(|mut p| p.start().map(|_| p));
                 match opened {
                     Ok(p) => break p,
-                    Err(_) if opened_once || t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
                     Err(e) => {
-                        emit(json!({ "event": "error", "what": format!("麦克风打不开：{e:#}") }));
-                        return;
+                        if let Some(what) = watch.missing(&e, Instant::now()) {
+                            emit(json!({ "event": "error", "what": what }));
+                        }
+                        std::thread::sleep(RETRY);
                     }
                 }
             };
-            if opened_once {
-                emit(json!({ "event": "error", "what": "麦克风重新打开了" }));
+            if let Some(what) = watch.opened() {
+                emit(json!({ "event": "error", "what": what }));
             }
-            opened_once = true;
             let native = pcm.rate == SAMPLE_RATE;
             let frames = pcm.period_frames as usize;
             let mut buf = vec![0i16; frames * pcm.channels as usize];
@@ -452,14 +454,63 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
                 }
             }
             drop(pcm);
-            std::thread::sleep(Duration::from_secs(2));
+            watch.lost(Instant::now());
+            std::thread::sleep(RETRY);
         }
     });
     rx
 }
 
-/// 开音箱，起播放线程：收到一段话就放，`hush` 为真立刻停。板载声卡开机后十几秒才出来（adsp 起来以后），所以在播放线程里等它：两秒试一次，最多 90 秒。
-/// 开好以后先设混音器（板子的通路），再一直灌静音，有话就放。等的时候来的话排着队。
+/// 声卡打不开时隔多久再试。
+const RETRY: Duration = Duration::from_secs(2);
+/// 开机后这么久里打不开不说：板载声卡开机后十几秒才出来（adsp 起来以后）。
+const BOOT_GRACE: Duration = Duration::from_secs(90);
+
+/// 等声卡时说什么。没有设备只说一次，开上了说一次，等的时候不刷屏。
+struct Watch {
+    what: &'static str,
+    /// 这个时候以前打不开不说。
+    quiet_until: Instant,
+    /// 说过打不开了。
+    told: bool,
+    /// 开过，后来断了。
+    lost: bool,
+}
+
+impl Watch {
+    fn new(what: &'static str, quiet_until: Instant) -> Self {
+        Watch { what, quiet_until, told: false, lost: false }
+    }
+
+    /// 还在开机等声卡的那一段里。
+    fn early(&self, now: Instant) -> bool {
+        now < self.quiet_until
+    }
+
+    /// 又没打开。该说就给出要说的话。
+    fn missing(&mut self, e: &anyhow::Error, now: Instant) -> Option<String> {
+        if self.told || self.early(now) {
+            return None;
+        }
+        self.told = true;
+        Some(format!("{}打不开：{e:#}，插上就开", self.what))
+    }
+
+    /// 开上了。说过打不开或者断过，就给出要说的话。
+    fn opened(&mut self) -> Option<String> {
+        let say = (self.told || self.lost).then(|| format!("{}开了", self.what));
+        self.told = false;
+        self.lost = false;
+        say
+    }
+
+    /// 开着的断了（拔了，或者读写出错）。再打不开马上说。
+    fn lost(&mut self, now: Instant) {
+        self.lost = true;
+        self.quiet_until = now;
+    }
+}
+
 /// 开始听的提示音：880 Hz 一声，0.12 秒，头尾各 15 毫秒渐入渐出（不然喇叭会「啪」一下）。
 fn listen_tone() -> Vec<f32> {
     tone(0.12)
@@ -490,92 +541,122 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32) -> Speaker {
     let gain = Arc::new(AtomicU32::new(gain.to_bits()));
     let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
     std::thread::spawn(move || {
-        let t0 = Instant::now();
-        let mut mixed = false;
-        let mut pcm = loop {
-            let opened = alsa::parse_spec(&spec, Direction::Playback).context("没有播放设备").and_then(|(card, dev)| {
-                // 通路要先接上再开：板载声卡没接通路时开播放端会失败（no backend DAIs enabled）。
-                if !mixed {
-                    if !mixer.is_empty() && !alsa::mixer_ready(card) {
-                        anyhow::bail!("声卡 {card} 的混音器还打不开");
-                    }
-                    set_mixer(card, &mixer);
-                    mixed = true;
-                    // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
-                    if let Ok(list) = alsa::mixer_list(card, 32) {
-                        emit(json!({ "event": "mixer", "card": card, "controls": list }));
-                    }
-                }
-                open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)
-            });
-            match opened {
-                Ok(p) => break p,
-                Err(_) if t0.elapsed() < Duration::from_secs(90) => std::thread::sleep(Duration::from_secs(2)),
-                Err(e) => {
-                    emit(json!({ "event": "error", "what": format!("音箱打不开：{e:#}") }));
-                    // 没有音箱：来的话收下扔掉，别堵着发的那头。
-                    while rx.recv().is_ok() {}
-                    return;
-                }
-            }
-        };
-        // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。
-        let ch = pcm.channels as usize;
-        let step = pcm.period_frames as usize;
-        let silence = vec![0i16; step * ch];
+        let mut watch = Watch::new("音箱", Instant::now() + BOOT_GRACE);
         let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
-        // 连着放的一串（一句回答切成好几段）：放空了才报一次 played。用的时间比声音长，就是中间等过下一段。
-        let mut run: Option<(f32, Instant, bool)> = None;
         loop {
-            while let Ok(item) = rx.try_recv() {
-                queue.push_back(item);
-            }
-            let Some((samples, rate, n)) = queue.pop_front() else {
-                if let Some((secs, t0, cut)) = run.take() {
-                    emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
-                }
-                if pcm.write(&silence).is_err() {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                continue;
-            };
-            let stale = || n < cut2.load(Ordering::Relaxed);
-            if stale() {
-                continue;
-            }
-            if samples.is_empty() {
-                followed2.store(if rate == 1 { 2 } else { 1 }, Ordering::Relaxed);
-                continue;
-            }
-            busy2.store(true, Ordering::Relaxed);
-            run.get_or_insert((0.0, Instant::now(), false));
-            let samples = wav::resample(&samples, rate, pcm.rate);
-            let mut cut = false;
-            for frame_chunk in samples.chunks(step) {
-                if stale() {
-                    cut = true;
-                    break;
-                }
-                let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
-                // 每一块现读：放着的时候转旋钮，马上听得出来。
-                let g = f32::from_bits(gain2.load(Ordering::Relaxed));
-                for &s in frame_chunk {
-                    let v = ((s * g).clamp(-1.0, 1.0) * 32767.0) as i16;
-                    for _ in 0..ch {
-                        buf.push(v);
+            // 每次开都重设混音器：USB 声卡拔了再插，控件回到出厂的值。
+            let mut mixed = false;
+            let mut pcm = loop {
+                let opened = alsa::parse_spec(&spec, Direction::Playback).context("没有播放设备").and_then(|(card, dev)| {
+                    // 通路要先接上再开：板载声卡没接通路时开播放端会失败（no backend DAIs enabled）。
+                    if !mixed {
+                        if !mixer.is_empty() && !alsa::mixer_ready(card) {
+                            anyhow::bail!("声卡 {card} 的混音器还打不开");
+                        }
+                        set_mixer(card, &mixer);
+                        mixed = true;
+                        // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
+                        if let Ok(list) = alsa::mixer_list(card, 32) {
+                            emit(json!({ "event": "mixer", "card": card, "controls": list }));
+                        }
+                    }
+                    open_any(card, dev, Direction::Playback, PLAYBACK_TRIES)
+                });
+                match opened {
+                    Ok(p) => break p,
+                    Err(e) => {
+                        let now = Instant::now();
+                        if let Some(what) = watch.missing(&e, now) {
+                            emit(json!({ "event": "error", "what": what }));
+                        }
+                        // 开机那一段来的话排着队，声卡出来再放。过了那一段还没有音箱：声音扔掉，
+                        // 不然插上时把几个钟头前的话一起放出来；记号照样报，耳朵才知道回答念完了。
+                        if !watch.early(now) {
+                            while let Ok(item) = rx.try_recv() {
+                                queue.push_back(item);
+                            }
+                            for (samples, rate, n) in queue.drain(..) {
+                                if samples.is_empty() && n >= cut2.load(Ordering::Relaxed) {
+                                    followed2.store(if rate == 1 { 2 } else { 1 }, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        std::thread::sleep(RETRY);
                     }
                 }
-                if let Err(e) = pcm.write(&buf) {
-                    emit(json!({ "event": "error", "what": format!("播放失败：{e}") }));
-                    break;
+            };
+            if let Some(what) = watch.opened() {
+                emit(json!({ "event": "error", "what": what }));
+            }
+            // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。写不进去（拔了）就关掉重开。
+            let ch = pcm.channels as usize;
+            let step = pcm.period_frames as usize;
+            let silence = vec![0i16; step * ch];
+            // 连着放的一串（一句回答切成好几段）：放空了才报一次 played。用的时间比声音长，就是中间等过下一段。
+            let mut run: Option<(f32, Instant, bool)> = None;
+            'play: loop {
+                while let Ok(item) = rx.try_recv() {
+                    queue.push_back(item);
+                }
+                let Some((samples, rate, n)) = queue.pop_front() else {
+                    if let Some((secs, t0, cut)) = run.take() {
+                        emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
+                    }
+                    if let Err(e) = pcm.write(&silence) {
+                        emit(json!({ "event": "error", "what": format!("音箱写不了：{e:#}，两秒后重开") }));
+                        break 'play;
+                    }
+                    continue;
+                };
+                let stale = || n < cut2.load(Ordering::Relaxed);
+                if stale() {
+                    continue;
+                }
+                if samples.is_empty() {
+                    followed2.store(if rate == 1 { 2 } else { 1 }, Ordering::Relaxed);
+                    continue;
+                }
+                busy2.store(true, Ordering::Relaxed);
+                run.get_or_insert((0.0, Instant::now(), false));
+                let samples = wav::resample(&samples, rate, pcm.rate);
+                let mut cut = false;
+                let mut broken = false;
+                for frame_chunk in samples.chunks(step) {
+                    if stale() {
+                        cut = true;
+                        break;
+                    }
+                    let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
+                    // 每一块现读：放着的时候转旋钮，马上听得出来。
+                    let g = f32::from_bits(gain2.load(Ordering::Relaxed));
+                    for &s in frame_chunk {
+                        let v = ((s * g).clamp(-1.0, 1.0) * 32767.0) as i16;
+                        for _ in 0..ch {
+                            buf.push(v);
+                        }
+                    }
+                    if let Err(e) = pcm.write(&buf) {
+                        emit(json!({ "event": "error", "what": format!("播放失败：{e:#}，两秒后重开") }));
+                        broken = true;
+                        break;
+                    }
+                }
+                if let Some(r) = run.as_mut() {
+                    r.0 += samples.len() as f32 / pcm.rate as f32;
+                    r.2 |= cut || broken;
+                }
+                busy2.store(false, Ordering::Relaxed);
+                if broken {
+                    break 'play;
                 }
             }
-            if let Some(r) = run.as_mut() {
-                r.0 += samples.len() as f32 / pcm.rate as f32;
-                r.2 |= cut;
+            if let Some((secs, t0, _)) = run.take() {
+                emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": true }));
             }
-            busy2.store(false, Ordering::Relaxed);
+            drop(pcm);
+            watch.lost(Instant::now());
+            std::thread::sleep(RETRY);
         }
     });
     Speaker::Alsa { tx, sent: AtomicU64::new(0), cut, busy, followed, gain }
@@ -613,6 +694,47 @@ fn set_mixer(card: u32, mixer: &[String]) {
 
 #[cfg(test)]
 mod tests {
+    use super::Watch;
+    use std::time::{Duration, Instant};
+
+    /// 等 USB 声卡：没有只说一次，开上说一次；断了再等，又只说一次。
+    #[test]
+    fn watch_tells_missing_once_and_opened_once() {
+        let t0 = Instant::now();
+        let mut w = Watch::new("麦克风", t0);
+        let e = anyhow::anyhow!("没有采集设备");
+        let said = w.missing(&e, t0).unwrap();
+        assert!(said.contains("麦克风打不开") && said.contains("没有采集设备"), "{said}");
+        for _ in 0..100 {
+            assert_eq!(w.missing(&e, t0), None);
+        }
+        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+        // 拔了：再打不开马上说一次，插回来再说开了。
+        w.lost(t0);
+        assert!(w.missing(&e, t0).is_some());
+        assert_eq!(w.missing(&e, t0), None);
+        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+        // 读出错但马上又开上：说一句开了。
+        w.lost(t0);
+        assert_eq!(w.opened().as_deref(), Some("麦克风开了"));
+    }
+
+    /// 开机那一段（板载声卡还没出来）打不开不说；按时开上也不说。
+    #[test]
+    fn watch_is_quiet_while_booting() {
+        let t0 = Instant::now();
+        let mut w = Watch::new("音箱", t0 + Duration::from_secs(90));
+        let e = anyhow::anyhow!("没有播放设备");
+        assert!(w.early(t0));
+        assert_eq!(w.missing(&e, t0), None);
+        assert_eq!(w.opened(), None);
+        // 过了那一段还没有：说一次。
+        let late = t0 + Duration::from_secs(91);
+        assert!(!w.early(late));
+        assert!(w.missing(&e, late).is_some());
+        assert_eq!(w.missing(&e, late), None);
+    }
+
     /// 提示音：短、有声、头尾是零（不「啪」）。
     #[test]
     fn volume_goes_by_square() {

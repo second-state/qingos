@@ -102,22 +102,23 @@ pub fn audio_socket() -> Result<std::os::unix::net::UnixDatagram> {
 /// 打一通：连上、转帧，直到谁挂了。`id` 由 [`claim`] 占好。结束时放开编号、告诉 app 和总线。
 pub async fn run(bus: Bus, app: String, id: u64, url: String, token: String, who: String, mut rx: mpsc::UnboundedReceiver<Out>, deliver: Deliver) {
     bus.emit(Event::CallStart { app: app.clone(), id, who: who.clone() });
-    let t0 = Instant::now();
+    // 通了几秒：从对方的第一帧声音算起，响铃的时间不算。运行时不认信令，看不出什么时候接通的。
+    let mut heard: Option<Instant> = None;
     let why = match connect(&url, &token).await {
         Err(e) => format!("连不上：{e:#}"),
         Ok(ws) => {
             let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "open" }));
-            talk(ws, &bus, id, &mut rx, &deliver).await
+            talk(ws, &bus, id, &mut rx, &deliver, &mut heard).await
         }
     };
     *TO_NET.lock().unwrap() = None;
     let _ = CALLING.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
     eprintln!("[call] {app} 的第 {id} 通结束：{why}");
-    bus.emit(Event::CallEnd { app, id, who, secs: t0.elapsed().as_secs_f64() });
+    bus.emit(Event::CallEnd { app, id, who, secs: heard.map_or(0.0, |t| t.elapsed().as_secs_f64()) });
     let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "end", "why": why }));
 }
 
-async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mpsc::UnboundedReceiver<Out>, deliver: &Deliver) -> String {
+async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mpsc::UnboundedReceiver<Out>, deliver: &Deliver, heard: &mut Option<Instant>) -> String {
     let (mut sink, mut stream) = ws.split();
     let (ftx, mut frx) = mpsc::channel::<Vec<u8>>(16);
     *TO_NET.lock().unwrap() = Some(ftx);
@@ -133,6 +134,7 @@ async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mps
                     let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "text", "text": t.as_str() }));
                 }
                 Some(Ok(Message::Binary(b))) => {
+                    heard.get_or_insert_with(Instant::now);
                     if let Some(a) = AUDIO.get() {
                         let _ = a.try_send(&b);
                     }

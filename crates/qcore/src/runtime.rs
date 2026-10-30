@@ -524,7 +524,8 @@ async fn record_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, store
             capability: "system.app_call".into(),
             args: serde_json::json!({ "who": who, "secs": secs.round() }),
             result: serde_json::json!({}),
-            summary: format!("{app} 和{who}通了电话（{secs:.0} 秒）"),
+            // 没收到过对方的声音（没人接、连不上）：通了 0 秒，账上写没打通。
+            summary: if secs > 0.0 { format!("{app} 和{who}通了电话（{secs:.0} 秒）") } else { format!("{app} 给{who}打电话，没打通") },
             effect: crate::capability::Effect::None,
             undo_of: None,
             agent: None,

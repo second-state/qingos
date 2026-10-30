@@ -124,11 +124,14 @@ pub enum Glyph {
     Thunder,
     Fog,
     Wind,
-    // 开机画面的标记候选（dragon 2026-10-30 要一个像苹果开机那样的图标）：环、托、手、双弧。
-    MarkRing,
-    MarkLift,
-    MarkHand,
-    MarkArcs,
+    // 开机画面的标记候选（dragon 2026-10-30 要一个像苹果开机那样的图标，宇宙主题）：
+    // 带环的行星、轨道、新月和星、彗星、四角星。
+    MarkSaturn,
+    MarkOrbit,
+    MarkMoonStar,
+    MarkComet,
+    MarkSparkle,
+    MarkHole,
     // 页上常用的。
     Calendar,
     Phone,
@@ -1179,6 +1182,12 @@ enum Seg {
     Circle(f32, f32, f32),
     Rect(f32, f32, f32, f32, f32),
     Dot(f32, f32),
+    /// 椭圆：圆心、两个半径、转多少度。
+    Ellipse(f32, f32, f32, f32, f32),
+    /// 椭圆的一段：圆心、两个半径、转多少度、从哪个角到哪个角（弧度，转之前的）。
+    EllipseArc(f32, f32, f32, f32, f32, f32, f32),
+    /// 实心的圆。
+    Disc(f32, f32, f32),
 }
 
 fn glyph_segs(g: Glyph) -> &'static [Seg] {
@@ -1296,14 +1305,29 @@ fn glyph_segs(g: Glyph) -> &'static [Seg] {
             Arc(0.78, 0.68, 0.1, -0.5 * PI, 0.9 * PI),
             Line(&[(0.1, 0.76), (0.46, 0.76)]),
         ],
-        // 环：灯环，中间一点（设备上那圈灯是擎的脸）。
-        Glyph::MarkRing => &[Circle(0.5, 0.5, 0.38), Dot(0.5, 0.5)],
-        // 托：一道弧托着一颗球（擎 = 举起）。
-        Glyph::MarkLift => &[Arc(0.5, 0.44, 0.34, 0.0, PI), Circle(0.5, 0.36, 0.16), Line(&[(0.5, 0.78), (0.5, 0.9)]), Line(&[(0.3, 0.9), (0.7, 0.9)])],
-        // 手：掌心向上的一只手，托着。
-        Glyph::MarkHand => &[Arc(0.5, 0.52, 0.3, 0.1, PI - 0.1), Line(&[(0.2, 0.55), (0.2, 0.32)]), Line(&[(0.36, 0.5), (0.36, 0.2)]), Line(&[(0.52, 0.5), (0.52, 0.16)]), Line(&[(0.68, 0.5), (0.68, 0.24)]), Line(&[(0.8, 0.55), (0.8, 0.4)])],
-        // 双弧：人和 agent 面对面，两道弧对着，中间一点。
-        Glyph::MarkArcs => &[Arc(0.5, 0.5, 0.36, 0.65 * PI, 1.35 * PI), Arc(0.5, 0.5, 0.36, -0.35 * PI, 0.35 * PI), Dot(0.5, 0.5)],
+        // 带环的行星：实心的球，一圈斜的环。
+        Glyph::MarkSaturn => &[Disc(0.5, 0.5, 0.24), Ellipse(0.5, 0.5, 0.46, 0.13, -22.0)],
+        // 轨道：中间一颗星，一圈斜的轨道，轨道上一颗小的。
+        Glyph::MarkOrbit => &[Disc(0.5, 0.5, 0.11), Ellipse(0.5, 0.5, 0.44, 0.2, -30.0), Disc(0.5 + 0.44 * 0.866 * 0.62, 0.5 - 0.44 * 0.5 * 0.62 - 0.08, 0.06)],
+        // 新月和一颗星。
+        Glyph::MarkMoonStar => &[
+            Arc(0.42, 0.54, 0.34, 0.2422, 4.7546),
+            Arc(0.571, 0.427, 0.264, 0.8273, 4.1692),
+            Closed(&[(0.8, 0.1), (0.835, 0.23), (0.96, 0.26), (0.835, 0.29), (0.8, 0.42), (0.765, 0.29), (0.64, 0.26), (0.765, 0.23)]),
+        ],
+        // 彗星：一颗头，两道拖尾。
+        Glyph::MarkComet => &[Disc(0.3, 0.7, 0.15), Line(&[(0.44, 0.58), (0.9, 0.12)]), Line(&[(0.3, 0.5), (0.62, 0.18)]), Line(&[(0.5, 0.7), (0.82, 0.38)])],
+        // 黑洞：一圈厚的亮环（吸积盘），中间是黑的；外面一道细的光环。
+        // 吸积盘只画环外面的两段：中间被黑洞挡住。
+        Glyph::MarkHole => &[
+            Circle(0.5, 0.5, 0.24),
+            Circle(0.5, 0.5, 0.28),
+            Circle(0.5, 0.5, 0.32),
+            EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, -0.72, 0.72),
+            EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, 2.42, 3.86),
+        ],
+        // 四角星：细长的四个角。
+        Glyph::MarkSparkle => &[Closed(&[(0.5, 0.06), (0.58, 0.42), (0.94, 0.5), (0.58, 0.58), (0.5, 0.94), (0.42, 0.58), (0.06, 0.5), (0.42, 0.42)])],
         Glyph::Calendar => &[
             Rect(0.12, 0.18, 0.76, 0.7, 0.08),
             Line(&[(0.12, 0.38), (0.88, 0.38)]),
@@ -1382,6 +1406,32 @@ fn draw_glyph(cv: &mut Canvas, g: Glyph, a: Area, color: Color) {
                 }
             }
             Seg::Dot(x, y) => cv.fill_circle(px(*x), py(*y), lw * 0.95, color),
+            Seg::Disc(x, y, r) => cv.fill_circle(px(*x), py(*y), r * d, color),
+            Seg::Ellipse(cx, cy, rx, ry, deg) | Seg::EllipseArc(cx, cy, rx, ry, deg, _, _) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                let (a0, a1, closed) = match seg {
+                    Seg::EllipseArc(_, _, _, _, _, a0, a1) => (*a0, *a1, false),
+                    _ => (0.0, std::f32::consts::TAU, true),
+                };
+                let n = ((a1 - a0).abs() / std::f32::consts::TAU * 96.0).ceil().max(2.0) as usize;
+                let mut p = PathBuilder::new();
+                for i in 0..=n {
+                    let a = a0 + (a1 - a0) * i as f32 / n as f32;
+                    let (ex, ey) = (rx * a.cos(), ry * a.sin());
+                    let (x, y) = (px(*cx) + (ex * c - ey * s) * d, py(*cy) + (ex * s + ey * c) * d);
+                    if i == 0 {
+                        p.move_to(x, y);
+                    } else {
+                        p.line_to(x, y);
+                    }
+                }
+                if closed {
+                    p.close();
+                }
+                if let Some(p) = p.finish() {
+                    cv.stroke(&p, lw, color);
+                }
+            }
         }
     }
 }

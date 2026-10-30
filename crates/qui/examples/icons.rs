@@ -156,7 +156,7 @@ fn main() {
         .map(|f| format!("{dir}/{f}"))
         .collect();
     // 开机标记的候选：黑底白线，像开机画面那样大。
-    let marks = [(Glyph::MarkRing, "环"), (Glyph::MarkLift, "托"), (Glyph::MarkHand, "手"), (Glyph::MarkArcs, "双弧")];
+    let marks = [(Glyph::MarkSaturn, "行星"), (Glyph::MarkOrbit, "轨道"), (Glyph::MarkMoonStar, "月与星"), (Glyph::MarkComet, "彗星"), (Glyph::MarkSparkle, "星"), (Glyph::MarkHole, "黑洞")];
     let cells: Vec<El> = marks
         .iter()
         .map(|(g, name)| {
@@ -171,8 +171,32 @@ fn main() {
         })
         .collect();
     let logos = El::boxed(qui::Surface::Solid(Color::rgb(0, 0, 0)), 0.0, El::row(cells).gap(20.0).cross(Cross::Center).h(Len::Fill(1.0))).pad(Edges::all(60.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
+    // 黑洞：不用线条，用径向渐变——黑的中心、亮的吸积环、往外散开的光。三个版本：环的宽窄和光晕不一样。
+    let hole = |d: f32, stops: Vec<(f32, Color)>| El::empty_box(qui::Surface::None, 0.0).w(Len::Px(d)).h(Len::Px(d)).paint(Some(qui::Fill::Radial(0.5, 0.5, 0.5, stops)), None, None, 0.0);
+    let k = Color::rgb(0, 0, 0);
+    let w = |a: u8| Color(255, 255, 255, a);
+    let holes = [
+        ("窄环", vec![(0.0, k), (0.50, k), (0.56, w(255)), (0.64, w(255)), (0.72, w(90)), (1.0, w(0))]),
+        ("宽环", vec![(0.0, k), (0.44, k), (0.50, w(255)), (0.70, w(255)), (0.80, w(60)), (1.0, w(0))]),
+        ("带光晕", vec![(0.0, k), (0.46, k), (0.52, w(255)), (0.62, w(230)), (0.68, w(80)), (0.78, w(40)), (1.0, w(0))]),
+    ];
+    let cells: Vec<El> = holes
+        .into_iter()
+        .map(|(name, stops)| {
+            El::col(vec![
+                El::row(vec![El::fill(), hole(280.0, stops), El::fill()]),
+                El::Space(0.0, 30.0),
+                El::text("QING", TextStyle::new(40.0, hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+                El::Space(0.0, 20.0),
+                El::text(name, TextStyle::new(fs_body(), hi().with_alpha(150)).leading(1.0)).center(),
+            ])
+            .w(Len::Fill(1.0))
+        })
+        .collect();
+    let holes = El::boxed(qui::Surface::Solid(k), 0.0, El::row(cells).gap(20.0).cross(Cross::Center).h(Len::Fill(1.0))).pad(Edges::all(60.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
     let cases: Vec<(&str, u32, u32, El)> = vec![
         ("logos", 1280, 800, logos),
+        ("holes", 1280, 800, holes),
         ("sheet", 1280, 800, sheet()),
         ("settings", 1280, 800, settings_list(true)),
         ("model", 1280, 800, model_page(true)),

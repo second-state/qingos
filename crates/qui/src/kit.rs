@@ -476,7 +476,18 @@ pub fn mark(d: f32, color: Color) -> El {
     let k = Color::rgb(0, 0, 0);
     let c = |a: u8| color.with_alpha(a);
     let stops = vec![(0.0, k), (0.46, k), (0.52, c(255)), (0.62, c(230)), (0.68, c(80)), (0.78, c(40)), (1.0, c(0))];
-    El::empty_box(Surface::None, 0.0).w(Len::Px(d)).h(Len::Px(d)).paint(Some(crate::Fill::Radial(0.5, 0.5, 0.5, stops)), None, None, 0.0)
+    // 右下角一个被吸进去的人（dragon 定）：头已经在环里面，身子跨过环拉长出去。和环合起来像一个 Q。
+    // 人的框居中在环上（半径 0.31d，45°），框边 0.4d。
+    let f = d * 0.4;
+    let pad = d - f - (0.5 + 0.31 * 0.707 - 0.2) * d;
+    let figure = El::Icon { icon: crate::Icon::Glyph(crate::Glyph::MarkFigure), d: f, color };
+    El::boxed(Surface::None, 0.0, figure)
+        .w(Len::Px(d))
+        .h(Len::Px(d))
+        .main(Main::End)
+        .cross(Cross::End)
+        .pad(Edges::new(0.0, 0.0, pad, pad))
+        .paint(Some(crate::Fill::Radial(0.5, 0.5, 0.5, stops)), None, None, 0.0)
 }
 
 /// 顶上一条（照 iOS 的状态栏）：左边钟和日期，右边状态图标。`middle` 放中间（横屏时入口栏在这里，照 iPad）。

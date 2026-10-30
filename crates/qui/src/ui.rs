@@ -132,6 +132,8 @@ pub enum Glyph {
     MarkComet,
     MarkSparkle,
     MarkHole,
+    /// 标记右下角那个被吸进黑洞的人：头朝着黑洞，身子拉长，手往前伸。和环合起来像一个 Q。
+    MarkFigure,
     // 页上常用的。
     Calendar,
     Phone,
@@ -1188,6 +1190,8 @@ enum Seg {
     EllipseArc(f32, f32, f32, f32, f32, f32, f32),
     /// 实心的圆。
     Disc(f32, f32, f32),
+    /// 实心的多边形。
+    Poly(&'static [(f32, f32)]),
 }
 
 fn glyph_segs(g: Glyph) -> &'static [Seg] {
@@ -1326,6 +1330,8 @@ fn glyph_segs(g: Glyph) -> &'static [Seg] {
             EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, -0.72, 0.72),
             EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, 2.42, 3.86),
         ],
+        // 一个被吸进去的人，抽象的剪影：一个圆头、一段往外越来越细的身子。头在环里面，身子跨过环，尾巴在外面。整体是 Q 的那一撇。
+        Glyph::MarkFigure => &[Disc(0.203, 0.203, 0.1), Poly(&[(0.373, 0.231), (0.465, 0.281), (0.549, 0.451), (0.862, 0.845), (0.845, 0.862), (0.451, 0.549), (0.281, 0.465), (0.231, 0.373)])],
         // 四角星：细长的四个角。
         Glyph::MarkSparkle => &[Closed(&[(0.5, 0.06), (0.58, 0.42), (0.94, 0.5), (0.58, 0.58), (0.5, 0.94), (0.42, 0.58), (0.06, 0.5), (0.42, 0.42)])],
         Glyph::Calendar => &[
@@ -1407,6 +1413,22 @@ fn draw_glyph(cv: &mut Canvas, g: Glyph, a: Area, color: Color) {
             }
             Seg::Dot(x, y) => cv.fill_circle(px(*x), py(*y), lw * 0.95, color),
             Seg::Disc(x, y, r) => cv.fill_circle(px(*x), py(*y), r * d, color),
+            Seg::Poly(pts) => {
+                let mut p = PathBuilder::new();
+                for (i, (x, y)) in pts.iter().enumerate() {
+                    if i == 0 {
+                        p.move_to(px(*x), py(*y));
+                    } else {
+                        p.line_to(px(*x), py(*y));
+                    }
+                }
+                p.close();
+                if let Some(p) = p.finish() {
+                    cv.fill_path(&p, color);
+                    // 边上描一道细的，拐角圆一点。
+                    cv.stroke(&p, lw * 0.5, color);
+                }
+            }
             Seg::Ellipse(cx, cy, rx, ry, deg) | Seg::EllipseArc(cx, cy, rx, ry, deg, _, _) => {
                 let (s, c) = deg.to_radians().sin_cos();
                 let (a0, a1, closed) = match seg {

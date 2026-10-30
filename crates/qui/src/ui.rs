@@ -115,6 +115,34 @@ pub enum Glyph {
     Retry,
     /// 一道斜线：盖在别的图标上表示「没有」。
     Slash,
+    // 天气：云和「云」一样画法，下雨、下雪、打雷、有雾的云缩小挪上去，底下画雨点、雪花、闪电、雾线。
+    Sun,
+    Moon,
+    SunCloud,
+    Rain,
+    Snow,
+    Thunder,
+    Fog,
+    Wind,
+    // 开机画面的标记候选（dragon 2026-10-30 要一个像苹果开机那样的图标，宇宙主题）：
+    // 带环的行星、轨道、新月和星、彗星、四角星。
+    MarkSaturn,
+    MarkOrbit,
+    MarkMoonStar,
+    MarkComet,
+    MarkSparkle,
+    MarkHole,
+    /// 标记右下角那个被吸进黑洞的人：头朝着黑洞，身子拉长，手往前伸。和环合起来像一个 Q。
+    MarkFigure,
+    // 页上常用的。
+    Calendar,
+    Phone,
+    Message,
+    Heart,
+    Star,
+    Location,
+    Warning,
+    Info,
 }
 
 /// 照片框上的遮罩在哪。
@@ -126,14 +154,17 @@ pub enum PhotoShade {
     None,
 }
 
-/// 面：平的（纸色）、凸起、凹进去、砖红凸起、透明。
+/// 面：平的（纸色）、凸起、凹进去、强调色凸起、透明。
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum Surface {
     #[default]
     None,
     Flat,
     Raise,
+    /// 按下去、选中了。
     Sink,
+    /// 凹下去的格子，不能点：输入框、开关的槽、小标签、空着的占位。凸起的主题里和按下去一样。
+    Well,
     Accent,
     /// 只填一个颜色，不带阴影。
     Solid(Color),
@@ -195,6 +226,8 @@ pub struct BoxEl {
     pub border: Option<(Color, f32)>,
     pub drop: Option<Drop>,
     pub frost: f32,
+    /// 玻璃（照 iOS）：毛玻璃之上加一圈亮边和上半截的高光。
+    pub glass: bool,
 }
 
 /// 字怎么横着放。
@@ -336,6 +369,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     /// 一层叠一层：`under` 铺满，`over` 叠在上面贴底。浮层（捎话、提醒）盖在版面上用。
@@ -358,6 +392,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -379,6 +414,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
@@ -401,6 +437,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
 
@@ -491,6 +528,23 @@ impl El {
             b.border = border;
             b.drop = drop;
             b.frost = frost;
+        }
+        self
+    }
+    /// 玻璃：框底下的先虚掉（没写毛玻璃就虚 20），填底之后加亮边和高光。
+    pub fn glass(mut self) -> El {
+        if let El::Box(b) = &mut self {
+            b.glass = true;
+            if b.frost <= 0.0 {
+                b.frost = 20.0;
+            }
+        }
+        self
+    }
+    /// 玻璃的样子但不虚化：只有亮边和高光。底下已经整屏虚过的（浮层）用它，省一次虚化（板子上约 300 ms）。
+    pub fn sheen(mut self) -> El {
+        if let El::Box(b) = &mut self {
+            b.glass = true;
         }
         self
     }
@@ -873,6 +927,76 @@ impl<'a> Frame<'a> {
         sizes
     }
 
+    /// 底怎么画看主题（ADR 0017）：卡平、凸起或毛玻璃；能点的凸起、实心或描边。按下去都有变化。
+    fn surface(&mut self, surface: Surface, area: Area, radius: f32, pressed: bool, s: f32) {
+        // 阴影跟着东西的大小走：小按钮的影子不能比按钮还大。短边 80（设计稿单位）以上是满的。
+        let size_k = (area.w.min(area.h) / (80.0 * s)).clamp(0.45, 1.0);
+        let k = theme::shadow() * s * size_k;
+        let (ro, rs, so, ss) = (9.0 * k, 9.0 * k, 6.0 * k, 6.0 * k);
+        let (lo, hi) = (theme::lo(), theme::hi());
+        let dim = Color(0, 0, 0, 28);
+        // 能点的那几种：底色、按下了没有。
+        let press = |me: &mut Self, fill: Color, down: bool, accent: bool| match theme::press() {
+            theme::Press::Raise if accent && down => {
+                me.cv.fill_rrect(area, radius, fill);
+                // 按下去的内影：强调色压暗一半。
+                let dark = Color(fill.0 / 2, fill.1 / 2, fill.2 / 2, 255);
+                me.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, dark);
+            }
+            theme::Press::Raise if down => me.cv.sink(area, radius, so, ss, fill, lo, hi),
+            theme::Press::Raise => me.cv.raise(area, radius, ro, rs, fill, lo, hi),
+            theme::Press::Solid => {
+                let fill = if fill == theme::paper() { lo } else { fill };
+                if !down && k > 0.0 {
+                    me.cv.shadow(area, radius, 0.0, 4.0 * k, 8.0 * k, false, lo);
+                }
+                me.cv.fill_rrect(area, radius, fill);
+                if down {
+                    me.cv.fill_rrect(area, radius, dim);
+                }
+            }
+            theme::Press::Outline => {
+                let plain = fill == theme::paper();
+                me.cv.fill_rrect(area, radius, if plain && down { lo } else { fill });
+                if !plain && down {
+                    me.cv.fill_rrect(area, radius, dim);
+                }
+                if plain {
+                    let w = 2.0 * s;
+                    if let Some(p) = crate::canvas::rrect_path(area.inset(w / 2.0, w / 2.0, w / 2.0, w / 2.0), radius) {
+                        me.cv.stroke(&p, w, theme::ink3());
+                    }
+                }
+            }
+        };
+        match surface {
+            Surface::None => {}
+            Surface::Solid(c) => self.cv.fill_rrect(area, radius, c),
+            Surface::Flat => match theme::card_look() {
+                theme::CardLook::Flat => self.cv.fill_rrect(area, radius, theme::card()),
+                theme::CardLook::Raise => self.cv.raise(area, radius, ro, rs, theme::card(), lo, hi),
+                theme::CardLook::Frost => {
+                    self.cv.frost(area, radius, 16.0 * s);
+                    self.cv.fill_rrect(area, radius, theme::card().with_alpha(0xB0));
+                }
+            },
+            Surface::Tint(c) => press(self, c, pressed, false),
+            Surface::Raise => press(self, theme::paper(), pressed, false),
+            Surface::Sink => press(self, theme::paper(), true, false),
+            Surface::Well => match theme::press() {
+                theme::Press::Raise => self.cv.sink(area, radius, so, ss, theme::paper(), lo, hi),
+                theme::Press::Solid => self.cv.fill_rrect(area, radius, theme::line()),
+                theme::Press::Outline => {
+                    let w = 1.5 * s;
+                    if let Some(p) = crate::canvas::rrect_path(area.inset(w / 2.0, w / 2.0, w / 2.0, w / 2.0), radius) {
+                        self.cv.stroke(&p, w, theme::line());
+                    }
+                }
+            },
+            Surface::Accent => press(self, theme::accent(), pressed, true),
+        }
+    }
+
     fn paint(&mut self, el: &El, area: Area) {
         let s = self.s;
         match el {
@@ -881,25 +1005,20 @@ impl<'a> Frame<'a> {
                 self.cv.fill_rect(Area::new(area.x, area.y, area.w, 1.0), theme::line());
             }
             El::Dot { color, d } => {
-                let r = d * s / 2.0;
-                let (cx, cy) = (area.x + r, area.y + area.h / 2.0);
-                // 一个小凹槽，里面一颗有光的点。
-                self.cv.sink(
-                    Area::new(cx - r - 3.0 * s, cy - r - 3.0 * s, 2.0 * r + 6.0 * s, 2.0 * r + 6.0 * s),
-                    r + 3.0 * s,
-                    2.0 * s,
-                    2.0 * s,
-                    theme::paper(),
-                    theme::lo(),
-                    theme::hi(),
-                );
+                // 一颗平的点：只是个记号，不能点，不画凹凸。
+                let r = d * s / 2.0 * 0.8;
+                let (cx, cy) = (area.x + d * s / 2.0, area.y + area.h / 2.0);
                 self.cv.fill_circle(cx, cy, r, *color);
-                self.cv.fill_circle(cx - r * 0.3, cy - r * 0.3, r * 0.35, theme::hi().with_alpha(110));
             }
             El::Progress { value, .. } => {
                 let h = 22.0 * s;
                 let track = Area::new(area.x, area.y + (area.h - h) / 2.0, area.w, h);
-                self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::paper(), theme::lo(), theme::hi());
+                // 槽：凸起的主题里凹进去；平的主题里是一条灰的。
+                if theme::press() == theme::Press::Raise {
+                    self.cv.sink(track, h / 2.0, 4.0 * s, 4.0 * s, theme::paper(), theme::lo(), theme::hi());
+                } else {
+                    self.cv.fill_rrect(track, h / 2.0, theme::lo());
+                }
                 let inner = track.inset(4.0 * s, 4.0 * s, 4.0 * s, 4.0 * s);
                 let w = (inner.w * value.clamp(0.0, 1.0)).max(inner.h);
                 self.cv.fill_rrect(Area::new(inner.x, inner.y, w, inner.h), inner.h / 2.0, theme::accent());
@@ -966,49 +1085,15 @@ impl<'a> Frame<'a> {
                         self.cv.fill_rrect(area, radius, Color(0, 0, 0, 28));
                     }
                 }
+                if b.glass {
+                    self.cv.sheen(area, radius, s);
+                }
                 if let Some((c, w)) = b.border {
                     if let Some(p) = crate::canvas::rrect_path(area.inset(w * s / 2.0, w * s / 2.0, w * s / 2.0, w * s / 2.0), radius) {
                         self.cv.stroke(&p, w * s, c);
                     }
                 }
-                match (b.surface, pressed) {
-                    (Surface::None, _) => {}
-                    (Surface::Flat, _) => self.cv.fill_rrect(area, radius, theme::card()),
-                    (Surface::Solid(c), _) => self.cv.fill_rrect(area, radius, c),
-                    (Surface::Tint(c), false) => self.cv.raise(area, radius, theme::RAISE_OFFSET * s, theme::RAISE_SIGMA * s, c, theme::lo(), theme::hi()),
-                    (Surface::Tint(c), true) => self.cv.sink(area, radius, theme::SINK_OFFSET * s, theme::SINK_SIGMA * s, c, theme::lo(), theme::hi()),
-                    (Surface::Raise, false) => self.cv.raise(
-                        area,
-                        radius,
-                        theme::RAISE_OFFSET * s,
-                        theme::RAISE_SIGMA * s,
-                        theme::paper(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Raise, true) | (Surface::Sink, _) => self.cv.sink(
-                        area,
-                        radius,
-                        theme::SINK_OFFSET * s,
-                        theme::SINK_SIGMA * s,
-                        theme::paper(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Accent, false) => self.cv.raise(
-                        area,
-                        radius,
-                        theme::RAISE_OFFSET * s,
-                        theme::RAISE_SIGMA * s,
-                        theme::accent(),
-                        theme::lo(),
-                        theme::hi(),
-                    ),
-                    (Surface::Accent, true) => {
-                        self.cv.fill_rrect(area, radius, theme::accent());
-                        self.cv.shadow(area, radius, 4.0 * s, 4.0 * s, 4.0 * s, true, Color::rgb(0x5A, 0x24, 0x14));
-                    }
-                }
+                self.surface(b.surface, area, radius, pressed, s);
                 if let Some(id) = b.id {
                     self.hits.push(Hit { id, area });
                 }
@@ -1106,6 +1191,14 @@ enum Seg {
     Circle(f32, f32, f32),
     Rect(f32, f32, f32, f32, f32),
     Dot(f32, f32),
+    /// 椭圆：圆心、两个半径、转多少度。
+    Ellipse(f32, f32, f32, f32, f32),
+    /// 椭圆的一段：圆心、两个半径、转多少度、从哪个角到哪个角（弧度，转之前的）。
+    EllipseArc(f32, f32, f32, f32, f32, f32, f32),
+    /// 实心的圆。
+    Disc(f32, f32, f32),
+    /// 实心的多边形。
+    Poly(&'static [(f32, f32)]),
 }
 
 fn glyph_segs(g: Glyph) -> &'static [Seg] {
@@ -1155,6 +1248,127 @@ fn glyph_segs(g: Glyph) -> &'static [Seg] {
         Glyph::Mic => &[Rect(0.36, 0.08, 0.28, 0.5, 0.14), Arc(0.5, 0.42, 0.26, 0.0, PI), Line(&[(0.5, 0.68), (0.5, 0.86)]), Line(&[(0.34, 0.88), (0.66, 0.88)])],
         Glyph::Retry => &[Arc(0.5, 0.52, 0.32, -PI * 0.3, PI * 1.45), Line(&[(0.5, 0.1), (0.7, 0.26), (0.46, 0.36)])],
         Glyph::Slash => &[Line(&[(0.16, 0.14), (0.84, 0.86)])],
+        Glyph::Sun => &[
+            Circle(0.5, 0.5, 0.18),
+            Line(&[(0.5, 0.08), (0.5, 0.2)]),
+            Line(&[(0.5, 0.8), (0.5, 0.92)]),
+            Line(&[(0.08, 0.5), (0.2, 0.5)]),
+            Line(&[(0.8, 0.5), (0.92, 0.5)]),
+            Line(&[(0.203, 0.203), (0.288, 0.288)]),
+            Line(&[(0.797, 0.797), (0.712, 0.712)]),
+            Line(&[(0.797, 0.203), (0.712, 0.288)]),
+            Line(&[(0.203, 0.797), (0.288, 0.712)]),
+        ],
+        // 月牙：大圆的外沿和小圆的内沿，角度是两圆的交点。
+        Glyph::Moon => &[Arc(0.5, 0.5, 0.36, 0.2422, 4.7546), Arc(0.66, 0.38, 0.28, 0.8273, 4.1692)],
+        Glyph::SunCloud => &[
+            Circle(0.36, 0.36, 0.13),
+            Line(&[(0.36, 0.15), (0.36, 0.07)]),
+            Line(&[(0.15, 0.36), (0.07, 0.36)]),
+            Line(&[(0.212, 0.212), (0.155, 0.155)]),
+            Line(&[(0.508, 0.212), (0.565, 0.155)]),
+            Line(&[(0.212, 0.508), (0.155, 0.565)]),
+            Line(&[(0.45, 0.82), (0.795, 0.82)]),
+            Arc(0.45, 0.7, 0.12, 0.5 * PI, 1.461 * PI),
+            Arc(0.63, 0.595, 0.195, 1.023 * PI, 2.031 * PI),
+            Arc(0.795, 0.715, 0.105, 1.589 * PI, 2.5 * PI),
+        ],
+        Glyph::Rain => &[
+            Line(&[(0.34, 0.616), (0.708, 0.616)]),
+            Arc(0.34, 0.488, 0.128, 0.5 * PI, 1.461 * PI),
+            Arc(0.532, 0.376, 0.208, 1.023 * PI, 2.031 * PI),
+            Arc(0.708, 0.504, 0.112, 1.589 * PI, 2.5 * PI),
+            Line(&[(0.38, 0.74), (0.33, 0.88)]),
+            Line(&[(0.53, 0.74), (0.48, 0.88)]),
+            Line(&[(0.68, 0.74), (0.63, 0.88)]),
+        ],
+        Glyph::Snow => &[
+            Line(&[(0.34, 0.616), (0.708, 0.616)]),
+            Arc(0.34, 0.488, 0.128, 0.5 * PI, 1.461 * PI),
+            Arc(0.532, 0.376, 0.208, 1.023 * PI, 2.031 * PI),
+            Arc(0.708, 0.504, 0.112, 1.589 * PI, 2.5 * PI),
+            Line(&[(0.38, 0.72), (0.38, 0.88)]),
+            Line(&[(0.31, 0.76), (0.45, 0.84)]),
+            Line(&[(0.31, 0.84), (0.45, 0.76)]),
+            Line(&[(0.64, 0.72), (0.64, 0.88)]),
+            Line(&[(0.57, 0.76), (0.71, 0.84)]),
+            Line(&[(0.57, 0.84), (0.71, 0.76)]),
+        ],
+        Glyph::Thunder => &[
+            Line(&[(0.34, 0.616), (0.708, 0.616)]),
+            Arc(0.34, 0.488, 0.128, 0.5 * PI, 1.461 * PI),
+            Arc(0.532, 0.376, 0.208, 1.023 * PI, 2.031 * PI),
+            Arc(0.708, 0.504, 0.112, 1.589 * PI, 2.5 * PI),
+            Line(&[(0.56, 0.68), (0.44, 0.8), (0.58, 0.8), (0.46, 0.94)]),
+        ],
+        Glyph::Fog => &[
+            Line(&[(0.34, 0.616), (0.708, 0.616)]),
+            Arc(0.34, 0.488, 0.128, 0.5 * PI, 1.461 * PI),
+            Arc(0.532, 0.376, 0.208, 1.023 * PI, 2.031 * PI),
+            Arc(0.708, 0.504, 0.112, 1.589 * PI, 2.5 * PI),
+            Line(&[(0.16, 0.76), (0.84, 0.76)]),
+            Line(&[(0.28, 0.9), (0.72, 0.9)]),
+        ],
+        Glyph::Wind => &[
+            Line(&[(0.1, 0.4), (0.62, 0.4)]),
+            Arc(0.62, 0.3, 0.1, -0.9 * PI, 0.5 * PI),
+            Line(&[(0.1, 0.58), (0.78, 0.58)]),
+            Arc(0.78, 0.68, 0.1, -0.5 * PI, 0.9 * PI),
+            Line(&[(0.1, 0.76), (0.46, 0.76)]),
+        ],
+        // 带环的行星：实心的球，一圈斜的环。
+        Glyph::MarkSaturn => &[Disc(0.5, 0.5, 0.24), Ellipse(0.5, 0.5, 0.46, 0.13, -22.0)],
+        // 轨道：中间一颗星，一圈斜的轨道，轨道上一颗小的。
+        Glyph::MarkOrbit => &[Disc(0.5, 0.5, 0.11), Ellipse(0.5, 0.5, 0.44, 0.2, -30.0), Disc(0.5 + 0.44 * 0.866 * 0.62, 0.5 - 0.44 * 0.5 * 0.62 - 0.08, 0.06)],
+        // 新月和一颗星。
+        Glyph::MarkMoonStar => &[
+            Arc(0.42, 0.54, 0.34, 0.2422, 4.7546),
+            Arc(0.571, 0.427, 0.264, 0.8273, 4.1692),
+            Closed(&[(0.8, 0.1), (0.835, 0.23), (0.96, 0.26), (0.835, 0.29), (0.8, 0.42), (0.765, 0.29), (0.64, 0.26), (0.765, 0.23)]),
+        ],
+        // 彗星：一颗头，两道拖尾。
+        Glyph::MarkComet => &[Disc(0.3, 0.7, 0.15), Line(&[(0.44, 0.58), (0.9, 0.12)]), Line(&[(0.3, 0.5), (0.62, 0.18)]), Line(&[(0.5, 0.7), (0.82, 0.38)])],
+        // 黑洞：一圈厚的亮环（吸积盘），中间是黑的；外面一道细的光环。
+        // 吸积盘只画环外面的两段：中间被黑洞挡住。
+        Glyph::MarkHole => &[
+            Circle(0.5, 0.5, 0.24),
+            Circle(0.5, 0.5, 0.28),
+            Circle(0.5, 0.5, 0.32),
+            EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, -0.72, 0.72),
+            EllipseArc(0.5, 0.5, 0.49, 0.12, -18.0, 2.42, 3.86),
+        ],
+        // 一个被吸进去的人，抽象的剪影：一个圆头、一段往外越来越细的身子。头在环里面，身子跨过环，尾巴在外面。整体是 Q 的那一撇。
+        Glyph::MarkFigure => &[Disc(0.203, 0.203, 0.1), Poly(&[(0.373, 0.231), (0.465, 0.281), (0.549, 0.451), (0.862, 0.845), (0.845, 0.862), (0.451, 0.549), (0.281, 0.465), (0.231, 0.373)])],
+        // 四角星：细长的四个角。
+        Glyph::MarkSparkle => &[Closed(&[(0.5, 0.06), (0.58, 0.42), (0.94, 0.5), (0.58, 0.58), (0.5, 0.94), (0.42, 0.58), (0.06, 0.5), (0.42, 0.42)])],
+        Glyph::Calendar => &[
+            Rect(0.12, 0.18, 0.76, 0.7, 0.08),
+            Line(&[(0.12, 0.38), (0.88, 0.38)]),
+            Line(&[(0.32, 0.1), (0.32, 0.26)]),
+            Line(&[(0.68, 0.1), (0.68, 0.26)]),
+            Dot(0.3, 0.63),
+            Dot(0.5, 0.63),
+            Dot(0.7, 0.63),
+        ],
+        Glyph::Phone => &[Rect(0.3, 0.08, 0.4, 0.84, 0.08), Line(&[(0.44, 0.78), (0.56, 0.78)])],
+        Glyph::Message => &[Closed(&[(0.14, 0.18), (0.86, 0.18), (0.86, 0.66), (0.46, 0.66), (0.28, 0.84), (0.3, 0.66), (0.14, 0.66)])],
+        Glyph::Heart => &[Arc(0.34, 0.38, 0.17, 0.8 * PI, 2.0 * PI), Arc(0.66, 0.38, 0.17, PI, 2.2 * PI), Line(&[(0.2025, 0.48), (0.5, 0.84), (0.7975, 0.48)])],
+        Glyph::Star => &[Closed(&[
+            (0.5, 0.13),
+            (0.5999, 0.3925),
+            (0.8804, 0.4064),
+            (0.6617, 0.5825),
+            (0.7351, 0.8536),
+            (0.5, 0.7),
+            (0.2649, 0.8536),
+            (0.3383, 0.5825),
+            (0.1196, 0.4064),
+            (0.4001, 0.3925),
+        ])],
+        // 定位针：上面一段圆，两条切线收到底下的尖。
+        Glyph::Location => &[Arc(0.5, 0.4, 0.26, 2.595, 6.829), Line(&[(0.2778, 0.5351), (0.5, 0.9), (0.7222, 0.5351)]), Circle(0.5, 0.4, 0.09)],
+        Glyph::Warning => &[Closed(&[(0.5, 0.12), (0.9, 0.84), (0.1, 0.84)]), Line(&[(0.5, 0.38), (0.5, 0.56)]), Dot(0.5, 0.72)],
+        Glyph::Info => &[Circle(0.5, 0.5, 0.38), Dot(0.5, 0.3), Line(&[(0.5, 0.48), (0.5, 0.7)])],
         Glyph::Pill => &[
             Arc(0.34, 0.66, 0.17, PI * 0.25, PI * 1.25),
             Arc(0.66, 0.34, 0.17, PI * 1.25, PI * 2.25),
@@ -1205,6 +1419,48 @@ fn draw_glyph(cv: &mut Canvas, g: Glyph, a: Area, color: Color) {
                 }
             }
             Seg::Dot(x, y) => cv.fill_circle(px(*x), py(*y), lw * 0.95, color),
+            Seg::Disc(x, y, r) => cv.fill_circle(px(*x), py(*y), r * d, color),
+            Seg::Poly(pts) => {
+                let mut p = PathBuilder::new();
+                for (i, (x, y)) in pts.iter().enumerate() {
+                    if i == 0 {
+                        p.move_to(px(*x), py(*y));
+                    } else {
+                        p.line_to(px(*x), py(*y));
+                    }
+                }
+                p.close();
+                if let Some(p) = p.finish() {
+                    cv.fill_path(&p, color);
+                    // 边上描一道细的，拐角圆一点。
+                    cv.stroke(&p, lw * 0.5, color);
+                }
+            }
+            Seg::Ellipse(cx, cy, rx, ry, deg) | Seg::EllipseArc(cx, cy, rx, ry, deg, _, _) => {
+                let (s, c) = deg.to_radians().sin_cos();
+                let (a0, a1, closed) = match seg {
+                    Seg::EllipseArc(_, _, _, _, _, a0, a1) => (*a0, *a1, false),
+                    _ => (0.0, std::f32::consts::TAU, true),
+                };
+                let n = ((a1 - a0).abs() / std::f32::consts::TAU * 96.0).ceil().max(2.0) as usize;
+                let mut p = PathBuilder::new();
+                for i in 0..=n {
+                    let a = a0 + (a1 - a0) * i as f32 / n as f32;
+                    let (ex, ey) = (rx * a.cos(), ry * a.sin());
+                    let (x, y) = (px(*cx) + (ex * c - ey * s) * d, py(*cy) + (ex * s + ey * c) * d);
+                    if i == 0 {
+                        p.move_to(x, y);
+                    } else {
+                        p.line_to(x, y);
+                    }
+                }
+                if closed {
+                    p.close();
+                }
+                if let Some(p) = p.finish() {
+                    cv.stroke(&p, lw, color);
+                }
+            }
         }
     }
 }
@@ -1225,39 +1481,51 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             cv.stroke(&p, lw, color);
         }
     };
+    // 照 iOS 的状态栏：实心的形状，粗的弧，小尺寸也清楚；不是细线。
     match icon {
         Icon::Wifi { on } => {
-            let (ox, oy) = (cx, a.y + h * 0.92);
-            for (i, r) in [0.30, 0.56, 0.82].iter().enumerate() {
-                let r = r * h;
-                let spread = 0.62;
-                if let Some(p) = Canvas::arc_path(ox, oy, r, -std::f32::consts::FRAC_PI_2 - spread, -std::f32::consts::FRAC_PI_2 + spread) {
-                    cv.stroke(&p, lw, color);
+            // 扇形：底下一块实心的扇，上面两道粗弧，都从同一个圆心出去。
+            let (ox, oy) = (cx, a.y + h * 0.9);
+            let spread = 0.72;
+            let (a0, a1) = (-std::f32::consts::FRAC_PI_2 - spread, -std::f32::consts::FRAC_PI_2 + spread);
+            let band = h * 0.17;
+            for r in [0.47, 0.76] {
+                if let Some(p) = Canvas::arc_path(ox, oy, r * h, a0 + 0.06, a1 - 0.06) {
+                    cv.stroke(&p, band, color);
                 }
-                let _ = i;
             }
-            cv.fill_circle(ox, oy - h * 0.06, lw * 0.9, color);
+            let mut p = PathBuilder::new();
+            p.move_to(ox, oy);
+            let r = h * 0.27;
+            p.line_to(ox + r * a0.cos(), oy + r * a0.sin());
+            p.quad_to(ox, oy - r * 1.32, ox + r * a1.cos(), oy + r * a1.sin());
+            p.close();
+            if let Some(p) = p.finish() {
+                cv.fill_path(&p, color);
+                cv.stroke(&p, band * 0.35, color);
+            }
             if !on {
                 slash(cv);
             }
         }
         Icon::Sound { on } => {
-            // 喇叭：一个小矩形加一个梯形，再两道弧。
+            // 喇叭：实心的一块，再两道粗弧。
             let mut p = PathBuilder::new();
-            let x0 = a.x + w * 0.12;
-            p.move_to(x0, cy - h * 0.18);
-            p.line_to(x0 + w * 0.18, cy - h * 0.18);
-            p.line_to(x0 + w * 0.40, cy - h * 0.42);
-            p.line_to(x0 + w * 0.40, cy + h * 0.42);
-            p.line_to(x0 + w * 0.18, cy + h * 0.18);
-            p.line_to(x0, cy + h * 0.18);
+            let x0 = a.x + w * 0.1;
+            p.move_to(x0, cy - h * 0.17);
+            p.line_to(x0 + w * 0.17, cy - h * 0.17);
+            p.line_to(x0 + w * 0.38, cy - h * 0.4);
+            p.line_to(x0 + w * 0.38, cy + h * 0.4);
+            p.line_to(x0 + w * 0.17, cy + h * 0.17);
+            p.line_to(x0, cy + h * 0.17);
             p.close();
             if let Some(p) = p.finish() {
-                cv.stroke(&p, lw, color);
+                cv.fill_path(&p, color);
+                cv.stroke(&p, lw * 0.6, color);
             }
-            for r in [0.28, 0.48] {
-                if let Some(p) = Canvas::arc_path(x0 + w * 0.42, cy, r * h, -0.9, 0.9) {
-                    cv.stroke(&p, lw, color);
+            for r in [0.27, 0.47] {
+                if let Some(p) = Canvas::arc_path(x0 + w * 0.42, cy, r * h, -0.85, 0.85) {
+                    cv.stroke(&p, lw * 1.25, color);
                 }
             }
             if !on {
@@ -1265,9 +1533,12 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             }
         }
         Icon::Model { on } => {
-            // 云：和线条图标里的同一朵，放大一点占满格子。
-            let d = h * 1.15;
-            draw_glyph(cv, Glyph::Cloud, Area::new(cx - d / 2.0, cy - d / 2.0, d, d), color);
+            // 云：实心，三个圆和一条底拼起来。
+            let (bx, by) = (cx, cy + h * 0.08);
+            cv.fill_circle(bx - h * 0.3, by + h * 0.04, h * 0.2, color);
+            cv.fill_circle(bx + h * 0.02, by - h * 0.1, h * 0.3, color);
+            cv.fill_circle(bx + h * 0.33, by + h * 0.06, h * 0.18, color);
+            cv.fill_rrect(Area::new(bx - h * 0.3, by + h * 0.02, h * 0.63, h * 0.22), h * 0.11, color);
             if !on {
                 slash(cv);
             }

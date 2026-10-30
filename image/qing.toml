@@ -48,15 +48,23 @@ device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
 # rotate = 90                        # 屏转几度用（0 / 90 / 180 / 270）：竖的面板横着用写 90 或 270，画面和触摸都在用户态转
-[screen.theme]                       # 主题：一套颜色，"#rrggbb"，只写要换的。镜像在这里换，app 不能换。这组是家庭时光屏设计给的；去掉这段就是默认的灰纸色
+[screen.theme]                       # 主题（docs/adr/0017）：只写要换的，名字见 crates/qcore/src/config.rs 的 ThemeCfg。镜像在这里换，app 不能换。
+# 这组照家庭时光屏的设计图填；去掉这段就是默认的灰纸色、凹凸按钮。
 paper = "#F4F1E9"
 card = "#FFFDF8"
 ink = "#151914"
 ink2 = "#62695F"
 ink3 = "#9A9E93"
+lo = "#EADBC8"                       # 实心按钮的底：设计图里「联系家人」那种浅褐
 accent = "#AD4D34"
 green = "#386748"
 line = "#E3DED3"
+radius = 18                          # 设计图的卡和按钮都是 18
+radius_small = 14
+radius_button = 14
+press = "solid"                      # 设计图的按钮是实心带软影，没有凹凸
+card_look = "flat"
+font_number = "display"              # 设计图的钟和数字用 Inter Display
 # [screen.layout]                    # 版面（docs/adr/0008）：镜像自己写版式。设置里存的优先；没写时用第一个带 [layout] 的 app 的建议
 # slots = ["family:photo", "sys:clock", "family:today", "family:lunar", "sys:date"]
 # template = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }] }   # 设计稿的「时间优先」

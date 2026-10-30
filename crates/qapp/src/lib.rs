@@ -35,7 +35,7 @@ pub mod prelude {
     pub use crate::spoken;
     pub use crate::{App, Capability, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
-    pub use qtypes::page::{Gap, Node, Page, Size, Tone};
+    pub use qtypes::page::{Gap, Icon, Node, Page, Size, Tone};
     pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Place, Risk, SettingSpec, ToolSpec};
     pub use serde_json::{json, Value};
 }

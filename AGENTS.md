@@ -67,7 +67,7 @@ mac 任务的完整日志推到 `ci-logs` 分支。
 `cargo test -p qnet -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
 启动时换成 POSIX 格式设 `TZ`，`chrono::Local` 就认了。开发机不写，用系统的。
 
-10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸风格的手机截图，照着来。
+10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸样子的手机截图，照着来。
 `crates/qui` 是画屏的库，纯 Rust（tiny-skia 画，cosmic-text 排字），纸色底、凹凸按钮、真高斯模糊的软阴影、一个砖红色。
 规则：能点的凸起，按下凹进去，不能点的平。`qscreen` 用它画，三个入口：家、卡流、设置（一列入口进七页：系统、模型、agent、权限、账本、记住的事、app）。
 效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
@@ -218,7 +218,7 @@ family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别
 素材 apps/family/assets/cut.py 从设计图切；`QING_SHOTS=目录 cargo test -p qscreen family_design` 出图，
 `python3 -I apps/family/compare.py 目录 clock-hub` 逐元素比（数在 docs/research/family-pixel-2026-10-21.md）。
 控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
-同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四屏
+同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四个画面
 （`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
 10-23 dragon 定：**服务端和 iOS 子女端搬出擎的仓库**，在平级的 `../family-moments`（自己一个 git 仓库）；擎的仓库只留屏那一头（`apps/family`）。
 `apps/family/` 的 demo、play、tour、real-day 用 `with-server.sh` 去那边起服务端（`FAMILY_MOMENTS` 可改路径）。
@@ -237,6 +237,16 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 10-24 开始做语音（docs/research/voice-2026-10-24.md）：结构是分段的，识别和合成在两头，中间是文字。`speak` 角色加回模型服务（ADR 0004 补记），
 系统要说的话运行时切句、一句一句合成、一句一句放（音频进程的 `play`），按 A 或 C 丢掉没放的；`speak` 要绑了才用。有私事的句子不发去合成。
 下一步：说话进来的回合答得短（agent 包）、QEMU 接 Mac 的麦克风（`-audiodev coreaudio`）、真 key、上板。
+10-29 到 10-30 做了**主题**（ADR 0017）：控件 / 主题 / 形态三层；主题是一张名字表（颜色 15 个、三种圆角、阴影、按钮和卡的画法、三种字体、九个字号），
+`[screen.theme]` 按名字换，读完查底线（对比度 4.5、最小字号）。10-30 dragon 定**默认主题照 iOS 对齐**（系统色、平的胶囊按钮、白卡分组列表、
+彩色图标块、绿开关；拉丁字母和数字用 Inter，汉字思源黑体；SF Pro、苹方、SF Symbols 条款不让用）。自己的规矩和 Apple 冲突时照 Apple。
+最初的纸色凹凸那套留成 `Theme::RAISED`。页多了图标（`qtypes::page::Icon`，28 个名字，系统画）、小标签、进度条、开关、横线五种控件。
+玻璃（`El::glass` / `sheen`：虚化、半透明底、亮边、高光）只用在盖着照片的地方：照片优先的按钮、要人的浮层。入口栏是浮着的玻璃胶囊
+（竖屏贴屏底，横屏在顶上那条中间）；顶上一条钟和状态；子页圆返回钮、标题居中；卡头是彩色小方块加 app 中文名加时间。
+开机、关机黑底，标记是黑洞加一个被吸进去的人（像 Q），`kit::mark`。天气页照 iOS 天气。
+板子换成默认主题（qing.toml 的 `[screen.theme]` 注释着，时光屏那组留在下面）。画屏超过 100 毫秒记 `[screen] 一帧`：
+板子上版面 260–360 ms，设置 100–210 ms，要人的浮层 580–750 ms（整屏虚化约 300 ms 是大头；dragon 说先不再提速）。
+远程点屏 `/api/touch` 能用，设置页待一会儿自己回家，一串操作要连着发。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
 
 ## 待办顺序（2026-10-07 排的）
@@ -268,7 +278,7 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 
 crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
-qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸风格）· qnet · qbridge（串口 MCU）·
+qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸的样子）· qnet · qbridge（串口 MCU）·
 apps/（agenda、list、family 三个真 app；qcaps 七个样板共用一个模块）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills

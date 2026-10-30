@@ -61,6 +61,24 @@ pub enum Form {
 }
 
 impl Form {
+    /// 画出来最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
+    pub fn min_text(self) -> f32 {
+        match self {
+            Form::Desk => 14.0,
+            Form::Watch | Form::Band => 12.0,
+        }
+    }
+
+    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归形态）。
+    /// 手表、手环还没有真机，先和桌面一样；做手表时照真屏定。
+    pub fn text_scale(self) -> f32 {
+        match self {
+            Form::Desk | Form::Watch | Form::Band => 1.0,
+        }
+    }
+}
+
+impl Form {
     pub fn parse(s: &str) -> Form {
         match s.trim() {
             "watch" | "手表" => Form::Watch,
@@ -528,13 +546,18 @@ impl Face {
     /// 打开屏，开始跟着总线画。
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
-        // 主题：开屏前换好。名字或颜色不对的只打一行，不换。
+        // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
+        // 字的基准大小归形态，主题只给用途之间的比例。
+        qui::theme::set_text_scale(opts.form.text_scale());
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;
             for (k, v) in &opts.theme {
-                if !t.set_hex(k, v) {
+                if !t.put(k, v) {
                     eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
                 }
+            }
+            for why in t.check(opts.form.min_text() / opts.form.text_scale()) {
+                eprintln!("[screen] 主题：{why}");
             }
             qui::theme::set(t);
         }
@@ -763,9 +786,15 @@ impl Face {
                                 None => true,
                             };
                         if changed {
+                            let t0 = Instant::now();
                             let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
+                            // 一帧画了多久：超过 100 毫秒才记（板子上看玻璃、虚化贵不贵）。
+                            let ms = t0.elapsed().as_millis();
+                            if ms > 100 {
+                                eprintln!("[screen] 一帧 {ms} ms（{}）", view::frame_name(&v));
+                            }
                             {
                                 let mut h = hits.lock().unwrap();
                                 h.hits = hs;
@@ -838,6 +867,7 @@ impl Face {
                             v.tab = Tab::Stream;
                         }
                         Event::Card(c) => {
+                            v.note_title(&c.from);
                             if c.is_ask() {
                                 v.ask_card = Some(c);
                             } else {
@@ -856,14 +886,12 @@ impl Face {
                             }
                         }
                         Event::Page(p) => {
-                            if !v.app_titles.iter().any(|(a, _)| *a == p.from) {
-                                let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == p.from).map(|a| a.title).unwrap_or_else(|| p.from.clone());
-                                v.app_titles.push((p.from.clone(), title));
-                            }
+                            v.note_title(&p.from);
                             v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
                             v.pages.push(p);
                         }
                         Event::Pinned(c) => {
+                            v.note_title(&c.from);
                             let shown = Shown {
                                 card: c,
                                 at: Instant::now(),
@@ -991,6 +1019,15 @@ fn chrono_date() -> String {
 }
 
 impl View {
+    /// 记下一个 app 叫什么（清单里的 title）：卡头、页头上写中文名，不写内部名。第一次见到才去读清单。
+    pub fn note_title(&mut self, from: &str) {
+        if from.is_empty() || self.app_titles.iter().any(|(a, _)| a == from) {
+            return;
+        }
+        let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from).map(|a| a.title).unwrap_or_else(|| from.to_string());
+        self.app_titles.push((from.to_string(), title));
+    }
+
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
     /// 人自己点开的页（今天那页，带「我的备忘」这类按钮）不算要人的卡：人点了条目，详情要立刻上来。
     pub(crate) fn show(&mut self, shown: Shown) {

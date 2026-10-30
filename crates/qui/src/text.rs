@@ -107,6 +107,17 @@ impl TextStyle {
         self.max_lines = Some(n);
         self
     }
+    /// 真用哪种字体：黑体（默认）和等宽按主题换成正文、标题、数字的字体（ADR 0017）；别的照写的。
+    pub fn face(&self) -> Font {
+        let t = crate::theme::current();
+        match self.font {
+            _ if self.mono => t.font_number,
+            Font::Mono => t.font_number,
+            Font::Sans if self.bold || self.weight >= 600 => t.font_title,
+            Font::Sans => t.font_text,
+            f => f,
+        }
+    }
     pub fn line_height(&self) -> f32 {
         (self.size * self.leading).round()
     }
@@ -114,8 +125,7 @@ impl TextStyle {
         StyleKey {
             size: (self.size * 4.0) as u32,
             bold: self.bold,
-            mono: self.mono,
-            font: self.font,
+            font: self.face(),
             weight: self.weight,
             tracking: (self.tracking * 1000.0) as i32,
             leading: (self.leading * 100.0) as u32,
@@ -129,7 +139,6 @@ impl TextStyle {
 struct StyleKey {
     size: u32,
     bold: bool,
-    mono: bool,
     font: Font,
     weight: u16,
     tracking: i32,
@@ -153,6 +162,8 @@ pub struct TextSystem {
     has_mono: bool,
     /// 各角色找到的字体名（装着才有）。
     roles: HashMap<Font, &'static str>,
+    /// 黑体的拉丁字母和数字用哪款（Inter）。汉字它没有，排字时退到黑体（思源黑体）。照 iOS 的 SF Pro 配苹方。
+    latin: Option<&'static str>,
 }
 
 /// 排好的一段字的大小。
@@ -218,6 +229,7 @@ impl TextSystem {
             layouts: HashMap::new(),
             has_sans: sans.is_some(),
             has_mono: mono.is_some(),
+            latin: pick(&["Inter"]).map(|n| &*Box::leak(n.into_boxed_str())),
             roles,
         }
     }
@@ -227,10 +239,13 @@ impl TextSystem {
     }
 
     fn attrs(&self, st: &TextStyle) -> Attrs<'static> {
-        let family = if (st.mono || st.font == Font::Mono) && self.has_mono {
+        let face = st.face();
+        let family = if face == Font::Mono && self.has_mono {
             Family::Monospace
-        } else if let Some(n) = self.roles.get(&st.font) {
+        } else if let Some(n) = self.roles.get(&face) {
             Family::Name(n)
+        } else if let (Font::Sans, Some(l)) = (face, self.latin) {
+            Family::Name(l)
         } else {
             Family::SansSerif
         };

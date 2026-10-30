@@ -2781,13 +2781,15 @@ fn boot_screen(v: &View, phase: u32) -> El {
         .collect::<Vec<_>>()
         .join(" · ");
     let _ = phase;
-    // 照 iOS 的开机：黑底，只有 QING（dragon 定：不画「擎」字），底下一条细的进度。
+    // 照 iOS 的开机：黑底，标记（黑洞）加 QING（dragon 定：不画「擎」字），底下一条细的进度。
     let bar = El::row(vec![El::empty_box(Surface::Solid(hi()), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
     let track = El::boxed(Surface::Solid(hi().with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
     dark_screen(vec![
         El::vfill(),
-        El::text("QING", TextStyle::new(fs_px(96.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
-        El::Space(0.0, 70.0),
+        El::row(vec![El::fill(), mark(300.0, hi()), El::fill()]),
+        El::Space(0.0, 6.0),
+        El::text("QING", TextStyle::new(fs_px(56.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::Space(0.0, 50.0),
         El::row(vec![El::fill(), track, El::fill()]),
         El::Space(0.0, 24.0),
         El::text(steps, TextStyle::new(fs_meta(), hi().with_alpha(150)).leading(1.0)).center(),
@@ -2804,7 +2806,9 @@ fn dark_screen(col: Vec<El>) -> El {
 fn off_screen(reboot: bool) -> El {
     dark_screen(vec![
         El::vfill(),
-        El::text("QING", TextStyle::new(fs_px(80.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
+        El::Space(0.0, 6.0),
+        El::text("QING", TextStyle::new(fs_px(48.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 30.0),
         El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),

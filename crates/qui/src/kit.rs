@@ -470,6 +470,15 @@ pub fn back(id: u32, _text: &str) -> El {
         .id(id)
 }
 
+/// 擎的标记：一个黑洞（dragon 2026-10-30 定，带光晕那版）。黑的中心、亮的吸积环、往外散开的光，径向渐变画。
+/// `d` 是整个（含光晕）的边长；`color` 是环的颜色（开机是白）。只在黑底上用。
+pub fn mark(d: f32, color: Color) -> El {
+    let k = Color::rgb(0, 0, 0);
+    let c = |a: u8| color.with_alpha(a);
+    let stops = vec![(0.0, k), (0.46, k), (0.52, c(255)), (0.62, c(230)), (0.68, c(80)), (0.78, c(40)), (1.0, c(0))];
+    El::empty_box(Surface::None, 0.0).w(Len::Px(d)).h(Len::Px(d)).paint(Some(crate::Fill::Radial(0.5, 0.5, 0.5, stops)), None, None, 0.0)
+}
+
 /// 顶上一条（照 iOS 的状态栏）：左边钟和日期，右边状态图标。`middle` 放中间（横屏时入口栏在这里，照 iPad）。
 pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
     let left = El::row(vec![

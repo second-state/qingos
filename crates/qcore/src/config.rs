@@ -82,6 +82,8 @@ pub struct AppSection {
     pub location: bool,
     /// 要录一段话（docs/adr/0018）。不写就录不了。
     pub mic: bool,
+    /// 要打电话（docs/adr/0019）。不写就打不了，也收不到来电。
+    pub call: bool,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
     /// 主动推卡的上限（每小时）。
@@ -101,6 +103,7 @@ impl Default for AppSection {
             network: false,
             location: false,
             mic: false,
+            call: false,
             events: vec![],
             pushes_per_hour: 6,
         }
@@ -164,6 +167,7 @@ impl AppManifest {
             network: a.network,
             location: a.location,
             mic: a.mic,
+            call: a.call,
             uid: None,
             env: Default::default(),
             events: a.events.clone(),
@@ -347,6 +351,9 @@ pub struct CapProcess {
     /// 要录一段话（清单的 mic）。只给 wasm app。
     #[serde(default)]
     pub mic: bool,
+    /// 要打电话（清单的 call）。只给 wasm app。
+    #[serde(default)]
+    pub call: bool,
     /// Linux 用户 id。不写就按顺序从 1001 起分。
     pub uid: Option<u32>,
     /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。

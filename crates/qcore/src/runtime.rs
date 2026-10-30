@@ -102,6 +102,7 @@ impl Runtime {
         let mind = self.mind.take().expect("大脑已经在跑了");
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(record_app_clips(self.bus.subscribe(), self.store.clone(), self.user.clone()));
+        tokio::spawn(record_app_calls(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
@@ -504,6 +505,33 @@ async fn record_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, store
         });
         if let Err(e) = r {
             eprintln!("[runtime] 记 app 录音：{e:#}");
+        }
+    }
+}
+
+/// app 打了一通电话（ADR 0019）也进账本：哪个 app、和谁、通了几秒。不记内容。
+async fn record_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+    loop {
+        let (app, who, secs) = match rx.recv().await {
+            Ok(Event::CallEnd { app, who, secs, .. }) => (app, who, secs),
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        let r = store.append(NewEntry {
+            actor: format!("app:{app}"),
+            on_behalf_of: user.clone(),
+            confirmed_by: None,
+            capability: "system.app_call".into(),
+            args: serde_json::json!({ "who": who, "secs": secs.round() }),
+            result: serde_json::json!({}),
+            summary: format!("{app} 和{who}通了电话（{secs:.0} 秒）"),
+            effect: crate::capability::Effect::None,
+            undo_of: None,
+            agent: None,
+            model: None,
+        });
+        if let Err(e) = r {
+            eprintln!("[runtime] 记 app 通话：{e:#}");
         }
     }
 }

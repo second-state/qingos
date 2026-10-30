@@ -15,6 +15,8 @@ pub struct Spec {
     pub memory_mb: u64,
     pub network: bool,
     pub extra_env: Vec<(String, String)>,
+    /// 交给它的一个 fd，在它那边是 3（通话的帧，docs/adr/0019）。
+    pub pass_fd: Option<std::os::fd::RawFd>,
 }
 
 pub struct Spawned {
@@ -42,6 +44,19 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
     if spec.network {
         if let Some(dns) = qnet::dns_env() {
             cmd.env("QING_DNS", dns);
+        }
+    }
+    if let Some(fd) = spec.pass_fd {
+        // SAFETY: 只调 dup2；新的 fd 不带 CLOEXEC，exec 以后还在。
+        unsafe {
+            cmd.pre_exec(move || {
+                // 本来就是 3 时 dup2 什么也不做，要自己去掉 CLOEXEC。
+                let r = if fd == 3 { nix::libc::fcntl(3, nix::libc::F_SETFD, 0) } else { nix::libc::dup2(fd, 3) };
+                if r < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
         }
     }
     #[cfg(target_os = "linux")]

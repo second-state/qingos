@@ -50,6 +50,10 @@ impl AudioProcess {
         }
         args.push("--volume".into());
         args.push(cfg.volume.to_string());
+        // 通话的帧（docs/adr/0019）：一对 socket，那头在它的 fd 3。
+        let call_fd = crate::call::audio_socket().context("建不了通话的 socket")?;
+        args.push("--call-fd".into());
+        args.push("3".into());
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
             name: "audio".into(),
             command: cfg.command.clone(),
@@ -59,8 +63,11 @@ impl AudioProcess {
             network: false,
             // 断句的门限：开发机上调声卡时用。别的环境变量不传（isolate.rs）。
             extra_env: std::env::var("QING_VAD_THRESHOLD").map(|v| vec![("QING_VAD_THRESHOLD".to_string(), v)]).unwrap_or_default(),
+            pass_fd: Some(std::os::fd::AsRawFd::as_raw_fd(&call_fd)),
         })
         .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
+        // 它那边已经有了，这边的这一头关掉。
+        drop(call_fd);
         let crate::isolate::Spawned {
             mut child,
             pid,
@@ -107,6 +114,13 @@ impl AudioProcess {
                             eprintln!("[audio] 给 app 录的第 {id} 段：{result:?}");
                             bus.emit(Event::Clip { id, result });
                         }
+                        // 通话那头开不了声音：挂掉（docs/adr/0019）。
+                        Some("call") => {
+                            let id = v["id"].as_u64().unwrap_or(0);
+                            eprintln!("[audio] 第 {id} 通开不了声音：{}", v["error"]);
+                            bus.emit(Event::CallStop { id });
+                        }
+                        Some("hangup") => eprintln!("[audio] 第 {} 通的声音停了，{:.1} 秒{}", v["id"], v["secs"].as_f64().unwrap_or(0.0), v["heard"].as_str().map(|h| format!("，对方的声音存在 {h}")).unwrap_or_default()),
                         Some("sleep") => {
                             // 麦克风这次多响：没听到人说话时分得清是没信号（全是 0）还是太小（没到门限）。
                             if let (Some(p), Some(l), Some(t)) = (v["peak"].as_f64(), v["loudest"].as_f64(), v["threshold"].as_f64()) {
@@ -195,6 +209,9 @@ impl AudioProcess {
                         Ok(Event::Done) => json!({ "cmd": "done" }),
                         Ok(Event::Record { id, .. }) => json!({ "cmd": "record", "id": id }),
                         Ok(Event::RecordStop { id, send }) => json!({ "cmd": "stop", "id": id, "send": send }),
+                        Ok(Event::CallStart { id, .. }) => json!({ "cmd": "call", "id": id }),
+                        Ok(Event::CallEnd { id, .. }) => json!({ "cmd": "hangup", "id": id }),
+                        Ok(Event::CallMute(on)) => json!({ "cmd": "mute", "on": on }),
                         Ok(Event::Answered { asks }) => json!({ "cmd": "follow", "open": asks }),
                         Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。

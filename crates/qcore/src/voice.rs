@@ -53,6 +53,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
     let mut recorded = false;
     // 在给 app 录的那一段（ADR 0018）：A、旋钮是发送，C 是不发了。
     let mut clip: Option<u64> = None;
+    // 在打的电话（ADR 0019）：A、说话键不叫醒大脑；旋钮、C 是挂断；静音开关只停麦克风。
+    let mut call: Option<u64> = None;
     // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
     let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();
     // 最近几张卡上带 key 的条目：谁的、念什么、key、卡的记号。念出条目就是点了它。
@@ -74,6 +76,23 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                 }
             }
             Ok(Event::Clip { id, .. }) if clip == Some(id) => clip = None,
+            Ok(Event::CallStart { id, .. }) => {
+                call = Some(id);
+                // 静音着开始打：麦克风照样停着，对方的声音照放。
+                if state.muted() {
+                    bus.emit(Event::CallMute(true));
+                }
+            }
+            Ok(Event::CallEnd { id, .. }) if call == Some(id) => call = None,
+            Ok(Event::Button(Button::C)) | Ok(Event::KnobClick) if call.is_some() && !asking && !halted => {
+                bus.emit(Event::CallStop { id: call.unwrap() });
+            }
+            // 通话时不听：对方的话不能让大脑听去。屏上的说话键、A 都不管用。
+            Ok(Event::Button(Button::A)) | Ok(Event::Wake(_)) if call.is_some() => {}
+            Ok(Event::Mute(on)) if call.is_some() => {
+                set_muted(on);
+                bus.emit(Event::CallMute(on));
+            }
             Ok(Event::Button(Button::A)) | Ok(Event::KnobClick) if clip.is_some() && !asking && !halted => {
                 bus.emit(Event::RecordStop { id: clip.unwrap(), send: true });
             }

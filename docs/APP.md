@@ -37,6 +37,7 @@ command     = "bin/agenda.cwasm"  # 相对这个目录：编好的 wasm 模块�
 network     = true                # 要不要网。false 的 app 调 http 只拿到错
 location    = false               # 要不要知道设备的所在地（家在哪）。true 才拿得到，装的时候人看得到
 mic         = false               # 要不要录一段话（docs/adr/0018）。只在人点了你的按钮时能开始录，装的时候人看得到
+call        = false               # 要不要打电话（docs/adr/0019）。只在人点了你的按钮时能开始打、接，装的时候人看得到
 memory_mb   = 64                  # wasm 的内存上限
 
 # 想收哪些系统事件（没写就一个都收不到）：
@@ -163,6 +164,20 @@ app 不自己存配置文件，不自己做设置页。
 录的时候点旋钮、按 A 也是发送，按 C 是不发了，这些系统管。录完给你一个 `Event::Recorded { id, tag, result }`：
 成功是整段 WAV（16 kHz、单声道、16 位），不成是为什么（「不发了」、没有麦克风、静音）。
 别的时候（tick、定时、联网回来、agent 调你的工具）`record_start` 回 0。录的那段时间里，卡带的声音不放。
+
+### 打电话：系统转声音，你管信令
+
+清单里写 `call = true`（docs/adr/0019）。声音是 16 kHz、单声道、16 位，一帧 20 ms，走 WebSocket 的二进制消息，
+系统在连接和喇叭、麦克风之间转（消掉回声），你看不到。你只管文字消息（信令），格式你和你的服务端约定。
+
+- 打出去、接起来：人点了你的按钮，在处理这个 `Event::Action` 时调 `host::call_start(url, token, who)`。
+  系统连 `url`（口令放 `Authorization: Bearer`），叮一声，开麦。之后来 `Event::Call { id, state }`：
+  `Open`（连上了）、`Text(t)`（服务端来的文字）、`End(why)`（结束了）。文字用 `host::call_send(id, t)` 发，挂断是 `host::call_stop(id)`。
+  别的时候、已经有一通在打或在录一段话，`call_start` 回 0。
+- 等来电：`host::call_listen(url, token)`。系统替你一直连着，只传文字，断了自己重连。来的文字是 `id` 为 0 的 `Event::Call`。
+  来电时推一张急卡，带「接听」「不接」；人点「接听」你再 `call_start`。「不接」用 `call_send(0, …)` 告诉服务端，不用开麦。
+- 通话时系统管：点旋钮、按 C 是挂断（连接正常关，code 1000）；静音开关只停麦克风；大脑不听；最长一小时。
+  每通记一行账：你给的 `who`、通了几秒。
 
 ### 结果：卡 + 念出来的话
 
@@ -309,6 +324,7 @@ qapp::main!(|app| {
 | `now()` / `local_now()` | 现在：Unix 秒和时区偏移 / 设备时区的本地时间。别用 `chrono::Local::now()` |
 | `after(secs, tag)` / `cancel(tag)` | 过几秒给我一个 `Event::Timer { tag }`。记在数据里：重启之后接着等，过了点的起来就给。同一个 tag 只留最后一个 |
 | `record_start(tag)` / `record_stop(id, send)` | 录一段话，录完给你一个 `Event::Recorded { tag, result }`。清单要了 `mic`、人点了你的按钮才通 |
+| `call_start(url, token, who)` / `call_send(id, text)` / `call_stop(id)` / `call_listen(url, token)` | 打电话、等来电，事件是 `Event::Call { id, state }`。清单要了 `call`；开始打要人点你的按钮 |
 | `push(card)` | 主动给人看一张卡。系统按节奏放；常驻的 `card.pinned()` |
 | `log(text)` | 一行日志，前面带你的名字 |
 | `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
@@ -376,9 +392,9 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
-`setting`、`location`、`name`、`after`、`record_start`、`record_stop`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+`setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
-录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`）。
+录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 
 ## 不用 Rust：直接说 MCP（外来 app）

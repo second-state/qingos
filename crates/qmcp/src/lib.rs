@@ -8,6 +8,7 @@
 //! 别人的 MCP 服务没有也能接，只是守门人会按最保守的档对待。
 
 pub mod apps;
+pub mod call;
 pub mod client;
 pub mod isolate;
 pub mod audio;

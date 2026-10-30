@@ -37,6 +37,10 @@ pub struct Installed {
     pub network: bool,
     /// 要知道所在地（docs/adr/0016）。
     pub location: bool,
+    /// 要录一段话（docs/adr/0018）。
+    pub mic: bool,
+    /// 要打电话（docs/adr/0019）。
+    pub call: bool,
     pub events: Vec<String>,
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
@@ -53,6 +57,8 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         factory,
         network: m.app.network,
         location: m.app.location,
+        mic: m.app.mic,
+        call: m.app.call,
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),

@@ -1031,6 +1031,11 @@ impl View {
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
     /// 人自己点开的页（今天那页，带「我的备忘」这类按钮）不算要人的卡：人点了条目，详情要立刻上来。
     pub(crate) fn show(&mut self, shown: Shown) {
+        // 同一个 app、同一个记号的新卡：换掉前面那张（录音中 → 录好了），不排队。和钉着的卡、页一样。
+        if let Some(f) = self.front.as_mut().filter(|f| f.card.ref_.is_some() && f.card.from == shown.card.from && f.card.ref_ == shown.card.ref_) {
+            *f = shown;
+            return;
+        }
         // 人在页上点了一条，app 紧跟着推来详情：算人点开的，不想动也能收起回到页。
         let tapped = self.fore.is_some() && self.page_tap.as_ref().map(|(a, t)| *a == shown.card.from && t.elapsed() < Duration::from_secs(10)).unwrap_or(false);
         let busy = self.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) && !self.opened;
@@ -1155,6 +1160,19 @@ mod queue_tests {
         v.retire_front();
         v.show(shown(Card::text("又同步了", "").with_from("x")));
         assert_eq!(v.front.as_ref().unwrap().card.ref_, None);
+    }
+
+    /// 前面那张卡被同一个 app 同一个记号的新卡换掉：不排队，带不带按钮都换。
+    #[test]
+    fn same_ref_replaces_the_front_card() {
+        let mut v = View::default();
+        v.show(shown(Card::notice("正在录").with_from("family").with_ref("voice").with_actions(&[("voice:send", "发送")])));
+        v.show(shown(Card::notice("给孩子：一段话（8 秒）").with_from("family").with_ref("voice")));
+        let f = v.front.as_ref().unwrap();
+        assert!(f.card.actions.is_empty() && v.waiting.is_empty() && v.stream.is_empty());
+        // 别的 app 同一个记号：照旧。
+        v.show(shown(Card::notice("别的").with_from("x").with_ref("voice").with_actions(&[("a", "好")])));
+        assert_eq!(v.front.as_ref().unwrap().card.from, "x");
     }
 
     /// 竖面板横着用：画面的点转到面板上，再转回来是同一个点；四个角落到该落的地方。

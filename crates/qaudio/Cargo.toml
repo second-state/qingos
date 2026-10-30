@@ -14,3 +14,5 @@ serde_json.workspace = true
 anyhow.workspace = true
 hound = "3"
 libc = "0.2"
+# 通话的回声消除（docs/adr/0019）。
+sonora = "0.2"

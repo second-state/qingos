@@ -3,7 +3,9 @@
 //! 和进程 app 的差别只在传输：进程 app 走 stdio 的 MCP，wasm app 走一个导出函数 `qing_call`，
 //! 来回都是同样的 JSON（方法名也一样）。wasm 模块里没有系统调用，app 能用的只有 `qing` 模块里这几个导入函数：
 //! `log`、`push`（推卡）、`data_read / data_write / data_list / data_delete`（自己的数据目录）、`now / tz_offset`、
-//! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`。
+//! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`、
+//! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
+//! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）。
 //!
 //! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `wasm-compile` 特性时也能直接装 `.wasm`。
 //!
@@ -24,6 +26,11 @@ pub const DEADLINE_SECS: u64 = 30;
 /// 现在用的超时。只有测试改它。
 static DEADLINE: AtomicU64 = AtomicU64::new(DEADLINE_SECS);
 
+/// 录音的编号：全系统不重，音频进程和别的 app 认得出是哪一段。
+static NEXT_CLIP: AtomicU64 = AtomicU64::new(0);
+/// 正在录的那一段的编号，0 是没在录。一个时刻只有一段（ADR 0018）。
+static RECORDING: AtomicU64 = AtomicU64::new(0);
+
 /// wasm 外给 app 的东西。
 struct Host {
     name: String,
@@ -31,6 +38,18 @@ struct Host {
     network: bool,
     /// 清单里要了所在地（docs/adr/0016）。
     location: bool,
+    /// 清单里要了麦克风（docs/adr/0018）。
+    mic: bool,
+    /// 清单里要了打电话（docs/adr/0019）。
+    call: bool,
+    /// 这次调用是在交人点的动作：只有这时能开始录、开始打电话。
+    acting: bool,
+    /// 它在打的电话：编号和要发给那条连接的。
+    calls: Arc<Mutex<HashMap<u64, tokio::sync::mpsc::UnboundedSender<crate::call::Out>>>>,
+    /// 按顺序交给它的事件（通话的）。没有运行时（测试里）是 None。
+    deliver: Option<crate::call::Deliver>,
+    /// 它开始录的：编号和记号。录完给它一个 recorded 事件。
+    clips: Arc<Mutex<HashMap<u64, String>>>,
     bus: Bus,
     limits: StoreLimits,
     /// 设置项和运行时给的环境变量（清单里的 env、控制台填的）。
@@ -72,6 +91,11 @@ struct Blueprint {
     data_dir: Option<PathBuf>,
     network: bool,
     location: bool,
+    mic: bool,
+    call: bool,
+    clips: Arc<Mutex<HashMap<u64, String>>>,
+    calls: Arc<Mutex<HashMap<u64, tokio::sync::mpsc::UnboundedSender<crate::call::Out>>>>,
+    deliver: Option<crate::call::Deliver>,
     memory_mb: u64,
     env: HashMap<String, String>,
     bus: Bus,
@@ -186,6 +210,12 @@ impl Blueprint {
             data_dir: self.data_dir.clone(),
             network: self.network,
             location: self.location,
+            mic: self.mic,
+            call: self.call,
+            acting: false,
+            calls: self.calls.clone(),
+            deliver: self.deliver.clone(),
+            clips: self.clips.clone(),
             bus: self.bus.clone(),
             limits: StoreLimitsBuilder::new().memory_size((self.memory_mb.max(1) as usize) << 20).instances(1).build(),
             env: self.env.clone(),
@@ -223,6 +253,18 @@ impl Blueprint {
     }
 }
 
+/// app 卸了：它的来电连接断掉，在打的电话挂掉。
+impl Drop for WasmApp {
+    fn drop(&mut self) {
+        if let Some(d) = &self.blueprint.deliver {
+            crate::call::unlisten(&self.name, d);
+        }
+        for tx in self.blueprint.calls.lock().unwrap().values() {
+            let _ = tx.send(crate::call::Out::Stop);
+        }
+    }
+}
+
 impl WasmApp {
     /// 装上一个 wasm app：读文件、接好导入函数、起一个实例、让它搭好自己。
     #[allow(clippy::too_many_arguments)]
@@ -231,6 +273,8 @@ impl WasmApp {
         path: &str,
         network: bool,
         location: bool,
+        mic: bool,
+        call: bool,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
         env: HashMap<String, String>,
@@ -400,6 +444,81 @@ impl WasmApp {
             }
             id
         })?;
+        // 开始录一段：清单要了 mic、这次调用是人点的动作、没有别的在录，才开始。回 0 是没开始。
+        // 开始了：音频进程叮一声开始录，录完（人点发送、满 60 秒、不发了）给 app 一个 recorded 事件。
+        linker.func_wrap("qing", "record_start", |mut c: Caller<'_, Host>, tp: u32, tn: u32| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let tag = String::from_utf8_lossy(&bytes(&mem, &c, tp, tn)).into_owned();
+            let h = c.data();
+            if !h.mic || !h.acting || crate::call::busy() {
+                return 0;
+            }
+            let id = NEXT_CLIP.fetch_add(1, Ordering::Relaxed) + 1;
+            if RECORDING.compare_exchange(0, id, Ordering::Relaxed, Ordering::Relaxed).is_err() {
+                return 0;
+            }
+            h.clips.lock().unwrap().insert(id, tag);
+            h.bus.emit(Event::Record { app: h.name.clone(), id });
+            id
+        })?;
+        // 停下自己在录的那一段：send 不是 0 就交给它，是 0 就扔掉（「不发了」）。
+        linker.func_wrap("qing", "record_stop", |c: Caller<'_, Host>, id: u64, send: u32| {
+            let h = c.data();
+            if h.clips.lock().unwrap().contains_key(&id) {
+                h.bus.emit(Event::RecordStop { id, send: send != 0 });
+            }
+        })?;
+        // 打一通（ADR 0019）：`{url, token, who}`。清单要了 call、这次调用是人点的动作、没有别的在打或在录，才开始。回 0 是没开始。
+        // 开始了：音频进程叮一声，麦克风开着，帧在连接和音频进程之间转。之后的都是 call 事件（open、text、end）。
+        linker.func_wrap("qing", "call_start", |mut c: Caller<'_, Host>, p: u32, n: u32| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
+            let h = c.data();
+            let (Some(url), Some(deliver), Ok(rt)) = (req["url"].as_str(), &h.deliver, tokio::runtime::Handle::try_current()) else { return 0 };
+            if !h.call || !h.acting {
+                return 0;
+            }
+            let Some(id) = crate::call::claim(RECORDING.load(Ordering::Relaxed) != 0) else { return 0 };
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            h.calls.lock().unwrap().insert(id, tx);
+            let token = req["token"].as_str().unwrap_or("").to_string();
+            let who = req["who"].as_str().unwrap_or("").to_string();
+            rt.spawn(crate::call::run(h.bus.clone(), h.name.clone(), id, url.to_string(), token, who, rx, deliver.clone()));
+            id
+        })?;
+        // 往一通发一条文字（信令）。编号 0 是来电那条连接。
+        linker.func_wrap("qing", "call_send", |mut c: Caller<'_, Host>, id: u64, p: u32, n: u32| {
+            let Some(mem) = memory_of(&mut c) else { return };
+            let text = String::from_utf8_lossy(&bytes(&mem, &c, p, n)).into_owned();
+            let h = c.data();
+            if !h.call {
+                return;
+            }
+            if id == 0 {
+                crate::call::listen_send(&h.name, text);
+            } else if let Some(tx) = h.calls.lock().unwrap().get(&id) {
+                let _ = tx.send(crate::call::Out::Text(text));
+            }
+        })?;
+        // 挂断自己在打的那一通。
+        linker.func_wrap("qing", "call_stop", |c: Caller<'_, Host>, id: u64| {
+            if let Some(tx) = c.data().calls.lock().unwrap().get(&id) {
+                let _ = tx.send(crate::call::Out::Stop);
+            }
+        })?;
+        // 等来电（ADR 0019 第 4 条）：`{url, token}`。系统替它一直连着，只传文字，来的是编号 0 的 call 事件。回 0 是没开始。
+        linker.func_wrap("qing", "call_listen", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
+            let h = c.data();
+            let (Some(url), Some(deliver), Ok(rt)) = (req["url"].as_str(), &h.deliver, tokio::runtime::Handle::try_current()) else { return 0 };
+            if !h.call {
+                return 0;
+            }
+            let _g = rt.enter();
+            crate::call::listen(&h.name, url.to_string(), req["token"].as_str().unwrap_or("").to_string(), deliver.clone());
+            1
+        })?;
 
         // 定时和异步联网都要运行时：没有（测试里）就不管。
         let (timers, timer_rx, http_tx, http_rx) = match tokio::runtime::Handle::try_current() {
@@ -410,6 +529,13 @@ impl WasmApp {
             }
             Err(_) => (None, None, None, None),
         };
+        let (deliver, deliver_rx) = match tokio::runtime::Handle::try_current() {
+            Ok(_) => {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Value>();
+                (Some(tx), Some(rx))
+            }
+            Err(_) => (None, None),
+        };
         let blueprint = Blueprint {
             module,
             linker,
@@ -417,6 +543,11 @@ impl WasmApp {
             data_dir,
             network,
             location,
+            mic,
+            call,
+            clips: Arc::new(Mutex::new(HashMap::new())),
+            calls: Arc::new(Mutex::new(HashMap::new())),
+            deliver,
             memory_mb,
             env,
             bus,
@@ -455,15 +586,52 @@ impl WasmApp {
                 }
             });
         }
+        // 通话的事件：一个一个按顺序交给它（先 open 再 text 再 end）。结束了的那通不再记着。
+        if let Some(mut rx) = deliver_rx {
+            let weak = Arc::downgrade(&me);
+            let calls = me.blueprint.calls.clone();
+            tokio::spawn(async move {
+                while let Some(ev) = rx.recv().await {
+                    if ev["state"] == "end" {
+                        calls.lock().unwrap().remove(&ev["id"].as_u64().unwrap_or(0));
+                    }
+                    let Some(app) = weak.upgrade() else { return };
+                    let _ = tokio::task::spawn_blocking(move || app.request("notifications/qing/event", ev)).await;
+                }
+            });
+        }
+        // 录完的：是它要的就交给它。录音文件读进来就删。
+        if tokio::runtime::Handle::try_current().is_ok() {
+            let weak = Arc::downgrade(&me);
+            let clips = me.blueprint.clips.clone();
+            let mut rx = me.blueprint.bus.subscribe();
+            tokio::spawn(async move {
+                loop {
+                    let (id, result) = match rx.recv().await {
+                        Ok(Event::Clip { id, result }) => (id, result),
+                        Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                        _ => continue,
+                    };
+                    let _ = RECORDING.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
+                    let Some(tag) = clips.lock().unwrap().remove(&id) else { continue };
+                    let ev = clip_event(id, &tag, result);
+                    let Some(app) = weak.upgrade() else { return };
+                    let _ = tokio::task::spawn_blocking(move || app.request("notifications/qing/event", ev)).await;
+                }
+            });
+        }
         Ok(me)
     }
 
     /// 一条请求进去，一条回复出来。同步，会占住这个 app 的实例。
     /// 超过 [`DEADLINE_SECS`] 或 app 自己 trap 了（panic）：实例重建，这次报错。
     pub fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let acting = method == "notifications/qing/event" && params["kind"] == "action";
         let req = serde_json::to_vec(&json!({ "method": method, "params": params }))?;
         let mut g = self.inner.lock().unwrap();
+        g.store.data_mut().acting = acting;
         let r = Self::call_once(&mut g, &req);
+        g.store.data_mut().acting = false;
         let out = match r {
             Ok(out) => out,
             Err(e) => {
@@ -500,6 +668,22 @@ impl WasmApp {
         let _ = free.call(&mut *store, (rp, rn));
         Ok(out)
     }
+}
+
+/// 录完的一段变成给 app 的事件：`{kind: "recorded", id, tag, wav_b64}` 或 `{..., error}`。录音文件读完就删。
+fn clip_event(id: u64, tag: &str, result: Result<(String, f64), String>) -> Value {
+    let mut ev = json!({ "kind": "recorded", "id": id, "tag": tag });
+    match result {
+        Ok((path, _)) => {
+            match std::fs::read(&path) {
+                Ok(b) => ev["wav_b64"] = json!(qcore::card::base64_encode(&b)),
+                Err(e) => ev["error"] = json!(format!("读不了录音：{e}")),
+            }
+            let _ = std::fs::remove_file(&path);
+        }
+        Err(e) => ev["error"] = json!(e),
+    }
+    ev
 }
 
 /// 替 app 联网：走底座的 HTTP 客户端。
@@ -565,7 +749,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -600,6 +784,12 @@ mod tests {
             data_dir: Some(PathBuf::from("/tmp/x")),
             network: false,
             location: false,
+            mic: false,
+            call: false,
+            acting: false,
+            calls: Default::default(),
+            deliver: None,
+            clips: Default::default(),
             bus: Bus::new(),
             limits: StoreLimitsBuilder::new().build(),
             env: Default::default(),
@@ -638,7 +828,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
@@ -647,6 +837,41 @@ mod tests {
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "重建之后照常回");
         DEADLINE.store(DEADLINE_SECS, Ordering::Relaxed);
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 一个手拼的模块：每次调用都试 `record_start`，开始了回 1，没开始回 0。
+    /// 只有交人点的动作那一次、清单要了 mic、没有别的在录，才开始（ADR 0018）。
+    #[cfg(feature = "wasm-compile")]
+    #[test]
+    fn recording_starts_only_on_a_tap() {
+        const REC: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0215010471696e670c7265636f72645f737461727400020304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300010971696e675f6672656500020971696e675f63616c6c00030a280305004180080b02000b1d0041004100100050047e428c80808080800205428c8080808082020b0b0b2502004180100b0c7b22726573756c74223a307d004190100b0c7b22726573756c74223a317d";
+        let bytes: Vec<u8> = (0..REC.len()).step_by(2).map(|i| u8::from_str_radix(&REC[i..i + 2], 16).unwrap()).collect();
+        let path = std::env::temp_dir().join(format!("qing-rec-{}.wasm", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let tap = json!({ "kind": "action", "key": "voice" });
+        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, 1, None, Default::default(), bus.clone()).unwrap();
+        assert_eq!(deaf.request("notifications/qing/event", tap.clone()).unwrap(), json!(0), "清单没要 mic");
+        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, 1, None, Default::default(), bus.clone()).unwrap();
+        assert_eq!(app.request("notifications/qing/event", json!({ "kind": "tick" })).unwrap(), json!(0), "tick 里不能录");
+        assert_eq!(app.request("tools/call", json!({})).unwrap(), json!(0), "agent 调它的工具时不能录");
+        assert_eq!(app.request("notifications/qing/event", tap.clone()).unwrap(), json!(1), "人点了按钮");
+        assert!(matches!(rx.try_recv(), Ok(Event::Record { app, .. }) if app == "rec"));
+        assert_eq!(app.request("notifications/qing/event", tap).unwrap(), json!(0), "已经有一段在录");
+        RECORDING.store(0, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 录完的一段交给 app：字节转成 base64，文件读完就删；没录成的带上为什么。
+    #[test]
+    fn clip_becomes_an_event_and_the_file_goes() {
+        let path = std::env::temp_dir().join(format!("qing-clip-{}.wav", std::process::id()));
+        std::fs::write(&path, b"RIFFwav").unwrap();
+        let ev = clip_event(3, "voice", Ok((path.to_string_lossy().into_owned(), 1.0)));
+        assert_eq!((ev["kind"].as_str(), ev["tag"].as_str(), ev["wav_b64"].as_str()), (Some("recorded"), Some("voice"), Some("UklGRndhdg==")));
+        assert!(!path.exists());
+        assert_eq!(clip_event(4, "voice", Err("不发了".into()))["error"], "不发了");
     }
 
     /// 量一下：装一个 wasm app 要多久，一次能力调用要多久。要先 scripts/build-apps.sh。
@@ -658,7 +883,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, false, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

@@ -305,7 +305,7 @@ async function loadUsage() {
 async function loadApps() {
   const list = await api('/api/apps');
   if (!list.length) { $('#apps').innerHTML = '<div class="hint">一个 app 都没装</div>'; return; }
-  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
   $('#apps').querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
     if (!confirm('卸掉 ' + b.dataset.un + '？下次开机就没它了。')) return;
     const r = await api('/api/apps/uninstall', {name: b.dataset.un});
@@ -319,7 +319,7 @@ $('#appStageBtn').onclick = async () => {
   if (!r.ok) { $('#appStage').innerHTML = '<div class="meta">没拿到：' + esc(r.error) + '</div>'; return; }
   const a = r.app;
   $('#appStage').innerHTML = `<h3>${esc(a.title)} <span class="meta">${esc(a.name)} v${esc(a.version)}</span></h3><div class="meta">${esc(a.description)}</div>` +
-    `<div class="meta">它要：${a.network ? '联网' : '不联网'}${a.location ? '；知道家在哪' : ''}${a.events.length ? '；收系统事件 ' + a.events.join('、') : ''}${a.agents.length ? '；带人格 ' + a.agents.join('、') : ''}</div>` +
+    `<div class="meta">它要：${a.network ? '联网' : '不联网'}${a.location ? '；知道家在哪' : ''}${a.mic ? '；录一段话（你点了它的按钮才录）' : ''}${a.call ? '；打电话（你点了它的按钮才打、才接）' : ''}${a.events.length ? '；收系统事件 ' + a.events.join('、') : ''}${a.agents.length ? '；带人格 ' + a.agents.join('、') : ''}</div>` +
     (a.layouts.length ? `<label class="meta"><input type="checkbox" id="appLayout"${r.home_generic ? ' checked' : ''}> 家用它的版面（${esc(a.layouts[0].name || '它自带的')}）；不勾就保持现在的家</label>` : '') +
     `<div class="row"><button id="appOk">装上</button><button id="appNo">不装</button></div>`;
   $('#appOk').onclick = async () => {

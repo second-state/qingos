@@ -101,6 +101,8 @@ impl Runtime {
     pub fn spawn(&mut self) -> JoinHandle<()> {
         let mind = self.mind.take().expect("大脑已经在跑了");
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
+        tokio::spawn(record_app_clips(self.bus.subscribe(), self.store.clone(), self.user.clone()));
+        tokio::spawn(record_app_calls(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
@@ -472,6 +474,69 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
+/// app 录了一段话（ADR 0018）也进账本：哪个 app、录了几秒。不记内容。没录成、不发了的不记。
+async fn record_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+    let mut who: std::collections::HashMap<u64, String> = Default::default();
+    loop {
+        let (app, secs) = match rx.recv().await {
+            Ok(Event::Record { app, id }) => {
+                who.insert(id, app);
+                continue;
+            }
+            Ok(Event::Clip { id, result }) => match (who.remove(&id), result) {
+                (Some(app), Ok((_, secs))) => (app, secs),
+                _ => continue,
+            },
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        let r = store.append(NewEntry {
+            actor: format!("app:{app}"),
+            on_behalf_of: user.clone(),
+            confirmed_by: None,
+            capability: "system.app_record".into(),
+            args: serde_json::json!({ "secs": (secs * 10.0).round() / 10.0 }),
+            result: serde_json::json!({}),
+            summary: format!("{app} 录了一段话（{secs:.0} 秒）"),
+            effect: crate::capability::Effect::None,
+            undo_of: None,
+            agent: None,
+            model: None,
+        });
+        if let Err(e) = r {
+            eprintln!("[runtime] 记 app 录音：{e:#}");
+        }
+    }
+}
+
+/// app 打了一通电话（ADR 0019）也进账本：哪个 app、和谁、通了几秒。不记内容。
+async fn record_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+    loop {
+        let (app, who, secs) = match rx.recv().await {
+            Ok(Event::CallEnd { app, who, secs, .. }) => (app, who, secs),
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        let r = store.append(NewEntry {
+            actor: format!("app:{app}"),
+            on_behalf_of: user.clone(),
+            confirmed_by: None,
+            capability: "system.app_call".into(),
+            args: serde_json::json!({ "who": who, "secs": secs.round() }),
+            result: serde_json::json!({}),
+            // 没收到过对方的声音（没人接、连不上）：通了 0 秒，账上写没打通。
+            summary: if secs > 0.0 { format!("{app} 和{who}通了电话（{secs:.0} 秒）") } else { format!("{app} 给{who}打电话，没打通") },
+            effect: crate::capability::Effect::None,
+            undo_of: None,
+            agent: None,
+            model: None,
+        });
+        if let Err(e) = r {
+            eprintln!("[runtime] 记 app 通话：{e:#}");
+        }
+    }
+}
+
 /// 同一个 app、同一个地址，多久记一行。
 const APP_NET_EVERY: Duration = Duration::from_secs(3600);
 
@@ -497,6 +562,23 @@ mod tests {
         assert_eq!(rows[1].actor, "app:family");
         assert_eq!(rows[1].summary, "family 联网：192.168.1.5:8000");
         assert!(crate::store::ReadOnly::new(store).recent(10).unwrap().is_empty());
+    }
+
+    /// app 录的一段进账本：录成的记一行，「不发了」的不记。
+    #[tokio::test]
+    async fn app_clips_are_ledgered() {
+        let bus = Bus::new();
+        let store = Arc::new(Store::in_memory().unwrap());
+        let task = tokio::spawn(record_app_clips(bus.subscribe(), store.clone(), "user:dragon".into()));
+        bus.emit(Event::Record { app: "family".into(), id: 1 });
+        bus.emit(Event::Clip { id: 1, result: Ok(("/tmp/clip-001.wav".into(), 8.2)) });
+        bus.emit(Event::Record { app: "family".into(), id: 2 });
+        bus.emit(Event::Clip { id: 2, result: Err("不发了".into()) });
+        bus.emit(Event::Quit);
+        task.await.unwrap();
+        let rows = store.recent(10).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!((rows[0].actor.as_str(), rows[0].summary.as_str()), ("app:family", "family 录了一段话（8 秒）"));
     }
 
     /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。

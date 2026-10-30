@@ -64,6 +64,38 @@ pub fn resample(samples: &[f32], from: u32, to: u32) -> Vec<f32> {
         .collect()
 }
 
+/// 一块一块地转（通话时 20 ms 一块）：记着上一块的尾巴，块和块接得上，不像 [`resample`] 每块都从头算。
+pub struct Resampler {
+    from: u64,
+    to: u64,
+    /// 下一个输出在输入里的位置，以 1/to 个输入样本为单位（整数，不会越加越偏）。0 是上一块的最后一个样本。
+    pos: u64,
+    last: f32,
+}
+
+impl Resampler {
+    pub fn new(from: u32, to: u32) -> Self {
+        Resampler { from: from as u64, to: to as u64, pos: 0, last: 0.0 }
+    }
+
+    pub fn push(&mut self, input: &[f32]) -> Vec<f32> {
+        let end = input.len() as u64 * self.to;
+        let mut out = Vec::with_capacity((end / self.from) as usize + 1);
+        while self.pos < end {
+            let k = (self.pos / self.to) as usize;
+            let t = (self.pos % self.to) as f32 / self.to as f32;
+            let a = if k == 0 { self.last } else { input[k - 1] };
+            out.push(a + (input[k] - a) * t);
+            self.pos += self.from;
+        }
+        self.pos -= end;
+        if let Some(&l) = input.last() {
+            self.last = l;
+        }
+        out
+    }
+}
+
 /// 一段静音。
 pub fn silence(secs: f32, rate: u32) -> Vec<f32> {
     vec![0.0; (secs * rate as f32) as usize]
@@ -81,5 +113,19 @@ mod tests {
         let back = resample(&out, 16000, 8000);
         assert!((back.len() as i64 - 8000).abs() <= 2);
         assert!((back[100] - s[100]).abs() < 0.01);
+    }
+
+    #[test]
+    fn resampler_joins_blocks_without_steps() {
+        let s: Vec<f32> = (0..3200).map(|i| (i as f32 * 0.05).sin()).collect();
+        let mut r = Resampler::new(16_000, 48_000);
+        let out: Vec<f32> = s.chunks(320).flat_map(|c| r.push(c)).collect();
+        assert_eq!(out.len(), 9600, "一块 320 个出 960 个");
+        // 块的交界处和别处一样平：相邻两个样本差不超过一个 16 kHz 样本的步子的三分之一多一点。
+        let max_step = out.windows(2).map(|w| (w[1] - w[0]).abs()).fold(0.0, f32::max);
+        assert!(max_step < 0.05 / 3.0 + 1e-3, "最大的一步 {max_step}");
+        // 晚一个输入样本：输出的第 3(m+1) 个正好是输入的第 m 个，跨块也一样（1000 在第 4 块里）。
+        assert_eq!(out[3 * 1001], s[1000]);
+        assert_eq!(out[3 * 960], s[959], "块的交界");
     }
 }

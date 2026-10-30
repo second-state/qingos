@@ -33,7 +33,7 @@ pub use qtypes::{Button, Card, CardBody, Effect, Intent, ListItem, Node, Outcome
 pub mod prelude {
     pub use crate::host;
     pub use crate::spoken;
-    pub use crate::{App, Capability, Event};
+    pub use crate::{App, CallState, Capability, Event};
     pub use anyhow::{anyhow, bail, Context, Result};
     pub use qtypes::page::{Gap, Icon, Node, Page, Size, Tone};
     pub use qtypes::{Card, CardBody, Effect, Intent, ListItem, Outcome, Place, Risk, SettingSpec, ToolSpec};
@@ -60,6 +60,10 @@ pub enum Event {
     Timer { tag: String },
     /// `host::http_start` 做完了。`tag` 是你发请求时给的。
     Http { id: u64, tag: String, result: Result<host::Response, String> },
+    /// `host::record_start` 录的那段完了：成功是整段 WAV 的字节（16 kHz、单声道、16 位），不成是为什么（包括「不发了」）。
+    Recorded { id: u64, tag: String, result: Result<Vec<u8>, String> },
+    /// 通话（docs/adr/0019）：`host::call_start` 打的那通，或 `host::call_listen` 那条连接（`id` 是 0）上来的。
+    Call { id: u64, state: CallState },
     /// 有人走近（true）/ 走开。
     Near { on: bool },
     /// 静音开关。
@@ -88,12 +92,39 @@ impl Event {
                     }),
                 },
             },
+            Some("recorded") => Event::Recorded {
+                id: v["id"].as_u64().unwrap_or(0),
+                tag: s("tag").unwrap_or_default(),
+                result: match s("error") {
+                    Some(e) => Err(e),
+                    None => Ok(v["wav_b64"].as_str().and_then(qtypes::card::base64_decode).unwrap_or_default()),
+                },
+            },
+            Some("call") => Event::Call {
+                id: v["id"].as_u64().unwrap_or(0),
+                state: match v["state"].as_str() {
+                    Some("open") => CallState::Open,
+                    Some("text") => CallState::Text(s("text").unwrap_or_default()),
+                    _ => CallState::End(s("why").unwrap_or_default()),
+                },
+            },
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
             Some("mute") => Event::Mute { on: v["on"].as_bool().unwrap_or(false) },
             Some("notice") => Event::Notice { source: s("source").unwrap_or_default(), text: s("text").unwrap_or_default() },
             _ => Event::Other(v.clone()),
         }
     }
+}
+
+/// 一通电话上来的事。
+#[derive(Debug, Clone, PartialEq)]
+pub enum CallState {
+    /// 连上了。
+    Open,
+    /// 服务端来了一条文字（信令，你和服务端约定的）。
+    Text(String),
+    /// 结束了：为什么（挂了、断了、连不上……）。来电那条连接不会有这个，断了系统自己重连。
+    End(String),
 }
 
 type EventFn = Box<dyn Fn(&Value) + Send>;
@@ -247,6 +278,12 @@ pub mod host {
             pub fn location() -> u64;
             pub fn name() -> u64;
             pub fn after(secs: u64, tptr: u32, tlen: u32);
+            pub fn record_start(tptr: u32, tlen: u32) -> u64;
+            pub fn record_stop(id: u64, send: u32);
+            pub fn call_start(ptr: u32, len: u32) -> u64;
+            pub fn call_send(id: u64, ptr: u32, len: u32);
+            pub fn call_stop(id: u64);
+            pub fn call_listen(ptr: u32, len: u32) -> i32;
         }
     }
 
@@ -454,6 +491,95 @@ pub mod host {
         }
     }
 
+    /// 开始录一段话（docs/adr/0018）：系统叮一声开始录，录完给你一个 [`Event::Recorded`]（带你给的 `tag`）。
+    /// 最长 60 秒，到了自己停、交给你。返回这段的编号；0 是没开始：清单没要 `mic`、不是在处理人点的按钮（[`Event::Action`]）、
+    /// 已经有一段在录。
+    pub fn record_start(tag: &str) -> u64 {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::record_start(tag.as_ptr() as u32, tag.len() as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut c = native::CLIP.lock().unwrap();
+            if c.is_some() {
+                return 0;
+            }
+            let id = native::NEXT_HTTP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            *c = Some((id, tag.to_string()));
+            id
+        }
+    }
+
+    /// 停下自己在录的那一段。`send` 是 true：录的交给你（[`Event::Recorded`]）；false 是「不发了」，扔掉，事件里是错。
+    pub fn record_stop(id: u64, send: bool) {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::record_stop(id, send as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::STOPS.lock().unwrap().push((id, send));
+    }
+
+    /// 打一通电话（docs/adr/0019）：系统连 `url`（`ws://` 或 `wss://`，口令放 `Authorization: Bearer`），叮一声，开麦。
+    /// 声音系统自己转，你只管信令：连上了、来了文字、结束了都是 [`Event::Call`]，文字用 [`call_send`] 发。
+    /// `who` 是和谁打，记进账本。返回这通的编号；0 是没开始：清单没要 `call`、不是在处理人点的按钮（[`Event::Action`]）、
+    /// 已经有一通在打或在录一段话。
+    pub fn call_start(url: &str, token: &str, who: &str) -> u64 {
+        let req = json!({ "url": url, "token": token, "who": who }).to_string();
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::call_start(req.as_ptr() as u32, req.len() as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let mut c = native::CALL.lock().unwrap();
+            if c.is_some() {
+                return 0;
+            }
+            let id = native::NEXT_HTTP.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let _ = req;
+            *c = Some((id, who.to_string()));
+            id
+        }
+    }
+
+    /// 往一通发一条文字。`id` 是 0：发到来电那条连接（[`call_listen`]），比如响铃时人点了「不接」。
+    pub fn call_send(id: u64, text: &str) {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::call_send(id, text.as_ptr() as u32, text.len() as u32)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::CALL_SENT.lock().unwrap().push((id, text.to_string()));
+    }
+
+    /// 挂断自己在打的那一通。之后来一个 `End`。
+    pub fn call_stop(id: u64) {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::call_stop(id)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::CALL_STOPS.lock().unwrap().push(id);
+    }
+
+    /// 等来电：系统替你一直连着 `url`，只传文字，断了自己重连。来的文字是 `id` 为 0 的 [`Event::Call`]。
+    /// 再调一次：地址和口令一样就不动，不一样就换。清单没要 `call` 回 false。
+    pub fn call_listen(url: &str, token: &str) -> bool {
+        let req = json!({ "url": url, "token": token }).to_string();
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::call_listen(req.as_ptr() as u32, req.len() as u32) != 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let _ = req;
+            *native::LISTEN.lock().unwrap() = Some(url.to_string());
+            true
+        }
+    }
+
     /// GET 一个地址，要字符串。不是 2xx 就报错。
     pub fn http_get(url: &str) -> Result<String> {
         let r = http("GET", url, &[], None)?;
@@ -601,6 +727,18 @@ pub mod host {
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);
         pub static PAGES: Mutex<Vec<crate::Page>> = Mutex::new(Vec::new());
         pub static PLACE: Mutex<Option<crate::Place>> = Mutex::new(None);
+        /// 在录的那一段：编号、记号。
+        pub static CLIP: Mutex<Option<(u64, String)>> = Mutex::new(None);
+        /// app 调过的 `record_stop`：编号、要不要。
+        pub static STOPS: Mutex<Vec<(u64, bool)>> = Mutex::new(Vec::new());
+        /// 在打的那一通：编号、和谁。
+        pub static CALL: Mutex<Option<(u64, String)>> = Mutex::new(None);
+        /// app 调过的 `call_send`：编号、文字。
+        pub static CALL_SENT: Mutex<Vec<(u64, String)>> = Mutex::new(Vec::new());
+        /// app 调过的 `call_stop`。
+        pub static CALL_STOPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
+        /// `call_listen` 给的地址。
+        pub static LISTEN: Mutex<Option<String>> = Mutex::new(None);
     }
 
     /// 本机测试用的替身。
@@ -639,6 +777,70 @@ pub mod host {
             *native::PLACE.lock().unwrap() = p;
         }
 
+        /// 在录的那一段（编号、记号），没在录是 None。
+        pub fn recording() -> Option<(u64, String)> {
+            native::CLIP.lock().unwrap().clone()
+        }
+
+        /// app 调过的 `record_stop`（编号、要不要），按顺序。
+        pub fn stops() -> Vec<(u64, bool)> {
+            native::STOPS.lock().unwrap().clone()
+        }
+
+        /// 在录的那一段完了：把结果排进队列（`pump` 送进 app）。没在录就什么都不做。
+        pub fn finish_record(result: std::result::Result<Vec<u8>, String>) {
+            let Some((id, tag)) = native::CLIP.lock().unwrap().take() else { return };
+            let mut ev = match result {
+                Ok(b) => json!({ "wav_b64": qtypes::card::base64_encode(&b) }),
+                Err(e) => json!({ "error": e }),
+            };
+            ev["kind"] = json!("recorded");
+            ev["id"] = json!(id);
+            ev["tag"] = json!(tag);
+            native::EVENTS.lock().unwrap().push(ev);
+        }
+
+        /// 在打的那一通（编号、和谁），没在打是 None。
+        pub fn calling() -> Option<(u64, String)> {
+            native::CALL.lock().unwrap().clone()
+        }
+
+        /// app 调过的 `call_send`（编号、文字），按顺序。取走。
+        pub fn call_sent() -> Vec<(u64, String)> {
+            std::mem::take(&mut *native::CALL_SENT.lock().unwrap())
+        }
+
+        /// app 调过的 `call_stop`，按顺序。
+        pub fn call_stops() -> Vec<u64> {
+            native::CALL_STOPS.lock().unwrap().clone()
+        }
+
+        /// `call_listen` 给的地址。
+        pub fn listening() -> Option<String> {
+            native::LISTEN.lock().unwrap().clone()
+        }
+
+        /// 一通上来一件事：排进队列（`pump` 送进 app）。`End` 时那通不再算在打。
+        pub fn call_event(id: u64, state: crate::CallState) {
+            let mut ev = json!({ "kind": "call", "id": id });
+            match state {
+                crate::CallState::Open => ev["state"] = json!("open"),
+                crate::CallState::Text(t) => {
+                    ev["state"] = json!("text");
+                    ev["text"] = json!(t);
+                }
+                crate::CallState::End(w) => {
+                    ev["state"] = json!("end");
+                    ev["why"] = json!(w);
+                    let mut c = native::CALL.lock().unwrap();
+                    if c.as_ref().is_some_and(|(i, _)| *i == id) {
+                        *c = None;
+                    }
+                }
+            }
+            native::EVENTS.lock().unwrap().push(ev);
+        }
+
         /// 清空内存里的数据（一个测试一个干净的开始）。
         pub fn reset() {
             native::DATA.lock().unwrap().clear();
@@ -646,6 +848,12 @@ pub mod host {
             native::PAGES.lock().unwrap().clear();
             *native::HTTP.lock().unwrap() = None;
             *native::PLACE.lock().unwrap() = None;
+            *native::CLIP.lock().unwrap() = None;
+            native::STOPS.lock().unwrap().clear();
+            *native::CALL.lock().unwrap() = None;
+            native::CALL_SENT.lock().unwrap().clear();
+            native::CALL_STOPS.lock().unwrap().clear();
+            *native::LISTEN.lock().unwrap() = None;
         }
     }
 }
@@ -671,6 +879,16 @@ mod tests {
             Event::Http { result: Err(e), .. } => assert_eq!(e, "断了"),
             e => panic!("{e:?}"),
         }
+        match Event::parse(&json!({ "kind": "recorded", "id": 5, "tag": "voice", "wav_b64": "UklGRg==" })) {
+            Event::Recorded { id: 5, tag, result: Ok(b) } => assert_eq!((tag.as_str(), b.as_slice()), ("voice", &b"RIFF"[..])),
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(Event::parse(&json!({ "kind": "recorded", "id": 6, "error": "不发了" })), Event::Recorded { result: Err(_), .. }));
+        match Event::parse(&json!({ "kind": "call", "id": 0, "state": "text", "text": "{}" })) {
+            Event::Call { id: 0, state: CallState::Text(t) } => assert_eq!(t, "{}"),
+            e => panic!("{e:?}"),
+        }
+        assert!(matches!(Event::parse(&json!({ "kind": "call", "id": 2, "state": "end", "why": "挂了" })), Event::Call { id: 2, state: CallState::End(_) }));
         assert!(matches!(Event::parse(&json!({ "kind": "tick", "at": "x" })), Event::Tick { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));

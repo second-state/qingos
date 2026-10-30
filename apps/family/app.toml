@@ -8,6 +8,7 @@ description = "子女远程设的提醒和照片：到点提醒爸妈，点了�
 command     = "bin/family.cwasm"
 network     = true                  # 同步要出门：拉计划、回传结果
 mic         = true                  # 爸妈录一段话捎给孩子（docs/adr/0018）：人点了「录一段话」才录
+call        = true                  # 爸妈和孩子打电话（docs/adr/0019）：人点了「打给孩子」「接听」才开麦
 memory_mb   = 48
 events      = ["tick"]              # 每分钟看一眼有没有到点的提醒，顺便换照片、同步
 pushes_per_hour = 30                # 提醒可能密，别被每小时六张卡在外面

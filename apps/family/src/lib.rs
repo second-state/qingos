@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
+mod phone;
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 struct Reminder {
     id: String,
@@ -1200,6 +1202,7 @@ fn on_event(ev: &Value) {
             // 每分钟同步一次：计划没变服务端回 304，不费流量；子女捎的话、改的提醒一分钟内到。
             // 只发请求，回来的在 on_http 里做；人这时点按钮不用等网络。
             start_sync();
+            phone::listen();
             close_day();
             fire_due();
             rotate_photo(ticks);
@@ -1219,6 +1222,11 @@ fn on_event(ev: &Value) {
         Some("recorded") => {
             if let qapp::Event::Recorded { id, result, .. } = qapp::Event::parse(ev) {
                 on_recorded(id, result);
+            }
+        }
+        Some("call") => {
+            if let qapp::Event::Call { id, state } = qapp::Event::parse(ev) {
+                phone::on_event(id, state);
             }
         }
         // 录音一直没回来（音频进程没起、重启了）：别一直停在「正在录」。
@@ -1262,6 +1270,10 @@ fn on_event(ev: &Value) {
             }
             if key.starts_with("voice:") {
                 on_voice_key(key);
+                return;
+            }
+            if key.starts_with("call:") {
+                phone::on_key(key);
                 return;
             }
             if key == "replay" {
@@ -1503,7 +1515,9 @@ fn contact_card(s: &State) -> Card {
         ("点一句".to_string(), "点下面的，就捎给孩子".to_string()),
         ("上次".to_string(), last),
     ];
-    let mut actions: Vec<(&str, &str)> = vec![("voice:start", "录一段话")];
+    // 配过对了第一个是「打给孩子」：卡上画三个，最后一句只能念出来。
+    let mut actions: Vec<(&str, &str)> = if phone::can_call(s) { vec![("call:dial", "打给孩子")] } else { vec![] };
+    actions.push(("voice:start", "录一段话"));
     actions.extend(QUICK.iter().map(|(k, t)| (*k, *t)));
     Card::kv("联系家人", pairs, "点「录一段话」，或者点下面一句，我捎给孩子。").with_ref("contact").with_actions(&actions).pinned()
 }
@@ -1714,6 +1728,66 @@ mod tests {
         assert_eq!(sent[0].1, (44 + 8 * 32000 + 2) / 3 * 4);
         assert!(state().voices.is_empty());
         assert!(host::data_read(&key).is_none());
+    }
+
+    /// 打电话（docs/adr/0019）：tick 时挂着等来电；来电弹卡，点「接听」才开始打，连上了回 accept；
+    /// 点「挂断」先说 hangup 再关。打给孩子：连上了发 call。「不接」从等来电的那条说 decline。
+    #[test]
+    fn calls_are_answered_dialed_and_hung_up() {
+        use qapp::host::test as t;
+        let _g = GLOBALS.lock().unwrap_or_else(|e| e.into_inner());
+        super::qinit();
+        t::reset();
+        phone::reset();
+        std::env::set_var("QING_FAMILY_SERVER", "https://kids.example");
+        host::data_write("state.json", br#"{"reminders": [], "photos": [], "photo_idx": 0, "outbox": [], "server": "https://kids.example", "token": "dev-1"}"#).unwrap();
+        *STATE.lock().unwrap() = None;
+        t::set_http(|_| Ok(host::Response { status: 304, body: vec![] }));
+        let tap = |key: &str, card: &str| on_event(&json!({ "kind": "action", "key": key, "card": card }));
+        let text = |id: u64, v: Value| {
+            t::call_event(id, CallState::Text(v.to_string()));
+            while t::pump() > 0 {}
+        };
+
+        on_event(&json!({ "kind": "tick", "at": "" }));
+        assert_eq!(t::listening().as_deref(), Some("wss://kids.example/family/call"));
+        assert!(serde_json::to_string(&contact_card(&state())).unwrap().contains("call:dial"), "配过对了能打");
+
+        // 来电：接听。
+        text(0, json!({ "t": "ring", "call": "c1", "from": "小明" }));
+        tap("call:accept", "call");
+        let (id, who) = t::calling().expect("点了接听该在打");
+        assert_eq!(who, "小明");
+        text(id, json!({ "t": "hello", "call": "c1" }));
+        assert_eq!(t::call_sent(), vec![(id, json!({ "t": "accept", "call": "c1" }).to_string())]);
+        text(id, json!({ "t": "talking", "call": "c1" }));
+        tap("call:hangup", "call");
+        assert_eq!(t::call_sent(), vec![(id, json!({ "t": "hangup", "call": "c1" }).to_string())]);
+        assert_eq!(t::call_stops(), vec![id]);
+        t::call_event(id, CallState::End("挂了".into()));
+        while t::pump() > 0 {}
+        assert!(t::calling().is_none());
+
+        // 打给孩子：连上了发 call；服务端说没人接，关连接。
+        tap("call:dial", "contact");
+        let (id2, who) = t::calling().unwrap();
+        assert_eq!(who, "孩子");
+        text(id2, json!({ "t": "hello" }));
+        assert_eq!(t::call_sent(), vec![(id2, json!({ "t": "call" }).to_string())]);
+        text(id2, json!({ "t": "ringing", "call": "c2" }));
+        text(id2, json!({ "t": "end", "call": "c2", "why": "no-answer" }));
+        assert_eq!(t::call_stops(), vec![id, id2]);
+        t::call_event(id2, CallState::End("对方关了连接".into()));
+        while t::pump() > 0 {}
+
+        // 不接：从等来电的那条说，不开始打。对方不打了的来电点不了接听。
+        text(0, json!({ "t": "ring", "call": "c3", "from": "小明" }));
+        tap("call:decline", "call");
+        assert_eq!(t::call_sent(), vec![(0, json!({ "t": "decline", "call": "c3" }).to_string())]);
+        text(0, json!({ "t": "ring", "call": "c4" }));
+        text(0, json!({ "t": "end", "call": "c4", "why": "hangup" }));
+        tap("call:accept", "call");
+        assert!(t::calling().is_none());
     }
 
     #[test]

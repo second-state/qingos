@@ -58,12 +58,13 @@ impl Capability for Weather {
             Some(c) => geocode(&c)?,
             None => host::location().ok_or_else(|| anyhow!("还没设家在哪（设置 → 系统），也没说哪个城市"))?,
         };
-        let (cur_t, cur_code, today, tomorrow) = forecast(place.lat, place.lon)?;
+        let wx = forecast(place.lat, place.lon)?;
+        let (cur_t, cur_code, today, tomorrow) = (wx.temp, wx.code, wx.days.first(), wx.days.get(1));
         let name = place.name;
 
         // 念出来的话：数字用汉字，温度取整。
         let mut spoken = format!("{name}现在{}，{}度", wmo_zh(cur_code), temp_zh(cur_t));
-        if let Some(t) = &today {
+        if let Some(t) = today {
             spoken.push_str(&format!(
                 "；今天{}，{}到{}度",
                 wmo_zh(t.code),
@@ -74,7 +75,7 @@ impl Capability for Weather {
                 spoken.push_str("，可能下雨");
             }
         }
-        if let Some(t) = &tomorrow {
+        if let Some(t) = tomorrow {
             spoken.push_str(&format!(
                 "；明天{}，{}到{}度",
                 wmo_zh(t.code),
@@ -92,7 +93,7 @@ impl Capability for Weather {
             "现在".to_string(),
             format!("{} {}°", wmo_zh(cur_code), cur_t.round() as i64),
         )];
-        for (k, d) in [("今天", &today), ("明天", &tomorrow)] {
+        for (k, d) in [("今天", today), ("明天", tomorrow)] {
             if let Some(d) = d {
                 let rain = if d.rain >= 50 {
                     format!("，{}% 雨", d.rain)
@@ -116,8 +117,8 @@ impl Capability for Weather {
             json!({
                 "city": name,
                 "current": { "temp_c": cur_t, "code": cur_code, "desc": wmo_zh(cur_code) },
-                "today": today.as_ref().map(DayWx::json),
-                "tomorrow": tomorrow.as_ref().map(DayWx::json),
+                "today": today.map(DayWx::json),
+                "tomorrow": tomorrow.map(DayWx::json),
             }),
             format!(
                 "查了{name}的天气：{}，{}度",
@@ -153,12 +154,21 @@ fn geocode(city: &str) -> Result<Place> {
         Ok(Place { name, region: String::new(), country: String::new(), lat, lon })
 }
 
-/// 一个经纬度的天气：现在的温度和天气码、今天、明天。能力和 tick 都用它。
-fn forecast(lat: f64, lon: f64) -> Result<(f64, u64, Option<DayWx>, Option<DayWx>)> {
+/// 一个地方的天气：现在的温度、天气码、风速，今天起三天。
+struct Wx {
+    temp: f64,
+    code: u64,
+    /// 公里每小时。
+    wind: Option<f64>,
+    days: Vec<DayWx>,
+}
+
+/// 一个经纬度的天气。能力和 tick 都用它。
+fn forecast(lat: f64, lon: f64) -> Result<Wx> {
         let wx_url = format!(
             "{}/v1/forecast?latitude={lat}&longitude={lon}&current=temperature_2m,weather_code,wind_speed_10m\
              &daily=temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max\
-             &timezone=auto&forecast_days=2",
+             &timezone=auto&forecast_days=3",
             env_or("QING_WEATHER_URL", "https://api.open-meteo.com").trim_end_matches('/')
         );
         let wx: Value = host::http_json(&wx_url).context("查天气")?;
@@ -167,26 +177,79 @@ fn forecast(lat: f64, lon: f64) -> Result<(f64, u64, Option<DayWx>, Option<DayWx
             .ok_or_else(|| anyhow!("天气接口没给温度"))?;
         let cur_code = wx["current"]["weather_code"].as_u64().unwrap_or(0);
         let day = |i: usize, key: &str| wx["daily"][key].as_array().and_then(|a| a.get(i)).cloned();
-        let today = DayWx::from(
-            day(0, "temperature_2m_min"),
-            day(0, "temperature_2m_max"),
-            day(0, "weather_code"),
-            day(0, "precipitation_probability_max"),
-        );
-        let tomorrow = DayWx::from(
-            day(1, "temperature_2m_min"),
-            day(1, "temperature_2m_max"),
-            day(1, "weather_code"),
-            day(1, "precipitation_probability_max"),
-        );
-    Ok((cur_t, cur_code, today, tomorrow))
+        let days = (0..3)
+            .map_while(|i| {
+                DayWx::from(
+                    day(i, "temperature_2m_min"),
+                    day(i, "temperature_2m_max"),
+                    day(i, "weather_code"),
+                    day(i, "precipitation_probability_max"),
+                )
+            })
+            .collect();
+    Ok(Wx { temp: cur_t, code: cur_code, wind: wx["current"]["wind_speed_10m"].as_f64(), days })
 }
 
 static WX_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// 上次钉卡用的所在地。
 static WX_PLACE: std::sync::Mutex<Option<Place>> = std::sync::Mutex::new(None);
 
-/// 订阅了 tick：刚起来和每三十分钟查一次家里的天气，钉一张「now」卡。版面的槽可以写 `weather:now`。
+/// 风速（公里每小时）换成老人听得懂的话。
+fn wind_zh(kmh: f64) -> &'static str {
+    match kmh {
+        k if k < 2.0 => "没风",
+        k if k < 12.0 => "微风",
+        k if k < 29.0 => "风不大",
+        k if k < 50.0 => "风有点大",
+        _ => "大风，少出门",
+    }
+}
+
+/// 点开天气看的那一页（ADR 0009，照 iOS 天气）：上面居中一块：地名、大字温度（细）、什么天、最高最低；
+/// 下面一张卡「三天」：一天一行，哪天、图标、几度到几度、下不下雨；再一张卡是一句建议。
+fn detail_page(name: &str, wx: &Wx, spoken: &str) -> Page {
+    let (_, tip) = weather_tip(wx.temp, wx.code);
+    let centered = |n: Node| Node::row(vec![Node::fill(), n, Node::fill()]);
+    let (hi, lo) = wx.days.first().map(|d| (d.max.round() as i64, d.min.round() as i64)).unwrap_or((wx.temp.round() as i64, wx.temp.round() as i64));
+    let wind = wx.wind.map(wind_zh).map(|w| format!(" · {w}")).unwrap_or_default();
+    let days = wx
+        .days
+        .iter()
+        .zip(["今天", "明天", "后天"])
+        .map(|(d, k)| {
+            let rain = if d.rain >= 30 {
+                Node::tag(format!("下雨 {}%", d.rain)).tone(Tone::Blue).with_icon(Icon::Rain)
+            } else {
+                Node::tag("不会下雨").tone(Tone::Soft)
+            };
+            Node::row(vec![
+                Node::text(k).size(Size::Large),
+                Node::icon(wmo_icon(d.code)).size(Size::Large).tone(Tone::Soft),
+                Node::text(wmo_zh(d.code)).size(Size::Large).tone(Tone::Soft),
+                Node::fill(),
+                Node::text(format!("{}°", d.min.round() as i64)).size(Size::Large).tone(Tone::Soft),
+                Node::text(format!("{}°", d.max.round() as i64)).size(Size::Large).bold(),
+                rain,
+            ])
+            .gap(Gap::Normal)
+        })
+        .collect();
+    // 上面那块紧一点（横屏只有 800 高）：地名、大字温度、一行「多云 · 最高 最低 · 风」。
+    let col = vec![
+        Node::col(vec![
+            centered(Node::text(name).size(Size::Large)),
+            centered(Node::text(format!("{}°", wx.temp.round() as i64)).size(Size::Huge)),
+            centered(Node::row(vec![Node::icon(wmo_icon(wx.code)).size(Size::Large).tone(Tone::Soft), Node::text(format!("{} · 最高 {hi}° 最低 {lo}°{wind}", wmo_zh(wx.code))).size(Size::Large).tone(Tone::Soft)]).gap(Gap::Small)),
+        ])
+        .gap(Gap::None),
+        Node::group(Some("三天"), days),
+        Node::text(tip).size(Size::Large).tone(Tone::Soft),
+    ];
+    Page::new("now", &format!("{name}的天气"), Node::col(col)).with_spoken(spoken.to_string())
+}
+
+/// 订阅了 tick：刚起来和每三十分钟查一次家里的天气，钉一张「now」卡，再交一页详情（同一个 ref）。
+/// 版面的槽写 `weather:now`；设计稿上 `tap = "weather:now"` 点了就开这一页。
 pub fn weather_event(ev: &Value) {
     if ev["kind"].as_str() != Some("tick") {
         return;
@@ -207,14 +270,16 @@ pub fn weather_event(ev: &Value) {
     };
     let name = place.name;
     match forecast(place.lat, place.lon) {
-        Ok((cur_t, cur_code, today, _)) => {
+        Ok(wx) => {
+            let (cur_t, cur_code, today) = (wx.temp, wx.code, wx.days.first());
             let mut pairs = vec![(format!("{}°", cur_t.round() as i64), wmo_zh(cur_code).to_string())];
-            if let Some(t) = &today {
+            if let Some(t) = today {
                 pairs.push(("今天".into(), format!("{} {}–{}°", wmo_zh(t.code), t.min.round() as i64, t.max.round() as i64)));
             }
             let spoken = format!("{name}现在{}，{}度。", wmo_zh(cur_code), temp_zh(cur_t));
             // 给设计稿的字段：温度、天气、一句建议、图标（cloudy / sunny / rain / snow / fog）。
             let (icon, tip) = weather_tip(cur_t, cur_code);
+            host::page(detail_page(&name, &wx, &spoken));
             let card = Card::kv(name, pairs, spoken)
                 .with_ref("now")
                 .pinned()
@@ -310,6 +375,19 @@ pub fn weather_tip(t: f64, code: u64) -> (&'static str, &'static str) {
         _ => "天气舒适　适合散步",
     };
     (icon, tip)
+}
+
+/// WMO 天气代码 → 页上的图标。
+fn wmo_icon(code: u64) -> Icon {
+    match code {
+        0 | 1 => Icon::Sun,
+        2 => Icon::PartlyCloudy,
+        45 | 48 => Icon::Fog,
+        51..=67 | 80..=82 => Icon::Rain,
+        71..=77 | 85 | 86 => Icon::Snow,
+        95..=99 => Icon::Thunder,
+        _ => Icon::Cloud,
+    }
 }
 
 pub fn wmo_zh(code: u64) -> &'static str {
@@ -432,6 +510,9 @@ impl Capability for MessageSend {
 mod tests {
     use super::*;
 
+    /// 测试替身的 host 是全局的：用它的测试排着跑。
+    static HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn city_without_time_words() {
         assert_eq!(strip_time_words("上海明天"), "上海");
@@ -448,6 +529,7 @@ mod tests {
     #[test]
     fn home_weather_uses_the_place() {
         use std::sync::{Arc, Mutex};
+        let _g = HOST.lock().unwrap_or_else(|e| e.into_inner());
         host::test::reset();
         let asked: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
         let a = asked.clone();
@@ -465,6 +547,40 @@ mod tests {
         let asked = asked.lock().unwrap();
         assert_eq!(asked.len(), 1, "{asked:?}");
         assert!(asked[0].contains("latitude=30.29&longitude=120.16"), "{}", asked[0]);
+        host::test::reset();
+    }
+
+    /// tick 时钉卡，也交一页详情，ref 都是 now：设计稿上点天气就开这页。
+    #[test]
+    fn tick_gives_a_detail_page() {
+        let _g = HOST.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        host::test::set_http(|_| {
+            let body = json!({
+                "current": { "temperature_2m": 21.6, "weather_code": 3, "wind_speed_10m": 8.0 },
+                "daily": {
+                    "temperature_2m_min": [16.0, 15.0, 14.0],
+                    "temperature_2m_max": [26.0, 24.0, 22.0],
+                    "weather_code": [2, 61, 0],
+                    "precipitation_probability_max": [10, 70, 0]
+                }
+            });
+            Ok(host::Response { status: 200, body: body.to_string().into_bytes() })
+        });
+        host::test::set_place(Some(Place { name: "杭州".into(), region: "浙江".into(), country: "中国".into(), lat: 30.29, lon: 120.16 }));
+        weather_event(&json!({ "kind": "tick" }));
+        let p = host::test::pages().pop().expect("交了页");
+        assert_eq!((p.ref_.as_str(), p.title.as_str()), ("now", "杭州的天气"));
+        let lines = p.lines();
+        assert_eq!(lines[1..4], ["杭州", "22°", "阴 · 最高 26° 最低 16° · 微风"], "{lines:?}");
+        // 一天一行：哪天、什么天、最低、最高、下不下雨。
+        let day = |k: &str| lines.iter().position(|l| l == k).unwrap_or_else(|| panic!("没有{k}：{lines:?}"));
+        assert_eq!(lines[day("今天") + 1..day("今天") + 5], ["多云", "16°", "26°", "不会下雨"]);
+        assert_eq!(lines[day("明天") + 1..day("明天") + 5], ["小雨", "15°", "24°", "下雨 70%"]);
+        assert_eq!(lines[day("后天") + 1..day("后天") + 5], ["晴", "14°", "22°", "不会下雨"]);
+        let tree = serde_json::to_string(&p.tree).unwrap();
+        assert!(["\"icon\":\"cloud\"", "\"icon\":\"partly_cloudy\"", "\"icon\":\"rain\"", "\"icon\":\"sun\""].iter().all(|i| tree.contains(i)), "{tree}");
+        assert!(p.spoken.contains("杭州现在"), "没屏也能念：{}", p.spoken);
         host::test::reset();
     }
 }

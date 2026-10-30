@@ -35,13 +35,13 @@ fn home() -> El {
     let card = |t: &str, h: &str, b: &str| {
         El::boxed(
             Surface::Flat,
-            RADIUS,
+            radius(),
             El::col(vec![
                 label(t),
                 El::Space(0.0, 10.0),
-                El::text(h, TextStyle::new(FS_CARD_H, ink()).bold().leading(1.3)),
+                El::text(h, TextStyle::new(fs_card_h(), ink()).bold().leading(1.3)),
                 El::Space(0.0, 6.0),
-                El::text(b, TextStyle::new(FS_BODY, ink2())),
+                El::text(b, TextStyle::new(fs_body(), ink2())),
             ]),
         )
         .pad(Edges::xy(30.0, 26.0))
@@ -57,7 +57,7 @@ fn home() -> El {
             El::Space(0.0, 26.0),
             card("天气", "22° 多云", "傍晚有雨 · 出门带伞"),
             El::vfill(),
-            El::text("控制台 http://192.168.1.20:8080 · 口令 7 3 1 9", TextStyle::new(FS_SMALL, ink3()).tracking(0.08)),
+            El::text("控制台 http://192.168.1.20:8080 · 口令 7 3 1 9", TextStyle::new(fs_small(), ink3()).tracking(0.08)),
         ],
         land(),
     );
@@ -72,11 +72,11 @@ fn stream() -> El {
     let row = |icon: &str, text: &str, time: &str, warn: bool| {
         El::col(vec![
             El::row(vec![
-                El::text(icon, TextStyle::new(FS_BODY, ink3())).w(Len::Px(28.0)),
+                El::text(icon, TextStyle::new(fs_body(), ink3())).w(Len::Px(28.0)),
                 El::Space(22.0, 0.0),
-                El::text(text, TextStyle::new(FS_BODY, if warn { accent() } else { ink2() }).lines(1)).w(Len::Fill(1.0)),
+                El::text(text, TextStyle::new(fs_body(), if warn { accent() } else { ink2() }).lines(1)).w(Len::Fill(1.0)),
                 El::Space(22.0, 0.0),
-                mono(time, FS_META, ink3()),
+                mono(time, fs_meta(), ink3()),
             ])
             .pad(Edges::new(6.0, 22.0, 6.0, 22.0)),
             El::Divider,
@@ -84,7 +84,7 @@ fn stream() -> El {
     };
     let ask = El::boxed(
         Surface::Raise,
-        RADIUS,
+        radius(),
         El::col(vec![
             El::text("要把「买牛奶」加到清单吗？", TextStyle::new(32.0, ink()).bold().leading(1.35)),
             El::Space(0.0, 8.0),
@@ -125,9 +125,9 @@ fn ledger() -> El {
     let row = |t: &str, time: &str, m: &str, btn: El| {
         list_row(
             El::row(vec![
-                El::text(t, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)),
+                El::text(t, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2)),
                 El::Space(14.0, 0.0),
-                mono(time, FS_META, ink2()),
+                mono(time, fs_meta(), ink2()),
             ])
             .w(Len::Fit),
             Some(meta(m)),
@@ -150,7 +150,7 @@ fn ledger() -> El {
 
 fn settings() -> El {
     let row = |t: &str, m: &str, right: El| {
-        list_row(El::text(t, TextStyle::new(FS_ROW_H, ink()).bold().leading(1.2)), Some(meta(m)), vec![right])
+        list_row(El::text(t, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2)), Some(meta(m)), vec![right])
     };
     let right = right_column(
         h1("设置"),
@@ -245,7 +245,7 @@ fn cards() -> El {
         El::Space(0.0, 18.0),
         El::row(vec![pill(accent(), "在问", false), El::Space(18.0, 0.0), pill(ink3(), "静音", true)]).w(Len::Fit),
     ]);
-    let right = right_column(h1("七种卡"), Some(El::text("text · list · kv · progress · notice", TextStyle::new(FS_META, ink2()))), vec![grid], land());
+    let right = right_column(h1("七种卡"), Some(El::text("text · list · kv · progress · notice", TextStyle::new(fs_meta(), ink2()))), vec![grid], land());
     page(left("擎 · 卡", 2, Some(ring)), right)
 }
 

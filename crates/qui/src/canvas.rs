@@ -498,6 +498,35 @@ impl Canvas {
         self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
+    /// 玻璃的光（照 iOS 的玻璃）：一圈亮边，上面亮、下面淡；里面上半截一层由白到透明的高光。
+    /// 先虚化、填底，再画它。`s` 是缩放。
+    pub fn sheen(&mut self, r: Area, radius: f32, s: f32) {
+        // 上半截的高光：圆角矩形的上半，往下渐隐。下面的角在透明处，看不出来。
+        let top = Area::new(r.x, r.y, r.w, r.h * 0.5);
+        self.fill_rrect_vgradient(top, radius, Color(255, 255, 255, 46), Color(255, 255, 255, 0));
+        // 亮边：渐变的描边，顶上最亮。
+        let w = 1.6 * s;
+        let Some(path) = rrect_path(r.inset(w / 2.0, w / 2.0, w / 2.0, w / 2.0), radius) else {
+            return;
+        };
+        let Some(shader) = tiny_skia::LinearGradient::new(
+            tiny_skia::Point::from_xy(r.x, r.y),
+            tiny_skia::Point::from_xy(r.x, r.y + r.h),
+            vec![
+                tiny_skia::GradientStop::new(0.0, Color(255, 255, 255, 210).skia()),
+                tiny_skia::GradientStop::new(0.45, Color(255, 255, 255, 70).skia()),
+                tiny_skia::GradientStop::new(1.0, Color(255, 255, 255, 120).skia()),
+            ],
+            tiny_skia::SpreadMode::Pad,
+            Transform::identity(),
+        ) else {
+            return;
+        };
+        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let stroke = tiny_skia::Stroke { width: w, ..Default::default() };
+        self.pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+    }
+
     pub fn fill_rect(&mut self, r: Area, c: Color) {
         let Some(rect) = Rect::from_xywh(r.x, r.y, r.w, r.h) else {
             return;
@@ -525,7 +554,9 @@ impl Canvas {
     /// 一段圆弧的路径：圆心、半径、起止角（弧度，顺时针，0 在右）。
     pub fn arc_path(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
         let mut p = PathBuilder::new();
-        let n = ((a1 - a0).abs() / 0.35).ceil().max(2.0) as usize;
+        // 一段的角度按半径定：大圆要更多段，不然看出是多边形（开机的大标记）。
+        let step = (2.0 / r.max(1.0)).sqrt().clamp(0.04, 0.35);
+        let n = ((a1 - a0).abs() / step).ceil().max(2.0) as usize;
         for i in 0..=n {
             let a = a0 + (a1 - a0) * i as f32 / n as f32;
             let (x, y) = (cx + r * a.cos(), cy + r * a.sin());
@@ -536,6 +567,14 @@ impl Canvas {
             }
         }
         p.finish()
+    }
+
+    /// 填一条封闭的路径。
+    pub fn fill_path(&mut self, path: &Path, c: Color) {
+        let mut paint = Paint::default();
+        paint.set_color(c.skia());
+        paint.anti_alias = true;
+        self.pix.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
     pub fn fill_circle(&mut self, cx: f32, cy: f32, radius: f32, c: Color) {

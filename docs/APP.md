@@ -231,7 +231,11 @@ let tree = Node::col(vec![
 host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）。
+- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）、
+  `icon`（一个图标）、`tag`（小标签，不能点）、`progress`（进度条，可带一行字）、`switch`（一行字加一个开关，点了收到 `action`，开关由你交新页改）、`divider`（一条横线）。
+- 图标只能选名字（`Icon`：天气的 sun、moon、cloud、partly_cloudy、rain、snow、thunder、fog、wind，常用的 home、bell、clock、calendar、check、plus、person、phone、message、heart、star、pill、list、image、mic、lock、location、warning、info）。
+  图标是系统画的线条图标。`button`、`item`、`tag` 能用 `.with_icon(Icon::Phone)` 在字前面带一个。`icon` 的大小用 `Size`，颜色用 `Tone`。
+  缺图标就提，不能自己交图。
 - 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
 - 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
 - 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。

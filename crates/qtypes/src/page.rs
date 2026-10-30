@@ -49,7 +49,7 @@ impl Page {
     }
 }
 
-/// 界面树的一个节点。只有这几种：组件长在系统里，app 只说要哪个。
+/// 界面树的一个节点。只有这几种：控件长在系统里，app 只说要哪个。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "el", rename_all = "snake_case")]
 pub enum Node {
@@ -74,12 +74,14 @@ pub enum Node {
         #[serde(default, skip_serializing_if = "is_false")]
         bold: bool,
     },
-    /// 按钮：点了 app 收到 `action`，key 是这里写的。
+    /// 按钮：点了 app 收到 `action`，key 是这里写的。可以在字前面带一个图标。
     Button {
         label: String,
         key: String,
         #[serde(default, skip_serializing_if = "is_false")]
         primary: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<Icon>,
     },
     /// 一组切换钮：几个里选一个，`on` 是选着的那个的 key。比按钮小，没有箭头（「全部 / 爸爸 / 妈妈」）。
     /// 点了 app 收到 `action`，key 是那一个的 key；换哪个选着由 app 交新的页。
@@ -99,7 +101,41 @@ pub enum Node {
         done: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         key: Option<String>,
+        /// 开头画一个图标。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<Icon>,
     },
+    /// 一个图标。大小按字号的名字，颜色按主题的名字。
+    Icon {
+        icon: Icon,
+        #[serde(default)]
+        size: Size,
+        #[serde(default)]
+        tone: Tone,
+    },
+    /// 小标签：一小段字放在胶囊里，比如「已完成」「下雨 70%」。不能点。
+    Tag {
+        text: String,
+        #[serde(default)]
+        tone: Tone,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        icon: Option<Icon>,
+    },
+    /// 进度条：`value` 从 0 到 1。上面可以有一行字。
+    Progress {
+        value: f32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// 开关：一行字，右边一个开关。点了 app 收到 `action`，key 是这里写的；开还是关由 app 交新的页。
+    Switch {
+        label: String,
+        key: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        on: bool,
+    },
+    /// 一条横线。
+    Divider,
     /// 一个框：上面可以有一行小标题，里面的东西之间画线。
     Group {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,6 +144,42 @@ pub enum Node {
     },
     /// 占住剩下的地方：后面的东西推到底（竖着）或推到右边（横着）。
     Fill,
+}
+
+/// 图标的名字。图标是系统画的，一种线条风格；app 只能选名字（ADR 0017 第 3 条）。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Icon {
+    // 天气
+    Sun,
+    Moon,
+    Cloud,
+    PartlyCloudy,
+    Rain,
+    Snow,
+    Thunder,
+    Fog,
+    Wind,
+    // 常用
+    Home,
+    Bell,
+    Clock,
+    Calendar,
+    Check,
+    Plus,
+    Person,
+    Phone,
+    Message,
+    Heart,
+    Star,
+    Pill,
+    List,
+    Image,
+    Mic,
+    Lock,
+    Location,
+    Warning,
+    Info,
 }
 
 /// 切换钮里的一个。
@@ -170,7 +242,7 @@ impl Node {
     }
 
     pub fn button(label: &str, key: &str) -> Self {
-        Node::Button { label: label.into(), key: key.into(), primary: false }
+        Node::Button { label: label.into(), key: key.into(), primary: false, icon: None }
     }
 
     /// 一组切换钮：`(字, key)`，`on` 是选着的 key。
@@ -179,7 +251,28 @@ impl Node {
     }
 
     pub fn item(primary: impl Into<String>) -> Self {
-        Node::Item { primary: primary.into(), secondary: None, badge: None, done: false, key: None }
+        Node::Item { primary: primary.into(), secondary: None, badge: None, done: false, key: None, icon: None }
+    }
+
+    pub fn icon(icon: Icon) -> Self {
+        Node::Icon { icon, size: Size::Body, tone: Tone::Ink }
+    }
+
+    pub fn tag(text: impl Into<String>) -> Self {
+        Node::Tag { text: text.into(), tone: Tone::Ink, icon: None }
+    }
+
+    /// 进度条：`value` 从 0 到 1，超出的按两头算。
+    pub fn progress(value: f32) -> Self {
+        Node::Progress { value: value.clamp(0.0, 1.0), label: None }
+    }
+
+    pub fn switch(label: &str, key: &str, on: bool) -> Self {
+        Node::Switch { label: label.into(), key: key.into(), on }
+    }
+
+    pub fn divider() -> Self {
+        Node::Divider
     }
 
     pub fn group(title: Option<&str>, items: Vec<Node>) -> Self {
@@ -199,14 +292,14 @@ impl Node {
     }
 
     pub fn size(mut self, s: Size) -> Self {
-        if let Node::Text { size, .. } = &mut self {
+        if let Node::Text { size, .. } | Node::Icon { size, .. } = &mut self {
             *size = s;
         }
         self
     }
 
     pub fn tone(mut self, t: Tone) -> Self {
-        if let Node::Text { tone, .. } = &mut self {
+        if let Node::Text { tone, .. } | Node::Icon { tone, .. } | Node::Tag { tone, .. } = &mut self {
             *tone = t;
         }
         self
@@ -248,6 +341,22 @@ impl Node {
         self
     }
 
+    /// 按钮、清单的一条、小标签：前面带一个图标。
+    pub fn with_icon(mut self, i: Icon) -> Self {
+        if let Node::Button { icon, .. } | Node::Item { icon, .. } | Node::Tag { icon, .. } = &mut self {
+            *icon = Some(i);
+        }
+        self
+    }
+
+    /// 进度条上面的字。
+    pub fn label(mut self, s: impl Into<String>) -> Self {
+        if let Node::Progress { label, .. } = &mut self {
+            *label = Some(s.into());
+        }
+        self
+    }
+
     pub fn key(mut self, k: impl Into<String>) -> Self {
         if let Node::Item { key, .. } = &mut self {
             *key = Some(k.into());
@@ -272,17 +381,26 @@ impl Node {
                 out.push(s);
             }
             Node::Button { label, .. } => out.push(format!("[{label}]")),
+            Node::Tag { text, .. } => out.push(text.clone()),
+            Node::Progress { value, label } => {
+                let pct = format!("{}%", (value * 100.0).round() as i64);
+                out.push(match label {
+                    Some(l) => format!("{l}  {pct}"),
+                    None => pct,
+                })
+            }
+            Node::Switch { label, on, .. } => out.push(format!("[{label}：{}]", if *on { "开" } else { "关" })),
             Node::Choice { items, on } => {
                 out.push(items.iter().map(|c| if c.key == *on { format!("[{}]", c.label) } else { c.label.clone() }).collect::<Vec<_>>().join(" / "))
             }
-            Node::Fill => {}
+            Node::Icon { .. } | Node::Divider | Node::Fill => {}
         }
     }
 
     fn buttons(&self, out: &mut Vec<(String, String)>) {
         match self {
             Node::Col { items, .. } | Node::Row { items, .. } | Node::Group { items, .. } => items.iter().for_each(|n| n.buttons(out)),
-            Node::Button { label, key, .. } => out.push((label.clone(), key.clone())),
+            Node::Button { label, key, .. } | Node::Switch { label, key, .. } => out.push((label.clone(), key.clone())),
             Node::Choice { items, .. } => out.extend(items.iter().map(|c| (c.label.clone(), c.key.clone()))),
             _ => {}
         }
@@ -314,5 +432,26 @@ mod tests {
         // 没写的字段取默认：app 可以只写最少的。
         let n: Node = serde_json::from_str(r#"{"el":"text","text":"hi"}"#).unwrap();
         assert_eq!(n, Node::text("hi"));
+    }
+
+    #[test]
+    fn icons_and_small_controls_round_trip() {
+        let p = Page::new(
+            "now",
+            "天气",
+            Node::col(vec![
+                Node::icon(Icon::PartlyCloudy).size(Size::Huge).tone(Tone::Accent),
+                Node::tag("下雨 70%").tone(Tone::Blue).with_icon(Icon::Rain),
+                Node::divider(),
+                Node::progress(1.4).label("电量"),
+                Node::switch("早上提醒", "morning", true),
+                Node::button("打电话", "call").with_icon(Icon::Phone),
+            ]),
+        );
+        let s = serde_json::to_string(&p).unwrap();
+        assert!(s.contains(r#""icon":"partly_cloudy""#), "{s}");
+        assert_eq!(serde_json::from_str::<Page>(&s).unwrap(), p);
+        assert_eq!(p.lines(), vec!["天气", "下雨 70%", "电量  100%", "[早上提醒：开]", "[打电话]"]);
+        assert_eq!(p.buttons().len(), 2);
     }
 }

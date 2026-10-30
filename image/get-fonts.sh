@@ -25,10 +25,12 @@ S=https://github.com/notofonts/noto-cjk/raw/main/Serif/SubsetOTF/SC
 for w in Regular SemiBold Bold Black; do sub NotoSerifSC-$w.otf $S/NotoSerifSC-$w.otf; done
 for w in Regular Medium; do sub LXGWWenKai-$w.ttf https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-$w.ttf; done
 sub LongCang-Regular.ttf https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf
-if [ ! -f "$D/InterDisplay-Black.ttf" ]; then
-  echo "   拉 Inter Display"
+# Inter：界面上的拉丁字母和数字（汉字退到思源黑体，照 iOS 的 SF Pro 配苹方）；Inter Display：大数字。
+if [ ! -f "$D/InterDisplay-Black.ttf" ] || [ ! -f "$D/Inter-Regular.ttf" ]; then
+  echo "   拉 Inter"
   curl -sSfL -o "$T/inter.zip" https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
-  (cd "$T" && unzip -qo inter.zip 'extras/ttf/InterDisplay-*.ttf')
+  (cd "$T" && unzip -qo inter.zip 'extras/ttf/InterDisplay-*.ttf' 'extras/ttf/Inter-*.ttf')
   for w in Regular Medium SemiBold Bold ExtraBold Black; do python3 -I "$(dirname "$0")/font-subset.py" "$T/extras/ttf/InterDisplay-$w.ttf" "$D/InterDisplay-$w.ttf" latin >/dev/null; done
+  for w in Regular Medium SemiBold Bold; do python3 -I "$(dirname "$0")/font-subset.py" "$T/extras/ttf/Inter-$w.ttf" "$D/Inter-$w.ttf" latin >/dev/null; done
 fi
 ls -la "$D"

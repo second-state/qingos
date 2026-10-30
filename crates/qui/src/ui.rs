@@ -216,6 +216,8 @@ pub struct BoxEl {
     pub border: Option<(Color, f32)>,
     pub drop: Option<Drop>,
     pub frost: f32,
+    /// 玻璃（照 iOS）：毛玻璃之上加一圈亮边和上半截的高光。
+    pub glass: bool,
 }
 
 /// 字怎么横着放。
@@ -357,6 +359,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     /// 一层叠一层：`under` 铺满，`over` 叠在上面贴底。浮层（捎话、提醒）盖在版面上用。
@@ -379,6 +382,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     pub fn empty_box(surface: Surface, radius: f32) -> El {
@@ -400,6 +404,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
     /// 一张照片铺满的框，子元素叠在照片上。遮罩在下半截（叠层贴底）、在左（叠层贴顶）或没有（当底图，叠层铺满）。
@@ -422,6 +427,7 @@ impl El {
             border: None,
             drop: None,
             frost: 0.0,
+            glass: false,
         })
     }
 
@@ -512,6 +518,16 @@ impl El {
             b.border = border;
             b.drop = drop;
             b.frost = frost;
+        }
+        self
+    }
+    /// 玻璃：框底下的先虚掉（没写毛玻璃就虚 20），填底之后加亮边和高光。
+    pub fn glass(mut self) -> El {
+        if let El::Box(b) = &mut self {
+            b.glass = true;
+            if b.frost <= 0.0 {
+                b.frost = 20.0;
+            }
         }
         self
     }
@@ -1052,6 +1068,9 @@ impl<'a> Frame<'a> {
                         self.cv.fill_rrect(area, radius, Color(0, 0, 0, 28));
                     }
                 }
+                if b.glass {
+                    self.cv.sheen(area, radius, s);
+                }
                 if let Some((c, w)) = b.border {
                     if let Some(p) = crate::canvas::rrect_path(area.inset(w * s / 2.0, w * s / 2.0, w * s / 2.0, w * s / 2.0), radius) {
                         self.cv.stroke(&p, w * s, c);
@@ -1370,39 +1389,51 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             cv.stroke(&p, lw, color);
         }
     };
+    // 照 iOS 的状态栏：实心的形状，粗的弧，小尺寸也清楚；不是细线。
     match icon {
         Icon::Wifi { on } => {
-            let (ox, oy) = (cx, a.y + h * 0.92);
-            for (i, r) in [0.30, 0.56, 0.82].iter().enumerate() {
-                let r = r * h;
-                let spread = 0.62;
-                if let Some(p) = Canvas::arc_path(ox, oy, r, -std::f32::consts::FRAC_PI_2 - spread, -std::f32::consts::FRAC_PI_2 + spread) {
-                    cv.stroke(&p, lw, color);
+            // 扇形：底下一块实心的扇，上面两道粗弧，都从同一个圆心出去。
+            let (ox, oy) = (cx, a.y + h * 0.9);
+            let spread = 0.72;
+            let (a0, a1) = (-std::f32::consts::FRAC_PI_2 - spread, -std::f32::consts::FRAC_PI_2 + spread);
+            let band = h * 0.17;
+            for r in [0.47, 0.76] {
+                if let Some(p) = Canvas::arc_path(ox, oy, r * h, a0 + 0.06, a1 - 0.06) {
+                    cv.stroke(&p, band, color);
                 }
-                let _ = i;
             }
-            cv.fill_circle(ox, oy - h * 0.06, lw * 0.9, color);
+            let mut p = PathBuilder::new();
+            p.move_to(ox, oy);
+            let r = h * 0.27;
+            p.line_to(ox + r * a0.cos(), oy + r * a0.sin());
+            p.quad_to(ox, oy - r * 1.32, ox + r * a1.cos(), oy + r * a1.sin());
+            p.close();
+            if let Some(p) = p.finish() {
+                cv.fill_path(&p, color);
+                cv.stroke(&p, band * 0.35, color);
+            }
             if !on {
                 slash(cv);
             }
         }
         Icon::Sound { on } => {
-            // 喇叭：一个小矩形加一个梯形，再两道弧。
+            // 喇叭：实心的一块，再两道粗弧。
             let mut p = PathBuilder::new();
-            let x0 = a.x + w * 0.12;
-            p.move_to(x0, cy - h * 0.18);
-            p.line_to(x0 + w * 0.18, cy - h * 0.18);
-            p.line_to(x0 + w * 0.40, cy - h * 0.42);
-            p.line_to(x0 + w * 0.40, cy + h * 0.42);
-            p.line_to(x0 + w * 0.18, cy + h * 0.18);
-            p.line_to(x0, cy + h * 0.18);
+            let x0 = a.x + w * 0.1;
+            p.move_to(x0, cy - h * 0.17);
+            p.line_to(x0 + w * 0.17, cy - h * 0.17);
+            p.line_to(x0 + w * 0.38, cy - h * 0.4);
+            p.line_to(x0 + w * 0.38, cy + h * 0.4);
+            p.line_to(x0 + w * 0.17, cy + h * 0.17);
+            p.line_to(x0, cy + h * 0.17);
             p.close();
             if let Some(p) = p.finish() {
-                cv.stroke(&p, lw, color);
+                cv.fill_path(&p, color);
+                cv.stroke(&p, lw * 0.6, color);
             }
-            for r in [0.28, 0.48] {
-                if let Some(p) = Canvas::arc_path(x0 + w * 0.42, cy, r * h, -0.9, 0.9) {
-                    cv.stroke(&p, lw, color);
+            for r in [0.27, 0.47] {
+                if let Some(p) = Canvas::arc_path(x0 + w * 0.42, cy, r * h, -0.85, 0.85) {
+                    cv.stroke(&p, lw * 1.25, color);
                 }
             }
             if !on {
@@ -1410,9 +1441,12 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             }
         }
         Icon::Model { on } => {
-            // 云：和线条图标里的同一朵，放大一点占满格子。
-            let d = h * 1.15;
-            draw_glyph(cv, Glyph::Cloud, Area::new(cx - d / 2.0, cy - d / 2.0, d, d), color);
+            // 云：实心，三个圆和一条底拼起来。
+            let (bx, by) = (cx, cy + h * 0.08);
+            cv.fill_circle(bx - h * 0.3, by + h * 0.04, h * 0.2, color);
+            cv.fill_circle(bx + h * 0.02, by - h * 0.1, h * 0.3, color);
+            cv.fill_circle(bx + h * 0.33, by + h * 0.06, h * 0.18, color);
+            cv.fill_rrect(Area::new(bx - h * 0.3, by + h * 0.02, h * 0.63, h * 0.22), h * 0.11, color);
             if !on {
                 slash(cv);
             }

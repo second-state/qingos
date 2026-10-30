@@ -140,7 +140,9 @@ fn sheet() -> El {
         rows.push(El::row(cells).gap(10.0));
         rows.push(El::Space(0.0, 34.0));
     }
-    let mut col = vec![h1("图标"), El::Space(0.0, 40.0)];
+    // 状态栏的图标：正常的、没有的（划掉）。
+    let status_row = El::row(vec![status_icons(true, true, true, Some(0.7)), El::Space(60.0, 0.0), status_icons(false, false, false, Some(0.15))]).w(Len::Fit).cross(Cross::Center);
+    let mut col = vec![El::row(vec![h1("图标"), El::fill(), status_row]).cross(Cross::Center), El::Space(0.0, 40.0)];
     col.extend(rows);
     El::col(col).pad(Edges::all(60.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }

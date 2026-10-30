@@ -119,13 +119,13 @@ font = "sans"
 size = 24
 color = "#FFFFFF"
 
-# 两个毛玻璃按钮
+# 三个玻璃按钮（照 iOS 的玻璃：虚化、半透明的底、亮边、上半截高光；亮边由 glass 画，不再描边）
 [[item]]
 at = [49, 680, 302, 100]
 radius = 20
 frost = 16
+glass = true
 fill = "linear(110, #5A4E4466 0, #4A403866 1)"
-border = ["#FFFFFF50", 1.2]
 tap = "today"
 
 [[item]]
@@ -155,8 +155,8 @@ valign = "middle"
 at = [374, 680, 312, 100]
 radius = 20
 frost = 16
+glass = true
 fill = "linear(110, #5A4E4466 0, #4A403866 1)"
-border = ["#FFFFFF50", 1.2]
 tap = "contact"
 
 [[item]]
@@ -178,8 +178,8 @@ valign = "middle"
 at = [709, 680, 302, 100]
 radius = 20
 frost = 16
+glass = true
 fill = "linear(110, #44744F99 0, #38634399 1)"
-border = ["#FFFFFF50", 1.2]
 tap = "sys:ask"
 
 [[item]]
@@ -202,7 +202,9 @@ valign = "middle"
 width = 825
 radius = 36
 pad = 56
-card = "#1E1B17"
+# 卡是玻璃：底下的照片虚着透上来，卡的底留七成多白，字看得清。
+glass = true
+card = "#FFFDF8C4"
 title = [29, "#B4533A"]
 head = [60, "#EFE7DA"]
 body = [25, "#A79E92"]
@@ -211,4 +213,4 @@ primary = ["#3D6A47", "#FFFFFF"]
 secondary = ["#2C2620", "#E6DCCD"]
 secondary_border = "#433A31"
 dim = "#140F0A33"
-blur = 18
+blur = 10

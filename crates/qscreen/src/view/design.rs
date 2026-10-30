@@ -331,14 +331,19 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
     let fill = it.fill.as_deref().map(|f| c.bind(f)).and_then(|f| it.colors.get(&f).cloned().or(Some(f))).and_then(|f| fill_of(&f));
     let border = it.border.as_ref().and_then(|(col, w)| Some((color_of(col)?, *w)));
     let drop = it.drop.as_ref().and_then(drop_of);
-    let framed = fill.is_some() || border.is_some() || drop.is_some() || it.frost.is_some();
+    let framed = fill.is_some() || border.is_some() || drop.is_some() || it.frost.is_some() || it.glass;
     let mut el = match (framed, content) {
         (false, Some(e)) => e,
         (false, None) if it.tap.is_some() => El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0)).h(Len::Fill(1.0)),
         (false, None) => return None,
         (true, content) => {
             let inner = content.unwrap_or(El::Space(0.0, 0.0));
-            El::boxed(Surface::None, it.radius.unwrap_or(0.0), inner).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Stretch).paint(fill, border, drop, it.frost.unwrap_or(0.0))
+            let b = El::boxed(Surface::None, it.radius.unwrap_or(0.0), inner).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Stretch).paint(fill, border, drop, it.frost.unwrap_or(0.0));
+            if it.glass {
+                b.glass()
+            } else {
+                b
+            }
         }
     };
     if let Some(t) = &it.tap {

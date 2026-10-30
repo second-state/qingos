@@ -95,21 +95,21 @@ pub fn ask_key(id: u32, key: &str, text: &str, accent: bool) -> El {
     .id(id)
 }
 
-/// 右上角的状态图标：无线、模型、声音、电量。正常更淡，出事深一档并划掉。不用强调色：强调色只给能点的主动作。
+/// 右上角的状态图标：无线、模型、声音、电量。照 iOS 的状态栏：正常是墨色的实心图标，没有的变淡并划掉。
 /// 电量 None 就不画（没电池）。
 pub fn status_icons(wifi: bool, model: bool, sound: bool, battery: Option<f32>) -> El {
     use crate::ui::Icon;
-    let c = |ok: bool| if ok { ink3() } else { ink2() };
+    let c = |ok: bool| if ok { ink() } else { ink3() };
     let mut row = vec![
-        El::Icon { icon: Icon::Wifi { on: wifi }, d: 22.0, color: c(wifi) },
+        El::Icon { icon: Icon::Wifi { on: wifi }, d: 26.0, color: c(wifi) },
         El::Space(12.0, 0.0),
-        El::Icon { icon: Icon::Model { on: model }, d: 22.0, color: c(model) },
+        El::Icon { icon: Icon::Model { on: model }, d: 26.0, color: c(model) },
         El::Space(12.0, 0.0),
-        El::Icon { icon: Icon::Sound { on: sound }, d: 22.0, color: c(sound) },
+        El::Icon { icon: Icon::Sound { on: sound }, d: 26.0, color: c(sound) },
     ];
     if let Some(b) = battery {
         row.push(El::Space(12.0, 0.0));
-        row.push(El::Icon { icon: Icon::Battery { level: b }, d: 22.0, color: c(b > 0.2) });
+        row.push(El::Icon { icon: Icon::Battery { level: b }, d: 26.0, color: c(b > 0.2) });
     }
     El::row(row).w(Len::Fit).cross(Cross::Center)
 }

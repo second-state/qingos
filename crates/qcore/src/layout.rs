@@ -454,6 +454,9 @@ pub struct Overlay {
     pub dim: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blur: Option<f32>,
+    /// 卡是玻璃：底下的虚掉，`card` 写半透明的色，加亮边和高光。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glass: bool,
 }
 
 impl Design {
@@ -559,6 +562,9 @@ pub struct Item {
     /// 毛玻璃：先把框底下已经画好的虚掉多少，再填 `fill`。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frost: Option<f32>,
+    /// 玻璃（照 iOS）：毛玻璃之上加一圈亮边和上半截的高光。没写 frost 就虚 20。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub glass: bool,
     // —— 图 ——
     /// cover（盖满裁掉，默认）/ contain（全放下）/ fill（拉伸）。
     #[serde(default, skip_serializing_if = "Option::is_none")]

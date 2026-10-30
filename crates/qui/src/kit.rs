@@ -194,7 +194,7 @@ pub fn list_row(title: El, meta_line: Option<El>, right: Vec<El>) -> El {
         cells.push(El::Space(22.0, 0.0));
         cells.push(r);
     }
-    El::col(vec![El::row(cells).pad(Edges::new(22.0, 24.0, 18.0, 24.0)), row_line(22.0)])
+    El::col(vec![El::row(cells).pad(Edges::new(22.0, 20.0, 18.0, 20.0)), row_line(22.0)])
 }
 
 /// 一段：小标题，右边可以有一个动作，下面几行放在一张卡里（行之间有线）。段和段之间留一口气。
@@ -206,7 +206,7 @@ pub fn section(title: &str, right: Option<El>, rows: Vec<El>) -> El {
     }
     let mut col = vec![El::row(head).cross(Cross::Center).pad(Edges::new(28.0, 0.0, 0.0, 12.0))];
     col.push(group(rows));
-    El::col(col).pad(Edges::new(0.0, 0.0, 0.0, 30.0))
+    El::col(col).pad(Edges::new(0.0, 0.0, 0.0, 22.0))
 }
 
 /// 一组行放进一张卡：卡比纸亮一档，一眼看出哪些是一组。最后一行底下的线去掉。
@@ -341,7 +341,7 @@ pub fn left_column_sized(brand: &str, clock: &str, date: &str, tabs: Vec<El>, ex
         }
         col.push(El::vfill());
         col.push(El::col(tabs).gap(18.0));
-        El::col(col).pad(Edges::new(48.0, 44.0, 40.0, 40.0)).w(Len::Px(380.0)).h(Len::Fill(1.0))
+        El::col(col).pad(Edges::new(48.0, 28.0, 40.0, 40.0)).w(Len::Px(380.0)).h(Len::Fill(1.0))
     } else {
         let mut row = Vec::new();
         for (i, t) in tabs.into_iter().enumerate() {
@@ -411,7 +411,7 @@ pub fn icon_row(glyph: crate::Glyph, title: El, meta_line: Option<El>, right: Ve
         cells.push(El::Space(22.0, 0.0));
         cells.push(r);
     }
-    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(22.0, 22.0, 18.0, 22.0)), row_line(74.0)])
+    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(22.0, 18.0, 18.0, 18.0)), row_line(74.0)])
 }
 
 /// 进一页的那种行：左边图标和名字，右边淡色的现在的值和一个小箭头。整行能点（照 iOS 的设置）。
@@ -447,6 +447,64 @@ pub fn back(id: u32, _text: &str) -> El {
         .id(id)
 }
 
+/// 顶上一条（照 iOS 的状态栏）：左边钟和日期，右边状态图标。`middle` 放中间（横屏时入口栏在这里，照 iPad）。
+pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
+    let left = El::row(vec![
+        El::text(clock, TextStyle::new(fs_px(30.0), ink()).mono().weight(600).leading(1.0).nowrap()),
+        El::Space(16.0, 0.0),
+        El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()),
+    ])
+    .w(Len::Fill(1.0))
+    .cross(Cross::Center);
+    let right = El::row(vec![El::fill(), status]).w(Len::Fill(1.0)).cross(Cross::Center);
+    let mut cells = vec![left];
+    if let Some(m) = middle {
+        cells.push(m);
+    }
+    cells.push(right);
+    El::row(cells).cross(Cross::Center).pad(Edges::new(48.0, 14.0, 48.0, 0.0))
+}
+
+/// 浮着的入口栏（照 iOS 的标签栏）：一个胶囊，里面几个入口，图标在上字在下；选着的那个强调色，底下垫一块淡的。
+/// 玻璃的样子：底是半透明的卡色，一圈亮边，一道软影。竖屏放底下（`tab_bar_bottom`），横屏放顶上一条的中间（照 iPad）。
+pub fn tab_bar(items: &[(u32, crate::Glyph, &str, bool)]) -> El {
+    let cells = items
+        .iter()
+        .map(|(id, g, text, on)| {
+            let color = if *on { accent() } else { ink2() };
+            let inner = El::col(vec![
+                El::row(vec![El::fill(), El::Icon { icon: crate::Icon::Glyph(*g), d: 30.0, color }, El::fill()]),
+                El::Space(0.0, 4.0),
+                El::text(*text, TextStyle::new(fs_small(), color).leading(1.0).nowrap()).center(),
+            ])
+            .w(Len::Px(96.0));
+            El::boxed(if *on { Surface::Solid(accent().with_alpha(26)) } else { Surface::None }, 999.0, inner).pad(Edges::xy(12.0, 10.0)).id(*id)
+        })
+        .collect();
+    El::boxed(Surface::None, 999.0, El::row(cells).gap(4.0).w(Len::Fit))
+        .pad(Edges::all(8.0))
+        .w(Len::Fit)
+        .paint(Some(crate::Fill::Solid(card().with_alpha(236))), None, Some(crate::Drop { color: Color(0, 0, 0, 34), dx: 0.0, dy: 6.0, sigma: 16.0 }), 0.0)
+        .glass()
+}
+
+/// 入口栏贴在屏底居中，叠在内容上（`El::stack` 的上层）。
+pub fn tab_bar_bottom(bar: El) -> El {
+    El::row(vec![El::fill(), bar, El::fill()]).cross(Cross::End).pad(Edges::new(0.0, 0.0, 0.0, 16.0))
+}
+
+/// 子页的页头（照 iOS）：左边圆的返回钮，标题居中，右边留一样宽的空让标题正好在中间。
+pub fn page_head(back_id: u32, title: &str) -> El {
+    El::row(vec![
+        back(back_id, ""),
+        El::fill(),
+        El::text(title, TextStyle::new(fs_card_h(), ink()).bold().leading(1.0).lines(1)),
+        El::fill(),
+        El::Space(64.0, 0.0),
+    ])
+    .cross(Cross::Center)
+}
+
 /// 右列：标题行加内容。竖屏时在顶条底下，左边留白和顶条对齐。
 pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>, landscape: bool) -> El {
     let mut head = vec![head_left, El::fill()];
@@ -455,7 +513,7 @@ pub fn right_column(head_left: El, head_right: Option<El>, content: Vec<El>, lan
     }
     let mut col = vec![El::row(head).cross(Cross::Center), El::Space(0.0, 26.0)];
     col.extend(content);
-    let pad = if landscape { Edges::new(20.0, 44.0, 48.0, 40.0) } else { Edges::new(48.0, 36.0, 48.0, 40.0) };
+    let pad = if landscape { Edges::new(20.0, 28.0, 48.0, 24.0) } else { Edges::new(48.0, 22.0, 48.0, 24.0) };
     El::col(col).pad(pad).w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }
 

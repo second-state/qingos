@@ -735,11 +735,6 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let el = entry_screen(e, &mut b, &v.note, landscape);
         return Tree { el, actions: b.actions };
     }
-    let brand = match v.tab {
-        Tab::Home => "擎 · 家",
-        Tab::Stream => "擎 · 卡流",
-        Tab::Settings => "擎 · 设置",
-    };
     // 手环：只有一句话。
     if form == Form::Band {
         let line = if !v.ask.is_empty() {
@@ -752,12 +747,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let el = El::col(vec![El::text(line, TextStyle::new(fs_card_h(), ink()).bold())]).pad(Edges::all(24.0)).h(Len::Fill(1.0));
         return Tree { el, actions: b.actions };
     }
-    let tabs = vec![
-        tab_icon(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home),
-        tab_icon(b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
-        tab_icon(b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
-    ];
-    let left = left_column_sized(brand, clock, date, tabs, None, landscape, v.tab == Tab::Home);
+    // 三个入口在浮着的栏里（照 iOS 的标签栏）：竖屏贴屏底，横屏在顶上那条的中间（照 iPad，屏不够高）。
+    // 顶上一条：钟、日期、状态。原来的左栏不用了。
+    let bar = tab_bar(&[
+        (b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home),
+        (b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
+        (b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
+    ]);
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
@@ -769,9 +765,9 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         status.extend([tag("开发者模式", red()), El::Space(20.0, 0.0)]);
     }
     status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
-    let status = El::row(status)
-    .w(Len::Fit)
-    .cross(Cross::Center);
+    // 状态放顶上那条里，页头上不再放。
+    let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
+    let status = El::Space(0.0, 0.0);
     // 问答盖在照设计稿画的家上（家虚掉）。要人的卡来了先让卡。
     let front_wants = v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened);
     if let (Some(a), Tab::Home, Sys::None, false) = (&v.asking, v.tab, &v.sys, front_wants) {
@@ -803,7 +799,14 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             _ => right,
         }
     } else {
-        screen(left, right, landscape)
+        if landscape {
+            El::col(vec![top_bar(clock, date, Some(bar), status_top), right]).pad(Edges::new(28.0, 0.0, 0.0, 0.0)).h(Len::Fill(1.0))
+        } else {
+            let body = El::col(vec![top_bar(clock, date, None, status_top), right]).h(Len::Fill(1.0));
+            // 底下留出入口栏的高，内容不被它盖住。
+            let body = El::boxed(Surface::None, 0.0, body).pad(Edges::new(0.0, 0.0, 0.0, 100.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
+            El::stack(body, tab_bar_bottom(bar))
+        }
     };
     Tree { el, actions: b.actions }
 }
@@ -2439,7 +2442,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         };
         vec![section(&label, right, shown)]
     };
-    let head = El::row(vec![back(b.id(Act::Page(Page::Index)), "设置"), El::Space(22.0, 0.0), h1(title)]).w(Len::Fit).cross(Cross::Center);
+    let head = page_head(b.id(Act::Page(Page::Index)), title);
     right_column(head, Some(status), shown, landscape)
 }
 

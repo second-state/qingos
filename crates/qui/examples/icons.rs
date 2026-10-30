@@ -155,7 +155,24 @@ fn main() {
         .iter()
         .map(|f| format!("{dir}/{f}"))
         .collect();
+    // 开机标记的候选：黑底白线，像开机画面那样大。
+    let marks = [(Glyph::MarkRing, "环"), (Glyph::MarkLift, "托"), (Glyph::MarkHand, "手"), (Glyph::MarkArcs, "双弧")];
+    let cells: Vec<El> = marks
+        .iter()
+        .map(|(g, name)| {
+            El::col(vec![
+                El::row(vec![El::fill(), El::Icon { icon: Icon::Glyph(*g), d: 200.0, color: hi() }, El::fill()]),
+                El::Space(0.0, 36.0),
+                El::text("QING", TextStyle::new(40.0, hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+                El::Space(0.0, 24.0),
+                El::text(*name, TextStyle::new(fs_body(), hi().with_alpha(150)).leading(1.0)).center(),
+            ])
+            .w(Len::Fill(1.0))
+        })
+        .collect();
+    let logos = El::boxed(qui::Surface::Solid(Color::rgb(0, 0, 0)), 0.0, El::row(cells).gap(20.0).cross(Cross::Center).h(Len::Fill(1.0))).pad(Edges::all(60.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
     let cases: Vec<(&str, u32, u32, El)> = vec![
+        ("logos", 1280, 800, logos),
         ("sheet", 1280, 800, sheet()),
         ("settings", 1280, 800, settings_list(true)),
         ("model", 1280, 800, model_page(true)),

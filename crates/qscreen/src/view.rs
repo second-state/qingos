@@ -911,16 +911,15 @@ pub(crate) fn fore_page(v: &View) -> Option<&qcore::page::Page> {
 /// 前台的页整屏画：上面一条系统栏（回主屏、谁的页、钟），下面是 app 的界面树。
 /// 系统栏是系统画的，app 的树画不到那里；要人的卡照样盖在整页上面。
 fn page_el(v: &View, p: &qcore::page::Page, b: &mut B, clock: &str) -> El {
-    let home = El::boxed(
-        Surface::Raise,
-        999.0,
-        El::row(vec![El::Icon { icon: qui::Icon::Glyph(Glyph::Home), d: 30.0, color: ink() }, El::Space(8.0, 0.0), El::text("回主屏", TextStyle::new(fs_row_h(), ink()).bold().leading(1.0))]).w(Len::Fit).cross(Cross::Center),
-    )
-    .pad(Edges::xy(26.0, 14.0))
-    .id(b.id(Act::Home));
-    let title = v.app_titles.iter().find(|(a, _)| *a == p.from).map(|(_, t)| t.as_str()).unwrap_or(app_name(&p.from));
-    let who = El::text(title.to_string(), TextStyle::new(fs_meta(), ink3()).leading(1.0).lines(1));
-    let top = El::row(vec![home, El::Space(20.0, 0.0), who, El::fill(), El::text(clock.to_string(), TextStyle::new(fs_px(56.0), ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
+    // 照 iOS 的页头：左边圆的「回主屏」钮（家的图标），旁边 app 的名字，右边钟。
+    let home = El::boxed(Surface::Raise, 999.0, El::Icon { icon: qui::Icon::Glyph(Glyph::Home), d: 30.0, color: ink() })
+        .w(Len::Px(64.0))
+        .h(Len::Px(64.0))
+        .main(Main::Center)
+        .cross(Cross::Center)
+        .id(b.id(Act::Home));
+    let who = El::text(app_title(&p.from), TextStyle::new(fs_card_h(), ink()).bold().leading(1.0).lines(1));
+    let top = El::row(vec![home, El::Space(20.0, 0.0), who, El::fill(), El::text(clock.to_string(), TextStyle::new(fs_px(40.0), ink()).mono().weight(600).leading(1.0).nowrap())]).cross(Cross::Center);
     let mut col = vec![top, El::Space(0.0, 14.0), tree_el(&p.tree, p, b, false).h(Len::Fill(1.0))];
     // 不要人的卡（「记下了」）：页底下一条，到时候自己退进卡流。
     if let Some(f) = v.front.as_ref().filter(|f| f.card.actions.is_empty()) {
@@ -958,7 +957,8 @@ fn tree_el(n: &qcore::page::Node, p: &qcore::page::Page, b: &mut B, in_row: bool
     let act = |b: &mut B, key: &str, item: Option<&str>| b.id(Act::Action { from: p.from.clone(), key: key.into(), item: item.map(Into::into), card: Some(p.ref_.clone()) });
     match n {
         N::Col { items, gap: g } => El::col(items.iter().map(|x| tree_el(x, p, b, false)).collect()).gap(gap(*g)),
-        N::Row { items, gap: g } => El::row(items.iter().map(|x| tree_el(x, p, b, true)).collect()).gap(gap(*g)).cross(Cross::Center),
+        // 行套在行里只占自己的宽（居中的那种写法：fill、row、fill）；在列里占满。
+        N::Row { items, gap: g } => El::row(items.iter().map(|x| tree_el(x, p, b, true)).collect()).gap(gap(*g)).cross(Cross::Center).w(if in_row { Len::Fit } else { Len::Fill(1.0) }),
         N::Text { text, size, tone, bold } => {
             let mut st = TextStyle::new(size_px(size), tone_color(tone)).leading(1.15);
             if *bold {
@@ -3214,29 +3214,38 @@ mod tests {
                                 "now",
                                 "北京的天气",
                                 // 和天气 app 的 detail_page 一样的树（apps/qcaps/src/real.rs）。
-                                N::col(vec![
-                                    N::fill(),
-                                    N::row(vec![
-                                        N::icon(Icon::PartlyCloudy).size(Size::Huge),
-                                        N::text("22°").size(Size::Huge).bold(),
-                                        N::col(vec![N::text("多云").size(Size::Title).bold(), N::text("北京 · 微风").size(Size::Large).tone(Tone::Soft)]),
+                                {
+                                    let centered = |n: N| N::row(vec![N::fill(), n, N::fill()]);
+                                    let days = [("今天", Icon::PartlyCloudy, "多云", 16, 26, None), ("明天", Icon::Rain, "小雨", 15, 24, Some("下雨 70%")), ("后天", Icon::Sun, "晴", 14, 22, None)]
+                                        .into_iter()
+                                        .map(|(k, i, w, lo, hi, r)| {
+                                            let rain = match r {
+                                                Some(r) => N::tag(r).tone(Tone::Blue).with_icon(Icon::Rain),
+                                                None => N::tag("不会下雨").tone(Tone::Soft),
+                                            };
+                                            N::row(vec![
+                                                N::text(k).size(Size::Large),
+                                                N::icon(i).size(Size::Large).tone(Tone::Soft),
+                                                N::text(w).size(Size::Large).tone(Tone::Soft),
+                                                N::fill(),
+                                                N::text(format!("{lo}°")).size(Size::Large).tone(Tone::Soft),
+                                                N::text(format!("{hi}°")).size(Size::Large).bold(),
+                                                rain,
+                                            ])
+                                            .gap(Gap::Normal)
+                                        })
+                                        .collect();
+                                    N::col(vec![
+                                        N::col(vec![
+                                            centered(N::text("北京").size(Size::Large)),
+                                            centered(N::text("22°").size(Size::Huge)),
+                                            centered(N::row(vec![N::icon(Icon::PartlyCloudy).size(Size::Large).tone(Tone::Soft), N::text("多云 · 最高 26° 最低 16° · 微风").size(Size::Large).tone(Tone::Soft)]).gap(Gap::Small)),
+                                        ])
+                                        .gap(Gap::None),
+                                        N::group(Some("三天"), days),
+                                        N::text("天气舒适　适合散步").size(Size::Large).tone(Tone::Soft),
                                     ])
-                                    .gap(Gap::Large),
-                                    N::text("天气舒适　适合散步").size(Size::Large),
-                                    N::fill(),
-                                    N::row(
-                                        [("今天", Icon::PartlyCloudy, "多云", "16–26°", None), ("明天", Icon::Rain, "小雨", "15–24°", Some("下雨 70%")), ("后天", Icon::Sun, "晴", "14–22°", None)]
-                                            .into_iter()
-                                            .map(|(k, i, w, t, r)| {
-                                                let rain = match r {
-                                                    Some(r) => N::tag(r).tone(Tone::Blue).with_icon(Icon::Rain),
-                                                    None => N::tag("不会下雨").tone(Tone::Soft).with_icon(Icon::Check),
-                                                };
-                                                N::group(None, vec![N::col(vec![N::text(k).tone(Tone::Soft).bold(), N::icon(i).size(Size::Title), N::text(w).size(Size::Large).bold(), N::text(t).size(Size::Large), N::row(vec![rain])])])
-                                            })
-                                            .collect(),
-                                    ),
-                                ]),
+                                },
                             )
                             .with_from("weather"),
                         );

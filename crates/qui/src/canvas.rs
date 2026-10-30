@@ -554,7 +554,9 @@ impl Canvas {
     /// 一段圆弧的路径：圆心、半径、起止角（弧度，顺时针，0 在右）。
     pub fn arc_path(cx: f32, cy: f32, r: f32, a0: f32, a1: f32) -> Option<Path> {
         let mut p = PathBuilder::new();
-        let n = ((a1 - a0).abs() / 0.35).ceil().max(2.0) as usize;
+        // 一段的角度按半径定：大圆要更多段，不然看出是多边形（开机的大标记）。
+        let step = (2.0 / r.max(1.0)).sqrt().clamp(0.04, 0.35);
+        let n = ((a1 - a0).abs() / step).ceil().max(2.0) as usize;
         for i in 0..=n {
             let a = a0 + (a1 - a0) * i as f32 / n as f32;
             let (x, y) = (cx + r * a.cos(), cy + r * a.sin());

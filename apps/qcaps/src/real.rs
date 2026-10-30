@@ -205,14 +205,13 @@ fn wind_zh(kmh: f64) -> &'static str {
     }
 }
 
-/// 点开天气看的那一页（ADR 0009）。上面：大图标、大字的温度，旁边什么天、哪里、风，下面一句建议，这块竖着居中；
-/// 底下三个框并排：今天、明天、后天，每框五行一样多，框就一样高。
+/// 点开天气看的那一页（ADR 0009，照 iOS 天气）：上面居中一块：地名、大字温度（细）、什么天、最高最低；
+/// 下面一张卡「三天」：一天一行，哪天、图标、几度到几度、下不下雨；再一张卡是一句建议。
 fn detail_page(name: &str, wx: &Wx, spoken: &str) -> Page {
     let (_, tip) = weather_tip(wx.temp, wx.code);
-    let place = match wx.wind {
-        Some(w) => format!("{name} · {}", wind_zh(w)),
-        None => name.to_string(),
-    };
+    let centered = |n: Node| Node::row(vec![Node::fill(), n, Node::fill()]);
+    let (hi, lo) = wx.days.first().map(|d| (d.max.round() as i64, d.min.round() as i64)).unwrap_or((wx.temp.round() as i64, wx.temp.round() as i64));
+    let wind = wx.wind.map(wind_zh).map(|w| format!(" · {w}")).unwrap_or_default();
     let days = wx
         .days
         .iter()
@@ -221,32 +220,30 @@ fn detail_page(name: &str, wx: &Wx, spoken: &str) -> Page {
             let rain = if d.rain >= 30 {
                 Node::tag(format!("下雨 {}%", d.rain)).tone(Tone::Blue).with_icon(Icon::Rain)
             } else {
-                Node::tag("不会下雨").tone(Tone::Soft).with_icon(Icon::Check)
+                Node::tag("不会下雨").tone(Tone::Soft)
             };
-            Node::group(
-                None,
-                vec![Node::col(vec![
-                    Node::text(k).tone(Tone::Soft).bold(),
-                    Node::icon(wmo_icon(d.code)).size(Size::Title),
-                    Node::text(wmo_zh(d.code)).size(Size::Large).bold(),
-                    Node::text(format!("{}–{}°", d.min.round() as i64, d.max.round() as i64)).size(Size::Large),
-                    Node::row(vec![rain]),
-                ])],
-            )
+            Node::row(vec![
+                Node::text(k).size(Size::Large),
+                Node::icon(wmo_icon(d.code)).size(Size::Large).tone(Tone::Soft),
+                Node::text(wmo_zh(d.code)).size(Size::Large).tone(Tone::Soft),
+                Node::fill(),
+                Node::text(format!("{}°", d.min.round() as i64)).size(Size::Large).tone(Tone::Soft),
+                Node::text(format!("{}°", d.max.round() as i64)).size(Size::Large).bold(),
+                rain,
+            ])
+            .gap(Gap::Normal)
         })
         .collect();
-    // 上面那块在剩下的地方里竖着居中：前后各一个 fill。
+    // 上面那块紧一点（横屏只有 800 高）：地名、大字温度、一行「多云 · 最高 最低 · 风」。
     let col = vec![
-        Node::fill(),
-        Node::row(vec![
-            Node::icon(wmo_icon(wx.code)).size(Size::Huge),
-            Node::text(format!("{}°", wx.temp.round() as i64)).size(Size::Huge).bold(),
-            Node::col(vec![Node::text(wmo_zh(wx.code)).size(Size::Title).bold(), Node::text(place).size(Size::Large).tone(Tone::Soft)]),
+        Node::col(vec![
+            centered(Node::text(name).size(Size::Large)),
+            centered(Node::text(format!("{}°", wx.temp.round() as i64)).size(Size::Huge)),
+            centered(Node::row(vec![Node::icon(wmo_icon(wx.code)).size(Size::Large).tone(Tone::Soft), Node::text(format!("{} · 最高 {hi}° 最低 {lo}°{wind}", wmo_zh(wx.code))).size(Size::Large).tone(Tone::Soft)]).gap(Gap::Small)),
         ])
-        .gap(Gap::Large),
-        Node::text(tip).size(Size::Large),
-        Node::fill(),
-        Node::row(days),
+        .gap(Gap::None),
+        Node::group(Some("三天"), days),
+        Node::text(tip).size(Size::Large).tone(Tone::Soft),
     ];
     Page::new("now", &format!("{name}的天气"), Node::col(col)).with_spoken(spoken.to_string())
 }
@@ -575,12 +572,12 @@ mod tests {
         let p = host::test::pages().pop().expect("交了页");
         assert_eq!((p.ref_.as_str(), p.title.as_str()), ("now", "杭州的天气"));
         let lines = p.lines();
-        assert_eq!(lines[1..4], ["22°", "阴", "杭州 · 微风"], "{lines:?}");
-        // 一天一框：哪天、图标（不出字）、什么天、几度、下不下雨。
+        assert_eq!(lines[1..4], ["杭州", "22°", "阴 · 最高 26° 最低 16° · 微风"], "{lines:?}");
+        // 一天一行：哪天、什么天、最低、最高、下不下雨。
         let day = |k: &str| lines.iter().position(|l| l == k).unwrap_or_else(|| panic!("没有{k}：{lines:?}"));
-        assert_eq!(lines[day("今天") + 1..day("今天") + 4], ["多云", "16–26°", "不会下雨"]);
-        assert_eq!(lines[day("明天") + 1..day("明天") + 4], ["小雨", "15–24°", "下雨 70%"]);
-        assert_eq!(lines[day("后天") + 1..day("后天") + 4], ["晴", "14–22°", "不会下雨"]);
+        assert_eq!(lines[day("今天") + 1..day("今天") + 5], ["多云", "16°", "26°", "不会下雨"]);
+        assert_eq!(lines[day("明天") + 1..day("明天") + 5], ["小雨", "15°", "24°", "下雨 70%"]);
+        assert_eq!(lines[day("后天") + 1..day("后天") + 5], ["晴", "14°", "22°", "不会下雨"]);
         let tree = serde_json::to_string(&p.tree).unwrap();
         assert!(["\"icon\":\"cloud\"", "\"icon\":\"partly_cloudy\"", "\"icon\":\"rain\"", "\"icon\":\"sun\""].iter().all(|i| tree.contains(i)), "{tree}");
         assert!(p.spoken.contains("杭州现在"), "没屏也能念：{}", p.spoken);

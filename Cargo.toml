@@ -32,6 +32,12 @@ async-trait = "0.1"
 anyhow = "1"
 chrono = "0.4"
 
+# 回声消除每 10 ms 算一块，要快：不按体积优化。测试里也开优化，不然合成回声的测试很慢。
+[profile.release.package.sonora]
+opt-level = 3
+[profile.dev.package.sonora]
+opt-level = 3
+
 [profile.release]
 opt-level = "z"
 lto = true

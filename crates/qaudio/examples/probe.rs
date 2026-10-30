@@ -5,6 +5,8 @@
 //! ```
 //!
 //! 声卡默认照 `--config` 的 `[audio]`：`alsa` 是放音端，`capture` 是录音端（没写就同一个），`mixer` 照设。
+//! 控制台 `/api/audio` 存的声卡盖过配置，probe 读不到：板子上放音、录音都走 Atom 时要写 `--play qatom,0`
+//!（给了 `--play` 就不设配置里的混音器）。
 //! 要先停掉 qaudio，声卡才让得出来。
 //!
 //! 写到输出目录：
@@ -111,7 +113,9 @@ fn main() -> Result<()> {
         Err(_) => Audio { play: None, capture: None, mixer: Vec::new() },
     };
     if let Some(v) = flag("--play") {
+        // 换了卡，配置里的混音器是给原来那块卡的，不设。
         audio.play = Some(v);
+        audio.mixer.clear();
     }
     if let Some(v) = flag("--capture") {
         audio.capture = Some(v);

@@ -51,7 +51,7 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
     let mut last_greeting: Option<Instant> = None;
     // 交出去一段录音：下一句听到的话是它认出来的。
     let mut recorded = false;
-    // 在给 app 录的那一段（ADR 0017）：A、旋钮是发送，C 是不发了。
+    // 在给 app 录的那一段（ADR 0018）：A、旋钮是发送，C 是不发了。
     let mut clip: Option<u64> = None;
     // 最近几张卡上的动作：念出标签就等于按了（"再提醒我"）。
     let mut actions: VecDeque<(String, crate::card::Action, Option<String>)> = VecDeque::new();

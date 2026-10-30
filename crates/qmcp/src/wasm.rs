@@ -4,7 +4,7 @@
 //! 来回都是同样的 JSON（方法名也一样）。wasm 模块里没有系统调用，app 能用的只有 `qing` 模块里这几个导入函数：
 //! `log`、`push`（推卡）、`data_read / data_write / data_list / data_delete`（自己的数据目录）、`now / tz_offset`、
 //! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`、
-//! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0017）。
+//! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）。
 //!
 //! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `wasm-compile` 特性时也能直接装 `.wasm`。
 //!
@@ -27,7 +27,7 @@ static DEADLINE: AtomicU64 = AtomicU64::new(DEADLINE_SECS);
 
 /// 录音的编号：全系统不重，音频进程和别的 app 认得出是哪一段。
 static NEXT_CLIP: AtomicU64 = AtomicU64::new(0);
-/// 正在录的那一段的编号，0 是没在录。一个时刻只有一段（ADR 0017）。
+/// 正在录的那一段的编号，0 是没在录。一个时刻只有一段（ADR 0018）。
 static RECORDING: AtomicU64 = AtomicU64::new(0);
 
 /// wasm 外给 app 的东西。
@@ -37,7 +37,7 @@ struct Host {
     network: bool,
     /// 清单里要了所在地（docs/adr/0016）。
     location: bool,
-    /// 清单里要了麦克风（docs/adr/0017）。
+    /// 清单里要了麦克风（docs/adr/0018）。
     mic: bool,
     /// 这次调用是在交人点的动作：只有这时能开始录。
     acting: bool,
@@ -736,7 +736,7 @@ mod tests {
     }
 
     /// 一个手拼的模块：每次调用都试 `record_start`，开始了回 1，没开始回 0。
-    /// 只有交人点的动作那一次、清单要了 mic、没有别的在录，才开始（ADR 0017）。
+    /// 只有交人点的动作那一次、清单要了 mic、没有别的在录，才开始（ADR 0018）。
     #[cfg(feature = "wasm-compile")]
     #[test]
     fn recording_starts_only_on_a_tap() {

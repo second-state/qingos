@@ -466,7 +466,7 @@ pub mod host {
         }
     }
 
-    /// 开始录一段话（docs/adr/0017）：系统叮一声开始录，录完给你一个 [`Event::Recorded`]（带你给的 `tag`）。
+    /// 开始录一段话（docs/adr/0018）：系统叮一声开始录，录完给你一个 [`Event::Recorded`]（带你给的 `tag`）。
     /// 最长 60 秒，到了自己停、交给你。返回这段的编号；0 是没开始：清单没要 `mic`、不是在处理人点的按钮（[`Event::Action`]）、
     /// 已经有一段在录。
     pub fn record_start(tag: &str) -> u64 {

@@ -37,7 +37,7 @@ pub struct Installed {
     pub network: bool,
     /// 要知道所在地（docs/adr/0016）。
     pub location: bool,
-    /// 要录一段话（docs/adr/0017）。
+    /// 要录一段话（docs/adr/0018）。
     pub mic: bool,
     pub events: Vec<String>,
     pub agents: Vec<String>,

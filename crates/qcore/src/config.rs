@@ -80,7 +80,7 @@ pub struct AppSection {
     pub network: bool,
     /// 要知道设备的所在地（docs/adr/0016）。不写就拿不到。
     pub location: bool,
-    /// 要录一段话（docs/adr/0017）。不写就录不了。
+    /// 要录一段话（docs/adr/0018）。不写就录不了。
     pub mic: bool,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,

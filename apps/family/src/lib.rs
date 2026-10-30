@@ -1513,7 +1513,7 @@ fn last_at(s: &State) -> String {
     s.outbox.iter().rev().find(|o| o.action == "message").map(|o| o.at.clone()).unwrap_or_default()
 }
 
-/// 正在给孩子录的那一段的编号（ADR 0017：系统录，录完给一个 recorded 事件）。
+/// 正在给孩子录的那一段的编号（ADR 0018：系统录，录完给一个 recorded 事件）。
 static REC: Mutex<Option<u64>> = Mutex::new(None);
 
 /// 「录一段话」「发送」「不发了」。人自己点的，卡上写就够，不念。
@@ -1542,7 +1542,7 @@ fn voice_card(text: &str) -> Card {
     Card::notice(text).with_ref("voice").with_spoken("")
 }
 
-/// 一段最长几秒：系统到了自己停（ADR 0017）。
+/// 一段最长几秒：系统到了自己停（ADR 0018）。
 const VOICE_MAX_SECS: u64 = 60;
 
 /// 录完了：够一秒就放进待传，马上同步一次；不发了、太短、没录上就说一声。卡换回「联系家人」。

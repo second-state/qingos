@@ -36,7 +36,7 @@ description = "从你的日历取今天明天的安排，开会前提醒"
 command     = "bin/agenda.cwasm"  # 相对这个目录：编好的 wasm 模块（scripts/build-apps.sh 出）
 network     = true                # 要不要网。false 的 app 调 http 只拿到错
 location    = false               # 要不要知道设备的所在地（家在哪）。true 才拿得到，装的时候人看得到
-mic         = false               # 要不要录一段话（docs/adr/0017）。只在人点了你的按钮时能开始录，装的时候人看得到
+mic         = false               # 要不要录一段话（docs/adr/0018）。只在人点了你的按钮时能开始录，装的时候人看得到
 memory_mb   = 64                  # wasm 的内存上限
 
 # 想收哪些系统事件（没写就一个都收不到）：
@@ -158,7 +158,7 @@ app 不自己存配置文件，不自己做设置页。
 
 ### 录一段话：系统录，录完交给你
 
-清单里写 `mic = true`（docs/adr/0017）。人点了你卡上的按钮，你在处理这个 `Event::Action` 时调 `host::record_start(tag)`：
+清单里写 `mic = true`（docs/adr/0018）。人点了你卡上的按钮，你在处理这个 `Event::Action` 时调 `host::record_start(tag)`：
 系统叮一声开始录，不断句，最长 60 秒。人再点你的按钮时你调 `host::record_stop(id, true)`；「不发了」是 `false`。
 录的时候点旋钮、按 A 也是发送，按 C 是不发了，这些系统管。录完给你一个 `Event::Recorded { id, tag, result }`：
 成功是整段 WAV（16 kHz、单声道、16 位），不成是为什么（「不发了」、没有麦克风、静音）。

@@ -2,7 +2,7 @@
 //!
 //! 协议是一行一条 JSON（见 qaudio 的说明）。音频进程被隔离：独立用户、cgroup、没有网络。
 //! 它只做断句：人按 A 之后开始听，一句话的录音交给运行时（总线上的 `Recorded`）。
-//! 还给 app 录一段话（ADR 0017）：总线上的 `Record` / `RecordStop` 给它，录完的是 `Clip`。
+//! 还给 app 录一段话（ADR 0018）：总线上的 `Record` / `RecordStop` 给它，录完的是 `Clip`。
 //! 识别和合成是模型服务 `listen`、`speak` 角色的事（docs/adr/0004），运行时做，音频进程不联网。
 //! 声音有两种来路，这里都存成文件让它放：卡带的 `sound`（app 自己合成的），`say` 带路径；
 //! 系统合成的一句（`Speech`），`play` 带路径。
@@ -97,7 +97,7 @@ impl AudioProcess {
                                 bus.emit(Event::Recorded { wav, secs });
                             }
                         }
-                        // 给 app 录的一段（ADR 0017）：运行时交给要它的 app。
+                        // 给 app 录的一段（ADR 0018）：运行时交给要它的 app。
                         Some("clip") => {
                             let id = v["id"].as_u64().unwrap_or(0);
                             let result = match (v["wav"].as_str(), v["error"].as_str()) {

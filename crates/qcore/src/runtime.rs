@@ -473,7 +473,7 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-/// app 录了一段话（ADR 0017）也进账本：哪个 app、录了几秒。不记内容。没录成、不发了的不记。
+/// app 录了一段话（ADR 0018）也进账本：哪个 app、录了几秒。不记内容。没录成、不发了的不记。
 async fn record_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
     let mut who: std::collections::HashMap<u64, String> = Default::default();
     loop {

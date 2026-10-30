@@ -254,21 +254,28 @@ pub fn card_frame(kind: &str, from: &str, when: &str, title: Option<&str>, conte
     card_frame_icon(None, kind, from, when, title, content, actions)
 }
 
-/// 卡的框，左上角先画一个种类的图标。
-pub fn card_frame_icon(glyph: Option<crate::Glyph>, kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
-    let mut head = Vec::new();
-    if let Some(g) = glyph {
-        head.push(El::Icon { icon: crate::Icon::Glyph(g), d: 18.0, color: ink3() });
-        head.push(El::Space(8.0, 0.0));
+/// 彩色小方块里一个白色的线图标（iOS 的 app 图标那种）。`d` 是方块的边。
+pub fn tile(glyph: crate::Glyph, color: Color, d: f32) -> El {
+    let pad = d * 0.18;
+    El::boxed(Surface::Solid(color), d * 0.26, El::Icon { icon: crate::Icon::Glyph(glyph), d: d - 2.0 * pad, color: hi() }).pad(Edges::all(pad))
+}
+
+/// 卡的框，左上角先画一个种类的图标。`kind` 不再画：图标说明种类。
+pub fn card_frame_icon(glyph: Option<crate::Glyph>, _kind: &str, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
+    card_frame_tile(glyph.unwrap_or(crate::Glyph::Stream), ink2(), from, when, title, content, actions)
+}
+
+/// 卡的框（照 iOS 的通知）：卡头是彩色小方块里的图标、app 名、右边时间；标题粗、墨色；下面内容；底下动作。
+pub fn card_frame_tile(glyph: crate::Glyph, color: Color, from: &str, when: &str, title: Option<&str>, content: Vec<El>, actions: Vec<El>) -> El {
+    let mut head = vec![tile(glyph, color, 32.0), El::Space(12.0, 0.0), El::text(from, TextStyle::new(fs_meta(), ink2()).leading(1.0).lines(1)), El::fill()];
+    if !when.is_empty() {
+        head.push(El::text(when, TextStyle::new(fs_meta(), ink3()).mono().leading(1.0).nowrap()));
     }
-    head.push(El::text(format!("{kind} · {from}"), TextStyle::new(fs_tiny(), ink3()).leading(1.0)));
-    head.push(El::fill());
-    head.push(mono(when, fs_tiny(), ink3()));
     let mut col = vec![El::row(head).cross(Cross::Center)];
-    col.push(El::Space(0.0, 10.0));
+    col.push(El::Space(0.0, 12.0));
     if let Some(t) = title {
-        col.push(label(t));
-        col.push(El::Space(0.0, 6.0));
+        col.push(El::text(t, TextStyle::new(fs_body(), ink()).bold().leading(1.2).lines(1)));
+        col.push(El::Space(0.0, 4.0));
     }
     col.extend(content);
     if !actions.is_empty() {
@@ -305,6 +312,22 @@ pub fn card_frame_bare(title: Option<&str>, content: Vec<El>, actions: Vec<El>) 
         col.push(El::row(row).w(Len::Fit));
     }
     El::boxed(Surface::Flat, radius(), El::col(col)).pad(Edges::xy(28.0, 24.0)).w(Len::Fill(1.0))
+}
+
+/// 家上的横条（照 iOS 的提示卡）：左边彩色方块里的图标，标题粗，一行说明。
+pub fn banner_tile(glyph: crate::Glyph, color: Color, title: &str, line: &str) -> El {
+    El::boxed(
+        Surface::Flat,
+        radius(),
+        El::row(vec![
+            tile(glyph, color, 44.0),
+            El::Space(20.0, 0.0),
+            El::col(vec![El::text(title, TextStyle::new(fs_px(26.0), ink()).bold().leading(1.2)), El::Space(0.0, 4.0), El::text(line, TextStyle::new(fs_meta(), ink2()).lines(2))]).w(Len::Fill(1.0)),
+        ])
+        .cross(Cross::Center),
+    )
+    .pad(Edges::new(22.0, 18.0, 30.0, 18.0))
+    .w(Len::Fill(1.0))
 }
 
 /// 卡上 app 声明的动作：比问话卡的键小一号，和列表行右边的按钮一样高。

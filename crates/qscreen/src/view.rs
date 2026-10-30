@@ -1175,25 +1175,9 @@ fn app_name(from: &str) -> &str {
     from.rsplit(':').next().unwrap_or(from)
 }
 
-/// 家上的横条：左边一道色，标题加一行说明。
-fn banner(color: Color, title: &str, line: &str) -> El {
-    El::boxed(
-        Surface::Flat,
-        radius(),
-        El::row(vec![
-            El::empty_box(Surface::Solid(color), 3.0).w(Len::Px(6.0)).h(Len::Px(64.0)),
-            El::Space(22.0, 0.0),
-            El::col(vec![
-                El::text(title, TextStyle::new(fs_px(26.0), ink()).bold().leading(1.2)),
-                El::Space(0.0, 4.0),
-                El::text(line, TextStyle::new(fs_meta(), ink2()).lines(2)),
-            ])
-            .w(Len::Fill(1.0)),
-        ])
-        .cross(Cross::Center),
-    )
-    .pad(Edges::new(24.0, 18.0, 30.0, 18.0))
-    .w(Len::Fill(1.0))
+/// 家上的横条：照 iOS 的提示卡，左边彩色方块里的图标。
+fn banner(glyph: Glyph, color: Color, title: &str, line: &str) -> El {
+    banner_tile(glyph, color, title, line)
 }
 
 /// 家。有屏的设备第一次开机不靠手机：没网、没模型的横条点了直接去设置的那一页（2026-10-20 dragon 定）。
@@ -1207,7 +1191,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push("没有网络".into());
         } else {
-            content.push(banner(red(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
+            content.push(banner(Glyph::Wifi, red(), "没有网络", "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。").id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1219,7 +1203,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             hints.push("模型用不了".into());
         } else {
             let why = if v.model_note.is_empty() { "没有 key。点这里去填。".to_string() } else { v.model_note.clone() };
-            content.push(banner(red(), "模型用不了", &format!("{why} 本地的事照常。")).id(b.id(Act::ModelOpen)));
+            content.push(banner(Glyph::Cloud, red(), "模型用不了", &format!("{why} 本地的事照常。")).id(b.id(Act::ModelOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -1227,12 +1211,12 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push("还没设家在哪".into());
         } else {
-            content.push(banner(red(), "还没设家在哪", "点这里设。要用它的 app 才拿得到。").id(b.id(Act::PlaceOpen)));
+            content.push(banner(Glyph::Location, red(), "还没设家在哪", "点这里设。要用它的 app 才拿得到。").id(b.id(Act::PlaceOpen)));
             content.push(El::Space(0.0, 18.0));
         }
     }
     if v.near_until.is_some() && !full {
-        content.push(banner(green(), "有人走近", "按 A 说话。"));
+        content.push(banner(Glyph::Person, green(), "有人走近", "按 A 说话。"));
         content.push(El::Space(0.0, 18.0));
     }
     if !v.note.is_empty() {
@@ -1278,9 +1262,9 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             let running = app.as_ref().map(|a| (v.running)().contains(a)).unwrap_or(true);
             content.insert(0, El::Space(0.0, 18.0));
             if running {
-                content.insert(0, banner(ink3(), "版面还空着", &format!("{name} 还没给家内容。先用通用家。")));
+                content.insert(0, banner(Glyph::Image, ink3(), "版面还空着", &format!("{name} 还没给家内容。先用通用家。")));
             } else {
-                content.insert(0, banner(red(), "app 没在跑", &format!("{name} 没起来。先用通用家。")));
+                content.insert(0, banner(Glyph::Apps, red(), "app 没在跑", &format!("{name} 没起来。先用通用家。")));
             }
         }
     }
@@ -1400,7 +1384,14 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         ];
         return El::boxed(Surface::Flat, radius(), El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0));
     }
-    flat_card(app_name(&c.from), &h, &body)
+    // 常驻卡：卡头是这种卡的小方块和 app 名，没有时间。
+    let (glyph, color) = card_kind_tile(c);
+    let mut content = vec![El::text(h, TextStyle::new(fs_card_h(), ink()).bold().leading(1.3).lines(2))];
+    if !body.is_empty() {
+        content.push(El::Space(0.0, 6.0));
+        content.push(El::text(body, TextStyle::new(fs_body(), ink2()).lines(2)));
+    }
+    card_frame_tile(glyph, color, app_name(&c.from), "", None, content, vec![])
 }
 
 /// 槽里钉着的那张卡。
@@ -1784,13 +1775,14 @@ fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape
     Some(node_el(&tree, &mut c, b, false))
 }
 
+/// 擎自己说的话、本地做完的事：一张卡，卡头是 agent 的小方块加一个字。
 fn flat_card(label_text: &str, head: &str, body_text: &str) -> El {
-    let mut col = vec![label(label_text), El::Space(0.0, 10.0), El::text(head, TextStyle::new(fs_card_h(), ink()).bold().leading(1.3).lines(2))];
+    let mut content = vec![El::text(head, TextStyle::new(fs_card_h(), ink()).bold().leading(1.3).lines(2))];
     if !body_text.is_empty() {
-        col.push(El::Space(0.0, 6.0));
-        col.push(El::text(body_text, TextStyle::new(fs_body(), ink2()).lines(2)));
+        content.push(El::Space(0.0, 6.0));
+        content.push(El::text(body_text, TextStyle::new(fs_body(), ink2()).lines(2)));
     }
-    El::boxed(Surface::Flat, radius(), El::col(col)).pad(Edges::xy(30.0, 26.0)).w(Len::Fill(1.0))
+    card_frame_tile(Glyph::Agent, accent(), label_text, "", None, content, vec![])
 }
 
 fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
@@ -1814,17 +1806,31 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         }
         content.push(El::Space(0.0, 22.0));
     }
-    // 卡流：一行一张。
+    // 卡流：一行一张。横屏矮，前面有整卡、问话卡时少画几行，不然挤出屏。
+    let mut per: usize = if landscape { 6 } else { 8 };
+    if v.front.is_some() {
+        per -= if landscape { 3 } else { 2 };
+    }
+    if !v.ask.is_empty() {
+        per -= if landscape { 3 } else { 2 };
+    }
+    // 横屏整卡加问话卡已经占满：一行都不画。
     let start = v.scroll.min(v.stream.len().saturating_sub(1));
-    for sh in v.stream.iter().skip(start).take(8) {
+    for sh in v.stream.iter().skip(start).take(per) {
         rows.push(stream_row(sh));
     }
-    if v.stream.len() > start + 8 {
-        rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - 8), TextStyle::new(fs_small(), ink3())).center());
+    if v.stream.len() > start + per {
+        rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - per), TextStyle::new(fs_small(), ink3())).center().pad(Edges::all(10.0)));
     }
-    if rows.is_empty() && v.front.is_none() && v.said.is_empty() && v.ask.is_empty() {
-        rows.push(El::text("还没有卡。", TextStyle::new(fs_body(), ink2())));
-    }
+    let rows = if rows.is_empty() {
+        if v.front.is_none() && v.said.is_empty() && v.ask.is_empty() {
+            vec![El::text("还没有卡。", TextStyle::new(fs_body(), ink2()))]
+        } else {
+            vec![]
+        }
+    } else {
+        vec![group(rows)]
+    };
     content.push(El::col(rows).h(Len::Fill(1.0)));
     // 问话卡：凸起，在底下。
     if !v.ask.is_empty() {
@@ -1834,20 +1840,27 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     right_column(h1("最近"), Some(status), content, landscape)
 }
 
+/// 卡流里的一行（照 iOS 的通知列表）：左边种类的小方块，中间一句话和 app 名，右边时间。几行放一张卡里。
 fn stream_row(sh: &Shown) -> El {
     let (h, body) = gist(&sh.card);
     let line = if body.is_empty() { h } else { format!("{h} · {body}") };
-    El::col(vec![
-        El::row(vec![
-            El::text(app_name(&sh.card.from), TextStyle::new(fs_small(), ink3()).leading(1.0)).w(Len::Px(110.0)),
-            El::Space(16.0, 0.0),
-            El::text(line, TextStyle::new(fs_body(), ink2()).lines(1)).w(Len::Fill(1.0)),
-            El::Space(22.0, 0.0),
-            mono(&sh.when, fs_meta(), ink3()),
-        ])
-        .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
-        El::Divider,
-    ])
+    let (glyph, color) = card_kind_tile(&sh.card);
+    icon_row_el(tile(glyph, color, 36.0), El::text(line, TextStyle::new(fs_body(), ink()).lines(1)), Some(meta(app_name(&sh.card.from).to_string())), vec![El::text(sh.when.clone(), TextStyle::new(fs_meta(), ink3()).mono().leading(1.0).nowrap())])
+}
+
+/// 和 `icon_row` 一样，左边放任意一个元素。
+fn icon_row_el(left: El, title: El, meta_line: Option<El>, right: Vec<El>) -> El {
+    let mut col = vec![title];
+    if let Some(m) = meta_line {
+        col.push(El::Space(0.0, 4.0));
+        col.push(m);
+    }
+    let mut cells = vec![left, El::Space(18.0, 0.0), El::col(col).w(Len::Fill(1.0))];
+    for r in right {
+        cells.push(El::Space(18.0, 0.0));
+        cells.push(r);
+    }
+    El::col(vec![El::row(cells).cross(Cross::Center).pad(Edges::new(18.0, 16.0, 18.0, 16.0)), El::row(vec![El::Space(72.0, 0.0), El::Divider])])
 }
 
 fn ask_el(v: &View, b: &mut B) -> El {
@@ -1885,7 +1898,20 @@ fn ask_el(v: &View, b: &mut B) -> El {
     col.push(meta(line));
     col.push(El::Space(0.0, 28.0));
     col.push(El::row(keys));
-    El::boxed(Surface::Raise, radius(), El::col(col)).pad(Edges::xy(34.0, 30.0)).w(Len::Fill(1.0))
+    El::boxed(Surface::Flat, radius(), El::col(col)).pad(Edges::xy(34.0, 30.0)).w(Len::Fill(1.0))
+}
+
+/// 卡头上的小方块：按卡的种类选图标和颜色（照 iOS 里 app 图标的颜色）。
+fn card_kind_tile(c: &Card) -> (Glyph, Color) {
+    match &c.body {
+        CardBody::List { .. } => (Glyph::List, accent()),
+        CardBody::Image { .. } => (Glyph::Image, purple()),
+        CardBody::Progress { .. } => (Glyph::Progress, orange()),
+        CardBody::Notice { .. } => (Glyph::Bell, red()),
+        CardBody::Ask { .. } => (Glyph::Key, accent()),
+        CardBody::Kv { .. } => (Glyph::Ledger, green()),
+        CardBody::Text { .. } => (Glyph::Agent, ink2()),
+    }
 }
 
 /// 一整张卡。
@@ -1924,14 +1950,15 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
                 let mut cells = Vec::new();
                 // 带 key 的条目：左边一个强调色的点表示能点；点的区域是整行（老人的手指要大目标）。
                 let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-                if id.is_some() {
-                    cells.push(El::Dot { color: if i.badge.is_some() { ink3() } else { accent() }, d: 14.0 });
-                    cells.push(El::Space(20.0, 0.0));
-                }
                 cells.push(El::col(left).w(Len::Fill(1.0)));
                 if let Some(bd) = &i.badge {
                     cells.push(El::Space(16.0, 0.0));
-                    cells.push(tag(bd, ink2()));
+                    cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
+                }
+                // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
+                if id.is_some() {
+                    cells.push(El::Space(12.0, 0.0));
+                    cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 20.0, color: ink3() });
                 }
                 // 只有框能带 id：整行套一个没有面的框。
                 let mut row = El::boxed(Surface::None, 0.0, El::row(cells)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
@@ -1973,12 +2000,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
             col.push(El::Progress { value: *value, w: Len::Fill(1.0) });
             col
         }
-        CardBody::Notice { body } => vec![El::row(vec![
-            El::empty_box(Surface::Solid(accent()), 3.0).w(Len::Px(6.0)).h(Len::Px(70.0)),
-            El::Space(22.0, 0.0),
-            El::text(body.clone(), TextStyle::new(fs_px(28.0), ink()).bold().leading(1.35).lines(2)).w(Len::Fill(1.0)),
-        ])
-        .cross(Cross::Center)],
+        CardBody::Notice { body } => vec![El::text(body.clone(), TextStyle::new(fs_px(28.0), ink()).bold().leading(1.35).lines(2))],
         CardBody::Ask { .. } => vec![],
     };
     let mut actions: Vec<El> = if with_actions {
@@ -1991,17 +2013,12 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
         vec![]
     };
     actions.extend(extra);
-    let glyph = match &c.body {
-        CardBody::List { .. } => Some(Glyph::List),
-        CardBody::Image { .. } => Some(Glyph::Image),
-        CardBody::Progress { .. } => Some(Glyph::Progress),
-        CardBody::Notice { .. } => Some(Glyph::Bell),
-        _ => None,
-    };
     if bare {
         return card_frame_bare(title.as_deref(), content, actions);
     }
-    card_frame_icon(glyph, kind, &c.from, when, title.as_deref(), content, actions)
+    let (glyph, color) = card_kind_tile(c);
+    let _ = kind;
+    card_frame_tile(glyph, color, app_name(&c.from), when, title.as_deref(), content, actions)
 }
 
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
@@ -3606,6 +3623,33 @@ mod tests {
         qui::theme::set(shot_theme());
         v.layout = None;
         v.pinned.clear();
+        // 通用家：几张常驻卡，没有版面。卡流：最前面一张整卡、问话卡、后面几行。
+        {
+            let sh = |c: Card, when: &str| Shown { card: c, at: Instant::now(), when: when.into() };
+            let mut vh = v.clone();
+            vh.offline = false;
+            vh.no_model = false;
+            vh.near_until = None;
+            vh.said = "北京现在多云，二十二度。今天十六到二十六度。".into();
+            vh.pinned.push(sh(Card::kv("北京", vec![("现在".into(), "多云 22°".into()), ("今天".into(), "16–26°".into()), ("明天".into(), "小雨 15–24°".into())], "").with_from("weather").with_ref("now").pinned(), "09:30"));
+            vh.pinned.push(sh(Card::text("买牛奶、面包、鸡蛋", "").with_title("清单").with_from("list").with_ref("today").pinned(), "08:12"));
+            cases.push(("home-cards", vh.clone()));
+            cases.push(("home-cards-portrait", vh.clone()));
+            let mut vs = vh.clone();
+            vs.tab = Tab::Stream;
+            vs.said = String::new();
+            vs.front = Some(sh(Card::list("明天的航班", vec![qcore::card::ListItem::new("CA1832  08:20 → 11:05").secondary("北京 → 上海").key("a").badge("¥1,280"), qcore::card::ListItem::new("MU5102  10:00 → 12:40").secondary("北京 → 上海").key("b").badge("¥980")], "").with_from("flight").with_actions(&[("book", "订第一班"), ("more", "再看几班")]), "09:31"));
+            vs.stream = std::collections::VecDeque::from(vec![
+                sh(Card::text("灯调到 30% 了。", "").with_from("light"), "09:28"),
+                sh(Card::notice("十分钟后开会。").with_from("agenda"), "09:20"),
+                sh(Card::progress("升级", 0.6, Some("下载 2 / 3".into()), "").with_from("system"), "09:02"),
+                sh(Card::kv("北京", vec![("现在".into(), "多云 22°".into())], "").with_from("weather"), "08:30"),
+            ]);
+            cases.push(("stream", vs.clone()));
+            cases.push(("stream-portrait", vs.clone()));
+            vs.ask = "订 CA1832 这班，一千二百八十块？".into();
+            cases.push(("stream-ask", vs));
+        }
         v.ring = Some(RingState::Listening);
         cases.push(("listening", v.clone()));
         v.ring = Some(RingState::Idle);

@@ -2173,11 +2173,13 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
     match style {
         Some(_) => {
             let fill = o.card.as_deref().and_then(design::fill_of).unwrap_or(qui::Fill::Solid(card()));
-            let card = El::boxed(Surface::None, o.radius.unwrap_or(28.0), El::col(col)).pad(Edges::all(o.pad.unwrap_or(40.0))).w(Len::Fill(1.0)).paint(Some(fill), None, Some(qui::Drop { color: Color(0, 0, 0, 60), dx: 0.0, dy: 14.0, sigma: 30.0 }), 0.0);
+            let card = El::boxed(Surface::None, o.radius.unwrap_or(28.0), El::col(col)).pad(Edges::all(o.pad.unwrap_or(40.0))).w(Len::Fill(1.0));
             if o.glass {
-                card.glass()
+                // 玻璃的浮层：底下整屏已经虚了，卡不再虚第二次，也不要软影（亮边就把卡和底分开了）。
+                // 板子上量过：卡再虚一次约 300 ms，一帧近一秒（ADR 0017）。
+                card.paint(Some(fill), None, None, 0.0).sheen()
             } else {
-                card
+                card.paint(Some(fill), None, Some(qui::Drop { color: Color(0, 0, 0, 60), dx: 0.0, dy: 14.0, sigma: 30.0 }), 0.0)
             }
         }
         // 浮层的卡比一般的卡圆一点：主题的大圆角再加 6。

@@ -541,6 +541,13 @@ impl El {
         }
         self
     }
+    /// 玻璃的样子但不虚化：只有亮边和高光。底下已经整屏虚过的（浮层）用它，省一次虚化（板子上约 300 ms）。
+    pub fn sheen(mut self) -> El {
+        if let El::Box(b) = &mut self {
+            b.glass = true;
+        }
+        self
+    }
     /// 横向占满剩下的（放在 row 里）。
     pub fn fill() -> El {
         El::Group(Group {

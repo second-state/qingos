@@ -162,6 +162,8 @@ pub struct TextSystem {
     has_mono: bool,
     /// 各角色找到的字体名（装着才有）。
     roles: HashMap<Font, &'static str>,
+    /// 黑体的拉丁字母和数字用哪款（Inter）。汉字它没有，排字时退到黑体（思源黑体）。照 iOS 的 SF Pro 配苹方。
+    latin: Option<&'static str>,
 }
 
 /// 排好的一段字的大小。
@@ -227,6 +229,7 @@ impl TextSystem {
             layouts: HashMap::new(),
             has_sans: sans.is_some(),
             has_mono: mono.is_some(),
+            latin: pick(&["Inter"]).map(|n| &*Box::leak(n.into_boxed_str())),
             roles,
         }
     }
@@ -241,6 +244,8 @@ impl TextSystem {
             Family::Monospace
         } else if let Some(n) = self.roles.get(&face) {
             Family::Name(n)
+        } else if let (Font::Sans, Some(l)) = (face, self.latin) {
+            Family::Name(l)
         } else {
             Family::SansSerif
         };

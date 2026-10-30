@@ -14,3 +14,7 @@ serde_json.workspace = true
 anyhow.workspace = true
 hound = "3"
 libc = "0.2"
+
+# 只给 examples/ 里摸底的程序用（通话的回声消除），不进 qaudio 本身。
+[dev-dependencies]
+sonora = "0.2"

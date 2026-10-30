@@ -1799,7 +1799,8 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     // 最前面的卡：整张。
     let mut rows = Vec::new();
     if let Some(f) = &v.front {
-        content.push(card_el(&f.card, &f.when, b, true));
+        // 在问的时候整卡只给看，不画它的按钮：先答问话卡。
+        content.push(card_el(&f.card, &f.when, b, v.ask.is_empty()));
         if !v.waiting.is_empty() {
             content.push(El::Space(0.0, 10.0));
             content.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(fs_meta(), ink3())));
@@ -1819,7 +1820,7 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     for sh in v.stream.iter().skip(start).take(per) {
         rows.push(stream_row(sh));
     }
-    if v.stream.len() > start + per {
+    if per > 0 && v.stream.len() > start + per {
         rows.push(El::text(format!("还有 {} 张 · 往上划", v.stream.len() - start - per), TextStyle::new(fs_small(), ink3())).center().pad(Edges::all(10.0)));
     }
     let rows = if rows.is_empty() {

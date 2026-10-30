@@ -717,6 +717,7 @@ fn ring_label(r: RingState) -> (&'static str, Color) {
 }
 
 pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, phase: u32, landscape: bool) -> Tree {
+    TITLES.with(|t| *t.borrow_mut() = v.app_titles.clone());
     let mut b = B {
         actions: Vec::new(),
         next: 1,
@@ -1087,7 +1088,7 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
     .pad(Edges::xy(26.0, 14.0))
     .id(b.id(Act::CloseFront));
     let top = El::row(vec![back, El::fill(), El::text(clock.to_string(), TextStyle::new(fs_px(56.0), ink()).bold().leading(1.0).nowrap())]).cross(Cross::Center);
-    let head = title.clone().unwrap_or_else(|| app_name(&c.from).to_string());
+    let head = title.clone().unwrap_or_else(|| app_title(&c.from));
     let mut col = vec![
         top,
         El::Space(0.0, 10.0),
@@ -1173,6 +1174,16 @@ fn gist(c: &Card) -> (String, String) {
 
 fn app_name(from: &str) -> &str {
     from.rsplit(':').next().unwrap_or(from)
+}
+
+thread_local! {
+    /// 这一帧里各 app 叫什么（`View::app_titles`）：`build` 开头放进来，画卡头的地方用 `app_title` 取。
+    static TITLES: std::cell::RefCell<Vec<(String, String)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// app 的中文名（清单里的 title）；不知道就用内部名。
+fn app_title(from: &str) -> String {
+    TITLES.with(|t| t.borrow().iter().find(|(a, _)| a == from).map(|(_, t)| t.clone())).unwrap_or_else(|| app_name(from).to_string())
 }
 
 /// 家上的横条：照 iOS 的提示卡，左边彩色方块里的图标。
@@ -1391,7 +1402,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         content.push(El::Space(0.0, 6.0));
         content.push(El::text(body, TextStyle::new(fs_body(), ink2()).lines(2)));
     }
-    card_frame_tile(glyph, color, app_name(&c.from), "", None, content, vec![])
+    card_frame_tile(glyph, color, &app_title(&c.from), "", None, content, vec![])
 }
 
 /// 槽里钉着的那张卡。
@@ -1846,7 +1857,7 @@ fn stream_row(sh: &Shown) -> El {
     let (h, body) = gist(&sh.card);
     let line = if body.is_empty() { h } else { format!("{h} · {body}") };
     let (glyph, color) = card_kind_tile(&sh.card);
-    icon_row_el(tile(glyph, color, 36.0), El::text(line, TextStyle::new(fs_body(), ink()).lines(1)), Some(meta(app_name(&sh.card.from).to_string())), vec![El::text(sh.when.clone(), TextStyle::new(fs_meta(), ink3()).mono().leading(1.0).nowrap())])
+    icon_row_el(tile(glyph, color, 36.0), El::text(line, TextStyle::new(fs_body(), ink()).lines(1)), Some(meta(app_title(&sh.card.from))), vec![El::text(sh.when.clone(), TextStyle::new(fs_meta(), ink3()).mono().leading(1.0).nowrap())])
 }
 
 /// 和 `icon_row` 一样，左边放任意一个元素。
@@ -2019,7 +2030,7 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     }
     let (glyph, color) = card_kind_tile(c);
     let _ = kind;
-    card_frame_tile(glyph, color, app_name(&c.from), when, title.as_deref(), content, actions)
+    card_frame_tile(glyph, color, &app_title(&c.from), when, title.as_deref(), content, actions)
 }
 
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
@@ -2038,7 +2049,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
         return card_el_in(c, when, b, true, true, vec![back]);
     }
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
-    let head = c.title().filter(|t| !t.is_empty()).unwrap_or_else(|| app_name(&c.from));
+    let head = c.title().filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| app_title(&c.from));
     // 标题后面是事情的钟点（卡的 time 字段，提醒是几点的），没有就是卡来的时候。
     let when = c.fields.get("time").map(String::as_str).unwrap_or(when);
     let mut col = vec![El::text(format!("{head} · {when}"), TextStyle::new(title_size, title_color).bold().leading(1.0).lines(1)), El::Space(0.0, 18.0)];
@@ -2620,35 +2631,32 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
     let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };
     // 有口令格才有「显示」：输错了看得出来。
     let reveal = if e.fields.iter().any(|f| f.secret) {
-        El::row(vec![button(b.id(Act::Reveal), if e.reveal { "隐藏" } else { "显示" }), El::Space(14.0, 0.0)]).w(Len::Fit)
+        button_s(b.id(Act::Reveal), if e.reveal { "隐藏口令" } else { "显示口令" })
     } else {
         El::Space(0.0, 0.0)
     };
+    // 页头照 iOS 的表单：「取消」在左，标题居中，「完成」在右；上面一行小字说在哪。
     let mut col = vec![
-        El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0)),
-        El::Space(0.0, 14.0),
+        El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0)).center(),
+        El::Space(0.0, 10.0),
         El::row(vec![
-            // 标题占剩下的宽，放不下就截：按钮不能被挤出屏。
-            El::text(e.title.clone(), TextStyle::new(fs_card_h(), ink()).bold().leading(1.2).lines(1)).w(Len::Fill(1.0)),
-            El::Space(28.0, 0.0),
-            kind_picker,
-            El::Space(20.0, 0.0),
-            reveal,
             button(b.id(Act::EntryCancel), "取消"),
-            El::Space(14.0, 0.0),
+            El::fill(),
+            El::text(e.title.clone(), TextStyle::new(fs_card_h(), ink()).bold().leading(1.2).lines(1)),
+            El::fill(),
             button_accent(b.id(Act::EntryDone), "完成"),
         ])
         .cross(Cross::Center),
-        El::Space(0.0, 14.0),
+        El::Space(0.0, 22.0),
     ];
-    // 一格：左边名字，右边凹槽。横屏一行放两格，竖屏一行一格。
+    // 一格：左边名字，右边输入格。横屏一行放两格，竖屏一行一格。几格放一张白卡里。
     let mut cells: Vec<El> = e
         .fields
         .iter()
         .enumerate()
         .map(|(i, f)| {
             El::row(vec![
-                El::text(f.name.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0)).w(Len::Px(if landscape { 70.0 } else { 90.0 })),
+                El::text(f.name.clone(), TextStyle::new(fs_body(), ink()).leading(1.0)).w(Len::Px(if landscape { 90.0 } else { 100.0 })),
                 text_field(b.id(Act::Field(i)), &f.value, f.secret && !e.reveal, i == e.cur),
             ])
             .cross(Cross::Center)
@@ -2656,11 +2664,20 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
         })
         .collect();
     let per = if landscape { 2 } else { 1 };
+    let mut lines = Vec::new();
     while !cells.is_empty() {
         let line: Vec<El> = cells.drain(..per.min(cells.len())).collect();
-        col.push(El::row(line).gap(24.0).cross(Cross::Center));
-        col.push(El::Space(0.0, 8.0));
+        if !lines.is_empty() {
+            lines.push(El::Space(0.0, 10.0));
+        }
+        lines.push(El::row(line).gap(24.0).cross(Cross::Center));
     }
+    col.push(El::boxed(Surface::Flat, radius(), El::col(lines)).pad(Edges::all(16.0)).w(Len::Fill(1.0)));
+    col.push(El::Space(0.0, 14.0));
+    // 卡底下一行：选种类（后端）、显示口令。
+    let under = El::row(vec![kind_picker, El::fill(), reveal]).cross(Cross::Center);
+    col.push(under);
+    col.push(El::Space(0.0, 10.0));
     let hint = if !note.is_empty() {
         note.to_string()
     } else {
@@ -2764,32 +2781,36 @@ fn boot_screen(v: &View, phase: u32) -> El {
         .collect::<Vec<_>>()
         .join(" · ");
     let _ = phase;
-    El::col(vec![
+    // 照 iOS 的开机：黑底，只有 QING（dragon 定：不画「擎」字），底下一条细的进度。
+    let bar = El::row(vec![El::empty_box(Surface::Solid(hi()), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
+    let track = El::boxed(Surface::Solid(hi().with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    dark_screen(vec![
         El::vfill(),
-        El::text("擎", TextStyle::new(fs_px(160.0), ink()).bold().leading(1.0)).center(),
-        El::Space(0.0, 10.0),
-        El::text("Q I N G", TextStyle::new(fs_body(), ink2()).tracking(0.35).leading(1.0)).center(),
-        El::Space(0.0, 60.0),
-        El::row(vec![El::fill(), El::Progress { value, w: Len::Px(420.0) }, El::fill()]),
+        El::text("QING", TextStyle::new(fs_px(96.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::Space(0.0, 70.0),
+        El::row(vec![El::fill(), track, El::fill()]),
         El::Space(0.0, 24.0),
-        El::text(steps, TextStyle::new(fs_meta(), ink2()).leading(1.0)).center(),
+        El::text(steps, TextStyle::new(fs_meta(), hi().with_alpha(150)).leading(1.0)).center(),
         El::vfill(),
     ])
-    .h(Len::Fill(1.0))
 }
 
-/// 关机或者重启：字淡下去。
+/// 黑底的整屏（开机、关机）。
+fn dark_screen(col: Vec<El>) -> El {
+    El::boxed(Surface::Solid(Color::rgb(0, 0, 0)), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
+}
+
+/// 关机或者重启：黑底，字淡。
 fn off_screen(reboot: bool) -> El {
-    El::col(vec![
+    dark_screen(vec![
         El::vfill(),
-        El::text("擎", TextStyle::new(fs_px(120.0), ink3()).bold().leading(1.0)).center(),
+        El::text("QING", TextStyle::new(fs_px(80.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 30.0),
-        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
-        El::text("账本写好了。", TextStyle::new(fs_body(), ink2())).center(),
+        El::text("账本写好了。", TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
         El::vfill(),
     ])
-    .h(Len::Fill(1.0))
 }
 
 /// 全部停下。
@@ -2800,18 +2821,12 @@ fn halted(b: &mut B, landscape: bool) -> El {
         El::Space(0.0, 18.0),
         El::text("什么都不做了。账本还在记。", TextStyle::new(fs_body(), ink2())).center(),
         El::Space(0.0, 36.0),
-        El::row(vec![
-            El::fill(),
-            El::boxed(Surface::Raise, radius_s(), El::text("按一下键继续", TextStyle::new(fs_btn(), ink()).bold().leading(1.0)))
-                .pad(Edges::xy(44.0, 22.0))
-                .id(b.id(Act::Resume)),
-            El::fill(),
-        ]),
+        El::row(vec![El::fill(), button_accent(b.id(Act::Resume), "按一下键继续"), El::fill()]),
         El::Space(0.0, 24.0),
         El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
-    right_column(El::text("今天", TextStyle::new(fs_h1(), ink3()).bold().leading(1.2)), Some(pill(red(), "停了", true)), content, landscape)
+    right_column(h1("全部停下"), Some(pill(red(), "停了", true)), content, landscape)
 }
 
 /// 升级中。
@@ -2822,19 +2837,24 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
         .and_then(|(_, r)| r.trim_end_matches('）').split_once(" / "))
         .and_then(|(i, n)| Some(i.trim().parse::<f32>().ok()? / n.trim().parse::<f32>().ok()?))
         .unwrap_or(if done { 1.0 } else { 0.1 });
-    let content = vec![
-        El::text(if done { "升级写好了" } else { "正在升级" }, TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)),
-        El::Space(0.0, 26.0),
-        El::Progress { value, w: Len::Fill(1.0) },
-        El::Space(0.0, 18.0),
-        El::text(text, TextStyle::new(fs_body(), ink2()).lines(2)),
-        El::Space(0.0, 30.0),
-        El::text(
-            if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
-            TextStyle::new(fs_small(), ink3()),
-        ),
-    ];
-    right_column(h1("升级"), None, content, landscape)
+    // 一张白卡：进度、正在下什么、一句提醒。
+    let card = El::boxed(
+        Surface::Flat,
+        radius(),
+        El::col(vec![
+            El::Progress { value, w: Len::Fill(1.0) },
+            El::Space(0.0, 18.0),
+            El::text(text, TextStyle::new(fs_body(), ink()).lines(2)),
+            El::Space(0.0, 10.0),
+            El::text(
+                if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
+                TextStyle::new(fs_meta(), ink2()),
+            ),
+        ]),
+    )
+    .pad(Edges::all(28.0))
+    .w(Len::Fill(1.0));
+    right_column(h1(if done { "升级写好了" } else { "正在升级" }), None, vec![card], landscape)
 }
 
 /// 在听：一个大圆点，几根跳动的条。
@@ -3011,12 +3031,13 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
 }
 
 fn listening(phase: u32, status: El, landscape: bool) -> El {
+    // 照 Siri：一个强调色的圆，里面白色的话筒；外面一圈淡的光晕。几根跳动的条是强调色。
     let ear = El::boxed(
-        Surface::Raise,
+        Surface::Solid(accent().with_alpha(34)),
         130.0,
-        El::boxed(Surface::Well, 96.0, El::Dot { color: green(), d: 90.0 })
-            .w(Len::Px(192.0))
-            .h(Len::Px(192.0))
+        El::boxed(Surface::Solid(accent()), 80.0, El::Icon { icon: qui::Icon::Glyph(Glyph::Mic), d: 72.0, color: hi() })
+            .w(Len::Px(160.0))
+            .h(Len::Px(160.0))
             .main(qui::Main::Center)
             .cross(Cross::Center),
     )
@@ -3032,7 +3053,7 @@ fn listening(phase: u32, status: El, landscape: bool) -> El {
         }
         let k = ((phase as usize + i) % 4) as f32;
         let hh = (h * (0.6 + 0.2 * k)).clamp(12.0, 60.0);
-        bars.push(El::empty_box(Surface::Solid(ink3()), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
+        bars.push(El::empty_box(Surface::Solid(accent()), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
     }
     let content = vec![
         El::vfill(),

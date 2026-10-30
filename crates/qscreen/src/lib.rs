@@ -861,6 +861,7 @@ impl Face {
                             v.tab = Tab::Stream;
                         }
                         Event::Card(c) => {
+                            v.note_title(&c.from);
                             if c.is_ask() {
                                 v.ask_card = Some(c);
                             } else {
@@ -879,14 +880,12 @@ impl Face {
                             }
                         }
                         Event::Page(p) => {
-                            if !v.app_titles.iter().any(|(a, _)| *a == p.from) {
-                                let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == p.from).map(|a| a.title).unwrap_or_else(|| p.from.clone());
-                                v.app_titles.push((p.from.clone(), title));
-                            }
+                            v.note_title(&p.from);
                             v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
                             v.pages.push(p);
                         }
                         Event::Pinned(c) => {
+                            v.note_title(&c.from);
                             let shown = Shown {
                                 card: c,
                                 at: Instant::now(),
@@ -1014,6 +1013,15 @@ fn chrono_date() -> String {
 }
 
 impl View {
+    /// 记下一个 app 叫什么（清单里的 title）：卡头、页头上写中文名，不写内部名。第一次见到才去读清单。
+    pub fn note_title(&mut self, from: &str) {
+        if from.is_empty() || self.app_titles.iter().any(|(a, _)| a == from) {
+            return;
+        }
+        let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from).map(|a| a.title).unwrap_or_else(|| from.to_string());
+        self.app_titles.push((from.to_string(), title));
+    }
+
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
     /// 人自己点开的页（今天那页，带「我的备忘」这类按钮）不算要人的卡：人点了条目，详情要立刻上来。
     pub(crate) fn show(&mut self, shown: Shown) {

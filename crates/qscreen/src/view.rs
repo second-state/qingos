@@ -902,6 +902,28 @@ fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done
     }
 }
 
+/// 这一帧是哪个画面（计时日志里用）：家、页、浮层、设置……
+pub(crate) fn frame_name(v: &View) -> String {
+    let mut parts: Vec<&str> = vec![match v.tab {
+        Tab::Home => "家",
+        Tab::Stream => "卡流",
+        Tab::Settings => "设置",
+    }];
+    if v.layout.is_some() && v.tab == Tab::Home {
+        parts.push("版面");
+    }
+    if fore_page(v).is_some() {
+        parts.push("页");
+    }
+    if v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened) {
+        parts.push("浮层");
+    }
+    if v.asking.is_some() {
+        parts.push("问答");
+    }
+    parts.join(" · ")
+}
+
 /// 前台的页（ADR 0009）。
 pub(crate) fn fore_page(v: &View) -> Option<&qcore::page::Page> {
     let (app, r) = v.fore.as_ref()?;

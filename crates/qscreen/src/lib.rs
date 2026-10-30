@@ -786,9 +786,15 @@ impl Face {
                                 None => true,
                             };
                         if changed {
+                            let t0 = Instant::now();
                             let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
+                            // 一帧画了多久：超过 100 毫秒才记（板子上看玻璃、虚化贵不贵）。
+                            let ms = t0.elapsed().as_millis();
+                            if ms > 100 {
+                                eprintln!("[screen] 一帧 {ms} ms（{}）", view::frame_name(&v));
+                            }
                             {
                                 let mut h = hits.lock().unwrap();
                                 h.hits = hs;

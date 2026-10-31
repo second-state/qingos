@@ -51,6 +51,6 @@ enabled = false                       # 没屏
 [console]
 enabled = true
 listen = "0.0.0.0:80"
-code = ""                             # 空着：开机随机。没屏：问它「控制台口令是多少」，它念出来
-dev_code = "1234"
+code = "1234"                         # 固定的：没屏念不出随机口令，要告诉别人（dragon 11-01 定）。局域网里谁知道它谁就能动鸭子
+dev_code = "1234"                     # 开发者模式也用它，两个一样
 keys = true                           # 没接实体键时，控制台网页上的 A/B/C 算实体键。接上 Modulino Buttons 改成 false

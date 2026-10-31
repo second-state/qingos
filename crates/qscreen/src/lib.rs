@@ -5,6 +5,7 @@
 //! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
 //! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
 
+mod backlight;
 pub mod drm;
 pub mod input;
 mod view;
@@ -28,11 +29,11 @@ static WANT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool
 /// 往手势通道里塞的口：开发者模式下控制台替人点屏（/api/touch）。
 static INJECT: Mutex<Option<std::sync::mpsc::Sender<Gesture>>> = Mutex::new(None);
 
-/// 替人点一下（`hold` 是长按）：坐标是画面上的（转过之后的），和截图（snapshot_png）对得上。没有屏就是 false。
+/// 替人点一下（`hold` 是长按，按满 3 秒，家占整屏时进设置）：坐标是画面上的（转过之后的），和截图（snapshot_png）对得上。没有屏就是 false。
 pub fn inject_touch(x: i32, y: i32, hold: bool) -> bool {
     let Some(tx) = INJECT.lock().ok().and_then(|g| g.clone()) else { return false };
     let _ = tx.send(Gesture::Down(x, y));
-    std::thread::sleep(Duration::from_millis(if hold { 900 } else { 120 }));
+    std::thread::sleep(Duration::from_millis(if hold { 3200 } else { 120 }));
     let _ = tx.send(Gesture::Up);
     tx.send(if hold { Gesture::LongPress(x, y) } else { Gesture::Tap(x, y) }).is_ok()
 }
@@ -361,6 +362,10 @@ pub(crate) struct View {
     pub ask_home_at: Option<Instant>,
     /// 夜里调暗中。
     pub night: bool,
+    /// 白天没人碰屏，调暗一些（`view::dim`）。
+    pub day_dim: bool,
+    /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
+    pub waking: bool,
     /// 免打扰时段，给设置页看。
     pub quiet: (String, String),
     /// 屏现在转着几度用（0 / 90 / 180 / 270）。
@@ -369,6 +374,8 @@ pub(crate) struct View {
     pub rotate_saved: Option<u32>,
     /// 上次有人碰屏。
     pub touched: Instant,
+    /// 家占整屏时手指按着不动：按下的位置和时间。按满 3 秒进设置（`view::hold_tick`）。
+    pub hold: Option<(i32, i32, Instant)>,
     pub info: Vec<(String, String)>,
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
@@ -440,10 +447,13 @@ impl Default for View {
             asking: None,
             ask_home_at: None,
             night: false,
+            day_dim: false,
+            waking: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
             rotate_saved: None,
             touched: Instant::now(),
+            hold: None,
             info: Vec::new(),
             running: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
@@ -609,6 +619,16 @@ impl Face {
                         }
                         let mut v = view.lock().unwrap();
                         v.touched = Instant::now();
+                        // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
+                        if let Gesture::Down(..) = g {
+                            v.waking = v.night || v.day_dim;
+                        }
+                        if v.waking {
+                            if matches!(g, Gesture::Tap(..) | Gesture::LongPress(..) | Gesture::SwipeVertical(_) | Gesture::SwipeHorizontal(_)) {
+                                v.waking = false;
+                            }
+                            continue;
+                        }
                         match g {
                             // 手指一落下就按下去，抬起才弹回来：不等识别成什么手势。
                             Gesture::Down(x, y) => {
@@ -618,15 +638,18 @@ impl Face {
                                 };
                                 v.pressed = id.map(|id| (id, Instant::now() + Duration::from_secs(10)));
                                 v.drag_px = 0;
+                                view::hold_start(&mut v, x, y);
                             }
                             Gesture::Up => {
+                                v.hold = None;
                                 if let Some((id, _)) = v.pressed {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(80)));
                                 }
                             }
                             Gesture::Drag(dy) => {
-                                // 拖起来就不是按按钮了。每挪过一行的高度翻一行，列表跟着手指走。
+                                // 拖起来就不是按按钮了，也不是长按。每挪过一行的高度翻一行，列表跟着手指走。
                                 v.pressed = None;
+                                v.hold = None;
                                 v.drag_px += dy;
                                 let step = 90;
                                 while v.drag_px >= step {
@@ -663,11 +686,9 @@ impl Face {
                                 }
                             }
                             Gesture::LongPress(_, _) => {
-                                // 家占整屏时没有左栏：长按进设置。别处长按是看「谁、什么时候」。
-                                if v.tab == Tab::Home && view::layout_has_content(&v) {
-                                    v.tab = Tab::Settings;
-                                    v.page = view::Page::Index;
-                                } else {
+                                // 家占整屏时没有左栏：按满 3 秒进设置，画屏的线程到点切过去（view::hold_tick），这里不管。
+                                // 刚进设置时手指抬起也走到这里。别处长按是看「谁、什么时候」。
+                                if v.tab != Tab::Settings && !(v.tab == Tab::Home && view::layout_has_content(&v)) {
                                     v.info_until = Some(Instant::now() + Duration::from_secs(3));
                                 }
                             }
@@ -705,6 +726,7 @@ impl Face {
             let form = opts.form;
             let landscape = qui::kit::is_landscape(size.0, size.1);
             let quiet = qcore::config::RhythmCfg { quiet_from: opts.quiet.0.clone(), quiet_to: opts.quiet.1.clone(), hold_while_talking: true };
+            let bus3 = bus.clone();
             let mut screen = screen;
             std::thread::Builder::new()
                 .name("qscreen".into())
@@ -713,7 +735,16 @@ impl Face {
                     let mut data = view::PageData::default();
                     let mut data_at: Option<Instant> = None;
                     let mut phase: u32 = 0;
+                    // 长按的进度圈画在这一帧上：没有圈的那一帧留一份，圈走一格就从它重画，不重排整棵树。
+                    let mut clean: Option<tiny_skia::Pixmap> = None;
+                    // 有背光就调背光（真的暗，也省电）；没有就画的时候每个点乘亮度。
+                    let mut backlight = backlight::Backlight::find();
+                    if let Some(b) = &backlight {
+                        eprintln!("[screen] 背光 {}", b.name());
+                    }
+                    let mut last_ring: Option<(i32, i32, u32)> = None;
                     loop {
+                        let ring;
                         {
                             // 最前面的卡停够了就退进卡流；长按的提示到点消失；按下去的样子到点弹起。
                             let mut v = view.lock().unwrap();
@@ -749,10 +780,9 @@ impl Face {
                             if v.near_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.near_until = None;
                             }
-                            // 夜里调暗：在免打扰时段，没有要人的卡，没人在说话，半分钟没人碰屏。
-                            let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
-                            let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
-                            v.night = quiet.is_quiet(chrono::Local::now().time()) && !needs_you && !talking && v.touched.elapsed() > Duration::from_secs(30) && v.sys == Sys::None;
+                            view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
+                            view::idle_home(&mut v, &bus3);
+                            ring = view::hold_tick(&mut v);
                         }
                         // 所在地可能是控制台设的：跟着系统的那份（docs/adr/0016）。
                         if let Some(label) = qcore::place::current().map(|p| p.label()) {
@@ -763,6 +793,9 @@ impl Face {
                             }
                         }
                         let v = view.lock().unwrap().clone();
+                        if let Some(b) = backlight.as_mut() {
+                            b.set(view::brightness(&v));
+                        }
                         let clock = chrono_clock();
                         // 设置页的数据：进设置页时读一次，之后每两秒读一次。
                         if v.tab == Tab::Settings {
@@ -800,8 +833,25 @@ impl Face {
                                 h.hits = hs;
                                 h.actions = tree.actions;
                             }
-                            // 设计稿有夜里那份：照它画，不再整体压暗。
-                            blit(&mut screen, q.pixels(), v.night && !view::designed_night(&v), rot);
+                            clean = None;
+                        }
+                        let ring_key = ring.map(|(x, y, p)| (x, y, (p * 20.0) as u32));
+                        if changed || ring_key != last_ring {
+                            let scale = q.scale();
+                            if let Some((x, y, p)) = ring {
+                                match &clean {
+                                    Some(c) if !changed => q.canvas.pix = c.clone(),
+                                    _ => clean = Some(q.canvas.pix.clone()),
+                                }
+                                view::hold_ring(&mut q.canvas, x, y, p, scale);
+                            } else if let Some(c) = clean.take() {
+                                if !changed {
+                                    q.canvas.pix = c;
+                                }
+                            }
+                            // 背光调过了就不再压暗。设计稿有夜里那份：照它画，不再整体压暗。
+                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
+                            blit(&mut screen, q.pixels(), level, rot);
                             if want {
                                 *LAST_FRAME.lock().unwrap() = q.encode_png().ok();
                                 WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -809,6 +859,9 @@ impl Face {
                             if let Err(e) = screen.flip() {
                                 eprintln!("[screen] flip：{e:#}");
                             }
+                            last_ring = ring_key;
+                        }
+                        if changed {
                             last = Some((v.clone(), clock, phase / 4));
                         }
                         std::thread::sleep(Duration::from_millis(if animating { 100 } else { 60 }));
@@ -966,12 +1019,12 @@ impl Face {
 }
 
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
-/// `dim` 是夜里调暗：每个通道乘 0.3。没有背光可调的屏，这就是调暗。
+/// `level` 是亮度（0 到 1）：每个通道乘它。没有背光可调的屏，这就是调暗。
 /// `rot` 不是 0 时画面一个点一个点转到面板上（一百万个点，几毫秒）。
-fn blit(screen: &mut Screen, rgba: &[u8], dim: bool, rot: Rotation) {
+fn blit(screen: &mut Screen, rgba: &[u8], level: f32, rot: Rotation) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
-    let k = if dim { 77u16 } else { 255 };
+    let k = (level.clamp(0.0, 1.0) * 255.0).round() as u16;
     if rot.degrees != 0 {
         let (vw, vh) = (rot.w as usize, rot.h as usize);
         let m = |c: u8| ((c as u16 * k) >> 8) as u8;
@@ -1086,6 +1139,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.day_dim == b.day_dim
         && a.asking == b.asking
         && a.opened == b.opened
         && a.pages == b.pages

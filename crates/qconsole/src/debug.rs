@@ -120,6 +120,7 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
         ("网卡", each("/sys/class/net", &["operstate", "carrier", "address"])),
         ("无线", file("/proc/net/wireless")),
         ("屏", format!("{}\n{}", devices("/dev/dri"), each("/sys/class/drm", &["status", "enabled"]))),
+        ("背光", each("/sys/class/backlight", &["type", "brightness", "max_brightness", "actual_brightness", "bl_power"])),
         ("输入设备", file("/proc/bus/input/devices")),
         ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
         ("进程", processes()),

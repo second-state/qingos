@@ -1,6 +1,6 @@
 # 擎 Qing — 给接手会话的交接
 
-擎是一个 agent OS：Linux 内核 + 自己的 Rust 用户态，没有发行版。人和 agent 是同一台设备上的共同使用者；
+擎是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，没有发行版。人和 agent 是同一台设备上的共同使用者；
 推理在远端，权限、确认、账本在本机。第一台设备是 Arduino UNO Q 外接 8 寸触摸屏（2026-10-08 定，形态 desk）。实体键暂时没有。也面向可穿戴、嵌入式和手机。
 设备的人是 dragon，用中文沟通。方案文档在 docs/（ARCHITECTURE、APP、MODEL、FACE），先读 docs/ARCHITECTURE.md。
 

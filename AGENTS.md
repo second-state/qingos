@@ -254,7 +254,10 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。
 10-31 晚定了第二个机型 **VibeDuck**（目录 `vibeduck`，产品中文名小黄鸭）：照 XGO-Duck 的硬件，设备上只跑 Rust（参考 Pollen 的 microduck）。
 **策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021（草稿，没有代码，硬件还没买）。
-下一步：开发机上搭 MuJoCo 仿真，让 XGO 的走路策略走起来。
+10-31 夜里**仿真走起来了**（`sim/vibeduck/`，ADR 0021 补记）：`sim/vibeduck/get.sh` 拉 XGO 的模型文件和策略到 image/out/vibeduck，
+`uv run sim/vibeduck/walk.py --check` 验站、前进、后退、转弯、横移，都不摔；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
+舵机照训练的 BAM 模型算力矩；控制回路是 Python 加 onnxruntime 的对照，设备上要换成鸭子 app 里的 Rust。
+下一步：ADR 0021 顺序第 2 步，定 MCU 的帧，系统加两个接口，鸭子 app 对着仿真跑，输入和动作要和 walk.py 对得上。
 
 ## 待办顺序（2026-10-07 排的）
 
@@ -286,7 +289,7 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
 qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸的样子）· qnet · qbridge（串口 MCU）·
-apps/（agenda、list、family 三个真 app；qcaps 七个样板共用一个模块）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
+apps/（agenda、list、family 三个真 app；qcaps 七个样板共用一个模块）· sim/vibeduck（小黄鸭的 MuJoCo 仿真，开发机上的 Python）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills
 

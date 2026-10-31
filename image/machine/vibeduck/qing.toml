@@ -1,0 +1,56 @@
+# 机型 VibeDuck（Arduino UNO Q + Luwu 扩展板 + 15 个舵机 + IMU + USB 声卡）的配置，docs/adr/0020、0021。
+# 出镜像：MACHINE=vibeduck ARCH=arm64 image/docker/build.sh（没屏：不编 qscreen，数据盘不带字体）。
+# 和桌屏（image/machine/desk/qing.toml）差：没屏、MCU 走二进制帧、声卡是 USB 的。
+
+[device]
+name = "qing"
+language = "zh"
+timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"                      # 控制台里换成真模型、填 key；或者做镜像时给 QING_MODEL_KEY
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"
+
+[guard]
+confirm_timeout_secs = 45
+
+[storage]
+path = "/var/qing/qing.db"
+
+[net]
+dhcp = true
+timeout_secs = 40                     # 板子上先要等 modem 起来（5–10 秒）才有无线网卡
+mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台
+ntp = ["pool.ntp.org"]
+setup_ap = "VibeDuck"                 # 没有 Wi‑Fi 可连时开这个名字的热点，手机连上来填家里的 Wi‑Fi（docs/adr/0021 第 9 条）
+# setup_psk = "qing1234"              # 热点的口令（默认这个，写在说明书上）。连上后打开 http://192.168.4.1/
+
+[audio]
+enabled = true
+command = "/bin/qaudio"
+alsa = "auto"                         # USB 声卡。到货看 /proc/asound/cards：板载那块要是排在前面，这里写 USB 卡的名字
+memory_mb = 64
+
+[bridge]
+# MPU 和 MCU 之间那条线（/dev/ttyHS1，固件那头是 lpuart1）走二进制帧（crates/qbridge/src/frame.rs）。
+# 2 Mbps：XGO 的固件在这条线上跑过 2 Mbps（固件里要开 UART 的 FIFO）。
+mcu = "/dev/ttyHS1"
+baud = 2000000
+# 擎自己刷 STM32（crates/qbridge/src/swd.rs）：TLMM 的 gpio26 是 SWCLK、gpio25 是 SWDIO、gpio38 是复位。
+# 开机时数据盘上的固件和上次刷的不一样就刷。
+swd = "500000.pinctrl:26,25,38"
+mcu_firmware = "/usr/share/qing/mcu/qduck.bin"
+
+[screen]
+enabled = false                       # 没屏
+
+[console]
+enabled = true
+listen = "0.0.0.0:80"
+code = ""                             # 空着：开机随机。没屏：问它「控制台口令是多少」，它念出来
+dev_code = "1234"
+keys = true                           # 没接实体键时，控制台网页上的 A/B/C 算实体键。接上 Modulino Buttons 改成 false

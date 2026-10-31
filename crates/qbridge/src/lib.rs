@@ -20,6 +20,8 @@
 //!   `MUTE 0|1`                       物理静音开关
 //!   `DIST <cm>`                      距离变了
 //!   `PONG`
+//!   `HALT`                           全部停下（MCU 自己认的手势）
+//!   `LOG <一行字>`                   MCU 的日志
 //!
 //! 传输层可换：串口（真机）、伪终端 / socket（测试）、stdio（模拟器）。
 
@@ -27,6 +29,7 @@ pub mod frame;
 pub mod link;
 pub mod proto;
 pub mod serial;
+pub mod swd;
 
 use anyhow::{Context, Result};
 use proto::{FromMcu, ToMcu};
@@ -34,6 +37,7 @@ use qcore::{Bus, Event, KeyPad, RingState};
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 use tokio::sync::Mutex;
 
 /// 桥：把总线上的灯环状态发给 MCU，把 MCU 的按键、开关、距离发到总线。
@@ -108,6 +112,8 @@ impl Bridge {
                         Some(FromMcu::Mute(on)) => bus.emit(Event::Mute(on)),
                         Some(FromMcu::Distance(cm)) => bus.emit(Event::Distance(cm)),
                         Some(FromMcu::Pong) => {}
+                        Some(FromMcu::Halt) => bus.emit(Event::Halt),
+                        Some(FromMcu::Log(text)) => eprintln!("[mcu] {text}"),
                         None => eprintln!("[bridge] {tag}：看不懂：{line}"),
                     }
                 }
@@ -140,6 +146,38 @@ impl Bridge {
         }
 
         Arc::new(Bridge { name })
+    }
+
+    /// 走二进制帧的 MCU（ADR 0021）：系统通道里一帧就是上面协议的一行（不带 `\n`）。
+    /// 返回桥和两头：MCU 发来的系统帧送进第一个，第二个出要发给 MCU 的系统帧。
+    pub fn over_frames(
+        name: impl Into<String>,
+        bus: Bus,
+        keys: KeyPad,
+    ) -> (Arc<Self>, UnboundedSender<Vec<u8>>, UnboundedReceiver<Vec<u8>>) {
+        let (ours, theirs) = tokio::io::duplex(4096);
+        let (r, w) = tokio::io::split(theirs);
+        let bridge = Self::start(name, r, w, bus, keys);
+        let (our_r, mut our_w) = tokio::io::split(ours);
+        let (in_tx, mut in_rx) = unbounded_channel::<Vec<u8>>();
+        let (out_tx, out_rx) = unbounded_channel();
+        tokio::spawn(async move {
+            while let Some(mut line) = in_rx.recv().await {
+                line.push(b'\n');
+                if our_w.write_all(&line).await.is_err() {
+                    return;
+                }
+            }
+        });
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(our_r).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if !line.trim().is_empty() && out_tx.send(line.into_bytes()).is_err() {
+                    return;
+                }
+            }
+        });
+        (bridge, in_tx, out_rx)
     }
 
     /// 打开到 MCU 的线：真机是串口；路径是个 unix socket 就连 socket（开发机上接模拟 MCU）。

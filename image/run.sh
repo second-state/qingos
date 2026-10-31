@@ -66,6 +66,10 @@ else
 fi
 # 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风；
 # QING_CAP_ENV="K=V K2=V2" 给每个能力进程加环境变量（smoke.sh 用它把天气、消息指到宿主机的假服务器）。
+# 走二进制帧的 MCU（小黄鸭）：QING_MCU_FRAMES=1 把这条线给它，不给文字的桥（image/duck-test.sh）。
+if [ -n "${QING_MCU_FRAMES:-}" ]; then
+  if [ "$ARCH" = x86_64 ]; then BRIDGE=" qing.mcu=/dev/ttyS1"; else BRIDGE=" qing.mcu=/dev/hvc0"; fi
+fi
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE$SLOT"
 for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_SCREEN_DEBUG:-}" ] && APPEND="$APPEND qing.screen_debug"
@@ -81,6 +85,9 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_HANG_SECS:-}" ] && APPEND="$APPEND qing.hang_secs=$QING_HANG_SECS"
 # Wi‑Fi 握手的验收（image/wifi-test.sh）：模拟网卡两块，测试盘上的 hostapd 当热点，擎连它。
 [ -n "${QING_WIFI:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.wifi=$QING_WIFI qing.wifi_psk=${QING_WIFI_PSK:-qing-test-12345678} qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
+# 配网热点的验收（image/setup-ap-test.sh）：模拟网卡三块，擎在 wlan0 开配网热点，hostapd 在 wlan1 当家里的 Wi‑Fi，
+# wlan2 留给开发者模式 shell 里的 wpa_supplicant 当手机。不给擎配 Wi‑Fi。
+[ -n "${QING_SETUP_AP:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=3 qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
 
 # 用户态网络：QEMU 自带 DHCP（10.0.2.15）、网关 10.0.2.2（也就是宿主机）、DNS 10.0.2.3。
 # romfile= 是不要网卡的 PXE ROM（我们不从网络启动；runner 上 aarch64 找不到 efi-virtio.rom 会直接起不来）。

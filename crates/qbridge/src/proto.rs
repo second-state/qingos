@@ -76,6 +76,10 @@ pub enum FromMcu {
     Mute(bool),
     Distance(u32),
     Pong,
+    /// 全部停下（MCU 自己认的手势，比如鸭子上按住一个键三秒）。
+    Halt,
+    /// MCU 的日志，一行字，运行时照抄进日志。
+    Log(String),
 }
 
 pub fn parse(line: &str) -> Option<FromMcu> {
@@ -126,6 +130,8 @@ pub fn parse(line: &str) -> Option<FromMcu> {
         "MUTE" => Some(FromMcu::Mute(it.next()? == "1")),
         "DIST" => Some(FromMcu::Distance(it.next()?.parse().ok()?)),
         "PONG" => Some(FromMcu::Pong),
+        "HALT" => Some(FromMcu::Halt),
+        "LOG" => Some(FromMcu::Log(line.trim_start().trim_start_matches("LOG").trim().to_string())),
         _ => None,
     }
 }
@@ -186,6 +192,8 @@ mod tests {
         );
         assert_eq!(parse("MUTE 1"), Some(FromMcu::Mute(true)));
         assert_eq!(parse("DIST 42"), Some(FromMcu::Distance(42)));
+        assert_eq!(parse("HALT"), Some(FromMcu::Halt));
+        assert_eq!(parse("LOG 舵机 15/15 在线\r"), Some(FromMcu::Log("舵机 15/15 在线".into())));
         assert_eq!(parse("garbage"), None);
         assert_eq!(parse("BTN D DOWN"), None);
     }

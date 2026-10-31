@@ -265,6 +265,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
     };
     let path = req.path.split('?').next().unwrap_or("").to_string();
 
+    // 配网热点开着、请求从热点那头来（docs/adr/0021）：不要口令，只能配网。
+    if qnet::ap::active() && sock.peer_addr().is_ok_and(|a| qnet::ap::from_ap(a.ip())) {
+        return setup(&inner, &req, &path, &mut sock).await;
+    }
+
     // 页面本身不用口令，口令在页面里输。
     if req.method == "GET" && (path == "/" || path == "/index.html") {
         return Response::html(page::INDEX).write(&mut sock).await;
@@ -693,6 +698,38 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await
         }
+    }
+}
+
+/// 配网页和它的两个接口：附近的网络、交上要连的 Wi‑Fi。别的路径都给配网页（手机连上热点后会探几个
+/// 固定的网址，拿到的不是它们要的，就弹出这一页）。
+async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::TcpStream) -> Result<()> {
+    match (req.method.as_str(), path) {
+        ("GET", "/api/setup") => {
+            let nearby: Vec<Value> = qnet::ap::nearby().into_iter().map(|n| json!({"ssid": n.ssid, "signal_dbm": n.signal_dbm})).collect();
+            let mdns = &inner.deps.cfg.net.mdns;
+            let local = (!mdns.is_empty()).then(|| format!("http://{mdns}.local/"));
+            Response::json(json!({"nearby": nearby, "local": local})).write(sock).await
+        }
+        ("POST", "/api/setup") => {
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let ssid = body["ssid"].as_str().unwrap_or("").trim().to_string();
+            let psk = body["psk"].as_str().unwrap_or("").to_string();
+            let error = if ssid.is_empty() {
+                Some("没有 Wi‑Fi 的名字")
+            } else if !(8..=63).contains(&psk.len()) {
+                Some("口令要 8 到 63 个字符")
+            } else if !qnet::ap::submit(qnet::WifiCfg { ssid, psk }) {
+                Some("热点已经不等了")
+            } else {
+                None
+            };
+            match error {
+                None => Response::json(json!({"ok": true})).write(sock).await,
+                Some(e) => Response::json(json!({"ok": false, "error": e})).status(400).write(sock).await,
+            }
+        }
+        _ => Response::html(page::SETUP).write(sock).await,
     }
 }
 

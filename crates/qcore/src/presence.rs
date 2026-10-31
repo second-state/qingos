@@ -77,6 +77,27 @@ pub fn beep_wav() -> Vec<u8> {
         let v = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / RATE as f32).sin() * 0.3 * env;
         pcm.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
     }
+    wav(RATE, &pcm)
+}
+
+/// 几个音连着，每个 0.2 秒（没屏的设备报结果：升上去是成了，降下来是没成）。
+pub fn tones_wav(hz: &[f32]) -> Vec<u8> {
+    const RATE: u32 = 16_000;
+    let n = RATE as usize / 5;
+    let fade = RATE as usize / 100;
+    let mut pcm = Vec::with_capacity(n * 2 * hz.len());
+    for f in hz {
+        for i in 0..n {
+            let env = (i.min(n - 1 - i) as f32 / fade as f32).min(1.0);
+            let v = (2.0 * std::f32::consts::PI * f * i as f32 / RATE as f32).sin() * 0.3 * env;
+            pcm.extend_from_slice(&((v * 32767.0) as i16).to_le_bytes());
+        }
+    }
+    wav(RATE, &pcm)
+}
+
+/// 16 位单声道 PCM 包成 WAV。
+fn wav(rate: u32, pcm: &[u8]) -> Vec<u8> {
     let mut w = Vec::with_capacity(44 + pcm.len());
     w.extend_from_slice(b"RIFF");
     w.extend_from_slice(&(36 + pcm.len() as u32).to_le_bytes());
@@ -84,12 +105,12 @@ pub fn beep_wav() -> Vec<u8> {
     w.extend_from_slice(&16u32.to_le_bytes());
     w.extend_from_slice(&1u16.to_le_bytes()); // PCM
     w.extend_from_slice(&1u16.to_le_bytes()); // 单声道
-    w.extend_from_slice(&RATE.to_le_bytes());
-    w.extend_from_slice(&(RATE * 2).to_le_bytes());
+    w.extend_from_slice(&rate.to_le_bytes());
+    w.extend_from_slice(&(rate * 2).to_le_bytes());
     w.extend_from_slice(&2u16.to_le_bytes());
     w.extend_from_slice(&16u16.to_le_bytes());
     w.extend_from_slice(b"data");
     w.extend_from_slice(&(pcm.len() as u32).to_le_bytes());
-    w.extend_from_slice(&pcm);
+    w.extend_from_slice(pcm);
     w
 }

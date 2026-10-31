@@ -53,6 +53,11 @@ app 在清单里写 `location = true` 才拿得到（docs/adr/0016）。屏上�
 **控制台（console）**：
 运行时里的 HTTP 服务。手机在局域网里打开它。它是一张脸，也是管理界面。
 
+**配网热点（setup AP）**：
+没屏的设备连不上 Wi‑Fi 时自己开的 WPA2 热点。手机连上来，控制台给出配网页，人填家里的 Wi‑Fi。
+配完就关。配置是 `[net] setup_ap`（docs/adr/0021）。
+不用：配网模式、AP 模式
+
 ## 使用者
 
 **主体（Principal）**：

@@ -304,6 +304,10 @@ pub struct NetCfg {
     pub wifi_ssid: String,
     pub wifi_psk_env: String,
     pub wifi_psk_file: String,
+    /// 配网热点的名字（docs/adr/0021）：有无线网卡、Wi‑Fi 没连上时开它，手机连上来填家里的 Wi‑Fi。空着就不开。
+    pub setup_ap: String,
+    /// 配网热点的口令。写在说明书上，人人都能知道：热点只在没网时开，配完就关。
+    pub setup_psk: String,
 }
 
 impl Default for NetCfg {
@@ -316,6 +320,8 @@ impl Default for NetCfg {
             wifi_ssid: String::new(),
             wifi_psk_env: "QING_WIFI_PSK".into(),
             wifi_psk_file: "/var/qing/wifi.key".into(),
+            setup_ap: String::new(),
+            setup_psk: "qing1234".into(),
         }
     }
 }
@@ -752,6 +758,10 @@ pub struct BridgeCfg {
     /// 走二进制帧的 MCU（docs/adr/0021）：串口设备、unix socket，或 `tcp:<主机>:<端口>`（开发机上连仿真）。
     /// 和 serial 二选一：一台设备一个 MCU。
     pub mcu: Option<String>,
+    /// 擎自己刷 MCU 用的三根线：`<GPIO 控制器>:<SWCLK>,<SWDIO>,<复位>`（板子上 `500000.pinctrl:26,25,38`）。
+    pub swd: Option<String>,
+    /// 开机刷进 MCU 的固件（Arduino 编出的 `*.elf-zsk.bin`）。同一目录有 loader.bin 就一起对。和上次刷的一样就不动。
+    pub mcu_firmware: Option<String>,
     pub baud: u32,
     /// 多近算“有人走近”（厘米）。
     pub near_cm: u32,
@@ -762,6 +772,8 @@ impl Default for BridgeCfg {
         BridgeCfg {
             serial: None,
             mcu: None,
+            swd: None,
+            mcu_firmware: None,
             baud: 115_200,
             near_cm: 80,
         }

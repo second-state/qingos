@@ -26,7 +26,8 @@ ls /dev/ttyHS*                                  # MPU 和 MCU 之间那条线
 cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 gpiochip 的 26、25、38
 ```
 
-- XGO 的校准存在哪：舵机自己的 EEPROM（零点偏移），还是 XGO 程序的文件。存在文件里的要搬到擎（固件或 app）。
+- 校准（零点）：XGO 的「Calibration」页，每个关节用手扳到机械中位，点「Set center & hold」。
+  零点存在舵机自己身上，不在 XGO 的文件里（见下面「零点」一节）。所以在出厂系统上校准一次，换擎以后照样用。
 - 舵机号：10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴。和 `firmware/qduck/duck.cpp` 的 `IDS` 对一下。
 
 ### 2. 出擎的镜像，装上
@@ -38,7 +39,7 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 ```
 
 装法和桌屏一样（image/board/unoq/README.md），先 `install.sh --try --dev` 只试一次。
-开发者模式下控制台口令是 `1234`（`dev_code`）。不开的话口令开机随机，没屏、没合成时念不出来。三处和桌屏不一样：
+控制台口令固定是 `1234`（`[console] code`，开不开发者模式都一样）。和热点口令 `qing1234` 不是一个。三处和桌屏不一样：
 
 - 设备树用 USB 主机的那份：USB 声卡要插在板子的 USB‑C 上。`DTB=qrb2210-arduino-imola-host.dtb`。
   这样就没有 USB 串口了，日志走 Wi‑Fi（`scripts/board-log.sh`）。所以先连上 Wi‑Fi（下一步）。
@@ -60,7 +61,8 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 
 ### 4. 先不装腿，对方向和零点
 
-- 发站姿（控制台里说「站起来」），对照 XGO 的图看每个关节。方向反了的改 `SIGN`（现在 15 个都是 −1），零点偏了的看第 1 步的校准。
+- 发站姿（控制台里说「站起来」），对照 XGO 的图看每个关节。方向反了的改 `SIGN`（现在 15 个都是 −1）。
+  零点偏了的：`/factory` 回出厂系统，用 XGO 的校准页重校那个关节，再回擎。擎现在没有校准命令。
 - 躺平、竖起来，看 app 算的重力方向（`状态` 能力）。IMU 的轴在 `readImu` 里换。
 - 嘴的增益是临时的（KP 10、KD 20），夹太紧就调小。
 
@@ -69,3 +71,17 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 - 定频一次算多久：每五分钟一行 `[wasm] duck：一次平均 … 毫秒，最长 … 毫秒`。一个周期 20 毫秒，最长要明显小于它。
 - 走一段，和仿真比：仿真里要 0.15 米/秒，走出 0.10 米/秒。
 - 按住一个实体键三秒：全部停下。拔掉 MPU 和 MCU 之间的线（或者 `/quit`）：0.5 秒内舵机放松。
+
+## 零点
+
+零点是舵机读数 2048（一圈 4096 格，2048 是一半）对着关节的哪个角度。策略的输出是「离站姿多少弧度」，
+固件把它换成「2047 加多少格」（`firmware/qduck/duck.cpp` 的 `CENTER`）。零点不准，每个关节都差一个固定角度，鸭子站歪、走偏。
+
+XGO 怎么做（`xgoduck_runtime_arduino` 的 `sketch/sketch.ino` `advanceCalibration`、`sketch/scs_bus.h` `servoMid`）：
+人把关节扳到机械中位，固件给那个舵机连发五次飞特的 `0x0B` 指令（中位校准），等 0.1 秒，再让它上力停在 2048。
+`0x0B` 让舵机把「现在的位置」记成 2048：舵机自己算偏移，存进自己的 EEPROM，断电也在。
+XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定的 2047。
+
+所以：
+- 一只校准过的鸭子，换成擎不用再校。擎的固件和 XGO 用同一个中心值。
+- 换了舵机，或者装腿时错了齿，要重校。现在回出厂系统做；要在擎里做，固件加一条 `0x0B` 的命令就行（没做）。

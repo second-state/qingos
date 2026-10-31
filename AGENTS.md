@@ -1,6 +1,6 @@
 # 擎 Qing — 给接手会话的交接
 
-擎是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，没有发行版。人和 agent 是同一台设备上的共同使用者；
+擎是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，不用通用发行版，不跑别的 Linux 程序。人和 agent 是同一台设备上的共同使用者；
 推理在远端，权限、确认、账本在本机。第一台设备是 Arduino UNO Q 外接 8 寸触摸屏（2026-10-08 定，形态 desk）。实体键暂时没有。也面向可穿戴、嵌入式和手机。
 设备的人是 dragon，用中文沟通。方案文档在 docs/（ARCHITECTURE、APP、MODEL、FACE），先读 docs/ARCHITECTURE.md。
 
@@ -166,7 +166,7 @@ wasm app 的设置项只给它声明过的 key（模型 key、Wi‑Fi 口令声�
 出厂系统升到 7.0 内核点亮屏验过硬件；没有串口线，用 install.sh --try 只试一次、灯、USB 当串口（-gadget.dtb）看开机；
 qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修掉；GPU 关掉；没字体不再崩；数据盘放 ESP，状态盘借 home 分区的目录。
 板子上 `/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的），文件放 /home/arduino/qing。
-10-20 下午**擎在板子上自己连上 Wi‑Fi**：modem 要主系统帮两件事（rmtfs、TFTP），擎没有发行版，所以 `qnet::modem` 用 Rust 自己做；
+10-20 下午**擎在板子上自己连上 Wi‑Fi**：modem 要主系统帮两件事（rmtfs、TFTP），擎不用通用发行版，所以 `qnet::modem` 用 Rust 自己做；
 屏上「设置 → Wi‑Fi」能扫、能输口令连，连上才存，下次开机自己连。对时、`qing.local`、控制台都通。细节在 hardware.md「2026-10-20 联网」。
 查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）。
 10-20 晚**板载声音通了**：载板下面右边的口是 Line out，有源喇叭插这里；adsp 要 qinit 在状态盘挂好后补起（固件在状态盘上）；

@@ -11,6 +11,6 @@ path = "src/bin/qmcu-sim.rs"
 
 [dependencies]
 qcore = { path = "../qcore" }
-tokio = { workspace = true, features = ["io-util", "net", "time"] }
+tokio = { workspace = true, features = ["io-util", "net", "time", "macros", "rt"] }
 anyhow.workspace = true
 libc = "0.2"

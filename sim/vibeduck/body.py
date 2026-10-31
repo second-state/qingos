@@ -101,9 +101,11 @@ class Body:
         self.vadr = self.m.jnt_dofadr[ids]
         self.trunk = self.m.body("trunk_base").id
         self.gyro = self.m.sensor_adr[self.m.sensor("imu_ang_vel").id]
+        self.acc = self.m.sensor_adr[self.m.sensor("imu_accel").id]
         self.ball = self.m.jnt_qposadr[self.m.joint("ball").id] if ball else None
         self.pending = []
         self.steps = 0
+        self.relaxed = False
 
     def reset(self, pose, z=None, quat=(1.0, 0.0, 0.0, 0.0), ball=None):
         """关节摆成 pose（弧度，策略的顺序），舵机目标也是 pose。
@@ -129,6 +131,8 @@ class Body:
         while self.pending and self.pending[0][0] <= self.steps:
             self.servo.q_target[:] = self.pending.pop(0)[1]
         self.servo.update()
+        if self.relaxed:  # 舵机放松：不出力，只剩齿轮的摩擦
+            self.d.ctrl[self.servo.act_indexes] = 0.0
         mujoco.mj_step(self.m, self.d)
         self.steps += 1
 
@@ -144,6 +148,10 @@ class Body:
     def gravity(self):
         """重力方向在躯干坐标里的单位向量。站直时是 (0, 0, -1)。"""
         return self.d.xmat[self.trunk].reshape(3, 3).T @ np.array([0.0, 0.0, -1.0])
+
+    def accel(self):
+        """加速度计（米/秒²），躯干坐标。量的是比力：站着不动时是 (0, 0, +9.8)。"""
+        return self.d.sensordata[self.acc:self.acc + 3].copy()
 
     def gyro_rad(self):
         """躯干的角速度（弧度/秒），躯干坐标。"""

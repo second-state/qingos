@@ -23,6 +23,8 @@
 //!
 //! 传输层可换：串口（真机）、伪终端 / socket（测试）、stdio（模拟器）。
 
+pub mod frame;
+pub mod link;
 pub mod proto;
 pub mod serial;
 

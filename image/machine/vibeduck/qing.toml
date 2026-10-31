@@ -27,6 +27,7 @@ timeout_secs = 40                     # 板子上先要等 modem 起来（5–10
 mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台
 ntp = ["pool.ntp.org"]
 setup_ap = "VibeDuck"                 # 没有 Wi‑Fi 可连时开这个名字的热点，手机连上来填家里的 Wi‑Fi（docs/adr/0021 第 9 条）
+# setup_psk = "qing1234"              # 热点的口令（默认这个，写在说明书上）。连上后打开 http://192.168.4.1/
 
 [audio]
 enabled = true

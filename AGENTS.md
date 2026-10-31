@@ -253,7 +253,7 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 出镜像时接在机型的后面（`PRODUCT=family-display image/docker/build.sh`），两边写同一张表就报错。不给产品就用机型的配置，默认主题，验收用它。
 时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。
 10-31 晚定了第二个机型 **VibeDuck**（目录 `vibeduck`，产品中文名小黄鸭）：照 XGO-Duck 的硬件，设备上只跑 Rust（参考 Pollen 的 microduck）。
-**策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021（草稿，没有代码，硬件还没买）。
+**策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021。
 10-31 夜里**仿真走起来了**（`sim/vibeduck/`，ADR 0021 补记）：`sim/vibeduck/get.sh` 拉 XGO 的模型文件和策略到 image/out/vibeduck，
 `uv run sim/vibeduck/duck.py --check` 验 XGO 的八个策略（走、转头、坐下站起、踢球、翻跟头、叼东西、爬起来、轮滑），十六项都过；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
 舵机照训练的 BAM 模型算力矩；控制回路是 Python 加 onnxruntime 的对照，设备上要换成鸭子 app 里的 Rust。
@@ -264,7 +264,11 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 控制回路照 XGO 运行时（姿态滤波、平滑、摔倒爬起来），能力走、停、坐、站、踢、翻、叼、转头、放松、状态，都是本地档。
 `sim/vibeduck/mcu.py` 让仿真当 MCU，`sim/vibeduck/e2e.sh` 起仿真和运行时、按 e2e.txt 说话、七项检查，全过。
 dragon 定了：没屏的鸭子用热点配网，不做蓝牙（ADR 0021 第 9 条）；鸭子镜像不带字体。
-下一步：QEMU 里验定频调用和帧（系统的部分）；硬件到了走第 3 步。
+10-31 到 11-01 做完了**到货前的准备**（ADR 0021 补记「到货前」）：机型目录 `image/machine/vibeduck/`（`MACHINE=vibeduck ARCH=arm64 image/docker/build.sh`，没屏、不带字体）；
+MCU 固件 `firmware/qduck`（`firmware/qduck/build.sh`，通道 0 走桥协议的字）；擎自己用三根 GPIO 模拟 SWD 刷 STM32（`qbridge::swd`，开机比固件，不一样才刷）；
+`image/duck-test.sh` 在 QEMU 里对着仿真走，七项都过；**配网热点** `qnet::ap`（`[net] setup_ap`，擎自己当热点那头：管理帧、四次握手、DHCP、DNS；
+配网页在控制台，热点那头来的不要口令），`image/setup-ap-test.sh` 在 QEMU 里三块模拟网卡验（手机是测试盘上的 wpa_supplicant）。产品目录先不建。
+**硬件到了**照 `image/machine/vibeduck/README.md` 做：出厂系统先走一遍、抄三根 SWD 线和声卡名，装擎（`--try --dev`、USB 主机的设备树），对方向和零点，量定频一次多久（日志每五分钟一行）。
 
 ## 待办顺序（2026-10-07 排的）
 

@@ -674,6 +674,7 @@ impl WasmApp {
 
     /// 按固定频率调它的 `qing_tick`（ADR 0021）：一条单独的线程，不走异步执行器。
     /// 一次最多算 [`TICK_DEADLINE_SECS`] 秒，超了或 trap 了实例重建。晚了不补：跳到下一个周期。
+    /// 每五分钟记一行一次算多久（平均、最长），板子上看策略来不来得及。
     pub fn every(self: &Arc<Self>, hz: u32) -> Result<()> {
         let period = std::time::Duration::from_secs_f64(1.0 / hz.clamp(1, MAX_RATE_HZ) as f64);
         let weak = Arc::downgrade(self);
@@ -683,12 +684,21 @@ impl WasmApp {
             .spawn(move || {
                 let mut next = std::time::Instant::now();
                 let (mut late, mut since) = (0u64, std::time::Instant::now());
+                let (mut n, mut sum, mut max, mut timed) = (0u32, std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Instant::now());
                 loop {
                     next += period;
                     let Some(app) = weak.upgrade() else { return };
+                    let t0 = std::time::Instant::now();
                     app.tick();
                     drop(app);
                     let now = std::time::Instant::now();
+                    let took = now - t0;
+                    (n, sum, max) = (n + 1, sum + took, max.max(took));
+                    if timed.elapsed().as_secs() >= 300 {
+                        let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
+                        eprintln!("[wasm] {name}：一次平均 {:.2} 毫秒，最长 {:.2} 毫秒（{hz} 次/秒，一个周期 {:.0} 毫秒）", ms(sum / n), ms(max), ms(period));
+                        (n, sum, max, timed) = (0, std::time::Duration::ZERO, std::time::Duration::ZERO, now);
+                    }
                     if now > next {
                         late += 1;
                         next = now;

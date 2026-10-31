@@ -1,7 +1,7 @@
-//! 换一个 Wi‑Fi：连上才存，连不上回到原来那个。不管是谁要换（现在是屏，以后是热点配网页、控制台），都走这里。
+//! 换一个 Wi‑Fi：连上才存，连不上回到原来那个。不管是谁要换（屏、配网热点，以后是控制台），都走这里。
 
 use qcore::config::{NetCfg, SETTING_WIFI_SSID};
-use qcore::Store;
+use qcore::{Bus, Event, Store};
 use std::time::Duration;
 
 /// 换网的结果。
@@ -42,4 +42,48 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
             Joined::Failed { why, back }
         }
     }
+}
+
+/// 配网热点（docs/adr/0021）：Wi‑Fi 没连上就开热点，等手机来填；填了就去连，直到连上。
+/// 没屏，用声音报结果：升上去两声是连上了，降下来两声是没连上（热点再开）。连上了返回联网的样子。
+pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::NetInfo> {
+    let on_wifi = || qnet::current().is_some_and(|i| i.lease_secs > 0 && std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.ifname)).exists());
+    loop {
+        if on_wifi() {
+            return None;
+        }
+        match qnet::ap::setup(net.setup_ap.trim(), &net.setup_psk, Duration::from_secs(600)).await {
+            Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk).await {
+                Joined::Ok { info, saved } => {
+                    if let Err(e) = saved {
+                        eprintln!("[ap] 连上 {} 了，可是没存住：{e:#}", w.ssid);
+                    }
+                    tell(bus, true, format!("连上 {} 了", w.ssid));
+                    return Some(info);
+                }
+                Joined::Failed { why, back } => {
+                    eprintln!("[ap] {why}");
+                    tell(bus, false, format!("没连上 {}，配网热点再开一次", w.ssid));
+                    // 回到原来那个网了：不用再配。
+                    if let Some((_, info)) = back {
+                        return Some(info);
+                    }
+                }
+            },
+            // 没人来填。配过 Wi‑Fi 的，让出网卡一分钟：掉线重连（qnet::keep）去试原来那个。
+            Ok(None) if net.wifi().is_some() => tokio::time::sleep(Duration::from_secs(60)).await,
+            Ok(None) => {}
+            Err(e) => {
+                eprintln!("[ap] 配网热点开不了：{e:#}");
+                return None;
+            }
+        }
+    }
+}
+
+/// 报配网的结果：一串提示音（有没有合成都听得到），再说一句。
+fn tell(bus: &Bus, ok: bool, text: String) {
+    let hz: &[f32] = if ok { &[523.25, 783.99] } else { &[392.0, 261.63] };
+    bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::tones_wav(hz)) }));
+    bus.emit(Event::Say(text));
 }

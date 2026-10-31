@@ -304,6 +304,10 @@ pub struct NetCfg {
     pub wifi_ssid: String,
     pub wifi_psk_env: String,
     pub wifi_psk_file: String,
+    /// 配网热点的名字（docs/adr/0021）：有无线网卡、Wi‑Fi 没连上时开它，手机连上来填家里的 Wi‑Fi。空着就不开。
+    pub setup_ap: String,
+    /// 配网热点的口令。写在说明书上，人人都能知道：热点只在没网时开，配完就关。
+    pub setup_psk: String,
 }
 
 impl Default for NetCfg {
@@ -316,6 +320,8 @@ impl Default for NetCfg {
             wifi_ssid: String::new(),
             wifi_psk_env: "QING_WIFI_PSK".into(),
             wifi_psk_file: "/var/qing/wifi.key".into(),
+            setup_ap: String::new(),
+            setup_psk: "qing1234".into(),
         }
     }
 }

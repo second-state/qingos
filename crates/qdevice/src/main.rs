@@ -20,8 +20,6 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod appcmd;
 mod otacmd;
 mod shell;
-// 没屏的设备现在还没有换网的入口（以后是热点配网页）。
-#[cfg_attr(not(feature = "screen"), allow(dead_code))]
 mod wifi;
 
 struct Args {
@@ -502,6 +500,7 @@ async fn main() -> Result<()> {
     // 一直看着网：掉线了自己重连，租约过半就续（qnet::keep）。设备上才有（开发机走系统的网络）。
     if cfg.net.dhcp {
         let net = cfg.net.clone();
+        #[cfg(feature = "screen")]
         let store = store.clone();
         #[cfg(feature = "screen")]
         let h = face.as_ref().map(|f| f.wifi_handle());
@@ -531,6 +530,16 @@ async fn main() -> Result<()> {
                 }
             })
             .await;
+        });
+    }
+    // 配网热点（docs/adr/0021）：配了 [net] setup_ap，开机又没连上 Wi‑Fi，就开热点等手机来填。
+    if cfg.net.dhcp && !cfg.net.setup_ap.trim().is_empty() {
+        let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
+        tokio::spawn(async move {
+            if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
+                println!("{DIM}联网：{info}{RESET}");
+                after_online(&net, info.ip);
+            }
         });
     }
     banner(

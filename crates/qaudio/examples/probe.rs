@@ -232,7 +232,7 @@ mod tests {
 
     #[test]
     fn reads_the_real_board_config() {
-        let a = super::read_config(include_str!("../../../image/board/unoq/qing.toml"));
+        let a = super::read_config(include_str!("../../../image/machine/desk/qing.toml"));
         assert_eq!(a.play.as_deref(), Some("ArduinoImolaHPH,1"));
         assert_eq!(a.mixer.len(), 9, "{:?}", a.mixer);
         assert!(a.mixer.iter().all(|m| m.contains('=')));

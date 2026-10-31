@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 家庭时光屏，真的玩一遍：子女端在浏览器，设备在 QEMU 窗口里。
 #
-#   apps/family/play.sh            # 要先有镜像：image/docker/build.sh（Mac）
+#   apps/family/play.sh            # 要先有时光屏的镜像：PRODUCT=family-display image/docker/build.sh（Mac）
 #
 # 起来之后：
 #   浏览器开 http://127.0.0.1:8768/   子女端（用打出来的邀请码加入）：加提醒、传照片、看回传；iOS 端一样
@@ -10,7 +10,7 @@
 # 设备每五分钟同步一次；想立刻看，串口里说「同步一下」。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-[ -f image/out/vmlinuz ] || { echo "先出镜像：image/docker/build.sh" >&2; exit 1; }
+[ -f image/out/vmlinuz ] || { echo "先出镜像：PRODUCT=family-display image/docker/build.sh" >&2; exit 1; }
 PORT=8768
 DATA=image/out/family-server
 mkdir -p "$DATA"

@@ -4,6 +4,9 @@
 #   image/build.sh                 # x86_64，在 QEMU 里跑
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、
 #                                  # gcc-aarch64-linux-gnu（链接）和 musl 的 C 编译器（见 image/docker/Dockerfile）；产物在 image/out/unoq/
+#   PRODUCT=family-display image/build.sh   # 出一个产品的镜像：机型的配置后面接上 image/product/<产品>/qing.toml
+#
+# ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。
 #
 # 产物在 image/out/：vmlinuz、initramfs.cpio.gz（板子：Image、qrb2210-arduino-imola.dtb、initramfs.cpio.gz）
 
@@ -13,12 +16,18 @@ cd "$(dirname "$0")/.."
 if [ "${ARCH:-}" = arm64 ]; then
   TARGET=aarch64-unknown-linux-musl
   OUT=image/out/unoq
-  CONFIG=image/board/unoq/qing.toml
+  MACHINE=desk
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=image/out
-  CONFIG=image/qing.toml
+  MACHINE=qemu
 fi
+CONFIG=image/machine/$MACHINE/qing.toml
+PRODUCT=${PRODUCT:-}
+if [ -n "$PRODUCT" ]; then
+  [ -f "image/product/$PRODUCT/qing.toml" ] || { echo "没有这个产品：image/product/$PRODUCT/qing.toml" >&2; exit 1; }
+fi
+echo "== 机型 $MACHINE，产品 ${PRODUCT:-（不给，用机型的配置）}"
 mkdir -p "$OUT"
 ROOT=$OUT/rootfs
 
@@ -70,6 +79,12 @@ for a in $APPS; do
 done
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 cp "$CONFIG"                          "$ROOT/etc/qing.toml"
+# 产品的配置接在后面，再读一遍：两边写了同一张表，tomllib 报错，镜像不出。
+if [ -n "$PRODUCT" ]; then
+  { echo; cat "image/product/$PRODUCT/qing.toml"; } >> "$ROOT/etc/qing.toml"
+  python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$ROOT/etc/qing.toml" \
+    || { echo "产品 $PRODUCT 的配置和机型 $MACHINE 的冲突：产品只能写机型没写的表" >&2; exit 1; }
+fi
 # 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。
 # QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。
 mkdir -p "$ROOT/etc/qing-ota"

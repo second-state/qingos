@@ -2,7 +2,7 @@
 # 家庭时光屏巡礼：真服务端 + QEMU，按设计稿的场景走一遍，每一步截图到 image/out/family-shots/。
 # 子女端先种好数据（两条一会儿就到点的提醒、一条备忘、一张照片），设备开机同步，到点提醒，点「已完成」，换三种版面。
 #
-#   apps/family/tour.sh            # 要 image/docker/build.sh 出过镜像。约四分钟
+#   apps/family/tour.sh            # 要 PRODUCT=family-display image/docker/build.sh 出过镜像。约四分钟
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 OUT=image/out

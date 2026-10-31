@@ -255,9 +255,10 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 10-31 晚定了第二个机型 **VibeDuck**（目录 `vibeduck`，产品中文名小黄鸭）：照 XGO-Duck 的硬件，设备上只跑 Rust（参考 Pollen 的 microduck）。
 **策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021（草稿，没有代码，硬件还没买）。
 10-31 夜里**仿真走起来了**（`sim/vibeduck/`，ADR 0021 补记）：`sim/vibeduck/get.sh` 拉 XGO 的模型文件和策略到 image/out/vibeduck，
-`uv run sim/vibeduck/walk.py --check` 验站、前进、后退、转弯、横移，都不摔；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
+`uv run sim/vibeduck/duck.py --check` 验 XGO 的八个策略（走、转头、坐下站起、踢球、翻跟头、叼东西、爬起来、轮滑），十六项都过；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
 舵机照训练的 BAM 模型算力矩；控制回路是 Python 加 onnxruntime 的对照，设备上要换成鸭子 app 里的 Rust。
-下一步：ADR 0021 顺序第 2 步，定 MCU 的帧，系统加两个接口，鸭子 app 对着仿真跑，输入和动作要和 walk.py 对得上。
+八个策略结构一样，只是站姿和命令那几格的意思不同（表在 sim/vibeduck/README.md）。
+下一步：ADR 0021 顺序第 2 步，定 MCU 的帧，系统加两个接口，鸭子 app 对着仿真跑，输入和动作要和 duck.py 对得上。
 
 ## 待办顺序（2026-10-07 排的）
 

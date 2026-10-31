@@ -36,6 +36,10 @@ static const uint8_t ADDR_GOAL = 0x2A;
 static const uint8_t ADDR_PRESENT = 0x38;         // 位置 2 + 速度 2 + 负载 2
 static const uint8_t ADDR_TEMP_KP = 50, ADDR_TEMP_KD = 51;
 static const uint8_t MOUTH_KP = 10, MOUTH_KD = 20;  // 嘴临时用的增益，别的舵机用它们自己存的
+// 中位校准（飞特的 0x0B 指令）：舵机把现在的位置记成 2048，存进自己的 EEPROM。和 XGO 一样连发五次，等 0.1 秒再看读数。
+static const uint8_t INST_MID = 0x0B;
+static const uint8_t CENTER_REPEATS = 5, CENTER_SETTLE_TICKS = 10;
+static const int32_t CENTER_SLACK = 10;           // 校准完读数离中位这么多步以内算好了（约 0.9°）
 
 // 帧
 static const uint8_t SYNC0 = 0xA5, SYNC1 = 0x5A;
@@ -103,6 +107,7 @@ enum Ring { IDLE, LISTENING, THINKING, WORKING, NEEDSYOU, MUTED };
 static volatile Ring ring = IDLE;
 static volatile uint32_t blinkUntil = 0;
 static volatile bool helloAsked = true;   // 开机先报一次 HELLO
+static volatile int8_t centerAsked = -1;  // app 要校准中位的关节，收帧的线程写，控制线程取
 static bool haveButtons = false, havePixels = false;
 
 // ---- 舵机（飞特 SCS 协议）----
@@ -331,6 +336,13 @@ static void putF(uint8_t*& p, float v) {
   p += 4;
 }
 
+// 校准的结果回给 app：类型 4、关节、1 好了 / 0 没做成。
+static void centerDone(int j, bool ok) {
+  const uint8_t b[3] = {4, (uint8_t)j, (uint8_t)(ok ? 1 : 0)};
+  sendFrame(CH_APP, b, 3);
+  note(ok ? "%d 号舵机中位校准好了" : "%d 号舵机没校准成", IDS[j]);
+}
+
 static void controlTask(void*, void*, void*) {
   SERVO.begin(SERVO_BAUD);
   enableFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(DT_PHANDLE_BY_IDX(DT_PATH(zephyr_user), serials, 0))));
@@ -341,6 +353,8 @@ static void controlTask(void*, void*, void*) {
   bool on = false, wasOn = true;
   uint32_t seq = 0, deadline = micros(), lastNote = 0;
   uint16_t lastSeen = 0xFFFF;
+  int centering = -1;
+  uint8_t centerStep = 0;
   for (;;) {
     uint32_t now = micros();
     Imu im;
@@ -362,7 +376,32 @@ static void controlTask(void*, void*, void*) {
     if (on != wasOn || !on) setTorque(on);
     wasOn = on;
 
+    // 中位校准：一个周期发一次 0x0B，舵机放松着才做；中途用了力就不做了。
+    if (centering < 0 && centerAsked >= 0) {
+      centering = centerAsked;
+      centerAsked = -1;
+      centerStep = 0;
+    }
+    bool centerCheck = false;
+    if (centering >= 0) {
+      if (on) {
+        centerDone(centering, false);
+        centering = -1;
+      } else if (centerStep < CENTER_REPEATS) {
+        scsWrite(IDS[centering], INST_MID, nullptr, 0);
+        SERVO.flush();
+        centerStep++;
+      } else {
+        centerCheck = ++centerStep >= CENTER_REPEATS + CENTER_SETTLE_TICKS;
+      }
+    }
+
     readServos();
+    if (centerCheck) {
+      bool ok = (seen & (1u << centering)) && fabsf(q[centering]) < CENTER_SLACK * RAD_PER_STEP;
+      centerDone(centering, ok);
+      centering = -1;
+    }
     if (seen != lastSeen || (uint32_t)(now - lastNote) > 10000000) {
       if (seen != (1u << N) - 1) note("舵机只回了 %d 个（%04X）", __builtin_popcount(seen), seen);
       else if (lastSeen != seen) note("舵机 15 个都在");
@@ -452,7 +491,9 @@ static void linkTask(void*, void*, void*) {
         uint16_t len = want - 7;
         uint16_t crc = crc16(0xFFFF, buf + 2, 3 + len);
         if (crc == (uint16_t)(buf[want - 2] | (buf[want - 1] << 8))) {
-          if (buf[2] == CH_APP) {
+          if (buf[2] == CH_APP && len == 2 && buf[5] == 3 && buf[6] < N) {
+            centerAsked = (int8_t)buf[6];
+          } else if (buf[2] == CH_APP) {
             gotTarget(buf + 5, len);
           } else if (buf[2] == CH_SYSTEM && len < 120) {
             char line[121];

@@ -46,10 +46,15 @@ fn tick() {
     while let Some(f) = host::mcu_recv() {
         if let Some(s) = Sensor::parse(&f) {
             c.feed(s);
+        } else if let Some((joint, ok)) = wire::centered(&f) {
+            c.centered(joint, ok);
         }
     }
     if let Some(t) = c.tick() {
         host::mcu_send(&t);
+    }
+    if let Some(f) = c.take_center() {
+        host::mcu_send(&f);
     }
     if let Some(n) = c.note.take() {
         host::log(&n);
@@ -172,6 +177,30 @@ const ACTS: &[Act] = &[
     },
 ];
 
+/// 中位校准：改的是舵机自己存的中位，原来的就没了，所以要按实体键。
+struct Center;
+impl Capability for Center {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "duck.center",
+            "中位校准一个舵机：舵机把现在的位置记成中位，存在舵机里。先说「放松」，人把这个关节扳到机械中位，再校准。\
+             舵机号：10–14 左腿（髋到脚）、20–24 右腿、30–33 脖子和头、34 嘴",
+            obj(json!({ "id": { "type": "integer", "description": "舵机号" } })),
+        )
+        .risk(Risk::Irreversible)
+        .intent("校准 {id:number} 号 舵机")
+        .intent("校准 舵机 {id:number}")
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let id = num(&args, "id", 0.0) as u8;
+        let joint = wire::SERVO_IDS.iter().position(|&i| i == id).ok_or_else(|| anyhow!("没有 {id} 号舵机：10–14、20–24、30–34"))?;
+        let mut g = CTRL.lock().unwrap();
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        c.center(joint).map_err(|e| anyhow!(e))?;
+        Ok(Outcome::silent(c.status(), format!("{id} 号舵机校准中位"), Effect::Permanent))
+    }
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -192,6 +221,7 @@ qapp::main!(|app| {
     for a in ACTS {
         app.add(Act { spec: a.spec, run: a.run });
     }
+    app.add(Center);
     app.add(Status);
     app.every(tick);
     app.on(|e| {

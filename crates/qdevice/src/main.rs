@@ -208,11 +208,11 @@ async fn main() -> Result<()> {
     }
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
-    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看）；关着就照常（空着是开机随机）。
+    qconsole::overlay_settings(&mut cfg, &store);
+    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
     if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
         cfg.console.code = cfg.console.dev_code.clone();
     }
-    qconsole::overlay_settings(&mut cfg, &store);
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
     if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
         if !ssid.trim().is_empty() {

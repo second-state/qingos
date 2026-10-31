@@ -248,6 +248,10 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 板子上版面 260–360 ms，设置 100–210 ms，要人的浮层 580–750 ms（整屏虚化约 300 ms 是大头；dragon 说先不再提速）。
 远程点屏 `/api/touch` 能用，设置页待一会儿自己回家，一串操作要连着发。
 还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
+10-31 定了 **板子、机型、产品** 三个词（ADR 0020，CONTEXT.md）：板子是 UNO Q；机型是板子加外设（桌屏 `desk`、开发机上的 `qemu`），
+配置在 `image/machine/<机型>/qing.toml`；产品是机型加预装的 app 和默认设置（家庭时光屏 `family-display`），在 `image/product/<产品>/qing.toml`，
+出镜像时接在机型的后面（`PRODUCT=family-display image/docker/build.sh`），两边写同一张表就报错。不给产品就用机型的配置，默认主题，验收用它。
+时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。下一个机型是鸭子（XGO-Duck，UNO Q + 15 个舵机），还没开始。
 
 ## 待办顺序（2026-10-07 排的）
 

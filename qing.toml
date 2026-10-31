@@ -51,4 +51,4 @@ keys = true                    # 网页上的 A/B/C 算实体键（默认不算�
 
 # 开发机上能力在核心进程里跑，真能力的配置直接给环境变量：
 #   QING_MESSAGE_URL=https://ntfy.sh/<话题> QING_MESSAGE_TO=你的手机 cargo run --bin qing
-# 设备上写在 image/qing.toml 对应 [[capability]] 的 env 里。
+# 设备上写在 image/machine/<机型>/qing.toml 对应 [[capability]] 的 env 里。

@@ -251,7 +251,10 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 10-31 定了 **板子、机型、产品** 三个词（ADR 0020，CONTEXT.md）：板子是 UNO Q；机型是板子加外设（桌屏 `desk`、开发机上的 `qemu`），
 配置在 `image/machine/<机型>/qing.toml`；产品是机型加预装的 app 和默认设置（家庭时光屏 `family-display`），在 `image/product/<产品>/qing.toml`，
 出镜像时接在机型的后面（`PRODUCT=family-display image/docker/build.sh`），两边写同一张表就报错。不给产品就用机型的配置，默认主题，验收用它。
-时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。下一个机型是鸭子（XGO-Duck，UNO Q + 15 个舵机），还没开始。
+时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。
+10-31 晚定了第二个机型 **VibeDuck**（目录 `vibeduck`，产品中文名小黄鸭）：照 XGO-Duck 的硬件，设备上只跑 Rust（参考 Pollen 的 microduck）。
+**策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021（草稿，没有代码，硬件还没买）。
+下一步：开发机上搭 MuJoCo 仿真，让 XGO 的走路策略走起来。
 
 ## 待办顺序（2026-10-07 排的）
 

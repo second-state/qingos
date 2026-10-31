@@ -50,13 +50,24 @@ print(str(sys.argv[3] if c is None else c).lower())' "$MERGED" "$1" "$2" \
 SCREEN=$(cfg screen.enabled true)       # 没屏的机型不编 qscreen（qui 跟着不在），数据盘不带字体
 MCU=$(cfg bridge.mcu "")                # 走二进制帧的 MCU：要 MCU 的 app（清单 mcu = true）只装进有它的镜像
 MCU_FW=$(cfg bridge.mcu_firmware "")    # 擎开机刷进 STM32 的固件，放数据盘
+# 预装哪几个 app：[image] apps。不写就带 apps/ 下的全部（docs/adr/0020）。运行时不读这张表。
+ONLY=$(python3 -c 'import sys, tomllib
+a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")
+print(" ".join(a) if a is not None else "*")' "$MERGED")
 
 # app：apps/<name>/ 里有 app.toml 的都是 app。都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qcaps。
 APPS=$(for d in apps/*/; do
   [ -f "$d/app.toml" ] || continue
   if grep -q '^mcu *= *true' "$d/app.toml" && [ -z "$MCU" ]; then continue; fi
+  [ "$ONLY" = "*" ] || [[ " $ONLY " == *" $(basename "$d") "* ]] || continue
   basename "$d"
 done)
+if [ "$ONLY" != "*" ]; then
+  for a in $ONLY; do [ -f "apps/$a/app.toml" ] || { echo "[image] apps 里的 $a 不在 apps/ 下" >&2; exit 1; }; done
+fi
+# 七个样板共用 qcaps 一个模块：装了其中一个才编它。
+QCAPS=
+for a in $APPS; do if grep -q 'qcaps/bin/qcaps' "apps/$a/app.toml"; then QCAPS=yes; fi; done
 PKGS="-p qinit -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
@@ -77,19 +88,21 @@ cp "$TDIR/$TARGET/release/qinit" "$ROOT/init"
 cp "$TDIR/$TARGET/release/qing"      "$ROOT/bin/qing"
 # 出厂的 app：/apps/<name>/{app.toml,bin/<name>.cwasm}。运行时开机扫这个目录（docs/APP.md）。
 # 先编成 wasm32（和机器无关），再用 qwasm-compile 编成目标机的本机码（.cwasm）。
-WASM_PKGS="qcaps"
+WASM_PKGS=${QCAPS:+-p qcaps}
 for a in $APPS; do
   [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml" && WASM_PKGS="$WASM_PKGS -p $(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)"
 done
 echo "== app（wasm）：$WASM_PKGS"
-cargo build --release --quiet --target wasm32-unknown-unknown -p $WASM_PKGS
+[ -z "$WASM_PKGS" ] || cargo build --release --quiet --target wasm32-unknown-unknown $WASM_PKGS
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
 COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
 # .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qing#3）。
-mkdir -p "$ROOT/apps/qcaps/bin"
-cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
-"$COMPILE" "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.cwasm" "$TARGET"
+if [ -n "$QCAPS" ]; then
+  mkdir -p "$ROOT/apps/qcaps/bin"
+  cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
+  "$COMPILE" "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.cwasm" "$TARGET"
+fi
 for a in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "apps/$a/app.toml" "$ROOT/apps/$a/"

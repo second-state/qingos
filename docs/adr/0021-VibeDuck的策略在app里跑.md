@@ -172,6 +172,8 @@ QEMU 里验过了（`image/duck-test.sh`，见补记「到货前」）。还没�
 `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` 出镜像。清单写了 `mcu = true` 的 app 只装进有 MCU 的镜像。
 
 **产品目录先不建。** 鸭子 app 跟着机型走，没有别的预装 app 和默认设置。要给别人用时再建。
+机型的 qing.toml 写 `[image] apps = ["duck"]`，镜像只带鸭子 app（11-01）。QEMU 里量的：initramfs 从 19 MB 降到 14 MB；
+运行时空闲从 54 MB 降到 16 MB，走路时从 61 MB 降到 23 MB；整机从约 160 MB 降到约 125 MB。
 
 **MCU 固件**（`firmware/qduck`）：照 XGO 的固件写。每 10 毫秒读舵机和 IMU，发传感器帧；收目标帧，写舵机。
 500 毫秒没目标、IMU 0.1 秒没新数，舵机放松。通道 0 走桥协议的字，一帧一行：键、灯、`LOG`、`HALT`。

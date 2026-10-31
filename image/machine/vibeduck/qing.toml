@@ -2,6 +2,9 @@
 # 出镜像：MACHINE=vibeduck ARCH=arm64 image/docker/build.sh（没屏：不编 qscreen，数据盘不带字体）。
 # 和桌屏（image/machine/desk/qing.toml）差：没屏、MCU 走二进制帧、声卡是 USB 的。
 
+[image]
+apps = ["duck"]                       # 预装的 app：只带鸭子 app，别的是给桌屏的（出镜像用，运行时不读）
+
 [device]
 name = "qing"
 language = "zh"

@@ -22,6 +22,8 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         location: false,
         mic: false,
         call: false,
+        mcu: false,
+        rate_hz: 0,
         uid: None,
         env: Default::default(),
         events: vec![],

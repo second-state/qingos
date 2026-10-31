@@ -47,7 +47,10 @@ impl McpProcess {
         // wasm 的 app：不起进程，装成 wasm app。
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            if spec.rate_hz > 0 {
+                app.every(spec.rate_hz)?;
+            }
             let me = Arc::new(McpProcess {
                 name: spec.name.clone(),
                 pid: std::process::id(),
@@ -163,10 +166,11 @@ impl McpProcess {
 
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
     fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
-        // 它自己的卡上的动作，不用订阅也转给它。
+        // 它自己的卡上的动作，不用订阅也转给它。要了 MCU 的，「全部停下」也不用订阅（ADR 0021：动作的安全靠停得快）。
         {
             let me2 = me.clone();
             let mine = spec.name.clone();
+            let halt = spec.mcu;
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -183,6 +187,14 @@ impl McpProcess {
                                     break;
                                 }
                                 eprintln!("[app] {mine} 没接住动作 {key}：{e:#}");
+                            }
+                        }
+                        Ok(Event::Halt) if halt => {
+                            if let Err(e) = me2.notify("notifications/qing/event", json!({ "kind": "halt" })).await {
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住全部停下：{e:#}");
                             }
                         }
                         Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {

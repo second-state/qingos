@@ -1,7 +1,7 @@
 # 小黄鸭的仿真
 
 开发机上的 MuJoCo 里放一只 XGO-Duck，让 XGO 训练好的八个策略带着它动（ADR 0021 的第 11 条）。
-硬件没到之前，鸭子的动作都在这里验。系统的部分（定频调用、帧的收发）照旧在 QEMU 里验。
+硬件没到之前，鸭子的动作都在这里验。仿真还能当 MCU：鸭子 app 在运行时里跑，经帧和仿真里的身体说话（第 2 步）。
 
 ```sh
 sim/vibeduck/get.sh                                     # 第一次：拉模型文件和策略到 image/out/vibeduck
@@ -9,18 +9,26 @@ uv run sim/vibeduck/duck.py --check                     # 验收全部动作，�
 uv run sim/vibeduck/duck.py --check 踢球 翻跟头           # 只验名字里带这些字的
 uv run sim/vibeduck/duck.py --cmd 0.15,0,0              # 按命令走 10 秒，每秒打一行
 uv run sim/vibeduck/duck.py --video image/out/duck-moves # 每个动作录一段，再接成 全部.mp4
+sim/vibeduck/e2e.sh                                     # 鸭子 app 对着仿真的 MCU 跑一遍，七项检查，约一分半
+VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```
 
 `--cmd` 是前进（米/秒）、横移（米/秒）、转向（弧度/秒）。训练时的范围是前进 ±0.4、横移 ±0.3、转向 ±1.0。
 Python 的依赖写在 duck.py 开头，`uv run` 自己装。开发机上可以用 Python，设备上不用（ADR 0021 第 2 条）。
 
-## 两个文件
+## 几个文件
 
 - `body.py`：身体。MuJoCo 算物理，舵机的力矩照训练时的 BAM 模型算（飞特 1910 的参数）。
   身体每一块都碰地，碰撞照训练时的设置。有两只：脚是平的，或者脚上装轮子（轮滑）。踢球时多一个球。
   它收 14 个关节的目标角度，给关节角度、角速度、躯干角速度和重力方向。设备上这些事归 MCU。
 - `duck.py`：对照用的控制回路。照 XGO 的运行时拼 61 个输入、选策略，摔了先保持站姿 1 秒再爬起来。
-  用 onnxruntime 跑策略。设备上这件事归鸭子 app，用 Rust 写。那边的输入和动作要和这里的对得上。
+  用 onnxruntime 跑策略。设备上这件事归鸭子 app（`apps/duck`），用 Rust 写。那边的输入和动作要和这里的对得上。
+- `mcu.py`：仿真当 MCU。开 TCP 7600，跟着墙上的钟走：每 8 毫秒发一帧传感器，收目标角度写给舵机，
+  500 毫秒没目标就让舵机放松。帧的内容写在它开头和 `apps/duck/src/wire.rs`。仿真开始时舵机按站姿用力。
+  `--trace` 每 0.1 秒记一行位置，`--video` 录视频，`--ball` 放一个球。
+- `qing.toml`、`e2e.txt`、`e2e.sh`：运行时连仿真的 MCU（`[bridge] mcu = "tcp:127.0.0.1:7600"`），
+  按 e2e.txt 说话：走、左转、转头、坐下站起、叼东西、翻跟头、走到一半全部停下。e2e.sh 看身体做到了没有。
+  结果在 image/out/vibeduck/e2e/。
 
 ## 八个策略
 

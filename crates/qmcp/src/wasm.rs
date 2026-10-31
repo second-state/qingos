@@ -5,7 +5,10 @@
 //! `log`、`push`（推卡）、`data_read / data_write / data_list / data_delete`（自己的数据目录）、`now / tz_offset`、
 //! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`、
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
-//! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）。
+//! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
+//! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）。
+//!
+//! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
 //!
 //! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `wasm-compile` 特性时也能直接装 `.wasm`。
 //!
@@ -22,6 +25,17 @@ use wasmtime::{Caller, Engine, Instance, Linker, Memory, Module, Store, StoreLim
 
 /// 一次调用最多几秒。进程 app 是 30 秒，这里一样。
 pub const DEADLINE_SECS: u64 = 30;
+
+/// 定频调用一次最多几秒（epoch 一秒一跳，所以是 1–2 秒）。正常一次是毫秒级。
+const TICK_DEADLINE_SECS: u64 = 2;
+
+/// 清单的 rate_hz 最高多少。
+pub const MAX_RATE_HZ: u32 = 200;
+
+/// 一帧内容最长几个字节，和 qbridge::frame::MAX 一样（qmcp 不依赖 qbridge）。
+fn qbridge_max() -> usize {
+    1024
+}
 
 /// 现在用的超时。只有测试改它。
 static DEADLINE: AtomicU64 = AtomicU64::new(DEADLINE_SECS);
@@ -42,6 +56,8 @@ struct Host {
     mic: bool,
     /// 清单里要了打电话（docs/adr/0019）。
     call: bool,
+    /// 清单里要了 MCU（docs/adr/0021）。
+    mcu: bool,
     /// 这次调用是在交人点的动作：只有这时能开始录、开始打电话。
     acting: bool,
     /// 它在打的电话：编号和要发给那条连接的。
@@ -93,6 +109,7 @@ struct Blueprint {
     location: bool,
     mic: bool,
     call: bool,
+    mcu: bool,
     clips: Arc<Mutex<HashMap<u64, String>>>,
     calls: Arc<Mutex<HashMap<u64, tokio::sync::mpsc::UnboundedSender<crate::call::Out>>>>,
     deliver: Option<crate::call::Deliver>,
@@ -116,6 +133,8 @@ struct Inner {
     alloc: TypedFunc<u32, u32>,
     free: TypedFunc<(u32, u32), ()>,
     call: TypedFunc<(u32, u32), u64>,
+    /// 定频调用的入口（清单写了 rate_hz 才用）。
+    tick: Option<TypedFunc<(), ()>>,
 }
 
 /// 引擎的配置。编本机码（qwasm-compile）和装本机码必须用同一份，不然 .cwasm 读不进来。
@@ -212,6 +231,7 @@ impl Blueprint {
             location: self.location,
             mic: self.mic,
             call: self.call,
+            mcu: self.mcu,
             acting: false,
             calls: self.calls.clone(),
             deliver: self.deliver.clone(),
@@ -246,16 +266,20 @@ impl Blueprint {
         let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").context("没有 qing_alloc")?;
         let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").context("没有 qing_free")?;
         let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").context("没有 qing_call")?;
+        let tick = instance.get_typed_func::<(), ()>(&mut store, "qing_tick").ok();
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
             init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
         }
-        Ok(Inner { store, memory, alloc, free, call })
+        Ok(Inner { store, memory, alloc, free, call, tick })
     }
 }
 
 /// app 卸了：它的来电连接断掉，在打的电话挂掉。
 impl Drop for WasmApp {
     fn drop(&mut self) {
+        if self.blueprint.mcu {
+            crate::mcu::release(&self.name);
+        }
         if let Some(d) = &self.blueprint.deliver {
             crate::call::unlisten(&self.name, d);
         }
@@ -275,6 +299,7 @@ impl WasmApp {
         location: bool,
         mic: bool,
         call: bool,
+        mcu: bool,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
         env: HashMap<String, String>,
@@ -300,6 +325,25 @@ impl WasmApp {
             bail!("{path}：设备上只认编好的 .cwasm（开发机 qing app pack 出）")
         };
         let mut linker: Linker<Host> = Linker::new(engine);
+        // 和 MCU 收发帧的内容（ADR 0021）。系统不看内容。0 是发出去了，-1 是没要 MCU 或线没接上。
+        linker.func_wrap("qing", "mcu_send", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            if !c.data().mcu || n as usize > qbridge_max() {
+                return -1;
+            }
+            if crate::mcu::send(bytes(&mem, &c, p, n)) { 0 } else { -1 }
+        })?;
+        // 取最早收到的一帧：打包的地址和长度，没有是 0。
+        linker.func_wrap("qing", "mcu_recv", |mut c: Caller<'_, Host>| -> u64 {
+            if !c.data().mcu {
+                return 0;
+            }
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            match crate::mcu::take() {
+                Some(f) => give(&mut c, &mem, &f),
+                None => 0,
+            }
+        })?;
         linker.func_wrap("qing", "log", |mut c: Caller<'_, Host>, p: u32, n: u32| {
             if let Some(mem) = memory_of(&mut c) {
                 let s = String::from_utf8_lossy(&bytes(&mem, &c, p, n)).into_owned();
@@ -545,6 +589,7 @@ impl WasmApp {
             location,
             mic,
             call,
+            mcu,
             clips: Arc::new(Mutex::new(HashMap::new())),
             calls: Arc::new(Mutex::new(HashMap::new())),
             deliver,
@@ -556,6 +601,10 @@ impl WasmApp {
             next_http: Arc::new(AtomicU64::new(0)),
         };
         let inner = blueprint.instantiate(HashSet::new())?;
+        // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
+        if mcu {
+            crate::mcu::claim(name).map_err(|e| anyhow!("{name} 起不来：{e}"))?;
+        }
         let me = Arc::new(WasmApp { name: name.to_string(), blueprint, inner: Mutex::new(inner) });
         if let Some(mut rx) = timer_rx {
             let weak = Arc::downgrade(&me);
@@ -623,6 +672,61 @@ impl WasmApp {
         Ok(me)
     }
 
+    /// 按固定频率调它的 `qing_tick`（ADR 0021）：一条单独的线程，不走异步执行器。
+    /// 一次最多算 [`TICK_DEADLINE_SECS`] 秒，超了或 trap 了实例重建。晚了不补：跳到下一个周期。
+    pub fn every(self: &Arc<Self>, hz: u32) -> Result<()> {
+        let period = std::time::Duration::from_secs_f64(1.0 / hz.clamp(1, MAX_RATE_HZ) as f64);
+        let weak = Arc::downgrade(self);
+        let name = self.name.clone();
+        std::thread::Builder::new()
+            .name(format!("rate-{name}"))
+            .spawn(move || {
+                let mut next = std::time::Instant::now();
+                let (mut late, mut since) = (0u64, std::time::Instant::now());
+                loop {
+                    next += period;
+                    let Some(app) = weak.upgrade() else { return };
+                    app.tick();
+                    drop(app);
+                    let now = std::time::Instant::now();
+                    if now > next {
+                        late += 1;
+                        next = now;
+                    } else {
+                        std::thread::sleep(next - now);
+                    }
+                    if since.elapsed().as_secs() >= 60 {
+                        if late > 0 {
+                            eprintln!("[wasm] {name}：一分钟里 {late} 次没按时算完");
+                        }
+                        (late, since) = (0, std::time::Instant::now());
+                    }
+                }
+            })
+            .context("起不来定频的线程")?;
+        Ok(())
+    }
+
+    fn tick(&self) {
+        let mut g = self.inner.lock().unwrap();
+        let Some(tick) = g.tick.clone() else { return };
+        g.store.data_mut().waited = 0;
+        g.store.set_epoch_deadline(TICK_DEADLINE_SECS);
+        if let Err(e) = tick.call(&mut g.store, ()) {
+            self.rebuild(&mut g, &e);
+        }
+    }
+
+    /// trap 了：死循环到点、panic、内存超了。这个实例不能再用，重建一个。
+    fn rebuild(&self, g: &mut Inner, e: &anyhow::Error) {
+        eprintln!("[wasm] {} 在 wasm 里出错，实例重建：{e:#}", self.name);
+        let declared = std::mem::take(&mut g.store.data_mut().declared);
+        match self.blueprint.instantiate(declared) {
+            Ok(inner) => *g = inner,
+            Err(e2) => eprintln!("[wasm] {} 重建不了：{e2:#}", self.name),
+        }
+    }
+
     /// 一条请求进去，一条回复出来。同步，会占住这个 app 的实例。
     /// 超过 [`DEADLINE_SECS`] 或 app 自己 trap 了（panic）：实例重建，这次报错。
     pub fn request(&self, method: &str, params: Value) -> Result<Value> {
@@ -635,13 +739,7 @@ impl WasmApp {
         let out = match r {
             Ok(out) => out,
             Err(e) => {
-                // trap：死循环到点、panic、内存超了。这个实例不能再用，重建一个。
-                eprintln!("[wasm] {} 在 wasm 里出错，实例重建：{e:#}", self.name);
-                let declared = std::mem::take(&mut g.store.data_mut().declared);
-                match self.blueprint.instantiate(declared) {
-                    Ok(inner) => *g = inner,
-                    Err(e2) => eprintln!("[wasm] {} 重建不了：{e2:#}", self.name),
-                }
+                self.rebuild(&mut g, &e);
                 bail!("{} 在 wasm 里出错：{e}", self.name);
             }
         };
@@ -657,7 +755,7 @@ impl WasmApp {
     }
 
     fn call_once(g: &mut Inner, req: &[u8]) -> Result<Vec<u8>> {
-        let Inner { store, memory, alloc, free, call } = g;
+        let Inner { store, memory, alloc, free, call, .. } = g;
         store.data_mut().waited = 0;
         store.set_epoch_deadline(DEADLINE.load(Ordering::Relaxed));
         let p = alloc.call(&mut *store, req.len() as u32)?;
@@ -749,7 +847,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -786,6 +884,7 @@ mod tests {
             location: false,
             mic: false,
             call: false,
+            mcu: false,
             acting: false,
             calls: Default::default(),
             deliver: None,
@@ -828,7 +927,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
@@ -836,6 +935,35 @@ mod tests {
         assert!(e.to_string().contains("出错"), "{e}");
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "重建之后照常回");
         DEADLINE.store(DEADLINE_SECS, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 一个手拼的模块：每次 `qing_tick` 给 MCU 发 "abc"（ADR 0021）。
+    /// 按 100 Hz 调，0.3 秒里该发二三十帧；MCU 只给一个 app，前一个卸了才轮到下一个。
+    #[cfg(feature = "wasm-compile")]
+    #[test]
+    fn ticks_at_rate_and_mcu_has_one_owner() {
+        const TICK: &str = "0061736d01000000011a0560027f7f017f60017f017f60027f7f0060027f7f017e6000000211010471696e67086d63755f73656e640000030504010203040503010001073b05066d656d6f727902000a71696e675f616c6c6f6300010971696e675f6672656500020971696e675f63616c6c00030971696e675f7469636b00040a190405004180080b02000b040042000b09004110410310001a0b0b09010041100b03616263";
+        let bytes: Vec<u8> = (0..TICK.len()).step_by(2).map(|i| u8::from_str_radix(&TICK[i..i + 2], 16).unwrap()).collect();
+        let path = std::env::temp_dir().join(format!("qing-tick-{}.wasm", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::mcu::connect(tx);
+        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, 1, None, Default::default(), Bus::new());
+        let app = load("one").unwrap();
+        let e = load("two").err().expect("MCU 已经归 one 了");
+        assert!(format!("{e:#}").contains("一台设备只给一个 app"), "{e:#}");
+        app.every(100).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(app);
+        std::thread::sleep(std::time::Duration::from_millis(50)); // 定频的线程可能正拿着它
+        let mut n = 0;
+        while let Ok(f) = rx.try_recv() {
+            assert_eq!(f, b"abc");
+            n += 1;
+        }
+        assert!((20..=32).contains(&n), "0.3 秒 100 Hz 发了 {n} 帧");
+        assert!(load("two").is_ok(), "one 卸了，MCU 空出来");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -851,9 +979,9 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let tap = json!({ "kind": "action", "key": "voice" });
-        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, 1, None, Default::default(), bus.clone()).unwrap();
+        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(deaf.request("notifications/qing/event", tap.clone()).unwrap(), json!(0), "清单没要 mic");
-        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, 1, None, Default::default(), bus.clone()).unwrap();
+        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(app.request("notifications/qing/event", json!({ "kind": "tick" })).unwrap(), json!(0), "tick 里不能录");
         assert_eq!(app.request("tools/call", json!({})).unwrap(), json!(0), "agent 调它的工具时不能录");
         assert_eq!(app.request("notifications/qing/event", tap.clone()).unwrap(), json!(1), "人点了按钮");
@@ -883,7 +1011,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, false, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, false, false, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

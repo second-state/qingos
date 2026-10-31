@@ -1,0 +1,11 @@
+# 小黄鸭（VibeDuck）：XGO 训练的策略在这里跑。系统按 50 Hz 调它，它经 MCU 收发帧（docs/adr/0021）。
+[app]
+name        = "duck"
+title       = "小黄鸭"
+version     = "0.1.0"
+description = "走、转头、坐下站起、踢球、翻跟头、叼东西；摔了自己爬起来"
+command     = "bin/duck.cwasm"
+network     = false
+mcu         = true
+rate_hz     = 50
+memory_mb   = 64

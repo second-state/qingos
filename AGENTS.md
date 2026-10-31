@@ -258,7 +258,13 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 `uv run sim/vibeduck/duck.py --check` 验 XGO 的八个策略（走、转头、坐下站起、踢球、翻跟头、叼东西、爬起来、轮滑），十六项都过；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
 舵机照训练的 BAM 模型算力矩；控制回路是 Python 加 onnxruntime 的对照，设备上要换成鸭子 app 里的 Rust。
 八个策略结构一样，只是站姿和命令那几格的意思不同（表在 sim/vibeduck/README.md）。
-下一步：ADR 0021 顺序第 2 步，定 MCU 的帧，系统加两个接口，鸭子 app 对着仿真跑，输入和动作要和 duck.py 对得上。
+10-31 深夜做了**第 2 步**（ADR 0021 补记「第 2 步」）：MCU 的帧（`qbridge::frame`、`qbridge::link`，`[bridge] mcu`，串口、unix socket 或 `tcp:`）；
+系统两个接口：清单 `rate_hz` 让系统用单独的线程定频调 `qing_tick`，`mcu = true` 给 `mcu_send / mcu_recv`（一台设备一个 app），「全部停下」直接转给它（docs/APP.md「动身体」）。
+**鸭子 app** `apps/duck`：build.rs 从 image/out/vibeduck 的策略文件取权重编进去（没拉就说没有策略），前向计算自己写（wasm 向量指令），
+控制回路照 XGO 运行时（姿态滤波、平滑、摔倒爬起来），能力走、停、坐、站、踢、翻、叼、转头、放松、状态，都是本地档。
+`sim/vibeduck/mcu.py` 让仿真当 MCU，`sim/vibeduck/e2e.sh` 起仿真和运行时、按 e2e.txt 说话、七项检查，全过。
+dragon 定了：没屏的鸭子用热点配网，不做蓝牙（ADR 0021 第 9 条）；鸭子镜像不带字体。
+下一步：QEMU 里验定频调用和帧（系统的部分）；硬件到了走第 3 步。
 
 ## 待办顺序（2026-10-07 排的）
 
@@ -290,7 +296,7 @@ wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服�
 crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
 qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库：纯 Rust，凹凸的样子）· qnet · qbridge（串口 MCU）·
-apps/（agenda、list、family 三个真 app；qcaps 七个样板共用一个模块）· sim/vibeduck（小黄鸭的 MuJoCo 仿真，开发机上的 Python）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
+apps/（agenda、list、family、duck 四个真 app；qcaps 七个样板共用一个模块）· sim/vibeduck（小黄鸭的 MuJoCo 仿真，开发机上的 Python）· image/（镜像、QEMU、验收脚本、假外网 fakeweb.py）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills
 

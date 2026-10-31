@@ -309,6 +309,33 @@ async fn main() -> Result<()> {
         None => None,
     };
 
+    // 走二进制帧的 MCU（ADR 0021）：app 的通道交给清单要了 mcu 的 app，系统的通道只打日志。
+    if let Some(path) = &cfg.bridge.mcu {
+        match qbridge::link::open(path, cfg.bridge.baud) {
+            Ok((tx, mut rx)) => {
+                let (app_tx, mut app_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                qmcp::mcu::connect(app_tx);
+                tokio::spawn(async move {
+                    while let Some(p) = app_rx.recv().await {
+                        if tx.send((qbridge::frame::APP, p)).is_err() {
+                            return;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((chan, p)) = rx.recv().await {
+                        match chan {
+                            qbridge::frame::APP => qmcp::mcu::arrived(p),
+                            qbridge::frame::SYSTEM => eprintln!("[mcu] {}", String::from_utf8_lossy(&p)),
+                            _ => {}
+                        }
+                    }
+                });
+            }
+            Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
+        }
+    }
+
     // 局域网控制台。
     let console = if cfg.console.enabled {
         let mut infos: Vec<qconsole::ProcInfo> = Vec::new();

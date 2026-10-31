@@ -269,6 +269,7 @@ MCU 固件 `firmware/qduck`（`firmware/qduck/build.sh`，通道 0 走桥协议�
 `image/duck-test.sh` 在 QEMU 里对着仿真走，七项都过；**配网热点** `qnet::ap`（`[net] setup_ap`，擎自己当热点那头：管理帧、四次握手、DHCP、DNS；
 配网页在控制台，热点那头来的不要口令），`image/setup-ap-test.sh` 在 QEMU 里三块模拟网卡验（手机是测试盘上的 wpa_supplicant）。产品目录先不建。
 11-01：鸭子的控制台口令在配网页上自己设（存状态盘，不进仓库）；零点在舵机自己的 EEPROM 里，擎里也能校（`duck.center`，不可逆档）。
+镜像带哪几个 app 由 qing.toml 的 `[image] apps` 选（不写带全部）；鸭子只带 duck，运行时走路时 23 MB。
 **硬件到了**照 `image/machine/vibeduck/README.md` 做：出厂系统先走一遍、抄三根 SWD 线和声卡名，装擎（`--try --dev`、USB 主机的设备树），对方向和零点，量定频一次多久（日志每五分钟一行）。
 
 ## 待办顺序（2026-10-07 排的）

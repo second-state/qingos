@@ -9,7 +9,7 @@
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
 | 鸭子 app：七个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
-| MCU 固件：舵机、IMU、超时放松、键、日志 | `firmware/qduck` | 编过（98 KB）；没上板 |
+| MCU 固件：舵机、IMU、超时放松、键、日志 | `firmware/qduck` | 编过（96.6 KB）；没上板 |
 | 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
 | 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
 | 配网热点：手机连上来填家里的 Wi‑Fi | `crates/qnet/src/ap.rs` | `image/setup-ap-test.sh`（QEMU，模拟网卡）；没上板 |

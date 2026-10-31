@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 做一个能开机的镜像：内核 + qinit + qing。没有发行版，没有 shell。
+# 做一个能开机的镜像：内核 + qinit + qing。不用通用发行版，没有 shell。
 #
 #   image/build.sh                 # x86_64，在 QEMU 里跑
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、

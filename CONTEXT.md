@@ -6,7 +6,7 @@
 ## 系统
 
 **擎（qing）**：
-基于 Linux 内核的 agentic 操作系统。内核之上只有擎自己的用户态，没有发行版（docs/adr/0010）。
+基于 Linux 内核的 agentic 操作系统。内核之上只有擎自己的用户态：不用通用发行版，不跑别的 Linux 程序（docs/adr/0010）。
 不用：Agent OS、agent harness（指擎本身时）
 
 **设备**：

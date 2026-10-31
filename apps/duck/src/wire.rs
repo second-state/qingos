@@ -8,9 +8,14 @@
 //!   都在躯干坐标里。多字节的数都是小端。
 //! - app → MCU，目标，类型 2：模式 u8（0 放松，1 用力）、目标角度 15×f32。
 //!   MCU 收到第一个目标之后 500 毫秒没有新的，就让舵机放松。
+//! - app → MCU，中位校准，类型 3：关节 u8。MCU 只在舵机放松时做：给那个舵机发飞特的 0x0B 指令，
+//!   舵机把现在的位置记成中位（2048），存进它自己的 EEPROM。人先把关节扳到机械中位。
+//! - MCU → app，校准的结果，类型 4：关节 u8、结果 u8（1 好了；0 没做成：舵机在用力，或者它没回话、读数不在中位）。
 
 pub const JOINTS: usize = 15;
 pub const MOUTH: usize = 14;
+/// 每个关节的舵机号，和 firmware/qduck/duck.cpp 的 `IDS` 一样。人对着 XGO 的图说的是舵机号。
+pub const SERVO_IDS: [u8; JOINTS] = [10, 11, 12, 13, 14, 30, 31, 32, 33, 20, 21, 22, 23, 24, 34];
 const SENSOR_LEN: usize = 1 + 4 + 4 + 4 * (JOINTS * 2 + 6) + 1;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -64,6 +69,16 @@ pub fn target(on: bool, q: &[f32; JOINTS]) -> Vec<u8> {
     out
 }
 
+/// 中位校准一个关节。
+pub fn center(joint: usize) -> Vec<u8> {
+    vec![3, joint as u8]
+}
+
+/// 校准的结果：(关节, 好了没有)。
+pub fn centered(b: &[u8]) -> Option<(usize, bool)> {
+    (b.len() == 3 && b[0] == 4 && (b[1] as usize) < JOINTS).then(|| (b[1] as usize, b[2] == 1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -79,5 +94,8 @@ mod tests {
         s.acc[2] = f32::NAN;
         assert_eq!(Sensor::parse(&s.encode()), None, "有 NaN");
         assert_eq!(target(true, &[0.0; JOINTS]).len(), 62);
+        assert_eq!(centered(&[4, 3, 1]), Some((3, true)));
+        assert_eq!(centered(&[4, 15, 1]), None, "没有第 16 个关节");
+        assert_eq!(center(MOUTH), vec![3, 14]);
     }
 }

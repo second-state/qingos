@@ -15,7 +15,7 @@
 
 帧的两个通道：
 
-- 通道 1（app）：传感器帧和目标帧，格式在 `apps/duck/src/wire.rs`。
+- 通道 1（app）：传感器帧、目标帧、中位校准和它的结果，格式在 `apps/duck/src/wire.rs`。
 - 通道 0（系统）：一帧一行桥协议的字（`crates/qbridge/src/lib.rs`）。MCU 发 `HELLO`、`BTN A DOWN`、`HALT`、`LOG …`；
   运行时发 `HELLO`、`RING …`、`BLINK`。键走实体键的通道，`HALT` 是全部停下。
 

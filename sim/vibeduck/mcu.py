@@ -16,6 +16,8 @@
   MCU → app，传感器，每 8 毫秒一帧：类型 1 | 序号 u32 | 时间 微秒 u32 | 角度 15×f32 | 角速度 15×f32
                                     | 加速度 3×f32 | 角速度计 3×f32 | 标记 u8（1：舵机在用力）
   app → MCU，目标：类型 2 | 模式 u8（0 放松，1 用力）| 目标角度 15×f32
+  app → MCU，中位校准：类型 3 | 关节 u8；MCU → app，结果：类型 4 | 关节 u8 | 结果 u8（1 好了）
+  仿真的舵机没有零点可改：放松着就回「好了」，用着力回「没做成」。
 关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
 角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
 收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
@@ -114,6 +116,11 @@ class Mcu:
                            *q, 0.0, *dq, 0.0, *b.accel(), *b.gyro_rad(), flags)
 
     def got(self, payload, now):
+        """收一帧 app 的；要回的帧返回出去。"""
+        if len(payload) == 2 and payload[0] == 3 and payload[1] < 15:
+            ok = self.body.relaxed
+            print(f"  中位校准关节 {payload[1]}：{'好了' if ok else '舵机在用力，不做'}", flush=True)
+            return bytes([4, payload[1], int(ok)])
         if len(payload) != TARGET.size or payload[0] != 2:
             return
         v = TARGET.unpack(payload)
@@ -223,8 +230,8 @@ def main():
                         conn = None
                     elif data:
                         for chan, payload in dec.push(data):
-                            if chan == APP:
-                                mcu.got(payload, time.monotonic())
+                            if chan == APP and (reply := mcu.got(payload, time.monotonic())):
+                                conn.sendall(encode(APP, reply))
             while time.monotonic() < due:
                 time.sleep(max(0.0, due - time.monotonic()))
             mcu.check_stale(time.monotonic())

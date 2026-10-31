@@ -5,7 +5,7 @@
 //! 训练里没有这些平滑，仿真里的对照 sim/vibeduck/duck.py 也没有。真机上 XGO 这样跑。
 
 use crate::mlp::{Mlp, IN, OUT};
-use crate::wire::{target, Sensor, JOINTS, MOUTH};
+use crate::wire::{self, target, Sensor, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
 pub const DT: f32 = 0.02;
@@ -26,6 +26,9 @@ const KICK_S: f32 = 0.4;
 
 /// 身体那头多少个周期没消息算断了（0.15 秒）。
 const STALE_TICKS: u32 = 7;
+
+/// 中位校准等 MCU 回话最多多少个周期（2 秒；MCU 那头约 0.15 秒做完）。
+const CENTER_WAIT_TICKS: u32 = 100;
 
 /// 七个策略。顺序就是 [`Control::new`] 收的顺序。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -200,6 +203,10 @@ pub struct Control {
     prev: [f32; OUT],
     filt: [f32; OUT],
     falls: u32,
+    /// 要发给 MCU 的中位校准（关节）。
+    center: Option<usize>,
+    /// 发出去了、等结果的中位校准：(关节, 还等几个周期)。
+    centering: Option<(usize, u32)>,
     /// 要记一行日志的事。
     pub note: Option<String>,
 }
@@ -225,6 +232,8 @@ impl Control {
             prev: [0.0; OUT],
             filt: [0.0; OUT],
             falls: 0,
+            center: None,
+            centering: None,
             note: None,
         }
     }
@@ -243,6 +252,12 @@ impl Control {
     /// 一个周期：返回要发给 MCU 的目标帧。还没见过身体就不发。
     pub fn tick(&mut self) -> Option<Vec<u8>> {
         self.since = self.since.saturating_add(1);
+        if let Some((joint, left)) = self.centering {
+            self.centering = left.checked_sub(1).map(|l| (joint, l));
+            if self.centering.is_none() {
+                self.note = Some(format!("{} 号舵机的中位校准两秒没回音", wire::SERVO_IDS[joint]));
+            }
+        }
         let q_now: [f32; JOINTS] = self.last.as_ref()?.q;
         if self.on && !self.connected() {
             self.relax_now();
@@ -359,6 +374,9 @@ impl Control {
         if !self.connected() {
             return Err("身体没连上".into());
         }
+        if self.centering.is_some() {
+            return Err("正在校准舵机，等一下".into());
+        }
         if !self.on {
             self.on = true;
             self.arm = true;
@@ -463,6 +481,38 @@ impl Control {
         self.relax_now();
     }
 
+    /// 中位校准一个关节：舵机把现在的位置记成中位。舵机要放松着，人先把关节扳到机械中位。
+    /// 结果由 MCU 回（[`Control::centered`]）。
+    pub fn center(&mut self, joint: usize) -> Result<(), String> {
+        if !self.connected() {
+            return Err("身体没连上".into());
+        }
+        if self.on {
+            return Err("舵机在用力：先说「放松」，再把关节扳到中位".into());
+        }
+        if self.centering.is_some() {
+            return Err("上一个还在校准，等一下".into());
+        }
+        self.center = Some(joint);
+        self.centering = Some((joint, CENTER_WAIT_TICKS));
+        Ok(())
+    }
+
+    /// 这个周期要发的中位校准帧。
+    pub fn take_center(&mut self) -> Option<Vec<u8>> {
+        self.center.take().map(wire::center)
+    }
+
+    /// MCU 回了校准的结果。
+    pub fn centered(&mut self, joint: usize, ok: bool) {
+        if self.centering.map(|(j, _)| j) != Some(joint) {
+            return;
+        }
+        self.centering = None;
+        let id = wire::SERVO_IDS[joint];
+        self.note = Some(if ok { format!("{id} 号舵机中位校准好了") } else { format!("{id} 号舵机没校准成：舵机在用力，或者它没回话") });
+    }
+
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
             "connected": self.connected(),
@@ -472,6 +522,7 @@ impl Control {
             "walking": self.walk_left > 0.0,
             "tilt_deg": self.imu.tilt_deg().round(),
             "falls": self.falls,
+            "centering": self.centering.map(|(j, _)| wire::SERVO_IDS[j]),
         })
     }
 }
@@ -545,6 +596,34 @@ mod tests {
         let first = c.tick().unwrap();
         assert_eq!(first[1], 1);
         assert_eq!(first[2..6], 0.0f32.to_le_bytes(), "用力的第一个周期，目标是现在的角度");
+    }
+
+    #[test]
+    fn center_only_when_relaxed_and_blocks_moves() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        assert!(c.center(0).is_err(), "身体没连上");
+        c.feed(standing(1));
+        c.tick();
+        assert!(c.center(0).is_err(), "用着力不校准");
+        c.relax();
+        c.center(0).unwrap();
+        assert_eq!(c.take_center(), Some(vec![3, 0]));
+        assert_eq!(c.take_center(), None, "只发一次");
+        assert!(c.center(1).is_err(), "一次一个");
+        assert!(c.walk(0.1, 0.0, 0.0, 1.0).is_err(), "校准时不能用力");
+        c.centered(0, true);
+        assert_eq!(c.note.take().as_deref(), Some("10 号舵机中位校准好了"));
+        c.walk(0.1, 0.0, 0.0, 1.0).unwrap();
+        // MCU 不回话：两秒后不等了。
+        c.relax();
+        c.center(MOUTH).unwrap();
+        for i in 0..CENTER_WAIT_TICKS + 1 {
+            c.feed(standing(10 + i));
+            c.tick();
+        }
+        assert!(c.note.take().unwrap().contains("34 号舵机"));
+        assert!(c.center(MOUTH).is_ok());
     }
 
     #[test]

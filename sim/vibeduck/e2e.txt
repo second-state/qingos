@@ -20,3 +20,11 @@ sleep 8000
 sleep 1500
 /halt
 sleep 3000
+/a
+sleep 500
+放松
+sleep 1000
+校准 10 号舵机
+sleep 800
+/a
+sleep 1500

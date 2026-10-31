@@ -35,6 +35,8 @@
   <div class="card"><input id="ssid" autocomplete="off" autocapitalize="off" placeholder="Wi‑Fi 的名字"></div>
   <label>口令</label>
   <div class="card"><input id="psk" type="password" autocomplete="off" placeholder="8 到 63 个字符"></div>
+  <label>控制台口令</label>
+  <div class="card"><input id="code" inputmode="numeric" autocomplete="off" placeholder="不填就不改"></div>
   <button id="go">连接</button>
   <div id="msg"></div>
 </main>
@@ -45,9 +47,11 @@ function pick(name) {
   for (const r of document.querySelectorAll('#list .row')) r.classList.toggle('on', r.dataset.ssid === name);
   $('psk').focus();
 }
-let local = 'http://qing.local/';
+let local = 'http://qing.local/', needCode = false;
 fetch('/api/setup').then((r) => r.json()).then((s) => {
   if (s.local) local = s.local;
+  needCode = !!s.need_code;
+  if (needCode) $('code').placeholder = '4 到 8 位数字，以后登录控制台用';
   const list = $('list');
   list.textContent = '';
   if (!s.nearby.length) {
@@ -68,16 +72,17 @@ fetch('/api/setup').then((r) => r.json()).then((s) => {
   }
 });
 $('go').onclick = async () => {
-  const ssid = $('ssid').value.trim(), psk = $('psk').value;
+  const ssid = $('ssid').value.trim(), psk = $('psk').value, code = $('code').value.trim();
   const msg = $('msg');
   msg.className = '';
   if (!ssid) { msg.className = 'bad'; msg.textContent = '先选或填 Wi‑Fi 的名字。'; return; }
   if (psk.length < 8 || psk.length > 63) { msg.className = 'bad'; msg.textContent = '口令要 8 到 63 个字符。'; return; }
+  if ((code || needCode) && !/^[0-9]{4,8}$/.test(code)) { msg.className = 'bad'; msg.textContent = '控制台口令要 4 到 8 位数字。'; return; }
   $('go').disabled = true;
   try {
-    const r = await (await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ssid, psk }) })).json();
+    const r = await (await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ssid, psk, code }) })).json();
     if (!r.ok) throw new Error(r.error || '没交上去');
-    msg.textContent = `设备去连「${ssid}」了。这个热点马上关掉。听声音：升上去的两声是连上了，降下来的两声是没连上（热点会再开，再填一次）。连上以后，手机回到「${ssid}」，打开 ${local} 。`;
+    msg.textContent = `设备去连「${ssid}」了。这个热点马上关掉。听声音：升上去的两声是连上了，降下来的两声是没连上（热点会再开，再填一次）。连上以后，手机回到「${ssid}」，打开 ${local} ${code ? `，口令是 ${code}` : ''}。`;
   } catch (e) {
     $('go').disabled = false;
     msg.className = 'bad';

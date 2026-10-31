@@ -73,7 +73,8 @@ struct Live {
 
 struct Inner {
     deps: Deps,
-    code: String,
+    /// 配网页上能改（没屏的设备，docs/adr/0021），所以要锁。
+    code: Mutex<String>,
     started: Instant,
     live: Mutex<Live>,
     lock: Mutex<Lockout>,
@@ -135,7 +136,7 @@ impl Console {
         };
         let inner = Arc::new(Inner {
             deps,
-            code: code.clone(),
+            code: Mutex::new(code.clone()),
             started: Instant::now(),
             live: Mutex::new(Live {
                 ring: RingState::Idle,
@@ -240,6 +241,18 @@ fn chrono_now() -> String {
     d.as_secs().to_string()
 }
 
+/// 人自己设的控制台口令存在这个设置项里，盖过 qing.toml 的（配网页上设，docs/adr/0021）。
+pub const SETTING_CODE: &str = "console.code";
+
+/// 人自己设的口令行不行：4 到 8 位数字（大脑念口令只念数字）。
+fn check_code(code: &str) -> Result<(), &'static str> {
+    if (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit()) {
+        Ok(())
+    } else {
+        Err("控制台口令要 4 到 8 位数字")
+    }
+}
+
 /// 四位配对口令。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
 pub fn random_code() -> String {
     // 四位数，别是 0000。取自 /dev/urandom，没有就拿时间凑。
@@ -283,7 +296,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await;
         }
-        return if code == inner.code {
+        let right = code == *inner.code.lock().unwrap();
+        return if right {
             inner.lock.lock().unwrap().ok();
             Response::json(json!({"ok":true}))
                 .header(
@@ -709,28 +723,46 @@ async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::
             let nearby: Vec<Value> = qnet::ap::nearby().into_iter().map(|n| json!({"ssid": n.ssid, "signal_dbm": n.signal_dbm})).collect();
             let mdns = &inner.deps.cfg.net.mdns;
             let local = (!mdns.is_empty()).then(|| format!("http://{mdns}.local/"));
-            Response::json(json!({"nearby": nearby, "local": local})).write(sock).await
+            Response::json(json!({"nearby": nearby, "local": local, "need_code": need_code(inner)})).write(sock).await
         }
         ("POST", "/api/setup") => {
             let body: Value = req.json().unwrap_or(Value::Null);
             let ssid = body["ssid"].as_str().unwrap_or("").trim().to_string();
             let psk = body["psk"].as_str().unwrap_or("").to_string();
+            let code = body["code"].as_str().unwrap_or("").trim().to_string();
             let error = if ssid.is_empty() {
                 Some("没有 Wi‑Fi 的名字")
             } else if !(8..=63).contains(&psk.len()) {
                 Some("口令要 8 到 63 个字符")
+            } else if code.is_empty() && need_code(inner) {
+                Some("设一个控制台口令")
+            } else if let Some(Err(e)) = (!code.is_empty()).then(|| check_code(&code)) {
+                Some(e)
+            } else if !code.is_empty() && inner.deps.store.set_setting(SETTING_CODE, &code).is_err() {
+                Some("控制台口令存不下")
             } else if !qnet::ap::submit(qnet::WifiCfg { ssid, psk }) {
                 Some("热点已经不等了")
             } else {
                 None
             };
             match error {
-                None => Response::json(json!({"ok": true})).write(sock).await,
+                None => {
+                    if !code.is_empty() {
+                        *inner.code.lock().unwrap() = code;
+                    }
+                    Response::json(json!({"ok": true})).write(sock).await
+                }
                 Some(e) => Response::json(json!({"ok": false, "error": e})).status(400).write(sock).await,
             }
         }
         _ => Response::html(page::SETUP).write(sock).await,
     }
+}
+
+/// 配网页上要不要人设控制台口令：没屏又没人设过，开机随机的口令谁也看不到。
+fn need_code(inner: &Inner) -> bool {
+    let set = inner.deps.store.setting(SETTING_CODE).ok().flatten().is_some_and(|c| !c.is_empty());
+    !set && inner.deps.cfg.console.code.trim().is_empty() && !inner.deps.cfg.screen.enabled
 }
 
 fn authorized(inner: &Inner, req: &Request) -> bool {
@@ -749,7 +781,7 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
     if lock.locked(now) {
         return false;
     }
-    if given == inner.code {
+    if given == *inner.code.lock().unwrap() {
         lock.ok();
         true
     } else {
@@ -832,6 +864,10 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
         }
     }
     // 屏转几度用：屏上设置页存的，盖过 qing.toml。
+    // 控制台口令：人在配网页上设的，盖过 qing.toml。
+    if let Some(v) = store.setting(SETTING_CODE).ok().flatten().filter(|v| check_code(v).is_ok()) {
+        cfg.console.code = v;
+    }
     if let Ok(Some(v)) = store.setting("screen.rotate") {
         if let Ok(n) = v.parse::<u32>() {
             cfg.screen.rotate = n;
@@ -1086,6 +1122,20 @@ mod tests {
         overlay_settings(&mut cfg, &store);
         assert_eq!((cfg.audio.alsa.as_deref(), cfg.audio.capture.as_deref()), (Some("0,1"), None));
         assert_eq!(cfg.audio.mixer, vec!["HPHL Switch=1".to_string()]);
+    }
+
+    #[test]
+    fn own_console_code_overrides_config() {
+        assert!(check_code("4821").is_ok() && check_code("12345678").is_ok());
+        assert!(check_code("123").is_err() && check_code("123456789").is_err() && check_code("12a4").is_err());
+        let store = qcore::store::Store::in_memory().unwrap();
+        let mut cfg = Config::default();
+        cfg.console.code = "1111".into();
+        overlay_settings(&mut cfg, &store);
+        assert_eq!(cfg.console.code, "1111", "没设过就用 qing.toml 的");
+        store.set_setting(SETTING_CODE, "4821").unwrap();
+        overlay_settings(&mut cfg, &store);
+        assert_eq!(cfg.console.code, "4821");
     }
 
     #[test]

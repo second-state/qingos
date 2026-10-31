@@ -45,6 +45,7 @@ check(max(r["tilt"] for r in on) > 150, f"翻跟头：最多歪 {max(r['tilt'] f
 check("摔了" not in log, "一次都没摔")
 check(tail and math.hypot(tail[-1]["x"] - tail[0]["x"], tail[-1]["y"] - tail[0]["y"]) < 0.05,
       "全部停下：「往前走 10 秒」半路停住了")
+check("10 号舵机中位校准好了" in log, "放松以后校准 10 号舵机：按了键才做，MCU 回了好了")
 check(rows[-1]["relaxed"], "运行时退出之后，MCU 让舵机放松")
 sys.exit(1 if fail else 0)
 PY

@@ -5,7 +5,8 @@
 #   wlan2：开发者模式的 shell 里起 wpa_supplicant，当手机。
 # 要对上：
 #   手机连上热点（四次握手是擎当热点那头）、DHCP 拿到 192.168.4.100、什么名字都解析成 192.168.4.1、配网页列出 qing-test；
-#   先交一个错口令：擎连不上，热点再开；手机自己连回来，再交对的：擎关热点、连上 qing-test、拿到地址。
+#   先交一个错口令：擎连不上，热点再开；手机自己连回来，交一个不合格的控制台口令被拒，再交对的（带控制台口令 4821）：
+#   擎关热点、连上 qing-test、拿到地址，控制台认 4821。
 # 三块网卡在同一台机器上：手机访问配网页走的是本机回环，不过空中（DHCP 和握手过空中）。
 #
 #   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 先出鸭子的镜像
@@ -36,8 +37,8 @@ wait_for() {  # 等串口上出现第 $2 次「$1」，最多 $3 秒
 sh_do() { printf '/sh\n' >&3; sleep 2; for c in "$@"; do printf '%s\n' "$c" >&3; sleep 1; done; printf 'exit\n' >&3; sleep 2; }
 fail=
 check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
-post() {  # 手机在配网页上交一个 Wi‑Fi
-  sh_do "wget -q -O - --header 'Content-Type: application/json' --post-data '{\"ssid\":\"qing-test\",\"psk\":\"$1\"}' http://192.168.4.1/api/setup; echo"
+post() {  # 手机在配网页上交一个 Wi‑Fi（第二个参数是控制台口令，可以不给）
+  sh_do "wget -q -O - --header 'Content-Type: application/json' --post-data '{\"ssid\":\"qing-test\",\"psk\":\"$1\",\"code\":\"${2:-}\"}' http://192.168.4.1/api/setup; echo"
 }
 
 check "开机开了配网热点" wait_for "热点「VibeDuck」开了" 1 180
@@ -63,10 +64,14 @@ check "错口令：交上去了" wait_for '"ok":true' 1 10
 check "错口令：擎连不上" wait_for "\[ap\] 连不上 qing-test" 1 120
 check "错口令：热点再开" wait_for "热点「VibeDuck」开了" 2 60
 check "手机自己连回来" wait_for "连上来了，钥匙装好了" 2 60
-post qing-test-12345678
+post qing-test-12345678 12
+check "控制台口令只有两位：不收" wait_for "returned error" 1 10
+post qing-test-12345678 4821
 check "对的口令：交上去了" wait_for '"ok":true' 2 10
 check "热点关了" wait_for "\[ap\] 热点关了" 2 20
 check "擎连上 qing-test、拿到地址" wait_for "联网：wlan0 192.168.77" 1 90
+sh_do "wget -q -O - --header 'Content-Type: application/json' --post-data '{\"code\":\"4821\"}' http://127.0.0.1/api/login; echo"
+check "控制台认配网页上设的口令" wait_for '"ok":true' 3 10
 printf '/quit\n' >&3; sleep 2
 clean | grep -aE "\[ap\]|\[wifi\]|联网|udhcpc: lease" | head -30
 if [ -z "$fail" ]; then echo "== 配网热点走通了"; else echo "== 有一项没过，看 $LOG"; exit 1; fi

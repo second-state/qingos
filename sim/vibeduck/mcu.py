@@ -9,6 +9,7 @@
 
   uv run sim/vibeduck/mcu.py                    等运行时连上来，一直跑
   uv run sim/vibeduck/mcu.py --secs 30 --trace /tmp/t.jsonl --video /tmp/duck.mp4
+  uv run sim/vibeduck/mcu.py --unix image/out/unoq/mcu.sock   连 QEMU 的第二个串口（image/duck-test.sh）
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -135,6 +136,7 @@ class Mcu:
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--port", type=int, default=7600)
+    p.add_argument("--unix", help="不开 TCP 口，去连这个 unix socket（QEMU 的串口那头），断了每半秒再连")
     p.add_argument("--kind", default="duck", choices=list(B.KINDS))
     p.add_argument("--ball", action="store_true", help="脚前面放一个球（踢球用）")
     p.add_argument("--secs", type=float, help="跑这么多秒就停（不给就一直跑）")
@@ -146,12 +148,17 @@ def main():
     if a.ball:
         mcu.body.reset(mcu.home, ball=(0.11, 0.0413))
         mcu.body.write(mcu.home)
-    srv = socket.create_server(("127.0.0.1", a.port))
-    srv.setblocking(False)
     sel = selectors.DefaultSelector()
-    sel.register(srv, selectors.EVENT_READ)
+    srv = None
+    if a.unix:
+        print(f"仿真的 MCU 去连 {a.unix}，等运行时连上来", flush=True)
+    else:
+        srv = socket.create_server(("127.0.0.1", a.port))
+        srv.setblocking(False)
+        sel.register(srv, selectors.EVENT_READ)
+        print(f"仿真的 MCU 在 tcp:127.0.0.1:{a.port}，等运行时连上来", flush=True)
     conn, dec = None, Decoder()
-    print(f"仿真的 MCU 在 tcp:127.0.0.1:{a.port}，等运行时连上来", flush=True)
+    next_dial = 0.0
 
     trace = open(a.trace, "w") if a.trace else None
     ff = renderer = cam = None
@@ -178,7 +185,19 @@ def main():
             if now - due > 0.1:
                 late += 1
                 t0 = now - step * B.TIMESTEP
-            for key, _ in sel.select(timeout=wait):
+            if a.unix and conn is None and now >= next_dial:
+                # QEMU 的串口：socket 一直在，运行时开没开串口这头看不出来。连上就算连着。
+                next_dial = now + 0.5
+                try:
+                    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    c.connect(a.unix)
+                    c.setblocking(False)
+                    sel.register(c, selectors.EVENT_READ)
+                    conn, dec = c, Decoder()
+                    print(f"  {step * B.TIMESTEP:6.1f} 秒  连上了 {a.unix}", flush=True)
+                except OSError:
+                    pass
+            for key, _ in (sel.select(timeout=wait) if sel.get_map() else []):  # 没有可等的，下面睡到点
                 if key.fileobj is srv:
                     c, _ = srv.accept()
                     if conn is not None:
@@ -189,7 +208,7 @@ def main():
                     sel.register(c, selectors.EVENT_READ)
                     conn, dec = c, Decoder()
                     print(f"  {step * B.TIMESTEP:6.1f} 秒  运行时连上了", flush=True)
-                    conn.sendall(encode(SYSTEM, "仿真的 MCU：连上了".encode()))
+                    conn.sendall(encode(SYSTEM, "LOG 仿真的 MCU：连上了".encode()))
                 else:
                     try:
                         data = conn.recv(65536)

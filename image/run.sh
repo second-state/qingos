@@ -66,6 +66,10 @@ else
 fi
 # 测试钩子：QING_MIC=/usr/share/qing/test/mic.wav 用数据盘上的文件当麦克风；
 # QING_CAP_ENV="K=V K2=V2" 给每个能力进程加环境变量（smoke.sh 用它把天气、消息指到宿主机的假服务器）。
+# 走二进制帧的 MCU（小黄鸭）：QING_MCU_FRAMES=1 把这条线给它，不给文字的桥（image/duck-test.sh）。
+if [ -n "${QING_MCU_FRAMES:-}" ]; then
+  if [ "$ARCH" = x86_64 ]; then BRIDGE=" qing.mcu=/dev/ttyS1"; else BRIDGE=" qing.mcu=/dev/hvc0"; fi
+fi
 APPEND="console=$CONSOLE,115200 quiet loglevel=4 panic=5 init=/init${QING_MIC:+ qing.mic=$QING_MIC}$BRIDGE$SLOT"
 for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_SCREEN_DEBUG:-}" ] && APPEND="$APPEND qing.screen_debug"

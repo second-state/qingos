@@ -121,6 +121,7 @@ async fn main() -> Result<()> {
     //   qing.mic=<wav>            用一个文件当麦克风
     //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
+    //   qing.mcu=<设备>            走二进制帧的 MCU 换一条线（QEMU 里接仿真，image/duck-test.sh）
     //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
     //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
     //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
@@ -137,6 +138,9 @@ async fn main() -> Result<()> {
                 exec = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.mcu=") {
+                cfg.bridge.mcu = Some(v.to_string());
+                cfg.bridge.serial = None; // 一台设备一个 MCU：这条线给了帧，文字的桥就不开
             } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
                 cfg.screen.rotate = v.parse().unwrap_or(0);
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
@@ -298,7 +302,7 @@ async fn main() -> Result<()> {
     };
 
     // 桥：串口那头的 MCU 管灯环、按键、静音开关、距离。没配就只有终端上的 /a /b /c。
-    let bridge = match &cfg.bridge.serial {
+    let mut bridge = match &cfg.bridge.serial {
         Some(path) => match qbridge::Bridge::open(path, cfg.bridge.baud, bus.clone(), keys.physical()) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -309,15 +313,37 @@ async fn main() -> Result<()> {
         None => None,
     };
 
-    // 走二进制帧的 MCU（ADR 0021）：app 的通道交给清单要了 mcu 的 app，系统的通道只打日志。
+    // 走二进制帧的 MCU（ADR 0021）：app 的通道交给清单要了 mcu 的 app；
+    // 系统的通道一帧是桥协议的一行：键、全部停下、灯、MCU 的日志，和串口的桥一样走。
+    // 擎自己刷 MCU（ADR 0021）：数据盘上的固件和上次刷的不一样才刷，刷完 MCU 自己复位，线会重连。
+    #[cfg(target_os = "linux")]
+    if let (Some(spec), Some(fw)) = (cfg.bridge.swd.clone(), cfg.bridge.mcu_firmware.clone()) {
+        let record = std::path::Path::new(&cfg.storage.path).with_file_name("mcu-flashed.bin");
+        let done = tokio::task::spawn_blocking(move || {
+            qbridge::swd::sync(&spec, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
+        })
+        .await;
+        match done {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => eprintln!("[mcu] 刷固件没成：{e:#}（MCU 上原来的固件照跑）"),
+            Err(e) => eprintln!("[mcu] 刷固件的线程没了：{e}"),
+        }
+    }
     if let Some(path) = &cfg.bridge.mcu {
         match qbridge::link::open(path, cfg.bridge.baud) {
             Ok((tx, mut rx)) => {
+                let (b, sys_in, mut sys_out) = qbridge::Bridge::over_frames(path.as_str(), bus.clone(), keys.physical());
+                bridge = Some(b);
                 let (app_tx, mut app_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
                 qmcp::mcu::connect(app_tx);
                 tokio::spawn(async move {
-                    while let Some(p) = app_rx.recv().await {
-                        if tx.send((qbridge::frame::APP, p)).is_err() {
+                    loop {
+                        let frame = tokio::select! {
+                            Some(p) = app_rx.recv() => (qbridge::frame::APP, p),
+                            Some(p) = sys_out.recv() => (qbridge::frame::SYSTEM, p),
+                            else => return,
+                        };
+                        if tx.send(frame).is_err() {
                             return;
                         }
                     }
@@ -326,7 +352,9 @@ async fn main() -> Result<()> {
                     while let Some((chan, p)) = rx.recv().await {
                         match chan {
                             qbridge::frame::APP => qmcp::mcu::arrived(p),
-                            qbridge::frame::SYSTEM => eprintln!("[mcu] {}", String::from_utf8_lossy(&p)),
+                            qbridge::frame::SYSTEM => {
+                                let _ = sys_in.send(p);
+                            }
                             _ => {}
                         }
                     }

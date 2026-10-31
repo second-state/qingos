@@ -752,6 +752,10 @@ pub struct BridgeCfg {
     /// 走二进制帧的 MCU（docs/adr/0021）：串口设备、unix socket，或 `tcp:<主机>:<端口>`（开发机上连仿真）。
     /// 和 serial 二选一：一台设备一个 MCU。
     pub mcu: Option<String>,
+    /// 擎自己刷 MCU 用的三根线：`<GPIO 控制器>:<SWCLK>,<SWDIO>,<复位>`（板子上 `500000.pinctrl:26,25,38`）。
+    pub swd: Option<String>,
+    /// 开机刷进 MCU 的固件（Arduino 编出的 `*.elf-zsk.bin`）。同一目录有 loader.bin 就一起对。和上次刷的一样就不动。
+    pub mcu_firmware: Option<String>,
     pub baud: u32,
     /// 多近算“有人走近”（厘米）。
     pub near_cm: u32,
@@ -762,6 +766,8 @@ impl Default for BridgeCfg {
         BridgeCfg {
             serial: None,
             mcu: None,
+            swd: None,
+            mcu_firmware: None,
             baud: 115_200,
             near_cm: 80,
         }

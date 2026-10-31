@@ -5,8 +5,9 @@
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、
 #                                  # gcc-aarch64-linux-gnu（链接）和 musl 的 C 编译器（见 image/docker/Dockerfile）；产物在 image/out/unoq/
 #   PRODUCT=family-display image/build.sh   # 出一个产品的镜像：机型的配置后面接上 image/product/<产品>/qing.toml
+#   MACHINE=vibeduck ARCH=arm64 image/build.sh   # 板子上的别的机型（小黄鸭，没屏）
 #
-# ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。
+# ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
 # 产物在 image/out/：vmlinuz、initramfs.cpio.gz（板子：Image、qrb2210-arduino-imola.dtb、initramfs.cpio.gz）
 
@@ -16,30 +17,58 @@ cd "$(dirname "$0")/.."
 if [ "${ARCH:-}" = arm64 ]; then
   TARGET=aarch64-unknown-linux-musl
   OUT=image/out/unoq
-  MACHINE=desk
+  MACHINE=${MACHINE:-desk}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=image/out
-  MACHINE=qemu
+  MACHINE=${MACHINE:-qemu}
 fi
 CONFIG=image/machine/$MACHINE/qing.toml
 PRODUCT=${PRODUCT:-}
 if [ -n "$PRODUCT" ]; then
   [ -f "image/product/$PRODUCT/qing.toml" ] || { echo "没有这个产品：image/product/$PRODUCT/qing.toml" >&2; exit 1; }
 fi
+[ -f "$CONFIG" ] || { echo "没有这个机型：$CONFIG" >&2; exit 1; }
 echo "== 机型 $MACHINE，产品 ${PRODUCT:-（不给，用机型的配置）}"
 mkdir -p "$OUT"
 ROOT=$OUT/rootfs
+# 机型的配置，产品的接在后面，再读一遍：两边写了同一张表，tomllib 报错，镜像不出。
+MERGED=$OUT/qing.toml
+cp "$CONFIG" "$MERGED"
+if [ -n "$PRODUCT" ]; then
+  { echo; cat "image/product/$PRODUCT/qing.toml"; } >> "$MERGED"
+fi
+# 配置里的一项：cfg screen.enabled true（第二个是没写时的值）。
+cfg() {
+  python3 -c 'import sys, tomllib
+c = tomllib.load(open(sys.argv[1], "rb"))
+for k in sys.argv[2].split("."):
+    c = c.get(k) if isinstance(c, dict) else None
+print(str(sys.argv[3] if c is None else c).lower())' "$MERGED" "$1" "$2" \
+    || { echo "产品 $PRODUCT 的配置和机型 $MACHINE 的冲突：产品只能写机型没写的表" >&2; exit 1; }
+}
+SCREEN=$(cfg screen.enabled true)       # 没屏的机型不编 qscreen（qui 跟着不在），数据盘不带字体
+MCU=$(cfg bridge.mcu "")                # 走二进制帧的 MCU：要 MCU 的 app（清单 mcu = true）只装进有它的镜像
+MCU_FW=$(cfg bridge.mcu_firmware "")    # 擎开机刷进 STM32 的固件，放数据盘
 
 # app：apps/<name>/ 里有 app.toml 的都是 app。都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qcaps。
-APPS=$(for d in apps/*/; do [ -f "$d/app.toml" ] && basename "$d"; done)
-PKGS="-p qinit -p qdevice -p qaudio"
+APPS=$(for d in apps/*/; do
+  [ -f "$d/app.toml" ] || continue
+  if grep -q '^mcu *= *true' "$d/app.toml" && [ -z "$MCU" ]; then continue; fi
+  basename "$d"
+done)
+PKGS="-p qinit -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
 # musl 的目标默认就是静态链接。
 echo "== 编译（静态链接，$TARGET）"
 cargo build --release --quiet --target "$TARGET" $PKGS
+if [ "$SCREEN" = false ]; then
+  cargo build --release --quiet --target "$TARGET" -p qdevice --no-default-features
+else
+  cargo build --release --quiet --target "$TARGET" -p qdevice
+fi
 
 echo "== 根文件系统"
 rm -rf "$ROOT"
@@ -78,13 +107,7 @@ for a in $APPS; do
   fi
 done
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
-cp "$CONFIG"                          "$ROOT/etc/qing.toml"
-# 产品的配置接在后面，再读一遍：两边写了同一张表，tomllib 报错，镜像不出。
-if [ -n "$PRODUCT" ]; then
-  { echo; cat "image/product/$PRODUCT/qing.toml"; } >> "$ROOT/etc/qing.toml"
-  python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$ROOT/etc/qing.toml" \
-    || { echo "产品 $PRODUCT 的配置和机型 $MACHINE 的冲突：产品只能写机型没写的表" >&2; exit 1; }
-fi
+cp "$MERGED"                          "$ROOT/etc/qing.toml"
 # 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。
 # QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。
 mkdir -p "$ROOT/etc/qing-ota"
@@ -115,11 +138,22 @@ mkdir -p image/out/fonts image/out/test
 image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），屏上会缺字"
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
-mksquashfs image/out/fonts image/out/test "$OUT/qing-data.squashfs" \
+mksquashfs image/out/fonts image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
-# 真设备用的数据盘只有字体：测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
-mksquashfs image/out/fonts "$OUT/qing-data-device.squashfs" \
-  -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
+# 真设备用的数据盘：有屏带字体，有 MCU 固件带固件（mcu/）。测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
+DATA=()
+[ "$SCREEN" = false ] || DATA+=(image/out/fonts)
+if [ -n "$MCU_FW" ]; then
+  FW=image/out/mcu/$(basename "$MCU_FW")
+  [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先在 Mac 上 firmware/qduck/build.sh" >&2; exit 1; }
+  DATA+=(image/out/mcu)
+fi
+if [ ${#DATA[@]} -gt 0 ]; then
+  mksquashfs "${DATA[@]}" "$OUT/qing-data-device.squashfs" \
+    -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
+else
+  rm -f "$OUT/qing-data-device.squashfs"
+fi
 
 # 开发盘：静态的 busybox、strace（image/get-devtools.sh 编的，只有板子的 arm64）。开发者模式下才挂（docs/adr/0010）。
 if [ "${ARCH:-}" = arm64 ] && [ -x image/out/dev/bin/busybox ]; then

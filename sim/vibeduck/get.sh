@@ -2,7 +2,7 @@
 # 小黄鸭仿真要的外部文件，都是 Apache-2.0，不进仓库，拉到 image/out/vibeduck：
 #   xgoduck_rl：XGO-Duck 的模型文件（MJCF、网格）、舵机参数、BAM（舵机模型的 Python 库）
 #   xgoduck_runtime_arduino：训练好的策略（ONNX）
-# 钉在一个提交上。换提交要重跑 walk.py --check。
+# 钉在一个提交上。换提交要重跑 duck.py --check。
 #
 #   sim/vibeduck/get.sh
 set -euo pipefail

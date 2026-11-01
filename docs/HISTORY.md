@@ -1,0 +1,272 @@
+# 交接记录
+
+这里是 2026-10-06 到 11-01 写在 AGENTS.md 里的交接记录，原样挪过来。
+AGENTS.md 现在只写现在的状态和规矩。要查一件事是什么时候做的、为什么这样做，来这里找。
+新的记录加在末尾「之后」一节，一天一段。
+
+## 跟真模型过一天（现在在做的）
+
+```sh
+./talk.sh anthropic            # key、QING_CALENDAR_URL、QING_MESSAGE_URL 都在 .env 里；家在哪在 qing.toml 的 [device] place
+```
+打字就是说话；`/a /b /c` 三个实体键；`/ledger` 账本；账本和记忆在 image/out/talk.db。
+`qing --model openai:<型号>@<地址>` 可以换任何 OpenAI 兼容的后端（本地 Qwen 也行）。
+
+真模型 + 真日历已经抓出并修掉：工具名带点、键盘坏字节退出、工具没成就收场、ICS 不认 RRULE/TZID；
+2026-10-06 本地又修了：「撤销上一步」认不出、「周例会」被更早的「早会」抢走、模型不知道几点（提醒算错时间，
+现在系统提示给当前时间，计时能力多一个 `at` 钟点参数自己换算）、「清单加个面包」记成「个面包」、demo-day 清掉 talk 的清单。
+已验证：Google 日历周期会议能看到（22 条重复都展开），Bark 推送能发到手机。
+10-06 晚上做了一轮设计评审（docs/research/design-review-2026-10-06.md），按它的第五节改了：事件引出的回合不用常设授权、
+不改记忆；控制台的触摸键 `keys` **默认不算实体键了**（开发机 qing.toml 里显式开着），口令错五次锁一分钟；撤销只撤同一主体的事；
+追问窗口里带前几轮对话（Sleep 或两分钟清）；要网的 app 没有本地档。三份 ADR 在 docs/adr/。
+**下一步**：继续找真模型的毛病。三个旧毛病 10-12 晚修了：「帮我记一下：买牛奶」走了记忆（内核「记一下 {话}」字面三个字赢过清单的「买 {item}」，
+清单加了「记一下 买」「记住 买」两条更长的意图抢回来；词槽开头的冒号也去掉了）；控制台端口被占改用空端口，地址照样打出来；
+日程能「记一个安排：明天十点开会」（`agenda.add`，存 app 自己的 local.json，查和提醒和日历合在一起，可撤销；app 要网所以第一次会问）。
+计时持久化 10-09 已做。
+在 git worktree 里跑 talk.sh 要先 `ln -s <主仓库>/.env .env`（.env 不跟仓库走）。
+10-06 深夜按 docs/adr/0004 和 0007 把本地识别、合成、唤醒词都从音频进程里拿掉了。sherpa 不再依赖，`image/sherpa/` 删了。
+音频进程现在是纯 Rust：管声卡，人按 A 之后按音量断句，每句录音写成 WAV 交给运行时（`recorded` 事件）。
+`say` 可以带 `wav` 路径，音频进程负责放。`listen` 的后端 10-22 接上了（见下面 10-22 那段），`speak` 后来拿掉了（合成是 app 的事）。
+接后端是下一个代码任务。音频进程在 Mac 上能编、能测。
+10-07 做了时间同步：`qnet::sntp`，联网之后对一次，每小时一次，root 才拨时钟；`[net] ntp` 配服务器；控制台「网络」一行显示对时状态。
+`cargo test -p qnet -- --ignored` 真问一次 pool.ntp.org。时区也做了：内核只有 UTC，镜像没有 tzdata，`[device] timezone = "+08:00"`，
+启动时换成 POSIX 格式设 `TZ`，`chrono::Local` 就认了。开发机不写，用系统的。
+
+10-08 定了第一台设备是 UNO Q 外接 8 寸触摸屏，于是做了小屏的样子：dragon 给了三张拟物凹凸样子的手机截图，照着来。
+`crates/qui` 是画屏的库，纯 Rust（tiny-skia 画，cosmic-text 排字），纸色底、凹凸按钮、真高斯模糊的软阴影、一个砖红色。
+规则：能点的凸起，按下凹进去，不能点的平。`qscreen` 用它画，三个入口：家、卡流、设置（一列入口进七页：系统、模型、agent、权限、账本、记住的事、app）。
+效果图在 docs/face/mockups-*.html（Chrome 无头模式截图），`cargo run -p qui --example pages --release -- image/out/fonts /tmp/qui` 出 qui 画的对照图。
+Mac 上出 x86 镜像：`image/docker/build.sh`（docker 里交叉编译，第一次要编内核，十几分钟）；`brew install qemu` 之后
+`image/screen-tour.sh` 开机走一遍截图到 image/out/shots/；`image/demo.sh` 开一个 QEMU 窗口给人看，鼠标点就是触摸，终端是串口。
+字体在数据盘：思源黑体 + JetBrains Mono，image/get-fonts.sh 拉。
+系统画面也有了：开机（小屏在联网前就开）、第一次开机的配对口令、在听、全部停下、升级进度、关机、没网和有人走近的横条。
+10-09 早上补了：列表跟着手指拖（够一行翻一行）、手指一落下按钮就凹、模型用不了时家上挂横条（大脑调模型没成就发「模型」通知，成了摘掉）、设置里四个列表页也按段搭。还没有：竖屏在真机上看。
+10-08 深夜写了第三个 app「家庭时光屏」（apps/family），只看 APP.md 写，当第一个外来开发者。遇到的问题和改掉的系统
+都在 docs/research/first-app-2026-10-08.md：卡带记号和常驻、动作回传带卡、条目能点、图卡构造、词槽后面能跟数槽。
+`apps/family/demo.sh` 跑通「下发 → 同步 → 到点提醒 → 已完成 → 回传」。装卸做了：`qing app pack / install`，控制台和屏上都有 app 页。
+10-09 凌晨：设置加「模型」「agent」两页（大脑想完一轮发 `Event::Round`，屏留最近五轮）；屏上能加、改、删模型后端，
+qui 有字母键盘（`kit::keyboard`）和文字格，后端的增删改在 `ModelService::save_backend / remove_backend`，后装的记在 store 的
+`model.backends`，key 写在 main 的 key 旁边；kit 加了「段」`section`、线条图标 `Glyph`（二十一个）、带图标的行和入口；
+设置不用页签了，一列入口进七页，左上角回去。串口 `/ps` 末尾打整机内存和 CPU。
+app 的语言定为 Rust，开发机编译、`qing app pack` 打包、设备上只跑编好的东西；协议是 MCP，别的语言不提供框架。
+10-09 早上 app 全部改成 **wasm app**（dragon 定的：要纯 Rust，所以是 wasmtime）：app 编成 wasm32，再编成设备的本机码 `.cwasm`，
+运行时装进自己的进程里隔离着跑，只带 wasmtime 的运行时（加 0.8 MB），不带编译器。app 没有系统调用，能用的只有 `host` 里的函数。
+数在 docs/research/wasm-apps-2026-10-09.md。写 app 看 docs/APP.md；`scripts/build-apps.sh` 把所有 app 编好放进各自的 bin/
+（demo-day.sh、talk.sh、apps/family/demo.sh 都先跑它）。七个样板共用 apps/qcaps 一个模块，装成哪个看清单的 name。
+外来 app 还能走进程 + MCP stdio 那条路（qmcp::client），擎自己的不用了。设备上进程 app 只在开发者模式下起（ADR 0010）。
+同一天早上又做了：装卸 app 不用重启（qmcp::Apps 起、停；登记簿和人格清单是共用的一本，守门人和大脑立刻看到），
+计时存进 app 的数据（重启接着等，过点的补一声），包里留着 .wasm（.cwasm 和 wasmtime 版本绑死的事记在 longzhi/qing#3，先放着）。
+10-09 下午到 10-10：模块名从 qing-xxx 改成 q 连写（qcore、qscreen、qui……；bin `qmcu-sim`、`qwasm-compile` 的中间短线留着；ABI 名 qing_* 不变）。
+Modulino 三件套（Pixels、Buttons、Distance）的固件在 firmware/qmcu，Mac 上 arduino-cli 能编（README 里有 ctags 的绕法）。
+dragon 自己走了一遍 16 步演示（docs/demo.md），抓出并修了：本地做完的事屏上留六秒、在听时按 C 是取消、静音时说话有提示、tick 日志只每五分钟一行。
+会话内的定时不可靠，经验在 LESSONS.md。开源 harness 核了一遍（docs/research/open-harnesses-2026-10-09.md）：不拿来用，借三处。
+10-10 晚定了 ADR 0008：app 不接管屏，一个 app 占满屏是家的**版面**（版式 + 槽；槽是 app 的 ref 常驻卡或**系统块** sys:clock / sys:date）。
+`qcore::layout`；清单 `[layout]` 建议，设置 `screen.layout` 优先；app 的槽都空着退回通用家。family 带了建议版面。
+10-11：版式从枚举改成一小段数据（`qcore::layout::Node`：row / col / slot / photo / rest），三种自带的也是这段数据；镜像 qing.toml `[screen.layout]` 能自己写，
+优先级设置 > qing.toml > app 清单。「产品」这个词 dragon 说先缓一缓，没进统一语言。主题加了 `card`。拿家庭时光屏设计稿三个主屏重画验证过（qscreen 截图测试 product-*）。
+定了不给 app 自己画界面（ADR 0008 补记）。
+10-11 下午起把家庭时光屏往设计稿做（dragon：「彻底做出来」，边做边补系统）：子女端是 `apps/family/server/`（Python 服务端 + 网页，
+`apps/family/play.sh` 起服务端和 QEMU 一起玩）；app 加了备忘、详情卡、下一条提醒、occurrence 记号、换天报「没有确认」、节气（`qapp::lunar::term_of`）、
+延后分钟数跟子女端设置；清单 `[[layout]]` 带三个版面，设置 → 屏幕里选；要人的卡盖在版面上画大卡大按钮；夜里按 `[rhythm]` 免打扰时段调暗；
+照片卡认 JPEG（zune-jpeg）。对照表在 docs/research/family-display-design-2026-10-10/对照.md。
+10-11 中午照设计稿第一张（大字时钟）把「时间优先」做到接近像素级（字体、颜色除外）：模板多了槽的画法 look（plain / hero / button）、
+scale、tint、label，静态字 text、线 line、系统块 sys:date-full；按钮点了弹卡，底下「回主屏」；清单条目整行能点（只有框能带 id）；
+设置里存的版面改成指向 {app, name}，清单更新了跟着变。`apps/family/tour.sh` 是 QEMU 巡礼（真服务端、真照片、三种版面、到点、已完成、稍后、回传）。
+demo-day 的 12:05 那条在 docker 出镜像的时候会因负载失败，单独跑是过的。
+10-11 中午后：三张效果图都照着量了（时间优先、照片优先、农历优先），模板多了 photo 的 shade = "left"（叠层在左）、槽的 color、tint = "none"；
+qcaps 的天气样板订阅 tick 钉 `weather:now` 卡，时间优先放它；人点开的详情卡有「回主屏」；槽上限八个。QEMU 巡礼三种版面、详情、到点、回传都过。
+跳转的说法定了：app 的「跳转」= 收到动作、推一张卡；版面上的按钮由系统直接开那张常驻卡；没有页栈，返回只有回主屏。
+10-11 中午后半：效果图剩下的都补了（联系家人卡和按钮、药丸图标 Glyph::Pill、农历优先的底图和两个按钮、节气短句）；模板又多了 icon、rows、shade = "none"。
+真模型过了一天（`apps/family/real-day.sh`，真 Claude、真服务端）：抓出并修了 today 不带状态模型猜错下一条、农历 agent 摸不到（加 family.lunar）、「二件」。
+10-11 午后：dragon 说和设计图比还是丑，往回靠了一轮：镜像 qing.toml 开了设计那组暖色（默认主题还在代码里）、版面里的卡不带卡头（`card_frame_bare`）、
+按钮有厚度（`Surface::Tint`）、条目用点、照片换暖调；照片名单带版本标记（同名换图设备才重新下）。
+设计图的字体是 SF Pro Display + 苹方（苹果的，不能发），第三张是宋体；能用的对应是思源黑体 Black 和思源宋体，要扩数据盘，dragon 还没定。
+10-11 傍晚：子女端能给爸妈捎话（服务端 /api/message，设备同步时弹卡，「看到了」回传 seen）；要人的卡在版面上改成浮层
+（qui 的框多 under 一层，`El::stack`；蒙层接住点击 `Act::Nothing`），dragon 定的：通知弹在主屏上。真机巡礼全过。
+10-12 上午照设计稿第四、五张改浮层和清单：浮层盖整屏（底下整屏虚掉，qui 的 `blur_area`），要人的卡居中占六成宽、高度固定、两个按钮各一半；
+卡多 `with_title`（强调色小字说给谁，正文第一行大字，后面是说明）。人点开的清单是一整页（`list_page`：回主屏、钟、标题、日期、条目、按钮）；
+清单条目多 `done`（打勾）和 `section`（段名变了另起一框，「明天」一段）；版面里的清单不画卡的按钮。family 的今天卡叫「今天的事情」，
+带「我的备忘」「我的闹钟」两个按钮，明天的事加在后面。人点开的东西顶掉不要人的前卡（原来「同步好了」要挡 45 秒）。
+画屏提速三倍：照片缩放和虚化放大都自己写像素（tiny-skia 的缩放管线在 QEMU 里一帧几秒），解码过的图按散列留八张。
+`apps/family/tour.sh` 的点击坐标对着现在的位置。设计稿里没做的只剩「全部 / 爸爸 / 妈妈」筛选（app 的词）。
+10-12 中午定了：**合成不是系统的事**（docs/adr/0004 补记）。卡多一个 `sound`（WAV 字节），系统只放：presence 发 `Event::Sound` 再发 `Say`，
+qmcp/audio.rs 存成文件（0644，临时目录，下一句来时删），`say` 带路径给音频进程。app 怎么拿到声音自己定：设备上调自己的语音服务（key 放 `secret` 设置项），
+或者服务端提前合成。family 用后者：`apps/family/server/server.py` 设提醒、捎话时合成 16 kHz WAV：先 `uvx edge-tts`（Edge 浏览器的朗读接口，音色晓晓，不要 key，常断），断了退回 macOS `say`（婷婷），`plan.json` 各条带 `sound` 文件名，
+设备同步时按名字下（`fetch_sound`），准点那句带声音；过了点的说法不一样，只有文字。`speak` 角色从模型服务里拿掉；大脑临场说的话没有声音，这台设备上先不管。
+识别（`listen`）先不做：爸妈用触摸和按钮。issue #1 只剩识别。Edge 的朗读接口不公开，微软用 Sec-MS-GEC 令牌拦，经常 403；dragon 听过 say 说难听，换成它。
+巡礼末尾检查 QEMU 录下的 `image/out/said.wav` 有没有声音，剪一段放 family-shots/said.wav。
+顺手修了：人点开的页（今天那页）自己带按钮，原来被当成要人的卡，详情卡排队上不来；现在 `opened` 的前卡不挡新卡（qscreen `View::show`）。
+10-12 下午：dragon 说板子约 10-19 到，屏是**微雪 8-DSI-TOUCH-A**（800×1280 竖屏，接 Media Carrier）。查出 **CI 从 10-05 起没跑过**：GitHub Actions 额度用完
+（check-run 批注 "Actions budget"），只有 dragon 能在 Billing 里放开。所以 docker 也能出板子镜像：`ARCH=arm64 image/docker/build.sh`
+（Apple 芯片上容器是 arm64，本机编；colima 调到了 8 核 8 GB）；`ARCH=arm64 image/smoke.sh` 在 Mac 上走 HVF，两分钟一轮，**全过**。
+验收脚本修了四处 CI 死掉期间漏的：wasm 之后进程清单、问话卡 A 键坐标（横屏 553,700）、假 Claude 认 `flight__search`、板子内核加 `VIRTIO_INPUT`。
+硬件清单在 image/board/unoq/hardware.md（每个部件接在哪、归 MPU 还是 MCU、支持到哪、到货对什么）。
+屏的调研在 docs/research/unoq-dsi-screen-2026-10-12.md：面板驱动主线 7.2 才有（jadard + gpio-waveshare-dsi），6.18 没有；
+QCM2290 硬件转不了 90 度，横用要 qscreen 自己转像素和触摸坐标。
+10-12 傍晚 dragon 定了：板子内核换 `qualcomm-linux/kernel` 的 **`qcom-7.2`**（屏的驱动在里面；年底新的长期维护版出来再换过去钉住）。
+7.2 上 `USB_QCOM_EUD` 默认是 m，会把 DWC3_QCOM 拖成 m，kernel.config 里关掉了。arm64 验收在 7.2 上全过。
+旋转做了：`[screen] rotate = 0/90/180/270`（qscreen `Rotation`：画面按转过的宽高排，blit 时一个点一个点转，evdev 坐标转回来；
+内核命令行 `qing.rotate=`，QEMU 里 `QING_ROTATE=90 QING_SCREEN=800x1280 ARCH=arm64 image/run.sh` 验过，截图和点击都对）。
+板子的 qing.toml 里 rotate 先注释着，90 还是 270 上板看；设置 → 屏幕里也能选（存 `screen.rotate`，开机 overlay_settings 叠上，重启生效）。
+10-12 晚：屏的内核配置和设备树写了、编过、QEMU 里照样开机，**没上板验**：kernel.config 加 DRM_MSM 那组（LLCC、OCMEM 默认 m 会拖 DRM_MSM，关了）、
+面板 jadard、控制芯片 gpio-waveshare-dsi、CCI、goodix；设备树 image/board/unoq/qrb2210-arduino-imola-screen.dts（照 Arduino 的 overlay 改，
+get-kernel.sh 现在编 board/unoq 下所有 .dts；install.sh 和 first-boot.sh 都带上它）。到货：启动项 devicetree 换成 -screen.dtb 试。
+Wi‑Fi 的内核部分也编了（CFG80211、MAC80211、ath10k SNOC、Q6V5 PAS 远程处理器、GLINK；RFKILL 默认 m 会拖 CFG80211，开成 y）；
+固件（ath10k 的、modem.mbn）是高通的，first-boot.sh 第 4 步从出厂系统拷到状态盘 /var/qing/firmware，install.sh 的启动项带 `firmware_class.path`。
+连 Wi‑Fi 的用户态 dragon 定了自己写（10-12 晚）：`crates/qnet/src/wifi.rs`，纯 Rust，只做 WPA2‑PSK（CCMP）：
+netlink/nl80211 自己封包（编号从 7.2 的头文件抄），扫描 → CONNECT（内核管认证关联，802.1X 门我们开）→ EAPOL 走 AF_PACKET 四次握手
+（PBKDF2 算 PMK、PRF‑384 算 PTK、HMAC‑SHA1 做 MIC，ring 提供；AES‑128 和 RFC 3394 解包自己写）→ NEW_KEY 装 TK / GTK → SET_STATION 放行 → DHCP。
+配置 `[net] wifi_ssid`，口令 `QING_WIFI_PSK` 或 /var/qing/wifi.key。验法：板子内核编进 mac80211_hwsim（板子启动项 radios=0 不建，
+qnet 也让真卡优先），测试盘里放静态编的 hostapd（image/get-hostapd.sh，docker 里编，不进 initramfs），`image/wifi-test.sh` 在 QEMU 里
+两块模拟卡上走完握手。测试钩子：内核命令行 qing.wifi / qing.wifi_psk / qing.exec。
+10-13 做了一次 app 框架评审（docs/research/app-framework-review-2026-10-13.md），dragon 说除了「app 联网记账」都做，当天改完（第七节）：
+wasm app 的设置项只给它声明过的 key（模型 key、Wi‑Fi 口令声明了也不给）、进程 app 不继承运行时环境；一次调用自己算的时间最多 30 秒（epoch），
+超时或 panic 后实例重建；能力名不带 `<app>.` 前缀的丢掉；`data_list / data_delete`、原子写；`http_start` 异步联网（家庭时光屏 tick 里用它）；
+`host::after` 跨重启；`qapp::Event`；卡的构造函数不要 from；本机测试替身 `host::test`。顺手修了守门人等按键时丢 app 推卡的老毛病。
+**`.cwasm` 跟引擎配置绑着**：改了 `qmcp::wasm::config()` 要重跑 `scripts/build-apps.sh`。
+10-16 定了 ADR 0009：app 和 agent 都能出**页**（一整屏的界面树，系统画；画布做退路；改状态只走能力；回家是系统栏按钮；颜色字号只能选主题里的）。
+原型：家庭时光屏「今天的事情」改成 app 交的页（`host::page`、`qtypes::page::Node`、qscreen `page_el`），结果写在 ADR 0009 末尾。
+还没做：agent 读页、画布、页上按钮走能力和记账。agent 画页暂缓，先做 agent 发卡（ADR 0009 第 8 条）。
+10-20 板子到了，**擎第一次在 UNO Q 上开机，小屏出画面**（800×1280 竖屏，触摸认到）。过程和坑在 image/board/unoq/hardware.md「2026-10-20」两节：
+出厂系统升到 7.0 内核点亮屏验过硬件；没有串口线，用 install.sh --try 只试一次、灯、USB 当串口（-gadget.dtb）看开机；
+qcom-7.2 的 MPM 不注册电源域导致 psci 死循环，qing-board.dtsi 修掉；GPU 关掉；没字体不再崩；数据盘放 ESP，状态盘借 home 分区的目录。
+板子上 `/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的），文件放 /home/arduino/qing。
+10-20 下午**擎在板子上自己连上 Wi‑Fi**：modem 要主系统帮两件事（rmtfs、TFTP），擎不用通用发行版，所以 `qnet::modem` 用 Rust 自己做；
+屏上「设置 → Wi‑Fi」能扫、能输口令连，连上才存，下次开机自己连。对时、`qing.local`、控制台都通。细节在 hardware.md「2026-10-20 联网」。
+查到的硬件事实：RTC 只能读不能写，断电从 1970 重走（dragon 说先不做记差）。
+10-20 晚**板载声音通了**：载板下面右边的口是 Line out，有源喇叭插这里；adsp 要 qinit 在状态盘挂好后补起（固件在状态盘上）；
+qaudio 按板子 qing.toml 的 `[audio] mixer` 接通路。串口 `/beep` 试音。细节在 hardware.md「2026-10-20 板载声音」。
+**看板子的日志不用回出厂系统**：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|state] [词]`，走控制台，只读。
+`prev` 是上次开机的（qinit 存在状态盘 /var/qing/log），`state` 是远程处理器、等着的驱动、声卡、网卡、进程这些的快照。
+「回出厂系统」：串口 `/factory`，设置 → 系统。install.sh 默认设备树是 `-screen.dtb`。
+口令框能「显示」、mDNS 答 IPv6 的否定（qing.local 不再等 5 秒）也做了，没上板验。
+10-20 晚 dragon 定了 ADR 0010：擎是嵌入式操作系统，**设备上不兼容别的 Linux 程序**，只认 wasm app。调试靠**开发者模式**：
+状态盘上 `/var/qing/dev-mode` 在就开（`install.sh --dev` 或屏上设置 → 系统点两次，重启生效），开着时串口 `/sh` 进开发盘
+（`qing-dev.squashfs`，静态的 busybox、strace，`image/get-devtools.sh` 编）里的 shell，控制台口令用 `dev_code`（1234），能起进程 app；
+关着时口令开机随机。右上角一直标着，开关和进出 shell 记账。QEMU 里 `QING_DEV=1` 开，arm64 验收走一遍 shell。
+10-20 夜里：有屏的设备第一次开机不靠手机（家上不画配对，没网、没模型的横条点了去设置那一页）；换 Wi‑Fi 的逻辑挪到 qdevice/wifi.rs。
+**硬件看门狗**：qinit 一开机就喂 /dev/watchdog0（板子上 qcom_wdt，QEMU 里 i6300esb），30 秒没喂硬件重启；内核卡死、qinit 没了靠它。
+**运行时卡死**（10-21）：运行时在异步执行器上每 5 秒往 /run/qing.alive 写一个往上数的数；qinit 看内容 60 秒不变
+（`qing.hang_secs` 可改）就杀掉重起，十分钟卡三次就停喂看门狗让硬件重启。`image/hang-test.sh` 用 kill -STOP 验过。`image/watchdog-test.sh` 在 QEMU 里停喂验过真重启；板子上 `qing.watchdog_stop=<秒>` 同样能验。
+**升级包签名**：SHA256SUMS.sig 是清单的 Ed25519 签名，设备只认 /etc/qing-ota 里的公钥（image/ota-keys/，dragon.pub 是真的；
+私钥在 dragon 的 Mac 上 ~/.config/qing/ota-signing.key）。QEMU 的镜像多一把测试钥匙（image/out/ota-test.pem），smoke 验了改过的清单被拒。
+出板子的包：`scripts/ota-pack.sh`。
+**掉线重连、续租**（10-21）：`qnet::keep` 每 10 秒看网卡的载波，断了照最后一次的配置重连（10 秒起翻倍，最多 5 分钟；
+开机就没联上、只有链路本地地址的也算断），租约过半续租；屏上「没有网络」跟着变。`image/wifi-reconnect-test.sh` 在 QEMU 里
+用开发者模式的 shell 当路由器那头（udhcpd、杀 hostapd 再开）验过。板子上还要拔一次真路由器看。
+**恢复出厂**（10-21）：设置 → 系统点两次，或串口 `/reset 确定`。写状态盘上的 reset-requested 再重启，qinit 开机时
+（运行时开账本之前）删掉状态盘上除固件、modem、日志、数据盘、开发盘以外的一切。smoke 第三次开机验过。
+**断电**（10-21）：要留的文件都走 `qcore::write_atomic`（临时文件、刷盘、换名、刷目录）：Wi‑Fi 口令、模型 key、loader.conf、
+启动项、升级包、app 数据、modem 存的文件。启动分区（FAT）平时只读挂，记「启动成功」、升级、回出厂系统、试装日志那一下才换成可写。
+`image/powercut-test.sh` 在 QEMU 里随机 kill -9 八次再开机：状态盘、账本、启动分区都好。板子上还要真拔几次电。
+做嵌入式操作系统还缺的（10-20 排的）：不靠出厂 Debian 的独立安装（要 dragon 一起定分区）。
+**10-21 转正了**：板子开机默认进擎（`EXTRA=console=ttyGS0,115200 install.sh --default --dev`）。控制台在 USB 串口上：
+Mac 读写 `/dev/cu.usbmodem1101`（Gadget Serial），开机日志、`/sh` 都走它。上板验过：`/sh`、启动分区只读、qing.local 不等、
+卡死杀掉重起、硬件看门狗、`/factory`、控制台重启（当天修了：屏上、控制台要重启时运行时卡在读串口的线程上退不出来）。
+装新版：出厂系统里装（先 `/factory` 回去），或者控制台在线升级（`scripts/ota-pack.sh` 出包，Mac 上 `python3 -m http.server` 递出去，`/api/ota` 再 `/api/reboot`；10-21 上板验过）。
+下一步：板子上验恢复出厂（在线升级 10-21 验过：正常包、坏包三次后退回老槽都走通；掉线重连 10-21 自然发生过一次；拔电 10-21 验过，修了账本最后一条会丢）。在线升级的退回 10-21 修了：只写 `default qing-b*` 会一直选坏掉的 b，改成启动项带 sort-key、version，`default qing-*`（ota.rs 开头）；独立安装（分区方案要 dragon 定）。
+**麦克风**（10-21）：耳麦口录不到，出厂系统也录不到，耳机检测的中断一直是 0（hardware.md「2026-10-21 麦克风」）。
+qaudio 能单独配录音端 `[audio] capture`；板子上录音没开。要用录音先插 USB 声卡。
+10-21 晚**家庭时光屏三端做全**（apps/family/README.md）：服务端从 Python 换成 Rust（`apps/family/server`，axum，crate `family-server`）：
+家庭、邀请码、成员口令、屏的六位配对码（用一次就换），口令只存散列；计划带版本号，屏每分钟问一次，没变回 304；
+屏到点回传 `fired`，响了半小时没人点、屏半小时没联网、确认了、爸妈捎话，都推到子女的 Bark。网页子女端改成登录用。
+`apps/family/ios` 是 SwiftUI 的子女端（xcodegen 出工程），「今天」照设计站的手机稿。屏这边加了配对（设置项 `QING_FAMILY_CODE`）、
+每周几的提醒、照片说明、今天那页的「全部 / 爸爸 / 妈妈」、「联系家人」卡上点一下就捎的三句。`apps/family/server/dev.sh` 给脚本起服务端、建家庭；
+`apps/family/demo.sh` 现在走真服务端，全过。这台 Mac 没装 iOS 模拟器的运行时，iOS 只编过，没在模拟器里跑过。
+10-21 夜里 dragon 定：**家庭时光屏是第一个产品，照设计图像素级做**，系统做不到的一起定方案再补。设计图在设计站（要登录），
+三张原图存进 docs/research/family-display-design-2026-10-10/preview/。dragon 选的：开源近似字体、按宽缩（竖向收空白）、
+夜里照设计稿深色底自己做一版、素材从设计图切。为它做了 ADR 0014：版面多一种写法**设计稿**（`design = "layouts/x.toml"`），
+每个元素写位置、字体、颜色、效果，动态的字从常驻卡的**字段**取（`Card::with_field`，`{next.time}`）；qui 多了按坐标摆的层、
+带透明和遮罩的图、渐变框、毛玻璃、字的柔光和转角度、按角色选字体（`qui::Font`：黑、宋、楷、手写、大数字）。
+字体目录整个载入（`[screen] fonts` 默认 `/usr/share/qing/fonts`），新字体 image/get-fonts.sh 拉、image/font-subset.py 裁到常用字。
+family 的三个版面、夜里三份（layouts/make-night.py 换色出来，别手改）、提醒浮层（设计稿的 `[overlay]`）都照设计图写了；
+素材 apps/family/assets/cut.py 从设计图切；`QING_SHOTS=目录 cargo test -p qscreen family_design` 出图，
+`python3 -I apps/family/compare.py 目录 clock-hub` 逐元素比（数在 docs/research/family-pixel-2026-10-21.md）。
+控制台加了 `/api/screen`（开发者模式下取真屏的 PNG）。升级包（scripts/ota-pack.sh）带上数据盘，设备写进状态盘。
+同一夜加了「问 AI」（dragon 给的图，只留语音）：三个版面底下第三个绿按钮 `tap = "sys:ask"`，系统画在听、等回答、回答、没连上四个画面
+（`qscreen::view::ask_screen`，状态 `follow_ask` 跟总线走），「说完了」是新的 `Event::Done`。识别后端（#1）和 USB 麦克风没到，板子上还用不了语音。
+10-23 dragon 定：**服务端和 iOS 子女端搬出擎的仓库**，在平级的 `../family-moments`（自己一个 git 仓库）；擎的仓库只留屏那一头（`apps/family`）。
+`apps/family/` 的 demo、play、tour、real-day 用 `with-server.sh` 去那边起服务端（`FAMILY_MOMENTS` 可改路径）。
+10-24：设备上的程序换成 musl 静态链接，运行时用 mimalloc（ADR 0015）。**所在地是设备设置**（ADR 0016，dragon 定）：
+`device.place` 存地名和经纬度，屏上「设置 → 家在哪」用拼音搜、控制台「家在哪」也能设，没设时家上挂横条；
+app 清单写 `location = true` 才能用 `host::location()`；天气样板改用它，`QING_HOME_CITY` 拿掉了。开发机、QEMU 在 `[device] place` 写。
+**10-22 可信路径和模型路由**（按网页「操作系统十问」第 10 问）：按键单开一条通道（`bus::Keys`），守门人只从它认确认，
+总线上的 `Button` 不算；大脑的账本只读（`store::ReadOnly`）。角色能绑一串后端（`chat = ["main", "home"]`），调不通换下一个，绑错名字报错。
+wasm app 自己联网进账本（ADR 0006 补记）。大脑拿到的模型服务只能 `complete`（`ModelCaller`）。识别接上了：录音 → `Recorded` → 模型服务 `listen` → `Heard`，后端是 OpenAI 兼容的 `/audio/transcriptions`（假服务端测过，没用真 key 跑过；`.env` 要 `QING_AUDIO_KEY`，配置见 MODEL.md）。ADR 0011：模型服务归操作系统（dragon 10-22 定）。
+板子上不可逆的确认现在只能走控制台网页的键（`[console] keys = true`）；dragon 定了接 Modulino Buttons，要他在场插线、刷 MCU；步骤在 hardware.md「接实体键」。
+守门人拆成单独进程等外来 agent 要来再做，设计在 ADR 0012（提议）：拆出去的是守门人、账本、app 宿主、桥、模型服务，大脑和几张脸留在运行时。agent 能往屏上放卡了（`qing.show`，ADR 0009 补记）。语音这张脸从 `mind.rs` 挪到 `qcore::voice`（issue #2）：`Heard` 先到它，放行的变成 `Request` 给大脑；大脑只读 `VoiceState`（静音、在听）。dragon 定了不做：页上的按钮进账本、每天打扰的总次数。10-22 下午：agent 能读前台的页（只读，ADR 0009 补记）；家庭时光屏有了「全部 / 爸爸 / 妈妈」；按 A 开始听叮一声；装带版面的 app 时控制台问「家用它的版面」（ADR 0008 补记）；真模型跑出「这周」只查两天的毛病，日程现在认这周、下周。识别推荐硅基流动（MODEL.md）。出门前检查做了两步（dragon 10-22 定的顺序）：角色能限最远出到哪（`[model.reach]`）；app 在结果里标 `_private`，发去局域网、云上之前替成 `<私事>`（APP.md）。本机小模型找私事没做。Agent Harness（ADR 0012）等 dragon 再谈；模型服务按 ADR 0011 留在运行时。issue #3 定了：设备上不带编译器，换 wasmtime 的升级前在开发机重新打包后装的 app；开机起不来的 app 跳过并提示（APP.md）。
+10-22 晚按调研（docs/research/agent-design-2026-10-22.md，参考 OpenClaw、Hermes、Codex、Pi、Goose、Claude Code）做了**系统 agent 的精简框架**（ADR 0013，dragon 定）：
+`mind.rs` 拆成操作表（`mind/ops.rs`）、主循环（`mind/turn.rs`，一百多行）、拦截点（`mind/hooks.rs`）；提示分两块，时间、屏上的页、最近做过的事、相关记忆放进回合上下文（`Message::Context`），系统提示不变；
+提示词挪到仓库根的 `agent/`（agent 包，编进运行时，`[mind] pack` 能换）；每个回合一份全文记录（账本库旁边的 `transcripts/`）；
+记忆分常驻（上限 2,000 字）和带日期（`until`，对得上才带，过期不带）；账本每条记 agent 包和模型。放到后面的：长任务、agent 包单独下发、看记录的页面、向量检索、后台复盘。
+10-24 开始做语音（docs/research/voice-2026-10-24.md）：结构是分段的，识别和合成在两头，中间是文字。`speak` 角色加回模型服务（ADR 0004 补记），
+系统要说的话运行时切句、一句一句合成、一句一句放（音频进程的 `play`），按 A 或 C 丢掉没放的；`speak` 要绑了才用。有私事的句子不发去合成。
+下一步：说话进来的回合答得短（agent 包）、QEMU 接 Mac 的麦克风（`-audiodev coreaudio`）、真 key、上板。
+10-29 到 10-30 做了**主题**（ADR 0017）：控件 / 主题 / 形态三层；主题是一张名字表（颜色 15 个、三种圆角、阴影、按钮和卡的画法、三种字体、九个字号），
+`[screen.theme]` 按名字换，读完查底线（对比度 4.5、最小字号）。10-30 dragon 定**默认主题照 iOS 对齐**（系统色、平的胶囊按钮、白卡分组列表、
+彩色图标块、绿开关；拉丁字母和数字用 Inter，汉字思源黑体；SF Pro、苹方、SF Symbols 条款不让用）。自己的规矩和 Apple 冲突时照 Apple。
+最初的纸色凹凸那套留成 `Theme::RAISED`。页多了图标（`qtypes::page::Icon`，28 个名字，系统画）、小标签、进度条、开关、横线五种控件。
+玻璃（`El::glass` / `sheen`：虚化、半透明底、亮边、高光）只用在盖着照片的地方：照片优先的按钮、要人的浮层。入口栏是浮着的玻璃胶囊
+（竖屏贴屏底，横屏在顶上那条中间）；顶上一条钟和状态；子页圆返回钮、标题居中；卡头是彩色小方块加 app 中文名加时间。
+开机、关机黑底，标记是黑洞加一个被吸进去的人（像 Q），`kit::mark`。天气页照 iOS 天气。
+板子换成默认主题（qing.toml 的 `[screen.theme]` 注释着，时光屏那组留在下面）。画屏超过 100 毫秒记 `[screen] 一帧`：
+板子上版面 260–360 ms，设置 100–210 ms，要人的浮层 580–750 ms（整屏虚化约 300 ms 是大头；dragon 说先不再提速）。
+远程点屏 `/api/touch` 能用，设置页待一会儿自己回家，一串操作要连着发。
+还没做：装 app 时问要不要用它的版面；单 app 产品藏设置入口；图卡当「自己画」的出口；提示音（听、说的后端还没有）；字体（dragon 说先不管）。
+10-31 定了 **板子、机型、产品** 三个词（ADR 0020，CONTEXT.md）：板子是 UNO Q；机型是板子加外设（桌屏 `desk`、开发机上的 `qemu`），
+配置在 `image/machine/<机型>/qing.toml`；产品是机型加预装的 app 和默认设置（家庭时光屏 `family-display`），在 `image/product/<产品>/qing.toml`，
+出镜像时接在机型的后面（`PRODUCT=family-display image/docker/build.sh`），两边写同一张表就报错。不给产品就用机型的配置，默认主题，验收用它。
+时光屏的主题从两个机型的配置里挪进了产品；`apps/family/tour.sh`、`play.sh` 要先出时光屏的镜像。
+10-31 晚定了第二个机型 **VibeDuck**（目录 `vibeduck`，产品中文名小黄鸭）：照 XGO-Duck 的硬件，设备上只跑 Rust（参考 Pollen 的 microduck）。
+**策略**（小网络）在鸭子的 wasm app 里跑，前向计算自己写；系统只加两个接口：按固定频率调 app、和 MCU 收发二进制帧。方案在 ADR 0021。
+10-31 夜里**仿真走起来了**（`sim/vibeduck/`，ADR 0021 补记）：`sim/vibeduck/get.sh` 拉 XGO 的模型文件和策略到 image/out/vibeduck，
+`uv run sim/vibeduck/duck.py --check` 验 XGO 的八个策略（走、转头、坐下站起、踢球、翻跟头、叼东西、爬起来、轮滑），十六项都过；`--video` 录一圈看（MuJoCo 的窗口在 macOS 27 上崩溃）。
+舵机照训练的 BAM 模型算力矩；控制回路是 Python 加 onnxruntime 的对照，设备上要换成鸭子 app 里的 Rust。
+八个策略结构一样，只是站姿和命令那几格的意思不同（表在 sim/vibeduck/README.md）。
+10-31 深夜做了**第 2 步**（ADR 0021 补记「第 2 步」）：MCU 的帧（`qbridge::frame`、`qbridge::link`，`[bridge] mcu`，串口、unix socket 或 `tcp:`）；
+系统两个接口：清单 `rate_hz` 让系统用单独的线程定频调 `qing_tick`，`mcu = true` 给 `mcu_send / mcu_recv`（一台设备一个 app），「全部停下」直接转给它（docs/APP.md「动身体」）。
+**鸭子 app** `apps/duck`：build.rs 从 image/out/vibeduck 的策略文件取权重编进去（没拉就说没有策略），前向计算自己写（wasm 向量指令），
+控制回路照 XGO 运行时（姿态滤波、平滑、摔倒爬起来），能力走、停、坐、站、踢、翻、叼、转头、放松、状态，都是本地档。
+`sim/vibeduck/mcu.py` 让仿真当 MCU，`sim/vibeduck/e2e.sh` 起仿真和运行时、按 e2e.txt 说话、七项检查，全过。
+dragon 定了：没屏的鸭子用热点配网，不做蓝牙（ADR 0021 第 9 条）；鸭子镜像不带字体。
+10-31 到 11-01 做完了**到货前的准备**（ADR 0021 补记「到货前」）：机型目录 `image/machine/vibeduck/`（`MACHINE=vibeduck ARCH=arm64 image/docker/build.sh`，没屏、不带字体）；
+MCU 固件 `firmware/qduck`（`firmware/qduck/build.sh`，通道 0 走桥协议的字）；擎自己用三根 GPIO 模拟 SWD 刷 STM32（`qbridge::swd`，开机比固件，不一样才刷）；
+`image/duck-test.sh` 在 QEMU 里对着仿真走，七项都过；**配网热点** `qnet::ap`（`[net] setup_ap`，擎自己当热点那头：管理帧、四次握手、DHCP、DNS；
+配网页在控制台，热点那头来的不要口令），`image/setup-ap-test.sh` 在 QEMU 里三块模拟网卡验（手机是测试盘上的 wpa_supplicant）。产品目录先不建。
+11-01：鸭子的控制台口令在配网页上自己设（存状态盘，不进仓库）；零点在舵机自己的 EEPROM 里，擎里也能校（`duck.center`，不可逆档）。
+镜像带哪几个 app 由 qing.toml 的 `[image] apps` 选（不写带全部）；鸭子只带 duck，运行时走路时 23 MB。
+舵机发热、电池低的保护：MCU 每秒报温度和电压，65°C 放松；鸭子 app 60°C 或电快没了先坐下再放松、推卡（`sim/vibeduck/protect.sh`）。
+11-01 真模型（Haiku）对着仿真鸭子说了一轮，修了：取消确认以后追问报 400（调用没有结果）；本地查询、本地没成也要模型说一句；
+一句话里有「然后」「再」不走本地意图，本地动作做完接着问模型；鸭子坐着也能直接走、踢、翻（先站起来）；动作带 `after` 排队（模型调动作是立刻返回的）。
+要人确认的能力，守门人问人之前先调 app 的 `qing/check`，做不了直接说为什么（鸭子的校准用它）。
+识别、合成的真后端走过一个来回（`crates/qcore/tests/voice_real.rs`，地址、型号在 `.env`），鸭子的后端到货后在控制台加（README「听和说」）。XGO-Duck 本身没有麦克风和喇叭（UNO Q、扩展板上都没有），鸭子的声卡先用 M5 Atom（`qatom,0`）。
+**硬件到了**照 `image/machine/vibeduck/README.md` 做：出厂系统先走一遍、抄三根 SWD 线和声卡名，装擎（`--try --dev`、USB 主机的设备树），对方向和零点，量定频一次多久（日志每五分钟一行）。
+
+## 待办顺序（2026-10-07 排的）
+
+按"对四个要验证的问题的贡献"和"要不要板子"排。四个问题在 docs/research/harness-or-os-2026-10-06.md 第三节。
+
+板子到之前：
+1. longzhi/qing#1 识别和合成的云端后端。板子没有屏，没有它只剩控制台。要 `.env` 里有 `QING_AUDIO_KEY`
+2. 真模型的已知毛病（10-12 修了三个：记一下、日程只读、控制台端口）：继续找
+3. longzhi/qing#2 把语音这张脸的逻辑挪出 mind.rs
+
+板子到之后：
+1. image/board/unoq/first-boot.sh 跑一遍；写硬件清单（部件、总线、归 MPU 还是 MCU、支持到哪），对官方规格和实物。
+   8 寸触摸屏先点亮：DRM 出图、evdev 读触摸。qui 和小屏在 QEMU 里已经跑通，真屏上看字号和触摸
+2. Wi‑Fi（ath10k + iwd）。擎只跑在自己的镜像上，没有退回出厂系统这条路
+3. 配件一个一个接：声卡、灯环、距离。实体键暂时没有：不可逆档只认实体键，没有键就做不了不可逆的事。
+   没键期间 qing.toml 开 `[console] keys`，控制台网页的 A/B/C 算实体键（屏上点的不算）。接上真键改回 false。桥的协议要不要改通用，接第二个配件时再定
+4. 电源管理：先定电池板怎么接、电量从哪读，再写设计（操作系统给什么、运行时的策略、MCU 管唤醒），再实测
+5. 计时持久化（写到 app 数据目录，起来读回，过点的补发；对时之后按真实时间重算）；管理操作记账
+6. 开始记四个问题的答案
+7. 跑两周之后：真模型回归集。用例从账本和抓到的 bug 里来，只对结构（调了什么、问没问、记没记），不进 CI
+
+设备离开家之前：日志持久化、key 的保护、状态盘加密。
+
+等触发再做：外来 agent、多设备、多用户、
+换系统 agent、Slint、judge 角色。
+
+
+## 之后
+

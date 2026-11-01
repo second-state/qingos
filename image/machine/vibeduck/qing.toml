@@ -1,6 +1,6 @@
-# 机型 VibeDuck（Arduino UNO Q + Luwu 扩展板 + 15 个舵机 + IMU + USB 声卡）的配置，docs/adr/0020、0021。
+# 机型 VibeDuck（Arduino UNO Q + Luwu 扩展板 + 15 个舵机 + IMU + M5 Atom 当声卡）的配置，docs/adr/0020、0021。
 # 出镜像：MACHINE=vibeduck ARCH=arm64 image/docker/build.sh（没屏：不编 qscreen，数据盘不带字体）。
-# 和桌屏（image/machine/desk/qing.toml）差：没屏、MCU 走二进制帧、声卡是 USB 的。
+# 和桌屏（image/machine/desk/qing.toml）差：没屏、MCU 走二进制帧、声卡是 USB 的 M5 Atom。
 
 [image]
 apps = ["duck"]                       # 预装的 app：只带鸭子 app，别的是给桌屏的（出镜像用，运行时不读）
@@ -35,7 +35,9 @@ setup_ap = "VibeDuck"                 # 没有 Wi‑Fi 可连时开这个名字�
 [audio]
 enabled = true
 command = "/bin/qaudio"
-alsa = "auto"                         # USB 声卡。到货看 /proc/asound/cards：板载那块要是排在前面，这里写 USB 卡的名字
+# 声卡先用 M5 Atom（固件 firmware/qatom，image/board/unoq/hardware.md「2026-10-26」）：麦克风和喇叭都在它上面。
+# 按名字找卡：板载那块和 Atom 谁先出来不一定，卡号会换。换普通 USB 声卡：写它在 /proc/asound/cards 里的名字。
+alsa = "qatom,0"
 memory_mb = 64
 
 [bridge]

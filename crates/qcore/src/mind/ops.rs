@@ -150,8 +150,15 @@ fn persona(m: &Mind, ask: &mut Ask, rec: &mut Transcript) -> Next {
 /// （2026-10-27 板子上一段 15 秒的聊天里有「买了…」，被清单记成了一条）。
 const LOCAL_MAX_CHARS: usize = 30;
 
+/// 一句话里有几步（「然后」「接着」，或者不在句首的「再」）。本地意图一次只做一个能力，
+/// 做了其中一步就算完会丢掉别的，交给模型（2026-11-01 真模型对着仿真鸭子：「先看看左边，再看看右边」只看了左边）。
+pub(super) fn several_steps(text: &str) -> bool {
+    let t = text.trim();
+    t.contains("然后") || t.contains("接着") || t.char_indices().any(|(i, c)| c == '再' && i > 0)
+}
+
 async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcript) -> Next {
-    if ask.text.chars().count() > LOCAL_MAX_CHARS {
+    if ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) {
         return Next::Pass;
     }
     let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();
@@ -277,6 +284,15 @@ fn substrings(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn several_steps_go_to_the_model() {
+        assert!(several_steps("起来，然后往后退一点"));
+        assert!(several_steps("先看看左边，再看看右边"));
+        assert!(several_steps("转一圈再坐下"));
+        assert!(!several_steps("再提醒我"), "句首的「再」是一步");
+        assert!(!several_steps("往前走 10 秒"));
+    }
 
     #[test]
     fn undo_last_step_means_most_recent() {

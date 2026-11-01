@@ -42,6 +42,8 @@ pub enum Performed {
         /// 给人看的卡（已经由系统填好谁发的）。
         card: Option<Card>,
         silent: bool,
+        /// 只是查了一下（`Effect::None`）还是改了什么。
+        effect: Effect,
     },
     /// 人没允许、没确认、或没等到。里面是该说给人听的话。
     Denied(String),
@@ -318,6 +320,7 @@ impl Guard {
             result: outcome.result,
             card,
             silent: spec.risk == Risk::Local,
+            effect: outcome.effect,
         }
     }
 

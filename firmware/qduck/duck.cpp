@@ -20,6 +20,10 @@ static const uint32_t TARGET_TIMEOUT_US = 500000; // 这么久没目标就放松
 static const uint32_t IMU_STALE_US = 100000;      // IMU 这么久没新数就算读不到
 static const uint32_t SERVO_REPLY_US = 6000;      // 等 15 个舵机回话最多这么久
 static const uint32_t HALT_MS = 3000;             // 按住一个键这么久：全部停下
+static const uint32_t HEALTH_TICKS = 100;         // 每秒报一次舵机的体况
+// 舵机太热就放松，凉到 COOL_C 以下再听目标。鸭子 app 在 60°C 先坐下（apps/duck/src/control.rs）；这里是第二道。
+// 舵机自己还有过热卸力（开关在它的 EEPROM 里，出厂系统上 XGO 的工具能开）。到货后对着真舵机调。
+static const uint8_t HOT_C = 65, COOL_C = 55;
 
 static const uint8_t N = 15;
 static const uint8_t MOUTH = 14;
@@ -33,7 +37,8 @@ static const float RAD_S_PER_UNIT = 50.0f * 2.0f * (float)M_PI / 4096.0f;  // �
 // 舵机的寄存器
 static const uint8_t ADDR_TORQUE = 40;
 static const uint8_t ADDR_GOAL = 0x2A;
-static const uint8_t ADDR_PRESENT = 0x38;         // 位置 2 + 速度 2 + 负载 2
+static const uint8_t ADDR_PRESENT = 0x38;         // 位置 2 + 速度 2 + 负载 2 + 电压 1（0.1 伏）+ 温度 1（°C）
+static const uint8_t PRESENT_LEN = 8;              // 照飞特 STS 系列的寄存器表；XGO 只读前 6 个，到货核对
 static const uint8_t ADDR_TEMP_KP = 50, ADDR_TEMP_KD = 51;
 static const uint8_t MOUTH_KP = 10, MOUTH_KD = 20;  // 嘴临时用的增益，别的舵机用它们自己存的
 // 中位校准（飞特的 0x0B 指令）：舵机把现在的位置记成 2048，存进自己的 EEPROM。和 XGO 一样连发五次，等 0.1 秒再看读数。
@@ -169,6 +174,7 @@ static void writeGoals(const float* q) {
 
 // 读回来的
 static float q[N], dq[N];
+static uint8_t tempC[N], voltDv[N], errs[N];
 static uint16_t seen;   // 这一轮回了话的舵机，一位一个
 
 static int indexOf(uint8_t id) {
@@ -177,7 +183,8 @@ static int indexOf(uint8_t id) {
   return -1;
 }
 
-// 收舵机的回话：FF FF 号 长度 错误 数据… 校验。只认 6 字节的状态（位置、速度、负载），没有错误的。
+// 收舵机的回话：FF FF 号 长度 错误 数据… 校验。只认 8 字节的状态（位置、速度、负载、电压、温度）。
+// 带错误的也收：舵机过热、过流时错误字节不是 0，丢掉它就看不出是哪个出了事。
 static uint8_t rx[16], rxLen = 0;
 
 static void parseServo() {
@@ -194,13 +201,16 @@ static void parseServo() {
       uint8_t sum = 0;
       for (uint8_t i = 2; i < rxLen - 1; i++) sum += rx[i];
       int i = indexOf(rx[2]);
-      if ((uint8_t)~sum == rx[rxLen - 1] && rx[3] == 8 && rx[4] == 0 && i >= 0) {
+      if ((uint8_t)~sum == rx[rxLen - 1] && rx[3] == PRESENT_LEN + 2 && i >= 0) {
         int16_t pos = (int16_t)(rx[5] | (rx[6] << 8));
         uint16_t v = rx[7] | (rx[8] << 8);
         int32_t speed = v & 0x7FFF;   // 第 15 位是方向，不是补码
         if (v & 0x8000) speed = -speed;
         q[i] = (float)(pos - CENTER) * RAD_PER_STEP * SIGN;
         dq[i] = (float)speed * RAD_S_PER_UNIT * SIGN;
+        voltDv[i] = rx[11];
+        tempC[i] = rx[12];
+        errs[i] = rx[4];
         seen |= 1u << i;
       }
       rxLen = 0;
@@ -215,7 +225,7 @@ static void readServos() {
   seen = 0;
   uint8_t d[2 + N];
   d[0] = ADDR_PRESENT;
-  d[1] = 6;
+  d[1] = PRESENT_LEN;
   for (uint8_t i = 0; i < N; i++) d[2 + i] = IDS[i];
   scsWrite(0xFE, 0x82, d, sizeof d);
   SERVO.flush();
@@ -343,6 +353,19 @@ static void centerDone(int j, bool ok) {
   note(ok ? "%d 号舵机中位校准好了" : "%d 号舵机没校准成", IDS[j]);
 }
 
+// 体况回给 app：类型 5、温度 15、电压 15、错误 15。这一秒没回话的三项都是 0。
+static void sendHealth() {
+  uint8_t b[1 + 3 * N];
+  b[0] = 5;
+  for (int i = 0; i < N; i++) {
+    bool got = seen & (1u << i);
+    b[1 + i] = got ? tempC[i] : 0;
+    b[1 + N + i] = got ? voltDv[i] : 0;
+    b[1 + 2 * N + i] = got ? errs[i] : 0;
+  }
+  sendFrame(CH_APP, b, sizeof b);
+}
+
 static void controlTask(void*, void*, void*) {
   SERVO.begin(SERVO_BAUD);
   enableFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(DT_PHANDLE_BY_IDX(DT_PATH(zephyr_user), serials, 0))));
@@ -350,8 +373,8 @@ static void controlTask(void*, void*, void*) {
     setTorque(false);
     k_msleep(5);
   }
-  bool on = false, wasOn = true;
-  uint32_t seq = 0, deadline = micros(), lastNote = 0;
+  bool on = false, wasOn = true, hot = false;
+  uint32_t seq = 0, deadline = micros(), lastNote = 0, ticks = 0;
   uint16_t lastSeen = 0xFFFF;
   int centering = -1;
   uint8_t centerStep = 0;
@@ -368,7 +391,7 @@ static void controlTask(void*, void*, void*) {
     t = target;
     k_mutex_unlock(&targetMu);
     bool fresh = t.have && (uint32_t)(now - t.atUs) < TARGET_TIMEOUT_US;
-    bool want = t.on && fresh && imuOk;
+    bool want = t.on && fresh && imuOk && !hot;
     if (want && !on) setMouthGains();
     on = want;
     if (on) writeGoals(t.q);
@@ -397,6 +420,17 @@ static void controlTask(void*, void*, void*) {
     }
 
     readServos();
+    uint8_t hottest = 0;
+    for (int i = 0; i < N; i++)
+      if ((seen & (1u << i)) && tempC[i] > hottest) hottest = tempC[i];
+    if (!hot && hottest >= HOT_C) {
+      hot = true;
+      note("舵机 %d°C，太热：放松，凉到 %d°C 以下再用力", hottest, COOL_C);
+    } else if (hot && seen && hottest < COOL_C) {
+      hot = false;
+      note("舵机凉下来了（%d°C）", hottest);
+    }
+    if (++ticks % HEALTH_TICKS == 0) sendHealth();
     if (centerCheck) {
       bool ok = (seen & (1u << centering)) && fabsf(q[centering]) < CENTER_SLACK * RAD_PER_STEP;
       centerDone(centering, ok);
@@ -420,7 +454,7 @@ static void controlTask(void*, void*, void*) {
       for (int i = 0; i < N; i++) putF(p, dq[i]);
       for (int i = 0; i < 3; i++) putF(p, im.acc[i]);
       for (int i = 0; i < 3; i++) putF(p, im.gyro[i]);
-      *p++ = on ? 1 : 0;
+      *p++ = (on ? 1 : 0) | (hot ? 2 : 0);
       sendFrame(CH_APP, b, p - b);
     }
 

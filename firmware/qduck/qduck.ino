@@ -7,7 +7,7 @@
 // 线：
 //   MPU（Linux，/dev/ttyHS1）↔ Serial2（lpuart1），2 Mbps，二进制帧（crates/qbridge/src/frame.rs）：
 //     A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端
-//     通道 1（app）：鸭子 app 的传感器帧、目标帧、中位校准（apps/duck/src/wire.rs）
+//     通道 1（app）：鸭子 app 的传感器帧、目标帧、中位校准、舵机的体况（apps/duck/src/wire.rs）
 //     通道 0（系统）：一帧一行桥协议的字（crates/qbridge/src/lib.rs）：键、全部停下、灯、日志
 //   舵机：Serial1（usart1，D0/D1），1 Mbps，飞特 SCS 协议，15 个舵机（号 10–14 左腿，20–24 右腿，30–33 脖子和头，34 嘴）
 //   IMU：QMI8658，Wire（D20/D21），400 kHz，地址 0x6A 或 0x6B

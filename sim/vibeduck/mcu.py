@@ -10,6 +10,8 @@
   uv run sim/vibeduck/mcu.py                    等运行时连上来，一直跑
   uv run sim/vibeduck/mcu.py --secs 30 --trace /tmp/t.jsonl --video /tmp/duck.mp4
   uv run sim/vibeduck/mcu.py --unix image/out/unoq/mcu.sock   连 QEMU 的第二个串口（image/duck-test.sh）
+  uv run sim/vibeduck/mcu.py --volts 7.2 --drain 1.5           电池从 7.2 伏起、一分钟掉 1.5 伏
+  uv run sim/vibeduck/mcu.py --hot 12                          12 号舵机用着力时一秒热 2°C
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -18,6 +20,8 @@
   app → MCU，目标：类型 2 | 模式 u8（0 放松，1 用力）| 目标角度 15×f32
   app → MCU，中位校准：类型 3 | 关节 u8；MCU → app，结果：类型 4 | 关节 u8 | 结果 u8（1 好了）
   仿真的舵机没有零点可改：放松着就回「好了」，用着力回「没做成」。
+  MCU → app，体况，每秒一帧：类型 5 | 温度 15×u8（°C）| 电压 15×u8（0.1 伏）| 错误 15×u8
+  舵机到 65°C 就放松（标记的第 2 位），凉到 55°C 以下再听目标（真 MCU 也这样）。
 关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
 角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
 收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
@@ -39,6 +43,9 @@ import body as B
 SENSOR = struct.Struct("<BII15f15f3f3fB")
 TARGET = struct.Struct("<BB15f")
 SENSOR_EVERY = 2  # 物理两步（8 毫秒）报一次
+HEALTH_EVERY = 250  # 一秒报一次体况
+SERVO_IDS = [10, 11, 12, 13, 14, 30, 31, 32, 33, 20, 21, 22, 23, 24, 34]  # 关节的顺序，apps/duck/src/wire.rs
+HOT_C, COOL_C, ROOM_C = 65, 55, 40
 STALE_S = 0.5
 SYSTEM, APP = 0, 1
 
@@ -100,6 +107,11 @@ class Mcu:
         self.last_target = None  # 最后一次收到目标的时间（墙上的钟）
         self.targets = 0
         self.mode = 1
+        self.volts = a.volts
+        self.drain = a.drain / 60.0
+        self.temps = [float(ROOM_C)] * 15
+        self.heating = SERVO_IDS.index(a.hot) if a.hot else None
+        self.hot = False
 
     @staticmethod
     def stand_pose(kind):
@@ -110,7 +122,7 @@ class Mcu:
     def sensor(self):
         b = self.body
         q, dq = b.joints()
-        flags = 0 if b.relaxed else 1
+        flags = (0 if b.relaxed else 1) | (2 if self.hot else 0)
         self.seq += 1
         return SENSOR.pack(1, self.seq, int(b.d.time * 1e6) & 0xFFFFFFFF,
                            *q, 0.0, *dq, 0.0, *b.accel(), *b.gyro_rad(), flags)
@@ -125,11 +137,31 @@ class Mcu:
             return
         v = TARGET.unpack(payload)
         self.mode = v[1]
-        self.body.relaxed = self.mode == 0
+        self.body.relaxed = self.mode == 0 or self.hot
         if self.mode:
             self.body.write(v[2:16])  # 第 15 个是嘴，仿真里没有
         self.last_target = now
         self.targets += 1
+
+    def warm(self, dt):
+        """电池慢慢掉；--hot 的那个舵机用着力时一秒热 2°C，放松时一秒凉 1°C。"""
+        self.volts -= self.drain * dt
+        if self.heating is not None:
+            t = self.temps[self.heating]
+            self.temps[self.heating] = t + 2 * dt if not self.body.relaxed else max(ROOM_C, t - dt)
+        top = max(self.temps)
+        if not self.hot and top >= HOT_C:
+            self.hot = True
+            self.body.relaxed = True
+            print(f"  舵机 {top:.0f}°C，太热：放松", flush=True)
+        elif self.hot and top < COOL_C:
+            self.hot = False
+            print(f"  舵机凉下来了（{top:.0f}°C）", flush=True)
+
+    def health(self):
+        temps = bytes(int(t) for t in self.temps)
+        volts = bytes([max(0, min(255, round(self.volts * 10)))] * 15)
+        return b"\x05" + temps + volts + bytes(15)
 
     def check_stale(self, now):
         if self.last_target is not None and now - self.last_target > STALE_S and not self.body.relaxed:
@@ -149,6 +181,9 @@ def main():
     p.add_argument("--secs", type=float, help="跑这么多秒就停（不给就一直跑）")
     p.add_argument("--trace", help="每 0.1 秒记一行 JSON：时间、位置、高度、朝向、歪多少、舵机")
     p.add_argument("--video", help="录成 mp4（要 ffmpeg），25 帧每秒")
+    p.add_argument("--volts", type=float, default=8.0, help="电池开始时几伏（满电 8.4）")
+    p.add_argument("--drain", type=float, default=0.0, help="电池一分钟掉几伏")
+    p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
     a = p.parse_args()
 
     mcu = Mcu(a)
@@ -235,8 +270,14 @@ def main():
             while time.monotonic() < due:
                 time.sleep(max(0.0, due - time.monotonic()))
             mcu.check_stale(time.monotonic())
+            mcu.warm(B.TIMESTEP)
             mcu.body.step()
             step += 1
+            if step % HEALTH_EVERY == 0 and conn is not None:
+                try:
+                    conn.sendall(encode(APP, mcu.health()))
+                except OSError:
+                    pass
             if step % SENSOR_EVERY == 0 and conn is not None:
                 try:
                     conn.sendall(encode(APP, mcu.sensor()))
@@ -250,7 +291,8 @@ def main():
                 x, y, z, yaw = mcu.body.where()
                 row = dict(t=round(t, 2), x=round(x, 4), y=round(y, 4), z=round(z, 4),
                            yaw=round(yaw, 4), tilt=round(mcu.tilt(), 1),
-                           relaxed=mcu.body.relaxed, targets=mcu.targets)
+                           relaxed=mcu.body.relaxed, targets=mcu.targets,
+                           volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1))
                 if mcu.body.ball is not None:
                     row["ball_x"] = round(float(mcu.body.ball_xy()[0]), 4)
                 trace.write(json.dumps(row) + "\n")

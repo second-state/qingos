@@ -9,7 +9,8 @@
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
 | 鸭子 app：七个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
-| MCU 固件：舵机、IMU、超时放松、键、日志 | `firmware/qduck` | 编过（96.6 KB）；没上板 |
+| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（97 KB）；没上板 |
+| 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
 | 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
 | 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
 | 配网热点：手机连上来填家里的 Wi‑Fi | `crates/qnet/src/ap.rs` | `image/setup-ap-test.sh`（QEMU，模拟网卡）；没上板 |
@@ -66,12 +67,17 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
   零点偏了的：先说「放松」，把那个关节扳到机械中位，说「校准 12 号舵机」，按确认键（见下面「零点」）。
 - 躺平、竖起来，看 app 算的重力方向（`状态` 能力）。IMU 的轴在 `readImu` 里换。
 - 嘴的增益是临时的（KP 10、KD 20），夹太紧就调小。
+- 体况：`状态` 能力里有 `battery_v`（电池几伏）和 `hottest`（最热的舵机几度）。对一下万用表量的电池电压。
+  电压、温度不对：寄存器地址（`duck.cpp` 的 `ADDR_PRESENT`、`PRESENT_LEN`）照的是飞特 STS 系列的表，和实物对。
+- 第 1 步在出厂系统上看一眼：XGO 的「All-servo protection」是 Enable（舵机自己过热、过流卸力）。
 
 ### 5. 装上腿，量
 
 - 定频一次算多久：每五分钟一行 `[wasm] duck：一次平均 … 毫秒，最长 … 毫秒`。一个周期 20 毫秒，最长要明显小于它。
 - 走一段，和仿真比：仿真里要 0.15 米/秒，走出 0.10 米/秒。
 - 按住一个实体键三秒：全部停下。拔掉 MPU 和 MCU 之间的线（或者 `/quit`）：0.5 秒内舵机放松。
+- 阈值（`apps/duck/src/control.rs` 开头、`duck.cpp` 的 `HOT_C`）：走十分钟看舵机最热几度；电池从满走到没电，
+  看电压怎么掉、走路时往下掉多少。照着调「电量低」7.0 伏、「电快没了」6.6 伏、「太热」60°C。
 
 ## 零点
 

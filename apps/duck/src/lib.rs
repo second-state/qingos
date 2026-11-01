@@ -9,7 +9,7 @@ mod control;
 mod mlp;
 mod wire;
 
-use control::{Control, NAMES};
+use control::{Cmd, Control, NAMES};
 use mlp::Mlp;
 use qapp::prelude::*;
 use std::sync::Mutex;
@@ -77,6 +77,34 @@ fn num(a: &Value, k: &str, default: f32) -> f32 {
     }
 }
 
+/// 坐着来的动作：账本上写先站起来。
+fn first(stood: bool, what: String) -> String {
+    if stood {
+        format!("先站起来，再{what}")
+    } else {
+        what
+    }
+}
+
+/// 现在做；`after` 是 true 就排到前面的动作后面。返回账本上的话。
+fn go(c: &mut Control, a: &Value, cmd: Cmd, what: String) -> Result<String, String> {
+    if a["after"] == true {
+        return Ok(match c.later(cmd)? {
+            Some(stood) => first(stood, what),
+            None => format!("排着：{what}"),
+        });
+    }
+    c.now(cmd).map(|stood| first(stood, what))
+}
+
+/// 动作能力的参数：都带 `after`。
+fn moves(props: Value) -> Value {
+    let mut p = props;
+    p["after"] = json!({ "type": "boolean", "description": "不填：马上做，打断正在做的动作。true：排在正在做的动作后面，等它做完再做。\
+        一句话里有几个动作：第一个不填，后面的都填 true" });
+    obj(p)
+}
+
 type Run = fn(&mut Control, &Value) -> Result<String, String>;
 
 /// 一个动作能力：声明加一个改命令的函数。
@@ -93,7 +121,13 @@ impl Capability for Act {
         let mut g = CTRL.lock().unwrap();
         let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
         let said = (self.run)(c, &args).map_err(|e| anyhow!(e))?;
-        Ok(Outcome::silent(c.status(), said, Effect::Permanent))
+        // 动作是开始了，不是做完了：告诉模型还要多久，接着做的要排队。
+        let mut result = c.status();
+        result["busy_s"] = json!((c.busy_secs() * 10.0).round() / 10.0);
+        if c.busy_secs() > 0.0 {
+            result["note"] = json!("动作刚开始，还没做完。接着做别的动作要填 after: true，不然会打断它");
+        }
+        Ok(Outcome::silent(result, said, Effect::Permanent))
     }
 }
 
@@ -106,8 +140,9 @@ const ACTS: &[Act] = &[
         spec: || {
             ToolSpec::new(
                 "duck.walk",
-                "走一段：前进（米/秒，-0.18–0.2）、横移（米/秒，±0.3，正是往左）、转向（弧度/秒，±1，正是往左），走几秒（默认 3，最多 30）",
-                obj(json!({ "vx": { "type": "number" }, "vy": { "type": "number" }, "turn": { "type": "number" }, "secs": { "type": "number" } })),
+                "走一段：前进（米/秒，-0.18–0.2）、横移（米/秒，±0.3，正是往左）、转向（弧度/秒，±1，正是往左），走几秒（默认 3，最多 30）。\
+                 转多少就是转向乘秒数：原地转一圈是 turn 1、secs 6.3。坐着的先站起来再走",
+                moves(json!({ "vx": { "type": "number" }, "vy": { "type": "number" }, "turn": { "type": "number" }, "secs": { "type": "number" } })),
             )
             .risk(Risk::Local)
             .intent_with("往前 走", json!({ "vx": 0.15 }))
@@ -115,33 +150,38 @@ const ACTS: &[Act] = &[
             .intent_with("后退", json!({ "vx": -0.15 }))
             .intent_with("左转", json!({ "turn": 0.8, "secs": 2 }))
             .intent_with("右转", json!({ "turn": -0.8, "secs": 2 }))
+            .intent_with("转 一圈", json!({ "turn": 1.0, "secs": 6.3 }))
             .intent_with("往左 挪", json!({ "vy": 0.2, "secs": 2 }))
             .intent_with("往右 挪", json!({ "vy": -0.2, "secs": 2 }))
         },
         run: |c, a| {
             let secs = num(a, "secs", 3.0);
-            c.walk(num(a, "vx", 0.0), num(a, "vy", 0.0), num(a, "turn", 0.0), secs)?;
-            Ok(format!("走 {secs} 秒"))
+            go(c, a, Cmd::Walk(num(a, "vx", 0.0), num(a, "vy", 0.0), num(a, "turn", 0.0), secs), format!("走 {secs} 秒"))
         },
     },
     Act {
-        spec: || ToolSpec::new("duck.stop", "停下：不走了，头回正，踢和叼都停", obj(json!({}))).risk(Risk::Local).intent("停下").intent("停").intent("别动"),
+        spec: || ToolSpec::new("duck.stop", "停下：不走了，头回正，踢和叼都停，排着的动作都不做了", obj(json!({}))).risk(Risk::Local).intent("停下").intent("停").intent("别动"),
         run: |c, _| {
             c.stop();
             Ok("停下".into())
         },
     },
     Act {
-        spec: || ToolSpec::new("duck.sit", "坐下", obj(json!({}))).risk(Risk::Local).intent("坐下"),
-        run: |c, _| c.sit().map(|_| "坐下".into()),
+        spec: || ToolSpec::new("duck.sit", "坐下", moves(json!({}))).risk(Risk::Local).intent("坐下"),
+        run: |c, a| go(c, a, Cmd::Sit, "坐下".into()),
     },
     Act {
-        spec: || ToolSpec::new("duck.stand", "站起来（坐着的时候）", obj(json!({}))).risk(Risk::Local).intent("站起来"),
-        run: |c, _| c.stand().map(|did| if did { "站起来".into() } else { "本来就站着".into() }),
+        spec: || ToolSpec::new("duck.stand", "站起来（坐着的时候）。别的动作坐着也能直接做：先站起来再做", moves(json!({}))).risk(Risk::Local).intent("站起来"),
+        run: |c, a| {
+            if a["after"] != true && !c.sitting() {
+                return c.now(Cmd::Stand).map(|_| "本来就站着".into());
+            }
+            go(c, a, Cmd::Stand, "站起来".into())
+        },
     },
     Act {
         spec: || {
-            ToolSpec::new("duck.kick", "踢球：球要在脚前面。side 是 left 或 right（默认 right）", obj(json!({ "side": { "type": "string", "enum": ["left", "right"] } })))
+            ToolSpec::new("duck.kick", "踢球：球要在脚前面。side 是 left 或 right（默认 right）", moves(json!({ "side": { "type": "string", "enum": ["left", "right"] } })))
                 .risk(Risk::Local)
                 .intent_with("踢球", json!({ "side": "right" }))
                 .intent_with("左脚 踢球", json!({ "side": "left" }))
@@ -149,21 +189,20 @@ const ACTS: &[Act] = &[
         },
         run: |c, a| {
             let left = a["side"] == "left";
-            c.kick(left)?;
-            Ok(format!("{}脚踢球", if left { "左" } else { "右" }))
+            go(c, a, Cmd::Kick(left), format!("{}脚踢球", if left { "左" } else { "右" }))
         },
     },
     Act {
-        spec: || ToolSpec::new("duck.roll", "翻一个跟头（往前翻，要 2 秒，前面要空着）", obj(json!({}))).risk(Risk::Local).intent("翻 跟头"),
-        run: |c, _| c.roll().map(|_| "翻跟头".into()),
+        spec: || ToolSpec::new("duck.roll", "翻一个跟头（往前翻，要 2 秒，前面要空着）", moves(json!({}))).risk(Risk::Local).intent("翻 跟头"),
+        run: |c, a| go(c, a, Cmd::Roll, "翻跟头".into()),
     },
     Act {
-        spec: || ToolSpec::new("duck.pick", "低头用嘴叼起脚前面的东西（4 秒）", obj(json!({}))).risk(Risk::Local).intent("叼 东西").intent("捡 起来"),
-        run: |c, _| c.pick().map(|_| "叼东西".into()),
+        spec: || ToolSpec::new("duck.pick", "低头用嘴叼起脚前面的东西（4 秒）", moves(json!({}))).risk(Risk::Local).intent("叼 东西").intent("捡 起来"),
+        run: |c, a| go(c, a, Cmd::Pick, "叼东西".into()),
     },
     Act {
         spec: || {
-            ToolSpec::new("duck.look", "转头：左右（±1，正是往左）、上下（±1，正是抬头）。0、0 是看前面", obj(json!({ "yaw": { "type": "number" }, "pitch": { "type": "number" } })))
+            ToolSpec::new("duck.look", "转头：左右（±1，正是往左）、上下（±1，正是抬头）。0、0 是看前面", moves(json!({ "yaw": { "type": "number" }, "pitch": { "type": "number" } })))
                 .risk(Risk::Local)
                 .intent_with("看 左边", json!({ "yaw": 1.0 }))
                 .intent_with("看 右边", json!({ "yaw": -1.0 }))
@@ -172,8 +211,7 @@ const ACTS: &[Act] = &[
                 .intent_with("看 前面", json!({}))
         },
         run: |c, a| {
-            c.look(num(a, "yaw", 0.0), num(a, "pitch", 0.0))?;
-            Ok("转头".into())
+            go(c, a, Cmd::Look(num(a, "yaw", 0.0), num(a, "pitch", 0.0)), "转头".into())
         },
     },
     Act {
@@ -216,8 +254,8 @@ impl Capability for Status {
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         let g = CTRL.lock().unwrap();
-        let s = g.as_ref().map(|c| c.status()).unwrap_or(json!({ "policies": false }));
-        Ok(Outcome::silent(s.clone(), s.to_string(), Effect::None))
+        let Some(c) = g.as_ref() else { return Ok(Outcome::silent(json!({ "policies": false }), "没有策略文件", Effect::None)) };
+        Ok(Outcome::silent(c.status(), c.said(), Effect::None))
     }
 }
 

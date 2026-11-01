@@ -23,6 +23,11 @@ const MOUTH_OPEN: f32 = std::f32::consts::FRAC_PI_6; // 30°
 const ROLL_S: f32 = 1.9;
 const STAND_S: f32 = 1.0;
 const KICK_S: f32 = 0.4;
+/// 坐下、转头要多久（排着的下一个动作等它）。
+const SIT_S: f32 = 1.0;
+const LOOK_S: f32 = 1.0;
+/// 最多排几个动作。
+const QUEUE_MAX: usize = 8;
 
 /// 身体那头多少个周期没消息算断了（0.15 秒）。
 const STALE_TICKS: u32 = 7;
@@ -88,6 +93,29 @@ pub enum Task {
     Roll(f32),
     /// 叼东西，做到第几圈（0–1）。
     Pick(f32),
+}
+
+/// 坐着时来的动作：先站起来，站好了再做。
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Then {
+    /// 往哪走、走几秒。
+    Walk([f32; 3], f32),
+    Do(Task),
+}
+
+/// 一个动作命令。排在后面的等前面的做完（[`Control::later`]）。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Cmd {
+    /// 前进、横移、转向、几秒。
+    Walk(f32, f32, f32, f32),
+    Sit,
+    Stand,
+    /// 左脚？
+    Kick(bool),
+    Roll,
+    Pick,
+    /// 左右、上下。
+    Look(f32, f32),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -236,6 +264,12 @@ pub struct Control {
     hot: bool,
     /// 歇下来：坐着，再过几个周期放松。
     rest: Option<u32>,
+    /// 站起来以后要做的。
+    then: Option<Then>,
+    /// 排着的下一个动作还要等几秒：坐稳、头转过去。
+    wait: f32,
+    /// 排着的动作。
+    queue: std::collections::VecDeque<Cmd>,
 }
 
 impl Control {
@@ -269,6 +303,9 @@ impl Control {
             empty: false,
             hot: false,
             rest: None,
+            then: None,
+            wait: 0.0,
+            queue: Default::default(),
         }
     }
 
@@ -355,6 +392,8 @@ impl Control {
         if let Some(n) = self.rest {
             if !matches!(self.task, Task::Roll(_)) {
                 self.task = Task::Sit;
+                self.then = None;
+                self.queue.clear();
                 self.rest = n.checked_sub(1);
                 if self.rest.is_none() {
                     self.relax_now();
@@ -376,7 +415,13 @@ impl Control {
             }
         }
         match self.task {
-            Task::Stand(t) => self.task = if t - DT <= 1e-6 { Task::Idle } else { Task::Stand(t - DT) },
+            Task::Stand(t) if t - DT <= 1e-6 => {
+                self.task = Task::Idle;
+                if let Some(then) = self.then.take() {
+                    self.apply(then);
+                }
+            }
+            Task::Stand(t) => self.task = Task::Stand(t - DT),
             Task::Kick { left, left_s } => self.task = if left_s - DT <= 1e-6 { Task::Idle } else { Task::Kick { left, left_s: left_s - DT } },
             Task::Roll(t) if t - DT <= 1e-6 => {
                 // 翻完了：歪着的那段不算摔。
@@ -392,10 +437,21 @@ impl Control {
             self.reset = true;
             if self.rec.phase() != Phase::Walk {
                 self.task = Task::Idle;
+                self.then = None;
+                self.queue.clear();
             }
             if self.rec.phase() == Phase::Hold {
                 self.falls += 1;
                 self.note = Some(format!("摔了（第 {} 次），爬起来", self.falls));
+            }
+        }
+        self.wait = (self.wait - DT).max(0.0);
+        if self.rec.phase() == Phase::Walk && !self.moving() {
+            if let Some(cmd) = self.queue.pop_front() {
+                if let Err(e) = self.run(cmd) {
+                    self.queue.clear();
+                    self.tell = Some((format!("排着的动作没做：{e}"), false));
+                }
             }
         }
         let phase = self.rec.phase();
@@ -466,6 +522,8 @@ impl Control {
         self.rec = Recovery::default();
         self.reset = true;
         self.rest = None;
+        self.then = None;
+        self.queue.clear();
     }
 
     /// 动作命令之前：身体要连着；放松着就先用力。
@@ -497,42 +555,132 @@ impl Control {
         Ok(())
     }
 
-    fn free(&self) -> Result<(), String> {
+    /// 正在做的动作还要几秒做完（排着的不算）。
+    pub fn busy_secs(&self) -> f32 {
+        let task = match self.task {
+            Task::Stand(t) | Task::Roll(t) => t,
+            Task::Kick { left_s, .. } => left_s,
+            Task::Pick(phi) => (1.0 - phi) * PICK_S,
+            _ => 0.0,
+        };
+        let then = match self.then {
+            Some(Then::Walk(_, secs)) => secs,
+            Some(Then::Do(Task::Roll(_))) => ROLL_S,
+            Some(Then::Do(Task::Kick { .. })) => KICK_S,
+            Some(Then::Do(Task::Pick(_))) => PICK_S,
+            _ => 0.0,
+        };
+        task + then + self.walk_left.max(0.0) + self.wait
+    }
+
+    pub fn sitting(&self) -> bool {
+        matches!(self.task, Task::Sit | Task::Stand(_))
+    }
+
+    /// 还在动：走着、站起来、刚坐下、刚转头、踢、翻、叼。排着的动作等它。
+    fn moving(&self) -> bool {
+        self.walk_left > 0.0 || self.wait > 0.0 || self.then.is_some() || !matches!(self.task, Task::Idle | Task::Sit)
+    }
+
+    /// 现在就做：排着的都不要了。返回先站起来没有。
+    pub fn now(&mut self, cmd: Cmd) -> Result<bool, String> {
+        self.queue.clear();
+        self.run(cmd)
+    }
+
+    /// 等前面的动作做完再做。前面没在动就现在做：返回 Some(先站起来没有)；排上了返回 None。
+    pub fn later(&mut self, cmd: Cmd) -> Result<Option<bool>, String> {
+        if !self.moving() && self.queue.is_empty() {
+            return self.run(cmd).map(Some);
+        }
+        if self.queue.len() >= QUEUE_MAX {
+            return Err(format!("最多排 {QUEUE_MAX} 个动作"));
+        }
+        self.queue.push_back(cmd);
+        Ok(None)
+    }
+
+    fn run(&mut self, cmd: Cmd) -> Result<bool, String> {
+        match cmd {
+            Cmd::Walk(vx, vy, turn, secs) => self.walk(vx, vy, turn, secs),
+            Cmd::Sit => self.sit().map(|_| false),
+            Cmd::Stand => self.stand().map(|_| false),
+            Cmd::Kick(left) => self.kick(left),
+            Cmd::Roll => self.roll(),
+            Cmd::Pick => self.pick(),
+            Cmd::Look(yaw, pitch) => {
+                self.look(yaw, pitch)?;
+                self.wait = self.wait.max(LOOK_S);
+                Ok(false)
+            }
+        }
+    }
+
+    /// 在做一件不能打断的事：踢、翻、叼。
+    fn busy(&self) -> Result<(), String> {
         match self.task {
-            Task::Idle => Ok(()),
-            Task::Sit | Task::Stand(_) => Err("坐着呢，先站起来".into()),
             Task::Kick { .. } => Err("正在踢，等一下".into()),
             Task::Roll(_) => Err("正在翻，等一下".into()),
             Task::Pick(_) => Err("正在叼，等一下".into()),
+            _ => Ok(()),
+        }
+    }
+
+    /// 开始一个动作。坐着的先站起来，站好了再做：返回 true。
+    fn begin(&mut self, then: Then) -> Result<bool, String> {
+        self.busy()?;
+        match self.task {
+            Task::Sit => self.task = Task::Stand(STAND_S),
+            Task::Stand(_) => {}
+            _ => {
+                self.apply(then);
+                return Ok(false);
+            }
+        }
+        self.twist = [0.0; 3];
+        self.walk_left = 0.0;
+        self.then = Some(then);
+        Ok(true)
+    }
+
+    fn apply(&mut self, then: Then) {
+        match then {
+            Then::Walk(twist, secs) => {
+                self.twist = twist;
+                self.walk_left = secs;
+            }
+            Then::Do(task) => {
+                self.twist = [0.0; 3];
+                self.walk_left = 0.0;
+                self.task = task;
+            }
         }
     }
 
     /// 走 `secs` 秒。前进 -0.18–0.2 米/秒，横移 ±0.3 米/秒（正是往左），转向 ±1 弧度/秒（正是往左）。
-    pub fn walk(&mut self, vx: f32, vy: f32, turn: f32, secs: f32) -> Result<(), String> {
+    /// 坐着的先站起来：返回 true。
+    pub fn walk(&mut self, vx: f32, vy: f32, turn: f32, secs: f32) -> Result<bool, String> {
         self.ready()?;
-        self.free()?;
-        self.twist = [vx.clamp(-0.18, 0.2), vy.clamp(-0.3, 0.3), turn.clamp(-1.0, 1.0)];
-        self.walk_left = secs.clamp(0.0, 30.0);
-        Ok(())
+        self.begin(Then::Walk([vx.clamp(-0.18, 0.2), vy.clamp(-0.3, 0.3), turn.clamp(-1.0, 1.0)], secs.clamp(0.0, 30.0)))
     }
 
     /// 头的姿势：左右 ±1（正是往左）、上下 ±1（正是抬头）。走着、坐着都能转。
     pub fn look(&mut self, yaw: f32, pitch: f32) -> Result<(), String> {
         self.ready()?;
-        if matches!(self.task, Task::Kick { .. } | Task::Pick(_) | Task::Roll(_)) {
-            return self.free();
-        }
+        self.busy()?;
         self.head = [0.0, -pitch.clamp(-1.0, 1.0), yaw.clamp(-1.0, 1.0), 0.0];
         Ok(())
     }
 
     pub fn sit(&mut self) -> Result<(), String> {
         self.ready()?;
-        if !matches!(self.task, Task::Stand(_)) {
-            self.free()?;
-        }
+        self.busy()?;
         self.twist = [0.0; 3];
         self.walk_left = 0.0;
+        self.then = None;
+        if self.task != Task::Sit {
+            self.wait = SIT_S;
+        }
         self.task = Task::Sit;
         Ok(())
     }
@@ -540,11 +688,12 @@ impl Control {
     /// 坐着就站起来；站着什么都不做，回 false。
     pub fn stand(&mut self) -> Result<bool, String> {
         self.ready()?;
-        if self.task == Task::Sit {
-            self.task = Task::Stand(STAND_S);
-            return Ok(true);
+        match self.task {
+            Task::Sit => self.task = Task::Stand(STAND_S),
+            Task::Stand(_) => {}
+            _ => return Ok(false),
         }
-        Ok(false)
+        Ok(true)
     }
 
     /// 翻跟头、踢球用的力最大：电量低不做。
@@ -555,39 +704,29 @@ impl Control {
         Ok(())
     }
 
-    pub fn kick(&mut self, left: bool) -> Result<(), String> {
+    pub fn kick(&mut self, left: bool) -> Result<bool, String> {
         self.strong()?;
         self.ready()?;
-        self.free()?;
-        self.twist = [0.0; 3];
-        self.walk_left = 0.0;
-        self.task = Task::Kick { left, left_s: KICK_S };
-        Ok(())
+        self.begin(Then::Do(Task::Kick { left, left_s: KICK_S }))
     }
 
-    pub fn roll(&mut self) -> Result<(), String> {
+    pub fn roll(&mut self) -> Result<bool, String> {
         self.strong()?;
         self.ready()?;
-        self.free()?;
-        self.twist = [0.0; 3];
-        self.walk_left = 0.0;
-        self.task = Task::Roll(ROLL_S);
-        Ok(())
+        self.begin(Then::Do(Task::Roll(ROLL_S)))
     }
 
-    pub fn pick(&mut self) -> Result<(), String> {
+    pub fn pick(&mut self) -> Result<bool, String> {
         self.ready()?;
-        self.free()?;
-        self.twist = [0.0; 3];
-        self.walk_left = 0.0;
-        self.task = Task::Pick(0.0);
-        Ok(())
+        self.begin(Then::Do(Task::Pick(0.0)))
     }
 
     /// 停下：不走、头回正、踢和叼都停。坐着的还坐着。翻到一半不停：停在半空更容易摔。
     pub fn stop(&mut self) {
         self.twist = [0.0; 3];
         self.walk_left = 0.0;
+        self.then = None;
+        self.queue.clear();
         self.head = [0.0; 4];
         if matches!(self.task, Task::Kick { .. } | Task::Pick(_)) {
             self.task = Task::Idle;
@@ -631,6 +770,32 @@ impl Control {
         self.note = Some(if ok { format!("{id} 号舵机中位校准好了") } else { format!("{id} 号舵机没校准成：舵机在用力，或者它没回话") });
     }
 
+    /// 状态的一句话：账本里记这个。
+    pub fn said(&self) -> String {
+        if !self.connected() {
+            return "身体没连上".into();
+        }
+        let doing = match (self.rec.phase(), self.task) {
+            (Phase::Hold | Phase::Getup, _) => "正在爬起来",
+            (_, Task::Sit) => "坐着",
+            (_, Task::Stand(_)) => "正在站起来",
+            (_, Task::Kick { .. }) => "正在踢",
+            (_, Task::Roll(_)) => "正在翻",
+            (_, Task::Pick(_)) => "正在叼",
+            _ if !self.on => "放松着",
+            _ if self.walk_left > 0.0 => "在走",
+            _ => "站着",
+        };
+        let mut s = doing.to_string();
+        if let Some(b) = self.battery {
+            s += &format!("，电池 {b:.1} 伏");
+        }
+        if let Some(h) = &self.health {
+            s += &format!("，最热 {}°C", h.temp_c.iter().max().copied().unwrap_or(0));
+        }
+        s
+    }
+
     pub fn status(&self) -> serde_json::Value {
         serde_json::json!({
             "connected": self.connected(),
@@ -648,6 +813,7 @@ impl Control {
                 serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
             }),
             "resting": self.hot || self.empty || self.rest.is_some(),
+            "queued": self.queue.len(),
         })
     }
 }
@@ -751,6 +917,71 @@ mod tests {
         assert!(c.center(MOUTH).is_ok());
     }
 
+    #[test]
+    fn moves_from_sitting_stand_up_first() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        c.sit().unwrap();
+        c.sit().unwrap();
+        assert!(c.walk(0.1, 0.0, 0.0, 2.0).unwrap(), "坐着：先站起来");
+        assert!(matches!(c.task, Task::Stand(_)) && c.walk_left == 0.0, "站的时候不走");
+        assert!(c.kick(true).unwrap(), "站到一半来的换成新的");
+        let ticks = (STAND_S / DT).round() as u32;
+        for i in 0..ticks {
+            c.feed(standing(2 + i));
+            c.tick();
+        }
+        assert!(matches!(c.task, Task::Kick { left: true, .. }), "站好了踢：{:?}", c.task);
+        assert!(c.walk(0.1, 0.0, 0.0, 1.0).is_err(), "踢的时候不走");
+        c.stop();
+        c.sit().unwrap();
+        c.walk(0.1, 0.0, 0.0, 2.0).unwrap();
+        c.sit().unwrap();
+        for i in 0..ticks + 5 {
+            c.feed(standing(100 + i));
+            c.tick();
+        }
+        assert_eq!((c.task, c.walk_left), (Task::Sit, 0.0), "又说坐下：不站了");
+        assert!(c.said().starts_with("坐着"));
+    }
+
+    #[test]
+    fn later_waits_for_the_move_before() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        assert_eq!(c.later(Cmd::Walk(0.0, 0.0, 1.0, 0.5)), Ok(Some(false)), "前面没事：现在做");
+        assert_eq!(c.later(Cmd::Sit), Ok(None));
+        assert_eq!(c.later(Cmd::Kick(true)), Ok(None));
+        let mut seen = vec![];
+        for i in 0..200 {
+            c.feed(standing(2 + i));
+            c.tick();
+            let now = match c.task {
+                Task::Idle if c.walk_left > 0.0 => "走",
+                Task::Sit => "坐",
+                Task::Stand(_) => "站",
+                Task::Kick { .. } => "踢",
+                _ => continue,
+            };
+            if seen.last() != Some(&now) {
+                seen.push(now);
+            }
+        }
+        assert_eq!(seen, ["走", "坐", "站", "踢"], "一个做完再做下一个；坐着踢先站起来");
+        c.later(Cmd::Walk(0.1, 0.0, 0.0, 5.0)).unwrap();
+        c.later(Cmd::Roll).unwrap();
+        c.now(Cmd::Sit).unwrap();
+        for i in 0..400 {
+            c.feed(standing(300 + i));
+            c.tick();
+        }
+        assert_eq!(c.task, Task::Sit, "现在做的把排着的都去掉");
+    }
+
     fn health(temp: u8, volt_dv: u8) -> Health {
         Health { temp_c: [temp; JOINTS], volt_dv: [volt_dv; JOINTS], err: [0; JOINTS] }
     }
@@ -826,15 +1057,14 @@ mod tests {
     }
 
     #[test]
-    fn tasks_block_each_other_and_stop_cancels() {
+    fn stop_cancels_and_walk_is_clamped() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
         let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.sit().unwrap();
-        assert!(c.walk(0.1, 0.0, 0.0, 1.0).is_err());
         assert!(c.stand().unwrap());
-        assert!(c.kick(true).is_err(), "站起来要一秒");
+        assert!(c.stand().unwrap(), "站到一半还算在站");
         for i in 0..51 {
             c.feed(standing(2 + i));
             c.tick();

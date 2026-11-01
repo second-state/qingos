@@ -1,6 +1,7 @@
 # 机型 VibeDuck（小黄鸭）
 
-照 XGO-Duck 的硬件：Arduino UNO Q、Luwu 扩展板、15 个飞特舵机、QMI8658 姿态传感器、USB 声卡。没屏。
+照 XGO-Duck 的硬件：Arduino UNO Q、Luwu 扩展板、15 个飞特舵机、QMI8658 姿态传感器。没屏。
+XGO-Duck 没有麦克风和喇叭。擎多插一个 USB 声卡，用来听和说。
 方案在 docs/adr/0021。这一页是硬件到了那天照着做的事。
 
 ## 到货前已经做好的
@@ -47,6 +48,22 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
   这样就没有 USB 串口了，日志走 Wi‑Fi（`scripts/board-log.sh`）。所以先连上 Wi‑Fi（下一步）。
 - `[audio] alsa = "auto"`：板载声卡要是排在 USB 卡前面，写 USB 卡的名字。
 - 实体键：接 Modulino Buttons 之前，控制台网页的 A、B、C 算实体键（`[console] keys = true`）。接上改成 false。
+
+### 听和说
+
+识别和合成走云上的后端（docs/MODEL.md「角色」）。后端的地址和 key 不进仓库：连上 Wi‑Fi 以后在控制台加，存在状态盘上。
+`AUDIO_URL`、`QING_AUDIO_KEY` 放在 Mac 的 `.env` 里，`CODE` 是控制台口令：
+
+```sh
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"audio","backend":"openai","base_url":"'"$AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"<识别型号>","roles":["listen"]}'
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","backend":"openai","base_url":"'"$AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"<合成型号>","voice":"<音色>","roles":["speak"]}'
+```
+
+2026-11-01 在开发机上用一个 OpenAI 兼容的网关走过一个来回（`crates/qcore/tests/voice_real.rs`，加控制台的同一条路）：
+识别 whisper-large-v3-turbo 1.9 秒，一字不差；合成 qwen3-tts-flash（音色 Cherry）4.6 秒，第一块声音就要 4.1 秒。
+所以鸭子回话前要等四秒多。嫌慢就换一个真流式的合成后端。
 
 ### 3. 开机看这几行
 

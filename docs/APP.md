@@ -230,6 +230,8 @@ app 不自己存配置文件，不自己做设置页。
 - `from` 不用写，系统盖上你的名字（`Card::text` 这些构造函数也不要它）。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
 - `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
+- 要人确认的能力（`remote`、`irreversible`），系统问人之前先调 `qing/check`（params：`{ name, args }`）。
+  现在做不了就回 `{ why }`，系统直接把为什么告诉人，不让人白按一次确认键；能做回 `{}`。不实现就当能做（qapp：`fn check`）。
 - `result._private`（可选）：一串不该出设备的值，比如地址、电话：`"_private": ["杭州市西湖区文三路 90 号"]`。
   系统不把这个字段给模型；这些值发去局域网、云上的模型之前替成 `<私事>`（结果、卡里的都替），本机的模型看得到原文。
   屏上的卡照样画原文。少于四个字的不收：「妈妈」这种词替掉了话就没法懂。日程 app 把会议地点标成私事。
@@ -407,7 +409,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
-方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
+方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`qing/undo`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
@@ -425,7 +427,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。
 2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。
-3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。
+3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。要人确认的能力可以实现 `qing/check`（见上面「结果：卡 + 念出来的话」一节）。
 
 通知：`notifications/qing/event`（系统→app：订阅的事件，和自己卡上的动作 `{ kind: "action", key }`）、`notifications/qing/card`（app→系统）。
 别的 MCP 工具（没有 `_meta.qing` 的）也能装，系统按 `readOnlyHint` / `destructiveHint` 猜风险档，猜不出就当不可逆。

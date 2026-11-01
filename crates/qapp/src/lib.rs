@@ -44,6 +44,10 @@ pub mod prelude {
 pub trait Capability: Send {
     fn spec(&self) -> ToolSpec;
     fn call(&self, args: Value) -> Result<Outcome>;
+    /// 现在能不能做。要人确认的能力，系统问人之前先调它：做不了就返回为什么，人不用白按确认键。默认能做。
+    fn check(&self, _args: &Value) -> Result<()> {
+        Ok(())
+    }
     fn undo(&self, _args: &Value, _result: &Value) -> Result<String> {
         bail!("不可撤销")
     }
@@ -178,6 +182,14 @@ impl App {
                         "isError": false
                     }),
                     Err(e) => json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true }),
+                })
+            }
+            "qing/check" => {
+                let name = params["name"].as_str().ok_or_else(|| anyhow!("要有 name"))?;
+                let cap = self.get(name).ok_or_else(|| anyhow!("没有「{name}」"))?;
+                Ok(match cap.check(&params["args"]) {
+                    Ok(()) => json!({}),
+                    Err(e) => json!({ "why": e.to_string() }),
                 })
             }
             "qing/undo" => {
@@ -932,6 +944,29 @@ mod tests {
 
     /// 数据和假联网是全局的：用它们的测试排队。
     static LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn check_answers_why_or_nothing() {
+        struct Picky;
+        impl Capability for Picky {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::new("t.picky", "挑", json!({ "type": "object" }))
+            }
+            fn check(&self, args: &Value) -> Result<()> {
+                if args["ok"] != true {
+                    bail!("现在不行");
+                }
+                Ok(())
+            }
+            fn call(&self, _args: Value) -> Result<Outcome> {
+                Ok(Outcome::silent(json!({}), "挑了", Effect::None))
+            }
+        }
+        let mut app = App::default();
+        app.add(Picky);
+        assert_eq!(app.handle("qing/check", json!({ "name": "t.picky", "args": {} })).unwrap(), json!({ "why": "现在不行" }));
+        assert_eq!(app.handle("qing/check", json!({ "name": "t.picky", "args": { "ok": true } })).unwrap(), json!({}));
+    }
 
     #[test]
     fn event_parses_every_kind() {

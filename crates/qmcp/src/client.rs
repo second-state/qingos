@@ -500,6 +500,21 @@ impl Capability for RemoteCapability {
         })
     }
 
+    /// 不认 `qing/check` 的 app（旧的、外来的）当能做。
+    async fn check(&self, args: &Value) -> Result<()> {
+        let Ok(r) = self
+            .proc
+            .request("qing/check", json!({ "name": self.spec.name, "args": args }))
+            .await
+        else {
+            return Ok(());
+        };
+        match r["why"].as_str() {
+            Some(why) => bail!("{why}"),
+            None => Ok(()),
+        }
+    }
+
     async fn undo(&self, args: &Value, result: &Value) -> Result<String> {
         let r = self
             .proc

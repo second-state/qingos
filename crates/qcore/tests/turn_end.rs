@@ -1,4 +1,5 @@
-//! 回合怎么收尾：取消确认之后的追问照样能问模型；本地查询和本地没成要模型说一句。
+//! 回合怎么收尾：取消确认之后的追问照样能问模型；本地查询和本地没成要模型说一句；
+//! 现在做不了的不可逆能力不问人。
 
 use async_trait::async_trait;
 use qcore::model::{Message, Model, ModelReply};
@@ -23,6 +24,12 @@ impl Capability for Act {
             settings: vec![],
             briefing: false,
         }
+    }
+    async fn check(&self, _args: &Value) -> anyhow::Result<()> {
+        if self.0 == "busy" {
+            anyhow::bail!("舵机在用力");
+        }
+        Ok(())
     }
     async fn call(&self, _args: Value) -> anyhow::Result<Outcome> {
         match self.0 {
@@ -69,6 +76,7 @@ fn runtime(seen: Arc<Mutex<Vec<Vec<Message>>>>) -> (Bus, qcore::KeyPad, Runtime)
     reg.add(Act("status", Risk::Local));
     reg.add(Act("fail", Risk::Local));
     reg.add(Act("send", Risk::Irreversible));
+    reg.add(Act("busy", Risk::Irreversible));
     let bus = Bus::new();
     let keys = qcore::Keys::new(&bus);
     let rt = Runtime::new(cfg, Arc::new(Caller(seen)), reg, bus.clone(), &keys).unwrap();
@@ -145,5 +153,22 @@ async fn local_query_and_local_failure_get_a_reply() {
     assert_eq!(turn(&bus, &seen, "status").await, 2, "本地查询要模型把结果说出来");
     assert_eq!(turn(&bus, &seen, "fail").await, 2, "本地没成要模型说一句或者换个做法");
     assert_eq!(turn(&bus, &seen, "move然后move").await, 2, "话里有几步：本地动作做完接着问模型");
+    bus.emit(Event::Quit);
+}
+
+#[tokio::test]
+async fn failed_check_skips_the_confirm() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (bus, _pad, mut rt) = runtime(seen.clone());
+    let mut rx = bus.subscribe();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    assert_eq!(turn(&bus, &seen, "busy").await, 2, "做不了：模型拿到为什么，说一句");
+    while let Ok(e) = rx.try_recv() {
+        assert!(!matches!(e, Event::Ask(_)), "做不了的不问人");
+    }
+    let last = seen.lock().unwrap().last().cloned().unwrap();
+    assert!(matches!(last.last(), Some(Message::Tool { content, .. }) if content.contains("舵机在用力")));
     bus.emit(Event::Quit);
 }

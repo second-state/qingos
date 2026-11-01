@@ -212,6 +212,12 @@ impl Guard {
         };
         let mut confirmed_by = None;
         let who = self.who(actor);
+        // 要问人的：先问能力现在能不能做。做不了就不问人。
+        if spec.risk != Risk::Local {
+            if let Err(e) = cap.check(&call.args).await {
+                return Performed::Failed(e.to_string());
+            }
+        }
 
         match spec.risk {
             Risk::Local => {}

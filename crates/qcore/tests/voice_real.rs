@@ -1,15 +1,21 @@
 //! 真的识别、合成后端走一个来回：合成一句，再识别回来。走控制台加后端、绑角色的同一条路。
-//! 要网、要 key，默认不跑：
-//!   QING_AUDIO_URL=https://…/v1 QING_AUDIO_KEY=… QING_LISTEN_MODEL=… QING_SPEAK_MODEL=… [QING_SPEAK_VOICE=…] \
-//!   cargo test -p qcore --test voice_real -- --ignored --nocapture
-//! 地址和 key 只在环境变量里，不进仓库。
+//! 要网、要 key，默认不跑：`cargo test -p qcore --test voice_real -- --ignored --nocapture`。
+//! 读 QING_AUDIO_URL、QING_AUDIO_KEY、QING_LISTEN_MODEL、QING_SPEAK_MODEL、QING_SPEAK_VOICE（可不写）：
+//! 环境变量没有就读仓库根的 `.env`。地址和 key 不进仓库。
 
 use qcore::model::{BackendEdit, ModelService};
 use qcore::{Config, Store};
 use std::sync::Arc;
 
+fn env_opt(k: &str) -> Option<String> {
+    std::env::var(k).ok().or_else(|| {
+        let dotenv = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.env")).ok()?;
+        dotenv.lines().find_map(|l| l.strip_prefix(k)?.strip_prefix('=').map(|v| v.trim().to_string()))
+    })
+}
+
 fn env(k: &str) -> String {
-    std::env::var(k).unwrap_or_else(|_| panic!("要设 {k}"))
+    env_opt(k).unwrap_or_else(|| panic!("要设 {k}（环境变量或 .env）"))
 }
 
 #[tokio::test]
@@ -36,7 +42,7 @@ async fn speak_then_listen_round_trip() {
         .unwrap();
     };
     add("audio", env("QING_LISTEN_MODEL"), None);
-    add("voice", env("QING_SPEAK_MODEL"), std::env::var("QING_SPEAK_VOICE").ok());
+    add("voice", env("QING_SPEAK_MODEL"), env_opt("QING_SPEAK_VOICE"));
     svc.bind_role("listen", vec!["audio".into()]).unwrap();
     svc.bind_role("speak", vec!["voice".into()]).unwrap();
 

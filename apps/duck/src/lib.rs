@@ -223,6 +223,13 @@ const ACTS: &[Act] = &[
     },
 ];
 
+/// 舵机号和它在帧里排第几。
+fn center_joint(args: &Value) -> Result<(u8, usize)> {
+    let id = num(args, "id", 0.0) as u8;
+    let joint = wire::SERVO_IDS.iter().position(|&i| i == id).ok_or_else(|| anyhow!("没有 {id} 号舵机：10–14、20–24、30–34"))?;
+    Ok((id, joint))
+}
+
 /// 中位校准：改的是舵机自己存的中位，原来的就没了，所以要按实体键。
 struct Center;
 impl Capability for Center {
@@ -237,9 +244,15 @@ impl Capability for Center {
         .intent("校准 {id:number} 号 舵机")
         .intent("校准 舵机 {id:number}")
     }
+    /// 按确认键之前：舵机号对、身体连着、舵机放松着。不然人白按一次。
+    fn check(&self, args: &Value) -> Result<()> {
+        center_joint(args)?;
+        let g = CTRL.lock().unwrap();
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        c.can_center().map_err(|e| anyhow!(e))
+    }
     fn call(&self, args: Value) -> Result<Outcome> {
-        let id = num(&args, "id", 0.0) as u8;
-        let joint = wire::SERVO_IDS.iter().position(|&i| i == id).ok_or_else(|| anyhow!("没有 {id} 号舵机：10–14、20–24、30–34"))?;
+        let (id, joint) = center_joint(&args)?;
         let mut g = CTRL.lock().unwrap();
         let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
         c.center(joint).map_err(|e| anyhow!(e))?;

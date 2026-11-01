@@ -5,12 +5,14 @@
 //!
 //! - MCU → app，传感器，类型 1：序号 u32、时间 微秒 u32、角度 15×f32、角速度 15×f32（弧度/秒）、
 //!   加速度 3×f32（比力，米/秒²，站着是 +9.8 朝上）、角速度计 3×f32（弧度/秒）、标记 u8（1：舵机在用力）。
-//!   都在躯干坐标里。多字节的数都是小端。
+//!   都在躯干坐标里。多字节的数都是小端。标记的第 2 位（2）：MCU 嫌舵机太热，让它们放松了。
 //! - app → MCU，目标，类型 2：模式 u8（0 放松，1 用力）、目标角度 15×f32。
 //!   MCU 收到第一个目标之后 500 毫秒没有新的，就让舵机放松。
 //! - app → MCU，中位校准，类型 3：关节 u8。MCU 只在舵机放松时做：给那个舵机发飞特的 0x0B 指令，
 //!   舵机把现在的位置记成中位（2048），存进它自己的 EEPROM。人先把关节扳到机械中位。
 //! - MCU → app，校准的结果，类型 4：关节 u8、结果 u8（1 好了；0 没做成：舵机在用力，或者它没回话、读数不在中位）。
+//! - MCU → app，舵机的体况，类型 5，每秒一帧：温度 15×u8（°C）、电压 15×u8（0.1 伏）、错误 15×u8（舵机回话里的错误字节）。
+//!   这一秒没回话的舵机三项都是 0。舵机的电压就是电池的电压。
 
 pub const JOINTS: usize = 15;
 pub const MOUTH: usize = 14;
@@ -27,6 +29,8 @@ pub struct Sensor {
     pub acc: [f32; 3],
     pub gyro: [f32; 3],
     pub on: bool,
+    /// MCU 嫌舵机太热，让它们放松了。
+    pub hot: bool,
 }
 
 impl Sensor {
@@ -37,7 +41,7 @@ impl Sensor {
         let u32_at = |i: usize| u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
         let mut f = (9..SENSOR_LEN - 1).step_by(4).map(|i| f32::from_bits(u32_at(i)));
         let mut take = |out: &mut [f32]| out.iter_mut().for_each(|v| *v = f.next().unwrap_or(f32::NAN));
-        let mut s = Sensor { seq: u32_at(1), t_us: u32_at(5), q: [0.0; JOINTS], dq: [0.0; JOINTS], acc: [0.0; 3], gyro: [0.0; 3], on: b[SENSOR_LEN - 1] & 1 == 1 };
+        let mut s = Sensor { seq: u32_at(1), t_us: u32_at(5), q: [0.0; JOINTS], dq: [0.0; JOINTS], acc: [0.0; 3], gyro: [0.0; 3], on: b[SENSOR_LEN - 1] & 1 == 1, hot: b[SENSOR_LEN - 1] & 2 == 2 };
         take(&mut s.q);
         take(&mut s.dq);
         take(&mut s.acc);
@@ -55,7 +59,7 @@ impl Sensor {
         for v in self.q.iter().chain(&self.dq).chain(&self.acc).chain(&self.gyro) {
             out.extend(v.to_le_bytes());
         }
-        out.push(self.on as u8);
+        out.push(self.on as u8 | (self.hot as u8) << 1);
         out
     }
 }
@@ -79,13 +83,37 @@ pub fn centered(b: &[u8]) -> Option<(usize, bool)> {
     (b.len() == 3 && b[0] == 4 && (b[1] as usize) < JOINTS).then(|| (b[1] as usize, b[2] == 1))
 }
 
+/// 舵机的体况。没回话的舵机三项都是 0。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Health {
+    pub temp_c: [u8; JOINTS],
+    pub volt_dv: [u8; JOINTS],
+    pub err: [u8; JOINTS],
+}
+
+impl Health {
+    pub fn parse(b: &[u8]) -> Option<Health> {
+        if b.len() != 1 + 3 * JOINTS || b[0] != 5 {
+            return None;
+        }
+        let part = |i: usize| -> [u8; JOINTS] { b[1 + i * JOINTS..1 + (i + 1) * JOINTS].try_into().unwrap() };
+        Some(Health { temp_c: part(0), volt_dv: part(1), err: part(2) })
+    }
+
+    /// 测试用：MCU 那头怎么拼。
+    #[cfg(test)]
+    pub fn encode(&self) -> Vec<u8> {
+        [&[5u8][..], &self.temp_c, &self.volt_dv, &self.err].concat()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn sensor_round_trip_and_bad_frames() {
-        let mut s = Sensor { seq: 7, t_us: 123_456, q: [0.1; JOINTS], dq: [-0.2; JOINTS], acc: [0.0, 0.0, 9.8], gyro: [0.01, 0.0, 0.0], on: true };
+        let mut s = Sensor { seq: 7, t_us: 123_456, q: [0.1; JOINTS], dq: [-0.2; JOINTS], acc: [0.0, 0.0, 9.8], gyro: [0.01, 0.0, 0.0], on: true, hot: true };
         s.q[MOUTH] = 0.5;
         let b = s.encode();
         assert_eq!(b.len(), SENSOR_LEN);
@@ -97,5 +125,8 @@ mod tests {
         assert_eq!(centered(&[4, 3, 1]), Some((3, true)));
         assert_eq!(centered(&[4, 15, 1]), None, "没有第 16 个关节");
         assert_eq!(center(MOUTH), vec![3, 14]);
+        let h = Health { temp_c: [40; JOINTS], volt_dv: [78; JOINTS], err: [0; JOINTS] };
+        assert_eq!(Health::parse(&h.encode()), Some(h.clone()));
+        assert_eq!(Health::parse(&h.encode()[1..]), None, "长度不对");
     }
 }

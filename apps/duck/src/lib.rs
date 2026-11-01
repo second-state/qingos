@@ -3,6 +3,7 @@
 //! 系统按清单的 rate_hz（50）调 [`tick`]：取 MCU 发来的传感器帧，算一步，发目标角度。
 //! 能力只改命令（往哪走、坐下、踢……），动作由下一个周期做。都是本地档：说了就做。
 //! 「全部停下」不用订阅也收到：停下。MCU 那头 500 毫秒没目标就让舵机放松。
+//! 舵机太热、电快没了，先坐下再放松，推一张卡告诉人（control.rs 开头的阈值）。
 
 mod control;
 mod mlp;
@@ -12,7 +13,7 @@ use control::{Control, NAMES};
 use mlp::Mlp;
 use qapp::prelude::*;
 use std::sync::Mutex;
-use wire::Sensor;
+use wire::{Health, Sensor};
 
 static CTRL: Mutex<Option<Control>> = Mutex::new(None);
 
@@ -48,6 +49,8 @@ fn tick() {
             c.feed(s);
         } else if let Some((joint, ok)) = wire::centered(&f) {
             c.centered(joint, ok);
+        } else if let Some(h) = Health::parse(&f) {
+            c.health(h);
         }
     }
     if let Some(t) = c.tick() {
@@ -58,6 +61,11 @@ fn tick() {
     }
     if let Some(n) = c.note.take() {
         host::log(&n);
+    }
+    if let Some((say, now)) = c.tell.take() {
+        host::log(&say);
+        let card = Card::notice(say);
+        host::push(if now { card.urgent() } else { card });
     }
 }
 
@@ -204,7 +212,7 @@ impl Capability for Center {
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("duck.status", "身体现在怎么样：连没连上、舵机用不用力、在做什么、歪多少度、摔过几次", obj(json!({}))).risk(Risk::Local)
+        ToolSpec::new("duck.status", "身体现在怎么样：连没连上、舵机用不用力、在做什么、歪多少度、摔过几次、电池几伏、最热的舵机几度", obj(json!({}))).risk(Risk::Local)
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         let g = CTRL.lock().unwrap();

@@ -1,7 +1,8 @@
 # 机型 VibeDuck（小黄鸭）
 
 照 XGO-Duck 的硬件：Arduino UNO Q、Luwu 扩展板、15 个飞特舵机、QMI8658 姿态传感器。没屏。
-XGO-Duck 没有麦克风和喇叭。擎多插一个 USB 声卡，用来听和说。
+XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板的物料表 2026-11-01 核过）。
+擎多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和说。
 方案在 docs/adr/0021。这一页是硬件到了那天照着做的事。
 
 ## 到货前已经做好的
@@ -23,7 +24,7 @@ XGO-Duck 没有麦克风和喇叭。擎多插一个 USB 声卡，用来听和说
 用 XGO 的程序装好、校准、走起来。先确认硬件没问题，再换擎。顺手抄下这些（擎要用）：
 
 ```sh
-cat /proc/asound/cards                          # USB 声卡叫什么、排第几
+cat /proc/asound/cards                          # 插上 Atom 看：应该有一块叫 qatom
 ls /dev/ttyHS*                                  # MPU 和 MCU 之间那条线
 cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 gpiochip 的 26、25、38
 ```
@@ -44,9 +45,11 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 控制台口令在配网页上自己设（4 到 8 位数字，存在状态盘上，恢复出厂就没了）。开发者模式下是 `1234`（`dev_code`）。
 它和热点口令 `qing1234` 不是一个。三处和桌屏不一样：
 
-- 设备树用 USB 主机的那份：USB 声卡要插在板子的 USB‑C 上。`DTB=qrb2210-arduino-imola-host.dtb`。
+- 设备树用 USB 主机的那份：Atom 插在板子的 USB‑C 上。`DTB=qrb2210-arduino-imola-host.dtb`。
   这样就没有 USB 串口了，日志走 Wi‑Fi（`scripts/board-log.sh`）。所以先连上 Wi‑Fi（下一步）。
-- `[audio] alsa = "auto"`：板载声卡要是排在 USB 卡前面，写 USB 卡的名字。
+- 声卡按名字找（`[audio] alsa = "qatom,0"`）。Atom 上电先是 ESP32‑S3 的 USB 串口，固件起来后才换成声卡，开机后断一次再连是正常的。
+- **先量 Atom 有没有电**：鸭子的电从扩展板经排针进 UNO Q，USB‑C 当主机时要给 Atom 供 5 V。桌屏上认到 Atom 那次，电是扩展坞给的。
+  Atom 的灯不亮、`/proc/asound/cards` 里没有 qatom：中间接一个带电源的集线器，或者换普通 USB 声卡（`alsa` 写它的名字）。
 - 实体键：接 Modulino Buttons 之前，控制台网页的 A、B、C 算实体键（`[console] keys = true`）。接上改成 false。
 
 ### 听和说

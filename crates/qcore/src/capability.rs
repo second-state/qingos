@@ -23,6 +23,12 @@ pub trait Capability: Send + Sync {
 
     async fn call(&self, args: Value) -> Result<Outcome>;
 
+    /// 现在能不能做。要人确认的能力，守门人问人之前先问这个：做不了就直接说为什么，不让人白按一次确认键。
+    /// 默认能做。
+    async fn check(&self, _args: &Value) -> Result<()> {
+        Ok(())
+    }
+
     /// 撤销。默认撤不了。返回的字符串是撤销后说的话。
     async fn undo(&self, _args: &Value, _result: &Value) -> Result<String> {
         bail!("不可撤销")

@@ -52,13 +52,13 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 ### 听和说
 
 识别和合成走云上的后端（docs/MODEL.md「角色」）。后端的地址和 key 不进仓库：连上 Wi‑Fi 以后在控制台加，存在状态盘上。
-`AUDIO_URL`、`QING_AUDIO_KEY` 放在 Mac 的 `.env` 里，`CODE` 是控制台口令：
+`QING_AUDIO_URL`、`QING_AUDIO_KEY` 和下面三个型号放在 Mac 的 `.env` 里（先把它们导出到环境里），`CODE` 是控制台口令：
 
 ```sh
-curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"audio","backend":"openai","base_url":"'"$AUDIO_URL"'",
-  "key":"'"$QING_AUDIO_KEY"'","model":"<识别型号>","roles":["listen"]}'
-curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","backend":"openai","base_url":"'"$AUDIO_URL"'",
-  "key":"'"$QING_AUDIO_KEY"'","model":"<合成型号>","voice":"<音色>","roles":["speak"]}'
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"audio","backend":"openai","base_url":"'"$QING_AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"'"$QING_LISTEN_MODEL"'","roles":["listen"]}'
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","backend":"openai","base_url":"'"$QING_AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"'"$QING_SPEAK_MODEL"'","voice":"'"$QING_SPEAK_VOICE"'","roles":["speak"]}'
 ```
 
 2026-11-01 在开发机上用一个 OpenAI 兼容的网关走过一个来回（`crates/qcore/tests/voice_real.rs`，加控制台的同一条路）：

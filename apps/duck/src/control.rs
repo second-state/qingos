@@ -741,6 +741,14 @@ impl Control {
     /// 中位校准一个关节：舵机把现在的位置记成中位。舵机要放松着，人先把关节扳到机械中位。
     /// 结果由 MCU 回（[`Control::centered`]）。
     pub fn center(&mut self, joint: usize) -> Result<(), String> {
+        self.can_center()?;
+        self.center = Some(joint);
+        self.centering = Some((joint, CENTER_WAIT_TICKS));
+        Ok(())
+    }
+
+    /// 现在能不能校准：身体连着、舵机放松着、没有别的在校准。
+    pub fn can_center(&self) -> Result<(), String> {
         if !self.connected() {
             return Err("身体没连上".into());
         }
@@ -750,8 +758,6 @@ impl Control {
         if self.centering.is_some() {
             return Err("上一个还在校准，等一下".into());
         }
-        self.center = Some(joint);
-        self.centering = Some((joint, CENTER_WAIT_TICKS));
         Ok(())
     }
 

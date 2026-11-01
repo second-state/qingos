@@ -65,8 +65,9 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 ```
 
 2026-11-01 在开发机上用一个 OpenAI 兼容的网关走过一个来回（`crates/qcore/tests/voice_real.rs`，加控制台的同一条路）：
-识别 whisper-large-v3-turbo 1.9 秒，一字不差；合成 qwen3-tts-flash（音色 Cherry）4.6 秒，第一块声音就要 4.1 秒。
-所以鸭子回话前要等四秒多。嫌慢就换一个真流式的合成后端。
+识别 whisper-large-v3-turbo 1.8 到 2.4 秒；合成 qwen3-tts-flash（音色 Cherry）一共 3 秒左右，第一块声音要 2.3 到 2.4 秒
+（11-01 晚上又跑四次的数；上午第一次是 4.1 秒）。所以鸭子回话前要等两秒多。嫌慢就换一个真流式的合成后端。
+四次里有一次把「小黄鸭」识别成「小黄牙」（同音字），别的字都对。
 
 ### 3. 开机看这几行
 

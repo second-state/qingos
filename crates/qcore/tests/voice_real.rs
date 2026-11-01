@@ -64,7 +64,8 @@ async fn speak_then_listen_round_trip() {
     let t = std::time::Instant::now();
     let heard = svc.listen("user:test", &path).await.unwrap();
     println!("识别：{:?}，「{heard}」", t.elapsed());
-    for w in ["小黄鸭", "坐下"] {
+    // 不查「小黄鸭」：四次里有一次识别成「小黄牙」（同音），这不是来回没走通。
+    for w in ["往前走", "坐下"] {
         assert!(heard.contains(w), "识别回来的「{heard}」里没有「{w}」");
     }
     let _ = std::fs::remove_dir_all(&dir);

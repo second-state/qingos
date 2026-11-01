@@ -7,19 +7,21 @@ use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 const RTF_UP: u16 = 0x0001;
 const RTF_GATEWAY: u16 = 0x0002;
 
-/// /sys/class/net 里第一块不是 lo 的网卡。
+/// /sys/class/net 里第一块有线网卡（不是 lo，不是无线的）。
 pub fn first_interface() -> Result<String> {
     let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
         .context("没有 /sys/class/net")?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| n != "lo")
+        // 无线网卡要先连热点才有用（wifi.rs）：这里只找有线的。
+        .filter(|n| !std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
         .collect();
     names.sort();
     names
         .into_iter()
         .next()
-        .ok_or_else(|| anyhow!("一块网卡都没有"))
+        .ok_or_else(|| anyhow!("没有有线网卡"))
 }
 
 /// 网卡的 MAC。
@@ -74,6 +76,18 @@ fn ioctl(fd: &OwnedFd, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -
         bail!("{what}：{}", std::io::Error::last_os_error());
     }
     Ok(())
+}
+
+/// 把网卡放下来（换模式之前要这样，比如换成热点）。
+pub fn down(ifname: &str) -> Result<()> {
+    let fd = control_socket()?;
+    let mut req = ifreq(ifname)?;
+    ioctl(&fd, libc::SIOCGIFFLAGS, &mut req as *mut _ as *mut _, "读网卡状态")?;
+    // SAFETY: 刚用 SIOCGIFFLAGS 填过，ifru_flags 是有效的。
+    unsafe {
+        req.ifr_ifru.ifru_flags &= !((libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short);
+    }
+    ioctl(&fd, libc::SIOCSIFFLAGS, &mut req as *mut _ as *mut _, "放下网卡")
 }
 
 /// 把网卡拉起来（IFF_UP）。

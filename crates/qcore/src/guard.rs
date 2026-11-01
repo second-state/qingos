@@ -42,6 +42,8 @@ pub enum Performed {
         /// 给人看的卡（已经由系统填好谁发的）。
         card: Option<Card>,
         silent: bool,
+        /// 只是查了一下（`Effect::None`）还是改了什么。
+        effect: Effect,
     },
     /// 人没允许、没确认、或没等到。里面是该说给人听的话。
     Denied(String),
@@ -210,6 +212,12 @@ impl Guard {
         };
         let mut confirmed_by = None;
         let who = self.who(actor);
+        // 要问人的：先问能力现在能不能做。做不了就不问人。
+        if spec.risk != Risk::Local {
+            if let Err(e) = cap.check(&call.args).await {
+                return Performed::Failed(e.to_string());
+            }
+        }
 
         match spec.risk {
             Risk::Local => {}
@@ -318,6 +326,7 @@ impl Guard {
             result: outcome.result,
             card,
             silent: spec.risk == Risk::Local,
+            effect: outcome.effect,
         }
     }
 

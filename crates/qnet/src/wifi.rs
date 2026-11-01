@@ -5,6 +5,8 @@
 //! - `wpa`：WPA2 的算法（PBKDF2 算 PMK、PRF 算 PTK、HMAC‑SHA1 做 MIC、AES 解钥匙）和 EAPOL‑Key 帧。
 //! - [`connect`]：扫描 → 连接 → 四次握手 → 装钥匙 → 放行。之后 DHCP 照旧。
 //!
+//! 反过来当热点（配网用）在 `crate::ap`，用的也是这两层。
+//!
 //! 只做 WPA2‑PSK（家里的路由器都是）。WPA3、企业认证、WEP 不做。
 //! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（7.2）。
 
@@ -36,7 +38,7 @@ pub fn first_wireless() -> Option<String> {
     names.into_iter().next().map(|(_, n)| n)
 }
 
-fn ifindex(ifname: &str) -> Result<u32> {
+pub(crate) fn ifindex(ifname: &str) -> Result<u32> {
     let s = std::fs::read_to_string(format!("/sys/class/net/{ifname}/ifindex"))?;
     Ok(s.trim().parse()?)
 }
@@ -181,6 +183,14 @@ pub mod nl {
     pub const CMD_SCAN_ABORTED: u8 = 35;
     pub const CMD_CONNECT: u8 = 46;
     pub const CMD_DISCONNECT: u8 = 48;
+    // 当热点用的（crate::ap）。
+    const CMD_SET_INTERFACE: u8 = 6;
+    const CMD_START_AP: u8 = 15;
+    const CMD_STOP_AP: u8 = 16;
+    const CMD_NEW_STATION: u8 = 19;
+    const CMD_DEL_STATION: u8 = 20;
+    const CMD_REGISTER_FRAME: u8 = 58;
+    pub const CMD_FRAME: u8 = 59;
     const ATTR_IFINDEX: u16 = 3;
     const ATTR_MAC: u16 = 6;
     const ATTR_KEY_DATA: u16 = 7;
@@ -204,6 +214,26 @@ pub mod nl {
     const ATTR_AKM_SUITES: u16 = 76;
     const ATTR_CONTROL_PORT_ETHERTYPE: u16 = 102;
     const ATTR_CONTROL_PORT_NO_ENCRYPT: u16 = 103;
+    const ATTR_IFTYPE: u16 = 5;
+    const ATTR_BEACON_INTERVAL: u16 = 12;
+    const ATTR_DTIM_PERIOD: u16 = 13;
+    const ATTR_BEACON_HEAD: u16 = 14;
+    const ATTR_BEACON_TAIL: u16 = 15;
+    const ATTR_STA_AID: u16 = 16;
+    const ATTR_STA_LISTEN_INTERVAL: u16 = 18;
+    const ATTR_STA_SUPPORTED_RATES: u16 = 19;
+    const ATTR_FRAME: u16 = 51;
+    const ATTR_FRAME_MATCH: u16 = 91;
+    const ATTR_FRAME_TYPE: u16 = 101;
+    const ATTR_KEY_DEFAULT_TYPES: u16 = 110;
+    const ATTR_DONT_WAIT_FOR_ACK: u16 = 142;
+    const ATTR_PROBE_RESP: u16 = 145;
+    const ATTR_SOCKET_OWNER: u16 = 204;
+    const IFTYPE_STATION: u32 = 2;
+    const IFTYPE_AP: u32 = 3;
+    const STA_FLAG_AUTHENTICATED: u32 = 5;
+    const STA_FLAG_ASSOCIATED: u32 = 7;
+    const KEY_DEFAULT_TYPE_MULTICAST: u16 = 2;
     const BSS_BSSID: u16 = 1;
     const BSS_FREQUENCY: u16 = 2;
     const BSS_INFORMATION_ELEMENTS: u16 = 6;
@@ -594,6 +624,117 @@ pub mod nl {
             self.request(m).context("放行不了")?;
             Ok(())
         }
+
+        // ---- 当热点（crate::ap）----
+
+        /// 网卡换成热点（`ap`），或者换回普通的。换之前网卡要放下来。
+        pub fn set_iftype(&mut self, idx: u32, ap: bool) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_SET_INTERFACE);
+            m.u32(ATTR_IFINDEX, idx).u32(ATTR_IFTYPE, if ap { IFTYPE_AP } else { IFTYPE_STATION });
+            self.request(m).context("网卡换不了模式")?;
+            Ok(())
+        }
+
+        /// 要内核把这一种管理帧交给这个 socket（`stype` 是帧控制字段的头两个字节，比如认证是 0x00B0）。
+        pub fn register_frame(&mut self, idx: u32, stype: u16) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_REGISTER_FRAME);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_FRAME_TYPE, &stype.to_ne_bytes()).attr(ATTR_FRAME_MATCH, &[]);
+            self.request(m).with_context(|| format!("要不到管理帧 {stype:#06x}"))?;
+            Ok(())
+        }
+
+        /// 开热点：信标的头尾（TIM 内核插在中间）、探测应答的样子、频率；WPA2‑PSK、CCMP。
+        /// 这个 socket 关了，内核就把热点关掉（SOCKET_OWNER）。
+        pub fn start_ap(&mut self, idx: u32, ssid: &[u8], freq: u32, head: &[u8], tail: &[u8], probe_resp: &[u8]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_START_AP);
+            m.u32(ATTR_IFINDEX, idx)
+                .attr(ATTR_BEACON_HEAD, head)
+                .attr(ATTR_BEACON_TAIL, tail)
+                .attr(ATTR_PROBE_RESP, probe_resp)
+                .u32(ATTR_BEACON_INTERVAL, 100)
+                .u32(ATTR_DTIM_PERIOD, 2)
+                .attr(ATTR_SSID, ssid)
+                .u32(ATTR_WIPHY_FREQ, freq)
+                .u32(ATTR_AUTH_TYPE, AUTHTYPE_OPEN_SYSTEM)
+                .flag(ATTR_PRIVACY)
+                .u32(ATTR_WPA_VERSIONS, WPA_VERSION_2)
+                .attr(ATTR_CIPHER_SUITES_PAIRWISE, &CIPHER_CCMP.to_ne_bytes())
+                .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
+                .attr(ATTR_AKM_SUITES, &AKM_PSK.to_ne_bytes())
+                .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes())
+                .flag(ATTR_CONTROL_PORT_NO_ENCRYPT)
+                .flag(ATTR_SOCKET_OWNER);
+            self.request(m).context("热点开不起来")?;
+            Ok(())
+        }
+
+        pub fn stop_ap(&mut self, idx: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_STOP_AP);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).context("热点关不掉")?;
+            Ok(())
+        }
+
+        /// 发一个管理帧（不等对方的回执）。
+        pub fn send_frame(&mut self, idx: u32, freq: u32, frame: &[u8]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_FRAME);
+            m.u32(ATTR_IFINDEX, idx).u32(ATTR_WIPHY_FREQ, freq).attr(ATTR_FRAME, frame).flag(ATTR_DONT_WAIT_FOR_ACK);
+            self.request(m).context("管理帧发不出去")?;
+            Ok(())
+        }
+
+        /// 关联上的一台：内核记下它（认证过、关联过），钥匙装好之前数据不放行。
+        pub fn new_station(&mut self, idx: u32, mac: &[u8; 6], aid: u16, listen: u16, rates: &[u8]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_NEW_STATION);
+            let bits = (1u32 << STA_FLAG_AUTHENTICATED) | (1u32 << STA_FLAG_ASSOCIATED);
+            let mut flags = Vec::new();
+            flags.extend_from_slice(&bits.to_ne_bytes());
+            flags.extend_from_slice(&bits.to_ne_bytes());
+            m.u32(ATTR_IFINDEX, idx)
+                .attr(ATTR_MAC, mac)
+                .attr(ATTR_STA_AID, &aid.to_ne_bytes())
+                .attr(ATTR_STA_LISTEN_INTERVAL, &listen.to_ne_bytes())
+                .attr(ATTR_STA_SUPPORTED_RATES, rates)
+                .attr(ATTR_STA_FLAGS2, &flags);
+            self.request(m).context("记不下连上来的那台")?;
+            Ok(())
+        }
+
+        pub fn del_station(&mut self, idx: u32, mac: &[u8; 6]) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_DEL_STATION);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, mac);
+            self.request(m).context("删不掉走了的那台")?;
+            Ok(())
+        }
+
+        /// 组播钥匙只当组播的默认（单播的默认留空：还没握手的那台，握手帧不能用组播钥匙加密）。
+        pub fn set_default_multicast_key(&mut self, idx: u32, key_idx: u8) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_SET_KEY);
+            m.u32(ATTR_IFINDEX, idx).u8(ATTR_KEY_IDX, key_idx).flag(ATTR_KEY_DEFAULT).nested(ATTR_KEY_DEFAULT_TYPES, &[(KEY_DEFAULT_TYPE_MULTICAST, &[])]);
+            self.request(m).context("组播钥匙设不成默认")?;
+            Ok(())
+        }
+
+        /// 等 `wait` 内交上来的一个管理帧（register_frame 要过的）。别的事件扔掉。
+        pub fn next_frame(&mut self, idx: u32, wait: Duration) -> Result<Option<Vec<u8>>> {
+            let pick = |r: &Reply| (r.cmd == CMD_FRAME && event_ifindex(r) == Some(idx)).then(|| find(&attrs(&r.attrs), ATTR_FRAME).map(<[u8]>::to_vec)).flatten();
+            while !self.pending.is_empty() {
+                let r = self.pending.remove(0);
+                if let Some(f) = pick(&r) {
+                    return Ok(Some(f));
+                }
+            }
+            let Some(replies) = self.recv(wait)? else { return Ok(None) };
+            let mut first = None;
+            for r in replies {
+                match (&first, pick(&r)) {
+                    (None, Some(f)) => first = Some(f),
+                    (Some(_), Some(_)) => self.pending.push(r),
+                    _ => {}
+                }
+            }
+            Ok(first)
+        }
     }
 
     /// 事件是哪块网卡的。
@@ -735,7 +876,7 @@ pub mod wpa {
             Ok(Eapol { fd, ifindex })
         }
 
-        fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()> {
+        pub fn send_to(&self, dst: &[u8; 6], frame: &[u8]) -> Result<()> {
             let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
             addr.sll_family = libc::AF_PACKET as u16;
             addr.sll_protocol = (0x888Eu16).to_be();
@@ -770,6 +911,29 @@ pub mod wpa {
                 buf.truncate(n as usize);
                 return Ok(buf);
             }
+        }
+    }
+
+    impl Eapol {
+        /// 收一帧和它从哪台来（热点那头用：连上来的不止一台）。`wait` 内没有就 None。
+        pub fn recv_from(&self, wait: Duration) -> Result<Option<([u8; 6], Vec<u8>)>> {
+            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let r = unsafe { libc::poll(&mut pfd, 1, wait.as_millis().min(i32::MAX as u128) as i32) };
+            if r <= 0 {
+                return Ok(None);
+            }
+            let mut buf = vec![0u8; 2048];
+            let mut from: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            let mut len = std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t;
+            // SAFETY: buf 和 from 都是我们的，长度如实给。
+            let n = unsafe { libc::recvfrom(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0, &mut from as *mut _ as *mut libc::sockaddr, &mut len) };
+            if n < 0 {
+                return Err(std::io::Error::last_os_error()).context("握手帧收不到");
+            }
+            buf.truncate(n as usize);
+            let mut mac = [0u8; 6];
+            mac.copy_from_slice(&from.sll_addr[..6]);
+            Ok(Some((mac, buf)))
         }
     }
 
@@ -1022,6 +1186,62 @@ pub mod wpa {
         st
     }
 
+    /// AES‑128 加一块（热点那头包组播钥匙用）。
+    pub fn aes128_encrypt_block(key: &[u8; 16], block: &[u8; 16]) -> [u8; 16] {
+        let (s, _) = sbox();
+        let rk = expand(key, &s);
+        let mut st = *block;
+        for i in 0..16 {
+            st[i] ^= rk[0][i];
+        }
+        for (round, k) in rk.iter().enumerate().skip(1) {
+            // SubBytes + ShiftRows
+            let mut t = [0u8; 16];
+            for c in 0..4 {
+                for r in 0..4 {
+                    t[4 * c + r] = s[st[4 * ((c + r) % 4) + r] as usize];
+                }
+            }
+            // MixColumns（最后一轮不做）
+            if round < 10 {
+                for c in 0..4 {
+                    let a = [t[4 * c], t[4 * c + 1], t[4 * c + 2], t[4 * c + 3]];
+                    t[4 * c] = gmul(a[0], 2) ^ gmul(a[1], 3) ^ a[2] ^ a[3];
+                    t[4 * c + 1] = a[0] ^ gmul(a[1], 2) ^ gmul(a[2], 3) ^ a[3];
+                    t[4 * c + 2] = a[0] ^ a[1] ^ gmul(a[2], 2) ^ gmul(a[3], 3);
+                    t[4 * c + 3] = gmul(a[0], 3) ^ a[1] ^ a[2] ^ gmul(a[3], 2);
+                }
+            }
+            for i in 0..16 {
+                t[i] ^= k[i];
+            }
+            st = t;
+        }
+        st
+    }
+
+    /// RFC 3394 的包：明文是 8 的倍数、至少 16 字节，结果多 8 字节。
+    pub fn aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
+        assert!(plain.len() >= 16 && plain.len().is_multiple_of(8), "要包的钥匙数据长度不对");
+        let n = plain.len() / 8;
+        let mut a = [0xA6u8; 8];
+        let mut r: Vec<[u8; 8]> = plain.as_chunks::<8>().0.to_vec();
+        for j in 0..6 {
+            for i in 1..=n {
+                let mut block = [0u8; 16];
+                block[..8].copy_from_slice(&a);
+                block[8..].copy_from_slice(&r[i - 1]);
+                let b = aes128_encrypt_block(kek, &block);
+                let t = (n * j + i) as u64;
+                a = (u64::from_be_bytes(b[..8].try_into().unwrap()) ^ t).to_be_bytes();
+                r[i - 1].copy_from_slice(&b[8..]);
+            }
+        }
+        let mut out = a.to_vec();
+        out.extend(r.concat());
+        out
+    }
+
     /// RFC 3394 的解包：KEK 16 字节，密文是 8 的倍数、至少 24 字节。校验值对不上就 None。
     pub fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Option<Vec<u8>> {
         if kek.len() != 16 || wrapped.len() < 24 || !wrapped.len().is_multiple_of(8) {
@@ -1072,6 +1292,8 @@ mod tests {
         let key: [u8; 16] = hex("000102030405060708090a0b0c0d0e0f").try_into().unwrap();
         let ct: [u8; 16] = hex("69c4e0d86a7b0430d8cdb78070b4c55a").try_into().unwrap();
         assert_eq!(wpa::aes128_decrypt_block(&key, &ct).to_vec(), hex("00112233445566778899aabbccddeeff"));
+        let pt: [u8; 16] = hex("00112233445566778899aabbccddeeff").try_into().unwrap();
+        assert_eq!(wpa::aes128_encrypt_block(&key, &pt), ct);
     }
 
     /// RFC 3394 4.1：128 位钥匙包 128 位数据。
@@ -1083,6 +1305,9 @@ mod tests {
         let mut bad = wrapped.clone();
         bad[3] ^= 1;
         assert!(wpa::aes_key_unwrap(&kek, &bad).is_none());
+        // 反过来包回去（RFC 3394 4.1 的向量）。
+        let plain = hex("00112233445566778899AABBCCDDEEFF");
+        assert_eq!(wpa::aes_key_wrap(&kek.clone().try_into().unwrap(), &plain), wrapped);
     }
 
     /// 帧拼出来再解回来是同一帧；MIC 签了能验。

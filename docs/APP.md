@@ -38,6 +38,8 @@ network     = true                # 要不要网。false 的 app 调 http 只拿
 location    = false               # 要不要知道设备的所在地（家在哪）。true 才拿得到，装的时候人看得到
 mic         = false               # 要不要录一段话（docs/adr/0018）。只在人点了你的按钮时能开始录，装的时候人看得到
 call        = false               # 要不要打电话（docs/adr/0019）。只在人点了你的按钮时能开始打、接，装的时候人看得到
+mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
+rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 memory_mb   = 64                  # wasm 的内存上限
 
 # 想收哪些系统事件（没写就一个都收不到）：
@@ -165,6 +167,21 @@ app 不自己存配置文件，不自己做设置页。
 成功是整段 WAV（16 kHz、单声道、16 位），不成是为什么（「不发了」、没有麦克风、静音）。
 别的时候（tick、定时、联网回来、agent 调你的工具）`record_start` 回 0。录的那段时间里，卡带的声音不放。
 
+### 动身体：MCU 的帧和定频调用
+
+清单里写 `mcu = true` 和 `rate_hz = 50`（docs/adr/0021）。一台设备只有一个 MCU，只给一个 app：后装的那个起不来。
+系统给你一条单独的线程，每 1/rate_hz 秒调一次你交给 `app.every(f)` 的函数。`f` 不能等，要在一个周期里算完；
+超过 2 秒实例重建。晚了不补，跳到下一个周期，一分钟记一行日志。
+
+- `host::mcu_recv()` 取 MCU 发来的最早一帧，没有回 None。系统最多替你留 64 帧，旧的先丢。
+- `host::mcu_send(&bytes)` 发一帧，最长 1024 字节。没要 MCU、线没接上回 false。
+- 帧里是什么，你和 MCU 固件自己约定。系统只管收发，不看内容。线由设备的 qing.toml 接：`[bridge] mcu = "/dev/ttyHS1"`
+  （串口），开发机上可以是 `"tcp:127.0.0.1:7600"`（仿真）。
+- 人要「全部停下」时，你不用订阅也收到 `Event::Halt`。要动的东西马上停。
+- 安全分三层：你的控制回路自己判断；「全部停下」由你停；MCU 固件在一段时间没收到目标时让执行器放松，这一层不靠你。
+
+`apps/duck` 是例子：每个周期读传感器帧、跑策略、发目标角度。`sim/vibeduck/mcu.py` 是仿真的 MCU。
+
 ### 打电话：系统转声音，你管信令
 
 清单里写 `call = true`（docs/adr/0019）。声音是 16 kHz、单声道、16 位，一帧 20 ms，走 WebSocket 的二进制消息，
@@ -213,6 +230,8 @@ app 不自己存配置文件，不自己做设置页。
 - `from` 不用写，系统盖上你的名字（`Card::text` 这些构造函数也不要它）。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
 - `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
+- 要人确认的能力（`remote`、`irreversible`），系统问人之前先调 `qing/check`（params：`{ name, args }`）。
+  现在做不了就回 `{ why }`，系统直接把为什么告诉人，不让人白按一次确认键；能做回 `{}`。不实现就当能做（qapp：`fn check`）。
 - `result._private`（可选）：一串不该出设备的值，比如地址、电话：`"_private": ["杭州市西湖区文三路 90 号"]`。
   系统不把这个字段给模型；这些值发去局域网、云上的模型之前替成 `<私事>`（结果、卡里的都替），本机的模型看得到原文。
   屏上的卡照样画原文。少于四个字的不收：「妈妈」这种词替掉了话就没法懂。日程 app 把会议地点标成私事。
@@ -390,11 +409,13 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
-方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/undo`、`notifications/qing/event`）。
+方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`qing/undo`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
-`setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+`setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
+`mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
+清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 
 ## 不用 Rust：直接说 MCP（外来 app）
@@ -406,7 +427,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。
 2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。
-3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。
+3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。要人确认的能力可以实现 `qing/check`（见上面「结果：卡 + 念出来的话」一节）。
 
 通知：`notifications/qing/event`（系统→app：订阅的事件，和自己卡上的动作 `{ kind: "action", key }`）、`notifications/qing/card`（app→系统）。
 别的 MCP 工具（没有 `_meta.qing` 的）也能装，系统按 `readOnlyHint` / `destructiveHint` 猜风险档，猜不出就当不可逆。

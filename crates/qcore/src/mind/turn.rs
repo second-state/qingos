@@ -4,7 +4,7 @@
 //! 每一样都写进这个回合的全文记录。
 
 use super::hooks::{self, Call};
-use super::{show, Mind};
+use super::{ops, show, Mind};
 use crate::bus::Event;
 use crate::guard::Stamp;
 use crate::model::{Message, ModelRequest, Role};
@@ -48,7 +48,8 @@ impl Mind {
             background,
             ..Default::default()
         };
-        let r = self.steps(&mut messages, &specs, agent, me, rx, background, &mut log, rec).await;
+        let several = ops::several_steps(text);
+        let r = self.steps(&mut messages, &specs, agent, me, rx, background, several, &mut log, rec).await;
         if let Err(e) = &r {
             log.outcome = format!("出错：{e}");
         }
@@ -64,7 +65,7 @@ impl Mind {
         r
     }
 
-    /// 一步一步走。消息都留在 `messages` 里。
+    /// 一步一步走。消息都留在 `messages` 里。`several`：人的话里有几步（「然后」「再」）。
     #[allow(clippy::too_many_arguments)]
     async fn steps(
         &self,
@@ -74,6 +75,7 @@ impl Mind {
         me: &Principal,
         rx: &mut Receiver<Event>,
         background: bool,
+        several: bool,
         log: &mut crate::bus::Round,
         rec: &mut Transcript,
     ) -> Result<()> {
@@ -106,7 +108,7 @@ impl Mind {
             messages.push(Message::Assistant { text: reply.text.clone(), tool_calls: reply.tool_calls.clone() });
 
             let stamp = Stamp { agent: Some(self.pack.stamp()), model: Some(model) };
-            for call in &reply.tool_calls {
+            for (i, call) in reply.tool_calls.iter().enumerate() {
                 log.tools.push(call.name.clone());
                 match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
                     Call::Result(content) => {
@@ -116,6 +118,12 @@ impl Mind {
                     Call::Stop(why) => {
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why }));
                         log.outcome = format!("被拦：{why}");
+                        // 每个调用都要有结果：追问时这几轮还要发给模型，缺了结果模型那边报错。
+                        messages.push(Message::Tool { call_id: call.id.clone(), content: json!({ "tool": call.name, "denied": why }).to_string() });
+                        for rest in &reply.tool_calls[i + 1..] {
+                            let skipped = json!({ "tool": rest.name, "skipped": "前一个被拦下，这个没做" });
+                            messages.push(Message::Tool { call_id: rest.id.clone(), content: skipped.to_string() });
+                        }
                         // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
                         if background {
                             eprintln!("[mind] 事件回合被拦：{why}");
@@ -127,7 +135,8 @@ impl Mind {
                 }
             }
             // 这一步只做了本地动作：灯闪过就算说完了，不再问模型要话。
-            if turn.all_local {
+            // 人的话里有几步就接着问：模型可能一步只做一件（「起来，然后往后退」先只调了站起来）。
+            if turn.all_local && !several {
                 return Ok(());
             }
         }

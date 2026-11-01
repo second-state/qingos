@@ -41,6 +41,8 @@ pub struct Installed {
     pub mic: bool,
     /// 要打电话（docs/adr/0019）。
     pub call: bool,
+    /// 要 MCU（docs/adr/0021）。
+    pub mcu: bool,
     pub events: Vec<String>,
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
@@ -59,6 +61,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         location: m.app.location,
         mic: m.app.mic,
         call: m.app.call,
+        mcu: m.app.mcu,
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),

@@ -3,6 +3,8 @@
 #
 #   image/docker/build.sh                 # x86_64
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
+#   PRODUCT=family-display image/docker/build.sh   # 产品的镜像（docs/adr/0020），两种 ARCH 都行
+#   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 小黄鸭（没屏；先 firmware/qduck/build.sh）
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
 # 容器只有 colima 给的核数：`colima start --cpu 8 --memory 8` 之后板子的内核约二十分钟。
@@ -14,7 +16,7 @@ TAG=qing-build:$(cat image/docker/Dockerfile image/docker/musl-cc.sh | shasum | 
 docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/docker
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --git-common-dir)
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" "$TAG" bash -c '
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
   if [ "$ARCH" = arm64 ]; then

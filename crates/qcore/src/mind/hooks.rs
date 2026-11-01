@@ -9,6 +9,7 @@
 
 use super::{show, Mind};
 use crate::bus::Event;
+use crate::capability::Effect;
 use crate::guard::{Origin, Performed, Stamp};
 use crate::transcript::Transcript;
 use crate::types::{Principal, Risk, ToolCall, ToolSpec};
@@ -92,12 +93,20 @@ pub(super) async fn before_call(
     }
     let origin = if background { Origin::Event } else { Origin::Person };
     match m.guard.perform_by(call, me, &m.user, rx, origin, stamp).await {
-        Performed::Done { summary, result, card, silent, .. } => {
+        Performed::Done { summary, result, card, silent, effect, .. } => {
+            // 查来的东西要模型说给人听：本地的查询也不算「灯闪过就完」。
+            if effect == Effect::None {
+                turn.all_local = false;
+            }
             Call::Result(after_call(m, call, specs, summary, result, card, silent))
         }
         Performed::Denied(why) => Call::Stop(why),
         // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
-        Performed::Failed(err) => Call::Result(json!({ "tool": call.name, "args": call.args, "error": err })),
+        // 本地的没成也一样：灯不闪，人不知道，要模型说一句或者换个做法。
+        Performed::Failed(err) => {
+            turn.all_local = false;
+            Call::Result(json!({ "tool": call.name, "args": call.args, "error": err }))
+        }
     }
 }
 

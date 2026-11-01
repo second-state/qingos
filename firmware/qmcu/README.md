@@ -11,7 +11,7 @@ Linux 那边的核心（`qing`）通过串口告诉它状态，它自己画灯�
 | Linux（MPU，QRB2210） | `/dev/ttyHS1` | Qualcomm GENI 串口（内核 `CONFIG_SERIAL_QCOM_GENI`） |
 | MCU（STM32U585） | `Serial2`（LPUART1） | 官方 Linux 上被 Router Bridge 占着；我们自己的系统里它就是桥 |
 
-115200 波特。`image/qing.toml` 里 `[bridge] serial = "/dev/ttyHS1"`（QEMU 里是 `/dev/ttyS1`）。
+115200 波特。`image/machine/desk/qing.toml` 里 `[bridge] serial = "/dev/ttyHS1"`（QEMU 里是 `/dev/ttyS1`）。
 
 ## 接什么
 

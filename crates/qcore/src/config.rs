@@ -84,6 +84,10 @@ pub struct AppSection {
     pub mic: bool,
     /// 要打电话（docs/adr/0019）。不写就打不了，也收不到来电。
     pub call: bool,
+    /// 要 MCU（docs/adr/0021）：和 MCU 收发帧。一台设备只给一个 app。
+    pub mcu: bool,
+    /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
+    pub rate_hz: u32,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
     /// 主动推卡的上限（每小时）。
@@ -104,6 +108,8 @@ impl Default for AppSection {
             location: false,
             mic: false,
             call: false,
+            mcu: false,
+            rate_hz: 0,
             events: vec![],
             pushes_per_hour: 6,
         }
@@ -132,6 +138,9 @@ impl AppManifest {
         }
         if a.command.is_empty() {
             anyhow::bail!("{}：要有 command", path.display());
+        }
+        if a.rate_hz > 200 {
+            anyhow::bail!("{}：rate_hz 最多 200", path.display());
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
@@ -168,6 +177,8 @@ impl AppManifest {
             location: a.location,
             mic: a.mic,
             call: a.call,
+            mcu: a.mcu,
+            rate_hz: a.rate_hz,
             uid: None,
             env: Default::default(),
             events: a.events.clone(),
@@ -293,6 +304,10 @@ pub struct NetCfg {
     pub wifi_ssid: String,
     pub wifi_psk_env: String,
     pub wifi_psk_file: String,
+    /// 配网热点的名字（docs/adr/0021）：有无线网卡、Wi‑Fi 没连上时开它，手机连上来填家里的 Wi‑Fi。空着就不开。
+    pub setup_ap: String,
+    /// 配网热点的口令。写在说明书上，人人都能知道：热点只在没网时开，配完就关。
+    pub setup_psk: String,
 }
 
 impl Default for NetCfg {
@@ -305,6 +320,8 @@ impl Default for NetCfg {
             wifi_ssid: String::new(),
             wifi_psk_env: "QING_WIFI_PSK".into(),
             wifi_psk_file: "/var/qing/wifi.key".into(),
+            setup_ap: String::new(),
+            setup_psk: "qing1234".into(),
         }
     }
 }
@@ -354,6 +371,12 @@ pub struct CapProcess {
     /// 要打电话（清单的 call）。只给 wasm app。
     #[serde(default)]
     pub call: bool,
+    /// 要 MCU（清单的 mcu）。只给 wasm app。
+    #[serde(default)]
+    pub mcu: bool,
+    /// 定频调用（清单的 rate_hz）。只给 wasm app。
+    #[serde(default)]
+    pub rate_hz: u32,
     /// Linux 用户 id。不写就按顺序从 1001 起分。
     pub uid: Option<u32>,
     /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。
@@ -670,7 +693,11 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读不到配置 {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))
+        let cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+        if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
+            anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
+        }
+        Ok(cfg)
     }
 
     /// 有文件就读，没有就用默认值（假模型、当前目录的 qing.db）。
@@ -728,6 +755,13 @@ impl Default for AudioCfg {
 pub struct BridgeCfg {
     /// 串口设备；空着就不起桥。
     pub serial: Option<String>,
+    /// 走二进制帧的 MCU（docs/adr/0021）：串口设备、unix socket，或 `tcp:<主机>:<端口>`（开发机上连仿真）。
+    /// 和 serial 二选一：一台设备一个 MCU。
+    pub mcu: Option<String>,
+    /// 擎自己刷 MCU 用的三根线：`<GPIO 控制器>:<SWCLK>,<SWDIO>,<复位>`（板子上 `500000.pinctrl:26,25,38`）。
+    pub swd: Option<String>,
+    /// 开机刷进 MCU 的固件（Arduino 编出的 `*.elf-zsk.bin`）。同一目录有 loader.bin 就一起对。和上次刷的一样就不动。
+    pub mcu_firmware: Option<String>,
     pub baud: u32,
     /// 多近算“有人走近”（厘米）。
     pub near_cm: u32,
@@ -737,6 +771,9 @@ impl Default for BridgeCfg {
     fn default() -> Self {
         BridgeCfg {
             serial: None,
+            mcu: None,
+            swd: None,
+            mcu_firmware: None,
             baud: 115_200,
             near_cm: 80,
         }

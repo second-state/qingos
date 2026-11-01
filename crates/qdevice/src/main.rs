@@ -20,8 +20,6 @@ static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod appcmd;
 mod otacmd;
 mod shell;
-// 没屏的设备现在还没有换网的入口（以后是热点配网页）。
-#[cfg_attr(not(feature = "screen"), allow(dead_code))]
 mod wifi;
 
 struct Args {
@@ -121,6 +119,7 @@ async fn main() -> Result<()> {
     //   qing.mic=<wav>            用一个文件当麦克风
     //   qing.cap_env=NAME=VALUE   给每个能力进程多一个环境变量（比如把天气接口指到假服务器），可以写多个
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
+    //   qing.mcu=<设备>            走二进制帧的 MCU 换一条线（QEMU 里接仿真，image/duck-test.sh）
     //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
     //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
     //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
@@ -137,6 +136,9 @@ async fn main() -> Result<()> {
                 exec = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.mcu=") {
+                cfg.bridge.mcu = Some(v.to_string());
+                cfg.bridge.serial = None; // 一台设备一个 MCU：这条线给了帧，文字的桥就不开
             } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
                 cfg.screen.rotate = v.parse().unwrap_or(0);
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
@@ -206,11 +208,11 @@ async fn main() -> Result<()> {
     }
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
-    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看）；关着就照常（空着是开机随机）。
+    qconsole::overlay_settings(&mut cfg, &store);
+    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
     if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
         cfg.console.code = cfg.console.dev_code.clone();
     }
-    qconsole::overlay_settings(&mut cfg, &store);
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
     if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
         if !ssid.trim().is_empty() {
@@ -298,7 +300,7 @@ async fn main() -> Result<()> {
     };
 
     // 桥：串口那头的 MCU 管灯环、按键、静音开关、距离。没配就只有终端上的 /a /b /c。
-    let bridge = match &cfg.bridge.serial {
+    let mut bridge = match &cfg.bridge.serial {
         Some(path) => match qbridge::Bridge::open(path, cfg.bridge.baud, bus.clone(), keys.physical()) {
             Ok(b) => Some(b),
             Err(e) => {
@@ -308,6 +310,57 @@ async fn main() -> Result<()> {
         },
         None => None,
     };
+
+    // 走二进制帧的 MCU（ADR 0021）：app 的通道交给清单要了 mcu 的 app；
+    // 系统的通道一帧是桥协议的一行：键、全部停下、灯、MCU 的日志，和串口的桥一样走。
+    // 擎自己刷 MCU（ADR 0021）：数据盘上的固件和上次刷的不一样才刷，刷完 MCU 自己复位，线会重连。
+    #[cfg(target_os = "linux")]
+    if let (Some(spec), Some(fw)) = (cfg.bridge.swd.clone(), cfg.bridge.mcu_firmware.clone()) {
+        let record = std::path::Path::new(&cfg.storage.path).with_file_name("mcu-flashed.bin");
+        let done = tokio::task::spawn_blocking(move || {
+            qbridge::swd::sync(&spec, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
+        })
+        .await;
+        match done {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => eprintln!("[mcu] 刷固件没成：{e:#}（MCU 上原来的固件照跑）"),
+            Err(e) => eprintln!("[mcu] 刷固件的线程没了：{e}"),
+        }
+    }
+    if let Some(path) = &cfg.bridge.mcu {
+        match qbridge::link::open(path, cfg.bridge.baud) {
+            Ok((tx, mut rx)) => {
+                let (b, sys_in, mut sys_out) = qbridge::Bridge::over_frames(path.as_str(), bus.clone(), keys.physical());
+                bridge = Some(b);
+                let (app_tx, mut app_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                qmcp::mcu::connect(app_tx);
+                tokio::spawn(async move {
+                    loop {
+                        let frame = tokio::select! {
+                            Some(p) = app_rx.recv() => (qbridge::frame::APP, p),
+                            Some(p) = sys_out.recv() => (qbridge::frame::SYSTEM, p),
+                            else => return,
+                        };
+                        if tx.send(frame).is_err() {
+                            return;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((chan, p)) = rx.recv().await {
+                        match chan {
+                            qbridge::frame::APP => qmcp::mcu::arrived(p),
+                            qbridge::frame::SYSTEM => {
+                                let _ = sys_in.send(p);
+                            }
+                            _ => {}
+                        }
+                    }
+                });
+            }
+            Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
+        }
+    }
 
     // 局域网控制台。
     let console = if cfg.console.enabled {
@@ -447,6 +500,7 @@ async fn main() -> Result<()> {
     // 一直看着网：掉线了自己重连，租约过半就续（qnet::keep）。设备上才有（开发机走系统的网络）。
     if cfg.net.dhcp {
         let net = cfg.net.clone();
+        #[cfg(feature = "screen")]
         let store = store.clone();
         #[cfg(feature = "screen")]
         let h = face.as_ref().map(|f| f.wifi_handle());
@@ -476,6 +530,16 @@ async fn main() -> Result<()> {
                 }
             })
             .await;
+        });
+    }
+    // 配网热点（docs/adr/0021）：配了 [net] setup_ap，开机又没连上 Wi‑Fi，就开热点等手机来填。
+    if cfg.net.dhcp && !cfg.net.setup_ap.trim().is_empty() {
+        let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
+        tokio::spawn(async move {
+            if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
+                println!("{DIM}联网：{info}{RESET}");
+                after_online(&net, info.ip);
+            }
         });
     }
     banner(

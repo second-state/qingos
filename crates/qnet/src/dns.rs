@@ -1,4 +1,5 @@
 //! 最小的 DNS 解析：问一个 A 记录，解析回复，会处理名字压缩。
+//! 还有一个只答自己的服务端（[`answer_all`]）：配网热点上什么名字都指到设备，手机就弹出配网页。
 
 use anyhow::{bail, Context, Result};
 use std::net::{Ipv4Addr, SocketAddrV4};
@@ -57,6 +58,37 @@ fn skip_name(b: &[u8], mut i: usize) -> Option<usize> {
     }
 }
 
+/// 在 `me`:53 上答 DNS：什么名字的 A 记录都是 `me`，别的类型答没有。不返回。
+pub async fn answer_all(me: Ipv4Addr) -> Result<()> {
+    let sock = UdpSocket::bind(SocketAddrV4::new(me, 53)).await.context("DNS 绑不上 53 端口")?;
+    let mut buf = vec![0u8; 512];
+    loop {
+        let (n, from) = sock.recv_from(&mut buf).await?;
+        if let Some(r) = answer(&buf[..n], me) {
+            sock.send_to(&r, from).await.ok();
+        }
+    }
+}
+
+/// 一个问题的回答。不是标准查询（应答、多个问题、坏包）就 None。
+fn answer(q: &[u8], me: Ipv4Addr) -> Option<Vec<u8>> {
+    if q.len() < 12 || q[2] & 0x80 != 0 || u16_at(q, 4)? != 1 {
+        return None;
+    }
+    let end = skip_name(q, 12)? + 4;
+    let qtype = u16_at(q, end - 4)?;
+    let mut r = q.get(..end)?.to_vec();
+    r[2] = 0x80 | (q[2] & 0x01); // 应答，照抄「要递归」
+    r[3] = 0x80; // 能递归，没出错
+    r[6..12].fill(0);
+    if qtype == 1 {
+        r[7] = 1; // 一条回答
+        r.extend_from_slice(&[0xC0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
+        r.extend_from_slice(&me.octets());
+    }
+    Some(r)
+}
+
 fn parse(b: &[u8], id: u16) -> Result<Vec<Ipv4Addr>> {
     if u16_at(b, 0) != Some(id) {
         bail!("DNS 回复的 id 不对");
@@ -108,6 +140,22 @@ mod tests {
         let ips = parse(&r, 0x1234).unwrap();
         assert_eq!(ips, vec![Ipv4Addr::new(93, 184, 216, 34)]);
         assert!(parse(&r, 0x9999).is_err());
+    }
+
+    /// 只答自己：A 记录都指到设备；AAAA 答没有；我们自己的解析认得这个回答。
+    #[test]
+    fn answers_everything_with_me() {
+        let me = Ipv4Addr::new(192, 168, 4, 1);
+        let q = build(0x4242, "captive.apple.com").unwrap();
+        assert_eq!(parse(&answer(&q, me).unwrap(), 0x4242).unwrap(), vec![me]);
+        let mut q6 = q.clone();
+        let at = q6.len() - 3;
+        q6[at] = 28;
+        let r = answer(&q6, me).unwrap();
+        assert!(parse(&r, 0x4242).unwrap().is_empty());
+        let mut reply = q.clone();
+        reply[2] |= 0x80;
+        assert!(answer(&reply, me).is_none(), "应答不再答");
     }
 
     #[test]

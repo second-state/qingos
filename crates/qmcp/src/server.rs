@@ -107,6 +107,18 @@ async fn handle(registry: &Registry, method: &str, params: Value) -> Result<Valu
                 })),
             }
         }
+        "qing/check" => {
+            let name = params["name"]
+                .as_str()
+                .ok_or_else(|| anyhow!("要有 name"))?;
+            let cap = registry
+                .get(name)
+                .ok_or_else(|| anyhow!("没有「{name}」"))?;
+            Ok(match cap.check(&params["args"]).await {
+                Ok(()) => json!({}),
+                Err(e) => json!({ "why": e.to_string() }),
+            })
+        }
         "qing/undo" => {
             let name = params["name"]
                 .as_str()

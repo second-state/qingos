@@ -6,12 +6,14 @@
 //! - [`sntp`]：时间同步，联网之后把系统时钟拨准
 //! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
 //! - [`modem`]：UNO Q 的 Wi‑Fi 跑在 modem 上，modem 要的两个帮手（rmtfs、TFTP）
+//! - [`ap`]：配网热点：没有 Wi‑Fi 可连时自己开一个，手机连上来填家里的 Wi‑Fi
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
 
 // 底座的网络（网卡、DHCP、路由、mDNS）直接用 Linux 的 ioctl 和 socket 选项。别的系统（Mac 上跑模拟器）
 // 只有解析和 HTTP 客户端，联网走系统的。
+pub mod ap;
 #[cfg(target_os = "linux")]
 pub mod dhcp;
 pub mod dns;

@@ -35,7 +35,7 @@ base_url = "http://192.168.1.20:11434/v1"
 model = "qwen3:8b"
 
 [[model.backends]]                   # 识别用的：OpenAI 兼容接口，型号写识别模型。推荐硅基流动：国内直连，中文识别
-name = "audio"                       # （2026-10-22 定的推荐，还没用真 key 试过）
+name = "audio"                       # （2026-10-22 定的推荐。硅基流动没用真 key 试过；别的 OpenAI 兼容网关 11-01 试过，见下）
 backend = "openai"
 base_url = "https://api.siliconflow.cn/v1"
 api_key_env = "QING_AUDIO_KEY"
@@ -62,6 +62,9 @@ judge = "lan"                        # 小判断只给家里那台；绑的后�
 [model.budget]
 tokens_per_day = 2000000             # 每个主体一天的额度；人格在 [[agent]] 里可以单独写 tokens_per_day
 ```
+
+真的识别、合成后端走一个来回（合成一句再识别回来）：`crates/qcore/tests/voice_real.rs`，要网、要 key，默认不跑，
+地址和型号从环境变量读。2026-11-01 用一个 OpenAI 兼容的网关跑过：识别 1.8 到 2.4 秒；合成 3 秒左右，第一块 2.3 秒上下（晚上四次的数，上午第一次是 4.1 秒）。
 
 ## 入口：一次请求
 

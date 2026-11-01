@@ -1,6 +1,6 @@
 # 擎 Qing
 
-给设备用的 agent harness。装在自己的硬件上时是一个完整的操作系统：Linux 内核之上只有我们自己的用户态，没有发行版，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者。模型在远端。权限、确认、记录在本机。统一语言在 [CONTEXT.md](CONTEXT.md)。
+基于 Linux 内核的 agentic 操作系统：内核之上只有我们自己的用户态。不用通用发行版，不跑别的 Linux 程序，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者。模型在远端。权限、确认、记录在本机。统一语言在 [CONTEXT.md](CONTEXT.md)。
 
 系统叫擎（Qing）；代码里一律小写 `qing`。
 

@@ -1,7 +1,7 @@
 # 擎 Qing · 设计说明
 
-擎（Qing）是给设备用的 agent harness。设备指嵌入式硬件、可穿戴和手机。第一台是 UNO Q 外接 8 寸触摸屏。
-装在自己的硬件上时，擎是一个完整的操作系统：Linux 内核之上，一个 Rust 写的用户态接管整台设备。没有桌面，没有发行版，没有要人点开的 app。
+擎（Qing）是基于 Linux 内核的 agentic 操作系统。设备指嵌入式硬件、可穿戴和手机。第一台是 UNO Q 外接 8 寸触摸屏。
+Linux 内核之上，一个 Rust 写的用户态接管整台设备。不用通用发行版，不跑别的 Linux 程序。没有桌面，没有要人点开的 app。
 
 人和 agent 是这台设备的两个使用者。权限、确认、记录在本机。模型在远端。
 
@@ -276,7 +276,8 @@ crates/
 apps/
   agenda/ list/ family/   真 app：日程、清单、家庭时光屏
   <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qcaps）
-image/           镜像、QEMU、验收脚本；board/unoq/ 是板子的
+sim/vibeduck/    小黄鸭的 MuJoCo 仿真，开发机上的 Python（docs/adr/0021）
+image/           镜像、QEMU、验收脚本；board/ 是板子的，machine/ 是机型的，product/ 是产品的（docs/adr/0020）
 docs/            这份文档
 qing.toml        开发机配置样例
 demo.txt         四件事脚本

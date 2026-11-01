@@ -44,6 +44,10 @@ pub mod prelude {
 pub trait Capability: Send {
     fn spec(&self) -> ToolSpec;
     fn call(&self, args: Value) -> Result<Outcome>;
+    /// 现在能不能做。要人确认的能力，系统问人之前先调它：做不了就返回为什么，人不用白按确认键。默认能做。
+    fn check(&self, _args: &Value) -> Result<()> {
+        Ok(())
+    }
     fn undo(&self, _args: &Value, _result: &Value) -> Result<String> {
         bail!("不可撤销")
     }
@@ -70,6 +74,8 @@ pub enum Event {
     Mute { on: bool },
     /// 外设报的事。
     Notice { source: String, text: String },
+    /// 人要全部停下（清单要了 mcu 的 app 不用订阅也收到，docs/adr/0021）。要动的东西马上停。
+    Halt,
     /// 不认识的，原样给你。
     Other(Value),
 }
@@ -111,6 +117,7 @@ impl Event {
             Some("near") => Event::Near { on: v["on"].as_bool().unwrap_or(false) },
             Some("mute") => Event::Mute { on: v["on"].as_bool().unwrap_or(false) },
             Some("notice") => Event::Notice { source: s("source").unwrap_or_default(), text: s("text").unwrap_or_default() },
+            Some("halt") => Event::Halt,
             _ => Event::Other(v.clone()),
         }
     }
@@ -128,12 +135,14 @@ pub enum CallState {
 }
 
 type EventFn = Box<dyn Fn(&Value) + Send>;
+type TickFn = Box<dyn Fn() + Send>;
 
-/// 一个 app：几个能力，可选一个事件处理函数。
+/// 一个 app：几个能力，可选一个事件处理函数、一个定频函数。
 #[derive(Default)]
 pub struct App {
     caps: Vec<Box<dyn Capability>>,
     on_event: Option<EventFn>,
+    on_tick: Option<TickFn>,
 }
 
 impl App {
@@ -147,6 +156,10 @@ impl App {
     /// 同上，解好的 [`Event`]。
     pub fn on(&mut self, f: impl Fn(Event) + Send + 'static) {
         self.on_event = Some(Box::new(move |v| f(Event::parse(v))));
+    }
+    /// 清单写了 `rate_hz`：系统按这个频率调 `f`（docs/adr/0021）。一次要在一个周期里算完，不能等。
+    pub fn every(&mut self, f: impl Fn() + Send + 'static) {
+        self.on_tick = Some(Box::new(f));
     }
     fn get(&self, name: &str) -> Option<&dyn Capability> {
         self.caps.iter().find(|c| c.spec().name == name).map(|c| c.as_ref())
@@ -169,6 +182,14 @@ impl App {
                         "isError": false
                     }),
                     Err(e) => json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true }),
+                })
+            }
+            "qing/check" => {
+                let name = params["name"].as_str().ok_or_else(|| anyhow!("要有 name"))?;
+                let cap = self.get(name).ok_or_else(|| anyhow!("没有「{name}」"))?;
+                Ok(match cap.check(&params["args"]) {
+                    Ok(()) => json!({}),
+                    Err(e) => json!({ "why": e.to_string() }),
                 })
             }
             "qing/undo" => {
@@ -219,6 +240,14 @@ pub fn __call(req: &[u8]) -> Vec<u8> {
     serde_json::to_vec(&out).unwrap_or_default()
 }
 
+/// 给运行时用：定频调一次。
+#[doc(hidden)]
+pub fn __tick() {
+    if let Some(f) = APP.lock().unwrap().as_ref().and_then(|a| a.on_tick.as_ref()) {
+        f();
+    }
+}
+
 /// 把 app 搭起来、导出运行时要的几个函数。
 #[macro_export]
 macro_rules! main {
@@ -226,6 +255,10 @@ macro_rules! main {
         #[no_mangle]
         pub extern "C" fn qinit() {
             $crate::__init($build);
+        }
+        #[no_mangle]
+        pub extern "C" fn qing_tick() {
+            $crate::__tick();
         }
         #[no_mangle]
         pub extern "C" fn qing_alloc(len: u32) -> u32 {
@@ -284,6 +317,8 @@ pub mod host {
             pub fn call_send(id: u64, ptr: u32, len: u32);
             pub fn call_stop(id: u64);
             pub fn call_listen(ptr: u32, len: u32) -> i32;
+            pub fn mcu_send(ptr: u32, len: u32) -> i32;
+            pub fn mcu_recv() -> u64;
         }
     }
 
@@ -581,6 +616,30 @@ pub mod host {
     }
 
     /// GET 一个地址，要字符串。不是 2xx 就报错。
+    /// 给 MCU 发一帧的内容（docs/adr/0021；清单要 `mcu = true`）。内容是什么，app 和 MCU 固件自己约定，最长 1024 字节。
+    /// 没要 MCU、太长、线没接上回 false。
+    pub fn mcu_send(payload: &[u8]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::mcu_send(payload.as_ptr() as u32, payload.len() as u32) == 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::MCU_SENT.lock().unwrap().push(payload.to_vec());
+            true
+        }
+    }
+
+    /// 取 MCU 发来的最早一帧。没有回 None。系统最多替你留 64 帧，旧的先丢。
+    pub fn mcu_recv() -> Option<Vec<u8>> {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            take(ffi::mcu_recv())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::MCU_IN.lock().unwrap().pop_front()
+    }
+
     pub fn http_get(url: &str) -> Result<String> {
         let r = http("GET", url, &[], None)?;
         if !r.ok() {
@@ -739,6 +798,10 @@ pub mod host {
         pub static CALL_STOPS: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         /// `call_listen` 给的地址。
         pub static LISTEN: Mutex<Option<String>> = Mutex::new(None);
+        /// app 发给 MCU 的。
+        pub static MCU_SENT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+        /// MCU 发来、app 还没取的。
+        pub static MCU_IN: Mutex<std::collections::VecDeque<Vec<u8>>> = Mutex::new(std::collections::VecDeque::new());
     }
 
     /// 本机测试用的替身。
@@ -841,6 +904,21 @@ pub mod host {
             native::EVENTS.lock().unwrap().push(ev);
         }
 
+        /// MCU 发来一帧，之后 `host::mcu_recv` 取得到。
+        pub fn mcu_arrive(payload: &[u8]) {
+            native::MCU_IN.lock().unwrap().push_back(payload.to_vec());
+        }
+
+        /// app 发给 MCU 的，取走。
+        pub fn mcu_sent() -> Vec<Vec<u8>> {
+            std::mem::take(&mut *native::MCU_SENT.lock().unwrap())
+        }
+
+        /// 定频调一次（系统按清单的 `rate_hz` 调的那个）。
+        pub fn tick() {
+            crate::__tick();
+        }
+
         /// 清空内存里的数据（一个测试一个干净的开始）。
         pub fn reset() {
             native::DATA.lock().unwrap().clear();
@@ -854,6 +932,8 @@ pub mod host {
             native::CALL_SENT.lock().unwrap().clear();
             native::CALL_STOPS.lock().unwrap().clear();
             *native::LISTEN.lock().unwrap() = None;
+            native::MCU_SENT.lock().unwrap().clear();
+            native::MCU_IN.lock().unwrap().clear();
         }
     }
 }
@@ -864,6 +944,29 @@ mod tests {
 
     /// 数据和假联网是全局的：用它们的测试排队。
     static LOCK: Mutex<()> = Mutex::new(());
+
+    #[test]
+    fn check_answers_why_or_nothing() {
+        struct Picky;
+        impl Capability for Picky {
+            fn spec(&self) -> ToolSpec {
+                ToolSpec::new("t.picky", "挑", json!({ "type": "object" }))
+            }
+            fn check(&self, args: &Value) -> Result<()> {
+                if args["ok"] != true {
+                    bail!("现在不行");
+                }
+                Ok(())
+            }
+            fn call(&self, _args: Value) -> Result<Outcome> {
+                Ok(Outcome::silent(json!({}), "挑了", Effect::None))
+            }
+        }
+        let mut app = App::default();
+        app.add(Picky);
+        assert_eq!(app.handle("qing/check", json!({ "name": "t.picky", "args": {} })).unwrap(), json!({ "why": "现在不行" }));
+        assert_eq!(app.handle("qing/check", json!({ "name": "t.picky", "args": { "ok": true } })).unwrap(), json!({}));
+    }
 
     #[test]
     fn event_parses_every_kind() {
@@ -892,6 +995,7 @@ mod tests {
         assert!(matches!(Event::parse(&json!({ "kind": "tick", "at": "x" })), Event::Tick { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));
+        assert!(matches!(Event::parse(&json!({ "kind": "halt" })), Event::Halt));
         assert!(matches!(Event::parse(&json!({ "kind": "whatever" })), Event::Other(_)));
     }
 

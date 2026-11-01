@@ -1,0 +1,123 @@
+# 机型 VibeDuck（小黄鸭）
+
+照 XGO-Duck 的硬件：Arduino UNO Q、Luwu 扩展板、15 个飞特舵机、QMI8658 姿态传感器。没屏。
+XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板的物料表 2026-11-01 核过）。
+擎多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和说。
+方案在 docs/adr/0021。这一页是硬件到了那天照着做的事。
+
+## 到货前已经做好的
+
+| 什么 | 在哪 | 怎么验过 |
+|---|---|---|
+| 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
+| 鸭子 app：七个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
+| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（97 KB）；没上板 |
+| 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
+| 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
+| 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
+| 配网热点：手机连上来填家里的 Wi‑Fi | `crates/qnet/src/ap.rs` | `image/setup-ap-test.sh`（QEMU，模拟网卡）；没上板 |
+
+## 到货那天
+
+### 1. 出厂系统上先走一遍（ADR 0021 顺序第 3 步）
+
+用 XGO 的程序装好、校准、走起来。先确认硬件没问题，再换擎。顺手抄下这些（擎要用）：
+
+```sh
+cat /proc/asound/cards                          # 插上 Atom 看：应该有一块叫 qatom
+ls /dev/ttyHS*                                  # MPU 和 MCU 之间那条线
+cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 gpiochip 的 26、25、38
+```
+
+- 校准（零点）：XGO 的「Calibration」页，每个关节用手扳到机械中位，点「Set center & hold」。
+  零点存在舵机自己身上，不在 XGO 的文件里（见下面「零点」一节）。所以在出厂系统上校准一次，换擎以后照样用。
+- 舵机号：10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴。和 `firmware/qduck/duck.cpp` 的 `IDS` 对一下。
+
+### 2. 出擎的镜像，装上
+
+```sh
+firmware/qduck/build.sh                         # MCU 固件 → image/out/mcu/
+sim/vibeduck/get.sh                             # 鸭子 app 要的策略文件
+MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
+```
+
+装法和桌屏一样（image/board/unoq/README.md），先 `install.sh --try --dev` 只试一次。
+控制台口令在配网页上自己设（4 到 8 位数字，存在状态盘上，恢复出厂就没了）。开发者模式下是 `1234`（`dev_code`）。
+它和热点口令 `qing1234` 不是一个。三处和桌屏不一样：
+
+- 设备树用 USB 主机的那份：Atom 插在板子的 USB‑C 上。`DTB=qrb2210-arduino-imola-host.dtb`。
+  这样就没有 USB 串口了，日志走 Wi‑Fi（`scripts/board-log.sh`）。所以先连上 Wi‑Fi（下一步）。
+- 声卡按名字找（`[audio] alsa = "qatom,0"`）。Atom 上电先是 ESP32‑S3 的 USB 串口，固件起来后才换成声卡，开机后断一次再连是正常的。
+- **先量 Atom 有没有电**：鸭子的电从扩展板经排针进 UNO Q，USB‑C 当主机时要给 Atom 供 5 V。桌屏上认到 Atom 那次，电是扩展坞给的。
+  Atom 的灯不亮、`/proc/asound/cards` 里没有 qatom：中间接一个带电源的集线器，或者换普通 USB 声卡（`alsa` 写它的名字）。
+- 实体键：接 Modulino Buttons 之前，控制台网页的 A、B、C 算实体键（`[console] keys = true`）。接上改成 false。
+
+### 听和说
+
+识别和合成走云上的后端（docs/MODEL.md「角色」）。后端的地址和 key 不进仓库：连上 Wi‑Fi 以后在控制台加，存在状态盘上。
+`QING_AUDIO_URL`、`QING_AUDIO_KEY` 和下面三个型号放在 Mac 的 `.env` 里（先把它们导出到环境里），`CODE` 是控制台口令：
+
+```sh
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"audio","backend":"openai","base_url":"'"$QING_AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"'"$QING_LISTEN_MODEL"'","roles":["listen"]}'
+curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","backend":"openai","base_url":"'"$QING_AUDIO_URL"'",
+  "key":"'"$QING_AUDIO_KEY"'","model":"'"$QING_SPEAK_MODEL"'","voice":"'"$QING_SPEAK_VOICE"'","roles":["speak"]}'
+```
+
+2026-11-01 在开发机上用一个 OpenAI 兼容的网关走过一个来回（`crates/qcore/tests/voice_real.rs`，加控制台的同一条路）：
+识别 whisper-large-v3-turbo 1.8 到 2.4 秒；合成 qwen3-tts-flash（音色 Cherry）一共 3 秒左右，第一块声音要 2.3 到 2.4 秒
+（11-01 晚上又跑四次的数；上午第一次是 4.1 秒）。所以鸭子回话前要等两秒多。嫌慢就换一个真流式的合成后端。
+四次里有一次把「小黄鸭」识别成「小黄牙」（同音字），别的字都对。
+
+### 3. 开机看这几行
+
+| 看什么 | 日志里是 | 不对的话 |
+|---|---|---|
+| 刷 MCU | `[mcu] 刷固件：…`，最后是写好、跑起来 | 连不上：对一下第 1 步抄的三根线，改 `[bridge] swd` |
+| MCU 起来了 | `[mcu] …`（固件的 `LOG`）、桥的 `HELLO` | 帧对不上：`[bridge] baud` 两头都是 2 Mbps |
+| 舵机都在 | 没有 `舵机只回了 n 个` | 位图里缺的那几个：查线、查号 |
+| IMU | 没有 `IMU 读不到` | 地址 0x6A 还是 0x6B；线在 D20、D21 |
+| 配网热点 | `[ap] 热点「VibeDuck」开了` | `没有无线网卡`：modem 没起来，看 `scripts/board-log.sh state` |
+
+手机连「VibeDuck」（口令 `qing1234`），会弹出配网页；不弹就开 http://192.168.4.1/ 。
+填家里的 Wi‑Fi，再设一个控制台口令。升上去两声是连上了，降下来两声是没连上（热点再开）。连上以后手机回到家里的网，开 http://qing.local/ 。
+
+### 4. 先不装腿，对方向和零点
+
+- 发站姿（控制台里说「站起来」），对照 XGO 的图看每个关节。方向反了的改 `SIGN`（现在 15 个都是 −1）。
+  零点偏了的：先说「放松」，把那个关节扳到机械中位，说「校准 12 号舵机」，按确认键（见下面「零点」）。
+- 躺平、竖起来，看 app 算的重力方向（`状态` 能力）。IMU 的轴在 `readImu` 里换。
+- 嘴的增益是临时的（KP 10、KD 20），夹太紧就调小。
+- 体况：`状态` 能力里有 `battery_v`（电池几伏）和 `hottest`（最热的舵机几度）。对一下万用表量的电池电压。
+  电压、温度不对：寄存器地址（`duck.cpp` 的 `ADDR_PRESENT`、`PRESENT_LEN`）照的是飞特 STS 系列的表，和实物对。
+- 第 1 步在出厂系统上看一眼：XGO 的「All-servo protection」是 Enable（舵机自己过热、过流卸力）。
+
+### 5. 装上腿，量
+
+- 定频一次算多久：每五分钟一行 `[wasm] duck：一次平均 … 毫秒，最长 … 毫秒`。一个周期 20 毫秒，最长要明显小于它。
+- 走一段，和仿真比：仿真里要 0.15 米/秒，走出 0.10 米/秒。
+- 按住一个实体键三秒：全部停下。拔掉 MPU 和 MCU 之间的线（或者 `/quit`）：0.5 秒内舵机放松。
+- 阈值（`apps/duck/src/control.rs` 开头、`duck.cpp` 的 `HOT_C`）：走十分钟看舵机最热几度；电池从满走到没电，
+  看电压怎么掉、走路时往下掉多少。照着调「电量低」7.0 伏、「电快没了」6.6 伏、「太热」60°C。
+
+## 零点
+
+零点是舵机读数 2048（一圈 4096 格，2048 是一半）对着关节的哪个角度。策略的输出是「离站姿多少弧度」，
+固件把它换成「2047 加多少格」（`firmware/qduck/duck.cpp` 的 `CENTER`）。零点不准，每个关节都差一个固定角度，鸭子站歪、走偏。
+
+XGO 怎么做（`xgoduck_runtime_arduino` 的 `sketch/sketch.ino` `advanceCalibration`、`sketch/scs_bus.h` `servoMid`）：
+人把关节扳到机械中位，固件给那个舵机连发五次飞特的 `0x0B` 指令（中位校准），等 0.1 秒，再让它上力停在 2048。
+`0x0B` 让舵机把「现在的位置」记成 2048：舵机自己算偏移，存进自己的 EEPROM，断电也在。
+XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定的 2047。
+
+所以：
+- 一只校准过的鸭子，换成擎不用再校。擎的固件和 XGO 用同一个中心值。
+- 换了舵机，或者装腿时错了齿，要重校。擎里能做：
+
+  1. 说「放松」。舵机都不出力。
+  2. 把这个关节用手扳到机械中位。
+  3. 说「校准 12 号舵机」（`duck.center`）。它改的是舵机自己存的中位，原来的就没了，所以要按确认键。
+  4. 日志里出 `12 号舵机中位校准好了`。没出：舵机在用力，或者它没回话、读数不在中位。
+
+  MCU 那头和 XGO 一样：连发五次 `0x0B`，等 0.1 秒，再看读数离 2048 在不在 10 步以内。一次一个舵机。
+  校准时不能走、不能用力。仿真里验过（`sim/vibeduck/e2e.sh`）；真舵机上没验过。

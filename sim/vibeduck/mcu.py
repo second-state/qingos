@@ -1,0 +1,323 @@
+# /// script
+# requires-python = ">=3.12,<3.14"
+# dependencies = ["mujoco==3.17.0", "numpy", "onnxruntime", "colorama"]
+# ///
+"""仿真当 MCU（ADR 0021 第 2 步）：开一个 TCP 口，照真 MCU 的样子收发帧，跟着墙上的钟走。
+
+运行时的 `[bridge] mcu = "tcp:127.0.0.1:7600"` 连上来。鸭子 app 发目标角度，这里给关节和 IMU。
+没有策略：这一头只是身体和 MCU 固件。
+
+  uv run sim/vibeduck/mcu.py                    等运行时连上来，一直跑
+  uv run sim/vibeduck/mcu.py --secs 30 --trace /tmp/t.jsonl --video /tmp/duck.mp4
+  uv run sim/vibeduck/mcu.py --unix image/out/unoq/mcu.sock   连 QEMU 的第二个串口（image/duck-test.sh）
+  uv run sim/vibeduck/mcu.py --volts 7.2 --drain 1.5           电池从 7.2 伏起、一分钟掉 1.5 伏
+  uv run sim/vibeduck/mcu.py --hot 12                          12 号舵机用着力时一秒热 2°C
+
+帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
+通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
+  MCU → app，传感器，每 8 毫秒一帧：类型 1 | 序号 u32 | 时间 微秒 u32 | 角度 15×f32 | 角速度 15×f32
+                                    | 加速度 3×f32 | 角速度计 3×f32 | 标记 u8（1：舵机在用力）
+  app → MCU，目标：类型 2 | 模式 u8（0 放松，1 用力）| 目标角度 15×f32
+  app → MCU，中位校准：类型 3 | 关节 u8；MCU → app，结果：类型 4 | 关节 u8 | 结果 u8（1 好了）
+  仿真的舵机没有零点可改：放松着就回「好了」，用着力回「没做成」。
+  MCU → app，体况，每秒一帧：类型 5 | 温度 15×u8（°C）| 电压 15×u8（0.1 伏）| 错误 15×u8
+  舵机到 65°C 就放松（标记的第 2 位），凉到 55°C 以下再听目标（真 MCU 也这样）。
+关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
+角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
+收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
+"""
+
+import argparse
+import json
+import math
+import selectors
+import socket
+import struct
+import subprocess
+import time
+
+import numpy as np
+
+import body as B
+
+SENSOR = struct.Struct("<BII15f15f3f3fB")
+TARGET = struct.Struct("<BB15f")
+SENSOR_EVERY = 2  # 物理两步（8 毫秒）报一次
+HEALTH_EVERY = 250  # 一秒报一次体况
+SERVO_IDS = [10, 11, 12, 13, 14, 30, 31, 32, 33, 20, 21, 22, 23, 24, 34]  # 关节的顺序，apps/duck/src/wire.rs
+HOT_C, COOL_C, ROOM_C = 65, 55, 40
+STALE_S = 0.5
+SYSTEM, APP = 0, 1
+
+
+def crc16(data):
+    crc = 0xFFFF
+    for b in data:
+        crc ^= b << 8
+        for _ in range(8):
+            crc = ((crc << 1) ^ 0x1021) if crc & 0x8000 else crc << 1
+            crc &= 0xFFFF
+    return crc
+
+
+def encode(chan, payload):
+    body = struct.pack("<BH", chan, len(payload)) + payload
+    return b"\xA5\x5A" + body + struct.pack("<H", crc16(body))
+
+
+class Decoder:
+    def __init__(self):
+        self.buf = b""
+        self.bad = 0
+
+    def push(self, data):
+        self.buf += data
+        out = []
+        while True:
+            i = self.buf.find(b"\xA5\x5A")
+            if i < 0:
+                self.buf = self.buf[-1:] if self.buf.endswith(b"\xA5") else b""
+                return out
+            self.buf = self.buf[i:]
+            if len(self.buf) < 5:
+                return out
+            chan, n = struct.unpack_from("<BH", self.buf, 2)
+            if n > 1024:
+                self.bad += 1
+                self.buf = self.buf[2:]
+                continue
+            if len(self.buf) < 7 + n:
+                return out
+            (crc,) = struct.unpack_from("<H", self.buf, 5 + n)
+            if crc != crc16(self.buf[2:5 + n]):
+                self.bad += 1
+                self.buf = self.buf[2:]
+                continue
+            out.append((chan, self.buf[5:5 + n]))
+            self.buf = self.buf[7 + n:]
+
+
+class Mcu:
+    def __init__(self, a):
+        self.body = B.Body(a.kind, ball=a.ball)
+        self.home = self.stand_pose(a.kind)
+        self.body.reset(self.home)
+        self.body.write(self.home)
+        self.seq = 0
+        self.last_target = None  # 最后一次收到目标的时间（墙上的钟）
+        self.targets = 0
+        self.mode = 1
+        self.volts = a.volts
+        self.drain = a.drain / 60.0
+        self.temps = [float(ROOM_C)] * 15
+        self.heating = SERVO_IDS.index(a.hot) if a.hot else None
+        self.hot = False
+
+    @staticmethod
+    def stand_pose(kind):
+        # 站姿是策略文件里的 default_joint_pos（MCU 固件里也存一份）。
+        from duck import Policy
+        return Policy("roller" if kind == "roller" else "walk").home
+
+    def sensor(self):
+        b = self.body
+        q, dq = b.joints()
+        flags = (0 if b.relaxed else 1) | (2 if self.hot else 0)
+        self.seq += 1
+        return SENSOR.pack(1, self.seq, int(b.d.time * 1e6) & 0xFFFFFFFF,
+                           *q, 0.0, *dq, 0.0, *b.accel(), *b.gyro_rad(), flags)
+
+    def got(self, payload, now):
+        """收一帧 app 的；要回的帧返回出去。"""
+        if len(payload) == 2 and payload[0] == 3 and payload[1] < 15:
+            ok = self.body.relaxed
+            print(f"  中位校准关节 {payload[1]}：{'好了' if ok else '舵机在用力，不做'}", flush=True)
+            return bytes([4, payload[1], int(ok)])
+        if len(payload) != TARGET.size or payload[0] != 2:
+            return
+        v = TARGET.unpack(payload)
+        self.mode = v[1]
+        self.body.relaxed = self.mode == 0 or self.hot
+        if self.mode:
+            self.body.write(v[2:16])  # 第 15 个是嘴，仿真里没有
+        self.last_target = now
+        self.targets += 1
+
+    def warm(self, dt):
+        """电池慢慢掉；--hot 的那个舵机用着力时一秒热 2°C，放松时一秒凉 1°C。"""
+        self.volts -= self.drain * dt
+        if self.heating is not None:
+            t = self.temps[self.heating]
+            self.temps[self.heating] = t + 2 * dt if not self.body.relaxed else max(ROOM_C, t - dt)
+        top = max(self.temps)
+        if not self.hot and top >= HOT_C:
+            self.hot = True
+            self.body.relaxed = True
+            print(f"  舵机 {top:.0f}°C，太热：放松", flush=True)
+        elif self.hot and top < COOL_C:
+            self.hot = False
+            print(f"  舵机凉下来了（{top:.0f}°C）", flush=True)
+
+    def health(self):
+        temps = bytes(int(t) for t in self.temps)
+        volts = bytes([max(0, min(255, round(self.volts * 10)))] * 15)
+        return b"\x05" + temps + volts + bytes(15)
+
+    def check_stale(self, now):
+        if self.last_target is not None and now - self.last_target > STALE_S and not self.body.relaxed:
+            self.body.relaxed = True
+            print("  目标断了 0.5 秒：舵机放松", flush=True)
+
+    def tilt(self):
+        return math.degrees(math.acos(max(-1.0, min(1.0, -self.body.gravity()[2]))))
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--port", type=int, default=7600)
+    p.add_argument("--unix", help="不开 TCP 口，去连这个 unix socket（QEMU 的串口那头），断了每半秒再连")
+    p.add_argument("--kind", default="duck", choices=list(B.KINDS))
+    p.add_argument("--ball", action="store_true", help="脚前面放一个球（踢球用）")
+    p.add_argument("--secs", type=float, help="跑这么多秒就停（不给就一直跑）")
+    p.add_argument("--trace", help="每 0.1 秒记一行 JSON：时间、位置、高度、朝向、歪多少、舵机")
+    p.add_argument("--video", help="录成 mp4（要 ffmpeg），25 帧每秒")
+    p.add_argument("--volts", type=float, default=8.0, help="电池开始时几伏（满电 8.4）")
+    p.add_argument("--drain", type=float, default=0.0, help="电池一分钟掉几伏")
+    p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
+    a = p.parse_args()
+
+    mcu = Mcu(a)
+    if a.ball:
+        mcu.body.reset(mcu.home, ball=(0.11, 0.0413))
+        mcu.body.write(mcu.home)
+    sel = selectors.DefaultSelector()
+    srv = None
+    if a.unix:
+        print(f"仿真的 MCU 去连 {a.unix}，等运行时连上来", flush=True)
+    else:
+        srv = socket.create_server(("127.0.0.1", a.port))
+        srv.setblocking(False)
+        sel.register(srv, selectors.EVENT_READ)
+        print(f"仿真的 MCU 在 tcp:127.0.0.1:{a.port}，等运行时连上来", flush=True)
+    conn, dec = None, Decoder()
+    next_dial = 0.0
+
+    trace = open(a.trace, "w") if a.trace else None
+    ff = renderer = cam = None
+    if a.video:
+        import mujoco
+        renderer = mujoco.Renderer(mcu.body.m, 360, 480)
+        cam = mujoco.MjvCamera()
+        cam.type = mujoco.mjtCamera.mjCAMERA_TRACKING
+        cam.trackbodyid = mcu.body.trunk
+        cam.distance, cam.azimuth, cam.elevation = 0.7, 135, -20
+        ff = subprocess.Popen(
+            ["ffmpeg", "-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgb24",
+             "-s", "480x360", "-r", "25", "-i", "-", "-pix_fmt", "yuv420p", a.video],
+            stdin=subprocess.PIPE)
+
+    t0 = time.monotonic()
+    step, late, last_print, last_targets = 0, 0, 0.0, 0
+    try:
+        while a.secs is None or step * B.TIMESTEP < a.secs:
+            # 跟着墙上的钟：第 step 步在 t0 + step × 4 毫秒。落后超过 0.1 秒就不追了。
+            due = t0 + step * B.TIMESTEP
+            now = time.monotonic()
+            wait = max(0.0, due - now)
+            if now - due > 0.1:
+                late += 1
+                t0 = now - step * B.TIMESTEP
+            if a.unix and conn is None and now >= next_dial:
+                # QEMU 的串口：socket 一直在，运行时开没开串口这头看不出来。连上就算连着。
+                next_dial = now + 0.5
+                try:
+                    c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    c.connect(a.unix)
+                    c.setblocking(False)
+                    sel.register(c, selectors.EVENT_READ)
+                    conn, dec = c, Decoder()
+                    print(f"  {step * B.TIMESTEP:6.1f} 秒  连上了 {a.unix}", flush=True)
+                except OSError:
+                    pass
+            for key, _ in (sel.select(timeout=wait) if sel.get_map() else []):  # 没有可等的，下面睡到点
+                if key.fileobj is srv:
+                    c, _ = srv.accept()
+                    if conn is not None:
+                        sel.unregister(conn)
+                        conn.close()
+                    c.setblocking(False)
+                    c.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    sel.register(c, selectors.EVENT_READ)
+                    conn, dec = c, Decoder()
+                    print(f"  {step * B.TIMESTEP:6.1f} 秒  运行时连上了", flush=True)
+                    conn.sendall(encode(SYSTEM, "LOG 仿真的 MCU：连上了".encode()))
+                else:
+                    try:
+                        data = conn.recv(65536)
+                    except (BlockingIOError, InterruptedError):
+                        data = None
+                    except OSError:
+                        data = b""
+                    if data == b"":
+                        print(f"  {step * B.TIMESTEP:6.1f} 秒  运行时断了", flush=True)
+                        sel.unregister(conn)
+                        conn.close()
+                        conn = None
+                    elif data:
+                        for chan, payload in dec.push(data):
+                            if chan == APP and (reply := mcu.got(payload, time.monotonic())):
+                                conn.sendall(encode(APP, reply))
+            while time.monotonic() < due:
+                time.sleep(max(0.0, due - time.monotonic()))
+            mcu.check_stale(time.monotonic())
+            mcu.warm(B.TIMESTEP)
+            mcu.body.step()
+            step += 1
+            if step % HEALTH_EVERY == 0 and conn is not None:
+                try:
+                    conn.sendall(encode(APP, mcu.health()))
+                except OSError:
+                    pass
+            if step % SENSOR_EVERY == 0 and conn is not None:
+                try:
+                    conn.sendall(encode(APP, mcu.sensor()))
+                except OSError:
+                    pass
+            t = step * B.TIMESTEP
+            if ff and step % 10 == 0:
+                renderer.update_scene(mcu.body.d, cam)
+                ff.stdin.write(renderer.render().tobytes())
+            if trace and step % 25 == 0:
+                x, y, z, yaw = mcu.body.where()
+                row = dict(t=round(t, 2), x=round(x, 4), y=round(y, 4), z=round(z, 4),
+                           yaw=round(yaw, 4), tilt=round(mcu.tilt(), 1),
+                           relaxed=mcu.body.relaxed, targets=mcu.targets,
+                           volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1))
+                if mcu.body.ball is not None:
+                    row["ball_x"] = round(float(mcu.body.ball_xy()[0]), 4)
+                trace.write(json.dumps(row) + "\n")
+            if t - last_print >= 1.0:
+                last_print = t
+                x, y, z, yaw = mcu.body.where()
+                rate = mcu.targets - last_targets
+                last_targets = mcu.targets
+                print(f"  {t:6.1f} 秒  {'连着' if conn else '没连'}  目标 {rate}/秒"
+                      f"  x={x:+.2f} y={y:+.2f} 米  高 {z:.3f}  朝向 {math.degrees(yaw):+.0f}°"
+                      f"  歪 {mcu.tilt():.0f}°  舵机{'放松' if mcu.body.relaxed else '用力'}", flush=True)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        if trace:
+            trace.close()
+        if ff:
+            ff.stdin.close()
+            ff.wait()
+            renderer.close()
+        if late:
+            print(f"有 {late} 次物理落后墙上的钟 0.1 秒以上（这台机器算不过来）")
+        if dec.bad:
+            print(f"丢了 {dec.bad} 个坏帧")
+
+
+if __name__ == "__main__":
+    main()

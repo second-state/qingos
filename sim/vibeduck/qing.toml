@@ -1,0 +1,6 @@
+# 开发机上让运行时连仿真的 MCU（e2e.sh 用）。假模型：说的话只走意图。
+[bridge]
+mcu = "tcp:127.0.0.1:7600"
+
+[console]
+enabled = false

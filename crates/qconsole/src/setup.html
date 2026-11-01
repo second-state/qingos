@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>连 Wi‑Fi</title>
+<style>
+  :root { color-scheme: light dark; --bg: #f2f2f7; --card: #fff; --text: #000; --dim: #6e6e73; --line: #d1d1d6; --accent: #007aff; --bad: #ff3b30; }
+  @media (prefers-color-scheme: dark) { :root { --bg: #000; --card: #1c1c1e; --text: #fff; --dim: #98989d; --line: #38383a; --accent: #0a84ff; --bad: #ff453a; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 24px 16px; font: 17px/1.4 -apple-system, system-ui, sans-serif; background: var(--bg); color: var(--text); }
+  main { max-width: 480px; margin: 0 auto; }
+  h1 { font-size: 28px; margin: 0 0 4px; }
+  p { color: var(--dim); margin: 0 0 20px; }
+  .card { background: var(--card); border-radius: 12px; overflow: hidden; margin-bottom: 20px; }
+  .row { display: flex; justify-content: space-between; align-items: center; padding: 12px 16px; border-top: 1px solid var(--line); cursor: pointer; }
+  .row:first-child { border-top: 0; }
+  .row.on { color: var(--accent); font-weight: 600; }
+  .row small { color: var(--dim); }
+  input { width: 100%; font: inherit; padding: 12px 16px; border: 0; background: transparent; color: var(--text); }
+  label { display: block; font-size: 13px; color: var(--dim); margin: 0 16px 6px; }
+  button { width: 100%; font: inherit; font-weight: 600; padding: 14px; border: 0; border-radius: 12px; background: var(--accent); color: #fff; }
+  button:disabled { opacity: .4; }
+  #msg { margin-top: 16px; color: var(--dim); }
+  #msg.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<main>
+  <h1>连 Wi‑Fi</h1>
+  <p>选家里的 Wi‑Fi，填口令。设备会关掉这个热点，去连它。</p>
+  <label>附近的 Wi‑Fi</label>
+  <div class="card" id="list"><div class="row"><small>正在找…</small></div></div>
+  <label>名字</label>
+  <div class="card"><input id="ssid" autocomplete="off" autocapitalize="off" placeholder="Wi‑Fi 的名字"></div>
+  <label>口令</label>
+  <div class="card"><input id="psk" type="password" autocomplete="off" placeholder="8 到 63 个字符"></div>
+  <label>控制台口令</label>
+  <div class="card"><input id="code" inputmode="numeric" autocomplete="off" placeholder="不填就不改"></div>
+  <button id="go">连接</button>
+  <div id="msg"></div>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+function pick(name) {
+  $('ssid').value = name;
+  for (const r of document.querySelectorAll('#list .row')) r.classList.toggle('on', r.dataset.ssid === name);
+  $('psk').focus();
+}
+let local = 'http://qing.local/', needCode = false;
+fetch('/api/setup').then((r) => r.json()).then((s) => {
+  if (s.local) local = s.local;
+  needCode = !!s.need_code;
+  if (needCode) $('code').placeholder = '4 到 8 位数字，以后登录控制台用';
+  const list = $('list');
+  list.textContent = '';
+  if (!s.nearby.length) {
+    list.innerHTML = '<div class="row"><small>没找到。在下面直接填名字。</small></div>';
+    return;
+  }
+  for (const n of s.nearby) {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.dataset.ssid = n.ssid;
+    const name = document.createElement('span');
+    name.textContent = n.ssid;
+    const sig = document.createElement('small');
+    sig.textContent = n.signal_dbm > -60 ? '信号好' : n.signal_dbm > -75 ? '信号一般' : '信号弱';
+    row.append(name, sig);
+    row.onclick = () => pick(n.ssid);
+    list.append(row);
+  }
+});
+$('go').onclick = async () => {
+  const ssid = $('ssid').value.trim(), psk = $('psk').value, code = $('code').value.trim();
+  const msg = $('msg');
+  msg.className = '';
+  if (!ssid) { msg.className = 'bad'; msg.textContent = '先选或填 Wi‑Fi 的名字。'; return; }
+  if (psk.length < 8 || psk.length > 63) { msg.className = 'bad'; msg.textContent = '口令要 8 到 63 个字符。'; return; }
+  if ((code || needCode) && !/^[0-9]{4,8}$/.test(code)) { msg.className = 'bad'; msg.textContent = '控制台口令要 4 到 8 位数字。'; return; }
+  $('go').disabled = true;
+  try {
+    const r = await (await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ssid, psk, code }) })).json();
+    if (!r.ok) throw new Error(r.error || '没交上去');
+    msg.textContent = `设备去连「${ssid}」了。这个热点马上关掉。听声音：升上去的两声是连上了，降下来的两声是没连上（热点会再开，再填一次）。连上以后，手机回到「${ssid}」，打开 ${local} ${code ? `，口令是 ${code}` : ''}。`;
+  } catch (e) {
+    $('go').disabled = false;
+    msg.className = 'bad';
+    msg.textContent = e.message;
+  }
+};
+</script>
+</body>
+</html>

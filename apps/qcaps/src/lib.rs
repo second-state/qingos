@@ -126,6 +126,10 @@ struct Timers {
 
 static TIMERS: Mutex<Option<Timers>> = Mutex::new(None);
 
+/// 测试替身的 host 是全局的：用它的测试排着跑（real.rs 的也用这把）。
+#[cfg(test)]
+static HOST: Mutex<()> = Mutex::new(());
+
 fn timers() -> Timers {
     let mut g = TIMERS.lock().unwrap();
     if g.is_none() {
@@ -443,6 +447,10 @@ mod tests {
 
     #[test]
     fn timer_persists_and_cancels() {
+        // real.rs 的测试会清空 host 的数据：排队，开头自己清干净。
+        let _g = HOST.lock().unwrap_or_else(|e| e.into_inner());
+        host::test::reset();
+        *TIMERS.lock().unwrap() = None;
         let o = Timer.call(json!({ "seconds": 5, "label": "喝水" })).unwrap();
         let id = o.result["timer_id"].as_u64().unwrap();
         // 存下来了：清掉内存里的，再读还在。

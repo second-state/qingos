@@ -15,7 +15,7 @@
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
 | UNO 排针 | — | D2 → GND 当静音开关 | MCU | 固件认 |
 | 底部高速连接器 | JMEDIA、JMISC | 接 Media Carrier | MPU | 直通，主板信号都在 |
-| 调试串口 | ttyMSM0，115200，**1.8 V** | JCTL 排针 4/6 脚 | MPU | 内核 console。串口线要 1.8 V 的 |
+| 调试串口 | ttyMSM0，115200，**1.8 V** | JCTL 排针 4/6 脚，GND 在 1/7 脚 | MPU | 内核 console。串口线要 1.8 V 的。**11-02 接上验过** |
 | RTC | PMIC 里的（rtc-pm8xxx，compatible qcom,pm8941-rtc） | Media Carrier 的 VCOIN 可接纽扣电池 | MPU | **只能读不能写**：设备树没有 allow-set-time，出厂系统也写不进去，断电后从 1970 重走。开机靠 SNTP。要没网也对：纽扣电池 + 记「真实时间 − RTC」的差（dragon 10-20 说先不做） |
 | 供电 | USB‑C 5 V / 3 A；或 VIN 7–24 V | 扩展坞或 Media Carrier 的 J13 | — | — |
 
@@ -244,6 +244,18 @@
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
    账本那一行的 `confirmed_by` 要是人。
 7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。
+
+## 2026-11-02 调试串口
+
+- 转接头：USB 转 TTL，电平拨到 1.8 V，芯片是 WCH 的「USB Single Serial」。Mac 免驱，是 `/dev/cu.usbmodem*`。
+- JCTL 引脚（官方数据表 9.5 节）：1 GND、2 USB_BOOT、3 VOL_DOWN、4 SOC_SE4_TX、5 VOL_UP、6 SOC_SE4_RX、7 GND、8 PMIC_RESET、9 +1V8、10 VBUS_DISABLE。
+  奇数脚一排，偶数脚一排。1 脚离 USB‑C 远，旁边板子上印白框。9、10 脚挨着电源键。
+- 只接三根：4 脚接转接头 RX，6 脚接转接头 TX，7 脚接转接头 GND。VCC 不接，板子照常从扩展坞取电。
+  GND 用 7 脚，不用 1 脚：1 脚挨着 USB_BOOT。9 脚是 1.8 V 电源，GND 接错到 9 脚会短路。
+- 转接头是螺丝接线柱，杜邦公针要先拧松螺丝、从侧面方孔插到夹片上面，再拧紧。
+- 结果：擎的终端在上面，`/sh` 进开发盘的 shell。启动项没改，本来就是 `console=ttyMSM0,115200`。
+- 坑：Mac 上的 VibeBuddy（`vibebuddyd`）会自己打开新插上的 `usbmodem` 口，别的程序就打不开（`Resource busy`）。先退出它。
+- 在终端里打 `/help` 不是命令，会当成一句话交给模型。
 
 ## 到货第一天对的顺序
 

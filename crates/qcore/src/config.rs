@@ -615,14 +615,14 @@ pub struct MindCfg {
     pub pack: String,
     /// 一个回合最多问模型几次。
     pub max_steps: usize,
-    /// 说出来的话走不走本地意图。识别本来就在云上，本地意图只省模型那一两秒，还会把「别往前走」当成「往前走」。
-    /// 会动的机型关掉（鸭子），说的话都交给模型；打的字照旧走本地意图。
-    pub spoken_local: bool,
+    /// 走不走本地意图。句式只看字面，会把「别往前走」当成「往前走」。
+    /// 会动的机型关掉（鸭子）：说的、打的都交给模型，多等一秒多。
+    pub local_intents: bool,
 }
 
 impl Default for MindCfg {
     fn default() -> Self {
-        MindCfg { pack: String::new(), max_steps: 4, spoken_local: true }
+        MindCfg { pack: String::new(), max_steps: 4, local_intents: true }
     }
 }
 

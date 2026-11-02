@@ -158,10 +158,7 @@ pub(super) fn several_steps(text: &str) -> bool {
 }
 
 async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcript) -> Next {
-    if ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) {
-        return Next::Pass;
-    }
-    if !m.cfg.mind.spoken_local && m.voice.spoken.load(std::sync::atomic::Ordering::Relaxed) {
+    if !m.cfg.mind.local_intents || ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) {
         return Next::Pass;
     }
     let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();

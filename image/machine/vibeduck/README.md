@@ -48,8 +48,14 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 - 设备树用 USB 主机的那份：Atom 插在板子的 USB‑C 上。`DTB=qrb2210-arduino-imola-host.dtb`。
   这样就没有 USB 串口了，日志走 Wi‑Fi（`scripts/board-log.sh`）。所以先连上 Wi‑Fi（下一步）。
 - 声卡按名字找（`[audio] alsa = "qatom,0"`）。Atom 上电先是 ESP32‑S3 的 USB 串口，固件起来后才换成声卡，开机后断一次再连是正常的。
-- **先量 Atom 有没有电**：鸭子的电从扩展板经排针进 UNO Q，USB‑C 当主机时要给 Atom 供 5 V。桌屏上认到 Atom 那次，电是扩展坞给的。
-  Atom 的灯不亮、`/proc/asound/cards` 里没有 qatom：中间接一个带电源的集线器，或者换普通 USB 声卡（`alsa` 写它的名字）。
+- **Atom 的电要另接**（2026-11-02 查过两边的原理图）：UNO Q 的 USB‑C 当主机时不往外给 5 V。
+  USB‑C 的 5 V 经一个二极管进板子，只进不出（UNO Q 原理图第 22 页 D2801）。排针的 5V 也不通到 USB‑C：
+  原理图画的是通，Arduino 2026-08 在论坛说除了最早一小批都不通。扩展板 V1.1 把电池接到 UNO Q 的 VIN，所以 USB‑C 上没有电。
+  桌屏上认到 Atom 那次，电是扩展坞给的。
+  扩展板上有一个 5 V 出口 CN2（2 针 PH 2.0，原理图 1 脚 5V、2 脚 GND；板上降压芯片出 5.0 V，最大 6 A）。用它给 Atom 供电：
+  买一根带供电口的 USB‑C OTG 一分二线，公头插 UNO Q，母口接 Atom，供电口接 CN2。上电前用万用表对一下 CN2 的正负。
+  这样 USB‑C 上的 5 V 也会经那个二极管进 UNO Q，和 VIN 那路并着，不冲突。
+  验：Atom 的灯亮，`/proc/asound/cards` 里有 qatom。不行就退回带电源的集线器，或者换普通 USB 声卡（`alsa` 写它的名字）。
 - 实体键：接 Modulino Buttons 之前，控制台网页的 A、B、C 算实体键（`[console] keys = true`）。接上改成 false。
 
 ### 听和说

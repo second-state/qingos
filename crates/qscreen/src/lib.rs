@@ -21,9 +21,9 @@ use tokio::sync::broadcast::error::RecvError;
 
 pub use view::{Page, Sys, Tab};
 
-/// 屏上最后画的一帧，编好的 PNG（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
-static LAST_FRAME: Mutex<Option<Vec<u8>>> = Mutex::new(None);
-/// 有人要看：下一帧画完编一张。平时不编，省得每帧多花几十毫秒。
+/// 屏上最后画的一帧的像素（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
+static LAST_FRAME: Mutex<Option<tiny_skia::Pixmap>> = Mutex::new(None);
+/// 有人要看：下一帧画完留一份像素。PNG 由要的人编：板子上编一张要 1.6 秒，不能占着画屏的线程。
 static WANT_FRAME: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 往手势通道里塞的口：开发者模式下控制台替人点屏（/api/touch）。
@@ -38,13 +38,14 @@ pub fn inject_touch(x: i32, y: i32, hold: bool) -> bool {
     tx.send(if hold { Gesture::LongPress(x, y) } else { Gesture::Tap(x, y) }).is_ok()
 }
 
-/// 要一张屏上现在的样子。画屏的线程下一次画完编好；屏没变就重画一帧。等最多两秒。
+/// 要一张屏上现在的样子。画屏的线程下一次画完留一份像素，这里编成 PNG；屏没变就重画一帧。等那一帧最多两秒。
 pub fn snapshot_png() -> Option<Vec<u8>> {
     WANT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
     for _ in 0..40 {
         std::thread::sleep(Duration::from_millis(50));
         if !WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst) {
-            return LAST_FRAME.lock().ok()?.clone();
+            let pix = LAST_FRAME.lock().ok()?.clone()?;
+            return pix.encode_png().ok();
         }
     }
     None
@@ -853,7 +854,7 @@ impl Face {
                             let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
                             blit(&mut screen, q.pixels(), level, rot);
                             if want {
-                                *LAST_FRAME.lock().unwrap() = q.encode_png().ok();
+                                *LAST_FRAME.lock().unwrap() = Some(q.canvas.pix.clone());
                                 WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
                             }
                             if let Err(e) = screen.flip() {

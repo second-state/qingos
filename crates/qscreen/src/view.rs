@@ -1423,7 +1423,8 @@ pub(crate) fn hold_ring(cv: &mut qui::Canvas, x: i32, y: i32, p: f32, scale: f32
 /// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
 const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
-/// 定屏多亮：夜里（免打扰时段，半分钟没人碰）三成；白天五分钟没人碰七成；别的全亮。
+/// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
+/// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
 /// 要人的卡、在说话、系统画面、有人走近，都全亮。`quiet_now` 是现在在不在免打扰时段。
 pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
@@ -1437,9 +1438,9 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
     if v.night {
-        0.3
+        0.05
     } else if v.day_dim {
-        0.7
+        0.15
     } else {
         1.0
     }
@@ -4108,10 +4109,10 @@ mod tests {
         v.touched = ago(301);
         dim(&mut v, false);
         assert!(v.day_dim && !v.night);
-        assert_eq!(brightness(&v), 0.7, "白天五分钟没人碰");
+        assert_eq!(brightness(&v), 0.15, "白天五分钟没人碰");
         dim(&mut v, true);
         assert!(v.night && !v.day_dim);
-        assert_eq!(brightness(&v), 0.3, "夜里");
+        assert_eq!(brightness(&v), 0.05, "夜里");
         // 有人走近、要人的卡、系统画面：全亮。
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         dim(&mut v, false);

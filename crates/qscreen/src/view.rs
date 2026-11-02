@@ -790,7 +790,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Settings => settings(v, &mut b, data, status, landscape),
         },
     };
-    // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。长按进设置。
+    // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。按住 3 秒进设置。
     let full = v.tab == Tab::Home && matches!(v.sys, Sys::None) && ring != RingState::Listening && (layout_has_content(v) || fore_page(v).is_some());
     // 要人的卡（到点提醒、捎话、人点开的清单）盖在整屏上：底下整个虚掉、蒙一层墨。
     let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
@@ -1319,13 +1319,13 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::text(v.footer.clone(), TextStyle::new(fs_small(), ink3()).lines(1)));
     }
     if laid {
-        // 占整屏：没有左栏，标题换成一行小字，提示长按进设置。
+        // 占整屏：没有左栏，标题换成一行小字，提示按住 3 秒进设置。
         let head = if !v.said.is_empty() && !front_needs_you {
             El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if !hints.is_empty() {
-            El::text(format!("擎 · {} · 长按进设置", hints.join(" · ")), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            El::text(format!("擎 · {} · 按住 3 秒进设置", hints.join(" · ")), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if v.said.is_empty() || front_needs_you {
-            El::text("擎 · 家 · 长按进设置", TextStyle::new(fs_tiny(), ink3()).leading(1.0))
+            El::text("擎 · 家 · 按住 3 秒进设置", TextStyle::new(fs_tiny(), ink3()).leading(1.0))
         } else {
             El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         };
@@ -1381,6 +1381,96 @@ pub(crate) fn layout_has_content(v: &View) -> bool {
         Slot::Card { app, ref_ } => v.pinned.iter().any(|p| &p.card.from == app && p.card.ref_.as_deref() == Some(ref_.as_str())),
         Slot::Sys(_) => false,
     })
+}
+
+/// 家占整屏时按多久进设置。短了爸妈会误触（dragon 2026-10-30 定 3 秒）。
+pub(crate) const HOLD: std::time::Duration = std::time::Duration::from_secs(3);
+/// 按过这么久才画进度圈：平常的点不闪一下圈。
+const HOLD_SHOW: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// 手指落下时：家占整屏、没有系统画面、不在问答，就开始数长按。
+pub(crate) fn hold_start(v: &mut View, x: i32, y: i32) {
+    v.hold = (v.tab == Tab::Home && v.sys == Sys::None && v.asking.is_none() && layout_has_content(v)).then(|| (x, y, Instant::now()));
+}
+
+/// 每帧看一次长按：按满 [`HOLD`] 进设置；还没满返回进度圈的位置和进度（0 到 1）。
+pub(crate) fn hold_tick(v: &mut View) -> Option<(i32, i32, f32)> {
+    let (x, y, t) = v.hold?;
+    let held = t.elapsed();
+    if held >= HOLD {
+        v.hold = None;
+        v.pressed = None;
+        v.tab = Tab::Settings;
+        v.page = Page::Index;
+        v.list_scroll = 0;
+        return None;
+    }
+    (held >= HOLD_SHOW).then(|| (x, y, (held - HOLD_SHOW).as_secs_f32() / (HOLD - HOLD_SHOW).as_secs_f32()))
+}
+
+/// 长按的进度圈：一圈淡的底，强调色从正上方顺时针走。直接画在这一帧上，不重排整棵树（板子上版面一帧 300 ms）。
+pub(crate) fn hold_ring(cv: &mut qui::Canvas, x: i32, y: i32, p: f32, scale: f32) {
+    let (cx, cy, r, w) = (x as f32, y as f32, 64.0 * scale, 8.0 * scale);
+    let top = -std::f32::consts::FRAC_PI_2;
+    if let Some(path) = qui::Canvas::arc_path(cx, cy, r, 0.0, std::f32::consts::TAU) {
+        cv.stroke(&path, w, ink().with_alpha(50));
+    }
+    if let Some(path) = qui::Canvas::arc_path(cx, cy, r, top, top + std::f32::consts::TAU * p.clamp(0.02, 1.0)) {
+        cv.stroke(&path, w, accent());
+    }
+}
+
+/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
+const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
+/// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
+/// 要人的卡、在说话、系统画面、有人走近，都全亮。`quiet_now` 是现在在不在免打扰时段。
+pub(crate) fn dim(v: &mut View, quiet_now: bool) {
+    let needs_you = v.front.as_ref().map(|f| !f.card.actions.is_empty()).unwrap_or(false) || !v.ask.is_empty();
+    let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
+    let calm = !needs_you && !talking && v.sys == Sys::None;
+    let idle = v.touched.elapsed();
+    v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
+    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
+}
+
+/// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
+pub(crate) fn brightness(v: &View) -> f32 {
+    if v.night {
+        0.05
+    } else if v.day_dim {
+        0.15
+    } else {
+        1.0
+    }
+}
+
+/// 不在家时多久没人碰屏就回家。屏上打字时等久一点，打到一半不跳走。
+const IDLE_HOME: std::time::Duration = std::time::Duration::from_secs(60);
+const IDLE_HOME_TYPING: std::time::Duration = std::time::Duration::from_secs(180);
+
+/// 没人碰屏就回家（dragon 2026-10-30 定）：家是平时的样子，设置、页、卡流都是临时去的。
+/// 系统画面、守门人在问、要人的卡都不收。app 拦不住（和系统栏的回家一样，ADR 0009）。
+pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
+    // 通用家（没有版面）时卡来了会切到卡流，那是系统切的，不算人走开。
+    let away = v.tab == Tab::Settings || v.fore.is_some() || (v.tab == Tab::Stream && layout_has_content(v));
+    let wants_you = v.sys != Sys::None || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    let wait = if v.entry.is_some() { IDLE_HOME_TYPING } else { IDLE_HOME };
+    if !away || wants_you || v.touched.elapsed() < wait {
+        return;
+    }
+    v.tab = Tab::Home;
+    v.page = Page::Index;
+    v.list_scroll = 0;
+    v.scroll = 0;
+    v.entry = None;
+    v.factory_ask = false;
+    v.reset_ask = false;
+    v.dev_ask = false;
+    if v.fore.take().is_some() {
+        bus.emit(Event::Foreground(None));
+    }
 }
 
 /// 家上的一张常驻卡：清单整张画（条目能点），图整张画，别的画成一句话。
@@ -3969,6 +4059,121 @@ mod tests {
         v.place.unset = false;
         v.tab = Tab::Home;
         assert!(!banner_on(&v));
+    }
+
+    /// 家占整屏的样子：家庭时光屏的版面，钉了下一条提醒。
+    fn full_home() -> View {
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.layout = Some(m.layouts[0].for_app("family"));
+        v.pinned.push(Shown { card: Card::kv("下一条提醒", vec![], "").with_from("family").with_ref("next").pinned(), at: Instant::now(), when: "19:28".into() });
+        assert!(layout_has_content(&v));
+        v
+    }
+
+    #[test]
+    fn hold_three_seconds_opens_settings() {
+        let mut v = full_home();
+        let ago = |ms: u64| Instant::now() - std::time::Duration::from_millis(ms);
+        hold_start(&mut v, 100, 200);
+        assert!(v.hold.is_some());
+        assert_eq!(hold_tick(&mut v), None, "刚按下不画圈");
+        v.hold = Some((100, 200, ago(1750)));
+        let (x, y, p) = hold_tick(&mut v).expect("按着就画圈");
+        assert_eq!((x, y), (100, 200));
+        assert!((p - 0.5).abs() < 0.05, "{p}");
+        assert_eq!(v.tab, Tab::Home, "没按满不进设置");
+        v.hold = Some((100, 200, ago(3000)));
+        assert_eq!(hold_tick(&mut v), None);
+        assert_eq!((v.tab, v.page, v.hold), (Tab::Settings, Page::Index, None));
+        // 通用家（没有版面）、系统画面上不数长按。
+        let mut plain = View::default();
+        plain.sys = Sys::None;
+        hold_start(&mut plain, 1, 1);
+        assert!(plain.hold.is_none());
+        let mut booting = full_home();
+        booting.sys = Sys::Booting;
+        hold_start(&mut booting, 1, 1);
+        assert!(booting.hold.is_none());
+    }
+
+    #[test]
+    fn dims_when_nobody_touches() {
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.touched = ago(10);
+        dim(&mut v, false);
+        assert_eq!(brightness(&v), 1.0, "刚碰过");
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert!(v.day_dim && !v.night);
+        assert_eq!(brightness(&v), 0.15, "白天五分钟没人碰");
+        dim(&mut v, true);
+        assert!(v.night && !v.day_dim);
+        assert_eq!(brightness(&v), 0.05, "夜里");
+        // 有人走近、要人的卡、系统画面：全亮。
+        v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
+        dim(&mut v, false);
+        assert_eq!(brightness(&v), 1.0);
+        v.near_until = None;
+        v.ask = "要下单吗？".into();
+        dim(&mut v, true);
+        assert_eq!(brightness(&v), 1.0);
+        v.ask.clear();
+        v.sys = Sys::Booting;
+        dim(&mut v, false);
+        assert_eq!(brightness(&v), 1.0);
+    }
+
+    #[test]
+    fn idle_goes_home() {
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = full_home();
+        v.tab = Tab::Settings;
+        v.page = Page::Wifi;
+        v.reset_ask = true;
+        v.touched = ago(59);
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings, "没到一分钟不回");
+        v.touched = ago(61);
+        idle_home(&mut v, &bus);
+        assert_eq!((v.tab, v.page, v.reset_ask), (Tab::Home, Page::Index, false));
+        // 正在打字：等三分钟。
+        v.tab = Tab::Settings;
+        v.entry = Some(Entry::wifi("家里"));
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings);
+        v.touched = ago(181);
+        idle_home(&mut v, &bus);
+        assert!(v.tab == Tab::Home && v.entry.is_none());
+        // 守门人在问、升级中：不回。
+        v.tab = Tab::Stream;
+        v.ask = "要下单吗？".into();
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Stream);
+        v.ask.clear();
+        v.tab = Tab::Settings;
+        v.sys = Sys::Upgrading { text: "在写".into(), done: false };
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings);
+        v.sys = Sys::None;
+        // app 的页：收起，告诉总线前台回家了。
+        v.tab = Tab::Home;
+        v.fore = Some(("family".into(), "today".into()));
+        idle_home(&mut v, &bus);
+        assert!(v.fore.is_none());
+        assert!(matches!(rx.try_recv(), Ok(Event::Foreground(None))));
+        // 通用家时卡把屏切到卡流：系统切的，不回。
+        let mut plain = View::default();
+        plain.sys = Sys::None;
+        plain.tab = Tab::Stream;
+        plain.touched = ago(600);
+        idle_home(&mut plain, &bus);
+        assert_eq!(plain.tab, Tab::Stream);
     }
 
     #[test]

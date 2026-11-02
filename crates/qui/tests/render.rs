@@ -47,6 +47,8 @@ fn sink_is_darker_inside_top_left() {
 
 #[test]
 fn buttons_are_hittable_and_pressed_one_sinks() {
+    // 按下变凹只在凹凸的主题里有。主题是全局的：不设就看别的测试谁先跑。
+    set(Theme::RAISED);
     let mut q = qui(1280, 800);
     let root = El::row(vec![button(7, "可以"), El::Space(20.0, 0.0), button(8, "取消")]).pad(Edges::all(40.0));
     let hits = q.render(&root, None);

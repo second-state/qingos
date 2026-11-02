@@ -161,6 +161,9 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
     if ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) {
         return Next::Pass;
     }
+    if !m.cfg.mind.spoken_local && m.voice.spoken.load(std::sync::atomic::Ordering::Relaxed) {
+        return Next::Pass;
+    }
     let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();
     let Some(call) = crate::intent::route(&ask.text, &local) else { return Next::Pass };
     rec.line(json!({ "type": "call", "by": "local", "tool": call.name, "args": call.args }));

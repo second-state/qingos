@@ -11,7 +11,7 @@
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
 | MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：擎的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
-| USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb` |
+| USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb`。当主机时**不往外给 5 V**（二极管只进不出，排针的 5V 也不通到这里），插的设备要别处供电 |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
 | UNO 排针 | — | D2 → GND 当静音开关 | MCU | 固件认 |
 | 底部高速连接器 | JMEDIA、JMISC | 接 Media Carrier | MPU | 直通，主板信号都在 |

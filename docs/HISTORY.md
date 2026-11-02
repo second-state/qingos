@@ -270,3 +270,7 @@ MCU 固件 `firmware/qduck`（`firmware/qduck/build.sh`，通道 0 走桥协议�
 
 ## 之后
 
+### 2026-11-02 Atom 在鸭子上的供电
+
+查了 UNO Q 和扩展板 V1.1 的原理图：UNO Q 的 USB‑C 当主机时不给 5 V，扩展板只接 VIN。
+Atom 要从扩展板的 CN2（5 V）另接，到货清单里写了接法。

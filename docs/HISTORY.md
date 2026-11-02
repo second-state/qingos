@@ -309,3 +309,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 
 `qcaps` 的 `timer_persists_and_cancels` 六次挂一次：`real.rs` 的测试会清空 host 的全局数据，它没排队。
 测试排队用的锁挪到 crate 一级，两边共用；计时器测试开头自己清干净。连跑 30 次都过。
+
+### 2026-11-02 调试串口接上了
+
+主机模式以后没有 USB 串口，开发者模式的 shell 一直进不去。今天用 1.8 V 的 USB 转 TTL 接上了 JCTL。
+接 4、6、7 三个脚，115200。擎的终端、`/sh` 都能用。读到 `qing.slot=b`、`console=ttyMSM0,115200`。
+接法和坑在 image/board/unoq/hardware.md「2026-11-02 调试串口」。

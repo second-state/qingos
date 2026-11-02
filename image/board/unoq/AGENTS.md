@@ -4,8 +4,10 @@
 
 ## 现在的样子
 
-- 板子开机默认进擎（10-21）。USB 是主机模式（10-26），**没有 USB 串口**，开发者模式的 shell 也进不去。
-- 装新版、看日志、重启都走 Wi‑Fi：
+- 板子开机默认进擎（10-21）。USB 是主机模式（10-26），没有 USB 串口。
+- 调试串口接在 JCTL 上（11-02）：1.8 V 转接头，Mac 上是 `/dev/cu.usbmodem*`，115200。擎的终端在上面，开发者模式下 `/sh` 进 shell。
+  接法见 hardware.md「2026-11-02 调试串口」。Mac 上的 VibeBuddy 会抢这个口，用之前先退出它。
+- 装新版、看日志、重启也能走 Wi‑Fi：
   - 日志：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|state] [词]`，只读。`prev` 是上次开机的，`state` 是远程处理器、驱动、声卡、网卡的快照。
   - 在线升级：`scripts/ota-pack.sh` 出包，Mac 上 `python3 -m http.server` 递出去，控制台 `/api/ota` 再 `/api/reboot`。
 - 内核是 `qualcomm-linux/kernel` 的 `qcom-7.2`。

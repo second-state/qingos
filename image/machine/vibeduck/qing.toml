@@ -21,6 +21,9 @@ api_key_file = "/var/qing/model.key"
 [guard]
 confirm_timeout_secs = 45
 
+[mind]
+spoken_local = false                  # 说的话都交给模型：句式只看字面，「别往前走」也会让鸭子走。急停靠实体键
+
 [storage]
 path = "/var/qing/qing.db"
 

@@ -510,8 +510,7 @@ impl Capability for MessageSend {
 mod tests {
     use super::*;
 
-    /// 测试替身的 host 是全局的：用它的测试排着跑。
-    static HOST: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    use crate::HOST;
 
     #[test]
     fn city_without_time_words() {

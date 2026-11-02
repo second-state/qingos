@@ -99,3 +99,27 @@ async fn local_op_ends_a_round_and_long_text_goes_to_model() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(seen.lock().unwrap().iter().any(|u| u.iter().any(|t| t == long)), "长句交给模型");
 }
+
+/// `spoken_local = false`：说出来的话（先有录音再有文字）不走本地意图，交给模型；打的字照旧走本地。
+#[tokio::test]
+async fn spoken_text_skips_local_intents_when_off() {
+    let mut cfg = Config::default();
+    cfg.storage.path = ":memory:".into();
+    cfg.mind.spoken_local = false;
+    let seen = Arc::new(Mutex::new(vec![]));
+    let bus = Bus::new();
+    let mut rt = Runtime::new(cfg, Arc::new(Recorder(seen.clone())), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    bus.emit(Event::Heard("记住我家在杭州".into()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(seen.lock().unwrap().is_empty(), "打的字照旧本地做");
+
+    // 录音的路径不存在：识别那头失败，不影响语音这张脸把下一句 Heard 记成说的。
+    bus.emit(Event::Recorded { wav: "/nonexistent.wav".into(), secs: 1.0 });
+    bus.emit(Event::Heard("记住我家在上海".into()));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(seen.lock().unwrap().iter().any(|u| u.iter().any(|t| t == "记住我家在上海")), "说的话交给模型");
+    bus.emit(Event::Quit);
+}

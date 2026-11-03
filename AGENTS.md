@@ -34,7 +34,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做。仿真在 `sim/vibeduck/`。
   摇杆的接口在 docs/PHONE.md。手机端（iOS）在平级的 `../vibeduck-ios` 仓库，只在模拟器里对着仿真验过。不做 Android。
-- **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
+- **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
+  方向（ADR 0024）：本地认口令，云端要流式、要快。先在板子上量每一段的时间。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。在 worktree 里跑先 `ln -s <主仓库>/.env .env`。
 
 坑：`.cwasm` 跟 `qmcp::wasm::config()` 绑着，改了它要重跑 `scripts/build-apps.sh`。

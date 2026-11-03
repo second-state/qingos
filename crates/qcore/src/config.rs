@@ -88,6 +88,8 @@ pub struct AppSection {
     pub mcu: bool,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
+    /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
+    pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
     /// 主动推卡的上限（每小时）。
@@ -110,6 +112,7 @@ impl Default for AppSection {
             call: false,
             mcu: false,
             rate_hz: 0,
+            stick: String::new(),
             events: vec![],
             pushes_per_hour: 6,
         }
@@ -179,6 +182,7 @@ impl AppManifest {
             call: a.call,
             mcu: a.mcu,
             rate_hz: a.rate_hz,
+            stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
             events: a.events.clone(),
@@ -377,6 +381,9 @@ pub struct CapProcess {
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,
+    /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
+    #[serde(default)]
+    pub stick: String,
     /// Linux 用户 id。不写就按顺序从 1001 起分。
     pub uid: Option<u32>,
     /// 给这个进程的环境变量（能力自己的配置：消息发到哪、家在哪个城市）。

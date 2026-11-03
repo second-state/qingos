@@ -167,14 +167,26 @@ impl McpProcess {
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
     fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
         // 它自己的卡上的动作，不用订阅也转给它。要了 MCU 的，「全部停下」也不用订阅（ADR 0021：动作的安全靠停得快）。
+        // 清单写了 stick 的，摇杆也转给它；全部停下以后不转，「继续」了再转（ADR 0021「人直接控制」）。
         {
             let me2 = me.clone();
             let mine = spec.name.clone();
             let halt = spec.mcu;
+            let stick = !spec.stick.is_empty();
+            let mut halted = false;
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
                     match rx.recv().await {
+                        Ok(Event::Stick { from, axes }) if stick && !halted && from == mine => {
+                            if let Err(e) = me2.notify("notifications/qing/event", json!({ "kind": "stick", "axes": axes })).await {
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住摇杆：{e:#}");
+                            }
+                        }
+                        Ok(Event::Resume) => halted = false,
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
                             if let Err(e) = me2
                                 .notify(
@@ -189,7 +201,11 @@ impl McpProcess {
                                 eprintln!("[app] {mine} 没接住动作 {key}：{e:#}");
                             }
                         }
-                        Ok(Event::Halt) if halt => {
+                        Ok(Event::Halt) => {
+                            halted = true;
+                            if !halt {
+                                continue;
+                            }
                             if let Err(e) = me2.notify("notifications/qing/event", json!({ "kind": "halt" })).await {
                                 if me2.gone() {
                                     break;

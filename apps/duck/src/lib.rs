@@ -3,6 +3,8 @@
 //! 系统按清单的 rate_hz（50）调 [`tick`]：取 MCU 发来的传感器帧，算一步，发目标角度。
 //! 能力只改命令（往哪走、坐下、踢……），动作由下一个周期做。都是本地档：说了就做。
 //! 「全部停下」不用订阅也收到：停下。MCU 那头 500 毫秒没目标就让舵机放松。
+//! 摇杆（手机端直接开它）：左边上下是前进后退、左右是横移，右边左右是转向。每个值只走 [`STICK_S`] 秒，
+//! 等不到下一个就停：手机断了网，它走不了多远。
 //! 舵机太热、电快没了，先坐下再放松，推一张卡告诉人（control.rs 开头的阈值）。
 
 mod control;
@@ -67,6 +69,27 @@ fn tick() {
         let card = Card::notice(say);
         host::push(if now { card.urgent() } else { card });
     }
+}
+
+/// 摇杆的一个值走多久。手机一秒发十次左右，这个时间里等不到下一个就停下。
+const STICK_S: f32 = 0.5;
+
+/// 摇杆的四个数（左 x、左 y、右 x、右 y，右和上是正）变成走：最大值和 `duck.walk` 一样。松开（都是 0）就停下。
+fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
+    if [lx, ly, rx].iter().all(|a| *a == 0.0) {
+        c.stop();
+        return;
+    }
+    let vx = ly * if ly > 0.0 { 0.2 } else { 0.18 };
+    // 正的横移、转向是往左；摇杆往右是正。
+    // 走不了（太热、在爬起来）时一秒十次都是同一句：变了才记。
+    static LAST: Mutex<String> = Mutex::new(String::new());
+    let why = c.now(Cmd::Walk(vx, -lx * 0.3, -rx, STICK_S)).err().unwrap_or_default();
+    let mut last = LAST.lock().unwrap();
+    if why != *last && !why.is_empty() {
+        host::log(&format!("摇杆：{why}"));
+    }
+    *last = why;
 }
 
 fn num(a: &Value, k: &str, default: f32) -> f32 {
@@ -284,10 +307,12 @@ qapp::main!(|app| {
     app.add(Status);
     app.every(tick);
     app.on(|e| {
-        if let Event::Halt = e {
-            if let Some(c) = CTRL.lock().unwrap().as_mut() {
-                c.stop();
-            }
+        let mut g = CTRL.lock().unwrap();
+        let Some(c) = g.as_mut() else { return };
+        match e {
+            Event::Halt => c.stop(),
+            Event::Stick { axes } => stick(c, axes),
+            _ => {}
         }
     });
 });

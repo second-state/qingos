@@ -476,6 +476,21 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             keys.press(b);
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/stick") => {
+            // 摇杆（ADR 0021「人直接控制」）：手机端一秒十次左右 {"app":"duck","axes":[左x,左y,右x,右y]}，-1 到 1。
+            // 不进大脑，转给 app；松开时发四个 0。清单没写 stick 的 app 收不到（qmcp 那头挡），全部停下以后也收不到。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let app = body["app"].as_str().unwrap_or("").to_string();
+            let axes: Option<Vec<f32>> = body["axes"].as_array().filter(|a| a.len() == 4).and_then(|a| a.iter().map(|x| x.as_f64().map(|x| (x as f32).clamp(-1.0, 1.0))).collect());
+            let Some(axes) = axes else {
+                return Response::json(json!({"ok":false,"error":"axes 要四个数"})).status(400).write(&mut sock).await;
+            };
+            if !inner.deps.apps.names().contains(&app) {
+                return Response::json(json!({"ok":false,"error":format!("没有在跑的 app：{app}")})).status(404).write(&mut sock).await;
+            }
+            inner.deps.bus.emit(Event::Stick { from: app, axes: [axes[0], axes[1], axes[2], axes[3]] });
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
         ("POST", "/api/event") => {
             // 外设接入：局域网里的小设备（门口的 ESP32 摄像头）报一件事，设备念出来。
             // 带口令，和人用的接口一样：POST /api/event {"source":"门口摄像头","text":"门口有人"}

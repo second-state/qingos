@@ -22,6 +22,8 @@ pub struct McpProcess {
     pub isolated: bool,
     /// 清单里要了网络。要网的 app 没有「本地」档：它的动作可能出门。
     pub network: bool,
+    /// 清单里的 stick：空的是不收摇杆（ADR 0021「人直接控制」）。
+    pub stick: String,
     kind: Kind,
     /// 停了（卸了）：事件不再转给它，进程杀掉，wasm 实例等最后一个引用没了就释放。
     stopped: std::sync::atomic::AtomicBool,
@@ -56,6 +58,7 @@ impl McpProcess {
                 pid: std::process::id(),
                 isolated: true,
                 network: spec.network,
+                stick: spec.stick.clone(),
                 kind: Kind::Wasm(app),
                 stopped: std::sync::atomic::AtomicBool::new(false),
             });
@@ -106,6 +109,7 @@ impl McpProcess {
             pid,
             isolated,
             network: spec.network,
+            stick: spec.stick.clone(),
             kind: Kind::Process(Box::new(Proc {
                 child: Mutex::new(child),
                 stdin: tokio::sync::Mutex::new(stdin),
@@ -167,18 +171,21 @@ impl McpProcess {
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
     fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
         // 它自己的卡上的动作，不用订阅也转给它。要了 MCU 的，「全部停下」也不用订阅（ADR 0021：动作的安全靠停得快）。
-        // 清单写了 stick 的，摇杆也转给它；全部停下以后不转，「继续」了再转（ADR 0021「人直接控制」）。
+        // 清单写了 stick 的，摇杆也转给它。全部停下打断正推着的这一次：人松手（四个 0）以后再推才转（ADR 0021「人直接控制」）。
         {
             let me2 = me.clone();
             let mine = spec.name.clone();
             let halt = spec.mcu;
             let stick = !spec.stick.is_empty();
-            let mut halted = false;
+            // driving：上一个转出去的值不是四个 0。held：停下时正推着，等人松手。
+            let (mut driving, mut held) = (false, false);
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
                     match rx.recv().await {
-                        Ok(Event::Stick { from, axes }) if stick && !halted && from == mine => {
+                        Ok(Event::Stick { from, axes }) if stick && held && from == mine => held = axes.iter().any(|a| *a != 0.0),
+                        Ok(Event::Stick { from, axes }) if stick && from == mine => {
+                            driving = axes.iter().any(|a| *a != 0.0);
                             if let Err(e) = me2.notify("notifications/qing/event", json!({ "kind": "stick", "axes": axes })).await {
                                 if me2.gone() {
                                     break;
@@ -186,7 +193,6 @@ impl McpProcess {
                                 eprintln!("[app] {mine} 没接住摇杆：{e:#}");
                             }
                         }
-                        Ok(Event::Resume) => halted = false,
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
                             if let Err(e) = me2
                                 .notify(
@@ -202,7 +208,7 @@ impl McpProcess {
                             }
                         }
                         Ok(Event::Halt) => {
-                            halted = true;
+                            held = std::mem::take(&mut driving);
                             if !halt {
                                 continue;
                             }

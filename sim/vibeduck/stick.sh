@@ -10,10 +10,10 @@ cargo build --quiet --bin qing || exit 1
 scripts/build-apps.sh apps/duck || exit 1
 OUT=image/out/vibeduck/stick; mkdir -p "$OUT"
 export TMPDIR=$(mktemp -d)
-(cd sim/vibeduck && exec uv run -q mcu.py --secs 30 --trace "$PWD/../../$OUT/trace.jsonl") > "$OUT/mcu.log" 2>&1 &
+(cd sim/vibeduck && exec uv run -q mcu.py --secs 34 --trace "$PWD/../../$OUT/trace.jsonl") > "$OUT/mcu.log" 2>&1 &
 SIM=$!
 for _ in $(seq 60); do grep -q "等运行时连上来" "$OUT/mcu.log" 2>/dev/null && break; sleep 0.5; done
-printf 'sleep 28000\n' > "$TMPDIR/idle.txt"
+printf 'sleep 32000\n' > "$TMPDIR/idle.txt"
 target/debug/qing --config sim/vibeduck/stick.toml --app apps/duck --script "$TMPDIR/idle.txt" --db :memory: > "$OUT/qing.log" 2>&1 &
 QING=$!
 trap 'kill $SIM $QING 2>/dev/null; rm -rf "$TMPDIR"' EXIT
@@ -22,10 +22,13 @@ for _ in $(seq 40); do api state >/dev/null && break; sleep 0.25; done
 push() { # 四个数 推几秒；松不松
   for _ in $(seq $(( $5 * 10 ))); do api stick "{\"app\":\"duck\",\"axes\":[$1,$2,$3,$4]}" >/dev/null; sleep 0.1; done
 }
+api apps > "$OUT/apps.json"
 sleep 2
 push 0 1 0 0 3; api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null   # 往前推 3 秒，松开
 sleep 3
-api halt '{}' >/dev/null; push 0 1 0 0 2; api resume '{}' >/dev/null             # 停着的时候推：不该动
+(sleep 1; api halt '{}' >/dev/null) & push 0 1 0 0 3                           # 推着推着全部停下：停住，一直推也不动
+api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null; push 0 1 0 0 1         # 松手再推：又能开（不用按继续）
+api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null
 sleep 2
 api stick '{"app":"duck","axes":[0,1,0,0]}' >/dev/null                   # 推一下就断了：0.5 秒后自己停
 sleep 4
@@ -55,15 +58,17 @@ for t, d in step:
         segs.append(cur); cur = None
 if cur: segs.append(cur)
 print("   走的几段（开始、结束、米）：", [[round(x, 2) for x in s] for s in segs])
-long = [s for s in segs if s[1] - s[0] >= 1.5]
-check(len(long) == 1 and long[0][2] > 0.15, "往前推 3 秒：走出去 0.15 米以上")
-check(len(segs) <= 2, "停着的时候推：没动")
+check(len(segs) > 0 and segs[0][1] - segs[0][0] >= 2.5 and segs[0][2] > 0.15, "往前推 3 秒：走出去 0.15 米以上")
+check(len(segs) == 4 and segs[1][1] - segs[1][0] <= 1.5, "推着时全部停下：停住了，一直推也不动")
+check(len(segs) == 4 and segs[2][2] > 0.03, "停下以后松手再推：又走了")
 check(len(segs) < 2 or segs[-1][1] - segs[-1][0] <= 1.5, "推一下就断了：1.5 秒内停住")
 check("摔了" not in log, "一次都没摔")
 # 3 秒是推的时间；curl 一次几十毫秒，开出来的秒数会多一点。
 said = [e["summary"] for e in ledger]
-check(len(said) == 2 and said[0] == "人用摇杆开了 duck（0 秒）" and said[1] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
-      f"账本两条，停着时推的不记：{said}")
+check(len(said) == 4 and said[0] == "人用摇杆开了 duck（0 秒）" and said[3] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
+      f"账本四条，停下以后没松手推的不记：{said}")
 check("没有在跑的 app" in open(f"{out}/nobody.json").read(), "没在跑的 app：控制台不收")
+apps = json.load(open(f"{out}/apps.json"))
+check(any(a["name"] == "duck" and a["stick"] and a["running"] for a in apps), "app 清单里有能用摇杆开的 duck（手机端靠它找）")
 sys.exit(1 if fail else 0)
 PY

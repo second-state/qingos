@@ -315,3 +315,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 主机模式以后没有 USB 串口，开发者模式的 shell 一直进不去。今天用 1.8 V 的 USB 转 TTL 接上了 JCTL。
 接 4、6、7 三个脚，115200。擎的终端、`/sh` 都能用。读到 `qing.slot=b`、`console=ttyMSM0,115200`。
 接法和坑在 image/board/unoq/hardware.md「2026-11-02 调试串口」。
+
+### 2026-11-03 POWER 键、免打扰时段、串口 SysRq
+
+- 桌屏的免打扰时段原来空着，夜里调到 5% 一直不会发生。dragon 定成 22:30 到 07:00（#34）。
+- POWER 键按一下，屏上问关不关（#35）。板子上验过：问话、取消、点关机都对。
+  但关机断不了电，约 30 秒后看门狗把它重启。原因和下一步在 image/board/unoq/AGENTS.md。
+- 升级时状态盘突然只读，重启后黑屏起不来。串口转接头只插着板子、没插 Mac，线悬空。
+  一次开机三十多次 `sysrq: HELP`，杂波被当成 BREAK 加一个键。板子内核关掉串口 SysRq（#36），新内核上 0 次。
+- `image/docker/build.sh` 看到 `image/out/unoq/Image` 在就不重编内核。改了 kernel.config 要先删它。
+- 升级和重启要分两步：先看到升级成功再重启。这次连在一起，升级失败也重启了。

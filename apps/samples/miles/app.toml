@@ -1,4 +1,4 @@
-# 参考 app「里程」。代码在 apps/qcaps（七个样板共用一个二进制，省镜像体积）；bin/miles 是指向它的链接。
+# 参考 app「里程」。代码在 apps/samples/qcaps（七个样板共用一个二进制，省镜像体积）；bin/miles 是指向它的链接。
 [app]
 name        = "miles"
 title       = "里程"

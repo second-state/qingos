@@ -55,19 +55,21 @@ ONLY=$(python3 -c 'import sys, tomllib
 a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")
 print(" ".join(a) if a is not None else "*")' "$MERGED")
 
-# app：apps/<name>/ 里有 app.toml 的都是 app。都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qcaps。
-APPS=$(for d in apps/*/; do
+# app：apps/<name>/ 和 apps/samples/<name>/ 里有 app.toml 的都是 app。APPS 记源目录，镜像里都放 /apps/<name>/。
+# 都是 wasm：有自己 Cargo.toml 的各编一个模块，七个样板共用 qcaps。
+APPS=$(for d in apps/*/ apps/samples/*/; do
+  d=${d%/}
   [ -f "$d/app.toml" ] || continue
   if grep -q '^mcu *= *true' "$d/app.toml" && [ -z "$MCU" ]; then continue; fi
   [ "$ONLY" = "*" ] || [[ " $ONLY " == *" $(basename "$d") "* ]] || continue
-  basename "$d"
+  echo "$d"
 done)
 if [ "$ONLY" != "*" ]; then
-  for a in $ONLY; do [ -f "apps/$a/app.toml" ] || { echo "[image] apps 里的 $a 不在 apps/ 下" >&2; exit 1; }; done
+  for a in $ONLY; do [ -f "apps/$a/app.toml" ] || [ -f "apps/samples/$a/app.toml" ] || { echo "[image] apps 里的 $a 不在 apps/ 下" >&2; exit 1; }; done
 fi
 # 七个样板共用 qcaps 一个模块：装了其中一个才编它。
 QCAPS=
-for a in $APPS; do if grep -q 'qcaps/bin/qcaps' "apps/$a/app.toml"; then QCAPS=yes; fi; done
+for d in $APPS; do if grep -q 'qcaps/bin/qcaps' "$d/app.toml"; then QCAPS=yes; fi; done
 PKGS="-p qinit -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
@@ -89,8 +91,8 @@ cp "$TDIR/$TARGET/release/qing"      "$ROOT/bin/qing"
 # 出厂的 app：/apps/<name>/{app.toml,bin/<name>.cwasm}。运行时开机扫这个目录（docs/APP.md）。
 # 先编成 wasm32（和机器无关），再用 qwasm-compile 编成目标机的本机码（.cwasm）。
 WASM_PKGS=${QCAPS:+-p qcaps}
-for a in $APPS; do
-  [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml" && WASM_PKGS="$WASM_PKGS -p $(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)"
+for d in $APPS; do
+  [ -f "$d/Cargo.toml" ] && grep -q '\.cwasm' "$d/app.toml" && WASM_PKGS="$WASM_PKGS -p $(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)"
 done
 echo "== app（wasm）：$WASM_PKGS"
 [ -z "$WASM_PKGS" ] || cargo build --release --quiet --target wasm32-unknown-unknown $WASM_PKGS
@@ -103,18 +105,19 @@ if [ -n "$QCAPS" ]; then
   cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
   "$COMPILE" "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.cwasm" "$TARGET"
 fi
-for a in $APPS; do
+for d in $APPS; do
+  a=$(basename "$d")
   mkdir -p "$ROOT/apps/$a/bin"
-  cp "apps/$a/app.toml" "$ROOT/apps/$a/"
+  cp "$d/app.toml" "$ROOT/apps/$a/"
   # 设计稿和它用的图（docs/adr/0014）：清单里写着文件名，少了 app 起不来。切素材的脚本、样板照片不带。
   for sub in layouts assets; do
-    [ -d "apps/$a/$sub" ] || continue
+    [ -d "$d/$sub" ] || continue
     mkdir -p "$ROOT/apps/$a/$sub"
-    find "apps/$a/$sub" -maxdepth 1 -type f \( -name '*.toml' -o -name '*.png' -o -name '*.jpg' \) ! -name '*.compare.toml' ! -name 'sample-*' -exec cp {} "$ROOT/apps/$a/$sub/" \;
+    find "$d/$sub" -maxdepth 1 -type f \( -name '*.toml' -o -name '*.png' -o -name '*.jpg' \) ! -name '*.compare.toml' ! -name 'sample-*' -exec cp {} "$ROOT/apps/$a/$sub/" \;
   done
-  if [ -f "apps/$a/Cargo.toml" ] && grep -q '\.cwasm' "apps/$a/app.toml"; then
-    PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
-    OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "apps/$a/app.toml")
+  if [ -f "$d/Cargo.toml" ] && grep -q '\.cwasm' "$d/app.toml"; then
+    PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)
+    OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$d/app.toml")
     cp "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi

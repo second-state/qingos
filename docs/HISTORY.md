@@ -325,3 +325,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   一次开机三十多次 `sysrq: HELP`，杂波被当成 BREAK 加一个键。板子内核关掉串口 SysRq（#36），新内核上 0 次。
 - `image/docker/build.sh` 看到 `image/out/unoq/Image` 在就不重编内核。改了 kernel.config 要先删它。
 - 升级和重启要分两步：先看到升级成功再重启。这次连在一起，升级失败也重启了。
+
+### 2026-11-03 样板挪进 apps/samples，apps/README 列出谁预装
+
+- 七个样板（假数据或演示用）和真 app 原来平铺在 `apps/` 下，看不出哪个是真的。
+  样板和 `qcaps` 挪到 `apps/samples/`。镜像里不变，都在 `/apps/<名字>/`。
+- dragon 还想按机型、产品分目录。没这样做：归属已经写在 `[image] apps` 里，再按目录分就记了两处（ADR 0020 第 6 条）。
+- 改成 `apps/README.md` 里一张表：每个 app 是什么、哪个机型预装。表由 `scripts/apps-table.py` 从清单和配置生成。
+  `boundary-lint.py` 查表和配置对不对得上。
+- 验过：255 个测试、两个 lint、`demo-day.sh` 七场景、`sim/vibeduck/e2e.sh` 九项。镜像没出：只改了 `build.sh` 选 app 那段，单独跑过三个机型的选法。

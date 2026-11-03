@@ -9,7 +9,7 @@ description = "qing · 七个样板 app 共用的一个 wasm 模块：灯、计�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-qapp = { path = "../../crates/qapp" }
+qapp = { path = "../../../crates/qapp" }
 serde = { workspace = true }
 serde_json.workspace = true
 anyhow.workspace = true
@@ -17,6 +17,6 @@ chrono = { version = "0.4", default-features = false, features = ["std", "alloc"
 
 # 集成测试：把编好的 wasm 模块装进运行时，走总线 → 大脑 → 守门人 → 能力 → 账本。要先 scripts/build-apps.sh。
 [dev-dependencies]
-qcore = { path = "../../crates/qcore" }
-qmcp = { path = "../../crates/qmcp" }
+qcore = { path = "../../../crates/qcore" }
+qmcp = { path = "../../../crates/qmcp" }
 tokio.workspace = true

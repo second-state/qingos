@@ -17,13 +17,14 @@ TDIR=${CARGO_TARGET_DIR:-target}
 PKGS=""
 APPS=""
 if [ -z "$ONLY" ] || [ "$ONLY" = qcaps ]; then PKGS="qcaps"; fi
-for d in apps/*/; do
+# 样板在 apps/samples/ 下。
+for d in apps/*/ apps/samples/*/; do
+  d=${d%/}
   [ -z "$ONLY" ] || [ "$(basename "$d")" = "$ONLY" ] || continue
   [ "$(basename "$d")" = qcaps ] && continue
-  a=$(basename "$d")
   if [ -f "$d/Cargo.toml" ] && [ -f "$d/app.toml" ] && grep -q '\.cwasm' "$d/app.toml"; then
     PKGS="$PKGS $(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)"
-    APPS="$APPS $a"
+    APPS="$APPS $d"
   fi
 done
 [ -n "$PKGS" ] || { echo "没找到要编的 app：$ONLY（要有 Cargo.toml，清单 command 是 .cwasm）" >&2; exit 1; }
@@ -35,14 +36,14 @@ COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
 # .wasm 也放在旁边：它才是 app 的本体，.cwasm 是按 wasmtime 版本编出来的本机码（longzhi/qing#3）。
 if [ -z "$ONLY" ] || [ "$ONLY" = qcaps ]; then
-  mkdir -p apps/qcaps/bin
-  cp "$W/qcaps.wasm" apps/qcaps/bin/qcaps.wasm
-  "$COMPILE" "$W/qcaps.wasm" apps/qcaps/bin/qcaps.cwasm $TARGET
+  mkdir -p apps/samples/qcaps/bin
+  cp "$W/qcaps.wasm" apps/samples/qcaps/bin/qcaps.wasm
+  "$COMPILE" "$W/qcaps.wasm" apps/samples/qcaps/bin/qcaps.cwasm $TARGET
 fi
-for a in $APPS; do
-  pkg=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "apps/$a/Cargo.toml" | head -1)
-  out=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "apps/$a/app.toml")
-  mkdir -p "$(dirname "apps/$a/$out")"
-  cp "$W/${pkg//-/_}.wasm" "apps/$a/${out%.cwasm}.wasm"
-  "$COMPILE" "$W/${pkg//-/_}.wasm" "apps/$a/$out" $TARGET
+for d in $APPS; do
+  pkg=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)
+  out=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$d/app.toml")
+  mkdir -p "$(dirname "$d/$out")"
+  cp "$W/${pkg//-/_}.wasm" "$d/${out%.cwasm}.wasm"
+  "$COMPILE" "$W/${pkg//-/_}.wasm" "$d/$out" $TARGET
 done

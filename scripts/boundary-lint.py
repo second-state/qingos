@@ -4,7 +4,7 @@
 核心 crate 的代码里（注释和测试除外）出现"灯""航班""外卖"这类词就算越界——它们只该出现在 apps/ 里。
 CI 跑它；本地：python3 scripts/boundary-lint.py
 """
-import re, sys, pathlib
+import re, sys, pathlib, subprocess
 
 CORE = ["qcore", "qmcp", "qapp", "qdevice", "qconsole", "qscreen", "qinit", "qnet", "qaudio", "qbridge"]
 WORDS = ["灯", "航班", "机票", "外卖", "天气", "里程", "日程", "发消息", "麻辣烫", "咖啡", "东京", "上海", "计时",
@@ -32,3 +32,5 @@ if bad:
     print(f"\n{bad} 处越界。领域的词只能在 apps/ 里。")
     sys.exit(1)
 print("边界干净：核心里没有 app 的词。")
+# apps/README.md 的表（哪个机型预装哪个 app）要和配置对得上。
+sys.exit(subprocess.run([sys.executable, str(pathlib.Path(__file__).parent / "apps-table.py"), "--check"]).returncode)

@@ -2,6 +2,7 @@
 //!
 //! 认两种设备：触摸屏（ABS_MT_POSITION_X/Y + BTN_TOUCH）和绝对坐标的指针（QEMU 的 virtio-tablet：ABS_X/Y + BTN_LEFT）。
 //! 手势只有四种：点、长按、上下划、左右划。坐标换算到屏的像素。
+//! 另外认电源键（KEY_POWER）：UNO Q 上是 USB‑C 口旁边那个 POWER 按钮，接在 PMIC 上（pm8941_pwrkey）。
 
 use std::io::Read;
 use std::sync::mpsc::Sender;
@@ -20,6 +21,8 @@ pub enum Gesture {
     /// 往上划（手指从下往上）为正。
     SwipeVertical(i32),
     SwipeHorizontal(i32),
+    /// 电源键按下去了。
+    Power,
 }
 
 const EV_SYN: u16 = 0;
@@ -31,6 +34,7 @@ const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const BTN_LEFT: u16 = 0x110;
 const BTN_TOUCH: u16 = 0x14a;
+const KEY_POWER: u16 = 116;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -93,6 +97,58 @@ pub fn start(screen_w: i32, screen_h: i32, rot: crate::Rotation, tx: Sender<Gest
         std::thread::Builder::new()
             .name("qing-touch".into())
             .spawn(move || reader(file, ax, ay, mt, screen_w, screen_h, rot, tx))
+            .ok();
+    }
+    found
+}
+
+/// 这个设备有没有某个键：EVIOCGBIT(EV_KEY)。
+fn has_key(fd: i32, code: u16) -> bool {
+    // EVIOCGBIT(ev, len) = _IOC(_IOC_READ, 'E', 0x20 + ev, len)；键最多 0x2ff 个，96 字节。
+    let mut bits = [0u8; 96];
+    let req: libc::c_ulong = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45u64 << 8) | (0x20 + EV_KEY as u64);
+    let r = unsafe { libc::ioctl(fd, req as _, bits.as_mut_ptr()) };
+    r >= 0 && bits[code as usize / 8] & (1 << (code % 8)) != 0
+}
+
+/// 找有电源键的输入设备，每个开一个线程读，按下去发 `Gesture::Power`。返回找到的设备。
+pub fn start_power(tx: Sender<Gesture>) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/dev/input") else {
+        return found;
+    };
+    let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        use std::os::unix::io::AsRawFd;
+        if !has_key(file.as_raw_fd(), KEY_POWER) {
+            continue;
+        }
+        found.push(path.display().to_string());
+        let tx = tx.clone();
+        std::thread::Builder::new()
+            .name("qing-power".into())
+            .spawn(move || {
+                let mut buf = [0u8; 24 * 16];
+                loop {
+                    let n = match file.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    for ev in buf[..n].chunks_exact(24) {
+                        let ty = u16::from_ne_bytes([ev[16], ev[17]]);
+                        let code = u16::from_ne_bytes([ev[18], ev[19]]);
+                        let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                        // 只看按下去（1）：按住不放的连发（2）、松开（0）都不算。
+                        if (ty, code, value) == (EV_KEY, KEY_POWER, 1) && tx.send(Gesture::Power).is_err() {
+                            return;
+                        }
+                    }
+                }
+            })
             .ok();
     }
     found

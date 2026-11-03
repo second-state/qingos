@@ -599,7 +599,10 @@ impl Face {
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
         *INJECT.lock().unwrap() = Some(gtx.clone());
-        let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx);
+        let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx.clone());
+        for d in input::start_power(gtx) {
+            eprintln!("[screen] 电源键 {d}");
+        }
         view.lock().unwrap().touch = !touch_devices.is_empty();
         // 没有触摸设备也起手势线程：控制台注入的点也走它。
         {
@@ -624,7 +627,8 @@ impl Face {
                         if let Gesture::Down(..) = g {
                             v.waking = v.night || v.day_dim;
                         }
-                        if v.waking {
+                        // 电源键不算点屏：屏暗着也直接问，不只是点亮。
+                        if v.waking && g != Gesture::Power {
                             if matches!(g, Gesture::Tap(..) | Gesture::LongPress(..) | Gesture::SwipeVertical(_) | Gesture::SwipeHorizontal(_)) {
                                 v.waking = false;
                             }
@@ -707,6 +711,7 @@ impl Face {
                                     v.scroll = v.scroll.saturating_sub(1);
                                 }
                             }
+                            Gesture::Power => view::power_key(&mut v),
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -781,6 +786,7 @@ impl Face {
                             if v.near_until.map(|t| t < Instant::now()).unwrap_or(false) {
                                 v.near_until = None;
                             }
+                            view::power_tick(&mut v);
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
                             ring = view::hold_tick(&mut v);

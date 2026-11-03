@@ -34,6 +34,10 @@ pub enum Sys {
     Off {
         reboot: bool,
     },
+    /// 按了电源键：问一句关不关。到 `until` 没人点就收起。
+    PowerAsk {
+        until: Instant,
+    },
 }
 
 /// 屏上问 agent（设计稿上点了「问 AI」）：在听、在等回答、回答了、没连上。
@@ -225,6 +229,8 @@ pub enum Act {
     Reset(bool),
     /// 系统页的开发者模式开关：第一次点问一句，确定了改开关再重启。false 是取消。
     Dev(bool),
+    /// 按电源键之后的「关机」。false 是取消。
+    PowerOff(bool),
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -363,6 +369,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.rotate_saved = (n != v.rotate).then_some(n);
         }
         Act::Reboot => bus.emit(Event::Reboot),
+        Act::PowerOff(false) => v.sys = Sys::None,
+        Act::PowerOff(true) => {
+            v.sys = Sys::Off { reboot: false };
+            bus.emit(Event::Quit);
+        }
         Act::Factory(false) => v.factory_ask = false,
         Act::Factory(true) if !v.factory_ask => v.factory_ask = true,
         Act::Factory(true) => {
@@ -780,6 +791,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     }
     let right = match &v.sys {
         Sys::Halted => halted(&mut b, landscape),
+        Sys::PowerAsk { .. } => power_ask(&mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
@@ -2931,6 +2943,38 @@ fn off_screen(reboot: bool) -> El {
     ])
 }
 
+/// 按了电源键：关不关。
+fn power_ask(b: &mut B, landscape: bool) -> El {
+    let content = vec![
+        El::vfill(),
+        El::text("关机吗？", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text("关了以后，按一下 POWER 键开机。", TextStyle::new(fs_body(), ink2())).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![El::fill(), button(b.id(Act::PowerOff(false)), "取消"), El::Space(24.0, 0.0), button_accent(b.id(Act::PowerOff(true)), "关机"), El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text("十秒不点就收起来", TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1("关机"), None, content, landscape)
+}
+
+/// 按了电源键：问关不关。开机、关机、升级、全部停下的时候不问：升级写到一半不能关，停下要人按键继续。
+pub(crate) fn power_key(v: &mut View) {
+    if matches!(v.sys, Sys::None | Sys::PowerAsk { .. }) {
+        v.sys = Sys::PowerAsk { until: Instant::now() + POWER_ASK_FOR };
+    }
+}
+
+/// 关机的问话没人点，到点收起。
+pub(crate) fn power_tick(v: &mut View) {
+    if matches!(v.sys, Sys::PowerAsk { until } if until < Instant::now()) {
+        v.sys = Sys::None;
+    }
+}
+
+const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 全部停下。
 fn halted(b: &mut B, landscape: bool) -> El {
     let content = vec![
@@ -3804,6 +3848,8 @@ mod tests {
         v.ring = Some(RingState::Idle);
         v.sys = Sys::Halted;
         cases.push(("halted", v.clone()));
+        v.sys = Sys::PowerAsk { until: Instant::now() };
+        cases.push(("power-ask", v.clone()));
         v.sys = Sys::Upgrading { text: "下载 initramfs.cpio.gz（2 / 3）".into(), done: false };
         cases.push(("upgrading", v.clone()));
         v.sys = Sys::Off { reboot: true };
@@ -3946,6 +3992,7 @@ mod tests {
             let hits = q.render(&tree.el, None);
             match name {
                 "halted" => assert_eq!(hits.len(), 4, "停下：三个入口加一个继续"),
+                "power-ask" => assert_eq!(hits.len(), 5, "关机：三个入口加取消、关机"),
                 "boot" | "off" => assert!(hits.is_empty(), "{name} 上没有能点的"),
                 // 版面占整屏：没有左栏的三个入口；能点的只有样子数据清单的三条。
                 "home-layout" | "home-layout-stack" | "home-layout-photo" => assert_eq!(hits.len(), 3, "{name} 占整屏，没有入口，只有三条能点"),
@@ -3992,6 +4039,39 @@ mod tests {
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+    }
+
+    #[test]
+    fn power_key_asks_before_shutting_down() {
+        let mut v = View::default();
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        // 开机画面上不问。
+        power_key(&mut v);
+        assert_eq!(v.sys, Sys::Booting);
+        // 按一下：问一句，不关。取消就回去。
+        v.sys = Sys::None;
+        power_key(&mut v);
+        assert!(matches!(v.sys, Sys::PowerAsk { .. }));
+        act(&mut v, Act::PowerOff(false), &bus, None);
+        assert_eq!(v.sys, Sys::None);
+        // 没人点：到点收起。
+        v.sys = Sys::PowerAsk { until: Instant::now() - std::time::Duration::from_secs(1) };
+        power_tick(&mut v);
+        assert_eq!(v.sys, Sys::None);
+        // 升级写到一半、全部停下的时候不问。
+        for sys in [Sys::Upgrading { text: "下载".into(), done: false }, Sys::Halted] {
+            v.sys = sys.clone();
+            power_key(&mut v);
+            assert_eq!(v.sys, sys);
+        }
+        assert!(rx.try_recv().is_err(), "到这里一次都没关");
+        // 点「关机」：屏上说正在关机，总线上发关机。
+        v.sys = Sys::None;
+        power_key(&mut v);
+        act(&mut v, Act::PowerOff(true), &bus, None);
+        assert_eq!(v.sys, Sys::Off { reboot: false });
+        assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
     }
 
     #[test]

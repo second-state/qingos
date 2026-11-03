@@ -115,7 +115,8 @@ app 在清单里写 `location = true` 才拿得到（docs/adr/0016）。屏上�
 不用：权限、许可
 
 **账本（Ledger）**：
-只追加的记录。每行：谁做的（actor）、替谁（on_behalf_of）、谁按的键（confirmed_by）、哪个能力、参数、结果、痕迹。
+只追加的记录。只记以人的名义做的事：过了守门人的能力调用，和撤销（ADR 0022）。
+每行：谁做的（actor）、替谁（on_behalf_of）、谁按的键（confirmed_by）、哪个能力、参数、结果、痕迹。
 不用：审计日志
 
 **撤销（undo）**：

@@ -263,7 +263,7 @@ expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set
 if [ "${ARCH:-}" = arm64 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
 expect_con '{"label":"杭州 · 浙江 · 中国","ok":true}'
 expect_con '"error":"要地名和经纬度"'
-expect_con '"capability":"system.place"'
+expect "在控制台设了家在哪：杭州 · 浙江 · 中国"
 expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
 expect_con '"agent":"qing@'
@@ -359,10 +359,10 @@ expect "qing-shell-42"
 expect "strace -- version"
 expect "transcripts-2-ok"
 expect "回到擎"
-if grep -qF "shell 要开发者模式" "$LOG2" && grep -qF "串口上的 shell 关了" "$LOG2"; then
-  echo "  ok   第二次开机不是开发者模式，/sh 进不去；账本里记着上次进出 shell"
+if grep -qF "shell 要开发者模式" "$LOG2" && grep -qF "串口上的 shell 关了" "$LOG"; then
+  echo "  ok   第二次开机不是开发者模式，/sh 进不去；日志里记着上次进出 shell"
 else
-  echo "  FAIL 第二次开机 /sh 的回答或者账本不对（看 $LOG2）"; fail=1
+  echo "  FAIL 第二次开机 /sh 的回答或者日志不对（看 $LOG、$LOG2）"; fail=1
 fi
 fi
 echo "== 状态盘：重启之后账本还在"

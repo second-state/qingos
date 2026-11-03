@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 摇杆对着仿真走一遍（ADR 0021「人直接控制」）：像手机端一样从控制台的 /api/stick 推，看身体和账本。
+# 摇杆对着仿真走一遍（ADR 0021「人直接控制」）：像手机端一样从控制台的 /api/stick 推，看身体和日志。
 # 要先跑过 sim/vibeduck/get.sh。约半分钟。
 #
 #   sim/vibeduck/stick.sh
@@ -42,7 +42,8 @@ out = sys.argv[1]
 # 只看舵机用着力的时候：运行时退出以后舵机放松、趴下，那不是走。
 rows = [r for r in map(json.loads, open(f"{out}/trace.jsonl")) if r["targets"] > 0 and not r["relaxed"]]
 log = open(f"{out}/qing.log").read()
-ledger = [e for e in json.load(open(f"{out}/ledger.json")) if e["capability"] == "system.stick"]
+ledger = [e for e in json.load(open(f"{out}/ledger.json")) if e["capability"].startswith("system.")]
+drives = [l.split("] ", 1)[1].strip() for l in log.splitlines() if "人用摇杆开了" in l]
 fail = 0
 def check(ok, what):
     global fail
@@ -64,9 +65,10 @@ check(len(segs) == 4 and segs[2][2] > 0.03, "停下以后松手再推：又走�
 check(len(segs) < 2 or segs[-1][1] - segs[-1][0] <= 1.5, "推一下就断了：1.5 秒内停住")
 check("摔了" not in log, "一次都没摔")
 # 3 秒是推的时间；curl 一次几十毫秒，开出来的秒数会多一点。
-said = [e["summary"] for e in ledger]
-check(len(said) == 4 and said[0] == "人用摇杆开了 duck（0 秒）" and said[3] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
-      f"账本四条，停下以后没松手推的不记：{said}")
+said = drives
+check(len(said) == 4 and said[3] == "人用摇杆开了 duck（0 秒）" and said[0] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
+      f"日志四行，停下以后没松手推的不算：{said}")
+check(not ledger, "摇杆不进账本")
 check("没有在跑的 app" in open(f"{out}/nobody.json").read(), "没在跑的 app：控制台不收")
 apps = json.load(open(f"{out}/apps.json"))
 check(any(a["name"] == "duck" and a["stick"] and a["running"] for a in apps), "app 清单里有能用摇杆开的 duck（手机端靠它找）")

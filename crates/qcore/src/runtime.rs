@@ -7,7 +7,7 @@ use crate::guard::Guard;
 use crate::mind::Mind;
 use crate::model::{Model, ModelService};
 use crate::presence::Presence;
-use crate::store::{NewEntry, Store};
+use crate::store::Store;
 use anyhow::Result;
 use std::sync::Arc;
 use std::time::Duration;
@@ -97,13 +97,15 @@ impl Runtime {
         })
     }
 
-    /// 让大脑开始听。只能调一次。app 自己联网的记账也从这时开始。
+    /// 让大脑开始听。只能调一次。app 自己联网等几样的日志也从这时开始。
     pub fn spawn(&mut self) -> JoinHandle<()> {
         let mind = self.mind.take().expect("大脑已经在跑了");
-        tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
-        tokio::spawn(record_app_clips(self.bus.subscribe(), self.store.clone(), self.user.clone()));
-        tokio::spawn(record_app_calls(self.bus.subscribe(), self.store.clone(), self.user.clone()));
-        tokio::spawn(record_sticks(self.bus.subscribe(), self.store.clone(), self.user.clone(), STICK_IDLE));
+        // 不是以人的名义做的事不进账本，写日志（docs/adr/0022）。
+        let log: Log = Arc::new(|s| eprintln!("[runtime] {s}"));
+        tokio::spawn(log_app_network(self.bus.subscribe(), log.clone()));
+        tokio::spawn(log_app_clips(self.bus.subscribe(), log.clone()));
+        tokio::spawn(log_app_calls(self.bus.subscribe(), log.clone()));
+        tokio::spawn(log_sticks(self.bus.subscribe(), log, STICK_IDLE));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
@@ -115,39 +117,23 @@ impl Runtime {
     }
 }
 
-/// app 自己联网（不经过守门人，ADR 0006）也进账本：哪个 app、连了哪里、什么时候。
-/// 不记内容。同一个 app 连同一个地址，一小时只记一行，免得每分钟同步一次的 app 把账本刷满。
-async fn record_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+/// app 自己联网（不经过守门人，ADR 0006）写一行日志：哪个 app、什么方法。地址不写（日志里不放链接）。
+/// 同一个 app 一小时只写一行，免得每分钟同步一次的 app 把日志刷满。
+async fn log_app_network(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log) {
     use std::collections::HashMap;
     use std::time::Instant;
-    let mut last: HashMap<(String, String), Instant> = HashMap::new();
+    let mut last: HashMap<String, Instant> = HashMap::new();
     loop {
-        let (app, method, host) = match rx.recv().await {
-            Ok(Event::AppNet { app, method, host }) => (app, method, host),
+        let (app, method) = match rx.recv().await {
+            Ok(Event::AppNet { app, method, .. }) => (app, method),
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        let key = (app.clone(), host.clone());
-        if last.get(&key).is_some_and(|t| t.elapsed() < APP_NET_EVERY) {
+        if last.get(&app).is_some_and(|t| t.elapsed() < APP_NET_EVERY) {
             continue;
         }
-        last.insert(key, Instant::now());
-        let r = store.append(NewEntry {
-            actor: format!("app:{app}"),
-            on_behalf_of: user.clone(),
-            confirmed_by: None,
-            capability: "system.app_network".into(),
-            args: serde_json::json!({ "method": method, "host": host }),
-            result: serde_json::json!({}),
-            summary: format!("{app} 联网：{host}"),
-            effect: crate::capability::Effect::None,
-            undo_of: None,
-            agent: None,
-            model: None,
-        });
-        if let Err(e) = r {
-            eprintln!("[runtime] 记 app 联网：{e:#}");
-        }
+        last.insert(app.clone(), Instant::now());
+        log(format!("{app} 联网（{method}）"));
     }
 }
 
@@ -475,8 +461,8 @@ fn sentences(text: &str) -> Vec<String> {
     out
 }
 
-/// app 录了一段话（ADR 0018）也进账本：哪个 app、录了几秒。不记内容。没录成、不发了的不记。
-async fn record_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+/// app 录了一段话（ADR 0018）写一行日志：哪个 app、录了几秒。不记内容。没录成、不发了的不写。
+async fn log_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log) {
     let mut who: std::collections::HashMap<u64, String> = Default::default();
     loop {
         let (app, secs) = match rx.recv().await {
@@ -491,56 +477,26 @@ async fn record_app_clips(mut rx: tokio::sync::broadcast::Receiver<Event>, store
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        let r = store.append(NewEntry {
-            actor: format!("app:{app}"),
-            on_behalf_of: user.clone(),
-            confirmed_by: None,
-            capability: "system.app_record".into(),
-            args: serde_json::json!({ "secs": (secs * 10.0).round() / 10.0 }),
-            result: serde_json::json!({}),
-            summary: format!("{app} 录了一段话（{secs:.0} 秒）"),
-            effect: crate::capability::Effect::None,
-            undo_of: None,
-            agent: None,
-            model: None,
-        });
-        if let Err(e) = r {
-            eprintln!("[runtime] 记 app 录音：{e:#}");
-        }
+        log(format!("{app} 录了一段话（{secs:.0} 秒）"));
     }
 }
 
-/// app 打了一通电话（ADR 0019）也进账本：哪个 app、和谁、通了几秒。不记内容。
-async fn record_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String) {
+/// app 打了一通电话（ADR 0019）写一行日志：哪个 app、和谁、通了几秒。不记内容。
+async fn log_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log) {
     loop {
         let (app, who, secs) = match rx.recv().await {
             Ok(Event::CallEnd { app, who, secs, .. }) => (app, who, secs),
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        let r = store.append(NewEntry {
-            actor: format!("app:{app}"),
-            on_behalf_of: user.clone(),
-            confirmed_by: None,
-            capability: "system.app_call".into(),
-            args: serde_json::json!({ "who": who, "secs": secs.round() }),
-            result: serde_json::json!({}),
-            // 没收到过对方的声音（没人接、连不上）：通了 0 秒，账上写没打通。
-            summary: if secs > 0.0 { format!("{app} 和{who}通了电话（{secs:.0} 秒）") } else { format!("{app} 给{who}打电话，没打通") },
-            effect: crate::capability::Effect::None,
-            undo_of: None,
-            agent: None,
-            model: None,
-        });
-        if let Err(e) = r {
-            eprintln!("[runtime] 记 app 通话：{e:#}");
-        }
+        // 没收到过对方的声音（没人接、连不上）：通了 0 秒，写没打通。
+        log(if secs > 0.0 { format!("{app} 和{who}通了电话（{secs:.0} 秒）") } else { format!("{app} 给{who}打电话，没打通") });
     }
 }
 
-/// 人用摇杆开了一个 app（ADR 0021「人直接控制」）：一次驾驶记一行，主体是人，开了几秒。中间的值不记。
-/// 松开（四个数都是 0）、`idle` 没有新值、全部停下，都算这次完了。停着的时候来的不算（也不转给 app）。
-async fn record_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String, idle: Duration) {
+/// 人用摇杆开了一个 app（ADR 0021「人直接控制」）：一次驾驶写一行日志，开了几秒。中间的值不写。
+/// 松开（四个数都是 0）、`idle` 没有新值、全部停下，都算这次完了。停下时推着的，松手以后再推才算。
+async fn log_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, log: Log, idle: Duration) {
     use std::collections::HashMap;
     use std::time::Instant;
     use tokio::sync::broadcast::error::RecvError;
@@ -575,79 +531,67 @@ async fn record_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, store: A
         for app in ended {
             let Some((start, last)) = on.remove(&app) else { continue };
             let secs = (last - start).as_secs_f32().round();
-            let r = store.append(NewEntry {
-                actor: user.clone(),
-                on_behalf_of: user.clone(),
-                confirmed_by: None,
-                capability: "system.stick".into(),
-                args: serde_json::json!({ "app": app, "secs": secs }),
-                result: serde_json::json!({}),
-                summary: format!("人用摇杆开了 {app}（{secs:.0} 秒）"),
-                effect: crate::capability::Effect::Permanent,
-                undo_of: None,
-                agent: None,
-                model: None,
-            });
-            if let Err(e) = r {
-                eprintln!("[runtime] 记摇杆：{e:#}");
-            }
+            log(format!("人用摇杆开了 {app}（{secs:.0} 秒）"));
         }
     }
 }
 
+/// 写一行日志。测试里换成收进一个 Vec。
+type Log = Arc<dyn Fn(String) + Send + Sync>;
+
 /// 摇杆多久没有新值算这次驾驶完了。
 const STICK_IDLE: Duration = Duration::from_secs(2);
 
-/// 同一个 app、同一个地址，多久记一行。
+/// 同一个 app 多久写一行联网的日志。
 const APP_NET_EVERY: Duration = Duration::from_secs(3600);
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// app 自己联网：一小时同一个地址只记一行；大脑读账本时看不到这些行。
+    /// 收日志的：测试看写了哪几行。
+    fn collect() -> (Log, Arc<std::sync::Mutex<Vec<String>>>) {
+        let got: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let g = got.clone();
+        (Arc::new(move |s| g.lock().unwrap().push(s)), got)
+    }
+
+    /// app 自己联网：同一个 app 一小时只写一行，地址不写。
     #[tokio::test]
-    async fn app_network_is_ledgered_once_an_hour_and_hidden_from_the_brain() {
+    async fn app_network_is_logged_once_an_hour_without_the_host() {
         let bus = Bus::new();
-        let store = Arc::new(Store::in_memory().unwrap());
-        let rx = bus.subscribe();
-        let task = tokio::spawn(record_app_network(rx, store.clone(), "user:dragon".into()));
+        let (log, got) = collect();
+        let task = tokio::spawn(log_app_network(bus.subscribe(), log));
         let net = |host: &str| Event::AppNet { app: "family".into(), method: "GET".into(), host: host.into() };
-        bus.emit(net("192.168.1.5:8000"));
         bus.emit(net("192.168.1.5:8000"));
         bus.emit(net("api.example.com"));
         bus.emit(Event::Quit);
         task.await.unwrap();
-        let rows = store.recent(10).unwrap();
-        assert_eq!(rows.len(), 2, "同一个地址一小时一行");
-        assert_eq!(rows[1].actor, "app:family");
-        assert_eq!(rows[1].summary, "family 联网：192.168.1.5:8000");
-        assert!(crate::store::ReadOnly::new(store).recent(10).unwrap().is_empty());
+        assert_eq!(*got.lock().unwrap(), vec!["family 联网（GET）".to_string()]);
     }
 
-    /// app 录的一段进账本：录成的记一行，「不发了」的不记。
+    /// app 录的一段写日志：录成的写一行，「不发了」的不写。
     #[tokio::test]
-    async fn app_clips_are_ledgered() {
+    async fn app_clips_are_logged() {
         let bus = Bus::new();
-        let store = Arc::new(Store::in_memory().unwrap());
-        let task = tokio::spawn(record_app_clips(bus.subscribe(), store.clone(), "user:dragon".into()));
+        let (log, got) = collect();
+        let task = tokio::spawn(log_app_clips(bus.subscribe(), log));
         bus.emit(Event::Record { app: "family".into(), id: 1 });
         bus.emit(Event::Clip { id: 1, result: Ok(("/tmp/clip-001.wav".into(), 8.2)) });
         bus.emit(Event::Record { app: "family".into(), id: 2 });
         bus.emit(Event::Clip { id: 2, result: Err("不发了".into()) });
         bus.emit(Event::Quit);
         task.await.unwrap();
-        let rows = store.recent(10).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!((rows[0].actor.as_str(), rows[0].summary.as_str()), ("app:family", "family 录了一段话（8 秒）"));
+        assert_eq!(*got.lock().unwrap(), vec!["family 录了一段话（8 秒）".to_string()]);
     }
 
-    /// 摇杆：一次驾驶一行，中间的值不记；松开、没新值、全部停下都算完；停下时推着的，松手以后再推才算。
+    /// 摇杆：一次驾驶一行，中间的值不写；松开、没新值、全部停下都算完；停下时推着的，松手以后再推才算。
     #[tokio::test]
-    async fn a_drive_is_one_ledger_row() {
+    async fn a_drive_is_one_log_line() {
         let bus = Bus::new();
-        let store = Arc::new(Store::in_memory().unwrap());
-        let task = tokio::spawn(record_sticks(bus.subscribe(), store.clone(), "user:dragon".into(), Duration::from_millis(300)));
+        let (log, got) = collect();
+        let n = || got.lock().unwrap().len();
+        let task = tokio::spawn(log_sticks(bus.subscribe(), log, Duration::from_millis(300)));
         let stick = |y: f32| Event::Stick { from: "duck".into(), axes: [0.0, y, 0.0, 0.0] };
         // 第一次：开 1 秒，松开。
         for _ in 0..25 {
@@ -656,32 +600,32 @@ mod tests {
         }
         bus.emit(stick(0.0));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(store.recent(10).unwrap().len(), 1, "松开就记");
-        // 第二次：推一下就断了网，过了 idle 才记。
+        assert_eq!(n(), 1, "松开就写");
+        // 第二次：推一下就断了网，过了 idle 才写。
         bus.emit(stick(0.5));
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(store.recent(10).unwrap().len(), 1);
+        assert_eq!(n(), 1);
         tokio::time::sleep(Duration::from_millis(400)).await;
-        assert_eq!(store.recent(10).unwrap().len(), 2, "没新值也算完");
+        assert_eq!(n(), 2, "没新值也算完");
         // 推着的时候全部停下：这次算完。一直推着不算新的一次，松手再推才算。
         bus.emit(stick(1.0));
         tokio::time::sleep(Duration::from_millis(50)).await;
         bus.emit(Event::Halt);
         tokio::time::sleep(Duration::from_millis(50)).await;
-        assert_eq!(store.recent(10).unwrap().len(), 3, "停下就记");
+        assert_eq!(n(), 3, "停下就写");
         bus.emit(stick(1.0));
         tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(store.recent(10).unwrap().len(), 3, "没松手，不算");
+        assert_eq!(n(), 3, "没松手，不算");
         bus.emit(stick(0.0));
         bus.emit(stick(1.0));
         bus.emit(stick(0.0));
         tokio::time::sleep(Duration::from_millis(100)).await;
         bus.emit(Event::Quit);
         task.await.unwrap();
-        let rows = store.recent(10).unwrap();
-        assert_eq!(rows.len(), 4, "松手再推，又能开");
-        assert_eq!((rows[3].actor.as_str(), rows[3].summary.as_str()), ("user:dragon", "人用摇杆开了 duck（1 秒）"));
-        assert_eq!(rows[2].summary, "人用摇杆开了 duck（0 秒）");
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 4, "松手再推，又能开");
+        assert_eq!(got[0], "人用摇杆开了 duck（1 秒）");
+        assert_eq!(got[1], "人用摇杆开了 duck（0 秒）");
     }
 
     /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。

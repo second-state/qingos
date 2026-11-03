@@ -28,6 +28,8 @@ pub struct Runtime {
     voice: Option<(Arc<crate::voice::VoiceState>, crate::voice::VoiceCfg)>,
     /// 开机时的喇叭音量（qing.toml 叠上设置）。
     volume: u32,
+    /// 存短句声音的目录（账本库旁边的 `phrases/`）。`:memory:` 不存。
+    phrases: Option<std::path::PathBuf>,
 }
 
 impl Runtime {
@@ -71,6 +73,9 @@ impl Runtime {
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
         let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
+        let db = cfg.storage.path.as_str();
+        let phrases = (db != ":memory:" && !db.is_empty())
+            .then(|| std::path::Path::new(db).parent().unwrap_or(std::path::Path::new(".")).join("phrases"));
         let voice = Arc::new(crate::voice::VoiceState::default());
         let mind = Mind::new(
             cfg,
@@ -94,6 +99,7 @@ impl Runtime {
             user,
             voice: Some((voice, voice_cfg)),
             volume,
+            phrases,
         })
     }
 
@@ -109,7 +115,9 @@ impl Runtime {
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
-            tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone()));
+            let phrases = Phrases(self.phrases.clone());
+            tokio::spawn(prepare_phrases(self.model.clone(), self.user.clone(), phrases.clone()));
+            tokio::spawn(speak(self.bus.clone(), self.model.clone(), self.user.clone(), state.clone(), phrases));
             tokio::spawn(voice_timing(self.bus.subscribe()));
             tokio::spawn(crate::voice::run(self.bus.clone(), self.presence.clone(), state, cfg));
         }
@@ -191,22 +199,75 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
 }
 
 /// 语音这张脸的识别：录音送模型服务的 `listen` 角色，认出来发 `Heard`。录音用完就删。
+/// 后端会边听边认（ADR 0024）：人一开口（第一段 `Hearing`）就开一次识别，声音边收边送；
+/// 这句录完（`Recorded`）管子一关，字马上就出来。边听边认不成，拿整段录音再认一次。
 async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
+    use tokio::sync::mpsc;
+    /// 送声音的管子能攒多少段（一段 100 ms）：连接慢的时候先攒着。
+    const BACKLOG: usize = 300;
+    /// 录完以后最多等边听边认的字多久，过了就整段再认。
+    const LIVE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
     let mut rx = bus.subscribe();
+    // 这一句的边听边认：送声音的一头，和认出字的任务。
+    type Live = (mpsc::Sender<Vec<u8>>, tokio::task::JoinHandle<anyhow::Result<String>>);
+    let mut live: Option<Live> = None;
     loop {
         let wav = match rx.recv().await {
+            Ok(Event::Hearing(pcm)) => {
+                if live.is_none() && model.listen_streams() {
+                    let (tx, audio) = mpsc::channel(BACKLOG);
+                    let (model, user) = (model.clone(), user.clone());
+                    live = Some((tx, tokio::spawn(async move { model.listen_stream(&user, audio).await })));
+                }
+                // 攒满了（后端太慢）或者那头已经错了：这句不边听边认了，录完整段再认。
+                if live.as_ref().is_some_and(|(tx, _)| tx.try_send(pcm).is_err()) {
+                    live.take().unwrap().1.abort();
+                }
+                continue;
+            }
+            Ok(Event::Wake(_) | Event::Sleep) => {
+                if let Some((_, job)) = live.take() {
+                    job.abort();
+                }
+                continue;
+            }
             Ok(Event::Recorded { wav, .. }) => std::path::PathBuf::from(wav),
             Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
             _ => continue,
         };
-        let heard = model.listen(&user, &wav).await;
+        let heard = match live.take() {
+            Some((tx, job)) => {
+                drop(tx);
+                match tokio::time::timeout(LIVE_WAIT, job).await {
+                    Ok(Ok(Ok(t))) => Ok(t),
+                    r => {
+                        let why = match r {
+                            Ok(Ok(Err(e))) => format!("{e:#}"),
+                            Err(_) => format!("{LIVE_WAIT:?} 没认完"),
+                            Ok(Err(e)) => e.to_string(),
+                            Ok(Ok(Ok(_))) => unreachable!(),
+                        };
+                        eprintln!("[listen] 边听边认不成，整段再认：{why}");
+                        model.listen(&user, &wav).await
+                    }
+                }
+            }
+            None => model.listen(&user, &wav).await,
+        };
         let _ = std::fs::remove_file(&wav);
         match heard {
             Ok(t) if !t.is_empty() => bus.emit(Event::Heard(t)),
-            Ok(_) => bus.emit(Event::Say("没听清，再说一遍。".into())),
+            Ok(_) => bus.emit(Event::Say(NOT_HEARD.into())),
             Err(e) => {
                 eprintln!("[listen] {e:#}");
-                let msg = if e.to_string().contains("不会识别") { "识别还没接上，先打字或者点屏。" } else { "没听清，再说一遍。" };
+                let why = format!("{e:#}");
+                let msg = if why.contains("不会识别") {
+                    "识别还没接上，先打字或者点屏。"
+                } else if why.contains("连不上") || why.contains("没连上") || why.contains("解析不出") {
+                    OFFLINE
+                } else {
+                    NOT_HEARD
+                };
                 bus.emit(Event::Say(msg.into()));
             }
         }
@@ -221,7 +282,7 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
 /// 最后一句是问话（`Ask`，或者带问号），`Answered` 带 `asks`：人要回它，开追问窗口。
 /// 人说出来的那一轮（`Request` 时语音这张脸记着），本地动作做完的 `Blink` 也念：说话的人看不见灯。
 /// 在这里念而不在语音这张脸念：`Blink` 和 `Round` 在同一条流里按顺序来，念的话排在 `Answered` 前面。
-async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>) {
+async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crate::voice::VoiceState>, phrases: Phrases) {
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use tokio::sync::mpsc;
     /// 同时合成几句：再多后端可能限流，前面的句子反而慢。
@@ -314,12 +375,25 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
         for s in sentences(&text) {
             let (out, pieces) = mpsc::unbounded_channel();
             let _ = tx.send((n, Ok(pieces)));
-            let (model, user, gate, warned) = (model.clone(), user.clone(), gate.clone(), warned.clone());
+            let (model, user, gate, warned, phrases) = (model.clone(), user.clone(), gate.clone(), warned.clone(), phrases.clone());
             jobs.push(tokio::spawn(async move {
-                let Ok(_permit) = gate.acquire_owned().await else { return };
+                let id = model.speak_id().unwrap_or_default();
                 let mut wav = WavPieces::default();
+                // 存过的短句：在本地放，不等合成，没网也放得出来。
+                if let Some(saved) = phrases.get(&id, &s) {
+                    for p in wav.push(&saved).into_iter().chain(wav.finish()) {
+                        let _ = out.send(p);
+                    }
+                    return;
+                }
+                let Ok(_permit) = gate.acquire_owned().await else { return };
+                let mut whole = Vec::new();
+                let keep = Phrases::worth(&s);
                 let r = model
                     .speak(&user, &s, &mut |b: &[u8]| {
+                        if keep {
+                            whole.extend_from_slice(b);
+                        }
                         if let Some(p) = wav.push(b) {
                             let _ = out.send(p);
                         }
@@ -328,12 +402,82 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
                 if let Some(p) = wav.finish() {
                     let _ = out.send(p);
                 }
+                if r.is_ok() && keep {
+                    phrases.put(&id, &s, &whole);
+                }
                 if let Err(e) = r {
                     if !warned.swap(true, Ordering::Relaxed) {
                         eprintln!("[speak] {e:#}");
                     }
                 }
             }));
+        }
+    }
+}
+
+/// 没听清时说的。
+const NOT_HEARD: &str = "没听清，再说一遍。";
+/// 连不上识别的后端时说的。
+const OFFLINE: &str = "没连上网，现在只能用按键。";
+
+/// 系统常说的几句：开机后有网就先合成好存下来，没网时也放得出来（ADR 0024）。
+const FIXED_PHRASES: &[&str] = &[NOT_HEARD, OFFLINE, "好的。"];
+
+/// 存下来的短句声音（ADR 0024「本地说的话也是固定的」）：合成过的短句存成 WAV，下次在本地放。
+/// 文件名是后端、音色、字的散列：换了后端或音色就是新的一套。存不了不要紧，下次再合成。
+#[derive(Clone)]
+struct Phrases(Option<std::path::PathBuf>);
+
+impl Phrases {
+    /// 几个字以内的才存：长的多半只说一次。
+    const MAX_CHARS: usize = 16;
+
+    fn worth(text: &str) -> bool {
+        text.chars().count() <= Self::MAX_CHARS
+    }
+
+    fn file(&self, id: &str, text: &str) -> Option<std::path::PathBuf> {
+        // FNV-1a：散列只当文件名用，每个版本都一样。
+        let h = format!("{id}\n{text}").bytes().fold(0xcbf29ce484222325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3));
+        self.0.as_ref().map(|d| d.join(format!("{h:016x}.wav")))
+    }
+
+    fn get(&self, id: &str, text: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.file(id, text)?).ok()
+    }
+
+    fn put(&self, id: &str, text: &str, wav: &[u8]) {
+        let Some(path) = self.file(id, text) else { return };
+        if wav.len() < 44 {
+            return;
+        }
+        let tmp = path.with_extension("part");
+        let r = path
+            .parent()
+            .map(std::fs::create_dir_all)
+            .unwrap_or(Ok(()))
+            .and_then(|_| std::fs::write(&tmp, wav))
+            .and_then(|_| std::fs::rename(&tmp, &path));
+        if let Err(e) = r {
+            eprintln!("[speak] 存不了这句的声音：{e}");
+        }
+    }
+}
+
+/// 开机后把常说的几句先合成好存下来。没绑 `speak`、没网就算了，下次说到时再合成、再存。
+async fn prepare_phrases(model: Arc<ModelService>, user: String, phrases: Phrases) {
+    let Some(id) = model.speak_id() else { return };
+    for text in FIXED_PHRASES {
+        if phrases.get(&id, text).is_some() {
+            continue;
+        }
+        let mut whole = Vec::new();
+        match model.speak(&user, text, &mut |b: &[u8]| whole.extend_from_slice(b)).await {
+            Ok(()) => phrases.put(&id, text, &whole),
+            Err(e) => {
+                eprintln!("[speak] 常说的几句先不存：{e:#}");
+                return;
+            }
         }
     }
 }
@@ -690,7 +834,7 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let voice = Arc::new(crate::voice::VoiceState::default());
-        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone(), Phrases(None)));
         tokio::task::yield_now().await;
         bus.emit(Event::Say("明天北京晴，最高二十度。记得出门带伞！".into()));
         assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 2);
@@ -702,7 +846,7 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let plain = ModelService::single(Arc::new(crate::model::mock::MockModel));
-        tokio::spawn(speak(bus.clone(), plain, "user:dragon".into(), voice));
+        tokio::spawn(speak(bus.clone(), plain, "user:dragon".into(), voice, Phrases(None)));
         tokio::task::yield_now().await;
         bus.emit(Event::Say("没绑 speak 的不出声音。".into()));
         assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 0);
@@ -715,7 +859,7 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let voice = Arc::new(crate::voice::VoiceState::default());
-        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice, Phrases(None)));
         tokio::task::yield_now().await;
         bus.emit(Event::Round(crate::bus::Round { background: true, ..Default::default() }));
         bus.emit(Event::Say("今天是十月二十七号，星期二。我在待命，随时听您吩咐。".into()));
@@ -740,7 +884,7 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let voice = Arc::new(crate::voice::VoiceState::default());
-        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone()));
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone(), Phrases(None)));
         tokio::task::yield_now().await;
         bus.emit(Event::Request("开灯".into()));
         bus.emit(Event::Blink("灯开了".into()));
@@ -768,7 +912,7 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let voice = Arc::new(crate::voice::VoiceState::default());
-        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice));
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice, Phrases(None)));
         tokio::task::yield_now().await;
         let many: String = (0..50).map(|i| format!("这是第{i}句话。")).collect();
         bus.emit(Event::Say(many));
@@ -822,6 +966,97 @@ mod tests {
         .unwrap();
         assert_eq!(heard, "关灯");
         assert!(!wav.exists(), "录音用完要删");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 会边听边认的假后端：收到几个字节就回几；整段识别回「整段」。
+    struct Streaming {
+        fail: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::model::Model for Streaming {
+        fn name(&self) -> String {
+            "streaming".into()
+        }
+        async fn complete(&self, _: &[crate::model::Message], _: &[crate::types::ToolSpec]) -> anyhow::Result<crate::model::ModelReply> {
+            anyhow::bail!("不回答")
+        }
+        fn streams(&self) -> bool {
+            true
+        }
+        async fn transcribe(&self, _: &std::path::Path, _: &str) -> anyhow::Result<String> {
+            Ok("整段".into())
+        }
+        async fn transcribe_stream(&self, mut audio: tokio::sync::mpsc::Receiver<Vec<u8>>, _: &str) -> anyhow::Result<String> {
+            let mut n = 0;
+            while let Some(p) = audio.recv().await {
+                n += p.len();
+            }
+            if self.fail {
+                anyhow::bail!("断了");
+            }
+            Ok(format!("{n}"))
+        }
+    }
+
+    async fn heard_after(model: Arc<ModelService>, pieces: &[usize]) -> String {
+        let bus = Bus::new();
+        let wav = std::env::temp_dir().join(format!("qing-live-{}-{}.wav", std::process::id(), pieces.len()));
+        std::fs::write(&wav, b"RIFF").unwrap();
+        let mut rx = bus.subscribe();
+        tokio::spawn(listen(bus.clone(), model, "user:dragon".into()));
+        tokio::task::yield_now().await;
+        for n in pieces {
+            bus.emit(Event::Hearing(vec![0; *n]));
+        }
+        bus.emit(Event::Recorded { wav: wav.to_string_lossy().into_owned(), secs: 1.0 });
+        tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                if let Ok(Event::Heard(t)) = rx.recv().await {
+                    return t;
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
+    /// 边听边认：一句的几段都送过去，录完就出字，不再整段认。
+    #[tokio::test]
+    async fn streamed_pieces_are_heard_live() {
+        let model = ModelService::single(Arc::new(Streaming { fail: false }));
+        assert_eq!(heard_after(model, &[3200, 3200, 1600]).await, "8000");
+    }
+
+    /// 边听边认出错：拿整段录音再认一次。
+    #[tokio::test]
+    async fn a_failed_live_hearing_falls_back_to_the_recording() {
+        let model = ModelService::single(Arc::new(Streaming { fail: true }));
+        assert_eq!(heard_after(model, &[3200]).await, "整段");
+    }
+
+    /// 短句合成一次就存下来，第二次在本地放，声音一样。长句不存。
+    #[tokio::test]
+    async fn short_sentences_are_saved_and_replayed() {
+        let dir = std::env::temp_dir().join(format!("qing-phrases-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let voice = Arc::new(crate::voice::VoiceState::default());
+        tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice, Phrases(Some(dir.clone()))));
+        tokio::task::yield_now().await;
+        let files = || std::fs::read_dir(&dir).map(|d| d.count()).unwrap_or(0);
+        bus.emit(Event::Say("好的。".into()));
+        let first = speeches(&mut rx, Duration::from_millis(300)).await;
+        assert!(first > 0);
+        assert_eq!(files(), 1, "短句存下来");
+        bus.emit(Event::Say("好的。".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, first, "第二次放存的，段数一样");
+        assert_eq!(files(), 1);
+        bus.emit(Event::Say("这一句比较长，超过了十六个字，所以不用存下来。".into()));
+        speeches(&mut rx, Duration::from_millis(300)).await;
+        assert_eq!(files(), 1, "长句不存");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -156,6 +156,12 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                     items.truncate(30);
                 }
             }
+            // 命令词：静音了不认（麦克风本来就断了）。「全部停下」和实体键一样；别的交给大脑。
+            Ok(Event::Word(w)) if !state.muted() && call.is_none() => {
+                if w == crate::intent::HALT_WORD {
+                    bus.emit(Event::Halt);
+                }
+            }
             Ok(Event::Recorded { .. }) => recorded = true,
             Ok(Event::Heard(text)) => {
                 let spoken = std::mem::take(&mut recorded);

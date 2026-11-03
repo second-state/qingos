@@ -19,6 +19,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod modem;
 pub mod sntp;
+pub mod ws;
 #[cfg(target_os = "linux")]
 pub mod ifconfig;
 #[cfg(target_os = "linux")]

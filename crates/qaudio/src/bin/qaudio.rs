@@ -4,6 +4,8 @@
 //!
 //! 它说（stdout）：
 //!   {"event":"ready"}
+//!   {"event":"word","text":"坐下"}                                    认命令词的芯片认出的一个词（ADR 0024；芯片还没接上）
+//!   {"event":"hearing","pcm":"<base64>"}                              正在说的这句的一小段（16 kHz 单声道 16 位小端），都在 recorded 前面
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
 //!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
@@ -25,6 +27,7 @@
 //!   {"cmd":"hangup","id":9}                  挂断
 //!   {"cmd":"mute","on":true}                 通话时静音：只停麦克风（发全零的帧），对方的声音照放
 //!   {"cmd":"hush"}                           闭嘴
+//!   {"cmd":"words","list":["全部停下","坐下"]}   命令词表：交给认命令词的芯片（ADR 0024；芯片还没接上，先只记日志）
 //!   {"cmd":"quit"}
 //!
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
@@ -164,6 +167,8 @@ fn main() -> Result<()> {
     let ear_cfg = EarConfig::default();
     let threshold = ear_cfg.threshold;
     let mut ear = Ear::new(ear_cfg);
+    // 边说边交：运行时的识别后端会边听边认就用，不会就不管（ADR 0024）。
+    ear.set_stream(true);
     // 录音放这里，一句一个文件，运行时拿去识别。
     let out_dir = args
         .out_dir
@@ -269,6 +274,8 @@ fn main() -> Result<()> {
                     }
                 }
                 Some("hush") => speaker.hush(),
+                // 认命令词的芯片还没接上（ADR 0024）：先只记下有几个。
+                Some("words") => eprintln!("[audio] 命令词表 {} 个，还没有认命令词的芯片", cmd["list"].as_array().map_or(0, |l| l.len())),
                 // 通话时说话键不管用：不然对方的话被大脑听去。
                 Some("wake" | "done") if call.is_some() => {}
                 Some("wake") => {
@@ -871,6 +878,7 @@ fn event_json(ev: EarEvent, out_dir: &std::path::Path, recorded: &mut u32, level
             }
         }
         EarEvent::Sleep => json!({ "event": "sleep", "peak": level.0, "loudest": level.1, "threshold": level.2 }),
+        EarEvent::Hearing(samples) => json!({ "event": "hearing", "pcm": wav::base64(&wav::pcm16(&samples)) }),
     }
 }
 

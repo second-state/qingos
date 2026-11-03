@@ -16,6 +16,9 @@ chrono.workspace = true
 rusqlite = { version = "0.32", features = ["bundled"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-webpki-roots"] }
 qnet = { path = "../qnet" }
+# 百炼的实时识别、合成（model/realtime.rs）：连接在 qnet::ws。
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 toml = "0.8"
 tar = "0.4"
 flate2 = "1"

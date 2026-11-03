@@ -16,6 +16,9 @@ pub enum EarEvent {
     Recorded(Vec<f32>),
     /// 追问窗口过了，回去不听。
     Sleep,
+    /// 正在说的这句的一小段（开了 [`Ear::set_stream`] 才有）：开口时是开头（带补回去的那一点），之后一段 100 ms。
+    /// 一句的几段按顺序都在 `Recorded` 前面。运行时拿去边听边认（ADR 0024）。
+    Hearing(Vec<f32>),
 }
 
 #[derive(Debug, Clone)]
@@ -85,6 +88,10 @@ pub struct Ear {
     /// 这次听的时候最大的样本、最响的一帧（RMS）：没听到人说话时看麦克风是没信号还是太小。
     peak: f32,
     loudest: f32,
+    /// 边录边交出去。
+    stream: bool,
+    /// 还没交出去的那一小段。
+    fresh: Vec<f32>,
 }
 
 /// 每段话往前补多少（秒）。
@@ -94,6 +101,8 @@ const PRE_ROLL_SECS: f32 = 0.3;
 const ECHO_TAIL_SECS: f32 = 0.3;
 /// 判断音量用的一帧（20 ms）。
 const FRAME: usize = (SAMPLE_RATE / 50) as usize;
+/// 边录边交时一段多长：100 ms。
+const PIECE: usize = (SAMPLE_RATE / 10) as usize;
 
 impl Ear {
     pub fn new(cfg: EarConfig) -> Self {
@@ -110,7 +119,14 @@ impl Ear {
             quiet_run: 0,
             peak: 0.0,
             loudest: 0.0,
+            stream: false,
+            fresh: Vec::new(),
         }
+    }
+
+    /// 边录边交出去（`Hearing`）：识别的后端会边听边认时开。
+    pub fn set_stream(&mut self, on: bool) {
+        self.stream = on;
     }
 
     /// 这次听的时候麦克风有多响：(最大的样本, 最响的一帧的 RMS)，满刻度是 1.0。按键开始听时清零。
@@ -141,6 +157,9 @@ impl Ear {
 
     /// 交出一句：接着等回答。
     fn hand_over(&mut self, out: &mut Vec<EarEvent>) {
+        if self.stream && !self.fresh.is_empty() {
+            out.push(EarEvent::Hearing(std::mem::take(&mut self.fresh)));
+        }
         out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
         self.state = State::Waiting;
         self.reset_detector();
@@ -217,9 +236,18 @@ impl Ear {
                 if self.loud_run >= secs(self.cfg.min_speech_secs) {
                     self.seg = self.pre_roll.drain(..).collect();
                     self.quiet_run = 0;
+                    if self.stream {
+                        out.push(EarEvent::Hearing(self.seg.clone()));
+                    }
                 }
             } else {
                 self.seg.extend_from_slice(frame);
+                if self.stream {
+                    self.fresh.extend_from_slice(frame);
+                    if self.fresh.len() >= PIECE {
+                        out.push(EarEvent::Hearing(std::mem::take(&mut self.fresh)));
+                    }
+                }
                 self.quiet_run = if loud { 0 } else { self.quiet_run + frame.len() as u64 };
                 let done = self.quiet_run >= secs(self.cfg.min_silence_secs)
                     || self.seg.len() as u64 >= secs(self.cfg.max_speech_secs);
@@ -241,6 +269,9 @@ impl Ear {
     pub fn flush(&mut self) -> Vec<EarEvent> {
         let mut out = Vec::new();
         if self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
+            if self.stream && !self.fresh.is_empty() {
+                out.push(EarEvent::Hearing(std::mem::take(&mut self.fresh)));
+            }
             out.push(EarEvent::Recorded(std::mem::take(&mut self.seg)));
         }
         self.reset_detector();
@@ -250,6 +281,7 @@ impl Ear {
     fn reset_detector(&mut self) {
         self.pre_roll.clear();
         self.seg.clear();
+        self.fresh.clear();
         self.loud_run = 0;
         self.quiet_run = 0;
     }
@@ -269,6 +301,22 @@ fn secs(s: f32) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 开了边录边交：一句的几段拼起来就是交出去的整句，都在 `Recorded` 前面。
+    #[test]
+    fn streamed_pieces_add_up_to_the_recording() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.1, ..EarConfig::default() });
+        ear.set_stream(true);
+        ear.wake();
+        let mut evs = ear.push(&quiet(0.5));
+        evs.extend(ear.push(&loud(1.0)));
+        evs.extend(ear.push(&quiet(1.0)));
+        let pieces: Vec<f32> = evs.iter().filter_map(|e| if let EarEvent::Hearing(p) = e { Some(p.clone()) } else { None }).flatten().collect();
+        let whole = evs.iter().find_map(|e| if let EarEvent::Recorded(r) = e { Some(r.clone()) } else { None }).expect("该交出一句");
+        assert_eq!(pieces, whole);
+        assert!(matches!(evs.last(), Some(EarEvent::Recorded(_))), "最后一个是整句");
+        assert!(evs.iter().filter(|e| matches!(e, EarEvent::Hearing(_))).count() > 5);
+    }
 
     fn quiet(s: f32) -> Vec<f32> {
         vec![0.0; secs(s) as usize]

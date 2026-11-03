@@ -11,3 +11,7 @@ anyhow.workspace = true
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false }
 ring = "0.17"
+# WebSocket（ws.rs）：通话和边听边认的识别、边收边放的合成。
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"

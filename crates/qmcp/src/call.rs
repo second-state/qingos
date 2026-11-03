@@ -9,7 +9,7 @@
 //!
 //! 给 app 的事件：`open`（连上了）、`text`（来了一条文字）、`end`（结束了，`why` 是为什么）。编号 0 是来电那条连接。
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use qcore::{Bus, Event};
 use serde_json::{json, Value};
@@ -17,10 +17,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::UnixDatagram;
 use tokio::sync::mpsc;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::Message;
@@ -246,53 +244,10 @@ async fn hear(ws: WebSocketStream<Box<dyn Io>>, rx: &mut mpsc::UnboundedReceiver
 }
 
 /// 连接底下的流：明文或 TLS。
-pub trait Io: AsyncRead + AsyncWrite + Unpin + Send {}
-impl<T: AsyncRead + AsyncWrite + Unpin + Send> Io for T {}
+pub use qnet::ws::Io;
 
-/// 连 `ws://` 或 `wss://`，口令放 `Authorization` 头。域名走底座的 DNS（qnet）。
 async fn connect(url: &str, token: &str) -> Result<WebSocketStream<Box<dyn Io>>> {
-    let mut req = url.into_client_request().context("地址不对")?;
-    req.headers_mut().insert("authorization", format!("Bearer {token}").parse().context("口令里有不能放进头的字")?);
-    let uri = req.uri().clone();
-    let host = uri.host().ok_or_else(|| anyhow!("地址里没有主机"))?.to_string();
-    let tls = match uri.scheme_str() {
-        Some("wss") => true,
-        Some("ws") => false,
-        _ => bail!("只认 ws:// 和 wss://"),
-    };
-    let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
-    let ip = match host.parse::<std::net::IpAddr>() {
-        Ok(ip) => ip,
-        Err(_) => *qnet::resolve(&host).await?.first().ok_or_else(|| anyhow!("{host} 解析不出地址"))?,
-    };
-    let fut = async {
-        let tcp = tokio::net::TcpStream::connect((ip, port)).await?;
-        tcp.set_nodelay(true)?;
-        let io: Box<dyn Io> = if tls {
-            let name = tokio_rustls::rustls::pki_types::ServerName::try_from(host.clone())?;
-            Box::new(tokio_rustls::TlsConnector::from(tls_config()?).connect(name, tcp).await?)
-        } else {
-            Box::new(tcp)
-        };
-        let (ws, _) = tokio_tungstenite::client_async(req, io).await?;
-        anyhow::Ok(ws)
-    };
-    tokio::time::timeout(CONNECT, fut).await.map_err(|_| anyhow!("{CONNECT:?} 没连上"))?
-}
-
-/// TLS：ring，根证书用 webpki-roots。和 reqwest 那边一样，不读系统的证书。
-fn tls_config() -> Result<Arc<tokio_rustls::rustls::ClientConfig>> {
-    static CFG: OnceLock<Arc<tokio_rustls::rustls::ClientConfig>> = OnceLock::new();
-    if let Some(c) = CFG.get() {
-        return Ok(c.clone());
-    }
-    use tokio_rustls::rustls;
-    let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
-    let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-        .with_safe_default_protocol_versions()?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-    Ok(CFG.get_or_init(|| Arc::new(cfg)).clone())
+    qnet::ws::connect(url, token, CONNECT).await
 }
 
 #[cfg(test)]

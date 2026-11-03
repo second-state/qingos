@@ -80,7 +80,7 @@ struct Inner {
     lock: Mutex<Lockout>,
 }
 
-/// 口令猜错的账：一分钟里错五次就锁一分钟。四位数不限速一万次就穷举完了。
+/// 命令词猜错的账：一分钟里错五次就锁一分钟。四位数不限速一万次就穷举完了。
 #[derive(Default)]
 struct Lockout {
     fails: u32,
@@ -491,6 +491,16 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Stick { from: app, axes: [axes[0], axes[1], axes[2], axes[3]] });
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/word") => {
+            // 命令词（ADR 0024）：{"word":"坐下"}。和设备上认出来的一样走：「全部停下」是全部停下，别的找一字不差的本地能力。
+            // 认命令词的芯片接上以前，开发机和仿真靠它验。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let Some(w) = body["word"].as_str().map(str::trim).filter(|w| !w.is_empty()) else {
+                return Response::json(json!({"ok":false,"error":"要 word"})).status(400).write(&mut sock).await;
+            };
+            inner.deps.bus.emit(Event::Word(w.to_string()));
+            Response::json(json!({"ok":true})).write(&mut sock).await
+        }
         ("POST", "/api/event") => {
             // 外设接入：局域网里的小设备（门口的 ESP32 摄像头）报一件事，设备念出来。
             // 带口令，和人用的接口一样：POST /api/event {"source":"门口摄像头","text":"门口有人"}
@@ -780,7 +790,7 @@ async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::
     }
 }
 
-/// 配网页上要不要人设控制台口令：没屏又没人设过，开机随机的口令谁也看不到。
+/// 配网页上要不要人设控制台命令词：没屏又没人设过，开机随机的命令词谁也看不到。
 fn need_code(inner: &Inner) -> bool {
     let set = inner.deps.store.setting(SETTING_CODE).ok().flatten().is_some_and(|c| !c.is_empty());
     !set && inner.deps.cfg.console.code.trim().is_empty() && !inner.deps.cfg.screen.enabled
@@ -885,7 +895,7 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
         }
     }
     // 屏转几度用：屏上设置页存的，盖过 qing.toml。
-    // 控制台口令：人在配网页上设的，盖过 qing.toml。
+    // 控制台命令词：人在配网页上设的，盖过 qing.toml。
     if let Some(v) = store.setting(SETTING_CODE).ok().flatten().filter(|v| check_code(v).is_ok()) {
         cfg.console.code = v;
     }

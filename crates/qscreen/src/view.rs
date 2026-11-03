@@ -84,7 +84,7 @@ pub struct Entry {
     pub symbols: bool,
     /// 口令、key 明着显示（人要看自己输对没有）。默认是圆点。
     pub reveal: bool,
-    /// 后端的种类：anthropic / openai / mock。
+    /// 后端的种类：anthropic / openai / realtime / mock。
     pub kind: String,
     /// 填完了做什么。
     pub what: EntryWhat,
@@ -2751,7 +2751,7 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
 /// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
 fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
     // 后端才选种类；Wi‑Fi 只有口令。
-    let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "mock"] } else { &[] };
+    let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "realtime", "mock"] } else { &[] };
     let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
     let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
     let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };

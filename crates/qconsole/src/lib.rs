@@ -518,7 +518,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         ("GET", "/api/apps") => {
             let dirs = qcore::apps::AppDirs::default();
             let running = inner.deps.apps.names();
-            let list: Vec<Value> = qcore::apps::installed(&dirs)
+            let mut list: Vec<Value> = qcore::apps::installed(&dirs)
                 .into_iter()
                 .map(|a| {
                     let on = running.contains(&a.name);
@@ -527,6 +527,12 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     v
                 })
                 .collect();
+            // 不是从 app 目录装的（开发机上 --app 给的）：也列出来，手机端靠 stick 找能开的 app。
+            for p in inner.deps.apps.running() {
+                if !list.iter().any(|v| v["name"] == p.name.as_str()) {
+                    list.push(json!({"name": p.name, "title": p.name, "stick": p.stick, "running": true}));
+                }
+            }
             Response::json(json!(list)).write(&mut sock).await
         }
         ("POST", "/api/apps/stage") => {

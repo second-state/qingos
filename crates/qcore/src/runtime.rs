@@ -546,24 +546,28 @@ async fn record_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, store: A
     use tokio::sync::broadcast::error::RecvError;
     // app → (开始, 最后一个不是 0 的值)
     let mut on: HashMap<String, (Instant, Instant)> = HashMap::new();
-    let mut halted = false;
+    // 全部停下以后，人松手之前的值不算（和 qmcp 转给 app 的规矩一样）。
+    let mut held: std::collections::HashSet<String> = Default::default();
     loop {
         let ev = tokio::time::timeout(idle / 4, rx.recv()).await;
         let now = Instant::now();
         let mut ended: Vec<String> = Vec::new();
         match ev {
-            Ok(Ok(Event::Stick { from, axes })) if !halted => {
-                if axes.iter().all(|a| *a == 0.0) {
+            Ok(Ok(Event::Stick { from, axes })) => {
+                if held.contains(&from) {
+                    if axes.iter().all(|a| *a == 0.0) {
+                        held.remove(&from);
+                    }
+                } else if axes.iter().all(|a| *a == 0.0) {
                     ended.push(from);
                 } else {
                     on.entry(from).and_modify(|s| s.1 = now).or_insert((now, now));
                 }
             }
             Ok(Ok(Event::Halt)) => {
-                halted = true;
+                held.extend(on.keys().cloned());
                 ended.extend(on.keys().cloned());
             }
-            Ok(Ok(Event::Resume)) => halted = false,
             Ok(Ok(Event::Quit)) | Ok(Err(RecvError::Closed)) => return,
             _ => {}
         }
@@ -638,7 +642,7 @@ mod tests {
         assert_eq!((rows[0].actor.as_str(), rows[0].summary.as_str()), ("app:family", "family 录了一段话（8 秒）"));
     }
 
-    /// 摇杆：一次驾驶一行，中间的值不记；松开、没新值都算完；停着时来的不记。
+    /// 摇杆：一次驾驶一行，中间的值不记；松开、没新值、全部停下都算完；停下时推着的，松手以后再推才算。
     #[tokio::test]
     async fn a_drive_is_one_ledger_row() {
         let bus = Bus::new();
@@ -659,16 +663,25 @@ mod tests {
         assert_eq!(store.recent(10).unwrap().len(), 1);
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert_eq!(store.recent(10).unwrap().len(), 2, "没新值也算完");
-        // 停着的时候推：不记。
+        // 推着的时候全部停下：这次算完。一直推着不算新的一次，松手再推才算。
+        bus.emit(stick(1.0));
+        tokio::time::sleep(Duration::from_millis(50)).await;
         bus.emit(Event::Halt);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(store.recent(10).unwrap().len(), 3, "停下就记");
         bus.emit(stick(1.0));
         tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(store.recent(10).unwrap().len(), 3, "没松手，不算");
+        bus.emit(stick(0.0));
+        bus.emit(stick(1.0));
+        bus.emit(stick(0.0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
         bus.emit(Event::Quit);
         task.await.unwrap();
         let rows = store.recent(10).unwrap();
-        assert_eq!(rows.len(), 2);
-        assert_eq!((rows[1].actor.as_str(), rows[1].summary.as_str()), ("user:dragon", "人用摇杆开了 duck（1 秒）"));
-        assert_eq!(rows[0].summary, "人用摇杆开了 duck（0 秒）");
+        assert_eq!(rows.len(), 4, "松手再推，又能开");
+        assert_eq!((rows[3].actor.as_str(), rows[3].summary.as_str()), ("user:dragon", "人用摇杆开了 duck（1 秒）"));
+        assert_eq!(rows[2].summary, "人用摇杆开了 duck（0 秒）");
     }
 
     /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。

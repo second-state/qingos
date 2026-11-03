@@ -103,6 +103,7 @@ impl Runtime {
         tokio::spawn(record_app_network(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(record_app_clips(self.bus.subscribe(), self.store.clone(), self.user.clone()));
         tokio::spawn(record_app_calls(self.bus.subscribe(), self.store.clone(), self.user.clone()));
+        tokio::spawn(record_sticks(self.bus.subscribe(), self.store.clone(), self.user.clone(), STICK_IDLE));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         if let Some((state, cfg)) = self.voice.take() {
@@ -537,6 +538,62 @@ async fn record_app_calls(mut rx: tokio::sync::broadcast::Receiver<Event>, store
     }
 }
 
+/// 人用摇杆开了一个 app（ADR 0021「人直接控制」）：一次驾驶记一行，主体是人，开了几秒。中间的值不记。
+/// 松开（四个数都是 0）、`idle` 没有新值、全部停下，都算这次完了。停着的时候来的不算（也不转给 app）。
+async fn record_sticks(mut rx: tokio::sync::broadcast::Receiver<Event>, store: Arc<Store>, user: String, idle: Duration) {
+    use std::collections::HashMap;
+    use std::time::Instant;
+    use tokio::sync::broadcast::error::RecvError;
+    // app → (开始, 最后一个不是 0 的值)
+    let mut on: HashMap<String, (Instant, Instant)> = HashMap::new();
+    let mut halted = false;
+    loop {
+        let ev = tokio::time::timeout(idle / 4, rx.recv()).await;
+        let now = Instant::now();
+        let mut ended: Vec<String> = Vec::new();
+        match ev {
+            Ok(Ok(Event::Stick { from, axes })) if !halted => {
+                if axes.iter().all(|a| *a == 0.0) {
+                    ended.push(from);
+                } else {
+                    on.entry(from).and_modify(|s| s.1 = now).or_insert((now, now));
+                }
+            }
+            Ok(Ok(Event::Halt)) => {
+                halted = true;
+                ended.extend(on.keys().cloned());
+            }
+            Ok(Ok(Event::Resume)) => halted = false,
+            Ok(Ok(Event::Quit)) | Ok(Err(RecvError::Closed)) => return,
+            _ => {}
+        }
+        ended.extend(on.iter().filter(|(_, s)| now - s.1 >= idle).map(|(a, _)| a.clone()));
+        for app in ended {
+            let Some((start, last)) = on.remove(&app) else { continue };
+            let secs = (last - start).as_secs_f32().round();
+            let r = store.append(NewEntry {
+                actor: user.clone(),
+                on_behalf_of: user.clone(),
+                confirmed_by: None,
+                capability: "system.stick".into(),
+                args: serde_json::json!({ "app": app, "secs": secs }),
+                result: serde_json::json!({}),
+                summary: format!("人用摇杆开了 {app}（{secs:.0} 秒）"),
+                effect: crate::capability::Effect::Permanent,
+                undo_of: None,
+                agent: None,
+                model: None,
+            });
+            if let Err(e) = r {
+                eprintln!("[runtime] 记摇杆：{e:#}");
+            }
+        }
+    }
+}
+
+/// 摇杆多久没有新值算这次驾驶完了。
+const STICK_IDLE: Duration = Duration::from_secs(2);
+
 /// 同一个 app、同一个地址，多久记一行。
 const APP_NET_EVERY: Duration = Duration::from_secs(3600);
 
@@ -579,6 +636,39 @@ mod tests {
         let rows = store.recent(10).unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!((rows[0].actor.as_str(), rows[0].summary.as_str()), ("app:family", "family 录了一段话（8 秒）"));
+    }
+
+    /// 摇杆：一次驾驶一行，中间的值不记；松开、没新值都算完；停着时来的不记。
+    #[tokio::test]
+    async fn a_drive_is_one_ledger_row() {
+        let bus = Bus::new();
+        let store = Arc::new(Store::in_memory().unwrap());
+        let task = tokio::spawn(record_sticks(bus.subscribe(), store.clone(), "user:dragon".into(), Duration::from_millis(300)));
+        let stick = |y: f32| Event::Stick { from: "duck".into(), axes: [0.0, y, 0.0, 0.0] };
+        // 第一次：开 1 秒，松开。
+        for _ in 0..25 {
+            bus.emit(stick(1.0));
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+        bus.emit(stick(0.0));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(store.recent(10).unwrap().len(), 1, "松开就记");
+        // 第二次：推一下就断了网，过了 idle 才记。
+        bus.emit(stick(0.5));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(store.recent(10).unwrap().len(), 1);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(store.recent(10).unwrap().len(), 2, "没新值也算完");
+        // 停着的时候推：不记。
+        bus.emit(Event::Halt);
+        bus.emit(stick(1.0));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        bus.emit(Event::Quit);
+        task.await.unwrap();
+        let rows = store.recent(10).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!((rows[1].actor.as_str(), rows[1].summary.as_str()), ("user:dragon", "人用摇杆开了 duck（1 秒）"));
+        assert_eq!(rows[0].summary, "人用摇杆开了 duck（0 秒）");
     }
 
     /// 流式的 WAV：头里的长度是占位的最大值，字节一小块一小块来。切出来的每段都是完整的 WAV，帧不切开，数据一个不少。

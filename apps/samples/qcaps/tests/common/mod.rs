@@ -24,6 +24,7 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         call: false,
         mcu: false,
         rate_hz: 0,
+        stick: String::new(),
         uid: None,
         env: Default::default(),
         events: vec![],

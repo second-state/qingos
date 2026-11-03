@@ -675,7 +675,7 @@ fn banner(
         );
     }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /stick 摇杆 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
         DIM, RESET
     );
     println!();
@@ -866,6 +866,24 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
             source: "script".into(),
             text: s["/notice ".len()..].trim().to_string(),
         }),
+        // 手机端摇杆的替身：`/stick duck 0 1 0 0 3000` 推 3 秒（像手机一样每 100 毫秒发一次），到了发四个 0 松开。
+        // 不写毫秒就只发一次。
+        s if s.starts_with("/stick ") => {
+            let w: Vec<&str> = s.split_whitespace().collect();
+            let n = |i: usize| w.get(i).and_then(|x| x.parse::<f32>().ok()).unwrap_or(0.0);
+            let (app, axes, ms) = (w.get(1).unwrap_or(&"").to_string(), [n(2), n(3), n(4), n(5)], n(6) as u64);
+            let bus = bus.clone();
+            std::thread::spawn(move || {
+                for _ in 0..(ms / 100).max(1) {
+                    bus.emit(Event::Stick { from: app.clone(), axes });
+                    if ms == 0 {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                bus.emit(Event::Stick { from: app, axes: [0.0; 4] });
+            });
+        }
         "/ps" => print_ps(),
         // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都记账，里面打了什么不记。
         "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),

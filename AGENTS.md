@@ -33,6 +33,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进擎，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做。仿真在 `sim/vibeduck/`。
+  摇杆的接口做好了（docs/PHONE.md），手机端还没开始：放在擎外面的仓库，iOS 还是 Android 没定。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。在 worktree 里跑先 `ln -s <主仓库>/.env .env`。
 

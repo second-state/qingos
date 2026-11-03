@@ -76,6 +76,9 @@ pub enum Event {
     Notice { source: String, text: String },
     /// 人要全部停下（清单要了 mcu 的 app 不用订阅也收到，docs/adr/0021）。要动的东西马上停。
     Halt,
+    /// 人在用摇杆开你（清单写了 `stick`，docs/adr/0021「人直接控制」）：左 x、左 y、右 x、右 y，-1 到 1，右和上是正。
+    /// 一秒十次左右。四个都是 0 是松开了。等不到下一个就当松开了：手机可能断了网。
+    Stick { axes: [f32; 4] },
     /// 不认识的，原样给你。
     Other(Value),
 }
@@ -87,6 +90,10 @@ impl Event {
             Some("tick") => Event::Tick { at: s("at").unwrap_or_default() },
             Some("action") => Event::Action { key: s("key").unwrap_or_default(), item: s("item"), card: s("card") },
             Some("timer") => Event::Timer { tag: s("tag").unwrap_or_default() },
+            Some("stick") => {
+                let a = |i: usize| (v["axes"][i].as_f64().unwrap_or(0.0) as f32).clamp(-1.0, 1.0);
+                Event::Stick { axes: [a(0), a(1), a(2), a(3)] }
+            }
             Some("http") => Event::Http {
                 id: v["id"].as_u64().unwrap_or(0),
                 tag: s("tag").unwrap_or_default(),
@@ -996,6 +1003,10 @@ mod tests {
         assert!(matches!(Event::parse(&json!({ "kind": "timer", "tag": "t" })), Event::Timer { .. }));
         assert!(matches!(Event::parse(&json!({ "kind": "near", "on": true })), Event::Near { on: true }));
         assert!(matches!(Event::parse(&json!({ "kind": "halt" })), Event::Halt));
+        match Event::parse(&json!({ "kind": "stick", "axes": [0.5, -1.0, 3.0] })) {
+            Event::Stick { axes } => assert_eq!(axes, [0.5, -1.0, 1.0, 0.0], "超出的夹到 ±1，少了的当 0"),
+            e => panic!("{e:?}"),
+        }
         assert!(matches!(Event::parse(&json!({ "kind": "whatever" })), Event::Other(_)));
     }
 

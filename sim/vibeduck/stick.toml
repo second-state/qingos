@@ -1,0 +1,8 @@
+# stick.sh 用：e2e 那份加上控制台，摇杆从控制台的 HTTP 接口进来（和手机端一样）。假模型。
+[bridge]
+mcu = "tcp:127.0.0.1:7600"
+
+[console]
+enabled = true
+listen = "127.0.0.1:8099"
+code = "4821"

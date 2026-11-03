@@ -334,3 +334,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改成 `apps/README.md` 里一张表：每个 app 是什么、哪个机型预装。表由 `scripts/apps-table.py` 从清单和配置生成。
   `boundary-lint.py` 查表和配置对不对得上。
 - 验过：255 个测试、两个 lint、`demo-day.sh` 七场景、`sim/vibeduck/e2e.sh` 九项。镜像没出：只改了 `build.sh` 选 app 那段，单独跑过三个机型的选法。
+
+### 2026-11-03 摇杆：人直接开鸭子
+
+- 说话、打字都交给模型，要 1 到 4 秒才动，也不能边走边改方向。XGO 有网页摇杆，Microduck 带手柄。
+- dragon 定：做手机端，放在擎外面的仓库；不做网页上的摇杆，不做蓝牙。设备这头先做好接口（ADR 0021 补记「人直接控制」）。
+- 清单 `stick = "开着走"` 的 app 收摇杆。控制台 `POST /api/stick` 收四个数，不进大脑，转给 app。
+  全部停下以后不转。一次驾驶账本记一条。鸭子每个值只走 0.5 秒。接口写在 docs/PHONE.md。
+- 前面跟 dragon 说「没 Wi‑Fi 时连鸭子的热点也能开」，说错了：热点那头只给配网页。ADR 里写了，在外面开以后再定。
+- 验过：256 个测试、两个 lint、`demo-day.sh`、`sim/vibeduck/e2e.sh` 九项、新的 `sim/vibeduck/stick.sh` 六项（连跑三次）。

@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# 摇杆对着仿真走一遍（ADR 0021「人直接控制」）：像手机端一样从控制台的 /api/stick 推，看身体和账本。
+# 要先跑过 sim/vibeduck/get.sh。约半分钟。
+#
+#   sim/vibeduck/stick.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.."
+[ -d image/out/vibeduck/xgoduck_rl ] || { echo "先跑 sim/vibeduck/get.sh"; exit 1; }
+cargo build --quiet --bin qing || exit 1
+scripts/build-apps.sh apps/duck || exit 1
+OUT=image/out/vibeduck/stick; mkdir -p "$OUT"
+export TMPDIR=$(mktemp -d)
+(cd sim/vibeduck && exec uv run -q mcu.py --secs 30 --trace "$PWD/../../$OUT/trace.jsonl") > "$OUT/mcu.log" 2>&1 &
+SIM=$!
+for _ in $(seq 60); do grep -q "等运行时连上来" "$OUT/mcu.log" 2>/dev/null && break; sleep 0.5; done
+printf 'sleep 28000\n' > "$TMPDIR/idle.txt"
+target/debug/qing --config sim/vibeduck/stick.toml --app apps/duck --script "$TMPDIR/idle.txt" --db :memory: > "$OUT/qing.log" 2>&1 &
+QING=$!
+trap 'kill $SIM $QING 2>/dev/null; rm -rf "$TMPDIR"' EXIT
+api() { curl -s -m 1 -H 'X-Qing-Code: 4821' "http://127.0.0.1:8099/api/$1" ${2:+-d "$2"}; }
+for _ in $(seq 40); do api state >/dev/null && break; sleep 0.25; done
+push() { # 四个数 推几秒；松不松
+  for _ in $(seq $(( $5 * 10 ))); do api stick "{\"app\":\"duck\",\"axes\":[$1,$2,$3,$4]}" >/dev/null; sleep 0.1; done
+}
+sleep 2
+push 0 1 0 0 3; api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null   # 往前推 3 秒，松开
+sleep 3
+api halt '{}' >/dev/null; push 0 1 0 0 2; api resume '{}' >/dev/null             # 停着的时候推：不该动
+sleep 2
+api stick '{"app":"duck","axes":[0,1,0,0]}' >/dev/null                   # 推一下就断了：0.5 秒后自己停
+sleep 4
+api stick '{"app":"nobody","axes":[0,1,0,0]}' > "$OUT/nobody.json"
+api ledger > "$OUT/ledger.json"
+kill $QING 2>/dev/null; wait $QING 2>/dev/null
+sleep 1; kill -INT $SIM 2>/dev/null; wait $SIM 2>/dev/null
+python3 -I - "$OUT" <<'PY'
+import json, math, sys
+out = sys.argv[1]
+# 只看舵机用着力的时候：运行时退出以后舵机放松、趴下，那不是走。
+rows = [r for r in map(json.loads, open(f"{out}/trace.jsonl")) if r["targets"] > 0 and not r["relaxed"]]
+log = open(f"{out}/qing.log").read()
+ledger = [e for e in json.load(open(f"{out}/ledger.json")) if e["capability"] == "system.stick"]
+fail = 0
+def check(ok, what):
+    global fail
+    print(("  ok   " if ok else "  FAIL ") + what)
+    fail += not ok
+# 每 0.5 秒看一次走了多远，连着走的算一段。
+step = [(a["t"], math.hypot(b["x"] - a["x"], b["y"] - a["y"])) for a, b in zip(rows[::5], rows[5::5])]
+segs, cur = [], None
+for t, d in step:
+    if d > 0.02:
+        cur = [cur[0] if cur else t, t + 0.5, (cur[2] if cur else 0) + d]
+    elif cur:
+        segs.append(cur); cur = None
+if cur: segs.append(cur)
+print("   走的几段（开始、结束、米）：", [[round(x, 2) for x in s] for s in segs])
+long = [s for s in segs if s[1] - s[0] >= 1.5]
+check(len(long) == 1 and long[0][2] > 0.15, "往前推 3 秒：走出去 0.15 米以上")
+check(len(segs) <= 2, "停着的时候推：没动")
+check(len(segs) < 2 or segs[-1][1] - segs[-1][0] <= 1.5, "推一下就断了：1.5 秒内停住")
+check("摔了" not in log, "一次都没摔")
+# 3 秒是推的时间；curl 一次几十毫秒，开出来的秒数会多一点。
+said = [e["summary"] for e in ledger]
+check(len(said) == 2 and said[0] == "人用摇杆开了 duck（0 秒）" and said[1] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
+      f"账本两条，停着时推的不记：{said}")
+check("没有在跑的 app" in open(f"{out}/nobody.json").read(), "没在跑的 app：控制台不收")
+sys.exit(1 if fail else 0)
+PY

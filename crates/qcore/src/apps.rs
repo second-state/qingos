@@ -43,6 +43,8 @@ pub struct Installed {
     pub call: bool,
     /// 要 MCU（docs/adr/0021）。
     pub mcu: bool,
+    /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，空的是不收。手机端看它找能开的 app。
+    pub stick: String,
     pub events: Vec<String>,
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
@@ -62,6 +64,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         mic: m.app.mic,
         call: m.app.call,
         mcu: m.app.mcu,
+        stick: m.app.stick.clone(),
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),

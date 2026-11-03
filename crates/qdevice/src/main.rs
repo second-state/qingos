@@ -450,8 +450,8 @@ async fn main() -> Result<()> {
             reset: Arc::new(qcore::request_factory_reset),
             dev: qcore::dev_mode(),
             dev_set: {
-                let (store, user) = (store.clone(), user.clone());
-                Arc::new(move |on: bool| set_dev_mode(on, &store, &user))
+                let user = user.clone();
+                Arc::new(move |on: bool| set_dev_mode(on, &user))
             },
             uninstall: {
                 let apps = apps.clone();
@@ -819,29 +819,16 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
     }
 }
 
-/// 屏上的开发者模式开关：写或删状态盘上的开关文件，记账。重启后生效（qinit 开机读它）。
+/// 屏上的开发者模式开关：写或删状态盘上的开关文件，写日志。重启后生效（qinit 开机读它）。
 #[cfg(feature = "screen")]
-fn set_dev_mode(on: bool, store: &Store, user: &str) -> Result<()> {
+fn set_dev_mode(on: bool, user: &str) -> Result<()> {
     if on {
         std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("写不了 {}", qcore::DEV_FLAG))?;
     } else if std::path::Path::new(qcore::DEV_FLAG).exists() {
         std::fs::remove_file(qcore::DEV_FLAG).with_context(|| format!("删不了 {}", qcore::DEV_FLAG))?;
     }
     let what = if on { "打开" } else { "关掉" };
-    println!("{DIM}屏上{what}了开发者模式，重启后生效{RESET}");
-    store.append(qcore::store::NewEntry {
-        actor: user.to_string(),
-        on_behalf_of: user.to_string(),
-        confirmed_by: None,
-        capability: "system.dev_mode".into(),
-        args: serde_json::json!({ "on": on }),
-        result: serde_json::json!({}),
-        summary: format!("{what}开发者模式（重启后生效）"),
-        effect: qcore::Effect::None,
-        undo_of: None,
-        agent: None,
-        model: None,
-    })?;
+    println!("{DIM}{user} 在屏上{what}了开发者模式，重启后生效{RESET}");
     Ok(())
 }
 
@@ -885,32 +872,18 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
             });
         }
         "/ps" => print_ps(),
-        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都记账，里面打了什么不记。
+        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都写日志，里面打了什么不写。
         "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
         "/sh" => {
-            let ledger = |summary: String| {
-                let _ = store.append(qcore::store::NewEntry {
-                    actor: user.to_string(),
-                    on_behalf_of: user.to_string(),
-                    confirmed_by: None,
-                    capability: "system.shell".into(),
-                    args: serde_json::json!({}),
-                    result: serde_json::json!({}),
-                    summary,
-                    effect: qcore::Effect::None,
-                    undo_of: None,
-                    agent: None,
-                    model: None,
-                });
-            };
-            ledger("串口上进了 shell".into());
+            let log = |summary: String| eprintln!("[shell] {user} {summary}");
+            log("串口上进了 shell".into());
             println!("{DIM}进 shell（{}）。exit 回到擎。{RESET}", shell::SHELL);
             let t = std::time::Instant::now();
             match shell::run() {
                 Ok(()) => println!("\r\n{DIM}回到擎{RESET}"),
                 Err(e) => println!("{DIM}shell 没起来：{e:#}{RESET}"),
             }
-            ledger(format!("串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs()));
+            log(format!("串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs()));
         }
         "/net" => match qnet::current() {
             Some(info) => println!("{DIM}网络：{info}{RESET}"),

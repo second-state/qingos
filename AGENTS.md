@@ -41,7 +41,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 dragon 说先不做：页上的按钮进账本、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 等 dragon 再定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
-以后做：设备离开家之前要日志持久化、key 的保护、状态盘加密。外来 agent、多设备、多用户等触发再做。
+以后做：设备离开家之前要日志持久化（做的时候照 ADR 0023 把账本并进日志）、key 的保护、状态盘加密。外来 agent、多设备、多用户等触发再做。
 
 ## 目录速览
 

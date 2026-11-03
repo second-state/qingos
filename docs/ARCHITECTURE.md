@@ -192,7 +192,7 @@ shell 只在开发者模式下有，只走串口（ADR 0010）。
 
 落到代码上：运行时不认任何 app 的词。本地闭环按能力**声明的意图**匹配；结果怎么念由能力返回的卡决定；
 设置项由能力声明、系统界面替它画；"上次那家""那个提醒"这类指代靠账本上下文（真模型）或通用的字面匹配，不写死能力名。
-`apps/` 下的是**参考 app**，不是系统的一部分，镜像里带着只是为了演示。
+`apps/samples/` 下的是**参考 app**，不是系统的一部分，镜像里带着只是为了演示。
 
 ## 系统里的三种 agent
 
@@ -275,8 +275,8 @@ crates/
   qbridge/   到 MCU 的串口
   qapp/      写 app 的框架（docs/APP.md）
 apps/
-  agenda/ list/ family/   真 app：日程、清单、家庭时光屏
-  <name>/        参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 qcaps）
+  agenda/ list/ family/ duck/   真 app：日程、清单、家庭时光屏、小黄鸭；README.md 里有哪个机型预装哪个
+  samples/       参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 samples/qcaps）
 sim/vibeduck/    小黄鸭的 MuJoCo 仿真，开发机上的 Python（docs/adr/0021）
 image/           镜像、QEMU、验收脚本；board/ 是板子的，machine/ 是机型的，product/ 是产品的（docs/adr/0020）
 docs/            这份文档

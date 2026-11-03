@@ -29,7 +29,7 @@ mkdir -p image/out
 LOG=image/out/family-real-day.log
 echo "模型 $MODEL · 服务端 :$PORT · 约两分钟；记录在 $LOG"
 QING_FAMILY_SERVER=$SRV QING_FAMILY_CODE=$PAIR \
-  target/release/qing --app apps/family --app apps/weather --app apps/list --script apps/family/real-day.txt --db :memory: --model "$MODEL" 2>&1 \
+  target/release/qing --app apps/family --app apps/samples/weather --app apps/list --script apps/family/real-day.txt --db :memory: --model "$MODEL" 2>&1 \
   | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' | grep -v "sk-" > "$LOG"
 echo "== 回传到服务端的："
 kidget /api/state | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["results"], ensure_ascii=False))'

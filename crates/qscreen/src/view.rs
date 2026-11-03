@@ -3375,7 +3375,7 @@ mod tests {
                             Pg::new(
                                 "now",
                                 "北京的天气",
-                                // 和天气 app 的 detail_page 一样的树（apps/qcaps/src/real.rs）。
+                                // 和天气 app 的 detail_page 一样的树（apps/samples/qcaps/src/real.rs）。
                                 {
                                     let centered = |n: N| N::row(vec![N::fill(), n, N::fill()]);
                                     let days = [("今天", Icon::PartlyCloudy, "多云", 16, 26, None), ("明天", Icon::Rain, "小雨", 15, 24, Some("下雨 70%")), ("后天", Icon::Sun, "晴", 14, 22, None)]

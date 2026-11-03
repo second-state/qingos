@@ -6,7 +6,7 @@ members = [
     "crates/qnet",
     "crates/qmcp",
     "crates/qapp",
-    "apps/qcaps",
+    "apps/samples/qcaps",
     "apps/agenda",
     "apps/list",
     "apps/family",

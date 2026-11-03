@@ -372,7 +372,7 @@ cargo run --bin qing -- app new shopping     # 起一个 apps/shopping/：清单
 ```sh
 scripts/build-apps.sh             # 所有 app：编成 wasm32，再编成本机码放进各自的 bin/
 qing app check apps/agenda        # 读清单、装上它、要 tools/list，检查声明：意图句式、设置项、预览模板、风险档
-qing --app apps/agenda            # 开发机上装这一个 app，终端里直接跟它说话（要样板的话 --app apps/light 这样一个个加）
+qing --app apps/agenda            # 开发机上装这一个 app，终端里直接跟它说话（要样板的话 --app apps/samples/light 这样一个个加）
 QING_CALENDAR_URL=… qing --app apps/agenda   # 开发机上 host::setting 读得到运行时的环境变量
 scripts/build-apps.sh apps/agenda # 只编这一个，快
 cargo test -p agenda              # 能力的单元测试在本机跑：host 的函数有本机的替身（数据在内存里）

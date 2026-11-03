@@ -69,9 +69,10 @@ rotate = 90                          # 微雪 8 寸屏是竖的（800×1280）�
 # 主题（docs/adr/0017）不写，用默认的（照 iOS 的那套）。家庭时光屏的那组在 image/product/family-display/。
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
+# 免打扰时段里屏半分钟没人碰调到 5%（dragon 2026-11-02 定的时段）。
 [rhythm]
-quiet_from = ""        # 比如 "22:30"
-quiet_to   = ""        # 比如 "07:00"
+quiet_from = "22:30"
+quiet_to   = "07:00"
 hold_while_talking = true
 
 [console]

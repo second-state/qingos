@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub mod anthropic;
 pub mod mock;
 pub mod openai;
+pub mod realtime;
 
 /// 对话里的一条消息。内部表示，不绑定任何厂商的格式。
 #[derive(Debug, Clone)]
@@ -145,6 +146,8 @@ pub struct BackendInfo {
     pub base_url: String,
     pub place: Place,
     pub tools: bool,
+    /// 合成的音色（没配是空的）。
+    pub voice: String,
 }
 
 /// 人改一个后端：屏上敲的，或者控制台填的。`key` 是 None 就不动原来的。
@@ -236,6 +239,16 @@ pub trait Model: Send + Sync {
 
     /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
     async fn warm(&self) {}
+
+    /// 会边听边认（[`Model::transcribe_stream`]）。
+    fn streams(&self) -> bool {
+        false
+    }
+
+    /// 边听边认（ADR 0024）：录音一块一块从 `audio` 来（16 kHz 单声道 16 位小端），管子关了就是说完了。会的后端才实现。
+    async fn transcribe_stream(&self, _audio: tokio::sync::mpsc::Receiver<Vec<u8>>, _language: &str) -> Result<String> {
+        bail!("{} 不会边听边认", self.name())
+    }
 }
 
 /// 模型服务：内核里用模型的唯一入口（docs/MODEL.md）。路由、预算、出门前检查、记账都在这。
@@ -340,6 +353,9 @@ impl ModelService {
         if name == "main" {
             let mut m = main.clone();
             m.backend = pick(&e.backend, &m.backend);
+            if m.backend == "realtime" {
+                bail!("realtime 只做识别、合成，不能当 main：另加一个后端，绑到 listen 或 speak");
+            }
             m.model = pick(&e.model, &m.model);
             m.base_url = pick(&e.base_url, &m.base_url);
             if let Some(key) = e.key.as_deref().map(str::trim).filter(|k| !k.is_empty()) {
@@ -680,6 +696,50 @@ impl ModelService {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }
 
+    /// `speak` 排第一的后端是谁、什么型号、什么音色。存下来的提示音按它分：换了后端或音色，旧的不用。
+    pub fn speak_id(&self) -> Option<String> {
+        if !self.bound(Role::Speak) {
+            return None;
+        }
+        let (info, _) = self.pick(Role::Speak, false).ok()?.into_iter().next()?;
+        Some(format!("{}|{}|{}", info.name, info.model, info.voice))
+    }
+
+    /// `listen` 排第一的后端会边听边认。会的话运行时人一开口就把声音送过去。
+    pub fn listen_streams(&self) -> bool {
+        self.pick(Role::Listen, false).ok().and_then(|c| c.into_iter().next()).is_some_and(|(_, m)| m.streams())
+    }
+
+    /// 边听边认：和 `listen` 一样记账，只用排第一的后端（声音已经送出去了，换不了下一个）。
+    /// 失败了运行时拿整段录音再走 `listen`。
+    pub async fn listen_stream(&self, principal: &str, audio: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Result<String> {
+        let (info, model) = self.pick(Role::Listen, false)?.into_iter().next().context("没有识别的后端")?;
+        if !model.streams() {
+            bail!("{} 不会边听边认", info.name);
+        }
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            if store.tokens_today(principal).unwrap_or(0) >= limit {
+                bail!("今天的模型额度用完了");
+            }
+        }
+        let text = model.transcribe_stream(audio, &self.language).await?;
+        if let Some(store) = &self.store {
+            let _ = store.record_model_call(&CallRecord {
+                ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                principal: principal.to_string(),
+                role: Role::Listen.key().to_string(),
+                backend: info.name.clone(),
+                model: info.model.clone(),
+                input: 0,
+                output: 0,
+                cached: 0,
+                left_device: info.place != Place::Local,
+            });
+        }
+        Ok(text)
+    }
+
     /// 合成：路由 → 预算 → 出门前检查 → 调用 → 记账，和 `listen` 一样。`input` 记字数。
     /// 出门前检查不替换：一句里有 key 或私事就不发出去，报错，这句只在屏上显示。替成 `<私事>` 再念，人听到的是错的话。
     /// 声音边收边交给 `out`。一个后端已经交出声音以后再失败，不换下一个：换了会从头再念一遍。
@@ -816,6 +876,7 @@ fn info(name: &str, cfg: &ModelCfg, model: &Arc<dyn Model>) -> BackendInfo {
             cfg.place()
         },
         tools: true,
+        voice: cfg.voice.clone(),
     }
 }
 
@@ -824,7 +885,8 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
         "mock" => Ok(Arc::new(mock::MockModel)),
         "openai" => Ok(Arc::new(openai::OpenAiModel::new(cfg)?)),
         "anthropic" | "claude" => Ok(Arc::new(anthropic::AnthropicModel::new(cfg)?)),
-        other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic）"),
+        "realtime" => Ok(Arc::new(realtime::RealtimeModel::new(cfg)?)),
+        other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic / realtime）"),
     }
 }
 

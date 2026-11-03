@@ -59,6 +59,37 @@ pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
     })
 }
 
+/// 系统自己的命令词：和实体键的全部停下一样（ADR 0024）。
+pub const HALT_WORD: &str = "全部停下";
+
+/// 命令词（ADR 0024）：能力的句式里没有槽的那些，去掉空格就是一个词。本地认的词表就是这些，再加 [`HALT_WORD`]。
+pub fn words(specs: &[ToolSpec]) -> Vec<String> {
+    let mut out = vec![HALT_WORD.to_string()];
+    for i in specs.iter().flat_map(|s| &s.intents) {
+        if i.pattern.contains('{') {
+            continue;
+        }
+        let w: String = i.pattern.split_whitespace().collect();
+        if !w.is_empty() && !out.contains(&w) {
+            out.push(w);
+        }
+    }
+    out
+}
+
+/// 命令词对上的能力：字要一模一样（[`route`] 中间能隔别的字，「别往前走」也对得上「往前 走」；命令词不这样）。
+pub fn exact(word: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
+    let w: String = normalize(word).split_whitespace().collect();
+    specs.iter().find_map(|spec| {
+        let i = spec.intents.iter().find(|i| !i.pattern.contains('{') && i.pattern.split_whitespace().collect::<String>() == w)?;
+        Some(ToolCall {
+            id: format!("intent_{}", next_id()),
+            name: spec.name.clone(),
+            args: if i.args.is_null() { serde_json::json!({}) } else { i.args.clone() },
+        })
+    })
+}
+
 /// 句式写得对不对：槽的类型认不认识、两个槽不能挨着、不能只有一个吃掉整句的 text 槽。
 pub fn check_pattern(p: &str) -> Result<(), String> {
     let pieces = parse_pattern(p);
@@ -407,5 +438,19 @@ mod tests {
         let a = match_spec("提醒我三十分钟后去机场", &timer).unwrap();
         assert_eq!(a["seconds"], 1800);
         assert_eq!(a["label"], "去机场");
+    }
+
+    #[test]
+    fn words_are_the_patterns_without_slots() {
+        let spec = ToolSpec::new("duck.walk", "走", json!({}))
+            .intent_with("往前 走", json!({ "vx": 0.15 }))
+            .intent_with("往前 走 {secs:number} 秒", json!({ "vx": 0.15 }));
+        let stop = ToolSpec::new("duck.stop", "停", json!({})).intent("停").intent("别动");
+        let specs = [spec, stop];
+        assert_eq!(words(&specs), vec!["全部停下", "往前走", "停", "别动"]);
+        let call = exact("往前走。", &specs).unwrap();
+        assert_eq!((call.name.as_str(), call.args["vx"].as_f64()), ("duck.walk", Some(0.15)));
+        assert_eq!(exact("停", &specs).unwrap().name, "duck.stop");
+        assert!(exact("别往前走", &specs).is_none(), "命令词要一字不差");
     }
 }

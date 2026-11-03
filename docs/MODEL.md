@@ -12,13 +12,13 @@
 | `chat` | 对话和规划：拿着上下文和能力说明书，决定说什么、调什么 | 配置里的大模型（云 / 局域网 / 本机） |
 | `judge` | 小判断：这句话归谁、要不要打扰人、一段话的要点 | 默认和 chat 同一个；有本机小模型就绑本机 |
 | `vision` | 看图：门口的画面是谁 | 还没有 |
-| `listen` | 识别：录音变文字 | OpenAI 兼容的 `/audio/transcriptions`（OpenAI、Groq、硅基流动……）。音频进程只做断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
-| `speak` | 合成：文字变声音 | OpenAI 兼容的 `/audio/speech`（要 WAV）。**要绑了才用**，不退回 main。系统要说的话切成句子，最多三句一起合成，按顺序放；一句的声音边收边放（2026-10-24 加回来，ADR 0004 补记；10-27 改成并行、流式）。人开口时先和后端连上。app 的卡带 `sound` 的照旧放 app 的 |
+| `listen` | 识别：录音变文字 | 百炼实时接口（`realtime`，边说边传，ADR 0024），或 OpenAI 兼容的 `/audio/transcriptions`（整段）。音频进程断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
+| `speak` | 合成：文字变声音 | OpenAI 兼容的 `/audio/speech`（要 WAV）。**要绑了才用**，不退回 main。系统要说的话切成句子，最多三句一起合成，按顺序放；一句的声音边收边放（2026-10-24 加回来，ADR 0004 补记；10-27 改成并行、流式）。人开口时先和后端连上。16 个字以内的句子存下来，下次在本地放（ADR 0024）。app 的卡带 `sound` 的照旧放 app 的 |
 | `embed` | 记忆检索的嵌入 | 还没有 |
 
 ## 后端：一张能力表
 
-每个后端声明自己是什么（`BackendInfo`）：名字、种类（`mock` / `openai` / `anthropic`）、型号、
+每个后端声明自己是什么（`BackendInfo`）：名字、种类（`mock` / `openai` / `anthropic` / `realtime`）、型号、
 **在哪**（`local` 本机 / `lan` 局域网 / `cloud` 云）、会不会用工具、每百万 token 的价。
 局域网那一档很重要：家里一台大机器给所有小设备供模型，对可穿戴和嵌入式尤其要紧——
 它就是 OpenAI 兼容接口指到 `http://<家里的机器>:11434/v1` 这类地址，系统按地址判断在哪。
@@ -50,6 +50,20 @@ api_key_env = "QING_AUDIO_KEY"
 model = "FunAudioLLM/CosyVoice2-0.5B"
 voice = "FunAudioLLM/CosyVoice2-0.5B:anna"
 
+[[model.backends]]                   # 推荐（ADR 0024）：百炼的实时接口，识别边说边传。地址写到 realtime 为止
+name = "hear"
+backend = "realtime"
+base_url = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+api_key_env = "QING_DASHSCOPE_KEY"
+model = "qwen3-asr-flash-realtime"
+
+[[model.backends]]                   # 同一家的合成：型号里有 tts 的是合成。音色不写是 Cherry
+name = "say"
+backend = "realtime"
+base_url = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+api_key_env = "QING_DASHSCOPE_KEY"
+model = "qwen3-tts-flash-realtime"
+
 [model.roles]                        # 角色 → 后端
 chat  = ["main", "home"]             # 写一串：前一个调不通换下一个（云断了换家里那台）
 judge = "home"
@@ -65,6 +79,9 @@ tokens_per_day = 2000000             # 每个主体一天的额度；人格在 [
 
 真的识别、合成后端走一个来回（合成一句再识别回来）：`crates/qcore/tests/voice_real.rs`，要网、要 key，默认不跑，
 地址和型号从环境变量读。2026-11-01 用一个 OpenAI 兼容的网关跑过：识别 1.8 到 2.4 秒；合成 3 秒左右，第一块 2.3 秒上下（晚上四次的数，上午第一次是 4.1 秒）。
+2026-11-04 在开发机上对同一个网关量了五个合成型号（qwen3-tts-flash、minimax speech-2.8-turbo、speech-02-turbo、gpt-4o-mini-tts、mimo-v2.5-tts），
+第一块都在 2.5 秒以上：慢在网关，不在型号。所以改直连百炼（ADR 0024）。
+百炼的实时接口：`realtime_speak_then_hear_live`（同一个文件，读 `QING_DASHSCOPE_KEY`），量合成第一块和说完以后多久出字。还没用真 key 跑过。
 
 ## 入口：一次请求
 

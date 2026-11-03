@@ -95,6 +95,19 @@ impl AudioProcess {
                                 bus.emit(Event::Heard(t.to_string()));
                             }
                         }
+                        // 认命令词的芯片认出了一个词（ADR 0024）。
+                        Some("word") => {
+                            if let Some(w) = v["text"].as_str() {
+                                eprintln!("[audio] 命令词：{w}");
+                                bus.emit(Event::Word(w.to_string()));
+                            }
+                        }
+                        // 正在说的一小段：运行时边听边认。
+                        Some("hearing") => {
+                            if let Some(pcm) = v["pcm"].as_str().and_then(qcore::card::base64_decode) {
+                                bus.emit(Event::Hearing(pcm));
+                            }
+                        }
                         // 一句话的录音：交给运行时去识别。
                         Some("recorded") => {
                             let secs = v["secs"].as_f64().unwrap_or(0.0);
@@ -217,6 +230,7 @@ impl AudioProcess {
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),
+                        Ok(Event::Words(list)) => json!({ "cmd": "words", "list": list }),
                         Ok(Event::Quit) | Err(RecvError::Closed) => json!({ "cmd": "quit" }),
                         _ => continue,
                     };

@@ -153,6 +153,9 @@ impl Mind {
         // 人刚点过哪个 app 的动作：它几秒内推的卡是回应，不攒。
         let mut last_action: Option<(String, std::time::Instant)> = None;
         self.presence.ring(RingState::Idle);
+        // 命令词表（ADR 0024）：起来时发一次，装卸了 app 以后每分钟看一下变没变。
+        let mut words = self.words();
+        self.bus.emit(Event::Words(words.clone()));
         // 每分钟一下 tick：订阅了的 app 靠它做"开会前十分钟"。时钟没对准（开机还没联网对时）不发，对准了接着发。
         {
             let bus = self.bus.clone();
@@ -192,6 +195,13 @@ impl Mind {
                             RingState::Idle
                         });
                         self.presence.say("继续。");
+                    }
+                    // 停着时说了命令词：人直接要它做，就是继续（和摇杆一样，ADR 0021「人直接控制」）。
+                    Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => {
+                        halted = false;
+                        self.bus.emit(Event::Resume);
+                        self.presence.ring(RingState::Idle);
+                        self.word(&w, &mut rx).await;
                     }
                     Ok(Event::Quit) | Err(RecvError::Closed) => break,
                     _ => {}
@@ -249,6 +259,11 @@ impl Mind {
                 }
                 // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
                 Ok(Event::Tick(at)) => {
+                    let now = self.words();
+                    if now != words {
+                        words = now;
+                        self.bus.emit(Event::Words(words.clone()));
+                    }
                     let quiet = self.cfg.rhythm.is_quiet(chrono::Local::now().time());
                     if !quiet && !self.voice.awake() {
                         while let Some(card) = held.pop_front() {
@@ -277,6 +292,7 @@ impl Mind {
                 Ok(Event::Action { from, .. }) => {
                     last_action = Some((from, std::time::Instant::now()));
                 }
+                Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => self.word(&w, &mut rx).await,
                 // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
                 Ok(Event::Request(text)) => {
                     self.presence.ring(RingState::Listening);
@@ -310,6 +326,38 @@ impl Mind {
                 Ok(Event::Quit) | Err(RecvError::Closed) => break,
                 _ => {}
             }
+        }
+    }
+
+    /// 命令词表：本地能力没有槽的句式，加「全部停下」。
+    fn words(&self) -> Vec<String> {
+        let local: Vec<crate::types::ToolSpec> = self.specs_for(None).into_iter().filter(|s| s.risk == crate::types::Risk::Local).collect();
+        crate::intent::words(&local)
+    }
+
+    /// 命令词（ADR 0024）：找句式一字不差的本地能力，交给守门人做。不问模型，没网也做得了。
+    /// 对不上就不做：认命令词的只认词表里的词，对不上是词表旧了。
+    async fn word(&self, w: &str, rx: &mut Receiver<Event>) {
+        let local: Vec<crate::types::ToolSpec> = self.specs_for(None).into_iter().filter(|s| s.risk == crate::types::Risk::Local).collect();
+        let Some(call) = crate::intent::exact(w, &local) else {
+            eprintln!("[mind] 命令词「{w}」对不上本地能力");
+            return;
+        };
+        let mut rec = self.transcripts.start(json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }));
+        rec.line(json!({ "type": "word", "text": w }));
+        rec.line(json!({ "type": "call", "by": "word", "tool": call.name, "args": call.args }));
+        let stamp = crate::guard::Stamp { agent: Some(self.pack.stamp()), model: None };
+        match self.guard.perform_by(&call, &self.me, &self.user, rx, crate::guard::Origin::Person, &stamp).await {
+            crate::guard::Performed::Done { summary, card, silent, .. } => {
+                rec.line(json!({ "type": "result", "tool": call.name, "summary": summary }));
+                match card {
+                    Some(c) => self.presence.card(c),
+                    None if silent => self.presence.blink(summary),
+                    None => {}
+                }
+            }
+            crate::guard::Performed::Denied(why) => self.say(&mut rec, why),
+            crate::guard::Performed::Failed(err) => self.say(&mut rec, format!("没成：{err}")),
         }
     }
 

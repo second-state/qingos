@@ -101,6 +101,28 @@ pub fn silence(secs: f32, rate: u32) -> Vec<f32> {
     vec![0.0; (secs * rate as f32) as usize]
 }
 
+/// 16 位小端的声音字节（和写 WAV 时一样换算）。
+pub fn pcm16(samples: &[f32]) -> Vec<u8> {
+    samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).to_le_bytes()).collect()
+}
+
+/// 标准 base64（带 `=`）。一行 JSON 里放声音用。
+pub fn base64(bytes: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for c in bytes.chunks(3) {
+        let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+        for i in 0..4 {
+            if i <= c.len() {
+                out.push(T[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -127,5 +149,14 @@ mod tests {
         // 晚一个输入样本：输出的第 3(m+1) 个正好是输入的第 m 个，跨块也一样（1000 在第 4 块里）。
         assert_eq!(out[3 * 1001], s[1000]);
         assert_eq!(out[3 * 960], s[959], "块的交界");
+    }
+
+    #[test]
+    fn base64_matches_the_standard() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"a"), "YQ==");
+        assert_eq!(base64(b"ab"), "YWI=");
+        assert_eq!(base64(b"abc"), "YWJj");
+        assert_eq!(pcm16(&[0.0, 1.0, -1.0]), vec![0, 0, 0xff, 0x7f, 0x01, 0x80]);
     }
 }

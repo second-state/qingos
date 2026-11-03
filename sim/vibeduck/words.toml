@@ -1,0 +1,11 @@
+# words.sh 用：stick.toml 加上鸭子那样关掉本地意图（image/machine/vibeduck/qing.toml）。命令词照样做。假模型。
+[bridge]
+mcu = "tcp:127.0.0.1:7600"
+
+[console]
+enabled = true
+listen = "127.0.0.1:8099"
+code = "4821"
+
+[mind]
+local_intents = false

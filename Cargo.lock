@@ -1464,6 +1464,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "flate2",
+ "futures-util",
  "qnet",
  "qtypes",
  "reqwest",
@@ -1472,6 +1473,7 @@ dependencies = [
  "serde_json",
  "tar",
  "tokio",
+ "tokio-tungstenite",
  "toml",
 ]
 
@@ -1513,10 +1515,8 @@ dependencies = [
  "qnet",
  "serde_json",
  "tokio",
- "tokio-rustls",
  "tokio-tungstenite",
  "wasmtime",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1528,6 +1528,9 @@ dependencies = [
  "reqwest",
  "ring",
  "tokio",
+ "tokio-rustls",
+ "tokio-tungstenite",
+ "webpki-roots",
 ]
 
 [[package]]

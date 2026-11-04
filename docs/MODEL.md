@@ -25,8 +25,14 @@
 
 ```toml
 [model]                              # 不写别的就只有这一个后端，叫 main，所有角色都绑它
+backend  = "openai"                  # 推荐（2026-11-04 dragon 定）：百炼新加坡区的 qwen-plus，量过最快，见下面的表
+base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+model    = "qwen-plus"               # key 和识别、合成是同一把（百炼新加坡区）
+
+[[model.backends]]                   # 备用：Claude。主用调不通时换它，答得更细，慢 0.5 到 2 秒
+name = "claude"
 backend = "anthropic"
-model   = "claude-haiku-4-5-20251001"
+model = "claude-haiku-5-5"           # 不写型号就是后端默认的，也是它
 
 [[model.backends]]                   # 多个后端：各有名字。人在屏上或控制台加的记在状态盘里（model.backends），key 在 main 的 key 旁边，叫 <名字>.key
 name = "home"
@@ -67,7 +73,7 @@ api_key_env = "QING_DASHSCOPE_KEY"
 model = "qwen3-tts-flash-realtime"
 
 [model.roles]                        # 角色 → 后端
-chat  = ["main", "home"]             # 写一串：前一个调不通换下一个（云断了换家里那台）
+chat  = ["main", "claude", "home"]   # 写一串：前一个调不通换下一个（百炼断了换 Claude，云都断了换家里那台）
 judge = "home"
 listen = "audio"
 speak = "voice"                      # 不写就不合成：系统的话只有文字

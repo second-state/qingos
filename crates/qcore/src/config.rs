@@ -535,7 +535,8 @@ pub struct BackendCfg {
 }
 
 impl BackendCfg {
-    /// 变成一份 ModelCfg（没写的沿用 main 的）。
+    /// 变成一份 ModelCfg（没写的沿用 main 的）。地址和型号只在同一种后端时沿用：
+    /// main 是百炼、备用是 Claude 时，Claude 不能拿百炼的地址和型号（2026-11-04 开发机上撞到过）。
     pub fn to_model_cfg(&self, main: &ModelCfg) -> ModelCfg {
         let pick = |v: &str, d: &str| {
             if v.trim().is_empty() {
@@ -544,12 +545,14 @@ impl BackendCfg {
                 v.to_string()
             }
         };
+        let fallback = ModelCfg::default();
+        let like = if self.backend == main.backend { main } else { &fallback };
         ModelCfg {
             backend: self.backend.clone(),
-            base_url: pick(&self.base_url, &main.base_url),
+            base_url: pick(&self.base_url, &like.base_url),
             api_key_env: pick(&self.api_key_env, &main.api_key_env),
             api_key_file: pick(&self.api_key_file, &main.api_key_file),
-            model: pick(&self.model, &main.model),
+            model: pick(&self.model, &like.model),
             voice: self.voice.clone(),
             backends: vec![],
             roles: Default::default(),
@@ -940,6 +943,22 @@ mod tests {
         assert!(!r.is_quiet(t(7, 0)));
         assert!(!r.is_quiet(t(12, 0)));
         assert!(!RhythmCfg::default().is_quiet(t(3, 0)));
+    }
+}
+
+#[cfg(test)]
+mod backend_tests {
+    use super::{BackendCfg, ModelCfg};
+
+    /// 备用的后端没写地址、型号：同一种沿用 main 的，不同种用自己的默认。
+    #[test]
+    fn a_backend_of_another_kind_does_not_take_mains_url() {
+        let main = ModelCfg { backend: "openai".into(), base_url: "https://dashscope-intl.aliyuncs.com/compatible-mode/v1".into(), model: "qwen-plus".into(), ..Default::default() };
+        let b = |kind: &str| BackendCfg { name: "x".into(), backend: kind.into(), base_url: String::new(), api_key_env: String::new(), api_key_file: String::new(), model: String::new(), voice: String::new() };
+        let claude = b("anthropic").to_model_cfg(&main);
+        assert_eq!((claude.base_url.as_str(), claude.model.as_str()), ("https://api.openai.com/v1", "gpt-4o-mini"), "用后端自己的默认：Anthropic 认这两个是没写");
+        let home = b("openai").to_model_cfg(&main);
+        assert_eq!((home.base_url, home.model), (main.base_url.clone(), main.model.clone()));
     }
 }
 

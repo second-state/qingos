@@ -7,7 +7,7 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-pub const DEFAULT_MODEL: &str = "claude-haiku-4-5-20251001";
+pub const DEFAULT_MODEL: &str = "claude-haiku-5-5";
 const VERSION: &str = "2023-06-01";
 
 pub struct AnthropicModel {

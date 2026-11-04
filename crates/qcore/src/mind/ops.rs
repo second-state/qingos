@@ -157,8 +157,15 @@ pub(super) fn several_steps(text: &str) -> bool {
     t.contains("然后") || t.contains("接着") || t.char_indices().any(|(i, c)| c == '再' && i > 0)
 }
 
+/// 问是不是、有没有（「灯开着吗」「关了没有」）：是在问，不是叫它做。本地意图只看字，「灯 开」对得上，
+/// 会把灯打开（2026-11-04 真模型的检查里撞到）。交给模型。「清单上有什么」这种问内容的不算，本地照样查。
+pub(super) fn yes_no(text: &str) -> bool {
+    let t = text.trim().trim_end_matches(['？', '?', '。', '！', '!', '呀', '啊', ' ']);
+    t.ends_with('吗') || t.ends_with("没有") || t.ends_with('没') || t.contains("是不是") || t.contains("有没有")
+}
+
 async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcript) -> Next {
-    if !m.cfg.mind.local_intents || ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) {
+    if !m.cfg.mind.local_intents || ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) || yes_no(&ask.text) {
         return Next::Pass;
     }
     let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();
@@ -284,6 +291,16 @@ fn substrings(s: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn yes_no_questions_go_to_the_model() {
+        assert!(yes_no("客厅的灯现在开着吗？"));
+        assert!(yes_no("灯关了没有"));
+        assert!(yes_no("灯是不是开着"));
+        assert!(!yes_no("清单上有什么？"), "问内容的本地照样查");
+        assert!(!yes_no("开灯"));
+        assert!(!yes_no("没电了，坐下"));
+    }
 
     #[test]
     fn several_steps_go_to_the_model() {

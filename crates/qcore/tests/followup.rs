@@ -6,8 +6,8 @@ use qcore::{Bus, Config, Event, Registry, Runtime, ToolSpec};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// 记下每次看到的使用者消息。
-struct Recorder(Arc<Mutex<Vec<Vec<String>>>>);
+/// 记下每次看到的使用者消息，和前几轮的回答有几句。
+struct Recorder(Arc<Mutex<Vec<Vec<String>>>>, Arc<Mutex<Vec<usize>>>);
 
 #[async_trait]
 impl Model for Recorder {
@@ -27,6 +27,8 @@ impl Model for Recorder {
             })
             .collect();
         self.0.lock().unwrap().push(users);
+        let answers = messages.iter().filter(|m| matches!(m, Message::Assistant { text: Some(_), .. })).count();
+        self.1.lock().unwrap().push(answers);
         Ok(ModelReply {
             text: Some("嗯。".into()),
             tool_calls: vec![],
@@ -40,10 +42,11 @@ async fn follow_up_sees_earlier_turns_after_sleep() {
     let mut cfg = Config::default();
     cfg.storage.path = ":memory:".into();
     let seen = Arc::new(Mutex::new(vec![]));
+    let answers = Arc::new(Mutex::new(vec![]));
     let bus = Bus::new();
     let mut rt = Runtime::new(
         cfg,
-        Arc::new(Recorder(seen.clone())),
+        Arc::new(Recorder(seen.clone(), answers.clone())),
         Registry::new(),
         bus.clone(),
         &qcore::Keys::new(&bus),
@@ -65,6 +68,7 @@ async fn follow_up_sees_earlier_turns_after_sleep() {
     assert_eq!(seen.len(), 3, "{seen:?}");
     assert_eq!(seen[1], vec!["明天去北京的航班", "第二班呢"]);
     assert_eq!(seen[2], vec!["明天去北京的航班", "第二班呢", "今天天气"], "Sleep 不清：人再按一下接着说");
+    assert_eq!(*answers.lock().unwrap(), vec![0, 1, 2], "前几轮的回答也带上：模型看得到自己答过了");
     bus.emit(Event::Quit);
 }
 
@@ -75,7 +79,7 @@ async fn local_op_ends_a_round_and_long_text_goes_to_model() {
     cfg.storage.path = ":memory:".into();
     let seen = Arc::new(Mutex::new(vec![]));
     let bus = Bus::new();
-    let mut rt = Runtime::new(cfg, Arc::new(Recorder(seen.clone())), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    let mut rt = Runtime::new(cfg, Arc::new(Recorder(seen.clone(), Arc::default())), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
     let mut rx = bus.subscribe();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -108,7 +112,7 @@ async fn no_local_intents_when_off() {
     cfg.mind.local_intents = false;
     let seen = Arc::new(Mutex::new(vec![]));
     let bus = Bus::new();
-    let mut rt = Runtime::new(cfg, Arc::new(Recorder(seen.clone())), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    let mut rt = Runtime::new(cfg, Arc::new(Recorder(seen.clone(), Arc::default())), Registry::new(), bus.clone(), &qcore::Keys::new(&bus)).unwrap();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;
 

@@ -37,7 +37,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。
-  没用真 key 跑过。百炼用新加坡区：dragon 在国际站开通以后，把 key 放 `.env` 的 `QING_DASHSCOPE_KEY`。认命令词的芯片（Atom 上的 ESP‑SR）还没做。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
+  百炼用新加坡区，key 在 `.env` 的 `QING_DASHSCOPE_KEY`。11-04 开发机上真跑通：合成第一块 0.1 到 0.3 秒，说完 0.17 秒出字（docs/MODEL.md）。认命令词的芯片（Atom 上的 ESP‑SR）还没做。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。在 worktree 里跑先 `ln -s <主仓库>/.env .env`。
 
 坑：`.cwasm` 跟 `qmcp::wasm::config()` 绑着，改了它要重跑 `scripts/build-apps.sh`。

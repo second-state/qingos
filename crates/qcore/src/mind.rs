@@ -143,7 +143,7 @@ impl Mind {
         let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
         // 全部停下：安全兜底。停着的时候什么都不做，攒着的卡也不放。
         let mut halted = false;
-        // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了就只记不放。
+        // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了只画不念。
         let mut pushes: std::collections::HashMap<
             String,
             std::collections::VecDeque<std::time::Instant>,
@@ -215,7 +215,7 @@ impl Mind {
                     self.presence.ring(RingState::Muted);
                     self.presence.say("都停了。按一下键继续。");
                 }
-                // app 推来的卡：按节奏放。一小时超了上限先不放；免打扰时段和人说话的时候攒着；静音时只画不念。
+                // app 推来的卡：按节奏放。一小时超了上限只画不念；免打扰时段和人说话的时候攒着；静音时只画不念。
                 Ok(Event::Pushed(card)) => {
                     // 常驻卡：不进卡流，钉在家上，不受每小时上限管。
                     if card.pin {
@@ -234,13 +234,15 @@ impl Mind {
                     while q.front().map(|t| *t < hour_ago).unwrap_or(false) {
                         q.pop_front();
                     }
+                    // 超了不扔：人自己定的提醒也从这里来，扔了就再也看不到（2026-11-04 scripts/soak.sh）。
                     if q.len() >= limit {
                         eprintln!(
-                            "[mind] {} 一小时推了 {} 张卡，这张先不放：{}",
+                            "[mind] {} 一小时推了 {} 张卡，这张只画不念：{}",
                             card.from,
                             q.len(),
                             card.spoken
                         );
+                        self.release(card, true);
                         continue;
                     }
                     q.push_back(std::time::Instant::now());

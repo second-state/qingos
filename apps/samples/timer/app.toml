@@ -7,3 +7,4 @@ description = "倒计时、提醒（样板：本地可逆，到点推卡）"
 command     = "../qcaps/bin/qcaps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = false
 memory_mb   = 32
+pushes_per_hour = 30   # 人自己定的提醒，可能一小时好几个

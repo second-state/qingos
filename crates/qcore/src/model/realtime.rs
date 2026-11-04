@@ -45,7 +45,7 @@ impl RealtimeModel {
     pub fn new(cfg: &ModelCfg) -> Result<Self> {
         let base = cfg.base_url.trim_end_matches('/');
         if !base.starts_with("wss://") && !base.starts_with("ws://") {
-            bail!("百炼实时接口的地址要是 wss://（比如 wss://dashscope.aliyuncs.com/api-ws/v1/realtime）");
+            bail!("百炼实时接口的地址要是 wss://（比如 wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime）");
         }
         Ok(RealtimeModel {
             url: format!("{base}?model={}", cfg.model),

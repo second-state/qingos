@@ -50,17 +50,19 @@ api_key_env = "QING_AUDIO_KEY"
 model = "FunAudioLLM/CosyVoice2-0.5B"
 voice = "FunAudioLLM/CosyVoice2-0.5B:anna"
 
+# 百炼用新加坡区（国际站，2026-11-04 dragon 定）：设备在海外，连北京要出境，慢，长连接也容易断。
+# 新加坡区的 key 在国际站开，和北京区的不通用。设备在国内用，换成 dashscope.aliyuncs.com 和北京区的 key。
 [[model.backends]]                   # 推荐（ADR 0024）：百炼的实时接口，识别边说边传。地址写到 realtime 为止
 name = "hear"
 backend = "realtime"
-base_url = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+base_url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"
 api_key_env = "QING_DASHSCOPE_KEY"
 model = "qwen3-asr-flash-realtime"
 
 [[model.backends]]                   # 同一家的合成：型号里有 tts 的是合成。音色不写是 Cherry
 name = "say"
 backend = "realtime"
-base_url = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
+base_url = "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime"
 api_key_env = "QING_DASHSCOPE_KEY"
 model = "qwen3-tts-flash-realtime"
 

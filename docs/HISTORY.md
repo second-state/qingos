@@ -423,3 +423,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - qwen-plus：说完到出声 0.8 到 1.8 秒。qwen3.6-flash：2.5 到 3.5 秒。识别加合成都不到 0.4 秒，剩下的是「想」。
 - 发现两件事：`.env` 里的 Claude key 失效了（Anthropic 回 401）；qwen-plus 问番茄炒蛋时说「不知道」，没有回答。
 - 板子上没量。
+
+### 2026-11-04 用 Claude 再量一整轮
+
+- dragon 换了 Claude 的 key。量了 haiku-4-5（后端默认）、haiku-5-5、sonnet-5-5，数在 docs/MODEL.md。
+- 说完到出声 1.4 到 3.5 秒，比 qwen-plus（0.8 到 1.8 秒）慢。识别加合成照旧不到 0.4 秒。
+- 番茄炒蛋：haiku-4-5 说「我是设备助手，没有这个功能」，和 qwen-plus 一样不答。大一些的型号都答了。
+  多半和 `agent/prompts/rules.md` 的「不知道就说不知道」有关，还没查。

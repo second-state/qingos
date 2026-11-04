@@ -10,6 +10,11 @@ use tokio::net::TcpListener;
 
 /// 收一个请求，记下来，按路径回一个固定的 JSON。
 async fn fake_server(reply: Value) -> (String, Arc<Mutex<Option<(String, Value)>>>) {
+    fake_raw("application/json", reply.to_string()).await
+}
+
+/// 收一个请求，记下来，回一段给定的正文。正文分两次写，中间停一下：看一行被切开时读不读得对。
+async fn fake_raw(kind: &'static str, out: String) -> (String, Arc<Mutex<Option<(String, Value)>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let seen = Arc::new(Mutex::new(None));
@@ -42,13 +47,14 @@ async fn fake_server(reply: Value) -> (String, Arc<Mutex<Option<(String, Value)>
         let path = head.split_whitespace().nth(1).unwrap_or("").to_string();
         let body: Value = serde_json::from_slice(&buf[head_end..head_end + body_len]).unwrap();
         *seen2.lock().unwrap() = Some((path, body));
-        let out = reply.to_string();
-        let resp = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-            out.len(),
-            out
-        );
-        sock.write_all(resp.as_bytes()).await.unwrap();
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", out.len());
+        sock.write_all(head.as_bytes()).await.unwrap();
+        let cut = out.len() / 2;
+        let cut = (cut..out.len()).find(|i| out.is_char_boundary(*i)).unwrap_or(out.len());
+        sock.write_all(&out.as_bytes()[..cut]).await.unwrap();
+        sock.flush().await.ok();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        sock.write_all(&out.as_bytes()[cut..]).await.unwrap();
         sock.shutdown().await.ok();
     });
     (format!("http://{addr}"), seen)
@@ -282,4 +288,50 @@ async fn private_sentences_are_not_sent_out_to_synthesize() {
     assert!(err.to_string().contains("私事"), "{err}");
     let err = svc.speak("user:dragon", "明天晴。", &mut |_: &[u8]| {}).await.unwrap_err();
     assert!(!err.to_string().contains("私事"), "{err}");
+}
+
+fn sse(events: &[Value]) -> String {
+    events.iter().map(|e| format!("event: x\ndata: {e}\n\n")).collect::<String>() + "data: [DONE]\n\n"
+}
+
+/// 流式回答（ADR 0024）：请求带 stream，字一段段交出来，工具调用拼齐。
+#[tokio::test]
+async fn openai_stream_wire_format() {
+    let body = sse(&[
+        json!({ "choices": [{ "delta": { "content": "明天晴。" } }] }),
+        json!({ "choices": [{ "delta": { "content": "记得带伞。" } }] }),
+        json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "light__set", "arguments": "{\"brightness\": 30}" } }] } }] }),
+        json!({ "choices": [], "usage": { "prompt_tokens": 50, "completion_tokens": 12 } }),
+    ]);
+    let (url, seen) = fake_raw("text/event-stream", body).await;
+    std::env::set_var("QING_TEST_STREAM_KEY", "k");
+    let cfg = ModelCfg { backend: "openai".into(), base_url: url, api_key_env: "QING_TEST_STREAM_KEY".into(), model: "m".into(), ..ModelCfg::default() };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    let mut pieces = vec![];
+    let r = m.complete_stream(&[Message::User("天气".into())], &tools(), &mut |t: &str| pieces.push(t.to_string())).await.unwrap();
+    assert_eq!(pieces, ["明天晴。", "记得带伞。"]);
+    assert_eq!(r.tool_calls[0].name, "light.set");
+    assert_eq!(r.usage.output, 12);
+    let (path, req) = seen.lock().unwrap().clone().unwrap();
+    assert_eq!(path, "/chat/completions");
+    assert_eq!(req["stream"], true);
+}
+
+#[tokio::test]
+async fn anthropic_stream_wire_format() {
+    let body = sse(&[
+        json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10, "output_tokens": 1 } } }),
+        json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "好的。" } }),
+        json!({ "type": "message_delta", "usage": { "output_tokens": 5 } }),
+        json!({ "type": "message_stop" }),
+    ]);
+    let (url, seen) = fake_raw("text/event-stream", body).await;
+    std::env::set_var("QING_TEST_STREAM_KEY", "k");
+    let cfg = ModelCfg { backend: "anthropic".into(), base_url: url, api_key_env: "QING_TEST_STREAM_KEY".into(), model: "claude-x".into(), ..ModelCfg::default() };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    let mut got = String::new();
+    let r = m.complete_stream(&[Message::User("开灯".into())], &[], &mut |t: &str| got.push_str(t)).await.unwrap();
+    assert_eq!(got, "好的。");
+    assert_eq!((r.text.as_deref(), r.usage.output), (Some("好的。"), 5));
+    assert_eq!(seen.lock().unwrap().clone().unwrap().1["stream"], true);
 }

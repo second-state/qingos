@@ -76,6 +76,28 @@ impl Model for OpenAiModel {
         Ok(())
     }
 
+    /// 流式（`"stream": true`）：`delta.content` 一到就交出去；工具调用按 `index` 一段段拼。用量在最后一块（`include_usage`）。
+    async fn complete_stream(&self, messages: &[Message], tools: &[ToolSpec], on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<ModelReply> {
+        let mut body = self.chat_body(messages, tools);
+        body["stream"] = true.into();
+        body["stream_options"] = json!({ "include_usage": true });
+        let resp = self
+            .client
+            .post(format!("{}/chat/completions", self.base_url))
+            .bearer_auth(&self.api_key)
+            .json(&body)
+            .send()
+            .await
+            .context("连不上模型")?;
+        let mut acc = Stream::default();
+        super::read_sse(resp, |ev| {
+            acc.feed(&ev, on_text);
+            Ok(())
+        })
+        .await?;
+        Ok(acc.reply())
+    }
+
     /// 随便问一下后端的地址，连接留在连接池里。回什么都不管。
     async fn warm(&self) {
         if let Ok(resp) = self.client.get(&self.base_url).send().await {
@@ -84,26 +106,7 @@ impl Model for OpenAiModel {
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
-        let mut body = json!({
-            "model": self.model,
-            "messages": messages.iter().map(to_wire).collect::<Vec<_>>(),
-        });
-        if !tools.is_empty() {
-            body["tools"] = tools
-                .iter()
-                .map(|t| {
-                    json!({
-                        "type": "function",
-                        "function": {
-                            "name": super::wire_name(&t.name),
-                            "description": t.description,
-                            "parameters": t.parameters,
-                        }
-                    })
-                })
-                .collect::<Vec<_>>()
-                .into();
-        }
+        let body = self.chat_body(messages, tools);
 
         let resp = self
             .client
@@ -153,6 +156,30 @@ impl Model for OpenAiModel {
 }
 
 impl OpenAiModel {
+    fn chat_body(&self, messages: &[Message], tools: &[ToolSpec]) -> Value {
+        let mut body = json!({
+            "model": self.model,
+            "messages": messages.iter().map(to_wire).collect::<Vec<_>>(),
+        });
+        if !tools.is_empty() {
+            body["tools"] = tools
+                .iter()
+                .map(|t| {
+                    json!({
+                        "type": "function",
+                        "function": {
+                            "name": super::wire_name(&t.name),
+                            "description": t.description,
+                            "parameters": t.parameters,
+                        }
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
+        body
+    }
+
     /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model、一个 language（空着不带）。reqwest 没开 multipart，自己拼。
     async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<String> {
         let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
@@ -176,6 +203,57 @@ impl OpenAiModel {
             .context("连不上识别后端")?;
         let resp: Value = super::read_json(resp).await?;
         resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")
+    }
+}
+
+/// 流式回答攒成一个回答。
+#[derive(Default)]
+struct Stream {
+    text: String,
+    /// 按 `index`：id、名字、参数的 JSON。
+    tools: Vec<(u64, String, String, String)>,
+    usage: Value,
+}
+
+impl Stream {
+    fn feed(&mut self, ev: &Value, on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) {
+        if ev["usage"].is_object() {
+            self.usage = ev["usage"].clone();
+        }
+        let d = &ev["choices"][0]["delta"];
+        if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
+            self.text.push_str(t);
+            on_text(t);
+        }
+        for c in d["tool_calls"].as_array().into_iter().flatten() {
+            let i = c["index"].as_u64().unwrap_or(0);
+            if !self.tools.iter().any(|t| t.0 == i) {
+                self.tools.push((i, String::new(), String::new(), String::new()));
+            }
+            let t = self.tools.iter_mut().find(|t| t.0 == i).unwrap();
+            if let Some(id) = c["id"].as_str() {
+                t.1.push_str(id);
+            }
+            t.2.push_str(c["function"]["name"].as_str().unwrap_or(""));
+            t.3.push_str(c["function"]["arguments"].as_str().unwrap_or(""));
+        }
+    }
+
+    fn reply(self) -> ModelReply {
+        let u = &self.usage;
+        ModelReply {
+            text: (!self.text.trim().is_empty()).then_some(self.text),
+            tool_calls: self
+                .tools
+                .into_iter()
+                .map(|(_, id, name, args)| ToolCall { id, name: super::our_name(&name), args: serde_json::from_str(&args).unwrap_or_else(|_| json!({})) })
+                .collect(),
+            usage: super::Usage {
+                input: u["prompt_tokens"].as_u64().unwrap_or(0),
+                output: u["completion_tokens"].as_u64().unwrap_or(0),
+                cached: u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
+            },
+        }
     }
 }
 
@@ -203,5 +281,34 @@ fn to_wire(m: &Message) -> Value {
         Message::Tool { call_id, content } => {
             json!({ "role": "tool", "tool_call_id": call_id, "content": content })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 照 OpenAI 文档里的块：字分两块，一个工具调用的名字和参数分几块，最后一块只有用量。
+    #[test]
+    fn stream_chunks_make_one_reply() {
+        let chunks = [
+            json!({ "choices": [{ "delta": { "role": "assistant", "content": "" } }] }),
+            json!({ "choices": [{ "delta": { "content": "明天晴。" } }] }),
+            json!({ "choices": [{ "delta": { "content": "记得带伞。" } }] }),
+            json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "timer__set", "arguments": "" } }] } }] }),
+            json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "{\"seconds\":" } }] } }] }),
+            json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": " 60}" } }] } }] }),
+            json!({ "choices": [], "usage": { "prompt_tokens": 50, "completion_tokens": 12, "prompt_tokens_details": { "cached_tokens": 40 } } }),
+        ];
+        let mut acc = Stream::default();
+        let mut seen = String::new();
+        for c in &chunks {
+            acc.feed(c, &mut |t: &str| seen.push_str(t));
+        }
+        let r = acc.reply();
+        assert_eq!(seen, "明天晴。记得带伞。");
+        assert_eq!(r.tool_calls[0].id, "c1");
+        assert_eq!((r.tool_calls[0].name.as_str(), r.tool_calls[0].args["seconds"].as_i64()), ("timer.set", Some(60)));
+        assert_eq!((r.usage.input, r.usage.output, r.usage.cached), (50, 12, 40));
     }
 }

@@ -304,6 +304,8 @@ pub(crate) struct Shown {
 pub(crate) struct View {
     pub ring: Option<RingState>,
     pub said: String,
+    /// 这一轮的回答先说了几句（ADR 0024 流式回答）：后面来的接在 `said` 后面。
+    pub part: bool,
     pub ask: String,
     pub ask_card: Option<Card>,
     pub heard: String,
@@ -413,6 +415,7 @@ impl Default for View {
         View {
             ring: None,
             said: String::new(),
+            part: false,
             ask: String::new(),
             ask_card: None,
             heard: String::new(),
@@ -916,10 +919,19 @@ impl Face {
                                 v.flash = Some((what, Instant::now() + Duration::from_secs(6)));
                             }
                         }
+                        Event::Say(t) if std::mem::take(&mut v.part) => v.said.push_str(&t),
                         Event::Say(t) => {
                             v.said = t;
                             v.ask.clear();
                             v.ask_card = None;
+                        }
+                        Event::SayPart(t) => {
+                            if !std::mem::replace(&mut v.part, true) {
+                                v.said.clear();
+                                v.ask.clear();
+                                v.ask_card = None;
+                            }
+                            v.said.push_str(&t);
                         }
                         Event::Ask(t) => {
                             v.ask = t;
@@ -998,6 +1010,7 @@ impl Face {
                         Event::Notice { source, text } if source == "静音" => v.flash = Some((text, Instant::now() + Duration::from_secs(4))),
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
                         Event::Round(r) => {
+                            v.part = false;
                             v.rounds.push_front(r);
                             v.rounds.truncate(5);
                         }

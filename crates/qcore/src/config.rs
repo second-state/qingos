@@ -738,6 +738,8 @@ pub struct AudioCfg {
     pub mixer: Vec<String>,
     /// 喇叭音量 0..100。旋钮转了存在设置 `audio.volume` 里，开机叠上来。
     pub volume: u32,
+    /// 插话（ADR 0024）：设备说话时也听，消掉回声，人开口就停下来听。真房间里还没验过，先默认关。
+    pub barge: bool,
     pub uid: u32,
     pub memory_mb: u64,
 }
@@ -753,6 +755,7 @@ impl Default for AudioCfg {
             capture: None,
             mixer: Vec::new(),
             volume: 100,
+            barge: false,
             uid: 1010,
             memory_mb: 64,
         }

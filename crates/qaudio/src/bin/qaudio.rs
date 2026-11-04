@@ -8,6 +8,7 @@
 //!   {"event":"hearing","pcm":"<base64>"}                              正在说的这句的一小段（16 kHz 单声道 16 位小端），都在 recorded 前面
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
+//!   {"event":"barge"}                                                 设备在说话时人开口了（开了 --barge）：在放的已经停了，这句在听
 //!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
 //!   {"event":"said","text":"..."}
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
@@ -33,12 +34,15 @@
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
+//! 给了 `--barge`（插话，ADR 0024）：麦克风的声音先消掉回声再给耳朵，说话时也断句。设备在说话时人开口了，
+//! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
 //! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 //! 通话的时候：麦克风的声音消掉回声，一帧一帧发到 `--call-fd`；那里来的帧排着放。说话键不管用，来了要放的声音不放。
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
 
 use anyhow::{Context, Result};
 use qaudio::alsa::{self, Direction, Pcm};
+use qaudio::barge::{Barge, Far};
 use qaudio::call::Call;
 use qaudio::clip::Clip;
 use qaudio::ear::{Ear, EarConfig, EarEvent};
@@ -63,6 +67,8 @@ struct Args {
     realtime: bool,
     /// 通话的帧走这个文件描述符。
     call_fd: Option<i32>,
+    /// 插话（ADR 0024）：说话时也听，消掉回声，人开口就停下来听。
+    barge: bool,
 }
 
 fn parse_args() -> Args {
@@ -75,6 +81,7 @@ fn parse_args() -> Args {
         volume: 100,
         realtime: false,
         call_fd: None,
+        barge: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -87,8 +94,9 @@ fn parse_args() -> Args {
             "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
+            "--barge" => a.barge = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
                 std::process::exit(0);
             }
             _ => {}
@@ -217,11 +225,14 @@ fn main() -> Result<()> {
         _ => Mic::None,
     };
 
-    // 音箱。
+    // 音箱。开了插话，喇叭放的声音同样交一份给回声消除。
+    let far = args.barge.then(Far::default);
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone()),
         None => Speaker::None,
     };
+    let mut barge = far.map(|f| Barge::new(f, threshold));
+    ear.set_echo_free(barge.is_some());
 
     emit(json!({
         "event": "ready",
@@ -471,6 +482,20 @@ fn main() -> Result<()> {
                 }
             }
             Some(samples) => {
+                let samples = match barge.as_mut() {
+                    Some(b) => {
+                        let (clean, heard) = b.clean(&samples, speaking);
+                        if heard {
+                            emit(json!({ "event": "barge" }));
+                            speaker.hush();
+                            for ev in ear.barge_in(&b.recent()) {
+                                emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
+                            }
+                        }
+                        clean
+                    }
+                    None => samples,
+                };
                 for ev in ear.push(&samples) {
                     emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                 }
@@ -716,7 +741,7 @@ fn tick_tone() -> Vec<f32> {
     tone(0.05)
 }
 
-fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line) -> Speaker {
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
     let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
@@ -789,8 +814,8 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line) -> Spe
                         emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
                     }
                     // 在通话：放对方的一帧（20 ms），写满了会等，放的速度由声卡定。没在通话就灌静音。
-                    let far = lock(&line).as_mut().map(|c| c.next_far());
-                    let written = match far {
+                    let call_far = lock(&line).as_mut().map(|c| c.next_far());
+                    let written = match call_far {
                         Some(f) => {
                             let f = up.get_or_insert_with(|| qaudio::wav::Resampler::new(SAMPLE_RATE, pcm.rate)).push(&f);
                             let g = f32::from_bits(gain2.load(Ordering::Relaxed));
@@ -802,6 +827,10 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line) -> Spe
                         }
                         None => {
                             up = None;
+                            // 回声消除的参考也是静音，喇叭和参考一直对得上。
+                            if let Some(far) = &far {
+                                far.push(&vec![0.0; step * SAMPLE_RATE as usize / pcm.rate as usize]);
+                            }
                             pcm.write(&silence)
                         }
                     };
@@ -821,10 +850,11 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line) -> Spe
                 }
                 busy2.store(true, Ordering::Relaxed);
                 run.get_or_insert((0.0, Instant::now(), false));
+                let at16 = if far.is_some() { wav::resample(&samples, rate, SAMPLE_RATE) } else { Vec::new() };
                 let samples = wav::resample(&samples, rate, pcm.rate);
                 let mut cut = false;
                 let mut broken = false;
-                for frame_chunk in samples.chunks(step) {
+                for (k, frame_chunk) in samples.chunks(step).enumerate() {
                     if stale() {
                         cut = true;
                         break;
@@ -837,6 +867,12 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line) -> Spe
                         for _ in 0..ch {
                             buf.push(v);
                         }
+                    }
+                    // 这一块对应的 16 kHz 样本交给回声消除当参考。
+                    if let Some(far) = &far {
+                        let at = |i: usize| (i as u64 * SAMPLE_RATE as u64 / pcm.rate as u64) as usize;
+                        let (a, b) = (at(k * step).min(at16.len()), at(k * step + frame_chunk.len()).min(at16.len()));
+                        far.push(&at16[a..b].iter().map(|s| s * g).collect::<Vec<_>>());
                     }
                     if let Err(e) = pcm.write(&buf) {
                         emit(json!({ "event": "error", "what": format!("播放失败：{e:#}，两秒后重开") }));

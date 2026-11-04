@@ -189,7 +189,12 @@ impl ModelCaller {
 
     /// 回答，加上是哪个模型答的（`后端:型号`，账本和全文记录要）。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
-        self.0.complete_named(req).await
+        self.0.complete_named(req, None).await
+    }
+
+    /// 边出字边回答（ADR 0024）：字一出来就交给 `on_text`。
+    pub async fn complete_stream(&self, req: ModelRequest<'_>, on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<(ModelReply, String)> {
+        self.0.complete_named(req, Some(on_text)).await
     }
 
     /// 出门前替私事和 key 的那份名单，全文记录也用它。
@@ -226,6 +231,16 @@ pub struct CallRecord {
 pub trait Model: Send + Sync {
     fn name(&self) -> String;
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply>;
+
+    /// 边出字边回答：字一出来就一小段一小段交给 `on_text`，最后回整个回答（字也在里面）。
+    /// 不会的后端回答完一次交。
+    async fn complete_stream(&self, messages: &[Message], tools: &[ToolSpec], on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<ModelReply> {
+        let r = self.complete(messages, tools).await?;
+        if let Some(t) = &r.text {
+            on_text(t);
+        }
+        Ok(r)
+    }
 
     /// 识别一段录音（WAV）。`language` 是设备的语言（`[device] language`，如 `zh`）。会的后端才实现。
     async fn transcribe(&self, _wav: &std::path::Path, _language: &str) -> Result<String> {
@@ -602,11 +617,13 @@ impl ModelService {
 
     /// 路由 → 预算 → 出门前检查 → 调用 → 记账。调不通换角色绑的下一个后端。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<ModelReply> {
-        self.complete_named(req).await.map(|(r, _)| r)
+        self.complete_named(req, None).await.map(|(r, _)| r)
     }
 
     /// 和 `complete` 一样，多给是哪个后端、哪个型号答的。
-    pub async fn complete_named(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
+    /// `on_text` 有就边出字边交。流式调不通、还没出字，就同一个后端整段再问一次（有的兼容网关不认流式）；
+    /// 已经出了字再断，不换下一个：换了字会重来一遍。
+    pub async fn complete_named(&self, req: ModelRequest<'_>, mut on_text: Option<&mut (dyn for<'b> FnMut(&'b str) + Send)>) -> Result<(ModelReply, String)> {
         let chain = self.pick(req.role, req.local_only)?;
         // 预算：这个主体今天用了多少。
         if let Some(store) = &self.store {
@@ -631,7 +648,31 @@ impl ModelService {
             } else {
                 req.messages
             };
-            let reply = match model.complete(messages, req.tools).await {
+            let got = match on_text.as_deref_mut() {
+                None => model.complete(messages, req.tools).await,
+                Some(f) => {
+                    let mut sent = false;
+                    let r = model
+                        .complete_stream(messages, req.tools, &mut |t: &str| {
+                            sent = true;
+                            f(t)
+                        })
+                        .await;
+                    match r {
+                        Err(e) if sent => return Err(e.context(format!("{} 回答到一半断了", info.name))),
+                        Err(e) => {
+                            eprintln!("[model] {} 流式调不通，整段再问一次：{e:#}", info.name);
+                            model.complete(messages, req.tools).await.inspect(|r| {
+                                if let Some(t) = &r.text {
+                                    f(t);
+                                }
+                            })
+                        }
+                        ok => ok,
+                    }
+                }
+            };
+            let reply = match got {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("[model] {} 调不通：{e:#}", info.name);
@@ -888,6 +929,35 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
         "realtime" => Ok(Arc::new(realtime::RealtimeModel::new(cfg)?)),
         other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic / realtime）"),
     }
+}
+
+/// 读一条 SSE 流（`text/event-stream`）：每个 `data:` 的 JSON 交给 `f`。`[DONE]` 或流完了就停。
+/// 不是 2xx 就和 [`read_json`] 一样报状态码和正文头几行。
+pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serde_json::Value) -> Result<()>) -> Result<()> {
+    let status = resp.status();
+    if !status.is_success() {
+        let body = resp.text().await.unwrap_or_default();
+        let brief: String = body.chars().take(300).collect();
+        bail!("模型返回 {}：{}", status.as_u16(), brief.trim());
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.context("模型的回应读不完")? {
+        buf.extend_from_slice(&chunk);
+        while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = buf.drain(..=end).collect();
+            let line = String::from_utf8_lossy(&line);
+            let Some(data) = line.trim_end().strip_prefix("data:") else { continue };
+            let data = data.trim();
+            if data == "[DONE]" {
+                return Ok(());
+            }
+            if data.is_empty() {
+                continue;
+            }
+            f(serde_json::from_str(data).context("模型流里的一条不是 JSON")?)?;
+        }
+    }
+    Ok(())
 }
 
 /// 把回应读成 JSON；不是 2xx 就把状态码和正文头几行放进错误里（人要看得出是 key 错了还是型号不存在），key 不会在里面。

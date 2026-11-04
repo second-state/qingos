@@ -50,6 +50,9 @@ impl AudioProcess {
         }
         args.push("--volume".into());
         args.push(cfg.volume.to_string());
+        if cfg.barge {
+            args.push("--barge".into());
+        }
         // 通话的帧（docs/adr/0019）：一对 socket，那头在它的 fd 3。
         let call_fd = crate::call::audio_socket().context("建不了通话的 socket")?;
         args.push("--call-fd".into());
@@ -107,6 +110,11 @@ impl AudioProcess {
                             if let Some(pcm) = v["pcm"].as_str().and_then(qcore::card::base64_decode) {
                                 bus.emit(Event::Hearing(pcm));
                             }
+                        }
+                        // 人插话了：音频进程已经停了在放的、开始听这句。运行时丢掉没念的，和按了说话键一样。
+                        Some("barge") => {
+                            eprintln!("[audio] 人插话了");
+                            bus.emit(Event::Wake("插话".into()));
                         }
                         // 一句话的录音：交给运行时去识别。
                         Some("recorded") => {

@@ -83,6 +83,83 @@ impl Model for AnthropicModel {
             usage,
         })
     }
+
+    /// 流式（`"stream": true`）：文字块的字一到就交出去；工具调用的参数是一段段 JSON，收齐了再解。
+    async fn complete_stream(&self, messages: &[Message], tools: &[ToolSpec], on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<ModelReply> {
+        let mut body = request_body(&self.model, messages, tools);
+        body["stream"] = true.into();
+        let resp = self
+            .client
+            .post(format!("{}/v1/messages", self.base_url))
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", VERSION)
+            .json(&body)
+            .send()
+            .await
+            .context("连不上模型")?;
+        let mut acc = Stream::default();
+        super::read_sse(resp, |ev| acc.feed(&ev, on_text)).await?;
+        Ok(acc.reply())
+    }
+}
+
+/// 流式回答攒成一个回答。块按 `index` 记：文字块、工具块（id、名字、参数的 JSON 一段段拼起来）。
+#[derive(Default)]
+struct Stream {
+    text: String,
+    tools: Vec<(usize, String, String, String)>,
+    usage: Value,
+}
+
+impl Stream {
+    fn feed(&mut self, ev: &Value, on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<()> {
+        match ev["type"].as_str().unwrap_or("") {
+            "message_start" => self.usage = ev["message"]["usage"].clone(),
+            "content_block_start" if ev["content_block"]["type"] == "tool_use" => {
+                let b = &ev["content_block"];
+                let s = |k: &str| b[k].as_str().unwrap_or("").to_string();
+                self.tools.push((ev["index"].as_u64().unwrap_or(0) as usize, s("id"), s("name"), String::new()));
+            }
+            "content_block_delta" => {
+                let d = &ev["delta"];
+                match d["type"].as_str() {
+                    Some("text_delta") => {
+                        let t = d["text"].as_str().unwrap_or("");
+                        self.text.push_str(t);
+                        on_text(t);
+                    }
+                    Some("input_json_delta") => {
+                        let i = ev["index"].as_u64().unwrap_or(0) as usize;
+                        if let Some(t) = self.tools.iter_mut().find(|t| t.0 == i) {
+                            t.3.push_str(d["partial_json"].as_str().unwrap_or(""));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            "message_delta" => {
+                if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
+                    self.usage["output_tokens"] = n.into();
+                }
+            }
+            "error" => anyhow::bail!("模型流里报错：{}", ev["error"]["message"].as_str().unwrap_or("")),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn reply(self) -> ModelReply {
+        let tool_calls = self
+            .tools
+            .into_iter()
+            .map(|(_, id, name, args)| ToolCall {
+                id,
+                name: super::our_name(&name),
+                args: if args.trim().is_empty() { json!({}) } else { serde_json::from_str(&args).unwrap_or_else(|_| json!({})) },
+            })
+            .collect();
+        ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage) }
+    }
 }
 
 /// 请求体。系统提示带缓存标记（docs/adr/0013）：Anthropic 按 能力说明 → 系统提示 → 消息 的顺序拼，
@@ -227,5 +304,33 @@ mod tests {
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         let u = usage_of(&json!({ "input_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 20 }));
         assert_eq!((u.input, u.cached, u.output), (5300, 5000, 20));
+    }
+
+    /// 照 Anthropic 文档里的事件顺序：一段字、一个工具调用（参数分两段来），用量在头尾。
+    #[test]
+    fn stream_events_make_one_reply() {
+        let evs = [
+            json!({ "type": "message_start", "message": { "usage": { "input_tokens": 10, "cache_read_input_tokens": 90, "output_tokens": 1 } } }),
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "text", "text": "" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "好的，" } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "text_delta", "text": "我来开灯。" } }),
+            json!({ "type": "content_block_start", "index": 1, "content_block": { "type": "tool_use", "id": "t1", "name": "light__set", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "{\"bright" } }),
+            json!({ "type": "content_block_delta", "index": 1, "delta": { "type": "input_json_delta", "partial_json": "ness\": 30}" } }),
+            json!({ "type": "message_delta", "usage": { "output_tokens": 25 } }),
+            json!({ "type": "message_stop" }),
+        ];
+        let mut acc = Stream::default();
+        let mut seen = String::new();
+        for e in &evs {
+            acc.feed(e, &mut |t: &str| seen.push_str(t)).unwrap();
+        }
+        let r = acc.reply();
+        assert_eq!(seen, "好的，我来开灯。");
+        assert_eq!(r.text.as_deref(), Some("好的，我来开灯。"));
+        assert_eq!((r.tool_calls[0].name.as_str(), r.tool_calls[0].args["brightness"].as_i64()), ("light.set", Some(30)));
+        assert_eq!((r.usage.input, r.usage.cached, r.usage.output), (100, 90, 25));
+        let mut acc = Stream::default();
+        assert!(acc.feed(&json!({ "type": "error", "error": { "message": "overloaded" } }), &mut |_: &str| {}).is_err());
     }
 }

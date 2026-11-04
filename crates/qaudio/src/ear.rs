@@ -92,6 +92,8 @@ pub struct Ear {
     stream: bool,
     /// 还没交出去的那一小段。
     fresh: Vec<f32>,
+    /// 喂进来的已经消过回声（插话开着，ADR 0024）：说话时照样断句，停了也不用再聋。
+    echo_free: bool,
 }
 
 /// 每段话往前补多少（秒）。
@@ -121,6 +123,27 @@ impl Ear {
             loudest: 0.0,
             stream: false,
             fresh: Vec::new(),
+            echo_free: false,
+        }
+    }
+
+    /// 喂进来的声音消过回声了：说话的时候也听。
+    pub fn set_echo_free(&mut self, on: bool) {
+        self.echo_free = on;
+    }
+
+    /// 人插话了（设备在说话时开口）：开始听，`recent` 是消过回声的最近一小段，人已经在说了，直接算开口。
+    /// 已经在录一句了（追问窗口里人先开了口）：接着录，不从头来。
+    pub fn barge_in(&mut self, recent: &[f32]) -> Vec<EarEvent> {
+        if self.state == State::Listening && !self.seg.is_empty() {
+            return vec![];
+        }
+        self.wake();
+        self.seg = recent.to_vec();
+        if self.stream {
+            vec![EarEvent::Hearing(self.seg.clone())]
+        } else {
+            vec![]
         }
     }
 
@@ -168,6 +191,9 @@ impl Ear {
 
     /// 嘴在说话的时候不断句（没有回声消除，别听自己）。停了以后再聋一小会儿，等回声过去。
     pub fn set_speaking(&mut self, speaking: bool) {
+        if self.echo_free {
+            return;
+        }
         if speaking && !self.speaking {
             self.reset_detector();
         }
@@ -472,5 +498,20 @@ mod tests {
         feed(&mut ear, &loud(1.0));
         let events = ear.flush();
         assert!(matches!(events.as_slice(), [EarEvent::Recorded(_)]));
+    }
+
+    /// 插话：人已经在说了，直接算开口；回声消过了，设备还在说也照样断句。
+    #[test]
+    fn a_barge_starts_the_sentence_at_once() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.02, ..Default::default() });
+        ear.set_stream(true);
+        ear.set_echo_free(true);
+        ear.set_speaking(true);
+        let talk = vec![0.1f32; SAMPLE_RATE as usize / 2];
+        assert_eq!(ear.barge_in(&talk), vec![EarEvent::Hearing(talk.clone())]);
+        let mut events = ear.push(&vec![0.1; SAMPLE_RATE as usize / 2]);
+        events.extend(ear.push(&vec![0.0; SAMPLE_RATE as usize]));
+        let Some(EarEvent::Recorded(r)) = events.iter().find(|e| matches!(e, EarEvent::Recorded(_))) else { panic!("没交出来：{events:?}") };
+        assert!(r.len() >= SAMPLE_RATE as usize, "开头那一段在录音里");
     }
 }

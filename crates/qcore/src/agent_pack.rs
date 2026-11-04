@@ -1,7 +1,7 @@
 //! agent 包（docs/adr/0013）：系统 agent 的提示词和参数，放在代码外面。
 //!
 //! 仓库根目录的 `agent/` 编进运行时，是自带的那份。配置 `[mind] pack` 指一个目录时读那个目录；
-//! 读不了、缺文件、宿主不认，就退回自带的，并在日志里说一句。账本每条动作记包的版本和散列。
+//! 读不了、缺文件、宿主不认，就退回自带的，并在日志里说一句。守门人的日志每条动作记包的版本和散列。
 
 use anyhow::{bail, Context, Result};
 use std::collections::BTreeMap;
@@ -95,7 +95,7 @@ impl AgentPack {
         Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), prompts })
     }
 
-    /// 账本和全文记录里写的那一串：`qing@2026.10.22#1a2b3c4d`。
+    /// 日志和全文记录里写的那一串：`qing@2026.10.22#1a2b3c4d`。
     pub fn stamp(&self) -> String {
         format!("{}@{}#{}", self.name, self.version, &self.hash[..8])
     }

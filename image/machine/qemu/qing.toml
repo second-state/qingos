@@ -1,5 +1,5 @@
 # 机型 qemu（开发机上的虚拟机）的配置，docs/adr/0020。给了 PRODUCT，产品的配置接在后面。
-# 账本、设置、key 放在 /var/qing：init 把卷标 qing-state 的 ext4 分区挂在这；没有就在内存里。
+# 授权、设置、key 放在 /var/qing：init 把卷标 qing-state 的 ext4 分区挂在这；没有就在内存里。
 
 [device]
 name = "qing"
@@ -66,7 +66,7 @@ listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<�
 code = ""                # 空着就每次开机随机四位；想固定就写在这
 keys = true              # 网页上的 A/B/C 算实体键。板子接好 MCU 之后改成 false，不可逆的事只认真键
 
-# 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
+# 装的 agent：各有身份（日志里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
 # “让旅行助手查下周去东京的航班”——它第一次用航班能力要单独允许，和自带的 qing 分开记。
 [[agent]]
 name = "旅行助手"

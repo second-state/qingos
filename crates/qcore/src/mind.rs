@@ -1,7 +1,7 @@
 //! 大脑：系统 agent 的循环（docs/adr/0013）。
 //!
 //! 它碰不到能力，只能请守门人办事。一个回合从一个输入开始：人说的一句话，或者一个事件。分三层：
-//! - 操作（ops.rs）：问模型之前的事排成一张表，第一个适用的接走这个回合，比如「撤销」「你刚才做了什么」。
+//! - 操作（ops.rs）：问模型之前的事排成一张表，第一个适用的接走这个回合，比如本地意图。
 //! - 主循环（turn.rs）：问模型、交给守门人、写回结果、决定停不停。
 //! - 拦截点（hooks.rs）：主循环在固定的位置调它们：下一步之前、执行能力前后、回合结束。
 //!
@@ -33,7 +33,7 @@ pub struct Mind {
     /// 只能调模型，不能改后端。
     model: ModelCaller,
     guard: Arc<Guard>,
-    /// 只读：账本只有守门人写。
+    /// 只读：记忆只有 `qing.remember` 写。
     store: ReadOnly,
     presence: Presence,
     bus: Bus,
@@ -349,7 +349,7 @@ impl Mind {
         let stamp = crate::guard::Stamp { agent: Some(self.pack.stamp()), model: None };
         match self.guard.perform_by(&call, &self.me, &self.user, rx, crate::guard::Origin::Person, &stamp).await {
             crate::guard::Performed::Done { summary, card, silent, .. } => {
-                rec.line(json!({ "type": "result", "tool": call.name, "summary": summary }));
+                rec.line(json!({ "type": "result", "tool": call.name, "args": call.args, "summary": summary }));
                 match card {
                     Some(c) => self.presence.card(c),
                     None if silent => self.presence.blink(summary),

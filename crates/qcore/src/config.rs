@@ -411,7 +411,7 @@ fn default_memory_mb() -> u64 {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct Device {
-    /// 设备上 agent 的名字，也是账本里的 `agent:<name>`。
+    /// 设备上 agent 的名字，也是日志里的 `agent:<name>`。
     pub name: String,
     pub language: String,
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
@@ -796,7 +796,7 @@ impl Default for BridgeCfg {
     }
 }
 
-/// 局域网控制台：设备自己起的一个小网页。联网、填 key、选模型、看账本、管权限。
+/// 局域网控制台：设备自己起的一个小网页。联网、填 key、选模型、看日志、管权限。
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
 pub struct ConsoleCfg {
@@ -826,7 +826,7 @@ impl Default for ConsoleCfg {
 /// 装着的人格清单，运行时各处共用一本：装卸 app 时改它。
 pub type Agents = std::sync::Arc<std::sync::RwLock<Vec<AgentCfg>>>;
 
-/// 一个装上去的 agent。账本里是 `agent:<name>`，权限按它自己的名字给。
+/// 一个装上去的 agent。日志里是 `agent:<name>`，权限按它自己的名字给。
 #[derive(Debug, Clone, Deserialize)]
 pub struct AgentCfg {
     /// 名字，也是叫它的称呼：“让旅行助手查航班”。

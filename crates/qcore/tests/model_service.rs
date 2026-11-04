@@ -152,7 +152,7 @@ fn chained(roles: &str) -> Config {
     cfg
 }
 
-/// chat = ["main", "home"]：main 断了换 home，账本记的是 home。
+/// chat = ["main", "home"]：main 断了换 home，`model_calls` 记的是 home。
 #[tokio::test]
 async fn falls_back_along_the_chain() {
     let store = Arc::new(Store::open(":memory:").unwrap());

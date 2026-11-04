@@ -1,7 +1,7 @@
 # 擎 Qing — 给接手会话的交接
 
 擎是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，不用通用发行版，不跑别的 Linux 程序。
-人和 agent 是同一台设备上的共同使用者；推理在远端，权限、确认、账本在本机。
+人和 agent 是同一台设备上的共同使用者；推理在远端，权限、确认、日志在本机。
 设备的人是 dragon，用中文沟通。先读 docs/ARCHITECTURE.md。决策在 docs/adr/，文件名就是结论，改之前读对应的那份。
 开工前读 LESSONS.md。按日期的交接记录在 docs/HISTORY.md。交接时改这一页的状态，当天做的事加一段到 HISTORY.md 末尾。
 
@@ -42,15 +42,15 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 坑：`.cwasm` 跟 `qmcp::wasm::config()` 绑着，改了它要重跑 `scripts/build-apps.sh`。
 
-dragon 说先不做：页上的按钮进账本、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
+dragon 说先不做：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 等 dragon 再定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
-以后做：key 的保护、状态盘加密。日志按天存在状态盘上，留三十天（11-04 做了；照 ADR 0023 把账本并进日志在做）。外来 agent、多设备、多用户等触发再做。
+以后做：key 的保护、状态盘加密。日志按天存在状态盘上，留三十天（11-04 做了）。账本 11-04 并进了日志（ADR 0023）。外来 agent、多设备、多用户等触发再做。
 还要补（11-04 盘点）：长时间跑的验法（断电、升级失败退回、断网、连跑几周），开发机上的测试和彩排查不出这些。
 语音在真麦克风、真喇叭、有噪声的房间里验得很少。小黄鸭只在仿真里跑过，到货再验。
 
 ## 目录速览
 
-crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、账本 store、意图、记忆、模型服务）·
+crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
 qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）·
 apps/（agenda、list、family、duck 四个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）· sim/vibeduck（小黄鸭的 MuJoCo 仿真）·

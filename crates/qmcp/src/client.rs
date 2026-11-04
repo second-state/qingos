@@ -433,7 +433,7 @@ fn risk_of(declared: Option<&str>, read_only: bool, destructive: bool, network: 
 pub struct RemoteCapability {
     proc: Arc<McpProcess>,
     spec: ToolSpec,
-    /// 别人的工具不说自己留什么痕迹；按它的提示猜，猜不出就当撤不了。
+    /// 别人的工具不说自己留什么痕迹；按它的提示猜，猜不出就当永久。
     effect_hint: Effect,
 }
 
@@ -535,20 +535,6 @@ impl Capability for RemoteCapability {
             Some(why) => bail!("{why}"),
             None => Ok(()),
         }
-    }
-
-    async fn undo(&self, args: &Value, result: &Value) -> Result<String> {
-        let r = self
-            .proc
-            .request(
-                "qing/undo",
-                json!({ "name": self.spec.name, "args": args, "result": result }),
-            )
-            .await?;
-        r["message"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("不可撤销"))
     }
 }
 

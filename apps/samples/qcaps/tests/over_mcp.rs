@@ -1,4 +1,4 @@
-//! 样板装成 wasm app：声明过了线还是原样，调用、撤销、计时到点的通知都得通。
+//! 样板装成 wasm app：声明过了线还是原样，调用、计时到点的通知都得通。
 
 mod common;
 
@@ -36,7 +36,7 @@ async fn capabilities_over_mcp() {
         "点一份咖啡并付款"
     );
 
-    // 调用和撤销跨进程。
+    // 调用跨进程。
     let light = registry.get("light.set").unwrap();
     let o = light
         .call(serde_json::json!({ "brightness": 30 }))
@@ -44,16 +44,13 @@ async fn capabilities_over_mcp() {
         .unwrap();
     assert_eq!(o.effect, Effect::Reversible);
     assert_eq!(o.result["now"], 30);
-    let msg = light.undo(&serde_json::json!({}), &o.result).await.unwrap();
-    assert!(msg.contains("100"), "{msg}");
 
-    // 撤不了的，那头也说撤不了。
+    // 痕迹过了线还是原样。
     let o = order
         .call(serde_json::json!({ "item": "咖啡" }))
         .await
         .unwrap();
     assert_eq!(o.effect, Effect::Permanent);
-    assert!(order.undo(&serde_json::json!({}), &o.result).await.is_err());
 
     // 计时在别的进程里到点，通知得回到这边的总线上。
     let timer = registry.get("timer.set").unwrap();

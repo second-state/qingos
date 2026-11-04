@@ -84,7 +84,7 @@ lsblk
 | USB 声卡 | `音频进程：pid ...`，按 A 说话 | 声卡打不开会在串口上说原因；没有就退回打字 |
 | 字体 | 设备用 `qing-data-device.squashfs`（只有字体；`qing-data.squashfs` 还带 QEMU 验收用的测试文件）。install.sh 把它放到启动分区；也能放状态分区根目录，改名 `qing-data.squashfs`（init 用 loop 挂） | 升级包里带上它也行（SHA256SUMS 列进去） |
 
-## 状态分区：账本、设置、key、模型
+## 状态分区：授权、设置、key、模型
 
 在出厂系统里给擎一个 ext4 分区，卷标 `qing-state`（init 靠卷标找，挂到 `/var/qing`）。最省事是拿 `/home/arduino`
 那个分区（69）改用，或者用 `parted` 从它上面切一块出来：
@@ -95,7 +95,7 @@ sudo mkfs.ext4 -L qing-state /dev/mmcblk0p69   # 这一步会清掉它上面的�
 sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data-device.squashfs /mnt/qing-data.squashfs && sudo umount /mnt
 ```
 
-没有状态分区也能起，只是账本在内存里、没有语音模型。
+没有状态分区也能起，只是存储在内存里、没有语音模型。
 
 ## 以后怎么更新：擎自己升级
 
@@ -118,7 +118,7 @@ SHA256SUMS.sig 没有、对不上，就不装。私钥只在出包的电脑上�
 退回靠排序：擎的启动项都带 `sort-key qing` 和往上数的 `version`，loader.conf 写 `default qing-*`。
 systemd-boot 把三次用完的排到最后，再按 version 从新到旧排，取最前的。只写 `default qing-b*` 退不回去：
 三次用完的 b 还叫 `qing-b…`，照样被选中（10-21 对着 systemd-boot 257.8 的源码核实的）。
-账本和设置在状态盘上，和槽没关系。`curl` 也行：
+授权和设置在状态盘上，和槽没关系。`curl` 也行：
 
 ```sh
 curl -X POST http://<擎>/api/ota -H 'X-Qing-Code: <口令>' -d '{"url":"http://<电脑>:8000"}'
@@ -162,6 +162,6 @@ ADSP / modem 远程处理器、给 Arduino 工具用的 SPI 口。
 - 板子自带的屏（微雪 8 寸 DSI）：驱动编进去了（主线 7.2 的 jadard + gpio-waveshare-dsi + goodix + CCI），设备树是
   [qrb2210-arduino-imola-screen.dts](qrb2210-arduino-imola-screen.dts)，只编过没上板验。启动项里 `devicetree` 换成
   `/qing/a/qrb2210-arduino-imola-screen.dtb` 就用屏。竖的面板横着用：qing.toml `[screen] rotate = 90`（或 270）。部件在 [hardware.md](hardware.md)。
-- 存储持久化：账本现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
+- 存储持久化：存储现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
 - Wi‑Fi（WCN3988，ath10k）：内核这边编进去了（ath10k SNOC、modem 远程处理器），固件从出厂系统拷到状态盘 /var/qing/firmware（first-boot.sh 第 4 步），启动项 `firmware_class.path` 指过去。连热点是 qnet::wifi（纯 Rust：nl80211 + WPA2 四次握手），qing.toml `[net] wifi_ssid`，口令在 /var/qing/wifi.key。QEMU 里用模拟网卡和测试盘上的 hostapd 验过（`image/wifi-test.sh`），真卡上板验。
 - 功耗、OTA。

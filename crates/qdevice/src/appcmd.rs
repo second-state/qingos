@@ -258,7 +258,7 @@ fn new_app(name: &str) -> Result<()> {
              \x20   fn call(&self, _args: Value) -> Result<Outcome> {{\n\
              \x20       Ok(Outcome::with_card(\n\
              \x20           json!({{}}),\n\
-             \x20           \"打了个招呼\",                 // 记进账本的一行\n\
+             \x20           \"打了个招呼\",                 // 写进日志的一句话\n\
              \x20           Effect::None,\n\
              \x20           Card::text(\"你好\", \"你好。\"),   // 屏上画的、念出来的\n\
              \x20       ))\n\

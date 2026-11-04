@@ -51,13 +51,12 @@ impl Mind {
                 }
             }
         }
-        // 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。
-        if let Ok(recent) = self.store.recent(5) {
-            if !recent.is_empty() {
-                p.push_str("最近做过（新的在前）：\n");
-                for e in recent {
-                    p.push_str(&format!("- {} {} {}：{}\n", e.ts, e.capability, e.args, e.summary));
-                }
+        // 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。从全文记录里读（docs/adr/0023）。
+        let recent = self.transcripts.recent(5);
+        if !recent.is_empty() {
+            p.push_str("最近做过（新的在前）：\n");
+            for e in recent {
+                p.push_str(&format!("- {} {} {}：{}\n", e.ts, e.tool, e.args, e.summary));
             }
         }
         // 带日期的记忆：和这句话对得上的才带，过期的不带。

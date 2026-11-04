@@ -33,7 +33,6 @@ sleep 2
 api stick '{"app":"duck","axes":[0,1,0,0]}' >/dev/null                   # 推一下就断了：0.5 秒后自己停
 sleep 4
 api stick '{"app":"nobody","axes":[0,1,0,0]}' > "$OUT/nobody.json"
-api ledger > "$OUT/ledger.json"
 kill $QING 2>/dev/null; wait $QING 2>/dev/null
 sleep 1; kill -INT $SIM 2>/dev/null; wait $SIM 2>/dev/null
 python3 -I - "$OUT" <<'PY'
@@ -42,7 +41,6 @@ out = sys.argv[1]
 # 只看舵机用着力的时候：运行时退出以后舵机放松、趴下，那不是走。
 rows = [r for r in map(json.loads, open(f"{out}/trace.jsonl")) if r["targets"] > 0 and not r["relaxed"]]
 log = open(f"{out}/qing.log").read()
-ledger = [e for e in json.load(open(f"{out}/ledger.json")) if e["capability"].startswith("system.")]
 drives = [l.split("] ", 1)[1].strip() for l in log.splitlines() if "人用摇杆开了" in l]
 fail = 0
 def check(ok, what):
@@ -68,7 +66,7 @@ check("摔了" not in log, "一次都没摔")
 said = drives
 check(len(said) == 4 and said[3] == "人用摇杆开了 duck（0 秒）" and said[0] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),
       f"日志四行，停下以后没松手推的不算：{said}")
-check(not ledger, "摇杆不进账本")
+check("[guard]" not in log, "摇杆不过守门人：日志里没有守门人放行的行")
 check("没有在跑的 app" in open(f"{out}/nobody.json").read(), "没在跑的 app：控制台不收")
 apps = json.load(open(f"{out}/apps.json"))
 check(any(a["name"] == "duck" and a["stick"] and a["running"] for a in apps), "app 清单里有能用摇杆开的 duck（手机端靠它找）")

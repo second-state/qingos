@@ -1,4 +1,4 @@
-//! 清单：擎的第二个 app。本地、可撤、有自己的数据。能力：`list.add`、`list.remove`、`list.show`，都是本地可逆。
+//! 清单：擎的第二个 app。本地、可逆、有自己的数据。能力：`list.add`、`list.remove`、`list.show`，都是本地可逆。
 //! 数据：`host::data_write("list", json)`，运行时存在这个 app 的数据目录里。
 
 use qapp::prelude::*;
@@ -95,13 +95,6 @@ impl Capability for Add {
             card(&items, spoken),
         ))
     }
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let item = result["item"].as_str().ok_or_else(|| anyhow!("没记下加了什么"))?;
-        let mut items = load();
-        items.items.retain(|i| i != item);
-        save(&items)?;
-        Ok(format!("清单去掉了{item}"))
-    }
 }
 
 struct Remove;
@@ -129,17 +122,6 @@ impl Capability for Remove {
             if had.is_some() { Effect::Reversible } else { Effect::None },
             card(&items, spoken),
         ))
-    }
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let item = result["item"].as_str().ok_or_else(|| anyhow!("没记下去掉了什么"))?;
-        let pos = result["pos"].as_u64().unwrap_or(u64::MAX) as usize;
-        let mut items = load();
-        if !items.items.contains(&item.to_string()) {
-            let at = pos.min(items.items.len());
-            items.items.insert(at, item.to_string());
-            save(&items)?;
-        }
-        Ok(format!("{item}加回清单了"))
     }
 }
 
@@ -189,15 +171,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn add_remove_undo() {
+    fn add_remove_show() {
         super::qinit();
         let o = Add.call(json!({ "item": "牛奶" })).unwrap();
         assert_eq!(o.effect, Effect::Reversible);
         Add.call(json!({ "item": "个鸡蛋" })).unwrap();
         assert_eq!(spoken_items(&load()), "清单上两样：牛奶、鸡蛋。");
-        let r = Remove.call(json!({ "item": "牛奶" })).unwrap();
-        Remove.undo(&json!({}), &r.result).unwrap();
-        assert_eq!(load().items, vec!["牛奶", "鸡蛋"]);
+        Remove.call(json!({ "item": "牛奶" })).unwrap();
+        assert_eq!(load().items, vec!["鸡蛋"]);
         // 走一遍 ABI 那层的分发。
         let out = qapp::__call(br#"{"method":"tools/list"}"#);
         let v: Value = serde_json::from_slice(&out).unwrap();

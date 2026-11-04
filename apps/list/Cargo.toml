@@ -3,7 +3,7 @@ name = "list"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "擎的第二个 app：清单。本地、可撤、有自己的数据"
+description = "擎的第二个 app：清单。本地、可逆、有自己的数据"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

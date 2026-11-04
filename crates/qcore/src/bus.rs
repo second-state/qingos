@@ -131,7 +131,7 @@ pub enum Event {
         id: u64,
         result: Result<(String, f64), String>,
     },
-    /// app 开始打电话了（人点了它的按钮，ADR 0019）。`id` 全系统不重，`who` 是 app 给的对方的名字（记账用）。
+    /// app 开始打电话了（人点了它的按钮，ADR 0019）。`id` 全系统不重，`who` 是 app 给的对方的名字（写日志用）。
     /// 音频进程收到就叮一声，开麦，帧走通话的通道。
     CallStart {
         app: String,
@@ -140,7 +140,7 @@ pub enum Event {
     },
     /// 要挂断这一通：人按了 C 或点了旋钮。连着网的那头收到就挂。
     CallStop { id: u64 },
-    /// 这一通结束了（谁挂的都算）。音频进程停，账本记一行。
+    /// 这一通结束了（谁挂的都算）。音频进程停，运行时写一行日志。
     CallEnd {
         app: String,
         id: u64,
@@ -149,15 +149,14 @@ pub enum Event {
     },
     /// 通话时的静音：只停麦克风，不挂断（静音开关拨了）。
     CallMute(bool),
-    /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 和地址记账，一小时一行。
+    /// app 自己联了一次网（不是 agent 让它做的）。运行时按 app 写日志，一小时一行。
     AppNet {
         app: String,
         method: String,
         host: String,
     },
-    /// 账本里多了一条。
+    /// 守门人放行的一个能力做完了。
     Acted {
-        id: i64,
         summary: String,
     },
     /// 关机。

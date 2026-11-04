@@ -34,7 +34,7 @@ else
 fi
 
 EXTRA=()
-# 数据盘：模型（只读）。状态盘：账本、设置、key（可写，重启还在）。
+# 数据盘：模型（只读）。状态盘：授权、设置、key（可写，重启还在）。
 [ -f "$OUT/qing-data.squashfs" ] && EXTRA+=(-drive "file=$OUT/qing-data.squashfs,if=virtio,format=raw,readonly=on")
 [ -f "$OUT/qing-state.img" ] && EXTRA+=(-drive "file=${QING_STATE:-$OUT/qing-state.img},if=virtio,format=raw")
 # 启动分区的替身（FAT）：验“这次启动算成功”和升级。

@@ -776,7 +776,7 @@ impl Control {
         self.note = Some(if ok { format!("{id} 号舵机中位校准好了") } else { format!("{id} 号舵机没校准成：舵机在用力，或者它没回话") });
     }
 
-    /// 状态的一句话：账本里记这个。
+    /// 状态的一句话：日志里记这个。
     pub fn said(&self) -> String {
         if !self.connected() {
             return "身体没连上".into();

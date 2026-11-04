@@ -1,4 +1,4 @@
-//! 四件事，走完整的总线 → 大脑 → 守门人 → 能力 → 账本。样板是装进运行时的 wasm 模块。
+//! 四件事，走完整的总线 → 大脑 → 守门人 → 能力 → 全文记录。样板是装进运行时的 wasm 模块。
 
 mod common;
 
@@ -39,8 +39,13 @@ fn says(evs: &[Event]) -> Vec<String> {
 
 #[tokio::test]
 async fn four_things() {
+    // 存储放在文件里：全文记录跟着它，「最近做过」从记录里读。
+    let dir = std::env::temp_dir().join(format!("qing-four-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("qing.db").to_string_lossy().into_owned();
     let mut cfg = Config::default();
-    cfg.storage.path = ":memory:".into();
+    cfg.storage.path = db.clone();
     cfg.guard.confirm_timeout_secs = 1;
 
     let Some(module) = common::module() else { return };
@@ -49,7 +54,6 @@ async fn four_things() {
     let model = qcore::model::from_config(&cfg.model).unwrap();
     let keys = qcore::Keys::new(&bus);
     let mut rt = Runtime::new(cfg, model, registry, bus.clone(), &keys).unwrap();
-    let store = rt.store.clone();
     let mut rx = bus.subscribe();
     let _mind = rt.spawn();
     until(&mut rx, idle).await; // 开机，灯灭
@@ -85,36 +89,25 @@ async fn four_things() {
     let evs = until(&mut rx, idle).await;
     assert!(says(&evs).iter().any(|s| s.contains("下单")));
 
-    // 账本：外卖那条写着谁按的键。
-    let order = store.recent(1).unwrap().remove(0);
-    assert_eq!(order.capability, "order.place");
-    assert_eq!(order.confirmed_by.as_deref(), Some("user:you"));
-    assert_eq!(order.actor, "agent:qing");
+    // 全文记录：做成的四件事都在，新的在前（谁按的键在守门人的日志里，guard.rs 的测试看）。
+    let recent = || qcore::transcript::Transcripts::beside(&db, std::sync::Arc::new(|s: &str| s.to_string())).recent(100);
+    let acts = recent();
+    assert_eq!(acts.iter().map(|a| a.tool.as_str()).collect::<Vec<_>>(), ["order.place", "flight.search", "flight.search", "light.set"]);
+    assert!(acts[0].summary.contains("咖啡"), "{:?}", acts[0]);
 
-    // 4. 撤销：外卖撤不了；灯撤得了，而且是新的一行。
+    // 4. 「撤销」不是操作了（docs/adr/0023）：和别的话一样交给模型，什么都不改回去。
     bus.emit(Event::Heard("撤销".into()));
     let evs = until(&mut rx, idle).await;
-    assert!(says(&evs).iter().any(|s| s.contains("撤不了")));
-
-    bus.emit(Event::Heard("把灯调到 80%".into()));
-    until(&mut rx, idle).await;
-    bus.emit(Event::Heard("撤销".into()));
-    let evs = until(&mut rx, idle).await;
-    assert!(
-        says(&evs).iter().any(|s| s.contains("灯回到 30%")),
-        "{:?}",
-        says(&evs)
-    );
-    let undo = store.recent(1).unwrap().remove(0);
-    assert!(undo.undo_of.is_some());
-    assert_eq!(store.recent(100).unwrap().len(), 6, "账本只追加，六行");
+    assert!(!says(&evs).iter().any(|s| s.contains("撤")), "{:?}", says(&evs));
+    assert_eq!(recent().len(), 4);
 
     // 没按键：超时后不做。
     bus.emit(Event::Heard("点一份披萨外卖".into()));
     until(&mut rx, asked).await;
     let evs = until(&mut rx, idle).await;
     assert!(says(&evs).iter().any(|s| s.contains("没等到")));
-    assert_eq!(store.recent(100).unwrap().len(), 6, "没确认的事不该记账");
+    assert_eq!(recent().len(), 4, "没确认的事没做");
 
     bus.emit(Event::Quit);
+    std::fs::remove_dir_all(&dir).ok();
 }

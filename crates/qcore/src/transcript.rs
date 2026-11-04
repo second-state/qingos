@@ -1,7 +1,8 @@
 //! 全文记录（docs/adr/0013）：一个任务一个 JSONL 文件，按顺序记下大脑和模型之间的全部内容。
 //!
-//! 账本只记动作；这里记模型看到了什么、说了什么，用来查毛病。只在设备上，不出门。
-//! 放在账本库旁边的 `transcripts/`（设备上是状态盘的 /var/qing/transcripts），恢复出厂一起清掉。
+//! 记模型看到了什么、说了什么、做了哪个能力，用来查毛病。只在设备上，不出门。
+//! 大脑每回合的「最近做过」也从这里读（docs/adr/0023）。
+//! 放在存储文件旁边的 `transcripts/`（设备上是状态盘的 /var/qing/transcripts），恢复出厂一起清掉。
 //! 系统提示每次一样，只记散列；原文按散列另存一次。写进去之前替掉私事和 key。
 
 use serde_json::{json, Value};
@@ -11,14 +12,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 /// 格式版本。以后加条目种类（比如长任务的「在等」）就升它，读的人按版本认。
-pub const FORMAT: u32 = 1;
+/// 2：本地意图和命令词的 `result` 行带 `args`（「最近做过」要，docs/adr/0023）。
+pub const FORMAT: u32 = 2;
 /// 留多少天。
 pub const KEEP_DAYS: u64 = 30;
 
 /// 替私事和 key 的函数：大脑给，和出门前用的是同一份名单。
 pub type Scrub = Arc<dyn Fn(&str) -> String + Send + Sync>;
 
-/// 记录放在哪。没有目录（账本在内存里）就什么都不记。
+/// 记录放在哪。没有目录（存储在内存里）就什么都不记。
 #[derive(Clone)]
 pub struct Transcripts {
     dir: Option<PathBuf>,
@@ -27,7 +29,7 @@ pub struct Transcripts {
 }
 
 impl Transcripts {
-    /// 账本库路径旁边的 `transcripts/`。`:memory:` 不记。
+    /// 存储文件旁边的 `transcripts/`。`:memory:` 不记。
     pub fn beside(db: &str, scrub: Scrub) -> Self {
         let dir = if db == ":memory:" || db.is_empty() {
             None
@@ -73,6 +75,63 @@ impl Transcripts {
         t.line(head);
         t
     }
+}
+
+/// 找「最近做过」时最多看几个文件（新的在前）。
+const SCAN: usize = 50;
+
+/// 记录里做成了的一个能力。
+#[derive(Debug, Clone)]
+pub struct Act {
+    /// `YYYY-MM-DD HH:MM:SS`。
+    pub ts: String,
+    pub tool: String,
+    pub args: Value,
+    pub summary: String,
+}
+
+impl Transcripts {
+    /// 最近做成的 n 个能力，新的在前。做成了的是 `result` 行里有一句话（`summary`）的：
+    /// 本地意图和命令词的写在行上，问模型的写在 `content` 里。没成的、被拦的、放卡的没有这句话。
+    pub fn recent(&self, n: usize) -> Vec<Act> {
+        let Some(dir) = &self.dir else { return vec![] };
+        let Ok(entries) = std::fs::read_dir(dir) else { return vec![] };
+        // 文件名是 `日期-时间-序号.jsonl`：按时间排，同一秒按序号排。
+        let mut files: Vec<(String, u64, PathBuf)> = entries
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                let (when, seq) = name.strip_suffix(".jsonl")?.rsplit_once('-')?;
+                Some((when.to_string(), seq.parse().ok()?, e.path()))
+            })
+            .collect();
+        files.sort();
+        let mut out = Vec::new();
+        for (when, _, path) in files.iter().rev().take(SCAN) {
+            let day = when.get(..8).map(|d| format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..])).unwrap_or_default();
+            let Ok(text) = std::fs::read_to_string(path) else { continue };
+            let mut acts: Vec<Act> = text.lines().filter_map(|l| act(&serde_json::from_str(l).ok()?, &day)).collect();
+            while let Some(a) = acts.pop() {
+                out.push(a);
+                if out.len() >= n {
+                    return out;
+                }
+            }
+        }
+        out
+    }
+}
+
+/// 一行 `result`：做成了就是一个 [`Act`]。
+fn act(l: &Value, day: &str) -> Option<Act> {
+    if l["type"] != "result" {
+        return None;
+    }
+    let c = &l["content"];
+    let summary = l["summary"].as_str().or(c["summary"].as_str()).filter(|s| !s.is_empty())?;
+    let args = if l["args"].is_null() { c["args"].clone() } else { l["args"].clone() };
+    let time = l["ts"].as_str().and_then(|t| t.get(..8)).unwrap_or("");
+    Some(Act { ts: format!("{day} {time}"), tool: l["tool"].as_str()?.to_string(), args, summary: summary.to_string() })
 }
 
 /// 一个任务的记录。每一样占一行，只往后加。
@@ -150,10 +209,33 @@ mod tests {
         std::fs::remove_dir_all(&root).ok();
     }
 
+    /// 「最近做过」从记录里读：做成了的才算，新的在前，跨文件。
+    #[test]
+    fn recent_acts_come_from_result_lines() {
+        let root = std::env::temp_dir().join(format!("qing-tr-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let ts = Transcripts::beside(root.join("qing.db").to_str().unwrap(), Arc::new(|s: &str| s.to_string()));
+        let mut a = ts.start(json!({}));
+        a.line(json!({ "type": "call", "by": "local", "tool": "list.add", "args": { "item": "牛奶" } }));
+        a.line(json!({ "type": "result", "tool": "list.add", "args": { "item": "牛奶" }, "summary": "加了牛奶" }));
+        let mut b = ts.start(json!({}));
+        b.line(json!({ "type": "result", "id": "t1", "tool": "order.place", "content": { "tool": "order.place", "args": { "item": "麻辣烫" }, "summary": "下单了：麻辣烫" } }));
+        b.line(json!({ "type": "result", "id": "t2", "tool": "weather.get", "content": { "tool": "weather.get", "error": "没网" } }));
+        b.line(json!({ "type": "denied", "tool": "order.place", "why": "好，不做。" }));
+        let got = ts.recent(5);
+        assert_eq!(got.iter().map(|a| a.summary.as_str()).collect::<Vec<_>>(), ["下单了：麻辣烫", "加了牛奶"]);
+        assert_eq!(got[0].args["item"], "麻辣烫");
+        assert_eq!(got[1].tool, "list.add");
+        assert_eq!(got[0].ts.len(), "2026-11-04 09:30:00".len());
+        assert_eq!(ts.recent(1).len(), 1);
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn memory_db_records_nothing() {
         let ts = Transcripts::beside(":memory:", Arc::new(|s: &str| s.to_string()));
         assert!(ts.dir().is_none());
+        assert!(ts.recent(5).is_empty());
         ts.start(json!({})).line(json!({ "type": "input" }));
     }
 }

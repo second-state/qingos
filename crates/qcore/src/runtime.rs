@@ -22,13 +22,13 @@ pub struct Runtime {
     /// 装着的人格，守门人和大脑共用；装卸 app 时改它。
     pub agents: crate::config::Agents,
     mind: Option<Mind>,
-    /// 设备替谁做事（账本的 on_behalf_of）。
+    /// 设备替谁做事（守门人日志里的「替谁」）。
     user: String,
     /// 语音这张脸，和大脑一起起。
     voice: Option<(Arc<crate::voice::VoiceState>, crate::voice::VoiceCfg)>,
     /// 开机时的喇叭音量（qing.toml 叠上设置）。
     volume: u32,
-    /// 存短句声音的目录（账本库旁边的 `phrases/`）。`:memory:` 不存。
+    /// 存短句声音的目录（存储文件旁边的 `phrases/`）。`:memory:` 不存。
     phrases: Option<std::path::PathBuf>,
 }
 
@@ -106,7 +106,7 @@ impl Runtime {
     /// 让大脑开始听。只能调一次。app 自己联网等几样的日志也从这时开始。
     pub fn spawn(&mut self) -> JoinHandle<()> {
         let mind = self.mind.take().expect("大脑已经在跑了");
-        // 不是以人的名义做的事不进账本，写日志（docs/adr/0022）。
+        // 不是以人的名义做的事不过守门人，写日志（docs/adr/0022）。
         let log: Log = Arc::new(|s| eprintln!("[runtime] {s}"));
         tokio::spawn(log_app_network(self.bus.subscribe(), log.clone()));
         tokio::spawn(log_app_clips(self.bus.subscribe(), log.clone()));

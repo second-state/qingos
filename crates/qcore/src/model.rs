@@ -187,7 +187,7 @@ impl ModelCaller {
         ModelCaller(svc)
     }
 
-    /// 回答，加上是哪个模型答的（`后端:型号`，账本和全文记录要）。
+    /// 回答，加上是哪个模型答的（`后端:型号`，日志和全文记录要）。
     pub async fn complete(&self, req: ModelRequest<'_>) -> Result<(ModelReply, String)> {
         self.0.complete_named(req, None).await
     }
@@ -1055,7 +1055,7 @@ mod wire_tests {
         assert_eq!(super::our_name("qing__remember"), "qing.remember");
     }
 
-    /// 账本和 model_calls 记真在用的型号：anthropic 后端配了别家的型号名，用的是它的默认型号。
+    /// 日志和 model_calls 记真在用的型号：anthropic 后端配了别家的型号名，用的是它的默认型号。
     #[test]
     fn info_records_the_model_actually_used() {
         let mut cfg = crate::config::Config::default();

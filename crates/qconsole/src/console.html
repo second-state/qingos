@@ -92,9 +92,6 @@ th { color: var(--dim); font-weight: 600; }
     </div>
   </div>
 
-  <h2>账本</h2>
-  <div class="card"><table id="ledger"><thead><tr><th>#</th><th>时间</th><th>做了什么</th><th>能力</th><th>谁</th></tr></thead><tbody></tbody></table></div>
-
   <h2>权限</h2>
   <div class="card"><table id="grants"><thead><tr><th>#</th><th>时间</th><th>给谁</th><th>能力</th><th>种类</th><th></th></tr></thead><tbody></tbody></table><div class="hint">常设权限是你按 B 给的；撤销也是追加一条记录，原来那条不删。</div></div>
 
@@ -219,7 +216,7 @@ function logLine(ev) {
     heard: () => '你> ' + ev.text,
     say: () => '◆ ' + ev.text,
     ask: () => '◆ ' + ev.text,
-    acted: () => '▸ 账本 #' + ev.id + '  ' + ev.text,
+    acted: () => '▸ ' + ev.text,
     wake: () => '♪ 听到：' + ev.text,
     blink: () => '✦ 闪',
     halt: () => '■ 全部停下',
@@ -254,13 +251,6 @@ async function loadState() {
   $('#sysNow').textContent = '现在在槽 ' + s.slot + (s.esp ? '，启动分区已挂上，可以升级' : '，没挂启动分区（QEMU 里没给，或者板子上没找到），不能升级');
   $('#otaBtn').disabled = !s.esp;
   $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');
-}
-async function loadLedger() {
-  const e = await api('/api/ledger?n=50');
-  $('#ledger tbody').innerHTML = e.map(x => {
-    const who = x.confirmed_by && !x.undo_of ? `${esc(x.actor)} · ${esc(x.confirmed_by)} 按键确认` : `${esc(x.actor)} 替 ${esc(x.on_behalf_of)}`;
-    return `<tr><td>${x.id}</td><td>${esc(x.ts)}</td><td>${esc(x.summary)}${x.undo_of ? ' <span class="tag">撤销 #' + x.undo_of + '</span>' : ''}</td><td>${esc(x.capability)}</td><td>${who}</td></tr>`;
-  }).join('') || '<tr><td colspan=5 class="hint">还没做过什么</td></tr>';
 }
 async function loadGrants() {
   const g = await api('/api/grants');
@@ -399,13 +389,13 @@ function listen() {
   es.onmessage = m => {
     const ev = JSON.parse(m.data);
     if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
-    if (ev.t === 'acted') { loadLedger(); loadGrants(); loadUsage(); loadFacts(); }
+    if (ev.t === 'acted') { loadGrants(); loadUsage(); loadFacts(); }
   };
   es.onerror = () => { setTimeout(listen, 3000); };
 }
 
 async function boot() {
-  try { await loadState(); await loadUsage(); await loadApps(); await loadPlace(); await loadSettings(); await loadLog(); await loadLedger(); await loadGrants(); await loadFacts(); listen(); }
+  try { await loadState(); await loadUsage(); await loadApps(); await loadPlace(); await loadSettings(); await loadLog(); await loadGrants(); await loadFacts(); listen(); }
   catch (e) { /* 401 已经弹了配对框 */ }
 }
 boot();

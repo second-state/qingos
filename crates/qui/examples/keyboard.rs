@@ -106,7 +106,7 @@ fn main() {
             800,
             page("设置 · 模型 · 加后端", "地址", "OpenAI 兼容的地址，带 /v1。", "http://192.168.1.20:11434/v1", false, false, false, Some("1")),
         ),
-        ("key", 1280, 800, page("设置 · 模型 · 加后端", "key", "只存在设备上，不进账本，不进日志。", "sk-ant-api03-Qx7", true, true, false, Some("Q"))),
+        ("key", 1280, 800, page("设置 · 模型 · 加后端", "key", "只存在设备上，不进日志。", "sk-ant-api03-Qx7", true, true, false, Some("Q"))),
         ("symbols", 1280, 800, page("设置 · 无线", "密码", "家里的 Wi‑Fi。", "dragon_", false, false, true, Some("_"))),
         (
             "url-portrait",

@@ -660,6 +660,8 @@ impl ModelService {
                         .await;
                     match r {
                         Err(e) if sent => return Err(e.context(format!("{} 回答到一半断了", info.name))),
+                        // 连不上、等超时：整段再问也一样，白等一遍（2026-11-04 scripts/offline.sh 量到吊着的网要 40 秒）。
+                        Err(e) if unreachable(&e) => Err(e),
                         Err(e) => {
                             eprintln!("[model] {} 流式调不通，整段再问一次：{e:#}", info.name);
                             model.complete(messages, req.tools).await.inspect(|r| {
@@ -877,6 +879,15 @@ impl ModelService {
 }
 
 /// store 里人加的后端。
+/// 网上连不到：连不上、没解析出地址、连上就断、等超时。不是对方回了错。
+pub fn unreachable(e: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::*;
+    e.chain().any(|c| {
+        c.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_connect() || r.is_timeout())
+            || c.downcast_ref::<std::io::Error>().is_some_and(|io| matches!(io.kind(), ConnectionReset | ConnectionRefused | ConnectionAborted | TimedOut))
+    })
+}
+
 fn saved_roles(st: &crate::store::Store) -> std::collections::BTreeMap<String, Vec<String>> {
     st.setting(SAVED_ROLES)
         .ok()

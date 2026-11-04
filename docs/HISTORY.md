@@ -430,3 +430,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 说完到出声 1.4 到 3.5 秒，比 qwen-plus（0.8 到 1.8 秒）慢。识别加合成照旧不到 0.4 秒。
 - 番茄炒蛋：haiku-4-5 说「我是设备助手，没有这个功能」，和 qwen-plus 一样不答。大一些的型号都答了。
   多半和 `agent/prompts/rules.md` 的「不知道就说不知道」有关，还没查。
+
+### 2026-11-04 常识问题直接答
+
+- 问「番茄炒蛋怎么做」，claude-haiku-4-5 和 qwen-plus 都说做不了。
+- 我先说原因在 `persona.md`，说错了：系统 agent 用的是 `system.md`，`persona.md` 只给装进来的 agent 用。
+- 改了两处：`system.md` 加一句，常识、做法、故事用自己知道的直接答；`rules.md` 第 4 条改成设备和家里的事不知道就说不知道，不要编。
+  agent 包的版本改成 2026.11.04。
+- 验过：四个型号（haiku-4-5、haiku-5-5、sonnet-5-5、qwen-plus）都答了番茄炒蛋，几点了也照旧答对。测试、两个 lint、彩排七场景。

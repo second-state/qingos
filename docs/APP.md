@@ -19,7 +19,7 @@ app 用 Rust 写，编成 wasm32，再编成设备的本机码。运行时把它
 它没有系统调用，能用的只有运行时给的几个函数（联网、存数据、推卡、时间、日志、定时）。内存上限、要不要网由清单定。
 一次调用（能力、事件）自己算的时间最多三十秒，等网络的时间不算。超了、或者 panic 了，运行时打断这次调用、把 app 重新装一遍：
 内存里的状态（`static` 里的）丢掉，数据（`data_write` 存的）还在。
-人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来、记进账本。
+人说话、模型决定、守门人放行，系统才调它。它的结果以**卡**的形式回来，系统画在屏上、念出来，守门人写一行日志。
 一个 .wasm 到处跑：开发机、QEMU、板子只差编本机码那一步。
 
 app 不能：画像素、拥有页面、自己问人要确认（`ask` 卡只有系统能发）、自己带模型的 key、直接碰硬件、读别人的记忆。
@@ -29,7 +29,7 @@ app 能：声明能力、意图、设置项、简报、订阅事件；返回卡�
 
 ```toml
 [app]
-name        = "agenda"            # 账本里的名字、卡上的"谁发的"。能力都叫 agenda.*，别的前缀装上时丢掉。不能叫 qing
+name        = "agenda"            # 日志里的名字、卡上的"谁发的"。能力都叫 agenda.*，别的前缀装上时丢掉。不能叫 qing
 title       = "日程"
 version     = "0.1.0"
 description = "从你的日历取今天明天的安排，开会前提醒"
@@ -110,11 +110,13 @@ Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的�
 
 ### 风险档决定一切
 
-| 档 | 守门人怎么做 | 账本 | 撤销 |
-|---|---|---|---|
-| `local` | 不问，做完灯闪一下（说话问的再念一句摘要） | 记 | 要能撤（`qing/undo`） |
-| `remote` | 第一次问："这一次 / 以后都行 / 不行"；人按了常设就不再问 | 记 | 查询类不用撤 |
-| `irreversible` | 每次都问，**只认实体键**，嘴上说"好"不算 | 记，写上谁按的键 | 撤不了，就说撤不了 |
+| 档 | 守门人怎么做 | 日志 |
+|---|---|---|
+| `local` | 不问，做完灯闪一下（说话问的再念一句摘要） | 写一行 |
+| `remote` | 第一次问："这一次 / 以后都行 / 不行"；人按了常设就不再问 | 写一行 |
+| `irreversible` | 每次都问，**只认实体键**，嘴上说"好"不算 | 写一行，写上谁按的键 |
+
+没有撤销（docs/adr/0023）。要能改回去，就给一个反着做的能力（`list.add` 和 `list.remove`）。人说「撤销」，模型用它。
 
 声明错档是最严重的错：把花钱的声明成 `remote`，人就会在没按键的情况下被扣钱。拿不准就往高了报。
 
@@ -191,7 +193,7 @@ app 不自己存配置文件，不自己做设置页。
 - 不经过大脑和守门人，所以只给本地档的事用：走、转头这种。有后果的事还是做成能力。
 - 四个都是 0 是松开了。等不到下一个也当松开：手机可能断了网。鸭子每个值只走 0.5 秒。
 - 「全部停下」时人正推着，你收不到后面的值，直到人松手再推。你自己在 `Halt` 里停下。
-- 系统一次驾驶写一行日志（开了几秒），不进账本（docs/adr/0022），你不用记。
+- 系统一次驾驶写一行日志（开了几秒），不过守门人（docs/adr/0022），你不用记。
 
 ### 打电话：系统转声音，你管信令
 
@@ -216,7 +218,7 @@ app 不自己存配置文件，不自己做设置页。
   "content": [{ "type": "text", "text": "今天 3 个安排" }],
   "structuredContent": {
     "result":  { "events": [ … ] },              // 给模型看的原始结果
-    "summary": "查了今天的日程：3 个安排",          // 记进账本的一行字
+    "summary": "查了今天的日程：3 个安排",          // 写进日志的一句话，「最近做过」里也是它
     "effect":  "none",                            // none | reversible | permanent：留下什么痕迹
     "card": {
       "kind": "list", "title": "今天",
@@ -240,7 +242,6 @@ app 不自己存配置文件，不自己做设置页。
   没带就只有文字。16 kHz 单声道 16 位的 WAV 最省。家庭时光屏的做法：子女端设提醒时合成一次，设备同步时和照片一起下。
 - `from` 不用写，系统盖上你的名字（`Card::text` 这些构造函数也不要它）。
 - 没有卡也行（本地动作：灯调了，闪一下就够了）。
-- `effect = reversible` 的，系统可能来调 `qing/undo`，带着当时的 `args` 和 `result`，你得能撤。
 - 要人确认的能力（`remote`、`irreversible`），系统问人之前先调 `qing/check`（params：`{ name, args }`）。
   现在做不了就回 `{ why }`，系统直接把为什么告诉人，不让人白按一次确认键；能做回 `{}`。不实现就当能做（qapp：`fn check`）。
 - `result._private`（可选）：一串不该出设备的值，比如地址、电话：`"_private": ["杭州市西湖区文三路 90 号"]`。
@@ -420,7 +421,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
-方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`qing/undo`、`notifications/qing/event`）。
+方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
@@ -439,7 +440,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 
 1. `tools/list` 返回的每个工具带 `_meta.qing = { risk, preview, intents, settings, briefing }`。
 2. `tools/call` 返回 `structuredContent = { result, summary, effect, card }`。
-3. 可撤的能力实现 `qing/undo`（params：`{ name, args, result }`，返回 `{ message }`）。要人确认的能力可以实现 `qing/check`（见上面「结果：卡 + 念出来的话」一节）。
+3. 要人确认的能力可以实现 `qing/check`（见上面「结果：卡 + 念出来的话」一节）。
 
 通知：`notifications/qing/event`（系统→app：订阅的事件，和自己卡上的动作 `{ kind: "action", key }`）、`notifications/qing/card`（app→系统）。
 别的 MCP 工具（没有 `_meta.qing` 的）也能装，系统按 `readOnlyHint` / `destructiveHint` 猜风险档，猜不出就当不可逆。
@@ -451,4 +452,4 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 - spoken 是给喇叭的：汉字数字，一两句。
 - 设置项声明给系统，别自己存。
 - 不要带 key、不要直连模型：要模型找系统要（模型服务，做了会写在这里）。
-- 一个 app 一个名字，工具都带这个前缀；账本上记的、卡上写的都是它。
+- 一个 app 一个名字，工具都带这个前缀；日志里记的、卡上写的都是它。

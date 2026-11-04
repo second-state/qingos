@@ -1,6 +1,6 @@
 //! 局域网控制台：设备自己起的一个小网页。
 //!
-//! 手机或电脑连上同一个局域网，打开 `http://<设备地址>/`：看状态、对它说话、看账本、管权限、
+//! 手机或电脑连上同一个局域网，打开 `http://<设备地址>/`：看状态、对它说话、看日志、管权限、
 //! 选模型填 key。没有框架，HTTP/1.1 自己解析，页面是编进程序里的一个 HTML 文件。
 //!
 //! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
@@ -201,7 +201,7 @@ fn event_json(ev: &Event) -> Option<Value> {
         Event::Ask(t) => json!({"t":"ask","text":t,"ts":ts}),
         Event::Heard(t) => json!({"t":"heard","text":t,"ts":ts}),
         Event::Wake(k) => json!({"t":"wake","text":k,"ts":ts}),
-        Event::Acted { id, summary } => json!({"t":"acted","id":id,"text":summary,"ts":ts}),
+        Event::Acted { summary } => json!({"t":"acted","text":summary,"ts":ts}),
         Event::Button(b) => json!({"t":"button","which":button_name(*b),"ts":ts}),
         Event::Near(on) => json!({"t":"near","on":on,"ts":ts}),
         Event::Notice { source, text } => json!({"t":"notice","source":source,"text":text,"ts":ts}),
@@ -323,11 +323,6 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 
     match (req.method.as_str(), path.as_str()) {
         ("GET", "/api/state") => Response::json(state(&inner)).write(&mut sock).await,
-        ("GET", "/api/ledger") => {
-            let n = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(50);
-            let entries = inner.deps.store.recent(n).unwrap_or_default();
-            Response::json(json!(entries)).write(&mut sock).await
-        }
         ("GET", "/api/grants") => {
             let g = inner.deps.store.grants().unwrap_or_default();
             Response::json(json!(g)).write(&mut sock).await

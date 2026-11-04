@@ -37,7 +37,7 @@ pub fn load(store: &Store, default: Option<&Place>) -> Option<Place> {
 pub fn save(store: &Store, p: &Place, who: &str, via: &str) -> Result<()> {
     store.set_setting(SETTING, &serde_json::to_string(p)?)?;
     put(Some(p.clone()));
-    // 是人自己设的，不是以人的名义做的事：不进账本，写日志（docs/adr/0022）。
+    // 是人自己设的，不是以人的名义做的事：不过守门人，写日志（docs/adr/0022）。
     eprintln!("[place] {who} 在{via}设了家在哪：{}", p.label());
     Ok(())
 }
@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(bj.label(), "北京 · 中国");
     }
 
-    /// 设置里的优先，没有用配置的；设了马上生效，不进账本。
+    /// 设置里的优先，没有用配置的；设了马上生效。
     #[test]
     fn stored_wins_and_save_takes_effect() {
         let store = Store::in_memory().unwrap();
@@ -114,6 +114,5 @@ mod tests {
         save(&store, &hz(), "person:dragon", "屏上").unwrap();
         assert_eq!(current(), Some(hz()));
         assert_eq!(load(&store, Some(&bj)), Some(hz()));
-        assert!(store.recent(1).unwrap().is_empty());
     }
 }

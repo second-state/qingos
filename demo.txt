@@ -1,4 +1,4 @@
-# 四件事。cargo run --bin qing -- --script demo.txt --db :memory:
+# 四件事。cargo run --bin qing -- --script demo.txt --db image/out/demo.db（存储放文件里，全文记录才有，「最近做过」才有东西）
 
 # 1. 本地可逆：直接做，灯闪一下，不说话
 把灯调到 30%
@@ -22,16 +22,6 @@ sleep 300
 /a
 sleep 500
 
-# 4. 撤销：上一步是外卖，撤不了；账本说清楚谁做的、谁确认的
-撤销
-sleep 400
+# 4. 回顾：模型看回合上下文里的「最近做过」（从全文记录里读）；守门人每放行一件写一行日志
 你刚才做了什么
 sleep 400
-
-# 再撤一次灯：先调灯，再撤
-把灯调到 80%
-sleep 400
-撤销
-sleep 400
-/ledger
-sleep 300

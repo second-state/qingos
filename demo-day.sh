@@ -20,7 +20,7 @@ LOG=$OUT/day.log
 echo "跑着呢，一天走完要两分钟左右（里面有一处等一分钟的闹钟）；另开个窗口 tail -f $LOG 能看进度。"
 QING_WEATHER_URL=http://127.0.0.1:8767/weather QING_GEOCODE_URL=http://127.0.0.1:8767/geo \
 QING_MESSAGE_URL=http://127.0.0.1:8767/message QING_MESSAGE_KIND=bark QING_CALENDAR_URL=http://127.0.0.1:8767/calendar.ics \
-  timeout 200 target/debug/qing --app apps/samples/light --app apps/samples/timer --app apps/samples/flight --app apps/samples/order --app apps/samples/miles --app apps/samples/weather --app apps/samples/message --app apps/agenda --app apps/list --script demo-day.txt --db :memory: 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
+  timeout 200 target/debug/qing --app apps/samples/light --app apps/samples/timer --app apps/samples/flight --app apps/samples/order --app apps/samples/miles --app apps/samples/weather --app apps/samples/message --app apps/agenda --app apps/list --script demo-day.txt --db "$TMPDIR/qing.db" 2>&1 | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$LOG"
 
 fail=0
 expect_not() { if grep -qF -- "$1" "$LOG"; then echo "  FAIL 不该有：$1"; fail=1; else echo "  ok   没有：$1"; fi; }
@@ -63,20 +63,21 @@ expect "好，站会开始前再提醒。"
 echo "== 18:00 上次那家 → 本机记忆 + 实体键"
 expect "点一份麻辣烫并付款，确认吗？按确认键。"
 expect "下单了，麻辣烫"
-echo "== 15:00 清单 app：本地、可撤、有数据"
+# 守门人放行写一行日志：谁、替谁、谁按的键（docs/adr/0023）。
+expect "[guard] order.place · 点了麻辣烫，35 分钟到 · permanent · agent:qing 替 user:dragon · user:dragon 按了键"
+echo "== 15:00 清单 app：本地、可逆、有数据"
 expect "加了牛奶。"
 expect "去掉了牛奶。"
-expect "已撤销：牛奶加回清单了"
-expect "清单上两样：牛奶、鸡蛋。"
-echo "== 22:00 回溯、撤销"
-expect "刚才："
-expect "点了麻辣烫，35 分钟到（你按键确认的）"
+expect "清单上两样：鸡蛋、牛奶。"
+echo "== 22:00 回溯：最近做过从全文记录里读"
+expect "最近做了："
+expect "点了麻辣烫，35 分钟到"
 expect "订一份上次那家的外卖"
-expect "点一份麻辣烫并付款，确认吗？按确认键。"
-expect "已撤销：计时取消了"
-echo "== 22:02 记忆：记住、撤销"
+# 「上次那家」对上了麻辣烫：同一句确认问了两次。
+n=$(grep -cF -- "点一份麻辣烫并付款，确认吗？按确认键。" "$LOG"); if [ "$n" -ge 2 ]; then echo "  ok   上次那家是麻辣烫"; else echo "  FAIL 上次那家没对上麻辣烫"; fail=1; fi
+echo "== 22:02 记忆：记住、忘掉"
 expect "记住了：我家在杭州"
-expect "已撤销：忘了：我家在杭州"
+expect "忘了关于我家在杭州的"
 expect "记住了：小明不吃辣"
 echo "== 22:05 全部停下"
 expect "都停了，不做。"

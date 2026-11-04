@@ -1,16 +1,15 @@
 //! 守门人：唯一能调能力的入口。
 //!
-//! 每个动作都经过它：查权限 → 该问就问（亮灯等按键）→ 执行 → 记账。
+//! 每个动作都经过它：查权限 → 该问就问（亮灯等按键）→ 执行 → 写一行日志（docs/adr/0023）。
 //! 大脑拿不到能力的登记簿，只能拿到登记簿里的“说明书”（[`Guard::specs`]）。
 
 use crate::bus::{Event, KeyWatch, Press};
 use crate::capability::{Effect, Registry};
 use crate::card::Card;
 use crate::presence::Presence;
-use crate::store::{NewEntry, Store};
+use crate::store::Store;
 use crate::types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
-use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -29,6 +28,8 @@ pub struct Guard {
     halted: std::sync::atomic::AtomicBool,
     /// 按键从这里来（实体键、屏上点的）。没有就等不到键，该问的都不做。
     keys: Option<KeyWatch>,
+    /// 放行的那一行日志写到哪。默认写 stderr，测试换成自己收。
+    log: Arc<dyn Fn(String) + Send + Sync>,
 }
 
 /// 一次动作的下场。
@@ -36,7 +37,6 @@ pub struct Guard {
 #[allow(clippy::large_enum_variant)]
 pub enum Performed {
     Done {
-        id: i64,
         summary: String,
         result: Value,
         /// 给人看的卡（已经由系统填好谁发的）。
@@ -75,7 +75,7 @@ impl Origin {
     }
 }
 
-/// 账本这一行是谁提议的：agent 包（`qing@版本#散列`）和模型（`后端:型号`）。人直接做的为空。
+/// 日志这一行是谁提议的：agent 包（`qing@版本#散列`）和模型（`后端:型号`）。人直接做的为空。
 #[derive(Debug, Clone, Default)]
 pub struct Stamp {
     pub agent: Option<String>,
@@ -98,7 +98,14 @@ impl Guard {
             default_agent: String::new(),
             agents: Default::default(),
             keys: None,
+            log: Arc::new(|l| eprintln!("{l}")),
         }
+    }
+
+    /// 日志写到哪。
+    pub fn with_log(mut self, log: Arc<dyn Fn(String) + Send + Sync>) -> Self {
+        self.log = log;
+        self
     }
 
     /// 按键从哪来。
@@ -178,7 +185,7 @@ impl Guard {
         self.perform_by(call, actor, user, rx, origin, &Stamp::default()).await
     }
 
-    /// 和 `perform` 一样，账本这一行多记是哪个 agent 包、哪个模型提议的。
+    /// 和 `perform` 一样，日志这一行多记是哪个 agent 包、哪个模型提议的。
     pub async fn perform_by(
         &self,
         call: &ToolCall,
@@ -290,24 +297,8 @@ impl Guard {
             Err(e) => return Performed::Failed(e.to_string()),
         };
 
-        let entry = NewEntry {
-            actor: actor.id(),
-            on_behalf_of: user.id(),
-            confirmed_by,
-            capability: spec.name.clone(),
-            args: call.args.clone(),
-            result: outcome.result.clone(),
-            summary: outcome.summary.clone(),
-            effect: outcome.effect,
-            undo_of: None,
-            agent: stamp.agent.clone(),
-            model: stamp.model.clone(),
-        };
-        let id = match self.store.append(entry) {
-            Ok(id) => id,
-            Err(e) => return Performed::Failed(format!("记账失败：{e}")),
-        };
-        self.presence.acted(id, &outcome.summary);
+        (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, &outcome.summary, outcome.effect, stamp));
+        self.presence.acted(&outcome.summary);
 
         // 能力给人看的卡：谁发的由系统填，App 自己写的不算；App 发不了问话卡。
         let card = outcome.card.filter(|c| !c.is_ask()).map(|mut c| {
@@ -321,53 +312,12 @@ impl Guard {
         });
 
         Performed::Done {
-            id,
             summary: outcome.summary,
             result: outcome.result,
             card,
             silent: spec.risk == Risk::Local,
             effect: outcome.effect,
         }
-    }
-
-    /// 撤销最近一件留了痕迹的事。返回该说的话。
-    pub async fn undo_last(&self, actor: &Principal, user: &Principal) -> Result<String> {
-        let Some(entry) = self.store.last_effectful(&actor.id())? else {
-            return Ok("没有能撤的。".into());
-        };
-        self.undo_entry(entry, actor, user).await
-    }
-
-    /// 撤销指定的一件事（“把那个航班提醒取消”）。
-    pub async fn undo_entry(
-        &self,
-        entry: crate::store::Entry,
-        actor: &Principal,
-        user: &Principal,
-    ) -> Result<String> {
-        if entry.effect == Effect::Permanent {
-            return Ok(format!("「{}」撤不了，已经发出去了。", entry.summary));
-        }
-        let Some(cap) = self.registry.get(&entry.capability) else {
-            return Ok(format!("「{}」用的能力已经不在了，撤不了。", entry.summary));
-        };
-        let msg = cap.undo(&entry.args, &entry.result).await?;
-        // 撤销没有按键：confirmed_by 只记真按过实体键的，这里不填。
-        let id = self.store.append(NewEntry {
-            actor: actor.id(),
-            on_behalf_of: user.id(),
-            confirmed_by: None,
-            capability: entry.capability.clone(),
-            args: entry.args.clone(),
-            result: json!({ "undo_of": entry.id }),
-            summary: format!("撤销 #{}：{}", entry.id, msg),
-            effect: Effect::Reversible,
-            undo_of: Some(entry.id),
-            agent: None,
-            model: None,
-        })?;
-        self.presence.acted(id, &format!("撤销 #{}", entry.id));
-        Ok(format!("已撤销：{msg}"))
     }
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
@@ -451,6 +401,34 @@ impl Guard {
     }
 }
 
+/// 放行并做完的一个能力：一行日志。谁做的、替谁、谁按的键、哪个能力、一句话、留了什么痕迹、谁提议的。
+/// 不写参数和结果：里面可能有私事。一句话里的链接替掉：日志里不放链接。
+fn log_line(actor: &str, user: &str, confirmed_by: Option<&str>, capability: &str, summary: &str, effect: Effect, stamp: &Stamp) -> String {
+    let mut l = format!("[guard] {capability} · {} · {} · {actor} 替 {user}", no_links(summary), effect.as_str());
+    if let Some(k) = confirmed_by {
+        l.push_str(&format!(" · {k} 按了键"));
+    }
+    for s in [&stamp.agent, &stamp.model].into_iter().flatten() {
+        l.push_str(&format!(" · {s}"));
+    }
+    l
+}
+
+/// 一行字：换行换成空格，`http://` `https://` 开头的一串换成「<链接>」。
+fn no_links(s: &str) -> String {
+    let s = s.replace(['\n', '\r'], " ");
+    let mut out = String::new();
+    let mut rest = s.as_str();
+    while let Some(i) = [rest.find("http://"), rest.find("https://")].into_iter().flatten().min() {
+        out.push_str(&rest[..i]);
+        out.push_str("<链接>");
+        let end = rest[i..].find(|c: char| c.is_whitespace() || !c.is_ascii()).map_or(rest.len(), |e| i + e);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 fn is_yes(t: &str) -> bool {
     let t = t.trim();
     [
@@ -473,6 +451,7 @@ fn is_no(t: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn guard(bus: &crate::bus::Bus, keys: &crate::bus::Keys) -> Guard {
         Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_secs(5))
@@ -528,6 +507,64 @@ mod tests {
         let mut k = Some(keys.watch().subscribe());
         keys.touch().press(Button::A);
         assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+    }
+
+    struct Pay;
+
+    #[async_trait::async_trait]
+    impl crate::capability::Capability for Pay {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("pay.send", "付一笔钱", json!({ "type": "object" })).risk(Risk::Irreversible)
+        }
+        async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            Ok(crate::capability::Outcome::silent(json!({}), "付了 5 块", Effect::Permanent))
+        }
+    }
+
+    /// 做完一件不可逆的事：写一行日志，里面有谁按的键和谁提议的。没做的不写。
+    #[tokio::test]
+    async fn a_performed_call_writes_one_log_line() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        let registry = Registry::new();
+        registry.add(Pay);
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let g = Guard::new(registry, Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(300))
+            .with_keys(keys.watch())
+            .with_log(Arc::new(move |s| l.lock().unwrap().push(s)));
+        let call = ToolCall { id: "t1".into(), name: "pay.send".into(), args: json!({}) };
+        let (me, user) = (Principal::agent("qing"), Principal::user("dragon"));
+        let stamp = Stamp { agent: Some("qing@1#abcd".into()), model: Some("main:claude".into()) };
+        let mut rx = bus.subscribe();
+        // 没按键：不做，不写。
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp).await, Performed::Denied(_)));
+        assert!(lines.lock().unwrap().is_empty());
+        let pad = keys.physical();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            pad.press(Button::A);
+        });
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &stamp).await, Performed::Done { .. }));
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["[guard] pay.send · 付了 5 块 · permanent · agent:qing 替 user:dragon · user:dragon 按了键 · qing@1#abcd · main:claude"]
+        );
+    }
+
+    /// 放行的一行日志：谁、替谁、谁按的键、能力、一句话、痕迹、谁提议的。链接替掉。
+    #[test]
+    fn the_log_line_says_who_did_what() {
+        let stamp = Stamp { agent: Some("qing@1#abcd".into()), model: Some("main:claude".into()) };
+        assert_eq!(
+            log_line("agent:qing", "user:dragon", Some("user:dragon"), "order.place", "下单了：麻辣烫", Effect::Permanent, &stamp),
+            "[guard] order.place · 下单了：麻辣烫 · permanent · agent:qing 替 user:dragon · user:dragon 按了键 · qing@1#abcd · main:claude"
+        );
+        assert_eq!(
+            log_line("user:dragon", "user:dragon", None, "list.add", "打开了 https://a.b/c?k=1 看\n完了", Effect::Reversible, &Stamp::default()),
+            "[guard] list.add · 打开了 <链接> 看 完了 · reversible · user:dragon 替 user:dragon"
+        );
+        assert_eq!(no_links("见http://x.y/z。"), "见<链接>。");
     }
 
     /// 问之前按的键不算：订阅在问之前，旧的按键进不来。

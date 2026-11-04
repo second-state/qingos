@@ -58,9 +58,9 @@ done
 adb push "$HERE/install.sh" /tmp/qing/ >/dev/null
 adb shell -t "sudo bash /tmp/qing/install.sh ${1:-}"
 
-echo "== 4. 状态分区（账本、设置、key、app 数据、模型）"
+echo "== 4. 状态分区（授权、设置、key、app 数据、模型）"
 echo "   方案 A（省事）：把 /home/arduino 那个分区（通常是 mmcblk0p69）格成 ext4、卷标 qing-state。它上面的东西会没。"
-echo "   方案 B：先跳过。没有状态分区也能起，只是账本在内存里、没字体。"
+echo "   方案 B：先跳过。没有状态分区也能起，只是存储在内存里、没字体。"
 read -r -p "   要做方案 A 吗？输入分区名（比如 mmcblk0p69）或者直接回车跳过： " PART
 if [ -n "$PART" ]; then
   adb shell "lsblk -o NAME,SIZE,FSTYPE,LABEL,MOUNTPOINT /dev/$PART"

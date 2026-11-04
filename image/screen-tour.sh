@@ -65,17 +65,6 @@ echo "== 设置：权限（点进去，再回来）"
 tap 598 543
 shot 06-perms 2
 tap 452 70
-echo "== 设置：账本"
-tap 1033 180
-shot 07-ledger 2
-echo "== 账本：手指往上拖，列表跟着走"
-python3 image/drag.py 800 650 800 200 >/dev/null
-shot 21-ledger-dragged 1.5
-echo "== 按住「家」不松：按下去的样子（凹进去）"
-( python3 image/drag.py 194 558 194 558 2.5 >/dev/null ) &
-shot 22-pressed 1
-sleep 2
-tap 452 70
 echo "== 设置：记住的事"
 say '记住我不吃香菜'
 sleep 3
@@ -85,8 +74,11 @@ tap 452 70
 echo "== 设置：模型"
 tap 598 300
 shot 20-model 2
+echo "== 按住「家」不松：按下去的样子（凹进去），松开就回到家"
+( python3 image/drag.py 194 558 194 558 2.5 >/dev/null ) &
+shot 22-pressed 1
+sleep 2
 echo "== 回到家"
-tap 194 558
 shot 09-home-again 2
 echo "== 卡流"
 tap 194 643

@@ -1,7 +1,7 @@
 //! 小屏：可选的脸（docs/FACE.md）。有屏的设备才编进去（qdevice 的 `screen` 特性）、才在配置里打开。
 //!
 //! 画的东西和灯环、语音是同一条状态流：灯环、状态字、卡、它说的话、问人的话。
-//! 三个入口：家（时间 + 常驻卡）、卡流（最近的卡 + 问话卡）、设置（系统、权限、账本、记住的事）。
+//! 三个入口：家（时间 + 常驻卡）、卡流（最近的卡 + 问话卡）、设置（系统、权限、记住的事）。
 //! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
 //! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
 
@@ -157,7 +157,7 @@ pub struct Ready {
     pub footer: String,
     /// 设置页「系统」那几行：名字、值。
     pub info: Vec<(String, String)>,
-    /// 账本、权限、记忆从这里读；没有就不画设置页的这几项。
+    /// 权限、记忆从这里读；没有就不画设置页的这几项。
     pub store: Option<Arc<Store>>,
     /// 现在跑着哪些 app（名字）。装卸不用重启，所以每次都问。
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
@@ -218,7 +218,7 @@ impl PlaceHandle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WifiReq {
     Scan,
-    /// 连这个网络。口令只经过这里，存在设备上，不进账本、不进日志。
+    /// 连这个网络。口令只经过这里，存在设备上，不进日志。
     Join { ssid: String, psk: String },
 }
 
@@ -501,7 +501,7 @@ impl Face {
         }
     }
 
-    /// 开机做完：有了控制台、账本，开始画家。
+    /// 开机做完：有了控制台、存储，开始画家。
     pub fn ready(&self, r: Ready) {
         let layout = qcore::layout::Layout::current(r.store.as_deref(), self.product_layout.as_ref(), &qcore::apps::AppDirs::default());
         *self.store.lock().unwrap() = r.store;

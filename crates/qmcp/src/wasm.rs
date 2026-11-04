@@ -82,7 +82,7 @@ struct Host {
 }
 
 impl Host {
-    /// 告诉运行时：这个 app 要联网了，连哪里。运行时记账（ADR 0006 补记）。
+    /// 告诉运行时：这个 app 要联网了，连哪里。运行时写日志（ADR 0006 补记、ADR 0022）。
     fn said_net(&self, req: &Value) {
         self.bus.emit(Event::AppNet {
             app: self.name.clone(),
@@ -92,7 +92,7 @@ impl Host {
     }
 }
 
-/// 地址里的主机名（带端口），不要路径和参数：账本只记连了哪里，不记问了什么。
+/// 地址里的主机名（带端口），不要路径和参数：只记连了哪里，不记问了什么。
 fn host_of(url: &str) -> String {
     let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
@@ -863,7 +863,7 @@ mod tests {
     }
 
     #[test]
-    fn only_the_host_goes_into_the_ledger() {
+    fn only_the_host_is_kept() {
         assert_eq!(host_of("https://u:p@api.example.com:8443/v1/x?k=secret#f"), "api.example.com:8443");
         assert_eq!(host_of("http://192.168.1.5/plan.json"), "192.168.1.5");
         assert_eq!(host_of("nonsense"), "nonsense");

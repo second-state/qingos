@@ -4,10 +4,10 @@
 //!
 //! - 音频进程（audio）：不在这个 crate 里，由设备进程把它的录音变成 [`Event::Heard`]
 //! - 大脑（[`mind`]）：拿着上下文问模型，跑工具调用循环
-//! - 守门人（[`guard`]）：唯一能调能力的入口——查权限、要确认、执行、记账
+//! - 守门人（[`guard`]）：唯一能调能力的入口——查权限、要确认、执行、写日志
 //! - 手（[`capability`]）：能力的接口和登记簿
 //! - 表情（[`presence`]）：灯环状态和要说的话，只发事件，不碰硬件
-//! - 记忆（[`store`]）：一个 SQLite 文件——账本、权限、事实
+//! - 记忆（[`store`]）：一个 SQLite 文件——权限、事实、设置
 //! - 桥：不在这个 crate 里（`qbridge`），MCU 那头的按键和灯环
 //!
 //! 它们之间只靠 [`Bus`] 上的 [`Event`] 说话。
@@ -50,7 +50,7 @@ pub use guard::Guard;
 pub use model::{Message, Model, ModelReply, ModelService};
 pub use presence::Presence;
 pub use runtime::Runtime;
-pub use store::{Entry, Grant, Store};
+pub use store::{Grant, Store};
 pub use types::{Button, Intent, Place, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
 
 /// 开发者模式的开关文件（在状态盘上）：在就开。屏上的开关和 install.sh --dev 写它，qinit 开机读它（docs/adr/0010）。

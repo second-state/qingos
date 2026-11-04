@@ -71,7 +71,7 @@ feed() {
   printf '明天去北京的航班\n';     sleep 5      # MCU 那头按 B
   printf '点一份咖啡外卖\n';      sleep 2
   printf '好\n';                sleep 4      # MCU 那头按 A
-  printf '撤销\n';              sleep 2
+  sleep 2                                    # 原来说「撤销」的两秒（docs/adr/0023 去掉了）：MCU 那头的时间不动
   printf '你刚才做了什么\n';      sleep 4      # 这段时间 MCU 拨静音、报距离
   printf '今天有什么安排\n';      sleep 5      # 第一个 app（日程）：MCU 那头按 B
   printf '上海明天天气怎么样\n';   sleep 5      # 真能力：MCU 那头按 B
@@ -86,7 +86,7 @@ feed() {
   printf '/quit\n';             sleep 6
 }
 
-# 控制台：口令从串口记录里抠出来，用它登录，说一句话、看账本。结果写到 $CON_LOG，最后一起检查。
+# 控制台：口令从串口记录里抠出来，用它登录，说一句话、看守门人的日志。结果写到 $CON_LOG，最后一起检查。
 CON_LOG=$OUT/console.log
 CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 console_check() {
@@ -99,7 +99,7 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"把灯调到 50%"}' "$CON/api/say"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"text":"清单加牛奶"}' "$CON/api/say"; echo   # 第二个 app：数据在状态盘 /var/qing/data/list
     sleep 2
-    curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=3"; echo
+    curl -s -H "X-Qing-Code: $code" "$CON/api/syslog?format=text&n=0" | grep '\[guard\]' | tail -5; echo   # 守门人放行一件写一行（docs/adr/0023）
     curl -s -H "X-Qing-Code: $code" "$CON/api/grants"; echo
     # 能力设置：能力声明的项控制台替它画；存一个、改一个密钥、拒一个没声明的
     curl -s -H "X-Qing-Code: $code" "$CON/api/settings"; echo
@@ -107,11 +107,10 @@ console_check() {
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"QING_MESSAGE_URL","value":"https://ntfy.sh/smoke-topic"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"process":"message","key":"NOT_DECLARED","value":"x"}' "$CON/api/settings"; echo
     curl -s -H "X-Qing-Code: $code" "$CON/api/settings" | grep -o '"key":"QING_MESSAGE_TO"[^}]*' | head -1; echo
-    # 所在地（docs/adr/0016）：配置里给的是北京；控制台换成杭州，记一条账；经纬度不对的不收
+    # 所在地（docs/adr/0016）：配置里给的是北京；控制台换成杭州，写一行日志；经纬度不对的不收
     curl -s -H "X-Qing-Code: $code" "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"杭州","region":"浙江","country":"中国","lat":30.29,"lon":120.16}' "$CON/api/place"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"name":"哪","lat":300,"lon":0}' "$CON/api/place"; echo
-    curl -s -H "X-Qing-Code: $code" "$CON/api/ledger?n=1"; echo
     # 摄像头和声卡（扩展坞上的 USB 设备，2026-10-26）：QEMU 里没有摄像头，接口照样答话；声卡写错的不收
     curl -s -H "X-Qing-Code: $code" "$CON/api/camera"; echo
     curl -s -H "X-Qing-Code: $code" -X POST -d '{"alsa":"hw:1"}' "$CON/api/audio"; echo
@@ -157,7 +156,7 @@ PY
   } > "$CON_LOG" 2>&1
 }
 
-# 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的账本。启动分区替身也拷一份。
+# 状态盘：每次验收用一块新的，别碰 image/out/qing-state.img 里真正的数据。启动分区替身也拷一份。
 # 数据盘（模型）放在状态盘里当文件，init 用 loop 挂——板子上就是这么放的。
 export QING_STATE=$OUT/smoke-state.img
 export QING_QMP=$OUT/smoke-qmp.sock
@@ -170,11 +169,11 @@ if [ -f "$OUT/qing-esp.img" ]; then export QING_ESP=$OUT/smoke-esp.img; cp "$OUT
 # 行缓冲：console_check 要在跑的当中从 $LOG 里读口令。
 feed | QING_DEV=$DEV QING_SAID=$OUT/smoke-said.wav timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG"
 
-# 再开一次机：账本还在不在。
+# 再开一次机：状态盘上的数据还在不在（清单是第一次开机从控制台加的）。
 LOG2=$OUT/boot2.log
 feed2() {
   sleep "${BOOT_WAIT:-25}"
-  printf '/ledger\n';  sleep 2
+  printf '清单上有什么\n';  sleep 2
   # 按天的日志：第一次开机的话重启以后还在，控制台读得到。
   local code
   code=$(grep -o '口令 [0-9]\{4\}' "$LOG2" | head -1 | cut -d' ' -f2)
@@ -187,12 +186,12 @@ DAY_LOG=$OUT/smoke-daylog.txt; : > "$DAY_LOG"
 # 行缓冲：feed2 要在跑的当中从 $LOG2 里读口令。
 feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG2"
 
-# 第三次开机：恢复出厂清过了，账本是空的，数据盘还在。最后从控制台要重启（不走串口）：运行时得自己退出来，
+# 第三次开机：恢复出厂清过了，清单是空的，数据盘还在。最后从控制台要重启（不走串口）：运行时得自己退出来，
 # qinit 说「运行时说重启」（2026-10-21 板子上屏、控制台的重启卡在读串口的线程上，没生效）。
 LOG3=$OUT/boot3.log
 feed3() {
   sleep "${BOOT_WAIT:-25}"
-  printf '/ledger\n';  sleep 2
+  printf '清单上有什么\n';  sleep 2
   local code
   code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
   curl -s -m 5 -H "X-Qing-Code: $code" -X POST "$CON/api/reboot" >/dev/null; sleep 8
@@ -259,7 +258,7 @@ expect_con() {
 expect_con "nocode=401"
 expect_con '"device":"qing"'
 expect_con '"name":"light"'
-expect_con '"summary":"灯 → 50%"'
+expect_con '[guard] light.set · 灯 → 50% · reversible · agent:qing 替 user:'
 expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
@@ -273,7 +272,7 @@ expect_con '"error":"要地名和经纬度"'
 expect "在控制台设了家在哪：杭州 · 浙江 · 中国"
 expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
-expect_con '"agent":"qing@'
+expect_con ' · qing@'
 expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
 expect "清单加了牛奶"
@@ -311,8 +310,10 @@ expect "最早一班C A 一三零二"
 expect "确认吗？按确认键"
 expect "这个得按键才算"
 expect "下单了，咖啡"
-expect "撤不了，已经发出去了"
-expect "你按键确认的"
+expect "按了键 · qing@"
+echo "== 回顾：「最近做过」从全文记录里读（docs/adr/0023）"
+expect "最近做了："
+expect "点了咖啡，35 分钟到；"
 echo "== 喇叭：系统的话合成了放出来（第一次开机 QEMU 录下的喇叭）"
 # 假模型合成的是 440 Hz，一个字 60 毫秒；按 A 的叮一声是 880 Hz、0.12 秒。数 440 Hz 的有几秒。
 # 只有 x86 的镜像验：arm64 的用板子的配置，音箱指着板载声卡，QEMU 里没有；speak 也没绑（板子上还没有合成后端）。
@@ -372,18 +373,18 @@ else
   echo "  FAIL 第二次开机 /sh 的回答或者日志不对（看 $LOG、$LOG2）"; fail=1
 fi
 fi
-echo "== 状态盘：重启之后账本还在"
+echo "== 状态盘：重启之后数据还在"
 expect "状态盘 /dev/vdb 挂到 /var/qing"
-if grep -qF "点了咖啡，35 分钟到" "$LOG2" && grep -qF "状态盘 /dev/vdb" "$LOG2"; then
-  echo "  ok   第二次开机账本里还有第一次点的咖啡"
+if grep -qF "清单上一样：牛奶" "$LOG2" && grep -qF "状态盘 /dev/vdb" "$LOG2"; then
+  echo "  ok   第二次开机清单里还有第一次加的牛奶"
 else
-  echo "  FAIL 第二次开机账本没了（看 $LOG2）"; fail=1
+  echo "  FAIL 第二次开机清单没了（看 $LOG2）"; fail=1
 fi
 
 echo "== 恢复出厂：第三次开机清掉了人的数据，数据盘还在"
 if grep -qF "恢复出厂：现在重启" "$LOG2" && grep -q "恢复出厂：清掉了.*qing.db" "$LOG3" \
-   && ! grep -qF "点了咖啡" "$LOG3" && grep -qF "数据盘 /var/qing/qing-data.squashfs" "$LOG3"; then
-  echo "  ok   账本空了，数据盘照样挂上"
+   && grep -qF "清单是空的" "$LOG3" && grep -qF "数据盘 /var/qing/qing-data.squashfs" "$LOG3"; then
+  echo "  ok   清单空了，数据盘照样挂上"
 else
   echo "  FAIL 恢复出厂不对（看 $LOG2、$LOG3）"; fail=1
 fi
@@ -393,6 +394,12 @@ if grep -qx "$TODAY" "$DAY_LOG" && grep -q "状态盘 /dev/vdb 挂到" "$DAY_LOG
   echo "  ok   第二次开机控制台读得到 $TODAY 的日志，有第一次开机"
 else
   echo "  FAIL 第二次开机没读到按天的日志（看 $DAY_LOG）"; fail=1
+fi
+# 守门人放行的那几行（docs/adr/0023）也在按天的日志里：第一次开机点的咖啡，重启以后查得到谁按的键。
+if grep -q "\[guard\] order.place · 点了咖啡.* 按了键" "$DAY_LOG"; then
+  echo "  ok   按天的日志里有第一次开机守门人放行的咖啡，写着谁按的键"
+else
+  echo "  FAIL 按天的日志里没有守门人放行咖啡那一行（看 $DAY_LOG）"; fail=1
 fi
 # 恢复出厂删了日志目录：第三次开机关机前写的只有它自己。
 n=$(debugfs -R "cat /log/$TODAY.log" "$QING_STATE" 2>/dev/null | grep -c "状态盘 /dev/vdb 挂到")

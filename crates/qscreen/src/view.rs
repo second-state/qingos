@@ -60,7 +60,6 @@ pub enum Page {
     Model,
     Agents,
     Perms,
-    Ledger,
     Memory,
     Apps,
     /// 屏幕：版面选哪个、夜里什么时候暗。
@@ -579,7 +578,6 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
 #[derive(Default, Clone)]
 pub struct PageData {
     pub info: Vec<(String, String)>,
-    pub ledger: Vec<(String, String, String)>,
     pub grants: Vec<(i64, String, String, bool)>,
     pub facts: Vec<(i64, String, String, String)>,
     /// 装着的 app：名字、标题、一行说明、能不能卸。
@@ -653,22 +651,6 @@ impl PageData {
             })
             .collect();
         let Some(s) = store else { return d };
-        if let Ok(rows) = s.recent(30) {
-            d.ledger = rows
-                .into_iter()
-                .map(|e| {
-                    let when = e.ts.get(11..16).unwrap_or("").to_string();
-                    let who = format!(
-                        "{} 替 {}{}{}",
-                        e.actor,
-                        e.on_behalf_of,
-                        e.confirmed_by.as_deref().map(|c| format!(" · {c} 确认")).unwrap_or_default(),
-                        if e.undo_of.is_some() { " · 撤销" } else { "" }
-                    );
-                    (if e.summary.is_empty() { e.capability.clone() } else { e.summary.clone() }, when, who)
-                })
-                .collect();
-        }
         if let Ok(g) = s.grants() {
             d.grants = g
                 .into_iter()
@@ -2402,7 +2384,6 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
         ),
         nav_row_tile(b.id(Act::Page(Page::Agents)), Glyph::Agent, Some(green()), "agent", Some(format!("{state} · {} 个人格", v.agents.len()))),
         nav_row_tile(b.id(Act::Page(Page::Perms)), Glyph::Key, Some(ink2()), "权限", Some(format!("{} 条", d.grants.len()))),
-        nav_row_tile(b.id(Act::Page(Page::Ledger)), Glyph::Ledger, Some(orange()), "账本", Some(format!("最近 {} 笔", d.ledger.len()))),
         nav_row_tile(b.id(Act::Page(Page::Memory)), Glyph::Bookmark, Some(purple()), "记住的事", Some(format!("{} 条", d.facts.len()))),
         nav_row_tile(b.id(Act::Page(Page::Apps)), Glyph::Apps, Some(accent()), "app", Some(format!("{} 个，{user_apps} 个后装", d.apps.len()))),
         nav_row_tile(b.id(Act::Page(Page::Screen)),
@@ -2456,7 +2437,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
             rows.push(list_row(El::text("出厂系统", TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(line)), right));
             // 恢复出厂：清人的数据，固件和数据盘留着。点一次问一句，再点才做。
             let (line, right) = if v.reset_ask {
-                ("账本、设置、key、Wi‑Fi 口令、后装的 app 都清掉，找不回来。现在重启。", vec![button_s(b.id(Act::Reset(false)), "取消"), button_s(b.id(Act::Reset(true)), "清掉")])
+                ("授权、设置、key、Wi‑Fi 口令、后装的 app 都清掉，找不回来。现在重启。", vec![button_s(b.id(Act::Reset(false)), "取消"), button_s(b.id(Act::Reset(true)), "清掉")])
             } else {
                 ("清掉这台设备上人的数据", vec![button_s(b.id(Act::Reset(true)), "恢复出厂")])
             };
@@ -2488,27 +2469,6 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                             .w(Len::Fit),
                             Some(meta(m.clone())),
                             vec![button_s(b.id(Act::Revoke(*id)), "收回")],
-                        )
-                    })
-                    .collect()
-            },
-        ),
-        Page::Ledger => (
-            "账本",
-            if d.ledger.is_empty() {
-                vec![El::text("账本是空的。", TextStyle::new(fs_body(), ink2()))]
-            } else {
-                d.ledger
-                    .iter()
-                    .map(|(sum, when, who)| {
-                        list_row(
-                            El::row(vec![
-                                El::text(sum.clone(), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).w(Len::Fill(1.0)),
-                                El::Space(14.0, 0.0),
-                                mono(when, fs_meta(), ink2()),
-                            ]),
-                            Some(meta(who.clone())),
-                            vec![],
                         )
                     })
                     .collect()
@@ -2582,7 +2542,6 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         let label = match v.page {
             Page::System => "设备".to_string(),
             Page::Perms => format!("授权 · {} 条", total),
-            Page::Ledger => format!("最近 · {} 笔", total),
             Page::Memory => format!("记住的 · {} 条", total),
             Page::Apps => format!("装着的 · {} 个", total),
             Page::Screen => "家怎么摆".to_string(),
@@ -2808,10 +2767,10 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
         note.to_string()
     } else {
         match e.fields.get(e.cur).map(|f| f.name.as_str()) {
-            Some("key") => "只存在设备上，不进账本，不进日志。改的时候不填就不动。".into(),
+            Some("key") => "只存在设备上，不进日志。改的时候不填就不动。".into(),
             Some("地址") => "OpenAI 兼容的地址带 /v1。不填用这种后端的默认。".into(),
             Some("名字") => "英文字母和数字。".into(),
-            Some("口令") => "8 到 63 个字符。只存在设备上，不进账本，不进日志。".into(),
+            Some("口令") => "8 到 63 个字符。只存在设备上，不进日志。".into(),
             _ => String::new(),
         }
     };
@@ -2938,7 +2897,7 @@ fn off_screen(reboot: bool) -> El {
         El::Space(0.0, 30.0),
         El::text(if reboot { "正在重启" } else { "正在关机" }, TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
-        El::text("账本写好了。", TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
+        El::text("数据写好了。", TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
         El::vfill(),
     ])
 }
@@ -2981,7 +2940,7 @@ fn halted(b: &mut B, landscape: bool) -> El {
         El::vfill(),
         El::text("都停了", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
-        El::text("什么都不做了。账本还在记。", TextStyle::new(fs_body(), ink2())).center(),
+        El::text("什么都不做了。日志还在记。", TextStyle::new(fs_body(), ink2())).center(),
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button_accent(b.id(Act::Resume), "按一下键继续"), El::fill()]),
         El::Space(0.0, 24.0),
@@ -3009,7 +2968,7 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
             El::text(text, TextStyle::new(fs_body(), ink()).lines(2)),
             El::Space(0.0, 10.0),
             El::text(
-                if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。账本、设置、记住的事都不动。" },
+                if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。授权、设置、记住的事都不动。" },
                 TextStyle::new(fs_meta(), ink2()),
             ),
         ]),

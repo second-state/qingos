@@ -308,7 +308,7 @@ impl Capability for Add {
             .and_then(|t| t.and_local_timezone(*now.offset()).single())
             .ok_or_else(|| anyhow!("时间不对"))?;
         let mut list = local_events();
-        // 同一秒记两条也不能同 id：撤销是按 id 去的。
+        // 同一秒记两条也不能同 id。
         let ev = LocalEvent { id: format!("a{}-{}", host::now().0, list.len()), summary: what.clone(), start: start.to_rfc3339() };
         list.push(ev.clone());
         list.retain(|e| DateTime::parse_from_rfc3339(&e.start).map(|t| t > now - chrono::Duration::days(1)).unwrap_or(false));
@@ -321,18 +321,6 @@ impl Capability for Add {
             Effect::Reversible,
             Card::kv(what.clone(), vec![("时间".into(), format!("{when} {}", start.format("%H:%M")))], spoken),
         ))
-    }
-
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let id = result["id"].as_str().ok_or_else(|| anyhow!("没记下是哪条"))?;
-        let mut list = local_events();
-        let before = list.len();
-        list.retain(|e| e.id != id);
-        if list.len() == before {
-            bail!("那条安排已经不在了");
-        }
-        save_local(&list)?;
-        Ok(format!("去掉了安排：{}", result["summary"].as_str().unwrap_or("")))
     }
 }
 

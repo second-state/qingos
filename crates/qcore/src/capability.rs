@@ -4,7 +4,7 @@
 //! 这个 trait 的形状和 MCP 的 tool 对齐，到时候只换实现，不换接口。
 
 use crate::types::ToolSpec;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,11 +27,6 @@ pub trait Capability: Send + Sync {
     /// 默认能做。
     async fn check(&self, _args: &Value) -> Result<()> {
         Ok(())
-    }
-
-    /// 撤销。默认撤不了。返回的字符串是撤销后说的话。
-    async fn undo(&self, _args: &Value, _result: &Value) -> Result<String> {
-        bail!("不可撤销")
     }
 }
 

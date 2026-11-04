@@ -618,7 +618,7 @@ impl Capability for LunarCap {
     }
 }
 
-/// 嘴上加一条：「提醒妈妈八点吃药」。本地可逆：撤销就是去掉。
+/// 嘴上加一条：「提醒妈妈八点吃药」。本地可逆。
 struct Add;
 
 impl Capability for Add {
@@ -671,17 +671,6 @@ impl Capability for Add {
         let spoken = format!("记下了，每天{}提醒{}{}。", spoken_time(&format!("{hour:02}:{minute:02}")), who, what);
         let card = Card::notice(format!("每天 {hour:02}:{minute:02} 提醒{who}：{what}")).with_spoken(spoken);
         Ok(Outcome::with_card(json!({ "id": id }), format!("加了提醒：{who} {hour:02}:{minute:02} {what}"), Effect::Reversible, card))
-    }
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let id = result["id"].as_str().unwrap_or("");
-        let mut s = state();
-        let before = s.reminders.len();
-        s.reminders.retain(|r| r.id != id);
-        if s.reminders.len() == before {
-            bail!("那条提醒已经不在了");
-        }
-        save(&s);
-        Ok("提醒去掉了。".into())
     }
 }
 

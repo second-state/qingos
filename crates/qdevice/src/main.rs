@@ -1,7 +1,7 @@
 //! 设备进程 `qing`：灯环和三个按键的终端界面。
 //!
 //! 在开发机上它就是模拟器；在设备上 qinit 把它接到串口控制台，是同一个程序。
-//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/ledger` 看账本；`/notice 门口有人` 替外设报事；`/quit` 退出（设备上就是关机）。
+//! 打字代替说话；`/a` `/b` `/c` 是三个实体键；`/notice 门口有人` 替外设报事；`/quit` 退出（设备上就是关机）。
 //! `--script 文件` 按脚本回放，用来演示和测试。
 
 use anyhow::{Context, Result};
@@ -419,7 +419,7 @@ async fn main() -> Result<()> {
         None
     };
 
-    // 小屏：开机做完了，给它控制台、账本，开始画家。
+    // 小屏：开机做完了，给它控制台、存储，开始画家。
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
         let footer = match &console {
@@ -601,9 +601,9 @@ async fn main() -> Result<()> {
         while !matches!(quit_rx.recv().await, Ok(Event::Quit) | Err(RecvError::Closed)) {}
     };
     match &args.script {
-        Some(path) => run_script(path, &bus, &keys.physical(), &store, &user).await?,
+        Some(path) => run_script(path, &bus, &keys.physical(), &user).await?,
         None => tokio::select! {
-            _ = run_stdin(bus.clone(), keys.physical(), store.clone(), user.clone()) => {}
+            _ = run_stdin(bus.clone(), keys.physical(), user.clone()) => {}
             _ = quit => {}
         },
     }
@@ -640,7 +640,7 @@ fn banner(
         _ => String::new(),
     };
     println!(
-        "{}擎 qing{} · 设备「{}」 · 模型 {} · 账本 {}{}",
+        "{}擎 qing{} · 设备「{}」 · 模型 {} · 存储 {}{}",
         BOLD, RESET, cfg.device.name, model, cfg.storage.path, boot
     );
     if !procs.is_empty() {
@@ -675,7 +675,7 @@ fn banner(
         );
     }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /stick 摇杆 · /ledger 账本 · /ps 进程 · /net 网络 · /quit 退出{}",
+        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /stick 摇杆 · /ps 进程 · /net 网络 · /quit 退出{}",
         DIM, RESET
     );
     println!();
@@ -833,7 +833,7 @@ fn set_dev_mode(on: bool, user: &str) -> Result<()> {
 }
 
 /// 一行输入。返回 false 表示退出。串口和终端要插着线、坐在跟前，所以 /a /b /c 算实体键。
-fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) -> bool {
+fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
     let line = line.trim();
     match line {
         "" => {}
@@ -842,7 +842,6 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
         "/resume" => bus.emit(Event::Resume),
         "/b" => keys.press(Button::B),
         "/c" => keys.press(Button::C),
-        "/ledger" => print_ledger(store),
         // 试音：一秒 440 Hz，走和卡带声音一样的路（Sound 再 Say），听喇叭响不响。
         "/beep" => {
             bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::beep_wav()) }));
@@ -921,8 +920,8 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
             bus.emit(Event::Reboot);
             return false;
         }
-        // 恢复出厂：清掉账本、设置、key、Wi‑Fi 口令、后装的 app（qinit 下次开机清）。要再打一遍「/reset 确定」。
-        "/reset" => println!("{DIM}恢复出厂会清掉账本、设置、key、Wi‑Fi 口令、后装的 app，清了找不回来。确定就打：/reset 确定{RESET}"),
+        // 恢复出厂：清掉授权、设置、key、Wi‑Fi 口令、后装的 app（qinit 下次开机清）。要再打一遍「/reset 确定」。
+        "/reset" => println!("{DIM}恢复出厂会清掉授权、设置、key、Wi‑Fi 口令、后装的 app，清了找不回来。确定就打：/reset 确定{RESET}"),
         "/reset 确定" => match qcore::request_factory_reset() {
             Ok(()) => {
                 println!("{DIM}恢复出厂：现在重启，开机时清{RESET}");
@@ -946,7 +945,7 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) 
     true
 }
 
-async fn run_stdin(bus: Bus, keys: KeyPad, store: Arc<Store>, user: String) {
+async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {
     tokio::task::spawn_blocking(move || {
         println!("{DIM}它在等你说话：打一句回车，比如“早上好”“刚才做了什么”。{RESET}");
         // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
@@ -964,7 +963,7 @@ async fn run_stdin(bus: Bus, keys: KeyPad, store: Arc<Store>, user: String) {
                 }
             }
             let line = String::from_utf8_lossy(&buf).replace('\u{FFFD}', "");
-            if !handle_line(&line, &bus, &keys, &store, &user) {
+            if !handle_line(&line, &bus, &keys, &user) {
                 return;
             }
         }
@@ -975,7 +974,7 @@ async fn run_stdin(bus: Bus, keys: KeyPad, store: Arc<Store>, user: String) {
     .ok();
 }
 
-async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, store: &Store, user: &str) -> Result<()> {
+async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, user: &str) -> Result<()> {
     let text =
         std::fs::read_to_string(path).with_context(|| format!("读不到脚本 {}", path.display()))?;
     for line in text.lines() {
@@ -988,7 +987,7 @@ async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, store: &Store, use
         if !line.is_empty() && !line.starts_with('#') {
             println!("{BOLD}你> {line}{RESET}");
         }
-        if !handle_line(line, bus, keys, store, user) {
+        if !handle_line(line, bus, keys, user) {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(350)).await;
@@ -996,30 +995,6 @@ async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, store: &Store, use
     tokio::time::sleep(Duration::from_millis(400)).await;
     bus.emit(Event::Quit);
     Ok(())
-}
-
-fn print_ledger(store: &Store) {
-    let entries = store.recent(20).unwrap_or_default();
-    let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "{DIM}── 账本（新的在上）──{RESET}");
-    for e in entries {
-        let who = match &e.confirmed_by {
-            Some(c) if e.undo_of.is_none() => format!("{} · {} 按键确认", e.actor, c),
-            _ => format!("{} 替 {}", e.actor, e.on_behalf_of),
-        };
-        let _ = writeln!(
-            out,
-            "{DIM}#{:<3} {}  {:<13} {:<10} {}{}",
-            e.id,
-            e.ts,
-            e.capability,
-            e.effect.as_str(),
-            who,
-            RESET
-        );
-        let _ = writeln!(out, "     {}", e.summary);
-    }
-    let _ = writeln!(out, "{DIM}──{RESET}");
 }
 
 /// 用我们自己的网络栈取一个网址，看前 200 个字。
@@ -1218,7 +1193,7 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 }
             }
             Ok(Event::Action { from, key, item, .. }) => println!("  {DIM}☞ {from} 收到动作：{key}{}{RESET}", item.map(|i| format!("（{i}）")).unwrap_or_default()),
-            Ok(Event::Acted { id, summary }) => println!("  {DIM}▸ 账本 #{id}  {summary}{RESET}"),
+            Ok(Event::Acted { summary }) => println!("  {DIM}▸ {summary}{RESET}"),
             Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
             Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),
             Ok(Event::Near(true)) => println!("  {DIM}◌ 有人走近{RESET}"),

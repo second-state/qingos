@@ -1,13 +1,13 @@
 # qing 的唯一配置文件。没有这个文件也能跑（假模型、当前目录的 qing.db）。
 
 [device]
-name = "qing"      # 设备上 agent 的名字，账本里写成 agent:qing
+name = "qing"      # 设备上 agent 的名字，日志里写成 agent:qing
 language = "zh"
 # timezone = "+08:00"   # 开发机用系统的时区；镜像里要写
 place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # 所在地的默认值（docs/adr/0016）：屏上、控制台设了的优先
 
 [user]
-name = "dragon"    # 账本里写成 user:dragon
+name = "dragon"    # 日志里写成 user:dragon
 
 [model]
 backend = "mock"   # mock | openai | anthropic
@@ -22,9 +22,9 @@ model = "gpt-4o-mini"
 confirm_timeout_secs = 30   # 等按键最多等多久
 
 [storage]
-path = "qing.db"            # 账本、权限、事实都在这一个文件里
+path = "qing.db"            # 权限、事实、设置都在这一个文件里；全文记录在它旁边的 transcripts/
 
-# 装的 agent：各有身份（账本里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
+# 装的 agent：各有身份（日志里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。
 # “让旅行助手查下周去东京的航班”——它第一次用航班能力要单独允许，和自带的 qing 分开记。
 [[agent]]
 name = "旅行助手"

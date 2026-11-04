@@ -2,7 +2,7 @@
 //!
 //! 记忆是系统的，不是 app 的：每条带来源（谁说的）和范围（谁能看）。人说的记在共享里；
 //! 装的 agent 自己推出来的记在它自己的命名空间里，别的 agent 看不到。守门人把主体放进参数（`_by`），
-//! 这里按它定来源和范围。本地可逆：记了能撤（撤销 = 忘掉）。
+//! 这里按它定来源和范围。本地可逆：记了能忘（`qing.forget`）。
 //!
 //! 两种（docs/adr/0013）：常驻的每次都进系统提示，有字数上限；带 `until` 的是带日期的，
 //! 不常驻，回合里和人说的话对得上才带上，过了那天就不再给 agent 看。忘掉和过期都不删，只标记。
@@ -72,7 +72,7 @@ impl Capability for Remember {
         };
         match self.store.remember(st, by, &scope, until.as_deref(), origin)? {
             Remembered::New => {}
-            // 不算做了一件事：没有新的一行，也没什么可撤。
+            // 不算做了一件事：没有新的一行。
             Remembered::Already => return Err(anyhow!("已经记着了：{st}")),
             Remembered::Full { used } => {
                 return Err(anyhow!(
@@ -86,15 +86,6 @@ impl Capability for Remember {
             Effect::Reversible,
             Card::text(format!("记住了：{st}"), "记住了。").with_from("qing"),
         ))
-    }
-
-    async fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let st = result["statement"]
-            .as_str()
-            .ok_or_else(|| anyhow!("没记下记了什么"))?;
-        let scope = result["scope"].as_str().unwrap_or("shared");
-        self.store.forget(st, scope)?;
-        Ok(format!("忘了：{st}"))
     }
 }
 

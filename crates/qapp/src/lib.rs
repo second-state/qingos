@@ -40,18 +40,14 @@ pub mod prelude {
     pub use serde_json::{json, Value};
 }
 
-/// 一个能力：声明加一个同步的 call。撤销不是必须的。
+/// 一个能力：声明加一个同步的 call。
 pub trait Capability: Send {
     fn spec(&self) -> ToolSpec;
     fn call(&self, args: Value) -> Result<Outcome>;
     /// 现在能不能做。要人确认的能力，系统问人之前先调它：做不了就返回为什么，人不用白按确认键。默认能做。
     fn check(&self, _args: &Value) -> Result<()> {
         Ok(())
-    }
-    fn undo(&self, _args: &Value, _result: &Value) -> Result<String> {
-        bail!("不可撤销")
-    }
-}
+    }}
 
 /// 系统转来的一件事。`App::on` 收这个；`App::on_event` 收原始的 JSON。
 #[derive(Debug, Clone)]
@@ -198,11 +194,6 @@ impl App {
                     Ok(()) => json!({}),
                     Err(e) => json!({ "why": e.to_string() }),
                 })
-            }
-            "qing/undo" => {
-                let name = params["name"].as_str().ok_or_else(|| anyhow!("要有 name"))?;
-                let cap = self.get(name).ok_or_else(|| anyhow!("没有「{name}」"))?;
-                Ok(json!({ "message": cap.undo(&params["args"], &params["result"])? }))
             }
             "notifications/qing/event" => {
                 if params["kind"] == "timer" {
@@ -565,7 +556,7 @@ pub mod host {
 
     /// 打一通电话（docs/adr/0019）：系统连 `url`（`ws://` 或 `wss://`，口令放 `Authorization: Bearer`），叮一声，开麦。
     /// 声音系统自己转，你只管信令：连上了、来了文字、结束了都是 [`Event::Call`]，文字用 [`call_send`] 发。
-    /// `who` 是和谁打，记进账本。返回这通的编号；0 是没开始：清单没要 `call`、不是在处理人点的按钮（[`Event::Action`]）、
+    /// `who` 是和谁打，写进日志。返回这通的编号；0 是没开始：清单没要 `call`、不是在处理人点的按钮（[`Event::Action`]）、
     /// 已经有一通在打或在录一段话。
     pub fn call_start(url: &str, token: &str, who: &str) -> u64 {
         let req = json!({ "url": url, "token": token, "who": who }).to_string();

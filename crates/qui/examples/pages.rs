@@ -121,40 +121,13 @@ fn stream() -> El {
     page(left("擎 · 卡流", 2, None), right)
 }
 
-fn ledger() -> El {
-    let row = |t: &str, time: &str, m: &str, btn: El| {
-        list_row(
-            El::row(vec![
-                El::text(t, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2)),
-                El::Space(14.0, 0.0),
-                mono(time, fs_meta(), ink2()),
-            ])
-            .w(Len::Fit),
-            Some(meta(m)),
-            vec![btn],
-        )
-    };
-    let right = right_column(
-        h1("账本"),
-        Some(segmented(&[(21, "今天"), (22, "本周"), (23, "全部 41")], 21)),
-        vec![
-            row("清单加「面包」", "09:50", "agent:qing 替 dragon · 本地可逆 · 没问", button_s(31, "撤销")),
-            row("定提醒 14:00", "09:48", "agent:qing 替 dragon · 本地可逆 · 没问", button_s(32, "撤销")),
-            row("发消息给「家里群」", "08:12", "agent:qing 替 dragon · 远端 · 问了 · A 键 · 痕迹：一条消息", button_s_blue(33, "看")),
-            row("查天气", "07:30", "人格:早安 替 dragon · 远端 · 常设授权", button_s_blue(34, "看")),
-        ],
-        land(),
-    );
-    page(left("擎 · 设置", 3, None), right)
-}
-
 fn settings() -> El {
     let row = |t: &str, m: &str, right: El| {
         list_row(El::text(t, TextStyle::new(fs_row_h(), ink()).bold().leading(1.2)), Some(meta(m)), vec![right])
     };
     let right = right_column(
         h1("设置"),
-        Some(segmented(&[(41, "系统"), (42, "权限"), (43, "账本"), (44, "记住的事")], 41)),
+        Some(segmented(&[(41, "系统"), (42, "权限"), (44, "记住的事")], 41)),
         vec![
             row("网络", "Wi‑Fi 家里 · 192.168.1.20 · 已对时", button_s(51, "改")),
             row("时区", "+08:00 · 上海", button_s(52, "改")),
@@ -260,7 +233,7 @@ fn main() {
     LANDSCAPE.store(is_landscape(w, h), std::sync::atomic::Ordering::Relaxed);
     let mut q = Qui::new(w, h, &fonts(&dir));
     println!("字体加载 {:?}，有中文字体：{}", t0.elapsed(), q.text.has_fonts());
-    let pages: Vec<(&str, fn() -> El)> = vec![("home", home), ("stream", stream), ("ledger", ledger), ("settings", settings), ("cards", cards)];
+    let pages: Vec<(&str, fn() -> El)> = vec![("home", home), ("stream", stream), ("settings", settings), ("cards", cards)];
     for (name, build) in pages {
         let tree = build();
         let t = Instant::now();

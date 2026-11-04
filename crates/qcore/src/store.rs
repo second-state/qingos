@@ -1,41 +1,15 @@
-//! 记忆：一个 SQLite 文件，三样东西——账本、权限、事实。
+//! 存储：一个 SQLite 文件。里面有权限、事实、设置、`model_calls`。
 //!
-//! 账本只追加不修改：撤销是一条新记录（`undo_of` 指向原记录），
-//! 一次性权限的消耗也是一条新记录（`grant_uses`）。谁做的、谁确认的，永远查得到。
+//! 一次性权限的消耗是一条新记录（`grant_uses`）。
+//! 做过的动作不在这里：守门人写日志（docs/adr/0023）。老库里的 `ledger` 表留着，不再读写。
 
-use crate::capability::Effect;
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use serde_json::Value;
 use std::sync::{Arc, Mutex};
 
 pub struct Store {
     conn: Mutex<Connection>,
-}
-
-/// 账本里的一行。
-#[derive(Debug, Clone, Serialize)]
-pub struct Entry {
-    pub id: i64,
-    pub ts: String,
-    /// 谁执行的，一般是 `agent:qing`。
-    pub actor: String,
-    /// 替谁做的。
-    pub on_behalf_of: String,
-    /// 谁按了确认键；没按就是 None。
-    pub confirmed_by: Option<String>,
-    pub capability: String,
-    pub args: Value,
-    pub result: Value,
-    pub summary: String,
-    pub effect: Effect,
-    /// 这条是撤销；指向被撤销的那条。
-    pub undo_of: Option<i64>,
-    /// 哪个 agent 包提议的（`qing@2026.10.22#1a2b3c4d`）；人直接做的、app 自己做的为空。
-    pub agent: Option<String>,
-    /// 哪个模型提议的（`后端:型号`）。
-    pub model: Option<String>,
 }
 
 /// 一条权限，给控制台看的。
@@ -52,37 +26,7 @@ pub struct Grant {
     pub revoked: bool,
 }
 
-#[derive(Debug, Clone)]
-pub struct NewEntry {
-    pub actor: String,
-    pub on_behalf_of: String,
-    pub confirmed_by: Option<String>,
-    pub capability: String,
-    pub args: Value,
-    pub result: Value,
-    pub summary: String,
-    pub effect: Effect,
-    pub undo_of: Option<i64>,
-    pub agent: Option<String>,
-    pub model: Option<String>,
-}
-
 const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS ledger (
-  id INTEGER PRIMARY KEY,
-  ts TEXT NOT NULL,
-  actor TEXT NOT NULL,
-  on_behalf_of TEXT NOT NULL,
-  confirmed_by TEXT,
-  capability TEXT NOT NULL,
-  args TEXT NOT NULL,
-  result TEXT NOT NULL,
-  summary TEXT NOT NULL,
-  effect TEXT NOT NULL,
-  undo_of INTEGER,
-  agent TEXT,
-  model TEXT
-);
 CREATE TABLE IF NOT EXISTS grants (
   id INTEGER PRIMARY KEY,
   ts TEXT NOT NULL,
@@ -143,18 +87,13 @@ fn now() -> String {
 /// 今天的一行用量：(主体, 后端, 次数, 进, 出, 出门的次数)。
 pub type UsageRow = (String, String, u64, u64, u64, u64);
 
-/// 只能读的账本和记忆，给大脑。大脑写账本只能通过守门人，写记忆只能通过 `qing.remember` 这个能力。
+/// 只能读的记忆，给大脑。大脑写记忆只能通过 `qing.remember` 这个能力。
 #[derive(Clone)]
 pub struct ReadOnly(Arc<Store>);
 
 impl ReadOnly {
     pub fn new(store: Arc<Store>) -> Self {
         ReadOnly(store)
-    }
-
-    /// 人和 agent 做的事。app 自己联网的行不给大脑：「刚才做了什么」不该被它们占满。
-    pub fn recent(&self, n: usize) -> Result<Vec<Entry>> {
-        self.0.recent_acts(n)
     }
 
     /// 常驻的记忆：每次都进系统提示。
@@ -190,9 +129,6 @@ impl Store {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
         }
         let _ = conn.execute("ALTER TABLE model_calls ADD COLUMN cached INTEGER NOT NULL DEFAULT 0", []);
-        for col in ["agent TEXT", "model TEXT"] {
-            let _ = conn.execute(&format!("ALTER TABLE ledger ADD COLUMN {col}"), []);
-        }
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -200,79 +136,6 @@ impl Store {
 
     pub fn in_memory() -> Result<Self> {
         Self::open(":memory:")
-    }
-
-    // ---- 账本 ----
-
-    pub fn append(&self, e: NewEntry) -> Result<i64> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO ledger (ts, actor, on_behalf_of, confirmed_by, capability, args, result, summary, effect, undo_of, agent, model)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                now(),
-                e.actor,
-                e.on_behalf_of,
-                e.confirmed_by,
-                e.capability,
-                e.args.to_string(),
-                e.result.to_string(),
-                e.summary,
-                e.effect.as_str(),
-                e.undo_of,
-                e.agent,
-                e.model,
-            ],
-        )?;
-        Ok(conn.last_insert_rowid())
-    }
-
-    /// 最近 n 条人和 agent 做的事，新的在前。app 自己联网的那些行不算。
-    pub fn recent_acts(&self, n: usize) -> Result<Vec<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(&format!("{SELECT} WHERE l.actor NOT LIKE 'app:%' ORDER BY l.id DESC LIMIT ?1"))?;
-        let rows = stmt.query_map(params![n as i64], row_to_entry)?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-    }
-
-    /// 最近 n 条，新的在前。
-    pub fn recent(&self, n: usize) -> Result<Vec<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(&format!("{SELECT} ORDER BY id DESC LIMIT ?1"))?;
-        let rows = stmt.query_map(params![n as i64], row_to_entry)?;
-        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
-    }
-
-    /// 最近一条在世界上留了痕迹、还没被撤销的记录。
-    /// 某个主体最近一件留了痕迹、还没撤的事。只看它自己做的：装的 agent 在后台刚做的事，
-    /// 人说「撤销」撤的不该是那件。
-    pub fn last_effectful(&self, actor: &str) -> Result<Option<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "{SELECT} WHERE l.actor = ?1 AND l.effect != 'none' AND l.undo_of IS NULL
-               AND NOT EXISTS (SELECT 1 FROM ledger u WHERE u.undo_of = l.id)
-             ORDER BY l.id DESC LIMIT 1"
-        );
-        Ok(conn.query_row(&sql, [actor], row_to_entry).optional()?)
-    }
-
-    /// 某个能力最近一件还没撤的事（“上次那家外卖”“那个航班提醒”）。
-    pub fn last_of(&self, capability: &str) -> Result<Option<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let sql = format!(
-            "{SELECT} WHERE l.capability = ?1 AND l.undo_of IS NULL
-               AND NOT EXISTS (SELECT 1 FROM ledger u WHERE u.undo_of = l.id)
-             ORDER BY l.id DESC LIMIT 1"
-        );
-        Ok(conn
-            .query_row(&sql, params![capability], row_to_entry)
-            .optional()?)
-    }
-
-    pub fn get(&self, id: i64) -> Result<Option<Entry>> {
-        let conn = self.conn.lock().unwrap();
-        let sql = format!("{SELECT} WHERE l.id = ?1");
-        Ok(conn.query_row(&sql, params![id], row_to_entry).optional()?)
     }
 
     // ---- 权限 ----
@@ -587,49 +450,9 @@ fn pairs(s: &str) -> std::collections::HashSet<String> {
     out
 }
 
-const SELECT: &str = "SELECT l.id, l.ts, l.actor, l.on_behalf_of, l.confirmed_by, l.capability, l.args, l.result, l.summary, l.effect, l.undo_of, l.agent, l.model FROM ledger l";
-
-fn row_to_entry(r: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
-    let args: String = r.get(6)?;
-    let result: String = r.get(7)?;
-    let effect: String = r.get(9)?;
-    Ok(Entry {
-        id: r.get(0)?,
-        ts: r.get(1)?,
-        actor: r.get(2)?,
-        on_behalf_of: r.get(3)?,
-        confirmed_by: r.get(4)?,
-        capability: r.get(5)?,
-        args: serde_json::from_str(&args).unwrap_or(Value::Null),
-        result: serde_json::from_str(&result).unwrap_or(Value::Null),
-        summary: r.get(8)?,
-        effect: Effect::parse(&effect),
-        undo_of: r.get(10)?,
-        agent: r.get(11)?,
-        model: r.get(12)?,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
-
-    fn entry(cap: &str, effect: Effect) -> NewEntry {
-        NewEntry {
-            actor: "agent:qing".into(),
-            on_behalf_of: "user:test".into(),
-            confirmed_by: None,
-            capability: cap.into(),
-            args: json!({}),
-            result: json!({}),
-            summary: cap.into(),
-            effect,
-            undo_of: None,
-            agent: None,
-            model: None,
-        }
-    }
 
     #[test]
     fn commit_survives_power_loss() {
@@ -640,26 +463,6 @@ mod tests {
         let level: i64 = s.conn.lock().unwrap().query_row("PRAGMA synchronous", [], |r| r.get(0)).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(level, 3);
-    }
-
-    #[test]
-    fn ledger_is_append_only_and_undo_is_a_row() {
-        let s = Store::in_memory().unwrap();
-        let a = s.append(entry("light.set", Effect::Reversible)).unwrap();
-        let _q = s.append(entry("flight.search", Effect::None)).unwrap();
-        // 最近一条留了痕迹的是灯，不是查询。
-        assert_eq!(s.last_effectful("agent:qing").unwrap().unwrap().id, a);
-        // 别的 agent 做的事不在这个主体的「上一步」里。
-        let mut other = entry("timer.set", Effect::Reversible);
-        other.actor = "agent:管家".into();
-        s.append(other).unwrap();
-        assert_eq!(s.last_effectful("agent:qing").unwrap().unwrap().id, a);
-        // 撤销是新的一行。
-        let mut u = entry("light.set", Effect::Reversible);
-        u.undo_of = Some(a);
-        s.append(u).unwrap();
-        assert!(s.last_effectful("agent:qing").unwrap().is_none());
-        assert_eq!(s.recent(10).unwrap().len(), 4);
     }
 
     #[test]
@@ -725,17 +528,5 @@ mod tests {
         let ro = ReadOnly::new(Arc::new(s));
         let used = ro.dated_for("agent:qing", "体检要空腹吗").unwrap();
         assert!(ro.0.facts_all().unwrap().iter().any(|f| f.id == used[0].id && f.last_used.is_some()));
-    }
-
-    #[test]
-    fn ledger_remembers_agent_pack_and_model() {
-        let s = Store::in_memory().unwrap();
-        let mut e = entry("light.set", Effect::Reversible);
-        e.agent = Some("qing@1#abcd".into());
-        e.model = Some("main:claude".into());
-        s.append(e).unwrap();
-        let got = s.recent(1).unwrap();
-        assert_eq!(got[0].agent.as_deref(), Some("qing@1#abcd"));
-        assert_eq!(got[0].model.as_deref(), Some("main:claude"));
     }
 }

@@ -25,11 +25,10 @@ fn settings_list(landscape: bool) -> El {
         nav_row(11, Glyph::Cloud, "模型", Some("main · claude-haiku-4-5 · 今天 12 次".into())),
         nav_row(12, Glyph::Agent, "agent", Some("闲着 · 2 个人格".into())),
         nav_row(13, Glyph::Key, "权限", Some("3 条常设".into())),
-        nav_row(14, Glyph::Ledger, "账本", Some("今天 5 笔".into())),
         nav_row(15, Glyph::Bookmark, "记住的事", Some("4 条".into())),
         nav_row(16, Glyph::Apps, "app", Some("5 个，1 个后装".into())),
     ];
-    // 横屏七行放不下：分两列。竖屏一列。
+    // 横屏六行放不下：分两列。竖屏一列。
     let content = if landscape {
         let mut rows = rows;
         let right: Vec<El> = rows.split_off(4);
@@ -89,7 +88,7 @@ fn sheet() -> El {
         (Glyph::Agent, "agent"),
         (Glyph::Person, "人格/主体"),
         (Glyph::Key, "权限"),
-        (Glyph::Ledger, "账本"),
+        (Glyph::Ledger, "记录"),
         (Glyph::Bookmark, "记住的事"),
         (Glyph::Apps, "app"),
         (Glyph::Box, "出厂"),

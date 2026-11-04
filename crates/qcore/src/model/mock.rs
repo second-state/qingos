@@ -5,6 +5,7 @@
 //! - 对意图：本地能力优先（和核心的本地闭环一个顺序），然后其它能力。
 //! - 指代：参数里出现"上次""刚才""那家"这类词，就去回合上下文里"最近做过"的那几行找同一个能力上次的参数。
 //! - 打招呼：调所有声明了 `briefing` 的能力，把它们的 spoken 念出来。
+//! - 回顾：问「做了什么」，就把「最近做过」那几行的摘要念出来。
 
 use super::{Message, Model, ModelReply};
 use crate::types::{Risk, ToolCall, ToolSpec};
@@ -93,6 +94,9 @@ impl Model for MockModel {
                 usage: Default::default(),
             });
         }
+        if ["做了什么", "干了什么", "做过什么"].iter().any(|w| text.contains(w)) {
+            return Ok(ModelReply { text: Some(recap(system)), tool_calls: vec![], usage: Default::default() });
+        }
         if is_greeting(text) {
             // 系统已经回过"早上好"了；模型只管简报。
             let calls: Vec<ToolCall> = tools
@@ -141,6 +145,29 @@ fn is_greeting(t: &str) -> bool {
     ]
     .iter()
     .any(|g| t.starts_with(g))
+}
+
+/// 「最近做过」那几行的摘要，新的在前。行的样子见 [`resolve_references`]。
+/// 前几轮的回合上下文也在消息里：只看最后一块。
+fn recap(system: &str) -> String {
+    let last = system.rfind("最近做过").map_or("", |i| &system[i..]);
+    let done: Vec<&str> = last
+        .lines()
+        .skip(1)
+        .take_while(|l| l.starts_with("- "))
+        .filter_map(|l| {
+            // 摘要里也可能有「：」，所以从参数 JSON 结束的地方切。
+            let at = l.find('{')?;
+            let mut it = serde_json::Deserializer::from_str(&l[at..]).into_iter::<Value>();
+            it.next()?.ok()?;
+            l[at + it.byte_offset()..].strip_prefix('：')
+        })
+        .collect();
+    if done.is_empty() {
+        "还什么都没做。".into()
+    } else {
+        format!("最近做了：{}。", done.join("；"))
+    }
 }
 
 /// "上次那家"：从回合上下文的"最近做过"里找同一个能力上次的参数，替掉带指代的那些。
@@ -259,12 +286,14 @@ mod tests {
     }
 
     #[test]
-    fn last_time_comes_from_the_ledger() {
+    fn last_time_comes_from_recent_acts() {
         let mut c = route("订一份上次那家的外卖", &tools()).unwrap();
         assert_eq!(c.args["item"], "上次那家");
         let system = "最近做过（新的在前）：\n- 2026-10-04 07:00:00 order.place {\"item\":\"麻辣烫\"}：下单了：麻辣烫\n";
         resolve_references(&mut c, system);
         assert_eq!(c.args["item"], "麻辣烫");
+        assert_eq!(recap(system), "最近做了：下单了：麻辣烫。");
+        assert_eq!(recap(""), "还什么都没做。");
     }
 
     #[tokio::test]

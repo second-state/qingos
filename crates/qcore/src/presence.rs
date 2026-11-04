@@ -62,10 +62,9 @@ impl Presence {
         self.bus.emit(Event::Quit);
     }
 
-    /// 账本里多了一条；有小屏的设备把它显示出来。
-    pub fn acted(&self, id: i64, summary: &str) {
+    /// 守门人放行的一个能力做完了；终端和控制台把它显示出来。
+    pub fn acted(&self, summary: &str) {
         self.bus.emit(Event::Acted {
-            id,
             summary: summary.to_string(),
         });
     }

@@ -177,13 +177,13 @@ if [ "${ARCH:-}" = arm64 ] && [ -x image/out/dev/bin/busybox ]; then
   echo "   开发盘 $OUT/qing-dev.squashfs（$(du -h "$OUT/qing-dev.squashfs" | cut -f1)）"
 fi
 
-echo "== 状态盘（ext4，卷标 qing-state）：账本、设置、key"
+echo "== 状态盘（ext4，卷标 qing-state）：授权、设置、key"
 if [ ! -f "$OUT/qing-state.img" ]; then
   truncate -s 64M "$OUT/qing-state.img"
   mkfs.ext4 -q -F -L qing-state "$OUT/qing-state.img"
   echo "   新建 $OUT/qing-state.img（删掉它就是恢复出厂）"
 else
-  echo "   已有 $OUT/qing-state.img，账本还在"
+  echo "   已有 $OUT/qing-state.img，里面的数据还在"
 fi
 
 echo "== 内核"

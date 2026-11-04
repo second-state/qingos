@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fmt;
 
-/// 主体：人和 agent 都是主体。账本和权限都挂在主体上。
+/// 主体：人和 agent 都是主体。授权挂在主体上。
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Principal {
     User(String),
@@ -16,7 +16,7 @@ impl Principal {
     pub fn agent(name: impl Into<String>) -> Self {
         Principal::Agent(name.into())
     }
-    /// 账本里的写法：`user:dragon`、`agent:qing`。
+    /// 日志和授权里的写法：`user:dragon`、`agent:qing`。
     pub fn id(&self) -> String {
         match self {
             Principal::User(n) => format!("user:{n}"),

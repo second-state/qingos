@@ -2,11 +2,11 @@
 //!
 //! | 能力 | 档 | 痕迹 |
 //! |---|---|---|
-//! | `light.set` 调灯 | 本地可逆 | 可撤 |
-//! | `timer.set` 计时 | 本地可逆 | 可撤（取消） |
+//! | `light.set` 调灯 | 本地可逆 | 可逆（再调一次） |
+//! | `timer.set` 计时 | 本地可逆 | 可逆 |
 //! | `flight.search` 查航班 | 远端可逆 | 无（只是查） |
 //! | `miles.check` 查里程 | 远端可逆 | 无（要的是"用你的账户"：每次都得允许） |
-//! | `order.place` 点外卖 | 不可逆 | 撤不了 |
+//! | `order.place` 点外卖 | 不可逆 | 永久 |
 //!
 //! 这五个是样板，假的：灯是一个数字，航班是写死的表。真的在 [`real`] 里：
 //!
@@ -99,12 +99,6 @@ impl Capability for Light {
         let prev = std::mem::replace(&mut *self.level.lock().unwrap(), now);
         // 本地动作：灯闪一下就够了，不出卡、不说话。
         Ok(Outcome::silent(json!({ "prev": prev, "now": now }), format!("灯 → {now}%"), Effect::Reversible))
-    }
-
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let prev = result["prev"].as_u64().ok_or_else(|| anyhow!("没记下之前的亮度"))? as u8;
-        *self.level.lock().unwrap() = prev;
-        Ok(format!("灯回到 {prev}%"))
     }
 }
 
@@ -210,7 +204,7 @@ impl Capability for Timer {
         save_timers(&t);
         // 到点运行时给一个 timer 事件，记号里带 id。
         host::after(seconds, &format!("timer:{id}"));
-        // 账本里记下提醒的是什么："把那个航班提醒取消"靠这些字找回来。
+        // 一句话里写提醒的是什么：日志和「最近做过」里看得出是哪个提醒。
         // 按钟点设的就说钟点："明天 08:00"比"十四小时四十五分一秒后"好懂。
         // 时间放前头：「提醒：闹钟时间到了（今天 16:00）」读着像已经响了（2026-10-28 板子上）。
         let when = match at {
@@ -223,20 +217,6 @@ impl Capability for Timer {
         };
         let summary = if label == "时间到" && at.is_none() { format!("计时 {seconds} 秒") } else { format!("{when}提醒你：{label}") };
         Ok(Outcome::silent(json!({ "timer_id": id, "seconds": seconds, "label": label }), summary, Effect::Reversible))
-    }
-
-    fn undo(&self, _args: &Value, result: &Value) -> Result<String> {
-        let id = result["timer_id"].as_u64().ok_or_else(|| anyhow!("没有 timer_id"))?;
-        let mut t = timers();
-        match t.items.iter().position(|r| r.id == id) {
-            Some(pos) => {
-                t.items.remove(pos);
-                save_timers(&t);
-                host::cancel(&format!("timer:{id}"));
-                Ok("计时取消了".into())
-            }
-            None => Ok("那个计时已经到点了".into()),
-        }
     }
 }
 
@@ -392,7 +372,7 @@ impl Capability for Order {
             }),
             risk: Risk::Irreversible,
             preview: Some("点一份{item}并付款".into()),
-            // "订一份上次那家的外卖"：item 会是"上次那家"，模型拿账本里上一次的参数换掉它。
+            // "订一份上次那家的外卖"：item 会是"上次那家"，模型拿「最近做过」里上一次的参数换掉它。
             intents: vec![Intent::new("点 {item:word} 外卖"), Intent::new("订 {item:word} 外卖"), Intent::new("来 {item:word} 外卖")],
             settings: vec![],
             briefing: false,
@@ -421,21 +401,17 @@ mod tests {
     }
 
     #[test]
-    fn light_sets_and_undoes() {
+    fn light_sets() {
         let l = Light::default();
         let o = l.call(json!({ "brightness": 30 })).unwrap();
         assert_eq!(*l.level.lock().unwrap(), 30);
         assert_eq!(o.effect, Effect::Reversible);
-        let msg = l.undo(&json!({}), &o.result).unwrap();
-        assert_eq!(*l.level.lock().unwrap(), 100);
-        assert!(msg.contains("100"));
     }
 
     #[test]
-    fn order_cannot_be_undone() {
+    fn order_is_permanent() {
         let o = Order.call(json!({ "item": "咖啡" })).unwrap();
         assert_eq!(o.effect, Effect::Permanent);
-        assert!(Order.undo(&json!({}), &o.result).is_err());
     }
 
     #[test]
@@ -446,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn timer_persists_and_cancels() {
+    fn timer_persists_and_fires() {
         // real.rs 的测试会清空 host 的数据：排队，开头自己清干净。
         let _g = HOST.lock().unwrap_or_else(|e| e.into_inner());
         host::test::reset();
@@ -456,10 +432,8 @@ mod tests {
         // 存下来了：清掉内存里的，再读还在。
         *TIMERS.lock().unwrap() = None;
         assert!(timers().items.iter().any(|r| r.id == id && r.label == "喝水"));
-        assert_eq!(Timer.undo(&json!({}), &o.result).unwrap(), "计时取消了");
-        assert!(timers().items.is_empty());
-        assert_eq!(Timer.undo(&json!({}), &o.result).unwrap(), "那个计时已经到点了");
         // 到点：从表里拿掉。
+        timer_event(&json!({ "kind": "timer", "tag": format!("timer:{id}") }));
         let o2 = Timer.call(json!({ "seconds": 1, "label": "泡面" })).unwrap();
         let id2 = o2.result["timer_id"].as_u64().unwrap();
         timer_event(&json!({ "kind": "timer", "tag": format!("timer:{id2}") }));

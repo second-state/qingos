@@ -1,9 +1,9 @@
-//! 一次调用的结果：给模型看的、记账的、给人看的，和它留下的痕迹。
+//! 一次调用的结果：给模型看的、写日志的、给人看的，和它留下的痕迹。
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-/// 一次调用在世界上留下的痕迹。账本靠它决定能不能撤。
+/// 一次调用在世界上留下的痕迹。守门人把它写进日志。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
@@ -36,15 +36,15 @@ impl Effect {
 pub struct Outcome {
     /// 给模型看的结果。
     pub result: Value,
-    /// 账本里的那行字。
+    /// 一句话：日志和「最近做过」里写这个。
     pub summary: String,
     pub effect: Effect,
-    /// 给人看的：一张卡，带念出来的话。没有就只记账不说话（本地动作）。
+    /// 给人看的：一张卡，带念出来的话。没有就只写日志不说话（本地动作）。
     pub card: Option<crate::card::Card>,
 }
 
 impl Outcome {
-    /// 只记账、不说话的结果（本地动作）。
+    /// 只写日志、不说话的结果（本地动作）。
     pub fn silent(result: Value, summary: impl Into<String>, effect: Effect) -> Self {
         Outcome {
             result,

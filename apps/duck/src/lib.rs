@@ -100,7 +100,7 @@ fn num(a: &Value, k: &str, default: f32) -> f32 {
     }
 }
 
-/// 坐着来的动作：账本上写先站起来。
+/// 坐着来的动作：summary 里写先站起来。
 fn first(stood: bool, what: String) -> String {
     if stood {
         format!("先站起来，再{what}")
@@ -109,7 +109,7 @@ fn first(stood: bool, what: String) -> String {
     }
 }
 
-/// 现在做；`after` 是 true 就排到前面的动作后面。返回账本上的话。
+/// 现在做；`after` 是 true 就排到前面的动作后面。返回 summary。
 fn go(c: &mut Control, a: &Value, cmd: Cmd, what: String) -> Result<String, String> {
     if a["after"] == true {
         return Ok(match c.later(cmd)? {

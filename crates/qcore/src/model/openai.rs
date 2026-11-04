@@ -90,11 +90,18 @@ impl Model for OpenAiModel {
             .await
             .context("连不上模型")?;
         let mut acc = Stream::default();
-        super::read_sse(resp, |ev| {
+        let whole = super::read_sse(resp, |ev| {
             acc.feed(&ev, on_text);
             Ok(())
         })
         .await?;
+        if let Some(whole) = whole {
+            let r = reply_of(&whole);
+            if let Some(t) = &r.text {
+                on_text(t);
+            }
+            return Ok(r);
+        }
         Ok(acc.reply())
     }
 
@@ -116,42 +123,7 @@ impl Model for OpenAiModel {
             .send()
             .await
             .context("连不上模型")?;
-        let resp: Value = super::read_json(resp).await?;
-
-        let msg = &resp["choices"][0]["message"];
-        let text = msg["content"].as_str().map(str::to_string);
-        let tool_calls = msg["tool_calls"]
-            .as_array()
-            .map(|calls| {
-                calls
-                    .iter()
-                    .filter_map(|c| {
-                        let f = &c["function"];
-                        let args = f["arguments"]
-                            .as_str()
-                            .and_then(|s| serde_json::from_str(s).ok())
-                            .unwrap_or_else(|| json!({}));
-                        Some(ToolCall {
-                            id: c["id"].as_str()?.to_string(),
-                            name: super::our_name(f["name"].as_str()?),
-                            args,
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let usage = super::Usage {
-            input: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
-            output: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
-            // OpenAI 自己按前缀缓存，不用标记；读了多少在这里。
-            cached: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
-        };
-        Ok(ModelReply {
-            text,
-            tool_calls,
-            usage,
-        })
+        Ok(reply_of(&super::read_json(resp).await?))
     }
 }
 
@@ -203,6 +175,44 @@ impl OpenAiModel {
             .context("连不上识别后端")?;
         let resp: Value = super::read_json(resp).await?;
         resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")
+    }
+}
+
+/// 一次给全的回答（Chat Completions 的 JSON）。
+fn reply_of(resp: &Value) -> ModelReply {
+    let msg = &resp["choices"][0]["message"];
+    let text = msg["content"].as_str().map(str::to_string);
+    let tool_calls = msg["tool_calls"]
+        .as_array()
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|c| {
+                    let f = &c["function"];
+                    let args = f["arguments"]
+                        .as_str()
+                        .and_then(|s| serde_json::from_str(s).ok())
+                        .unwrap_or_else(|| json!({}));
+                    Some(ToolCall {
+                        id: c["id"].as_str()?.to_string(),
+                        name: super::our_name(f["name"].as_str()?),
+                        args,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let usage = super::Usage {
+        input: resp["usage"]["prompt_tokens"].as_u64().unwrap_or(0),
+        output: resp["usage"]["completion_tokens"].as_u64().unwrap_or(0),
+        // OpenAI 自己按前缀缓存，不用标记；读了多少在这里。
+        cached: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
+    };
+    ModelReply {
+        text,
+        tool_calls,
+        usage,
     }
 }
 

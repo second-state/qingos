@@ -60,28 +60,7 @@ impl Model for AnthropicModel {
             .send()
             .await
             .context("连不上模型")?;
-        let resp: Value = super::read_json(resp).await?;
-
-        let mut text = String::new();
-        let mut tool_calls = Vec::new();
-        for block in resp["content"].as_array().cloned().unwrap_or_default() {
-            match block["type"].as_str() {
-                Some("text") => text.push_str(block["text"].as_str().unwrap_or("")),
-                Some("tool_use") => tool_calls.push(ToolCall {
-                    id: block["id"].as_str().unwrap_or("").to_string(),
-                    name: super::our_name(block["name"].as_str().unwrap_or("")),
-                    args: block.get("input").cloned().unwrap_or_else(|| json!({})),
-                }),
-                _ => {}
-            }
-        }
-        let text = (!text.trim().is_empty()).then_some(text);
-        let usage = usage_of(&resp["usage"]);
-        Ok(ModelReply {
-            text,
-            tool_calls,
-            usage,
-        })
+        Ok(reply_of(&super::read_json(resp).await?))
     }
 
     /// 流式（`"stream": true`）：文字块的字一到就交出去；工具调用的参数是一段段 JSON，收齐了再解。
@@ -98,8 +77,38 @@ impl Model for AnthropicModel {
             .await
             .context("连不上模型")?;
         let mut acc = Stream::default();
-        super::read_sse(resp, |ev| acc.feed(&ev, on_text)).await?;
+        if let Some(whole) = super::read_sse(resp, |ev| acc.feed(&ev, on_text)).await? {
+            let r = reply_of(&whole);
+            if let Some(t) = &r.text {
+                on_text(t);
+            }
+            return Ok(r);
+        }
         Ok(acc.reply())
+    }
+}
+
+/// 一次给全的回答（Messages API 的 JSON）。
+fn reply_of(resp: &Value) -> ModelReply {
+    let mut text = String::new();
+    let mut tool_calls = Vec::new();
+    for block in resp["content"].as_array().cloned().unwrap_or_default() {
+        match block["type"].as_str() {
+            Some("text") => text.push_str(block["text"].as_str().unwrap_or("")),
+            Some("tool_use") => tool_calls.push(ToolCall {
+                id: block["id"].as_str().unwrap_or("").to_string(),
+                name: super::our_name(block["name"].as_str().unwrap_or("")),
+                args: block.get("input").cloned().unwrap_or_else(|| json!({})),
+            }),
+            _ => {}
+        }
+    }
+    let text = (!text.trim().is_empty()).then_some(text);
+    let usage = usage_of(&resp["usage"]);
+    ModelReply {
+        text,
+        tool_calls,
+        usage,
     }
 }
 

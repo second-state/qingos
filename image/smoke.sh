@@ -175,10 +175,17 @@ LOG2=$OUT/boot2.log
 feed2() {
   sleep "${BOOT_WAIT:-25}"
   printf '/ledger\n';  sleep 2
+  # 按天的日志：第一次开机的话重启以后还在，控制台读得到。
+  local code
+  code=$(grep -o '口令 [0-9]\{4\}' "$LOG2" | head -1 | cut -d' ' -f2)
+  { curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?days=1"; echo
+    curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)" | head -c 200000; } > "$DAY_LOG" 2>&1
   printf '/sh\n';      sleep 1
   printf '/reset 确定\n'; sleep 6   # 恢复出厂：写标记、重启（QEMU 退出），第三次开机时清
 }
-feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | sed 's/\x1b\[[0-9;]*m//g' | tr -d '\r' > "$LOG2"
+DAY_LOG=$OUT/smoke-daylog.txt; : > "$DAY_LOG"
+# 行缓冲：feed2 要在跑的当中从 $LOG2 里读口令。
+feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG2"
 
 # 第三次开机：恢复出厂清过了，账本是空的，数据盘还在。最后从控制台要重启（不走串口）：运行时得自己退出来，
 # qinit 说「运行时说重启」（2026-10-21 板子上屏、控制台的重启卡在读串口的线程上，没生效）。
@@ -380,6 +387,20 @@ if grep -qF "恢复出厂：现在重启" "$LOG2" && grep -q "恢复出厂：清
 else
   echo "  FAIL 恢复出厂不对（看 $LOG2、$LOG3）"; fail=1
 fi
+echo "== 按天的日志：重启以后还在，恢复出厂清掉"
+TODAY=$(date -u +%F)
+if grep -qx "$TODAY" "$DAY_LOG" && grep -q "状态盘 /dev/vdb 挂到" "$DAY_LOG"; then
+  echo "  ok   第二次开机控制台读得到 $TODAY 的日志，有第一次开机"
+else
+  echo "  FAIL 第二次开机没读到按天的日志（看 $DAY_LOG）"; fail=1
+fi
+# 恢复出厂删了日志目录：第三次开机关机前写的只有它自己。
+n=$(debugfs -R "cat /log/$TODAY.log" "$QING_STATE" 2>/dev/null | grep -c "状态盘 /dev/vdb 挂到")
+if [ "$n" = 1 ]; then
+  echo "  ok   恢复出厂以后日志里只有第三次开机"
+else
+  echo "  FAIL 恢复出厂以后日志里有 $n 次开机（要 1 次）"; fail=1
+fi
 echo "== 控制台要重启：运行时自己退出来"
 if grep -qF "运行时说重启" "$LOG3"; then
   echo "  ok   qinit 收到了重启"
@@ -389,7 +410,7 @@ fi
 
 if [ "$fail" = 0 ]; then
   echo "== 全部通过"
-  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$LOG3" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE" "${QING_ESP:-}"
+  [ -n "${KEEP:-}" ] || rm -f "$LOG" "$LOG2" "$LOG3" "$DAY_LOG" "$MCU_LOG" "$CON_LOG" "$MSG_LOG" "$QING_STATE" "${QING_ESP:-}"
 else
   echo "== 有失败，串口记录在 $LOG" >&2
 fi

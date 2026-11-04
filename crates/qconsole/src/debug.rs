@@ -3,6 +3,26 @@
 
 /// 上次开机存在状态盘上的日志（qinit 写的）。
 pub const PREV_BOOT_LOG: &str = "/var/qing/log/boot.prev.log";
+/// qinit 按天存的日志（`YYYY-MM-DD.log`，UTC），留三十天。
+pub const LOG_DIR: &str = "/var/qing/log";
+
+/// 某一天的日志文件。`day` 不是 `YYYY-MM-DD` 就不认：不让它读这个目录以外的东西。
+pub fn day_log(day: &str) -> Option<std::path::PathBuf> {
+    let ok = day.len() == 10 && day.char_indices().all(|(i, c)| if i == 4 || i == 7 { c == '-' } else { c.is_ascii_digit() });
+    ok.then(|| std::path::Path::new(LOG_DIR).join(format!("{day}.log")))
+}
+
+/// 存着哪几天，新的在前。
+pub fn log_days() -> Vec<String> {
+    let mut days: Vec<String> = std::fs::read_dir(LOG_DIR)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".log").filter(|d| day_log(d).is_some()).map(String::from))
+        .collect();
+    days.sort_unstable_by(|a, b| b.cmp(a));
+    days
+}
 
 /// 最后 `n` 行；`n` 是 0 就全要。
 pub fn tail(s: &str, n: usize) -> String {
@@ -158,4 +178,13 @@ mod tests {
         let s = snapshot_text();
         assert!(s.contains("== 远程处理器 =="));
     }
+
+    #[test]
+    fn day_log_takes_only_dates() {
+        assert_eq!(day_log("2026-11-04").unwrap(), std::path::Path::new("/var/qing/log/2026-11-04.log"));
+        for bad in ["../etc/pw", "2026-11-4", "boot.prev", "2026/11/04", "2026-11-04/../x"] {
+            assert!(day_log(bad).is_none(), "{bad}");
+        }
+    }
+
 }

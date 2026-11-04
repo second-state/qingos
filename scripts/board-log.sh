@@ -5,6 +5,8 @@
 #   QING_CODE=1234 scripts/board-log.sh            这次开机：运行时 + 内核，各最后 300 行
 #   QING_CODE=1234 scripts/board-log.sh all        这次开机的全部
 #   QING_CODE=1234 scripts/board-log.sh prev       上次开机的（崩了、重启了看这个；qinit 存在状态盘上）
+#   QING_CODE=1234 scripts/board-log.sh days       按天存着哪几天（UTC，留三十天）
+#   QING_CODE=1234 scripts/board-log.sh 2026-11-04 那一天的全部（只有 init 和运行时，没有内核的）
 #   QING_CODE=1234 scripts/board-log.sh state      现在的样子：远程处理器、等着的驱动、声卡、网卡、屏、进程……
 #   后面再跟一个词，只看带它的行：scripts/board-log.sh all adsp
 #
@@ -16,8 +18,10 @@ case "${1:-now}" in
   now) path="/api/syslog?format=text" ;;
   all) path="/api/syslog?format=text&n=0" ;;
   prev) path="/api/syslog?prev=1&n=0" ;;
+  days) path="/api/syslog?days=1" ;;
+  ????-??-??) path="/api/syslog?day=$1&n=0" ;;
   state) path="/api/debug" ;;
-  *) sed -n '2,11p' "$0" >&2; exit 2 ;;
+  *) sed -n '2,13p' "$0" >&2; exit 2 ;;
 esac
 out=$(curl -sS -m 30 -H "X-Qing-Code: $CODE" "http://$HOST$path")
 if [ -n "${2:-}" ]; then

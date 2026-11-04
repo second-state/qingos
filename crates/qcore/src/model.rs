@@ -933,12 +933,17 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
 
 /// 读一条 SSE 流（`text/event-stream`）：每个 `data:` 的 JSON 交给 `f`。`[DONE]` 或流完了就停。
 /// 不是 2xx 就和 [`read_json`] 一样报状态码和正文头几行。
-pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serde_json::Value) -> Result<()>) -> Result<()> {
+/// 有的后端不认 `stream`，一次给全一个 JSON：回 `Some`，由后端当一次给全的回答解。不然这一轮什么都没有，也不报错。
+pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serde_json::Value) -> Result<()>) -> Result<Option<serde_json::Value>> {
     let status = resp.status();
     if !status.is_success() {
         let body = resp.text().await.unwrap_or_default();
         let brief: String = body.chars().take(300).collect();
         bail!("模型返回 {}：{}", status.as_u16(), brief.trim());
+    }
+    let sse = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
+    if !sse {
+        return read_json(resp).await.map(Some);
     }
     let mut buf: Vec<u8> = Vec::new();
     while let Some(chunk) = resp.chunk().await.context("模型的回应读不完")? {
@@ -949,7 +954,7 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
             let Some(data) = line.trim_end().strip_prefix("data:") else { continue };
             let data = data.trim();
             if data == "[DONE]" {
-                return Ok(());
+                return Ok(None);
             }
             if data.is_empty() {
                 continue;
@@ -957,7 +962,7 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
             f(serde_json::from_str(data).context("模型流里的一条不是 JSON")?)?;
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// 把回应读成 JSON；不是 2xx 就把状态码和正文头几行放进错误里（人要看得出是 key 错了还是型号不存在），key 不会在里面。

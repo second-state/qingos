@@ -83,7 +83,7 @@ async fn realtime_speak_then_hear_live() {
     cfg.model.backend = "mock".into();
     cfg.model.api_key_file = dir.join("model.key").to_string_lossy().into_owned();
     let svc = ModelService::new(&cfg, qcore::model::from_config(&cfg.model).unwrap(), Some(Arc::new(Store::in_memory().unwrap())));
-    let url = env_opt("QING_DASHSCOPE_URL").unwrap_or_else(|| "wss://dashscope.aliyuncs.com/api-ws/v1/realtime".into());
+    let url = env_opt("QING_DASHSCOPE_URL").unwrap_or_else(|| "wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime".into());
     let key = env("QING_DASHSCOPE_KEY");
     for (name, model) in [("hear", "qwen3-asr-flash-realtime"), ("say", "qwen3-tts-flash-realtime")] {
         svc.save_backend(BackendEdit { name: name.into(), backend: "realtime".into(), model: model.into(), base_url: url.clone(), key: Some(key.clone()), voice: None })

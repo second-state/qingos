@@ -123,6 +123,10 @@ impl Mind {
             rec.line(json!({ "type": "reply", "model": model, "text": reply.text, "calls": reply.tool_calls }));
 
             if reply.tool_calls.is_empty() {
+                // 回答也记进这一轮：下一轮带上前几轮时，模型要看得到自己答过了，不然它把前面的问题再答一遍（2026-11-04 真模型上看到的）。
+                if reply.text.as_ref().is_some_and(|t| !t.trim().is_empty()) {
+                    messages.push(Message::Assistant { text: reply.text.clone(), tool_calls: vec![] });
+                }
                 hooks::turn_end(self, reply.text, parts, agent, background, &turn, log, rec);
                 return Ok(());
             }

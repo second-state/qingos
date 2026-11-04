@@ -119,7 +119,8 @@
 
 - `QING_CODE=1234 scripts/board-log.sh`：这次开机的运行时和内核日志；`all` 全部，`prev` 上次开机，`state` 系统快照；后面跟一个词只看带它的行。
 - 走控制台的 `/api/syslog`、`/api/debug`，要口令，只读白名单里的文件。qinit 把日志存到状态盘 `/var/qing/log/boot.log`（上次的叫 boot.prev.log），
-  头十分钟十五秒一次，之后十分钟一次，运行时退出、关机、重启前各一次。debugfs 挂在 /sys/kernel/debug（看 devices_deferred）。
+  头十分钟十五秒一次，之后十分钟一次，运行时退出、关机、重启前各一次。
+  按天的日志在 `/var/qing/log/YYYY-MM-DD.log`（UTC），一分钟写一次盘，留三十天、最多 64 MB，恢复出厂时删。`board-log.sh days` 看有哪几天。debugfs 挂在 /sys/kernel/debug（看 devices_deferred）。
 - 开发者模式（docs/adr/0010）：`install.sh --try --dev`，或者设置 → 系统「开发者模式」（点两次，重启）。开着时口令是 1234，
   串口上 `/sh` 进 shell（开发盘里的 busybox 和 strace，挂在 /tools），`exit` 回到擎；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
 - 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着擎，路由器断电一分钟再通电，

@@ -335,3 +335,24 @@ async fn anthropic_stream_wire_format() {
     assert_eq!((r.text.as_deref(), r.usage.output), (Some("好的。"), 5));
     assert_eq!(seen.lock().unwrap().clone().unwrap().1["stream"], true);
 }
+
+/// 后端不认 stream，一次给全一个 JSON：照样拿到回答，字交出去，不是空的一轮（2026-11-04 smoke 里假的 Claude 就这样）。
+#[tokio::test]
+async fn a_stream_answered_whole_still_counts() {
+    std::env::set_var("QING_TEST_STREAM_KEY", "k");
+    let whole = json!({ "content": [{ "type": "text", "text": "好的。" }, { "type": "tool_use", "id": "t1", "name": "light__set", "input": {} }] });
+    let (url, _) = fake_raw("application/json", whole.to_string()).await;
+    let cfg = ModelCfg { backend: "anthropic".into(), base_url: url, api_key_env: "QING_TEST_STREAM_KEY".into(), model: "claude-x".into(), ..ModelCfg::default() };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    let mut got = String::new();
+    let r = m.complete_stream(&[Message::User("开灯".into())], &[], &mut |t: &str| got.push_str(t)).await.unwrap();
+    assert_eq!((got.as_str(), r.tool_calls[0].name.as_str()), ("好的。", "light.set"));
+
+    let whole = json!({ "choices": [{ "message": { "content": "明天晴。" } }] });
+    let (url, _) = fake_raw("application/json", whole.to_string()).await;
+    let cfg = ModelCfg { backend: "openai".into(), base_url: url, api_key_env: "QING_TEST_STREAM_KEY".into(), model: "m".into(), ..ModelCfg::default() };
+    let m = qcore::model::from_config(&cfg).unwrap();
+    let mut got = String::new();
+    let r = m.complete_stream(&[Message::User("天气".into())], &[], &mut |t: &str| got.push_str(t)).await.unwrap();
+    assert_eq!((got.as_str(), r.text.as_deref()), ("明天晴。", Some("明天晴。")));
+}

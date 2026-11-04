@@ -44,7 +44,10 @@ clean | grep "清单加牛奶\|牛奶" >/dev/null; check $? "账本里有断电�
 sed 's/\x1b\[[0-9;]*m//g' "$LOG" "$FINAL" | grep "这次启动算成功了" >/dev/null; check $? "启动分区写得进去（这次启动算成功）"
 ! clean | grep -E "账本打不开|database disk image is malformed|panicked" >/dev/null; check $? "账本没坏、运行时没崩"
 e2fsck -fn "$QING_STATE" >/dev/null 2>&1; check $? "状态盘文件系统检查干净"
-TAG=qing-build:$(shasum image/docker/Dockerfile | cut -c1-12)
+# 按天的日志：最后那次正常关机前写了盘。断电那几次一分钟内断，多半没写，这是设计上的。
+DAY=$(date -u +%F)
+debugfs -R "cat /log/$DAY.log" "$QING_STATE" 2>/dev/null | grep "状态盘 /dev/vdb 挂到" >/dev/null; check $? "按天的日志在状态盘上（log/$DAY.log）"
+TAG=qing-build:$(cat image/docker/Dockerfile image/docker/musl-cc.sh | shasum | cut -c1-12)
 docker run --rm -v "$PWD:$PWD" -w "$PWD" "$TAG" fsck.vfat -n "$QING_ESP" >/dev/null 2>&1; check $? "启动分区文件系统检查干净（平时只读挂，断电不留脏标记）"
 docker run --rm -v "$PWD:$PWD" -w "$PWD" "$TAG" mdir -b -i "$QING_ESP" ::/loader/entries 2>/dev/null | grep -x "::/loader/entries/qing-a.conf" >/dev/null; check $? "启动项去掉了计数（qing-a.conf）"
 if [ -z "$fail" ]; then echo "== 断电 $N 次以后照样起来"; rm -f "$QING_STATE" "$QING_ESP"; else echo "== 有一项没过，看 $FINAL"; exit 1; fi

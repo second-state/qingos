@@ -9,9 +9,12 @@
 //! 5. 顺手收掉别人留下的僵尸进程
 //! 6. 喂硬件看门狗：内核卡死、qinit 停了，硬件自己重启
 //! 7. 看运行时的心跳：卡住了（没崩、不动）就杀掉重起；十分钟卡三次就停喂看门狗，让硬件重启整台
+//! 8. 把 init 和运行时说的话按天存在状态盘上，留三十天（daylog.rs）
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
 //! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
+
+mod daylog;
 
 use nix::mount::{mount, MsFlags};
 use nix::sys::reboot::{reboot, RebootMode};
@@ -56,6 +59,8 @@ fn main() {
     factory_reset();
     seed_state();
     rotate_boot_log();
+    // 按天的日志：一分钟写一次盘，留三十天（daylog.rs）。
+    std::thread::spawn(daylog::keep);
     std::thread::spawn(start_remoteprocs);
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
@@ -510,8 +515,8 @@ fn unmount_disks() {
 
 /// 出厂带的东西放进状态盘：做镜像时给的模型 key（/etc/qing/model.key）。状态盘上已经有就不动。
 /// 恢复出厂：屏上或串口要了（状态盘上有 reset-requested），开机时运行时还没开账本，这里清。
-/// 只留不属于这个人的东西：固件、modem 的文件、日志、数据盘、开发盘。账本、设置、key、Wi‑Fi 口令、
-/// 后装的 app 和 app 的数据、开发者模式的开关都删。
+/// 只留不属于这个人的东西：固件、modem 的文件、数据盘、开发盘。账本、设置、key、Wi‑Fi 口令、
+/// 后装的 app 和 app 的数据、开发者模式的开关都删。日志也删：里面有这个人说过的话、做过的事（ADR 0023）。
 fn factory_reset() {
     let state = Path::new("/var/qing");
     if !state.join(RESET_FLAG).exists() {
@@ -524,7 +529,7 @@ fn factory_reset() {
 /// 状态盘上要了恢复出厂的标记。
 const RESET_FLAG: &str = "reset-requested";
 /// 恢复出厂时留着的：都不是人的数据。
-const KEEP_ON_RESET: [&str; 6] = ["firmware", "modem", "log", "qing-data.squashfs", "qing-dev.squashfs", "lost+found"];
+const KEEP_ON_RESET: [&str; 5] = ["firmware", "modem", "qing-data.squashfs", "qing-dev.squashfs", "lost+found"];
 
 /// 删掉状态盘下除了 KEEP_ON_RESET 以外的所有东西（标记也删）。返回删了什么。
 fn wipe_state(state: &Path) -> Vec<String> {
@@ -726,6 +731,7 @@ fn rotate_boot_log() {
 }
 
 fn save_boot_log() {
+    daylog::flush();
     let dir = Path::new(BOOT_LOG_DIR);
     let tmp = dir.join("boot.log.tmp");
     // 先写临时文件再改名：存到一半断电，boot.log 还是上一份完整的。
@@ -915,6 +921,7 @@ fn append_log(bytes: &[u8]) {
     if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(LOG_FILE) {
         let _ = f.write_all(bytes);
     }
+    daylog::append(bytes);
 }
 
 enum Exit {
@@ -997,10 +1004,10 @@ mod tests {
             fs::write(dir.join(f), "x").unwrap();
         }
         let gone = wipe_state(&dir);
-        assert_eq!(gone, ["apps", "data", "dev-mode", "model.key", "qing.db", "qing.db-wal", RESET_FLAG, "wifi.key"]);
+        assert_eq!(gone, ["apps", "data", "dev-mode", "log", "model.key", "qing.db", "qing.db-wal", RESET_FLAG, "wifi.key"]);
         let mut left: Vec<String> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
         left.sort();
-        assert_eq!(left, ["firmware", "log", "modem", "qing-data.squashfs"]);
+        assert_eq!(left, ["firmware", "modem", "qing-data.squashfs"]);
         assert!(dir.join("firmware/qcom/a.mbn").exists());
         fs::remove_dir_all(&dir).unwrap();
     }

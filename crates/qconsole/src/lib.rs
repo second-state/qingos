@@ -366,7 +366,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         ("GET", "/api/syslog") => {
             // 开机以来 init 和运行时说的话（/run/qing.log）加内核的（dmesg）。板子上没串口就看这个。
             // n=行数（0 是全部，默认 300）；prev=1 是上次开机存在状态盘上的；format=text 给命令行看。
+            // day=YYYY-MM-DD 是按天存的那一天（UTC，留三十天）；days=1 列出存着哪几天。
             let n = req.query("n").and_then(|v| v.parse().ok()).unwrap_or(300);
+            if req.query("days").as_deref() == Some("1") {
+                return Response::text(&debug::log_days().join("\n")).write(&mut sock).await;
+            }
+            if let Some(day) = req.query("day") {
+                let Some(path) = debug::day_log(&day) else {
+                    return Response::text("day 要是 YYYY-MM-DD").status(400).write(&mut sock).await;
+                };
+                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有 {day} 的日志：{e}）"));
+                return Response::text(&debug::tail(&text, n)).write(&mut sock).await;
+            }
             if req.query("prev").as_deref() == Some("1") {
                 let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
                 return Response::text(&debug::tail(&prev, n)).write(&mut sock).await;

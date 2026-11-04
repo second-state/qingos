@@ -49,7 +49,7 @@ memory_mb   = 64                  # wasm 的内存上限
 #   notice  外设报的事
 #   mute    静音开关
 events = ["tick"]
-pushes_per_hour = 6               # 主动推卡的上限，超了系统先不放
+pushes_per_hour = 6               # 主动推卡的上限，超了系统只画不念
 
 # 可选：随 app 来的人格。有自己的身份（agent:日程助手）和白名单；tools 不写就是 agenda.* 全部
 # [[agent]]
@@ -267,7 +267,7 @@ app 不自己存配置文件，不自己做设置页。
 { "jsonrpc": "2.0", "method": "notifications/qing/card", "params": { "kind": "notice", "body": "十分钟后产品周会", "spoken": "十分钟后产品周会。" } }
 ```
 
-系统决定什么时候、要不要给人看：静音时只画不念；一个 app 一小时超过 `pushes_per_hour` 张就先不放（没写是 6；提醒类的 app 写大一点）。
+系统决定什么时候、要不要给人看：静音时只画不念；一个 app 一小时超过 `pushes_per_hour` 张，超出的只画不念（没写是 6；提醒类的 app 写大一点）。
 免打扰时段和人说话的时候先攒着，过了一起放。常驻卡（`pin`）不算在上限里。
 时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。

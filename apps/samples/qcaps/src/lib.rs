@@ -139,13 +139,13 @@ fn save_timers(t: &Timers) {
     *TIMERS.lock().unwrap() = Some(t.clone());
 }
 
-/// 到点了：推一张卡（系统按节奏放；静音只画不念）。取消了的早就不在表里，不会推。
+/// 到点了：推一张卡。到点的事不攒（urgent）；静音只画不念。取消了的早就不在表里，不会推。
 fn fire(id: u64, late: bool) {
     let mut t = timers();
     let Some(pos) = t.items.iter().position(|r| r.id == id) else { return };
     let r = t.items.remove(pos);
     save_timers(&t);
-    host::push(Card::notice(fired_text(&r.label, late)));
+    host::push(Card::notice(fired_text(&r.label, late)).urgent());
 }
 
 /// 到点说的话。不再写「计时到了：」打头：标签常常自己就是「闹钟时间到了」，连起来说两遍（2026-10-28 板子上）。

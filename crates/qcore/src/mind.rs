@@ -387,7 +387,9 @@ impl Mind {
         }
         let (text, agent, me) = (ask.text.clone(), ask.agent.clone(), ask.me.clone());
         if let Err(e) = self.think(&text, agent.as_ref(), &me, rx, false, &mut rec).await {
-            self.say(&mut rec, format!("出了点问题：{e:#}"));
+            // 念给人听的不带链接和英文的报错：那些在日志里（[model] 那几行）。
+            let msg = if crate::model::unreachable(&e) { "连不上模型，可能是网断了。".to_string() } else { format!("出了点问题：{e}") };
+            self.say(&mut rec, msg);
         }
     }
 

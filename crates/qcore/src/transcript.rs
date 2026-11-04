@@ -26,6 +26,8 @@ pub struct Transcripts {
     dir: Option<PathBuf>,
     scrub: Scrub,
     seq: Arc<AtomicU64>,
+    /// 上次删老文件是 1970 年起的第几天：设备几周不重启，也每天删一次。
+    pruned: Arc<AtomicU64>,
 }
 
 impl Transcripts {
@@ -36,18 +38,18 @@ impl Transcripts {
         } else {
             Some(Path::new(db).parent().unwrap_or(Path::new(".")).join("transcripts"))
         };
-        Transcripts { dir, scrub, seq: Default::default() }
+        Transcripts { dir, scrub, seq: Default::default(), pruned: Default::default() }
     }
 
     pub fn none() -> Self {
-        Transcripts { dir: None, scrub: Arc::new(|s: &str| s.to_string()), seq: Default::default() }
+        Transcripts { dir: None, scrub: Arc::new(|s: &str| s.to_string()), seq: Default::default(), pruned: Default::default() }
     }
 
     pub fn dir(&self) -> Option<&Path> {
         self.dir.as_deref()
     }
 
-    /// 删掉超过 `KEEP_DAYS` 天的文件。开机时调一次。
+    /// 删掉超过 `KEEP_DAYS` 天的文件。开机时调一次；以后 `start` 每过一天调一次。
     pub fn prune(&self) {
         let Some(dir) = &self.dir else { return };
         let Ok(entries) = std::fs::read_dir(dir) else { return };
@@ -62,6 +64,10 @@ impl Transcripts {
 
     /// 开一个任务的记录。`head` 里放谁、什么来源、哪个 agent 包。
     pub fn start(&self, head: Value) -> Transcript {
+        let today = chrono::Utc::now().timestamp() as u64 / 86_400;
+        if self.pruned.swap(today, Ordering::Relaxed) != today {
+            self.prune();
+        }
         let file = self.dir.as_ref().and_then(|dir| {
             std::fs::create_dir_all(dir).ok()?;
             let n = self.seq.fetch_add(1, Ordering::Relaxed);
@@ -206,6 +212,25 @@ mod tests {
         assert_eq!(lines[0]["v"], FORMAT);
         assert_eq!(lines.iter().filter(|l| l["type"] == "system").count(), 2);
         assert!(!text.contains("13800000000") && text.contains("<私事>"));
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    /// 不重启也删老的：新的一天开第一个记录时删。
+    #[test]
+    fn a_new_day_prunes_without_a_reboot() {
+        let root = std::env::temp_dir().join(format!("qing-tr-prune-{}", std::process::id()));
+        let dir = root.join("transcripts");
+        std::fs::create_dir_all(&dir).unwrap();
+        let ts = Transcripts::beside(root.join("qing.db").to_str().unwrap(), Arc::new(|s: &str| s.to_string()));
+        ts.start(json!({}));
+        let old = dir.join("20260101-000000-0.jsonl");
+        let f = std::fs::File::create(&old).unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs((KEEP_DAYS + 1) * 86_400)).unwrap();
+        ts.start(json!({}));
+        assert!(old.exists(), "同一天不再删");
+        ts.pruned.store(0, Ordering::Relaxed);
+        ts.start(json!({}));
+        assert!(!old.exists(), "过了一天删");
         std::fs::remove_dir_all(&root).ok();
     }
 

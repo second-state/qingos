@@ -356,3 +356,18 @@ async fn a_stream_answered_whole_still_counts() {
     let r = m.complete_stream(&[Message::User("天气".into())], &[], &mut |t: &str| got.push_str(t)).await.unwrap();
     assert_eq!((got.as_str(), r.text.as_deref()), ("明天晴。", Some("明天晴。")));
 }
+
+/// 连不上（端口没人听）算没网：大脑说「网断了」，流式不整段再问。对方回了看不懂的，不算没网。
+#[tokio::test]
+async fn a_closed_port_counts_as_unreachable() {
+    std::env::set_var("QING_TEST_DOWN_KEY", "k");
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap();
+    let cfg = ModelCfg { backend: "anthropic".into(), base_url: format!("http://{closed}"), api_key_env: "QING_TEST_DOWN_KEY".into(), model: "claude-x".into(), ..ModelCfg::default() };
+    let e = qcore::model::from_config(&cfg).unwrap().complete(&[Message::User("开灯".into())], &[]).await.unwrap_err();
+    assert!(qcore::model::unreachable(&e), "{e:#}");
+
+    let (url, _) = fake_raw("application/json", "不是 JSON".into()).await;
+    let cfg = ModelCfg { base_url: url, ..cfg };
+    let e = qcore::model::from_config(&cfg).unwrap().complete(&[Message::User("开灯".into())], &[]).await.unwrap_err();
+    assert!(!qcore::model::unreachable(&e), "{e:#}");
+}

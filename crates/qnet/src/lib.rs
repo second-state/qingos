@@ -376,5 +376,7 @@ pub fn http_client() -> Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .dns_resolver(std::sync::Arc::new(Resolver))
         .timeout(Duration::from_secs(20))
+        // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
+        .connect_timeout(Duration::from_secs(5))
         .build()?)
 }

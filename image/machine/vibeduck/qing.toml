@@ -41,6 +41,7 @@ command = "/bin/qaudio"
 # 声卡先用 M5 Atom（固件 firmware/qatom，image/board/unoq/hardware.md「2026-10-26」）：麦克风和喇叭都在它上面。
 # 按名字找卡：板载那块和 Atom 谁先出来不一定，卡号会换。换普通 USB 声卡：写它在 /proc/asound/cards 里的名字。
 alsa = "qatom,0"
+# barge = true   # 插话（ADR 0024）：说话时人开口就停下来听。到货在真房间里验过再开
 memory_mb = 64
 
 [bridge]

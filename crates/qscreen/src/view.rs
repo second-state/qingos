@@ -3040,9 +3040,12 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
         Event::Sleep if matches!(&v.asking, Some(Asking::Listen)) || v.asking == Some(Asking::Wait(String::new())) => v.asking = None,
         // 听到了（识别出来的字，或者「再试一次」重发的那句）：等回答。
         Event::Heard(t) if v.asking.is_some() => v.asking = Some(Asking::Wait(t.clone())),
-        Event::Say(t) => {
+        Event::Say(t) | Event::SayPart(t) => {
             if let Some(q) = waiting {
                 v.asking = Some(Asking::Answer { q, a: t.clone() });
+            } else if let Some(Asking::Answer { a, .. }) = v.asking.as_mut().filter(|_| v.part) {
+                // 前面先说了几句：这句接上（`part` 由 lib.rs 在这之后改）。
+                a.push_str(t);
             }
         }
         // 本地就做完了（没问模型）：做了什么就是回答。
@@ -3503,6 +3506,13 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Heard(ref t)) if *t == q), "留着的那句重发");
         follow_ask(&mut v, &Event::Say("番茄炒蛋。".into()));
         assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "番茄炒蛋。".into() }));
+        // 流式回答：先说的几句和最后一段接在一起。
+        v.asking = Some(Asking::Wait(q.clone()));
+        follow_ask(&mut v, &Event::SayPart("番茄炒蛋。".into()));
+        v.part = true;
+        follow_ask(&mut v, &Event::Say("先炒蛋。".into()));
+        v.part = false;
+        assert_eq!(v.asking, Some(Asking::Answer { q: q.clone(), a: "番茄炒蛋。先炒蛋。".into() }));
         // 追问窗口还开着：回首页时不再录。
         v.ring = Some(RingState::Listening);
         act(&mut v, Act::AskBack, &bus, None);

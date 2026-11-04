@@ -141,9 +141,12 @@ fn after_call(
 }
 
 /// 回合结束：模型不再要做事，只有一句话（或者什么都没有）。
+/// `parts`：前面已经先说了几句（流式回答），这里只说剩下的。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn turn_end(
     m: &Mind,
     text: Option<String>,
+    parts: usize,
     agent: Option<&crate::config::AgentCfg>,
     background: bool,
     turn: &TurnState,
@@ -162,6 +165,7 @@ pub(super) fn turn_end(
         }
     } else if !(turn.did_tools && turn.all_local) {
         // 只做了本地动作：灯已经闪过，不说话。
-        m.say(rec, t);
+        let rest = if parts == 0 { t } else { crate::runtime::sentences(&t)[parts..].concat() };
+        m.say(rec, rest);
     }
 }

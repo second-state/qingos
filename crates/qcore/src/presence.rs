@@ -29,6 +29,11 @@ impl Presence {
         }
     }
 
+    /// 一段回答先说出来的一句：后面还有。
+    pub fn say_part(&self, text: impl Into<String>) {
+        self.bus.emit(Event::SayPart(text.into()));
+    }
+
     /// 需要人决定：灯变“问”，把问话卡发出去，再把问题说出来。
     pub fn ask(&self, card: crate::card::Card) {
         self.bus.emit(Event::Ring(RingState::NeedsYou));

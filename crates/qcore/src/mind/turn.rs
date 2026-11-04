@@ -88,7 +88,28 @@ impl Mind {
                 self.presence.ring(RingState::Thinking);
             }
             let req = ModelRequest { principal: &me.id(), role: Role::Chat, messages, tools: specs, local_only: false };
-            let (reply, model) = match self.model.complete(req).await {
+            // 人在等回答：字一边出来一边切句，前面的句子先说（ADR 0024）。
+            // 最新的一句先压着：后面可能是能力调用，模型调能力前常说一句「好的」，本地动作不出声。
+            // 一句要等后面又出了一句、再来一段字才说，所以一次就给全的后端不分着说。
+            let mut parts = 0;
+            let asked = if background || (turn.did_tools && turn.all_local) {
+                self.model.complete(req).await
+            } else {
+                let mut buf = String::new();
+                let (presence, rec) = (&self.presence, &mut *rec);
+                self.model
+                    .complete_stream(req, &mut |t: &str| {
+                        let s = crate::runtime::sentences(&buf);
+                        while s.len() >= parts + 3 {
+                            rec.line(json!({ "type": "said", "text": s[parts], "part": true }));
+                            presence.say_part(s[parts].clone());
+                            parts += 1;
+                        }
+                        buf.push_str(t);
+                    })
+                    .await
+            };
+            let (reply, model) = match asked {
                 Ok(r) => {
                     hooks::model_ok(self);
                     r
@@ -102,7 +123,7 @@ impl Mind {
             rec.line(json!({ "type": "reply", "model": model, "text": reply.text, "calls": reply.tool_calls }));
 
             if reply.tool_calls.is_empty() {
-                hooks::turn_end(self, reply.text, agent, background, &turn, log, rec);
+                hooks::turn_end(self, reply.text, parts, agent, background, &turn, log, rec);
                 return Ok(());
             }
             messages.push(Message::Assistant { text: reply.text.clone(), tool_calls: reply.tool_calls.clone() });

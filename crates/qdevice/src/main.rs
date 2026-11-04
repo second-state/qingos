@@ -1188,7 +1188,7 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 println!("  \x1b[97m{}{}  闪  {DIM}{what}{RESET}", "✦".repeat(8), RESET);
                 last_ring = None;
             }
-            Ok(Event::Say(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
+            Ok(Event::Say(t) | Event::SayPart(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
             Ok(Event::Halt) => println!("  \x1b[91m■ 全部停下{RESET}"),
             Ok(Event::Resume) => println!("  {DIM}▶ 继续{RESET}"),

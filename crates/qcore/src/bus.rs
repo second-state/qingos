@@ -21,7 +21,7 @@ pub struct Round {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    /// 人要说话了：按了 A 键（“按键”），或者点了屏上的说话按钮（“屏”）。里面是来源。
+    /// 人要说话了：按了 A 键（“按键”），点了屏上的说话按钮（“屏”），或者设备说话时人开口了（“插话”）。里面是来源。
     Wake(String),
     /// 听到了一句话（已经是文字）：打字、控制台，或者音频进程的录音识别之后。
     Heard(String),
@@ -103,6 +103,8 @@ pub enum Event {
     Blink(String),
     /// 要说的话。
     Say(String),
+    /// 模型边想边出字时，先说出来的一句（ADR 0024）。这一轮后面还有，最后一段走 `Say`。
+    SayPart(String),
     /// 紧跟着的那句 Say 用这段声音念（卡带了 `sound`）。音频进程收到就存成文件，放。
     Sound(crate::card::Sound),
     /// 需要人决定时说的话（灯已经是“问”）。

@@ -36,6 +36,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   摇杆的接口在 docs/PHONE.md。手机端（iOS）在平级的 `../vibeduck-ios` 仓库，只在模拟器里对着仿真验过。不做 Android。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
+  回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。
   没用真 key 跑过：dragon 开通以后把 key 放 `.env` 的 `QING_DASHSCOPE_KEY`。认命令词的芯片（Atom 上的 ESP‑SR）还没做。`cargo test -p qcore --test voice_real -- --ignored` 真走一个来回。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。在 worktree 里跑先 `ln -s <主仓库>/.env .env`。
 

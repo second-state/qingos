@@ -155,7 +155,7 @@ async fn voice_timing(mut rx: tokio::sync::broadcast::Receiver<Event>) {
         match rx.recv().await {
             Ok(Event::Recorded { .. }) => (done, heard, said) = (Some(Instant::now()), None, None),
             Ok(Event::Heard(_)) if done.is_some() && heard.is_none() => heard = Some(Instant::now()),
-            Ok(Event::Say(_) | Event::Ask(_)) if heard.is_some() && said.is_none() => said = Some(Instant::now()),
+            Ok(Event::Say(_) | Event::SayPart(_) | Event::Ask(_)) if heard.is_some() && said.is_none() => said = Some(Instant::now()),
             Ok(Event::Speech(_)) => {
                 if let (Some(d), Some(h), Some(s)) = (done.take(), heard, said) {
                     let secs = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32();
@@ -323,6 +323,7 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
     let mut app_sound = false;
     // 这一轮最后说的那句是不是问话。
     let mut asks = false;
+    let mut part_asks = false;
     // 这一轮是人说出来的。
     let mut spoken = false;
     loop {
@@ -337,7 +338,12 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
             }
             Ok(Event::Say(t)) => {
                 // 问号在中间也算：「几点叫你？告诉我时间，我就设。」（2026-10-28 板子上没开窗口）。
-                asks = t.contains(['？', '?']);
+                // 前面先说的几句里有问号，也算。
+                asks = std::mem::take(&mut part_asks) || t.contains(['？', '?']);
+                t
+            }
+            Ok(Event::SayPart(t)) => {
+                part_asks |= t.contains(['？', '?']);
                 t
             }
             Ok(ev @ (Event::Wake(_) | Event::Hush)) => {
@@ -361,6 +367,7 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
             }
             Ok(Event::Round(r)) if !r.background => {
                 spoken = false;
+                part_asks = false;
                 let _ = tx.send((round.load(Ordering::Relaxed), Err(std::mem::take(&mut asks))));
                 continue;
             }
@@ -571,7 +578,7 @@ impl WavPieces {
 
 /// 一段话切成句子，好一句一句合成：按句末的标点和换行切。太短的并进下一句（一句一次调用，太碎了慢），
 /// 太长的按逗号再切（第一声别等太久）。
-fn sentences(text: &str) -> Vec<String> {
+pub(crate) fn sentences(text: &str) -> Vec<String> {
     const SHORT: usize = 6;
     const LONG: usize = 60;
     let mut out: Vec<String> = Vec::new();
@@ -837,6 +844,10 @@ mod tests {
         tokio::spawn(speak(bus.clone(), speaking_model(), "user:dragon".into(), voice.clone(), Phrases(None)));
         tokio::task::yield_now().await;
         bus.emit(Event::Say("明天北京晴，最高二十度。记得出门带伞！".into()));
+        assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 2);
+        // 流式回答先说的一句，和后面的一段一样合成。
+        bus.emit(Event::SayPart("明天北京晴，最高二十度。".into()));
+        bus.emit(Event::Say("记得出门带伞！".into()));
         assert_eq!(speeches(&mut rx, Duration::from_millis(300)).await, 2);
         bus.emit(Event::Sound(crate::card::Sound { mime: "audio/wav".into(), data: String::new() }));
         bus.emit(Event::Say("到点了，该吃药了。".into()));

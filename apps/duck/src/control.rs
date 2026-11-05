@@ -735,6 +735,12 @@ impl Control {
         }
         let home = self.nets[Which::Walk as usize].home();
         let Some(h) = self.held.as_mut() else {
+            // 歪着、正在倒的时候腿也差得多：躺着重新用力，策略把身体翻起来那一下就是。身体站直满 0.5 秒再数。
+            if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE || self.imu.tilt_deg() > UPRIGHT_DEG {
+                self.swing.clear();
+                self.quiet = QUIET_TICKS;
+                return None;
+            }
             self.quiet = self.quiet.saturating_sub(1);
             let e = LEGS.iter().map(|&i| (self.want[i] - q_now[i]).abs()).sum::<f32>() / LEGS.len() as f32;
             self.swing.push_back(e);
@@ -744,9 +750,6 @@ impl Control {
             // 算出 NaN 时不算拿起来。
             let mean = self.swing.iter().sum::<f32>() / LIFT_TICKS as f32;
             if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < LIFT_RAD {
-                return None;
-            }
-            if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE || self.imu.tilt_deg() > UPRIGHT_DEG {
                 return None;
             }
             self.held = Some(Held { from: self.want, ticks: 0, load: Default::default() });
@@ -1814,5 +1817,37 @@ mod tests {
         }
         assert_eq!(c.note.as_deref(), Some("舵机工具：MCU 三秒没回音"));
         c.can_tool(Tool::Scan).unwrap();
+    }
+
+    #[test]
+    fn no_pickup_until_upright_for_a_while() {
+        let mut w = vec![0.0f32; crate::mlp::LEN];
+        w[OUT + IN..OUT + 2 * IN].fill(1.0);
+        let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut seq = 0;
+        let mut feed = |c: &mut Control, acc: [f32; 3]| {
+            seq += 1;
+            c.feed(Sensor { q: [0.5; JOINTS], acc, ..standing(seq) });
+            c.tick();
+        };
+        // 放松着歪 30°（不到摔倒的 55°），再用力走。腿离目标 0.5 弧度：不算拿起来。
+        let (s, k) = 30f32.to_radians().sin_cos();
+        let tilted = [9.8 * s, 0.0, 9.8 * k];
+        for _ in 0..200 {
+            feed(&mut c, tilted);
+        }
+        c.walk(0.1, 0.0, 0.0, 30.0).unwrap();
+        for _ in 0..500 {
+            feed(&mut c, tilted);
+        }
+        assert!(c.held.is_none(), "歪着不判");
+        // 站直了：先等 0.5 秒，再数。
+        let mut n = 0;
+        while c.held.is_none() && n < 500 {
+            feed(&mut c, [0.0, 0.0, 9.8]);
+            n += 1;
+        }
+        assert!(c.held.is_some() && n > QUIET_TICKS, "站直 {n} 个周期以后才判");
     }
 }

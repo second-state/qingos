@@ -22,3 +22,5 @@ esp_err_t voice_play(uint8_t *buf, size_t len, void *ctx);
 esp_err_t voice_record(uint8_t *buf, size_t len, size_t *read, void *ctx);
 void voice_mute(uint32_t mute, void *ctx);
 void voice_volume(uint32_t volume, void *ctx);
+esp_err_t voice_read_stereo(int16_t *buf, size_t frames);  // 双声道原样：左麦克风，右放音回送
+void voice_set_gain(float db);

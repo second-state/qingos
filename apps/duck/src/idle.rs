@@ -2,7 +2,7 @@
 //!
 //! 东张西望照 Microduck 的 idle_head：隔一两秒挑个地方看，缓缓转过去，停一会儿；越久没人管，看得越慢、越小。
 //! 再久一点就坐下打盹：头垂下来，慢慢一起一伏。闲逛是 Microduck 没做的：站着时隔一阵原地转一转、往前挪一点。
-//! 闲逛默认关（调参 `wander_s` 是 0），人说「自己玩」才开。前后各有一个测距，只往前走。斜着走到桌边，躯干离边最近约 10 厘米（仿真里）。
+//! 闲逛默认开（调参 `wander_s` 是 30，2026-11-06 dragon 定的），说「别乱跑」关。前后各有一个测距，只往前走。斜着走到桌边，躯干离边最近约 10 厘米（仿真里）。
 //! 走到边上由 control.rs 掉头（`guard_edge`）。
 //!
 //! 这里只出主意：头往哪看、该不该坐下、走一小段。现在能不能做由 control.rs 定：
@@ -184,13 +184,14 @@ mod tests {
 
     #[test]
     fn looks_around_then_naps_and_any_command_wakes_it() {
-        let k = Tune::default();
+        let mut k = Tune::default();
+        k.wander_s = 0.0;
         let mut idle = Idle::default();
         assert!(run(&mut idle, k.idle_s - 1.0, true, true, &k).is_empty());
         assert_eq!(idle.mood(), None, "没到时候不动");
         let mut yaws = vec![];
         for _ in 0..(20.0 / DT) as usize {
-            assert_eq!(idle.tick(true, true, &k), Want::Nothing, "闲逛默认关：不走");
+            assert_eq!(idle.tick(true, true, &k), Want::Nothing, "闲逛关着：不走");
             yaws.push(idle.head([0.0, 0.0])[0]);
         }
         assert_eq!(idle.mood(), Some("东张西望"));

@@ -586,14 +586,14 @@ fn tuned(mut t: Tune, args: &Value) -> Result<Option<(Tune, String)>, String> {
 /// 闲逛的开关（idle.rs）：开了是平均几秒自己走一小段。
 const PLAY_S: f32 = 30.0;
 
-/// 自己玩：没人管时自己走一小段。改的是调参 `wander_s`，马上存。要人说了才开：测距每个只看一条线。
+/// 自己玩：没人管时自己走一小段。改的是调参 `wander_s`，马上存。默认开：前后都有测距。
 struct Play;
 impl Capability for Play {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
             "duck.play",
             "没人管的时候自己闲逛（on true）：站着时隔一阵原地转一转、往前挪一点。on false 是不闲逛，只东张西望、打盹。\
-             走到桌边、东西前面会掉头，斜着靠近时离边约 10 厘米。最好放在地上再开。重启还在",
+             走到桌边、东西前面会掉头，斜着靠近时离边约 10 厘米。默认开着。重启还在",
             obj(json!({ "on": { "type": "boolean" } })),
         )
         .risk(Risk::Local)

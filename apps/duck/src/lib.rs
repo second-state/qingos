@@ -7,13 +7,16 @@
 //! 等不到下一个就停：手机断了网，它走不了多远。人开着（推第一下到松手，或 2 秒没新值）时，模型调的动作不做（ADR 0021 第 7 条）。
 //! 舵机太热、电快没了，先坐下再放松，推一张卡告诉人（control.rs 开头的阈值）。
 //! 舵机工具照 XGO 的：查总线、改号、改增益、设保护（wire.rs 的类型 6、7）。写进舵机的要按确认键。
+//! 每个舵机的记录（record.rs）存在 app 的数据里，一分钟存一次，重启还在。
 
 mod control;
 mod mlp;
+mod record;
 mod wire;
 
 use control::{Cmd, Control, NAMES};
 use mlp::Mlp;
+use record::Records;
 use qapp::prelude::*;
 use std::sync::Mutex;
 use wire::{Done, Health, Sensor, Tool};
@@ -47,6 +50,7 @@ fn policies() -> Option<Vec<Mlp>> {
 fn tick() {
     let mut g = CTRL.lock().unwrap();
     let Some(c) = g.as_mut() else { return };
+    c.unix = host::now().0;
     while let Some(f) = host::mcu_recv() {
         if let Some(s) = Sensor::parse(&f) {
             c.feed(s);
@@ -69,6 +73,11 @@ fn tick() {
     }
     if let Some(n) = c.note.take() {
         host::log(&n);
+    }
+    if let Some(b) = c.records.due() {
+        if let Err(e) = host::data_write(RECORDS, &b) {
+            host::log(&format!("舵机记录没存上：{e}"));
+        }
     }
     // 现况一秒交十次（50 Hz 的回路，五个周期一次）。
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -438,6 +447,44 @@ const SERVO_TOOLS: &[ServoTool] = &[
     },
 ];
 
+/// 每个舵机的记录存在这里（app 自己的数据）。
+const RECORDS: &str = "servos.json";
+
+/// 开机读舵机记录。读不懂的挪到 servos.bad.json，重新记（Microduck 也是挪开，不盖掉）。
+fn load_records() -> Records {
+    let now = host::now().0;
+    match host::data_read(RECORDS).map(|b| (Records::load(&b), b)) {
+        Some((Ok(r), _)) => r,
+        Some((Err(e), bad)) => {
+            host::log(&format!("舵机记录读不懂（{e}），挪到 servos.bad.json，重新记"));
+            host::data_write("servos.bad.json", &bad).ok();
+            Records::new(now)
+        }
+        None => Records::new(now),
+    }
+}
+
+/// 舵机记录：每个舵机用力多久、转了几圈、最热几度、热了多久、报过哪些错、换过几次。
+struct ServoRecord;
+impl Capability for ServoRecord {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "duck.servo_record",
+            "每个舵机的记录（重启还在）：用力几小时、转了几圈、最热几度、60°C 以上几秒、报过哪些错、换过几次，加一句结论",
+            obj(json!({})),
+        )
+        .risk(Risk::Local)
+        .intent("舵机 记录")
+        .intent("舵机 病历")
+    }
+    fn call(&self, _args: Value) -> Result<Outcome> {
+        let g = CTRL.lock().unwrap();
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let (report, say) = c.records.report();
+        Ok(Outcome::silent(report, say, Effect::None))
+    }
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -452,7 +499,11 @@ impl Capability for Status {
 
 qapp::main!(|app| {
     match policies() {
-        Some(nets) => *CTRL.lock().unwrap() = Some(Control::new(nets)),
+        Some(nets) => {
+            let mut c = Control::new(nets);
+            c.records = load_records();
+            *CTRL.lock().unwrap() = Some(c);
+        }
         None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"),
     }
     for a in ACTS {
@@ -462,6 +513,7 @@ qapp::main!(|app| {
     for t in SERVO_TOOLS {
         app.add(ServoTool { spec: t.spec, make: t.make });
     }
+    app.add(ServoRecord);
     app.add(Status);
     app.every(tick);
     app.on(|e| {

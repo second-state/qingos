@@ -6,3 +6,4 @@ mcu = "tcp:127.0.0.1:7600"
 enabled = true
 listen = "127.0.0.1:8099"
 code = "4821"
+keys = true                           # 手机端的 A、B、C 算实体键（ADR 0026）：phone.sh 和模拟器里的手机端按确认

@@ -674,6 +674,35 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Action { from, key, item, card });
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/call") => {
+            // 手机端直接调一个能力（docs/PHONE.md「直接调能力」）：{"tool":"duck.tune","args":{…}}。
+            // 交给大脑，大脑交给守门人：权限、问人照旧。要按键的，人在手机端按（/api/key），这里一直等到做完。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let name = body["tool"].as_str().unwrap_or("").trim().to_string();
+            if name.is_empty() {
+                return Response::json(json!({"ok":false,"error":"要 tool"})).status(400).write(&mut sock).await;
+            }
+            let args = if body["args"].is_object() { body["args"].clone() } else { json!({}) };
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // 先订再发：结果不会比订早到。
+            let mut rx = inner.deps.bus.subscribe();
+            inner.deps.bus.emit(Event::Call { id, call: qcore::types::ToolCall { id: format!("phone-{id}"), name, args } });
+            let wait = async {
+                loop {
+                    match rx.recv().await {
+                        Ok(Event::Called { id: got, result }) if got == id => return result,
+                        Err(RecvError::Closed) => return json!({"ok":false,"error":"设备在关机"}),
+                        _ => {}
+                    }
+                }
+            };
+            // 大脑可能正在想别的一轮，守门人等键最多两分钟：给三分钟。
+            let r = tokio::time::timeout(std::time::Duration::from_secs(180), wait)
+                .await
+                .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}));
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/halt") => {
             inner.deps.bus.emit(Event::Halt);
             Response::json(json!({"ok":true})).write(&mut sock).await

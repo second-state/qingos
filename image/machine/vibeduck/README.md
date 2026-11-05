@@ -56,7 +56,7 @@ MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
   买一根带供电口的 USB‑C OTG 一分二线，公头插 UNO Q，母口接 Atom，供电口接 CN2。上电前用万用表对一下 CN2 的正负。
   这样 USB‑C 上的 5 V 也会经那个二极管进 UNO Q，和 VIN 那路并着，不冲突。
   验：Atom 的灯亮，`/proc/asound/cards` 里有 qatom。不行就退回带电源的集线器，或者换普通 USB 声卡（`alsa` 写它的名字）。
-- 实体键：接 Modulino Buttons 之前，控制台网页的 A、B、C 算实体键（`[console] keys = true`）。接上改成 false。
+- 确认键：鸭子身上只有电源开关。要确认的事在手机端按（`[console] keys = true`，docs/adr/0026）。
 
 ### 听和说
 

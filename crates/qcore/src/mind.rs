@@ -203,6 +203,10 @@ impl Mind {
                         self.presence.ring(RingState::Idle);
                         self.word(&w, &mut rx).await;
                     }
+                    // 停着时手机端点的也不做：人要先「继续」。
+                    Ok(Event::Call { id, .. }) => {
+                        self.bus.emit(Event::Called { id, result: json!({ "ok": false, "error": "全部停下了：先「继续」" }) });
+                    }
                     Ok(Event::Quit) | Err(RecvError::Closed) => break,
                     _ => {}
                 }
@@ -295,6 +299,14 @@ impl Mind {
                     last_action = Some((from, std::time::Instant::now()));
                 }
                 Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => self.word(&w, &mut rx).await,
+                Ok(Event::Call { id, call }) => {
+                    self.direct(id, call, &mut rx).await;
+                    if self.guard.take_halt() {
+                        halted = true;
+                        self.presence.ring(RingState::Muted);
+                        self.presence.say("都停了。按一下键继续。");
+                    }
+                }
                 // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
                 Ok(Event::Request(text)) => {
                     self.presence.ring(RingState::Listening);
@@ -361,6 +373,22 @@ impl Mind {
             crate::guard::Performed::Denied(why) => self.say(&mut rec, why),
             crate::guard::Performed::Failed(err) => self.say(&mut rec, format!("没成：{err}")),
         }
+    }
+
+    /// 手机端直接点的一个能力（docs/PHONE.md「直接调能力」）：人自己做的，日志里没有 agent 和模型。
+    /// 结果交回手机端看，不念、不放卡：鸭子没有屏，设置的结果念出来没用。本地的照常闪一下灯。
+    async fn direct(&self, id: u64, call: crate::types::ToolCall, rx: &mut Receiver<Event>) {
+        let result = match self.guard.perform(&call, &self.user, &self.user, rx, crate::guard::Origin::Person).await {
+            crate::guard::Performed::Done { summary, result, silent, .. } => {
+                if silent {
+                    self.presence.blink(summary.clone());
+                }
+                json!({ "ok": true, "summary": summary, "result": result })
+            }
+            crate::guard::Performed::Denied(why) => json!({ "ok": false, "error": why }),
+            crate::guard::Performed::Failed(err) => json!({ "ok": false, "error": err }),
+        };
+        self.bus.emit(Event::Called { id, result });
     }
 
     /// 一句人说的话：开一份记录，按操作表走，都不适用就问模型。

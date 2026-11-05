@@ -316,6 +316,7 @@ impl Capability for Center {
             obj(json!({ "id": { "type": "integer", "description": "舵机号" } })),
         )
         .risk(Risk::Irreversible)
+        .preview("把 {id} 号舵机现在的位置存成中位")
         .intent("校准 {id:number} 号 舵机")
         .intent("校准 舵机 {id:number}")
     }

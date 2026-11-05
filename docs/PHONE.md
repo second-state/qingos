@@ -1,7 +1,7 @@
 # 手机端和设备之间的接口
 
 手机端是产品里「擎外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
-接口改了，先改这一页，再改两边。现在用到它的只有小黄鸭的摇杆（docs/adr/0021「人直接控制」）。
+接口改了，先改这一页，再改两边。现在用到它的是小黄鸭的摇杆（docs/adr/0021「人直接控制」）和设置（docs/adr/0026）。
 
 ## 连上
 
@@ -21,11 +21,14 @@
 |---|---|
 | `GET /api/apps` | 装着的和在跑的 app。`stick` 不是空的，就能用摇杆开它，`stick` 是给人看的名字；`running` 是在不在跑 |
 | `POST /api/stick` | 推摇杆：`{"app":"duck","axes":[左x,左y,右x,右y]}` |
+| `POST /api/call` | 直接调一个能力：`{"tool":"duck.tune","args":{…}}`，见下面「直接调能力」 |
+| `POST /api/key` | 按一个键：`{"which":"A"}`，A、B、C。设备配了 `[console] keys` 才有，不然回 403 |
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
 | `GET /api/state` | 设备现在怎么样 |
-| `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端现在不用，开发机上的 `scripts/duck-watch.py` 用 |
+| `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它 |
+| `GET /api/setup`、`POST /api/setup` | 只在热点上：附近的 Wi‑Fi；交上 `{"ssid","psk","code"}` 去连家里的网（code 是新设的控制台口令） |
 
 ## 摇杆怎么发
 
@@ -40,3 +43,17 @@
 小黄鸭怎么用这四个数：左边上下是前进后退，左右是横移；右边左右是转向。右边上下现在不用。
 人开着的时候（推第一下到松手，或者 2 秒没新值），鸭子不做模型叫的动作，回一句「人正在用摇杆开」（ADR 0021 第 7 条）。
 开发机上试：`sim/vibeduck/stick.sh` 起仿真和运行时，用 curl 照上面发。
+
+## 直接调能力
+
+- 手机端的设置页用它（docs/adr/0026）。body 是 `{"tool":"能力名","args":{…}}`，args 不给算 `{}`。
+- 设备交给大脑，大脑交给守门人：权限、问人、日志都照旧。日志里这一行是人自己做的。
+- 回的是 `{"ok":true,"summary":"一句话","result":{…}}`，或者 `{"ok":false,"error":"为什么"}`。HTTP 都是 200；没给 tool 回 400。
+- 要问人的（远端档第一次、不可逆档每次），请求一直等着，最多三分钟。问话卡从事件流来：
+  `{"t":"card","card":{"kind":"ask","title","scope","options":[{"key":"A","label":"确认"},…]}}`。
+  手机端弹出来，人点哪个就 `POST /api/key` 哪个。事件流里 `ring` 不再是 `needsyou`，就是问完了，收起来。
+- 别处引出的问话（人对鸭子说话）也一样弹出来，一样按。
+- 全部停下时不做，回「全部停下了：先「继续」」。
+- 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
+  `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`。参数见 `apps/duck/src/lib.rs`。
+- 开发机上试：`sim/vibeduck/phone.sh`。

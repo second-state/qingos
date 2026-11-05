@@ -316,6 +316,7 @@ pub mod host {
             pub fn call_stop(id: u64);
             pub fn call_listen(ptr: u32, len: u32) -> i32;
             pub fn mcu_send(ptr: u32, len: u32) -> i32;
+            pub fn watch(ptr: u32, len: u32) -> i32;
             pub fn mcu_recv() -> u64;
         }
     }
@@ -628,6 +629,21 @@ pub mod host {
         }
     }
 
+    /// 交最新一份自己的现况：给开发机上的人看（控制台 `GET /api/watch?app=名字`）。
+    /// 系统只留最新一份，不存盘、不进日志、不给模型。最长 16 KB；太长或者交不上回 false。
+    pub fn watch(v: &Value) -> bool {
+        let bytes = v.to_string();
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::watch(bytes.as_ptr() as u32, bytes.len() as u32) == 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            *native::WATCHED.lock().unwrap() = Some(v.clone());
+            bytes.len() <= 16 * 1024
+        }
+    }
+
     /// 取 MCU 发来的最早一帧。没有回 None。系统最多替你留 64 帧，旧的先丢。
     pub fn mcu_recv() -> Option<Vec<u8>> {
         #[cfg(target_arch = "wasm32")]
@@ -798,6 +814,7 @@ pub mod host {
         pub static LISTEN: Mutex<Option<String>> = Mutex::new(None);
         /// app 发给 MCU 的。
         pub static MCU_SENT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+        pub static WATCHED: Mutex<Option<Value>> = Mutex::new(None);
         /// MCU 发来、app 还没取的。
         pub static MCU_IN: Mutex<std::collections::VecDeque<Vec<u8>>> = Mutex::new(std::collections::VecDeque::new());
     }

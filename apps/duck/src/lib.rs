@@ -64,6 +64,11 @@ fn tick() {
     if let Some(n) = c.note.take() {
         host::log(&n);
     }
+    // 现况一秒交十次（50 Hz 的回路，五个周期一次）。
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(5) {
+        host::watch(&c.watch());
+    }
     if let Some((say, now)) = c.tell.take() {
         host::log(&say);
         let card = Card::notice(say);
@@ -85,6 +90,7 @@ fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
     // 走不了（太热、在爬起来）时一秒十次都是同一句：变了才记。
     static LAST: Mutex<String> = Mutex::new(String::new());
     let why = c.now(Cmd::Walk(vx, -lx * 0.3, -rx, STICK_S)).err().unwrap_or_default();
+    c.ask(format!("摇杆 {lx:.2} {ly:.2} {rx:.2}"), (!why.is_empty()).then(|| why.clone()));
     let mut last = LAST.lock().unwrap();
     if why != *last && !why.is_empty() {
         host::log(&format!("摇杆：{why}"));
@@ -143,7 +149,16 @@ impl Capability for Act {
     fn call(&self, args: Value) -> Result<Outcome> {
         let mut g = CTRL.lock().unwrap();
         let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
-        let said = (self.run)(c, &args).map_err(|e| anyhow!(e))?;
+        let said = match (self.run)(c, &args) {
+            Ok(said) => {
+                c.ask(said.clone(), None);
+                said
+            }
+            Err(e) => {
+                c.ask(format!("{} {args}", (self.spec)().name), Some(e.clone()));
+                return Err(anyhow!(e));
+            }
+        };
         // 动作是开始了，不是做完了：告诉模型还要多久，接着做的要排队。
         let mut result = c.status();
         result["busy_s"] = json!((c.busy_secs() * 10.0).round() / 10.0);

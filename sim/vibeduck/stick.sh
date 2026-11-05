@@ -24,6 +24,8 @@ push() { # 四个数 推几秒；松不松
 }
 api apps > "$OUT/apps.json"
 sleep 2
+api "watch?app=duck" > "$OUT/watch-idle.json"
+(sleep 1.5; api "watch?app=duck" > "$OUT/watch.json") &                     # 推着时看一眼现况
 push 0 1 0 0 3; api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null   # 往前推 3 秒，松开
 sleep 3
 (sleep 1; api halt '{}' >/dev/null) & push 0 1 0 0 3                           # 推着推着全部停下：停住，一直推也不动
@@ -70,5 +72,17 @@ check("[guard]" not in log, "摇杆不过守门人：日志里没有守门人放
 check("没有在跑的 app" in open(f"{out}/nobody.json").read(), "没在跑的 app：控制台不收")
 apps = json.load(open(f"{out}/apps.json"))
 check(any(a["name"] == "duck" and a["stick"] and a["running"] for a in apps), "app 清单里有能用摇杆开的 duck（手机端靠它找）")
+# 现况（scripts/duck-watch.py 读的那份）：要了什么、在做什么、每个关节，回路和传感器各多少次一秒。
+try:
+    idle, w = json.load(open(f"{out}/watch-idle.json"))["watch"], json.load(open(f"{out}/watch.json"))["watch"]
+except (OSError, ValueError, KeyError):
+    idle = w = None
+check(w is not None, "控制台交得出现况")
+if w:
+    check(len(w["joints"]) == 15 and all(j["now"] is not None for j in w["joints"]), "现况里 15 个关节都有实际的角度")
+    check(45 <= w["hz"]["loop"] <= 55 and w["hz"]["sensor"] >= 100, f"回路 {w['hz']['loop']} Hz、传感器 {w['hz']['sensor']} Hz")
+    check(w["asked"] and w["asked"]["what"].startswith("摇杆") and w["asked"]["refused"] is None, f"要它做的是摇杆：{w['asked']}")
+    check(w["doing"]["who"] == "walk" and w["doing"]["twist"][0] > 0 and w["doing"]["servos"], f"推着时实际在走：{w['doing']}")
+    check(idle["why"] is None and idle["asked"] is None, f"没推的时候没有要求、没有不一样的理由：{idle['why']}")
 sys.exit(1 if fail else 0)
 PY

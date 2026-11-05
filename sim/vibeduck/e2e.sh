@@ -43,6 +43,7 @@ check(turned > 0.8, f"左转：一共转了 {math.degrees(turned):.0f}°")
 check(min(sat) < 0.10, f"坐下：躯干最低 {min(sat):.3f} 米")
 check(max(r["tilt"] for r in on) > 150, f"翻跟头：最多歪 {max(r['tilt'] for r in on):.0f}°")
 check("摔了" not in log, "一次都没摔")
+check("被拿起来了" not in log, "走、转、坐、翻都没当成被拿起来")
 check(tail and math.hypot(tail[-1]["x"] - tail[0]["x"], tail[-1]["y"] - tail[0]["y"]) < 0.05,
       "全部停下：「往前走 10 秒」半路停住了")
 check("舵机在用力" in log and '"id":12}，确认吗' not in log, "用着力时校准：不问人，直接说先放松")

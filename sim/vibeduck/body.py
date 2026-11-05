@@ -106,6 +106,7 @@ class Body:
         self.pending = []
         self.steps = 0
         self.relaxed = False
+        self.goal = None  # 一只手要把躯干拿到哪（世界坐标，米）；None 是没拿
 
     def reset(self, pose, z=None, quat=(1.0, 0.0, 0.0, 0.0), ball=None):
         """关节摆成 pose（弧度，策略的顺序），舵机目标也是 pose。
@@ -127,7 +128,23 @@ class Body:
         """14 个目标角度（弧度）。DELAY_STEPS 步之后才到舵机。"""
         self.pending.append((self.steps + DELAY_STEPS, np.array(targets, dtype=float)))
 
+    def hand(self, goal):
+        """一只手拿着躯干：拉向 goal（世界坐标的 x、y、z，米），托住它的重量，让它别转太多。None 是放手。"""
+        self.goal = None if goal is None else np.array(goal, dtype=float)
+        if self.goal is None:
+            self.d.xfrc_applied[self.trunk] = 0.0
+
+    def _hold(self):
+        # 弹簧加阻尼拉向 goal，再托住整个身体的重量；转动只加一点回正和阻尼，手里的鸭子会晃。
+        f = 300.0 * (self.goal - self.d.xpos[self.trunk]) - 15.0 * self.d.qvel[:3]
+        f[2] += self.m.body_subtreemass[self.trunk] * 9.81
+        up = self.d.xmat[self.trunk].reshape(3, 3)[:, 2]
+        tau = 1.5 * np.cross(up, [0.0, 0.0, 1.0]) - 0.08 * self.d.qvel[3:6]
+        self.d.xfrc_applied[self.trunk] = np.concatenate([f, tau])
+
     def step(self):
+        if self.goal is not None:
+            self._hold()
         while self.pending and self.pending[0][0] <= self.steps:
             self.servo.q_target[:] = self.pending.pop(0)[1]
         self.servo.update()

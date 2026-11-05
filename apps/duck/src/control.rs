@@ -50,6 +50,30 @@ const VOLT_ALPHA: f32 = 0.3;
 /// 歇下来时先坐 2 秒，再放松。
 const REST_TICKS: u32 = 100;
 
+// 被人拿起来（照 Microduck 的 pickup，判断换成两条看得懂的规则，数是仿真里量的）：
+// - 拿起来：脚下没有地，策略还在迈步，腿空甩。腿的目标和实际角度平均差过 LIFT_RAD，满 0.2 秒。
+//   仿真里走路时差 0.11–0.21 弧度，手里 0.5–1.0 弧度。
+// - 放回地上：停在站姿时膝盖撑着身体，实际比目标弯一点。两个膝盖平均差过 DOWN_RAD，满 0.1 秒，身体也站直了。
+//   仿真里地上 0.04–0.07 弧度，手里 0.004 弧度。
+const LIFT_RAD: f32 = 0.35;
+const LIFT_TICKS: usize = 10;
+const DOWN_RAD: f32 = 0.02;
+const DOWN_TICKS: usize = 5;
+const UPRIGHT_DEG: f32 = 20.0;
+/// 腿从最后的目标挪到站姿用几个周期（0.3 秒）。挪完才看放没放下。
+const PAUSE_TICKS: u32 = 15;
+/// 刚开始看、刚交还策略的这段时间不判拿起来（0.5 秒）：策略刚接手时腿也会差得多。
+const QUIET_TICKS: u32 = 25;
+/// 腿的关节：左腿 0–4、右腿 9–13。膝盖是 3 和 12。
+const LEGS: [usize; 10] = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13];
+
+/// 被拿着：腿从 `from` 挪到站姿，停着。
+struct Held {
+    from: [f32; JOINTS],
+    ticks: u32,
+    load: std::collections::VecDeque<f32>,
+}
+
 /// 七个策略。顺序就是 [`Control::new`] 收的顺序。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
@@ -240,6 +264,12 @@ pub struct Control {
     dry: bool,
     /// 这个周期算出来的目标角度。
     want: [f32; JOINTS],
+    /// 被人拿着。
+    held: Option<Held>,
+    /// 最近几个周期腿的目标和实际差多少。
+    swing: std::collections::VecDeque<f32>,
+    /// 还有几个周期不判拿起来。
+    quiet: u32,
     rec: Recovery,
     task: Task,
     twist: [f32; 3],
@@ -289,6 +319,9 @@ impl Control {
             arm: true,
             dry: false,
             want: [0.0; JOINTS],
+            held: None,
+            swing: Default::default(),
+            quiet: QUIET_TICKS,
             rec: Recovery::default(),
             task: Task::Idle,
             twist: [0.0; 3],
@@ -440,6 +473,7 @@ impl Control {
             _ => {}
         }
         // 翻跟头时一定是歪的，不判摔倒。只转不用力时身体是软的，人拿在手里，也不判。
+        // 被拿着时照样判，摔倒优先：误判成拿着、其实倒在地上时，不能一直停着不爬起来。
         if !matches!(self.task, Task::Roll(_)) && !self.dry && self.rec.update(self.imu.tilt_deg()) {
             self.reset = true;
             if self.rec.phase() != Phase::Walk {
@@ -460,6 +494,10 @@ impl Control {
                     self.tell = Some((format!("排着的动作没做：{e}"), false));
                 }
             }
+        }
+        if let Some(q) = self.pickup(&q_now) {
+            self.want = q;
+            return Some(target(true, &q));
         }
         let phase = self.rec.phase();
         const Z3: [f32; 3] = [0.0; 3];
@@ -522,6 +560,60 @@ impl Control {
         Some(target(!self.dry, &q))
     }
 
+    /// 被人拿起来了吗：拿起来了，腿挪到站姿停着，返回这个周期的目标；放回地上，交还策略。
+    /// 只在走路、站着时看；摔了归爬起来管。None 是策略照常算。
+    fn pickup(&mut self, q_now: &[f32; JOINTS]) -> Option<[f32; JOINTS]> {
+        if self.rec.phase() != Phase::Walk || self.task != Task::Idle || self.dry {
+            self.held = None;
+            self.swing.clear();
+            self.quiet = QUIET_TICKS;
+            return None;
+        }
+        let home = self.nets[Which::Walk as usize].home();
+        let Some(h) = self.held.as_mut() else {
+            self.quiet = self.quiet.saturating_sub(1);
+            let e = LEGS.iter().map(|&i| (self.want[i] - q_now[i]).abs()).sum::<f32>() / LEGS.len() as f32;
+            self.swing.push_back(e);
+            if self.swing.len() > LIFT_TICKS {
+                self.swing.pop_front();
+            }
+            // 算出 NaN 时不算拿起来。
+            let mean = self.swing.iter().sum::<f32>() / LIFT_TICKS as f32;
+            if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < LIFT_RAD {
+                return None;
+            }
+            self.held = Some(Held { from: self.want, ticks: 0, load: Default::default() });
+            self.swing.clear();
+            self.twist = [0.0; 3];
+            self.walk_left = 0.0;
+            self.queue.clear();
+            self.note = Some("被拿起来了：腿停下，放回地上站着".into());
+            return self.pickup(q_now);
+        };
+        h.ticks += 1;
+        let k = (h.ticks as f32 / PAUSE_TICKS as f32).min(1.0);
+        let mut q = [0.0f32; JOINTS];
+        for i in 0..OUT {
+            q[i] = h.from[i] + k * (home[i] - h.from[i]);
+        }
+        if h.ticks > PAUSE_TICKS {
+            // 左膝撑着时实际比目标大（target - q 是负的），右膝反过来。
+            h.load.push_back(((q_now[3] - self.want[3]) + (self.want[12] - q_now[12])) / 2.0);
+            if h.load.len() > DOWN_TICKS {
+                h.load.pop_front();
+            }
+            let down = h.load.len() == DOWN_TICKS && h.load.iter().all(|&l| l > DOWN_RAD);
+            if down && self.imu.tilt_deg() < UPRIGHT_DEG {
+                self.held = None;
+                self.reset = true;
+                self.quiet = QUIET_TICKS;
+                self.note = Some("放回地上了".into());
+                return None;
+            }
+        }
+        Some(q)
+    }
+
     /// 只转不用力（`on`），或者回到用力。回到用力的第一个周期，目标是现在的角度。
     /// 只转不用力时不判摔倒（身体是软的）：进去时从照命令做开始，回到用力后照常判。
     pub fn dry(&mut self, on: bool) {
@@ -545,6 +637,10 @@ impl Control {
         self.rest = None;
         self.then = None;
         self.queue.clear();
+        self.held = None;
+        // 放松时会软下去：再用力时腿也差得多，重新开始数。
+        self.swing.clear();
+        self.quiet = QUIET_TICKS;
     }
 
     /// 动作命令之前：身体要连着；放松着就先用力。
@@ -563,6 +659,9 @@ impl Control {
         }
         if self.rest.is_some() {
             return Err("正在坐下歇着".into());
+        }
+        if self.held.is_some() {
+            return Err("被拿着，放回地上再动".into());
         }
         if !self.on {
             self.on = true;
@@ -803,6 +902,7 @@ impl Control {
             return "身体没连上".into();
         }
         let doing = match (self.rec.phase(), self.task) {
+            _ if self.held.is_some() => "被拿着",
             (Phase::Hold | Phase::Getup, _) => "正在爬起来",
             (_, Task::Sit) => "坐着",
             (_, Task::Stand(_)) => "正在站起来",
@@ -842,6 +942,7 @@ impl Control {
             "resting": self.hot || self.empty || self.rest.is_some(),
             "queued": self.queue.len(),
             "dry": self.dry,
+            "held": self.held.is_some(),
             // 只转不用力时：每个舵机现在几度、回路要它几度。对方向用。
             "joints": self.dry.then(|| {
                 let now = self.last.as_ref().map_or([0.0; JOINTS], |s| s.q);
@@ -951,6 +1052,50 @@ mod tests {
         assert_eq!(first[1], 1, "回到用力");
         assert_eq!(first[2..6], 0.3f32.to_le_bytes(), "用力的第一个周期，目标是现在的角度");
         assert_eq!(c.status()["joints"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn lifted_legs_pause_until_knees_take_weight() {
+        // 权重全是 0、归一化除以 1：策略总说「站姿」，目标是 0。全是 0 的话除以 0，目标是 NaN。
+        let mut w = vec![0.0f32; crate::mlp::LEN];
+        w[OUT + IN..OUT + 2 * IN].fill(1.0);
+        let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut seq = 0;
+        let mut feed = |c: &mut Control, q: [f32; JOINTS]| {
+            seq += 1;
+            c.feed(Sensor { q, ..standing(seq) });
+            c.tick().unwrap()
+        };
+        c.walk(0.1, 0.0, 0.0, 30.0).ok();
+        feed(&mut c, [0.0; JOINTS]);
+        c.walk(0.1, 0.0, 0.0, 30.0).unwrap();
+        // 腿离目标 0.5 弧度：刚开始看的 0.5 秒里不算。
+        for _ in 1..QUIET_TICKS {
+            feed(&mut c, [0.5; JOINTS]);
+        }
+        assert!(c.held.is_none(), "刚开始不判");
+        feed(&mut c, [0.5; JOINTS]);
+        assert!(c.held.is_some(), "腿一直离目标远：拿起来了");
+        assert_eq!(c.walk_left, 0.0, "不走了");
+        assert!(c.walk(0.1, 0.0, 0.0, 1.0).is_err(), "拿着不走");
+        assert_eq!(c.status()["held"], true);
+        // 挪到站姿，膝盖不吃力（实际就是目标）：一直拿着。
+        for _ in 0..PAUSE_TICKS + 20 {
+            let w = c.want;
+            let t = feed(&mut c, w);
+            assert_eq!(t[1], 1);
+        }
+        assert!(c.held.is_some(), "膝盖不吃力：还拿着");
+        // 放回地上：左膝比目标大，右膝比目标小。
+        let mut q = c.want;
+        q[3] += 0.05;
+        q[12] -= 0.05;
+        for _ in 0..DOWN_TICKS {
+            feed(&mut c, q);
+        }
+        assert!(c.held.is_none(), "膝盖撑着身体：放回地上了");
+        assert_eq!(c.note.take().as_deref(), Some("放回地上了"));
     }
 
     #[test]

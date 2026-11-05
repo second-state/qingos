@@ -236,6 +236,10 @@ pub struct Control {
     on: bool,
     /// 刚用力的那一个周期：目标就是现在的角度，不让舵机猛地一跳。
     arm: bool,
+    /// 只转不用力：回路照算，发给 MCU 的目标都是放松。到货第一天对方向用（照 XGO 的 Inference only）。
+    dry: bool,
+    /// 这个周期算出来的目标角度。
+    want: [f32; JOINTS],
     rec: Recovery,
     task: Task,
     twist: [f32; 3],
@@ -283,6 +287,8 @@ impl Control {
             since: 0,
             on: true,
             arm: true,
+            dry: false,
+            want: [0.0; JOINTS],
             rec: Recovery::default(),
             task: Task::Idle,
             twist: [0.0; 3],
@@ -405,7 +411,8 @@ impl Control {
         }
         if self.arm {
             self.arm = false;
-            return Some(target(true, &q_now));
+            self.want = q_now;
+            return Some(target(!self.dry, &q_now));
         }
 
         if self.walk_left > 0.0 {
@@ -432,8 +439,8 @@ impl Control {
             Task::Roll(t) => self.task = Task::Roll(t - DT),
             _ => {}
         }
-        // 翻跟头时一定是歪的，不判摔倒。
-        if !matches!(self.task, Task::Roll(_)) && self.rec.update(self.imu.tilt_deg()) {
+        // 翻跟头时一定是歪的，不判摔倒。只转不用力时身体是软的，人拿在手里，也不判。
+        if !matches!(self.task, Task::Roll(_)) && !self.dry && self.rec.update(self.imu.tilt_deg()) {
             self.reset = true;
             if self.rec.phase() != Phase::Walk {
                 self.task = Task::Idle;
@@ -511,7 +518,21 @@ impl Control {
             }
         }
         q[MOUTH] = mouth;
-        Some(target(true, &q))
+        self.want = q;
+        Some(target(!self.dry, &q))
+    }
+
+    /// 只转不用力（`on`），或者回到用力。回到用力的第一个周期，目标是现在的角度。
+    /// 只转不用力时不判摔倒（身体是软的）：进去时从照命令做开始，回到用力后照常判。
+    pub fn dry(&mut self, on: bool) {
+        if on {
+            self.rec = Recovery::default();
+        }
+        if self.dry && !on {
+            self.arm = true;
+            self.reset = true;
+        }
+        self.dry = on;
     }
 
     fn relax_now(&mut self) {
@@ -752,7 +773,7 @@ impl Control {
         if !self.connected() {
             return Err("身体没连上".into());
         }
-        if self.on {
+        if self.on && !self.dry {
             return Err("舵机在用力：先说「放松」，再把关节扳到中位".into());
         }
         if self.centering.is_some() {
@@ -792,7 +813,7 @@ impl Control {
             _ if self.walk_left > 0.0 => "在走",
             _ => "站着",
         };
-        let mut s = doing.to_string();
+        let mut s = if self.dry { format!("只转不用力，{doing}") } else { doing.to_string() };
         if let Some(b) = self.battery {
             s += &format!("，电池 {b:.1} 伏");
         }
@@ -820,6 +841,14 @@ impl Control {
             }),
             "resting": self.hot || self.empty || self.rest.is_some(),
             "queued": self.queue.len(),
+            "dry": self.dry,
+            // 只转不用力时：每个舵机现在几度、回路要它几度。对方向用。
+            "joints": self.dry.then(|| {
+                let now = self.last.as_ref().map_or([0.0; JOINTS], |s| s.q);
+                (0..JOINTS)
+                    .map(|i| serde_json::json!({ "servo": wire::SERVO_IDS[i], "now_deg": now[i].to_degrees().round(), "want_deg": self.want[i].to_degrees().round() }))
+                    .collect::<Vec<_>>()
+            }),
         })
     }
 }
@@ -893,6 +922,35 @@ mod tests {
         let first = c.tick().unwrap();
         assert_eq!(first[1], 1);
         assert_eq!(first[2..6], 0.0f32.to_le_bytes(), "用力的第一个周期，目标是现在的角度");
+    }
+
+    #[test]
+    fn dry_computes_but_never_powers() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.dry(true);
+        c.feed(standing(1));
+        c.walk(0.1, 0.0, 0.0, 1.0).unwrap();
+        for i in 0..20 {
+            // 软的，躺在桌上：不判摔倒。
+            c.feed(Sensor { acc: [0.0, 9.8, 0.0], ..standing(2 + i) });
+            assert_eq!(c.tick().unwrap()[1], 0, "只转不用力：目标都是放松");
+        }
+        assert_eq!(c.rec.phase(), Phase::Walk, "不判摔倒");
+        assert!(c.walk_left > 0.0, "回路照走");
+        let st = c.status();
+        assert_eq!(st["dry"], true);
+        assert_eq!(st["joints"].as_array().unwrap().len(), JOINTS);
+        assert_eq!(st["joints"][0]["servo"], 10);
+        assert!(c.said().starts_with("只转不用力"));
+        c.center(0).unwrap();
+        c.centered(0, true);
+        c.dry(false);
+        c.feed(Sensor { q: [0.3; JOINTS], ..standing(30) });
+        let first = c.tick().unwrap();
+        assert_eq!(first[1], 1, "回到用力");
+        assert_eq!(first[2..6], 0.3f32.to_le_bytes(), "用力的第一个周期，目标是现在的角度");
+        assert_eq!(c.status()["joints"], serde_json::Value::Null);
     }
 
     #[test]

@@ -42,6 +42,9 @@ const CENTER_WAIT_TICKS: u32 = 100;
 const TOOL_WAIT_TICKS: u32 = 150;
 /// 改号要先查过总线，查完多久以内算数：一分钟。
 const SCAN_FRESH_TICKS: u32 = 3000;
+/// 换舵机自己认：体况里有舵机没回话，放松着过 3 秒自己查一遍总线；还没认上就 10 秒再查。
+const ADOPT_FIRST_TICKS: u32 = 150;
+const ADOPT_TICKS: u32 = 500;
 
 // 舵机和电池的保护。阈值是先定的，到货后对着真舵机、真电池再调（image/machine/vibeduck/README.md）。
 // MCU 固件在 65°C 让舵机放松（firmware/qduck/duck.cpp 的 HOT_C）；这里早一点，先坐下再放松。
@@ -338,6 +341,16 @@ fn bus_summary(found: &[Found]) -> String {
     say
 }
 
+/// 能自己认的样子：正好少一个鸭子的号，正好多一个号，是出厂的 1 号。返回少的那个号。
+fn adoptable(found: &[Found]) -> Option<u8> {
+    let mut missing = wire::SERVO_IDS.iter().filter(|id| !found.iter().any(|f| f.id == **id));
+    let mut extra = found.iter().filter(|f| !wire::SERVO_IDS.contains(&f.id));
+    match (missing.next(), missing.next(), extra.next(), extra.next()) {
+        (Some(&to), None, Some(f), None) if f.id == 1 => Some(to),
+        _ => None,
+    }
+}
+
 pub struct Control {
     nets: Vec<Mlp>,
     imu: Imu,
@@ -389,6 +402,10 @@ pub struct Control {
     tooling: Option<(Tool, u32)>,
     /// 最近一次查总线：回了话的舵机，查完过了几个周期。
     scanned: Option<(Vec<Found>, u32)>,
+    /// 换舵机自己认：还有几个周期自己查总线；这次查总线是不是自己查的；上次自己查到的那句话。
+    adopt: u32,
+    auto_scan: bool,
+    bus_said: Option<String>,
     /// 这次开机改过的增益：每个关节 (KP, KD)。
     gains: [Option<(u8, u8)>; JOINTS],
     /// 每个舵机的记录（record.rs）。lib.rs 开机时读、到点存。
@@ -455,6 +472,9 @@ impl Control {
             tool: None,
             tooling: None,
             scanned: None,
+            adopt: ADOPT_FIRST_TICKS,
+            auto_scan: false,
+            bus_said: None,
             gains: [None; JOINTS],
             records: Records::new(0),
             unix: 0,
@@ -520,6 +540,14 @@ impl Control {
             self.hot = false;
             self.note = Some(format!("舵机凉下来了（最热 {t}°C）"));
         }
+        // 开机后第一帧体况就有舵机没回话：多半刚换了舵机。不用力，好自己认（look_for_new_servo）。
+        if self.health.is_none() && self.on {
+            let lost: Vec<String> = (0..JOINTS).filter(|&j| h.temp_c[j] == 0).map(|j| wire::SERVO_IDS[j].to_string()).collect();
+            if !lost.is_empty() {
+                self.relax_now();
+                self.note = Some(format!("开机时 {} 号舵机没回话：先不用力", lost.join("、")));
+            }
+        }
         if let Some(old) = &self.health {
             for (i, (&e, &was)) in h.err.iter().zip(&old.err).enumerate() {
                 if e != was && e != 0 {
@@ -556,12 +584,14 @@ impl Control {
         if let Some((t, left)) = self.tooling {
             self.tooling = left.checked_sub(1).map(|l| (t, l));
             if self.tooling.is_none() {
+                self.auto_scan = false;
                 self.note = Some("舵机工具：MCU 三秒没回音".into());
             }
         }
         if let Some((_, age)) = &mut self.scanned {
             *age = age.saturating_add(1);
         }
+        self.look_for_new_servo();
         if let Some((joint, left)) = self.centering {
             self.centering = left.checked_sub(1).map(|l| (joint, l));
             if self.centering.is_none() {
@@ -1114,7 +1144,30 @@ impl Control {
         self.can_tool(t)?;
         self.tool = Some(t);
         self.tooling = Some((t, TOOL_WAIT_TICKS));
+        // 人在弄舵机：10 秒以内不自己查总线，免得撞上人的下一句。
+        self.adopt = ADOPT_TICKS;
         Ok(())
+    }
+
+    /// 换舵机自己认，照 Microduck：放松着、体况里有舵机没回话，就隔一阵自己查总线。
+    /// 正好少一个鸭子的号、多一个出厂的 1 号，就把它改成少的那个号（[`adoptable`]）。别的样子只告诉人，不改。
+    fn look_for_new_servo(&mut self) {
+        let lost = self.health.as_ref().is_some_and(|h| h.temp_c.contains(&0));
+        if !lost {
+            self.adopt = ADOPT_FIRST_TICKS;
+            self.bus_said = None;
+            return;
+        }
+        if self.can_tool(Tool::Scan).is_err() {
+            return;
+        }
+        self.adopt = self.adopt.saturating_sub(1);
+        if self.adopt == 0 {
+            self.adopt = ADOPT_TICKS;
+            self.auto_scan = true;
+            self.tool = Some(Tool::Scan);
+            self.tooling = Some((Tool::Scan, TOOL_WAIT_TICKS));
+        }
     }
 
     /// 现在能不能做：身体连着、没有别的舵机的事在做。查总线、改号、设保护要舵机放松着。
@@ -1163,8 +1216,28 @@ impl Control {
             return;
         }
         self.tooling = None;
+        let auto = std::mem::take(&mut self.auto_scan);
         let say = match d {
             Done::Scan(None) => "没查成：舵机在用力".to_string(),
+            Done::Scan(Some(found)) if auto => {
+                let say = bus_summary(&found);
+                let new = adoptable(&found);
+                let extra = found.iter().any(|f| !wire::SERVO_IDS.contains(&f.id));
+                self.scanned = Some((found, 0));
+                if self.bus_said.as_deref() == Some(&say) {
+                    return;
+                }
+                self.bus_said = Some(say.clone());
+                if let Some(to) = new {
+                    // 刚查过，can_tool 不会拦。改号的结果照常走下面 SetId 那条。
+                    let _ = self.tool(Tool::SetId { from: 1, to });
+                    self.tell = Some((format!("{to} 号舵机换了新的，我把它从 1 号改成 {to} 号"), false));
+                } else if extra {
+                    // 少了两个以上，或者多出来的不是 1 号：猜不准是哪个，人来改。
+                    self.tell = Some((format!("{say}。我不自己改号：说「把 N 号舵机改成 M 号」"), false));
+                }
+                format!("自己查了总线：{say}")
+            }
             Done::Scan(Some(found)) => {
                 let say = bus_summary(&found);
                 self.scanned = Some((found, 0));
@@ -1177,7 +1250,10 @@ impl Control {
                 }
                 // 改成鸭子的号：这个关节换了新舵机。
                 match wire::SERVO_IDS.iter().position(|&id| id == to) {
-                    Some(j) => format!("{from} 号舵机改成了 {to} 号。{}", self.records.swap(j, self.unix)),
+                    Some(j) => format!(
+                        "{from} 号舵机改成了 {to} 号。{}。零点不对就放松着把这个关节扳到机械中位，说「校准 {to} 号舵机」",
+                        self.records.swap(j, self.unix)
+                    ),
                     None => format!("{from} 号舵机改成了 {to} 号"),
                 }
             }
@@ -1836,6 +1912,64 @@ mod tests {
         }
         assert_eq!(c.note.as_deref(), Some("舵机工具：MCU 三秒没回音"));
         c.can_tool(Tool::Scan).unwrap();
+    }
+
+    #[test]
+    fn adopts_a_new_servo_by_itself() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut seq = 0;
+        let mut run = |c: &mut Control, n: u32| {
+            for _ in 0..n {
+                seq += 1;
+                c.feed(standing(seq));
+                c.tick();
+            }
+        };
+        let f = |id| Found { id, model: 777, volt_dv: 80, temp_c: 40 };
+        let bus = |gone: &[u8], new: &[u8]| -> Vec<Found> {
+            wire::SERVO_IDS.iter().copied().filter(|id| !gone.contains(id)).chain(new.iter().copied()).map(f).collect()
+        };
+        run(&mut c, 1);
+        let mut h = health(40, 80);
+        h.temp_c[2] = 0;
+        c.health(h);
+        assert!(!c.on, "开机时少了舵机：不用力");
+        run(&mut c, ADOPT_FIRST_TICKS - 1);
+        assert_eq!(c.take_tool(), None, "没回话 3 秒以后才查");
+        run(&mut c, 1);
+        assert_eq!(c.take_tool(), Some(vec![6, 1]), "自己查总线");
+        // 人还没插上新的：只记一行，不说。
+        c.tool_done(Done::Scan(Some(bus(&[12], &[]))));
+        assert!(c.tell.is_none() && c.take_tool().is_none());
+        run(&mut c, ADOPT_TICKS);
+        assert_eq!(c.take_tool(), Some(vec![6, 1]), "10 秒以后再查");
+        c.tool_done(Done::Scan(Some(bus(&[12], &[1]))));
+        assert_eq!(c.take_tool(), Some(vec![6, 2, 1, 12]), "少 12 号、多一个 1 号：改成 12 号");
+        assert_eq!(c.tell.take().unwrap().0, "12 号舵机换了新的，我把它从 1 号改成 12 号");
+        c.tool_done(Done::SetId { from: 1, to: 12, ok: true });
+        assert_eq!(c.records.servos[2].retired.len(), 1, "12 号的记录重新开始");
+        c.health(health(40, 80));
+        run(&mut c, ADOPT_TICKS + 1);
+        assert_eq!(c.take_tool(), None, "都回话了，不再查");
+        // 少了两个：只告诉人，同样的话不说第二遍。
+        let mut h = health(40, 80);
+        h.temp_c[2] = 0;
+        h.temp_c[3] = 0;
+        c.health(h);
+        run(&mut c, ADOPT_FIRST_TICKS);
+        assert_eq!(c.take_tool(), Some(vec![6, 1]));
+        c.tool_done(Done::Scan(Some(bus(&[12, 13], &[1]))));
+        assert!(c.take_tool().is_none(), "猜不准，不改");
+        assert!(c.tell.take().unwrap().0.ends_with("我不自己改号：说「把 N 号舵机改成 M 号」"));
+        run(&mut c, ADOPT_TICKS);
+        c.take_tool();
+        c.tool_done(Done::Scan(Some(bus(&[12, 13], &[1]))));
+        assert!(c.tell.is_none(), "一样的不再说");
+        // 用着力不查。
+        c.walk(0.1, 0.0, 0.0, 30.0).unwrap();
+        run(&mut c, ADOPT_TICKS + 1);
+        assert_eq!(c.take_tool(), None, "用着力不自己查");
     }
 
     #[test]

@@ -15,6 +15,7 @@
   uv run sim/vibeduck/mcu.py --lift 10,14                      第 10 秒一只手把鸭子提起 0.2 米，第 14 秒放回地上
   uv run sim/vibeduck/mcu.py --push 10,6,0                     第 10 秒往前（x）推躯干 6 牛，推 0.15 秒
   uv run sim/vibeduck/mcu.py --swap 12                         12 号舵机换成了一个新的：它是 1 号，鸭子认不出
+  uv run sim/vibeduck/mcu.py --swap 12 --swap-at 10            第 10 秒拔掉 12 号，第 13 秒插上一个新的 1 号
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -120,10 +121,25 @@ class Mcu:
         self.lifts = a.lift or []
         self.pushes = sorted(a.push or [])
         self.lifted = None  # 手是从哪提起来的（世界坐标）
-        # 总线上的舵机：号 → 寄存器。--swap 的那个换成了出厂的 1 号。
+        # 总线上的舵机：号 → 寄存器。--swap 的那个换成了出厂的 1 号；给了 --swap-at 就到点再换。
         self.bus = {}
+        self.swap_at = a.swap_at
         for j, sid in enumerate(SERVO_IDS):
-            self.bus[1 if sid == a.swap else sid] = dict(joint=j, model=777, kp=32, kd=32, kp_ram=32, kd_ram=32, unload=0x2C, ma=0)
+            now = 1 if sid == a.swap and a.swap_at is None else sid
+            self.bus[now] = dict(joint=j, model=777, kp=32, kd=32, kp_ram=32, kd_ram=32, unload=0x2C, ma=0)
+        self.swap = a.swap
+
+    def swap_step(self, t):
+        """--swap-at：到点拔掉那个舵机，3 秒以后插上新的。"""
+        if self.swap_at is None or t < self.swap_at:
+            return
+        if self.swap in self.bus:
+            self.unplugged = self.bus.pop(self.swap)
+            print(f"  {t:6.1f} 秒  拔掉 {self.swap} 号舵机", flush=True)
+        elif t >= self.swap_at + 3:
+            self.bus[1] = self.unplugged
+            self.swap_at = None
+            print(f"  {t:6.1f} 秒  插上新舵机（1 号）", flush=True)
 
     def shove(self, t):
         """--push：到点推躯干一下，0.15 秒。"""
@@ -272,6 +288,7 @@ def main():
     p.add_argument("--drain", type=float, default=0.0, help="电池一分钟掉几伏")
     p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
     p.add_argument("--swap", type=int, help="这个舵机换成了新的：总线上它是 1 号（舵机号）")
+    p.add_argument("--swap-at", type=float, help="--swap 到第几秒才换：这时拔掉，3 秒以后插上新的")
     p.add_argument("--push", action="append", type=lambda v: tuple(map(float, v.split(","))),
                    help="t,fx,fy：第 t 秒推躯干 0.15 秒，力是 fx、fy 牛（x 往前，y 往左；可以给几次）")
     p.add_argument("--lift", action="append", type=lambda v: tuple(map(float, v.split(","))),
@@ -365,6 +382,7 @@ def main():
             mcu.warm(B.TIMESTEP)
             mcu.lift(step * B.TIMESTEP)
             mcu.shove(step * B.TIMESTEP)
+            mcu.swap_step(step * B.TIMESTEP)
             mcu.body.step()
             step += 1
             if step % HEALTH_EVERY == 0 and conn is not None:

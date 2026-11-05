@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 舵机工具：仿真里 12 号舵机换成了新的（总线上是 1 号）。查总线、改号、改增益、设保护，看 app 和 MCU 两头。
+# 舵机工具：仿真第 3 秒拔掉 12 号，第 6 秒插上一个出厂的 1 号。查总线、改号、改增益、设保护，看 app 和 MCU 两头。
+# 鸭子那时用着力，不自己认；人说了「放松」以后一直在弄舵机，自己认也不插进来（自己认在 adopt.sh）。
 # 改号那一下舵机记录马上存；再起一次运行时，问「舵机记录」，看重启以后还在、12 号的旧记录收起来了。
 # 假模型，说的话只走意图。仿真的舵机只有寄存器，改了不影响身体。要先跑过 sim/vibeduck/get.sh。约四十秒。
 #
@@ -14,7 +15,7 @@ cargo build --quiet --bin qing || exit 1
 scripts/build-apps.sh apps/duck || exit 1
 OUT=image/out/vibeduck/servo; mkdir -p "$OUT"
 export TMPDIR=$(mktemp -d)
-(cd sim/vibeduck && exec uv run -q mcu.py --secs 40 --swap 12) > "$OUT/mcu.log" 2>&1 &
+(cd sim/vibeduck && exec uv run -q mcu.py --secs 40 --swap 12 --swap-at 3) > "$OUT/mcu.log" 2>&1 &
 SIM=$!
 trap 'kill $SIM 2>/dev/null; rm -rf "$TMPDIR"' EXIT
 for _ in $(seq 60); do grep -q "等运行时连上来" "$OUT/mcu.log" 2>/dev/null && break; sleep 0.5; done

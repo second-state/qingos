@@ -200,3 +200,19 @@ void voice_volume(uint32_t volume, void *ctx)
         esp_codec_dev_set_out_vol(s_codec, (int)volume);
     }
 }
+
+// 下面两个给 firmware/qkws（命令词试验）用：它要双声道原样（右声道给回声消除），还要改增益。
+esp_err_t voice_read_stereo(int16_t *buf, size_t frames)
+{
+    if (!s_codec) {
+        return ESP_FAIL;
+    }
+    return esp_codec_dev_read(s_codec, buf, frames * 4) == ESP_CODEC_DEV_OK ? ESP_OK : ESP_FAIL;
+}
+
+void voice_set_gain(float db)
+{
+    if (s_codec) {
+        esp_codec_dev_set_in_gain(s_codec, db);
+    }
+}

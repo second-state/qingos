@@ -506,3 +506,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 计时样板：到点的卡标 `urgent`（到点的事不攒），`pushes_per_hour` 写 30，和家庭屏一样。
 - 加了测试 `crates/qcore/tests/push_rate.rs`：一小时第七张画了，没念。
 - 没屏的机型（小黄鸭）只画不念等于没给人。到货以后再看要不要改。
+
+### 2026-11-05 Atom 上认命令词（ADR 0024）
+
+- dragon 想让小黄鸭不用按键也能听话。在桌上那块 Atom 上试了乐鑫的 ESP‑SR，代码放在 `firmware/qkws`。
+  试的时候 Atom 刷成试验固件，桌屏没有声卡；qatom 的整片备份在 `~/m5-backup/atoms3r-cam-qatom-2026-11-05.bin`。
+- 试了四轮。认词能跑，认得准；增益要从 42 dB 降到 30 dB；单字「停」误认多。数和结论记在 ADR 0024 的补记里。
+- qatom 的 `voice.c` 加了两个函数（读双声道、改增益），给 qkws 用，qatom 自己不调。qatom 重编过，大小不变，没刷。
+- 没做：和 USB 声卡一起跑，接到 qaudio。舵机响着认不认得出，等鸭子到。

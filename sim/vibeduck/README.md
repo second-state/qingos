@@ -13,6 +13,7 @@ sim/vibeduck/e2e.sh                                     # 鸭子 app 对着仿�
 sim/vibeduck/pickup.sh                                  # 走着、站着时被手拿起来，再放回地上，七项检查，约四十秒
 sim/vibeduck/fall.sh                                    # 往前、往旁边各推倒一次：先放软、爬起来、还能走，六项检查，约四十秒
 sim/vibeduck/protect.sh                                 # 电池掉电、舵机发热，九项检查，约一分半
+sim/vibeduck/drain.sh                                   # 跑到没电：scripts/duck-drain.py 对着掉得快的电池跑，八项检查，约四十秒
 sim/vibeduck/servo.sh                                   # 舵机工具和舵机记录：12 号换成了 1 号，查总线、改号、增益、保护，重启读记录，十四项检查，约四十秒
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```
@@ -42,6 +43,8 @@ Python 的依赖写在 duck.py 开头，`uv run` 自己装。开发机上可以�
 - `stick.sh` 推着摇杆时说一句「坐下」，看它不坐（人开着时人说了算）。也看一眼现况（`/api/watch?app=duck`）：15 个关节、回路 50 Hz、要的是摇杆、实际在走。
   仿真开着时，另开一个窗口 `QING_HOST=127.0.0.1:8099 QING_CODE=4821 scripts/duck-watch.py` 一直看。
 - `pickup.sh`、`pickup.txt`：手在走路时、站着时各拿一次。看腿停没停、拿着时叫它走走不走、放下后又能走、没摔。
+- `drain.sh`：电池一分钟掉 3 伏，`scripts/duck-drain.py` 一秒一行，到「电快没了」停。仿真的电池只按时间掉，走路时不会更低，
+  走路时低多少要到真鸭子上量。
 - `servo.sh`、`servo.txt`：舵机工具走一遍。用着力时不查、不设保护；走着能改这次开机的增益；查出换掉的舵机，改号，再查 15 个都对；存增益、开保护要按键。
   改号以后舵机记录马上存，再起一次运行时问「舵机记录」，数还在、12 号的旧记录收起来了。
 - `protect.sh`：保护跑两遍。电池掉电：提醒、不翻跟头、坐下再放松、不再走。12 号舵机发热：坐下放松、不走、凉了又能走。九项检查。

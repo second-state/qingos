@@ -6,7 +6,8 @@
 //! `http`（同步）和 `http_start`（异步，回来是事件；清单要了网才通）、`setting`（只认它自己声明过的）、`name`、`after`、
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
-//! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）。
+//! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
+//! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
 //!
@@ -342,6 +343,20 @@ impl WasmApp {
             match crate::mcu::take() {
                 Some(f) => give(&mut c, &mem, &f),
                 None => 0,
+            }
+        })?;
+        // 现况：最新一份，换掉上一份。0 是收下了，-1 是太长或者不是 JSON。
+        linker.func_wrap("qing", "watch", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            if n as usize > crate::watch::MAX {
+                return -1;
+            }
+            match serde_json::from_slice::<Value>(&bytes(&mem, &c, p, n)) {
+                Ok(v) => {
+                    crate::watch::set(&c.data().name, v);
+                    0
+                }
+                Err(_) => -1,
             }
         })?;
         linker.func_wrap("qing", "log", |mut c: Caller<'_, Host>, p: u32, n: u32| {

@@ -337,6 +337,13 @@ pub struct Control {
     swing: std::collections::VecDeque<f32>,
     /// 还有几个周期不判拿起来。
     quiet: u32,
+    /// 最近一次要它做的：(说的是什么, 没做的话为什么, 过了几个周期)。现况里看。
+    asked: Option<(String, Option<String>, u32)>,
+    /// 这个周期实际在做什么：(谁在管, 给策略的命令, 头)。现况里看。
+    doing: (&'static str, [f32; 3], [f32; 4]),
+    /// 实际频率：这一秒数到几个周期、几帧传感器，从哪个传感器时间（微秒）数起；上一秒的数。
+    count: (u32, u32, Option<u32>),
+    hz: (u32, u32),
     rec: Recovery,
     task: Task,
     twist: [f32; 3],
@@ -391,6 +398,10 @@ impl Control {
             limp_from: None,
             swing: Default::default(),
             quiet: QUIET_TICKS,
+            asked: None,
+            doing: ("没连上", [0.0; 3], [0.0; 4]),
+            count: (0, 0, None),
+            hz: (0, 0),
             rec: Recovery::default(),
             task: Task::Idle,
             twist: [0.0; 3],
@@ -425,6 +436,12 @@ impl Control {
             self.tell = Some(("舵机太热，MCU 让它们放松了。我歇一会儿，凉下来再动".into(), true));
         }
         self.imu.update(&s);
+        self.count.1 += 1;
+        let from = *self.count.2.get_or_insert(s.t_us);
+        if s.t_us.wrapping_sub(from) >= 1_000_000 {
+            self.hz = (self.count.0, self.count.1);
+            self.count = (0, 0, Some(s.t_us));
+        }
         self.last = Some(s);
         self.since = 0;
     }
@@ -486,6 +503,10 @@ impl Control {
     /// 一个周期：返回要发给 MCU 的目标帧。还没见过身体就不发。
     pub fn tick(&mut self) -> Option<Vec<u8>> {
         self.since = self.since.saturating_add(1);
+        self.count.0 += 1;
+        if let Some(a) = &mut self.asked {
+            a.2 = a.2.saturating_add(1);
+        }
         if let Some((joint, left)) = self.centering {
             self.centering = left.checked_sub(1).map(|l| (joint, l));
             if self.centering.is_none() {
@@ -509,11 +530,13 @@ impl Control {
             }
         }
         if !self.on {
+            self.doing = ("放松", [0.0; 3], [0.0; 4]);
             return Some(target(false, &q_now));
         }
         if self.arm {
             self.arm = false;
             self.want = q_now;
+            self.doing = ("用力，停在现在的角度", [0.0; 3], [0.0; 4]);
             return Some(target(!self.dry, &q_now));
         }
 
@@ -568,6 +591,7 @@ impl Control {
         }
         if self.rec.phase() == Phase::Limp {
             self.want = q_now;
+            self.doing = ("放软", [0.0; 3], [0.0; 4]);
             return Some(target(false, &q_now));
         }
         self.wait = (self.wait - DT).max(0.0);
@@ -581,6 +605,7 @@ impl Control {
         }
         if let Some(q) = self.pickup(&q_now) {
             self.want = q;
+            self.doing = ("停在站姿", [0.0; 3], [0.0; 4]);
             return Some(target(true, &q));
         }
         let phase = self.rec.phase();
@@ -648,6 +673,7 @@ impl Control {
         }
         q[MOUTH] = mouth;
         self.want = q;
+        self.doing = if phase == Phase::Hold { ("保持站姿", Z3, Z4) } else { (NAMES[which as usize], twist, head) };
         Some(target(!self.dry, &q))
     }
 
@@ -1016,6 +1042,78 @@ impl Control {
             s += &format!("，最热 {}°C", h.temp_c.iter().max().copied().unwrap_or(0));
         }
         s
+    }
+
+    /// 记一次要它做的：`what` 是说的什么，`refused` 是没做的原因。现况里看。
+    pub fn ask(&mut self, what: String, refused: Option<String>) {
+        self.asked = Some((what, refused, 0));
+    }
+
+    /// 没照要的做：为什么。照着做了回 None。
+    fn why(&self) -> Option<String> {
+        let why = if !self.connected() {
+            "身体没连上"
+        } else if self.dry {
+            "只转不用力"
+        } else if self.centering.is_some() {
+            "在校准舵机"
+        } else if !self.on {
+            "放松着，下一个动作命令再用力"
+        } else if self.rec.phase() == Phase::Limp {
+            "要摔了，先放软"
+        } else if self.rec.phase() != Phase::Walk {
+            "摔了，在爬起来"
+        } else if self.held.is_some() {
+            "被拿着，放回地上再动"
+        } else if self.empty {
+            "电快没了，歇着"
+        } else if self.hot {
+            "舵机太热，歇着"
+        } else if self.rest.is_some() {
+            "先坐下，再放松"
+        } else if self.then.is_some() {
+            "先站起来，再做"
+        } else {
+            return None;
+        };
+        Some(why.into())
+    }
+
+    /// 现况：要了什么、在做什么、为什么不一样，每个关节要几度、实际几度，实际频率，身体和电。
+    /// 给开发机上的人看（scripts/duck-watch.py），不给模型。角度是度。
+    pub fn watch(&self) -> serde_json::Value {
+        // 在 f64 里取整：f32 取整后转成 JSON 会多出一串尾数（2.2999999）。
+        let r1 = |v: f32| (v as f64 * 10.0).round() / 10.0;
+        let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
+        let deg = |v: f32| r1(v.to_degrees());
+        let now = self.last.as_ref().map(|s| s.q);
+        let joints: Vec<_> = (0..JOINTS)
+            .map(|i| {
+                let n = now.map(|q| q[i]).unwrap_or(f32::NAN);
+                serde_json::json!({ "servo": wire::SERVO_IDS[i], "want": deg(self.want[i]), "now": deg(n), "err": deg(self.want[i] - n) })
+            })
+            .collect();
+        let (who, twist, head) = self.doing;
+        serde_json::json!({
+            "asked": self.asked.as_ref().map(|(what, refused, ticks)| serde_json::json!({
+                "what": what, "refused": refused, "ago_s": r1(*ticks as f32 * DT),
+            })),
+            "command": { "twist": self.twist.map(r2), "secs_left": r2(self.walk_left.max(0.0)), "head": self.head.map(r2), "task": format!("{:?}", self.task), "queued": self.queue.len() },
+            "doing": { "who": who, "twist": twist.map(r2), "head": head.map(r2), "servos": self.on && !self.dry && self.rec.phase() != Phase::Limp },
+            "why": self.why(),
+            "body": {
+                "phase": format!("{:?}", self.rec.phase()), "tilt_deg": r1(self.imu.tilt_deg()),
+                "gravity": self.imu.grav.map(|g| g.map(r2)), "gyro": self.imu.gyro.map(r2),
+                "held": self.held.is_some(), "falls": self.falls,
+            },
+            "joints": joints,
+            "hz": { "loop": self.hz.0, "sensor": self.hz.1 },
+            "battery_v": self.battery.map(r1),
+            "hottest": self.health.as_ref().map(|h| {
+                let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
+                serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
+            }),
+        })
     }
 
     pub fn status(&self) -> serde_json::Value {

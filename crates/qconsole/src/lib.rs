@@ -444,6 +444,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
+        ("GET", "/api/watch") => {
+            // app 的现况（qmcp::watch）：app=名字。给开发机上的人看，app 一秒交几次，这里只给最新一份。
+            let app = req.query("app").unwrap_or_default();
+            match qmcp::watch::get(&app) {
+                Some((watch, age_ms)) => Response::json(json!({ "app": app, "age_ms": age_ms, "watch": watch })).write(&mut sock).await,
+                None => Response::json(json!({"ok":false,"error":format!("{app} 没交过现况")})).status(404).write(&mut sock).await,
+            }
+        }
         ("GET", "/api/log") => {
             let v: Vec<Value> = inner.live.lock().unwrap().recent.iter().cloned().collect();
             Response::json(json!(v)).write(&mut sock).await

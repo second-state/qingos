@@ -184,6 +184,7 @@ app 不自己存配置文件，不自己做设置页。
 - 安全分三层：你的控制回路自己判断；「全部停下」由你停；MCU 固件在一段时间没收到目标时让执行器放松，这一层不靠你。
 
 `apps/duck` 是例子：每个周期读传感器帧、跑策略、发目标角度。`sim/vibeduck/mcu.py` 是仿真的 MCU。
+鸭子一秒交十次现况（`host::watch`）：要了什么、实际在做什么、为什么不一样、每个关节要几度实际几度。`scripts/duck-watch.py` 画在终端里。
 
 ### 让人直接开你：摇杆
 
@@ -358,6 +359,7 @@ qapp::main!(|app| {
 | `call_start(url, token, who)` / `call_send(id, text)` / `call_stop(id)` / `call_listen(url, token)` | 打电话、等来电，事件是 `Event::Call { id, state }`。清单要了 `call`；开始打要人点你的按钮 |
 | `push(card)` | 主动给人看一张卡。系统按节奏放；常驻的 `card.pinned()` |
 | `log(text)` | 一行日志，前面带你的名字 |
+| `watch(&json)` | 交一份现况（最长 16 KB）。系统只留最新的一份，控制台 `GET /api/watch?app=<名字>` 原样给人看。控制回路一秒交几次，调参的时候对着看 |
 | `name()` | 清单里的 name。一个模块装成几个 app 时靠它分 |
 
 卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_title()` 标题（要人的大卡上是强调色的一行小字，正文第一行是大字，后面的行是说明），`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。

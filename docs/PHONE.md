@@ -25,6 +25,7 @@
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
 | `GET /api/state` | 设备现在怎么样 |
+| `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端现在不用，开发机上的 `scripts/duck-watch.py` 用 |
 
 ## 摇杆怎么发
 

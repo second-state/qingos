@@ -1,6 +1,6 @@
 //! 调参不用重编，照 XGO 网页上的滑块（动作幅度、平滑、姿态滤波）。
 //! 到货以后要对着真鸭子调的数放在这里：开机读 app 数据里的 `tune.json`，说「调参 名字 改成 值」当场改、马上存。
-//! 文件里只存改过的。每个数有范围，改不出范围；电压、温度、打盹的几条线还要保持先后。
+//! 文件里只存改过的。每个数有范围，改不出范围；电压、温度、打盹、测距的几条线还要保持先后。
 
 use serde_json::{json, Map, Value};
 
@@ -22,6 +22,10 @@ pub struct Tune {
     pub idle_s: f32,
     pub nap_s: f32,
     pub wander_s: f32,
+    pub front_edge_mm: f32,
+    pub front_near_mm: f32,
+    pub back_edge_mm: f32,
+    pub range_xtalk: f32,
 }
 
 impl Default for Tune {
@@ -44,6 +48,10 @@ impl Default for Tune {
             idle_s: 10.0,
             nap_s: 300.0,
             wander_s: 0.0,
+            front_edge_mm: 250.0,
+            front_near_mm: 140.0,
+            back_edge_mm: 160.0,
+            range_xtalk: 0.0,
         }
     }
 }
@@ -64,7 +72,7 @@ macro_rules! knob {
     };
 }
 
-const KNOBS: [Knob; 16] = [
+const KNOBS: [Knob; 20] = [
     knob!(gyro_alpha, "角速度计的平滑，大了稳但慢（10 毫秒一个样本的权重）", 0.0, 0.95),
     knob!(vel_alpha, "关节角速度的平滑", 0.0, 0.95),
     knob!(gravity_tau, "姿态多快信加速度计（秒），小了快但抖", 0.05, 2.0),
@@ -80,7 +88,11 @@ const KNOBS: [Knob; 16] = [
     knob!(down_rad, "放回地上：两个膝盖平均差过这个（弧度）满 0.1 秒", 0.005, 0.2),
     knob!(idle_s, "没人管多少秒开始东张西望（idle.rs）", 3.0, 120.0),
     knob!(nap_s, "没人管多少秒坐下打盹，要比 idle_s 长", 20.0, 3600.0),
-    knob!(wander_s, "闲逛：平均几秒自己走一小段。0 是不闲逛（鸭子没有测距，看不见台阶）", 0.0, 600.0),
+    knob!(wander_s, "闲逛：平均几秒自己走一小段。0 是不闲逛", 0.0, 600.0),
+    knob!(front_edge_mm, "前面的测距量到比这个远（毫米）就算前面没地。站着量到地约 190", 120.0, 600.0),
+    knob!(front_near_mm, "前面的测距量到比这个近（毫米）就算前面有东西，要比 front_edge_mm 小", 40.0, 400.0),
+    knob!(back_edge_mm, "后面的测距量到比这个远（毫米）就算后面没地。站着量到地约 110", 60.0, 250.0),
+    knob!(range_xtalk, "后面测距的串扰补偿（MCPS），光学盖片反回来的光。说「校准 测距」量", 0.0, 10.0),
 ];
 
 impl Tune {
@@ -102,7 +114,8 @@ impl Tune {
             let d = Tune::default();
             (t.empty_v, t.low_v, t.back_v, t.hot_c, t.cool_c) = (d.empty_v, d.low_v, d.back_v, d.hot_c, d.cool_c);
             (t.idle_s, t.nap_s) = (d.idle_s, d.nap_s);
-            skipped.push(format!("{e}：电压、温度、打盹的线用默认"));
+            (t.front_near_mm, t.front_edge_mm) = (d.front_near_mm, d.front_edge_mm);
+            skipped.push(format!("{e}：电压、温度、打盹、测距的线用默认"));
         }
         (t, skipped)
     }
@@ -146,6 +159,9 @@ impl Tune {
         }
         if self.idle_s >= self.nap_s {
             return Err(format!("nap_s 要比 idle_s 长（现在 {} 和 {}）", self.nap_s, self.idle_s));
+        }
+        if self.front_near_mm >= self.front_edge_mm {
+            return Err(format!("front_near_mm 要比 front_edge_mm 小（现在 {} 和 {}）", self.front_near_mm, self.front_edge_mm));
         }
         Ok(())
     }

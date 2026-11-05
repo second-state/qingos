@@ -9,7 +9,7 @@ use crate::idle::{Idle, Want};
 use crate::mlp::{Mlp, IN, OUT};
 use crate::record::Records;
 use crate::tune::Tune;
-use crate::wire::{self, target, Done, Found, Health, Sensor, Tool, JOINTS, MOUTH};
+use crate::wire::{self, target, Done, Found, Ground, Health, Range, Sensor, Side, Tool, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
 pub const DT: f32 = 0.02;
@@ -71,6 +71,17 @@ const PAUSE_TICKS: u32 = 15;
 /// 刚开始看、刚交还策略的这段时间不判拿起来（0.5 秒）：策略刚接手时腿也会差得多。
 const QUIET_TICKS: u32 = 25;
 /// 腿的关节：左腿 0–4、右腿 9–13。膝盖是 3 和 12。
+/// 测距（前面 VL53L1X、后面 VL6180X）：这么多个周期没来新的，就当没有这个测距。
+const RANGE_STALE_TICKS: u32 = 10;
+/// 歪过这么多度，测距不算：刚站起来时躯干还仰着，前面的线打得太远（仿真里 9° 到 14° 时量到 236、308 毫米）。
+/// 平地上走着 99% 的时候不过 4°。
+const RANGE_TILT_DEG: f32 = 8.0;
+/// 连着几次看到没地、有东西才算：一次是噪声。测距 50 毫秒一次。
+const EDGE_TIMES: u8 = 2;
+/// 校准串扰：先等几次（补偿刚改成 0），再收几次取平均。卡片要在 10 厘米左右。
+const CAL_SKIP: u32 = 4;
+const CAL_TAKE: usize = 20;
+const CAL_MM: std::ops::RangeInclusive<f32> = 70.0..=130.0;
 const LEGS: [usize; 10] = [0, 1, 2, 3, 4, 9, 10, 11, 12, 13];
 
 /// 被拿着：腿从 `from` 挪到站姿，停着。
@@ -346,6 +357,14 @@ fn adoptable(found: &[Found]) -> Option<u8> {
     }
 }
 
+/// 一个测距：最近一帧和它来了几个周期，连着几次看到没地、看到有东西。没接是 `last` 为 None。
+#[derive(Default)]
+struct Ranger {
+    last: Option<(Range, u32)>,
+    edge: u8,
+    near: u8,
+}
+
 pub struct Control {
     nets: Vec<Mlp>,
     imu: Imu,
@@ -431,6 +450,14 @@ pub struct Control {
     queue: std::collections::VecDeque<Cmd>,
     /// 行为层：没人管时东张西望、打盹、闲逛（idle.rs）。
     idle: Idle,
+    /// 两个测距：前面、后面（下标是 `Side`）。
+    ranges: [Ranger; 2],
+    /// 发给 MCU 的后面测距的串扰补偿（MCPS）。None 是还没发：刚连上，或者测距断过。
+    xtalk_sent: Option<f32>,
+    /// 正在校准串扰：(还要跳过几次, 收到的 (毫米, MCPS))。
+    cal: Option<(u32, Vec<(f32, f32)>)>,
+    /// 调参改了要存（校准串扰改的）。lib.rs 取走去存。
+    pub tune_dirty: bool,
 }
 
 impl Control {
@@ -490,6 +517,10 @@ impl Control {
             wait: 0.0,
             queue: Default::default(),
             idle: Idle::default(),
+            ranges: Default::default(),
+            xtalk_sent: None,
+            cal: None,
+            tune_dirty: false,
         }
     }
 
@@ -577,6 +608,21 @@ impl Control {
     /// 一个周期：返回要发给 MCU 的目标帧。还没见过身体就不发。
     pub fn tick(&mut self) -> Option<Vec<u8>> {
         self.since = self.since.saturating_add(1);
+        for side in [Side::Front, Side::Back] {
+            let r = &mut self.ranges[side as usize];
+            let Some((_, age)) = &mut r.last else { continue };
+            *age = age.saturating_add(1);
+            if *age > RANGE_STALE_TICKS {
+                *r = Ranger::default();
+                self.note = Some(format!("{}的测距 0.2 秒没来新的：当没有这个测距", side.name()));
+                if side == Side::Back {
+                    self.xtalk_sent = None;
+                    if self.cal.take().is_some() {
+                        self.tell = Some(("后面的测距没数了，串扰没校准成".into(), false));
+                    }
+                }
+            }
+        }
         self.count.0 += 1;
         self.drive = self.drive.saturating_sub(1);
         if let Some(a) = &mut self.asked {
@@ -693,6 +739,7 @@ impl Control {
                 }
             }
         }
+        self.guard_edge();
         self.behave();
         if let Some(q) = self.pickup(&q_now) {
             self.want = q;
@@ -766,6 +813,144 @@ impl Control {
         self.want = q;
         self.doing = if phase == Phase::Hold { ("保持站姿", Z3, Z4) } else { (NAMES[which as usize], twist, head) };
         Some(target(!self.dry, &q))
+    }
+
+    /// MCU 来了一帧测距。
+    pub fn range(&mut self, r: Range) {
+        let side = r.side;
+        if self.ranges[side as usize].last.is_none() {
+            // 两个测距常在同一个周期里来：接着上一句记，不盖掉。
+            let new = format!("{}的测距来了：{:?}", side.name(), r.ground());
+            self.note = Some(match self.note.take() {
+                Some(n) => format!("{n}；{new}"),
+                None => new,
+            });
+        }
+        // 只在站稳、走着时看：坐下、翻、踢、歪着的时候，测距打到的不是脚边的地。
+        let looking = self.rec.phase() == Phase::Walk && self.task == Task::Idle && self.held.is_none() && self.imu.tilt_deg() < RANGE_TILT_DEG;
+        let (edge_mm, near_mm) = match side {
+            Side::Front => (self.tune.front_edge_mm, self.tune.front_near_mm),
+            Side::Back => (self.tune.back_edge_mm, 0.0),
+        };
+        let (no_floor, near) = match r.ground() {
+            Ground::At(mm) => (mm as f32 > edge_mm, (mm as f32) < near_mm),
+            Ground::Nothing => (true, false),
+            Ground::Broken => (false, false),
+        };
+        let g = &mut self.ranges[side as usize];
+        g.last = Some((r, 0));
+        g.edge = if looking && no_floor { g.edge.saturating_add(1) } else { 0 };
+        g.near = if looking && near { g.near.saturating_add(1) } else { 0 };
+        if side != Side::Back {
+            return;
+        }
+        if let Some((skip, got)) = &mut self.cal {
+            if *skip > 0 {
+                *skip -= 1;
+            } else if r.ground() != Ground::Broken && r.status == 0 {
+                got.push((r.mm as f32, r.mcps()));
+            }
+            if got.len() >= CAL_TAKE {
+                let n = got.len() as f32;
+                let mm = got.iter().map(|g| g.0).sum::<f32>() / n;
+                let mcps = got.iter().map(|g| g.1).sum::<f32>() / n;
+                self.cal = None;
+                self.calibrated(mm, mcps);
+            }
+        }
+    }
+
+    /// 校准串扰的结果。ST 的做法：卡片在 100 毫米，串扰 = 回光 ×（1 − 量到的 / 100）。
+    fn calibrated(&mut self, mm: f32, mcps: f32) {
+        if !CAL_MM.contains(&mm) {
+            self.tell = Some((format!("量到 {mm:.0} 毫米：卡片要在后面的测距前 10 厘米左右，再来一次"), false));
+            return;
+        }
+        let x = (mcps * (1.0 - mm / 100.0)).max(0.0);
+        let x = (x * 100.0).round() / 100.0;
+        let mut t = self.tune;
+        if let Err(e) = t.set("range_xtalk", x) {
+            self.tell = Some((format!("算出来 {x}，没改成：{e}"), false));
+            return;
+        }
+        self.tune = t;
+        self.tune_dirty = true;
+        self.tell = Some((format!("后面的测距校准好了：量到 {mm:.0} 毫米，串扰补偿 {x}"), false));
+    }
+
+    /// 校准后面测距（VL6180X）的串扰：人拿一张黑色、不反光的卡片挡在它前面 10 厘米。约两秒，结果用 tell 说。
+    pub fn calibrate_range(&mut self) -> Result<(), String> {
+        if self.ranges[Side::Back as usize].last.is_none() {
+            return Err("没有后面的测距：IMU 那条线上接 VL6180X".into());
+        }
+        if self.cal.is_some() {
+            return Err("正在校准测距".into());
+        }
+        self.cal = Some((CAL_SKIP, vec![]));
+        Ok(())
+    }
+
+    /// 要发给 MCU 的后面测距的串扰补偿：刚有测距、改过、校准时（先改成 0）。
+    pub fn take_xtalk(&mut self) -> Option<Vec<u8>> {
+        self.ranges[Side::Back as usize].last.as_ref()?;
+        let want = if self.cal.is_some() { 0.0 } else { self.tune.range_xtalk };
+        // 芯片开机就是 0：刚连上、要的是 0，不用发。
+        let was = self.xtalk_sent.replace(want).unwrap_or(0.0);
+        (was != want).then(|| wire::xtalk(want))
+    }
+
+    /// 这边没地了：有这个测距、连着几次看到。
+    fn no_floor(&self, side: Side) -> bool {
+        let g = &self.ranges[side as usize];
+        g.last.is_some() && g.edge >= EDGE_TIMES
+    }
+
+    /// 前面不能去：没地了，或者有东西挡着。
+    fn blocked_ahead(&self) -> Option<&'static str> {
+        let g = &self.ranges[Side::Front as usize];
+        if self.no_floor(Side::Front) {
+            Some("前面没地了")
+        } else if g.last.is_some() && g.near >= EDGE_TIMES {
+            Some("前面有东西")
+        } else {
+            None
+        }
+    }
+
+    /// 走着、要去的那边不能去了：停下。闲逛的掉头转回去。横着挪没有测距管。
+    fn guard_edge(&mut self) {
+        if self.walk_left <= 0.0 {
+            return;
+        }
+        let why = if self.twist[0] > 0.0 {
+            self.blocked_ahead()
+        } else if self.twist[0] < 0.0 && self.no_floor(Side::Back) {
+            Some("后面没地了")
+        } else {
+            None
+        };
+        let Some(why) = why else { return };
+        if self.idle.wandering && self.twist[0] > 0.0 {
+            // 原地转半圈，左右随便：转的时候前面的测距扫过去，转过来前面能去就接着闲逛。
+            let turn = if self.twist[2] >= 0.0 { 0.6 } else { -0.6 };
+            self.twist = [0.0, 0.0, turn];
+            self.walk_left = std::f32::consts::PI / 0.6;
+            self.note = Some(format!("闲逛时{why}：掉头"));
+            return;
+        }
+        self.twist = [0.0; 3];
+        self.walk_left = 0.0;
+        self.queue.clear();
+        self.note = Some(format!("{why}：停下"));
+        self.tell = Some((format!("{why}，停下"), false));
+    }
+
+    /// 往前去的动作之前：前面不能去就不做。
+    fn ahead(&self, what: &str) -> Result<(), String> {
+        match self.blocked_ahead() {
+            Some(why) => Err(format!("{why}，不{what}")),
+            None => Ok(()),
+        }
     }
 
     /// 行为层的一个周期：没人管就让它出主意，照着做。
@@ -1085,6 +1270,12 @@ impl Control {
     /// 坐着的先站起来：返回 true。
     pub fn walk(&mut self, vx: f32, vy: f32, turn: f32, secs: f32) -> Result<bool, String> {
         self.ready()?;
+        if vx > 0.0 {
+            self.ahead("往前走")?;
+        }
+        if vx < 0.0 && self.no_floor(Side::Back) {
+            return Err("后面没地了，不往后退".into());
+        }
         self.begin(Then::Walk([vx.clamp(-0.18, 0.2), vy.clamp(-0.3, 0.3), turn.clamp(-1.0, 1.0)], secs.clamp(0.0, 30.0)))
     }
 
@@ -1137,6 +1328,7 @@ impl Control {
     pub fn roll(&mut self) -> Result<bool, String> {
         self.strong()?;
         self.ready()?;
+        self.ahead("翻")?;
         self.begin(Then::Do(Task::Roll(ROLL_S)))
     }
 
@@ -1363,6 +1555,12 @@ impl Control {
         if let Some(m) = self.idle.mood() {
             s += &format!("，在{m}");
         }
+        if let Some(why) = self.blocked_ahead() {
+            s += &format!("，{why}");
+        }
+        if self.no_floor(Side::Back) {
+            s += "，后面没地了";
+        }
         if let Some(b) = self.battery {
             s += &format!("，电池 {b:.1} 伏");
         }
@@ -1427,6 +1625,13 @@ impl Control {
                 "what": what, "refused": refused, "ago_s": r1(*ticks as f32 * DT),
             })),
             "idle": self.idle.mood(),
+            "range": {
+                "front": self.ranges[0].last.map(|(r, _)| serde_json::json!({ "mm": r.mm, "status": r.status, "mcps": r2(r.mcps()) })),
+                "back": self.ranges[1].last.map(|(r, _)| serde_json::json!({ "mm": r.mm, "status": r.status, "mcps": r2(r.mcps()) })),
+                "ahead": self.blocked_ahead(),
+                "behind": self.no_floor(Side::Back).then_some("后面没地了"),
+                "calibrating": self.cal.is_some(),
+            },
             "command": { "twist": self.twist.map(r2), "secs_left": r2(self.walk_left.max(0.0)), "head": self.head.map(r2), "task": format!("{:?}", self.task), "queued": self.queue.len() },
             "doing": { "who": who, "twist": twist.map(r2), "head": head.map(r2), "servos": self.on && !self.dry && self.rec.phase() != Phase::Limp },
             "why": self.why(),
@@ -1455,6 +1660,10 @@ impl Control {
             "task": format!("{:?}", self.task),
             "walking": self.walk_left > 0.0,
             "idle": self.idle.mood(),
+            "front_mm": self.ranges[0].last.and_then(|(r, _)| match r.ground() { Ground::At(mm) => Some(mm), _ => None }),
+            "back_mm": self.ranges[1].last.and_then(|(r, _)| match r.ground() { Ground::At(mm) => Some(mm), _ => None }),
+            "ahead": self.blocked_ahead(),
+            "behind": self.no_floor(Side::Back).then_some("后面没地了"),
             "tilt_deg": self.imu.tilt_deg().round(),
             "falls": self.falls,
             "centering": self.centering.map(|(j, _)| wire::SERVO_IDS[j]),
@@ -1856,6 +2065,120 @@ mod tests {
         assert_eq!(c.later(Cmd::Walk(0.1, 0.0, 0.0, 1.0)), Ok(Some(true)), "叫它走：先站起来");
         assert_eq!(c.idle.mood(), Some("东张西望"), "醒了，头还在交回去");
         assert!(!c.idle.napping);
+    }
+
+    fn front(mm: u16, status: u8) -> Range {
+        Range { side: Side::Front, mm, status, rate: 3 * 128 }
+    }
+
+    fn back(mm: u16, status: u8) -> Range {
+        Range { side: Side::Back, mm, status, rate: 3 * 128 }
+    }
+
+    /// 地上站着：前面 188、后面 114 毫米（仿真里量到的）。
+    const FLOOR: (u16, u16) = (188, 114);
+
+    #[test]
+    fn stops_at_the_edge_or_an_obstacle_and_wander_turns_back() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut seq = 0;
+        let mut run = |c: &mut Control, ticks: u32, f: Range, b: Range| {
+            for i in 0..ticks {
+                seq += 1;
+                c.feed(standing(seq));
+                if i % 2 == 0 {
+                    c.range(f);
+                    c.range(b);
+                }
+                c.tick();
+            }
+        };
+        let (ff, bf) = (front(FLOOR.0, 0), back(FLOOR.1, 0));
+        run(&mut c, 5, ff, bf);
+        assert_eq!(c.take_xtalk(), None, "补偿是 0：不用发");
+        c.now(Cmd::Walk(0.15, 0.0, 0.0, 5.0)).unwrap();
+        run(&mut c, 10, front(195, 0), bf);
+        assert!(c.walk_left > 0.0, "地在：照走");
+        run(&mut c, 2, front(0, 1), bf);
+        assert!(c.walk_left > 0.0, "一次没量到不算");
+        run(&mut c, 4, front(0, 1), bf);
+        assert_eq!((c.walk_left, c.twist), (0.0, [0.0; 3]), "连着没量到：停下");
+        assert_eq!(c.tell.take().map(|t| t.0), Some("前面没地了，停下".into()));
+        assert!(c.said().contains("前面没地了"));
+        assert_eq!(c.now(Cmd::Walk(0.1, 0.0, 0.0, 2.0)), Err("前面没地了，不往前走".into()));
+        assert_eq!(c.now(Cmd::Roll), Err("前面没地了，不翻".into()));
+        assert_eq!(c.now(Cmd::Walk(-0.1, 0.0, 0.0, 1.0)), Ok(false), "往后退可以");
+        c.now(Cmd::Walk(0.0, 0.0, 0.8, 1.0)).unwrap();
+        run(&mut c, 4, front(400, 0), bf);
+        assert!(c.walk_left > 0.0, "原地转可以：前面没地也照样转");
+        // 闲逛着走到边上：掉头，还算闲逛。
+        c.idle.wandering = true;
+        (c.twist, c.walk_left) = ([0.08, 0.0, 0.1], 2.0);
+        run(&mut c, 2, front(0, 1), bf);
+        assert!(c.idle.wandering && c.twist[0] == 0.0 && c.twist[2] > 0.0 && c.walk_left > 3.0, "掉头：{:?} {}", c.twist, c.walk_left);
+        // 前面有东西挡着：近了也停。
+        c.now(Cmd::Stand).unwrap();
+        run(&mut c, 4, ff, bf);
+        c.now(Cmd::Walk(0.1, 0.0, 0.0, 5.0)).unwrap();
+        run(&mut c, 4, front(110, 0), bf);
+        assert_eq!(c.walk_left, 0.0, "前面有东西：停下");
+        assert_eq!(c.tell.take().map(|t| t.0), Some("前面有东西，停下".into()));
+        assert_eq!(c.now(Cmd::Walk(0.1, 0.0, 0.0, 2.0)), Err("前面有东西，不往前走".into()));
+        run(&mut c, 4, front(0, 2), bf);
+        assert_eq!(c.now(Cmd::Walk(0.1, 0.0, 0.0, 2.0)), Err("前面有东西，不往前走".into()), "贴得太近量不了：也算有东西");
+        // 往后退到后面的边：停下。
+        run(&mut c, 4, ff, bf);
+        c.now(Cmd::Walk(-0.1, 0.0, 0.0, 5.0)).unwrap();
+        run(&mut c, 4, ff, back(0, 1));
+        assert_eq!(c.walk_left, 0.0, "后面没地：停下");
+        assert_eq!(c.tell.take().map(|t| t.0), Some("后面没地了，停下".into()));
+        assert_eq!(c.now(Cmd::Walk(-0.1, 0.0, 0.0, 2.0)), Err("后面没地了，不往后退".into()));
+        assert!(c.now(Cmd::Walk(0.1, 0.0, 0.0, 1.0)).is_ok(), "往前可以");
+        assert!(c.said().contains("后面没地了"));
+        // 芯片出错不算没地；测距断了，当没有测距，能走。
+        c.now(Cmd::Stand).unwrap();
+        run(&mut c, 4, front(0, 3), back(0, 3));
+        assert!(c.blocked_ahead().is_none() && !c.no_floor(Side::Back));
+        run(&mut c, 4, front(0, 1), back(0, 1));
+        assert!(c.blocked_ahead().is_some() && c.no_floor(Side::Back));
+        for _ in 0..12 {
+            seq += 1;
+            c.feed(standing(seq));
+            c.tick();
+        }
+        assert!(c.ranges.iter().all(|r| r.last.is_none()), "测距断了");
+        assert!(c.now(Cmd::Walk(0.1, 0.0, 0.0, 1.0)).is_ok() && c.now(Cmd::Walk(-0.1, 0.0, 0.0, 1.0)).is_ok(), "没有测距：照旧走");
+    }
+
+    #[test]
+    fn calibrates_back_crosstalk_with_a_card_at_ten_centimetres() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.feed(standing(1));
+        c.range(front(FLOOR.0, 0));
+        assert!(c.calibrate_range().is_err(), "只接了前面：没有后面的测距");
+        c.tune.range_xtalk = 0.3;
+        assert_eq!(c.take_xtalk(), None, "前面的不收补偿");
+        c.range(back(110, 0));
+        assert_eq!(c.take_xtalk(), Some(wire::xtalk(0.3)), "后面刚连上：补偿不是 0 就发");
+        assert_eq!(c.take_xtalk(), None);
+        c.calibrate_range().unwrap();
+        assert_eq!(c.take_xtalk(), Some(wire::xtalk(0.0)), "校准时先改成 0");
+        for _ in 0..CAL_SKIP + CAL_TAKE as u32 {
+            c.range(front(50, 0));
+            c.range(Range { side: Side::Back, mm: 90, status: 0, rate: 2 * 128 });
+        }
+        // 2 ×（1 − 90/100）= 0.2；前面的数不掺进来。
+        assert_eq!((c.tune.range_xtalk, c.tune_dirty), (0.2, true));
+        assert_eq!(c.tell.take().map(|t| t.0), Some("后面的测距校准好了：量到 90 毫米，串扰补偿 0.2".into()));
+        assert_eq!(c.take_xtalk(), Some(wire::xtalk(0.2)));
+        c.calibrate_range().unwrap();
+        for _ in 0..CAL_SKIP + CAL_TAKE as u32 {
+            c.range(back(40, 0));
+        }
+        assert!(c.tell.take().unwrap().0.contains("10 厘米左右"), "卡片太近：不改");
+        assert_eq!(c.tune.range_xtalk, 0.2);
     }
 
     fn health(temp: u8, volt_dv: u8) -> Health {

@@ -1,0 +1,16 @@
+# edge.sh 按这个说话。鸭子站在桌上，前面 0.4 米、后面 0.3 米是桌边。
+sleep 3000
+后退
+sleep 4000
+后退
+sleep 800
+往前走 10 秒
+sleep 7000
+往前走
+sleep 800
+翻跟头
+sleep 1500
+调参 idle_s 改成 3
+sleep 500
+调参 wander_s 改成 2
+sleep 40000

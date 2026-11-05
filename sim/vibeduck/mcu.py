@@ -28,6 +28,9 @@
   舵机到 65°C 就放松（标记的第 2 位），凉到 55°C 以下再听目标（真 MCU 也这样）。
   app → MCU，舵机工具：类型 6 | 操作 u8 | 参数；MCU → app，结果：类型 7 | 操作 u8 | 结果 u8 | 内容（wire.rs 开头）。
   仿真里的舵机只有寄存器：号、型号、增益、保护。改了不影响身体（关节还照原来的动）。
+  MCU → app，测距，前后两个各 48 毫秒一帧：类型 8 | 哪个 u8（0 前、1 后）| 距离 u16（毫米）
+                                    | 状态 u8（0 量到了，1 没量到）| 回光 u16（9.7 定点 MCPS）。
+  app → MCU，后面测距的串扰补偿：类型 9 | 1 | u16。仿真里没有光学盖片，记下来、打一行，不影响读数。
 关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
 角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
 收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
@@ -50,6 +53,8 @@ SENSOR = struct.Struct("<BII15f15f3f3fB")
 TARGET = struct.Struct("<BB15f")
 SENSOR_EVERY = 2  # 物理两步（8 毫秒）报一次
 HEALTH_EVERY = 250  # 一秒报一次体况
+RANGE_EVERY = 12  # 测距 48 毫秒一次（真 MCU 是 50 毫秒）
+RANGE = struct.Struct("<BBHBH")
 SERVO_IDS = [10, 11, 12, 13, 14, 30, 31, 32, 33, 20, 21, 22, 23, 24, 34]  # 关节的顺序，apps/duck/src/wire.rs
 HOT_C, COOL_C, ROOM_C = 65, 55, 40
 STALE_S = 0.5
@@ -105,7 +110,8 @@ class Decoder:
 
 class Mcu:
     def __init__(self, a):
-        self.body = B.Body(a.kind, ball=a.ball)
+        self.body = B.Body(a.kind, ball=a.ball, table=a.table, box=a.box)
+        self.rng = np.random.default_rng(7)
         self.home = self.stand_pose(a.kind)
         self.body.reset(self.home)
         self.body.write(self.home)
@@ -224,8 +230,19 @@ class Mcu:
             return bytes([7, 4, int(missing == 0), on]) + struct.pack("<H", missing)
         return None
 
+    def range(self, which):
+        """一帧测距：0 前、1 后。量到的加一点噪声（±2 毫米上下）。"""
+        d = self.body.range_m("front" if which == 0 else "back")
+        if d is None:
+            return RANGE.pack(8, which, 0, 1, 0)
+        mm = int(np.clip(round(d * 1000 + self.rng.normal(0, 2)), 0, 65535))
+        return RANGE.pack(8, which, mm, 0, 3 * 128)
+
     def got(self, payload, now):
         """收一帧 app 的；要回的帧返回出去。"""
+        if len(payload) == 4 and payload[0] == 9 and payload[1] == 1:
+            print(f"  后面的测距：串扰补偿改成 {payload[2] | payload[3] << 8}（/128 MCPS）", flush=True)
+            return None
         if len(payload) >= 2 and payload[0] == 6:
             return self.tool(payload[1:])
         if len(payload) == 2 and payload[0] == 3 and payload[1] < 15:
@@ -281,6 +298,9 @@ def main():
     p.add_argument("--unix", help="不开 TCP 口，去连这个 unix socket（QEMU 的串口那头），断了每半秒再连")
     p.add_argument("--kind", default="duck", choices=list(B.KINDS))
     p.add_argument("--ball", action="store_true", help="脚前面放一个球（踢球用）")
+    p.add_argument("--table", type=lambda v: tuple(map(float, v.split(","))),
+                   help="前,后：鸭子站在桌上，前面、后面这么多米是桌边（桌子 0.5 米高）")
+    p.add_argument("--box", type=float, help="前面这么多米放一个 12 厘米高的箱子")
     p.add_argument("--secs", type=float, help="跑这么多秒就停（不给就一直跑）")
     p.add_argument("--trace", help="每 0.1 秒记一行 JSON：时间、位置、高度、朝向、歪多少、舵机")
     p.add_argument("--video", help="录成 mp4（要 ffmpeg），25 帧每秒")
@@ -390,6 +410,11 @@ def main():
                     conn.sendall(encode(APP, mcu.health()))
                 except OSError:
                     pass
+            if step % RANGE_EVERY == 0 and conn is not None:
+                try:
+                    conn.sendall(encode(APP, mcu.range(0)) + encode(APP, mcu.range(1)))
+                except OSError:
+                    pass
             if step % SENSOR_EVERY == 0 and conn is not None:
                 try:
                     conn.sendall(encode(APP, mcu.sensor()))
@@ -407,6 +432,9 @@ def main():
                            volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1),
                            held=mcu.lifted is not None, effort=round(mcu.body.effort, 2),
                            legs_dq=round(float(np.abs(mcu.body.joints()[1][[0, 1, 2, 3, 4, 9, 10, 11, 12, 13]]).mean()), 3))
+                for k in ("front", "back"):
+                    rm = mcu.body.range_m(k)
+                    row[f"{k}_mm"] = None if rm is None else round(rm * 1000)
                 if mcu.body.ball is not None:
                     row["ball_x"] = round(float(mcu.body.ball_xy()[0]), 4)
                 trace.write(json.dumps(row) + "\n")

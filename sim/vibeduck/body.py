@@ -38,6 +38,15 @@ KINDS = {
 
 BALL_R = 0.035  # 球：直径 70 毫米，15 克，训练踢球时用的
 
+# 两个测距（躯干坐标，米）：装在哪、朝前（1）还是朝后（-1）、朝下斜几度、多远以外算没量到。站着时都离地约 0.10 米。
+# 前面 VL53L1X（TOF400C）：斜 30°，量到地约 0.2 米，短距离模式到 1.3 米。后面 VL6180X（TOF050C）：斜 60°，量到地约 0.11 米。
+RANGES = {
+    "front": dict(pos=(0.049, 0.0, -0.04), way=1.0, down_deg=30.0, max=1.3),
+    "back": dict(pos=(-0.047, 0.0, -0.04), way=-1.0, down_deg=60.0, max=0.20),
+}
+TABLE_DROP = 0.5  # 桌子多高：桌面是 z = 0，地在下面这么深
+BOX = (0.05, 0.15, 0.06)  # 箱子的半长、半宽、半高（米）：12 厘米高
+
 
 def missing():
     if not RL.is_dir():
@@ -63,7 +72,7 @@ def _collisions(spec):
 
 
 class Body:
-    def __init__(self, kind="duck", ball=False):
+    def __init__(self, kind="duck", ball=False, table=None, box=None):
         missing()
         sys.path.insert(0, str(RL / "vendor/bam"))
         from bam.model import load_model
@@ -78,6 +87,20 @@ class Body:
             b.add_freejoint(name="ball")
             b.add_geom(type=mujoco.mjtGeom.mjGEOM_SPHERE, size=[BALL_R, 0, 0], mass=0.015,
                        friction=[0.5, 0.005, 0.0001], rgba=[1, 0.55, 0, 1])
+        if table is not None:
+            # 鸭子站在桌上：桌面在 z = 0，前面 table[0] 米、后面 table[1] 米是桌边；地挪到下面 TABLE_DROP 米。
+            for g in spec.geoms:
+                if g.name == "floor":
+                    g.pos = [0.0, 0.0, -TABLE_DROP]
+            ahead, behind = table
+            half = (ahead + behind) / 2
+            spec.worldbody.add_geom(name="table", type=mujoco.mjtGeom.mjGEOM_BOX, size=[half, 1.0, TABLE_DROP / 2],
+                                    pos=[ahead - half, 0.0, -TABLE_DROP / 2], rgba=[0.55, 0.4, 0.25, 1],
+                                    friction=[1.0, 0.005, 0.0001])
+        if box is not None:
+            # 前面 box 米放一个箱子（它朝着鸭子的那面在 box 米）。
+            spec.worldbody.add_geom(name="box", type=mujoco.mjtGeom.mjGEOM_BOX, size=list(BOX),
+                                    pos=[box + BOX[0], 0.0, BOX[2]], rgba=[0.3, 0.5, 0.8, 1])
         # 舵机的力矩由 BAM 算，MuJoCo 只照着加。舵机关节的摩擦和阻尼也由 BAM 每一步改。
         self.bam = load_model(str(self.kind["servo"]))
         self.bam.actuator.kp = KP_FW
@@ -197,6 +220,25 @@ class Body:
     def site_z(self, name):
         """一个标记点离地多高（米），比如嘴尖 mouth_tip。"""
         return self.d.site(name).xpos[2]
+
+    def range_m(self, which="front"):
+        """一个测距量到多远（米）：打一条线。打到鸭子自己身上的不算，接着往前找。没打到、超过量程是 None。
+        真的测距是一个 25° 左右的锥，这里只算中间那条线。"""
+        r = RANGES[which]
+        rot = self.d.xmat[self.trunk].reshape(3, 3)
+        a = np.radians(r["down_deg"])
+        start = self.d.xpos[self.trunk] + rot @ np.array(r["pos"])
+        way = rot @ np.array([r["way"] * np.cos(a), 0.0, -np.sin(a)])
+        root = self.m.body_rootid[self.trunk]
+        gone, hit = 0.0, np.array([-1], dtype=np.int32)
+        while gone < r["max"]:
+            d = mujoco.mj_ray(self.m, self.d, start + way * gone, way, None, 1, -1, hit)
+            if hit[0] < 0:
+                return None
+            if self.m.body_rootid[self.m.geom_bodyid[hit[0]]] != root:
+                return gone + d if gone + d <= r["max"] else None
+            gone += d + 1e-4
+        return None
 
     def ball_xy(self):
         return self.d.qpos[self.ball:self.ball + 2].copy()

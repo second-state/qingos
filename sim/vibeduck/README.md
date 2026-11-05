@@ -18,6 +18,7 @@ sim/vibeduck/servo.sh                                   # 舵机工具和舵机�
 sim/vibeduck/look.sh                                    # 看看：第一次授权、拍一张送去看、只说「看看前面」还是转头，六项检查，约二十秒
 sim/vibeduck/tune.sh                                    # 调参不用重编：改了当场用上、出范围不改、重启还在，八项检查，约四十秒
 sim/vibeduck/idle.sh                                    # 行为层：东张西望、闲逛、人一叫就停、打盹，十五项检查，约一分钟
+sim/vibeduck/edge.sh                                    # 测距：桌上后退、往前走到边上停下，闲逛到边上掉头；地上走到箱子前停下。十七项检查，约两分钟
 sim/vibeduck/adopt.sh                                   # 换舵机自己认：开机时 12 号换成了 1 号，鸭子自己改号、站起来走，八项检查，约四十秒
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```

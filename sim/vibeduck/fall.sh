@@ -32,7 +32,7 @@ def check(ok, what):
     global fail
     print(("  ok   " if ok else "  FAIL ") + what)
     fail += not ok
-import re
+import math, re
 sim = open(f"{out}/mcu.log").read()
 relaxed = [(float(t), float(d)) for t, d in re.findall(r"([\d.]+) 秒  app 让舵机放松（歪 (\d+)°）", sim)]
 for n, t0 in enumerate([6, 16], 1):
@@ -41,8 +41,9 @@ for n, t0 in enumerate([6, 16], 1):
     later = [r for r in rows if t0 + 6 <= r["t"] < t0 + 8]
     check(later and max(r["tilt"] for r in later) < 15, f"第 {n} 次：6 秒内爬起来站好了")
 check(log.count("先放软") == 2, f"两次都先放软（{log.count('先放软')} 次）")
-after = [r for r in rows if 26 <= r["t"] <= 31]
-walked = max(r["x"] for r in after) - min(r["x"] for r in after)
+# 爬起来以后朝向多半变了，往前走不一定是 x：量平面上离开起点多远。运行时停了以后鸭子放松倒下，那段不算。
+after = [r for r in rows if 23 <= r["t"] <= 31 and not r["relaxed"]]
+walked = max(math.hypot(r["x"] - after[0]["x"], r["y"] - after[0]["y"]) for r in after) if after else 0
 check(walked > 0.1, f"爬起来以后又能走：走了 {walked:.2f} 米")
 sys.exit(1 if fail else 0)
 PY

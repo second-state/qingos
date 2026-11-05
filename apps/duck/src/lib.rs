@@ -12,11 +12,13 @@
 mod control;
 mod mlp;
 mod record;
+mod tune;
 mod wire;
 
 use control::{Cmd, Control, NAMES};
 use mlp::Mlp;
 use record::Records;
+use tune::Tune;
 use qapp::prelude::*;
 use std::sync::Mutex;
 use wire::{Done, Health, Sensor, Tool};
@@ -485,6 +487,75 @@ impl Capability for ServoRecord {
     }
 }
 
+/// 调参存在这里（app 自己的数据），只存改过的。
+const TUNE: &str = "tune.json";
+
+/// 开机读调参。读不懂的、出了范围的跳过，记一行日志。
+fn load_tune() -> Tune {
+    let Some(b) = host::data_read(TUNE) else { return Tune::default() };
+    let (t, skipped) = Tune::load(&b);
+    if !skipped.is_empty() {
+        host::log(&format!("调参跳过了：{}", skipped.join("；")));
+    }
+    t
+}
+
+/// 调参不用重编（tune.rs）。不给名字：列出所有能调的数。给了名字和值：当场改、马上存；值说「默认」改回默认。
+struct TuneCap;
+impl Capability for TuneCap {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "duck.tune",
+            "调鸭子的参数，不用重编 app：动作幅度、平滑、姿态滤波、电压和温度的线、拿起来的判断。\
+             不给 name 就列出每个参数现在的值、默认值、范围和说明。给 name 和 value 就改，马上存，重启还在；value 是「默认」就改回默认",
+            obj(json!({
+                "name": { "type": "string", "description": "参数名，比如 leg_smooth" },
+                "value": { "type": "string", "description": "新的值（一个数），或者「默认」" },
+            })),
+        )
+        .risk(Risk::Local)
+        .intent("调参")
+        .intent("调参 {name:word} 改成 {value:text}")
+    }
+    fn check(&self, args: &Value) -> Result<()> {
+        let g = CTRL.lock().unwrap();
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        tuned(c.tune, args).map(|_| ()).map_err(|e| anyhow!(e))
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let mut g = CTRL.lock().unwrap();
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let Some((t, said)) = tuned(c.tune, &args).map_err(|e| anyhow!(e))? else {
+            let changed = c.tune.changed();
+            let said = if changed.is_empty() { "参数都是默认的".to_string() } else { format!("改过的：{}", changed.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("，")) };
+            return Ok(Outcome::silent(json!({ "tune": c.tune.list() }), said, Effect::None));
+        };
+        c.tune = t;
+        host::data_write(TUNE, &t.save()).map_err(|e| anyhow!("改了，但没存上：{e}"))?;
+        host::log(&format!("调参：{said}"));
+        Ok(Outcome::silent(json!({ "tune": t.list() }), said, Effect::Permanent))
+    }
+}
+
+/// 照参数改一份。没给名字回 None（列出来）。
+fn tuned(mut t: Tune, args: &Value) -> Result<Option<(Tune, String)>, String> {
+    let Some(name) = args["name"].as_str().map(str::trim).filter(|n| !n.is_empty()) else { return Ok(None) };
+    let value = match &args["value"] {
+        Value::Number(n) => n.to_string(),
+        Value::String(v) => v.trim().to_string(),
+        _ => return Err(format!("{name} 改成多少？说一个数，或者「默认」")),
+    };
+    let was = t.get(name).ok_or_else(|| format!("没有 {name} 这个参数：说「调参」看有哪些"))?;
+    let now = if value == "默认" {
+        t.reset(name)?
+    } else {
+        let v: f32 = value.parse().map_err(|_| format!("{value} 不是一个数"))?;
+        t.set(name, v)?;
+        v
+    };
+    Ok(Some((t, format!("{name} 从 {was} 改成 {now}"))))
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -502,6 +573,7 @@ qapp::main!(|app| {
         Some(nets) => {
             let mut c = Control::new(nets);
             c.records = load_records();
+            c.tune = load_tune();
             *CTRL.lock().unwrap() = Some(c);
         }
         None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"),
@@ -514,6 +586,7 @@ qapp::main!(|app| {
         app.add(ServoTool { spec: t.spec, make: t.make });
     }
     app.add(ServoRecord);
+    app.add(TuneCap);
     app.add(Status);
     app.every(tick);
     app.on(|e| {

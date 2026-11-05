@@ -107,6 +107,8 @@ class Body:
         self.steps = 0
         self.relaxed = False
         self.goal = None  # 一只手要把躯干拿到哪（世界坐标，米）；None 是没拿
+        self.shove = None  # 推躯干：(力，世界坐标的牛, 推到第几步)
+        self.effort = 0.0  # 舵机出的力矩，按时间加起来（牛·米·秒），比两种做法哪个让舵机少受累
 
     def reset(self, pose, z=None, quat=(1.0, 0.0, 0.0, 0.0), ball=None):
         """关节摆成 pose（弧度，策略的顺序），舵机目标也是 pose。
@@ -142,15 +144,26 @@ class Body:
         tau = 1.5 * np.cross(up, [0.0, 0.0, 1.0]) - 0.08 * self.d.qvel[3:6]
         self.d.xfrc_applied[self.trunk] = np.concatenate([f, tau])
 
+    def push(self, force, secs):
+        """推躯干一下：force 是世界坐标的力（牛），推 secs 秒。"""
+        self.shove = (np.array(force, dtype=float), self.steps + round(secs / TIMESTEP))
+
     def step(self):
         if self.goal is not None:
             self._hold()
+        elif self.shove is not None:
+            if self.steps < self.shove[1]:
+                self.d.xfrc_applied[self.trunk, :3] = self.shove[0]
+            else:
+                self.d.xfrc_applied[self.trunk] = 0.0
+                self.shove = None
         while self.pending and self.pending[0][0] <= self.steps:
             self.servo.q_target[:] = self.pending.pop(0)[1]
         self.servo.update()
         if self.relaxed:  # 舵机放松：不出力，只剩齿轮的摩擦
             self.d.ctrl[self.servo.act_indexes] = 0.0
         mujoco.mj_step(self.m, self.d)
+        self.effort += float(np.abs(self.d.ctrl[self.servo.act_indexes]).sum()) * TIMESTEP
         self.steps += 1
 
     def tick(self):

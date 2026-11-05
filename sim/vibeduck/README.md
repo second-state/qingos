@@ -17,6 +17,7 @@ sim/vibeduck/drain.sh                                   # 跑到没电：scripts
 sim/vibeduck/servo.sh                                   # 舵机工具和舵机记录：12 号换成了 1 号，查总线、改号、增益、保护，重启读记录，十四项检查，约四十秒
 sim/vibeduck/look.sh                                    # 看看：第一次授权、拍一张送去看、只说「看看前面」还是转头，六项检查，约二十秒
 sim/vibeduck/tune.sh                                    # 调参不用重编：改了当场用上、出范围不改、重启还在，八项检查，约四十秒
+sim/vibeduck/idle.sh                                    # 行为层：东张西望、闲逛、人一叫就停、打盹，十五项检查，约一分钟
 sim/vibeduck/adopt.sh                                   # 换舵机自己认：开机时 12 号换成了 1 号，鸭子自己改号、站起来走，八项检查，约四十秒
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```

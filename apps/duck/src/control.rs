@@ -5,6 +5,7 @@
 //! 姿态用角速度计预测、加速度计校正；关节角速度和角速度计做平滑；动作做平滑、按策略缩放。
 //! 训练里没有这些平滑，仿真里的对照 sim/vibeduck/duck.py 也没有。真机上 XGO 这样跑。
 
+use crate::idle::{Idle, Want};
 use crate::mlp::{Mlp, IN, OUT};
 use crate::record::Records;
 use crate::tune::Tune;
@@ -428,6 +429,8 @@ pub struct Control {
     wait: f32,
     /// 排着的动作。
     queue: std::collections::VecDeque<Cmd>,
+    /// 行为层：没人管时东张西望、打盹、闲逛（idle.rs）。
+    idle: Idle,
 }
 
 impl Control {
@@ -486,6 +489,7 @@ impl Control {
             then: None,
             wait: 0.0,
             queue: Default::default(),
+            idle: Idle::default(),
         }
     }
 
@@ -629,6 +633,7 @@ impl Control {
             self.walk_left -= DT;
             if self.walk_left <= 1e-6 {
                 self.twist = [0.0; 3];
+                self.idle.wandering = false;
             }
         }
         match self.task {
@@ -688,6 +693,7 @@ impl Control {
                 }
             }
         }
+        self.behave();
         if let Some(q) = self.pickup(&q_now) {
             self.want = q;
             self.doing = ("停在站姿", [0.0; 3], [0.0; 4]);
@@ -698,15 +704,15 @@ impl Control {
         const Z4: [f32; 4] = [0.0; 4];
         let (which, twist, head, mouth) = match (phase, self.task) {
             (Phase::Walk, Task::Kick { left, .. }) => (if left { Which::KickLeft } else { Which::KickRight }, Z3, Z4, 0.0),
-            (Phase::Walk, Task::Sit) => (Which::Sitstand, [1.0, 0.0, 0.0], self.head, 0.0),
-            (Phase::Walk, Task::Stand(_)) => (Which::Sitstand, Z3, self.head, 0.0),
+            (Phase::Walk, Task::Sit) => (Which::Sitstand, [1.0, 0.0, 0.0], self.looking(), 0.0),
+            (Phase::Walk, Task::Stand(_)) => (Which::Sitstand, Z3, self.looking(), 0.0),
             (Phase::Walk, Task::Roll(_)) => (Which::Roulade, Z3, Z4, 0.0),
             (Phase::Walk, Task::Pick(phi)) => {
                 // 叼东西的相位当成转向命令给：(cos, sin, 0)。前 40% 嘴张着。
                 let a = std::f32::consts::TAU * phi;
                 (Which::Pick, [a.cos(), a.sin(), 0.0], Z4, if phi < PICK_CLOSE_PHI { MOUTH_OPEN } else { 0.0 })
             }
-            (Phase::Walk, Task::Idle) => (Which::Walk, self.twist, self.head, 0.0),
+            (Phase::Walk, Task::Idle) => (Which::Walk, self.twist, self.looking(), 0.0),
             _ => (Which::Getup, Z3, Z4, 0.0),
         };
         if self.current != Some(which) {
@@ -760,6 +766,59 @@ impl Control {
         self.want = q;
         self.doing = if phase == Phase::Hold { ("保持站姿", Z3, Z4) } else { (NAMES[which as usize], twist, head) };
         Some(target(!self.dry, &q))
+    }
+
+    /// 行为层的一个周期：没人管就让它出主意，照着做。
+    fn behave(&mut self) {
+        let still = self.on
+            && !self.dry
+            && self.connected()
+            && self.rec.phase() == Phase::Walk
+            && matches!(self.task, Task::Idle | Task::Sit)
+            && self.then.is_none()
+            && self.queue.is_empty()
+            && self.wait <= 0.0
+            && self.drive == 0
+            && self.held.is_none()
+            && self.rest.is_none()
+            && self.centering.is_none()
+            && self.tooling.is_none()
+            && (self.walk_left <= 0.0 || self.idle.wandering);
+        let standing = self.task == Task::Idle && !self.low && !self.hot && !self.empty;
+        let was = self.idle.wandering;
+        match self.idle.tick(still, standing, &self.tune) {
+            Want::Nothing => {}
+            // 坐下打盹不算「刚坐下」（不设 wait）：设了就不算没人管，又醒了。
+            Want::Sit => {
+                self.twist = [0.0; 3];
+                self.walk_left = 0.0;
+                self.task = Task::Sit;
+                self.note = Some("没人管，坐下打盹".into());
+            }
+            Want::Walk(twist, secs) => {
+                self.twist = twist;
+                self.walk_left = secs;
+            }
+        }
+        if was && !self.idle.wandering && self.walk_left > 0.0 {
+            self.twist = [0.0; 3];
+            self.walk_left = 0.0;
+        }
+    }
+
+    /// 给策略的头：人要的和行为层的混起来。
+    fn looking(&self) -> [f32; 4] {
+        let [yaw, pitch] = self.idle.head([self.head[2], -self.head[1]]);
+        [0.0, -pitch, yaw, 0.0]
+    }
+
+    /// 有人管了：行为层从头数；它自己在走的那段停下，不让人的命令排在后面。
+    fn wake(&mut self) {
+        if self.idle.wandering {
+            self.twist = [0.0; 3];
+            self.walk_left = 0.0;
+        }
+        self.idle.wake();
     }
 
     /// 被人拿起来了吗：拿起来了，腿挪到站姿停着，返回这个周期的目标；放回地上，交还策略。
@@ -829,6 +888,7 @@ impl Control {
     /// 只转不用力（`on`），或者回到用力。回到用力的第一个周期，目标是现在的角度。
     /// 只转不用力时不判摔倒（身体是软的）：进去时从照命令做开始，回到用力后照常判。
     pub fn dry(&mut self, on: bool) {
+        self.wake();
         if on {
             self.rec = Recovery::default();
         }
@@ -840,6 +900,7 @@ impl Control {
     }
 
     fn relax_now(&mut self) {
+        self.idle.wake();
         self.on = false;
         self.task = Task::Idle;
         self.twist = [0.0; 3];
@@ -926,6 +987,7 @@ impl Control {
 
     /// 人松开摇杆：只停摇杆开的那段走。头、排着的动作不动。
     pub fn release(&mut self) {
+        self.wake();
         self.drive = 0;
         self.twist = [0.0; 3];
         self.walk_left = 0.0;
@@ -944,12 +1006,14 @@ impl Control {
 
     /// 现在就做：排着的都不要了。返回先站起来没有。
     pub fn now(&mut self, cmd: Cmd) -> Result<bool, String> {
+        self.wake();
         self.queue.clear();
         self.run(cmd)
     }
 
     /// 等前面的动作做完再做。前面没在动就现在做：返回 Some(先站起来没有)；排上了返回 None。
     pub fn later(&mut self, cmd: Cmd) -> Result<Option<bool>, String> {
+        self.wake();
         if !self.moving() && self.queue.is_empty() {
             return self.run(cmd).map(Some);
         }
@@ -1083,6 +1147,7 @@ impl Control {
 
     /// 停下：不走、头回正、踢和叼都停。坐着的还坐着。翻到一半不停：停在半空更容易摔。
     pub fn stop(&mut self) {
+        self.idle.wake();
         self.twist = [0.0; 3];
         self.walk_left = 0.0;
         self.then = None;
@@ -1295,6 +1360,9 @@ impl Control {
             _ => "站着",
         };
         let mut s = if self.dry { format!("只转不用力，{doing}") } else { doing.to_string() };
+        if let Some(m) = self.idle.mood() {
+            s += &format!("，在{m}");
+        }
         if let Some(b) = self.battery {
             s += &format!("，电池 {b:.1} 伏");
         }
@@ -1358,6 +1426,7 @@ impl Control {
             "asked": self.asked.as_ref().map(|(what, refused, ticks)| serde_json::json!({
                 "what": what, "refused": refused, "ago_s": r1(*ticks as f32 * DT),
             })),
+            "idle": self.idle.mood(),
             "command": { "twist": self.twist.map(r2), "secs_left": r2(self.walk_left.max(0.0)), "head": self.head.map(r2), "task": format!("{:?}", self.task), "queued": self.queue.len() },
             "doing": { "who": who, "twist": twist.map(r2), "head": head.map(r2), "servos": self.on && !self.dry && self.rec.phase() != Phase::Limp },
             "why": self.why(),
@@ -1385,6 +1454,7 @@ impl Control {
             "phase": format!("{:?}", self.rec.phase()),
             "task": format!("{:?}", self.task),
             "walking": self.walk_left > 0.0,
+            "idle": self.idle.mood(),
             "tilt_deg": self.imu.tilt_deg().round(),
             "falls": self.falls,
             "centering": self.centering.map(|(j, _)| wire::SERVO_IDS[j]),
@@ -1746,6 +1816,46 @@ mod tests {
             c.tick();
         }
         assert_eq!(c.task, Task::Sit, "现在做的把排着的都去掉");
+    }
+
+    #[test]
+    fn idle_looks_wanders_naps_and_any_command_wakes_it() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        (c.tune.idle_s, c.tune.nap_s, c.tune.wander_s) = (3.0, 40.0, 4.0);
+        let mut seq = 0;
+        let mut run = |c: &mut Control, secs: f32| {
+            for _ in 0..(secs / DT) as u32 {
+                seq += 1;
+                c.feed(standing(seq));
+                c.tick();
+            }
+        };
+        run(&mut c, 2.0);
+        assert_eq!((c.idle.mood(), c.doing.2), (None, [0.0; 4]), "没到时候，头听人的");
+        run(&mut c, 4.0);
+        assert!(matches!(c.idle.mood(), Some("东张西望" | "闲逛")), "{:?}", c.idle.mood());
+        assert_ne!(c.doing.2, [0.0; 4], "头自己在转");
+        let mut walked = false;
+        for _ in 0..(15.0 / DT) as u32 {
+            run(&mut c, DT);
+            if c.idle.wandering && c.walk_left > 0.0 {
+                walked = true;
+                break;
+            }
+        }
+        assert!(walked, "开了闲逛：自己走一小段");
+        assert_eq!(c.later(Cmd::Look(0.5, 0.0)), Ok(Some(false)), "人的命令不排在闲逛后面");
+        assert_eq!((c.walk_left, c.idle.wandering, c.idle.mood()), (0.0, false, Some("东张西望")), "闲逛停了，头在交回去");
+        run(&mut c, 1.5);
+        assert_eq!((c.idle.mood(), c.doing.2), (None, [0.0, 0.0, 0.5, 0.0]), "交回去了");
+        c.tune.wander_s = 0.0;
+        run(&mut c, 41.0);
+        assert_eq!((c.task, c.idle.mood()), (Task::Sit, Some("打盹")), "到点坐下打盹");
+        assert!(c.said().contains("在打盹"), "{}", c.said());
+        assert_eq!(c.later(Cmd::Walk(0.1, 0.0, 0.0, 1.0)), Ok(Some(true)), "叫它走：先站起来");
+        assert_eq!(c.idle.mood(), Some("东张西望"), "醒了，头还在交回去");
+        assert!(!c.idle.napping);
     }
 
     fn health(temp: u8, volt_dv: u8) -> Health {

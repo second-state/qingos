@@ -1,6 +1,6 @@
 //! 调参不用重编，照 XGO 网页上的滑块（动作幅度、平滑、姿态滤波）。
 //! 到货以后要对着真鸭子调的数放在这里：开机读 app 数据里的 `tune.json`，说「调参 名字 改成 值」当场改、马上存。
-//! 文件里只存改过的。每个数有范围，改不出范围；电压和温度的几条线还要保持先后。
+//! 文件里只存改过的。每个数有范围，改不出范围；电压、温度、打盹的几条线还要保持先后。
 
 use serde_json::{json, Map, Value};
 
@@ -19,6 +19,9 @@ pub struct Tune {
     pub cool_c: f32,
     pub lift_rad: f32,
     pub down_rad: f32,
+    pub idle_s: f32,
+    pub nap_s: f32,
+    pub wander_s: f32,
 }
 
 impl Default for Tune {
@@ -38,6 +41,9 @@ impl Default for Tune {
             cool_c: 50.0,
             lift_rad: 0.35,
             down_rad: 0.02,
+            idle_s: 10.0,
+            nap_s: 300.0,
+            wander_s: 0.0,
         }
     }
 }
@@ -58,7 +64,7 @@ macro_rules! knob {
     };
 }
 
-const KNOBS: [Knob; 13] = [
+const KNOBS: [Knob; 16] = [
     knob!(gyro_alpha, "角速度计的平滑，大了稳但慢（10 毫秒一个样本的权重）", 0.0, 0.95),
     knob!(vel_alpha, "关节角速度的平滑", 0.0, 0.95),
     knob!(gravity_tau, "姿态多快信加速度计（秒），小了快但抖", 0.05, 2.0),
@@ -72,6 +78,9 @@ const KNOBS: [Knob; 13] = [
     knob!(cool_c, "舵机凉下来（°C）：又能动", 30.0, 64.0),
     knob!(lift_rad, "拿起来：腿的目标和实际平均差过这个（弧度）满 0.2 秒", 0.1, 1.0),
     knob!(down_rad, "放回地上：两个膝盖平均差过这个（弧度）满 0.1 秒", 0.005, 0.2),
+    knob!(idle_s, "没人管多少秒开始东张西望（idle.rs）", 3.0, 120.0),
+    knob!(nap_s, "没人管多少秒坐下打盹，要比 idle_s 长", 20.0, 3600.0),
+    knob!(wander_s, "闲逛：平均几秒自己走一小段。0 是不闲逛（鸭子没有测距，看不见台阶）", 0.0, 600.0),
 ];
 
 impl Tune {
@@ -92,7 +101,8 @@ impl Tune {
         if let Err(e) = t.ordered() {
             let d = Tune::default();
             (t.empty_v, t.low_v, t.back_v, t.hot_c, t.cool_c) = (d.empty_v, d.low_v, d.back_v, d.hot_c, d.cool_c);
-            skipped.push(format!("{e}：电压和温度的线用默认"));
+            (t.idle_s, t.nap_s) = (d.idle_s, d.nap_s);
+            skipped.push(format!("{e}：电压、温度、打盹的线用默认"));
         }
         (t, skipped)
     }
@@ -133,6 +143,9 @@ impl Tune {
         }
         if self.cool_c >= self.hot_c {
             return Err(format!("cool_c 要比 hot_c 低（现在 {} 和 {}）", self.cool_c, self.hot_c));
+        }
+        if self.idle_s >= self.nap_s {
+            return Err(format!("nap_s 要比 idle_s 长（现在 {} 和 {}）", self.nap_s, self.idle_s));
         }
         Ok(())
     }

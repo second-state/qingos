@@ -11,6 +11,7 @@ XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板�
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
 | 鸭子 app：七个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
+| 行为层：没人管时东张西望、打盹；说「自己玩」才闲逛 | `apps/duck/src/idle.rs` | `sim/vibeduck/idle.sh`（十五项） |
 | MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（97 KB）；没上板 |
 | 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
 | 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |

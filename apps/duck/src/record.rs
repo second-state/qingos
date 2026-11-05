@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 /// 多久存一次（周期，50 Hz）：一分钟。有变化才存。
 const SAVE_TICKS: u32 = 3000;
-/// 60°C 以上算热，和 control.rs 的 HOT_C 一样（鸭子在这个温度先坐下歇着）。
+/// 60°C 以上算热，和调参里 hot_c 的默认一样（鸭子在这个温度先坐下歇着）。调参改了这里不跟着改：记录要前后能比。
 const HOT_C: u8 = 60;
 /// 一个关节最多留几份换下来的记录。
 const RETIRED_MAX: usize = 10;

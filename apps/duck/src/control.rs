@@ -7,15 +7,14 @@
 
 use crate::mlp::{Mlp, IN, OUT};
 use crate::record::Records;
+use crate::tune::Tune;
 use crate::wire::{self, target, Done, Found, Health, Sensor, Tool, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
 pub const DT: f32 = 0.02;
 
 // rl_core.py 的数。角速度计、关节角速度的平滑按 10 毫秒一个样本算。
-const GYRO_ALPHA: f32 = 0.5;
-const VEL_ALPHA: f32 = 0.4;
-const GRAVITY_TAU: f32 = 0.3;
+// 平滑的权重和姿态的时间常数在调参里（tune.rs 的 gyro_alpha、vel_alpha、gravity_tau）。
 const SAMPLE: f32 = 0.01;
 
 // controller.py 的数。
@@ -49,13 +48,9 @@ const ADOPT_TICKS: u32 = 500;
 // 舵机和电池的保护。阈值是先定的，到货后对着真舵机、真电池再调（image/machine/vibeduck/README.md）。
 // MCU 固件在 65°C 让舵机放松（firmware/qduck/duck.cpp 的 HOT_C）；这里早一点，先坐下再放松。
 // 舵机自己还有过热、过流卸力，开关在舵机的 EEPROM 里。
-const HOT_C: u8 = 60;
-const COOL_C: u8 = 50;
-/// 电池是两节 18650（满电 8.4 伏）。低于这个提醒充电，翻跟头和踢球不做。
-const LOW_V: f32 = 7.0;
-/// 低于这个坐下、放松，充上电（回到 [`BACK_V`]）之前不动。
-const EMPTY_V: f32 = 6.6;
-const BACK_V: f32 = 7.2;
+// 几条线在调参里（tune.rs）：太热 hot_c 60°C、凉下来 cool_c 50°C；
+// 电池是两节 18650（满电 8.4 伏），电量低 low_v 7.0（提醒充电，翻跟头和踢球不做）、
+// 电快没了 empty_v 6.6（坐下、放松，充上电回到 back_v 7.2 之前不动）。
 /// 电压一秒一个数，走路时会往下掉一点：按 0.3 的权重平滑。
 const VOLT_ALPHA: f32 = 0.3;
 /// 歇下来时先坐 2 秒，再放松。
@@ -66,9 +61,8 @@ const REST_TICKS: u32 = 100;
 //   仿真里走路时差 0.11–0.21 弧度，手里 0.5–1.0 弧度。
 // - 放回地上：停在站姿时膝盖撑着身体，实际比目标弯一点。两个膝盖平均差过 DOWN_RAD，满 0.1 秒，身体也站直了。
 //   仿真里地上 0.04–0.07 弧度，手里 0.004 弧度。
-const LIFT_RAD: f32 = 0.35;
+// LIFT_RAD 0.35、DOWN_RAD 0.02 在调参里（tune.rs 的 lift_rad、down_rad）。
 const LIFT_TICKS: usize = 10;
-const DOWN_RAD: f32 = 0.02;
 const DOWN_TICKS: usize = 5;
 const UPRIGHT_DEG: f32 = 20.0;
 /// 腿从最后的目标挪到站姿用几个周期（0.3 秒）。挪完才看放没放下。
@@ -160,12 +154,12 @@ impl Which {
             _ => 1.0,
         }
     }
-    /// 动作平滑：腿、头。0 是不平滑。
-    fn alphas(self) -> (f32, f32) {
+    /// 动作平滑：腿、头。0 是不平滑。别的策略用调参里的 leg_smooth、head_smooth。
+    fn alphas(self, t: &Tune) -> (f32, f32) {
         match self {
             Which::KickLeft | Which::KickRight => (0.0, 0.0),
             Which::Roulade => (0.15, 0.15),
-            _ => (0.35, 0.45),
+            _ => (t.leg_smooth, t.head_smooth),
         }
     }
 }
@@ -272,14 +266,14 @@ struct Imu {
 }
 
 impl Imu {
-    fn update(&mut self, s: &Sensor) {
+    fn update(&mut self, s: &Sensor, k: &Tune) {
         let dt = self.last_us.map(|t| s.t_us.wrapping_sub(t) as f32 * 1e-6).unwrap_or(SAMPLE);
         self.last_us = Some(s.t_us);
         let reset = dt > 0.1;
         let dt = dt.clamp(0.001, 0.1);
         match &mut self.vel {
             Some(v) if !reset => {
-                let a = VEL_ALPHA.powf(dt / SAMPLE);
+                let a = k.vel_alpha.powf(dt / SAMPLE);
                 v.iter_mut().zip(&s.dq).for_each(|(o, n)| *o = a * *o + (1.0 - a) * n);
             }
             v => *v = Some(s.dq),
@@ -295,11 +289,11 @@ impl Imu {
                 let mut p = unitize([gx + (wz * gy - wy * gz) * dt, gy + (wx * gz - wz * gx) * dt, gz + (wy * gx - wx * gy) * dt]);
                 if let Some(a) = unit {
                     let trust = (1.0 - (norm / 9.8 - 1.0).abs() / 0.2).max(0.0);
-                    let gain = (1.0 - (-dt / GRAVITY_TAU).exp()) * trust;
+                    let gain = (1.0 - (-dt / k.gravity_tau).exp()) * trust;
                     p = unitize([0, 1, 2].map(|i| (1.0 - gain) * p[i] + gain * a[i]));
                 }
                 self.grav = Some(p);
-                let a = GYRO_ALPHA.powf(dt / SAMPLE);
+                let a = k.gyro_alpha.powf(dt / SAMPLE);
                 self.gyro = [0, 1, 2].map(|i| a * self.gyro[i] + (1.0 - a) * s.gyro[i]);
             }
             _ => {
@@ -410,6 +404,8 @@ pub struct Control {
     gains: [Option<(u8, u8)>; JOINTS],
     /// 每个舵机的记录（record.rs）。lib.rs 开机时读、到点存。
     pub records: Records,
+    /// 调参（tune.rs）。lib.rs 开机时读，改了马上存。
+    pub tune: Tune,
     /// 现在（Unix 秒），lib.rs 每个周期填。换舵机时记日子用。
     pub unix: i64,
     /// 要记一行日志的事。
@@ -477,6 +473,7 @@ impl Control {
             bus_said: None,
             gains: [None; JOINTS],
             records: Records::new(0),
+            tune: Tune::default(),
             unix: 0,
             note: None,
             tell: None,
@@ -499,7 +496,7 @@ impl Control {
             self.relax_now();
             self.tell = Some(("舵机太热，MCU 让它们放松了。我歇一会儿，凉下来再动".into(), true));
         }
-        self.imu.update(&s);
+        self.imu.update(&s, &self.tune);
         self.count.1 += 1;
         let from = *self.count.2.get_or_insert(s.t_us);
         if s.t_us.wrapping_sub(from) >= 1_000_000 {
@@ -518,25 +515,25 @@ impl Control {
         if let Some(&mid) = volts.get(volts.len() / 2) {
             let b = self.battery.map_or(mid, |b| b + VOLT_ALPHA * (mid - b));
             self.battery = Some(b);
-            if b < EMPTY_V && !self.empty {
+            if b < self.tune.empty_v && !self.empty {
                 self.empty = true;
                 self.tell = Some((format!("电快没了（{b:.1} 伏）。我先坐下歇着，充上电再动"), true));
                 self.rest_now();
-            } else if b < LOW_V && !self.low {
+            } else if b < self.tune.low_v && !self.low {
                 self.low = true;
                 self.tell = Some((format!("电量低（{b:.1} 伏），该充电了。翻跟头和踢球先不做"), false));
-            } else if b >= BACK_V && (self.low || self.empty) {
+            } else if b >= self.tune.back_v && (self.low || self.empty) {
                 self.low = false;
                 self.empty = false;
                 self.note = Some(format!("电池回到 {b:.1} 伏"));
             }
         }
         let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
-        if t >= HOT_C && !self.hot {
+        if t as f32 >= self.tune.hot_c && !self.hot {
             self.hot = true;
             self.tell = Some((format!("{} 号舵机太热（{t}°C）。我先坐下歇一会儿，凉下来再动", wire::SERVO_IDS[j]), true));
             self.rest_now();
-        } else if self.hot && t > 0 && t <= COOL_C {
+        } else if self.hot && t > 0 && t as f32 <= self.tune.cool_c {
             self.hot = false;
             self.note = Some(format!("舵机凉下来了（最热 {t}°C）"));
         }
@@ -747,12 +744,12 @@ impl Control {
             obs[51..55].copy_from_slice(&head);
             let raw = net.forward(&obs);
             self.prev = raw;
-            let (leg, neck) = which.alphas();
+            let (leg, neck) = which.alphas(&self.tune);
             for i in 0..OUT {
                 // 第 5–8 个是脖子和头。
                 let a = if (5..9).contains(&i) { neck } else { leg };
                 self.filt[i] = a * self.filt[i] + (1.0 - a) * raw[i];
-                q[i] = home[i] + which.scale() * self.filt[i];
+                q[i] = home[i] + self.tune.action_scale * which.scale() * self.filt[i];
             }
             if let Task::Pick(phi) = self.task {
                 let phi = phi + DT / PICK_S;
@@ -791,7 +788,7 @@ impl Control {
             }
             // 算出 NaN 时不算拿起来。
             let mean = self.swing.iter().sum::<f32>() / LIFT_TICKS as f32;
-            if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < LIFT_RAD {
+            if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < self.tune.lift_rad {
                 return None;
             }
             if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE {
@@ -817,7 +814,7 @@ impl Control {
             if h.load.len() > DOWN_TICKS {
                 h.load.pop_front();
             }
-            let down = h.load.len() == DOWN_TICKS && h.load.iter().all(|&l| l > DOWN_RAD);
+            let down = h.load.len() == DOWN_TICKS && h.load.iter().all(|&l| l > self.tune.down_rad);
             if down && self.imu.tilt_deg() < UPRIGHT_DEG {
                 self.held = None;
                 self.reset = true;
@@ -1376,6 +1373,8 @@ impl Control {
                 let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
                 serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
             }),
+            // 调参里改过的（和默认不一样的）。
+            "tune": self.tune.changed(),
         })
     }
 
@@ -1549,17 +1548,17 @@ mod tests {
     fn imu_follows_gravity_and_resets_after_gap() {
         let mut imu = Imu::default();
         let mut s = standing(1);
-        imu.update(&s);
+        imu.update(&s, &Tune::default());
         assert!(imu.tilt_deg() < 0.1);
         // 侧躺：加速度计指向 y。没有角速度，靠加速度计慢慢拉过去（时间常数 0.3 秒）。
         for i in 2..200 {
             s = Sensor { seq: i, t_us: i * 8000, acc: [0.0, 9.8, 0.0], ..s };
-            imu.update(&s);
+            imu.update(&s, &Tune::default());
         }
         assert!((imu.tilt_deg() - 90.0).abs() < 1.0, "{}", imu.tilt_deg());
         // 断了 0.5 秒：直接用加速度计。
         s = Sensor { t_us: s.t_us + 500_000, acc: [0.0, 0.0, 9.8], ..s };
-        imu.update(&s);
+        imu.update(&s, &Tune::default());
         assert!(imu.tilt_deg() < 0.1);
     }
 

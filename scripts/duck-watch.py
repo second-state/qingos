@@ -69,6 +69,8 @@ def draw(r):
     for j in w["joints"]:
         mark = " !" if still and j["err"] is not None and abs(j["err"]) > 5 else ""
         out.append(f"  {j['servo']:>3}   {JOINT.get(j['servo'], ''):<6}{num(j['want'])}{num(j['now'])}{num(j['err'])}{mark}")
+    tune = w.get("tune") or {}
+    out += ["", "调参改过的  " + ("，".join(f"{k} = {v}" for k, v in tune.items()) or "—")]
     return "\n".join(out)
 
 

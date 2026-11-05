@@ -11,6 +11,7 @@
 
 mod control;
 mod mlp;
+mod idle;
 mod record;
 mod tune;
 mod wire;
@@ -557,6 +558,39 @@ fn tuned(mut t: Tune, args: &Value) -> Result<Option<(Tune, String)>, String> {
     Ok(Some((t, format!("{name} 从 {was} 改成 {now}"))))
 }
 
+/// 闲逛的开关（idle.rs）：开了是平均几秒自己走一小段。
+const PLAY_S: f32 = 30.0;
+
+/// 自己玩：没人管时自己走一小段。改的是调参 `wander_s`，马上存。鸭子没有测距，所以要人说了才开。
+struct Play;
+impl Capability for Play {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "duck.play",
+            "没人管的时候自己闲逛（on true）：站着时隔一阵原地转一转、往前挪一点。on false 是不闲逛，只东张西望、打盹。\
+             鸭子看不见台阶和桌边：放在地上、四周空着再开。重启还在",
+            obj(json!({ "on": { "type": "boolean" } })),
+        )
+        .risk(Risk::Local)
+        .intent_with("自己 玩", json!({ "on": true }))
+        .intent_with("自己 玩 吧", json!({ "on": true }))
+        .intent_with("别 乱跑", json!({ "on": false }))
+        .intent_with("别 自己 走", json!({ "on": false }))
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let mut g = CTRL.lock().unwrap();
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let on = args["on"] != false;
+        let mut t = c.tune;
+        t.set("wander_s", if on { PLAY_S } else { 0.0 }).map_err(|e| anyhow!(e))?;
+        c.tune = t;
+        host::data_write(TUNE, &t.save()).map_err(|e| anyhow!("改了，但没存上：{e}"))?;
+        let said = if on { "好，没人管时我自己转转" } else { "好，不乱跑了" };
+        host::log(&format!("闲逛：{}", if on { "开" } else { "关" }));
+        Ok(Outcome::silent(json!({ "wander_s": t.wander_s }), said, Effect::Permanent))
+    }
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -588,6 +622,7 @@ qapp::main!(|app| {
     }
     app.add(ServoRecord);
     app.add(TuneCap);
+    app.add(Play);
     app.add(Status);
     app.every(tick);
     app.on(|e| {

@@ -14,6 +14,7 @@
   uv run sim/vibeduck/mcu.py --hot 12                          12 号舵机用着力时一秒热 2°C
   uv run sim/vibeduck/mcu.py --lift 10,14                      第 10 秒一只手把鸭子提起 0.2 米，第 14 秒放回地上
   uv run sim/vibeduck/mcu.py --push 10,6,0                     第 10 秒往前（x）推躯干 6 牛，推 0.15 秒
+  uv run sim/vibeduck/mcu.py --swap 12                         12 号舵机换成了一个新的：它是 1 号，鸭子认不出
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -24,6 +25,8 @@
   仿真的舵机没有零点可改：放松着就回「好了」，用着力回「没做成」。
   MCU → app，体况，每秒一帧：类型 5 | 温度 15×u8（°C）| 电压 15×u8（0.1 伏）| 错误 15×u8
   舵机到 65°C 就放松（标记的第 2 位），凉到 55°C 以下再听目标（真 MCU 也这样）。
+  app → MCU，舵机工具：类型 6 | 操作 u8 | 参数；MCU → app，结果：类型 7 | 操作 u8 | 结果 u8 | 内容（wire.rs 开头）。
+  仿真里的舵机只有寄存器：号、型号、增益、保护。改了不影响身体（关节还照原来的动）。
 关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
 角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
 收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
@@ -117,6 +120,10 @@ class Mcu:
         self.lifts = a.lift or []
         self.pushes = sorted(a.push or [])
         self.lifted = None  # 手是从哪提起来的（世界坐标）
+        # 总线上的舵机：号 → 寄存器。--swap 的那个换成了出厂的 1 号。
+        self.bus = {}
+        for j, sid in enumerate(SERVO_IDS):
+            self.bus[1 if sid == a.swap else sid] = dict(joint=j, model=777, kp=32, kd=32, kp_ram=32, kd_ram=32, unload=0x2C, ma=0)
 
     def shove(self, t):
         """--push：到点推躯干一下，0.15 秒。"""
@@ -155,8 +162,56 @@ class Mcu:
         return SENSOR.pack(1, self.seq, int(b.d.time * 1e6) & 0xFFFFFFFF,
                            *q, 0.0, *dq, 0.0, *b.accel(), *b.gyro_rad(), flags)
 
+    def tool(self, t):
+        """舵机工具（类型 6）：照真 MCU 的样子改寄存器，回类型 7。查总线、改号、存增益、设保护要舵机放松着。"""
+        relaxed, op = self.body.relaxed, t[0]
+        if op == 1:
+            if not relaxed:
+                print("  查总线：舵机在用力，不做", flush=True)
+                return bytes([7, 1, 0, 0])
+            ids = sorted(self.bus)
+            print(f"  查总线：{len(ids)} 个回了话（{' '.join(map(str, ids))}）", flush=True)
+            out = bytes([7, 1, 1, len(ids)])
+            for i in ids:
+                j = self.bus[i]["joint"]
+                out += struct.pack("<BHBB", i, self.bus[i]["model"], max(0, min(255, round(self.volts * 10))), int(self.temps[j]))
+            return out
+        if op == 2 and len(t) >= 3:
+            fr, to = t[1], t[2]
+            ok = relaxed and fr in self.bus and to not in self.bus and to < 254
+            if ok:
+                self.bus[to] = self.bus.pop(fr)
+            print(f"  改号 {fr} → {to}：{'好了' if ok else '没做'}", flush=True)
+            return bytes([7, 2, int(ok), fr, to])
+        if op == 3 and len(t) >= 5 and t[1] < 15:
+            j, kp, kd, save = t[1], t[2], t[3], t[4]
+            s = next((s for s in self.bus.values() if s["joint"] == j and SERVO_IDS[j] in self.bus and self.bus[SERVO_IDS[j]] is s), None)
+            ok = s is not None and not (save and not relaxed)
+            if ok:
+                s["kp_ram"], s["kd_ram"] = kp, kd
+                if save:
+                    s["kp"], s["kd"] = kp, kd
+            print(f"  {SERVO_IDS[j]} 号的增益 KP {kp} KD {kd}{'（存）' if save else ''}：{'好了' if ok else '没做'}", flush=True)
+            return bytes([7, 3, int(ok), j, s["kp_ram"] if ok else 0, s["kd_ram"] if ok else 0, save])
+        if op == 4 and len(t) >= 4:
+            on, ma = t[1], t[2] | t[3] << 8
+            missing = 0
+            for j, sid in enumerate(SERVO_IDS):
+                s = self.bus.get(sid)
+                if not relaxed or s is None:
+                    missing |= 1 << j
+                    continue
+                s["unload"] = 0x0D if on else 0x04
+                if ma:
+                    s["ma"] = round(ma / 6.5)
+            print(f"  保护{'开' if on else '关'}，保护电流 {ma} 毫安：{'好了' if not missing else f'{bin(missing).count(chr(49))} 个没写成'}", flush=True)
+            return bytes([7, 4, int(missing == 0), on]) + struct.pack("<H", missing)
+        return None
+
     def got(self, payload, now):
         """收一帧 app 的；要回的帧返回出去。"""
+        if len(payload) >= 2 and payload[0] == 6:
+            return self.tool(payload[1:])
         if len(payload) == 2 and payload[0] == 3 and payload[1] < 15:
             ok = self.body.relaxed
             print(f"  中位校准关节 {payload[1]}：{'好了' if ok else '舵机在用力，不做'}", flush=True)
@@ -189,8 +244,10 @@ class Mcu:
             print(f"  舵机凉下来了（{top:.0f}°C）", flush=True)
 
     def health(self):
-        temps = bytes(int(t) for t in self.temps)
-        volts = bytes([max(0, min(255, round(self.volts * 10)))] * 15)
+        # 号不对的舵机，真 MCU 问不到它：三项都是 0。
+        here = [sid in self.bus for sid in SERVO_IDS]
+        temps = bytes(int(t) if h else 0 for t, h in zip(self.temps, here))
+        volts = bytes(max(0, min(255, round(self.volts * 10))) if h else 0 for h in here)
         return b"\x05" + temps + volts + bytes(15)
 
     def check_stale(self, now):
@@ -214,6 +271,7 @@ def main():
     p.add_argument("--volts", type=float, default=8.0, help="电池开始时几伏（满电 8.4）")
     p.add_argument("--drain", type=float, default=0.0, help="电池一分钟掉几伏")
     p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
+    p.add_argument("--swap", type=int, help="这个舵机换成了新的：总线上它是 1 号（舵机号）")
     p.add_argument("--push", action="append", type=lambda v: tuple(map(float, v.split(","))),
                    help="t,fx,fy：第 t 秒推躯干 0.15 秒，力是 fx、fy 牛（x 往前，y 往左；可以给几次）")
     p.add_argument("--lift", action="append", type=lambda v: tuple(map(float, v.split(","))),

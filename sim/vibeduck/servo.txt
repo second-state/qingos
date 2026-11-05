@@ -1,0 +1,30 @@
+# servo.sh 按这个说话。仿真里 12 号舵机换成了新的（--swap 12）：总线上它是 1 号。
+sleep 3000
+查舵机
+sleep 800
+往前走 4 秒
+sleep 1000
+13 号舵机增益改成 KP 40 KD 10
+sleep 800
+开舵机保护
+sleep 3000
+放松
+sleep 1000
+查舵机
+sleep 1500
+把 1 号舵机改成 13 号
+sleep 800
+把 1 号舵机改成 12 号
+sleep 800
+/a
+sleep 1500
+查舵机
+sleep 1500
+13 号舵机增益存成 KP 40 KD 10
+sleep 800
+/a
+sleep 1000
+开舵机保护
+sleep 800
+/a
+sleep 2000

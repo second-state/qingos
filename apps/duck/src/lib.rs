@@ -6,6 +6,7 @@
 //! 摇杆（手机端直接开它）：左边上下是前进后退、左右是横移，右边左右是转向。每个值只走 [`STICK_S`] 秒，
 //! 等不到下一个就停：手机断了网，它走不了多远。人开着（推第一下到松手，或 2 秒没新值）时，模型调的动作不做（ADR 0021 第 7 条）。
 //! 舵机太热、电快没了，先坐下再放松，推一张卡告诉人（control.rs 开头的阈值）。
+//! 舵机工具照 XGO 的：查总线、改号、改增益、设保护（wire.rs 的类型 6、7）。写进舵机的要按确认键。
 
 mod control;
 mod mlp;
@@ -15,7 +16,7 @@ use control::{Cmd, Control, NAMES};
 use mlp::Mlp;
 use qapp::prelude::*;
 use std::sync::Mutex;
-use wire::{Health, Sensor};
+use wire::{Done, Health, Sensor, Tool};
 
 static CTRL: Mutex<Option<Control>> = Mutex::new(None);
 
@@ -53,12 +54,17 @@ fn tick() {
             c.centered(joint, ok);
         } else if let Some(h) = Health::parse(&f) {
             c.health(h);
+        } else if let Some(d) = Done::parse(&f) {
+            c.tool_done(d);
         }
     }
     if let Some(t) = c.tick() {
         host::mcu_send(&t);
     }
     if let Some(f) = c.take_center() {
+        host::mcu_send(&f);
+    }
+    if let Some(f) = c.take_tool() {
         host::mcu_send(&f);
     }
     if let Some(n) = c.note.take() {
@@ -318,6 +324,120 @@ impl Capability for Center {
     }
 }
 
+/// 舵机工具（照 XGO 的舵机工具页）：查总线、改号、改增益、设保护。结果由 MCU 回，做完记一行日志。
+struct ServoTool {
+    spec: fn() -> ToolSpec,
+    make: fn(&Value) -> Result<(Tool, String)>,
+}
+
+impl Capability for ServoTool {
+    fn spec(&self) -> ToolSpec {
+        (self.spec)()
+    }
+    /// 按确认键之前：参数对、身体连着、舵机放松着。不然人白按一次。
+    fn check(&self, args: &Value) -> Result<()> {
+        let (t, _) = (self.make)(args)?;
+        let g = CTRL.lock().unwrap();
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        c.can_tool(t).map_err(|e| anyhow!(e))
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let (t, said) = (self.make)(&args)?;
+        let mut g = CTRL.lock().unwrap();
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        c.tool(t).map_err(|e| anyhow!(e))?;
+        let mut result = c.status();
+        result["note"] = json!("MCU 做完会记一行日志；一秒以后看状态（duck.status）里的 bus、gains");
+        Ok(Outcome::silent(result, said, Effect::Permanent))
+    }
+}
+
+/// 参数里的一个 0–255 的数。
+fn byte(a: &Value, k: &str) -> Result<u8> {
+    let v = num(a, k, -1.0);
+    if !(0.0..=255.0).contains(&v) {
+        return Err(anyhow!("{k} 要在 0 到 254 之间"));
+    }
+    Ok(v as u8)
+}
+
+fn gain(a: &Value, save: bool) -> Result<(Tool, String)> {
+    let (id, joint) = center_joint(a)?;
+    let (kp, kd) = (byte(a, "kp")?, byte(a, "kd")?);
+    Ok((Tool::Gain { joint, kp, kd, save }, format!("{id} 号舵机的增益改成 KP {kp}、KD {kd}")))
+}
+
+fn gain_args() -> Value {
+    obj(json!({ "id": { "type": "integer", "description": "舵机号" }, "kp": { "type": "integer", "description": "1–254，大了硬、会抖" },
+        "kd": { "type": "integer", "description": "0–254，大了慢、软" } }))
+}
+
+const SERVO_TOOLS: &[ServoTool] = &[
+    ServoTool {
+        spec: || {
+            ToolSpec::new("duck.servos", "查总线：总线上有哪些号的舵机回话，每个的型号、电压、温度；少了哪个、多了哪个。舵机要放松着（先说「放松」）", obj(json!({})))
+                .risk(Risk::Local)
+                .intent("查 舵机")
+                .intent("查 总线")
+        },
+        make: |_| Ok((Tool::Scan, "查总线".into())),
+    },
+    ServoTool {
+        spec: || {
+            ToolSpec::new(
+                "duck.servo_id",
+                "改舵机的号，存在舵机里。新换的舵机多半是 1 号，改成它那个关节的号（10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴）。\
+                 先说「放松」，再查一遍总线：原来的号要在，新号不能有人用。总线上最好只接这一个舵机",
+                obj(json!({ "from": { "type": "integer", "description": "原来的号" }, "to": { "type": "integer", "description": "新号" } })),
+            )
+            .risk(Risk::Irreversible)
+            .preview("把 {from} 号舵机改成 {to} 号")
+            .intent("把 {from:number} 号 舵机 改成 {to:number} 号")
+        },
+        make: |a| {
+            let (from, to) = (byte(a, "from")?, byte(a, "to")?);
+            Ok((Tool::SetId { from, to }, format!("把 {from} 号舵机改成 {to} 号")))
+        },
+    },
+    ServoTool {
+        spec: || {
+            ToolSpec::new("duck.gain", "改一个舵机的增益（KP、KD），这次开机有效，重启回到舵机存的。走路软、抖的时候调。用着力也能改", gain_args())
+                .risk(Risk::Local)
+                .intent("{id:number} 号 舵机 增益 改成 KP {kp:number} KD {kd:number}")
+        },
+        make: |a| gain(a, false),
+    },
+    ServoTool {
+        spec: || {
+            ToolSpec::new("duck.gain_save", "把一个舵机的增益（KP、KD）存进舵机，断电也在，原来存的就没了。先用 duck.gain 试好。舵机要放松着", gain_args())
+                .risk(Risk::Irreversible)
+                .preview("把 {id} 号舵机的增益存成 KP {kp}、KD {kd}")
+                .intent("{id:number} 号 舵机 增益 存成 KP {kp:number} KD {kd:number}")
+        },
+        make: |a| gain(a, true),
+    },
+    ServoTool {
+        spec: || {
+            ToolSpec::new(
+                "duck.protect",
+                "设 15 个舵机自己的保护，存在舵机里。on true：电压不对、过热、过流都自己卸力；false：只管过热。\
+                 amps 是保护电流（安，0.1–3），不填不改。舵机要放松着",
+                obj(json!({ "on": { "type": "boolean" }, "amps": { "type": "number" } })),
+            )
+            .risk(Risk::Irreversible)
+            .preview("改 15 个舵机存的保护设置（保护电流 {amps|不改} 安）")
+            .intent_with("开 舵机 保护", json!({ "on": true }))
+            .intent_with("关 舵机 保护", json!({ "on": false }))
+        },
+        make: |a| {
+            let on = a["on"] != false;
+            let ma = (num(a, "amps", 0.0) * 1000.0).round().clamp(0.0, 65535.0) as u16;
+            let amps = if ma > 0 { format!("，保护电流 {:.1} 安", ma as f32 / 1000.0) } else { String::new() };
+            Ok((Tool::Protect { on, ma }, format!("舵机保护{}{amps}", if on { "开" } else { "关" })))
+        },
+    },
+];
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -339,6 +459,9 @@ qapp::main!(|app| {
         app.add(Act { spec: a.spec, run: a.run });
     }
     app.add(Center);
+    for t in SERVO_TOOLS {
+        app.add(ServoTool { spec: t.spec, make: t.make });
+    }
     app.add(Status);
     app.every(tick);
     app.on(|e| {

@@ -73,7 +73,8 @@ check("电量低，翻跟头和踢球先不做" in log and max(r["tilt"] for r i
       "电池：电量低时不翻跟头")  # 放松以后会软下去歪倒，不算
 check("电快没了（" in log, "电池：低于 6.6 伏推卡")
 check(low is not None and min(r["z"] for r in rows if r["t"] <= low) < 0.12, "电池：先坐下，再放松")
-check("电快没了，先充电" in log and moved(rows, low or 99, 99) < 0.05, "电池：没电以后叫它走也不走")
+# 放松后头 2 秒会软下去、歪倒，滑 5 厘米左右，那不是走。从 2 秒以后量。
+check("电快没了，先充电" in log and moved(rows, (low or 99) + 2, 99) < 0.02, "电池：没电以后叫它走也不走")
 
 rows, log, sim = load("hot")
 check("12 号舵机太热（6" in log, "发热：12 号舵机到 60°C，推卡")

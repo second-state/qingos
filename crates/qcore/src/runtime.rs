@@ -60,6 +60,7 @@ impl Runtime {
             device_agent: cfg.device.name.clone(),
         });
         let agents: crate::config::Agents = Arc::new(std::sync::RwLock::new(cfg.agents.clone()));
+        let guard_registry = registry.clone();
         let guard = Arc::new(
             Guard::new(
                 registry,
@@ -71,6 +72,8 @@ impl Runtime {
             .with_keys(keys.watch()),
         );
         let model = ModelService::new(&cfg, model, Some(store.clone()));
+        // 看看（look.rs）：要模型服务，所以在它后面登记。登记簿是同一本，守门人看得到。
+        guard_registry.add(crate::look::Look { model: model.clone() });
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
         let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
         let db = cfg.storage.path.as_str();

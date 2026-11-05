@@ -22,6 +22,8 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 toml = "0.8"
 tar = "0.4"
 flate2 = "1"
+# 摄像头（camera.rs）走 V4L2 的 ioctl、mmap。
+libc = "0.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }

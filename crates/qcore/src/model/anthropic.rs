@@ -63,6 +63,28 @@ impl Model for AnthropicModel {
         Ok(reply_of(&super::read_json(resp).await?))
     }
 
+    /// 看图：Messages API 的 image 块（base64）。
+    async fn describe(&self, jpeg: &[u8], question: &str) -> Result<String> {
+        let body = json!({
+            "model": self.model,
+            "max_tokens": 512,
+            "messages": [{ "role": "user", "content": [
+                { "type": "image", "source": { "type": "base64", "media_type": "image/jpeg", "data": qtypes::card::base64_encode(jpeg) } },
+                { "type": "text", "text": question },
+            ] }],
+        });
+        let resp = self
+            .client
+            .post(format!("{}/v1/messages", self.base_url))
+            .header("x-api-key", &self.api_key)
+            .header("anthropic-version", VERSION)
+            .json(&body)
+            .send()
+            .await
+            .context("连不上看图后端")?;
+        reply_of(&super::read_json(resp).await?).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).context("看图后端没回字")
+    }
+
     /// 流式（`"stream": true`）：文字块的字一到就交出去；工具调用的参数是一段段 JSON，收齐了再解。
     async fn complete_stream(&self, messages: &[Message], tools: &[ToolSpec], on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<ModelReply> {
         let mut body = request_body(&self.model, messages, tools);

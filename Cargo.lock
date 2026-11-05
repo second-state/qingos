@@ -1466,6 +1466,7 @@ dependencies = [
  "chrono",
  "flate2",
  "futures-util",
+ "libc",
  "qnet",
  "qtypes",
  "reqwest",

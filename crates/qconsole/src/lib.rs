@@ -6,7 +6,6 @@
 //! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
 //! 不回显；网页上的三个键算不算实体键由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
-mod camera;
 mod http;
 pub mod debug;
 pub mod ota;
@@ -406,8 +405,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             }
             let w = req.query("w").and_then(|v| v.parse().ok()).unwrap_or(640);
             let h = req.query("h").and_then(|v| v.parse().ok()).unwrap_or(480);
-            match tokio::task::spawn_blocking(move || camera::snapshot(w, h)).await {
-                Ok(Ok(jpeg)) if camera::looks_like_jpeg(&jpeg) => Response::bytes(jpeg, "image/jpeg").write(&mut sock).await,
+            match tokio::task::spawn_blocking(move || qcore::camera::snapshot(w, h)).await {
+                Ok(Ok(jpeg)) if qcore::camera::looks_like_jpeg(&jpeg) => Response::bytes(jpeg, "image/jpeg").write(&mut sock).await,
                 Ok(Ok(bad)) => Response::json(json!({"ok":false,"error":format!("拿到 {} 字节，不是完整的 JPEG", bad.len())})).status(502).write(&mut sock).await,
                 Ok(Err(e)) => Response::json(json!({"ok":false,"error":format!("{e:#}")})).status(404).write(&mut sock).await,
                 Err(e) => Response::json(json!({"ok":false,"error":e.to_string()})).status(500).write(&mut sock).await,

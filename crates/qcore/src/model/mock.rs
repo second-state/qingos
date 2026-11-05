@@ -8,7 +8,7 @@
 //! - 回顾：问「做了什么」，就把「最近做过」那几行的摘要念出来。
 
 use super::{Message, Model, ModelReply};
-use crate::types::{Risk, ToolCall, ToolSpec};
+use crate::types::{ToolCall, ToolSpec};
 use anyhow::Result;
 use async_trait::async_trait;
 use serde_json::Value;
@@ -27,6 +27,11 @@ impl Model for MockModel {
         std::fs::read_to_string(&txt)
             .map(|t| t.trim().to_string())
             .map_err(|e| anyhow::anyhow!("假模型识别要 {}：{e}", txt.display()))
+    }
+
+    /// 看图：不看，回一句固定的话，带上图多大。测试看得出图送到了。
+    async fn describe(&self, jpeg: &[u8], _question: &str) -> Result<String> {
+        Ok(format!("假模型看了一张 {} 字节的图：前面有一个黄色的球。", jpeg.len()))
     }
 
     /// 一个字 60 毫秒的短音：测试和验收看得出有没有声音、长短对不对。
@@ -124,12 +129,7 @@ impl Model for MockModel {
 
 /// 本地能力先对，再对其它的：和核心本地闭环的顺序一致。
 fn route(text: &str, tools: &[ToolSpec]) -> Option<ToolCall> {
-    let local: Vec<ToolSpec> = tools
-        .iter()
-        .filter(|t| t.risk == Risk::Local)
-        .cloned()
-        .collect();
-    crate::intent::route(text, &local).or_else(|| crate::intent::route(text, tools))
+    crate::intent::route_local_first(text, tools)
 }
 
 fn is_greeting(t: &str) -> bool {
@@ -226,7 +226,7 @@ fn narrate(v: &Value) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::types::Intent;
+    use crate::types::{Intent, Risk};
     use serde_json::json;
 
     fn spec(name: &str, risk: Risk, intents: &[(&str, Value)], briefing: bool) -> ToolSpec {

@@ -1,12 +1,19 @@
-//! 取一张摄像头的照片（开发者看接上的 USB 摄像头好不好用，/api/camera）。
+//! 取一张摄像头的照片：「看看」（look.rs）拍了送去看图，开发者在控制台看摄像头好不好用（/api/camera）。
 //!
 //! 走 V4L2：要 MJPEG，mmap 两块缓冲，开流，丢掉头几帧（刚开流的帧常常是坏的），回一帧原样的 JPEG。
 //! 结构体按 64 位 Linux 的布局用字节数组拼，偏移写在旁边（linux/videodev2.h）。
 
 use anyhow::Result;
 
-/// 取一张：找第一个能出 MJPEG 的摄像头，`width`×`height`。
+/// 开发机上没有摄像头：设了这个环境变量，就把这个 JPEG 文件当拍到的。测试和仿真用。
+pub const FAKE_ENV: &str = "QING_CAMERA_FILE";
+
+/// 取一张：找第一个能出 MJPEG 的摄像头，`width`×`height`。设了 [`FAKE_ENV`] 就读那个文件。
 pub fn snapshot(width: u32, height: u32) -> Result<Vec<u8>> {
+    if let Some(path) = std::env::var_os(FAKE_ENV) {
+        let _ = (width, height);
+        return std::fs::read(&path).map_err(|e| anyhow::anyhow!("假摄像头读不了 {}：{e}", std::path::Path::new(&path).display()));
+    }
     #[cfg(target_os = "linux")]
     {
         let mut last = None;

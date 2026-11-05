@@ -44,6 +44,20 @@ fn match_spec_scored(text: &str, spec: &ToolSpec) -> Option<(Value, usize)> {
 /// 在一组能力里找对得上的。几个都对得上就取**字面最多**的那条（"牛奶买到了"归"{item} 买到 了"，
 /// 不归"买 {item}"）；一样多就按声明的顺序。
 pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
+    route_scored(text, specs).map(|(c, _)| c)
+}
+
+/// 本地可逆的先：本地的对得上就用它，除非别的能力字面更多（「看看前面有什么」归看图，不归转头的「看 前面」）。
+/// 一样多还是本地的。核心的本地闭环和假模型都按这个顺序。
+pub fn route_local_first(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
+    let (local, other): (Vec<ToolSpec>, Vec<ToolSpec>) = specs.iter().cloned().partition(|s| s.risk == crate::types::Risk::Local);
+    match (route_scored(text, &local), route_scored(text, &other)) {
+        (Some((l, ls)), Some((o, os))) => Some(if os > ls { o } else { l }),
+        (l, o) => l.or(o).map(|(c, _)| c),
+    }
+}
+
+fn route_scored(text: &str, specs: &[ToolSpec]) -> Option<(ToolCall, usize)> {
     let mut best: Option<(&ToolSpec, Value, usize)> = None;
     for spec in specs {
         if let Some((args, score)) = match_spec_scored(text, spec) {
@@ -52,10 +66,15 @@ pub fn route(text: &str, specs: &[ToolSpec]) -> Option<ToolCall> {
             }
         }
     }
-    best.map(|(spec, args, _)| ToolCall {
-        id: format!("intent_{}", next_id()),
-        name: spec.name.clone(),
-        args,
+    best.map(|(spec, args, score)| {
+        (
+            ToolCall {
+                id: format!("intent_{}", next_id()),
+                name: spec.name.clone(),
+                args,
+            },
+            score,
+        )
     })
 }
 

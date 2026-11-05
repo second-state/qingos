@@ -8,7 +8,7 @@ use super::Mind;
 use crate::bus::Event;
 use crate::guard::{Origin, Performed, Stamp};
 use crate::transcript::Transcript;
-use crate::types::{Principal, Risk, ToolSpec};
+use crate::types::{Principal, Risk};
 use serde_json::json;
 use tokio::sync::broadcast::Receiver;
 
@@ -121,8 +121,12 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
     if !m.cfg.mind.local_intents || ask.text.chars().count() > LOCAL_MAX_CHARS || several_steps(&ask.text) || yes_no(&ask.text) {
         return Next::Pass;
     }
-    let local: Vec<ToolSpec> = m.specs_for(ask.agent.as_ref()).into_iter().filter(|s| s.risk == Risk::Local).collect();
-    let Some(call) = crate::intent::route(&ask.text, &local) else { return Next::Pass };
+    // 在所有能力里挑：别的能力字面更多，就不是本地的事，交给模型（intent::route_local_first）。
+    let specs = m.specs_for(ask.agent.as_ref());
+    let Some(call) = crate::intent::route_local_first(&ask.text, &specs) else { return Next::Pass };
+    if !specs.iter().any(|s| s.name == call.name && s.risk == Risk::Local) {
+        return Next::Pass;
+    }
     rec.line(json!({ "type": "call", "by": "local", "tool": call.name, "args": call.args }));
     // 没问模型：日志记 agent 包，不记模型。
     let stamp = Stamp { agent: Some(m.pack.stamp()), model: None };

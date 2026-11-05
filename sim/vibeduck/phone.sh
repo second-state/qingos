@@ -59,8 +59,8 @@ def check(ok, what):
     print(("  ok   " if ok else "  FAIL ") + what)
     fail += not ok
 rows = (j("tune-list").get("result") or {}).get("tune") or []
-check(j("tune-list").get("ok") and len(rows) == 16 and all({"name", "now", "default", "min", "max", "what"} <= r.keys() for r in rows),
-      "调参列出来：十六个数，每个有现在的、默认的、范围、说明")
+check(j("tune-list").get("ok") and len(rows) == 20 and all({"name", "now", "default", "min", "max", "what"} <= r.keys() for r in rows),
+      "调参列出来：二十个数，每个有现在的、默认的、范围、说明")
 check(j("tune-set").get("ok") and j("tune-set").get("summary") == "leg_smooth 从 0.35 改成 0.5", f"改一个数：{j('tune-set').get('summary')}")
 check(j("tune-bad").get("ok") is False and "0 到 0.9" in j("tune-bad").get("error", ""), f"出了范围：不改，说范围（{j('tune-bad').get('error')}）")
 check((j("watch").get("watch") or {}).get("tune") == {"leg_smooth": 0.5}, "现况里看得到改过的数")

@@ -26,6 +26,11 @@
 //!   - 2 改号：原来的号、新号。做成了是新号回了话。
 //!   - 3 增益：关节、KP、KD（从 50、51 号读回来的）、存了没有。
 //!   - 4 保护：开、没写成的关节 u16（一位一个）。
+//! - MCU → app，测距，类型 8，每个测距测完一次一帧（约 50 毫秒）：哪个 u8（0 前、1 后）、距离 u16（毫米）、状态 u8、
+//!   回光 u16（9.7 定点，MCPS）。前面是 VL53L1X（TOF400C），朝前下方斜 30°；后面是 VL6180X（TOF050C），朝后下方斜 60°。
+//!   状态 MCU 统一成：0 量到了，1 没量到东西（太远、没回光），2 太近，3 芯片出错。没接的那个不发。
+//! - app → MCU，后面测距的串扰补偿，类型 9：哪个 u8（只收 1）、u16（9.7 定点，MCPS）。光学盖片反回来的光，
+//!   MCU 写进 VL6180X 的 SYSRANGE__CROSSTALK_COMPENSATION_RATE。
 
 pub const JOINTS: usize = 15;
 pub const MOUTH: usize = 14;
@@ -75,6 +80,74 @@ impl Sensor {
         out.push(self.on as u8 | (self.hot as u8) << 1);
         out
     }
+}
+
+/// 哪个测距。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Side {
+    Front = 0,
+    Back = 1,
+}
+
+impl Side {
+    pub fn name(self) -> &'static str {
+        match self {
+            Side::Front => "前面",
+            Side::Back => "后面",
+        }
+    }
+}
+
+/// 一帧测距（类型 8）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Range {
+    pub side: Side,
+    pub mm: u16,
+    pub status: u8,
+    /// 回光，9.7 定点 MCPS。
+    pub rate: u16,
+}
+
+/// 测距看到的。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Ground {
+    /// 量到了，几毫米。太近算 0。
+    At(u16),
+    /// 没量到东西：前面太远，或者没回光。
+    Nothing,
+    /// 芯片自己出错。
+    Broken,
+}
+
+impl Range {
+    pub fn parse(b: &[u8]) -> Option<Range> {
+        let side = match b.get(1) {
+            Some(0) => Side::Front,
+            Some(1) => Side::Back,
+            _ => return None,
+        };
+        (b.len() == 7 && b[0] == 8).then(|| Range { side, mm: u16::from_le_bytes([b[2], b[3]]), status: b[4], rate: u16::from_le_bytes([b[5], b[6]]) })
+    }
+
+    pub fn ground(&self) -> Ground {
+        match self.status {
+            0 => Ground::At(self.mm),
+            1 => Ground::Nothing,
+            2 => Ground::At(0),
+            _ => Ground::Broken,
+        }
+    }
+
+    /// 回光（MCPS）。
+    pub fn mcps(&self) -> f32 {
+        self.rate as f32 / 128.0
+    }
+}
+
+/// 后面测距的串扰补偿（类型 9）：MCPS。
+pub fn xtalk(mcps: f32) -> Vec<u8> {
+    let v = (mcps.clamp(0.0, 511.0) * 128.0).round() as u16;
+    vec![9, Side::Back as u8, v as u8, (v >> 8) as u8]
 }
 
 /// 一个目标帧。`on` 是 false 时舵机放松，角度不管。

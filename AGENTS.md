@@ -33,7 +33,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进擎，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做。仿真在 `sim/vibeduck/`。
-  没人管时东张西望、打盹；说「自己玩」才闲逛（行为层，`apps/duck/src/idle.rs`）。鸭子看不见台阶，闲逛默认关。
+  没人管时东张西望、打盹；说「自己玩」才闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认关。
+  测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。

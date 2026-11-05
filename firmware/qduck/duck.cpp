@@ -3,6 +3,7 @@
 
 #include <Arduino.h>
 #include <Modulino.h>
+#include <VL53L1X.h>
 #include <Wire.h>
 #include <math.h>
 #include <stdarg.h>
@@ -61,6 +62,7 @@ static const uint16_t FRAME_MAX = 1024;
 void setup();
 void loop();
 static void enableFifo(USART_TypeDef* port);
+static void pollBack();
 
 // ---- 和 MPU 之间的帧 ----
 
@@ -123,6 +125,7 @@ static volatile int8_t centerAsked = -1;  // app 要校准中位的关节，收�
 static uint8_t toolAsked[6];              // app 要的舵机工具（类型 6 的内容，第一个是操作，0 是没有）
 static struct k_mutex toolMu;
 static bool haveButtons = false, havePixels = false;
+static volatile int32_t xtalkAsked = -1;  // app 要的后面测距的串扰补偿（类型 9），收帧的线程写，IMU 的线程取
 
 // ---- 舵机（飞特 SCS 协议）----
 
@@ -330,6 +333,7 @@ static void imuTask(void*, void*, void*) {
       note("IMU 在 0x%02X", qmiAddr);
     }
     Imu s;
+    pollBack();
     if (readImu(s)) {
       fails = 0;
       k_mutex_lock(&imuMu, K_FOREVER);
@@ -729,6 +733,8 @@ static void linkTask(void*, void*, void*) {
         if (crc == (uint16_t)(buf[want - 2] | (buf[want - 1] << 8))) {
           if (buf[2] == CH_APP && len == 2 && buf[5] == 3 && buf[6] < N) {
             centerAsked = (int8_t)buf[6];
+          } else if (buf[2] == CH_APP && len == 4 && buf[5] == 9 && buf[6] == 1) {   // 只有后面的收串扰补偿
+            xtalkAsked = buf[7] | (buf[8] << 8);
           } else if (buf[2] == CH_APP && len >= 2 && len <= 7 && buf[5] == 6) {
             k_mutex_lock(&toolMu, K_FOREVER);
             memset(toolAsked, 0, sizeof toolAsked);
@@ -760,6 +766,160 @@ static void enableFifo(USART_TypeDef* port) {
   port->ICR = USART_ICR_ORECF | USART_ICR_FECF | USART_ICR_NECF | USART_ICR_PECF;
   port->CR1 = cr1 | USART_CR1_FIFOEN;
   irq_unlock(key);
+}
+
+// ---- 测距：前面 VL53L1X（TOF400C，Wire1，loop() 里），后面 VL6180X（TOF050C，Wire，IMU 的线程里）----
+// 前面的装在躯干前面朝前下方斜 30°，看前面约 20 厘米的地和前面的东西；后面的装在躯干后面朝后下方斜 60°，看退的那边有没有地。
+// 两个的地址都是 0x29，各在一条线上（image/machine/vibeduck/README.md「测距」）。都可选：没找到隔两秒再找。
+// 测完一次发一帧给 app：类型 8、哪个 u8（0 前、1 后）、距离 u16（毫米）、状态 u8、回光 u16（9.7 定点 MCPS）。
+// 状态两种芯片统一成：0 量到了，1 没量到东西（太远、没回光），2 太近，3 芯片出错。
+
+static const uint8_t TOF_ADDR = 0x29;
+static const uint32_t TOF_RETRY_MS = 2000;   // 没找到就隔这么久再找：板子上电时它可能还没好
+enum { TOF_FRONT = 0, TOF_BACK = 1 };
+enum { SEEN = 0, NOTHING = 1, TOO_NEAR = 2, BROKEN = 3 };
+
+static void sendRange(uint8_t which, uint16_t mm, uint8_t status, uint16_t rate) {
+  const uint8_t b[7] = {8, which, (uint8_t)(mm & 0xFF), (uint8_t)(mm >> 8), status, (uint8_t)(rate & 0xFF), (uint8_t)(rate >> 8)};
+  sendFrame(CH_APP, b, sizeof b);
+}
+
+// 后面：VL6180X。照 ST 的 AN4545 和手册：寄存器地址 16 位，多字节的数大端。连续测，一次 50 毫秒。
+
+static bool tofWrite(uint16_t reg, const uint8_t* v, uint8_t n) {
+  Wire.beginTransmission(TOF_ADDR);
+  Wire.write(reg >> 8);
+  Wire.write(reg & 0xFF);
+  Wire.write(v, n);
+  return Wire.endTransmission() == 0;
+}
+
+static bool tofSet(uint16_t reg, uint8_t v) { return tofWrite(reg, &v, 1); }
+
+static bool tofRead(uint16_t reg, uint8_t* out, uint8_t n) {
+  Wire.beginTransmission(TOF_ADDR);
+  Wire.write(reg >> 8);
+  Wire.write(reg & 0xFF);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom((int)TOF_ADDR, (int)n) != n) return false;
+  for (uint8_t i = 0; i < n; i++) out[i] = Wire.read();
+  return true;
+}
+
+// 找芯片、写 ST 要求的设置、开始连续测。
+static bool backBegin() {
+  uint8_t id = 0, fresh = 0;
+  if (!tofRead(0x0000, &id, 1) || id != 0xB4) return false;   // IDENTIFICATION__MODEL_ID
+  if (!tofRead(0x0016, &fresh, 1)) return false;               // SYSTEM__FRESH_OUT_OF_RESET
+  if (fresh) {
+    // AN4545 的「必须写的私有设置」。
+    static const uint16_t PRIV[][2] = {
+        {0x0207, 0x01}, {0x0208, 0x01}, {0x0096, 0x00}, {0x0097, 0xFD}, {0x00E3, 0x00}, {0x00E4, 0x04},
+        {0x00E5, 0x02}, {0x00E6, 0x01}, {0x00E7, 0x03}, {0x00F5, 0x02}, {0x00D9, 0x05}, {0x00DB, 0xCE},
+        {0x00DC, 0x03}, {0x00DD, 0xF8}, {0x009F, 0x00}, {0x00A3, 0x3C}, {0x00B7, 0x00}, {0x00BB, 0x3C},
+        {0x00B2, 0x09}, {0x00CA, 0x09}, {0x0198, 0x01}, {0x01B0, 0x17}, {0x01AD, 0x00}, {0x00FF, 0x05},
+        {0x0100, 0x05}, {0x0199, 0x05}, {0x01A6, 0x1B}, {0x01AC, 0x3E}, {0x01A7, 0x1F}, {0x0030, 0x00}};
+    for (auto& r : PRIV)
+      if (!tofSet(r[0], (uint8_t)r[1])) return false;
+    if (!tofSet(0x0016, 0x00)) return false;
+  }
+  return tofSet(0x0011, 0x10)      // GPIO1：中断输出（没接，也照写）
+         && tofSet(0x010A, 0x30)   // 取平均的时间
+         && tofSet(0x0031, 0xFF)   // 每 255 次重新校一下温漂
+         && tofSet(0x002E, 0x01)   // 现在校一次
+         && tofSet(0x001C, 0x1E)   // 最长收敛 30 毫秒
+         && tofSet(0x001B, 0x04)   // 连续测的间隔：(4+1)×10 = 50 毫秒
+         && tofSet(0x0014, 0x04)   // 测完一次就置位，这边去看
+         && tofSet(0x0018, 0x03);  // 开始连续测
+}
+
+// app 给的串扰补偿（光学盖片反回来的光，9.7 定点 MCPS）：停下、写、再开始。
+static void backXtalk(uint16_t v) {
+  const uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)(v & 0xFF)};
+  bool ok = tofSet(0x0018, 0x01) && tofWrite(0x001E, b, 2) && tofSet(0x0018, 0x03);   // SYSRANGE__CROSSTALK_COMPENSATION_RATE
+  note(ok ? "后面的测距：串扰补偿改成 %u（/128 MCPS）" : "后面的测距：串扰补偿没写成（%u）", v);
+}
+
+// IMU 的线程每个周期调一次（Wire 归这个线程）。
+static void pollBack() {
+  static bool have = false;
+  static uint32_t triedAt = 0;
+  uint32_t now = millis();
+  if (!have) {
+    if (triedAt && now - triedAt < TOF_RETRY_MS) return;
+    bool first = triedAt == 0;
+    triedAt = now;
+    have = backBegin();
+    if (have) note("后面的测距：VL6180X 找到了");
+    else if (first) note("后面的测距：没找到 VL6180X（IMU 那条线，0x29）");
+    return;
+  }
+  int32_t x = xtalkAsked;
+  if (x >= 0) {
+    xtalkAsked = -1;
+    backXtalk((uint16_t)x);
+  }
+  uint8_t st = 0;
+  if (!tofRead(0x004F, &st, 1)) {   // RESULT__INTERRUPT_STATUS_GPIO
+    have = false;
+    note("后面的测距：读不到了，过一会儿再找");
+    return;
+  }
+  if ((st & 0x07) != 0x04) return;   // 这一次还没测完
+  uint8_t mm = 255, raw = 0, rate[2] = {0, 0};
+  bool ok = tofRead(0x0062, &mm, 1) && tofRead(0x004D, &raw, 1) && tofRead(0x0066, rate, 2);
+  tofSet(0x0015, 0x07);   // SYSTEM__INTERRUPT_CLEAR
+  if (!ok) return;
+  // RESULT__RANGE_STATUS 的高 4 位：0 好；6、7、8、11、13、15 没回光或太远；12、14 太近；别的是芯片出错。
+  uint8_t code = raw >> 4, status;
+  switch (code) {
+    case 0: status = SEEN; break;
+    case 6: case 7: case 8: case 11: case 13: case 15: status = NOTHING; break;
+    case 12: case 14: status = TOO_NEAR; break;
+    default: status = BROKEN;
+  }
+  sendRange(TOF_BACK, mm, status, (uint16_t)(rate[0] << 8 | rate[1]));
+}
+
+// 前面：VL53L1X，用 Pololu 的库（arduino-cli lib install "VL53L1X@1.3.1"）。短距离模式（1.3 米以内），一次 50 毫秒。
+
+static VL53L1X front;
+
+static void pollFront(uint32_t now) {
+  static bool have = false;
+  static uint32_t triedAt = 0;
+  if (!have) {
+    if (triedAt && now - triedAt < TOF_RETRY_MS) return;
+    bool first = triedAt == 0;
+    triedAt = now;
+    front.setBus(&Wire1);
+    front.setTimeout(100);
+    have = front.init() && front.setDistanceMode(VL53L1X::Short) && front.setMeasurementTimingBudget(33000);
+    if (have) {
+      front.startContinuous(50);
+      note("前面的测距：VL53L1X 找到了");
+    } else if (first) {
+      note("前面的测距：没找到 VL53L1X（Qwiic 口，0x29）");
+    }
+    return;
+  }
+  if (!front.dataReady()) {
+    if (front.last_status != 0) {
+      have = false;
+      note("前面的测距：读不到了，过一会儿再找");
+    }
+    return;
+  }
+  front.read(false);
+  uint8_t status;
+  switch (front.ranging_data.range_status) {
+    case VL53L1X::RangeValid: case VL53L1X::RangeValidNoWrapCheckFail: status = SEEN; break;
+    case VL53L1X::RangeValidMinRangeClipped: case VL53L1X::MinRangeFail: status = TOO_NEAR; break;
+    case VL53L1X::HardwareFail: status = BROKEN; break;
+    default: status = NOTHING;
+  }
+  float mcps = front.ranging_data.peak_signal_count_rate_MCPS * 128.0f;
+  sendRange(TOF_FRONT, front.ranging_data.range_mm, status, (uint16_t)(mcps > 65535.0f ? 65535.0f : mcps));
 }
 
 // ---- 键和灯（Wire1，loop() 里）----
@@ -858,6 +1018,7 @@ void loop() {
     sendHello();
   }
   pollButtons(now);
+  pollFront(now);
   static uint32_t paintedAt = 0;
   if (now - paintedAt >= 30) {
     paintedAt = now;

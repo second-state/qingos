@@ -39,8 +39,15 @@ static const uint8_t ADDR_TORQUE = 40;
 static const uint8_t ADDR_GOAL = 0x2A;
 static const uint8_t ADDR_PRESENT = 0x38;         // 位置 2 + 速度 2 + 负载 2 + 电压 1（0.1 伏）+ 温度 1（°C）
 static const uint8_t PRESENT_LEN = 8;              // 照飞特 STS 系列的寄存器表；XGO 只读前 6 个，到货核对
-static const uint8_t ADDR_TEMP_KP = 50, ADDR_TEMP_KD = 51;
+static const uint8_t ADDR_TEMP_KP = 50, ADDR_TEMP_KD = 51;   // 正在用的增益（RAM）：飞特的表里没写，XGO 这么用
 static const uint8_t MOUTH_KP = 10, MOUTH_KD = 20;  // 嘴临时用的增益，别的舵机用它们自己存的
+// 舵机工具（照 XGO 的 scs_bus.h 和飞特 STS 的寄存器表）。EEPROM 的先把锁（55）写成 0，写完写回 1。
+static const uint8_t ADDR_MODEL = 3, ADDR_ID = 5, ADDR_UNLOAD = 19, ADDR_KP = 21, ADDR_PROTECT_MA = 28;
+static const uint8_t ADDR_LOCK = 55, ADDR_VOLT = 62;   // 62 电压、63 温度
+static const uint8_t UNLOAD_ALL = 0x0D, UNLOAD_HEAT = 0x04;   // 电压、过热、过流都卸力 / 只管过热
+static const uint8_t INST_PING = 0x01, INST_READ = 0x02;
+static const uint8_t SCAN_PER_TICK = 6;           // 查总线：一个周期 ping 几个号
+static const uint32_t TOOL_REPLY_US = 1000;       // 舵机工具等一个舵机回话最多这么久
 // 中位校准（飞特的 0x0B 指令）：舵机把现在的位置记成 2048，存进自己的 EEPROM。和 XGO 一样连发五次，等 0.1 秒再看读数。
 static const uint8_t INST_MID = 0x0B;
 static const uint8_t CENTER_REPEATS = 5, CENTER_SETTLE_TICKS = 10;
@@ -113,6 +120,8 @@ static volatile Ring ring = IDLE;
 static volatile uint32_t blinkUntil = 0;
 static volatile bool helloAsked = true;   // 开机先报一次 HELLO
 static volatile int8_t centerAsked = -1;  // app 要校准中位的关节，收帧的线程写，控制线程取
+static uint8_t toolAsked[6];              // app 要的舵机工具（类型 6 的内容，第一个是操作，0 是没有）
+static struct k_mutex toolMu;
 static bool haveButtons = false, havePixels = false;
 
 // ---- 舵机（飞特 SCS 协议）----
@@ -143,11 +152,18 @@ static void setTorque(bool on) {
   SERVO.flush();
 }
 
-static void setMouthGains() {
-  scsWriteByte(IDS[MOUTH], ADDR_TEMP_KP, MOUTH_KP);
+// 这次开机的增益：0 是不改，用舵机自己存的。嘴先有一份；app 改过的也在这里，每次用力前写一遍。
+static uint8_t kp[N] = {}, kd[N] = {};
+
+static void writeGains(int j) {
+  const uint8_t d[3] = {ADDR_TEMP_KP, kp[j], kd[j]};
+  scsWrite(IDS[j], 0x03, d, 3);
   SERVO.flush();
-  scsWriteByte(IDS[MOUTH], ADDR_TEMP_KD, MOUTH_KD);
-  SERVO.flush();
+}
+
+static void setGains() {
+  for (int j = 0; j < N; j++)
+    if (kp[j]) writeGains(j);
 }
 
 static uint16_t toSteps(float rad) {
@@ -366,6 +382,178 @@ static void sendHealth() {
   sendFrame(CH_APP, b, sizeof b);
 }
 
+// ---- 舵机工具 ----
+
+// 等一个舵机的回话：FF FF 号 长度 错误 数据… 校验。拿到 n 个数据字节就好（ping 是 0 个）。
+static bool scsReply(uint8_t id, uint8_t* out, uint8_t n) {
+  uint8_t b[6 + 8];
+  uint8_t got = 0;
+  uint32_t start = micros();
+  while ((uint32_t)(micros() - start) < TOOL_REPLY_US) {
+    if (!SERVO.available()) continue;
+    uint8_t c = SERVO.read();
+    if (got < 2) {
+      b[got] = c;
+      got = c == 0xFF ? got + 1 : 0;
+      continue;
+    }
+    b[got++] = c;
+    if (got == 4 && (b[2] != id || b[3] != n + 2)) got = 0;
+    if (got >= 4 && got == 4 + b[3]) {
+      uint8_t sum = 0;
+      for (uint8_t i = 2; i < got - 1; i++) sum += b[i];
+      if ((uint8_t)~sum != b[got - 1]) return false;
+      memcpy(out, b + 5, n);
+      return true;
+    }
+  }
+  return false;
+}
+
+static void drainServo() {
+  while (SERVO.available()) SERVO.read();
+}
+
+static bool scsPing(uint8_t id) {
+  drainServo();
+  scsWrite(id, INST_PING, nullptr, 0);
+  SERVO.flush();
+  return scsReply(id, nullptr, 0);
+}
+
+static bool scsRead(uint8_t id, uint8_t addr, uint8_t* out, uint8_t n) {
+  drainServo();
+  const uint8_t d[2] = {addr, n};
+  scsWrite(id, INST_READ, d, 2);
+  SERVO.flush();
+  return scsReply(id, out, n);
+}
+
+// 写 EEPROM：开锁、写、上锁。锁用 relock 这个号（改号以后是新号）。每步等 10 毫秒，舵机要时间写。
+static void eepromWrite(uint8_t id, uint8_t addr, const uint8_t* v, uint8_t n, uint8_t relock) {
+  scsWriteByte(id, ADDR_LOCK, 0);
+  SERVO.flush();
+  k_msleep(10);
+  uint8_t d[1 + 4];
+  d[0] = addr;
+  memcpy(d + 1, v, n);
+  scsWrite(id, 0x03, d, n + 1);
+  SERVO.flush();
+  k_msleep(10);
+  scsWriteByte(relock, ADDR_LOCK, 1);
+  SERVO.flush();
+  k_msleep(10);
+}
+
+// 查总线：0–253 号，一个周期 ping 几个；回了话的记下。
+static uint8_t scanAt = 0, scanFound[40], scanCount = 0;
+static bool scanning = false;
+
+static void scanStep(bool on) {
+  uint8_t b[3 + 1 + 40 * 5];
+  if (on) {
+    scanning = false;
+    const uint8_t r[4] = {7, 1, 0, 0};
+    sendFrame(CH_APP, r, 4);
+    note("查总线没做完：舵机用力了");
+    return;
+  }
+  for (uint8_t k = 0; k < SCAN_PER_TICK && scanAt < 254; k++, scanAt++)
+    if (scsPing(scanAt) && scanCount < 40) scanFound[scanCount++] = scanAt;
+  if (scanAt < 254) return;
+  scanning = false;
+  b[0] = 7;
+  b[1] = 1;
+  b[2] = 1;
+  b[3] = scanCount;
+  for (uint8_t i = 0; i < scanCount; i++) {
+    uint8_t* o = b + 4 + i * 5;
+    uint8_t model[2] = {}, vt[2] = {};
+    o[0] = scanFound[i];
+    scsRead(scanFound[i], ADDR_MODEL, model, 2);
+    scsRead(scanFound[i], ADDR_VOLT, vt, 2);
+    o[1] = model[0];
+    o[2] = model[1];
+    o[3] = vt[0];
+    o[4] = vt[1];
+  }
+  sendFrame(CH_APP, b, 4 + scanCount * 5);
+  note("查总线：%d 个舵机回了话", scanCount);
+}
+
+// 一件舵机工具的事。查总线分几个周期做，别的一次做完。除了这次开机的增益，都要舵机放松着。
+static void runTool(const uint8_t* t, bool on) {
+  uint8_t r[8] = {7, t[0], 0};
+  switch (t[0]) {
+    case 1:
+      scanAt = 0;
+      scanCount = 0;
+      scanning = true;
+      scanStep(on);
+      return;
+    case 2: {
+      uint8_t from = t[1], to = t[2];
+      bool ok = false;
+      if (!on && to < 254 && !scsPing(to)) {
+        const uint8_t v = to;
+        eepromWrite(from, ADDR_ID, &v, 1, to);
+        k_msleep(50);
+        ok = scsPing(to) && !scsPing(from);
+      }
+      r[2] = ok;
+      r[3] = from;
+      r[4] = to;
+      sendFrame(CH_APP, r, 5);
+      note(ok ? "%d 号舵机改成了 %d 号" : "%d 号没改成 %d 号", from, to);
+      return;
+    }
+    case 3: {
+      uint8_t j = t[1], save = t[4];
+      uint8_t back[2] = {};
+      bool ok = j < N && !(save && on);
+      if (ok) {
+        kp[j] = t[2];
+        kd[j] = t[3];
+        writeGains(j);
+        if (save) eepromWrite(IDS[j], ADDR_KP, t + 2, 2, IDS[j]);
+        ok = scsRead(IDS[j], ADDR_TEMP_KP, back, 2) && back[0] == t[2] && back[1] == t[3];
+        uint8_t stored[2] = {};
+        if (ok && save) ok = scsRead(IDS[j], ADDR_KP, stored, 2) && stored[0] == t[2] && stored[1] == t[3];
+      }
+      r[2] = ok;
+      r[3] = j;
+      r[4] = back[0];
+      r[5] = back[1];
+      r[6] = save;
+      sendFrame(CH_APP, r, 7);
+      return;
+    }
+    case 4: {
+      uint16_t ma = t[2] | (t[3] << 8), missing = 0;
+      uint8_t unload = t[1] ? UNLOAD_ALL : UNLOAD_HEAT;
+      uint16_t units = (uint16_t)lroundf(ma / 6.5f);
+      const uint8_t cur[2] = {(uint8_t)(units & 0xFF), (uint8_t)(units >> 8)};
+      for (int j = 0; j < N; j++) {
+        uint8_t back = 0;
+        if (on) {
+          missing |= 1u << j;
+          continue;
+        }
+        eepromWrite(IDS[j], ADDR_UNLOAD, &unload, 1, IDS[j]);
+        if (ma) eepromWrite(IDS[j], ADDR_PROTECT_MA, cur, 2, IDS[j]);
+        if (!scsRead(IDS[j], ADDR_UNLOAD, &back, 1) || back != unload) missing |= 1u << j;
+      }
+      r[2] = missing == 0;
+      r[3] = t[1];
+      r[4] = missing & 0xFF;
+      r[5] = missing >> 8;
+      sendFrame(CH_APP, r, 6);
+      note(missing ? "舵机保护有 %d 个没写成" : "舵机保护写好了", __builtin_popcount(missing));
+      return;
+    }
+  }
+}
+
 static void controlTask(void*, void*, void*) {
   SERVO.begin(SERVO_BAUD);
   enableFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(DT_PHANDLE_BY_IDX(DT_PATH(zephyr_user), serials, 0))));
@@ -373,6 +561,8 @@ static void controlTask(void*, void*, void*) {
     setTorque(false);
     k_msleep(5);
   }
+  kp[MOUTH] = MOUTH_KP;
+  kd[MOUTH] = MOUTH_KD;
   bool on = false, wasOn = true, hot = false;
   uint32_t seq = 0, deadline = micros(), lastNote = 0, ticks = 0;
   uint16_t lastSeen = 0xFFFF;
@@ -392,7 +582,7 @@ static void controlTask(void*, void*, void*) {
     k_mutex_unlock(&targetMu);
     bool fresh = t.have && (uint32_t)(now - t.atUs) < TARGET_TIMEOUT_US;
     bool want = t.on && fresh && imuOk && !hot;
-    if (want && !on) setMouthGains();
+    if (want && !on) setGains();
     on = want;
     if (on) writeGoals(t.q);
     // 放松的时候每一轮都写一次「不用力」：舵机自己重启过也会跟上。
@@ -405,6 +595,18 @@ static void controlTask(void*, void*, void*) {
       centerAsked = -1;
       centerStep = 0;
     }
+    // 舵机工具：上一件做完才取下一件。
+    if (scanning) {
+      scanStep(on);
+    } else {
+      uint8_t t[6];
+      k_mutex_lock(&toolMu, K_FOREVER);
+      memcpy(t, toolAsked, sizeof t);
+      toolAsked[0] = 0;
+      k_mutex_unlock(&toolMu);
+      if (t[0]) runTool(t, on);
+    }
+
     bool centerCheck = false;
     if (centering >= 0) {
       if (on) {
@@ -527,6 +729,11 @@ static void linkTask(void*, void*, void*) {
         if (crc == (uint16_t)(buf[want - 2] | (buf[want - 1] << 8))) {
           if (buf[2] == CH_APP && len == 2 && buf[5] == 3 && buf[6] < N) {
             centerAsked = (int8_t)buf[6];
+          } else if (buf[2] == CH_APP && len >= 2 && len <= 7 && buf[5] == 6) {
+            k_mutex_lock(&toolMu, K_FOREVER);
+            memset(toolAsked, 0, sizeof toolAsked);
+            memcpy(toolAsked, buf + 6, len - 1);
+            k_mutex_unlock(&toolMu);
           } else if (buf[2] == CH_APP) {
             gotTarget(buf + 5, len);
           } else if (buf[2] == CH_SYSTEM && len < 120) {
@@ -628,6 +835,7 @@ void setup() {
   k_mutex_init(&linkMu);
   k_mutex_init(&targetMu);
   k_mutex_init(&imuMu);
+  k_mutex_init(&toolMu);
   LINK.begin(LINK_BAUD);
   enableFifo(reinterpret_cast<USART_TypeDef*>(DT_REG_ADDR(ARDUINO_ROUTER_PHANDLE)));
   Wire.begin();

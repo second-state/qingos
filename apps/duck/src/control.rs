@@ -6,7 +6,7 @@
 //! 训练里没有这些平滑，仿真里的对照 sim/vibeduck/duck.py 也没有。真机上 XGO 这样跑。
 
 use crate::mlp::{Mlp, IN, OUT};
-use crate::wire::{self, target, Health, Sensor, JOINTS, MOUTH};
+use crate::wire::{self, target, Done, Found, Health, Sensor, Tool, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
 pub const DT: f32 = 0.02;
@@ -37,6 +37,10 @@ const STALE_TICKS: u32 = 7;
 
 /// 中位校准等 MCU 回话最多多少个周期（2 秒；MCU 那头约 0.15 秒做完）。
 const CENTER_WAIT_TICKS: u32 = 100;
+/// 舵机工具等 MCU 回话最多几个周期。查总线最慢：254 个号，八个一个周期（100 Hz），约 0.3 秒。
+const TOOL_WAIT_TICKS: u32 = 150;
+/// 改号要先查过总线，查完多久以内算数：一分钟。
+const SCAN_FRESH_TICKS: u32 = 3000;
 
 // 舵机和电池的保护。阈值是先定的，到货后对着真舵机、真电池再调（image/machine/vibeduck/README.md）。
 // MCU 固件在 65°C 让舵机放松（firmware/qduck/duck.cpp 的 HOT_C）；这里早一点，先坐下再放松。
@@ -316,6 +320,23 @@ fn unitize(v: [f32; 3]) -> [f32; 3] {
     v.map(|x| x / n)
 }
 
+/// 查总线的结果，一句话：几个、少了谁、多了谁。
+fn bus_summary(found: &[Found]) -> String {
+    let missing: Vec<String> = wire::SERVO_IDS.iter().filter(|id| !found.iter().any(|f| f.id == **id)).map(|id| id.to_string()).collect();
+    let extra: Vec<String> = found.iter().filter(|f| !wire::SERVO_IDS.contains(&f.id)).map(|f| f.id.to_string()).collect();
+    let mut say = format!("总线上有 {} 个舵机", found.len());
+    if missing.is_empty() && extra.is_empty() {
+        say += "，15 个都对";
+    }
+    if !missing.is_empty() {
+        say += &format!("；少了 {} 号", missing.join("、"));
+    }
+    if !extra.is_empty() {
+        say += &format!("；多了 {} 号（不是鸭子的号，新换的舵机多半是 1 号）", extra.join("、"));
+    }
+    say
+}
+
 pub struct Control {
     nets: Vec<Mlp>,
     imu: Imu,
@@ -362,6 +383,13 @@ pub struct Control {
     center: Option<usize>,
     /// 发出去了、等结果的中位校准：(关节, 还等几个周期)。
     centering: Option<(usize, u32)>,
+    /// 舵机工具：要发给 MCU 的；发出去了、等结果的（还等几个周期）。
+    tool: Option<Tool>,
+    tooling: Option<(Tool, u32)>,
+    /// 最近一次查总线：回了话的舵机，查完过了几个周期。
+    scanned: Option<(Vec<Found>, u32)>,
+    /// 这次开机改过的增益：每个关节 (KP, KD)。
+    gains: [Option<(u8, u8)>; JOINTS],
     /// 要记一行日志的事。
     pub note: Option<String>,
     /// 要告诉人的事：(话, 要不要马上说)。
@@ -419,6 +447,10 @@ impl Control {
             falls: 0,
             center: None,
             centering: None,
+            tool: None,
+            tooling: None,
+            scanned: None,
+            gains: [None; JOINTS],
             note: None,
             tell: None,
             health: None,
@@ -512,6 +544,15 @@ impl Control {
         self.drive = self.drive.saturating_sub(1);
         if let Some(a) = &mut self.asked {
             a.2 = a.2.saturating_add(1);
+        }
+        if let Some((t, left)) = self.tooling {
+            self.tooling = left.checked_sub(1).map(|l| (t, l));
+            if self.tooling.is_none() {
+                self.note = Some("舵机工具：MCU 三秒没回音".into());
+            }
+        }
+        if let Some((_, age)) = &mut self.scanned {
+            *age = age.saturating_add(1);
         }
         if let Some((joint, left)) = self.centering {
             self.centering = left.checked_sub(1).map(|l| (joint, l));
@@ -777,6 +818,9 @@ impl Control {
         }
         if self.centering.is_some() {
             return Err("正在校准舵机，等一下".into());
+        }
+        if self.tooling.is_some_and(|(t, _)| !matches!(t, Tool::Gain { save: false, .. })) {
+            return Err("正在弄舵机，等一下".into());
         }
         if self.empty {
             return Err("电快没了，先充电".into());
@@ -1047,6 +1091,97 @@ impl Control {
         self.note = Some(if ok { format!("{id} 号舵机中位校准好了") } else { format!("{id} 号舵机没校准成：舵机在用力，或者它没回话") });
     }
 
+    /// 舵机工具做一件事。结果由 MCU 回（[`Control::tool_done`]）。
+    pub fn tool(&mut self, t: Tool) -> Result<(), String> {
+        self.can_tool(t)?;
+        self.tool = Some(t);
+        self.tooling = Some((t, TOOL_WAIT_TICKS));
+        Ok(())
+    }
+
+    /// 现在能不能做：身体连着、没有别的舵机的事在做。查总线、改号、设保护要舵机放松着。
+    /// 改号要一分钟内查过总线：原来的号在、新号没人用。
+    pub fn can_tool(&self, t: Tool) -> Result<(), String> {
+        if !self.connected() {
+            return Err("身体没连上".into());
+        }
+        if self.centering.is_some() || self.tooling.is_some() {
+            return Err("上一件舵机的事还没做完，等一下".into());
+        }
+        if self.on && !self.dry && !matches!(t, Tool::Gain { save: false, .. }) {
+            return Err("舵机在用力：先说「放松」".into());
+        }
+        match t {
+            Tool::SetId { from, to } => {
+                if !(1..=253).contains(&to) || from == to {
+                    return Err("新号要在 1 到 253 之间，和原来的不一样".into());
+                }
+                let Some((found, age)) = &self.scanned else { return Err("先查一遍总线（说「查舵机」）".into()) };
+                if *age > SCAN_FRESH_TICKS {
+                    return Err("上次查总线是一分钟以前了，再查一遍".into());
+                }
+                if !found.iter().any(|f| f.id == from) {
+                    return Err(format!("总线上没有 {from} 号"));
+                }
+                if found.iter().any(|f| f.id == to) {
+                    return Err(format!("{to} 号已经有舵机了：两个同号的，回话会撞在一起"));
+                }
+            }
+            Tool::Gain { kp, kd, .. } if kp == 0 || kp == 255 || kd == 255 => return Err("KP 要在 1 到 254 之间，KD 在 0 到 254 之间".into()),
+            Tool::Protect { ma, .. } if ma > 0 && !(100..=3000).contains(&ma) => return Err("保护电流要在 0.1 到 3 安之间".into()),
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// 这个周期要发的舵机工具帧。
+    pub fn take_tool(&mut self) -> Option<Vec<u8>> {
+        self.tool.take().map(|t| t.encode())
+    }
+
+    /// MCU 回了舵机工具的结果。
+    pub fn tool_done(&mut self, d: Done) {
+        if self.tooling.map(|(t, _)| t.op()) != Some(d.op()) {
+            return;
+        }
+        self.tooling = None;
+        let say = match d {
+            Done::Scan(None) => "没查成：舵机在用力".to_string(),
+            Done::Scan(Some(found)) => {
+                let say = bus_summary(&found);
+                self.scanned = Some((found, 0));
+                self.tell = Some((say.clone(), false));
+                say
+            }
+            Done::SetId { from, to, ok: true } => {
+                if let Some((found, _)) = &mut self.scanned {
+                    found.iter_mut().filter(|f| f.id == from).for_each(|f| f.id = to);
+                }
+                format!("{from} 号舵机改成了 {to} 号")
+            }
+            Done::SetId { from, to, .. } => format!("{from} 号没改成 {to} 号：改完 {to} 号没回话"),
+            Done::Gain { joint, kp, kd, save, ok } => {
+                let id = wire::SERVO_IDS[joint];
+                if ok {
+                    self.gains[joint] = Some((kp, kd));
+                    format!("{id} 号舵机的增益改成 KP {kp}、KD {kd}（{}）", if save { "存进舵机了，断电也在" } else { "这次开机有效" })
+                } else {
+                    format!("{id} 号舵机的增益没改成：它没回话，或者读回来的不对")
+                }
+            }
+            Done::Protect { on, ok, missing } => {
+                let what = if on { "开" } else { "关" };
+                if ok {
+                    format!("舵机保护{what}了，15 个都写进去了")
+                } else {
+                    let ids: Vec<String> = (0..JOINTS).filter(|j| missing & (1 << j) != 0).map(|j| wire::SERVO_IDS[j].to_string()).collect();
+                    format!("舵机保护没全{what}：{} 号没回话", ids.join("、"))
+                }
+            }
+        };
+        self.note = Some(say);
+    }
+
     /// 状态的一句话：日志里记这个。
     pub fn said(&self) -> String {
         if !self.connected() {
@@ -1156,6 +1291,9 @@ impl Control {
             "tilt_deg": self.imu.tilt_deg().round(),
             "falls": self.falls,
             "centering": self.centering.map(|(j, _)| wire::SERVO_IDS[j]),
+            // 最近一次查总线（说「查舵机」）：每个回了话的舵机。
+            "bus": self.scanned.as_ref().map(|(found, _)| found.iter().map(|f| serde_json::json!({ "id": f.id, "model": f.model, "volts": f.volt_dv as f64 / 10.0, "temp_c": f.temp_c })).collect::<Vec<_>>()),
+            "gains": (0..JOINTS).filter_map(|j| self.gains[j].map(|(kp, kd)| serde_json::json!({ "servo": wire::SERVO_IDS[j], "kp": kp, "kd": kd }))).collect::<Vec<_>>(),
             "battery_v": self.battery.map(|b| (b * 10.0).round() / 10.0),
             "battery_low": self.low || self.empty,
             "hottest": self.health.as_ref().map(|h| {
@@ -1635,5 +1773,46 @@ mod tests {
             c.tick();
         }
         c.not_driving().unwrap();
+    }
+
+    #[test]
+    fn servo_tools_check_before_they_send() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        assert!(c.tool(Tool::Scan).is_err(), "身体没连上");
+        c.feed(standing(1));
+        c.tick();
+        c.walk(0.1, 0.0, 0.0, 1.0).unwrap();
+        assert!(c.tool(Tool::Scan).is_err(), "用着力不查总线");
+        assert!(c.can_tool(Tool::Gain { joint: 3, kp: 0, kd: 8, save: false }).is_err(), "KP 是 0");
+        c.tool(Tool::Gain { joint: 3, kp: 32, kd: 8, save: false }).unwrap();
+        assert_eq!(c.take_tool(), Some(vec![6, 3, 3, 32, 8, 0]), "这次开机的增益用着力也能改");
+        c.tool_done(Done::Gain { joint: 3, kp: 32, kd: 8, save: false, ok: true });
+        assert_eq!(c.gains[3], Some((32, 8)));
+        assert!(c.tool(Tool::Gain { joint: 3, kp: 32, kd: 8, save: true }).is_err(), "存进舵机要放松");
+        c.relax();
+        assert!(c.tool(Tool::SetId { from: 1, to: 12 }).is_err(), "没查过总线不改号");
+        c.tool(Tool::Scan).unwrap();
+        assert!(c.walk(0.1, 0.0, 0.0, 1.0).is_err(), "查总线时不动");
+        assert!(c.tool(Tool::Scan).is_err(), "上一件没做完");
+        assert_eq!(c.take_tool(), Some(vec![6, 1]));
+        let f = |id| Found { id, model: 777, volt_dv: 80, temp_c: 40 };
+        let mut bus: Vec<Found> = wire::SERVO_IDS.iter().copied().filter(|&id| id != 12).map(f).collect();
+        bus.push(f(1));
+        c.tool_done(Done::Scan(Some(bus)));
+        assert_eq!(c.note.as_deref(), Some("总线上有 15 个舵机；少了 12 号；多了 1 号（不是鸭子的号，新换的舵机多半是 1 号）"));
+        assert!(c.tool(Tool::SetId { from: 2, to: 12 }).is_err(), "总线上没有 2 号");
+        assert!(c.tool(Tool::SetId { from: 1, to: 13 }).is_err(), "13 号有人用");
+        c.tool(Tool::SetId { from: 1, to: 12 }).unwrap();
+        c.tool_done(Done::SetId { from: 1, to: 12, ok: true });
+        assert_eq!(bus_summary(&c.scanned.as_ref().unwrap().0), "总线上有 15 个舵机，15 个都对");
+        // MCU 不回话：三秒以后放开，能做下一件。
+        c.tool(Tool::Protect { on: true, ma: 1500 }).unwrap();
+        for i in 0..TOOL_WAIT_TICKS + 1 {
+            c.feed(standing(2 + i));
+            c.tick();
+        }
+        assert_eq!(c.note.as_deref(), Some("舵机工具：MCU 三秒没回音"));
+        c.can_tool(Tool::Scan).unwrap();
     }
 }

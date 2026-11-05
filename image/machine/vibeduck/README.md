@@ -121,6 +121,9 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
   报过错的说「建议检查」。哪个比别的热得多、报错多，先看它的线和齿轮。记录在状态盘的 `/var/qing/data/duck/servos.json`。
 - 阈值（`apps/duck/src/control.rs` 开头、`duck.cpp` 的 `HOT_C`）：走十分钟看舵机最热几度；电池从满走到没电，
   看电压怎么掉、走路时往下掉多少。照着调「电量低」7.0 伏、「电快没了」6.6 伏、「太热」60°C。
+  电池充满，地上空出来，开发机上跑 `QING_CODE=<口令> scripts/duck-drain.py`：随机走、转、坐、站，十秒一行，
+  到鸭子说「电快没了」停。最后几句是：跑了多久、到 7.0 和 6.6 伏各是第几分钟、走路时比旁边站着的低多少、最热的舵机。
+  每一行在 `image/out/drain.csv`。跑完再问「舵机记录」。
 
 ## 零点
 

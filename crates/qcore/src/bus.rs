@@ -155,6 +155,11 @@ pub enum Event {
         method: String,
         host: String,
     },
+    /// 人在手机端直接点了一个能力（调参、查舵机……，docs/PHONE.md「直接调能力」）。不问模型，大脑交给守门人，
+    /// 照常查权限、该问就问。只有控制台发它：控制台收的请求带着口令，是人。`id` 是控制台给的，结果按它对回去。
+    Call { id: u64, call: crate::types::ToolCall },
+    /// [`Event::Call`] 的结果：`{"ok":true,"summary","result"}`，或者 `{"ok":false,"error"}`。
+    Called { id: u64, result: serde_json::Value },
     /// 守门人放行的一个能力做完了。
     Acted {
         summary: String,

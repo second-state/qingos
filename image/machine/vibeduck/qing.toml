@@ -62,4 +62,4 @@ enabled = true
 listen = "0.0.0.0:80"
 code = ""                             # 空着：人在配网页上自己设（4 到 8 位数字，存在状态盘上）。没设过开机随机
 dev_code = "1234"                     # 开发者模式下用这个，盖过人设的
-keys = true                           # 没接实体键时，控制台网页上的 A/B/C 算实体键。接上 Modulino Buttons 改成 false
+keys = true                           # 鸭子身上没有确认键：手机端（和控制台网页）的 A/B/C 算实体键（docs/adr/0026）

@@ -238,6 +238,24 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
+        spec: || {
+            ToolSpec::new(
+                "duck.dry",
+                "只转不用力（on true）：策略照算，舵机不出力，站着的会软下去。状态里看每个舵机现在几度、要它几度，到货对方向用。\
+                 on false 回到用力",
+                obj(json!({ "on": { "type": "boolean" } })),
+            )
+            .risk(Risk::Local)
+            .intent_with("只转 不用力", json!({ "on": true }))
+            .intent_with("可以 用力", json!({ "on": false }))
+        },
+        run: |c, a| {
+            let on = a["on"] != false;
+            c.dry(on);
+            Ok(if on { "只转不用力".into() } else { "回到用力".into() })
+        },
+    },
+    Act {
         spec: || ToolSpec::new("duck.relax", "舵机放松，不出力：站着的会软下去趴在地上。下一个动作命令再用力", obj(json!({}))).risk(Risk::Local).intent("放松"),
         run: |c, _| {
             c.relax();

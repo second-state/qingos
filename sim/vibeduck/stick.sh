@@ -26,6 +26,7 @@ api apps > "$OUT/apps.json"
 sleep 2
 api "watch?app=duck" > "$OUT/watch-idle.json"
 (sleep 1.5; api "watch?app=duck" > "$OUT/watch.json") &                     # 推着时看一眼现况
+(sleep 1; api say '{"text":"坐下"}' > "$OUT/say.json") &                     # 推着时叫它坐下：人说了算，不坐
 push 0 1 0 0 3; api stick '{"app":"duck","axes":[0,0,0,0]}' >/dev/null   # 往前推 3 秒，松开
 sleep 3
 (sleep 1; api halt '{}' >/dev/null) & push 0 1 0 0 3                           # 推着推着全部停下：停住，一直推也不动
@@ -64,6 +65,8 @@ check(len(segs) == 4 and segs[1][1] - segs[1][0] <= 1.5, "推着时全部停下�
 check(len(segs) == 4 and segs[2][2] > 0.03, "停下以后松手再推：又走了")
 check(len(segs) < 2 or segs[-1][1] - segs[-1][0] <= 1.5, "推一下就断了：1.5 秒内停住")
 check("摔了" not in log, "一次都没摔")
+# 推着的第 1 秒说「坐下」：上面第一项已经看了这段走满了 2.5 秒，这里看它回的话。
+check("没成：人正在用摇杆开" in log, "推着时叫它坐下：不坐，回一句人正在开")
 # 3 秒是推的时间；curl 一次几十毫秒，开出来的秒数会多一点。
 said = drives
 check(len(said) == 4 and said[3] == "人用摇杆开了 duck（0 秒）" and said[0] in ("人用摇杆开了 duck（3 秒）", "人用摇杆开了 duck（4 秒）"),

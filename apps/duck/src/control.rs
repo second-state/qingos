@@ -29,6 +29,8 @@ const SIT_S: f32 = 1.0;
 const LOOK_S: f32 = 1.0;
 /// 最多排几个动作。
 const QUEUE_MAX: usize = 8;
+/// 摇杆多久没新值算这次驾驶完了：2 秒，和运行时记日志的一样（docs/PHONE.md）。
+const DRIVE_TICKS: u32 = 100;
 
 /// 身体那头多少个周期没消息算断了（0.15 秒）。
 const STALE_TICKS: u32 = 7;
@@ -344,6 +346,8 @@ pub struct Control {
     /// 实际频率：这一秒数到几个周期、几帧传感器，从哪个传感器时间（微秒）数起；上一秒的数。
     count: (u32, u32, Option<u32>),
     hz: (u32, u32),
+    /// 人用摇杆开着：还剩几个周期。推一下记满，松手清零。这期间模型的动作不做（人说了算）。
+    drive: u32,
     rec: Recovery,
     task: Task,
     twist: [f32; 3],
@@ -402,6 +406,7 @@ impl Control {
             doing: ("没连上", [0.0; 3], [0.0; 4]),
             count: (0, 0, None),
             hz: (0, 0),
+            drive: 0,
             rec: Recovery::default(),
             task: Task::Idle,
             twist: [0.0; 3],
@@ -504,6 +509,7 @@ impl Control {
     pub fn tick(&mut self) -> Option<Vec<u8>> {
         self.since = self.since.saturating_add(1);
         self.count.0 += 1;
+        self.drive = self.drive.saturating_sub(1);
         if let Some(a) = &mut self.asked {
             a.2 = a.2.saturating_add(1);
         }
@@ -823,6 +829,30 @@ impl Control {
         self.walk_left > 0.0 || self.wait > 0.0 || self.then.is_some() || !matches!(self.task, Task::Idle | Task::Sit)
     }
 
+    /// 人推了摇杆：现在就做，这次驾驶期间模型的动作都不做。做不了（在踢、在爬起来）也算人在开。
+    pub fn drive(&mut self, cmd: Cmd) -> Result<bool, String> {
+        self.drive = DRIVE_TICKS;
+        self.now(cmd)
+    }
+
+    /// 人松开摇杆：只停摇杆开的那段走。头、排着的动作不动。
+    pub fn release(&mut self) {
+        self.drive = 0;
+        self.twist = [0.0; 3];
+        self.walk_left = 0.0;
+        if matches!(self.then, Some(Then::Walk(..))) {
+            self.then = None;
+        }
+    }
+
+    /// 模型（能力）要动之前问一下：人正用摇杆开着就不做。
+    pub fn not_driving(&self) -> Result<(), String> {
+        if self.drive > 0 {
+            return Err("人正在用摇杆开，松手以后再做".into());
+        }
+        Ok(())
+    }
+
     /// 现在就做：排着的都不要了。返回先站起来没有。
     pub fn now(&mut self, cmd: Cmd) -> Result<bool, String> {
         self.queue.clear();
@@ -1136,6 +1166,7 @@ impl Control {
             "queued": self.queue.len(),
             "dry": self.dry,
             "held": self.held.is_some(),
+            "driving": self.drive > 0,
             // 只转不用力时：每个舵机现在几度、回路要它几度。对方向用。
             "joints": self.dry.then(|| {
                 let now = self.last.as_ref().map_or([0.0; JOINTS], |s| s.q);
@@ -1579,5 +1610,30 @@ mod tests {
         c.tick();
         c.tick();
         assert_eq!(c.twist, [0.0; 3], "走够了停");
+    }
+
+    #[test]
+    fn stick_wins_while_driving() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        c.not_driving().unwrap();
+        c.look(1.0, 0.0).unwrap();
+        c.drive(Cmd::Walk(0.2, 0.0, 0.0, 0.5)).unwrap();
+        assert!(c.not_driving().is_err(), "推着摇杆：模型的动作不做");
+        assert_eq!(c.twist[0], 0.2);
+        c.release();
+        assert_eq!(c.twist, [0.0; 3], "松手：摇杆开的那段走停下");
+        assert_eq!(c.head[2], 1.0, "松手：头不动");
+        c.not_driving().unwrap();
+        // 手机断了网：2 秒没新值也算开完了。
+        c.drive(Cmd::Walk(0.2, 0.0, 0.0, 0.5)).unwrap();
+        for i in 0..DRIVE_TICKS {
+            assert!(c.not_driving().is_err());
+            c.feed(standing(2 + i));
+            c.tick();
+        }
+        c.not_driving().unwrap();
     }
 }

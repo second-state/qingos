@@ -1,4 +1,5 @@
 //! 控制回路：每 20 毫秒拼 61 个输入、选策略、给目标角度。摔了先保持站姿，再爬起来。
+//! 看得出要摔时先放软（照 Microduck 的 limp_fall），落了地再挪到站姿、爬起来。
 //!
 //! 照 XGO 的运行时（xgoduck_runtime_arduino 的 controller.py、policy.py、rl_core.py、recovery.py）：
 //! 姿态用角速度计预测、加速度计校正；关节角速度和角速度计做平滑；动作做平滑、按策略缩放。
@@ -74,6 +75,59 @@ struct Held {
     load: std::collections::VecDeque<f32>,
 }
 
+// 要摔了（照 Microduck 的 duck_control::fall，数也照它）：重力方向在躯干里怎么转，角速度计直接给（dg/dt = -ω × g）。
+// 已经歪过 FALL_TILT_Z、还在往下倒、0.3 秒后会歪过 FALL_PREDICT_Z，连着 3 个周期，就放软。
+// 只从站着的时候算：歪不到 FALL_TILT_Z 满 0.2 秒才开始看，放软一次要再站好才看下一次。
+const FALL_TILT_Z: f32 = -0.90; // 约 26°
+const FALL_PREDICT_Z: f32 = -0.5; // 60°
+const FALL_LOOKAHEAD: f32 = 0.3;
+const FALL_TICKS: u32 = 3;
+const FALL_ARM_TICKS: u32 = 10;
+/// 放软以后身体不转了（角速度计不到这个，弧度/秒）满 0.2 秒，算落了地；最多等 2 秒。
+const LIMP_STILL: f32 = 0.5;
+const LIMP_STILL_TICKS: u32 = 10;
+const LIMP_MAX_TICKS: u32 = 100;
+
+/// 躯干往歪里倒得多快：重力方向的 z 每秒变多少。正的是越来越歪。
+fn tip_rate(g: [f32; 3], w: [f32; 3]) -> f32 {
+    -(w[0] * g[1] - w[1] * g[0])
+}
+
+/// 正在往下倒时不判拿起来：被推倒时腿也乱甩，停了腿更站不住。
+const TIP_RATE: f32 = 0.3;
+
+/// 要摔了吗。
+#[derive(Default)]
+struct FallSoon {
+    upright: u32,
+    falling: u32,
+    armed: bool,
+}
+
+impl FallSoon {
+    /// `g` 是重力方向（站直是 0, 0, -1），`w` 是角速度。要放软的那一个周期回 true。
+    fn update(&mut self, g: [f32; 3], w: [f32; 3]) -> bool {
+        if g[2] <= FALL_TILT_Z {
+            self.upright += 1;
+            self.armed |= self.upright >= FALL_ARM_TICKS;
+        } else {
+            self.upright = 0;
+        }
+        let rate = tip_rate(g, w);
+        let going = g[2] > FALL_TILT_Z && rate > 0.0 && g[2] + rate * FALL_LOOKAHEAD > FALL_PREDICT_Z;
+        if !going || !self.armed {
+            self.falling = 0;
+            return false;
+        }
+        self.falling += 1;
+        if self.falling >= FALL_TICKS {
+            *self = FallSoon::default();
+            return true;
+        }
+        false
+    }
+}
+
 /// 七个策略。顺序就是 [`Control::new`] 收的顺序。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
@@ -146,6 +200,8 @@ pub enum Cmd {
 pub enum Phase {
     /// 照命令做。
     Walk,
+    /// 要摔了：舵机放松，等身体落地不转了。
+    Limp,
     /// 摔了：先保持站姿 1 秒。
     Hold,
     /// 爬起来。
@@ -157,6 +213,8 @@ pub enum Phase {
 struct Recovery {
     phase: Option<Phase>,
     ticks: u32,
+    /// 放软以后身体不转了几个周期。
+    still: u32,
 }
 
 impl Recovery {
@@ -164,9 +222,14 @@ impl Recovery {
         self.phase.unwrap_or(Phase::Walk)
     }
 
-    fn update(&mut self, tilt_deg: f32) -> bool {
+    fn update(&mut self, tilt_deg: f32, spin: f32) -> bool {
         let before = self.phase();
         let next = match before {
+            Phase::Limp => {
+                self.ticks += 1;
+                self.still = if spin < LIMP_STILL { self.still + 1 } else { 0 };
+                (self.still >= LIMP_STILL_TICKS || self.ticks >= LIMP_MAX_TICKS).then_some(Phase::Hold)
+            }
             Phase::Walk => {
                 self.ticks = if tilt_deg > 55.0 { self.ticks + 1 } else { 0 };
                 (self.ticks >= 8).then_some(Phase::Hold)
@@ -183,6 +246,7 @@ impl Recovery {
         if let Some(p) = next {
             self.phase = Some(p);
             self.ticks = 0;
+            self.still = 0;
         }
         next.is_some()
     }
@@ -266,6 +330,9 @@ pub struct Control {
     want: [f32; JOINTS],
     /// 被人拿着。
     held: Option<Held>,
+    fall_soon: FallSoon,
+    /// 放软落地以后，保持站姿从哪挪过去（落地时的关节角度）。
+    limp_from: Option<[f32; JOINTS]>,
     /// 最近几个周期腿的目标和实际差多少。
     swing: std::collections::VecDeque<f32>,
     /// 还有几个周期不判拿起来。
@@ -320,6 +387,8 @@ impl Control {
             dry: false,
             want: [0.0; JOINTS],
             held: None,
+            fall_soon: FallSoon::default(),
+            limp_from: None,
             swing: Default::default(),
             quiet: QUIET_TICKS,
             rec: Recovery::default(),
@@ -474,17 +543,32 @@ impl Control {
         }
         // 翻跟头时一定是歪的，不判摔倒。只转不用力时身体是软的，人拿在手里，也不判。
         // 被拿着时照样判，摔倒优先：误判成拿着、其实倒在地上时，不能一直停着不爬起来。
-        if !matches!(self.task, Task::Roll(_)) && !self.dry && self.rec.update(self.imu.tilt_deg()) {
+        let watch = !matches!(self.task, Task::Roll(_)) && !self.dry;
+        let was = self.rec.phase();
+        let soon = watch && was == Phase::Walk && self.fall_soon.update(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro);
+        if soon {
+            self.rec = Recovery { phase: Some(Phase::Limp), ..Recovery::default() };
+        }
+        if soon || (watch && self.rec.update(self.imu.tilt_deg(), len(&self.imu.gyro))) {
             self.reset = true;
             if self.rec.phase() != Phase::Walk {
                 self.task = Task::Idle;
                 self.then = None;
                 self.queue.clear();
             }
-            if self.rec.phase() == Phase::Hold {
+            if was == Phase::Walk && self.rec.phase() != Phase::Walk {
                 self.falls += 1;
-                self.note = Some(format!("摔了（第 {} 次），爬起来", self.falls));
+                self.note = Some(if soon {
+                    format!("要摔了（第 {} 次）：先放软，落了地再爬起来", self.falls)
+                } else {
+                    format!("摔了（第 {} 次），爬起来", self.falls)
+                });
             }
+            self.limp_from = (was == Phase::Limp && self.rec.phase() == Phase::Hold).then_some(q_now);
+        }
+        if self.rec.phase() == Phase::Limp {
+            self.want = q_now;
+            return Some(target(false, &q_now));
         }
         self.wait = (self.wait - DT).max(0.0);
         if self.rec.phase() == Phase::Walk && !self.moving() {
@@ -529,6 +613,13 @@ impl Control {
         let mut q = [0.0f32; JOINTS];
         if phase == Phase::Hold {
             q[..OUT].copy_from_slice(home);
+            // 放软落的地：舵机刚用力，从落地的样子用 1 秒挪到站姿，不猛地一拧。
+            if let Some(from) = self.limp_from {
+                let k = (self.rec.ticks + 1) as f32 / 50.0;
+                for i in 0..OUT {
+                    q[i] = from[i] + k.min(1.0) * (home[i] - from[i]);
+                }
+            }
         } else {
             let vel = self.imu.vel.unwrap_or([0.0; JOINTS]);
             let mut obs = [0.0f32; IN];
@@ -582,6 +673,9 @@ impl Control {
             if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < LIFT_RAD {
                 return None;
             }
+            if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE || self.imu.tilt_deg() > UPRIGHT_DEG {
+                return None;
+            }
             self.held = Some(Held { from: self.want, ticks: 0, load: Default::default() });
             self.swing.clear();
             self.twist = [0.0; 3];
@@ -633,6 +727,7 @@ impl Control {
         self.twist = [0.0; 3];
         self.walk_left = 0.0;
         self.rec = Recovery::default();
+        self.fall_soon = FallSoon::default();
         self.reset = true;
         self.rest = None;
         self.then = None;
@@ -903,7 +998,7 @@ impl Control {
         }
         let doing = match (self.rec.phase(), self.task) {
             _ if self.held.is_some() => "被拿着",
-            (Phase::Hold | Phase::Getup, _) => "正在爬起来",
+            (Phase::Limp | Phase::Hold | Phase::Getup, _) => "正在爬起来",
             (_, Task::Sit) => "坐着",
             (_, Task::Stand(_)) => "正在站起来",
             (_, Task::Kick { .. }) => "正在踢",
@@ -966,25 +1061,123 @@ mod tests {
     fn recovery_waits_hold_then_getup() {
         let mut r = Recovery::default();
         for _ in 0..7 {
-            assert!(!r.update(80.0));
+            assert!(!r.update(80.0, 0.0));
         }
-        assert!(r.update(80.0), "第 8 个周期算摔了");
+        assert!(r.update(80.0, 0.0), "第 8 个周期算摔了");
         assert_eq!(r.phase(), Phase::Hold);
         for _ in 0..49 {
-            assert!(!r.update(80.0));
+            assert!(!r.update(80.0, 0.0));
         }
-        assert!(r.update(80.0));
+        assert!(r.update(80.0, 0.0));
         assert_eq!(r.phase(), Phase::Getup);
         for _ in 0..49 {
-            r.update(10.0);
+            r.update(10.0, 0.0);
         }
-        r.update(20.0); // 又歪了：重新数
+        r.update(20.0, 0.0); // 又歪了：重新数
         for _ in 0..49 {
-            r.update(10.0);
+            r.update(10.0, 0.0);
         }
         assert_eq!(r.phase(), Phase::Getup);
-        r.update(10.0);
+        r.update(10.0, 0.0);
         assert_eq!(r.phase(), Phase::Walk);
+    }
+
+    /// 往前歪 `deg` 度、往前倒的角速度 `rate`（弧度/秒）。
+    fn tipping(deg: f32, rate: f32) -> ([f32; 3], [f32; 3]) {
+        let a = deg.to_radians();
+        ([a.sin(), 0.0, -a.cos()], [0.0, rate, 0.0])
+    }
+
+    fn standing_up() -> FallSoon {
+        let mut f = FallSoon::default();
+        for _ in 0..FALL_ARM_TICKS {
+            let (g, w) = tipping(0.0, 0.0);
+            assert!(!f.update(g, w));
+        }
+        f
+    }
+
+    #[test]
+    fn fall_soon_fires_once_when_tipping_past_the_point() {
+        let (g, w) = tipping(34.0, 3.0);
+        let mut f = standing_up();
+        assert!(!f.update(g, w) && !f.update(g, w));
+        assert!(f.update(g, w), "第 3 个周期放软");
+        for _ in 0..20 {
+            assert!(!f.update(g, w), "一次摔倒只放软一次");
+        }
+        let mut f = FallSoon::default();
+        for _ in 0..10 {
+            assert!(!f.update(g, w), "没站好过就不看");
+        }
+    }
+
+    #[test]
+    fn fall_soon_ignores_footfalls_leans_and_recovery() {
+        let mut f = standing_up();
+        for _ in 0..10 {
+            let (g, w) = tipping(8.0, 3.0);
+            assert!(!f.update(g, w), "站直时踩一脚，转得快也不算");
+        }
+        let mut f = standing_up();
+        for _ in 0..50 {
+            let (g, w) = tipping(50.0, -4.0);
+            assert!(!f.update(g, w), "歪着但在往回站");
+        }
+        let mut f = standing_up();
+        for _ in 0..50 {
+            let (g, w) = tipping(34.0, 0.0);
+            assert!(!f.update(g, w), "斜着不动不算");
+        }
+    }
+
+    #[test]
+    fn limp_relaxes_until_still_then_eases_to_home() {
+        let mut w = vec![0.0f32; crate::mlp::LEN];
+        w[OUT + IN..OUT + 2 * IN].fill(1.0);
+        let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
+        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut seq = 0;
+        let mut feed = |c: &mut Control, acc: [f32; 3], gyro: [f32; 3], q: f32| {
+            seq += 1;
+            c.feed(Sensor { acc, gyro, q: [q; JOINTS], ..standing(seq) });
+            c.tick().unwrap()
+        };
+        for _ in 0..FALL_ARM_TICKS + 2 {
+            feed(&mut c, [0.0, 0.0, 9.8], [0.0; 3], 0.0);
+        }
+        // 往前倒：躯干里的加速度计从朝上转到朝前。一直往前转，角速度 4 弧度/秒。
+        let mut t = None;
+        for i in 0..60 {
+            let a = (i as f32 * 0.08).min(1.4);
+            let f = feed(&mut c, [-9.8 * a.sin(), 0.0, 9.8 * a.cos()], [0.0, 4.0, 0.0], 0.0);
+            if c.rec.phase() == Phase::Limp {
+                t = Some(i);
+                assert_eq!(f[1], 0, "放软：舵机放松");
+                break;
+            }
+        }
+        assert!(t.is_some(), "看出要摔了");
+        assert!(c.note.take().unwrap().contains("先放软"));
+        assert_eq!(c.falls, 1);
+        // 落了地，身体还在晃：一直放松。
+        for _ in 0..20 {
+            assert_eq!(feed(&mut c, [-9.8, 0.0, 0.0], [0.0, 2.0, 0.0], 0.4)[1], 0);
+        }
+        assert_eq!(c.rec.phase(), Phase::Limp);
+        // 不转了 0.2 秒：用力，从落地的样子挪到站姿。角速度计平滑过，要几个周期才降下来。
+        let mut n = 0;
+        while c.rec.phase() == Phase::Limp && n < LIMP_STILL_TICKS + 5 {
+            feed(&mut c, [-9.8, 0.0, 0.0], [0.0; 3], 0.4);
+            n += 1;
+        }
+        assert_eq!(c.rec.phase(), Phase::Hold, "不转了 {n} 个周期");
+        assert!(n >= LIMP_STILL_TICKS, "不转了满 0.2 秒才用力：{n}");
+        let f = feed(&mut c, [-9.8, 0.0, 0.0], [0.0; 3], 0.4);
+        assert_eq!(f[1], 1, "用力了");
+        let first = f32::from_le_bytes(f[2..6].try_into().unwrap());
+        assert!(first > 0.35 && first < 0.4, "第一个周期从落地的角度起：{first}");
+        assert_eq!(c.falls, 1, "放软到保持站姿算一次");
     }
 
     #[test]

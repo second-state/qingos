@@ -107,6 +107,8 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 - 走一段，和仿真比：仿真里要 0.15 米/秒，走出 0.10 米/秒。
 - 被拿起来（`control.rs` 的 `LIFT_RAD`、`DOWN_RAD`，数是仿真里量的）：走着时拿起来，1 秒内腿停在站姿；放回地上接着站。
   站着、走着、转弯时没人碰，日志里不能有「被拿起来了」。放下后不交还策略，就把 `DOWN_RAD` 调小。
+- 要摔了先放软（`control.rs` 的 `FALL_TILT_Z`、`FALL_PREDICT_Z`，照 Microduck 的数）：站着时从侧面轻推一把，推倒它，
+  日志里有「先放软」，落地后 1 秒挪到站姿，再爬起来。走路、踢球、叼东西时不能有「先放软」。真机上放软得太晚，就把 `FALL_PREDICT_Z` 调小。
 - 按住一个实体键三秒：全部停下。拔掉 MPU 和 MCU 之间的线（或者 `/quit`）：0.5 秒内舵机放松。
 - 阈值（`apps/duck/src/control.rs` 开头、`duck.cpp` 的 `HOT_C`）：走十分钟看舵机最热几度；电池从满走到没电，
   看电压怎么掉、走路时往下掉多少。照着调「电量低」7.0 伏、「电快没了」6.6 伏、「太热」60°C。

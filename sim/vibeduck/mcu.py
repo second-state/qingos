@@ -12,6 +12,7 @@
   uv run sim/vibeduck/mcu.py --unix image/out/unoq/mcu.sock   连 QEMU 的第二个串口（image/duck-test.sh）
   uv run sim/vibeduck/mcu.py --volts 7.2 --drain 1.5           电池从 7.2 伏起、一分钟掉 1.5 伏
   uv run sim/vibeduck/mcu.py --hot 12                          12 号舵机用着力时一秒热 2°C
+  uv run sim/vibeduck/mcu.py --lift 10,14                      第 10 秒一只手把鸭子提起 0.2 米，第 14 秒放回地上
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -112,6 +113,24 @@ class Mcu:
         self.temps = [float(ROOM_C)] * 15
         self.heating = SERVO_IDS.index(a.hot) if a.hot else None
         self.hot = False
+        self.lifts = a.lift or []
+        self.lifted = None  # 手是从哪提起来的（世界坐标）
+
+    def lift(self, t):
+        """--lift 的手：每段在 t0 抓住躯干，0.5 秒提起 0.2 米，拿着；t1 起 0.5 秒放回原来的高度，放手。"""
+        b = self.body
+        for t0, t1 in self.lifts:
+            if t0 <= t < t1 + 0.5:
+                if self.lifted is None:
+                    self.lifted = b.d.xpos[b.trunk].copy()
+                    print(f"  {t:6.1f} 秒  手把鸭子提起来", flush=True)
+                up = min(t - t0, 0.5, max(0.0, t1 + 0.5 - t)) / 0.5 * 0.2
+                b.hand(self.lifted + [0.0, 0.0, up])
+                return
+        if self.lifted is not None:
+            self.lifted = None
+            b.hand(None)
+            print(f"  {t:6.1f} 秒  手放回地上", flush=True)
 
     @staticmethod
     def stand_pose(kind):
@@ -184,6 +203,8 @@ def main():
     p.add_argument("--volts", type=float, default=8.0, help="电池开始时几伏（满电 8.4）")
     p.add_argument("--drain", type=float, default=0.0, help="电池一分钟掉几伏")
     p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
+    p.add_argument("--lift", action="append", type=lambda v: tuple(map(float, v.split(","))),
+                   help="t0,t1：第 t0 秒一只手把鸭子提起 0.2 米，第 t1 秒放回地上（可以给几次）")
     a = p.parse_args()
 
     mcu = Mcu(a)
@@ -271,6 +292,7 @@ def main():
                 time.sleep(max(0.0, due - time.monotonic()))
             mcu.check_stale(time.monotonic())
             mcu.warm(B.TIMESTEP)
+            mcu.lift(step * B.TIMESTEP)
             mcu.body.step()
             step += 1
             if step % HEALTH_EVERY == 0 and conn is not None:
@@ -292,7 +314,9 @@ def main():
                 row = dict(t=round(t, 2), x=round(x, 4), y=round(y, 4), z=round(z, 4),
                            yaw=round(yaw, 4), tilt=round(mcu.tilt(), 1),
                            relaxed=mcu.body.relaxed, targets=mcu.targets,
-                           volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1))
+                           volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1),
+                           held=mcu.lifted is not None,
+                           legs_dq=round(float(np.abs(mcu.body.joints()[1][[0, 1, 2, 3, 4, 9, 10, 11, 12, 13]]).mean()), 3))
                 if mcu.body.ball is not None:
                     row["ball_x"] = round(float(mcu.body.ball_xy()[0]), 4)
                 trace.write(json.dumps(row) + "\n")

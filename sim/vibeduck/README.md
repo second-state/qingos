@@ -9,7 +9,8 @@ uv run sim/vibeduck/duck.py --check                     # 验收全部动作，�
 uv run sim/vibeduck/duck.py --check 踢球 翻跟头           # 只验名字里带这些字的
 uv run sim/vibeduck/duck.py --cmd 0.15,0,0              # 按命令走 10 秒，每秒打一行
 uv run sim/vibeduck/duck.py --video image/out/duck-moves # 每个动作录一段，再接成 全部.mp4
-sim/vibeduck/e2e.sh                                     # 鸭子 app 对着仿真的 MCU 跑一遍，八项检查，约一分半
+sim/vibeduck/e2e.sh                                     # 鸭子 app 对着仿真的 MCU 跑一遍，十项检查，约一分半
+sim/vibeduck/pickup.sh                                  # 走着、站着时被手拿起来，再放回地上，七项检查，约四十秒
 sim/vibeduck/protect.sh                                 # 电池掉电、舵机发热，九项检查，约一分半
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```
@@ -28,9 +29,11 @@ Python 的依赖写在 duck.py 开头，`uv run` 自己装。开发机上可以�
   500 毫秒没目标就让舵机放松。帧的内容写在它开头和 `apps/duck/src/wire.rs`。仿真开始时舵机按站姿用力。
   `--trace` 每 0.1 秒记一行位置，`--video` 录视频，`--ball` 放一个球。
   每秒发一帧体况（温度、电压）：`--volts`、`--drain` 让电池掉电，`--hot 12` 让 12 号舵机用着力时发热；65°C 放松，和真 MCU 一样。
+  `--lift 8,11`：第 8 秒一只手抓住躯干，0.5 秒提起 0.2 米，第 11 秒起 0.5 秒放回地上（`body.py` 的 `hand`）。
 - `qing.toml`、`e2e.txt`、`e2e.sh`：运行时连仿真的 MCU（`[bridge] mcu = "tcp:127.0.0.1:7600"`），
   按 e2e.txt 说话：走、左转、转头、坐下站起、叼东西、翻跟头、走到一半全部停下。e2e.sh 看身体做到了没有。
   结果在 image/out/vibeduck/e2e/。
+- `pickup.sh`、`pickup.txt`：手在走路时、站着时各拿一次。看腿停没停、拿着时叫它走走不走、放下后又能走、没摔。
 - `protect.sh`：保护跑两遍。电池掉电：提醒、不翻跟头、坐下再放松、不再走。12 号舵机发热：坐下放松、不走、凉了又能走。九项检查。
 
 ## 八个策略

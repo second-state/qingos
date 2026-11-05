@@ -252,6 +252,11 @@ pub trait Model: Send + Sync {
         bail!("{} 不会合成", self.name())
     }
 
+    /// 看一张图（JPEG），回答 `question`。会的后端才实现。
+    async fn describe(&self, _jpeg: &[u8], _question: &str) -> Result<String> {
+        bail!("{} 不会看图：在 [model.roles] 给 vision 绑一个看图的后端", self.name())
+    }
+
     /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
     async fn warm(&self) {}
 
@@ -732,6 +737,45 @@ impl ModelService {
                 }
                 Err(e) => {
                     eprintln!("[model] {} 识别不了：{e:#}", info.name);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 看图：路由 → 预算 → 调用 → 记账，和 `listen` 一样。图出门记在 `model_calls` 里（token 记 0）。
+    /// 图不过出门前检查：照片里的东西擦不掉。所以调用的能力要人授权过（look.rs）。
+    pub async fn see(&self, principal: &str, jpeg: &[u8], question: &str) -> Result<String> {
+        let chain = self.pick(Role::Vision, false)?;
+        if let Some(store) = &self.store {
+            let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
+            let used = store.tokens_today(principal).unwrap_or(0);
+            if used >= limit {
+                bail!("今天的模型额度用完了（{used} / {limit}）");
+            }
+        }
+        let mut last_err = None;
+        for (info, model) in chain {
+            match model.describe(jpeg, question).await {
+                Ok(text) => {
+                    if let Some(store) = &self.store {
+                        let _ = store.record_model_call(&CallRecord {
+                            ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+                            principal: principal.to_string(),
+                            role: Role::Vision.key().to_string(),
+                            backend: info.name.clone(),
+                            model: info.model.clone(),
+                            input: 0,
+                            output: 0,
+                            cached: 0,
+                            left_device: info.place != Place::Local,
+                        });
+                    }
+                    return Ok(text);
+                }
+                Err(e) => {
+                    eprintln!("[model] {} 看不了图：{e:#}", info.name);
                     last_err = Some(e);
                 }
             }

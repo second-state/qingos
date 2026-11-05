@@ -46,6 +46,21 @@ impl Model for OpenAiModel {
         self.transcribe_wav(wav, language).await
     }
 
+    /// 看图：Chat Completions 的 `image_url`，图放在 data URL 里。百炼的 qwen-vl、OpenAI、Ollama 的看图模型都认。
+    async fn describe(&self, jpeg: &[u8], question: &str) -> Result<String> {
+        let url = format!("data:image/jpeg;base64,{}", qtypes::card::base64_encode(jpeg));
+        let body = json!({
+            "model": self.model,
+            "messages": [{ "role": "user", "content": [
+                { "type": "image_url", "image_url": { "url": url } },
+                { "type": "text", "text": question },
+            ] }],
+        });
+        let resp = self.client.post(format!("{}/chat/completions", self.base_url)).bearer_auth(&self.api_key).json(&body).send().await.context("连不上看图后端")?;
+        let resp: Value = super::read_json(resp).await?;
+        reply_of(&resp).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).context("看图后端没回字")
+    }
+
     /// `/audio/speech`：要 WAV。音色没配就不带，后端用它自己的默认。收到一块交一块。
     async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         let mut body = json!({ "model": self.model, "input": text, "response_format": "wav" });

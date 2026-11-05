@@ -1,0 +1,10 @@
+# look.sh 按这个说话。假摄像头是 apps/family 里的一张照片（QING_CAMERA_FILE），假模型看图回一句固定的话。
+sleep 3000
+看看前面有什么
+sleep 800
+/b
+sleep 1000
+看看地上有没有球
+sleep 1000
+看看前面
+sleep 1500

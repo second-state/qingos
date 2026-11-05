@@ -15,6 +15,7 @@ sim/vibeduck/fall.sh                                    # 往前、往旁边各�
 sim/vibeduck/protect.sh                                 # 电池掉电、舵机发热，九项检查，约一分半
 sim/vibeduck/drain.sh                                   # 跑到没电：scripts/duck-drain.py 对着掉得快的电池跑，八项检查，约四十秒
 sim/vibeduck/servo.sh                                   # 舵机工具和舵机记录：12 号换成了 1 号，查总线、改号、增益、保护，重启读记录，十四项检查，约四十秒
+sim/vibeduck/look.sh                                    # 看看：第一次授权、拍一张送去看、只说「看看前面」还是转头，六项检查，约二十秒
 sim/vibeduck/tune.sh                                    # 调参不用重编：改了当场用上、出范围不改、重启还在，八项检查，约四十秒
 sim/vibeduck/adopt.sh                                   # 换舵机自己认：开机时 12 号换成了 1 号，鸭子自己改号、站起来走，八项检查，约四十秒
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频

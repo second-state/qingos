@@ -15,6 +15,7 @@
 pub mod agent_pack;
 pub mod apps;
 pub mod bus;
+pub mod camera;
 pub mod capability;
 /// 卡：定义在 qtypes 里，这里原样导出。
 pub mod card {
@@ -28,6 +29,7 @@ pub mod config;
 pub mod guard;
 pub mod intent;
 pub mod layout;
+pub mod look;
 pub mod memory;
 pub mod mind;
 pub mod place;

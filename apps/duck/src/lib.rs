@@ -4,7 +4,7 @@
 //! 能力只改命令（往哪走、坐下、踢……），动作由下一个周期做。都是本地档：说了就做。
 //! 「全部停下」不用订阅也收到：停下。MCU 那头 500 毫秒没目标就让舵机放松。
 //! 摇杆（手机端直接开它）：左边上下是前进后退、左右是横移，右边左右是转向。每个值只走 [`STICK_S`] 秒，
-//! 等不到下一个就停：手机断了网，它走不了多远。
+//! 等不到下一个就停：手机断了网，它走不了多远。人开着（推第一下到松手，或 2 秒没新值）时，模型调的动作不做（ADR 0021 第 7 条）。
 //! 舵机太热、电快没了，先坐下再放松，推一张卡告诉人（control.rs 开头的阈值）。
 
 mod control;
@@ -82,14 +82,14 @@ const STICK_S: f32 = 0.5;
 /// 摇杆的四个数（左 x、左 y、右 x、右 y，右和上是正）变成走：最大值和 `duck.walk` 一样。松开（都是 0）就停下。
 fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
     if [lx, ly, rx].iter().all(|a| *a == 0.0) {
-        c.stop();
+        c.release();
         return;
     }
     let vx = ly * if ly > 0.0 { 0.2 } else { 0.18 };
     // 正的横移、转向是往左；摇杆往右是正。
     // 走不了（太热、在爬起来）时一秒十次都是同一句：变了才记。
     static LAST: Mutex<String> = Mutex::new(String::new());
-    let why = c.now(Cmd::Walk(vx, -lx * 0.3, -rx, STICK_S)).err().unwrap_or_default();
+    let why = c.drive(Cmd::Walk(vx, -lx * 0.3, -rx, STICK_S)).err().unwrap_or_default();
     c.ask(format!("摇杆 {lx:.2} {ly:.2} {rx:.2}"), (!why.is_empty()).then(|| why.clone()));
     let mut last = LAST.lock().unwrap();
     if why != *last && !why.is_empty() {
@@ -117,6 +117,7 @@ fn first(stood: bool, what: String) -> String {
 
 /// 现在做；`after` 是 true 就排到前面的动作后面。返回 summary。
 fn go(c: &mut Control, a: &Value, cmd: Cmd, what: String) -> Result<String, String> {
+    c.not_driving()?;
     if a["after"] == true {
         return Ok(match c.later(cmd)? {
             Some(stood) => first(stood, what),
@@ -211,6 +212,7 @@ const ACTS: &[Act] = &[
     Act {
         spec: || ToolSpec::new("duck.stand", "站起来（坐着的时候）。别的动作坐着也能直接做：先站起来再做", moves(json!({}))).risk(Risk::Local).intent("站起来"),
         run: |c, a| {
+            c.not_driving()?;
             if a["after"] != true && !c.sitting() {
                 return c.now(Cmd::Stand).map(|_| "本来就站着".into());
             }

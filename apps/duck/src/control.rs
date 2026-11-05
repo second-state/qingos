@@ -6,6 +6,7 @@
 //! 训练里没有这些平滑，仿真里的对照 sim/vibeduck/duck.py 也没有。真机上 XGO 这样跑。
 
 use crate::mlp::{Mlp, IN, OUT};
+use crate::record::Records;
 use crate::wire::{self, target, Done, Found, Health, Sensor, Tool, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
@@ -390,6 +391,10 @@ pub struct Control {
     scanned: Option<(Vec<Found>, u32)>,
     /// 这次开机改过的增益：每个关节 (KP, KD)。
     gains: [Option<(u8, u8)>; JOINTS],
+    /// 每个舵机的记录（record.rs）。lib.rs 开机时读、到点存。
+    pub records: Records,
+    /// 现在（Unix 秒），lib.rs 每个周期填。换舵机时记日子用。
+    pub unix: i64,
     /// 要记一行日志的事。
     pub note: Option<String>,
     /// 要告诉人的事：(话, 要不要马上说)。
@@ -451,6 +456,8 @@ impl Control {
             tooling: None,
             scanned: None,
             gains: [None; JOINTS],
+            records: Records::new(0),
+            unix: 0,
             note: None,
             tell: None,
             health: None,
@@ -485,6 +492,7 @@ impl Control {
 
     /// MCU 每秒一帧体况：管电池和温度。
     pub fn health(&mut self, h: Health) {
+        self.records.health(&h);
         let mut volts: Vec<f32> = h.volt_dv.iter().filter(|&&v| v > 0).map(|&v| v as f32 / 10.0).collect();
         volts.sort_by(f32::total_cmp);
         if let Some(&mid) = volts.get(volts.len() / 2) {
@@ -561,6 +569,9 @@ impl Control {
             }
         }
         let q_now: [f32; JOINTS] = self.last.as_ref()?.q;
+        // 记录按 MCU 说的算：MCU 嫌太热放松了，就不算用力。
+        let torqued = self.last.as_ref().is_some_and(|s| s.on);
+        self.records.step(torqued, &q_now, DT);
         if self.on && !self.connected() {
             self.relax_now();
             self.note = Some("身体那头 0.15 秒没消息：舵机放松，等下一个命令".into());
@@ -735,8 +746,9 @@ impl Control {
         }
         let home = self.nets[Which::Walk as usize].home();
         let Some(h) = self.held.as_mut() else {
-            // 歪着、正在倒的时候腿也差得多：躺着重新用力，策略把身体翻起来那一下就是。身体站直满 0.5 秒再数。
-            if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE || self.imu.tilt_deg() > UPRIGHT_DEG {
+            // 歪着的时候腿也差得多：躺着重新用力，策略把身体翻起来那一下就是。身体站直满 0.5 秒再数。
+            // 正在往下倒的不重新等：手提起来时身体也晃，角速度会过线，重新等就判晚了。
+            if self.imu.tilt_deg() > UPRIGHT_DEG {
                 self.swing.clear();
                 self.quiet = QUIET_TICKS;
                 return None;
@@ -750,6 +762,9 @@ impl Control {
             // 算出 NaN 时不算拿起来。
             let mean = self.swing.iter().sum::<f32>() / LIFT_TICKS as f32;
             if self.quiet > 0 || self.swing.len() < LIFT_TICKS || mean.is_nan() || mean < LIFT_RAD {
+                return None;
+            }
+            if tip_rate(self.imu.grav.unwrap_or([0.0, 0.0, -1.0]), self.imu.gyro) > TIP_RATE {
                 return None;
             }
             self.held = Some(Held { from: self.want, ticks: 0, load: Default::default() });
@@ -1160,7 +1175,11 @@ impl Control {
                 if let Some((found, _)) = &mut self.scanned {
                     found.iter_mut().filter(|f| f.id == from).for_each(|f| f.id = to);
                 }
-                format!("{from} 号舵机改成了 {to} 号")
+                // 改成鸭子的号：这个关节换了新舵机。
+                match wire::SERVO_IDS.iter().position(|&id| id == to) {
+                    Some(j) => format!("{from} 号舵机改成了 {to} 号。{}", self.records.swap(j, self.unix)),
+                    None => format!("{from} 号舵机改成了 {to} 号"),
+                }
             }
             Done::SetId { from, to, .. } => format!("{from} 号没改成 {to} 号：改完 {to} 号没回话"),
             Done::Gain { joint, kp, kd, save, ok } => {

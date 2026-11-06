@@ -11,6 +11,7 @@ pub mod apps;
 pub mod call;
 pub mod client;
 pub mod isolate;
+pub mod lan;
 pub mod mcu;
 pub mod audio;
 pub mod server;

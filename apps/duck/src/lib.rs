@@ -10,6 +10,7 @@
 //! 舵机工具照 XGO 的：查总线、改号、改增益、设保护（wire.rs 的类型 6、7）。写进舵机的要按确认键。
 //! 每个舵机的记录（record.rs）存在 app 的数据里，一分钟存一次，重启还在。
 
+mod choir;
 mod control;
 mod mlp;
 mod onnx;
@@ -32,6 +33,12 @@ use wire::{Done, Health, Sensor, Tool};
 static CTRL: Mutex<Option<Control>> = Mutex::new(None);
 /// 这只鸭子的声音（sound.rs）：第一帧传感器来了才定，没定是 None。
 static VOICE: Mutex<Option<Voice>> = Mutex::new(None);
+/// 一起唱（choir.rs，ADR 0029）。锁的顺序：先 CTRL 再它。
+static CHOIR: Mutex<Option<choir::Choir>> = Mutex::new(None);
+
+fn with_choir<T>(f: impl FnOnce(&mut choir::Choir) -> T) -> T {
+    f(CHOIR.lock().unwrap().get_or_insert_with(Default::default))
+}
 
 /// 策略文件，按 [`NAMES`] 的顺序。跟着装来的在 assets/ 下；人传来的在数据目录里，名字前面加 [`UPLOAD`]。
 const FILES: [&str; 8] = [
@@ -143,6 +150,27 @@ fn tick() {
     if let Some(f) = c.take_xtalk() {
         host::mcu_send(&f);
     }
+    // 一起唱：收局域网里来的，发该发的，到时候唱。id 是声音种子（换了声音也跟着换）。
+    let me = VOICE.lock().unwrap().map(|v| v.seed).unwrap_or(0);
+    let step = with_choir(|ch| {
+        ch.me = me;
+        while let Some(b) = host::lan_recv() {
+            ch.heard(&b);
+        }
+        ch.tick(1.0 / 50.0, c.unix)
+    });
+    for b in &step.send {
+        host::lan_send(b);
+    }
+    for l in &step.log {
+        host::log(l);
+    }
+    if step.answered {
+        c.sfx = Some(Sfx::Quack);
+    }
+    if let Some(s) = step.sing {
+        c.sing(s.song, s.part, Some(s.at));
+    }
     if std::mem::take(&mut c.tune_dirty) {
         if let Err(e) = host::data_write(TUNE, &c.tune.save()) {
             host::log(&format!("调参没存上：{e}"));
@@ -181,6 +209,7 @@ fn tick() {
             w["voice"] = json!(v.style.name());
         }
         let up = *UPLOADED.lock().unwrap();
+        w["choir"] = json!(with_choir(|ch| ch.on));
         w["uploaded"] = json!((0..NAMES.len()).filter(|&i| up[i]).map(|i| NAMES[i]).collect::<Vec<_>>());
         host::watch(&w);
     }
@@ -457,6 +486,49 @@ const ACTS: &[Act] = &[
     Act {
         spec: || {
             ToolSpec::new(
+                "duck.choir",
+                "一起唱的开关（on）：开着时，局域网里别的鸭子叫大家一起唱，这只应一声、跟着唱自己的声部。默认关，存着。\
+                 同一个局域网里谁都能叫，只会唱歌",
+                obj(json!({ "on": { "type": "boolean" } })),
+            )
+            .risk(Risk::Local)
+            .intent_with("打开 一起 唱", json!({ "on": true }))
+            .intent_with("关掉 一起 唱", json!({ "on": false }))
+        },
+        run: |_, a| {
+            let on = a["on"] != false;
+            with_choir(|ch| ch.on = on);
+            if let Err(e) = host::data_write(CHOIR_KEY, if on { b"1" } else { b"0" }) {
+                host::log(&format!("一起唱的开关没存上：{e}"));
+            }
+            Ok(if on { "一起唱：开了，别的鸭子叫就跟着唱".into() } else { "一起唱：关了".into() })
+        },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new(
+                "duck.choir_call",
+                "当指挥，叫局域网里开着一起唱的鸭子一起唱（song，默认两只老虎）。这只先叫一声，等一秒收回话，\
+                 3 秒后一起开始：这只第 1 声部，别的第 2、3、4 声部。这只不用开开关",
+                obj(json!({ "song": { "type": "string" } })),
+            )
+            .risk(Risk::Local)
+            .intent_with("叫 大家 一起 唱", json!({}))
+            .intent_with("大家 一起 唱", json!({}))
+            .intent_with("叫 大家 一起 唱 小星星", json!({ "song": "小星星" }))
+            .intent_with("叫 大家 一起 唱 生日快乐", json!({ "song": "生日快乐" }))
+        },
+        run: |c, a| {
+            let name = a["song"].as_str().unwrap_or("两只老虎");
+            let song = sing::Song::find(name).ok_or_else(|| format!("不会唱《{name}》：会{}", sing::Song::names()))?;
+            with_choir(|ch| ch.call(song, c.unix as u64))?;
+            c.sfx = Some(Sfx::Hello);
+            Ok(format!("叫大家一起唱《{}》", song.name))
+        },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new(
                 "duck.skate",
                 "换脚以后告诉鸭子（on true 是换上了带轮子的脚，false 是换回走路的脚）。app 看不出脚，人说了才换策略，重启还在。\
                  轮滑时：duck.walk 的 vx 是蹬多大劲（最多 0.2），一次最多蹬 1.5 秒（约滑 0.3 米），蹬完自己刹住；\
@@ -681,6 +753,9 @@ const TUNE: &str = "tune.json";
 
 /// 轮滑模式存在这里："1" 是换了带轮子的脚。重启还在：脚换了，重启也还是那双脚。
 const ROLLER: &str = "roller";
+
+/// 一起唱的开关存在这里："1" 是开着（ADR 0029）。
+const CHOIR_KEY: &str = "choir";
 
 /// 声音存在这里：种子（十进制），哔哔声后面加「 哔哔」。只有种子的是鸭子叫。
 const VOICE_KEY: &str = "voice";
@@ -912,6 +987,7 @@ qapp::main!(|app| {
             c.tune = load_tune();
             c.roller = host::data_read(ROLLER).is_some_and(|b| b == b"1");
             *CTRL.lock().unwrap() = Some(c);
+            with_choir(|ch| ch.on = host::data_read(CHOIR_KEY).is_some_and(|b| b == b"1"));
         }
         None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"),
     }
@@ -938,6 +1014,7 @@ qapp::main!(|app| {
                 // 声音大脑已经停了，这里只收起唱歌的状态。
                 c.hush();
                 c.hush_now = false;
+                with_choir(|ch| ch.stop());
             }
             Event::Stick { axes } => stick(c, axes),
             _ => {}

@@ -34,7 +34,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做。仿真在 `sim/vibeduck/`。
   没人管时东张西望、打盹、闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认开，说「别乱跑」关。
-  每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027），说「别唱了」停。几只一起唱要有人给同一个开始时刻，鸭子之间还不会互相叫。
+  每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027），说「别唱了」停。对一只说「叫大家一起唱」，同一个 Wi‑Fi 里开着「一起唱」的鸭子应一声、各唱各的声部（ADR 0029，走局域网组播）。只在一台机器上的仿真里验过。
   换上带轮子的脚说「轮滑模式」：往前滑、会刹，边滑边转（转向那一格是航向差）。不退、不横着挪。
   策略是文件（ADR 0028）：跟着 app 装在 `apps/duck/assets/`（get.sh 拷），`scripts/duck-policy.sh` 传新的，查过才换。
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。

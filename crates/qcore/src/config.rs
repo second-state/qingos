@@ -86,6 +86,8 @@ pub struct AppSection {
     pub call: bool,
     /// 要 MCU（docs/adr/0021）：和 MCU 收发帧。一台设备只给一个 app。
     pub mcu: bool,
+    /// 要局域网的通道（docs/adr/0029）：和别的设备上同名的 app 互相广播。
+    pub lan: bool,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
@@ -111,6 +113,7 @@ impl Default for AppSection {
             mic: false,
             call: false,
             mcu: false,
+            lan: false,
             rate_hz: 0,
             stick: String::new(),
             events: vec![],
@@ -181,6 +184,7 @@ impl AppManifest {
             mic: a.mic,
             call: a.call,
             mcu: a.mcu,
+            lan: a.lan,
             rate_hz: a.rate_hz,
             stick: a.stick.clone(),
             uid: None,
@@ -378,6 +382,9 @@ pub struct CapProcess {
     /// 要 MCU（清单的 mcu）。只给 wasm app。
     #[serde(default)]
     pub mcu: bool,
+    /// 要局域网的通道（清单的 lan）。只给 wasm app。
+    #[serde(default)]
+    pub lan: bool,
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,

@@ -1896,6 +1896,8 @@ impl Control {
         // 在 f64 里取整：f32 取整后转成 JSON 会多出一串尾数（2.2999999）。
         let r1 = |v: f32| (v as f64 * 10.0).round() / 10.0;
         let r2 = |v: f32| (v as f64 * 100.0).round() / 100.0;
+        // 角速度计给到千分之一：到货量漂移（scripts/duck-arrival.py）要平均它，0.01 弧度/秒是 0.6°/秒，太粗。
+        let r3 = |v: f32| (v as f64 * 1000.0).round() / 1000.0;
         let deg = |v: f32| r1(v.to_degrees());
         let now = self.last.as_ref().map(|s| s.q);
         let joints: Vec<_> = (0..JOINTS)
@@ -1923,7 +1925,7 @@ impl Control {
             "why": self.why(),
             "body": {
                 "phase": format!("{:?}", self.rec.phase()), "tilt_deg": r1(self.imu.tilt_deg()),
-                "gravity": self.imu.grav.map(|g| g.map(r2)), "gyro": self.imu.gyro.map(r2),
+                "gravity": self.imu.grav.map(|g| g.map(r2)), "gyro": self.imu.gyro.map(r3),
                 "held": self.held.is_some(), "falls": self.falls,
             },
             "joints": joints,

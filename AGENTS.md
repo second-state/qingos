@@ -32,7 +32,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进擎，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
-- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做。仿真在 `sim/vibeduck/`。
+- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做，大部分跟着 `scripts/duck-arrival.py` 走。仿真在 `sim/vibeduck/`。
   没人管时东张西望、打盹、闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认开，说「别乱跑」关。
   每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027），说「别唱了」停。对一只说「叫大家一起唱」，同一个 Wi‑Fi 里开着「一起唱」的鸭子应一声、各唱各的声部（ADR 0029，走局域网组播）。只在一台机器上的仿真里验过。
   换上带轮子的脚说「轮滑模式」：往前滑、会刹，边滑边转（转向那一格是航向差）。不退、不横着挪。

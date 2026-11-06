@@ -299,6 +299,7 @@ pub mod host {
             pub fn sound(ptr: u32, len: u32) -> i32;
             pub fn page(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
+            pub fn asset_read(kptr: u32, klen: u32) -> u64;
             pub fn data_write(kptr: u32, klen: u32, vptr: u32, vlen: u32) -> i32;
             pub fn data_list() -> u64;
             pub fn data_delete(kptr: u32, klen: u32) -> i32;
@@ -395,6 +396,18 @@ pub mod host {
         #[cfg(not(target_arch = "wasm32"))]
         {
             native::DATA.lock().unwrap().get(key).cloned()
+        }
+    }
+
+    /// 跟着 app 装来的文件：app 目录 assets/ 下的，只读（ADR 0028）。名字的规矩和数据一样。
+    pub fn asset_read(name: &str) -> Option<Vec<u8>> {
+        #[cfg(target_arch = "wasm32")]
+        {
+            take(unsafe { ffi::asset_read(name.as_ptr() as u32, name.len() as u32) })
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::ASSETS.lock().unwrap().get(name).cloned()
         }
     }
 
@@ -810,6 +823,7 @@ pub mod host {
         use std::sync::{LazyLock, Mutex};
         pub type HttpFn = Box<dyn Fn(&Value) -> Result<Response> + Send>;
         pub static DATA: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+        pub static ASSETS: LazyLock<Mutex<HashMap<String, Vec<u8>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
         pub static HTTP: Mutex<Option<HttpFn>> = Mutex::new(None);
         pub static EVENTS: Mutex<Vec<Value>> = Mutex::new(Vec::new());
         pub static NEXT_HTTP: AtomicU64 = AtomicU64::new(0);

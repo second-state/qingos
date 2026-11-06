@@ -18,4 +18,8 @@ get() { # 目录 仓库 提交
 }
 get xgoduck_rl LuwuDynamics/xgoduck_rl fa621fc77ad9a05d69da13270e86118bdd3603fe
 get xgoduck_runtime_arduino LuwuDynamics/xgoduck_runtime_arduino b401d85d20bb5bfd0237242a8a5ab6847fc962a2
-echo "   好了：$D"
+# 鸭子 app 跟着装的策略（ADR 0028）：拷到 app 目录的 assets/ 下，镜像和开发机上的运行时都从那读。
+A=$(cd "$(dirname "$0")/../.." && pwd)/apps/duck/assets
+mkdir -p "$A"
+cp "$D"/xgoduck_runtime_arduino/python/xgoduck_*.onnx "$A/"
+echo "   好了：${D}；策略拷到了 ${A}"

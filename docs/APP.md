@@ -308,6 +308,9 @@ app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`
 - **不用了的要删。** 按版本存的东西（照片、声音）换一次留一份，状态盘会满。家庭时光屏每次同步后用 `data_list` 找出计划里没有了的删掉。
 - **格式只加字段，不改、不删。** 新字段写 `#[serde(default)]`。不然升级后读不出旧数据，`unwrap_or_default()` 会把它当空的丢掉。
 - `timers.qapp.json` 归 qapp（定时的账），别用这个名字。
+- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`）放成 `in-<名字>`（ADR 0028）。用不用、先查什么，你定。
+
+跟着 app 装来的文件放在 app 目录的 `assets/` 下，`host::asset_read("名字")` 读，只读（ADR 0028）。镜像带 `.toml`、`.png`、`.jpg`、`.onnx`。
 
 ### 几个 app 都对得上一句话
 
@@ -353,6 +356,7 @@ qapp::main!(|app| {
 | `http(method, url, headers, body)` / `http_get` / `http_json` / `http_post_json` | 联网，同步：等的时候你的 app 收不到别的（人点的按钮排在后面）。清单里要了 `network` 才通，走底座自己的 DNS，二十秒超时 |
 | `http_start(method, url, headers, body, tag)` | 联网，异步：马上回，做完给你一个 `Event::Http { tag, result }`。tick 里同步一堆东西的用它 |
 | `data_read(key)` / `data_write(key, bytes)` / `data_list()` / `data_delete(key)` | 自己的数据，按名字存一段字节 |
+| `asset_read(name)` | 跟着 app 装来的文件（app 目录 `assets/` 下的），只读 |
 | `now()` / `local_now()` | 现在：Unix 秒和时区偏移 / 设备时区的本地时间。别用 `chrono::Local::now()` |
 | `after(secs, tag)` / `cancel(tag)` | 过几秒给我一个 `Event::Timer { tag }`。记在数据里：重启之后接着等，过了点的起来就给。同一个 tag 只留最后一个 |
 | `record_start(tag)` / `record_stop(id, send)` | 录一段话，录完给你一个 `Event::Recorded { tag, result }`。清单要了 `mic`、人点了你的按钮才通 |
@@ -424,7 +428,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
-导入在 `qing` 模块里：`log`、`push`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
+导入在 `qing` 模块里：`log`、`push`、`sound`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。

@@ -1,44 +1,16 @@
-//! 把 XGO 的策略文件（ONNX）里的站姿和权重取出来，按顺序写成一段 f32 小端，编进 app。
+//! 读 XGO 的策略文件（ONNX），取出站姿和权重，按顺序排成一段 f32。ADR 0028：策略是文件，app 开机读。
 //!
 //! 一段的顺序：站姿 14、mean 61、div 61、(W, b) × 4。W 是 [输出, 输入]（Gemm 的 transB = 1）。
-//! 策略文件不进仓库：`sim/vibeduck/get.sh` 拉到 image/out/vibeduck。没拉就写空的，app 起来说没有策略。
-//! 别的地方的策略：环境变量 `VIBEDUCK_POLICIES` 指向放 .onnx 的目录。
+//! 只认 XGO 这一种结构：四层全连接，61 → 512 → 256 → 128 → 14。protobuf 自己读几层，不用别的库。
+//! 文件是外来的：读不懂、截断了都回错，不 panic。
 
-use std::path::PathBuf;
-
-const POLICIES: [(&str, &str); 8] = [
-    ("walk", "xgoduck_walk"),
-    ("getup", "xgoduck_getup"),
-    ("sitstand", "xgoduck_sitstand"),
-    ("pick", "xgoduck_pick"),
-    ("roulade", "xgoduck_roulade"),
-    ("kick-left", "xgoduck_ballkick_left"),
-    ("kick-right", "xgoduck_ballkick_right"),
-    ("roller", "xgoduck_roller"),
-];
 const DIMS: [usize; 5] = [61, 512, 256, 128, 14];
 const JOINTS: &str = "left_hip_yaw,left_hip_roll,left_hip_pitch,left_knee,left_ankle,\
 neck_pitch,head_pitch,head_yaw,head_roll,\
 right_hip_yaw,right_hip_roll,right_hip_pitch,right_knee,right_ankle";
 
-fn main() {
-    println!("cargo:rerun-if-env-changed=VIBEDUCK_POLICIES");
-    let dir = std::env::var("VIBEDUCK_POLICIES").map(PathBuf::from).unwrap_or_else(|_| {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../image/out/vibeduck/xgoduck_runtime_arduino/python")
-    });
-    println!("cargo:rerun-if-changed={}", dir.display());
-    let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for (name, file) in POLICIES {
-        let path = dir.join(format!("{file}.onnx"));
-        let blob = match std::fs::read(&path) {
-            Ok(b) => extract(&b).unwrap_or_else(|e| panic!("{}：{e}", path.display())),
-            Err(_) => Vec::new(),
-        };
-        std::fs::write(out.join(format!("{name}.bin")), blob).unwrap();
-    }
-}
-
-fn extract(model: &[u8]) -> Result<Vec<u8>, String> {
+/// 一个策略文件变成一段权重（顺序见上面）。不认识的、形状不对的回为什么。
+pub fn weights(model: &[u8]) -> Result<Vec<f32>, String> {
     let (mut graph, mut meta) = (None, Vec::new());
     for (field, v) in fields(model)? {
         match (field, v) {
@@ -94,7 +66,7 @@ fn extract(model: &[u8]) -> Result<Vec<u8>, String> {
         all.extend(&t.2);
         all.extend(find(&|n| n == format!("mlp.{}.bias", 2 * l), DIMS[l + 1])?);
     }
-    Ok(all.iter().flat_map(|v| v.to_le_bytes()).collect())
+    Ok(all)
 }
 
 /// TensorProto：名字（8）、形状（1）、类型（2，1 是 float）、raw_data（9）或 float_data（4）。
@@ -138,7 +110,7 @@ fn fields(b: &[u8]) -> Result<Vec<(u32, Val<'_>)>, String> {
             }
             2 => {
                 let n = varint(b, &mut i)? as usize;
-                let s = b.get(i..i + n).ok_or("截断了")?;
+                let s = b.get(i..i.checked_add(n).ok_or("截断了")?).ok_or("截断了")?;
                 i += n;
                 Val::Bytes(s)
             }
@@ -173,4 +145,29 @@ fn varint(b: &[u8], i: &mut usize) -> Result<u64, String> {
         }
     }
     Err("varint 太长".into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn broken_files_say_why_and_do_not_panic() {
+        assert!(weights(b"").is_err(), "空的");
+        assert!(weights(b"\x3a\xff\xff\xff\xff\x0f").is_err(), "长度大过文件");
+        assert!(weights(&[0xff; 20]).is_err(), "varint 太长");
+        assert!(weights(b"\x08\x07").is_err(), "没有 graph");
+    }
+
+    /// 真的策略文件：拉过才验（sim/vibeduck/get.sh）。取出来的和 mlp.rs 要的一样长。
+    #[test]
+    fn real_policies_parse_when_present() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/assets");
+        let Ok(b) = std::fs::read(format!("{dir}/xgoduck_walk.onnx")) else { return };
+        let w = weights(&b).unwrap();
+        assert_eq!(w.len(), crate::mlp::LEN);
+        let mut cut = b.clone();
+        cut.truncate(b.len() / 2);
+        assert!(weights(&cut).is_err(), "截了一半");
+    }
 }

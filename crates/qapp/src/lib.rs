@@ -297,6 +297,7 @@ pub mod host {
             pub fn log(ptr: u32, len: u32);
             pub fn push(ptr: u32, len: u32);
             pub fn sound(ptr: u32, len: u32) -> i32;
+            pub fn sound_stop();
             pub fn page(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
             pub fn asset_read(kptr: u32, klen: u32) -> u64;
@@ -369,6 +370,16 @@ pub mod host {
             eprintln!("[wasm-app] 放声音：{} 字节", wav.len());
             wav.len() >= 44 && &wav[..4] == b"RIFF"
         }
+    }
+
+    /// 停掉自己放的、还没放完的那段声音（唱到一半人说别唱了）。系统说的话不归你停：你的那段放完了就不管。
+    pub fn sound_stop() {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::sound_stop()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        eprintln!("[wasm-app] 停声音");
     }
 
     /// 交一页（ADR 0009）：一整屏的界面树，系统画。同一个 ref 的新页顶掉旧的；

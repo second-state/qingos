@@ -109,6 +109,8 @@ pub enum Event {
     Sound(crate::card::Sound),
     /// app 放的一段短声音（ADR 0027）：不带文字，不进卡流。大脑看过静音才交给音频进程（`Speech`）。
     Play { from: String, sound: crate::card::Sound },
+    /// app 要停掉它放的声音（唱到一半人说别唱了）。大脑看它的声音还在放才闭嘴（[`Event::Hush`]）。
+    PlayStop { from: String },
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
     /// 系统合成的一句话的声音（`speak` 角色，ADR 0004 补记 2026-10-24）。只放，不带文字：文字已经在 Say / Ask 里。

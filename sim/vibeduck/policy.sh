@@ -42,7 +42,11 @@ scripts/duck-policy.sh walk "$TMPDIR/bad.onnx" > "$OUT/bad.txt"
 call '{"tool":"duck.policy","args":{}}' > "$OUT/list1.json"
 curl -s -m 10 -H 'X-Qing-Code: 4821' --data-binary @"$TMPDIR/new.onnx" "http://127.0.0.1:8099/api/apps/file?app=duck&name=../x" > "$OUT/escape.json"
 curl -s -m 10 -H 'X-Qing-Code: 4821' --data-binary @"$TMPDIR/new.onnx" "http://127.0.0.1:8099/api/apps/file?app=nobody&name=x.onnx" > "$OUT/nobody.json"
+# 没口令：大的不读请求体就断开，小的回「要先配对」。都不放进数据目录。
 curl -s -m 10 --data-binary @"$TMPDIR/new.onnx" "http://127.0.0.1:8099/api/apps/file?app=duck&name=x.onnx" > "$OUT/nocode.json"
+head -c 1000 "$TMPDIR/new.onnx" > "$TMPDIR/small.onnx"
+curl -s -m 10 --data-binary @"$TMPDIR/small.onnx" "http://127.0.0.1:8099/api/apps/file?app=duck&name=x.onnx" > "$OUT/nocode-small.json"
+ls "$TMPDIR/qing-data/duck/" > "$OUT/data-files.txt" 2>&1
 stop
 
 # 重启：说过用传来的，可传来的现在是坏的。
@@ -90,7 +94,9 @@ err = (bad[1].get("error") or "") if len(bad) == 2 else ""
 check(len(bad) == 2 and bad[0].get("ok") and not bad[1].get("ok") and "读不懂" in err, f"传一个坏的：收下了，不换（{err[:30]}）")
 check(uses("list1", "walk") == "传来的", "不换的时候，还用刚才那个好的")
 check(not j("escape").get("ok") and not j("nobody").get("ok"), "文件名带 ../、没起过的 app：不收")
-check("要先配对" in j("nocode").get("error", ""), "没口令：不收")
+files = open(f"{out}/data-files.txt").read().split()
+check(open(f"{out}/nocode.json").read() == "" and "要先配对" in j("nocode-small").get("error", "") and "in-x.onnx" not in files,
+      "没口令：大的不读就断开，小的说要先配对，都没放进去")
 check("walk：传来的读不懂" in second and "用原来的" in second and uses("list2", "walk") == "原来的",
       "重启：传来的坏了，用原来的")
 again, back = lines("again"), lines("back")

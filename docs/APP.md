@@ -428,7 +428,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 模块导出 `memory`、`qinit()`、`qing_alloc(len)`、`qing_free(ptr, len)`、`qing_call(ptr, len) -> u64`
 （高 32 位回复地址，低 32 位长度）。来回都是 JSON：`{"method", "params"}` 进，`{"result"}` 或 `{"error"}` 出，
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
-导入在 `qing` 模块里：`log`、`push`、`sound`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
+导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。

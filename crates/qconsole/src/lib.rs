@@ -271,7 +271,7 @@ pub fn random_code() -> String {
 // ---- 路由 ----
 
 async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()> {
-    let req = match http::read_request(&mut sock).await? {
+    let req = match http::read_request(&mut sock, |head| authorized(&inner, head)).await? {
         Some(r) => r,
         None => return Ok(()),
     };

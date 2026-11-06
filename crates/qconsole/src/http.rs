@@ -39,7 +39,8 @@ const MAX_BODY: usize = 64 * 1024;
 const MAX_FILE: usize = 8 << 20;
 
 /// 读一个请求。连接一开始就断了返回 None。
-pub async fn read_request(sock: &mut TcpStream) -> Result<Option<Request>> {
+/// 请求体比 [`MAX_BODY`] 大时，只有传文件的路径、`big_ok` 看了请求头说行（验过口令），才接着读（ADR 0028）。
+pub async fn read_request(sock: &mut TcpStream, big_ok: impl FnOnce(&Request) -> bool) -> Result<Option<Request>> {
     let mut buf = Vec::with_capacity(1024);
     let mut tmp = [0u8; 1024];
     let head_end = loop {
@@ -75,7 +76,8 @@ pub async fn read_request(sock: &mut TcpStream) -> Result<Option<Request>> {
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    if len > if path.starts_with("/api/apps/file") { MAX_FILE } else { MAX_BODY } {
+    let mut req = Request { method, path, headers, body: Vec::new() };
+    if len > MAX_BODY && !(len <= MAX_FILE && req.path.starts_with("/api/apps/file") && big_ok(&req)) {
         bail!("请求体太大");
     }
     let mut body = buf[head_end..].to_vec();
@@ -87,12 +89,8 @@ pub async fn read_request(sock: &mut TcpStream) -> Result<Option<Request>> {
         body.extend_from_slice(&tmp[..n]);
     }
     body.truncate(len);
-    Ok(Some(Request {
-        method,
-        path,
-        headers,
-        body,
-    }))
+    req.body = body;
+    Ok(Some(req))
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {

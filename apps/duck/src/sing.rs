@@ -117,7 +117,7 @@ mod tests {
             let (lo, hi) = s.notes.iter().filter(|n| n.0 != 0).fold((u8::MAX, 0), |(lo, hi), n| (lo.min(n.0), hi.max(n.0)));
             let hz = |m: u8| 440.0 * 2f32.powf((m as i32 + s.shift - 69) as f32 / 12.0);
             assert!(hz(lo) > 370.0 && hz(hi) < 900.0, "{} 在鸭子的嗓子里：{:.0} 到 {:.0} 赫兹", s.name, hz(lo), hz(hi));
-            let w = s.render(&Voice::new(5));
+            let w = s.render(&Voice::new(5, sound::Style::Quack));
             let secs = (w.len() - 44) as f32 / 2.0 / RATE as f32;
             assert!((secs - s.secs()).abs() < 0.05, "{}：{secs} 秒", s.name);
             assert_eq!(s.mouth().len(), s.notes.len(), "一个音张一次嘴");
@@ -131,7 +131,7 @@ mod tests {
         assert_eq!([t.lead_in(1), t.lead_in(2), t.lead_in(4)], [0.0, 4.0, 12.0]);
         assert_eq!(Song::find("小星星").unwrap().lead_in(3), 0.0, "不轮唱的一起进");
         // 两只鸭子唱的音高一样、声音不一样。
-        let (a, b) = (t.render(&Voice::new(1)), t.render(&Voice::new(2)));
+        let (a, b) = (t.render(&Voice::new(1, sound::Style::Beep)), t.render(&Voice::new(2, sound::Style::Quack)));
         assert_eq!(a.len(), b.len());
         assert_ne!(a, b);
     }

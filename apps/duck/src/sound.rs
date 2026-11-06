@@ -4,6 +4,9 @@
 //! 存在数据 `voice` 里（lib.rs）。说「换个声音」再随机一个。
 //! 一声「嘎」是一个带鼻音的元音：声带是锯齿波加一点噪声，过两个共振峰（F1、F2）。音高先高后低，嘴（F1）先开后合。
 //! 唱歌也用这里的一个音（`Voice::note`），见 sing.rs。
+//!
+//! 声音有两种叫法（`Style`），同一个种子两种都能出，dragon 定的。
+//! 鸭子叫是上面那样。哔哔声是机器人那样：正弦波加一点三次谐波，音高快速滑动，带颤音，不过共振峰。
 
 pub const RATE: u32 = 16_000;
 
@@ -34,10 +37,31 @@ impl Sfx {
     }
 }
 
-/// 一只鸭子的声音：从一个数算出来，同一个数每次一样。
+/// 声音的叫法。
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Style {
+    Quack,
+    Beep,
+}
+
+impl Style {
+    pub fn name(self) -> &'static str {
+        match self {
+            Style::Quack => "鸭子叫",
+            Style::Beep => "哔哔",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Style> {
+        [Style::Quack, Style::Beep].into_iter().find(|s| s.name() == name)
+    }
+}
+
+/// 一只鸭子的声音：从一个数和叫法算出来，同样的每次一样。
 #[derive(Clone, Copy, Debug)]
 pub struct Voice {
     pub seed: u32,
+    pub style: Style,
     /// 音高（赫兹）。
     f0: f32,
     /// 两个共振峰（赫兹）：F1 跟着嘴开合，F2 定鼻音的颜色。
@@ -47,22 +71,60 @@ pub struct Voice {
     rasp: f32,
     /// 快慢：一声的长短乘它。
     pace: f32,
+    /// 哔哔声的音高（赫兹）、颤音几赫兹、颤多少（音高的几成）、三次谐波占多少。
+    beep_f0: f32,
+    warble_hz: f32,
+    warble: f32,
+    buzz: f32,
 }
 
 impl Voice {
-    pub fn new(seed: u32) -> Voice {
+    pub fn new(seed: u32, style: Style) -> Voice {
         let mut r = Rng(seed | 1);
-        Voice { seed, f0: r.between(380.0, 620.0), f1: r.between(800.0, 1100.0), f2: r.between(1250.0, 1700.0), rasp: r.between(0.05, 0.25), pace: r.between(0.85, 1.2) }
+        Voice {
+            seed,
+            style,
+            f0: r.between(380.0, 620.0),
+            f1: r.between(800.0, 1100.0),
+            f2: r.between(1250.0, 1700.0),
+            rasp: r.between(0.05, 0.25),
+            pace: r.between(0.85, 1.2),
+            beep_f0: r.between(800.0, 1300.0),
+            warble_hz: r.between(12.0, 30.0),
+            warble: r.between(0.02, 0.06),
+            buzz: r.between(0.1, 0.4),
+        }
     }
 
+    /// 叫声的音高（赫兹）。
     pub fn f0(&self) -> f32 {
-        self.f0
+        match self.style {
+            Style::Quack => self.f0,
+            Style::Beep => self.beep_f0,
+        }
     }
 
     /// 一种叫声，整段 WAV。
     pub fn sfx(&self, s: Sfx) -> Vec<u8> {
-        let (f0, p) = (self.f0, self.pace);
+        let (f0, p) = (self.f0(), self.pace);
         let mut pcm = vec![];
+        if self.style == Style::Beep {
+            // 一串短音：往上滑是高兴，往下滑是难过。
+            let shape: &[(f32, f32, f32, f32)] = match s {
+                Sfx::Quack => &[(1.0, 1.5, 0.07, 1.0), (1.4, 0.9, 0.08, 1.0)],
+                Sfx::Hello => &[(0.8, 1.0, 0.07, 1.0), (1.0, 1.25, 0.07, 1.0), (1.25, 1.7, 0.12, 1.0)],
+                Sfx::Wheee => &[(0.7, 2.0, 0.55, 1.0)],
+                Sfx::Settle => &[(0.8, 0.7, 0.1, 0.6)],
+                Sfx::Ouch => &[(1.6, 0.4, 0.35, 1.0)],
+            };
+            for (k, (from, to, secs, loud)) in shape.iter().enumerate() {
+                if k > 0 {
+                    rest(&mut pcm, 0.035 * p);
+                }
+                self.chirp(&mut pcm, f0 * from, f0 * to, secs * p, *loud, self.warble);
+            }
+            return wav(&pcm);
+        }
         match s {
             Sfx::Quack => self.syllable(&mut pcm, f0 * 1.1, f0 * 0.85, 0.16 * p, 1.0, true),
             Sfx::Hello => {
@@ -79,7 +141,31 @@ impl Voice {
 
     /// 唱一个音：`hz` 赫兹，`secs` 秒。音高不滑，嘴开着。
     pub fn note(&self, pcm: &mut Vec<f32>, hz: f32, secs: f32, loud: f32) {
-        self.syllable(pcm, hz, hz, secs, loud, false);
+        match self.style {
+            Style::Quack => self.syllable(pcm, hz, hz, secs, loud, false),
+            // 唱歌颤得轻一点：几只一起唱时音才对得上。
+            Style::Beep => self.chirp(pcm, hz, hz, secs, loud, self.warble * 0.3),
+        }
+    }
+
+    /// 哔一声接在 `pcm` 后面：音高从 `from` 按比例滑到 `to`，颤 `warble`（音高的几成）。
+    fn chirp(&self, pcm: &mut Vec<f32>, from: f32, to: f32, secs: f32, loud: f32, warble: f32) {
+        use std::f32::consts::TAU;
+        let n = (secs * RATE as f32) as usize;
+        let mut phase = 0.0f32;
+        for i in 0..n {
+            let u = i as f32 / n as f32;
+            let t = i as f32 / RATE as f32;
+            let hz = from * (to / from).powf(u) * (1.0 + warble * (TAU * self.warble_hz * t).sin());
+            phase = (phase + hz / RATE as f32).fract();
+            // 三次谐波到了采样率的一半附近就不加：不然会混出别的音。
+            let buzz = if hz * 3.0 < 7000.0 { self.buzz } else { 0.0 };
+            let y = (TAU * phase).sin() + buzz * (3.0 * TAU * phase).sin();
+            // 起音 5 毫秒，最后两成慢慢收。
+            let attack = (i as f32 / (0.005 * RATE as f32)).min(1.0);
+            let release = if u > 0.8 { 0.5 + 0.5 * (std::f32::consts::PI * (u - 0.8) / 0.2).cos() } else { 1.0 };
+            pcm.push(y * attack * release * loud);
+        }
     }
 
     /// 一个音节接在 `pcm` 后面：音高从 `from` 滑到 `to`。`quack` 是嘴最后合上（「嘎」），不然一直开着（「啊」）。
@@ -175,8 +261,8 @@ mod tests {
         w[44..].chunks(2).map(|c| i16::from_le_bytes([c[0], c[1]])).collect()
     }
 
-    /// 自相关估音高（赫兹）：在 `u`（0 到 1）那里取 40 毫秒，找 150 到 1000 赫兹里最像的一个周期。
-    fn pitch(s: &[i16], u: f32) -> f32 {
+    /// 自相关估音高（赫兹）：在 `u`（0 到 1）那里取 40 毫秒，找 150 到 `max` 赫兹里最像的一个周期。
+    fn pitch_upto(s: &[i16], u: f32, max: usize) -> f32 {
         let n = RATE as usize / 25;
         let at = ((s.len() as f32 * u) as usize).min(s.len() - n);
         let mid: Vec<f32> = s[at..at + n].iter().map(|x| *x as f32).collect();
@@ -186,17 +272,21 @@ mod tests {
             let norm = (a.iter().map(|x| x * x).sum::<f32>() * b.iter().map(|y| y * y).sum::<f32>()).sqrt().max(1.0);
             dot / norm
         };
-        // 两个周期也一样像：取够像（到最像的九成）里最短的那个。
-        let lags: Vec<(usize, f32)> = (RATE as usize / 1000..RATE as usize / 150).map(|l| (l, score(l))).collect();
+        // 两个周期也一样像：取够像（到最像的九成）的峰里最短的那个。纯正弦在峰旁边也够像，所以要是峰。
+        let lags: Vec<(usize, f32)> = (RATE as usize / max..RATE as usize / 150).map(|l| (l, score(l))).collect();
         let best = lags.iter().map(|l| l.1).fold(f32::MIN, f32::max);
-        let lag = lags.iter().find(|l| l.1 >= 0.9 * best).unwrap().0;
+        let lag = lags.windows(3).find(|w| w[1].1 >= 0.9 * best && w[1].1 >= w[0].1 && w[1].1 >= w[2].1).map_or(lags[0].0, |w| w[1].0);
         RATE as f32 / lag as f32
+    }
+
+    fn pitch(s: &[i16], u: f32) -> f32 {
+        pitch_upto(s, u, 1000)
     }
 
     #[test]
     fn each_duck_sounds_different_and_the_same_every_time() {
-        let (a, b) = (Voice::new(1), Voice::new(2));
-        assert_eq!(a.sfx(Sfx::Quack), Voice::new(1).sfx(Sfx::Quack), "同一个数每次一样");
+        let (a, b) = (Voice::new(1, Style::Quack), Voice::new(2, Style::Quack));
+        assert_eq!(a.sfx(Sfx::Quack), Voice::new(1, Style::Quack).sfx(Sfx::Quack), "同一个数每次一样");
         assert_ne!(a.sfx(Sfx::Quack), b.sfx(Sfx::Quack));
         let w = a.sfx(Sfx::Quack);
         assert_eq!((&w[..4], &w[8..12], u32::from_le_bytes(w[24..28].try_into().unwrap())), (&b"RIFF"[..], &b"WAVE"[..], RATE));
@@ -210,7 +300,7 @@ mod tests {
 
     #[test]
     fn sounds_have_their_shape() {
-        let v = Voice::new(7);
+        let v = Voice::new(7, Style::Quack);
         let len = |s: Sfx| samples(&v.sfx(s)).len() as f32 / RATE as f32;
         assert!(len(Sfx::Hello) > 2.0 * len(Sfx::Settle), "打招呼两声");
         assert!(len(Sfx::Wheee) > 0.45, "拿起来那声长");
@@ -222,12 +312,31 @@ mod tests {
 
     #[test]
     fn a_note_sings_at_its_pitch() {
-        let v = Voice::new(3);
+        let v = Voice::new(3, Style::Quack);
         let mut pcm = vec![];
         v.note(&mut pcm, 440.0, 0.5, 1.0);
         let s = samples(&wav(&pcm));
         let p = pitch(&s, 0.4);
         assert!((430.0..450.0).contains(&p), "440 赫兹：{p}");
+    }
+
+    #[test]
+    fn beeps_are_another_style_of_the_same_duck() {
+        let (q, b) = (Voice::new(4, Style::Quack), Voice::new(4, Style::Beep));
+        assert_ne!(q.sfx(Sfx::Quack), b.sfx(Sfx::Quack), "同一只鸭子，两种叫法不一样");
+        assert_eq!(b.sfx(Sfx::Ouch), Voice::new(4, Style::Beep).sfx(Sfx::Ouch), "同样的每次一样");
+        assert_ne!(b.sfx(Sfx::Quack), Voice::new(8, Style::Beep).sfx(Sfx::Quack), "每只鸭子哔得不一样");
+        assert!((800.0..1300.0).contains(&b.f0()));
+        let s = samples(&b.sfx(Sfx::Wheee));
+        let (head, tail) = (pitch_upto(&s, 0.1, 3000), pitch_upto(&s, 0.7, 3000));
+        assert!(tail > 1.5 * head, "拿起来往上滑：{head} → {tail}");
+        let s = samples(&b.sfx(Sfx::Ouch));
+        assert!(pitch_upto(&s, 0.1, 3000) > 1.5 * pitch_upto(&s, 0.7, 3000), "摔了往下掉");
+        assert!(s[s.len() - 1].unsigned_abs() < 2000, "收尾不咔一声");
+        let mut pcm = vec![];
+        b.note(&mut pcm, 440.0, 0.5, 1.0);
+        let p = pitch(&samples(&wav(&pcm)), 0.4);
+        assert!((425.0..455.0).contains(&p), "唱歌的调不变：440 赫兹，量到 {p}");
     }
 
     /// 写几段 WAV 给人听：`QING_DUCK_WAVS=目录 cargo test -p duck write_wavs -- --ignored`。
@@ -237,12 +346,15 @@ mod tests {
         let dir = std::env::var("QING_DUCK_WAVS").expect("QING_DUCK_WAVS");
         std::fs::create_dir_all(&dir).unwrap();
         for seed in [1u32, 2, 3] {
-            let v = Voice::new(seed);
-            for s in [Sfx::Hello, Sfx::Quack, Sfx::Wheee, Sfx::Settle, Sfx::Ouch] {
-                std::fs::write(format!("{dir}/duck{seed}-{}.wav", s.name()), v.sfx(s)).unwrap();
-            }
-            for song in crate::sing::SONGS {
-                std::fs::write(format!("{dir}/duck{seed}-{}.wav", song.name), song.render(&v)).unwrap();
+            for style in [Style::Quack, Style::Beep] {
+                let v = Voice::new(seed, style);
+                let who = format!("duck{seed}-{}", style.name());
+                for s in [Sfx::Hello, Sfx::Quack, Sfx::Wheee, Sfx::Settle, Sfx::Ouch] {
+                    std::fs::write(format!("{dir}/{who}-{}.wav", s.name()), v.sfx(s)).unwrap();
+                }
+                for song in crate::sing::SONGS {
+                    std::fs::write(format!("{dir}/{who}-{}.wav", song.name), song.render(&v)).unwrap();
+                }
             }
         }
     }

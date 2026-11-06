@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 叫声和唱歌（apps/duck/src/sound.rs、sing.rs，ADR 0027）对着仿真走一遍。仿真里没有喇叭：看日志和嘴的目标。
-# 连上先打招呼；叫一声；换个声音；唱《两只老虎》的第 2 声部，给一个两秒后的 at：应该再晚两小节（4 秒）进，边唱边张嘴。
+# 连上先打招呼；叫一声；换个声音；换成哔哔声（种子不变）；唱《两只老虎》的第 2 声部，给一个两秒后的 at：应该再晚两小节（4 秒）进，边唱边张嘴。
 # 调用从控制台的 /api/call 进（和手机端一样）。假模型。要先跑过 sim/vibeduck/get.sh。约四十秒。
 #
 #   sim/vibeduck/sing.sh
@@ -24,6 +24,8 @@ for _ in $(seq 40); do api state >/dev/null && break; sleep 0.25; done
 sleep 2
 call '{"tool":"duck.quack","args":{}}' > "$OUT/quack.json"; sleep 1
 call '{"tool":"duck.voice","args":{}}' > "$OUT/voice.json"; sleep 1
+call '{"tool":"duck.voice","args":{"style":"哔哔"}}' > "$OUT/beep.json"; sleep 1
+call '{"tool":"duck.voice","args":{"style":"猫叫"}}' > "$OUT/meow.json"
 call '{"tool":"duck.sing","args":{"song":"不会的歌"}}' > "$OUT/bad.json"
 AT=$(( $(date +%s) + 2 ))
 call "{\"tool\":\"duck.sing\",\"args\":{\"song\":\"两只老虎\",\"part\":2,\"at\":$AT}}" > "$OUT/sing.json"
@@ -52,6 +54,10 @@ check(log.count("叫：打招呼") >= 1, "连上了：打招呼")
 check(j("quack").get("ok") and "叫：叫一声" in log, "叫一声：叫了")
 voice = j("voice")
 check(voice.get("ok") and log.count("叫：打招呼") >= 2, f"换个声音：换了，再打个招呼（{(voice.get('result') or {}).get('pitch_hz')} 赫兹）")
+beep = (j("beep").get("result") or {})
+check(j("beep").get("ok") and beep.get("style") == "哔哔" and beep.get("voice") == (voice.get("result") or {}).get("voice")
+      and log.count("叫：打招呼") >= 3, f"换成哔哔声：还是这只鸭子，再打个招呼（{beep.get('pitch_hz')} 赫兹），接着用哔哔声唱")
+check(not j("meow").get("ok") and "鸭子叫、哔哔" in json.dumps(j("meow"), ensure_ascii=False), "没有的声音：说有哪几种")
 check(not j("bad").get("ok") and "会两只老虎" in json.dumps(j("bad"), ensure_ascii=False), "不会的歌：说会哪几首")
 check(j("sing").get("ok") and "唱：《两只老虎》" in log, "唱了《两只老虎》")
 late = int(open(f"{out}/sang_ms").read()) / 1000 - int(open(f"{out}/at").read())

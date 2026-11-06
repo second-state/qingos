@@ -28,7 +28,7 @@
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
 | `GET /api/state` | 设备现在怎么样 |
-| `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它 |
+| `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |
 | `GET /api/setup`、`POST /api/setup` | 只在热点上：附近的 Wi‑Fi；交上 `{"ssid","psk","code"}` 去连家里的网（code 是新设的控制台口令） |
 
 ## 摇杆怎么发

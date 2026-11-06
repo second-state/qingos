@@ -75,7 +75,7 @@ const QUIET_TICKS: u32 = 25;
 /// 腿的关节：左腿 0–4、右腿 9–13。膝盖是 3 和 12。
 /// 测距（前面 VL53L1X、后面 VL6180X）：这么多个周期没来新的，就当没有这个测距。
 const RANGE_STALE_TICKS: u32 = 10;
-/// 轮滑（XGO 的 Roller mode，策略只会直着滑）：蹬最多多大、一次最多蹬几秒（仿真里 0.2 蹬 2 秒到 0.15 米/秒；
+/// 轮滑（XGO 的 Roller mode，策略会往前滑、刹、跟着航向转）：蹬最多多大、一次最多蹬几秒（仿真里 0.2 蹬 2 秒到 0.15 米/秒；
 /// 桌上蹬 2 秒，看到桌边以后还滑 8 厘米，改成 1.5 秒）、
 /// 不蹬了刹多大、刹几秒（0.15 米/秒时 0.11 米停住；刹久了会往后倒着滑）、前面没地的线放远多少毫米。
 const ROLLER_PUSH: f32 = 0.2;
@@ -83,6 +83,15 @@ const ROLLER_PUSH_S: f32 = 1.5;
 const ROLLER_BRAKE: f32 = -0.2;
 const ROLLER_BRAKE_S: f32 = 1.0;
 const ROLLER_EDGE_MM: f32 = 100.0;
+/// 轮滑的转向那一格是「目标航向减现在的航向」（弧度），训练时限在 ±0.5（xgoduck_velocity_swizzle_env_cfg.py）。
+/// 一直给同一个数它会原地打转（仿真里一秒约 110°）：要跟着航向变小。仿真里转 90° 约 1 秒，多转少转约 10°。
+const ROLLER_AIM: f32 = 0.5;
+
+/// 角度放回 -π 到 π。
+fn wrap(a: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (a + PI).rem_euclid(TAU) - PI
+}
 /// 歪过这么多度，测距不算：刚站起来时躯干还仰着，前面的线打得太远（仿真里 9° 到 14° 时量到 236、308 毫米）。
 /// 平地上走着 99% 的时候不过 4°。
 const RANGE_TILT_DEG: f32 = 8.0;
@@ -485,8 +494,11 @@ pub struct Control {
     pub sfx: Option<Sfx>,
     /// 轮滑模式：脚换成了带轮子的（人说的，app 看不出来）。走用轮滑的策略，不坐、不踢、不翻、不叼、不闲逛。
     pub roller: bool,
-    /// 轮滑时平滑过的命令（蹬、0、0）。
+    /// 轮滑时给策略的命令（蹬，平滑过；0；航向差）。
     glide: [f32; 3],
+    /// 轮滑：陀螺仪积分出来的航向、要朝的航向（弧度，往左是正）。转向命令挪要朝的航向。
+    yaw: f32,
+    aim: f32,
     /// 轮滑：刚才在蹬、这一下蹬了几秒、还要刹几秒。
     pushed: bool,
     push_s: f32,
@@ -564,6 +576,8 @@ impl Control {
             singing: None,
             roller: false,
             glide: [0.0; 3],
+            yaw: 0.0,
+            aim: 0.0,
             pushed: false,
             push_s: 0.0,
             brake_left: 0.0,
@@ -834,6 +848,16 @@ impl Control {
                 };
                 // XGO 的轮滑：命令每次只走四分之一（0.75 × 上次 + 0.25 × 要的），轮子不猛地一冲。
                 self.glide[0] = 0.75 * self.glide[0] + 0.25 * want;
+                // 航向：只在蹬着、或者要转的时候管。刹着、滑着、停着，没要转时，要朝的就是现在朝的：
+                // 被人拿起来转过、刚换脚都不往回转；刹车直着刹（刹的时候还给航向差，桌上五次掉下去两次，不给五次都没掉）。
+                // 要朝的最多领先 ROLLER_AIM：差过半圈会往反方向转。
+                self.yaw = wrap(self.yaw + self.imu.gyro[2] * DT);
+                if want <= 0.0 && self.twist[2] == 0.0 {
+                    self.aim = self.yaw;
+                }
+                let ahead = wrap(self.aim + self.twist[2] * DT - self.yaw).clamp(-ROLLER_AIM, ROLLER_AIM);
+                self.aim = wrap(self.yaw + ahead);
+                self.glide[2] = ahead;
                 (Which::Roller, self.glide, self.looking(), 0.0)
             }
             (Phase::Walk, Task::Idle) => (Which::Walk, self.twist, self.looking(), 0.0),
@@ -1406,15 +1430,16 @@ impl Control {
 
     /// 走 `secs` 秒。前进 -0.18–0.2 米/秒，横移 ±0.3 米/秒（正是往左），转向 ±1 弧度/秒（正是往左）。
     /// 坐着的先站起来：返回 true。
-    /// 轮滑模式只会往前滑：前进是蹬多大劲，最多 [`ROLLER_PUSH`]；`secs` 秒以后刹住。不转、不退、不横着挪。
+    /// 轮滑模式：前进是蹬多大劲，最多 [`ROLLER_PUSH`]；`secs` 秒以后刹住。边滑边转，转向和走路一样。
+    /// 不退、不横着挪；不蹬只转也不行（仿真里站着只转得动三分之一）。
     pub fn walk(&mut self, vx: f32, vy: f32, turn: f32, secs: f32) -> Result<bool, String> {
         self.ready()?;
         if self.roller {
-            if vx <= 0.0 || vy != 0.0 || turn != 0.0 {
-                return Err("轮滑只会往前滑：不转、不退、不横着挪".into());
+            if vx <= 0.0 || vy != 0.0 {
+                return Err("轮滑只会往前滑、边滑边转：不退、不横着挪、不原地转".into());
             }
             self.ahead("往前滑")?;
-            return self.begin(Then::Walk([vx.min(ROLLER_PUSH), 0.0, 0.0], secs.clamp(0.0, 30.0)));
+            return self.begin(Then::Walk([vx.min(ROLLER_PUSH), 0.0, turn.clamp(-1.0, 1.0)], secs.clamp(0.0, 30.0)));
         }
         if vx > 0.0 {
             self.ahead("往前走")?;
@@ -1452,6 +1477,7 @@ impl Control {
         self.stop();
         self.roller = on;
         self.glide = [0.0; 3];
+        (self.yaw, self.aim) = (0.0, 0.0);
         (self.pushed, self.push_s, self.brake_left) = (false, 0.0, 0.0);
         self.sfx = Some(if on { Sfx::Hello } else { Sfx::Quack });
         self.note = Some(if on { "轮滑模式".into() } else { "走路模式".into() });
@@ -2311,8 +2337,8 @@ mod tests {
         assert_eq!((c.roller, c.sfx.take()), (true, Some(Sfx::Hello)), "换成轮滑叫两声");
         assert_eq!(c.now(Cmd::Sit), Err("轮滑的时候不坐：先换回走路的脚，说「走路模式」".into()));
         assert!(c.now(Cmd::Roll).is_err() && c.now(Cmd::Kick(true)).is_err() && c.now(Cmd::Pick).is_err());
-        for bad in [Cmd::Walk(0.0, 0.2, 0.0, 2.0), Cmd::Walk(-0.1, 0.0, 0.0, 2.0), Cmd::Walk(0.1, 0.0, 0.5, 2.0)] {
-            assert_eq!(c.now(bad), Err("轮滑只会往前滑：不转、不退、不横着挪".into()));
+        for bad in [Cmd::Walk(0.0, 0.2, 0.0, 2.0), Cmd::Walk(-0.1, 0.0, 0.0, 2.0), Cmd::Walk(0.0, 0.0, 0.5, 2.0)] {
+            assert_eq!(c.now(bad), Err("轮滑只会往前滑、边滑边转：不退、不横着挪、不原地转".into()));
         }
         c.now(Cmd::Walk(1.0, 0.0, 0.0, 10.0)).unwrap();
         assert_eq!(c.twist, [ROLLER_PUSH, 0.0, 0.0], "蹬的劲有上限");
@@ -2331,6 +2357,45 @@ mod tests {
         c.skate(false).unwrap();
         assert_eq!((c.roller, c.sfx.take(), c.walk_left), (false, Some(Sfx::Quack), 0.0), "换回走路叫一声，先停下");
         assert!(c.now(Cmd::Sit).is_ok());
+    }
+
+    #[test]
+    fn skating_turns_toward_an_aim_and_holds_it() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        c.skate(true).unwrap();
+        let mut seq = 2;
+        let mut run = |c: &mut Control, n: u32, wz: f32| {
+            for _ in 0..n {
+                c.feed(Sensor { gyro: [0.0, 0.0, wz], ..standing(seq) });
+                c.tick();
+                seq += 1;
+            }
+        };
+        // 往左转 1 弧度/秒，身体没转：航向差一点点加上去，最多 0.5。
+        c.now(Cmd::Walk(0.2, 0.0, 1.0, 3.0)).unwrap();
+        run(&mut c, 10, 0.0);
+        assert!(c.glide[2] > 0.15 && c.glide[2] < 0.25, "航向差跟着转向加：{}", c.glide[2]);
+        run(&mut c, 40, 0.0);
+        assert_eq!(c.glide[2], ROLLER_AIM, "最多领先 0.5，不过半圈");
+        // 身体往左转得比要的快：航向差变小。
+        run(&mut c, 20, 2.0);
+        assert!(c.glide[2] < 0.3, "转过来了，航向差变小：{}", c.glide[2]);
+        // 直着蹬，有人把它往左拧：往右转回来。
+        c.now(Cmd::Walk(0.2, 0.0, 0.0, 3.0)).unwrap();
+        run(&mut c, 5, 0.0);
+        let before = c.glide[2];
+        run(&mut c, 10, 1.0);
+        assert!(c.glide[2] < before - 0.1, "被拧了，往回转：{} → {}", before, c.glide[2]);
+        // 蹬完（最多 1.5 秒）刹着、停着：要朝的跟着现在朝的，直着刹，不往回转。
+        run(&mut c, 80, 0.0);
+        run(&mut c, 5, 1.0);
+        assert!(c.glide[2].abs() < 1e-6, "刹着被拧：直着刹，不转：{}", c.glide[2]);
+        run(&mut c, 100, 0.0);
+        run(&mut c, 20, 1.0);
+        assert!(c.glide[2].abs() < 1e-6, "停着被拿起来转：不往回转：{}", c.glide[2]);
     }
 
     fn front(mm: u16, status: u8) -> Range {

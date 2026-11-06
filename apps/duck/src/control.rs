@@ -9,6 +9,8 @@ use crate::idle::{Idle, Want};
 use crate::mlp::{Mlp, IN, OUT};
 use crate::record::Records;
 use crate::tune::Tune;
+use crate::sing::Song;
+use crate::sound::Sfx;
 use crate::wire::{self, target, Done, Found, Ground, Health, Range, Sensor, Side, Tool, JOINTS, MOUTH};
 
 /// 一个周期（秒）。清单的 rate_hz 是 50。
@@ -73,6 +75,14 @@ const QUIET_TICKS: u32 = 25;
 /// 腿的关节：左腿 0–4、右腿 9–13。膝盖是 3 和 12。
 /// 测距（前面 VL53L1X、后面 VL6180X）：这么多个周期没来新的，就当没有这个测距。
 const RANGE_STALE_TICKS: u32 = 10;
+/// 轮滑（XGO 的 Roller mode，策略只会直着滑）：蹬最多多大、一次最多蹬几秒（仿真里 0.2 蹬 2 秒到 0.15 米/秒；
+/// 桌上蹬 2 秒，看到桌边以后还滑 8 厘米，改成 1.5 秒）、
+/// 不蹬了刹多大、刹几秒（0.15 米/秒时 0.11 米停住；刹久了会往后倒着滑）、前面没地的线放远多少毫米。
+const ROLLER_PUSH: f32 = 0.2;
+const ROLLER_PUSH_S: f32 = 1.5;
+const ROLLER_BRAKE: f32 = -0.2;
+const ROLLER_BRAKE_S: f32 = 1.0;
+const ROLLER_EDGE_MM: f32 = 100.0;
 /// 歪过这么多度，测距不算：刚站起来时躯干还仰着，前面的线打得太远（仿真里 9° 到 14° 时量到 236、308 毫米）。
 /// 平地上走着 99% 的时候不过 4°。
 const RANGE_TILT_DEG: f32 = 8.0;
@@ -154,15 +164,18 @@ pub enum Which {
     Roulade,
     KickLeft,
     KickRight,
+    /// 轮滑（XGO 的 Roller mode）：要换带轮子的脚。
+    Roller,
 }
 
-pub const NAMES: [&str; 7] = ["walk", "getup", "sitstand", "pick", "roulade", "kick-left", "kick-right"];
+pub const NAMES: [&str; 8] = ["walk", "getup", "sitstand", "pick", "roulade", "kick-left", "kick-right", "roller"];
 
 impl Which {
     fn scale(self) -> f32 {
         match self {
             Which::Sitstand => 1.1,
             Which::KickLeft | Which::KickRight => 0.8,
+            Which::Roller => 0.7,
             _ => 1.0,
         }
     }
@@ -171,6 +184,7 @@ impl Which {
         match self {
             Which::KickLeft | Which::KickRight => (0.0, 0.0),
             Which::Roulade => (0.15, 0.15),
+            Which::Roller => (0.4, 0.5),
             _ => (t.leg_smooth, t.head_smooth),
         }
     }
@@ -357,6 +371,15 @@ fn adoptable(found: &[Found]) -> Option<u8> {
     }
 }
 
+/// 在唱的歌：等到哪一秒（Unix）、再等几秒（轮唱晚进的）、唱了几秒、每个音张嘴的时段。
+struct Singing {
+    song: &'static Song,
+    at: Option<i64>,
+    wait: f32,
+    t: f32,
+    mouth: Vec<(f32, f32)>,
+}
+
 /// 一个测距：最近一帧和它来了几个周期，连着几次看到没地、看到有东西。没接是 `last` 为 None。
 #[derive(Default)]
 struct Ranger {
@@ -458,6 +481,20 @@ pub struct Control {
     cal: Option<(u32, Vec<(f32, f32)>)>,
     /// 调参改了要存（校准串扰改的）。lib.rs 取走去存。
     pub tune_dirty: bool,
+    /// 要叫一声（sound.rs）。lib.rs 拿走、合成、交给系统放。
+    pub sfx: Option<Sfx>,
+    /// 轮滑模式：脚换成了带轮子的（人说的，app 看不出来）。走用轮滑的策略，不坐、不踢、不翻、不叼、不闲逛。
+    pub roller: bool,
+    /// 轮滑时平滑过的命令（蹬、0、0）。
+    glide: [f32; 3],
+    /// 轮滑：刚才在蹬、这一下蹬了几秒、还要刹几秒。
+    pushed: bool,
+    push_s: f32,
+    brake_left: f32,
+    /// 在唱的歌（sing.rs）：等到点再唱，唱的时候跟着音张嘴。
+    singing: Option<Singing>,
+    /// 到点了，要唱这首：lib.rs 拿走、合成、交给系统放。
+    pub sing_now: Option<&'static Song>,
 }
 
 impl Control {
@@ -521,6 +558,14 @@ impl Control {
             xtalk_sent: None,
             cal: None,
             tune_dirty: false,
+            sfx: None,
+            singing: None,
+            roller: false,
+            glide: [0.0; 3],
+            pushed: false,
+            push_s: 0.0,
+            brake_left: 0.0,
+            sing_now: None,
         }
     }
 
@@ -717,6 +762,7 @@ impl Control {
             }
             if was == Phase::Walk && self.rec.phase() != Phase::Walk {
                 self.falls += 1;
+                self.sfx = Some(Sfx::Ouch);
                 self.note = Some(if soon {
                     format!("要摔了（第 {} 次）：先放软，落了地再爬起来", self.falls)
                 } else {
@@ -741,6 +787,7 @@ impl Control {
         }
         self.guard_edge();
         self.behave();
+        self.sing_tick();
         if let Some(q) = self.pickup(&q_now) {
             self.want = q;
             self.doing = ("停在站姿", [0.0; 3], [0.0; 4]);
@@ -758,6 +805,33 @@ impl Control {
                 // 叼东西的相位当成转向命令给：(cos, sin, 0)。前 40% 嘴张着。
                 let a = std::f32::consts::TAU * phi;
                 (Which::Pick, [a.cos(), a.sin(), 0.0], Z4, if phi < PICK_CLOSE_PHI { MOUTH_OPEN } else { 0.0 })
+            }
+            (Phase::Walk, Task::Idle) if self.roller => {
+                // 轮滑策略的前进是蹬：正的是蹬、加速，0 是滑，负的是刹（XGO 训练的配置）。一直蹬就一直加速，量不到速度：
+                // 一次最多蹬 ROLLER_PUSH_S 秒，不蹬了刹一下，不然滑出去好远。摇杆一直推着就是蹬、刹、蹬、刹。
+                let want = if self.twist[0] > 0.0 && self.push_s < ROLLER_PUSH_S && self.brake_left <= 0.0 {
+                    self.pushed = true;
+                    self.push_s += DT;
+                    self.twist[0]
+                } else {
+                    if self.twist[0] > 0.0 && self.push_s >= ROLLER_PUSH_S {
+                        self.twist = [0.0; 3];
+                        self.walk_left = 0.0;
+                    }
+                    if std::mem::take(&mut self.pushed) {
+                        self.brake_left = ROLLER_BRAKE_S;
+                    }
+                    if self.brake_left > 0.0 {
+                        self.brake_left -= DT;
+                        ROLLER_BRAKE
+                    } else {
+                        self.push_s = 0.0;
+                        0.0
+                    }
+                };
+                // XGO 的轮滑：命令每次只走四分之一（0.75 × 上次 + 0.25 × 要的），轮子不猛地一冲。
+                self.glide[0] = 0.75 * self.glide[0] + 0.25 * want;
+                (Which::Roller, self.glide, self.looking(), 0.0)
             }
             (Phase::Walk, Task::Idle) => (Which::Walk, self.twist, self.looking(), 0.0),
             _ => (Which::Getup, Z3, Z4, 0.0),
@@ -809,10 +883,54 @@ impl Control {
                 self.task = if phi >= 1.0 { Task::Idle } else { Task::Pick(phi) };
             }
         }
-        q[MOUTH] = mouth;
+        q[MOUTH] = if mouth == 0.0 && phase == Phase::Walk { self.sing_mouth() } else { mouth };
         self.want = q;
         self.doing = if phase == Phase::Hold { ("保持站姿", Z3, Z4) } else { (NAMES[which as usize], twist, head) };
         Some(target(!self.dry, &q))
+    }
+
+    /// 唱一首歌，第 `part` 声部。`at` 是一起开始的那一秒（Unix），None 是现在。在唱的换成这首。
+    /// 钟只给到秒：等到「秒变成 at」的那个周期才算到点，差不过一个周期（20 毫秒）。几只鸭子才对得齐。
+    pub fn sing(&mut self, song: &'static Song, part: u8, at: Option<i64>) {
+        let wait = song.lead_in(part);
+        self.singing = Some(Singing { song, at, wait, t: 0.0, mouth: song.mouth() });
+        let when = at.map(|a| format!("{} 秒后", a - self.unix)).unwrap_or_else(|| "现在".into());
+        self.note = Some(format!("{when}唱《{}》第 {part} 声部，再晚 {wait} 秒进", song.name));
+    }
+
+    /// 唱歌的一个周期：到点叫 lib.rs 放声音，唱完了收起来。
+    fn sing_tick(&mut self) {
+        let Some(s) = &mut self.singing else { return };
+        if let Some(at) = s.at {
+            if self.unix < at {
+                return;
+            }
+            s.at = None;
+            if s.wait <= 0.0 {
+                self.sing_now = Some(s.song);
+                return;
+            }
+        }
+        if s.wait > 0.0 {
+            s.wait -= DT;
+            if s.wait <= 0.0 {
+                self.sing_now = Some(s.song);
+            }
+            return;
+        }
+        s.t += DT;
+        if s.t > s.song.secs() {
+            self.note = Some(format!("《{}》唱完了", s.song.name));
+            self.singing = None;
+        }
+    }
+
+    /// 唱的时候嘴张多大：在一个音里张开，音和音之间合上。
+    fn sing_mouth(&self) -> f32 {
+        match &self.singing {
+            Some(s) if s.at.is_none() && s.wait <= 0.0 && s.mouth.iter().any(|(a, b)| (*a..*b).contains(&s.t)) => MOUTH_OPEN * 0.7,
+            _ => 0.0,
+        }
     }
 
     /// MCU 来了一帧测距。
@@ -829,7 +947,8 @@ impl Control {
         // 只在站稳、走着时看：坐下、翻、踢、歪着的时候，测距打到的不是脚边的地。
         let looking = self.rec.phase() == Phase::Walk && self.task == Task::Idle && self.held.is_none() && self.imu.tilt_deg() < RANGE_TILT_DEG;
         let (edge_mm, near_mm) = match side {
-            Side::Front => (self.tune.front_edge_mm, self.tune.front_near_mm),
+            // 轮滑的站姿身子仰一点，平地上量到 230 毫米左右，滑的时候还晃：没地的线放远一些。
+            Side::Front => (self.tune.front_edge_mm + if self.roller { ROLLER_EDGE_MM } else { 0.0 }, self.tune.front_near_mm),
             Side::Back => (self.tune.back_edge_mm, 0.0),
         };
         let (no_floor, near) = match r.ground() {
@@ -969,11 +1088,14 @@ impl Control {
             && self.centering.is_none()
             && self.tooling.is_none()
             && (self.walk_left <= 0.0 || self.idle.wandering);
-        let standing = self.task == Task::Idle && !self.low && !self.hot && !self.empty;
+        // 轮滑不闲逛：滑得快，自己滑走没人看着。
+        let standing = self.task == Task::Idle && !self.low && !self.hot && !self.empty && !self.roller;
         let was = self.idle.wandering;
         match self.idle.tick(still, standing, &self.tune) {
             Want::Nothing => {}
             // 坐下打盹不算「刚坐下」（不设 wait）：设了就不算没人管，又醒了。
+            // 轮滑的脚坐不下：站着打盹，头垂下来。
+            Want::Sit if self.roller => self.note = Some("没人管，站着打盹".into()),
             Want::Sit => {
                 self.twist = [0.0; 3];
                 self.walk_left = 0.0;
@@ -1015,7 +1137,7 @@ impl Control {
             self.quiet = QUIET_TICKS;
             return None;
         }
-        let home = self.nets[Which::Walk as usize].home();
+        let home = self.nets[if self.roller { Which::Roller } else { Which::Walk } as usize].home();
         let Some(h) = self.held.as_mut() else {
             // 歪着的时候腿也差得多：躺着重新用力，策略把身体翻起来那一下就是。身体站直满 0.5 秒再数。
             // 正在往下倒的不重新等：手提起来时身体也晃，角速度会过线，重新等就判晚了。
@@ -1044,6 +1166,7 @@ impl Control {
             self.walk_left = 0.0;
             self.queue.clear();
             self.note = Some("被拿起来了：腿停下，放回地上站着".into());
+            self.sfx = Some(Sfx::Wheee);
             return self.pickup(q_now);
         };
         h.ticks += 1;
@@ -1064,6 +1187,7 @@ impl Control {
                 self.reset = true;
                 self.quiet = QUIET_TICKS;
                 self.note = Some("放回地上了".into());
+                self.sfx = Some(Sfx::Settle);
                 return None;
             }
         }
@@ -1268,8 +1392,16 @@ impl Control {
 
     /// 走 `secs` 秒。前进 -0.18–0.2 米/秒，横移 ±0.3 米/秒（正是往左），转向 ±1 弧度/秒（正是往左）。
     /// 坐着的先站起来：返回 true。
+    /// 轮滑模式只会往前滑：前进是蹬多大劲，最多 [`ROLLER_PUSH`]；`secs` 秒以后刹住。不转、不退、不横着挪。
     pub fn walk(&mut self, vx: f32, vy: f32, turn: f32, secs: f32) -> Result<bool, String> {
         self.ready()?;
+        if self.roller {
+            if vx <= 0.0 || vy != 0.0 || turn != 0.0 {
+                return Err("轮滑只会往前滑：不转、不退、不横着挪".into());
+            }
+            self.ahead("往前滑")?;
+            return self.begin(Then::Walk([vx.min(ROLLER_PUSH), 0.0, 0.0], secs.clamp(0.0, 30.0)));
+        }
         if vx > 0.0 {
             self.ahead("往前走")?;
         }
@@ -1287,7 +1419,33 @@ impl Control {
         Ok(())
     }
 
+    /// 轮滑模式不做的动作：XGO 的轮滑策略只会滑，别的策略是照走路的脚训的。
+    fn on_feet(&self, what: &str) -> Result<(), String> {
+        if self.roller {
+            return Err(format!("轮滑的时候不{what}：先换回走路的脚，说「走路模式」"));
+        }
+        Ok(())
+    }
+
+    /// 换脚：`on` 是换上了带轮子的脚。只在站着、没在做事时换；换了先停下。
+    pub fn skate(&mut self, on: bool) -> Result<(), String> {
+        if self.roller == on {
+            return Ok(());
+        }
+        if self.task != Task::Idle || self.rec.phase() != Phase::Walk {
+            return Err("先站好再换".into());
+        }
+        self.stop();
+        self.roller = on;
+        self.glide = [0.0; 3];
+        (self.pushed, self.push_s, self.brake_left) = (false, 0.0, 0.0);
+        self.sfx = Some(if on { Sfx::Hello } else { Sfx::Quack });
+        self.note = Some(if on { "轮滑模式".into() } else { "走路模式".into() });
+        Ok(())
+    }
+
     pub fn sit(&mut self) -> Result<(), String> {
+        self.on_feet("坐")?;
         self.ready()?;
         self.busy()?;
         self.twist = [0.0; 3];
@@ -1320,12 +1478,14 @@ impl Control {
     }
 
     pub fn kick(&mut self, left: bool) -> Result<bool, String> {
+        self.on_feet("踢")?;
         self.strong()?;
         self.ready()?;
         self.begin(Then::Do(Task::Kick { left, left_s: KICK_S }))
     }
 
     pub fn roll(&mut self) -> Result<bool, String> {
+        self.on_feet("翻")?;
         self.strong()?;
         self.ready()?;
         self.ahead("翻")?;
@@ -1333,6 +1493,7 @@ impl Control {
     }
 
     pub fn pick(&mut self) -> Result<bool, String> {
+        self.on_feet("叼")?;
         self.ready()?;
         self.begin(Then::Do(Task::Pick(0.0)))
     }
@@ -1625,6 +1786,7 @@ impl Control {
                 "what": what, "refused": refused, "ago_s": r1(*ticks as f32 * DT),
             })),
             "idle": self.idle.mood(),
+            "roller": self.roller,
             "range": {
                 "front": self.ranges[0].last.map(|(r, _)| serde_json::json!({ "mm": r.mm, "status": r.status, "mcps": r2(r.mcps()) })),
                 "back": self.ranges[1].last.map(|(r, _)| serde_json::json!({ "mm": r.mm, "status": r.status, "mcps": r2(r.mcps()) })),
@@ -1660,6 +1822,7 @@ impl Control {
             "task": format!("{:?}", self.task),
             "walking": self.walk_left > 0.0,
             "idle": self.idle.mood(),
+            "roller": self.roller,
             "front_mm": self.ranges[0].last.and_then(|(r, _)| match r.ground() { Ground::At(mm) => Some(mm), _ => None }),
             "back_mm": self.ranges[1].last.and_then(|(r, _)| match r.ground() { Ground::At(mm) => Some(mm), _ => None }),
             "ahead": self.blocked_ahead(),
@@ -1779,7 +1942,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, acc: [f32; 3], gyro: [f32; 3], q: f32| {
             seq += 1;
@@ -1844,7 +2007,7 @@ mod tests {
     #[test]
     fn link_loss_relaxes_until_next_command() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         assert_eq!(c.tick(), None, "没见过身体不发");
         c.feed(standing(1));
         assert_eq!(c.tick().unwrap()[1], 1, "一开始就用力");
@@ -1864,7 +2027,7 @@ mod tests {
     #[test]
     fn dry_computes_but_never_powers() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.dry(true);
         c.feed(standing(1));
         c.walk(0.1, 0.0, 0.0, 1.0).unwrap();
@@ -1896,7 +2059,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, q: [f32; JOINTS]| {
             seq += 1;
@@ -1937,7 +2100,7 @@ mod tests {
     #[test]
     fn center_only_when_relaxed_and_blocks_moves() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         assert!(c.center(0).is_err(), "身体没连上");
         c.feed(standing(1));
         c.tick();
@@ -1965,7 +2128,7 @@ mod tests {
     #[test]
     fn moves_from_sitting_stand_up_first() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.sit().unwrap();
@@ -1995,7 +2158,7 @@ mod tests {
     #[test]
     fn later_waits_for_the_move_before() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         assert_eq!(c.later(Cmd::Walk(0.0, 0.0, 1.0, 0.5)), Ok(Some(false)), "前面没事：现在做");
@@ -2030,7 +2193,7 @@ mod tests {
     #[test]
     fn idle_looks_wanders_naps_and_any_command_wakes_it() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         (c.tune.idle_s, c.tune.nap_s, c.tune.wander_s) = (3.0, 40.0, 4.0);
         let mut seq = 0;
         let mut run = |c: &mut Control, secs: f32| {
@@ -2067,6 +2230,66 @@ mod tests {
         assert!(!c.idle.napping);
     }
 
+    #[test]
+    fn sings_its_part_on_time_and_moves_the_mouth() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let song = Song::find("两只老虎").unwrap();
+        // 叫它的时候已经过了这一秒的 0.3 秒：到点要按秒变的那一刻算，不按叫它的时候算。
+        c.unix = 1000;
+        c.sing(song, 2, Some(1001));
+        let (mut started, mut mouths) = (None, vec![]);
+        for i in 0..((1.0 + 4.0 + song.secs() + 1.0) / DT) as u32 {
+            c.unix = 1000 + ((i as f32 * DT + 0.3) as i64);
+            c.feed(standing(i + 1));
+            c.tick();
+            if c.sing_now.take().is_some() {
+                started = Some(i as f32 * DT);
+            }
+            mouths.push(c.want[MOUTH]);
+        }
+        let at = started.expect("到点唱了");
+        assert!((at - 4.7).abs() < 0.05, "到点（0.7 秒后）再晚两小节（4 秒）进：{at}");
+        let before = &mouths[..(4.6 / DT) as usize];
+        assert!(before.iter().all(|m| *m == 0.0), "没唱的时候不张嘴");
+        let during = &mouths[(4.7 / DT) as usize..((4.7 + song.secs()) / DT) as usize];
+        let open = during.iter().filter(|m| **m > 0.0).count() as f32 / during.len() as f32;
+        assert!((0.7..0.9).contains(&open), "唱的时候八成时间张着嘴：{open}");
+        assert!(c.singing.is_none() && mouths.last() == Some(&0.0), "唱完了收起来");
+    }
+
+    #[test]
+    fn skating_only_glides_and_turns() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        c.skate(true).unwrap();
+        assert_eq!((c.roller, c.sfx.take()), (true, Some(Sfx::Hello)), "换成轮滑叫两声");
+        assert_eq!(c.now(Cmd::Sit), Err("轮滑的时候不坐：先换回走路的脚，说「走路模式」".into()));
+        assert!(c.now(Cmd::Roll).is_err() && c.now(Cmd::Kick(true)).is_err() && c.now(Cmd::Pick).is_err());
+        for bad in [Cmd::Walk(0.0, 0.2, 0.0, 2.0), Cmd::Walk(-0.1, 0.0, 0.0, 2.0), Cmd::Walk(0.1, 0.0, 0.5, 2.0)] {
+            assert_eq!(c.now(bad), Err("轮滑只会往前滑：不转、不退、不横着挪".into()));
+        }
+        c.now(Cmd::Walk(1.0, 0.0, 0.0, 10.0)).unwrap();
+        assert_eq!(c.twist, [ROLLER_PUSH, 0.0, 0.0], "蹬的劲有上限");
+        let mut cmds = vec![];
+        for i in 0..200 {
+            c.feed(standing(2 + i));
+            c.tick();
+            cmds.push(c.glide[0]);
+        }
+        assert_eq!(c.doing.0, "roller");
+        assert!(cmds[10] > 0.18 && cmds[10] < ROLLER_PUSH, "蹬的劲慢慢加上去：{}", cmds[10]);
+        assert!(cmds[74] > 0.18 && cmds[85] < 0.0, "要走十秒也只蹬 1.5 秒：{} {}", cmds[74], cmds[85]);
+        let low = cmds.iter().cloned().fold(f32::MAX, f32::min);
+        assert!(low < -0.18 && c.walk_left == 0.0, "蹬完了刹一下，这一段走完了：{low}");
+        assert!(cmds[199].abs() < 0.01, "刹一秒就松开，不往后倒着滑：{}", cmds[199]);
+        c.skate(false).unwrap();
+        assert_eq!((c.roller, c.sfx.take(), c.walk_left), (false, Some(Sfx::Quack), 0.0), "换回走路叫一声，先停下");
+        assert!(c.now(Cmd::Sit).is_ok());
+    }
+
     fn front(mm: u16, status: u8) -> Range {
         Range { side: Side::Front, mm, status, rate: 3 * 128 }
     }
@@ -2081,7 +2304,7 @@ mod tests {
     #[test]
     fn stops_at_the_edge_or_an_obstacle_and_wander_turns_back() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         let mut seq = 0;
         let mut run = |c: &mut Control, ticks: u32, f: Range, b: Range| {
             for i in 0..ticks {
@@ -2154,7 +2377,7 @@ mod tests {
     #[test]
     fn calibrates_back_crosstalk_with_a_card_at_ten_centimetres() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.range(front(FLOOR.0, 0));
         assert!(c.calibrate_range().is_err(), "只接了前面：没有后面的测距");
@@ -2188,7 +2411,7 @@ mod tests {
     #[test]
     fn battery_low_then_empty_rests_until_charged() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.health(health(40, 80));
@@ -2229,7 +2452,7 @@ mod tests {
     #[test]
     fn hot_servo_rests_until_cool() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         let mut h = health(45, 80);
@@ -2258,7 +2481,7 @@ mod tests {
     #[test]
     fn stop_cancels_and_walk_is_clamped() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.sit().unwrap();
@@ -2283,7 +2506,7 @@ mod tests {
     #[test]
     fn stick_wins_while_driving() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.not_driving().unwrap();
@@ -2308,7 +2531,7 @@ mod tests {
     #[test]
     fn servo_tools_check_before_they_send() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         assert!(c.tool(Tool::Scan).is_err(), "身体没连上");
         c.feed(standing(1));
         c.tick();
@@ -2349,7 +2572,7 @@ mod tests {
     #[test]
     fn adopts_a_new_servo_by_itself() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         let mut seq = 0;
         let mut run = |c: &mut Control, n: u32| {
             for _ in 0..n {
@@ -2409,7 +2632,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..7).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, acc: [f32; 3]| {
             seq += 1;

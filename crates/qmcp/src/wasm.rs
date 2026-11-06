@@ -7,6 +7,7 @@
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
 //! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
+//! `sound`（放一段短声音，不进卡流，ADR 0027）、
 //! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
@@ -29,6 +30,10 @@ pub const DEADLINE_SECS: u64 = 30;
 
 /// 定频调用一次最多几秒（epoch 一秒一跳，所以是 1–2 秒）。正常一次是毫秒级。
 const TICK_DEADLINE_SECS: u64 = 2;
+
+/// app 放的一段声音最长几秒（ADR 0027），按 16 kHz 单声道 16 位算字节。
+const CLIP_MAX_SECS: usize = 30;
+const CLIP_MAX_BYTES: usize = 44 + CLIP_MAX_SECS * 16_000 * 2;
 
 /// 清单的 rate_hz 最高多少。
 pub const MAX_RATE_HZ: u32 = 200;
@@ -379,6 +384,22 @@ impl WasmApp {
                 }
                 Err(e) => eprintln!("[wasm] {} 推的卡不认识：{e}", c.data().name),
             }
+        })?;
+        // 放一段短声音（ADR 0027）：WAV 的字节，最长 CLIP_MAX_SECS 秒。不是 WAV、太长的丢掉。
+        linker.func_wrap("qing", "sound", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            if n as usize > CLIP_MAX_BYTES {
+                eprintln!("[wasm] {} 放的声音太长（{n} 字节），丢掉", c.data().name);
+                return -1;
+            }
+            let raw = bytes(&mem, &c, p, n);
+            if raw.len() < 44 || &raw[..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
+                eprintln!("[wasm] {} 放的不是 WAV，丢掉", c.data().name);
+                return -1;
+            }
+            let sound = qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&raw) };
+            c.data().bus.emit(Event::Play { from: c.data().name.clone(), sound });
+            0
         })?;
         // 交一页（ADR 0009）：谁的页由运行时盖章，app 写的 from 不算。
         linker.func_wrap("qing", "page", |mut c: Caller<'_, Host>, p: u32, n: u32| {

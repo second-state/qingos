@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-const POLICIES: [(&str, &str); 7] = [
+const POLICIES: [(&str, &str); 8] = [
     ("walk", "xgoduck_walk"),
     ("getup", "xgoduck_getup"),
     ("sitstand", "xgoduck_sitstand"),
@@ -14,6 +14,7 @@ const POLICIES: [(&str, &str); 7] = [
     ("roulade", "xgoduck_roulade"),
     ("kick-left", "xgoduck_ballkick_left"),
     ("kick-right", "xgoduck_ballkick_right"),
+    ("roller", "xgoduck_roller"),
 ];
 const DIMS: [usize; 5] = [61, 512, 256, 128, 14];
 const JOINTS: &str = "left_hip_yaw,left_hip_roll,left_hip_pitch,left_knee,left_ankle,\

@@ -12,11 +12,14 @@
 mod control;
 mod mlp;
 mod idle;
+mod sing;
+mod sound;
 mod record;
 mod tune;
 mod wire;
 
 use control::{Cmd, Control, NAMES};
+use sound::{Sfx, Voice};
 use mlp::Mlp;
 use record::Records;
 use tune::Tune;
@@ -25,6 +28,8 @@ use std::sync::Mutex;
 use wire::{Done, Health, Sensor, Tool};
 
 static CTRL: Mutex<Option<Control>> = Mutex::new(None);
+/// 这只鸭子的声音（sound.rs）：第一帧传感器来了才定，没定是 None。
+static VOICE: Mutex<Option<Voice>> = Mutex::new(None);
 
 /// 编进来的权重按 4 字节对齐，直接当 f32 用（wasm 是小端）。
 #[repr(C, align(4))]
@@ -45,7 +50,7 @@ fn floats(b: &'static [u8]) -> &'static [f32] {
 }
 
 fn policies() -> Option<Vec<Mlp>> {
-    let blobs = [blob!("walk"), blob!("getup"), blob!("sitstand"), blob!("pick"), blob!("roulade"), blob!("kick-left"), blob!("kick-right")];
+    let blobs = [blob!("walk"), blob!("getup"), blob!("sitstand"), blob!("pick"), blob!("roulade"), blob!("kick-left"), blob!("kick-right"), blob!("roller")];
     debug_assert_eq!(blobs.len(), NAMES.len());
     blobs.into_iter().map(Mlp::new).collect()
 }
@@ -55,6 +60,10 @@ fn tick() {
     let Some(c) = g.as_mut() else { return };
     c.unix = host::now().0;
     while let Some(f) = host::mcu_recv() {
+        if VOICE.lock().unwrap().is_none() {
+            *VOICE.lock().unwrap() = Some(load_voice(&f));
+            c.sfx = Some(Sfx::Hello);
+        }
         if let Some(s) = Sensor::parse(&f) {
             c.feed(s);
         } else if let Some((joint, ok)) = wire::centered(&f) {
@@ -87,6 +96,16 @@ fn tick() {
     if let Some(n) = c.note.take() {
         host::log(&n);
     }
+    if let Some(s) = c.sfx.take() {
+        quack(s);
+    }
+    if let Some(song) = c.sing_now.take() {
+        match *VOICE.lock().unwrap() {
+            Some(v) if host::sound(&song.render(&v)) => host::log(&format!("唱：《{}》", song.name)),
+            Some(_) => host::log(&format!("《{}》没放出来", song.name)),
+            None => host::log("还没连上 MCU，没定声音，唱不了"),
+        }
+    }
     if let Some(b) = c.records.due() {
         if let Err(e) = host::data_write(RECORDS, &b) {
             host::log(&format!("舵机记录没存上：{e}"));
@@ -111,6 +130,16 @@ const STICK_S: f32 = 0.5;
 fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
     if [lx, ly, rx].iter().all(|a| *a == 0.0) {
         c.release();
+        return;
+    }
+    // 轮滑只会往前滑：推上去是蹬，别的方向不管，松开就刹。
+    if c.roller {
+        if ly <= 0.0 {
+            c.release();
+            return;
+        }
+        let why = c.drive(Cmd::Walk(ly * 0.2, 0.0, 0.0, STICK_S)).err();
+        c.ask(format!("摇杆 {lx:.2} {ly:.2} {rx:.2}"), why);
         return;
     }
     let vx = ly * if ly > 0.0 { 0.2 } else { 0.18 };
@@ -316,6 +345,62 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
+        spec: || ToolSpec::new("duck.quack", "叫一声「嘎」。每只鸭子的声音不一样", obj(json!({}))).risk(Risk::Local).intent("叫 一声"),
+        run: |c, _| {
+            c.sfx = Some(Sfx::Quack);
+            Ok("嘎".into())
+        },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new(
+                "duck.sing",
+                "唱一首歌（song：两只老虎、小星星、生日快乐，默认两只老虎），边唱边张嘴。几只鸭子一起唱：给每只同一个 at（Unix 秒，一起开始的时刻，\
+                 一分钟以内），part 是第几声部（1–4）。两只老虎是轮唱，第 2 声部晚两小节进，以此类推；别的歌都唱旋律。唱出去就停不了",
+                obj(json!({ "song": { "type": "string" }, "part": { "type": "integer" }, "at": { "type": "integer" } })),
+            )
+            .risk(Risk::Local)
+            .intent_with("唱 歌", json!({}))
+            .intent_with("唱 两只老虎", json!({ "song": "两只老虎" }))
+            .intent_with("唱 小星星", json!({ "song": "小星星" }))
+            .intent_with("唱 生日快乐", json!({ "song": "生日快乐" }))
+        },
+        run: |c, a| {
+            let name = a["song"].as_str().unwrap_or("两只老虎");
+            let song = sing::Song::find(name).ok_or_else(|| format!("不会唱《{name}》：会{}", sing::Song::names()))?;
+            let part = a["part"].as_u64().unwrap_or(1).clamp(1, sing::PARTS as u64) as u8;
+            let at = a["at"].as_i64();
+            if at.is_some_and(|at| at - c.unix > 60) {
+                return Err("at 要在一分钟以内".into());
+            }
+            c.sing(song, part, at);
+            Ok(format!("唱《{}》", song.name))
+        },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new(
+                "duck.skate",
+                "换脚以后告诉鸭子（on true 是换上了带轮子的脚，false 是换回走路的脚）。app 看不出脚，人说了才换策略，重启还在。\
+                 轮滑时只会往前滑（XGO 的轮滑策略是直着滑的）：duck.walk 的 vx 是蹬多大劲（最多 0.2），一次最多蹬 1.5 秒（约滑 0.3 米），蹬完自己刹住；\
+                 不转、不退、不横着挪、不坐、不踢、不翻、不叼、不闲逛。摔了照样爬起来。\
+                 换成轮滑叫两声，换回走路叫一声",
+                obj(json!({ "on": { "type": "boolean" } })),
+            )
+            .risk(Risk::Local)
+            .intent_with("轮滑 模式", json!({ "on": true }))
+            .intent_with("走路 模式", json!({ "on": false }))
+        },
+        run: |c, a| {
+            let on = a["on"] != false;
+            c.skate(on)?;
+            if let Err(e) = host::data_write(ROLLER, if on { b"1" } else { b"0" }) {
+                host::log(&format!("轮滑模式没存上：{e}"));
+            }
+            Ok(if on { "轮滑模式：只会往前滑".into() } else { "走路模式".into() })
+        },
+    },
+    Act {
         spec: || ToolSpec::new("duck.relax", "舵机放松，不出力：站着的会软下去趴在地上。下一个动作命令再用力", obj(json!({}))).risk(Risk::Local).intent("放松"),
         run: |c, _| {
             c.relax();
@@ -517,6 +602,39 @@ impl Capability for ServoRecord {
 /// 调参存在这里（app 自己的数据），只存改过的。
 const TUNE: &str = "tune.json";
 
+/// 轮滑模式存在这里："1" 是换了带轮子的脚。重启还在：脚换了，重启也还是那双脚。
+const ROLLER: &str = "roller";
+
+/// 声音的种子存在这里（十进制）。
+const VOICE_KEY: &str = "voice";
+
+/// 这只鸭子的声音：存过就用存的；没存过拿现在的时间和第一帧传感器随机一个，存下来。
+fn load_voice(first: &[u8]) -> Voice {
+    if let Some(seed) = host::data_read(VOICE_KEY).and_then(|b| String::from_utf8(b).ok()).and_then(|s| s.trim().parse().ok()) {
+        return Voice::new(seed);
+    }
+    new_voice(first)
+}
+
+/// 随机一个声音，存下来。
+fn new_voice(salt: &[u8]) -> Voice {
+    let mut b = host::now().0.to_le_bytes().to_vec();
+    b.extend_from_slice(salt);
+    let v = Voice::new(sound::seed_of(&b));
+    if let Err(e) = host::data_write(VOICE_KEY, v.seed.to_string().as_bytes()) {
+        host::log(&format!("声音没存上：{e}"));
+    }
+    v
+}
+
+/// 叫一声：合成，交给系统放（ADR 0027）。还没定声音（没连上 MCU）就不叫。
+fn quack(s: Sfx) {
+    let Some(v) = *VOICE.lock().unwrap() else { return };
+    if host::sound(&v.sfx(s)) {
+        host::log(&format!("叫：{}", s.name()));
+    }
+}
+
 /// 开机读调参。读不懂的、出了范围的跳过，记一行日志。
 fn load_tune() -> Tune {
     let Some(b) = host::data_read(TUNE) else { return Tune::default() };
@@ -616,6 +734,23 @@ impl Capability for Play {
     }
 }
 
+/// 换个声音：随机一个新的种子，存下来，打个招呼听听。
+struct NewVoice;
+impl Capability for NewVoice {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new("duck.voice", "换个声音：随机一个新的叫声（音高、音色、快慢），存下来，叫两声听听。重启还在", obj(json!({})))
+            .risk(Risk::Local)
+            .intent("换 个 声音")
+    }
+    fn call(&self, _args: Value) -> Result<Outcome> {
+        let old = VOICE.lock().unwrap().map(|v| v.seed).unwrap_or(0);
+        let v = new_voice(&old.to_le_bytes());
+        *VOICE.lock().unwrap() = Some(v);
+        quack(Sfx::Hello);
+        Ok(Outcome::silent(json!({ "voice": v.seed, "pitch_hz": v.f0().round() }), "换了个声音", Effect::Permanent))
+    }
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -634,6 +769,7 @@ qapp::main!(|app| {
             let mut c = Control::new(nets);
             c.records = load_records();
             c.tune = load_tune();
+            c.roller = host::data_read(ROLLER).is_some_and(|b| b == b"1");
             *CTRL.lock().unwrap() = Some(c);
         }
         None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"),
@@ -648,6 +784,7 @@ qapp::main!(|app| {
     app.add(ServoRecord);
     app.add(TuneCap);
     app.add(Play);
+    app.add(NewVoice);
     app.add(Status);
     app.every(tick);
     app.on(|e| {

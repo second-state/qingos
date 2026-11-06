@@ -35,6 +35,8 @@ impl Request {
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
+/// 传给 app 的文件（`/api/apps/file`，ADR 0028）可以大一些：一个策略文件不到 1 MB。
+const MAX_FILE: usize = 8 << 20;
 
 /// 读一个请求。连接一开始就断了返回 None。
 pub async fn read_request(sock: &mut TcpStream) -> Result<Option<Request>> {
@@ -73,7 +75,7 @@ pub async fn read_request(sock: &mut TcpStream) -> Result<Option<Request>> {
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    if len > MAX_BODY {
+    if len > if path.starts_with("/api/apps/file") { MAX_FILE } else { MAX_BODY } {
         bail!("请求体太大");
     }
     let mut body = buf[head_end..].to_vec();

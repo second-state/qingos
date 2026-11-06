@@ -608,6 +608,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(r).write(&mut sock).await
         }
+        ("POST", "/api/apps/file") => {
+            // 传一个文件给 app（ADR 0028）：app=名字&name=文件名，请求体是文件本身。放进它的数据目录，用不用由 app 定。
+            let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").unwrap_or_default());
+            let r = match qmcp::client::put_upload(&app, &name, &req.body) {
+                Ok(_) => {
+                    eprintln!("[console] 给 {app} 传了 {name}（{} 字节）", req.body.len());
+                    json!({"ok":true,"bytes":req.body.len()})
+                }
+                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/apps/uninstall") => {
             let body: Value = req.json().unwrap_or(Value::Null);
             let name = body["name"].as_str().unwrap_or("");

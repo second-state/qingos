@@ -1,5 +1,5 @@
 //! 策略的前向计算：归一化，四层全连接，中间三层 ELU。自己写，不依赖别的库。
-//! 权重是 build.rs 从策略文件取出来的一段 f32（顺序见 build.rs）。
+//! 权重是 onnx.rs 从策略文件取出来的一段 f32（顺序见 onnx.rs）。
 
 pub const IN: usize = 61;
 pub const OUT: usize = 14;
@@ -9,12 +9,12 @@ const DIMS: [usize; 5] = [IN, 512, 256, 128, OUT];
 pub const LEN: usize = OUT + 2 * IN + 61 * 512 + 512 + 512 * 256 + 256 + 256 * 128 + 128 + 128 * 14 + 14;
 
 pub struct Mlp {
-    w: &'static [f32],
+    w: Vec<f32>,
 }
 
 impl Mlp {
-    /// 长度不对（没拉策略文件）回 None。
-    pub fn new(w: &'static [f32]) -> Option<Mlp> {
+    /// 长度不对回 None。
+    pub fn new(w: Vec<f32>) -> Option<Mlp> {
         (w.len() == LEN).then_some(Mlp { w })
     }
 
@@ -101,7 +101,7 @@ mod tests {
             at += n_in * n_out + n_out;
         }
         assert_eq!(at, LEN);
-        let m = Mlp::new(Box::leak(w.into_boxed_slice())).unwrap();
+        let m = Mlp::new(w).unwrap();
         let mut obs = [0.0f32; IN];
         obs[0] = 0.5;
         obs[1] = -1.0;

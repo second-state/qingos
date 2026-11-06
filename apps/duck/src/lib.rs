@@ -1,4 +1,5 @@
-//! 小黄鸭（VibeDuck）：XGO 训练的七个策略在这里跑（docs/adr/0021）。
+//! 小黄鸭（VibeDuck）：XGO 训练的八个策略在这里跑（docs/adr/0021）。
+//! 策略是文件（ADR 0028）：开机读 assets/ 下跟着装来的；人传了新的、说了用，就用数据目录里的。
 //!
 //! 系统按清单的 rate_hz（50）调 [`tick`]：取 MCU 发来的传感器帧，算一步，发目标角度。
 //! 能力只改命令（往哪走、坐下、踢……），动作由下一个周期做。都是本地档：说了就做。
@@ -11,6 +12,7 @@
 
 mod control;
 mod mlp;
+mod onnx;
 mod idle;
 mod sing;
 mod sound;
@@ -31,28 +33,81 @@ static CTRL: Mutex<Option<Control>> = Mutex::new(None);
 /// 这只鸭子的声音（sound.rs）：第一帧传感器来了才定，没定是 None。
 static VOICE: Mutex<Option<Voice>> = Mutex::new(None);
 
-/// 编进来的权重按 4 字节对齐，直接当 f32 用（wasm 是小端）。
-#[repr(C, align(4))]
-struct Aligned<T: ?Sized>(T);
+/// 策略文件，按 [`NAMES`] 的顺序。跟着装来的在 assets/ 下；人传来的在数据目录里，名字前面加 [`UPLOAD`]。
+const FILES: [&str; 8] = [
+    "xgoduck_walk.onnx",
+    "xgoduck_getup.onnx",
+    "xgoduck_sitstand.onnx",
+    "xgoduck_pick.onnx",
+    "xgoduck_roulade.onnx",
+    "xgoduck_ballkick_left.onnx",
+    "xgoduck_ballkick_right.onnx",
+    "xgoduck_roller.onnx",
+];
+/// 控制台传来的文件放在数据目录里，名字前面是它（`qmcp::client::UPLOAD_PREFIX`，控制台的 `/api/apps/file`）。
+const UPLOAD: &str = "in-";
+/// 用传来的那个：数据 `policy-<名字>` 是这个。没有或别的是用装来的。
+const USE_UPLOAD: &[u8] = b"upload";
+/// 每个策略现在用的是不是传来的。
+static UPLOADED: Mutex<[bool; 8]> = Mutex::new([false; 8]);
 
-macro_rules! blob {
-    ($n:literal) => {{
-        static B: &Aligned<[u8]> = &Aligned(*include_bytes!(concat!(env!("OUT_DIR"), "/", $n, ".bin")));
-        floats(&B.0)
-    }};
+/// 装来的那个。没有、读不懂回为什么。
+fn original(i: usize) -> Result<Mlp, String> {
+    let b = host::asset_read(FILES[i]).ok_or_else(|| format!("没有 {}：开发机上先跑 sim/vibeduck/get.sh", FILES[i]))?;
+    onnx::weights(&b).and_then(|w| Mlp::new(w).ok_or("长度不对".into())).map_err(|e| format!("{} 读不懂：{e}", FILES[i]))
 }
 
-fn floats(b: &'static [u8]) -> &'static [f32] {
-    // SAFETY: 对齐由 Aligned 保证；f32 任何位都合法。
-    let (head, f, tail) = unsafe { b.align_to::<f32>() };
-    assert!(head.is_empty() && tail.is_empty());
-    f
+/// 传来的那个，查过了才给（ADR 0028）：结构对、数都是有限的、站姿和装来的差不过 0.5 弧度、站着算一步出来的数不离谱。
+fn uploaded(i: usize, home: &[f32]) -> Result<Mlp, String> {
+    let file = format!("{UPLOAD}{}", FILES[i]);
+    let b = host::data_read(&file).ok_or_else(|| format!("没传过 {}：在开发机上 scripts/duck-policy.sh {} 文件", FILES[i], NAMES[i]))?;
+    let w = onnx::weights(&b).map_err(|e| format!("传来的读不懂：{e}"))?;
+    check(w, home)
 }
 
+fn check(w: Vec<f32>, home: &[f32]) -> Result<Mlp, String> {
+    if !w.iter().all(|v| v.is_finite()) {
+        return Err("传来的权重里有不是数的".into());
+    }
+    let m = Mlp::new(w).ok_or("传来的长度不对")?;
+    if let Some(k) = (0..mlp::OUT).find(|&k| (m.home()[k] - home[k]).abs() > 0.5) {
+        return Err(format!("传来的站姿和原来的差太多：第 {k} 个关节差 {:.2} 弧度，不是这只鸭子的", m.home()[k] - home[k]));
+    }
+    let out = m.forward(&[0.0; mlp::IN]);
+    if let Some(v) = out.iter().find(|v| !v.is_finite() || v.abs() > 20.0) {
+        return Err(format!("传来的站着算一步出来 {v}，不像能用的"));
+    }
+    Ok(m)
+}
+
+/// 开机读八个策略。说过用传来的、查得过就用它，不然用装来的。装来的少一个就都不跑。
 fn policies() -> Option<Vec<Mlp>> {
-    let blobs = [blob!("walk"), blob!("getup"), blob!("sitstand"), blob!("pick"), blob!("roulade"), blob!("kick-left"), blob!("kick-right"), blob!("roller")];
-    debug_assert_eq!(blobs.len(), NAMES.len());
-    blobs.into_iter().map(Mlp::new).collect()
+    let mut nets = Vec::with_capacity(NAMES.len());
+    let mut up = UPLOADED.lock().unwrap();
+    for i in 0..NAMES.len() {
+        let m = match original(i) {
+            Ok(m) => m,
+            Err(e) => {
+                host::log(&format!("没有策略：{e}"));
+                return None;
+            }
+        };
+        let want = host::data_read(&format!("policy-{}", NAMES[i])).is_some_and(|b| b == USE_UPLOAD);
+        up[i] = false;
+        if want {
+            match uploaded(i, m.home()) {
+                Ok(n) => {
+                    host::log(&format!("{}：用传来的策略", NAMES[i]));
+                    up[i] = true;
+                    nets.push(n);
+                    continue;
+                }
+                Err(e) => host::log(&format!("{}：{e}，用原来的", NAMES[i])),
+            }
+        }
+        nets.push(m);
+    }
+    Some(nets)
 }
 
 fn tick() {
@@ -206,7 +261,7 @@ impl Capability for Act {
     }
     fn call(&self, args: Value) -> Result<Outcome> {
         let mut g = CTRL.lock().unwrap();
-        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         let said = match (self.run)(c, &args) {
             Ok(said) => {
                 c.ask(said.clone(), None);
@@ -435,13 +490,13 @@ impl Capability for Center {
     fn check(&self, args: &Value) -> Result<()> {
         center_joint(args)?;
         let g = CTRL.lock().unwrap();
-        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         c.can_center().map_err(|e| anyhow!(e))
     }
     fn call(&self, args: Value) -> Result<Outcome> {
         let (id, joint) = center_joint(&args)?;
         let mut g = CTRL.lock().unwrap();
-        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         c.center(joint).map_err(|e| anyhow!(e))?;
         Ok(Outcome::silent(c.status(), format!("{id} 号舵机校准中位"), Effect::Permanent))
     }
@@ -461,13 +516,13 @@ impl Capability for ServoTool {
     fn check(&self, args: &Value) -> Result<()> {
         let (t, _) = (self.make)(args)?;
         let g = CTRL.lock().unwrap();
-        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         c.can_tool(t).map_err(|e| anyhow!(e))
     }
     fn call(&self, args: Value) -> Result<Outcome> {
         let (t, said) = (self.make)(&args)?;
         let mut g = CTRL.lock().unwrap();
-        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         c.tool(t).map_err(|e| anyhow!(e))?;
         let mut result = c.status();
         result["note"] = json!("MCU 做完会记一行日志；一秒以后看状态（duck.status）里的 bus、gains");
@@ -593,7 +648,7 @@ impl Capability for ServoRecord {
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         let g = CTRL.lock().unwrap();
-        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         let (report, say) = c.records.report();
         Ok(Outcome::silent(report, say, Effect::None))
     }
@@ -673,12 +728,12 @@ impl Capability for TuneCap {
     }
     fn check(&self, args: &Value) -> Result<()> {
         let g = CTRL.lock().unwrap();
-        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_ref().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         tuned(c.tune, args).map(|_| ()).map_err(|e| anyhow!(e))
     }
     fn call(&self, args: Value) -> Result<Outcome> {
         let mut g = CTRL.lock().unwrap();
-        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         let Some((t, said)) = tuned(c.tune, &args).map_err(|e| anyhow!(e))? else {
             let changed = c.tune.changed();
             let said = if changed.is_empty() { "参数都是默认的".to_string() } else { format!("改过的：{}", changed.iter().map(|(k, v)| format!("{k} = {v}")).collect::<Vec<_>>().join("，")) };
@@ -731,7 +786,7 @@ impl Capability for Play {
     }
     fn call(&self, args: Value) -> Result<Outcome> {
         let mut g = CTRL.lock().unwrap();
-        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"))?;
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         let on = args["on"] != false;
         let mut t = c.tune;
         t.set("wander_s", if on { PLAY_S } else { 0.0 }).map_err(|e| anyhow!(e))?;
@@ -772,6 +827,49 @@ impl Capability for NewVoice {
     }
 }
 
+/// 换策略（ADR 0028）：用传来的、用原来的。不给名字是说每个现在用的哪个。
+struct Policy;
+impl Capability for Policy {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "duck.policy",
+            "换策略。不给 name：说每个策略用的是原来的还是传来的。给 name 和 use：use \"传来的\" 用控制台传来的那个（先查过，不行不换），\
+             \"原来的\" 用跟着装来的那个。要站好、停下才换。重启还在",
+            obj(json!({ "name": { "type": "string", "enum": NAMES }, "use": { "type": "string", "enum": ["传来的", "原来的"] } })),
+        )
+        .risk(Risk::Local)
+    }
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let from = |i: usize, up: &[bool; 8]| if up[i] { "传来的" } else { "原来的" };
+        let Some(name) = args["name"].as_str() else {
+            let up = *UPLOADED.lock().unwrap();
+            let list: Vec<Value> = (0..NAMES.len())
+                .map(|i| json!({ "name": NAMES[i], "use": from(i, &up), "uploaded": host::data_read(&format!("{UPLOAD}{}", FILES[i])).is_some() }))
+                .collect();
+            let said = (0..NAMES.len()).filter(|&i| up[i]).map(|i| NAMES[i]).collect::<Vec<_>>();
+            let said = if said.is_empty() { "都用原来的".to_string() } else { format!("{} 用传来的，别的用原来的", said.join("、")) };
+            return Ok(Outcome::silent(json!({ "policies": list }), said, Effect::None));
+        };
+        let i = NAMES.iter().position(|n| *n == name).ok_or_else(|| anyhow!("没有 {name} 这个策略：{}", NAMES.join("、")))?;
+        let upload = match args["use"].as_str() {
+            Some("传来的") => true,
+            Some("原来的") => false,
+            _ => return Err(anyhow!("use 是「传来的」还是「原来的」？")),
+        };
+        let orig = original(i).map_err(|e| anyhow!(e))?;
+        let net = if upload { uploaded(i, orig.home()).map_err(|e| anyhow!(e))? } else { orig };
+        let mut g = CTRL.lock().unwrap();
+        let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
+        c.swap(i, net).map_err(|e| anyhow!(e))?;
+        UPLOADED.lock().unwrap()[i] = upload;
+        let key = format!("policy-{name}");
+        let saved = if upload { host::data_write(&key, USE_UPLOAD) } else { host::data_delete(&key) };
+        saved.map_err(|e| anyhow!("换了，但没存上：{e}"))?;
+        host::log(&format!("{name}：换成{}的策略", if upload { "传来" } else { "原来" }));
+        Ok(Outcome::silent(json!({ "name": name, "use": if upload { "传来的" } else { "原来的" } }), format!("{name} 换成{}的了", if upload { "传来" } else { "原来" }), Effect::Permanent))
+    }
+}
+
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
@@ -793,7 +891,7 @@ qapp::main!(|app| {
             c.roller = host::data_read(ROLLER).is_some_and(|b| b == b"1");
             *CTRL.lock().unwrap() = Some(c);
         }
-        None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh，再编这个 app"),
+        None => host::log("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"),
     }
     for a in ACTS {
         app.add(Act { spec: a.spec, run: a.run });
@@ -806,6 +904,7 @@ qapp::main!(|app| {
     app.add(TuneCap);
     app.add(Play);
     app.add(NewVoice);
+    app.add(Policy);
     app.add(Status);
     app.every(tick);
     app.on(|e| {
@@ -818,3 +917,35 @@ qapp::main!(|app| {
         }
     });
 });
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一段能用的权重：mean 0、div 1，别的都是 0。
+    fn plain() -> Vec<f32> {
+        let mut w = vec![0.0f32; mlp::LEN];
+        w[mlp::OUT + mlp::IN..mlp::OUT + 2 * mlp::IN].fill(1.0);
+        w
+    }
+
+    #[test]
+    fn uploaded_policies_are_checked_before_use() {
+        let home = [0.0f32; mlp::OUT];
+        assert!(check(plain(), &home).is_ok());
+        let mut w = plain();
+        w[200] = f32::NAN;
+        assert!(check(w, &home).err().unwrap().contains("不是数"));
+        let mut w = plain();
+        w[3] = 0.8;
+        assert!(check(w, &home).err().unwrap().contains("第 3 个关节"), "站姿差 0.8 弧度：别的鸭子的");
+        let mut w = plain();
+        w.pop();
+        assert!(check(w, &home).err().unwrap().contains("长度"));
+        // 最后一层的偏置很大：站着算一步出来离谱。
+        let mut w = plain();
+        let n = w.len();
+        w[n - 1] = 100.0;
+        assert!(check(w, &home).err().unwrap().contains("不像能用的"));
+    }
+}

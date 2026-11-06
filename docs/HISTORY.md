@@ -752,3 +752,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 测试里估音高的方法对纯正弦不准（峰旁边也够像），改成取够像的峰里最短的。
 - `sing.sh` 加两项，十四项，跑了三遍都过。样本在 `image/out/vibeduck/sounds/`，要人听。
 
+### 2026-11-06 小黄鸭的策略是文件
+
+- 借鉴单留下的最后一项。dragon 定了全做，新文件从哪来照我的建议：装来的跟着升级包，新的从控制台传。ADR 0028。
+- XGO 开机读 8 个 ONNX。我们以前编进 wasm（5.8 MB），换一个要重编、重装。没拉文件时编出来是空的，不报错。
+- 现在：`get.sh` 把 8 个 ONNX 拷到 `apps/duck/assets/`（不进仓库），镜像带上。build.rs 删了，wasm 435 KB。
+- 运行时加 `asset_read`，读 app 目录 `assets/` 下的文件。解析 ONNX 搬进 app（`onnx.rs`），读不懂回错，不 panic。
+- 控制台加 `POST /api/apps/file`：文件放进 app 的数据目录，叫 `in-<名字>`，最大 8 MB，要口令。
+- 鸭子的 `duck.policy`：用传来的先查（读得懂、站姿差不过 0.5 弧度、站着算一步不过 20），查不过不换。存着，重启坏了用原来的。
+- 开发机上 `scripts/duck-policy.sh walk 新的.onnx` 传上去换上。`sim/vibeduck/policy.sh` 十一项，三遍都过。
+- 查只挡明显的错：能站住、走着会摔的查不出来。新策略要先在仿真里验。
+- 控制台读请求体在验口令之前，传文件的路径能读 8 MB。只在局域网，先这样。
+

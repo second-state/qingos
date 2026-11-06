@@ -22,6 +22,7 @@
 | `GET /api/apps` | 装着的和在跑的 app。`stick` 不是空的，就能用摇杆开它，`stick` 是给人看的名字；`running` 是在不在跑 |
 | `POST /api/stick` | 推摇杆：`{"app":"duck","axes":[左x,左y,右x,右y]}` |
 | `POST /api/call` | 直接调一个能力：`{"tool":"duck.tune","args":{…}}`，见下面「直接调能力」 |
+| `POST /api/apps/file?app=duck&name=…` | 传一个文件给 app，请求体是文件本身，最大 8 MB。放进它的数据目录，叫 `in-<name>`（ADR 0028） |
 | `POST /api/key` | 按一个键：`{"which":"A"}`，A、B、C。设备配了 `[console] keys` 才有，不然回 403 |
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
@@ -55,6 +56,6 @@
 - 别处引出的问话（人对鸭子说话）也一样弹出来，一样按。
 - 全部停下时不做，回「全部停下了：先「继续」」。
 - 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
-  `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）。
+  `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）、`duck.policy`（换策略：传来的、原来的）。
   叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
 - 开发机上试：`sim/vibeduck/phone.sh`。

@@ -392,12 +392,7 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
 /// app 的数据目录：设备上 /var/qing/data/<name>（状态盘），开发机上 <tmp>/qing-data/<name>
 /// （app 进程换了用户之后要进得去，所以不放在仓库目录下）。建好、归它的用户。
 fn app_data_dir(name: &str, uid: u32) -> Option<String> {
-    let root = if std::path::Path::new("/var/qing").is_dir() && nix::unistd::geteuid().is_root() {
-        std::path::PathBuf::from("/var/qing/data")
-    } else {
-        std::env::temp_dir().join("qing-data")
-    };
-    let dir = root.join(name);
+    let dir = data_root().join(name);
     std::fs::create_dir_all(&dir).ok()?;
     if nix::unistd::geteuid().is_root() {
         let _ = nix::unistd::chown(
@@ -408,6 +403,33 @@ fn app_data_dir(name: &str, uid: u32) -> Option<String> {
         let _ = std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700));
     }
     Some(dir.canonicalize().ok()?.to_string_lossy().into_owned())
+}
+
+fn data_root() -> std::path::PathBuf {
+    if std::path::Path::new("/var/qing").is_dir() && nix::unistd::geteuid().is_root() {
+        std::path::PathBuf::from("/var/qing/data")
+    } else {
+        std::env::temp_dir().join("qing-data")
+    }
+}
+
+/// 人传给 app 的文件放进它的数据目录，名字前面加这个（ADR 0028）。app 自己的数据不会被盖掉。
+pub const UPLOAD_PREFIX: &str = "in-";
+
+/// 控制台收到人传给 app 的文件（ADR 0028）：放进它的数据目录，叫 `in-<名字>`。
+/// app 要起过（数据目录有了）。名字和数据的 key 一样只能是一个文件名。回放下的路径。
+pub fn put_upload(app: &str, name: &str, bytes: &[u8]) -> anyhow::Result<std::path::PathBuf> {
+    let plain = |s: &str| !s.is_empty() && s.len() <= 64 && !s.contains('/') && !s.contains("..") && !s.starts_with('.');
+    if !plain(app) || !plain(name) {
+        anyhow::bail!("app 和 name 都要是一个文件名");
+    }
+    let dir = data_root().join(app);
+    if !dir.is_dir() {
+        anyhow::bail!("{app} 没起过，没有数据目录");
+    }
+    let path = dir.join(format!("{UPLOAD_PREFIX}{name}"));
+    qcore::write_atomic(&path, bytes, None)?;
+    Ok(path)
 }
 
 /// 工具名是不是这个 app 的：`<app>.<动作>`，动作不空。

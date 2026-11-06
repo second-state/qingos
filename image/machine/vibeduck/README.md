@@ -11,6 +11,7 @@ XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板�
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
 | 鸭子 app：八个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
+| 策略是文件：跟着 app 装，能传新的、查过才换、能退回 | `apps/duck/src/onnx.rs`（ADR 0028） | `sim/vibeduck/policy.sh`（十一项） |
 | 测距：前面没地、有东西就停，后面没地不退，闲逛的掉头 | `firmware/qduck`、`apps/duck` | `sim/vibeduck/edge.sh`（十七项，桌上走、箱子前停）；没上板 |
 | 行为层：没人管时东张西望、打盹、闲逛（默认开，说「别乱跑」关） | `apps/duck/src/idle.rs` | `sim/vibeduck/idle.sh`（十五项） |
 | 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `apps/duck/src/sound.rs`、`sing.rs`（ADR 0027） | `sim/vibeduck/sing.sh`（十四项）；声音好不好听要人听 |
@@ -41,7 +42,7 @@ cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 g
 
 ```sh
 firmware/qduck/build.sh                         # MCU 固件 → image/out/mcu/
-sim/vibeduck/get.sh                             # 鸭子 app 要的策略文件
+sim/vibeduck/get.sh                             # 鸭子 app 要的策略文件，拷到 apps/duck/assets/（镜像带上）
 MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 ```
 
@@ -197,6 +198,19 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 到货要看：
 1. 轮子装上以后，零点要不要另调。
 2. 真地上滑多远、刹得住不。地滑的话刹的时间要改。
+
+## 换策略
+
+策略是文件（ADR 0028）。跟着装来的在 `/apps/duck/assets/`。镜像里没有就说「没有策略：没有 xgoduck_walk.onnx」。
+开发机上重训了一个，传到鸭子上（鸭子要站好、停下）：
+
+```sh
+QING_HOST=鸭子的地址 QING_CODE=口令 scripts/duck-policy.sh walk 新的走路.onnx
+QING_HOST=鸭子的地址 QING_CODE=口令 scripts/duck-policy.sh walk 原来的      # 退回
+```
+
+鸭子先查：读得懂、站姿和原来的差不过 0.5 弧度、站着算一步不离谱。查不过不换。
+查只挡明显的错。新策略先在仿真里走过（`sim/vibeduck/duck.py`），再传。第一次在真鸭子上用，先「只转不用力」看。
 
 ## 零点
 

@@ -7,7 +7,7 @@
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
 //! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
-//! `sound`（放一段短声音，不进卡流，ADR 0027）、
+//! `sound`（放一段短声音，不进卡流，ADR 0027）、`asset_read`（读 app 目录 assets/ 下跟着装来的文件，只读，ADR 0028）、
 //! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
@@ -55,6 +55,8 @@ static RECORDING: AtomicU64 = AtomicU64::new(0);
 struct Host {
     name: String,
     data_dir: Option<PathBuf>,
+    /// app 目录的 assets/：跟着 app 装来的文件，只读（ADR 0028）。
+    assets: Option<PathBuf>,
     network: bool,
     /// 清单里要了所在地（docs/adr/0016）。
     location: bool,
@@ -111,6 +113,7 @@ struct Blueprint {
     linker: Linker<Host>,
     name: String,
     data_dir: Option<PathBuf>,
+    assets: Option<PathBuf>,
     network: bool,
     location: bool,
     mic: bool,
@@ -198,11 +201,22 @@ fn memory_of(c: &mut Caller<'_, Host>) -> Option<Memory> {
 
 /// 数据的 key 只能是一个文件名：没有斜杠、没有 `..`、不以 `.` 开头（临时文件用它）。
 fn data_path(h: &Host, key: &[u8]) -> Option<PathBuf> {
+    Some(h.data_dir.as_ref()?.join(file_name(key)?))
+}
+
+/// assets/ 下的文件名，规矩和数据的 key 一样。
+fn asset_path(h: &Host, name: &[u8]) -> Option<PathBuf> {
+    Some(h.assets.as_ref()?.join(file_name(name)?))
+}
+
+fn file_name(key: &[u8]) -> Option<String> {
     let key = String::from_utf8(key.to_vec()).ok()?;
-    if key.is_empty() || key.contains('/') || key.contains("..") || key.starts_with('.') {
-        return None;
-    }
-    Some(h.data_dir.as_ref()?.join(key))
+    (!key.is_empty() && !key.contains('/') && !key.contains("..") && !key.starts_with('.')).then_some(key)
+}
+
+/// app 目录：可执行文件往上第一个有 app.toml 的目录。它下面的 assets/ 给 `asset_read`。
+fn assets_of(path: &str) -> Option<PathBuf> {
+    std::path::Path::new(path).ancestors().skip(1).find(|d| d.join("app.toml").is_file()).map(|d| d.join("assets"))
 }
 
 /// 写一个文件：设备会被拔电，不能留下半个文件（qcore::write_atomic 先写临时的、刷盘，再换名）。
@@ -233,6 +247,7 @@ impl Blueprint {
         Host {
             name: self.name.clone(),
             data_dir: self.data_dir.clone(),
+            assets: self.assets.clone(),
             network: self.network,
             location: self.location,
             mic: self.mic,
@@ -417,6 +432,15 @@ impl WasmApp {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let key = bytes(&mem, &c, kp, kn);
             let Some(path) = data_path(c.data(), &key) else { return 0 };
+            match std::fs::read(&path) {
+                Ok(v) => give(&mut c, &mem, &v),
+                Err(_) => 0,
+            }
+        })?;
+        linker.func_wrap("qing", "asset_read", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let name = bytes(&mem, &c, kp, kn);
+            let Some(path) = asset_path(c.data(), &name) else { return 0 };
             match std::fs::read(&path) {
                 Ok(v) => give(&mut c, &mem, &v),
                 Err(_) => 0,
@@ -621,6 +645,7 @@ impl WasmApp {
             linker,
             name: name.to_string(),
             data_dir,
+            assets: assets_of(path),
             network,
             location,
             mic,

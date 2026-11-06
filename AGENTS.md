@@ -36,6 +36,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   没人管时东张西望、打盹、闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认开，说「别乱跑」关。
   每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027）。几只一起唱要有人给同一个开始时刻，鸭子之间还不会互相叫。
   换上带轮子的脚说「轮滑模式」：只往前滑、会刹，不转（XGO 的策略只练了这些）。
+  策略是文件（ADR 0028）：跟着 app 装在 `apps/duck/assets/`（get.sh 拷），`scripts/duck-policy.sh` 传新的，查过才换。
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。

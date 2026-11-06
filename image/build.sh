@@ -110,10 +110,11 @@ for d in $APPS; do
   mkdir -p "$ROOT/apps/$a/bin"
   cp "$d/app.toml" "$ROOT/apps/$a/"
   # 设计稿和它用的图（docs/adr/0014）：清单里写着文件名，少了 app 起不来。切素材的脚本、样板照片不带。
+  # 策略文件（.onnx，ADR 0028）也在 assets/ 下。
   for sub in layouts assets; do
     [ -d "$d/$sub" ] || continue
     mkdir -p "$ROOT/apps/$a/$sub"
-    find "$d/$sub" -maxdepth 1 -type f \( -name '*.toml' -o -name '*.png' -o -name '*.jpg' \) ! -name '*.compare.toml' ! -name 'sample-*' -exec cp {} "$ROOT/apps/$a/$sub/" \;
+    find "$d/$sub" -maxdepth 1 -type f \( -name '*.toml' -o -name '*.png' -o -name '*.jpg' -o -name '*.onnx' \) ! -name '*.compare.toml' ! -name 'sample-*' -exec cp {} "$ROOT/apps/$a/$sub/" \;
   done
   if [ -f "$d/Cargo.toml" ] && grep -q '\.cwasm' "$d/app.toml"; then
     PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)

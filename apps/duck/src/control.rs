@@ -154,7 +154,7 @@ impl FallSoon {
     }
 }
 
-/// 七个策略。顺序就是 [`Control::new`] 收的顺序。
+/// 八个策略。顺序就是 [`Control::new`] 收的顺序。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Which {
     Walk,
@@ -1444,6 +1444,15 @@ impl Control {
         Ok(())
     }
 
+    /// 换一个策略（ADR 0028）：站好、没在做别的时才换，先停下。回换下来的那个。
+    pub fn swap(&mut self, which: usize, net: Mlp) -> Result<Mlp, String> {
+        if self.task != Task::Idle || self.rec.phase() != Phase::Walk {
+            return Err("先站好、停下再换".into());
+        }
+        self.stop();
+        Ok(std::mem::replace(&mut self.nets[which], net))
+    }
+
     pub fn sit(&mut self) -> Result<(), String> {
         self.on_feet("坐")?;
         self.ready()?;
@@ -1942,7 +1951,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, acc: [f32; 3], gyro: [f32; 3], q: f32| {
             seq += 1;
@@ -2007,7 +2016,7 @@ mod tests {
     #[test]
     fn link_loss_relaxes_until_next_command() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         assert_eq!(c.tick(), None, "没见过身体不发");
         c.feed(standing(1));
         assert_eq!(c.tick().unwrap()[1], 1, "一开始就用力");
@@ -2027,7 +2036,7 @@ mod tests {
     #[test]
     fn dry_computes_but_never_powers() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.dry(true);
         c.feed(standing(1));
         c.walk(0.1, 0.0, 0.0, 1.0).unwrap();
@@ -2059,7 +2068,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, q: [f32; JOINTS]| {
             seq += 1;
@@ -2100,7 +2109,7 @@ mod tests {
     #[test]
     fn center_only_when_relaxed_and_blocks_moves() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         assert!(c.center(0).is_err(), "身体没连上");
         c.feed(standing(1));
         c.tick();
@@ -2128,7 +2137,7 @@ mod tests {
     #[test]
     fn moves_from_sitting_stand_up_first() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.sit().unwrap();
@@ -2158,7 +2167,7 @@ mod tests {
     #[test]
     fn later_waits_for_the_move_before() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         assert_eq!(c.later(Cmd::Walk(0.0, 0.0, 1.0, 0.5)), Ok(Some(false)), "前面没事：现在做");
@@ -2193,7 +2202,7 @@ mod tests {
     #[test]
     fn idle_looks_wanders_naps_and_any_command_wakes_it() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         (c.tune.idle_s, c.tune.nap_s, c.tune.wander_s) = (3.0, 40.0, 4.0);
         let mut seq = 0;
         let mut run = |c: &mut Control, secs: f32| {
@@ -2233,7 +2242,7 @@ mod tests {
     #[test]
     fn sings_its_part_on_time_and_moves_the_mouth() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let song = Song::find("两只老虎").unwrap();
         // 叫它的时候已经过了这一秒的 0.3 秒：到点要按秒变的那一刻算，不按叫它的时候算。
         c.unix = 1000;
@@ -2261,7 +2270,7 @@ mod tests {
     #[test]
     fn skating_only_glides_and_turns() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.skate(true).unwrap();
@@ -2304,7 +2313,7 @@ mod tests {
     #[test]
     fn stops_at_the_edge_or_an_obstacle_and_wander_turns_back() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let mut seq = 0;
         let mut run = |c: &mut Control, ticks: u32, f: Range, b: Range| {
             for i in 0..ticks {
@@ -2377,7 +2386,7 @@ mod tests {
     #[test]
     fn calibrates_back_crosstalk_with_a_card_at_ten_centimetres() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.range(front(FLOOR.0, 0));
         assert!(c.calibrate_range().is_err(), "只接了前面：没有后面的测距");
@@ -2411,7 +2420,7 @@ mod tests {
     #[test]
     fn battery_low_then_empty_rests_until_charged() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.health(health(40, 80));
@@ -2452,7 +2461,7 @@ mod tests {
     #[test]
     fn hot_servo_rests_until_cool() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         let mut h = health(45, 80);
@@ -2481,7 +2490,7 @@ mod tests {
     #[test]
     fn stop_cancels_and_walk_is_clamped() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.sit().unwrap();
@@ -2506,7 +2515,7 @@ mod tests {
     #[test]
     fn stick_wins_while_driving() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         c.feed(standing(1));
         c.tick();
         c.not_driving().unwrap();
@@ -2531,7 +2540,7 @@ mod tests {
     #[test]
     fn servo_tools_check_before_they_send() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         assert!(c.tool(Tool::Scan).is_err(), "身体没连上");
         c.feed(standing(1));
         c.tick();
@@ -2572,7 +2581,7 @@ mod tests {
     #[test]
     fn adopts_a_new_servo_by_itself() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let mut seq = 0;
         let mut run = |c: &mut Control, n: u32| {
             for _ in 0..n {
@@ -2632,7 +2641,7 @@ mod tests {
         let mut w = vec![0.0f32; crate::mlp::LEN];
         w[OUT + IN..OUT + 2 * IN].fill(1.0);
         let blob: &'static [f32] = Box::leak(w.into_boxed_slice());
-        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob).unwrap()).collect());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
         let mut seq = 0;
         let mut feed = |c: &mut Control, acc: [f32; 3]| {
             seq += 1;

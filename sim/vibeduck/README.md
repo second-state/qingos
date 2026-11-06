@@ -21,6 +21,7 @@ sim/vibeduck/idle.sh                                    # 行为层：东张西�
 sim/vibeduck/edge.sh                                    # 测距：桌上后退、往前走到边上停下，闲逛到边上掉头；地上走到箱子前停下。十七项检查，约两分钟
 sim/vibeduck/sing.sh                                    # 叫声和唱歌：打招呼、叫一声、换声音、换成哔哔声、唱《两只老虎》第 2 声部到点进、张嘴，十四项检查，约一分钟
 sim/vibeduck/skate.sh                                   # 轮滑（带轮子的身体）：往前滑、刹住、不转不退，桌上滑到边上不滑，十项检查，约两分钟
+sim/vibeduck/policy.sh                                  # 策略是文件：开机从 assets/ 读，传一个新的换上、传坏的不换、重启坏了用原来的、退回，十一项检查，约一分半
 sim/vibeduck/adopt.sh                                   # 换舵机自己认：开机时 12 号换成了 1 号，鸭子自己改号、站起来走，八项检查，约四十秒
 VIDEO=/tmp/duck.mp4 sim/vibeduck/e2e.sh                 # 顺便录视频
 ```

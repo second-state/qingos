@@ -56,5 +56,5 @@
 - 全部停下时不做，回「全部停下了：先「继续」」。
 - 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
   `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）。
-  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.voice`（换个声音）。参数见 `apps/duck/src/lib.rs`。
+  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
 - 开发机上试：`sim/vibeduck/phone.sh`。

@@ -19,7 +19,7 @@ mod tune;
 mod wire;
 
 use control::{Cmd, Control, NAMES};
-use sound::{Sfx, Voice};
+use sound::{Sfx, Style, Voice};
 use mlp::Mlp;
 use record::Records;
 use tune::Tune;
@@ -605,23 +605,32 @@ const TUNE: &str = "tune.json";
 /// 轮滑模式存在这里："1" 是换了带轮子的脚。重启还在：脚换了，重启也还是那双脚。
 const ROLLER: &str = "roller";
 
-/// 声音的种子存在这里（十进制）。
+/// 声音存在这里：种子（十进制），哔哔声后面加「 哔哔」。只有种子的是鸭子叫。
 const VOICE_KEY: &str = "voice";
 
-/// 这只鸭子的声音：存过就用存的；没存过拿现在的时间和第一帧传感器随机一个，存下来。
+/// 这只鸭子的声音：存过就用存的；没存过拿现在的时间和第一帧传感器随机一个，鸭子叫，存下来。
 fn load_voice(first: &[u8]) -> Voice {
-    if let Some(seed) = host::data_read(VOICE_KEY).and_then(|b| String::from_utf8(b).ok()).and_then(|s| s.trim().parse().ok()) {
-        return Voice::new(seed);
+    let saved = host::data_read(VOICE_KEY).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+    let mut words = saved.split_whitespace();
+    if let Some(seed) = words.next().and_then(|w| w.parse().ok()) {
+        return Voice::new(seed, words.next().and_then(Style::from_name).unwrap_or(Style::Quack));
     }
-    new_voice(first)
+    save_voice(new_voice(first, Style::Quack))
 }
 
-/// 随机一个声音，存下来。
-fn new_voice(salt: &[u8]) -> Voice {
+/// 随机一个声音。
+fn new_voice(salt: &[u8], style: Style) -> Voice {
     let mut b = host::now().0.to_le_bytes().to_vec();
     b.extend_from_slice(salt);
-    let v = Voice::new(sound::seed_of(&b));
-    if let Err(e) = host::data_write(VOICE_KEY, v.seed.to_string().as_bytes()) {
+    Voice::new(sound::seed_of(&b), style)
+}
+
+fn save_voice(v: Voice) -> Voice {
+    let saved = match v.style {
+        Style::Quack => v.seed.to_string(),
+        style => format!("{} {}", v.seed, style.name()),
+    };
+    if let Err(e) = host::data_write(VOICE_KEY, saved.as_bytes()) {
         host::log(&format!("声音没存上：{e}"));
     }
     v
@@ -734,20 +743,32 @@ impl Capability for Play {
     }
 }
 
-/// 换个声音：随机一个新的种子，存下来，打个招呼听听。
+/// 换个声音：给了叫法就只换叫法，还是这只鸭子；没给就随机一个新的种子，叫法不变。存下来，打个招呼听听。
 struct NewVoice;
 impl Capability for NewVoice {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("duck.voice", "换个声音：随机一个新的叫声（音高、音色、快慢），存下来，叫两声听听。重启还在", obj(json!({})))
-            .risk(Risk::Local)
-            .intent("换 个 声音")
+        ToolSpec::new(
+            "duck.voice",
+            "换个声音。不给 style：随机一个新的叫声（音高、音色、快慢），叫法不变。\
+             给 style：换成鸭子叫或哔哔声（机器人那样），音高还是这只鸭子的。存下来，叫两声听听。重启还在。唱歌也用这个声音",
+            obj(json!({ "style": { "type": "string", "enum": ["鸭子叫", "哔哔"] } })),
+        )
+        .risk(Risk::Local)
+        .intent("换 个 声音")
+        .intent_with("换成 哔哔 声", json!({ "style": "哔哔" }))
+        .intent_with("换成 鸭子 叫", json!({ "style": "鸭子叫" }))
     }
-    fn call(&self, _args: Value) -> Result<Outcome> {
-        let old = VOICE.lock().unwrap().map(|v| v.seed).unwrap_or(0);
-        let v = new_voice(&old.to_le_bytes());
-        *VOICE.lock().unwrap() = Some(v);
+    fn call(&self, args: Value) -> Result<Outcome> {
+        let old = *VOICE.lock().unwrap();
+        let Some(old) = old else { return Err(anyhow!("还没连上身体，没有声音")) };
+        let v = match args["style"].as_str() {
+            Some(name) => Voice::new(old.seed, Style::from_name(name).ok_or_else(|| anyhow!("没有 {name} 这种声音：鸭子叫、哔哔"))?),
+            None => new_voice(&old.seed.to_le_bytes(), old.style),
+        };
+        *VOICE.lock().unwrap() = Some(save_voice(v));
         quack(Sfx::Hello);
-        Ok(Outcome::silent(json!({ "voice": v.seed, "pitch_hz": v.f0().round() }), "换了个声音", Effect::Permanent))
+        let said = if v.style == old.style { "换了个声音".to_string() } else { format!("换成{}了", if v.style == Style::Beep { "哔哔声" } else { "鸭子叫" }) };
+        Ok(Outcome::silent(json!({ "voice": v.seed, "style": v.style.name(), "pitch_hz": v.f0().round() }), &said, Effect::Permanent))
     }
 }
 

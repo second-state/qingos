@@ -39,6 +39,7 @@ location    = false               # 要不要知道设备的所在地（家在�
 mic         = false               # 要不要录一段话（docs/adr/0018）。只在人点了你的按钮时能开始录，装的时候人看得到
 call        = false               # 要不要打电话（docs/adr/0019）。只在人点了你的按钮时能开始打、接，装的时候人看得到
 mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
+lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
@@ -185,6 +186,17 @@ app 不自己存配置文件，不自己做设置页。
 
 `apps/duck` 是例子：每个周期读传感器帧、跑策略、发目标角度。`sim/vibeduck/mcu.py` 是仿真的 MCU。
 鸭子一秒交十次现况（`host::watch`）：要了什么、实际在做什么、为什么不一样、每个关节要几度实际几度。`scripts/duck-watch.py` 画在终端里。
+
+### 和别的设备上的自己说话：局域网的通道
+
+清单里写 `lan = true`（docs/adr/0029）。同一个网段里，别的设备上同名的 app 收得到你发的，你也收得到它们的。
+
+- `host::lan_send(&bytes)` 广播一段，最长 1200 字节。自己收不到自己发的。没要、太长、网还没起来回 false。
+- `host::lan_recv()` 取收到的最早一段，没有回 None。系统最多替你留 32 段，旧的先丢。要轮着取：定频调用里取，或者定时取。
+- 内容是什么你自己定。系统不看，不配对，不验来源：同一个局域网里谁都能发。收到的别当成人说的。
+- 所以收到以后能做的事要小，要有开关、默认关。小黄鸭的「一起唱」是例子：开着才跟着唱，最坏是吵。
+- 包会丢，也会重复：要紧的发几遍，按编号去重。每发一段，系统记一行日志。
+- 开发机上：`QING_LAN_PORT` 换端口，`QING_LAN_IF=127.0.0.1` 只走本机（`sim/vibeduck/choir.sh` 这样起三只鸭子）。
 
 ### 让人直接开你：摇杆
 
@@ -430,7 +442,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。

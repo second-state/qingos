@@ -7,6 +7,7 @@
 //! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
 //! - [`modem`]：UNO Q 的 Wi‑Fi 跑在 modem 上，modem 要的两个帮手（rmtfs、TFTP）
 //! - [`ap`]：配网热点：没有 Wi‑Fi 可连时自己开一个，手机连上来填家里的 Wi‑Fi
+//! - [`lan`]：局域网组播的 socket，同名 app 之间传话（ADR 0029）
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
@@ -17,6 +18,7 @@ pub mod ap;
 #[cfg(target_os = "linux")]
 pub mod dhcp;
 pub mod dns;
+pub mod lan;
 pub mod modem;
 pub mod sntp;
 pub mod ws;

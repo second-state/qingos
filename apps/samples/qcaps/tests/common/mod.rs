@@ -23,6 +23,7 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         mic: false,
         call: false,
         mcu: false,
+        lan: false,
         rate_hz: 0,
         stick: String::new(),
         uid: None,

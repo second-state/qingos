@@ -7,6 +7,7 @@ description = "走、转头、坐下站起、踢球、翻跟头、叼东西；�
 command     = "bin/duck.cwasm"
 network     = false
 mcu         = true
+lan         = true                  # 一起唱：和局域网里别的鸭子互相广播（docs/adr/0029）
 rate_hz     = 50
 stick       = "开着走"                # 手机端的摇杆直接开它，不经过模型（docs/adr/0021「人直接控制」）
 memory_mb   = 64

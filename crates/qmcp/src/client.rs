@@ -49,7 +49,7 @@ impl McpProcess {
         // wasm 的 app：不起进程，装成 wasm app。
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
             if spec.rate_hz > 0 {
                 app.every(spec.rate_hz)?;
             }

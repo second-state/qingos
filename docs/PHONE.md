@@ -57,6 +57,6 @@
 - 全部停下时不做，回「全部停下了：先「继续」」。
 - 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
   `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）、`duck.policy`（换策略：传来的、原来的）。
-  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
-- 鸭子的现况里设置页要看的：`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）。
+  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.choir`（一起唱的开关，`on`）、`duck.choir_call`（叫大家一起唱，`song`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
+- 鸭子的现况里设置页要看的：`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
 - 开发机上试：`sim/vibeduck/phone.sh`。

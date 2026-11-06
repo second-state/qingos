@@ -321,6 +321,8 @@ pub mod host {
             pub fn mcu_send(ptr: u32, len: u32) -> i32;
             pub fn watch(ptr: u32, len: u32) -> i32;
             pub fn mcu_recv() -> u64;
+            pub fn lan_send(ptr: u32, len: u32) -> i32;
+            pub fn lan_recv() -> u64;
         }
     }
 
@@ -693,6 +695,30 @@ pub mod host {
         native::MCU_IN.lock().unwrap().pop_front()
     }
 
+    /// 在局域网里广播一段（docs/adr/0029；清单要 `lan = true`）：别的设备上同名的 app 收得到，自己收不到。
+    /// 最长 1200 字节。不配对、不验来源，谁都能发：收到的别当成人说的。没要、太长、网还没起来回 false。
+    pub fn lan_send(payload: &[u8]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::lan_send(payload.as_ptr() as u32, payload.len() as u32) == 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            native::LAN_SENT.lock().unwrap().push(payload.to_vec());
+            true
+        }
+    }
+
+    /// 取局域网里收到的最早一段。没有回 None。系统最多替你留 32 段，旧的先丢。
+    pub fn lan_recv() -> Option<Vec<u8>> {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            take(ffi::lan_recv())
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        native::LAN_IN.lock().unwrap().pop_front()
+    }
+
     pub fn http_get(url: &str) -> Result<String> {
         let r = http("GET", url, &[], None)?;
         if !r.ok() {
@@ -857,6 +883,8 @@ pub mod host {
         pub static WATCHED: Mutex<Option<Value>> = Mutex::new(None);
         /// MCU 发来、app 还没取的。
         pub static MCU_IN: Mutex<std::collections::VecDeque<Vec<u8>>> = Mutex::new(std::collections::VecDeque::new());
+        pub static LAN_SENT: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+        pub static LAN_IN: Mutex<std::collections::VecDeque<Vec<u8>>> = Mutex::new(std::collections::VecDeque::new());
     }
 
     /// 本机测试用的替身。
@@ -964,6 +992,16 @@ pub mod host {
             native::MCU_IN.lock().unwrap().push_back(payload.to_vec());
         }
 
+        /// 局域网里别的设备发来一段，之后 `host::lan_recv` 取得到。
+        pub fn lan_arrive(payload: &[u8]) {
+            native::LAN_IN.lock().unwrap().push_back(payload.to_vec());
+        }
+
+        /// app 在局域网里广播的，取走。
+        pub fn lan_sent() -> Vec<Vec<u8>> {
+            std::mem::take(&mut *native::LAN_SENT.lock().unwrap())
+        }
+
         /// app 发给 MCU 的，取走。
         pub fn mcu_sent() -> Vec<Vec<u8>> {
             std::mem::take(&mut *native::MCU_SENT.lock().unwrap())
@@ -989,6 +1027,8 @@ pub mod host {
             *native::LISTEN.lock().unwrap() = None;
             native::MCU_SENT.lock().unwrap().clear();
             native::MCU_IN.lock().unwrap().clear();
+            native::LAN_SENT.lock().unwrap().clear();
+            native::LAN_IN.lock().unwrap().clear();
         }
     }
 }

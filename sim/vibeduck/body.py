@@ -131,6 +131,7 @@ class Body:
         self.relaxed = False
         self.goal = None  # 一只手要把躯干拿到哪（世界坐标，米）；None 是没拿
         self.shove = None  # 推躯干：(力，世界坐标的牛, 推到第几步)
+        self.pinned = False  # 卡住了：整个身体不动（--pin）
         self.effort = 0.0  # 舵机出的力矩，按时间加起来（牛·米·秒），比两种做法哪个让舵机少受累
 
     def reset(self, pose, z=None, quat=(1.0, 0.0, 0.0, 0.0), ball=None):
@@ -167,6 +168,13 @@ class Body:
         tau = 1.5 * np.cross(up, [0.0, 0.0, 1.0]) - 0.08 * self.d.qvel[3:6]
         self.d.xfrc_applied[self.trunk] = np.concatenate([f, tau])
 
+    def pin(self, on):
+        """卡住了（卡在沙发底下那样）：整个身体停在现在的样子，舵机出力也不动。False 是松开。
+        卡着时物理不往前算，只走钟；角速度计是 0，加速度计只有重力。
+        拿弹簧拉躯干会算飞；焊到世界上，放软的腿和地一直顶着，加速度计抖到 20 米/秒²，真卡住时不会这样。"""
+        self.pinned = on
+        self.d.qvel[:] = 0.0
+
     def push(self, force, secs):
         """推躯干一下：force 是世界坐标的力（牛），推 secs 秒。"""
         self.shove = (np.array(force, dtype=float), self.steps + round(secs / TIMESTEP))
@@ -185,7 +193,10 @@ class Body:
         self.servo.update()
         if self.relaxed:  # 舵机放松：不出力，只剩齿轮的摩擦
             self.d.ctrl[self.servo.act_indexes] = 0.0
-        mujoco.mj_step(self.m, self.d)
+        if self.pinned:
+            self.d.time += TIMESTEP
+        else:
+            mujoco.mj_step(self.m, self.d)
         self.effort += float(np.abs(self.d.ctrl[self.servo.act_indexes]).sum()) * TIMESTEP
         self.steps += 1
 
@@ -204,10 +215,14 @@ class Body:
 
     def accel(self):
         """加速度计（米/秒²），躯干坐标。量的是比力：站着不动时是 (0, 0, +9.8)。"""
+        if self.pinned:
+            return -9.81 * self.gravity()
         return self.d.sensordata[self.acc:self.acc + 3].copy()
 
     def gyro_rad(self):
         """躯干的角速度（弧度/秒），躯干坐标。"""
+        if self.pinned:
+            return np.zeros(3)
         return self.d.sensordata[self.gyro:self.gyro + 3].copy()
 
     def where(self):

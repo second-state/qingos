@@ -126,6 +126,9 @@ class Mcu:
         self.hot = False
         self.lifts = a.lift or []
         self.pushes = sorted(a.push or [])
+        self.pins = a.pin or []
+        self.jolt = self.spin = 0.0
+        self.pinning = False
         self.lifted = None  # 手是从哪提起来的（世界坐标）
         self.mouth = 0.0  # app 给嘴的目标（弧度），仿真里没有嘴
         # 总线上的舵机：号 → 寄存器。--swap 的那个换成了出厂的 1 号；给了 --swap-at 就到点再换。
@@ -151,9 +154,18 @@ class Mcu:
     def shove(self, t):
         """--push：到点推躯干一下，0.15 秒。"""
         if self.pushes and t >= self.pushes[0][0]:
-            _, fx, fy = self.pushes.pop(0)
-            self.body.push([fx, fy, 0.0], 0.15)
-            print(f"  {t:6.1f} 秒  推了一下（{fx:+.0f}, {fy:+.0f} 牛）", flush=True)
+            _, fx, fy, *fz = self.pushes.pop(0)
+            fz = fz[0] if fz else 0.0
+            self.body.push([fx, fy, fz], 0.15)
+            print(f"  {t:6.1f} 秒  推了一下（{fx:+.0f}, {fy:+.0f}, {fz:+.0f} 牛）", flush=True)
+
+    def pin(self, t):
+        """--pin：t0 到 t1 卡住了，整个身体不动，爬不起来。"""
+        on = any(t0 <= t < t1 for t0, t1 in self.pins)
+        if on != self.pinning:
+            self.pinning = on
+            self.body.pin(on)
+            print(f"  {t:6.1f} 秒  鸭子{'卡住了' if on else '松开了'}", flush=True)
 
     def lift(self, t):
         """--lift 的手：每段在 t0 抓住躯干，0.5 秒提起 0.2 米，拿着；t1 起 0.5 秒放回原来的高度，放手。"""
@@ -182,8 +194,12 @@ class Mcu:
         q, dq = b.joints()
         flags = (0 if b.relaxed else 1) | (2 if self.hot else 0)
         self.seq += 1
+        acc, gyro = b.accel(), b.gyro_rad()
+        # 到下一行 --trace 之间，加速度计比重力差得最多的、转得最快的。
+        self.jolt = max(self.jolt, abs(float(np.linalg.norm(acc)) - 9.81))
+        self.spin = max(self.spin, float(np.linalg.norm(gyro)))
         return SENSOR.pack(1, self.seq, int(b.d.time * 1e6) & 0xFFFFFFFF,
-                           *q, 0.0, *dq, 0.0, *b.accel(), *b.gyro_rad(), flags)
+                           *q, 0.0, *dq, 0.0, *acc, *gyro, flags)
 
     def tool(self, t):
         """舵机工具（类型 6）：照真 MCU 的样子改寄存器，回类型 7。查总线、改号、存增益、设保护要舵机放松着。"""
@@ -312,7 +328,9 @@ def main():
     p.add_argument("--swap", type=int, help="这个舵机换成了新的：总线上它是 1 号（舵机号）")
     p.add_argument("--swap-at", type=float, help="--swap 到第几秒才换：这时拔掉，3 秒以后插上新的")
     p.add_argument("--push", action="append", type=lambda v: tuple(map(float, v.split(","))),
-                   help="t,fx,fy：第 t 秒推躯干 0.15 秒，力是 fx、fy 牛（x 往前，y 往左；可以给几次）")
+                   help="t,fx,fy[,fz]：第 t 秒推躯干 0.15 秒，力是 fx、fy、fz 牛（x 往前，y 往左，z 往上；可以给几次）")
+    p.add_argument("--pin", action="append", type=lambda v: tuple(map(float, v.split(","))),
+                   help="t0,t1：第 t0 秒卡住，整个身体不动，第 t1 秒松开（爬不起来；可以给几次）")
     p.add_argument("--lift", action="append", type=lambda v: tuple(map(float, v.split(","))),
                    help="t0,t1：第 t0 秒一只手把鸭子提起 0.2 米，第 t1 秒放回地上（可以给几次）")
     a = p.parse_args()
@@ -404,6 +422,7 @@ def main():
             mcu.warm(B.TIMESTEP)
             mcu.lift(step * B.TIMESTEP)
             mcu.shove(step * B.TIMESTEP)
+            mcu.pin(step * B.TIMESTEP)
             mcu.swap_step(step * B.TIMESTEP)
             mcu.body.step()
             step += 1
@@ -433,7 +452,9 @@ def main():
                            relaxed=mcu.body.relaxed, targets=mcu.targets,
                            volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1),
                            held=mcu.lifted is not None, mouth=round(float(mcu.mouth), 3), effort=round(mcu.body.effort, 2),
+                           jolt=round(mcu.jolt, 2), spin=round(mcu.spin, 2),
                            legs_dq=round(float(np.abs(mcu.body.joints()[1][[0, 1, 2, 3, 4, 9, 10, 11, 12, 13]]).mean()), 3))
+                mcu.jolt = mcu.spin = 0.0
                 for k in ("front", "back"):
                     rm = mcu.body.range_m(k)
                     row[f"{k}_mm"] = None if rm is None else round(rm * 1000)

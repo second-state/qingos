@@ -37,6 +37,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027），说「别唱了」停。对一只说「叫大家一起唱」，同一个 Wi‑Fi 里开着「一起唱」的鸭子应一声、各唱各的声部（ADR 0029，走局域网组播）。只在一台机器上的仿真里验过。
   换上带轮子的脚说「轮滑模式」：往前滑、会刹，边滑边转（转向那一格是航向差）。不退、不横着挪。
   策略是文件（ADR 0028）：跟着 app 装在 `apps/duck/assets/`（get.sh 拷），`scripts/duck-policy.sh` 传新的，查过才换。
+  摔了先放软再爬起来。爬三次不起来就放软、喊一声人，等人动它再爬（`sim/vibeduck/stuck.sh`）。
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。

@@ -23,6 +23,8 @@ pub enum Sfx {
     Settle,
     /// 摔了：往下掉的一声。
     Ouch,
+    /// 爬不起来，喊人：三声，一声比一声低。
+    Help,
 }
 
 impl Sfx {
@@ -33,6 +35,7 @@ impl Sfx {
             Sfx::Wheee => "被拿起来",
             Sfx::Settle => "放回地上",
             Sfx::Ouch => "摔了",
+            Sfx::Help => "喊人",
         }
     }
 }
@@ -116,6 +119,7 @@ impl Voice {
                 Sfx::Wheee => &[(0.7, 2.0, 0.55, 1.0)],
                 Sfx::Settle => &[(0.8, 0.7, 0.1, 0.6)],
                 Sfx::Ouch => &[(1.6, 0.4, 0.35, 1.0)],
+                Sfx::Help => &[(1.3, 1.0, 0.12, 1.0), (1.2, 0.9, 0.12, 1.0), (1.1, 0.6, 0.25, 1.0)],
             };
             for (k, (from, to, secs, loud)) in shape.iter().enumerate() {
                 if k > 0 {
@@ -135,6 +139,14 @@ impl Voice {
             Sfx::Wheee => self.syllable(&mut pcm, f0 * 0.9, f0 * 1.9, 0.6 * p, 1.0, false),
             Sfx::Settle => self.syllable(&mut pcm, f0 * 0.9, f0 * 0.8, 0.12 * p, 0.6, true),
             Sfx::Ouch => self.syllable(&mut pcm, f0 * 1.3, f0 * 0.6, 0.3 * p, 1.0, true),
+            Sfx::Help => {
+                for (k, (from, to)) in [(1.3, 1.0), (1.2, 0.9), (1.1, 0.7)].into_iter().enumerate() {
+                    if k > 0 {
+                        rest(&mut pcm, 0.1 * p);
+                    }
+                    self.syllable(&mut pcm, f0 * from, f0 * to, 0.16 * p, 1.0, true);
+                }
+            }
         }
         wav(&pcm)
     }

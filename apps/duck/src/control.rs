@@ -122,6 +122,16 @@ const FALL_ARM_TICKS: u32 = 10;
 const LIMP_STILL: f32 = 0.5;
 const LIMP_STILL_TICKS: u32 = 10;
 const LIMP_MAX_TICKS: u32 = 100;
+// 爬不起来（卡住了、被压着、舵机没劲）：一直照着爬的策略出力，舵机会热、会坏。
+// 一次最多爬 GETUP_TRY_TICKS（8 秒；仿真里推倒后 2 到 4 秒站好），没站好放软歇 GETUP_REST_TICKS（3 秒）再爬。
+// 连着 GETUP_TRIES 次没站好就不爬了：放软，喊一声人，等人动它。
+// 有人动过（转得比 MOVED 快，或者加速度计比重力差过 JOLT：推着滑、不转也算）、放下不动满 1 秒，再爬。
+// 人还拿着、一直在晃，就一直等。仿真里卡着不动时是 0，拨一下是 30 以上。
+const GETUP_TRY_TICKS: u32 = 400;
+const GETUP_REST_TICKS: u32 = 150;
+const GETUP_TRIES: u32 = 3;
+const MOVED: f32 = 1.5;
+const JOLT: f32 = 8.0;
 
 /// 躯干往歪里倒得多快：重力方向的 z 每秒变多少。正的是越来越歪。
 fn tip_rate(g: [f32; 3], w: [f32; 3]) -> f32 {
@@ -245,15 +255,26 @@ pub enum Phase {
     Hold,
     /// 爬起来。
     Getup,
+    /// 这次没爬起来：放软歇一下，再爬。
+    Rest,
+    /// 几次都没爬起来：放软，等人动它。
+    Stuck,
 }
 
 /// recovery.py：歪过 55° 满 0.15 秒算摔了；保持站姿 1 秒；爬起来，歪不到 15° 满 1 秒算站好了。
+/// 爬不起来的（GETUP_TRY_TICKS 那几条）是我们加的。
 #[derive(Default)]
 struct Recovery {
     phase: Option<Phase>,
     ticks: u32,
     /// 放软以后身体不转了几个周期。
     still: u32,
+    /// 这次爬了几个周期。
+    tried: u32,
+    /// 这回摔了以后，爬了几次没站好。
+    tries: u32,
+    /// 起不来以后，有人动过它。
+    moved: bool,
 }
 
 impl Recovery {
@@ -261,7 +282,13 @@ impl Recovery {
         self.phase.unwrap_or(Phase::Walk)
     }
 
-    fn update(&mut self, tilt_deg: f32, spin: f32) -> bool {
+    /// 舵机放软着：要摔了、没爬起来歇着、起不来等人。
+    fn soft(&self) -> bool {
+        matches!(self.phase(), Phase::Limp | Phase::Rest | Phase::Stuck)
+    }
+
+    /// `spin` 是转得多快（弧度/秒），`jolt` 是加速度计比重力差多少（米/秒²）。
+    fn update(&mut self, tilt_deg: f32, spin: f32, jolt: f32) -> bool {
         let before = self.phase();
         let next = match before {
             Phase::Limp => {
@@ -278,14 +305,46 @@ impl Recovery {
                 (self.ticks >= 50).then_some(Phase::Getup)
             }
             Phase::Getup => {
+                self.tried += 1;
                 self.ticks = if tilt_deg < 15.0 { self.ticks + 1 } else { 0 };
-                (self.ticks >= 50).then_some(Phase::Walk)
+                if self.ticks >= 50 {
+                    Some(Phase::Walk)
+                } else if self.tried >= GETUP_TRY_TICKS {
+                    self.tries += 1;
+                    Some(if self.tries >= GETUP_TRIES { Phase::Stuck } else { Phase::Rest })
+                } else {
+                    None
+                }
+            }
+            Phase::Rest => {
+                self.ticks += 1;
+                (self.ticks >= GETUP_REST_TICKS).then_some(Phase::Hold)
+            }
+            Phase::Stuck => {
+                let calm = spin < LIMP_STILL;
+                if !self.moved {
+                    // 先等身体不转了满 1 秒，再看有没有人动它：刚放软时身体自己会塌一下。
+                    if self.ticks < 50 {
+                        self.ticks = if calm { self.ticks + 1 } else { 0 };
+                    } else {
+                        self.moved = spin > MOVED || jolt > JOLT;
+                    }
+                    None
+                } else {
+                    self.still = if calm { self.still + 1 } else { 0 };
+                    (self.still >= 50).then_some(Phase::Hold)
+                }
             }
         };
         if let Some(p) = next {
+            if p == Phase::Walk || before == Phase::Stuck {
+                self.tries = 0;
+            }
             self.phase = Some(p);
             self.ticks = 0;
             self.still = 0;
+            self.tried = 0;
+            self.moved = false;
         }
         next.is_some()
     }
@@ -298,6 +357,8 @@ struct Imu {
     gyro: [f32; 3],
     vel: Option<[f32; JOINTS]>,
     last_us: Option<u32>,
+    /// 加速度计量到的比重力差多少（米/秒²）：被人碰了一下。
+    jolt: f32,
 }
 
 impl Imu {
@@ -316,6 +377,7 @@ impl Imu {
         // 加速度计量的是比力，站着朝上；重力方向是它的反方向。
         let down = [-s.acc[0], -s.acc[1], -s.acc[2]];
         let norm = len(&down);
+        self.jolt = (norm - 9.8).abs();
         let unit = (norm > 1e-6).then(|| down.map(|v| v / norm));
         match self.grav {
             Some([gx, gy, gz]) if !reset => {
@@ -770,12 +832,21 @@ impl Control {
         if soon {
             self.rec = Recovery { phase: Some(Phase::Limp), ..Recovery::default() };
         }
-        if soon || (watch && self.rec.update(self.imu.tilt_deg(), len(&self.imu.gyro))) {
+        if soon || (watch && self.rec.update(self.imu.tilt_deg(), len(&self.imu.gyro), self.imu.jolt)) {
             self.reset = true;
             if self.rec.phase() != Phase::Walk {
                 self.task = Task::Idle;
                 self.then = None;
                 self.queue.clear();
+            }
+            match (was, self.rec.phase()) {
+                (_, Phase::Rest) => self.note = Some(format!("第 {} 次没爬起来：放软歇 3 秒，再爬", self.rec.tries)),
+                (_, Phase::Stuck) => {
+                    self.sfx = Some(Sfx::Help);
+                    self.note = Some(format!("爬了 {GETUP_TRIES} 次没起来：放软等着，扶我一下"));
+                }
+                (Phase::Stuck, _) => self.note = Some("有人动了我：再爬一次".into()),
+                _ => {}
             }
             if was == Phase::Walk && self.rec.phase() != Phase::Walk {
                 self.falls += 1;
@@ -786,11 +857,12 @@ impl Control {
                     format!("摔了（第 {} 次），爬起来", self.falls)
                 });
             }
-            self.limp_from = (was == Phase::Limp && self.rec.phase() == Phase::Hold).then_some(q_now);
+            let soft = matches!(was, Phase::Limp | Phase::Rest | Phase::Stuck);
+            self.limp_from = (soft && self.rec.phase() == Phase::Hold).then_some(q_now);
         }
-        if self.rec.phase() == Phase::Limp {
+        if self.rec.soft() {
             self.want = q_now;
-            self.doing = ("放软", [0.0; 3], [0.0; 4]);
+            self.doing = (if self.rec.phase() == Phase::Stuck { "等人扶" } else { "放软" }, [0.0; 3], [0.0; 4]);
             return Some(target(false, &q_now));
         }
         self.wait = (self.wait - DT).max(0.0);
@@ -1751,7 +1823,8 @@ impl Control {
         }
         let doing = match (self.rec.phase(), self.task) {
             _ if self.held.is_some() => "被拿着",
-            (Phase::Limp | Phase::Hold | Phase::Getup, _) => "正在爬起来",
+            (Phase::Stuck, _) => "起不来了，等人扶",
+            (Phase::Limp | Phase::Hold | Phase::Getup | Phase::Rest, _) => "正在爬起来",
             (_, Task::Sit) => "坐着",
             (_, Task::Stand(_)) => "正在站起来",
             (_, Task::Kick { .. }) => "正在踢",
@@ -1797,6 +1870,8 @@ impl Control {
             "放松着，下一个动作命令再用力"
         } else if self.rec.phase() == Phase::Limp {
             "要摔了，先放软"
+        } else if self.rec.phase() == Phase::Stuck {
+            "起不来了，等人扶一下"
         } else if self.rec.phase() != Phase::Walk {
             "摔了，在爬起来"
         } else if self.held.is_some() {
@@ -1844,7 +1919,7 @@ impl Control {
                 "calibrating": self.cal.is_some(),
             },
             "command": { "twist": self.twist.map(r2), "secs_left": r2(self.walk_left.max(0.0)), "head": self.head.map(r2), "task": format!("{:?}", self.task), "queued": self.queue.len() },
-            "doing": { "who": who, "twist": twist.map(r2), "head": head.map(r2), "servos": self.on && !self.dry && self.rec.phase() != Phase::Limp },
+            "doing": { "who": who, "twist": twist.map(r2), "head": head.map(r2), "servos": self.on && !self.dry && !self.rec.soft() },
             "why": self.why(),
             "body": {
                 "phase": format!("{:?}", self.rec.phase()), "tilt_deg": r1(self.imu.tilt_deg()),
@@ -1916,25 +1991,78 @@ mod tests {
     fn recovery_waits_hold_then_getup() {
         let mut r = Recovery::default();
         for _ in 0..7 {
-            assert!(!r.update(80.0, 0.0));
+            assert!(!r.update(80.0, 0.0, 0.0));
         }
-        assert!(r.update(80.0, 0.0), "第 8 个周期算摔了");
+        assert!(r.update(80.0, 0.0, 0.0), "第 8 个周期算摔了");
         assert_eq!(r.phase(), Phase::Hold);
         for _ in 0..49 {
-            assert!(!r.update(80.0, 0.0));
+            assert!(!r.update(80.0, 0.0, 0.0));
         }
-        assert!(r.update(80.0, 0.0));
+        assert!(r.update(80.0, 0.0, 0.0));
         assert_eq!(r.phase(), Phase::Getup);
         for _ in 0..49 {
-            r.update(10.0, 0.0);
+            r.update(10.0, 0.0, 0.0);
         }
-        r.update(20.0, 0.0); // 又歪了：重新数
+        r.update(20.0, 0.0, 0.0); // 又歪了：重新数
         for _ in 0..49 {
-            r.update(10.0, 0.0);
+            r.update(10.0, 0.0, 0.0);
         }
         assert_eq!(r.phase(), Phase::Getup);
-        r.update(10.0, 0.0);
+        r.update(10.0, 0.0, 0.0);
         assert_eq!(r.phase(), Phase::Walk);
+    }
+
+    #[test]
+    fn getup_gives_up_after_three_tries_and_waits_for_a_hand() {
+        let mut r = Recovery { phase: Some(Phase::Getup), ..Recovery::default() };
+        for n in 1..GETUP_TRIES {
+            for _ in 0..GETUP_TRY_TICKS - 1 {
+                assert!(!r.update(80.0, 0.0, 0.0));
+            }
+            assert!(r.update(80.0, 0.0, 0.0), "爬满 8 秒没站好");
+            assert_eq!((r.phase(), r.tries), (Phase::Rest, n), "歇一下");
+            assert!(r.soft());
+            for _ in 0..GETUP_REST_TICKS {
+                r.update(80.0, 0.0, 0.0);
+            }
+            assert_eq!(r.phase(), Phase::Hold, "歇完再爬");
+            for _ in 0..50 {
+                r.update(80.0, 0.0, 0.0);
+            }
+            assert_eq!(r.phase(), Phase::Getup);
+        }
+        for _ in 0..GETUP_TRY_TICKS {
+            r.update(80.0, 0.0, 0.0);
+        }
+        assert_eq!(r.phase(), Phase::Stuck, "第三次也没站好：不爬了");
+        // 刚放软，身体自己塌一下：不算有人动。
+        for _ in 0..20 {
+            r.update(80.0, 3.0, 0.0);
+        }
+        for _ in 0..500 {
+            assert!(!r.update(80.0, 0.0, 0.0), "没人动就一直等");
+        }
+        r.update(60.0, 0.0, 12.0); // 有人推着它滑了一下：不转，加速度计晃了
+        for _ in 0..49 {
+            r.update(10.0, 0.0, 0.0);
+        }
+        assert_eq!(r.phase(), Phase::Stuck, "放下不动还不满 1 秒");
+        r.update(10.0, 0.0, 0.0);
+        assert_eq!((r.phase(), r.tries), (Phase::Hold, 0), "有人扶了：重新数，再爬");
+        // 人还拿着、一直晃：不爬。
+        let mut r = Recovery { phase: Some(Phase::Stuck), ticks: 50, ..Recovery::default() };
+        for _ in 0..500 {
+            assert!(!r.update(80.0, 3.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn getup_that_stands_in_time_counts_from_zero_next_time() {
+        let mut r = Recovery { phase: Some(Phase::Getup), tries: 2, ..Recovery::default() };
+        for _ in 0..50 {
+            r.update(5.0, 0.0, 0.0);
+        }
+        assert_eq!((r.phase(), r.tries), (Phase::Walk, 0));
     }
 
     /// 往前歪 `deg` 度、往前倒的角速度 `rate`（弧度/秒）。

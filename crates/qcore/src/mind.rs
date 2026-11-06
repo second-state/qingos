@@ -143,6 +143,8 @@ impl Mind {
         let mut rx = std::mem::replace(&mut self.rx, self.bus.subscribe());
         // 全部停下：安全兜底。停着的时候什么都不做，攒着的卡也不放。
         let mut halted = false;
+        // 最后一个 app 放的声音：谁的、放到什么时候（从现在算它的长度）。停只认这段还没放完的。
+        let mut playing: Option<(String, std::time::Instant)> = None;
         // app 主动推卡的节奏：每个 app 一小时几张（清单里的 pushes_per_hour），超了只画不念。
         let mut pushes: std::collections::HashMap<
             String,
@@ -268,9 +270,21 @@ impl Mind {
                     if self.voice.muted() {
                         eprintln!("[mind] 静音：{from} 的声音不放");
                     } else {
+                        // 16 kHz 单声道 16 位：一秒 32000 字节。base64 四个字变三个字节。前面排着的不算，所以多给 2 秒。
+                        let secs = (sound.data.len() * 3 / 4) as f64 / 32000.0 + 2.0;
+                        playing = Some((from, std::time::Instant::now() + std::time::Duration::from_secs_f64(secs)));
                         self.bus.emit(Event::Speech(sound));
                     }
                 }
+                // app 停它自己的声音：闭嘴会连系统说的一起停，所以只在它的那段还可能在放时才停。
+                Ok(Event::PlayStop { from }) => match &playing {
+                    Some((who, until)) if *who == from && std::time::Instant::now() < *until => {
+                        playing = None;
+                        eprintln!("[mind] {from} 停了它放的声音");
+                        self.bus.emit(Event::Hush);
+                    }
+                    _ => eprintln!("[mind] {from} 要停声音，它没有在放的"),
+                },
                 // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
                 Ok(Event::Tick(at)) => {
                     let now = self.words();

@@ -495,6 +495,8 @@ pub struct Control {
     singing: Option<Singing>,
     /// 到点了，要唱这首：lib.rs 拿走、合成、交给系统放。
     pub sing_now: Option<&'static Song>,
+    /// 唱到一半不唱了：lib.rs 叫系统停掉在放的那段。
+    pub hush_now: bool,
 }
 
 impl Control {
@@ -566,6 +568,7 @@ impl Control {
             push_s: 0.0,
             brake_left: 0.0,
             sing_now: None,
+            hush_now: false,
         }
     }
 
@@ -894,8 +897,19 @@ impl Control {
     pub fn sing(&mut self, song: &'static Song, part: u8, at: Option<i64>) {
         let wait = song.lead_in(part);
         self.singing = Some(Singing { song, at, wait, t: 0.0, mouth: song.mouth() });
+        // 现在就唱、不用等进：这一下就放。以前要等 sing_tick，可它只在到点、等完时放（11-06 没给 at 的从来不唱）。
+        self.sing_now = (at.is_none() && wait <= 0.0).then_some(song);
         let when = at.map(|a| format!("{} 秒后", a - self.unix)).unwrap_or_else(|| "现在".into());
         self.note = Some(format!("{when}唱《{}》第 {part} 声部，再晚 {wait} 秒进", song.name));
+    }
+
+    /// 不唱了：在等进的直接收起来，已经唱出去的叫系统停掉。回有没有在唱。
+    pub fn hush(&mut self) -> bool {
+        let Some(s) = self.singing.take() else { return false };
+        self.sing_now = None;
+        self.hush_now = s.at.is_none() && s.wait <= 0.0;
+        self.note = Some(format!("《{}》不唱了", s.song.name));
+        true
     }
 
     /// 唱歌的一个周期：到点叫 lib.rs 放声音，唱完了收起来。
@@ -2265,6 +2279,26 @@ mod tests {
         let open = during.iter().filter(|m| **m > 0.0).count() as f32 / during.len() as f32;
         assert!((0.7..0.9).contains(&open), "唱的时候八成时间张着嘴：{open}");
         assert!(c.singing.is_none() && mouths.last() == Some(&0.0), "唱完了收起来");
+    }
+
+    #[test]
+    fn hush_stops_a_song_and_does_not_stop_what_was_not_sent() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        let song = Song::find("两只老虎").unwrap();
+        assert!(!c.hush(), "没在唱");
+        c.sing(song, 2, None);
+        c.feed(standing(1));
+        c.tick();
+        assert!(c.hush() && !c.hush_now, "还在等着进：收起来，没放出去的不用停");
+        c.sing(song, 1, None);
+        assert!(c.sing_now.take().is_some(), "没给 at、第 1 声部：马上唱");
+        for i in 0..50 {
+            c.feed(standing(i + 2));
+            c.tick();
+        }
+        assert!(c.hush() && c.hush_now, "唱出去了：叫系统停");
+        assert!(c.singing.is_none() && c.sing_mouth() == 0.0, "嘴合上");
     }
 
     #[test]

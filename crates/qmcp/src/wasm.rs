@@ -7,7 +7,7 @@
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
 //! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
-//! `sound`（放一段短声音，不进卡流，ADR 0027）、`asset_read`（读 app 目录 assets/ 下跟着装来的文件，只读，ADR 0028）、
+//! `sound` / `sound_stop`（放一段短声音、停掉它，不进卡流，ADR 0027）、`asset_read`（读 app 目录 assets/ 下跟着装来的文件，只读，ADR 0028）、
 //! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
@@ -415,6 +415,9 @@ impl WasmApp {
             let sound = qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&raw) };
             c.data().bus.emit(Event::Play { from: c.data().name.clone(), sound });
             0
+        })?;
+        linker.func_wrap("qing", "sound_stop", |c: Caller<'_, Host>| {
+            c.data().bus.emit(Event::PlayStop { from: c.data().name.clone() });
         })?;
         // 交一页（ADR 0009）：谁的页由运行时盖章，app 写的 from 不算。
         linker.func_wrap("qing", "page", |mut c: Caller<'_, Host>, p: u32, n: u32| {
@@ -951,6 +954,7 @@ mod tests {
         let h = Host {
             name: "t".into(),
             data_dir: Some(PathBuf::from("/tmp/x")),
+            assets: Some(PathBuf::from("/tmp/app/assets")),
             network: false,
             location: false,
             mic: false,
@@ -974,6 +978,8 @@ mod tests {
         assert!(data_path(&h, b"..").is_none());
         assert!(data_path(&h, b".state.json.tmp").is_none());
         assert!(data_path(&h, b"").is_none());
+        assert_eq!(asset_path(&h, b"walk.onnx"), Some(PathBuf::from("/tmp/app/assets/walk.onnx")));
+        assert!(asset_path(&h, b"../app.toml").is_none());
     }
 
     #[test]

@@ -154,6 +154,10 @@ fn tick() {
     if let Some(s) = c.sfx.take() {
         quack(s);
     }
+    if std::mem::take(&mut c.hush_now) {
+        host::sound_stop();
+        host::log("不唱了：停掉在放的");
+    }
     if let Some(song) = c.sing_now.take() {
         match *VOICE.lock().unwrap() {
             Some(v) if host::sound(&song.render(&v)) => host::log(&format!("唱：《{}》", song.name)),
@@ -169,7 +173,16 @@ fn tick() {
     // 现况一秒交十次（50 Hz 的回路，五个周期一次）。
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     if N.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(5) {
-        host::watch(&c.watch());
+        let mut w = c.watch();
+        // 手机端的设置页要：开没开闲逛（调参只交改过的数，默认开看不出来）、
+        // 声音是哪种叫法（ADR 0027）、哪些策略用的是传来的（ADR 0028）。
+        w["wander"] = json!(c.tune.wander_s > 0.0);
+        if let Some(v) = *VOICE.lock().unwrap() {
+            w["voice"] = json!(v.style.name());
+        }
+        let up = *UPLOADED.lock().unwrap();
+        w["uploaded"] = json!((0..NAMES.len()).filter(|&i| up[i]).map(|i| NAMES[i]).collect::<Vec<_>>());
+        host::watch(&w);
     }
     if let Some((say, now)) = c.tell.take() {
         host::log(&say);
@@ -411,7 +424,7 @@ const ACTS: &[Act] = &[
             ToolSpec::new(
                 "duck.sing",
                 "唱一首歌（song：两只老虎、小星星、生日快乐，默认两只老虎），边唱边张嘴。几只鸭子一起唱：给每只同一个 at（Unix 秒，一起开始的时刻，\
-                 一分钟以内），part 是第几声部（1–4）。两只老虎是轮唱，第 2 声部晚两小节进，以此类推；别的歌都唱旋律。唱出去就停不了",
+                 一分钟以内），part 是第几声部（1–4）。两只老虎是轮唱，第 2 声部晚两小节进，以此类推；别的歌都唱旋律。停下用 duck.hush",
                 obj(json!({ "song": { "type": "string" }, "part": { "type": "integer" }, "at": { "type": "integer" } })),
             )
             .risk(Risk::Local)
@@ -431,6 +444,15 @@ const ACTS: &[Act] = &[
             c.sing(song, part, at);
             Ok(format!("唱《{}》", song.name))
         },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new("duck.hush", "不唱了：在唱的停下，在等着进的也不唱了。全部停下也会停", obj(json!({})))
+                .risk(Risk::Local)
+                .intent("别 唱 了")
+                .intent("不 唱 了")
+        },
+        run: |c, _| if c.hush() { Ok("不唱了".into()) } else { Err("没在唱".into()) },
     },
     Act {
         spec: || {
@@ -911,7 +933,12 @@ qapp::main!(|app| {
         let mut g = CTRL.lock().unwrap();
         let Some(c) = g.as_mut() else { return };
         match e {
-            Event::Halt => c.stop(),
+            Event::Halt => {
+                c.stop();
+                // 声音大脑已经停了，这里只收起唱歌的状态。
+                c.hush();
+                c.hush_now = false;
+            }
             Event::Stick { axes } => stick(c, axes),
             _ => {}
         }

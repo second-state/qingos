@@ -14,7 +14,7 @@ XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板�
 | 策略是文件：跟着 app 装，能传新的、查过才换、能退回 | `apps/duck/src/onnx.rs`（ADR 0028） | `sim/vibeduck/policy.sh`（十一项） |
 | 测距：前面没地、有东西就停，后面没地不退，闲逛的掉头 | `firmware/qduck`、`apps/duck` | `sim/vibeduck/edge.sh`（十七项，桌上走、箱子前停）；没上板 |
 | 行为层：没人管时东张西望、打盹、闲逛（默认开，说「别乱跑」关） | `apps/duck/src/idle.rs` | `sim/vibeduck/idle.sh`（十五项） |
-| 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `apps/duck/src/sound.rs`、`sing.rs`（ADR 0027） | `sim/vibeduck/sing.sh`（十四项）；声音好不好听要人听 |
+| 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `apps/duck/src/sound.rs`、`sing.rs`（ADR 0027） | `sim/vibeduck/sing.sh`（十九项）；声音好不好听要人听 |
 | 轮滑：换上带轮子的脚，只往前滑、会刹 | `apps/duck`（策略 `roller`） | `sim/vibeduck/skate.sh`（十项，地上、桌上） |
 | MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（97 KB）；没上板 |
 | 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
@@ -181,6 +181,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 
 唱歌：「唱两只老虎」「唱小星星」「唱生日快乐」。《两只老虎》能轮唱：`duck.sing` 给 `part`（第几声部，1 到 4）和 `at`（一起开始的 Unix 秒）。
 几只鸭子一起唱，要有人给每只同一个 `at`。现在只能分别调每只的 `duck.sing`。鸭子之间互相叫还没做。
+说「别唱了」停下，在放的那段也停掉。全部停下时也不唱了。
 各自的钟差几十毫秒，要联网对过时。
 
 到货要看：

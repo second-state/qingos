@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 轮滑（XGO 的 Roller mode）对着仿真走一遍。仿真里换成带轮子的身体（mcu.py --kind roller）。跑两段：
-# XGO 的轮滑策略只会直着滑：前进是蹬多大劲（正的蹬、0 滑、负的刹），不会转。app 蹬完自己刹住。
-# 一、地上：说「轮滑模式」，往前滑 4 秒，刹住；转、退、横着挪、坐下不做；说「走路模式」换回去。
+# XGO 的轮滑策略：前进是蹬多大劲（正的蹬、0 滑、负的刹），转向是要朝的航向差。app 蹬完自己刹住。
+# 一、地上：说「轮滑模式」，往前滑 4 秒，刹住；边滑边往左转、再往右转；原地转、退、横着挪、坐下不做；说「走路模式」换回去。
 # 二、桌上，前面 1 米是桌边：一次次叫它往前滑，到边上刹住，不掉下去。
 # 调用从控制台的 /api/call 进（和手机端一样）。假模型。要先跑过 sim/vibeduck/get.sh。约一分钟。
 #
@@ -32,9 +32,11 @@ stop() {
   kill $QING 2>/dev/null; wait $QING 2>/dev/null
   kill -INT $SIM 2>/dev/null; wait $SIM 2>/dev/null
 }
-start floor 40
+start floor 48
 call '{"tool":"duck.skate","args":{"on":true}}' > "$OUT/on.json"; sleep 1
 walk 0.2 0 0 4 > "$OUT/fwd.json"; sleep 6
+walk 0.2 0 1 1.5 > "$OUT/left.json"; sleep 4
+walk 0.2 0 -1 1.5 > "$OUT/right.json"; sleep 4
 walk 0 0 0.25 6 > "$OUT/turn.json"
 walk -0.2 0 0 3 > "$OUT/back.json"
 walk 0 0.2 0 2 > "$OUT/side.json"
@@ -64,12 +66,28 @@ def err(name):
 log = open(f"{out}/floor.log").read()
 trace = [t for t in map(json.loads, open(f"{out}/floor.jsonl")) if not t["relaxed"]]
 check(j("on").get("ok") and log.count("叫：打招呼") >= 2, "说「轮滑模式」：换了，叫两声")
-far = max(t["x"] for t in trace)
+# 第一段直着滑：转向以前（航向还没变过 20°）走得最远的地方。
+yaw, y0 = [], 0.0
+for t in trace:  # 航向接起来，不在 ±π 跳
+    a = t["yaw"] + y0
+    if yaw and a - yaw[-1] > math.pi: y0 -= 2 * math.pi; a -= 2 * math.pi
+    if yaw and a - yaw[-1] < -math.pi: y0 += 2 * math.pi; a += 2 * math.pi
+    yaw.append(a)
+first = next((i for i, a in enumerate(yaw) if abs(a - yaw[0]) > math.radians(20)), len(trace))
+straight = trace[:first]
+far = max(t["x"] for t in straight)
 check(0.15 < far < 0.6, f"叫它滑 4 秒：只蹬 1.5 秒，滑到 {far:.2f} 米")
-end = trace[-1]["x"]
-check(far - end < 0.15, f"刹住了，没往后倒着滑（最后 x = {end:.2f}）")
+end = straight[-1]["x"]
+stopped = next(i for i in range(first) if trace[i]["x"] >= far - 0.01)  # 滑到头的那一刻
+drift = math.degrees(max(abs(a - yaw[0]) for a in yaw[:stopped + 1]))
+check(far - end < 0.15 and j("fwd").get("ok"), f"刹住了，没往后倒着滑（转向前 x = {end:.2f}）")
+check(drift < 15, f"直着滑：航向偏了 {drift:.0f}°（刚蹬那一下偏的，不管航向也偏这么多）")
+top = max(range(len(yaw)), key=lambda i: yaw[i])
+left, back = math.degrees(yaw[top] - yaw[0]), math.degrees(yaw[top] - min(yaw[top:]))
+check(j("left").get("ok") and left > 40, f"边滑边往左转：转了 {left:.0f}°")
+check(j("right").get("ok") and back > 40, f"再往右转：转回 {back:.0f}°")
 for name in ("turn", "back", "side"):
-    check("只会往前滑" in err(name), f"{ {'turn': '转', 'back': '退', 'side': '横着挪'}[name] }：不做（{err(name)}）")
+    check("只会往前滑" in err(name), f"{ {'turn': '原地转', 'back': '退', 'side': '横着挪'}[name] }：不做（{err(name)}）")
 check("轮滑的时候不坐" in err("sit"), f"坐下：不做（{err('sit')}）")
 check(j("off").get("ok") and "走路模式" in log, "说「走路模式」：换回去")
 check(all(t["tilt"] < 30 for t in trace), f"一直没摔（最歪 {max(t['tilt'] for t in trace):.0f}°）")

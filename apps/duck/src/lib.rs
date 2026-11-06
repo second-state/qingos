@@ -200,13 +200,13 @@ fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
         c.release();
         return;
     }
-    // 轮滑只会往前滑：推上去是蹬，别的方向不管，松开就刹。
+    // 轮滑：左边推上去是蹬，右边左右是边滑边转。往下、横着推不管，不蹬就刹。
     if c.roller {
         if ly <= 0.0 {
             c.release();
             return;
         }
-        let why = c.drive(Cmd::Walk(ly * 0.2, 0.0, 0.0, STICK_S)).err();
+        let why = c.drive(Cmd::Walk(ly * 0.2, 0.0, -rx, STICK_S)).err();
         c.ask(format!("摇杆 {lx:.2} {ly:.2} {rx:.2}"), why);
         return;
     }
@@ -459,8 +459,8 @@ const ACTS: &[Act] = &[
             ToolSpec::new(
                 "duck.skate",
                 "换脚以后告诉鸭子（on true 是换上了带轮子的脚，false 是换回走路的脚）。app 看不出脚，人说了才换策略，重启还在。\
-                 轮滑时只会往前滑（XGO 的轮滑策略是直着滑的）：duck.walk 的 vx 是蹬多大劲（最多 0.2），一次最多蹬 1.5 秒（约滑 0.3 米），蹬完自己刹住；\
-                 不转、不退、不横着挪、不坐、不踢、不翻、不叼、不闲逛。摔了照样爬起来。\
+                 轮滑时：duck.walk 的 vx 是蹬多大劲（最多 0.2），一次最多蹬 1.5 秒（约滑 0.3 米），蹬完自己刹住；\
+                 turn 和走路一样，边滑边转（vx 要大于 0）。不退、不横着挪、不原地转、不坐、不踢、不翻、不叼、不闲逛。摔了照样爬起来。\
                  换成轮滑叫两声，换回走路叫一声",
                 obj(json!({ "on": { "type": "boolean" } })),
             )
@@ -474,7 +474,7 @@ const ACTS: &[Act] = &[
             if let Err(e) = host::data_write(ROLLER, if on { b"1" } else { b"0" }) {
                 host::log(&format!("轮滑模式没存上：{e}"));
             }
-            Ok(if on { "轮滑模式：只会往前滑".into() } else { "走路模式".into() })
+            Ok(if on { "轮滑模式：往前滑，边滑边转".into() } else { "走路模式".into() })
         },
     },
     Act {

@@ -107,6 +107,8 @@ pub enum Event {
     SayPart(String),
     /// 紧跟着的那句 Say 用这段声音念（卡带了 `sound`）。音频进程收到就存成文件，放。
     Sound(crate::card::Sound),
+    /// app 放的一段短声音（ADR 0027）：不带文字，不进卡流。大脑看过静音才交给音频进程（`Speech`）。
+    Play { from: String, sound: crate::card::Sound },
     /// 需要人决定时说的话（灯已经是“问”）。
     Ask(String),
     /// 系统合成的一句话的声音（`speak` 角色，ADR 0004 补记 2026-10-24）。只放，不带文字：文字已经在 Say / Ask 里。

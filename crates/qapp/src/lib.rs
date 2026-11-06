@@ -296,6 +296,7 @@ pub mod host {
         extern "C" {
             pub fn log(ptr: u32, len: u32);
             pub fn push(ptr: u32, len: u32);
+            pub fn sound(ptr: u32, len: u32) -> i32;
             pub fn page(ptr: u32, len: u32);
             pub fn data_read(kptr: u32, klen: u32) -> u64;
             pub fn data_write(kptr: u32, klen: u32, vptr: u32, vlen: u32) -> i32;
@@ -352,6 +353,20 @@ pub mod host {
         {
             let _ = s;
             eprintln!("[wasm-app] 推卡：{}", card.title().unwrap_or(""));
+        }
+    }
+
+    /// 放一段短声音（ADR 0027）：WAV 的字节，最长 30 秒。不进卡流，不攒；静音、全部停下时不放。
+    /// 合成是 app 的事。不是 WAV、太长的系统丢掉，回 false。
+    pub fn sound(wav: &[u8]) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        unsafe {
+            ffi::sound(wav.as_ptr() as u32, wav.len() as u32) == 0
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            eprintln!("[wasm-app] 放声音：{} 字节", wav.len());
+            wav.len() >= 44 && &wav[..4] == b"RIFF"
         }
     }
 

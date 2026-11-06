@@ -31,7 +31,7 @@
   MCU → app，测距，前后两个各 48 毫秒一帧：类型 8 | 哪个 u8（0 前、1 后）| 距离 u16（毫米）
                                     | 状态 u8（0 量到了，1 没量到）| 回光 u16（9.7 定点 MCPS）。
   app → MCU，后面测距的串扰补偿：类型 9 | 1 | u16。仿真里没有光学盖片，记下来、打一行，不影响读数。
-关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了不管、报 0）。
+关节的顺序是策略的顺序（左腿 5、脖子和头 4、右腿 5），第 15 个是嘴（仿真里没有嘴，收了只记进 trace、报 0）。
 角度是弧度，加速度是比力（米/秒²，站着是 +9.8 朝上），角速度是弧度/秒，都在躯干坐标里。
 收到第一个目标之前，舵机按站姿用力。之后 500 毫秒没收到目标，舵机放松（真 MCU 也这样）。
 """
@@ -127,6 +127,7 @@ class Mcu:
         self.lifts = a.lift or []
         self.pushes = sorted(a.push or [])
         self.lifted = None  # 手是从哪提起来的（世界坐标）
+        self.mouth = 0.0  # app 给嘴的目标（弧度），仿真里没有嘴
         # 总线上的舵机：号 → 寄存器。--swap 的那个换成了出厂的 1 号；给了 --swap-at 就到点再换。
         self.bus = {}
         self.swap_at = a.swap_at
@@ -257,7 +258,8 @@ class Mcu:
         self.mode = v[1]
         self.body.relaxed = self.mode == 0 or self.hot
         if self.mode:
-            self.body.write(v[2:16])  # 第 15 个是嘴，仿真里没有
+            self.body.write(v[2:16])  # 第 15 个是嘴，仿真里没有：记下来写进 trace
+            self.mouth = v[16]
         self.last_target = now
         self.targets += 1
 
@@ -430,7 +432,7 @@ def main():
                            yaw=round(yaw, 4), tilt=round(mcu.tilt(), 1),
                            relaxed=mcu.body.relaxed, targets=mcu.targets,
                            volts=round(mcu.volts, 2), hottest=round(max(mcu.temps), 1),
-                           held=mcu.lifted is not None, effort=round(mcu.body.effort, 2),
+                           held=mcu.lifted is not None, mouth=round(float(mcu.mouth), 3), effort=round(mcu.body.effort, 2),
                            legs_dq=round(float(np.abs(mcu.body.joints()[1][[0, 1, 2, 3, 4, 9, 10, 11, 12, 13]]).mean()), 3))
                 for k in ("front", "back"):
                     rm = mcu.body.range_m(k)

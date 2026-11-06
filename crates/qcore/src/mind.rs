@@ -263,6 +263,14 @@ impl Mind {
                         self.release(card, self.voice.muted());
                     }
                 }
+                // app 放的一段短声音（ADR 0027）：不攒，现在放。静音时丢掉（停着时上面就丢了）。
+                Ok(Event::Play { from, sound }) => {
+                    if self.voice.muted() {
+                        eprintln!("[mind] 静音：{from} 的声音不放");
+                    } else {
+                        self.bus.emit(Event::Speech(sound));
+                    }
+                }
                 // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
                 Ok(Event::Tick(at)) => {
                     let now = self.words();

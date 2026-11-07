@@ -4,6 +4,7 @@
 //!
 //! 它说（stdout）：
 //!   {"event":"ready"}
+//!   {"event":"device","which":"mic","open":false,"why":"..."}        麦克风（mic）、音箱（speaker）开上了、打不开、断了；变了才说
 //!   {"event":"word","text":"坐下"}                                    认命令词的芯片认出的一个词（ADR 0024；芯片还没接上）
 //!   {"event":"hearing","pcm":"<base64>"}                              正在说的这句的一小段（16 kHz 单声道 16 位小端），都在 recorded 前面
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
@@ -683,11 +684,22 @@ struct Watch {
     told: bool,
     /// 开过，后来断了。
     lost: bool,
+    /// 上次告诉运行时的：开着没有。没说过是 None。
+    open: Option<bool>,
 }
 
 impl Watch {
     fn new(what: &'static str, quiet_until: Instant) -> Self {
-        Watch { what, quiet_until, told: false, lost: false }
+        Watch { what, quiet_until, told: false, lost: false, open: None }
+    }
+
+    /// 开没开变了就告诉运行时（控制台的 /api/state 看它）。
+    fn tell(&mut self, open: bool, why: &str) {
+        if self.open != Some(open) {
+            self.open = Some(open);
+            let which = if self.what == "麦克风" { "mic" } else { "speaker" };
+            emit(json!({ "event": "device", "which": which, "open": open, "why": why }));
+        }
     }
 
     /// 还在开机等声卡的那一段里。
@@ -697,6 +709,7 @@ impl Watch {
 
     /// 又没打开。该说就给出要说的话。
     fn missing(&mut self, e: &anyhow::Error, now: Instant) -> Option<String> {
+        self.tell(false, &format!("{e:#}"));
         if self.told || self.early(now) {
             return None;
         }
@@ -706,6 +719,7 @@ impl Watch {
 
     /// 开上了。说过打不开或者断过，就给出要说的话。
     fn opened(&mut self) -> Option<String> {
+        self.tell(true, "");
         let say = (self.told || self.lost).then(|| format!("{}开了", self.what));
         self.told = false;
         self.lost = false;
@@ -714,6 +728,7 @@ impl Watch {
 
     /// 开着的断了（拔了，或者读写出错）。再打不开马上说。
     fn lost(&mut self, now: Instant) {
+        self.tell(false, "断了");
         self.lost = true;
         self.quiet_until = now;
     }

@@ -27,7 +27,7 @@
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
-| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（擎的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b） |
+| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（擎的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b）。「部件」里系统那几张看 `sound_card`（声卡：`running` 音频进程在不在跑，`mic`、`speaker` 各是 `{"open","why"}`，没配是 `null`）和 `signal_dbm`（Wi‑Fi 信号，没连 Wi‑Fi 是 `null`） |
 | `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回 |
 | `POST /api/reboot` | 重启设备（body 是 `{}`）。回了 `{"ok":true}` 就开始重启，连不上一会儿 |
 | `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |
@@ -64,4 +64,6 @@
 - 鸭子的现况里开车页要看的：`battery_v`（电池电压）、`battery_low`（电量低或快没了，提醒充电）、`body.phase`（`Stuck` 是爬不起来）。
 - 鸭子的现况里设置页要看的：`body.imu_fixed`（IMU 校准过没有）、`body.imu_calibrating`（正在校准）、`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
 - `parts`：每个部件好不好（开机自查看的同一份），`[{"name","ok","what"}]`。`ok` 是 `true`、`false`，或者 `null`（还不知道：MCU 没连上、还没读到）。设置页的「部件」一行一个。
+  鸭子的部件有七个：MCU、舵机、IMU、电池、前面的测距、后面的测距、策略。舵机那张写出有问题的号和原因（没回话、自己报错、太热）；测距芯片报错算不好；说过用传来的策略、开机没查过，也算不好。
+- `servos`：每个舵机一行，`[{"id","temp_c","volts","ok","what"}]`，`what` 是不好的原因。体况 3 秒没来是 `null`。「部件」里点舵机看它。
 - 开发机上试：`sim/vibeduck/phone.sh`。

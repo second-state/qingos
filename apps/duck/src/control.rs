@@ -205,6 +205,8 @@ pub enum Which {
 }
 
 pub const NAMES: [&str; 8] = ["walk", "getup", "sitstand", "pick", "roulade", "kick-left", "kick-right", "roller"];
+/// 给人看的名字，和 [`NAMES`] 一一对应。
+pub const TITLES: [&str; 8] = ["走路", "爬起来", "坐下站起", "叼东西", "翻跟头", "左脚踢", "右脚踢", "轮滑"];
 
 impl Which {
     fn scale(self) -> f32 {
@@ -487,6 +489,13 @@ fn unitize(v: [f32; 3]) -> [f32; 3] {
 }
 
 /// 体况里没回话的舵机号（「12、13」），都回了是空的。没回话的三项都是 0。
+/// 舵机自己报的错，照飞特 STS 回话里的状态字节：每一位一种。
+fn servo_error(e: u8) -> String {
+    const BITS: [(u8, &str); 6] = [(0x01, "电压不对"), (0x02, "角度传感器坏了"), (0x04, "太热"), (0x08, "电流太大"), (0x10, "角度超限"), (0x20, "过载")];
+    let said: Vec<&str> = BITS.iter().filter(|(b, _)| e & b != 0).map(|(_, s)| *s).collect();
+    if said.is_empty() { format!("0x{e:02X}") } else { said.join("、") }
+}
+
 fn lost(h: &Health) -> String {
     (0..JOINTS).filter(|&j| h.temp_c[j] == 0).map(|j| wire::SERVO_IDS[j].to_string()).collect::<Vec<_>>().join("、")
 }
@@ -635,6 +644,8 @@ pub struct Control {
     pub sfx: Option<Sfx>,
     /// 轮滑模式：脚换成了带轮子的（人说的，app 看不出来）。走用轮滑的策略，不坐、不踢、不翻、不叼、不闲逛。
     pub roller: bool,
+    /// 说过用传来的、开机时没查过、用了原来的策略（lib.rs 填）。部件里算不好。
+    pub refused: Vec<&'static str>,
     /// 轮滑时给策略的命令（蹬，平滑过；0；航向差）。
     glide: [f32; 3],
     /// 轮滑：陀螺仪积分出来的航向、要朝的航向（弧度，往左是正）。转向命令挪要朝的航向。
@@ -727,6 +738,7 @@ impl Control {
             sfx: None,
             singing: None,
             roller: false,
+            refused: Vec::new(),
             glide: [0.0; 3],
             yaw: 0.0,
             aim: 0.0,
@@ -803,7 +815,7 @@ impl Control {
         if let Some(old) = &self.health {
             for (i, (&e, &was)) in h.err.iter().zip(&old.err).enumerate() {
                 if e != was && e != 0 {
-                    self.note = Some(format!("{} 号舵机报错 0x{e:02X}", wire::SERVO_IDS[i]));
+                    self.note = Some(format!("{} 号舵机报错：{}（0x{e:02X}）", wire::SERVO_IDS[i], servo_error(e)));
                 }
             }
         }
@@ -829,13 +841,9 @@ impl Control {
     pub fn parts(&self) -> Vec<(&'static str, Option<bool>, String)> {
         let up = self.connected() || self.health_fresh();
         let unknown = || (None, if up { "体况 3 秒没来，不知道" } else { "MCU 没连上，不知道" }.to_string());
-        let servos = if !self.health_fresh() {
-            unknown()
-        } else {
-            match self.lost_now() {
-                l if l.is_empty() => (Some(true), "15 个都回话".into()),
-                l => (Some(false), format!("{l} 号没回话：查线，或者号不对")),
-            }
+        let servos = match &self.health {
+            Some(h) if self.health_fresh() => self.servo_part(h),
+            _ => unknown(),
         };
         let imu = if self.connected() {
             (Some(true), if self.tune.imu_fixed() { "有数，校准过" } else { "有数，没校准" }.into())
@@ -853,13 +861,65 @@ impl Control {
         };
         let range = |side: Side| match &self.ranges[side as usize].last {
             _ if !up => unknown(),
+            Some((r, _)) if r.ground() == wire::Ground::Broken => (Some(false), "芯片报错：查线，不行就换一个".to_string()),
             Some(_) => (Some(true), "有数".to_string()),
             None => (Some(false), "没数：查线。没有它也能动，只是看不见有没有地".into()),
         };
         let mcu = if up { (Some(true), "连着".to_string()) } else { (Some(false), "没连上：查 UNO Q 和扩展板之间的线".into()) };
-        [("MCU", mcu), ("舵机", servos), ("IMU", imu), ("电池", battery), ("前面的测距", range(Side::Front)), ("后面的测距", range(Side::Back))]
+        let policy = if self.refused.is_empty() {
+            (Some(true), format!("{} 个都在", self.nets.len()))
+        } else {
+            (Some(false), {
+            let names: Vec<&str> = self.refused.iter().map(|n| NAMES.iter().position(|m| m == n).map_or(*n, |i| TITLES[i])).collect();
+            format!("{}：传来的没查过，在用原来的。重新传一个，或者在「策略」换回原来的", names.join("、"))
+        })
+        };
+        [("MCU", mcu), ("舵机", servos), ("IMU", imu), ("电池", battery), ("前面的测距", range(Side::Front)), ("后面的测距", range(Side::Back)), ("策略", policy)]
             .into_iter()
             .map(|(name, (ok, what))| (name, ok, what))
+            .collect()
+    }
+
+    /// 舵机那张卡：没回话的、自己报错的、太热的，都写出号和原因。都好写最热的那个。
+    fn servo_part(&self, h: &Health) -> (Option<bool>, String) {
+        let mut bad = Vec::new();
+        let lost = lost(h);
+        if !lost.is_empty() {
+            bad.push(format!("{lost} 号没回话：查线，或者号不对"));
+        }
+        for j in 0..JOINTS {
+            let id = wire::SERVO_IDS[j];
+            if h.err[j] != 0 {
+                bad.push(format!("{id} 号报错：{}", servo_error(h.err[j])));
+            }
+            if h.temp_c[j] as f32 >= self.tune.hot_c {
+                bad.push(format!("{id} 号 {}°C，太热", h.temp_c[j]));
+            }
+        }
+        if !bad.is_empty() {
+            return (Some(false), bad.join("；"));
+        }
+        let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
+        (Some(true), format!("15 个都回话，最热 {} 号 {t}°C", wire::SERVO_IDS[j]))
+    }
+
+    /// 每个舵机一行：号、温度、电压、好不好、不好的原因。体况不是新的就是 null。
+    fn servos(&self) -> serde_json::Value {
+        let Some(h) = self.health.as_ref().filter(|_| self.health_fresh()) else { return serde_json::Value::Null };
+        (0..JOINTS)
+            .map(|j| {
+                let mut bad = Vec::new();
+                if h.temp_c[j] == 0 {
+                    bad.push("没回话".to_string());
+                }
+                if h.err[j] != 0 {
+                    bad.push(format!("报错：{}", servo_error(h.err[j])));
+                }
+                if h.temp_c[j] as f32 >= self.tune.hot_c {
+                    bad.push("太热".to_string());
+                }
+                serde_json::json!({ "id": wire::SERVO_IDS[j], "temp_c": h.temp_c[j], "volts": h.volt_dv[j] as f64 / 10.0, "ok": bad.is_empty(), "what": bad.join("，") })
+            })
             .collect()
     }
 
@@ -2232,6 +2292,8 @@ impl Control {
             }),
             // 每个部件好不好（parts）：手机设置页的「部件」。
             "parts": self.parts().into_iter().map(|(name, ok, what)| serde_json::json!({ "name": name, "ok": ok, "what": what })).collect::<Vec<_>>(),
+            // 每个舵机的明细：手机「部件」点舵机看。体况不是新的就没有。
+            "servos": self.servos(),
             // 调参里改过的（和默认不一样的）。
             "tune": self.tune.changed(),
         })
@@ -3033,6 +3095,34 @@ mod tests {
 
     fn health(temp: u8, volt_dv: u8) -> Health {
         Health { temp_c: [temp; JOINTS], volt_dv: [volt_dv; JOINTS], err: [0; JOINTS] }
+    }
+
+    /// 部件写出细节：舵机报错和太热写号和原因，测距芯片报错算坏，传来的策略没查过算坏。
+    #[test]
+    fn parts_say_which_servo_and_why() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        let part = |c: &Control, name: &str| c.parts().into_iter().find(|p| p.0 == name).map(|p| (p.1, p.2)).unwrap();
+        let mut h = health(40, 80);
+        h.temp_c[3] = 45;
+        c.health(h.clone());
+        c.feed(standing(1));
+        c.range(front(FLOOR.0, 0));
+        c.range(back(FLOOR.1, 3));
+        assert_eq!(part(&c, "舵机"), (Some(true), "15 个都回话，最热 13 号 45°C".into()));
+        assert_eq!(part(&c, "前面的测距").0, Some(true));
+        assert_eq!(part(&c, "后面的测距"), (Some(false), "芯片报错：查线，不行就换一个".into()));
+        assert_eq!(part(&c, "策略"), (Some(true), "8 个都在".into()));
+        h.err[0] = 0x24;
+        h.temp_c[3] = 61;
+        c.health(h);
+        assert_eq!(part(&c, "舵机"), (Some(false), "10 号报错：太热、过载；13 号 61°C，太热".into()));
+        assert_eq!(servo_error(0x40), "0x40");
+        let row = &c.watch()["servos"][0];
+        assert_eq!((row["id"].as_u64(), row["ok"].as_bool(), row["what"].as_str()), (Some(10), Some(false), Some("报错：太热、过载")));
+        assert_eq!(c.watch()["servos"][1]["ok"], true);
+        c.refused = vec!["walk"];
+        assert_eq!(part(&c, "策略"), (Some(false), "走路：传来的没查过，在用原来的。重新传一个，或者在「策略」换回原来的".into()));
     }
 
     /// 开机自查：都好只记一行；少了舵机、IMU 没数、测距没数都说出来，少了舵机不站。

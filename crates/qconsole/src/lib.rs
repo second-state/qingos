@@ -897,6 +897,9 @@ fn state(inner: &Inner) -> Value {
         "net": net,
         "time": qnet::sntp::status(),
         "audio": cfg.audio.enabled,
+        // 声卡开没开（音频进程说的）、Wi‑Fi 信号多强：手机「部件」里系统那几张卡看它。
+        "sound_card": qmcp::audio::status(),
+        "signal_dbm": qnet::signal_dbm(),
         "bridge": inner.deps.bridge,
         "keys": cfg.console.keys,
         "slot": ota::current_slot(),

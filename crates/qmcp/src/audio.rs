@@ -12,6 +12,48 @@ use qcore::config::AudioCfg;
 use qcore::{Bus, Event};
 use serde_json::{json, Value};
 use std::sync::Arc;
+
+/// 声卡现在怎么样：音频进程起没起、麦克风和音箱开没开。控制台的 /api/state 回它。
+#[derive(Default)]
+struct Devices {
+    /// 音频进程在跑。
+    running: bool,
+    /// (开着没有, 为什么没开)。没配这个设备、还没说过是 None。
+    mic: Option<(bool, String)>,
+    speaker: Option<(bool, String)>,
+}
+
+static DEVICES: std::sync::Mutex<Devices> = std::sync::Mutex::new(Devices { running: false, mic: None, speaker: None });
+
+/// 声卡现在怎么样。没开音频是 running false。
+pub fn status() -> Value {
+    let d = DEVICES.lock().unwrap();
+    let one = |x: &Option<(bool, String)>| x.as_ref().map(|(open, why)| json!({ "open": open, "why": why }));
+    json!({ "running": d.running, "mic": one(&d.mic), "speaker": one(&d.speaker) })
+}
+
+/// 音频进程说的一条：记下声卡的样子。
+fn note_device(v: &Value) {
+    let mut d = DEVICES.lock().unwrap();
+    match v["event"].as_str() {
+        // 就绪时说了配没配：配了的先当还没开，等 device 来。
+        Some("ready") => {
+            d.running = true;
+            let configured = |k: &str| (v[k].as_str() == Some("alsa")).then(|| (false, "还没开".to_string()));
+            d.mic = configured("mic");
+            d.speaker = configured("speaker");
+        }
+        Some("device") => {
+            let state = Some((v["open"].as_bool().unwrap_or(false), v["why"].as_str().unwrap_or("").to_string()));
+            match v["which"].as_str() {
+                Some("mic") => d.mic = state,
+                Some("speaker") => d.speaker = state,
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+}
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Child;
 use tokio::sync::broadcast::error::RecvError;
@@ -92,6 +134,7 @@ impl AudioProcess {
                     let Ok(v) = serde_json::from_str::<Value>(&line) else {
                         continue;
                     };
+                    note_device(&v);
                     match v["event"].as_str() {
                         Some("heard") => {
                             if let Some(t) = v["text"].as_str() {
@@ -165,6 +208,7 @@ impl AudioProcess {
                         _ => {}
                     }
                 }
+                *DEVICES.lock().unwrap() = Devices::default();
                 // 怎么退出的：退出码还是信号（SIGILL 这种不会自己留话）。
                 match tokio::time::timeout(std::time::Duration::from_secs(3), child_status.lock().await.as_mut().unwrap().wait()).await {
                     Ok(Ok(st)) => {
@@ -294,5 +338,23 @@ mod tests {
         let p = super::sound_file(&ok).unwrap();
         assert_eq!(std::fs::read(&p).unwrap(), wav);
         let _ = std::fs::remove_file(p);
+    }
+}
+
+#[cfg(test)]
+mod device_tests {
+    use super::*;
+
+    /// 就绪时配了的先当没开；device 来了照它；没配的是 null。
+    #[test]
+    fn tracks_the_sound_card() {
+        note_device(&json!({ "event": "ready", "mic": "alsa", "speaker": "none" }));
+        assert_eq!(status()["mic"]["open"], false);
+        assert!(status()["speaker"].is_null());
+        note_device(&json!({ "event": "device", "which": "mic", "open": true, "why": "" }));
+        assert_eq!(status()["mic"]["open"], true);
+        assert_eq!(status()["running"], true);
+        note_device(&json!({ "event": "device", "which": "mic", "open": false, "why": "断了" }));
+        assert_eq!(status()["mic"]["why"], "断了");
     }
 }

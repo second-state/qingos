@@ -85,6 +85,24 @@ pub fn current() -> Option<NetInfo> {
     STATE.read().unwrap().clone()
 }
 
+/// 现在连着的 Wi‑Fi 信号多强（dBm，越接近 0 越强）。没连 Wi‑Fi、读不到是 None。读内核的 /proc/net/wireless。
+pub fn signal_dbm() -> Option<i32> {
+    let ifname = current()?.ifname;
+    parse_wireless(&std::fs::read_to_string("/proc/net/wireless").ok()?, &ifname)
+}
+
+/// /proc/net/wireless 里这块网卡的信号。头两行是表头，后面一行一块：`wlan0: 0000   54.  -56.  -256 …`。
+fn parse_wireless(text: &str, ifname: &str) -> Option<i32> {
+    text.lines().skip(2).find_map(|l| {
+        let (name, rest) = l.trim().split_once(':')?;
+        if name != ifname {
+            return None;
+        }
+        let level: f32 = rest.split_whitespace().nth(2)?.trim_end_matches('.').parse().ok()?;
+        Some(level as i32)
+    })
+}
+
 /// 连哪个 Wi‑Fi（名字和口令）。None 就只用有线。
 #[derive(Clone)]
 pub struct WifiCfg {
@@ -381,4 +399,14 @@ pub fn http_client() -> Result<reqwest::Client> {
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
         .connect_timeout(Duration::from_secs(5))
         .build()?)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn reads_the_signal_of_our_card() {
+        let text = "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n  wlan0: 0000   54.  -56.  -256        0      0      0      0     12        0\n";
+        assert_eq!(super::parse_wireless(text, "wlan0"), Some(-56));
+        assert_eq!(super::parse_wireless(text, "eth0"), None);
+    }
 }

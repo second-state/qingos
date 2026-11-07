@@ -88,8 +88,10 @@ fn check(w: Vec<f32>, home: &[f32]) -> Result<Mlp, String> {
 }
 
 /// 开机读八个策略。说过用传来的、查得过就用它，不然用装来的。装来的少一个就都不跑。
-fn policies() -> Option<Vec<Mlp>> {
+/// 还回哪些说过用传来的、没查过（部件里算不好）。
+fn policies() -> Option<(Vec<Mlp>, Vec<&'static str>)> {
     let mut nets = Vec::with_capacity(NAMES.len());
+    let mut refused = Vec::new();
     let mut up = UPLOADED.lock().unwrap();
     for i in 0..NAMES.len() {
         let m = match original(i) {
@@ -109,12 +111,15 @@ fn policies() -> Option<Vec<Mlp>> {
                     nets.push(n);
                     continue;
                 }
-                Err(e) => host::log(&format!("{}：{e}，用原来的", NAMES[i])),
+                Err(e) => {
+                    host::log(&format!("{}：{e}，用原来的", NAMES[i]));
+                    refused.push(NAMES[i]);
+                }
             }
         }
         nets.push(m);
     }
-    Some(nets)
+    Some((nets, refused))
 }
 
 fn tick() {
@@ -979,6 +984,7 @@ impl Capability for Policy {
         let mut g = CTRL.lock().unwrap();
         let c = g.as_mut().ok_or_else(|| anyhow!("没有策略文件：开发机上先跑 sim/vibeduck/get.sh"))?;
         c.swap(i, net).map_err(|e| anyhow!(e))?;
+        c.refused.retain(|n| *n != name);
         UPLOADED.lock().unwrap()[i] = upload;
         let key = format!("policy-{name}");
         let saved = if upload { host::data_write(&key, USE_UPLOAD) } else { host::data_delete(&key) };
@@ -1002,8 +1008,9 @@ impl Capability for Status {
 
 qapp::main!(|app| {
     match policies() {
-        Some(nets) => {
+        Some((nets, refused)) => {
             let mut c = Control::new(nets);
+            c.refused = refused;
             c.records = load_records();
             c.tune = load_tune();
             c.roller = host::data_read(ROLLER).is_some_and(|b| b == b"1");

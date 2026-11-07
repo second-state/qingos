@@ -2224,6 +2224,8 @@ impl Control {
             "joints": joints,
             "hz": { "loop": self.hz.0, "sensor": self.hz.1 },
             "battery_v": self.battery.map(r1),
+            // 手机开车页看它提醒充电：电量低或快没了。
+            "battery_low": self.low || self.empty,
             "hottest": self.health.as_ref().map(|h| {
                 let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
                 serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
@@ -3101,6 +3103,7 @@ mod tests {
             c.health(health(40, 69));
         }
         assert!(c.low && !c.empty);
+        assert_eq!(c.watch()["battery_low"], true, "手机开车页看现况里的这一项");
         assert!(c.tell.take().unwrap().0.contains("电量低"));
         assert!(c.roll().is_err() && c.kick(true).is_err(), "电量低：翻跟头、踢球不做");
         c.walk(0.1, 0.0, 0.0, 1.0).unwrap();

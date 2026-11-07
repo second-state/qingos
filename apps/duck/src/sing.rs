@@ -130,7 +130,7 @@ mod tests {
         let t = Song::find("两只老虎").unwrap();
         assert_eq!([t.lead_in(1), t.lead_in(2), t.lead_in(4)], [0.0, 4.0, 12.0]);
         assert_eq!(Song::find("小星星").unwrap().lead_in(3), 0.0, "不轮唱的一起进");
-        // 两只鸭子唱的音高一样、声音不一样。
+        // 两只鸭子唱的调一样、声音不一样。
         let (a, b) = (t.render(&Voice::new(1, sound::Style::Beep)), t.render(&Voice::new(2, sound::Style::Quack)));
         assert_eq!(a.len(), b.len());
         assert_ne!(a, b);

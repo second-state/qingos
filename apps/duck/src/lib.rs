@@ -781,14 +781,14 @@ const CHOIR_KEY: &str = "choir";
 /// 声音存在这里：种子（十进制），哔哔声后面加「 哔哔」。只有种子的是鸭子叫。
 const VOICE_KEY: &str = "voice";
 
-/// 这只鸭子的声音：存过就用存的；没存过拿现在的时间和第一帧传感器随机一个，鸭子叫，存下来。
+/// 这只鸭子的声音：存过就用存的；没存过拿现在的时间和第一帧传感器随机一个，哔哔声，存下来。
 fn load_voice(first: &[u8]) -> Voice {
     let saved = host::data_read(VOICE_KEY).and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
     let mut words = saved.split_whitespace();
     if let Some(seed) = words.next().and_then(|w| w.parse().ok()) {
         return Voice::new(seed, words.next().and_then(Style::from_name).unwrap_or(Style::Quack));
     }
-    save_voice(new_voice(first, Style::Quack))
+    save_voice(new_voice(first, Style::Beep))
 }
 
 /// 随机一个声音。

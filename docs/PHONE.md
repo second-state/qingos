@@ -27,7 +27,9 @@
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
-| `GET /api/state` | 设备现在怎么样 |
+| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b） |
+| `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回 |
+| `POST /api/reboot` | 重启设备（body 是 `{}`）。回了 `{"ok":true}` 就开始重启，连不上一会儿 |
 | `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |
 | `GET /api/setup`、`POST /api/setup` | 只在热点上：附近的 Wi‑Fi；交上 `{"ssid","psk","code"}` 去连家里的网（code 是新设的控制台口令） |
 
@@ -57,7 +59,9 @@
 - 全部停下时不做，回「全部停下了：先「继续」」。
 - 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
   `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）、`duck.policy`（换策略：传来的、原来的）。
+  动作：`duck.sit`、`duck.stand`、`duck.roll`（翻跟头）、`duck.kick`（`side`）、`duck.pick`（叼东西）；校准：`duck.imu_cal`（`reset`）、`duck.range_cal`。
   叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.choir`（一起唱的开关，`on`）、`duck.choir_call`（叫大家一起唱，`song`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
-- 鸭子的现况里设置页要看的：`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
+- 鸭子的现况里开车页要看的：`battery_v`（电池电压）、`battery_low`（电量低或快没了，提醒充电）、`body.phase`（`Stuck` 是爬不起来）。
+- 鸭子的现况里设置页要看的：`body.imu_fixed`（IMU 校准过没有）、`body.imu_calibrating`（正在校准）、`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
 - `parts`：每个部件好不好（开机自查看的同一份），`[{"name","ok","what"}]`。`ok` 是 `true`、`false`，或者 `null`（还不知道：MCU 没连上、还没读到）。设置页的「部件」一行一个。
 - 开发机上试：`sim/vibeduck/phone.sh`。

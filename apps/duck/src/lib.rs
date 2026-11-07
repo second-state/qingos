@@ -463,7 +463,7 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
-        spec: || ToolSpec::new("duck.quack", "叫一声「嘎」。每只鸭子的声音不一样", obj(json!({}))).risk(Risk::Local).intent("叫 一声"),
+        spec: || ToolSpec::new("duck.quack", "叫一声。每只鸭子的声音不一样", obj(json!({}))).risk(Risk::Local).intent("叫 一声"),
         run: |c, _| {
             c.sfx = Some(Sfx::Quack);
             Ok("嘎".into())

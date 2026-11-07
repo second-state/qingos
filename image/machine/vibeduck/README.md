@@ -100,6 +100,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 | MCU 起来了 | `[mcu] …`（固件的 `LOG`）、桥的 `HELLO` | 帧对不上：`[bridge] baud` 两头都是 2 Mbps |
 | 舵机都在 | 没有 `舵机只回了 n 个` | 说「放松」再说「查舵机」：总线上有哪些号，少了谁、多了谁。查线、改号（下面「换舵机」） |
 | IMU | 没有 `IMU 读不到` | 地址 0x6A 还是 0x6B；线在 D20、D21 |
+| 开机自查 | `开机自查：都好` | 是 `开机自查有问题。…`：它说了哪个部件，就查哪个。手机设置页的「部件」一行一个，红的是不好 |
 | 配网热点 | `[ap] 热点「VibeDuck」开了` | `没有无线网卡`：modem 没起来，看 `scripts/board-log.sh state` |
 
 手机连「VibeDuck」（口令 `qing1234`），会弹出配网页；不弹就开 http://192.168.4.1/ 。

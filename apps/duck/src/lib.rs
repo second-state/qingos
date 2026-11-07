@@ -991,7 +991,7 @@ impl Capability for Policy {
 struct Status;
 impl Capability for Status {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("duck.status", "身体现在怎么样：连没连上、舵机用不用力、在做什么、歪多少度、摔过几次、电池几伏、最热的舵机几度", obj(json!({}))).risk(Risk::Local)
+        ToolSpec::new("duck.status", "身体现在怎么样：连没连上、舵机用不用力、在做什么、歪多少度、摔过几次、电池几伏、最热的舵机几度、每个部件好不好（开机自查也看这个）", obj(json!({}))).risk(Risk::Local)
     }
     fn call(&self, _args: Value) -> Result<Outcome> {
         let g = CTRL.lock().unwrap();

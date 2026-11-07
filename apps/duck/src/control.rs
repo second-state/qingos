@@ -88,6 +88,10 @@ const QUIET_TICKS: u32 = 25;
 /// 腿的关节：左腿 0–4、右腿 9–13。膝盖是 3 和 12。
 /// 测距（前面 VL53L1X、后面 VL6180X）：这么多个周期没来新的，就当没有这个测距。
 const RANGE_STALE_TICKS: u32 = 10;
+/// 体况一秒一帧：这么多个周期没来，当 MCU 没连上（3 秒）。
+const HEALTH_STALE_TICKS: u32 = 150;
+/// 开机自查：MCU 连上以后等这么多个周期再查（3 秒）。体况、测距这时都该来了。
+const CHECK_TICKS: u32 = 150;
 /// 轮滑（XGO 的 Roller mode，策略会往前滑、刹、跟着航向转）：蹬最多多大、一次最多蹬几秒（仿真里 0.2 蹬 2 秒到 0.15 米/秒；
 /// 桌上蹬 2 秒，看到桌边以后还滑 8 厘米，改成 1.5 秒）、
 /// 不蹬了刹多大、刹几秒（0.15 米/秒时 0.11 米停住；刹久了会往后倒着滑）、前面没地的线放远多少毫米。
@@ -482,6 +486,11 @@ fn unitize(v: [f32; 3]) -> [f32; 3] {
     v.map(|x| x / n)
 }
 
+/// 体况里没回话的舵机号（「12、13」），都回了是空的。没回话的三项都是 0。
+fn lost(h: &Health) -> String {
+    (0..JOINTS).filter(|&j| h.temp_c[j] == 0).map(|j| wire::SERVO_IDS[j].to_string()).collect::<Vec<_>>().join("、")
+}
+
 /// 查总线的结果，一句话：几个、少了谁、多了谁。
 fn bus_summary(found: &[Found]) -> String {
     let missing: Vec<String> = wire::SERVO_IDS.iter().filter(|id| !found.iter().any(|f| f.id == **id)).map(|id| id.to_string()).collect();
@@ -593,8 +602,11 @@ pub struct Control {
     pub note: Option<String>,
     /// 要告诉人的事：(话, 要不要马上说)。
     pub tell: Option<(String, bool)>,
-    /// 最近一次体况。
+    /// 最近一次体况；它来了以后过了几个周期。
     health: Option<Health>,
+    health_age: u32,
+    /// 开机自查还要等几个周期。None 是查过了。
+    check_left: Option<u32>,
     /// 平滑过的电池电压。
     battery: Option<f32>,
     low: bool,
@@ -697,6 +709,8 @@ impl Control {
             note: None,
             tell: None,
             health: None,
+            health_age: 0,
+            check_left: Some(CHECK_TICKS),
             battery: None,
             low: false,
             empty: false,
@@ -780,10 +794,10 @@ impl Control {
         }
         // 开机后第一帧体况就有舵机没回话：多半刚换了舵机。不用力，好自己认（look_for_new_servo）。
         if self.health.is_none() && self.on {
-            let lost: Vec<String> = (0..JOINTS).filter(|&j| h.temp_c[j] == 0).map(|j| wire::SERVO_IDS[j].to_string()).collect();
+            let lost = lost(&h);
             if !lost.is_empty() {
                 self.relax_now();
-                self.note = Some(format!("开机时 {} 号舵机没回话：先不用力", lost.join("、")));
+                self.note = Some(format!("开机时 {lost} 号舵机没回话：先不用力"));
             }
         }
         if let Some(old) = &self.health {
@@ -794,6 +808,70 @@ impl Control {
             }
         }
         self.health = Some(h);
+        self.health_age = 0;
+    }
+
+    /// 体况是新的：MCU 连着。IMU 读不到时 MCU 不发传感器帧，体况照发。
+    fn health_fresh(&self) -> bool {
+        self.health.is_some() && self.health_age <= HEALTH_STALE_TICKS
+    }
+
+    /// 没回话的舵机号（「12、13」）。体况不是新的就不知道：空的。
+    fn lost_now(&self) -> String {
+        match &self.health {
+            Some(h) if self.health_fresh() => lost(h),
+            _ => String::new(),
+        }
+    }
+
+    /// 每个部件好不好：(名字, 好不好, 一句话)。好不好是 None：还不知道（MCU 没连上、还没读到）。
+    /// 现况、duck.status 里给，开机自查也看它。
+    pub fn parts(&self) -> Vec<(&'static str, Option<bool>, String)> {
+        let up = self.connected() || self.health_fresh();
+        let unknown = || (None, if up { "体况 3 秒没来，不知道" } else { "MCU 没连上，不知道" }.to_string());
+        let servos = if !self.health_fresh() {
+            unknown()
+        } else {
+            match self.lost_now() {
+                l if l.is_empty() => (Some(true), "15 个都回话".into()),
+                l => (Some(false), format!("{l} 号没回话：查线，或者号不对")),
+            }
+        };
+        let imu = if self.connected() {
+            (Some(true), if self.tune.imu_fixed() { "有数，校准过" } else { "有数，没校准" }.into())
+        } else if self.health_fresh() {
+            (Some(false), "没数：MCU 读不到 IMU，查 IMU 的线".into())
+        } else {
+            unknown()
+        };
+        let battery = match self.battery {
+            _ if !self.health_fresh() => unknown(),
+            None => (None, "还没读到".into()),
+            Some(b) if self.empty => (Some(false), format!("{b:.1} 伏，电快没了")),
+            Some(b) if self.low => (Some(false), format!("{b:.1} 伏，电量低")),
+            Some(b) => (Some(true), format!("{b:.1} 伏")),
+        };
+        let range = |side: Side| match &self.ranges[side as usize].last {
+            _ if !up => unknown(),
+            Some(_) => (Some(true), "有数".to_string()),
+            None => (Some(false), "没数：查线。没有它也能动，只是看不见有没有地".into()),
+        };
+        let mcu = if up { (Some(true), "连着".to_string()) } else { (Some(false), "没连上：查 UNO Q 和扩展板之间的线".into()) };
+        [("MCU", mcu), ("舵机", servos), ("IMU", imu), ("电池", battery), ("前面的测距", range(Side::Front)), ("后面的测距", range(Side::Back))]
+            .into_iter()
+            .map(|(name, (ok, what))| (name, ok, what))
+            .collect()
+    }
+
+    /// 开机自查：MCU 连上 3 秒以后查一遍。都好记一行日志；有不好的告诉人。
+    /// 少了舵机不站（ready），IMU 没数 MCU 不用力，电快没了歇着：这些各自管，这里只说出来。
+    fn self_check(&mut self) {
+        let bad: Vec<String> = self.parts().into_iter().filter(|p| p.1 == Some(false)).map(|(name, _, what)| format!("{name}：{what}")).collect();
+        if bad.is_empty() {
+            self.note = Some("开机自查：都好".into());
+        } else {
+            self.tell = Some((format!("开机自查有问题。{}", bad.join("；")), true));
+        }
     }
 
     /// 歇下来：站着就先坐下，坐 2 秒再放松。翻到一半等翻完。
@@ -846,6 +924,17 @@ impl Control {
             *age = age.saturating_add(1);
         }
         self.look_for_new_servo();
+        self.health_age = self.health_age.saturating_add(1);
+        if self.connected() || self.health_fresh() {
+            match self.check_left {
+                Some(0) => {
+                    self.check_left = None;
+                    self.self_check();
+                }
+                Some(n) => self.check_left = Some(n - 1),
+                None => {}
+            }
+        }
         if let Some((joint, left)) = self.centering {
             self.centering = left.checked_sub(1).map(|l| (joint, l));
             if self.centering.is_none() {
@@ -1538,7 +1627,11 @@ impl Control {
     /// 动作命令之前：身体要连着；放松着就先用力。
     fn ready(&mut self) -> Result<(), String> {
         if !self.connected() {
-            return Err("身体没连上".into());
+            return Err(if self.health_fresh() { "MCU 读不到 IMU，不能动" } else { "身体没连上" }.into());
+        }
+        let lost = self.lost_now();
+        if !lost.is_empty() {
+            return Err(format!("{lost} 号舵机没回话，先不动：查一下线"));
         }
         if self.centering.is_some() {
             return Err("正在校准舵机，等一下".into());
@@ -2135,6 +2228,8 @@ impl Control {
                 let (j, t) = h.temp_c.iter().copied().enumerate().max_by_key(|&(_, t)| t).unwrap_or((0, 0));
                 serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
             }),
+            // 每个部件好不好（parts）：手机设置页的「部件」。
+            "parts": self.parts().into_iter().map(|(name, ok, what)| serde_json::json!({ "name": name, "ok": ok, "what": what })).collect::<Vec<_>>(),
             // 调参里改过的（和默认不一样的）。
             "tune": self.tune.changed(),
         })
@@ -2166,6 +2261,7 @@ impl Control {
                 serde_json::json!({ "servo": wire::SERVO_IDS[j], "temp_c": t })
             }),
             "resting": self.hot || self.empty || self.rest.is_some(),
+            "parts": self.parts().into_iter().map(|(name, ok, what)| serde_json::json!({ "name": name, "ok": ok, "what": what })).collect::<Vec<_>>(),
             "queued": self.queue.len(),
             "dry": self.dry,
             "held": self.held.is_some(),
@@ -2937,6 +3033,60 @@ mod tests {
         Health { temp_c: [temp; JOINTS], volt_dv: [volt_dv; JOINTS], err: [0; JOINTS] }
     }
 
+    /// 开机自查：都好只记一行；少了舵机、IMU 没数、测距没数都说出来，少了舵机不站。
+    #[test]
+    fn checks_the_parts_after_boot() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let new = || Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        let ok = |c: &Control, name: &str| c.parts().into_iter().find(|p| p.0 == name).unwrap().1;
+        // 都好。
+        let mut c = new();
+        for i in 0..CHECK_TICKS + 1 {
+            if i % 50 == 0 {
+                c.health(health(40, 80));
+            }
+            c.feed(standing(i + 1));
+            c.range(front(FLOOR.0, 0));
+            c.range(back(FLOOR.1, 0));
+            assert!(c.tell.is_none(), "{:?}", c.tell);
+            c.tick();
+        }
+        assert_eq!(c.note.as_deref(), Some("开机自查：都好"));
+        assert!(c.parts().iter().all(|p| p.1 == Some(true)), "{:?}", c.parts());
+        // 少了 12 号，后面的测距没接：说出来；少了舵机不站。
+        let mut c = new();
+        let mut h = health(40, 80);
+        h.temp_c[2] = 0;
+        for i in 0..CHECK_TICKS + 1 {
+            if i % 50 == 0 {
+                c.health(h.clone());
+            }
+            c.feed(standing(i + 1));
+            c.range(front(FLOOR.0, 0));
+            c.tick();
+        }
+        assert_eq!(c.tell.take().unwrap().0, "开机自查有问题。舵机：12 号没回话：查线，或者号不对；后面的测距：没数：查线。没有它也能动，只是看不见有没有地");
+        assert_eq!(c.stand(), Err("12 号舵机没回话，先不动：查一下线".into()));
+        assert_eq!(ok(&c, "IMU"), Some(true));
+        // IMU 读不到：MCU 不发传感器帧，体况照发。
+        let mut c = new();
+        for _ in 0..CHECK_TICKS + 1 {
+            if c.health_age % 50 == 0 {
+                c.health(health(40, 80));
+            }
+            c.tick();
+        }
+        assert!(c.tell.take().unwrap().0.contains("IMU：没数：MCU 读不到 IMU"));
+        assert_eq!(c.stand(), Err("MCU 读不到 IMU，不能动".into()));
+        // 什么都没连上：不知道，不说。
+        let mut c = new();
+        for _ in 0..CHECK_TICKS + 1 {
+            c.tick();
+        }
+        assert!(c.tell.is_none() && c.note.is_none());
+        assert_eq!((ok(&c, "MCU"), ok(&c, "舵机"), ok(&c, "IMU")), (Some(false), None, None));
+    }
+
     #[test]
     fn battery_low_then_empty_rests_until_charged() {
         let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
@@ -3123,6 +3273,9 @@ mod tests {
         assert_eq!(c.take_tool(), None, "没回话 3 秒以后才查");
         run(&mut c, 1);
         assert_eq!(c.take_tool(), Some(vec![6, 1]), "自己查总线");
+        // 同一个周期开机自查也查完了：说出少了 12 号。
+        let said = c.tell.take().unwrap().0;
+        assert!(said.starts_with("开机自查有问题。舵机：12 号没回话"), "{said}");
         // 人还没插上新的：只记一行，不说。
         c.tool_done(Done::Scan(Some(bus(&[12], &[]))));
         assert!(c.tell.is_none() && c.take_tool().is_none());

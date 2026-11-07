@@ -358,7 +358,8 @@ const ACTS: &[Act] = &[
         },
     },
     Act {
-        spec: || ToolSpec::new("duck.stop", "停下：不走了，头回正，踢和叼都停，排着的动作都不做了", obj(json!({}))).risk(Risk::Local).intent("停下").intent("停").intent("别动"),
+        // 没有单字「停」：句式会进命令词表，Atom 上一直听时「停」几分钟就误认一次（ADR 0024 补记 11-05）。
+        spec: || ToolSpec::new("duck.stop", "停下：不走了，头回正，踢和叼都停，排着的动作都不做了", obj(json!({}))).risk(Risk::Local).intent("停下").intent("别动"),
         run: |c, _| {
             c.stop();
             Ok("停下".into())

@@ -16,6 +16,8 @@
   uv run sim/vibeduck/mcu.py --push 10,6,0                     第 10 秒往前（x）推躯干 6 牛，推 0.15 秒
   uv run sim/vibeduck/mcu.py --swap 12                         12 号舵机换成了一个新的：它是 1 号，鸭子认不出
   uv run sim/vibeduck/mcu.py --swap 12 --swap-at 10            第 10 秒拔掉 12 号，第 13 秒插上一个新的 1 号
+  uv run sim/vibeduck/mcu.py --gone 12 --no-range back         12 号舵机没接上、后面的测距没接（开机自查，parts.sh）
+  uv run sim/vibeduck/mcu.py --no-imu                          IMU 读不到：不发传感器帧，体况照发（真 MCU 也这样）
 
 帧：A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC-16/CCITT-FALSE u16，小端（crates/qbridge/src/frame.rs）。
 通道 1 的内容是鸭子 app 和 MCU 约定的（apps/duck/src/wire.rs）：
@@ -135,6 +137,8 @@ class Mcu:
         self.bus = {}
         self.swap_at = a.swap_at
         for j, sid in enumerate(SERVO_IDS):
+            if sid == a.gone:
+                continue
             now = 1 if sid == a.swap and a.swap_at is None else sid
             self.bus[now] = dict(joint=j, model=777, kp=32, kd=32, kp_ram=32, kd_ram=32, unload=0x2C, ma=0)
         self.swap = a.swap
@@ -327,6 +331,9 @@ def main():
     p.add_argument("--hot", type=int, help="这个舵机用着力时一秒热 2°C（舵机号）")
     p.add_argument("--swap", type=int, help="这个舵机换成了新的：总线上它是 1 号（舵机号）")
     p.add_argument("--swap-at", type=float, help="--swap 到第几秒才换：这时拔掉，3 秒以后插上新的")
+    p.add_argument("--gone", type=int, help="这个舵机没接上：总线上没有它，体况里三项是 0（舵机号）")
+    p.add_argument("--no-range", action="append", choices=["front", "back"], default=[], help="这个测距没接：不发它的帧")
+    p.add_argument("--no-imu", action="store_true", help="IMU 读不到：不发传感器帧，体况、测距照发")
     p.add_argument("--push", action="append", type=lambda v: tuple(map(float, v.split(","))),
                    help="t,fx,fy[,fz]：第 t 秒推躯干 0.15 秒，力是 fx、fy、fz 牛（x 往前，y 往左，z 往上；可以给几次）")
     p.add_argument("--pin", action="append", type=lambda v: tuple(map(float, v.split(","))),
@@ -433,10 +440,10 @@ def main():
                     pass
             if step % RANGE_EVERY == 0 and conn is not None:
                 try:
-                    conn.sendall(encode(APP, mcu.range(0)) + encode(APP, mcu.range(1)))
+                    conn.sendall(b"".join(encode(APP, mcu.range(i)) for i, k in enumerate(["front", "back"]) if k not in a.no_range))
                 except OSError:
                     pass
-            if step % SENSOR_EVERY == 0 and conn is not None:
+            if step % SENSOR_EVERY == 0 and conn is not None and not a.no_imu:
                 try:
                     conn.sendall(encode(APP, mcu.sensor()))
                 except OSError:

@@ -59,4 +59,5 @@
   `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）、`duck.policy`（换策略：传来的、原来的）。
   叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.choir`（一起唱的开关，`on`）、`duck.choir_call`（叫大家一起唱，`song`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
 - 鸭子的现况里设置页要看的：`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
+- `parts`：每个部件好不好（开机自查看的同一份），`[{"name","ok","what"}]`。`ok` 是 `true`、`false`，或者 `null`（还不知道：MCU 没连上、还没读到）。设置页的「部件」一行一个。
 - 开发机上试：`sim/vibeduck/phone.sh`。

@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-06）
+## 现在到哪了（2026-11-07）
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进擎，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
@@ -36,7 +36,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   没人管时东张西望、打盹、闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认开，说「别乱跑」关。
   每只鸭子一个声音，鸭子叫或哔哔声，会叫、会唱歌，《两只老虎》能轮唱（ADR 0027），说「别唱了」停。对一只说「叫大家一起唱」，同一个 Wi‑Fi 里开着「一起唱」的鸭子应一声、各唱各的声部（ADR 0029，走局域网组播）。只在一台机器上的仿真里验过。
   换上带轮子的脚说「轮滑模式」：往前滑、会刹，边滑边转（转向那一格是航向差）。不退、不横着挪。
-  策略是文件（ADR 0028）：跟着 app 装在 `apps/duck/assets/`（get.sh 拷），`scripts/duck-policy.sh` 传新的，查过才换。
+  策略是文件（ADR 0028）：跟着 app 装在 `apps/duck/assets/`（get.sh 拷，钉在 XGO 11-06 的提交），`scripts/duck-policy.sh` 传新的，查过才换。
+  11-07 跟上了 XGO 在真 UNO Q 上验过的版本：走直线、IMU 校准（`duck.imu_cal`）、轮滑和翻跟头的数。
   摔了先放软再爬起来。爬三次不起来就放软、喊一声人，等人动它再爬（`sim/vibeduck/stuck.sh`）。
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。

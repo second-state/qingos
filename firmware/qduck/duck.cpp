@@ -39,7 +39,7 @@ static const float RAD_S_PER_UNIT = 50.0f * 2.0f * (float)M_PI / 4096.0f;  // �
 static const uint8_t ADDR_TORQUE = 40;
 static const uint8_t ADDR_GOAL = 0x2A;
 static const uint8_t ADDR_PRESENT = 0x38;         // 位置 2 + 速度 2 + 负载 2 + 电压 1（0.1 伏）+ 温度 1（°C）
-static const uint8_t PRESENT_LEN = 8;              // 照飞特 STS 系列的寄存器表；XGO 只读前 6 个，到货核对
+static const uint8_t PRESENT_LEN = 8;              // 照飞特 STS 系列的寄存器表；XGO 11-05 起读前 7 个（到电压），不读温度。到货核对
 static const uint8_t ADDR_TEMP_KP = 50, ADDR_TEMP_KD = 51;   // 正在用的增益（RAM）：飞特的表里没写，XGO 这么用
 static const uint8_t MOUTH_KP = 10, MOUTH_KD = 20;  // 嘴临时用的增益，别的舵机用它们自己存的
 // 舵机工具（照 XGO 的 scs_bus.h 和飞特 STS 的寄存器表）。EEPROM 的先把锁（55）写成 0，写完写回 1。
@@ -518,8 +518,9 @@ static void runTool(const uint8_t* t, bool on) {
       if (ok) {
         kp[j] = t[2];
         kd[j] = t[3];
-        writeGains(j);
+        // 先写 EEPROM、等它写完（eepromWrite 最后等 10 毫秒），再写正在用的：XGO 11-05 改成这个顺序。
         if (save) eepromWrite(IDS[j], ADDR_KP, t + 2, 2, IDS[j]);
+        writeGains(j);
         ok = scsRead(IDS[j], ADDR_TEMP_KP, back, 2) && back[0] == t[2] && back[1] == t[3];
         uint8_t stored[2] = {};
         if (ok && save) ok = scsRead(IDS[j], ADDR_KP, stored, 2) && stored[0] == t[2] && stored[1] == t[3];

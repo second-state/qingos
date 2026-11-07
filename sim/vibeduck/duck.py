@@ -143,7 +143,8 @@ CASES = [
      lambda r: r.x[-1] < -0.6 and abs(r.y[-1]) < 0.3 and r.falls == 0),
     ("左转", "duck", {}, [S("walk", 5, (0, 0, 0.8))], lambda r: r.turned > 1.5 and r.falls == 0),
     ("右转", "duck", {}, [S("walk", 5, (0, 0, -0.8))], lambda r: r.turned < -1.5 and r.falls == 0),
-    ("横移", "duck", {}, [S("walk", 5, (0, 0.2, 0))], lambda r: r.y[-1] > 0.3 and r.falls == 0),
+    # XGO 11-05 的走路策略横着挪得慢一点：0.31 米变成 0.30 米。线从 0.3 放到 0.25。
+    ("横移", "duck", {}, [S("walk", 5, (0, 0.2, 0))], lambda r: r.y[-1] > 0.25 and r.falls == 0),
     ("转头", "duck", {}, [S("walk", 1), S("walk", 2, head=(0, 0, 1, 0)), S("walk", 2, head=(0, 0, -1, 0)),
                           S("walk", 2, head=(1, 0, 0, 0)), S("walk", 1)],
      lambda r: r.head_yaw.max() > 0.5 and r.head_yaw.min() < -0.5 and r.falls == 0),
@@ -153,7 +154,7 @@ CASES = [
      lambda r: r.ball_x[-1] > 0.4 and r.upright() and r.falls == 0),
     ("右脚踢球", "duck", {"ball": (0.11, -0.0413)}, [S("walk", 1), S("kick-right", 0.4), S("walk", 3)],
      lambda r: r.ball_x[-1] > 0.4 and r.upright() and r.falls == 0),
-    ("翻跟头", "duck", {}, [S("walk", 1), S("roulade", 1.9), S("walk", 6)],
+    ("翻跟头", "duck", {}, [S("walk", 1), S("roulade", 1.7), S("walk", 6)],
      lambda r: r.gz.max() > 0.5 and r.upright()),
     ("叼东西", "duck", {}, [S("walk", 1), S("pick", 4, pick_phase), S("walk", 2)],
      lambda r: r.mouth.min() < 0.03 and r.upright() and r.falls == 0),

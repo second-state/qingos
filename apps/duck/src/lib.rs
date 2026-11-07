@@ -239,7 +239,7 @@ fn stick(c: &mut Control, [lx, ly, rx, _]: [f32; 4]) {
         c.ask(format!("摇杆 {lx:.2} {ly:.2} {rx:.2}"), why);
         return;
     }
-    let vx = ly * if ly > 0.0 { 0.2 } else { 0.18 };
+    let vx = ly * 0.2;
     // 正的横移、转向是往左；摇杆往右是正。
     // 走不了（太热、在爬起来）时一秒十次都是同一句：变了才记。
     static LAST: Mutex<String> = Mutex::new(String::new());
@@ -333,7 +333,7 @@ const ACTS: &[Act] = &[
         spec: || {
             ToolSpec::new(
                 "duck.walk",
-                "走一段：前进（米/秒，-0.18–0.2）、横移（米/秒，±0.3，正是往左）、转向（弧度/秒，±1，正是往左），走几秒（默认 3，最多 30）。\
+                "走一段：前进（米/秒，-0.2–0.2）、横移（米/秒，±0.3，正是往左）、转向（弧度/秒，±1，正是往左），走几秒（默认 3，最多 30）。\
                  转多少就是转向乘秒数：原地转一圈是 turn 1、secs 6.3。坐着的先站起来再走",
                 moves(json!({ "vx": { "type": "number" }, "vy": { "type": "number" }, "turn": { "type": "number" }, "secs": { "type": "number" } })),
             )
@@ -439,6 +439,27 @@ const ACTS: &[Act] = &[
         run: |c, _| {
             c.calibrate_range()?;
             Ok("在量测距，卡片别动，两秒".into())
+        },
+    },
+    Act {
+        spec: || {
+            ToolSpec::new(
+                "duck.imu_cal",
+                "校准 IMU（照 XGO）：先说「放松」，人把鸭子扶正（和站着时一样朝上），不动 1.5 秒。加速度计补到正好 9.8 朝上，记下角速度计的零点，\
+                 存进调参 imu_*。校准过以后，走路时前后加速度再补一点（walk_acc_x）。reset 为 true：清掉校准，不再补",
+                obj(json!({ "reset": { "type": "boolean" } })),
+            )
+            .risk(Risk::Local)
+            .intent("校准 IMU")
+            .intent_with("清掉 IMU 校准", json!({ "reset": true }))
+        },
+        run: |c, a| {
+            if a.get("reset").and_then(Value::as_bool) == Some(true) {
+                c.reset_imu()?;
+                return Ok("IMU 校准清掉了，不再补".into());
+            }
+            c.calibrate_imu()?;
+            Ok("在校准 IMU：扶稳别动，1.5 秒".into())
         },
     },
     Act {

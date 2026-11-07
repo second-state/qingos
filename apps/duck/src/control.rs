@@ -24,7 +24,8 @@ const SAMPLE: f32 = 0.01;
 const PICK_S: f32 = 4.0;
 const PICK_CLOSE_PHI: f32 = 0.4;
 const MOUTH_OPEN: f32 = std::f32::consts::FRAC_PI_6; // 30°
-const ROLL_S: f32 = 1.9;
+/// 翻跟头多久：XGO 11-05 在真鸭子上从 1.9 改成 1.7。
+const ROLL_S: f32 = 1.7;
 const STAND_S: f32 = 1.0;
 const KICK_S: f32 = 0.4;
 /// 坐下、转头要多久（排着的下一个动作等它）。
@@ -32,6 +33,18 @@ const SIT_S: f32 = 1.0;
 const LOOK_S: f32 = 1.0;
 /// 最多排几个动作。
 const QUEUE_MAX: usize = 8;
+
+/// 走路时保持航向（照 XGO 11-06 的 heading.py）：往前、横着走，没要转的时候，记下这时的航向，偏了就给一点转向拉回来。
+/// 每偏 1 弧度给 1.5 弧度/秒，最多 0.3 弧度/秒；偏不到 3° 不管。歪过 5° 时不开始记航向。
+const HOLD_KP: f32 = 1.5;
+const HOLD_MAX: f32 = 0.3;
+const HOLD_DEAD_DEG: f32 = 3.0;
+const HOLD_LEVEL_DEG: f32 = 5.0;
+
+/// IMU 校准（照 XGO 11-05 的 standing_imu.py）：放松着，人把鸭子扶正（和站着时一样朝上），不动 1.5 秒，至少 90 个读数。
+/// 加速度计的读数补到「正好 9.8 朝上」，角速度计记下零点。动了、没扶正就不存，原来的留着。
+const IMU_CAL_S: f32 = 1.5;
+const IMU_CAL_MIN: usize = 90;
 /// 摇杆多久没新值算这次驾驶完了：2 秒，和运行时记日志的一样（docs/PHONE.md）。
 const DRIVE_TICKS: u32 = 100;
 
@@ -192,9 +205,9 @@ pub const NAMES: [&str; 8] = ["walk", "getup", "sitstand", "pick", "roulade", "k
 impl Which {
     fn scale(self) -> f32 {
         match self {
-            Which::Sitstand => 1.1,
+            // XGO 11-05 去掉了坐下站起的 1.1；11-06 轮滑从 0.7 改成 0.8。都是在真鸭子上调的。
             Which::KickLeft | Which::KickRight => 0.8,
-            Which::Roller => 0.7,
+            Which::Roller => 0.8,
             _ => 1.0,
         }
     }
@@ -202,7 +215,8 @@ impl Which {
     fn alphas(self, t: &Tune) -> (f32, f32) {
         match self {
             Which::KickLeft | Which::KickRight => (0.0, 0.0),
-            Which::Roulade => (0.15, 0.15),
+            // XGO 11-05 从 0.15 改成 0.05。
+            Which::Roulade => (0.05, 0.05),
             Which::Roller => (0.4, 0.5),
             _ => (t.leg_smooth, t.head_smooth),
         }
@@ -359,6 +373,8 @@ struct Imu {
     last_us: Option<u32>,
     /// 加速度计量到的比重力差多少（米/秒²）：被人碰了一下。
     jolt: f32,
+    /// 走路时前后加速度补多少（米/秒²，Control::steer 定）。IMU 校准过才不是 0。
+    push_x: f32,
 }
 
 impl Imu {
@@ -374,14 +390,24 @@ impl Imu {
             }
             v => *v = Some(s.dq),
         }
+        // IMU 校准过：加速度加上补的，角速度减掉零点（tune.rs 的 imu_*）。
+        let (acc, gyro) = if k.imu_fixed() {
+            let d = std::f32::consts::PI / 180.0;
+            (
+                [s.acc[0] + k.imu_acc_x + self.push_x, s.acc[1] + k.imu_acc_y, s.acc[2] + k.imu_acc_z],
+                [s.gyro[0] - k.imu_gyro_x * d, s.gyro[1] - k.imu_gyro_y * d, s.gyro[2] - k.imu_gyro_z * d],
+            )
+        } else {
+            (s.acc, s.gyro)
+        };
         // 加速度计量的是比力，站着朝上；重力方向是它的反方向。
-        let down = [-s.acc[0], -s.acc[1], -s.acc[2]];
+        let down = [-acc[0], -acc[1], -acc[2]];
         let norm = len(&down);
         self.jolt = (norm - 9.8).abs();
         let unit = (norm > 1e-6).then(|| down.map(|v| v / norm));
         match self.grav {
             Some([gx, gy, gz]) if !reset => {
-                let [wx, wy, wz] = s.gyro;
+                let [wx, wy, wz] = gyro;
                 // 世界里不动的向量在转着的躯干坐标里：dg/dt = -ω × g。
                 let mut p = unitize([gx + (wz * gy - wy * gz) * dt, gy + (wx * gz - wz * gx) * dt, gz + (wy * gx - wx * gy) * dt]);
                 if let Some(a) = unit {
@@ -391,11 +417,11 @@ impl Imu {
                 }
                 self.grav = Some(p);
                 let a = k.gyro_alpha.powf(dt / SAMPLE);
-                self.gyro = [0, 1, 2].map(|i| a * self.gyro[i] + (1.0 - a) * s.gyro[i]);
+                self.gyro = [0, 1, 2].map(|i| a * self.gyro[i] + (1.0 - a) * gyro[i]);
             }
             _ => {
                 self.grav = Some(unit.unwrap_or([0.0, 0.0, -1.0]));
-                self.gyro = s.gyro;
+                self.gyro = gyro;
             }
         }
     }
@@ -404,6 +430,47 @@ impl Imu {
         let g = self.grav.unwrap_or([0.0, 0.0, -1.0]);
         (-g[2] / len(&g)).clamp(-1.0, 1.0).acos().to_degrees()
     }
+}
+
+/// IMU 的一个原始读数：MCU 的时刻（微秒）、加速度（米/秒²）、角速度（弧度/秒）。
+type ImuRow = (u32, [f32; 3], [f32; 3]);
+
+/// 扶正了没有：加速度 7–12.5 米/秒²，朝上偏不过 45°（加速度计量的是比力，站着 z 是 +9.8）。
+fn standing(acc: &[f32; 3]) -> Result<f32, String> {
+    let n = len(acc);
+    if !(7.0..=12.5).contains(&n) {
+        return Err(format!("加速度 {n:.1} 米/秒²，不对：扶稳别动"));
+    }
+    if acc[2] / n < std::f32::consts::FRAC_1_SQRT_2 {
+        return Err("没扶正：鸭子要和站着时一样朝上".into());
+    }
+    Ok(n)
+}
+
+/// IMU 校准的算法（standing_imu.py 的 estimate）：1.5 秒不动的原始读数 (微秒, 加速度 米/秒², 角速度 弧度/秒)。
+/// 回 (加速度补多少 米/秒², 角速度零点 °/秒)。动了、断了、没扶正，回 Err。
+fn imu_fix(rows: &[ImuRow]) -> Result<([f32; 3], [f32; 3]), String> {
+    let span = |a: u32, b: u32| b.wrapping_sub(a) as f32 * 1e-6;
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else { return Err("没有读数".into()) };
+    if rows.len() < IMU_CAL_MIN || span(first.0, last.0) < IMU_CAL_S - 0.02 {
+        return Err("读数不够".into());
+    }
+    if rows.windows(2).any(|w| !(0.0 < span(w[0].0, w[1].0) && span(w[0].0, w[1].0) <= 0.1)) {
+        return Err("读数断了".into());
+    }
+    let deg = 180.0 / std::f32::consts::PI;
+    let n = rows.len() as f32;
+    let acc: Vec<[f32; 3]> = rows.iter().map(|r| r.1).collect();
+    let gyro: Vec<[f32; 3]> = rows.iter().map(|r| r.2.map(|v| v * deg)).collect();
+    let mean = |v: &[[f32; 3]]| [0, 1, 2].map(|i| v.iter().map(|r| r[i]).sum::<f32>() / n);
+    let std = |v: &[[f32; 3]], m: [f32; 3]| len(&[0, 1, 2].map(|i| (v.iter().map(|r| (r[i] - m[i]).powi(2)).sum::<f32>() / n).sqrt()));
+    let peak = |v: &[[f32; 3]], m: [f32; 3]| v.iter().map(|r| len(&[r[0] - m[0], r[1] - m[1], r[2] - m[2]])).fold(0.0, f32::max);
+    let (ma, mg) = (mean(&acc), mean(&gyro));
+    if std(&acc, ma) > 0.30 || std(&gyro, mg) > 1.125 || peak(&acc, ma) > 1.0 || peak(&gyro, mg) > 4.5 || mg.iter().any(|v| v.abs() > 12.0) {
+        return Err("动了：扶稳别动，再来一次".into());
+    }
+    standing(&ma)?;
+    Ok(([-ma[0], -ma[1], 9.8 - ma[2]], mg))
 }
 
 fn len(v: &[f32; 3]) -> f32 {
@@ -561,6 +628,15 @@ pub struct Control {
     /// 轮滑：陀螺仪积分出来的航向、要朝的航向（弧度，往左是正）。转向命令挪要朝的航向。
     yaw: f32,
     aim: f32,
+    /// 走路保持航向：积分出来的航向（弧度，往左是正，不绕回）、要保持的航向。上一次算航向是第几个周期：
+    /// 中间有周期没算（拿起来、放软、做别的动作），航向就作废，重新记。
+    walk_yaw: Option<f32>,
+    walk_aim: Option<f32>,
+    steer_n: u32,
+    /// 第几个周期。
+    tick_n: u32,
+    /// 正在校准 IMU：收到的原始读数 (MCU 的时刻微秒, 加速度, 角速度)。
+    imu_cal: Option<Vec<ImuRow>>,
     /// 轮滑：刚才在蹬、这一下蹬了几秒、还要刹几秒。
     pushed: bool,
     push_s: f32,
@@ -640,6 +716,11 @@ impl Control {
             glide: [0.0; 3],
             yaw: 0.0,
             aim: 0.0,
+            walk_yaw: None,
+            walk_aim: None,
+            steer_n: 0,
+            tick_n: 0,
+            imu_cal: None,
             pushed: false,
             push_s: 0.0,
             brake_left: 0.0,
@@ -656,6 +737,7 @@ impl Control {
             self.tell = Some(("舵机太热，MCU 让它们放松了。我歇一会儿，凉下来再动".into(), true));
         }
         self.imu.update(&s, &self.tune);
+        self.imu_sample(&s);
         self.count.1 += 1;
         let from = *self.count.2.get_or_insert(s.t_us);
         if s.t_us.wrapping_sub(from) >= 1_000_000 {
@@ -732,6 +814,7 @@ impl Control {
     /// 一个周期：返回要发给 MCU 的目标帧。还没见过身体就不发。
     pub fn tick(&mut self) -> Option<Vec<u8>> {
         self.since = self.since.saturating_add(1);
+        self.tick_n = self.tick_n.wrapping_add(1);
         for side in [Side::Front, Side::Back] {
             let r = &mut self.ranges[side as usize];
             let Some((_, age)) = &mut r.last else { continue };
@@ -776,6 +859,9 @@ impl Control {
         if self.on && !self.connected() {
             self.relax_now();
             self.note = Some("身体那头 0.15 秒没消息：舵机放松，等下一个命令".into());
+        }
+        if !self.connected() && self.imu_cal.take().is_some() {
+            self.tell = Some(("身体那头没消息了，IMU 没校准成，原来的留着".into(), false));
         }
         if let Some(n) = self.rest {
             if !matches!(self.task, Task::Roll(_)) {
@@ -885,6 +971,7 @@ impl Control {
         let phase = self.rec.phase();
         const Z3: [f32; 3] = [0.0; 3];
         const Z4: [f32; 4] = [0.0; 4];
+        self.imu.push_x = 0.0;
         let (which, twist, head, mouth) = match (phase, self.task) {
             (Phase::Walk, Task::Kick { left, .. }) => (if left { Which::KickLeft } else { Which::KickRight }, Z3, Z4, 0.0),
             (Phase::Walk, Task::Sit) => (Which::Sitstand, [1.0, 0.0, 0.0], self.looking(), 0.0),
@@ -930,9 +1017,10 @@ impl Control {
                 let ahead = wrap(self.aim + self.twist[2] * DT - self.yaw).clamp(-ROLLER_AIM, ROLLER_AIM);
                 self.aim = wrap(self.yaw + ahead);
                 self.glide[2] = ahead;
-                (Which::Roller, self.glide, self.looking(), 0.0)
+                // XGO 11-05：滑的时候头的命令都给 0。
+                (Which::Roller, self.glide, Z4, 0.0)
             }
-            (Phase::Walk, Task::Idle) => (Which::Walk, self.twist, self.looking(), 0.0),
+            (Phase::Walk, Task::Idle) => (Which::Walk, self.steer(), self.looking(), 0.0),
             _ => (Which::Getup, Z3, Z4, 0.0),
         };
         if self.current != Some(which) {
@@ -1119,6 +1207,75 @@ impl Control {
         Ok(())
     }
 
+    /// 校准 IMU（照 XGO 11-05）：舵机放松着，人把鸭子扶正（和站着时一样朝上），不动 1.5 秒。结果用 tell 说，存进调参。
+    pub fn calibrate_imu(&mut self) -> Result<(), String> {
+        if !self.connected() {
+            return Err("身体没连上".into());
+        }
+        if self.on && !self.dry {
+            return Err("舵机在用力：先说「放松」，再把鸭子扶正，别动".into());
+        }
+        if self.imu_cal.is_some() {
+            return Err("正在校准 IMU".into());
+        }
+        let acc = self.last.as_ref().map(|s| s.acc).ok_or("还没收到 IMU 的读数")?;
+        standing(&acc)?;
+        self.imu_cal = Some(vec![]);
+        Ok(())
+    }
+
+    /// 清掉 IMU 校准：六个数改回 0，不再补。
+    pub fn reset_imu(&mut self) -> Result<(), String> {
+        if self.imu_cal.is_some() {
+            return Err("正在校准 IMU，等它做完".into());
+        }
+        for k in ["imu_acc_x", "imu_acc_y", "imu_acc_z", "imu_gyro_x", "imu_gyro_y", "imu_gyro_z"] {
+            self.tune.reset(k)?;
+        }
+        self.tune_dirty = true;
+        Ok(())
+    }
+
+    /// 校准 IMU 时收一个原始读数；够 1.5 秒就算。舵机用力了就停。
+    fn imu_sample(&mut self, s: &Sensor) {
+        let Some(rows) = &mut self.imu_cal else { return };
+        if self.on && !self.dry {
+            self.imu_cal = None;
+            self.tell = Some(("舵机用力了，IMU 没校准成，原来的留着".into(), false));
+            return;
+        }
+        if rows.last().is_some_and(|r| r.0 == s.t_us) {
+            return;
+        }
+        rows.push((s.t_us, s.acc, s.gyro));
+        if (s.t_us.wrapping_sub(rows[0].0) as f32) * 1e-6 < IMU_CAL_S {
+            return;
+        }
+        let rows = self.imu_cal.take().unwrap_or_default();
+        let fix = imu_fix(&rows).and_then(|(acc, gyro)| {
+            let mut t = self.tune;
+            for (k, v) in ["imu_acc_x", "imu_acc_y", "imu_acc_z"].iter().zip(acc).chain(["imu_gyro_x", "imu_gyro_y", "imu_gyro_z"].iter().zip(gyro)) {
+                t.set(k, (v * 1000.0).round() / 1000.0)?;
+            }
+            Ok((t, acc, gyro))
+        });
+        self.tell = Some(match fix {
+            Ok((t, acc, gyro)) => {
+                self.tune = t;
+                self.tune_dirty = true;
+                self.imu = Imu::default();
+                (
+                    format!(
+                        "IMU 校准好了：加速度补 {:.2}、{:.2}、{:.2} 米/秒²，角速度零点 {:.2}、{:.2}、{:.2} °/秒",
+                        acc[0], acc[1], acc[2], gyro[0], gyro[1], gyro[2]
+                    ),
+                    false,
+                )
+            }
+            Err(e) => (format!("IMU 没校准成：{e}。原来的留着"), false),
+        });
+    }
+
     /// 要发给 MCU 的后面测距的串扰补偿：刚有测距、改过、校准时（先改成 0）。
     pub fn take_xtalk(&mut self) -> Option<Vec<u8>> {
         self.ranges[Side::Back as usize].last.as_ref()?;
@@ -1221,6 +1378,48 @@ impl Control {
             self.twist = [0.0; 3];
             self.walk_left = 0.0;
         }
+    }
+
+    /// 走路给策略的命令：人要的，没要转时加上保持航向的转向（HOLD_KP）。
+    /// 也定走路时前后加速度补多少（IMU 校准过才补，tune.walk_acc_x）。
+    fn steer(&mut self) -> [f32; 3] {
+        // XGO 的加速度是重力的方向，我们的是比力，正负相反：它往前推加 1.5，我们减 1.5。
+        let k = self.tune.walk_acc_x;
+        let t = self.twist;
+        self.imu.push_x = if !self.tune.imu_fixed() {
+            0.0
+        } else if t[0] > 0.0 {
+            -k
+        } else if t[0] < 0.0 || t[2] != 0.0 {
+            k
+        } else {
+            0.0
+        };
+        if self.steer_n.wrapping_add(1) != self.tick_n {
+            self.walk_yaw = None;
+            self.walk_aim = None;
+        }
+        self.steer_n = self.tick_n;
+        let g = self.imu.grav.unwrap_or([0.0, 0.0, -1.0]);
+        let w = self.imu.gyro;
+        let d = g[1] * g[1] + g[2] * g[2];
+        self.walk_yaw = match self.walk_yaw {
+            None => (-g[2] >= HOLD_LEVEL_DEG.to_radians().cos()).then_some(0.0),
+            // 躯干上的角速度换成绕竖直轴转的快慢（欧拉角的航向变化率），整圈也照样累加。
+            Some(y) if d >= 0.01 => Some(y - (w[1] * g[1] + w[2] * g[2]) / d * DT),
+            Some(_) => None,
+        };
+        let Some(yaw) = self.walk_yaw else {
+            self.walk_aim = None;
+            return t;
+        };
+        if t[2] != 0.0 || (t[0] == 0.0 && t[1] == 0.0) {
+            self.walk_aim = None;
+            return t;
+        }
+        let e = *self.walk_aim.get_or_insert(yaw) - yaw;
+        let turn = if e.abs() > HOLD_DEAD_DEG.to_radians() { (HOLD_KP * e).clamp(-HOLD_MAX, HOLD_MAX) } else { 0.0 };
+        [t[0], t[1], turn]
     }
 
     /// 给策略的头：人要的和行为层的混起来。
@@ -1500,7 +1699,7 @@ impl Control {
         }
     }
 
-    /// 走 `secs` 秒。前进 -0.18–0.2 米/秒，横移 ±0.3 米/秒（正是往左），转向 ±1 弧度/秒（正是往左）。
+    /// 走 `secs` 秒。前进 -0.2–0.2 米/秒，横移 ±0.3 米/秒（正是往左），转向 ±1 弧度/秒（正是往左）。
     /// 坐着的先站起来：返回 true。
     /// 轮滑模式：前进是蹬多大劲，最多 [`ROLLER_PUSH`]；`secs` 秒以后刹住。边滑边转，转向和走路一样。
     /// 不退、不横着挪；不蹬只转也不行（仿真里站着只转得动三分之一）。
@@ -1519,7 +1718,7 @@ impl Control {
         if vx < 0.0 && self.no_floor(Side::Back) {
             return Err("后面没地了，不往后退".into());
         }
-        self.begin(Then::Walk([vx.clamp(-0.18, 0.2), vy.clamp(-0.3, 0.3), turn.clamp(-1.0, 1.0)], secs.clamp(0.0, 30.0)))
+        self.begin(Then::Walk([vx.clamp(-0.2, 0.2), vy.clamp(-0.3, 0.3), turn.clamp(-1.0, 1.0)], secs.clamp(0.0, 30.0)))
     }
 
     /// 头的姿势：左右 ±1（正是往左）、上下 ±1（正是抬头）。走着、坐着都能转。
@@ -1926,6 +2125,7 @@ impl Control {
             "body": {
                 "phase": format!("{:?}", self.rec.phase()), "tilt_deg": r1(self.imu.tilt_deg()),
                 "gravity": self.imu.grav.map(|g| g.map(r2)), "gyro": self.imu.gyro.map(r3),
+                "imu_fixed": self.tune.imu_fixed(), "imu_calibrating": self.imu_cal.is_some(),
                 "held": self.held.is_some(), "falls": self.falls,
             },
             "joints": joints,
@@ -2274,6 +2474,97 @@ mod tests {
         }
         assert!(c.held.is_none(), "膝盖撑着身体：放回地上了");
         assert_eq!(c.note.take().as_deref(), Some("放回地上了"));
+    }
+
+    #[test]
+    fn imu_calibration_offsets_still_readings_and_refuses_movement() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        assert!(c.calibrate_imu().is_err(), "身体没连上");
+        c.feed(standing(1));
+        c.tick();
+        assert!(c.calibrate_imu().is_err(), "用着力不校准");
+        c.relax();
+        // 扶正了，板子有点斜，角速度计有零点。
+        let raw = |seq| Sensor { acc: [0.3, -0.2, 9.6], gyro: [0.01, 0.0, -0.02], ..standing(seq) };
+        c.feed(raw(2));
+        c.tick();
+        c.calibrate_imu().unwrap();
+        assert!(c.calibrate_imu().is_err(), "一次一个");
+        let mut seq = 3;
+        while c.imu_cal.is_some() && seq < 400 {
+            c.feed(raw(seq));
+            c.tick();
+            seq += 1;
+        }
+        assert!(c.tell.take().unwrap().0.contains("校准好了"));
+        assert!(c.tune.imu_fixed() && c.tune_dirty);
+        assert!((c.tune.imu_acc_x + 0.3).abs() < 1e-3 && (c.tune.imu_acc_y - 0.2).abs() < 1e-3 && (c.tune.imu_acc_z - 0.2).abs() < 1e-3);
+        assert!((c.tune.imu_gyro_z - (-0.02f32).to_degrees()).abs() < 1e-2);
+        // 校准过：同样的读数，重力正朝下，角速度是 0。
+        for _ in 0..100 {
+            c.feed(raw(seq));
+            c.tick();
+            seq += 1;
+        }
+        let g = c.imu.grav.unwrap();
+        assert!(g[0].abs() < 1e-3 && g[1].abs() < 1e-3, "{g:?}");
+        assert!(c.imu.gyro.iter().all(|w| w.abs() < 1e-4), "{:?}", c.imu.gyro);
+        // 动了：不存，原来的留着。
+        let before = c.tune;
+        c.calibrate_imu().unwrap();
+        while c.imu_cal.is_some() && seq < 800 {
+            let wobble = if seq % 2 == 0 { 1.5 } else { -1.5 };
+            c.feed(Sensor { acc: [wobble, 0.0, 9.8], ..standing(seq) });
+            c.tick();
+            seq += 1;
+        }
+        assert!(c.tell.take().unwrap().0.contains("动了"));
+        assert_eq!(c.tune, before);
+        // 躺着：不开始。
+        c.feed(Sensor { acc: [9.8, 0.0, 0.0], ..standing(seq) });
+        assert!(c.calibrate_imu().unwrap_err().contains("没扶正"));
+        c.reset_imu().unwrap();
+        assert!(!c.tune.imu_fixed());
+    }
+
+    #[test]
+    fn walking_straight_holds_heading_and_a_turn_command_wins() {
+        let blob: &'static [f32] = Box::leak(vec![0.0f32; crate::mlp::LEN].into_boxed_slice());
+        let mut c = Control::new((0..NAMES.len()).map(|_| Mlp::new(blob.to_vec()).unwrap()).collect());
+        c.feed(standing(1));
+        c.tick();
+        c.walk(0.15, 0.0, 0.0, 10.0).unwrap();
+        // 走着往左偏：绕上下轴 0.5 弧度/秒。
+        let mut seq = 2;
+        let mut drift = |c: &mut Control, n: u32, wz: f32| {
+            for _ in 0..n {
+                c.feed(Sensor { gyro: [0.0, 0.0, wz], ..standing(seq) });
+                c.tick();
+                seq += 1;
+            }
+        };
+        drift(&mut c, 3, 0.5);
+        assert_eq!(c.doing.1[2], 0.0, "偏不到 3° 不管");
+        drift(&mut c, 30, 0.5);
+        assert!(c.doing.1[2] < 0.0 && c.doing.1[2] >= -HOLD_MAX, "往右拉回来：{:?}", c.doing.1);
+        assert_eq!(c.doing.1[0], 0.15);
+        assert_eq!(c.imu.push_x, 0.0, "没校准 IMU 不补加速度");
+        // 人要转：照人的，不拉回来。
+        c.walk(0.15, 0.0, 0.5, 10.0).unwrap();
+        drift(&mut c, 5, 0.5);
+        assert_eq!(c.doing.1[2], 0.5);
+        // 校准过 IMU：往前补负的，往后、转向补正的（我们的加速度是比力，和 XGO 正负相反）。
+        c.tune.set("imu_gyro_z", 0.01).unwrap();
+        c.walk(0.15, 0.0, 0.0, 10.0).unwrap();
+        drift(&mut c, 2, 0.0);
+        assert_eq!(c.imu.push_x, -c.tune.walk_acc_x);
+        c.walk(-0.1, 0.0, 0.0, 10.0).unwrap();
+        drift(&mut c, 2, 0.0);
+        assert_eq!(c.imu.push_x, c.tune.walk_acc_x);
+        c.sit().unwrap();
+        drift(&mut c, 2, 0.0);
+        assert_eq!(c.imu.push_x, 0.0, "坐下不补");
     }
 
     #[test]

@@ -17,7 +17,7 @@ get() { # 目录 仓库 提交
   git -C "$D/$1" checkout -q FETCH_HEAD
 }
 get xgoduck_rl LuwuDynamics/xgoduck_rl fa621fc77ad9a05d69da13270e86118bdd3603fe
-get xgoduck_runtime_arduino LuwuDynamics/xgoduck_runtime_arduino b401d85d20bb5bfd0237242a8a5ab6847fc962a2
+get xgoduck_runtime_arduino LuwuDynamics/xgoduck_runtime_arduino 4ce3315c86190a632f4d75a2464a4ed31c9af69a
 # 鸭子 app 跟着装的策略（ADR 0028）：拷到 app 目录的 assets/ 下，镜像和开发机上的运行时都从那读。
 A=$(cd "$(dirname "$0")/../.." && pwd)/apps/duck/assets
 mkdir -p "$A"

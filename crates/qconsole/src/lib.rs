@@ -882,6 +882,7 @@ fn state(inner: &Inner) -> Value {
     let has_key = cfg.model.api_key().is_ok();
     json!({
         "device": cfg.device.name,
+        "version": qcore::VERSION,
         "user": cfg.user.name,
         "uptime_secs": inner.started.elapsed().as_secs(),
         "ring": ring_name(live.ring),

@@ -55,6 +55,9 @@ pub use runtime::Runtime;
 pub use store::{Grant, Store};
 pub use types::{Button, Intent, Place, Principal, RingState, Risk, SettingSpec, ToolCall, ToolSpec};
 
+/// 擎的版本：版本号加构建时那次提交的日期和短散列（build.rs）。控制台 /api/state 回它，开机日志打它。
+pub const VERSION: &str = env!("QING_VERSION");
+
 /// 开发者模式的开关文件（在状态盘上）：在就开。屏上的开关和 install.sh --dev 写它，qinit 开机读它（docs/adr/0010）。
 pub const DEV_FLAG: &str = "/var/qing/dev-mode";
 
@@ -117,6 +120,11 @@ pub fn write_atomic(path: &std::path::Path, bytes: &[u8], mode: Option<u32>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn version_starts_with_the_package_version() {
+        assert!(super::VERSION.starts_with(env!("CARGO_PKG_VERSION")), "{}", super::VERSION);
+    }
+
     #[test]
     fn clock_before_sync_is_not_trusted() {
         use chrono::TimeZone;

@@ -19,7 +19,7 @@
 
 | 方法和路径 | 做什么 |
 |---|---|
-| `GET /api/apps` | 装着的和在跑的 app。`stick` 不是空的，就能用摇杆开它，`stick` 是给人看的名字；`running` 是在不在跑 |
+| `GET /api/apps` | 装着的和在跑的 app。`stick` 不是空的，就能用摇杆开它，`stick` 是给人看的名字；`running` 是在不在跑；`version` 是 app 的版本（app.toml 里写的） |
 | `POST /api/stick` | 推摇杆：`{"app":"duck","axes":[左x,左y,右x,右y]}` |
 | `POST /api/call` | 直接调一个能力：`{"tool":"duck.tune","args":{…}}`，见下面「直接调能力」 |
 | `POST /api/apps/file?app=duck&name=…` | 传一个文件给 app，请求体是文件本身，最大 8 MB。放进它的数据目录，叫 `in-<name>`（ADR 0028） |
@@ -27,7 +27,7 @@
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
-| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b） |
+| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（擎的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b） |
 | `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回 |
 | `POST /api/reboot` | 重启设备（body 是 `{}`）。回了 `{"ok":true}` 就开始重启，连不上一会儿 |
 | `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |

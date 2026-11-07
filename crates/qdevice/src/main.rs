@@ -84,6 +84,7 @@ async fn main() -> Result<()> {
             }
         });
     }
+    println!("擎 {}", qcore::VERSION);
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;
     // 时区：内核只有 UTC，镜像没有 tzdata。配置里写 +08:00，这里换成 TZ 的 POSIX 格式，chrono::Local 就认了。

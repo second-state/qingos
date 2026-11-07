@@ -176,6 +176,32 @@ def gyro(r):
     return ("ok" if abs(deg[2]) < 0.5 else "warn"), line
 
 
+IMU = ["imu_acc_x", "imu_acc_y", "imu_acc_z", "imu_gyro_x", "imu_gyro_y", "imu_gyro_z"]
+
+
+def imu(r):
+    # 扶正不动 1.5 秒，补加速度计的偏差和角速度计的零点（duck.imu_cal）。走直线、走的推力补偿靠它。
+    def now():
+        rows = {k["name"]: k["now"] for k in call("duck.tune")["result"]["tune"]}
+        return [rows[n] for n in IMU]
+
+    call("duck.relax")
+    was = now()
+    r.do("鸭子放松着。扶正它，像站着时一样朝上，别动", then=True)
+    res = call("duck.imu_cal")
+    if not res.get("ok"):
+        return "fail", f"没开始校准：{res.get('error') or res.get('summary')}"
+    # 现况晚一点才看到在校准：先等它在校准，再等它做完。
+    seen = set()
+    w, ok = until(lambda w: seen.add(w["body"]["imu_calibrating"]) or (True in seen and not w["body"]["imu_calibrating"]), 10)
+    if not ok:
+        return "fail", "10 秒没校准完"
+    got = now()
+    if got == was:
+        return "fail", "没校准成：动了或没扶正，重来这一项"
+    return "ok", f"加速度补 {got[0]:+.2f}、{got[1]:+.2f}、{got[2]:+.2f} 米/秒²；角速度零点 {got[3]:+.2f}、{got[4]:+.2f}、{got[5]:+.2f} °/秒"
+
+
 def direction(r):
     call("duck.dry", on=True)
     r.do("「只转不用力」开了。扶着鸭子，另开一个窗口跑 scripts/duck-watch.py，一个一个扳关节，看 now 往哪边变，和 XGO 的图对")
@@ -328,6 +354,7 @@ STEPS = [
     ("舵机都在", False, servos),
     ("电池和温度", False, body),
     ("陀螺仪的零偏", False, gyro),
+    ("IMU 校准", True, imu),
     ("关节方向", True, direction),
     ("站起来", False, stand),
     ("测距", False, ranges),

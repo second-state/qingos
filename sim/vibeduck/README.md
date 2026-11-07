@@ -12,7 +12,7 @@ uv run sim/vibeduck/duck.py --video image/out/duck-moves # 每个动作录一段
 sim/vibeduck/e2e.sh                                     # 鸭子 app 对着仿真的 MCU 跑一遍，十项检查，约一分半
 sim/vibeduck/pickup.sh                                  # 走着、站着时被手拿起来，再放回地上，七项检查，约四十秒
 sim/vibeduck/fall.sh                                    # 往前、往旁边各推倒一次：先放软、爬起来、还能走，六项检查，约四十秒
-sim/vibeduck/arrival.sh                                 # 到货验收脚本（scripts/duck-arrival.py）对着仿真：自己判的八项、推倒和爬不起来两项，十五项检查，约四分钟
+sim/vibeduck/arrival.sh                                 # 到货验收脚本（scripts/duck-arrival.py）对着仿真：自己判的八项、推倒和爬不起来两项、IMU 校准，十六项检查，约五分钟
 sim/vibeduck/stuck.sh                                   # 爬不起来：推倒后按住，爬三次不起来就放软喊人，等人碰它再爬、站起来，八项检查，约一分十秒
 sim/vibeduck/protect.sh                                 # 电池掉电、舵机发热，九项检查，约一分半
 sim/vibeduck/drain.sh                                   # 跑到没电：scripts/duck-drain.py 对着掉得快的电池跑，八项检查，约四十秒

@@ -11,12 +11,13 @@ XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板�
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
 | 鸭子 app：八个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
+| 跟上 XGO 11-06（它在真 UNO Q 上验过的那一版）：策略、轮滑和翻跟头的数、走直线、IMU 校准 | `sim/vibeduck/get.sh`、`apps/duck` | `duck.py --check` 十六项，单元测试，仿真全跑；IMU 校准没上板 |
 | 策略是文件：跟着 app 装，能传新的、查过才换、能退回 | `apps/duck/src/onnx.rs`（ADR 0028） | `sim/vibeduck/policy.sh`（十一项） |
 | 测距：前面没地、有东西就停，后面没地不退，闲逛的掉头 | `firmware/qduck`、`apps/duck` | `sim/vibeduck/edge.sh`（十七项，桌上走、箱子前停）；没上板 |
 | 行为层：没人管时东张西望、打盹、闲逛（默认开，说「别乱跑」关） | `apps/duck/src/idle.rs` | `sim/vibeduck/idle.sh`（十五项） |
 | 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `apps/duck/src/sound.rs`、`sing.rs`（ADR 0027） | `sim/vibeduck/sing.sh`（十九项）；声音好不好听要人听 |
 | 轮滑：换上带轮子的脚，往前滑、会刹、边滑边转 | `apps/duck`（策略 `roller`） | `sim/vibeduck/skate.sh`（十四项，地上、桌上） |
-| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（97 KB）；没上板 |
+| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（107 KB）；没上板 |
 | 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
 | 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
 | 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
@@ -126,9 +127,16 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 - 调参不用重编（`duck.tune`，照 XGO 网页上的滑块）：说「调参」列出每个数现在的值、默认值、范围、说明。
   说「调参 leg_smooth 改成 0.5」当场改，马上存到 `/var/qing/data/duck/tune.json`，重启还在；「改成 默认」改回默认。
   能调的：动作幅度 `action_scale`，平滑 `leg_smooth`、`head_smooth`，姿态滤波 `gyro_alpha`、`vel_alpha`、`gravity_tau`，
-  电压 `low_v`、`empty_v`、`back_v`，温度 `hot_c`、`cool_c`，拿起来 `lift_rad`、`down_rad`。
+  电压 `low_v`、`empty_v`、`back_v`，温度 `hot_c`、`cool_c`，拿起来 `lift_rad`、`down_rad`，IMU 校准 `imu_*`、`walk_acc_x`。
   出了范围、电压和温度的线先后不对，不改。现况（`scripts/duck-watch.py`）最后一行是改过的数。
   调好的数抄回 `apps/duck/src/tune.rs` 的默认值，再删掉 tune.json。
+- IMU 校准（`duck.imu_cal`，照 XGO 11-05 的 standing_imu.py）：先说「放松」，把鸭子扶正，和站着时一样朝上。
+  XGO 的说法是：UNO Q 竖着，底边贴着桌面。说「校准 IMU」，别动 1.5 秒。
+  加速度计补到正好 9.8 朝上，记下角速度计的零点，存进调参的 `imu_acc_*`、`imu_gyro_*`。动了、没扶正就不存，原来的留着。
+  校准过以后，走路时前后加速度再补 1.5 米/秒²（`walk_acc_x`）：往前推补一个方向，往后推、转向补另一个方向。XGO 说这是临时的修正。
+  清掉校准：说「清掉 IMU 校准」。校准前后各走一段，看哪个走得稳。
+- 走直线（`control.rs` 的 `HOLD_*`，照 XGO 11-06 的 heading.py）：往前、横着走，没要转时，记下这时的航向。
+  偏过 3° 就给一点转向拉回来，最多 0.3 弧度/秒。人要转时照人的。走 3 米，看偏多少。
 - 走路软、抖：一个关节一个关节调增益（`duck.gain`，这次开机有效，用着力也能改），对着 `scripts/duck-watch.py` 看差。
   调好了存进舵机（`duck.gain_save`，「13 号舵机增益存成 KP 40 KD 10」，要放松、按确认键）。
 - 定频一次算多久：每五分钟一行 `[wasm] duck：一次平均 … 毫秒，最长 … 毫秒`。一个周期 20 毫秒，最长要明显小于它。
@@ -215,9 +223,9 @@ app 用陀螺仪积分出现在的航向。转向命令（和走路一样，±1 
 只在蹬着、或者要转的时候管航向：蹬着时被拧了会转回来。刹着、滑着、停着时要朝的跟着现在的。
 刹的时候还给航向差，桌上五次掉下去两次；不给，六次都没掉。被人拿起来转过也不往回转。
 所以轮滑时往前滑、边滑边转。不退、不横着挪、不原地转（站着只转得动三分之一）。
-一次最多蹬 1.5 秒，蹬完刹 1 秒。不坐、不踢、不翻、不叼。
-仿真里：边滑边往左转 1.5 秒转了 76° 到 79°，往右转回 74° 到 76°，没摔。蹬完就不转了，转多少看蹬多久。直着蹬时航向偏 7° 到 10°，是刚蹬那一下偏的，不管航向也偏这么多。
-仿真里量的：蹬 0.2 满 2 秒到 0.15 米/秒，不刹还能滑 0.44 米；刹 1 秒，滑 0.11 米停住。刹久了会往后滚。
+一次最多蹬 1.5 秒，蹬完刹 1 秒。不坐、不踢、不翻、不叼。滑的时候头的命令都给 0（XGO 11-05）。动作幅度 0.8（XGO 11-06，原来 0.7）。
+仿真里（11-07，XGO 11-06 的策略）：边滑边往左转 1.5 秒转了 88° 到 96°，往右转回 78° 到 79°，没摔。蹬完就不转了，转多少看蹬多久。直着蹬时航向偏 3° 到 4°，是刚蹬那一下偏的，不管航向也偏这么多。
+仿真里量的（10 月的策略）：蹬 0.2 满 2 秒到 0.15 米/秒，不刹还能滑 0.44 米；刹 1 秒，滑 0.11 米停住。刹久了会往后滚。11-07 换了策略，叫它滑 4 秒，滑到 0.24 到 0.27 米。
 前面的测距在轮子上高一些，平地量到 225 到 267 毫米。所以轮滑时「前面没地」多加 100 毫米。
 
 到货要看：

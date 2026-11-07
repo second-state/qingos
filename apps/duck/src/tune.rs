@@ -26,6 +26,13 @@ pub struct Tune {
     pub front_near_mm: f32,
     pub back_edge_mm: f32,
     pub range_xtalk: f32,
+    pub imu_acc_x: f32,
+    pub imu_acc_y: f32,
+    pub imu_acc_z: f32,
+    pub imu_gyro_x: f32,
+    pub imu_gyro_y: f32,
+    pub imu_gyro_z: f32,
+    pub walk_acc_x: f32,
 }
 
 impl Default for Tune {
@@ -52,6 +59,13 @@ impl Default for Tune {
             front_near_mm: 140.0,
             back_edge_mm: 160.0,
             range_xtalk: 0.0,
+            imu_acc_x: 0.0,
+            imu_acc_y: 0.0,
+            imu_acc_z: 0.0,
+            imu_gyro_x: 0.0,
+            imu_gyro_y: 0.0,
+            imu_gyro_z: 0.0,
+            walk_acc_x: 1.5,
         }
     }
 }
@@ -72,7 +86,7 @@ macro_rules! knob {
     };
 }
 
-const KNOBS: [Knob; 20] = [
+const KNOBS: [Knob; 27] = [
     knob!(gyro_alpha, "角速度计的平滑，大了稳但慢（10 毫秒一个样本的权重）", 0.0, 0.95),
     knob!(vel_alpha, "关节角速度的平滑", 0.0, 0.95),
     knob!(gravity_tau, "姿态多快信加速度计（秒），小了快但抖", 0.05, 2.0),
@@ -93,6 +107,14 @@ const KNOBS: [Knob; 20] = [
     knob!(front_near_mm, "前面的测距量到比这个近（毫米）就算前面有东西，要比 front_edge_mm 小", 40.0, 400.0),
     knob!(back_edge_mm, "后面的测距量到比这个远（毫米）就算后面没地。站着量到地约 110", 60.0, 250.0),
     knob!(range_xtalk, "后面测距的串扰补偿（MCPS），光学盖片反回来的光。说「校准 测距」量", 0.0, 10.0),
+    // IMU 校准（照 XGO 11-05 的 standing_imu.py）：说「校准 IMU」量，量完存在这六个数里。都是 0 是没校准过。
+    knob!(imu_acc_x, "IMU 校准：加速度计前后的读数加多少（米/秒²）。说「校准 IMU」量", -15.0, 15.0),
+    knob!(imu_acc_y, "IMU 校准：加速度计左右的读数加多少（米/秒²）", -15.0, 15.0),
+    knob!(imu_acc_z, "IMU 校准：加速度计上下的读数加多少（米/秒²）", -15.0, 15.0),
+    knob!(imu_gyro_x, "IMU 校准：角速度计绕前后轴的零点（°/秒），读数减掉它", -12.0, 12.0),
+    knob!(imu_gyro_y, "IMU 校准：角速度计绕左右轴的零点（°/秒）", -12.0, 12.0),
+    knob!(imu_gyro_z, "IMU 校准：角速度计绕上下轴的零点（°/秒）", -12.0, 12.0),
+    knob!(walk_acc_x, "校准过 IMU 后，走路时前后加速度补多少（米/秒²）：往前推补一个方向，往后、转向补另一个方向。XGO 说这是临时的。0 是不补", 0.0, 3.0),
 ];
 
 impl Tune {
@@ -118,6 +140,11 @@ impl Tune {
             skipped.push(format!("{e}：电压、温度、打盹、测距的线用默认"));
         }
         (t, skipped)
+    }
+
+    /// IMU 校准过没有：六个数不全是 0。
+    pub fn imu_fixed(&self) -> bool {
+        [self.imu_acc_x, self.imu_acc_y, self.imu_acc_z, self.imu_gyro_x, self.imu_gyro_y, self.imu_gyro_z].iter().any(|v| *v != 0.0)
     }
 
     /// 要存的字节：只有和默认不一样的。

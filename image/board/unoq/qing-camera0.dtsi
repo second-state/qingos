@@ -1,0 +1,77 @@
+// 载板 CAMERA0 座上的 IMX219（树莓派 v2 那种 22 针、两路数据的模块）。2026-11-08 写，模块没到，只编过。
+// 照 Arduino 出厂内核的 overlay 改：qrb2210-arduino-imola-carrier-media-common.dtsi
+// 和 ...-camera-imx219-csi0-2lanes.dtso（armbian 的 qrb2210-7.3 补丁 0006 里有全文）。
+// 接法：数据走 CSIPHY0（camss 的 port@0），传感器的 I2C 走 CCI 第 0 路，和屏的触摸、控制芯片同一条线。
+// 电源和复位：载板上的 TCA9555（CCI 第 0 路 0x26）第 1 脚开摄像头的电，第 0 脚是复位（高电平放开）。
+// 和 Arduino 的不一样：qcom-7.2 的 camss 认 vdd-csiphy-1p2 / vdd-csiphy-1p8，Arduino 7.0 内核里叫 vdda-csiphy-1p2 / vdda-pll-1p8。
+#include <dt-bindings/gpio/gpio.h>
+
+/ {
+	cam0_pwr: regulator-cam0 {
+		compatible = "regulator-fixed";
+		regulator-name = "cam0-pwr";
+		startup-delay-us = <100000>;
+		gpio = <&tca9555 1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	// 模块上自己有 24 MHz 晶振，这里只是告诉驱动频率。
+	cam24m: clock-cam24m {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+		clock-output-names = "cam24m";
+	};
+};
+
+&camss {
+	status = "okay";
+	vdd-csiphy-1p2-supply = <&pm4125_l5>;
+	vdd-csiphy-1p8-supply = <&pm4125_l13>;
+
+	ports {
+		port@0 {
+			csiphy0_ep: endpoint {
+				data-lanes = <0 1>;
+				remote-endpoint = <&imx219_0_ep>;
+			};
+		};
+	};
+};
+
+&cci {
+	status = "okay";
+};
+
+&cci_i2c0 {
+	clock-frequency = <100000>;
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	// 载板上的 I2C 扩展：0–3 脚管两个摄像头座的复位和电，4–15 脚是四颗 RGB 灯（这里不用）。
+	tca9555: gpio@26 {
+		compatible = "nxp,pca9555";
+		reg = <0x26>;
+		gpio-controller;
+		#gpio-cells = <2>;
+	};
+
+	camera@10 {
+		compatible = "sony,imx219";
+		reg = <0x10>;
+		clocks = <&cam24m>;
+		VANA-supply = <&cam0_pwr>;
+		VDIG-supply = <&cam0_pwr>;
+		VDDL-supply = <&cam0_pwr>;
+		reset-gpios = <&tca9555 0 GPIO_ACTIVE_HIGH>;
+
+		port {
+			imx219_0_ep: endpoint {
+				remote-endpoint = <&csiphy0_ep>;
+				clock-lanes = <0>;
+				data-lanes = <1 2>;
+				link-frequencies = /bits/ 64 <456000000>;
+			};
+		};
+	};
+};

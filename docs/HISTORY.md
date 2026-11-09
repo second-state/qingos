@@ -922,3 +922,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 系统那边：qaudio 多了一条 `device`，麦克风、音箱开上了、打不开、断了就说。`/api/state` 回 `sound_card` 和 `signal_dbm`（读 /proc/net/wireless）。
 - 手机「部件」把两边拼在一起：鸭子的七张，加上声卡和 Wi‑Fi。IMU、策略那两张点进去是已有的校准页、策略页。
 - 只在开发机和模拟器里验过。声卡在板子上会不会按时说 `device`，到货再看。
+
+## 2026-11-08 载板的 CSI 摄像头：内核和设备树先准备好
+
+- 小黄鸭要摄像头。dragon 想以后自己做扩展板，先看 UNO Q 原生的 CSI 走不走得通。IMX219 模块在买，没到。
+- 接法照 Arduino 出厂内核的设备树（armbian 的 qrb2210-7.3 补丁 0006）：CAMERA0 走 CSIPHY0 和 CCI 第 0 路，
+  载板 TCA9555（0x26）第 1 脚开电、第 0 脚复位。树莓派 v2 模块两路数据。
+- `kernel.config` 开 camss 和 IMX219（camss 原来是 m）。新加 `qing-camera0.dtsi` 和 `-screen-host-cam0.dts`。桌屏原来那几份没动。
+- qcom-7.2 的 camss 两路电的名字和 Arduino 7.0 的不一样，照 7.2 的写。
+- camss 出原始 Bayer，没有 ISP。接到 `/api/camera` 要在 CPU 上去马赛克、压 JPEG。到货验收和接法写在 hardware.md「2026-11-08 CSI 摄像头」。
+- 顺手查了：载板 JMISC 公排针 46、48、50、52 脚是 SoC GPIO 98–101（数字麦或 MI2S0），引出来了。
+- 检查：内核和五份设备树都编过。桌屏的四份 .dtb 和 11-03 编的逐字节一样。`-cam0` 反编译对比，只多了摄像头的几个节点。
+  内核 Image 大了 1 MB（camss、IMX219 编进去了）。lint 干净。没出整个镜像，没跑 smoke。QEMU 里验不了摄像头。

@@ -30,9 +30,9 @@
 | DSI0 | 22 针，**4 lane**，1.8 V | JMEDIA 的 SOC_MIPI_DSI0，直接到 QRB2210 的 DSI | MPU | 驱动编了（DRM_MSM、面板、控制芯片、CCI、goodix），设备树 `-screen.dts` 写了，**只编过没上板验** |
 | 屏的 I2C（触摸、背光控制） | CCI_I2C0（SoC GPIO 22/23），1.8 V，经 TCA9406 转电平 | JMEDIA | MPU | 引脚图对过：走 CCI 第 0 路。内核 `i2c-qcom-cci` 编了，设备树开了 `&cci` |
 | 屏的供电 | DSI 口只给 3.3 V（第 22 针），够屏上的控制芯片，不够背光 | — | — | 10-20 对过：屏背面白色 2 针座（红 5V、黑 GND），用屏附带的 2 针转 3 针线加两根公对公杜邦线，接 UNO Q 排母的 5V、GND。USB‑C 接 Mac 供电够用 |
-| CSI0 / CSI1 | 各 22 针 4 lane，IMX219 | JMEDIA | MPU | 不用 |
+| CSI0 / CSI1 | 各 22 针 4 lane，IMX219（树莓派 v2 模块只用两路） | JMEDIA | MPU | CSI0 的内核和设备树 11-08 编过（`-screen-host-cam0.dts`），**模块没到，没上板验**。见下面「2026-11-08 CSI 摄像头」 |
 | 音频 | 3 个 3.5 mm：麦克风 + 耳机合一（TRRS，带 HS_DET）、Line out、Ear out。**只是走线**：信号经 JMISC 到**主板上的编解码** | JMISC | MPU | **10-20 通了（只放）**：Line out 是载板**下面右边**那个口（有源喇叭插这里，响了）。走 adsp 的 APR/Q6，声卡 `Arduino-Imola-HPH-LOUT`，播放是卡 0 第 1 个端（MultiMedia2），通路是板子 qing.toml 的 `[audio] mixer` 九条。麦克风（耳麦口）**10-21 录不到**，见下面「2026-10-21 麦克风」 |
-| 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0 | JMISC | MPU | 不用 |
+| 数字麦 / I2S | SOC_GPIO_98–101：DMIC 或 MI2S0，1.8 V | JMISC；载板的 JMISC 公排针 46、48、50、52 脚引出来了（数据表 5.3.2） | MPU | 不用 |
 | I2C | CCI（MPU，1.8 V）和 MCU 的 I2C4（3.3 V） | — | 两边 | — |
 | GPIO | SoC 1.8 V、MCU 3.3 V；MCU 的 PSSI 并口 | JMISC | 两边 | 不用 |
 | 电源 | 主要从 UNO Q 来；J13 可接 7–24 V DC 给大负载；VCOIN 3 V 纽扣电池给主板 RTC | — | — | 屏加上之后看 USB‑C 5 V / 3 A 够不够。不够接 J13 |
@@ -259,6 +259,67 @@
 - 结果：擎的终端在上面，`/sh` 进开发盘的 shell。启动项没改，本来就是 `console=ttyMSM0,115200`。
 - 坑：Mac 上的 VibeBuddy（`vibebuddyd`）会自己打开新插上的 `usbmodem` 口，别的程序就打不开（`Resource busy`）。先退出它。
 - 在终端里打 `/help` 不是命令，会当成一句话交给模型。
+
+## 2026-11-08 CSI 摄像头（模块没到，只编过）
+
+小黄鸭要摄像头。dragon 想以后自己做扩展板：原生 CSI 走得通，就做插 JMEDIA / JMISC 的底板；走不通，就把 ESP32‑S3 画在板上走 USB。
+这一步先在桌屏的板子上把 CSI 走通。
+
+**接法**（照 Arduino 出厂内核的设备树，armbian 的 qrb2210-7.3 补丁 0006 里有全文）：
+
+| 项目 | CAMERA0（CSI0，载板 B3） | CAMERA1（CSI1，载板 B2） |
+|---|---|---|
+| 数据 | CSIPHY0，camss 的 `port@0` | CSIPHY1，`port@1` |
+| 传感器的 I2C | CCI 第 0 路（和屏的触摸、控制芯片同一条），IMX219 在 0x10 | CCI 第 1 路，0x10 |
+| 开电 | TCA9555 第 1 脚，高电平开 | 第 3 脚 |
+| 复位（XCLR） | TCA9555 第 0 脚，高电平放开 | 第 2 脚 |
+
+- TCA9555 在 CCI 第 0 路 0x26，驱动是 `nxp,pca9555`（`GPIO_PCA953X`，本来就开着）。4–15 脚是四颗 RGB 灯。
+- 树莓派 v2 模块是两路数据，链路 456 MHz。Arduino 论坛上跑通的人用的也是两路（App Lab 里 `type1-2lanes`，7.0 内核）。
+- 和 Arduino 的不一样：qcom-7.2 的 camss 认 `vdd-csiphy-1p2`、`vdd-csiphy-1p8` 两路电，Arduino 7.0 里叫 `vdda-csiphy-1p2`、`vdda-pll-1p8`。电还是 PM4125 的 L5、L13。
+- 没有 ISP：camss 走 RDI，出的是原始 Bayer（RGGB）。去马赛克、白平衡、压 JPEG 都要在 CPU 上做。论坛那位是用 Python 做的。
+
+**擎里改了什么：**
+
+- `kernel.config` 开 `VIDEO_QCOM_CAMSS=y`、`VIDEO_IMX219=y`。camss 原来是 m，我们不编模块。
+- `qing-camera0.dtsi`：开 camss、CCI，加 TCA9555、摄像头的电、24 MHz 时钟和 IMX219。
+- `qrb2210-arduino-imola-screen-host-cam0.dts` = 现在用的 `-screen-host` 加上 `qing-camera0.dtsi`。桌屏原来那几份设备树一个字没改。
+  只开了这一份。不插摄像头时它也该能开机：IMX219 读不到芯片号，驱动不挂，别的照常。验过再并进 `-screen-host`。
+
+**到货验收**（要动桌屏的板子，先问 dragon）：
+
+1. 断电插模块：排线插 CSI0（B3），抬起锁扣，金属触点朝下，压下锁扣。
+2. 先在出厂系统里验模块和排线是好的：串口 `/factory`，或设置里「回出厂系统」。App Lab 设置 → Carriers 里 Camera0 选 `type1-2lanes`，重启。
+   `v4l2-ctl --list-devices` 有 `qcom-camss`，`media-ctl -p` 里有 `imx219 x-0010`。验完 `install.sh --default` 回擎。
+3. 出一版带这个分支的镜像，在线升级进去（升级包里带所有 .dtb）。
+4. 换设备树：串口上 `/sh`，启动分区换成可写，只改**现在这个槽**的启动项（`loader/entries/qing-<槽>*.conf`）里的 `devicetree` 一行，
+   改成 `-screen-host-cam0.dtb`。另一个槽不动：起不来时退回老槽，还是原来的设备树。
+5. 重启，看日志：`scripts/board-log.sh now imx219`、`now camss`。
+   好的样子：没有 `failed to read chip id`，`/dev/media0`、`/dev/video0..`、`/dev/v4l-subdev*` 都有。屏、触摸、声卡、Wi‑Fi 照常。
+   看拓扑：`/sys/bus/media/devices/media0/` 下面列实体，`cat /sys/class/video4linux/*/name`。
+6. 取一帧要 `media-ctl` 和 `v4l2-ctl`，开发盘里现在没有。先在 `get-devtools.sh` 里静态编 v4l-utils 这两个，或者第 2 步在出厂系统里取。照论坛那位的做法：
+
+```sh
+media-ctl -d /dev/media0 -l '"msm_csiphy0":1->"msm_csid0":0[1],"msm_csid0":1->"msm_vfe0_rdi0":0[1]'
+for e in '"msm_csiphy0":0' '"msm_csiphy0":1' '"msm_csid0":0' '"msm_csid0":1' '"msm_vfe0_rdi0":0' '"msm_vfe0_rdi0":1'; do
+  media-ctl -d /dev/media0 -V "$e [fmt:SRGGB8_1X8/3280x2464]"
+done
+v4l2-ctl -d /dev/video0 --set-fmt-video=width=3280,height=2464,pixelformat=RGGB
+v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=1 --stream-to=/tmp/frame.raw   # 3280×2464 = 8081920 字节
+```
+
+   论坛那位没写 `-l`，可能出厂系统默认连上了。我们的内核上先 `media-ctl -p` 看链路有没有开。传感器的控制（曝光、模拟增益）在 IMX219 那个 subdev 上。
+
+**接到控制台 `GET /api/camera`**（`crates/qcore/src/camera.rs`，现在只认出 MJPEG 的 UVC 摄像头）：
+
+- 找不到 MJPEG 的设备时，走 camss：用 `MEDIA_IOC_SETUP_LINK` 连链路，`VIDIOC_SUBDEV_S_FMT` 设格式，再从 rdi 的 video 节点取一帧 RGGB。
+- 在 CPU 上做：2×2 合成一个像素（3280×2464 变 1640×1232，顺带去马赛克），灰度世界白平衡，压成 JPEG。「看看」要的 640×480 再缩。
+- 先在第 6 步拿到一帧 raw，存进仓库当测试数据，再写这段代码。
+
+**还要查的：**
+
+- 树莓派 v2 模块的排线是 15 针，载板是 22 针。要买 22 针对 15 针的线，或者买 22 针的模块。
+- CCI 第 0 路一直是 100 kHz（屏那份就是）。摄像头的寄存器表要写几百个，开机可能慢一点，到货看。
 
 ## 到货第一天对的顺序
 

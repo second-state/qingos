@@ -1,4 +1,4 @@
-//! 不开窗口跑游戏机带的游戏（apps/courier、ducksquad、duckpush，ADR 0030 第 16 条）：
+//! 不开窗口跑游戏机带的游戏（apps/courier、thunder、duckpush，ADR 0030 第 16 条）：
 //! 按脚本按键，看发了哪些音调、截图里的颜色，推箱子还看过关以后存档在不在。
 //! 和 headless.rs 一样，qgame 自己把游戏编成 wasm，编到这次测试的临时目录里。
 
@@ -84,20 +84,25 @@ fn courier_runs_jumps_and_scrolls() {
     assert_ne!(row(&a), row(&b), "房子跟着画面挪了");
 }
 
+/// 《雷霆突击》雷的红头巾。
+const BAND: [u8; 3] = [0xe0, 0x28, 0x28];
+
 #[test]
-fn ducksquad_shoots_while_the_music_plays() {
-    let script = "5 start\n10-120 a\n10-60 right\n";
-    let out = qgame("ducksquad", &["run", "--headless", "--frames", "120"], script);
-    let shots = tone_frames(&out, "声道=1 频率=1800");
-    assert!(shots.len() >= 10, "按住 A 连着打：{out}");
-    assert_eq!(shots[1] - shots[0], 10, "普通枪 10 帧一发");
-    // 音效和音乐一起响：开枪的这段时间里，主旋律和低音也在发。
+fn thunder_shoots_while_the_music_plays() {
+    // 字幕放完以后往右走，按住 B 开枪。
+    let script = "5 start\n170-260 right\n170-260 b\n";
+    let out = qgame("thunder", &["run", "--headless", "--frames", "260"], script);
+    let shots = tone_frames(&out, "声道=3 频率=2000");
+    assert!(shots.len() >= 5, "按住 B 连着打：{out}");
+    assert_eq!(shots[0], 170, "按下就打");
+    assert_eq!(shots[1] - shots[0], 14, "普通枪按住 14 帧一发");
+    // 枪声和音乐一起响：开枪的这段时间里，旋律和低音也在发。
     let (from, to) = (shots[0], shots[shots.len() - 1]);
     let during = |has: &str| tone_frames(&out, has).into_iter().filter(|n| (from..=to).contains(n)).count();
-    assert!(during("声道=0") >= 5 && during("声道=2") >= 5, "{out}");
-    let rgb = shot("ducksquad", 40, script, &[]);
-    assert!(count(&rgb, [0x60, 0xc0, 0xff]) > 10, "看得见水");
-    assert!(count(&rgb, DUCK) > 40, "看得见鸭子");
+    assert!(during("声道=0") >= 3 && during("声道=2") >= 3, "{out}");
+    // 开局一秒里主角一闪一闪，等它不闪了再截。
+    let rgb = shot("thunder", 240, script, &[]);
+    assert!(count(&rgb, BAND) > 4, "看得见雷的头巾");
 }
 
 #[test]

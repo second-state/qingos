@@ -6,7 +6,7 @@
 
 [image]
 # 预装的 app：三款样板游戏和《铁壳守营》。不带家庭时光屏和七个样板。
-apps = ["courier", "ducksquad", "duckpush", "ironcamp"]
+apps = ["courier", "duckpush", "ironcamp", "thunder"]
 
 [device]
 name = "qing"

@@ -440,7 +440,95 @@ def courier():
     return c
 
 
-COVERS = {"ironcamp": ironcamp, "courier": courier}
+# ---------------------------------------------------------------- 雷霆突击
+
+
+def thunder():
+    a = rust_consts("apps/thunder/src/art.rs")
+    _, pal = rust_palette("apps/thunder/src/art.rs")
+    c = Canvas()
+    # 夜里的火光：上面深紫，往下烧成红、橙。
+    c.gradient(0, 64, ["#140c28", "#2c1438", "#5c1c34", "#a8302c", "#e86828", "#ffb040"])
+    # 后面一团大火：圆的，里亮外暗，边上抖开。
+    for y in range(0, 70):
+        for x in range(W):
+            d = math.hypot((x - 50) * 0.9, (y - 40) * 1.1)
+            n = BAYER[y % 4][x % 4] / 16 * 4
+            if d + n < 12:
+                c.set(x, y, "#fff8c0")
+            elif d + n < 19:
+                c.set(x, y, "#ffd840")
+            elif d + n < 27:
+                c.set(x, y, "#ff9020")
+            elif d + n < 34:
+                c.set(x, y, "#d03820")
+    # 飞起来的碎片。
+    for x, y in [(20, 14), (78, 10), (30, 6), (70, 24), (14, 30), (86, 34)]:
+        c.rect(x, y, 2, 2, "#ffd840")
+        c.set(x + 2, y + 1, "#ff9020")
+    # 林子的黑影：一排棕榈。
+    for x in range(W):
+        h = 52 + int(4 * math.sin(x / 5)) + (x * 7919 % 5)
+        for y in range(h, 66):
+            c.set(x, y, "#100810")
+    for tx, lean in [(6, 1), (88, -1)]:
+        for y in range(18, 64):
+            dx = (64 - y) ** 2 // 260 * lean
+            c.rect(tx + dx, y, 3, 1, "#100810")
+        top = tx + (46 ** 2 // 260) * lean
+        for ang in [200, 230, 260, 290, 320, 345, 20]:
+            for k in range(14):
+                px_ = top + 1 + int(k * math.cos(math.radians(ang)))
+                py_ = 18 + int(k * math.sin(math.radians(ang))) + k * k // 24
+                c.rect(px_, py_, 2, 2, "#100810")
+    # 地面。
+    for y in range(66, 80):
+        for x in range(W):
+            c.set(x, y, "#2c1c18" if (x // 6 + y) % 5 else "#3c2820")
+    c.rect(0, 66, W, 1, "#583828")
+    # 两个队员背靠背：雷朝右上打，霆朝左打。放大两倍。
+    def hero(body, gun):
+        rows = ["." * 24 for _ in range(24)]
+        def put(at, src):
+            for i, r in enumerate(src):
+                old = rows[at + i].ljust(24, ".")
+                rows[at + i] = "".join(r[j] if j < len(r) and r[j] != "." else old[j] for j in range(24))
+        put(0, a["HEAD"])
+        put(13, a["HIPS"])
+        put(16, a["LEGS"][0])
+        put(7, [r for r in body if r])
+        if gun:
+            put(0, gun)
+        return rows
+    keys = a["HERO_KEYS"]
+    ting = {"BAND": "BLUE", "BAND_HI": "BLUE_HI", "VEST": "SAND", "VEST_LO": "SAND_LO", "PANTS": "GREEN_LO", "PANTS_LO": "GRAY_LO"}
+    lei = scale(keyed(hero(a["BODY_DIAG_UP"], a["GUN_DIAG_UP"]), keys, pal), 2)
+    ting_pal = {k: pal[ting.get(k, k)] for k in pal}
+    tg = scale(flip(keyed(hero(a["BODY_FWD"], None), keys, ting_pal)), 2)
+    def outline(spr, ox, oy):
+        h, w = len(spr), len(spr[0])
+        for y in range(h):
+            for x in range(w):
+                if spr[y][x] is None and any(0 <= y + dy < h and 0 <= x + dx < w and spr[y + dy][x + dx] is not None for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                    c.set(ox + x, oy + y, "#000000")
+    # 两道子弹：雷的往右上，霆的往左。
+    for i in range(3):
+        c.rect(89 + i * 3, 29 - i * 3, 2, 2, "#fff8c0")
+    for x in range(0, 8, 4):
+        c.rect(x, 50, 3, 2, "#fff8c0")
+    outline(tg, 4, 32)
+    c.blit(tg, 4, 32)
+    outline(lei, 40, 32)
+    c.blit(lei, 40, 32)
+    # 枪口的火。
+    for x, y in [(84, 34), (2, 48)]:
+        c.rect(x, y + 1, 5, 1, "#fff8c0")
+        c.rect(x + 2, y - 1, 1, 5, "#fff8c0")
+        c.set(x + 2, y + 1, "#ffffff")
+    return c
+
+
+COVERS = {"ironcamp": ironcamp, "courier": courier, "thunder": thunder}
 
 
 def main():

@@ -136,7 +136,7 @@ impl Frame {
 
     /// 画一个实心的方块。出了画面的部分不画。
     pub fn rect(&mut self, x: i32, y: i32, w: i32, h: i32, c: u8) {
-        let (x0, x1) = (x.max(0), (x + w).min(W as i32));
+        let (x0, x1) = (x.clamp(0, W as i32), (x + w).min(W as i32));
         let (y0, y1) = (y.max(0), (y + h).min(H as i32));
         for yy in y0..y1 {
             let row = yy as usize * W;
@@ -232,6 +232,8 @@ mod tests {
         f.rect(236, 156, 100, 100, 5);
         assert_eq!(f.get(239, 159), Some(5));
         f.rect(300, 0, 10, 10, 9);
+        // 最底下一行右边出界：以前切片越过整块像素会崩。
+        f.rect(250, 159, 10, 1, 9);
         assert_eq!(f.get(-1, 0), None);
         assert!(!f.pixels.contains(&9));
     }

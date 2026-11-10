@@ -1,0 +1,11 @@
+# 游戏《雷霆突击》：横版射击。只有机型 game 带。
+[app]
+name        = "thunder"
+title       = "雷霆突击"
+version     = "0.1.0"
+description = "横版射击：突击队员往前打，八个方向开枪，捡勋章换枪，四关，每关一个大怪"
+command     = "bin/thunder.cwasm"
+screen      = "full"
+cover       = "assets/cover.png"   # 家上的封面：scripts/game-covers.py 画的，96×80
+rate_hz     = 60
+memory_mb   = 16

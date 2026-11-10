@@ -251,7 +251,7 @@ mod app_scan_tests {
         }
         std::fs::remove_dir_all(&dir).ok();
         let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-        for g in ["courier", "ducksquad", "duckpush"] {
+        for g in ["courier", "thunder", "duckpush"] {
             assert_eq!(AppManifest::load(&apps.join(g)).unwrap().app.cover, "assets/cover.png", "{g}");
         }
     }

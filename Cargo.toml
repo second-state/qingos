@@ -21,7 +21,7 @@ members = [
     "crates/qgame",
     "crates/qgame/block",
     "apps/courier",
-    "apps/ducksquad",
+    "apps/thunder",
     "apps/duckpush",
     "apps/ironcamp",
 ]

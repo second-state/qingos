@@ -1,9 +1,9 @@
 [package]
-name = "ducksquad"
+name = "thunder"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "样板游戏《鸭鸭水枪队》：横版射击，八个方向打，捡东西换枪（docs/adr/0030 第 16 条）"
+description = "游戏《雷霆突击》：横版射击，两个突击队员，四关"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

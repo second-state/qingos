@@ -223,7 +223,7 @@ qgame shot crates/qgame/block --frames 30 --input 脚本 --out a.png  # 第 30 �
 - 点阵字：`frame.text(&FONT, …)`。`FONT` 用 `scripts/bake-font.py` 从缝合像素字体烘出来，只带你用到的字。
 - 音乐：`Track::parse` 读音符（`C4 E4 G4:2 r`），`Music::tick` 每帧调一次。音效用 `Music::sfx`，音乐让出那个声道。
 
-游戏机带的游戏在 `apps/courier`、`apps/ducksquad`、`apps/duckpush`、`apps/ironcamp`。做法看 `skills/qgame/SKILL.md`。
+游戏机带的游戏在 `apps/courier`、`apps/duckpush`、`apps/ironcamp`、`apps/thunder`。做法看 `skills/qgame/SKILL.md`。
 
 ### 和别的设备上的自己说话：局域网的通道
 

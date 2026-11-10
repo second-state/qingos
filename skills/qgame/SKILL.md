@@ -1,6 +1,6 @@
 ---
 name: qgame
-description: 在 QingOS 上做 FC 年代样子的原创小游戏（整屏 app，240×160、256 色、60 帧）。用 qapp::full 画精灵和地图块、读键、发音调和放音乐，用 qgame run / --headless / shot 自己验。人要做游戏、改游戏机带的游戏（疾风邮差、鸭鸭水枪队、鸭鸭搬面包、铁壳守营）、问整屏页怎么写时用。
+description: 在 QingOS 上做 FC 年代样子的原创小游戏（整屏 app，240×160、256 色、60 帧）。用 qapp::full 画精灵和地图块、读键、发音调和放音乐，用 qgame run / --headless / shot 自己验。人要做游戏、改游戏机带的游戏（疾风邮差、雷霆突击、鸭鸭搬面包、铁壳守营）、问整屏页怎么写时用。
 ---
 
 # 做游戏：整屏 app
@@ -77,13 +77,13 @@ qapp::main!(|app| {
 
 - 旋律放 `Square1`，低音放 `Triangle`，鼓点放 `Noise`（高音名比如 `C8`、`C9` 是沙沙声）。
 - 音效放 `Square2`，或者用 `music.sfx` 临时借一个声道。跳、捡东西、打中各用一个不一样的高低。
-- 炸开这种声音：代码里生成一小段 WAV（噪声慢慢变小），`tone_wav` 放，和音乐混着响（看 ducksquad 的 `boom_wav`）。
+- 炸开这种声音：代码里生成一小段 WAV（噪声慢慢变小），`tone_wav` 放，和音乐混着响（看 thunder 的 `boom_wav`）。
 - 音乐自己写：自己的旋律、自己的和弦。别哼出一首听过的游戏曲子。
 
 ## 从哪抄
 
 - **《疾风邮差》`apps/courier`**：要地图块、画面跟着走、跑和跳的手感（按久跳高、跑起来跳远、急转打滑）、踩敌人、顶箱子、大怪，抄它的 `move_hero`、`bump`、`levels.rs` 和 `move_boss`。
-- **《鸭鸭水枪队》`apps/ducksquad`**：要子弹、八个方向打、屏上一堆东西、音乐加音效加录音一起响，抄它的 `fire`、`move_shots` 和 `boom_wav`。
+- **《雷霆突击》`apps/thunder`**：要子弹、八个方向打、几种枪、屏上一堆东西、竖着往上爬的关、几种大怪、音乐加音效加录音一起响，抄它的 `fire`、`move_mobs`、`hit_mobs` 和 `boom_wav`。
 - **《鸭鸭搬面包》`apps/duckpush`**：要一格一格走、选关菜单、撤回、存档，抄它的 `walk`、`undo`、`save` 和测试里的求解器。
 - **《铁壳守营》`apps/ironcamp`**：要俯视、四个方向开、地形打得碎、道具，抄它的 `drive`（拐弯对齐 8 像素）、`break_wall` 和 `apply`。
 

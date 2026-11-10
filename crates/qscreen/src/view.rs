@@ -4117,13 +4117,13 @@ mod tests {
         v.settings = cfg.screen.settings.clone();
         v.has_factory = cfg.screen.factory;
         v.knob = false;
-        v.full_apps = std::sync::Arc::new(|| ["courier", "ducksquad", "duckpush"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
-        v.app_titles = vec![("courier".into(), "疾风邮差".into()), ("ducksquad".into(), "鸭鸭水枪队".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
+        v.full_apps = std::sync::Arc::new(|| ["courier", "thunder", "duckpush"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        v.app_titles = vec![("courier".into(), "疾风邮差".into()), ("thunder".into(), "雷霆突击".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
         // 产品的版面（系统块「整屏 app」）和三款样板游戏的封面。
         v.layout = cfg.screen.layout.clone();
         assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "产品 pixel-handheld 的版面放了整屏 app 的格子");
         let mut cover_colors: Vec<[u8; 3]> = Vec::new();
-        for g in ["courier", "ducksquad", "duckpush"] {
+        for g in ["courier", "thunder", "duckpush"] {
             let dir = std::path::Path::new(root).join("../apps").join(g);
             let m = qcore::config::AppManifest::load(&dir).unwrap();
             let img = tiny_skia::Pixmap::decode_png(&std::fs::read(dir.join(&m.app.cover)).unwrap()).unwrap();
@@ -4164,7 +4164,7 @@ mod tests {
         va.tab = Tab::Stream; // 问话来了切到卡流（lib.rs 的 Event::Ask）
         cases.push(("pixel-ask", va));
         let mut vh = v.clone();
-        vh.full_apps = std::sync::Arc::new(|| ["courier", "ducksquad", "duckpush", "block", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        vh.full_apps = std::sync::Arc::new(|| ["courier", "thunder", "duckpush", "block", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
         vh.home_top = 1;
         vh.focus = Some(2);
         cases.push(("pixel-home-more", vh));

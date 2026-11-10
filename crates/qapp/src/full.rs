@@ -17,6 +17,13 @@
 //! });
 //! ```
 
+mod draw;
+mod font;
+mod music;
+pub use draw::{Camera, Sprite, TileMap};
+pub use font::{Font, Glyph, LINE};
+pub use music::{hz, Music, Note, Song, Track};
+
 /// 画面的宽和高：放大 3 倍是 720×480。
 pub const W: usize = 240;
 pub const H: usize = 160;

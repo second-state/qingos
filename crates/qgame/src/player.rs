@@ -19,9 +19,10 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn load(name: &str, module: &Path) -> Result<Player> {
+    /// `data` 是 app 存东西的目录（`data_write`）；None 时存不了。
+    pub fn load(name: &str, module: &Path, data: Option<std::path::PathBuf>) -> Result<Player> {
         let path = module.to_str().context("路径不是 UTF-8")?;
-        let app = WasmApp::load(name, path, false, false, false, false, false, false, 64, None, Default::default(), qcore::Bus::new())?;
+        let app = WasmApp::load(name, path, false, false, false, false, false, false, 64, data, Default::default(), qcore::Bus::new())?;
         Ok(Player { app, frame_no: 0, last: Frame::default() })
     }
 

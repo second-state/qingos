@@ -19,7 +19,11 @@ command = "bin/mygame.cwasm"
 screen  = "full"              # 整屏页：没有系统栏
 rate_hz = 60                  # 系统每秒调 60 次
 memory_mb = 16
+cover   = "assets/cover.png"  # 家上的封面（ADR 0033）：游戏里截一块，96×80
 ```
+
+封面这样做：`qgame shot <app> --frames N --input s.txt --scale 1 --out a.png` 截一张开玩的画面，
+裁一块 96×80、主角在里面的，存成 `assets/cover.png`。掌机上一个点对一个点画，不缩。没有封面，家上写名字的头一个字。
 
 1. **整屏页**：`screen = "full"`。菜单键归系统，按了停下游戏。
 2. **逐帧画面**：`qapp::full::Frame`，240×160，一个像素一个字节，指向调色板的一格。调色板 256 格，自己定。每帧 `frame.show()` 一次。

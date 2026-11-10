@@ -42,6 +42,7 @@ mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021�
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
+cover       = ""                  # 整屏 app 在家上的封面：app 目录里的 PNG，比如 "assets/cover.png"（docs/adr/0033）
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
 

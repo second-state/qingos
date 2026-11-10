@@ -7,5 +7,6 @@ version     = "0.1.0"
 description = "横版射击：拿水枪打机器青蛙，能往上、斜着打，捡东西换枪"
 command     = "bin/ducksquad.cwasm"
 screen      = "full"
+cover       = "assets/cover.png"   # 家上的封面：游戏里截的一块，96×80
 rate_hz     = 60
 memory_mb   = 16

@@ -217,6 +217,8 @@ pub enum SysBlock {
     Date,
     /// 「2026年10月11日 星期日」。
     DateFull,
+    /// 跑着的整屏 app，一格一个，有封面画封面（ADR 0033）。只在家只列整屏 app 时画（`[screen] home = "full"`）。
+    Full,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -280,7 +282,7 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date / date-full）");
+                    bail!("没有系统块 {name}（只有 clock / date / date-full / full）");
                 }
             } else if s.is_empty() {
                 bail!("槽不能空");
@@ -594,6 +596,7 @@ fn sys_block(name: &str) -> Option<SysBlock> {
         "clock" => Some(SysBlock::Clock),
         "date" => Some(SysBlock::Date),
         "date-full" => Some(SysBlock::DateFull),
+        "full" => Some(SysBlock::Full),
         _ => None,
     }
 }
@@ -619,6 +622,13 @@ mod tests {
         assert!(l.check().is_err());
         assert!(Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
         assert!(Layout { name: None, design: None, style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
+    }
+
+    /// 系统块「整屏 app」（ADR 0033）：产品的版面能放它。
+    #[test]
+    fn full_apps_is_a_sys_block() {
+        let l = Layout::from_toml("slots = [\"sys:full\"]\ntemplate = { col = [{ slot = 1 }] }").unwrap();
+        assert_eq!(l.parsed(), [Slot::Sys(SysBlock::Full)]);
     }
 
     #[test]

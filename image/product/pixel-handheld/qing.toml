@@ -39,3 +39,9 @@ red = "#FF6B6B"
 orange = "#FF9F43"
 purple = "#A88BEB"
 line = "#3A3556"
+
+# 家的版面（docs/adr/0008、0033）：系统块「整屏 app」，一行三格，格子上是游戏的封面。
+# 运行时照这份画格子，人按 A 由运行时开游戏。产品只给数据，不给代码。
+[screen.layout]
+slots = ["sys:full"]
+template = { col = [{ slot = 1 }] }

@@ -7,5 +7,6 @@ version     = "0.1.0"
 description = "横版跳跃：往右跑，踩坏蛋，捡面包，三关，最后一关有大怪"
 command     = "bin/duckrun.cwasm"
 screen      = "full"
+cover       = "assets/cover.png"   # 家上的封面：游戏里截的一块，96×80
 rate_hz     = 60
 memory_mb   = 16

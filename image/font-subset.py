@@ -23,8 +23,14 @@ if not latin:
                 chars.add(bytes([hi, lo]).decode("gb2312"))
             except UnicodeDecodeError:
                 pass
+# 有 pyftsubset 命令用它；只装了库（Ubuntu 的 python3-fonttools，出镜像的容器里）走 python3 -m；都没有用 uvx 临时拉。
 tool = shutil.which("pyftsubset")
-cmd = [tool] if tool else ["uvx", "--from", "fonttools", "pyftsubset"]
+try:
+    import fontTools  # noqa: F401
+    has_lib = True
+except ImportError:
+    has_lib = False
+cmd = [tool] if tool else [sys.executable, "-m", "fontTools.subset"] if has_lib else ["uvx", "--from", "fonttools", "pyftsubset"]
 with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
     f.write("".join(sorted(chars)))
     txt = f.name

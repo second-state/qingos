@@ -215,6 +215,8 @@ pub enum Act {
     EntryDone,
     /// 表上的「显示」「隐藏」：口令明着看还是圆点。
     Reveal,
+    /// 设置的列表上「往下翻」「往上翻」：没有触摸的设备用十字键翻页（ADR 0031）。带的是翻到第几行。
+    ListPage(usize),
     BackendAdd,
     BackendEdit(String),
     BackendDelete(String),
@@ -506,6 +508,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if let Some(e) = v.entry.as_mut() {
                 e.kind = k;
             }
+        }
+        Act::ListPage(start) => {
+            v.list_scroll = start;
+            v.focus = None; // 换了一页：十字键从页上第一个按钮选起
         }
         Act::Reveal => {
             if let Some(e) = v.entry.as_mut() {
@@ -1161,7 +1167,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if v.home_full => full_home(v, &mut b, status, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
-            Tab::Settings => settings(v, &mut b, data, status, landscape),
+            Tab::Settings => settings(v, &mut b, data, status, form, landscape),
         },
     };
     // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。按住 3 秒进设置。
@@ -2800,7 +2806,7 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
     right_column(h1("设置"), Some(status), content, landscape)
 }
 
-fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape: bool) -> El {
     if v.page == Page::Index {
         return settings_index(v, b, d, status, landscape);
     }
@@ -2931,13 +2937,20 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         (title, rows)
     };
     let total = rows.len();
-    // 模型页、agent 页按段放，一段算一行。
-    let per = if matches!(v.page, Page::Model | Page::Agents) { 10 } else { 6 };
+    let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
+    // 没有触摸：翻页是两个按钮，十字键选得到。有触摸照旧划。
+    if start > 0 && !v.touch {
+        shown.insert(0, El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start.saturating_sub(per))), "往上翻")]));
+    }
     if total > start + per {
         shown.push(El::Space(0.0, 14.0));
-        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(fs_small(), ink3())).center());
+        if v.touch {
+            shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(fs_small(), ink3())).center());
+        } else {
+            shown.push(El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start + per)), format!("往下翻 · 还有 {} 条", total - start - per)), El::fill()]));
+        }
     }
     // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
     let shown = if matches!(v.page, Page::Model | Page::Agents) {
@@ -4059,8 +4072,17 @@ mod tests {
         let mut vp = v.clone();
         vp.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-power", vp));
+        // 系统页：和机型 game 一样四行信息，加四行开关，一页两行，底下是「往下翻」。
+        let mut vsys = v.clone();
+        vsys.tab = Tab::Settings;
+        vsys.page = Page::System;
+        cases.push(("pixel-settings-system", vsys));
+        let data = PageData {
+            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
         for (name, vc) in cases {
-            let tree = build(&vc, "19:28", "11 月 10 日 · 周二", &PageData::default(), Form::Desk, 0, true);
+            let tree = build(&vc, "19:28", "11 月 10 日 · 周二", &data, Form::Handheld, 0, true);
             let hits = q.render(&tree.el, None);
             if let Some(area) = focused_area(&vc, &hits, &tree.actions) {
                 let s = q.scale();
@@ -4934,6 +4956,39 @@ mod tests {
         assert!(shown(&v).1.contains("十秒不按就收起来"));
         v.touch = true;
         assert!(shown(&v).1.contains("十秒不点就收起来"));
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn settings_list_pages_with_dpad_without_touch() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tab = Tab::Settings;
+        v.page = Page::Apps;
+        let data = PageData { apps: (1..=8).map(|i| (format!("a{i}"), format!("app {i}"), String::new(), false)).collect(), ..Default::default() };
+        let acts = |v: &View| {
+            let tree = build(v, "19:28", "", &data, Form::Handheld, 0, true);
+            tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" ")
+        };
+        let bus = Bus::new();
+        // 有触摸：照旧划，没有翻页的按钮。
+        v.touch = true;
+        assert!(!acts(&v).contains("ListPage"));
+        // 没有触摸：第一页只有「往下翻」。
+        v.touch = false;
+        // 掌机一页两行：8 行翻四页。第一页只有「往下翻」。
+        assert_eq!(Form::Handheld.list_rows(false), 2);
+        let a = acts(&v);
+        assert!(a.contains("ListPage(2)") && !a.contains("ListPage(0)"), "{a}");
+        act(&mut v, Act::ListPage(2), &bus, None);
+        assert_eq!((v.list_scroll, v.focus), (2, None));
+        let a = acts(&v);
+        assert!(a.contains("ListPage(0)") && a.contains("ListPage(4)"), "中间一页两个都有：{a}");
+        // 最后一页只有「往上翻」。
+        act(&mut v, Act::ListPage(6), &bus, None);
+        let a = acts(&v);
+        assert!(a.contains("ListPage(4)") && !a.contains("ListPage(8)"), "{a}");
     }
 
     #[test]

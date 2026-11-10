@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
-#   开机到家，家上只列整屏 app；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
+#   开机到家，家上只列整屏 app；设置的系统页用十字键翻页；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
 #   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
@@ -92,6 +92,20 @@ print(f"  {n * 100 // (len(a) // 30)}% 的点不一样")
 sys.exit(0 if n > len(a) // 30 // 10 else 1)
 PY
 }
+# 同一页翻了一页：页头（屏的上面三成，返回键和页名）一样，下面有百分之二以上的点不一样。
+paged() {
+  python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
+import sys
+fa, fb = (open(f, "rb").read().split(maxsplit=4) for f in sys.argv[1:3])
+w, h, a, b = int(fa[1]), int(fa[2]), fa[4], fb[4]
+def diff(y0, y1):
+    n = sum(1 for i in range(y0 * w * 3, y1 * w * 3, 3) if abs(a[i] - b[i]) > 12)
+    return n * 1000 // ((y1 - y0) * w)
+top, low = diff(0, h * 3 // 10), diff(h * 4 // 10, h)
+print(f"  页头 {top}‰、下面 {low}‰ 的点不一样")
+sys.exit(0 if top <= 5 and low > 20 else 1)
+PY
+}
 # 屏上最多的颜色是不是 block 的底色（深蓝）。
 mostly_game() {
   python3 -I - "$SHOTS/$1.ppm" <<'PY'
@@ -112,6 +126,14 @@ check "运行时找到键盘" wait_for "按键状态 /dev/input" 1
 sleep 2
 shot 0-home
 ! mostly_game 0-home; check "开机到家，不是游戏的画面" test $? -eq 0
+# 设置的列表十字键翻页（没有触摸，ADR 0031）：家上往上选到「设置」，进系统页，选「往下翻」按 A。
+mon "sendkey down"; sleep 0.4; mon "sendkey up"; sleep 0.4; mon "sendkey x"; sleep 1   # 第一行 → 「设置」
+mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 「系统」
+shot 0-sys1
+mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 第一下选中「往下翻」
+shot 0-sys2
+check "系统页按「往下翻」，还在系统页，换了下面几行" paged 0-sys1 0-sys2
+mon "sendkey z"; sleep 0.5; mon "sendkey z"; sleep 1                                  # B 回设置，再 B 回家
 # 第一下出选中框（第一个按钮），再下三下到第四个：block。
 for _ in 1 2 3 4; do mon "sendkey down"; sleep 0.4; done
 sleep 0.5

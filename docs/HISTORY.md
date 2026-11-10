@@ -1084,3 +1084,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 代码里的 `Form` 和配置里的 `[screen] form` 不改，和改名 QingOS 时代码里的 `qing` 不改一样。
 - 指整台机器样子的地方叫外形。原来的名字放进 `CONTEXT.md` 的「不用」，language-lint 会查。
 - 以前的记录（本页、ADR）里的旧名字也一起换了：lint 查 docs/ 下所有文件。docs/research/ 不查，没改。
+
+## 2026-11-10 CSI 摄像头停在内核和设备树
+
+- 小黄鸭的摄像头改用陆吾的音视频扩展板（UVC，一个多月后到）。擎已经认 UVC，不靠 CSI。
+- dragon 定：CSI 停在 PR #94。IMX219 模块到了只插上看内核认不认，证明自己做扩展板时这条路通。
+- `camera.rs` 里给 CSI 去马赛克、压 JPEG 那部分不写。hardware.md「2026-11-08 CSI 摄像头」记了。

@@ -150,6 +150,28 @@ impl Rotation {
     }
 }
 
+/// 一个要整屏页的 app（ADR 0030）：系统从它取画面，往它交按键。
+pub trait FullApp: Send + Sync {
+    /// 停下或接着跑。停着时运行时不调它。
+    fn pause(&self, on: bool);
+    /// 这一帧的按键状态（qmcp::full::keys 的位）。
+    fn set_buttons(&self, bits: u32);
+    /// 画到 `dw`×`dh` 的 0x00RRGGBB 上。没有新的一帧、`force` 又是假的，就不画，返回 false。
+    fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool;
+}
+
+/// 现在跑着的整屏 app：名字和它。
+pub type FullApps = Arc<dyn Fn() -> Vec<(String, Arc<dyn FullApp>)> + Send + Sync>;
+
+/// 要开的整屏 app（控制台 /api/full）：画屏的线程下一圈取走。
+static FULL_OPEN: Mutex<Option<String>> = Mutex::new(None);
+
+/// 替人开一个整屏 app。开发者模式下控制台用它。
+pub fn open_full(name: &str) -> bool {
+    *FULL_OPEN.lock().unwrap() = Some(name.to_string());
+    true
+}
+
 /// 开机做完之后才有的东西。
 #[derive(Clone)]
 pub struct Ready {
@@ -161,6 +183,8 @@ pub struct Ready {
     pub store: Option<Arc<Store>>,
     /// 现在跑着哪些 app（名字）。装卸不用重启，所以每次都问。
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// 跑着的、要整屏页的 app。没有菜单键的设备给空的（ADR 0030 第 5 条）。
+    pub full_apps: FullApps,
     /// 卸一个 app：停掉、删目录。
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     /// 下次开机进出厂系统（改启动分区）。返回出厂启动项的名字。
@@ -278,6 +302,7 @@ impl Default for Ready {
             info: Vec::new(),
             store: None,
             running: Arc::new(Vec::new),
+            full_apps: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
@@ -381,6 +406,11 @@ pub(crate) struct View {
     pub hold: Option<(i32, i32, Instant)>,
     pub info: Vec<(String, String)>,
     pub running: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
+    pub full_apps: FullApps,
+    /// 前台的整屏 app：名字和它。
+    pub full: Option<(String, Arc<dyn FullApp>)>,
+    /// 整屏页上按了菜单键：系统层叠在上面，app 停着。
+    pub full_menu: bool,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
@@ -460,6 +490,9 @@ impl Default for View {
             hold: None,
             info: Vec::new(),
             running: Arc::new(Vec::new),
+            full_apps: Arc::new(Vec::new),
+            full: None,
+            full_menu: false,
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
@@ -516,6 +549,7 @@ impl Face {
         v.footer = r.footer;
         v.info = r.info;
         v.running = r.running;
+        v.full_apps = r.full_apps;
         v.uninstall = r.uninstall;
         v.factory = r.factory;
         v.reset = r.reset;
@@ -603,8 +637,11 @@ impl Face {
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
         *INJECT.lock().unwrap() = Some(gtx.clone());
         let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx.clone());
-        for d in input::start_power(gtx) {
+        for d in input::start_power(gtx.clone()) {
             eprintln!("[screen] 电源键 {d}");
+        }
+        for d in input::start_buttons(gtx) {
+            eprintln!("[screen] 按键状态 {d}");
         }
         view.lock().unwrap().touch = !touch_devices.is_empty();
         // 没有触摸设备也起手势线程：控制台注入的点也走它。
@@ -629,6 +666,21 @@ impl Face {
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
                             v.waking = v.night || v.day_dim;
+                        }
+                        // 整屏页上：菜单键叠上系统层、再按收起；点屏也叠上（有触摸的设备靠它出来）。别的手势不给页。
+                        if v.full.is_some() {
+                            match g {
+                                Gesture::Menu => {
+                                    v.full_menu = !v.full_menu;
+                                    continue;
+                                }
+                                Gesture::Tap(..) if !v.full_menu => {
+                                    v.full_menu = true;
+                                    continue;
+                                }
+                                _ if !v.full_menu => continue,
+                                _ => {}
+                            }
                         }
                         // 电源键不算点屏：屏暗着也直接问，不只是点亮。
                         if v.waking && g != Gesture::Power {
@@ -715,6 +767,7 @@ impl Face {
                                 }
                             }
                             Gesture::Power => view::power_key(&mut v),
+                            Gesture::Menu => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -752,6 +805,10 @@ impl Face {
                         eprintln!("[screen] 背光 {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
+                    // 整屏页：正在跑的那个 app、画面的底稿、菜单层上一帧的键。
+                    let mut full_on: Option<Arc<dyn FullApp>> = None;
+                    let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
+                    let mut menu_keys = 0u32;
                     loop {
                         let ring;
                         {
@@ -793,6 +850,59 @@ impl Face {
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
                             ring = view::hold_tick(&mut v);
+                            if let Some(name) = FULL_OPEN.lock().unwrap().take() {
+                                view::open_full(&mut v, &name);
+                            }
+                            // 菜单层上没有触摸也能选：A 接着玩，B 退出（十字键选按钮是以后的事，ADR 0030 第 17 条）。
+                            let keys = input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst);
+                            let down = keys & !menu_keys;
+                            menu_keys = keys;
+                            if v.full.is_some() && v.full_menu {
+                                if down & input::KEY_A != 0 {
+                                    v.full_menu = false;
+                                } else if down & input::KEY_B != 0 {
+                                    v.full = None;
+                                    v.full_menu = false;
+                                }
+                            }
+                        }
+                        // 整屏页：app 交了新的一帧就放大画上去，不排版、不过亮度。问话来了停下、让给问话。
+                        let live = {
+                            let v = view.lock().unwrap();
+                            v.full.as_ref().filter(|_| !v.full_menu && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                        };
+                        if let Some(app) = live {
+                            let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
+                            if fresh {
+                                if let Some(old) = full_on.take() {
+                                    old.pause(true);
+                                }
+                                app.pause(false);
+                                full_on = Some(app.clone());
+                            }
+                            app.set_buttons(input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst));
+                            let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
+                            if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want) {
+                                for (d, s) in q.canvas.pix.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
+                                    d.copy_from_slice(&[(s >> 16) as u8, (s >> 8) as u8, *s as u8, 255]);
+                                }
+                                blit(&mut screen, q.pixels(), 1.0, rot);
+                                if want {
+                                    *LAST_FRAME.lock().unwrap() = Some(q.canvas.pix.clone());
+                                    WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
+                                }
+                                if let Err(e) = screen.flip() {
+                                    eprintln!("[screen] flip：{e:#}");
+                                }
+                            }
+                            // 出来时整页重画。
+                            last = None;
+                            clean = None;
+                            std::thread::sleep(Duration::from_millis(5));
+                            continue;
+                        }
+                        if let Some(old) = full_on.take() {
+                            old.pause(true);
                         }
                         // 所在地可能是控制台设的：跟着系统的那份（docs/adr/0016）。
                         if let Some(label) = qcore::place::current().map(|p| p.label()) {
@@ -1180,6 +1290,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.entry == b.entry
         && a.wifi == b.wifi
         && a.place == b.place
+        && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
+        && a.full_menu == b.full_menu
         && a.factory_ask == b.factory_ask
         && a.reset_ask == b.reset_ask
         && a.dev == b.dev

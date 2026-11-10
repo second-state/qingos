@@ -299,6 +299,8 @@ fn parse_wav(b: &[u8]) -> Option<(Vec<i16>, u32)> {
 /// 一个 app 的整屏状态：app 的导入函数往里写，系统从里读。
 pub struct Full {
     state: Mutex<State>,
+    /// 停着：不在前台，或者系统层叠在上面。停着时定频的线程不调它（ADR 0030 第 5 条）。
+    paused: std::sync::atomic::AtomicBool,
 }
 
 struct State {
@@ -315,13 +317,72 @@ struct State {
 /// 合成器默认的采样率。系统按声卡改。
 pub const RATE: u32 = 48_000;
 
+/// 设备上交给音频进程的采样率：和通话一样 16 kHz。
+pub const DEVICE_RATE: u32 = 16_000;
+
+/// 设备上的声音：每 20 ms 把在跑的整屏 app 的合成器混一帧，交给音频进程（`call::send_game`）。
+/// `apps` 每次给现在跑着的整屏 app。停着的、不响的跳过；都不响就不发。
+pub fn pump(apps: impl Fn() -> Vec<Arc<Full>> + Send + 'static) {
+    std::thread::Builder::new()
+        .name("qing-game-sound".into())
+        .spawn(move || {
+            let n = DEVICE_RATE as usize / 50;
+            let (mut buf, mut one) = (vec![0f32; n], vec![0f32; n]);
+            let t0 = std::time::Instant::now();
+            let mut k = 0u32;
+            loop {
+                k += 1;
+                if let Some(wait) = (std::time::Duration::from_millis(20) * k).checked_sub(t0.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+                buf.fill(0.0);
+                let mut any = false;
+                for f in apps() {
+                    if f.paused() {
+                        continue;
+                    }
+                    f.synth(|s| {
+                        if s.busy() {
+                            s.render(&mut one);
+                            buf.iter_mut().zip(&one).for_each(|(a, b)| *a += b);
+                            any = true;
+                        }
+                    });
+                }
+                if any {
+                    let pcm: Vec<i16> = buf.iter().map(|s| (s.clamp(-1.0, 1.0) * 32767.0) as i16).collect();
+                    crate::call::send_game(&pcm);
+                }
+            }
+        })
+        .ok();
+}
+
 impl Default for Full {
     fn default() -> Self {
-        Full { state: Mutex::new(State { buttons: 0, frame: None, fresh: false, synth: Synth::new(RATE), tones: Vec::new() }) }
+        Full {
+            state: Mutex::new(State { buttons: 0, frame: None, fresh: false, synth: Synth::new(RATE), tones: Vec::new() }),
+            paused: std::sync::atomic::AtomicBool::new(false),
+        }
     }
 }
 
 impl Full {
+    /// 停下或接着跑。停下时键都算没按，在响的声音停掉：系统层上来时游戏不该还在响。
+    pub fn pause(&self, on: bool) {
+        self.paused.store(on, std::sync::atomic::Ordering::SeqCst);
+        if on {
+            let mut s = self.state.lock().unwrap();
+            s.buttons = 0;
+            s.synth.stop();
+        }
+    }
+
+    /// 停着没有。
+    pub fn paused(&self) -> bool {
+        self.paused.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// 系统交这一帧的按键状态。系统层叠上来时交 0。
     pub fn set_buttons(&self, bits: u32) {
         self.state.lock().unwrap().buttons = bits & 0xfff;
@@ -419,6 +480,20 @@ pub fn link<T: 'static>(linker: &mut Linker<T>, get: fn(&T) -> &Arc<Full>) -> an
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 停下：键都算没按，在响的声音停掉（系统层叠上来时游戏不该还在响）。
+    #[test]
+    fn pause_clears_keys_and_sound() {
+        let f = Full::default();
+        f.set_buttons(key::A | key::UP);
+        f.synth(|s| s.tone(0, 440, 1000, 50));
+        f.pause(true);
+        assert!(f.paused());
+        assert!(!f.synth(|s| s.busy()));
+        assert_eq!(f.state.lock().unwrap().buttons, 0);
+        f.pause(false);
+        assert!(!f.paused());
+    }
 
     fn wav(samples: &[i16], rate: u32) -> Vec<u8> {
         let mut b = Vec::new();

@@ -40,6 +40,7 @@
 //! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 //! 通话的时候：麦克风的声音消掉回声，一帧一帧发到 `--call-fd`；那里来的帧排着放。说话键不管用，来了要放的声音不放。
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
+//! 整屏 app 的声音（ADR 0030）也走这条：前面多一个字节 `G`，长度是单数。它和要放的话混在一起放，不排队。
 
 use anyhow::{Context, Result};
 use qaudio::alsa::{self, Direction, Pcm};
@@ -209,8 +210,9 @@ fn main() -> Result<()> {
     let mut call: Option<(u64, Instant)> = None;
     let mut calls = 0u32;
     let heard: Arc<Mutex<Vec<f32>>> = Arc::default();
+    let game: Game = Arc::default();
     if let Some(fd) = args.call_fd {
-        read_frames(fd, line.clone());
+        read_frames(fd, line.clone(), game.clone());
     }
 
     // 麦克风。
@@ -229,7 +231,7 @@ fn main() -> Result<()> {
     // 音箱。开了插话，喇叭放的声音同样交一份给回声消除。
     let far = args.barge.then(Far::default);
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone(), game.clone()),
         None => Speaker::None,
     };
     let mut barge = far.map(|f| Barge::new(f, threshold));
@@ -518,13 +520,36 @@ fn main() -> Result<()> {
 /// 正在打的电话。没在打是 None。
 type Line = Arc<Mutex<Option<Call>>>;
 
+/// 整屏 app 的声音：16 kHz，读帧的线程往里放，放的线程取。
+type Game = Arc<Mutex<std::collections::VecDeque<f32>>>;
+
+/// 游戏的声音最多排多久。多了扔掉旧的：声音不能比画面晚。
+const GAME_MAX: usize = SAMPLE_RATE as usize / 5;
+
+/// 一帧游戏的声音进来：`G` 加上 16 位小端的样本。
+fn game_in(game: &Game, frame: &[u8]) {
+    let mut q = lock(game);
+    q.extend(frame.as_chunks::<2>().0.iter().map(|c| i16::from_le_bytes(*c) as f32 / 32768.0));
+    let extra = q.len().saturating_sub(GAME_MAX);
+    q.drain(..extra);
+}
+
+/// 取 `n` 个 16 kHz 的样本，不够补静音。
+fn game_take(game: &Game, n: usize) -> Vec<f32> {
+    let mut q = lock(game);
+    let k = n.min(q.len());
+    let mut out: Vec<f32> = q.drain(..k).collect();
+    out.resize(n, 0.0);
+    out
+}
+
 /// 锁上。别的线程拿着锁时崩了，里面的东西照用：声音的状态坏了顶多响一下，不值得把音频进程带崩。
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 从 `--call-fd` 读对方的帧，交给正在打的电话。没在打就扔掉。
-fn read_frames(fd: i32, line: Line) {
+/// 从 `--call-fd` 读对方的帧，交给正在打的电话。没在打就扔掉。游戏的帧交给放的线程。
+fn read_frames(fd: i32, line: Line, game: Game) {
     std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
@@ -537,8 +562,11 @@ fn read_frames(fd: i32, line: Line) {
                 emit(json!({ "event": "error", "what": format!("通话的通道读不了：{}", std::io::Error::last_os_error()) }));
                 return;
             }
-            if let Some(c) = lock(&line).as_mut() {
-                c.far_in(&buf[..n as usize]);
+            let n = n as usize;
+            if n % 2 == 1 && buf[0] == b'G' {
+                game_in(&game, &buf[1..n]);
+            } else if let Some(c) = lock(&line).as_mut() {
+                c.far_in(&buf[..n]);
             }
         }
     });
@@ -756,7 +784,7 @@ fn tick_tone() -> Vec<f32> {
     tone(0.05)
 }
 
-fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>) -> Speaker {
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>, game: Game) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
     let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
@@ -820,6 +848,9 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
             let mut run: Option<(f32, Instant, bool)> = None;
             // 通话时对方的声音 16 kHz 转成声卡的采样率；一通电话一个，块和块接得上。
             let mut up: Option<qaudio::wav::Resampler> = None;
+            // 游戏的声音也是 16 kHz：转成声卡的采样率，一直用这一个，块和块接得上。
+            let mut game_up = qaudio::wav::Resampler::new(SAMPLE_RATE, pcm.rate);
+            let n16 = |frames: usize, rate: u32| frames * SAMPLE_RATE as usize / rate as usize;
             'play: loop {
                 while let Ok(item) = rx.try_recv() {
                     queue.push_back(item);
@@ -834,6 +865,19 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         Some(f) => {
                             let f = up.get_or_insert_with(|| qaudio::wav::Resampler::new(SAMPLE_RATE, pcm.rate)).push(&f);
                             let g = f32::from_bits(gain2.load(Ordering::Relaxed));
+                            let buf: Vec<i16> = f
+                                .iter()
+                                .flat_map(|&s| std::iter::repeat_n(((s * g).clamp(-1.0, 1.0) * 32767.0) as i16, ch))
+                                .collect();
+                            pcm.write(&buf)
+                        }
+                        None if !lock(&game).is_empty() => {
+                            up = None;
+                            if let Some(far) = &far {
+                                far.push(&vec![0.0; n16(step, pcm.rate)]);
+                            }
+                            let g = f32::from_bits(gain2.load(Ordering::Relaxed));
+                            let f = game_up.push(&game_take(&game, n16(step, pcm.rate)));
                             let buf: Vec<i16> = f
                                 .iter()
                                 .flat_map(|&s| std::iter::repeat_n(((s * g).clamp(-1.0, 1.0) * 32767.0) as i16, ch))
@@ -877,7 +921,10 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                     let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
                     // 每一块现读：放着的时候转旋钮，马上听得出来。
                     let g = f32::from_bits(gain2.load(Ordering::Relaxed));
-                    for &s in frame_chunk {
+                    // 在玩游戏：游戏的声音叠上去。
+                    let mix = if lock(&game).is_empty() { Vec::new() } else { game_up.push(&game_take(&game, n16(frame_chunk.len(), pcm.rate))) };
+                    for (i, &s) in frame_chunk.iter().enumerate() {
+                        let s = s + mix.get(i).copied().unwrap_or(0.0);
                         let v = ((s * g).clamp(-1.0, 1.0) * 32767.0) as i16;
                         for _ in 0..ch {
                             buf.push(v);
@@ -965,8 +1012,19 @@ fn set_mixer(card: u32, mixer: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::Watch;
+    use super::{game_in, game_take, Game, Watch, GAME_MAX};
     use std::time::{Duration, Instant};
+
+    /// 游戏的声音：进来的帧排着，取的时候不够补静音；排太多扔掉旧的。
+    #[test]
+    fn game_sound_queues_and_drops_old() {
+        let g: Game = Default::default();
+        game_in(&g, &[0x00, 0x40, 0x00, 0xc0]);
+        assert_eq!(game_take(&g, 3), [0.5, -0.5, 0.0]);
+        let frame = vec![0u8; GAME_MAX * 2 + 200];
+        game_in(&g, &frame);
+        assert_eq!(super::lock(&g).len(), GAME_MAX);
+    }
 
     /// 等 USB 声卡：没有只说一次，开上说一次；断了再等，又只说一次。
     #[test]

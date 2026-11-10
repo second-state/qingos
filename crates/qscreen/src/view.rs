@@ -187,6 +187,12 @@ pub enum Act {
     Resume,
     /// 卸一个后装的 app。立刻停。
     Uninstall(String),
+    /// 开一个整屏 app（ADR 0030）。
+    OpenFull(String),
+    /// 菜单层上的「接着玩」。
+    FullResume,
+    /// 菜单层上的「退出」：回到系统的页，app 停着。
+    FullClose,
     /// agent 页：展开 / 收起一个人格。
     Expand(String),
     /// 键盘上按了一个键。
@@ -571,7 +577,41 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 eprintln!("[screen] 卸 {name}：{e:#}");
             }
         }
+        Act::OpenFull(name) => open_full(v, &name),
+        Act::FullResume => v.full_menu = false,
+        Act::FullClose => {
+            v.full = None;
+            v.full_menu = false;
+        }
     }
+}
+
+/// 开一个整屏 app：在跑着的整屏 app 里按名字找。找不到就说一声。
+pub(crate) fn open_full(v: &mut View, name: &str) {
+    match (v.full_apps)().into_iter().find(|(n, _)| n == name) {
+        Some(f) => {
+            v.full = Some(f);
+            v.full_menu = false;
+        }
+        None => v.note = format!("{name} 没在跑，或者不是整屏的 app"),
+    }
+}
+
+/// 整屏页上按了菜单键：叠上来的系统层。游戏停着（ADR 0030 第 5 条）。
+fn full_menu(v: &View, b: &mut B, landscape: bool) -> El {
+    let name = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_default();
+    let content = vec![
+        El::vfill(),
+        El::text("停着", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text(name, TextStyle::new(fs_body(), ink2())).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![El::fill(), button(b.id(Act::FullClose), "退出"), El::Space(24.0, 0.0), button_accent(b.id(Act::FullResume), "接着玩"), El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text("按 A 接着玩，按 B 退出", TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1("菜单"), None, content, landscape)
 }
 
 /// 设置页要的数据。
@@ -728,6 +768,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     if let Some(e) = &v.entry {
         let el = entry_screen(e, &mut b, &v.note, landscape);
         return Tree { el, actions: b.actions };
+    }
+    // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
+    if v.full.is_some() && v.ask.is_empty() && matches!(v.sys, Sys::None) {
+        return Tree { el: full_menu(v, &mut b, landscape), actions: b.actions };
     }
     // 手环：只有一句话。
     if form == Form::Band {
@@ -2504,10 +2548,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
             if d.apps.is_empty() {
                 vec![El::text("一个 app 都没装。", TextStyle::new(fs_body(), ink2()))]
             } else {
+                let fulls: Vec<String> = (v.full_apps)().into_iter().map(|(n, _)| n).collect();
                 d.apps
                     .iter()
                     .map(|(name, title, m, removable)| {
-                        let right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
+                        let mut right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
+                        if fulls.contains(name) {
+                            right.insert(0, button_s(b.id(Act::OpenFull(name.clone())), "开"));
+                        }
                         icon_row(
                             if *removable { Glyph::Apps } else { Glyph::Box },
                             El::row(vec![
@@ -3203,6 +3251,33 @@ mod tests {
             .iter()
             .map(|f| format!("{dir}/{f}"))
             .collect()
+    }
+
+    /// 整屏 app（ADR 0030）：开了就记着它；菜单层只画「接着玩」「退出」两个按钮；退出以后回到系统的页。
+    #[test]
+    fn full_menu_opens_and_closes() {
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+        }
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.full_apps = std::sync::Arc::new(|| vec![("block".to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)]);
+        open_full(&mut v, "nope");
+        assert!(v.full.is_none() && v.note.contains("nope"), "{}", v.note);
+        open_full(&mut v, "block");
+        assert_eq!(v.full.as_ref().map(|f| f.0.as_str()), Some("block"));
+        v.full_menu = true;
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
+        assert_eq!(acts, ["FullClose", "FullResume"]);
+        let bus = qcore::Bus::new();
+        act(&mut v, Act::FullClose, &bus, None);
+        assert!(v.full.is_none() && !v.full_menu);
     }
 
     /// 设计稿要用的所有字体：字体目录整个载入。

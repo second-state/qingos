@@ -299,6 +299,11 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    // 整屏 app 的声音交给音频进程（ADR 0030）。没有整屏 app 时什么也不发。
+    if audio.is_some() {
+        let apps = apps.clone();
+        qmcp::full::pump(move || apps.running().iter().filter_map(|p| p.full()).collect());
+    }
 
     // 桥：串口那头的 MCU 管灯环、按键、静音开关、距离。没配就只有终端上的 /a /b /c。
     let mut bridge = match &cfg.bridge.serial {
@@ -407,6 +412,16 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            full: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
         })
         .await
         {
@@ -446,6 +461,15 @@ async fn main() -> Result<()> {
             running: {
                 let apps = apps.clone();
                 Arc::new(move || apps.names())
+            },
+            full_apps: {
+                let apps = apps.clone();
+                Arc::new(move || {
+                    apps.running()
+                        .iter()
+                        .filter_map(|p| p.full().map(|f| (p.name.clone(), Arc::new(FullScreen(f)) as Arc<dyn qscreen::FullApp>)))
+                        .collect()
+                })
             },
             factory: Arc::new(qconsole::ota::boot_factory_next),
             reset: Arc::new(qcore::request_factory_reset),
@@ -822,6 +846,32 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
 
 /// 屏上的开发者模式开关：写或删状态盘上的开关文件，写日志。重启后生效（qinit 开机读它）。
 #[cfg(feature = "screen")]
+/// 整屏 app 交给屏（ADR 0030）：屏从它取画面、往它交按键。
+#[cfg(feature = "screen")]
+struct FullScreen(Arc<qmcp::full::Full>);
+
+#[cfg(feature = "screen")]
+impl qscreen::FullApp for FullScreen {
+    fn pause(&self, on: bool) {
+        self.0.pause(on);
+    }
+
+    fn set_buttons(&self, bits: u32) {
+        self.0.set_buttons(bits);
+    }
+
+    fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool {
+        let frame = if force { Some(self.0.last_frame().unwrap_or_default()) } else { self.0.take_frame() };
+        match frame {
+            Some(f) => {
+                f.blit(dst, dw, dh);
+                true
+            }
+            None => false,
+        }
+    }
+}
+
 fn set_dev_mode(on: bool, user: &str) -> Result<()> {
     if on {
         std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("写不了 {}", qcore::DEV_FLAG))?;

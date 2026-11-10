@@ -192,6 +192,7 @@ impl AppManifest {
             mcu: a.mcu,
             lan: a.lan,
             rate_hz: a.rate_hz,
+            screen: a.screen.clone(),
             stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
@@ -409,6 +410,9 @@ pub struct CapProcess {
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,
+    /// 清单的 screen："full" 是整屏页（docs/adr/0030）。整屏的 app 只在前台时才被定频调用。
+    #[serde(default)]
+    pub screen: String,
     /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
     #[serde(default)]
     pub stick: String,

@@ -922,8 +922,8 @@ pub struct ScreenCfg {
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
 /// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
-/// font_text、font_title、font_number（sans / mono / serif / kai / hand / display）；size_clock、size_head、size_card_title、
-/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）。
+/// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = 0 / 2 / 3（像素画法，ADR 0030 第 19 条）。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(transparent)]
 pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);

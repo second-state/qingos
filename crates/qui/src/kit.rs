@@ -492,11 +492,12 @@ pub fn mark(d: f32, color: Color) -> El {
 
 /// 顶上一条（照 iOS 的状态栏）：左边钟和日期，右边状态图标。`middle` 放中间（横屏时入口栏在这里，照 iPad）。
 pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
-    let left = El::row(vec![
-        El::text(clock, TextStyle::new(fs_px(30.0), ink()).mono().weight(600).leading(1.0).nowrap()),
-        El::Space(16.0, 0.0),
-        El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()),
-    ])
+    let mut left = vec![El::text(clock, TextStyle::new(fs_px(30.0), ink()).mono().weight(600).leading(1.0).nowrap())];
+    // 像素画法的屏窄（360 点宽）：放不下日期，只留钟。
+    if crate::theme::current().pixel == 0 {
+        left.extend([El::Space(16.0, 0.0), El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap())]);
+    }
+    let left = El::row(left)
     .w(Len::Fill(1.0))
     .cross(Cross::Center);
     let right = El::row(vec![El::fill(), status]).w(Len::Fill(1.0)).cross(Cross::Center);
@@ -511,6 +512,8 @@ pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
 /// 浮着的入口栏（照 iOS 的标签栏）：一个胶囊，里面几个入口，图标在上字在下；选着的那个强调色，底下垫一块淡的。
 /// 玻璃的样子：底是半透明的卡色，一圈亮边，一道软影。竖屏放底下（`tab_bar_bottom`），横屏放顶上一条的中间（照 iPad）。
 pub fn tab_bar(items: &[(u32, crate::Glyph, &str, bool)]) -> El {
+    // 像素画法：格子窄一点，底不透明，没有玻璃和影（屏窄，也不要混出来的颜色）。
+    let pixel = crate::theme::current().pixel > 0;
     let cells = items
         .iter()
         .map(|(id, g, text, on)| {
@@ -520,15 +523,16 @@ pub fn tab_bar(items: &[(u32, crate::Glyph, &str, bool)]) -> El {
                 El::Space(0.0, 4.0),
                 El::text(*text, TextStyle::new(fs_small(), color).leading(1.0).nowrap()).center(),
             ])
-            .w(Len::Px(96.0));
-            El::boxed(if *on { Surface::Solid(accent().with_alpha(26)) } else { Surface::None }, 999.0, inner).pad(Edges::xy(12.0, 10.0)).id(*id)
+            .w(Len::Px(if pixel { 72.0 } else { 96.0 }));
+            let on_fill = if pixel { Surface::Solid(hi()) } else { Surface::Solid(accent().with_alpha(26)) };
+            El::boxed(if *on { on_fill } else { Surface::None }, 999.0, inner).pad(Edges::xy(12.0, 10.0)).id(*id)
         })
         .collect();
-    El::boxed(Surface::None, 999.0, El::row(cells).gap(4.0).w(Len::Fit))
-        .pad(Edges::all(8.0))
-        .w(Len::Fit)
-        .paint(Some(crate::Fill::Solid(card().with_alpha(236))), None, Some(crate::Drop { color: Color(0, 0, 0, 34), dx: 0.0, dy: 6.0, sigma: 16.0 }), 0.0)
-        .glass()
+    let bar = El::boxed(Surface::None, 999.0, El::row(cells).gap(4.0).w(Len::Fit)).pad(Edges::all(8.0)).w(Len::Fit);
+    if pixel {
+        return bar.paint(Some(crate::Fill::Solid(card())), None, None, 0.0);
+    }
+    bar.paint(Some(crate::Fill::Solid(card().with_alpha(236))), None, Some(crate::Drop { color: Color(0, 0, 0, 34), dx: 0.0, dy: 6.0, sigma: 16.0 }), 0.0).glass()
 }
 
 /// 入口栏贴在屏底居中，叠在内容上（`El::stack` 的上层）。

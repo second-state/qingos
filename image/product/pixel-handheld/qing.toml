@@ -1,0 +1,41 @@
+# 像素掌机（产品，docs/adr/0020、0030 第 18、19 条）：接在机型 game 的 qing.toml 后面。从家进到游戏，样子一致。
+#   PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh
+# 只能写机型没写的表。这里只换主题：点阵字、方角、没有阴影，开像素画法。
+
+[screen.theme]                       # 主题（docs/adr/0017）：名字见 crates/qcore/src/config.rs 的 ThemeCfg
+pixel = 2                            # 像素画法：720×480 的屏在 360×240 上画，一个点放大成 2×2
+font_text = "pixel"                  # 缝合像素字体 12px（OFL），游戏里的点阵字也是它
+font_title = "pixel"
+font_number = "pixel"
+# 字号：在 360×240 上乘 0.4，再往下取 12 的整数倍。30 是 12 像素的字，60 是 24 像素。
+size_clock = 120
+size_head = 60
+size_card_title = 30
+size_row = 30
+size_body = 30
+size_button = 30
+size_meta = 30
+size_small = 30
+size_tiny = 30
+radius = 0                           # 方角
+radius_small = 0
+radius_button = 0
+shadow = 0                           # 没有阴影
+press = "solid"
+card_look = "flat"
+# 颜色：深色底，和三款样板游戏放在一起不跳。强调色是小黄鸭的黄。
+paper = "#1E1B2E"
+card = "#2C2842"
+ink = "#F2EFE6"
+ink2 = "#B8B2C8"
+ink3 = "#7C7690"
+hi = "#3A3556"
+lo = "#3A3556"
+accent = "#FFD23F"
+accent_ink = "#1E1B2E"
+blue = "#5FA8FF"
+green = "#6BCB77"
+red = "#FF6B6B"
+orange = "#FF9F43"
+purple = "#A88BEB"
+line = "#3A3556"

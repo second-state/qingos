@@ -9,7 +9,7 @@
 apps = []
 # 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
 # 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
-vg = ["courier", "duckpush", "ironcamp", "thunder"]
+vg = ["courier", "duckpush", "ironcamp", "skyfire", "thunder"]
 
 [device]
 name = "qing"

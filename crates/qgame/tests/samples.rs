@@ -115,3 +115,19 @@ fn duckpush_clears_level_one_and_keeps_the_save() {
     assert_ne!(px(&rgb, 6, 36), [0xff, 0xe0, 0x70]);
     std::fs::remove_dir_all(&data).unwrap();
 }
+
+#[test]
+fn ironcamp_shoots_a_brick_and_draws_the_camp() {
+    // 标题按 START，选关按 A。出车的光闪完（第 88 帧）以后打一发：一号车正上面是砖。
+    let script = "20 start\n40 a\n100 a\n";
+    let out = qgame("ironcamp", &["run", "--headless", "--frames", "140"], script);
+    assert_eq!(tone_frames(&out, "声道=1 频率=523"), [100], "开炮：{out}");
+    assert_eq!(tone_frames(&out, "声道=3 频率=1800"), [100], "砖打掉一条：{out}");
+    assert!(tone_frames(&out, "声道=0").len() >= 5, "开局的号角：{out}");
+    let rgb = shot("ironcamp", 120, script, &[]);
+    assert_eq!(px(&rgb, 56, 152), [0xa4, 0xd4, 0x68], "一号车在营地左边");
+    assert!(count(&rgb, [0xe8, 0xd4, 0x9c]) > 20, "看得见帐篷");
+    // 一号车头上那块砖下面少了一条（4 像素）。
+    assert_eq!(px(&rgb, 56, 141), [0x12, 0x12, 0x1a]);
+    assert_ne!(px(&rgb, 56, 137), [0x12, 0x12, 0x1a]);
+}

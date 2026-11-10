@@ -5,6 +5,7 @@
 
 - `apps/<名字>/`：真 app。
 - `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`：三款样板游戏（整屏页，docs/adr/0030 第 16 条）。给游戏机，现在的机型都不预装。
+- `apps/ironcamp`：游戏《铁壳守营》，俯视的坦克战，二十关。也只给游戏机。
   怎么做这种游戏看 `skills/qgame/SKILL.md`。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。
@@ -25,6 +26,7 @@
 | `duckrun` | 鸭鸭快跑 | 横版跳跃：往右跑，踩坏蛋，捡面包，三关，最后一关有大怪 | game |
 | `ducksquad` | 鸭鸭水枪队 | 横版射击：拿水枪打机器青蛙，能往上、斜着打，捡东西换枪 | game |
 | `family` | 家庭时光屏 | 子女远程设的提醒和照片：到点提醒爸妈，点了已完成就回传 | desk、qemu |
+| `ironcamp` | 铁壳守营 | 开小坦克守营地：砖墙打得碎，钢墙打不动，一关二十辆敌车，二十关 | game |
 | `list` | 清单 | 购物清单：加一样、去掉一样、念一遍；数据存在设备上 | desk、qemu |
 
 ### 样板（演示用，五个是假数据；代码共用 `samples/qcaps`）

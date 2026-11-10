@@ -1,0 +1,11 @@
+# 游戏《铁壳守营》：俯视的坦克战。只有机型 game 带。
+[app]
+name        = "ironcamp"
+title       = "铁壳守营"
+version     = "0.1.0"
+description = "开小坦克守营地：砖墙打得碎，钢墙打不动，一关二十辆敌车，二十关"
+command     = "bin/ironcamp.cwasm"
+screen      = "full"
+cover       = "assets/cover.png"   # 家上的封面：游戏里截的一块，96×80
+rate_hz     = 60
+memory_mb   = 16

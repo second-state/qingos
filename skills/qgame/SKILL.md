@@ -85,6 +85,7 @@ qapp::main!(|app| {
 - **《鸭鸭快跑》`apps/duckrun`**：要地图块、画面跟着走、重力和跳、踩敌人、大怪，抄它的 `Body::advance`、`levels.rs` 和 `move_boss`。
 - **《鸭鸭水枪队》`apps/ducksquad`**：要子弹、八个方向打、屏上一堆东西、音乐加音效加录音一起响，抄它的 `fire`、`move_shots` 和 `boom_wav`。
 - **《鸭鸭搬面包》`apps/duckpush`**：要一格一格走、选关菜单、撤回、存档，抄它的 `walk`、`undo`、`save` 和测试里的求解器。
+- **《铁壳守营》`apps/ironcamp`**：要俯视、四个方向开、地形打得碎、道具，抄它的 `drive`（拐弯对齐 8 像素）、`break_wall` 和 `apply`。
 
 ## 自己验
 

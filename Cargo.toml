@@ -23,6 +23,7 @@ members = [
     "apps/duckrun",
     "apps/ducksquad",
     "apps/duckpush",
+    "apps/ironcamp",
 ]
 
 [workspace.package]

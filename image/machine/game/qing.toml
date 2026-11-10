@@ -5,8 +5,8 @@
 # 没有触摸、没有麦克风：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
 
 [image]
-# 预装的 app：三款样板游戏。不带家庭时光屏和七个样板。
-apps = ["duckrun", "ducksquad", "duckpush"]
+# 预装的 app：三款样板游戏和《铁壳守营》。不带家庭时光屏和七个样板。
+apps = ["duckrun", "ducksquad", "duckpush", "ironcamp"]
 
 [device]
 name = "qing"

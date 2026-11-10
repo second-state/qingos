@@ -41,6 +41,7 @@ call        = false               # 要不要打电话（docs/adr/0019）。只�
 mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
+screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
 
@@ -186,6 +187,32 @@ app 不自己存配置文件，不自己做设置页。
 
 `apps/duck` 是例子：每个周期读传感器帧、跑策略、发目标角度。`sim/vibeduck/mcu.py` 是仿真的 MCU。
 鸭子一秒交十次现况（`host::watch`）：要了什么、实际在做什么、为什么不一样、每个关节要几度实际几度。`scripts/duck-watch.py` 画在终端里。
+
+### 整屏页：每帧交画面、读键、发音调
+
+清单里写 `screen = "full"` 和 `rate_hz = 60`（docs/adr/0030）。系统每帧调一次你交给 `app.every(f)` 的函数，调完取画面。
+不用权限：这四样都不读人的东西。还没接进设备的运行时，现在只在开发机上的 `qgame` 里跑。
+
+- 画面：`qapp::full::Frame` 是 240×160 个像素，一个像素是调色板的一格；调色板 256 格，你自己定。
+  画完 `frame.show()`。一帧交一次；这一帧没交，系统接着放上一帧。
+- 键：`qapp::full::Keys`。每帧开头 `keys.read()` 一次，再问 `held`（按着）、`pressed`（这一帧刚按下）、`released`。
+  键有十字键、A B X Y、L1 R1、Start、Select。菜单键、电源、音量归系统。
+- 音调：`qapp::full::tone(声道, 频率, 毫秒, 音量)`。声道是两个方波、一个三角波、一个噪声（噪声的频率是它变的快慢）。
+  音量 0–100，毫秒是 0 就停。同一个声道上新的顶掉旧的。音乐写成音符，你每帧自己发。
+- 短录音：`qapp::full::tone_wav(&wav)`，16 位 PCM，最长 2 秒，和音调混着响。长的用 `host::sound`。
+- 状态都放在自己的内存里（静态变量）。系统存下整块内存就是一个随时存档，你不用写代码。
+
+开发机上试：
+
+```sh
+qgame run crates/qgame/block                        # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
+qgame run crates/qgame/block --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
+qgame shot crates/qgame/block --frames 30 --input 脚本 --out a.png  # 第 30 帧存成 PNG（--scale 1 是原大小）
+```
+
+`<app>` 是 app 的目录（有 Cargo.toml 就先编成 wasm）或一个 .wasm 文件。脚本一行一条：`0-29 right` 是前 30 帧按着右，`30 a` 是第 30 帧按 A。
+`qgame` 在 `crates/qgame`，装到 PATH 用 `cargo install --path crates/qgame`，或者 `cargo run -p qgame -- run …`。
+例子是 `crates/qgame/block`：一个方块，十字键走，按 A 响一声。它不在 `apps/` 下，不进镜像。
 
 ### 和别的设备上的自己说话：局域网的通道
 
@@ -442,7 +469,9 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 `crates/qapp/src/lib.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
+`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 `crates/qapp/src/lib.rs`。
+整屏页的四个在同一个模块里：`frame(pixels, palette) -> i32`、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
+签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。

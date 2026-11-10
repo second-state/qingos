@@ -10,6 +10,7 @@
 pub mod apps;
 pub mod call;
 pub mod client;
+pub mod full;
 pub mod isolate;
 pub mod lan;
 pub mod mcu;

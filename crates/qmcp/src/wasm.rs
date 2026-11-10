@@ -10,6 +10,7 @@
 //! `lan_send / lan_recv`（和局域网里别的设备上同名的 app 互相广播；清单要了 lan，ADR 0029）、
 //! `sound` / `sound_stop`（放一段短声音、停掉它，不进卡流，ADR 0027）、`asset_read`（读 app 目录 assets/ 下跟着装来的文件，只读，ADR 0028）、
 //! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
+//! 整屏页的 `frame`、`buttons`、`tone`、`tone_wav`（ADR 0030，见 [`crate::full`]）。
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
 //!
@@ -90,6 +91,8 @@ struct Host {
     next_http: Arc<AtomicU64>,
     /// 这次调用里在 host 函数里等了几秒（等网络）。到点时补回来，不算 app 的。
     waited: u64,
+    /// 整屏页的画面、按键、音调（ADR 0030）。重建实例也是这一份。
+    full: Arc<crate::full::Full>,
 }
 
 impl Host {
@@ -132,6 +135,7 @@ struct Blueprint {
     timers: Option<tokio::sync::mpsc::UnboundedSender<(u64, String)>>,
     http: Option<tokio::sync::mpsc::UnboundedSender<(u64, String, Value)>>,
     next_http: Arc<AtomicU64>,
+    full: Arc<crate::full::Full>,
 }
 
 pub struct WasmApp {
@@ -270,6 +274,7 @@ impl Blueprint {
             http: self.http.clone(),
             next_http: self.next_http.clone(),
             waited: 0,
+            full: self.full.clone(),
         }
     }
 
@@ -657,6 +662,9 @@ impl WasmApp {
             1
         })?;
 
+        // 整屏页的逐帧画面、按键状态、音调（ADR 0030）。不用权限：不读人的东西。
+        crate::full::link(&mut linker, |h: &Host| &h.full)?;
+
         // 定时和异步联网都要运行时：没有（测试里）就不管。
         let (timers, timer_rx, http_tx, http_rx) = match tokio::runtime::Handle::try_current() {
             Ok(_) => {
@@ -694,6 +702,7 @@ impl WasmApp {
             timers,
             http: http_tx,
             next_http: Arc::new(AtomicU64::new(0)),
+            full: Arc::new(crate::full::Full::default()),
         };
         let inner = blueprint.instantiate(HashSet::new())?;
         // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
@@ -815,7 +824,13 @@ impl WasmApp {
         Ok(())
     }
 
-    fn tick(&self) {
+    /// 整屏页的状态：系统往里交按键，从里取画面、要声音的样本。
+    pub fn full(&self) -> &Arc<crate::full::Full> {
+        &self.blueprint.full
+    }
+
+    /// 调一次 `qing_tick`。`every` 的线程调它；`qgame` 自己按帧调。trap 了实例重建。
+    pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
         let Some(tick) = g.tick.clone() else { return };
         g.store.data_mut().waited = 0;
@@ -1007,6 +1022,7 @@ mod tests {
             http: None,
             next_http: Arc::new(AtomicU64::new(0)),
             waited: 0,
+            full: Default::default(),
         };
         assert!(data_path(&h, b"state.json").is_some());
         assert!(data_path(&h, b"a/b").is_none());

@@ -649,6 +649,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "duckpush"
+version = "0.1.0"
+dependencies = [
+ "qapp",
+]
+
+[[package]]
+name = "duckrun"
+version = "0.1.0"
+dependencies = [
+ "qapp",
+]
+
+[[package]]
+name = "ducksquad"
+version = "0.1.0"
+dependencies = [
+ "qapp",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -909,7 +909,7 @@ pub struct ScreenCfg {
     pub device: String,
     /// 字体文件，按顺序找，第一个找到的用。
     pub fonts: Vec<String>,
-    /// 形态：desk（桌面终端，全画）/ watch（标题和两行）/ band（只有念的话的第一句）/ handheld（掌机，全画）。
+    /// 屏幕类型：desk（桌面终端，全画）/ watch（标题和两行）/ band（只有念的话的第一句）/ handheld（掌机，全画）。
     pub form: String,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
@@ -927,7 +927,7 @@ pub struct ScreenCfg {
 /// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
-/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归形态）。
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(transparent)]
 pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);

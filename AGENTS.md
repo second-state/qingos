@@ -43,6 +43,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
+- **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，硬件没买）：ADR 0030 草稿。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。先在 QEMU 里做整屏页、逐帧画面、按键状态、音调。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。

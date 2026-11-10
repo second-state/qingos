@@ -18,6 +18,8 @@ members = [
     "crates/qconsole",
     "crates/qscreen",
     "crates/qui",
+    "crates/qgame",
+    "crates/qgame/block",
 ]
 
 [workspace.package]
@@ -37,6 +39,13 @@ chrono = "0.4"
 [profile.release.package.sonora]
 opt-level = 3
 [profile.dev.package.sonora]
+opt-level = 3
+# 开发机上 qgame 和测试直接编 .wasm：编译器不优化时编一个小 app 要两秒多。
+[profile.dev.package.cranelift-codegen]
+opt-level = 3
+[profile.dev.package.regalloc2]
+opt-level = 3
+[profile.dev.package.wasmtime-internal-cranelift]
 opt-level = 3
 
 [profile.release]

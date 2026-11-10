@@ -18,8 +18,10 @@
 //!
 //! 和运行时之间的约定（ABI）在 `docs/APP.md`「和运行时的约定」一节：模块导出 `qing_alloc / qing_free / qing_call / qinit`，
 //! 导入 `qing.log / push / data_read / data_write / data_list / data_delete / now / tz_offset / http / http_start / setting / name / after`。
+//! 整屏页的 `frame / buttons / tone / tone_wav` 在 [`full`] 里（ADR 0030）。
 //! 来回都是 JSON 字节。
 
+pub mod full;
 pub mod lunar;
 pub mod spoken;
 

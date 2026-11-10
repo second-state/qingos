@@ -963,3 +963,19 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了 ADR 0030 里能验的（写在它的「验证结果」）：内存够；整块 wasm 内存快照能当存档（wasmtime 37 试过）；
   CPU 放大一帧 36 微秒；显示引擎缩放会糊，不用；没有麦克风；点阵字用缝合像素字体 12px。
   风险最大：主线点不亮这块屏，要带 ROCKNIX 的 21 个显示补丁。UNO Q 连不上，A53 上的帧时间没量。
+
+## 2026-11-10 qgame 跑通第一个整屏 app
+
+- 做了 ADR 0030「顺序」第 1、2 步的开发机部分。没接进设备的运行时和 qscreen，没进 QEMU。
+- 四样能力在 `qmcp::full`，设备和 `qgame` 共用：逐帧画面（240×160，256 格调色板）、按键状态（12 个键的位图）、
+  音调（合成器五个声道：两个方波、三角波、噪声、2 秒以内的 WAV）、整屏放大（取最大整数倍，四周黑边）。
+  wasm app 的导入函数是 `frame`、`buttons`、`tone`、`tone_wav`，不用权限。清单加了 `screen = "full"`。
+- `qapp::full` 是 app 这头的薄封装：`Keys`（「刚按下」由 SDK 比上一帧算）、`Frame`（画点、画方块、`show`）、`tone`。
+- `crates/qgame` 是新的 bin：`run` 开窗口（minifb，CPU 放大 3 倍），声音走 cpal；`run --headless`、`shot` 按脚本跑、存 PNG。
+  给它一个 app 目录，它自己调 cargo 编成 wasm。窗口库和声音库只有 qgame 用，设备不带。
+- 测试 app 在 `crates/qgame/block`（一个方块，十字键走，按 A 响一声）。不放 `apps/samples/`：那里的 app 会进 desk 的镜像。
+- 集成测试 `crates/qgame/tests/headless.rs`：按右 30 帧方块在 (142, 72)，靠边停住，截图默认 720×480，按住 A 只响一声。
+- 工作区给 cranelift 开了 dev 下的优化：不开时编一个小 wasm 要两秒多，开了 0.3 秒。
+- boundary-lint 加了「游戏」：运行时不认这个词。
+- 系统这边留给随时存档的状态很少：按键、最新一帧、合成器。读档时停掉合成器就行。
+- 没做：设备上的整屏页、菜单键、随时存档、样板游戏、Skill、`qgame new`、`qgame push`。Linux 开发机编 qgame 要装 libasound 的开发包。

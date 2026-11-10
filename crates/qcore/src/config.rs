@@ -90,6 +90,8 @@ pub struct AppSection {
     pub lan: bool,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
+    /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
+    pub screen: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
@@ -115,6 +117,7 @@ impl Default for AppSection {
             mcu: false,
             lan: false,
             rate_hz: 0,
+            screen: String::new(),
             stick: String::new(),
             events: vec![],
             pushes_per_hour: 6,
@@ -147,6 +150,9 @@ impl AppManifest {
         }
         if a.rate_hz > 200 {
             anyhow::bail!("{}：rate_hz 最多 200", path.display());
+        }
+        if !a.screen.is_empty() && a.screen != "full" {
+            anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
@@ -213,6 +219,21 @@ mod app_scan_tests {
             assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
             assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
         }
+    }
+
+    /// 清单的 screen：不写是普通页，"full" 是整屏页，别的不认（docs/adr/0030）。
+    #[test]
+    fn screen_is_empty_or_full() {
+        let dir = std::env::temp_dir().join(format!("qing-screen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |extra: &str| std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n{extra}")).unwrap();
+        write("");
+        assert_eq!(AppManifest::load(&dir).unwrap().app.screen, "");
+        write("screen = \"full\"\nrate_hz = 60");
+        assert_eq!(AppManifest::load(&dir).unwrap().app.screen, "full");
+        write("screen = \"half\"");
+        assert!(AppManifest::load(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 

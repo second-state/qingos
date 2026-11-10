@@ -43,7 +43,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
-- **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，硬件没买）：ADR 0030（11-10 定）。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。先在 QEMU 里做整屏页、逐帧画面、按键状态、音调。
+- **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，硬件没买）：ADR 0030（11-10 定）。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。
+  11-10 开发机上跑通：四样能力在 `qmcp::full`，`qgame run / --headless / shot` 在 `crates/qgame`，测试 app 是 `crates/qgame/block`。下一步接进设备的运行时，在 QEMU 里验。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。
@@ -63,7 +64,7 @@ dragon 说先不做：页上的按钮过守门人、每天打扰的总次数、R
 
 crates/qtypes（能力声明、卡、结果：纯数据，运行时和 app 共用）· qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
-qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）·
+qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）· qgame（开发机上跑整屏 app 的命令行）·
 apps/（agenda、list、family、duck 四个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）· sim/vibeduck（小黄鸭的 MuJoCo 仿真）·
 image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）· demo-day.{txt,sh}（七场景）
 

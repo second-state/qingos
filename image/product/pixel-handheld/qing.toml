@@ -3,7 +3,7 @@
 # 只能写机型没写的表。这里只换主题：点阵字、方角、没有阴影，开像素画法。
 
 [screen.theme]                       # 主题（docs/adr/0017）：名字见 crates/qcore/src/config.rs 的 ThemeCfg
-pixel = 2                            # 像素画法：720×480 的屏在 360×240 上画，一个点放大成 2×2
+pixel = true                         # 像素画法。放大几倍归形态：机型 game 是掌机，720×480 的屏在 360×240 上画，一个点放大成 2×2
 font_text = "pixel"                  # 缝合像素字体 12px（OFL），游戏里的点阵字也是它
 font_title = "pixel"
 font_number = "pixel"

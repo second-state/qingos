@@ -50,7 +50,7 @@ near_cm = 80             # 距离传感器报的数小于这个就算“有人�
 [screen]
 enabled = true                       # 小屏：可选的脸。QEMU 里是 virtio-gpu；没屏的设备关掉或者不带 screen 特性编
 device = "/dev/dri/card0"
-form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
+form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）/ handheld 掌机（全画）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
 # rotate = 90                        # 屏转几度用（0 / 90 / 180 / 270）：竖的面板横着用写 90 或 270，画面和触摸都在用户态转
 # 主题（docs/adr/0017）不写，用默认的。家庭时光屏的那组在 image/product/family-display/。

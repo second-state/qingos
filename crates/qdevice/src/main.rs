@@ -168,6 +168,7 @@ async fn main() -> Result<()> {
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
             home_full: cfg.screen.home == "full",
+            mic: cfg.audio.mic,
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),

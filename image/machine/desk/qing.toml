@@ -67,7 +67,7 @@ near_cm = 80
 [screen]
 enabled = true                        # 板子上现在没有 /dev/dri（屏要 msm drm，上板再开），起不来就不画；QEMU virt 里有
 device = "/dev/dri/card0"
-form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）
+form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）/ handheld 掌机（全画）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
 rotate = 90                          # 微雪 8 寸屏是竖的（800×1280），横着用。2026-10-20 上板看过：90 是正的。QCM2290 硬件转不了，这里转
 # 主题（docs/adr/0017）不写，用默认的（照 iOS 的那套）。家庭时光屏的那组在 image/product/family-display/。

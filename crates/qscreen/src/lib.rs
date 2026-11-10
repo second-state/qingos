@@ -60,6 +60,8 @@ pub enum Form {
     Watch,
     /// 手环：只有念的话的第一句。
     Band,
+    /// 掌机：3.4 寸、720×480 的横屏，拿在手里看（ADR 0030）。全画，和桌面一样。
+    Handheld,
 }
 
 impl Form {
@@ -67,7 +69,7 @@ impl Form {
     pub fn min_text(self) -> f32 {
         match self {
             Form::Desk => 14.0,
-            Form::Watch | Form::Band => 12.0,
+            Form::Watch | Form::Band | Form::Handheld => 12.0,
         }
     }
 
@@ -75,7 +77,17 @@ impl Form {
     /// 手表、手环还没有真机，先和桌面一样；做手表时照真屏定。
     pub fn text_scale(self) -> f32 {
         match self {
-            Form::Desk | Form::Watch | Form::Band => 1.0,
+            Form::Desk | Form::Watch | Form::Band | Form::Handheld => 1.0,
+        }
+    }
+
+    /// 像素画法开着时，一个画点放大成几个屏上的点（ADR 0030 第 19 条）。
+    /// 字和按钮的大小不跟它变（画布按宽算比例），变的是像素画的点有多粗：屏的点越密，放得越大。
+    /// 掌机 720×480 在 360×240 上画。别的形态还没有用像素主题的产品，先取 3。
+    pub fn pixel_size(self) -> u32 {
+        match self {
+            Form::Handheld => 2,
+            Form::Desk | Form::Watch | Form::Band => 3,
         }
     }
 }
@@ -85,6 +97,7 @@ impl Form {
         match s.trim() {
             "watch" | "手表" => Form::Watch,
             "band" | "手环" => Form::Band,
+            "handheld" | "掌机" => Form::Handheld,
             _ => Form::Desk,
         }
     }
@@ -107,6 +120,8 @@ pub struct Options {
     pub rotate: u32,
     /// 家只列跑着的整屏 app（ADR 0031）。
     pub home_full: bool,
+    /// 机型有麦克风（qing.toml 的 `[audio] mic`）。没有就不画卡流入口、模型和声音的图标、灯环状态。
+    pub mic: bool,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -482,6 +497,8 @@ pub(crate) struct View {
     pub full_menu: bool,
     /// 家只列整屏 app（ADR 0031）。
     pub home_full: bool,
+    /// 机型有麦克风。没有就不画说话的东西。
+    pub mic: bool,
     /// 十字键选中的那个按钮：屏上看得到的按钮里的第几个（ADR 0031）。没按过十字键是 None，不画选中框。
     pub focus: Option<usize>,
     /// 喇叭音量 0..100：运行时报的 `Event::Volume`。菜单层上写着。
@@ -587,6 +604,7 @@ impl Default for View {
             full: None,
             full_menu: false,
             home_full: false,
+            mic: true,
             focus: None,
             home_top: 0,
             volume: 100,
@@ -738,7 +756,7 @@ impl Face {
         let size = (rot.w as u32, rot.h as u32);
         let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
         // 像素画法（ADR 0030 第 19 条）：在缩小 px 倍的画布上画，画完一个点放大成 px×px 个点。点中区跟着小画布，手指的坐标除以 px。
-        let px = qui::theme::current().pixel.max(1);
+        let px = if qui::theme::current().pixel { opts.form.pixel_size() } else { 1 };
         let mut q = qui::Qui::new(size.0 / px, size.1 / px, &opts.fonts);
         if !q.text.has_fonts() {
             // 一个字体都没有，排版库会直接 panic，整个运行时跟着退出（2026-10-20 上板，没有数据盘时一直重启）。
@@ -750,6 +768,7 @@ impl Face {
             let mut v = view.lock().unwrap();
             v.rotate = rot.degrees;
             v.home_full = opts.home_full;
+            v.mic = opts.mic;
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));

@@ -245,7 +245,7 @@ impl TextSystem {
     fn attrs(&self, st: &TextStyle) -> Attrs<'static> {
         let face = st.face();
         // 像素画法：字全用像素字体，只有一种粗细（没有粗体，硬加粗会糊成一团）。
-        if crate::theme::current().pixel > 0 {
+        if crate::theme::current().pixel {
             if let Some(n) = self.roles.get(&Font::Pixel) {
                 return Attrs::new().family(Family::Name(n)).weight(Weight::NORMAL);
             }
@@ -378,7 +378,7 @@ impl TextSystem {
             return;
         }
         let st = &pixel_snap(st);
-        let crisp = crate::theme::current().pixel > 0;
+        let crisp = crate::theme::current().pixel;
         let color = st.color;
         let key = LayoutKey {
             text: text.to_string(),
@@ -462,7 +462,7 @@ impl TextSystem {
 /// 像素画法开着时字号取 12 的整数倍（往下取，最小 12），行高取整：点阵字的点才对得上画布的点（ADR 0030 第 19 条）。
 fn pixel_snap(st: &TextStyle) -> TextStyle {
     let mut t = *st;
-    if crate::theme::current().pixel > 0 {
+    if crate::theme::current().pixel {
         t.size = ((st.size / 12.0).floor() * 12.0).max(12.0);
     }
     t

@@ -4,11 +4,7 @@
 怎么写 app 看 docs/APP.md。
 
 - `apps/<名字>/`：真 app。
-- `apps/duckpush`：样板游戏（整屏页，docs/adr/0030 第 16 条）。给游戏机，现在的机型都不预装。
-- `apps/ironcamp`：游戏《铁壳守营》，俯视的坦克战，二十关。也只给游戏机。
-- `apps/courier`：游戏《疾风邮差》，横版跳跃，六关，替了样板《鸭鸭快跑》。也只给游戏机。
-- `apps/thunder`：游戏《雷霆突击》，横版射击，四关，替了样板《鸭鸭水枪队》。也只给游戏机。
-  怎么做这种游戏看 `skills/qgame/SKILL.md`。
+- 游戏机的游戏不在这里：在公开的 vibegame-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vg` 包。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。
 

@@ -1,7 +1,7 @@
-//! 整屏页（ADR 0030）。画面、按键、合成器在公开的 `qingos-host` 里，设备和开发机上的 `vibegame` 用同一份。
+//! 整屏页（ADR 0030）。画面、按键、合成器在公开的 `qfull` 里，设备和开发机上的 `vibegame` 用同一份。
 //! 这里只多一样设备上才有的：把声音交给音频进程。
 
-pub use qingos_host::full::*;
+pub use qfull::full::*;
 use std::sync::Arc;
 
 /// 设备上交给音频进程的采样率：和通话一样 16 kHz。

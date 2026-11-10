@@ -40,6 +40,8 @@ EXTRA=()
 # 启动分区的替身（FAT）：验“这次启动算成功”和升级。
 SLOT=""
 [ -f "$OUT/qing-esp.img" ] && EXTRA+=(-drive "file=${QING_ESP:-$OUT/qing-esp.img},if=virtio,format=raw") && SLOT=" qing.slot=a"
+# 插着的卡：QING_CARD=<FAT 盘的文件>（image/game-test.sh 验从卡上装 app）。
+[ -n "${QING_CARD:-}" ] && EXTRA+=(-drive "file=$QING_CARD,if=virtio,format=raw,readonly=on")
 # 声卡：virtio-snd，播放写到 WAV 文件（QEMU 的 wav 后端只有播放）。
 EXTRA+=(-device virtio-sound-pci,audiodev=snd0 -audiodev "wav,id=snd0,path=${QING_SAID:-$OUT/said.wav}")
 # 小屏：virtio-gpu。没有窗口（-nographic），用 QEMU 的监视器截图看：

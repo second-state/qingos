@@ -185,8 +185,8 @@ struct Inner {
     tick: Option<TypedFunc<(), ()>>,
 }
 
-/// 引擎的配置：和开发机上编本机码的用同一份（在公开的 qingos-host 里）。
-pub use qingos_host::config;
+/// 引擎的配置：和开发机上编本机码的用同一份（在公开的 qfull 里）。
+pub use qfull::config;
 
 /// wasm 的引擎：全局一个。开着 epoch：一条线程每秒加一，调用前设 deadline，到了就 trap。
 fn engine() -> Result<&'static Engine> {
@@ -967,7 +967,7 @@ impl WasmApp {
         &self.blueprint.full
     }
 
-    /// 调一次 `qing_tick`。`every` 的线程调它；开发机上的 `vibegame` 用 qingos-host 的装载器。trap 了实例重建。
+    /// 调一次 `qing_tick`。`every` 的线程调它；开发机上的 `vibegame` 用 qfull 的装载器。trap 了实例重建。
     pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
         let Some(tick) = g.tick.clone() else { return };
@@ -1201,6 +1201,48 @@ mod tests {
         assert!(e.to_string().contains("出错"), "{e}");
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "重建之后照常回");
         DEADLINE.store(DEADLINE_SECS, Ordering::Relaxed);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// 随时存档（ADR 0030 第 20 条）：存下以后接着玩一段，读档再按同样的键玩同样一段，画面一模一样。
+    /// 别的 app 的存档不读。用 crates/full-block，要先编好：cargo build --release --target wasm32-unknown-unknown -p full-block。
+    #[cfg(feature = "wasm-compile")]
+    #[test]
+    fn save_and_load_replay_the_same() {
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_block.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_block.wasm，跳过");
+            return;
+        }
+        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 16, None, Default::default(), Bus::new()).unwrap();
+        let keys = |n: u64| crate::full::key::RIGHT | if n % 40 < 8 { crate::full::key::DOWN } else { 0 };
+        let step = |n: u64| {
+            app.full().set_buttons(keys(n));
+            app.tick();
+        };
+        for n in 0..60 {
+            step(n);
+        }
+        let save = app.snapshot().unwrap();
+        let run = || {
+            for n in 60..120 {
+                step(n);
+            }
+            app.full().last_frame().unwrap().pixels
+        };
+        let a = run();
+        app.restore(&save).unwrap();
+        let b = run();
+        assert!(a == b, "读档以后按同样的键，画面该一样");
+        app.restore(&save).unwrap();
+        let before = { app.tick(); app.full().last_frame().unwrap().pixels };
+        assert!(a != before, "存档以后玩的那一段要动了画面，不然测不出什么");
+        const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
+        let path = std::env::temp_dir().join(format!("qing-other-{}.wasm", std::process::id()));
+        std::fs::write(&path, (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()).unwrap();
+        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
+        let e = other.restore(&save).unwrap_err();
+        assert!(e.to_string().contains("另一个版本"), "{e}");
         let _ = std::fs::remove_file(&path);
     }
 

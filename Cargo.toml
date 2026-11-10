@@ -34,7 +34,7 @@ chrono = "0.4"
 # 写 app 的库和整屏页的系统这头在公开的 qingos-sdk 里（ADR 0034）。本机一起改时，上一层目录的 .cargo/config.toml 用 [patch] 指到本地。
 qtypes = { git = "https://github.com/longzhi/qingos-sdk" }
 qapp = { git = "https://github.com/longzhi/qingos-sdk" }
-qingos-host = { git = "https://github.com/longzhi/qingos-sdk" }
+qfull = { git = "https://github.com/longzhi/qingos-sdk" }
 
 # 回声消除每 10 ms 算一块，要快：不按体积优化。测试里也开优化，不然合成回声的测试很慢。
 [profile.release.package.sonora]

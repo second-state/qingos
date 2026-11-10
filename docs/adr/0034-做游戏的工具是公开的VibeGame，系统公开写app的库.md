@@ -22,14 +22,14 @@
 
    | 仓库 | 放什么 | 依赖 |
    |---|---|---|
-   | `longzhi/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qingos-host`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
+   | `longzhi/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qfull`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
    | `longzhi/vibegame-sdk` | 库 `vibegame`、命令行 `vibegame`、浏览器版、Skill、模板、四款样板游戏、规格文档 | `qingos-sdk` |
    | `longzhi/qingos`（私有） | 运行时、镜像、掌机收包装包 | `qingos-sdk` |
 
    - **代码在它该在的仓库里改。** 三个库的源码在 `qingos-sdk`，QingOS 和 `vibegame-sdk` 用 git 依赖钉它的一个提交（Cargo.lock）。
    - 本机一起改时，上一层目录（`agentos/`）放一份不进仓库的 `.cargo/config.toml`，用 `[patch]` 把 git 依赖指到本地的 `qingos-sdk`。
      出镜像在 docker 里，看不到这份配置，用的是钉住的那个提交：改了 `qingos-sdk` 要先推送、再更新 Cargo.lock。
-   - 掌机上跑游戏和电脑上的 `vibegame` 用 `qingos-host` 里同一份画面和声音代码。
+   - 掌机上跑游戏和电脑上的 `vibegame` 用 `qfull` 里同一份画面和声音代码。
    - 开源协议：MIT。
 
 3. **一个包：`<名字>.vg`。** 就是 `qing app pack` 的 tar.gz（清单、`.wasm`、`.cwasm`、封面、素材），只换扩展名。
@@ -43,8 +43,10 @@
    - `pair`、`push [--watch]`：配对一台掌机，Wi‑Fi 推过去，装完马上开。
    - `skill install`：把 Skill 装进 Claude Code 和 Codex（同一种 `SKILL.md`）。
 5. **装进掌机三条路，都是同一个包。**
-   - Wi‑Fi：设置里开「开发者模式」，屏上出四位数，电脑上 `vibegame pair` 输一次。以后同名游戏的更新直接换，存档留着；新游戏第一次装，掌机上问一次。
-   - TF 卡：卡上一个 FAT 分区叫「游戏」，把 `.vg` 拖进去，开机时装上。
+   - Wi‑Fi：设置里开「开发者模式」，设置 → 系统里有控制台的口令，电脑上 `vibegame pair` 输一次。以后同名游戏的更新直接换，存档留着；新游戏第一次装，掌机上问一次，按 A 才装。
+     接口是控制台的 `/api/apps/push`，名字是系统的，不带产品的名字。只收不要权限的整屏 app，要权限的走控制台「装 app」。
+   - TF 卡：卡上的 FAT 分区里一个「游戏」目录，把 `.vg` 拷进去，开机时装上。卡是人插的，不问。
+     qinit 把启动分区以外的 FAT 分区只读挂到 `/run/card`。目录名和扩展名写在机型配置的 `[card]` 里，运行时不认「游戏」这个词。
    - 网址：控制台的「从网址装」，现在就有。
 6. **四款样板游戏公开**，放在 `vibegame-sdk/examples/`。QingOS 仓库里不再放游戏的代码。游戏机的镜像装 `.vg` 包，和别人装游戏走同一条路。
 7. **产品 `pixel-handheld` 改名 `vibegame`。** 机型 `game` 不改：机型指那块硬件。

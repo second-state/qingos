@@ -31,6 +31,16 @@ pub struct Config {
     #[serde(rename = "app")]
     pub apps: Vec<AppRef>,
     pub apps_dirs: Vec<String>,
+    /// 插着的卡上装哪些 app 包（ADR 0034）。机型的配置写，空着不装。
+    pub card: CardCfg,
+}
+
+/// 卡上的 app 包：开机时 qinit 把卡只读挂到 /run/card，运行时装 `dir` 下扩展名是 `ext` 的文件。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CardCfg {
+    pub dir: String,
+    pub ext: String,
 }
 
 /// 配置里指到一个 app 目录。

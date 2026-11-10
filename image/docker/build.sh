@@ -16,7 +16,10 @@ TAG=qing-build:$(cat image/docker/Dockerfile image/docker/musl-cc.sh | shasum | 
 docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/docker
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --git-common-dir)
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" "$TAG" bash -c '
+# 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
+MOUNTS=()
+for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
   if [ "$ARCH" = arm64 ]; then

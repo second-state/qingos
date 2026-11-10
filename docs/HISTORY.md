@@ -1162,3 +1162,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 测试：游戏里 19 个单元测试，其中一个查每关都走得到大怪，一个查四个大怪都打得死。`samples.rs` 跑真 wasm 查枪声和音乐一起响。
 - 顺手修了 SDK 的 `Frame::rect`：最底下一行往右画出界会越界崩掉。
 - 《烈空战机》dragon 说先停下，没开始做。
+
+## 2026-11-11 做游戏的工具公开成 VibeGame；设备上能推、能从卡上装
+
+- 照 ModRetro Chromatic 的思路，做游戏的一整套挪出 QingOS，成了公开的 VibeGame（ADR 0034）。私有仓库改名 longzhi/qingos。
+- 两个公开仓库，都在 QingOS 平级：
+  - `../qingos-sdk`：qtypes、qapp、qfull（整屏页的系统这头，设备和开发机共用）。源码只在这里，QingOS 用 git 依赖。
+  - `../vibegame-sdk`：`vibegame` 库（自带中英文点阵字）、`vibegame` 命令行、网页版、Skill、模板《捡星星》、四款游戏。
+- 本机一起改时，`../.cargo/config.toml` 的 patch 把 git 依赖指到本地。出镜像时加 `QING_MOUNT=` 把它挂进容器。
+- 命令行：doctor、new、run（窗口、--headless）、shot（几帧、--crop）、web（一个 HTML）、pack（.vg）、pair、push（--watch）、skill install。
+- 设备这头：
+  - 开发者模式下 `/api/apps/push`：同名的直接换、打开；新的屏上问「装《X》吗」，按 A 才装；要权限的推不进来。
+  - 机型配置的 `[card]`：qinit 把启动分区以外的 FAT 分区只读挂到 /run/card，运行时装 `游戏/*.vg`。卡是人插的，不问。
+  - `image/push-test.sh` 在 QEMU 里验两条路。镜像带的四款游戏换成 `image/packages/*.vg`。
+- 网页版在浏览器里试过：点得快的一下以前会丢，改成那一帧也算按着；页面看不见时游戏和声音停下。
+- 补回了随时存档的测试，现在在 qmcp 里，用 `crates/full-block`。
+- 放整屏 app 的库原来叫 qingos-host，dragon 定了改叫 qfull：和 qtypes、qapp 一排，和 `qapp::full` 对上。
+- 还没推：两个公开仓库等最后验完再推。

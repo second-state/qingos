@@ -64,6 +64,7 @@ fn main() {
     std::thread::spawn(start_remoteprocs);
     // 启动分区先挂：没有状态盘时，数据盘（字体）可以放在启动分区上（install.sh 拷过去）。
     mount_esp();
+    mount_card();
     mount_data_disk();
     let dev = dev_mode();
     if dev {
@@ -611,6 +612,25 @@ fn mount_esp() {
             return;
         }
         let _ = nix::mount::umount(ESP_DIR);
+    }
+}
+
+/// 插着的卡（ADR 0034）：启动分区以外的 FAT 分区，只读挂到 /run/card。运行时照机型配置的 `[card]` 从里面装 app 包。
+/// 只读：拔卡、断电都不伤卡。没有就算了。
+const CARD_DIR: &str = "/run/card";
+
+fn mount_card() {
+    let mounts = fs::read_to_string("/proc/mounts").unwrap_or_default();
+    let esp = mounts.lines().find(|l| l.split_whitespace().nth(1) == Some(ESP_DIR)).and_then(|l| l.split_whitespace().next()).map(str::to_string);
+    let _ = fs::create_dir_all(CARD_DIR);
+    for dev in block_devices() {
+        if esp.as_deref() == Some(dev.as_str()) || !is_fat(&dev) {
+            continue;
+        }
+        if mount(Some(dev.as_str()), CARD_DIR, Some("vfat"), ESP_FLAGS | MsFlags::MS_RDONLY, Some(ESP_OPTS)).is_ok() {
+            say(&format!("卡 {dev} 挂到 {CARD_DIR}（只读）"));
+            return;
+        }
     }
 }
 

@@ -1504,7 +1504,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "qingos-host"
+name = "qfull"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -1530,7 +1530,7 @@ dependencies = [
  "futures-util",
  "nix",
  "qcore",
- "qingos-host",
+ "qfull",
  "qnet",
  "serde_json",
  "tokio",

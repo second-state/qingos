@@ -38,6 +38,11 @@ pub enum Sys {
     PowerAsk {
         until: Instant,
     },
+    /// 开发机推来一个新 app（控制台 /api/apps/push，ADR 0034）：问人装不装。到 `until` 没人按算不装。
+    InstallAsk {
+        title: String,
+        until: Instant,
+    },
 }
 
 /// 屏上问 agent（设计稿上点了「问 AI」）：在听、在等回答、回答了、没连上。
@@ -201,6 +206,8 @@ pub enum Act {
     LoadFrom(u8),
     /// 开整屏 app 时问的那句：true 是「接着玩」（读关机前存的那份），false 是「从头开始」。哪个都用掉那份。
     AutoResume(bool),
+    /// 装不装开发机推来的 app。
+    Install(bool),
     /// 卸有存档的 app 时问的那句：None 是取消，Some(true) 连存档一起删，Some(false) 存档留着。
     UninstallSaves(Option<bool>),
     /// agent 页：展开 / 收起一个人格。
@@ -389,6 +396,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::Reboot => bus.emit(Event::Reboot),
         Act::PowerOff(false) => v.sys = Sys::None,
+        Act::Install(yes) => {
+            crate::install_reply(yes);
+            v.sys = Sys::None;
+        }
         Act::PowerOff(true) => {
             auto_save(v);
             v.sys = Sys::Off { reboot: false };
@@ -733,6 +744,9 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     v.touched = Instant::now();
     if down & crate::input::KEY_B != 0 {
         if matches!(v.sys, Sys::PowerAsk { .. }) {
+            v.sys = Sys::None;
+        } else if matches!(v.sys, Sys::InstallAsk { .. }) {
+            crate::install_reply(false);
             v.sys = Sys::None;
         } else if v.entry.is_some() {
             v.entry = None;
@@ -1177,6 +1191,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let right = match &v.sys {
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
+        Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
@@ -3419,11 +3434,43 @@ pub(crate) fn power_key(v: &mut View) {
     }
 }
 
-/// 关机的问话没人点，到点收起。
+/// 关机的问话、装不装的问话没人点，到点收起。
 pub(crate) fn power_tick(v: &mut View) {
     if matches!(v.sys, Sys::PowerAsk { until } if until < Instant::now()) {
         v.sys = Sys::None;
     }
+    if matches!(v.sys, Sys::InstallAsk { until, .. } if until < Instant::now()) {
+        crate::install_reply_gone();
+        v.sys = Sys::None;
+    }
+}
+
+/// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
+pub(crate) fn install_ask_open(v: &mut View, title: String) {
+    if matches!(v.sys, Sys::None | Sys::PowerAsk { .. } | Sys::InstallAsk { .. }) {
+        v.sys = Sys::InstallAsk { title, until: Instant::now() + INSTALL_ASK_FOR };
+        v.focus = None;
+    } else {
+        crate::install_reply_gone();
+    }
+}
+
+/// 装不装等人按多久。开发机那头等得比这个久一点。
+pub const INSTALL_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
+    let content = vec![
+        El::vfill(),
+        El::text(format!("装《{title}》吗？"), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text("开发机推来的新 app。以后同一个再推来不问。", TextStyle::new(fs_body(), ink2())).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), "装"), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), "不装"), El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text("按 A 装，按 B 不装", TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1("装 app"), None, content, landscape)
 }
 
 const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
@@ -5139,6 +5186,42 @@ mod tests {
         game.home_top = 1;
         nav(&mut game, crate::input::KEY_B, &[], &[]);
         assert_eq!((game.tab, game.home_top), (Tab::Home, 0));
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn pushed_app_asks_once_and_replies() {
+        let _theme = theme_lock();
+        let bus = Bus::new();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        let ask = |v: &mut View| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            *crate::INSTALL_REPLY.lock().unwrap() = Some(tx);
+            install_ask_open(v, "抓星星".into());
+            rx
+        };
+        // A 选「装」：回 true，问话收起。
+        let rx = ask(&mut v);
+        let mut shown = String::new();
+        all_text(&build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut shown);
+        assert!(shown.contains("装《抓星星》吗？"), "{shown}");
+        act(&mut v, Act::Install(true), &bus, None);
+        assert_eq!((rx.try_recv().ok(), &v.sys), (Some(true), &Sys::None));
+        // B：不装。
+        let rx = ask(&mut v);
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert_eq!((rx.try_recv().ok(), &v.sys), (Some(false), &Sys::None));
+        // 没人按：到点收起，问的那头马上知道（不用等到自己超时）。
+        let rx = ask(&mut v);
+        v.sys = Sys::InstallAsk { title: "抓星星".into(), until: Instant::now() - std::time::Duration::from_secs(1) };
+        power_tick(&mut v);
+        assert_eq!(v.sys, Sys::None);
+        assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
+        // 升级的时候不问。
+        v.sys = Sys::Upgrading { text: String::new(), done: false };
+        let rx = ask(&mut v);
+        assert!(matches!(v.sys, Sys::Upgrading { .. }) && rx.try_recv().is_err());
     }
 
     #[test]

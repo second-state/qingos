@@ -795,6 +795,13 @@ impl WasmApp {
                 loop {
                     next += period;
                     let Some(app) = weak.upgrade() else { return };
+                    // 整屏的 app 不在前台、或者系统层叠在上面：这一帧不调（ADR 0030 第 5 条）。
+                    if app.full().paused() {
+                        drop(app);
+                        std::thread::sleep(period);
+                        next = std::time::Instant::now();
+                        continue;
+                    }
                     let t0 = std::time::Instant::now();
                     app.tick();
                     drop(app);

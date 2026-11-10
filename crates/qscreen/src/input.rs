@@ -23,6 +23,8 @@ pub enum Gesture {
     SwipeHorizontal(i32),
     /// 电源键按下去了。
     Power,
+    /// 菜单键按下去了（ADR 0030：整屏页上它永远归系统）。
+    Menu,
 }
 
 const EV_SYN: u16 = 0;
@@ -154,6 +156,107 @@ pub fn start_power(tx: Sender<Gesture>) -> Vec<String> {
     found
 }
 
+/// 游戏键按着的位图（和 `qmcp::full::key` 的位一样）。键盘和手柄的线程写，画屏的线程每帧读。
+pub static BUTTONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 上次取过以后按下过的游戏键。短按在两次读之间按完也记得住：画屏的线程画一页要好几十毫秒，只看 [`BUTTONS`] 会漏。
+pub static PRESSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// A 键、B 键的位。菜单层上用。
+pub const KEY_A: u32 = 1 << 4;
+pub const KEY_B: u32 = 1 << 5;
+
+/// 一个 evdev 键对到哪个游戏键。`None` 的位是菜单键。
+/// 键盘照 qgame 的键位（方向键、X=A、Z=B、S=X、A=Y、Q=L1、W=R1、回车=Start、右 Shift=Select、Esc=菜单），QEMU 里用。
+/// 手柄照 Linux 的 gamepad 码。RG 34XXSP 上哪个码是 A，到手核对（ADR 0030）。
+const KEYMAP: &[(u16, Option<u32>)] = &[
+    (103, Some(1 << 0)),  // KEY_UP
+    (108, Some(1 << 1)),  // KEY_DOWN
+    (105, Some(1 << 2)),  // KEY_LEFT
+    (106, Some(1 << 3)),  // KEY_RIGHT
+    (45, Some(1 << 4)),   // KEY_X → A
+    (44, Some(1 << 5)),   // KEY_Z → B
+    (31, Some(1 << 6)),   // KEY_S → X
+    (30, Some(1 << 7)),   // KEY_A → Y
+    (16, Some(1 << 8)),   // KEY_Q → L1
+    (17, Some(1 << 9)),   // KEY_W → R1
+    (28, Some(1 << 10)),  // KEY_ENTER → Start
+    (54, Some(1 << 11)),  // KEY_RIGHTSHIFT → Select
+    (1, None),            // KEY_ESC → 菜单
+    (0x220, Some(1 << 0)), // BTN_DPAD_UP
+    (0x221, Some(1 << 1)), // BTN_DPAD_DOWN
+    (0x222, Some(1 << 2)), // BTN_DPAD_LEFT
+    (0x223, Some(1 << 3)), // BTN_DPAD_RIGHT
+    (0x131, Some(1 << 4)), // BTN_EAST → A
+    (0x130, Some(1 << 5)), // BTN_SOUTH → B
+    (0x133, Some(1 << 6)), // BTN_NORTH → X
+    (0x134, Some(1 << 7)), // BTN_WEST → Y
+    (0x136, Some(1 << 8)), // BTN_TL → L1
+    (0x137, Some(1 << 9)), // BTN_TR → R1
+    (0x13b, Some(1 << 10)), // BTN_START
+    (0x13a, Some(1 << 11)), // BTN_SELECT
+    (0x13c, None),        // BTN_MODE → 菜单
+];
+
+/// 一个 evdev 键算哪样：游戏键的位、菜单键，或者都不是。
+pub fn map_key(code: u16) -> Option<Option<u32>> {
+    KEYMAP.iter().find(|(c, _)| *c == code).map(|(_, b)| *b)
+}
+
+/// 读键盘和手柄：有方向键或手柄十字键的设备才读。按着的游戏键写进 [`BUTTONS`]，菜单键报 [`Gesture::Menu`]。
+/// 返回读的设备。没有就是空的（桌屏上没有键盘）。
+pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
+    let mut found = Vec::new();
+    let Ok(rd) = std::fs::read_dir("/dev/input") else {
+        return found;
+    };
+    let mut paths: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))).collect();
+    paths.sort();
+    for path in paths {
+        let Ok(mut file) = std::fs::File::open(&path) else {
+            continue;
+        };
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        if !(has_key(fd, 103) || has_key(fd, 0x220)) {
+            continue;
+        }
+        found.push(path.display().to_string());
+        let tx = tx.clone();
+        std::thread::Builder::new()
+            .name("qing-buttons".into())
+            .spawn(move || {
+                use std::sync::atomic::Ordering;
+                let mut buf = [0u8; 24 * 16];
+                loop {
+                    let n = match file.read(&mut buf) {
+                        Ok(0) | Err(_) => return,
+                        Ok(n) => n,
+                    };
+                    for ev in buf[..n].as_chunks::<24>().0 {
+                        let ty = u16::from_ne_bytes([ev[16], ev[17]]);
+                        let code = u16::from_ne_bytes([ev[18], ev[19]]);
+                        let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                        if ty != EV_KEY {
+                            continue;
+                        }
+                        match map_key(code) {
+                            Some(Some(bit)) if value == 1 => {
+                                BUTTONS.fetch_or(bit, Ordering::SeqCst);
+                                PRESSED.fetch_or(bit, Ordering::SeqCst);
+                            }
+                            Some(Some(bit)) if value == 0 => {
+                                BUTTONS.fetch_and(!bit, Ordering::SeqCst);
+                            }
+                            Some(None) if value == 1 && tx.send(Gesture::Menu).is_err() => return,
+                            _ => {}
+                        }
+                    }
+                }
+            })
+            .ok();
+    }
+    found
+}
+
 #[allow(clippy::too_many_arguments)]
 fn reader(
     mut file: std::fs::File,
@@ -248,5 +351,22 @@ fn reader(
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 键盘照 qgame 的键位；Esc 和手柄的 MODE 是菜单键；别的键不算。
+    #[test]
+    fn keymap_matches_qgame() {
+        assert_eq!(map_key(103), Some(Some(1 << 0)));
+        assert_eq!(map_key(45), Some(Some(KEY_A)));
+        assert_eq!(map_key(44), Some(Some(KEY_B)));
+        assert_eq!(map_key(0x131), Some(Some(KEY_A)));
+        assert_eq!(map_key(1), Some(None));
+        assert_eq!(map_key(0x13c), Some(None));
+        assert_eq!(map_key(116), None);
     }
 }

@@ -20,6 +20,9 @@ members = [
     "crates/qui",
     "crates/qgame",
     "crates/qgame/block",
+    "apps/duckrun",
+    "apps/ducksquad",
+    "apps/duckpush",
 ]
 
 [workspace.package]

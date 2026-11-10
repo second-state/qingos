@@ -97,6 +97,18 @@ pub fn audio_socket() -> Result<std::os::unix::net::UnixDatagram> {
     Ok(theirs)
 }
 
+/// 整屏 app 的一帧声音交给音频进程（ADR 0030）：和通话走同一条 socket，前面多一个字节 `G`，长度是单数，音频进程分得开。
+/// 没有音频进程、或者它卡住了，就扔掉。
+pub fn send_game(samples: &[i16]) -> bool {
+    let Some(a) = AUDIO.get() else { return false };
+    let mut b = Vec::with_capacity(1 + samples.len() * 2);
+    b.push(b'G');
+    for s in samples {
+        b.extend_from_slice(&s.to_le_bytes());
+    }
+    a.try_send(&b).is_ok()
+}
+
 /// 打一通：连上、转帧，直到谁挂了。`id` 由 [`claim`] 占好。结束时放开编号、告诉 app 和总线。
 pub async fn run(bus: Bus, app: String, id: u64, url: String, token: String, who: String, mut rx: mpsc::UnboundedReceiver<Out>, deliver: Deliver) {
     bus.emit(Event::CallStart { app: app.clone(), id, who: who.clone() });

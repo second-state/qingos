@@ -25,6 +25,8 @@ pub struct McpProcess {
     /// 清单里的 stick：空的是不收摇杆（ADR 0021「人直接控制」）。
     pub stick: String,
     kind: Kind,
+    /// 清单写了 screen = "full"：整屏页（ADR 0030）。
+    full_screen: bool,
     /// 停了（卸了）：事件不再转给它，进程杀掉，wasm 实例等最后一个引用没了就释放。
     stopped: std::sync::atomic::AtomicBool,
 }
@@ -50,6 +52,12 @@ impl McpProcess {
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            let full_screen = spec.screen == "full";
+            // 整屏的 app 先停着：屏把它打开到前台才跑（ADR 0030 第 5 条）。
+            if full_screen {
+                app.full().pause(true);
+                app.full().synth(|s| s.set_rate(crate::full::DEVICE_RATE));
+            }
             if spec.rate_hz > 0 {
                 app.every(spec.rate_hz)?;
             }
@@ -60,6 +68,7 @@ impl McpProcess {
                 network: spec.network,
                 stick: spec.stick.clone(),
                 kind: Kind::Wasm(app),
+                full_screen,
                 stopped: std::sync::atomic::AtomicBool::new(false),
             });
             Self::forward_events(&me, spec, &bus);
@@ -116,6 +125,7 @@ impl McpProcess {
                 pending: Mutex::new(HashMap::new()),
                 next_id: AtomicU64::new(1),
             })),
+            full_screen: false,
             stopped: std::sync::atomic::AtomicBool::new(false),
         });
         tokio::spawn(reader(me.clone(), stdout, bus.clone()));
@@ -150,6 +160,14 @@ impl McpProcess {
     }
 
     /// 停：以后的事件不转了，进程杀掉。
+    /// 整屏页的状态：清单写了 screen = "full" 的 wasm app 才有（ADR 0030）。
+    pub fn full(&self) -> Option<Arc<crate::full::Full>> {
+        match &self.kind {
+            Kind::Wasm(app) if self.full_screen => Some(app.full().clone()),
+            _ => None,
+        }
+    }
+
     pub fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Kind::Process(p) = &self.kind {

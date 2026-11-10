@@ -6,6 +6,8 @@
 //! qgame shot <app> --frames N [--input 脚本] [--out a.png] [--scale K]   跑 N 帧，存最后一帧成 PNG
 //! ```
 //!
+//! 都能加 `--data 目录`：app 的 `data_write` 存进这个目录，`data_read` 从这里读。不加就存不了（回错）。
+//!
 //! `<app>` 是 app 的目录（有 Cargo.toml 就先编成 wasm，没有就找清单 command 旁边的 .wasm），或者一个 .wasm、.cwasm 文件。
 //! 画面、按键、音调和设备用同一份代码（`qmcp::full`）。
 
@@ -22,6 +24,8 @@ const USAGE: &str = "用法：
   qgame run <app> --headless --frames N [--input 脚本]   不开窗口按脚本跑，印出发的音调
   qgame shot <app> --frames N [--input 脚本] [--out 文件.png] [--scale K]   跑 N 帧，最后一帧存成 PNG（默认放大 3 倍）
 
+都能加 --data 目录：app 存的东西（data_write）放在这里，下次接着读。
+
 <app> 是 app 的目录或 .wasm、.cwasm 文件。脚本一行一条：「帧 键…」或「起-止 键…」，帧从 0 数，# 后面是注释。
 键：up down left right a b x y l1 r1 start select。";
 
@@ -33,16 +37,18 @@ struct Args {
     input: Option<PathBuf>,
     out: Option<PathBuf>,
     scale: usize,
+    data: Option<PathBuf>,
 }
 
 fn parse(mut it: impl Iterator<Item = String>) -> Result<Args> {
     let cmd = it.next().context("少了命令")?;
-    let mut a = Args { cmd, app: String::new(), headless: false, frames: None, input: None, out: None, scale: 3 };
+    let mut a = Args { cmd, app: String::new(), headless: false, frames: None, input: None, out: None, scale: 3, data: None };
     while let Some(x) = it.next() {
         match x.as_str() {
             "--headless" => a.headless = true,
             "--frames" => a.frames = Some(it.next().context("--frames 后面要数")?.parse().context("--frames 要整数")?),
             "--input" => a.input = Some(it.next().context("--input 后面要文件")?.into()),
+            "--data" => a.data = Some(it.next().context("--data 后面要目录")?.into()),
             "--out" => a.out = Some(it.next().context("--out 后面要文件")?.into()),
             "--scale" => a.scale = it.next().context("--scale 后面要数")?.parse().context("--scale 要整数")?,
             s if s.starts_with("--") => bail!("不认识 {s}"),
@@ -75,7 +81,10 @@ fn run(args: Vec<String>) -> Result<()> {
         None => script::Script::default(),
     };
     let (name, module) = resolve(Path::new(&a.app))?;
-    let mut p = Player::load(&name, &module)?;
+    if let Some(d) = &a.data {
+        std::fs::create_dir_all(d).with_context(|| format!("建不了 {}", d.display()))?;
+    }
+    let mut p = Player::load(&name, &module, a.data.clone())?;
     match a.cmd.as_str() {
         "run" if a.headless => {
             let frames = a.frames.context("--headless 要 --frames N")?;

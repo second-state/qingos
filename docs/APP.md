@@ -213,6 +213,16 @@ qgame shot crates/qgame/block --frames 30 --input 脚本 --out a.png  # 第 30 �
 `<app>` 是 app 的目录（有 Cargo.toml 就先编成 wasm）或一个 .wasm 文件。脚本一行一条：`0-29 right` 是前 30 帧按着右，`30 a` 是第 30 帧按 A。
 `qgame` 在 `crates/qgame`，装到 PATH 用 `cargo install --path crates/qgame`，或者 `cargo run -p qgame -- run …`。
 例子是 `crates/qgame/block`：一个方块，十字键走，按 A 响一声。它不在 `apps/` 下，不进镜像。
+加 `--data 目录`，app 用 `data_write` 存的东西放在那个目录里，下次接着读。
+
+`qapp::full` 里还有几样小工具（只在 app 里，系统不认）：
+
+- `Sprite::art` 用字符画写精灵，`frame.blit` 画上去。精灵和地图块里颜色格 0 是透明。
+- `TileMap` 是地图块，`Camera::follow` 让画面跟着主角走。
+- 点阵字：`frame.text(&FONT, …)`。`FONT` 用 `scripts/bake-font.py` 从缝合像素字体烘出来，只带你用到的字。
+- 音乐：`Track::parse` 读音符（`C4 E4 G4:2 r`），`Music::tick` 每帧调一次。音效用 `Music::sfx`，音乐让出那个声道。
+
+三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`。做法看 `skills/qgame/SKILL.md`。
 
 ### 和别的设备上的自己说话：局域网的通道
 

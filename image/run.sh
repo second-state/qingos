@@ -52,6 +52,8 @@ EXTRA+=(-vga none -device "virtio-gpu-pci,xres=${RES%x*},yres=${RES#*x}" -monito
 EXTRA+=(-device i6300esb -action watchdog=reset)
 # 开机时钟从哪起：QING_RTC=1970-01-01T00:00:00 模拟板子断电后（RTC 写不进，从 1970 年走起），验对时以前不发走表。
 [ -n "${QING_RTC:-}" ] && EXTRA+=(-rtc "base=$QING_RTC")
+# 键盘：游戏键（ADR 0030）。监视器里 sendkey right 1000 按住右键一秒（image/game-test.sh）。
+EXTRA+=(-device virtio-keyboard-pci)
 EXTRA+=(-device virtio-tablet-pci -qmp "unix:${QING_QMP:-$OUT/qmp.sock},server=on,wait=off")
 # MCU 那条线：宿主机上是 unix socket，用 qmcu-sim --socket 连上去当 MCU。
 EXTRA+=(-chardev "socket,id=mcu,path=${QING_MCU:-$OUT/mcu.sock},server=on,wait=off")

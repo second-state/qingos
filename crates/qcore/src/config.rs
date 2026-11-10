@@ -192,6 +192,7 @@ impl AppManifest {
             mcu: a.mcu,
             lan: a.lan,
             rate_hz: a.rate_hz,
+            screen: a.screen.clone(),
             stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
@@ -409,6 +410,9 @@ pub struct CapProcess {
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,
+    /// 清单的 screen："full" 是整屏页（docs/adr/0030）。整屏的 app 只在前台时才被定频调用。
+    #[serde(default)]
+    pub screen: String,
     /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
     #[serde(default)]
     pub stick: String,
@@ -911,6 +915,8 @@ pub struct ScreenCfg {
     /// 屏转几度用：0 / 90 / 180 / 270。竖的面板（800×1280）横着用写 90 或 270，画面和触摸都在用户态转。
     /// 硬件转不了（QCM2290 没有旋转器），所以在这里转。
     pub rotate: u32,
+    /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
+    pub home: String,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -950,6 +956,7 @@ impl Default for ScreenCfg {
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,
+            home: String::new(),
         }
     }
 }

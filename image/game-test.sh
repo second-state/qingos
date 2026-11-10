@@ -5,7 +5,7 @@
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   B 退出回家；再选第一款游戏开。
-# block 是 crates/qingos-host/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
+# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   （像素主题：前面加 PRODUCT=vibegame）
@@ -27,7 +27,7 @@ cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || e
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/block/bin"
-cp crates/qingos-host/block/app.toml "$STATE_DIR/apps/block/"
+cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
 target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 

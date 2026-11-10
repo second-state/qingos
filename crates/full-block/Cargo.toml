@@ -9,4 +9,4 @@ description = "整屏页的测试 app：整屏页上一个方块，十字键移�
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-qapp = { path = "../../qapp" }
+qapp.workspace = true

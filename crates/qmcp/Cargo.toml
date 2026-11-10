@@ -8,7 +8,7 @@ description = "qing · 核心和能力进程之间的线：MCP 协议，stdio �
 [dependencies]
 qcore = { path = "../qcore" }
 qnet = { path = "../qnet" }
-qingos-host = { path = "../qingos-host" }
+qingos-host.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "process", "net"] }
 serde_json.workspace = true
 async-trait.workspace = true

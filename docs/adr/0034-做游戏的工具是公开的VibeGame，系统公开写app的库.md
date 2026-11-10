@@ -24,10 +24,11 @@
    |---|---|---|
    | `longzhi/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qingos-host`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
    | `longzhi/vibegame-sdk` | 库 `vibegame`、命令行 `vibegame`、浏览器版、Skill、模板、四款样板游戏、规格文档 | `qingos-sdk` |
-   | `longzhi/qingos`（私有） | 运行时、镜像、掌机收包装包，和上面三个库的源码 | 自己 |
+   | `longzhi/qingos`（私有） | 运行时、镜像、掌机收包装包 | `qingos-sdk` |
 
-   - **源码只有一份，在 QingOS 仓库里。** `scripts/publish-sdk.sh` 把三个库单向拷进 `qingos-sdk`，提交信息记着来源的提交号。
-     开发 QingOS 照旧，改 `qtypes` 不用先动公开仓库。公开仓库里不改代码。
+   - **代码在它该在的仓库里改。** 三个库的源码在 `qingos-sdk`，QingOS 和 `vibegame-sdk` 用 git 依赖钉它的一个提交（Cargo.lock）。
+   - 本机一起改时，上一层目录（`agentos/`）放一份不进仓库的 `.cargo/config.toml`，用 `[patch]` 把 git 依赖指到本地的 `qingos-sdk`。
+     出镜像在 docker 里，看不到这份配置，用的是钉住的那个提交：改了 `qingos-sdk` 要先推送、再更新 Cargo.lock。
    - 掌机上跑游戏和电脑上的 `vibegame` 用 `qingos-host` 里同一份画面和声音代码。
    - 开源协议：MIT。
 
@@ -56,6 +57,7 @@
 
 ## 代价
 
+- `qtypes`、`qapp` 两周改了 17 次。挪出去以后，改它们要在 `qingos-sdk` 提交、推送，再回 QingOS 更新 Cargo.lock。
 - `qapp` 公开了，外面的人会用它。以后改接口要想着他们：`vibegame-sdk` 钉 `qingos-sdk` 的一个提交，改了要去那边跟上。
 - 系统升级换了 wasmtime，别人发的旧 `.vg` 要重新打包（10-22 就知道的代价）。
 - 浏览器版是第二份宿主代码（JS 写的画面、按键、合成器），声音和设备上会有细小的差别。以 `vibegame run` 和掌机为准。
@@ -67,5 +69,5 @@
 - **蓝牙装游戏**：要配对，比 Wi‑Fi 慢，没有 Wi‑Fi 做不到的事。
 - **只开一个公开仓库，把系统那块拷进去**：同一份代码两份，迟早走样。
 - **只公开从 `qapp` 拆出来的一个小核**：要改一遍 `qapp` 的结构，所有 app 重测。`qapp` 本来就是写 app 用的，`qtypes` 只是类型，没有要藏的（dragon 定）。
-- **源码挪进 `qingos-sdk`，QingOS 用 git 依赖**：这两个库两周改了 17 次，每次都要两边提交。单向拷贝没有这个麻烦。
+- **源码留在 QingOS，用脚本单向拷进 `qingos-sdk`**：开发省事，但 GitHub 上看着是两份代码，公开仓库里的代码不在那里改。dragon 定：代码在它该在的仓库里改。
 - **SDK 用机型的名字（RG34XXSP）**：换硬件就要改名，那也是别人的产品名。

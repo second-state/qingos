@@ -33,8 +33,8 @@ if grep -rn 'path = "\.\./\.\./' "$DST"/*/Cargo.toml; then echo "有依赖指到
 cd "$DST"
 git add -A
 if git diff --cached --quiet; then
-  echo "没有变化（qingos $REV）"
+  echo "没有变化（qingos ${REV}）"
 else
-  git commit -qm "从 qingos $REV 拷来" && echo "提交了：从 qingos $REV 拷来（$DST）"
+  git commit -qm "从 qingos $REV 拷来" && echo "提交了：从 qingos $REV 拷来（${DST}）"
 fi
 if [ "${PUSH:-}" = 1 ]; then git push -q origin main && echo "推送了"; fi

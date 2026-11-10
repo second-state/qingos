@@ -51,7 +51,7 @@ pub fn snapshot_png() -> Option<Vec<u8>> {
     None
 }
 
-/// 形态：哪些卡画、画几行、字多大。
+/// 屏幕类型：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     /// 桌面终端：全画。
@@ -73,7 +73,7 @@ impl Form {
         }
     }
 
-    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归形态）。
+    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归屏幕类型）。
     /// 手表、手环还没有真机，先和桌面一样；做手表时照真屏定。
     pub fn text_scale(self) -> f32 {
         match self {
@@ -83,7 +83,7 @@ impl Form {
 
     /// 像素画法开着时，一个画点放大成几个屏上的点（ADR 0030 第 19 条）。
     /// 字和按钮的大小不跟它变（画布按宽算比例），变的是像素画的点有多粗：屏的点越密，放得越大。
-    /// 掌机 720×480 在 360×240 上画。别的形态还没有用像素主题的产品，先取 3。
+    /// 掌机 720×480 在 360×240 上画。别的屏幕类型还没有用像素主题的产品，先取 3。
     pub fn pixel_size(self) -> u32 {
         match self {
             Form::Handheld => 2,
@@ -728,7 +728,7 @@ impl Face {
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
-        // 字的基准大小归形态，主题只给用途之间的比例。
+        // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;

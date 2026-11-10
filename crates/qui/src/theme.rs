@@ -51,8 +51,8 @@ pub enum CardLook {
     Frost,
 }
 
-/// 字号，按用途：桌面形态下的大小，设计稿的单位（1280 × 800）。用途之间的比例归主题；
-/// 别的形态乘它自己的倍数（`text_scale`），画的时候再按屏缩放。
+/// 字号，按用途：桌面的屏幕类型下的大小，设计稿的单位（1280 × 800）。用途之间的比例归主题；
+/// 别的屏幕类型乘它自己的倍数（`text_scale`），画的时候再按屏缩放。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sizes {
     pub clock: f32,
@@ -112,7 +112,7 @@ pub struct Theme {
     pub font_number: Font,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
-    /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归形态（`Form::pixel_size`）。
+    /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
     /// 配点阵字（`font_text = "pixel"`）、方角、没有阴影。
     pub pixel: bool,
 }
@@ -386,7 +386,7 @@ pub const DESIGN_H: f32 = 800.0;
 
 static TEXT_SCALE: std::sync::RwLock<f32> = std::sync::RwLock::new(1.0);
 
-/// 形态给的字的基准倍数（ADR 0017：多大归形态）。主题里的字号是桌面形态下的大小，画的时候乘它。
+/// 屏幕类型给的字的基准倍数（ADR 0017：多大归屏幕类型）。主题里的字号是桌面的屏幕类型下的大小，画的时候乘它。
 pub fn set_text_scale(k: f32) {
     *TEXT_SCALE.write().unwrap() = k;
 }
@@ -394,7 +394,7 @@ pub fn text_scale() -> f32 {
     *TEXT_SCALE.read().unwrap()
 }
 
-/// 圆角、阴影、字号的比例在主题里（ADR 0017）；字的基准大小归形态（`text_scale`）。
+/// 圆角、阴影、字号的比例在主题里（ADR 0017）；字的基准大小归屏幕类型（`text_scale`）。
 pub fn radius() -> f32 {
     current().radius
 }
@@ -419,7 +419,7 @@ pub fn press() -> Press {
 pub fn card_look() -> CardLook {
     current().card_look
 }
-/// 没有用途名字的字号（控件里写的 21、26 这种）：跟着主题的正文按比例变，再乘形态的倍数。默认主题下就是它本身。
+/// 没有用途名字的字号（控件里写的 21、26 这种）：跟着主题的正文按比例变，再乘屏幕类型的倍数。默认主题下就是它本身。
 pub fn fs_px(px: f32) -> f32 {
     px * current().size.body / Theme::DEFAULT.size.body * text_scale()
 }

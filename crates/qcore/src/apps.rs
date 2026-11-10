@@ -29,6 +29,9 @@ impl Default for AppDirs {
 pub struct Installed {
     pub name: String,
     pub title: String,
+    /// 中文、英文界面上的名字（清单的 `title_zh`、`title_en`）。没写是 None，用 `title`。
+    pub title_zh: Option<String>,
+    pub title_en: Option<String>,
     pub version: String,
     pub description: String,
     pub dir: String,
@@ -53,10 +56,20 @@ pub struct Installed {
     pub cover: Option<String>,
 }
 
+impl Installed {
+    /// 这种语言的界面上叫什么：`zh` 开头的取 `title_zh`，别的取 `title_en`；没写用 `title`（`title` 空着时已经是名字）。
+    pub fn title_in(&self, lang: &str) -> String {
+        let own = if lang.starts_with("zh") { &self.title_zh } else { &self.title_en };
+        own.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.title.clone())
+    }
+}
+
 fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
     Installed {
         name: m.app.name.clone(),
         title: if m.app.title.is_empty() { m.app.name.clone() } else { m.app.title.clone() },
+        title_zh: m.app.title_zh.clone(),
+        title_en: m.app.title_en.clone(),
         version: m.app.version.clone(),
         description: m.app.description.clone(),
         dir: dir.to_string_lossy().into_owned(),
@@ -358,6 +371,15 @@ mod tests {
         assert_eq!(notes.len(), 1, "要权限的每次都说：{notes:?}");
         // 没有这个目录：什么都不做。
         assert!(import_card(&dirs, &card, "没有", "vg").is_empty());
+        // 英文的目录名 games 一样装。
+        let moon = make_app(&d.path().join("src"), "moon");
+        std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon\"\nscreen = \"full\"\n").unwrap();
+        std::fs::create_dir_all(card.join("games")).unwrap();
+        std::fs::write(card.join("games/moon.vg"), pack(&moon).unwrap()).unwrap();
+        let notes = import_card(&dirs, &card, "games", "vg");
+        assert!(notes.len() == 1 && notes[0].contains("装好了 Moon"), "{notes:?}");
+        let it = installed(&dirs).into_iter().find(|i| i.name == "moon").unwrap();
+        assert_eq!((it.title_in("zh"), it.title_in("en")), ("月亮".to_string(), "Moon".to_string()), "没写 title_en 用 title");
     }
 
     #[test]

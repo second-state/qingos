@@ -1190,3 +1190,21 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 同一份代码跑在三个地方、五款样板的卡带（点了在浏览器里玩）、五步做一款游戏、让 agent 写、两种装法、规格。
   - 标题用掌机自带的点阵字：`tools/pixelfont.py` 从 `font.rs` 做成网页字体，只带用到的字，15 KB。
   - 还没放到网上（托管等 dragon 定）。
+
+## 2026-11-11（夜里）中英文两版；网站上线；汉字换清楚的画法
+
+- dragon 要游戏、网站、掌机系统都有英文和中文，默认英文。
+  - qingos-sdk 加了导入函数 `lang`：游戏用 `qapp::full::lang()` 问，宿主 `qfull::full::set_lang` 设。旧的系统没有它也当英文。
+  - 四款样板和模板的字都写了两种。清单 `title` 写英文名，`title_zh` 写中文名。命令行 `run`、`shot` 加 `--lang zh`；网页版看 `?lang=`。
+  - 掌机的系统界面：固定的句子 125 条、带数字的 34 处有了英文。系统页第一行换语言，存在设置 `device.language`，不用重启，游戏马上跟着换。
+  - 测试：英文画 40 屏查没有汉字，再切回中文查中文都在。
+  - 卡上的目录叫 `games` 或「游戏」都装。
+- 《鸭鸭搬面包》dragon 说删掉，样板剩四款，游戏机带四款。
+- 两个 SDK 的 README 改成英文，中文在 README.zh-CN.md；都打了 v0.2.0。QingOS 的 README 重写，英文、中文两版，讲三类设备（平板电脑、机器人、游戏掌机）和系统的特点。
+- 网站：中英文都写在页里，默认英文，右上角换，屏上的游戏跟着换。加了购买（159 美元，Stripe Checkout，key 还没配，先占位）。
+  - 放到 Cloudflare Pages（ByteTrade Lab 账号，项目 `vibegame`）：https://vibegame-bks.pages.dev ，接的是 GitHub 的 longzhi/vibegame-site，推 main 就部署。
+  - Cloudflare 的 GitHub 应用本来就装在 longzhi 上；用 API 建项目报「Git installation」的错，从控制台建成了。
+- dragon 说掌机上的中文点阵字看着不舒服。查下来不是画错了：画出来和字体的点阵一点不差，是 12 点的汉字放大两倍本来就挤。
+  - 改成：小画布上照旧画点阵字，记下每个汉字的格子；放大以后格子没被盖过，就换成思源黑体 Medium 在原分辨率上画，不抗锯齿。
+  - 思源黑体本来就在数据盘上，没加字体。英文和数字还是点阵字。被菜单、压暗的一层盖住的字不换，留点阵字。
+

@@ -114,8 +114,9 @@ async fn main() -> Result<()> {
             .push(qcore::config::AppRef { path: dir.clone() });
     }
     // 插着的卡上有 app 包：先装进后装的目录，下面和别的 app 一起起（ADR 0034）。
-    if !cfg.card.dir.is_empty() {
-        for note in qcore::apps::import_card(&qcore::apps::AppDirs::default(), std::path::Path::new("/run/card"), &cfg.card.dir, &cfg.card.ext) {
+    // 机型可以写几个目录名（比如英文的和中文的）：每个都装。
+    for dir in &cfg.card.dir {
+        for note in qcore::apps::import_card(&qcore::apps::AppDirs::default(), std::path::Path::new("/run/card"), dir, &cfg.card.ext) {
             println!("{DIM}{note}{RESET}");
         }
     }
@@ -168,6 +169,7 @@ async fn main() -> Result<()> {
             device: cfg.screen.device.clone(),
             fonts: cfg.screen.fonts.clone(),
             form: qscreen::Form::parse(&cfg.screen.form),
+            lang: cfg.device.language.clone(),
             front_secs: cfg.screen.front_secs,
             theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
             layout: cfg.screen.layout.clone(),
@@ -222,6 +224,8 @@ async fn main() -> Result<()> {
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
+    // 整屏 app 问的语言：app 起来之前定好。屏上改了，屏再告诉它（`Ready::set_lang`）。
+    qmcp::full::set_lang(&cfg.device.language);
     // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
     if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
         cfg.console.code = cfg.console.dev_code.clone();
@@ -437,7 +441,7 @@ async fn main() -> Result<()> {
             ask_install: {
                 #[cfg(feature = "screen")]
                 {
-                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>)
+                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>)
                 }
                 #[cfg(not(feature = "screen"))]
                 {
@@ -479,6 +483,8 @@ async fn main() -> Result<()> {
         f.ready(qscreen::Ready {
             footer,
             info,
+            lang: cfg.device.language.clone(),
+            set_lang: qmcp::full::set_lang,
             store: Some(store.clone()),
             running: {
                 let apps = apps.clone();
@@ -835,12 +841,16 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 wifi::Joined::Ok { info, saved } => {
                     println!("{DIM}联网：{info}{RESET}");
                     let ip = info.ip.to_string();
+                    // 先问屏是哪种语言：update 里拿着屏的锁，不能再问。
+                    let en = h.en();
                     h.update(|w| {
                         w.busy = None;
                         w.current = Some((ssid.clone(), ip));
-                        w.note = match saved {
-                            Ok(()) => format!("连上 {ssid} 了。下次开机也连它。"),
-                            Err(e) => format!("连上 {ssid} 了，可是没存住：{e:#}"),
+                        w.note = match (saved, en) {
+                            (Ok(()), false) => format!("连上 {ssid} 了。下次开机也连它。"),
+                            (Ok(()), true) => format!("Connected to {ssid}. It connects again at startup."),
+                            (Err(e), false) => format!("连上 {ssid} 了，可是没存住：{e:#}"),
+                            (Err(e), true) => format!("Connected to {ssid}, but not saved: {e:#}"),
                         };
                     });
                     h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));

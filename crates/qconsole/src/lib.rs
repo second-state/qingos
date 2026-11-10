@@ -52,8 +52,8 @@ pub struct Deps {
     pub touch: Option<Arc<dyn Fn(i32, i32, bool) -> bool + Send + Sync>>,
     /// 替人开一个整屏 app（名字）。也只在开发者模式下给（/api/full）。
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
-    /// 在屏上问人装不装一个新 app（名字），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
-    pub ask_install: Option<Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>>,
+    /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
+    pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
 }
 
 impl Deps {
@@ -852,9 +852,10 @@ async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
     if !known {
         let ask = inner.deps.ask_install.clone();
-        let title = a.title.clone();
+        // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
+        let app = a.clone();
         let yes = match ask {
-            Some(f) => tokio::task::spawn_blocking(move || f(&title)).await.ok().flatten(),
+            Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
             // 没有屏的设备没法问：不装。
             None => Some(false),
         };
@@ -1036,6 +1037,10 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
     // 控制台命令词：人在配网页上设的，盖过 qing.toml。
     if let Some(v) = store.setting(SETTING_CODE).ok().flatten().filter(|v| check_code(v).is_ok()) {
         cfg.console.code = v;
+    }
+    // 界面的语言：屏上设置页存的，盖过 qing.toml。
+    if let Some(v) = store.setting(qcore::config::SETTING_LANGUAGE).ok().flatten().filter(|v| !v.trim().is_empty()) {
+        cfg.device.language = v;
     }
     if let Ok(Some(v)) = store.setting("screen.rotate") {
         if let Ok(n) = v.parse::<u32>() {

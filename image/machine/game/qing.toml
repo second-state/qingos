@@ -9,11 +9,11 @@
 apps = []
 # 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
 # 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
-vg = ["courier", "duckpush", "ironcamp", "skyfire", "thunder"]
+vg = ["courier", "ironcamp", "skyfire", "thunder"]
 
 [device]
 name = "qing"
-language = "zh"
+language = "en"                     # 系统界面默认英文；设置 → 系统 → 语言换中文，存在设置里
 timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
 place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # QEMU 里先给一个，家上不挂「还没设家在哪」
 
@@ -65,7 +65,7 @@ listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<�
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
 
-# 插着的卡上「游戏」目录里的 .vg 包，开机时装上（ADR 0034）。卡是人插的，不再问。
+# 插着的卡上 games 或「游戏」目录里的 .vg 包，开机时装上（ADR 0034）。卡是人插的，不再问。
 [card]
-dir = "游戏"
+dir = ["games", "游戏"]
 ext = "vg"

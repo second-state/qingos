@@ -48,12 +48,13 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。
   三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`，只有机型 `game` 带。Skill 在 `skills/qgame/SKILL.md`。
-  11-10 晚上先换了样子：产品 `pixel-handheld` 用像素主题（`pixel = 2`：360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
+  11-10 晚上先换了样子：产品 `pixel-handheld` 用像素主题（`pixel = true`，掌机形态 `handheld` 让 360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
   `PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   11-10 做了第 5 步：菜单层上「存档」「读档」三个格子（存整块内存和 `data_write` 的文件），写着电量、音量、亮度、时间。
   菜单键加 A 截图，菜单键加上下调亮度，音量键调音量，都不停游戏。家上 app 多于三个时列表跟着选中框滚。
   11-10 又做了：按电源键关机前存一份 `auto.sav`，下次打开问「接着玩」「从头开始」；卸 app 时问连存档删不删。
-  11-10 定了掌机形态：合盖停，开盖接着（第 22 条，QEMU 里用控制台 `/api/lid` 报盖子）。
+  11-10 做了掌机形态（`form = "handheld"`，放大几倍从主题挪到形态）；机型写 `[audio] mic = false`（没有麦克风），不画卡流入口和说话的状态；没有触摸时提示写「按」。
+  11-10 定了合盖停，开盖接着（第 22 条，QEMU 里用控制台 `/api/lid` 报盖子）。
   板子 11-10 买了，约 11-18～20 到。到货照 `image/machine/game/README.md`「到货」做：先在 ROCKNIX 里跑 `scripts/game-arrival.py`。
   板子 `rg34xxsp` 编通了没上板：`BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh`，出 SD 卡镜像。上游的事实在 docs/research/rg34xxsp-bringup-2026-11-10.md。
   还没做：没电前自动存（等电池）、摇杆。

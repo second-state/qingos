@@ -29,7 +29,7 @@ impl Backlight {
 
     /// 设亮度：`level` 是 0 到 1。大于 0 时最低 1，不全黑；正好是 0 才关（合盖）。
     pub fn set(&mut self, level: f32) {
-        // 夜里最暗也留 1，不全黑；正好是 0 只在合盖时（ADR 0030 的掌机形态），那时关掉。
+        // 夜里最暗也留 1，不全黑；正好是 0 只在合盖时（ADR 0030 第 22 条），那时关掉。
         let v = if level <= 0.0 { 0 } else { ((self.max as f32 * level.clamp(0.0, 1.0)).round() as u32).max(1) };
         if self.last == Some(v) {
             return;

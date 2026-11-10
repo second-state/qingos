@@ -788,7 +788,7 @@ pub(crate) fn focused_area(v: &View, hits: &[qui::Hit], actions: &[(u32, Act)]) 
 /// 选中框：按钮外面一圈强调色的圆角框。
 pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
     // 像素画法：方角，两个点宽，贴着按钮。
-    let pixel = qui::theme::current().pixel > 0;
+    let pixel = qui::theme::current().pixel;
     let pad = if pixel { 2.0 } else { 6.0 * scale };
     let r = area.inset(-pad, -pad, -pad, -pad);
     if let Some(path) = qui::canvas::rrect_path(r, if pixel { 0.0 } else { 14.0 * scale }) {
@@ -1115,11 +1115,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     }
     // 三个入口在浮着的栏里（照 iOS 的标签栏）：竖屏贴屏底，横屏在顶上那条的中间（照 iPad，屏不够高）。
     // 顶上一条：钟、日期、状态。原来的左栏不用了。
-    let bar = tab_bar(&[
-        (b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home),
-        (b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream),
-        (b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings),
-    ]);
+    // 没有麦克风的机型没有卡流：卡流里多半是说过的话。
+    let mut tabs = vec![(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home)];
+    if v.mic {
+        tabs.push((b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream));
+    }
+    tabs.push((b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings));
+    let bar = tab_bar(&tabs);
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
@@ -1130,7 +1132,12 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     if v.dev {
         status.extend([tag("开发者模式", red()), El::Space(20.0, 0.0)]);
     }
-    status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
+    if v.mic {
+        status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
+    } else {
+        // 没有麦克风：模型、声音（念不念）、灯环状态都和它无关，只留无线。
+        status.push(El::Icon { icon: qui::Icon::Wifi { on: !v.offline }, d: 26.0, color: if v.offline { ink3() } else { ink() } });
+    }
     // 状态放顶上那条里，页头上不再放。
     let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
     let status = El::Space(0.0, 0.0);
@@ -1145,7 +1152,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     }
     let right = match &v.sys {
         Sys::Halted => halted(&mut b, landscape),
-        Sys::PowerAsk { .. } => power_ask(&mut b, landscape),
+        Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
@@ -1185,7 +1192,7 @@ fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
         return list_page(&f.card, b, clock);
     }
     // 底下那行永远占着位：有没有在等的，卡都在同一个高度。
-    let waiting = if v.waiting.is_empty() { String::new() } else { format!("还有 {} 条在等，点完这条就来", v.waiting.len()) };
+    let waiting = if v.waiting.is_empty() { String::new() } else { format!("还有 {} 条在等，{}完这条就来", v.waiting.len(), tap(v)) };
     let style = overlay_style(v);
     let sheet = vec![front_big(&f.card, &f.when, b, v.opened, if v.fore.is_some() { "返回" } else { "回主屏" }, style), El::Space(0.0, 12.0), El::text(waiting, TextStyle::new(fs_meta(), paper()).lines(1)).center()];
     let (sheet, mid) = match style.and_then(|o| o.width) {
@@ -1819,7 +1826,7 @@ pub(crate) fn brightness(v: &View) -> f32 {
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
 }
 
-/// 合上、打开盖子（ADR 0030 的掌机形态）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
+/// 合上、打开盖子（ADR 0030 第 22 条）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
 /// 打开接着玩，不叠菜单层。不在整屏页上也一样黑屏、点亮。
 pub(crate) fn set_lid(v: &mut View, closed: bool) {
     if v.lid_closed == closed {
@@ -2322,7 +2329,7 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         content.push(card_el(&f.card, &f.when, b, v.ask.is_empty()));
         if !v.waiting.is_empty() {
             content.push(El::Space(0.0, 10.0));
-            content.push(El::text(format!("还有 {} 条在等，点完这条就来", v.waiting.len()), TextStyle::new(fs_meta(), ink3())));
+            content.push(El::text(format!("还有 {} 条在等，{}完这条就来", v.waiting.len(), tap(v)), TextStyle::new(fs_meta(), ink3())));
         }
         content.push(El::Space(0.0, 22.0));
     }
@@ -3051,7 +3058,7 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         rows.push(icon_row(if n.wpa2 { Glyph::Lock } else { Glyph::Wifi }, title(&n.ssid), Some(meta(line)), right));
     }
     if rows.is_empty() {
-        rows.push(plain_row("附近没有扫到网络。点「再扫」。"));
+        rows.push(plain_row(format!("附近没有扫到网络。{}「再扫」。", tap(v))));
     }
     rows
 }
@@ -3068,7 +3075,7 @@ fn place_rows(v: &View, b: &mut B) -> Vec<El> {
     }
     match &p.current {
         Some(label) => rows.push(icon_row(Glyph::Home, title(label), Some(meta("声明了要它的 app 用它")), vec![check_mark()])),
-        None => rows.push(plain_row("还没设。点「搜」，用拼音输城市名。")),
+        None => rows.push(plain_row(format!("还没设。{}「搜」，用拼音输城市名。", tap(v)))),
     }
     for (i, f) in p.found.iter().enumerate() {
         let right = if p.busy.is_none() { vec![button_s(b.id(Act::PlacePick(i)), "就是这里")] } else { vec![] };
@@ -3314,8 +3321,13 @@ fn off_screen(reboot: bool) -> El {
     ])
 }
 
+/// 提示里叫人做的那个动作：有触摸是「点」，没有是「按」（十字键选、A 按）。
+fn tap(v: &View) -> &'static str {
+    if v.touch { "点" } else { "按" }
+}
+
 /// 按了电源键：关不关。
-fn power_ask(b: &mut B, landscape: bool) -> El {
+fn power_ask(v: &View, b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
         El::text("关机吗？", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
@@ -3324,7 +3336,7 @@ fn power_ask(b: &mut B, landscape: bool) -> El {
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button(b.id(Act::PowerOff(false)), "取消"), El::Space(24.0, 0.0), button_accent(b.id(Act::PowerOff(true)), "关机"), El::fill()]),
         El::Space(0.0, 24.0),
-        El::text("十秒不点就收起来", TextStyle::new(fs_small(), ink3())).center(),
+        El::text(format!("十秒不{}就收起来", tap(v)), TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
     right_column(h1("关机"), None, content, landscape)
@@ -3625,7 +3637,7 @@ mod tests {
     }
 
     /// 整屏 app（ADR 0030）：开了就记着它；菜单层只画「接着玩」「退出」两个按钮；退出以后回到系统的页。
-    /// 合盖（ADR 0030 的掌机形态）：合上屏全黑，打开回到原来的亮度；同一个状态报两次只算一次。
+    /// 合盖（ADR 0030 第 22 条）：合上屏全黑，打开回到原来的亮度；同一个状态报两次只算一次。
     #[test]
     fn lid_closes_dark_and_opens_back() {
         let _theme = theme_lock();
@@ -4036,7 +4048,8 @@ mod tests {
         for (k, v) in cfg.screen.theme.pairs() {
             assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
         }
-        assert_eq!(t.pixel, 2);
+        assert!(t.pixel);
+        assert_eq!(Form::Handheld.pixel_size(), 2, "360×240 的画布放大 2 倍是 720×480");
         let palette: Vec<qui::Color> = vec![t.paper, t.card, t.ink, t.ink2, t.ink3, t.hi, t.lo, t.accent, t.accent_ink, t.blue, t.green, t.red, t.orange, t.purple, t.line];
         qui::theme::set(t);
         let mut q = qui::Qui::new(360, 240, &[dir.to_string()]);
@@ -4905,6 +4918,53 @@ mod tests {
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+    }
+
+    /// 树上所有的字，连成一串。
+    fn all_text(e: &qui::El, out: &mut String) {
+        match e {
+            qui::El::Group(g) => g.children.iter().for_each(|c| all_text(c, out)),
+            qui::El::Box(b) => {
+                for c in [&b.under, &b.child].into_iter().flatten() {
+                    all_text(c, out);
+                }
+            }
+            qui::El::Text(t) => {
+                out.push_str(&t.text);
+                out.push(' ');
+            }
+            qui::El::Layers(ls) => ls.iter().for_each(|l| all_text(&l.el, out)),
+            _ => {}
+        }
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn machine_without_mic_or_touch() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tab = Tab::Settings;
+        let shown = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let mut text = String::new();
+            all_text(&tree.el, &mut text);
+            (tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" "), text)
+        };
+        // 有麦克风：有卡流入口和灯环状态。
+        let (acts, text) = shown(&v);
+        assert!(acts.contains("Tab(Stream)") && text.contains("卡流") && text.contains("空闲"), "{acts} / {text}");
+        // 没有麦克风：没有卡流入口，没有灯环状态。家和设置还在。
+        v.mic = false;
+        let (acts, text) = shown(&v);
+        assert!(!acts.contains("Tab(Stream)") && !text.contains("卡流") && !text.contains("空闲"), "{acts} / {text}");
+        assert!(acts.contains("Tab(Home)") && acts.contains("Tab(Settings)"), "{acts}");
+        // 没有触摸：关机的问话写「按」；有触摸写「点」。
+        power_key(&mut v);
+        v.touch = false;
+        assert!(shown(&v).1.contains("十秒不按就收起来"));
+        v.touch = true;
+        assert!(shown(&v).1.contains("十秒不点就收起来"));
     }
 
     #[test]

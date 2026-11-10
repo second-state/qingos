@@ -38,6 +38,7 @@ ntp = ["pool.ntp.org"]
 
 [audio]
 enabled = true                       # 只放声音：游戏的音调。QEMU 里是 virtio-snd
+mic = false                          # 没有麦克风：屏上不画卡流入口、模型和声音的图标、灯环状态
 command = "/bin/qaudio"
 alsa = "auto"
 memory_mb = 64
@@ -45,7 +46,7 @@ memory_mb = 64
 [screen]
 enabled = true
 device = "/dev/dri/card0"
-form = "desk"
+form = "handheld"                    # 掌机：像素画法开着时一个点放大 2 倍（Form::pixel_size）
 front_secs = 45
 home = "full"                        # 家只列整屏 app（ADR 0031）
 

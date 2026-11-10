@@ -41,7 +41,7 @@ wait_for() {  # 等「$1」出现，最多 $2 秒
 # 开机：同一块状态盘，日志写到 $LOG。
 boot() {
   rm -f "$MON"
-  ( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID QING_DEV=1 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+  ( QING_TOUCH=0 QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID QING_DEV=1 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
 }
 boot
@@ -108,6 +108,8 @@ PY
 
 check "开机" wait_for "它在等你说话" 150
 check "运行时找到键盘" wait_for "按键状态 /dev/input" 1
+# 和真机一样没有触摸（QING_TOUCH=0），屏上的提示写「按」不写「点」。
+! clean | grep "触摸 /dev/input" >/dev/null; check "没有触摸设备" test $? -eq 0
 sleep 2
 shot 0-home
 ! mostly_game 0-home; check "开机到家，不是游戏的画面" test $? -eq 0

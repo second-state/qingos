@@ -237,6 +237,47 @@ async fn main() -> Result<()> {
         }
     }
 
+    // 卡上的 Wi‑Fi 文件（机型写 `[card] wifi`）：没键盘的机器在电脑上写好，插卡开机就连。
+    // 没用过的那份盖过上面的；连上了才记下指纹，同一份以后不再用，屏上后来换的网不会被它盖掉。
+    let card_wifi = match cfg.card.wifi.trim() {
+        "" => None,
+        name => match qcore::config::card_wifi(&std::path::Path::new("/run/card").join(name)) {
+            Ok(Some(w)) if store.setting(qcore::config::SETTING_WIFI_CARD).ok().flatten().as_deref() != Some(w.mark.as_str()) => {
+                println!("{DIM}卡上的 {name}：连 {}{RESET}", w.ssid);
+                cfg.net.wifi_ssid = w.ssid.clone();
+                std::env::set_var(&cfg.net.wifi_psk_env, &w.psk);
+                Some(w)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                println!("{DIM}卡上的 Wi‑Fi 文件用不了：{e:#}{RESET}");
+                None
+            }
+        },
+    };
+
+    // 用卡上的文件连上了无线（拿到地址才算；开机没拿到、后来重连上也算）：和屏上连上一样存下，再记下这份文件。
+    if let Some(w) = card_wifi.clone() {
+        let (store, psk_file) = (store.clone(), cfg.net.wifi_psk_file.clone());
+        tokio::spawn(async move {
+            let on_wifi = || qnet::current().is_some_and(|i| i.lease_secs > 0 && std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.ifname)).exists());
+            for _ in 0..600 {
+                if on_wifi() {
+                    let saved = qcore::model::write_key(&psk_file, &w.psk)
+                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &w.ssid))
+                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_CARD, &w.mark));
+                    match saved {
+                        Ok(()) => println!("{DIM}用卡上的文件连上了 {}，存下了{RESET}", w.ssid),
+                        Err(e) => println!("{DIM}用卡上的文件连上了 {}，可是没存住：{e:#}{RESET}", w.ssid),
+                    }
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            println!("{DIM}卡上写的 {} 十分钟没连上，没存{RESET}", w.ssid);
+        });
+    }
+
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
     if cfg.net.dhcp {

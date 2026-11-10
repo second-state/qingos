@@ -51,7 +51,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   购买 159 美元，走 Stripe Checkout（`functions/api/checkout.js`）。key 和价格在 Pages 的变量里配，还没配，按了说还没开始卖。
   语言（11-11）：系统界面有英文和中文，游戏机默认英文（`[device] language = "en"`），系统页第一行换，存在设置 `device.language`。
   游戏用 `vibegame::full::lang()` 问，系统 `qfull::full::set_lang` 设。清单 `title` 写英文名，`title_zh` 写中文名。别的页（卡流、模型……）还没英文。
-  像素画法里的汉字：12 点的汉字放大两倍挤成一团，所以放大以后换成思源黑体 Medium 在原分辨率上画，不抗锯齿（`TextSystem::sharpen_han`）。英文和数字还是点阵字。
+  像素画法里的汉字就用 12 点阵，放大两倍。11-11 试过放大后换成思源黑体，清楚但不是点阵风，dragon 定了退回点阵。
+  连 Wi‑Fi（11-11）：设置里十字键输口令（矮屏的键盘五行都露出来，上下按行走）；或者卡根目录放 `wifi.toml`（`ssid`、`password`），开机就连，连上记下文件的指纹，同一份不再用。`image/card-wifi-test.sh` 验。
   装游戏：开发者模式下 `vibegame push`（`/api/apps/push`，新的屏上问一句）；或者插着的卡上「游戏」目录里的 `.vg`，开机装。`image/push-test.sh` 验。
   测试 app 是 `crates/full-block`。
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。

@@ -4415,7 +4415,6 @@ mod tests {
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
-                q.text.sharpen_han(q.canvas.pix.data(), 360, 240, 2, &mut big, 720);
                 crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
             }
             // 没有混出来的颜色：每个点都在主题的色板里，或者是封面上原有的（预乘 RGBA，底不透明）。封面放大没糊也在这里查。

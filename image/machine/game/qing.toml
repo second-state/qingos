@@ -69,3 +69,5 @@ keys = true              # 没有确认键：不可逆的事从控制台的 A/B/
 [card]
 dir = ["games", "游戏"]
 ext = "vg"
+# 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
+wifi = "wifi.toml"

@@ -91,6 +91,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_HANG_SECS:-}" ] && APPEND="$APPEND qing.hang_secs=$QING_HANG_SECS"
 # Wi‑Fi 握手的验收（image/wifi-test.sh）：模拟网卡两块，测试盘上的 hostapd 当热点，擎连它。
 [ -n "${QING_WIFI:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.wifi=$QING_WIFI qing.wifi_psk=${QING_WIFI_PSK:-qing-test-12345678} qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
+# 卡上配 Wi‑Fi 的验收（image/card-wifi-test.sh）：模拟网卡两块，hostapd 在 wlan1 当热点，不给擎配 Wi‑Fi，口令从卡上来。
+[ -n "${QING_HOTSPOT:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=2 qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"
 # 配网热点的验收（image/setup-ap-test.sh）：模拟网卡三块，擎在 wlan0 开配网热点，hostapd 在 wlan1 当家里的 Wi‑Fi，
 # wlan2 留给开发者模式 shell 里的 wpa_supplicant 当手机。不给擎配 Wi‑Fi。
 [ -n "${QING_SETUP_AP:-}" ] && APPEND="$APPEND mac80211_hwsim.radios=3 qing.exec=/usr/share/qing/test/hostapd,-B,/usr/share/qing/test/hostapd.conf"

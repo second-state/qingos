@@ -44,14 +44,19 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，11-10 买了，约 11-18 到 11-20 到货）：ADR 0030（11-10 定）。游戏是占整屏的 app。
-  11-11 做游戏的工具和游戏挪进公开的 `../vibegame-sdk`（ADR 0034）：库、`vibegame` 命令行、网页版、Skill、模板。11-11 推上了 GitHub，打了 v0.1.0。
+  11-11 做游戏的工具和游戏挪进公开的 `../vibegame-sdk`（ADR 0034）：库、`vibegame` 命令行、网页版、Skill、模板。11-11 推上了 GitHub，现在是 v0.2.0（两个 SDK 一样）。
   写 app 的库（qtypes、qapp）和放整屏 app 的库（qfull）挪进公开的 `../qingos-sdk`，这里用 git 依赖。本机一起改时，`../.cargo/config.toml` 的 patch 指到本地。patch 开着编，Cargo.lock 会少掉 git 来源，别提交它。
-  网站在平级的 `../vibegame-site`（私有）：一页像素风，开头的掌机屏上能玩《烈空战机》。还没放到网上。
+  网站在平级的 `../vibegame-site`（私有）：一页像素风，英文和中文，默认英文。开头的掌机屏上能玩《烈空战机》。
+  网站放在 Cloudflare Pages（ByteTrade Lab 账号，项目 `vibegame`）：https://vibegame-bks.pages.dev ，推 main 就部署。自己的域名还没定。
+  购买 159 美元，走 Stripe Checkout（`functions/api/checkout.js`）。key 和价格在 Pages 的变量里配，还没配，按了说还没开始卖。
+  语言（11-11）：系统界面有英文和中文，游戏机默认英文（`[device] language = "en"`），系统页第一行换，存在设置 `device.language`。
+  游戏用 `vibegame::full::lang()` 问，系统 `qfull::full::set_lang` 设。清单 `title` 写英文名，`title_zh` 写中文名。别的页（卡流、模型……）还没英文。
+  像素画法里的汉字：12 点的汉字放大两倍挤成一团，所以放大以后换成思源黑体 Medium 在原分辨率上画，不抗锯齿（`TextSystem::sharpen_han`）。英文和数字还是点阵字。
   装游戏：开发者模式下 `vibegame push`（`/api/apps/push`，新的屏上问一句）；或者插着的卡上「游戏」目录里的 `.vg`，开机装。`image/push-test.sh` 验。
   测试 app 是 `crates/full-block`。
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。
-  游戏是 vibegame-sdk 的 `examples/` 打的包：courier（《疾风邮差》）、thunder（《雷霆突击》）、duckpush、ironcamp（《铁壳守营》）、skyfire（《烈空战机》），只有机型 `game` 带（`image/packages/`，没进仓库）。
+  游戏是 vibegame-sdk 的 `examples/` 打的包：courier（《疾风邮差》）、thunder（《雷霆突击》）、ironcamp（《铁壳守营》）、skyfire（《烈空战机》），只有机型 `game` 带（`image/packages/`，没进仓库）。
   11-10 晚上先换了样子：产品 `vibegame` 用像素主题（`pixel = true`，掌机的屏幕类型 `handheld` 让 360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
   `PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   11-10 做了第 5 步：菜单层上「存档」「读档」三个格子（存整块内存和 `data_write` 的文件），写着电量、音量、亮度、时间。

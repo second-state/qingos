@@ -36,11 +36,28 @@ pub struct Config {
 }
 
 /// 卡上的 app 包：开机时 qinit 把卡只读挂到 /run/card，运行时装 `dir` 下扩展名是 `ext` 的文件。
+/// `dir` 写一个目录名或者一列：`dir = ["games", "其他名字"]`，每个目录都装。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct CardCfg {
-    pub dir: String,
+    #[serde(deserialize_with = "one_or_many_str")]
+    pub dir: Vec<String>,
     pub ext: String,
+}
+
+/// TOML 里一个字符串和一列字符串都认。
+fn one_or_many_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) if s.is_empty() => vec![],
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 /// 配置里指到一个 app 目录。
@@ -81,6 +98,10 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::layo
 pub struct AppSection {
     pub name: String,
     pub title: String,
+    /// 中文界面上的名字。不写用 `title`。
+    pub title_zh: Option<String>,
+    /// 英文界面上的名字。不写用 `title`。
+    pub title_en: Option<String>,
     pub version: String,
     pub description: String,
     /// 可执行文件，相对 app 目录。
@@ -118,6 +139,8 @@ impl Default for AppSection {
         AppSection {
             name: String::new(),
             title: String::new(),
+            title_zh: None,
+            title_en: None,
             version: "0.0.0".into(),
             description: String::new(),
             command: String::new(),
@@ -356,6 +379,9 @@ impl Config {
     }
 }
 
+/// 屏上设置里选的语言（`zh` / `en`）存在这个键下，优先于 qing.toml 的 `[device] language`。
+pub const SETTING_LANGUAGE: &str = "device.language";
+
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
 pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
@@ -485,6 +511,7 @@ fn default_memory_mb() -> u64 {
 pub struct Device {
     /// 设备上 agent 的名字，也是日志里的 `agent:<name>`。
     pub name: String,
+    /// 界面和识别用的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。
     pub language: String,
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
     /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。

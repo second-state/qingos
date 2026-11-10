@@ -167,6 +167,40 @@ pub struct TextSystem {
     roles: HashMap<Font, &'static str>,
     /// 黑体的拉丁字母和数字用哪款（Inter）。汉字它没有，排字时退到黑体（思源黑体）。照 iOS 的 SF Pro 配苹方。
     latin: Option<&'static str>,
+    /// 像素画法里画汉字的那款（思源黑体 Medium，没有就 Regular）。
+    han: Option<(fontdb::ID, fontdb::Weight)>,
+    /// 这一帧在小画布上画的汉字：放大以后换成黑体（[`TextSystem::sharpen_han`]）。
+    marks: Vec<HanMark>,
+}
+
+/// 小画布上画过的一个汉字。格子是 12×13 个点（基线上 10 行、下 2 行，左右 12 列），存着画字前后的样子。
+struct HanMark {
+    x: i32,
+    base: i32,
+    c: char,
+    color: Color,
+    before: Vec<u8>,
+    after: Vec<u8>,
+}
+
+const CELL_W: i32 = 12;
+const CELL_UP: i32 = 11;
+const CELL_DOWN: i32 = 2;
+
+/// 读小画布上一个格子的点（出了画布的读成 0）。
+fn cell_pixels(data: &[u8], w: i32, h: i32, x: i32, base: i32) -> Vec<u8> {
+    let mut v = Vec::with_capacity((CELL_W * (CELL_UP + CELL_DOWN) * 4) as usize);
+    for py in base - CELL_UP..base + CELL_DOWN {
+        for px in x..x + CELL_W {
+            if px < 0 || py < 0 || px >= w || py >= h {
+                v.extend_from_slice(&[0; 4]);
+            } else {
+                let i = ((py * w + px) * 4) as usize;
+                v.extend_from_slice(&data[i..i + 4]);
+            }
+        }
+    }
+    v
 }
 
 /// 排好的一段字的大小。
@@ -227,7 +261,14 @@ impl TextSystem {
                 roles.insert(role, &*Box::leak(n.into_boxed_str()));
             }
         }
+        // 像素画法里的汉字：12 点的汉字放大两倍挤成一团，所以汉字换成黑体在屏的原分辨率上画，不抗锯齿，边还是硬的。
+        let han = [500u16, 400].into_iter().find_map(|w| {
+            let q = fontdb::Query { families: &[fontdb::Family::Name("Noto Sans SC")], weight: fontdb::Weight(w), ..Default::default() };
+            db.query(&q).filter(|id| db.face(*id).is_some_and(|f| f.weight.0 == w)).map(|id| (id, fontdb::Weight(w)))
+        });
         TextSystem {
+            han,
+            marks: Vec::new(),
             fs: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
             cache: SwashCache::new(),
             layouts: HashMap::new(),
@@ -390,7 +431,9 @@ impl TextSystem {
         if crisp {
             // 像素画法：每个字按 12 点的点阵画（不挪半个点，不微调），再整倍放大，笔画才一样粗。
             let k = ((st.size / 12.0).round() as i32).max(1);
-            let glyphs: Vec<(i32, i32, cosmic_text::CacheKey)> = b
+            // 汉字：一格 12 点放大 k 倍，在格子里用 11k 号的黑体画，左右各空半个点。
+            let han_size = 11.0 * k as f32;
+            let glyphs: Vec<(i32, i32, cosmic_text::CacheKey, Option<char>)> = b
                 .layout_runs()
                 .flat_map(|run| {
                     let base = (y + run.line_y).round() as i32;
@@ -400,12 +443,23 @@ impl TextSystem {
                             let ox = (x + g.x + g.font_size * g.x_offset).round() as i32;
                             let oy = base + (g.y - g.font_size * g.y_offset).round() as i32;
                             let (key, _, _) = cosmic_text::CacheKey::new(g.font_id, g.glyph_id, 12.0, (0.0, 0.0), g.font_weight, cosmic_text::CacheKeyFlags::DISABLE_HINTING);
-                            (ox, oy, key)
+                            let ch = run.text.get(g.start..g.end).and_then(|t| t.chars().next()).filter(|c| is_han(*c));
+                            (ox, oy, key, ch)
                         })
                         .collect::<Vec<_>>()
                 })
                 .collect();
-            for (ox, oy, key) in glyphs {
+            for (ox, oy, key, ch) in glyphs {
+                if let (Some(c), Some((id, w)), true) = (ch, self.han, k > 1) {
+                    if self.draw_han(cv, ox + (12 * k - han_size as i32) / 2, oy, c, id, w, han_size, color) {
+                        continue;
+                    }
+                }
+                // 一个点放大成几个点的画布（掌机）：先画点阵字，记下格子，放大以后再换成黑体。
+                let mark = (ch.is_some() && self.han.is_some() && k == 1).then(|| {
+                    let (w, h) = (cv.pix.width() as i32, cv.pix.height() as i32);
+                    (cell_pixels(cv.pix.data(), w, h, ox, oy), w, h)
+                });
                 let Some(img) = self.cache.get_image(&mut self.fs, key) else { continue };
                 let (w, h) = (img.placement.width as usize, img.placement.height as usize);
                 if w == 0 || h == 0 || !matches!(img.content, SwashContent::Mask) {
@@ -422,6 +476,10 @@ impl TextSystem {
                     }
                 }
                 cv.blit_mask(ox + img.placement.left * k, oy - img.placement.top * k, w * ku, h * ku, &m, color);
+                if let (Some((before, cw, chh)), Some(c)) = (mark, ch) {
+                    let after = cell_pixels(cv.pix.data(), cw, chh, ox, oy);
+                    self.marks.push(HanMark { x: ox, base: oy, c, color, before, after });
+                }
             }
             return;
         }
@@ -456,6 +514,106 @@ impl TextSystem {
                 }
             }
         }
+    }
+}
+
+/// 汉字和全角的标点：像素画法里用黑体画。
+fn is_han(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6)
+}
+
+impl TextSystem {
+    /// 新的一帧开始画：忘掉上一帧记下的汉字。
+    pub fn clear_marks(&mut self) {
+        self.marks.clear();
+    }
+
+    /// 小画布放大 k 倍以后（`big` 一行 `bw` 个点，预乘 RGBA），把这一帧画的汉字换成黑体：
+    /// 12 点的汉字放大成 24 点会挤成一团，黑体在原分辨率上画，笔画清楚，边照样是硬的。
+    /// 格子在画字以后又被盖过（菜单、问话、压暗的一层）就不换，留着点阵字。
+    pub fn sharpen_han(&mut self, small: &[u8], sw: usize, sh: usize, k: usize, big: &mut [u8], bw: usize) {
+        let Some((id, w)) = self.han else { return };
+        if k < 2 || self.marks.is_empty() {
+            return;
+        }
+        let size = 11.0 * k as f32;
+        let marks = std::mem::take(&mut self.marks);
+        let bh = big.len() / 4 / bw.max(1);
+        for m in &marks {
+            if cell_pixels(small, sw as i32, sh as i32, m.x, m.base) != m.after {
+                continue;
+            }
+            let Some(font) = self.fs.get_font(id, w) else { break };
+            let gid = font.as_swash().charmap().map(m.c);
+            if gid == 0 {
+                continue;
+            }
+            let (key, _, _) = cosmic_text::CacheKey::new(id, gid, size, (0.0, 0.0), w, cosmic_text::CacheKeyFlags::empty());
+            let Some(img) = self.cache.get_image(&mut self.fs, key) else { continue };
+            if !matches!(img.content, SwashContent::Mask) {
+                continue;
+            }
+            // 先把格子还原成画字以前的底，再画黑体。
+            let mut i = 0;
+            for py in m.base - CELL_UP..m.base + CELL_DOWN {
+                for px in m.x..m.x + CELL_W {
+                    let src = &m.before[i..i + 4];
+                    i += 4;
+                    if px < 0 || py < 0 || px as usize >= sw || py as usize >= sh {
+                        continue;
+                    }
+                    for dy in 0..k {
+                        let row = (py as usize * k + dy) * bw;
+                        for dx in 0..k {
+                            let j = (row + px as usize * k + dx) * 4;
+                            big[j..j + 4].copy_from_slice(src);
+                        }
+                    }
+                }
+            }
+            let (gw, gh) = (img.placement.width as i32, img.placement.height as i32);
+            let x0 = m.x * k as i32 + (CELL_W * k as i32 - size as i32) / 2 + img.placement.left;
+            let y0 = m.base * k as i32 - img.placement.top;
+            let (cr, cg, cb, ca) = (m.color.0 as f32, m.color.1 as f32, m.color.2 as f32, m.color.3 as f32 / 255.0);
+            for gy in 0..gh {
+                for gx in 0..gw {
+                    if img.data[(gy * gw + gx) as usize] < 112 {
+                        continue;
+                    }
+                    let (px, py) = (x0 + gx, y0 + gy);
+                    if px < 0 || py < 0 || px as usize >= bw || py as usize >= bh {
+                        continue;
+                    }
+                    let j = ((py as usize) * bw + px as usize) * 4;
+                    let inv = 1.0 - ca;
+                    big[j] = (cr * ca + big[j] as f32 * inv) as u8;
+                    big[j + 1] = (cg * ca + big[j + 1] as f32 * inv) as u8;
+                    big[j + 2] = (cb * ca + big[j + 2] as f32 * inv) as u8;
+                    big[j + 3] = 255;
+                }
+            }
+        }
+        self.marks = marks;
+    }
+
+    /// 用黑体画一个汉字，(x, y) 是格子的左边和基线。抗锯齿的灰边一律定成有或没有：边是硬的，和点阵字放在一起不发虚。
+    /// 这款字里没有这个字回 false，让点阵字画。
+    #[allow(clippy::too_many_arguments)]
+    fn draw_han(&mut self, cv: &mut Canvas, x: i32, y: i32, c: char, id: fontdb::ID, w: fontdb::Weight, size: f32, color: Color) -> bool {
+        let Some(font) = self.fs.get_font(id, w) else { return false };
+        let gid = font.as_swash().charmap().map(c);
+        if gid == 0 {
+            return false;
+        }
+        let (key, _, _) = cosmic_text::CacheKey::new(id, gid, size, (0.0, 0.0), w, cosmic_text::CacheKeyFlags::empty());
+        let Some(img) = self.cache.get_image(&mut self.fs, key) else { return false };
+        let (gw, gh) = (img.placement.width as usize, img.placement.height as usize);
+        if gw == 0 || gh == 0 || !matches!(img.content, SwashContent::Mask) {
+            return true;
+        }
+        let m: Vec<u8> = img.data.iter().map(|&a| if a >= 112 { 255 } else { 0 }).collect();
+        cv.blit_mask(x + img.placement.left, y - img.placement.top, gw, gh, &m, color);
+        true
     }
 }
 

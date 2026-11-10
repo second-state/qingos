@@ -5,7 +5,7 @@
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   B 退出回家；再选第一款游戏开。
-# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的五款游戏后面。
+# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   （像素主题：前面加 PRODUCT=vibegame）
@@ -130,12 +130,12 @@ shot 0-home
 mon "sendkey down"; sleep 0.4; mon "sendkey up"; sleep 0.4; mon "sendkey x"; sleep 1   # 第一行 → 「设置」
 mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 「系统」
 shot 0-sys1
-mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 第一下选中「往下翻」
+for _ in 1 2 3; do mon "sendkey down"; sleep 0.4; done; mon "sendkey x"; sleep 1     # 第一行是语言的两个按钮，第三下选中「往下翻」
 shot 0-sys2
 check "系统页按「往下翻」，还在系统页，换了下面几行" paged 0-sys1 0-sys2
 mon "sendkey z"; sleep 0.5; mon "sendkey z"; sleep 1                                  # B 回设置，再 B 回家
-# 第一下出选中框（第一个按钮），再下五下到第六个：block。
-for _ in 1 2 3 4 5 6; do mon "sendkey down"; sleep 0.4; done
+# 第一下出选中框（第一个按钮），再下四下到第五个：block。
+for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done
 sleep 0.5
 shot 0-focus
 check "按十字键出选中框" more_focus 0-home 0-focus
@@ -223,7 +223,7 @@ LOG=$OUT/game-2.log
 boot
 check "再开机" wait_for "它在等你说话" 150
 sleep 2
-for _ in 1 2 3 4 5 6; do mon "sendkey down"; sleep 0.4; done   # 第六个是 block
+for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done   # 第五个是 block
 mon "sendkey x"; sleep 1.5
 shot 4r-ask
 ! mostly_game 4r-ask; check "开 block 先问接着玩" test $? -eq 0

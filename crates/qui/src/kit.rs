@@ -617,6 +617,11 @@ pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
 
 /// 整块键盘：数字一行，三行字母（或符号），底下一行。`id` 给每个键一个号。
 pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> El {
+    keyboard_labeled(shift, symbols, ("空格", "完成"), id)
+}
+
+/// 和 [`keyboard`] 一样，空格键、完成键上写 `labels` 里的两个字（界面换了语言时用）。
+pub fn keyboard_labeled(shift: bool, symbols: bool, labels: (&str, &str), id: &mut dyn FnMut(Key) -> u32) -> El {
     let rows: [&str; 3] = if symbols {
         ["@#$%&*()_+", "-=[]{};:'\"", "<>,.?/\\|~`"]
     } else {
@@ -640,9 +645,9 @@ pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> E
     let r4 = vec![
         key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, symbols, true),
         key_cap(id(Key::Char('.')), ".", 1.0, false, false),
-        key_cap(id(Key::Space), "空格", 5.0, false, true),
+        key_cap(id(Key::Space), labels.0, 5.0, false, true),
         key_cap(id(Key::Char('/')), "/", 1.0, false, false),
-        key_cap(id(Key::Done), "完成", 1.5, false, true),
+        key_cap(id(Key::Done), labels.1, 1.5, false, true),
     ];
     let row = |keys: Vec<El>, inset: f32| El::row(keys).gap(10.0).pad(Edges::xy(inset, 0.0));
     El::col(vec![row(digits, 0.0), row(r1, 0.0), row(r2, if symbols { 0.0 } else { 56.0 }), row(r3, 0.0), row(r4, 0.0)])

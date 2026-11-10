@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 机型 game 在 QEMU 里装 app 的两条路（ADR 0034）：
-#   插着的卡：卡上「游戏」目录里的 .vg 开机时装上，不问；
+#   插着的卡：卡上 games 目录里的 .vg 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
 #   要权限的包推不进来。
 # 包用 crates/full-block 编：和 vibegame pack 出的一样，是 app.toml 加 bin/<名字>.cwasm 的 tar.gz。
@@ -12,7 +12,7 @@ cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 export LC_ALL=en_US.UTF-8   # mtools 写中文的目录名
 OUT=image/out/unoq
-grep -q '^dir *= *"游戏"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^dir *= *\[.*"games"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
 command -v mcopy >/dev/null || { echo "要 mtools：brew install mtools"; exit 1; }
 LOG=$OUT/push.log
 SHOTS=$OUT/push-shots
@@ -38,9 +38,9 @@ pkg block 方块
 pkg block-two 方块二
 pkg block-net 联网方块 "network = true"
 
-echo "== 卡：FAT，「游戏」目录里放 block.vg，旁边一个不相干的文件"
+echo "== 卡：FAT，games 目录里放 block.vg，旁边一个不相干的文件"
 rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
-mmd -i "$CARD" ::游戏 && mcopy -i "$CARD" "$WORK/block.vg" ::游戏/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::游戏/ || exit 1
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.vg" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
 
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"

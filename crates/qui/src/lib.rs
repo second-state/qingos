@@ -31,6 +31,7 @@ impl Qui {
 
     /// 画一棵树。返回点中区。
     pub fn render(&mut self, root: &El, pressed: Option<u32>) -> Vec<Hit> {
+        self.text.clear_marks();
         let mut f = Frame::new(&mut self.canvas, &mut self.text, pressed);
         f.render(root);
         f.hits

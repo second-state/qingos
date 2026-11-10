@@ -1,6 +1,6 @@
 # 手机端和设备之间的接口
 
-手机端是产品里「擎外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
+手机端是产品里「QingOS 外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
 接口改了，先改这一页，再改两边。现在用到它的是小黄鸭的摇杆（docs/adr/0021「人直接控制」）和设置（docs/adr/0026）。
 
 ## 连上
@@ -27,7 +27,7 @@
 | `POST /api/halt` | 全部停下（body 是 `{}`） |
 | `POST /api/resume` | 继续（body 是 `{}`） |
 | `GET /api/events` | 事件流（`text/event-stream`）：`{"t":"halt"}`、`{"t":"resume"}` 这些 |
-| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（擎的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b）。「部件」里系统那几张看 `sound_card`（声卡：`running` 音频进程在不在跑，`mic`、`speaker` 各是 `{"open","why"}`，没配是 `null`）和 `signal_dbm`（Wi‑Fi 信号，没连 Wi‑Fi 是 `null`） |
+| `GET /api/state` | 设备现在怎么样。手机设置页的「系统」看 `device`（名字）、`version`（QingOS 的版本：版本号、那次提交的日期和短散列，比如 `0.1.0（2026-11-07 e8c12ca）`；带「改过」是工作区有没提交的改动）、`net`（网络）、`uptime_secs`（开了多久）、`slot`（系统在启动分区的哪个槽，a 或 b）。「部件」里系统那几张看 `sound_card`（声卡：`running` 音频进程在不在跑，`mic`、`speaker` 各是 `{"open","why"}`，没配是 `null`）和 `signal_dbm`（Wi‑Fi 信号，没连 Wi‑Fi 是 `null`） |
 | `POST /api/ota` | 升级：`{"url":"…"}`，网址下面是 `scripts/ota-pack.sh` 出的包。要下几十 MB，做完才回（几分钟）：`{"ok":true,"message","slot"}` 或 `{"ok":false,"error"}`。写进另一个槽，重启后用新的；新的起不来自己退回 |
 | `POST /api/reboot` | 重启设备（body 是 `{}`）。回了 `{"ok":true}` 就开始重启，连不上一会儿 |
 | `GET /api/watch?app=duck` | 这个 app 最新交的现况：`{"app","age_ms","watch"}`。没交过回 404。手机端的设置页看它；开车那页一秒看一次 `watch.body.phase`，是 `Stuck`（爬不起来，等人扶）就提示 |

@@ -49,12 +49,12 @@ Apple Silicon 的 Mac 上，Arduino 自带的 ctags 是 x86 的，没装 Rosetta
 换成指向它的链接。它不给返回类型，所以 `qmcu.ino` 自己写了函数原型。
 
 `-p` 是出厂系统起来以后 `arduino-cli board list` 里的那个口：上传走 adb，让板子上的 openocd 经 SWD 刷 STM32。
-所以要在出厂系统里刷（擎里没有 adb 和 openocd）。刷完回擎，桥的日志里应有 `MCU 在线 v1，8 颗灯，3 个键，有旋钮`。
+所以要在出厂系统里刷（QingOS 里没有 adb 和 openocd）。刷完回 QingOS，桥的日志里应有 `MCU 在线 v1，8 颗灯，3 个键，有旋钮`。
 
 ## 坑（2026-10-23 上板踩的）
 
 - **`wait_linux_boot=no` 一定要带。** 默认是「等 Linux」：loader 等 MCU 的 PG13 被 Linux 拉高才跑程序。
-  出厂系统里有服务拉它，擎不拉，程序就永远不跑：灯不亮，桥收不到一个字。
+  出厂系统里有服务拉它，QingOS 不拉，程序就永远不跑：灯不亮，桥收不到一个字。
 - **不用 `delay()`。** 旧固件在 `setup()` 里有一个 `delay(50)`，一直停在初始化，进不了主循环。
   同样的初始化放进一个只数数的小程序，`delay(100)` 又是好的。原因没查到。
   去掉所有 `delay`、要等就比 `millis()` 以后，固件就跑起来了。

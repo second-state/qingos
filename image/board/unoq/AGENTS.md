@@ -4,8 +4,8 @@
 
 ## 现在的样子
 
-- 板子开机默认进擎（10-21）。USB 是主机模式（10-26），没有 USB 串口。
-- 调试串口接在 JCTL 上（11-02）：1.8 V 转接头，Mac 上是 `/dev/cu.usbmodem*`，115200。擎的终端在上面，开发者模式下 `/sh` 进 shell。
+- 板子开机默认进 QingOS（10-21）。USB 是主机模式（10-26），没有 USB 串口。
+- 调试串口接在 JCTL 上（11-02）：1.8 V 转接头，Mac 上是 `/dev/cu.usbmodem*`，115200。QingOS 的终端在上面，开发者模式下 `/sh` 进 shell。
   接法见 hardware.md「2026-11-02 调试串口」。Mac 上的 VibeBuddy 会抢这个口，用之前先退出它。
 - 装新版、看日志、重启也能走 Wi‑Fi：
   - 日志：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|days|YYYY-MM-DD|state] [词]`，只读。`prev` 是上次开机的，`days` 列出按天存的日志，`state` 是远程处理器、驱动、声卡、网卡的快照。
@@ -18,7 +18,7 @@
 ## 规矩
 
 - **动启动项之前，先看板子现在从哪个槽开机**（`/proc/cmdline` 的 `qing.slot`）和两个槽各是什么时候写的。
-  从出厂系统回擎只用 `install.sh --back`。只有确认要装的文件比槽里的新，才用 `--default`。
+  从出厂系统回 QingOS 只用 `install.sh --back`。只有确认要装的文件比槽里的新，才用 `--default`。
   为什么：10-23 用 `--default` 把旧文件装进 a 槽，盖过了在线升级到 b 槽的新版本。
 - **要跨重启用的文件放持久的目录**（/home/arduino/qing），不放 /tmp。
 - **开机早期要固件的部件可能要不到一次**：固件在状态盘上，状态盘挂得晚。新接一个要固件的部件，先在 trial.log 里查 `Direct firmware load ... failed`。

@@ -1,12 +1,12 @@
-# 擎 Qing
+# QingOS
 
 基于 Linux 内核的 agentic 操作系统：内核之上只有我们自己的用户态。不用通用发行版，不跑别的 Linux 程序，没有桌面，没有 shell。人和 agent 是这台设备的两个使用者。模型在远端。权限、确认、记录在本机。统一语言在 [CONTEXT.md](CONTEXT.md)。
 
-系统叫擎（Qing）；代码里一律小写 `qing`。
+系统叫 QingOS；代码里一律小写 `qing`。
 
 ## 现在是什么样（M3，板子上跑着）
 
-2026-10-21 起，Arduino UNO Q 开机默认进擎：8 寸竖屏、触摸、Wi‑Fi、板载声音都通了，在线升级和坏包退回在板子上验过。
+2026-10-21 起，Arduino UNO Q 开机默认进 QingOS：8 寸竖屏、触摸、Wi‑Fi、板载声音都通了，在线升级和坏包退回在板子上验过。
 细节在 [image/board/unoq/hardware.md](image/board/unoq/hardware.md)。
 
 一个能开机、有三张脸（灯和语音、小屏、手机上的控制台）、会自己升级的镜像：自己配的内核 + `qinit`（PID 1）+ `qing`（运行时，wasm app 都在它里面）+ 音频进程（字体在一块只读数据盘上，授权、设置、记忆在一块可写的状态盘上）。QEMU 里不开 KVM 也是一秒多亮灯：串口是终端，第二个串口接（模拟的）MCU，virtio-gpu 是小屏，宿主机 8080 是手机上的控制台。
@@ -71,7 +71,7 @@ image/voice-test.sh      # 用一段录音当麦克风，在 QEMU 里验：音�
 
 ### 升级：自己写进另一个槽
 
-启动分区（systemd-boot 的 ESP）上两个槽 a、b。控制台「系统」里填一个网址（下面有 `SHA256SUMS`、`Image`、`initramfs.cpio.gz`），擎拿下来校验、写进不在用的那个槽，启动项带三次机会，默认改成它，重启试。新系统起来 20 秒没崩，`qinit` 把计数去掉；崩三次 systemd-boot 自己退回。板子上的内核、initramfs 都在 ESP 上，所以升级就是几个文件。QEMU 里用一块 FAT 替身走通了这一套（起来、算成功、升级、改默认）。
+启动分区（systemd-boot 的 ESP）上两个槽 a、b。控制台「系统」里填一个网址（下面有 `SHA256SUMS`、`Image`、`initramfs.cpio.gz`），QingOS 拿下来校验、写进不在用的那个槽，启动项带三次机会，默认改成它，重启试。新系统起来 20 秒没崩，`qinit` 把计数去掉；崩三次 systemd-boot 自己退回。板子上的内核、initramfs 都在 ESP 上，所以升级就是几个文件。QEMU 里用一块 FAT 替身走通了这一套（起来、算成功、升级、改默认）。
 
 ### 状态盘：重启还在
 

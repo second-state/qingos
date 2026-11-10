@@ -1,15 +1,15 @@
 # 第一台设备的硬件清单（2026-10-12，板子到货前写）
 
 设备 = Arduino UNO Q + UNO Media Carrier + 微雪 8-DSI-TOUCH-A 触摸屏 + Modulino 三件套（Pixels、Buttons、Knob）+ USB‑C 扩展坞。
-每一行：部件、总线、归 MPU 还是 MCU、擎现在支持到哪。「待对」= 到货后对实物。来源在最后。
+每一行：部件、总线、归 MPU 还是 MCU、QingOS 现在支持到哪。「待对」= 到货后对实物。来源在最后。
 
 ## 主板 UNO Q（ABX00162）
 
-| 部件 | 型号 | 总线 / 接在哪 | 归谁 | 擎支持到哪 |
+| 部件 | 型号 | 总线 / 接在哪 | 归谁 | QingOS 支持到哪 |
 |---|---|---|---|---|
-| MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | 擎跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
+| MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | QingOS 跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
-| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：擎的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
+| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：QingOS 的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb`。当主机时**不往外给 5 V**（二极管只进不出，排针的 5V 也不通到这里），插的设备要别处供电 |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
@@ -24,7 +24,7 @@
 数据表 2026-10-07 第 2 版（加了 DSI 屏支持）。板子本身没有芯片级的功能：信号都从 UNO Q 的 JMEDIA / JMISC 引出来，
 中间只有电平转换（TCA9406）和一颗 I2C 扩展（TCA9555，管摄像头电源使能和四颗 RGB 灯）。
 
-| 部件 | 型号 / 参数 | 总线 / 接在哪 | 归谁 | 擎支持到哪 |
+| 部件 | 型号 / 参数 | 总线 / 接在哪 | 归谁 | QingOS 支持到哪 |
 |---|---|---|---|---|
 | 板子本身 | 叠在 UNO Q 上，JMEDIA + JMISC 各 60 针，直通 | — | — | 主板信号都在 |
 | DSI0 | 22 针，**4 lane**，1.8 V | JMEDIA 的 SOC_MIPI_DSI0，直接到 QRB2210 的 DSI | MPU | 驱动编了（DRM_MSM、面板、控制芯片、CCI、goodix），设备树 `-screen.dts` 写了，**只编过没上板验** |
@@ -40,7 +40,7 @@
 
 ## 屏：微雪 8-DSI-TOUCH-A
 
-| 项目 | 值 | 对擎的意思 |
+| 项目 | 值 | 对 QingOS 的意思 |
 |---|---|---|
 | 分辨率 | 800×1280，IPS，**竖屏** | 设计稿是 1280×800 横的。要定旋转在哪做：内核 panel orientation，还是 qscreen 自己转 |
 | 面板驱动 IC | JD9365 | 面板驱动待调研 |
@@ -52,7 +52,7 @@
 
 ## 配件（Qwiic 串起来，归 MCU）
 
-| 部件 | 作用 | 擎支持到哪 |
+| 部件 | 作用 | QingOS 支持到哪 |
 |---|---|---|
 | Modulino Pixels | 8 颗灯 = 灯环。闲着是氛围灯（三种风格），有事是状态灯 | 10-23 上板认到 |
 | Modulino Buttons | 短按：A 确认 / B 常设 / C 取消·静音。长按一秒：换氛围灯风格 | 10-23 上板认到。真键接上之后 qing.toml 的 `keys` 改回 false |
@@ -63,7 +63,7 @@
 
 ## 扩展坞上的（归 MPU，USB）
 
-| 部件 | 擎支持到哪 |
+| 部件 | QingOS 支持到哪 |
 |---|---|
 | 有线网卡 AX88179 / RTL8152 / CDC‑ECM | 驱动编了，没上板验 |
 | USB 声卡（麦克风 + 喇叭口） | 音频进程 qaudio 认 ALSA 第一块声卡。Media Carrier 的 3.5 mm 能用的话就不要它 |
@@ -80,11 +80,11 @@
 - 叠法：载板在下，UNO Q 在上，UNO Q 背面的高速连接器插进载板的 JMEDIA、JMISC。排线用两头 22 针的白排线，蓝色加强板朝上。
 - 板子别直接放在屏的金属背板上：载板底面有针脚露着。
 - 屏背面的螺母座是树莓派的孔距，装不了 UNO。
-- 出厂 efivarfs 是只读的（U-Boot 不支持运行时写变量），`bootctl set-oneshot` 用不了。没有串口线时进擎靠 `install.sh --try`。
+- 出厂 efivarfs 是只读的（U-Boot 不支持运行时写变量），`bootctl set-oneshot` 用不了。没有串口线时进 QingOS 靠 `install.sh --try`。
 
-## 2026-10-20 擎第一次在板子上开机
+## 2026-10-20 QingOS 第一次在板子上开机
 
-- 没有 1.8 V 串口线、efivarfs 只读，进擎靠 `install.sh --try`（只试一次）。systemd-boot 的试次数计数在这块板子上能用（先用出厂系统自己验过）。
+- 没有 1.8 V 串口线、efivarfs 只读，进 QingOS 靠 `install.sh --try`（只试一次）。systemd-boot 的试次数计数在这块板子上能用（先用出厂系统自己验过）。
 - 看得见：设备树让第一颗灯的绿色心跳跟内核；init 点第二颗灯（蓝 = init 起来，加绿 = 日志写进启动分区）；
   `-gadget.dtb` + `console=ttyGS0` 把 USB-C 变成 USB 串口，Mac 上读 `/dev/cu.usbmodem*`；试装时日志写到 ESP 的 `qing/trial.log`。
 - 卡住的原因：agatti.dtsi 让 CPU 簇的电源域挂在 MPM 下面，qcom-7.2 的 MPM 驱动不注册电源域，psci 死循环。`qing-board.dtsi` 删掉这一行。
@@ -96,7 +96,7 @@
 ## 2026-10-20 联网
 
 - 出厂系统里停掉 rmtfs：modem 起来约 40 秒后看门狗报 `DOG detects stalled initialization`。只停 tqftpserv：45 秒等不到 Wi‑Fi（两个都在时 5 秒）。
-  所以擎自己做这两个（`crates/qnet/src/modem.rs`，Rust）。内核加 `QCOM_RMTFS_MEM`（共用内存在 0x89b01000，2 MB）。
+  所以 QingOS 自己做这两个（`crates/qnet/src/modem.rs`，Rust）。内核加 `QCOM_RMTFS_MEM`（共用内存在 0x89b01000，2 MB）。
 - modem 开机要的：rmtfs 读 modemst1、modemst2、fsg 三个分区（只读，写的留内存，和出厂的 `rmtfs -r` 一样）；
   TFTP 要 `/readonly/vendor/firmware_mnt/image/wlanmdsp.mbn`，存一个 `/readwrite/server_check.txt`。
 - 固件：出厂系统的 `/lib/firmware/qcom/qcm2290` 和 `ath10k/WCN3990/hw1.0` 拷到状态盘的 firmware 目录（`cp -rL`：wlanmdsp.mbn 原来是链接）。
@@ -104,14 +104,14 @@
 - 结果：4.4 秒 modem 起来，9.7 秒 ath10k 好，约 15 秒握手、DHCP、对时完。第一次就通。
 - 屏上连：开机没网时点「没有网络」进设置 → Wi‑Fi，选网络、屏上键盘输口令。连上了才存（名字进设置 `net.wifi_ssid`，口令进 `/var/qing/wifi.key`），下次开机自己连。
 - 坑：开机没网时 mDNS 在链路本地地址上起，联上以后地址换了发不出去。改成两秒看一次地址，变了重新进组（60cd41c）。
-  Mac 上 `qing.local` 要等 5 秒：Mac 先问 IPv6，擎只答 IPv4。
+  Mac 上 `qing.local` 要等 5 秒：Mac 先问 IPv6，QingOS 只答 IPv4。
 - 日志里少 `regulatory.db`：不影响，5 GHz 照样连。
 
 ## 2026-10-20 板载声音
 
 - 出厂系统：有一次开机声卡没出来，另一次出来了（时序）。Arduino 带了 UCM（`/usr/share/alsa/ucm2/Qualcomm/qcm2290/HiFi.conf`），
   照它的 LineOut 设控件、`speaker-test -D plughw:0,1` 放音，下面右边的口响了。
-- 擎：内核加 APR/Q6、LPASS 宏、PM4125、soundwire、LPASS 引脚和时钟（kernel.config「板载声音」一节）。
+- QingOS：内核加 APR/Q6、LPASS 宏、PM4125、soundwire、LPASS 引脚和时钟（kernel.config「板载声音」一节）。
   `SND_SOC_QDSP6_USB` 默认 m 会把声卡驱动拖成 m，关掉。
 - 坑：内核开机 0.47 秒就要 adsp 的固件，那时状态盘没挂，要不到就不再要，声卡一直等 DSP。qinit 挂好状态盘以后补起没起的远程处理器（modem 除外）。
 - qaudio 在播放线程里等声卡（两秒一次，最多 90 秒），先设混音器再开播放端（没接通路时开会失败）。qinit 每三秒把 /dev/snd 交给音频进程。
@@ -124,24 +124,24 @@
   头十分钟十五秒一次，之后十分钟一次，运行时退出、关机、重启前各一次。
   按天的日志在 `/var/qing/log/YYYY-MM-DD.log`（UTC），一分钟写一次盘，留三十天、最多 64 MB，恢复出厂时删。`board-log.sh days` 看有哪几天。debugfs 挂在 /sys/kernel/debug（看 devices_deferred）。
 - 开发者模式（docs/adr/0010）：`install.sh --try --dev`，或者设置 → 系统「开发者模式」（点两次，重启）。开着时口令是 1234，
-  串口上 `/sh` 进 shell（开发盘里的 busybox 和 strace，挂在 /tools），`exit` 回到擎；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
-- 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着擎，路由器断电一分钟再通电，
+  串口上 `/sh` 进 shell（开发盘里的 busybox 和 strace，挂在 /tools），`exit` 回到 QingOS；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
+- 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着 QingOS，路由器断电一分钟再通电，
   串口或 `board-log.sh now net` 里该有「网断了」「重连上了」，屏上「没有网络」出现再消失。
 - 恢复出厂：设置 → 系统「恢复出厂」（点两次），或串口 `/reset 确定`。下次开机 qinit 清状态盘，固件留着（Wi‑Fi 照样起）。
 - 断电：启动分区平时只读挂（`mount | grep efi` 看是 ro），要写的那一下才换成可写。上板验法：开机后各个时刻拔电十来次，
   每次都要能起来、Wi‑Fi 自己连上、清单和记住的事还在。
 - 运行时卡死：qinit 看运行时的心跳，60 秒没变杀掉重起，十分钟三次停喂看门狗。上板验法：开发者模式 `/sh` 里 `kill -STOP $(pidof qing)`。
 - 硬件看门狗（qcom_wdt）：qinit 开机就喂，30 秒没喂板子重启。验法：启动项加 `qing.watchdog_stop=20`，开机 20 秒后停喂，再过 30 秒内应该重启。
-- 回出厂系统：串口 `/factory`，或者设置 → 系统「回出厂系统」（点两次）。改的是启动分区 loader.conf 的 default；回擎在出厂系统里 `install.sh --default`。
+- 回出厂系统：串口 `/factory`，或者设置 → 系统「回出厂系统」（点两次）。改的是启动分区 loader.conf 的 default；回 QingOS 在出厂系统里 `install.sh --default`。
 
 ## 2026-10-21 转正
 
-- 出厂系统里 `sudo EXTRA=console=ttyGS0,115200 bash /home/arduino/qing/install.sh --default --dev`：开机默认进擎，出厂系统的启动项留着。
+- 出厂系统里 `sudo EXTRA=console=ttyGS0,115200 bash /home/arduino/qing/install.sh --default --dev`：开机默认进 QingOS，出厂系统的启动项留着。
 - 控制台放在 USB 串口（Gadget Serial）上，带屏的设备树下也有。Mac 上是 `/dev/cu.usbmodem1101`，115200，回车用 `\r`。
 - 上板验过：`/sh`；看门狗 active、30 秒；启动分区 `ro`；qing.local 0.7 秒打开；`kill -STOP` 运行时 60 秒后被杀掉重起；
-  `qing.watchdog_stop=40` 停喂后硬件重启；`/factory` 把 loader.conf 的 default 改成出厂 7.0 的启动项；控制台 `/api/reboot` 重启后还进擎。
+  `qing.watchdog_stop=40` 停喂后硬件重启；`/factory` 把 loader.conf 的 default 改成出厂 7.0 的启动项；控制台 `/api/reboot` 重启后还进 QingOS。
 - 当天修的：屏上、控制台要重启时，运行时卡在读串口的线程上退不出来（QEMU 只验过串口的 /reboot）。
-- 拔电（10-21 下午）：空闲时、插上 5 秒、插上 20 秒、写账本时各拔一次，每次都回到擎。状态盘 ext4 开机时
+- 拔电（10-21 下午）：空闲时、插上 5 秒、插上 20 秒、写账本时各拔一次，每次都回到 QingOS。状态盘 ext4 开机时
   `recovery complete`，账本编号连着，启动分区还是只读、没有没卸干净的提示。
   抓到一个毛病：断电前一秒写下的账本开机后没了。SQLite 默认删回滚日志算提交，删完不刷目录，
   断电后日志回来，最后一次提交被退掉。改成 `synchronous = EXTRA` 以后再拔：断电前不到半秒写下的那条也在。
@@ -149,7 +149,7 @@
   - 正常包：`scripts/ota-pack.sh`，Mac 上 `python3 -m http.server` 递出去，`/api/ota` 17 秒下载、校验、写进 b 槽（`qing-b+3.conf`，version 2），
     启动分区写完换回只读。`/api/reboot` 后进 b，20 秒后记成功（`qing-b.conf`）。
   - 坏包：initramfs 换成乱码、照样签名，写进 a 槽（version 3）。重启后 a 试了三次（解不开 initramfs，内核 panic，10 秒后重启），
-    第四次 systemd-boot 自己选了 b，84 秒回到擎。a 的启动项成了 `qing-a+0-3.conf`。
+    第四次 systemd-boot 自己选了 b，84 秒回到 QingOS。a 的启动项成了 `qing-a+0-3.conf`。
   - 再推一次正常包，从 b 升回 a，成功。
 - 掉线重连自然验过一次：开机约 2.5 小时路由器把板子踢下线（PREV_AUTH_NOT_VALID），18 秒后自己连回来。
 
@@ -162,7 +162,7 @@
   7.2 的 tx 宏是 v9.2，`TX SMIC MUX0` 的选项叫 `SWR_MIC0..11`，alsa-ucm-conf 里写的 `ADC1` 不认。
 - 试过：录音时 debugfs 里整条通路都上电；四个 SoundWire 通道轮流试，只有 `SWR_MIC1` 有数据；ADC2 增益开大，底噪跟着大十倍。
   可是对着苹果耳机（四段）说话，电平一点不动。插拔耳机，PM4125 的耳机检测中断（mbhc sw、Elect Insert/Remove）一直是 0。
-- 出厂系统（7.0 内核、Arduino 的 UCM、arecord）录一样的东西，也只有底噪。所以不是擎的问题。
+- 出厂系统（7.0 内核、Arduino 的 UCM、arecord）录一样的东西，也只有底噪。所以不是 QingOS 的问题。
 - 原理图对过（载板第 10 页、第 2 页；主板第 1 页、第 20 页）：线都接了。
   - 耳麦口 J6 是 CTIA 线序。插座第 1 脚是麦克风，经 R34（2.2k）接 BIAS，同时接 INP；INN、HPH_REF 接地。
   - JMISC 针号两边一致：MIC2_INP 29、INN 31、BIAS 33、HPH_L 36、HPH_R 38、HPH_REF 40、HS_DET 42。主板上串的都是 0 Ω，没有不焊的。
@@ -228,19 +228,19 @@
 已经核对过的：
 - 固件 `firmware/qmcu` 10-22 在 Mac 上又编过（106 KB）。没接 Modulino 也能跑：`HELLO` 里 `buttons=0`。
 - 刷 MCU 走 `remoteocd`：Mac 上的 `arduino-cli upload` 通过 adb 让板子上的 openocd 走 SWD 刷 STM32。
-  所以要在**出厂系统**里刷（擎里没有 adb、openocd）。刷完 MCU 的固件留着，回擎照样跑。
+  所以要在**出厂系统**里刷（QingOS 里没有 adb、openocd）。刷完 MCU 的固件留着，回 QingOS 照样跑。
 - MCU 那头的线：Zephyr 核的设备树里 `serials = usart1, lpuart1, usart3`，`arduino,router-serial = lpuart1`。
   固件用 `Serial2` = lpuart1，Linux 这头是 `/dev/ttyHS1`。
   10-23 验过：loader 不占 lpuart1，`HELLO` 回来了。
 - 10-23 卡了一阵的两件事（细节在 firmware/qmcu/README.md「坑」）：编的时候不带 `wait_linux_boot=no`，
-  loader 等 Linux 拉高 PG13 才跑程序，擎不拉；固件里的 `delay(50)` 让它停在初始化，去掉所有 `delay` 才好。
+  loader 等 Linux 拉高 PG13 才跑程序，QingOS 不拉；固件里的 `delay(50)` 让它停在初始化，去掉所有 `delay` 才好。
 
 步骤（要 dragon 在场的标了）：
 1. 串口 `/factory`，板子回出厂系统（改启动项，先问 dragon）。
 2. Mac 上：`arduino-cli board list` 找板子的口，
    `arduino-cli upload -b arduino:zephyr:unoq --board-options wait_linux_boot=no -p <口> firmware/qmcu`。
 3. **dragon**：关电，Qwiic 口串上 Buttons（还有 Pixels、Distance 的话一起），再开电。
-4. 回擎：出厂系统里 `sudo -n /usr/bin/bash /home/arduino/qing/install.sh --back`，重启。只改默认启动项，不装文件。
+4. 回 QingOS：出厂系统里 `sudo -n /usr/bin/bash /home/arduino/qing/install.sh --back`，重启。只改默认启动项，不装文件。
    **不要用 `--default`**：它把 `/home/arduino/qing` 里的旧文件装进 a 槽、版本号设成最高，在线升级装的新版就被顶掉了（10-23 踩过，靠把 b 槽的 version 调高救回来）。
    板子上那份 install.sh 要是还没有 `--back`，先 `adb push image/board/unoq/install.sh /home/arduino/qing/`。
 5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
@@ -256,7 +256,7 @@
 - 只接三根：4 脚接转接头 RX，6 脚接转接头 TX，7 脚接转接头 GND。VCC 不接，板子照常从扩展坞取电。
   GND 用 7 脚，不用 1 脚：1 脚挨着 USB_BOOT。9 脚是 1.8 V 电源，GND 接错到 9 脚会短路。
 - 转接头是螺丝接线柱，杜邦公针要先拧松螺丝、从侧面方孔插到夹片上面，再拧紧。
-- 结果：擎的终端在上面，`/sh` 进开发盘的 shell。启动项没改，本来就是 `console=ttyMSM0,115200`。
+- 结果：QingOS 的终端在上面，`/sh` 进开发盘的 shell。启动项没改，本来就是 `console=ttyMSM0,115200`。
 - 坑：Mac 上的 VibeBuddy（`vibebuddyd`）会自己打开新插上的 `usbmodem` 口，别的程序就打不开（`Resource busy`）。先退出它。
 - 在终端里打 `/help` 不是命令，会当成一句话交给模型。
 
@@ -279,7 +279,7 @@
 - 和 Arduino 的不一样：qcom-7.2 的 camss 认 `vdd-csiphy-1p2`、`vdd-csiphy-1p8` 两路电，Arduino 7.0 里叫 `vdda-csiphy-1p2`、`vdda-pll-1p8`。电还是 PM4125 的 L5、L13。
 - 没有 ISP：camss 走 RDI，出的是原始 Bayer（RGGB）。去马赛克、白平衡、压 JPEG 都要在 CPU 上做。论坛那位是用 Python 做的。
 
-**擎里改了什么：**
+**QingOS 里改了什么：**
 
 - `kernel.config` 开 `VIDEO_QCOM_CAMSS=y`、`VIDEO_IMX219=y`。camss 原来是 m，我们不编模块。
 - `qing-camera0.dtsi`：开 camss、CCI，加 TCA9555、摄像头的电、24 MHz 时钟和 IMX219。
@@ -290,7 +290,7 @@
 
 1. 断电插模块：排线插 CSI0（B3），抬起锁扣，金属触点朝下，压下锁扣。
 2. 先在出厂系统里验模块和排线是好的：串口 `/factory`，或设置里「回出厂系统」。App Lab 设置 → Carriers 里 Camera0 选 `type1-2lanes`，重启。
-   `v4l2-ctl --list-devices` 有 `qcom-camss`，`media-ctl -p` 里有 `imx219 x-0010`。验完 `install.sh --default` 回擎。
+   `v4l2-ctl --list-devices` 有 `qcom-camss`，`media-ctl -p` 里有 `imx219 x-0010`。验完 `install.sh --default` 回 QingOS。
 3. 出一版带这个分支的镜像，在线升级进去（升级包里带所有 .dtb）。
 4. 换设备树：串口上 `/sh`，启动分区换成可写，只改**现在这个槽**的启动项（`loader/entries/qing-<槽>*.conf`）里的 `devicetree` 一行，
    改成 `-screen-host-cam0.dtb`。另一个槽不动：起不来时退回老槽，还是原来的设备树。
@@ -325,7 +325,7 @@ v4l2-ctl -d /dev/video0 --stream-mmap=4 --stream-count=1 --stream-to=/tmp/frame.
 
 1. `image/board/unoq/first-boot.sh`：记出厂的样子（cmdline、启动项、串口名、分区、`/dev/dri`、输入设备）。
 2. 出厂系统里看屏：`ls /dev/dri`、`cat /proc/bus/input/devices`、`dmesg | grep -iE "dsi|panel|goodix|jd9365"`，记下 compatible 和 overlay 名。
-3. 装擎的启动项，不设默认。串口上看开机。
+3. 装 QingOS 的启动项，不设默认。串口上看开机。
 4. 网、控制台、MCU 串口、声卡，按 README 那张表。
 5. 屏：按调研文档加内核配置和设备树，重出镜像，升级进去。
 

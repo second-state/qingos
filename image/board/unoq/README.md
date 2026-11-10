@@ -1,7 +1,7 @@
 # 上板：Arduino UNO Q
 
 板子是两颗脑袋：**MPU** 高通 QRB2210（4 核 A53，2 GB，跑 Linux）和 **MCU** STM32U585（跑 Arduino 固件）。
-擎跑在 MPU 上，灯环按键归 MCU，中间一条串口（见 [`firmware/qmcu`](../../../firmware/qmcu/)）。
+QingOS 跑在 MPU 上，灯环按键归 MCU，中间一条串口（见 [`firmware/qmcu`](../../../firmware/qmcu/)）。
 
 ## 出厂的样子（动手前先弄清楚）
 
@@ -29,7 +29,7 @@ lsblk
 开发机上跑 `image/board/unoq/first-boot.sh`：它通过 adb 把出厂的样子记到 `image/out/unoq-board-notes.txt`、装启动项、
 （问过你之后）建状态分区、重启。每一步先打印再做，会改板子的要你敲回车。下面是它做的事的手工版。
 
-## 擎怎么上去
+## QingOS 怎么上去
 
 **不刷机。** 出厂的 U-Boot 和 systemd-boot 都留着，往 ESP 里放三个文件、加一条启动项，开机菜单里多一个“擎 qing”。
 选错了、挂了，重启选回出厂那条就行。
@@ -86,7 +86,7 @@ lsblk
 
 ## 状态分区：授权、设置、key、模型
 
-在出厂系统里给擎一个 ext4 分区，卷标 `qing-state`（init 靠卷标找，挂到 `/var/qing`）。最省事是拿 `/home/arduino`
+在出厂系统里给 QingOS 一个 ext4 分区，卷标 `qing-state`（init 靠卷标找，挂到 `/var/qing`）。最省事是拿 `/home/arduino`
 那个分区（69）改用，或者用 `parted` 从它上面切一块出来：
 
 ```sh
@@ -97,7 +97,7 @@ sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data-device.squashfs /mnt/qing-d
 
 没有状态分区也能起，只是存储在内存里、没有语音模型。
 
-## 以后怎么更新：擎自己升级
+## 以后怎么更新：QingOS 自己升级
 
 装好之后就不用再进出厂系统了。做好新的包（CI 的 `qing-unoq` 那个 zip 解开，或者 `ARCH=arm64 image/build.sh` 的
 `image/out/unoq/`），签好名，在电脑上开个 HTTP 服务，控制台「系统」里填地址点「升级」：
@@ -113,16 +113,16 @@ SHA256SUMS.sig 没有、对不上，就不装。私钥只在出包的电脑上�
 
 清单里列上 `qing-data.squashfs` 的话，模型和字体也一起更新（它写到状态分区，不占启动分区）。
 
-擎把文件拿下来、校验、写进启动分区**另一个槽**（a ↔ b），启动项带三次机会（`qing-b+3.conf`），默认改成它；
+QingOS 把文件拿下来、校验、写进启动分区**另一个槽**（a ↔ b），启动项带三次机会（`qing-b+3.conf`），默认改成它；
 点「重启」试新的。新系统起来 20 秒没崩，init 把计数去掉；崩三次，systemd-boot 自己退回老槽。
-退回靠排序：擎的启动项都带 `sort-key qing` 和往上数的 `version`，loader.conf 写 `default qing-*`。
+退回靠排序：QingOS 的启动项都带 `sort-key qing` 和往上数的 `version`，loader.conf 写 `default qing-*`。
 systemd-boot 把三次用完的排到最后，再按 version 从新到旧排，取最前的。只写 `default qing-b*` 退不回去：
 三次用完的 b 还叫 `qing-b…`，照样被选中（10-21 对着 systemd-boot 257.8 的源码核实的）。
 授权和设置在状态盘上，和槽没关系。`curl` 也行：
 
 ```sh
-curl -X POST http://<擎>/api/ota -H 'X-Qing-Code: <口令>' -d '{"url":"http://<电脑>:8000"}'
-curl -X POST http://<擎>/api/reboot -H 'X-Qing-Code: <口令>'
+curl -X POST http://<QingOS 的地址>/api/ota -H 'X-Qing-Code: <口令>' -d '{"url":"http://<电脑>:8000"}'
+curl -X POST http://<QingOS 的地址>/api/reboot -H 'X-Qing-Code: <口令>'
 ```
 
 这一套在 QEMU 里用一块 FAT 替身验过（`image/smoke.sh`）；板子上的 systemd-boot 真的按计数退回，要上板看一次。

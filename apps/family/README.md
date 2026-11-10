@@ -6,12 +6,12 @@
 
 | 端 | 在哪 | 是什么 |
 |---|---|---|
-| 屏 | `apps/family/src` | 擎上的 wasm app。版面、提醒、照片、捎话、今天的事情、问 AI |
+| 屏 | `apps/family/src` | QingOS 上的 wasm app。版面、提醒、照片、捎话、今天的事情、问 AI |
 | 服务端 | `family-moments/server` | Rust（axum）。家庭、成员、配对、计划、回传、推送。网页子女端也在这里 |
 | iOS | `family-moments/ios` | SwiftUI，子女用。今天、提醒、照片、捎话、设置 |
 
-服务端和 iOS 不在擎的仓库里：在另一个项目 `family-moments`，和擎的仓库平级放（`../family-moments`）。
-擎的仓库只放屏这一头。接口在 `family-moments/server/src/main.rs` 开头，改接口两边一起改。
+服务端和 iOS 不在 QingOS 的仓库里：在另一个项目 `family-moments`，和 QingOS 的仓库平级放（`../family-moments`）。
+QingOS 的仓库只放屏这一头。接口在 `family-moments/server/src/main.rs` 开头，改接口两边一起改。
 
 ## 一条线
 
@@ -28,12 +28,12 @@
 
 ## 验
 
-- `apps/family/demo.sh`：真服务端加开发机上的擎，约四分钟。建家庭、配对、到点、已完成、稍后、捎话两头、回传不重复。
+- `apps/family/demo.sh`：真服务端加开发机上的 QingOS，约四分钟。建家庭、配对、到点、已完成、稍后、捎话两头、回传不重复。
 - `apps/family/tour.sh`：真服务端加 QEMU，屏上每一步截图。
 - `apps/family/play.sh`：起服务端和 QEMU，人来玩。打出邀请码和配对码。
 - `cargo test -p family`；服务端的在 `family-moments/server` 里 `cargo test`。
 
-这几个脚本 `source apps/family/with-server.sh` 起服务端：它找 `FAMILY_MOMENTS`，没设就找擎仓库旁边的 `family-moments`。
+这几个脚本 `source apps/family/with-server.sh` 起服务端：它找 `FAMILY_MOMENTS`，没设就找 QingOS 仓库旁边的 `family-moments`。
 
 ## 数据和口令
 

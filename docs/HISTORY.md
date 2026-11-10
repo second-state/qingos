@@ -934,3 +934,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 顺手查了：载板 JMISC 公排针 46、48、50、52 脚是 SoC GPIO 98–101（数字麦或 MI2S0），引出来了。
 - 检查：内核和五份设备树都编过。桌屏的四份 .dtb 和 11-03 编的逐字节一样。`-cam0` 反编译对比，只多了摄像头的几个节点。
   内核 Image 大了 1 MB（camss、IMX219 编进去了）。lint 干净。没出整个镜像，没跑 smoke。QEMU 里验不了摄像头。
+
+## 2026-11-10 改名 QingOS
+
+- dragon 定：操作系统的名字是 QingOS，不再叫「擎」。只改中文名和文档术语。
+- 代码不改：crate 名、bin `qing`、`/var/qing`、`QING_*` 环境变量、启动菜单的「擎 qing」、屏上的「擎 ·」都照旧。
+- CONTEXT.md 的定义改成 QingOS，「擎」放进「不用」。language-lint 不查一个字的词，所以它管不到「擎」，要靠人看。
+- 改了 language-lint 查的文档，还有 image/、firmware/、apps/ 下的说明，共 30 份。
+- 没改的：docs/research/ 和本页 11-10 以前的记录（历史）；「引擎」「你好小擎」；写屏上、菜单上真出现的那个字的地方。
+- 同日记下一个候选机型：Anbernic RG 34XXSP（全志 H700 翻盖掌机）。以后做，到手先装 ROCKNIX，跑 `lsmod`、`dmesg` 读硬件。

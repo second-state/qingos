@@ -26,6 +26,8 @@ pub enum Font {
     Hand,
     /// 大数字：Inter Display（只有拉丁字母和数字，汉字退到黑体）。
     Display,
+    /// 点阵字：缝合像素字体 12px 等宽（ADR 0030 第 18 条）。只有一个字重，粗的也是它。
+    Pixel,
 }
 
 impl Font {
@@ -37,6 +39,7 @@ impl Font {
             "kai" => Font::Kai,
             "hand" => Font::Hand,
             "display" => Font::Display,
+            "pixel" => Font::Pixel,
             _ => return None,
         })
     }
@@ -218,6 +221,7 @@ impl TextSystem {
             (Font::Kai, &["LXGW WenKai", "Kaiti SC", "STKaiti"][..]),
             (Font::Hand, &["Long Cang", "Ma Shan Zheng", "Zhi Mang Xing"][..]),
             (Font::Display, &["Inter Display", "Inter", "SF Pro Display"][..]),
+            (Font::Pixel, &["Fusion Pixel 12px Mono zh-Hans", "Fusion Pixel 12px Proportional zh-Hans"][..]),
         ] {
             if let Some(n) = pick(cands) {
                 roles.insert(role, &*Box::leak(n.into_boxed_str()));
@@ -240,6 +244,12 @@ impl TextSystem {
 
     fn attrs(&self, st: &TextStyle) -> Attrs<'static> {
         let face = st.face();
+        // 像素画法：字全用像素字体，只有一种粗细（没有粗体，硬加粗会糊成一团）。
+        if crate::theme::current().pixel > 0 {
+            if let Some(n) = self.roles.get(&Font::Pixel) {
+                return Attrs::new().family(Family::Name(n)).weight(Weight::NORMAL);
+            }
+        }
         let family = if face == Font::Mono && self.has_mono {
             Family::Monospace
         } else if let Some(n) = self.roles.get(&face) {
@@ -264,6 +274,7 @@ impl TextSystem {
     }
 
     fn buffer(&mut self, text: &str, st: &TextStyle, width: f32) -> &Buffer {
+        let st = &pixel_snap(st);
         let key = LayoutKey {
             text: text.to_string(),
             style: st.key(),
@@ -276,7 +287,8 @@ impl TextSystem {
             let lh = st.line_height();
             let mut b = Buffer::new(&mut self.fs, Metrics::new(st.size, lh));
             let height = st.max_lines.map(|n| n as f32 * lh);
-            b.set_size(if st.nowrap { None } else { Some(width.max(1.0)) }, height);
+            // 多给半点：量出来正好 24 的字，排版时减去边距可能剩 23.99，不该折行。
+            b.set_size(if st.nowrap { None } else { Some(width.max(1.0) + 0.5) }, height);
             if st.nowrap {
                 b.set_wrap(Wrap::None);
             }
@@ -293,6 +305,7 @@ impl TextSystem {
 
     /// 在 width 宽度里排，量出大小。
     pub fn measure(&mut self, text: &str, st: &TextStyle, width: f32) -> TextSize {
+        let st = &pixel_snap(st);
         if text.is_empty() {
             return TextSize { w: 0.0, h: 0.0, lines: 0 };
         }
@@ -313,6 +326,7 @@ impl TextSystem {
 
     /// 排好的字画成一张 alpha 图（w × h，左上角对着 (0, 0)）：柔光、影子、转角度要先有它。
     pub fn mask(&mut self, text: &str, st: &TextStyle, width: f32, w: usize, h: usize) -> Vec<u8> {
+        let st = &pixel_snap(st);
         let mut out = vec![0u8; w * h];
         if text.is_empty() || w == 0 || h == 0 {
             return out;
@@ -363,6 +377,8 @@ impl TextSystem {
         if text.is_empty() {
             return;
         }
+        let st = &pixel_snap(st);
+        let crisp = crate::theme::current().pixel > 0;
         let color = st.color;
         let key = LayoutKey {
             text: text.to_string(),
@@ -371,6 +387,44 @@ impl TextSystem {
         };
         self.buffer(text, st, width);
         let b = self.layouts.get(&key).expect("刚排的");
+        if crisp {
+            // 像素画法：每个字按 12 点的点阵画（不挪半个点，不微调），再整倍放大，笔画才一样粗。
+            let k = ((st.size / 12.0).round() as i32).max(1);
+            let glyphs: Vec<(i32, i32, cosmic_text::CacheKey)> = b
+                .layout_runs()
+                .flat_map(|run| {
+                    let base = (y + run.line_y).round() as i32;
+                    run.glyphs
+                        .iter()
+                        .map(|g| {
+                            let ox = (x + g.x + g.font_size * g.x_offset).round() as i32;
+                            let oy = base + (g.y - g.font_size * g.y_offset).round() as i32;
+                            let (key, _, _) = cosmic_text::CacheKey::new(g.font_id, g.glyph_id, 12.0, (0.0, 0.0), g.font_weight, cosmic_text::CacheKeyFlags::DISABLE_HINTING);
+                            (ox, oy, key)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            for (ox, oy, key) in glyphs {
+                let Some(img) = self.cache.get_image(&mut self.fs, key) else { continue };
+                let (w, h) = (img.placement.width as usize, img.placement.height as usize);
+                if w == 0 || h == 0 || !matches!(img.content, SwashContent::Mask) {
+                    continue;
+                }
+                let ku = k as usize;
+                let mut m = vec![0u8; w * ku * h * ku];
+                for (i, &a) in img.data.iter().enumerate() {
+                    if a >= 128 {
+                        let (cx, cy) = (i % w * ku, i / w * ku);
+                        for dy in 0..ku {
+                            m[(cy + dy) * w * ku + cx..][..ku].fill(255);
+                        }
+                    }
+                }
+                cv.blit_mask(ox + img.placement.left * k, oy - img.placement.top * k, w * ku, h * ku, &m, color);
+            }
+            return;
+        }
         let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b
             .layout_runs()
             .map(|run| {
@@ -403,4 +457,13 @@ impl TextSystem {
             }
         }
     }
+}
+
+/// 像素画法开着时字号取 12 的整数倍（往下取，最小 12），行高取整：点阵字的点才对得上画布的点（ADR 0030 第 19 条）。
+fn pixel_snap(st: &TextStyle) -> TextStyle {
+    let mut t = *st;
+    if crate::theme::current().pixel > 0 {
+        t.size = ((st.size / 12.0).floor() * 12.0).max(12.0);
+    }
+    t
 }

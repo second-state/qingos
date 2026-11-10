@@ -258,12 +258,15 @@ impl Canvas {
             }
         };
         let Some(shader) = shader else { return };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint { shader, anti_alias: aa(), ..Default::default() };
         self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
     /// 毛玻璃：把圆角矩形里已经画好的虚掉 σ，圆角外面不动。
     pub fn frost(&mut self, r: Area, radius: f32, sigma: f32) {
+        if !aa() {
+            return; // 像素画法：不模糊、不加高光和阴影
+        }
         let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
         let x0 = (r.x.floor().max(0.0) as usize).min(pw);
         let y0 = (r.y.floor().max(0.0) as usize).min(ph);
@@ -457,7 +460,7 @@ impl Canvas {
         };
         let mut paint = Paint::default();
         paint.set_color(c.skia());
-        paint.anti_alias = true;
+        paint.anti_alias = aa();
         self.pix
             .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
@@ -476,7 +479,7 @@ impl Canvas {
         ) else {
             return;
         };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint { shader, anti_alias: aa(), ..Default::default() };
         self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
@@ -494,13 +497,16 @@ impl Canvas {
         ) else {
             return;
         };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint { shader, anti_alias: aa(), ..Default::default() };
         self.pix.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
     /// 玻璃的光（照 iOS 的玻璃）：一圈亮边，上面亮、下面淡；里面上半截一层由白到透明的高光。
     /// 先虚化、填底，再画它。`s` 是缩放。
     pub fn sheen(&mut self, r: Area, radius: f32, s: f32) {
+        if !aa() {
+            return; // 像素画法：不模糊、不加高光和阴影
+        }
         // 上半截的高光：圆角矩形的上半，往下渐隐。下面的角在透明处，看不出来。
         let top = Area::new(r.x, r.y, r.w, r.h * 0.5);
         self.fill_rrect_vgradient(top, radius, Color(255, 255, 255, 46), Color(255, 255, 255, 0));
@@ -522,7 +528,7 @@ impl Canvas {
         ) else {
             return;
         };
-        let paint = Paint { shader, anti_alias: true, ..Default::default() };
+        let paint = Paint { shader, anti_alias: aa(), ..Default::default() };
         let stroke = tiny_skia::Stroke { width: w, ..Default::default() };
         self.pix.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
     }
@@ -541,7 +547,7 @@ impl Canvas {
     pub fn stroke(&mut self, path: &Path, w: f32, c: Color) {
         let mut paint = Paint::default();
         paint.set_color(c.skia());
-        paint.anti_alias = true;
+        paint.anti_alias = aa();
         let stroke = tiny_skia::Stroke {
             width: w,
             line_cap: tiny_skia::LineCap::Round,
@@ -573,7 +579,7 @@ impl Canvas {
     pub fn fill_path(&mut self, path: &Path, c: Color) {
         let mut paint = Paint::default();
         paint.set_color(c.skia());
-        paint.anti_alias = true;
+        paint.anti_alias = aa();
         self.pix.fill_path(path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
@@ -583,7 +589,7 @@ impl Canvas {
         };
         let mut paint = Paint::default();
         paint.set_color(c.skia());
-        paint.anti_alias = true;
+        paint.anti_alias = aa();
         self.pix
             .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
@@ -647,6 +653,9 @@ impl Canvas {
     /// 画一道阴影：矩形 r 偏移 (dx, dy)，σ 散开，颜色 c。inset 是画在矩形里面（内阴影）。
     #[allow(clippy::too_many_arguments)]
     pub fn shadow(&mut self, r: Area, radius: f32, dx: f32, dy: f32, sigma: f32, inset: bool, c: Color) {
+        if !aa() {
+            return; // 像素画法：不模糊、不加高光和阴影
+        }
         let margin = (3.0 * sigma).ceil();
         let k = radius.ceil() + 2.0 * margin;
         // 九宫格拉不开的小矩形：单独算一张。
@@ -769,6 +778,9 @@ impl Canvas {
 
     /// 把已经画好的一块虚掉（浮层底下用）：先缩到四分之一算，再放大贴回去。σ 按原图的像素算。
     pub fn blur_area(&mut self, r: Area, sigma: f32) {
+        if !aa() {
+            return; // 像素画法：不模糊、不加高光和阴影
+        }
         let (pw, ph) = (self.pix.width() as usize, self.pix.height() as usize);
         let x0 = (r.x.floor().max(0.0) as usize).min(pw);
         let y0 = (r.y.floor().max(0.0) as usize).min(ph);
@@ -904,4 +916,9 @@ impl Canvas {
             }
         }
     }
+}
+
+/// 抗锯齿开不开：像素画法关掉，边是硬的（ADR 0030 第 19 条）。
+fn aa() -> bool {
+    crate::theme::current().pixel == 0
 }

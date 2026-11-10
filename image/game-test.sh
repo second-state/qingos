@@ -5,6 +5,7 @@
 # block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   （像素主题：前面加 PRODUCT=pixel-handheld）
 #   image/game-test.sh                              # 约两分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -57,25 +58,30 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
-# 选中框：第二张比第一张多出两百个以上强调色（默认主题的蓝 #0071e3 附近）的点。「开」字本身也是强调色，所以要比。
+# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 pixel-handheld）的黄 #FFD23F。
+# 「开」字本身也是强调色，所以要比。
 more_focus() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
 import sys
+def near(p, c):
+    return all(abs(a - b) <= 24 for a, b in zip(p, c))
 def blue(f):
     px = open(f, "rb").read().split(maxsplit=4)[4]
-    return sum(1 for i in range(0, len(px) - 2, 3) if px[i] < 40 and 90 < px[i + 1] < 140 and px[i + 2] > 200)
+    return sum(1 for i in range(0, len(px) - 2, 3) if near(px[i:i + 3], (0x00, 0x71, 0xE3)) or near(px[i:i + 3], (0xFF, 0xD2, 0x3F)))
 a, b = blue(sys.argv[1]), blue(sys.argv[2])
 print(f"  强调色的点 {a} → {b}")
 sys.exit(0 if b - a > 200 else 1)
 PY
 }
-# 两张截图有一半以上的点不一样：换了一屏。
+# 两张截图有一成以上的点不一样：换了一屏。只差一个钟的两张家差千分之一。
+# 像素主题的家和样板游戏的底色都是深紫，所以差 12 就算不一样。
 differs() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
 import sys
 a, b = (open(f, "rb").read().split(maxsplit=4)[4] for f in sys.argv[1:3])
-n = sum(1 for i in range(0, min(len(a), len(b)), 30) if abs(a[i] - b[i]) > 30)
-sys.exit(0 if n > len(a) // 30 // 2 else 1)
+n = sum(1 for i in range(0, min(len(a), len(b)), 30) if abs(a[i] - b[i]) > 12)
+print(f"  {n * 100 // (len(a) // 30)}% 的点不一样")
+sys.exit(0 if n > len(a) // 30 // 10 else 1)
 PY
 }
 # 屏上最多的颜色是不是 block 的底色（深蓝）。

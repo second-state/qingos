@@ -640,10 +640,12 @@ pub(crate) fn focused_area(v: &View, hits: &[qui::Hit], actions: &[(u32, Act)]) 
 
 /// 选中框：按钮外面一圈强调色的圆角框。
 pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
-    let pad = 6.0 * scale;
+    // 像素画法：方角，两个点宽，贴着按钮。
+    let pixel = qui::theme::current().pixel > 0;
+    let pad = if pixel { 2.0 } else { 6.0 * scale };
     let r = area.inset(-pad, -pad, -pad, -pad);
-    if let Some(path) = qui::canvas::rrect_path(r, 14.0 * scale) {
-        cv.stroke(&path, 4.0 * scale, accent());
+    if let Some(path) = qui::canvas::rrect_path(r, if pixel { 0.0 } else { 14.0 * scale }) {
+        cv.stroke(&path, if pixel { 2.0 } else { 4.0 * scale }, accent());
     }
 }
 
@@ -3335,6 +3337,12 @@ mod tests {
     use crate::View;
     use std::time::Instant;
 
+    /// 主题是全局的：画屏的用例一个一个跑，换了主题的不影响别的。
+    fn theme_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn fonts() -> Vec<String> {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
         ["NotoSansSC-Regular.otf", "NotoSansSC-Bold.otf", "JetBrainsMono-Regular.ttf", "JetBrainsMono-Bold.ttf", "InterDisplay-Regular.ttf", "InterDisplay-Medium.ttf", "InterDisplay-Bold.ttf", "Inter-Regular.ttf", "Inter-SemiBold.ttf", "Inter-Bold.ttf"]
@@ -3346,6 +3354,7 @@ mod tests {
     /// 整屏 app（ADR 0030）：开了就记着它；菜单层只画「接着玩」「退出」两个按钮；退出以后回到系统的页。
     #[test]
     fn full_menu_opens_and_closes() {
+        let _theme = theme_lock();
         struct Nop;
         impl crate::FullApp for Nop {
             fn pause(&self, _: bool) {}
@@ -3373,6 +3382,7 @@ mod tests {
     /// 十字键选按钮（ADR 0031）：家只列整屏 app 时第一个按钮是第一款的「开」；下、上绕着挪；A 交回选中的；B 从设置回家。
     #[test]
     fn dpad_moves_focus_and_presses() {
+        let _theme = theme_lock();
         struct Nop;
         impl crate::FullApp for Nop {
             fn pause(&self, _: bool) {}
@@ -3408,6 +3418,83 @@ mod tests {
         assert_eq!(v.tab, Tab::Home);
     }
 
+    /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/pixel-handheld）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
+    /// 不带抗锯齿：屏上每个点都是主题里的颜色，没有混出来的。QING_SHOTS=目录 存下放大 2 倍的图。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn pixel_theme_renders() {
+        let _theme = theme_lock();
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
+        if !std::path::Path::new(dir).join("FusionPixel12px-Mono-zhHans.ttf").is_file() {
+            eprintln!("没有点阵字（image/get-fonts.sh），跳过");
+            return;
+        }
+        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/product/pixel-handheld/qing.toml")).unwrap();
+        let path = std::env::temp_dir().join("qing-pixel-theme.toml");
+        std::fs::write(&path, &toml).unwrap();
+        let cfg = qcore::config::Config::load(&path).unwrap();
+        let mut t = qui::theme::Theme::DEFAULT;
+        for (k, v) in cfg.screen.theme.pairs() {
+            assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
+        }
+        assert_eq!(t.pixel, 2);
+        let palette: Vec<qui::Color> = vec![t.paper, t.card, t.ink, t.ink2, t.ink3, t.hi, t.lo, t.accent, t.accent_ink, t.blue, t.green, t.red, t.orange, t.purple, t.line];
+        qui::theme::set(t);
+        let mut q = qui::Qui::new(360, 240, &[dir.to_string()]);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.home_full = true;
+        v.full_apps = std::sync::Arc::new(|| ["duckrun", "ducksquad", "duckpush"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        v.app_titles = vec![("duckrun".into(), "鸭鸭快跑".into()), ("ducksquad".into(), "鸭鸭水枪队".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
+        let mut cases: Vec<(&str, View)> = Vec::new();
+        cases.push(("pixel-home", v.clone()));
+        let mut vf = v.clone();
+        vf.focus = Some(4);
+        cases.push(("pixel-home-focus", vf));
+        let mut vs = v.clone();
+        vs.tab = Tab::Settings;
+        vs.page = Page::Index;
+        cases.push(("pixel-settings", vs));
+        let mut vm = v.clone();
+        vm.full = vm.full_apps.as_ref()().into_iter().next();
+        vm.full_menu = true;
+        cases.push(("pixel-menu", vm));
+        let mut va = v.clone();
+        va.ask = "删掉这个存档吗？".into();
+        va.tab = Tab::Stream; // 问话来了切到卡流（lib.rs 的 Event::Ask）
+        cases.push(("pixel-ask", va));
+        let mut vp = v.clone();
+        vp.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
+        cases.push(("pixel-power", vp));
+        for (name, vc) in cases {
+            let tree = build(&vc, "19:28", "11 月 10 日 · 周二", &PageData::default(), Form::Desk, 0, true);
+            let hits = q.render(&tree.el, None);
+            if let Some(area) = focused_area(&vc, &hits, &tree.actions) {
+                let s = q.scale();
+                focus_ring(&mut q.canvas, area, s);
+            }
+            assert!(!hits.is_empty(), "{name}：有能按的");
+            if let Some(d) = &out {
+                let mut big = vec![0u8; 720 * 480 * 4];
+                crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
+                crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
+            }
+            // 没有混出来的颜色：每个点都在主题的色板里（预乘 RGBA，底不透明）。
+            let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2])).count();
+            assert!(stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
+        }
+        qui::theme::set(qui::theme::Theme::DEFAULT);
+    }
+
     /// 设计稿要用的所有字体：字体目录整个载入。
     fn all_fonts() -> Vec<String> {
         vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()]
@@ -3417,6 +3504,7 @@ mod tests {
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn page_controls_render() {
+        let _theme = theme_lock();
         use qcore::page::{Gap, Icon, Node as N, Page as Pg, Size, Tone};
         let tree = N::col(vec![
             N::row(vec![N::icon(Icon::Sun).size(Size::Title).tone(Tone::Accent), N::text("控件").size(Size::Title).bold(), N::fill(), N::tag("新的").tone(Tone::Green).with_icon(Icon::Star)]),
@@ -3459,6 +3547,7 @@ mod tests {
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn family_design_screens_render() {
+        let _theme = theme_lock();
         let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
         let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets");
         let photo = |name: &str| Card::image("家里的照片", "image/jpeg", &std::fs::read(format!("{assets}/{name}")).unwrap(), Some("国庆在西湖".into()), "").with_from("family").with_ref("photo").pinned();
@@ -3642,6 +3731,7 @@ mod tests {
     /// 没照设计稿画的家上，按键不进这几屏。
     #[test]
     fn ask_follows_the_bus() {
+        let _theme = theme_lock();
         let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
         let mut v = View::default();
         v.sys = Sys::None;
@@ -3727,6 +3817,7 @@ mod tests {
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn every_system_screen_renders() {
+        let _theme = theme_lock();
         // 看别的主题时整个字体目录都载入：主题可能用宋、楷、大数字。
         let fs = if std::env::var("QING_THEME").is_ok() { vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()] } else { fonts() };
         let mut q = qui::Qui::new(1280, 800, &fs);
@@ -4179,6 +4270,7 @@ mod tests {
 
     #[test]
     fn wifi_page_scans_and_joins() {
+        let _theme = theme_lock();
         use std::sync::Mutex;
         let got: Arc<Mutex<Vec<WifiReq>>> = Arc::new(Mutex::new(Vec::new()));
         let mut v = View::default();
@@ -4215,6 +4307,7 @@ mod tests {
 
     #[test]
     fn power_key_asks_before_shutting_down() {
+        let _theme = theme_lock();
         let mut v = View::default();
         let bus = Bus::new();
         let mut rx = bus.subscribe();
@@ -4248,6 +4341,7 @@ mod tests {
 
     #[test]
     fn dev_mode_asks_twice() {
+        let _theme = theme_lock();
         use std::sync::Mutex;
         let got: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
         let mut v = View::default();
@@ -4278,6 +4372,7 @@ mod tests {
     /// 还没设家在哪：家上有横条，点了去那页；搜、点一个、存好了横条就没了（docs/adr/0016）。
     #[test]
     fn place_banner_search_and_pick() {
+        let _theme = theme_lock();
         use std::sync::Mutex;
         let got: Arc<Mutex<Vec<PlaceReq>>> = Arc::new(Mutex::new(Vec::new()));
         let mut v = View::default();
@@ -4326,6 +4421,7 @@ mod tests {
 
     #[test]
     fn hold_three_seconds_opens_settings() {
+        let _theme = theme_lock();
         let mut v = full_home();
         let ago = |ms: u64| Instant::now() - std::time::Duration::from_millis(ms);
         hold_start(&mut v, 100, 200);
@@ -4352,6 +4448,7 @@ mod tests {
 
     #[test]
     fn dims_when_nobody_touches() {
+        let _theme = theme_lock();
         let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
         let mut v = View::default();
         v.sys = Sys::None;
@@ -4381,6 +4478,7 @@ mod tests {
 
     #[test]
     fn idle_goes_home() {
+        let _theme = theme_lock();
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
@@ -4430,6 +4528,7 @@ mod tests {
 
     #[test]
     fn model_banner_opens_model_page() {
+        let _theme = theme_lock();
         let mut v = View::default();
         let bus = Bus::new();
         act(&mut v, Act::ModelOpen, &bus, None);
@@ -4438,6 +4537,7 @@ mod tests {
 
     #[test]
     fn reset_asks_twice() {
+        let _theme = theme_lock();
         use std::sync::atomic::{AtomicUsize, Ordering};
         let n = Arc::new(AtomicUsize::new(0));
         let mut v = View::default();
@@ -4460,6 +4560,7 @@ mod tests {
     /// 识别后端没接：点了「说完了」换到等回答，系统说「识别还没接上」就显示出来；手里没话再点，回家。
     #[test]
     fn spoken_without_recognizer_shows_what_the_system_says() {
+        let _theme = theme_lock();
         let mut v = View::default();
         v.asking = Some(Asking::Listen);
         follow_ask(&mut v, &Event::Done);

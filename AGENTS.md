@@ -48,6 +48,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。
   三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`，只有机型 `game` 带。Skill 在 `skills/qgame/SKILL.md`。
+  11-10 晚上先换了样子：产品 `pixel-handheld` 用像素主题（`pixel = 2`：360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
+  `PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   下一步是 ADR 0030 顺序第 5 步：随时存档、截图键、菜单层上的电量音量。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。

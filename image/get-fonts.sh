@@ -33,4 +33,11 @@ if [ ! -f "$D/InterDisplay-Black.ttf" ] || [ ! -f "$D/Inter-Regular.ttf" ]; then
   for w in Regular Medium SemiBold Bold ExtraBold Black; do python3 -I "$(dirname "$0")/font-subset.py" "$T/extras/ttf/InterDisplay-$w.ttf" "$D/InterDisplay-$w.ttf" latin >/dev/null; done
   for w in Regular Medium SemiBold Bold; do python3 -I "$(dirname "$0")/font-subset.py" "$T/extras/ttf/Inter-$w.ttf" "$D/Inter-$w.ttf" latin >/dev/null; done
 fi
+# 点阵字（像素掌机的主题，ADR 0030 第 18 条）：缝合像素字体 12px 等宽，OFL。协议的文本在 scripts/fonts/fusion-pixel-font/。
+if [ ! -f "$D/FusionPixel12px-Mono-zhHans.ttf" ]; then
+  echo "   拉缝合像素字体"
+  curl -sSfL -o "$T/fpf.zip" https://github.com/TakWolf/fusion-pixel-font/releases/download/2026.09.25/fusion-pixel-font-12px-monospaced-ttf-v2026.09.25.zip
+  (cd "$T" && unzip -qo fpf.zip fusion-pixel-12px-monospaced-zh_hans.ttf)
+  python3 -I "$(dirname "$0")/font-subset.py" "$T/fusion-pixel-12px-monospaced-zh_hans.ttf" "$D/FusionPixel12px-Mono-zhHans.ttf" >/dev/null
+fi
 ls -la "$D"

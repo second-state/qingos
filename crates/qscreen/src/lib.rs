@@ -630,7 +630,9 @@ impl Face {
         let rot = Rotation::new(rotate, screen.width, screen.height);
         let size = (rot.w as u32, rot.h as u32);
         let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
-        let mut q = qui::Qui::new(size.0, size.1, &opts.fonts);
+        // 像素画法（ADR 0030 第 19 条）：在缩小 px 倍的画布上画，画完一个点放大成 px×px 个点。点中区跟着小画布，手指的坐标除以 px。
+        let px = qui::theme::current().pixel.max(1);
+        let mut q = qui::Qui::new(size.0 / px, size.1 / px, &opts.fonts);
         if !q.text.has_fonts() {
             // 一个字体都没有，排版库会直接 panic，整个运行时跟着退出（2026-10-20 上板，没有数据盘时一直重启）。
             // 不开屏，别的照常跑。
@@ -706,7 +708,7 @@ impl Face {
                             Gesture::Down(x, y) => {
                                 let id = {
                                     let h = hits.lock().unwrap();
-                                    h.hits.iter().rev().find(|h| h.area.contains(x as f32, y as f32)).map(|h| h.id)
+                                    h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32)).map(|h| h.id)
                                 };
                                 v.pressed = id.map(|id| (id, Instant::now() + Duration::from_secs(10)));
                                 v.drag_px = 0;
@@ -744,7 +746,7 @@ impl Face {
                             Gesture::Tap(x, y) => {
                                 let act = {
                                     let h = hits.lock().unwrap();
-                                    let id = h.hits.iter().rev().find(|h| h.area.contains(x as f32, y as f32)).map(|h| h.id);
+                                    let id = h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32)).map(|h| h.id);
                                     id.and_then(|id| h.actions.iter().find(|(i, _)| *i == id).map(|(_, a)| (id, a.clone())))
                                 };
                                 if let Some((id, act)) = act {
@@ -821,6 +823,8 @@ impl Face {
                     // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
+                    // 整屏大小的 RGBA：整屏 app 的画面、像素画法放大以后的系统页，都先放这里再交给屏。
+                    let mut big = vec![0u8; size.0 as usize * size.1 as usize * 4];
                     loop {
                         let ring;
                         {
@@ -920,12 +924,12 @@ impl Face {
                             app.set_buttons(input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst));
                             let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                             if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want) {
-                                for (d, s) in q.canvas.pix.data_mut().as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
+                                for (d, s) in big.as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
                                     d.copy_from_slice(&[(s >> 16) as u8, (s >> 8) as u8, *s as u8, 255]);
                                 }
-                                blit(&mut screen, q.pixels(), 1.0, rot);
+                                blit(&mut screen, &big, 1.0, rot);
                                 if want {
-                                    *LAST_FRAME.lock().unwrap() = Some(q.canvas.pix.clone());
+                                    *LAST_FRAME.lock().unwrap() = pixmap(&big, size);
                                     WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
                                 }
                                 if let Err(e) = screen.flip() {
@@ -1004,7 +1008,7 @@ impl Face {
                                     Some(c) if !changed => q.canvas.pix = c.clone(),
                                     _ => clean = Some(q.canvas.pix.clone()),
                                 }
-                                view::hold_ring(&mut q.canvas, x, y, p, scale);
+                                view::hold_ring(&mut q.canvas, x / px as i32, y / px as i32, p, scale);
                             } else if let Some(c) = clean.take() {
                                 if !changed {
                                     q.canvas.pix = c;
@@ -1012,9 +1016,15 @@ impl Face {
                             }
                             // 背光调过了就不再压暗。设计稿有夜里那份：照它画，不再整体压暗。
                             let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
-                            blit(&mut screen, q.pixels(), level, rot);
+                            let shown: &[u8] = if px > 1 {
+                                upscale(q.pixels(), size.0 as usize / px as usize, size.1 as usize / px as usize, px as usize, size.0 as usize, &mut big);
+                                &big
+                            } else {
+                                q.pixels()
+                            };
+                            blit(&mut screen, shown, level, rot);
                             if want {
-                                *LAST_FRAME.lock().unwrap() = Some(q.canvas.pix.clone());
+                                *LAST_FRAME.lock().unwrap() = if px > 1 { pixmap(&big, size) } else { Some(q.canvas.pix.clone()) };
                                 WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
                             }
                             if let Err(e) = screen.flip() {
@@ -1187,6 +1197,28 @@ impl Face {
             quiet: opts.quiet,
         })
     }
+}
+
+/// 小画布一个点放大成 k×k 个点，写进整屏宽 `dw` 的 `dst`（像素画法）。放大以后比整屏小一点的边（除不尽）留着上次的。
+fn upscale(src: &[u8], sw: usize, sh: usize, k: usize, dw: usize, dst: &mut [u8]) {
+    for y in 0..sh {
+        let row = &src[y * sw * 4..(y + 1) * sw * 4];
+        let top = y * k * dw * 4;
+        for (x, p) in row.as_chunks::<4>().0.iter().enumerate() {
+            for i in 0..k {
+                let o = top + (x * k + i) * 4;
+                dst[o..o + 4].copy_from_slice(p);
+            }
+        }
+        for r in 1..k {
+            dst.copy_within(top..top + sw * k * 4, top + r * dw * 4);
+        }
+    }
+}
+
+/// 整屏大小的 RGBA 包成一张图（控制台看屏用）。
+fn pixmap(rgba: &[u8], size: (u32, u32)) -> Option<tiny_skia::Pixmap> {
+    tiny_skia::Pixmap::from_vec(rgba.to_vec(), tiny_skia::IntSize::from_wh(size.0, size.1)?)
 }
 
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。

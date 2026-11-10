@@ -160,6 +160,73 @@ pub trait FullApp: Send + Sync {
     fn set_buttons(&self, bits: u32);
     /// 画到 `dw`×`dh` 的 0x00RRGGBB 上。没有新的一帧、`force` 又是假的，就不画，返回 false。
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool;
+    /// 最新的一帧，放大 `k` 倍的 RGB 字节和宽高（和 `qgame shot` 同一份代码）。截图键用。
+    fn shot(&self, k: usize) -> (Vec<u8>, usize, usize);
+    /// 随时存档：拍下它的全部状态（ADR 0030 第 20 条）。
+    fn save(&self) -> Result<Vec<u8>>;
+    /// 读档。不是这一版存的就报错，说清楚。
+    fn load(&self, save: &[u8]) -> Result<()>;
+}
+
+/// 音量、亮度那一条（屏顶上居中，强调色是现在的值）；截图是屏边一圈白框，闪一下。直接画在要上屏的 RGBA 上。
+fn draw_toast(buf: &mut [u8], w: usize, h: usize, (kind, volume, bright): (view::Toast, u32, u32)) {
+    let mut rect = |x0: usize, y0: usize, x1: usize, y1: usize, c: qui::Color| {
+        for y in y0..y1.min(h) {
+            for px in buf[(y * w + x0) * 4..(y * w + x1.min(w)) * 4].as_chunks_mut::<4>().0 {
+                px.copy_from_slice(&[c.0, c.1, c.2, 255]);
+            }
+        }
+    };
+    let value = match kind {
+        view::Toast::Volume => volume,
+        view::Toast::Bright => bright,
+        view::Toast::Shot => {
+            let t = (h / 60).max(4);
+            let white = qui::Color(255, 255, 255, 255);
+            rect(0, 0, w, t, white);
+            rect(0, h - t, w, h, white);
+            rect(0, 0, t, h, white);
+            rect(w - t, 0, w, h, white);
+            return;
+        }
+    };
+    // 一个框，里面一条：底是卡色，走过的是强调色。
+    let (bw, bh, edge) = (w * 2 / 5, (h / 30).max(8), (h / 120).max(2));
+    let (x0, y0) = ((w - bw) / 2, h / 12);
+    rect(x0 - edge, y0 - edge, x0 + bw + edge, y0 + bh + edge, qui::theme::ink());
+    rect(x0, y0, x0 + bw, y0 + bh, qui::theme::card());
+    rect(x0, y0, x0 + bw * value.min(100) as usize / 100, y0 + bh, qui::theme::accent());
+}
+
+/// 设置里存人调的亮度（百分比）。
+const SETTING_BRIGHT: &str = "screen.bright";
+/// 音量、亮度那一条在屏上留多久。
+const TOAST: Duration = Duration::from_millis(1500);
+/// 截图存在哪：状态盘上，一个整屏 app 一个前缀。
+const SHOTS_DIR: &str = "/var/qing/shots";
+
+/// 存一张整屏 app 的截图：最新的一帧放大 3 倍（和 `qgame shot` 默认一样），存成 PNG。返回存在哪。
+fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
+    let (rgb, w, h) = app.shot(3);
+    let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    let pix = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32).context("截图的大小不对")?).context("截图的大小不对")?;
+    std::fs::create_dir_all(SHOTS_DIR)?;
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let path = format!("{SHOTS_DIR}/{name}-{secs}.png");
+    pix.save_png(&path).with_context(|| format!("写不了 {path}"))?;
+    Ok(path)
+}
+
+/// 电量（百分比）：/sys/class/power_supply 下第一块电池。没有电池（QEMU、桌屏）是 None。
+fn battery() -> Option<u8> {
+    std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
+        let p = e.path();
+        let kind = std::fs::read_to_string(p.join("type")).ok()?;
+        if kind.trim() != "Battery" {
+            return None;
+        }
+        std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse::<u8>().ok()
+    })
 }
 
 /// 现在跑着的整屏 app：名字和它。
@@ -417,6 +484,22 @@ pub(crate) struct View {
     pub home_full: bool,
     /// 十字键选中的那个按钮：屏上看得到的按钮里的第几个（ADR 0031）。没按过十字键是 None，不画选中框。
     pub focus: Option<usize>,
+    /// 喇叭音量 0..100：运行时报的 `Event::Volume`。菜单层上写着。
+    pub volume: u32,
+    /// 人调的亮度（百分比，10..100）。
+    pub bright: u32,
+    /// 屏上显示一会儿的那一条：音量、亮度、截图，到什么时候。
+    pub toast: Option<(view::Toast, Instant)>,
+    /// 电量（百分比）。没有电池是 None。叠上菜单层时读一次。
+    pub battery: Option<u8>,
+    /// 菜单层换到了存档、读档那一页。
+    pub slots: Option<view::SaveMode>,
+    /// 菜单层上的一句话：存好了、读不了。
+    pub menu_note: String,
+    /// 存档放在哪（测试里换成临时目录）。
+    pub saves_dir: std::path::PathBuf,
+    /// 家只列整屏 app 时，最上面那行是第几个 app：多于 HOME_ROWS 个时，选中框挪到底再往下，列表往上滚一行。
+    pub home_top: usize,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
@@ -501,6 +584,14 @@ impl Default for View {
             full_menu: false,
             home_full: false,
             focus: None,
+            home_top: 0,
+            volume: 100,
+            bright: 100,
+            toast: None,
+            battery: None,
+            slots: None,
+            menu_note: String::new(),
+            saves_dir: "/var/qing/saves".into(),
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
@@ -554,6 +645,16 @@ impl Face {
             .and_then(|s| s.setting(SETTING_ROTATE).ok().flatten())
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|n| *n != v.rotate);
+        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
+        if let Some(st) = self.store.lock().unwrap().as_ref() {
+            let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
+            if let Some(n) = get("audio.volume") {
+                v.volume = n.min(100);
+            }
+            if let Some(n) = get(SETTING_BRIGHT) {
+                v.bright = n.clamp(view::BRIGHT_STEP, 100);
+            }
+        }
         v.footer = r.footer;
         v.info = r.info;
         v.running = r.running;
@@ -681,11 +782,49 @@ impl Face {
                         if let Gesture::Down(..) = g {
                             v.waking = v.night || v.day_dim;
                         }
+                        // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
+                        match g {
+                            Gesture::Volume(n) => {
+                                bus2.emit(Event::Knob(n * 2)); // 一下 10：运行时转一格是 5
+                                v.toast = Some((view::Toast::Volume, Instant::now() + TOAST));
+                                continue;
+                            }
+                            // 菜单键加十字键上下：调亮度，存进设置。
+                            Gesture::Chord(bit) if bit & 0b11 != 0 => {
+                                v.bright = if bit & 1 != 0 { (v.bright + view::BRIGHT_STEP).min(100) } else { v.bright.saturating_sub(view::BRIGHT_STEP).max(view::BRIGHT_STEP) };
+                                if let Some(st) = store.lock().unwrap().as_ref() {
+                                    if let Err(e) = st.set_setting(SETTING_BRIGHT, &v.bright.to_string()) {
+                                        eprintln!("[screen] 存不了亮度：{e:#}");
+                                    }
+                                }
+                                eprintln!("[screen] 亮度 → {}%", v.bright);
+                                v.toast = Some((view::Toast::Bright, Instant::now() + TOAST));
+                                continue;
+                            }
+                            // 菜单键加 A：存一张整屏 app 这一帧的截图，不带系统层。
+                            Gesture::Chord(input::KEY_A) => {
+                                if let Some((name, app)) = v.full.clone() {
+                                    match save_shot(&name, app.as_ref()) {
+                                        Ok(path) => {
+                                            eprintln!("[screen] 截图 {path}");
+                                            v.toast = Some((view::Toast::Shot, Instant::now() + Duration::from_millis(300)));
+                                        }
+                                        Err(e) => eprintln!("[screen] 截不了图：{e:#}"),
+                                    }
+                                }
+                                continue;
+                            }
+                            Gesture::Chord(_) => continue,
+                            _ => {}
+                        }
                         // 整屏页上：菜单键叠上系统层、再按收起；点屏也叠上（有触摸的设备靠它出来）。别的手势不给页。
                         if v.full.is_some() {
                             match g {
                                 Gesture::Menu => {
                                     v.full_menu = !v.full_menu;
+                                    if v.full_menu {
+                                        v.battery = battery();
+                                    }
                                     continue;
                                 }
                                 Gesture::Tap(..) if !v.full_menu => {
@@ -782,6 +921,7 @@ impl Face {
                             }
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => v.tab = Tab::Home,
+                            Gesture::Chord(_) | Gesture::Volume(_) => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -823,6 +963,8 @@ impl Face {
                     // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
+                    // 整屏页上一次画的那一条（音量、亮度、截图）：变了要重画一帧。
+                    let mut full_toast: Option<(view::Toast, u32, u32)> = None;
                     // 整屏大小的 RGBA：整屏 app 的画面、像素画法放大以后的系统页，都先放这里再交给屏。
                     let mut big = vec![0u8; size.0 as usize * size.1 as usize * 4];
                     loop {
@@ -875,17 +1017,22 @@ impl Face {
                             if let Some(name) = FULL_OPEN.lock().unwrap().take() {
                                 view::open_full(&mut v, &name);
                             }
-                            // 菜单层上没有触摸也能选：A 接着玩，B 退出（十字键选按钮是以后的事，ADR 0030 第 17 条）。
+                            // 菜单层上没有触摸也能选：没出选中框时 A 接着玩；B 在存档那页回菜单，在菜单上退出。
+                            // 十字键出选中框以后，A 按选中的（ADR 0031）。
                             // 每圈都取走：玩的时候按过的键不留到菜单层上。
                             let down = input::PRESSED.swap(0, std::sync::atomic::Ordering::SeqCst);
-                            if v.full.is_some() && v.full_menu {
-                                if down & input::KEY_A != 0 {
-                                    v.full_menu = false;
-                                } else if down & input::KEY_B != 0 {
+                            let menu = v.full.is_some() && v.full_menu;
+                            if menu && down & input::KEY_B != 0 {
+                                if v.slots.take().is_none() {
                                     v.full = None;
                                     v.full_menu = false;
                                 }
-                            } else if v.full.is_none() && down != 0 {
+                                v.focus = None;
+                                v.menu_note.clear();
+                            } else if menu && v.focus.is_none() && v.slots.is_none() && down & input::KEY_A != 0 {
+                                v.full_menu = false;
+                                v.menu_note.clear();
+                            } else if (menu || v.full.is_none()) && down != 0 {
                                 // 没有触摸也能用：十字键选按钮，A 按，B 回（ADR 0031）。
                                 let picked = {
                                     let h = hits.lock().unwrap();
@@ -894,6 +1041,9 @@ impl Face {
                                 if let Some((id, act)) = picked {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
                                     let before = (v.tab, v.page);
+                                    if matches!(act, view::Act::FullResume | view::Act::FullClose) {
+                                        v.focus = None;
+                                    }
                                     if let view::Act::Key(b) = act {
                                         touch3.press(b);
                                     } else {
@@ -907,7 +1057,15 @@ impl Face {
                                 }
                             }
                         }
-                        // 整屏页：app 交了新的一帧就放大画上去，不排版、不过亮度。问话来了停下、让给问话。
+                        // 那一条到时候了就收起。
+                        let (toast, level) = {
+                            let mut v = view.lock().unwrap();
+                            if v.toast.is_some_and(|(_, until)| until <= Instant::now()) {
+                                v.toast = None;
+                            }
+                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::brightness(&v))
+                        };
+                        // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
                             v.full.as_ref().filter(|_| !v.full_menu && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
@@ -923,11 +1081,24 @@ impl Face {
                             }
                             app.set_buttons(input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst));
                             let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
-                            if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want) {
+                            let toast_moved = toast != full_toast;
+                            if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want || toast_moved) {
+                                full_toast = toast;
                                 for (d, s) in big.as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
                                     d.copy_from_slice(&[(s >> 16) as u8, (s >> 8) as u8, *s as u8, 255]);
                                 }
-                                blit(&mut screen, &big, 1.0, rot);
+                                if let Some(t) = toast {
+                                    draw_toast(&mut big, size.0 as usize, size.1 as usize, t);
+                                }
+                                // 人调的亮度：有背光调背光，没有就压暗画面。
+                                let level = match backlight.as_mut() {
+                                    Some(b) => {
+                                        b.set(level);
+                                        1.0
+                                    }
+                                    None => level,
+                                };
+                                blit(&mut screen, &big, level, rot);
                                 if want {
                                     *LAST_FRAME.lock().unwrap() = pixmap(&big, size);
                                     WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1019,8 +1190,18 @@ impl Face {
                             let shown: &[u8] = if px > 1 {
                                 upscale(q.pixels(), size.0 as usize / px as usize, size.1 as usize / px as usize, px as usize, size.0 as usize, &mut big);
                                 &big
+                            } else if toast.is_some() {
+                                big.copy_from_slice(q.pixels());
+                                &big
                             } else {
                                 q.pixels()
+                            };
+                            let shown: &[u8] = match toast {
+                                Some(t) => {
+                                    draw_toast(&mut big, size.0 as usize, size.1 as usize, t);
+                                    &big
+                                }
+                                None => shown,
                             };
                             blit(&mut screen, shown, level, rot);
                             if want {
@@ -1094,6 +1275,7 @@ impl Face {
                             }
                             v.said.push_str(&t);
                         }
+                        Event::Volume(n) => v.volume = n,
                         Event::Ask(t) => {
                             v.ask = t;
                             // 问话来了，切到卡流让人看见。
@@ -1359,6 +1541,13 @@ fn same(a: &View, b: &View) -> bool {
         && a.model_note == b.model_note
         && a.near_until.is_some() == b.near_until.is_some()
         && a.rounds == b.rounds
+        && a.volume == b.volume
+        && a.bright == b.bright
+        && a.toast.map(|t| t.0) == b.toast.map(|t| t.0)
+        && a.battery == b.battery
+        && a.slots == b.slots
+        && a.menu_note == b.menu_note
+        && a.home_top == b.home_top
         && a.expanded == b.expanded
         && a.entry == b.entry
         && a.wifi == b.wifi

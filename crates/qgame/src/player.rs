@@ -66,3 +66,44 @@ impl Player {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 随时存档（ADR 0030 第 20 条）：存下以后接着玩一段，读档再按同样的键玩同样一段，画面一模一样。
+    /// 别的游戏的存档不读。要先编好 wasm（scripts/build-apps.sh 或 cargo build --target wasm32-unknown-unknown）。
+    #[test]
+    fn save_and_load_replay_the_same() {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release");
+        let (push, block) = (Path::new(dir).join("duckrun.wasm"), Path::new(dir).join("qgame_block.wasm"));
+        if !push.exists() || !block.exists() {
+            eprintln!("没有编好的 wasm，跳过");
+            return;
+        }
+        let data = std::env::temp_dir().join(format!("qing-save-{}", std::process::id()));
+        std::fs::create_dir_all(&data).unwrap();
+        let mut p = Player::load("duckrun", &push, Some(data.clone())).unwrap();
+        let keys = |n: u64| qmcp::full::key::RIGHT | if n % 40 < 8 { qmcp::full::key::A } else { 0 };
+        for n in 0..120 {
+            p.step(keys(n));
+        }
+        let save = p.app.snapshot().unwrap();
+        let run = |p: &mut Player| {
+            for i in 0..90 {
+                p.step(keys(120 + i));
+            }
+            p.last.pixels.clone()
+        };
+        let before = p.last.pixels.clone();
+        let a = run(&mut p);
+        assert!(a != before, "存档以后玩的那一段要动了画面，不然测不出什么");
+        p.app.restore(&save).unwrap();
+        let b = run(&mut p);
+        assert!(a == b, "读档以后按同样的键，画面该一样");
+        let other = Player::load("block", &block, None).unwrap();
+        let e = other.app.restore(&save).unwrap_err();
+        assert!(e.to_string().contains("另一个版本"), "{e}");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+}

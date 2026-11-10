@@ -193,6 +193,12 @@ pub enum Act {
     FullResume,
     /// 菜单层上的「退出」：回到系统的页，app 停着。
     FullClose,
+    /// 菜单层上的「存档」「读档」：换成三个格子的那一页。
+    Slots(SaveMode),
+    /// 存进第几个格子（1..=3）。
+    SaveTo(u8),
+    /// 读第几个格子。
+    LoadFrom(u8),
     /// agent 页：展开 / 收起一个人格。
     Expand(String),
     /// 键盘上按了一个键。
@@ -583,7 +589,63 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.full = None;
             v.full_menu = false;
         }
+        Act::Slots(s) => {
+            v.slots = Some(s);
+            v.menu_note.clear();
+            v.focus = Some(0); // 多半是十字键来的：选中框直接在第一个格子上
+        }
+        Act::SaveTo(n) => {
+            let Some((name, app)) = v.full.clone() else { return };
+            let path = slot_path(v, &name, n);
+            let saved = app.save().and_then(|b| {
+                std::fs::create_dir_all(path.parent().unwrap())?;
+                qcore::write_atomic(&path, &b, None)?;
+                Ok(())
+            });
+            v.menu_note = match saved {
+                Ok(()) => {
+                    eprintln!("[screen] 存档 {}", path.display());
+                    format!("存在格子 {n} 里了")
+                }
+                Err(e) => {
+                    eprintln!("[screen] 存不了档 {}：{e:#}", path.display());
+                    "没存上".into()
+                }
+            };
+            (v.slots, v.focus) = (None, None);
+        }
+        Act::LoadFrom(n) => {
+            let Some((name, app)) = v.full.clone() else { return };
+            let path = slot_path(v, &name, n);
+            match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) {
+                // 读好了直接接着玩。
+                Ok(()) => {
+                    eprintln!("[screen] 读档 {}", path.display());
+                    (v.slots, v.focus, v.full_menu, v.menu_note) = (None, None, false, String::new());
+                }
+                Err(e) => {
+                    eprintln!("[screen] 读不了档 {}：{e:#}", path.display());
+                    v.menu_note = format!("{e}");
+                    (v.slots, v.focus) = (None, None);
+                }
+            }
+        }
     }
+}
+
+/// 存档放哪：状态盘上，一个 app 一个目录，一个格子一个文件（ADR 0030 第 20 条）。
+fn slot_path(v: &View, app: &str, n: u8) -> std::path::PathBuf {
+    v.saves_dir.join(app).join(format!("{n}.sav"))
+}
+
+/// 存档的格子有几个。
+pub(crate) const SLOTS: u8 = 3;
+
+/// 菜单层上换到哪一页：存档还是读档。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SaveMode {
+    Save,
+    Load,
 }
 
 /// 屏上看得到的按钮，按出现的先后。十字键在这里面选（ADR 0031）。
@@ -614,6 +676,27 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     let n = list.len();
     if n == 0 {
         return None;
+    }
+    // 家只列整屏 app、多于三个：选中最后一行再往下，列表滚一行，选中框不动（第一行往上也一样）。
+    if let (Some(i), true) = (v.focus, v.home_full && v.tab == Tab::Home && v.full.is_none()) {
+        let total = (v.full_apps)().len();
+        let rows: Vec<usize> = (0..n).filter(|&k| matches!(list[k].1, Act::OpenFull(_))).collect();
+        let i = i.min(n - 1);
+        if down & (DOWN | RIGHT) != 0 && rows.last() == Some(&i) && v.home_top + rows.len() < total {
+            v.home_top += 1;
+            return None;
+        }
+        if down & (UP | LEFT) != 0 && rows.first() == Some(&i) && v.home_top > 0 {
+            v.home_top -= 1;
+            return None;
+        }
+        // 绕回来：到头去第一个，列表也回到最上面；往上绕到最后一个，列表滚到最下面。
+        if down & (DOWN | RIGHT) != 0 && i == n - 1 {
+            v.home_top = 0;
+        }
+        if down & (UP | LEFT) != 0 && i == 0 {
+            v.home_top = total.saturating_sub(HOME_ROWS);
+        }
     }
     if down & (UP | DOWN | LEFT | RIGHT) != 0 {
         v.focus = Some(match v.focus {
@@ -650,6 +733,9 @@ pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
 }
 
 /// 家只列整屏 app（机型 game，ADR 0031）：一行一个，点了（或选中按 A）就开。
+/// 家上一次放几行整屏 app：720×480 的屏（像素画法是 360×240）放得下三行和底下一行字。
+const HOME_ROWS: usize = 3;
+
 fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let apps = (v.full_apps)();
     let mut rows = Vec::new();
@@ -660,7 +746,8 @@ fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     if apps.is_empty() {
         rows.push(El::text("还没有整屏的 app。", TextStyle::new(fs_body(), ink2())));
     }
-    for (name, _) in &apps {
+    let top = v.home_top.min(apps.len().saturating_sub(HOME_ROWS));
+    for (name, _) in apps.iter().skip(top).take(HOME_ROWS) {
         let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
         rows.push(
             El::row(vec![
@@ -668,12 +755,19 @@ fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
                 El::fill(),
                 button_s(b.id(Act::OpenFull(name.clone())), "开"),
             ])
-            .pad(Edges::new(10.0, 20.0, 10.0, 20.0)),
+            .pad(Edges::new(10.0, 4.0, 10.0, 4.0)),
         );
         rows.push(El::Divider);
     }
     rows.push(El::vfill());
-    rows.push(El::text("十字键选，A 开，菜单键回来", TextStyle::new(fs_small(), ink3())));
+    let (above, below) = (top, apps.len().saturating_sub(top + HOME_ROWS));
+    let hint = match (above, below) {
+        (0, 0) => "十字键选，A 开，菜单键回来".to_string(),
+        (0, n) => format!("下面还有 {n} 个"),
+        (n, 0) => format!("上面还有 {n} 个"),
+        (a, b) => format!("上面还有 {a} 个，下面还有 {b} 个"),
+    };
+    rows.push(El::text(hint, TextStyle::new(fs_small(), ink3())));
     right_column(h1("app"), Some(status), rows, landscape)
 }
 
@@ -689,20 +783,68 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
 }
 
 /// 整屏页上按了菜单键：叠上来的系统层。游戏停着（ADR 0030 第 5 条）。
-fn full_menu(v: &View, b: &mut B, landscape: bool) -> El {
+fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
+    if let Some(s) = v.slots {
+        return slots_page(v, b, s, landscape);
+    }
     let name = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_default();
+    let name = v.app_titles.iter().find(|(a, _)| *a == name).map(|(_, t)| t.clone()).unwrap_or(name);
     let content = vec![
         El::vfill(),
         El::text("停着", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
         El::text(name, TextStyle::new(fs_body(), ink2())).center(),
-        El::Space(0.0, 36.0),
-        El::row(vec![El::fill(), button(b.id(Act::FullClose), "退出"), El::Space(24.0, 0.0), button_accent(b.id(Act::FullResume), "接着玩"), El::fill()]),
+        El::Space(0.0, 18.0),
+        El::text(menu_info(v, clock), TextStyle::new(fs_small(), ink2())).center(),
+        El::Space(0.0, 30.0),
+        El::row(vec![
+            El::fill(),
+            // 「接着玩」排第一：十字键第一下选中它，不小心按了 A 也只是接着玩。
+            button_accent(b.id(Act::FullResume), "接着玩"),
+            El::Space(18.0, 0.0),
+            button(b.id(Act::Slots(SaveMode::Save)), "存档"),
+            El::Space(18.0, 0.0),
+            button(b.id(Act::Slots(SaveMode::Load)), "读档"),
+            El::Space(18.0, 0.0),
+            button(b.id(Act::FullClose), "退出"),
+            El::fill(),
+        ]),
         El::Space(0.0, 24.0),
-        El::text("按 A 接着玩，按 B 退出", TextStyle::new(fs_small(), ink3())).center(),
+        if v.menu_note.is_empty() {
+            El::text("按 A 接着玩，按 B 退出，十字键选", TextStyle::new(fs_small(), ink3())).center()
+        } else {
+            El::text(v.menu_note.clone(), TextStyle::new(fs_small(), accent())).center()
+        },
         El::vfill(),
     ];
     right_column(h1("菜单"), None, content, landscape)
+}
+
+/// 存档、读档那一页：三个格子，写着什么时候存的。读档时空格子没有按钮。
+fn slots_page(v: &View, b: &mut B, s: SaveMode, landscape: bool) -> El {
+    let name = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_default();
+    let mut rows = Vec::new();
+    for n in 1..=SLOTS {
+        let when = std::fs::metadata(slot_path(v, &name, n)).and_then(|m| m.modified()).ok().map(|t| chrono::DateTime::<chrono::Local>::from(t).format("%m-%d %H:%M").to_string());
+        let label = when.clone().unwrap_or_else(|| "空的".into());
+        let mut row = vec![El::text(format!("格子 {n}"), TextStyle::new(fs_row_h(), ink())), El::Space(24.0, 0.0), El::text(label, TextStyle::new(fs_body(), ink2())), El::fill()];
+        match (s, &when) {
+            (SaveMode::Save, _) => row.push(button_s(b.id(Act::SaveTo(n)), "存")),
+            (SaveMode::Load, Some(_)) => row.push(button_s(b.id(Act::LoadFrom(n)), "读")),
+            (SaveMode::Load, None) => {}
+        }
+        rows.push(El::row(row).cross(Cross::Center).pad(Edges::new(10.0, 4.0, 10.0, 4.0)));
+        rows.push(El::Divider);
+    }
+    rows.push(El::vfill());
+    rows.push(El::text("B 回菜单", TextStyle::new(fs_small(), ink3())));
+    right_column(h1(if s == SaveMode::Save { "存档" } else { "读档" }), None, rows, landscape)
+}
+
+/// 菜单层上那一行：电量、音量、亮度、时间（ADR 0030 第 21 条）。没有电池写「没有电池」。
+fn menu_info(v: &View, clock: &str) -> String {
+    let battery = v.battery.map(|b| format!("电量 {b}%")).unwrap_or_else(|| "没有电池".into());
+    format!("{battery} · 音量 {} · 亮度 {}% · {clock}", v.volume, v.bright)
 }
 
 /// 设置页要的数据。
@@ -862,7 +1004,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
     if v.full.is_some() && v.ask.is_empty() && matches!(v.sys, Sys::None) {
-        return Tree { el: full_menu(v, &mut b, landscape), actions: b.actions };
+        return Tree { el: full_menu(v, &mut b, clock, landscape), actions: b.actions };
     }
     // 手环：只有一句话。
     if form == Form::Band {
@@ -1567,13 +1709,26 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
 
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
-    if v.night {
+    let base = if v.night {
         0.05
     } else if v.day_dim {
         0.15
     } else {
         1.0
-    }
+    };
+    // 人调的亮度（菜单键加十字键上下，ADR 0030 第 21 条）乘上去。
+    base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
+}
+
+/// 亮度一下调多少（百分比），也是最暗能调到多少。
+pub(crate) const BRIGHT_STEP: u32 = 10;
+
+/// 按了音量键、调了亮度、截了图：屏上显示一会儿，不停游戏。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Toast {
+    Volume,
+    Bright,
+    Shot,
 }
 
 /// 不在家时多久没人碰屏就回家。屏上打字时等久一点，打到一半不跳走。
@@ -3362,6 +3517,16 @@ mod tests {
             fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
                 false
             }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(b"state".to_vec())
+            }
+            fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+                anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+                Ok(())
+            }
         }
         let mut v = View::default();
         v.sys = Sys::None;
@@ -3373,13 +3538,67 @@ mod tests {
         v.full_menu = true;
         let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
         let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
-        assert_eq!(acts, ["FullClose", "FullResume"]);
+        assert_eq!(acts, ["FullResume", "Slots(Save)", "Slots(Load)", "FullClose"]);
         let bus = qcore::Bus::new();
         act(&mut v, Act::FullClose, &bus, None);
         assert!(v.full.is_none() && !v.full_menu);
     }
 
     /// 十字键选按钮（ADR 0031）：家只列整屏 app 时第一个按钮是第一款的「开」；下、上绕着挪；A 交回选中的；B 从设置回家。
+    /// 菜单层上存档、读档（ADR 0030 第 20 条）：存进格子 2，那一格写着时间；读回来接着玩；坏的存档读不了，说出来。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn menu_saves_and_loads_slots() {
+        let _theme = theme_lock();
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(b"state".to_vec())
+            }
+            fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+                anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+                Ok(())
+            }
+        }
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.saves_dir = std::env::temp_dir().join(format!("qing-saves-{}", std::process::id()));
+        v.full = Some(("block".into(), std::sync::Arc::new(Nop)));
+        v.full_menu = true;
+        let bus = Bus::new();
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        let mut labels = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            q.render(&tree.el, None);
+            tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" ")
+        };
+        assert!(labels(&v).contains("Slots(Save)") && labels(&v).contains("Slots(Load)"), "菜单层上有存档、读档");
+        act(&mut v, Act::Slots(SaveMode::Load), &bus, None);
+        assert!(!labels(&v).contains("LoadFrom"), "都是空的：读档那页没有按钮");
+        act(&mut v, Act::Slots(SaveMode::Save), &bus, None);
+        assert!(labels(&v).contains("SaveTo(3)"));
+        act(&mut v, Act::SaveTo(2), &bus, None);
+        assert_eq!((v.slots, v.menu_note.as_str()), (None, "存在格子 2 里了"));
+        act(&mut v, Act::Slots(SaveMode::Load), &bus, None);
+        let l = labels(&v);
+        assert!(l.contains("LoadFrom(2)") && !l.contains("LoadFrom(1)"), "{l}");
+        act(&mut v, Act::LoadFrom(2), &bus, None);
+        assert!(!v.full_menu && v.slots.is_none(), "读好了接着玩");
+        std::fs::write(v.saves_dir.join("block/1.sav"), b"old").unwrap();
+        v.full_menu = true;
+        act(&mut v, Act::LoadFrom(1), &bus, None);
+        assert!(v.full_menu && v.menu_note.contains("另一个版本"), "{}", v.menu_note);
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+    }
+
     #[test]
     fn dpad_moves_focus_and_presses() {
         let _theme = theme_lock();
@@ -3389,6 +3608,16 @@ mod tests {
             fn set_buttons(&self, _: u32) {}
             fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
                 false
+            }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(b"state".to_vec())
+            }
+            fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+                anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+                Ok(())
             }
         }
         let mut v = View::default();
@@ -3418,6 +3647,65 @@ mod tests {
         assert_eq!(v.tab, Tab::Home);
     }
 
+    /// 家上多于三个整屏 app：选中框挪到最后一行再往下，列表滚一行；绕回来时列表回到最上面。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn full_home_scrolls_with_focus() {
+        let _theme = theme_lock();
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(b"state".to_vec())
+            }
+            fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+                anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+                Ok(())
+            }
+        }
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.home_full = true;
+        v.full_apps = std::sync::Arc::new(|| ["a", "b", "c", "d", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        let (down, up, a) = (1 << 1, 1 << 0, crate::input::KEY_A);
+        let mut press = |v: &mut View, k: u32| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let hits = q.render(&tree.el, None);
+            nav(v, k, &hits, &tree.actions).map(|(_, act)| act)
+        };
+        let picked = |v: &mut View, press: &mut dyn FnMut(&mut View, u32) -> Option<Act>| match press(v, a) {
+            Some(Act::OpenFull(n)) => n,
+            other => panic!("{other:?}"),
+        };
+        press(&mut v, down);
+        assert_eq!(picked(&mut v, &mut press), "a");
+        press(&mut v, down);
+        press(&mut v, down);
+        assert_eq!((picked(&mut v, &mut press), v.home_top), ("c".to_string(), 0));
+        press(&mut v, down);
+        assert_eq!((picked(&mut v, &mut press), v.home_top), ("d".to_string(), 1), "滚了一行，选中框还在第三行");
+        press(&mut v, down);
+        assert_eq!((picked(&mut v, &mut press), v.home_top), ("e".to_string(), 2));
+        press(&mut v, up);
+        press(&mut v, up);
+        press(&mut v, up);
+        assert_eq!((picked(&mut v, &mut press), v.home_top), ("b".to_string(), 1), "第一行往上，列表往下滚");
+        press(&mut v, down);
+        press(&mut v, down);
+        press(&mut v, down);
+        press(&mut v, down);
+        press(&mut v, down);
+        assert_eq!(v.home_top, 0, "到头绕到切页按钮，列表回到最上面");
+    }
+
     /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/pixel-handheld）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
     /// 不带抗锯齿：屏上每个点都是主题里的颜色，没有混出来的。QING_SHOTS=目录 存下放大 2 倍的图。
     #[test]
@@ -3430,6 +3718,16 @@ mod tests {
             fn set_buttons(&self, _: u32) {}
             fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
                 false
+            }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(b"state".to_vec())
+            }
+            fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+                anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+                Ok(())
             }
         }
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
@@ -3468,10 +3766,21 @@ mod tests {
         vm.full = vm.full_apps.as_ref()().into_iter().next();
         vm.full_menu = true;
         cases.push(("pixel-menu", vm));
+        let mut vsl = v.clone();
+        vsl.full = vsl.full_apps.as_ref()().into_iter().next();
+        vsl.full_menu = true;
+        vsl.slots = Some(SaveMode::Save);
+        vsl.focus = Some(0);
+        cases.push(("pixel-slots", vsl));
         let mut va = v.clone();
         va.ask = "删掉这个存档吗？".into();
         va.tab = Tab::Stream; // 问话来了切到卡流（lib.rs 的 Event::Ask）
         cases.push(("pixel-ask", va));
+        let mut vh = v.clone();
+        vh.full_apps = std::sync::Arc::new(|| ["duckrun", "ducksquad", "duckpush", "block", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        vh.home_top = 1;
+        vh.focus = Some(5);
+        cases.push(("pixel-home-more", vh));
         let mut vp = v.clone();
         vp.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-power", vp));

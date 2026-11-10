@@ -468,7 +468,7 @@ async fn main() -> Result<()> {
                 Arc::new(move || {
                     apps.running()
                         .iter()
-                        .filter_map(|p| p.full().map(|f| (p.name.clone(), Arc::new(FullScreen(f)) as Arc<dyn qscreen::FullApp>)))
+                        .filter_map(|p| p.full_app().map(|f| (p.name.clone(), Arc::new(FullScreen(f)) as Arc<dyn qscreen::FullApp>)))
                         .collect()
                 })
             },
@@ -849,20 +849,21 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
 #[cfg(feature = "screen")]
 /// 整屏 app 交给屏（ADR 0030）：屏从它取画面、往它交按键。
 #[cfg(feature = "screen")]
-struct FullScreen(Arc<qmcp::full::Full>);
+struct FullScreen(Arc<qmcp::wasm::WasmApp>);
 
 #[cfg(feature = "screen")]
 impl qscreen::FullApp for FullScreen {
     fn pause(&self, on: bool) {
-        self.0.pause(on);
+        self.0.full().pause(on);
     }
 
     fn set_buttons(&self, bits: u32) {
-        self.0.set_buttons(bits);
+        self.0.full().set_buttons(bits);
     }
 
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool {
-        let frame = if force { Some(self.0.last_frame().unwrap_or_default()) } else { self.0.take_frame() };
+        let full = self.0.full();
+        let frame = if force { Some(full.last_frame().unwrap_or_default()) } else { full.take_frame() };
         match frame {
             Some(f) => {
                 f.blit(dst, dw, dh);
@@ -870,6 +871,19 @@ impl qscreen::FullApp for FullScreen {
             }
             None => false,
         }
+    }
+
+    fn shot(&self, k: usize) -> (Vec<u8>, usize, usize) {
+        let k = k.max(1);
+        (self.0.full().last_frame().unwrap_or_default().rgb_scaled(k), qmcp::full::W * k, qmcp::full::H * k)
+    }
+
+    fn save(&self) -> anyhow::Result<Vec<u8>> {
+        self.0.snapshot()
+    }
+
+    fn load(&self, save: &[u8]) -> anyhow::Result<()> {
+        self.0.restore(save)
     }
 }
 

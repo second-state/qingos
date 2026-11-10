@@ -168,6 +168,14 @@ impl McpProcess {
         }
     }
 
+    /// 整屏的 wasm app 本身：存档、读档要它（ADR 0030 第 20 条）。
+    pub fn full_app(&self) -> Option<Arc<crate::wasm::WasmApp>> {
+        match &self.kind {
+            Kind::Wasm(app) if self.full_screen => Some(app.clone()),
+            _ => None,
+        }
+    }
+
     pub fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
         if let Kind::Process(p) = &self.kind {

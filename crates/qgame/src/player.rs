@@ -76,14 +76,14 @@ mod tests {
     #[test]
     fn save_and_load_replay_the_same() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release");
-        let (push, block) = (Path::new(dir).join("duckrun.wasm"), Path::new(dir).join("qgame_block.wasm"));
+        let (push, block) = (Path::new(dir).join("courier.wasm"), Path::new(dir).join("qgame_block.wasm"));
         if !push.exists() || !block.exists() {
             eprintln!("没有编好的 wasm，跳过");
             return;
         }
         let data = std::env::temp_dir().join(format!("qing-save-{}", std::process::id()));
         std::fs::create_dir_all(&data).unwrap();
-        let mut p = Player::load("duckrun", &push, Some(data.clone())).unwrap();
+        let mut p = Player::load("courier", &push, Some(data.clone())).unwrap();
         let keys = |n: u64| qmcp::full::key::RIGHT | if n % 40 < 8 { qmcp::full::key::A } else { 0 };
         for n in 0..120 {
             p.step(keys(n));

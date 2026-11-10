@@ -353,6 +353,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "courier"
+version = "0.1.0"
+dependencies = [
+ "qapp",
+]
+
+[[package]]
 name = "cpal"
 version = "0.16.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -650,13 +657,6 @@ dependencies = [
 
 [[package]]
 name = "duckpush"
-version = "0.1.0"
-dependencies = [
- "qapp",
-]
-
-[[package]]
-name = "duckrun"
 version = "0.1.0"
 dependencies = [
  "qapp",

@@ -301,7 +301,146 @@ def ironcamp():
     return c
 
 
-COVERS = {"ironcamp": ironcamp}
+# ---------------------------------------------------------------- 从游戏的 Rust 源码里读字符画和调色板
+
+import re
+
+
+def rust_consts(path):
+    """读 art.rs 里的字符画常量：名字 → 行的列表；二维的数组是几张的列表。"""
+    src = (ROOT / path).read_text()
+    out = {}
+    for m in re.finditer(r"const (\w+): \[[^=]*= ", src):
+        i = m.end()
+        if src[i] != "[":
+            continue
+        depth, j = 0, i
+        while True:
+            if src[j] == "[":
+                depth += 1
+            elif src[j] == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+            elif src[j] == '"':
+                j = src.index('"', j + 1)
+            j += 1
+        body = src[i + 1 : j]
+        if "'" in body:
+            out[m.group(1)] = dict(re.findall(r"\('(.)', (\w+)\)", body))
+        elif body.lstrip().startswith("//") or body.lstrip().startswith("["):
+            out[m.group(1)] = [re.findall(r'"([^"]*)"', g) for g in re.findall(r"\[([^\[\]]*)\]", body)]
+        else:
+            out[m.group(1)] = re.findall(r'"([^"]*)"', body)
+    return out
+
+
+def rust_palette(path):
+    """读 art.rs 的调色板：常量名 → 颜色。"""
+    src = (ROOT / path).read_text()
+    idx = {m.group(1): int(m.group(2)) for m in re.finditer(r"pub const (\w+): u8 = (\d+);", src)}
+    pal = {}
+    for m in re.finditer(r"\((\w+), \[0x(\w\w), 0x(\w\w), 0x(\w\w)\]\)", src):
+        pal[m.group(1)] = (int(m.group(2), 16), int(m.group(3), 16), int(m.group(4), 16))
+    return idx, pal
+
+
+def keyed(rows, keys, pal):
+    """字符画加上「字符 → 调色板名」，变成精灵。"""
+    return art(rows, {k: pal[v] for k, v in keys.items()})
+
+
+# ---------------------------------------------------------------- 疾风邮差
+
+
+def courier():
+    a = rust_consts("apps/courier/src/art.rs")
+    _, pal = rust_palette("apps/courier/src/art.rs")
+    c = Canvas()
+    # 清晨：上面浅蓝，往下到地平线是暖黄。
+    c.gradient(0, 58, ["#5aa4ec", "#7cbcf4", "#a8d4f8", "#f8e0a0", "#ffd080"])
+    # 太阳刚从屋顶后面出来。
+    for y in range(30, 58):
+        for x in range(0, 40):
+            d = math.hypot(x - 18, y - 52)
+            if d < 13:
+                c.set(x, y, "#fff4c0" if d < 10 else "#ffe08a")
+    # 远处一排房子：浅色的墙，尖屋顶，有的带烟囱。
+    houses = [(-4, 18, 40, "#e8c8a0", "#b85848"), (13, 16, 36, "#d8b0a0", "#8c4c58"), (28, 20, 42, "#f0d8b0", "#c86848"),
+              (47, 15, 34, "#d0b8c8", "#7c4c68"), (61, 18, 39, "#e8c8a0", "#b85848"), (78, 20, 36, "#d8b0a0", "#a05040")]
+    for hx, hw, top, wall, roof in houses:
+        mid = hx + hw // 2
+        for x in range(hx, hx + hw):
+            peak = top - (hw // 2 - abs(x - mid)) // 2
+            for y in range(peak, top + 1):
+                c.set(x, y, roof)
+            c.set(x, peak, "#ffe0b0")
+            for y in range(top + 1, 66):
+                c.set(x, y, wall)
+            if x in (hx, hx + hw - 1):
+                for y in range(top + 1, 66):
+                    c.set(x, y, "#806060")
+        # 窗：两排，亮着暖光。
+        for wx in range(hx + 3, hx + hw - 4, 6):
+            for wy in (top + 5, top + 14):
+                if wy + 4 < 66:
+                    c.rect(wx, wy, 3, 4, "#ffe890")
+                    c.rect(wx, wy + 4, 3, 1, "#806060")
+        if hw >= 18:
+            c.rect(mid + 3, top - 10, 3, 7, "#705050")
+    # 人行道。
+    for y in range(66, 80):
+        for x in range(W):
+            col = "#b4b4bc"
+            if y == 66:
+                col = "#e0e0e8"
+            elif y == 69:
+                col = "#5c586c"
+            elif y > 69:
+                col = "#b88050" if (x // 8 + (y > 74)) % 2 else "#a87040"
+            c.set(x, y, col)
+    # 包裹箱：右上，刚被顶过，一张邮票跳出来。
+    mail = keyed(a["T_MAIL"][0], a["TILE_KEYS"], {**pal, "WOOD_HI": pal["WHITE"]})
+    c.blit(mail, 70, 8)
+    stamp = keyed(a["STAMP"][0], a["STAMP_KEYS"], pal)
+    c.blit(stamp, 72, -4 + 4)
+    # 风：几道白线从左边拖过来。
+    for y, x0, n in [(22, 0, 26), (30, 4, 22), (38, 0, 30), (46, 6, 18), (54, 2, 24)]:
+        for x in range(x0, x0 + n):
+            if (x + y) % 9 != 0:
+                c.set(x, y, "#ffffff" if x > x0 + n // 3 else "#d8ecff")
+    # 信从邮包里飞出来。
+    for x, y in [(12, 16), (6, 34), (20, 48), (2, 24)]:
+        c.rect(x, y, 7, 5, "#ffffff")
+        c.set(x, y, "#9c9ca8")
+        c.set(x + 6, y, "#9c9ca8")
+        for i in range(4):
+            c.set(x + i, y + i // 2, "#9c9ca8")
+            c.set(x + 6 - i, y + i // 2, "#9c9ca8")
+    # 小邮差：大个子跳起来那张，放大两倍。
+    hk = a["HERO_KEYS"]
+    rows = a["HEAD"] + a["BIG_TORSO"] + a["BIG_LEGS"][4]
+    hero = keyed(rows, hk, pal)
+    # 黑边，压在花背景上看得清。
+    big = scale(hero, 2)
+    h, w = len(big), len(big[0])
+    for y in range(h):
+        for x in range(w):
+            if big[y][x] is None and any(0 <= y + dy < h and 0 <= x + dx < w and big[y + dy][x + dx] is not None for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                c.set(28 + x, 4 + y, "#101018")
+    c.blit(big, 28, 4)
+    # 脚下的影子：人在半空。
+    for x in range(36, 54):
+        c.set(x, 67, "#8c8c98")
+    for x in range(39, 51):
+        c.set(x, 68, "#8c8c98")
+    # 地上被踩扁的发条兵。
+    flat = keyed(a["WALKER_FLAT"], a["WALKER_KEYS"], pal)
+    c.blit(flat, 72, 60)
+    return c
+
+
+COVERS = {"ironcamp": ironcamp, "courier": courier}
 
 
 def main():

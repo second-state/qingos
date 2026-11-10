@@ -1,4 +1,4 @@
-//! 不开窗口跑三款样板游戏（apps/duckrun、ducksquad、duckpush，ADR 0030 第 16 条）：
+//! 不开窗口跑游戏机带的游戏（apps/courier、ducksquad、duckpush，ADR 0030 第 16 条）：
 //! 按脚本按键，看发了哪些音调、截图里的颜色，推箱子还看过关以后存档在不在。
 //! 和 headless.rs 一样，qgame 自己把游戏编成 wasm，编到这次测试的临时目录里。
 
@@ -65,20 +65,23 @@ fn tone_frames(out: &str, has: &str) -> Vec<u64> {
 
 const DUCK: [u8; 3] = [0xff, 0xd8, 0x20];
 
+/// 《疾风邮差》小邮差的帽子。
+const CAP: [u8; 3] = [0x24, 0x34, 0x7c];
+
 #[test]
-fn duckrun_jumps_stomps_the_first_egg_and_scrolls() {
-    // 一直往右走，第 76 帧起跳，正好落在第一个坏蛋头上。
-    let script = "5 start\n10-199 right\n76-95 a\n";
-    let out = qgame("duckrun", &["run", "--headless", "--frames", "200"], script);
-    assert_eq!(tone_frames(&out, "声道=1 频率=523"), [76], "跳的音效只在起跳那一帧：{out}");
-    assert_eq!(tone_frames(&out, "声道=3 频率=1200").len(), 1, "踩扁一个坏蛋：{out}");
+fn courier_runs_jumps_and_scrolls() {
+    // 第 5 帧开始，「1-1 早班」的字幕放两秒，往右跑，第 200 帧按 A 跳。
+    let script = "5 start\n140-399 right\n200-215 a\n";
+    let out = qgame("courier", &["run", "--headless", "--frames", "400"], script);
+    let jump: Vec<u64> = [392, 523, 784].iter().flat_map(|hz| tone_frames(&out, &format!("声道=1 频率={hz} 毫秒=53"))).collect();
+    assert_eq!(jump, [201, 202, 204], "跳的音效是三个往上走的音：{out}");
     assert!(tone_frames(&out, "声道=2").len() > 10, "低音一直在响：{out}");
-    // 画面跟着走：远处的山挪了；鸭子还在画面里。
-    let a = shot("duckrun", 12, script, &[]);
-    let b = shot("duckrun", 200, script, &[]);
-    assert!(count(&b, DUCK) > 40, "看得见鸭子");
-    let row = |rgb: &[u8]| (0..240).map(|x| px(rgb, x, 100)).collect::<Vec<_>>();
-    assert_ne!(row(&a), row(&b), "山跟着画面挪了");
+    // 画面跟着走：远处的房子挪了；小邮差还在画面里。
+    let a = shot("courier", 140, script, &[]);
+    let b = shot("courier", 400, script, &[]);
+    assert!(count(&b, CAP) > 10, "看得见小邮差");
+    let row = |rgb: &[u8]| (0..240).map(|x| px(rgb, x, 90)).collect::<Vec<_>>();
+    assert_ne!(row(&a), row(&b), "房子跟着画面挪了");
 }
 
 #[test]

@@ -20,7 +20,7 @@ members = [
     "crates/qui",
     "crates/qgame",
     "crates/qgame/block",
-    "apps/duckrun",
+    "apps/courier",
     "apps/ducksquad",
     "apps/duckpush",
     "apps/ironcamp",

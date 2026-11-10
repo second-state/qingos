@@ -1,9 +1,9 @@
 [package]
-name = "duckrun"
+name = "courier"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "样板游戏《鸭鸭快跑》：横版跳跃，三关，最后一关有大怪（docs/adr/0030 第 16 条）"
+description = "游戏《疾风邮差》：横版跳跃，小邮差送急件，六关"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

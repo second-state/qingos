@@ -1,6 +1,6 @@
 ---
 name: qgame
-description: 在 QingOS 上做 FC 年代样子的原创小游戏（整屏 app，240×160、256 色、60 帧）。用 qapp::full 画精灵和地图块、读键、发音调和放音乐，用 qgame run / --headless / shot 自己验。人要做游戏、改样板游戏（鸭鸭快跑、鸭鸭水枪队、鸭鸭搬面包）、问整屏页怎么写时用。
+description: 在 QingOS 上做 FC 年代样子的原创小游戏（整屏 app，240×160、256 色、60 帧）。用 qapp::full 画精灵和地图块、读键、发音调和放音乐，用 qgame run / --headless / shot 自己验。人要做游戏、改游戏机带的游戏（疾风邮差、鸭鸭水枪队、鸭鸭搬面包、铁壳守营）、问整屏页怎么写时用。
 ---
 
 # 做游戏：整屏 app
@@ -35,7 +35,7 @@ cover   = "assets/cover.png"  # 家上的封面（ADR 0033）：游戏里截一�
 不用要权限。状态都放在自己的内存里（一个 `static Mutex<Option<Game>>`）。以后系统存下整块内存做随时存档（ADR 0030 第 20 条，还没做）。
 自己的存档用 `qapp::host::data_write(名字, 字节)`，读用 `data_read`。
 
-骨架（三款样板都是这样）：
+骨架（这几款都是这样）：
 
 ```rust
 static STATE: Mutex<Option<Game>> = Mutex::new(None);
@@ -80,9 +80,9 @@ qapp::main!(|app| {
 - 炸开这种声音：代码里生成一小段 WAV（噪声慢慢变小），`tone_wav` 放，和音乐混着响（看 ducksquad 的 `boom_wav`）。
 - 音乐自己写：自己的旋律、自己的和弦。别哼出一首听过的游戏曲子。
 
-## 三款样板，从哪抄
+## 从哪抄
 
-- **《鸭鸭快跑》`apps/duckrun`**：要地图块、画面跟着走、重力和跳、踩敌人、大怪，抄它的 `Body::advance`、`levels.rs` 和 `move_boss`。
+- **《疾风邮差》`apps/courier`**：要地图块、画面跟着走、跑和跳的手感（按久跳高、跑起来跳远、急转打滑）、踩敌人、顶箱子、大怪，抄它的 `move_hero`、`bump`、`levels.rs` 和 `move_boss`。
 - **《鸭鸭水枪队》`apps/ducksquad`**：要子弹、八个方向打、屏上一堆东西、音乐加音效加录音一起响，抄它的 `fire`、`move_shots` 和 `boom_wav`。
 - **《鸭鸭搬面包》`apps/duckpush`**：要一格一格走、选关菜单、撤回、存档，抄它的 `walk`、`undo`、`save` 和测试里的求解器。
 - **《铁壳守营》`apps/ironcamp`**：要俯视、四个方向开、地形打得碎、道具，抄它的 `drive`（拐弯对齐 8 像素）、`break_wall` 和 `apply`。
@@ -92,9 +92,9 @@ qapp::main!(|app| {
 qgame 在 `crates/qgame`。用 `cargo run -q -p qgame -- …`，或者 `cargo install --path crates/qgame` 以后直接 `qgame …`。
 
 ```sh
-qgame run apps/duckrun                                   # 开窗口玩：方向键，X=A，Z=B，回车=Start，Esc 退出
-qgame run apps/duckrun --headless --frames 200 --input s.txt   # 不开窗口，印出每个音调：「帧 76 音调 声道=1 频率=523 …」
-qgame shot apps/duckrun --frames 120 --input s.txt --out a.png  # 第 120 帧存成 PNG（放大 3 倍；--scale 1 是原大小）
+qgame run apps/courier                                   # 开窗口玩：方向键，X=A，Z=B，回车=Start，Esc 退出
+qgame run apps/courier --headless --frames 200 --input s.txt   # 不开窗口，印出每个音调：「帧 76 音调 声道=1 频率=523 …」
+qgame shot apps/courier --frames 120 --input s.txt --out a.png  # 第 120 帧存成 PNG（放大 3 倍；--scale 1 是原大小）
 qgame run apps/duckpush --headless --frames 40 --input s.txt --data /tmp/存档   # data_write 存进这个目录
 ```
 
@@ -111,7 +111,7 @@ qgame run apps/duckpush --headless --frames 40 --input s.txt --data /tmp/存档 
 
 在设备上：设置的 app 页上整屏 app 有「开」。菜单键（QEMU 里是 Esc）停下游戏、叠上菜单层，A 接着玩，B 退出。
 
-`qgame push` **还没做**。`qgame new`（从模板起一个）也还没做：先复制一款样板改名。
+`qgame push` **还没做**。`qgame new`（从模板起一个）也还没做：先复制一款改名。
 游戏机的运行时也还没接上整屏页，现在只在开发机的 `qgame` 里跑。
 
 ## 原创，不复刻

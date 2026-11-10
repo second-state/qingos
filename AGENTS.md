@@ -47,7 +47,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   11-10 开发机上跑通：四样能力在 `qmcp::full`，`qgame run / --headless / shot` 在 `crates/qgame`，测试 app 是 `crates/qgame/block`。
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。
-  三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`，加上《铁壳守营》`apps/ironcamp`，只有机型 `game` 带。Skill 在 `skills/qgame/SKILL.md`。
+  游戏在 `apps/courier`（《疾风邮差》）、`apps/ducksquad`、`apps/duckpush`、`apps/ironcamp`（《铁壳守营》），只有机型 `game` 带。Skill 在 `skills/qgame/SKILL.md`。
   11-10 晚上先换了样子：产品 `pixel-handheld` 用像素主题（`pixel = true`，掌机的屏幕类型 `handheld` 让 360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
   `PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   11-10 做了第 5 步：菜单层上「存档」「读档」三个格子（存整块内存和 `data_write` 的文件），写着电量、音量、亮度、时间。
@@ -58,7 +58,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   系统界面按机型的配置少画几样（ADR 0032，桌屏不变）：游戏机没有「家 / 设置」那排入口，设置在家的最下面一行，设置只列系统、Wi‑Fi、app。
   游戏机的家是带封面的格子（ADR 0033）：系统块 `sys:full`，产品的版面摆它；封面是清单的 `cover`。
   11-10 照红白机年代的三类玩法重做游戏，一款一款来。第一款是新的坦克战《铁壳守营》（`apps/ironcamp`，二十关，只有一号车）。
-  接着把鸭鸭快跑改成平台跳跃（主角小邮差），把鸭鸭水枪队改成两个突击队员的横版射击。角色、关卡、画面、音乐都自己做。
+  第二款是平台跳跃《疾风邮差》（`apps/courier`，替了鸭鸭快跑，六关，主角小邮差）。
+  接着把鸭鸭水枪队改成两个突击队员的横版射击《雷霆突击》，再做竖版飞机射击《烈空战机》。角色、关卡、画面、音乐都自己做。
+  封面是设计过的画，不是截图：`scripts/game-covers.py` 画，96×80。
   还没做：没电前自动存（等电池）。剩下的等硬件（顺序第 7、8 步）。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。

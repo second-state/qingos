@@ -44,7 +44,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，硬件没买）：ADR 0030（11-10 定）。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。
-  11-10 开发机上跑通：四样能力在 `qmcp::full`，`qgame run / --headless / shot` 在 `crates/qgame`，测试 app 是 `crates/qgame/block`。下一步接进设备的运行时，在 QEMU 里验。
+  11-10 开发机上跑通：四样能力在 `qmcp::full`，`qgame run / --headless / shot` 在 `crates/qgame`，测试 app 是 `crates/qgame/block`。
+  11-10 接进设备，QEMU 里验过（`image/game-test.sh`）：设置的 app 页点「开」，菜单键（Esc）叠上菜单层，A 接着玩、B 退出；声音混进 qaudio。
+  三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`，现在的机型都不带。Skill 在 `skills/qgame/SKILL.md`。
+  下一步是 ADR 0030 顺序第 4 步：随时存档、截图键、菜单层上的电量音量。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。

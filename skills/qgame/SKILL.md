@@ -28,7 +28,7 @@ memory_mb = 16
 4. **音调**：`tone(声道, 频率, 毫秒, 音量)`。声道：`Square1`、`Square2`（方波）、`Triangle`（三角波）、`Noise`（噪声，频率是它变的快慢）。
    第五个声道放短录音：`tone_wav(&wav)`，16 位 PCM，最长 2 秒。
 
-不用要权限。状态都放在自己的内存里（一个 `static Mutex<Option<Game>>`），系统存下整块内存就是存档。
+不用要权限。状态都放在自己的内存里（一个 `static Mutex<Option<Game>>`）。以后系统存下整块内存做随时存档（ADR 0030 第 20 条，还没做）。
 自己的存档用 `qapp::host::data_write(名字, 字节)`，读用 `data_read`。
 
 骨架（三款样板都是这样）：
@@ -103,6 +103,8 @@ qgame run apps/duckpush --headless --frames 40 --input s.txt --data /tmp/存档 
   再 `scripts/build-apps.sh apps/<游戏>` 编成 `.cwasm`。
 
 ## 推到游戏机
+
+在设备上：设置的 app 页上整屏 app 有「开」。菜单键（QEMU 里是 Esc）停下游戏、叠上菜单层，A 接着玩，B 退出。
 
 `qgame push` **还没做**。`qgame new`（从模板起一个）也还没做：先复制一款样板改名。
 游戏机的运行时也还没接上整屏页，现在只在开发机的 `qgame` 里跑。

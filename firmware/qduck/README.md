@@ -49,7 +49,7 @@ firmware/qduck/build.sh        # 编，放到 image/out/mcu/（qduck.bin 和 loa
 
 代码在 `duck.cpp`，`qduck.ino` 只有说明：Arduino 的构建器只给 `.ino` 生成函数原型，Mac 上它生成错（`firmware/qmcu/README.md`）。
 
-**擎自己刷**（`crates/qbridge/src/swd.rs`）：鸭子的镜像（`MACHINE=vibeduck`）把 `image/out/mcu/` 放进数据盘。
+**QingOS 自己刷**（`crates/qbridge/src/swd.rs`）：鸭子的镜像（`MACHINE=vibeduck`）把 `image/out/mcu/` 放进数据盘。
 开机时运行时比数据盘上的固件和状态盘上记的（`/var/qing/mcu-flashed.bin`）：一样就不动；不一样就用 TLMM 的
 gpio26（SWCLK）、gpio25（SWDIO）、gpio38（复位）模拟 SWD，拉着复位连上、停住 CPU，读回来比，不一样的擦了写、
 再读回来比，最后复位跑起来。loader 在 0x0800_0000，程序在 0x0810_0000，和 Arduino 的上传一样。

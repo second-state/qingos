@@ -1,6 +1,6 @@
-# 擎 Qing — 给接手会话的交接
+# QingOS — 给接手会话的交接
 
-擎是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，不用通用发行版，不跑别的 Linux 程序。
+QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的 Rust 用户态，不用通用发行版，不跑别的 Linux 程序。
 人和 agent 是同一台设备上的共同使用者；推理在远端，权限、确认、日志在本机。
 设备的人是 dragon，用中文沟通。先读 docs/ARCHITECTURE.md。决策在 docs/adr/，文件名就是结论，改之前读对应的那份。
 开工前读 LESSONS.md。按日期的交接记录在 docs/HISTORY.md。交接时改这一页的状态，当天做的事加一段到 HISTORY.md 末尾。
@@ -28,9 +28,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-07）
+## 现在到哪了（2026-11-10）
 
-- **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进擎，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
+- **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：板子开机默认进 QingOS，日志和升级都走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`，第一个产品，照设计图像素级做）：屏这头在 `apps/family`，服务端和 iOS 在平级的 `../family-moments` 仓库。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，硬件没到）：ADR 0021，到货照 `image/machine/vibeduck/README.md` 做，大部分跟着 `scripts/duck-arrival.py` 走。仿真在 `sim/vibeduck/`。
   没人管时东张西望、打盹、闲逛（行为层，`apps/duck/src/idle.rs`）。闲逛默认开，说「别乱跑」关。

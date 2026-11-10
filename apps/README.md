@@ -1,6 +1,6 @@
 # app
 
-这里是擎自己带的 app。运行时不认这里的任何一个（docs/ARCHITECTURE.md「操作系统和 App 的边界」）。
+这里是 QingOS 自己带的 app。运行时不认这里的任何一个（docs/ARCHITECTURE.md「操作系统和 App 的边界」）。
 怎么写 app 看 docs/APP.md。
 
 - `apps/<名字>/`：真 app。

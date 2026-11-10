@@ -61,4 +61,4 @@ QING_DISPLAY="cocoa,show-cursor=on" QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0
 - 点不中：窗口被缩放了。QEMU 窗口菜单 View 选 100%。
 - 想重来：`/quit`，再跑 demo.sh。授权、设置、记忆在 image/out/qing-state.img 里，删了就是出厂。
 - 说了没反应：右上角是不是「静音」。没在听时按过 C 就是静音了，再按 C 解开。
-- 鼠标进窗口就不见：擎是触摸屏，不画指针。开机命令里 `show-cursor=on` 让 QEMU 画。
+- 鼠标进窗口就不见：QingOS 是触摸屏，不画指针。开机命令里 `show-cursor=on` 让 QEMU 画。

@@ -2,7 +2,7 @@
 
 照 XGO-Duck 的硬件：Arduino UNO Q、Luwu 扩展板、15 个飞特舵机、QMI8658 姿态传感器。没屏。
 XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板的物料表 2026-11-01 核过）。
-擎多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和说。
+QingOS 多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和说。
 方案在 docs/adr/0021。这一页是硬件到了那天照着做的事。
 
 ## 到货前已经做好的
@@ -19,7 +19,7 @@ XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板�
 | 轮滑：换上带轮子的脚，往前滑、会刹、边滑边转 | `apps/duck`（策略 `roller`） | `sim/vibeduck/skate.sh`（十四项，地上、桌上） |
 | MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（107 KB）；没上板 |
 | 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
-| 擎自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
+| QingOS 自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
 | 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
 | 配网热点：手机连上来填家里的 Wi‑Fi | `crates/qnet/src/ap.rs` | `image/setup-ap-test.sh`（QEMU，模拟网卡）；没上板 |
 
@@ -38,7 +38,7 @@ QING_CODE=口令 scripts/duck-arrival.py           # 一项一项走，没过的
 
 ### 1. 出厂系统上先走一遍（ADR 0021 顺序第 3 步）
 
-用 XGO 的程序装好、校准、走起来。先确认硬件没问题，再换擎。顺手抄下这些（擎要用）：
+用 XGO 的程序装好、校准、走起来。先确认硬件没问题，再换 QingOS。顺手抄下这些（QingOS 要用）：
 
 ```sh
 cat /proc/asound/cards                          # 插上 Atom 看：应该有一块叫 qatom
@@ -47,10 +47,10 @@ cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 g
 ```
 
 - 校准（零点）：XGO 的「Calibration」页，每个关节用手扳到机械中位，点「Set center & hold」。
-  零点存在舵机自己身上，不在 XGO 的文件里（见下面「零点」一节）。所以在出厂系统上校准一次，换擎以后照样用。
+  零点存在舵机自己身上，不在 XGO 的文件里（见下面「零点」一节）。所以在出厂系统上校准一次，换 QingOS 以后照样用。
 - 舵机号：10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴。和 `firmware/qduck/duck.cpp` 的 `IDS` 对一下。
 
-### 2. 出擎的镜像，装上
+### 2. 出 QingOS 的镜像，装上
 
 ```sh
 firmware/qduck/build.sh                         # MCU 固件 → image/out/mcu/
@@ -118,7 +118,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 - 体况：`状态` 能力里有 `battery_v`（电池几伏）和 `hottest`（最热的舵机几度）。对一下万用表量的电池电压。
   电压、温度不对：寄存器地址（`duck.cpp` 的 `ADDR_PRESENT`、`PRESENT_LEN`）照的是飞特 STS 系列的表，和实物对。
 - 第 1 步在出厂系统上看一眼：XGO 的「All-servo protection」是 Enable（舵机自己过热、过流卸力）。
-  擎里也能开：说「放松」，再说「开舵机保护」（`duck.protect`，写进舵机，要按确认键）。保护电流 XGO 默认 1.5 安。
+  QingOS 里也能开：说「放松」，再说「开舵机保护」（`duck.protect`，写进舵机，要按确认键）。保护电流 XGO 默认 1.5 安。
 
 ### 5. 装上腿，量
 
@@ -258,8 +258,8 @@ XGO 怎么做（`xgoduck_runtime_arduino` 的 `sketch/sketch.ino` `advanceCalibr
 XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定的 2047。
 
 所以：
-- 一只校准过的鸭子，换成擎不用再校。擎的固件和 XGO 用同一个中心值。
-- 换了舵机，或者装腿时错了齿，要重校。擎里能做：
+- 一只校准过的鸭子，换成 QingOS 不用再校。QingOS 的固件和 XGO 用同一个中心值。
+- 换了舵机，或者装腿时错了齿，要重校。QingOS 里能做：
 
   1. 说「放松」。舵机都不出力。
   2. 把这个关节用手扳到机械中位。

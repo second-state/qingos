@@ -5,7 +5,7 @@ status: accepted（2026-10-22，dragon 定）
 
 ## 背景
 
-dragon 要参考主流的开源 agent，用 Rust 做擎自己的系统 agent。
+dragon 要参考主流的开源 agent，用 Rust 做 QingOS 自己的系统 agent。
 要求：小，像 Pi；够用；好扩展；方便频繁升级。
 调研在 docs/research/agent-design-2026-10-22.md，看了 OpenClaw、Hermes、Codex、Pi、Goose、Claude Code。
 

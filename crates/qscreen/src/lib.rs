@@ -485,6 +485,8 @@ pub(crate) struct View {
     pub fore: Option<(String, String)>,
     /// 交过页的 app 叫什么（清单里的 title）：系统栏写名字，不写代号。
     pub app_titles: Vec<(String, String)>,
+    /// 整屏 app 的封面（清单的 `cover`）：名字和图。没有封面是 None。和中文名一起读。
+    pub covers: Vec<(String, Option<Arc<tiny_skia::Pixmap>>)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
     /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
@@ -614,6 +616,7 @@ impl Default for View {
             pages: Vec::new(),
             fore: None,
             app_titles: Vec::new(),
+            covers: Vec::new(),
             page_tap: None,
             asking: None,
             ask_home_at: None,
@@ -1528,8 +1531,10 @@ impl View {
         if from.is_empty() || self.app_titles.iter().any(|(a, _)| a == from) {
             return;
         }
-        let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from).map(|a| a.title).unwrap_or_else(|| from.to_string());
-        self.app_titles.push((from.to_string(), title));
+        let app = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from);
+        let cover = app.as_ref().and_then(|a| a.cover.as_ref()).and_then(|p| std::fs::read(p).ok()).and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok()).map(Arc::new);
+        self.covers.push((from.to_string(), cover));
+        self.app_titles.push((from.to_string(), app.map(|a| a.title).unwrap_or_else(|| from.to_string())));
     }
 
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。

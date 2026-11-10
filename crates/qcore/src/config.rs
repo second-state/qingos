@@ -92,6 +92,9 @@ pub struct AppSection {
     pub rate_hz: u32,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
     pub screen: String,
+    /// 封面：整屏 app 在家上的那张图，相对 app 目录的 PNG（比如 "assets/cover.png"）。空的是没有，家上写名字。
+    /// 像素画法里照原样的点放大，不糊（ADR 0033）。
+    pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
@@ -118,6 +121,7 @@ impl Default for AppSection {
             lan: false,
             rate_hz: 0,
             screen: String::new(),
+            cover: String::new(),
             stick: String::new(),
             events: vec![],
             pushes_per_hour: 6,
@@ -153,6 +157,15 @@ impl AppManifest {
         }
         if !a.screen.is_empty() && a.screen != "full" {
             anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
+        }
+        if !a.cover.is_empty() {
+            let p = Path::new(&a.cover);
+            if p.is_absolute() || a.cover.contains("..") || !a.cover.ends_with(".png") {
+                anyhow::bail!("{}：cover 写 app 目录里的 PNG，比如 \"assets/cover.png\"", path.display());
+            }
+            if !dir.join(p).is_file() {
+                anyhow::bail!("{}：没有封面 {}", path.display(), a.cover);
+            }
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
@@ -219,6 +232,27 @@ mod app_scan_tests {
         } else {
             assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
             assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
+        }
+    }
+
+    /// 清单的 cover：app 目录里的 PNG，要真有这个文件（ADR 0033）。样板游戏都带。
+    #[test]
+    fn cover_is_a_png_in_the_app() {
+        let dir = std::env::temp_dir().join(format!("qing-cover-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let write = |cover: &str| std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\ncover = \"{cover}\"\n")).unwrap();
+        write("assets/cover.png");
+        assert!(AppManifest::load(&dir).is_err(), "文件没有");
+        std::fs::write(dir.join("assets/cover.png"), b"png").unwrap();
+        assert_eq!(AppManifest::load(&dir).unwrap().app.cover, "assets/cover.png");
+        for bad in ["../cover.png", "/etc/cover.png", "assets/cover.jpg"] {
+            write(bad);
+            assert!(AppManifest::load(&dir).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
+        for g in ["duckrun", "ducksquad", "duckpush"] {
+            assert_eq!(AppManifest::load(&apps.join(g)).unwrap().app.cover, "assets/cover.png", "{g}");
         }
     }
 

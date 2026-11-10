@@ -809,7 +809,7 @@ pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
 /// 家上一次放几行整屏 app：720×480 的屏（像素画法是 360×240）放得下三行和底下一行字。
 const HOME_ROWS: usize = 3;
 
-fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+fn full_home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: bool) -> El {
     let apps = (v.full_apps)();
     let mut rows = Vec::new();
     if !v.note.is_empty() {
@@ -820,7 +820,12 @@ fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         rows.push(El::text("还没有整屏的 app。", TextStyle::new(fs_body(), ink2())));
     }
     let top = v.home_top.min(apps.len().saturating_sub(HOME_ROWS));
-    for (name, _) in apps.iter().skip(top).take(HOME_ROWS) {
+    // 版面里有系统块「整屏 app」（产品写的，ADR 0033）：照版面摆，格子带封面。没有就一行一个。
+    let tiles = v.layout.as_ref().filter(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full)));
+    if let Some(el) = tiles.and_then(|l| layout_el(l, v, b, clock, date, landscape)) {
+        rows.push(el);
+    }
+    for (name, _) in apps.iter().skip(top).take(if tiles.is_some() { 0 } else { HOME_ROWS }) {
         let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
         rows.push(
             El::row(vec![
@@ -834,11 +839,13 @@ fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     }
     rows.push(El::vfill());
     let (above, below) = (top, apps.len().saturating_sub(top + HOME_ROWS));
+    // 格子是横着一行：说左边、右边。
+    let (up, down) = if tiles.is_some() { ("左边", "右边") } else { ("上面", "下面") };
     let hint = match (above, below) {
         (0, 0) => "十字键选，A 开，菜单键回来".to_string(),
-        (0, n) => format!("下面还有 {n} 个"),
-        (n, 0) => format!("上面还有 {n} 个"),
-        (a, b) => format!("上面还有 {a} 个，下面还有 {b} 个"),
+        (0, n) => format!("{down}还有 {n} 个"),
+        (n, 0) => format!("{up}还有 {n} 个"),
+        (a, b) => format!("{up}还有 {a} 个，{down}还有 {b} 个"),
     };
     // 没有那排入口：设置在最下面一行，十字键选到最后就是它。
     if v.tabs {
@@ -1175,7 +1182,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
-            Tab::Home if v.home_full => full_home(v, &mut b, status, landscape),
+            Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
             Tab::Settings => settings(v, &mut b, data, status, form, landscape),
@@ -1948,7 +1955,39 @@ fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool)
                 .pad(Edges::xy(30.0, 26.0))
                 .w(Len::Fill(1.0)),
         ),
+        Slot::Sys(SysBlock::Full) => Some(full_tiles(v, b)),
     }
+}
+
+/// 系统块「整屏 app」（ADR 0033）：一行 HOME_ROWS 格（3 格），从 `home_top` 那个起。格子上是封面和名字，按了就开。
+/// 没有封面的写名字的头一个字。十字键挪到头再按，列表滚一格（`nav` 里，和一行行的列表一样）。
+fn full_tiles(v: &View, b: &mut B) -> El {
+    let apps = (v.full_apps)();
+    let top = v.home_top.min(apps.len().saturating_sub(HOME_ROWS));
+    let mut tiles = Vec::new();
+    for (name, _) in apps.iter().skip(top).take(HOME_ROWS) {
+        let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
+        let cover = v.covers.iter().find(|(a, _)| a == name).and_then(|(_, c)| c.clone());
+        let art = match cover {
+            // 高 200：掌机上是 80 个点，96×80 的封面一个点对一个点画，不缩（一行三格时格子约 87 个点宽，左右各裁几个点）。
+            Some(img) => El::Image { img, h: 200.0, radius: radius_s(), w: Len::Fill(1.0) },
+            None => {
+                let first: String = title.chars().take(1).collect();
+                let mid = El::row(vec![El::fill(), El::text(first, TextStyle::new(fs_px(90.0), accent()).bold().leading(1.0)), El::fill()]);
+                El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), mid, El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(200.0))
+            }
+        };
+        let col = El::col(vec![art, El::Space(0.0, 16.0), El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center()]).w(Len::Fill(1.0));
+        tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(16.0)).w(Len::Fill(1.0)).id(b.id(Act::OpenFull(name.clone()))));
+        tiles.push(El::Space(28.0, 0.0));
+    }
+    tiles.pop();
+    // 不满一行：右边空着，格子不拉宽。
+    for _ in apps.len().saturating_sub(top).min(HOME_ROWS)..HOME_ROWS {
+        tiles.push(El::Space(28.0, 0.0));
+        tiles.push(El::col(vec![]).w(Len::Fill(1.0)));
+    }
+    El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0))
 }
 
 /// 一个槽在版式里的画法（`Node::Slot` 的字段）。
@@ -2051,6 +2090,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             Slot::Sys(SysBlock::Clock) => El::text(c.clock, TextStyle::new(fs_clock() * k, fg).bold().leading(1.0).tracking(-0.03).nowrap()),
             Slot::Sys(SysBlock::Date) => El::text(c.date, TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
             Slot::Sys(SysBlock::DateFull) => El::text(c.date_full.clone(), TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
+            Slot::Sys(SysBlock::Full) => full_tiles(v, b),
             Slot::Card { .. } => {
                 let Some(p) = pinned_of(slot, v) else { return hole() };
                 match &p.card.body {
@@ -2147,6 +2187,7 @@ fn slot_on_photo(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big:
     match slot {
         Slot::Sys(SysBlock::Clock) => El::text(clock, TextStyle::new(if big { fs_clock() } else { 56.0 }, hi()).mono().leading(1.0).tracking(-0.02).nowrap()),
         Slot::Sys(SysBlock::Date) | Slot::Sys(SysBlock::DateFull) => El::text(date, light),
+        Slot::Sys(SysBlock::Full) => full_tiles(v, b),
         Slot::Card { .. } => {
             let Some(p) = pinned_of(slot, v) else {
                 return El::text("还没有内容", TextStyle::new(fs_meta(), hi().with_alpha(160)));
@@ -2295,7 +2336,8 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
 /// 按版式把槽摆好。app 的槽一个都没内容就是 None（系统块总有内容，不算）。空槽画占位。
 fn layout_el(l: &Layout, v: &View, b: &mut B, clock: &str, date: &str, landscape: bool) -> Option<El> {
     let slots = l.parsed();
-    if !slots.iter().any(|s| pinned_of(s, v).is_some()) {
+    // 整屏 app 的格子也算有内容：它的内容是运行时自己的。
+    if !slots.iter().any(|s| pinned_of(s, v).is_some() || *s == Slot::Sys(SysBlock::Full)) {
         return None;
     }
     let tree = l.tree();
@@ -4077,8 +4119,29 @@ mod tests {
         v.knob = false;
         v.full_apps = std::sync::Arc::new(|| ["duckrun", "ducksquad", "duckpush"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
         v.app_titles = vec![("duckrun".into(), "鸭鸭快跑".into()), ("ducksquad".into(), "鸭鸭水枪队".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
+        // 产品的版面（系统块「整屏 app」）和三款样板游戏的封面。
+        v.layout = cfg.screen.layout.clone();
+        assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "产品 pixel-handheld 的版面放了整屏 app 的格子");
+        let mut cover_colors: Vec<[u8; 3]> = Vec::new();
+        for g in ["duckrun", "ducksquad", "duckpush"] {
+            let dir = std::path::Path::new(root).join("../apps").join(g);
+            let m = qcore::config::AppManifest::load(&dir).unwrap();
+            let img = tiny_skia::Pixmap::decode_png(&std::fs::read(dir.join(&m.app.cover)).unwrap()).unwrap();
+            cover_colors.extend(img.data().chunks(4).map(|p| [p[0], p[1], p[2]]));
+            v.covers.push((g.into(), Some(Arc::new(img))));
+        }
+        cover_colors.sort();
+        cover_colors.dedup();
         let mut cases: Vec<(&str, View)> = Vec::new();
         cases.push(("pixel-home", v.clone()));
+        // 没有版面：一行一个的列表（机型 game 不带产品时）。
+        let mut vl = v.clone();
+        vl.layout = None;
+        cases.push(("pixel-home-list", vl));
+        // 一个没有封面：格子上写名字的头一个字。
+        let mut vn = v.clone();
+        vn.covers.retain(|(a, _)| a != "duckpush");
+        cases.push(("pixel-home-nocover", vn));
         let mut vf = v.clone();
         vf.focus = Some(2);
         cases.push(("pixel-home-focus", vf));
@@ -4133,8 +4196,8 @@ mod tests {
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
                 crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
             }
-            // 没有混出来的颜色：每个点都在主题的色板里（预乘 RGBA，底不透明）。
-            let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2])).count();
+            // 没有混出来的颜色：每个点都在主题的色板里，或者是封面上原有的（预乘 RGBA，底不透明）。封面放大没糊也在这里查。
+            let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2]) && cover_colors.binary_search(&[p[0], p[1], p[2]]).is_err()).count();
             assert!(stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
         }
         qui::theme::set(qui::theme::Theme::DEFAULT);

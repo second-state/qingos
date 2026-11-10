@@ -49,6 +49,8 @@ pub struct Installed {
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
     pub layouts: Vec<crate::layout::Layout>,
+    /// 封面的完整路径（清单的 `cover`）。没有是 None。
+    pub cover: Option<String>,
 }
 
 fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
@@ -68,6 +70,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),
+        cover: (!m.app.cover.is_empty()).then(|| dir.join(&m.app.cover).to_string_lossy().into_owned()),
     }
 }
 

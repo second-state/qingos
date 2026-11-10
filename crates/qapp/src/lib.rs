@@ -1,4 +1,4 @@
-//! 写一个擎的 app（docs/APP.md）。
+//! 写一个 QingOS 的 app（docs/APP.md；公开的 qingos-sdk 里是 docs/ABI.md）。
 //!
 //! - 能力是同步的：`fn call(&self, args) -> Result<Outcome>`。wasm 里没有线程，也不用。
 //! - 系统给的东西（联网、存数据、推卡、时间、日志）在 [`host`] 里，是 wasm 外的函数。

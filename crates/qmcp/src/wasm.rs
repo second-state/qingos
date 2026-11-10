@@ -185,13 +185,8 @@ struct Inner {
     tick: Option<TypedFunc<(), ()>>,
 }
 
-/// 引擎的配置。编本机码（qwasm-compile）和装本机码必须用同一份，不然 .cwasm 读不进来。
-pub fn config() -> wasmtime::Config {
-    let mut cfg = wasmtime::Config::new();
-    // 一次调用的超时靠它：编出来的代码在循环和函数入口查 epoch。
-    cfg.epoch_interruption(true);
-    cfg
-}
+/// 引擎的配置：和开发机上编本机码的用同一份（在公开的 qingos-host 里）。
+pub use qingos_host::config;
 
 /// wasm 的引擎：全局一个。开着 epoch：一条线程每秒加一，调用前设 deadline，到了就 trap。
 fn engine() -> Result<&'static Engine> {
@@ -972,7 +967,7 @@ impl WasmApp {
         &self.blueprint.full
     }
 
-    /// 调一次 `qing_tick`。`every` 的线程调它；`qgame` 自己按帧调。trap 了实例重建。
+    /// 调一次 `qing_tick`。`every` 的线程调它；开发机上的 `vibegame` 用 qingos-host 的装载器。trap 了实例重建。
     pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
         let Some(tick) = g.tick.clone() else { return };

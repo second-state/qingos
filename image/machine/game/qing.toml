@@ -5,8 +5,11 @@
 # 没有触摸、没有麦克风：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
 
 [image]
-# 预装的 app：三款样板游戏和《铁壳守营》。不带家庭时光屏和七个样板。
-apps = ["courier", "duckpush", "ironcamp", "thunder"]
+# 不从 apps/ 编 app：不带家庭时光屏和七个样板。
+apps = []
+# 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
+# 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
+vg = ["courier", "duckpush", "ironcamp", "thunder"]
 
 [device]
 name = "qing"

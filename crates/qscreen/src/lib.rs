@@ -194,7 +194,7 @@ pub trait FullApp: Send + Sync {
     fn set_buttons(&self, bits: u32);
     /// 画到 `dw`×`dh` 的 0x00RRGGBB 上。没有新的一帧、`force` 又是假的，就不画，返回 false。
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool;
-    /// 最新的一帧，放大 `k` 倍的 RGB 字节和宽高（和 `qgame shot` 同一份代码）。截图键用。
+    /// 最新的一帧，放大 `k` 倍的 RGB 字节和宽高（和 `vibegame shot` 同一份代码）。截图键用。
     fn shot(&self, k: usize) -> (Vec<u8>, usize, usize);
     /// 随时存档：拍下它的全部状态（ADR 0030 第 20 条）。
     fn save(&self) -> Result<Vec<u8>>;
@@ -239,7 +239,7 @@ const TOAST: Duration = Duration::from_millis(1500);
 /// 截图存在哪：状态盘上，一个整屏 app 一个前缀。
 const SHOTS_DIR: &str = "/var/qing/shots";
 
-/// 存一张整屏 app 的截图：最新的一帧放大 3 倍（和 `qgame shot` 默认一样），存成 PNG。返回存在哪。
+/// 存一张整屏 app 的截图：最新的一帧放大 3 倍（和 `vibegame shot` 默认一样），存成 PNG。返回存在哪。
 fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     let (rgb, w, h) = app.shot(3);
     let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();

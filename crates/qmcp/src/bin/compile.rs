@@ -6,13 +6,7 @@ fn main() -> anyhow::Result<()> {
         (Some(i), Some(o)) => (i, o),
         _ => anyhow::bail!("用法：qwasm-compile <in.wasm> <out.cwasm> [target]"),
     };
-    let mut cfg = qmcp::wasm::config();
-    if let Some(t) = args.get(3) {
-        cfg.target(t)?;
-    }
-    let engine = wasmtime::Engine::new(&cfg)?;
-    let bytes = std::fs::read(input)?;
-    let out = engine.precompile_module(&bytes)?;
+    let out = qingos_host::precompile(&std::fs::read(input)?, args.get(3).map(String::as_str))?;
     std::fs::write(output, out)?;
     println!("{output}：{} 字节", std::fs::metadata(output)?.len());
     Ok(())

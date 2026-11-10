@@ -48,8 +48,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。
   游戏在 `apps/courier`（《疾风邮差》）、`apps/thunder`（《雷霆突击》）、`apps/duckpush`、`apps/ironcamp`（《铁壳守营》），只有机型 `game` 带。Skill 在 `skills/qgame/SKILL.md`。
-  11-10 晚上先换了样子：产品 `pixel-handheld` 用像素主题（`pixel = true`，掌机的屏幕类型 `handheld` 让 360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
-  `PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
+  11-10 晚上先换了样子：产品 `vibegame` 用像素主题（`pixel = true`，掌机的屏幕类型 `handheld` 让 360×240 的画布放大 2 倍，缝合像素字体 12px，方角，没有阴影）。
+  `PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   11-10 做了第 5 步：菜单层上「存档」「读档」三个格子（存整块内存和 `data_write` 的文件），写着电量、音量、亮度、时间。
   菜单键加 A 截图，菜单键加上下调亮度，音量键调音量，都不停游戏。家上 app 多于三个时列表跟着选中框滚。
   11-10 又做了：按电源键关机前存一份 `auto.sav`，下次打开问「接着玩」「从头开始」；卸 app 时问连存档删不删。

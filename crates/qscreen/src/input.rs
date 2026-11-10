@@ -171,7 +171,7 @@ pub const KEY_A: u32 = 1 << 4;
 pub const KEY_B: u32 = 1 << 5;
 
 /// 一个 evdev 键对到哪个游戏键。`None` 的位是菜单键。
-/// 键盘照 qgame 的键位（方向键、X=A、Z=B、S=X、A=Y、Q=L1、W=R1、回车=Start、右 Shift=Select、Esc=菜单），QEMU 里用。
+/// 键盘照 vibegame 的键位（方向键、X=A、Z=B、S=X、A=Y、Q=L1、W=R1、回车=Start、右 Shift=Select、Esc=菜单），QEMU 里用。
 /// 手柄照 Linux 的 gamepad 码。RG 34XXSP 上哪个码是 A，到手核对（ADR 0030）。
 const KEYMAP: &[(u16, Option<u32>)] = &[
     (103, Some(1 << 0)),  // KEY_UP
@@ -409,9 +409,9 @@ fn reader(
 mod tests {
     use super::*;
 
-    /// 键盘照 qgame 的键位；Esc 和手柄的 MODE 是菜单键；别的键不算。
+    /// 键盘照 vibegame 的键位；Esc 和手柄的 MODE 是菜单键；别的键不算。
     #[test]
-    fn keymap_matches_qgame() {
+    fn keymap_matches_vibegame() {
         assert_eq!(map_key(103), Some(Some(1 << 0)));
         assert_eq!(map_key(45), Some(Some(KEY_A)));
         assert_eq!(map_key(44), Some(Some(KEY_B)));

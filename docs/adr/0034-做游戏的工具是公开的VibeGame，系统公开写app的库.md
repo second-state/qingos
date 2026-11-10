@@ -1,0 +1,71 @@
+# 做游戏的工具是公开的 VibeGame，系统公开写 app 的库
+
+2026-11-10 定。
+
+## 背景
+
+- 游戏机上的游戏只有我们自己能做：`qgame`、`qapp`、四款游戏都在私有仓库里（ADR 0030）。
+- dragon 要外面的人也能做：装上一份 Skill 和一个命令行，用 Codex、Claude Code 这些 agent 做游戏，在电脑上玩、改，再装到掌机上。
+- 参考了 ModRetro Chromatic 的 Codex 版（11-10 读过它的页面和快速入门）：
+  - 在 Codex 里装一个扩展，用 GB Studio 做 Game Boy Color 的 ROM。
+  - 三种玩法：浏览器里的模拟器；电脑上跑、画面串流到掌机；写进卡带。写卡带先开开发者模式。
+- 我们和它不一样：游戏是一个 wasm（约 300 KB）加一份清单，掌机自己跑。
+  - 浏览器能直接跑 wasm，只要补上游戏用的 10 个函数，不用模拟器。
+  - 不用串流：Wi‑Fi 推过去不到一秒，掌机跑的就是真游戏。
+  - 不用卡带：系统本来就装在 TF 卡上。
+
+## 决定
+
+1. **游戏机和做游戏的工具叫 VibeGame。** 照 VibeDuck、VibeDog 的叫法。GitHub 上有两个同名的项目，dragon 说重名就重名。
+   名字只在产品这一层。操作系统还是 QingOS，运行时不认「游戏」（ADR 0030 不变）。
+2. **两个公开仓库，产品依赖系统，系统不依赖产品。**
+
+   | 仓库 | 放什么 | 依赖 |
+   |---|---|---|
+   | `longzhi/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qingos-host`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
+   | `longzhi/vibegame-sdk` | 库 `vibegame`、命令行 `vibegame`、浏览器版、Skill、模板、四款样板游戏、规格文档 | `qingos-sdk` |
+   | `longzhi/qingos`（私有） | 运行时、镜像、掌机收包装包，和上面三个库的源码 | 自己 |
+
+   - **源码只有一份，在 QingOS 仓库里。** `scripts/publish-sdk.sh` 把三个库单向拷进 `qingos-sdk`，提交信息记着来源的提交号。
+     开发 QingOS 照旧，改 `qtypes` 不用先动公开仓库。公开仓库里不改代码。
+   - 掌机上跑游戏和电脑上的 `vibegame` 用 `qingos-host` 里同一份画面和声音代码。
+   - 开源协议：MIT。
+
+3. **一个包：`<名字>.vg`。** 就是 `qing app pack` 的 tar.gz（清单、`.wasm`、`.cwasm`、封面、素材），只换扩展名。
+   包里放 `.cwasm` 照 10-22 的定法（longzhi/qingos#3 第二条路）：设备上不带编译器，`vibegame pack` 在电脑上给 aarch64 编好。`.wasm` 一直在包里，浏览器版用它。
+4. **命令行 `vibegame`**（原来的 `qgame`）。任何能跑 shell 的 agent 都能用。
+   - `doctor`：查 Rust 和 wasm32 目标，缺的说怎么装。
+   - `new`：从模板起一个游戏。
+   - `run`、`shot`、`run --headless`：开窗口玩、截图、按脚本跑。
+   - `web`：出一个单独的 HTML，浏览器里玩，能发给别人。
+   - `pack`：打成 `.vg`。
+   - `pair`、`push [--watch]`：配对一台掌机，Wi‑Fi 推过去，装完马上开。
+   - `skill install`：把 Skill 装进 Claude Code 和 Codex（同一种 `SKILL.md`）。
+5. **装进掌机三条路，都是同一个包。**
+   - Wi‑Fi：设置里开「开发者模式」，屏上出四位数，电脑上 `vibegame pair` 输一次。以后同名游戏的更新直接换，存档留着；新游戏第一次装，掌机上问一次。
+   - TF 卡：卡上一个 FAT 分区叫「游戏」，把 `.vg` 拖进去，开机时装上。
+   - 网址：控制台的「从网址装」，现在就有。
+6. **四款样板游戏公开**，放在 `vibegame-sdk/examples/`。QingOS 仓库里不再放游戏的代码。游戏机的镜像装 `.vg` 包，和别人装游戏走同一条路。
+7. **产品 `pixel-handheld` 改名 `vibegame`。** 机型 `game` 不改：机型指那块硬件。
+8. **不改名的**：`qapp`、`qtypes`、`qcore`、`qmcp` 这些库；wasm 的导入模块 `qing`（系统和 app 的约定，写游戏的人看不到）；清单 `app.toml` 和 `screen = "full"`。
+
+## 和已有 ADR
+
+- **ADR 0030**：开发工具那几条换成这里的。「先做命令行，以后再包 MCP」不变。
+- **ADR 0033**：封面还是清单的 `cover`。
+
+## 代价
+
+- `qapp` 公开了，外面的人会用它。以后改接口要想着他们：`vibegame-sdk` 钉 `qingos-sdk` 的一个提交，改了要去那边跟上。
+- 系统升级换了 wasmtime，别人发的旧 `.vg` 要重新打包（10-22 就知道的代价）。
+- 浏览器版是第二份宿主代码（JS 写的画面、按键、合成器），声音和设备上会有细小的差别。以 `vibegame run` 和掌机为准。
+- Rust 工具链有一两个 GB。系统和游戏之间只有 10 个函数，以后别的语言编的 wasm 也能跑，先只做 Rust。
+
+## 不选的
+
+- **串流（照 Chromatic）**：我们的掌机能跑真游戏，推包比串流简单，手感也是真的。
+- **蓝牙装游戏**：要配对，比 Wi‑Fi 慢，没有 Wi‑Fi 做不到的事。
+- **只开一个公开仓库，把系统那块拷进去**：同一份代码两份，迟早走样。
+- **只公开从 `qapp` 拆出来的一个小核**：要改一遍 `qapp` 的结构，所有 app 重测。`qapp` 本来就是写 app 用的，`qtypes` 只是类型，没有要藏的（dragon 定）。
+- **源码挪进 `qingos-sdk`，QingOS 用 git 依赖**：这两个库两周改了 17 次，每次都要两边提交。单向拷贝没有这个麻烦。
+- **SDK 用机型的名字（RG34XXSP）**：换硬件就要改名，那也是别人的产品名。

@@ -4064,7 +4064,7 @@ mod tests {
         assert_eq!(v.home_top, 0, "到头绕到切页按钮，列表回到最上面");
     }
 
-    /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/pixel-handheld）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
+    /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/vibegame）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
     /// 不带抗锯齿：屏上每个点都是主题里的颜色，没有混出来的。QING_SHOTS=目录 存下放大 2 倍的图。
     #[test]
     #[allow(clippy::field_reassign_with_default)]
@@ -4095,7 +4095,7 @@ mod tests {
         }
         // 和 image/build.sh 一样：机型 game 的配置后面接上产品的。
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image");
-        let toml = std::fs::read_to_string(format!("{root}/machine/game/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(format!("{root}/product/pixel-handheld/qing.toml")).unwrap();
+        let toml = std::fs::read_to_string(format!("{root}/machine/game/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(format!("{root}/product/vibegame/qing.toml")).unwrap();
         let path = std::env::temp_dir().join("qing-pixel-theme.toml");
         std::fs::write(&path, &toml).unwrap();
         let cfg = qcore::config::Config::load(&path).unwrap();
@@ -4121,12 +4121,12 @@ mod tests {
         v.app_titles = vec![("courier".into(), "疾风邮差".into()), ("thunder".into(), "雷霆突击".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
         // 产品的版面（系统块「整屏 app」）和三款样板游戏的封面。
         v.layout = cfg.screen.layout.clone();
-        assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "产品 pixel-handheld 的版面放了整屏 app 的格子");
+        assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "产品 vibegame 的版面放了整屏 app 的格子");
         let mut cover_colors: Vec<[u8; 3]> = Vec::new();
         for g in ["courier", "thunder", "duckpush"] {
-            let dir = std::path::Path::new(root).join("../apps").join(g);
-            let m = qcore::config::AppManifest::load(&dir).unwrap();
-            let img = tiny_skia::Pixmap::decode_png(&std::fs::read(dir.join(&m.app.cover)).unwrap()).unwrap();
+            // 三款样板游戏的封面拷了一份放在 testdata：游戏本身在 vibegame-sdk 里（ADR 0034）。
+            let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/covers").join(format!("{g}.png"));
+            let img = tiny_skia::Pixmap::decode_png(&std::fs::read(png).unwrap()).unwrap();
             cover_colors.extend(img.data().chunks(4).map(|p| [p[0], p[1], p[2]]));
             v.covers.push((g.into(), Some(Arc::new(img))));
         }

@@ -250,10 +250,6 @@ mod app_scan_tests {
             assert!(AppManifest::load(&dir).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&dir).ok();
-        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-        for g in ["courier", "thunder", "duckpush"] {
-            assert_eq!(AppManifest::load(&apps.join(g)).unwrap().app.cover, "assets/cover.png", "{g}");
-        }
     }
 
     /// 清单的 screen：不写是普通页，"full" 是整屏页，别的不认（docs/adr/0030）。

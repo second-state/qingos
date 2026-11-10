@@ -5,10 +5,10 @@
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   B 退出回家；再选第一款游戏开。
-# block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
+# block 是 crates/qingos-host/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
-#   （像素主题：前面加 PRODUCT=pixel-handheld）
+#   （像素主题：前面加 PRODUCT=vibegame）
 #   image/game-test.sh                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -23,12 +23,12 @@ MON=$OUT/game-monitor.sock
 FIFO=$OUT/game.fifo
 
 echo "== 编 block（wasm，再编成 arm64 的本机码）"
-cargo build --release --quiet --target wasm32-unknown-unknown -p qgame-block || exit 1
+cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/block/bin"
-cp crates/qgame/block/app.toml "$STATE_DIR/apps/block/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/qgame_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
+cp crates/qingos-host/block/app.toml "$STATE_DIR/apps/block/"
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO" "$MON" "$SAID"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -66,7 +66,7 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
-# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 pixel-handheld）的黄 #FFD23F。
+# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 vibegame）的黄 #FFD23F。
 # 「开」字本身也是强调色，所以要比。
 more_focus() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'

@@ -1178,4 +1178,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 网页版在浏览器里试过：点得快的一下以前会丢，改成那一帧也算按着；页面看不见时游戏和声音停下。
 - 补回了随时存档的测试，现在在 qmcp 里，用 `crates/full-block`。
 - 放整屏 app 的库原来叫 qingos-host，dragon 定了改叫 qfull：和 qtypes、qapp 一排，和 `qapp::full` 对上。
-- 还没推：两个公开仓库等最后验完再推。
+- 《烈空战机》做完（`examples/skyfire`）：竖版飞机射击，四关（海岸线、沙海、夜云、天穹要塞），每关最后一个分几块打的大怪。
+  - 只用 `vibegame new / shot / run --headless / web` 做，像一个外面的用户。截图看出两处毛病，都改了：大怪压在分数下面，沙地上的大怪看不清。
+  - 封面加进 `tools/game-covers.py`。游戏机带上第五款，`image/game-test.sh` 里方块排到第六个，全过。
+- 两个公开仓库推上了 GitHub：longzhi/qingos-sdk、longzhi/vibegame-sdk，都打了 v0.1.0。推之前删掉了注释里指向 ADR 的话（公开的读者打不开）。
+  - 在 agentos 外面从 GitHub 装、`new`、`shot`、`pack`、`web`，全走通了。
+  - 两边的 Cargo.lock 都改成钉住推上去的 qingos-sdk；qing 在干净的克隆里测过（qinit 在 Mac 上本来就编不过，main 上也一样）。
+- 网页版加了嵌入：地址带 `?embed` 只剩画面，外面的网页用 `postMessage` 按键。
+- dragon 要一个网站：新建私有仓库 longzhi/vibegame-site（`../vibegame-site`）。像素风，一页：
+  - 开头是画出来的掌机，屏上嵌着真的《烈空战机》，键盘和画上的键都能玩。
+  - 同一份代码跑在三个地方、五款样板的卡带（点了在浏览器里玩）、五步做一款游戏、让 agent 写、两种装法、规格。
+  - 标题用掌机自带的点阵字：`tools/pixelfont.py` 从 `font.rs` 做成网页字体，只带用到的字，15 KB。
+  - 还没放到网上（托管等 dragon 定）。

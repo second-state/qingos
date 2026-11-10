@@ -920,5 +920,5 @@ impl Canvas {
 
 /// 抗锯齿开不开：像素画法关掉，边是硬的（ADR 0030 第 19 条）。
 fn aa() -> bool {
-    crate::theme::current().pixel == 0
+    !crate::theme::current().pixel
 }

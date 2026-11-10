@@ -111,9 +111,10 @@ pub struct Theme {
     pub font_title: Font,
     pub font_number: Font,
     pub size: Sizes,
-    /// 像素画法（ADR 0030 第 19 条）：0 是关着。2 或 3：在缩小这么多倍的画布上画，不带抗锯齿，字号取 12 的整数倍，
-    /// 再一个点放大成这么多个点画到屏上（qscreen 放大）。配点阵字（`font_text = "pixel"`）、方角、没有阴影。
-    pub pixel: u32,
+    /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
+    /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归形态（`Form::pixel_size`）。
+    /// 配点阵字（`font_text = "pixel"`）、方角、没有阴影。
+    pub pixel: bool,
 }
 
 impl Theme {
@@ -148,7 +149,7 @@ impl Theme {
         font_title: Font::Sans,
         font_number: Font::Display,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
-        pixel: 0,
+        pixel: false,
     };
 
     /// 最初那套（2026-10-08 到 10-30 的默认）：纸色底、凹凸的按钮、黛蓝强调。镜像想要就在 `[screen.theme]` 里照着写。
@@ -178,7 +179,7 @@ impl Theme {
         font_title: Font::Sans,
         font_number: Font::Display,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
-        pixel: 0,
+        pixel: false,
     };
 
     /// 按名字换一个值。颜色写 "#rrggbb"，尺寸写数，画法和字体写名字。
@@ -207,9 +208,8 @@ impl Theme {
             }
             "pixel" => {
                 self.pixel = match value.trim() {
-                    "0" => 0,
-                    "2" => 2,
-                    "3" => 3,
+                    "false" | "0" => false,
+                    "true" | "1" => true,
                     _ => return false,
                 }
             }

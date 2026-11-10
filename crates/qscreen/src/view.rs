@@ -2972,7 +2972,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
             let (line, right) = if v.factory_ask {
-                ("下次开机进出厂系统，现在重启。回擎要在出厂系统里装。", vec![button_s(b.id(Act::Factory(false)), tr("取消")), button_s(b.id(Act::Factory(true)), tr("确定"))])
+                ("下次开机进出厂系统，现在重启。回擎要在出厂系统里安装。", vec![button_s(b.id(Act::Factory(false)), tr("取消")), button_s(b.id(Act::Factory(true)), tr("确定"))])
             } else {
                 ("重启进板子出厂的系统", vec![button_s(b.id(Act::Factory(true)), tr("回出厂系统"))])
             };
@@ -3046,7 +3046,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
         (
             "app",
             if d.apps.is_empty() {
-                vec![El::text(tr("一个 app 都没装。"), TextStyle::new(fs_body(), ink2()))]
+                vec![El::text(tr("一个 app 都没安装。"), TextStyle::new(fs_body(), ink2()))]
             } else {
                 let fulls: Vec<String> = (v.full_apps)().into_iter().map(|(n, _)| n).collect();
                 d.apps
@@ -3055,7 +3055,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                         let asking = v.uninstall_ask.as_ref() == Some(name);
                         let mut right = match (asking, *removable) {
                             (true, _) => vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删"))],
-                            (false, true) => vec![button_s(b.id(Act::Uninstall(name.clone())), tr("卸"))],
+                            (false, true) => vec![button_s(b.id(Act::Uninstall(name.clone())), tr("卸载"))],
                             (false, false) => vec![],
                         };
                         if fulls.contains(name) && !asking {
@@ -3105,7 +3105,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             Page::System => tr("设备").to_string(),
             Page::Perms => format!("授权 · {} 条", total),
             Page::Memory => format!("记住的 · {} 条", total),
-            Page::Apps => pick(format!("装着的 · {} 个", total), format!("Installed · {total}")),
+            Page::Apps => pick(format!("已安装 · {} 个", total), format!("Installed · {total}")),
             Page::Screen => "家怎么摆".to_string(),
             Page::Wifi => pick(format!("附近 · {} 个", v.wifi.nearby.len()), format!("Nearby · {}", v.wifi.nearby.len())),
             Page::Place => "所在地".to_string(),
@@ -3430,7 +3430,7 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         }
     }
     if rows.is_empty() {
-        rows.push(plain_row("没有装人格。"));
+        rows.push(plain_row("没有安装人格。"));
     }
     vec![system, section("人格", None, rows)]
 }
@@ -3539,16 +3539,16 @@ pub const INSTALL_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(
 fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
-        El::text(pick(format!("装《{title}》吗？"), format!("Install {title}?")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::text(pick(format!("安装《{title}》吗？"), format!("Install {title}?")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
         El::text(tr("开发机推来的新 app。以后同一个再推来不问。"), TextStyle::new(fs_body(), ink2())).center(),
         El::Space(0.0, 36.0),
-        El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), tr("装")), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), tr("不装")), El::fill()]),
+        El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), tr("安装")), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), tr("不安装")), El::fill()]),
         El::Space(0.0, 24.0),
-        El::text(tr("按 A 装，按 B 不装"), TextStyle::new(fs_small(), ink3())).center(),
+        El::text(tr("按 A 安装，按 B 不安装"), TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
-    right_column(h1(tr("装 app")), None, content, landscape)
+    right_column(h1(tr("安装 app")), None, content, landscape)
 }
 
 const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
@@ -5488,7 +5488,7 @@ mod tests {
         // 中文的每一屏：家、菜单层、存档、设置都回到中文。
         let saves = d.join("saves");
         let all: String = game_screens("zh", &saves).into_iter().map(|(_, t)| t).collect();
-        for want in ["烈空战机", "设置", "停着", "接着玩", "存档", "读档", "退出", "格子 1", "存在格子 1 里了", "电量 80%", "空的", "从头开始", "语言", "设备", "控制台", "口令 123456", "恢复出厂", "开发者模式", "往下翻", "连着 Home", "信号强", "连 Cafe", "口令", "空格", "完成", "显示口令", "在扫附近的网络…", "装着的 · 2 个", "卸", "它有存档", "关机吗？", "装《烈空战机》吗？", "内核 ✓", "正在关机", "都停了", "正在升级", "右边还有 1 个"] {
+        for want in ["烈空战机", "设置", "停着", "接着玩", "存档", "读档", "退出", "格子 1", "存在格子 1 里了", "电量 80%", "空的", "从头开始", "语言", "设备", "控制台", "口令 123456", "恢复出厂", "开发者模式", "往下翻", "连着 Home", "信号强", "连 Cafe", "口令", "空格", "完成", "显示口令", "在扫附近的网络…", "已安装 · 2 个", "卸载", "它有存档", "关机吗？", "安装《烈空战机》吗？", "内核 ✓", "正在关机", "都停了", "正在升级", "右边还有 1 个"] {
             assert!(all.contains(want), "中文界面上该有「{want}」：{all}");
         }
         // 再换回英文。
@@ -5626,7 +5626,7 @@ mod tests {
         let rx = ask(&mut v);
         let mut shown = String::new();
         all_text(&build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut shown);
-        assert!(shown.contains("装《抓星星》吗？"), "{shown}");
+        assert!(shown.contains("安装《抓星星》吗？"), "{shown}");
         act(&mut v, Act::Install(true), &bus, None);
         assert_eq!((rx.try_recv().ok(), &v.sys), (Some(true), &Sys::None));
         // B：不装。

@@ -1315,7 +1315,6 @@ impl Face {
                             let shown: &[u8] = if px > 1 {
                                 let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
                                 upscale(q.pixels(), sw, sh, px as usize, size.0 as usize, &mut big);
-                                q.text.sharpen_han(q.canvas.pix.data(), sw, sh, px as usize, &mut big, size.0 as usize);
                                 &big
                             } else if toast.is_some() {
                                 big.copy_from_slice(q.pixels());

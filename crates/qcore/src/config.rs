@@ -43,6 +43,45 @@ pub struct CardCfg {
     #[serde(deserialize_with = "one_or_many_str")]
     pub dir: Vec<String>,
     pub ext: String,
+    /// 卡根目录上的 Wi‑Fi 文件名（比如 `wifi.toml`）。空着不读。见 [`card_wifi`]。
+    pub wifi: String,
+}
+
+/// 卡上的 Wi‑Fi 文件：没有键盘的机器在电脑上写好，插卡开机就连。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardWifi {
+    pub ssid: String,
+    pub psk: String,
+    /// 文件内容的指纹。连上了存进设置 [`SETTING_WIFI_CARD`]，同一份不再用（卡只读挂，删不了文件）。
+    pub mark: String,
+}
+
+/// 读卡上的 Wi‑Fi 文件。文件这样写：
+/// ```toml
+/// ssid = "家里的网"
+/// password = "口令"
+/// ```
+/// 没有文件是 `Ok(None)`。口令 8 到 63 个字符（WPA2）。
+pub fn card_wifi(path: &std::path::Path) -> Result<Option<CardWifi>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
+    };
+    #[derive(Deserialize)]
+    struct File {
+        ssid: String,
+        password: String,
+    }
+    let f: File = toml::from_str(&text).with_context(|| format!("{} 要写 ssid 和 password 两行", path.display()))?;
+    let ssid = f.ssid.trim().to_string();
+    anyhow::ensure!(!ssid.is_empty(), "{} 里的 ssid 是空的", path.display());
+    let n = f.password.chars().count();
+    anyhow::ensure!((8..=63).contains(&n), "{} 里的口令要 8 到 63 个字符，现在是 {n} 个", path.display());
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    Ok(Some(CardWifi { ssid, psk: f.password, mark: format!("{:016x}", h.finish()) }))
 }
 
 /// TOML 里一个字符串和一列字符串都认。
@@ -299,6 +338,25 @@ mod app_scan_tests {
         assert!(AppManifest::load(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// 卡上的 wifi.toml：没有是 None；写对了读出名字和口令；口令太短、少一行都报错；内容变了指纹跟着变。
+    #[test]
+    fn card_wifi_file() {
+        let dir = std::env::temp_dir().join(format!("qing-card-wifi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("wifi.toml");
+        assert_eq!(card_wifi(&f).unwrap(), None);
+        std::fs::write(&f, "ssid = \" 家里 \"\npassword = \"12345678\"\n").unwrap();
+        let a = card_wifi(&f).unwrap().unwrap();
+        assert_eq!((a.ssid.as_str(), a.psk.as_str()), ("家里", "12345678"));
+        std::fs::write(&f, "ssid = \"家里\"\npassword = \"87654321\"\n").unwrap();
+        assert_ne!(card_wifi(&f).unwrap().unwrap().mark, a.mark);
+        std::fs::write(&f, "ssid = \"家里\"\npassword = \"1234\"\n").unwrap();
+        assert!(card_wifi(&f).unwrap_err().to_string().contains("8 到 63"));
+        std::fs::write(&f, "ssid = \"家里\"\n").unwrap();
+        assert!(card_wifi(&f).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
 
 impl Config {
@@ -385,6 +443,8 @@ pub const SETTING_LANGUAGE: &str = "device.language";
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
 pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
+/// 用过的卡上 Wi‑Fi 文件的指纹（[`CardWifi::mark`]）。
+pub const SETTING_WIFI_CARD: &str = "net.wifi_card";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]

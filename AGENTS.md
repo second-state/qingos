@@ -81,7 +81,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 坑：`.cwasm` 跟 `qmcp::wasm::config()` 绑着，改了它要重跑 `scripts/build-apps.sh`。
 
-dragon 说先不做：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
+dragon 说先不做：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速、网页上直接把游戏装到掌机（11-11）。
 等 dragon 再定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
 以后做：key 的保护、状态盘加密。日志按天存在状态盘上，留三十天（11-04 做了）。账本 11-04 并进了日志（ADR 0023）。外来 agent、多设备、多用户等触发再做。
 长时间跑的验法：断网 `scripts/offline.sh`，连着跑 `scripts/soak.sh`（`MIN=` 定分钟），断电和升级失败退回在 QEMU 里（image/README.md）。

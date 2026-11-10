@@ -1,5 +1,5 @@
 # 像素掌机（产品，docs/adr/0020、0030 第 18、19 条）：接在机型 game 的 qing.toml 后面。从家进到游戏，样子一致。
-#   PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh
+#   PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh
 # 只能写机型没写的表。这里只换主题：点阵字、方角、没有阴影，开像素画法。
 
 [screen.theme]                       # 主题（docs/adr/0017）：名字见 crates/qcore/src/config.rs 的 ThemeCfg

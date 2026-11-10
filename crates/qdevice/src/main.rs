@@ -113,6 +113,12 @@ async fn main() -> Result<()> {
         cfg.apps
             .push(qcore::config::AppRef { path: dir.clone() });
     }
+    // 插着的卡上有 app 包：先装进后装的目录，下面和别的 app 一起起（ADR 0034）。
+    if !cfg.card.dir.is_empty() {
+        for note in qcore::apps::import_card(&qcore::apps::AppDirs::default(), std::path::Path::new("/run/card"), &cfg.card.dir, &cfg.card.ext) {
+            println!("{DIM}{note}{RESET}");
+        }
+    }
     for note in cfg.resolve_apps() {
         println!("{DIM}app：{note}{RESET}");
     }
@@ -422,6 +428,16 @@ async fn main() -> Result<()> {
                 #[cfg(feature = "screen")]
                 {
                     face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
+            ask_install: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&str) -> Option<bool> + Send + Sync>)
                 }
                 #[cfg(not(feature = "screen"))]
                 {

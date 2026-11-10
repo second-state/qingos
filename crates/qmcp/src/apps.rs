@@ -64,7 +64,7 @@ impl Apps {
     }
 
     /// 按配置把一批都起起来。起不来的跳过，和原因一起交回去：一个 app 坏了不能让整台起不来
-    /// （运行时升级后旧的 .cwasm 认不了，整台起不来会被当成升级失败退回去，longzhi/qing#3）。
+    /// （运行时升级后旧的 .cwasm 认不了，整台起不来会被当成升级失败退回去，longzhi/qingos#3）。
     pub async fn start_all(&self, specs: &[CapProcess], agents: &[AgentCfg]) -> (Vec<Arc<McpProcess>>, Vec<(String, anyhow::Error)>) {
         let (mut out, mut failed) = (Vec::new(), Vec::new());
         for spec in specs {

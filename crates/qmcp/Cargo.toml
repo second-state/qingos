@@ -8,6 +8,7 @@ description = "qing · 核心和能力进程之间的线：MCP 协议，stdio �
 [dependencies]
 qcore = { path = "../qcore" }
 qnet = { path = "../qnet" }
+qfull.workspace = true
 tokio = { workspace = true, features = ["io-util", "io-std", "process", "net"] }
 serde_json.workspace = true
 async-trait.workspace = true
@@ -23,7 +24,7 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 [features]
 default = []
 # all-arch：开发机（arm64）给板子和 x86 镜像编本机码。
-wasm-compile = ["wasmtime/cranelift", "wasmtime/all-arch"]
+wasm-compile = ["wasmtime/cranelift", "wasmtime/all-arch", "qfull/compile"]
 
 [[bin]]
 name = "qwasm-compile"

@@ -192,7 +192,7 @@ app 不自己存配置文件，不自己做设置页。
 ### 整屏页：每帧交画面、读键、发音调
 
 清单里写 `screen = "full"` 和 `rate_hz = 60`（docs/adr/0030）。系统每帧调一次你交给 `app.every(f)` 的函数，调完取画面。
-不用权限：这四样都不读人的东西。还没接进设备的运行时，现在只在开发机上的 `qgame` 里跑。
+不用权限：这四样都不读人的东西。
 
 - 画面：`qapp::full::Frame` 是 240×160 个像素，一个像素是调色板的一格；调色板 256 格，你自己定。
   画完 `frame.show()`。一帧交一次；这一帧没交，系统接着放上一帧。
@@ -203,27 +203,22 @@ app 不自己存配置文件，不自己做设置页。
 - 短录音：`qapp::full::tone_wav(&wav)`，16 位 PCM，最长 2 秒，和音调混着响。长的用 `host::sound`。
 - 状态都放在自己的内存里（静态变量）。系统存下整块内存就是一个随时存档，你不用写代码。
 
-开发机上试：
+开发机上试、出网页版、打包、推到设备：用公开的 VibeGame（`github.com/longzhi/vibegame-sdk`，ADR 0034）。
 
 ```sh
-qgame run crates/qgame/block                        # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
-qgame run crates/qgame/block --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
-qgame shot crates/qgame/block --frames 30 --input 脚本 --out a.png  # 第 30 帧存成 PNG（--scale 1 是原大小）
+vibegame run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
+vibegame run <app> --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
+vibegame shot <app> --frames 30 --input 脚本 --out a.png # 第 30 帧存成 PNG
+vibegame push <app>                                      # 推到开着开发者模式的设备上（POST /api/apps/push）
 ```
 
-`<app>` 是 app 的目录（有 Cargo.toml 就先编成 wasm）或一个 .wasm 文件。脚本一行一条：`0-29 right` 是前 30 帧按着右，`30 a` 是第 30 帧按 A。
-`qgame` 在 `crates/qgame`，装到 PATH 用 `cargo install --path crates/qgame`，或者 `cargo run -p qgame -- run …`。
-例子是 `crates/qgame/block`：一个方块，十字键走，按 A 响一声。它不在 `apps/` 下，不进镜像。
-加 `--data 目录`，app 用 `data_write` 存的东西放在那个目录里，下次接着读。
+画面、按键、声音的代码在 qingos-sdk 的 qfull 里：设备的运行时和 `vibegame` 用同一份。
+`qapp::full` 里还有精灵、地图块、镜头、点阵字、音乐这几样小工具（只在 app 里，系统不认）。VibeGame 的 Skill 里有写法。
 
-`qapp::full` 里还有几样小工具（只在 app 里，系统不认）：
+设备这头装整屏 app 有两条路，都只收不要权限的整屏 app：
 
-- `Sprite::art` 用字符画写精灵，`frame.blit` 画上去。精灵和地图块里颜色格 0 是透明。
-- `TileMap` 是地图块，`Camera::follow` 让画面跟着主角走。
-- 点阵字：`frame.text(&FONT, …)`。`FONT` 用 `scripts/bake-font.py` 从缝合像素字体烘出来，只带你用到的字。
-- 音乐：`Track::parse` 读音符（`C4 E4 G4:2 r`），`Music::tick` 每帧调一次。音效用 `Music::sfx`，音乐让出那个声道。
-
-三款样板游戏在 `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`。做法看 `skills/qgame/SKILL.md`。
+- 开发者模式下 `POST /api/apps/push`，请求体是包。同名的直接换掉、打开；新的屏上问一句，人按 A 才装。
+- 机型配置写了 `[card]` 的，开机时装插着的卡上 `dir` 目录里扩展名是 `ext` 的包。卡是人插的，不问。
 
 ### 和别的设备上的自己说话：局域网的通道
 
@@ -464,7 +459,7 @@ qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清�
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 
-`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。2026-10-22 定了就这样（longzhi/qing#3 的第二条路）：
+`.cwasm` 和设备上 wasmtime 的版本绑在一起：运行时升级了要重编 app。2026-10-22 定了就这样（longzhi/qingos#3 的第二条路）：
 设备上不带编译器；换了 wasmtime 版本的升级，出包前在开发机上把后装的 app 也重新编、重新打包，升级后再装一次。
 没重装的 app 开机时起不来：运行时跳过它，屏上说一声「某某起不来」，别的照常用（不会因为它让整台起不来、把升级退回去）。
 错里写着要重新打包。包里一直留着 `.wasm`，以后要换成设备上编，格式不用改。
@@ -480,7 +475,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 `crates/qapp/src/lib.rs`。
+`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 qingos-sdk 的 `qapp/src/lib.rs`。
 整屏页的四个在同一个模块里：`frame(pixels, palette) -> i32`、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。

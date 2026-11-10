@@ -31,6 +31,16 @@ pub struct Config {
     #[serde(rename = "app")]
     pub apps: Vec<AppRef>,
     pub apps_dirs: Vec<String>,
+    /// 插着的卡上装哪些 app 包（ADR 0034）。机型的配置写，空着不装。
+    pub card: CardCfg,
+}
+
+/// 卡上的 app 包：开机时 qinit 把卡只读挂到 /run/card，运行时装 `dir` 下扩展名是 `ext` 的文件。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CardCfg {
+    pub dir: String,
+    pub ext: String,
 }
 
 /// 配置里指到一个 app 目录。
@@ -250,10 +260,6 @@ mod app_scan_tests {
             assert!(AppManifest::load(&dir).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&dir).ok();
-        let apps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps");
-        for g in ["duckrun", "ducksquad", "duckpush"] {
-            assert_eq!(AppManifest::load(&apps.join(g)).unwrap().app.cover, "assets/cover.png", "{g}");
-        }
     }
 
     /// 清单的 screen：不写是普通页，"full" 是整屏页，别的不认（docs/adr/0030）。

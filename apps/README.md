@@ -4,8 +4,7 @@
 怎么写 app 看 docs/APP.md。
 
 - `apps/<名字>/`：真 app。
-- `apps/duckrun`、`apps/ducksquad`、`apps/duckpush`：三款样板游戏（整屏页，docs/adr/0030 第 16 条）。给游戏机，现在的机型都不预装。
-  怎么做这种游戏看 `skills/qgame/SKILL.md`。
+- 游戏机的游戏不在这里：在公开的 vibegame-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vg` 包。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。
 
@@ -21,9 +20,6 @@
 |---|---|---|---|
 | `agenda` | 日程 | 从你的日历取今天明天的安排，开会前十分钟提醒 | desk、qemu |
 | `duck` | 小黄鸭 | 走、转头、坐下站起、踢球、翻跟头、叼东西；摔了自己爬起来 | vibeduck |
-| `duckpush` | 鸭鸭搬面包 | 推箱子：把面包推到盘子上，二十关，过一关存一关，能撤回 | game |
-| `duckrun` | 鸭鸭快跑 | 横版跳跃：往右跑，踩坏蛋，捡面包，三关，最后一关有大怪 | game |
-| `ducksquad` | 鸭鸭水枪队 | 横版射击：拿水枪打机器青蛙，能往上、斜着打，捡东西换枪 | game |
 | `family` | 家庭时光屏 | 子女远程设的提醒和照片：到点提醒爸妈，点了已完成就回传 | desk、qemu |
 | `list` | 清单 | 购物清单：加一样、去掉一样、念一遍；数据存在设备上 | desk、qemu |
 
@@ -41,5 +37,5 @@
 
 产品：
 - `family-display`：没写预装清单，跟着机型
-- `pixel-handheld`：没写预装清单，跟着机型
+- `vibegame`：没写预装清单，跟着机型
 <!-- 表到这里 -->

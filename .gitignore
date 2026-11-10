@@ -14,3 +14,4 @@ apps/samples/*/bin/
 # 全文记录：开发机上在存储文件旁边（ADR 0013）
 transcripts/
 __pycache__/
+image/packages/

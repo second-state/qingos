@@ -595,8 +595,8 @@ pub enum Key {
 
 const KEY_H: f32 = 66.0;
 
-/// 一个键帽：凸起，字居中。`w` 是占几份宽。`down` 是层开关开着的样子。
-pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
+/// 一个键帽：凸起，字居中。`w` 是占几份宽。`down` 是层开关开着的样子。`h` 是键高。
+pub fn key_cap(id: u32, label: &str, w: f32, h: f32, down: bool, small: bool) -> El {
     let fs = if small { fs_meta() } else { fs_px(26.0) };
     // 键比按钮小一号，圆角也跟着小：主题的小圆角的四分之三。
     // 平的主题照 iOS：字母键是卡色（白），功能键是灰的；按下去压暗。凸起的主题里凸起、按下凹进去。
@@ -609,7 +609,7 @@ pub fn key_cap(id: u32, label: &str, w: f32, down: bool, small: bool) -> El {
     };
     El::boxed(surface, radius_s() * 0.75, El::text(label, TextStyle::new(fs, ink()).leading(1.0)))
         .w(Len::Fill(w))
-        .h(Len::Px(KEY_H))
+        .h(Len::Px(h))
         .main(Main::Center)
         .cross(Cross::Center)
         .id(id)
@@ -622,36 +622,44 @@ pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> E
 
 /// 和 [`keyboard`] 一样，空格键、完成键上写 `labels` 里的两个字（界面换了语言时用）。
 pub fn keyboard_labeled(shift: bool, symbols: bool, labels: (&str, &str), id: &mut dyn FnMut(Key) -> u32) -> El {
+    keyboard_sized(shift, symbols, labels, KEY_H, 10.0, id)
+}
+
+/// 和 [`keyboard_labeled`] 一样，键高 `key_h`、键缝 `gap` 自己定（矮的屏上五行要放得下）。
+pub fn keyboard_sized(shift: bool, symbols: bool, labels: (&str, &str), key_h: f32, gap: f32, id: &mut dyn FnMut(Key) -> u32) -> El {
     let rows: [&str; 3] = if symbols {
         ["@#$%&*()_+", "-=[]{};:'\"", "<>,.?/\\|~`"]
     } else {
         ["qwertyuiop", "asdfghjkl", "zxcvbnm"]
     };
-    fn chars(s: &str, upper: bool, id: &mut dyn FnMut(Key) -> u32) -> Vec<El> {
+    let h = key_h;
+    let chars = |s: &str, upper: bool, id: &mut dyn FnMut(Key) -> u32| -> Vec<El> {
         s.chars()
             .map(|c| {
                 let c = if upper { c.to_ascii_uppercase() } else { c };
-                key_cap(id(Key::Char(c)), &c.to_string(), 1.0, false, false)
+                key_cap(id(Key::Char(c)), &c.to_string(), 1.0, h, false, false)
             })
             .collect()
-    }
+    };
     let upper = shift && !symbols;
     let digits = chars("1234567890", false, id);
     let r1 = chars(rows[0], upper, id);
     let r2 = chars(rows[1], upper, id);
-    let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { "⇧" }, 1.5, shift && !symbols, true)];
+    // 点阵字的 ⇧ 是全宽的，等宽字里只露出半个：像素主题写 aA。
+    let shift_label = if crate::theme::current().pixel { "aA" } else { "⇧" };
+    let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { shift_label }, 1.5, h, shift && !symbols, true)];
     r3.extend(chars(rows[2], upper, id));
-    r3.push(key_cap(id(Key::Backspace), "⌫", 1.5, false, true));
+    r3.push(key_cap(id(Key::Backspace), "⌫", 1.5, h, false, true));
     let r4 = vec![
-        key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, symbols, true),
-        key_cap(id(Key::Char('.')), ".", 1.0, false, false),
-        key_cap(id(Key::Space), labels.0, 5.0, false, true),
-        key_cap(id(Key::Char('/')), "/", 1.0, false, false),
-        key_cap(id(Key::Done), labels.1, 1.5, false, true),
+        key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, h, symbols, true),
+        key_cap(id(Key::Char('.')), ".", 1.0, h, false, false),
+        key_cap(id(Key::Space), labels.0, 5.0, h, false, true),
+        key_cap(id(Key::Char('/')), "/", 1.0, h, false, false),
+        key_cap(id(Key::Done), labels.1, 1.5, h, false, true),
     ];
-    let row = |keys: Vec<El>, inset: f32| El::row(keys).gap(10.0).pad(Edges::xy(inset, 0.0));
+    let row = |keys: Vec<El>, inset: f32| El::row(keys).gap(gap).pad(Edges::xy(inset, 0.0));
     El::col(vec![row(digits, 0.0), row(r1, 0.0), row(r2, if symbols { 0.0 } else { 56.0 }), row(r3, 0.0), row(r4, 0.0)])
-        .gap(10.0)
+        .gap(gap)
         .w(Len::Fill(1.0))
 }
 

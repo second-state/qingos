@@ -917,6 +917,9 @@ pub struct ScreenCfg {
     pub rotate: u32,
     /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
     pub home: String,
+    /// 实体键的键码（ADR 0030）：名字 → evdev 键码，盖过 qscreen 里默认的那张表。
+    /// 名字 up、down、left、right、a、b、x、y、l1、r1、start、select、menu。空着用默认。
+    pub keys: std::collections::BTreeMap<String, Vec<u16>>,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -957,6 +960,7 @@ impl Default for ScreenCfg {
             layout: None,
             rotate: 0,
             home: String::new(),
+            keys: Default::default(),
         }
     }
 }

@@ -1062,3 +1062,22 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `image/game-test.sh` 加九项，开两次机，二十八项全过（产品 pixel-handheld）：block 开着按电源键关机，
   日志有 `关机前存档`，QEMU 自己退了；同一块状态盘再开机，开 block 先问，选「接着玩」，方块回到关机时的地方（359 → 539 → 539）。
 - 没做：电量低、合盖久了要关机时的自动存（等电池），存档列在控制台上。
+
+## 2026-11-10 游戏机上真机前能做的（ADR 0030 第 22 条，顺序第 6 到 8 步的准备）
+
+- 板子买了，约一周后到。dragon 定掌机形态：合盖停，开盖接着（ADR 0030 第 22 条）。
+- 合盖：qscreen 读 evdev 的 `SW_LID`（合上是 1）。合上时屏黑、背光关，整屏 app 停下（和菜单层一样：不调它、按键交 0、声音停），按的键都不算。
+  打开时亮回原来的亮度，接着跑。不睡整机。QEMU 里没有盖子：开发者模式的控制台 `POST /api/lid` 替它报。
+- 背光原来最低是 1，不关屏。现在正好是 0 时关（只有合盖时是 0），测试跟着改了。
+- 键码能在机型配置里改：`[screen.keys]`，名字对键码，排在默认表前面。不认得的名字开机说一声。真机的键码和默认表一样，所以不用写。
+- 调研写在 docs/research/rg34xxsp-bringup-2026-11-10.md：ROCKNIX 怎么起这台机器、补丁表、键码、引导链、固件、坑。
+  照它改了 ADR 0030 的三处：面板驱动不是树外的，显示补丁实际 20 个，屏有 v1、v2 两版。
+- 到货脚本 `scripts/game-arrival.py`：SSH 进 ROCKNIX，收 lsmod、dmesg、设备树、声卡、输入设备、电池、背光、屏，对 ADR 0030 判一遍；
+  再一个一个让人按键录键码，写出 `[screen.keys]`。`--selftest` 用脚本里带的一份样子验解析。README 写了「到货」一节。
+- 板子 `rg34xxsp`（image/board/rg34xxsp）：kernel.org 7.2 加 ROCKNIX 的 8 个补丁，键用主线的 gpio-keys，关掉 HDMI，
+  两版面板和 Wi‑Fi 的固件编进内核。两版屏各一份设备树，两种内存各一份 U-Boot（2026.01 + TF-A 2.12.0），`mk-sd.sh` 拼 SD 卡镜像。
+  `BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh` 编通了，没上板。
+- 编的时候踩到两个 Mac 的坑：GNU tar 用 root 解到挂进来的目录时符号链接建不起来，改成先解到容器的 /tmp 再拷；
+  Mac 的盘不分大小写，内核里只差大小写的文件留不下一个，只忍这一种错。Dockerfile 加了 U-Boot 要的几个包，放在最后一层。
+- `image/game-test.sh` 加四项合盖的。
+- 没做：真机上的一切；没电前自动存；摇杆；Wi‑Fi 起不来时重新绑驱动；板子上的 A/B 升级。

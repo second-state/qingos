@@ -4,6 +4,7 @@
 #   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
+#   合上盖子屏黑、按键不算，打开接着玩（ADR 0030 第 22 条）；
 #   B 退出回家；再选第一款样板游戏开。
 # block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
 #
@@ -40,7 +41,7 @@ wait_for() {  # 等「$1」出现，最多 $2 秒
 # 开机：同一块状态盘，日志写到 $LOG。
 boot() {
   rm -f "$MON"
-  ( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+  ( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID QING_DEV=1 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
 }
 boot
@@ -153,7 +154,7 @@ mon "sendkey x"; sleep 1   # 菜单层上 A 是接着玩
 shot 4-resume
 read -r x4 _ <<<"$(block_at 4-resume)"
 check "菜单层叠着时游戏停着，右键不算（${x2:-?} → ${x4:-?}）" test "${x4:-0}" -le "$(( ${x2:-0} + 10 ))"
-# 截图键：按住菜单键再按 A，存下这一帧（ADR 0030 第 21 条）。组合过的菜单键不叠菜单层。
+# 截图键：按住菜单键再按 A，存下这一帧（ADR 0030 第 22 条）。组合过的菜单键不叠菜单层。
 mon "sendkey esc-x"; sleep 1
 check "菜单键加 A，存下截图" wait_for "截图 /var/qing/shots/block-" 3
 # 音量键、菜单键加下：归系统，不停游戏。亮度调回来，后面看颜色的检查才对。
@@ -182,6 +183,31 @@ check "读了格子 1" wait_for "读档 /var/qing/saves/block/1.sav" 3
 shot 4l-loaded
 read -r xl _ <<<"$(block_at 4l-loaded)"
 check "读档以后方块回到存档时的地方（${xs:-?} → ${xm:-?} → ${xl:-?}）" test "${xm:-0}" -gt "$(( ${xs:-0} + 50 ))" -a "$(( ${xl:-0} - ${xs:-0} ))" -le 10 -a "$(( ${xs:-0} - ${xl:-0} ))" -le 10
+# 合盖停，开盖接着（ADR 0030 第 22 条）。QEMU 没有盖子：开发者模式的控制台 /api/lid 替它报。
+code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+lid() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"closed\":$1}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/lid"; }
+# 屏上九成五以上的点三个通道都小于 8：黑了。
+is_dark() {
+  python3 -I - "$SHOTS/$1.ppm" <<'PY'
+import sys
+px = open(sys.argv[1], "rb").read().split(maxsplit=4)[4]
+n = len(px) // 30
+dark = sum(1 for i in range(0, n * 30, 30) if max(px[i:i + 3]) < 8)
+sys.exit(0 if dark > n * 0.95 else 1)
+PY
+}
+shot 4l-before
+read -r xb _ <<<"$(block_at 4l-before)"
+lid true; sleep 1
+shot 4l-closed
+check "合上盖子，屏黑了" is_dark 4l-closed
+check "运行时说盖子合上了" wait_for "盖子合上了" 3
+mon "sendkey right 800"; sleep 1
+lid false; sleep 1
+shot 4l-open
+check "打开盖子，接着是 block" mostly_game 4l-open
+read -r xo _ <<<"$(block_at 4l-open)"
+check "合着时按的右键不算（${xb:-?} → ${xo:-?}）" test -n "${xo:-}" -a "$(( ${xo:-0} - ${xb:-0} ))" -le 10 -a "$(( ${xb:-0} - ${xo:-0} ))" -le 10
 # 关机前存档（ADR 0030 第 20 条）：block 开着按电源键，十字键选「关机」按 A。系统先存一份 auto.sav 再关。
 check "运行时找到电源键" grep -q "电源键 /dev/input" <(clean)
 mon "sendkey power"; sleep 1

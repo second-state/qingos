@@ -168,6 +168,7 @@ async fn main() -> Result<()> {
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
             home_full: cfg.screen.home == "full",
+            keys: cfg.screen.keys.clone(),
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),
@@ -417,6 +418,16 @@ async fn main() -> Result<()> {
                 #[cfg(feature = "screen")]
                 {
                     face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
+            lid: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::lid) as Arc<dyn Fn(bool) -> bool + Send + Sync>)
                 }
                 #[cfg(not(feature = "screen"))]
                 {

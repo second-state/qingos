@@ -16,5 +16,9 @@ RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile mini
 # musl 的 C 编译器（zig 的），链接器和 CC 在 .cargo/config.toml。
 COPY musl-cc.sh /tmp/
 RUN /tmp/musl-cc.sh && rm /tmp/musl-cc.sh
+# 板子 rg34xxsp 的 U-Boot（binman、pylibfdt、mkeficapsule 要的）。单独一层放最后，前面的层不用重做。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    swig python3-dev python3-setuptools python3-pyelftools libgnutls28-dev uuid-dev \
+    && rm -rf /var/lib/apt/lists/*
 ENV CARGO_TARGET_DIR=/work/target-linux
 WORKDIR /work

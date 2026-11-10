@@ -27,9 +27,10 @@ impl Backlight {
         })
     }
 
-    /// 设亮度：`level` 是 0 到 1。不关屏，最低 1。
+    /// 设亮度：`level` 是 0 到 1。大于 0 时最低 1，不全黑；正好是 0 才关（合盖）。
     pub fn set(&mut self, level: f32) {
-        let v = ((self.max as f32 * level.clamp(0.0, 1.0)).round() as u32).max(1);
+        // 夜里最暗也留 1，不全黑；正好是 0 只在合盖时（ADR 0030 的掌机形态），那时关掉。
+        let v = if level <= 0.0 { 0 } else { ((self.max as f32 * level.clamp(0.0, 1.0)).round() as u32).max(1) };
         if self.last == Some(v) {
             return;
         }
@@ -53,7 +54,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn writes_scaled_and_never_off() {
+    fn writes_scaled_and_off_only_at_zero() {
         let root = std::env::temp_dir().join(format!("qing-bl-{}", std::process::id()));
         let dev = root.join("1-0045");
         std::fs::create_dir_all(&dev).unwrap();
@@ -64,8 +65,10 @@ mod tests {
         let read = || std::fs::read_to_string(dev.join("brightness")).unwrap();
         bl.set(0.3);
         assert_eq!(read(), "77");
+        bl.set(0.001);
+        assert_eq!(read(), "1", "夜里最暗也不关屏");
         bl.set(0.0);
-        assert_eq!(read(), "1", "不关屏");
+        assert_eq!(read(), "0", "合盖时关");
         bl.set(1.0);
         assert_eq!(read(), "255");
         std::fs::remove_dir_all(&root).unwrap();

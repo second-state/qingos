@@ -1804,6 +1804,10 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
 
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
+    // 盖子合着：屏黑着（有背光关背光）。
+    if v.lid_closed {
+        return 0.0;
+    }
     let base = if v.night {
         0.05
     } else if v.day_dim {
@@ -1813,6 +1817,17 @@ pub(crate) fn brightness(v: &View) -> f32 {
     };
     // 人调的亮度（菜单键加十字键上下，ADR 0030 第 21 条）乘上去。
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
+}
+
+/// 合上、打开盖子（ADR 0030 的掌机形态）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
+/// 打开接着玩，不叠菜单层。不在整屏页上也一样黑屏、点亮。
+pub(crate) fn set_lid(v: &mut View, closed: bool) {
+    if v.lid_closed == closed {
+        return;
+    }
+    v.lid_closed = closed;
+    v.touched = Instant::now();
+    eprintln!("[screen] 盖子{}", if closed { "合上了" } else { "打开了" });
 }
 
 /// 亮度一下调多少（百分比），也是最暗能调到多少。
@@ -3610,6 +3625,22 @@ mod tests {
     }
 
     /// 整屏 app（ADR 0030）：开了就记着它；菜单层只画「接着玩」「退出」两个按钮；退出以后回到系统的页。
+    /// 合盖（ADR 0030 的掌机形态）：合上屏全黑，打开回到原来的亮度；同一个状态报两次只算一次。
+    #[test]
+    fn lid_closes_dark_and_opens_back() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.bright = 70;
+        let lit = brightness(&v);
+        set_lid(&mut v, true);
+        assert!(v.lid_closed);
+        assert_eq!(brightness(&v), 0.0, "合上屏全黑");
+        set_lid(&mut v, true);
+        set_lid(&mut v, false);
+        assert!(!v.lid_closed);
+        assert_eq!(brightness(&v), lit, "打开回到原来的亮度");
+    }
+
     #[test]
     fn full_menu_opens_and_closes() {
         let _theme = theme_lock();

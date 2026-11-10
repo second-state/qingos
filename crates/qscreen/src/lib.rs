@@ -498,6 +498,10 @@ pub(crate) struct View {
     pub menu_note: String,
     /// 存档放在哪（测试里换成临时目录）。
     pub saves_dir: std::path::PathBuf,
+    /// 开整屏 app 时有关机前存的那份：先问「接着玩」还是「从头开始」。
+    pub resume_ask: bool,
+    /// 卸 app 时它有存档：问连存档一起删不删。是哪个 app。
+    pub uninstall_ask: Option<String>,
     /// 家只列整屏 app 时，最上面那行是第几个 app：多于 HOME_ROWS 个时，选中框挪到底再往下，列表往上滚一行。
     pub home_top: usize,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
@@ -592,6 +596,8 @@ impl Default for View {
             slots: None,
             menu_note: String::new(),
             saves_dir: "/var/qing/saves".into(),
+            resume_ask: false,
+            uninstall_ask: None,
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
@@ -831,6 +837,8 @@ impl Face {
                                     v.full_menu = true;
                                     continue;
                                 }
+                                // 电源键照常问关不关：关机前替 app 存一份。
+                                Gesture::Power => {}
                                 _ if !v.full_menu => continue,
                                 _ => {}
                             }
@@ -1021,18 +1029,22 @@ impl Face {
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。
                             // 每圈都取走：玩的时候按过的键不留到菜单层上。
                             let down = input::PRESSED.swap(0, std::sync::atomic::Ordering::SeqCst);
-                            let menu = v.full.is_some() && v.full_menu;
+                            let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
+                            // 整屏页上按了电源键：关机的问话也用十字键选。
+                            let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. });
                             if menu && down & input::KEY_B != 0 {
+                                // 问接着玩的那页上按 B：不开了，那份存档留着，下次再问。
                                 if v.slots.take().is_none() {
                                     v.full = None;
                                     v.full_menu = false;
+                                    v.resume_ask = false;
                                 }
                                 v.focus = None;
                                 v.menu_note.clear();
                             } else if menu && v.focus.is_none() && v.slots.is_none() && down & input::KEY_A != 0 {
                                 v.full_menu = false;
                                 v.menu_note.clear();
-                            } else if (menu || v.full.is_none()) && down != 0 {
+                            } else if (menu || power || v.full.is_none()) && down != 0 {
                                 // 没有触摸也能用：十字键选按钮，A 按，B 回（ADR 0031）。
                                 let picked = {
                                     let h = hits.lock().unwrap();
@@ -1547,6 +1559,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.battery == b.battery
         && a.slots == b.slots
         && a.menu_note == b.menu_note
+        && a.resume_ask == b.resume_ask
+        && a.uninstall_ask == b.uninstall_ask
         && a.home_top == b.home_top
         && a.expanded == b.expanded
         && a.entry == b.entry

@@ -803,6 +803,24 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             v.home_top = total.saturating_sub(HOME_ROWS);
         }
     }
+    // 填表的页（Wi‑Fi 口令）上有一整块键盘：上、下按行走，到正上方、正下方最近的那个键。一个一个挪太慢。
+    if let (Some(i), true, true) = (v.focus, v.entry.is_some(), down & (UP | DOWN) != 0) {
+        let area = |k: usize| hits.iter().find(|h| h.id == list[k].0).map(|h| h.area);
+        if let Some(a) = area(i.min(n - 1)) {
+            let (cx, cy) = (a.x + a.w / 2.0, a.y + a.h / 2.0);
+            let best = (0..n)
+                .filter_map(|k| area(k).map(|b| (k, b.x + b.w / 2.0, b.y + b.h / 2.0)))
+                .filter(|&(_, _, y)| if down & UP != 0 { y < cy - a.h / 2.0 } else { y > cy + a.h / 2.0 })
+                .min_by(|p, q| {
+                    let d = |&(_, x, y): &(usize, f32, f32)| ((y - cy).abs(), (x - cx).abs());
+                    d(p).partial_cmp(&d(q)).unwrap_or(std::cmp::Ordering::Equal)
+                });
+            if let Some((k, _, _)) = best {
+                v.focus = Some(k);
+                return None;
+            }
+        }
+    }
     if down & (UP | DOWN | LEFT | RIGHT) != 0 {
         v.focus = Some(match v.focus {
             // 第一下：页上第一个按钮，左栏切页的不算。
@@ -1161,7 +1179,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         _ => {}
     }
     if let Some(e) = &v.entry {
-        let el = entry_screen(e, &mut b, &v.note, landscape);
+        let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
         return Tree { el, actions: b.actions };
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
@@ -3252,22 +3270,26 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
 }
 
 /// 整屏填一张表：上面是几格，下面是键盘。横屏竖屏一样的结构。
-fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
+/// `short` 是矮的屏（掌机 360×240）：不画顶上那行小字，「显示口令」放在口令格同一行，键矮一点，五行键都露得出来。
+fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool, short: bool) -> El {
     // 后端才选种类；Wi‑Fi 只有口令。
     let kinds: &[&str] = if matches!(e.what, EntryWhat::Backend { .. }) { &["anthropic", "openai", "realtime", "mock"] } else { &[] };
     let ids: Vec<(u32, &str)> = kinds.iter().map(|k| (b.id(Act::Kind(k.to_string())), *k)).collect();
     let selected = ids.iter().find(|(_, k)| *k == e.kind).map(|(i, _)| *i).unwrap_or(0);
     let kind_picker = if ids.is_empty() { El::Space(0.0, 0.0) } else { segmented(&ids, selected) };
     // 有口令格才有「显示」：输错了看得出来。
-    let reveal = if e.fields.iter().any(|f| f.secret) {
-        button_s(b.id(Act::Reveal), tr(if e.reveal { "隐藏口令" } else { "显示口令" }))
+    let mut reveal = if e.fields.iter().any(|f| f.secret) {
+        Some(button_s(b.id(Act::Reveal), tr(if e.reveal { "隐藏口令" } else { "显示口令" })))
     } else {
-        El::Space(0.0, 0.0)
+        None
     };
     // 页头照 iOS 的表单：「取消」在左，标题居中，「完成」在右；上面一行小字说在哪。
-    let mut col = vec![
-        El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0)).center(),
-        El::Space(0.0, 10.0),
+    let mut col = Vec::new();
+    if !short {
+        col.push(El::text(e.crumb.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0)).center());
+        col.push(El::Space(0.0, 10.0));
+    }
+    col.push(
         El::row(vec![
             button(b.id(Act::EntryCancel), tr("取消")),
             El::fill(),
@@ -3276,21 +3298,26 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
             button_accent(b.id(Act::EntryDone), tr("完成")),
         ])
         .cross(Cross::Center),
-        El::Space(0.0, 22.0),
-    ];
+    );
+    col.push(El::Space(0.0, if short { 12.0 } else { 22.0 }));
     // 一格：左边名字，右边输入格。横屏一行放两格，竖屏一行一格。几格放一张白卡里。
     let mut cells: Vec<El> = e
         .fields
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            El::row(vec![
+            let mut row = vec![
                 // 英文的名字长（Password）：格子名那一栏放宽，不折行。
                 El::text(tr_any(&f.name), TextStyle::new(fs_body(), ink()).leading(1.0)).w(Len::Px(if en::en() { 150.0 } else if landscape { 90.0 } else { 100.0 })),
                 text_field(b.id(Act::Field(i)), &f.value, f.secret && !e.reveal, i == e.cur),
-            ])
-            .cross(Cross::Center)
-            .w(Len::Fill(1.0))
+            ];
+            if short && f.secret {
+                if let Some(r) = reveal.take() {
+                    row.push(El::Space(12.0, 0.0));
+                    row.push(r);
+                }
+            }
+            El::row(row).cross(Cross::Center).w(Len::Fill(1.0))
         })
         .collect();
     let per = if landscape { 2 } else { 1 };
@@ -3302,12 +3329,14 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
         }
         lines.push(El::row(line).gap(24.0).cross(Cross::Center));
     }
-    col.push(El::boxed(Surface::Flat, radius(), El::col(lines)).pad(Edges::all(16.0)).w(Len::Fill(1.0)));
-    col.push(El::Space(0.0, 14.0));
-    // 卡底下一行：选种类（后端）、显示口令。
-    let under = El::row(vec![kind_picker, El::fill(), reveal]).cross(Cross::Center);
-    col.push(under);
-    col.push(El::Space(0.0, 10.0));
+    col.push(El::boxed(Surface::Flat, radius(), El::col(lines)).pad(Edges::all(if short { 10.0 } else { 16.0 })).w(Len::Fill(1.0)));
+    col.push(El::Space(0.0, if short { 8.0 } else { 14.0 }));
+    // 卡底下一行：选种类（后端）、显示口令。矮的屏上口令那格已经带了「显示」，没有种类就不占这一行。
+    if !(short && ids.is_empty() && reveal.is_none()) {
+        let under = El::row(vec![kind_picker, El::fill(), reveal.unwrap_or(El::Space(0.0, 0.0))]).cross(Cross::Center);
+        col.push(under);
+        col.push(El::Space(0.0, 10.0));
+    }
     let hint = if !note.is_empty() {
         note.to_string()
     } else {
@@ -3321,8 +3350,15 @@ fn entry_screen(e: &Entry, b: &mut B, note: &str, landscape: bool) -> El {
     };
     col.push(El::text(hint, TextStyle::new(fs_small(), if note.is_empty() { ink3() } else { red() }).leading(1.0)));
     col.push(El::vfill());
-    col.push(keyboard_labeled(e.shift, e.symbols, (tr("空格"), tr("完成")), &mut |k| b.id(Act::Type(k))));
-    let pad = if landscape { Edges::new(40.0, 28.0, 40.0, 28.0) } else { Edges::new(40.0, 40.0, 40.0, 36.0) };
+    let (key_h, gap) = if short { (60.0, 8.0) } else { (66.0, 10.0) };
+    col.push(keyboard_sized(e.shift, e.symbols, (tr("空格"), tr("完成")), key_h, gap, &mut |k| b.id(Act::Type(k))));
+    let pad = if short {
+        Edges::xy(24.0, 16.0)
+    } else if landscape {
+        Edges::new(40.0, 28.0, 40.0, 28.0)
+    } else {
+        Edges::new(40.0, 40.0, 40.0, 36.0)
+    };
     El::col(col).pad(pad).w(Len::Fill(1.0)).h(Len::Fill(1.0))
 }
 
@@ -4151,6 +4187,44 @@ mod tests {
         press(&mut v, down);
         press(&mut v, down);
         assert_eq!(v.home_top, 0, "到头绕到切页按钮，列表回到最上面");
+    }
+
+    /// 掌机上填 Wi‑Fi 口令：五行键都在屏上，十字键上下按行走，A 打字。
+    #[test]
+    fn handheld_entry_keyboard_by_rows() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.entry = Some(Entry::wifi("Cafe"));
+        let mut q = qui::Qui::new(360, 240, &fonts());
+        let (up, down, a) = (1 << 0, 1 << 1, crate::input::KEY_A);
+        let mut press = |v: &mut View, k: u32| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Handheld, 0, true);
+            let hits = q.render(&tree.el, None);
+            // 五行键的最后一行（空格）也在画布里。
+            let space = tree.actions.iter().find(|(_, a)| matches!(a, Act::Type(Key::Space))).map(|(id, _)| *id).unwrap();
+            let area = hits.iter().find(|h| h.id == space).unwrap().area;
+            assert!(area.y + area.h <= 240.0, "空格键露在屏上：{area:?}");
+            let list = focusable(&hits, &tree.actions);
+            if k == 0 {
+                v.focus = list.iter().position(|(_, a)| matches!(a, Act::Type(Key::Char('q'))));
+                return None;
+            }
+            nav(v, k, &hits, &tree.actions).map(|(_, act)| act)
+        };
+        press(&mut v, 0);
+        press(&mut v, down);
+        assert!(matches!(press(&mut v, a), Some(Act::Type(Key::Char('a')))), "q 往下是 a");
+        press(&mut v, up);
+        press(&mut v, up);
+        let got = press(&mut v, a);
+        // a 那行缩进半个键，a 在 q 和 w 中间、离 w 近：往上到 w，再上到 2。
+        assert!(matches!(got, Some(Act::Type(Key::Char('2')))), "a 往上两下是 2：{got:?}");
+        for _ in 0..4 {
+            press(&mut v, down);
+        }
+        let got = press(&mut v, a);
+        assert!(matches!(got, Some(Act::Type(Key::Symbols))), "2 往下四下到最后一行的 #+=：{got:?}");
     }
 
     /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/vibegame）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。

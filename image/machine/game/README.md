@@ -13,7 +13,7 @@
 | 随时存档、关机前存、下次问接着玩 | `crates/qmcp`、`crates/qscreen` | `image/game-test.sh`（开两次机） |
 | 截图键、音量键、亮度 | `crates/qscreen/src/input.rs` | 单元测试、`image/game-test.sh` |
 | 像素主题 | 产品 `pixel-handheld` | `cargo test -p qscreen pixel_theme` |
-| 掌机形态：合盖停，开盖接着（ADR 0030 第 22 条） | `crates/qscreen`（`SW_LID`） | `image/game-test.sh`，盖子用控制台 `/api/lid` 替 |
+| 合盖停，开盖接着（ADR 0030 第 22 条） | `crates/qscreen`（`SW_LID`） | `image/game-test.sh`，盖子用控制台 `/api/lid` 替 |
 | 键码能在机型配置里改 | `[screen.keys]`、`crates/qscreen/src/input.rs` | `cargo test -p qscreen machine_keys` |
 | 到货那天收硬件样子的脚本 | `scripts/game-arrival.py` | `--selftest` |
 | 板子 `rg34xxsp`：内核（7.2 加 ROCKNIX 的 8 个补丁）、两版屏的设备树、两种内存的 U-Boot、SD 卡镜像 | `image/board/rg34xxsp/` | 只编过（`BOARD=rg34xxsp`），没上板 |

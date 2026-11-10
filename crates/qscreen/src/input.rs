@@ -29,7 +29,7 @@ pub enum Gesture {
     Chord(u32),
     /// 音量键：加是 1，减是 -1。
     Volume(i32),
-    /// 合盖传感器：合上是 true，打开是 false（ADR 0030 的掌机形态）。
+    /// 合盖传感器：合上是 true，打开是 false（ADR 0030 第 22 条）。
     Lid(bool),
 }
 

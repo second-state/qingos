@@ -460,7 +460,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
         ("POST", "/api/lid") => {
-            // 开发者替合盖开关报一下：{"closed":true}。QEMU 里没有合盖开关，验收脚本用（ADR 0030 的掌机形态）。
+            // 开发者替合盖开关报一下：{"closed":true}。QEMU 里没有合盖开关，验收脚本用（ADR 0030 第 22 条）。
             if !qcore::dev_mode() {
                 return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
             }

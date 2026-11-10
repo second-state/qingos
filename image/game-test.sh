@@ -2,12 +2,14 @@
 # 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
 #   开机到家，家上只列整屏 app；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
 #   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
-#   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；B 退出回家；再选第一款样板游戏开。
+#   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
+#   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
+#   B 退出回家；再选第一款样板游戏开。
 # block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   （像素主题：前面加 PRODUCT=pixel-handheld）
-#   image/game-test.sh                              # 约两分钟
+#   image/game-test.sh                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
@@ -35,8 +37,13 @@ wait_for() {  # 等「$1」出现，最多 $2 秒
   for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done
   return 1
 }
-( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
-exec 3>"$FIFO"
+# 开机：同一块状态盘，日志写到 $LOG。
+boot() {
+  rm -f "$MON"
+  ( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+  exec 3>"$FIFO"
+}
+boot
 trap 'kill $Q 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 fail=
 check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
@@ -175,6 +182,32 @@ check "读了格子 1" wait_for "读档 /var/qing/saves/block/1.sav" 3
 shot 4l-loaded
 read -r xl _ <<<"$(block_at 4l-loaded)"
 check "读档以后方块回到存档时的地方（${xs:-?} → ${xm:-?} → ${xl:-?}）" test "${xm:-0}" -gt "$(( ${xs:-0} + 50 ))" -a "$(( ${xl:-0} - ${xs:-0} ))" -le 10 -a "$(( ${xs:-0} - ${xl:-0} ))" -le 10
+# 关机前存档（ADR 0030 第 20 条）：block 开着按电源键，十字键选「关机」按 A。系统先存一份 auto.sav 再关。
+check "运行时找到电源键" grep -q "电源键 /dev/input" <(clean)
+mon "sendkey power"; sleep 1
+shot 4p-ask
+! mostly_game 4p-ask; check "block 开着按电源键，问关不关" test $? -eq 0
+for _ in 1 2; do mon "sendkey down"; sleep 0.3; done   # 取消 → 关机
+mon "sendkey x"
+check "关机前替 block 存了一份" wait_for "关机前存档 /var/qing/saves/block/auto.sav" 5
+check "运行时说关机" wait_for "运行时说关机" 20
+for _ in $(seq 30); do kill -0 $Q 2>/dev/null || break; sleep 1; done
+! kill -0 $Q 2>/dev/null; check "QEMU 自己退了（关机了）" test $? -eq 0
+exec 3>&-
+# 同一块状态盘再开机：开 block 先问接着玩，选中框在「接着玩」上，按 A 方块回到关机时的地方。
+LOG=$OUT/game-2.log
+boot
+check "再开机" wait_for "它在等你说话" 150
+sleep 2
+for _ in 1 2 3 4; do mon "sendkey down"; sleep 0.4; done
+mon "sendkey x"; sleep 1.5
+shot 4r-ask
+! mostly_game 4r-ask; check "开 block 先问接着玩" test $? -eq 0
+mon "sendkey x"; sleep 1.5
+check "接着玩，用掉那一份" wait_for "接着玩 /var/qing/saves/block/auto.sav" 3
+shot 4r-resumed
+read -r xr _ <<<"$(block_at 4r-resumed)"
+check "方块回到关机时的地方，不在开头（开头 ${x1:-?}，关机时 ${xl:-?}，现在 ${xr:-?}）" test "${xl:-0}" -gt "$(( ${x1:-0} + 50 ))" -a "$(( ${xr:-0} - ${xl:-0} ))" -le 10 -a "$(( ${xl:-0} - ${xr:-0} ))" -le 10
 mon "sendkey esc"; sleep 0.5
 mon "sendkey z"; sleep 1   # 菜单层上 B 是退出
 shot 5-exit
@@ -184,6 +217,6 @@ for _ in 1 2 3; do mon "sendkey up"; sleep 0.4; done
 mon "sendkey x"; sleep 3
 shot 6-sample
 check "选第一款样板游戏开，换了一屏" differs 5-exit 6-sample
-clean | grep -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
+cat "$OUT/game.log" "$LOG" | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
-if [ -z "$fail" ]; then echo "== 整屏 app 在 QEMU 里走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi
+if [ -z "$fail" ]; then echo "== 整屏 app 在 QEMU 里走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $OUT/game.log、$LOG 和 $SHOTS"; exit 1; fi

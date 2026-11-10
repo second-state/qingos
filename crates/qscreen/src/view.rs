@@ -199,6 +199,10 @@ pub enum Act {
     SaveTo(u8),
     /// 读第几个格子。
     LoadFrom(u8),
+    /// 开整屏 app 时问的那句：true 是「接着玩」（读关机前存的那份），false 是「从头开始」。哪个都用掉那份。
+    AutoResume(bool),
+    /// 卸有存档的 app 时问的那句：None 是取消，Some(true) 连存档一起删，Some(false) 存档留着。
+    UninstallSaves(Option<bool>),
     /// agent 页：展开 / 收起一个人格。
     Expand(String),
     /// 键盘上按了一个键。
@@ -382,6 +386,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Reboot => bus.emit(Event::Reboot),
         Act::PowerOff(false) => v.sys = Sys::None,
         Act::PowerOff(true) => {
+            auto_save(v);
             v.sys = Sys::Off { reboot: false };
             bus.emit(Event::Quit);
         }
@@ -578,9 +583,13 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 None => "没有模型服务".into(),
             };
         }
-        Act::Uninstall(name) => {
-            if let Err(e) = (v.uninstall)(&name) {
-                eprintln!("[screen] 卸 {name}：{e:#}");
+        // 它有存档：先问连存档一起删不删（ADR 0030 第 20 条）。
+        Act::Uninstall(name) if v.saves_dir.join(&name).is_dir() => v.uninstall_ask = Some(name),
+        Act::Uninstall(name) => uninstall(v, &name, false),
+        Act::UninstallSaves(pick) => {
+            let Some(name) = v.uninstall_ask.take() else { return };
+            if let Some(saves) = pick {
+                uninstall(v, &name, saves);
             }
         }
         Act::OpenFull(name) => open_full(v, &name),
@@ -614,6 +623,29 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             };
             (v.slots, v.focus) = (None, None);
         }
+        Act::AutoResume(go) => {
+            let Some((name, app)) = v.full.clone() else { return };
+            let path = auto_path(v, &name);
+            let loaded = if go { std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) } else { Ok(()) };
+            // 哪个都用掉这一份：只问一次。
+            if let Err(e) = std::fs::remove_file(&path) {
+                eprintln!("[screen] 删不了 {}：{e}", path.display());
+            }
+            (v.resume_ask, v.focus) = (false, None);
+            match loaded {
+                Ok(()) => {
+                    if go {
+                        eprintln!("[screen] 接着玩 {}", path.display());
+                    }
+                    (v.full_menu, v.menu_note) = (false, String::new());
+                }
+                // 读不了（多半是 app 换了版本）：菜单层上说一声，按 A 从头开始。
+                Err(e) => {
+                    eprintln!("[screen] 接不上 {}：{e:#}", path.display());
+                    v.menu_note = format!("接不上，从头开始：{e}");
+                }
+            }
+        }
         Act::LoadFrom(n) => {
             let Some((name, app)) = v.full.clone() else { return };
             let path = slot_path(v, &name, n);
@@ -636,6 +668,36 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
 /// 存档放哪：状态盘上，一个 app 一个目录，一个格子一个文件（ADR 0030 第 20 条）。
 fn slot_path(v: &View, app: &str, n: u8) -> std::path::PathBuf {
     v.saves_dir.join(app).join(format!("{n}.sav"))
+}
+
+/// 关机前自动存的那份：和三个格子放在一起（ADR 0030 第 20 条）。
+fn auto_path(v: &View, app: &str) -> std::path::PathBuf {
+    v.saves_dir.join(app).join("auto.sav")
+}
+
+/// 关机前：整屏 app 开着就替它存一份。存不了只记一笔，照样关。
+fn auto_save(v: &View) {
+    let Some((name, app)) = v.full.clone() else { return };
+    let path = auto_path(v, &name);
+    match app.save().and_then(|b| Ok(qcore::write_atomic(&path, &b, None)?)) {
+        Ok(()) => eprintln!("[screen] 关机前存档 {}", path.display()),
+        Err(e) => eprintln!("[screen] 关机前存不了档 {}：{e:#}", path.display()),
+    }
+}
+
+/// 卸一个 app。`saves` 是真的就连它的存档一起删。
+fn uninstall(v: &mut View, name: &str, saves: bool) {
+    if let Err(e) = (v.uninstall)(name) {
+        eprintln!("[screen] 卸 {name}：{e:#}");
+        return;
+    }
+    if saves {
+        let dir = v.saves_dir.join(name);
+        match std::fs::remove_dir_all(&dir) {
+            Ok(()) => eprintln!("[screen] 删了存档 {}", dir.display()),
+            Err(e) => eprintln!("[screen] 删不了存档 {}：{e}", dir.display()),
+        }
+    }
 }
 
 /// 存档的格子有几个。
@@ -662,7 +724,9 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     const RIGHT: u32 = 1 << 3;
     v.touched = Instant::now();
     if down & crate::input::KEY_B != 0 {
-        if v.entry.is_some() {
+        if matches!(v.sys, Sys::PowerAsk { .. }) {
+            v.sys = Sys::None;
+        } else if v.entry.is_some() {
             v.entry = None;
         } else if v.tab == Tab::Settings && v.page != Page::Index {
             v.page = Page::Index;
@@ -776,7 +840,11 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
     match (v.full_apps)().into_iter().find(|(n, _)| n == name) {
         Some(f) => {
             v.full = Some(f);
-            v.full_menu = false;
+            // 有关机前存的那份：叠着菜单层先问，选中框在「接着玩」上。
+            v.resume_ask = auto_path(v, name).is_file();
+            v.full_menu = v.resume_ask;
+            v.focus = v.resume_ask.then_some(0);
+            v.menu_note.clear();
         }
         None => v.note = format!("{name} 没在跑，或者不是整屏的 app"),
     }
@@ -789,6 +857,9 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
     }
     let name = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_default();
     let name = v.app_titles.iter().find(|(a, _)| *a == name).map(|(_, t)| t.clone()).unwrap_or(name);
+    if v.resume_ask {
+        return resume_page(b, name, landscape);
+    }
     let content = vec![
         El::vfill(),
         El::text("停着", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
@@ -818,6 +889,30 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
         El::vfill(),
     ];
     right_column(h1("菜单"), None, content, landscape)
+}
+
+/// 开整屏 app 时有关机前存的那份：接着玩还是从头开始。
+fn resume_page(b: &mut B, name: String, landscape: bool) -> El {
+    let content = vec![
+        El::vfill(),
+        El::text("接着玩吗？", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text(name, TextStyle::new(fs_body(), ink2())).center(),
+        El::Space(0.0, 18.0),
+        El::text("关机前替你存了一份", TextStyle::new(fs_small(), ink2())).center(),
+        El::Space(0.0, 30.0),
+        El::row(vec![
+            El::fill(),
+            button_accent(b.id(Act::AutoResume(true)), "接着玩"),
+            El::Space(18.0, 0.0),
+            button(b.id(Act::AutoResume(false)), "从头开始"),
+            El::fill(),
+        ]),
+        El::Space(0.0, 24.0),
+        El::text("按 A 选，按 B 不开了，十字键选", TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1("接着玩"), None, content, landscape)
 }
 
 /// 存档、读档那一页：三个格子，写着什么时候存的。读档时空格子没有按钮。
@@ -1753,6 +1848,7 @@ pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
     v.factory_ask = false;
     v.reset_ask = false;
     v.dev_ask = false;
+    v.uninstall_ask = None;
     if v.fore.take().is_some() {
         bus.emit(Event::Foreground(None));
     }
@@ -2799,10 +2895,16 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 d.apps
                     .iter()
                     .map(|(name, title, m, removable)| {
-                        let mut right = if *removable { vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")] } else { vec![] };
-                        if fulls.contains(name) {
+                        let asking = v.uninstall_ask.as_ref() == Some(name);
+                        let mut right = match (asking, *removable) {
+                            (true, _) => vec![button_s(b.id(Act::UninstallSaves(None)), "取消"), button_s(b.id(Act::UninstallSaves(Some(false))), "留着存档"), button_s(b.id(Act::UninstallSaves(Some(true))), "一起删")],
+                            (false, true) => vec![button_s(b.id(Act::Uninstall(name.clone())), "卸")],
+                            (false, false) => vec![],
+                        };
+                        if fulls.contains(name) && !asking {
                             right.insert(0, button_s(b.id(Act::OpenFull(name.clone())), "开"));
                         }
+                        let m = if asking { "它有存档。连存档一起删吗？".to_string() } else { m.clone() };
                         icon_row(
                             if *removable { Glyph::Apps } else { Glyph::Box },
                             El::row(vec![
@@ -2811,7 +2913,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                                 mono(name, fs_meta(), ink2()),
                             ])
                             .w(Len::Fit),
-                            Some(meta(m.clone())),
+                            Some(meta(m)),
                             right,
                         )
                     })
@@ -3217,6 +3319,7 @@ fn power_ask(b: &mut B, landscape: bool) -> El {
 pub(crate) fn power_key(v: &mut View) {
     if matches!(v.sys, Sys::None | Sys::PowerAsk { .. }) {
         v.sys = Sys::PowerAsk { until: Instant::now() + POWER_ASK_FOR };
+        v.focus = None; // 十字键第一下选「取消」
     }
 }
 
@@ -3546,6 +3649,165 @@ mod tests {
 
     /// 十字键选按钮（ADR 0031）：家只列整屏 app 时第一个按钮是第一款的「开」；下、上绕着挪；A 交回选中的；B 从设置回家。
     /// 菜单层上存档、读档（ADR 0030 第 20 条）：存进格子 2，那一格写着时间；读回来接着玩；坏的存档读不了，说出来。
+    /// 存档测试用的整屏 app：存下的是 "state"，只认 "state"。`fail` 是真的就存不了。
+    struct Saver {
+        fail: bool,
+    }
+    impl crate::FullApp for Saver {
+        fn pause(&self, _: bool) {}
+        fn set_buttons(&self, _: u32) {}
+        fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+            false
+        }
+        fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+            (Vec::new(), 0, 0)
+        }
+        fn save(&self) -> anyhow::Result<Vec<u8>> {
+            anyhow::ensure!(!self.fail, "拍不下来");
+            Ok(b"state".to_vec())
+        }
+        fn load(&self, b: &[u8]) -> anyhow::Result<()> {
+            anyhow::ensure!(b == b"state", "存档是这个 app 的另一个版本存的，读不了");
+            Ok(())
+        }
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn power_off_saves_full_app_first() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.saves_dir = std::env::temp_dir().join(format!("qing-saves-off-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        v.full = Some(("block".into(), std::sync::Arc::new(Saver { fail: false })));
+        let bus = Bus::new();
+        // 整屏页上按电源键也问；B 是取消。
+        v.focus = Some(2);
+        power_key(&mut v);
+        assert!(matches!(v.sys, Sys::PowerAsk { .. }) && v.focus.is_none(), "选中框从头选：第一下是「取消」");
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert_eq!(v.sys, Sys::None);
+        assert!(v.full.is_some(), "B 只收起问话，app 还开着");
+        power_key(&mut v);
+        act(&mut v, Act::PowerOff(true), &bus, None);
+        assert_eq!(v.sys, Sys::Off { reboot: false });
+        assert_eq!(std::fs::read(v.saves_dir.join("block/auto.sav")).unwrap(), b"state");
+        // 存不了：照样关。
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        v.sys = Sys::None;
+        v.full = Some(("block".into(), std::sync::Arc::new(Saver { fail: true })));
+        power_key(&mut v);
+        act(&mut v, Act::PowerOff(true), &bus, None);
+        assert_eq!(v.sys, Sys::Off { reboot: false });
+        assert!(!v.saves_dir.join("block/auto.sav").exists());
+        // 没开整屏 app：什么都不存。
+        v.sys = Sys::None;
+        v.full = None;
+        power_key(&mut v);
+        act(&mut v, Act::PowerOff(true), &bus, None);
+        assert!(!v.saves_dir.exists());
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn open_full_asks_to_resume_once() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.saves_dir = std::env::temp_dir().join(format!("qing-saves-resume-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        std::fs::create_dir_all(v.saves_dir.join("block")).unwrap();
+        let auto = v.saves_dir.join("block/auto.sav");
+        v.full_apps = std::sync::Arc::new(|| vec![("block".to_string(), std::sync::Arc::new(Saver { fail: false }) as std::sync::Arc<dyn crate::FullApp>)]);
+        let bus = Bus::new();
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        let mut labels = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            q.render(&tree.el, None);
+            tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" ")
+        };
+        // 没有那份：直接玩。
+        open_full(&mut v, "block");
+        assert!(v.full.is_some() && !v.full_menu && !v.resume_ask);
+        // 有那份：叠着菜单层先问，选中框在「接着玩」上。
+        std::fs::write(&auto, b"state").unwrap();
+        v.full = None;
+        open_full(&mut v, "block");
+        assert!(v.full_menu && v.resume_ask && v.focus == Some(0));
+        let l = labels(&v);
+        assert!(l.starts_with("AutoResume(true) AutoResume(false)"), "只有这两个按钮，「接着玩」在前：{l}");
+        act(&mut v, Act::AutoResume(true), &bus, None);
+        assert!(!v.full_menu && !v.resume_ask && v.focus.is_none(), "读好了接着玩");
+        assert!(!auto.exists(), "用掉了");
+        v.full = None;
+        open_full(&mut v, "block");
+        assert!(!v.full_menu, "只问一次");
+        // 别的版本存的：说一声，从头开始，那份也删掉。
+        std::fs::write(&auto, b"old").unwrap();
+        v.full = None;
+        open_full(&mut v, "block");
+        act(&mut v, Act::AutoResume(true), &bus, None);
+        assert!(v.full_menu && !v.resume_ask && v.menu_note.contains("从头开始") && v.menu_note.contains("另一个版本"), "{}", v.menu_note);
+        assert!(labels(&v).contains("FullResume"), "回到菜单层：按 A 从头开始");
+        assert!(!auto.exists());
+        // 从头开始：删掉那份，直接玩。
+        std::fs::write(&auto, b"state").unwrap();
+        v.full = None;
+        open_full(&mut v, "block");
+        act(&mut v, Act::AutoResume(false), &bus, None);
+        assert!(!v.full_menu && !v.resume_ask && !auto.exists());
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn uninstall_asks_about_saves() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.saves_dir = std::env::temp_dir().join(format!("qing-saves-uninstall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        let gone = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let g = gone.clone();
+        v.uninstall = std::sync::Arc::new(move |n: &str| {
+            g.lock().unwrap().push(n.to_string());
+            Ok(())
+        });
+        let bus = Bus::new();
+        // 没有存档：直接卸。
+        act(&mut v, Act::Uninstall("plain".into()), &bus, None);
+        assert_eq!(*gone.lock().unwrap(), ["plain"]);
+        assert!(v.uninstall_ask.is_none());
+        // 有存档：先问，问的那行有三个按钮。
+        let dir = v.saves_dir.join("block");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("1.sav"), b"state").unwrap();
+        act(&mut v, Act::Uninstall("block".into()), &bus, None);
+        assert_eq!(v.uninstall_ask.as_deref(), Some("block"));
+        assert_eq!(gone.lock().unwrap().len(), 1, "还没卸");
+        v.tab = Tab::Settings;
+        v.page = Page::Apps;
+        let data = PageData { apps: vec![("block".into(), "方块".into(), "".into(), true)], ..Default::default() };
+        let tree = build(&v, "19:28", "", &data, Form::Desk, 0, true);
+        let l = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" ");
+        assert!(l.contains("UninstallSaves(None)") && l.contains("UninstallSaves(Some(false))") && l.contains("UninstallSaves(Some(true))") && !l.contains("Uninstall(\"block\")"), "{l}");
+        // 取消：不卸。
+        act(&mut v, Act::UninstallSaves(None), &bus, None);
+        assert!(v.uninstall_ask.is_none() && gone.lock().unwrap().len() == 1 && dir.exists());
+        // 存档留着。
+        act(&mut v, Act::Uninstall("block".into()), &bus, None);
+        act(&mut v, Act::UninstallSaves(Some(false)), &bus, None);
+        assert_eq!(gone.lock().unwrap().last().map(String::as_str), Some("block"));
+        assert!(dir.join("1.sav").exists());
+        // 一起删。
+        act(&mut v, Act::Uninstall("block".into()), &bus, None);
+        act(&mut v, Act::UninstallSaves(Some(true)), &bus, None);
+        assert_eq!(gone.lock().unwrap().len(), 3);
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+    }
+
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn menu_saves_and_loads_slots() {

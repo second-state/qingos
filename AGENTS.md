@@ -52,7 +52,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   `PRODUCT=pixel-handheld MACHINE=game ARCH=arm64 image/docker/build.sh`。截图测试是 `cargo test -p qscreen pixel_theme`。
   11-10 做了第 5 步：菜单层上「存档」「读档」三个格子（存整块内存和 `data_write` 的文件），写着电量、音量、亮度、时间。
   菜单键加 A 截图，菜单键加上下调亮度，音量键调音量，都不停游戏。家上 app 多于三个时列表跟着选中框滚。
-  还没做：没电前自动存、删游戏时问存档、掌机形态。剩下的等硬件（顺序第 7、8 步）。
+  11-10 又做了：按电源键关机前存一份 `auto.sav`，下次打开问「接着玩」「从头开始」；卸 app 时问连存档删不删。
+  还没做：没电前自动存（等电池）、掌机形态。剩下的等硬件（顺序第 7、8 步）。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。

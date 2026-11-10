@@ -158,6 +158,8 @@ pub fn start_power(tx: Sender<Gesture>) -> Vec<String> {
 
 /// 游戏键按着的位图（和 `qmcp::full::key` 的位一样）。键盘和手柄的线程写，画屏的线程每帧读。
 pub static BUTTONS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 上次取过以后按下过的游戏键。短按在两次读之间按完也记得住：画屏的线程画一页要好几十毫秒，只看 [`BUTTONS`] 会漏。
+pub static PRESSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// A 键、B 键的位。菜单层上用。
 pub const KEY_A: u32 = 1 << 4;
 pub const KEY_B: u32 = 1 << 5;
@@ -239,6 +241,7 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                         match map_key(code) {
                             Some(Some(bit)) if value == 1 => {
                                 BUTTONS.fetch_or(bit, Ordering::SeqCst);
+                                PRESSED.fetch_or(bit, Ordering::SeqCst);
                             }
                             Some(Some(bit)) if value == 0 => {
                                 BUTTONS.fetch_and(!bit, Ordering::SeqCst);

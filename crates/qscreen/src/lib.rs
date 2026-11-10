@@ -805,10 +805,9 @@ impl Face {
                         eprintln!("[screen] 背光 {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
-                    // 整屏页：正在跑的那个 app、画面的底稿、菜单层上一帧的键。
+                    // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
-                    let mut menu_keys = 0u32;
                     loop {
                         let ring;
                         {
@@ -854,9 +853,8 @@ impl Face {
                                 view::open_full(&mut v, &name);
                             }
                             // 菜单层上没有触摸也能选：A 接着玩，B 退出（十字键选按钮是以后的事，ADR 0030 第 17 条）。
-                            let keys = input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst);
-                            let down = keys & !menu_keys;
-                            menu_keys = keys;
+                            // 每圈都取走：玩的时候按过的键不留到菜单层上。
+                            let down = input::PRESSED.swap(0, std::sync::atomic::Ordering::SeqCst);
                             if v.full.is_some() && v.full_menu {
                                 if down & input::KEY_A != 0 {
                                     v.full_menu = false;

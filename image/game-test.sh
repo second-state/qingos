@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
 #   开机到家，家上只列整屏 app；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
-#   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；B 退出回家；再选第一款样板游戏开。
+#   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
+#   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；B 退出回家；再选第一款样板游戏开。
 # block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
@@ -145,6 +146,35 @@ mon "sendkey x"; sleep 1   # 菜单层上 A 是接着玩
 shot 4-resume
 read -r x4 _ <<<"$(block_at 4-resume)"
 check "菜单层叠着时游戏停着，右键不算（${x2:-?} → ${x4:-?}）" test "${x4:-0}" -le "$(( ${x2:-0} + 10 ))"
+# 截图键：按住菜单键再按 A，存下这一帧（ADR 0030 第 21 条）。组合过的菜单键不叠菜单层。
+mon "sendkey esc-x"; sleep 1
+check "菜单键加 A，存下截图" wait_for "截图 /var/qing/shots/block-" 3
+# 音量键、菜单键加下：归系统，不停游戏。亮度调回来，后面看颜色的检查才对。
+mon "sendkey volumedown"; sleep 0.5
+check "按音量键，运行时调小音量" wait_for "音量 → 90" 3
+mon "sendkey esc-down"; sleep 0.5
+check "菜单键加下，亮度调暗" wait_for "亮度 → 90%" 3
+mon "sendkey esc-up"; sleep 0.5
+# 随时存档（ADR 0030 第 20 条）：菜单层上十字键选「存档」，存进格子 1，接着玩往右走一段，再读格子 1，方块回到存档时的地方。
+shot 4s-saved
+read -r xs _ <<<"$(block_at 4s-saved)"
+mon "sendkey esc"; sleep 0.5
+for _ in 1 2; do mon "sendkey down"; sleep 0.3; done   # 接着玩 → 存档
+mon "sendkey x"; sleep 0.5                             # 进存档那页，选中框在格子 1
+mon "sendkey x"; sleep 1                               # 存
+check "存进格子 1" wait_for "存档 /var/qing/saves/block/1.sav" 3
+mon "sendkey x"; sleep 0.5                             # 回到菜单层，没有选中框：A 接着玩
+mon "sendkey right 800"; sleep 1
+shot 4m-moved
+read -r xm _ <<<"$(block_at 4m-moved)"
+mon "sendkey esc"; sleep 0.5
+for _ in 1 2 3; do mon "sendkey down"; sleep 0.3; done # 接着玩 → 存档 → 读档
+mon "sendkey x"; sleep 0.5
+mon "sendkey x"; sleep 1.5                             # 读格子 1，读好了接着玩
+check "读了格子 1" wait_for "读档 /var/qing/saves/block/1.sav" 3
+shot 4l-loaded
+read -r xl _ <<<"$(block_at 4l-loaded)"
+check "读档以后方块回到存档时的地方（${xs:-?} → ${xm:-?} → ${xl:-?}）" test "${xm:-0}" -gt "$(( ${xs:-0} + 50 ))" -a "$(( ${xl:-0} - ${xs:-0} ))" -le 10 -a "$(( ${xs:-0} - ${xl:-0} ))" -le 10
 mon "sendkey esc"; sleep 0.5
 mon "sendkey z"; sleep 1   # 菜单层上 B 是退出
 shot 5-exit

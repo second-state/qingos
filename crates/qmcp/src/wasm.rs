@@ -142,10 +142,41 @@ pub struct WasmApp {
     pub name: String,
     blueprint: Blueprint,
     inner: Mutex<Inner>,
+    /// 这一版模块的指纹：存档里记着，读档时对不上就是游戏换了版本（ADR 0030 第 20 条）。
+    fingerprint: u64,
+    /// 读档时加一：读档前定的 `after` 到点了也不送。
+    timer_gen: Arc<AtomicU64>,
+}
+
+/// 存档的头四个字节。
+const SAVE_MAGIC: &[u8; 4] = b"QSAV";
+
+/// FNV-1a：指纹要每次开机、每个运行时版本都一样，不用标准库的散列。
+fn fnv(bytes: &[u8], mut h: u64) -> u64 {
+    for &b in bytes {
+        h = (h ^ b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    h
+}
+
+/// 模块的指纹：导入、导出的名字和类型，加上刚起来、还没调 `qinit` 时的整块内存（就是模块里的数据段）。
+/// 数据段里有常量和 panic 的位置（文件名、行号），游戏改了代码它几乎总会变。
+/// 不用文件的散列：运行时升级会重编 .cwasm，同一版游戏的存档也要能读。
+fn fingerprint(module: &Module, memory: &[u8]) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325;
+    for i in module.imports() {
+        h = fnv(format!("i {} {} {:?}", i.module(), i.name(), i.ty()).as_bytes(), h);
+    }
+    for e in module.exports() {
+        h = fnv(format!("e {} {:?}", e.name(), e.ty()).as_bytes(), h);
+    }
+    fnv(memory, h)
 }
 
 struct Inner {
     store: Store<Host>,
+    /// 起来时算的指纹（[`fingerprint`]）。
+    fingerprint: u64,
     memory: Memory,
     alloc: TypedFunc<u32, u32>,
     free: TypedFunc<(u32, u32), ()>,
@@ -228,6 +259,30 @@ fn assets_of(path: &str) -> Option<PathBuf> {
 }
 
 /// 写一个文件：设备会被拔电，不能留下半个文件（qcore::write_atomic 先写临时的、刷盘，再换名）。
+/// 存档里的一段：4 字节长度，再是内容。
+fn put(out: &mut Vec<u8>, b: &[u8]) {
+    out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+/// 按顺序读存档。短了就报错，不 panic。
+struct Reader<'a>(&'a [u8]);
+
+impl<'a> Reader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        if self.0.len() < n {
+            bail!("存档不完整");
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn chunk(&mut self) -> Result<&'a [u8]> {
+        let n = u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;
+        self.take(n)
+    }
+}
+
 fn write_atomic(path: &std::path::Path, val: &[u8]) -> std::io::Result<()> {
     qcore::write_atomic(path, val, None)
 }
@@ -298,10 +353,11 @@ impl Blueprint {
         let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").context("没有 qing_free")?;
         let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").context("没有 qing_call")?;
         let tick = instance.get_typed_func::<(), ()>(&mut store, "qing_tick").ok();
+        let fingerprint = fingerprint(&self.module, memory.data(&store));
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
             init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
         }
-        Ok(Inner { store, memory, alloc, free, call, tick })
+        Ok(Inner { store, memory, alloc, free, call, tick, fingerprint })
     }
 }
 
@@ -712,14 +768,20 @@ impl WasmApp {
         if lan {
             crate::lan::claim(name);
         }
-        let me = Arc::new(WasmApp { name: name.to_string(), blueprint, inner: Mutex::new(inner) });
+        let fingerprint = inner.fingerprint;
+        let timer_gen = Arc::new(AtomicU64::new(0));
+        let me = Arc::new(WasmApp { name: name.to_string(), blueprint, inner: Mutex::new(inner), fingerprint, timer_gen: timer_gen.clone() });
         if let Some(mut rx) = timer_rx {
             let weak = Arc::downgrade(&me);
             tokio::spawn(async move {
                 while let Some((secs, tag)) = rx.recv().await {
                     let weak = weak.clone();
+                    let (gen, now) = (timer_gen.clone(), timer_gen.load(Ordering::Relaxed));
                     tokio::spawn(async move {
                         tokio::time::sleep(std::time::Duration::from_secs(secs)).await;
+                        if gen.load(Ordering::Relaxed) != now {
+                            return; // 读过档：读档前定的不送
+                        }
                         let Some(app) = weak.upgrade() else { return };
                         let _ = tokio::task::spawn_blocking(move || app.request("notifications/qing/event", json!({ "kind": "timer", "tag": tag }))).await;
                     });
@@ -829,6 +891,80 @@ impl WasmApp {
             })
             .context("起不来定频的线程")?;
         Ok(())
+    }
+
+    /// 随时存档（ADR 0030 第 20 条）：拍下整块内存和数据目录里的文件。拿着实例的锁拍，所以总在两帧之间。
+    /// 格式：`QSAV`、指纹（8 字节）、内存（4 字节长度加内容）、文件个数（4 字节）、每个文件的名字和内容（各 4 字节长度加内容）。
+    pub fn snapshot(&self) -> Result<Vec<u8>> {
+        let g = self.inner.lock().unwrap();
+        let mem = g.memory.data(&g.store);
+        let mut out = Vec::with_capacity(mem.len() + 64);
+        out.extend_from_slice(SAVE_MAGIC);
+        out.extend_from_slice(&self.fingerprint.to_le_bytes());
+        put(&mut out, mem);
+        let files = self.data_files()?;
+        out.extend_from_slice(&(files.len() as u32).to_le_bytes());
+        for (name, body) in files {
+            put(&mut out, name.as_bytes());
+            put(&mut out, &body);
+        }
+        Ok(out)
+    }
+
+    /// 读档：内存和数据目录换成存档里的，停掉在放的声音，读档前定的 `after` 不再送。
+    /// 不是这个游戏、或者游戏换了版本，不读，说清楚。
+    pub fn restore(&self, save: &[u8]) -> Result<()> {
+        let mut r = Reader(save);
+        if r.take(4)? != SAVE_MAGIC {
+            bail!("不是存档");
+        }
+        let fp = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
+        if fp != self.fingerprint {
+            bail!("存档是这个 app 的另一个版本存的，读不了");
+        }
+        let mem = r.chunk()?;
+        let n = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
+        let mut files = Vec::new();
+        for _ in 0..n {
+            let name = String::from_utf8(r.chunk()?.to_vec()).context("存档里的文件名不对")?;
+            file_name(name.as_bytes()).context("存档里的文件名不对")?;
+            files.push((name, r.chunk()?.to_vec()));
+        }
+        let mut g = self.inner.lock().unwrap();
+        let g = &mut *g;
+        let have = g.memory.data_size(&g.store);
+        if mem.len() > have {
+            g.memory.grow(&mut g.store, (mem.len() - have).div_ceil(65536) as u64).context("内存长不到存档那么大")?;
+        }
+        let data = g.memory.data_mut(&mut g.store);
+        data[..mem.len()].copy_from_slice(mem);
+        data[mem.len()..].fill(0);
+        if let Some(dir) = &self.blueprint.data_dir {
+            for (name, _) in self.data_files()? {
+                std::fs::remove_file(dir.join(name))?;
+            }
+            for (name, body) in &files {
+                write_atomic(&dir.join(name), body)?;
+            }
+        }
+        self.blueprint.full.synth(|s| s.stop());
+        self.timer_gen.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// 数据目录里的文件（`data_write` 存的）：名字和内容。临时文件（. 开头）不算。
+    fn data_files(&self) -> Result<Vec<(String, Vec<u8>)>> {
+        let Some(dir) = &self.blueprint.data_dir else { return Ok(Vec::new()) };
+        let Ok(rd) = std::fs::read_dir(dir) else { return Ok(Vec::new()) };
+        let mut out = Vec::new();
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if file_name(name.as_bytes()).is_some() && e.path().is_file() {
+                out.push((name, std::fs::read(e.path())?));
+            }
+        }
+        out.sort();
+        Ok(out)
     }
 
     /// 整屏页的状态：系统往里交按键，从里取画面、要声音的样本。

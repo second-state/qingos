@@ -23,8 +23,12 @@ pub enum Gesture {
     SwipeHorizontal(i32),
     /// 电源键按下去了。
     Power,
-    /// 菜单键按下去了（ADR 0030：整屏页上它永远归系统）。
+    /// 菜单键按下又松开了，中间没按别的键（ADR 0030：整屏页上它永远归系统）。
     Menu,
+    /// 按住菜单键再按一个游戏键（位）：截图、调亮度（ADR 0030 第 21 条）。这个键不给游戏。
+    Chord(u32),
+    /// 音量键：加是 1，减是 -1。
+    Volume(i32),
 }
 
 const EV_SYN: u16 = 0;
@@ -37,6 +41,8 @@ const ABS_MT_POSITION_Y: u16 = 0x36;
 const BTN_LEFT: u16 = 0x110;
 const BTN_TOUCH: u16 = 0x14a;
 const KEY_POWER: u16 = 116;
+const KEY_VOLUMEDOWN: u16 = 114;
+const KEY_VOLUMEUP: u16 = 115;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -201,6 +207,49 @@ pub fn map_key(code: u16) -> Option<Option<u32>> {
     KEYMAP.iter().find(|(c, _)| *c == code).map(|(_, b)| *b)
 }
 
+/// 一个键按下或松开以后要做的事。
+#[derive(Debug, PartialEq)]
+pub enum KeyOut {
+    /// 游戏键按下（true）或松开（false）。
+    Bit(u32, bool),
+    Gesture(Gesture),
+    None,
+}
+
+/// 菜单键是组合键：按住它再按一个游戏键是一个组合，那个键不给游戏。
+/// 松开菜单键时没组合过，才算按了一下菜单键。
+#[derive(Default)]
+pub struct Chords {
+    held: bool,
+    used: bool,
+}
+
+impl Chords {
+    /// evdev 的一个键：`value` 1 是按下，0 是松开，2 是按着不放的连发（不算）。
+    pub fn key(&mut self, code: u16, value: i32) -> KeyOut {
+        match (code, map_key(code), value) {
+            (KEY_VOLUMEUP, _, 1) => KeyOut::Gesture(Gesture::Volume(1)),
+            (KEY_VOLUMEDOWN, _, 1) => KeyOut::Gesture(Gesture::Volume(-1)),
+            (_, Some(None), 1) => {
+                (self.held, self.used) = (true, false);
+                KeyOut::None
+            }
+            (_, Some(None), 0) => {
+                self.held = false;
+                if self.used { KeyOut::None } else { KeyOut::Gesture(Gesture::Menu) }
+            }
+            (_, Some(Some(bit)), 1) if self.held => {
+                self.used = true;
+                KeyOut::Gesture(Gesture::Chord(bit))
+            }
+            (_, Some(Some(bit)), 1) => KeyOut::Bit(bit, true),
+            // 松开总是交给游戏：组合里按过的键本来就没按下，清掉也没事。
+            (_, Some(Some(bit)), 0) => KeyOut::Bit(bit, false),
+            _ => KeyOut::None,
+        }
+    }
+}
+
 /// 读键盘和手柄：有方向键或手柄十字键的设备才读。按着的游戏键写进 [`BUTTONS`]，菜单键报 [`Gesture::Menu`]。
 /// 返回读的设备。没有就是空的（桌屏上没有键盘）。
 pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
@@ -216,7 +265,8 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
         };
         use std::os::unix::io::AsRawFd;
         let fd = file.as_raw_fd();
-        if !(has_key(fd, 103) || has_key(fd, 0x220)) {
+        // 音量键常在单独的一个设备上（掌机的 gpio-keys），也读。
+        if !(has_key(fd, 103) || has_key(fd, 0x220) || has_key(fd, KEY_VOLUMEUP)) {
             continue;
         }
         found.push(path.display().to_string());
@@ -225,6 +275,7 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
             .name("qing-buttons".into())
             .spawn(move || {
                 use std::sync::atomic::Ordering;
+                let mut chords = Chords::default();
                 let mut buf = [0u8; 24 * 16];
                 loop {
                     let n = match file.read(&mut buf) {
@@ -238,15 +289,15 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                         if ty != EV_KEY {
                             continue;
                         }
-                        match map_key(code) {
-                            Some(Some(bit)) if value == 1 => {
+                        match chords.key(code, value) {
+                            KeyOut::Bit(bit, true) => {
                                 BUTTONS.fetch_or(bit, Ordering::SeqCst);
                                 PRESSED.fetch_or(bit, Ordering::SeqCst);
                             }
-                            Some(Some(bit)) if value == 0 => {
+                            KeyOut::Bit(bit, false) => {
                                 BUTTONS.fetch_and(!bit, Ordering::SeqCst);
                             }
-                            Some(None) if value == 1 && tx.send(Gesture::Menu).is_err() => return,
+                            KeyOut::Gesture(g) if tx.send(g).is_err() => return,
                             _ => {}
                         }
                     }
@@ -368,5 +419,23 @@ mod tests {
         assert_eq!(map_key(1), Some(None));
         assert_eq!(map_key(0x13c), Some(None));
         assert_eq!(map_key(116), None);
+    }
+
+    /// 菜单键松开才算按了；按住它再按 A 是组合（截图），A 不给游戏；组合过的松开不叠菜单层。音量键单独报。
+    #[test]
+    fn menu_key_chords() {
+        let mut c = Chords::default();
+        assert_eq!(c.key(1, 1), KeyOut::None);
+        assert_eq!(c.key(1, 0), KeyOut::Gesture(Gesture::Menu));
+        assert_eq!(c.key(1, 1), KeyOut::None);
+        assert_eq!(c.key(45, 1), KeyOut::Gesture(Gesture::Chord(KEY_A)));
+        assert_eq!(c.key(45, 0), KeyOut::Bit(KEY_A, false));
+        assert_eq!(c.key(103, 1), KeyOut::Gesture(Gesture::Chord(1 << 0)), "按着菜单键再按上：调亮度");
+        assert_eq!(c.key(1, 0), KeyOut::None, "组合过：松开菜单键不叠菜单层");
+        assert_eq!(c.key(45, 1), KeyOut::Bit(KEY_A, true), "松开以后 A 照常给游戏");
+        assert_eq!(c.key(1, 2), KeyOut::None, "连发不算");
+        assert_eq!(c.key(KEY_VOLUMEUP, 1), KeyOut::Gesture(Gesture::Volume(1)));
+        assert_eq!(c.key(KEY_VOLUMEDOWN, 1), KeyOut::Gesture(Gesture::Volume(-1)));
+        assert_eq!(c.key(KEY_VOLUMEDOWN, 0), KeyOut::None);
     }
 }

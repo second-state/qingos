@@ -43,7 +43,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   测距两个：前面 TOF400C（VL53L1X），后面 TOF050C（VL6180X，11-08 到）。没地、有东西就停，闲逛的掉头。只在仿真里验过，到货照 README「测距」做。
   手机端（iOS）在平级的 `../vibeduck-ios` 仓库：摇杆、设置（含轮滑、叫法、策略）、配网，鸭子的确认在手机上按（ADR 0026）。接口在 docs/PHONE.md。
   只在模拟器里对着仿真验过。不做 Android。
-- **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，硬件没买）：ADR 0030（11-10 定）。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。
+- **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，11-10 买了，约 11-18 到 11-20 到货）：ADR 0030（11-10 定）。游戏是占整屏的 app，开发机上的 agent 用 `qgame` 和 Skill 做。
   11-10 开发机上跑通：四样能力在 `qmcp::full`，`qgame run / --headless / shot` 在 `crates/qgame`，测试 app 是 `crates/qgame/block`。
   11-10 接进设备。机型 `game` 先只在 QEMU 里出（ADR 0031，借 UNO Q 的内核）：`MACHINE=game ARCH=arm64 image/docker/build.sh`。
   家只列整屏 app，十字键选按钮、A 按、B 回；菜单键（Esc）叠上菜单层；声音混进 qaudio。`image/game-test.sh` 全过。

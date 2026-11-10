@@ -169,6 +169,10 @@ async fn main() -> Result<()> {
             rotate: cfg.screen.rotate,
             home_full: cfg.screen.home == "full",
             mic: cfg.audio.mic,
+            tabs: cfg.screen.tabs,
+            settings: cfg.screen.settings.clone(),
+            factory: cfg.screen.factory,
+            knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),

@@ -90,7 +90,7 @@ image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）
 
 ### Issue tracker
 
-issue 放在 GitHub（longzhi/qing），用 `gh` 读写。见 `docs/agents/issue-tracker.md`。
+issue 放在 GitHub（longzhi/qingos），用 `gh` 读写。见 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

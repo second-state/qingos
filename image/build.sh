@@ -99,7 +99,7 @@ echo "== app（wasm）：$WASM_PKGS"
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
 COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
-# .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qing#3）。
+# .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qingos#3）。
 if [ -n "$QCAPS" ]; then
   mkdir -p "$ROOT/apps/qcaps/bin"
   cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"

@@ -400,7 +400,7 @@ impl WasmApp {
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，和这里的引擎同一个版本。
             unsafe { Module::deserialize_file(engine, path) }.map_err(|e| {
-                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qing#3）。说清楚怎么办。
+                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qingos#3）。说清楚怎么办。
                 if format!("{e:#}").contains("incompatible") {
                     anyhow::anyhow!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
                 } else {
@@ -1101,7 +1101,7 @@ fn http(req: &Value) -> Value {
 mod tests {
     use super::*;
 
-    /// 运行时换了 wasmtime 版本：旧的 .cwasm 认不了，错里要说清楚去重新打包（longzhi/qing#3）。
+    /// 运行时换了 wasmtime 版本：旧的 .cwasm 认不了，错里要说清楚去重新打包（longzhi/qingos#3）。
     #[test]
     fn a_cwasm_from_another_wasmtime_says_repack() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list/bin/list.cwasm");

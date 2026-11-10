@@ -1075,3 +1075,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `image/run.sh` 加 `QING_TOUCH=0`：不接 virtio-tablet。原来 QEMU 里的机型 game 有触摸，和真机不一样。
 - qscreen 加测试 `machine_without_mic_or_touch`。`image/game-test.sh` 加「没有触摸设备」一项。
 - 没做：设置页的列表超过一页时，十字键选不到下面的行（只有家会跟着滚），提示还写「往上划」。
+
+## 2026-11-10 CSI 摄像头停在内核和设备树
+
+- 小黄鸭的摄像头改用陆吾的音视频扩展板（UVC，一个多月后到）。擎已经认 UVC，不靠 CSI。
+- dragon 定：CSI 停在 PR #94。IMX219 模块到了只插上看内核认不认，证明自己做扩展板时这条路通。
+- `camera.rs` 里给 CSI 去马赛克、压 JPEG 那部分不写。hardware.md「2026-11-08 CSI 摄像头」记了。

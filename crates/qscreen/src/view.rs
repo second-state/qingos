@@ -4342,6 +4342,9 @@ mod tests {
         let mut vht = v.clone();
         vht.sys = Sys::Halted;
         cases.push(("pixel-halted", vht));
+        let mut vi = v.clone();
+        vi.sys = Sys::InstallAsk { title: "烈空战机".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        cases.push(("pixel-install", vi));
         // 英文界面（机型 game 默认）：家、菜单层、存档、系统页（第一页有语言那行）、问话、表。名字是清单的 title。
         let mut ve = v.clone();
         ve.lang = "en".into();

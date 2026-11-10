@@ -1,23 +1,22 @@
 #!/usr/bin/env bash
-# 整屏 app 在 QEMU 里跑（ADR 0030 第 1 步）：键盘当游戏键，屏上看画面，said.wav 里听声音。要对上：
-#   运行时找到键盘（「按键状态」）；控制台开 block，屏上是它的画面（放大、居中、四周黑边）；
-#   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；B 退出。
-# block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps。
+# 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
+#   开机到家，家上只列整屏 app；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
+#   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；B 退出回家；再选第一款样板游戏开。
+# block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
 #
-#   ARCH=arm64 image/docker/build.sh   # 先出镜像（桌屏的机型就行，要有屏）
-#   image/game-test.sh                 # 约两分钟
+#   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   image/game-test.sh                              # 约两分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-[ -f "$OUT/rootfs/etc/qing.toml" ] || { echo "没有 image/out/unoq：先 ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
 LOG=$OUT/game.log
 SAID=$OUT/game-said.wav
 SHOTS=$OUT/game-shots
 STATE=$OUT/game-state.img
 MON=$OUT/game-monitor.sock
 FIFO=$OUT/game.fifo
-CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 
 echo "== 编 block（wasm，再编成 arm64 的本机码）"
 cargo build --release --quiet --target wasm32-unknown-unknown -p qgame-block || exit 1
@@ -34,18 +33,7 @@ wait_for() {  # 等「$1」出现，最多 $2 秒
   for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done
   return 1
 }
-code() { clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2; }
-
-# 第一次开机：arm64 的镜像用板子的配置，音箱指着板载声卡，QEMU 里没有。从控制台换成 QEMU 的声卡，重启生效。
-echo "== 第一次开机：音箱换成 QEMU 的声卡"
-( QING_STATE=$STATE QING_DEV=1 QING_MONITOR=$MON ARCH=arm64 timeout 200 image/run.sh < /dev/null > "$LOG" 2>&1 ) & Q=$!
-wait_for "它在等你说话" 150 || { echo "  FAIL 第一次开机没起来，看 $LOG"; kill $Q; exit 1; }
-curl -s -m 5 -H "X-Qing-Code: $(code)" -X POST -d '{"alsa":"auto","capture":"auto","mixer":[]}' "$CON/api/audio" | grep -q '"ok":true' || echo "  FAIL 换声卡"
-curl -s -m 5 -H "X-Qing-Code: $(code)" -X POST "$CON/api/reboot" >/dev/null
-wait $Q 2>/dev/null
-rm -f "$MON"
-echo "== 第二次开机：开 block"
-( QING_STATE=$STATE QING_DEV=1 QING_MONITOR=$MON QING_SAID=$SAID ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+( QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_SAID=$SAID ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
 trap 'kill $Q 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 fail=
@@ -69,6 +57,27 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
+# 选中框：第二张比第一张多出两百个以上强调色（默认主题的蓝 #0071e3 附近）的点。「开」字本身也是强调色，所以要比。
+more_focus() {
+  python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
+import sys
+def blue(f):
+    px = open(f, "rb").read().split(maxsplit=4)[4]
+    return sum(1 for i in range(0, len(px) - 2, 3) if px[i] < 40 and 90 < px[i + 1] < 140 and px[i + 2] > 200)
+a, b = blue(sys.argv[1]), blue(sys.argv[2])
+print(f"  强调色的点 {a} → {b}")
+sys.exit(0 if b - a > 200 else 1)
+PY
+}
+# 两张截图有一半以上的点不一样：换了一屏。
+differs() {
+  python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
+import sys
+a, b = (open(f, "rb").read().split(maxsplit=4)[4] for f in sys.argv[1:3])
+n = sum(1 for i in range(0, min(len(a), len(b)), 30) if abs(a[i] - b[i]) > 30)
+sys.exit(0 if n > len(a) // 30 // 2 else 1)
+PY
+}
 # 屏上最多的颜色是不是 block 的底色（深蓝）。
 mostly_game() {
   python3 -I - "$SHOTS/$1.ppm" <<'PY'
@@ -84,10 +93,15 @@ PY
 
 check "开机" wait_for "它在等你说话" 150
 check "运行时找到键盘" wait_for "按键状态 /dev/input" 1
-code=$(code)
-curl -s -m 5 -H "X-Qing-Code: $code" -X POST -d '{"app":"block"}' "$CON/api/full" | grep -q '"ok":true'
-check "控制台开了 block" test $? -eq 0
 sleep 2
+shot 0-home
+! mostly_game 0-home; check "开机到家，不是游戏的画面" test $? -eq 0
+# 第一下出选中框（第一个按钮），再下三下到第四个：block。
+for _ in 1 2 3 4; do mon "sendkey down"; sleep 0.4; done
+sleep 0.5
+shot 0-focus
+check "按十字键出选中框" more_focus 0-home 0-focus
+mon "sendkey x"; sleep 2
 shot 1-open
 check "屏上是 block 的画面" mostly_game 1-open
 read -r x1 _ <<<"$(block_at 1-open)"
@@ -128,7 +142,12 @@ check "菜单层叠着时游戏停着，右键不算（${x2:-?} → ${x4:-?}）"
 mon "sendkey esc"; sleep 0.5
 mon "sendkey z"; sleep 1   # 菜单层上 B 是退出
 shot 5-exit
-! mostly_game 5-exit; check "按 B 退出，回到系统的页" test $? -eq 0
+! mostly_game 5-exit; check "按 B 退出，回到家" test $? -eq 0
+# 选中框还在 block 上：往上三下到第一款样板游戏，按 A 开。
+for _ in 1 2 3; do mon "sendkey up"; sleep 0.4; done
+mon "sendkey x"; sleep 3
+shot 6-sample
+check "选第一款样板游戏开，换了一屏" differs 5-exit 6-sample
 clean | grep -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
 if [ -z "$fail" ]; then echo "== 整屏 app 在 QEMU 里走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi

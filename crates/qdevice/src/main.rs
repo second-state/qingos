@@ -167,6 +167,7 @@ async fn main() -> Result<()> {
             layout: cfg.screen.layout.clone(),
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
+            home_full: cfg.screen.home == "full",
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),

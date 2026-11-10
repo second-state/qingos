@@ -105,6 +105,8 @@ pub struct Options {
     pub quiet: (String, String),
     /// 屏转几度用：0 / 90 / 180 / 270。90 和 270 时画面按面板的宽高对调来排。
     pub rotate: u32,
+    /// 家只列跑着的整屏 app（ADR 0031）。
+    pub home_full: bool,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -411,6 +413,10 @@ pub(crate) struct View {
     pub full: Option<(String, Arc<dyn FullApp>)>,
     /// 整屏页上按了菜单键：系统层叠在上面，app 停着。
     pub full_menu: bool,
+    /// 家只列整屏 app（ADR 0031）。
+    pub home_full: bool,
+    /// 十字键选中的那个按钮：屏上看得到的按钮里的第几个（ADR 0031）。没按过十字键是 None，不画选中框。
+    pub focus: Option<usize>,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
@@ -493,6 +499,8 @@ impl Default for View {
             full_apps: Arc::new(Vec::new),
             full: None,
             full_menu: false,
+            home_full: false,
+            focus: None,
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
@@ -629,7 +637,11 @@ impl Face {
             anyhow::bail!("没找到字体（{}），不开屏", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View::default()));
-        view.lock().unwrap().rotate = rot.degrees;
+        {
+            let mut v = view.lock().unwrap();
+            v.rotate = rot.degrees;
+            v.home_full = opts.home_full;
+        }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
 
@@ -767,7 +779,7 @@ impl Face {
                                 }
                             }
                             Gesture::Power => view::power_key(&mut v),
-                            Gesture::Menu => {}
+                            Gesture::Menu => v.tab = Tab::Home,
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -789,6 +801,7 @@ impl Face {
             let landscape = qui::kit::is_landscape(size.0, size.1);
             let quiet = qcore::config::RhythmCfg { quiet_from: opts.quiet.0.clone(), quiet_to: opts.quiet.1.clone(), hold_while_talking: true };
             let bus3 = bus.clone();
+            let touch3 = touch.clone();
             let mut screen = screen;
             std::thread::Builder::new()
                 .name("qscreen".into())
@@ -849,6 +862,12 @@ impl Face {
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
                             ring = view::hold_tick(&mut v);
+                            // 家只列整屏 app：写清单里的中文名。第一次见到才读清单。
+                            if v.home_full && v.full.is_none() && v.tab == Tab::Home {
+                                for (name, _) in (v.full_apps)() {
+                                    v.note_title(&name);
+                                }
+                            }
                             if let Some(name) = FULL_OPEN.lock().unwrap().take() {
                                 view::open_full(&mut v, &name);
                             }
@@ -861,6 +880,26 @@ impl Face {
                                 } else if down & input::KEY_B != 0 {
                                     v.full = None;
                                     v.full_menu = false;
+                                }
+                            } else if v.full.is_none() && down != 0 {
+                                // 没有触摸也能用：十字键选按钮，A 按，B 回（ADR 0031）。
+                                let picked = {
+                                    let h = hits.lock().unwrap();
+                                    view::nav(&mut v, down, &h.hits, &h.actions)
+                                };
+                                if let Some((id, act)) = picked {
+                                    v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
+                                    let before = (v.tab, v.page);
+                                    if let view::Act::Key(b) = act {
+                                        touch3.press(b);
+                                    } else {
+                                        let st = store.lock().unwrap().clone();
+                                        view::act(&mut v, act, &bus3, st.as_deref());
+                                    }
+                                    // 换了一页：选中框收起，下一下十字键从页上第一个按钮选起。
+                                    if (v.tab, v.page) != before {
+                                        v.focus = None;
+                                    }
                                 }
                             }
                         }
@@ -941,6 +980,10 @@ impl Face {
                             let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
+                            if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
+                                let scale = q.scale();
+                                view::focus_ring(&mut q.canvas, area, scale);
+                            }
                             // 一帧画了多久：超过 100 毫秒才记（板子上看玻璃、虚化贵不贵）。
                             let ms = t0.elapsed().as_millis();
                             if ms > 100 {
@@ -1290,6 +1333,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.place == b.place
         && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
         && a.full_menu == b.full_menu
+        && a.focus == b.focus
         && a.factory_ask == b.factory_ask
         && a.reset_ask == b.reset_ask
         && a.dev == b.dev

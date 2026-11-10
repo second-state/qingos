@@ -586,6 +586,95 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
     }
 }
 
+/// 屏上看得到的按钮，按出现的先后。十字键在这里面选（ADR 0031）。
+fn focusable<'a>(hits: &[qui::Hit], actions: &'a [(u32, Act)]) -> Vec<&'a (u32, Act)> {
+    actions.iter().filter(|(id, _)| hits.iter().any(|h| h.id == *id)).collect()
+}
+
+/// 按了游戏键（`down` 是这一圈按下过的位）：十字键挪选中框，B 回一层。按了 A 交回选中的按钮，照点了它做。
+/// 第一下只出选中框，在页上第一个按钮。上、左往前挪，下、右往后挪，到头绕回来。
+pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, Act)]) -> Option<(u32, Act)> {
+    const UP: u32 = 1 << 0;
+    const DOWN: u32 = 1 << 1;
+    const LEFT: u32 = 1 << 2;
+    const RIGHT: u32 = 1 << 3;
+    v.touched = Instant::now();
+    if down & crate::input::KEY_B != 0 {
+        if v.entry.is_some() {
+            v.entry = None;
+        } else if v.tab == Tab::Settings && v.page != Page::Index {
+            v.page = Page::Index;
+        } else {
+            v.tab = Tab::Home;
+        }
+        v.focus = None;
+        return None;
+    }
+    let list = focusable(hits, actions);
+    let n = list.len();
+    if n == 0 {
+        return None;
+    }
+    if down & (UP | DOWN | LEFT | RIGHT) != 0 {
+        v.focus = Some(match v.focus {
+            // 第一下：页上第一个按钮，左栏切页的不算。
+            None => list.iter().position(|(_, a)| !matches!(a, Act::Tab(_))).unwrap_or(0),
+            Some(i) if down & (UP | LEFT) != 0 => (i.min(n - 1) + n - 1) % n,
+            Some(i) => (i.min(n - 1) + 1) % n,
+        });
+    }
+    if down & crate::input::KEY_A != 0 {
+        let i = v.focus.map(|i| i.min(n - 1))?;
+        v.focus = Some(i);
+        return Some(list[i].clone());
+    }
+    None
+}
+
+/// 选中框画在哪：选中的那个按钮的点中区。
+pub(crate) fn focused_area(v: &View, hits: &[qui::Hit], actions: &[(u32, Act)]) -> Option<qui::Area> {
+    let list = focusable(hits, actions);
+    let (id, _) = list.get(v.focus?.min(list.len().checked_sub(1)?))?;
+    hits.iter().find(|h| h.id == *id).map(|h| h.area)
+}
+
+/// 选中框：按钮外面一圈强调色的圆角框。
+pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
+    let pad = 6.0 * scale;
+    let r = area.inset(-pad, -pad, -pad, -pad);
+    if let Some(path) = qui::canvas::rrect_path(r, 14.0 * scale) {
+        cv.stroke(&path, 4.0 * scale, accent());
+    }
+}
+
+/// 家只列整屏 app（机型 game，ADR 0031）：一行一个，点了（或选中按 A）就开。
+fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+    let apps = (v.full_apps)();
+    let mut rows = Vec::new();
+    if !v.note.is_empty() {
+        rows.push(El::text(v.note.clone(), TextStyle::new(fs_body(), red())));
+        rows.push(El::Space(0.0, 18.0));
+    }
+    if apps.is_empty() {
+        rows.push(El::text("还没有整屏的 app。", TextStyle::new(fs_body(), ink2())));
+    }
+    for (name, _) in &apps {
+        let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
+        rows.push(
+            El::row(vec![
+                El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                El::fill(),
+                button_s(b.id(Act::OpenFull(name.clone())), "开"),
+            ])
+            .pad(Edges::new(10.0, 20.0, 10.0, 20.0)),
+        );
+        rows.push(El::Divider);
+    }
+    rows.push(El::vfill());
+    rows.push(El::text("十字键选，A 开，菜单键回来", TextStyle::new(fs_small(), ink3())));
+    right_column(h1("app"), Some(status), rows, landscape)
+}
+
 /// 开一个整屏 app：在跑着的整屏 app 里按名字找。找不到就说一声。
 pub(crate) fn open_full(v: &mut View, name: &str) {
     match (v.full_apps)().into_iter().find(|(n, _)| n == name) {
@@ -823,6 +912,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
+            Tab::Home if v.home_full => full_home(v, &mut b, status, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
             Tab::Settings => settings(v, &mut b, data, status, landscape),
@@ -3278,6 +3368,44 @@ mod tests {
         let bus = qcore::Bus::new();
         act(&mut v, Act::FullClose, &bus, None);
         assert!(v.full.is_none() && !v.full_menu);
+    }
+
+    /// 十字键选按钮（ADR 0031）：家只列整屏 app 时第一个按钮是第一款的「开」；下、上绕着挪；A 交回选中的；B 从设置回家。
+    #[test]
+    fn dpad_moves_focus_and_presses() {
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+        }
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.home_full = true;
+        v.full_apps = std::sync::Arc::new(|| ["a", "b", "c"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        let hits = q.render(&tree.el, None);
+        let (down, up, a, b) = (1 << 1, 1 << 0, crate::input::KEY_A, crate::input::KEY_B);
+        // 左栏的三个切页按钮排在前面：第一下跳过它们，选中「a」的「开」。
+        assert!(nav(&mut v, down, &hits, &tree.actions).is_none());
+        assert_eq!(v.focus, Some(3), "第一下只出选中框，在页上第一个按钮");
+        assert!(focused_area(&v, &hits, &tree.actions).is_some());
+        for _ in 0..4 {
+            nav(&mut v, up, &hits, &tree.actions);
+        }
+        assert_eq!(v.focus, Some(5), "往上挪到第一个以后绕到最后一个");
+        nav(&mut v, up, &hits, &tree.actions);
+        let (_, act) = nav(&mut v, a, &hits, &tree.actions).expect("A 交回选中的按钮");
+        assert!(matches!(act, Act::OpenFull(ref n) if n == "b"), "{act:?}");
+        v.tab = Tab::Settings;
+        v.page = Page::Apps;
+        nav(&mut v, b, &hits, &tree.actions);
+        assert_eq!((v.tab, v.page), (Tab::Settings, Page::Index));
+        nav(&mut v, b, &hits, &tree.actions);
+        assert_eq!(v.tab, Tab::Home);
     }
 
     /// 设计稿要用的所有字体：字体目录整个载入。

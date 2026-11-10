@@ -14,7 +14,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/powercut-test.sh` | 随机断电八次再开机（x86） |
 | `image/boot-fallback-test.sh` | 升级退回，真的 systemd-boot |
 | `image/duck-test.sh` | 小黄鸭的镜像对着仿真走 |
-| `image/game-test.sh` | 整屏 app：键盘当按键，看画面、听 880 Hz、菜单层（arm64，开两次机） |
+| `image/game-test.sh` | 机型 game：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=game` 的镜像） |
 | `image/screen-tour.sh` | 开机走一遍截图到 image/out/shots/ |
 | `apps/family/tour.sh` | 家庭时光屏的巡礼（先出 `PRODUCT=family-display` 的镜像） |
 

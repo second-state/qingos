@@ -81,6 +81,17 @@ impl Form {
         }
     }
 
+    /// 设置的列表一页放几行（`sections` 是模型页、agent 页那种按段放的，一段算一行）。
+    /// 照屏上放得下定：掌机的屏矮，像素主题的字又取 12 点的整数倍，一行两排字的列表只放得下两行（11-10 在截图上量的）。
+    pub fn list_rows(self, sections: bool) -> usize {
+        match (self, sections) {
+            (Form::Handheld, false) => 2,
+            (Form::Handheld, true) => 3,
+            (_, false) => 6,
+            (_, true) => 10,
+        }
+    }
+
     /// 像素画法开着时，一个画点放大成几个屏上的点（ADR 0030 第 19 条）。
     /// 字和按钮的大小不跟它变（画布按宽算比例），变的是像素画的点有多粗：屏的点越密，放得越大。
     /// 掌机 720×480 在 360×240 上画。别的屏幕类型还没有用像素主题的产品，先取 3。
@@ -122,6 +133,14 @@ pub struct Options {
     pub home_full: bool,
     /// 机型有麦克风（qing.toml 的 `[audio] mic`）。没有就不画卡流入口、模型和声音的图标、灯环状态。
     pub mic: bool,
+    /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
+    pub tabs: bool,
+    /// 设置首页列哪几项（`[screen] settings`）。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画不画「出厂系统」（`[screen] factory`）。
+    pub factory: bool,
+    /// 机型有旋钮（接着 MCU 的桥）。停下页的提示按它写。
+    pub knob: bool,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -499,6 +518,14 @@ pub(crate) struct View {
     pub home_full: bool,
     /// 机型有麦克风。没有就不画说话的东西。
     pub mic: bool,
+    /// 画「家 / 卡流 / 设置」那排入口。
+    pub tabs: bool,
+    /// 设置首页列哪几项。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画「出厂系统」。
+    pub has_factory: bool,
+    /// 机型有旋钮。
+    pub knob: bool,
     /// 十字键选中的那个按钮：屏上看得到的按钮里的第几个（ADR 0031）。没按过十字键是 None，不画选中框。
     pub focus: Option<usize>,
     /// 喇叭音量 0..100：运行时报的 `Event::Volume`。菜单层上写着。
@@ -605,6 +632,10 @@ impl Default for View {
             full_menu: false,
             home_full: false,
             mic: true,
+            tabs: true,
+            settings: Vec::new(),
+            has_factory: true,
+            knob: true,
             focus: None,
             home_top: 0,
             volume: 100,
@@ -769,6 +800,10 @@ impl Face {
             v.rotate = rot.degrees;
             v.home_full = opts.home_full;
             v.mic = opts.mic;
+            v.tabs = opts.tabs;
+            v.settings = opts.settings.clone();
+            v.has_factory = opts.factory;
+            v.knob = opts.knob;
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));

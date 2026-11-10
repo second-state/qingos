@@ -921,6 +921,12 @@ pub struct ScreenCfg {
     pub rotate: u32,
     /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
     pub home: String,
+    /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
+    pub tabs: bool,
+    /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
+    pub factory: bool,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -961,6 +967,9 @@ impl Default for ScreenCfg {
             layout: None,
             rotate: 0,
             home: String::new(),
+            tabs: true,
+            settings: Vec::new(),
+            factory: true,
         }
     }
 }

@@ -47,6 +47,9 @@ device = "/dev/dri/card0"
 form = "handheld"                    # 掌机：像素画法开着时一个点放大 2 倍（Form::pixel_size）
 front_secs = 45
 home = "full"                        # 家只列整屏 app（ADR 0031）
+tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
+settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪
+factory = false                      # 系统页不画「出厂系统」：那是 UNO Q 上的
 
 [rhythm]
 quiet_from = ""

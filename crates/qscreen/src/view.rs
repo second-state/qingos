@@ -215,6 +215,8 @@ pub enum Act {
     EntryDone,
     /// 表上的「显示」「隐藏」：口令明着看还是圆点。
     Reveal,
+    /// 设置的列表上「往下翻」「往上翻」：没有触摸的设备用十字键翻页（ADR 0031）。带的是翻到第几行。
+    ListPage(usize),
     BackendAdd,
     BackendEdit(String),
     BackendDelete(String),
@@ -269,6 +271,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Tab(t) => {
             v.tab = t;
             v.list_scroll = 0;
+            // 回到家，整屏 app 的列表从头列。
+            v.home_top = 0;
             // 从别处进设置，先看入口列表。
             if t == Tab::Settings {
                 v.page = Page::Index;
@@ -507,6 +511,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 e.kind = k;
             }
         }
+        Act::ListPage(start) => {
+            v.list_scroll = start;
+            v.focus = None; // 换了一页：十字键从页上第一个按钮选起
+        }
         Act::Reveal => {
             if let Some(e) = v.entry.as_mut() {
                 e.reveal = !e.reveal;
@@ -732,6 +740,7 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             v.page = Page::Index;
         } else {
             v.tab = Tab::Home;
+            v.home_top = 0;
         }
         v.focus = None;
         return None;
@@ -831,7 +840,12 @@ fn full_home(v: &View, b: &mut B, status: El, landscape: bool) -> El {
         (n, 0) => format!("上面还有 {n} 个"),
         (a, b) => format!("上面还有 {a} 个，下面还有 {b} 个"),
     };
-    rows.push(El::text(hint, TextStyle::new(fs_small(), ink3())));
+    // 没有那排入口：设置在最下面一行，十字键选到最后就是它。
+    if v.tabs {
+        rows.push(El::text(hint, TextStyle::new(fs_small(), ink3())));
+    } else {
+        rows.push(El::row(vec![El::text(hint, TextStyle::new(fs_small(), ink3())), El::fill(), button_s(b.id(Act::Tab(Tab::Settings)), "设置")]).cross(Cross::Center));
+    }
     right_column(h1("app"), Some(status), rows, landscape)
 }
 
@@ -1116,12 +1130,15 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 三个入口在浮着的栏里（照 iOS 的标签栏）：竖屏贴屏底，横屏在顶上那条的中间（照 iPad，屏不够高）。
     // 顶上一条：钟、日期、状态。原来的左栏不用了。
     // 没有麦克风的机型没有卡流：卡流里多半是说过的话。
-    let mut tabs = vec![(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home)];
-    if v.mic {
-        tabs.push((b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream));
-    }
-    tabs.push((b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings));
-    let bar = tab_bar(&tabs);
+    // 机型不要那排入口（`[screen] tabs = false`）：不搭，也不占按钮。
+    let bar = v.tabs.then(|| {
+        let mut tabs = vec![(b.id(Act::Tab(Tab::Home)), Glyph::Home, "家", v.tab == Tab::Home)];
+        if v.mic {
+            tabs.push((b.id(Act::Tab(Tab::Stream)), Glyph::Stream, "卡流", v.tab == Tab::Stream));
+        }
+        tabs.push((b.id(Act::Tab(Tab::Settings)), Glyph::Settings, "设置", v.tab == Tab::Settings));
+        tab_bar(&tabs)
+    });
     let ring = v.ring.unwrap_or(RingState::Idle);
     let (label, color) = ring_label(ring);
     let blink = v.blink_until.is_some();
@@ -1151,7 +1168,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         }
     }
     let right = match &v.sys {
-        Sys::Halted => halted(&mut b, landscape),
+        Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
         _ => match v.tab {
@@ -1161,7 +1178,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if v.home_full => full_home(v, &mut b, status, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
-            Tab::Settings => settings(v, &mut b, data, status, landscape),
+            Tab::Settings => settings(v, &mut b, data, status, form, landscape),
         },
     };
     // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。按住 3 秒进设置。
@@ -1174,13 +1191,16 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             _ => right,
         }
     } else {
-        if landscape {
-            El::col(vec![top_bar(clock, date, Some(bar), status_top), right]).pad(Edges::new(28.0, 0.0, 0.0, 0.0)).h(Len::Fill(1.0))
-        } else {
-            let body = El::col(vec![top_bar(clock, date, None, status_top), right]).h(Len::Fill(1.0));
-            // 底下留出入口栏的高，内容不被它盖住。
-            let body = El::boxed(Surface::None, 0.0, body).pad(Edges::new(0.0, 0.0, 0.0, 100.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
-            El::stack(body, tab_bar_bottom(bar))
+        // 机型不要那排入口：顶上只有钟和状态，底下不留空。
+        match bar {
+            None => El::col(vec![top_bar(clock, date, None, status_top), right]).pad(Edges::new(if landscape { 28.0 } else { 0.0 }, 0.0, 0.0, 0.0)).h(Len::Fill(1.0)),
+            Some(bar) if landscape => El::col(vec![top_bar(clock, date, Some(bar), status_top), right]).pad(Edges::new(28.0, 0.0, 0.0, 0.0)).h(Len::Fill(1.0)),
+            Some(bar) => {
+                let body = El::col(vec![top_bar(clock, date, None, status_top), right]).h(Len::Fill(1.0));
+                // 底下留出入口栏的高，内容不被它盖住。
+                let body = El::boxed(Surface::None, 0.0, body).pad(Edges::new(0.0, 0.0, 0.0, 100.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
+                El::stack(body, tab_bar_bottom(bar))
+            }
         }
     };
     Tree { el, actions: b.actions }
@@ -2753,9 +2773,10 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
     };
     let user_apps = d.apps.iter().filter(|a| a.3).count();
     // 每个入口一块彩色小方块，白色的线（照 iOS 的设置）；颜色从主题来。
-    let rows = vec![
-        nav_row_tile(b.id(Act::Page(Page::System)), Glyph::Chip, Some(ink2()), "系统", Some(if v.muted { format!("{system} · 静音") } else { system })),
-        nav_row_tile(b.id(Act::Page(Page::Wifi)),
+    // 每一项带名字：机型的 `[screen] settings` 挑哪几项，顺序照这里。没写全列。
+    let all = vec![
+        ("system", Page::System, Glyph::Chip, Some(ink2()), "系统", Some(if v.muted { format!("{system} · 静音") } else { system })),
+        ("wifi", Page::Wifi,
             Glyph::Wifi,
             Some(accent()),
             "Wi‑Fi",
@@ -2765,8 +2786,8 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
                 None => "没连 Wi‑Fi".into(),
             }),
         ),
-        nav_row_tile(b.id(Act::Page(Page::Place)), Glyph::Home, Some(orange()), "家在哪", Some(v.place.current.clone().unwrap_or_else(|| "还没设".into()))),
-        nav_row_tile(b.id(Act::Page(Page::Model)),
+        ("place", Page::Place, Glyph::Home, Some(orange()), "家在哪", Some(v.place.current.clone().unwrap_or_else(|| "还没设".into()))),
+        ("model", Page::Model,
             Glyph::Cloud,
             Some(purple()),
             "模型",
@@ -2776,11 +2797,11 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
                 None => "没有模型".into(),
             }),
         ),
-        nav_row_tile(b.id(Act::Page(Page::Agents)), Glyph::Agent, Some(green()), "agent", Some(format!("{state} · {} 个人格", v.agents.len()))),
-        nav_row_tile(b.id(Act::Page(Page::Perms)), Glyph::Key, Some(ink2()), "权限", Some(format!("{} 条", d.grants.len()))),
-        nav_row_tile(b.id(Act::Page(Page::Memory)), Glyph::Bookmark, Some(purple()), "记住的事", Some(format!("{} 条", d.facts.len()))),
-        nav_row_tile(b.id(Act::Page(Page::Apps)), Glyph::Apps, Some(accent()), "app", Some(format!("{} 个，{user_apps} 个后装", d.apps.len()))),
-        nav_row_tile(b.id(Act::Page(Page::Screen)),
+        ("agents", Page::Agents, Glyph::Agent, Some(green()), "agent", Some(format!("{state} · {} 个人格", v.agents.len()))),
+        ("perms", Page::Perms, Glyph::Key, Some(ink2()), "权限", Some(format!("{} 条", d.grants.len()))),
+        ("memory", Page::Memory, Glyph::Bookmark, Some(purple()), "记住的事", Some(format!("{} 条", d.facts.len()))),
+        ("apps", Page::Apps, Glyph::Apps, Some(accent()), "app", Some(format!("{} 个，{user_apps} 个后装", d.apps.len()))),
+        ("screen", Page::Screen,
             Glyph::Image,
             Some(green()),
             "屏幕",
@@ -2790,17 +2811,26 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
             }),
         ),
     ];
-    let content = if landscape {
+    let rows: Vec<El> = all
+        .into_iter()
+        .filter(|e| v.settings.is_empty() || v.settings.iter().any(|k| k == e.0))
+        .map(|(_, page, glyph, color, title, sub)| nav_row_tile(b.id(Act::Page(page)), glyph, color, title, sub))
+        .collect();
+    // 四项以内一列就放得下（机型 game 只列三项）。
+    let content = if landscape && rows.len() > 4 {
         let mut left = rows;
-        let right = left.split_off(5);
+        // 左栏多放一个：九项是五和四。
+        let right = left.split_off(left.len().div_ceil(2));
         vec![El::row(vec![group(left), El::Space(28.0, 0.0), group(right)]).cross(Cross::Start)]
     } else {
         vec![group(rows)]
     };
-    right_column(h1("设置"), Some(status), content, landscape)
+    // 没有那排入口：页头带返回键回家。
+    let head = if v.tabs { h1("设置") } else { page_head(b.id(Act::Tab(Tab::Home)), "设置") };
+    right_column(head, Some(status), content, landscape)
 }
 
-fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape: bool) -> El {
     if v.page == Page::Index {
         return settings_index(v, b, d, status, landscape);
     }
@@ -2817,18 +2847,23 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
                 .iter()
                 .map(|(k, val)| list_row(El::text(k.clone(), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(val.clone())), vec![]))
                 .collect();
-            rows.push(list_row(
-                El::text("静音", TextStyle::new(fs_row_h(), ink()).leading(1.2)),
-                Some(meta("只画不念")),
-                vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
-            ));
+            // 静音是不念字：没有麦克风的机型不说话，不画。
+            if v.mic {
+                rows.push(list_row(
+                    El::text("静音", TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                    Some(meta("只画不念")),
+                    vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
+                ));
+            }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
             let (line, right) = if v.factory_ask {
                 ("下次开机进出厂系统，现在重启。回擎要在出厂系统里装。", vec![button_s(b.id(Act::Factory(false)), "取消"), button_s(b.id(Act::Factory(true)), "确定")])
             } else {
                 ("重启进板子出厂的系统", vec![button_s(b.id(Act::Factory(true)), "回出厂系统")])
             };
-            rows.push(list_row(El::text("出厂系统", TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(line)), right));
+            if v.has_factory {
+                rows.push(list_row(El::text("出厂系统", TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(line)), right));
+            }
             // 恢复出厂：清人的数据，固件和数据盘留着。点一次问一句，再点才做。
             let (line, right) = if v.reset_ask {
                 ("授权、设置、key、Wi‑Fi 口令、后装的 app 都清掉，找不回来。现在重启。", vec![button_s(b.id(Act::Reset(false)), "取消"), button_s(b.id(Act::Reset(true)), "清掉")])
@@ -2931,13 +2966,20 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> E
         (title, rows)
     };
     let total = rows.len();
-    // 模型页、agent 页按段放，一段算一行。
-    let per = if matches!(v.page, Page::Model | Page::Agents) { 10 } else { 6 };
+    let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
+    // 没有触摸：翻页是两个按钮，十字键选得到。有触摸照旧划。
+    if start > 0 && !v.touch {
+        shown.insert(0, El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start.saturating_sub(per))), "往上翻")]));
+    }
     if total > start + per {
         shown.push(El::Space(0.0, 14.0));
-        shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(fs_small(), ink3())).center());
+        if v.touch {
+            shown.push(El::text(format!("还有 {} 条 · 往上划", total - start - per), TextStyle::new(fs_small(), ink3())).center());
+        } else {
+            shown.push(El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start + per)), format!("往下翻 · 还有 {} 条", total - start - per)), El::fill()]));
+        }
     }
     // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
     let shown = if matches!(v.page, Page::Model | Page::Agents) {
@@ -3345,7 +3387,7 @@ pub(crate) fn power_tick(v: &mut View) {
 const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 全部停下。
-fn halted(b: &mut B, landscape: bool) -> El {
+fn halted(v: &View, b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
         El::text("都停了", TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
@@ -3354,7 +3396,7 @@ fn halted(b: &mut B, landscape: bool) -> El {
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button_accent(b.id(Act::Resume), "按一下键继续"), El::fill()]),
         El::Space(0.0, 24.0),
-        El::text("按住旋钮三秒或者控制台「全部停下」能到这里", TextStyle::new(fs_small(), ink3())).center(),
+        El::text(if v.knob { "按住旋钮三秒或者控制台「全部停下」能到这里" } else { "控制台「全部停下」能到这里" }, TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
     right_column(h1("全部停下"), Some(pill(red(), "停了", true)), content, landscape)
@@ -4009,7 +4051,9 @@ mod tests {
             eprintln!("没有点阵字（image/get-fonts.sh），跳过");
             return;
         }
-        let toml = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/product/pixel-handheld/qing.toml")).unwrap();
+        // 和 image/build.sh 一样：机型 game 的配置后面接上产品的。
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image");
+        let toml = std::fs::read_to_string(format!("{root}/machine/game/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(format!("{root}/product/pixel-handheld/qing.toml")).unwrap();
         let path = std::env::temp_dir().join("qing-pixel-theme.toml");
         std::fs::write(&path, &toml).unwrap();
         let cfg = qcore::config::Config::load(&path).unwrap();
@@ -4026,12 +4070,17 @@ mod tests {
         let mut v = View::default();
         v.sys = Sys::None;
         v.home_full = true;
+        v.mic = cfg.audio.mic;
+        v.tabs = cfg.screen.tabs;
+        v.settings = cfg.screen.settings.clone();
+        v.has_factory = cfg.screen.factory;
+        v.knob = false;
         v.full_apps = std::sync::Arc::new(|| ["duckrun", "ducksquad", "duckpush"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
         v.app_titles = vec![("duckrun".into(), "鸭鸭快跑".into()), ("ducksquad".into(), "鸭鸭水枪队".into()), ("duckpush".into(), "鸭鸭搬面包".into())];
         let mut cases: Vec<(&str, View)> = Vec::new();
         cases.push(("pixel-home", v.clone()));
         let mut vf = v.clone();
-        vf.focus = Some(4);
+        vf.focus = Some(2);
         cases.push(("pixel-home-focus", vf));
         let mut vs = v.clone();
         vs.tab = Tab::Settings;
@@ -4054,13 +4103,25 @@ mod tests {
         let mut vh = v.clone();
         vh.full_apps = std::sync::Arc::new(|| ["duckrun", "ducksquad", "duckpush", "block", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
         vh.home_top = 1;
-        vh.focus = Some(5);
+        vh.focus = Some(2);
         cases.push(("pixel-home-more", vh));
         let mut vp = v.clone();
         vp.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-power", vp));
+        // 系统页：和机型 game 一样四行信息，加四行开关，一页两行，底下是「往下翻」。
+        let mut vsys = v.clone();
+        vsys.tab = Tab::Settings;
+        vsys.page = Page::System;
+        cases.push(("pixel-settings-system", vsys));
+        let mut vht = v.clone();
+        vht.sys = Sys::Halted;
+        cases.push(("pixel-halted", vht));
+        let data = PageData {
+            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            ..Default::default()
+        };
         for (name, vc) in cases {
-            let tree = build(&vc, "19:28", "11 月 10 日 · 周二", &PageData::default(), Form::Desk, 0, true);
+            let tree = build(&vc, "19:28", "11 月 10 日 · 周二", &data, Form::Handheld, 0, true);
             let hits = q.render(&tree.el, None);
             if let Some(area) = focused_area(&vc, &hits, &tree.actions) {
                 let s = q.scale();
@@ -4934,6 +4995,87 @@ mod tests {
         assert!(shown(&v).1.contains("十秒不按就收起来"));
         v.touch = true;
         assert!(shown(&v).1.contains("十秒不点就收起来"));
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn settings_list_pages_with_dpad_without_touch() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tab = Tab::Settings;
+        v.page = Page::Apps;
+        let data = PageData { apps: (1..=8).map(|i| (format!("a{i}"), format!("app {i}"), String::new(), false)).collect(), ..Default::default() };
+        let acts = |v: &View| {
+            let tree = build(v, "19:28", "", &data, Form::Handheld, 0, true);
+            tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>().join(" ")
+        };
+        let bus = Bus::new();
+        // 有触摸：照旧划，没有翻页的按钮。
+        v.touch = true;
+        assert!(!acts(&v).contains("ListPage"));
+        // 没有触摸：第一页只有「往下翻」。
+        v.touch = false;
+        // 掌机一页两行：8 行翻四页。第一页只有「往下翻」。
+        assert_eq!(Form::Handheld.list_rows(false), 2);
+        let a = acts(&v);
+        assert!(a.contains("ListPage(2)") && !a.contains("ListPage(0)"), "{a}");
+        act(&mut v, Act::ListPage(2), &bus, None);
+        assert_eq!((v.list_scroll, v.focus), (2, None));
+        let a = acts(&v);
+        assert!(a.contains("ListPage(0)") && a.contains("ListPage(4)"), "中间一页两个都有：{a}");
+        // 最后一页只有「往上翻」。
+        act(&mut v, Act::ListPage(6), &bus, None);
+        let a = acts(&v);
+        assert!(a.contains("ListPage(4)") && !a.contains("ListPage(8)"), "{a}");
+    }
+
+    /// 机型 game 的三个开关（`[screen] tabs`、`settings`、`factory`）和没有旋钮：只改游戏机，桌屏照旧。
+    #[test]
+    fn game_switches_leave_desk_alone() {
+        let _theme = theme_lock();
+        let data = PageData::default();
+        let acts = |v: &View| build(v, "19:28", "", &data, Form::Handheld, 0, true).actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>();
+        let pages = |a: &[String]| a.iter().filter(|s| s.starts_with("Page(")).cloned().collect::<Vec<_>>();
+        let texts = |v: &View| {
+            let mut out = String::new();
+            all_text(&build(v, "19:28", "", &data, Form::Desk, 0, true).el, &mut out);
+            out
+        };
+        let mut desk = View::default();
+        desk.sys = Sys::None;
+        // 桌屏：家上有三个入口，设置首页九项，系统页有静音、出厂系统，停下页提旋钮。
+        let a = acts(&desk);
+        assert!(a.iter().any(|s| s == "Tab(Home)") && a.iter().any(|s| s == "Tab(Stream)") && a.iter().any(|s| s == "Tab(Settings)"), "{a:?}");
+        let mut game = desk.clone();
+        game.home_full = true;
+        game.mic = false;
+        game.tabs = false;
+        game.settings = vec!["system".into(), "wifi".into(), "apps".into()];
+        game.has_factory = false;
+        game.knob = false;
+        // 游戏机：没有那排入口，家的最下面一行是「设置」。
+        let a = acts(&game);
+        assert_eq!(a.iter().filter(|s| s.starts_with("Tab(")).collect::<Vec<_>>(), ["Tab(Settings)"], "{a:?}");
+        desk.tab = Tab::Settings;
+        game.tab = Tab::Settings;
+        assert_eq!(pages(&acts(&desk)).len(), 9);
+        assert_eq!(pages(&acts(&game)), ["Page(System)", "Page(Wifi)", "Page(Apps)"]);
+        assert!(acts(&game).iter().any(|s| s == "Tab(Home)"), "设置首页有返回键回家");
+        desk.page = Page::System;
+        game.page = Page::System;
+        let (d, g) = (texts(&desk), texts(&game));
+        assert!(d.contains("静音") && d.contains("出厂系统"));
+        assert!(!g.contains("静音") && !g.contains("出厂系统"));
+        desk.sys = Sys::Halted;
+        game.sys = Sys::Halted;
+        assert!(texts(&desk).contains("旋钮") && !texts(&game).contains("旋钮"));
+        // 从设置 B 回家：整屏 app 的列表从头列（往上绕到「设置」时列表滚到了最下面）。
+        game.sys = Sys::None;
+        game.page = Page::Index;
+        game.home_top = 1;
+        nav(&mut game, crate::input::KEY_B, &[], &[]);
+        assert_eq!((game.tab, game.home_top), (Tab::Home, 0));
     }
 
     #[test]

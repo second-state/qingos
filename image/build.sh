@@ -153,6 +153,11 @@ echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频
 # 小屏的字体：思源黑体 + JetBrains Mono（都是 OFL），image/get-fonts.sh 从 GitHub 拉，拉过就不再拉。
 mkdir -p image/out/fonts image/out/test
 image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），屏上会缺字"
+# 主题要点阵字（产品 pixel-handheld）却没拉到：不出镜像。不然屏上退回黑体，验收照样过，样子没验到（2026-11-10）。
+if grep -E '^font_(text|title|number) *= *"pixel"' "$ROOT/etc/qing.toml" >/dev/null && [ ! -f image/out/fonts/FusionPixel12px-Mono-zhHans.ttf ]; then
+  echo "主题要点阵字，可 image/out/fonts 里没有 FusionPixel12px-Mono-zhHans.ttf：先跑 image/get-fonts.sh 看哪里出错（裁字要 fonttools）" >&2
+  exit 1
+fi
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
 mksquashfs image/out/fonts image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \

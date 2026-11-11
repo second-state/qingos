@@ -124,6 +124,35 @@ for d in $APPS; do
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi
 done
+# 别的仓库里的 app：[[image.git]]，每项 name、repo、rev（钉住的提交，40 位）、dir（app 在仓库里的目录）。
+# 取到 image/out/src/<name>，装成和 .vg 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
+GIT_APPS=$(python3 -c 'import sys, tomllib
+for g in tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("git", []):
+    print(g["name"], g["repo"], g["rev"], g["dir"])' "$MERGED")
+while read -r a repo rev dir; do
+  [ -n "$a" ] || continue
+  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "[[image.git]] $a 的 rev 要写 40 位的提交号：$rev" >&2; exit 1; }
+  src=image/out/src/$a
+  [ -d "$src/.git" ] || git clone -q --no-checkout "$repo" "$src"
+  git -C "$src" remote set-url origin "$repo"
+  git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$src" fetch -q origin "$rev"
+  git -C "$src" checkout -q --force --detach "$rev"
+  d=$src/$dir
+  [ -f "$d/app.toml" ] && [ -f "$d/Cargo.toml" ] || { echo "$repo 的 $rev 里，$dir 下没有 app.toml 和 Cargo.toml" >&2; exit 1; }
+  grep -q "^name *= *\"$a\"" "$d/app.toml" || { echo "$repo 的 $dir/app.toml 不叫 $a" >&2; exit 1; }
+  PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)
+  OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$d/app.toml")
+  [[ "$OUTW" == *.cwasm ]] || { echo "$dir/app.toml 的 command 不是 .cwasm：$OUTW" >&2; exit 1; }
+  # 用它自己的 Cargo.lock；target 目录放这边，和它仓库里的不混。
+  cargo build --release --quiet --target wasm32-unknown-unknown --manifest-path "$d/Cargo.toml" --target-dir "$TDIR/git"
+  mkdir -p "$ROOT/apps/$a/$(dirname "$OUTW")"
+  cp "$d/app.toml" "$ROOT/apps/$a/"
+  # 和 .vg 包带的一样：assets/ 下的都带（封面、声音），点开头的不带。
+  [ ! -d "$d/assets" ] || tar -C "$d" --exclude='.*' -cf - assets | tar -C "$ROOT/apps/$a" -xf -
+  cp "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
+  "$COMPILE" "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
+  echo "  装了 $a（$repo 的 ${rev:0:7}）"
+done <<< "$GIT_APPS"
 # 预装的 .vg 包（ADR 0034）：[image] vg。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
 VG=$(python3 -c 'import sys, tomllib
 print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("vg", [])))' "$MERGED")

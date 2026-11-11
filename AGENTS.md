@@ -47,7 +47,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 网站在 `../vibegame-site`，推 main 就部署到 https://vibegame-bks.pages.dev 。Stripe 还没配。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。
   - 掌机上要跑 VibeBuddy 的 app（ADR 0035）：app 能在局域网上等连，系统替它回 mDNS，`image/listen-test.sh` 验。
-    app 写在 second-state/vibebuddy 的 `vibegame-app/`，还没编进镜像。
+    app 写在 second-state/vibebuddy 的 `vibegame-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

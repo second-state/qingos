@@ -1281,3 +1281,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   开发机上 `vibegame run` 跑 echo，nc 收发一行。qnet 的单播测试在 Linux 容器里连跑三遍：问服务回 PTR、SRV、TXT、A，撤了不回。
 - 没验：QEMU 的用户态网络转 UDP 时，单播问的回答回不到宿主机（问 qing.local 的 A 也一样），所以 QEMU 里 mDNS 只看日志。
   真 Wi‑Fi 上的 mDNS 和电脑那头的发现，等掌机到货和 VibeBuddy 的 daemon。
+
+## 2026-11-12 机型 game 的镜像预装 VibeBuddy 的 app
+
+- 写了 `listen` 的 app 只能预装（ADR 0035）。VibeBuddy 的 app 在别的仓库（second-state/vibebuddy 的 `vibegame-app/`），所以镜像要能从别的仓库取 app。
+- 机型配置加 `[[image.git]]`：name、repo、rev（40 位）、dir。换版本只改 rev。机型 game 钉分支 claude/vibegame-app 的 56e297c，合进 main 后换成 main 上的。
+- `image/build.sh` 取整个仓库到 `image/out/src/<name>`，用那个仓库的 Cargo.lock 编。装成和 `.vg` 一样的目录：清单、assets/、.wasm、.cwasm。
+  取整个仓库是因为 app 会用到 `vibegame-app/` 外面的文件（`firmware-rs/core` 的图标）。
+- `image/git-app-test.sh`：开机，`/api/full` 开 app，连 7342，第一行要有 `link.noise`。
+- 验了：先用 QingOS 自己的 echo 走通流水线；再用 vibegame-app 钉住的提交出镜像，`image/git-app-test.sh` 全过。日志里 mDNS 回「VibeGame xxxx」，TXT 3 项。
+- 家里多了一个整屏 app：`image/game-test.sh` 按镜像预装的整屏 app 数算 block 排第几，不再写死第五个。
+- 测试 app echo 换到 7343：7342 给了 vibebuddy，一个端口只给一个 app。`image/listen-test.sh` 跟着换。
+- 也跑了 `image/game-test.sh` 和 `image/listen-test.sh`，都过。
+- 没验：和 Mac 上的 daemon 配对、出声、重连。总控会话来做。
+

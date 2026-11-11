@@ -4,6 +4,7 @@
 上游的事实（补丁、设备树、键码、引导、固件）都在 docs/research/rg34xxsp-bringup-2026-11-10.md。这一页说怎么出镜像。
 
 **状态（2026-11-10）：** 只编过，没上过板子。到货照 image/machine/game/README.md「到货」做。
+11-11 起这个内核在 QEMU 里也能起：`QING_KERNEL=image/out/rg34xxsp/Image image/game-test.sh`，用户态用机型 game 的镜像，33 项全过。
 
 ## 出镜像
 
@@ -48,6 +49,7 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
   休眠、摇杆、USB OTG、GPU、HDMI 声音都不拿。调研的补丁表有每一个的理由。
 - **键用主线的 gpio-keys**，不用 ROCKNIX 的摇杆驱动（补丁 0140）。键码和 qscreen 的默认表一样，`[screen.keys]` 不用写。
   所以我们的设备树（`qing-rg34xx-sp*.dts`）不照抄 ROCKNIX 的：去掉了 `&joypad` 和 `rocknix-dt-id`。
+- **带着 QEMU 要的几样**（virtio 的屏、键、声音，i6300esb 看门狗）：到货前用这个内核跑 game-test。真机上用不到，多不了多少。
 - **HDMI 关掉**（`kernel.config`）：插着 HDMI 开机时 qscreen 可能选到它。
 - **固件编进内核**（`CONFIG_EXTRA_FIRMWARE`）：面板驱动按 compatible 找 `panels/<compatible>.panel`，根文件系统里不用放 `/lib/firmware`。
 - **BL31 用原版**：ROCKNIX 的深睡补丁只在休眠时要。我们合盖只停 app、不睡整机（ADR 0030 第 22 条）。

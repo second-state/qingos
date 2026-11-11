@@ -16,7 +16,7 @@
 | 合盖停，开盖接着（ADR 0030 第 22 条） | `crates/qscreen`（`SW_LID`） | `image/game-test.sh`，盖子用控制台 `/api/lid` 替 |
 | 键码能在机型配置里改 | `[screen.keys]`、`crates/qscreen/src/input.rs` | `cargo test -p qscreen machine_keys` |
 | 到货那天收硬件样子的脚本 | `scripts/game-arrival.py` | `--selftest` |
-| 板子 `rg34xxsp`：内核（7.2 加 ROCKNIX 的 8 个补丁）、两版屏的设备树、两种内存的 U-Boot、SD 卡镜像 | `image/board/rg34xxsp/` | 只编过（`BOARD=rg34xxsp`），没上板 |
+| 板子 `rg34xxsp`：内核（7.2 加 ROCKNIX 的 8 个补丁）、两版屏的设备树、两种内存的 U-Boot、SD 卡镜像 | `image/board/rg34xxsp/` | 编过（`BOARD=rg34xxsp`）；内核在 QEMU 里跑过 `image/game-test.sh`（`QING_KERNEL=image/out/rg34xxsp/Image`）；没上板 |
 
 ## 到货
 

@@ -1249,3 +1249,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 让一个只看 Skill 和命令行帮助的 agent 从零做《Rock Dash》，再 `vibegame pair`、`push` 到 QEMU 里的掌机上。每条命令都一次成功，约 7 分钟，掌机上问装不装，按 A 就开了。
 - 卡住的地方在 vibegame-sdk 改了（longzhi/vibegame-sdk#1）：`new --title` 换标题画面上的名字，模板封面不写字，无头跑把录音印成「录音」，帮助和 Skill 补上 `--data`、装 Rust、API 源码在哪、封面怎么画。
 - 没改的：库里没有生成噪声 WAV 的函数；命令行和 Skill 只有中文。
+
+## 2026-11-11 游戏机板子的内核先在 QEMU 里跑
+
+- 板子 rg34xxsp 的内核（7.2 加 ROCKNIX 的 8 个补丁）以前只编过，一次都没起过。
+- defconfig 已经带着 virtio 的硬盘、网卡、串口。`kernel.config` 补了 game-test 要的几样：virtio 的屏、键、声音，i6300esb 看门狗。
+- `image/run.sh` 加 `QING_KERNEL`：换内核，用户态不变。
+- `QING_KERNEL=image/out/rg34xxsp/Image image/game-test.sh` 33 项全过。看 QEMU 的 `-kernel` 参数，确认起的是板子的内核。
+- 存档收尾的会话看过 PR #117，指出启动分区上没有 `loader/entries`，qinit 把 QING 分区当成卡挂。现在 `wifi.toml` 和游戏目录照样能用，只是 TF2 的卡用不上。多分一个分区也解决不了（qinit 只挂一张卡），先不改。
+- 没验的：屏、键、Wi‑Fi、声音这些真硬件的驱动，等到货。

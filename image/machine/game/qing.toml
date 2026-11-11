@@ -17,7 +17,7 @@ vg = ["courier", "ironcamp", "skyfire", "thunder"]
 [[image.git]]
 name = "vibebuddy"
 repo = "https://github.com/second-state/vibebuddy"
-rev = "56e297cbe18cd1785a8e258ef7df63c92c94601a"   # 分支 claude/vibegame-app；合进 main 后换成 main 上的
+rev = "efa6085bf7d26956d8931039a47b7cf766b5ca04"   # main，合了 #261 以后
 dir = "vibegame-app"
 
 [device]

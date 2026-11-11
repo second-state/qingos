@@ -46,7 +46,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 做游戏的工具和游戏在公开的 `../vibegame-sdk`（ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
   - 网站在 `../vibegame-site`，推 main 就部署到 https://vibegame-bks.pages.dev 。Stripe 还没配。
   - 掌机上跑 VibeBuddy（产品上叫 VibeGame，ADR 0035）：app 在 second-state/vibebuddy 的 `vibegame-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
-    QEMU 里和 Mac 上的 daemon 联调过。VibeBuddy 的 PR（#259、#260、#261）等 dragon 合，合了把 rev 换成 main 上的。
+    QEMU 里和 Mac 上的 daemon 联调过。VibeBuddy 的 PR（#259、#260、#261）11-12 合了，rev 钉在 main 上。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。
   - 掌机上要跑 VibeBuddy 的 app（ADR 0035）：app 能在局域网上等连，系统替它回 mDNS，`image/listen-test.sh` 验。
     app 写在 second-state/vibebuddy 的 `vibegame-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。

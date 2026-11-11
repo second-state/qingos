@@ -1295,3 +1295,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 也跑了 `image/game-test.sh` 和 `image/listen-test.sh`，都过。
 - 没验：和 Mac 上的 daemon 配对、出声、重连。总控会话来做。
 
+
+## 2026-11-12 凌晨：VibeGame 和 Mac 上的 VibeBuddy 联调
+
+- 总控会话做的。QEMU 里起机型 game 的镜像（钉 vibegame-app 56e297c），转发 7342；Mac 上起 second-state/vibebuddy#261 分支的 daemon。
+  daemon 和装着的 VibeBuddy 隔开：另一个 HOME、另一个端口（7339），串口钉到不存在的设备，不碰盒子。
+- 验了：错的配对码回 400，对的回 200，马上连上；Claude 的钩子事件到了掌机：值班、该你了（整屏黄）、做完了（整屏绿）；
+  十字键选卡加 A，daemon 收到 `focus` 并打开那个会话；按菜单键时断开，回到前台约 4 秒连回来，配对还在。
+- 没验：声音（QEMU 没有宿主机的声卡）、盒子在线时的 `quiet`（手边没有空的盒子，单元测试管着）、真 Wi‑Fi 上的 mDNS、真掌机。
+- 网站：vibegame-site 分支 claude/vibebuddy 加了一节，预览在 Cloudflare 的分支预览上。没合：等 dragon 看，等 VibeBuddy 发版。
+- vibegame-sdk 的 Cargo.lock 升到 qingos-sdk 0ff2e32（413c30c），`vibegame run` 和 `shot` 能跑这种 app 了。

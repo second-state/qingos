@@ -1,15 +1,15 @@
 #!/usr/bin/env bash
 # 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
-#   开机到家，家上只列整屏 app；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
+#   开机到家，家上只列整屏 app；设置的系统页用十字键翻页；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
 #   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   合上盖子屏黑、按键不算，打开接着玩（ADR 0030 第 22 条）；
-#   B 退出回家；再选第一款样板游戏开。
-# block 是 crates/qgame/block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在三款样板游戏后面。
+#   B 退出回家；再选第一款游戏开。
+# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
-#   （像素主题：前面加 PRODUCT=pixel-handheld）
+#   （像素主题：前面加 PRODUCT=vibegame）
 #   image/game-test.sh                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -24,12 +24,12 @@ MON=$OUT/game-monitor.sock
 FIFO=$OUT/game.fifo
 
 echo "== 编 block（wasm，再编成 arm64 的本机码）"
-cargo build --release --quiet --target wasm32-unknown-unknown -p qgame-block || exit 1
+cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/block/bin"
-cp crates/qgame/block/app.toml "$STATE_DIR/apps/block/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/qgame_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
+cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO" "$MON" "$SAID"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -67,7 +67,7 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
-# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 pixel-handheld）的黄 #FFD23F。
+# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 vibegame）的黄 #FFD23F。
 # 「开」字本身也是强调色，所以要比。
 more_focus() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
@@ -93,6 +93,20 @@ print(f"  {n * 100 // (len(a) // 30)}% 的点不一样")
 sys.exit(0 if n > len(a) // 30 // 10 else 1)
 PY
 }
+# 同一页翻了一页：页头（屏的上面三成，返回键和页名）一样，下面有百分之二以上的点不一样。
+paged() {
+  python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
+import sys
+fa, fb = (open(f, "rb").read().split(maxsplit=4) for f in sys.argv[1:3])
+w, h, a, b = int(fa[1]), int(fa[2]), fa[4], fb[4]
+def diff(y0, y1):
+    n = sum(1 for i in range(y0 * w * 3, y1 * w * 3, 3) if abs(a[i] - b[i]) > 12)
+    return n * 1000 // ((y1 - y0) * w)
+top, low = diff(0, h * 3 // 10), diff(h * 4 // 10, h)
+print(f"  页头 {top}‰、下面 {low}‰ 的点不一样")
+sys.exit(0 if top <= 5 and low > 20 else 1)
+PY
+}
 # 屏上最多的颜色是不是 block 的底色（深蓝）。
 mostly_game() {
   python3 -I - "$SHOTS/$1.ppm" <<'PY'
@@ -113,8 +127,16 @@ check "运行时找到键盘" wait_for "按键状态 /dev/input" 1
 sleep 2
 shot 0-home
 ! mostly_game 0-home; check "开机到家，不是游戏的画面" test $? -eq 0
-# 第一下出选中框（第一个按钮），再下三下到第四个：block。
-for _ in 1 2 3 4; do mon "sendkey down"; sleep 0.4; done
+# 设置的列表十字键翻页（没有触摸，ADR 0031）：家上往上选到「设置」，进系统页，选「往下翻」按 A。
+mon "sendkey down"; sleep 0.4; mon "sendkey up"; sleep 0.4; mon "sendkey x"; sleep 1   # 第一行 → 「设置」
+mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 「系统」
+shot 0-sys1
+for _ in 1 2 3; do mon "sendkey down"; sleep 0.4; done; mon "sendkey x"; sleep 1     # 第一行是语言的两个按钮，第三下选中「往下翻」
+shot 0-sys2
+check "系统页按「往下翻」，还在系统页，换了下面几行" paged 0-sys1 0-sys2
+mon "sendkey z"; sleep 0.5; mon "sendkey z"; sleep 1                                  # B 回设置，再 B 回家
+# 第一下出选中框（第一个按钮），再下四下到第五个：block。
+for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done
 sleep 0.5
 shot 0-focus
 check "按十字键出选中框" more_focus 0-home 0-focus
@@ -227,7 +249,7 @@ LOG=$OUT/game-2.log
 boot
 check "再开机" wait_for "它在等你说话" 150
 sleep 2
-for _ in 1 2 3 4; do mon "sendkey down"; sleep 0.4; done
+for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done   # 第五个是 block
 mon "sendkey x"; sleep 1.5
 shot 4r-ask
 ! mostly_game 4r-ask; check "开 block 先问接着玩" test $? -eq 0
@@ -240,11 +262,11 @@ mon "sendkey esc"; sleep 0.5
 mon "sendkey z"; sleep 1   # 菜单层上 B 是退出
 shot 5-exit
 ! mostly_game 5-exit; check "按 B 退出，回到家" test $? -eq 0
-# 选中框还在 block 上：往上三下到第一款样板游戏，按 A 开。
-for _ in 1 2 3; do mon "sendkey up"; sleep 0.4; done
+# 选中框还在 block 上：往上四下到第一款游戏，按 A 开。
+for _ in 1 2 3 4; do mon "sendkey up"; sleep 0.4; done
 mon "sendkey x"; sleep 3
 shot 6-sample
-check "选第一款样板游戏开，换了一屏" differs 5-exit 6-sample
+check "选第一款游戏开，换了一屏" differs 5-exit 6-sample
 cat "$OUT/game.log" "$LOG" | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
 if [ -z "$fail" ]; then echo "== 整屏 app 在 QEMU 里走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $OUT/game.log、$LOG 和 $SHOTS"; exit 1; fi

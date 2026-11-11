@@ -113,6 +113,13 @@ async fn main() -> Result<()> {
         cfg.apps
             .push(qcore::config::AppRef { path: dir.clone() });
     }
+    // 插着的卡上有 app 包：先装进后装的目录，下面和别的 app 一起起（ADR 0034）。
+    // 机型可以写几个目录名（比如英文的和中文的）：每个都装。
+    for dir in &cfg.card.dir {
+        for note in qcore::apps::import_card(&qcore::apps::AppDirs::default(), std::path::Path::new("/run/card"), dir, &cfg.card.ext) {
+            println!("{DIM}{note}{RESET}");
+        }
+    }
     for note in cfg.resolve_apps() {
         println!("{DIM}app：{note}{RESET}");
     }
@@ -162,6 +169,7 @@ async fn main() -> Result<()> {
             device: cfg.screen.device.clone(),
             fonts: cfg.screen.fonts.clone(),
             form: qscreen::Form::parse(&cfg.screen.form),
+            lang: cfg.device.language.clone(),
             front_secs: cfg.screen.front_secs,
             theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
             layout: cfg.screen.layout.clone(),
@@ -170,6 +178,10 @@ async fn main() -> Result<()> {
             home_full: cfg.screen.home == "full",
             keys: cfg.screen.keys.clone(),
             mic: cfg.audio.mic,
+            tabs: cfg.screen.tabs,
+            settings: cfg.screen.settings.clone(),
+            factory: cfg.screen.factory,
+            knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
             Ok(f) => Some(f),
@@ -213,6 +225,8 @@ async fn main() -> Result<()> {
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
+    // 整屏 app 问的语言：app 起来之前定好。屏上改了，屏再告诉它（`Ready::set_lang`）。
+    qmcp::full::set_lang(&cfg.device.language);
     // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
     if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
         cfg.console.code = cfg.console.dev_code.clone();
@@ -222,6 +236,47 @@ async fn main() -> Result<()> {
         if !ssid.trim().is_empty() {
             cfg.net.wifi_ssid = ssid;
         }
+    }
+
+    // 卡上的 Wi‑Fi 文件（机型写 `[card] wifi`）：没键盘的机器在电脑上写好，插卡开机就连。
+    // 没用过的那份盖过上面的；连上了才记下指纹，同一份以后不再用，屏上后来换的网不会被它盖掉。
+    let card_wifi = match cfg.card.wifi.trim() {
+        "" => None,
+        name => match qcore::config::card_wifi(&std::path::Path::new("/run/card").join(name)) {
+            Ok(Some(w)) if store.setting(qcore::config::SETTING_WIFI_CARD).ok().flatten().as_deref() != Some(w.mark.as_str()) => {
+                println!("{DIM}卡上的 {name}：连 {}{RESET}", w.ssid);
+                cfg.net.wifi_ssid = w.ssid.clone();
+                std::env::set_var(&cfg.net.wifi_psk_env, &w.psk);
+                Some(w)
+            }
+            Ok(_) => None,
+            Err(e) => {
+                println!("{DIM}卡上的 Wi‑Fi 文件用不了：{e:#}{RESET}");
+                None
+            }
+        },
+    };
+
+    // 用卡上的文件连上了无线（拿到地址才算；开机没拿到、后来重连上也算）：和屏上连上一样存下，再记下这份文件。
+    if let Some(w) = card_wifi.clone() {
+        let (store, psk_file) = (store.clone(), cfg.net.wifi_psk_file.clone());
+        tokio::spawn(async move {
+            let on_wifi = || qnet::current().is_some_and(|i| i.lease_secs > 0 && std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.ifname)).exists());
+            for _ in 0..600 {
+                if on_wifi() {
+                    let saved = qcore::model::write_key(&psk_file, &w.psk)
+                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &w.ssid))
+                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_CARD, &w.mark));
+                    match saved {
+                        Ok(()) => println!("{DIM}用卡上的文件连上了 {}，存下了{RESET}", w.ssid),
+                        Err(e) => println!("{DIM}用卡上的文件连上了 {}，可是没存住：{e:#}{RESET}", w.ssid),
+                    }
+                    return;
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+            println!("{DIM}卡上写的 {} 十分钟没连上，没存{RESET}", w.ssid);
+        });
     }
 
     // 先联网：能力进程要靠它拿 DNS。
@@ -435,6 +490,16 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            ask_install: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
         })
         .await
         {
@@ -470,6 +535,8 @@ async fn main() -> Result<()> {
         f.ready(qscreen::Ready {
             footer,
             info,
+            lang: cfg.device.language.clone(),
+            set_lang: qmcp::full::set_lang,
             store: Some(store.clone()),
             running: {
                 let apps = apps.clone();
@@ -826,12 +893,16 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 wifi::Joined::Ok { info, saved } => {
                     println!("{DIM}联网：{info}{RESET}");
                     let ip = info.ip.to_string();
+                    // 先问屏是哪种语言：update 里拿着屏的锁，不能再问。
+                    let en = h.en();
                     h.update(|w| {
                         w.busy = None;
                         w.current = Some((ssid.clone(), ip));
-                        w.note = match saved {
-                            Ok(()) => format!("连上 {ssid} 了。下次开机也连它。"),
-                            Err(e) => format!("连上 {ssid} 了，可是没存住：{e:#}"),
+                        w.note = match (saved, en) {
+                            (Ok(()), false) => format!("连上 {ssid} 了。下次开机也连它。"),
+                            (Ok(()), true) => format!("Connected to {ssid}. It connects again at startup."),
+                            (Err(e), false) => format!("连上 {ssid} 了，可是没存住：{e:#}"),
+                            (Err(e), true) => format!("Connected to {ssid}, but not saved: {e:#}"),
                         };
                     });
                     h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));

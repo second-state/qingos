@@ -8,11 +8,11 @@
 | 什么 | 在哪 | 怎么验过 |
 |---|---|---|
 | 机型的配置：家只列整屏 app，没有触摸、没有麦克风 | `qing.toml` | `MACHINE=game ARCH=arm64 image/docker/build.sh` |
-| 整屏页、逐帧画面、按键状态、音调 | `crates/qmcp/src/full.rs`、`crates/qscreen` | `image/game-test.sh` |
+| 整屏页、逐帧画面、按键状态、音调 | `qfull`（在 qingos-sdk 里）、`crates/qscreen` | `image/game-test.sh` |
 | 十字键选按钮，A 按，B 回；菜单键叠菜单层 | `crates/qscreen` | `image/game-test.sh` |
 | 随时存档、关机前存、下次问接着玩 | `crates/qmcp`、`crates/qscreen` | `image/game-test.sh`（开两次机） |
 | 截图键、音量键、亮度 | `crates/qscreen/src/input.rs` | 单元测试、`image/game-test.sh` |
-| 像素主题 | 产品 `pixel-handheld` | `cargo test -p qscreen pixel_theme` |
+| 像素主题 | 产品 `vibegame` | `cargo test -p qscreen pixel_theme` |
 | 合盖停，开盖接着（ADR 0030 第 22 条） | `crates/qscreen`（`SW_LID`） | `image/game-test.sh`，盖子用控制台 `/api/lid` 替 |
 | 键码能在机型配置里改 | `[screen.keys]`、`crates/qscreen/src/input.rs` | `cargo test -p qscreen machine_keys` |
 | 到货那天收硬件样子的脚本 | `scripts/game-arrival.py` | `--selftest` |
@@ -63,7 +63,7 @@ GAME_HOST=root@192.168.1.23 scripts/game-arrival.py   # 不叫 rocknix.local 时
 控制台 http://<地址>/  口令 NNNN
 ```
 
-- 家上按十字键出选中框，A 开一款样板游戏，菜单键叠菜单层，B 回家。
+- 家上按十字键出选中框，A 开一款游戏，菜单键叠菜单层，B 回家。
 - 合上盖子屏黑，日志里有 `[screen] 盖子合上了`；打开接着玩。
 - 音量键、菜单键加上下调亮度，菜单键加 A 截图（存在 `/var/qing/shots/`）。
 - 量两样（ADR 0030「还验不了的」）：一帧加放大要多久，能不能稳 60 帧；键按下到画面变要多久，要在 50 毫秒以内。

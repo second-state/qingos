@@ -1,11 +1,9 @@
 [workspace]
 resolver = "2"
 members = [
-    "crates/qtypes",
     "crates/qcore",
     "crates/qnet",
     "crates/qmcp",
-    "crates/qapp",
     "apps/samples/qcaps",
     "apps/agenda",
     "apps/list",
@@ -18,11 +16,7 @@ members = [
     "crates/qconsole",
     "crates/qscreen",
     "crates/qui",
-    "crates/qgame",
-    "crates/qgame/block",
-    "apps/duckrun",
-    "apps/ducksquad",
-    "apps/duckpush",
+    "crates/full-block",
 ]
 
 [workspace.package]
@@ -37,13 +31,17 @@ serde_json = "1"
 async-trait = "0.1"
 anyhow = "1"
 chrono = "0.4"
+# 写 app 的库和整屏页的系统这头在公开的 qingos-sdk 里（ADR 0034）。本机一起改时，上一层目录的 .cargo/config.toml 用 [patch] 指到本地。
+qtypes = { git = "https://github.com/longzhi/qingos-sdk" }
+qapp = { git = "https://github.com/longzhi/qingos-sdk" }
+qfull = { git = "https://github.com/longzhi/qingos-sdk" }
 
 # 回声消除每 10 ms 算一块，要快：不按体积优化。测试里也开优化，不然合成回声的测试很慢。
 [profile.release.package.sonora]
 opt-level = 3
 [profile.dev.package.sonora]
 opt-level = 3
-# 开发机上 qgame 和测试直接编 .wasm：编译器不优化时编一个小 app 要两秒多。
+# 开发机上测试直接编 .wasm：编译器不优化时编一个小 app 要两秒多。
 [profile.dev.package.cranelift-codegen]
 opt-level = 3
 [profile.dev.package.regalloc2]

@@ -34,7 +34,7 @@ cargo build --release --quiet --target wasm32-unknown-unknown $PFLAGS
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
 COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
-# .wasm 也放在旁边：它才是 app 的本体，.cwasm 是按 wasmtime 版本编出来的本机码（longzhi/qing#3）。
+# .wasm 也放在旁边：它才是 app 的本体，.cwasm 是按 wasmtime 版本编出来的本机码（longzhi/qingos#3）。
 if [ -z "$ONLY" ] || [ "$ONLY" = qcaps ]; then
   mkdir -p apps/samples/qcaps/bin
   cp "$W/qcaps.wasm" apps/samples/qcaps/bin/qcaps.wasm

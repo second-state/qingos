@@ -7,12 +7,15 @@
 # 没有触摸、没有麦克风：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
 
 [image]
-# 预装的 app：三款样板游戏。不带家庭时光屏和七个样板。
-apps = ["duckrun", "ducksquad", "duckpush"]
+# 不从 apps/ 编 app：不带家庭时光屏和七个样板。
+apps = []
+# 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
+# 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
+vg = ["courier", "ironcamp", "skyfire", "thunder"]
 
 [device]
 name = "qing"
-language = "zh"
+language = "en"                     # 系统界面默认英文；设置 → 系统 → 语言换中文，存在设置里
 timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
 place = { name = "北京", lat = 39.9042, lon = 116.4074 }   # QEMU 里先给一个，家上不挂「还没设家在哪」
 
@@ -49,6 +52,9 @@ device = "/dev/dri/card0"
 form = "handheld"                    # 掌机：像素画法开着时一个点放大 2 倍（Form::pixel_size）
 front_secs = 45
 home = "full"                        # 家只列整屏 app（ADR 0031）
+tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
+settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪
+factory = false                      # 系统页不画「出厂系统」：那是 UNO Q 上的
 
 [rhythm]
 quiet_from = ""
@@ -60,3 +66,10 @@ enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
+
+# 插着的卡上 games 或「游戏」目录里的 .vg 包，开机时装上（ADR 0034）。卡是人插的，不再问。
+[card]
+dir = ["games", "游戏"]
+ext = "vg"
+# 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
+wifi = "wifi.toml"

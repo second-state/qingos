@@ -100,7 +100,7 @@ echo "== app（wasm）：$WASM_PKGS"
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
 COMPILE="$TDIR/release/qwasm-compile"
 W="$TDIR/wasm32-unknown-unknown/release"
-# .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qing#3）。
+# .wasm 也放进去：app 的本体，以后换 wasmtime 版本能重编（longzhi/qingos#3）。
 if [ -n "$QCAPS" ]; then
   mkdir -p "$ROOT/apps/qcaps/bin"
   cp "$W/qcaps.wasm" "$ROOT/apps/qcaps/bin/qcaps.wasm"
@@ -123,6 +123,18 @@ for d in $APPS; do
     cp "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi
+done
+# 预装的 .vg 包（ADR 0034）：[image] vg。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
+VG=$(python3 -c 'import sys, tomllib
+print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("vg", [])))' "$MERGED")
+VG_DIR=${VG_DIR:-image/packages}
+for a in $VG; do
+  f="$VG_DIR/$a.vg"
+  [ -f "$f" ] || { echo "少了 $f：在 vibegame-sdk 里跑 vibegame pack examples/$a --out $PWD/$VG_DIR" >&2; exit 1; }
+  mkdir -p "$ROOT/apps/$a"
+  tar -xzf "$f" -C "$ROOT/apps/$a"
+  grep -q "^name *= *\"$a\"" "$ROOT/apps/$a/app.toml" || { echo "$f 里的清单不叫 $a" >&2; exit 1; }
+  echo "  装了 $f"
 done
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
@@ -154,6 +166,11 @@ echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频
 # 小屏的字体：思源黑体 + JetBrains Mono（都是 OFL），image/get-fonts.sh 从 GitHub 拉，拉过就不再拉。
 mkdir -p image/out/fonts image/out/test
 image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），屏上会缺字"
+# 主题要点阵字（产品 vibegame）却没拉到：不出镜像。不然屏上退回黑体，验收照样过，样子没验到（2026-11-10）。
+if grep -E '^font_(text|title|number) *= *"pixel"' "$ROOT/etc/qing.toml" >/dev/null && [ ! -f image/out/fonts/FusionPixel12px-Mono-zhHans.ttf ]; then
+  echo "主题要点阵字，可 image/out/fonts 里没有 FusionPixel12px-Mono-zhHans.ttf：先跑 image/get-fonts.sh 看哪里出错（裁字要 fonttools）" >&2
+  exit 1
+fi
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
 mksquashfs image/out/fonts image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \

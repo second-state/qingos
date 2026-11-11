@@ -29,6 +29,9 @@ impl Default for AppDirs {
 pub struct Installed {
     pub name: String,
     pub title: String,
+    /// 中文、英文界面上的名字（清单的 `title_zh`、`title_en`）。没写是 None，用 `title`。
+    pub title_zh: Option<String>,
+    pub title_en: Option<String>,
     pub version: String,
     pub description: String,
     pub dir: String,
@@ -49,12 +52,24 @@ pub struct Installed {
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
     pub layouts: Vec<crate::layout::Layout>,
+    /// 封面的完整路径（清单的 `cover`）。没有是 None。
+    pub cover: Option<String>,
+}
+
+impl Installed {
+    /// 这种语言的界面上叫什么：`zh` 开头的取 `title_zh`，别的取 `title_en`；没写用 `title`（`title` 空着时已经是名字）。
+    pub fn title_in(&self, lang: &str) -> String {
+        let own = if lang.starts_with("zh") { &self.title_zh } else { &self.title_en };
+        own.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.title.clone())
+    }
 }
 
 fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
     Installed {
         name: m.app.name.clone(),
         title: if m.app.title.is_empty() { m.app.name.clone() } else { m.app.title.clone() },
+        title_zh: m.app.title_zh.clone(),
+        title_en: m.app.title_en.clone(),
         version: m.app.version.clone(),
         description: m.app.description.clone(),
         dir: dir.to_string_lossy().into_owned(),
@@ -68,6 +83,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),
+        cover: (!m.app.cover.is_empty()).then(|| dir.join(&m.app.cover).to_string_lossy().into_owned()),
     }
 }
 
@@ -169,6 +185,49 @@ pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     }
     Ok(describe(&m, &dest, false))
 }
+
+/// 暂存的是不要权限的整屏 app：不联网、不用麦克风这些，没有人格。开发机推来的、卡上的只收这种（ADR 0034）：不用给人看清单。
+pub fn plain_full(s: &Staged) -> bool {
+    let a = &s.app;
+    let full = AppManifest::load(Path::new(&s.path)).is_ok_and(|m| m.app.screen == "full");
+    full && !(a.network || a.location || a.mic || a.call || a.mcu) && a.agents.is_empty()
+}
+
+/// 装卡上的 app 包（ADR 0034）：`root/dir` 下扩展名是 `ext` 的文件，一个包一个 app。
+/// 卡是人插的，不再问；只收 [`plain_full`] 的。装过、包没换（名字、大小、改的时间一样）的跳过。回每个包的一句话。
+pub fn import_card(dirs: &AppDirs, root: &Path, dir: &str, ext: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    let Ok(rd) = std::fs::read_dir(root.join(dir)) else { return notes };
+    let mut files: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext))).collect();
+    files.sort();
+    for f in files {
+        let file = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let Ok(meta) = std::fs::metadata(&f) else { continue };
+        let secs = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs()).unwrap_or(0);
+        let mark = format!("{file} {} {secs}\n", meta.len());
+        let done = std::fs::read_dir(&dirs.user).into_iter().flatten().flatten().any(|e| std::fs::read_to_string(e.path().join(CARD_MARK)).is_ok_and(|m| m == mark));
+        if done {
+            continue;
+        }
+        let r = std::fs::read(&f).map_err(anyhow::Error::from).and_then(|b| stage_tgz(dirs, &b)).and_then(|s| {
+            if !plain_full(&s) {
+                discard(dirs, &s.id);
+                bail!("要权限，卡上不装：在控制台「装 app」里装");
+            }
+            let i = commit(dirs, &s.id)?;
+            std::fs::write(Path::new(&i.dir).join(CARD_MARK), &mark)?;
+            Ok(i)
+        });
+        notes.push(match r {
+            Ok(i) => format!("卡上的 {file}：装好了 {}（{}）", i.title, i.version),
+            Err(e) => format!("卡上的 {file}：{e:#}"),
+        });
+    }
+    notes
+}
+
+/// 从卡上装的 app 目录里记着是哪个包：包没换就不再装。
+const CARD_MARK: &str = ".from-card";
 
 /// 不要了：删掉暂存的。
 pub fn discard(dirs: &AppDirs, stage_id: &str) {
@@ -289,6 +348,38 @@ mod tests {
         uninstall(&dirs, "demo").unwrap();
         assert!(installed(&dirs).is_empty());
         let _ = std::fs::remove_dir_all(src.parent().unwrap());
+    }
+
+    #[test]
+    fn card_installs_plain_full_apps_once() {
+        let (d, dirs) = dirs();
+        let card = d.path().join("card");
+        std::fs::create_dir_all(card.join("游戏")).unwrap();
+        // 一个整屏、不要权限的：装。一个要联网的：不装。别的扩展名：不看。
+        let full = make_app(&d.path().join("src"), "star");
+        std::fs::write(full.join("app.toml"), "[app]\nname = \"star\"\ntitle = \"星星\"\nversion = \"0.1.0\"\ncommand = \"bin/star\"\nscreen = \"full\"\nrate_hz = 60\n").unwrap();
+        std::fs::write(card.join("游戏/star.vg"), pack(&full).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/net.vg"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/notes.txt"), "x").unwrap();
+        let notes = import_card(&dirs, &card, "游戏", "vg");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("要权限"), "{notes:?}");
+        assert!(notes[1].contains("装好了 星星"), "{notes:?}");
+        assert_eq!(installed(&dirs).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["star"]);
+        // 再开机：包没换，不再装。
+        let notes = import_card(&dirs, &card, "游戏", "vg");
+        assert_eq!(notes.len(), 1, "要权限的每次都说：{notes:?}");
+        // 没有这个目录：什么都不做。
+        assert!(import_card(&dirs, &card, "没有", "vg").is_empty());
+        // 英文的目录名 games 一样装。
+        let moon = make_app(&d.path().join("src"), "moon");
+        std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon\"\nscreen = \"full\"\n").unwrap();
+        std::fs::create_dir_all(card.join("games")).unwrap();
+        std::fs::write(card.join("games/moon.vg"), pack(&moon).unwrap()).unwrap();
+        let notes = import_card(&dirs, &card, "games", "vg");
+        assert!(notes.len() == 1 && notes[0].contains("装好了 Moon"), "{notes:?}");
+        let it = installed(&dirs).into_iter().find(|i| i.name == "moon").unwrap();
+        assert_eq!((it.title_in("zh"), it.title_in("en")), ("月亮".to_string(), "Moon".to_string()), "没写 title_en 用 title");
     }
 
     #[test]

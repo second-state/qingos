@@ -31,6 +31,72 @@ pub struct Config {
     #[serde(rename = "app")]
     pub apps: Vec<AppRef>,
     pub apps_dirs: Vec<String>,
+    /// 插着的卡上装哪些 app 包（ADR 0034）。机型的配置写，空着不装。
+    pub card: CardCfg,
+}
+
+/// 卡上的 app 包：开机时 qinit 把卡只读挂到 /run/card，运行时装 `dir` 下扩展名是 `ext` 的文件。
+/// `dir` 写一个目录名或者一列：`dir = ["games", "其他名字"]`，每个目录都装。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct CardCfg {
+    #[serde(deserialize_with = "one_or_many_str")]
+    pub dir: Vec<String>,
+    pub ext: String,
+    /// 卡根目录上的 Wi‑Fi 文件名（比如 `wifi.toml`）。空着不读。见 [`card_wifi`]。
+    pub wifi: String,
+}
+
+/// 卡上的 Wi‑Fi 文件：没有键盘的机器在电脑上写好，插卡开机就连。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CardWifi {
+    pub ssid: String,
+    pub psk: String,
+    /// 文件内容的指纹。连上了存进设置 [`SETTING_WIFI_CARD`]，同一份不再用（卡只读挂，删不了文件）。
+    pub mark: String,
+}
+
+/// 读卡上的 Wi‑Fi 文件。文件这样写：
+/// ```toml
+/// ssid = "家里的网"
+/// password = "口令"
+/// ```
+/// 没有文件是 `Ok(None)`。口令 8 到 63 个字符（WPA2）。
+pub fn card_wifi(path: &std::path::Path) -> Result<Option<CardWifi>> {
+    let text = match std::fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
+    };
+    #[derive(Deserialize)]
+    struct File {
+        ssid: String,
+        password: String,
+    }
+    let f: File = toml::from_str(&text).with_context(|| format!("{} 要写 ssid 和 password 两行", path.display()))?;
+    let ssid = f.ssid.trim().to_string();
+    anyhow::ensure!(!ssid.is_empty(), "{} 里的 ssid 是空的", path.display());
+    let n = f.password.chars().count();
+    anyhow::ensure!((8..=63).contains(&n), "{} 里的口令要 8 到 63 个字符，现在是 {n} 个", path.display());
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    text.hash(&mut h);
+    Ok(Some(CardWifi { ssid, psk: f.password, mark: format!("{:016x}", h.finish()) }))
+}
+
+/// TOML 里一个字符串和一列字符串都认。
+fn one_or_many_str<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match OneOrMany::deserialize(d)? {
+        OneOrMany::One(s) if s.is_empty() => vec![],
+        OneOrMany::One(s) => vec![s],
+        OneOrMany::Many(v) => v,
+    })
 }
 
 /// 配置里指到一个 app 目录。
@@ -71,6 +137,10 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<crate::layo
 pub struct AppSection {
     pub name: String,
     pub title: String,
+    /// 中文界面上的名字。不写用 `title`。
+    pub title_zh: Option<String>,
+    /// 英文界面上的名字。不写用 `title`。
+    pub title_en: Option<String>,
     pub version: String,
     pub description: String,
     /// 可执行文件，相对 app 目录。
@@ -92,6 +162,9 @@ pub struct AppSection {
     pub rate_hz: u32,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
     pub screen: String,
+    /// 封面：整屏 app 在家上的那张图，相对 app 目录的 PNG（比如 "assets/cover.png"）。空的是没有，家上写名字。
+    /// 像素画法里照原样的点放大，不糊（ADR 0033）。
+    pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
@@ -105,6 +178,8 @@ impl Default for AppSection {
         AppSection {
             name: String::new(),
             title: String::new(),
+            title_zh: None,
+            title_en: None,
             version: "0.0.0".into(),
             description: String::new(),
             command: String::new(),
@@ -118,6 +193,7 @@ impl Default for AppSection {
             lan: false,
             rate_hz: 0,
             screen: String::new(),
+            cover: String::new(),
             stick: String::new(),
             events: vec![],
             pushes_per_hour: 6,
@@ -153,6 +229,15 @@ impl AppManifest {
         }
         if !a.screen.is_empty() && a.screen != "full" {
             anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
+        }
+        if !a.cover.is_empty() {
+            let p = Path::new(&a.cover);
+            if p.is_absolute() || a.cover.contains("..") || !a.cover.ends_with(".png") {
+                anyhow::bail!("{}：cover 写 app 目录里的 PNG，比如 \"assets/cover.png\"", path.display());
+            }
+            if !dir.join(p).is_file() {
+                anyhow::bail!("{}：没有封面 {}", path.display(), a.cover);
+            }
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
@@ -222,6 +307,23 @@ mod app_scan_tests {
         }
     }
 
+    /// 清单的 cover：app 目录里的 PNG，要真有这个文件（ADR 0033）。样板游戏都带。
+    #[test]
+    fn cover_is_a_png_in_the_app() {
+        let dir = std::env::temp_dir().join(format!("qing-cover-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let write = |cover: &str| std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\ncover = \"{cover}\"\n")).unwrap();
+        write("assets/cover.png");
+        assert!(AppManifest::load(&dir).is_err(), "文件没有");
+        std::fs::write(dir.join("assets/cover.png"), b"png").unwrap();
+        assert_eq!(AppManifest::load(&dir).unwrap().app.cover, "assets/cover.png");
+        for bad in ["../cover.png", "/etc/cover.png", "assets/cover.jpg"] {
+            write(bad);
+            assert!(AppManifest::load(&dir).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// 清单的 screen：不写是普通页，"full" 是整屏页，别的不认（docs/adr/0030）。
     #[test]
     fn screen_is_empty_or_full() {
@@ -234,6 +336,25 @@ mod app_scan_tests {
         assert_eq!(AppManifest::load(&dir).unwrap().app.screen, "full");
         write("screen = \"half\"");
         assert!(AppManifest::load(&dir).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 卡上的 wifi.toml：没有是 None；写对了读出名字和口令；口令太短、少一行都报错；内容变了指纹跟着变。
+    #[test]
+    fn card_wifi_file() {
+        let dir = std::env::temp_dir().join(format!("qing-card-wifi-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("wifi.toml");
+        assert_eq!(card_wifi(&f).unwrap(), None);
+        std::fs::write(&f, "ssid = \" 家里 \"\npassword = \"12345678\"\n").unwrap();
+        let a = card_wifi(&f).unwrap().unwrap();
+        assert_eq!((a.ssid.as_str(), a.psk.as_str()), ("家里", "12345678"));
+        std::fs::write(&f, "ssid = \"家里\"\npassword = \"87654321\"\n").unwrap();
+        assert_ne!(card_wifi(&f).unwrap().unwrap().mark, a.mark);
+        std::fs::write(&f, "ssid = \"家里\"\npassword = \"1234\"\n").unwrap();
+        assert!(card_wifi(&f).unwrap_err().to_string().contains("8 到 63"));
+        std::fs::write(&f, "ssid = \"家里\"\n").unwrap();
+        assert!(card_wifi(&f).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
@@ -316,9 +437,14 @@ impl Config {
     }
 }
 
+/// 屏上设置里选的语言（`zh` / `en`）存在这个键下，优先于 qing.toml 的 `[device] language`。
+pub const SETTING_LANGUAGE: &str = "device.language";
+
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
 pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
+/// 用过的卡上 Wi‑Fi 文件的指纹（[`CardWifi::mark`]）。
+pub const SETTING_WIFI_CARD: &str = "net.wifi_card";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -445,6 +571,7 @@ fn default_memory_mb() -> u64 {
 pub struct Device {
     /// 设备上 agent 的名字，也是日志里的 `agent:<name>`。
     pub name: String,
+    /// 界面和识别用的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。
     pub language: String,
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
     /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。
@@ -909,7 +1036,7 @@ pub struct ScreenCfg {
     pub device: String,
     /// 字体文件，按顺序找，第一个找到的用。
     pub fonts: Vec<String>,
-    /// 形态：desk（桌面终端，全画）/ watch（标题和两行）/ band（只有念的话的第一句）/ handheld（掌机，全画）。
+    /// 屏幕类型：desk（桌面终端，全画）/ watch（标题和两行）/ band（只有念的话的第一句）/ handheld（掌机，全画）。
     pub form: String,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
@@ -924,13 +1051,19 @@ pub struct ScreenCfg {
     /// 实体键的键码（ADR 0030）：名字 → evdev 键码，盖过 qscreen 里默认的那张表。
     /// 名字 up、down、left、right、a、b、x、y、l1、r1、start、select、menu。空着用默认。
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
+    /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
+    pub tabs: bool,
+    /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
+    pub factory: bool,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
 /// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
-/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归形态）。
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(transparent)]
 pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);
@@ -965,6 +1098,9 @@ impl Default for ScreenCfg {
             rotate: 0,
             home: String::new(),
             keys: Default::default(),
+            tabs: true,
+            settings: Vec::new(),
+            factory: true,
         }
     }
 }

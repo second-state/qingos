@@ -54,6 +54,8 @@ pub struct Deps {
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 替合盖开关报一下（合上是 true）。也只在开发者模式下给（/api/lid）。
     pub lid: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
+    /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
+    pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
 }
 
 impl Deps {
@@ -471,6 +473,22 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("GET", "/api/apps/push") => {
+            // 开发机配对时问一下（ADR 0034）：口令对、开发者模式开着才回 200。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
+            }
+            let apps: Vec<String> = inner.deps.apps.running().iter().filter(|p| p.full().is_some()).map(|p| p.name.clone()).collect();
+            Response::json(json!({"device": inner.deps.cfg.device.name, "apps": apps})).write(&mut sock).await
+        }
+        ("POST", "/api/apps/push") => {
+            // 开发机推来一个整屏 app 的包（ADR 0034）：同名的换掉再打开；新的先在屏上问人。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
+            }
+            let (status, body) = push_app(&inner, &req.body).await;
+            Response::json(body).status(status).write(&mut sock).await
+        }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
         ("GET", "/api/watch") => {
             // app 的现况（qmcp::watch）：app=名字。给开发机上的人看，app 一秒交几次，这里只给最新一份。
@@ -831,6 +849,54 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 
 /// 配网页和它的两个接口：附近的网络、交上要连的 Wi‑Fi。别的路径都给配网页（手机连上热点后会探几个
 /// 固定的网址，拿到的不是它们要的，就弹出这一页）。
+/// 装开发机推来的包。回状态码和身子：`{"name", "state": "updated" | "installed" | "declined" | "timeout"}`。
+/// 只收不要权限的整屏 app：要联网、麦克风这些的，走控制台「装 app」给人看清单。
+async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
+    let dirs = qcore::apps::AppDirs::default();
+    let s = match qcore::apps::stage_tgz(&dirs, bytes) {
+        Ok(s) => s,
+        Err(e) => return (400, json!({"error": format!("{e:#}")})),
+    };
+    let a = &s.app;
+    if !qcore::apps::plain_full(&s) {
+        qcore::apps::discard(&dirs, &s.id);
+        return (400, json!({"error": "推的只能是不要权限的整屏 app。别的在控制台「装 app」里装"}));
+    }
+    let name = a.name.clone();
+    let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
+    if !known {
+        let ask = inner.deps.ask_install.clone();
+        // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
+        let app = a.clone();
+        let yes = match ask {
+            Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
+            // 没有屏的设备没法问：不装。
+            None => Some(false),
+        };
+        match yes {
+            Some(true) => {}
+            other => {
+                qcore::apps::discard(&dirs, &s.id);
+                return (200, json!({"name": name, "state": if other.is_none() { "timeout" } else { "declined" }}));
+            }
+        }
+    }
+    // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
+    inner.deps.apps.stop(&name);
+    let r = match qcore::apps::commit(&dirs, &s.id) {
+        Ok(i) => inner.deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = r {
+        return (500, json!({"error": format!("装进去了，起不来：{e:#}")}));
+    }
+    if let Some(open) = inner.deps.full.clone() {
+        open(&name);
+    }
+    eprintln!("[console] 开发机推来 {name}（{} 字节），{}", bytes.len(), if known { "换掉了" } else { "新装" });
+    (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
+}
+
 async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::TcpStream) -> Result<()> {
     match (req.method.as_str(), path) {
         ("GET", "/api/setup") => {
@@ -985,6 +1051,10 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
     // 控制台命令词：人在配网页上设的，盖过 qing.toml。
     if let Some(v) = store.setting(SETTING_CODE).ok().flatten().filter(|v| check_code(v).is_ok()) {
         cfg.console.code = v;
+    }
+    // 界面的语言：屏上设置页存的，盖过 qing.toml。
+    if let Some(v) = store.setting(qcore::config::SETTING_LANGUAGE).ok().flatten().filter(|v| !v.trim().is_empty()) {
+        cfg.device.language = v;
     }
     if let Ok(Some(v)) = store.setting("screen.rotate") {
         if let Ok(n) = v.parse::<u32>() {

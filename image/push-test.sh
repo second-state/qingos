@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# 机型 game 在 QEMU 里装 app 的两条路（ADR 0034）：
+#   插着的卡：卡上 games 目录里的 .vg 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
+#   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
+#   要权限的包推不进来。
+# 包用 crates/full-block 编：和 vibegame pack 出的一样，是 app.toml 加 bin/<名字>.cwasm 的 tar.gz。
+#
+#   PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   image/push-test.sh                                               # 约两分钟
+set -uo pipefail
+cd "$(dirname "$0")/.."
+[ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
+export LC_ALL=en_US.UTF-8   # mtools 写中文的目录名
+OUT=image/out/unoq
+grep -q '^dir *= *\[.*"games"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+command -v mcopy >/dev/null || { echo "要 mtools：brew install mtools"; exit 1; }
+LOG=$OUT/push.log
+SHOTS=$OUT/push-shots
+STATE=$OUT/push-state.img
+CARD=$OUT/push-card.img
+MON=$OUT/push-monitor.sock
+FIFO=$OUT/push.fifo
+PORT=18080
+WORK=$(mktemp -d)
+
+echo "== 编 block，打三个包：卡上的 block、新的 block-two、要联网的 block-net"
+cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
+cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
+pkg() {  # pkg <名字> <标题> [清单多加的一行]：打成 $WORK/<名字>.vg
+  local d=$WORK/$1
+  mkdir -p "$d/bin"
+  sed -e "s/^name *=.*/name = \"$1\"/" -e "s/^title *=.*/title = \"$2\"/" -e "s#^command *=.*#command = \"bin/$1.cwasm\"#" crates/full-block/app.toml > "$d/app.toml"
+  [ -n "${3:-}" ] && echo "$3" >> "$d/app.toml"
+  target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$d/bin/$1.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
+  tar czf "$WORK/$1.vg" -C "$d" app.toml bin
+}
+pkg block 方块
+pkg block-two 方块二
+pkg block-net 联网方块 "network = true"
+
+echo "== 卡：FAT，games 目录里放 block.vg，旁边一个不相干的文件"
+rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.vg" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
+rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
+
+rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
+clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
+wait_for() { for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done; return 1; }
+( QING_DEV=1 QING_CARD=$CARD QING_TOUCH=0 QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_CONSOLE_PORT=$PORT ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+exec 3>"$FIFO"
+trap 'kill $Q 2>/dev/null; exec 3>&-; rm -rf "$FIFO" "$STATE" "$CARD" "$WORK"' EXIT
+fail=
+check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
+mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
+shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(seq 20); do [ -s "$SHOTS/$1.ppm" ] && break; sleep 0.2; done; }
+
+check "开机" wait_for "它在等你说话" 150
+check "卡挂上了（只读）" wait_for "卡 /dev/.* 挂到 /run/card（只读）" 1
+check "卡上的 block.vg 装上了" wait_for "卡上的 block.vg：装好了 方块" 1
+! clean | grep -q "notes.txt"; check "卡上别的文件不管" test $? -eq 0
+CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
+check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
+api() { curl -s -m 90 -H "x-qing-code: $CODE" "$@"; }
+
+r=$(api "http://127.0.0.1:$PORT/api/apps/push")
+check "配对：口令对、开发者模式开着，回 200（${r}）" grep -q '"apps":\[.*"block"' <<<"$r"
+r=$(curl -s -o /dev/null -w '%{http_code}' -H "x-qing-code: 0000x" "http://127.0.0.1:$PORT/api/apps/push")
+check "口令不对回 401（${r}）" test "$r" = 401
+
+shot 0-home
+r=$(api -X POST --data-binary @"$WORK/block.vg" "http://127.0.0.1:$PORT/api/apps/push")
+check "再推同名的 block：不问，直接换（${r}）" grep -q '"state":"updated"' <<<"$r"
+sleep 2
+shot 1-opened
+python3 -I - "$SHOTS/1-opened.ppm" <<'PY'
+import sys
+px = open(sys.argv[1], "rb").read().split(maxsplit=4)[4]
+bg = sum(1 for i in range(0, len(px) - 2, 30) if abs(px[i] - 0x10) <= 2 and abs(px[i + 1] - 0x18) <= 2 and abs(px[i + 2] - 0x30) <= 2)
+sys.exit(0 if bg > len(px) // 30 * 0.5 else 1)
+PY
+check "换完打开了：屏上是 block 的画面" test $? -eq 0
+
+r=$(api -X POST --data-binary @"$WORK/block-net.vg" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+check "要联网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
+
+# 新的：屏上问一句。请求等着，按 A（QEMU 里是 X 键）才回。
+api -X POST --data-binary @"$WORK/block-two.vg" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/two.json" & P=$!
+sleep 3
+shot 2-ask
+python3 -I - "$SHOTS/1-opened.ppm" "$SHOTS/2-ask.ppm" <<'PY'
+import sys
+a, b = (open(f, "rb").read().split(maxsplit=4)[4] for f in sys.argv[1:3])
+n = sum(1 for i in range(0, min(len(a), len(b)), 30) if abs(a[i] - b[i]) > 12)
+sys.exit(0 if n > len(a) // 30 // 10 else 1)
+PY
+check "推新的 block-two：屏上换成问话，游戏停下" test $? -eq 0
+kill -0 $P 2>/dev/null; check "人按之前，请求等着" test $? -eq 0
+mon "sendkey x"
+wait $P
+check "按 A 装上了（$(cat "$WORK/two.json")）" grep -q '"state":"installed"' "$WORK/two.json"
+r=$(api "http://127.0.0.1:$PORT/api/apps/push")
+check "两个都在跑（${r}）" grep -q '"block-two"' <<<"$r"
+
+clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
+printf '/quit\n' >&3; sleep 2
+if [ -z "$fail" ]; then echo "== 卡上装、开发机推都走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi

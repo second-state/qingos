@@ -51,7 +51,7 @@ pub fn snapshot_png() -> Option<Vec<u8>> {
     None
 }
 
-/// 形态：哪些卡画、画几行、字多大。
+/// 屏幕类型：哪些卡画、画几行、字多大。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Form {
     /// 桌面终端：全画。
@@ -73,7 +73,7 @@ impl Form {
         }
     }
 
-    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归形态）。
+    /// 字的基准倍数：主题的字号乘它（ADR 0017：多大归屏幕类型）。
     /// 手表、手环还没有真机，先和桌面一样；做手表时照真屏定。
     pub fn text_scale(self) -> f32 {
         match self {
@@ -81,9 +81,20 @@ impl Form {
         }
     }
 
+    /// 设置的列表一页放几行（`sections` 是模型页、agent 页那种按段放的，一段算一行）。
+    /// 照屏上放得下定：掌机的屏矮，像素主题的字又取 12 点的整数倍，一行两排字的列表只放得下两行（11-10 在截图上量的）。
+    pub fn list_rows(self, sections: bool) -> usize {
+        match (self, sections) {
+            (Form::Handheld, false) => 2,
+            (Form::Handheld, true) => 3,
+            (_, false) => 6,
+            (_, true) => 10,
+        }
+    }
+
     /// 像素画法开着时，一个画点放大成几个屏上的点（ADR 0030 第 19 条）。
     /// 字和按钮的大小不跟它变（画布按宽算比例），变的是像素画的点有多粗：屏的点越密，放得越大。
-    /// 掌机 720×480 在 360×240 上画。别的形态还没有用像素主题的产品，先取 3。
+    /// 掌机 720×480 在 360×240 上画。别的屏幕类型还没有用像素主题的产品，先取 3。
     pub fn pixel_size(self) -> u32 {
         match self {
             Form::Handheld => 2,
@@ -108,6 +119,8 @@ pub struct Options {
     pub device: String,
     pub fonts: Vec<String>,
     pub form: Form,
+    /// 界面的语言（`[device] language`）：开机画面用它。设置里存的在 [`Ready::lang`] 里。
+    pub lang: String,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
     /// 主题：名字和 "#rrggbb"，只给要换的。不认识的名字打一行日志，不换。
@@ -124,6 +137,14 @@ pub struct Options {
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 机型有麦克风（qing.toml 的 `[audio] mic`）。没有就不画卡流入口、模型和声音的图标、灯环状态。
     pub mic: bool,
+    /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
+    pub tabs: bool,
+    /// 设置首页列哪几项（`[screen] settings`）。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画不画「出厂系统」（`[screen] factory`）。
+    pub factory: bool,
+    /// 机型有旋钮（接着 MCU 的桥）。停下页的提示按它写。
+    pub knob: bool,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -177,7 +198,7 @@ pub trait FullApp: Send + Sync {
     fn set_buttons(&self, bits: u32);
     /// 画到 `dw`×`dh` 的 0x00RRGGBB 上。没有新的一帧、`force` 又是假的，就不画，返回 false。
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool;
-    /// 最新的一帧，放大 `k` 倍的 RGB 字节和宽高（和 `qgame shot` 同一份代码）。截图键用。
+    /// 最新的一帧，放大 `k` 倍的 RGB 字节和宽高（和 `vibegame shot` 同一份代码）。截图键用。
     fn shot(&self, k: usize) -> (Vec<u8>, usize, usize);
     /// 随时存档：拍下它的全部状态（ADR 0030 第 20 条）。
     fn save(&self) -> Result<Vec<u8>>;
@@ -222,7 +243,7 @@ const TOAST: Duration = Duration::from_millis(1500);
 /// 截图存在哪：状态盘上，一个整屏 app 一个前缀。
 const SHOTS_DIR: &str = "/var/qing/shots";
 
-/// 存一张整屏 app 的截图：最新的一帧放大 3 倍（和 `qgame shot` 默认一样），存成 PNG。返回存在哪。
+/// 存一张整屏 app 的截图：最新的一帧放大 3 倍（和 `vibegame shot` 默认一样），存成 PNG。返回存在哪。
 fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     let (rgb, w, h) = app.shot(3);
     let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
@@ -267,6 +288,30 @@ pub fn lid(closed: bool) -> bool {
     true
 }
 
+/// 开发机推来的新 app 要问的那句（它的清单）：画屏的线程下一圈取走，按屏的语言挑名字。
+static INSTALL_OPEN: Mutex<Option<qcore::apps::Installed>> = Mutex::new(None);
+/// 人按了以后往这里回话。
+pub(crate) static INSTALL_REPLY: Mutex<Option<std::sync::mpsc::Sender<bool>>> = Mutex::new(None);
+
+/// 在屏上问人装不装一个新 app，等人按（ADR 0034）。回 None 是没人按、或者屏现在不能问。控制台在开发者模式下用。
+pub fn ask_install(app: &qcore::apps::Installed) -> Option<bool> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    *INSTALL_REPLY.lock().unwrap() = Some(tx);
+    *INSTALL_OPEN.lock().unwrap() = Some(app.clone());
+    rx.recv_timeout(view::INSTALL_ASK_FOR + Duration::from_secs(5)).ok()
+}
+
+fn install_reply(yes: bool) {
+    if let Some(tx) = INSTALL_REPLY.lock().unwrap().take() {
+        let _ = tx.send(yes);
+    }
+}
+
+/// 没人按：不回话，问的那头马上知道。
+fn install_reply_gone() {
+    INSTALL_REPLY.lock().unwrap().take();
+}
+
 /// 开机做完之后才有的东西。
 #[derive(Clone)]
 pub struct Ready {
@@ -274,6 +319,10 @@ pub struct Ready {
     pub footer: String,
     /// 设置页「系统」那几行：名字、值。
     pub info: Vec<(String, String)>,
+    /// 界面的语言：设置里存的（`qcore::config::SETTING_LANGUAGE`）叠过 qing.toml 以后的那个，`zh` 或 `en`。
+    pub lang: String,
+    /// 屏上换了语言时告诉整屏 app（`qmcp::full::set_lang`）。开机那一次运行时自己调。
+    pub set_lang: fn(&str),
     /// 权限、记忆从这里读；没有就不画设置页的这几项。
     pub store: Option<Arc<Store>>,
     /// 现在跑着哪些 app（名字）。装卸不用重启，所以每次都问。
@@ -388,6 +437,11 @@ impl WifiHandle {
     pub fn offline(&self) {
         self.view.lock().unwrap().offline = true;
     }
+
+    /// 屏现在是英文界面：运行时写回的话跟着用英文。
+    pub fn en(&self) -> bool {
+        !self.view.lock().unwrap().lang.starts_with("zh")
+    }
 }
 
 impl Default for Ready {
@@ -395,6 +449,8 @@ impl Default for Ready {
         Ready {
             footer: String::new(),
             info: Vec::new(),
+            lang: "zh".into(),
+            set_lang: |_| {},
             store: None,
             running: Arc::new(Vec::new),
             full_apps: Arc::new(Vec::new),
@@ -475,8 +531,10 @@ pub(crate) struct View {
     pub pages: Vec<qcore::page::Page>,
     /// 前台的页：(app, ref)。None 是家。存的是名字不是拷贝：app 换了页，前台跟着换。
     pub fore: Option<(String, String)>,
-    /// 交过页的 app 叫什么（清单里的 title）：系统栏写名字，不写代号。
+    /// 交过页的 app 叫什么（清单里这种语言的名字，`Installed::title_in`）：系统栏写名字，不写代号。换了语言重读（`retitle`）。
     pub app_titles: Vec<(String, String)>,
+    /// 整屏 app 的封面（清单的 `cover`）：名字和图。没有封面是 None。和中文名一起读。
+    pub covers: Vec<(String, Option<Arc<tiny_skia::Pixmap>>)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
     /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
@@ -510,6 +568,14 @@ pub(crate) struct View {
     pub home_full: bool,
     /// 机型有麦克风。没有就不画说话的东西。
     pub mic: bool,
+    /// 画「家 / 卡流 / 设置」那排入口。
+    pub tabs: bool,
+    /// 设置首页列哪几项。空着全列。
+    pub settings: Vec<String>,
+    /// 系统页画「出厂系统」。
+    pub has_factory: bool,
+    /// 机型有旋钮。
+    pub knob: bool,
     /// 十字键选中的那个按钮：屏上看得到的按钮里的第几个（ADR 0031）。没按过十字键是 None，不画选中框。
     pub focus: Option<usize>,
     /// 喇叭音量 0..100：运行时报的 `Event::Volume`。菜单层上写着。
@@ -526,6 +592,10 @@ pub(crate) struct View {
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
     pub menu_note: String,
+    /// 界面的语言：`zh` 或 `en`（ADR 0032：先只有机型 game 的几页有英文）。
+    pub lang: String,
+    /// 换了语言时告诉整屏 app。
+    pub on_lang: fn(&str),
     /// 存档放在哪（测试里换成临时目录）。
     pub saves_dir: std::path::PathBuf,
     /// 开整屏 app 时有关机前存的那份：先问「接着玩」还是「从头开始」。
@@ -600,6 +670,7 @@ impl Default for View {
             pages: Vec::new(),
             fore: None,
             app_titles: Vec::new(),
+            covers: Vec::new(),
             page_tap: None,
             asking: None,
             ask_home_at: None,
@@ -618,6 +689,10 @@ impl Default for View {
             full_menu: false,
             home_full: false,
             mic: true,
+            tabs: true,
+            settings: Vec::new(),
+            has_factory: true,
+            knob: true,
             focus: None,
             home_top: 0,
             volume: 100,
@@ -627,6 +702,8 @@ impl Default for View {
             lid_closed: false,
             slots: None,
             menu_note: String::new(),
+            lang: "zh".into(),
+            on_lang: |_| {},
             saves_dir: "/var/qing/saves".into(),
             resume_ask: false,
             uninstall_ask: None,
@@ -695,6 +772,8 @@ impl Face {
         }
         v.footer = r.footer;
         v.info = r.info;
+        v.lang = r.lang;
+        v.on_lang = r.set_lang;
         v.running = r.running;
         v.full_apps = r.full_apps;
         v.uninstall = r.uninstall;
@@ -742,7 +821,7 @@ impl Face {
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
-        // 字的基准大小归形态，主题只给用途之间的比例。
+        // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
         if !opts.theme.is_empty() {
             let mut t = qui::theme::Theme::DEFAULT;
@@ -783,6 +862,11 @@ impl Face {
             v.rotate = rot.degrees;
             v.home_full = opts.home_full;
             v.mic = opts.mic;
+            v.tabs = opts.tabs;
+            v.settings = opts.settings.clone();
+            v.has_factory = opts.factory;
+            v.knob = opts.knob;
+            v.lang = opts.lang.clone();
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
@@ -1003,6 +1087,7 @@ impl Face {
                     let mut last: Option<(View, String, u32)> = None;
                     let mut data = view::PageData::default();
                     let mut data_at: Option<Instant> = None;
+                    let mut data_lang = String::new();
                     let mut phase: u32 = 0;
                     // 长按的进度圈画在这一帧上：没有圈的那一帧留一份，圈走一格就从它重画，不重排整棵树。
                     let mut clean: Option<tiny_skia::Pixmap> = None;
@@ -1072,6 +1157,10 @@ impl Face {
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
                             }
+                            if let Some(app) = INSTALL_OPEN.lock().unwrap().take() {
+                                let title = app.title_in(&v.lang);
+                                view::install_ask_open(&mut v, title);
+                            }
                             // 菜单层上没有触摸也能选：没出选中框时 A 接着玩；B 在存档那页回菜单，在菜单上退出。
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。
                             // 每圈都取走：玩的时候按过的键不留到菜单层上。
@@ -1079,8 +1168,11 @@ impl Face {
                             let down = if v.lid_closed { 0 } else { down };
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
-                            let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. });
-                            if menu && down & input::KEY_B != 0 {
+                            let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
+                            if matches!(v.sys, Sys::InstallAsk { .. }) && v.focus.is_none() && down & input::KEY_A != 0 {
+                                // 装不装的问话上没出选中框时，A 就是「装」（排第一、强调色的那个）。
+                                view::act(&mut v, view::Act::Install(true), &bus3, None);
+                            } else if menu && down & input::KEY_B != 0 {
                                 // 问接着玩的那页上按 B：不开了，那份存档留着，下次再问。
                                 if v.slots.take().is_none() {
                                     v.full = None;
@@ -1191,11 +1283,13 @@ impl Face {
                         let clock = chrono_clock();
                         // 设置页的数据：进设置页时读一次，之后每两秒读一次。
                         if v.tab == Tab::Settings {
-                            let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true);
+                            // 换了语言也马上重读：app 的名字、说明是按语言拼的。
+                            let stale = data_at.map(|t| t.elapsed() > Duration::from_secs(2)).unwrap_or(true) || data_lang != v.lang;
                             if stale {
                                 let st = store.lock().unwrap().clone();
-                                data = view::PageData::load(st.as_deref(), &v.info, &(v.running)(), v.model.as_deref());
+                                data = view::PageData::load(st.as_deref(), &v.info, &(v.running)(), v.model.as_deref(), &v.lang);
                                 data_at = Some(Instant::now());
+                                data_lang = v.lang.clone();
                             }
                         }
                         let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
@@ -1212,7 +1306,7 @@ impl Face {
                             };
                         if changed {
                             let t0 = Instant::now();
-                            let tree = view::build(&v, &clock, &chrono_date(), &data, form, phase, landscape);
+                            let tree = view::build(&v, &clock, &chrono_date(!v.lang.starts_with("zh")), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
                             if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
@@ -1248,7 +1342,8 @@ impl Face {
                             // 背光调过了就不再压暗。设计稿有夜里那份：照它画，不再整体压暗。
                             let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
                             let shown: &[u8] = if px > 1 {
-                                upscale(q.pixels(), size.0 as usize / px as usize, size.1 as usize / px as usize, px as usize, size.0 as usize, &mut big);
+                                let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
+                                upscale(q.pixels(), sw, sh, px as usize, size.0 as usize, &mut big);
                                 &big
                             } else if toast.is_some() {
                                 big.copy_from_slice(q.pixels());
@@ -1502,8 +1597,12 @@ fn chrono_clock() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
-fn chrono_date() -> String {
+/// 顶上那条的日期。英文写「Wed, Nov 11」。
+fn chrono_date(en: bool) -> String {
     let now = chrono::Local::now();
+    if en {
+        return now.format("%a, %b %-d").to_string();
+    }
     let wd = match chrono::Datelike::weekday(&now) {
         chrono::Weekday::Mon => "周一",
         chrono::Weekday::Tue => "周二",
@@ -1522,8 +1621,20 @@ impl View {
         if from.is_empty() || self.app_titles.iter().any(|(a, _)| a == from) {
             return;
         }
-        let title = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from).map(|a| a.title).unwrap_or_else(|| from.to_string());
-        self.app_titles.push((from.to_string(), title));
+        let app = qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().find(|a| a.name == from);
+        let cover = app.as_ref().and_then(|a| a.cover.as_ref()).and_then(|p| std::fs::read(p).ok()).and_then(|b| tiny_skia::Pixmap::decode_png(&b).ok()).map(Arc::new);
+        self.covers.push((from.to_string(), cover));
+        self.app_titles.push((from.to_string(), app.map(|a| a.title_in(&self.lang)).unwrap_or_else(|| from.to_string())));
+    }
+
+    /// 换了语言：记下的 app 名字照新的语言重读清单。清单里找不到的不动。
+    pub fn retitle(&mut self, dirs: &qcore::apps::AppDirs) {
+        let installed = qcore::apps::installed(dirs);
+        for (name, title) in &mut self.app_titles {
+            if let Some(a) = installed.iter().find(|a| a.name == *name) {
+                *title = a.title_in(&self.lang);
+            }
+        }
     }
 
     /// 一张新卡来了。最前面那张带按钮还没人点时：新卡也带按钮就排队，不带按钮就直接进卡流，都不顶掉它。
@@ -1611,6 +1722,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.resume_ask == b.resume_ask
         && a.uninstall_ask == b.uninstall_ask
         && a.home_top == b.home_top
+        && a.lang == b.lang
         && a.expanded == b.expanded
         && a.entry == b.entry
         && a.wifi == b.wifi

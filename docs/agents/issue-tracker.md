@@ -1,6 +1,6 @@
 # Issue 跟踪：GitHub
 
-这个仓库的 issue 和需求都是 GitHub issue（longzhi/qing）。所有操作用 `gh`。
+这个仓库的 issue 和需求都是 GitHub issue（longzhi/qingos）。所有操作用 `gh`。
 
 ## 约定
 

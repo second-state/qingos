@@ -876,7 +876,13 @@ impl Canvas {
         let s = (r.w / iw as f32).max(r.h / ih as f32);
         let ox = (iw as f32 * s - r.w) / 2.0;
         let oy = (ih as f32 * s - r.h) / 2.0;
+        // 像素画法：取最近的那个点，不和旁边的混（游戏封面不糊，颜色还在色板里）。
+        let nearest = !aa();
         let pos = |o: usize, off: f32, n: usize| -> (usize, usize, f32) {
+            if nearest {
+                let i = (((o as f32 + 0.5 + off) / s) as usize).min(n - 1);
+                return (i, i, 0.0);
+            }
             let f = ((o as f32 + 0.5 + off) / s - 0.5).clamp(0.0, (n - 1) as f32);
             let i0 = f as usize;
             let i1 = (i0 + 1).min(n - 1);

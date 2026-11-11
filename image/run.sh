@@ -103,13 +103,16 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 # 宿主机的 127.0.0.1:${QING_CONSOLE_PORT:-8080} 转到虚拟机的 80：浏览器开 http://127.0.0.1:8080/ 就是控制台。
 # 手机要进来：QING_CONSOLE_BIND=0.0.0.0，手机开 http://<Mac 的局域网地址>:8080/。
 # 开窗口：QING_DISPLAY=cocoa（Mac）或 gtk（Linux）。屏显示在窗口里，鼠标点就是触摸；串口还在这个终端。
+# 再转几个端口：QING_FWD="tcp:127.0.0.1:7342-:7342 tcp:127.0.0.1:9000-:9000"，空格隔开（image/listen-test.sh 验 app 等连）。
+NET="user,id=net0,hostfwd=tcp:${QING_CONSOLE_BIND:-127.0.0.1}:${QING_CONSOLE_PORT:-8080}-:80"
+for f in ${QING_FWD:-}; do NET="$NET,hostfwd=$f"; done
 if [ -n "${QING_DISPLAY:-}" ]; then
   GFX=(-display "$QING_DISPLAY")
 else
   GFX=(-nographic)
 fi
 exec $QEMU $MACHINE -m "${MEM:-1536M}" -smp 2 \
-  -netdev "user,id=net0,hostfwd=tcp:${QING_CONSOLE_BIND:-127.0.0.1}:${QING_CONSOLE_PORT:-8080}-:80" -device virtio-net-pci,netdev=net0,romfile= \
+  -netdev "$NET" -device virtio-net-pci,netdev=net0,romfile= \
   "${EXTRA[@]}" \
   "${GFX[@]}" -no-reboot \
   -kernel "$KERNEL" \

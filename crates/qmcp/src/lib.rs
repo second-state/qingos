@@ -13,6 +13,7 @@ pub mod client;
 pub mod full;
 pub mod isolate;
 pub mod lan;
+pub mod listen;
 pub mod mcu;
 pub mod audio;
 pub mod server;

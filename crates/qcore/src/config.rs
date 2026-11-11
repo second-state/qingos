@@ -158,6 +158,10 @@ pub struct AppSection {
     pub mcu: bool,
     /// 要局域网的通道（docs/adr/0029）：和别的设备上同名的 app 互相广播。
     pub lan: bool,
+    /// 在局域网上等别人连进来的端口（docs/adr/0035）：1024 以上，一个 app 一个。0 是不等。
+    pub listen: u16,
+    /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibegame._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
+    pub mdns: String,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
@@ -191,6 +195,8 @@ impl Default for AppSection {
             call: false,
             mcu: false,
             lan: false,
+            listen: 0,
+            mdns: String::new(),
             rate_hz: 0,
             screen: String::new(),
             cover: String::new(),
@@ -226,6 +232,17 @@ impl AppManifest {
         }
         if a.rate_hz > 200 {
             anyhow::bail!("{}：rate_hz 最多 200", path.display());
+        }
+        if a.listen != 0 && a.listen < 1024 {
+            anyhow::bail!("{}：listen 要 1024 以上", path.display());
+        }
+        if !a.mdns.is_empty() {
+            if a.listen == 0 {
+                anyhow::bail!("{}：写了 mdns 就要写 listen", path.display());
+            }
+            if !mdns_service_ok(&a.mdns) {
+                anyhow::bail!("{}：mdns 写成 \"_名字._tcp\"，名字是小写字母、数字和 -", path.display());
+            }
         }
         if !a.screen.is_empty() && a.screen != "full" {
             anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
@@ -276,6 +293,8 @@ impl AppManifest {
             call: a.call,
             mcu: a.mcu,
             lan: a.lan,
+            listen: a.listen,
+            mdns: a.mdns.clone(),
             rate_hz: a.rate_hz,
             screen: a.screen.clone(),
             stick: a.stick.clone(),
@@ -286,6 +305,15 @@ impl AppManifest {
             dir: Some(dir.to_string_lossy().into_owned()),
         }
     }
+}
+
+/// mDNS 服务的名字对不对：`_名字._tcp`，名字 1 到 62 个小写字母、数字和 -，不以 - 开头结尾。
+fn mdns_service_ok(s: &str) -> bool {
+    let Some(name) = s.strip_prefix('_').and_then(|r| r.strip_suffix("._tcp")) else { return false };
+    (1..=62).contains(&name.len())
+        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+        && !name.starts_with('-')
+        && !name.ends_with('-')
 }
 
 #[cfg(test)]
@@ -320,6 +348,25 @@ mod app_scan_tests {
         for bad in ["../cover.png", "/etc/cover.png", "assets/cover.jpg"] {
             write(bad);
             assert!(AppManifest::load(&dir).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 清单的 listen 和 mdns（docs/adr/0035）：端口 1024 以上；写 mdns 要先写 listen；服务名是 `_名字._tcp`。
+    #[test]
+    fn listen_and_mdns_are_checked() {
+        let dir = std::env::temp_dir().join(format!("qing-listen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |extra: &str| {
+            std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n{extra}\n")).unwrap();
+            AppManifest::load(&dir)
+        };
+        let m = load("listen = 7342\nmdns = \"_vibebuddy-vibegame._tcp\"").unwrap();
+        assert_eq!((m.app.listen, m.app.mdns.as_str()), (7342, "_vibebuddy-vibegame._tcp"));
+        assert_eq!(m.process(&dir).listen, 7342);
+        assert_eq!(load("").unwrap().app.listen, 0, "不写是不等");
+        for bad in ["listen = 80", "listen = 70000", "mdns = \"_x._tcp\"", "listen = 7342\nmdns = \"_x._udp\"", "listen = 7342\nmdns = \"x._tcp\"", "listen = 7342\nmdns = \"_X._tcp\""] {
+            assert!(load(bad).is_err(), "{bad}");
         }
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -533,6 +580,12 @@ pub struct CapProcess {
     /// 要局域网的通道（清单的 lan）。只给 wasm app。
     #[serde(default)]
     pub lan: bool,
+    /// 等连的端口（清单的 listen），0 是不等。只给 wasm app。
+    #[serde(default)]
+    pub listen: u16,
+    /// 替它回的 mDNS 服务（清单的 mdns），空的是不回。只给 wasm app。
+    #[serde(default)]
+    pub mdns: String,
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,

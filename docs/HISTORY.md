@@ -1265,3 +1265,19 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - qingos-sdk、vibegame-sdk、vibegame-site 三个仓库从 longzhi 转到 second-state 组织。旧地址 GitHub 会转过去。
 - 依赖、README、Skill、网页播放器、网站和视频里的地址都换成 `github.com/second-state/…`。Cargo.lock 只换来源，钉的提交没变。
 - 本机 `../.cargo/config.toml` 的 patch 也换成新地址，不换的话 patch 不起作用。
+
+## 2026-11-12 app 能在局域网上等别人连进来（ADR 0035）
+
+- 掌机上要跑 VibeBuddy 的 app（产品上叫 VibeGame）。它像盒子一样当服务端：开 7342，系统替它回 `_vibebuddy-vibegame._tcp`。
+- 清单加 `listen`、`mdns`。端口 1024 以上，一个端口只给一个 app：别的 app 占着，后装的装不上，运行时也起不来。
+- 开端口、收连接、按行切放在公开的 qfull（`qfull::listen`），设备上的运行时和开发机上的 Player 用同一份。
+  qingos-sdk 0.3.0（提交 0ff2e32）：qapp 加 `Event::Conn`、`conn_send`、`conn_close`、`mdns_set`、`random`。
+- `qnet::mdns` 在 A 记录之外回 PTR、SRV、TXT，也回服务枚举。撤的时候发 TTL 为 0 的记录。
+- 整屏 app 停下（不在前台、菜单层、合盖）时撤端口、断连接、撤 mDNS，接着跑再开。卸了不再开。实例重建时断掉所有连接。
+- 写了 `listen` 的 app 不算「不要权限」：不能从卡上装、不能从开发机推。设置的 app 页和控制台标「在局域网上等别人连进来」。
+- 顺手修了 qapp 的 `qing_call`：回复的容量比长度大，运行时释放时 app 会 panic。运行时一直把这个错吞掉了，Player 交事件时才露出来。
+- 测试 app `crates/full-echo`：收一行回一行。`image/run.sh` 加 `QING_FWD` 多转几个端口，`image/listen-test.sh` 在 QEMU 里验。
+- 验了：`image/listen-test.sh` 13 项全过（Mac 上 nc 连 7342 收发一行，合盖撤端口、开盖再开，内容不进日志）。
+  开发机上 `vibegame run` 跑 echo，nc 收发一行。qnet 的单播测试在 Linux 容器里连跑三遍：问服务回 PTR、SRV、TXT、A，撤了不回。
+- 没验：QEMU 的用户态网络转 UDP 时，单播问的回答回不到宿主机（问 qing.local 的 A 也一样），所以 QEMU 里 mDNS 只看日志。
+  真 Wi‑Fi 上的 mDNS 和电脑那头的发现，等掌机到货和 VibeBuddy 的 daemon。

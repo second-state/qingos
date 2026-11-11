@@ -24,6 +24,8 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         call: false,
         mcu: false,
         lan: false,
+        listen: 0,
+        mdns: String::new(),
         rate_hz: 0,
         stick: String::new(),
         screen: String::new(),

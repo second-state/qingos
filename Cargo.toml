@@ -17,6 +17,7 @@ members = [
     "crates/qscreen",
     "crates/qui",
     "crates/full-block",
+    "crates/full-echo",
 ]
 
 [workspace.package]

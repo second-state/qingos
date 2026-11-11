@@ -1,7 +1,72 @@
 //! mDNS 应答器：局域网里问 `qing.local` 就报自己的地址。手机浏览器开 http://qing.local/ 就是控制台，
-//! 不用去路由器上找 IP。只做这一件事：A 记录；不做服务发现，不做 IPv6。
+//! 不用去路由器上找 IP。不做 IPv6。
+//!
+//! 也替等连的 app 回它的服务（ADR 0035）：[`advertise`] 以后，问这个服务的回 PTR、SRV、TXT、A 四种记录，
+//! 地址跟着现在的 Wi‑Fi 走。[`withdraw`] 发一遍 TTL 为 0 的记录，别的设备马上忘掉它。
 
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::sync::Mutex;
+
+/// 一个 app 要系统替它回的服务。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Service {
+    /// 服务的类型，比如 `_vibebuddy-vibegame._tcp`。
+    pub kind: String,
+    /// 实例名：一个标签，不带点，最长 63 字节。
+    pub instance: String,
+    pub port: u16,
+    /// TXT 的每一项，`k=v`。
+    pub txt: Vec<String>,
+}
+
+/// 在回的服务：哪个 app 的。
+static SERVICES: Mutex<Vec<(String, Service)>> = Mutex::new(Vec::new());
+/// 应答器起来以后：socket、自己的名字（编好的）、现在的地址。没起来（开发机、测试）时服务只记着，不发。
+static LIVE: Mutex<Option<Live>> = Mutex::new(None);
+
+struct Live {
+    sock: UdpSocket,
+    host: Vec<u8>,
+    ip: Ipv4Addr,
+}
+
+/// 替 `app` 回一个服务。已经在回就换掉：实例名变了，先撤旧的。
+pub fn advertise(app: &str, svc: Service) {
+    let old = {
+        let mut g = SERVICES.lock().unwrap();
+        let old = g.iter().position(|(a, _)| a == app).map(|i| g.remove(i).1);
+        g.push((app.to_string(), svc.clone()));
+        old
+    };
+    if let Some(o) = old.filter(|o| o.instance != svc.instance || o.kind != svc.kind) {
+        send(|host, ip| build_service(0, &o, host, ip, true));
+    }
+    eprintln!("[mdns] {app} 回 {}：实例「{}」，端口 {}，TXT {} 项", svc.kind, svc.instance, svc.port, svc.txt.len());
+    send(|host, ip| build_service(0, &svc, host, ip, false));
+}
+
+/// 不再替 `app` 回：发一遍 TTL 为 0 的记录。
+pub fn withdraw(app: &str) {
+    let old = {
+        let mut g = SERVICES.lock().unwrap();
+        g.iter().position(|(a, _)| a == app).map(|i| g.remove(i).1)
+    };
+    if let Some(o) = old {
+        eprintln!("[mdns] {app} 撤了 {}", o.kind);
+        send(|host, ip| build_service(0, &o, host, ip, true));
+    }
+}
+
+/// 应答器起来了就发一个包（组播）。
+fn send(build: impl FnOnce(&[u8], Ipv4Addr) -> Vec<u8>) {
+    if let Some(l) = LIVE.lock().unwrap().as_ref() {
+        let _ = l.sock.send_to(&build(&l.host, l.ip), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
+    }
+}
+
+fn services() -> Vec<Service> {
+    SERVICES.lock().unwrap().iter().map(|(_, s)| s.clone()).collect()
+}
 
 const MDNS_GROUP: Ipv4Addr = Ipv4Addr::new(224, 0, 0, 251);
 const MDNS_PORT: u16 = 5353;
@@ -19,6 +84,12 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
     // 上来先喊一声（无人问自答），让已经在听的设备知道。
     let announce = build_answer(0, &labels, ip);
     let _ = sock.send_to(&announce, SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
+    if let Ok(s) = sock.try_clone() {
+        *LIVE.lock().unwrap() = Some(Live { sock: s, host: labels.clone(), ip });
+    }
+    for svc in services() {
+        let _ = sock.send_to(&build_service(0, &svc, &labels, ip, false), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
+    }
 
     // 两秒醒一次，看地址变没变（屏上换了 Wi‑Fi、开机先拿了链路本地地址后来才联上网）。
     let _ = sock.set_read_timeout(Some(std::time::Duration::from_secs(2)));
@@ -34,17 +105,24 @@ pub fn start(name: &str, ip: Ipv4Addr) -> std::io::Result<()> {
                     set_multicast_if(&sock, now);
                     let _ = sock.send_to(&build_answer(0, &labels, now), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
                     ip = now;
+                    if let Some(l) = LIVE.lock().unwrap().as_mut() {
+                        l.ip = now;
+                    }
+                    for svc in services() {
+                        let _ = sock.send_to(&build_service(0, &svc, &labels, now, false), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT));
+                    }
                 }
                 let Ok((n, from)) = sock.recv_from(&mut buf) else {
                     continue;
                 };
                 let pkt = &buf[..n];
-                let Some((id, ask)) = asks_for(pkt, &fqdn) else {
-                    continue;
-                };
-                let reply = match ask {
-                    Ask::V4 => build_answer(id, &labels, ip),
-                    Ask::V6 => build_no_v6(id, &labels, ip),
+                let reply = match asks_for(pkt, &fqdn) {
+                    Some((id, Ask::V4)) => build_answer(id, &labels, ip),
+                    Some((id, Ask::V6)) => build_no_v6(id, &labels, ip),
+                    None => match service_reply(pkt, &services(), &labels, ip) {
+                        Some(r) => r,
+                        None => continue,
+                    },
                 };
                 // 老式单播查询（源端口不是 5353）要单播回；别的回组播。
                 let dst: SocketAddr = if from.port() != MDNS_PORT {
@@ -191,6 +269,156 @@ fn read_name(pkt: &[u8], mut off: usize) -> Option<(String, usize)> {
     Some((parts.join("."), end.unwrap_or(off)))
 }
 
+/// 读一个包里所有的问题：名字和类型。是回答、截断了回 None。
+fn questions(pkt: &[u8]) -> Option<(u16, Vec<(String, u16)>)> {
+    if pkt.len() < 12 || u16::from_be_bytes([pkt[2], pkt[3]]) & 0x8000 != 0 {
+        return None;
+    }
+    let id = u16::from_be_bytes([pkt[0], pkt[1]]);
+    let qd = u16::from_be_bytes([pkt[4], pkt[5]]) as usize;
+    let (mut off, mut out) = (12, Vec::new());
+    for _ in 0..qd {
+        let (name, next) = read_name(pkt, off)?;
+        let t = pkt.get(next..next + 2)?;
+        out.push((name, u16::from_be_bytes([t[0], t[1]])));
+        off = next + 4;
+    }
+    Some((id, out))
+}
+
+const PTR: u16 = 12;
+const TXT: u16 = 16;
+const SRV: u16 = 33;
+const ANY: u16 = 255;
+/// 带主机名的记录（A、SRV）120 秒，别的 75 分钟（RFC 6762 第 10 节）。
+const TTL_HOST: u32 = 120;
+const TTL_OTHER: u32 = 4500;
+/// 服务枚举：问这个名字的，回所有在回的服务类型（RFC 6763 第 9 节）。
+const ENUM: &str = "_services._dns-sd._udp.local";
+
+/// 一条记录：名字（编好的）、类型、cache-flush、TTL、内容。
+struct Rec {
+    name: Vec<u8>,
+    rtype: u16,
+    flush: bool,
+    ttl: u32,
+    data: Vec<u8>,
+}
+
+impl Rec {
+    fn put(&self, v: &mut Vec<u8>) {
+        v.extend_from_slice(&self.name);
+        v.extend_from_slice(&self.rtype.to_be_bytes());
+        v.extend_from_slice(&(if self.flush { 0x8001u16 } else { 1 }).to_be_bytes());
+        v.extend_from_slice(&self.ttl.to_be_bytes());
+        v.extend_from_slice(&(self.data.len() as u16).to_be_bytes());
+        v.extend_from_slice(&self.data);
+    }
+}
+
+fn kind_name(svc: &Service) -> Vec<u8> {
+    encode_name(&format!("{}.local", svc.kind))
+}
+
+/// 实例的全名：实例名是一个标签（里面可以有空格、中文），后面接服务类型。
+fn instance_name(svc: &Service) -> Vec<u8> {
+    let mut v = vec![svc.instance.len() as u8];
+    v.extend_from_slice(svc.instance.as_bytes());
+    v.extend_from_slice(&kind_name(svc));
+    v
+}
+
+fn ptr(svc: &Service, gone: bool) -> Rec {
+    Rec { name: kind_name(svc), rtype: PTR, flush: false, ttl: if gone { 0 } else { TTL_OTHER }, data: instance_name(svc) }
+}
+
+fn srv(svc: &Service, host: &[u8], gone: bool) -> Rec {
+    let mut data = vec![0, 0, 0, 0];
+    data.extend_from_slice(&svc.port.to_be_bytes());
+    data.extend_from_slice(host);
+    Rec { name: instance_name(svc), rtype: SRV, flush: true, ttl: if gone { 0 } else { TTL_HOST }, data }
+}
+
+fn txt(svc: &Service, gone: bool) -> Rec {
+    let mut data = Vec::new();
+    for item in &svc.txt {
+        data.push(item.len() as u8);
+        data.extend_from_slice(item.as_bytes());
+    }
+    // 没有 TXT 也要有一个空串（RFC 6763 第 6.1 节）。
+    if data.is_empty() {
+        data.push(0);
+    }
+    Rec { name: instance_name(svc), rtype: TXT, flush: true, ttl: if gone { 0 } else { TTL_OTHER }, data }
+}
+
+fn a(host: &[u8], ip: Ipv4Addr) -> Rec {
+    Rec { name: host.to_vec(), rtype: 1, flush: true, ttl: TTL_HOST, data: ip.octets().to_vec() }
+}
+
+fn packet(id: u16, answers: &[Rec], extra: &[Rec]) -> Vec<u8> {
+    let mut v = Vec::with_capacity(256);
+    v.extend_from_slice(&id.to_be_bytes());
+    v.extend_from_slice(&0x8400u16.to_be_bytes()); // 回答，权威
+    v.extend_from_slice(&0u16.to_be_bytes());
+    v.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    v.extend_from_slice(&0u16.to_be_bytes());
+    v.extend_from_slice(&(extra.len() as u16).to_be_bytes());
+    for r in answers.iter().chain(extra) {
+        r.put(&mut v);
+    }
+    v
+}
+
+/// 一个服务的全部：PTR、SRV、TXT，附加 A。`gone` 是撤：TTL 为 0，不带 A（自己的名字还在）。
+fn build_service(id: u16, svc: &Service, host: &[u8], ip: Ipv4Addr, gone: bool) -> Vec<u8> {
+    let answers = [ptr(svc, gone), srv(svc, host, gone), txt(svc, gone)];
+    if gone {
+        packet(id, &answers, &[])
+    } else {
+        packet(id, &answers, &[a(host, ip)])
+    }
+}
+
+/// 问的是在回的服务：回该回的记录。不是问它们的回 None。
+fn service_reply(pkt: &[u8], svcs: &[Service], host: &[u8], ip: Ipv4Addr) -> Option<Vec<u8>> {
+    if svcs.is_empty() {
+        return None;
+    }
+    let (id, qs) = questions(pkt)?;
+    let (mut answers, mut extra) = (Vec::new(), Vec::new());
+    let mut with_a = false;
+    for (name, qtype) in qs {
+        for svc in svcs {
+            let kind = format!("{}.local", svc.kind);
+            let inst = format!("{}.{kind}", svc.instance);
+            if name.eq_ignore_ascii_case(ENUM) && matches!(qtype, PTR | ANY) {
+                answers.push(Rec { name: encode_name(ENUM), rtype: PTR, flush: false, ttl: TTL_OTHER, data: kind_name(svc) });
+            } else if name.eq_ignore_ascii_case(&kind) && matches!(qtype, PTR | ANY) {
+                answers.push(ptr(svc, false));
+                extra.push(srv(svc, host, false));
+                extra.push(txt(svc, false));
+                with_a = true;
+            } else if name.eq_ignore_ascii_case(&inst) {
+                if matches!(qtype, SRV | ANY) {
+                    answers.push(srv(svc, host, false));
+                    with_a = true;
+                }
+                if matches!(qtype, TXT | ANY) {
+                    answers.push(txt(svc, false));
+                }
+            }
+        }
+    }
+    if answers.is_empty() {
+        return None;
+    }
+    if with_a {
+        extra.push(a(host, ip));
+    }
+    Some(packet(id, &answers, &extra))
+}
+
 fn build_answer(id: u16, labels: &[u8], ip: Ipv4Addr) -> Vec<u8> {
     let mut v = Vec::with_capacity(64);
     v.extend_from_slice(&id.to_be_bytes());
@@ -277,6 +505,86 @@ mod tests {
 }
 
 #[cfg(test)]
+mod service_tests {
+    use super::*;
+
+    fn svc() -> Service {
+        Service { kind: "_vibebuddy-vibegame._tcp".into(), instance: "小黄的掌机".into(), port: 7342, txt: vec!["key=abc".into(), "v=1".into()] }
+    }
+
+    fn query(name: &[u8], qtype: u16) -> Vec<u8> {
+        let mut v = vec![0x12, 0x34, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        v.extend_from_slice(name);
+        v.extend_from_slice(&qtype.to_be_bytes());
+        v.extend_from_slice(&1u16.to_be_bytes());
+        v
+    }
+
+    /// 读一个回答里的记录：名字、类型、TTL、内容。
+    fn records(p: &[u8]) -> Vec<(String, u16, u32, Vec<u8>)> {
+        let n = (u16::from_be_bytes([p[6], p[7]]) + u16::from_be_bytes([p[8], p[9]]) + u16::from_be_bytes([p[10], p[11]])) as usize;
+        let (mut off, mut out) = (12, Vec::new());
+        for _ in 0..n {
+            let (name, next) = read_name(p, off).unwrap();
+            let rtype = u16::from_be_bytes([p[next], p[next + 1]]);
+            let ttl = u32::from_be_bytes(p[next + 4..next + 8].try_into().unwrap());
+            let len = u16::from_be_bytes([p[next + 8], p[next + 9]]) as usize;
+            out.push((name, rtype, ttl, p[next + 10..next + 10 + len].to_vec()));
+            off = next + 10 + len;
+        }
+        out
+    }
+
+    #[test]
+    fn browsing_gets_ptr_srv_txt_and_a() {
+        let host = encode_name("qing.local");
+        let ip = Ipv4Addr::new(192, 168, 1, 34);
+        let r = service_reply(&query(&encode_name("_vibebuddy-vibegame._tcp.local"), PTR), &[svc()], &host, ip).expect("要回");
+        assert_eq!(&r[..2], &[0x12, 0x34]);
+        let recs = records(&r);
+        let types: Vec<u16> = recs.iter().map(|r| r.1).collect();
+        assert_eq!(types, vec![PTR, SRV, TXT, 1]);
+        assert_eq!(recs[0].0, "_vibebuddy-vibegame._tcp.local");
+        assert_eq!(read_name(&recs[0].3, 0).unwrap().0, "小黄的掌机._vibebuddy-vibegame._tcp.local");
+        assert_eq!(&recs[1].3[4..6], &7342u16.to_be_bytes(), "SRV 的端口");
+        assert_eq!(read_name(&recs[1].3, 6).unwrap().0, "qing.local", "SRV 指向自己的名字");
+        assert_eq!(recs[2].3, b"\x07key=abc\x03v=1".to_vec());
+        assert_eq!(recs[3].3, vec![192, 168, 1, 34]);
+        assert!(recs.iter().all(|r| r.2 > 0));
+    }
+
+    #[test]
+    fn instance_questions_and_enumeration() {
+        let host = encode_name("qing.local");
+        let ip = Ipv4Addr::new(10, 0, 2, 15);
+        let s = svc();
+        let r = service_reply(&query(&instance_name(&s), TXT), &[s.clone()], &host, ip).unwrap();
+        assert_eq!(records(&r).iter().map(|r| r.1).collect::<Vec<_>>(), vec![TXT]);
+        let r = service_reply(&query(&instance_name(&s), SRV), &[s.clone()], &host, ip).unwrap();
+        assert_eq!(records(&r).iter().map(|r| r.1).collect::<Vec<_>>(), vec![SRV, 1]);
+        let r = service_reply(&query(&encode_name(ENUM), PTR), &[s.clone()], &host, ip).unwrap();
+        assert_eq!(read_name(&records(&r)[0].3, 0).unwrap().0, "_vibebuddy-vibegame._tcp.local");
+        assert!(service_reply(&query(&encode_name("_other._tcp.local"), PTR), &[s.clone()], &host, ip).is_none());
+        assert!(service_reply(&query(&encode_name("_vibebuddy-vibegame._tcp.local"), PTR), &[], &host, ip).is_none(), "没在回就不答");
+        let empty = Service { txt: vec![], ..s };
+        assert_eq!(records(&build_service(0, &empty, &host, ip, false))[2].3, vec![0], "没有 TXT 也有一个空串");
+    }
+
+    #[test]
+    fn withdrawing_sends_ttl_zero_without_a() {
+        let host = encode_name("qing.local");
+        let p = build_service(0, &svc(), &host, Ipv4Addr::new(10, 0, 2, 15), true);
+        let recs = records(&p);
+        assert_eq!(recs.iter().map(|r| r.1).collect::<Vec<_>>(), vec![PTR, SRV, TXT]);
+        assert!(recs.iter().all(|r| r.2 == 0));
+        advertise("mdns-test", svc());
+        assert!(services().contains(&svc()));
+        withdraw("mdns-test");
+        assert!(!services().contains(&svc()));
+    }
+}
+
+#[cfg(test)]
 mod live {
     use super::*;
     use std::time::Duration;
@@ -295,5 +603,20 @@ mod live {
         let (n, _) = q.recv_from(&mut buf).expect("没回");
         assert_eq!(&buf[..2], &[0xAB, 0xCD]);
         assert_eq!(&buf[n - 4..n], &[127, 0, 0, 1]);
+        // 替 app 回服务（ADR 0035）：问 PTR，回 PTR、SRV、TXT、A；撤了就不回。
+        let mut ptr = vec![0x12, 0x21, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+        ptr.extend_from_slice(&encode_name("_qing-live._tcp.local"));
+        ptr.extend_from_slice(&[0, 12, 0, 1]);
+        advertise("live", Service { kind: "_qing-live._tcp".into(), instance: "live-test".into(), port: 7342, txt: vec!["v=1".into()] });
+        q.send_to(&ptr, "127.0.0.1:5353").unwrap();
+        let (n, _) = q.recv_from(&mut buf).expect("问服务没回");
+        let r = &buf[..n];
+        assert_eq!(&r[..2], &[0x12, 0x21]);
+        assert_eq!(&r[6..8], &[0, 1], "回答 1 条：PTR");
+        assert_eq!(&r[10..12], &[0, 3], "附加 3 条：SRV、TXT、A");
+        assert!(r.windows(10).any(|w| w == b"\x09live-test"));
+        withdraw("live");
+        q.send_to(&ptr, "127.0.0.1:5353").unwrap();
+        assert!(q.recv_from(&mut buf).is_err(), "撤了就不回");
     }
 }

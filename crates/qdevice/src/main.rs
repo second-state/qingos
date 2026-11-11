@@ -937,7 +937,7 @@ struct FullScreen(Arc<qmcp::wasm::WasmApp>);
 #[cfg(feature = "screen")]
 impl qscreen::FullApp for FullScreen {
     fn pause(&self, on: bool) {
-        self.0.full().pause(on);
+        self.0.pause(on);
     }
 
     fn set_buttons(&self, bits: u32) {

@@ -1,0 +1,13 @@
+# 等连的测试 app：开 7342 端口，收一行回一行，收到 bye 就关掉那条连接（docs/adr/0035）。
+# 不在 apps/ 下：它不进镜像。qmcp 的单元测试和 QEMU 里的验收用它。
+[app]
+name        = "echo"
+title       = "回声"
+version     = "0.1.0"
+description = "开 7342 端口，收一行回一行"
+command     = "bin/echo.cwasm"
+screen      = "full"
+rate_hz     = 30
+memory_mb   = 16
+listen      = 7342
+mdns        = "_qing-echo._tcp"

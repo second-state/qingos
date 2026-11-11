@@ -40,6 +40,8 @@ mic         = false               # 要不要录一段话（docs/adr/0018）。�
 call        = false               # 要不要打电话（docs/adr/0019）。只在人点了你的按钮时能开始打、接，装的时候人看得到
 mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
+listen      = 0                   # 在局域网上等别人连进来的端口，1024 以上，一个 app 一个。0 是不等（docs/adr/0035），装的时候人看得到
+mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibegame._tcp"，端口就是 listen。要先写 listen
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
 cover       = ""                  # 整屏 app 在家上的封面：app 目录里的 PNG，比如 "assets/cover.png"（docs/adr/0033）
@@ -230,6 +232,31 @@ vibegame push <app>                                      # 推到开着开发者
 - 所以收到以后能做的事要小，要有开关、默认关。小黄鸭的「一起唱」是例子：开着才跟着唱，最坏是吵。
 - 包会丢，也会重复：要紧的发几遍，按编号去重。每发一段，系统记一行日志。
 - 开发机上：`QING_LAN_PORT` 换端口，`QING_LAN_IF=127.0.0.1` 只走本机（`sim/vibeduck/choir.sh` 这样起三只鸭子）。
+
+### 等别人连进来：端口和 mDNS
+
+清单里写 `listen = 7342`（docs/adr/0035）。系统开这个端口、收连接，一行一行交给你。你不碰 socket。
+再写 `mdns = "_vibebuddy-vibegame._tcp"`，系统替你回这个服务：别的设备用 mDNS 找得到你。
+
+- 连接上的事是 `Event::Conn { id, what }`：`Conn::Open { peer }` 连上了（`peer` 是 `192.168.1.20:51234`），
+  `Conn::Line(text)` 来了一行（不带换行），`Conn::Close` 断了。`id` 认是哪一条。
+- `host::conn_send(id, line)` 发一行，系统补上换行。行里有换行、超过 8192 字节、连接不在回 false。
+- `host::conn_close(id)` 关掉一条，之后来一个 `Conn::Close`。
+- `host::mdns_set("小黄的掌机", &[("key", "...")])` 定实例名和 TXT，再调一次就换。实例名不能空、不能有点，最长 63 字节。
+  没调之前，实例名是 app 的名字，TXT 是空的。钥匙这种运行起来才有的东西放进 TXT 用它。
+- `host::random(32)` 给随机字节（最多 4096 个），从系统的随机源来。做钥匙、配对码用。不用写清单，谁都能调。
+- 只收局域网（10/8、172.16/12、192.168/16、169.254/16）和本机来的连接，别的直接关。同时最多 4 个，多的直接关。
+  超过 8192 字节的一行整行丢掉，连接不断。对方 5 秒不收你发的，系统断掉那条。
+- 系统不看内容，不配对。谁能连进来、连进来能做什么，你自己管：VibeBuddy 用 Noise 握手，没配对的钥匙过不去。
+  不做 TLS，要加密就在行里做。
+- 整屏 app 停下（不在前台、按了菜单键、合盖）时，系统关掉端口和所有连接，撤掉 mDNS。回到前台再开。
+  普通的 app 装上就开，卸了才关。你的实例重建（panic、死循环）时，系统断掉所有连接：你记着的握手状态都没了，让对方重连。
+- 两个 app 要同一个端口，后装的装不上。
+- 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7342 来了 192.168.1.20`）。收发的内容不记。
+- 不要权限的整屏 app 才能从卡上装、从开发机推（ADR 0034）。写了 `listen` 的不算：在控制台「装 app」里装，人看得到。
+- 开发机上：`vibegame run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
+  连接上的事在每一帧开头交给你。`crates/full-echo` 是例子：收一行回一行，收到 `bye` 关掉。
+- 单元测试里：`host::test::conn_event(id, Conn::Line(..))` 排一件事，`pump()` 送进 app；`conn_sent()`、`conn_closed()`、`mdns()` 看你做了什么。
 
 ### 让人直接开你：摇杆
 
@@ -475,13 +502,14 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`，签名见 qingos-sdk 的 `qapp/src/lib.rs`。
+`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的四个在同一个模块里：`frame(pixels, palette) -> i32`、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。
 摇杆是 `{kind: "stick", axes: [左x, 左y, 右x, 右y]}`。
+连进来的连接是 `{kind: "conn", id, what: "open" | "line" | "close", peer?, text?}`。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 
 ## 不用 Rust：直接说 MCP（外来 app）

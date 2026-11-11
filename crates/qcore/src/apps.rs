@@ -46,6 +46,8 @@ pub struct Installed {
     pub call: bool,
     /// 要 MCU（docs/adr/0021）。
     pub mcu: bool,
+    /// 在局域网上等别人连进来的端口（docs/adr/0035），0 是不等。
+    pub listen: u16,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，空的是不收。手机端看它找能开的 app。
     pub stick: String,
     pub events: Vec<String>,
@@ -79,6 +81,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         mic: m.app.mic,
         call: m.app.call,
         mcu: m.app.mcu,
+        listen: m.app.listen,
         stick: m.app.stick.clone(),
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
@@ -121,6 +124,12 @@ fn stage_root(dirs: &AppDirs) -> PathBuf {
 /// 把一个目录暂存起来（拷一份），校验清单。
 pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
     let m = AppManifest::load(src)?;
+    // 一个端口只给一个 app：别的 app 占着，后装的装不上（ADR 0035）。同名的是换版本，不算。
+    if m.app.listen != 0 {
+        if let Some(other) = installed(dirs).into_iter().find(|i| i.listen == m.app.listen && i.name != m.app.name) {
+            bail!("端口 {} 已经给了 {}，装不上", m.app.listen, other.name);
+        }
+    }
     let id = format!("{}-{}", m.app.name, std::process::id() ^ (chrono::Local::now().timestamp() as u32));
     let dst = stage_root(dirs).join(&id);
     copy_dir(src, &dst)?;
@@ -186,11 +195,11 @@ pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     Ok(describe(&m, &dest, false))
 }
 
-/// 暂存的是不要权限的整屏 app：不联网、不用麦克风这些，没有人格。开发机推来的、卡上的只收这种（ADR 0034）：不用给人看清单。
+/// 暂存的是不要权限的整屏 app：不联网、不用麦克风、不等连这些，没有人格。开发机推来的、卡上的只收这种（ADR 0034）：不用给人看清单。
 pub fn plain_full(s: &Staged) -> bool {
     let a = &s.app;
     let full = AppManifest::load(Path::new(&s.path)).is_ok_and(|m| m.app.screen == "full");
-    full && !(a.network || a.location || a.mic || a.call || a.mcu) && a.agents.is_empty()
+    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.listen != 0) && a.agents.is_empty()
 }
 
 /// 装卡上的 app 包（ADR 0034）：`root/dir` 下扩展名是 `ext` 的文件，一个包一个 app。
@@ -328,6 +337,25 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("bin").join(name), b"#!/bin/sh\n").unwrap();
         dir
+    }
+
+    /// 一个端口只给一个 app（ADR 0035）：别的 app 占着，后装的装不上；同名的换版本照装。
+    #[test]
+    fn a_port_goes_to_one_app() {
+        let (_d, dirs) = dirs();
+        let src = std::env::temp_dir().join(format!("qapps-port-{}", std::process::id()));
+        for name in ["one", "two"] {
+            let dir = make_app(&src, name);
+            let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+            std::fs::write(dir.join("app.toml"), format!("{m}listen = 7342\n")).unwrap();
+        }
+        let st = stage_dir(&dirs, &src.join("one")).unwrap();
+        assert_eq!(st.app.listen, 7342);
+        commit(&dirs, &st.id).unwrap();
+        let e = stage_dir(&dirs, &src.join("two")).unwrap_err();
+        assert!(format!("{e:#}").contains("端口 7342 已经给了 one"), "{e:#}");
+        assert!(stage_dir(&dirs, &src.join("one")).is_ok(), "同名的是换版本");
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     #[test]

@@ -1091,6 +1091,10 @@ impl PageData {
                     tr(if on { "在跑" } else { "没跑" }).to_string(),
                     tr(if a.network { "有网" } else { "无网" }).to_string(),
                 ];
+                // 写了 listen 的：局域网上的设备能连进来（ADR 0035 第 8 条）。
+                if a.listen != 0 {
+                    meta.push(pick("在局域网上等别人连进来", "Waits for connections on the local network").to_string());
+                }
                 if !a.events.is_empty() {
                     meta.push(pick(format!("收 {}", a.events.join("、")), format!("gets {}", a.events.join(", "))));
                 }

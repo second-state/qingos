@@ -8,6 +8,8 @@
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
 //! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
 //! `lan_send / lan_recv`（和局域网里别的设备上同名的 app 互相广播；清单要了 lan，ADR 0029）、
+//! `conn_send / conn_close / mdns_set`（在局域网上等别人连进来，连接上的事是 conn 事件；清单写了 listen，ADR 0035，见 [`crate::listen`]）、
+//! `random`（随机字节，不用写清单）、
 //! `sound` / `sound_stop`（放一段短声音、停掉它，不进卡流，ADR 0027）、`asset_read`（读 app 目录 assets/ 下跟着装来的文件，只读，ADR 0028）、
 //! `watch`（交最新一份自己的现况，控制台给开发机上的人看，见 [`crate::watch`]）。
 //! 整屏页的 `frame`、`buttons`、`tone`、`tone_wav`（ADR 0030，见 [`crate::full`]）。
@@ -70,6 +72,8 @@ struct Host {
     mcu: bool,
     /// 清单里要了局域网的通道（docs/adr/0029）。
     lan: bool,
+    /// 清单写了 listen 才有：它的端口（docs/adr/0035）。
+    listen: Option<Arc<crate::listen::Listen>>,
     /// 这次调用是在交人点的动作：只有这时能开始录、开始打电话。
     acting: bool,
     /// 它在打的电话：编号和要发给那条连接的。
@@ -126,6 +130,7 @@ struct Blueprint {
     call: bool,
     mcu: bool,
     lan: bool,
+    listen: Option<Arc<crate::listen::Listen>>,
     clips: Arc<Mutex<HashMap<u64, String>>>,
     calls: Arc<Mutex<HashMap<u64, tokio::sync::mpsc::UnboundedSender<crate::call::Out>>>>,
     deliver: Option<crate::call::Deliver>,
@@ -146,6 +151,8 @@ pub struct WasmApp {
     fingerprint: u64,
     /// 读档时加一：读档前定的 `after` 到点了也不送。
     timer_gen: Arc<AtomicU64>,
+    /// 停了（卸了）：端口不再开。
+    halted: std::sync::atomic::AtomicBool,
 }
 
 /// 存档的头四个字节。
@@ -312,6 +319,7 @@ impl Blueprint {
             call: self.call,
             mcu: self.mcu,
             lan: self.lan,
+            listen: self.listen.clone(),
             acting: false,
             calls: self.calls.clone(),
             deliver: self.deliver.clone(),
@@ -365,6 +373,9 @@ impl Drop for WasmApp {
         if self.blueprint.lan {
             crate::lan::release(&self.name);
         }
+        if let Some(l) = &self.blueprint.listen {
+            l.stop();
+        }
         if let Some(d) = &self.blueprint.deliver {
             crate::call::unlisten(&self.name, d);
         }
@@ -386,6 +397,8 @@ impl WasmApp {
         call: bool,
         mcu: bool,
         lan: bool,
+        listen: u16,
+        mdns: &str,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
         env: HashMap<String, String>,
@@ -450,6 +463,35 @@ impl WasmApp {
                 Some(b) => give(&mut c, &mem, &b),
                 None => 0,
             }
+        })?;
+        // 往连进来的一条连接发一行（ADR 0035）。系统补换行。0 是发了，-1 是没写 listen、连接不在、太长或行里有换行。
+        linker.func_wrap("qing", "conn_send", |mut c: Caller<'_, Host>, id: u64, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            let line = String::from_utf8_lossy(&bytes(&mem, &c, p, n)).into_owned();
+            match &c.data().listen {
+                Some(l) if l.send(id, &line) => 0,
+                _ => -1,
+            }
+        })?;
+        linker.func_wrap("qing", "conn_close", |c: Caller<'_, Host>, id: u64| {
+            if let Some(l) = &c.data().listen {
+                l.close(id);
+            }
+        })?;
+        // 替它回的 mDNS 的实例名和 TXT：`{instance, txt}`。0 是换了，-1 是清单没写 mdns 或者参数不对。
+        linker.func_wrap("qing", "mdns_set", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            let req = bytes(&mem, &c, p, n);
+            match &c.data().listen {
+                Some(l) if l.set_mdns(&req) => 0,
+                _ => -1,
+            }
+        })?;
+        // 随机字节（最多 4096 个），从系统的随机源来。做钥匙、配对码用，不用写清单。
+        linker.func_wrap("qing", "random", |mut c: Caller<'_, Host>, n: u32| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            let b = qfull::listen::random(n as usize);
+            give(&mut c, &mem, &b)
         })?;
         // 现况：最新一份，换掉上一份。0 是收下了，-1 是太长或者不是 JSON。
         linker.func_wrap("qing", "watch", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
@@ -732,6 +774,11 @@ impl WasmApp {
             }
             Err(_) => (None, None),
         };
+        // 连接上的事和通话的事走同一条：一个一个按顺序交给它。端口先占着，跑起来才开（[`WasmApp::pause`]）。
+        let listen = match listen {
+            0 => None,
+            port => Some(crate::listen::Listen::new(name, port, mdns, deliver.clone())?),
+        };
         let blueprint = Blueprint {
             module,
             linker,
@@ -744,6 +791,7 @@ impl WasmApp {
             call,
             mcu,
             lan,
+            listen,
             clips: Arc::new(Mutex::new(HashMap::new())),
             calls: Arc::new(Mutex::new(HashMap::new())),
             deliver,
@@ -765,7 +813,14 @@ impl WasmApp {
         }
         let fingerprint = inner.fingerprint;
         let timer_gen = Arc::new(AtomicU64::new(0));
-        let me = Arc::new(WasmApp { name: name.to_string(), blueprint, inner: Mutex::new(inner), fingerprint, timer_gen: timer_gen.clone() });
+        let me = Arc::new(WasmApp {
+            name: name.to_string(),
+            blueprint,
+            inner: Mutex::new(inner),
+            fingerprint,
+            timer_gen: timer_gen.clone(),
+            halted: std::sync::atomic::AtomicBool::new(false),
+        });
         if let Some(mut rx) = timer_rx {
             let weak = Arc::downgrade(&me);
             tokio::spawn(async move {
@@ -962,6 +1017,26 @@ impl WasmApp {
         Ok(out)
     }
 
+    /// 停下或接着跑。整屏 app 不在前台、合盖时停（ADR 0030）；普通的 app 装上就跑。
+    /// 写了 listen 的：停下撤端口、撤 mDNS，接着跑再开（ADR 0035 第 6 条）。
+    pub fn pause(&self, on: bool) {
+        self.blueprint.full.pause(on);
+        let Some(l) = &self.blueprint.listen else { return };
+        if on || self.halted.load(Ordering::Relaxed) {
+            l.stop();
+        } else {
+            l.start();
+        }
+    }
+
+    /// 停了（卸了）：端口撤掉，不再开。实例等最后一个引用没了才释放。
+    pub fn halt(&self) {
+        self.halted.store(true, Ordering::Relaxed);
+        if let Some(l) = &self.blueprint.listen {
+            l.stop();
+        }
+    }
+
     /// 整屏页的状态：系统往里交按键，从里取画面、要声音的样本。
     pub fn full(&self) -> &Arc<crate::full::Full> {
         &self.blueprint.full
@@ -981,6 +1056,10 @@ impl WasmApp {
     /// trap 了：死循环到点、panic、内存超了。这个实例不能再用，重建一个。
     fn rebuild(&self, g: &mut Inner, e: &anyhow::Error) {
         eprintln!("[wasm] {} 在 wasm 里出错，实例重建：{e:#}", self.name);
+        // 它记着的连接（比如握手的状态）都没了：断掉，让对方重连。
+        if let Some(l) = &self.blueprint.listen {
+            l.reset();
+        }
         let declared = std::mem::take(&mut g.store.data_mut().declared);
         match self.blueprint.instantiate(declared) {
             Ok(inner) => *g = inner,
@@ -1108,7 +1187,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 0, "", 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1148,6 +1227,7 @@ mod tests {
             call: false,
             mcu: false,
             lan: false,
+            listen: None,
             acting: false,
             calls: Default::default(),
             deliver: None,
@@ -1193,7 +1273,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
@@ -1214,7 +1294,7 @@ mod tests {
             eprintln!("没有编好的 full_block.wasm，跳过");
             return;
         }
-        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 0, "", 16, None, Default::default(), Bus::new()).unwrap();
         let keys = |n: u64| crate::full::key::RIGHT | if n % 40 < 8 { crate::full::key::DOWN } else { 0 };
         let step = |n: u64| {
             app.full().set_buttons(keys(n));
@@ -1240,10 +1320,65 @@ mod tests {
         const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
         let path = std::env::temp_dir().join(format!("qing-other-{}.wasm", std::process::id()));
         std::fs::write(&path, (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()).unwrap();
-        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 1, None, Default::default(), Bus::new()).unwrap();
+        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), Bus::new()).unwrap();
         let e = other.restore(&save).unwrap_err();
         assert!(e.to_string().contains("另一个版本"), "{e}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 等连（ADR 0035）：跑着时开端口，收一行回一行；停下（不在前台、合盖）撤端口、断掉连接；接着跑再开；卸了不再开。
+    /// 用 crates/full-echo，要先编好：cargo build --release --target wasm32-unknown-unknown -p full-echo。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn listens_while_running_and_closes_when_stopped() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpStream;
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_echo.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_echo.wasm，跳过");
+            return;
+        }
+        const PORT: u16 = 47_211;
+        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", 16, None, Default::default(), Bus::new()).unwrap();
+        let l = app.blueprint.listen.clone().unwrap();
+        assert_eq!(l.bound(), None, "装上先不开：跑起来才开");
+        assert_eq!(*l.mdns.lock().unwrap(), ("echo-test".to_string(), vec!["v=1".to_string()]), "app 起来时设的实例名和 TXT");
+        app.pause(false);
+        assert_eq!(l.bound(), Some(PORT));
+        let c = TcpStream::connect(("127.0.0.1", PORT)).unwrap();
+        c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        (&c).write_all(b"hello\n").unwrap();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line, "hello\n", "收一行回一行");
+        line.clear();
+        (&c).write_all(b"random\n").unwrap();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line.trim().len(), 32, "16 个随机字节");
+        app.pause(true);
+        assert_eq!(r.read(&mut [0u8; 8]).unwrap_or(0), 0, "停下就断");
+        assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "停下就撤端口");
+        app.pause(false);
+        let c = TcpStream::connect(("127.0.0.1", PORT)).expect("接着跑再开");
+        c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+        (&c).write_all(b"again\n").unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        assert_eq!(line, "again\n");
+        app.halt();
+        assert_eq!(r.read(&mut [0u8; 8]).unwrap_or(0), 0, "卸了就断");
+        app.pause(false);
+        assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "卸了不再开");
+        drop(l);
+        drop(app);
+        // 断开的事还在交给它（交的时候拿着它），交完才真没了。
+        let t0 = std::time::Instant::now();
+        while crate::listen::Listen::new("other", PORT, "", None).is_err() {
+            assert!(t0.elapsed().as_secs() < 3, "app 没了端口要放掉");
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
     }
 
     /// 一个手拼的模块：每次 `qing_tick` 给 MCU 发 "abc"（ADR 0021）。
@@ -1257,7 +1392,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         crate::mcu::connect(tx);
-        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, false, 1, None, Default::default(), Bus::new());
+        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, false, 0, "", 1, None, Default::default(), Bus::new());
         let app = load("one").unwrap();
         let e = load("two").err().expect("MCU 已经归 one 了");
         assert!(format!("{e:#}").contains("一台设备只给一个 app"), "{e:#}");
@@ -1287,9 +1422,9 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let tap = json!({ "kind": "action", "key": "voice" });
-        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, false, 1, None, Default::default(), bus.clone()).unwrap();
+        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(deaf.request("notifications/qing/event", tap.clone()).unwrap(), json!(0), "清单没要 mic");
-        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, false, 1, None, Default::default(), bus.clone()).unwrap();
+        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, false, 0, "", 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(app.request("notifications/qing/event", json!({ "kind": "tick" })).unwrap(), json!(0), "tick 里不能录");
         assert_eq!(app.request("tools/call", json!({})).unwrap(), json!(0), "agent 调它的工具时不能录");
         assert_eq!(app.request("notifications/qing/event", tap.clone()).unwrap(), json!(1), "人点了按钮");
@@ -1319,7 +1454,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, false, false, false, false, false, 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, false, false, false, false, false, 0, "", 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

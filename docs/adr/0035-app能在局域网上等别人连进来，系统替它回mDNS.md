@@ -5,8 +5,8 @@
 ## 背景
 
 - VibeBuddy 的盒子在局域网上是服务端：开 7340 端口，回 mDNS，电脑找到它、连过去（second-state/vibebuddy 的 docs/protocol.md）。
-- 掌机照盒子做：开 7342 端口，回 `_vibebuddy-handheld._tcp`。协议在 second-state/vibebuddy 的 docs/handheld.md 和 ADR-0025。
-  掌机 app 的代码放在 VibeBuddy 的仓库（`handheld/`），QingOS 按钉住的提交编进镜像。
+- 掌机照盒子做：开 7342 端口，回 `_vibebuddy-vibegame._tcp`。协议在 second-state/vibebuddy 的 docs/vibegame.md 和 ADR-0025。
+  掌机 app 的代码放在 VibeBuddy 的仓库（`vibegame/`），QingOS 按钉住的提交编进镜像。
 - QingOS 的 app 现在只能向外连（`http`、`call_listen`），不能等别人连进来。
 - 系统的 mDNS（`qnet::mdns`）只回自己的名字（A 记录），不做服务发现。
 - wasm 里没有随机数。掌机 app 要生成钥匙和配对码。
@@ -15,7 +15,7 @@
 
 1. 清单加两个字段：
    - `listen = 7342`：等连的端口，一个 app 一个，1024 以上。两个 app 要同一个端口，后装的装不上。
-   - `mdns = "_vibebuddy-handheld._tcp"`：系统替它回这个服务，端口就是 `listen`。没写 `listen` 就不许写 `mdns`。
+   - `mdns = "_vibebuddy-vibegame._tcp"`：系统替它回这个服务，端口就是 `listen`。没写 `listen` 就不许写 `mdns`。
 2. 运行时开端口、收连接，按行交给 app。app 不碰 socket：
    - 事件：`{kind: "conn", id, what: "open", peer: "192.168.1.20:51234"}`、`{kind: "conn", id, what: "line", text}`、`{kind: "conn", id, what: "close"}`。
    - 宿主函数：`conn_send(id, 一行)` 发一行，系统补上换行；`conn_close(id)` 关掉。

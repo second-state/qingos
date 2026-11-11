@@ -6,7 +6,7 @@
 
 - VibeBuddy 的盒子在局域网上是服务端：开 7340 端口，回 mDNS，电脑找到它、连过去（second-state/vibebuddy 的 docs/protocol.md）。
 - 掌机照盒子做：开 7342 端口，回 `_vibebuddy-vibegame._tcp`。协议在 second-state/vibebuddy 的 docs/vibegame.md 和 ADR-0025。
-  掌机 app 的代码放在 VibeBuddy 的仓库（`vibegame/`），QingOS 按钉住的提交编进镜像。
+  掌机 app 的代码放在 VibeBuddy 的仓库（`vibegame-app/`），QingOS 按钉住的提交编进镜像。
 - QingOS 的 app 现在只能向外连（`http`、`call_listen`），不能等别人连进来。
 - 系统的 mDNS（`qnet::mdns`）只回自己的名字（A 记录），不做服务发现。
 - wasm 里没有随机数。掌机 app 要生成钥匙和配对码。

@@ -64,7 +64,7 @@ VibeBuddy 的事实来自 second-state/vibebuddy 的 main（5ffdd23，11-11）�
 | 开 TCP 端口当服务端 | 没有。只有甲要 |
 | 整屏 app 收联网的结果 | SDK 里有 `on_event`。整屏 app 在游戏机上收不收得到，要在 QEMU 里验 |
 | 放一句话 | `sound` 最长 30 秒，`tone_wav` 最长 2 秒。VibeBuddy 一句话最长 3 秒，要用 `sound`，或者把 `tone_wav` 放宽到 3 秒 |
-| 合着盖也提醒 | 没有。ADR 0030 第 22 条：合盖停 app。要不要改，dragon 定 |
+| 合着盖也提醒 | 不要。dragon 11-11 定：合盖照 ADR 0030 第 22 条停 app。打开盖子后连回去，马上取一次状态，合盖时有 Agent 在等人，就先显示它 |
 
 ## 画面和声音
 
@@ -89,6 +89,6 @@ VibeBuddy 的事实来自 second-state/vibebuddy 的 main（5ffdd23，11-11）�
 ## 要 dragon 定的
 
 1. 走乙，要 VibeBuddy 那头加接口。同意的话，先在 second-state/vibebuddy 开一个 issue 讲接口。
-2. 合着盖要不要提醒。要的话，ADR 0030 第 22 条要改：合盖时这个 app 不停，只关屏。
+2. ~~合着盖要不要提醒~~：不要（11-11 定）。ADR 0030 第 22 条不改。
 3. 掌机上的版本收不收钱。盒子在 vibekeys.dev 卖，掌机版本免费的话，可能少卖盒子。
 4. 以后要不要在掌机上直接批准 Agent 的请求。VibeBuddy 现在没有这个功能，K2 只调窗口。这一步要守门人一起设计。

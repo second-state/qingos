@@ -1243,3 +1243,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 游戏机（产品 vibegame）：只带点阵字，1.3 MB，数据盘 356 KB。
   - 桌屏：去掉了没人用的思源黑体 Light、JetBrains Mono、点阵字、Inter Display ExtraBold，41 MB。
 - qui 以前没有黑体就不开屏。改成有黑体或者有点阵字都开。像素主题的截图测试只给点阵字跑。
+
+### 2026-11-11 晚上：当外人走一遍做游戏
+
+- 让一个只看 Skill 和命令行帮助的 agent 从零做《Rock Dash》，再 `vibegame pair`、`push` 到 QEMU 里的掌机上。每条命令都一次成功，约 7 分钟，掌机上问装不装，按 A 就开了。
+- 卡住的地方在 vibegame-sdk 改了（longzhi/vibegame-sdk#1）：`new --title` 换标题画面上的名字，模板封面不写字，无头跑把录音印成「录音」，帮助和 Skill 补上 `--data`、装 Rust、API 源码在哪、封面怎么画。
+- 没改的：库里没有生成噪声 WAV 的函数；命令行和 Skill 只有中文。

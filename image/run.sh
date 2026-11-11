@@ -16,7 +16,8 @@ ARCH=${ARCH:-x86_64}
 case "$ARCH" in
   x86_64)  QEMU=qemu-system-x86_64;  MACHINE="-M q35" ; CONSOLE=ttyS0;   OUT=image/out;      KERNEL=$OUT/vmlinuz ;;
   # 板子的镜像（ARCH=arm64 image/build.sh 做的）先在 virt 机型里跑：同一个内核、同一个 initramfs。
-  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0; OUT=image/out/unoq; KERNEL=$OUT/Image ;;
+  # QING_KERNEL=image/out/rg34xxsp/Image：换成游戏机板子的内核，用户态不变（到货前先在 QEMU 里验这个内核）。
+  aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0; OUT=image/out/unoq; KERNEL=${QING_KERNEL:-$OUT/Image} ;;
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 

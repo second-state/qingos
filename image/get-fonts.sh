@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# 小屏的字体：思源黑体（OFL）两个字重，JetBrains Mono（OFL）两个字重。放到 image/out/fonts，进数据盘。
+# 小屏的字体：思源黑体（OFL）两个字重，JetBrains Mono（OFL）两个字重。放到 image/out/fonts。
+# 这里拉全部的。进数据盘的只有机型用到的几个：image/pick-fonts.py 挑。
 # 设计稿（apps 的版面 design）还按角色要几款，都是 OFL：思源黑体另三个字重、思源宋体四个字重、霞鹜文楷、龙藏体（手写）、
 # Inter Display（大数字）。这些裁到常用字（image/font-subset.py，要 fonttools），一款一两 MB。
 #

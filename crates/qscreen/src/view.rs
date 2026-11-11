@@ -4301,7 +4301,9 @@ mod tests {
         assert_eq!(Form::Handheld.pixel_size(), 2, "360×240 的画布放大 2 倍是 720×480");
         let palette: Vec<qui::Color> = vec![t.paper, t.card, t.ink, t.ink2, t.ink3, t.hi, t.lo, t.accent, t.accent_ink, t.blue, t.green, t.red, t.orange, t.purple, t.line];
         qui::theme::set(t);
-        let mut q = qui::Qui::new(360, 240, &[dir.to_string()]);
+        // 和镜像一样只给点阵字（image/pick-fonts.py）：没有黑体也得开屏、排得了字。
+        let mut q = qui::Qui::new(360, 240, &[format!("{dir}/FusionPixel12px-Mono-zhHans.ttf")]);
+        assert!(q.text.has_fonts(), "只有点阵字也开屏");
         let out = std::env::var("QING_SHOTS").ok();
         let mut v = View::default();
         v.sys = Sys::None;

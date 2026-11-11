@@ -1235,3 +1235,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 汉字的黑体画法试了半天，清楚但不是点阵风。dragon 定了退回 12 点阵，`sharpen_han` 整块去掉。
 - 没键盘的机器连 Wi‑Fi：卡根目录放 `wifi.toml`（`ssid`、`password`），开机读到就连。卡是只读挂的，删不了文件，所以连上了记下文件的指纹（设置 `net.wifi_card`），同一份不再用，屏上后来换的网不会被盖掉。`image/card-wifi-test.sh` 在 QEMU 里验两次开机。
 - 网站：「让 Claude Code 或 Codex 写」挪到前面标成推荐做法；加四张掌机系统界面的截图；表格最前面加处理器、GPU、内存、无线；卡带介绍和截图说明换成 12 像素的点阵字；「安装到掌机」那段写了卡上配 Wi‑Fi。
+
+### 2026-11-11 晚上：字体跟着机型走
+
+- dragon 说机型不用的字体不该进镜像。以前 image/out/fonts 整个拷进数据盘，游戏机也带着思源黑体、宋体、楷体，约 45 MB。
+- 新加 `image/pick-fonts.py`：读根文件系统的主题和预装 app 的版面，照 qui 选字的规矩挑出要的字体和粗细，只拷那几个。缺了要用的就停。
+  - 游戏机（产品 vibegame）：只带点阵字，1.3 MB，数据盘 356 KB。
+  - 桌屏：去掉了没人用的思源黑体 Light、JetBrains Mono、点阵字、Inter Display ExtraBold，41 MB。
+- qui 以前没有黑体就不开屏。改成有黑体或者有点阵字都开。像素主题的截图测试只给点阵字跑。

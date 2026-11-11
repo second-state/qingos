@@ -1258,3 +1258,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `QING_KERNEL=image/out/rg34xxsp/Image image/game-test.sh` 33 项全过。看 QEMU 的 `-kernel` 参数，确认起的是板子的内核。
 - 存档收尾的会话看过 PR #117，指出启动分区上没有 `loader/entries`，qinit 把 QING 分区当成卡挂。现在 `wifi.toml` 和游戏目录照样能用，只是 TF2 的卡用不上。多分一个分区也解决不了（qinit 只挂一张卡），先不改。
 - 没验的：屏、键、Wi‑Fi、声音这些真硬件的驱动，等到货。
+
+## 2026-11-11 晚上：网站标原版，仓库搬到 second-state
+
+- 网站四款样板的卡带下面写「玩法像《雷电》」这样一行，页脚写这四个名字是别人的商标、和 VibeGame 没有关系。不说仿制：角色、关卡、画面、音乐都是新做的。
+- qingos-sdk、vibegame-sdk、vibegame-site 三个仓库从 longzhi 转到 second-state 组织。旧地址 GitHub 会转过去。
+- 依赖、README、Skill、网页播放器、网站和视频里的地址都换成 `github.com/second-state/…`。Cargo.lock 只换来源，钉的提交没变。
+- 本机 `../.cargo/config.toml` 的 patch 也换成新地址，不换的话 patch 不起作用。

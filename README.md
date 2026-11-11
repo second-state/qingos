@@ -56,8 +56,8 @@ The image scripts and the acceptance tests are in [image/README.md](image/README
 | `image/` | The system image, QEMU, and the machine and product files |
 | `firmware/` | The firmware for the microcontrollers |
 
-The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/longzhi/qingos-sdk).
-The tools for games are in [vibegame-sdk](https://github.com/longzhi/vibegame-sdk).
+The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/second-state/qingos-sdk).
+The tools for games are in [vibegame-sdk](https://github.com/second-state/vibegame-sdk).
 
 ## More to read
 

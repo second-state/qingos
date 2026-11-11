@@ -56,8 +56,8 @@ image/build.sh && image/run.sh # 出镜像，在 QEMU 里开机
 | `image/` | 系统镜像、QEMU、机型和产品文件 |
 | `firmware/` | 单片机的固件 |
 
-写 app 的库（qtypes、qapp、qfull）在 [qingos-sdk](https://github.com/longzhi/qingos-sdk)。
-做游戏的工具在 [vibegame-sdk](https://github.com/longzhi/vibegame-sdk)。
+写 app 的库（qtypes、qapp、qfull）在 [qingos-sdk](https://github.com/second-state/qingos-sdk)。
+做游戏的工具在 [vibegame-sdk](https://github.com/second-state/vibegame-sdk)。
 
 ## 再往下读
 

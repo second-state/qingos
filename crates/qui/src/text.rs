@@ -238,8 +238,9 @@ impl TextSystem {
         }
     }
 
+    /// 排得了字：有黑体，或者有点阵字（像素掌机的镜像只带点阵字，image/pick-fonts.py）。
     pub fn has_fonts(&self) -> bool {
-        self.has_sans
+        self.has_sans || self.roles.contains_key(&Font::Pixel)
     }
 
     fn attrs(&self, st: &TextStyle) -> Attrs<'static> {

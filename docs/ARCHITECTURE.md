@@ -77,7 +77,7 @@ agent 只在一种情况出现：人的意图从语音进来，需要决定调�
 **内核**：Linux，不自己写，但自己配：`allnoconfig` 之上只开要用的（`image/kernel.config`），没有模块，没有图形。
 只要三样东西：驱动、进程隔离、快启动。x86_64 的 QEMU 版 3.2 MB；板子那份同一思路，加 ARM64 和高通的板级选项。
 
-**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qnet`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。Wi‑Fi 的 WPA2 握手也是 `qnet` 自己做（nl80211 + EAPOL），不用 wpa_supplicant、iwd；板子上的 modem 要的 rmtfs、TFTP 由 `qnet::modem` 做。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。字体在另一块只读数据盘上。QEMU 里一秒多亮灯；板子上 4.3 秒挂好盘，10.7 秒运行时起来、小屏出画面（2026-10-20）。
+**底座**：自己写的 init（挂文件系统、起运行时、崩了拉起来）、自己写的网络（`qnet`：网卡配置、DHCP、DNS、SNTP 对时，纯 Rust，不带 C 库）、音频进程（音频驱动：声卡、录音、放音、断句）、固件 blob。Wi‑Fi 的 WPA2 握手也是 `qnet` 自己做（nl80211 + EAPOL），不用 wpa_supplicant、iwd；板子上的 modem 要的 rmtfs、TFTP 由 `qnet::modem` 做。音频直接走 ALSA，显示直接走 DRM，不要 PulseAudio、不要窗口系统。字体在另一块只读数据盘上，只带这个机型用到的（`image/pick-fonts.py` 照主题和预装 app 的版面挑）。QEMU 里一秒多亮灯；板子上 4.3 秒挂好盘，10.7 秒运行时起来、小屏出画面（2026-10-20）。
 qinit 还管两件事：喂硬件看门狗（30 秒不喂，硬件重启），看运行时有没有卡死（60 秒心跳不变就杀掉重起）。
 板子现在借住在出厂 Debian 上（启动分区、home 分区的一个目录），Debian 只用来装 QingOS、救急；不靠它的独立安装还没做。
 

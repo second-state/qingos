@@ -161,23 +161,27 @@ mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --quiet ) | gzip -9 > "$OUT/initramfs.cpio.gz"
 
-echo "== 数据盘（squashfs，只读）：语音模型 + 字体 + 测试音频"
+echo "== 数据盘（squashfs，只读）：字体 + 测试音频"
 # 数据盘（squashfs，只读）：字体和测试录音。
-# 小屏的字体：思源黑体 + JetBrains Mono（都是 OFL），image/get-fonts.sh 从 GitHub 拉，拉过就不再拉。
+# 字体都是 OFL，image/get-fonts.sh 从 GitHub 拉到 image/out/fonts，拉过就不再拉。
+# 镜像只带这个机型用到的：image/pick-fonts.py 照主题和预装 app 的版面挑，缺了要用的就停（2026-11-11）。
+# 像素掌机只带点阵字，桌屏不带点阵字。
 mkdir -p image/out/fonts image/out/test
-image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉到（没网？），屏上会缺字"
-# 主题要点阵字（产品 vibegame）却没拉到：不出镜像。不然屏上退回黑体，验收照样过，样子没验到（2026-11-10）。
-if grep -E '^font_(text|title|number) *= *"pixel"' "$ROOT/etc/qing.toml" >/dev/null && [ ! -f image/out/fonts/FusionPixel12px-Mono-zhHans.ttf ]; then
-  echo "主题要点阵字，可 image/out/fonts 里没有 FusionPixel12px-Mono-zhHans.ttf：先跑 image/get-fonts.sh 看哪里出错（裁字要 fonttools）" >&2
-  exit 1
+image/get-fonts.sh >/dev/null 2>&1 || echo "   字体没拉全（没网？）"
+FONTS=$OUT/pick/fonts
+if [ "$SCREEN" = false ]; then
+  rm -rf "$FONTS" && mkdir -p "$FONTS"
+else
+  PICKED=$(python3 -I image/pick-fonts.py "$ROOT" image/out/fonts "$FONTS")
+  echo "   字体：$(echo $PICKED)"
 fi
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
-mksquashfs image/out/fonts image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \
+mksquashfs "$FONTS" image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 # 真设备用的数据盘：有屏带字体，有 MCU 固件带固件（mcu/）。测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
 DATA=()
-[ "$SCREEN" = false ] || DATA+=(image/out/fonts)
+[ "$SCREEN" = false ] || DATA+=("$FONTS")
 if [ -n "$MCU_FW" ]; then
   FW=image/out/mcu/$(basename "$MCU_FW")
   [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先在 Mac 上 firmware/qduck/build.sh" >&2; exit 1; }

@@ -5,6 +5,7 @@
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
 #   PRODUCT=family-display image/docker/build.sh   # 产品的镜像（docs/adr/0020），两种 ARCH 都行
 #   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 小黄鸭（没屏；先 firmware/qduck/build.sh）
+#   BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
 # 容器只有 colima 给的核数：`colima start --cpu 8 --memory 8` 之后板子的内核约二十分钟。
@@ -19,18 +20,27 @@ GITDIR=$(git rev-parse --git-common-dir)
 # 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
 MOUNTS=()
 for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" "$TAG" bash -c '
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
   if [ "$ARCH" = arm64 ]; then
-    echo "== 内核（arm64，$(uname -m) 上编）"
-    ARCH=arm64 image/get-kernel.sh image/out/unoq
+    if [ "$BOARD" = rg34xxsp ]; then
+      echo "== 板子 rg34xxsp：内核、设备树、U-Boot"
+      image/board/rg34xxsp/build.sh image/out/rg34xxsp
+    else
+      echo "== 内核（arm64，$(uname -m) 上编）"
+      ARCH=arm64 image/get-kernel.sh image/out/unoq
+    fi
     echo "== 测试盘里的热点程序（验 Wi‑Fi 握手用）"
     image/get-hostapd.sh image/out/test
     echo "== 开发盘的工具（静态的 busybox、strace）"
     image/get-devtools.sh image/out/dev
     echo "== 镜像（板子）"
-    ARCH=arm64 image/build.sh
+    ARCH=arm64 BOARD="$BOARD" image/build.sh
+    if [ "$BOARD" = rg34xxsp ]; then
+      echo "== SD 卡镜像"
+      image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp
+    fi
   else
     echo "== 内核（x86_64，交叉）"
     ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- image/get-kernel.sh image/out

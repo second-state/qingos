@@ -1,0 +1,61 @@
+# 板子 rg34xxsp（Anbernic RG 34XXSP）
+
+全志 H700（四个 A53）、1 GB 内存、720×480 的 RGB 屏、RTL8821CS Wi‑Fi、AXP717 电源。机型 `game` 跑在这块板子上。
+上游的事实（补丁、设备树、键码、引导、固件）都在 docs/research/rg34xxsp-bringup-2026-11-10.md。这一页说怎么出镜像。
+
+**状态（2026-11-10）：** 只编过，没上过板子。到货照 image/machine/game/README.md「到货」做。
+
+## 出镜像
+
+```sh
+BOARD=rg34xxsp PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh
+```
+
+产物在 `image/out/rg34xxsp/`：
+
+| 文件 | 是什么 |
+|---|---|
+| `Image` | 内核：kernel.org 7.2 加 ROCKNIX 的 8 个 H700 补丁。两版面板和 Wi‑Fi 的固件编在里面 |
+| `qing-rg34xx-sp.dtb`、`qing-rg34xx-sp-v2.dtb` | 两版屏的设备树 |
+| `u-boot-lpddr4.bin`、`u-boot-lpddr3.bin` | SPL + BL31（TF-A 2.12.0）+ U-Boot 2026.01，两种内存各一份 |
+| `initramfs.cpio.gz`、`qing-data.squashfs` | QingOS 自己（image/build.sh 出的，和 UNO Q 那份一样） |
+| `qing-rg34xxsp.img` | 拼好的 SD 卡镜像（`mk-sd.sh`），默认屏 v1、LPDDR4 |
+
+下载的包和源码树在 `image/out/rg34xxsp-src/`。第二次只增量。
+
+## 写卡
+
+```sh
+diskutil list                                          # 看清卡是哪块，别写错盘
+diskutil unmountDisk /dev/diskN
+sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
+```
+
+卡插 TF1（出厂系统卡那个槽）。BROM 只从第一个 MMC 控制器起。
+
+## 屏和内存不对的话
+
+到货前不知道这台的屏是哪一版、内存是哪种。两样都备了：
+
+- **屏不亮或花屏**：换 v2 的设备树。不用重写卡：把卡插回 Mac，改 FAT 分区里 `extlinux/extlinux.conf` 的 `FDT` 那一行。
+  或者重新拼：`PANEL=v2 image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp`。
+- **什么都没有（灯不亮、串口没字）**：多半是 SPL 初始化内存失败。换 LPDDR3 的那份：`DDR=lpddr3 image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp`。
+- 先在 ROCKNIX 里跑 `scripts/game-arrival.py`，报告里有屏是哪一版，照它选。
+
+## 里面有什么、为什么
+
+- **补丁只拿 8 个**（`versions.sh` 的 `LINUX_PATCHES`）：显示引擎和 LCD 通路、面板驱动、PWM 背光、mmc 别名、Wi‑Fi 的 SDIO。
+  休眠、摇杆、USB OTG、GPU、HDMI 声音都不拿。调研的补丁表有每一个的理由。
+- **键用主线的 gpio-keys**，不用 ROCKNIX 的摇杆驱动（补丁 0140）。键码和 qscreen 的默认表一样，`[screen.keys]` 不用写。
+  所以我们的设备树（`qing-rg34xx-sp*.dts`）不照抄 ROCKNIX 的：去掉了 `&joypad` 和 `rocknix-dt-id`。
+- **HDMI 关掉**（`kernel.config`）：插着 HDMI 开机时 qscreen 可能选到它。
+- **固件编进内核**（`CONFIG_EXTRA_FIRMWARE`）：面板驱动按 compatible 找 `panels/<compatible>.panel`，根文件系统里不用放 `/lib/firmware`。
+- **BL31 用原版**：ROCKNIX 的深睡补丁只在休眠时要。我们合盖只停 app、不睡整机（ADR 0030 第 22 条）。
+- **U-Boot**：LPDDR4 用主线的 `anbernic_rg35xx_h700_defconfig`，LPDDR3 用 ROCKNIX 的配置加它的 TPR6 补丁。都把 `BOOTDELAY` 设成 0。
+
+## 还没做的
+
+- 在线升级：板子上还没有 A/B 两个槽。现在换系统就是重写卡。
+- Wi‑Fi 起不来时重新绑驱动、关省电（ROCKNIX 开机后 10、20、30 秒各查一次）。qnet 要做，到板子上看要不要。
+- 摇杆、振动、第二张卡、USB OTG、休眠。
+- 串口在测试点上（PH0 TX、PH1 RX，115200），到货找位置、焊线。

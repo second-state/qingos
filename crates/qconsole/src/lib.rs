@@ -52,6 +52,8 @@ pub struct Deps {
     pub touch: Option<Arc<dyn Fn(i32, i32, bool) -> bool + Send + Sync>>,
     /// 替人开一个整屏 app（名字）。也只在开发者模式下给（/api/full）。
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// 替合盖开关报一下（合上是 true）。也只在开发者模式下给（/api/lid）。
+    pub lid: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
 }
@@ -455,6 +457,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let app = body["app"].as_str().unwrap_or_default().to_string();
             let ok = match inner.deps.full.clone() {
                 Some(f) if !app.is_empty() => f(&app),
+                _ => false,
+            };
+            Response::json(json!({"ok": ok})).write(&mut sock).await
+        }
+        ("POST", "/api/lid") => {
+            // 开发者替合盖开关报一下：{"closed":true}。QEMU 里没有合盖开关，验收脚本用（ADR 0030 第 22 条）。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let ok = match (inner.deps.lid.clone(), body["closed"].as_bool()) {
+                (Some(f), Some(c)) => f(c),
                 _ => false,
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await

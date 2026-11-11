@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+// QingOS 在 RG 34XXSP 上的设备树（屏 v2）。照 ROCKNIX 的 sun50i-h700-anbernic-rg34xx-sp-v2-panel.dts，
+// 去掉了 rocknix-dt-id 和摇杆（我们不打 ROCKNIX 的摇杆补丁 0140，键用主线的 gpio-keys）。
+// 包含链：rg35xx-sp（主线，有盖子）→ rg35xx-plus（Wi‑Fi）→ rg35xx-2024（补丁 0002、0010、0111、0126、0127 改过）。
+#include "sun50i-h700-anbernic-rg35xx-sp.dts"
+
+/ {
+	model = "Anbernic RG34XX-SP";
+	compatible = "anbernic,rg34xx-sp", "allwinner,sun50i-h700";
+};
+
+// 面板驱动按 compatible 的第一个字符串找固件 panels/<它>.panel。
+&panel {
+	compatible = "anbernic,rg34xx-sp-v2-panel", "panel-mipi-dpi-spi";
+};

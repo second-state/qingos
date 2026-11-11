@@ -1048,6 +1048,9 @@ pub struct ScreenCfg {
     pub rotate: u32,
     /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
     pub home: String,
+    /// 实体键的键码（ADR 0030）：名字 → evdev 键码，盖过 qscreen 里默认的那张表。
+    /// 名字 up、down、left、right、a、b、x、y、l1、r1、start、select、menu。空着用默认。
+    pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
     pub tabs: bool,
     /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
@@ -1094,6 +1097,7 @@ impl Default for ScreenCfg {
             layout: None,
             rotate: 0,
             home: String::new(),
+            keys: Default::default(),
             tabs: true,
             settings: Vec::new(),
             factory: true,

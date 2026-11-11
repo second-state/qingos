@@ -1,6 +1,8 @@
 # 机型游戏机（game，照 Anbernic RG 34XXSP）的配置，docs/adr/0030、0031。
-# 板子 rg34xxsp 还没有：现在只在 QEMU 里跑，借 UNO Q 那份内核（ARCH=arm64）。板子起来以后换成它。
-#   MACHINE=game ARCH=arm64 image/docker/build.sh
+# QEMU 里借 UNO Q 那份内核（ARCH=arm64）；真机用板子 rg34xxsp（image/board/rg34xxsp，只编过，没上板）。
+#   MACHINE=game ARCH=arm64 image/docker/build.sh                   # QEMU
+#   BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh    # 真机的 SD 卡镜像
+# 键码：真机的和 qscreen 的默认表一样，不写 [screen.keys]。不一样时照 scripts/game-arrival.py 录的写。
 #   QING_SCREEN=720x480 ARCH=arm64 image/run.sh      # 屏和真机一样大；键盘当按键（键位见 crates/qscreen/src/input.rs）
 # 没有触摸、没有麦克风：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
 

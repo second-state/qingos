@@ -72,7 +72,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   第三款是横版射击《雷霆突击》（`thunder`，替了鸭鸭水枪队，四关，两个突击队员选一个）。
   第四款是竖版飞机射击《烈空战机》（`skyfire`，四关，11-11 只用 VibeGame 的工具做完）。角色、关卡、画面、音乐都自己做。
   封面是设计过的画，不是截图：vibegame-sdk 的 `tools/game-covers.py` 画，96×80。
-  还没做：没电前自动存（等电池）。剩下的等硬件（顺序第 7、8 步）。
+  11-10 定了合盖停，开盖接着（ADR 0030 第 22 条，QEMU 里用控制台 `/api/lid` 报盖子）。键码能在机型配置的 `[screen.keys]` 里改。
+  到货照 `image/machine/game/README.md`「到货」做：先在 ROCKNIX 里跑 `scripts/game-arrival.py`。
+  板子 `rg34xxsp` 编通了没上板：`BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh`，出 SD 卡镜像。上游的事实在 docs/research/rg34xxsp-bringup-2026-11-10.md。
+  还没做：没电前自动存（等电池）、摇杆。剩下的等硬件（顺序第 7、8 步）。
 - **语音**：识别、合成走云上 OpenAI 兼容的后端（docs/MODEL.md）。
   ADR 0024：识别、合成可以直连百炼的实时接口（`realtime` 后端），边说边传；短句存下来在本地放；命令词走本地能力的句式。
   回答边出字边切句；插话（`[audio] barge`）写好了，默认关，到板子上验过再开。

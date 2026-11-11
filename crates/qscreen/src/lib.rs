@@ -133,6 +133,8 @@ pub struct Options {
     pub rotate: u32,
     /// 家只列跑着的整屏 app（ADR 0031）。
     pub home_full: bool,
+    /// 机型改的键码（名字 → evdev 键码），盖过默认的表。
+    pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 机型有麦克风（qing.toml 的 `[audio] mic`）。没有就不画卡流入口、模型和声音的图标、灯环状态。
     pub mic: bool,
     /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
@@ -274,6 +276,15 @@ static FULL_OPEN: Mutex<Option<String>> = Mutex::new(None);
 /// 替人开一个整屏 app。开发者模式下控制台用它。
 pub fn open_full(name: &str) -> bool {
     *FULL_OPEN.lock().unwrap() = Some(name.to_string());
+    true
+}
+
+/// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
+static LID: Mutex<Option<bool>> = Mutex::new(None);
+
+/// 当作合上（true）或打开（false）了盖子。开发者模式下控制台用它。
+pub fn lid(closed: bool) -> bool {
+    *LID.lock().unwrap() = Some(closed);
     true
 }
 
@@ -575,6 +586,8 @@ pub(crate) struct View {
     pub toast: Option<(view::Toast, Instant)>,
     /// 电量（百分比）。没有电池是 None。叠上菜单层时读一次。
     pub battery: Option<u8>,
+    /// 盖子合着：屏黑着，整屏 app 停着，键不算（ADR 0030 第 22 条）。
+    pub lid_closed: bool,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -686,6 +699,7 @@ impl Default for View {
             bright: 100,
             toast: None,
             battery: None,
+            lid_closed: false,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -864,6 +878,9 @@ impl Face {
         for d in input::start_power(gtx.clone()) {
             eprintln!("[screen] 电源键 {d}");
         }
+        for name in input::set_keys(&opts.keys) {
+            eprintln!("[screen] 机型配置的键名 {name} 不认得，不用");
+        }
         for d in input::start_buttons(gtx) {
             eprintln!("[screen] 按键状态 {d}");
         }
@@ -886,6 +903,14 @@ impl Face {
                             eprintln!("[screen] 手势 {g:?}");
                         }
                         let mut v = view.lock().unwrap();
+                        // 合盖：合上停、打开接着。盖着的时候别的手势都不算。
+                        if let Gesture::Lid(closed) = g {
+                            view::set_lid(&mut v, closed);
+                            continue;
+                        }
+                        if v.lid_closed {
+                            continue;
+                        }
                         v.touched = Instant::now();
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
@@ -1032,7 +1057,7 @@ impl Face {
                             }
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => v.tab = Tab::Home,
-                            Gesture::Chord(_) | Gesture::Volume(_) => {}
+                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -1129,6 +1154,9 @@ impl Face {
                             if let Some(name) = FULL_OPEN.lock().unwrap().take() {
                                 view::open_full(&mut v, &name);
                             }
+                            if let Some(closed) = LID.lock().unwrap().take() {
+                                view::set_lid(&mut v, closed);
+                            }
                             if let Some(app) = INSTALL_OPEN.lock().unwrap().take() {
                                 let title = app.title_in(&v.lang);
                                 view::install_ask_open(&mut v, title);
@@ -1137,6 +1165,7 @@ impl Face {
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。
                             // 每圈都取走：玩的时候按过的键不留到菜单层上。
                             let down = input::PRESSED.swap(0, std::sync::atomic::Ordering::SeqCst);
+                            let down = if v.lid_closed { 0 } else { down };
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
@@ -1191,7 +1220,7 @@ impl Face {
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
-                            v.full.as_ref().filter(|_| !v.full_menu && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                            v.full.as_ref().filter(|_| !v.full_menu && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
                         };
                         if let Some(app) = live {
                             let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
@@ -1687,6 +1716,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.bright == b.bright
         && a.toast.map(|t| t.0) == b.toast.map(|t| t.0)
         && a.battery == b.battery
+        && a.lid_closed == b.lid_closed
         && a.slots == b.slots
         && a.menu_note == b.menu_note
         && a.resume_ask == b.resume_ask

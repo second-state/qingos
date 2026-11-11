@@ -16,7 +16,8 @@ cd "$(dirname "$0")/.."
 
 if [ "${ARCH:-}" = arm64 ]; then
   TARGET=aarch64-unknown-linux-musl
-  OUT=image/out/unoq
+  # BOARD 换板子（docs/adr/0020）：不写是 UNO Q；rg34xxsp 是游戏机（image/board/rg34xxsp）。
+  OUT=image/out/${BOARD:-unoq}
   MACHINE=${MACHINE:-desk}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
@@ -205,7 +206,13 @@ else
 fi
 
 echo "== 内核"
-image/get-kernel.sh "$OUT"
+# 别的板子的内核由它自己的 build.sh 出（image/board/<板子>/build.sh）。get-kernel.sh 只认 UNO Q，会在这里编一份它的盖掉。
+if [ -n "${BOARD:-}" ]; then
+  [ -f "$OUT/Image" ] || { echo "没有 $OUT/Image：先跑 image/board/$BOARD/build.sh $OUT" >&2; exit 1; }
+  echo "   板子 $BOARD 的内核（image/board/$BOARD/build.sh 出的）"
+else
+  image/get-kernel.sh "$OUT"
+fi
 
 if [ "${ARCH:-}" != arm64 ]; then
   # 启动分区的替身（QEMU 不从它启动，只用来验“这次启动算成功”和升级）：FAT，systemd-boot 的目录结构，

@@ -29,11 +29,16 @@ pub enum Gesture {
     Chord(u32),
     /// 音量键：加是 1，减是 -1。
     Volume(i32),
+    /// 合盖传感器：合上是 true，打开是 false（ADR 0030 第 22 条）。
+    Lid(bool),
 }
 
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
+const EV_SW: u16 = 5;
+/// 合盖开关（EV_SW 下的码）。
+const SW_LID: u16 = 0;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
 const ABS_MT_POSITION_X: u16 = 0x35;
@@ -112,9 +117,14 @@ pub fn start(screen_w: i32, screen_h: i32, rot: crate::Rotation, tx: Sender<Gest
 
 /// 这个设备有没有某个键：EVIOCGBIT(EV_KEY)。
 fn has_key(fd: i32, code: u16) -> bool {
+    has_bit(fd, EV_KEY, code)
+}
+
+/// 设备报不报 `ev` 这一类事件里的 `code`（键、开关）。
+fn has_bit(fd: i32, ev: u16, code: u16) -> bool {
     // EVIOCGBIT(ev, len) = _IOC(_IOC_READ, 'E', 0x20 + ev, len)；键最多 0x2ff 个，96 字节。
     let mut bits = [0u8; 96];
-    let req: libc::c_ulong = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45u64 << 8) | (0x20 + EV_KEY as u64);
+    let req: libc::c_ulong = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45u64 << 8) | (0x20 + ev as u64);
     let r = unsafe { libc::ioctl(fd, req as _, bits.as_mut_ptr()) };
     r >= 0 && bits[code as usize / 8] & (1 << (code % 8)) != 0
 }
@@ -202,9 +212,44 @@ const KEYMAP: &[(u16, Option<u32>)] = &[
     (0x13c, None),        // BTN_MODE → 菜单
 ];
 
+/// 机型配置里改的键码（`[screen.keys]`），排在 `KEYMAP` 前面：同一个键码，这里的算。
+static KEYS: std::sync::Mutex<Vec<(u16, Option<u32>)>> = std::sync::Mutex::new(Vec::new());
+
+/// 键的名字对到哪样：游戏键的位，或者菜单键（None）。
+fn key_name(name: &str) -> Option<Option<u32>> {
+    const NAMES: [&str; 12] = ["up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1", "start", "select"];
+    if name == "menu" {
+        return Some(None);
+    }
+    NAMES.iter().position(|n| *n == name).map(|i| Some(1 << i))
+}
+
+/// 把 `[screen.keys]`（名字 → 键码）换成键码表。名字不认得的放进第二样，让调用的说一声。
+pub fn parse_keys(map: &std::collections::BTreeMap<String, Vec<u16>>) -> (Vec<(u16, Option<u32>)>, Vec<String>) {
+    let (mut keys, mut bad) = (Vec::new(), Vec::new());
+    for (name, codes) in map {
+        match key_name(name) {
+            Some(b) => keys.extend(codes.iter().map(|c| (*c, b))),
+            None => bad.push(name.clone()),
+        }
+    }
+    (keys, bad)
+}
+
+/// 开机时设一次机型的键码。返回不认得的名字。
+pub fn set_keys(map: &std::collections::BTreeMap<String, Vec<u16>>) -> Vec<String> {
+    let (keys, bad) = parse_keys(map);
+    *KEYS.lock().unwrap() = keys;
+    bad
+}
+
+fn lookup(over: &[(u16, Option<u32>)], code: u16) -> Option<Option<u32>> {
+    over.iter().chain(KEYMAP).find(|(c, _)| *c == code).map(|(_, b)| *b)
+}
+
 /// 一个 evdev 键算哪样：游戏键的位、菜单键，或者都不是。
 pub fn map_key(code: u16) -> Option<Option<u32>> {
-    KEYMAP.iter().find(|(c, _)| *c == code).map(|(_, b)| *b)
+    lookup(&KEYS.lock().unwrap(), code)
 }
 
 /// 一个键按下或松开以后要做的事。
@@ -265,8 +310,9 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
         };
         use std::os::unix::io::AsRawFd;
         let fd = file.as_raw_fd();
-        // 音量键常在单独的一个设备上（掌机的 gpio-keys），也读。
-        if !(has_key(fd, 103) || has_key(fd, 0x220) || has_key(fd, KEY_VOLUMEUP)) {
+        // 音量键、合盖开关常在单独的一个设备上（掌机的 gpio-keys），也读。
+        let over = KEYS.lock().unwrap().iter().any(|(c, _)| has_key(fd, *c));
+        if !(over || has_key(fd, 103) || has_key(fd, 0x220) || has_key(fd, KEY_VOLUMEUP) || has_bit(fd, EV_SW, SW_LID)) {
             continue;
         }
         found.push(path.display().to_string());
@@ -286,6 +332,12 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                         let ty = u16::from_ne_bytes([ev[16], ev[17]]);
                         let code = u16::from_ne_bytes([ev[18], ev[19]]);
                         let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                        if ty == EV_SW && code == SW_LID {
+                            if tx.send(Gesture::Lid(value == 1)).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
                         if ty != EV_KEY {
                             continue;
                         }
@@ -419,6 +471,19 @@ mod tests {
         assert_eq!(map_key(1), Some(None));
         assert_eq!(map_key(0x13c), Some(None));
         assert_eq!(map_key(116), None);
+    }
+
+    /// 机型配置改的键码排在前面：同一个键码换了意思，新加的键码也认；名字不认得的报出来。
+    #[test]
+    fn machine_keys_override() {
+        let map: std::collections::BTreeMap<String, Vec<u16>> =
+            [("a".to_string(), vec![0x130]), ("menu".to_string(), vec![0x13c, 316 + 100]), ("l2".to_string(), vec![0x138])].into();
+        let (over, bad) = parse_keys(&map);
+        assert_eq!(bad, vec!["l2".to_string()]);
+        assert_eq!(lookup(&over, 0x130), Some(Some(KEY_A)), "BTN_SOUTH 改成 A");
+        assert_eq!(lookup(&over, 416), Some(None), "新加的菜单键");
+        assert_eq!(lookup(&over, 0x131), Some(Some(KEY_A)), "没改的照 KEYMAP");
+        assert_eq!(lookup(&over, 0x138), None);
     }
 
     /// 菜单键松开才算按了；按住它再按 A 是组合（截图），A 不给游戏；组合过的松开不叠菜单层。音量键单独报。

@@ -240,7 +240,7 @@ fn new_app(name: &str) -> Result<()> {
         format!(
             "[package]\nname = \"{name}\"\nversion.workspace = true\nedition.workspace = true\npublish.workspace = true\n\n\
              [lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n\n\
-             [dependencies]\nqapp = {{ git = \"https://github.com/longzhi/qingos-sdk\" }}\nserde_json.workspace = true\nanyhow.workspace = true\n"
+             [dependencies]\nqapp = {{ git = \"https://github.com/second-state/qingos-sdk\" }}\nserde_json.workspace = true\nanyhow.workspace = true\n"
         ),
     )?;
     std::fs::write(

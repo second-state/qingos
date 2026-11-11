@@ -203,7 +203,7 @@ app 不自己存配置文件，不自己做设置页。
 - 短录音：`qapp::full::tone_wav(&wav)`，16 位 PCM，最长 2 秒，和音调混着响。长的用 `host::sound`。
 - 状态都放在自己的内存里（静态变量）。系统存下整块内存就是一个随时存档，你不用写代码。
 
-开发机上试、出网页版、打包、推到设备：用公开的 VibeGame（`github.com/longzhi/vibegame-sdk`，ADR 0034）。
+开发机上试、出网页版、打包、推到设备：用公开的 VibeGame（`github.com/second-state/vibegame-sdk`，ADR 0034）。
 
 ```sh
 vibegame run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出

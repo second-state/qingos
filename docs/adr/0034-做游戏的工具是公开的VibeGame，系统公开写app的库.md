@@ -22,8 +22,8 @@
 
    | 仓库 | 放什么 | 依赖 |
    |---|---|---|
-   | `longzhi/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qfull`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
-   | `longzhi/vibegame-sdk` | 库 `vibegame`、命令行 `vibegame`、浏览器版、Skill、模板、四款样板游戏、规格文档 | `qingos-sdk` |
+   | `second-state/qingos-sdk` | `qtypes`（卡、页、能力的类型）、`qapp`（写 app 的库，整屏页在 `qapp::full`）、<br>`qfull`（系统这头的整屏页：画面、按键、合成器、wasmtime 配置，和开发机上只跑整屏 app 的装载器）、`docs/ABI.md` | 不依赖别的仓库 |
+   | `second-state/vibegame-sdk` | 库 `vibegame`、命令行 `vibegame`、浏览器版、Skill、模板、四款样板游戏、规格文档 | `qingos-sdk` |
    | `longzhi/qingos`（私有） | 运行时、镜像、掌机收包装包 | `qingos-sdk` |
 
    - **代码在它该在的仓库里改。** 三个库的源码在 `qingos-sdk`，QingOS 和 `vibegame-sdk` 用 git 依赖钉它的一个提交（Cargo.lock）。

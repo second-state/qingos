@@ -12,6 +12,13 @@ apps = []
 # 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
 # 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
 vg = ["courier", "ironcamp", "skyfire", "thunder"]
+# 别的仓库里的 app，钉一个提交（image/build.sh 取来编进去）。换版本只改 rev。
+# VibeBuddy 的 app：连电脑上的 VibeBuddy（ADR 0035）。开 7342，等连的 app 只能预装。
+[[image.git]]
+name = "vibebuddy"
+repo = "https://github.com/second-state/vibebuddy"
+rev = "56e297cbe18cd1785a8e258ef7df63c92c94601a"   # 分支 claude/vibegame-app；合进 main 后换成 main 上的
+dir = "vibegame-app"
 
 [device]
 name = "qing"

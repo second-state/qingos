@@ -6,7 +6,7 @@
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   合上盖子屏黑、按键不算，打开接着玩（ADR 0030 第 22 条）；
 #   B 退出回家；再选第一款游戏开。
-# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像带的四款游戏后面。
+# block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像预装的整屏 app 后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   （像素主题：前面加 PRODUCT=vibegame）
@@ -120,6 +120,9 @@ sys.exit(0 if bg > w * h // 10 * 0.5 else 1)
 PY
 }
 
+# block 在家里排第几个：镜像预装的整屏 app 数加一。
+BLOCK_AT=$(( $(grep -l '^screen *= *"full"' "$OUT"/rootfs/apps/*/app.toml | wc -l) + 1 ))
+
 check "开机" wait_for "它在等你说话" 150
 check "运行时找到键盘" wait_for "按键状态 /dev/input" 1
 # 和真机一样没有触摸（QING_TOUCH=0），屏上的提示写「按」不写「点」。
@@ -135,8 +138,8 @@ for _ in 1 2 3; do mon "sendkey down"; sleep 0.4; done; mon "sendkey x"; sleep 1
 shot 0-sys2
 check "系统页按「往下翻」，还在系统页，换了下面几行" paged 0-sys1 0-sys2
 mon "sendkey z"; sleep 0.5; mon "sendkey z"; sleep 1                                  # B 回设置，再 B 回家
-# 第一下出选中框（第一个按钮），再下四下到第五个：block。
-for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done
+# 第一下出选中框（第一个按钮），再往下到 block：它排在镜像预装的整屏 app 后面。
+for _ in $(seq "$BLOCK_AT"); do mon "sendkey down"; sleep 0.4; done
 sleep 0.5
 shot 0-focus
 check "按十字键出选中框" more_focus 0-home 0-focus
@@ -249,7 +252,7 @@ LOG=$OUT/game-2.log
 boot
 check "再开机" wait_for "它在等你说话" 150
 sleep 2
-for _ in 1 2 3 4 5; do mon "sendkey down"; sleep 0.4; done   # 第五个是 block
+for _ in $(seq "$BLOCK_AT"); do mon "sendkey down"; sleep 0.4; done   # 到 block
 mon "sendkey x"; sleep 1.5
 shot 4r-ask
 ! mostly_game 4r-ask; check "开 block 先问接着玩" test $? -eq 0

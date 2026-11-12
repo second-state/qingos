@@ -9,7 +9,7 @@
 # block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像预装的整屏 app 后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
-#   （像素主题：前面加 PRODUCT=vibegame）
+#   （像素主题：前面加 PRODUCT=vibeplay）
 #   image/game-test.sh                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -67,7 +67,7 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
-# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 vibegame）的黄 #FFD23F。
+# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 vibeplay）的黄 #FFD23F。
 # 「开」字本身也是强调色，所以要比。
 more_focus() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'

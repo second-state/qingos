@@ -10,7 +10,7 @@ use std::sync::Mutex;
 /// 一个 app 要系统替它回的服务。
 #[derive(Clone, Debug, PartialEq)]
 pub struct Service {
-    /// 服务的类型，比如 `_vibebuddy-vibegame._tcp`。
+    /// 服务的类型，比如 `_vibebuddy-vibeplay._tcp`。
     pub kind: String,
     /// 实例名：一个标签，不带点，最长 63 字节。
     pub instance: String,
@@ -509,7 +509,7 @@ mod service_tests {
     use super::*;
 
     fn svc() -> Service {
-        Service { kind: "_vibebuddy-vibegame._tcp".into(), instance: "小黄的掌机".into(), port: 7342, txt: vec!["key=abc".into(), "v=1".into()] }
+        Service { kind: "_vibebuddy-vibeplay._tcp".into(), instance: "小黄的掌机".into(), port: 7342, txt: vec!["key=abc".into(), "v=1".into()] }
     }
 
     fn query(name: &[u8], qtype: u16) -> Vec<u8> {
@@ -539,13 +539,13 @@ mod service_tests {
     fn browsing_gets_ptr_srv_txt_and_a() {
         let host = encode_name("qing.local");
         let ip = Ipv4Addr::new(192, 168, 1, 34);
-        let r = service_reply(&query(&encode_name("_vibebuddy-vibegame._tcp.local"), PTR), &[svc()], &host, ip).expect("要回");
+        let r = service_reply(&query(&encode_name("_vibebuddy-vibeplay._tcp.local"), PTR), &[svc()], &host, ip).expect("要回");
         assert_eq!(&r[..2], &[0x12, 0x34]);
         let recs = records(&r);
         let types: Vec<u16> = recs.iter().map(|r| r.1).collect();
         assert_eq!(types, vec![PTR, SRV, TXT, 1]);
-        assert_eq!(recs[0].0, "_vibebuddy-vibegame._tcp.local");
-        assert_eq!(read_name(&recs[0].3, 0).unwrap().0, "小黄的掌机._vibebuddy-vibegame._tcp.local");
+        assert_eq!(recs[0].0, "_vibebuddy-vibeplay._tcp.local");
+        assert_eq!(read_name(&recs[0].3, 0).unwrap().0, "小黄的掌机._vibebuddy-vibeplay._tcp.local");
         assert_eq!(&recs[1].3[4..6], &7342u16.to_be_bytes(), "SRV 的端口");
         assert_eq!(read_name(&recs[1].3, 6).unwrap().0, "qing.local", "SRV 指向自己的名字");
         assert_eq!(recs[2].3, b"\x07key=abc\x03v=1".to_vec());
@@ -563,9 +563,9 @@ mod service_tests {
         let r = service_reply(&query(&instance_name(&s), SRV), &[s.clone()], &host, ip).unwrap();
         assert_eq!(records(&r).iter().map(|r| r.1).collect::<Vec<_>>(), vec![SRV, 1]);
         let r = service_reply(&query(&encode_name(ENUM), PTR), &[s.clone()], &host, ip).unwrap();
-        assert_eq!(read_name(&records(&r)[0].3, 0).unwrap().0, "_vibebuddy-vibegame._tcp.local");
+        assert_eq!(read_name(&records(&r)[0].3, 0).unwrap().0, "_vibebuddy-vibeplay._tcp.local");
         assert!(service_reply(&query(&encode_name("_other._tcp.local"), PTR), &[s.clone()], &host, ip).is_none());
-        assert!(service_reply(&query(&encode_name("_vibebuddy-vibegame._tcp.local"), PTR), &[], &host, ip).is_none(), "没在回就不答");
+        assert!(service_reply(&query(&encode_name("_vibebuddy-vibeplay._tcp.local"), PTR), &[], &host, ip).is_none(), "没在回就不答");
         let empty = Service { txt: vec![], ..s };
         assert_eq!(records(&build_service(0, &empty, &host, ip, false))[2].3, vec![0], "没有 TXT 也有一个空串");
     }

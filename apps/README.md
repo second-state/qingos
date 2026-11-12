@@ -4,7 +4,7 @@
 怎么写 app 看 docs/APP.md。
 
 - `apps/<名字>/`：真 app。
-- 游戏机的游戏不在这里：在公开的 vibegame-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vg` 包。
+- 游戏机的游戏不在这里：在公开的 vibeplay-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vp` 包。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。
 
@@ -37,5 +37,5 @@
 
 产品：
 - `family-display`：没写预装清单，跟着机型
-- `vibegame`：没写预装清单，跟着机型
+- `vibeplay`：没写预装清单，跟着机型
 <!-- 表到这里 -->

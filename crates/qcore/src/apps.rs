@@ -386,25 +386,25 @@ mod tests {
         // 一个整屏、不要权限的：装。一个要联网的：不装。别的扩展名：不看。
         let full = make_app(&d.path().join("src"), "star");
         std::fs::write(full.join("app.toml"), "[app]\nname = \"star\"\ntitle = \"星星\"\nversion = \"0.1.0\"\ncommand = \"bin/star\"\nscreen = \"full\"\nrate_hz = 60\n").unwrap();
-        std::fs::write(card.join("游戏/star.vg"), pack(&full).unwrap()).unwrap();
-        std::fs::write(card.join("游戏/net.vg"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/star.vp"), pack(&full).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/net.vp"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
         std::fs::write(card.join("游戏/notes.txt"), "x").unwrap();
-        let notes = import_card(&dirs, &card, "游戏", "vg");
+        let notes = import_card(&dirs, &card, "游戏", "vp");
         assert_eq!(notes.len(), 2, "{notes:?}");
         assert!(notes[0].contains("要权限"), "{notes:?}");
         assert!(notes[1].contains("装好了 星星"), "{notes:?}");
         assert_eq!(installed(&dirs).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["star"]);
         // 再开机：包没换，不再装。
-        let notes = import_card(&dirs, &card, "游戏", "vg");
+        let notes = import_card(&dirs, &card, "游戏", "vp");
         assert_eq!(notes.len(), 1, "要权限的每次都说：{notes:?}");
         // 没有这个目录：什么都不做。
-        assert!(import_card(&dirs, &card, "没有", "vg").is_empty());
+        assert!(import_card(&dirs, &card, "没有", "vp").is_empty());
         // 英文的目录名 games 一样装。
         let moon = make_app(&d.path().join("src"), "moon");
         std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon\"\nscreen = \"full\"\n").unwrap();
         std::fs::create_dir_all(card.join("games")).unwrap();
-        std::fs::write(card.join("games/moon.vg"), pack(&moon).unwrap()).unwrap();
-        let notes = import_card(&dirs, &card, "games", "vg");
+        std::fs::write(card.join("games/moon.vp"), pack(&moon).unwrap()).unwrap();
+        let notes = import_card(&dirs, &card, "games", "vp");
         assert!(notes.len() == 1 && notes[0].contains("装好了 Moon"), "{notes:?}");
         let it = installed(&dirs).into_iter().find(|i| i.name == "moon").unwrap();
         assert_eq!((it.title_in("zh"), it.title_in("en")), ("月亮".to_string(), "Moon".to_string()), "没写 title_en 用 title");

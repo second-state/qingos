@@ -125,7 +125,7 @@ for d in $APPS; do
   fi
 done
 # 别的仓库里的 app：[[image.git]]，每项 name、repo、rev（钉住的提交，40 位）、dir（app 在仓库里的目录）。
-# 取到 image/out/src/<name>，装成和 .vg 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
+# 取到 image/out/src/<name>，装成和 .vp 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
 GIT_APPS=$(python3 -c 'import sys, tomllib
 for g in tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("git", []):
     print(g["name"], g["repo"], g["rev"], g["dir"])' "$MERGED")
@@ -147,19 +147,19 @@ while read -r a repo rev dir; do
   cargo build --release --quiet --target wasm32-unknown-unknown --manifest-path "$d/Cargo.toml" --target-dir "$TDIR/git"
   mkdir -p "$ROOT/apps/$a/$(dirname "$OUTW")"
   cp "$d/app.toml" "$ROOT/apps/$a/"
-  # 和 .vg 包带的一样：assets/ 下的都带（封面、声音），点开头的不带。
+  # 和 .vp 包带的一样：assets/ 下的都带（封面、声音），点开头的不带。
   [ ! -d "$d/assets" ] || tar -C "$d" --exclude='.*' -cf - assets | tar -C "$ROOT/apps/$a" -xf -
   cp "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
   "$COMPILE" "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   echo "  装了 $a（$repo 的 ${rev:0:7}）"
 done <<< "$GIT_APPS"
-# 预装的 .vg 包（ADR 0034）：[image] vg。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
-VG=$(python3 -c 'import sys, tomllib
-print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("vg", [])))' "$MERGED")
-VG_DIR=${VG_DIR:-image/packages}
-for a in $VG; do
-  f="$VG_DIR/$a.vg"
-  [ -f "$f" ] || { echo "少了 $f：在 vibegame-sdk 里跑 vibegame pack examples/$a --out $PWD/$VG_DIR" >&2; exit 1; }
+# 预装的 .vp 包（ADR 0034）：[image] vp。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
+VP=$(python3 -c 'import sys, tomllib
+print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("vp", [])))' "$MERGED")
+VP_DIR=${VP_DIR:-image/packages}
+for a in $VP; do
+  f="$VP_DIR/$a.vp"
+  [ -f "$f" ] || { echo "少了 $f：在 vibeplay-sdk 里跑 vibeplay pack examples/$a --out $PWD/$VP_DIR" >&2; exit 1; }
   mkdir -p "$ROOT/apps/$a"
   tar -xzf "$f" -C "$ROOT/apps/$a"
   grep -q "^name *= *\"$a\"" "$ROOT/apps/$a/app.toml" || { echo "$f 里的清单不叫 $a" >&2; exit 1; }

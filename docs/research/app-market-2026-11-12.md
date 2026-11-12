@@ -9,7 +9,7 @@
 - **别人的包里的 `.cwasm` 不能装。** `.cwasm` 是本机码，装进运行时进程等于把运行时交给作者。设备要自己从 `.wasm` 编，或者只装我们编好、签过名的 `.cwasm`。
 - **第一版只收不要权限的整屏 app，不收钱。** 要权限的 app 和收钱都放到后面的步骤。
 
-事实来自：本仓库 main（18c814e）、second-state/vibeplay-sdk v0.3.0、second-state/vibeplay-site main（4de9dff）、ADR 0003、0005、0030、0034、0035、docs/APP.md。
+事实来自：本仓库 main（18c814e）、second-state/vibeplay-sdk v0.3.0、second-state/vibeplay-site main（d341beb，本机在 `~/workspace/vibeplay-site`）、ADR 0003、0005、0030、0034、0035、docs/APP.md。
 
 ## 现在有的
 

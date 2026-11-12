@@ -1382,3 +1382,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test、clippy、两个 lint；`image/game-test.sh` 37 项都过；新的 `image/market-test.sh` 走一遍签名错、装、按 A、
   sha256 错、带人格、自动更新、加权限不自动装、旧列表重放、停用和恢复、开、卸。
 - 没验：真掌机上编一个包的时间；服务端（第 3 步）还没做，正式的集市钥匙还没有。
+
+## 2026-11-12 集市第 3 步：服务端 vibeplay-api
+
+- dragon 定：Worker 叫 `vibeplay-api`，代码在新的私有仓库 second-state/vibeplay-api。
+- 一个 Worker，D1 放记录，R2 放包和图。设备拉 `list.json` 和 `.sig`，网页拿只有一个 app 的列表（`one/<名字>/list.json`）。
+- 作者用 GitHub 设备码登录、发布、看状态、下架。服务端照设备的规矩再查包，也读 `.wasm` 的导入段。
+- Worker 不能在运行时编 wasm：「跑 600 帧」和「给系统 agent 声明能力」挪到 SDK 的 `publish` 和设备上查。
+- 举报进 D1。`/admin` 上看举报、下架、停用，每次改动重出列表、签名。
+- 坑：服务端有一张设备认得的宿主函数的单子（`src/pkg.ts` 的 `HOST`）。qmcp 或 qfull 加了 `qing.*` 函数，那边也要加。
+- 验了：31 个测试在 Workers 运行时里过。`wrangler dev` 上发了一个 SDK 打的包，QEMU 的测试钥匙验得过签名，包的 sha256 对得上。
+- 没做：部署、正式钥匙、GitHub 的 OAuth app。QEMU 里从 `wrangler dev` 装，跟着第 4 步做。

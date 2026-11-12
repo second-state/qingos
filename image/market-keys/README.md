@@ -4,5 +4,5 @@
 
 - 一个文件一把：Ed25519 的公钥，32 字节，base64，和 `image/ota-keys/` 一样。
 - 私钥在集市服务端的机密里，不进仓库。
-- 现在还没有正式的钥匙：服务端（第 3 步）建好以后放进来。
+- 现在还没有正式的钥匙：服务端（second-state/vibeplay-api）部署时生成，见那边的 README「部署」。
 - QEMU 里的假集市用一把测试钥匙。私钥在 `image/out/market-test.pem`，只在出镜像的机器上（见 `image/market-test.sh`）。

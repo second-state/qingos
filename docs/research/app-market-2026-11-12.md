@@ -332,7 +332,7 @@ dragon 11-12 定：第一版做 USB 线。它不用账号、不用 Wi‑Fi。H70
 | R2 | 包、封面、截图。公开读 |
 | Workers 机密 | 集市的私钥、GitHub 登录用的 secret |
 
-- API 单开一个 Worker（`vibeplay-market`，dragon 11-12 定），不放进网站的 Pages 项目。网站推 main 就部署，API 不该跟着网站的改动一起上线。
+- API 单开一个 Worker（`vibeplay-api`，代码在私有仓库 second-state/vibeplay-api，dragon 11-12 定），不放进网站的 Pages 项目。网站推 main 就部署，API 不该跟着网站的改动一起上线。
   网站从这个 Worker 读列表，展示 app，用 `.wasm` 在浏览器里玩（`vibeplay web` 那一套）。「用蓝牙装」「用线装」从它拿签名的列表和包，在浏览器里传给掌机。
 - API 的域名用 `market.vibeplay.korekore.ai`（dragon 11-12 定）。设备认的是它，换了要出新镜像。
 

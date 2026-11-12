@@ -102,7 +102,8 @@ w, h, a, b = int(fa[1]), int(fa[2]), fa[4], fb[4]
 def diff(y0, y1):
     n = sum(1 for i in range(y0 * w * 3, y1 * w * 3, 3) if abs(a[i] - b[i]) > 12)
     return n * 1000 // ((y1 - y0) * w)
-top, low = diff(0, h * 3 // 10), diff(h * 4 // 10, h)
+# 页头只取上 20%（时间、标题）：翻到第二页，卡片顶上多出「往上翻」，在 25% 左右。
+top, low = diff(0, h * 2 // 10), diff(h * 4 // 10, h)
 print(f"  页头 {top}‰、下面 {low}‰ 的点不一样")
 sys.exit(0 if top <= 5 and low > 20 else 1)
 PY

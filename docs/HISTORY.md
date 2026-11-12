@@ -1405,3 +1405,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 两个脚本的截图读法有毛病：`bytes.split()` 会吃掉开头像空白的像素。改成按头的格式读。
 - 验了：cargo test、clippy、两个 lint、demo-day 七场景；`market-test.sh` 和 `market-api-test.sh` 都过；SDK 的测试和 clippy。
 - 没做：设备装完还没告诉服务端（`/v1/installed`），所以装了几次一直是 0。部署、正式钥匙、GitHub 的 OAuth app 也没做。
+
+## 2026-11-12 集市第 5 步：网站的集市页
+
+- vibeplay-site 加 `market.html`（列表、一个游戏的页）、`terms.html`（集市的规则），首页导航加 Market。英文、日文。PR second-state/vibeplay-site#2，叠在 #1 上。
+- 网页里玩：SDK 加 `vibeplay web --remote`，出一个不带游戏的页，打开时按 `?pkg=` 拉 `.vp` 再玩（second-state/vibeplay-sdk#5）。
+- 服务端的 `/v1/stats` 带上最新版本的日期，「新的」那一栏按它排。
+- 验了：本机 `wrangler dev` 加两个 SDK 发的游戏，浏览器里看列表、详情、网页里玩、举报、计数；日文在手机宽度下不横着滚。
+- 没做：上线（网站合进 main 就部署，要等服务端部署）；从网页经蓝牙、USB 线装（ADR 0040，真机到了做）；日文的点阵字没重出。

@@ -1344,5 +1344,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `scripts/servo-bench.py`：调试板插开发机，`scan` 查号、型号、位置、电压、温度，`set-id` 改号，`wiggle` 转一下。
   协议照 `firmware/qduck/duck.cpp`（飞特 SCS，STS 的寄存器表，1 Mbps）。只用 Python 自带的库，macOS 用 ioctl 设 1 Mbps。
 - 验了：pty 上接一个假舵机，scan、改号（开锁、改、上锁）、wiggle 都对。真调试板和真舵机没验，macOS 设波特率那一步也没在真串口上验。
-- 没定：舵机上印的是「HD」，不知道是不是飞特的协议。舵机的标称电压也不知道。接电源之前先看清。
+- 舵机型号 HD-1910-C001（dragon 发的商品页）：4–8.4 伏，TTL 总线，7.4 伏时堵转 2 安。和 ADR 0021 的 1910 对得上。
+  协议是不是飞特 SCS、位置是不是一圈 4096 步，scan 读出来才知道：型号和位置的数乱，就是寄存器表或字节序不一样。
 - README 里「嘴的舵机 16 号」改成 34 号，和代码一样。

@@ -145,7 +145,7 @@ vibeplay unpublish <app> [--version x.y.z]   # 作者自己下架
 这些是查包能不能用，不是审核。先在作者的电脑上查，省得上传了再退回：
 
 1. `vibeplay pack`。上传的包里不带 `.cwasm`（做法 A）。
-2. 清单要有：`name`、`version`、`title_en`、`title_zh`（至少一种）、`description`、`cover`。名字不能是保留的（`qing`、预装 app 的名字）。
+2. 清单要有：`name`、`version`、至少一种语言的标题和说明、`cover`。游戏用哪几种语言作者定，清单写明（dragon 11-12 定）。名字不能是保留的（`qing`、预装 app 的名字）。
 3. 清单不声明能力、不带人格、不要 `mcu`。要权限的照收，权限写进列表。
 4. `.wasm` 只导入 `qing` 模块里设备认得的函数。导入了别的，设备装不上，在这里就报。
 5. 不开窗口跑 600 帧（`vibeplay run --headless`），不 trap、不超时。

@@ -13,7 +13,7 @@ path = "src/main.rs"
 qcore = { path = "../qcore" }
 tokio.workspace = true
 anyhow.workspace = true
-qmcp = { path = "../qmcp" }
+qmcp = { path = "../qmcp", features = ["device-compile"] }
 qnet = { path = "../qnet" }
 qbridge = { path = "../qbridge" }
 qconsole = { path = "../qconsole" }

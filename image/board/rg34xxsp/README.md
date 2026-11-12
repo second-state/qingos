@@ -9,7 +9,7 @@
 ## 出镜像
 
 ```sh
-BOARD=rg34xxsp PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh
+BOARD=rg34xxsp PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh
 ```
 
 产物在 `image/out/rg34xxsp/`：

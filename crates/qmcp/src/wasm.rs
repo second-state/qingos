@@ -1045,7 +1045,7 @@ impl WasmApp {
         &self.blueprint.full
     }
 
-    /// 调一次 `qing_tick`。`every` 的线程调它；开发机上的 `vibegame` 用 qfull 的装载器。trap 了实例重建。
+    /// 调一次 `qing_tick`。`every` 的线程调它；开发机上的 `vibeplay` 用 qfull 的装载器。trap 了实例重建。
     pub fn tick(&self) {
         let mut g = self.inner.lock().unwrap();
         let Some(tick) = g.tick.clone() else { return };

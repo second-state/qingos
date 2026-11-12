@@ -5,7 +5,7 @@
 #   屏 480×320 再开一次机：color 起不来，日志说要 640×480 的屏、这台的屏是 480×320。
 # color 不进镜像：这里编好放进状态盘的 /var/qing/apps。
 #
-#   PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   image/frame-test.sh                                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."

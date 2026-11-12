@@ -17,7 +17,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/game-test.sh` | 机型 game：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=game` 的镜像） |
 | `image/listen-test.sh` | app 等连和 mDNS（ADR 0035）：开 echo，Mac 上 nc 连 7343 收发一行，看日志里回 mDNS，合盖撤端口（先出 `MACHINE=game` 的镜像） |
 | `image/frame-test.sh` | 640×480 的真彩画面（ADR 0036）：开 color，截屏看不放大、居中、左右各 40 个黑点，右键挪白块；屏 480×320 时 color 起不来、日志说原因（先出 `MACHINE=game` 的镜像） |
-| `image/git-app-test.sh` | 从别的仓库钉进镜像的 app（`[[image.git]]`）：装上了，开到前台，连 7342 收到 `link.noise`（先出 `PRODUCT=vibegame MACHINE=game` 的镜像） |
+| `image/git-app-test.sh` | 从别的仓库钉进镜像的 app（`[[image.git]]`）：装上了，开到前台，连 7342 收到 `link.noise`（先出 `PRODUCT=vibeplay MACHINE=game` 的镜像） |
 | `image/screen-tour.sh` | 开机走一遍截图到 image/out/shots/ |
 | `apps/family/tour.sh` | 家庭时光屏的巡礼（先出 `PRODUCT=family-display` 的镜像） |
 
@@ -26,5 +26,5 @@ QEMU 里重启就是退出（`image/run.sh` 带 `-no-reboot`）。`QING_DEV=1` �
 ## 别的仓库里的 app
 
 机型配置的 `[[image.git]]` 写一个 app 从哪来：`name`（清单里的名字）、`repo`、`rev`（40 位的提交号）、`dir`（app 在仓库里的目录）。
-`image/build.sh` 取到 `image/out/src/<name>`，用那个仓库自己的 Cargo.lock 编成 wasm32，再编成 `.cwasm`，装成和 `.vg` 包一样的目录。
-换版本只改 `rev`。要预装别的仓库里的 app，用这个，不用 `.vg`：等连的 app（清单写了 `listen`）只能预装（ADR 0035）。
+`image/build.sh` 取到 `image/out/src/<name>`，用那个仓库自己的 Cargo.lock 编成 wasm32，再编成 `.cwasm`，装成和 `.vp` 包一样的目录。
+换版本只改 `rev`。要预装别的仓库里的 app，用这个，不用 `.vp`：等连的 app（清单写了 `listen`）只能预装（ADR 0035）。

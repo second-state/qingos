@@ -9,15 +9,15 @@
 [image]
 # 不从 apps/ 编 app：不带家庭时光屏和七个样板。
 apps = []
-# 预装的游戏是 VibeGame 的 .vg 包（ADR 0034）：image/packages/<名字>.vg，和别人装游戏是同一个包。
-# 在 vibegame-sdk 里打：vibegame pack examples/<名字> --out <这个仓库>/image/packages
-vg = ["courier", "ironcamp", "skyfire", "thunder"]
+# 预装的游戏是 VibePlay 的 .vp 包（ADR 0034）：image/packages/<名字>.vp，和别人装游戏是同一个包。
+# 在 vibeplay-sdk 里打：vibeplay pack examples/<名字> --out <这个仓库>/image/packages
+vp = ["courier", "ironcamp", "skyfire", "thunder"]
 # 别的仓库里的 app，钉一个提交（image/build.sh 取来编进去）。换版本只改 rev。
 # VibeBuddy 的 app：连电脑上的 VibeBuddy（ADR 0035）。开 7342，等连的 app 只能预装。
 [[image.git]]
 name = "vibebuddy"
 repo = "https://github.com/second-state/vibebuddy"
-rev = "efa6085bf7d26956d8931039a47b7cf766b5ca04"   # main，合了 #261 以后
+rev = "051c6fdceea64f76be53aa62ad5a13dd6774f482"   # main，合了 #262 以后：掌机照盒子画屏，640×480 真彩
 dir = "vibegame-app"
 
 [device]
@@ -74,9 +74,9 @@ listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<�
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
 
-# 插着的卡上 games 或「游戏」目录里的 .vg 包，开机时装上（ADR 0034）。卡是人插的，不再问。
+# 插着的卡上 games 或「游戏」目录里的 .vp 包，开机时装上（ADR 0034）。卡是人插的，不再问。
 [card]
 dir = ["games", "游戏"]
-ext = "vg"
+ext = "vp"
 # 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
 wifi = "wifi.toml"

@@ -41,7 +41,7 @@ call        = false               # 要不要打电话（docs/adr/0019）。只�
 mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 listen      = 0                   # 在局域网上等别人连进来的端口，1024 以上，一个 app 一个。0 是不等（docs/adr/0035），装的时候人看得到
-mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibegame._tcp"，端口就是 listen。要先写 listen
+mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"，端口就是 listen。要先写 listen
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
 frame       = ""                  # 整屏页交哪种画面：不写是 240×160、256 色；"640x480" 是真彩，系统不放大（docs/adr/0036）
@@ -223,20 +223,20 @@ rate_hz = 60
 - 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] color 起不来，跳过：color 装不上：要 640×480 的屏（清单的 frame），这台的屏是 480×320`。
 - 写了 `frame` 的 app 只交 `Frame565`：调 240×160 的 `Frame::show()` 回 false。没写的调 `Frame565::show()` 也回 false。
 - 键、音调、短录音、随时存档、等连都照旧。
-- 截图（菜单键加 A、`vibegame shot`）存 640×480 的 PNG，不放大。`vibegame run` 的窗口是 720×480，画面在中间。网页版还不认。
+- 截图（菜单键加 A、`vibeplay shot`）存 640×480 的 PNG，不放大。`vibeplay run` 的窗口是 720×480，画面在中间。网页版还不认。
 - `crates/full-color` 是例子：八条色带，一个白块跟着十字键走，画面变了才交。`image/frame-test.sh` 在 QEMU 里验。
 
-开发机上试、出网页版、打包、推到设备：用公开的 VibeGame（`github.com/second-state/vibegame-sdk`，ADR 0034）。
+开发机上试、出网页版、打包、推到设备：用公开的 VibePlay（`github.com/second-state/vibeplay-sdk`，ADR 0034）。
 
 ```sh
-vibegame run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
-vibegame run <app> --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
-vibegame shot <app> --frames 30 --input 脚本 --out a.png # 第 30 帧存成 PNG
-vibegame push <app>                                      # 推到开着开发者模式的设备上（POST /api/apps/push）
+vibeplay run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
+vibeplay run <app> --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
+vibeplay shot <app> --frames 30 --input 脚本 --out a.png # 第 30 帧存成 PNG
+vibeplay push <app>                                      # 推到开着开发者模式的设备上（POST /api/apps/push）
 ```
 
-画面、按键、声音的代码在 qingos-sdk 的 qfull 里：设备的运行时和 `vibegame` 用同一份。
-`qapp::full` 里还有精灵、地图块、镜头、点阵字、音乐这几样小工具（只在 app 里，系统不认）。VibeGame 的 Skill 里有写法。
+画面、按键、声音的代码在 qingos-sdk 的 qfull 里：设备的运行时和 `vibeplay` 用同一份。
+`qapp::full` 里还有精灵、地图块、镜头、点阵字、音乐这几样小工具（只在 app 里，系统不认）。VibePlay 的 Skill 里有写法。
 
 设备这头装整屏 app 有两条路，都只收不要权限的整屏 app：
 
@@ -257,7 +257,7 @@ vibegame push <app>                                      # 推到开着开发者
 ### 等别人连进来：端口和 mDNS
 
 清单里写 `listen = 7342`（docs/adr/0035）。系统开这个端口、收连接，一行一行交给你。你不碰 socket。
-再写 `mdns = "_vibebuddy-vibegame._tcp"`，系统替你回这个服务：别的设备用 mDNS 找得到你。
+再写 `mdns = "_vibebuddy-vibeplay._tcp"`，系统替你回这个服务：别的设备用 mDNS 找得到你。
 
 - 连接上的事是 `Event::Conn { id, what }`：`Conn::Open { peer }` 连上了（`peer` 是 `192.168.1.20:51234`），
   `Conn::Line(text)` 来了一行（不带换行），`Conn::Close` 断了。`id` 认是哪一条。
@@ -275,7 +275,7 @@ vibegame push <app>                                      # 推到开着开发者
 - 两个 app 要同一个端口，后装的装不上。
 - 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 来了 192.168.1.20`）。收发的内容不记。
 - 不要权限的整屏 app 才能从卡上装、从开发机推（ADR 0034）。写了 `listen` 的不算：在控制台「装 app」里装，人看得到。
-- 开发机上：`vibegame run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
+- 开发机上：`vibeplay run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
   连接上的事在每一帧开头交给你。`crates/full-echo` 是例子：收一行回一行，收到 `bye` 关掉。
 - 单元测试里：`host::test::conn_event(id, Conn::Line(..))` 排一件事，`pump()` 送进 app；`conn_sent()`、`conn_closed()`、`mdns()` 看你做了什么。
 

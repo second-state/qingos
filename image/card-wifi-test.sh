@@ -4,7 +4,7 @@
 #   第一次开机：读卡上的文件，握手连上。热点那头开 DHCP（开发者模式的 shell 里起 udhcpd），拿到地址才存下名字、口令和文件的指纹。
 #   第二次开机（同一张卡、同一个状态盘）：同一份文件不再用，照存下的连上。
 #
-#   PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
 #   image/card-wifi-test.sh                                          # 约五分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."

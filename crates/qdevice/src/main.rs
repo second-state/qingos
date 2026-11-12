@@ -184,7 +184,11 @@ async fn main() -> Result<()> {
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
         };
         match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
-            Ok(f) => Some(f),
+            Ok(f) => {
+                // app 起来以前记下屏多大：放不下 640×480 的真彩画面，写了 frame 的 app 起不来（ADR 0036）。
+                qmcp::full::set_screen(Some((f.size.0 as usize, f.size.1 as usize)));
+                Some(f)
+            }
             Err(e) => {
                 println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
                 None
@@ -946,7 +950,7 @@ impl qscreen::FullApp for FullScreen {
 
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool {
         let full = self.0.full();
-        let frame = if force { Some(full.last_frame().unwrap_or_default()) } else { full.take_frame() };
+        let frame = if force { Some(full.last_frame().unwrap_or_else(|| full.blank())) } else { full.take_frame() };
         match frame {
             Some(f) => {
                 f.blit(dst, dw, dh);
@@ -956,9 +960,13 @@ impl qscreen::FullApp for FullScreen {
         }
     }
 
+    /// 调色板的画面放大 `k` 倍；真彩的不放大，和屏上一样（ADR 0036）。
     fn shot(&self, k: usize) -> (Vec<u8>, usize, usize) {
-        let k = k.max(1);
-        (self.0.full().last_frame().unwrap_or_default().rgb_scaled(k), qmcp::full::W * k, qmcp::full::H * k)
+        let full = self.0.full();
+        let k = if full.format() == qmcp::full::Format::Rgb565 { 1 } else { k.max(1) };
+        let f = full.last_frame().unwrap_or_else(|| full.blank());
+        let (w, h) = f.size();
+        (f.rgb_scaled(k), w * k, h * k)
     }
 
     fn save(&self) -> anyhow::Result<Vec<u8>> {

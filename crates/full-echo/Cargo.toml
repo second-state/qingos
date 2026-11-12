@@ -3,7 +3,7 @@ name = "full-echo"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "等连的测试 app：开 7342 端口，收一行回一行（docs/adr/0035）"
+description = "等连的测试 app：开 7343 端口，收一行回一行（docs/adr/0035）"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

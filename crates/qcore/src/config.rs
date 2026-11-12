@@ -166,6 +166,9 @@ pub struct AppSection {
     pub rate_hz: u32,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
     pub screen: String,
+    /// 整屏页交哪种画面：空的是 240×160 的调色板画面；"640x480" 是真彩（RGB565），系统不放大（docs/adr/0036）。
+    /// 只能和 screen = "full" 一起写。
+    pub frame: String,
     /// 封面：整屏 app 在家上的那张图，相对 app 目录的 PNG（比如 "assets/cover.png"）。空的是没有，家上写名字。
     /// 像素画法里照原样的点放大，不糊（ADR 0033）。
     pub cover: String,
@@ -199,6 +202,7 @@ impl Default for AppSection {
             mdns: String::new(),
             rate_hz: 0,
             screen: String::new(),
+            frame: String::new(),
             cover: String::new(),
             stick: String::new(),
             events: vec![],
@@ -246,6 +250,14 @@ impl AppManifest {
         }
         if !a.screen.is_empty() && a.screen != "full" {
             anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
+        }
+        if !a.frame.is_empty() {
+            if a.frame != "640x480" {
+                anyhow::bail!("{}：frame 只能不写或写 \"640x480\"", path.display());
+            }
+            if a.screen != "full" {
+                anyhow::bail!("{}：写了 frame 就要写 screen = \"full\"", path.display());
+            }
         }
         if !a.cover.is_empty() {
             let p = Path::new(&a.cover);
@@ -297,6 +309,7 @@ impl AppManifest {
             mdns: a.mdns.clone(),
             rate_hz: a.rate_hz,
             screen: a.screen.clone(),
+            frame: a.frame.clone(),
             stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
@@ -384,6 +397,27 @@ mod app_scan_tests {
         write("screen = \"half\"");
         assert!(AppManifest::load(&dir).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 清单的 frame（docs/adr/0036）：只认 "640x480"，只能和 screen = "full" 一起写。不写是 240×160。
+    #[test]
+    fn frame_is_640x480_with_full_screen_only() {
+        let dir = std::env::temp_dir().join(format!("qing-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let load = |extra: &str| {
+            std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n{extra}\n")).unwrap();
+            AppManifest::load(&dir)
+        };
+        let m = load("screen = \"full\"\nrate_hz = 60\nframe = \"640x480\"").unwrap();
+        assert_eq!(m.app.frame, "640x480");
+        assert_eq!(m.process(&dir).frame, "640x480");
+        assert_eq!(load("screen = \"full\"").unwrap().app.frame, "", "不写是 240×160");
+        let e = load("frame = \"640x480\"").unwrap_err();
+        assert!(e.to_string().contains("screen"), "{e}");
+        for bad in ["screen = \"full\"\nframe = \"320x240\"", "screen = \"full\"\nframe = \"640X480\""] {
+            assert!(load(bad).is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// 卡上的 wifi.toml：没有是 None；写对了读出名字和口令；口令太短、少一行都报错；内容变了指纹跟着变。
@@ -592,6 +626,9 @@ pub struct CapProcess {
     /// 清单的 screen："full" 是整屏页（docs/adr/0030）。整屏的 app 只在前台时才被定频调用。
     #[serde(default)]
     pub screen: String,
+    /// 清单的 frame："640x480" 是真彩画面（docs/adr/0036），空的是 240×160。屏放不下的机型上起不来。
+    #[serde(default)]
+    pub frame: String,
     /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
     #[serde(default)]
     pub stick: String,

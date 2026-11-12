@@ -1305,3 +1305,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 没验：声音（QEMU 没有宿主机的声卡）、盒子在线时的 `quiet`（手边没有空的盒子，单元测试管着）、真 Wi‑Fi 上的 mDNS、真掌机。
 - 网站：vibegame-site 分支 claude/vibebuddy 加了一节，预览在 Cloudflare 的分支预览上。没合：等 dragon 看，等 VibeBuddy 发版。
 - vibegame-sdk 的 Cargo.lock 升到 qingos-sdk 0ff2e32（413c30c），`vibegame run` 和 `shot` 能跑这种 app 了。
+
+## 2026-11-12 整屏 app 能交 640×480 的真彩画面（ADR 0036）
+
+- 掌机上的 VibeBuddy app 要和盒子画得一模一样。盒子是 320×240 的 RGB565，app 直接用盒子固件的画屏代码，放大 2 倍画成 640×480。
+- 清单加 `frame = "640x480"`，只能和 `screen = "full"` 一起写。qcore 查清单，`CapProcess` 带着它。
+- qingos-sdk 15cd3fc（先推上 main）：qapp 的 `full::Frame565` 和导入函数 `frame565`；qfull 的画面带格式（`Format::Indexed`、`Format::Rgb565`）。
+  一个 app 只交一种画面：`frame565` 只收写了 `frame` 的，`frame` 只收没写的。RGB565 不放大，放在屏中间，四周涂黑，CPU 拷。截图 640×480。
+- 运行时：开屏以后记下屏的大小（`qmcp::full::set_screen`）。屏放不下 640×480，app 起不来，日志写「要 640×480 的屏……这台的屏是 W×H」。
+  qdevice 还没交画面时按格式画黑，截图真彩的不放大。
+- 测试 app `crates/full-color`：八条色带，一个白块跟着十字键走，画面变了才交。`image/frame-test.sh` 在 QEMU 里验。
+- vibegame-sdk 9e8e424（second-state/vibegame-sdk#2）：`vibegame run` 窗口还是 720×480，真彩画面放在中间；`shot` 存 640×480 的 PNG；网页版说还不认。锁文件用干净的克隆升到 15cd3fc。
+- 验了：单元测试（清单、宿主函数收哪种画面、屏太小起不来、居中和黑边、RGB565 的颜色）；
+  `image/frame-test.sh` 全过（720×480 截屏看黑边、四角、色带、按键挪块；480×320 起不来、日志对）；`image/game-test.sh`；demo-day；
+  一个单独目录里的测试游戏从 GitHub 拿 15cd3fc，`vibegame shot` 截出 640×480。
+- 坑：qfull 的 Player 从 `.wasm` 往上找 app.toml。游戏编在别的 workspace 里（`.wasm` 不在游戏目录下）就找不到清单，当成 240×160 跑。
+  VibePlay 的游戏和 vibegame-app 都有自己的 target，不受影响。
+- 没验：真掌机的屏、VibeBuddy 的 app 换成固件画屏代码以后的样子（另一个会话做）。

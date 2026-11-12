@@ -46,7 +46,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。
   - 做游戏的工具和游戏在公开的 `../vibeplay-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
-  - 网站在 `../vibeplay-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay.korekore.ai 。Stripe 由 dragon 的同事配。
+  - 网站在 `~/workspace/vibeplay-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay.korekore.ai 。Stripe 由 dragon 的同事配。
   - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
     QEMU 里和 Mac 上的 daemon 联调过。镜像钉 VibeBuddy 的 6532f4d（合了改名的 #263）。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。

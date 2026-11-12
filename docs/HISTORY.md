@@ -1370,3 +1370,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - ADR 0021 加了补记：游戏机为集市收包跑一点蓝牙。ADR 0030 的「游戏商店」从先不做里拿出来。CONTEXT.md 加了集市、下架、停用。
 - app 要用系统的东西就是现在的权限，不另加一张单子；app 不调用别的 app。
 - 没写代码。验了：两个 lint 干净。
+
+## 2026-11-12 集市第 1、2 步：设备从 .wasm 编，设备这头的集市
+
+- 第 1 步（ADR 0039）：设备带本机的 Cranelift（qmcp 新特性 `device-compile`）。集市的包装的时候删掉包里的 `.cwasm`，从 `.wasm` 编。
+  量了：Mac 上 `qing` 大 1.9 MB，一个 530 KB 的游戏编 0.45 秒、最多 36 MB。运行时换了 wasmtime，旁边有 `.wasm` 的 app 开机自己重编。
+- 第 2 步：列表的模块在 `qcore::market`（解析、比 seq、挑语言、比权限、状态盘上的记录）。拉、验签名、装在 `qconsole::market`。
+  屏上的几页在 `qscreen/src/view/market.rs`：家上最后一格是集市，列表、已装的、详情、要的权限、在装。接线在 `qdevice/src/market.rs`。
+- 出镜像时 `QING_MARKET_URL` 写进 qing.toml 的 `[market] url`。公钥在 `image/market-keys/`，还没有正式的。地址是 10.0.2.2 时带一把测试钥匙。
+- 和设计稿不一样的：列表没有「热门」那栏（列表里没有下载数）；停用的 app 不在家上画，在「已装的」里写原因。
+- 验了：cargo test、clippy、两个 lint；`image/game-test.sh` 37 项都过；新的 `image/market-test.sh` 走一遍签名错、装、按 A、
+  sha256 错、带人格、自动更新、加权限不自动装、旧列表重放、停用和恢复、开、卸。
+- 没验：真掌机上编一个包的时间；服务端（第 3 步）还没做，正式的集市钥匙还没有。

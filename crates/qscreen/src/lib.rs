@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView};
 pub use view::{Page, Sys, Tab};
 
 /// 屏上最后画的一帧的像素（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
@@ -378,6 +379,8 @@ pub struct Ready {
     pub wifi: Arc<dyn Fn(WifiReq) + Send + Sync>,
     /// 设置「家在哪」要做的事（搜、存）。运行时去做，做完用 [`PlaceHandle`] 写回屏上。
     pub place: Arc<dyn Fn(PlaceReq) + Send + Sync>,
+    /// 集市要做的事（拉列表、装）。没有集市是 None。运行时做完用 [`MarketHandle`] 写回屏上。
+    pub market: Option<Arc<dyn Fn(MarketReq) + Send + Sync>>,
 }
 
 /// 屏上要运行时做的「家在哪」的事（docs/adr/0016）。
@@ -442,6 +445,63 @@ pub struct WifiView {
     pub note: String,
 }
 
+/// 运行时用它把集市的结果写回屏上（拉列表、装都在别的线程里做）。
+#[derive(Clone)]
+pub struct MarketHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl MarketHandle {
+    pub fn update(&self, f: impl FnOnce(&mut MarketView)) {
+        f(&mut self.view.lock().unwrap().market);
+    }
+
+    /// 屏上正开着的整屏 app。它的更新等它关了再装（ADR 0037 第 8 条）。
+    pub fn foreground(&self) -> Option<String> {
+        self.view.lock().unwrap().full.as_ref().map(|f| f.0.clone())
+    }
+
+    pub fn has_cover(&self, name: &str) -> bool {
+        self.view.lock().unwrap().market.covers.contains_key(name)
+    }
+
+    /// 一个 app 的封面（PNG）。解不开就不画。
+    pub fn cover(&self, name: &str, png: &[u8]) {
+        if let Ok(p) = tiny_skia::Pixmap::decode_png(png) {
+            self.view.lock().unwrap().market.covers.insert(name.to_string(), Arc::new(p));
+        }
+    }
+
+    /// 屏现在是英文界面：运行时写回的话跟着用英文。
+    pub fn en(&self) -> bool {
+        !self.view.lock().unwrap().lang.starts_with("zh")
+    }
+
+    /// 装完了。没成的话屏上说是哪一步（设计稿 Installing），细节在日志里。还在「在装」那页就回详情页。
+    pub fn done(&self, name: &str, ok: bool) {
+        let mut v = self.view.lock().unwrap();
+        let en = !v.lang.starts_with("zh");
+        let step = v.market.busy.take().map(|(_, s, _)| s);
+        v.market.note = match (ok, step) {
+            (true, _) => String::new(),
+            (false, Some(s)) => {
+                let (zh, e) = match s {
+                    MarketStep::Download => ("下载", "Download"),
+                    MarketStep::Check => ("校验", "Check"),
+                    MarketStep::Prepare => ("准备", "Prepare"),
+                    MarketStep::Install => ("安装", "Install"),
+                };
+                if en { format!("The {e} step failed. Nothing was installed.") } else { format!("「{zh}」这一步没成，什么都没装。") }
+            }
+            (false, None) => if en { "It did not install.".into() } else { "没装上。".into() },
+        };
+        if v.market_page == Some(MarketPage::Installing(name.to_string())) {
+            v.market_page = Some(MarketPage::Detail(name.to_string()));
+            v.focus = Some(0);
+        }
+    }
+}
+
 /// 运行时用它把 Wi‑Fi 的结果写回屏上（扫、连都在别的线程里做）。
 #[derive(Clone)]
 pub struct WifiHandle {
@@ -494,6 +554,7 @@ impl Default for Ready {
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
             place: Arc::new(|_| {}),
+            market: None,
         }
     }
 }
@@ -664,6 +725,12 @@ pub(crate) struct View {
     pub place: PlaceView,
     /// 搜地名、存所在地：交给运行时。
     pub place_req: Arc<dyn Fn(PlaceReq) + Send + Sync>,
+    /// 集市的页画什么（ADR 0037）。
+    pub market: MarketView,
+    /// 正在看集市的哪一页。None 是没在集市里。
+    pub market_page: Option<MarketPage>,
+    /// 拉列表、装 app：交给运行时。
+    pub market_req: Arc<dyn Fn(MarketReq) + Send + Sync>,
 }
 
 impl Default for View {
@@ -758,6 +825,9 @@ impl Default for View {
             wifi_req: Arc::new(|_| {}),
             place: PlaceView::default(),
             place_req: Arc::new(|_| {}),
+            market: MarketView::default(),
+            market_page: None,
+            market_req: Arc::new(|_| {}),
         }
     }
 }
@@ -819,6 +889,9 @@ impl Face {
         v.agents = r.agents;
         v.wifi_req = r.wifi;
         v.place_req = r.place;
+        if let Some(m) = r.market {
+            v.market_req = m;
+        }
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
         }
@@ -831,6 +904,11 @@ impl Face {
     /// 给运行时写回 Wi‑Fi 结果用。
     pub fn wifi_handle(&self) -> WifiHandle {
         WifiHandle { view: self.view.clone() }
+    }
+
+    /// 给运行时写回集市的结果用。
+    pub fn market_handle(&self) -> MarketHandle {
+        MarketHandle { view: self.view.clone() }
     }
 
     /// 给运行时写回「家在哪」用。
@@ -1767,6 +1845,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.entry == b.entry
         && a.wifi == b.wifi
         && a.place == b.place
+        && a.market == b.market
+        && a.market_page == b.market_page
         && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
         && a.full_menu == b.full_menu
         && a.focus == b.focus

@@ -15,6 +15,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/boot-fallback-test.sh` | 升级退回，真的 systemd-boot |
 | `image/duck-test.sh` | 小黄鸭的镜像对着仿真走 |
 | `image/game-test.sh` | 机型 game：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=game` 的镜像） |
+| `image/market-test.sh` | 集市（ADR 0037 到 0039）：Mac 上起假集市，掌机拉列表、装、要权限的按 A、自动更新、停用、开、卸（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=game ARCH=arm64` 的镜像） |
 | `image/listen-test.sh` | app 等连和 mDNS（ADR 0035）：开 echo，Mac 上 nc 连 7343 收发一行，看日志里回 mDNS，合盖撤端口（先出 `MACHINE=game` 的镜像） |
 | `image/frame-test.sh` | 640×480 的真彩画面（ADR 0036）：开 color，截屏看不放大、居中、左右各 40 个黑点，右键挪白块；屏 480×320 时 color 起不来、日志说原因（先出 `MACHINE=game` 的镜像） |
 | `image/git-app-test.sh` | 从别的仓库钉进镜像的 app（`[[image.git]]`）：装上了，开到前台，连 7342 收到 `link.noise`（先出 `PRODUCT=vibeplay MACHINE=game` 的镜像） |

@@ -7,7 +7,7 @@ description = "擎 · 局域网控制台：设备自己起的一个小网页。�
 
 [dependencies]
 qcore = { path = "../qcore" }
-qmcp = { path = "../qmcp" }
+qmcp = { path = "../qmcp", features = ["device-compile"] }
 qnet = { path = "../qnet" }
 tokio = { workspace = true, features = ["io-util", "net"] }
 serde.workspace = true

@@ -18,6 +18,8 @@ use tokio::sync::broadcast::{error::RecvError, Receiver};
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 mod appcmd;
+#[cfg(feature = "screen")]
+mod market;
 mod otacmd;
 mod shell;
 mod wifi;
@@ -339,7 +341,15 @@ async fn main() -> Result<()> {
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);
-    let (procs, failed) = apps.start_all(&cfg.capabilities, &cfg.agents).await;
+    // 集市的停用单上的 app 开机不起（ADR 0037 第 10 条）。存档、目录都留着。
+    let stopped = qcore::market::Disk::default().stopped();
+    let caps: Vec<_> = cfg.capabilities.iter().filter(|c| !stopped.contains(&c.name)).cloned().collect();
+    for name in &stopped {
+        if caps.len() < cfg.capabilities.len() && cfg.capabilities.iter().any(|c| &c.name == name) {
+            eprintln!("[market] {name} 在停用单上：不起");
+        }
+    }
+    let (procs, failed) = apps.start_all(&caps, &cfg.agents).await;
     boot("app", true);
     // 起不来的 app 跳过，屏上、嘴上说一声：别的照常用。
     for (name, e) in &failed {
@@ -546,6 +556,8 @@ async fn main() -> Result<()> {
         }
         // 真模型但没 key：屏上状态行提醒。假模型不算。
         f.no_model(cfg.model.backend != "mock" && cfg.model.api_key().is_err());
+        // 集市（ADR 0037）：镜像写了地址才有。屏上发请求，market 模块去做。
+        let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle()));
         f.ready(qscreen::Ready {
             footer,
             info,
@@ -577,6 +589,13 @@ async fn main() -> Result<()> {
                 Arc::new(move |name: &str| {
                     qcore::apps::uninstall(&qcore::apps::AppDirs::default(), name)?;
                     apps.stop(name);
+                    // 从集市装的：记录也去掉，集市不再当它装着（ADR 0037 第 8 条）。
+                    let disk = qcore::market::Disk::default();
+                    if disk.records().contains_key(name) {
+                        // 屏上的那份由屏自己去掉：这里是在按键的线程里调的，屏的状态正锁着。
+                        disk.set_record(name, None)?;
+                        eprintln!("[market] 卸了 {name}");
+                    }
                     Ok(())
                 })
             },
@@ -607,6 +626,7 @@ async fn main() -> Result<()> {
                     rt.spawn(async move { place_request(req, &h, &url, &store, &user).await });
                 })
             },
+            market,
         });
         // 开机读到的所在地写上屏；还没设就挂横条（docs/adr/0016）。
         let label = qcore::place::current().map(|p| p.label());

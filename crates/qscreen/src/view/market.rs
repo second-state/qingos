@@ -1,0 +1,382 @@
+//! 集市的几页（ADR 0037 第 8 条）：列表、已装的、详情、要的权限、正在装。运行时画，不是 app。
+//! 拉列表、下载、编、装都在运行时做（qconsole 的 market），做完用 `MarketHandle` 写回这里。
+
+use super::*;
+use qcore::market::{pick as pick_lang, Blocked, Entry, List, Record};
+use std::collections::BTreeMap;
+
+/// 集市里正在看哪一页。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MarketPage {
+    /// 列表。`installed` 是「已装的」那一栏；`top` 是第一格是第几个。
+    List { installed: bool, top: usize },
+    Detail(String),
+    /// 要权限的 app：装之前列出来，人按 A 才装。
+    Access(String),
+    Installing(String),
+}
+
+/// 装一个 app 的几步（和 `qconsole::market::Step` 一样）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarketStep {
+    Download,
+    Check,
+    Prepare,
+    Install,
+}
+
+/// 屏上要运行时做的集市的事。
+#[derive(Clone, Debug, PartialEq)]
+pub enum MarketReq {
+    /// 拉一份新列表。
+    Refresh,
+    /// 装或更新这个。要权限的，屏上已经问过人。
+    Install(String),
+}
+
+/// 集市的页画什么。运行时写，屏读。
+#[derive(Clone, Default)]
+pub struct MarketView {
+    /// 这台设备有集市（镜像写了集市的地址）。没有就不画家上的那一格。
+    pub on: bool,
+    /// 最后收下的列表。
+    pub list: Option<List>,
+    /// 从集市装的那些。
+    pub records: BTreeMap<String, Record>,
+    /// 装不了的，和为什么。
+    pub blocked: BTreeMap<String, Blocked>,
+    pub covers: BTreeMap<String, Arc<tiny_skia::Pixmap>>,
+    /// 正在装哪个、到了哪一步、这一步什么时候开始的。
+    pub busy: Option<(String, MarketStep, Instant)>,
+    /// 正在拉列表。
+    pub refreshing: bool,
+    /// 上一件事的结果，或者为什么没成。
+    pub note: String,
+}
+
+impl PartialEq for MarketView {
+    fn eq(&self, o: &Self) -> bool {
+        self.on == o.on
+            && self.list == o.list
+            && self.records == o.records
+            && self.blocked == o.blocked
+            && self.covers.keys().eq(o.covers.keys())
+            && self.busy == o.busy
+            && self.refreshing == o.refreshing
+            && self.note == o.note
+    }
+}
+
+/// 一页几格。
+pub(crate) const PER: usize = 3;
+
+fn title_of(e: &Entry) -> String {
+    let t = pick_lang(&e.title, if en::en() { "en" } else { "zh" });
+    if t.is_empty() { e.name.clone() } else { t.to_string() }
+}
+
+fn size_text(n: u64) -> String {
+    if n >= 1 << 20 {
+        format!("{:.1} MB", n as f64 / (1 << 20) as f64)
+    } else {
+        format!("{} KB", n.div_ceil(1024))
+    }
+}
+
+fn reason(m: &BTreeMap<String, String>) -> String {
+    pick_lang(m, if en::en() { "en" } else { "zh" }).to_string()
+}
+
+/// 进一页时选中框在哪：没有触摸，A 一下就是它（ADR 0031）。
+/// 列表上在第一格（前面是两栏的按钮），详情、权限页上在第一个按钮（「安装」）。
+pub(crate) fn focus_for(p: Option<&MarketPage>) -> Option<usize> {
+    match p {
+        Some(MarketPage::List { .. }) => Some(2),
+        Some(MarketPage::Installing(_)) | None => None,
+        Some(_) => Some(0),
+    }
+}
+
+/// 点了「装」「更新」：要权限的先去问，不要的直接装（ADR 0037 第 8 条）。
+pub(crate) fn get(v: &mut View, name: &str) {
+    let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)).cloned() else { return };
+    let asked = v.market_page == Some(MarketPage::Access(name.to_string()));
+    let old = v.market.records.get(name).map(|r| r.perms.clone()).unwrap_or_default();
+    let fresh = !v.market.records.contains_key(name);
+    let needs_ok = if fresh { e.permissions.any() } else { e.permissions.adds_to(&old) };
+    if needs_ok && !asked {
+        v.market_page = Some(MarketPage::Access(name.to_string()));
+    } else {
+        v.market.note.clear();
+        (v.market_req)(MarketReq::Install(name.to_string()));
+        v.market_page = Some(MarketPage::Installing(name.to_string()));
+    }
+    v.focus = focus_for(v.market_page.as_ref());
+}
+
+/// 按 B：往回走一页。列表上按 B 回家。
+pub(crate) fn back(v: &mut View) {
+    v.market_page = match v.market_page.take() {
+        Some(MarketPage::Access(n)) => Some(MarketPage::Detail(n)),
+        Some(MarketPage::Detail(_)) | Some(MarketPage::Installing(_)) => Some(MarketPage::List { installed: false, top: 0 }),
+        _ => None,
+    };
+    v.focus = focus_for(v.market_page.as_ref());
+}
+
+pub(super) fn page(v: &View, b: &mut B, p: &MarketPage, status: El, landscape: bool) -> El {
+    match p {
+        MarketPage::List { installed: false, top } => list(v, b, *top, status, landscape),
+        MarketPage::List { installed: true, top } => installed(v, b, *top, status, landscape),
+        MarketPage::Detail(n) => detail(v, b, n, landscape),
+        MarketPage::Access(n) => access(v, b, n, landscape),
+        MarketPage::Installing(n) => installing(v, n, landscape),
+    }
+}
+
+/// 顶上两栏：全部、已装的。
+fn tabs(b: &mut B, installed: bool) -> El {
+    let all = pick("全部", "All");
+    let mine = pick("已装的", "Installed");
+    let (a, m) = if installed {
+        (button_s(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), all), button_accent(b.id(Act::Market(Some(MarketPage::List { installed: true, top: 0 }))), mine))
+    } else {
+        (button_accent(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), all), button_s(b.id(Act::Market(Some(MarketPage::List { installed: true, top: 0 }))), mine))
+    };
+    El::row(vec![a, El::Space(18.0, 0.0), m]).w(Len::Fit).cross(Cross::Center)
+}
+
+/// 底下一行：提示，翻页。
+fn foot(b: &mut B, installed: bool, top: usize, total: usize, hint: &str) -> El {
+    let mut row = vec![El::text(hint.to_string(), TextStyle::new(fs_small(), ink3())), El::fill()];
+    if top > 0 {
+        row.push(button_s(b.id(Act::Market(Some(MarketPage::List { installed, top: top.saturating_sub(PER) }))), "<"));
+        row.push(El::Space(12.0, 0.0));
+    }
+    if total > PER {
+        row.push(El::text(format!("{}/{}", top / PER + 1, total.div_ceil(PER)), TextStyle::new(fs_small(), ink2())));
+    }
+    if top + PER < total {
+        row.push(El::Space(12.0, 0.0));
+        row.push(button_s(b.id(Act::Market(Some(MarketPage::List { installed, top: top + PER }))), ">"));
+    }
+    El::row(row).cross(Cross::Center)
+}
+
+fn cover_el(v: &View, e: &Entry, h: f32) -> El {
+    match v.market.covers.get(&e.name) {
+        Some(img) => El::Image { img: img.clone(), h, radius: radius_s(), w: Len::Fill(1.0) },
+        None => {
+            let first: String = title_of(e).chars().take(1).collect();
+            let mid = El::row(vec![El::fill(), El::text(first, TextStyle::new(fs_px(90.0), accent()).bold().leading(1.0)), El::fill()]);
+            El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), mid, El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(h))
+        }
+    }
+}
+
+/// 列表上一格底下那行小字：装了、要权限、作者。
+fn tile_line(v: &View, e: &Entry) -> String {
+    match v.market.records.get(&e.name) {
+        Some(r) if qcore::market::newer(&e.version, &r.version) => pick("有新版".into(), "Update".into()),
+        Some(_) => pick("装了".into(), "Installed".into()),
+        None if e.permissions.any() => pick("要权限".into(), "Needs access".into()),
+        None => pick(format!("{} 做的", e.author), format!("by {}", e.author)),
+    }
+}
+
+fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
+    let mut rows = vec![tabs(b, false), El::Space(0.0, 16.0)];
+    let stopped = |n: &str| v.market.list.as_ref().is_some_and(|l| l.stop(n).is_some());
+    let apps: Vec<&Entry> = v.market.list.as_ref().map(|l| l.apps.iter().filter(|e| !stopped(&e.name)).collect()).unwrap_or_default();
+    if !v.market.note.is_empty() {
+        rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
+        rows.push(El::Space(0.0, 12.0));
+    }
+    if apps.is_empty() {
+        let line = if v.market.refreshing { pick("在拿集市的列表……", "Getting the Market list…") } else { pick("集市里还没有东西。连上网再来看。", "Nothing in the Market yet. Connect to the internet and look again.") };
+        rows.push(El::text(line, TextStyle::new(fs_body(), ink2())));
+    }
+    let top = top.min(apps.len().saturating_sub(1)) / PER * PER;
+    let mut tiles = Vec::new();
+    for e in apps.iter().skip(top).take(PER) {
+        let col = El::col(vec![
+            cover_el(v, e, 150.0),
+            El::Space(0.0, 10.0),
+            El::text(title_of(e), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center(),
+            El::text(tile_line(v, e), TextStyle::new(fs_small(), ink2()).lines(1)).center(),
+        ])
+        .w(Len::Fill(1.0));
+        tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(12.0)).w(Len::Fill(1.0)).id(b.id(Act::Market(Some(MarketPage::Detail(e.name.clone()))))));
+        tiles.push(El::Space(28.0, 0.0));
+    }
+    tiles.pop();
+    for _ in apps.len().saturating_sub(top).min(PER)..PER {
+        tiles.push(El::Space(28.0, 0.0));
+        tiles.push(El::col(vec![]).w(Len::Fill(1.0)));
+    }
+    if !apps.is_empty() {
+        rows.push(El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0)));
+    }
+    rows.push(El::vfill());
+    rows.push(foot(b, false, top, apps.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
+    right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
+}
+
+fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
+    let mut rows = vec![tabs(b, true), El::Space(0.0, 22.0)];
+    if !v.market.note.is_empty() {
+        rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
+        rows.push(El::Space(0.0, 12.0));
+    }
+    let names: Vec<&String> = v.market.records.keys().collect();
+    if names.is_empty() {
+        rows.push(El::text(pick("还没从集市装过 app。", "No apps from the Market yet."), TextStyle::new(fs_body(), ink2())));
+    }
+    let fulls: Vec<String> = (v.full_apps)().into_iter().map(|(n, _)| n).collect();
+    let top = top.min(names.len().saturating_sub(1)) / PER * PER;
+    for name in names.iter().skip(top).take(PER) {
+        let r = &v.market.records[*name];
+        let e = v.market.list.as_ref().and_then(|l| l.app(name));
+        let stop = v.market.list.as_ref().and_then(|l| l.stop(name));
+        let title = e.map(title_of).unwrap_or_else(|| (*name).clone());
+        let asking = v.uninstall_ask.as_deref() == Some(name.as_str());
+        let (line, color) = match (stop, e) {
+            _ if asking => (tr("它有存档。连存档一起删吗？").to_string(), ink2()),
+            (Some(s), _) => (pick(format!("集市停用了它：{}", reason(&s.reason)), format!("The Market stopped it: {}", reason(&s.reason))), red()),
+            (None, Some(e)) if qcore::market::newer(&e.version, &r.version) && e.permissions.adds_to(&r.perms) => {
+                (pick(format!("{} 要更多权限", e.version), format!("{} asks for more", e.version)), accent())
+            }
+            (None, Some(e)) if qcore::market::newer(&e.version, &r.version) => (pick(format!("{} 等它不开的时候自动装", e.version), format!("{} installs when it is closed", e.version)), ink2()),
+            _ => (pick("已经是最新的".to_string(), "Up to date".to_string()), ink2()),
+        };
+        let mut right = Vec::new();
+        if asking {
+            right = vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删"))];
+        } else {
+            if e.is_some_and(|e| stop.is_none() && qcore::market::newer(&e.version, &r.version)) {
+                right.push(button_s(b.id(Act::MarketGet((*name).clone())), pick("更新", "Update")));
+            }
+            if fulls.contains(name) {
+                right.push(button_s(b.id(Act::OpenFull((*name).clone())), tr("开")));
+            }
+            right.push(button_s(b.id(Act::Uninstall((*name).clone())), tr("卸载")));
+        }
+        rows.push(
+            El::row(vec![
+                El::col(vec![
+                    El::text(format!("{title}  {}", r.version), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)),
+                    El::text(line, TextStyle::new(fs_small(), color).lines(2)),
+                ])
+                .w(Len::Fill(1.0)),
+                El::row(right).w(Len::Fit).gap(12.0),
+            ])
+            .cross(Cross::Center)
+            .pad(Edges::new(10.0, 4.0, 10.0, 4.0)),
+        );
+        rows.push(El::Divider);
+    }
+    rows.push(El::vfill());
+    rows.push(foot(b, true, top, names.len(), pick("十字键选，A 按，B 回去", "D-pad to move, A to press, B back")));
+    right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
+}
+
+/// 权限那几行，没有就说不要。
+fn perm_rows(e: &Entry) -> Vec<El> {
+    let lines = e.permissions.lines(en::en());
+    if lines.is_empty() {
+        return vec![El::text(pick("不要权限", "No access needed"), TextStyle::new(fs_body(), ink2()))];
+    }
+    lines
+        .into_iter()
+        .map(|l| El::row(vec![El::text("+", TextStyle::new(fs_body(), accent()).bold()), El::Space(14.0, 0.0), El::text(l, TextStyle::new(fs_body(), ink()))]).w(Len::Fill(1.0)))
+        .collect()
+}
+
+fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
+    let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)) else {
+        return right_column(h1(pick("集市", "Market")), None, vec![El::text(pick("列表里没有它了。", "It is not in the list now."), TextStyle::new(fs_body(), ink2()))], landscape);
+    };
+    let by = pick(format!("{} 做的", e.author), format!("by {}", e.author));
+    let langs = e.langs.iter().map(|l| if l == "zh" { pick("中文", "Chinese") } else { pick("英文", "English") }).collect::<Vec<_>>().join(" ");
+    let mut info = vec![
+        El::text(by, TextStyle::new(fs_body(), ink2())),
+        El::text(format!("{}   {}", e.version, size_text(e.size)), TextStyle::new(fs_small(), ink2())),
+    ];
+    if !langs.is_empty() {
+        info.push(El::text(pick(format!("app 里的字：{langs}"), format!("In the app: {langs}")), TextStyle::new(fs_small(), ink2())));
+    }
+    info.push(El::Space(0.0, 12.0));
+    info.push(El::text(pick_lang(&e.description, if en::en() { "en" } else { "zh" }).to_string(), TextStyle::new(fs_body(), ink()).lines(3)));
+    info.push(El::Space(0.0, 12.0));
+    info.extend(perm_rows(e));
+    let rec = v.market.records.get(name);
+    let mut buttons = Vec::new();
+    match (v.market.blocked.get(name), rec) {
+        (Some(why), _) => info.push(El::text(why.text(en::en()), TextStyle::new(fs_small(), red()))),
+        (None, Some(r)) if qcore::market::newer(&e.version, &r.version) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), pick("更新", "Update"))),
+        (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开"))),
+        (None, Some(_)) => {}
+        (None, None) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), tr("安装"))),
+    }
+    if !v.market.note.is_empty() {
+        info.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red()).lines(2)));
+    }
+    buttons.push(button(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), pick("回去", "Back")));
+    let body = El::row(vec![El::col(vec![cover_el(v, e, 240.0)]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(info).w(Len::Fill(1.2))]).cross(Cross::Start);
+    let content = vec![body, El::vfill(), El::row(buttons).gap(18.0).w(Len::Fit), El::Space(0.0, 12.0), El::text(pick("A 按，B 回去", "A to press, B back"), TextStyle::new(fs_small(), ink3()))];
+    right_column(h1(title_of(e)), None, content, landscape)
+}
+
+fn access(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
+    let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)) else { return detail(v, b, name, landscape) };
+    let title = title_of(e);
+    let mut content = vec![
+        El::text(pick(format!("{} 做的   {}   {}", e.author, e.version, size_text(e.size)), format!("by {}   {}   {}", e.author, e.version, size_text(e.size))), TextStyle::new(fs_small(), ink2())),
+        El::Space(0.0, 18.0),
+        El::text(pick("它要：", "It asks for:"), TextStyle::new(fs_body(), ink2())),
+        El::Space(0.0, 8.0),
+    ];
+    content.extend(perm_rows(e));
+    content.push(El::Space(0.0, 18.0));
+    content.push(El::text(pick(format!("集市不审核 app。信得过 {} 再装。", e.author), format!("The Market does not check apps. Install only if you trust {}.", e.author)), TextStyle::new(fs_small(), ink2()).lines(2)));
+    content.push(El::vfill());
+    content.push(El::row(vec![button_accent(b.id(Act::MarketGet(name.to_string())), tr("安装")), button(b.id(Act::Market(Some(MarketPage::Detail(name.to_string())))), pick("回去", "Back"))]).gap(18.0).w(Len::Fit));
+    content.push(El::Space(0.0, 12.0));
+    content.push(El::text(pick("按 A 安装，按 B 回去", "A install, B back"), TextStyle::new(fs_small(), ink3())));
+    let head = if v.market.records.contains_key(name) { pick(format!("更新《{title}》吗？"), format!("Update {title}?")) } else { pick(format!("安装《{title}》吗？"), format!("Install {title}?")) };
+    right_column(h1(head), None, content, landscape)
+}
+
+fn installing(v: &View, name: &str, landscape: bool) -> El {
+    let e = v.market.list.as_ref().and_then(|l| l.app(name));
+    let title = e.map(title_of).unwrap_or_else(|| name.to_string());
+    let steps = [
+        (MarketStep::Download, pick("下载", "Download")),
+        (MarketStep::Check, pick("校验", "Check")),
+        (MarketStep::Prepare, pick("准备", "Prepare")),
+        (MarketStep::Install, pick("安装", "Install")),
+    ];
+    let now = v.market.busy.as_ref().filter(|(n, _, _)| n == name);
+    let at = now.map(|(_, s, _)| steps.iter().position(|(x, _)| x == s).unwrap_or(0));
+    let mut col = Vec::new();
+    for (i, (_, label)) in steps.iter().enumerate() {
+        let (right, color) = match at {
+            Some(a) if i < a => (pick("好了".to_string(), "done".to_string()), ink2()),
+            Some(a) if i == a => (format!("{} s", now.map(|(_, _, t)| t.elapsed().as_secs()).unwrap_or(0)), accent()),
+            _ => (String::new(), ink3()),
+        };
+        col.push(El::row(vec![El::text(label.to_string(), TextStyle::new(fs_body(), color)), El::fill(), El::text(right, TextStyle::new(fs_body(), color))]).w(Len::Fill(1.0)));
+        col.push(El::Space(0.0, 10.0));
+    }
+    let art = match e {
+        Some(e) => cover_el(v, e, 200.0),
+        None => El::Space(0.0, 0.0),
+    };
+    let body = El::row(vec![El::col(vec![art]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(col).w(Len::Fill(1.2))]).cross(Cross::Start);
+    let content = vec![
+        body,
+        El::vfill(),
+        El::text(pick("哪一步没成，屏上说是哪一步，什么都不留。", "If a step fails, the screen names it and nothing stays."), TextStyle::new(fs_small(), ink2())),
+    ];
+    right_column(h1(pick(format!("在装《{title}》"), format!("Installing {title}"))), None, content, landscape)
+}

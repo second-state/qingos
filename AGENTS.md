@@ -44,11 +44,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - QEMU 里做完第 1 到 5 步：`PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 验。
   - 板子 `rg34xxsp` 编通了，没上板。到货照 `image/machine/game/README.md`「到货」做。
   - 还没做：没电前自动存、摇杆。剩下的等硬件。
-  - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。本机目录 `../vibegame-sdk`、`../vibegame-site` 没改名。
-  - 做游戏的工具和游戏在公开的 `../vibegame-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
-  - 网站在 `../vibegame-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay-7hx.pages.dev 。Stripe 还没配。
+  - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。
+  - 做游戏的工具和游戏在公开的 `../vibeplay-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
+  - 网站在 `../vibeplay-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay.korekore.ai 。Stripe 由 dragon 的同事配。
   - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
-    QEMU 里和 Mac 上的 daemon 联调过。VibeBuddy 的 PR（#259、#260、#261）11-12 合了，rev 钉在 main 上。
+    QEMU 里和 Mac 上的 daemon 联调过。镜像钉 VibeBuddy 的 6532f4d（合了改名的 #263）。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。
   - 掌机上要跑 VibeBuddy 的 app（ADR 0035）：app 能在局域网上等连，系统替它回 mDNS，`image/listen-test.sh` 验。
     app 写在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。
@@ -72,7 +72,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 qtypes、qapp、qfull 在 ../qingos-sdk · crates/qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
-qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）· full-block（验整屏页的测试 app；做游戏的工具在 ../vibegame-sdk）·
+qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）· full-block（验整屏页的测试 app；做游戏的工具在 ../vibeplay-sdk）·
 apps/（agenda、list、family、duck 四个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）· sim/vibeduck（小黄鸭的 MuJoCo 仿真）·
 image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）· demo-day.{txt,sh}（七场景）
 

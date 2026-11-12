@@ -256,16 +256,43 @@ fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     Ok(path)
 }
 
-/// 电量（百分比）：/sys/class/power_supply 下第一块电池。没有电池（QEMU、桌屏）是 None。
-fn battery() -> Option<u8> {
+/// 电池：电量（百分比）和在不在充电。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Power {
+    pub percent: u8,
+    pub charging: bool,
+}
+
+/// 开发者替电池报的电量（控制台 /api/battery）。QEMU 里没有电池，验收用它。
+static FAKE_POWER: Mutex<Option<Power>> = Mutex::new(None);
+
+/// 当作电池是这个电量、在不在充电。开发者模式下控制台用它。
+pub fn fake_battery(percent: u8, charging: bool) -> bool {
+    *FAKE_POWER.lock().unwrap() = Some(Power { percent, charging });
+    true
+}
+
+/// 电池：/sys/class/power_supply 下第一块电池。没有电池（QEMU、桌屏）是 None。
+/// `status` 写着 Discharging 才算没在充电：充满了（Full）、插着电不充（Not charging）都不会掉电。
+fn power() -> Option<Power> {
+    if let Some(p) = *FAKE_POWER.lock().unwrap() {
+        return Some(p);
+    }
     std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
         let p = e.path();
         let kind = std::fs::read_to_string(p.join("type")).ok()?;
         if kind.trim() != "Battery" {
             return None;
         }
-        std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse::<u8>().ok()
+        let percent = std::fs::read_to_string(p.join("capacity")).ok()?.trim().parse::<u8>().ok()?;
+        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+        Some(Power { percent, charging: status.trim() != "Discharging" })
     })
+}
+
+/// 电量（百分比）。没有电池是 None。
+fn battery() -> Option<u8> {
+    power().map(|p| p.percent)
 }
 
 /// 现在跑着的整屏 app：名字和它。
@@ -279,6 +306,9 @@ pub fn open_full(name: &str) -> bool {
     *FULL_OPEN.lock().unwrap() = Some(name.to_string());
     true
 }
+
+/// 隔多久看一次电池和盖子，要不要关机（ADR 0030 第 20 条）。
+const POWER_EVERY: Duration = Duration::from_secs(10);
 
 /// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
 static LID: Mutex<Option<bool>> = Mutex::new(None);
@@ -589,6 +619,8 @@ pub(crate) struct View {
     pub battery: Option<u8>,
     /// 盖子合着：屏黑着，整屏 app 停着，键不算（ADR 0030 第 22 条）。
     pub lid_closed: bool,
+    /// 盖子什么时候合上的。合久了要关机（ADR 0030 第 20 条）。
+    pub lid_at: Option<Instant>,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -701,6 +733,7 @@ impl Default for View {
             toast: None,
             battery: None,
             lid_closed: false,
+            lid_at: None,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -1088,6 +1121,8 @@ impl Face {
                     let mut last: Option<(View, String, u32)> = None;
                     let mut data = view::PageData::default();
                     let mut data_at: Option<Instant> = None;
+                    // 上次看电池、盖子是什么时候：隔一会儿看一次要不要关机。
+                    let mut power_at: Option<Instant> = None;
                     let mut data_lang = String::new();
                     let mut phase: u32 = 0;
                     // 长按的进度圈画在这一帧上：没有圈的那一帧留一份，圈走一格就从它重画，不重排整棵树。
@@ -1157,6 +1192,10 @@ impl Face {
                             }
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
+                            }
+                            if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
+                                power_at = Some(Instant::now());
+                                view::power_watch(&mut v, &bus3, power(), Instant::now());
                             }
                             if let Some(app) = INSTALL_OPEN.lock().unwrap().take() {
                                 let title = app.title_in(&v.lang);

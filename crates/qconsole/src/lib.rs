@@ -54,6 +54,8 @@ pub struct Deps {
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 替合盖开关报一下（合上是 true）。也只在开发者模式下给（/api/lid）。
     pub lid: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
+    /// 替电池报一下（电量百分比、在不在充电）。也只在开发者模式下给（/api/battery）。
+    pub battery: Option<Arc<dyn Fn(u8, bool) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
 }
@@ -469,6 +471,19 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let ok = match (inner.deps.lid.clone(), body["closed"].as_bool()) {
                 (Some(f), Some(c)) => f(c),
+                _ => false,
+            };
+            Response::json(json!({"ok": ok})).write(&mut sock).await
+        }
+        ("POST", "/api/battery") => {
+            // 开发者替电池报一下：{"percent":2,"charging":false}。QEMU 里没有电池，验收脚本用（ADR 0030 第 20 条）。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let percent = body["percent"].as_u64().filter(|p| *p <= 100);
+            let ok = match (inner.deps.battery.clone(), percent) {
+                (Some(f), Some(p)) => f(p as u8, body["charging"].as_bool().unwrap_or(false)),
                 _ => false,
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await

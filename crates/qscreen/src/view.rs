@@ -722,6 +722,30 @@ fn auto_save(v: &View) {
     }
 }
 
+/// 电量低到这个百分比、又没在充电：先存档再关机（ADR 0030 第 20 条）。
+pub(crate) const BATTERY_OFF_AT: u8 = 3;
+/// 盖子合着超过这么久：先存档再关机（ADR 0030 第 20 条）。
+pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+
+/// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
+/// 和人选「关机」走同一条路，下次打开问接着玩。
+pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, now: Instant) {
+    if matches!(v.sys, Sys::Off { .. }) {
+        return;
+    }
+    let why = if power.is_some_and(|p| !p.charging && p.percent <= BATTERY_OFF_AT) {
+        "电量低到关机线"
+    } else if v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
+        "盖子合久了"
+    } else {
+        return;
+    };
+    eprintln!("[screen] {why}，存档后关机");
+    auto_save(v);
+    v.sys = Sys::Off { reboot: false };
+    bus.emit(Event::Quit);
+}
+
 /// 卸一个 app。`saves` 是真的就连它的存档一起删。
 fn uninstall(v: &mut View, name: &str, saves: bool) {
     if let Err(e) = (v.uninstall)(name) {
@@ -1929,6 +1953,7 @@ pub(crate) fn set_lid(v: &mut View, closed: bool) {
         return;
     }
     v.lid_closed = closed;
+    v.lid_at = closed.then(Instant::now);
     v.touched = Instant::now();
     eprintln!("[screen] 盖子{}", if closed { "合上了" } else { "打开了" });
 }
@@ -3962,6 +3987,48 @@ mod tests {
         v.full = None;
         power_key(&mut v);
         act(&mut v, Act::PowerOff(true), &bus, None);
+        assert!(!v.saves_dir.exists());
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn low_battery_and_long_lid_save_then_power_off() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.saves_dir = std::env::temp_dir().join(format!("qing-saves-power-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        v.full = Some(("block".into(), std::sync::Arc::new(Saver { fail: false })));
+        let bus = Bus::new();
+        let now = Instant::now();
+        let low = |percent, charging| Some(crate::Power { percent, charging });
+        // 没有电池、电量还够、低了但在充电：都不关。
+        for p in [None, low(4, false), low(1, true)] {
+            power_watch(&mut v, &bus, p, now);
+            assert_eq!(v.sys, Sys::None, "{p:?}");
+        }
+        // 低到关机线、没在充电：先存一份再关。
+        power_watch(&mut v, &bus, low(BATTERY_OFF_AT, false), now);
+        assert_eq!(v.sys, Sys::Off { reboot: false });
+        assert_eq!(std::fs::read(v.saves_dir.join("block/auto.sav")).unwrap(), b"state");
+        // 盖子：合上不到时候不关，打开就不算了，合够了才关。
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        v.sys = Sys::None;
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        power_watch(&mut v, &bus, None, shut + LID_OFF_AFTER - std::time::Duration::from_secs(1));
+        assert_eq!(v.sys, Sys::None);
+        set_lid(&mut v, false);
+        power_watch(&mut v, &bus, None, shut + LID_OFF_AFTER * 2);
+        assert_eq!(v.sys, Sys::None, "开过盖子，从头算");
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        power_watch(&mut v, &bus, None, shut + LID_OFF_AFTER);
+        assert_eq!(v.sys, Sys::Off { reboot: false });
+        assert!(v.saves_dir.join("block/auto.sav").exists());
+        // 已经在关了：不再存第二遍。
+        let _ = std::fs::remove_dir_all(&v.saves_dir);
+        power_watch(&mut v, &bus, low(0, false), now);
         assert!(!v.saves_dir.exists());
     }
 

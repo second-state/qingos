@@ -494,6 +494,16 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            battery: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::fake_battery) as Arc<dyn Fn(u8, bool) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
             ask_install: {
                 #[cfg(feature = "screen")]
                 {

@@ -1,8 +1,31 @@
 //! 整屏页（ADR 0030）。画面、按键、合成器在公开的 `qfull` 里，设备和开发机上的 `vibegame` 用同一份。
-//! 这里只多一样设备上才有的：把声音交给音频进程。
+//! 这里多两样设备上才有的：把声音交给音频进程；记着屏多大，屏放不下的画面不让 app 起来（ADR 0036）。
 
 pub use qfull::full::*;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+/// 屏多大（转过以后的宽和高）。开屏以后运行时设一次。没屏、没设是 None。
+static SCREEN: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+
+/// 开屏以后设屏的宽和高：之后起来的 app 按它查画面放不放得下。None 是没屏。
+pub fn set_screen(size: Option<(usize, usize)>) {
+    *SCREEN.lock().unwrap() = size;
+}
+
+/// 这台的屏放不放得下这种画面。放不下回原因。
+pub fn fits(format: Format) -> Result<(), String> {
+    fits_on(format, *SCREEN.lock().unwrap())
+}
+
+/// `screen` 是 None（没屏，测试里）不挡：画不出来也不坏事。
+fn fits_on(format: Format, screen: Option<(usize, usize)>) -> Result<(), String> {
+    let Some((sw, sh)) = screen else { return Ok(()) };
+    let (w, h) = format.size();
+    if format.fit(sw, sh).0 == 0 {
+        return Err(format!("要 {w}×{h} 的屏（清单的 frame），这台的屏是 {sw}×{sh}"));
+    }
+    Ok(())
+}
 
 /// 设备上交给音频进程的采样率：和通话一样 16 kHz。
 pub const DEVICE_RATE: u32 = 16_000;
@@ -45,3 +68,20 @@ pub fn pump(apps: impl Fn() -> Vec<Arc<Full>> + Send + 'static) {
         .ok();
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 屏比 640×480 小的机型不给真彩画面（ADR 0036 第 3 条）：原因里写着要多大、这台多大。240×160 的照旧。
+    #[test]
+    fn rgb565_needs_a_640x480_screen() {
+        assert!(fits_on(Format::Rgb565, Some((720, 480))).is_ok());
+        assert!(fits_on(Format::Rgb565, Some((640, 480))).is_ok());
+        assert!(fits_on(Format::Rgb565, None).is_ok(), "没屏不挡");
+        let e = fits_on(Format::Rgb565, Some((480, 320))).unwrap_err();
+        assert!(e.contains("640×480") && e.contains("480×320"), "{e}");
+        assert!(fits_on(Format::Rgb565, Some((800, 400))).is_err(), "宽够高不够也不行");
+        assert!(fits_on(Format::Indexed, Some((480, 320))).is_ok());
+    }
+}

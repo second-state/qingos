@@ -399,6 +399,7 @@ impl WasmApp {
         lan: bool,
         listen: u16,
         mdns: &str,
+        frame: crate::full::Format,
         memory_mb: u64,
         data_dir: Option<PathBuf>,
         env: HashMap<String, String>,
@@ -774,6 +775,8 @@ impl WasmApp {
             }
             Err(_) => (None, None),
         };
+        // 屏放不下这种画面（ADR 0036）：不起来，原因写进日志。
+        crate::full::fits(frame).map_err(|why| anyhow!("{name} 装不上：{why}"))?;
         // 连接上的事和通话的事走同一条：一个一个按顺序交给它。端口先占着，跑起来才开（[`WasmApp::pause`]）。
         let listen = match listen {
             0 => None,
@@ -801,7 +804,7 @@ impl WasmApp {
             timers,
             http: http_tx,
             next_http: Arc::new(AtomicU64::new(0)),
-            full: Arc::new(crate::full::Full::default()),
+            full: Arc::new(crate::full::Full::new(frame)),
         };
         let inner = blueprint.instantiate(HashSet::new())?;
         // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
@@ -1187,7 +1190,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 0, "", 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1273,7 +1276,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
@@ -1294,7 +1297,7 @@ mod tests {
             eprintln!("没有编好的 full_block.wasm，跳过");
             return;
         }
-        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 0, "", 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let keys = |n: u64| crate::full::key::RIGHT | if n % 40 < 8 { crate::full::key::DOWN } else { 0 };
         let step = |n: u64| {
             app.full().set_buttons(keys(n));
@@ -1320,10 +1323,53 @@ mod tests {
         const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
         let path = std::env::temp_dir().join(format!("qing-other-{}.wasm", std::process::id()));
         std::fs::write(&path, (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()).unwrap();
-        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), Bus::new()).unwrap();
+        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         let e = other.restore(&save).unwrap_err();
         assert!(e.to_string().contains("另一个版本"), "{e}");
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// 真彩画面（ADR 0036）：写了 frame 的 app 交 640×480 的 RGB565，系统收下；画面没变就不交，系统留着最后一帧。
+    /// 清单没写 frame 的 app 调 frame565 不收。屏比 640×480 小，app 起不来，原因里写着屏多大。
+    /// 用 crates/full-color，要先编好：cargo build --release --target wasm32-unknown-unknown -p full-color。
+    #[cfg(feature = "wasm-compile")]
+    #[test]
+    fn rgb565_frames_are_taken_and_need_a_big_screen() {
+        use crate::full::Format;
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_color.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_color.wasm，跳过");
+            return;
+        }
+        let load = |frame: Format| WasmApp::load("color", wasm, false, false, false, false, false, false, 0, "", frame, 16, None, Default::default(), Bus::new());
+        crate::full::set_screen(Some((720, 480)));
+        let app = load(Format::Rgb565).unwrap();
+        app.tick();
+        let f = app.full().take_frame().expect("第一帧交了");
+        assert_eq!((f.format, f.size()), (Format::Rgb565, (640, 480)));
+        assert_eq!(f.rgb(0, 0), [0xff, 0, 0], "左上角红：高字节在前");
+        assert_eq!(f.rgb(639, 479), [0, 0, 0xff], "右下角蓝");
+        let mut dst = vec![7u32; 720 * 480];
+        f.blit(&mut dst, 720, 480);
+        assert_eq!((dst[39], dst[40]), (0, 0xff0000), "左边 40 个黑点，再往右是画面");
+        app.tick();
+        assert!(app.full().take_frame().is_none(), "画面没变，app 不交");
+        assert!(app.full().last_frame().is_some(), "系统留着最后一帧");
+        app.full().set_buttons(crate::full::key::RIGHT);
+        app.tick();
+        assert!(app.full().take_frame().is_some(), "白块挪了，交新的一帧");
+        drop(app);
+        // 清单没写 frame：frame565 不收，系统没有画面。
+        let wrong = load(Format::Indexed).unwrap();
+        wrong.tick();
+        assert!(wrong.full().last_frame().is_none(), "没写 frame 的 app 调 frame565 不收");
+        drop(wrong);
+        // 屏太小：起不来，说清楚。
+        crate::full::set_screen(Some((480, 320)));
+        let e = load(Format::Rgb565).err().expect("屏太小该起不来");
+        crate::full::set_screen(None);
+        let e = format!("{e:#}");
+        assert!(e.contains("color 装不上") && e.contains("640×480") && e.contains("480×320"), "{e}");
     }
 
     /// 等连（ADR 0035）：跑着时开端口，收一行回一行；停下（不在前台、合盖）撤端口、断掉连接；接着跑再开；卸了不再开。
@@ -1339,7 +1385,7 @@ mod tests {
             return;
         }
         const PORT: u16 = 47_211;
-        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let l = app.blueprint.listen.clone().unwrap();
         assert_eq!(l.bound(), None, "装上先不开：跑起来才开");
         assert_eq!(*l.mdns.lock().unwrap(), ("echo-test".to_string(), vec!["v=1".to_string()]), "app 起来时设的实例名和 TXT");
@@ -1392,7 +1438,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         crate::mcu::connect(tx);
-        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, false, 0, "", 1, None, Default::default(), Bus::new());
+        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new());
         let app = load("one").unwrap();
         let e = load("two").err().expect("MCU 已经归 one 了");
         assert!(format!("{e:#}").contains("一台设备只给一个 app"), "{e:#}");
@@ -1422,9 +1468,9 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let tap = json!({ "kind": "action", "key": "voice" });
-        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", 1, None, Default::default(), bus.clone()).unwrap();
+        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(deaf.request("notifications/qing/event", tap.clone()).unwrap(), json!(0), "清单没要 mic");
-        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, false, 0, "", 1, None, Default::default(), bus.clone()).unwrap();
+        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(app.request("notifications/qing/event", json!({ "kind": "tick" })).unwrap(), json!(0), "tick 里不能录");
         assert_eq!(app.request("tools/call", json!({})).unwrap(), json!(0), "agent 调它的工具时不能录");
         assert_eq!(app.request("notifications/qing/event", tap.clone()).unwrap(), json!(1), "人点了按钮");
@@ -1454,7 +1500,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, false, false, false, false, false, 0, "", 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, false, false, false, false, false, false, 0, "", Default::default(), 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

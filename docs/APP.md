@@ -44,6 +44,7 @@ listen      = 0                   # 在局域网上等别人连进来的端口�
 mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibegame._tcp"，端口就是 listen。要先写 listen
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
+frame       = ""                  # 整屏页交哪种画面：不写是 240×160、256 色；"640x480" 是真彩，系统不放大（docs/adr/0036）
 cover       = ""                  # 整屏 app 在家上的封面：app 目录里的 PNG，比如 "assets/cover.png"（docs/adr/0033）
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
@@ -204,6 +205,26 @@ app 不自己存配置文件，不自己做设置页。
   音量 0–100，毫秒是 0 就停。同一个声道上新的顶掉旧的。音乐写成音符，你每帧自己发。
 - 短录音：`qapp::full::tone_wav(&wav)`，16 位 PCM，最长 2 秒，和音调混着响。长的用 `host::sound`。
 - 状态都放在自己的内存里（静态变量）。系统存下整块内存就是一个随时存档，你不用写代码。
+
+#### 真彩画面：640×480，系统不放大
+
+240×160、256 色画不出的画面，清单里多写一行 `frame = "640x480"`（docs/adr/0036）。只能和 `screen = "full"` 一起写。
+
+```toml
+screen  = "full"
+frame   = "640x480"
+rate_hz = 60
+```
+
+- 画面：`qapp::full::Frame565`，`pixels` 是 640×480 个像素，一个像素两个字节，RGB565，高字节在前。
+  第 (x, y) 个点在 `pixels[(y * 640 + x) * 2]` 和它后面一个字节。画完 `frame.show()`。
+- 系统一直显示最后交的那一帧。画面没变就不用交，省电。
+- 系统不放大：一个像素就是屏上一个像素，放在屏中间，四周涂黑。720×480 的掌机上左右各 40 个黑点。
+- 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] color 起不来，跳过：color 装不上：要 640×480 的屏（清单的 frame），这台的屏是 480×320`。
+- 写了 `frame` 的 app 只交 `Frame565`：调 240×160 的 `Frame::show()` 回 false。没写的调 `Frame565::show()` 也回 false。
+- 键、音调、短录音、随时存档、等连都照旧。
+- 截图（菜单键加 A、`vibegame shot`）存 640×480 的 PNG，不放大。`vibegame run` 的窗口是 720×480，画面在中间。网页版还不认。
+- `crates/full-color` 是例子：八条色带，一个白块跟着十字键走，画面变了才交。`image/frame-test.sh` 在 QEMU 里验。
 
 开发机上试、出网页版、打包、推到设备：用公开的 VibeGame（`github.com/second-state/vibegame-sdk`，ADR 0034）。
 
@@ -503,7 +524,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
 `mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
-整屏页的四个在同一个模块里：`frame(pixels, palette) -> i32`、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
+整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。

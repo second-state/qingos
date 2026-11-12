@@ -1,0 +1,12 @@
+# 真彩画面的测试 app：交 640×480 的 RGB565 画面，系统不放大，放在屏中间（docs/adr/0036）。
+# 不在 apps/ 下：它不进镜像。qmcp 的单元测试和 QEMU 里的验收（image/frame-test.sh）用它。
+[app]
+name        = "color"
+title       = "真彩"
+version     = "0.1.0"
+description = "交 640×480 的真彩画面：八条色带，一个白块跟着十字键走"
+command     = "bin/color.cwasm"
+screen      = "full"
+frame       = "640x480"
+rate_hz     = 60
+memory_mb   = 16

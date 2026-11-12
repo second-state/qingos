@@ -17,8 +17,8 @@ vp = ["courier", "ironcamp", "skyfire", "thunder"]
 [[image.git]]
 name = "vibebuddy"
 repo = "https://github.com/second-state/vibebuddy"
-rev = "051c6fdceea64f76be53aa62ad5a13dd6774f482"   # main，合了 #262 以后：掌机照盒子画屏，640×480 真彩
-dir = "vibegame-app"
+rev = "6532f4dd5d6e1d6d3198e4efcc2dc574fdabd170"   # main，合了 #263 以后：改名 VibePlay，目录 vibeplay-app
+dir = "vibeplay-app"
 
 [device]
 name = "qing"

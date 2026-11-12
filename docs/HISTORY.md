@@ -1335,6 +1335,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   出镜像，`image/git-app-test.sh`、`image/frame-test.sh` 全过；QEMU 里截了 VibeBuddy 两套主题（robot、korekore）的主屏、菜单、配对码，画面在 720×480 的屏中间。
 - 截图的办法：状态盘上先放 `data/vibebuddy/settings`（定主题）和 `computers`（一台假电脑，才有主屏和菜单）。QEMU 的 `sendkey` 要按住 300 毫秒，100 毫秒有时收不到。
 - 没验：真掌机。app 屏上的字还写 VIBEGAME，等 #263。
+- 同一天 VibeBuddy #263 合了（6532f4d：目录 `vibeplay-app/`，mDNS `_vibebuddy-vibeplay._tcp`）。镜像钉到它，`git-app-test`、`frame-test` 重跑全过。
+  日志里 mDNS 回的是新名字。两套主题重截，屏上的字是 VIBEPLAY。验收脚本里没有写死旧的服务名，不用改。
 
 ## 2026-11-12 小黄鸭的舵机先到了：开发机上查舵机的脚本
 

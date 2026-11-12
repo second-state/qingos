@@ -47,11 +47,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。本机目录 `../vibegame-sdk`、`../vibegame-site` 没改名。
   - 做游戏的工具和游戏在公开的 `../vibegame-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
   - 网站在 `../vibegame-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay-7hx.pages.dev 。Stripe 还没配。
-  - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibegame-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
+  - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
     QEMU 里和 Mac 上的 daemon 联调过。VibeBuddy 的 PR（#259、#260、#261）11-12 合了，rev 钉在 main 上。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。
   - 掌机上要跑 VibeBuddy 的 app（ADR 0035）：app 能在局域网上等连，系统替它回 mDNS，`image/listen-test.sh` 验。
-    app 写在 second-state/vibebuddy 的 `vibegame-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。
+    app 写在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。
     整屏 app 能交 640×480 的真彩画面（清单 `frame = "640x480"`，ADR 0036），掌机上的 VibeBuddy 用它和盒子画得一样。`image/frame-test.sh` 验。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。

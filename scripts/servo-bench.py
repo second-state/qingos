@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """装鸭子之前，在开发机上用调试板查舵机：一个一个插上，看它回不回话、读数对不对，再编号。
 
-调试板是微雪的总线舵机调试板（USB-C 接开发机，DC 口接舵机的电源）。跳线放在 USB 那一边（A）。
+调试板是飞特的 URT-2。USB-C 接开发机，USB 的 5 伏直接给舵机供电。舵机线的大头插下面的 TTL 口（G V1 S）。
 协议照 firmware/qduck/duck.cpp：飞特 SCS 协议、STS 的寄存器表、1 Mbps。只用 Python 自带的库。
 
   scripts/servo-bench.py --port /dev/cu.usbserial-XXXX scan            查总线上有哪些号：型号、位置、电压、温度
   scripts/servo-bench.py --port ... set-id 1 12                        把 1 号改成 12 号（存在舵机里）
   scripts/servo-bench.py --port ... wiggle 12                          12 号上力，左右转一点，回到原处，放松
 
-先接电源再插 USB。电源的电压按舵机的标称给，给错了会烧舵机。
+插着 USB 时，蓝色端子不要再接别的电源：两个电源连在一起，电流会倒灌。换舵机前先拔 USB。
 改号时总线上只插那一个舵机：同号的两个一起回话，读到的是乱的。
 wiggle 只在没装腿时用：装上腿以后关节可能顶住。
 """
@@ -104,7 +104,7 @@ def describe(bus, sid):
 def scan(bus, _):
     found = [sid for sid in range(254) if bus.ping(sid)]
     if not found:
-        print("总线上没有舵机回话：看电源、跳线（A）、线插紧没有。")
+        print("总线上没有舵机回话：看 USB 插好没有，线两头插到底没有，插的是不是 TTL 口。")
         return 1
     for sid in found:
         print(describe(bus, sid))

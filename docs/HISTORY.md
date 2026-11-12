@@ -1322,3 +1322,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 坑：qfull 的 Player 从 `.wasm` 往上找 app.toml。游戏编在别的 workspace 里（`.wasm` 不在游戏目录下）就找不到清单，当成 240×160 跑。
   VibePlay 的游戏和 vibegame-app 都有自己的 target，不受影响。
 - 没验：真掌机的屏、VibeBuddy 的 app 换成固件画屏代码以后的样子（另一个会话做）。
+
+## 2026-11-12 小黄鸭的舵机先到了：开发机上查舵机的脚本
+
+- 到了：外壳（打印件）、15 个舵机、微雪的总线舵机调试板、螺丝、舵机线、轴承（大 11、小 10）。扩展板和电池没到。
+- `scripts/servo-bench.py`：调试板插开发机，`scan` 查号、型号、位置、电压、温度，`set-id` 改号，`wiggle` 转一下。
+  协议照 `firmware/qduck/duck.cpp`（飞特 SCS，STS 的寄存器表，1 Mbps）。只用 Python 自带的库，macOS 用 ioctl 设 1 Mbps。
+- 验了：pty 上接一个假舵机，scan、改号（开锁、改、上锁）、wiggle 都对。真调试板和真舵机没验，macOS 设波特率那一步也没在真串口上验。
+- 没定：舵机上印的是「HD」，不知道是不是飞特的协议。舵机的标称电压也不知道。接电源之前先看清。
+- README 里「嘴的舵机 16 号」改成 34 号，和代码一样。

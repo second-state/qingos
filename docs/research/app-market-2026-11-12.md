@@ -334,7 +334,7 @@ dragon 11-12 定：第一版做 USB 线。它不用账号、不用 Wi‑Fi。H70
 
 - API 单开一个 Worker（`vibeplay-api`，代码在私有仓库 second-state/vibeplay-api，dragon 11-12 定），不放进网站的 Pages 项目。网站推 main 就部署，API 不该跟着网站的改动一起上线。
   网站从这个 Worker 读列表，展示 app，用 `.wasm` 在浏览器里玩（`vibeplay web` 那一套）。「用蓝牙装」「用线装」从它拿签名的列表和包，在浏览器里传给掌机。
-- API 的域名用 `market.vibeplay.korekore.ai`（dragon 11-12 定）。设备认的是它，换了要出新镜像。
+- API 的域名用 `api.vibeplay.korekore.ai`（dragon 11-12 定 `market.`，11-13 改成和 Worker 同名的 `api.`）。设备认的是它，换了要出新镜像。
 
 ### 账号
 
@@ -415,7 +415,7 @@ Stripe 由 dragon 的同事配，现在网站上只用了 Checkout 卖掌机。�
 - app 声明要用的系统能力：就是现在的权限，不另做。app 用系统的东西走宿主函数，看清单的权限；要新东西就加宿主函数和权限名。app 不调用别的 app，第一次用不问人（dragon 11-12 定）。
 - 停用第一版就做：列表格式、掌机照停、我们按的按钮都做（dragon 11-12 定，先说不做，问过好不好做以后改成做）。
 - 不加权限的更新自动装（dragon 11-12 定，按推荐）。
-- 服务端放 ByteTrade Lab 的 Cloudflare 账号，单开一个 Worker，API 用 `market.vibeplay.korekore.ai`（dragon 11-12 定，按推荐）。
+- 服务端放 ByteTrade Lab 的 Cloudflare 账号，单开一个 Worker，API 用 `api.vibeplay.korekore.ai`（dragon 11-13 定）。
 - 第一版不收钱，第二步加打赏，钱不经过我们（dragon 11-12 定，按推荐）。
 
 - 第一版只考虑大人，不考虑小孩：不做分级和家长的开关（dragon 11-12 定）。

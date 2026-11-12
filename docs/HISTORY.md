@@ -1335,3 +1335,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   出镜像，`image/git-app-test.sh`、`image/frame-test.sh` 全过；QEMU 里截了 VibeBuddy 两套主题（robot、korekore）的主屏、菜单、配对码，画面在 720×480 的屏中间。
 - 截图的办法：状态盘上先放 `data/vibebuddy/settings`（定主题）和 `computers`（一台假电脑，才有主屏和菜单）。QEMU 的 `sendkey` 要按住 300 毫秒，100 毫秒有时收不到。
 - 没验：真掌机。app 屏上的字还写 VIBEGAME，等 #263。
+
+## 2026-11-12 小黄鸭的舵机先到了：开发机上查舵机的脚本
+
+- 到了：外壳（打印件）、15 个舵机、微雪的总线舵机调试板、螺丝、舵机线、轴承（大 11、小 10）。扩展板和电池没到。
+- `scripts/servo-bench.py`：调试板插开发机，`scan` 查号、型号、位置、电压、温度，`set-id` 改号，`wiggle` 转一下。
+  协议照 `firmware/qduck/duck.cpp`（飞特 SCS，STS 的寄存器表，1 Mbps）。只用 Python 自带的库，macOS 用 ioctl 设 1 Mbps。
+- 验了：pty 上接一个假舵机，scan、改号（开锁、改、上锁）、wiggle 都对。真调试板和真舵机没验，macOS 设波特率那一步也没在真串口上验。
+- 没定：舵机上印的是「HD」，不知道是不是飞特的协议。舵机的标称电压也不知道。接电源之前先看清。
+- README 里「嘴的舵机 16 号」改成 34 号，和代码一样。

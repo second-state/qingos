@@ -16,7 +16,7 @@ OUT=image/out/unoq
 KEY=image/out/market-test.pem
 grep -q "^url *= *\"http://10.0.2.2:$PORT\"" "$OUT/rootfs/etc/qing.toml" 2>/dev/null \
   || { echo "镜像里没有假集市的地址：先 QING_MARKET_URL=http://10.0.2.2:$PORT PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
-[ -f "$KEY" ] || { echo "没有 $KEY：出镜像时会生成"; exit 1; }
+[ -f "$KEY" ] || { echo "没有 ${KEY}：出镜像时会生成"; exit 1; }
 LOG=$OUT/market.log
 SHOTS=$OUT/market-shots
 STATE=$OUT/market-state.img
@@ -51,10 +51,11 @@ no() { ! clean | grep -q -- "$1"; }
 # 屏上最多的颜色是不是 block 的底色（深蓝），和 image/game-test.sh 一样。
 mostly_game() {
   python3 -I - "$SHOTS/$1.ppm" <<'PY'
-import sys
+import sys, re
 d = open(sys.argv[1], "rb").read()
-parts = d.split(maxsplit=4)
-w, h, px = int(parts[1]), int(parts[2]), parts[4]
+# 头之后只有一个空白字符；用 split() 会把开头像空白的像素也吃掉。
+m = re.match(rb"P6\s+(\d+)\s+(\d+)\s+\d+\s", d)
+w, h, px = int(m[1]), int(m[2]), d[m.end():]
 bg = sum(1 for i in range(0, w * h * 3, 30) if abs(px[i] - 0x10) <= 2 and abs(px[i + 1] - 0x18) <= 2 and abs(px[i + 2] - 0x30) <= 2)
 sys.exit(0 if bg > w * h // 10 * 0.5 else 1)
 PY
@@ -138,5 +139,5 @@ check "卸了 nearby" wait_for "\[market\] 卸了 nearby" 10
 
 shot 9-end
 echo
-if [ -n "$fail" ]; then echo "有没过的。日志：$LOG，截图：$SHOTS"; exit 1; fi
+if [ -n "$fail" ]; then echo "有没过的。日志：${LOG}，截图：${SHOTS}"; exit 1; fi
 echo "都过了。"

@@ -123,6 +123,10 @@ fn stage_root(dirs: &AppDirs) -> PathBuf {
 
 /// 把一个目录暂存起来（拷一份），校验清单。
 pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
+    stage_dir_with(dirs, src, true)
+}
+
+fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     let m = AppManifest::load(src)?;
     // 一个端口只给一个 app：别的 app 占着，后装的装不上（ADR 0035）。同名的是换版本，不算。
     if m.app.listen != 0 {
@@ -133,7 +137,9 @@ pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
     let id = format!("{}-{}", m.app.name, std::process::id() ^ (chrono::Local::now().timestamp() as u32));
     let dst = stage_root(dirs).join(&id);
     copy_dir(src, &dst)?;
-    check_binary(&m, &dst)?;
+    if built {
+        check_binary(&m, &dst)?;
+    }
     Ok(Staged {
         id,
         app: describe(&m, &dst, false),
@@ -143,6 +149,15 @@ pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
 
 /// 把一个 .tar.gz 暂存起来：解开、找 app.toml、校验清单。
 pub fn stage_tgz(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
+    stage_tgz_with(dirs, bytes, true)
+}
+
+/// 集市的包：只带 `.wasm`，本机码在 commit 之前由设备自己编（ADR 0039）。所以这里不查可执行文件在不在。
+pub fn stage_tgz_unbuilt(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
+    stage_tgz_with(dirs, bytes, false)
+}
+
+fn stage_tgz_with(dirs: &AppDirs, bytes: &[u8], built: bool) -> Result<Staged> {
     let tmp = stage_root(dirs).join(format!(".unpack-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).with_context(|| format!("建不了 {}", tmp.display()))?;
@@ -171,7 +186,7 @@ pub fn stage_tgz(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
             }
         }
     };
-    let r = stage_dir(dirs, &root);
+    let r = stage_dir_with(dirs, &root, built);
     let _ = std::fs::remove_dir_all(&tmp);
     r
 }
@@ -375,6 +390,21 @@ mod tests {
         assert_eq!(list[0].title, "测试");
         uninstall(&dirs, "demo").unwrap();
         assert!(installed(&dirs).is_empty());
+        let _ = std::fs::remove_dir_all(src.parent().unwrap());
+    }
+
+    /// 集市的包只有 `.wasm`，没有可执行文件：只有集市那条路收（ADR 0039），别的路照旧要本机码。
+    #[test]
+    fn only_the_market_stages_a_package_without_native_code() {
+        let (_d, dirs) = dirs();
+        let src = make_app(&std::env::temp_dir().join(format!("qapps-unbuilt-{}", std::process::id())), "demo");
+        std::fs::remove_file(src.join("bin/demo")).unwrap();
+        std::fs::write(src.join("bin/demo.wasm"), b"\0asm").unwrap();
+        let tgz = pack(&src).unwrap();
+        assert!(format!("{:#}", stage_tgz(&dirs, &tgz).unwrap_err()).contains("可执行文件不存在"));
+        let st = stage_tgz_unbuilt(&dirs, &tgz).unwrap();
+        assert!(Path::new(&st.path).join("bin/demo.wasm").is_file());
+        discard(&dirs, &st.id);
         let _ = std::fs::remove_dir_all(src.parent().unwrap());
     }
 

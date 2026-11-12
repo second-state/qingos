@@ -1393,3 +1393,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 坑：服务端有一张设备认得的宿主函数的单子（`src/pkg.ts` 的 `HOST`）。qmcp 或 qfull 加了 `qing.*` 函数，那边也要加。
 - 验了：31 个测试在 Workers 运行时里过。`wrangler dev` 上发了一个 SDK 打的包，QEMU 的测试钥匙验得过签名，包的 sha256 对得上。
 - 没做：部署、正式钥匙、GitHub 的 OAuth app。QEMU 里从 `wrangler dev` 装，跟着第 4 步做。
+
+## 2026-11-12 集市第 4 步：SDK 发布到集市
+
+- vibeplay-sdk 加了 `login`、`publish`、`status`、`unpublish`（`cli/src/market.rs`）。登录走 GitHub 设备码，令牌存 `~/.config/vibeplay/market.json`。
+- `publish` 先在电脑上查清单、不开窗口跑 600 帧、截三张图，再打不带 `.cwasm` 的包上传。条款第一次发布时在终端里答一次。
+- 模板的清单加了 `description`。SDK 顺手修了一个毛病：路径经过符号链接（macOS 的 `/var`）时找不到编出来的 `.wasm`。
+- 走通时发现设备的毛病：`stage_tgz` 要包里先有可执行文件，集市的包只有 `.wasm`，装不上。
+  第 2 步的假包都带一个坏的 `.cwasm`，所以没碰到。加了 `qcore::apps::stage_tgz_unbuilt`，只给集市用。假包现在只有 plain 带 `.cwasm`。
+- 新脚本 `image/market-api-test.sh`：起服务端的 `wrangler dev`，SDK 发一个新游戏，QEMU 里装上、打开，屏上是它。
+- 两个脚本的截图读法有毛病：`bytes.split()` 会吃掉开头像空白的像素。改成按头的格式读。
+- 验了：cargo test、clippy、两个 lint、demo-day 七场景；`market-test.sh` 和 `market-api-test.sh` 都过；SDK 的测试和 clippy。
+- 没做：设备装完还没告诉服务端（`/v1/installed`），所以装了几次一直是 0。部署、正式钥匙、GitHub 的 OAuth app 也没做。

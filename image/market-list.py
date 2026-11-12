@@ -3,8 +3,8 @@
 
   python3 -I image/market-list.py <私钥.pem> <wasm> <输出目录> <seq> <app> [<app> ...] [--stop 名字] [--bad-sig] [--bad-sha 名字]
 
-一个 <app> 写成 名字:版本[:清单里多加的一行，\\n 换行]。每个包里放同一个 wasm，
-包里的 .cwasm 故意是坏的：设备要从 .wasm 编（ADR 0039），用了包里的 .cwasm 就起不来。
+一个 <app> 写成 名字:版本[:清单里多加的一行，\\n 换行]。每个包里放同一个 wasm，不带 .cwasm（和 SDK 发的一样）。
+plain 的包带一个坏的 .cwasm：设备要从 .wasm 编（ADR 0039），用了包里的 .cwasm 就起不来。
 清单里写了 listen、mdns 这些，列表的 permissions 照着写。
 """
 
@@ -55,7 +55,9 @@ for spec in apps:
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         add(tar, "app.toml", manifest.encode())
         add(tar, f"bin/{name}.wasm", wasm_bytes)
-        add(tar, f"bin/{name}.cwasm", b"\x7fELF this is not native code from the author")
+        # 集市的包本来不带 .cwasm（SDK 的 publish 不打）。plain 带一个坏的：设备不能用它。
+        if name == "plain":
+            add(tar, f"bin/{name}.cwasm", b"\x7fELF this is not native code from the author")
     pkg = buf.getvalue()
     path = f"pkg/{name}-{version}.vp"
     (out / path).write_bytes(pkg)

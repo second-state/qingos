@@ -1413,3 +1413,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 服务端的 `/v1/stats` 带上最新版本的日期，「新的」那一栏按它排。
 - 验了：本机 `wrangler dev` 加两个 SDK 发的游戏，浏览器里看列表、详情、网页里玩、举报、计数；日文在手机宽度下不横着滚。
 - 没做：上线（网站合进 main 就部署，要等服务端部署）；从网页经蓝牙、USB 线装（ADR 0040，真机到了做）；日文的点阵字没重出。
+
+## 2026-11-13 集市的服务端上线
+
+- 域名从 `market.` 改成 `api.vibeplay.korekore.ai`（dragon 定），和 Worker 同名。SDK、网站、服务端、调研文档都改了。还没出过带集市的镜像，改了不用换镜像。
+- GitHub 上建了 OAuth app「VibePlay Market」，在 second-state 名下，开了设备码登录。不用 client secret。
+- 正式钥匙：私钥 `~/.config/qing/market-signing.key`（dragon 的 Mac，和 OTA 私钥放一起），公钥 `image/market-keys/vibeplay.pub`。管理员口令 `~/.config/qing/market-admin.token`。
+- 部署走 Cloudflare 的 Workers Builds（dragon 要的）：连着 second-state/vibeplay-api，推 main 先跑测试，再迁表、部署。预览构建关着，因为它连线上的 D1。
+- 上线时发现：没人发过时 `list.json` 是 404，掌机当成连不上。改成第一次请求时签一份空列表，只写一次。
+- 验了：第二次推 main 70 秒后自动上线；线上列表拿仓库里的公钥验得过签名；设备码登录、`/v1/stats`、`/admin` 的口令都对。
+- 没验：真作者从 SDK 登录、发布到线上（要人在 GitHub 上点授权）；掌机连线上集市。

@@ -43,7 +43,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，约 11-18 到 11-20 到货）：ADR 0030 到 0033。
   - QEMU 里做完第 1 到 5 步：`PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 验。
   - 板子 `rg34xxsp` 编通了，没上板。到货照 `image/machine/game/README.md`「到货」做。
-  - 还没做：没电前自动存、摇杆。剩下的等硬件。
+  - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。
   - 做游戏的工具和游戏在公开的 `../vibeplay-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
   - 网站在 `../vibeplay-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay.korekore.ai 。Stripe 由 dragon 的同事配。

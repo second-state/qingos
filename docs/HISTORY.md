@@ -1347,3 +1347,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 舵机型号 HD-1910-C001（dragon 发的商品页）：4–8.4 伏，TTL 总线，7.4 伏时堵转 2 安。和 ADR 0021 的 1910 对得上。
   协议是不是飞特 SCS、位置是不是一圈 4096 步，scan 读出来才知道：型号和位置的数乱，就是寄存器表或字节序不一样。
 - README 里「嘴的舵机 16 号」改成 34 号，和代码一样。
+
+## 2026-11-12 游戏机：没电前自动存（ADR 0030 第 20 条）
+
+- 电量低到关机线（3%，没在充电）、盖子合上 30 分钟，系统先替开着的整屏 app 存 `auto.sav`，再关机。下次打开问接着玩。
+- 和人选「关机」走同一条路（`view::power_watch` 调 `auto_save`）。画屏的线程十秒看一次。
+- 电池读 `/sys/class/power_supply` 的 `capacity` 和 `status`。只有 Discharging 算没在充电。
+- QEMU 里没有电池：开发者模式的控制台加了 `POST /api/battery`。`image/game-test.sh` 末尾验：在充电不关，没在充电关，关前存了一份。
+- 验了：cargo test、clippy、两个 lint 干净；单元测试验电量、充电、盖子合着的时间、开过盖从头算。
+- 没验：真电池。AXP717 报的电量准不准、合盖时多费电，到了真机再看，3% 和 30 分钟可能要改。
+- 同一天本机目录改名 `../vibeplay-sdk`、`../vibeplay-site`。Cloudflare 上的旧项目 `vibegame` 删了，dragon 同意的。

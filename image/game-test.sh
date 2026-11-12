@@ -5,7 +5,7 @@
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   合上盖子屏黑、按键不算，打开接着玩（ADR 0030 第 22 条）；
-#   B 退出回家；再选第一款游戏开。
+#   B 退出回家；再选第一款游戏开；电量低到关机线（在充电不算），替它存一份再关机（ADR 0030 第 20 条）。
 # block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像预装的整屏 app 后面。
 #
 #   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
@@ -270,6 +270,16 @@ for _ in 1 2 3 4; do mon "sendkey up"; sleep 0.4; done
 mon "sendkey x"; sleep 3
 shot 6-sample
 check "选第一款游戏开，换了一屏" differs 5-exit 6-sample
+# 没电前自动存（ADR 0030 第 20 条）。QEMU 没有电池：开发者模式的控制台 /api/battery 替它报。运行时十秒看一次电池。
+code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+battery() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"percent\":$1,\"charging\":$2}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/battery"; }
+battery 2 true; sleep 12
+! clean | grep -q "电量低到关机线"; check "电量低但在充电，不关机" test $? -eq 0
+battery 2 false
+check "电量低到关机线，运行时说要关机" wait_for "电量低到关机线，存档后关机" 15
+check "关机前替第一款游戏存了一份" wait_for "关机前存档 /var/qing/saves/.*/auto.sav" 5
+for _ in $(seq 30); do kill -0 $Q 2>/dev/null || break; sleep 1; done
+! kill -0 $Q 2>/dev/null; check "QEMU 自己退了（关机了）" test $? -eq 0
+exec 3>&-
 cat "$OUT/game.log" "$LOG" | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
-printf '/quit\n' >&3; sleep 2
 if [ -z "$fail" ]; then echo "== 整屏 app 在 QEMU 里走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $OUT/game.log、$LOG 和 $SHOTS"; exit 1; fi

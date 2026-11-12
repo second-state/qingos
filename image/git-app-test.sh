@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 从别的仓库钉进镜像的 app（[[image.git]]，image/build.sh）在 QEMU 里验：装上了，开到前台，端口开着，连进去能收到一行。
-#   PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出镜像
-#   image/git-app-test.sh                         # VibeGame：连上就收到 link.noise 那一行
+#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出镜像
+#   image/git-app-test.sh                         # VibePlay：连上就收到 link.noise 那一行
 #   APP=echo EXPECT=ping image/git-app-test.sh    # 测试 app echo：发 ping，收回 ping
 # 宿主机的 7342 转到虚拟机的 7342（PORT= 换）。开发者模式开着：控制台的 /api/full 替人开 app。
 set -uo pipefail
@@ -12,7 +12,7 @@ EXPECT=${EXPECT:-link.noise}
 PORT=${PORT:-7342}
 LOG=$OUT/git-app.log
 FIFO=$OUT/git-app.fifo
-[ -f "$OUT/rootfs/apps/$APP/app.toml" ] || { echo "镜像里没有 $APP：先 PRODUCT=vibegame MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+[ -f "$OUT/rootfs/apps/$APP/app.toml" ] || { echo "镜像里没有 $APP：先 PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
 rm -f "$FIFO"; mkfifo "$FIFO"
 ( QING_TOUCH=0 QING_SCREEN=720x480 QING_MONITOR=$OUT/git-app-monitor.sock QING_DEV=1 ARCH=arm64 \
   QING_FWD="tcp:127.0.0.1:$PORT-:$PORT" image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!

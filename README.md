@@ -25,7 +25,7 @@ Permissions, confirmations and logs stay on the device.
 |---|---|---|
 | **Tablet** | Arduino UNO Q, Media Carrier, 8-inch portrait touch screen | A desk screen for the home. The first product is a family display that shows family photos and moments. |
 | **Robot** | VibeDuck, based on the XGO-Duck robot kit | A small duck robot. It walks, looks around, sings and avoids edges. A phone app controls it. The hardware is not here yet, so it runs in a MuJoCo simulation. |
-| **Game handheld** | Anbernic RG 34XXSP | VibeGame, a pixel game handheld. Each game is a full-screen wasm app. The hardware is not here yet, so it runs in QEMU. |
+| **Game handheld** | Anbernic RG 34XXSP | VibePlay, a pixel game handheld. Each game is a full-screen wasm app. The hardware is not here yet, so it runs in QEMU. |
 
 The tablet runs QingOS every day. It gets updates over Wi-Fi.
 
@@ -57,7 +57,7 @@ The image scripts and the acceptance tests are in [image/README.md](image/README
 | `firmware/` | The firmware for the microcontrollers |
 
 The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/second-state/qingos-sdk).
-The tools for games are in [vibegame-sdk](https://github.com/second-state/vibegame-sdk).
+The tools for games are in [vibeplay-sdk](https://github.com/second-state/vibeplay-sdk).
 
 ## More to read
 

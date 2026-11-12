@@ -160,7 +160,7 @@ pub struct AppSection {
     pub lan: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035）：1024 以上，一个 app 一个。0 是不等。
     pub listen: u16,
-    /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibegame._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
+    /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
     pub mdns: String,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
@@ -374,8 +374,8 @@ mod app_scan_tests {
             std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n{extra}\n")).unwrap();
             AppManifest::load(&dir)
         };
-        let m = load("listen = 7342\nmdns = \"_vibebuddy-vibegame._tcp\"").unwrap();
-        assert_eq!((m.app.listen, m.app.mdns.as_str()), (7342, "_vibebuddy-vibegame._tcp"));
+        let m = load("listen = 7342\nmdns = \"_vibebuddy-vibeplay._tcp\"").unwrap();
+        assert_eq!((m.app.listen, m.app.mdns.as_str()), (7342, "_vibebuddy-vibeplay._tcp"));
         assert_eq!(m.process(&dir).listen, 7342);
         assert_eq!(load("").unwrap().app.listen, 0, "不写是不等");
         for bad in ["listen = 80", "listen = 70000", "mdns = \"_x._tcp\"", "listen = 7342\nmdns = \"_x._udp\"", "listen = 7342\nmdns = \"x._tcp\"", "listen = 7342\nmdns = \"_X._tcp\""] {

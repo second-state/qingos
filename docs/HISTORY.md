@@ -1323,6 +1323,19 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   VibePlay 的游戏和 vibegame-app 都有自己的 target，不受影响。
 - 没验：真掌机的屏、VibeBuddy 的 app 换成固件画屏代码以后的样子（另一个会话做）。
 
+## 2026-11-12 VibeGame 改名 VibePlay：SDK、镜像、文档
+
+- 名字不好做 SEO，有些品牌占了。dragon 定：命令、协议、代码里的名字都改。产品没发版，现在改最便宜。
+- vibeplay-sdk 2a92af5（second-state/vibeplay-sdk#3），tag v0.3.0：crate `vibeplay`、`vibeplay-cli`，命令 `vibeplay`，包 `.vp`。
+  版本升到 0.3.0：`vibeplay new` 按 tag 拿库，v0.2.0 的 tag 里库还叫 vibegame。
+- QingOS：产品 `PRODUCT=vibeplay`（目录 `image/product/vibeplay`）；机型配置 `[image] vp`、`[card] ext = "vp"`；预装包 `image/packages/*.vp`，用新命令 `vibeplay pack` 重打。
+  文档、测试脚本、注释里的名字跟着改。mDNS 的例子写 `_vibebuddy-vibeplay._tcp`。ADR 正文不改，0034、0035 末尾各加一行。
+- 镜像的 VibeBuddy 先钉 051c6fd（#262 合了以后，掌机照盒子画屏）。它的改名 PR（#263：目录 `vibeplay-app/`、新的 mDNS 名字）合了再钉一次。
+- 验了：cargo test 351 个过，clippy、boundary-lint、language-lint 干净；SDK 在干净的克隆里 74 个测试过。
+  出镜像，`image/git-app-test.sh`、`image/frame-test.sh` 全过；QEMU 里截了 VibeBuddy 两套主题（robot、korekore）的主屏、菜单、配对码，画面在 720×480 的屏中间。
+- 截图的办法：状态盘上先放 `data/vibebuddy/settings`（定主题）和 `computers`（一台假电脑，才有主屏和菜单）。QEMU 的 `sendkey` 要按住 300 毫秒，100 毫秒有时收不到。
+- 没验：真掌机。app 屏上的字还写 VIBEGAME，等 #263。
+
 ## 2026-11-12 小黄鸭的舵机先到了：开发机上查舵机的脚本
 
 - 到了：外壳（打印件）、15 个舵机、微雪的总线舵机调试板、螺丝、舵机线、轴承（大 11、小 10）。扩展板和电池没到。

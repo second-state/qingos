@@ -25,7 +25,7 @@ QingOS 是一个 agentic 操作系统，跑在 Linux 内核上。
 |---|---|---|
 | **平板电脑** | Arduino UNO Q、Media Carrier、8 寸竖屏触摸屏 | 放在家里桌上的屏。第一个产品是家庭时光屏，放家人的照片和动态。 |
 | **机器人** | 小黄鸭 VibeDuck，照 XGO-Duck 套件 | 一只小鸭子机器人。会走、东张西望、唱歌，到边上会停。手机 app 控制它。硬件还没到，现在在 MuJoCo 仿真里跑。 |
-| **游戏掌机** | Anbernic RG 34XXSP | VibeGame 像素游戏掌机。一款游戏是一个整屏的 wasm app。硬件还没到，现在在 QEMU 里跑。 |
+| **游戏掌机** | Anbernic RG 34XXSP | VibePlay 像素游戏掌机。一款游戏是一个整屏的 wasm app。硬件还没到，现在在 QEMU 里跑。 |
 
 平板电脑每天跑着 QingOS，走 Wi-Fi 升级。
 
@@ -57,7 +57,7 @@ image/build.sh && image/run.sh # 出镜像，在 QEMU 里开机
 | `firmware/` | 单片机的固件 |
 
 写 app 的库（qtypes、qapp、qfull）在 [qingos-sdk](https://github.com/second-state/qingos-sdk)。
-做游戏的工具在 [vibegame-sdk](https://github.com/second-state/vibegame-sdk)。
+做游戏的工具在 [vibeplay-sdk](https://github.com/second-state/vibeplay-sdk)。
 
 ## 再往下读
 

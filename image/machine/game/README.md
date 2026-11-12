@@ -12,7 +12,7 @@
 | 十字键选按钮，A 按，B 回；菜单键叠菜单层 | `crates/qscreen` | `image/game-test.sh` |
 | 随时存档、关机前存、下次问接着玩 | `crates/qmcp`、`crates/qscreen` | `image/game-test.sh`（开两次机） |
 | 截图键、音量键、亮度 | `crates/qscreen/src/input.rs` | 单元测试、`image/game-test.sh` |
-| 像素主题 | 产品 `vibegame` | `cargo test -p qscreen pixel_theme` |
+| 像素主题 | 产品 `vibeplay` | `cargo test -p qscreen pixel_theme` |
 | 合盖停，开盖接着（ADR 0030 第 22 条） | `crates/qscreen`（`SW_LID`） | `image/game-test.sh`，盖子用控制台 `/api/lid` 替 |
 | 键码能在机型配置里改 | `[screen.keys]`、`crates/qscreen/src/input.rs` | `cargo test -p qscreen machine_keys` |
 | 预装 VibeBuddy 的 app（ADR 0035）：从 second-state/vibebuddy 钉住的提交编进去 | `qing.toml` 的 `[[image.git]]`、`image/build.sh` | `image/git-app-test.sh` |

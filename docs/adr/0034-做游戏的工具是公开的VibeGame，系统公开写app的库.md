@@ -73,3 +73,5 @@
 - **只公开从 `qapp` 拆出来的一个小核**：要改一遍 `qapp` 的结构，所有 app 重测。`qapp` 本来就是写 app 用的，`qtypes` 只是类型，没有要藏的（dragon 定）。
 - **源码留在 QingOS，用脚本单向拷进 `qingos-sdk`**：开发省事，但 GitHub 上看着是两份代码，公开仓库里的代码不在那里改。dragon 定：代码在它该在的仓库里改。
 - **SDK 用机型的名字（RG34XXSP）**：换硬件就要改名，那也是别人的产品名。
+
+2026-11-12：产品改名 VibePlay（名字不好做 SEO）。仓库是 second-state/vibeplay-sdk，命令是 `vibeplay`，包是 `.vp`。这里的正文是当时的记录，不改。

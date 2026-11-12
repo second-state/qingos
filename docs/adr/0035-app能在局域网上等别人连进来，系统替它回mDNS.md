@@ -52,3 +52,5 @@
 - qcore 的清单、qmcp 的 wasm 宿主函数、qnet 的 mDNS、qingos-sdk 的 qapp 和 qfull、设置页都要改。
 - VibeBuddy 的掌机 app 用 `qapp` 的 `listen`、`mdns_set`、`random` 写，照这里的事件格式收。
 - 以后别的 app 要被局域网里的设备找到（比如手机直连），照这一份做。
+
+2026-11-12：产品改名 VibePlay。VibeBuddy 的掌机 app 改到 `vibeplay-app/`，mDNS 服务改成 `_vibebuddy-vibeplay._tcp`。这里的正文是当时的记录，不改。

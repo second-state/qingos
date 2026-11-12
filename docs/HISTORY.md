@@ -1422,4 +1422,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 部署走 Cloudflare 的 Workers Builds（dragon 要的）：连着 second-state/vibeplay-api，推 main 先跑测试，再迁表、部署。预览构建关着，因为它连线上的 D1。
 - 上线时发现：没人发过时 `list.json` 是 404，掌机当成连不上。改成第一次请求时签一份空列表，只写一次。
 - 验了：第二次推 main 70 秒后自动上线；线上列表拿仓库里的公钥验得过签名；设备码登录、`/v1/stats`、`/admin` 的口令都对。
-- 没验：真作者从 SDK 登录、发布到线上（要人在 GitHub 上点授权）；掌机连线上集市。
+- 线上走了一遍整个流程：SDK 用 dragon 的 GitHub 登录，发测试游戏 markettest，网页（本机起的页连线上的 API）上看到、网页里玩、计数加一；
+  QEMU 用 `QING_MARKET_URL=https://api.vibeplay.korekore.ai` 出镜像，从线上集市装上、打开，画面对；举报和 `/admin` 标记处理过都对；最后下架，列表空了。
+- markettest 这个名字留在线上 D1 里，归 longzhi。

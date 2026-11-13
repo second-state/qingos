@@ -67,7 +67,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 和别人不一样的三个想法 11-13 定了顺序：先做「等 agent 的时候玩」，再做「每个游戏都能改」，「借卡带」放最后。见 `docs/research/differentiation-2026-11-13.md`。
 第一步 11-13 做了（ADR 0042）：镜像里带的等连 app 能在后台收连接，用 `call_person` 停下前台的游戏叫人，`image/call-test.sh` 验。VibeBuddy 11-13 接上了（second-state/vibebuddy#266）：agent 要人或出错时，正在玩的游戏停下叫人。
 「借卡带」11-13 先做了（ADR 0043，dragon 说「做想法3吧」）：集市加一栏「附近」，开着时同一个 Wi‑Fi 上的掌机互相装集市的游戏，包对着自己的签名列表验。`image/nearby-test.sh` 验。只在 QEMU 里验过，要两台真掌机。
-「每个游戏都能改」dragon 11-13 说先放一放：集市收不收源码、作者愿不愿意公开，dragon 在想。半成品在 vibeplay-api 本地分支 `claude/source`，没推。
+「每个游戏都能改」11-13 先做了第一步（ADR 0044）：`vibeplay publish --source` 公开源码，只收列出的文件，存在集市的 R2 里。下一步是「改一改」本身。
 以后做：key 的保护、状态盘加密。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。
 还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭和游戏机的真硬件。

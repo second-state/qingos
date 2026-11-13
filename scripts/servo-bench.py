@@ -7,10 +7,14 @@
   scripts/servo-bench.py --port /dev/cu.usbserial-XXXX scan            查总线上有哪些号：型号、位置、电压、温度
   scripts/servo-bench.py --port ... set-id 1 12                        把 1 号改成 12 号（存在舵机里）
   scripts/servo-bench.py --port ... wiggle 12                          12 号上力，左右转一点，回到原处，放松
+  scripts/servo-bench.py --port ... wiggle                             总线上每个舵机一个一个转一下
+  scripts/servo-bench.py --port ... center                             总线上每个舵机一个一个转到中位 2048，再放松
 
 插着 USB 时，蓝色端子不要再接别的电源：两个电源连在一起，电流会倒灌。换舵机前先拔 USB。
 改号时总线上只插那一个舵机：同号的两个一起回话，读到的是乱的。
-wiggle 只在没装腿时用：装上腿以后关节可能顶住。
+wiggle、center 只在没装腿时用：装上腿以后关节可能顶住。一次转一个舵机。
+USB 供电时总线上只接一两个：串上五个，电压掉到 3.8 伏，低于舵机自己的下限 4.0 伏，舵机不出力。
+装舵盘之前先 center：舵盘按齿装，舵机不在中位，零点就差几个齿。center 以后别再拧舵机的轴。
 """
 
 import argparse
@@ -27,9 +31,14 @@ BAUD = 1_000_000
 IOSSIOSPEED = 0x80085402  # macOS 设任意波特率的 ioctl
 PING, READ, WRITE = 0x01, 0x02, 0x03
 ADDR_MODEL, ADDR_ID, ADDR_TORQUE, ADDR_GOAL, ADDR_LOCK = 3, 5, 40, 42, 55
+ADDR_MIN_VOLT = 15  # 电压低于它（0.1 伏），舵机报错、不出力
+ADDR_VOLT = 62
 ADDR_PRESENT = 56  # 位置 2 + 速度 2 + 负载 2 + 电压 1（0.1 伏）+ 温度 1（°C）
 DUCK_IDS = [10, 11, 12, 13, 14, 20, 21, 22, 23, 24, 30, 31, 32, 33, 34]  # 和 duck.cpp 的 IDS 一样
 WIGGLE = 300  # 左右各转这么多步（一圈 4096 步，约 26°）
+CENTER = 2048
+SPEED = 500  # 步/秒
+NEAR = 10  # 离目标这么多步以内算到了
 
 
 def packet(sid, inst, params=b""):
@@ -136,25 +145,81 @@ def set_id(bus, a):
     return 0
 
 
+def position(bus, sid):
+    got = bus.read(sid, ADDR_PRESENT, 2)
+    return None if got is None else got[0] | got[1] << 8
+
+
+def move(bus, sid, goal):
+    """转到 goal，等它停下，返回读到的位置。调用的人负责上力、放松。"""
+    start = position(bus, sid)
+    bus.write(sid, ADDR_GOAL, [goal & 0xFF, goal >> 8, 0, 0, SPEED & 0xFF, SPEED >> 8])
+    time.sleep(0.3 + abs(goal - (start or 0)) / SPEED)
+    end = time.monotonic() + 1.0
+    pos = position(bus, sid)
+    while (pos is None or abs(pos - goal) > NEAR) and time.monotonic() < end:
+        time.sleep(0.05)
+        pos = position(bus, sid)
+    return pos
+
+
+def targets(bus, ids):
+    if ids:
+        return ids
+    found = [sid for sid in range(254) if bus.ping(sid)]
+    if not found:
+        print("总线上没有舵机回话：看 USB 插好没有，线两头插到底没有，插的是不是 TTL 口。")
+    return found
+
+
+def each(bus, ids, run):
+    """一个一个做，最后说哪几个不对。"""
+    ids = targets(bus, ids)
+    bad = []
+    for sid in ids:
+        start = position(bus, sid)
+        if start is None:
+            print(f"{sid:3d} 号：没回话")
+            bad.append(sid)
+            continue
+        low, volt = bus.read(sid, ADDR_MIN_VOLT, 1), bus.read(sid, ADDR_VOLT, 1)
+        if low and volt and volt[0] < low[0]:
+            print(f"{sid:3d} 号：电压 {volt[0] / 10:.1f} 伏，低于它的下限 {low[0] / 10:.1f} 伏，不出力。"
+                  "少串几个，或者调试板直接插电脑。")
+            bad.append(sid)
+            continue
+        try:
+            bus.write(sid, ADDR_TORQUE, [1])
+            ok = run(sid, start)
+        finally:
+            bus.write(sid, ADDR_TORQUE, [0])
+        if not ok:
+            bad.append(sid)
+    if ids:
+        print("都对。" if not bad else f"不对的：{bad}。")
+    return 1 if bad or not ids else 0
+
+
 def wiggle(bus, a):
-    now = bus.read(a.id, ADDR_PRESENT, 2)
-    if now is None:
-        print(f"{a.id} 号没回话。")
-        return 1
-    start = now[0] | now[1] << 8
-    try:
-        bus.write(a.id, ADDR_TORQUE, [1])
+    def run(sid, start):
+        got = []
         for goal in (start + WIGGLE, start - WIGGLE, start):
             goal = max(0, min(4095, goal))
-            bus.write(a.id, ADDR_GOAL, [goal & 0xFF, goal >> 8, 0, 0, 0xF4, 0x01])  # 速度 500 步/秒
-            time.sleep(1.5)
-            got = bus.read(a.id, ADDR_PRESENT, 2)
-            pos = None if got is None else got[0] | got[1] << 8
-            print(f"要 {goal}，到了 {pos}")
-    finally:
-        bus.write(a.id, ADDR_TORQUE, [0])
-    print("放松了。")
-    return 0
+            got.append((goal, move(bus, sid, goal)))
+        ok = all(pos is not None and abs(pos - goal) <= NEAR for goal, pos in got)
+        steps = "，".join(f"要 {goal} 到 {pos}" for goal, pos in got)
+        print(f"{sid:3d} 号：{steps}{'' if ok else '  ← 没转到'}")
+        return ok
+    return each(bus, a.ids, run)
+
+
+def center(bus, a):
+    def run(sid, start):
+        pos = move(bus, sid, CENTER)
+        ok = pos is not None and abs(pos - CENTER) <= NEAR
+        print(f"{sid:3d} 号：从 {start} 转到 {pos}{'' if ok else '  ← 没转到 2048'}")
+        return ok
+    return each(bus, a.ids, run)
 
 
 def main():
@@ -167,8 +232,11 @@ def main():
     s.add_argument("new", type=int)
     s.set_defaults(fn=set_id)
     w = sub.add_parser("wiggle")
-    w.add_argument("id", type=int)
+    w.add_argument("ids", type=int, nargs="*", help="不给就是总线上所有的")
     w.set_defaults(fn=wiggle)
+    c = sub.add_parser("center")
+    c.add_argument("ids", type=int, nargs="*", help="不给就是总线上所有的")
+    c.set_defaults(fn=center)
     a = p.parse_args()
     if not a.port:
         ports = sorted(set(glob.glob("/dev/cu.usbserial*") + glob.glob("/dev/cu.wchusbserial*") + glob.glob("/dev/cu.usbmodem*")))

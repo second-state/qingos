@@ -19,7 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView};
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer};
 pub use view::{Page, Sys, Tab};
 
 /// 屏上最后画的一帧的像素（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
@@ -1281,6 +1281,8 @@ impl Face {
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
                             }
+                            // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
+                            view::market::sync_nearby(&mut v);
                             if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
                                 power_at = Some(Instant::now());
                                 view::power_watch(&mut v, &bus3, power(), Instant::now());

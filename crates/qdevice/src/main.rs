@@ -514,6 +514,7 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            nearby_peer: Some(Arc::new(market::add_peer) as Arc<dyn Fn(&str) -> bool + Send + Sync>),
             ask_install: {
                 #[cfg(feature = "screen")]
                 {
@@ -557,7 +558,7 @@ async fn main() -> Result<()> {
         // 真模型但没 key：屏上状态行提醒。假模型不算。
         f.no_model(cfg.model.backend != "mock" && cfg.model.api_key().is_err());
         // 集市（ADR 0037）：镜像写了地址才有。屏上发请求，market 模块去做。
-        let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle()));
+        let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle(), &cfg.device.name));
         f.ready(qscreen::Ready {
             footer,
             info,

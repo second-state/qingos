@@ -17,7 +17,7 @@ vp = ["courier", "ironcamp", "skyfire", "thunder"]
 [[image.git]]
 name = "vibebuddy"
 repo = "https://github.com/second-state/vibebuddy"
-rev = "6532f4dd5d6e1d6d3198e4efcc2dc574fdabd170"   # main，合了 #263 以后：改名 VibePlay，目录 vibeplay-app
+rev = "08c4e5b72f765a48653f89d77b256deb5338e15d"   # main，合了 #266 以后：后台收连接，要人时叫人（ADR 0042）
 dir = "vibeplay-app"
 
 [device]

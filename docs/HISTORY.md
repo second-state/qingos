@@ -1470,3 +1470,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - qingos-sdk 加 `qapp::host::call_person`（second-state/qingos-sdk#2），开发机上的 Player 也认。
 - 验了：qmcp、qscreen、qcore 的单元测试；cargo test（除 qinit）、两个 lint、demo-day 七场景；`image/listen-test.sh` 照旧过；新的 `image/call-test.sh` 在 QEMU 里过（第一次 A 没反应：游戏在前台时十字键只交给菜单层，补上叫人的层）。
 - 还没做：VibeBuddy 那边加 `background` 和叫人（要等 SDK 合进 main）。
+
+## 2026-11-13 VibeBuddy 接上叫人，镜像钉 08c4e5b
+
+- dragon 说合并、接 VibeBuddy。按顺序合了 second-state/qingos-sdk#2、longzhi/qingos#156（Cargo.lock 钉到 SDK 的 3ff0fe2，不带本机 patch 编过）。
+- VibeBuddy（second-state/vibebuddy#266，合了，08c4e5b）：清单加 `background = true`；要人、出错，而且这一屏是新的时，调 `call_person`。
+  盒子在说话（`quiet`）、重连后补的那一下（`suppress_audio`）、做完了，都不叫。电脑和 Linux 的 app 不用改。
+- 镜像钉到 08c4e5b。`image/git-app-test.sh` 加 `FRONT=`：`FRONT=skyfire` 开着别的游戏连 VibeBuddy，照样收到 `link.noise`。
+- 验了：VibeBuddy 的测试和 clippy、它的 CI（vibeplay-app、mac-app）；QEMU 里 `git-app-test` 两种都过。
+- 没验：真的 daemon 配对以后发「要人」、掌机上叫出来那一下。配对要读屏上的码，QEMU 里没做；叫人这一段由两边的单元测试和 `image/call-test.sh` 盖住。

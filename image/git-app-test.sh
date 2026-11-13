@@ -3,12 +3,14 @@
 #   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出镜像
 #   image/git-app-test.sh                         # VibePlay：连上就收到 link.noise 那一行
 #   APP=echo EXPECT=ping image/git-app-test.sh    # 测试 app echo：发 ping，收回 ping
+#   FRONT=skyfire image/git-app-test.sh           # 写了 background 的（ADR 0042）：开着别的游戏，照样连得上
 # 宿主机的 7342 转到虚拟机的 7342（PORT= 换）。开发者模式开着：控制台的 /api/full 替人开 app。
 set -uo pipefail
 cd "$(dirname "$0")/.."
 OUT=image/out/unoq
 APP=${APP:-vibebuddy}
 EXPECT=${EXPECT:-link.noise}
+FRONT=${FRONT:-$APP}
 PORT=${PORT:-7342}
 LOG=$OUT/git-app.log
 FIFO=$OUT/git-app.fifo
@@ -32,8 +34,11 @@ apps=$(curl -s -H "X-Qing-Code: $code" "http://127.0.0.1:${QING_CONSOLE_PORT:-80
 check "$APP 装上了，在跑" python3 -I -c 'import json, sys
 a = [x for x in json.loads(sys.argv[1]) if x.get("name") == sys.argv[2]]
 sys.exit(0 if a and a[0].get("running") else 1)' "$apps" "$APP"
-curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"app\":\"$APP\"}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/full"
-check "开到前台：端口 $PORT 开了" wait_for "\[listen\] $APP $PORT 开了" 10
+if [ "$FRONT" != "$APP" ]; then
+  check "$APP 在后台收连接" wait_for "\[call\] $APP 在后台收连接" 10
+fi
+curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"app\":\"$FRONT\"}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/full"
+check "开了 ${FRONT}：${APP} 的端口 $PORT 开着" wait_for "\[listen\] $APP $PORT 开了" 10
 # 连上先等三秒，看它先说什么；没说就发一行 ping。收到的第一行要有 $EXPECT。
 got=$(python3 -I - "$PORT" <<'PY'
 import socket, sys

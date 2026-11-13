@@ -132,7 +132,7 @@ shot 8-open
 check "从集市开 plain，屏上是它的画面" mostly_game 8-open
 key esc z; sleep 1           # 菜单键叠上菜单层，B 退出
 open_market
-key left x; sleep 1          # 选中框从第一格往左是「已装的」
+key left left x; sleep 1     # 选中框从第一格往左是「附近」，再往左是「已装的」
 shot 8-installed
 key right x; sleep 2         # 第一行 nearby：开、卸载（最后那份列表里没有它，没有「更新」）
 check "卸了 nearby" wait_for "\[market\] 卸了 nearby" 10

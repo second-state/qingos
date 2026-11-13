@@ -1480,6 +1480,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：VibeBuddy 的测试和 clippy、它的 CI（vibeplay-app、mac-app）；QEMU 里 `git-app-test` 两种都过。
 - 没验：真的 daemon 配对以后发「要人」、掌机上叫出来那一下。配对要读屏上的码，QEMU 里没做；叫人这一段由两边的单元测试和 `image/call-test.sh` 盖住。
 
+## 2026-11-13 附近的掌机互相装集市的游戏（ADR 0043）
+
+- dragon 说做想法三。名字叫「附近」：集市的列表页加第三栏。开着这一栏时，这台掌机分享，也找附近的掌机。
+- 分享：系统在 7350 端口回 `/nearby/` 下的四样东西（列表、签名、能给的 app、包），只回私有地址；mDNS 回 `_qing-nearby._tcp`。
+- 收：对方的列表签名对、比自己新就收下；对方给的 app 要和自己的列表同一个版本、同一个 sha256 才列出来。装走集市那条路，包从对方拿。
+- 从集市装完，包留在 `/var/qing/market/pkg/`，卸了就删。qnet 的 mDNS 加了 `browse`。开发者模式下控制台有 `/api/nearby`，手动加一台（QEMU 不过组播）。
+- 改正研究那一页：第一版要连同一个 Wi‑Fi，不是「不用网」。蓝牙等真机。
+- 列表页第一格的选中号从 2 变成 3。`image/market-test.sh` 里去「已装的」改成往左按两下。
+- 第一次跑 `image/nearby-test.sh` 发现一个死锁：屏拿着自己的锁叫「关附近」，关的时候又去拿这把锁。改成屏自己清找到的掌机。
+- 验了：qcore、qnet、qconsole、qscreen 的单元测试；cargo test（除 qinit）、两个 lint；QEMU 里 `image/nearby-test.sh`。
+- 没验：两台真掌机；真 Wi‑Fi 上的 mDNS 找人（QEMU 里是手动加的）。qnet 的 mDNS 单元测试只在 Linux 上跑。
 ## 2026-11-13 小黄鸭的 15 个舵机都转过，停在中位
 
 - `servo-bench.py` 加 `center`（转到 2048 再放松），`wiggle` 能一次转总线上所有的。一个一个转，最后列出不对的。

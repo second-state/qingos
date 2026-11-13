@@ -203,6 +203,14 @@ pub struct Record {
     pub perms: Perms,
 }
 
+/// 一台掌机能给附近掌机的一个 app（ADR 0043 第 3 条，`/nearby/apps` 的一项）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Offer {
+    pub name: String,
+    pub version: String,
+    pub sha256: String,
+}
+
 /// 集市在状态盘上的东西。测试里换成临时目录。
 #[derive(Debug, Clone)]
 pub struct Disk {
@@ -255,10 +263,42 @@ impl Disk {
         let mut all = self.records();
         match r {
             Some(r) => all.insert(name.to_string(), r),
-            None => all.remove(name),
+            None => {
+                // 卸了：留着的包也删（ADR 0043 第 5 条）。
+                let _ = std::fs::remove_file(self.pkg(name));
+                all.remove(name)
+            }
         };
         std::fs::create_dir_all(&self.dir)?;
         write(&self.dir.join("from.json"), &serde_json::to_vec_pretty(&all)?)
+    }
+
+    /// 从集市装的 app 留着的包（ADR 0043 第 5 条）。附近的掌机从这里拿。
+    pub fn pkg(&self, name: &str) -> PathBuf {
+        self.dir.join("pkg").join(format!("{name}.vp"))
+    }
+
+    /// 能给附近掌机的：从集市装的、留着包、和列表里同一个版本和 sha256、不在停用单上（ADR 0043 第 4 条）。
+    pub fn shareable(&self) -> Vec<Offer> {
+        let Some(l) = self.list() else { return Vec::new() };
+        self.records()
+            .into_iter()
+            .filter(|(name, r)| l.stop(name).is_none() && l.app(name).is_some_and(|e| e.version == r.version && e.sha256.eq_ignore_ascii_case(&r.sha256)) && self.pkg(name).is_file())
+            .map(|(name, r)| Offer { name, version: r.version, sha256: r.sha256.to_lowercase() })
+            .collect()
+    }
+
+    /// 附近的掌机给的这些里，哪些能列出来：自己的列表里同一个版本、同一个 sha256，
+    /// 不在停用单上，自己没装这个版本（ADR 0043 第 6 条）。装得了装不了（被挡）由集市再查。
+    pub fn wanted(&self, offers: &[Offer]) -> Vec<Offer> {
+        let Some(l) = self.list() else { return Vec::new() };
+        let records = self.records();
+        offers
+            .iter()
+            .filter(|o| l.stop(&o.name).is_none() && l.app(&o.name).is_some_and(|e| e.version == o.version && e.sha256.eq_ignore_ascii_case(&o.sha256)))
+            .filter(|o| records.get(&o.name).is_none_or(|r| r.version != o.version))
+            .cloned()
+            .collect()
     }
 
     /// 停用单上的名字（最后收下的列表里的）。开机时这些 app 不起。
@@ -311,6 +351,30 @@ mod tests {
         assert_eq!(d.seq(), 5);
         d.accept(&list(6, &["a", "b"], &["a"]), "sig").unwrap();
         assert_eq!(d.stopped(), ["a"]);
+        let _ = std::fs::remove_dir_all(&d.dir);
+    }
+
+    #[test]
+    fn what_to_share_and_what_to_take_from_nearby() {
+        let d = disk("near");
+        d.accept(&list(2, &["a", "b", "c", "e"], &["c"]), "sig").unwrap();
+        let rec = || Some(Record { version: "1.0.0".into(), ..Default::default() });
+        for n in ["a", "b", "c"] {
+            d.set_record(n, rec()).unwrap();
+        }
+        std::fs::create_dir_all(d.dir.join("pkg")).unwrap();
+        for n in ["a", "c"] {
+            std::fs::write(d.pkg(n), b"vp").unwrap();
+        }
+        let names = |v: Vec<Offer>| v.into_iter().map(|o| o.name).collect::<Vec<_>>();
+        assert_eq!(names(d.shareable()), ["a"], "b 没留包，c 在停用单上");
+        let offer = |n: &str, v: &str| Offer { name: n.into(), version: v.into(), sha256: String::new() };
+        let got = d.wanted(&[offer("a", "1.0.0"), offer("c", "1.0.0"), offer("d", "1.0.0"), offer("e", "0.9.0"), offer("e", "1.0.0")]);
+        assert_eq!(names(got), ["e"], "a 装了这个版本，c 停了，d 不在列表里，e 0.9.0 版本对不上");
+        let bad = Offer { sha256: "ff".into(), ..offer("e", "1.0.0") };
+        assert!(d.wanted(&[bad]).is_empty(), "sha256 对不上列表");
+        d.set_record("a", None).unwrap();
+        assert!(!d.pkg("a").exists(), "卸了，包也删");
         let _ = std::fs::remove_dir_all(&d.dir);
     }
 

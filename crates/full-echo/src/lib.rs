@@ -1,5 +1,6 @@
 //! 等连的测试 app（docs/adr/0035）：整屏页上每个连着的连接画一个方块。
 //! 收到一行回同一行；收到 `bye` 关掉那条连接；收到 `random` 回 16 个随机字节的十六进制。
+//! 收到 `call 一句话` 就叫人（清单写了 background 才叫得成，ADR 0042），回 `called` 或 `not called`。
 //! 起来时把 mDNS 的实例名设成 `echo-test`，TXT 带 `v=1`。
 
 use qapp::full::{Frame, H};
@@ -18,6 +19,7 @@ pub fn answer(line: &str) -> Option<String> {
     match line {
         "bye" => None,
         "random" => Some(host::random(16).iter().map(|b| format!("{b:02x}")).collect()),
+        _ if line.starts_with("call ") => Some(if host::call_person(&line[5..], "") { "called" } else { "not called" }.to_string()),
         _ => Some(line.to_string()),
     }
 }
@@ -70,6 +72,8 @@ mod tests {
         assert_eq!(host::test::conn_sent(), vec![(1, "hello".to_string())]);
         assert_eq!(host::test::conn_closed(), vec![1]);
         assert_eq!(answer("random").unwrap().len(), 32);
+        assert_eq!(answer("call Claude needs you").as_deref(), Some("called"));
+        assert_eq!(host::test::called(), vec![("Claude needs you".to_string(), String::new())]);
         on(Event::Conn { id: 1, what: Conn::Close });
         assert!(CONNS.lock().unwrap().is_empty());
     }

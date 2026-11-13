@@ -73,6 +73,10 @@ fn english(s: &str) -> Option<&'static str> {
         "读档" => "Load",
         "退出" => "Quit",
         "按 A 接着玩，按 B 退出，十字键选" => "A to resume, B to quit, D-pad to move",
+        // 后台的 app 叫人（ADR 0042）
+        "叫你" => "Calling you",
+        "去看看" => "Go see",
+        "按 A 去看看，按 B 接着玩" => "A to go see, B to resume",
         "接着玩吗？" => "Resume?",
         "关机前替你存了一份" => "Saved when the device turned off",
         "从头开始" => "Start over",

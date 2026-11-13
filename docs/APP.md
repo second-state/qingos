@@ -271,6 +271,7 @@ vibeplay push <app>                                      # 推到开着开发者
 - 系统不看内容，不配对。谁能连进来、连进来能做什么，你自己管：VibeBuddy 用 Noise 握手，没配对的钥匙过不去。
   不做 TLS，要加密就在行里做。
 - 整屏 app 停下（不在前台、按了菜单键、合盖）时，系统关掉端口和所有连接，撤掉 mDNS。回到前台再开。
+  清单再写 `background = true` 的例外（docs/adr/0042），见下一节。
   普通的 app 装上就开，卸了才关。你的实例重建（panic、死循环）时，系统断掉所有连接：你记着的握手状态都没了，让对方重连。
 - 两个 app 要同一个端口，后装的装不上。
 - 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 来了 192.168.1.20`）。收发的内容不记。
@@ -278,6 +279,20 @@ vibeplay push <app>                                      # 推到开着开发者
 - 开发机上：`vibeplay run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
   连接上的事在每一帧开头交给你。`crates/full-echo` 是例子：收一行回一行，收到 `bye` 关掉。
 - 单元测试里：`host::test::conn_event(id, Conn::Line(..))` 排一件事，`pump()` 送进 app；`conn_sent()`、`conn_closed()`、`mdns()` 看你做了什么。
+
+### 不在前台也收连接，有事叫人
+
+清单在 `listen` 之外再写 `background = true`（docs/adr/0042）。只有镜像里带的 app 能写：后装的写了装不上，
+状态盘上的不算（开发者模式下算，给写 app 的人和验收用）。一台设备只给一个。
+
+- 不在前台、叠着菜单层时，端口、连接、mDNS 都留着，连接上的事照常交给你。只有合盖才撤，开盖再开。
+- 不在前台时一秒调两次 `qing_tick`，按键交 0，画面不上屏，声音不放。
+- `host::call_person("Claude needs you", "Claude 要你")` 叫人：前台的游戏停下（和菜单层一样，存档还在），
+  系统叠一层，写着你的名字和这句话，两个按钮「去看看」「接着玩」。「去看看」把你换到前台；B 或菜单键是接着玩。
+  英文和中文各一句，界面是哪种用哪种，中文空着用英文。最多 60 个字。字是系统画的，你画不了这一层。
+- 30 秒里最多叫一次。没写 `background`、合着盖、叫得太勤、text 空着回 false。你自己就在前台时不叠。
+- 日志：`[call] echo 在后台收连接`、`[call] echo 停下了 skyfire`、`[call] 人去看 echo`。那句话不记。
+- 单元测试里：`host::test::called()` 看你叫了什么。
 
 ### 让人直接开你：摇杆
 
@@ -523,7 +538,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
+`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。

@@ -206,6 +206,8 @@ pub trait FullApp: Send + Sync {
     fn save(&self) -> Result<Vec<u8>>;
     /// 读档。不是这一版存的就报错，说清楚。
     fn load(&self, save: &[u8]) -> Result<()>;
+    /// 盖子合上、打开。后台收连接的 app 合盖时撤端口（ADR 0042）。别的不用管。
+    fn lid(&self, _closed: bool) {}
 }
 
 /// 音量、亮度那一条（屏顶上居中，强调色是现在的值）；截图是屏边一圈白框，闪一下。直接画在要上屏的 RGBA 上。
@@ -656,6 +658,8 @@ pub(crate) struct View {
     pub full: Option<(String, Arc<dyn FullApp>)>,
     /// 整屏页上按了菜单键：系统层叠在上面，app 停着。
     pub full_menu: bool,
+    /// 后台的 app 在叫人（ADR 0042）：哪个 app、英文和中文的那句话、什么时候来的。有就叠一层，前台的游戏停着。
+    pub calling: Option<(String, String, String, Instant)>,
     /// 家只列整屏 app（ADR 0031）。
     pub home_full: bool,
     /// 机型有麦克风。没有就不画说话的东西。
@@ -787,6 +791,7 @@ impl Default for View {
             full_apps: Arc::new(Vec::new),
             full: None,
             full_menu: false,
+            calling: None,
             home_full: false,
             mic: true,
             tabs: true,
@@ -1066,6 +1071,11 @@ impl Face {
                         // 整屏页上：菜单键叠上系统层、再按收起；点屏也叠上（有触摸的设备靠它出来）。别的手势不给页。
                         if v.full.is_some() {
                             match g {
+                                // 叫人的那层上按菜单键：和「接着玩」一样收起。
+                                Gesture::Menu if v.calling.is_some() => {
+                                    view::act(&mut v, view::Act::CallBack, &bus2, None);
+                                    continue;
+                                }
                                 Gesture::Menu => {
                                     v.full_menu = !v.full_menu;
                                     if v.full_menu {
@@ -1073,13 +1083,13 @@ impl Face {
                                     }
                                     continue;
                                 }
-                                Gesture::Tap(..) if !v.full_menu => {
+                                Gesture::Tap(..) if !v.full_menu && v.calling.is_none() => {
                                     v.full_menu = true;
                                     continue;
                                 }
                                 // 电源键照常问关不关：关机前替 app 存一份。
                                 Gesture::Power => {}
-                                _ if !v.full_menu => continue,
+                                _ if !v.full_menu && v.calling.is_none() => continue,
                                 _ => {}
                             }
                         }
@@ -1283,11 +1293,16 @@ impl Face {
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。
                             // 每圈都取走：玩的时候按过的键不留到菜单层上。
                             let down = input::PRESSED.swap(0, std::sync::atomic::Ordering::SeqCst);
-                            let down = if v.lid_closed { 0 } else { down };
+                            // 叫人的那层刚叠上来：玩的时候正按着的键不算，免得一下就按到「去看看」（ADR 0042）。
+                            let fresh_call = v.calling.as_ref().is_some_and(|c| c.3.elapsed() < view::CALL_GRACE);
+                            let down = if v.lid_closed || fresh_call { 0 } else { down };
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
-                            if matches!(v.sys, Sys::InstallAsk { .. }) && v.focus.is_none() && down & input::KEY_A != 0 {
+                            if v.calling.is_some() && v.sys == Sys::None && down & input::KEY_B != 0 {
+                                // 叫人的那层上按 B：接着玩。
+                                view::act(&mut v, view::Act::CallBack, &bus3, None);
+                            } else if matches!(v.sys, Sys::InstallAsk { .. }) && v.focus.is_none() && down & input::KEY_A != 0 {
                                 // 装不装的问话上没出选中框时，A 就是「装」（排第一、强调色的那个）。
                                 view::act(&mut v, view::Act::Install(true), &bus3, None);
                             } else if menu && down & input::KEY_B != 0 {
@@ -1302,7 +1317,7 @@ impl Face {
                             } else if menu && v.focus.is_none() && v.slots.is_none() && down & input::KEY_A != 0 {
                                 v.full_menu = false;
                                 v.menu_note.clear();
-                            } else if (menu || power || v.full.is_none()) && down != 0 {
+                            } else if (menu || power || v.full.is_none() || v.calling.is_some()) && down != 0 {
                                 // 没有触摸也能用：十字键选按钮，A 按，B 回（ADR 0031）。
                                 let picked = {
                                     let h = hits.lock().unwrap();
@@ -1338,7 +1353,7 @@ impl Face {
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
-                            v.full.as_ref().filter(|_| !v.full_menu && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                            v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
                         };
                         if let Some(app) = live {
                             let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
@@ -1549,6 +1564,7 @@ impl Face {
                             v.said.push_str(&t);
                         }
                         Event::Volume(n) => v.volume = n,
+                        Event::CallPerson { app, text, text_zh } => view::call_person(&mut v, &app, &text, &text_zh),
                         Event::Ask(t) => {
                             v.ask = t;
                             // 问话来了，切到卡流让人看见。
@@ -1849,6 +1865,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.market_page == b.market_page
         && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
         && a.full_menu == b.full_menu
+        && a.calling.as_ref().map(|c| (&c.0, &c.1, &c.2)) == b.calling.as_ref().map(|c| (&c.0, &c.1, &c.2))
         && a.focus == b.focus
         && a.factory_ask == b.factory_ask
         && a.reset_ask == b.reset_ask

@@ -53,6 +53,10 @@ impl McpProcess {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
             let full_screen = spec.screen == "full";
+            // 后台收连接、叫人（ADR 0042）：要在 pause 之前定，停着的时候才知道端口留不留。
+            if spec.background && spec.listen != 0 {
+                app.set_background();
+            }
             // 整屏的 app 先停着：屏把它打开到前台才跑（ADR 0030 第 5 条）。普通的 app 现在就跑：写了 listen 的开端口。
             app.pause(full_screen);
             if full_screen {

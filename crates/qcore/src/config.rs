@@ -171,6 +171,8 @@ pub struct AppSection {
     pub listen: u16,
     /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
     pub mdns: String,
+    /// 不在前台也收连接，能用 `call_person` 叫人（docs/adr/0042）。要先写 `listen`。只有镜像里带的 app 能写。
+    pub background: bool,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
@@ -209,6 +211,7 @@ impl Default for AppSection {
             lan: false,
             listen: 0,
             mdns: String::new(),
+            background: false,
             rate_hz: 0,
             screen: String::new(),
             frame: String::new(),
@@ -256,6 +259,9 @@ impl AppManifest {
             if !mdns_service_ok(&a.mdns) {
                 anyhow::bail!("{}：mdns 写成 \"_名字._tcp\"，名字是小写字母、数字和 -", path.display());
             }
+        }
+        if a.background && a.listen == 0 {
+            anyhow::bail!("{}：写了 background 就要写 listen", path.display());
         }
         if !a.screen.is_empty() && a.screen != "full" {
             anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
@@ -316,6 +322,7 @@ impl AppManifest {
             lan: a.lan,
             listen: a.listen,
             mdns: a.mdns.clone(),
+            background: a.background,
             rate_hz: a.rate_hz,
             screen: a.screen.clone(),
             frame: a.frame.clone(),
@@ -387,6 +394,8 @@ mod app_scan_tests {
         assert_eq!((m.app.listen, m.app.mdns.as_str()), (7342, "_vibebuddy-vibeplay._tcp"));
         assert_eq!(m.process(&dir).listen, 7342);
         assert_eq!(load("").unwrap().app.listen, 0, "不写是不等");
+        assert!(load("listen = 7342\nbackground = true").unwrap().process(&dir).background, "后台要先写 listen（ADR 0042）");
+        assert!(load("background = true").is_err());
         for bad in ["listen = 80", "listen = 70000", "mdns = \"_x._tcp\"", "listen = 7342\nmdns = \"_x._udp\"", "listen = 7342\nmdns = \"x._tcp\"", "listen = 7342\nmdns = \"_X._tcp\""] {
             assert!(load(bad).is_err(), "{bad}");
         }
@@ -490,7 +499,13 @@ impl Config {
                         self.agents.retain(|x| x.name != a.name);
                         self.agents.push(a);
                     }
-                    let p = m.process(&dir);
+                    let mut p = m.process(&dir);
+                    // 后台收连接、叫人只给镜像里带的 app（ADR 0042）。状态盘上后装的写了也不认。
+                    // 开发者模式下认：写 app 的人和 QEMU 里的验收要它。
+                    if p.background && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                        p.background = false;
+                        notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
+                    }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
                     if !std::path::Path::new(&p.command).is_file() {
                         notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
@@ -629,6 +644,9 @@ pub struct CapProcess {
     /// 替它回的 mDNS 服务（清单的 mdns），空的是不回。只给 wasm app。
     #[serde(default)]
     pub mdns: String,
+    /// 不在前台也收连接、能叫人（清单的 background，docs/adr/0042）。只给 wasm app。
+    #[serde(default)]
+    pub background: bool,
     /// 定频调用（清单的 rate_hz）。只给 wasm app。
     #[serde(default)]
     pub rate_hz: u32,

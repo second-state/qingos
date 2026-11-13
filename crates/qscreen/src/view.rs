@@ -13,6 +13,7 @@ use std::time::Instant;
 
 mod design;
 mod en;
+pub(crate) mod market;
 use en::{pick, tr, tr_any};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -196,6 +197,10 @@ pub enum Act {
     Uninstall(String),
     /// 开一个整屏 app（ADR 0030）。
     OpenFull(String),
+    /// 进集市的一页；None 是回家（ADR 0037 第 8 条）。
+    Market(Option<market::MarketPage>),
+    /// 集市里点了「安装」「更新」：要权限的先问。
+    MarketGet(String),
     /// 菜单层上的「接着玩」。
     FullResume,
     /// 菜单层上的「退出」：回到系统的页，app 停着。
@@ -630,6 +635,18 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::OpenFull(name) => open_full(v, &name),
+        Act::Market(p) => {
+            // 从家进集市：拉一份新列表。
+            if v.market_page.is_none() && p.is_some() {
+                (v.market_req)(market::MarketReq::Refresh);
+            }
+            if !matches!(p, Some(market::MarketPage::Detail(_))) {
+                v.market.note.clear();
+            }
+            v.focus = market::focus_for(p.as_ref());
+            v.market_page = p;
+        }
+        Act::MarketGet(name) => market::get(v, &name),
         Act::FullResume => v.full_menu = false,
         Act::FullClose => {
             v.full = None;
@@ -752,6 +769,7 @@ fn uninstall(v: &mut View, name: &str, saves: bool) {
         eprintln!("[screen] 卸 {name}：{e:#}");
         return;
     }
+    v.market.records.remove(name);
     if saves {
         let dir = v.saves_dir.join(name);
         match std::fs::remove_dir_all(&dir) {
@@ -794,6 +812,9 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             v.entry = None;
         } else if v.tab == Tab::Settings && v.page != Page::Index {
             v.page = Page::Index;
+        } else if v.market_page.is_some() {
+            market::back(v);
+            return None;
         } else {
             v.tab = Tab::Home;
             v.home_top = 0;
@@ -808,8 +829,8 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     }
     // 家只列整屏 app、多于三个：选中最后一行再往下，列表滚一行，选中框不动（第一行往上也一样）。
     if let (Some(i), true) = (v.focus, v.home_full && v.tab == Tab::Home && v.full.is_none()) {
-        let total = (v.full_apps)().len();
-        let rows: Vec<usize> = (0..n).filter(|&k| matches!(list[k].1, Act::OpenFull(_))).collect();
+        let total = home_items(v).len();
+        let rows: Vec<usize> = (0..n).filter(|&k| matches!(list[k].1, Act::OpenFull(_) | Act::Market(Some(_)))).collect();
         let i = i.min(n - 1);
         if down & (DOWN | RIGHT) != 0 && rows.last() == Some(&i) && v.home_top + rows.len() < total {
             v.home_top += 1;
@@ -883,8 +904,21 @@ pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
 /// 家上一次放几行整屏 app：720×480 的屏（像素画法是 360×240）放得下三行和底下一行字。
 const HOME_ROWS: usize = 3;
 
+/// 家上一格一格的：整屏 app 的名字，有集市的话最后一格是集市（None）。
+fn home_items(v: &View) -> Vec<Option<String>> {
+    let mut items: Vec<Option<String>> = (v.full_apps)().into_iter().map(|(n, _)| Some(n)).collect();
+    if v.market.on && v.market_page.is_none() {
+        items.push(None);
+    }
+    items
+}
+
+fn market_title() -> &'static str {
+    pick("集市", "Market")
+}
+
 fn full_home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: bool) -> El {
-    let apps = (v.full_apps)();
+    let apps = home_items(v);
     let mut rows = Vec::new();
     if !v.note.is_empty() {
         rows.push(El::text(v.note.clone(), TextStyle::new(fs_body(), red())));
@@ -899,13 +933,16 @@ fn full_home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape
     if let Some(el) = tiles.and_then(|l| layout_el(l, v, b, clock, date, landscape)) {
         rows.push(el);
     }
-    for (name, _) in apps.iter().skip(top).take(if tiles.is_some() { 0 } else { HOME_ROWS }) {
-        let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
+    for item in apps.iter().skip(top).take(if tiles.is_some() { 0 } else { HOME_ROWS }) {
+        let (title, act) = match item {
+            Some(name) => (v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone()), Act::OpenFull(name.clone())),
+            None => (market_title().to_string(), Act::Market(Some(market::MarketPage::List { installed: false, top: 0 }))),
+        };
         rows.push(
             El::row(vec![
                 El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2)),
                 El::fill(),
-                button_s(b.id(Act::OpenFull(name.clone())), tr("开")),
+                button_s(b.id(act), tr("开")),
             ])
             .pad(Edges::new(10.0, 4.0, 10.0, 4.0)),
         );
@@ -1275,6 +1312,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
+            Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
@@ -2071,10 +2109,18 @@ fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool)
 /// 系统块「整屏 app」（ADR 0033）：一行 HOME_ROWS 格（3 格），从 `home_top` 那个起。格子上是封面和名字，按了就开。
 /// 没有封面的写名字的头一个字。十字键挪到头再按，列表滚一格（`nav` 里，和一行行的列表一样）。
 fn full_tiles(v: &View, b: &mut B) -> El {
-    let apps = (v.full_apps)();
+    let apps = home_items(v);
     let top = v.home_top.min(apps.len().saturating_sub(HOME_ROWS));
     let mut tiles = Vec::new();
-    for (name, _) in apps.iter().skip(top).take(HOME_ROWS) {
+    for item in apps.iter().skip(top).take(HOME_ROWS) {
+        let Some(name) = item else {
+            // 集市那一格：画一个摊子（设计稿 Main）。
+            let art = El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), El::row(vec![El::fill(), El::Icon { icon: qui::Icon::Glyph(Glyph::Apps), d: 90.0, color: accent() }, El::fill()]), El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(200.0));
+            let col = El::col(vec![art, El::Space(0.0, 16.0), El::text(market_title(), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center()]).w(Len::Fill(1.0));
+            tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(16.0)).w(Len::Fill(1.0)).id(b.id(Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })))));
+            tiles.push(El::Space(28.0, 0.0));
+            continue;
+        };
         let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
         let cover = v.covers.iter().find(|(a, _)| a == name).and_then(|(_, c)| c.clone());
         let art = match cover {

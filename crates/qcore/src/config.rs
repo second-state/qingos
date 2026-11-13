@@ -33,6 +33,15 @@ pub struct Config {
     pub apps_dirs: Vec<String>,
     /// 插着的卡上装哪些 app 包（ADR 0034）。机型的配置写，空着不装。
     pub card: CardCfg,
+    /// 集市（ADR 0037）。用哪个集市是产品定的，写在产品的 qing.toml；空着没有集市。
+    pub market: MarketCfg,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct MarketCfg {
+    /// 集市的地址。下面有 list.json、list.json.sig 和包（ADR 0038）。
+    pub url: String,
 }
 
 /// 卡上的 app 包：开机时 qinit 把卡只读挂到 /run/card，运行时装 `dir` 下扩展名是 `ext` 的文件。

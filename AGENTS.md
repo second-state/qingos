@@ -62,7 +62,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 本机一起改 SDK 时，`../.cargo/config.toml` 的 patch 指到本地。这时 Cargo.lock 少了 git 来源，别提交它。
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
 
-先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。网站上把游戏装到自己的掌机，dragon 11-12 改成要做：集市，ADR 0037 到 0041 定了，还没写代码。第一步是设备从 `.wasm` 编（ADR 0039），步骤在 docs/research/app-market-2026-11-12.md「分几步做」。
+先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。网站上把游戏装到自己的掌机，dragon 11-12 改成要做：集市，ADR 0037 到 0041 定了。设备这头（第 1、2 步）11-12 做了，`image/market-test.sh` 验。服务端（第 3 步）在私有仓库 second-state/vibeplay-api（`~/workspace/vibeplay-api`），11-13 上线在 https://api.vibeplay.korekore.ai ，推 main 就自动部署。SDK 的 login、publish、status、unpublish（第 4 步）11-12 做了，`image/market-api-test.sh` 从发布验到掌机打开。网站的集市页（第 5 步）和日文网站 11-13 合进 main 上线了：https://vibeplay.korekore.ai/market 。11-13 线上从发布到掌机装上走通了。集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：VibePlay 集市的地址在 `image/product/vibeplay/qing.toml`，公钥在同目录的 `market-keys/`，私钥在 dragon 的 Mac 上（`~/.config/qing/market-signing.key`）。`QING_MARKET_URL` 只给 QEMU 测试用。
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
 以后做：key 的保护、状态盘加密。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。

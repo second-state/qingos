@@ -16,7 +16,7 @@
 //!
 //! 清单写了 `rate_hz`，运行时给这个 app 一条单独的线程，按这个频率调它导出的 `qing_tick`（ADR 0021）。
 //!
-//! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `wasm-compile` 特性时也能直接装 `.wasm`。
+//! 装的是 `.cwasm`（开发机上 `qing app pack` 用 wasmtime 编好的本机码）；带 `device-compile` 特性时也能直接装 `.wasm`，也能用 [`compile`] 从 `.wasm` 编 `.cwasm`（集市来的 app，ADR 0039）。
 //!
 //! 一次调用最多 [`DEADLINE_SECS`] 秒：到了就 trap。trap 之后（死循环、panic）实例重建：app 内存里的状态丢，数据目录里的还在。
 
@@ -190,6 +190,20 @@ struct Inner {
     call: TypedFunc<(u32, u32), u64>,
     /// 定频调用的入口（清单写了 rate_hz 才用）。
     tick: Option<TypedFunc<(), ()>>,
+}
+
+/// 把 `cwasm` 旁边的 `.wasm`（同名）编成本机码，写到 `cwasm`，盖掉原来的。
+/// 集市来的 app 装的时候调它：包里的 `.cwasm` 不用，是别人编的本机码，不能信（ADR 0039）。
+/// `.wasm` 坏了就报错，`cwasm` 不动。
+#[cfg(feature = "device-compile")]
+pub fn compile(cwasm: &std::path::Path) -> Result<()> {
+    let src = cwasm.with_extension("wasm");
+    let bytes = std::fs::read(&src).with_context(|| format!("读不了 {}", src.display()))?;
+    let code = engine()?.precompile_module(&bytes).with_context(|| format!("编不了 {}", src.display()))?;
+    let tmp = cwasm.with_extension("cwasm.new");
+    std::fs::write(&tmp, code).with_context(|| format!("写不了 {}", tmp.display()))?;
+    std::fs::rename(&tmp, cwasm).with_context(|| format!("换不了 {}", cwasm.display()))?;
+    Ok(())
 }
 
 /// 引擎的配置：和开发机上编本机码的用同一份（在公开的 qfull 里）。
@@ -407,21 +421,26 @@ impl WasmApp {
     ) -> Result<Arc<Self>> {
         let engine = engine()?;
         let module = if path.ends_with(".cwasm") {
-            // SAFETY: 这是我们自己 pack 出来的文件，和这里的引擎同一个版本。
-            unsafe { Module::deserialize_file(engine, path) }.map_err(|e| {
-                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qingos#3）。说清楚怎么办。
-                if format!("{e:#}").contains("incompatible") {
-                    anyhow::anyhow!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
-                } else {
-                    e.context(format!("读不了 {path}"))
+            // SAFETY: 这是我们自己 pack 出来的文件，或者设备从集市包的 .wasm 编的（ADR 0039），和这里的引擎同一个版本。
+            match unsafe { Module::deserialize_file(engine, path) } {
+                Ok(m) => m,
+                // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qingos#3）。旁边有 .wasm 就重编一次。
+                #[cfg(feature = "device-compile")]
+                Err(e) if format!("{e:#}").contains("incompatible") && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() => {
+                    compile(std::path::Path::new(path)).with_context(|| format!("{name} 是别的运行时版本编的，重编不了"))?;
+                    unsafe { Module::deserialize_file(engine, path) }.with_context(|| format!("读不了重编的 {path}"))?
                 }
-            })?
+                Err(e) if format!("{e:#}").contains("incompatible") => {
+                    bail!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
+                }
+                Err(e) => return Err(e.context(format!("读不了 {path}"))),
+            }
         } else {
-            #[cfg(feature = "wasm-compile")]
+            #[cfg(feature = "device-compile")]
             {
                 Module::from_file(engine, path).with_context(|| format!("编不了 {path}"))?
             }
-            #[cfg(not(feature = "wasm-compile"))]
+            #[cfg(not(feature = "device-compile"))]
             bail!("{path}：设备上只认编好的 .cwasm（开发机 qing app pack 出）")
         };
         let mut linker: Linker<Host> = Linker::new(engine);
@@ -1192,6 +1211,60 @@ mod tests {
         std::fs::write(&stale, &bytes).unwrap();
         let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).err().expect("该认不了");
         assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 手拼的小模块（同 runaway_call_is_cut_and_instance_rebuilt）：短请求回 `{"result":1}`。
+    #[cfg(feature = "device-compile")]
+    fn spin_wasm() -> Vec<u8> {
+        const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
+        (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// 集市来的包（ADR 0039）：包里的 .cwasm 是坏的也没关系，设备从 .wasm 编，编出来的能跑。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn market_package_runs_from_its_wasm() {
+        let dir = std::env::temp_dir().join(format!("qing-market-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
+        let cwasm = dir.join("t.cwasm");
+        std::fs::write(&cwasm, b"\x7fELF not really native code").unwrap();
+        compile(&cwasm).unwrap();
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// .wasm 坏了：编不了，报错，原来的 .cwasm 不动。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn a_bad_wasm_does_not_compile() {
+        let dir = std::env::temp_dir().join(format!("qing-badwasm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.wasm"), b"\0asm junk").unwrap();
+        let cwasm = dir.join("t.cwasm");
+        std::fs::write(&cwasm, b"old").unwrap();
+        assert!(compile(&cwasm).is_err());
+        assert_eq!(std::fs::read(&cwasm).unwrap(), b"old");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 运行时换了 wasmtime，旁边有 .wasm：开机装 app 时重编，照常能跑。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn a_stale_cwasm_next_to_its_wasm_is_recompiled() {
+        let dir = std::env::temp_dir().join(format!("qing-restale-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
+        let cwasm = dir.join("t.cwasm");
+        compile(&cwasm).unwrap();
+        let mut bytes = std::fs::read(&cwasm).unwrap();
+        let i = bytes.windows(3).position(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit()).expect("找不到版本号");
+        bytes[i] = if bytes[i] == b'1' { b'2' } else { b'1' };
+        std::fs::write(&cwasm, &bytes).unwrap();
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

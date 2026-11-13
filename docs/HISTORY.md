@@ -1370,3 +1370,68 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - ADR 0021 加了补记：游戏机为集市收包跑一点蓝牙。ADR 0030 的「游戏商店」从先不做里拿出来。CONTEXT.md 加了集市、下架、停用。
 - app 要用系统的东西就是现在的权限，不另加一张单子；app 不调用别的 app。
 - 没写代码。验了：两个 lint 干净。
+
+## 2026-11-12 集市第 1、2 步：设备从 .wasm 编，设备这头的集市
+
+- 第 1 步（ADR 0039）：设备带本机的 Cranelift（qmcp 新特性 `device-compile`）。集市的包装的时候删掉包里的 `.cwasm`，从 `.wasm` 编。
+  量了：Mac 上 `qing` 大 1.9 MB，一个 530 KB 的游戏编 0.45 秒、最多 36 MB。运行时换了 wasmtime，旁边有 `.wasm` 的 app 开机自己重编。
+- 第 2 步：列表的模块在 `qcore::market`（解析、比 seq、挑语言、比权限、状态盘上的记录）。拉、验签名、装在 `qconsole::market`。
+  屏上的几页在 `qscreen/src/view/market.rs`：家上最后一格是集市，列表、已装的、详情、要的权限、在装。接线在 `qdevice/src/market.rs`。
+- 出镜像时 `QING_MARKET_URL` 写进 qing.toml 的 `[market] url`。公钥在 `image/market-keys/`，还没有正式的。地址是 10.0.2.2 时带一把测试钥匙。
+- 和设计稿不一样的：列表没有「热门」那栏（列表里没有下载数）；停用的 app 不在家上画，在「已装的」里写原因。
+- 验了：cargo test、clippy、两个 lint；`image/game-test.sh` 37 项都过；新的 `image/market-test.sh` 走一遍签名错、装、按 A、
+  sha256 错、带人格、自动更新、加权限不自动装、旧列表重放、停用和恢复、开、卸。
+- 没验：真掌机上编一个包的时间；服务端（第 3 步）还没做，正式的集市钥匙还没有。
+
+## 2026-11-12 集市第 3 步：服务端 vibeplay-api
+
+- dragon 定：Worker 叫 `vibeplay-api`，代码在新的私有仓库 second-state/vibeplay-api。
+- 一个 Worker，D1 放记录，R2 放包和图。设备拉 `list.json` 和 `.sig`，网页拿只有一个 app 的列表（`one/<名字>/list.json`）。
+- 作者用 GitHub 设备码登录、发布、看状态、下架。服务端照设备的规矩再查包，也读 `.wasm` 的导入段。
+- Worker 不能在运行时编 wasm：「跑 600 帧」和「给系统 agent 声明能力」挪到 SDK 的 `publish` 和设备上查。
+- 举报进 D1。`/admin` 上看举报、下架、停用，每次改动重出列表、签名。
+- 坑：服务端有一张设备认得的宿主函数的单子（`src/pkg.ts` 的 `HOST`）。qmcp 或 qfull 加了 `qing.*` 函数，那边也要加。
+- 验了：31 个测试在 Workers 运行时里过。`wrangler dev` 上发了一个 SDK 打的包，QEMU 的测试钥匙验得过签名，包的 sha256 对得上。
+- 没做：部署、正式钥匙、GitHub 的 OAuth app。QEMU 里从 `wrangler dev` 装，跟着第 4 步做。
+
+## 2026-11-12 集市第 4 步：SDK 发布到集市
+
+- vibeplay-sdk 加了 `login`、`publish`、`status`、`unpublish`（`cli/src/market.rs`）。登录走 GitHub 设备码，令牌存 `~/.config/vibeplay/market.json`。
+- `publish` 先在电脑上查清单、不开窗口跑 600 帧、截三张图，再打不带 `.cwasm` 的包上传。条款第一次发布时在终端里答一次。
+- 模板的清单加了 `description`。SDK 顺手修了一个毛病：路径经过符号链接（macOS 的 `/var`）时找不到编出来的 `.wasm`。
+- 走通时发现设备的毛病：`stage_tgz` 要包里先有可执行文件，集市的包只有 `.wasm`，装不上。
+  第 2 步的假包都带一个坏的 `.cwasm`，所以没碰到。加了 `qcore::apps::stage_tgz_unbuilt`，只给集市用。假包现在只有 plain 带 `.cwasm`。
+- 新脚本 `image/market-api-test.sh`：起服务端的 `wrangler dev`，SDK 发一个新游戏，QEMU 里装上、打开，屏上是它。
+- 两个脚本的截图读法有毛病：`bytes.split()` 会吃掉开头像空白的像素。改成按头的格式读。
+- 验了：cargo test、clippy、两个 lint、demo-day 七场景；`market-test.sh` 和 `market-api-test.sh` 都过；SDK 的测试和 clippy。
+- 没做：设备装完还没告诉服务端（`/v1/installed`），所以装了几次一直是 0。部署、正式钥匙、GitHub 的 OAuth app 也没做。
+
+## 2026-11-12 集市第 5 步：网站的集市页
+
+- vibeplay-site 加 `market.html`（列表、一个游戏的页）、`terms.html`（集市的规则），首页导航加 Market。英文、日文。PR second-state/vibeplay-site#2，叠在 #1 上。
+- 网页里玩：SDK 加 `vibeplay web --remote`，出一个不带游戏的页，打开时按 `?pkg=` 拉 `.vp` 再玩（second-state/vibeplay-sdk#5）。
+- 服务端的 `/v1/stats` 带上最新版本的日期，「新的」那一栏按它排。
+- 验了：本机 `wrangler dev` 加两个 SDK 发的游戏，浏览器里看列表、详情、网页里玩、举报、计数；日文在手机宽度下不横着滚。
+- 没做：上线（网站合进 main 就部署，要等服务端部署）；从网页经蓝牙、USB 线装（ADR 0040，真机到了做）；日文的点阵字没重出。
+
+## 2026-11-13 集市的服务端上线
+
+- 域名从 `market.` 改成 `api.vibeplay.korekore.ai`（dragon 定），和 Worker 同名。SDK、网站、服务端、调研文档都改了。还没出过带集市的镜像，改了不用换镜像。
+- GitHub 上建了 OAuth app「VibePlay Market」，在 second-state 名下，开了设备码登录。不用 client secret。
+- 正式钥匙：私钥 `~/.config/qing/market-signing.key`（dragon 的 Mac，和 OTA 私钥放一起），公钥 `image/market-keys/vibeplay.pub`。管理员口令 `~/.config/qing/market-admin.token`。
+- 部署走 Cloudflare 的 Workers Builds（dragon 要的）：连着 second-state/vibeplay-api，推 main 先跑测试，再迁表、部署。预览构建关着，因为它连线上的 D1。
+- 上线时发现：没人发过时 `list.json` 是 404，掌机当成连不上。改成第一次请求时签一份空列表，只写一次。
+- 验了：第二次推 main 70 秒后自动上线；线上列表拿仓库里的公钥验得过签名；设备码登录、`/v1/stats`、`/admin` 的口令都对。
+- 线上走了一遍整个流程：SDK 用 dragon 的 GitHub 登录，发测试游戏 markettest，网页（本机起的页连线上的 API）上看到、网页里玩、计数加一；
+  QEMU 用 `QING_MARKET_URL=https://api.vibeplay.korekore.ai` 出镜像，从线上集市装上、打开，画面对；举报和 `/admin` 标记处理过都对；最后下架，列表空了。
+- markettest 这个名字留在线上 D1 里，归 longzhi。
+
+## 2026-11-13 集市的做法归 QingOS，用哪个集市归产品
+
+- dragon 定（ADR 0037 第 16 条）：验签名、列权限、编 `.wasm`、停用单、系统界面的页留在 QingOS。地址、公钥、服务端归产品。
+- VibePlay 集市的地址写进 `image/product/vibeplay/qing.toml` 的 `[market]`，公钥挪到 `image/product/vibeplay/market-keys/`。没写的产品没有集市。
+- `QING_MARKET_URL` 只给 QEMU 测试用：只收 `http://10.0.2.2:端口`，写别的出镜像时报错。它换掉产品写的地址，再带一把测试钥匙。
+- CONTEXT.md 分成两个名字：「集市」是设备上的做法，「VibePlay 集市」是那一个服务端、网站和钥匙。
+- 验了：VibePlay 镜像自带线上地址和公钥，`game-test.sh` 过；没有产品的镜像没有集市；假集市镜像 `market-test.sh`、`market-api-test.sh` 都过；cargo test、两个 lint、demo-day 七场景过。
+- 坑：Mac 上 `cargo test --workspace` 编不过 qinit（Linux 的 PID 1，nix 在 macOS 上没有 `MsFlags`、`reboot`）。要加 `--exclude qinit`。clippy 有 20 条提醒，都在这次没碰的文件里。
+- 网站的 #1（日文）和 #2（集市页）11-13 合进 main，上线了。集市页现在是空的，连的是线上的 VibePlay 集市。

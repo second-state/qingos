@@ -23,8 +23,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink", 
 
 [features]
 default = []
+# 设备上从 .wasm 编本机码（集市来的 app，ADR 0039）：只带本机的编译器。
+device-compile = ["wasmtime/cranelift"]
 # all-arch：开发机（arm64）给板子和 x86 镜像编本机码。
-wasm-compile = ["wasmtime/cranelift", "wasmtime/all-arch", "qfull/compile"]
+wasm-compile = ["device-compile", "wasmtime/all-arch", "qfull/compile"]
 
 [[bin]]
 name = "qwasm-compile"

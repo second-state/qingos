@@ -166,7 +166,7 @@ vibeplay unpublish <app> [--version x.y.z]   # 作者自己下架
 两层，第一版只做第一层：
 
 1. **集市签列表。** 服务端每次上架、下架后出一份列表：每个 app 的名字、版本、包的 sha256、大小、权限、标题、说明、作者。用集市的钥匙签。
-   设备镜像里放集市的公钥（照 `image/ota-keys/` 的样子放 `image/market-keys/`）。
+   设备镜像里放集市的公钥（照 `image/ota-keys/` 的样子放 `image/market-keys/`。11-13 改：放产品目录的 `market-keys/`，见 ADR 0037 第 16 条）。
    设备验过列表的签名，再按列表里的 sha256 验下载的包。中途被换的包装不上。
 2. **作者签包**（以后）：`vibeplay login` 时生成作者自己的 Ed25519 钥匙，公钥记在账号上。同名 app 的更新要同一把钥匙签。
    这样集市的服务端被人拿下，也换不了已有 app 的代码。做法 A 下包还隔离着，所以第一版先不做这层。
@@ -206,6 +206,7 @@ dragon 11-12 定：先不做审核，以后看情况。没有人看，下面几�
 
 - 家的格子里多一格「集市」（系统块，和整屏 app 的封面格子摆在一起，ADR 0033）。集市的地址在镜像配置里，没写的机型没有这一格。
 - 地址照铁规矩不进仓库：出镜像时从环境变量 `QING_MARKET_URL` 读（和推送地址、语音网关地址一样）。公钥进仓库。
+  11-13 改：地址是公开的，写在产品的配置里；`QING_MARKET_URL` 只给 QEMU 测试用（ADR 0037 第 16 条）。
 
 ### 页
 
@@ -332,9 +333,9 @@ dragon 11-12 定：第一版做 USB 线。它不用账号、不用 Wi‑Fi。H70
 | R2 | 包、封面、截图。公开读 |
 | Workers 机密 | 集市的私钥、GitHub 登录用的 secret |
 
-- API 单开一个 Worker（`vibeplay-market`，dragon 11-12 定），不放进网站的 Pages 项目。网站推 main 就部署，API 不该跟着网站的改动一起上线。
+- API 单开一个 Worker（`vibeplay-api`，代码在私有仓库 second-state/vibeplay-api，dragon 11-12 定），不放进网站的 Pages 项目。网站推 main 就部署，API 不该跟着网站的改动一起上线。
   网站从这个 Worker 读列表，展示 app，用 `.wasm` 在浏览器里玩（`vibeplay web` 那一套）。「用蓝牙装」「用线装」从它拿签名的列表和包，在浏览器里传给掌机。
-- API 的域名用 `market.vibeplay.korekore.ai`（dragon 11-12 定）。设备认的是它，换了要出新镜像。
+- API 的域名用 `api.vibeplay.korekore.ai`（dragon 11-12 定 `market.`，11-13 改成和 Worker 同名的 `api.`）。设备认的是它，换了要出新镜像。
 
 ### 账号
 
@@ -415,7 +416,7 @@ Stripe 由 dragon 的同事配，现在网站上只用了 Checkout 卖掌机。�
 - app 声明要用的系统能力：就是现在的权限，不另做。app 用系统的东西走宿主函数，看清单的权限；要新东西就加宿主函数和权限名。app 不调用别的 app，第一次用不问人（dragon 11-12 定）。
 - 停用第一版就做：列表格式、掌机照停、我们按的按钮都做（dragon 11-12 定，先说不做，问过好不好做以后改成做）。
 - 不加权限的更新自动装（dragon 11-12 定，按推荐）。
-- 服务端放 ByteTrade Lab 的 Cloudflare 账号，单开一个 Worker，API 用 `market.vibeplay.korekore.ai`（dragon 11-12 定，按推荐）。
+- 服务端放 ByteTrade Lab 的 Cloudflare 账号，单开一个 Worker，API 用 `api.vibeplay.korekore.ai`（dragon 11-13 定）。
 - 第一版不收钱，第二步加打赏，钱不经过我们（dragon 11-12 定，按推荐）。
 
 - 第一版只考虑大人，不考虑小孩：不做分级和家长的开关（dragon 11-12 定）。

@@ -30,6 +30,7 @@ pub mod guard;
 pub mod intent;
 pub mod layout;
 pub mod look;
+pub mod market;
 pub mod memory;
 pub mod mind;
 pub mod place;

@@ -8,6 +8,7 @@
 
 mod http;
 pub mod debug;
+pub mod market;
 pub mod ota;
 mod page;
 

@@ -406,6 +406,11 @@ QingOS 装别人的 app 的做法：设备从一个地址拉签过名的 app 列
 VibePlay 掌机用的那一个集市。服务端是 second-state/vibeplay-api，地址 `api.vibeplay.korekore.ai`；网站的集市页和 SDK 的 `vibeplay publish` 都连它。
 只在说这一个服务端、网站、钥匙时用这个名字。说设备上的做法时用「集市」。
 
+**公开的源码**：
+作者自愿给集市的游戏源码，只收列出的文件（docs/adr/0044）。别人照它的开源协议改。
+**开源协议（license）**：
+公开的源码让别人怎么用，写在 `app.toml` 的 `license`，SPDX 的写法。没写是 MIT。
+
 **下架**：
 作者或我们把一个 app 从集市列表里去掉。新设备看不到，已经装了的照常用。
 

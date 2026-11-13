@@ -1509,3 +1509,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 下架、停用以后 `/src/…` 不给。掌机不用改。
 - 验了：vibeplay-api 的测试（44 个）和类型；vibeplay-sdk 的测试和 clippy；本机 wrangler dev 上用 SDK 真发了一次：不答应不发、`.env` 和 `target/` 没进去、第二版不再问、有 key 不发、下架后 404。
 - 还没做：「改一改」本身、网站上显示源码和开源协议、规则页写上开源协议。
+
+### 2026-11-13 改一改（ADR 0045）
+
+- dragon 说「接着做『改一改』吧」。改一改在电脑上做：掌机编不了 Rust。
+- 先补了一步：网站的详情页显示源码和开源协议，规则页加两条（second-state/vibeplay-site#7）。dragon 带着源码重发了四款样板（skyfire、thunder、ironcamp 0.1.1，courier 0.2.1）。
+- `vibeplay remix <名字> [目录]`：下载最新那一版的源码，对 sha256，换名字、版本从 0.1.0 起，`app.toml` 记 `from = "名字@版本"`。
+- 集市发布时查 `from`：那一版还在集市上、带着源码。列表那一项加 `from: {name, version, author}`。
+- 网站详情页写「改自」，原来的游戏列出改了它的游戏，源码一节给 `vibeplay remix` 命令。
+- 验了：vibeplay-api 的测试（52 个）；SDK 的测试和 clippy；对线上集市 remix skyfire 并编通（0.5 秒加 7 秒）；本机 wrangler dev 上两个账号从发布走到改完再发。
+- 还没做：掌机的集市页显示「改自」；量 agent 改一次要多久。

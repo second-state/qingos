@@ -176,6 +176,9 @@ fn cover_el(v: &View, e: &Entry, h: f32) -> El {
 
 /// 列表上一格底下那行小字：装了、要权限、作者。
 fn tile_line(v: &View, e: &Entry) -> String {
+    if v.market.blocked.get(&e.name) == Some(&Blocked::Builtin) {
+        return pick("预装的".into(), "Built in".into());
+    }
     match v.market.records.get(&e.name) {
         Some(r) if qcore::market::newer(&e.version, &r.version) => pick("有新版".into(), "Update".into()),
         Some(_) => pick("装了".into(), "Installed".into()),
@@ -312,6 +315,13 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     let rec = v.market.records.get(name);
     let mut buttons = Vec::new();
     match (v.market.blocked.get(name), rec) {
+        // 镜像预装的同名 app：不是出了错，说一声它已经在掌机上，能开就给开。
+        (Some(Blocked::Builtin), _) => {
+            info.push(El::text(pick("这台掌机预装了它。", "It is built into this handheld."), TextStyle::new(fs_small(), ink2())));
+            if (v.full_apps)().iter().any(|(n, _)| n == name) {
+                buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开")));
+            }
+        }
         (Some(why), _) => info.push(El::text(why.text(en::en()), TextStyle::new(fs_small(), red()))),
         (None, Some(r)) if qcore::market::newer(&e.version, &r.version) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), pick("更新", "Update"))),
         (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开"))),

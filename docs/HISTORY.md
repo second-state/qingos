@@ -1435,3 +1435,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：VibePlay 镜像自带线上地址和公钥，`game-test.sh` 过；没有产品的镜像没有集市；假集市镜像 `market-test.sh`、`market-api-test.sh` 都过；cargo test、两个 lint、demo-day 七场景过。
 - 坑：Mac 上 `cargo test --workspace` 编不过 qinit（Linux 的 PID 1，nix 在 macOS 上没有 `MsFlags`、`reboot`）。要加 `--exclude qinit`。clippy 有 20 条提醒，都在这次没碰的文件里。
 - 网站的 #1（日文）和 #2（集市页）11-13 合进 main，上线了。集市页现在是空的，连的是线上的 VibePlay 集市。
+
+## 2026-11-13 四款样板进集市，网站加真机一节
+
+- skyfire、courier、ironcamp、thunder 用 longzhi 的账号发到线上的 VibePlay 集市（dragon 要的）。网站上标「Built in」，作者写 VibePlay，链到 SDK 里的源码。
+- 服务端只让官方账号发这四个名字：`wrangler.jsonc` 的 `OFFICIAL` 写 GitHub 的数字 id（现在是 longzhi 的 60097），不写登录名，因为登录名能改。系统的名字谁都不能发。
+- SDK 的 `publish` 不再在本机挡这四个名字（second-state/vibeplay-sdk#7），四款样板的清单加了英文和中文的介绍（#6）。
+- 掌机：集市里和预装同名的 app，列表上写「预装的」，详情页说「这台掌机预装了它」，给「开」的按钮。原来显示成红字的错。
+- 网站首页加「真机」一节（second-state/vibeplay-site#3）：黄色掌机的设计图（ChatGPT 出的，不用厂家照片，没有商标），屏上轮流放四款样板和家，四种颜色能换。
+- 验了：线上集市列出四款；网站在 1280 宽和 375 宽看过，上线了；qscreen 测试、两个 lint 过。
+- 没验：掌机上「预装的」那一格没在 QEMU 里看过画面。
+- 发现：网站首页 agent 那一节在手机宽度下横着溢出（`pre` 太宽），不是这次加的。

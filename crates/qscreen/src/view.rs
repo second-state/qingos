@@ -201,6 +201,8 @@ pub enum Act {
     Market(Option<market::MarketPage>),
     /// 集市里点了「安装」「更新」：要权限的先问。
     MarketGet(String),
+    /// 「附近」一栏上点了一格：app 的名字、哪台掌机给的（ADR 0043）。
+    NearbyPick(String, market::Peer),
     /// 叫人的那层上的「去看看」：把叫人的 app 换到前台（ADR 0042）。
     CallGo,
     /// 叫人的那层上的「接着玩」：收起，前台的游戏接着跑。
@@ -647,10 +649,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if !matches!(p, Some(market::MarketPage::Detail(_))) {
                 v.market.note.clear();
             }
+            // 回到哪一栏、回家：不再是从附近的掌机装。
+            if matches!(p, None | Some(market::MarketPage::List { .. }) | Some(market::MarketPage::Nearby { .. })) {
+                v.market.from_peer = None;
+            }
             v.focus = market::focus_for(p.as_ref());
             v.market_page = p;
         }
         Act::MarketGet(name) => market::get(v, &name),
+        Act::NearbyPick(name, peer) => {
+            v.market.note.clear();
+            v.market.from_peer = Some(peer);
+            v.market_page = Some(market::MarketPage::Detail(name));
+            v.focus = market::focus_for(v.market_page.as_ref());
+        }
         Act::CallGo => {
             if let Some((app, ..)) = v.calling.take() {
                 v.full_menu = false;
@@ -4042,6 +4054,50 @@ mod tests {
         set_lid(&mut v, true);
         call_person(&mut v, "courier", "x", "");
         assert!(v.calling.is_none(), "合着盖不叫");
+    }
+
+    /// 集市的「附近」一栏（ADR 0043）：开着才分享；格子点进详情，从那台掌机装；B 回「附近」，再 B 回家、不分享。
+    #[test]
+    fn nearby_tab_shares_and_installs_from_a_peer() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        v.market_req = Arc::new(move |r| s2.lock().unwrap().push(r));
+        v.market.on = true;
+        v.market.list = Some(qcore::market::List::parse(br#"{"format":1,"seq":1,"apps":[{"name":"sky","version":"1.0.0"}]}"#).unwrap());
+        let take = || std::mem::take(&mut *sent.lock().unwrap());
+        act(&mut v, Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })), &bus, None);
+        market::sync_nearby(&mut v);
+        assert_eq!(take(), [market::MarketReq::Refresh], "「全部」一栏不分享");
+        act(&mut v, Act::Market(Some(market::MarketPage::Nearby { top: 0 })), &bus, None);
+        market::sync_nearby(&mut v);
+        market::sync_nearby(&mut v);
+        assert_eq!(take(), [market::MarketReq::Nearby(true)], "开了「附近」：只发一次");
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()] };
+        v.market.nearby = vec![ann.clone()];
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
+        assert!(acts[..3].iter().all(|a| a.starts_with("Market(Some(")), "前面是三栏的按钮：{acts:?}");
+        assert!(acts[3].starts_with("NearbyPick(\"sky\""), "第一格是 sky，列表里没有的 gone 不画：{acts:?}");
+        assert_eq!(v.focus, Some(3), "选中框在第一格上");
+        act(&mut v, Act::NearbyPick("sky".into(), ann.clone()), &bus, None);
+        market::sync_nearby(&mut v);
+        assert!(take().is_empty(), "看从附近点进来的详情：还开着");
+        act(&mut v, Act::MarketGet("sky".into()), &bus, None);
+        assert_eq!(take(), [market::MarketReq::InstallFrom("sky".into(), ann)], "不要权限：直接从 Ann 装");
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }), "B 回「附近」");
+        assert!(v.market.from_peer.is_none());
+        market::back(&mut v);
+        market::sync_nearby(&mut v);
+        assert_eq!(v.market_page, None, "再 B 回家");
+        assert_eq!(take(), [market::MarketReq::Nearby(false)], "回家：不分享了");
+        act(&mut v, Act::Market(Some(market::MarketPage::Nearby { top: 0 })), &bus, None);
+        set_lid(&mut v, true);
+        market::sync_nearby(&mut v);
+        assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
     }
 
     #[test]

@@ -1,0 +1,150 @@
+//! 附近的掌机互相装集市的游戏（ADR 0043）。
+//!
+//! 给的这头：集市的「附近」一栏开着时，[`serve`] 在 [`PORT`] 上回四样东西，只回私有地址来的请求。
+//! 拿的这头：[`look`] 问一台附近的掌机有什么，对方的列表新就收下，再对着自己的列表挑能装的。
+//! 装走 `Market::install_from`：包从对方拿，sha256 对着自己的列表验。
+
+use crate::http::{read_request, Response};
+use crate::market::Market;
+use anyhow::{bail, Context, Result};
+use qcore::market::{Disk, Offer};
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
+use tokio::net::{TcpListener, TcpStream};
+
+/// 分享服务的端口。和控制台分开，不要口令。
+pub const PORT: u16 = 7350;
+/// 系统替分享服务回的 mDNS 服务类型。
+pub const KIND: &str = "_qing-nearby._tcp";
+
+/// 局域网、链路本地、本机来的地址。别的不回。
+pub fn near(ip: IpAddr) -> bool {
+    let v4 = match ip {
+        IpAddr::V4(v) => v,
+        IpAddr::V6(v) => match v.to_ipv4_mapped() {
+            Some(v) => v,
+            None => return false,
+        },
+    };
+    v4.is_private() || v4.is_link_local() || v4.is_loopback()
+}
+
+/// 开分享服务，一直跑。停就 abort 它的任务：端口跟着关。
+pub async fn serve(disk: Disk) -> Result<()> {
+    let l = TcpListener::bind(("0.0.0.0", PORT)).await.with_context(|| format!("开不了 {PORT} 端口"))?;
+    eprintln!("[nearby] 在 {PORT} 端口让附近的掌机装");
+    loop {
+        let (mut sock, from) = l.accept().await?;
+        if !near(from.ip()) {
+            continue;
+        }
+        let disk = disk.clone();
+        tokio::spawn(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(60), answer(&disk, &mut sock, from)).await;
+        });
+    }
+}
+
+/// 一个请求要的是什么。
+#[derive(Debug, PartialEq, Eq)]
+enum Ask {
+    List,
+    Sig,
+    Apps,
+    Pkg(String),
+}
+
+fn ask_of(method: &str, path: &str) -> Option<Ask> {
+    if method != "GET" {
+        return None;
+    }
+    match path.split('?').next().unwrap_or("") {
+        "/nearby/list.json" => Some(Ask::List),
+        "/nearby/list.json.sig" => Some(Ask::Sig),
+        "/nearby/apps" => Some(Ask::Apps),
+        p => {
+            let name = p.strip_prefix("/nearby/pkg/")?.strip_suffix(".vp")?;
+            let ok = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            ok.then(|| Ask::Pkg(name.to_string()))
+        }
+    }
+}
+
+async fn answer(disk: &Disk, sock: &mut TcpStream, from: SocketAddr) -> Result<()> {
+    let Some(req) = read_request(sock, |_| false).await? else { return Ok(()) };
+    let missing = || Response::text("没有").status(404);
+    let resp = match ask_of(&req.method, &req.path) {
+        Some(Ask::List) => std::fs::read(disk.dir.join("list.json")).map(|b| Response::bytes(b, "application/json")).unwrap_or_else(|_| missing()),
+        Some(Ask::Sig) => std::fs::read(disk.dir.join("list.json.sig")).map(|b| Response::bytes(b, "text/plain")).unwrap_or_else(|_| missing()),
+        Some(Ask::Apps) => Response::json(serde_json::json!(disk.shareable())),
+        Some(Ask::Pkg(name)) if disk.shareable().iter().any(|o| o.name == name) => match std::fs::read(disk.pkg(&name)) {
+            Ok(b) => {
+                eprintln!("[nearby] 给 {} 传了 {name}", from.ip());
+                Response::bytes(b, "application/gzip")
+            }
+            Err(_) => missing(),
+        },
+        _ => missing(),
+    };
+    resp.write(sock).await
+}
+
+/// 从附近的一台掌机拿一个路径（`/nearby/` 后面的部分）的字节。
+pub async fn fetch(at: SocketAddr, path: &str, max: u64) -> Result<Vec<u8>> {
+    if !near(at.ip()) {
+        bail!("{at} 不在局域网里");
+    }
+    let resp = qnet::http_client()?.get(format!("http://{at}/nearby/{path}")).send().await.with_context(|| format!("从 {at} 取 {path}"))?.error_for_status().with_context(|| path.to_string())?;
+    if resp.content_length().is_some_and(|n| n > max) {
+        bail!("{path} 太大");
+    }
+    let bytes = resp.bytes().await.with_context(|| format!("从 {at} 取 {path}"))?;
+    if bytes.len() as u64 > max {
+        bail!("{path} 太大");
+    }
+    Ok(bytes.to_vec())
+}
+
+/// 问附近的一台掌机有什么能装的（ADR 0043 第 6 条）。
+/// 对方的列表签名对、比自己的新，先收下；再对着自己的列表挑，被挡的不要。
+pub async fn look(m: &Market, at: SocketAddr) -> Result<Vec<Offer>> {
+    let bytes = fetch(at, "list.json", 8 << 20).await?;
+    let sig = String::from_utf8(fetch(at, "list.json.sig", 4096).await?).context("签名不是文字")?;
+    let seq = qcore::market::List::parse(&bytes)?.seq;
+    if seq > m.disk.seq() {
+        m.take(&bytes, &sig).with_context(|| format!("{at} 的集市列表"))?;
+        eprintln!("[nearby] 收下了 {at} 的集市列表，seq {seq}");
+    }
+    let offers: Vec<Offer> = serde_json::from_slice(&fetch(at, "apps", 1 << 20).await?).context("对方给的不是认得的 JSON")?;
+    let list = m.disk.list();
+    Ok(m.disk.wanted(&offers).into_iter().filter(|o| list.as_ref().and_then(|l| l.app(&o.name)).is_some_and(|e| m.blocked(e).is_none())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_four_things_are_served() {
+        assert_eq!(ask_of("GET", "/nearby/list.json"), Some(Ask::List));
+        assert_eq!(ask_of("GET", "/nearby/list.json.sig"), Some(Ask::Sig));
+        assert_eq!(ask_of("GET", "/nearby/apps?x=1"), Some(Ask::Apps));
+        assert_eq!(ask_of("GET", "/nearby/pkg/sky-fire_2.vp"), Some(Ask::Pkg("sky-fire_2".into())));
+        assert_eq!(ask_of("POST", "/nearby/apps"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/../seq.vp"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/a/b.vp"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/.vp"), None);
+        assert_eq!(ask_of("GET", "/nearby/from.json"), None);
+        assert_eq!(ask_of("GET", "/api/state"), None);
+    }
+
+    #[test]
+    fn only_nearby_addresses() {
+        for ok in ["192.168.1.4", "10.0.2.2", "172.16.0.9", "169.254.3.3", "127.0.0.1", "::ffff:192.168.1.4"] {
+            assert!(near(ok.parse().unwrap()), "{ok}");
+        }
+        for no in ["8.8.8.8", "172.32.0.1", "2001:db8::1", "::1"] {
+            assert!(!near(no.parse().unwrap()), "{no}");
+        }
+    }
+}

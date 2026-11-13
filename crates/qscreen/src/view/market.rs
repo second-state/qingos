@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 pub enum MarketPage {
     /// 列表。`installed` 是「已装的」那一栏；`top` 是第一格是第几个。
     List { installed: bool, top: usize },
+    /// 「附近」那一栏：附近的掌机给的、自己能装的（ADR 0043）。开着这一栏时这台掌机也分享。
+    Nearby { top: usize },
     Detail(String),
     /// 要权限的 app：装之前列出来，人按 A 才装。
     Access(String),
@@ -32,6 +34,18 @@ pub enum MarketReq {
     Refresh,
     /// 装或更新这个。要权限的，屏上已经问过人。
     Install(String),
+    /// 开（true）或关「附近」：分享、找附近的掌机（ADR 0043 第 2 条）。
+    Nearby(bool),
+    /// 从附近的一台掌机装或更新这个。要权限的，屏上已经问过人。
+    InstallFrom(String, Peer),
+}
+
+/// 附近的一台掌机：名字（设备名）、地址（ip:端口）、它给的、这台能装的 app。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Peer {
+    pub name: String,
+    pub addr: String,
+    pub apps: Vec<String>,
 }
 
 /// 集市的页画什么。运行时写，屏读。
@@ -52,6 +66,12 @@ pub struct MarketView {
     pub refreshing: bool,
     /// 上一件事的结果，或者为什么没成。
     pub note: String,
+    /// 找到的附近的掌机。运行时写。
+    pub nearby: Vec<Peer>,
+    /// 屏上叫运行时开着「附近」。屏自己记，见 [`sync_nearby`]。
+    pub sharing: bool,
+    /// 在看的详情是从「附近」点进来的：从这台掌机装。
+    pub from_peer: Option<Peer>,
 }
 
 impl PartialEq for MarketView {
@@ -64,6 +84,9 @@ impl PartialEq for MarketView {
             && self.busy == o.busy
             && self.refreshing == o.refreshing
             && self.note == o.note
+            && self.nearby == o.nearby
+            && self.sharing == o.sharing
+            && self.from_peer == o.from_peer
     }
 }
 
@@ -88,10 +111,10 @@ fn reason(m: &BTreeMap<String, String>) -> String {
 }
 
 /// 进一页时选中框在哪：没有触摸，A 一下就是它（ADR 0031）。
-/// 列表上在第一格（前面是两栏的按钮），详情、权限页上在第一个按钮（「安装」）。
+/// 列表上在第一格（前面是三栏的按钮），详情、权限页上在第一个按钮（「安装」）。
 pub(crate) fn focus_for(p: Option<&MarketPage>) -> Option<usize> {
     match p {
-        Some(MarketPage::List { .. }) => Some(2),
+        Some(MarketPage::List { .. }) | Some(MarketPage::Nearby { .. }) => Some(3),
         Some(MarketPage::Installing(_)) | None => None,
         Some(_) => Some(0),
     }
@@ -108,49 +131,84 @@ pub(crate) fn get(v: &mut View, name: &str) {
         v.market_page = Some(MarketPage::Access(name.to_string()));
     } else {
         v.market.note.clear();
-        (v.market_req)(MarketReq::Install(name.to_string()));
+        let req = match v.market.from_peer.clone() {
+            Some(p) => MarketReq::InstallFrom(name.to_string(), p),
+            None => MarketReq::Install(name.to_string()),
+        };
+        (v.market_req)(req);
         v.market_page = Some(MarketPage::Installing(name.to_string()));
     }
     v.focus = focus_for(v.market_page.as_ref());
+}
+
+/// 详情、权限页往回走到哪一栏：从「附近」点进来的回「附近」。
+fn tab_back(v: &View) -> MarketPage {
+    if v.market.from_peer.is_some() {
+        MarketPage::Nearby { top: 0 }
+    } else {
+        MarketPage::List { installed: false, top: 0 }
+    }
 }
 
 /// 按 B：往回走一页。列表上按 B 回家。
 pub(crate) fn back(v: &mut View) {
     v.market_page = match v.market_page.take() {
         Some(MarketPage::Access(n)) => Some(MarketPage::Detail(n)),
-        Some(MarketPage::Detail(_)) | Some(MarketPage::Installing(_)) => Some(MarketPage::List { installed: false, top: 0 }),
+        Some(MarketPage::Detail(_)) | Some(MarketPage::Installing(_)) => Some(tab_back(v)),
         _ => None,
     };
+    if !matches!(v.market_page, Some(MarketPage::Detail(_))) {
+        v.market.from_peer = None;
+    }
     v.focus = focus_for(v.market_page.as_ref());
+}
+
+/// 「附近」开着才叫运行时分享、找附近的掌机（ADR 0043 第 2 条）：在家上、看着这一栏（或从它点进去的详情）、没开游戏、盖子开着。
+/// 屏每一帧都叫这个，变了才发请求。
+pub(crate) fn sync_nearby(v: &mut View) {
+    let want = v.market.on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && (matches!(v.market_page, Some(MarketPage::Nearby { .. })) || (v.market.from_peer.is_some() && v.market_page.is_some()));
+    if want != v.market.sharing {
+        v.market.sharing = want;
+        if !want {
+            v.market.nearby.clear();
+        }
+        (v.market_req)(MarketReq::Nearby(want));
+    }
 }
 
 pub(super) fn page(v: &View, b: &mut B, p: &MarketPage, status: El, landscape: bool) -> El {
     match p {
         MarketPage::List { installed: false, top } => list(v, b, *top, status, landscape),
         MarketPage::List { installed: true, top } => installed(v, b, *top, status, landscape),
+        MarketPage::Nearby { top } => nearby(v, b, *top, status, landscape),
         MarketPage::Detail(n) => detail(v, b, n, landscape),
         MarketPage::Access(n) => access(v, b, n, landscape),
         MarketPage::Installing(n) => installing(v, n, landscape),
     }
 }
 
-/// 顶上两栏：全部、已装的。
-fn tabs(b: &mut B, installed: bool) -> El {
-    let all = pick("全部", "All");
-    let mine = pick("已装的", "Installed");
-    let (a, m) = if installed {
-        (button_s(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), all), button_accent(b.id(Act::Market(Some(MarketPage::List { installed: true, top: 0 }))), mine))
-    } else {
-        (button_accent(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), all), button_s(b.id(Act::Market(Some(MarketPage::List { installed: true, top: 0 }))), mine))
-    };
-    El::row(vec![a, El::Space(18.0, 0.0), m]).w(Len::Fit).cross(Cross::Center)
+/// 顶上三栏：全部、已装的、附近。`at` 是现在在第几栏。
+fn tabs(b: &mut B, at: usize) -> El {
+    let all = [
+        (pick("全部", "All"), MarketPage::List { installed: false, top: 0 }),
+        (pick("已装的", "Installed"), MarketPage::List { installed: true, top: 0 }),
+        (pick("附近", "Nearby"), MarketPage::Nearby { top: 0 }),
+    ];
+    let mut row = Vec::new();
+    for (i, (label, p)) in all.into_iter().enumerate() {
+        let id = b.id(Act::Market(Some(p)));
+        row.push(if i == at { button_accent(id, label) } else { button_s(id, label) });
+        row.push(El::Space(18.0, 0.0));
+    }
+    row.pop();
+    El::row(row).w(Len::Fit).cross(Cross::Center)
 }
 
-/// 底下一行：提示，翻页。
-fn foot(b: &mut B, installed: bool, top: usize, total: usize, hint: &str) -> El {
+/// 底下一行：提示，翻页。`at` 给出翻到第几个时是哪一页。
+fn foot(b: &mut B, at: impl Fn(usize) -> MarketPage, top: usize, total: usize, hint: &str) -> El {
     let mut row = vec![El::text(hint.to_string(), TextStyle::new(fs_small(), ink3())), El::fill()];
     if top > 0 {
-        row.push(button_s(b.id(Act::Market(Some(MarketPage::List { installed, top: top.saturating_sub(PER) }))), "<"));
+        row.push(button_s(b.id(Act::Market(Some(at(top.saturating_sub(PER))))), "<"));
         row.push(El::Space(12.0, 0.0));
     }
     if total > PER {
@@ -158,7 +216,7 @@ fn foot(b: &mut B, installed: bool, top: usize, total: usize, hint: &str) -> El 
     }
     if top + PER < total {
         row.push(El::Space(12.0, 0.0));
-        row.push(button_s(b.id(Act::Market(Some(MarketPage::List { installed, top: top + PER }))), ">"));
+        row.push(button_s(b.id(Act::Market(Some(at(top + PER)))), ">"));
     }
     El::row(row).cross(Cross::Center)
 }
@@ -188,7 +246,7 @@ fn tile_line(v: &View, e: &Entry) -> String {
 }
 
 fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, false), El::Space(0.0, 16.0)];
+    let mut rows = vec![tabs(b, 0), El::Space(0.0, 16.0)];
     let stopped = |n: &str| v.market.list.as_ref().is_some_and(|l| l.stop(n).is_some());
     let apps: Vec<&Entry> = v.market.list.as_ref().map(|l| l.apps.iter().filter(|e| !stopped(&e.name)).collect()).unwrap_or_default();
     if !v.market.note.is_empty() {
@@ -221,12 +279,12 @@ fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
         rows.push(El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0)));
     }
     rows.push(El::vfill());
-    rows.push(foot(b, false, top, apps.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
+    rows.push(foot(b, |top| MarketPage::List { installed: false, top }, top, apps.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
 fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, true), El::Space(0.0, 22.0)];
+    let mut rows = vec![tabs(b, 1), El::Space(0.0, 22.0)];
     if !v.market.note.is_empty() {
         rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
         rows.push(El::Space(0.0, 12.0));
@@ -279,7 +337,55 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
         rows.push(El::Divider);
     }
     rows.push(El::vfill());
-    rows.push(foot(b, true, top, names.len(), pick("十字键选，A 按，B 回去", "D-pad to move, A to press, B back")));
+    rows.push(foot(b, |top| MarketPage::List { installed: true, top }, top, names.len(), pick("十字键选，A 按，B 回去", "D-pad to move, A to press, B back")));
+    right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
+}
+
+/// 「附近」那一栏：附近的掌机给的、这台能装的，一格一个（ADR 0043）。
+fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
+    let mut rows = vec![tabs(b, 2), El::Space(0.0, 16.0)];
+    rows.push(El::text(
+        pick("开着这一栏时，附近的掌机也能从这台装。要连同一个 Wi‑Fi。", "While this tab is open, handhelds nearby can install from this one too. Both must be on the same Wi‑Fi."),
+        TextStyle::new(fs_small(), ink2()).lines(2),
+    ));
+    rows.push(El::Space(0.0, 12.0));
+    if !v.market.note.is_empty() {
+        rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
+        rows.push(El::Space(0.0, 12.0));
+    }
+    let list = v.market.list.as_ref();
+    let offers: Vec<(&Peer, &Entry)> = v.market.nearby.iter().flat_map(|p| p.apps.iter().filter_map(move |n| list.and_then(|l| l.app(n)).map(|e| (p, e)))).collect();
+    if offers.is_empty() {
+        let line = if v.market.nearby.is_empty() {
+            pick("在找附近的掌机……", "Looking for handhelds nearby…")
+        } else {
+            pick("附近的掌机上没有这台能装的。", "The handhelds nearby have nothing new for this one.")
+        };
+        rows.push(El::text(line, TextStyle::new(fs_body(), ink2())));
+    }
+    let top = top.min(offers.len().saturating_sub(1)) / PER * PER;
+    let mut tiles = Vec::new();
+    for (p, e) in offers.iter().skip(top).take(PER) {
+        let col = El::col(vec![
+            cover_el(v, e, 120.0),
+            El::Space(0.0, 10.0),
+            El::text(title_of(e), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center(),
+            El::text(pick(format!("「{}」上有", p.name), format!("On {}", p.name)), TextStyle::new(fs_small(), ink2()).lines(1)).center(),
+        ])
+        .w(Len::Fill(1.0));
+        tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(12.0)).w(Len::Fill(1.0)).id(b.id(Act::NearbyPick(e.name.clone(), (*p).clone()))));
+        tiles.push(El::Space(28.0, 0.0));
+    }
+    tiles.pop();
+    for _ in offers.len().saturating_sub(top).min(PER)..PER {
+        tiles.push(El::Space(28.0, 0.0));
+        tiles.push(El::col(vec![]).w(Len::Fill(1.0)));
+    }
+    if !offers.is_empty() {
+        rows.push(El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0)));
+    }
+    rows.push(El::vfill());
+    rows.push(foot(b, |top| MarketPage::Nearby { top }, top, offers.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
@@ -331,7 +437,10 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     if !v.market.note.is_empty() {
         info.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red()).lines(2)));
     }
-    buttons.push(button(b.id(Act::Market(Some(MarketPage::List { installed: false, top: 0 }))), pick("回去", "Back")));
+    if let Some(p) = &v.market.from_peer {
+        info.push(El::text(pick(format!("从附近的「{}」装", p.name), format!("Installs from {} nearby", p.name)), TextStyle::new(fs_small(), accent())));
+    }
+    buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
     let body = El::row(vec![El::col(vec![cover_el(v, e, 240.0)]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(info).w(Len::Fill(1.2))]).cross(Cross::Start);
     let content = vec![body, El::vfill(), El::row(buttons).gap(18.0).w(Len::Fit), El::Space(0.0, 12.0), El::text(pick("A 按，B 回去", "A to press, B back"), TextStyle::new(fs_small(), ink3()))];
     right_column(h1(title_of(e)), None, content, landscape)

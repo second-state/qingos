@@ -286,6 +286,76 @@ fn questions(pkt: &[u8]) -> Option<(u16, Vec<(String, u16)>)> {
     Some((id, out))
 }
 
+/// 在局域网里找一种服务（ADR 0043）：发一个老式单播的 PTR 查询（源端口不是 5353，对方单播回），
+/// 等 `wait`，回每个实例的名字和地址（回话的来源地址、SRV 的端口）。自己的应答器听不到这个查询。
+pub fn browse(kind: &str, wait: std::time::Duration) -> Vec<(String, SocketAddrV4)> {
+    let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else {
+        return Vec::new();
+    };
+    if let Some(ip) = crate::current().map(|i| i.ip) {
+        set_multicast_if(&sock, ip);
+    }
+    let _ = sock.set_multicast_loop_v4(false);
+    if sock.send_to(&ptr_query(kind), SocketAddrV4::new(MDNS_GROUP, MDNS_PORT)).is_err() {
+        return Vec::new();
+    }
+    let end = std::time::Instant::now() + wait;
+    let (mut out, mut buf) = (Vec::<(String, SocketAddrV4)>::new(), [0u8; 1500]);
+    while let Some(left) = end.checked_duration_since(std::time::Instant::now()).filter(|d| !d.is_zero()) {
+        let _ = sock.set_read_timeout(Some(left));
+        let Ok((n, SocketAddr::V4(from))) = sock.recv_from(&mut buf) else {
+            continue;
+        };
+        for (name, port) in instances(&buf[..n], kind) {
+            let at = SocketAddrV4::new(*from.ip(), port);
+            if !out.iter().any(|(_, a)| *a == at) {
+                out.push((name, at));
+            }
+        }
+    }
+    out
+}
+
+/// 问一种服务有哪些实例的查询包。
+fn ptr_query(kind: &str) -> Vec<u8> {
+    let mut v = vec![0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0];
+    v.extend_from_slice(&encode_name(&format!("{}.local", kind.trim_end_matches(".local"))));
+    v.extend_from_slice(&PTR.to_be_bytes());
+    v.extend_from_slice(&1u16.to_be_bytes());
+    v
+}
+
+/// 从一个回话里挑出 `kind` 的实例：实例名（第一个标签）和 SRV 的端口。TTL 是 0 的（撤了的）不算。
+fn instances(p: &[u8], kind: &str) -> Vec<(String, u16)> {
+    let count = |i: usize| p.get(i..i + 2).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).unwrap_or(0);
+    if p.len() < 12 || count(2) & 0x8000 == 0 {
+        return Vec::new();
+    }
+    let suffix = format!(".{}.local", kind.trim_end_matches(".local")).to_lowercase();
+    let mut off = 12;
+    for _ in 0..count(4) {
+        let Some((_, next)) = read_name(p, off) else { return Vec::new() };
+        off = next + 4;
+    }
+    let mut out = Vec::new();
+    for _ in 0..count(6) + count(8) + count(10) {
+        let Some((name, next)) = read_name(p, off) else { break };
+        let Some(head) = p.get(next..next + 10) else { break };
+        let rtype = u16::from_be_bytes([head[0], head[1]]);
+        let ttl = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+        let len = u16::from_be_bytes([head[8], head[9]]) as usize;
+        let data = next + 10;
+        if rtype == SRV && ttl > 0 && name.to_lowercase().ends_with(&suffix) {
+            if let Some(port) = p.get(data + 4..data + 6) {
+                let instance = name[..name.len() - suffix.len()].to_string();
+                out.push((instance, u16::from_be_bytes([port[0], port[1]])));
+            }
+        }
+        off = data + len;
+    }
+    out
+}
+
 const PTR: u16 = 12;
 const TXT: u16 = 16;
 const SRV: u16 = 33;
@@ -551,6 +621,20 @@ mod service_tests {
         assert_eq!(recs[2].3, b"\x07key=abc\x03v=1".to_vec());
         assert_eq!(recs[3].3, vec![192, 168, 1, 34]);
         assert!(recs.iter().all(|r| r.2 > 0));
+    }
+
+    #[test]
+    fn browsing_finds_the_instance_and_port() {
+        let host = encode_name("qing.local");
+        let ip = Ipv4Addr::new(192, 168, 1, 34);
+        let s = svc();
+        let r = service_reply(&ptr_query(&s.kind), &[s.clone()], &host, ip).expect("browse 发的查询要有人回");
+        assert_eq!(instances(&r, &s.kind), vec![("小黄的掌机".to_string(), 7342)]);
+        assert!(instances(&r, "_other._tcp").is_empty(), "别的服务不算");
+        let gone = build_service(0, &s, &host, ip, true);
+        assert!(instances(&gone, &s.kind).is_empty(), "撤了的不算");
+        assert!(instances(&ptr_query(&s.kind), &s.kind).is_empty(), "查询不是回话");
+        assert!(instances(&r[..r.len() / 2], &s.kind).len() <= 1, "截断的包不出错");
     }
 
     #[test]

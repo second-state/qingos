@@ -9,6 +9,7 @@
 mod http;
 pub mod debug;
 pub mod market;
+pub mod nearby;
 pub mod ota;
 mod page;
 
@@ -57,6 +58,8 @@ pub struct Deps {
     pub lid: Option<Arc<dyn Fn(bool) -> bool + Send + Sync>>,
     /// 替电池报一下（电量百分比、在不在充电）。也只在开发者模式下给（/api/battery）。
     pub battery: Option<Arc<dyn Fn(u8, bool) -> bool + Send + Sync>>,
+    /// 手动加一台附近的掌机（地址:端口）。QEMU 不过组播，找不到别的掌机。也只在开发者模式下给（/api/nearby，ADR 0043）。
+    pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
 }
@@ -472,6 +475,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let ok = match (inner.deps.lid.clone(), body["closed"].as_bool()) {
                 (Some(f), Some(c)) => f(c),
+                _ => false,
+            };
+            Response::json(json!({"ok": ok})).write(&mut sock).await
+        }
+        ("POST", "/api/nearby") => {
+            // 开发者手动加一台附近的掌机：{"addr":"10.0.2.2:7351"}。QEMU 的用户网络不过组播，验收脚本用（ADR 0043）。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let ok = match (inner.deps.nearby_peer.clone(), body["addr"].as_str()) {
+                (Some(f), Some(a)) => f(a),
                 _ => false,
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await

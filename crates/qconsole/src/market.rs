@@ -153,6 +153,12 @@ impl Market {
     /// 装或更新一个 app。`via` 写进日志：集市、蓝牙、线（ADR 0040）。
     /// 要权限的，调这个之前屏上已经列过、人按过 A。
     pub async fn install(&self, name: &str, via: &str, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
+        self.install_from(name, via, None, step).await
+    }
+
+    /// 和 `install` 一样，`peer` 有的话包从附近的掌机拿（ADR 0043 第 6 条）。
+    /// 列表、权限、sha256 都对着自己收下的列表查，和从集市下的一样。
+    pub async fn install_from(&self, name: &str, via: &str, peer: Option<std::net::SocketAddr>, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
         let list = self.disk.list().context("还没有集市的列表")?;
         let e = list.app(name).with_context(|| format!("集市的列表里没有 {name}"))?.clone();
         if let Some(why) = self.blocked(&e) {
@@ -165,7 +171,10 @@ impl Market {
         if e.size > MAX_PACKAGE {
             bail!("包太大：{} 字节", e.size);
         }
-        let bytes = self.get(&e.package, MAX_PACKAGE).await?;
+        let bytes = match peer {
+            Some(at) => crate::nearby::fetch(at, &format!("pkg/{name}.vp"), MAX_PACKAGE).await?,
+            None => self.get(&e.package, MAX_PACKAGE).await?,
+        };
         step(Step::Check);
         let got = crate::ota::hex(&Sha256::digest(&bytes));
         if got != e.sha256.to_lowercase() {
@@ -192,6 +201,11 @@ impl Market {
             bail!("{name} 给系统 agent 声明了能力，集市的 app 不能这样：卸掉了");
         }
         self.disk.set_record(name, Some(Record { version: e.version.clone(), sha256: e.sha256.clone(), author: e.author.clone(), perms: e.permissions.clone() }))?;
+        // 包留着，附近的掌机能从这台装（ADR 0043 第 5 条）。存不下不算装失败。
+        let pkg = self.disk.pkg(name);
+        if let Err(err) = std::fs::create_dir_all(pkg.parent().unwrap()).and_then(|_| qcore::write_atomic(&pkg, &bytes, None)) {
+            eprintln!("[market] {name} 的包没留下：{err}");
+        }
         eprintln!("[market] 装了 {name} {}，作者 {}，sha256 {}，走的{via}", e.version, e.author, qcore::market::short(&e.sha256));
         Ok(it)
     }

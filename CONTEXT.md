@@ -410,6 +410,9 @@ VibePlay 掌机用的那一个集市。服务端是 second-state/vibeplay-api，
 作者自愿给集市的游戏源码，只收列出的文件（docs/adr/0044）。别人照它的开源协议改。
 **开源协议（license）**：
 公开的源码让别人怎么用，写在 `app.toml` 的 `license`，SPDX 的写法。没写是 MIT。
+**改一改（remix）**：
+拿集市上公开了源码的游戏，在电脑上起一个新游戏：`vibeplay remix <名字>`（docs/adr/0045）。新游戏的 `app.toml` 记下 `from`，集市上写「改自」原来那个游戏。
+不用：二创
 
 **下架**：
 作者或我们把一个 app 从集市列表里去掉。新设备看不到，已经装了的照常用。

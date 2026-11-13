@@ -33,7 +33,7 @@ pub struct Config {
     pub apps_dirs: Vec<String>,
     /// 插着的卡上装哪些 app 包（ADR 0034）。机型的配置写，空着不装。
     pub card: CardCfg,
-    /// 集市（ADR 0037）。出镜像时从 `QING_MARKET_URL` 写进来，空着没有集市。
+    /// 集市（ADR 0037）。用哪个集市是产品定的，写在产品的 qing.toml；空着没有集市。
     pub market: MarketCfg,
 }
 

@@ -1425,3 +1425,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 线上走了一遍整个流程：SDK 用 dragon 的 GitHub 登录，发测试游戏 markettest，网页（本机起的页连线上的 API）上看到、网页里玩、计数加一；
   QEMU 用 `QING_MARKET_URL=https://api.vibeplay.korekore.ai` 出镜像，从线上集市装上、打开，画面对；举报和 `/admin` 标记处理过都对；最后下架，列表空了。
 - markettest 这个名字留在线上 D1 里，归 longzhi。
+
+## 2026-11-13 集市的做法归 QingOS，用哪个集市归产品
+
+- dragon 定（ADR 0037 第 16 条）：验签名、列权限、编 `.wasm`、停用单、系统界面的页留在 QingOS。地址、公钥、服务端归产品。
+- VibePlay 集市的地址写进 `image/product/vibeplay/qing.toml` 的 `[market]`，公钥挪到 `image/product/vibeplay/market-keys/`。没写的产品没有集市。
+- `QING_MARKET_URL` 只给 QEMU 测试用：只收 `http://10.0.2.2:端口`，写别的出镜像时报错。它换掉产品写的地址，再带一把测试钥匙。
+- CONTEXT.md 分成两个名字：「集市」是设备上的做法，「VibePlay 集市」是那一个服务端、网站和钥匙。
+- 验了：VibePlay 镜像自带线上地址和公钥，`game-test.sh` 过；没有产品的镜像没有集市；假集市镜像 `market-test.sh`、`market-api-test.sh` 都过；cargo test、两个 lint、demo-day 七场景过。
+- 坑：Mac 上 `cargo test --workspace` 编不过 qinit（Linux 的 PID 1，nix 在 macOS 上没有 `MsFlags`、`reboot`）。要加 `--exclude qinit`。clippy 有 20 条提醒，都在这次没碰的文件里。

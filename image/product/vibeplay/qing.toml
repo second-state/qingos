@@ -45,3 +45,8 @@ line = "#3A3556"
 [screen.layout]
 slots = ["sys:full"]
 template = { col = [{ slot = 1 }] }
+
+# VibePlay 集市（docs/adr/0037 第 16 条）：设备从这里拉签过名的列表。服务端是 second-state/vibeplay-api。
+# 公钥在 market-keys/，出镜像时放进 /etc/qing-market/。QEMU 测试用 QING_MARKET_URL 换成假集市。
+[market]
+url = "https://api.vibeplay.korekore.ai"

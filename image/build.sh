@@ -175,19 +175,26 @@ if [ "${ARCH:-}" != arm64 ]; then
   [ -f image/out/ota-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/ota-test.pem
   openssl pkey -in image/out/ota-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-ota/qemu-test.pub"
 fi
-# 集市（ADR 0037）：地址照铁规矩不进仓库，出镜像时从 QING_MARKET_URL 读。没写的镜像没有集市。
-# 公钥：image/market-keys/ 下的都带上。地址是 QEMU 里的假集市（10.0.2.2）时，再带一把测试用的：
-# 私钥在 image/out/market-test.pem，只在出镜像的机器上，image/market-test.sh 用它签假列表。
+# 集市（ADR 0037 第 16 条）：用哪个集市是产品定的。产品的 qing.toml 写 [market] url，公钥在 image/product/<产品>/market-keys/。
+# 没写的产品没有集市。QING_MARKET_URL 只给 QEMU 测试用：换成 Mac 上的假集市（10.0.2.2），再带一把测试钥匙。
+# 测试钥匙的私钥在 image/out/market-test.pem，只在出镜像的机器上，image/market-test.sh 用它签假列表。
 mkdir -p "$ROOT/etc/qing-market"
-cp image/market-keys/*.pub "$ROOT/etc/qing-market/" 2>/dev/null || true
+[ -z "$PRODUCT" ] || cp image/product/"$PRODUCT"/market-keys/*.pub "$ROOT/etc/qing-market/" 2>/dev/null || true
 if [ -n "${QING_MARKET_URL:-}" ]; then
-  printf '\n[market]\nurl = "%s"\n' "$QING_MARKET_URL" >> "$ROOT/etc/qing.toml"
-  if [[ "$QING_MARKET_URL" == *//10.0.2.2* ]]; then
-    [ -f image/out/market-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/market-test.pem
-    openssl pkey -in image/out/market-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-market/qemu-test.pub"
-  fi
-  echo "   集市：$QING_MARKET_URL"
+  [[ "$QING_MARKET_URL" == http://10.0.2.2:* ]] || { echo "QING_MARKET_URL 只给 QEMU 测试用（http://10.0.2.2:端口）。正式的地址写在产品的 qing.toml" >&2; exit 1; }
+  python3 - "$ROOT/etc/qing.toml" "$QING_MARKET_URL" <<'PY2'
+import re, sys
+p, u = sys.argv[1:]
+s = open(p).read()
+s, n = re.subn(r'(?m)^(\[market\]\n(?:#.*\n)*url *= *)"[^"]*"', lambda m: f'{m[1]}"{u}"', s)
+open(p, "w").write(s if n else s + f'\n[market]\nurl = "{u}"\n')
+PY2
+  [ -f image/out/market-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/market-test.pem
+  openssl pkey -in image/out/market-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-market/qemu-test.pub"
 fi
+python3 -c 'import sys, tomllib
+u = tomllib.load(open(sys.argv[1], "rb")).get("market", {}).get("url")
+u and print("   集市：" + u)' "$ROOT/etc/qing.toml"
 # 真模型：QING_MODEL_KEY=... [QING_MODEL_BACKEND=anthropic|openai] [QING_MODEL=型号] image/build.sh
 if [ -n "${QING_MODEL_KEY:-}" ]; then
   mkdir -p "$ROOT/etc/qing"

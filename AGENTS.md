@@ -35,7 +35,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：开机进 QingOS，日志和升级走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`）：照设计图像素级做。屏这头在 `apps/family`，服务端和 iOS 在 `../family-moments`。
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：外壳、15 个舵机、调试板 11-12 到了，扩展板和电池没到。只在仿真 `sim/vibeduck/` 里验过。
-  - 扩展板没到时先查舵机：`scripts/servo-bench.py`，照 README「扩展板没到时」。
+  - 15 个舵机 11-13 都编好号、贴了标签，都回话、读数对。工具是 `scripts/servo-bench.py`，照 README「扩展板没到时」。
   - 到货照 `image/machine/vibeduck/README.md` 做，大部分跟着 `scripts/duck-arrival.py`。
   - 策略是文件，在 `apps/duck/assets/`（ADR 0028）。`scripts/duck-policy.sh` 传新的。
   - 手机端在 `../vibeduck-ios`，接口在 docs/PHONE.md。不做 Android。

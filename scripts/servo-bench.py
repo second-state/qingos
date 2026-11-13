@@ -49,6 +49,7 @@ class Bus:
         attrs[1] = 0                                   # oflag
         attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
         attrs[3] = 0                                   # lflag
+        attrs[4] = attrs[5] = termios.B115200          # 上次留下的 1 Mbps 不是标准值，tcsetattr 会报错；先填标准值，下面再设
         termios.tcsetattr(fd, termios.TCSANOW, attrs)
         fcntl.ioctl(fd, IOSSIOSPEED, struct.pack("L", BAUD))
         return cls(fd)

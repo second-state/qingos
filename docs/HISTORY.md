@@ -1434,3 +1434,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - CONTEXT.md 分成两个名字：「集市」是设备上的做法，「VibePlay 集市」是那一个服务端、网站和钥匙。
 - 验了：VibePlay 镜像自带线上地址和公钥，`game-test.sh` 过；没有产品的镜像没有集市；假集市镜像 `market-test.sh`、`market-api-test.sh` 都过；cargo test、两个 lint、demo-day 七场景过。
 - 坑：Mac 上 `cargo test --workspace` 编不过 qinit（Linux 的 PID 1，nix 在 macOS 上没有 `MsFlags`、`reboot`）。要加 `--exclude qinit`。clippy 有 20 条提醒，都在这次没碰的文件里。
+- 网站的 #1（日文）和 #2（集市页）11-13 合进 main，上线了。集市页现在是空的，连的是线上的 VibePlay 集市。

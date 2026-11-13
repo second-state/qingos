@@ -74,6 +74,8 @@ struct Host {
     lan: bool,
     /// 清单写了 listen 才有：它的端口（docs/adr/0035）。
     listen: Option<Arc<crate::listen::Listen>>,
+    /// 在后台收连接、能叫人（清单的 background，docs/adr/0042）。
+    background: Arc<Background>,
     /// 这次调用是在交人点的动作：只有这时能开始录、开始打电话。
     acting: bool,
     /// 它在打的电话：编号和要发给那条连接的。
@@ -131,6 +133,7 @@ struct Blueprint {
     mcu: bool,
     lan: bool,
     listen: Option<Arc<crate::listen::Listen>>,
+    background: Arc<Background>,
     clips: Arc<Mutex<HashMap<u64, String>>>,
     calls: Arc<Mutex<HashMap<u64, tokio::sync::mpsc::UnboundedSender<crate::call::Out>>>>,
     deliver: Option<crate::call::Deliver>,
@@ -153,6 +156,46 @@ pub struct WasmApp {
     timer_gen: Arc<AtomicU64>,
     /// 停了（卸了）：端口不再开。
     halted: std::sync::atomic::AtomicBool,
+}
+
+/// 在后台收连接、叫人（docs/adr/0042）。清单写了 background 才开，一台设备只给一个 app。
+#[derive(Default)]
+pub(crate) struct Background {
+    on: std::sync::atomic::AtomicBool,
+    /// 盖子合着：后台的也全停（ADR 0030 第 22 条不变）。
+    lid: std::sync::atomic::AtomicBool,
+    /// 上次叫人的时候。
+    called: Mutex<Option<std::time::Instant>>,
+}
+
+/// 后台给了谁。
+static BACKGROUND: Mutex<Option<String>> = Mutex::new(None);
+/// 两次叫人至少隔多久。
+pub const CALL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+/// 在后台时一秒调几次 `qing_tick`：收连接靠事件，不靠帧，少调省电。
+const BACKGROUND_HZ: u32 = 2;
+
+impl Background {
+    /// 开着后台，盖子也开着。
+    fn live(&self) -> bool {
+        self.on.load(Ordering::Relaxed) && !self.lid.load(Ordering::Relaxed)
+    }
+
+    /// 叫一次人：没写 background、合着盖、30 秒里叫过都不行。
+    fn call(&self, _name: &str) -> std::result::Result<(), &'static str> {
+        if !self.on.load(Ordering::Relaxed) {
+            return Err("清单没写 background");
+        }
+        if self.lid.load(Ordering::Relaxed) {
+            return Err("盖子合着");
+        }
+        let mut at = self.called.lock().unwrap();
+        if at.is_some_and(|t| t.elapsed() < CALL_EVERY) {
+            return Err("30 秒里叫过了");
+        }
+        *at = Some(std::time::Instant::now());
+        Ok(())
+    }
 }
 
 /// 存档的头四个字节。
@@ -334,6 +377,7 @@ impl Blueprint {
             mcu: self.mcu,
             lan: self.lan,
             listen: self.listen.clone(),
+            background: self.background.clone(),
             acting: false,
             calls: self.calls.clone(),
             deliver: self.deliver.clone(),
@@ -389,6 +433,12 @@ impl Drop for WasmApp {
         }
         if let Some(l) = &self.blueprint.listen {
             l.stop();
+        }
+        if self.blueprint.background.on.load(Ordering::Relaxed) {
+            let mut g = BACKGROUND.lock().unwrap();
+            if g.as_deref() == Some(self.name.as_str()) {
+                *g = None;
+            }
         }
         if let Some(d) = &self.blueprint.deliver {
             crate::call::unlisten(&self.name, d);
@@ -512,6 +562,23 @@ impl WasmApp {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let b = qfull::listen::random(n as usize);
             give(&mut c, &mem, &b)
+        })?;
+        // 不在前台时叫人（ADR 0042）：屏停下前台的游戏，叠一层。0 是叫了，-1 是没写 background、合着盖、叫得太勤或参数不对。
+        linker.func_wrap("qing", "call_person", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            let req = bytes(&mem, &c, p, n);
+            let h = c.data();
+            let Some((text, text_zh)) = qfull::listen::parse_call_person(&req) else { return -1 };
+            match h.background.call(&h.name) {
+                Ok(()) => {
+                    h.bus.emit(Event::CallPerson { app: h.name.clone(), text, text_zh });
+                    0
+                }
+                Err(why) => {
+                    eprintln!("[call] {} 没叫成：{why}", h.name);
+                    -1
+                }
+            }
         })?;
         // 现况：最新一份，换掉上一份。0 是收下了，-1 是太长或者不是 JSON。
         linker.func_wrap("qing", "watch", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
@@ -814,6 +881,7 @@ impl WasmApp {
             mcu,
             lan,
             listen,
+            background: Arc::default(),
             clips: Arc::new(Mutex::new(HashMap::new())),
             calls: Arc::new(Mutex::new(HashMap::new())),
             deliver,
@@ -925,12 +993,19 @@ impl WasmApp {
             .spawn(move || {
                 let mut next = std::time::Instant::now();
                 let (mut late, mut since) = (0u64, std::time::Instant::now());
+                let mut bg_at = std::time::Instant::now();
                 let (mut n, mut sum, mut max, mut timed) = (0u32, std::time::Duration::ZERO, std::time::Duration::ZERO, std::time::Instant::now());
                 loop {
                     next += period;
                     let Some(app) = weak.upgrade() else { return };
                     // 整屏的 app 不在前台、或者系统层叠在上面：这一帧不调（ADR 0030 第 5 条）。
+                    // 写了 background 的（ADR 0042）：在后台一秒调两次，收连接的事件不靠它，但 app 的定时活要转。
                     if app.full().paused() {
+                        let behind = app.blueprint.background.live() && !app.halted.load(Ordering::Relaxed);
+                        if behind && bg_at.elapsed().as_secs_f64() >= 1.0 / BACKGROUND_HZ as f64 {
+                            bg_at = std::time::Instant::now();
+                            app.tick();
+                        }
                         drop(app);
                         std::thread::sleep(period);
                         next = std::time::Instant::now();
@@ -1041,12 +1116,42 @@ impl WasmApp {
 
     /// 停下或接着跑。整屏 app 不在前台、合盖时停（ADR 0030）；普通的 app 装上就跑。
     /// 写了 listen 的：停下撤端口、撤 mDNS，接着跑再开（ADR 0035 第 6 条）。
+    /// 写了 background 的：不在前台照开端口，只有合盖撤（ADR 0042）。
     pub fn pause(&self, on: bool) {
         self.blueprint.full.pause(on);
         let Some(l) = &self.blueprint.listen else { return };
-        if on || self.halted.load(Ordering::Relaxed) {
+        let behind = on && self.blueprint.background.live();
+        if (on && !behind) || self.halted.load(Ordering::Relaxed) {
             l.stop();
         } else {
+            l.start();
+        }
+    }
+
+    /// 清单写了 background（ADR 0042）：不在前台也收连接，能叫人。一台设备只给一个，后来的不给，记一行。
+    pub fn set_background(&self) -> bool {
+        let mut g = BACKGROUND.lock().unwrap();
+        if let Some(other) = g.as_ref().filter(|o| **o != self.name) {
+            eprintln!("[call] {} 写了 background，没给：已经给了 {other}", self.name);
+            return false;
+        }
+        *g = Some(self.name.clone());
+        self.blueprint.background.on.store(true, Ordering::Relaxed);
+        eprintln!("[call] {} 在后台收连接", self.name);
+        true
+    }
+
+    /// 盖子合上、打开（ADR 0030 第 22 条）。后台的 app 合盖时撤端口，打开时再开。前台的由屏停下、接着跑。
+    pub fn lid(&self, closed: bool) {
+        let bg = &self.blueprint.background;
+        if !bg.on.load(Ordering::Relaxed) {
+            return;
+        }
+        bg.lid.store(closed, Ordering::Relaxed);
+        let Some(l) = &self.blueprint.listen else { return };
+        if closed {
+            l.stop();
+        } else if !self.halted.load(Ordering::Relaxed) {
             l.start();
         }
     }
@@ -1304,6 +1409,7 @@ mod tests {
             mcu: false,
             lan: false,
             listen: None,
+            background: Arc::default(),
             acting: false,
             calls: Default::default(),
             deliver: None,
@@ -1443,6 +1549,56 @@ mod tests {
         crate::full::set_screen(None);
         let e = format!("{e:#}");
         assert!(e.contains("color 装不上") && e.contains("640×480") && e.contains("480×320"), "{e}");
+    }
+
+    /// 后台收连接（ADR 0042）：写了 background 的不在前台也收，能叫人（总线上来 CallPerson），30 秒里只叫一次；
+    /// 没写的叫不了；合盖撤端口，打开再开。用编好的 crates/full-echo，没有就跳过。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn background_keeps_listening_and_calls_the_person() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpStream;
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_echo.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_echo.wasm，跳过");
+            return;
+        }
+        const PORT: u16 = 47_212;
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), bus.clone()).unwrap();
+        let ask = |line: &str| {
+            let c = TcpStream::connect(("127.0.0.1", PORT)).expect("端口开着");
+            c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            (&c).write_all(format!("{line}\n").as_bytes()).unwrap();
+            let mut back = String::new();
+            BufReader::new(c).read_line(&mut back).unwrap();
+            back.trim().to_string()
+        };
+        // 没写 background：跑着能连，但叫不了。
+        app.pause(false);
+        assert_eq!(ask("call hi"), "not called");
+        app.pause(true);
+        assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "没写 background：不在前台就撤");
+        // 写了：不在前台也开着，叫得成，30 秒里第二次不行。
+        assert!(app.set_background());
+        app.pause(true);
+        assert_eq!(ask("ping"), "ping", "不在前台照收");
+        assert_eq!(ask("call Claude needs you"), "called");
+        let ev = loop {
+            match rx.recv().await.unwrap() {
+                Event::CallPerson { app, text, text_zh } => break (app, text, text_zh),
+                _ => continue,
+            }
+        };
+        assert_eq!(ev, ("echo".to_string(), "Claude needs you".to_string(), "Claude needs you".to_string()), "中文没写用英文");
+        assert_eq!(ask("call again"), "not called", "30 秒里只叫一次");
+        // 合盖：撤；打开：再开。
+        app.lid(true);
+        assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "合盖撤端口");
+        app.lid(false);
+        assert_eq!(ask("ping"), "ping", "打开再开");
+        app.halt();
     }
 
     /// 等连（ADR 0035）：跑着时开端口，收一行回一行；停下（不在前台、合盖）撤端口、断掉连接；接着跑再开；卸了不再开。

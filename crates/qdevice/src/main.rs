@@ -978,6 +978,10 @@ impl qscreen::FullApp for FullScreen {
         self.0.full().set_buttons(bits);
     }
 
+    fn lid(&self, closed: bool) {
+        self.0.lid(closed);
+    }
+
     fn draw(&self, dst: &mut [u32], dw: usize, dh: usize, force: bool) -> bool {
         let full = self.0.full();
         let frame = if force { Some(full.last_frame().unwrap_or_else(|| full.blank())) } else { full.take_frame() };

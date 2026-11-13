@@ -201,6 +201,10 @@ pub enum Act {
     Market(Option<market::MarketPage>),
     /// 集市里点了「安装」「更新」：要权限的先问。
     MarketGet(String),
+    /// 叫人的那层上的「去看看」：把叫人的 app 换到前台（ADR 0042）。
+    CallGo,
+    /// 叫人的那层上的「接着玩」：收起，前台的游戏接着跑。
+    CallBack,
     /// 菜单层上的「接着玩」。
     FullResume,
     /// 菜单层上的「退出」：回到系统的页，app 停着。
@@ -647,6 +651,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.market_page = p;
         }
         Act::MarketGet(name) => market::get(v, &name),
+        Act::CallGo => {
+            if let Some((app, ..)) = v.calling.take() {
+                v.full_menu = false;
+                v.focus = None;
+                eprintln!("[call] 人去看 {app}");
+                open_full(v, &app);
+            }
+        }
+        Act::CallBack => {
+            if v.calling.take().is_some() {
+                v.full_menu = false;
+                v.focus = None;
+            }
+        }
         Act::FullResume => v.full_menu = false,
         Act::FullClose => {
             v.full = None;
@@ -991,6 +1009,58 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
     }
 }
 
+/// 叫人的那层叠上来以后，多久里按键不算（ADR 0042）。
+pub(crate) const CALL_GRACE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// 后台的 app 叫人（ADR 0042）：停下前台的游戏，叠一层。合着盖不叫：运行时已经挡了，这里再挡一次。
+pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
+    if v.lid_closed {
+        eprintln!("[call] {app} 叫人，盖子合着，不叫");
+        return;
+    }
+    let front = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "家".into());
+    if front == app {
+        // 它自己就在前台：人看得见它，不用叠。
+        return;
+    }
+    eprintln!("[call] {app} 停下了 {front}");
+    v.calling = Some((app.to_string(), text.to_string(), text_zh.to_string(), Instant::now()));
+    // 选中框在「去看看」上：按 A 就去。刚叠上的一会儿按键不算（CALL_GRACE）。
+    v.focus = Some(0);
+    v.slots = None;
+}
+
+/// 后台的 app 叫人的那一层（ADR 0042）。字是系统画的，app 画不了这一层。
+fn call_page(v: &View, b: &mut B, landscape: bool) -> El {
+    let (app, line) = v.calling.as_ref().map(|c| (c.0.clone(), pick(c.2.clone(), c.1.clone()))).unwrap_or_default();
+    let title = v.app_titles.iter().find(|(a, _)| *a == app).map(|(_, t)| t.clone()).unwrap_or(app);
+    let paused = v.full.as_ref().map(|f| f.0.clone());
+    let paused = paused.map(|p| v.app_titles.iter().find(|(a, _)| *a == p).map(|(_, t)| t.clone()).unwrap_or(p));
+    let content = vec![
+        El::vfill(),
+        El::text(title, TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text(line, TextStyle::new(fs_body(), ink())).center(),
+        El::Space(0.0, 18.0),
+        match paused {
+            Some(p) => El::text(pick(format!("{p} 停着，存档还在"), format!("{p} is paused")), TextStyle::new(fs_small(), ink2())).center(),
+            None => El::Space(0.0, 0.0),
+        },
+        El::Space(0.0, 30.0),
+        El::row(vec![
+            El::fill(),
+            button_accent(b.id(Act::CallGo), tr("去看看")),
+            El::Space(18.0, 0.0),
+            button(b.id(Act::CallBack), tr("接着玩")),
+            El::fill(),
+        ]),
+        El::Space(0.0, 24.0),
+        El::text(tr("按 A 去看看，按 B 接着玩"), TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1(tr("叫你")), None, content, landscape)
+}
+
 /// 整屏页上按了菜单键：叠上来的系统层。游戏停着（ADR 0030 第 5 条）。
 fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
     if let Some(s) = v.slots {
@@ -1156,6 +1226,10 @@ impl PageData {
                 if a.listen != 0 {
                     meta.push(pick("在局域网上等别人连进来", "Waits for connections on the local network").to_string());
                 }
+                // 写了 background 的：不在前台也收（ADR 0042 第 6 条）。
+                if a.background {
+                    meta.push(pick("不在前台时也收连接", "Also while not in front").to_string());
+                }
                 if !a.events.is_empty() {
                     meta.push(pick(format!("收 {}", a.events.join("、")), format!("gets {}", a.events.join(", "))));
                 }
@@ -1242,6 +1316,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return Tree { el: off_screen(*reboot), actions: b.actions };
         }
         _ => {}
+    }
+    // 后台的 app 在叫人（ADR 0042）：盖在前台的游戏和家上面。问话来了先画问话。
+    if v.calling.is_some() && v.ask.is_empty() {
+        return Tree { el: call_page(v, &mut b, landscape), actions: b.actions };
     }
     if let Some(e) = &v.entry {
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
@@ -1989,6 +2067,10 @@ pub(crate) fn brightness(v: &View) -> f32 {
 pub(crate) fn set_lid(v: &mut View, closed: bool) {
     if v.lid_closed == closed {
         return;
+    }
+    // 后台收连接的 app 合盖时也停（ADR 0042）。
+    for (_, a) in (v.full_apps)() {
+        a.lid(closed);
     }
     v.lid_closed = closed;
     v.lid_at = closed.then(Instant::now);
@@ -3937,6 +4019,31 @@ mod tests {
         assert_eq!(brightness(&v), lit, "打开回到原来的亮度");
     }
 
+    /// 后台的 app 叫人（ADR 0042）：盖在游戏上，游戏停着；B（CallBack）接着玩；A（CallGo）换到叫人的 app。
+    /// 合着盖不叫；叫人的 app 自己就在前台也不叠。
+    #[test]
+    fn call_person_pauses_the_game_and_goes_or_resumes() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        open_full(&mut v, "skyfire");
+        call_person(&mut v, "thunder", "Claude needs you", "Claude 要你");
+        assert!(v.calling.is_some() && v.focus == Some(0), "叠上来，选中框在「去看看」上");
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
+        assert_eq!(acts, ["CallGo", "CallBack"], "只有这一层的两个按钮");
+        act(&mut v, Act::CallBack, &bus, None);
+        assert!(v.calling.is_none() && !v.full_menu && v.full.as_ref().is_some_and(|f| f.0 == "skyfire"), "接着玩：还是 skyfire");
+        call_person(&mut v, "thunder", "Claude needs you", "");
+        act(&mut v, Act::CallGo, &bus, None);
+        assert!(v.calling.is_none() && v.full.as_ref().is_some_and(|f| f.0 == "thunder"), "去看看：换到 thunder");
+        call_person(&mut v, "thunder", "again", "");
+        assert!(v.calling.is_none(), "它自己就在前台，不叠");
+        set_lid(&mut v, true);
+        call_person(&mut v, "courier", "x", "");
+        assert!(v.calling.is_none(), "合着盖不叫");
+    }
+
     #[test]
     fn full_menu_opens_and_closes() {
         let _theme = theme_lock();
@@ -5483,6 +5590,11 @@ mod tests {
         let mut v = menu.clone();
         (v.slots, v.resume_ask, v.battery) = (None, true, None);
         cases.push(("resume", v));
+        // 后台的 app 叫人（ADR 0042）：盖在游戏上面。
+        let mut v = base.clone();
+        open_full(&mut v, "skyfire");
+        call_person(&mut v, "vibebuddy", "Claude needs you", "Claude 要你");
+        cases.push(("call", v));
         let mut v = menu.clone();
         v.slots = None;
         act(&mut v, Act::AutoResume(true), &bus, None);
@@ -5590,7 +5702,7 @@ mod tests {
         }
         assert!(bad.is_empty(), "英文界面上有中文：\n{}", bad.join("\n"));
         let all: String = screens.iter().map(|(_, t)| t.as_str()).collect();
-        for want in ["Gale Courier", "Iron Camp", "Skyfire", "Settings", "Resume", "Save", "Load", "Quit", "Slot 1", "Saved to slot 1", "Battery 80%", "Empty", "Start over", "Language", "English", "中文", "Device", "Console", "code 123456", "Factory reset", "Developer mode", "Page down", "Connected to Home", "Strong signal", "Join Cafe", "Password", "Space", "Done", "Show password", "The password needs 8 to 63 characters", "Scanning for networks", "No networks found", "Installed · 2", "Remove", "It has saves", "Keep saves", "Turn off?", "Install Skyfire?", "Kernel ✓", "Turning off", "Restarting", "Everything stopped", "Updating", "Update ready", "Tue, Nov 10", "1 more on the right"] {
+        for want in ["Gale Courier", "Iron Camp", "Skyfire", "Settings", "Resume", "Save", "Load", "Quit", "Slot 1", "Saved to slot 1", "Battery 80%", "Empty", "Start over", "Language", "English", "中文", "Device", "Console", "code 123456", "Factory reset", "Developer mode", "Page down", "Connected to Home", "Strong signal", "Join Cafe", "Password", "Space", "Done", "Show password", "The password needs 8 to 63 characters", "Scanning for networks", "No networks found", "Installed · 2", "Remove", "It has saves", "Keep saves", "Turn off?", "Install Skyfire?", "Kernel ✓", "Turning off", "Restarting", "Everything stopped", "Updating", "Update ready", "Tue, Nov 10", "1 more on the right", "Claude needs you", "Go see", "Skyfire is paused"] {
             assert!(all.contains(want), "英文界面上该有「{want}」：{all}");
         }
         let _ = std::fs::remove_dir_all(&dir);
@@ -5637,7 +5749,7 @@ mod tests {
         // 中文的每一屏：家、菜单层、存档、设置都回到中文。
         let saves = d.join("saves");
         let all: String = game_screens("zh", &saves).into_iter().map(|(_, t)| t).collect();
-        for want in ["烈空战机", "设置", "停着", "接着玩", "存档", "读档", "退出", "格子 1", "存在格子 1 里了", "电量 80%", "空的", "从头开始", "语言", "设备", "控制台", "口令 123456", "恢复出厂", "开发者模式", "往下翻", "连着 Home", "信号强", "连 Cafe", "口令", "空格", "完成", "显示口令", "在扫附近的网络…", "已安装 · 2 个", "卸载", "它有存档", "关机吗？", "安装《烈空战机》吗？", "内核 ✓", "正在关机", "都停了", "正在升级", "右边还有 1 个"] {
+        for want in ["烈空战机", "设置", "停着", "接着玩", "存档", "读档", "退出", "格子 1", "存在格子 1 里了", "电量 80%", "空的", "从头开始", "语言", "设备", "控制台", "口令 123456", "恢复出厂", "开发者模式", "往下翻", "连着 Home", "信号强", "连 Cafe", "口令", "空格", "完成", "显示口令", "在扫附近的网络…", "已安装 · 2 个", "卸载", "它有存档", "关机吗？", "安装《烈空战机》吗？", "内核 ✓", "正在关机", "都停了", "正在升级", "右边还有 1 个", "Claude 要你", "去看看", "烈空战机 停着，存档还在"] {
             assert!(all.contains(want), "中文界面上该有「{want}」：{all}");
         }
         // 再换回英文。

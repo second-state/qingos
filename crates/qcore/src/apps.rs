@@ -48,6 +48,8 @@ pub struct Installed {
     pub mcu: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035），0 是不等。
     pub listen: u16,
+    /// 不在前台也收连接、能叫人（docs/adr/0042）。
+    pub background: bool,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，空的是不收。手机端看它找能开的 app。
     pub stick: String,
     pub events: Vec<String>,
@@ -82,6 +84,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         call: m.app.call,
         mcu: m.app.mcu,
         listen: m.app.listen,
+        background: m.app.background,
         stick: m.app.stick.clone(),
         events: m.app.events.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
@@ -128,6 +131,10 @@ pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
 
 fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     let m = AppManifest::load(src)?;
+    // 后台收连接、叫人只给镜像里带的 app（ADR 0042）：后装的（集市、卡、推送、控制台）都走这里，一律不收。
+    if m.app.background {
+        bail!("{} 写了 background：只有镜像里带的 app 能在后台收连接、叫人", m.app.name);
+    }
     // 一个端口只给一个 app：别的 app 占着，后装的装不上（ADR 0035）。同名的是换版本，不算。
     if m.app.listen != 0 {
         if let Some(other) = installed(dirs).into_iter().find(|i| i.listen == m.app.listen && i.name != m.app.name) {
@@ -352,6 +359,19 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("bin").join(name), b"#!/bin/sh\n").unwrap();
         dir
+    }
+
+    /// 后台收连接只给镜像里带的 app（ADR 0042）：后装的（集市、卡、推送、控制台都走暂存）写了 background 一律不收。
+    #[test]
+    fn background_is_refused_after_install() {
+        let (_d, dirs) = dirs();
+        let src = std::env::temp_dir().join(format!("qapps-bg-{}", std::process::id()));
+        let dir = make_app(&src, "bg");
+        let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), format!("{m}listen = 7350\nbackground = true\n")).unwrap();
+        let e = stage_dir(&dirs, &dir).unwrap_err();
+        assert!(format!("{e:#}").contains("只有镜像里带的 app"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     /// 一个端口只给一个 app（ADR 0035）：别的 app 占着，后装的装不上；同名的换版本照装。

@@ -57,6 +57,8 @@ pub enum Event {
     KnobClick,
     /// 喇叭音量改了（0..100）。音频进程照它放。
     Volume(u32),
+    /// 不在前台的 app 叫人（docs/adr/0042）：屏停下前台的游戏，叠一层写着这句话。英文、中文各一句。
+    CallPerson { app: String, text: String, text_zh: String },
     /// 距离传感器：前面多少厘米有东西。
     Distance(u32),
     /// 有人走近 / 走开了。

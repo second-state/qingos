@@ -1452,3 +1452,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 问产品还能和别人哪里不一样。提了三个：等 agent 的时候玩、每个游戏都能改、像借卡带一样传游戏。dragon 定先做二，再做一，三放最后。
 - 记在 `docs/research/differentiation-2026-11-13.md`。查代码后改了两处：掌机没有麦克风，所以「对着掌机说」不成立；VibeBuddy 不在前台就断开，所以玩游戏时掌机不知道 agent 要人。
 - 写了 ADR 0042 草稿：写了 `listen` 的 app 能在后台收连接，用 `call_person` 停下前台的游戏叫人。等 dragon 定三件事，没写代码。
+
+## 2026-11-13 等连的 app 能在后台收连接，要人时停下游戏（ADR 0042）
+
+- dragon 说先做想法二（等 agent 的时候玩）。ADR 0042 的三件等定的事按建议做：只给镜像里带的 app、叫人时停下游戏、后台每秒 2 帧。
+- 清单加 `background = true`（要先写 `listen`）。写了的 app 不在前台、叠着菜单层时照开端口、照收连接，只有合盖才撤。
+- 新的宿主函数 `call_person(text, text_zh)`：前台的游戏停下，系统叠一层，「去看看」换到叫人的 app，B 或菜单键接着玩。30 秒里最多叫一次。
+- 后装的 app 写了 `background` 装不上，状态盘上的不认（开发者模式下认）。设置的 app 页多一行「不在前台时也收连接」。
+- qingos-sdk 加 `qapp::host::call_person`（second-state/qingos-sdk#2），开发机上的 Player 也认。
+- 验了：qmcp、qscreen、qcore 的单元测试；cargo test（除 qinit）、两个 lint、demo-day 七场景；`image/listen-test.sh` 照旧过；新的 `image/call-test.sh` 在 QEMU 里过（第一次 A 没反应：游戏在前台时十字键只交给菜单层，补上叫人的层）。
+- 还没做：VibeBuddy 那边加 `background` 和叫人（要等 SDK 合进 main）。

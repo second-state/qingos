@@ -1519,3 +1519,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 网站详情页写「改自」，原来的游戏列出改了它的游戏，源码一节给 `vibeplay remix` 命令。
 - 验了：vibeplay-api 的测试（52 个）；SDK 的测试和 clippy；对线上集市 remix skyfire 并编通（0.5 秒加 7 秒）；本机 wrangler dev 上两个账号从发布走到改完再发。
 - 还没做：掌机的集市页显示「改自」；量 agent 改一次要多久。
+
+## 2026-11-14 不只是游戏：五个样板应用、集市分游戏和应用
+
+- dragon 想找游戏以外的差异：目标用户是三四十岁、怀旧、会用 AI 的极客。定的说法是「小时候想要的那台口袋电脑，现在说话就能编程」。
+- 网站首页大标题改成「说话就能编程的像素掌机」，加「不只是游戏」一节，五类各一张卡（second-state/vibeplay-site#17、#19）。
+- SDK 0.4.0：`vibeplay::now()` 回本地时间；`run`、`shot` 加 `--time` 定住钟（qingos-sdk#4）；测试里的存档和音调一个线程一份（qingos-sdk#5）。
+- 五个样板应用：mathstar、pixelpup、deskclock、scorepad、beatbox。五个 agent 只看 Skill 各做一个，报的问题都改进了 Skill 的「做小 app」一节。
+- 集市分游戏和应用：清单 `kind = "app"`，不写是游戏。官方账号发的列表里有 `official: true`，网站写 by VibePlay（vibeplay-api#3，已部署）。
+- dragon 同意后，五个带源码发进集市。从线上 remix pixelpup 编通、测试过。
+- 掌机上 5 分钟没人按键屏会调暗，时钟摆件也一样。先不改，Skill 里写了。
+- 还没做：掌机的集市页分「游戏」「应用」两栏；真掌机上跑这五个；把应用做进介绍视频。

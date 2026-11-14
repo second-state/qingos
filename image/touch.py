@@ -6,12 +6,12 @@
   python3 image/touch.py 640 400 1280 800 image/out/qmp.sock
   HOLD=1.2 python3 image/touch.py 640 400   # 按住 1.2 秒再抬：长按
 """
-import json, socket, sys, time
+import json, os, socket, sys, time
 
 x, y = int(sys.argv[1]), int(sys.argv[2])
 w = int(sys.argv[3]) if len(sys.argv) > 3 else 1280
 h = int(sys.argv[4]) if len(sys.argv) > 4 else 800
-sock = sys.argv[5] if len(sys.argv) > 5 else "image/out/qmp.sock"
+sock = sys.argv[5] if len(sys.argv) > 5 else os.path.join(os.environ.get("QING_OUT", "image/out"), "qmp.sock")
 import os
 hold = float(os.environ.get("HOLD", "0.08"))
 

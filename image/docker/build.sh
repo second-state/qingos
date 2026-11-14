@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Mac 上出镜像：在 qing-build 容器里跑 image/build.sh。产物在 image/out（板子：image/out/unoq），QEMU 在 Mac 上跑（brew install qemu）。
+# QING_OUT=<目录> 换产物的目录：产品仓库的 build.sh 用它把镜像放在自己那边（ADR 0047）。
 #
 #   image/docker/build.sh                 # x86_64
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
@@ -27,6 +28,11 @@ for d in "$M" ${P:+"$P"}; do
   # 机型和产品常在同一个仓库里：同一个目录只挂一次，挂两次 docker 报错。
   case " ${MOUNTS[*]-} " in *" $r:$r:ro "*) ;; *) MOUNTS+=(-v "$r:$r:ro") ;; esac
 done
+# QING_OUT：镜像放在哪（ADR 0047）。产品仓库给自己那边的目录：换成绝对路径，可写地挂进容器。
+if [ -n "${QING_OUT:-}" ]; then
+  mkdir -p "$QING_OUT" && QING_OUT=$(cd "$QING_OUT" && pwd)
+  case "$QING_OUT" in "$PWD"/*) ;; *) MOUNTS+=(-v "$QING_OUT:$QING_OUT") ;; esac
+fi
 case "${MACHINE:-}" in */*) MACHINE=$M ;; esac
 case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac
 image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
@@ -34,16 +40,16 @@ image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
 GITDIR=$(git rev-parse --git-common-dir)
 # 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
 for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" "$TAG" bash -c '
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e QING_OUT="${QING_OUT:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
   if [ "$ARCH" = arm64 ]; then
     if [ "$BOARD" = rg34xxsp ]; then
       echo "== 板子 rg34xxsp：内核、设备树、U-Boot"
-      image/board/rg34xxsp/build.sh image/out/rg34xxsp
+      image/board/rg34xxsp/build.sh "${QING_OUT:-image/out/rg34xxsp}"
     else
       echo "== 内核（arm64，$(uname -m) 上编）"
-      ARCH=arm64 image/get-kernel.sh image/out/unoq
+      ARCH=arm64 image/get-kernel.sh "${QING_OUT:-image/out/unoq}"
     fi
     echo "== 测试盘里的热点程序（验 Wi‑Fi 握手用）"
     image/get-hostapd.sh image/out/test
@@ -53,11 +59,11 @@ docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}
     ARCH=arm64 BOARD="$BOARD" image/build.sh
     if [ "$BOARD" = rg34xxsp ]; then
       echo "== SD 卡镜像"
-      image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp
+      image/board/rg34xxsp/mk-sd.sh "${QING_OUT:-image/out/rg34xxsp}"
     fi
   else
     echo "== 内核（x86_64，交叉）"
-    ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- image/get-kernel.sh image/out
+    ARCH=x86_64 CROSS_COMPILE=x86_64-linux-gnu- image/get-kernel.sh "${QING_OUT:-image/out}"
     echo "== 镜像"
     image/build.sh
   fi

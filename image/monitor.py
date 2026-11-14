@@ -4,9 +4,9 @@
   echo "screendump image/out/screen.ppm" | python3 image/monitor.py
   python3 image/monitor.py image/out/monitor.sock "screendump x.ppm"
 """
-import socket, sys, time
+import os, socket, sys, time
 
-sock = sys.argv[1] if len(sys.argv) > 2 else "image/out/monitor.sock"
+sock = sys.argv[1] if len(sys.argv) > 2 else os.path.join(os.environ.get("QING_OUT", "image/out"), "monitor.sock")
 cmd = sys.argv[2] if len(sys.argv) > 2 else sys.stdin.read().strip()
 s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 s.settimeout(5)

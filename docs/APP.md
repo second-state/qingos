@@ -78,7 +78,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 # slots = ["photo", "today", "sys:clock"]
 # 自己摆的例子：时钟大的在左上，日期和清单在它下面，照片占右边 2/5。
 # template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
-# 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。apps/family/app.toml 有三个。
+# 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。家庭时光屏的 app（family-moments 仓库的 display/app）有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
 # 要照设计图像素级摆（docs/adr/0014），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
 #   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
@@ -92,7 +92,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 #   图：fit = cover / contain / fill，opacity，veil = [[边, 占几成, 颜色, 起点透明度, 终点透明度]]，soften = [[边, 占几成, 最虚多少]]
 #   行为：tap = "today"（点了开那张常驻卡；tap = "sys:ask" 是系统的说话按钮：点了开始听，问 QingOS 的 agent，屏画在听、等回答、回答、没连上几屏），when = "{next.time}"（空了不画），colors = { "妈妈" = "#F2DAD6" }（color、fill 写绑定时按值查）
 #   [overlay] 到点的提醒盖在版面上的样子：width、radius、pad、card、title / head / body = [字号, 颜色]、button = [高, 圆角, 字号]、primary / secondary = [底, 字]、dim、blur
-# 卡给设计稿的值用 `.with_field("time", "20:00")`。apps/family/layouts/ 有三份照设计图写的。
+# 卡给设计稿的值用 `.with_field("time", "20:00")`。家庭时光屏的 app 有三份照设计图写的（`display/app/layouts/`）。
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。
@@ -506,7 +506,7 @@ cargo test -p agenda              # 能力的单元测试在本机跑：host 的
 
 本机测要网的逻辑：`host::test::set_http(|req| …)` 装一个假的联网（按 `req["url"]` 回 `host::Response`），
 `http` 和 `http_start` 都走它；`http_start` 的结果攒着，`host::test::pump()` 送进 app；`host::test::reset()` 清掉数据。
-例子在 `apps/family/src/lib.rs` 的 `tick_sync_runs_on_http_events`。
+例子在家庭时光屏的 app（family-moments 仓库的 `display/app/src/lib.rs`）的 `tick_sync_runs_on_http_events`。
 录音：`host::test::recording()` 看在录的那段，`host::test::finish_record(Ok(wav))` 让它录完（`pump()` 送进 app），`host::test::stops()` 看 app 调过的 `record_stop`。
 
 `check` 会把每个能力的声明打成一张表：名字不带前缀、意图句式写错、预览里引用了不存在的参数、不可逆没有预览、
@@ -518,7 +518,7 @@ cargo test -p agenda              # 能力的单元测试在本机跑：host 的
 
 ```sh
 scripts/build-apps.sh x86_64-unknown-linux-musl   # 给设备编本机码（板子是 aarch64-unknown-linux-musl）
-qing app pack apps/family                   # 打成 family-0.1.0.tar.gz（清单 + bin/family.cwasm）
+qing app pack apps/list                     # 打成 list-0.2.0.tar.gz（清单 + bin/list.cwasm）
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 

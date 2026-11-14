@@ -1,6 +1,7 @@
 # 小黄鸭的 app、仿真、固件、手机端放在私有仓库 vibeduck，机型配置留在这里
 
 状态：2026-11-14 定，同一天做了。dragon 定：仓库放在 second-state 下，私有，手机端并进去。
+同一天 ADR 0047 改了第 2、3、5、6、7 条：机型配置也挪进 vibeduck，qingos 不钉 vibeduck，不替它编 app。
 
 ## 背景
 

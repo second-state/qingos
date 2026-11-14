@@ -7,7 +7,6 @@ members = [
     "apps/samples/qcaps",
     "apps/agenda",
     "apps/list",
-    "apps/family",
     "crates/qdevice",
     "crates/qinit",
     "crates/qaudio",

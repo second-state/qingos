@@ -470,6 +470,11 @@ impl WasmApp {
         bus: Bus,
     ) -> Result<Arc<Self>> {
         let engine = engine()?;
+        // 只有 .wasm、还没编过（别的仓库只交 .wasm，比如开发机上的仿真）：先在这里编一次，存在清单写的地方。
+        #[cfg(feature = "device-compile")]
+        if path.ends_with(".cwasm") && !std::path::Path::new(path).exists() && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() {
+            compile(std::path::Path::new(path)).with_context(|| format!("{name} 只有 .wasm，编不了"))?;
+        }
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，或者设备从集市包的 .wasm 编的（ADR 0039），和这里的引擎同一个版本。
             match unsafe { Module::deserialize_file(engine, path) } {
@@ -1324,6 +1329,20 @@ mod tests {
     fn spin_wasm() -> Vec<u8> {
         const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
         (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect()
+    }
+
+    /// 别的仓库只交 .wasm（ADR 0047）：清单写的 .cwasm 还没有，装的时候编出来，以后就用它。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn only_wasm_is_compiled_on_load() {
+        let dir = std::env::temp_dir().join(format!("qing-only-wasm-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
+        let cwasm = dir.join("t.cwasm");
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
+        assert!(cwasm.is_file(), "编好的存在清单写的地方");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// 集市来的包（ADR 0039）：包里的 .cwasm 是坏的也没关系，设备从 .wasm 编，编出来的能跑。

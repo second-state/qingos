@@ -4,8 +4,9 @@
 #   image/build.sh                 # x86_64，在 QEMU 里跑
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、
 #                                  # gcc-aarch64-linux-gnu（链接）和 musl 的 C 编译器（见 image/docker/Dockerfile）；产物在 image/out/unoq/
-#   PRODUCT=family-display image/build.sh   # 出一个产品的镜像：机型的配置后面接上 image/product/<产品>/qing.toml
-#   MACHINE=vibeduck ARCH=arm64 image/build.sh   # 板子上的别的机型（小黄鸭，没屏）
+#   PRODUCT=../family-moments/display/product image/build.sh   # 出一个产品的镜像：机型的配置后面接上产品目录的 qing.toml
+#   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
+#   MACHINE=../vibeduck/machine ARCH=arm64 image/build.sh   # 产品仓库里的机型（ADR 0047）
 #
 # ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
@@ -24,10 +25,16 @@ else
   OUT=image/out
   MACHINE=${MACHINE:-qemu}
 fi
-CONFIG=image/machine/$MACHINE/qing.toml
+# 机型和产品可以是名字（这个仓库的 image/machine/<名字>、image/product/<名字>），
+# 也可以是一个目录：产品自己的仓库放着它的机型和产品配置（ADR 0047），比如 MACHINE=../vibeduck/machine。
+dir_of() { case "$1" in */*) (cd "$1" 2>/dev/null && pwd) || echo "$1" ;; *) echo "image/$2/$1" ;; esac; }
+MDIR=$(dir_of "$MACHINE" machine)
+CONFIG=$MDIR/qing.toml
 PRODUCT=${PRODUCT:-}
+PDIR=""
 if [ -n "$PRODUCT" ]; then
-  [ -f "image/product/$PRODUCT/qing.toml" ] || { echo "没有这个产品：image/product/$PRODUCT/qing.toml" >&2; exit 1; }
+  PDIR=$(dir_of "$PRODUCT" product)
+  [ -f "$PDIR/qing.toml" ] || { echo "没有这个产品：$PDIR/qing.toml" >&2; exit 1; }
 fi
 [ -f "$CONFIG" ] || { echo "没有这个机型：$CONFIG" >&2; exit 1; }
 echo "== 机型 $MACHINE，产品 ${PRODUCT:-（不给，用机型的配置）}"
@@ -37,7 +44,7 @@ ROOT=$OUT/rootfs
 MERGED=$OUT/qing.toml
 cp "$CONFIG" "$MERGED"
 if [ -n "$PRODUCT" ]; then
-  { echo; cat "image/product/$PRODUCT/qing.toml"; } >> "$MERGED"
+  { echo; cat "$PDIR/qing.toml"; } >> "$MERGED"
 fi
 # 配置里的一项：cfg screen.enabled true（第二个是没写时的值）。
 cfg() {
@@ -51,6 +58,11 @@ print(str(sys.argv[3] if c is None else c).lower())' "$MERGED" "$1" "$2" \
 SCREEN=$(cfg screen.enabled true)       # 没屏的机型不编 qscreen（qui 跟着不在），数据盘不带字体
 MCU=$(cfg bridge.mcu "")                # 走二进制帧的 MCU：要 MCU 的 app（清单 mcu = true）只装进有它的镜像
 MCU_FW=$(cfg bridge.mcu_firmware "")    # 擎开机刷进 STM32 的固件，放数据盘
+# 固件从哪拿：[image] mcu_dir，从机型的 qing.toml 所在的目录算，目录名要叫 mcu（数据盘里就是 mcu/）。不写是 image/out/mcu。
+MCU_DIR=$(python3 -c 'import os, sys, tomllib
+d = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("mcu_dir")
+print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), d)) if d else "image/out/mcu")' "$CONFIG")
+[ "$(basename "$MCU_DIR")" = mcu ] || { echo "[image] mcu_dir 的目录名要叫 mcu：$MCU_DIR" >&2; exit 1; }
 # 预装哪几个 app：[image] apps。不写就带 apps/ 下的全部（docs/adr/0020）。运行时不读这张表。
 ONLY=$(python3 -c 'import sys, tomllib
 a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")
@@ -124,32 +136,46 @@ for d in $APPS; do
     "$COMPILE" "$W/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
   fi
 done
-# 别的仓库里的 app：[[image.git]]，每项 name、repo、rev（钉住的提交，40 位）、dir（app 在仓库里的目录）。
-# 可以再写 prepare：编之前在取来的仓库里跑的一条命令（比如拉不进仓库的文件）。
-# image/git-fetch.sh 取到 image/out/src/<name>，这里装成和 .vp 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
+# 别的仓库里的 app 编进镜像：装成和 .vp 包一样的目录，清单、assets/、.wasm、编好的 .cwasm。
+# 用它自己的 Cargo.lock；target 目录放这边，和它仓库里的不混。
+ext_app() {  # 名字 目录 说明
+  local a=$1 d=$2 PKG OUTW
+  [ -f "$d/app.toml" ] && [ -f "$d/Cargo.toml" ] || { echo "$3：$d 下没有 app.toml 和 Cargo.toml" >&2; exit 1; }
+  grep -q "^name *= *\"$a\"" "$d/app.toml" || { echo "$3：$d/app.toml 不叫 $a" >&2; exit 1; }
+  PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)
+  OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$d/app.toml")
+  [[ "$OUTW" == *.cwasm ]] || { echo "$3：$d/app.toml 的 command 不是 .cwasm：$OUTW" >&2; exit 1; }
+  cargo build --release --quiet --target wasm32-unknown-unknown --manifest-path "$d/Cargo.toml" --target-dir "$TDIR/ext"
+  mkdir -p "$ROOT/apps/$a/$(dirname "$OUTW")"
+  cp "$d/app.toml" "$ROOT/apps/$a/"
+  # 设计稿（layouts/，ADR 0014）和 assets/ 下的都带（封面、声音、图、策略文件）。
+  # 不带：点开头的、对设计图用的 *.compare.toml、样板照片 sample-*、切素材的脚本和说明。
+  for sub in layouts assets; do
+    [ ! -d "$d/$sub" ] || tar -C "$d" --exclude='.*' --exclude='*.compare.toml' --exclude='sample-*' --exclude='*.py' --exclude='*.md' -cf - "$sub" | tar -C "$ROOT/apps/$a" -xf -
+  done
+  cp "$TDIR/ext/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
+  "$COMPILE" "$TDIR/ext/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
+  echo "  装了 $a（$3）"
+}
+# 产品仓库自己的 app：[[image.app]]，每项一个 path，从写它的那个 qing.toml 所在的目录算（ADR 0047）。
+# 机型和产品都能写：表数组接在一起不冲突。这样的 app 不用先推上去就能进镜像。
+LOCAL_APPS=$(python3 -c 'import os, sys, tomllib
+for d in sys.argv[1:]:
+    if d:
+        for a in tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("image", {}).get("app", []):
+            print(os.path.realpath(os.path.join(d, a["path"])))' "$MDIR" "$PDIR")
+for d in $LOCAL_APPS; do
+  ext_app "$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/app.toml" | head -1)" "$d" "$d"
+done
+# 别的仓库里钉住提交的 app：[[image.git]]，每项 name、repo、rev（40 位）、dir（app 在仓库里的目录）。换版本只改 rev。
+# image/git-fetch.sh 取到 image/out/src/<name>。
 image/git-fetch.sh "$MERGED"
 GIT_APPS=$(python3 -c 'import sys, tomllib
 for g in tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("git", []):
-    print(g["name"], g["repo"], g["rev"], g["dir"], g.get("prepare", ""))' "$MERGED")
-while read -r a repo rev dir prepare; do
+    print(g["name"], g["repo"], g["rev"], g["dir"])' "$MERGED")
+while read -r a repo rev dir; do
   [ -n "$a" ] || continue
-  src=image/out/src/$a
-  [ -z "$prepare" ] || ( cd "$src" && $prepare ) || { echo "$repo 的 prepare（$prepare）没过" >&2; exit 1; }
-  d=$src/$dir
-  [ -f "$d/app.toml" ] && [ -f "$d/Cargo.toml" ] || { echo "$repo 的 $rev 里，$dir 下没有 app.toml 和 Cargo.toml" >&2; exit 1; }
-  grep -q "^name *= *\"$a\"" "$d/app.toml" || { echo "$repo 的 $dir/app.toml 不叫 $a" >&2; exit 1; }
-  PKG=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$d/Cargo.toml" | head -1)
-  OUTW=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$d/app.toml")
-  [[ "$OUTW" == *.cwasm ]] || { echo "$dir/app.toml 的 command 不是 .cwasm：$OUTW" >&2; exit 1; }
-  # 用它自己的 Cargo.lock；target 目录放这边，和它仓库里的不混。
-  cargo build --release --quiet --target wasm32-unknown-unknown --manifest-path "$d/Cargo.toml" --target-dir "$TDIR/git"
-  mkdir -p "$ROOT/apps/$a/$(dirname "$OUTW")"
-  cp "$d/app.toml" "$ROOT/apps/$a/"
-  # 和 .vp 包带的一样：assets/ 下的都带（封面、声音），点开头的不带。
-  [ ! -d "$d/assets" ] || tar -C "$d" --exclude='.*' -cf - assets | tar -C "$ROOT/apps/$a" -xf -
-  cp "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/${OUTW%.cwasm}.wasm"
-  "$COMPILE" "$TDIR/git/wasm32-unknown-unknown/release/${PKG//-/_}.wasm" "$ROOT/apps/$a/$OUTW" "$TARGET"
-  echo "  装了 $a（$repo 的 ${rev:0:7}）"
+  ext_app "$a" "image/out/src/$a/$dir" "$repo 的 ${rev:0:7}"
 done <<< "$GIT_APPS"
 # 预装的 .vp 包（ADR 0034）：[image] vp。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
 VP=$(python3 -c 'import sys, tomllib
@@ -177,7 +203,7 @@ fi
 # 没写的产品没有集市。QING_MARKET_URL 只给 QEMU 测试用：换成 Mac 上的假集市（10.0.2.2），再带一把测试钥匙。
 # 测试钥匙的私钥在 image/out/market-test.pem，只在出镜像的机器上，image/market-test.sh 用它签假列表。
 mkdir -p "$ROOT/etc/qing-market"
-[ -z "$PRODUCT" ] || cp image/product/"$PRODUCT"/market-keys/*.pub "$ROOT/etc/qing-market/" 2>/dev/null || true
+[ -z "$PDIR" ] || cp "$PDIR"/market-keys/*.pub "$ROOT/etc/qing-market/" 2>/dev/null || true
 if [ -n "${QING_MARKET_URL:-}" ]; then
   [[ "$QING_MARKET_URL" == http://10.0.2.2:* ]] || { echo "QING_MARKET_URL 只给 QEMU 测试用（http://10.0.2.2:端口）。正式的地址写在产品的 qing.toml" >&2; exit 1; }
   python3 - "$ROOT/etc/qing.toml" "$QING_MARKET_URL" <<'PY2'
@@ -224,15 +250,15 @@ else
 fi
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
-mksquashfs "$FONTS" image/out/test ${MCU_FW:+image/out/mcu} "$OUT/qing-data.squashfs" \
+mksquashfs "$FONTS" image/out/test ${MCU_FW:+"$MCU_DIR"} "$OUT/qing-data.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
 # 真设备用的数据盘：有屏带字体，有 MCU 固件带固件（mcu/）。测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
 DATA=()
 [ "$SCREEN" = false ] || DATA+=("$FONTS")
 if [ -n "$MCU_FW" ]; then
-  FW=image/out/mcu/$(basename "$MCU_FW")
-  [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先在 Mac 上跑 vibeduck 仓库的 firmware/build.sh" >&2; exit 1; }
-  DATA+=(image/out/mcu)
+  FW=$MCU_DIR/$(basename "$MCU_FW")
+  [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先编机型的固件" >&2; exit 1; }
+  DATA+=("$MCU_DIR")
 fi
 if [ ${#DATA[@]} -gt 0 ]; then
   mksquashfs "${DATA[@]}" "$OUT/qing-data-device.squashfs" \

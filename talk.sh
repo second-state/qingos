@@ -25,4 +25,4 @@ cargo build --quiet --bin qing || exit 1
 scripts/build-apps.sh || exit 1
 mkdir -p image/out
 echo "模型 $MODEL · 日历 ${QING_CALENDAR_URL:+有} · 推送 ${QING_MESSAGE_URL:+有} · 存储 image/out/talk.db"
-exec target/debug/qing --app apps/samples/light --app apps/samples/timer --app apps/samples/flight --app apps/samples/order --app apps/samples/miles --app apps/samples/weather --app apps/samples/message --app apps/agenda --app apps/list --app apps/family --db image/out/talk.db --model "$MODEL"
+exec target/debug/qing --app apps/samples/light --app apps/samples/timer --app apps/samples/flight --app apps/samples/order --app apps/samples/miles --app apps/samples/weather --app apps/samples/message --app apps/agenda --app apps/list --db image/out/talk.db --model "$MODEL"

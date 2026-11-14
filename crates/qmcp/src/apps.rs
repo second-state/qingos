@@ -115,24 +115,31 @@ mod tests {
     use super::*;
 
     /// 装一个 app：能力进了登记簿；停了：能力和人格都没了。要先 scripts/build-apps.sh。
+    /// 用清单 app，清单后面加一个人格：qingos 里的 app 都没有人格。
     #[tokio::test]
     async fn start_registers_and_stop_removes() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/family");
-        if !dir.join("bin/family.cwasm").is_file() {
-            eprintln!("没有 family.cwasm，跳过");
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/list");
+        if !src.join("bin/list.cwasm").is_file() {
+            eprintln!("没有 list.cwasm，跳过");
             return;
         }
+        let dir = std::env::temp_dir().join(format!("qing-apps-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("bin")).unwrap();
+        std::fs::copy(src.join("bin/list.cwasm"), dir.join("bin/list.cwasm")).unwrap();
+        let manifest = std::fs::read_to_string(src.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), manifest + "\n[[agent]]\nname = \"清单助手\"\nprompt = \"你管清单。\"\n").unwrap();
         let registry = Registry::new();
         let agents: Agents = Default::default();
         let apps = Apps::new(registry.clone(), agents.clone(), Bus::new());
         apps.start_dir(&dir).await.unwrap();
-        assert!(registry.get("family.add").is_some());
-        assert!(agents.read().unwrap().iter().any(|a| a.name == "家庭助手"), "清单里的人格也登记了");
-        assert_eq!(apps.names(), vec!["family"]);
-        assert!(apps.stop("family"));
-        assert!(registry.get("family.add").is_none());
+        assert!(registry.get("list.add").is_some());
+        assert!(agents.read().unwrap().iter().any(|a| a.name == "清单助手"), "清单里的人格也登记了");
+        assert_eq!(apps.names(), vec!["list"]);
+        assert!(apps.stop("list"));
+        assert!(registry.get("list.add").is_none());
         assert!(agents.read().unwrap().is_empty());
         assert!(apps.names().is_empty());
-        assert!(!apps.stop("family"));
+        assert!(!apps.stop("list"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

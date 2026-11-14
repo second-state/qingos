@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 机型 game 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
+# 参考机型 handheld 在 QEMU 里（ADR 0030、0031）：没有触摸，键盘当按键，屏上看画面，said.wav 里听声音。要对上：
 #   开机到家，家上只列整屏 app；设置的系统页用十字键翻页；按十字键出选中框，选到 block 按 A 开；屏上是它的画面（放大、居中）；
 #   按住右键方块往右走；按 X（A 键）喇叭里有 880 Hz；Esc 叠上菜单层、游戏停下；
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
@@ -8,14 +8,14 @@
 #   B 退出回家；再选第一款游戏开；电量低到关机线（在充电不算），替它存一份再关机（ADR 0030 第 20 条）。
 # block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像预装的整屏 app 后面。
 #
-#   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
-#   （像素主题：前面加 PRODUCT=vibeplay）
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
+#   （像素主题：前面加 VibePlay 的产品，PRODUCT=../vibeplay/product）
 #   image/game-test.sh                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 LOG=$OUT/game.log
 SAID=$OUT/game-said.wav
 SHOTS=$OUT/game-shots
@@ -67,7 +67,7 @@ if n > 100:
     print(xs // n, ys // n)
 PY
 }
-# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（产品 vibeplay）的黄 #FFD23F。
+# 选中框：第二张比第一张多出两百个以上强调色的点。强调色是默认主题的蓝 #0071e3，或者像素主题（VibePlay 的产品）的黄 #FFD23F。
 # 「开」字本身也是强调色，所以要比。
 more_focus() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'

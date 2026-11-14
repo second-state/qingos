@@ -42,11 +42,8 @@ def table():
         for a in group:
             who = "、".join(m for m, s in machines.items() if a["name"] in s) or "没有"
             lines.append(f"| `{a['dir']}` | {a['title']} | {a['desc']} | {who} |")
-    lines += ["", "产品："]
-    for p in sorted((ROOT / "image/product").glob("*/qing.toml")):
-        only = load(p).get("image", {}).get("apps")
-        what = "、".join(only) if only is not None else "没写预装清单，跟着机型"
-        lines.append(f"- `{p.parent.name}`：{what}")
+    # 产品在产品自己的仓库里（ADR 0047），这里只有机型。产品要的 app 写在产品配置的 [[image.app]] 里。
+    lines += ["", "产品不在这个仓库里，产品自己带的 app 也不在这张表里：见 docs/MACHINES.md。"]
     return "\n".join(lines) + "\n"
 
 

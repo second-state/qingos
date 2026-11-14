@@ -6,7 +6,7 @@
 #   出新版后不加权限的自动更新，加了权限的不自动装；旧的列表重放回来不收；
 #   停用单上的停掉，从停用单上去掉再起来；卸掉。
 #
-#   QING_MARKET_URL=http://10.0.2.2:8790 PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh
+#   QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   image/market-test.sh                     # 约五分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -15,7 +15,7 @@ PORT=8790
 OUT=image/out/unoq
 KEY=image/out/market-test.pem
 grep -q "^url *= *\"http://10.0.2.2:$PORT\"" "$OUT/rootfs/etc/qing.toml" 2>/dev/null \
-  || { echo "镜像里没有假集市的地址：先 QING_MARKET_URL=http://10.0.2.2:$PORT PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+  || { echo "镜像里没有假集市的地址：先 QING_MARKET_URL=http://10.0.2.2:$PORT MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 [ -f "$KEY" ] || { echo "没有 ${KEY}：出镜像时会生成"; exit 1; }
 LOG=$OUT/market.log
 SHOTS=$OUT/market-shots

@@ -16,7 +16,7 @@ PANEL=${PANEL:-v1}
 DDR=${DDR:-lpddr4}
 case "$PANEL" in v1) DTB=qing-rg34xx-sp.dtb ;; v2) DTB=qing-rg34xx-sp-v2.dtb ;; *) echo "PANEL 只能是 v1 或 v2" >&2; exit 1 ;; esac
 for f in Image initramfs.cpio.gz qing-rg34xx-sp.dtb qing-rg34xx-sp-v2.dtb "u-boot-$DDR.bin"; do
-  [ -f "$OUT/$f" ] || { echo "没有 $OUT/$f：先跑 BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh" >&2; exit 1; }
+  [ -f "$OUT/$f" ] || { echo "没有 $OUT/$f：先在 VibePlay 的仓库里跑 BOARD=rg34xxsp product/build.sh" >&2; exit 1; }
 done
 BOOT_MB=${BOOT_MB:-256}
 STATE_MB=${STATE_MB:-1024}

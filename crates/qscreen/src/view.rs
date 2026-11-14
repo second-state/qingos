@@ -4538,7 +4538,7 @@ mod tests {
         assert!(matches!(got, Some(Act::Type(Key::Symbols))), "2 往下四下到最后一行的 #+=：{got:?}");
     }
 
-    /// 像素掌机的主题（ADR 0030 第 18、19 条，image/product/vibeplay）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
+    /// 像素掌机的主题（ADR 0030 第 18、19 条，tests/fixtures/pixel-product.toml）：在 360×240 上画家、选中框、设置、菜单层、问话、关机。
     /// 不带抗锯齿：屏上每个点都是主题里的颜色，没有混出来的。QING_SHOTS=目录 存下放大 2 倍的图。
     #[test]
     #[allow(clippy::field_reassign_with_default)]
@@ -4567,9 +4567,9 @@ mod tests {
             eprintln!("没有点阵字（image/get-fonts.sh），跳过");
             return;
         }
-        // 和 image/build.sh 一样：机型 game 的配置后面接上产品的。
+        // 和 image/build.sh 一样：参考机型 handheld 的配置后面接上产品的（tests/fixtures 里的副本，ADR 0047）。
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image");
-        let toml = std::fs::read_to_string(format!("{root}/machine/game/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(format!("{root}/product/vibeplay/qing.toml")).unwrap();
+        let toml = std::fs::read_to_string(format!("{root}/machine/handheld/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pixel-product.toml")).unwrap();
         let path = std::env::temp_dir().join("qing-pixel-theme.toml");
         std::fs::write(&path, &toml).unwrap();
         let cfg = qcore::config::Config::load(&path).unwrap();
@@ -4597,7 +4597,7 @@ mod tests {
         v.app_titles = vec![("courier".into(), "疾风邮差".into()), ("thunder".into(), "雷霆突击".into()), ("skyfire".into(), "烈空战机".into())];
         // 产品的版面（系统块「整屏 app」）和三款样板游戏的封面。
         v.layout = cfg.screen.layout.clone();
-        assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "产品 vibeplay 的版面放了整屏 app 的格子");
+        assert!(v.layout.as_ref().is_some_and(|l| l.parsed().contains(&Slot::Sys(SysBlock::Full))), "像素掌机产品的版面放了整屏 app 的格子");
         let mut cover_colors: Vec<[u8; 3]> = Vec::new();
         for g in ["courier", "thunder", "skyfire"] {
             // 三款样板游戏的封面拷了一份放在 testdata：游戏本身在 vibeplay-sdk 里（ADR 0034）。
@@ -5591,10 +5591,10 @@ mod tests {
         v
     }
 
-    /// 和 image/build.sh 一样：机型 game 的配置后面接上产品 vibeplay 的。
+    /// 和 image/build.sh 一样：参考机型 handheld 的配置后面接上像素掌机产品的副本（ADR 0047）。
     fn game_cfg() -> qcore::config::Config {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image");
-        let toml = std::fs::read_to_string(format!("{root}/machine/game/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(format!("{root}/product/vibeplay/qing.toml")).unwrap();
+        let toml = std::fs::read_to_string(format!("{root}/machine/handheld/qing.toml")).unwrap() + "\n" + &std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/pixel-product.toml")).unwrap();
         let path = std::env::temp_dir().join(format!("qing-game-{}-{:?}.toml", std::process::id(), std::thread::current().id()));
         std::fs::write(&path, &toml).unwrap();
         let cfg = qcore::config::Config::load(&path).unwrap();

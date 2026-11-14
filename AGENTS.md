@@ -33,7 +33,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：开机进 QingOS，日志和升级走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
-- **仓库怎么分**（ADR 0047）：qingos 放系统、板子和参考机型（`qemu`、`desk`、`headless`）。产品各有仓库，放自己的机型、产品配置、app、固件和到货步骤。
+- **仓库怎么分**（ADR 0047）：qingos 放系统、板子和参考机型（`qemu`、`desk`、`headless`、`handheld`）。产品各有仓库，放自己的机型、产品配置、app、固件和到货步骤。
   清单在 docs/MACHINES.md。产品仓库调 qingos 的工具出镜像：`MACHINE=`、`PRODUCT=` 给目录，`[[image.app]]` 写 app 在哪，`[image.mcu]` 写固件在哪。qingos 不认产品仓库。
   产品仓库只交 `.wasm`，运行时装的时候编本机码。三个仓库都放在同一层。
 - **家庭时光屏**：在 longzhi/family-moments 的 `display/`（app、产品配置、设计图），机型是这里的 `desk`。`display/build.sh` 出镜像。
@@ -41,18 +41,18 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：产品在私有仓库 second-state/vibeduck（ADR 0046、0047），现状写在它的 AGENTS.md。
   机型在 vibeduck 的 `machine/`。这里留着帧的格式（`crates/qbridge`）和手机端的接口（docs/PHONE.md）。
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，约 11-18 到 11-20 到货）：ADR 0030 到 0033。
-  - 机型 `game`、产品 `vibeplay` 要挪到 VibePlay 自己的仓库（ADR 0047「还没做」）：先做参考掌机 `handheld`，在 Mac 上验过再挪。
-  - QEMU 里做完第 1 到 5 步：`PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 验。
-  - 板子 `rg34xxsp` 编通了，没上板。到货照 `image/machine/game/README.md`「到货」做。
+  - 机型 `game` 和产品配置 11-14 挪到了私有仓库 second-state/vibeplay（ADR 0047），放在平级的 `../vibeplay`。`product/build.sh` 出镜像。
+  - 系统功能的验收在这里，用参考机型 `handheld`：`MACHINE=handheld ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 这几个验。
+  - 板子 `rg34xxsp` 编通了，没上板。到货照 vibeplay 的 `machine/README.md`「到货」做。
   - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 产品 11-12 改名 VibePlay（原来叫 VibeGame）。命令、产品名、包（`.vp`）都改成 vibeplay 了。
   - 做游戏的工具和游戏在公开的 `~/workspace/vibeplay-sdk`（仓库 second-state/vibeplay-sdk，ADR 0034）。qtypes、qapp、qfull 在公开的 `../qingos-sdk`，这里用 git 依赖。
   - 网站在 `~/workspace/vibeplay-site`（仓库 second-state/vibeplay-site），推 main 就部署到 https://vibeplay.korekore.ai 。Stripe 由 dragon 的同事配。
-  - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按 `image/machine/game/qing.toml` 的 `[[image.git]]` 钉提交。
+  - 掌机上跑 VibeBuddy（产品上叫 VibePlay，ADR 0035）：app 在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按 vibeplay 的 `product/qing.toml` 的 `[[image.git]]` 钉提交。
     QEMU 里和 Mac 上的 daemon 联调过。镜像钉 VibeBuddy 的 08c4e5b（合了 #266：后台收连接，agent 要人时叫人）。
   - 系统界面有英文和中文，游戏机默认英文。卡流、模型这些页还没英文。
   - 掌机上要跑 VibeBuddy 的 app（ADR 0035）：app 能在局域网上等连，系统替它回 mDNS，`image/listen-test.sh` 验。
-    app 写在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按机型配置 `[[image.git]]` 钉的提交编进去，`image/git-app-test.sh` 验。
+    app 写在 second-state/vibebuddy 的 `vibeplay-app/`，镜像按产品配置 `[[image.git]]` 钉的提交编进去，vibeplay 的 `product/git-app-test.sh` 验。
     整屏 app 能交 640×480 的真彩画面（清单 `frame = "640x480"`，ADR 0036），掌机上的 VibeBuddy 用它和盒子画得一样。`image/frame-test.sh` 验。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
@@ -64,7 +64,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
 - 私有仓库里钉的 app（`[[image.git]]`）在容器里取不了：`image/docker/build.sh` 先在本机用 `image/git-fetch.sh` 取。
 
-先不做（dragon 定）：云上替只有掌机的人改游戏（ADR 0045）、页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。网站上把游戏装到自己的掌机，dragon 11-12 改成要做：集市，ADR 0037 到 0041 定了。设备这头（第 1、2 步）11-12 做了，`image/market-test.sh` 验。服务端（第 3 步）在私有仓库 second-state/vibeplay-api（`~/workspace/vibeplay-api`），11-13 上线在 https://api.vibeplay.korekore.ai ，推 main 就自动部署。SDK 的 login、publish、status、unpublish（第 4 步）11-12 做了，`image/market-api-test.sh` 从发布验到掌机打开。网站的集市页（第 5 步）和日文网站 11-13 合进 main 上线了：https://vibeplay.korekore.ai/market 。11-13 线上从发布到掌机装上走通了。集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：VibePlay 集市的地址在 `image/product/vibeplay/qing.toml`，公钥在同目录的 `market-keys/`，私钥在 dragon 的 Mac 上（`~/.config/qing/market-signing.key`）。`QING_MARKET_URL` 只给 QEMU 测试用。四款样板 11-13 发进了 VibePlay 集市，只有服务端 `OFFICIAL` 里的账号能发这四个名字；掌机上标「预装的」。网站首页 11-13 加了真机一节。
+先不做（dragon 定）：云上替只有掌机的人改游戏（ADR 0045）、页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。网站上把游戏装到自己的掌机，dragon 11-12 改成要做：集市，ADR 0037 到 0041 定了。设备这头（第 1、2 步）11-12 做了，`image/market-test.sh` 验。服务端（第 3 步）在私有仓库 second-state/vibeplay-api（`~/workspace/vibeplay-api`），11-13 上线在 https://api.vibeplay.korekore.ai ，推 main 就自动部署。SDK 的 login、publish、status、unpublish（第 4 步）11-12 做了，vibeplay 的 `product/market-api-test.sh` 从发布验到掌机打开。网站的集市页（第 5 步）和日文网站 11-13 合进 main 上线了：https://vibeplay.korekore.ai/market 。11-13 线上从发布到掌机装上走通了。集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：VibePlay 集市的地址在 vibeplay 的 `product/qing.toml`，公钥在同目录的 `market-keys/`，私钥在 dragon 的 Mac 上（`~/.config/qing/market-signing.key`）。`QING_MARKET_URL` 只给 QEMU 测试用。四款样板 11-13 发进了 VibePlay 集市，只有服务端 `OFFICIAL` 里的账号能发这四个名字；掌机上标「预装的」。网站首页 11-13 加了真机一节。
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
 和别人不一样的三个想法 11-13 定了顺序：先做「等 agent 的时候玩」，再做「每个游戏都能改」，「借卡带」放最后。见 `docs/research/differentiation-2026-11-13.md`。
 第一步 11-13 做了（ADR 0042）：镜像里带的等连 app 能在后台收连接，用 `call_person` 停下前台的游戏叫人，`image/call-test.sh` 验。VibeBuddy 11-13 接上了（second-state/vibebuddy#266）：agent 要人或出错时，正在玩的游戏停下叫人。

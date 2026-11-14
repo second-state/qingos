@@ -5,17 +5,17 @@
 #   日志说替它回 mDNS，实例 echo-test；
 #   合上盖子：端口撤了、连接断了、mDNS 撤了；打开盖子再开，又能收发；
 #   收发的内容不进日志。
-# echo 不进镜像：这里编好放进状态盘的 /var/qing/apps。宿主机的 7343 转到虚拟机的 7343（7342 给了预装的 vibebuddy）。
+# echo 不进镜像：这里编好放进状态盘的 /var/qing/apps。宿主机的 7343 转到虚拟机的 7343（7342 留给 VibePlay 预装的 vibebuddy，这里不用）。
 # mDNS 的回答在这里只看日志：QEMU 的用户态网络转 UDP 时，单播问的回答回不到宿主机（问 qing.local 的 A 也一样）。
 # 回答本身在 qnet 的测试里验：真开一个应答器，单播问服务（Linux 上跑，image/docker 的容器里也行）。
 #
-#   MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/listen-test.sh                            # 约两分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 PORT=${LISTEN_PORT:-7343}
 LOG=$OUT/listen.log
 STATE=$OUT/listen-state.img

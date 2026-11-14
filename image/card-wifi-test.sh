@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# 机型 game 从卡上配 Wi‑Fi 的验收：卡根目录上一个 wifi.toml（ssid、password 两行），插卡开机就连。
+# 参考机型 handheld 从卡上配 Wi‑Fi 的验收：卡根目录上一个 wifi.toml（ssid、password 两行），插卡开机就连。
 # 模拟网卡两块，测试盘上的 hostapd 在 wlan1 当热点（qing-test），不给擎配 Wi‑Fi，口令只从卡上来。
 #   第一次开机：读卡上的文件，握手连上。热点那头开 DHCP（开发者模式的 shell 里起 udhcpd），拿到地址才存下名字、口令和文件的指纹。
 #   第二次开机（同一张卡、同一个状态盘）：同一份文件不再用，照存下的连上。
 #
-#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/card-wifi-test.sh                                          # 约五分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^wifi *= *"wifi.toml"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^wifi *= *"wifi.toml"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 command -v mcopy >/dev/null || { echo "要 mtools：brew install mtools"; exit 1; }
 LOG=$OUT/card-wifi.log
 STATE=$OUT/card-wifi-state.img

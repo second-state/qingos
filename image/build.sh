@@ -182,18 +182,24 @@ while read -r a repo rev dir; do
   [ -n "$a" ] || continue
   ext_app "$a" "image/out/src/$a/$dir" "$repo 的 ${rev:0:7}"
 done <<< "$GIT_APPS"
-# 预装的 .vp 包（ADR 0034）：[image] vp。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
-VP=$(python3 -c 'import sys, tomllib
-print(" ".join(tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("vp", [])))' "$MERGED")
-VP_DIR=${VP_DIR:-image/packages}
-for a in $VP; do
+# 预装的 .vp 包（ADR 0034）：[image.vp]。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
+# [image.vp] names 是包名，dir 是放包的目录，从写它的 qing.toml 所在的目录算（ADR 0047）。dir 不写是 image/packages。
+VP_LIST=$(python3 -c 'import os, sys, tomllib
+for d in sys.argv[1:]:
+    if d:
+        v = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("image", {}).get("vp", {})
+        at = os.path.realpath(os.path.join(d, v["dir"])) if "dir" in v else "image/packages"
+        for n in v.get("names", []):
+            print(n, at)' "$MDIR" "$PDIR")
+while read -r a VP_DIR; do
+  [ -n "$a" ] || continue
   f="$VP_DIR/$a.vp"
-  [ -f "$f" ] || { echo "少了 $f：在 vibeplay-sdk 里跑 vibeplay pack examples/$a --out $PWD/$VP_DIR" >&2; exit 1; }
+  [ -f "$f" ] || { echo "少了 $f：在 vibeplay-sdk 里跑 vibeplay pack examples/$a --out $VP_DIR" >&2; exit 1; }
   mkdir -p "$ROOT/apps/$a"
   tar -xzf "$f" -C "$ROOT/apps/$a"
   grep -q "^name *= *\"$a\"" "$ROOT/apps/$a/app.toml" || { echo "$f 里的清单不叫 $a" >&2; exit 1; }
   echo "  装了 $f"
-done
+done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
 # 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。

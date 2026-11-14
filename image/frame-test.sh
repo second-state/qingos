@@ -5,13 +5,13 @@
 #   屏 480×320 再开一次机：color 起不来，日志说要 640×480 的屏、这台的屏是 480×320。
 # color 不进镜像：这里编好放进状态盘的 /var/qing/apps。
 #
-#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/frame-test.sh                                              # 约四分钟（开两次机）
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 LOG=$OUT/frame.log
 SHOTS=$OUT/frame-shots
 STATE=$OUT/frame-state.img

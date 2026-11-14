@@ -34,6 +34,5 @@
 | `samples/timer` | 计时 | 倒计时、提醒（样板：本地可逆，到点推卡） | desk、qemu |
 | `samples/weather` | 天气 | Open-Meteo 查天气，不要 key；早上简报 | desk、qemu |
 
-产品：
-- `vibeplay`：没写预装清单，跟着机型
+产品不在这个仓库里，产品自己带的 app 也不在这张表里：见 docs/MACHINES.md。
 <!-- 表到这里 -->

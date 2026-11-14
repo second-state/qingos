@@ -1,6 +1,6 @@
 # 手机端和设备之间的接口
 
-手机端是产品里「QingOS 外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的要并进私有仓库 second-state/vibeduck 的 `ios/`（ADR 0046）。并进去之前在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
+手机端是产品里「QingOS 外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的在私有仓库 second-state/vibeduck 的 `ios/`（ADR 0046）。这一页写设备给手机端的接口。
 接口改了，先改这一页，再改两边。现在用到它的是小黄鸭的摇杆（docs/adr/0021「人直接控制」）和设置（docs/adr/0026）。
 
 ## 连上

@@ -1566,3 +1566,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   qingos 加了参考掌机 `handheld`（`game` 去掉预装的游戏和 VibeBuddy），八个系统功能的验收换到它上面。
   `call-test.sh` 的前台游戏从 skyfire 换成 `crates/full-block`。预装的 `.vp` 包改写在 `[image.vp]`，路径从产品目录算。
 - 没验：这台机器没有 QEMU，`handheld` 和 VibePlay 的镜像没出过。
+- 小黄鸭的手机端：dragon 把 vibeduck-ios 推上 GitHub（second-state/vibeduck-ios），我带着 24 个提交的历史并进 vibeduck 的 `ios/`。

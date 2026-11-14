@@ -1558,3 +1558,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   为它加的参考机型 `headless` 删了，配网热点的验收照旧用 `vibeduck`。
 - 先不做：VibePlay 只挪产品配置。qingos 的八个 QEMU 验收写着 `PRODUCT=vibeplay`，要先看哪些只要机型，在 Mac 上验过再挪。
 - 没验：这台机器没有 QEMU，出镜像的改动没出过镜像。
+- 机型放哪又定了一次，这次是最后的：照 Android 的分法，板子在系统里，机型和产品在产品仓库里。
+  机型 `vibeduck` 挪到 vibeduck 的 `machine/`，`headless` 加回来给配网热点的验收用。qingos 加了一页清单 docs/MACHINES.md。
+- 时光屏的 `display/app/demo.sh` 十九项都过。先修了一个坑：脚本的 `HERE` 被服务端的 dev.sh 盖掉了，改叫 `APP_DIR`。
+- 小黄鸭的仿真在新的布局下全过。`idle.sh` 的「人一叫」取早了一份现况（叫之前存的），改成取收到「转头」以后的。

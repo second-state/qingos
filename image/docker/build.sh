@@ -4,7 +4,7 @@
 #   image/docker/build.sh                 # x86_64
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
 #   PRODUCT=../family-moments/display/product image/docker/build.sh   # 产品的镜像（docs/adr/0020、0047），两种 ARCH 都行
-#   MACHINE=vibeduck PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 产品在自己的仓库里（小黄鸭，ADR 0047）
+#   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 机型和产品在产品自己的仓库里（小黄鸭，ADR 0047）
 #   BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
@@ -22,7 +22,10 @@ dir_of() { case "$1" in */*) (cd "$1" && pwd) ;; *) echo "$PWD/image/$2/$1" ;; e
 M=$(dir_of "${MACHINE:-$([ "$ARCH" = arm64 ] && echo desk || echo qemu)}" machine)
 P=${PRODUCT:+$(dir_of "$PRODUCT" product)}
 for d in "$M" ${P:+"$P"}; do
-  case "$d" in "$PWD"/*) ;; *) r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || echo "$d"); MOUNTS+=(-v "$r:$r:ro") ;; esac
+  case "$d" in "$PWD"/*) continue ;; esac
+  r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || echo "$d")
+  # 机型和产品常在同一个仓库里：同一个目录只挂一次，挂两次 docker 报错。
+  case " ${MOUNTS[*]-} " in *" $r:$r:ro "*) ;; *) MOUNTS+=(-v "$r:$r:ro") ;; esac
 done
 case "${MACHINE:-}" in */*) MACHINE=$M ;; esac
 case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac

@@ -7,7 +7,7 @@
 #     没装的、不是那四样的拿不到；回家以后端口关了。
 # 截图放在 image/out/unoq/nearby-shots/。
 #
-#   QING_MARKET_URL=http://10.0.2.2:8790 PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh
+#   QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   image/nearby-test.sh                     # 约三分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -18,7 +18,7 @@ SHARE_PORT=${NEARBY_PORT:-7350}
 OUT=image/out/unoq
 KEY=image/out/market-test.pem
 grep -q "^url *= *\"http://10.0.2.2:$PORT\"" "$OUT/rootfs/etc/qing.toml" 2>/dev/null \
-  || { echo "镜像里没有假集市的地址：先 QING_MARKET_URL=http://10.0.2.2:$PORT PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+  || { echo "镜像里没有假集市的地址：先 QING_MARKET_URL=http://10.0.2.2:$PORT MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 [ -f "$KEY" ] || { echo "没有 ${KEY}：出镜像时会生成"; exit 1; }
 LOG=$OUT/nearby.log
 SHOTS=$OUT/nearby-shots

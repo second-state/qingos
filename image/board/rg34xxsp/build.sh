@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 板子 rg34xxsp（Anbernic RG 34XXSP）：内核、设备树、U-Boot（带 BL31）。
-# 在 qing-build 容器里跑，BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh 会调它。
+# 在 qing-build 容器里跑，BOARD=rg34xxsp ARCH=arm64 image/docker/build.sh 会调它（机型在 VibePlay 的仓库里，ADR 0047）。
 #
 #   image/board/rg34xxsp/build.sh <输出目录>
 #

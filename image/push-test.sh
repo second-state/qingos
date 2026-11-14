@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
-# 机型 game 在 QEMU 里装 app 的两条路（ADR 0034）：
+# 参考机型 handheld 在 QEMU 里装 app 的两条路（ADR 0034）：
 #   插着的卡：卡上 games 目录里的 .vp 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
 #   要权限的包推不进来。
 # 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.cwasm 的 tar.gz。
 #
-#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/push-test.sh                                               # 约两分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 export LC_ALL=en_US.UTF-8   # mtools 写中文的目录名
 OUT=image/out/unoq
-grep -q '^dir *= *\[.*"games"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^dir *= *\[.*"games"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 command -v mcopy >/dev/null || { echo "要 mtools：brew install mtools"; exit 1; }
 LOG=$OUT/push.log
 SHOTS=$OUT/push-shots

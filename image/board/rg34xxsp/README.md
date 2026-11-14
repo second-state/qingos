@@ -3,13 +3,13 @@
 全志 H700（四个 A53）、1 GB 内存、720×480 的 RGB 屏、RTL8821CS Wi‑Fi、AXP717 电源。机型 `game` 跑在这块板子上。
 上游的事实（补丁、设备树、键码、引导、固件）都在 docs/research/rg34xxsp-bringup-2026-11-10.md。这一页说怎么出镜像。
 
-**状态（2026-11-10）：** 只编过，没上过板子。到货照 image/machine/game/README.md「到货」做。
+**状态（2026-11-10）：** 只编过，没上过板子。到货照 VibePlay 仓库（second-state/vibeplay）的 machine/README.md「到货」做。
 11-11 起这个内核在 QEMU 里也能起：`QING_KERNEL=image/out/rg34xxsp/Image image/game-test.sh`，用户态用机型 game 的镜像，33 项全过。
 
 ## 出镜像
 
 ```sh
-BOARD=rg34xxsp PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh
+BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # VibePlay 的 product/build.sh 就是这一行
 ```
 
 产物在 `image/out/rg34xxsp/`：
@@ -41,7 +41,7 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **屏不亮或花屏**：换 v2 的设备树。不用重写卡：把卡插回 Mac，改 FAT 分区里 `extlinux/extlinux.conf` 的 `FDT` 那一行。
   或者重新拼：`PANEL=v2 image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp`。
 - **什么都没有（灯不亮、串口没字）**：多半是 SPL 初始化内存失败。换 LPDDR3 的那份：`DDR=lpddr3 image/board/rg34xxsp/mk-sd.sh image/out/rg34xxsp`。
-- 先在 ROCKNIX 里跑 `scripts/game-arrival.py`，报告里有屏是哪一版，照它选。
+- 先在 ROCKNIX 里跑 VibePlay 仓库的 `scripts/game-arrival.py`，报告里有屏是哪一版，照它选。
 
 ## 里面有什么、为什么
 

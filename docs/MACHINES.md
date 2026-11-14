@@ -10,7 +10,7 @@
 
 | 板子 | 目录 | 用它的机型 |
 |---|---|---|
-| Arduino UNO Q | `image/board/unoq/` | `desk`、`headless`、`vibeduck` |
+| Arduino UNO Q | `image/board/unoq/` | `desk`、`headless`、`vibeduck`；QEMU 里 `handheld` 也借它的内核 |
 | Anbernic RG 34XXSP 的主板（全志 H700） | `image/board/rg34xxsp/` | `game` |
 
 ## 参考机型（在 qingos 里）
@@ -22,13 +22,14 @@
 | `qemu` | `image/machine/qemu/` | 开发机上的虚拟机，x86_64 | 开发、`image/smoke.sh` |
 | `desk` | `image/machine/desk/` | 桌屏：UNO Q 加 8 寸触摸屏和喇叭 | 七场景彩排、产品家庭时光屏 |
 | `headless` | `image/machine/headless/` | UNO Q 上没屏的设备，只在 QEMU 里跑 | 配网热点的验收（`image/setup-ap-test.sh`） |
+| `handheld` | `image/machine/handheld/` | 掌机，照 `game` 的硬件，只在 QEMU 里跑 | 整屏、十字键、集市、附近、卡上的游戏（`image/game-test.sh` 这几个） |
 
 ## 产品的机型（在产品仓库里）
 
 | 机型 | 板子 | 产品 | 仓库和目录 |
 |---|---|---|---|
 | `vibeduck` | `unoq` | VibeDuck（小黄鸭） | second-state/vibeduck 的 `machine/`（私有） |
-| `game` | `rg34xxsp` | VibePlay | 还在 qingos 的 `image/machine/game/`。要挪到 VibePlay 的仓库（ADR 0047「还没做」） |
+| `game` | `rg34xxsp` | VibePlay | second-state/vibeplay 的 `machine/`（私有） |
 
 家庭时光屏没有自己的机型：它用参考机型 `desk`。产品配置在 longzhi/family-moments 的 `display/product/`。
 
@@ -37,6 +38,7 @@
 ```sh
 MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 小黄鸭
 PRODUCT=../family-moments/display/product ARCH=arm64 image/docker/build.sh                 # 家庭时光屏（机型 desk）
+MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # VibePlay（真机再加 BOARD=rg34xxsp）
 ```
 
-产品仓库里有包好这一行的脚本：vibeduck 的 `product/build.sh`，family-moments 的 `display/build.sh`。
+产品仓库里有包好这一行的脚本：vibeduck 和 vibeplay 的 `product/build.sh`，family-moments 的 `display/build.sh`。

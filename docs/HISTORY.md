@@ -1562,3 +1562,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   机型 `vibeduck` 挪到 vibeduck 的 `machine/`，`headless` 加回来给配网热点的验收用。qingos 加了一页清单 docs/MACHINES.md。
 - 时光屏的 `display/app/demo.sh` 十九项都过。先修了一个坑：脚本的 `HERE` 被服务端的 dev.sh 盖掉了，改叫 `APP_DIR`。
 - 小黄鸭的仿真在新的布局下全过。`idle.sh` 的「人一叫」取早了一份现况（叫之前存的），改成取收到「转头」以后的。
+- VibePlay 也拆了：机型 `game`、产品配置、`game-arrival.py`、两个产品的 QEMU 验收挪到 second-state/vibeplay，历史跟着去。
+  qingos 加了参考掌机 `handheld`（`game` 去掉预装的游戏和 VibeBuddy），八个系统功能的验收换到它上面。
+  `call-test.sh` 的前台游戏从 skyfire 换成 `crates/full-block`。预装的 `.vp` 包改写在 `[image.vp]`，路径从产品目录算。
+- 没验：这台机器没有 QEMU，`handheld` 和 VibePlay 的镜像没出过。

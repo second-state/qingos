@@ -5,7 +5,7 @@
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
 #   PRODUCT=../family-moments/display/product image/docker/build.sh   # 产品的镜像（docs/adr/0020、0047），两种 ARCH 都行
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 机型和产品在产品自己的仓库里（小黄鸭，ADR 0047）
-#   BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
+#   BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
 # 容器只有 colima 给的核数：`colima start --cpu 8 --memory 8` 之后板子的内核约二十分钟。

@@ -1,18 +1,18 @@
 #!/usr/bin/env bash
 # 后台收连接、叫人（ADR 0042），在 QEMU 里验。要对上：
 #   echo（crates/full-echo，清单加上 background = true）装在状态盘上，开发者模式开机（后装的只有开发者模式下认 background）；
-#   开机就开端口（不用开它到前台）；开着 skyfire 时，Mac 上 nc 连 echo 发「call 一句话」：skyfire 停下，叠一层写着这句话；
+#   开机就开端口（不用开它到前台）；开着 block（crates/full-block，也装在状态盘上）时，Mac 上 nc 连 echo 发「call 一句话」：block 停下，叠一层写着这句话；
 #   按 B 接着玩，叠层收起；30 秒里再叫不成；过了 30 秒再叫，按 A 换到 echo；
 #   合上盖子：后台的端口也撤了，叫不了。
 # 截图放在 image/out/unoq/call-shots/。
 #
-#   PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh   # 先出机型 game 的镜像
+#   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/call-test.sh                                                # 约三分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是机型 game 的镜像：先 PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^home *= *"full"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是参考机型 handheld 的镜像：先 MACHINE=handheld ARCH=arm64 image/docker/build.sh"; exit 1; }
 PORT=${LISTEN_PORT:-7343}
 LOG=$OUT/call.log
 STATE=$OUT/call-state.img
@@ -21,13 +21,16 @@ MON=$OUT/call-monitor.sock
 SHOTS=$OUT/call-shots
 mkdir -p "$SHOTS"
 
-echo "== 编 echo（wasm，再编成 arm64 的本机码），清单加 background"
-cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo || exit 1
+echo "== 编 echo（wasm，再编成 arm64 的本机码），清单加 background；block 当前台的游戏"
+cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/echo/bin"
 { cat crates/full-echo/app.toml; echo 'background  = true'; } > "$STATE_DIR/apps/echo/app.toml"
 target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/bin/echo.cwasm" aarch64-unknown-linux-musl || exit 1
+mkdir -p "$STATE_DIR/apps/block/bin"
+cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO"; mkfifo "$FIFO"
@@ -64,11 +67,11 @@ check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
 code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
 check "echo 在后台收连接" wait_for "\[call\] echo 在后台收连接" 10
 check "没开到前台，端口就开着" wait_for "\[listen\] echo 7343 开了" 10
-api full '{"app":"skyfire"}'; sleep 3
+api full '{"app":"block"}'; sleep 3
 shot playing
 got=$(talk "call Claude needs you")
 check "叫成了（${got}）" test "$got" = called
-check "日志说 echo 停下了 skyfire" wait_for "\[call\] echo 停下了 skyfire" 3
+check "日志说 echo 停下了 block" wait_for "\[call\] echo 停下了 block" 3
 sleep 1; shot calling
 mon "sendkey z"; sleep 1.5
 shot resumed

@@ -11,6 +11,16 @@
 基于 Linux 内核的 agentic 操作系统。内核之上只有 QingOS 自己的用户态：不用通用发行版，不跑别的 Linux 程序（docs/adr/0010）。
 不用：擎（2026-11-10 改名；代码里的 `qing` 不改）、Agent OS、agent harness（指 QingOS 本身时）
 
+**内核（kernel）**：
+Linux 内核。管 CPU、内存和驱动。QingOS 用它，不是 QingOS 写的。说「内核」只指它。
+内核的配置和设备树按板子出（docs/adr/0020）。
+
+**用户态（userland）**：
+内核之上 QingOS 自己写的全部程序，都是 Rust 写的。比如 `qinit`、运行时 `qing`、`qaudio`。
+QingOS 就是内核加上用户态。运行时只是用户态里的一个程序。说「QingOS 自己写的全部」时，说用户态。
+QingOS 不是 Linux 发行版。发行版是内核加上通用的用户态和包管理器。QingOS 不用通用的用户态，也不跑别的 Linux 程序。
+不用：系统内核、QingOS 内核（指 QingOS 自己写的部分时）、用户空间、user space
+
 **设备**：
 跑 QingOS 的一台硬件。它属于一个机型。设备名、状态盘、记忆、授权、日志都是一台设备自己的。
 一块板子装进另一个机型、装上那个机型的镜像，就是一台新设备（docs/adr/0020）。

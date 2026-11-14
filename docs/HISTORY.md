@@ -1567,3 +1567,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   `call-test.sh` 的前台游戏从 skyfire 换成 `crates/full-block`。预装的 `.vp` 包改写在 `[image.vp]`，路径从产品目录算。
 - 没验：这台机器没有 QEMU，`handheld` 和 VibePlay 的镜像没出过。
 - 小黄鸭的手机端：dragon 把 vibeduck-ios 推上 GitHub（second-state/vibeduck-ios），我带着 24 个提交的历史并进 vibeduck 的 `ios/`。
+- 收尾，只动文档：VibePlay 产品的进度从 qingos 的 AGENTS.md 挪到 vibeplay 的 AGENTS.md，这里只留系统那头。
+  产品的词挪到 vibeduck、vibeplay 各自的 CONTEXT.md。三份产品调研带着历史挪到 vibeplay 和 family-moments。
+  family-moments 的 AGENTS.md 补了 `display/` 的规矩。

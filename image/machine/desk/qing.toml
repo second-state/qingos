@@ -3,7 +3,7 @@
 
 [image]
 # 预装的 app（出镜像用，运行时不读）。写清楚是为了不带 apps/ 下的样板游戏：它们给游戏机，这里没有菜单键。
-apps = ["agenda", "family", "list", "flight", "light", "message", "miles", "order", "timer", "weather"]
+apps = ["agenda", "list", "flight", "light", "message", "miles", "order", "timer", "weather"]
 
 [device]
 name = "qing"

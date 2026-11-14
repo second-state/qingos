@@ -1530,3 +1530,35 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 同意后，五个带源码发进集市。从线上 remix pixelpup 编通、测试过。
 - 掌机上 5 分钟没人按键屏会调暗，时钟摆件也一样。先不改，Skill 里写了。
 - 还没做：掌机的集市页分「游戏」「应用」两栏；真掌机上跑这五个；把应用做进介绍视频。
+
+## 2026-11-14 小黄鸭拆到私有仓库 vibeduck（ADR 0046）
+
+- dragon 觉得小黄鸭是一个产品，放在操作系统的仓库里不合适。定了：仓库是 second-state/vibeduck，私有，手机端并进去。
+- 拆出去的：`apps/duck` → `app/`，`sim/vibeduck` → `sim/`，`firmware/qduck` → `firmware/`，鸭子的五个脚本 → `scripts/`。
+  用 `git filter-repo` 拆，98 个提交的历史跟着去了。
+- 留在这里的：机型配置和到货说明、`image/duck-test.sh`、帧的格式、手机端的接口。
+- 镜像按 `[[image.git]]` 钉的提交编鸭子 app，和 VibeBuddy 一样。`[[image.git]]` 加了 `prepare`：鸭子用它跑 `sim/get.sh` 拉策略文件。
+- 策略文件还是不进仓库：XGO 的仓库没写策略文件的使用协议。
+- 私有仓库在容器里取不了。`image/git-fetch.sh` 在本机先取，`image/docker/build.sh` 进容器之前调它。
+- `scripts/build-apps.sh` 能编别的仓库里的 app：vibeduck 的仿真用它编 `.cwasm`。
+
+### 2026-11-14 操作系统只放系统（ADR 0047）
+
+- dragon 看出 VibePlay 和家庭时光屏也混在 qingos 里。定了：qingos 只放系统，机型和产品放在产品自己的仓库。
+- dragon 还问为什么 qingos 要编别的仓库的 app。答：`.cwasm` 要和运行时的 wasmtime 一样。可是运行时本来就能从 `.wasm` 编。
+  所以改成产品仓库只交 `.wasm`，清单写的 `.cwasm` 不在时运行时编一次。build-apps.sh 的改动撤了。
+- 方向反过来：产品仓库调 qingos 出镜像。`MACHINE=`、`PRODUCT=` 能给目录，`[[image.app]]` 写 app 在哪，`[image] mcu_dir` 写固件在哪。
+  qingos 不再钉 vibeduck 的提交。
+- 小黄鸭：QEMU 验收和到货步骤也挪进 vibeduck（`product/`），历史跟着去。
+- 家庭时光屏：app、产品配置、设计图挪进 longzhi/family-moments 的 `display/`，77 个提交的历史跟着去。
+- qscreen 的几个测试原来读时光屏的 app。现在读 `crates/qscreen/tests/designed-app/`，一份不跟着改的副本。
+- 小黄鸭仿真的「看看」原来借时光屏的样板照片当假摄像头，拆完四项没过。换成 vibeduck 自己的 `sim/photo.jpg`。
+- 同一天又改了一次：先把机型也挪出去了，dragon 问机型是不是该在操作系统里。定了：机型写的是硬件，和板子一类，留在 qingos。
+  机型 `vibeduck` 放回来，只写硬件；鸭子 app 和固件由产品配置（vibeduck 的 `product/qing.toml`）加进来。
+  为它加的参考机型 `headless` 删了，配网热点的验收照旧用 `vibeduck`。
+- 先不做：VibePlay 只挪产品配置。qingos 的八个 QEMU 验收写着 `PRODUCT=vibeplay`，要先看哪些只要机型，在 Mac 上验过再挪。
+- 没验：这台机器没有 QEMU，出镜像的改动没出过镜像。
+- 机型放哪又定了一次，这次是最后的：照 Android 的分法，板子在系统里，机型和产品在产品仓库里。
+  机型 `vibeduck` 挪到 vibeduck 的 `machine/`，`headless` 加回来给配网热点的验收用。qingos 加了一页清单 docs/MACHINES.md。
+- 时光屏的 `display/app/demo.sh` 十九项都过。先修了一个坑：脚本的 `HERE` 被服务端的 dev.sh 盖掉了，改叫 `APP_DIR`。
+- 小黄鸭的仿真在新的布局下全过。`idle.sh` 的「人一叫」取早了一份现况（叫之前存的），改成取收到「转头」以后的。

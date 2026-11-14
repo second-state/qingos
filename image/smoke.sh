@@ -320,7 +320,7 @@ echo "== 喇叭：系统的话合成了放出来（第一次开机 QEMU 录下�
 if [ "$OUT" != image/out ]; then echo "  跳过（arm64 用板子的配置，QEMU 里没有音箱）"
 elif python3 -I - "$OUT/smoke-said.wav" <<'PY'
 import sys, struct, array
-# QEMU 被杀时头里的长度是 0，wave 打不开：声道、采样率从头里取，数据从第 44 字节读到底（apps/family/tour.sh 也这么读）
+# QEMU 被杀时头里的长度是 0，wave 打不开：声道、采样率从头里取，数据从第 44 字节读到底（family-moments 的 display/app/tour.sh 也这么读）
 b = open(sys.argv[1], "rb").read()
 ch, rate = struct.unpack("<HI", b[22:28])
 d = b[44:]

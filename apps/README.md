@@ -5,6 +5,7 @@
 
 - `apps/<名字>/`：真 app。
 - 游戏机的游戏不在这里：在公开的 vibeplay-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vp` 包。
+- 小黄鸭的 app 也不在这里：在私有的 second-state/vibeduck 仓库的 `app/`（ADR 0046）。镜像按机型配置的 `[[image.git]]` 钉的提交编进去。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。
 
@@ -19,8 +20,6 @@
 | 目录 | 名字 | 做什么 | 预装它的机型 |
 |---|---|---|---|
 | `agenda` | 日程 | 从你的日历取今天明天的安排，开会前十分钟提醒 | desk、qemu |
-| `duck` | 小黄鸭 | 走、转头、坐下站起、踢球、翻跟头、叼东西；摔了自己爬起来 | vibeduck |
-| `family` | 家庭时光屏 | 子女远程设的提醒和照片：到点提醒爸妈，点了已完成就回传 | desk、qemu |
 | `list` | 清单 | 购物清单：加一样、去掉一样、念一遍；数据存在设备上 | desk、qemu |
 
 ### 样板（演示用，五个是假数据；代码共用 `samples/qcaps`）
@@ -36,6 +35,5 @@
 | `samples/weather` | 天气 | Open-Meteo 查天气，不要 key；早上简报 | desk、qemu |
 
 产品：
-- `family-display`：没写预装清单，跟着机型
 - `vibeplay`：没写预装清单，跟着机型
 <!-- 表到这里 -->

@@ -26,7 +26,7 @@ CITIES = {
 }
 
 
-# 家庭时光屏（apps/family）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
+# 家庭时光屏（family-moments 仓库的 display/app）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
 FAMILY_RESULTS = []
 FAMILY_PLAN = None
 

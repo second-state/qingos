@@ -52,12 +52,12 @@ image/build.sh && image/run.sh # 出镜像，在 QEMU 里开机
 | `crates/qconsole` | 局域网里手机用的控制台 |
 | `apps/` | 系统带的 app |
 | `agent/` | 系统 agent 的提示词 |
-| `sim/vibeduck` | 机器人的仿真 |
 | `image/` | 系统镜像、QEMU、机型和产品文件 |
 | `firmware/` | 单片机的固件 |
 
 写 app 的库（qtypes、qapp、qfull）在 [qingos-sdk](https://github.com/second-state/qingos-sdk)。
 做游戏的工具在 [vibeplay-sdk](https://github.com/second-state/vibeplay-sdk)。
+小黄鸭的 app、仿真和固件在私有仓库 second-state/vibeduck 里。
 
 ## 再往下读
 

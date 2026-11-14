@@ -1,9 +1,0 @@
-# stick.sh 用：e2e 那份加上控制台，摇杆从控制台的 HTTP 接口进来（和手机端一样）。假模型。
-[bridge]
-mcu = "tcp:127.0.0.1:7600"
-
-[console]
-enabled = true
-listen = "127.0.0.1:8099"
-code = "4821"
-keys = true                           # 手机端的 A、B、C 算实体键（ADR 0026）：phone.sh 和模拟器里的手机端按确认

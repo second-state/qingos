@@ -91,7 +91,7 @@ mod tests {
     #[tokio::test]
     async fn looks_through_the_fake_camera() {
         let look = Look { model: ModelService::single(Arc::new(crate::model::mock::MockModel)) };
-        let photo = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/sample-couple.jpg");
+        let photo = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/photo.jpg");
         std::env::set_var(crate::camera::FAKE_ENV, photo);
         let o = look.call(json!({ "place": "地上", "thing": "球" })).await.unwrap();
         assert_eq!(o.summary, "拍了一张送去看了（地上有没有球）");

@@ -35,7 +35,7 @@ async fn see_a_photo() {
     })
     .unwrap();
     svc.bind_role("vision", vec!["eyes".into()]).unwrap();
-    let jpeg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/sample-couple.jpg")).unwrap();
+    let jpeg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/photo.jpg")).unwrap();
     let t = std::time::Instant::now();
     let answer = svc.see("user:test", &jpeg, "用一两句中文回答，不超过 50 个字：看到了什么").await.unwrap();
     println!("看图：{:?}，{} 字节的图，回答：{answer}", t.elapsed(), jpeg.len());

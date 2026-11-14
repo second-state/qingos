@@ -4785,13 +4785,16 @@ mod tests {
     }
 
     /// family 照设计稿的三张主屏，卡和设计图里一样（9 月 16 日、19:28）。QING_SHOTS=目录 存成 design-*.png，
-    /// apps/family/compare.py 拿它和设计图逐个元素比。
+    /// family-moments 的 display/app/compare.py 拿它和设计图逐个元素比。
+    /// 时光屏的 app 不在这个仓库里（ADR 0047）：QING_DESIGN_APP 指它的目录，比的是它现在的版面。
+    /// 没给就用 tests/designed-app 那份副本。
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn family_design_screens_render() {
+        let app_dir = std::env::var("QING_DESIGN_APP").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app").into());
         let _theme = theme_lock();
-        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
-        let assets = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets");
+        let m = qcore::config::AppManifest::load(std::path::Path::new(&app_dir)).unwrap();
+        let assets = format!("{app_dir}/assets");
         let photo = |name: &str| Card::image("家里的照片", "image/jpeg", &std::fs::read(format!("{assets}/{name}")).unwrap(), Some("国庆在西湖".into()), "").with_from("family").with_ref("photo").pinned();
         let sh = |c: Card| Shown { card: c, at: Instant::now(), when: "19:28".into() };
         let cards = [
@@ -4974,7 +4977,7 @@ mod tests {
     #[test]
     fn ask_follows_the_bus() {
         let _theme = theme_lock();
-        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app"))).unwrap();
         let mut v = View::default();
         v.sys = Sys::None;
         let plain = v.clone();
@@ -5128,22 +5131,22 @@ mod tests {
         });
         cases.push(("home-layout-photo", vp.clone()));
         // 家庭时光屏设计稿的三个主屏（时间优先、照片优先、农历优先），用 qing.toml 里那种自己写的版式和那组色画。
-        // 对照 docs/research/family-display-design-2026-10-10/DESIGN.md 第 3 节。画完换回默认主题，别影响别的用例。
+        // 对照 family-moments 的 display/design/DESIGN.md 第 3 节。画完换回默认主题，别影响别的用例。
         let mut t = qui::theme::Theme::DEFAULT;
         for (k, v) in [("paper", "#F4F1E9"), ("card", "#FFFDF8"), ("ink", "#151914"), ("ink2", "#62695F"), ("ink3", "#9A9E93"), ("accent", "#AD4D34"), ("green", "#386748"), ("line", "#E3DED3")] {
             assert!(t.put(k, v));
         }
         qui::theme::set(t);
         // 设计稿三张：family 清单里的三个版面，真照片、天气卡。第一个还点开清单、回主屏。
-        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
-        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/sample-couple.jpg")).unwrap();
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app"))).unwrap();
+        let jpg = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app/assets/sample-couple.jpg")).unwrap();
         vp.pinned.retain(|p| p.card.ref_.as_deref() != Some("photo"));
         vp.pinned.push(Shown { card: Card::image("家里的照片", "image/jpeg", &jpg, None, "").with_from("family").with_ref("photo").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("下一条提醒", vec![("20:00".into(), "妈妈 饭后服药".into())], "").with_from("family").with_ref("next").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("农历", vec![("八月初六".into(), "丙午马年".into()), ("白露".into(), "今天".into())], "").with_from("family").with_ref("lunar").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("北京", vec![("22°".into(), "多云".into()), ("今天".into(), "晴 16–26°".into())], "").with_from("weather").with_ref("now").pinned(), at: Instant::now(), when: "09:30".into() });
         vp.pinned.push(Shown { card: Card::kv("联系家人", vec![("捎句话".into(), "按 A，说「告诉孩子……」".into()), ("上次".into(), "妈妈今天挺好（09:12）".into())], "").with_from("family").with_ref("contact").pinned(), at: Instant::now(), when: "09:30".into() });
-        let ink = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family/assets/backdrop.jpg")).unwrap();
+        let ink = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app/assets/backdrop.jpg")).unwrap();
         vp.pinned.push(Shown { card: Card::image("山水", "image/jpeg", &ink, None, "").with_from("family").with_ref("backdrop").pinned(), at: Instant::now(), when: "09:30".into() });
         // 清单三条，农历优先只画两条。
         if let Some(p) = vp.pinned.iter_mut().find(|p| p.card.ref_.as_deref() == Some("today")) {
@@ -6067,7 +6070,7 @@ mod tests {
 
     /// 家占整屏的样子：家庭时光屏的版面，钉了下一条提醒。
     fn full_home() -> View {
-        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/family"))).unwrap();
+        let m = qcore::config::AppManifest::load(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/designed-app"))).unwrap();
         let mut v = View::default();
         v.sys = Sys::None;
         v.layout = Some(m.layouts[0].for_app("family"));

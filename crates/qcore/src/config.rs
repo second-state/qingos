@@ -507,7 +507,10 @@ impl Config {
                         notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
                     }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
-                    if !std::path::Path::new(&p.command).is_file() {
+                    // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
+                    let cmd = std::path::Path::new(&p.command);
+                    let wasm_only = p.command.ends_with(".cwasm") && cmd.with_extension("wasm").is_file();
+                    if !cmd.is_file() && !wasm_only {
                         notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
                         continue;
                     }

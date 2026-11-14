@@ -52,12 +52,12 @@ The image scripts and the acceptance tests are in [image/README.md](image/README
 | `crates/qconsole` | The console for a phone on the local network |
 | `apps/` | The apps that come with the system |
 | `agent/` | The prompts of the system agent |
-| `sim/vibeduck` | The robot simulation |
 | `image/` | The system image, QEMU, and the machine and product files |
 | `firmware/` | The firmware for the microcontrollers |
 
 The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/second-state/qingos-sdk).
 The tools for games are in [vibeplay-sdk](https://github.com/second-state/vibeplay-sdk).
+The robot's app, simulation and firmware are in the private repository second-state/vibeduck.
 
 ## More to read
 

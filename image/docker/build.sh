@@ -3,8 +3,8 @@
 #
 #   image/docker/build.sh                 # x86_64
 #   ARCH=arm64 image/docker/build.sh      # 板子（Arduino UNO Q）
-#   PRODUCT=family-display image/docker/build.sh   # 产品的镜像（docs/adr/0020），两种 ARCH 都行
-#   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 小黄鸭（没屏；先 firmware/qduck/build.sh）
+#   PRODUCT=../family-moments/display/product image/docker/build.sh   # 产品的镜像（docs/adr/0020、0047），两种 ARCH 都行
+#   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 机型和产品在产品自己的仓库里（小黄鸭，ADR 0047）
 #   BOARD=rg34xxsp MACHINE=game ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
@@ -15,10 +15,24 @@ ARCH=${ARCH:-x86_64}
 # Dockerfile 或 musl-cc.sh 改了就重做容器镜像：标签带它们的散列。
 TAG=qing-build:$(cat image/docker/Dockerfile image/docker/musl-cc.sh | shasum | cut -c1-12)
 docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/docker
+# 别的仓库里的 app（[[image.git]]）先在这边取：私有仓库要用这台机器的 git 账号，容器里没有。
+# MACHINE、PRODUCT 可以是别的仓库里的目录（ADR 0047）：换成绝对路径，把那个仓库照原路径只读挂进容器。
+MOUNTS=()
+dir_of() { case "$1" in */*) (cd "$1" && pwd) ;; *) echo "$PWD/image/$2/$1" ;; esac; }
+M=$(dir_of "${MACHINE:-$([ "$ARCH" = arm64 ] && echo desk || echo qemu)}" machine)
+P=${PRODUCT:+$(dir_of "$PRODUCT" product)}
+for d in "$M" ${P:+"$P"}; do
+  case "$d" in "$PWD"/*) continue ;; esac
+  r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || echo "$d")
+  # 机型和产品常在同一个仓库里：同一个目录只挂一次，挂两次 docker 报错。
+  case " ${MOUNTS[*]-} " in *" $r:$r:ro "*) ;; *) MOUNTS+=(-v "$r:$r:ro") ;; esac
+done
+case "${MACHINE:-}" in */*) MACHINE=$M ;; esac
+case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac
+image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --git-common-dir)
 # 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
-MOUNTS=()
 for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
 docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" "$TAG" bash -c '
   set -e

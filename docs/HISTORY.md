@@ -1549,10 +1549,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   所以改成产品仓库只交 `.wasm`，清单写的 `.cwasm` 不在时运行时编一次。build-apps.sh 的改动撤了。
 - 方向反过来：产品仓库调 qingos 出镜像。`MACHINE=`、`PRODUCT=` 能给目录，`[[image.app]]` 写 app 在哪，`[image] mcu_dir` 写固件在哪。
   qingos 不再钉 vibeduck 的提交。
-- 小黄鸭：机型目录和 QEMU 验收也挪进 vibeduck（`machine/`），121 个提交的历史跟着去。仓库还没建，没推。
+- 小黄鸭：QEMU 验收和到货步骤也挪进 vibeduck（`product/`），历史跟着去。
 - 家庭时光屏：app、产品配置、设计图挪进 longzhi/family-moments 的 `display/`，77 个提交的历史跟着去。
-- qingos 留三个参考机型：`qemu`、`desk`、新加的 `headless`（没屏，配网热点的验收用）。
 - qscreen 的几个测试原来读时光屏的 app。现在读 `crates/qscreen/tests/designed-app/`，一份不跟着改的副本。
 - 小黄鸭仿真的「看看」原来借时光屏的样板照片当假摄像头，拆完四项没过。换成 vibeduck 自己的 `sim/photo.jpg`。
-- 先不做：VibePlay 的拆分。qingos 的八个 QEMU 验收借 game 和 vibeplay 验系统功能，要先做参考掌机 `handheld`，在 Mac 上验过再挪。
+- 同一天又改了一次：先把机型也挪出去了，dragon 问机型是不是该在操作系统里。定了：机型写的是硬件，和板子一类，留在 qingos。
+  机型 `vibeduck` 放回来，只写硬件；鸭子 app 和固件由产品配置（vibeduck 的 `product/qing.toml`）加进来。
+  为它加的参考机型 `headless` 删了，配网热点的验收照旧用 `vibeduck`。
+- 先不做：VibePlay 只挪产品配置。qingos 的八个 QEMU 验收写着 `PRODUCT=vibeplay`，要先看哪些只要机型，在 Mac 上验过再挪。
 - 没验：这台机器没有 QEMU，出镜像的改动没出过镜像。

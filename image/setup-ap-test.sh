@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# 配网热点的验收（qnet::ap，docs/adr/0021）：参考机型 headless 的镜像在 QEMU 里开机，三块模拟无线网卡。
-#   wlan0：擎。没配 Wi‑Fi，开配网热点「Qing」（口令 qing1234）。
+# 配网热点的验收（qnet::ap，docs/adr/0021）：小黄鸭的镜像在 QEMU 里开机，三块模拟无线网卡。
+#   wlan0：擎。没配 Wi‑Fi，开配网热点「VibeDuck」（口令 qing1234）。
 #   wlan1：测试盘上的 hostapd，当家里的 Wi‑Fi（qing-test）。
 #   wlan2：开发者模式的 shell 里起 wpa_supplicant，当手机。
 # 要对上：
@@ -9,13 +9,13 @@
 #   擎关热点、连上 qing-test、拿到地址，控制台认 4821。
 # 三块网卡在同一台机器上：手机访问配网页走的是本机回环，不过空中（DHCP 和握手过空中）。
 #
-#   MACHINE=headless ARCH=arm64 image/docker/build.sh   # 先出没屏的参考机型
+#   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 先出鸭子的镜像
 #   image/setup-ap-test.sh                              # 约四分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
-grep -q '^setup_ap *= *"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 没开配网热点：先 MACHINE=headless ARCH=arm64 image/docker/build.sh"; exit 1; }
+grep -q '^setup_ap *= *"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 没开配网热点：先 MACHINE=vibeduck ARCH=arm64 image/docker/build.sh"; exit 1; }
 LOG=$OUT/setup-ap.log
 FIFO=$OUT/setup-ap.fifo
 STATE=$OUT/setup-ap-state.img
@@ -41,9 +41,9 @@ post() {  # 手机在配网页上交一个 Wi‑Fi（第二个参数是控制台
   sh_do "wget -q -O - --header 'Content-Type: application/json' --post-data '{\"ssid\":\"qing-test\",\"psk\":\"$1\",\"code\":\"${2:-}\"}' http://192.168.4.1/api/setup; echo"
 }
 
-check "开机开了配网热点" wait_for "热点「Qing」开了" 1 180
+check "开机开了配网热点" wait_for "热点「VibeDuck」开了" 1 180
 # 手机：连热点。
-sh_do "printf 'network={\n ssid=\"Qing\"\n psk=\"qing1234\"\n key_mgmt=WPA-PSK\n proto=RSN\n pairwise=CCMP\n}\n' > /tmp/w.conf" \
+sh_do "printf 'network={\n ssid=\"VibeDuck\"\n psk=\"qing1234\"\n key_mgmt=WPA-PSK\n proto=RSN\n pairwise=CCMP\n}\n' > /tmp/w.conf" \
       "/usr/share/qing/test/wpa_supplicant -B -i wlan2 -c /tmp/w.conf"
 check "手机连上热点（擎当热点那头握手）" wait_for "连上来了，钥匙装好了" 1 60
 sh_do "udhcpc -i wlan2 -n -q -s /bin/true" \
@@ -62,7 +62,7 @@ sh_do "echo 1 > /proc/sys/net/ipv4/conf/all/accept_local; echo 1 > /proc/sys/net
 post wrong-password-1
 check "错口令：交上去了" wait_for '"ok":true' 1 10
 check "错口令：擎连不上" wait_for "\[ap\] 连不上 qing-test" 1 120
-check "错口令：热点再开" wait_for "热点「Qing」开了" 2 60
+check "错口令：热点再开" wait_for "热点「VibeDuck」开了" 2 60
 check "手机自己连回来" wait_for "连上来了，钥匙装好了" 2 60
 post qing-test-12345678 12
 check "控制台口令只有两位：不收" wait_for "returned error" 1 10

@@ -5,8 +5,8 @@
 #   ARCH=arm64 image/build.sh      # 板子（Arduino UNO Q）：要 rustup target add aarch64-unknown-linux-musl、
 #                                  # gcc-aarch64-linux-gnu（链接）和 musl 的 C 编译器（见 image/docker/Dockerfile）；产物在 image/out/unoq/
 #   PRODUCT=../family-moments/display/product image/build.sh   # 出一个产品的镜像：机型的配置后面接上产品目录的 qing.toml
-#   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
-#   MACHINE=../vibeduck/machine ARCH=arm64 image/build.sh   # 产品仓库里的机型（ADR 0047）
+#   MACHINE=vibeduck ARCH=arm64 image/build.sh   # 板子上的别的机型（小黄鸭，没屏）
+#   MACHINE=vibeduck PRODUCT=../vibeduck/product ARCH=arm64 image/build.sh   # 产品在自己的仓库里（ADR 0047）
 #
 # ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
@@ -58,11 +58,16 @@ print(str(sys.argv[3] if c is None else c).lower())' "$MERGED" "$1" "$2" \
 SCREEN=$(cfg screen.enabled true)       # 没屏的机型不编 qscreen（qui 跟着不在），数据盘不带字体
 MCU=$(cfg bridge.mcu "")                # 走二进制帧的 MCU：要 MCU 的 app（清单 mcu = true）只装进有它的镜像
 MCU_FW=$(cfg bridge.mcu_firmware "")    # 擎开机刷进 STM32 的固件，放数据盘
-# 固件从哪拿：[image] mcu_dir，从机型的 qing.toml 所在的目录算，目录名要叫 mcu（数据盘里就是 mcu/）。不写是 image/out/mcu。
+# 固件从哪拿：[image.mcu] dir。固件跟着产品走（ADR 0047），一般写在产品的 qing.toml。
+# 从写它的那个 qing.toml 所在的目录算，目录名要叫 mcu（数据盘里就是 mcu/）。都没写是 image/out/mcu。
 MCU_DIR=$(python3 -c 'import os, sys, tomllib
-d = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("mcu_dir")
-print(os.path.realpath(os.path.join(os.path.dirname(sys.argv[1]), d)) if d else "image/out/mcu")' "$CONFIG")
-[ "$(basename "$MCU_DIR")" = mcu ] || { echo "[image] mcu_dir 的目录名要叫 mcu：$MCU_DIR" >&2; exit 1; }
+out = "image/out/mcu"
+for d in sys.argv[1:]:
+    if d:
+        m = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("image", {}).get("mcu", {}).get("dir")
+        out = os.path.realpath(os.path.join(d, m)) if m else out
+print(out)' "$MDIR" "$PDIR")
+[ "$(basename "$MCU_DIR")" = mcu ] || { echo "[image.mcu] dir 的目录名要叫 mcu：$MCU_DIR" >&2; exit 1; }
 # 预装哪几个 app：[image] apps。不写就带 apps/ 下的全部（docs/adr/0020）。运行时不读这张表。
 ONLY=$(python3 -c 'import sys, tomllib
 a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")

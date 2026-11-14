@@ -33,15 +33,15 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：开机进 QingOS，日志和升级走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
-- **仓库怎么分**（ADR 0047）：qingos 只放系统、板子和参考机型（`qemu`、`desk`、`headless`）。产品各有仓库，放自己的机型、产品配置和 app。
-  产品仓库调 qingos 的工具出镜像：`MACHINE=`、`PRODUCT=` 给目录，`[[image.app]]` 写 app 在哪。qingos 不认产品仓库。
+- **仓库怎么分**（ADR 0047）：qingos 放系统和硬件（板子、机型）。产品各有仓库，放产品配置、app、产品的固件和到货步骤。
+  产品仓库调 qingos 的工具出镜像：`PRODUCT=` 给目录，`[[image.app]]` 写 app 在哪，`[image.mcu]` 写固件在哪。qingos 不认产品仓库。
   产品仓库只交 `.wasm`，运行时装的时候编本机码。三个仓库都放在同一层。
 - **家庭时光屏**：在 longzhi/family-moments 的 `display/`（app、产品配置、设计图），机型是这里的 `desk`。`display/build.sh` 出镜像。
   qscreen 的测试用 `crates/qscreen/tests/designed-app/` 那份旧的副本。
-- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：在私有仓库 second-state/vibeduck（ADR 0046、0047），现状写在它的 AGENTS.md。
-  这里留着帧的格式（`crates/qbridge`）和手机端的接口（docs/PHONE.md）。仓库还没建：11-14 拆好的在会话的临时目录里，没推。
+- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：产品在私有仓库 second-state/vibeduck（ADR 0046、0047），现状写在它的 AGENTS.md。
+  这里留着机型（`image/machine/vibeduck/`，只写硬件）、帧的格式（`crates/qbridge`）和手机端的接口（docs/PHONE.md）。
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，约 11-18 到 11-20 到货）：ADR 0030 到 0033。
-  - 机型 `game`、产品 `vibeplay`、`scripts/game-arrival.py` 要挪到私有的 second-state/vibeplay（ADR 0047「还没做」）。仓库还没建。
+  - 产品 `vibeplay`（主题、集市）要挪到它自己的仓库，机型 `game` 留下（ADR 0047「还没做」）。
   - QEMU 里做完第 1 到 5 步：`PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 验。
   - 板子 `rg34xxsp` 编通了，没上板。到货照 `image/machine/game/README.md`「到货」做。
   - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。

@@ -7,8 +7,6 @@
 image/out/
 image/out/test/
 apps/*/bin/
-# 小黄鸭的策略文件：sim/vibeduck/get.sh 拷来，不进仓库（ADR 0028）
-apps/duck/assets/*.onnx
 apps/samples/*/bin/
 /target-linux
 # 全文记录：开发机上在存储文件旁边（ADR 0013）

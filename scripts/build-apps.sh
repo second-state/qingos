@@ -4,15 +4,34 @@
 #   scripts/build-apps.sh                 # 本机（Mac 或 Linux）
 #   scripts/build-apps.sh <目标>          # 给别的机器编，比如 x86_64-unknown-linux-musl
 #   scripts/build-apps.sh apps/list [目标] # 只编一个 app（写 app 时用，快）
+#   scripts/build-apps.sh <别的仓库>/app [目标]  # 不在这个工作区里的 app（小黄鸭的在 vibeduck 仓库）：用它自己的 Cargo.lock
 set -euo pipefail
+# 别的仓库里的 app：先认绝对路径，再 cd。
+if [ -n "${1:-}" ] && [ -f "${1%/}/app.toml" ] && [ -f "${1%/}/Cargo.toml" ]; then
+  EXT=$(cd "${1%/}" && pwd)
+  case "$EXT" in "$(cd "$(dirname "$0")/.." && pwd)"/*) EXT="" ;; esac
+fi
 cd "$(dirname "$0")/.."
+TDIR=${CARGO_TARGET_DIR:-target}
+if [ -n "${EXT:-}" ]; then
+  shift
+  grep -q '\.cwasm' "$EXT/app.toml" || { echo "$EXT/app.toml 的 command 不是 .cwasm" >&2; exit 1; }
+  pkg=$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$EXT/Cargo.toml" | head -1)
+  out=$(sed -n 's/^command *= *"\([^"]*\)".*/\1/p' "$EXT/app.toml")
+  # target 放在这边，和它仓库里的不混。.cwasm 要用这边的 qwasm-compile 编（qmcp::wasm::config()）。
+  cargo build --release --quiet --target wasm32-unknown-unknown --manifest-path "$EXT/Cargo.toml" --target-dir "$TDIR/ext"
+  cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile
+  mkdir -p "$(dirname "$EXT/$out")"
+  cp "$TDIR/ext/wasm32-unknown-unknown/release/${pkg//-/_}.wasm" "$EXT/${out%.cwasm}.wasm"
+  "$TDIR/release/qwasm-compile" "$EXT/${out%.cwasm}.wasm" "$EXT/$out" ${1:-}
+  exit 0
+fi
 ONLY=""
 if [ -n "${1:-}" ] && [ -f "${1%/}/app.toml" ]; then
   ONLY=$(basename "${1%/}")
   shift
 fi
 TARGET=${1:-}
-TDIR=${CARGO_TARGET_DIR:-target}
 # 每个有 Cargo.toml 且清单里是 .cwasm 的 app，加上七个样板共用的 qcaps。只编一个时就是它。
 PKGS=""
 APPS=""

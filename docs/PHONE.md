@@ -1,6 +1,6 @@
 # 手机端和设备之间的接口
 
-手机端是产品里「QingOS 外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
+手机端是产品里「QingOS 外面的部分」（docs/adr/0020）。它不在这个仓库里：iOS 的要并进私有仓库 second-state/vibeduck 的 `ios/`（ADR 0046）。并进去之前在平级的 `../vibeduck-ios`。这一页写设备给手机端的接口。
 接口改了，先改这一页，再改两边。现在用到它的是小黄鸭的摇杆（docs/adr/0021「人直接控制」）和设置（docs/adr/0026）。
 
 ## 连上
@@ -45,7 +45,7 @@
 
 小黄鸭怎么用这四个数：左边上下是前进后退，左右是横移；右边左右是转向。右边上下现在不用。
 人开着的时候（推第一下到松手，或者 2 秒没新值），鸭子不做模型叫的动作，回一句「人正在用摇杆开」（ADR 0021 第 7 条）。
-开发机上试：`sim/vibeduck/stick.sh` 起仿真和运行时，用 curl 照上面发。
+开发机上试：`../vibeduck/sim/stick.sh` 起仿真和运行时，用 curl 照上面发。
 
 ## 直接调能力
 
@@ -60,10 +60,10 @@
 - 小黄鸭的设置用到的能力：`duck.status`、`duck.tune`、`duck.relax`、`duck.servos`、`duck.center`、`duck.servo_id`、
   `duck.gain`、`duck.gain_save`、`duck.protect`、`duck.servo_record`、`duck.play`（闲逛的开关）、`duck.skate`（轮滑模式）、`duck.policy`（换策略：传来的、原来的）。
   动作：`duck.sit`、`duck.stand`、`duck.roll`（翻跟头）、`duck.kick`（`side`）、`duck.pick`（叼东西）；校准：`duck.imu_cal`（`reset`）、`duck.range_cal`。
-  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.choir`（一起唱的开关，`on`）、`duck.choir_call`（叫大家一起唱，`song`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `apps/duck/src/lib.rs`。
+  叫声和唱歌：`duck.quack`、`duck.sing`（`song`、`part`、`at`）、`duck.hush`（别唱了）、`duck.choir`（一起唱的开关，`on`）、`duck.choir_call`（叫大家一起唱，`song`）、`duck.voice`（换个声音；`style` 是 `鸭子叫` 或 `哔哔`，给了只换叫法）。参数见 `../vibeduck/app/src/lib.rs`。
 - 鸭子的现况里开车页要看的：`battery_v`（电池电压）、`battery_low`（电量低或快没了，提醒充电）、`body.phase`（`Stuck` 是爬不起来）。
 - 鸭子的现况里设置页要看的：`body.imu_fixed`（IMU 校准过没有）、`body.imu_calibrating`（正在校准）、`wander`（开没开闲逛）、`roller`（轮滑模式）、`voice`（叫法）、`uploaded`（哪些策略用的是传来的）、`choir`（一起唱开没开）。
 - `parts`：每个部件好不好（开机自查看的同一份），`[{"name","ok","what"}]`。`ok` 是 `true`、`false`，或者 `null`（还不知道：MCU 没连上、还没读到）。设置页的「部件」一行一个。
   鸭子的部件有七个：MCU、舵机、IMU、电池、前面的测距、后面的测距、策略。舵机那张写出有问题的号和原因（没回话、自己报错、太热）；测距芯片报错算不好；说过用传来的策略、开机没查过，也算不好。
 - `servos`：每个舵机一行，`[{"id","temp_c","volts","ok","what"}]`，`what` 是不好的原因。体况 3 秒没来是 `null`。「部件」里点舵机看它。
-- 开发机上试：`sim/vibeduck/phone.sh`。
+- 开发机上试：`../vibeduck/sim/phone.sh`。

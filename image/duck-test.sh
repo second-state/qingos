@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 # 小黄鸭的镜像在 QEMU 里对着仿真跑（ADR 0021 第 2 步的系统部分）：定频调 app、帧走真的串口（virtio 串口），
-# MCU 是宿主机上的 sim/vibeduck/mcu.py。要对上：
+# MCU 是宿主机上的仿真：vibeduck 仓库的 sim/mcu.py（VIBEDUCK 指那个仓库，默认平级的 ../vibeduck）。要对上：
 #   鸭子的镜像没屏也开得了机；没有那三根 GPIO，刷固件报没成、接着跑；
 #   app 每秒发 50 个目标；「往前走」走出去，「坐下」坐下了，「全部停下」后半路停住；
 #   运行时 /quit 以后 MCU 0.5 秒放松。
 #
-#   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 先出鸭子的镜像（要先 firmware/qduck/build.sh、sim/vibeduck/get.sh）
+#   MACHINE=vibeduck ARCH=arm64 image/docker/build.sh   # 先出鸭子的镜像（要先跑 vibeduck 的 firmware/build.sh、sim/get.sh）
 #   image/duck-test.sh                                  # 约两分钟
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
 OUT=image/out/unoq
+SIMDIR=$(cd "${VIBEDUCK:-../vibeduck}/sim" 2>/dev/null && pwd) || { echo "找不到 vibeduck 仓库：放在平级的 ../vibeduck，或者设 VIBEDUCK=<目录>"; exit 1; }
 grep -q '^mcu *= *"' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "image/out/unoq 不是鸭子的镜像：先 MACHINE=vibeduck ARCH=arm64 image/docker/build.sh"; exit 1; }
 LOG=$OUT/duck.log
 SIMLOG=$OUT/duck-mcu.log
@@ -23,7 +24,8 @@ rm -f "$FIFO" "$OUT/mcu.sock" "$OUT/qmp.sock" "$OUT/monitor.sock"; mkfifo "$FIFO
 exec 3>"$FIFO"
 for _ in $(seq 30); do [ -S "$OUT/mcu.sock" ] && break; sleep 0.5; done
 # unix socket 的路径最长一百来个字节：用相对路径。
-(cd sim/vibeduck && exec uv run -q mcu.py --unix "../../$OUT/mcu.sock" --secs 150 --trace "$PWD/../../$TRACE") > "$SIMLOG" 2>&1 & SIM=$!
+SOCK=$(python3 -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$PWD/$OUT/mcu.sock" "$SIMDIR")
+(cd "$SIMDIR" && exec uv run -q mcu.py --unix "$SOCK" --secs 150 --trace "$OLDPWD/$TRACE") > "$SIMLOG" 2>&1 & SIM=$!
 trap 'kill $Q $SIM 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null; }
 wait_for() {  # 等「$1」出现，最多 $2 秒

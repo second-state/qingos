@@ -4,21 +4,22 @@
 XGO-Duck 没有麦克风和喇叭：UNO Q 和扩展板上都没有（扩展板的物料表 2026-11-01 核过）。
 QingOS 多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和说。
 方案在 docs/adr/0021。这一页是硬件到了那天照着做的事。
+鸭子 app、仿真、固件和到货的工具在私有仓库 second-state/vibeduck 里（ADR 0046）。下面的 `../vibeduck/…` 指它，和这个仓库放在同一层。
 
 ## 到货前已经做好的
 
 | 什么 | 在哪 | 怎么验过 |
 |---|---|---|
 | 机型的配置：没屏、MCU 走二进制帧、配网热点 | `qing.toml` | `MACHINE=vibeduck ARCH=arm64 image/docker/build.sh` |
-| 鸭子 app：八个策略、控制回路 | `apps/duck` | `sim/vibeduck/e2e.sh`（开发机上对着仿真） |
-| 跟上 XGO 11-06（它在真 UNO Q 上验过的那一版）：策略、轮滑和翻跟头的数、走直线、IMU 校准 | `sim/vibeduck/get.sh`、`apps/duck` | `duck.py --check` 十六项，单元测试，仿真全跑；IMU 校准没上板 |
-| 策略是文件：跟着 app 装，能传新的、查过才换、能退回 | `apps/duck/src/onnx.rs`（ADR 0028） | `sim/vibeduck/policy.sh`（十一项） |
-| 测距：前面没地、有东西就停，后面没地不退，闲逛的掉头 | `firmware/qduck`、`apps/duck` | `sim/vibeduck/edge.sh`（十七项，桌上走、箱子前停）；没上板 |
-| 行为层：没人管时东张西望、打盹、闲逛（默认开，说「别乱跑」关） | `apps/duck/src/idle.rs` | `sim/vibeduck/idle.sh`（十五项） |
-| 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `apps/duck/src/sound.rs`、`sing.rs`（ADR 0027） | `sim/vibeduck/sing.sh`（十九项）；声音好不好听要人听 |
-| 轮滑：换上带轮子的脚，往前滑、会刹、边滑边转 | `apps/duck`（策略 `roller`） | `sim/vibeduck/skate.sh`（十四项，地上、桌上） |
-| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `firmware/qduck` | 编过（107 KB）；没上板 |
-| 舵机发热、电池低：先坐下再放松，推卡 | `apps/duck`、`firmware/qduck` | `sim/vibeduck/protect.sh`（九项） |
+| 鸭子 app：八个策略、控制回路 | `../vibeduck/app` | `../vibeduck/sim/e2e.sh`（开发机上对着仿真） |
+| 跟上 XGO 11-06（它在真 UNO Q 上验过的那一版）：策略、轮滑和翻跟头的数、走直线、IMU 校准 | `../vibeduck/sim/get.sh`、`../vibeduck/app` | `duck.py --check` 十六项，单元测试，仿真全跑；IMU 校准没上板 |
+| 策略是文件：跟着 app 装，能传新的、查过才换、能退回 | `../vibeduck/app/src/onnx.rs`（ADR 0028） | `../vibeduck/sim/policy.sh`（十一项） |
+| 测距：前面没地、有东西就停，后面没地不退，闲逛的掉头 | `../vibeduck/firmware`、`../vibeduck/app` | `../vibeduck/sim/edge.sh`（十七项，桌上走、箱子前停）；没上板 |
+| 行为层：没人管时东张西望、打盹、闲逛（默认开，说「别乱跑」关） | `../vibeduck/app/src/idle.rs` | `../vibeduck/sim/idle.sh`（十五项） |
+| 叫声、唱歌：每只鸭子一个声音，鸭子叫或哔哔声，唱《两只老虎》能轮唱 | `../vibeduck/app/src/sound.rs`、`sing.rs`（ADR 0027） | `../vibeduck/sim/sing.sh`（十九项）；声音好不好听要人听 |
+| 轮滑：换上带轮子的脚，往前滑、会刹、边滑边转 | `../vibeduck/app`（策略 `roller`） | `../vibeduck/sim/skate.sh`（十四项，地上、桌上） |
+| MCU 固件：舵机、IMU、超时放松、太热放松、体况、键、日志 | `../vibeduck/firmware` | 编过（107 KB）；没上板 |
+| 舵机发热、电池低：先坐下再放松，推卡 | `../vibeduck/app`、`../vibeduck/firmware` | `../vibeduck/sim/protect.sh`（九项） |
 | QingOS 自己刷 STM32（三根 GPIO 模拟 SWD） | `crates/qbridge/src/swd.rs` | 按位模拟的芯片（`cargo test -p qbridge`）；没上板 |
 | 镜像在 QEMU 里对着仿真走 | `image/duck-test.sh` | 七项都过 |
 | 配网热点：手机连上来填家里的 Wi‑Fi | `crates/qnet/src/ap.rs` | `image/setup-ap-test.sh`（QEMU，模拟网卡）；没上板 |
@@ -33,7 +34,7 @@ QingOS 多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和
 - 板上的开关（3V3 – VCC – 5V）只管左边排针的电压，和舵机无关。
 - 串口在 Mac 上是 `/dev/cu.usbmodem…`（WCH 的 CH343）。插头没插到底，scan 一个都查不到。
 - 11-12 查了第一个：出厂是 1 号、1 Mbps，型号读数 7946。寄存器表和飞特 STS 一样，小端，一圈 4096 步，50、51 是正在用的增益。
-- `scripts/servo-bench.py --port <串口> scan`：看回不回话、几号、型号、位置、电压、温度。
+- `../vibeduck/scripts/servo-bench.py --port <串口> scan`：看回不回话、几号、型号、位置、电压、温度。
 - 型号对一下飞特 STS 的表。回不了话、读数乱，先查协议是不是飞特的：固件 `duck.cpp` 照的是它。
 - 号已经是鸭子的号，就不改。全是 1 号，就只插一个，`set-id 1 <号>` 改成鸭子的号，贴上号。
 - `wiggle <号>`：上力左右转一点再放松。只在没装腿时用。不给号就是总线上所有的，一个一个转。
@@ -73,8 +74,8 @@ QingOS 多插一个 M5 Atom（固件 `firmware/qatom`）当声卡，用来听和
 第 1、2 步做完、装上腿以后，第 3 到 5 步的大部分可以照着一个脚本走（开发机上跑，和鸭子在同一个 Wi‑Fi 里）：
 
 ```sh
-QING_CODE=口令 scripts/duck-arrival.py --list    # 有哪几项
-QING_CODE=口令 scripts/duck-arrival.py           # 一项一项走，没过的停下来问；--from N 从第 N 项接着走
+QING_CODE=口令 ../vibeduck/scripts/duck-arrival.py --list    # 有哪几项
+QING_CODE=口令 ../vibeduck/scripts/duck-arrival.py           # 一项一项走，没过的停下来问；--from N 从第 N 项接着走
 ```
 
 它判得了的自己判：连上、对时、舵机都在、电池和温度、陀螺仪的零偏、站好时每个关节差几度、测距、组播。
@@ -93,15 +94,18 @@ cat /opt/openocd/openocd_gpiod.cfg              # SWD 的三根线：应该是 g
 
 - 校准（零点）：XGO 的「Calibration」页，每个关节用手扳到机械中位，点「Set center & hold」。
   零点存在舵机自己身上，不在 XGO 的文件里（见下面「零点」一节）。所以在出厂系统上校准一次，换 QingOS 以后照样用。
-- 舵机号：10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴。和 `firmware/qduck/duck.cpp` 的 `IDS` 对一下。
+- 舵机号：10–14 左腿、20–24 右腿、30–33 脖子和头、34 嘴。和 `../vibeduck/firmware/duck.cpp` 的 `IDS` 对一下。
 
 ### 2. 出 QingOS 的镜像，装上
 
 ```sh
-firmware/qduck/build.sh                         # MCU 固件 → image/out/mcu/
-sim/vibeduck/get.sh                             # 鸭子 app 要的策略文件，拷到 apps/duck/assets/（镜像带上）
+../vibeduck/firmware/build.sh                 # MCU 固件 → image/out/mcu/
 MACHINE=vibeduck ARCH=arm64 image/docker/build.sh
 ```
+
+鸭子 app 不在这个仓库里：在私有仓库 second-state/vibeduck（ADR 0046）。
+出镜像时取 `qing.toml` 的 `[[image.git]]` 钉的提交，先在那一版里跑 `sim/get.sh` 拉策略文件，再编 app。
+换 app 的版本：在 vibeduck 推上去，再改这里的 `rev`。
 
 装法和桌屏一样（image/board/unoq/README.md），先 `install.sh --try --dev` 只试一次。
 控制台口令在配网页上自己设（4 到 8 位数字，存在状态盘上，恢复出厂就没了）。开发者模式下是 `1234`（`dev_code`）。
@@ -167,15 +171,15 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 
 ### 5. 装上腿，量
 
-开发机上一直开着 `QING_CODE=<口令> scripts/duck-watch.py`：要它做的、实际在做的、为什么不一样、每个关节要几度实际几度，一秒刷五次。
+开发机上一直开着 `QING_CODE=<口令> ../vibeduck/scripts/duck-watch.py`：要它做的、实际在做的、为什么不一样、每个关节要几度实际几度，一秒刷五次。
 站着不动时差过 5° 的关节标「!」。`--json > run.jsonl` 存下来，和仿真里同一个动作比。
 
 - 调参不用重编（`duck.tune`，照 XGO 网页上的滑块）：说「调参」列出每个数现在的值、默认值、范围、说明。
   说「调参 leg_smooth 改成 0.5」当场改，马上存到 `/var/qing/data/duck/tune.json`，重启还在；「改成 默认」改回默认。
   能调的：动作幅度 `action_scale`，平滑 `leg_smooth`、`head_smooth`，姿态滤波 `gyro_alpha`、`vel_alpha`、`gravity_tau`，
   电压 `low_v`、`empty_v`、`back_v`，温度 `hot_c`、`cool_c`，拿起来 `lift_rad`、`down_rad`，IMU 校准 `imu_*`、`walk_acc_x`。
-  出了范围、电压和温度的线先后不对，不改。现况（`scripts/duck-watch.py`）最后一行是改过的数。
-  调好的数抄回 `apps/duck/src/tune.rs` 的默认值，再删掉 tune.json。
+  出了范围、电压和温度的线先后不对，不改。现况（`../vibeduck/scripts/duck-watch.py`）最后一行是改过的数。
+  调好的数抄回 `../vibeduck/app/src/tune.rs` 的默认值，再删掉 tune.json。
 - IMU 校准（`duck.imu_cal`，照 XGO 11-05 的 standing_imu.py）：先说「放松」，把鸭子扶正，和站着时一样朝上。
   XGO 的说法是：UNO Q 竖着，底边贴着桌面。说「校准 IMU」，别动 1.5 秒。
   加速度计补到正好 9.8 朝上，记下角速度计的零点，存进调参的 `imu_acc_*`、`imu_gyro_*`。动了、没扶正就不存，原来的留着。
@@ -183,7 +187,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
   清掉校准：说「清掉 IMU 校准」。校准前后各走一段，看哪个走得稳。
 - 走直线（`control.rs` 的 `HOLD_*`，照 XGO 11-06 的 heading.py）：往前、横着走，没要转时，记下这时的航向。
   偏过 3° 就给一点转向拉回来，最多 0.3 弧度/秒。人要转时照人的。走 3 米，看偏多少。
-- 走路软、抖：一个关节一个关节调增益（`duck.gain`，这次开机有效，用着力也能改），对着 `scripts/duck-watch.py` 看差。
+- 走路软、抖：一个关节一个关节调增益（`duck.gain`，这次开机有效，用着力也能改），对着 `../vibeduck/scripts/duck-watch.py` 看差。
   调好了存进舵机（`duck.gain_save`，「13 号舵机增益存成 KP 40 KD 10」，要放松、按确认键）。
 - 定频一次算多久：每五分钟一行 `[wasm] duck：一次平均 … 毫秒，最长 … 毫秒`。一个周期 20 毫秒，最长要明显小于它。
 - 走一段，和仿真比：仿真里要 0.15 米/秒，走出 0.10 米/秒。
@@ -200,7 +204,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
   报过错的说「建议检查」。哪个比别的热得多、报错多，先看它的线和齿轮。记录在状态盘的 `/var/qing/data/duck/servos.json`。
 - 阈值（调参的 `low_v`、`empty_v`、`hot_c`，MCU 那头是 `duck.cpp` 的 `HOT_C`）：走十分钟看舵机最热几度；电池从满走到没电，
   看电压怎么掉、走路时往下掉多少。照着调「电量低」7.0 伏、「电快没了」6.6 伏、「太热」60°C。
-  电池充满，地上空出来，开发机上跑 `QING_CODE=<口令> scripts/duck-drain.py`：随机走、转、坐、站，十秒一行，
+  电池充满，地上空出来，开发机上跑 `QING_CODE=<口令> ../vibeduck/scripts/duck-drain.py`：随机走、转、坐、站，十秒一行，
   到鸭子说「电快没了」停。最后几句是：跑了多久、到 7.0 和 6.6 伏各是第几分钟、走路时比旁边站着的低多少、最热的舵机。
   每一行在 `image/out/drain.csv`。跑完再问「舵机记录」。
 
@@ -219,9 +223,9 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 装法：都装在躯干下部，离地约 10 厘米。
 - 前面的朝前下方斜 30°。站着量到地约 190 毫米。
 - 后面的朝后下方斜 60°。站着量到地约 110 毫米。
-- 仿真里也这么装（`sim/vibeduck/body.py` 的 `RANGES`）。装得不一样，改调参 `front_edge_mm`、`back_edge_mm`。
+- 仿真里也这么装（`../vibeduck/sim/body.py` 的 `RANGES`）。装得不一样，改调参 `front_edge_mm`、`back_edge_mm`。
 
-固件要 Pololu 的 VL53L1X 库（`firmware/qduck/build.sh` 里写了怎么装）。
+固件要 Pololu 的 VL53L1X 库（`../vibeduck/firmware/build.sh` 里写了怎么装）。
 开机看日志：MCU 说「前面的测距：VL53L1X 找到了」「后面的测距：VL6180X 找到了」。
 鸭子 app 说「前面的测距来了」「后面的测距来了」。现况里 `range.front`、`range.back` 一秒十次。
 
@@ -242,7 +246,7 @@ curl -H "X-Qing-Code: $CODE" http://qing.local/api/model -d '{"name":"voice","ba
 
 ## 叫声和唱歌
 
-鸭子自己合成声音，交给系统放（ADR 0027）。合成在 `apps/duck/src/sound.rs`，16 kHz 单声道。
+鸭子自己合成声音，交给系统放（ADR 0027）。合成在 `../vibeduck/app/src/sound.rs`，16 kHz 单声道。
 每只鸭子的声音不一样：第一次连上 MCU 时，按 MCU 的序号定一个，存进 app 的数据 `voice`。说「换个声音」换一个。
 声音有两种叫法：哔哔声（默认，机器人那样，音高快速滑动）和鸭子叫（软软的小鸭子「叽」，唱歌高两个八度）。说「换成哔哔声」「换成鸭子叫」换，音高还是这只鸭子的。唱歌也跟着换，调不变。
 只为人做的事出声：连上、拿起来、放回地上、摔了、叫它「叫一声」、叫它唱歌。打盹、闲逛不出声。
@@ -285,17 +289,17 @@ app 用陀螺仪积分出现在的航向。转向命令（和走路一样，±1 
 开发机上重训了一个，传到鸭子上（鸭子要站好、停下）：
 
 ```sh
-QING_HOST=鸭子的地址 QING_CODE=口令 scripts/duck-policy.sh walk 新的走路.onnx
-QING_HOST=鸭子的地址 QING_CODE=口令 scripts/duck-policy.sh walk 原来的      # 退回
+QING_HOST=鸭子的地址 QING_CODE=口令 ../vibeduck/scripts/duck-policy.sh walk 新的走路.onnx
+QING_HOST=鸭子的地址 QING_CODE=口令 ../vibeduck/scripts/duck-policy.sh walk 原来的      # 退回
 ```
 
 鸭子先查：读得懂、站姿和原来的差不过 0.5 弧度、站着算一步不离谱。查不过不换。
-查只挡明显的错。新策略先在仿真里走过（`sim/vibeduck/duck.py`），再传。第一次在真鸭子上用，先「只转不用力」看。
+查只挡明显的错。新策略先在仿真里走过（`../vibeduck/sim/duck.py`），再传。第一次在真鸭子上用，先「只转不用力」看。
 
 ## 零点
 
 零点是舵机读数 2048（一圈 4096 格，2048 是一半）对着关节的哪个角度。策略的输出是「离站姿多少弧度」，
-固件把它换成「2047 加多少格」（`firmware/qduck/duck.cpp` 的 `CENTER`）。零点不准，每个关节都差一个固定角度，鸭子站歪、走偏。
+固件把它换成「2047 加多少格」（`../vibeduck/firmware/duck.cpp` 的 `CENTER`）。零点不准，每个关节都差一个固定角度，鸭子站歪、走偏。
 
 XGO 怎么做（`xgoduck_runtime_arduino` 的 `sketch/sketch.ino` `advanceCalibration`、`sketch/scs_bus.h` `servoMid`）：
 人把关节扳到机械中位，固件给那个舵机连发五次飞特的 `0x0B` 指令（中位校准），等 0.1 秒，再让它上力停在 2048。
@@ -312,7 +316,7 @@ XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定
   4. 日志里出 `12 号舵机中位校准好了`。没出：舵机在用力，或者它没回话、读数不在中位。
 
   MCU 那头和 XGO 一样：连发五次 `0x0B`，等 0.1 秒，再看读数离 2048 在不在 10 步以内。一次一个舵机。
-  校准时不能走、不能用力。仿真里验过（`sim/vibeduck/e2e.sh`）；真舵机上没验过。
+  校准时不能走、不能用力。仿真里验过（`../vibeduck/sim/e2e.sh`）；真舵机上没验过。
 
 ## 换舵机
 
@@ -326,7 +330,7 @@ XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定
 - 自己认不按确认键（dragon 定的）。改号写 EEPROM，撤不回：所以只认上面那一种样子。
 - 自己查总线约 0.3 秒，这时叫它动会回「上一件舵机的事还没做完」。人在用舵机工具时，10 秒以内不自己查。
 
-仿真里验过（`sim/vibeduck/adopt.sh`）；真舵机上没验过。
+仿真里验过（`../vibeduck/sim/adopt.sh`）；真舵机上没验过。
 
 自己不认的时候，人来改：
 
@@ -336,4 +340,4 @@ XGO 的程序（Python 那边、固件）都不存零点；控制时只用固定
 3. 再查一遍，回「15 个都对」。然后照上面「零点」校准这个关节。
    改成鸭子的号那一下，这个关节的舵机记录重新开始，旧的收起来。换了一个本来就是这个号的舵机，看不出来，记录接着记。
 
-仿真里验过（`sim/vibeduck/servo.sh`）；真舵机上没验过。
+仿真里验过（`../vibeduck/sim/servo.sh`）；真舵机上没验过。

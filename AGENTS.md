@@ -28,17 +28,19 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-12）
+## 现在到哪了（2026-11-14）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：开机进 QingOS，日志和升级走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **家庭时光屏**（产品 `family-display`）：照设计图像素级做。屏这头在 `apps/family`，服务端和 iOS 在 `../family-moments`。
-- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：外壳、15 个舵机、调试板 11-12 到了，扩展板和电池没到。只在仿真 `sim/vibeduck/` 里验过。
-  - 15 个舵机 11-13 都编好号、转过、停在中位 2048，可以装舵盘和腿。工具是 `scripts/servo-bench.py`，照 README「扩展板没到时」。
-  - 到货照 `image/machine/vibeduck/README.md` 做，大部分跟着 `scripts/duck-arrival.py`。
-  - 策略是文件，在 `apps/duck/assets/`（ADR 0028）。`scripts/duck-policy.sh` 传新的。
-  - 手机端在 `../vibeduck-ios`，接口在 docs/PHONE.md。不做 Android。
+- **小黄鸭**（机型 `vibeduck`，照 XGO-Duck，ADR 0021）：外壳、15 个舵机、调试板 11-12 到了，扩展板和电池没到。只在仿真里验过。
+  - app、仿真、固件、到货的工具 11-14 挪到了私有仓库 second-state/vibeduck（ADR 0046），放在平级的 `../vibeduck`。
+    镜像按 `image/machine/vibeduck/qing.toml` 的 `[[image.git]]` 钉提交编进去。这里留着机型配置、到货说明、`image/duck-test.sh`。
+  - 15 个舵机 11-13 都编好号、转过、停在中位 2048，可以装舵盘和腿。工具是 vibeduck 的 `scripts/servo-bench.py`，照到货说明「扩展板没到时」。
+  - 到货照 `image/machine/vibeduck/README.md` 做，大部分跟着 vibeduck 的 `scripts/duck-arrival.py`。
+  - 策略是文件，在 vibeduck 的 `app/assets/`，不进仓库（ADR 0028）。vibeduck 的 `scripts/duck-policy.sh` 传新的。
+  - 手机端要并进 vibeduck 的 `ios/`，还没并（这个会话看不到 `vibeduck-ios`）。接口在 docs/PHONE.md。不做 Android。
   - 摄像头、麦克风、喇叭用陆吾的音视频扩展板，一个多月后到。
 - **游戏机**（机型 `game`，照 Anbernic RG 34XXSP，约 11-18 到 11-20 到货）：ADR 0030 到 0033。
   - QEMU 里做完第 1 到 5 步：`PRODUCT=vibeplay MACHINE=game ARCH=arm64 image/docker/build.sh`，`image/game-test.sh` 验。
@@ -61,6 +63,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - `.cwasm` 跟 `qmcp::wasm::config()` 绑着。改了它，要重跑 `scripts/build-apps.sh`。
 - 本机一起改 SDK 时，`../.cargo/config.toml` 的 patch 指到本地。这时 Cargo.lock 少了 git 来源，别提交它。
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
+- 私有仓库的 app（鸭子）在容器里取不了：`image/docker/build.sh` 先在本机用 `image/git-fetch.sh` 取。直接在 Linux 上跑 `image/build.sh` 要本机能读 second-state/vibeduck。
 
 先不做（dragon 定）：云上替只有掌机的人改游戏（ADR 0045）、页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。网站上把游戏装到自己的掌机，dragon 11-12 改成要做：集市，ADR 0037 到 0041 定了。设备这头（第 1、2 步）11-12 做了，`image/market-test.sh` 验。服务端（第 3 步）在私有仓库 second-state/vibeplay-api（`~/workspace/vibeplay-api`），11-13 上线在 https://api.vibeplay.korekore.ai ，推 main 就自动部署。SDK 的 login、publish、status、unpublish（第 4 步）11-12 做了，`image/market-api-test.sh` 从发布验到掌机打开。网站的集市页（第 5 步）和日文网站 11-13 合进 main 上线了：https://vibeplay.korekore.ai/market 。11-13 线上从发布到掌机装上走通了。集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：VibePlay 集市的地址在 `image/product/vibeplay/qing.toml`，公钥在同目录的 `market-keys/`，私钥在 dragon 的 Mac 上（`~/.config/qing/market-signing.key`）。`QING_MARKET_URL` 只给 QEMU 测试用。四款样板 11-13 发进了 VibePlay 集市，只有服务端 `OFFICIAL` 里的账号能发这四个名字；掌机上标「预装的」。网站首页 11-13 加了真机一节。
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
@@ -78,7 +81,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 qtypes、qapp、qfull 在 ../qingos-sdk · crates/qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
 qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）· full-block（验整屏页的测试 app；做游戏的工具在 ~/workspace/vibeplay-sdk）·
-apps/（agenda、list、family、duck 四个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）· sim/vibeduck（小黄鸭的 MuJoCo 仿真）·
+apps/（agenda、list、family 三个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）·
 image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills

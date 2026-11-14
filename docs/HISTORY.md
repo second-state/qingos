@@ -1530,3 +1530,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 同意后，五个带源码发进集市。从线上 remix pixelpup 编通、测试过。
 - 掌机上 5 分钟没人按键屏会调暗，时钟摆件也一样。先不改，Skill 里写了。
 - 还没做：掌机的集市页分「游戏」「应用」两栏；真掌机上跑这五个；把应用做进介绍视频。
+
+## 2026-11-14 小黄鸭拆到私有仓库 vibeduck（ADR 0046）
+
+- dragon 觉得小黄鸭是一个产品，放在操作系统的仓库里不合适。定了：仓库是 second-state/vibeduck，私有，手机端并进去。
+- 拆出去的：`apps/duck` → `app/`，`sim/vibeduck` → `sim/`，`firmware/qduck` → `firmware/`，鸭子的五个脚本 → `scripts/`。
+  用 `git filter-repo` 拆，98 个提交的历史跟着去了。
+- 留在这里的：机型配置和到货说明、`image/duck-test.sh`、帧的格式、手机端的接口。
+- 镜像按 `[[image.git]]` 钉的提交编鸭子 app，和 VibeBuddy 一样。`[[image.git]]` 加了 `prepare`：鸭子用它跑 `sim/get.sh` 拉策略文件。
+- 策略文件还是不进仓库：XGO 的仓库没写策略文件的使用协议。
+- 私有仓库在容器里取不了。`image/git-fetch.sh` 在本机先取，`image/docker/build.sh` 进容器之前调它。
+- `scripts/build-apps.sh` 能编别的仓库里的 app：vibeduck 的仿真用它编 `.cwasm`。

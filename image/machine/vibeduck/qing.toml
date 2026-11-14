@@ -3,7 +3,15 @@
 # 和桌屏（image/machine/desk/qing.toml）差：没屏、MCU 走二进制帧、声卡是 USB 的 M5 Atom。
 
 [image]
-apps = ["duck"]                       # 预装的 app：只带鸭子 app，别的是给桌屏的（出镜像用，运行时不读）
+apps = []                             # 不从 apps/ 编 app：那些是给桌屏的（出镜像用，运行时不读）
+# 鸭子 app 在私有仓库 second-state/vibeduck 的 app/（ADR 0046），钉一个提交。换版本只改 rev。
+# prepare：编之前在取来的那一版里拉策略文件（不进仓库，ADR 0028）。
+[[image.git]]
+name = "duck"
+repo = "https://github.com/second-state/vibeduck"
+rev = "3495f01d81b629f1b10360fc28f0cf5b9d9db89a"   # 11-14 从 qingos 拆出来的那一版
+dir = "app"
+prepare = "sim/get.sh"
 
 [device]
 name = "qing"

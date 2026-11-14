@@ -125,18 +125,16 @@ for d in $APPS; do
   fi
 done
 # 别的仓库里的 app：[[image.git]]，每项 name、repo、rev（钉住的提交，40 位）、dir（app 在仓库里的目录）。
-# 取到 image/out/src/<name>，装成和 .vp 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
+# 可以再写 prepare：编之前在取来的仓库里跑的一条命令（比如拉不进仓库的文件）。
+# image/git-fetch.sh 取到 image/out/src/<name>，这里装成和 .vp 包一样的目录：清单、assets/、.wasm、编好的 .cwasm。换版本只改 rev。
+image/git-fetch.sh "$MERGED"
 GIT_APPS=$(python3 -c 'import sys, tomllib
 for g in tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("git", []):
-    print(g["name"], g["repo"], g["rev"], g["dir"])' "$MERGED")
-while read -r a repo rev dir; do
+    print(g["name"], g["repo"], g["rev"], g["dir"], g.get("prepare", ""))' "$MERGED")
+while read -r a repo rev dir prepare; do
   [ -n "$a" ] || continue
-  [[ "$rev" =~ ^[0-9a-f]{40}$ ]] || { echo "[[image.git]] $a 的 rev 要写 40 位的提交号：$rev" >&2; exit 1; }
   src=image/out/src/$a
-  [ -d "$src/.git" ] || git clone -q --no-checkout "$repo" "$src"
-  git -C "$src" remote set-url origin "$repo"
-  git -C "$src" cat-file -e "$rev^{commit}" 2>/dev/null || git -C "$src" fetch -q origin "$rev"
-  git -C "$src" checkout -q --force --detach "$rev"
+  [ -z "$prepare" ] || ( cd "$src" && $prepare ) || { echo "$repo 的 prepare（$prepare）没过" >&2; exit 1; }
   d=$src/$dir
   [ -f "$d/app.toml" ] && [ -f "$d/Cargo.toml" ] || { echo "$repo 的 $rev 里，$dir 下没有 app.toml 和 Cargo.toml" >&2; exit 1; }
   grep -q "^name *= *\"$a\"" "$d/app.toml" || { echo "$repo 的 $dir/app.toml 不叫 $a" >&2; exit 1; }
@@ -233,7 +231,7 @@ DATA=()
 [ "$SCREEN" = false ] || DATA+=("$FONTS")
 if [ -n "$MCU_FW" ]; then
   FW=image/out/mcu/$(basename "$MCU_FW")
-  [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先在 Mac 上 firmware/qduck/build.sh" >&2; exit 1; }
+  [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先在 Mac 上跑 vibeduck 仓库的 firmware/build.sh" >&2; exit 1; }
   DATA+=(image/out/mcu)
 fi
 if [ ${#DATA[@]} -gt 0 ]; then

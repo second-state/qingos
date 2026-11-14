@@ -266,3 +266,8 @@ XGO 用网页上两个摇杆开它，Microduck 带一个手柄。人想直接开
 第 5 条「不做蓝牙」只对小黄鸭不变。游戏机（机型 `game`）要跑蓝牙：集市从网站装 app 时，网页用 Web Bluetooth 把包传给旁边的掌机。
 真机到了再做，做法见 ADR 0040。范围是集市方案推荐的：只做收包要的那一点（低功耗蓝牙的广播、一个 GATT 服务），用 Rust 直接写在内核的 HCI 和 L2CAP 上，不用 BlueZ 的程序。
 不做耳机、手柄、配网。范围和做法见 `docs/research/app-market-2026-11-12.md`「从网站装：蓝牙」。ADR 0030 里「QingOS 不跑蓝牙」的那两处，以这条补记为准。
+
+## 补记：挪到 vibeduck 仓库（2026-11-14）
+
+这一页写的 `apps/duck`、`sim/vibeduck`、`firmware/qduck` 和鸭子的 `scripts/`，现在在私有仓库 second-state/vibeduck 里（ADR 0046）。
+新路径是 `app/`、`sim/`、`firmware/`、`scripts/`。决定本身不变。

@@ -5,7 +5,7 @@
 """
 import subprocess, sys, time, os
 out = sys.argv[1]
-sock = sys.argv[2] if len(sys.argv) > 2 else "image/out/monitor.sock"
+sock = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.environ.get("QING_OUT", "image/out"), "monitor.sock")
 ppm = out.rsplit(".", 1)[0] + ".ppm"
 os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
 subprocess.run([sys.executable, "image/monitor.py", sock, f"screendump {os.path.abspath(ppm)}"], capture_output=True)

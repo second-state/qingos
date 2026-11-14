@@ -19,7 +19,7 @@ OUT=${1:?输出目录}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONFIG=$HERE/kernel.config
 VERSION=${KERNEL_VERSION:-v6.18}
-SRC=${KERNEL_SRC:-$OUT/linux}
+SRC=${KERNEL_SRC:-$HERE/out/linux}   # 源码树放在 qingos 的 image/out 下，不跟着输出目录走（QING_OUT）
 mkdir -p "$OUT"
 
 if [ "${ARCH:-}" = arm64 ]; then

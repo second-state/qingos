@@ -42,3 +42,4 @@ MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/
 ```
 
 产品仓库里有包好这一行的脚本：vibeduck 和 vibeplay 的 `product/build.sh`，family-moments 的 `display/build.sh`。
+它们还给 `QING_OUT`，镜像放在产品仓库自己的 `out/` 下。不给 `QING_OUT` 时，镜像在 qingos 的 `image/out/`。

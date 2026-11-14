@@ -1570,4 +1570,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 收尾，只动文档：VibePlay 产品的进度从 qingos 的 AGENTS.md 挪到 vibeplay 的 AGENTS.md，这里只留系统那头。
   产品的词挪到 vibeduck、vibeplay 各自的 CONTEXT.md。三份产品调研带着历史挪到 vibeplay 和 family-moments。
   family-moments 的 AGENTS.md 补了 `display/` 的规矩。
-- CONTEXT.md 加了「内核」和「用户态」两条：QingOS 是 Linux 内核加上自己的用户态，不是发行版。不用「系统内核」「QingOS 内核」。
+- CONTEXT.md 加了「内核」和「用户态」两条：QingOS 是 Linux 内核加上自己的用户态，不是发行版。「不用」里列了两种把 QingOS 叫成内核的说法。
+- 镜像放回产品仓库：加了 `QING_OUT`，`image/build.sh`、`docker/build.sh`、`run.sh` 和截屏、点击的工具都认它。
+  以前小黄鸭和时光屏的桌屏镜像都出到 `image/out/unoq`，后出的盖掉先出的。产品的脚本现在出到自己的 `out/` 下。
+  x86 的内核源码固定放在 `image/out/linux`，不跟着输出目录走，免得每个产品各拉一份。没在 QEMU 里出过。

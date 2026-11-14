@@ -11,6 +11,7 @@
 # ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
 # 产物在 image/out/：vmlinuz、initramfs.cpio.gz（板子：Image、qrb2210-arduino-imola.dtb、initramfs.cpio.gz）
+# QING_OUT=<目录> 换产物的目录：产品仓库把自己的镜像放在自己那边（ADR 0047）。下载的源码、字体、编译缓存还在 image/out/。
 
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -18,11 +19,11 @@ cd "$(dirname "$0")/.."
 if [ "${ARCH:-}" = arm64 ]; then
   TARGET=aarch64-unknown-linux-musl
   # BOARD 换板子（docs/adr/0020）：不写是 UNO Q；rg34xxsp 是游戏机（image/board/rg34xxsp）。
-  OUT=image/out/${BOARD:-unoq}
+  OUT=${QING_OUT:-image/out/${BOARD:-unoq}}
   MACHINE=${MACHINE:-desk}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
-  OUT=image/out
+  OUT=${QING_OUT:-image/out}
   MACHINE=${MACHINE:-qemu}
 fi
 # 机型和产品可以是名字（这个仓库的 image/machine/<名字>、image/product/<名字>），

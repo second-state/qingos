@@ -68,7 +68,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 qtypes、qapp、qfull 在 ../qingos-sdk · crates/qcore（总线、大脑 mind、守门 guard、存储 store、意图、记忆、模型服务）·
 qmcp（装 app：wasm 模块装进运行时 wasm.rs；外来的进程 app 走 MCP stdio；音频进程）· qapp（写 app 用的框架，编成 wasm）·
 qdevice（bin `qing`）· qconsole（局域网控制台）· qscreen（小屏：qui 画到 DRM，evdev 触摸）· qui（画屏的库）· qnet · qbridge（MCU 的帧、SWD）· full-block（验整屏页的测试 app；做游戏的工具在 ~/workspace/vibeplay-sdk）·
-apps/（agenda、list、family 三个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）·
+apps/（agenda、list 两个真 app，README 里有谁预装；samples/ 是七个样板，共用 qcaps 一个模块）· agent/（系统 agent 的提示词）·
 image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）· demo-day.{txt,sh}（七场景）
 
 ## Agent skills

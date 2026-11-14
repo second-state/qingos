@@ -290,7 +290,7 @@ crates/
   qbridge/   到 MCU 的串口
   qapp/      写 app 的框架（docs/APP.md）
 apps/
-  agenda/ list/ family/   真 app：日程、清单、家庭时光屏；README.md 里有哪个机型预装哪个
+  agenda/ list/   真 app：日程、清单；README.md 里有哪个机型预装哪个
   samples/       参考 app：light, timer, flight, order, miles, weather, message（清单各自独立，代码在 samples/qcaps）
 image/           镜像、QEMU、验收脚本；board/ 是板子的，machine/ 是机型的，product/ 是产品的（docs/adr/0020）
 docs/            这份文档

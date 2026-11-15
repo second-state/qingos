@@ -1583,3 +1583,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 线上的集市、SDK、网站不动，还是 `.vp`。参考机型 `handheld` 和系统的验收都换成 `qpk`。
 - 验了：qcore、qconsole 的单元测试。没验：三个 QEMU 验收（push、nearby、market），要在 Mac 上跑。
 - 系统的扩展名改成三个字母：`qpk`（dragon 定，和 Android 的 `apk` 一个样子）。上面几行原来写的是 `qpkg`。
+- 讨论了 QingOS 怎么支持中大型机器人，结论写在 `docs/research/robot-2026-11-15.md`：QingOS 管智能、感知、运动控制三层，关节控制在电机驱动器里，再加一颗安全 MCU。运动进程和推理进程由机型选。还没写代码。

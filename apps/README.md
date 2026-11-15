@@ -4,7 +4,7 @@
 怎么写 app 看 docs/APP.md。
 
 - `apps/<名字>/`：真 app。
-- 游戏机的游戏不在这里：在公开的 vibeplay-sdk 仓库的 `examples/`（ADR 0034）。镜像带的是它们打好的 `.vp` 包。
+- 游戏机的游戏不在这里：在公开的 vibeplay-sdk 仓库的 `examples/`（ADR 0034）。VibePlay 的镜像带的是它们打好的 app 包。
 - 小黄鸭的 app 也不在这里：在私有的 second-state/vibeduck 仓库的 `app/`（ADR 0046）。镜像按机型配置的 `[[image.git]]` 钉的提交编进去。
 - `apps/samples/<名字>/`：样板。七个样板各有一个清单，代码都在 `samples/qcaps` 一个模块里。
 - 镜像里不分这两种，都放在 `/apps/<名字>/`。

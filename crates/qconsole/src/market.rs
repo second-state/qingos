@@ -172,7 +172,7 @@ impl Market {
             bail!("包太大：{} 字节", e.size);
         }
         let bytes = match peer {
-            Some(at) => crate::nearby::fetch(at, &format!("pkg/{name}.vp"), MAX_PACKAGE).await?,
+            Some(at) => crate::nearby::fetch(at, &format!("pkg/{name}"), MAX_PACKAGE).await?,
             None => self.get(&e.package, MAX_PACKAGE).await?,
         };
         step(Step::Check);

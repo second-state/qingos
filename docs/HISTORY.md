@@ -1574,3 +1574,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 镜像放回产品仓库：加了 `QING_OUT`，`image/build.sh`、`docker/build.sh`、`run.sh` 和截屏、点击的工具都认它。
   以前小黄鸭和时光屏的桌屏镜像都出到 `image/out/unoq`，后出的盖掉先出的。产品的脚本现在出到自己的 `out/` 下。
   x86 的内核源码固定放在 `image/out/linux`，不跟着输出目录走，免得每个产品各拉一份。没在 QEMU 里出过。
+
+## 2026-11-15 app 包的扩展名由产品定（ADR 0048）
+
+- dragon 问：`.vp` 是 VibePlay 的名字，为什么在系统里。答：格式一直归系统，只是借了产品的名字。系统的代码写死了两处。
+- 系统叫它 app 包，扩展名 `qpkg`（`qcore::apps::PKG_EXT`）。卡上装读 `[card] ext`，不写是 `qpkg`；VibePlay 的机型写 `vp`。
+- 附近的掌机之间的路径去掉扩展名：`/nearby/pkg/<名字>`。集市的本地缓存用 `qpkg`。预装的包改写在 `[image.packages]`，带 `ext`。
+- 线上的集市、SDK、网站不动，还是 `.vp`。参考机型 `handheld` 和系统的验收都换成 `qpkg`。
+- 验了：qcore、qconsole 的单元测试。没验：三个 QEMU 验收（push、nearby、market），要在 Mac 上跑。

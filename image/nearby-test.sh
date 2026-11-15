@@ -43,8 +43,8 @@ apps = json.loads((d / "list.json").read_text())["apps"]
 offers = [{"name": a["name"], "version": a["version"], "sha256": a["sha256"]} for a in apps]
 offers.append({"name": "ghost", "version": "1.0.0", "sha256": "0" * 64})
 (n / "apps").write_text(json.dumps(offers))
-shutil.copy(d / "pkg/lent-1.0.0.qpkg", n / "pkg/lent")   # 掌机之间的路径不带扩展名（ADR 0048）
-shutil.copy(d / "pkg/lent-1.0.0.qpkg", n / "pkg/fresh")
+shutil.copy(d / "pkg/lent-1.0.0.qpk", n / "pkg/lent")   # 掌机之间的路径不带扩展名（ADR 0048）
+shutil.copy(d / "pkg/lent-1.0.0.qpk", n / "pkg/fresh")
 PY
 LENT_SHA=$(python3 -I -c 'import json,sys; print([a["sha256"] for a in json.load(open(sys.argv[1]))["apps"] if a["name"]=="lent"][0])' "$PEER/list.json")
 
@@ -95,8 +95,8 @@ key z; sleep 1
 echo "== 给的这头（还开着「附近」）"
 T=$(mktemp -d)
 check "apps 里有 lent" bash -c "[ \"\$(curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/apps)\" != '' ] && curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/apps | grep -q '\"lent\"'"
-check "lent 的包能拿" test "$(share "$T/lent.qpkg" pkg/lent)" = 200
-check "包的 sha256 和列表一样" test "$(shasum -a 256 "$T/lent.qpkg" | cut -d' ' -f1)" = "$LENT_SHA"
+check "lent 的包能拿" test "$(share "$T/lent.qpk" pkg/lent)" = 200
+check "包的 sha256 和列表一样" test "$(shasum -a 256 "$T/lent.qpk" | cut -d' ' -f1)" = "$LENT_SHA"
 check "日志说给了 lent" wait_for "\[nearby\] 给 .* 传了 lent" 5
 check "列表能拿" test "$(share "$T/list.json" list.json)" = 200
 check "没装的 plain 拿不到" test "$(share "$T/x" pkg/plain)" = 404

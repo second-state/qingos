@@ -226,7 +226,7 @@ pub fn plain_full(s: &Staged) -> bool {
 
 /// app 包的扩展名（不带点）：系统的名字。包里是清单、`.wasm`、`.cwasm`、封面和素材，打成 tar.gz（[`pack`]）。
 /// 格式归系统，扩展名可以由产品换：机型、产品配置的 `[card] ext`（VibePlay 用 `vp`，ADR 0048）。
-pub const PKG_EXT: &str = "qpkg";
+pub const PKG_EXT: &str = "qpk";
 
 /// 装卡上的 app 包（ADR 0034）：`root/dir` 下扩展名是 `ext` 的文件，一个包一个 app。
 /// 卡是人插的，不再问；只收 [`plain_full`] 的。装过、包没换（名字、大小、改的时间一样）的跳过。回每个包的一句话。
@@ -440,8 +440,8 @@ mod tests {
         // 一个整屏、不要权限的：装。一个要联网的：不装。别的扩展名：不看。
         let full = make_app(&d.path().join("src"), "star");
         std::fs::write(full.join("app.toml"), "[app]\nname = \"star\"\ntitle = \"星星\"\nversion = \"0.1.0\"\ncommand = \"bin/star\"\nscreen = \"full\"\nrate_hz = 60\n").unwrap();
-        std::fs::write(card.join("游戏/star.qpkg"), pack(&full).unwrap()).unwrap();
-        std::fs::write(card.join("游戏/net.qpkg"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/star.qpk"), pack(&full).unwrap()).unwrap();
+        std::fs::write(card.join("游戏/net.qpk"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
         std::fs::write(card.join("游戏/notes.txt"), "x").unwrap();
         let notes = import_card(&dirs, &card, "游戏", PKG_EXT);
         assert_eq!(notes.len(), 2, "{notes:?}");
@@ -457,7 +457,7 @@ mod tests {
         let moon = make_app(&d.path().join("src"), "moon");
         std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon\"\nscreen = \"full\"\n").unwrap();
         std::fs::create_dir_all(card.join("games")).unwrap();
-        std::fs::write(card.join("games/moon.qpkg"), pack(&moon).unwrap()).unwrap();
+        std::fs::write(card.join("games/moon.qpk"), pack(&moon).unwrap()).unwrap();
         let notes = import_card(&dirs, &card, "games", PKG_EXT);
         assert!(notes.len() == 1 && notes[0].contains("装好了 Moon"), "{notes:?}");
         let it = installed(&dirs).into_iter().find(|i| i.name == "moon").unwrap();

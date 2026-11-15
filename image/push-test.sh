@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 参考机型 handheld 在 QEMU 里装 app 的两条路（ADR 0034）：
-#   插着的卡：卡上 games 目录里的 .qpkg 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
+#   插着的卡：卡上 games 目录里的 .qpk 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
 #   要权限的包推不进来。
 # 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.cwasm 的 tar.gz。
@@ -26,21 +26,21 @@ WORK=$(mktemp -d)
 echo "== 编 block，打三个包：卡上的 block、新的 block-two、要联网的 block-net"
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
-pkg() {  # pkg <名字> <标题> [清单多加的一行]：打成 $WORK/<名字>.qpkg
+pkg() {  # pkg <名字> <标题> [清单多加的一行]：打成 $WORK/<名字>.qpk
   local d=$WORK/$1
   mkdir -p "$d/bin"
   sed -e "s/^name *=.*/name = \"$1\"/" -e "s/^title *=.*/title = \"$2\"/" -e "s#^command *=.*#command = \"bin/$1.cwasm\"#" crates/full-block/app.toml > "$d/app.toml"
   [ -n "${3:-}" ] && echo "$3" >> "$d/app.toml"
   target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$d/bin/$1.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
-  tar czf "$WORK/$1.qpkg" -C "$d" app.toml bin
+  tar czf "$WORK/$1.qpk" -C "$d" app.toml bin
 }
 pkg block 方块
 pkg block-two 方块二
 pkg block-net 联网方块 "network = true"
 
-echo "== 卡：FAT，games 目录里放 block.qpkg，旁边一个不相干的文件"
+echo "== 卡：FAT，games 目录里放 block.qpk，旁边一个不相干的文件"
 rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
-mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpkg" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
 
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -56,7 +56,7 @@ shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(
 
 check "开机" wait_for "它在等你说话" 150
 check "卡挂上了（只读）" wait_for "卡 /dev/.* 挂到 /run/card（只读）" 1
-check "卡上的 block.qpkg 装上了" wait_for "卡上的 block.qpkg：装好了 方块" 1
+check "卡上的 block.qpk 装上了" wait_for "卡上的 block.qpk：装好了 方块" 1
 ! clean | grep -q "notes.txt"; check "卡上别的文件不管" test $? -eq 0
 CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
@@ -68,7 +68,7 @@ r=$(curl -s -o /dev/null -w '%{http_code}' -H "x-qing-code: 0000x" "http://127.0
 check "口令不对回 401（${r}）" test "$r" = 401
 
 shot 0-home
-r=$(api -X POST --data-binary @"$WORK/block.qpkg" "http://127.0.0.1:$PORT/api/apps/push")
+r=$(api -X POST --data-binary @"$WORK/block.qpk" "http://127.0.0.1:$PORT/api/apps/push")
 check "再推同名的 block：不问，直接换（${r}）" grep -q '"state":"updated"' <<<"$r"
 sleep 2
 shot 1-opened
@@ -80,11 +80,11 @@ sys.exit(0 if bg > len(px) // 30 * 0.5 else 1)
 PY
 check "换完打开了：屏上是 block 的画面" test $? -eq 0
 
-r=$(api -X POST --data-binary @"$WORK/block-net.qpkg" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+r=$(api -X POST --data-binary @"$WORK/block-net.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "要联网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
 
 # 新的：屏上问一句。请求等着，按 A（QEMU 里是 X 键）才回。
-api -X POST --data-binary @"$WORK/block-two.qpkg" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/two.json" & P=$!
+api -X POST --data-binary @"$WORK/block-two.qpk" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/two.json" & P=$!
 sleep 3
 shot 2-ask
 python3 -I - "$SHOTS/1-opened.ppm" "$SHOTS/2-ask.ppm" <<'PY'

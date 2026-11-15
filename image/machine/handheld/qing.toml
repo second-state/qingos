@@ -61,9 +61,9 @@ listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<�
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
 
-# 插着的卡上 games 或「游戏」目录里的 app 包（.qpkg），开机时装上（ADR 0034、0048）。卡是人插的，不再问。
+# 插着的卡上 games 或「游戏」目录里的 app 包（.qpk），开机时装上（ADR 0034、0048）。卡是人插的，不再问。
 [card]
 dir = ["games", "游戏"]
-ext = "qpkg"                         # 系统的扩展名，不写也是它。VibePlay 的机型写 vp
+ext = "qpk"                         # 系统的扩展名，不写也是它。VibePlay 的机型写 vp
 # 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
 wifi = "wifi.toml"

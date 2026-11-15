@@ -185,14 +185,14 @@ while read -r a repo rev dir; do
 done <<< "$GIT_APPS"
 # 预装的 app 包（ADR 0034、0048）：[image.packages]。包里是清单、.wasm、给掌机编好的 .cwasm、封面，解开就是一个 app 目录。
 # names 是包名，dir 是放包的目录，从写它的 qing.toml 所在的目录算（ADR 0047）。dir 不写是 image/packages。
-# ext 是包的扩展名，不写是系统的 qpkg（VibePlay 写 vp）。
+# ext 是包的扩展名，不写是系统的 qpk（VibePlay 写 vp）。
 VP_LIST=$(python3 -c 'import os, sys, tomllib
 for d in sys.argv[1:]:
     if d:
         v = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("image", {}).get("packages", {})
         at = os.path.realpath(os.path.join(d, v["dir"])) if "dir" in v else "image/packages"
         for n in v.get("names", []):
-            print(n, at, v.get("ext", "qpkg"))' "$MDIR" "$PDIR")
+            print(n, at, v.get("ext", "qpk"))' "$MDIR" "$PDIR")
 while read -r a VP_DIR EXT; do
   [ -n "$a" ] || continue
   f="$VP_DIR/$a.$EXT"

@@ -51,9 +51,15 @@ pub struct MarketCfg {
 pub struct CardCfg {
     #[serde(deserialize_with = "one_or_many_str")]
     pub dir: Vec<String>,
+    /// app 包的扩展名，不带点。不写是 [`crate::apps::PKG_EXT`]。产品可以用自己的名字（VibePlay 写 `vp`，ADR 0048）。
+    #[serde(default = "pkg_ext")]
     pub ext: String,
     /// 卡根目录上的 Wi‑Fi 文件名（比如 `wifi.toml`）。空着不读。见 [`card_wifi`]。
     pub wifi: String,
+}
+
+fn pkg_ext() -> String {
+    crate::apps::PKG_EXT.into()
 }
 
 /// 卡上的 Wi‑Fi 文件：没有键盘的机器在电脑上写好，插卡开机就连。

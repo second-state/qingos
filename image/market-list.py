@@ -59,7 +59,7 @@ for spec in apps:
         if name == "plain":
             add(tar, f"bin/{name}.cwasm", b"\x7fELF this is not native code from the author")
     pkg = buf.getvalue()
-    path = f"pkg/{name}-{version}.vp"
+    path = f"pkg/{name}-{version}.qpkg"   # 地址由集市定，系统不看扩展名
     (out / path).write_bytes(pkg)
     sha = hashlib.sha256(pkg).hexdigest()
     if name in flags["--bad-sha"]:

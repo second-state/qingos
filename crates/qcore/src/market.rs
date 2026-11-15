@@ -275,7 +275,7 @@ impl Disk {
 
     /// 从集市装的 app 留着的包（ADR 0043 第 5 条）。附近的掌机从这里拿。
     pub fn pkg(&self, name: &str) -> PathBuf {
-        self.dir.join("pkg").join(format!("{name}.vp"))
+        self.dir.join("pkg").join(format!("{name}.{}", crate::apps::PKG_EXT))
     }
 
     /// 能给附近掌机的：从集市装的、留着包、和列表里同一个版本和 sha256、不在停用单上（ADR 0043 第 4 条）。
@@ -364,7 +364,7 @@ mod tests {
         }
         std::fs::create_dir_all(d.dir.join("pkg")).unwrap();
         for n in ["a", "c"] {
-            std::fs::write(d.pkg(n), b"vp").unwrap();
+            std::fs::write(d.pkg(n), b"pkg").unwrap();
         }
         let names = |v: Vec<Offer>| v.into_iter().map(|o| o.name).collect::<Vec<_>>();
         assert_eq!(names(d.shareable()), ["a"], "b 没留包，c 在停用单上");

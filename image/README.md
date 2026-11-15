@@ -26,5 +26,5 @@ QEMU 里重启就是退出（`image/run.sh` 带 `-no-reboot`）。`QING_DEV=1` �
 ## 别的仓库里的 app
 
 机型配置的 `[[image.git]]` 写一个 app 从哪来：`name`（清单里的名字）、`repo`、`rev`（40 位的提交号）、`dir`（app 在仓库里的目录）。
-`image/build.sh` 取到 `image/out/src/<name>`，用那个仓库自己的 Cargo.lock 编成 wasm32，再编成 `.cwasm`，装成和 `.vp` 包一样的目录。
-换版本只改 `rev`。要预装别的仓库里的 app，用这个，不用 `.vp`：等连的 app（清单写了 `listen`）只能预装（ADR 0035）。
+`image/build.sh` 取到 `image/out/src/<name>`，用那个仓库自己的 Cargo.lock 编成 wasm32，再编成 `.cwasm`，装成和 app 包一样的目录。
+换版本只改 `rev`。要预装别的仓库里的 app，用这个，不用 app 包：等连的 app（清单写了 `listen`）只能预装（ADR 0035）。

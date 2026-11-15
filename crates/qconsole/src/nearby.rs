@@ -63,7 +63,8 @@ fn ask_of(method: &str, path: &str) -> Option<Ask> {
         "/nearby/list.json.sig" => Some(Ask::Sig),
         "/nearby/apps" => Some(Ask::Apps),
         p => {
-            let name = p.strip_prefix("/nearby/pkg/")?.strip_suffix(".vp")?;
+            // 路径里不带扩展名：包的格式归系统，扩展名是产品起的（ADR 0048）。
+            let name = p.strip_prefix("/nearby/pkg/")?;
             let ok = !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
             ok.then(|| Ask::Pkg(name.to_string()))
         }
@@ -129,11 +130,12 @@ mod tests {
         assert_eq!(ask_of("GET", "/nearby/list.json"), Some(Ask::List));
         assert_eq!(ask_of("GET", "/nearby/list.json.sig"), Some(Ask::Sig));
         assert_eq!(ask_of("GET", "/nearby/apps?x=1"), Some(Ask::Apps));
-        assert_eq!(ask_of("GET", "/nearby/pkg/sky-fire_2.vp"), Some(Ask::Pkg("sky-fire_2".into())));
+        assert_eq!(ask_of("GET", "/nearby/pkg/sky-fire_2"), Some(Ask::Pkg("sky-fire_2".into())));
         assert_eq!(ask_of("POST", "/nearby/apps"), None);
-        assert_eq!(ask_of("GET", "/nearby/pkg/../seq.vp"), None);
-        assert_eq!(ask_of("GET", "/nearby/pkg/a/b.vp"), None);
-        assert_eq!(ask_of("GET", "/nearby/pkg/.vp"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/../seq"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/a/b"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/"), None);
+        assert_eq!(ask_of("GET", "/nearby/pkg/sky.vp"), None, "带点的不认");
         assert_eq!(ask_of("GET", "/nearby/from.json"), None);
         assert_eq!(ask_of("GET", "/api/state"), None);
     }

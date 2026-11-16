@@ -1,0 +1,16 @@
+# 运动进程对着仿真跑一遍（sim/robot/e2e.sh）。仿真第 7.5 秒推一下。
+sleep 1500
+/body
+/body 跳
+/body 站起来
+sleep 3500
+/body
+sleep 3000
+/halt
+sleep 1000
+/body 趴下
+/resume
+/body 趴下
+sleep 3000
+/body 站起来
+sleep 3000

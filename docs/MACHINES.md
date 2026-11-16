@@ -23,6 +23,7 @@
 | `desk` | `image/machine/desk/` | 桌屏：UNO Q 加 8 寸触摸屏和喇叭 | 七场景彩排、产品家庭时光屏 |
 | `headless` | `image/machine/headless/` | UNO Q 上没屏的设备，只在 QEMU 里跑 | 配网热点的验收（`image/setup-ap-test.sh`） |
 | `handheld` | `image/machine/handheld/` | 掌机，照 `game` 的硬件，只在 QEMU 里跑 | 整屏、十字键、集市、附近、卡上的游戏（`image/game-test.sh` 这几个） |
+| `robot` | `image/machine/robot/` | 四足机器人，只在 QEMU 里跑，电机是开发机上的 MuJoCo 仿真 | 运动进程和身体接口（`image/robot-test.sh`，ADR 0050） |
 
 ## 产品的机型（在产品仓库里）
 

@@ -1593,3 +1593,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 机型写 `[body] link`；不写就走 MCU 那条线的通道 2。线加了 `unix:<路径>`，socket 晚起来也能连。
 - 小黄鸭不用改：固件和仿真不认通道 2，收到就丢。
 - 验了：单元测试，开发机上真的 `qing` 连一个假的对面。没做：app 发命令的接口、控制台上看身体、鸭子固件认通道 2。
+
+## 2026-11-16 机器人第 2 步：运动进程（ADR 0050）
+
+- 新的程序 `qmotion`（`crates/qmotion`）：控制线程按绝对时间睡、锁内存、实时优先级；身体接口线程等运行时连上来。
+- 机器人配置是产品交的 TOML：关节、增益、范围、速度上限、安全姿势、姿势。「做什么」的名字就是姿势的名字。
+- 安全在运动进程里再查：范围、速度上限、摔了放软、全部停下、运行时的心跳断了去安全姿势、SIGTERM 先趴下再退。
+- 电机两种：仿真走 UDP，真电机走 SocketCAN 的 MIT 格式（只验了编解码）。
+- 机型写 `[motion]` 才有运动进程。qinit 起它：用户 1020，先放宽实时优先级和锁内存的上限再换用户。关机前等它趴下。
+- 参考机型 `robot`；仿真在 `sim/robot/`（MuJoCo、Go2 的模型）；运行时加了终端的 `/body`，只给开发用。
+- 验了：`sim/robot/e2e.sh` 十二项、`image/robot-test.sh`（QEMU，没有 KVM）十四项。
+- 顺手修了：没屏的镜像（`--no-default-features`）编不过。附近的掌机那次（ADR 0043）引的，小黄鸭和 `headless` 的镜像也会被卡住。
+- 这台云上的机器第一次在这里出了 x86 的镜像、跑了 QEMU：apt 装 qemu 和 squashfs-tools；ziglang.org 不通，zig 从 PyPI 的 `ziglang` 包装。
+- 坑：musl 的 `sched_setscheduler` 总是 ENOSYS，要直接调系统调用。std 的 `Command::uid` 在 `pre_exec` 以前换用户，换了就放宽不了 rlimit。
+

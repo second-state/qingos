@@ -475,8 +475,10 @@ async fn main() -> Result<()> {
             Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
         }
     }
-    // app 发「做什么」「目标」的接口还没接（ADR 0049「还没做」）。身体接口先管心跳和全部停下。
-    let _body = body;
+    // app 发「做什么」「目标」的接口还没接（ADR 0049「还没做」）。开发时用终端的 /body。
+    if let Some(b) = body {
+        let _ = BODY.set(b);
+    }
 
     // 局域网控制台。
     let console = if cfg.console.enabled {
@@ -552,7 +554,17 @@ async fn main() -> Result<()> {
                     None
                 }
             },
-            nearby_peer: Some(Arc::new(market::add_peer) as Arc<dyn Fn(&str) -> bool + Send + Sync>),
+            // 附近的掌机（ADR 0043）在集市里，集市只在有屏的镜像里。
+            nearby_peer: {
+                #[cfg(feature = "screen")]
+                {
+                    Some(Arc::new(market::add_peer) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
             ask_install: {
                 #[cfg(feature = "screen")]
                 {
@@ -1051,6 +1063,7 @@ impl qscreen::FullApp for FullScreen {
     }
 }
 
+#[cfg(feature = "screen")]
 fn set_dev_mode(on: bool, user: &str) -> Result<()> {
     if on {
         std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("写不了 {}", qcore::DEV_FLAG))?;
@@ -1060,6 +1073,29 @@ fn set_dev_mode(on: bool, user: &str) -> Result<()> {
     let what = if on { "打开" } else { "关掉" };
     println!("{DIM}{user} 在屏上{what}了开发者模式，重启后生效{RESET}");
     Ok(())
+}
+
+/// 身体接口（ADR 0049）：终端的 /body 用。
+static BODY: std::sync::OnceLock<std::sync::Arc<qbridge::body::Body>> = std::sync::OnceLock::new();
+
+/// `/body`：看身体的状态。`/body <名字> [JSON 参数]`：发一个「做什么」（开发用，不过守门人）。
+fn body_command(rest: &str) {
+    let Some(b) = BODY.get() else {
+        println!("{DIM}没有身体：机型没写 [body]，也没有 MCU{RESET}");
+        return;
+    };
+    let rest = rest.trim();
+    if rest.is_empty() {
+        let s = b.status();
+        let state = s.state.map(|x| x.name()).unwrap_or("没报过");
+        println!("{DIM}身体：{} {}，{}，{}，健康 {}{RESET}", s.name, s.version, if s.alive { "有心跳" } else { "没心跳" }, state, s.health.as_deref().unwrap_or("没报过"));
+        return;
+    }
+    let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
+    match b.task(name, args.trim()) {
+        Ok(id) => println!("{DIM}发了「做什么」{id}：{name}{RESET}"),
+        Err(e) => println!("{DIM}没发：{e}{RESET}"),
+    }
 }
 
 /// 一行输入。返回 false 表示退出。串口和终端要插着线、坐在跟前，所以 /a /b /c 算实体键。
@@ -1101,6 +1137,8 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
             });
         }
         "/ps" => print_ps(),
+        "/body" => body_command(""),
+        s if s.starts_with("/body ") => body_command(&s["/body ".len()..]),
         // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都写日志，里面打了什么不写。
         "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
         "/sh" => {

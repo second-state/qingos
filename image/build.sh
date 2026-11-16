@@ -69,6 +69,20 @@ for d in sys.argv[1:]:
         out = os.path.realpath(os.path.join(d, m)) if m else out
 print(out)' "$MDIR" "$PDIR")
 [ "$(basename "$MCU_DIR")" = mcu ] || { echo "[image.mcu] dir 的目录名要叫 mcu：$MCU_DIR" >&2; exit 1; }
+# 运动进程（ADR 0050）：机型写 [motion] enabled = true 才带 qmotion 和机器人配置。没写的镜像和原来一样。
+# robot 是机器人配置的路径，从写它的那个 qing.toml 所在的目录算（ADR 0047）。
+MOTION=$(cfg motion.enabled false)
+MOTION_ROBOT=$(python3 -c 'import os, sys, tomllib
+out = ""
+for d in sys.argv[1:]:
+    if d:
+        r = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("motion", {}).get("robot")
+        out = os.path.realpath(os.path.join(d, r)) if r else out
+print(out)' "$MDIR" "$PDIR")
+if [ "$MOTION" = true ]; then
+  [ -f "$MOTION_ROBOT" ] || { echo "[motion] robot 写的机器人配置不在：${MOTION_ROBOT:-（没写）}" >&2; exit 1; }
+  [ "$(cfg body.link "")" = "unix:/run/qmotion/body.sock" ] || { echo "有运动进程时 [body] link 要写 unix:/run/qmotion/body.sock" >&2; exit 1; }
+fi
 # 预装哪几个 app：[image] apps。不写就带 apps/ 下的全部（docs/adr/0020）。运行时不读这张表。
 ONLY=$(python3 -c 'import sys, tomllib
 a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")
@@ -90,6 +104,7 @@ fi
 QCAPS=
 for d in $APPS; do if grep -q 'qcaps/bin/qcaps' "$d/app.toml"; then QCAPS=yes; fi; done
 PKGS="-p qinit -p qaudio"
+[ "$MOTION" = true ] && PKGS="$PKGS -p qmotion"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
@@ -203,6 +218,21 @@ while read -r a VP_DIR EXT; do
   echo "  装了 $f"
 done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
+if [ "$MOTION" = true ]; then
+  cp "$TDIR/$TARGET/release/qmotion" "$ROOT/bin/qmotion"
+  cp "$MOTION_ROBOT" "$ROOT/etc/robot.toml"
+  # qinit 照这个文件起运动进程，一行一个参数（qinit 不读 TOML）。
+  python3 - "$MERGED" > "$ROOT/etc/qmotion.args" <<'PY2'
+import sys, tomllib
+m = tomllib.load(open(sys.argv[1], "rb"))["motion"]
+args = ["--robot", "/etc/robot.toml", "--motors", m["motors"], "--listen", "unix:/run/qmotion/body.sock",
+        "--prio", str(m.get("prio", 80))]
+if m.get("cores"):
+    args += ["--cores", ",".join(str(c) for c in m["cores"])]
+print("\n".join(args))
+PY2
+  echo "   运动进程：$(basename "$MOTION_ROBOT")，电机 $(sed -n 4p "$ROOT/etc/qmotion.args")"
+fi
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
 # 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。
 # QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。

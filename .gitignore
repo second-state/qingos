@@ -14,3 +14,4 @@ transcripts/
 __pycache__/
 image/packages/
 crates/*/bin/
+sim/robot/out/

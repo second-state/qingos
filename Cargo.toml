@@ -12,6 +12,7 @@ members = [
     "crates/qaudio",
     "crates/qbody",
     "crates/qbridge",
+    "crates/qmotion",
     "crates/qconsole",
     "crates/qscreen",
     "crates/qui",

@@ -3,6 +3,7 @@
 # 电机是开发机上的 MuJoCo 仿真（sim/robot/sim.py），QEMU 里经 10.0.2.2:7700 的 UDP 连过去。要对上：
 #   qinit 起了运动进程，用它自己的用户；运行时有了身体的心跳；
 #   说「站起来」走参考 app 到身体；站起来以后推一下不倒、全部停下回「停了」、趴下、再站起来；
+#   说「往前走 5 秒」要问人（远端档），按 B 以后策略网络走起来（ADR 0052）；
 #   说「速度上限改成 30」要按实体键才改，运动进程收到 30%；
 #   串口上 /quit 关机：qinit 先让运动进程去安全姿势，趴下、放软了才关机。
 #
@@ -49,6 +50,10 @@ printf '/body 趴下\n' >&3
 step wait_for "「做什么」2 做完了" 1 30
 printf '/body 站起来\n' >&3
 step wait_for "「做什么」3 做完了" 1 30
+printf '往前走 5 秒\n' >&3       # 远端档：第一次问人（ADR 0052 的走路，0051 的表）
+step wait_for "要往前走，允许吗" 1 20
+printf '/b\n' >&3
+step wait_for "「做什么」4 做完了" 1 30
 printf '速度上限改成 30\n' >&3   # 不可逆档：每次问人，只认实体键（串口的 /a 算实体键）
 step wait_for "把身体的速度上限改成 30%" 1 20
 printf '/a\n' >&3
@@ -76,6 +81,8 @@ check(bool(after) and all(r["z"] > 0.22 for r in after), f"推一下没倒：最
 check("要退出了：先去安全姿势" in log, "运动进程收到关机，先去安全姿势")
 end = rows[-25:]
 check(all(r["z"] < 0.15 and not r["strong"] for r in end), f"关机以后趴着、放软了：躯干 {end[-1]['z']:.3f} 米")
+walked = [r["x"] for r in rows]
+check(max(walked) - min(walked) > 0.5, f"往前走了：走出去 {max(walked) - min(walked):.2f} 米")
 check(max(r["tilt"] for r in rows) < 45, f"一次都没摔：最多歪 {max(r['tilt'] for r in rows):.1f}°")
 h = re.findall(r'健康 (\{.*?\})', log)
 if h:

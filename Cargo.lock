@@ -1549,6 +1549,7 @@ dependencies = [
  "libc",
  "qbody",
  "serde",
+ "serde_json",
  "toml",
 ]
 

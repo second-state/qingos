@@ -29,3 +29,24 @@ secs = 1.5
 name = "趴下"
 q = [0.0, 1.2, -2.65,  0.0, 1.2, -2.65,  0.0, 1.2, -2.65,  0.0, 1.2, -2.65]
 secs = 2.0
+
+# 走路的策略（ADR 0052）：Helpforce-AI/policy-crosscheck 的 helpforce_go2_v2（Apache-2.0），sim/robot/get.sh 取。
+# 在 Isaac Lab 的平地速度任务里训练的。下面照它训练时的设置写。
+[policy]
+file = "out/policy/go2_walk.onnx"
+task = "走"                           # 「做什么」走：参数 vx、vy、yaw、secs
+hz = 50
+joints = [
+  "FL_hip", "FR_hip", "RL_hip", "RR_hip",
+  "FL_thigh", "FR_thigh", "RL_thigh", "RR_thigh",
+  "FL_calf", "FR_calf", "RL_calf", "RR_calf",
+]
+default = [0.1, -0.1, 0.1, -0.1,  0.8, 0.8, 1.0, 1.0,  -1.5, -1.5, -1.5, -1.5]
+action_scale = 0.25
+kp = 25.0
+kd = 0.5
+obs = ["base_lin_vel", "base_ang_vel", "projected_gravity", "command", "joint_pos_rel", "joint_vel", "last_action"]
+max_vx = 1.0
+max_vy = 0.5
+max_yaw = 1.0
+max_joint_vel = 30.0

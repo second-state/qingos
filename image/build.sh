@@ -220,12 +220,28 @@ done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 if [ "$MOTION" = true ]; then
   cp "$TDIR/$TARGET/release/qmotion" "$ROOT/bin/qmotion"
-  cp "$MOTION_ROBOT" "$ROOT/etc/robot.toml"
+  # 机器人配置和它的策略文件（ADR 0052）放在 /etc/robot/。策略文件放在配置旁边，配置里的路径跟着改。
+  mkdir -p "$ROOT/etc/robot"
+  python3 - "$MOTION_ROBOT" "$ROOT/etc/robot" <<'PY2'
+import os, re, shutil, sys, tomllib
+src, dst = sys.argv[1:]
+text = open(src).read()
+p = tomllib.loads(text).get("policy")
+if p:
+    f = os.path.join(os.path.dirname(src), p["file"])
+    if not os.path.isfile(f):
+        sys.exit(f"机器人配置写的策略文件不在：{f}（仿真的四足先跑 sim/robot/get.sh）")
+    shutil.copy(f, os.path.join(dst, os.path.basename(f)))
+    text, n = re.subn(r'(?m)^file *= *"[^"]*"', f'file = "{os.path.basename(f)}"', text)
+    if n != 1:
+        sys.exit("[policy] 的 file 要写在一行上，只写一次")
+open(os.path.join(dst, "robot.toml"), "w").write(text)
+PY2
   # qinit 照这个文件起运动进程，一行一个参数（qinit 不读 TOML）。
   python3 - "$MERGED" > "$ROOT/etc/qmotion.args" <<'PY2'
 import sys, tomllib
 m = tomllib.load(open(sys.argv[1], "rb"))["motion"]
-args = ["--robot", "/etc/robot.toml", "--motors", m["motors"], "--listen", "unix:/run/qmotion/body.sock",
+args = ["--robot", "/etc/robot/robot.toml", "--motors", m["motors"], "--listen", "unix:/run/qmotion/body.sock",
         "--prio", str(m.get("prio", 80))]
 if m.get("cores"):
     args += ["--cores", ",".join(str(c) for c in m["cores"])]

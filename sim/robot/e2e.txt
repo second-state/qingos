@@ -23,3 +23,16 @@ sleep 800
 sleep 1000
 站起来
 sleep 3500
+# 走路（ADR 0052）：往前走是远端档，第一次问人，按 B 以后都行。速度上限现在是 30%。
+往前走 5 秒
+sleep 800
+/b
+sleep 6000
+转圈 4 秒
+sleep 5000
+往前走 10 秒
+sleep 2000
+/halt
+sleep 2500
+/resume
+sleep 500

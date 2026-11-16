@@ -1617,3 +1617,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：`sim/robot/e2e.sh` 十六项，`image/robot-test.sh`（QEMU）十七项。
 - 坑：这台云上的机器盘小，`target/debug` 长到 20 GB 就满了。满了删 `target/debug` 和 `image/out/linux`。
 
+## 2026-11-16 机器人：走路的策略（ADR 0052）
+
+- 开源的 Go2 策略：Unitree 的仓库里没有，Hugging Face 在这台机器上不通。用 Helpforce-AI/policy-crosscheck 的 v2（Apache-2.0）。
+- 策略在运动进程的控制线程里算，每秒 50 次。运动进程自己读 ONNX，只认全连接的网络，和 onnxruntime 比过。
+- 产品交 ONNX 和机器人配置的 `[policy]`：输入的几项、关节顺序、默认姿势、增益。照 Unitree 的部署做法。
+- 「走」的参数 vx、vy、yaw、secs；命令乘系统的速度上限。全部停下时原地站稳；心跳断了站一秒再趴下。
+- 仿真改成训练时的电机（没有关节阻尼，力矩随转速降），发身体的速度。参考 app 加了往前走、转圈（远端档）。
+- 验了：`sim/robot/e2e.sh` 二十一项，`image/robot-test.sh`（QEMU）二十项。
+- 坑：开发机上 `.cwasm` 不会跟着 `.wasm` 重编。`e2e.sh` 每次先删掉旧的 `go2.cwasm`。
+

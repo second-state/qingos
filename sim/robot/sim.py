@@ -7,7 +7,9 @@
 运动进程经 UDP 发命令，每个关节 q、dq、kp、kd、tau。这里每一步照电机驱动器那样算力：
     力 = kp ×（q − 现在）+ kd ×（dq − 现在的转速）+ tau，再限在电机的力矩范围里。
 0.1 秒没收到命令，驱动器放软（只有一点阻尼），和真的一样。
-每一步把关节的样子和姿态传感器发回去。格式见 crates/qmotion/src/motors.rs。
+电机照走路的策略训练时那样（ADR 0052）：关节没有阻尼和摩擦，力矩随转速降（30 弧度每秒降到零）。
+每一步把关节的样子、姿态传感器和身体的速度发回去。格式见 crates/qmotion/src/motors.rs。
+身体的速度是仿真直接给的：真机器人要自己估计。
 
 跟着墙上的钟走。开始时机器人趴着，电机放软。
 
@@ -22,6 +24,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 JOINTS = [f"{leg}_{part}_joint" for leg in ("FL", "FR", "RL", "RR") for part in ("hip", "thigh", "calf")]
 LIE = [0.0, 1.2, -2.65] * 4
 TIMEOUT = 0.1
+VLIM = 30.0  # 力矩随转速降到零的转速
 LIMP_KD = 1.0
 
 ap = argparse.ArgumentParser()
@@ -35,7 +38,12 @@ a = ap.parse_args()
 
 if not pathlib.Path(a.model).exists():
     sys.exit(f"没有模型 {a.model}：先跑 sim/robot/get.sh")
-m = mujoco.MjModel.from_xml_path(a.model)
+spec = mujoco.MjSpec.from_file(a.model)
+for j in spec.joints:
+    if j.type == mujoco.mjtJoint.mjJNT_HINGE:
+        j.damping[:] = 0.0
+        j.frictionloss = 0.0
+m = spec.compile()
 d = mujoco.MjData(m)
 qadr = [m.jnt_qposadr[m.joint(j).id] for j in JOINTS]
 vadr = [m.jnt_dofadr[m.joint(j).id] for j in JOINTS]
@@ -71,9 +79,17 @@ def state():
         out += struct.pack("<3f", d.qpos[qadr[i]], d.qvel[vadr[i]], d.ctrl[act[i]])
     quat = d.qpos[3:7]
     gyro = d.qvel[3:6]
+    inv = np.array([quat[0], -quat[1], -quat[2], -quat[3]])
     up = np.zeros(3)
-    mujoco.mju_rotVecQuat(up, np.array([0, 0, 9.81]), np.array([quat[0], -quat[1], -quat[2], -quat[3]]))
-    return out + struct.pack("<10f", *quat, *gyro, *up)
+    mujoco.mju_rotVecQuat(up, np.array([0, 0, 9.81]), inv)
+    vel = np.zeros(3)
+    mujoco.mju_rotVecQuat(vel, d.qvel[:3].copy(), inv)
+    return out + struct.pack("<13f", *quat, *gyro, *up, *vel)
+
+
+def yaw():
+    w, x, y, z = d.qpos[3:7]
+    return math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z))
 
 
 def tilt():
@@ -107,7 +123,9 @@ try:
             tau = cmd[:, 2] * (cmd[:, 0] - q) + cmd[:, 3] * (cmd[:, 1] - dq) + cmd[:, 4]
         else:
             tau = -LIMP_KD * dq
-        d.ctrl[act] = np.clip(tau, -lim, lim)
+        hi = np.clip(lim * (1 - dq / VLIM), 0, lim)
+        lo = np.clip(lim * (-1 - dq / VLIM), -lim, 0)
+        d.ctrl[act] = np.clip(tau, lo, hi)
         d.xfrc_applied[base] = 0
         pushing = False
         for (at, fx, fy) in pushes:
@@ -128,7 +146,7 @@ try:
         if trace and sim_t >= next_trace:
             next_trace += 0.02
             strong = bool(live and cmd[:, 2].max() > 0)
-            trace.write(json.dumps({"t": round(sim_t, 3), "z": round(float(d.qpos[2]), 4), "tilt": round(tilt(), 2), "strong": strong, "push": pushing}) + "\n")
+            trace.write(json.dumps({"t": round(sim_t, 3), "x": round(float(d.qpos[0]), 3), "y": round(float(d.qpos[1]), 3), "yaw": round(math.degrees(yaw()), 1), "z": round(float(d.qpos[2]), 4), "tilt": round(tilt(), 2), "strong": strong, "push": pushing}) + "\n")
         # 跟着墙上的钟。
         ahead = sim_t - (time.monotonic() - t0)
         if ahead > 0:

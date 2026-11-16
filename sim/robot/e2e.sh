@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
 # 运动进程对着四足的仿真跑一遍（ADR 0050）：仿真当电机，运动进程照 go2.toml 控制，运行时按 e2e.txt 发命令。
-# 假模型，不上网。要先跑过 sim/robot/get.sh（它取模型）。约半分钟。
+# 假模型，不上网。要先跑过 sim/robot/get.sh（它取模型）。约四十秒。
 #
 #   sim/robot/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 [ -f sim/robot/out/mujoco_menagerie/unitree_go2/scene.xml ] || sim/robot/get.sh || exit 1
 cargo build -q -p qmotion -p qdevice || exit 1
+# 参考 app：只交 .wasm，运行时装的时候编本机码（ADR 0047）。
+(cd sim/robot/app && cargo build -q --release --target wasm32-unknown-unknown) || exit 1
+mkdir -p sim/robot/app/bin && cp sim/robot/app/target/wasm32-unknown-unknown/release/go2.wasm sim/robot/app/bin/go2.wasm
 OUT=sim/robot/out/e2e; rm -rf "$OUT"; mkdir -p "$OUT"
 T=$(mktemp -d); SOCK="$T/body.sock"; PORT=$((7700 + RANDOM % 200))
-(cd sim/robot && exec uv run -q sim.py --port $PORT --secs 26 --trace "$PWD/out/e2e/trace.jsonl" --push 7.5,0,60) > "$OUT/sim.log" 2>&1 &
+(cd sim/robot && exec uv run -q sim.py --port $PORT --secs 36 --trace "$PWD/out/e2e/trace.jsonl" --push 7.5,0,60) > "$OUT/sim.log" 2>&1 &
 SIM=$!
 trap 'kill $SIM $MOT 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 120); do grep -q "等运动进程" "$OUT/sim.log" 2>/dev/null && break; sleep 0.25; done
@@ -17,7 +20,7 @@ QMOTION_HEALTH=1 target/debug/qmotion --robot sim/robot/go2.toml --motors sim:12
 MOT=$!
 sed "s|BODY_SOCK|$SOCK|" sim/robot/qing.toml > "$T/qing.toml"
 sleep 0.5
-timeout 40 target/debug/qing --config "$T/qing.toml" --script sim/robot/e2e.txt --db :memory: 2>&1 \
+timeout 50 target/debug/qing --config "$T/qing.toml" --app sim/robot/app --script sim/robot/e2e.txt --db :memory: 2>&1 \
   | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$OUT/qing.log"
 sleep 3.5   # 运行时退出了：运动进程 0.5 秒后去趴下，到了放软
 kill -TERM $MOT 2>/dev/null; wait $MOT 2>/dev/null
@@ -50,6 +53,10 @@ lie = [r for r in rows if r["strong"] and r["z"] < 0.15 and r["t"] > 10]
 check(bool(lie), "继续以后趴下了")
 check(qing.count("做完了") >= 3, "站起来、趴下、站起来都报了做完")
 check("去安全姿势「趴下」" in mot, "运行时退出后，运动进程去安全姿势")
+check("好，站起来" in qing and "好，趴下" in qing, "说「站起来」「趴下」：app 经身体接口发了「做什么」")
+check("速度上限：50%" in mot, "开机时运动进程收到系统的速度上限 50%")
+check("把身体的速度上限改成 20%" in qing and "速度上限：20%" not in mot, "改速度上限要问人：按取消就不改")
+check("速度上限：30%" in mot and "从 50% 改成了 30%" in qing, "按了实体键才改成 30%")
 end = rows[-25:]
 check(all(r["z"] < 0.15 and not r["strong"] for r in end), f"最后趴着、放软了：躯干 {end[-1]['z']:.3f} 米")
 check(max(r["tilt"] for r in rows) < 45, f"一次都没摔：最多歪 {max(r['tilt'] for r in rows):.1f}°")

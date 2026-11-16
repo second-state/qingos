@@ -3,7 +3,10 @@
 # 真机器人的机型放在产品仓库里，板子以后是 RK3588 那一类（docs/research/robot-2026-11-15.md）。
 
 [image]
-apps = []                             # 不带 app：只验系统
+apps = []                             # 不带 apps/ 下的 app
+
+[[image.app]]                         # 参考的机器人 app：站起来、趴下（ADR 0051）
+path = "../../../sim/robot/app"
 
 [device]
 name = "qing"

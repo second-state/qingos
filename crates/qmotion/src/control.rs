@@ -73,7 +73,12 @@ pub enum Input {
     /// 运行时的心跳断了、又有了。
     Lost,
     Back,
+    /// 系统的速度上限：机器人配置里速度上限的百分之几（ADR 0051）。
+    Speed { pct: u8 },
 }
+
+/// 运行时还没发上限时用的速度上限，和运行时的默认值一样。
+pub const SPEED_DEFAULT: u8 = 50;
 
 /// 一拍里出的事，交给身体接口那头发出去。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,6 +110,8 @@ pub struct Controller {
     damp_kd: f32,
     max_step: f32,
     max_vel: f32,
+    /// 机器人配置里的速度上限。`max_vel` 是它乘上系统的百分比。
+    robot_vel: f32,
     lo: [f32; MAX_JOINTS],
     hi: [f32; MAX_JOINTS],
     max_tilt: f32,
@@ -137,8 +144,9 @@ impl Controller {
             kp: arr(&r.kp),
             kd: arr(&r.kd),
             damp_kd: r.damp_kd,
-            max_step: r.max_vel * dt,
-            max_vel: r.max_vel,
+            max_step: r.max_vel * dt * SPEED_DEFAULT as f32 / 100.0,
+            max_vel: r.max_vel * SPEED_DEFAULT as f32 / 100.0,
+            robot_vel: r.max_vel,
             lo: arr(&r.lo),
             hi: arr(&r.hi),
             max_tilt: r.max_tilt_deg,
@@ -261,6 +269,11 @@ impl Controller {
                     }
                 }
                 Input::Back => self.lost = false,
+                Input::Speed { pct } => {
+                    let pct = pct.clamp(1, 100) as f32 / 100.0;
+                    self.max_vel = self.robot_vel * pct;
+                    self.max_step = self.max_vel * self.dt;
+                }
             }
         }
 
@@ -318,8 +331,11 @@ mod tests {
     }
 
     impl Rig {
+        /// 速度上限给满，下面的数好算。
         fn new() -> Self {
-            Rig { c: Controller::new(&Robot::parse(TWO).unwrap()), s: Sensed::default(), out: [Cmd::default(); MAX_JOINTS], seen: vec![] }
+            let mut r = Rig { c: Controller::new(&Robot::parse(TWO).unwrap()), s: Sensed::default(), out: [Cmd::default(); MAX_JOINTS], seen: vec![] };
+            r.step(&[Input::Speed { pct: 100 }]);
+            r
         }
         /// 走一拍。关节照命令到位（电机理想）。
         fn step(&mut self, inputs: &[Input]) {
@@ -373,6 +389,22 @@ mod tests {
         assert!((r.q()[0] - 0.02).abs() < 1e-6, "{:?}", r.q());
         r.run(200);
         assert_eq!(r.q(), [1.0, -2.0], "到了范围的边就停");
+    }
+
+    #[test]
+    fn system_speed_limit_scales_the_robot_limit() {
+        let mut r = Rig::new();
+        r.step(&[Input::Task { id: 1, pose: 1 }, Input::Speed { pct: 50 }]);
+        r.step(&[target(5.0, 0.0)]);
+        // 速度上限 2 的一半，一拍最多 0.01 弧度。
+        assert!((r.q()[0] - 0.01).abs() < 1e-6, "{:?}", r.q());
+        // 没收到过上限时是一半。
+        let mut c = Controller::new(&Robot::parse(TWO).unwrap());
+        let mut out = [Cmd::default(); MAX_JOINTS];
+        let s = Sensed::default();
+        c.tick(&s, &[Input::Task { id: 1, pose: 1 }], &mut out);
+        c.tick(&s, &[target(5.0, 0.0)], &mut out);
+        assert!((out[0].q - 0.01).abs() < 1e-6, "{}", out[0].q);
     }
 
     #[test]

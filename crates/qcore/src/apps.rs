@@ -46,6 +46,8 @@ pub struct Installed {
     pub call: bool,
     /// 要 MCU（docs/adr/0021）。
     pub mcu: bool,
+    /// 要身体（docs/adr/0051）。
+    pub body: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035），0 是不等。
     pub listen: u16,
     /// 不在前台也收连接、能叫人（docs/adr/0042）。
@@ -83,6 +85,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         mic: m.app.mic,
         call: m.app.call,
         mcu: m.app.mcu,
+        body: m.app.body,
         listen: m.app.listen,
         background: m.app.background,
         stick: m.app.stick.clone(),
@@ -221,7 +224,7 @@ pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
 pub fn plain_full(s: &Staged) -> bool {
     let a = &s.app;
     let full = AppManifest::load(Path::new(&s.path)).is_ok_and(|m| m.app.screen == "full");
-    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.listen != 0) && a.agents.is_empty()
+    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.body || a.listen != 0) && a.agents.is_empty()
 }
 
 /// app 包的扩展名（不带点）：系统的名字。包里是清单、`.wasm`、`.cwasm`、封面和素材，打成 tar.gz（[`pack`]）。

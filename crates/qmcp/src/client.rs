@@ -52,6 +52,10 @@ impl McpProcess {
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
             let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            // 身体（ADR 0051）：最后才占，前面哪一步没成，身体都还空着。app 卸了 Drop 放掉。
+            if spec.body {
+                crate::body::claim(&spec.name).map_err(|e| anyhow::anyhow!("{} 起不来：{e}", spec.name))?;
+            }
             let full_screen = spec.screen == "full";
             // 后台收连接、叫人（ADR 0042）：要在 pause 之前定，停着的时候才知道端口留不留。
             if spec.background && spec.listen != 0 {
@@ -203,12 +207,12 @@ impl McpProcess {
 
     /// 它自己卡上的动作、清单里订阅的系统事件，转给它。
     fn forward_events(me: &Arc<Self>, spec: &CapProcess, bus: &Bus) {
-        // 它自己的卡上的动作，不用订阅也转给它。要了 MCU 的，「全部停下」也不用订阅（ADR 0021：动作的安全靠停得快）。
+        // 它自己的卡上的动作，不用订阅也转给它。要了 MCU 或身体的，「全部停下」也不用订阅（ADR 0021、0051：动作的安全靠停得快）。
         // 清单写了 stick 的，摇杆也转给它。全部停下打断正推着的这一次：人松手（四个 0）以后再推才转（ADR 0021「人直接控制」）。
         {
             let me2 = me.clone();
             let mine = spec.name.clone();
-            let halt = spec.mcu;
+            let halt = spec.mcu || spec.body;
             let stick = !spec.stick.is_empty();
             // driving：上一个转出去的值不是四个 0。held：停下时正推着，等人松手。
             let (mut driving, mut held) = (false, false);

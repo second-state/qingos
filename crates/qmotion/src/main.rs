@@ -362,6 +362,10 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
                         eprintln!("[运动] 「目标」有 {} 个关节，这里是 {} 个，不理", joints.len(), robot.joints.len());
                     }
                 }
+                Msg::Limits { speed_pct } => {
+                    eprintln!("[运动] 速度上限：{speed_pct}%");
+                    push(shared, Input::Speed { pct: speed_pct });
+                }
                 Msg::Halted | Msg::TaskState { .. } | Msg::Health { .. } | Msg::Log { .. } => {}
             }
         }

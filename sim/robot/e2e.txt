@@ -1,8 +1,9 @@
 # 运动进程对着仿真跑一遍（sim/robot/e2e.sh）。仿真第 7.5 秒推一下。
+# 「站起来」「趴下」是参考 app go2 的本地档能力，走 app 到身体接口这一路（ADR 0051）。
 sleep 1500
 /body
 /body 跳
-/body 站起来
+站起来
 sleep 3500
 /body
 sleep 3000
@@ -10,7 +11,15 @@ sleep 3000
 sleep 1000
 /body 趴下
 /resume
-/body 趴下
+趴下
 sleep 3000
-/body 站起来
-sleep 3000
+速度上限改成 20
+sleep 800
+/c
+sleep 800
+速度上限改成 30
+sleep 800
+/a
+sleep 1000
+站起来
+sleep 3500

@@ -475,8 +475,21 @@ async fn main() -> Result<()> {
             Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
         }
     }
-    // app 发「做什么」「目标」的接口还没接（ADR 0049「还没做」）。开发时用终端的 /body。
+    // 身体给 app 和守门人（ADR 0051）：清单写了 body = true 的 app 发命令，qing.body_speed 改速度上限。
+    // 速度上限是系统设置，开机就发给身体。「做到哪了」交给拿着身体的 app。开发时终端还有 /body。
     if let Some(b) = body {
+        b.set_speed(qcore::body::speed(&store));
+        qcore::body::connect(b.clone());
+        let mut progress = b.progress();
+        tokio::spawn(async move {
+            loop {
+                match progress.recv().await {
+                    Ok((id, p, note)) => qmcp::body::arrived(qbridge::body::progress_json(id, p, &note)),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => return,
+                }
+            }
+        });
         let _ = BODY.set(b);
     }
 

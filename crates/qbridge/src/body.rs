@@ -41,6 +41,8 @@ struct Inner {
     /// 发了全部停下，等「停了」的时限。
     ack_due: Option<Instant>,
     next_id: u32,
+    /// 系统的速度上限（百分之几），对面连上、重连上时再发。
+    speed_pct: u8,
 }
 
 /// 运行时这头的身体接口。
@@ -70,6 +72,7 @@ impl Body {
                 halted: false,
                 ack_due: None,
                 next_id: 1,
+                speed_pct: qcore::body::SPEED_DEFAULT,
             }),
             progress: broadcast::channel(64).0,
         });
@@ -178,8 +181,10 @@ impl Body {
                 };
                 if came {
                     eprintln!("[身体] {}：有心跳了", self.name);
-                    // 对面可能刚起来，没听到开头那句。
+                    // 对面可能刚起来，没听到开头那句，也不知道系统的上限。
                     self.send(&hello());
+                    let speed_pct = self.inner.lock().unwrap().speed_pct;
+                    self.send(&Msg::Limits { speed_pct });
                 }
             }
             Msg::Halt => {
@@ -205,7 +210,7 @@ impl Body {
             Msg::Health { json } => self.inner.lock().unwrap().status.health = Some(json),
             Msg::Log { text } => eprintln!("[身体] {}：{text}", self.name),
             // 只有运行时发这几种。
-            Msg::Task { .. } | Msg::Target { .. } => {}
+            Msg::Task { .. } | Msg::Target { .. } | Msg::Limits { .. } => {}
         }
     }
 
@@ -261,6 +266,46 @@ impl Body {
     pub fn status(&self) -> Status {
         self.inner.lock().unwrap().status.clone()
     }
+
+    /// 改系统的速度上限（百分之几），马上发给对面。
+    pub fn set_speed(&self, pct: u8) {
+        self.inner.lock().unwrap().speed_pct = pct;
+        self.send(&Msg::Limits { speed_pct: pct });
+    }
+}
+
+/// 给 app 和守门人用的口子（qcore::body，ADR 0051）。
+impl qcore::body::BodyPort for Body {
+    fn task(&self, name: &str, args: &str) -> Result<u32> {
+        Body::task(self, name, args)
+    }
+    fn target(&self, joints: &[f32]) -> Result<()> {
+        Body::target(self, joints)
+    }
+    fn set_speed(&self, pct: u8) {
+        Body::set_speed(self, pct)
+    }
+    fn status(&self) -> String {
+        let s = self.status();
+        format!(
+            "{} {}，{}，{}",
+            s.name,
+            s.version,
+            if s.alive { "有心跳" } else { "没心跳" },
+            s.state.map(|x| x.name()).unwrap_or("没报过")
+        )
+    }
+}
+
+/// 「做到哪了」写成给 app 的 JSON。
+pub fn progress_json(id: u32, p: Progress, note: &str) -> Vec<u8> {
+    let what = match p {
+        Progress::Accepted => "accepted",
+        Progress::Done => "done",
+        Progress::Refused => "refused",
+        Progress::Failed => "failed",
+    };
+    serde_json::json!({ "id": id, "progress": what, "note": note }).to_string().into_bytes()
 }
 
 fn hello() -> Msg {

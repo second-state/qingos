@@ -14,4 +14,5 @@ qbody = { path = "../qbody" }
 qcore = { path = "../qcore" }
 tokio = { workspace = true, features = ["io-util", "net", "time", "macros", "rt"] }
 anyhow.workspace = true
+serde_json.workspace = true
 libc = "0.2"

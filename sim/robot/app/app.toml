@@ -1,0 +1,10 @@
+# 仿真里四足的参考 app（ADR 0051）。真产品的机器人 app 放在产品仓库里（ADR 0047）。
+[app]
+name        = "go2"
+title       = "四足"
+version     = "0.1.0"
+description = "让仿真里的四足站起来、趴下"
+command     = "bin/go2.cwasm"
+network     = false
+memory_mb   = 16
+body        = true                 # 要身体：发「做什么」（ADR 0051）。一台设备只给一个 app

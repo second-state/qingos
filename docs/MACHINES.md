@@ -31,6 +31,7 @@
 |---|---|---|---|
 | `vibeduck` | `unoq` | VibeDuck（小黄鸭） | second-state/vibeduck 的 `machine/`（私有） |
 | `game` | `rg34xxsp` | VibePlay | second-state/vibeplay 的 `machine/`（私有） |
+| `drrobotics-dev` | 还没有板子，在 QEMU（x86）里跑 | DrRobotics（机器人） | longzhi/drrobotics 的 `machine/`（私有） |
 
 家庭时光屏没有自己的机型：它用参考机型 `desk`。产品配置在 longzhi/family-moments 的 `display/product/`。
 
@@ -40,7 +41,8 @@
 MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 小黄鸭
 PRODUCT=../family-moments/display/product ARCH=arm64 image/docker/build.sh                 # 家庭时光屏（机型 desk）
 MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # VibePlay（真机再加 BOARD=rg34xxsp）
+MACHINE=../drrobotics/machine PRODUCT=../drrobotics/product image/docker/build.sh            # DrRobotics（QEMU 的开发机型）
 ```
 
-产品仓库里有包好这一行的脚本：vibeduck 和 vibeplay 的 `product/build.sh`，family-moments 的 `display/build.sh`。
+产品仓库里有包好这一行的脚本：vibeduck、vibeplay、drrobotics 的 `product/build.sh`，family-moments 的 `display/build.sh`。
 它们还给 `QING_OUT`，镜像放在产品仓库自己的 `out/` 下。不给 `QING_OUT` 时，镜像在 qingos 的 `image/out/`。

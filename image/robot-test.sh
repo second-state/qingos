@@ -17,13 +17,16 @@ grep -q qmotion <(gzip -dc "$OUT/initramfs.cpio.gz" | cpio -t 2>/dev/null) || { 
 [ -f sim/robot/out/mujoco_menagerie/unitree_go2/scene.xml ] || sim/robot/get.sh || exit 1
 LOG=$OUT/robot.log
 FIFO=$OUT/robot.fifo
-TRACE=$PWD/$OUT/robot-trace.jsonl
+TRACE=$(realpath -m "$OUT")/robot-trace.jsonl   # QING_OUT 可以是相对的，也可以是绝对的
+# 每次一块新的状态盘：上次按过「以后都行」，这次就不问了。
+STATE=$OUT/robot-state.img
+rm -f "$STATE"; truncate -s 64M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
 rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
 (cd sim/robot && exec uv run -q sim.py --port 7700 --secs 400 --trace "$TRACE" --push-standing 2,0,60) > "$OUT/robot-sim.log" 2>&1 & SIM=$!
 for _ in $(seq 120); do grep -q "等运动进程" "$OUT/robot-sim.log" 2>/dev/null && break; sleep 0.25; done
-( image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+( QING_STATE=$STATE image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-trap 'kill $Q $SIM 2>/dev/null; exec 3>&-; rm -f "$FIFO"' EXIT
+trap 'kill $Q $SIM 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null; }
 wait_for() {  # 等第 $2 次「$1」，最多 $3 秒
   for _ in $(seq "$3"); do

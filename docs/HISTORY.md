@@ -1627,3 +1627,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：`sim/robot/e2e.sh` 二十一项，`image/robot-test.sh`（QEMU）二十项。
 - 坑：开发机上 `.cwasm` 不会跟着 `.wasm` 重编。`e2e.sh` 每次先删掉旧的 `go2.cwasm`。
 
+## 2026-11-16 机器人的产品仓库 longzhi/drrobotics
+
+- dragon 建了私有仓库 longzhi/drrobotics，产品暂叫 DrRobotics（机器人博士）。名字的意见写在它的 `docs/brand-2026-11-16.md`：
+  用 Robotics；它是品牌，不是产品名；美国已有「DR. ROBOT」「DROBOTICS」的商标，做品牌以前要查。
+- 仓库照 ADR 0047 摆：开发机型 `drrobotics-dev`（QEMU，电机是这里的仿真）、机器人配置、机器人 app、出镜像和验收的脚本。
+- `image/robot-test.sh` 修了两处：`QING_OUT` 是绝对路径时轨迹文件拼错；每次用一块新的状态盘，上次按的「以后都行」不带到这次。
+- 验了：drrobotics 的 `product/qemu-test.sh`、这里的 `image/robot-test.sh` 都是二十项全过。
+

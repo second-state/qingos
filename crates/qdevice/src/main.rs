@@ -405,6 +405,33 @@ async fn main() -> Result<()> {
             Err(e) => eprintln!("[mcu] 刷固件的线程没了：{e}"),
         }
     }
+    // 身体接口（ADR 0049）：`[body] link` 是单独的一条线（运动进程、另一台电脑）；
+    // 没写就走 MCU 那条线的通道 2。对面不说话就当没有身体。
+    let mut body: Option<std::sync::Arc<qbridge::body::Body>> = None;
+    if let Some(path) = &cfg.body.link {
+        match qbridge::link::open(path, cfg.bridge.baud) {
+            Ok((tx, mut rx)) => {
+                let (out_tx, mut out_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                let (in_tx, in_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                body = Some(qbridge::body::Body::start(path.as_str(), out_tx, in_rx, bus.clone(), &cfg.body));
+                tokio::spawn(async move {
+                    while let Some(p) = out_rx.recv().await {
+                        if tx.send((qbridge::frame::BODY, p)).is_err() {
+                            return;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    while let Some((chan, p)) = rx.recv().await {
+                        if chan == qbridge::frame::BODY && in_tx.send(p).is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+            Err(e) => println!("{DIM}身体接不上：{e}{RESET}"),
+        }
+    }
     if let Some(path) = &cfg.bridge.mcu {
         match qbridge::link::open(path, cfg.bridge.baud) {
             Ok((tx, mut rx)) => {
@@ -412,11 +439,17 @@ async fn main() -> Result<()> {
                 bridge = Some(b);
                 let (app_tx, mut app_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
                 qmcp::mcu::connect(app_tx);
+                let (body_out, mut body_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                let (body_in, body_inp) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+                if body.is_none() {
+                    body = Some(qbridge::body::Body::start(path.as_str(), body_out, body_inp, bus.clone(), &cfg.body));
+                }
                 tokio::spawn(async move {
                     loop {
                         let frame = tokio::select! {
                             Some(p) = app_rx.recv() => (qbridge::frame::APP, p),
                             Some(p) = sys_out.recv() => (qbridge::frame::SYSTEM, p),
+                            Some(p) = body_rx.recv() => (qbridge::frame::BODY, p),
                             else => return,
                         };
                         if tx.send(frame).is_err() {
@@ -431,6 +464,9 @@ async fn main() -> Result<()> {
                             qbridge::frame::SYSTEM => {
                                 let _ = sys_in.send(p);
                             }
+                            qbridge::frame::BODY => {
+                                let _ = body_in.send(p);
+                            }
                             _ => {}
                         }
                     }
@@ -439,6 +475,8 @@ async fn main() -> Result<()> {
             Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
         }
     }
+    // app 发「做什么」「目标」的接口还没接（ADR 0049「还没做」）。身体接口先管心跳和全部停下。
+    let _body = body;
 
     // 局域网控制台。
     let console = if cfg.console.enabled {

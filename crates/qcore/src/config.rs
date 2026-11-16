@@ -15,6 +15,8 @@ pub struct Config {
     pub net: NetCfg,
     pub audio: AudioCfg,
     pub bridge: BridgeCfg,
+    /// 身体接口（docs/adr/0049）。
+    pub body: BodyCfg,
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
     pub rhythm: RhythmCfg,
@@ -1081,6 +1083,32 @@ impl Default for BridgeCfg {
             mcu_firmware: None,
             baud: 115_200,
             near_cm: 80,
+        }
+    }
+}
+
+/// 身体接口（docs/adr/0049）：运行时和身体之间的线。时间由机型定。
+/// `link` 空着时，身体接口走 `[bridge] mcu` 那条线的通道 2；对面不说话就当没有身体。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BodyCfg {
+    /// 单独的一条线：unix socket（运动进程）、`tcp:<主机>:<端口>`（另一台电脑、仿真），或串口。
+    pub link: Option<String>,
+    /// 运行时多久发一次心跳（毫秒）。
+    pub beat_ms: u64,
+    /// 多久收不到对面的心跳算断了（毫秒）。
+    pub lost_ms: u64,
+    /// 发了全部停下，多久等不到「停了」就报错（毫秒）。
+    pub halt_ack_ms: u64,
+}
+
+impl Default for BodyCfg {
+    fn default() -> Self {
+        BodyCfg {
+            link: None,
+            beat_ms: 50,
+            lost_ms: 500,
+            halt_ack_ms: 200,
         }
     }
 }

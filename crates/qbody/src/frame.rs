@@ -1,8 +1,9 @@
-//! 二进制帧（docs/adr/0021）：MCU 和运行时之间收发的单位。系统只管收发、分通道，不看内容。
+//! 二进制帧（docs/adr/0021）：身体接口上收发的单位。
 //!
 //! 一帧：`A5 5A | 通道 u8 | 长度 u16 | 内容 | CRC u16`。多字节的数都是小端。
 //! CRC 是 CRC-16/CCITT-FALSE，算通道、长度、内容。内容最长 [`MAX`] 字节。
-//! 通道 [`SYSTEM`] 归系统，[`APP`] 归清单要了 MCU 的那个 app。
+//! 通道 [`SYSTEM`] 是桥协议的字，[`APP`] 归清单要了 MCU 的那个 app，系统不看它的内容。
+//! 通道 [`BODY`] 是身体接口的消息（[`crate::msg`]，docs/adr/0049）。
 //! 收的时候坏帧丢掉（CRC 不对、太长），从下一个 `A5 5A` 接着找。
 
 /// 内容最长几个字节。
@@ -11,6 +12,8 @@ pub const MAX: usize = 1024;
 pub const SYSTEM: u8 = 0;
 /// 要了 MCU 的那个 app 的通道。
 pub const APP: u8 = 1;
+/// 身体接口的通道：心跳、全部停下、命令（docs/adr/0049）。
+pub const BODY: u8 = 2;
 
 const SYNC: [u8; 2] = [0xA5, 0x5A];
 const HEAD: usize = 5; // 帧头、通道、长度

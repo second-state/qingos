@@ -44,6 +44,11 @@ quiet_from = ""        # 比如 "22:30"
 quiet_to   = ""        # 比如 "07:00"
 hold_while_talking = true
 
+# [body]                         # 身体接口（ADR 0049）。不写 link 时走 [bridge] mcu 那条线
+# link = "unix:/run/qing/body.sock"   # 或 tcp:<主机>:<端口>（仿真、另一台电脑）
+# beat_ms = 50                   # 运行时多久发一次心跳
+# lost_ms = 500                  # 多久收不到对面的心跳算断了
+
 [console]                      # 局域网控制台。默认开着，监听 0.0.0.0:8080，口令开机随机（串口上印，问它也会念）
 # listen = "0.0.0.0:8080"
 # code = "1234"                  # 固定口令

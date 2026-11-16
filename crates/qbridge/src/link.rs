@@ -1,6 +1,7 @@
 //! 帧的线（docs/adr/0021）：到 MCU 的一条线上收发 [`crate::frame`]。系统只分通道，不看内容。
 //!
 //! 线可以是串口（真机，`/dev/ttyHS1`）、unix socket，或 `tcp:<主机>:<端口>`（开发机上连仿真）。
+//! `unix:<路径>` 一定当 unix socket，开的时候 socket 还不在也行（运动进程比运行时晚起来，ADR 0049）。
 //! socket 和 TCP 断了每秒重连一次：仿真重启了，运行时不用跟着重启。断着的时候要发的帧丢掉。
 
 use crate::frame::{self, Decoder};
@@ -26,8 +27,7 @@ pub fn open(path: &str, baud: u32) -> Result<(UnboundedSender<Frame>, UnboundedR
                 Ok(s.into_split())
             }
         }));
-    } else if is_socket(path) {
-        let p = path.to_string();
+    } else if let Some(p) = path.strip_prefix("unix:").map(str::to_string).or_else(|| is_socket(path).then(|| path.to_string())) {
         tokio::spawn(reconnect(tag, out_rx, in_tx, move || {
             let p = p.clone();
             async move { Ok(tokio::net::UnixStream::connect(&p).await?.into_split()) }
@@ -37,7 +37,7 @@ pub fn open(path: &str, baud: u32) -> Result<(UnboundedSender<Frame>, UnboundedR
         tokio::spawn(async move {
             let mut out_rx = out_rx;
             serve(r, w, &mut out_rx, &in_tx).await;
-            eprintln!("[mcu] {tag}：串口断了");
+            eprintln!("[线] {tag}：串口断了");
         });
     }
     Ok((out_tx, in_rx))
@@ -59,13 +59,13 @@ where
     loop {
         match connect().await {
             Ok((r, w)) => {
-                eprintln!("[mcu] {tag}：连上了");
+                eprintln!("[线] {tag}：连上了");
                 said = false;
                 serve(r, w, &mut out_rx, &in_tx).await;
-                eprintln!("[mcu] {tag}：断了，每秒重连");
+                eprintln!("[线] {tag}：断了，每秒重连");
             }
             Err(e) if !said => {
-                eprintln!("[mcu] {tag}：连不上（{e}），每秒重连");
+                eprintln!("[线] {tag}：连不上（{e}），每秒重连");
                 said = true;
             }
             Err(_) => {}
@@ -113,6 +113,25 @@ async fn serve<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn unix_socket_can_come_later() {
+        let dir = std::env::temp_dir().join(format!("qing-link-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sock = dir.join("body.sock");
+        let _ = std::fs::remove_file(&sock);
+        let (tx, mut rx) = open(&format!("unix:{}", sock.display()), 0).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let (mut s, _) = listener.accept().await.unwrap();
+        s.write_all(&frame::encode(frame::BODY, &[1])).await.unwrap();
+        assert_eq!(rx.recv().await.unwrap(), (frame::BODY, vec![1]));
+        tx.send((frame::BODY, vec![2])).unwrap();
+        let mut got = vec![0u8; 8];
+        s.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, frame::encode(frame::BODY, &[2]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[tokio::test]
     async fn tcp_round_trip_and_reconnect() {

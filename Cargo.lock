@@ -1419,11 +1419,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qbody"
+version = "0.1.0"
+
+[[package]]
 name = "qbridge"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "qbody",
  "qcore",
  "tokio",
 ]

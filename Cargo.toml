@@ -10,6 +10,7 @@ members = [
     "crates/qdevice",
     "crates/qinit",
     "crates/qaudio",
+    "crates/qbody",
     "crates/qbridge",
     "crates/qconsole",
     "crates/qscreen",

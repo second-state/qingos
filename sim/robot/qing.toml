@@ -1,0 +1,12 @@
+# sim/robot/e2e.sh 用的运行时配置：身体接口连运动进程。路径由 e2e.sh 换。
+[device]
+name = "四足"
+
+[model]
+backend = "mock"
+
+[console]
+enabled = false
+
+[body]
+link = "unix:BODY_SOCK"

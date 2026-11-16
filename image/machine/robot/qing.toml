@@ -1,0 +1,45 @@
+# 参考机型：四足机器人（ADR 0050）。只在 QEMU 里跑，给运动进程和身体接口的验收用（image/robot-test.sh）。
+# 电机是开发机上的 MuJoCo 仿真（sim/robot/sim.py），QEMU 里经 10.0.2.2 的 UDP 连过去。
+# 真机器人的机型放在产品仓库里，板子以后是 RK3588 那一类（docs/research/robot-2026-11-15.md）。
+
+[image]
+apps = []                             # 不带 app：只验系统
+
+[device]
+name = "qing"
+language = "zh"
+timezone = "+08:00"
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"
+
+[storage]
+path = "/var/qing/qing.db"
+
+[net]
+dhcp = true
+timeout_secs = 15
+
+[audio]
+enabled = false
+
+[screen]
+enabled = false
+
+[console]
+enabled = false
+
+[body]                                # 身体接口（ADR 0049）连运动进程
+link = "unix:/run/qmotion/body.sock"
+
+[motion]                              # 运动进程（ADR 0050）：qinit 起它
+enabled = true
+robot = "../../../sim/robot/go2.toml" # 机器人配置，从这个文件所在的目录算
+motors = "sim:10.0.2.2:7700"          # 真机器人写 can:can0
+prio = 80                             # 实时优先级（SCHED_FIFO）
+# cores = [3]                         # 绑哪几个核。板子上要和内核的 isolcpus 一起写

@@ -1542,6 +1542,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "qmotion"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "qbody",
+ "serde",
+ "toml",
+]
+
+[[package]]
 name = "qnet"
 version = "0.1.0"
 dependencies = [

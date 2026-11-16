@@ -36,6 +36,12 @@ const DATA_DIR: &str = "/usr/share/qing";
 const DEV_DIR: &str = "/tools";
 /// 音频进程的用户，和 qing.toml 里 [audio].uid 的默认值一致。
 const SENSES_UID: u32 = 1010;
+/// 运动进程（ADR 0050）：机型写了 [motion]，出镜像时放进 /bin/qmotion 和它的参数（一行一个）。
+const MOTION: &str = "/bin/qmotion";
+const MOTION_ARGS: &str = "/etc/qmotion.args";
+/// 运动进程的用户，和它开身体接口的目录。运行时连 /run/qmotion/body.sock。
+const MOTION_UID: u32 = 1020;
+const MOTION_DIR: &str = "/run/qmotion";
 
 fn main() {
     let t0 = Instant::now();
@@ -95,6 +101,10 @@ fn main() {
     }
     std::thread::spawn(keep_boot_log);
     std::thread::spawn(watch_runtime);
+    // 运动进程比运行时先起，运行时崩了它不跟着停：它自己看运行时的心跳（ADR 0050）。
+    if Path::new(MOTION).exists() && Path::new(MOTION_ARGS).exists() {
+        std::thread::spawn(keep_motion);
+    }
 
     loop {
         say(&format!("起 {RUNTIME}"));
@@ -115,11 +125,13 @@ fn main() {
         match exit {
             Exit::Clean => {
                 say("运行时说关机。再见。");
+                stop_motion();
                 save_boot_log();
                 poweroff();
             }
             Exit::Reboot => {
                 say("运行时说重启。");
+                stop_motion();
                 save_boot_log();
                 unmount_disks();
                 sleep(Duration::from_millis(200));
@@ -242,6 +254,10 @@ fn mount_data_disk() {
 const WATCHDOG_SECS: i32 = 30;
 /// 现在的运行时进程号；0 是没在跑。
 static RUNTIME_PID: AtomicI32 = AtomicI32::new(0);
+/// 运动进程的 pid。它退出时 [`wait_for`] 收它，把这里清零，[`keep_motion`] 看到就再起。
+static MOTION_PID: AtomicI32 = AtomicI32::new(0);
+/// 要关机了：运动进程退出就不再起。
+static MOTION_STOP: AtomicBool = AtomicBool::new(false);
 /// 停喂看门狗：运行时卡死、重起也救不回来时，让硬件重启整台。
 static STARVE: AtomicBool = AtomicBool::new(false);
 /// 运行时的心跳：每 5 秒写一个往上数的数（qdevice）。看内容变没变，不看文件时间：对时会拨钟。
@@ -964,12 +980,97 @@ fn wait_for(child: std::process::Child) -> Exit {
             Ok(WaitStatus::Signaled(pid, sig, _)) if pid == mine => {
                 return Exit::Crashed(format!("信号 {sig:?}"))
             }
+            Ok(WaitStatus::Exited(pid, _)) | Ok(WaitStatus::Signaled(pid, _, _)) if pid.as_raw() == MOTION_PID.load(Ordering::SeqCst) => {
+                MOTION_PID.store(0, Ordering::SeqCst);
+            }
             Ok(_) => continue, // 别人的孩子，收了就行
             Err(nix::errno::Errno::ECHILD) => return Exit::Crashed("没了".into()),
             Err(nix::errno::Errno::EINTR) => continue,
             Err(e) => return Exit::Crashed(e.to_string()),
         }
     }
+}
+
+/// 起运动进程，退出了两秒后再起。它自己的用户，能用实时优先级、能锁内存，不能拿回 root。
+fn keep_motion() {
+    use std::os::unix::process::CommandExt;
+    let args: Vec<String> = fs::read_to_string(MOTION_ARGS)
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect();
+    let _ = fs::create_dir_all(MOTION_DIR);
+    let _ = std::os::unix::fs::chown(MOTION_DIR, Some(MOTION_UID), Some(MOTION_UID));
+    while !MOTION_STOP.load(Ordering::SeqCst) {
+        say(&format!("起 {MOTION}"));
+        let mut cmd = Command::new(MOTION);
+        cmd.args(&args).env_clear().env("PATH", "/bin").current_dir(MOTION_DIR);
+        // SAFETY: fork 之后、exec 之前只调不分配内存的系统调用。
+        // 还是 root 时先放宽实时优先级和锁内存的上限，再换成运动进程的用户：换了以后就放宽不了。
+        unsafe {
+            cmd.pre_exec(|| {
+                let rt = libc::rlimit { rlim_cur: 99, rlim_max: 99 };
+                let mem = libc::rlimit { rlim_cur: libc::RLIM_INFINITY, rlim_max: libc::RLIM_INFINITY };
+                libc::setrlimit(libc::RLIMIT_RTPRIO, &rt);
+                libc::setrlimit(libc::RLIMIT_MEMLOCK, &mem);
+                if libc::setgroups(0, std::ptr::null()) != 0 || libc::setgid(MOTION_UID) != 0 || libc::setuid(MOTION_UID) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
+                Ok(())
+            });
+        }
+        let child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+        let mut child = match child {
+            Ok(c) => c,
+            Err(e) => {
+                say(&format!("运动进程起不来：{e}，两秒后再试"));
+                sleep(Duration::from_secs(2));
+                continue;
+            }
+        };
+        MOTION_PID.store(child.id() as i32, Ordering::SeqCst);
+        for pipe in [
+            child.stdout.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+            child.stderr.take().map(|p| Box::new(p) as Box<dyn std::io::Read + Send>),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let out = console_writer();
+            std::thread::spawn(move || tee(pipe, out));
+        }
+        // 主线程的 wait_for 收它；收了就清零。
+        while MOTION_PID.load(Ordering::SeqCst) != 0 {
+            sleep(Duration::from_millis(200));
+        }
+        if !MOTION_STOP.load(Ordering::SeqCst) {
+            say("运动进程退出了，两秒后再起");
+            sleep(Duration::from_secs(2));
+        }
+    }
+}
+
+/// 关机、重启以前：让运动进程先去安全姿势再退出（它收到 SIGTERM 就这样做），最多等六秒。
+fn stop_motion() {
+    MOTION_STOP.store(true, Ordering::SeqCst);
+    let pid = MOTION_PID.load(Ordering::SeqCst);
+    if pid <= 0 {
+        return;
+    }
+    say("让运动进程先去安全姿势");
+    let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
+    let t = Instant::now();
+    while t.elapsed() < Duration::from_secs(6) {
+        match waitpid(Pid::from_raw(pid), Some(WaitPidFlag::WNOHANG)) {
+            Ok(WaitStatus::StillAlive) => sleep(Duration::from_millis(100)),
+            _ => return,
+        }
+    }
+    say("运动进程六秒没退，杀掉");
+    let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
 }
 
 fn poweroff() -> ! {

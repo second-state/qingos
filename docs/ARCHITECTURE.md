@@ -289,6 +289,7 @@ crates/
   qscreen/   小屏：DRM 画、evdev 读触摸
   qui/       画屏的库
   qbody/     身体接口的帧、消息、心跳（不带异步库，运动进程也用）
+  qmotion/   运动进程：准时跑运动控制，机型写 [motion] 才有（ADR 0050）
   qbridge/   到 MCU 的串口；身体接口的运行时这头
   qapp/      写 app 的框架（docs/APP.md）
 apps/

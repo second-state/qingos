@@ -192,6 +192,14 @@ impl Body {
                 eprintln!("[身体] {}：对面停了", self.name);
             }
             Msg::TaskState { id, progress, note } => {
+                let what = match progress {
+                    Progress::Accepted => "接了",
+                    Progress::Done => "做完了",
+                    Progress::Refused => "不做",
+                    Progress::Failed => "出错了",
+                };
+                let sep = if note.is_empty() { "" } else { "：" };
+                eprintln!("[身体] {}：「做什么」{id} {what}{sep}{note}", self.name);
                 let _ = self.progress.send((id, progress, note));
             }
             Msg::Health { json } => self.inner.lock().unwrap().status.health = Some(json),

@@ -17,7 +17,7 @@ pub trait Motors {
 // ---- 仿真：UDP ----
 //
 // 运动进程 → 仿真：`QM | n u8 | n ×（q dq kp kd tau，f32）`
-// 仿真 → 运动进程：`QS | n u8 | n ×（q dq tau，f32）| 四元数 4 | 角速度 3 | 加速度 3`
+// 仿真 → 运动进程：`QS | n u8 | n ×（q dq tau，f32）| 四元数 4 | 角速度 3 | 加速度 3 | 身体的速度 3`
 // 都是小端。仿真的电机驱动器 0.1 秒收不到命令就放软，和真的一样。
 
 pub struct Sim {
@@ -34,7 +34,7 @@ impl Sim {
 }
 
 const SIM_CMD: usize = 3 + MAX_JOINTS * 20;
-const SIM_STATE: usize = 3 + MAX_JOINTS * 12 + 40;
+const SIM_STATE: usize = 3 + MAX_JOINTS * 12 + 52;
 
 fn put(buf: &mut [u8], at: &mut usize, x: f32) {
     buf[*at..*at + 4].copy_from_slice(&x.to_le_bytes());
@@ -65,7 +65,7 @@ pub fn decode_sim(buf: &[u8], s: &mut Sensed) -> bool {
         return false;
     }
     let n = buf[2] as usize;
-    if n > MAX_JOINTS || buf.len() != 3 + n * 12 + 40 {
+    if n > MAX_JOINTS || buf.len() != 3 + n * 12 + 52 {
         return false;
     }
     let mut at = 3;
@@ -74,7 +74,7 @@ pub fn decode_sim(buf: &[u8], s: &mut Sensed) -> bool {
         j.dq = get(buf, &mut at);
         j.tau = get(buf, &mut at);
     }
-    for x in s.imu.quat.iter_mut().chain(s.imu.gyro.iter_mut()).chain(s.imu.acc.iter_mut()) {
+    for x in s.imu.quat.iter_mut().chain(s.imu.gyro.iter_mut()).chain(s.imu.acc.iter_mut()).chain(s.imu.lin_vel.iter_mut()) {
         *x = get(buf, &mut at);
     }
     true
@@ -290,13 +290,14 @@ mod tests {
         assert_eq!(encode_sim(&cmds, &mut buf), 3 + 3 * 20);
         // 仿真的回话。
         let mut st = vec![b'Q', b'S', 2];
-        for x in [0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.8] {
+        for x in [0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.8, 0.5, 0.0, 0.0] {
             st.extend_from_slice(&x.to_le_bytes());
         }
         let mut s = Sensed::default();
         assert!(decode_sim(&st, &mut s));
         assert_eq!(s.joints[1].q, 0.4);
         assert_eq!(s.imu.acc[2], 9.8);
+        assert_eq!(s.imu.lin_vel[0], 0.5);
         assert!(!decode_sim(&st[..st.len() - 1], &mut s));
     }
 

@@ -5,9 +5,13 @@
 //! - 关节的目标不超出 lo、hi，每拍变化不超过速度上限。
 //! - 身体歪过 `max_tilt_deg` 就放软，等下一个「做什么」。
 //! - 全部停下就停在现在的样子，不理「目标」，等下一个「做什么」。
-//! - 收不到运行时的心跳，慢慢去 `safe` 那个姿势，到了放软。
+//! - 收不到运行时的心跳，慢慢去 `safe` 那个姿势，到了放软。走着的时候先原地站一秒再去。
+//!
+//! 走路（ADR 0052）：机器人配置写了 `[policy]`，「做什么」是它的 `task` 时，策略网络每秒算 `hz` 次，
+//! 输出加上默认姿势就是关节的目标。全部停下时命令变成零，原地站稳，不是一下子停住关节。
 
-use crate::robot::{Robot, MAX_JOINTS};
+use crate::policy::Policy;
+use crate::robot::{obs_width, Robot, MAX_JOINTS};
 use qbody::{Progress, State};
 
 /// 一个关节现在的样子。
@@ -18,17 +22,19 @@ pub struct Joint {
     pub tau: f32,
 }
 
-/// 姿态传感器：四元数（w、x、y、z），角速度，加速度。
+/// 姿态传感器：四元数（w、x、y、z），角速度，加速度，都在身体坐标里。
+/// `lin_vel` 是身体的速度：仿真直接给；真机器人要估计（还没做，ADR 0052）。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Imu {
     pub quat: [f32; 4],
     pub gyro: [f32; 3],
     pub acc: [f32; 3],
+    pub lin_vel: [f32; 3],
 }
 
 impl Default for Imu {
     fn default() -> Self {
-        Imu { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], acc: [0.0, 0.0, 9.81] }
+        Imu { quat: [1.0, 0.0, 0.0, 0.0], gyro: [0.0; 3], acc: [0.0, 0.0, 9.81], lin_vel: [0.0; 3] }
     }
 }
 
@@ -37,6 +43,12 @@ impl Imu {
     pub fn tilt_deg(&self) -> f32 {
         let [_, x, y, _] = self.quat;
         (1.0 - 2.0 * (x * x + y * y)).clamp(-1.0, 1.0).acos().to_degrees()
+    }
+
+    /// 重力的方向在身体坐标里（向下是 [0, 0, -1]）。
+    pub fn gravity(&self) -> [f32; 3] {
+        let [w, x, y, z] = self.quat;
+        [-2.0 * (x * z - w * y), -2.0 * (y * z + w * x), -(1.0 - 2.0 * (x * x + y * y))]
     }
 }
 
@@ -75,6 +87,8 @@ pub enum Input {
     Back,
     /// 系统的速度上限：机器人配置里速度上限的百分之几（ADR 0051）。
     Speed { pct: u8 },
+    /// 走（ADR 0052）：速度（米每秒）、转（弧度每秒），走几秒（无穷大是一直走）。
+    Walk { id: u32, vx: f32, vy: f32, yaw: f32, secs: f32 },
 }
 
 /// 运行时还没发上限时用的速度上限，和运行时的默认值一样。
@@ -98,6 +112,125 @@ enum Mode {
     Hold,
     /// 跟着「目标」。
     Stream,
+    /// 策略网络走路。`left` 是还要走几秒；`id` 是 0 时没有在做的「做什么」。
+    /// `then_safe` 不小于 0 时，过这么多秒去安全姿势（运行时的心跳断了）。
+    Walk { id: u32, cmd: [f32; 3], left: f32, then_safe: f32 },
+}
+
+/// 一项输入。
+#[derive(Debug, Clone, Copy)]
+enum Obs {
+    LinVel,
+    AngVel,
+    Gravity,
+    Command,
+    JointPos,
+    JointVel,
+    LastAction,
+}
+
+/// 走路的策略和它要的东西。打开时分好内存。
+pub struct Walker {
+    policy: Policy,
+    /// 策略的第 i 个关节是机器人的第 map[i] 个。
+    map: Vec<usize>,
+    default: Vec<f32>,
+    scale: f32,
+    kp: f32,
+    kd: f32,
+    obs: Vec<Obs>,
+    buf: Vec<f32>,
+    last: Vec<f32>,
+    max: [f32; 3],
+    max_step: f32,
+    decim: u32,
+    tick: u32,
+    /// 机器人顺序的关节目标，两次策略之间不变。
+    target: [f32; MAX_JOINTS],
+}
+
+impl Walker {
+    /// 接上一个策略。输入的宽度和策略对不上就不接。
+    pub fn new(r: &Robot, policy: Policy) -> Result<Walker, String> {
+        let p = r.policy.as_ref().ok_or("机器人配置没写 [policy]")?;
+        let m = p.joints.len();
+        let width: usize = p.obs.iter().map(|o| obs_width(o, m).unwrap_or(0)).sum();
+        if width != policy.n_in {
+            return Err(format!("[policy] 的输入一共 {width} 个，策略要 {} 个", policy.n_in));
+        }
+        if policy.n_out != m {
+            return Err(format!("策略出 {} 个，[policy] 有 {m} 个关节", policy.n_out));
+        }
+        let obs = p
+            .obs
+            .iter()
+            .map(|o| match o.as_str() {
+                "base_lin_vel" => Obs::LinVel,
+                "base_ang_vel" => Obs::AngVel,
+                "projected_gravity" => Obs::Gravity,
+                "command" => Obs::Command,
+                "joint_pos_rel" => Obs::JointPos,
+                "joint_vel" => Obs::JointVel,
+                _ => Obs::LastAction,
+            })
+            .collect();
+        Ok(Walker {
+            map: p.joints.iter().map(|j| r.joints.iter().position(|x| x == j).unwrap_or(0)).collect(),
+            default: p.default.clone(),
+            scale: p.action_scale,
+            kp: p.kp,
+            kd: p.kd,
+            obs,
+            buf: vec![0.0; policy.n_in],
+            last: vec![0.0; m],
+            max: [p.max_vx, p.max_vy, p.max_yaw],
+            max_step: p.max_joint_vel / r.rate_hz as f32,
+            decim: r.rate_hz / p.hz,
+            tick: 0,
+            target: [0.0; MAX_JOINTS],
+            policy,
+        })
+    }
+
+    /// 拼输入，算一次，更新关节的目标。
+    fn step(&mut self, s: &Sensed, cmd: [f32; 3]) {
+        let mut k = 0;
+        let g = s.imu.gravity();
+        for o in &self.obs {
+            match o {
+                Obs::LinVel => put3(&mut self.buf, &mut k, s.imu.lin_vel),
+                Obs::AngVel => put3(&mut self.buf, &mut k, s.imu.gyro),
+                Obs::Gravity => put3(&mut self.buf, &mut k, g),
+                Obs::Command => put3(&mut self.buf, &mut k, cmd),
+                Obs::JointPos => {
+                    for (i, j) in self.map.iter().enumerate() {
+                        self.buf[k] = s.joints[*j].q - self.default[i];
+                        k += 1;
+                    }
+                }
+                Obs::JointVel => {
+                    for j in &self.map {
+                        self.buf[k] = s.joints[*j].dq;
+                        k += 1;
+                    }
+                }
+                Obs::LastAction => {
+                    self.buf[k..k + self.last.len()].copy_from_slice(&self.last);
+                    k += self.last.len();
+                }
+            }
+        }
+        let a = self.policy.run(&self.buf);
+        self.last.copy_from_slice(a);
+        for (i, j) in self.map.iter().enumerate() {
+            self.target[*j] = self.default[i] + self.scale * self.last[i];
+        }
+    }
+}
+
+fn put3(buf: &mut [f32], k: &mut usize, v: [f32; 3]) {
+    buf[*k..*k + 3].copy_from_slice(&v);
+    *k += 3;
 }
 
 /// 一拍最多出几件事。
@@ -127,6 +260,9 @@ pub struct Controller {
     lost: bool,
     fallen: bool,
     events: [Option<Event>; MAX_EVENTS],
+    walker: Option<Walker>,
+    /// 系统的速度上限，0 到 1。走路的命令乘上它。
+    pct: f32,
 }
 
 fn arr(v: &[f32]) -> [f32; MAX_JOINTS] {
@@ -161,7 +297,15 @@ impl Controller {
             lost: false,
             fallen: false,
             events: [None; MAX_EVENTS],
+            walker: None,
+            pct: SPEED_DEFAULT as f32 / 100.0,
         }
+    }
+
+    /// 接上走路的策略。
+    pub fn with_walker(mut self, w: Walker) -> Self {
+        self.walker = Some(w);
+        self
     }
 
     /// 现在的状态，跟着心跳报。
@@ -195,10 +339,25 @@ impl Controller {
 
     /// 没做完的「做什么」报出错。
     fn drop_task(&mut self, note: &'static str) {
-        if let Mode::Move { id, .. } = self.mode {
+        if let Mode::Move { id, .. } | Mode::Walk { id, .. } = self.mode {
             if id != 0 {
                 self.emit(Event::Progress { id, progress: Progress::Failed, note });
             }
+        }
+    }
+
+    /// 走路的命令：限在策略的最大值里，再乘系统的速度上限。
+    fn walk_cmd(&self, v: [f32; 3]) -> [f32; 3] {
+        let max = self.walker.as_ref().map(|w| w.max).unwrap_or([0.0; 3]);
+        [0, 1, 2].map(|i| v[i].clamp(-max[i], max[i]) * self.pct)
+    }
+
+    /// 走着的时候停下：命令变零，原地站稳。
+    fn walk_stop(&mut self) {
+        if let Mode::Walk { cmd, id, left, .. } = &mut self.mode {
+            *cmd = [0.0; 3];
+            *id = 0;
+            *left = f32::INFINITY;
         }
     }
 
@@ -244,10 +403,40 @@ impl Controller {
                 Input::Halt => {
                     self.drop_task("全部停下了");
                     self.halted = true;
-                    if !self.limp() {
+                    if matches!(self.mode, Mode::Walk { .. }) {
+                        self.walk_stop();
+                    } else if !self.limp() {
                         self.mode = Mode::Hold;
                     }
                     self.emit(Event::Halted);
+                }
+                Input::Walk { id, vx, vy, yaw, secs } => {
+                    let why = if self.lost {
+                        Some("运行时的心跳断着")
+                    } else if self.walker.is_none() {
+                        Some("机器人配置里没有走路的策略")
+                    } else if self.limp() || self.fallen {
+                        Some("先站起来")
+                    } else {
+                        None
+                    };
+                    if let Some(note) = why {
+                        self.emit(Event::Progress { id, progress: Progress::Refused, note });
+                        continue;
+                    }
+                    self.drop_task("换成了新的「做什么」");
+                    self.halted = false;
+                    self.emit(Event::Progress { id, progress: Progress::Accepted, note: "" });
+                    let cmd = self.walk_cmd([vx, vy, yaw]);
+                    let left = if secs > 0.0 { secs } else { f32::INFINITY };
+                    if !matches!(self.mode, Mode::Walk { .. }) {
+                        if let Some(w) = self.walker.as_mut() {
+                            w.last.iter_mut().for_each(|x| *x = 0.0);
+                            w.tick = 0;
+                            w.target = self.cmd_q;
+                        }
+                    }
+                    self.mode = Mode::Walk { id, cmd, left, then_safe: -1.0 };
                 }
                 Input::Target { q } => {
                     if self.halted || self.fallen || self.lost {
@@ -263,7 +452,12 @@ impl Controller {
                     if !self.lost {
                         self.lost = true;
                         self.drop_task("运行时的心跳断了");
-                        if !self.limp() {
+                        if matches!(self.mode, Mode::Walk { .. }) {
+                            self.walk_stop();
+                            if let Mode::Walk { then_safe, .. } = &mut self.mode {
+                                *then_safe = 1.0;
+                            }
+                        } else if !self.limp() {
                             self.start_move(self.safe, 0);
                         }
                     }
@@ -271,6 +465,7 @@ impl Controller {
                 Input::Back => self.lost = false,
                 Input::Speed { pct } => {
                     let pct = pct.clamp(1, 100) as f32 / 100.0;
+                    self.pct = pct;
                     self.max_vel = self.robot_vel * pct;
                     self.max_step = self.max_vel * self.dt;
                 }
@@ -284,6 +479,26 @@ impl Controller {
         }
 
         let mut goal = self.cmd_q;
+        let (mut max_step, mut kp, mut kd) = (self.max_step, self.kp, self.kd);
+        // 走着：走够了秒数就报做完、原地站；心跳断了，等一秒再去安全姿势。
+        if let Mode::Walk { mut id, mut cmd, mut left, mut then_safe } = self.mode {
+            left -= self.dt;
+            if left <= 0.0 {
+                if id != 0 {
+                    self.emit(Event::Progress { id, progress: Progress::Done, note: "" });
+                }
+                (cmd, id, left) = ([0.0; 3], 0, f32::INFINITY);
+            }
+            let mut go_safe = false;
+            if then_safe >= 0.0 {
+                then_safe -= self.dt;
+                go_safe = then_safe < 0.0;
+            }
+            self.mode = Mode::Walk { id, cmd, left, then_safe };
+            if go_safe {
+                self.start_move(self.safe, 0);
+            }
+        }
         match &mut self.mode {
             Mode::Limp => {
                 for (i, o) in out.iter_mut().enumerate().take(n) {
@@ -309,11 +524,24 @@ impl Controller {
             }
             Mode::Hold => {}
             Mode::Stream => goal = self.target,
+            Mode::Walk { cmd, .. } => {
+                let cmd = *cmd;
+                if let Some(w) = self.walker.as_mut() {
+                    if w.tick % w.decim == 0 {
+                        w.step(s, cmd);
+                    }
+                    w.tick = w.tick.wrapping_add(1);
+                    goal = w.target;
+                    max_step = w.max_step;
+                    kp = [w.kp; MAX_JOINTS];
+                    kd = [w.kd; MAX_JOINTS];
+                }
+            }
         }
         for i in 0..n {
-            let step = (goal[i] - self.cmd_q[i]).clamp(-self.max_step, self.max_step);
+            let step = (goal[i] - self.cmd_q[i]).clamp(-max_step, max_step);
             self.cmd_q[i] = (self.cmd_q[i] + step).clamp(self.lo[i], self.hi[i]);
-            out[i] = Cmd { q: self.cmd_q[i], dq: 0.0, kp: self.kp[i], kd: self.kd[i], tau: 0.0 };
+            out[i] = Cmd { q: self.cmd_q[i], dq: 0.0, kp: kp[i], kd: kd[i], tau: 0.0 };
         }
     }
 }

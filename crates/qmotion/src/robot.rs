@@ -43,6 +43,51 @@ pub struct Robot {
     /// 真电机走 CAN 时的电机 ID 和范围。仿真不用。
     #[serde(default)]
     pub can: Option<crate::motors::CanCfg>,
+    /// 走路的策略网络（ADR 0052）。不写就不会走。
+    #[serde(default)]
+    pub policy: Option<PolicyCfg>,
+}
+
+/// 策略网络怎么接：输入是哪几项、输出怎么变成关节的目标。照训练时的设置写。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyCfg {
+    /// ONNX 文件，从机器人配置所在的目录算。
+    pub file: String,
+    /// 哪个「做什么」让它走。参数是 JSON：vx、vy（米每秒）、yaw（弧度每秒）、secs（走几秒，不写一直走）。
+    pub task: String,
+    /// 策略每秒算几次。控制回路的频率要是它的整数倍。
+    #[serde(default = "policy_hz")]
+    pub hz: u32,
+    /// 策略的关节顺序：每一项是 `joints` 里的一个名字。
+    pub joints: Vec<String>,
+    /// 策略的默认姿势，按策略的关节顺序。目标 = 默认 + action_scale × 输出。
+    pub default: Vec<f32>,
+    pub action_scale: f32,
+    /// 走路时的增益。
+    pub kp: f32,
+    pub kd: f32,
+    /// 输入是哪几项，按顺序：base_lin_vel、base_ang_vel、projected_gravity、command、joint_pos_rel、joint_vel、last_action。
+    pub obs: Vec<String>,
+    /// 命令最大多少。系统的速度上限再乘上去。
+    pub max_vx: f32,
+    pub max_vy: f32,
+    pub max_yaw: f32,
+    /// 走路时关节最快每秒多少弧度。
+    pub max_joint_vel: f32,
+}
+
+fn policy_hz() -> u32 {
+    50
+}
+
+/// 一项输入有几个数。`n` 是策略的关节数。
+pub fn obs_width(term: &str, n: usize) -> Option<usize> {
+    Some(match term {
+        "base_lin_vel" | "base_ang_vel" | "projected_gravity" | "command" => 3,
+        "joint_pos_rel" | "joint_vel" | "last_action" => n,
+        _ => return None,
+    })
 }
 
 /// 一个姿势：每个关节的角度，和最快多久到。
@@ -122,6 +167,24 @@ impl Robot {
         if let Some(c) = &r.can {
             if c.ids.len() != n || (!c.dir.is_empty() && c.dir.len() != n) || (!c.offset.is_empty() && c.offset.len() != n) {
                 return Err(format!("[can] 的 ids、dir、offset 要 {n} 个"));
+            }
+        }
+        if let Some(p) = &r.policy {
+            let m = p.joints.len();
+            if m == 0 || p.default.len() != m {
+                return Err("[policy] 的 joints 和 default 要一样多，都不能空".into());
+            }
+            if let Some(j) = p.joints.iter().find(|j| !r.joints.contains(j)) {
+                return Err(format!("[policy] 的关节「{j}」不在 joints 里"));
+            }
+            if let Some(o) = p.obs.iter().find(|o| obs_width(o, m).is_none()) {
+                return Err(format!("[policy] 不认的输入「{o}」"));
+            }
+            if p.hz == 0 || !r.rate_hz.is_multiple_of(p.hz) {
+                return Err(format!("rate_hz {} 要是 [policy] hz {} 的整数倍", r.rate_hz, p.hz));
+            }
+            if r.poses.iter().any(|x| x.name == p.task) {
+                return Err(format!("[policy] 的 task「{}」和一个姿势同名", p.task));
             }
         }
         if r.pose(&r.safe).is_none() {

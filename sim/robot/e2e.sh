@@ -1,26 +1,27 @@
 #!/usr/bin/env bash
 # 运动进程对着四足的仿真跑一遍（ADR 0050）：仿真当电机，运动进程照 go2.toml 控制，运行时按 e2e.txt 发命令。
-# 假模型，不上网。要先跑过 sim/robot/get.sh（它取模型）。约四十秒。
+# 假模型，不上网。要先跑过 sim/robot/get.sh（它取模型）。约一分钟。
 #
 #   sim/robot/e2e.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.."
 [ -f sim/robot/out/mujoco_menagerie/unitree_go2/scene.xml ] || sim/robot/get.sh || exit 1
-cargo build -q -p qmotion -p qdevice || exit 1
+cargo build -q -p qdevice && cargo build -q --release -p qmotion || exit 1
 # 参考 app：只交 .wasm，运行时装的时候编本机码（ADR 0047）。
 (cd sim/robot/app && cargo build -q --release --target wasm32-unknown-unknown) || exit 1
+rm -f sim/robot/app/bin/go2.cwasm  # 旧的本机码不会跟着 .wasm 重编
 mkdir -p sim/robot/app/bin && cp sim/robot/app/target/wasm32-unknown-unknown/release/go2.wasm sim/robot/app/bin/go2.wasm
 OUT=sim/robot/out/e2e; rm -rf "$OUT"; mkdir -p "$OUT"
 T=$(mktemp -d); SOCK="$T/body.sock"; PORT=$((7700 + RANDOM % 200))
-(cd sim/robot && exec uv run -q sim.py --port $PORT --secs 36 --trace "$PWD/out/e2e/trace.jsonl" --push 7.5,0,60) > "$OUT/sim.log" 2>&1 &
+(cd sim/robot && exec uv run -q sim.py --port $PORT --secs 62 --trace "$PWD/out/e2e/trace.jsonl" --push 7.5,0,60) > "$OUT/sim.log" 2>&1 &
 SIM=$!
 trap 'kill $SIM $MOT 2>/dev/null; rm -rf "$T"' EXIT
 for _ in $(seq 120); do grep -q "等运动进程" "$OUT/sim.log" 2>/dev/null && break; sleep 0.25; done
-QMOTION_HEALTH=1 target/debug/qmotion --robot sim/robot/go2.toml --motors sim:127.0.0.1:$PORT --listen "unix:$SOCK" > "$OUT/qmotion.log" 2>&1 &
+QMOTION_HEALTH=1 target/release/qmotion --robot sim/robot/go2.toml --motors sim:127.0.0.1:$PORT --listen "unix:$SOCK" > "$OUT/qmotion.log" 2>&1 &
 MOT=$!
 sed "s|BODY_SOCK|$SOCK|" sim/robot/qing.toml > "$T/qing.toml"
 sleep 0.5
-timeout 50 target/debug/qing --config "$T/qing.toml" --app sim/robot/app --script sim/robot/e2e.txt --db :memory: 2>&1 \
+timeout 75 target/debug/qing --config "$T/qing.toml" --app sim/robot/app --script sim/robot/e2e.txt --db :memory: 2>&1 \
   | perl -pe 'BEGIN{$|=1} s/\e\[[0-9;]*m//g' > "$OUT/qing.log"
 sleep 3.5   # 运行时退出了：运动进程 0.5 秒后去趴下，到了放软
 kill -TERM $MOT 2>/dev/null; wait $MOT 2>/dev/null
@@ -57,6 +58,15 @@ check("好，站起来" in qing and "好，趴下" in qing, "说「站起来」�
 check("速度上限：50%" in mot, "开机时运动进程收到系统的速度上限 50%")
 check("把身体的速度上限改成 20%" in qing and "速度上限：20%" not in mot, "改速度上限要问人：按取消就不改")
 check("速度上限：30%" in mot and "从 50% 改成了 30%" in qing, "按了实体键才改成 30%")
+walk = [r for r in rows if r["t"] > 28]
+x0 = walk[0]["x"] if walk else 0
+check(walk and max(r["x"] for r in walk) - x0 > 0.8, f"往前走了：走出去 {max((r['x'] for r in walk), default=0) - x0:.2f} 米（命令 0.8 米每秒 × 30%，5 秒）")
+check(qing.count("要往前走，允许吗") == 1 and qing.count("[guard] go2.forward") == 2, "往前走是远端档：第一次问人，按了 B 以后不再问")
+yaws = [r["yaw"] for r in walk]
+turned = sum(abs((b - a + 180) % 360 - 180) for a, b in zip(yaws, yaws[1:]))
+check(turned > 30, f"转圈了：一共转了 {turned:.0f}°")
+check(qing.count("对面停了") >= 2, "走着的时候全部停下：运动进程回了「停了」")
+check("先站起来" not in mot and "走路的策略：" in mot, "运动进程接上了走路的策略")
 end = rows[-25:]
 check(all(r["z"] < 0.15 and not r["strong"] for r in end), f"最后趴着、放软了：躯干 {end[-1]['z']:.3f} 米")
 check(max(r["tilt"] for r in rows) < 45, f"一次都没摔：最多歪 {max(r['tilt'] for r in rows):.1f}°")

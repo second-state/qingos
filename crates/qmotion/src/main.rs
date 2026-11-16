@@ -13,10 +13,11 @@
 
 mod control;
 mod motors;
+mod policy;
 mod robot;
 mod rt;
 
-use control::{Cmd, Controller, Event, Input, Sensed};
+use control::{Cmd, Controller, Event, Input, Sensed, Walker};
 use motors::Motors;
 use qbody::frame::{self, Decoder};
 use qbody::{Change, Msg, Progress, State, Watch};
@@ -99,6 +100,25 @@ fn main() {
             std::process::exit(1);
         }
     };
+    // 走路的策略（ADR 0052）：文件从机器人配置所在的目录算。打不开就不能走，别的照常。
+    let walker = robot.policy.as_ref().and_then(|p| {
+        let dir = std::path::Path::new(&a.robot).parent().unwrap_or(std::path::Path::new("."));
+        let path = dir.join(&p.file);
+        let w = std::fs::read(&path)
+            .map_err(|e| format!("读不到 {}：{e}", path.display()))
+            .and_then(|b| policy::Policy::load(&b))
+            .and_then(|pol| Walker::new(&robot, pol));
+        match w {
+            Ok(w) => {
+                eprintln!("[运动] 走路的策略：{}，「{}」让它走", path.display(), p.task);
+                Some(w)
+            }
+            Err(e) => {
+                eprintln!("[运动] 走路的策略用不了：{e}");
+                None
+            }
+        }
+    });
     let motors: Box<dyn Motors + Send> = if let Some(addr) = a.motors.strip_prefix("sim:") {
         match motors::Sim::open(addr) {
             Ok(m) => Box::new(m),
@@ -132,7 +152,7 @@ fn main() {
         let listen = a.listen.clone();
         std::thread::Builder::new().name("身体接口".into()).spawn(move || serve(&listen, &robot, &shared)).unwrap();
     }
-    control_loop(&robot, motors, &shared, a.prio, &a.cores);
+    control_loop(&robot, walker, motors, &shared, a.prio, &a.cores);
     QUIT.store(true, Ordering::Relaxed);
     eprintln!("[运动] 停了");
 }
@@ -143,11 +163,14 @@ fn fail(msg: &str) -> ! {
 }
 
 /// 控制线程。
-fn control_loop(robot: &Robot, mut motors: Box<dyn Motors + Send>, shared: &Shared, prio: i32, cores: &[usize]) {
+fn control_loop(robot: &Robot, walker: Option<Walker>, mut motors: Box<dyn Motors + Send>, shared: &Shared, prio: i32, cores: &[usize]) {
     rt::setup(prio, cores);
     let n = robot.joints.len();
     let period = 1_000_000_000 / robot.rate_hz as u64;
     let mut ctl = Controller::new(robot);
+    if let Some(w) = walker {
+        ctl = ctl.with_walker(w);
+    }
     let mut sensed = Sensed::default();
     let mut out = [Cmd::default(); MAX_JOINTS];
     let mut inputs = [Input::Back; INBOX];
@@ -349,8 +372,13 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
                 }
                 Msg::Hello { name, version, .. } => eprintln!("[运动] 运行时是 {name} {version}"),
                 Msg::Halt => push(shared, Input::Halt),
-                Msg::Task { id, name, .. } => match robot.pose(&name) {
+                Msg::Task { id, name, args } => match robot.pose(&name) {
                     Some(pose) => push(shared, Input::Task { id, pose }),
+                    None if robot.policy.as_ref().is_some_and(|p| p.task == name) => {
+                        let v: serde_json::Value = serde_json::from_str(&args).unwrap_or_default();
+                        let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
+                        push(shared, Input::Walk { id, vx: f("vx"), vy: f("vy"), yaw: f("yaw"), secs: f("secs") });
+                    }
                     None => send(&mut conn, &Msg::TaskState { id, progress: Progress::Refused, note: format!("不认「{name}」") }),
                 },
                 Msg::Target { joints } => {

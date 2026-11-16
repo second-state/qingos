@@ -54,6 +54,8 @@ pub enum Msg {
     Health { json: String },
     /// 对面的一行日志。
     Log { text: String },
+    /// 系统的上限（docs/adr/0051）：速度上限是机器人配置里速度上限的百分之几。运行时发，连上时再发一次。
+    Limits { speed_pct: u8 },
 }
 
 impl State {
@@ -114,6 +116,7 @@ const TASK_STATE: u8 = 6;
 const TARGET: u8 = 7;
 const HEALTH: u8 = 8;
 const LOG: u8 = 9;
+const LIMITS: u8 = 10;
 
 impl Msg {
     /// 编成一帧的内容。字符串太长会截断，保证整帧不超过 [`crate::frame::MAX`]。
@@ -161,6 +164,10 @@ impl Msg {
                 out.push(LOG);
                 put_str(&mut out, text, 1000);
             }
+            Msg::Limits { speed_pct } => {
+                out.push(LIMITS);
+                out.push(*speed_pct);
+            }
         }
         out
     }
@@ -204,6 +211,7 @@ impl Msg {
             }
             HEALTH => Msg::Health { json: r.str()? },
             LOG => Msg::Log { text: r.str()? },
+            LIMITS => Msg::Limits { speed_pct: r.u8()? },
             _ => return None,
         };
         r.0.is_empty().then_some(m)
@@ -259,6 +267,7 @@ mod tests {
             Msg::Target { joints: vec![0.0, -1.5, 3.25] },
             Msg::Health { json: r#"{"battery":0.8}"#.into() },
             Msg::Log { text: "起来了".into() },
+            Msg::Limits { speed_pct: 50 },
         ]
     }
 

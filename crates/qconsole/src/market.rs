@@ -232,6 +232,9 @@ fn check_manifest(m: &AppManifest, e: &Entry) -> Result<()> {
     if a.mcu {
         bail!("{} 要 MCU：集市不收", a.name);
     }
+    if a.body {
+        bail!("{} 要身体：集市不收", a.name);
+    }
     if !m.agents.is_empty() {
         bail!("{} 带人格：集市不收", a.name);
     }

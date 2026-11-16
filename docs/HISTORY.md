@@ -1607,3 +1607,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 这台云上的机器第一次在这里出了 x86 的镜像、跑了 QEMU：apt 装 qemu 和 squashfs-tools；ziglang.org 不通，zig 从 PyPI 的 `ziglang` 包装。
 - 坑：musl 的 `sched_setscheduler` 总是 ENOSYS，要直接调系统调用。std 的 `Command::uid` 在 `pre_exec` 以前换用户，换了就放宽不了 rlimit。
 
+## 2026-11-16 机器人第 5 步：动作的权限（ADR 0051）
+
+- Claude 提的建议，dragon 同意：守门人管「做什么」，不管每一拍；风险档由 app 照一张表自报（姿势本地，走动和拿放远端，收不回来的不可逆）。
+- 速度上限是系统设置 `body.speed_pct`，默认 50%。只有内核自带的 `qing.body_speed` 能改，它是不可逆档，每次要实体键。
+  运行时经身体接口发给运动进程（消息类型 10），运动进程每一拍照它限速度。
+- 清单加 `body = true`：身体只给一个 app，三个导入函数 `body_task`、`body_target`、`body_recv`。集市不收这种 app。
+- 参考 app `go2`（`sim/robot/app`）：「站起来」「趴下」。参考机型 `robot` 的镜像带它。
+- 验了：`sim/robot/e2e.sh` 十六项，`image/robot-test.sh`（QEMU）十七项。
+- 坑：这台云上的机器盘小，`target/debug` 长到 20 GB 就满了。满了删 `target/debug` 和 `image/out/linux`。
+

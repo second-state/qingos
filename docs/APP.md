@@ -39,6 +39,7 @@ location    = false               # 要不要知道设备的所在地（家在�
 mic         = false               # 要不要录一段话（docs/adr/0018）。只在人点了你的按钮时能开始录，装的时候人看得到
 call        = false               # 要不要打电话（docs/adr/0019）。只在人点了你的按钮时能开始打、接，装的时候人看得到
 mcu         = false               # 要不要和 MCU 收发帧（docs/adr/0021）。一台设备只给一个 app，装的时候人看得到
+body        = false               # 要不要身体：给机器人发「做什么」「目标」（docs/adr/0051）。一台设备只给一个 app，集市不收
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 listen      = 0                   # 在局域网上等别人连进来的端口，1024 以上，一个 app 一个。0 是不等（docs/adr/0035），装的时候人看得到
 mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"，端口就是 listen。要先写 listen
@@ -191,6 +192,21 @@ app 不自己存配置文件，不自己做设置页。
 
 `../vibeduck/app` 是例子：每个周期读传感器帧、跑策略、发目标角度。`../vibeduck/sim/mcu.py` 是仿真的 MCU。
 鸭子一秒交十次现况（`host::watch`）：要了什么、实际在做什么、为什么不一样、每个关节要几度实际几度。`../vibeduck/scripts/duck-watch.py` 画在终端里。
+
+### 动机器人：身体接口
+
+清单里写 `body = true`（docs/adr/0051）。一台设备只给一个 app，后装的起不来。集市不收要身体的 app，它只能预装。
+身体是运动进程（docs/adr/0050），运行时经身体接口（docs/adr/0049）给它发命令。
+
+- `body_task(名字, 参数)` 发一个「做什么」，参数是 JSON，返回编号。名字是机器人配置里姿势的名字（比如「站起来」）。
+  没有身体、身体没心跳、全部停下了，回 -1。
+- `body_target(角度)` 发一个「目标」：每个关节一个 f32（弧度），按机器人配置的关节顺序。停着的身体不理它，要先发一个「做什么」。
+- `body_recv()` 取最早的一条「做到哪了」：`{"id": 1, "progress": "accepted" | "done" | "refused" | "failed", "note": "…"}`。
+- 这三个 qapp 里还没有，直接用 `qing` 模块的导入函数。例子是 `sim/robot/app`。
+- 能力的风险档照 docs/adr/0051 报：原地的姿势是本地档；走去家里的一个地方、手臂拿放东西是远端档；
+  收不回来的事、用力推拉、碰人、开门出门是不可逆档。
+- 速度上限归系统，你改不了：运动进程照它限速度。人要改，说「速度上限改成 30」，每次按实体键。
+- 人要「全部停下」时，你不用订阅也收到 `Event::Halt`。身体自己也停，不靠你。
 
 ### 整屏页：每帧交画面、读键、发音调
 
@@ -538,7 +554,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
+`mcu_send`、`mcu_recv`、`body_task`、`body_target`、`body_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。

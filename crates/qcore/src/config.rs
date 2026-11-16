@@ -173,6 +173,8 @@ pub struct AppSection {
     pub call: bool,
     /// 要 MCU（docs/adr/0021）：和 MCU 收发帧。一台设备只给一个 app。
     pub mcu: bool,
+    /// 要身体（docs/adr/0051）：发「做什么」「目标」。一台设备只给一个 app。
+    pub body: bool,
     /// 要局域网的通道（docs/adr/0029）：和别的设备上同名的 app 互相广播。
     pub lan: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035）：1024 以上，一个 app 一个。0 是不等。
@@ -216,6 +218,7 @@ impl Default for AppSection {
             mic: false,
             call: false,
             mcu: false,
+            body: false,
             lan: false,
             listen: 0,
             mdns: String::new(),
@@ -327,6 +330,7 @@ impl AppManifest {
             mic: a.mic,
             call: a.call,
             mcu: a.mcu,
+            body: a.body,
             lan: a.lan,
             listen: a.listen,
             mdns: a.mdns.clone(),
@@ -646,6 +650,9 @@ pub struct CapProcess {
     /// 要 MCU（清单的 mcu）。只给 wasm app。
     #[serde(default)]
     pub mcu: bool,
+    /// 要身体（清单的 body，docs/adr/0051）。只给 wasm app。
+    #[serde(default)]
+    pub body: bool,
     /// 要局域网的通道（清单的 lan）。只给 wasm app。
     #[serde(default)]
     pub lan: bool,

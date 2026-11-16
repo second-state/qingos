@@ -14,6 +14,7 @@
 
 pub mod agent_pack;
 pub mod apps;
+pub mod body;
 pub mod bus;
 pub mod camera;
 pub mod capability;

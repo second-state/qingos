@@ -49,7 +49,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **机器人**（中大型的两足、四足，不是小黄鸭）：方向在 docs/research/robot-2026-11-15.md。11-16 做了两步：
   身体接口（ADR 0049，`crates/qbody`）；运动进程（ADR 0050，`crates/qmotion`），机型写 `[motion]` 才有，qinit 起它。
   开发机上 `sim/robot/e2e.sh` 对着 MuJoCo 的 Go2 验，QEMU 里参考机型 `robot` 用 `image/robot-test.sh` 验。
-  下一步：RK3588 的板子和实时内核，量准不准时；app 发命令的接口和守门人；走路的策略。
+  动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要实体键。参考 app 在 `sim/robot/app`。
+  下一步：走路的策略（先找开源的 Go2 策略，放进运动进程里跑）。RK3588 的板子和实时内核等硬件。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

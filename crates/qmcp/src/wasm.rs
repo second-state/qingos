@@ -7,6 +7,7 @@
 //! `record_start / record_stop`（录一段话，回来是事件；清单要了 mic、人点了它的按钮才通，ADR 0018）、
 //! `call_start / call_send / call_stop / call_listen`（打电话，回来是事件；清单要了 call，开始要人点，ADR 0019）、
 //! `mcu_send / mcu_recv`（和 MCU 收发帧的内容；清单要了 mcu，ADR 0021）、
+//! `body_task / body_target / body_recv`（给身体发命令、收做到哪了；清单要了 body，ADR 0051）、
 //! `lan_send / lan_recv`（和局域网里别的设备上同名的 app 互相广播；清单要了 lan，ADR 0029）、
 //! `conn_send / conn_close / mdns_set`（在局域网上等别人连进来，连接上的事是 conn 事件；清单写了 listen，ADR 0035，见 [`crate::listen`]）、
 //! `random`（随机字节，不用写清单）、
@@ -45,6 +46,11 @@ pub const MAX_RATE_HZ: u32 = 200;
 /// 一帧内容最长几个字节，和 qbridge::frame::MAX 一样（qmcp 不依赖 qbridge）。
 fn qbridge_max() -> usize {
     1024
+}
+
+/// 一条「目标」最多几个关节，和 qbody::msg::MAX_JOINTS 一样（qmcp 不依赖 qbody）。
+fn qbody_max_joints() -> usize {
+    64
 }
 
 /// 现在用的超时。只有测试改它。
@@ -428,6 +434,7 @@ impl Drop for WasmApp {
         if self.blueprint.mcu {
             crate::mcu::release(&self.name);
         }
+        crate::body::release(&self.name);
         if self.blueprint.lan {
             crate::lan::release(&self.name);
         }
@@ -515,6 +522,46 @@ impl WasmApp {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             match crate::mcu::take() {
                 Some(f) => give(&mut c, &mem, &f),
+                None => 0,
+            }
+        })?;
+        // 给身体发「做什么」（ADR 0051）：名字和 JSON 参数。返回编号；-1 是身体不归它、没有身体，或者身体不收。
+        linker.func_wrap("qing", "body_task", |mut c: Caller<'_, Host>, np: u32, nn: u32, ap: u32, an: u32| -> i64 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            let name = c.data().name.clone();
+            if !crate::body::owns(&name) || nn > 256 || an > 4096 {
+                return -1;
+            }
+            let Some(port) = qcore::body::port() else { return -1 };
+            let task = String::from_utf8_lossy(&bytes(&mem, &c, np, nn)).into_owned();
+            let args = String::from_utf8_lossy(&bytes(&mem, &c, ap, an)).into_owned();
+            match port.task(&task, &args) {
+                Ok(id) => id as i64,
+                Err(e) => {
+                    eprintln!("[app] {name} 发「做什么」{task} 没发出去：{e}");
+                    -1
+                }
+            }
+        })?;
+        // 给身体发「目标」：n 个 f32（小端），每个关节一个角度。0 是发了，-1 是没发。
+        linker.func_wrap("qing", "body_target", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            if !crate::body::owns(&c.data().name) || n as usize > qbody_max_joints() {
+                return -1;
+            }
+            let Some(port) = qcore::body::port() else { return -1 };
+            let raw = bytes(&mem, &c, p, n * 4);
+            let joints: Vec<f32> = raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            if port.target(&joints).is_ok() { 0 } else { -1 }
+        })?;
+        // 取最早的一条「做到哪了」（JSON）：打包的地址和长度，没有是 0。
+        linker.func_wrap("qing", "body_recv", |mut c: Caller<'_, Host>| -> u64 {
+            if !crate::body::owns(&c.data().name) {
+                return 0;
+            }
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            match crate::body::take() {
+                Some(b) => give(&mut c, &mem, &b),
                 None => 0,
             }
         })?;

@@ -1,0 +1,22 @@
+[package]
+name = "go2"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "仿真里四足的参考 app（ADR 0051）：站起来、趴下。验 app 经身体接口发命令"
+
+# 不在 qingos 的工作区里：和产品仓库的 app 一样，自己编（ADR 0047）。
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+qapp = { git = "https://github.com/second-state/qingos-sdk", rev = "3ff0fe2e848ee6844b5116fe99a27654ea69f068" }
+serde_json = "1"
+anyhow = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true

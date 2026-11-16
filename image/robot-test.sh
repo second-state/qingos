@@ -2,7 +2,8 @@
 # 运动进程的 QEMU 验收（ADR 0050）：参考机型 robot 的镜像开机，qinit 起运动进程，运行时经身体接口连它。
 # 电机是开发机上的 MuJoCo 仿真（sim/robot/sim.py），QEMU 里经 10.0.2.2:7700 的 UDP 连过去。要对上：
 #   qinit 起了运动进程，用它自己的用户；运行时有了身体的心跳；
-#   站起来、站起来以后推一下不倒、全部停下回「停了」、趴下、再站起来；
+#   说「站起来」走参考 app 到身体；站起来以后推一下不倒、全部停下回「停了」、趴下、再站起来；
+#   说「速度上限改成 30」要按实体键才改，运动进程收到 30%；
 #   串口上 /quit 关机：qinit 先让运动进程去安全姿势，趴下、放软了才关机。
 #
 #   QING_OUT=image/out/robot MACHINE=robot image/build.sh && image/robot-test.sh    # 约三分钟
@@ -36,8 +37,9 @@ step wait_for "起 /bin/qmotion" 1 120
 step wait_for "\[运动\] 用户 1020" 1 30
 step wait_for "身体\].*有心跳了" 1 120
 sleep 2
-printf '/body 站起来\n' >&3
+printf '站起来\n' >&3          # 参考 app go2 的本地档能力：直接做（ADR 0051）
 step wait_for "「做什么」1 做完了" 1 30
+step wait_for "好，站起来" 1 5
 sleep 5   # 站起来 2 秒后仿真推一下
 printf '/halt\n' >&3
 step wait_for "对面停了" 1 10
@@ -47,6 +49,10 @@ printf '/body 趴下\n' >&3
 step wait_for "「做什么」2 做完了" 1 30
 printf '/body 站起来\n' >&3
 step wait_for "「做什么」3 做完了" 1 30
+printf '速度上限改成 30\n' >&3   # 不可逆档：每次问人，只认实体键（串口的 /a 算实体键）
+step wait_for "把身体的速度上限改成 30%" 1 20
+printf '/a\n' >&3
+step wait_for "速度上限：30%" 1 20
 printf '/body\n' >&3; sleep 2
 printf '/quit\n' >&3
 step wait_for "让运动进程先去安全姿势" 1 30

@@ -1635,3 +1635,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `image/robot-test.sh` 修了两处：`QING_OUT` 是绝对路径时轨迹文件拼错；每次用一块新的状态盘，上次按的「以后都行」不带到这次。
 - 验了：drrobotics 的 `product/qemu-test.sh`、这里的 `image/robot-test.sh` 都是二十项全过。
 
+## 2026-11-16 机器人的开发板
+
+- 推荐了机器人和 RK3588 的板子（对比在 drrobotics 的 AGENTS.md）。dragon 定：先不买机器人，先买开发板 Radxa ROCK 5 ITX。
+- ROCK 5 ITX：主线内核有它的设备树（要 6.12 以上），两个 2.5G 网口，12 V 供电。只用来开发和做第一台样机。
+- 板子到了先做：加板子 `rock5itx`，开 `PREEMPT_RT`，推理满负荷时量运动进程最晚晚多少；板子经网线连 Mac 上的仿真。
+

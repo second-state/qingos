@@ -52,7 +52,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要实体键。参考 app 在 `sim/robot/app`。
   走路（ADR 0052）：策略在运动进程里算，产品交 ONNX 和 `[policy]`。参考的是 Helpforce 的 Go2 策略（`sim/robot/get.sh` 取）。
   产品叫 DrRobotics（名字还没定，商标要查），在私有仓库 longzhi/drrobotics：机型、机器人配置、机器人 app。
-  下一步要硬件：RK3588 的板子和实时内核、真电机、安全 MCU；真机器人还要估计身体的速度。
+  下一步：dragon 先买开发板 Radxa ROCK 5 ITX（11-16 定，不买机器人）。到了加板子 `rock5itx`（主线内核加 `PREEMPT_RT`），量运动进程准不准时。
+  以后要硬件：真电机、安全 MCU；真机器人还要估计身体的速度。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

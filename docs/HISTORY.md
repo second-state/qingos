@@ -1641,3 +1641,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - ROCK 5 ITX：主线内核有它的设备树（要 6.12 以上），两个 2.5G 网口，12 V 供电。只用来开发和做第一台样机。
 - 板子到了先做：加板子 `rock5itx`，开 `PREEMPT_RT`，推理满负荷时量运动进程最晚晚多少；板子经网线连 Mac 上的仿真。
 
+
+## 2026-11-18 wasmtime 升到 48.0.9
+
+- 原来用 37.0.3。37 是短期版，2025-11 起不出补丁。48 是长期支持版，48.0.9 修了几个安全问题。
+- 两个仓库一起改：qingos-sdk 的 qfull（分支 `claude/eager-davinci-dshc8a`），这里的 qmcp。两边要用同一个 wasmtime。
+- 48 有了自己的错误类型。打开 `anyhow` 开关，用 anyhow 的 context 前先转一次。
+- 48 起本机码里只存主版本号（「48」）。两个造旧本机码的测试改了找法。
+- 本机码要重编：`scripts/build-apps.sh`。产品仓库里的 `.cwasm` 也要重出。设备上旁边有 `.wasm` 的会自己重编。
+- Cargo.lock 现在指到 SDK 分支上的提交。SDK 合进 main 以后，跑 `cargo update -p qfull` 指回 main。
+- 验了：测试、clippy、两个 lint、`./demo-day.sh` 七场景全过。没验：QEMU 里的镜像、游戏机的整屏 app、真板子。

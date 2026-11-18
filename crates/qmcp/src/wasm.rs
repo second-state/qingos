@@ -248,7 +248,7 @@ struct Inner {
 pub fn compile(cwasm: &std::path::Path) -> Result<()> {
     let src = cwasm.with_extension("wasm");
     let bytes = std::fs::read(&src).with_context(|| format!("读不了 {}", src.display()))?;
-    let code = engine()?.precompile_module(&bytes).with_context(|| format!("编不了 {}", src.display()))?;
+    let code = engine()?.precompile_module(&bytes).map_err(anyhow::Error::from).with_context(|| format!("编不了 {}", src.display()))?;
     let tmp = cwasm.with_extension("cwasm.new");
     std::fs::write(&tmp, code).with_context(|| format!("写不了 {}", tmp.display()))?;
     std::fs::rename(&tmp, cwasm).with_context(|| format!("换不了 {}", cwasm.display()))?;
@@ -264,7 +264,7 @@ fn engine() -> Result<&'static Engine> {
     if let Some(e) = ENGINE.get() {
         return Ok(e);
     }
-    let e = Engine::new(&config()).context("起不来 wasm 引擎")?;
+    let e = Engine::new(&config()).map_err(anyhow::Error::from).context("起不来 wasm 引擎")?;
     if ENGINE.set(e).is_ok() {
         let e = ENGINE.get().unwrap();
         std::thread::Builder::new()
@@ -414,15 +414,15 @@ impl Blueprint {
         });
         store.set_epoch_deadline(DEADLINE.load(Ordering::Relaxed));
         let name = &self.name;
-        let instance: Instance = self.linker.instantiate(&mut store, &self.module).with_context(|| format!("{name} 起不来"))?;
+        let instance: Instance = self.linker.instantiate(&mut store, &self.module).map_err(anyhow::Error::from).with_context(|| format!("{name} 起不来"))?;
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} 没导出 memory"))?;
-        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").context("没有 qing_alloc")?;
-        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").context("没有 qing_free")?;
-        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").context("没有 qing_call")?;
+        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").map_err(anyhow::Error::from).context("没有 qing_alloc")?;
+        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").map_err(anyhow::Error::from).context("没有 qing_free")?;
+        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").map_err(anyhow::Error::from).context("没有 qing_call")?;
         let tick = instance.get_typed_func::<(), ()>(&mut store, "qing_tick").ok();
         let fingerprint = fingerprint(&self.module, memory.data(&store));
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
-            init.call(&mut store, ()).with_context(|| format!("{name} 搭不起来"))?;
+            init.call(&mut store, ()).map_err(anyhow::Error::from).with_context(|| format!("{name} 搭不起来"))?;
         }
         Ok(Inner { store, memory, alloc, free, call, tick, fingerprint })
     }
@@ -490,17 +490,17 @@ impl WasmApp {
                 #[cfg(feature = "device-compile")]
                 Err(e) if format!("{e:#}").contains("incompatible") && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() => {
                     compile(std::path::Path::new(path)).with_context(|| format!("{name} 是别的运行时版本编的，重编不了"))?;
-                    unsafe { Module::deserialize_file(engine, path) }.with_context(|| format!("读不了重编的 {path}"))?
+                    unsafe { Module::deserialize_file(engine, path) }.map_err(anyhow::Error::from).with_context(|| format!("读不了重编的 {path}"))?
                 }
                 Err(e) if format!("{e:#}").contains("incompatible") => {
                     bail!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
                 }
-                Err(e) => return Err(e.context(format!("读不了 {path}"))),
+                Err(e) => return Err(anyhow::Error::from(e).context(format!("读不了 {path}"))),
             }
         } else {
             #[cfg(feature = "device-compile")]
             {
-                Module::from_file(engine, path).with_context(|| format!("编不了 {path}"))?
+                Module::from_file(engine, path).map_err(anyhow::Error::from).with_context(|| format!("编不了 {path}"))?
             }
             #[cfg(not(feature = "device-compile"))]
             bail!("{path}：设备上只认编好的 .cwasm（开发机 qing app pack 出）")
@@ -1133,7 +1133,7 @@ impl WasmApp {
         let g = &mut *g;
         let have = g.memory.data_size(&g.store);
         if mem.len() > have {
-            g.memory.grow(&mut g.store, (mem.len() - have).div_ceil(65536) as u64).context("内存长不到存档那么大")?;
+            g.memory.grow(&mut g.store, (mem.len() - have).div_ceil(65536) as u64).map_err(anyhow::Error::from).context("内存长不到存档那么大")?;
         }
         let data = g.memory.data_mut(&mut g.store);
         data[..mem.len()].copy_from_slice(mem);
@@ -1228,7 +1228,7 @@ impl WasmApp {
         g.store.data_mut().waited = 0;
         g.store.set_epoch_deadline(TICK_DEADLINE_SECS);
         if let Err(e) = tick.call(&mut g.store, ()) {
-            self.rebuild(&mut g, &e);
+            self.rebuild(&mut g, &e.into());
         }
     }
 
@@ -1359,9 +1359,9 @@ mod tests {
     fn a_cwasm_from_another_wasmtime_says_repack() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../apps/list/bin/list.cwasm");
         let Ok(mut bytes) = std::fs::read(path) else { return }; // 没跑过 scripts/build-apps.sh
-        // 引擎段里记着编它的 wasmtime 版本（「37.0.3」这样），改掉它的主版本号。
-        let Some(i) = bytes.windows(3).position(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit()) else { panic!("找不到版本号") };
-        bytes[i] = if bytes[i] == b'1' { b'2' } else { b'1' };
+        // 引擎段开头是格式号 0、版本号的长度、版本号。48 起版本号只是主版本（「48」这样）。改掉它的第一位。
+        let Some(i) = bytes.windows(5).position(|w| w[0] == 0 && (1..=3).contains(&w[1]) && w[2..2 + w[1] as usize].iter().all(u8::is_ascii_digit)) else { panic!("找不到版本号") };
+        bytes[i + 2] = if bytes[i + 2] == b'1' { b'2' } else { b'1' };
         let dir = std::env::temp_dir().join(format!("qing-stale-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
@@ -1429,11 +1429,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
         let cwasm = dir.join("t.cwasm");
-        compile(&cwasm).unwrap();
-        let mut bytes = std::fs::read(&cwasm).unwrap();
-        let i = bytes.windows(3).position(|w| w[0].is_ascii_digit() && w[1] == b'.' && w[2].is_ascii_digit()).expect("找不到版本号");
-        bytes[i] = if bytes[i] == b'1' { b'2' } else { b'1' };
-        std::fs::write(&cwasm, &bytes).unwrap();
+        // 用另一个版本号编，和别的 wasmtime 编出来的一样。48 起本机码里只存大版本号，改字节找不准。
+        let mut cfg = config();
+        cfg.module_version(wasmtime::ModuleVersionStrategy::Custom("0".into())).unwrap();
+        let stale = Engine::new(&cfg).unwrap().precompile_module(&spin_wasm()).unwrap();
+        std::fs::write(&cwasm, &stale).unwrap();
         let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let _ = std::fs::remove_dir_all(&dir);

@@ -1651,3 +1651,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 本机码要重编：`scripts/build-apps.sh`。产品仓库只交 `.wasm`，不用改。设备上旁边有 `.wasm` 的会自己重编。
 - SDK 的这个提交已经快进合进 main（462132d）。Cargo.lock 指着它，不用再改。
 - 验了：测试、clippy、两个 lint、`./demo-day.sh` 七场景全过。没验：QEMU 里的镜像、游戏机的整屏 app、真板子。
+
+## 2026-11-17 到 11-18 小黄鸭的 A7Z 和扩展板
+
+- dragon 买了一块瑞莎 Cubie A7Z。原型在 UNO Q 上做完以后再试。
+- 查了 A7Z 的 Wi‑Fi：移远的模组 FCU760K，芯片没公开，主线大概没有驱动。查了 A733 补丁的进度。
+- 查了官方 MicroDuck 的扩展板（Pollen 的 elec_RPI_Robot_HAT）：没有 MCU，Linux 直接管舵机；能直接打板；40 针对得上 A7Z。
+- 方案：从它改出鸭子扩展板，加一颗 MCU，ADR 0021 的第 7 条不用改。IMU 先不定，两条路都写了。
+- 都在 vibeduck 的 `machine/hat.md` 和 `machine/boards.md`（vibeduck 的 PR #2）。没上板验。

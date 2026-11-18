@@ -1641,3 +1641,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - ROCK 5 ITX：主线内核有它的设备树（要 6.12 以上），两个 2.5G 网口，12 V 供电。只用来开发和做第一台样机。
 - 板子到了先做：加板子 `rock5itx`，开 `PREEMPT_RT`，推理满负荷时量运动进程最晚晚多少；板子经网线连 Mac 上的仿真。
 
+
+## 2026-11-17 到 11-18 小黄鸭的 A7Z 和扩展板
+
+- dragon 买了一块瑞莎 Cubie A7Z。原型在 UNO Q 上做完以后再试。
+- 查了 A7Z 的 Wi‑Fi：移远的模组 FCU760K，芯片没公开，主线大概没有驱动。查了 A733 补丁的进度。
+- 查了官方 MicroDuck 的扩展板（Pollen 的 elec_RPI_Robot_HAT）：没有 MCU，Linux 直接管舵机；能直接打板；40 针对得上 A7Z。
+- 方案：从它改出鸭子扩展板，加一颗 MCU，ADR 0021 的第 7 条不用改。IMU 先不定，两条路都写了。
+- 都在 vibeduck 的 `machine/hat.md` 和 `machine/boards.md`（vibeduck 的 PR #2）。没上板验。

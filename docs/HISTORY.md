@@ -1648,6 +1648,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 两个仓库一起改：qingos-sdk 的 qfull（分支 `claude/eager-davinci-dshc8a`），这里的 qmcp。两边要用同一个 wasmtime。
 - 48 有了自己的错误类型。打开 `anyhow` 开关，用 anyhow 的 context 前先转一次。
 - 48 起本机码里只存主版本号（「48」）。两个造旧本机码的测试改了找法。
-- 本机码要重编：`scripts/build-apps.sh`。产品仓库里的 `.cwasm` 也要重出。设备上旁边有 `.wasm` 的会自己重编。
-- Cargo.lock 现在指到 SDK 分支上的提交。SDK 合进 main 以后，跑 `cargo update -p qfull` 指回 main。
+- 本机码要重编：`scripts/build-apps.sh`。产品仓库只交 `.wasm`，不用改。设备上旁边有 `.wasm` 的会自己重编。
+- SDK 的这个提交已经快进合进 main（462132d）。Cargo.lock 指着它，不用再改。
 - 验了：测试、clippy、两个 lint、`./demo-day.sh` 七场景全过。没验：QEMU 里的镜像、游戏机的整屏 app、真板子。

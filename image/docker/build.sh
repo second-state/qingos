@@ -37,7 +37,7 @@ case "${MACHINE:-}" in */*) MACHINE=$M ;; esac
 case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac
 image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
-GITDIR=$(git rev-parse --git-common-dir)
+GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
 # 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
 for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
 docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e QING_OUT="${QING_OUT:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" "$TAG" bash -c '

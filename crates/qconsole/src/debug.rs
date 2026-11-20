@@ -90,6 +90,17 @@ fn each(dir: &str, attrs: &[&str]) -> String {
         .join("\n")
 }
 
+/// 电源芯片（I2C 地址 0x34，AXP717）在 debugfs 里的寄存器。
+fn pmic_registers() -> String {
+    let Ok(rd) = std::fs::read_dir("/sys/kernel/debug/regmap") else {
+        return "（没有 /sys/kernel/debug/regmap）".into();
+    };
+    match rd.flatten().find(|e| e.file_name().to_string_lossy().ends_with("-0034")) {
+        Some(e) => file(&e.path().join("registers").to_string_lossy()),
+        None => "（regmap 里没有 0x34）".into(),
+    }
+}
+
 /// 设备文件：名字、属主、权限（声卡交给音频进程没有，一眼看出来）。
 fn devices(dir: &str) -> String {
     use std::os::unix::fs::MetadataExt;
@@ -168,6 +179,9 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
         ("背光", each("/sys/class/backlight", &["type", "brightness", "max_brightness", "actual_brightness", "bl_power"])),
         ("输入设备", file("/proc/bus/input/devices")),
         ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
+        // 插着 USB 电量还掉（11-20 RG34XXSP）：看输入限流、BC1.2 认出的口、电池的电流和充电电流。
+        ("电源", each("/sys/class/power_supply", &["type", "online", "status", "capacity", "voltage_now", "current_now", "input_current_limit", "voltage_min", "usb_type", "constant_charge_current", "constant_charge_current_max", "health"])),
+        ("电源芯片的寄存器", pmic_registers()),
         // 声卡写不进数据时看 DMA 的中断涨不涨（11-19 RG34XXSP 上没声音）。
         ("中断", file("/proc/interrupts")),
         // 放音：DMA 一次都没搬完（中断 0，11-19 RG34XXSP）。看 PCM 的指针动没动、codec 的寄存器、音频时钟、DMA 通道。

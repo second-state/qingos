@@ -723,8 +723,10 @@ pub(crate) struct View {
     pub bright: u32,
     /// 屏上显示一会儿的那一条：音量、亮度、截图，到什么时候。
     pub toast: Option<(view::Toast, Instant)>,
-    /// 电量（百分比）。没有电池是 None。叠上菜单层时读一次。
+    /// 电量（百分比）。没有电池是 None。隔 `POWER_EVERY` 读一次，叠上菜单层时也读一次。
     pub battery: Option<u8>,
+    /// 插着电（在充、充满了、插着不充都算）。顶上那条用它。
+    pub charging: bool,
     /// 盖子合着：屏黑着，整屏 app 停着，键不算（ADR 0030 第 22 条）。
     pub lid_closed: bool,
     /// 盖子什么时候合上的。合久了要关机（ADR 0030 第 20 条）。
@@ -856,6 +858,7 @@ impl Default for View {
             bright: 100,
             toast: None,
             battery: None,
+            charging: false,
             lid_closed: false,
             lid_at: None,
             slots: None,
@@ -1930,6 +1933,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.bright == b.bright
         && a.toast.map(|t| t.0) == b.toast.map(|t| t.0)
         && a.battery == b.battery
+        && a.charging == b.charging
         && a.lid_closed == b.lid_closed
         && a.slots == b.slots
         && a.menu_note == b.menu_note

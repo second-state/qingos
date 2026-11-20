@@ -57,6 +57,13 @@ pub fn keygen() -> Result<(Vec<u8>, Vec<u8>)> {
     Ok((pkcs8.as_ref().to_vec(), pair.public_key().as_ref().to_vec()))
 }
 
+/// 私钥（PKCS#8）对应的公钥。出发布的人用它验自己上一次签的清单。
+pub fn public_of(pkcs8: &[u8]) -> Result<Vec<u8>> {
+    use ring::signature::KeyPair;
+    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("私钥读不了（要 PKCS#8 的 Ed25519）"))?;
+    Ok(pair.public_key().as_ref().to_vec())
+}
+
 /// 用私钥（PKCS#8）签一份清单，返回 base64。
 pub fn sign(sums: &[u8], pkcs8: &[u8]) -> Result<String> {
     let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8).map_err(|_| anyhow::anyhow!("私钥读不了（要 PKCS#8 的 Ed25519）"))?;
@@ -106,15 +113,56 @@ pub fn boot_kind(esp: &Path) -> Option<BootKind> {
     }
 }
 
-/// 整个升级。返回该说给人听的话。进度发到总线上（`Notice`，来源「升级」），屏上画。
+/// 进度发到总线上（`Notice`，来源「升级」），屏上画。
+pub(crate) fn progress(bus: &qcore::Bus, text: String) {
+    bus.emit(qcore::Event::Notice {
+        source: "升级".into(),
+        text,
+    })
+}
+
+/// 控制台推的升级（开发用）：网址下面是 SHA256SUMS 和它的签名。返回该说给人听的话。
 pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
-    let progress = |text: String| {
-        bus.emit(qcore::Event::Notice {
-            source: "升级".into(),
-            text,
-        })
-    };
-    progress("取清单".into());
+    progress(bus, "取清单".into());
+    let url = url.trim().trim_end_matches('/');
+    let sums = String::from_utf8(get_bytes(&format!("{url}/SHA256SUMS")).await?).context("SHA256SUMS 不是文本")?;
+    let sig = get_bytes(&format!("{url}/SHA256SUMS.sig"))
+        .await
+        .context("没有签名（SHA256SUMS.sig）：不装")?;
+    verify(sums.as_bytes(), &String::from_utf8_lossy(&sig), &load_keys(Path::new(KEYS_DIR)))?;
+    progress(bus, "清单的签名对".into());
+    let wants = parse_sums(&sums)?
+        .into_iter()
+        .map(|(name, sha256)| Want { url: format!("{url}/{name}"), name, sha256, size: None })
+        .collect();
+    install(wants, bus).await
+}
+
+/// 取一个网址的原样字节（签名签的是原样字节）。
+pub(crate) async fn get_bytes(url: &str) -> Result<Vec<u8>> {
+    Ok(qnet::http_client()?
+        .get(url)
+        .send()
+        .await
+        .with_context(|| format!("取 {url}"))?
+        .error_for_status()
+        .with_context(|| url.to_string())?
+        .bytes()
+        .await?
+        .to_vec())
+}
+
+/// 要写进槽的一个文件。
+pub struct Want {
+    pub name: String,
+    pub url: String,
+    pub sha256: String,
+    /// 清单写了大小就也对大小。
+    pub size: Option<u64>,
+}
+
+/// 下载、校验，全对了才写进另一个槽，再改启动的顺序。签名由调用的人验过。
+pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
     let esp = Path::new(ESP);
     let Some(kind) = boot_kind(esp) else {
         bail!("没挂启动分区（{ESP} 下没有 loader/entries，也没有 boot.scr），这台机器不能这样升级");
@@ -124,81 +172,81 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         BootKind::UBoot => Some(read_uboot_env(esp)?),
         BootKind::SystemdBoot => None,
     };
-    let url = url.trim().trim_end_matches('/');
-    let client = qnet::http_client()?;
-
-    // 1. 清单
-    let sums = client
-        .get(format!("{url}/SHA256SUMS"))
-        .send()
-        .await
-        .context("取 SHA256SUMS")?
-        .error_for_status()
-        .context("SHA256SUMS")?
-        .text()
-        .await?;
-    let sig = client
-        .get(format!("{url}/SHA256SUMS.sig"))
-        .send()
-        .await
-        .context("取 SHA256SUMS.sig")?
-        .error_for_status()
-        .context("没有签名（SHA256SUMS.sig）：不装")?
-        .text()
-        .await?;
-    verify(sums.as_bytes(), &sig, &load_keys(Path::new(KEYS_DIR)))?;
-    progress("清单的签名对".into());
-    let files = parse_sums(&sums)?;
+    let names: Vec<(String, String)> = wants.iter().map(|w| (w.name.clone(), w.sha256.clone())).collect();
+    check_names(&names)?;
     if let Some(env) = &uboot_env {
-        check_uboot_files(&files, env)?;
+        check_uboot_files(&names, env)?;
     }
 
     let slot = current_slot();
     let other = other_slot(&slot);
+    let client = qnet::http_client()?;
 
-    // 2. 一个一个拿，校验，先放在内存里：全对了才动启动分区
-    let total = files.len();
+    // 一个一个拿，校验，先放在内存里：全对了才动启动分区
+    let total = wants.len();
     let mut got_files: Vec<(String, Vec<u8>)> = Vec::new();
-    for (i, (name, want)) in files.iter().enumerate() {
-        progress(format!("下载 {name}（{} / {total}）", i + 1));
+    for (i, w) in wants.iter().enumerate() {
+        progress(bus, format!("下载 {}（{} / {total}）", w.name, i + 1));
         let bytes = client
-            .get(format!("{url}/{name}"))
+            .get(&w.url)
             .send()
             .await
-            .with_context(|| format!("取 {name}"))?
+            .with_context(|| format!("取 {}", w.name))?
             .error_for_status()
-            .with_context(|| name.to_string())?
+            .with_context(|| w.name.clone())?
             .bytes()
             .await?;
-        let got = hex(&Sha256::digest(&bytes));
-        if got != *want {
-            bail!("{name} 校验不对：要 {want}，拿到 {got}");
-        }
-        got_files.push((name.clone(), bytes.to_vec()));
+        check_file(w, &bytes)?;
+        got_files.push((w.name.clone(), bytes.to_vec()));
     }
 
     let _rw = EspWritable::new()?;
     match (kind, uboot_env) {
         (BootKind::UBoot, Some(env)) => {
             write_uboot_slot(esp, &other, &got_files)?;
-            progress(format!("改启动的顺序，下次开机先试槽 {other}"));
+            progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
             switch_uboot(esp, env, &other, &slot)?;
         }
         _ => {
             write_systemd_slot(esp, &other, &got_files)?;
-            progress(format!("写启动项，下次开机进槽 {other}"));
-            switch_systemd_boot(esp, &slot, &other, files.iter().any(|(n, _)| n.ends_with(".dtb")))?;
+            progress(bus, format!("写启动项，下次开机进槽 {other}"));
+            switch_systemd_boot(esp, &slot, &other, names.iter().any(|(n, _)| n.ends_with(".dtb")))?;
         }
     }
     nix_sync();
 
     Ok(format!(
-        "升级写好了：{} 个文件进了槽 {other}，下次开机试它，三次起不来就退回槽 {slot}",
-        files.len()
+        "升级写好了：{total} 个文件进了槽 {other}，下次开机试它，三次起不来就退回槽 {slot}"
     ))
 }
 
-/// SHA256SUMS 的每一行：散列、文件名。文件名不能带路径。要有 initramfs。
+fn check_file(w: &Want, bytes: &[u8]) -> Result<()> {
+    if let Some(size) = w.size {
+        if bytes.len() as u64 != size {
+            bail!("{} 大小不对：要 {size}，拿到 {}", w.name, bytes.len());
+        }
+    }
+    let got = hex(&Sha256::digest(bytes));
+    if !got.eq_ignore_ascii_case(&w.sha256) {
+        bail!("{} 校验不对：要 {}，拿到 {got}", w.name, w.sha256);
+    }
+    Ok(())
+}
+
+/// 文件名不能带路径（写进槽的目录），要有 initramfs。
+fn check_names(files: &[(String, String)]) -> Result<()> {
+    for (n, _) in files {
+        if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
+            bail!("清单里有奇怪的文件名：{n}");
+        }
+    }
+    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
+        bail!("清单里没有 initramfs.cpio.gz");
+    }
+    Ok(())
+}
+
+/// SHA256SUMS 的每一行：散列、文件名。
 fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
     let mut files: Vec<(String, String)> = Vec::new();
     for line in sums.lines() {
@@ -206,15 +254,9 @@ fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
         let (Some(h), Some(n)) = (it.next(), it.next()) else {
             continue;
         };
-        let n = n.trim_start_matches('*');
-        if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
-            bail!("清单里有奇怪的文件名：{n}");
-        }
-        files.push((n.to_string(), h.to_lowercase()));
+        files.push((n.trim_start_matches('*').to_string(), h.to_lowercase()));
     }
-    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
-        bail!("清单里没有 initramfs.cpio.gz");
-    }
+    check_names(&files)?;
     Ok(files)
 }
 
@@ -419,7 +461,7 @@ fn default_entry(slot: &str, dtb: bool) -> String {
     s
 }
 
-pub(crate) fn hex(b: &[u8]) -> String {
+pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
 }
 

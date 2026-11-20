@@ -27,6 +27,9 @@ for d in "$M" ${P:+"$P"}; do
   r=$(git -C "$d" rev-parse --show-toplevel 2>/dev/null || echo "$d")
   # 机型和产品常在同一个仓库里：同一个目录只挂一次，挂两次 docker 报错。
   case " ${MOUNTS[*]-} " in *" $r:$r:ro "*) ;; *) MOUNTS+=(-v "$r:$r:ro") ;; esac
+  # 那个仓库是 worktree 时 .git 指回主仓库：也照原路径挂上，容器里才取得到它的提交（[update] 的 build）。
+  g=$(git -C "$d" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)
+  case "$g" in ""|"$r"/*) ;; *) case " ${MOUNTS[*]-} " in *" $g:$g:ro "*) ;; *) MOUNTS+=(-v "$g:$g:ro") ;; esac ;; esac
 done
 # QING_OUT：镜像放在哪（ADR 0047）。产品仓库给自己那边的目录：换成绝对路径，可写地挂进容器。
 if [ -n "${QING_OUT:-}" ]; then

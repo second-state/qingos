@@ -60,6 +60,10 @@ pub use types::{Button, Intent, Place, Principal, RingState, Risk, SettingSpec, 
 /// 擎的版本：版本号加构建时那次提交的日期和短散列（build.rs）。控制台 /api/state 回它，开机日志打它。
 pub const VERSION: &str = env!("QING_VERSION");
 
+/// 这个运行时给的 app 接口是 qingos-sdk 的哪一版（ADR 0053 第 2 条）。qingos-sdk 加版本时一起加。
+/// 发布清单写它（`interface`），出发布时查它不比上一个发布低。
+pub const INTERFACE: &str = "0.3.0";
+
 /// 开发者模式的开关文件（在状态盘上）：在就开。屏上的开关和 install.sh --dev 写它，qinit 开机读它（docs/adr/0010）。
 pub const DEV_FLAG: &str = "/var/qing/dev-mode";
 

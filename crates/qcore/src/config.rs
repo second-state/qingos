@@ -37,6 +37,24 @@ pub struct Config {
     pub card: CardCfg,
     /// 集市（ADR 0037）。用哪个集市是产品定的，写在产品的 qing.toml；空着没有集市。
     pub market: MarketCfg,
+    /// 自己查更新（ADR 0053 第 3 条）。产品的 qing.toml 写；空着不自己查。
+    pub update: UpdateCfg,
+}
+
+/// 设备怎么认自己：取哪份发布清单，自己是哪一版。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct UpdateCfg {
+    /// 发布清单的根：设备取 `<url>/<machine>/<channel>.json` 和 `.sig`。空着就不自己查。
+    pub url: String,
+    pub product: String,
+    pub machine: String,
+    /// 产品版本（semver）。设备只装比它新的发布。
+    pub version: String,
+    /// 出厂的通道。设置里换过的盖过它。
+    pub channel: String,
+    /// 出镜像时 image/build.sh 写：qingos 和产品仓库的提交。
+    pub build: String,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -559,6 +577,8 @@ impl Config {
 
 /// 屏上设置里选的语言（`zh` / `en`）存在这个键下，优先于 qing.toml 的 `[device] language`。
 pub const SETTING_LANGUAGE: &str = "device.language";
+/// 换过的更新通道（开发者模式下「系统」页能换），盖过 `[update] channel`。
+pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。

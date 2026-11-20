@@ -70,10 +70,13 @@ impl Apps {
         for spec in specs {
             // 清单里带的人格：tools 是 `<app>.*` 的归这个 app。
             let mine: Vec<AgentCfg> = agents.iter().filter(|a| a.tools.iter().any(|t| t == &format!("{}.*", spec.name) || t.starts_with(&format!("{}.", spec.name)))).cloned().collect();
+            // 每个用了多久：真机上开机时这一步要二十多秒（11-19 RG34XXSP），看是哪个慢。
+            let t = std::time::Instant::now();
             match self.start(spec, &mine).await {
                 Ok(p) => out.push(p),
                 Err(e) => failed.push((spec.name.clone(), e)),
             }
+            eprintln!("[app] {} 起好了，用了 {:.2} 秒", spec.name, t.elapsed().as_secs_f64());
         }
         (out, failed)
     }

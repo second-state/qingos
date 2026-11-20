@@ -23,8 +23,10 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
     let timeout = Duration::from_secs(net.timeout_secs.max(20));
     match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() })).await {
         Ok(info) => {
-            // 连上了才存：口令写文件（只有 root 能读），名字进设置。
-            let saved = qcore::model::write_key(&net.wifi_psk_file, psk).and_then(|_| store.set_setting(SETTING_WIFI_SSID, ssid));
+            // 连上了才存：口令写文件（只有 root 能读），名字进设置；再记进连上过的网里。
+            let saved = qcore::model::write_key(&net.wifi_psk_file, psk)
+                .and_then(|_| store.set_setting(SETTING_WIFI_SSID, ssid))
+                .and_then(|_| remember(net, ssid, psk));
             Joined::Ok { info, saved }
         }
         Err(e) => {
@@ -42,6 +44,51 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
             Joined::Failed { why, back }
         }
     }
+}
+
+/// 最多记多少个连上过的网。
+const KNOWN_MAX: usize = 16;
+
+/// 连上过的网存在口令文件旁边的 wifi-known.json（只有 root 能读）：`[["名字","口令"], …]`，最近连的在前。
+/// 恢复出厂时和状态盘上别的文件一起删掉。
+fn known_path(net: &NetCfg) -> std::path::PathBuf {
+    std::path::Path::new(&net.wifi_psk_file).with_file_name("wifi-known.json")
+}
+
+/// 读连上过的网。没有、读不了是空的。
+pub fn load_known(net: &NetCfg) -> Vec<qnet::WifiCfg> {
+    let Ok(bytes) = std::fs::read(known_path(net)) else { return Vec::new() };
+    let pairs: Vec<(String, String)> = serde_json::from_slice(&bytes).unwrap_or_default();
+    pairs.into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
+}
+
+fn save_known(net: &NetCfg, known: &[qnet::WifiCfg]) -> anyhow::Result<()> {
+    let pairs: Vec<(&str, &str)> = known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect();
+    let path = known_path(net);
+    qcore::write_atomic(&path, &serde_json::to_vec(&pairs)?, Some(0o600)).map_err(|e| anyhow::anyhow!("写不了 {}：{e}", path.display()))?;
+    qnet::set_known(known.to_vec());
+    Ok(())
+}
+
+/// 记下一个连上了的网，放到最前面（同名的旧口令换掉）。
+pub fn remember(net: &NetCfg, ssid: &str, psk: &str) -> anyhow::Result<()> {
+    let mut known = load_known(net);
+    known.retain(|w| w.ssid != ssid);
+    known.insert(0, qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() });
+    known.truncate(KNOWN_MAX);
+    save_known(net, &known)
+}
+
+/// 开机时：读连上过的网交给 qnet。以前只记一个网的状态盘，把现在那个补进去。
+pub fn load_at_boot(net: &NetCfg, current: Option<&qnet::WifiCfg>) {
+    let mut known = load_known(net);
+    if let Some(c) = current.filter(|c| !known.iter().any(|w| w.ssid == c.ssid)) {
+        known.push(c.clone());
+        if let Err(e) = save_known(net, &known) {
+            eprintln!("[wifi] {e:#}");
+        }
+    }
+    qnet::set_known(known);
 }
 
 /// 配网热点（docs/adr/0021）：Wi‑Fi 没连上就开热点，等手机来填；填了就去连，直到连上。

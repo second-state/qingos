@@ -2,20 +2,22 @@
 # 把板子 rg34xxsp 的产物拼成一张 SD 卡的镜像。build.sh 和 image/build.sh 跑完以后跑（docker 的 build.sh 会调它）。
 #
 #   image/board/rg34xxsp/mk-sd.sh <输出目录>
-#   PANEL=v2 DDR=lpddr3 image/board/rg34xxsp/mk-sd.sh <输出目录>   # 屏 v2、内存 LPDDR3 时
+#   PANEL=v1 DDR=lpddr4 image/board/rg34xxsp/mk-sd.sh <输出目录>   # 屏 v1、内存 LPDDR4 时
+# 默认是 2026-11-19 到的那台：屏 v2，内存 LPDDR3。
 #
 # 卡上的样子（照 ROCKNIX，见 docs/research/rg34xxsp-bringup-2026-11-10.md 第 5.4 节）：
 #   0          MBR
 #   8 KiB      u-boot-<DDR>.bin（BROM 从这里读 SPL）
-#   16 MiB 起  分区 1，FAT32，卷标 QING：Image、initramfs.cpio.gz、两份 dtb、extlinux/extlinux.conf
+#   16 MiB 起  分区 1，FAT32，卷标 QING：Image、initramfs.cpio.gz、这台用的 dtb、extlinux/extlinux.conf
 #   紧接着     分区 2，ext4，卷标 qing-state：状态盘，数据盘（qing-data-device.squashfs，改名 qing-data.squashfs）放在里面
 # 产物 <输出目录>/qing-rg34xxsp.img。写卡：dd if=qing-rg34xxsp.img of=/dev/rdiskN bs=4m（先 diskutil list 看清是哪块）。
 set -euo pipefail
 OUT=$(realpath -m "${1:?输出目录}")
-PANEL=${PANEL:-v1}
-DDR=${DDR:-lpddr4}
-case "$PANEL" in v1) DTB=qing-rg34xx-sp.dtb ;; v2) DTB=qing-rg34xx-sp-v2.dtb ;; *) echo "PANEL 只能是 v1 或 v2" >&2; exit 1 ;; esac
-for f in Image initramfs.cpio.gz qing-rg34xx-sp.dtb qing-rg34xx-sp-v2.dtb "u-boot-$DDR.bin"; do
+PANEL=${PANEL:-v2}
+DDR=${DDR:-lpddr3}
+case "$PANEL" in v1) DTB=qing-rg34xx-sp ;; v2) DTB=qing-rg34xx-sp-v2 ;; *) echo "PANEL 只能是 v1 或 v2" >&2; exit 1 ;; esac
+case "$DDR" in lpddr4) DTB=$DTB.dtb ;; lpddr3) DTB=$DTB-lpddr3.dtb ;; *) echo "DDR 只能是 lpddr4 或 lpddr3" >&2; exit 1 ;; esac
+for f in Image initramfs.cpio.gz "$DTB" "u-boot-$DDR.bin"; do
   [ -f "$OUT/$f" ] || { echo "没有 $OUT/$f：先在 VibePlay 的仓库里跑 BOARD=rg34xxsp product/build.sh" >&2; exit 1; }
 done
 BOOT_MB=${BOOT_MB:-256}
@@ -36,7 +38,7 @@ truncate -s "${BOOT_MB}M" "$W/boot.img"
 mkfs.vfat -F 32 -n QING "$W/boot.img" >/dev/null
 mmd -i "$W/boot.img" ::/extlinux
 mcopy -i "$W/boot.img" "$W/extlinux.conf" ::/extlinux/extlinux.conf
-mcopy -i "$W/boot.img" "$OUT/Image" "$OUT/initramfs.cpio.gz" "$OUT/qing-rg34xx-sp.dtb" "$OUT/qing-rg34xx-sp-v2.dtb" ::/
+mcopy -i "$W/boot.img" "$OUT/Image" "$OUT/initramfs.cpio.gz" "$OUT/$DTB" ::/
 
 # 分区 2：状态盘。qinit 按卷标 qing-state 找它，数据盘在它的根上。
 mkdir -p "$W/state"

@@ -107,6 +107,31 @@ fn devices(dir: &str) -> String {
     out.join("\n")
 }
 
+/// 内核日志（dmesg）的最后 `n` 行：开机以后驱动当场报的错。板子上没有 shell，只能这样看。
+/// 只留含这几个词之一的行（不分大小写）。
+fn matching(s: &str, words: &[&str]) -> String {
+    s.lines().filter(|l| { let l = l.to_lowercase(); words.iter().any(|w| l.contains(w)) }).collect::<Vec<_>>().join("\n")
+}
+
+fn kernel_log(n: usize) -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let mut buf = vec![0u8; 1 << 18];
+        // SYSLOG_ACTION_READ_ALL：读整个环形缓冲，不清。
+        let got = unsafe { libc::klogctl(3, buf.as_mut_ptr().cast(), buf.len() as i32) };
+        if got < 0 {
+            return format!("读不了：{}", std::io::Error::last_os_error());
+        }
+        buf.truncate(got as usize);
+        tail(String::from_utf8_lossy(&buf).trim_end(), n)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = n;
+        String::new()
+    }
+}
+
 /// 进程：pid、名字、状态、占的内存。
 fn processes() -> String {
     let Ok(rd) = std::fs::read_dir("/proc") else {
@@ -143,6 +168,14 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
         ("背光", each("/sys/class/backlight", &["type", "brightness", "max_brightness", "actual_brightness", "bl_power"])),
         ("输入设备", file("/proc/bus/input/devices")),
         ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
+        // 声卡写不进数据时看 DMA 的中断涨不涨（11-19 RG34XXSP 上没声音）。
+        ("中断", file("/proc/interrupts")),
+        // 放音：DMA 一次都没搬完（中断 0，11-19 RG34XXSP）。看 PCM 的指针动没动、codec 的寄存器、音频时钟、DMA 通道。
+        ("放音的 PCM", format!("{}\n{}", file("/proc/asound/card0/pcm0p/sub0/status"), file("/proc/asound/card0/pcm0p/sub0/hw_params"))),
+        ("codec 的寄存器", file("/sys/kernel/debug/regmap/5096000.codec/registers")),
+        ("音频和 DMA 的时钟", matching(&file("/sys/kernel/debug/clk/clk_summary"), &["audio", "codec", "dma", "mbus", "enable", "clock"])),
+        ("DMA 通道", file("/sys/kernel/debug/dmaengine/summary")),
+        ("内核日志（最后 120 行）", kernel_log(120)),
         ("进程", processes()),
     ]
 }

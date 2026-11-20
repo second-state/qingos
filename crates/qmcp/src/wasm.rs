@@ -414,16 +414,29 @@ impl Blueprint {
         });
         store.set_epoch_deadline(DEADLINE.load(Ordering::Relaxed));
         let name = &self.name;
+        // 每段用了多久：真机上整屏游戏起来要六七秒（11-19 RG34XXSP），看慢在哪段。超过 0.2 秒才说。
+        let t = std::time::Instant::now();
+        let lap = |what: &str, t: &mut std::time::Instant| {
+            let s = t.elapsed().as_secs_f64();
+            if s > 0.2 {
+                eprintln!("[app] {name} {what}用了 {s:.2} 秒");
+            }
+            *t = std::time::Instant::now();
+        };
+        let mut t = t;
         let instance: Instance = self.linker.instantiate(&mut store, &self.module).map_err(anyhow::Error::from).with_context(|| format!("{name} 起不来"))?;
+        lap("实例化", &mut t);
         let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} 没导出 memory"))?;
         let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").map_err(anyhow::Error::from).context("没有 qing_alloc")?;
         let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").map_err(anyhow::Error::from).context("没有 qing_free")?;
         let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").map_err(anyhow::Error::from).context("没有 qing_call")?;
         let tick = instance.get_typed_func::<(), ()>(&mut store, "qing_tick").ok();
         let fingerprint = fingerprint(&self.module, memory.data(&store));
+        lap(&format!("算指纹（内存 {} MB）", memory.data_size(&store) >> 20), &mut t);
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
             init.call(&mut store, ()).map_err(anyhow::Error::from).with_context(|| format!("{name} 搭不起来"))?;
         }
+        lap("qinit ", &mut t);
         Ok(Inner { store, memory, alloc, free, call, tick, fingerprint })
     }
 }
@@ -482,6 +495,7 @@ impl WasmApp {
         if path.ends_with(".cwasm") && !std::path::Path::new(path).exists() && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() {
             compile(std::path::Path::new(path)).with_context(|| format!("{name} 只有 .wasm，编不了"))?;
         }
+        let loaded = std::time::Instant::now();
         let module = if path.ends_with(".cwasm") {
             // SAFETY: 这是我们自己 pack 出来的文件，或者设备从集市包的 .wasm 编的（ADR 0039），和这里的引擎同一个版本。
             match unsafe { Module::deserialize_file(engine, path) } {
@@ -505,6 +519,9 @@ impl WasmApp {
             #[cfg(not(feature = "device-compile"))]
             bail!("{path}：设备上只认编好的 .cwasm（开发机 qing app pack 出）")
         };
+        if loaded.elapsed().as_secs_f64() > 0.2 {
+            eprintln!("[app] {name} 读本机码用了 {:.2} 秒", loaded.elapsed().as_secs_f64());
+        }
         let mut linker: Linker<Host> = Linker::new(engine);
         // 和 MCU 收发帧的内容（ADR 0021）。系统不看内容。0 是发出去了，-1 是没要 MCU 或线没接上。
         linker.func_wrap("qing", "mcu_send", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
@@ -1250,11 +1267,19 @@ impl WasmApp {
     /// 超过 [`DEADLINE_SECS`] 或 app 自己 trap 了（panic）：实例重建，这次报错。
     pub fn request(&self, method: &str, params: Value) -> Result<Value> {
         let acting = method == "notifications/qing/event" && params["kind"] == "action";
+        let kind = params["kind"].as_str().unwrap_or("").to_string();
         let req = serde_json::to_vec(&json!({ "method": method, "params": params }))?;
+        // 等锁、调用各用了多久：真机上 VibeBuddy 配对 10 秒没握完手（11-19 RG34XXSP），看慢在哪。超过 0.2 秒才说。
+        let t0 = std::time::Instant::now();
         let mut g = self.inner.lock().unwrap();
+        let waited = t0.elapsed().as_secs_f64();
         g.store.data_mut().acting = acting;
         let r = Self::call_once(&mut g, &req);
         g.store.data_mut().acting = false;
+        let called = t0.elapsed().as_secs_f64() - waited;
+        if waited > 0.2 || called > 0.2 {
+            eprintln!("[wasm] {} 的 {method} {kind}：等锁 {waited:.2} 秒，调用 {called:.2} 秒", self.name);
+        }
         let out = match r {
             Ok(out) => out,
             Err(e) => {

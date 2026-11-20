@@ -445,6 +445,8 @@ pub struct WifiView {
     pub busy: Option<String>,
     /// 上一次做完的结果，或者为什么没成。
     pub note: String,
+    /// `note` 说的是成了（连上了）：画成绿的，不是红的。
+    pub note_ok: bool,
 }
 
 /// 运行时用它把集市的结果写回屏上（拉列表、装都在别的线程里做）。
@@ -709,6 +711,8 @@ pub(crate) struct View {
     pub reset: Arc<dyn Fn() -> anyhow::Result<()> + Send + Sync>,
     /// 点了「恢复出厂」，等人再确定一次。
     pub reset_ask: bool,
+    /// 点了系统页的「重启」，等人再确定一次。
+    pub restart_ask: bool,
     pub dev: bool,
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 点了开发者模式的开关，等人再确定一次。
@@ -816,6 +820,7 @@ impl Default for View {
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),
             factory_ask: false,
+            restart_ask: false,
             reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
             reset_ask: false,
             dev: false,
@@ -1178,7 +1183,7 @@ impl Face {
                                 }
                             }
                             Gesture::Power => view::power_key(&mut v),
-                            Gesture::Menu => v.tab = Tab::Home,
+                            Gesture::Menu => view::menu_key(&mut v, &bus2),
                             Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
@@ -1871,6 +1876,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.focus == b.focus
         && a.factory_ask == b.factory_ask
         && a.reset_ask == b.reset_ask
+        && a.restart_ask == b.restart_ask
         && a.dev == b.dev
         && a.dev_ask == b.dev_ask
         && a.info_until.is_some() == b.info_until.is_some()

@@ -13,3 +13,16 @@
 &panel {
 	compatible = "anbernic,rg34xx-sp-v2-panel", "panel-mipi-dpi-spi";
 };
+
+// 关掉 HDMI：内核里没编 HDMI 驱动（kernel.config），节点开着时 sun4i-drm 等不齐管线上的设备，card0 出不来，屏一直黑（2026-11-19 真机上查到）。
+&{/soc/hdmi@6000000} {
+	status = "disabled";
+};
+
+// 内存 LPDDR3 时 vdd-dram 要 1.2 V（和 ROCKNIX 的 DDR3 设备树一样）；主线写的 1.1 V 是 LPDDR4 的。build.sh 带 -DQING_LPDDR3 再编一份 *-lpddr3.dtb。
+#ifdef QING_LPDDR3
+&{/soc/i2c@7081400/pmic@34/regulators/dcdc3} {
+	regulator-min-microvolt = <1200000>;
+	regulator-max-microvolt = <1200000>;
+};
+#endif

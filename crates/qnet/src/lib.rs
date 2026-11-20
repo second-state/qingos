@@ -73,6 +73,9 @@ static STATE: RwLock<Option<NetInfo>> = RwLock::new(None);
 /// 想连的 Wi‑Fi（最后一次 bring_up 给的）。掉线了 [`keep`] 照它重连。
 #[cfg(target_os = "linux")]
 static WANT: std::sync::Mutex<Option<WifiCfg>> = std::sync::Mutex::new(None);
+/// 连上过的 Wi‑Fi，最近连的在前（[`set_known`]）。想连的那个附近没有时，[`bring_up_known`] 从这里挑。
+#[cfg(target_os = "linux")]
+static KNOWN: std::sync::Mutex<Vec<WifiCfg>> = std::sync::Mutex::new(Vec::new());
 /// 租约是什么时候拿的：过半就续。
 #[cfg(target_os = "linux")]
 static LEASED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
@@ -108,6 +111,79 @@ fn parse_wireless(text: &str, ifname: &str) -> Option<i32> {
 pub struct WifiCfg {
     pub ssid: String,
     pub psk: String,
+}
+
+/// 设连上过的 Wi‑Fi，最近连的在前。开机时和每次存了新的网以后调。
+pub fn set_known(known: Vec<WifiCfg>) {
+    #[cfg(target_os = "linux")]
+    {
+        *KNOWN.lock().unwrap() = known;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = known;
+}
+
+/// 现在想连的 Wi‑Fi 的名字（最后一次 bring_up 给的，或者 [`bring_up_known`] 换成的）。
+pub fn wifi_ssid() -> Option<String> {
+    #[cfg(target_os = "linux")]
+    return WANT.lock().unwrap().as_ref().map(|w| w.ssid.clone());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// 挑一个连：想连的附近有，或者什么都没扫到，就连想连的；不然连附近有的、最近连过的那个。都不在附近还是想连的。
+pub fn pick(want: WifiCfg, known: &[WifiCfg], seen: &[String]) -> WifiCfg {
+    if seen.is_empty() || seen.contains(&want.ssid) {
+        return want;
+    }
+    known.iter().find(|k| seen.contains(&k.ssid)).cloned().unwrap_or(want)
+}
+
+/// 开机、掉线重连用：想连的附近没有时，先扫一遍，连附近有的、连上过的那个（[`set_known`]）。
+/// 人在屏上选的网走 [`bring_up`]：不换成别的。
+#[cfg(target_os = "linux")]
+pub async fn bring_up_known(timeout: Duration, want: Option<WifiCfg>) -> Result<NetInfo> {
+    let want = match want {
+        Some(w) => Some(roam(w).await),
+        None => None,
+    };
+    bring_up(timeout, want).await
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn bring_up_known(timeout: Duration, want: Option<WifiCfg>) -> Result<NetInfo> {
+    bring_up(timeout, want).await
+}
+
+/// 只记着一个网时不扫（扫一次要好几秒）。没有无线网卡、扫不了，照想连的。
+#[cfg(target_os = "linux")]
+async fn roam(want: WifiCfg) -> WifiCfg {
+    let known = KNOWN.lock().unwrap().clone();
+    if !known.iter().any(|k| k.ssid != want.ssid) {
+        return want;
+    }
+    let Some(wl) = wifi::first_wireless() else { return want };
+    let scanned = tokio::task::spawn_blocking(move || -> Result<Vec<Network>> {
+        ifconfig::up(&wl)?;
+        // 连着网时扫得慢（每个信道都要离开再回来）：先断开。反正接着要重连。
+        wifi::disconnect(&wl)?;
+        wifi::scan(&wl, Duration::from_secs(10))
+    })
+    .await;
+    let seen: Vec<String> = match scanned {
+        Ok(Ok(found)) => found.into_iter().map(|n| n.ssid).collect(),
+        Ok(Err(e)) => {
+            eprintln!("[wifi] 扫不了附近的网，照原来的连：{e:#}");
+            return want;
+        }
+        Err(_) => return want,
+    };
+    let old = want.ssid.clone();
+    let got = pick(want, &known, &seen);
+    if got.ssid != old {
+        eprintln!("[wifi] 附近没有 {old}，连连过的 {}", got.ssid);
+    }
+    got
 }
 
 /// 附近的一个 Wi‑Fi（同名的几个热点算一个）。
@@ -285,7 +361,8 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             continue;
         }
         let want = WANT.lock().unwrap().clone();
-        match bring_up(timeout, want).await {
+        // 换了地方（掉线是因为离开了原来那个网）：连附近连上过的。
+        match bring_up_known(timeout, want).await {
             Ok(info) => {
                 eprintln!("[net] 重连上了：{info}");
                 lost = false;
@@ -403,6 +480,24 @@ pub fn http_client() -> Result<reqwest::Client> {
 
 #[cfg(test)]
 mod tests {
+    fn w(ssid: &str) -> super::WifiCfg {
+        super::WifiCfg { ssid: ssid.into(), psk: format!("{ssid}-psk") }
+    }
+
+    /// 11-20 RG34XXSP：在家连过两个网，回到办公室只记得最后一个，连不上。想连的不在附近时，连附近有的、最近连过的。
+    #[test]
+    fn picks_a_known_network_nearby() {
+        let known = [w("home"), w("cafe"), w("office")];
+        let seen = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(super::pick(w("home"), &known, &seen(&["office", "other"])).ssid, "office");
+        assert_eq!(super::pick(w("home"), &known, &seen(&["office", "cafe"])).psk, "cafe-psk");
+        // 想连的在附近：不换。
+        assert_eq!(super::pick(w("home"), &known, &seen(&["office", "home"])).ssid, "home");
+        // 认得的都不在、什么都没扫到：还是想连的。
+        assert_eq!(super::pick(w("home"), &known, &seen(&["other"])).ssid, "home");
+        assert_eq!(super::pick(w("home"), &known, &[]).ssid, "home");
+    }
+
     #[test]
     fn reads_the_signal_of_our_card() {
         let text = "Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n  wlan0: 0000   54.  -56.  -256        0      0      0      0     12        0\n";

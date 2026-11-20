@@ -6,7 +6,8 @@
 #
 # 产物（<输出目录> 里）：
 #   Image                      内核，两版面板和 Wi‑Fi 的固件编在里面
-#   qing-rg34xx-sp.dtb         屏 v1 的设备树；qing-rg34xx-sp-v2.dtb 是屏 v2 的
+#   qing-rg34xx-sp.dtb         屏 v1 的设备树；qing-rg34xx-sp-v2.dtb 是屏 v2 的；
+#                              *-lpddr3.dtb 是内存 LPDDR3 的（vdd-dram 1.2 V）
 #   u-boot-lpddr4.bin          SPL + BL31 + U-Boot，写到卡的 8 KiB 处；u-boot-lpddr3.bin 是内存 LPDDR3 的那份
 # 屏是哪一版、内存是哪种，到货才知道（docs/research/rg34xxsp-bringup-2026-11-10.md「查不到的」），两样都出。
 # 下载的包和源码树放 image/out/rg34xxsp-src，第二次只增量。删掉 <输出目录>/Image 或 u-boot-*.bin 就重做那一样。
@@ -81,20 +82,22 @@ if [ ! -f "$OUT/Image" ]; then
     grep -q "^$key=y" "$B/.config" || { echo "   没开上：$key" >&2; missing=1; }
   done
   grep -q '^CONFIG_DRM_SUN8I_DW_HDMI=y' "$B/.config" && { echo "   HDMI 还开着" >&2; missing=1; }
+  grep -q '^CONFIG_LOGO=y' "$B/.config" && { echo "   开机 logo 还开着" >&2; missing=1; }
+  grep -q '^CONFIG_RESET_GPIO=[ym]' "$B/.config" && { echo "   RESET_GPIO 还开着：Wi‑Fi 上不了电" >&2; missing=1; }
   [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
 
   echo "   编译（-j$JOBS，Image 和主线的 rg35xx-sp 设备树）"
   make -s -C "$K" O="$B" ARCH=arm64 -j"$JOBS" Image allwinner/sun50i-h700-anbernic-rg35xx-sp.dtb
-  # QingOS 自己的设备树：两版屏。用内核自己的 dtc，包含路径和内核编设备树时一样。
-  for dts in "$HERE"/*.dts; do
-    name=$(basename "$dts" .dts)
-    if cpp -nostdinc -I "$K/include" -I "$K/arch/arm64/boot/dts" -I "$K/arch/arm64/boot/dts/allwinner" -undef -D__DTS__ -x assembler-with-cpp "$dts" \
+  # QingOS 自己的设备树：两版屏，每版再出一份内存 LPDDR3 的（-lpddr3，vdd-dram 1.2 V）。用内核自己的 dtc，包含路径和内核编设备树时一样。
+  for dts in "$HERE"/*.dts; do for ddr in "" lpddr3; do
+    name=$(basename "$dts" .dts)${ddr:+-$ddr}
+    if cpp -nostdinc -I "$K/include" -I "$K/arch/arm64/boot/dts" -I "$K/arch/arm64/boot/dts/allwinner" -undef -D__DTS__ ${ddr:+-DQING_LPDDR3} -x assembler-with-cpp "$dts" \
       | "$B/scripts/dtc/dtc" -q -I dts -O dtb -i "$K/arch/arm64/boot/dts/allwinner" -o "$OUT/$name.dtb" - 2>"$OUT/$name.dtc.log"; then
       echo "   设备树：$name.dtb"; rm -f "$OUT/$name.dtc.log"
     else
       echo "   设备树 $name 没编出来：" >&2; head -5 "$OUT/$name.dtc.log" >&2; exit 1
     fi
-  done
+  done; done
   cp "$B/arch/arm64/boot/Image" "$OUT/Image"
   echo "   Image $(du -h "$OUT/Image" | cut -f1)"
 else

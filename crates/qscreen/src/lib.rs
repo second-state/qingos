@@ -745,6 +745,8 @@ pub(crate) struct View {
     pub uninstall_ask: Option<String>,
     /// 家只列整屏 app 时，最上面那行是第几个 app：多于 HOME_ROWS 个时，选中框挪到底再往下，列表往上滚一行。
     pub home_top: usize,
+    /// 上次开的整屏 app：家上按 Start 接着玩它。存在设置里（`view::SETTING_LAST_FULL`），重启也记得。
+    pub last_full: Option<String>,
     pub uninstall: Arc<dyn Fn(&str) -> anyhow::Result<()> + Send + Sync>,
     pub factory: Arc<dyn Fn() -> anyhow::Result<String> + Send + Sync>,
     /// 点了「回出厂系统」，等人再确定一次。
@@ -849,6 +851,7 @@ impl Default for View {
             knob: true,
             focus: None,
             home_top: 0,
+            last_full: None,
             volume: 100,
             bright: 100,
             toast: None,
@@ -930,6 +933,7 @@ impl Face {
             if let Some(n) = get(SETTING_BRIGHT) {
                 v.bright = n.clamp(view::BRIGHT_STEP, 100);
             }
+            v.last_full = st.setting(view::SETTING_LAST_FULL).ok().flatten().filter(|s| !s.is_empty());
         }
         v.footer = r.footer;
         v.info = r.info;
@@ -1124,6 +1128,20 @@ impl Face {
                                 continue;
                             }
                             Gesture::Chord(_) => continue,
+                            // 右摇杆推一下：系统界面上翻一页。游戏开着、没叠菜单层时不管（游戏以后自己读摇杆）。
+                            Gesture::Scroll(d) => {
+                                if v.full.is_none() || v.full_menu {
+                                    let picked = {
+                                        let h = hits.lock().unwrap();
+                                        view::page_step(&mut v, d > 0, &h.actions)
+                                    };
+                                    if let Some(act) = picked {
+                                        let st = store.lock().unwrap().clone();
+                                        view::act(&mut v, act, &bus2, st.as_deref());
+                                    }
+                                }
+                                continue;
+                            }
                             _ => {}
                         }
                         // 整屏页上：菜单键叠上系统层、再按收起；点屏也叠上（有触摸的设备靠它出来）。别的手势不给页。
@@ -1237,7 +1255,7 @@ impl Face {
                             }
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => view::menu_key(&mut v, &bus2),
-                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) => {}
+                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -1424,7 +1442,7 @@ impl Face {
                                 app.pause(false);
                                 full_on = Some(app.clone());
                             }
-                            app.set_buttons(input::BUTTONS.load(std::sync::atomic::Ordering::SeqCst));
+                            app.set_buttons(input::buttons());
                             let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                             let toast_moved = toast != full_toast;
                             if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want || toast_moved) {

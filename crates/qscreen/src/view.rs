@@ -683,7 +683,18 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 uninstall(v, &name, saves);
             }
         }
-        Act::OpenFull(name) => open_full(v, &name),
+        Act::OpenFull(name) => {
+            open_full(v, &name);
+            // 开成了：记下来，家上按 Start 接着玩它。
+            if v.full.as_ref().is_some_and(|f| f.0 == name) && v.last_full.as_deref() != Some(name.as_str()) {
+                if let Some(s) = store {
+                    if let Err(e) = s.set_setting(SETTING_LAST_FULL, &name) {
+                        eprintln!("[screen] 存不了上次开的 app：{e:#}");
+                    }
+                }
+                v.last_full = Some(name);
+            }
+        }
         Act::Market(p) => {
             // 从家进集市：拉一份新列表。
             if v.market_page.is_none() && p.is_some() {
@@ -862,6 +873,44 @@ pub enum SaveMode {
     Load,
 }
 
+/// 上次开的整屏 app 存在设置里的这一项。
+pub(crate) const SETTING_LAST_FULL: &str = "screen.last_full";
+
+/// 翻一页（`next` 往后，否则往前）：L1、R1 和右摇杆用。页上有翻页的按钮才翻，给出那个按钮的动作；家上直接挪 `home_top`。
+/// 设置的长列表看「往上翻」「往下翻」（`ListPage`），集市的列表看「<」「>」（同一栏、`top` 不一样的 `Market`）。
+pub(crate) fn page_step(v: &mut View, next: bool, actions: &[(u32, Act)]) -> Option<Act> {
+    use market::MarketPage as M;
+    if v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.home_full {
+        let total = home_items(v).len();
+        v.home_top = if next { (v.home_top + HOME_ROWS).min(total.saturating_sub(HOME_ROWS)) } else { v.home_top.saturating_sub(HOME_ROWS) };
+        v.focus = None;
+        return None;
+    }
+    let later = |a: &Act| -> Option<bool> {
+        match (a, v.market_page.as_ref()) {
+            (Act::ListPage(s), _) => Some(*s > v.list_scroll),
+            (Act::Market(Some(M::List { installed: i, top: t })), Some(M::List { installed: j, top })) if i == j && t != top => Some(t > top),
+            (Act::Market(Some(M::Nearby { top: t })), Some(M::Nearby { top })) if t != top => Some(t > top),
+            _ => None,
+        }
+    };
+    actions.iter().find(|(_, a)| later(a) == Some(next)).map(|(_, a)| a.clone())
+}
+
+/// 集市顶上三栏换一栏（L1 往左、R1 往右，到头不绕）。不在三栏上给 None。
+fn market_tab(v: &View, next: bool) -> Option<Act> {
+    use market::MarketPage as M;
+    let tabs = [M::List { installed: false, top: 0 }, M::List { installed: true, top: 0 }, M::Nearby { top: 0 }];
+    let at: usize = match v.market_page.as_ref()? {
+        M::List { installed: false, .. } => 0,
+        M::List { installed: true, .. } => 1,
+        M::Nearby { .. } => 2,
+        _ => return None,
+    };
+    let to = if next { (at + 1).min(2) } else { at.saturating_sub(1) };
+    (to != at).then(|| Act::Market(Some(tabs[to].clone())))
+}
+
 /// 屏上看得到的按钮，按出现的先后。十字键在这里面选（ADR 0031）。
 fn focusable<'a>(hits: &[qui::Hit], actions: &'a [(u32, Act)]) -> Vec<&'a (u32, Act)> {
     actions.iter().filter(|(id, _)| hits.iter().any(|h| h.id == *id)).collect()
@@ -895,10 +944,30 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
         v.focus = None;
         return None;
     }
+    // 系统界面上的几个键（游戏开着时这些键给游戏，不走到这里）：
+    // L1、R1 在集市换栏，别处翻页；Start 在家上接着玩上次那个；Select 看选中那个 app 在集市里的详情。
+    let home = v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.sys == Sys::None;
+    const SYNTH: u32 = u32::MAX; // 不是屏上哪个按钮按的：不画按下去的样子
+    if down & (crate::input::KEY_L1 | crate::input::KEY_R1) != 0 {
+        let next = down & crate::input::KEY_R1 != 0;
+        let act = if v.full.is_none() { market_tab(v, next) } else { None }.or_else(|| page_step(v, next, actions));
+        return act.map(|a| (SYNTH, a));
+    }
+    if home && down & crate::input::KEY_START != 0 {
+        let last = v.last_full.clone().filter(|n| (v.full_apps)().iter().any(|(a, _)| a == n));
+        return last.map(|n| (SYNTH, Act::OpenFull(n)));
+    }
     let list = focusable(hits, actions);
     let n = list.len();
     if n == 0 {
         return None;
+    }
+    if home && down & crate::input::KEY_SELECT != 0 {
+        let picked = v.focus.and_then(|i| list.get(i.min(n - 1)));
+        return match picked {
+            Some((id, Act::OpenFull(name))) if v.market.on => Some((*id, Act::Market(Some(market::MarketPage::Detail(name.clone()))))),
+            _ => None,
+        };
     }
     // 家只列整屏 app、多于三个：选中最后一行再往下，列表滚一行，选中框不动（第一行往上也一样）。
     if let (Some(i), true) = (v.focus, v.home_full && v.tab == Tab::Home && v.full.is_none()) {
@@ -1082,6 +1151,9 @@ pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
     }
     eprintln!("[call] {app} 停下了 {front}");
     v.calling = Some((app.to_string(), text.to_string(), text_zh.to_string(), Instant::now()));
+    // 有震动马达的掌机震两下：人没看着屏也知道（没有马达什么也不做）。
+    #[cfg(not(test))]
+    crate::input::buzz();
     // 选中框在「去看看」上：按 A 就去。刚叠上的一会儿按键不算（CALL_GRACE）。
     v.focus = Some(0);
     v.slots = None;
@@ -4715,6 +4787,80 @@ mod tests {
         press(&mut v, down);
         press(&mut v, down);
         assert_eq!(v.home_top, 0, "到头绕到切页按钮，列表回到最上面");
+    }
+
+    /// 掌机多出来的键在系统界面上：R1、L1 在集市换栏（到头不绕），家上翻页；Start 接着玩上次开的；Select 看选中那个的详情。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn handheld_extra_keys() {
+        use crate::input::{KEY_L1, KEY_R1, KEY_SELECT, KEY_START};
+        use market::MarketPage as M;
+        let _theme = theme_lock();
+        struct Nop;
+        impl crate::FullApp for Nop {
+            fn pause(&self, _: bool) {}
+            fn set_buttons(&self, _: u32) {}
+            fn draw(&self, _: &mut [u32], _: usize, _: usize, _: bool) -> bool {
+                false
+            }
+            fn shot(&self, _: usize) -> (Vec<u8>, usize, usize) {
+                (Vec::new(), 0, 0)
+            }
+            fn save(&self) -> anyhow::Result<Vec<u8>> {
+                Ok(Vec::new())
+            }
+            fn load(&self, _: &[u8]) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.home_full = true;
+        v.market.on = true;
+        v.full_apps = std::sync::Arc::new(|| ["a", "b", "c", "d", "e"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        let mut press = |v: &mut View, k: u32| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let hits = q.render(&tree.el, None);
+            nav(v, k, &hits, &tree.actions).map(|(_, act)| act)
+        };
+        // 家：还没开过 app，Start 不做事；开过以后 Start 接着玩它，没在跑的不开。
+        assert!(press(&mut v, KEY_START).is_none());
+        let bus = qcore::Bus::new();
+        act(&mut v, Act::OpenFull("c".into()), &bus, None);
+        assert_eq!(v.last_full.as_deref(), Some("c"));
+        v.full = None;
+        assert!(matches!(press(&mut v, KEY_START), Some(Act::OpenFull(ref n)) if n == "c"));
+        v.last_full = Some("gone".into());
+        assert!(press(&mut v, KEY_START).is_none(), "上次开的卸了");
+        // Select：选中框在第一行（a）上，去集市里 a 的详情。
+        press(&mut v, 1 << 1);
+        assert!(matches!(press(&mut v, KEY_SELECT), Some(Act::Market(Some(M::Detail(ref n)))) if n == "a"));
+        // 家上 R1 往下翻一页（三行），L1 翻回来。六格（五个 app 加集市）最多翻到第四格在最上面。
+        assert!(press(&mut v, KEY_R1).is_none());
+        assert_eq!(v.home_top, 3);
+        press(&mut v, KEY_R1);
+        assert_eq!(v.home_top, 3, "到底了");
+        press(&mut v, KEY_L1);
+        assert_eq!(v.home_top, 0);
+        // 集市的三栏：R1 往右，L1 往左，到头不动。
+        v.market_page = Some(M::List { installed: false, top: 0 });
+        assert!(press(&mut v, KEY_L1).is_none(), "最左一栏");
+        assert!(matches!(press(&mut v, KEY_R1), Some(Act::Market(Some(M::List { installed: true, top: 0 })))));
+        v.market_page = Some(M::Nearby { top: 0 });
+        assert!(press(&mut v, KEY_R1).is_none(), "最右一栏");
+        assert!(matches!(press(&mut v, KEY_L1), Some(Act::Market(Some(M::List { installed: true, top: 0 })))));
+    }
+
+    /// 右摇杆（和不在三栏上的 L1、R1）翻页：设置的长列表照「往上翻」「往下翻」走。
+    #[test]
+    fn page_step_follows_list_buttons() {
+        let mut v = View { tab: Tab::Settings, ..View::default() };
+        let acts = vec![(1, Act::ListPage(0)), (2, Act::ListPage(8))];
+        v.list_scroll = 4;
+        assert!(matches!(page_step(&mut v, true, &acts), Some(Act::ListPage(8))));
+        assert!(matches!(page_step(&mut v, false, &acts), Some(Act::ListPage(0))));
+        assert!(page_step(&mut v, true, &[(1, Act::ListPage(0))]).is_none(), "最后一页");
     }
 
     /// 掌机上填 Wi‑Fi 口令：五行键都在屏上，十字键上下按行走，A 打字。

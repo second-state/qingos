@@ -1,0 +1,8 @@
+[package]
+name = "qbootenv"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "U-Boot 的环境文件（uboot.env）：读、改、写，给两个槽记次数（ADR 0053）"
+
+[dependencies]

@@ -8,8 +8,10 @@
 # 卡上的样子（照 ROCKNIX，见 docs/research/rg34xxsp-bringup-2026-11-10.md 第 5.4 节）：
 #   0          MBR
 #   8 KiB      u-boot-<DDR>.bin（BROM 从这里读 SPL）
-#   16 MiB 起  分区 1，FAT32，卷标 QING：Image、initramfs.cpio.gz、这台用的 dtb、extlinux/extlinux.conf
-#   紧接着     分区 2，ext4，卷标 qing-state：状态盘，数据盘（qing-data-device.squashfs，改名 qing-data.squashfs）放在里面
+#   16 MiB 起  分区 1，FAT32，卷标 QING：boot.scr（选槽，ADR 0053 第 7 条），a/ 和 b/ 两个槽。
+#              槽里是 Image、initramfs.cpio.gz、这台用的 dtb、qing-data.squashfs（数据盘跟着槽走）。
+#              出厂只写 a，b 空着，第一次在线升级写 b。uboot.env 由 boot.scr 第一次开机时 saveenv 写出来。
+#   紧接着     分区 2，ext4，卷标 qing-state：状态盘
 # 产物 <输出目录>/qing-rg34xxsp.img。写卡：dd if=qing-rg34xxsp.img of=/dev/rdiskN bs=4m（先 diskutil list 看清是哪块）。
 set -euo pipefail
 OUT=$(realpath -m "${1:?输出目录}")
@@ -24,26 +26,20 @@ BOOT_MB=${BOOT_MB:-256}
 STATE_MB=${STATE_MB:-1024}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
-# 分区 1：FAT32。U-Boot 的 distro boot 找 extlinux/extlinux.conf。
-cat > "$W/extlinux.conf" <<EOF
-DEFAULT qing
-TIMEOUT 0
-LABEL qing
-  LINUX /Image
-  INITRD /initramfs.cpio.gz
-  FDT /$DTB
-  APPEND console=ttyS0,115200 init=/init
-EOF
+# 分区 1：FAT32。U-Boot 的 distro boot 没找到 extlinux/extlinux.conf 就跑 boot.scr，它选槽（boot.cmd）。
+HERE=$(cd "$(dirname "$0")" && pwd)
+sed "s/@FDT_FILE@/$DTB/" "$HERE/boot.cmd" > "$W/boot.cmd"
+python3 -I "$HERE/mkscr.py" "$W/boot.cmd" "$W/boot.scr"
 truncate -s "${BOOT_MB}M" "$W/boot.img"
 mkfs.vfat -F 32 -n QING "$W/boot.img" >/dev/null
-mmd -i "$W/boot.img" ::/extlinux
-mcopy -i "$W/boot.img" "$W/extlinux.conf" ::/extlinux/extlinux.conf
-mcopy -i "$W/boot.img" "$OUT/Image" "$OUT/initramfs.cpio.gz" "$OUT/$DTB" ::/
+mcopy -i "$W/boot.img" "$W/boot.scr" ::/boot.scr
+mmd -i "$W/boot.img" ::/a ::/b
+mcopy -i "$W/boot.img" "$OUT/Image" "$OUT/initramfs.cpio.gz" "$OUT/$DTB" ::/a/
+# 真设备用的那份数据盘（字体，没有测试录音），qinit 认的名字是 qing-data.squashfs。
+[ -f "$OUT/qing-data-device.squashfs" ] && mcopy -i "$W/boot.img" "$OUT/qing-data-device.squashfs" ::/a/qing-data.squashfs
 
-# 分区 2：状态盘。qinit 按卷标 qing-state 找它，数据盘在它的根上。
+# 分区 2：状态盘。qinit 按卷标 qing-state 找它。
 mkdir -p "$W/state"
-# 真设备用的那份数据盘（字体，没有测试录音），qinit 认的名字是 qing-data.squashfs。和 UNO Q 的 install.sh 一样。
-[ -f "$OUT/qing-data-device.squashfs" ] && cp "$OUT/qing-data-device.squashfs" "$W/state/qing-data.squashfs"
 truncate -s "${STATE_MB}M" "$W/state.img"
 mkfs.ext4 -q -F -L qing-state -d "$W/state" "$W/state.img"
 

@@ -57,10 +57,12 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **固件编进内核**（`CONFIG_EXTRA_FIRMWARE`）：面板驱动按 compatible 找 `panels/<compatible>.panel`，根文件系统里不用放 `/lib/firmware`。
 - **BL31 用原版**：ROCKNIX 的深睡补丁只在休眠时要。我们合盖只停 app、不睡整机（ADR 0030 第 22 条）。
 - **U-Boot**：LPDDR4 用主线的 `anbernic_rg35xx_h700_defconfig`，LPDDR3 用 ROCKNIX 的配置加它的 TPR6 补丁。都把 `BOOTDELAY` 设成 0。
+- **两个槽**（ADR 0053 第 7 条）：启动分区上 `boot.cmd` 编成的 `boot.scr` 选槽，次数存在 `uboot.env`。槽是 `a/`、`b/`，数据盘跟着槽走。
+  qinit 跑满 20 秒记成功（`qbootenv`），在线升级写另一个槽。一个槽连着三次没起来，就起另一个。
 
 ## 还没做的
 
-- 在线升级：板子上还没有 A/B 两个槽。现在换系统就是重写卡。
+- 两个槽还没在真机上测过：坏槽三次后退回、写 `uboot.env` 时断电。
 - Wi‑Fi 起不来时重新绑驱动、关省电（ROCKNIX 开机后 10、20、30 秒各查一次）。qnet 要做，到板子上看要不要。
 - 摇杆、振动、第二张卡、USB OTG、休眠。
 - 串口在测试点上（PH0 TX、PH1 RX，115200），到货找位置、焊线。

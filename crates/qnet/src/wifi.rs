@@ -65,7 +65,15 @@ pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
         std::thread::sleep(Duration::from_secs(1));
     }
     // 被打断（回 false）也照样读：内核留着上一次的结果。
-    s.wait_scan_done(idx, deadline)?;
+    // 等超时也读：连着网时网卡每个信道都要离开再回来，SDIO 的 rtw88 十秒扫不完（11-19 RG34XXSP），
+    // 内核里已经有的结果照样能用。一个都没有才算扫不了。
+    if let Err(e) = s.wait_scan_done(idx, deadline) {
+        let found = networks(s.scan_results(idx)?);
+        if found.is_empty() {
+            return Err(e);
+        }
+        return Ok(found);
+    }
     Ok(networks(s.scan_results(idx)?))
 }
 

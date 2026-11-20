@@ -297,7 +297,13 @@ impl TextSystem {
                 b.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(n)));
             }
             let attrs = self.attrs(st);
-            b.set_text(text, &attrs, Shaping::Advanced, None);
+            // 点阵字没有 U+2010、U+2011（「Wi‑Fi」里的不换行连字符），画出来是空的，退成 U+002D。
+            let shown = if crate::theme::current().pixel && text.contains(['\u{2010}', '\u{2011}']) {
+                std::borrow::Cow::Owned(text.replace(['\u{2010}', '\u{2011}'], "-"))
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            };
+            b.set_text(&shown, &attrs, Shaping::Advanced, None);
             b.shape_until_scroll(&mut self.fs, true);
             self.layouts.insert(key.clone(), b);
         }

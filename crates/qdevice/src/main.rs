@@ -201,14 +201,22 @@ async fn main() -> Result<()> {
     };
     #[cfg(not(feature = "screen"))]
     let face: Option<()> = None;
+    // 真机上（QING_BOOT）每一步记一行开机后几秒：开机慢时看得出慢在哪一步（11-19 RG34XXSP 上有 29 秒不知道在等什么）。
+    let boot_log = |step: &str, done: bool| {
+        if std::env::var_os("QING_BOOT").is_some() {
+            let secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
+            eprintln!("[boot] {step}{} · 开机 {secs:.2} 秒", if done { "好了" } else { "开始" });
+        }
+    };
     #[cfg(feature = "screen")]
     let boot = |step: &str, done: bool| {
+        boot_log(step, done);
         if let Some(f) = &face {
             f.boot(step, done);
         }
     };
     #[cfg(not(feature = "screen"))]
-    let boot = |_: &str, _: bool| {};
+    let boot = boot_log;
 
     // 测试钩子：先起一个程序（QEMU 里是测试盘上的热点程序）。
     if let Some(line) = exec {
@@ -265,14 +273,15 @@ async fn main() -> Result<()> {
 
     // 用卡上的文件连上了无线（拿到地址才算；开机没拿到、后来重连上也算）：和屏上连上一样存下，再记下这份文件。
     if let Some(w) = card_wifi.clone() {
-        let (store, psk_file) = (store.clone(), cfg.net.wifi_psk_file.clone());
+        let (store, psk_file, net) = (store.clone(), cfg.net.wifi_psk_file.clone(), cfg.net.clone());
         tokio::spawn(async move {
             let on_wifi = || qnet::current().is_some_and(|i| i.lease_secs > 0 && std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.ifname)).exists());
             for _ in 0..600 {
                 if on_wifi() {
                     let saved = qcore::model::write_key(&psk_file, &w.psk)
                         .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &w.ssid))
-                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_CARD, &w.mark));
+                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_CARD, &w.mark))
+                        .and_then(|_| crate::wifi::remember(&net, &w.ssid, &w.psk));
                     match saved {
                         Ok(()) => println!("{DIM}用卡上的文件连上了 {}，存下了{RESET}", w.ssid),
                         Err(e) => println!("{DIM}用卡上的文件连上了 {}，可是没存住：{e:#}{RESET}", w.ssid),
@@ -297,14 +306,14 @@ async fn main() -> Result<()> {
             }
             None => None,
         };
-        #[cfg(feature = "screen")]
-        let wifi_ssid = wifi.as_ref().map(|w| w.ssid.clone());
-        match qnet::bring_up(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
+        // 连上过的网：想连的那个附近没有时（换了地方），连附近有的。
+        crate::wifi::load_at_boot(&cfg.net, wifi.as_ref());
+        match qnet::bring_up_known(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
             Ok(info) => {
                 println!("{DIM}联网：{info}{RESET}");
                 boot("联网", true);
                 #[cfg(feature = "screen")]
-                if let (Some(f), Some(ssid)) = (&face, wifi_ssid) {
+                if let (Some(f), Some(ssid)) = (&face, qnet::wifi_ssid()) {
                     // 配了 Wi‑Fi 也可能走的有线（没有无线网卡）：看联上的那块是不是无线的。
                     if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
                         let ip = info.ip.to_string();
@@ -360,6 +369,7 @@ async fn main() -> Result<()> {
     model.set_secrets(qconsole::secret_values(&specs, &store));
 
     // 音频进程：声卡。没开就只能打字。
+    boot_log("音频", false);
     let audio = if cfg.audio.enabled {
         match qmcp::AudioProcess::spawn(&cfg.audio, bus.clone()).await {
             Ok(p) => Some(p),
@@ -371,6 +381,7 @@ async fn main() -> Result<()> {
     } else {
         None
     };
+    boot_log("音频", true);
     // 整屏 app 的声音交给音频进程（ADR 0030）。没有整屏 app 时什么也不发。
     if audio.is_some() {
         let apps = apps.clone();
@@ -704,8 +715,6 @@ async fn main() -> Result<()> {
     if cfg.net.dhcp {
         let net = cfg.net.clone();
         #[cfg(feature = "screen")]
-        let store = store.clone();
-        #[cfg(feature = "screen")]
         let h = face.as_ref().map(|f| f.wifi_handle());
         #[cfg(feature = "screen")]
         let pair = console.as_ref().map(|c| (format!("http://{}/", shown_addr(&c.addr)), c.code.clone()));
@@ -724,7 +733,8 @@ async fn main() -> Result<()> {
                     if let Some(h) = &h {
                         h.online(pair.clone());
                         if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
-                            let ssid = store.setting(qcore::config::SETTING_WIFI_SSID).ok().flatten().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| net.wifi_ssid.clone());
+                            // 重连时可能换成了附近别的、连上过的网（qnet::bring_up_known）：照真连着的写。
+                            let ssid = qnet::wifi_ssid().unwrap_or_else(|| net.wifi_ssid.clone());
                             let ip = info.ip.to_string();
                             h.update(|w| w.current = Some((ssid, ip)));
                         }
@@ -979,11 +989,16 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, wpa2: n.wpa2 }).collect();
                 w.busy = None;
                 w.note.clear();
+                w.note_ok = false;
             }),
-            Err(e) => h.update(|w| {
-                w.busy = None;
-                w.note = format!("扫不了：{e:#}");
-            }),
+            Err(e) => {
+                let en = h.en();
+                h.update(|w| {
+                    w.busy = None;
+                    w.note = if en { format!("Could not scan: {e:#}") } else { format!("扫不了：{e:#}") };
+                    w.note_ok = false;
+                })
+            }
         },
         qscreen::WifiReq::Join { ssid, psk } => {
             println!("{DIM}屏上连 Wi‑Fi「{ssid}」{RESET}");
@@ -996,6 +1011,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     h.update(|w| {
                         w.busy = None;
                         w.current = Some((ssid.clone(), ip));
+                        w.note_ok = saved.is_ok();
                         w.note = match (saved, en) {
                             (Ok(()), false) => format!("连上 {ssid} 了。下次开机也连它。"),
                             (Ok(()), true) => format!("Connected to {ssid}. It connects again at startup."),
@@ -1018,6 +1034,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     h.update(|w| {
                         w.busy = None;
                         w.note = why;
+                        w.note_ok = false;
                         w.current = back.map(|(s, i)| (s, i.ip.to_string()));
                     });
                 }

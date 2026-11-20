@@ -11,6 +11,7 @@ pub mod debug;
 pub mod market;
 pub mod nearby;
 pub mod ota;
+pub mod release;
 mod page;
 
 use anyhow::{Context, Result};
@@ -711,6 +712,58 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(r).write(&mut sock).await
         }
+        ("POST", "/api/update/channel") => {
+            // 换更新通道（VibePlay ADR 0001 第 2 条）：只在开发者模式下能换，别人只用出厂的通道。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let ch = body["channel"].as_str().map(str::trim).unwrap_or("");
+            let r = if !qcore::dev_mode() {
+                json!({"ok":false,"error":"开发者模式下才能换通道"})
+            } else if ch.is_empty() || !ch.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-') {
+                json!({"ok":false,"error":"通道名只能有小写字母、数字和 -（比如 beta、stable）"})
+            } else {
+                match inner.deps.store.set_setting(qcore::config::SETTING_UPDATE_CHANNEL, ch) {
+                    Ok(()) => json!({"ok":true,"channel":ch}),
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("GET", "/api/update") | ("POST", "/api/update") => {
+            // 自己查更新（ADR 0053 第 5 条）：GET 只查，POST 查到新的就下载、写槽。重启要人点。
+            let Some(me) = update_ident(&inner) else {
+                return Response::json(json!({"ok":false,"error":"这个镜像没有 [update]，不自己查更新"}))
+                    .write(&mut sock)
+                    .await;
+            };
+            let base = inner.deps.cfg.update.url.clone();
+            let lang = inner.deps.cfg.device.language.clone();
+            let install = req.method == "POST";
+            let r = match release::fetch(&base, &me).await {
+                Err(e) => json!({"ok":false,"error":format!("查不了更新：{e:#}"),"version":me.version,"channel":me.channel}),
+                Ok(m) => {
+                    let newer = release::newer(&m.version, &me.version);
+                    let mut r = json!({
+                        "ok": true, "version": me.version, "channel": me.channel,
+                        "latest": m.version, "newer": newer, "notes": m.note(&lang), "build": m.build,
+                    });
+                    if install && newer {
+                        match release::install(&base, &m, &inner.deps.bus).await {
+                            Ok(msg) => {
+                                inner.deps.bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
+                                r["message"] = json!(msg);
+                            }
+                            Err(e) => {
+                                let msg = format!("升级没成：{e:#}");
+                                inner.deps.bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
+                                r = json!({"ok":false,"error":msg});
+                            }
+                        }
+                    }
+                    r
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/ota") => {
             // 升级：从网址拿新系统写进另一个槽。慢（下载几十 MB），做完再回。
             let body: Value = req.json().unwrap_or(Value::Null);
@@ -1001,6 +1054,17 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
     }
 }
 
+/// 这台设备是谁（`[update]`），通道用设置里换过的。
+fn update_ident(inner: &Inner) -> Option<release::Ident> {
+    let mut me = release::Ident::from_cfg(&inner.deps.cfg.update)?;
+    if let Ok(Some(c)) = inner.deps.store.setting(qcore::config::SETTING_UPDATE_CHANNEL) {
+        if !c.trim().is_empty() {
+            me.channel = c.trim().to_string();
+        }
+    }
+    Some(me)
+}
+
 fn state(inner: &Inner) -> Value {
     let cfg = &inner.deps.cfg;
     let live = inner.live.lock().unwrap();
@@ -1009,6 +1073,9 @@ fn state(inner: &Inner) -> Value {
     json!({
         "device": cfg.device.name,
         "version": qcore::VERSION,
+        // 产品版本和两个仓库的提交（ADR 0053 第 2 条）：人看的是这个。没有 [update] 的镜像是空的。
+        "product_version": cfg.update.version,
+        "build": cfg.update.build,
         "user": cfg.user.name,
         "uptime_secs": inner.started.elapsed().as_secs(),
         "ring": ring_name(live.ring),

@@ -19,6 +19,7 @@ qbridge = { path = "../qbridge" }
 qconsole = { path = "../qconsole" }
 libc = "0.2"
 serde_json.workspace = true
+sha2 = "0.10"
 qscreen = { path = "../qscreen", optional = true }
 
 # 设备上（musl）换掉 musl 自带的分配器：它多线程时有一把全局锁，四条线程分配内存慢十几倍（ADR 0015）。

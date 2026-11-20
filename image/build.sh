@@ -255,11 +255,32 @@ print("\n".join(args))
 PY2
   echo "   运动进程：$(basename "$MOTION_ROBOT")，电机 $(sed -n 4p "$ROOT/etc/qmotion.args")"
 fi
+# 自己查更新（ADR 0053 第 3 条）：产品写了 [update]，这里加一行 build，记下两个仓库的提交。
+# 产品的提交带 -dirty 时说明没提交的改动也进了镜像：这样的镜像不该发布（qing ota release 不管，产品的发布脚本查）。
+rev() { local h; h=$(git -C "$1" rev-parse --short HEAD 2>/dev/null) || { echo unknown; return; }; git -C "$1" diff --quiet HEAD 2>/dev/null && echo "$h" || echo "$h-dirty"; }
+python3 - "$MERGED" "$(rev .)" "${PDIR:+$(rev "$PDIR")}" <<'PY2'
+import re, sys, tomllib
+path, qingos, product_rev = sys.argv[1], sys.argv[2], sys.argv[3]
+text = open(path).read()
+upd = tomllib.loads(text).get("update")
+if upd is not None:
+    if "build" in upd:
+        sys.exit("[update] 的 build 由 image/build.sh 写，产品的 qing.toml 不要写")
+    build = f"qingos {qingos}" + (f" · {upd.get('product', 'product')} {product_rev}" if product_rev else "")
+    text = re.sub(r"(?m)^\[update\]\s*$", f'[update]\nbuild = "{build}"', text, count=1)
+    open(path, "w").write(text)
+    print(f"   更新：{build}")
+PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
-# 升级公钥：image/ota-keys/ 下的都带上（设备只装这几把私钥签过的升级包）。
+# 升级公钥（设备只装这几把私钥签过的升级包）：产品有 update-keys/ 就只带产品的（产品自己一把，ADR 0053 第 3 条），
+# 没有就带 image/ota-keys/ 下的。
 # QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。
 mkdir -p "$ROOT/etc/qing-ota"
-cp image/ota-keys/*.pub "$ROOT/etc/qing-ota/" 2>/dev/null || true
+if [ -n "$PDIR" ] && ls "$PDIR"/update-keys/*.pub >/dev/null 2>&1; then
+  cp "$PDIR"/update-keys/*.pub "$ROOT/etc/qing-ota/"
+else
+  cp image/ota-keys/*.pub "$ROOT/etc/qing-ota/" 2>/dev/null || true
+fi
 if [ "${ARCH:-}" != arm64 ]; then
   [ -f image/out/ota-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/ota-test.pem
   openssl pkey -in image/out/ota-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-ota/qemu-test.pub"

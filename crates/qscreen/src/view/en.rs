@@ -31,6 +31,47 @@ pub(crate) fn tr_any(s: &str) -> String {
     }
 }
 
+/// 升级的进度和结果（qconsole 的 ota、release 发来的中文句子，带文件名、槽、版本）：英文界面上换成英文。
+/// 认不出的照原样；错误的细节只换开头那几个字（11-20 真机上英文界面的升级页写中文）。
+pub(crate) fn upgrade_text(s: &str) -> String {
+    if !en() {
+        return s.to_string();
+    }
+    // 按发布清单升级的前面有「vibeplay 1.0.3：」。
+    let (head, rest) = match s.find("：升级写好了") {
+        Some(i) => (format!("{}: ", &s[..i]), &s[i + "：".len()..]),
+        None => (String::new(), s),
+    };
+    let after = |p: &str| rest.strip_prefix(p);
+    let body = if let Some(r) = after("升级写好了：") {
+        // 4 个文件进了槽 b，下次开机试它，三次起不来就退回槽 a
+        let n = r.split(' ').next().unwrap_or("");
+        let slot = |key: &str| r.split(key).nth(1).and_then(|t| t.chars().next()).map(String::from).unwrap_or_default();
+        // 标题已经是「Update ready」，下面一句说了三次起不来会退回：这里只说写到了哪。
+        format!("{n} files written to slot {}", slot("进了槽 "))
+    } else if let Some(r) = after("下载 ") {
+        // initramfs.cpio.gz（2 / 4）
+        format!("Downloading {}", r.replace('（', " (").replace('）', ")"))
+    } else if let Some(r) = after("装 ") {
+        format!("Installing {r}")
+    } else if let Some(r) = after("改启动的顺序，下次开机先试槽 ") {
+        format!("Boot order changed: the next start tries slot {r}")
+    } else if let Some(r) = after("写启动项，下次开机进槽 ") {
+        format!("Boot entry written: the next start uses slot {r}")
+    } else if let Some(r) = after("升级没成：") {
+        format!("Update failed: {r}")
+    } else if let Some(r) = after("查不了更新：") {
+        format!("Can't check for updates: {r}")
+    } else if rest == "取清单" {
+        "Getting the file list".into()
+    } else if rest == "清单的签名对" {
+        "File list signature is good".into()
+    } else {
+        return s.to_string();
+    };
+    format!("{head}{body}")
+}
+
 /// 中文、英文各一句，按现在的语言挑一句。两句都先拼好。
 pub(crate) fn pick<T>(zh: T, en_: T) -> T {
     if en() { en_ } else { zh }

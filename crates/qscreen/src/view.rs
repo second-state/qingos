@@ -3934,7 +3934,7 @@ fn update_row(v: &View, b: &mut B, form: Form) -> El {
     } else if u.installed {
         pick(format!("{} 写好了，重启就是新的", u.latest.as_deref().unwrap_or("")), format!("{} is ready. Restart to use it", u.latest.as_deref().unwrap_or("")))
     } else if !u.note.is_empty() {
-        u.note.clone()
+        en::upgrade_text(&u.note)
     } else {
         match (&u.latest, u.newer) {
             (Some(l), true) => pick(format!("{now} · 有新版 {l}"), format!("{now} · {l} is out")),
@@ -3971,7 +3971,7 @@ fn upgrading(text: &str, done: bool, b: &mut B, landscape: bool) -> El {
         El::col(vec![
             El::Progress { value, w: Len::Fill(1.0) },
             El::Space(0.0, 18.0),
-            El::text(text, TextStyle::new(fs_body(), ink()).lines(2)),
+            El::text(en::upgrade_text(text), TextStyle::new(fs_body(), ink()).lines(2)),
             El::Space(0.0, 10.0),
             El::text(
                 tr(if done { "重启一次就是新的。三次起不来会退回现在这版。" } else { "别断电。授权、设置、记住的事都不动。" }),
@@ -4301,6 +4301,27 @@ mod tests {
         assert!(rx.try_recv().is_err());
         act(&mut v, Act::UpgradeDone(true), &bus, None);
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「重启」：重启");
+    }
+
+    /// 英文界面上升级的进度和结果是英文（11-20 真机上英文界面的升级页写中文）。
+    #[test]
+    fn upgrade_text_in_english() {
+        en::set("en");
+        let cases = [
+            ("vibeplay 1.0.3：升级写好了：4 个文件进了槽 b，下次开机试它，三次起不来就退回槽 a", "vibeplay 1.0.3: 4 files written to slot b"),
+            ("升级写好了：3 个文件进了槽 a，下次开机试它，三次起不来就退回槽 b", "3 files written to slot a"),
+            ("下载 initramfs.cpio.gz（2 / 4）", "Downloading initramfs.cpio.gz (2 / 4)"),
+            ("装 vibeplay 1.0.3", "Installing vibeplay 1.0.3"),
+            ("改启动的顺序，下次开机先试槽 b", "Boot order changed: the next start tries slot b"),
+            ("升级没成：Image 校验不对", "Update failed: Image 校验不对"),
+            ("查不了更新：连不上", "Can't check for updates: 连不上"),
+            ("别的话", "别的话"),
+        ];
+        for (zh, want) in cases {
+            assert_eq!(en::upgrade_text(zh), want);
+        }
+        en::set("zh");
+        assert_eq!(en::upgrade_text(cases[0].0), cases[0].0, "中文界面照原样");
     }
 
     /// 菜单键：game 的家上开设置，设置里再按回家；别的机型只回家。

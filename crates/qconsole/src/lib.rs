@@ -736,7 +736,15 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             };
             let base = inner.deps.cfg.update.url.clone();
-            let lang = inner.deps.cfg.device.language.clone();
+            // 说明照屏上设的语言（设置里改过的存在 store），没改过照 qing.toml。
+            let lang = inner
+                .deps
+                .store
+                .setting(qcore::config::SETTING_LANGUAGE)
+                .ok()
+                .flatten()
+                .filter(|v| !v.trim().is_empty())
+                .unwrap_or_else(|| inner.deps.cfg.device.language.clone());
             let install = req.method == "POST";
             let r = match release::fetch(&base, &me).await {
                 Err(e) => json!({"ok":false,"error":format!("查不了更新：{e:#}"),"version":me.version,"channel":me.channel}),

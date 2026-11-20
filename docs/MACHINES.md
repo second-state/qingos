@@ -12,6 +12,7 @@
 |---|---|---|
 | Arduino UNO Q | `image/board/unoq/` | `desk`、`headless`、`vibeduck`；QEMU 里 `handheld` 也借它的内核 |
 | Anbernic RG 34XXSP 的主板（全志 H700） | `image/board/rg34xxsp/` | `game` |
+| SpacemiT MUSE Pi Pro（M1，riscv64） | `image/board/musepipro/` | `headless`（还没上过真板子） |
 
 ## 参考机型（在 qingos 里）
 

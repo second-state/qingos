@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-16）
+## 现在到哪了（2026-11-20）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -54,6 +54,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   产品叫 DrRobotics（名字还没定，商标要查），在私有仓库 longzhi/drrobotics：机型、机器人配置、机器人 app。
   下一步：dragon 先买开发板 Radxa ROCK 5 ITX（11-16 定，不买机器人）。到了加板子 `rock5itx`（主线内核加 `PREEMPT_RT`），量运动进程准不准时。
   以后要硬件：真电机、安全 MCU；真机器人还要估计身体的速度。
+- **MUSE Pi Pro**（板子 `musepipro`，SpacemiT M1，riscv64，11-20 加的）：第一块 riscv64 的板子。主线 7.3 内核加厂商的引导链，从 SD 卡开机，不动 eMMC。
+  `ARCH=riscv64 image/docker/build.sh` 出 SD 卡镜像。QEMU 的 riscv64 virt 里能开机，`ARCH=riscv64 image/smoke.sh` 过。还没上真板子。
+  主线上没有 Wi‑Fi、HDMI、声卡：先走网线、USB 声卡、没屏。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

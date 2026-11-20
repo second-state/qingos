@@ -1659,3 +1659,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 查了官方 MicroDuck 的扩展板（Pollen 的 elec_RPI_Robot_HAT）：没有 MCU，Linux 直接管舵机；能直接打板；40 针对得上 A7Z。
 - 方案：从它改出鸭子扩展板，加一颗 MCU，ADR 0021 的第 7 条不用改。IMU 先不定，两条路都写了。
 - 都在 vibeduck 的 `machine/hat.md` 和 `machine/boards.md`（vibeduck 的 PR #2）。没上板验。
+
+## 2026-11-20 板子 musepipro（MUSE Pi Pro，riscv64）
+
+- dragon 手上有一块 MUSE Pi Pro（SpacemiT M1，出厂系统 Bianbu 2.3.3，内核 6.6.63）。要在上面跑 QingOS。
+- 加了 riscv64：`ARCH=riscv64` 出镜像，`image/board/musepipro` 是板子。内核用主线 7.3，引导链用厂商的（FSBL、OpenSBI、U-Boot），从源码编。
+- 从 SD 卡开机，不动 eMMC 上的 Bianbu。厂商 U-Boot 从 bootfs 导入 `env_k1-x.txt`，那里把 bootcmd 换成读 `boot.scr`。
+  两个槽和 rg34xxsp 一样。次数用 `env export -c` 和 `fatwrite` 写成启动分区上的 `uboot.env`，qinit 不用改。
+- 碰到的两件事：
+  - libc 0.2.190 的 musl riscv64 少 wasmtime 要的 `REG_PC` 这几个常量。riscv64 的镜像用打过补丁的一份（image/rv64-libc），别的架构不变。
+  - Cranelift 0.135 在 riscv64 上没有 V 扩展时编不了我们的 app（编译器 unreachable，进程退出）。qwasm-compile 给 riscv64 写明 V、Zba、Zbb、Zbs。
+    QEMU 里的 CPU 也照板子给这几样（`image/run.sh`）。QEMU 8.2 的 `-cpu max` 加 7.3 的内核开不了机。
+- smoke.sh 抠控制台口令的 grep 加了 `-a`（LESSONS.md）。
+- 验了：riscv64 的用户态在 qemu-riscv64 里跑；QEMU 的 riscv64 virt 里开机，八个 app 的 riscv64 本机码都装上。
+  smoke.sh 在没屏的测试机型上过了 72 项。错的 6 项都要屏或家庭时光屏的 app，那个测试机型没有。SD 卡镜像的分区表、bootinfo、启动分区的文件都查过。
+- 没验：真板子（BROM 认不认卡、厂商 U-Boot 导不导 `env_k1-x.txt`、主线内核在板子上起不起来）；两个槽的退回；Mac 上用容器出一遍镜像。
+- 云端会话出镜像的环境和 Mac 的容器不一样（rustup 拿不到 riscv64 的 std，用的是 apt 的 rust-src 加 build-std）。Mac 上的容器照 Dockerfile 走，没在这次验。
+

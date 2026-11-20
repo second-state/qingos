@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# 板子 musepipro（SpacemiT MUSE Pi Pro）：内核、设备树、引导链（FSBL、OpenSBI、U-Boot）。
+# 在 qing-build 容器里跑，BOARD=musepipro ARCH=riscv64 image/docker/build.sh 会调它。
+#
+#   image/board/musepipro/build.sh <输出目录>
+#
+# 产物（<输出目录> 里）：
+#   Image                 内核（主线 7.3），驱动都编在里面，不装模块
+#   k1-musepi-pro.dtb     主线的设备树
+#   bootinfo_sd.bin       BROM 从 SD 卡第 0 字节读的头，说 FSBL 在哪
+#   FSBL.bin              厂商 U-Boot 的 SPL（加了 BROM 认的头）
+#   fw_dynamic.itb        厂商的 OpenSBI
+#   u-boot.itb            厂商的 U-Boot（打开了 FAT 写，boot.scr 要存次数）
+# 源码放 image/out/musepipro-src，第二次只增量。删掉 <输出目录> 里的哪个产物就重做哪一样。
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=versions.sh
+. "$HERE/versions.sh"
+OUT=$(realpath -m "${1:?输出目录}")
+SRC=$(realpath -m "${MP_SRC:-$HERE/../../out/musepipro-src}")
+mkdir -p "$OUT" "$SRC"
+export CROSS_COMPILE=${CROSS_COMPILE:-riscv64-linux-gnu-}
+JOBS=${JOBS:-$(nproc)}
+
+# 取一个仓库的某个提交（浅取）。已经是这个提交就不动。
+checkout() {
+  local git=$1 rev=$2 dir=$3
+  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" != "$rev" ]; then
+    rm -rf "$dir"; mkdir -p "$dir"
+    git -C "$dir" init -q
+    git -C "$dir" fetch -q --depth 1 "$git" "$rev"
+    git -C "$dir" -c advice.detachedHead=false checkout -q FETCH_HEAD
+  fi
+}
+
+# ---- 内核 ----
+if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
+  K=$SRC/linux-$LINUX_TAG
+  if [ ! -f "$K/Makefile" ]; then
+    echo "   内核源码 $LINUX_TAG（浅克隆）"
+    git clone -q --depth 1 --branch "$LINUX_TAG" "$LINUX_GIT" "$K"
+  fi
+  B=$K/build-musepipro
+  echo "   配置：defconfig + board/musepipro/kernel.config"
+  make -s -C "$K" O="$B" ARCH=riscv defconfig >/dev/null
+  "$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$HERE/kernel.config" >/dev/null
+  make -s -C "$K" O="$B" ARCH=riscv olddefconfig >/dev/null
+  missing=0
+  for key in $(grep '^CONFIG_.*=y' "$HERE/kernel.config" | sed 's/=y//'); do
+    grep -q "^$key=y" "$B/.config" || { echo "   没开上：$key" >&2; missing=1; }
+  done
+  grep -q '^CONFIG_LOGO=y' "$B/.config" && { echo "   开机 logo 还开着" >&2; missing=1; }
+  [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
+  echo "   编译（-j$JOBS，Image 和 $LINUX_DTB）"
+  make -s -C "$K" O="$B" ARCH=riscv -j"$JOBS" Image "$LINUX_DTB"
+  cp "$B/arch/riscv/boot/Image" "$OUT/Image"
+  cp "$B/arch/riscv/boot/dts/$LINUX_DTB" "$OUT/k1-musepi-pro.dtb"
+  echo "   Image $(du -h "$OUT/Image" | cut -f1)"
+else
+  echo "   已有 $OUT/Image（删掉它就会重做）"
+fi
+
+# ---- OpenSBI ----
+if [ ! -f "$OUT/fw_dynamic.itb" ]; then
+  S=$SRC/opensbi
+  checkout "$OPENSBI_GIT" "$OPENSBI_REV" "$S"
+  echo "   OpenSBI（厂商的 k1_defconfig）"
+  make -s -C "$S" PLATFORM=generic PLATFORM_DEFCONFIG=k1_defconfig -j"$JOBS" >/dev/null
+  cp "$S/build/platform/generic/firmware/fw_dynamic.itb" "$OUT/fw_dynamic.itb"
+else
+  echo "   已有 $OUT/fw_dynamic.itb（删掉它就会重做）"
+fi
+
+# ---- U-Boot（FSBL 和 u-boot.itb 一起出） ----
+if [ ! -f "$OUT/u-boot.itb" ] || [ ! -f "$OUT/FSBL.bin" ] || [ ! -f "$OUT/bootinfo_sd.bin" ]; then
+  U=$SRC/uboot
+  checkout "$UBOOT_GIT" "$UBOOT_REV" "$U"
+  echo "   U-Boot（厂商的 k1_defconfig，打开 FAT 写）"
+  # 厂商的 Makefile 把 FSBL.bin 这些写在源码树里，不认 O=：在源码树里编。
+  make -s -C "$U" k1_defconfig >/dev/null
+  # boot.scr 每次开机把两个槽的次数写回启动分区上的 uboot.env（fatwrite），qinit 起来后改回去（qbootenv）。
+  "$U/scripts/config" --file "$U/.config" --enable FAT_WRITE --enable CMD_FAT
+  make -s -C "$U" olddefconfig >/dev/null
+  grep -q '^CONFIG_FAT_WRITE=y' "$U/.config" || { echo "   U-Boot 的 FAT_WRITE 没开上" >&2; exit 1; }
+  make -s -C "$U" -j"$JOBS" >/dev/null
+  cp "$U/FSBL.bin" "$U/u-boot.itb" "$U/bootinfo_sd.bin" "$OUT/"
+  echo "   FSBL.bin $(du -h "$OUT/FSBL.bin" | cut -f1)，u-boot.itb $(du -h "$OUT/u-boot.itb" | cut -f1)"
+else
+  echo "   已有 u-boot.itb、FSBL.bin、bootinfo_sd.bin（删掉就会重做）"
+fi

@@ -7,6 +7,8 @@
 #   PRODUCT=../family-moments/display/product image/build.sh   # 出一个产品的镜像：机型的配置后面接上产品目录的 qing.toml
 #   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/build.sh   # 机型和产品在产品自己的仓库里（ADR 0047）
+#   ARCH=riscv64 image/build.sh    # 板子 MUSE Pi Pro（image/board/musepipro）：要 rustup target add riscv64gc-unknown-linux-musl、
+#                                  # gcc-riscv64-linux-gnu；产物在 image/out/musepipro/，机型默认 headless
 #
 # ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
@@ -21,6 +23,12 @@ if [ "${ARCH:-}" = arm64 ]; then
   # BOARD 换板子（docs/adr/0020）：不写是 UNO Q；rg34xxsp 是游戏机（image/board/rg34xxsp）。
   OUT=${QING_OUT:-image/out/${BOARD:-unoq}}
   MACHINE=${MACHINE:-desk}
+elif [ "${ARCH:-}" = riscv64 ]; then
+  # 只有一块 riscv64 的板子：MUSE Pi Pro（image/board/musepipro）。主线内核上它没有屏，机型默认 headless。
+  TARGET=riscv64gc-unknown-linux-musl
+  BOARD=${BOARD:-musepipro}
+  OUT=${QING_OUT:-image/out/$BOARD}
+  MACHINE=${MACHINE:-headless}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=${QING_OUT:-image/out}
@@ -109,12 +117,25 @@ PKGS="-p qinit -p qaudio"
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
 # musl 的目标默认就是静态链接。
+# riscv64：libc 少 wasmtime 要的几个常量，换成打过补丁的一份（image/rv64-libc/README.md）。
+# cargo 会因此改 Cargo.lock，编完马上换回原来那份：下面记提交号时不该算 -dirty。
+CARGO_X=()
+if [ "$TARGET" = riscv64gc-unknown-linux-musl ]; then
+  LIBC=$(image/rv64-libc/prepare.sh image/out/rv64-libc)
+  CARGO_X=(--config "patch.crates-io.libc.path=\"$LIBC\"")
+  cp Cargo.lock "$OUT/.Cargo.lock.keep"
+  trap 'cp "$OUT/.Cargo.lock.keep" Cargo.lock' EXIT
+fi
 echo "== 编译（静态链接，$TARGET）"
-cargo build --release --quiet --target "$TARGET" $PKGS
+cargo build --release --quiet --target "$TARGET" ${CARGO_X[@]+"${CARGO_X[@]}"} $PKGS
 if [ "$SCREEN" = false ]; then
-  cargo build --release --quiet --target "$TARGET" -p qdevice --no-default-features
+  cargo build --release --quiet --target "$TARGET" ${CARGO_X[@]+"${CARGO_X[@]}"} -p qdevice --no-default-features
 else
-  cargo build --release --quiet --target "$TARGET" -p qdevice
+  cargo build --release --quiet --target "$TARGET" ${CARGO_X[@]+"${CARGO_X[@]}"} -p qdevice
+fi
+if [ ${#CARGO_X[@]} -gt 0 ]; then
+  cp "$OUT/.Cargo.lock.keep" Cargo.lock && rm -f "$OUT/.Cargo.lock.keep"
+  trap - EXIT
 fi
 
 echo "== 根文件系统"
@@ -281,7 +302,7 @@ if [ -n "$PDIR" ] && ls "$PDIR"/update-keys/*.pub >/dev/null 2>&1; then
 else
   cp image/ota-keys/*.pub "$ROOT/etc/qing-ota/" 2>/dev/null || true
 fi
-if [ "${ARCH:-}" != arm64 ]; then
+if [ -z "${ARCH:-}" ] || [ "${ARCH:-}" = x86_64 ]; then
   [ -f image/out/ota-test.pem ] || openssl genpkey -algorithm ed25519 -out image/out/ota-test.pem
   openssl pkey -in image/out/ota-test.pem -pubout -outform DER | tail -c 32 | base64 > "$ROOT/etc/qing-ota/qemu-test.pub"
 fi
@@ -377,7 +398,7 @@ else
   image/get-kernel.sh "$OUT"
 fi
 
-if [ "${ARCH:-}" != arm64 ]; then
+if [ -z "${ARCH:-}" ] || [ "${ARCH:-}" = x86_64 ]; then
   # 启动分区的替身（QEMU 不从它启动，只用来验“这次启动算成功”和升级）：FAT，systemd-boot 的目录结构，
   # 槽 a 里放现在的内核和 initramfs，启动项故意带着试次数（qing-a+2-1.conf），开机 20 秒后 init 会把它改好。
   # 升级包放在 image/out/ota/，smoke.sh 用假外网把它递给虚拟机。
@@ -400,7 +421,7 @@ if [ "${ARCH:-}" != arm64 ]; then
 fi
 
 echo "== 产物"
-if [ "${ARCH:-}" = arm64 ]; then
+if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = riscv64 ]; then
   ls -lh "$OUT/Image" "$OUT"/*.dtb "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
 else
   ls -lh "$OUT/vmlinuz" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'

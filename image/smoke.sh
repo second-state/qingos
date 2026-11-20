@@ -17,6 +17,9 @@ fi
 if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = aarch64 ]; then
   OUT=image/out/unoq
   [ -f "$OUT/Image" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=arm64 image/build.sh" >&2; exit 2; }
+elif [ "${ARCH:-}" = riscv64 ]; then
+  OUT=${QING_OUT:-image/out/musepipro}
+  [ -f "$OUT/Image" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=riscv64 image/build.sh" >&2; exit 2; }
 else
   OUT=image/out
   [ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
@@ -92,7 +95,7 @@ CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 console_check() {
   {
     local code
-    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
     echo "code=$code"
     curl -s -o /dev/null -w "nocode=%{http_code}\n" "$CON/api/state"
     curl -s -H "X-Qing-Code: $code" "$CON/api/state"; echo
@@ -176,7 +179,7 @@ feed2() {
   printf '清单上有什么\n';  sleep 2
   # 按天的日志：第一次开机的话重启以后还在，控制台读得到。
   local code
-  code=$(grep -o '口令 [0-9]\{4\}' "$LOG2" | head -1 | cut -d' ' -f2)
+  code=$(grep -ao '口令 [0-9]\{4\}' "$LOG2" | head -1 | cut -d' ' -f2)
   { curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?days=1"; echo
     curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)" | head -c 200000; } > "$DAY_LOG" 2>&1
   printf '/sh\n';      sleep 1
@@ -193,7 +196,7 @@ feed3() {
   sleep "${BOOT_WAIT:-25}"
   printf '清单上有什么\n';  sleep 2
   local code
-  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
   curl -s -m 5 -H "X-Qing-Code: $code" -X POST "$CON/api/reboot" >/dev/null; sleep 8
 }
 # 行缓冲：feed3 要在跑的当中从 $LOG3 里读口令。
@@ -266,7 +269,7 @@ if [ -n "$DEV" ]; then expect_con '没有摄像头'; else expect_con '要开发�
 expect_con '要写 card,dev'
 expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set":true,"value":"小明的手机"'
 # 板子的配置不写所在地：第一次开机是没设的；QEMU 的配置给了北京
-if [ "${ARCH:-}" = arm64 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
+if [ "$OUT" != image/out ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
 expect_con '{"label":"杭州 · 浙江 · 中国","ok":true}'
 expect_con '"error":"要地名和经纬度"'
 expect "在控制台设了家在哪：杭州 · 浙江 · 中国"

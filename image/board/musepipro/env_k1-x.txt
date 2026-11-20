@@ -1,0 +1,2 @@
+bootcmd=echo "qing: 读 boot.scr"; load mmc ${boot_devnum}:${bootfs_part} ${scriptaddr} boot.scr && source ${scriptaddr}
+bootdelay=0

@@ -18,6 +18,9 @@ case "$ARCH" in
   # 板子的镜像（ARCH=arm64 image/build.sh 做的）先在 virt 机型里跑：同一个内核、同一个 initramfs。
   # QING_KERNEL=image/out/rg34xxsp/Image：换成游戏机板子的内核，用户态不变（到货前先在 QEMU 里验这个内核）。
   aarch64) QEMU=qemu-system-aarch64; MACHINE="-M virt" ; CONSOLE=ttyAMA0; OUT=${QING_OUT:-image/out/unoq}; KERNEL=${QING_KERNEL:-$OUT/Image} ;;
+  # 板子 MUSE Pi Pro 的镜像（ARCH=riscv64 image/build.sh 做的）也先在 virt 里跑：同一个内核、同一个 initramfs。
+  # 固件用 QEMU 自带的 OpenSBI。riscv64 只能纯模拟，比 arm64 慢得多。
+  riscv64) QEMU=qemu-system-riscv64; MACHINE="-M virt" ; CONSOLE=ttyS0;   OUT=${QING_OUT:-image/out/musepipro}; KERNEL=${QING_KERNEL:-$OUT/Image} ;;
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
@@ -29,6 +32,10 @@ elif [ "$(uname -s)" = Darwin ] && [ "$ARCH" = aarch64 ] && [ "$(uname -m)" = ar
 elif [ "$ARCH" = x86_64 ]; then
   # 没有 KVM 时别给 AVX：TCG 模拟 AVX/AVX-512 慢到语音合成像死了一样；SSE4 的 Nehalem 正常。
   MACHINE="$MACHINE -cpu ${CPU:-Nehalem}"
+elif [ "$ARCH" = riscv64 ]; then
+  # 照板子的 X60 核给扩展：RVV 1.0（VLEN 256）、Zba、Zbb、Zbs。app 的本机码按这几样编（crates/qmcp/src/bin/compile.rs），
+  # 没有 V 的 CPU 装不了。不用 max：QEMU 8.2 的 max 加 7.3 的内核在这里开不了机，串口上没有内核的字（2026-11-20）。
+  MACHINE="$MACHINE -cpu ${CPU:-rv64,v=true,vlen=256,zba=true,zbb=true,zbs=true}"
 else
   # max：全部指令集都给（板子是 A53，没有 dotprod/fp16 这些；要验板子那档用 CPU=cortex-a53）。
   MACHINE="$MACHINE -cpu ${CPU:-max}"

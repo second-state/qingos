@@ -1,8 +1,9 @@
-# 在 Mac 上出镜像用的构建环境：Ubuntu + Rust + 交叉工具链 + 内核和镜像要的工具。x86_64 和板子的 arm64 都出。
+# 在 Mac 上出镜像用的构建环境：Ubuntu + Rust + 交叉工具链 + 内核和镜像要的工具。x86_64、板子的 arm64 和 riscv64 都出。
 # fonttools 给 image/get-fonts.sh 裁字用：没有它点阵字出不来（2026-11-10）。
 # Apple 芯片的 Mac 上容器本身是 arm64，板子的内核和程序是本机编译，x86 走交叉。
 #   image/docker/build.sh              # x86_64，QEMU 验收用；产物在 image/out
 #   ARCH=arm64 image/docker/build.sh   # 板子（UNO Q）；产物在 image/out/unoq
+#   ARCH=riscv64 image/docker/build.sh # 板子 MUSE Pi Pro；产物在 image/out/musepipro
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -13,13 +14,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -sSf https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile minimal \
-    && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl wasm32-unknown-unknown
+    && rustup target add x86_64-unknown-linux-musl aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl wasm32-unknown-unknown
 # musl 的 C 编译器（zig 的），链接器和 CC 在 .cargo/config.toml。
 COPY musl-cc.sh /tmp/
 RUN /tmp/musl-cc.sh && rm /tmp/musl-cc.sh
 # 板子 rg34xxsp 的 U-Boot（binman、pylibfdt、mkeficapsule 要的）。单独一层放最后，前面的层不用重做。
 RUN apt-get update && apt-get install -y --no-install-recommends \
     swig python3-dev python3-setuptools python3-pyelftools libgnutls28-dev uuid-dev \
+    && rm -rf /var/lib/apt/lists/*
+# 板子 musepipro：riscv64 的交叉 gcc（内核、厂商的 U-Boot 和 OpenSBI、链接擎），SD 卡的 GPT（sgdisk），厂商 U-Boot 要的 dtc。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gdisk device-tree-compiler \
     && rm -rf /var/lib/apt/lists/*
 ENV CARGO_TARGET_DIR=/work/target-linux
 WORKDIR /work

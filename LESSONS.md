@@ -36,6 +36,9 @@
 - **工作区有没提交的改动时，不跑 `git checkout <别的版本> -- .`。** 要比别的版本，先提交一个 WIP，或者只 checkout 一个目录，用完马上 checkout 回 HEAD。
   为什么：11-05 做「看看」时想比 main 的 clippy 警告，跑了这条，十一个改过的文件被盖回 main，照会话里的改动重做了一遍。
 
+- **从串口记录里抠字（`grep -o`）要加 `-a`。** 记录里有一个不可见的字节，grep 就当它是二进制文件，只说「binary file matches」。
+  为什么：11-20 QEMU 自带的 riscv64 OpenSBI 开机图里有一个 NUL，smoke.sh 抠不出控制台口令，后面二十多项全错。
+
 - **在 Mac 挂进容器的目录里解上游源码包，先解到容器的 /tmp 再拷。** GNU tar 用 root 解时符号链接建不起来；Mac 的盘不分大小写，只差大小写的文件留不下一个。
   为什么：11-10 编板子 rg34xxsp 的内核，前两次都失败在解包上。拷的时候只忍「File exists」，别的错照样停（`image/board/rg34xxsp/build.sh` 的 `untar`）。
 

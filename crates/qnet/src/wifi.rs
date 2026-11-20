@@ -607,10 +607,12 @@ pub mod nl {
                 .u32(ATTR_CIPHER_SUITE_GROUP, CIPHER_CCMP)
                 .attr(ATTR_AKM_SUITES, &AKM_PSK.to_ne_bytes())
                 .attr(ATTR_IE, &RSN_IE)
-                // 802.1X 的门我们自己开：握手完了再放行；握手帧不加密地过。
+                // 802.1X 的门我们自己开：握手完了再放行。
+                // 不设 CONTROL_PORT_NO_ENCRYPT：设了，装上钥匙以后的握手帧也不加密（mac80211 tx.c 的
+                // check_control_port_protocol），换组播钥匙时回的第 2 帧热点不认，回四次就被踢（11-20 真机 10:10）。
+                // 四次握手的帧是装钥匙之前发的，本来就不加密。
                 .flag(ATTR_CONTROL_PORT)
-                .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes())
-                .flag(ATTR_CONTROL_PORT_NO_ENCRYPT);
+                .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes());
             self.request(m).context("连不上热点")?;
             Ok(())
         }

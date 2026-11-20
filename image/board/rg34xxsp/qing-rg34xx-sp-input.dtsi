@@ -19,7 +19,8 @@
 		#address-cells = <1>;
 		#size-cells = <0>;
 
-		// 方向照 RG35XX-H；ROCKNIX 在 34XXSP 上把右摇杆两个轴再反一次，这里也反。没在真机上验。
+		// 四个轴都写 <4096 0>（把读数反过来），上和左得负值（Linux 的习惯）。11-20 真机上验过：两个 Y 轴原来写 <0 4096>，方向反了。
+		// 左摇杆的两个轴和右摇杆的 Y 在界面上试过；右摇杆的 X 界面不用，照左摇杆写，没单独试。
 		axis@0 {
 			reg = <0>;
 			abs-flat = <32>;
@@ -32,7 +33,7 @@
 			reg = <1>;
 			abs-flat = <32>;
 			abs-fuzz = <32>;
-			abs-range = <0 4096>;
+			abs-range = <4096 0>;
 			linux,code = <ABS_Y>;
 		};
 
@@ -48,7 +49,7 @@
 			reg = <3>;
 			abs-flat = <32>;
 			abs-fuzz = <32>;
-			abs-range = <0 4096>;
+			abs-range = <4096 0>;
 			linux,code = <ABS_RY>;
 		};
 	};

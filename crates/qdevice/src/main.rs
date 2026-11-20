@@ -619,7 +619,16 @@ async fn main() -> Result<()> {
             Some(c) => format!("控制台 http://{}/  口令 {}", console_addr(c), c.code),
             None => String::new(),
         };
+        // 版本：有 [update] 的镜像写产品版本和两个仓库的提交（ADR 0053 第 2 条），没有的写 qingos 自己的版本。
+        let version = if cfg.update.version.is_empty() {
+            qcore::VERSION.to_string()
+        } else {
+            let product = if cfg.update.product == "vibeplay" { "VibePlay".to_string() } else { cfg.update.product.clone() };
+            let build = if cfg.update.build.is_empty() { String::new() } else { format!(" · {}", cfg.update.build) };
+            format!("{product} {}{build}", cfg.update.version)
+        };
         let mut info = vec![
+            ("版本".to_string(), version),
             ("设备".to_string(), cfg.device.name.clone()),
             ("模型".to_string(), model.name()),
         ];

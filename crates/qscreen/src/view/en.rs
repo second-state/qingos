@@ -97,6 +97,7 @@ fn english(s: &str) -> Option<&'static str> {
         "通用家" => "Standard home",
         // 系统页
         "设备" => "Device",
+        "版本" => "Version",
         "时区" => "Time zone",
         "控制台" => "Console",
         "只画不念" => "Show text, do not speak",

@@ -1056,13 +1056,7 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
 
 /// 这台设备是谁（`[update]`），通道用设置里换过的。
 fn update_ident(inner: &Inner) -> Option<release::Ident> {
-    let mut me = release::Ident::from_cfg(&inner.deps.cfg.update)?;
-    if let Ok(Some(c)) = inner.deps.store.setting(qcore::config::SETTING_UPDATE_CHANNEL) {
-        if !c.trim().is_empty() {
-            me.channel = c.trim().to_string();
-        }
-    }
-    Some(me)
+    release::Ident::current(&inner.deps.cfg.update, &inner.deps.store)
 }
 
 fn state(inner: &Inner) -> Value {

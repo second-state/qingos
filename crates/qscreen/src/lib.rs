@@ -383,6 +383,46 @@ pub struct Ready {
     pub place: Arc<dyn Fn(PlaceReq) + Send + Sync>,
     /// 集市要做的事（拉列表、装）。没有集市是 None。运行时做完用 [`MarketHandle`] 写回屏上。
     pub market: Option<Arc<dyn Fn(MarketReq) + Send + Sync>>,
+    /// 系统更新要做的事（查、装）。镜像没有 [update] 是 None，系统页不画那行。运行时做完用 [`UpdateHandle`] 写回屏上。
+    pub update: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
+}
+
+/// 屏上要运行时做的系统更新的事（ADR 0053 第 5 条）：人在系统页上点的。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum UpdateReq {
+    /// 查发布清单：最新的是哪版，比这台新不新。
+    Check,
+    /// 下载最新的，写进另一个槽。重启要人点。
+    Install,
+}
+
+/// 系统页「系统更新」那行看到的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct UpdateView {
+    /// 这台现在的版本：1.0.1。
+    pub current: String,
+    /// 查到的最新版。还没查是 None。
+    pub latest: Option<String>,
+    /// 最新的比这台新。
+    pub newer: bool,
+    /// 写好了，重启就是新的。
+    pub installed: bool,
+    /// 正在查、正在升级。
+    pub busy: Option<String>,
+    /// 上一次的结果：查不了、升级没成。
+    pub note: String,
+}
+
+/// 运行时用它把系统更新的结果写回屏上。
+#[derive(Clone)]
+pub struct UpdateHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl UpdateHandle {
+    pub fn update(&self, f: impl FnOnce(&mut UpdateView)) {
+        f(&mut self.view.lock().unwrap().update);
+    }
 }
 
 /// 屏上要运行时做的「家在哪」的事（docs/adr/0016）。
@@ -559,6 +599,7 @@ impl Default for Ready {
             wifi: Arc::new(|_| {}),
             place: Arc::new(|_| {}),
             market: None,
+            update: None,
         }
     }
 }
@@ -733,6 +774,10 @@ pub(crate) struct View {
     pub place: PlaceView,
     /// 搜地名、存所在地：交给运行时。
     pub place_req: Arc<dyn Fn(PlaceReq) + Send + Sync>,
+    /// 系统页「系统更新」那行的样子。
+    pub update: UpdateView,
+    /// 查更新、装更新：交给运行时。镜像没有 [update] 是 None。
+    pub update_req: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
     /// 集市的页画什么（ADR 0037）。
     pub market: MarketView,
     /// 正在看集市的哪一页。None 是没在集市里。
@@ -835,6 +880,8 @@ impl Default for View {
             wifi_req: Arc::new(|_| {}),
             place: PlaceView::default(),
             place_req: Arc::new(|_| {}),
+            update: UpdateView::default(),
+            update_req: None,
             market: MarketView::default(),
             market_page: None,
             market_req: Arc::new(|_| {}),
@@ -899,6 +946,7 @@ impl Face {
         v.agents = r.agents;
         v.wifi_req = r.wifi;
         v.place_req = r.place;
+        v.update_req = r.update;
         if let Some(m) = r.market {
             v.market_req = m;
         }
@@ -924,6 +972,11 @@ impl Face {
     /// 给运行时写回「家在哪」用。
     pub fn place_handle(&self) -> PlaceHandle {
         PlaceHandle { view: self.view.clone() }
+    }
+
+    /// 给运行时写回系统更新的结果用。
+    pub fn update_handle(&self) -> UpdateHandle {
+        UpdateHandle { view: self.view.clone() }
     }
 
     pub fn no_model(&self, on: bool) {
@@ -1633,6 +1686,9 @@ impl Face {
                                 v.note = text;
                             } else {
                                 v.sys = upgrade_sys(text);
+                                if matches!(v.sys, Sys::Upgrading { done: true, .. }) {
+                                    v.focus = None; // 十字键第一下选「以后」
+                                }
                             }
                         }
                         // 模型用不用得了：横条挂上、摘掉。

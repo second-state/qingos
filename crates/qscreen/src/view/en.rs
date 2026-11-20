@@ -98,6 +98,7 @@ fn english(s: &str) -> Option<&'static str> {
         // 系统页
         "设备" => "Device",
         "版本" => "Version",
+        "构建" => "Build",
         "时区" => "Time zone",
         "控制台" => "Console",
         "只画不念" => "Show text, do not speak",

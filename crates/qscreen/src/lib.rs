@@ -1632,8 +1632,7 @@ impl Face {
                                 v.sys = Sys::None;
                                 v.note = text;
                             } else {
-                                let done = text.starts_with("升级写好了");
-                                v.sys = Sys::Upgrading { text, done };
+                                v.sys = upgrade_sys(text);
                             }
                         }
                         // 模型用不用得了：横条挂上、摘掉。
@@ -1980,5 +1979,25 @@ mod queue_tests {
         v.opened = false;
         v.show(shown(Card::notice("该量血压了").with_from("x").with_ref("2").with_actions(&[("done", "已完成")])));
         assert_eq!(v.waiting.len(), 1);
+    }
+}
+
+/// 升级的进度换成屏上的升级页。「写好了」不一定在开头：按发布清单升级的前面有「vibeplay 1.0.1：」
+/// （11-20 真机上屏一直停在「正在升级 · 别断电」）。
+fn upgrade_sys(text: String) -> Sys {
+    let done = text.contains("升级写好了");
+    Sys::Upgrading { text, done }
+}
+
+#[cfg(test)]
+mod upgrade_tests {
+    use super::*;
+
+    #[test]
+    fn done_with_product_prefix() {
+        for t in ["升级写好了：4 个文件进了槽 b", "vibeplay 1.0.1：升级写好了：4 个文件进了槽 b"] {
+            assert!(matches!(upgrade_sys(t.into()), Sys::Upgrading { done: true, .. }), "{t}");
+        }
+        assert!(matches!(upgrade_sys("下载 Image（1 / 4）".into()), Sys::Upgrading { done: false, .. }));
     }
 }

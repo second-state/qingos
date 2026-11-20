@@ -24,7 +24,7 @@ use nix::sys::wait::{waitpid, WaitPidFlag, WaitStatus};
 use nix::unistd::{dup2, sethostname, sync, Pid};
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::io::AsRawFd;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
@@ -197,7 +197,7 @@ fn own_devices() {
 }
 
 /// 数据盘（squashfs，只读，放模型和字体）。按这个顺序找：
-/// 1. 状态盘上的文件 /var/qing/qing-data.squashfs（板子上的正路：一个分区装下所有东西，升级也能带它）
+/// 1. 文件：这个槽的那份，再是以前放的地方（[`data_disk_candidates`]）
 /// 2. QEMU 的第一块虚拟盘 /dev/vda
 /// 3. U 盘（整盘或第一个分区）——要等 USB 枚举，最多等四秒
 ///
@@ -205,8 +205,8 @@ fn own_devices() {
 fn mount_data_disk() {
     const DISKS: [&str; 3] = ["/dev/vda", "/dev/sda1", "/dev/sda"];
     let _ = fs::create_dir_all(DATA_DIR);
-    // 状态盘上的优先（升级会换它），其次启动分区上的（板子还没有状态盘时 install.sh 放在这）。
-    for image in [Path::new("/var/qing/qing-data.squashfs"), Path::new("/boot/efi/qing/qing-data.squashfs")] {
+    for image in data_disk_candidates(&current_slot()) {
+        let image = image.as_path();
         if !image.exists() {
             continue;
         }
@@ -623,7 +623,7 @@ fn mount_esp() {
         {
             continue;
         }
-        if Path::new(ESP_DIR).join("loader/entries").is_dir() {
+        if boot_kind().is_some() {
             say(&format!("启动分区 {dev} 挂到 {ESP_DIR}（只读，要写时才换）"));
             return;
         }
@@ -659,10 +659,58 @@ fn led(name: &str, on: bool) {
 
 /// 启动分区挂上了没有；没有就再找一次（板子上 eMMC 起得慢，开机那一下可能还没出来）。
 fn ensure_esp() -> bool {
-    if !Path::new(ESP_DIR).join("loader/entries").is_dir() {
+    if boot_kind().is_none() {
         mount_esp();
     }
-    Path::new(ESP_DIR).join("loader/entries").is_dir()
+    boot_kind().is_some()
+}
+
+/// 启动分区是哪一种（ADR 0053 第 7 条）：systemd-boot（UNO Q、QEMU）有 loader/entries，
+/// U-Boot（rg34xxsp）根上有 boot.scr。都不是就不是启动分区。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BootKind {
+    SystemdBoot,
+    UBoot,
+}
+
+fn boot_kind() -> Option<BootKind> {
+    boot_kind_at(Path::new(ESP_DIR))
+}
+
+fn boot_kind_at(esp: &Path) -> Option<BootKind> {
+    if esp.join("loader/entries").is_dir() {
+        Some(BootKind::SystemdBoot)
+    } else if esp.join("boot.scr").is_file() {
+        Some(BootKind::UBoot)
+    } else {
+        None
+    }
+}
+
+/// 这次从哪个槽起的：内核命令行的 qing.slot。没写当 a。
+fn current_slot() -> String {
+    slot_in(&fs::read_to_string("/proc/cmdline").unwrap_or_default())
+}
+
+fn slot_in(cmdline: &str) -> String {
+    cmdline
+        .split_whitespace()
+        .find_map(|kv| kv.strip_prefix("qing.slot="))
+        .filter(|s| *s == "a" || *s == "b")
+        .unwrap_or("a")
+        .to_string()
+}
+
+/// 数据盘按这个顺序找（ADR 0053 第 6 条：数据盘跟着槽走，退回旧槽也用旧的那份）：
+/// U-Boot 的启动分区上这个槽的目录，状态盘上这个槽的目录（systemd-boot 的板子，启动分区小），
+/// 再是以前的两个地方：状态盘的根、启动分区的 qing/。
+fn data_disk_candidates(slot: &str) -> Vec<PathBuf> {
+    vec![
+        Path::new(ESP_DIR).join(slot).join("qing-data.squashfs"),
+        PathBuf::from(format!("/var/qing/slot-{slot}/qing-data.squashfs")),
+        PathBuf::from("/var/qing/qing-data.squashfs"),
+        PathBuf::from("/boot/efi/qing/qing-data.squashfs"),
+    ]
 }
 
 /// 板子上 eMMC 的驱动起得慢（出厂系统的启动参数专门带 deferred_probe_timeout=30）。
@@ -696,25 +744,47 @@ fn is_fat(dev: &str) -> bool {
     &b[0x52..0x57] == b"FAT32" || &b[0x36..0x39] == b"FAT"
 }
 
-/// systemd-boot 的试次数：启动项叫 `qing-a+3.conf` 的，每试一次改一次名（`qing-a+2-1.conf`……），
-/// 我们起来了就把计数去掉（改回 `qing-a.conf`），它就不再倒数。哪个槽在 /proc/cmdline 的 qing.slot 里。
+/// 这次启动算成功：把这个槽的试次数清掉，它就不会被退回。哪个槽在 /proc/cmdline 的 qing.slot 里。
+/// - systemd-boot：启动项叫 `qing-a+3.conf` 的，每试一次改一次名（`qing-a+2-1.conf`……），改回 `qing-a.conf` 就不再倒数。
+/// - U-Boot：`uboot.env` 里 `BOOT_<槽>_LEFT` 改回 3（boot.scr 每次开机减一）。
 fn bless_boot() {
-    let entries = Path::new(ESP_DIR).join("loader/entries");
-    if !entries.is_dir() {
-        return;
-    }
-    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     // 试装（install.sh --try）：不记成功，计数照样往下数，下次开机自己回出厂系统。没有串口线时靠它。
     if trial() {
         say("试装：不记启动成功，下次开机回出厂系统");
         return;
     }
-    let slot = Some(cmdline)
-        .and_then(|c| {
-            c.split_whitespace()
-                .find_map(|kv| kv.strip_prefix("qing.slot=").map(str::to_string))
-        })
-        .unwrap_or_else(|| "a".into());
+    let slot = current_slot();
+    match boot_kind() {
+        Some(BootKind::SystemdBoot) => bless_systemd_boot(&slot),
+        Some(BootKind::UBoot) => bless_uboot(&slot),
+        None => {}
+    }
+}
+
+/// U-Boot 的板子：只改 boot.scr 已经存过的那份 uboot.env（qbootenv 说了为什么不从头写）。
+fn bless_uboot(slot: &str) {
+    let path = Path::new(ESP_DIR).join("uboot.env");
+    let mut env = match qbootenv::read(&path) {
+        Ok(Ok(env)) => env,
+        Ok(Err(e)) => return say(&format!("记不下“启动成功”：{e}")),
+        Err(e) => return say(&format!("记不下“启动成功”：读不了 {}：{e}", path.display())),
+    };
+    let before = env.left(slot);
+    if !env.bless(slot) {
+        return;
+    }
+    if !esp_writable(true) {
+        return;
+    }
+    match qbootenv::write(&path, &env) {
+        Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
+        Err(e) => say(&format!("记不下“启动成功”：{e}")),
+    }
+    esp_writable(false);
+}
+
+fn bless_systemd_boot(slot: &str) {
+    let entries = Path::new(ESP_DIR).join("loader/entries");
     let prefix = format!("qing-{slot}+");
     let Ok(dir) = fs::read_dir(&entries) else {
         return;
@@ -1131,5 +1201,33 @@ mod tests {
         assert_eq!(left, ["firmware", "modem", "qing-data.squashfs"]);
         assert!(dir.join("firmware/qcom/a.mbn").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn slot_comes_from_the_command_line() {
+        assert_eq!(slot_in("console=ttyS0 init=/init qing.slot=b panic=5"), "b");
+        assert_eq!(slot_in("console=ttyS0 init=/init"), "a");
+        assert_eq!(slot_in("qing.slot=../etc"), "a", "只认 a 和 b");
+    }
+
+    #[test]
+    fn boot_kind_is_told_by_what_is_on_the_partition() {
+        let dir = std::env::temp_dir().join(format!("qing-esp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        assert_eq!(boot_kind_at(&dir), None, "游戏的卡也是 FAT，不能当启动分区");
+        fs::write(dir.join("boot.scr"), b"x").unwrap();
+        assert_eq!(boot_kind_at(&dir), Some(BootKind::UBoot));
+        fs::create_dir_all(dir.join("loader/entries")).unwrap();
+        assert_eq!(boot_kind_at(&dir), Some(BootKind::SystemdBoot));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_slots_own_data_disk_comes_first() {
+        let b = data_disk_candidates("b");
+        assert_eq!(b[0], Path::new("/boot/efi/b/qing-data.squashfs"));
+        assert_eq!(b[1], Path::new("/var/qing/slot-b/qing-data.squashfs"));
+        assert!(b[2..].iter().all(|p| !p.to_string_lossy().contains("/a/")), "不拿另一个槽的");
     }
 }

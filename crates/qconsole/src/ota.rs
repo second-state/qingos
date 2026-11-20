@@ -77,6 +77,7 @@ pub fn current_slot() -> String {
             c.split_whitespace()
                 .find_map(|kv| kv.strip_prefix("qing.slot=").map(str::to_string))
         })
+        .filter(|s| s == "a" || s == "b")
         .unwrap_or_else(|| "a".into())
 }
 
@@ -85,6 +86,23 @@ fn other_slot(slot: &str) -> String {
         "b".into()
     } else {
         "a".into()
+    }
+}
+
+/// 启动分区是哪一种（ADR 0053 第 7 条）：systemd-boot（UNO Q、QEMU）有 loader/entries，U-Boot（rg34xxsp）根上有 boot.scr。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BootKind {
+    SystemdBoot,
+    UBoot,
+}
+
+pub fn boot_kind(esp: &Path) -> Option<BootKind> {
+    if esp.join("loader/entries").is_dir() {
+        Some(BootKind::SystemdBoot)
+    } else if esp.join("boot.scr").is_file() {
+        Some(BootKind::UBoot)
+    } else {
+        None
     }
 }
 
@@ -98,9 +116,14 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
     };
     progress("取清单".into());
     let esp = Path::new(ESP);
-    if !esp.join("loader/entries").is_dir() {
-        bail!("没挂启动分区（{ESP}/loader/entries），这台机器不能这样升级");
-    }
+    let Some(kind) = boot_kind(esp) else {
+        bail!("没挂启动分区（{ESP} 下没有 loader/entries，也没有 boot.scr），这台机器不能这样升级");
+    };
+    // U-Boot：先看 uboot.env 在不在、读不读得出。没有就不下载：写好槽也切不过去。
+    let uboot_env = match kind {
+        BootKind::UBoot => Some(read_uboot_env(esp)?),
+        BootKind::SystemdBoot => None,
+    };
     let url = url.trim().trim_end_matches('/');
     let client = qnet::http_client()?;
 
@@ -125,30 +148,17 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         .await?;
     verify(sums.as_bytes(), &sig, &load_keys(Path::new(KEYS_DIR)))?;
     progress("清单的签名对".into());
-    let mut files: Vec<(String, String)> = Vec::new();
-    for line in sums.lines() {
-        let mut it = line.split_whitespace();
-        let (Some(h), Some(n)) = (it.next(), it.next()) else {
-            continue;
-        };
-        let n = n.trim_start_matches('*');
-        if n.contains('/') || n.contains("..") {
-            bail!("清单里有奇怪的文件名：{n}");
-        }
-        files.push((n.to_string(), h.to_lowercase()));
-    }
-    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
-        bail!("清单里没有 initramfs.cpio.gz");
+    let files = parse_sums(&sums)?;
+    if let Some(env) = &uboot_env {
+        check_uboot_files(&files, env)?;
     }
 
     let slot = current_slot();
     let other = other_slot(&slot);
-    let _rw = EspWritable::new()?;
-    let dir = esp.join("qing").join(&other);
-    std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
 
-    // 2. 一个一个拿，校验，写到另一个槽
+    // 2. 一个一个拿，校验，先放在内存里：全对了才动启动分区
     let total = files.len();
+    let mut got_files: Vec<(String, Vec<u8>)> = Vec::new();
     for (i, (name, want)) in files.iter().enumerate() {
         progress(format!("下载 {name}（{} / {total}）", i + 1));
         let bytes = client
@@ -164,21 +174,118 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
         if got != *want {
             bail!("{name} 校验不对：要 {want}，拿到 {got}");
         }
-        // 数据盘（模型、字体）不进启动分区，进状态盘：旧的还挂着没关系，重启换新的。
+        got_files.push((name.clone(), bytes.to_vec()));
+    }
+
+    let _rw = EspWritable::new()?;
+    match (kind, uboot_env) {
+        (BootKind::UBoot, Some(env)) => {
+            write_uboot_slot(esp, &other, &got_files)?;
+            progress(format!("改启动的顺序，下次开机先试槽 {other}"));
+            switch_uboot(esp, env, &other, &slot)?;
+        }
+        _ => {
+            write_systemd_slot(esp, &other, &got_files)?;
+            progress(format!("写启动项，下次开机进槽 {other}"));
+            switch_systemd_boot(esp, &slot, &other, files.iter().any(|(n, _)| n.ends_with(".dtb")))?;
+        }
+    }
+    nix_sync();
+
+    Ok(format!(
+        "升级写好了：{} 个文件进了槽 {other}，下次开机试它，三次起不来就退回槽 {slot}",
+        files.len()
+    ))
+}
+
+/// SHA256SUMS 的每一行：散列、文件名。文件名不能带路径。要有 initramfs。
+fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
+    let mut files: Vec<(String, String)> = Vec::new();
+    for line in sums.lines() {
+        let mut it = line.split_whitespace();
+        let (Some(h), Some(n)) = (it.next(), it.next()) else {
+            continue;
+        };
+        let n = n.trim_start_matches('*');
+        if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
+            bail!("清单里有奇怪的文件名：{n}");
+        }
+        files.push((n.to_string(), h.to_lowercase()));
+    }
+    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
+        bail!("清单里没有 initramfs.cpio.gz");
+    }
+    Ok(files)
+}
+
+const UBOOT_ENV: &str = "uboot.env";
+
+fn read_uboot_env(esp: &Path) -> Result<qbootenv::Env> {
+    let path = esp.join(UBOOT_ENV);
+    match qbootenv::read(&path) {
+        Ok(Ok(env)) => Ok(env),
+        Ok(Err(e)) => bail!("{} 读不出来（{e}）：重启一次，让 boot.scr 重新存一份，再升级", path.display()),
+        Err(e) => bail!("没有 {}（{e}）：boot.scr 第一次开机会存它，重启一次再升级", path.display()),
+    }
+}
+
+/// U-Boot 的槽要有内核、initramfs 和这台用的那份设备树（`FDT_FILE`），少一样新槽起不来。
+fn check_uboot_files(files: &[(String, String)], env: &qbootenv::Env) -> Result<()> {
+    let has = |n: &str| files.iter().any(|(f, _)| f == n);
+    if !has("Image") {
+        bail!("清单里没有 Image");
+    }
+    let Some(fdt) = env.get("FDT_FILE").filter(|f| !f.is_empty()) else {
+        bail!("uboot.env 里没有 FDT_FILE：不知道这台用哪份设备树");
+    };
+    if !has(fdt) {
+        bail!("清单里没有这台用的设备树 {fdt}");
+    }
+    Ok(())
+}
+
+/// U-Boot：槽就是启动分区根上的 a/、b/。先清空另一个槽（不留上一版的文件），全部写进去，数据盘也在里面。
+fn write_uboot_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let dir = esp.join(other);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).with_context(|| format!("清不掉 {}", dir.display()))?;
+    }
+    std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        qcore::write_atomic(&path, bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// U-Boot：下次先试新槽，给它三次；旧槽排第二，退回用。
+fn switch_uboot(esp: &Path, mut env: qbootenv::Env, other: &str, slot: &str) -> Result<()> {
+    env.try_next(other, slot);
+    let path = esp.join(UBOOT_ENV);
+    qbootenv::write(&path, &env).with_context(|| format!("写不了 {}", path.display()))
+}
+
+/// systemd-boot：内核、initramfs、设备树进启动分区的 qing/<槽>/；数据盘进状态盘的 slot-<槽>/（启动分区小，还和出厂系统共用）。
+fn write_systemd_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Result<()> {
+    let dir = esp.join("qing").join(other);
+    std::fs::create_dir_all(&dir).with_context(|| format!("建不了 {}", dir.display()))?;
+    for (name, bytes) in files {
         let target_dir: PathBuf = if name == "qing-data.squashfs" {
-            PathBuf::from("/var/qing")
+            PathBuf::from(format!("/var/qing/slot-{other}"))
         } else {
             dir.clone()
         };
+        std::fs::create_dir_all(&target_dir).with_context(|| format!("建不了 {}", target_dir.display()))?;
         let path = target_dir.join(name);
-        qcore::write_atomic(&path, &bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
+        qcore::write_atomic(&path, bytes, None).with_context(|| format!("写不了 {}", path.display()))?;
     }
+    Ok(())
+}
 
-    progress(format!("写启动项，下次开机进槽 {other}"));
-    // 3. 启动项：照着现在这个槽的写，路径和槽名换掉，带三次机会
+/// systemd-boot：照着现在这个槽的启动项写一份新槽的，带三次机会，默认进新槽。
+fn switch_systemd_boot(esp: &Path, slot: &str, other: &str, dtb: bool) -> Result<()> {
     let entries = esp.join("loader/entries");
-    let template = read_entry(&entries, &slot)
-        .unwrap_or_else(|| default_entry(&slot, files.iter().any(|(n, _)| n.ends_with(".dtb"))));
+    let template = read_entry(&entries, slot).unwrap_or_else(|| default_entry(slot, dtb));
     let new_entry = ordered_entry(&template, next_version(&entries))
         .replace(&format!("/qing/{slot}/"), &format!("/qing/{other}/"))
         .replace(&format!("qing.slot={slot}"), &format!("qing.slot={other}"))
@@ -194,7 +301,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
     }
     qcore::write_atomic(&entries.join(format!("qing-{other}+3.conf")), new_entry.as_bytes(), None)?;
 
-    // 4. 默认进新槽
+    // 默认进新槽
     let loader = esp.join("loader/loader.conf");
     let mut conf: Vec<String> = std::fs::read_to_string(&loader)
         .unwrap_or_default()
@@ -205,12 +312,7 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus) -> Result<String> {
     conf.push("default qing-*".to_string());
     // 启动菜单的默认项：断电不能留下半个 loader.conf。
     qcore::write_atomic(&loader, (conf.join("\n") + "\n").as_bytes(), None)?;
-    nix_sync();
-
-    Ok(format!(
-        "升级写好了：{} 个文件进了槽 {other}，下次开机试它，三次起不来就退回槽 {slot}",
-        files.len()
-    ))
+    Ok(())
 }
 
 /// 下次开机进出厂系统：loader.conf 的 default 换成出厂系统最新的那条启动项。擎的启动项和文件都不动；
@@ -410,5 +512,77 @@ mod tests {
         assert_eq!(new, "timeout 3\n#default 3e66-*\ndefault 3e66-7.0.0-g122c2c22d838.conf\n");
         assert!(factory_conf(conf, &["qing-a.conf".to_string()]).is_err());
         assert_eq!(version_cmp("x-10.0.conf", "x-9.9.conf"), std::cmp::Ordering::Greater);
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("qing-ota-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[test]
+    fn sums_reject_paths_and_need_initramfs() {
+        let ok = parse_sums("AB  Image\ncd *initramfs.cpio.gz\n\n").unwrap();
+        assert_eq!(ok, vec![("Image".into(), "ab".into()), ("initramfs.cpio.gz".into(), "cd".into())]);
+        assert!(parse_sums("ab  ../x\ncd  initramfs.cpio.gz\n").is_err());
+        assert!(parse_sums("ab  a/b\ncd  initramfs.cpio.gz\n").is_err());
+        assert!(parse_sums("ab  Image\n").is_err());
+    }
+
+    #[test]
+    fn boot_kind_is_told_by_what_is_on_the_partition() {
+        let d = scratch("kind");
+        assert_eq!(boot_kind(&d), None);
+        std::fs::write(d.join("boot.scr"), b"x").unwrap();
+        assert_eq!(boot_kind(&d), Some(BootKind::UBoot));
+        std::fs::create_dir_all(d.join("loader/entries")).unwrap();
+        assert_eq!(boot_kind(&d), Some(BootKind::SystemdBoot));
+    }
+
+    #[test]
+    fn uboot_package_needs_this_boards_dtb() {
+        let mut env = qbootenv::Env { vars: Default::default(), size: 0x10000 };
+        let files = |names: &[&str]| names.iter().map(|n| (n.to_string(), "00".to_string())).collect::<Vec<_>>();
+        let all = files(&["Image", "initramfs.cpio.gz", "v2.dtb"]);
+        assert!(check_uboot_files(&all, &env).is_err(), "env 里没有 FDT_FILE");
+        env.set("FDT_FILE", "v2.dtb");
+        check_uboot_files(&all, &env).unwrap();
+        assert!(check_uboot_files(&files(&["Image", "initramfs.cpio.gz", "v1.dtb"]), &env).is_err());
+        assert!(check_uboot_files(&files(&["initramfs.cpio.gz", "v2.dtb"]), &env).is_err());
+    }
+
+    #[test]
+    fn uboot_upgrade_fills_the_other_slot_and_tries_it_next() {
+        let esp = scratch("uboot");
+        std::fs::create_dir_all(esp.join("b")).unwrap();
+        std::fs::write(esp.join("b/old.dtb"), b"old").unwrap();
+        let mut env = qbootenv::Env { vars: Default::default(), size: 0x10000 };
+        env.set("BOOT_ORDER", "a b");
+        env.set("BOOT_a_LEFT", "3");
+        env.set("BOOT_b_LEFT", "0");
+        env.set("bootcmd", "run distro_bootcmd");
+        qbootenv::write(&esp.join(UBOOT_ENV), &env).unwrap();
+
+        let env = read_uboot_env(&esp).unwrap();
+        let files = vec![("Image".to_string(), b"k".to_vec()), ("qing-data.squashfs".to_string(), b"d".to_vec())];
+        write_uboot_slot(&esp, "b", &files).unwrap();
+        switch_uboot(&esp, env, "b", "a").unwrap();
+
+        assert!(!esp.join("b/old.dtb").exists(), "上一版的文件清掉了");
+        assert_eq!(std::fs::read(esp.join("b/Image")).unwrap(), b"k");
+        assert_eq!(std::fs::read(esp.join("b/qing-data.squashfs")).unwrap(), b"d");
+        let after = read_uboot_env(&esp).unwrap();
+        assert_eq!(after.get("BOOT_ORDER"), Some("b a"));
+        assert_eq!(after.left("b"), Some(qbootenv::TRIES));
+        assert_eq!(after.get("bootcmd"), Some("run distro_bootcmd"), "别的变量不动");
+    }
+
+    #[test]
+    fn uboot_upgrade_refuses_without_saved_env() {
+        let esp = scratch("noenv");
+        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("重启一次"));
+        std::fs::write(esp.join(UBOOT_ENV), vec![0u8; 0x10000]).unwrap();
+        assert!(read_uboot_env(&esp).unwrap_err().to_string().contains("重启一次"));
     }
 }

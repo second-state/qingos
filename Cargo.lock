@@ -1469,6 +1469,10 @@ name = "qbody"
 version = "0.1.0"
 
 [[package]]
+name = "qbootenv"
+version = "0.1.0"
+
+[[package]]
 name = "qbridge"
 version = "0.1.0"
 dependencies = [
@@ -1500,6 +1504,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "qbootenv",
  "qcore",
  "qmcp",
  "qnet",
@@ -1568,6 +1573,7 @@ version = "0.1.0"
 dependencies = [
  "libc",
  "nix",
+ "qbootenv",
 ]
 
 [[package]]

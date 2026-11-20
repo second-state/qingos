@@ -9,6 +9,7 @@ members = [
     "apps/list",
     "crates/qdevice",
     "crates/qinit",
+    "crates/qbootenv",
     "crates/qaudio",
     "crates/qbody",
     "crates/qbridge",

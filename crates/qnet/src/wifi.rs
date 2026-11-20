@@ -77,6 +77,44 @@ pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
     Ok(networks(s.scan_results(idx)?))
 }
 
+/// 连上以后看着热点的钥匙帧，直到下一次连接或断开（[`LINK_GEN`] 变了）。
+/// 换组播钥匙：验过、解开、装上、回第 2 帧。要重新四次握手：断开，让 `keep` 照常重连。
+fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, ap: [u8; 6], keys: wpa::Keys, link_gen: u64) {
+    let mut replay = keys.replay;
+    while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
+        let frame = match eapol.recv_from(Duration::from_secs(1)) {
+            Ok(Some((from, f))) if from == ap => f,
+            Ok(_) => continue,
+            Err(e) => {
+                eprintln!("[wifi] 钥匙帧收不到了：{e:#}");
+                return;
+            }
+        };
+        match wpa::group_rekey(&keys.kck, &keys.kek, &frame, replay) {
+            Ok(Some(r)) => {
+                let done = nl::Nl80211::open().and_then(|mut s| {
+                    s.new_key_group(idx, r.gtk_idx, &r.gtk, &r.rsc)?;
+                    s.set_default_key(idx, r.gtk_idx)
+                });
+                match done.and_then(|_| eapol.send_to(&ap, &r.reply)) {
+                    Ok(()) => {
+                        replay = r.replay;
+                        eprintln!("[wifi] 热点换了组播钥匙，换上了");
+                    }
+                    Err(e) => eprintln!("[wifi] 组播钥匙换不上：{e:#}"),
+                }
+            }
+            Ok(None) if wpa::parse(&frame).is_some_and(|k| k.key_info & wpa::KI_PAIRWISE != 0 && k.key_info & wpa::KI_ACK != 0 && k.key_info & wpa::KI_MIC == 0) => {
+                eprintln!("[wifi] 热点要重新握手：断开，等着重连");
+                let _ = disconnect(ifname);
+                return;
+            }
+            Ok(None) => {}
+            Err(e) => eprintln!("[wifi] 钥匙帧不对，不理：{e:#}"),
+        }
+    }
+}
+
 /// 扫描结果 → 给人看的网络列表。
 pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     let mut out: Vec<crate::Network> = Vec::new();
@@ -92,8 +130,12 @@ pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     out
 }
 
+/// 第几次连接。连上时起的看钥匙的线程（[`watch_keys`]）看到它变了就退。
+static LINK_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 断开现在连着的热点。本来就没连也算成功。
 pub fn disconnect(ifname: &str) -> Result<()> {
+    LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     let mut s = nl::Nl80211::open()?;
     match s.disconnect(ifindex(ifname)?) {
         Err(e) if format!("{e:#}").contains("not connected") || format!("{e:#}").contains("os error 107") => Ok(()),
@@ -153,6 +195,14 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     s.set_default_key(idx, keys.gtk_idx)?;
     s.set_authorized(idx, &bss.bssid)?;
     eprintln!("[wifi] 握手好了，钥匙装上了");
+    // 5. 关掉省电：RG34XXSP 的 rtw88（SDIO）省电时闲一阵就收不到包，载波还在，看着像连着（11-20 真机）。
+    if let Err(e) = s.set_power_save(idx, false) {
+        eprintln!("[wifi] 省电关不掉：{e:#}");
+    }
+    // 6. 看着热点后来发的钥匙帧：每小时换组播钥匙（不答就被踢，11-20 真机上整点 10 分掉一次），要重新握手就断开重连。
+    let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let (kname, bssid) = (ifname.to_string(), bss.bssid);
+    let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, bssid, keys, link_gen));
     Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
 }
 
@@ -191,6 +241,8 @@ pub mod nl {
     pub const CMD_SCAN_ABORTED: u8 = 35;
     pub const CMD_CONNECT: u8 = 46;
     pub const CMD_DISCONNECT: u8 = 48;
+    const CMD_SET_POWER_SAVE: u8 = 61;
+    const ATTR_PS_STATE: u16 = 93;
     // 当热点用的（crate::ap）。
     const CMD_SET_INTERFACE: u8 = 6;
     const CMD_START_AP: u8 = 15;
@@ -621,6 +673,14 @@ pub mod nl {
             Ok(())
         }
 
+        /// 省电开、关（NL80211_PS_ENABLED 1、DISABLED 0）。
+        pub fn set_power_save(&mut self, idx: u32, on: bool) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_SET_POWER_SAVE);
+            m.u32(ATTR_IFINDEX, idx).u32(ATTR_PS_STATE, u32::from(on));
+            self.request(m).context("省电设不了")?;
+            Ok(())
+        }
+
         /// 放行：802.1X 的门开了，数据能走了。
         pub fn set_authorized(&mut self, idx: u32, bssid: &[u8; 6]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_SET_STATION);
@@ -856,6 +916,41 @@ pub mod wpa {
         pub gtk: Vec<u8>,
         pub gtk_idx: u8,
         pub gtk_rsc: [u8; 6],
+        /// 后面换组播钥匙要用：验 MIC、解钥匙，和第 3 帧的重放计数。
+        pub kck: [u8; 16],
+        pub kek: [u8; 16],
+        pub replay: u64,
+    }
+
+    /// 换组播钥匙（组钥匙握手）：热点发的第 1 帧解出来的，和要回的第 2 帧。
+    pub struct Rekey {
+        pub gtk_idx: u8,
+        pub gtk: Vec<u8>,
+        pub rsc: [u8; 6],
+        pub replay: u64,
+        pub reply: Vec<u8>,
+    }
+
+    /// 这一帧是换组播钥匙的第 1 帧就验、解，拼好第 2 帧。不是这种帧回 None；MIC 不对、重放、解不开报错。
+    pub fn group_rekey(kck: &[u8; 16], kek: &[u8; 16], frame: &[u8], last_replay: u64) -> Result<Option<Rekey>> {
+        let Some(k) = parse(frame) else { return Ok(None) };
+        let want = KI_ACK | KI_MIC | KI_SECURE;
+        if k.key_info & KI_PAIRWISE != 0 || k.key_info & want != want {
+            return Ok(None);
+        }
+        if mic(kck, frame) != k.mic {
+            bail!("MIC 对不上");
+        }
+        if k.replay <= last_replay {
+            bail!("重放计数没变大（{} ≤ {last_replay}）", k.replay);
+        }
+        let plain = if k.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &k.data).ok_or_else(|| anyhow!("组播钥匙解不开"))? } else { k.data.clone() };
+        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("里面没有组播钥匙"))?;
+        let mut reply = build(KI_VERSION_2 | KI_MIC | KI_SECURE, k.replay, &[0u8; 32], &[]);
+        sign(kck, &mut reply);
+        let mut rsc = [0u8; 6];
+        rsc.copy_from_slice(&k.rsc[..6]);
+        Ok(Some(Rekey { gtk_idx, gtk, rsc, replay: k.replay, reply }))
     }
 
     /// EAPOL 走原始 socket：只收发 0x888E 这一种。
@@ -1081,7 +1176,10 @@ pub mod wpa {
         tk16.copy_from_slice(tk);
         let mut rsc = [0u8; 6];
         rsc.copy_from_slice(&m3.rsc[..6]);
-        Ok(Keys { tk: tk16, gtk, gtk_idx, gtk_rsc: rsc })
+        let (mut kck16, mut kek16) = ([0u8; 16], [0u8; 16]);
+        kck16.copy_from_slice(kck);
+        kek16.copy_from_slice(kek);
+        Ok(Keys { tk: tk16, gtk, gtk_idx, gtk_rsc: rsc, kck: kck16, kek: kek16, replay: m3.replay })
     }
 
     // ---- AES‑128（只要解一块）和 RFC 3394 Key Unwrap ----
@@ -1342,6 +1440,35 @@ mod tests {
         let (na, nb) = ([3u8; 32], [4u8; 32]);
         assert_eq!(wpa::ptk(&pmk, &a, &b, &na, &nb), wpa::ptk(&pmk, &b, &a, &nb, &na));
         assert_ne!(wpa::ptk(&pmk, &a, &b, &na, &nb), wpa::ptk(&pmk, &a, &b, &nb, &nb));
+    }
+
+    #[test]
+    fn group_rekey_installs_new_key_and_answers() {
+        let (kck, kek) = ([1u8; 16], [2u8; 16]);
+        let gtk = [7u8; 16];
+        // 热点发的第 1 帧：GTK 的 KDE（idx 1）用 KEK 包起来，KCK 签名。
+        let mut kde = vec![0xdd, 22, 0x00, 0x0F, 0xAC, 0x01, 0x01, 0x00];
+        kde.extend_from_slice(&gtk);
+        let data = wpa::aes_key_wrap(&kek, &kde);
+        let ki = wpa::KI_VERSION_2 | wpa::KI_ACK | wpa::KI_MIC | wpa::KI_SECURE | wpa::KI_ENCRYPTED;
+        let mut m1 = wpa::build(ki, 5, &[0u8; 32], &data);
+        m1[4 + 61..4 + 67].copy_from_slice(&[9, 0, 0, 0, 0, 0]); // RSC
+        wpa::sign(&kck, &mut m1);
+        let r = wpa::group_rekey(&kck, &kek, &m1, 4).unwrap().expect("是换组播钥匙的帧");
+        assert_eq!((r.gtk_idx, r.gtk.as_slice(), r.replay, r.rsc), (1, &gtk[..], 5, [9, 0, 0, 0, 0, 0]));
+        // 回的第 2 帧：同一个重放计数，MIC 对，不是单播。
+        let k = wpa::parse(&r.reply).unwrap();
+        assert_eq!(k.replay, 5);
+        assert_eq!(k.key_info & wpa::KI_PAIRWISE, 0);
+        assert_eq!(wpa::mic(&kck, &r.reply), k.mic);
+        // 重放的、MIC 不对的不收。
+        assert!(wpa::group_rekey(&kck, &kek, &m1, 5).is_err());
+        let mut bad = m1.clone();
+        bad[4 + 80] ^= 1;
+        assert!(wpa::group_rekey(&kck, &kek, &bad, 4).is_err());
+        // 四次握手的第 1 帧不是这种。
+        let p1 = wpa::build(wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_ACK, 6, &[3u8; 32], &[]);
+        assert!(wpa::group_rekey(&kck, &kek, &p1, 4).unwrap().is_none());
     }
 
     #[test]

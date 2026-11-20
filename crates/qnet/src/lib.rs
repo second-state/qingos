@@ -318,6 +318,8 @@ fn carrier(ifname: &str) -> bool {
 
 /// 一直看着网：每 10 秒看一次网卡。断了就照最后一次的配置重连，间隔 10 秒起、每次翻倍、最多 5 分钟；
 /// 开机就没联上的也算断了，一样重试。租约过了一半就续（重新要一次地址）。有变化调 `on`。
+/// 只看载波不够：载波在、包却不通也有（11-20 RG34XXSP 上屏写「已连接」，ping 不通，查不了更新）。
+/// 所以每 10 秒 ping 一下网关；这次连上以后 ping 通过的网关连着三次（30 秒）不回，就断开，照断了重连。
 /// 别人在配网卡（屏上换网）时不插手。设备上开机联网之后调一次，不返回。
 #[cfg(target_os = "linux")]
 pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
@@ -326,6 +328,8 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
     let mut lost = false;
     let mut wait = TICK;
     let mut next_try = std::time::Instant::now();
+    // 网关回过 ping 没有（有的网关不回 ping：那就不靠它判断），连着几次没回。
+    let (mut gw_answers, mut gw_misses) = (false, 0u32);
     loop {
         tokio::time::sleep(TICK).await;
         if BUSY.try_lock().is_err() {
@@ -336,6 +340,20 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         if let Some(info) = now_up {
             lost = false;
             wait = TICK;
+            if let Some(gw) = info.gateway {
+                if tokio::task::spawn_blocking(move || ping(gw, Duration::from_secs(2))).await.unwrap_or(false) {
+                    gw_answers = true;
+                    gw_misses = 0;
+                } else if gw_answers {
+                    gw_misses += 1;
+                    if gw_misses >= 3 {
+                        eprintln!("[net] 网关 {gw} 30 秒没回 ping：载波还在，包不通，断开重连");
+                        (gw_answers, gw_misses) = (false, 0);
+                        let _ = wifi::disconnect(&info.ifname);
+                        continue;
+                    }
+                }
+            }
             let half = Duration::from_secs(u64::from(info.lease_secs) / 2);
             if LEASED_AT.lock().unwrap().is_some_and(|t| t.elapsed() >= half) {
                 match renew(&info.ifname, timeout).await {
@@ -352,6 +370,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         }
         if !lost {
             lost = true;
+            (gw_answers, gw_misses) = (false, 0);
             let name = current().map(|i| i.ifname).unwrap_or_default();
             eprintln!("[net] 网断了（{name}），{}秒后重连", wait.as_secs());
             on(Change::Lost(name));
@@ -380,6 +399,72 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
 
 #[cfg(not(target_os = "linux"))]
 pub async fn keep(_timeout: Duration, _on: impl Fn(Change)) {}
+
+/// ping 一下（ICMP echo，原始 socket，要 root）。`wait` 内收到这台回的就是 true。
+#[cfg(target_os = "linux")]
+fn ping(to: Ipv4Addr, wait: Duration) -> bool {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    // SAFETY: 标准的 socket 调用，fd 交给 OwnedFd 关。
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, libc::IPPROTO_ICMP) };
+    if fd < 0 {
+        return false;
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(fd) };
+    let id = (std::process::id() as u16) ^ 0x5147;
+    let pkt = echo_request(id, 1);
+    let mut addr: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    addr.sin_family = libc::AF_INET as libc::sa_family_t;
+    addr.sin_addr.s_addr = u32::from_ne_bytes(to.octets());
+    let n = unsafe { libc::sendto(fd.as_raw_fd(), pkt.as_ptr() as *const libc::c_void, pkt.len(), 0, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as u32) };
+    if n < 0 {
+        return false;
+    }
+    let deadline = std::time::Instant::now() + wait;
+    loop {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        if unsafe { libc::poll(&mut pfd, 1, left.as_millis() as i32) } <= 0 {
+            return false;
+        }
+        let mut buf = [0u8; 1500];
+        let n = unsafe { libc::recv(fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+        if n > 0 && is_echo_reply(&buf[..n as usize], to, id) {
+            return true;
+        }
+    }
+}
+
+/// ICMP echo 请求：类型 8，带校验和。
+#[cfg(any(target_os = "linux", test))]
+fn echo_request(id: u16, seq: u16) -> Vec<u8> {
+    let mut p = vec![8, 0, 0, 0];
+    p.extend_from_slice(&id.to_be_bytes());
+    p.extend_from_slice(&seq.to_be_bytes());
+    p.extend_from_slice(b"qing");
+    let sum = inet_checksum(&p);
+    p[2..4].copy_from_slice(&sum.to_be_bytes());
+    p
+}
+
+/// 原始 socket 收到的（带 IP 头）是不是 `from` 回给 `id` 的 echo 回答。
+#[cfg(any(target_os = "linux", test))]
+fn is_echo_reply(ip: &[u8], from: Ipv4Addr, id: u16) -> bool {
+    let Some(&vihl) = ip.first() else { return false };
+    let ihl = usize::from(vihl & 0x0f) * 4;
+    ip.len() >= ihl + 8 && ip.len() >= 20 && ip[12..16] == from.octets() && ip[ihl] == 0 && ip[ihl + 4..ihl + 6] == id.to_be_bytes()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn inet_checksum(b: &[u8]) -> u16 {
+    let mut sum: u32 = b.chunks(2).map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]))).sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
 
 /// 续租：在同一块网卡上重新要一次地址。
 #[cfg(target_os = "linux")]
@@ -480,6 +565,23 @@ pub fn http_client() -> Result<reqwest::Client> {
 
 #[cfg(test)]
 mod tests {
+    /// ping 的包：校验和对（整包再算一遍是 0），回答认得出是谁回给谁的。
+    #[test]
+    fn echo_packets() {
+        let p = super::echo_request(0x1234, 1);
+        assert_eq!(p[0], 8);
+        assert_eq!(super::inet_checksum(&p), 0, "带上校验和再算是 0");
+        let gw = std::net::Ipv4Addr::new(192, 168, 1, 254);
+        let mut reply = vec![0x45, 0, 0, 32, 0, 0, 0, 0, 64, 1, 0, 0, 192, 168, 1, 254, 192, 168, 1, 154];
+        reply.extend_from_slice(&[0, 0, 0, 0, 0x12, 0x34, 0, 1]);
+        assert!(super::is_echo_reply(&reply, gw, 0x1234));
+        assert!(!super::is_echo_reply(&reply, gw, 0x9999), "别人的 id");
+        assert!(!super::is_echo_reply(&reply, std::net::Ipv4Addr::new(10, 0, 0, 1), 0x1234), "别的地址回的");
+        reply[20] = 3; // 不可达
+        assert!(!super::is_echo_reply(&reply, gw, 0x1234));
+        assert!(!super::is_echo_reply(&reply[..10], gw, 0x1234), "太短");
+    }
+
     fn w(ssid: &str) -> super::WifiCfg {
         super::WifiCfg { ssid: ssid.into(), psk: format!("{ssid}-psk") }
     }

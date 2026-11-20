@@ -87,6 +87,17 @@ impl Ident {
             version: u.version.clone(),
         })
     }
+
+    /// 和 [`Ident::from_cfg`] 一样，频道照存着的设置（开发者模式下在控制台改的）。控制台和屏上的「系统更新」都用它。
+    pub fn current(u: &qcore::config::UpdateCfg, store: &qcore::Store) -> Option<Ident> {
+        let mut me = Ident::from_cfg(u)?;
+        if let Ok(Some(c)) = store.setting(qcore::config::SETTING_UPDATE_CHANNEL) {
+            if !c.trim().is_empty() {
+                me.channel = c.trim().to_string();
+            }
+        }
+        Some(me)
+    }
 }
 
 /// 清单的地址：`<url>/<machine>/<channel>.json`。

@@ -715,7 +715,22 @@ async fn main() -> Result<()> {
                 })
             },
             market,
+            // 系统更新（ADR 0053 第 5 条）：镜像有 [update] 才有那行。一次只做一件。
+            update: qconsole::release::Ident::from_cfg(&cfg.update).map(|_| {
+                let h = f.update_handle();
+                let rt = tokio::runtime::Handle::current();
+                let (u, store, bus) = (cfg.update.clone(), store.clone(), bus.clone());
+                let one = Arc::new(tokio::sync::Mutex::new(()));
+                Arc::new(move |req: qscreen::UpdateReq| {
+                    let (h, u, store, bus, one) = (h.clone(), u.clone(), store.clone(), bus.clone(), one.clone());
+                    rt.spawn(async move {
+                        let _one = one.lock().await;
+                        update_request(req, &h, &u, &store, &bus).await;
+                    });
+                }) as Arc<dyn Fn(qscreen::UpdateReq) + Send + Sync>
+            }),
         });
+        f.update_handle().update(|u| u.current = cfg.update.version.clone());
         // 开机读到的所在地写上屏；还没设就挂横条（docs/adr/0016）。
         let label = qcore::place::current().map(|p| p.label());
         f.place_handle().update(|p| {
@@ -956,6 +971,50 @@ fn start_mdns(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
             Ok(()) => println!("{DIM}局域网名字：{name}.local → {ip}{RESET}"),
             Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
         });
+    }
+}
+
+/// 屏上「系统更新」那行要做的事：查发布清单，或者装最新的（和控制台的 /api/update 一样）。结果写回屏上。
+/// 装的进度、写好了的那页走总线上的「升级」通知，和控制台推的一样。
+#[cfg(feature = "screen")]
+async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, store: &Store, bus: &Bus) {
+    let Some(me) = qconsole::release::Ident::current(u, store) else { return };
+    let m = match qconsole::release::fetch(&u.url, &me).await {
+        Ok(m) => m,
+        Err(e) => {
+            println!("{DIM}查更新：{e:#}{RESET}");
+            return h.update(|v| {
+                v.busy = None;
+                v.note = format!("查不了更新：{e:#}");
+            });
+        }
+    };
+    let newer = qconsole::release::newer(&m.version, &me.version);
+    h.update(|v| {
+        v.latest = Some(m.version.clone());
+        v.newer = newer;
+    });
+    if req == qscreen::UpdateReq::Check || !newer {
+        return h.update(|v| v.busy = None);
+    }
+    match qconsole::release::install(&u.url, &m, bus).await {
+        Ok(msg) => {
+            println!("{DIM}屏上点的升级：{msg}{RESET}");
+            bus.emit(Event::Notice { source: "升级".into(), text: msg });
+            h.update(|v| {
+                v.busy = None;
+                v.installed = true;
+            });
+        }
+        Err(e) => {
+            let msg = format!("升级没成：{e:#}");
+            println!("{DIM}{msg}{RESET}");
+            bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
+            h.update(|v| {
+                v.busy = None;
+                v.note = msg;
+            });
+        }
     }
 }
 

@@ -1,7 +1,7 @@
 //! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
-use crate::{button_of, first_sentence, Form, PlaceReq, Shown, View, WifiReq};
+use crate::{button_of, first_sentence, Form, PlaceReq, Shown, UpdateReq, View, WifiReq};
 use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
@@ -274,6 +274,10 @@ pub enum Act {
     PowerAsk,
     /// 系统页的「重启」：第一次点问一句，确定了存档再重启。false 是取消。
     Restart(bool),
+    /// 系统页「系统更新」那行的「检查」「升级」（ADR 0053 第 5 条）。
+    Update(UpdateReq),
+    /// 升级写好了那页：true 存档重启，false 以后再说（收起来，系统页那行还能点重启）。
+    UpgradeDone(bool),
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -323,6 +327,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             // 进 Wi‑Fi 页就扫一遍。
             if p == Page::Wifi {
                 act(v, Act::WifiScan, bus, store);
+            }
+            // 进系统页就查一次更新：一进来就看得到有没有新版。查过的不再查，人可以点「检查」。
+            if p == Page::System && v.update.latest.is_none() && v.update.note.is_empty() {
+                act(v, Act::Update(UpdateReq::Check), bus, store);
             }
         }
         Act::WifiOpen => {
@@ -444,6 +452,18 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Restart(true) if !v.restart_ask => v.restart_ask = true,
         Act::Restart(true) => {
             v.restart_ask = false;
+            auto_save(v);
+            bus.emit(Event::Reboot);
+        }
+        Act::Update(req) => {
+            if let (Some(f), None, false) = (&v.update_req, &v.update.busy, v.update.installed) {
+                v.update.busy = Some(tr(if req == UpdateReq::Check { "在查…" } else { "在升级…" }).into());
+                v.update.note.clear();
+                f(req);
+            }
+        }
+        Act::UpgradeDone(false) => v.sys = Sys::None,
+        Act::UpgradeDone(true) => {
             auto_save(v);
             bus.emit(Event::Reboot);
         }
@@ -856,7 +876,7 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     const RIGHT: u32 = 1 << 3;
     v.touched = Instant::now();
     if down & crate::input::KEY_B != 0 {
-        if matches!(v.sys, Sys::PowerAsk { .. }) {
+        if matches!(v.sys, Sys::PowerAsk { .. } | Sys::Upgrading { done: true, .. }) {
             v.sys = Sys::None;
         } else if matches!(v.sys, Sys::InstallAsk { .. }) {
             crate::install_reply(false);
@@ -1422,7 +1442,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
         Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
-        Sys::Upgrading { text, done } => upgrading(text, *done, landscape),
+        Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
@@ -3196,6 +3216,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 };
                 rows.push(list_row(El::text(tr("电源"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             }
+            if v.update_req.is_some() {
+                rows.push(update_row(v, b, form));
+            }
             // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
             rows.extend(d.info.iter().map(|(k, val)| {
                 let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
@@ -3830,8 +3853,39 @@ fn halted(v: &View, b: &mut B, landscape: bool) -> El {
     right_column(h1(tr("全部停下")), Some(pill(red(), tr("停了"), true)), content, landscape)
 }
 
-/// 升级中。
-fn upgrading(text: &str, done: bool, landscape: bool) -> El {
+/// 系统页「系统更新」那行（ADR 0053 第 5 条）：现在哪版、最新哪版，右边「检查」或者「升级」，写好了是「重启」。
+fn update_row(v: &View, b: &mut B, form: Form) -> El {
+    let u = &v.update;
+    let now = pick(format!("现在 {}", u.current), format!("Now {}", u.current));
+    let line = if let Some(busy) = &u.busy {
+        busy.clone()
+    } else if u.installed {
+        pick(format!("{} 写好了，重启就是新的", u.latest.as_deref().unwrap_or("")), format!("{} is ready. Restart to use it", u.latest.as_deref().unwrap_or("")))
+    } else if !u.note.is_empty() {
+        u.note.clone()
+    } else {
+        match (&u.latest, u.newer) {
+            (Some(l), true) => pick(format!("{now} · 有新版 {l}"), format!("{now} · {l} is out")),
+            (Some(_), false) => pick(format!("{now} · 已经是最新的"), format!("{now} · Up to date")),
+            (None, _) => now,
+        }
+    };
+    let right = if u.busy.is_some() {
+        vec![]
+    } else if u.installed {
+        vec![button_s(b.id(Act::UpgradeDone(true)), tr("重启"))]
+    } else if u.newer {
+        vec![button_s(b.id(Act::Update(UpdateReq::Install)), tr("升级"))]
+    } else {
+        vec![button_s(b.id(Act::Update(UpdateReq::Check)), tr("检查"))]
+    };
+    // 掌机一页两行，行高得一样：说明只占一行。
+    let line = if form == Form::Handheld { El::text(line, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(line) };
+    list_row(El::text(tr("系统更新"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line), right)
+}
+
+/// 升级中。写好了给两个按钮：「以后」收起来，「重启」存档重启（11-20 真机上写好了只能等，没有地方点）。
+fn upgrading(text: &str, done: bool, b: &mut B, landscape: bool) -> El {
     // "下载 x（i / n）" 里的 i / n 当进度。
     let value = text
         .split_once('（')
@@ -3855,7 +3909,12 @@ fn upgrading(text: &str, done: bool, landscape: bool) -> El {
     )
     .pad(Edges::all(28.0))
     .w(Len::Fill(1.0));
-    right_column(h1(tr(if done { "升级写好了" } else { "正在升级" })), None, vec![card], landscape)
+    let mut content = vec![card];
+    if done {
+        content.push(El::Space(0.0, 24.0));
+        content.push(El::row(vec![El::fill(), button(b.id(Act::UpgradeDone(false)), tr("以后")), El::Space(24.0, 0.0), button_accent(b.id(Act::UpgradeDone(true)), tr("重启")), El::fill()]));
+    }
+    right_column(h1(tr(if done { "升级写好了" } else { "正在升级" })), None, content, landscape)
 }
 
 /// 在听：一个大圆点，几根跳动的条。
@@ -4125,6 +4184,51 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "再点：重启");
         act(&mut v, Act::PowerAsk, &bus, None);
         assert!(matches!(v.sys, Sys::PowerAsk { .. }), "关机：先问");
+    }
+
+    /// 系统更新：进系统页查一次；在查的时候再点不重复；有新版点「升级」；写好了那页「以后」收起、B 收起、「重启」重启。
+    #[test]
+    fn system_update_row_checks_installs_and_restarts() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut rx = bus.subscribe();
+        let mut v = game_view("zh");
+        v.sys = Sys::None;
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        v.update_req = Some(std::sync::Arc::new(move |r| a.lock().unwrap().push(r)));
+        v.tab = Tab::Settings;
+        act(&mut v, Act::Page(Page::System), &bus, None);
+        assert_eq!(*asked.lock().unwrap(), vec![UpdateReq::Check], "进系统页查一次");
+        act(&mut v, Act::Update(UpdateReq::Check), &bus, None);
+        assert_eq!(asked.lock().unwrap().len(), 1, "在查的时候再点不重复");
+        // 运行时查到了新版。
+        v.update.busy = None;
+        v.update.latest = Some("1.0.2".into());
+        v.update.newer = true;
+        act(&mut v, Act::Page(Page::System), &bus, None);
+        assert_eq!(asked.lock().unwrap().len(), 1, "查过的不再自己查");
+        act(&mut v, Act::Update(UpdateReq::Install), &bus, None);
+        assert_eq!(asked.lock().unwrap().last(), Some(&UpdateReq::Install));
+        assert!(v.update.busy.is_some());
+        // 写好了：屏上是写好了那页。「以后」收起来。
+        v.update.busy = None;
+        v.update.installed = true;
+        v.sys = Sys::Upgrading { text: "升级写好了".into(), done: true };
+        act(&mut v, Act::UpgradeDone(false), &bus, None);
+        assert_eq!(v.sys, Sys::None);
+        act(&mut v, Act::Update(UpdateReq::Install), &bus, None);
+        assert_eq!(asked.lock().unwrap().len(), 2, "写好了不再装");
+        // B 也收起来；写到一半 B 不管用。
+        v.sys = Sys::Upgrading { text: "升级写好了".into(), done: true };
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert_eq!(v.sys, Sys::None);
+        v.sys = Sys::Upgrading { text: "下载".into(), done: false };
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert!(matches!(v.sys, Sys::Upgrading { done: false, .. }));
+        assert!(rx.try_recv().is_err());
+        act(&mut v, Act::UpgradeDone(true), &bus, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「重启」：重启");
     }
 
     /// 菜单键：game 的家上开设置，设置里再按回家；别的机型只回家。
@@ -4706,6 +4810,9 @@ mod tests {
         v.settings = cfg.screen.settings.clone();
         v.has_factory = cfg.screen.factory;
         v.knob = false;
+        // 镜像有 [update]：系统页有「系统更新」那行。
+        v.update_req = Some(std::sync::Arc::new(|_| {}));
+        v.update.current = "1.0.1".into();
         v.full_apps = std::sync::Arc::new(|| ["courier", "thunder", "skyfire"].iter().map(|n| (n.to_string(), std::sync::Arc::new(Nop) as std::sync::Arc<dyn crate::FullApp>)).collect());
         v.app_titles = vec![("courier".into(), "疾风邮差".into()), ("thunder".into(), "雷霆突击".into()), ("skyfire".into(), "烈空战机".into())];
         // 产品的版面（系统块「整屏 app」）和三款样板游戏的封面。
@@ -4854,8 +4961,31 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        // 翻页的列表每一页都画：哪一页放不下都查得到（以前只挑几页，11-20 真机上没挑到的那页叠了字）。
         let mut cases: Vec<(String, View)> = cases.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        // 系统更新那行的几种样子（在系统页第二页）和升级写好了那页的按钮。
+        for (tag, u) in [
+            ("newer", crate::UpdateView { current: "1.0.1".into(), latest: Some("1.0.2".into()), newer: true, ..Default::default() }),
+            ("busy", crate::UpdateView { current: "1.0.1".into(), busy: Some("在升级…".into()), ..Default::default() }),
+            ("installed", crate::UpdateView { current: "1.0.1".into(), latest: Some("1.0.2".into()), newer: true, installed: true, ..Default::default() }),
+            ("failed", crate::UpdateView { current: "1.0.1".into(), note: "查不了更新：取 https://updates.korekore.ai/vibeplay/game/beta.json：连不上".into(), ..Default::default() }),
+        ] {
+            for lang in ["zh", "en"] {
+                let mut vu = v.clone();
+                vu.lang = lang.into();
+                vu.tab = Tab::Settings;
+                vu.page = Page::System;
+                vu.list_scroll = 2;
+                vu.update = u.clone();
+                cases.push((format!("pixel-update-{tag}-{lang}"), vu));
+            }
+        }
+        for lang in ["zh", "en"] {
+            let mut vd = v.clone();
+            vd.lang = lang.into();
+            vd.sys = Sys::Upgrading { text: "vibeplay 1.0.2：升级写好了：4 个文件进了槽 b，下次开机试它，三次起不来就退回槽 a".into(), done: true };
+            cases.push((format!("pixel-upgrade-done-{lang}"), vd));
+        }
+        // 翻页的列表每一页都画：哪一页放不下都查得到（以前只挑几页，11-20 真机上没挑到的那页叠了字）。
         for (lang, page, n) in [("zh", Page::System, 12), ("en", Page::System, 12), ("zh", Page::Apps, data.apps.len()), ("en", Page::Apps, data.apps.len())] {
             for start in (0..n).step_by(Form::Handheld.list_rows(false)) {
                 let mut vp = v.clone();

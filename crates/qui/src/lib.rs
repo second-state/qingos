@@ -31,9 +31,14 @@ impl Qui {
 
     /// 画一棵树。返回点中区。
     pub fn render(&mut self, root: &El, pressed: Option<u32>) -> Vec<Hit> {
+        self.render_checked(root, pressed).0
+    }
+
+    /// 画一棵树。返回点中区，和放不下的列（内容比列高，多出来的压在别的东西上）。
+    pub fn render_checked(&mut self, root: &El, pressed: Option<u32>) -> (Vec<Hit>, Vec<Area>) {
         let mut f = Frame::new(&mut self.canvas, &mut self.text, pressed);
         f.render(root);
-        f.hits
+        (f.hits, f.overflows)
     }
 
     /// 设计稿到实际分辨率的缩放。

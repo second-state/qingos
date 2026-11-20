@@ -591,6 +591,8 @@ pub struct Frame<'a> {
     pub pressed: Option<u32>,
     /// 缩放：设计稿 1280 × 800 到实际分辨率。
     pub s: f32,
+    /// 放不下的列：孩子加起来比列高（多出来的那段压在后面的东西上）。测试查它，见 qscreen 的 pixel_theme_renders。
+    pub overflows: Vec<Area>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -611,6 +613,7 @@ impl<'a> Frame<'a> {
             hits: Vec::new(),
             pressed,
             s,
+            overflows: Vec::new(),
         }
     }
 
@@ -713,7 +716,7 @@ impl<'a> Frame<'a> {
                 None => {
                     let mut tmp = Canvas::new(w, hgt);
                     let local = Area::new(0.0, 0.0, w as f32, hgt as f32);
-                    let mut f = Frame { cv: &mut tmp, text: self.text, hits: Vec::new(), pressed: None, s };
+                    let mut f = Frame { cv: &mut tmp, text: self.text, hits: Vec::new(), pressed: None, s, overflows: Vec::new() };
                     f.picture_now(p, local);
                     let pm = Arc::new(tmp.pix);
                     self.cv.keep(key, pm.clone());
@@ -1132,6 +1135,9 @@ impl<'a> Frame<'a> {
                 let used: f32 = sizes.iter().map(|z| if g.row { z.w } else { z.h }).sum::<f32>()
                     + gap * n.saturating_sub(1) as f32;
                 let total = if g.row { inner.w } else { inner.h };
+                if !g.row && used > total + 1.0 {
+                    self.overflows.push(area);
+                }
                 let (mut cursor, step) = match g.main {
                     Main::Start => (0.0, gap),
                     Main::Center => ((total - used) / 2.0, gap),

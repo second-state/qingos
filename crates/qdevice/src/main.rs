@@ -620,18 +620,22 @@ async fn main() -> Result<()> {
             None => String::new(),
         };
         // 版本：有 [update] 的镜像写产品版本和两个仓库的提交（ADR 0053 第 2 条），没有的写 qingos 自己的版本。
+        // 提交单占一行「构建」：和版本挤一行太长，掌机上会被省略号截掉（11-20 真机）。
         let version = if cfg.update.version.is_empty() {
             qcore::VERSION.to_string()
         } else {
             let product = if cfg.update.product == "vibeplay" { "VibePlay".to_string() } else { cfg.update.product.clone() };
-            let build = if cfg.update.build.is_empty() { String::new() } else { format!(" · {}", cfg.update.build) };
-            format!("{product} {}{build}", cfg.update.version)
+            format!("{product} {}", cfg.update.version)
         };
-        let mut info = vec![
-            ("版本".to_string(), version),
+        let mut info = vec![("版本".to_string(), version)];
+        if !cfg.update.version.is_empty() && !cfg.update.build.is_empty() {
+            info.push(("构建".to_string(), cfg.update.build.clone()));
+        }
+        info.extend([
+
             ("设备".to_string(), cfg.device.name.clone()),
             ("模型".to_string(), model.name()),
-        ];
+        ]);
         if !cfg.device.timezone.is_empty() {
             info.push(("时区".to_string(), cfg.device.timezone.clone()));
         }

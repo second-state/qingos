@@ -3199,7 +3199,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
             rows.extend(d.info.iter().map(|(k, val)| {
                 let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
-                list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(val)), vec![])
+                // 掌机一页两行，行高得一样：值只占一行，长了用省略号（11-20 真机上版本折成两行，压了屏底的字）。
+                let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
+                list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(val), vec![])
             }));
             // 静音是不念字：没有麦克风的机型不说话，不画。
             if v.mic {
@@ -3330,8 +3332,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
-    // 没有触摸：翻页是两个按钮，十字键选得到，并排放在最下面一行。
+    // 没有触摸：翻页是两个按钮，十字键选得到，并排放在页的最下面，在卡外面。
     // 「往上翻」原来单占顶上一行，中间那几页比第一页高一行，「往下翻」压到屏底的常用键上（11-20 真机）。有触摸照旧划。
+    let mut pager = None;
     if v.touch {
         if total > start + per {
             shown.push(El::Space(0.0, 14.0));
@@ -3347,8 +3350,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             nav.push(button_s(b.id(Act::ListPage(start + per)), pick(format!("往下翻 · 还有 {more} 条"), format!("Page down · {more} more"))));
         }
         nav.push(El::fill());
-        shown.push(El::Space(0.0, 14.0));
-        shown.push(El::row(nav).gap(18.0));
+        pager = Some(El::row(nav).gap(18.0));
     }
     // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
     let shown = if matches!(v.page, Page::Model | Page::Agents) {
@@ -3369,10 +3371,20 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             Page::Place if v.place.busy.is_none() => Some(button_s(b.id(Act::PlaceSearch), "搜")),
             _ => None,
         };
-        vec![section(&label, right, shown)]
+        let sec = section(&label, right, shown);
+        // 掌机：段底下不留口气，下面紧跟翻页按钮，屏只有 480 高。
+        vec![if form == Form::Handheld { sec.pad(Edges::default()) } else { sec }]
     };
+    // 翻页按钮钉在页底：上面空出来的让给空白，行多高都不会把它挤到屏底的常用键上。放不下的页 pixel_theme_renders 查得到。
+    let mut shown = shown;
+    if let Some(p) = pager {
+        shown.push(El::vfill());
+        shown.push(p);
+    }
     let head = page_head(b.id(Act::Page(Page::Index)), &tr_any(title));
-    right_column(head, Some(status), shown, landscape)
+    let page = right_column(head, Some(status), shown, landscape);
+    // 掌机：底下紧挨着屏底那行常用键，不用再留 24 的边。
+    if form == Form::Handheld { page.pad(Edges::new(20.0, 28.0, 48.0, 10.0)) } else { page }
 }
 
 /// 版面在设置里叫什么：「家庭时光屏 · 时间优先」；清单里没有的（镜像写的）叫「镜像的」。
@@ -4834,17 +4846,36 @@ mod tests {
         vei.sys = Sys::InstallAsk { title: "Skyfire".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("pixel-en-install", vei));
         let data = PageData {
-            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            // 构建那行比屏宽（11-20 真机上版本折成两行，把「往下翻」压到屏底的常用键上）。
+            info: [("版本", "VibePlay 1.0.1"), ("构建", "qingos fe48ac1 · vibeplay ef13e28 · 比屏宽的提交也只占一行"), ("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             apps: [("courier", "Gale Courier", false), ("thunder", "Thunder Strike", false), ("skyfire", "Skyfire", false), ("vibebuddy", "VibeBuddy", true)]
                 .iter()
                 .map(|(n, t, r)| (n.to_string(), t.to_string(), "v0.1.0 · Built-in · Running · Online · Waits for connections on the local network · Also while not in front".to_string(), *r))
                 .collect(),
             ..Default::default()
         };
+        // 翻页的列表每一页都画：哪一页放不下都查得到（以前只挑几页，11-20 真机上没挑到的那页叠了字）。
+        let mut cases: Vec<(String, View)> = cases.into_iter().map(|(n, v)| (n.to_string(), v)).collect();
+        for (lang, page, n) in [("zh", Page::System, 12), ("en", Page::System, 12), ("zh", Page::Apps, data.apps.len()), ("en", Page::Apps, data.apps.len())] {
+            for start in (0..n).step_by(Form::Handheld.list_rows(false)) {
+                let mut vp = v.clone();
+                vp.lang = lang.into();
+                vp.tab = Tab::Settings;
+                vp.page = page;
+                vp.list_scroll = start;
+                cases.push((format!("pixel-pages-{lang}-{page:?}-{start}"), vp));
+            }
+        }
+        let mut over = Vec::new();
         for (name, vc) in cases {
+            let name = name.as_str();
             let date = if vc.lang == "en" { "Tue, Nov 10" } else { "11 月 10 日 · 周二" };
             let tree = build(&vc, "19:28", date, &data, Form::Handheld, 0, true);
-            let hits = q.render(&tree.el, None);
+            let (hits, overflows) = q.render_checked(&tree.el, None);
+            // 放不下的列：多出来的压在下面的东西上（屏底的常用键、翻页按钮）。
+            if !overflows.is_empty() {
+                over.push(format!("{name} {overflows:?}"));
+            }
             if let Some(area) = focused_area(&vc, &hits, &tree.actions) {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
@@ -4860,6 +4891,7 @@ mod tests {
             // 开机画面的黑洞是径向渐变，本来就有混出来的颜色。
             assert!(name == "pixel-boot" || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
         }
+        assert!(over.is_empty(), "内容比给它的地方高，会压住别的：\n{}", over.join("\n"));
         qui::theme::set(qui::theme::Theme::DEFAULT);
     }
 

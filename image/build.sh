@@ -215,6 +215,12 @@ while read -r a VP_DIR EXT; do
   mkdir -p "$ROOT/apps/$a"
   tar -xzf "$f" -C "$ROOT/apps/$a"
   grep -q "^name *= *\"$a\"" "$ROOT/apps/$a/app.toml" || { echo "$f 里的清单不叫 $a" >&2; exit 1; }
+  # 包里的 .cwasm 是打包那台机器的 wasmtime 编的，版本和这里的运行时不一定一样（11-19：SDK 37，运行时 48）。
+  # 认不了的话设备每次开机都从 .wasm 现编，一个游戏六七秒，编好的放在内存里，下次还要编。这里用运行时的编译器重编。
+  CMD=$(sed -n 's/^command *= *"\(.*\)"/\1/p' "$ROOT/apps/$a/app.toml" | head -1)
+  if [[ "$CMD" == *.cwasm ]] && [ -f "$ROOT/apps/$a/${CMD%.cwasm}.wasm" ]; then
+    "$COMPILE" "$ROOT/apps/$a/${CMD%.cwasm}.wasm" "$ROOT/apps/$a/$CMD" "$TARGET"
+  fi
   echo "  装了 $f"
 done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"

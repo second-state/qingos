@@ -831,6 +831,8 @@ pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。
 pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, now: Instant) {
+    v.battery = power.map(|p| p.percent);
+    v.charging = power.is_some_and(|p| p.charging);
     if matches!(v.sys, Sys::Off { .. }) {
         return;
     }
@@ -1492,11 +1494,16 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     if v.dev {
         status.extend([tag(tr("开发者模式"), red()), El::Space(20.0, 0.0)]);
     }
+    // 电池跟在无线后面，没电池不画。
+    let battery = battery_status(v).map(|b| [El::Space(12.0, 0.0), b]).into_iter().flatten();
     if v.mic {
-        status.extend([status_icons(!v.offline, !v.no_model, !v.muted, None), El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
+        status.push(status_icons(!v.offline, !v.no_model, !v.muted, None));
+        status.extend(battery);
+        status.extend([El::Space(26.0, 0.0), pill(color, label, ring == RingState::Muted)]);
     } else {
-        // 没有麦克风：模型、声音（念不念）、灯环状态都和它无关，只留无线。
+        // 没有麦克风：模型、声音（念不念）、灯环状态都和它无关，只留无线和电池。
         status.push(El::Icon { icon: qui::Icon::Wifi { on: !v.offline }, d: 26.0, color: if v.offline { ink3() } else { ink() } });
+        status.extend(battery);
     }
     // 状态放顶上那条里，页头上不再放。
     let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
@@ -1615,6 +1622,21 @@ fn who_chip(s: &str) -> El {
     let palette = [green(), accent(), ink2()];
     let color = palette[s.bytes().map(|b| b as usize).sum::<usize>() % palette.len()];
     El::boxed(Surface::Solid(color.with_alpha(40)), 999.0, El::text(s.to_string(), TextStyle::new(fs_meta(), color).bold().leading(1.0))).pad(Edges::xy(18.0, 8.0))
+}
+
+/// 顶上那条的电池：图标加百分比。插着电是绿的，低于 20% 又没插电是红的。没电池是 None。
+fn battery_status(v: &View) -> Option<El> {
+    let b = v.battery?;
+    let color = if v.charging { green() } else if b <= 20 { red() } else { ink() };
+    Some(
+        El::row(vec![
+            El::Icon { icon: qui::Icon::Battery { level: b as f32 / 100.0 }, d: 26.0, color },
+            El::Space(6.0, 0.0),
+            El::text(&format!("{b}%"), TextStyle::new(fs_px(22.0), color).leading(1.0)),
+        ])
+        .w(Len::Fit)
+        .cross(Cross::Center),
+    )
 }
 
 fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
@@ -4997,6 +5019,12 @@ mod tests {
         cover_colors.dedup();
         let mut cases: Vec<(&str, View)> = Vec::new();
         cases.push(("pixel-home", v.clone()));
+        // 顶上那条的电池：够用是墨色，低了是红的，插着电是绿的。
+        for (name, percent, charging) in [("pixel-battery", 76, false), ("pixel-battery-low", 15, false), ("pixel-battery-charging", 40, true)] {
+            let mut vb = v.clone();
+            (vb.battery, vb.charging) = (Some(percent), charging);
+            cases.push((name, vb));
+        }
         // 没有版面：一行一个的列表（机型 game 不带产品时）。
         let mut vl = v.clone();
         vl.layout = None;
@@ -6224,6 +6252,27 @@ mod tests {
     }
 
     /// 系统页上换语言：存进设置、告诉整屏 app、屏上马上换成中文，app 的名字照清单重读。再换回英文也一样。
+    #[test]
+    fn top_bar_shows_battery_next_to_wifi() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("zh");
+        let text = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Handheld, 0, true);
+            let mut t = String::new();
+            all_text(&tree.el, &mut t);
+            t
+        };
+        // 没有电池（QEMU）：顶上不写电量。
+        power_watch(&mut v, &bus, None, Instant::now());
+        assert!(!text(&v).contains('%'), "{}", text(&v));
+        // 有电池：隔一会儿读一次，顶上写着百分比，电量变了跟着变。
+        power_watch(&mut v, &bus, Some(crate::Power { percent: 76, charging: false }), Instant::now());
+        assert!(text(&v).contains("76%"), "{}", text(&v));
+        power_watch(&mut v, &bus, Some(crate::Power { percent: 15, charging: true }), Instant::now());
+        assert!(text(&v).contains("15%") && v.charging, "{}", text(&v));
+    }
+
     #[test]
     fn switching_language_comes_back_to_chinese() {
         let _theme = theme_lock();

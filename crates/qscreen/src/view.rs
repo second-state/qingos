@@ -3330,18 +3330,25 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
-    // 没有触摸：翻页是两个按钮，十字键选得到。有触摸照旧划。
-    if start > 0 && !v.touch {
-        shown.insert(0, El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start.saturating_sub(per))), tr("往上翻"))]));
-    }
-    if total > start + per {
-        shown.push(El::Space(0.0, 14.0));
-        if v.touch {
+    // 没有触摸：翻页是两个按钮，十字键选得到，并排放在最下面一行。
+    // 「往上翻」原来单占顶上一行，中间那几页比第一页高一行，「往下翻」压到屏底的常用键上（11-20 真机）。有触摸照旧划。
+    if v.touch {
+        if total > start + per {
+            shown.push(El::Space(0.0, 14.0));
             shown.push(El::text(pick(format!("还有 {} 条 · 往上划", total - start - per), format!("{} more · swipe up", total - start - per)), TextStyle::new(fs_small(), ink3())).center());
-        } else {
-            let more = total - start - per;
-            shown.push(El::row(vec![El::fill(), button_s(b.id(Act::ListPage(start + per)), pick(format!("往下翻 · 还有 {more} 条"), format!("Page down · {more} more"))), El::fill()]));
         }
+    } else if start > 0 || total > start + per {
+        let mut nav = vec![El::fill()];
+        if start > 0 {
+            nav.push(button_s(b.id(Act::ListPage(start.saturating_sub(per))), tr("往上翻")));
+        }
+        if total > start + per {
+            let more = total - start - per;
+            nav.push(button_s(b.id(Act::ListPage(start + per)), pick(format!("往下翻 · 还有 {more} 条"), format!("Page down · {more} more"))));
+        }
+        nav.push(El::fill());
+        shown.push(El::Space(0.0, 14.0));
+        shown.push(El::row(nav).gap(18.0));
     }
     // 列表页也按段搭：小标题里写总数，行在段里。模型页、agent 页自己已经是段。
     let shown = if matches!(v.page, Page::Model | Page::Agents) {
@@ -4745,6 +4752,11 @@ mod tests {
         let mut vsys = v.clone();
         vsys.tab = Tab::Settings;
         vsys.page = Page::System;
+        // 中间一页：「往上翻」「往下翻」并排在最下面，不压屏底的常用键（11-20 真机上叠在一起）。
+        let mut vsys2 = vsys.clone();
+        vsys2.list_scroll = 2;
+        vsys2.lang = "en".into();
+        cases.push(("pixel-settings-system-2", vsys2));
         cases.push(("pixel-settings-system", vsys));
         let mut vb = v.clone();
         vb.sys = Sys::Booting;

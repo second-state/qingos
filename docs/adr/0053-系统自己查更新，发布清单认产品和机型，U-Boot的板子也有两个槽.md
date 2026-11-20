@@ -164,8 +164,9 @@ channel = "stable"                           # 出厂的通道
 - **升级**：写好新槽，把 `BOOT_ORDER` 改成「新 旧」，`BOOT_<新>_LEFT=3`。
 - **卡死也要算一次**：内核命令行加 `panic=5`。qinit 已经喂 `/dev/watchdog`，停喂 30 秒硬件重启。
   可是 `rg34xxsp` 的 kernel.config 现在只开了 QEMU 的 `I6300ESB_WDT`，要加 H700 的 `SUNXI_WATCHDOG`。
-- **写环境时断电**：CRC 对不上，U-Boot 用编进去的默认环境：`BOOT_ORDER="a b"`，两个都是 3。所以默认环境要能起来，最坏是起槽 a。
-- **代价**：U-Boot 要重编，卡要重写一次。以后 U-Boot、分区表、`boot.scr` 不在线升级（和 VibeBuddy 的 ADR 0013 一样）。现在只有 dragon 一台真机。
+- **写环境时断电**：CRC 对不上，U-Boot 用编进去的默认环境。默认环境里没有这几个变量，`boot.scr` 开头补上：`BOOT_ORDER="a b"`，两个都是 3。最坏是起槽 a。
+  qinit 和升级写 `uboot.env` 时先写 `uboot.env.new`，同步，再改名。不能从零造一份 `uboot.env`：U-Boot 认了它就不用默认环境，少了 `bootcmd` 就停在 U-Boot 里。所以只改已有的那份，没有就等 `boot.scr` 第一次开机存。
+- **代价**：卡要重写一次。U-Boot 不用重编：全志的默认配置已经有 `ENV_IS_IN_FAT`（`uboot.env`，64 KiB）、`setexpr`、`saveenv`、看门狗，distro boot 找不到 extlinux 就跑 `boot.scr`（2026-11-20 查的）。以后 U-Boot、分区表、`boot.scr` 不在线升级（和 VibeBuddy 的 ADR 0013 一样）。现在只有 dragon 一台真机。
 - **这一条做完以前不出货。** 按现在的卡（一个槽、extlinux）出去的机器，以后只能重写卡才能在线升级。
 
 systemd-boot 的板子（UNO Q、QEMU）照旧用启动项的试次数，代码分两种写法，上面的检查和下载共用。
@@ -202,7 +203,7 @@ systemd-boot 的板子（UNO Q、QEMU）照旧用启动项的试次数，代码�
 - qingos-sdk 加版本时，qingos 的 `qcore::INTERFACE` 要一起加。
 - 集市服务端（产品的）要收 `min_version`。
 - 每个槽多一份数据盘：状态盘或启动分区多占一份（字体，要出了镜像量）。
-- `rg34xxsp` 的卡要重写一次，U-Boot 要换配置。
+- `rg34xxsp` 的卡要重写一次。
 - systemd-boot 和 U-Boot 两种记次数的写法都要维护、都要测。
 
 ## 要验的

@@ -73,6 +73,8 @@ pub enum Icon {
     Model { on: bool },
     /// 电量：0 到 1。
     Battery { level: f32 },
+    /// 在充电：一道实心的闪电。正方形，和线条图标一样宽。
+    Bolt,
     /// 线条画的小图标，正方形。
     Glyph(Glyph),
 }
@@ -761,7 +763,7 @@ impl<'a> Frame<'a> {
             El::Space(w, h) => Size { w: w * s, h: h * s },
             El::Divider => Size { w: avail.w, h: 1.0 },
             El::Dot { d, .. } => Size { w: d * s, h: d * s },
-            El::Icon { icon: Icon::Glyph(_), d, .. } => Size { w: d * s, h: d * s },
+            El::Icon { icon: Icon::Glyph(_) | Icon::Bolt, d, .. } => Size { w: d * s, h: d * s },
             El::Icon { d, .. } => Size { w: d * s * 1.3, h: d * s },
             El::Progress { w, .. } => Size {
                 w: match w {
@@ -1559,6 +1561,18 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
             let inner = body.inset(lw * 1.4, lw * 1.4, lw * 1.4, lw * 1.4);
             let fill = (inner.w * level.clamp(0.0, 1.0)).max(lw);
             cv.fill_rrect(Area::new(inner.x, inner.y, fill, inner.h), h * 0.06, color);
+        }
+        Icon::Bolt => {
+            let pts = [(0.62, 0.04), (0.2, 0.56), (0.47, 0.56), (0.38, 0.96), (0.8, 0.42), (0.53, 0.42)];
+            let mut p = PathBuilder::new();
+            p.move_to(a.x + h * pts[0].0, a.y + h * pts[0].1);
+            for (x, y) in &pts[1..] {
+                p.line_to(a.x + h * x, a.y + h * y);
+            }
+            p.close();
+            if let Some(p) = p.finish() {
+                cv.fill_path(&p, color);
+            }
         }
     }
 }

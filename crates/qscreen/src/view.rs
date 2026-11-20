@@ -1624,19 +1624,17 @@ fn who_chip(s: &str) -> El {
     El::boxed(Surface::Solid(color.with_alpha(40)), 999.0, El::text(s.to_string(), TextStyle::new(fs_meta(), color).bold().leading(1.0))).pad(Edges::xy(18.0, 8.0))
 }
 
-/// 顶上那条的电池：图标加百分比。插着电是绿的，低于 20% 又没插电是红的。没电池是 None。
+/// 顶上那条的电池：图标加百分比。插着电是绿的、带一道闪电，低于 20% 又没插电是红的。没电池是 None。
 fn battery_status(v: &View) -> Option<El> {
     let b = v.battery?;
     let color = if v.charging { green() } else if b <= 20 { red() } else { ink() };
-    Some(
-        El::row(vec![
-            El::Icon { icon: qui::Icon::Battery { level: b as f32 / 100.0 }, d: 26.0, color },
-            El::Space(6.0, 0.0),
-            El::text(&format!("{b}%"), TextStyle::new(fs_px(22.0), color).leading(1.0)),
-        ])
-        .w(Len::Fit)
-        .cross(Cross::Center),
-    )
+    let mut row = vec![El::Icon { icon: qui::Icon::Battery { level: b as f32 / 100.0 }, d: 26.0, color }];
+    // 在充电：电池后面一道闪电。只靠变绿，像素屏上看不出来（11-20 真机）。
+    if v.charging {
+        row.push(El::Icon { icon: qui::Icon::Bolt, d: 22.0, color });
+    }
+    row.extend([El::Space(6.0, 0.0), El::text(&format!("{b}%"), TextStyle::new(fs_px(22.0), color).leading(1.0))]);
+    Some(El::row(row).w(Len::Fit).cross(Cross::Center))
 }
 
 fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {

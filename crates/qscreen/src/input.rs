@@ -31,6 +31,8 @@ pub enum Gesture {
     Volume(i32),
     /// 合盖传感器：合上是 true，打开是 false（ADR 0030 第 22 条）。
     Lid(bool),
+    /// 右摇杆推了一下：往上是 -1，往下是 1。系统界面上翻一页。
+    Scroll(i32),
 }
 
 const EV_SYN: u16 = 0;
@@ -41,6 +43,10 @@ const EV_SW: u16 = 5;
 const SW_LID: u16 = 0;
 const ABS_X: u16 = 0;
 const ABS_Y: u16 = 1;
+const ABS_RX: u16 = 3;
+const ABS_RY: u16 = 4;
+const EV_FF: u16 = 0x15;
+const FF_RUMBLE: u16 = 0x50;
 const ABS_MT_POSITION_X: u16 = 0x35;
 const ABS_MT_POSITION_Y: u16 = 0x36;
 const BTN_LEFT: u16 = 0x110;
@@ -100,8 +106,9 @@ pub fn start(screen_w: i32, screen_h: i32, rot: crate::Rotation, tx: Sender<Gest
             abs_info(fd, ABS_MT_POSITION_Y),
         ) {
             (Some(x), Some(y)) => (x, y, true),
+            // 普通绝对坐标还要有 BTN_TOUCH 或 BTN_LEFT：摇杆也报 ABS_X/Y，可它不是指针（掌机的 adc-joystick）。
             _ => match (abs_info(fd, ABS_X), abs_info(fd, ABS_Y)) {
-                (Some(x), Some(y)) => (x, y, false),
+                (Some(x), Some(y)) if has_key(fd, BTN_TOUCH) || has_key(fd, BTN_LEFT) => (x, y, false),
                 _ => continue,
             },
         };
@@ -179,6 +186,19 @@ pub static PRESSED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 /// A 键、B 键的位。菜单层上用。
 pub const KEY_A: u32 = 1 << 4;
 pub const KEY_B: u32 = 1 << 5;
+/// 系统界面上用的几个键：L1、R1 换栏或翻页，Start 在家上接着玩，Select 看详情。
+pub const KEY_L1: u32 = 1 << 8;
+pub const KEY_R1: u32 = 1 << 9;
+pub const KEY_START: u32 = 1 << 10;
+pub const KEY_SELECT: u32 = 1 << 11;
+/// 左摇杆当十字键：推过一半算按着。和 [`BUTTONS`] 分开存，松开十字键不会清掉摇杆推着的方向。
+pub static STICK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 给游戏的键：按着的键加上左摇杆推着的方向。
+pub fn buttons() -> u32 {
+    use std::sync::atomic::Ordering;
+    BUTTONS.load(Ordering::SeqCst) | STICK.load(Ordering::SeqCst)
+}
 
 /// 一个 evdev 键对到哪个游戏键。`None` 的位是菜单键。
 /// 键盘照 vibeplay 的键位（方向键、X=A、Z=B、S=X、A=Y、Q=L1、W=R1、回车=Start、右 Shift=Select、Esc=菜单），QEMU 里用。
@@ -210,6 +230,11 @@ const KEYMAP: &[(u16, Option<u32>)] = &[
     (0x13b, Some(1 << 10)), // BTN_START
     (0x13a, Some(1 << 11)), // BTN_SELECT
     (0x13c, None),        // BTN_MODE → 菜单
+    // 下面四个 SDK 还没有（只有 12 个键），先给游戏留着位：系统界面不用它们。
+    (0x138, Some(1 << 12)), // BTN_TL2 → L2
+    (0x139, Some(1 << 13)), // BTN_TR2 → R2
+    (0x13d, Some(1 << 14)), // BTN_THUMBL → L3
+    (0x13e, Some(1 << 15)), // BTN_THUMBR → R3
 ];
 
 /// 机型配置里改的键码（`[screen.keys]`），排在 `KEYMAP` 前面：同一个键码，这里的算。
@@ -217,7 +242,7 @@ static KEYS: std::sync::Mutex<Vec<(u16, Option<u32>)>> = std::sync::Mutex::new(V
 
 /// 键的名字对到哪样：游戏键的位，或者菜单键（None）。
 fn key_name(name: &str) -> Option<Option<u32>> {
-    const NAMES: [&str; 12] = ["up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1", "start", "select"];
+    const NAMES: [&str; 16] = ["up", "down", "left", "right", "a", "b", "x", "y", "l1", "r1", "start", "select", "l2", "r2", "l3", "r3"];
     if name == "menu" {
         return Some(None);
     }
@@ -310,9 +335,10 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
         };
         use std::os::unix::io::AsRawFd;
         let fd = file.as_raw_fd();
-        // 音量键、合盖开关常在单独的一个设备上（掌机的 gpio-keys），也读。
+        // 音量键、合盖开关常在单独的一个设备上（掌机的 gpio-keys），也读。摇杆也是单独的一个（adc-joystick）。
         let over = KEYS.lock().unwrap().iter().any(|(c, _)| has_key(fd, *c));
-        if !(over || has_key(fd, 103) || has_key(fd, 0x220) || has_key(fd, KEY_VOLUMEUP) || has_bit(fd, EV_SW, SW_LID)) {
+        let axes = stick_axes(fd);
+        if !(over || has_key(fd, 103) || has_key(fd, 0x220) || has_key(fd, KEY_VOLUMEUP) || has_bit(fd, EV_SW, SW_LID) || axes.is_some()) {
             continue;
         }
         found.push(path.display().to_string());
@@ -322,6 +348,8 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
             .spawn(move || {
                 use std::sync::atomic::Ordering;
                 let mut chords = Chords::default();
+                // 四个轴现在推向哪边：左 x、左 y、右 x、右 y。
+                let mut dirs = [0i32; 4];
                 let mut buf = [0u8; 24 * 16];
                 loop {
                     let n = match file.read(&mut buf) {
@@ -334,6 +362,20 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                         let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
                         if ty == EV_SW && code == SW_LID {
                             if tx.send(Gesture::Lid(value == 1)).is_err() {
+                                return;
+                            }
+                            continue;
+                        }
+                        if let (EV_ABS, Some(axes)) = (ty, axes.as_ref()) {
+                            let Some(i) = [ABS_X, ABS_Y, ABS_RX, ABS_RY].iter().position(|c| *c == code) else { continue };
+                            let Some(info) = axes[i] else { continue };
+                            let was = dirs[i];
+                            dirs[i] = axis_dir(&info, value, was);
+                            if i < 2 {
+                                let (old, new) = (stick_bits(was_pair(&dirs, i, was)), stick_bits((dirs[0], dirs[1])));
+                                PRESSED.fetch_or(new & !old, Ordering::SeqCst);
+                                STICK.store(new, Ordering::SeqCst);
+                            } else if i == 3 && was == 0 && dirs[3] != 0 && tx.send(Gesture::Scroll(dirs[3])).is_err() {
                                 return;
                             }
                             continue;
@@ -358,6 +400,106 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
             .ok();
     }
     found
+}
+
+/// 摇杆：有 ABS_X/Y、又不是指针（没有 BTN_TOUCH、BTN_LEFT）的设备。给出四个轴的量程，右摇杆没有就是 None。
+fn stick_axes(fd: i32) -> Option<[Option<AbsInfo>; 4]> {
+    if has_key(fd, BTN_TOUCH) || has_key(fd, BTN_LEFT) {
+        return None;
+    }
+    let axes = [ABS_X, ABS_Y, ABS_RX, ABS_RY].map(|c| abs_info(fd, c));
+    (axes[0].is_some() && axes[1].is_some()).then_some(axes)
+}
+
+/// 摇杆的一个轴推向哪边：-1、0、1。推过半程才算推，回到四分之一以内才算松，中间那段照旧，免得在边上抖。
+fn axis_dir(info: &AbsInfo, value: i32, was: i32) -> i32 {
+    let half = (info.maximum - info.minimum) / 2;
+    let d = value - (info.minimum + info.maximum) / 2;
+    if d.abs() > half / 2 {
+        d.signum()
+    } else if d.abs() < half / 4 {
+        0
+    } else {
+        was
+    }
+}
+
+/// 左摇杆当十字键：x 往左（-1）是左、往右是右；y 往上（-1）是上、往下是下（Linux 摇杆的方向）。
+fn stick_bits((x, y): (i32, i32)) -> u32 {
+    let mut bits = 0;
+    match x {
+        -1 => bits |= 1 << 2,
+        1 => bits |= 1 << 3,
+        _ => {}
+    }
+    match y {
+        -1 => bits |= 1 << 0,
+        1 => bits |= 1 << 1,
+        _ => {}
+    }
+    bits
+}
+
+/// 左摇杆变之前的两个方向：第 `i` 个轴换回原来的 `was`。
+fn was_pair(dirs: &[i32; 4], i: usize, was: i32) -> (i32, i32) {
+    if i == 0 { (was, dirs[1]) } else { (dirs[0], was) }
+}
+
+/// 震动马达（掌机的 pwm-vibrator，报 FF_RUMBLE 的输入设备）：开着的设备和上传过的效果编号。没有马达就一直是 None。
+static RUMBLE: std::sync::Mutex<Option<(std::fs::File, i16)>> = std::sync::Mutex::new(None);
+
+/// 找报 FF_RUMBLE 的输入设备。
+fn rumble_device() -> Option<std::fs::File> {
+    use std::os::unix::io::AsRawFd;
+    let mut paths: Vec<_> = std::fs::read_dir("/dev/input").ok()?.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with("event"))).collect();
+    paths.sort();
+    paths.into_iter().filter_map(|p| std::fs::OpenOptions::new().read(true).write(true).open(p).ok()).find(|f| has_bit(f.as_raw_fd(), EV_FF, FF_RUMBLE))
+}
+
+/// 震一下，`ms` 毫秒。没有马达什么也不做。
+fn rumble_once(ms: u16) {
+    use std::io::Write;
+    use std::os::unix::io::AsRawFd;
+    let mut g = RUMBLE.lock().unwrap();
+    if g.is_none() {
+        *g = rumble_device().map(|f| (f, -1));
+    }
+    let Some((file, id)) = g.as_mut() else { return };
+    // struct ff_effect（64 位，48 字节）：type、id、direction、trigger(4)、replay{length, delay}，联合体在 16 字节处；
+    // rumble 是 strong_magnitude、weak_magnitude 两个 u16。
+    let mut eff = [0u8; 48];
+    eff[0..2].copy_from_slice(&FF_RUMBLE.to_ne_bytes());
+    eff[2..4].copy_from_slice(&id.to_ne_bytes());
+    eff[10..12].copy_from_slice(&ms.to_ne_bytes());
+    eff[16..18].copy_from_slice(&0xc000u16.to_ne_bytes());
+    eff[18..20].copy_from_slice(&0xc000u16.to_ne_bytes());
+    // EVIOCSFF = _IOW('E', 0x80, struct ff_effect)
+    let req: libc::c_ulong = (1u64 << 30) | ((eff.len() as u64) << 16) | (0x45u64 << 8) | 0x80;
+    if unsafe { libc::ioctl(file.as_raw_fd(), req as _, eff.as_mut_ptr()) } < 0 {
+        eprintln!("[screen] 震动马达传不上效果：{}", std::io::Error::last_os_error());
+        return;
+    }
+    *id = i16::from_ne_bytes([eff[2], eff[3]]);
+    // struct input_event：timeval(16) + type + code + value。放一次。
+    let mut ev = [0u8; 24];
+    ev[16..18].copy_from_slice(&EV_FF.to_ne_bytes());
+    ev[18..20].copy_from_slice(&(*id as u16).to_ne_bytes());
+    ev[20..24].copy_from_slice(&1i32.to_ne_bytes());
+    if let Err(e) = file.write_all(&ev) {
+        eprintln!("[screen] 震动马达放不了：{e}");
+    }
+}
+
+/// 叫人：震两下（agent 要人、出错时，ADR 0042）。在另一个线程里震，不挡画屏。
+pub fn buzz() {
+    std::thread::Builder::new()
+        .name("qing-rumble".into())
+        .spawn(|| {
+            rumble_once(250);
+            std::thread::sleep(Duration::from_millis(450));
+            rumble_once(250);
+        })
+        .ok();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -473,17 +615,34 @@ mod tests {
         assert_eq!(map_key(116), None);
     }
 
+    /// 左摇杆推过半程才算推，回到四分之一以内才算松；推着的方向对到十字键的位。
+    #[test]
+    fn stick_as_dpad() {
+        let info = AbsInfo { minimum: 0, maximum: 4096, ..Default::default() };
+        assert_eq!(axis_dir(&info, 2048, 0), 0);
+        assert_eq!(axis_dir(&info, 2900, 0), 0, "没过半程");
+        assert_eq!(axis_dir(&info, 3600, 0), 1);
+        assert_eq!(axis_dir(&info, 3000, 1), 1, "往回走但没到四分之一：还算推着");
+        assert_eq!(axis_dir(&info, 2400, 1), 0);
+        assert_eq!(axis_dir(&info, 100, 0), -1);
+        assert_eq!(stick_bits((-1, 0)), 1 << 2);
+        assert_eq!(stick_bits((1, -1)), (1 << 3) | (1 << 0));
+        assert_eq!(stick_bits((0, 1)), 1 << 1);
+        assert_eq!(map_key(0x138), Some(Some(1 << 12)), "L2 给游戏留着");
+        assert_eq!(map_key(0x13e), Some(Some(1 << 15)), "R3 给游戏留着");
+    }
+
     /// 机型配置改的键码排在前面：同一个键码换了意思，新加的键码也认；名字不认得的报出来。
     #[test]
     fn machine_keys_override() {
         let map: std::collections::BTreeMap<String, Vec<u16>> =
-            [("a".to_string(), vec![0x130]), ("menu".to_string(), vec![0x13c, 316 + 100]), ("l2".to_string(), vec![0x138])].into();
+            [("a".to_string(), vec![0x130]), ("menu".to_string(), vec![0x13c, 316 + 100]), ("l4".to_string(), vec![0x138])].into();
         let (over, bad) = parse_keys(&map);
-        assert_eq!(bad, vec!["l2".to_string()]);
+        assert_eq!(bad, vec!["l4".to_string()]);
         assert_eq!(lookup(&over, 0x130), Some(Some(KEY_A)), "BTN_SOUTH 改成 A");
         assert_eq!(lookup(&over, 416), Some(None), "新加的菜单键");
         assert_eq!(lookup(&over, 0x131), Some(Some(KEY_A)), "没改的照 KEYMAP");
-        assert_eq!(lookup(&over, 0x138), None);
+        assert_eq!(lookup(&over, 0x138), Some(Some(1 << 12)), "不认得的名字不进表，L2 照 KEYMAP");
     }
 
     /// 菜单键松开才算按了；按住它再按 A 是组合（截图），A 不给游戏；组合过的松开不叠菜单层。音量键单独报。

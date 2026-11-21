@@ -293,6 +293,33 @@ if upd is not None:
     print(f"   更新：{build}")
 PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
+# 产品自己的系统 agent 包（ADR 0013）：[image.agent] dir 写目录，从写它的那个 qing.toml 所在的目录算（ADR 0047）。
+# 拷到 /etc/qing/agent，[mind] pack 指向它（配置里已经写了 pack 的不动）。没写就用编进运行时的那份。
+AGENT_DIR=$(python3 -c 'import os, sys, tomllib
+out = ""
+for d in sys.argv[1:]:
+    if d:
+        a = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("image", {}).get("agent", {}).get("dir")
+        out = os.path.realpath(os.path.join(d, a)) if a else out
+print(out)' "$MDIR" "$PDIR")
+if [ -n "$AGENT_DIR" ]; then
+  [ -f "$AGENT_DIR/agent.toml" ] || { echo "[image.agent] dir 指的目录里没有 agent.toml：$AGENT_DIR" >&2; exit 1; }
+  rm -rf "$ROOT/etc/qing/agent" && mkdir -p "$ROOT/etc/qing" && cp -r "$AGENT_DIR" "$ROOT/etc/qing/agent"
+  python3 - "$ROOT/etc/qing.toml" <<'PY4'
+import re, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+start = next((i for i, l in enumerate(lines) if l.strip() == "[mind]"), None)
+if start is None:
+    lines += ["", "[mind]", 'pack = "/etc/qing/agent"']
+else:
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+    if not any(re.match(r"\s*pack\s*=", lines[i]) for i in range(start + 1, end)):
+        lines.insert(start + 1, 'pack = "/etc/qing/agent"')
+open(p, "w").write("\n".join(lines))
+PY4
+  echo "   agent 包：$(basename "$AGENT_DIR")（$(grep -m1 '^name' "$AGENT_DIR/agent.toml")）"
+fi
 # 升级公钥（设备只装这几把私钥签过的升级包）：产品有 update-keys/ 就只带产品的（产品自己一把，ADR 0053 第 3 条），
 # 没有就带 image/ota-keys/ 下的。
 # QEMU 的镜像再带一把测试用的：私钥在 image/out/ota-test.pem，只在出镜像的机器上，下面签 QEMU 的升级包用。

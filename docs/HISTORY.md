@@ -1717,3 +1717,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   产品配置只能写机型没写的表，写在机型里两个产品就改不了。orakimini 的 `machine/` 删了，设备名这些搬进它的产品配置。
 - vibestudy 仓库：产品配置（英文、确认等 60 秒）、出镜像的脚本、产品定义的摘录、实现计划、和设计会话的分工。还没有 app。
 - 验了：orakimini 换到 longmini 后 `scripts/qemu-test.sh` 全过；vibestudy 的镜像在 QEMU 里开机，设备名和 vibestudy.local 对。
+
+## 2026-11-21 产品可以带自己的系统 agent 包
+
+- vibestudy 要一个思考教练：系统 agent 跟孩子说话的方式整个不一样。放进要点名才出来的 `[[agent]]` 不对，该换掉系统 agent 的提示词。
+- `[mind] pack` 本来就能指一个目录（ADR 0013），可出镜像时不会带产品的目录。现在产品配置写 `[image.agent] dir = "../agent"`：
+  出镜像时拷到 `/etc/qing/agent`，`[mind] pack` 指向它（配置里写了 pack 的不动）。写成子表，是因为机型已经写了 `[image]`，产品只能加子表。
+- dragon 定：原型用中文；发邮件、成品排版先放着，先做基础。
+- vibestudy 的 app `project`（需求卡 5 项、孩子定的分块、口述内容、逐页确认、孩子自己说出了几项）和 agent 包在它的仓库里。
+  验了：开发机上 `scripts/day.sh` 全过；QEMU 里 `scripts/qemu-test.sh` 全过，开机日志里是 `agent 包 vibestudy@2026.11.21`。
+- 说出卡上按钮的字等于按那个按钮：孩子说「这页可以」，确认的是屏上那一页。`project` 确认完就翻到下一页，连说几次就能一页一页往下走。

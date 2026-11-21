@@ -34,7 +34,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 - **桌屏**（机型 `desk`：UNO Q + Media Carrier + 8 寸竖屏）：开机进 QingOS，日志和升级走 Wi‑Fi。板子的规矩在 image/board/unoq/AGENTS.md。
 - **仓库怎么分**（ADR 0047）：qingos 放系统、板子和参考机型（`qemu`、`desk`、`headless`、`handheld`）。产品各有仓库，放自己的机型、产品配置、app、固件和到货步骤。
-  清单在 docs/MACHINES.md。产品仓库调 qingos 的工具出镜像：`MACHINE=`、`PRODUCT=` 给目录，`[[image.app]]` 写 app 在哪，`[image.mcu]` 写固件在哪。qingos 不认产品仓库。
+  清单在 docs/MACHINES.md。产品仓库调 qingos 的工具出镜像：`MACHINE=`、`PRODUCT=` 给目录，`[[image.app]]` 写 app 在哪，`[image.mcu]` 写固件在哪，`[image.agent]` 写产品自己的系统 agent 包（ADR 0013）。qingos 不认产品仓库。
   产品仓库只交 `.wasm`，运行时装的时候编本机码。三个仓库都放在同一层。
 - **家庭时光屏**：在 longzhi/family-moments 的 `display/`（app、产品配置、设计图），机型是这里的 `desk`。`display/build.sh` 出镜像。
   qscreen 的测试用 `crates/qscreen/tests/designed-app/` 那份旧的副本。
@@ -59,7 +59,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   内核只用主线，不用厂商的 6.6（dragon 11-21 定）。主线上没有的 Wi‑Fi、HDMI、板载声卡我们自己补、往上游提，计划在 docs/research/musepipro-mainline-2026-11-21.md。
   补好以前：走网线、USB 声卡、没屏。参考机型是 `musepi`。引导链先用厂商的。
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
-  orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型，还没有 app）。
+  orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型：app `project` 和思考教练的 agent 包）。
   两个仓库都还没有远端，现状在它们的 AGENTS.md。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。

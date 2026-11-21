@@ -46,6 +46,10 @@ pub enum Sys {
         title: String,
         until: Instant,
     },
+    /// 写好了的新版在人空着时问（[`update_ask_tick`]）：现在重启还是取消。到 `until` 没人按收起，不算取消。
+    UpdateAsk {
+        until: Instant,
+    },
 }
 
 /// 屏上问 agent（设计稿上点了「问 AI」）：在听、在等回答、回答了、没连上。
@@ -278,6 +282,8 @@ pub enum Act {
     Update(UpdateReq),
     /// 升级写好了那页：true 存档重启，false 以后再说（收起来，系统页那行还能点重启）。
     UpgradeDone(bool),
+    /// 问重启的那句上按了「取消」：过一天再问。
+    UpdateLater,
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -463,6 +469,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::UpgradeDone(false) => v.sys = Sys::None,
+        Act::UpdateLater => {
+            v.sys = Sys::None;
+            v.update_later = Some(Instant::now());
+            v.update_asked = None;
+        }
         Act::UpgradeDone(true) => {
             auto_save(v);
             bus.emit(Event::Reboot);
@@ -938,6 +949,10 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
         } else if matches!(v.sys, Sys::InstallAsk { .. }) {
             crate::install_reply(false);
             v.sys = Sys::None;
+        } else if matches!(v.sys, Sys::UpdateAsk { .. }) {
+            v.sys = Sys::None;
+            v.update_later = Some(Instant::now());
+            v.update_asked = None;
         } else if v.entry.is_some() {
             v.entry = None;
         } else if v.tab == Tab::Settings && v.page != Page::Index {
@@ -1525,6 +1540,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
         Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
+        Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
@@ -3901,6 +3917,9 @@ pub(crate) fn power_tick(v: &mut View) {
         crate::install_reply_gone();
         v.sys = Sys::None;
     }
+    if matches!(v.sys, Sys::UpdateAsk { until } if until < Instant::now()) {
+        v.sys = Sys::None;
+    }
 }
 
 /// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
@@ -3933,6 +3952,67 @@ fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
 
 const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// 电量低于这个、又没在充电：不写升级，也不问重启（ADR 0053）。
+pub const UPDATE_MIN_BATTERY: u8 = 30;
+/// 人停手多久算空着：正在按键的那几下不打断。
+const UPDATE_ASK_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// 问重启等人按多久。没人按收起，等人再碰一下屏或键再问。
+const UPDATE_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// 按了「取消」多久以后再问。重启了也会再问（这个不存）。
+pub const UPDATE_LATER_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// 写好了的新版（紧急修复，或者在玩的时候写好的）在人空着的时候问重启。空着是人在、手上没事：
+/// 在家上，前台没有整屏 app、集市页、别的页、问话、要人的卡；盖子开着，屏没暗（停手不到五分钟）；
+/// 停手三秒以上；电够。没人按过的那次之后，要人再碰一下才再问；按了「取消」过一天再问。
+pub(crate) fn update_ask_tick(v: &mut View) {
+    let u = &v.update;
+    let due = u.installed && (u.urgent || v.update_due);
+    if !due || v.sys != Sys::None {
+        return;
+    }
+    let free = v.tab == Tab::Home
+        && v.full.is_none()
+        && v.market_page.is_none()
+        && v.fore.is_none()
+        && v.calling.is_none()
+        && v.ask.is_empty()
+        && v.ask_card.is_none()
+        && v.asking.is_none()
+        && v.entry.is_none()
+        && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    let idle = v.touched.elapsed();
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
+    let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
+    let touched_again = v.update_asked.is_none_or(|t| v.touched > t);
+    if free && here && power && !later && touched_again {
+        v.sys = Sys::UpdateAsk { until: Instant::now() + UPDATE_ASK_FOR };
+        v.update_asked = Some(v.touched);
+        v.focus = None; // 十字键第一下选「取消」
+    }
+}
+
+/// 问重启：哪一版、修了什么（发布清单的说明），「取消」「现在重启」。
+fn update_ask(v: &View, b: &mut B, landscape: bool) -> El {
+    let u = &v.update;
+    let l = u.latest.as_deref().unwrap_or("");
+    let lang = if en::en() { "en" } else { "zh" };
+    let note = u.notes.get(lang).or_else(|| u.notes.get("en")).cloned().unwrap_or_default();
+    let note = if note.is_empty() { tr(if u.urgent { "修了要紧的问题。" } else { "重启一次就是新的。" }).to_string() } else { note };
+    let content = vec![
+        El::vfill(),
+        El::text(pick(format!("新版 {l} 下好了"), format!("Version {l} is ready")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text(note, TextStyle::new(fs_body(), ink2()).lines(3)).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![El::fill(), button(b.id(Act::UpdateLater), tr("取消")), El::Space(24.0, 0.0), button_accent(b.id(Act::UpgradeDone(true)), tr("现在重启")), El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text(tr("重启前存好游戏。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1(tr(if u.urgent { "紧急修复" } else { "系统更新" })), None, content, landscape)
+}
+
 /// 全部停下。
 fn halted(v: &View, b: &mut B, landscape: bool) -> El {
     let content = vec![
@@ -3954,7 +4034,7 @@ fn update_row(v: &View, b: &mut B, form: Form) -> El {
     let u = &v.update;
     let now = pick(format!("现在 {}", u.current), format!("Now {}", u.current));
     let line = if let Some(busy) = &u.busy {
-        busy.clone()
+        tr_any(busy)
     } else if u.installed {
         pick(format!("{} 写好了，重启就是新的", u.latest.as_deref().unwrap_or("")), format!("{} is ready. Restart to use it", u.latest.as_deref().unwrap_or("")))
     } else if !u.note.is_empty() {
@@ -4325,6 +4405,71 @@ mod tests {
         assert!(rx.try_recv().is_err());
         act(&mut v, Act::UpgradeDone(true), &bus, None);
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「重启」：重启");
+    }
+
+    /// 写好了的紧急修复：人空着才问重启（在家、没在玩、停手三秒、屏没暗、电够），B 取消过一天再问，
+    /// 没人按收起以后等人再碰一下才再问。不自己重启。
+    #[test]
+    fn urgent_update_asks_only_when_idle() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut rx = bus.subscribe();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = game_view("zh");
+        v.update.installed = true;
+        v.touched = ago(10);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "不紧急、不是在玩的时候写好的：不问");
+        v.update.urgent = true;
+        v.full = v.full_apps.as_ref()().into_iter().next();
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "在玩：不问");
+        v.full = None;
+        v.touched = ago(1);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "正在按键：不问");
+        v.touched = ago(400);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "五分钟没人碰，人多半走了：不问");
+        v.touched = ago(10);
+        v.battery = Some(20);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "电不够：不问");
+        v.charging = true;
+        v.lid_closed = true;
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "盖子合着：不问");
+        v.lid_closed = false;
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "在充电、在家空着：问");
+        // 没人按，到点收起：不算取消，人不再碰就不再问。
+        v.sys = Sys::UpdateAsk { until: ago(1) };
+        power_tick(&mut v);
+        assert_eq!(v.sys, Sys::None);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "没人碰过：不再问");
+        v.touched = Instant::now() - std::time::Duration::from_secs(5);
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "人又碰了一下：再问");
+        // B 取消：过一天再问。
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert_eq!(v.sys, Sys::None);
+        v.touched = ago(10);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "取消了：今天不再问");
+        v.update_later = Some(ago(25 * 3600));
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "过了一天：再问");
+        assert!(rx.try_recv().is_err(), "一直没自己重启");
+        act(&mut v, Act::UpgradeDone(true), &bus, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「现在重启」：重启");
+        // 不紧急的，在玩的时候写好的：回家空着时也问。
+        let mut w = game_view("zh");
+        w.update.installed = true;
+        w.update_due = true;
+        w.touched = ago(10);
+        update_ask_tick(&mut w);
+        assert!(matches!(w.sys, Sys::UpdateAsk { .. }));
     }
 
     /// 英文界面上升级的进度和结果是英文（11-20 真机上英文界面的升级页写中文）。
@@ -5197,6 +5342,22 @@ mod tests {
             vd.lang = lang.into();
             vd.sys = Sys::Upgrading { text: "vibeplay 1.0.2：升级写好了：4 个文件进了槽 b，下次开机试它，三次起不来就退回槽 a".into(), done: true };
             cases.push((format!("pixel-upgrade-done-{lang}"), vd));
+            // 空着时问重启：紧急修复带长说明、普通的没有说明。
+            for (tag, urgent, note) in [("urgent", true, true), ("plain", false, false)] {
+                let mut va = v.clone();
+                va.lang = lang.into();
+                va.update.latest = Some("1.0.10".into());
+                va.update.urgent = urgent;
+                if note {
+                    va.update.notes = [
+                        ("zh".to_string(), "修了连上 Wi‑Fi 以后控制台地址写 0.0.0.0、网络图标和 Wi‑Fi 页不一致的问题。应用的菜单上不再有存档。".to_string()),
+                        ("en".to_string(), "The console address no longer shows 0.0.0.0 after Wi‑Fi connects, and the network icon matches the Wi‑Fi page. Apps no longer show save slots.".to_string()),
+                    ]
+                    .into();
+                }
+                va.sys = Sys::UpdateAsk { until: Instant::now() + std::time::Duration::from_secs(60) };
+                cases.push((format!("pixel-update-ask-{tag}-{lang}"), va));
+            }
         }
         // 翻页的列表每一页都画：哪一页放不下都查得到（以前只挑几页，11-20 真机上没挑到的那页叠了字）。
         for (lang, page, n) in [("zh", Page::System, 12), ("en", Page::System, 12), ("zh", Page::Apps, data.apps.len()), ("en", Page::Apps, data.apps.len())] {

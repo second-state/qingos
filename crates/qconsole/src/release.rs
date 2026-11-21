@@ -36,6 +36,10 @@ pub struct Manifest {
     /// 说明，按语言：先取界面的语言，没有取 `en`。
     #[serde(default)]
     pub notes: BTreeMap<String, String>,
+    /// 紧急修复：设备自己查到了就在后台下好、写进另一个槽，等人空着时问重启。不写是 false：
+    /// 只在设置的系统页上写「有新版」。旧的设备不认这个字段，照旧。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub urgent: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -288,6 +292,7 @@ mod tests {
             files: vec![FileEntry { name: "Image".into(), path: "files/1.1.0/Image".into(), sha256: "00".into(), size: 1 }],
             card: None,
             notes: [("en".to_string(), "Fixes".to_string()), ("zh".to_string(), "修了".to_string())].into(),
+            urgent: false,
         }
     }
 
@@ -336,6 +341,15 @@ mod tests {
         let mut changed = b.clone();
         *changed.iter_mut().find(|c| **c == b'1').unwrap() = b'2';
         assert!(check(&changed, &s, &k, &me(), None).is_err());
+    }
+
+    #[test]
+    fn urgent_is_written_only_when_set() {
+        let mut m = sample();
+        assert!(!serde_json::to_string(&m).unwrap().contains("urgent"), "不紧急的清单和以前一样");
+        m.urgent = true;
+        let (b, s, k) = signed(&serde_json::to_value(&m).unwrap());
+        assert!(check(&b, &s, &k, &me(), None).unwrap().urgent);
     }
 
     #[test]

@@ -1687,4 +1687,5 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 加了这块板的参考机型 `musepi`：headless 是照 UNO Q 定的（音频写的 qatom），不合这块板。`ARCH=riscv64` 默认用它。QEMU 里开机过了。
 - dragon 不在板子边上，先做不用板子的：`build.sh` 会在原版上打 `patches/` 里的补丁；写了四个设备树补丁（声卡、Wi‑Fi 的 SDIO）。
   过了 dt-schema 校验，内核编过，QEMU 里开机正常，没上板。HDMI 比对的结论写进了计划。
-
+- dragon 要在这块板上做产品，名字 orakimini。仓库建在他 Mac 的 `~/workspace/orakimini`（本地 git，还没有远端）：机型 `orakimini`（照 `musepi`）、空的产品配置、`product/build.sh`。
+  云端用同样的 MACHINE、PRODUCT 出了镜像，QEMU 里开机，设备名和 orakimini.local 对。还没有 app。

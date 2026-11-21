@@ -1706,3 +1706,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   无头 Chrome 里看了控制台：照片转正画出来，传文件的按钮传上去两张。七场景彩排照旧过。
 - 没验：真模型（BEC 的 key 在 dragon 那里）、真板子、Mac 上用容器出一遍。
 - 开发机上起运行时别用带 `[net] dhcp = true` 的机型配置：它会去动这台机器的网卡（云端会话因此重启了两次）。
+
+## 2026-11-21 机型 longmini：两个产品共用的码客龙 Long Mini
+
+- dragon 找到了设备的官网（marklong.cn）：这台是码客龙 Long Mini，一台桌面 AI 盒子，不是光板。
+  官网写的：K1，8 GB，正面 3.5 寸触摸屏 320×480，三个键（上、语音、下），双麦、喇叭、蜂鸣器，Wi‑Fi 6 加 BT 5.2，HDMI。还没拿设备树核对。
+- 这改了补驱动的顺序：先补机身的屏和键，HDMI 往后放。BT 5.2 像 RTL8852BS，不一定是 AIC8800。等设备树定。
+- dragon 定：VibeStudy（孩子的 AI 学习设备）也用这台做原型，屏也用它的；机型挪进 qingos，叫 `longmini`；建 vibestudy 仓库。
+- 机型 `longmini` 只写硬件：声卡、屏（还没驱动，先关着）、控制台的确认键。设备名、语言、网络名字由产品写：
+  产品配置只能写机型没写的表，写在机型里两个产品就改不了。orakimini 的 `machine/` 删了，设备名这些搬进它的产品配置。
+- vibestudy 仓库：产品配置（英文、确认等 60 秒）、出镜像的脚本、产品定义的摘录、实现计划、和设计会话的分工。还没有 app。
+- 验了：orakimini 换到 longmini 后 `scripts/qemu-test.sh` 全过；vibestudy 的镜像在 QEMU 里开机，设备名和 vibestudy.local 对。

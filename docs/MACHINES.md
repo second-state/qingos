@@ -12,7 +12,7 @@
 |---|---|---|
 | Arduino UNO Q | `image/board/unoq/` | `desk`、`headless`、`vibeduck`；QEMU 里 `handheld` 也借它的内核 |
 | Anbernic RG 34XXSP 的主板（全志 H700） | `image/board/rg34xxsp/` | `game` |
-| SpacemiT MUSE Pi Pro（M1，riscv64） | `image/board/musepipro/` | `musepi`、`orakimini`（还没上过真板子） |
+| SpacemiT MUSE Pi Pro（M1，riscv64） | `image/board/musepipro/` | `musepi`、`longmini`（还没上过真板子） |
 
 ## 参考机型（在 qingos 里）
 
@@ -24,6 +24,7 @@
 | `desk` | `image/machine/desk/` | 桌屏：UNO Q 加 8 寸触摸屏和喇叭 | 七场景彩排、产品家庭时光屏 |
 | `headless` | `image/machine/headless/` | UNO Q 上没屏的设备，只在 QEMU 里跑 | 配网热点的验收（`image/setup-ap-test.sh`） |
 | `musepi` | `image/machine/musepi/` | MUSE Pi Pro 加网线，没屏 | 主线内核补驱动时上板验（`image/board/musepipro`） |
+| `longmini` | `image/machine/longmini/` | 码客龙 Long Mini：K1 加 3.5 寸触摸屏、三个键、双麦（屏和键还没驱动） | 产品 orakimini、vibestudy（都在 dragon 的 Mac 上，还没有远端） |
 | `handheld` | `image/machine/handheld/` | 掌机，照 `game` 的硬件，只在 QEMU 里跑 | 整屏、十字键、集市、附近、卡上的游戏（`image/game-test.sh` 这几个） |
 | `robot` | `image/machine/robot/` | 四足机器人，只在 QEMU 里跑，电机是开发机上的 MuJoCo 仿真 | 运动进程和身体接口（`image/robot-test.sh`，ADR 0050） |
 
@@ -33,7 +34,6 @@
 |---|---|---|---|
 | `vibeduck` | `unoq` | VibeDuck（小黄鸭） | second-state/vibeduck 的 `machine/`（私有） |
 | `game` | `rg34xxsp` | VibePlay | second-state/vibeplay 的 `machine/`（私有） |
-| `orakimini` | `musepipro` | orakimini | dragon 的 Mac 上 `~/workspace/orakimini` 的 `machine/`（还没有远端） |
 | `drrobotics-dev` | 还没有板子，在 QEMU（x86）里跑 | DrRobotics（机器人） | longzhi/drrobotics 的 `machine/`（私有） |
 
 家庭时光屏没有自己的机型：它用参考机型 `desk`。产品配置在 longzhi/family-moments 的 `display/product/`。

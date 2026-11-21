@@ -58,8 +58,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   `ARCH=riscv64 image/docker/build.sh` 出 SD 卡镜像。QEMU 的 riscv64 virt 里能开机，`ARCH=riscv64 image/smoke.sh` 过。还没上真板子。
   内核只用主线，不用厂商的 6.6（dragon 11-21 定）。主线上没有的 Wi‑Fi、HDMI、板载声卡我们自己补、往上游提，计划在 docs/research/musepipro-mainline-2026-11-21.md。
   补好以前：走网线、USB 声卡、没屏。参考机型是 `musepi`。引导链先用厂商的。
-  产品 orakimini（11-21 建，`~/workspace/orakimini`，还没有远端）用这块板，机型也叫 `orakimini`，`product/build.sh` 出镜像。
-  它是把 Oraki（公司的家庭 AI 盒子）搬到 QingOS 上的概念验证：五个 app（任务、购物清单、日程、提醒、照片），运行时没为它改。现状在它的 AGENTS.md。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
+  dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
+  orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型，还没有 app）。
+  两个仓库都还没有远端，现状在它们的 AGENTS.md。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

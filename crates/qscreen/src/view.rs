@@ -1526,7 +1526,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
-            Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape),
+            Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
@@ -5189,6 +5189,57 @@ mod tests {
                 cases.push((format!("pixel-pages-{lang}-{page:?}-{start}"), vp));
             }
         }
+        // 集市的页：详情里每种装不了的原因、加上一条结果和从附近装，还有列表、安装确认、正在装。
+        // 11-21 真机上详情的红字压到屏底的常用键上、按钮被切掉，安装确认页的提示和常用键叠在一起。
+        {
+            let list = qcore::market::List::parse(
+                r#"{"format":1,"seq":1,"apps":[{"name":"block","version":"0.1.0","author":"alabulei1","size":190464,"langs":["en","zh"],
+                "title":{"en":"Block Drop","zh":"方块落"},
+                "description":{"en":"Turn and slide falling blocks to fill rows. Clear more, fall faster.","zh":"转动、挪动落下的方块，填满一行就消掉。消得越多，落得越快。"},
+                "permissions":{"network":true,"hosts":["api.example.com"],"lan":true}}]}"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            let cover = v.covers.iter().find(|(n, _)| n == "courier").and_then(|(_, c)| c.clone()).unwrap();
+            let why = [
+                ("elsewhere", Some(qcore::market::Blocked::Elsewhere)),
+                ("system", Some(qcore::market::Blocked::System("1.2.0".into()))),
+                ("builtin", Some(qcore::market::Blocked::Builtin)),
+                ("get", None),
+            ];
+            for lang in ["zh", "en"] {
+                let mut vm = v.clone();
+                vm.lang = lang.into();
+                vm.market.on = true;
+                vm.market.list = Some(list.clone());
+                vm.market.covers.insert("block".into(), cover.clone());
+                for (tag, b) in &why {
+                    for extra in [false, true] {
+                        let mut vd = vm.clone();
+                        if let Some(b) = b {
+                            vd.market.blocked.insert("block".into(), b.clone());
+                        }
+                        if extra {
+                            vd.market.note = "装不了：取 https://api.vibeplay.korekore.ai/apps/block/0.1.0.vp：连不上".into();
+                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()] });
+                        }
+                        vd.market_page = Some(crate::view::market::MarketPage::Detail("block".into()));
+                        cases.push((format!("pixel-market-{tag}{}-{lang}", if extra { "-note" } else { "" }), vd));
+                    }
+                }
+                for (tag, page) in [
+                    ("list", crate::view::market::MarketPage::List { installed: false, top: 0 }),
+                    ("installed", crate::view::market::MarketPage::List { installed: true, top: 0 }),
+                    ("nearby", crate::view::market::MarketPage::Nearby { top: 0 }),
+                    ("access", crate::view::market::MarketPage::Access("block".into())),
+                    ("installing", crate::view::market::MarketPage::Installing("block".into())),
+                ] {
+                    let mut vp = vm.clone();
+                    vp.market_page = Some(page);
+                    cases.push((format!("pixel-market-{tag}-{lang}"), vp));
+                }
+            }
+        }
         let mut over = Vec::new();
         for (name, vc) in cases {
             let name = name.as_str();
@@ -5203,7 +5254,7 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || !hits.is_empty(), "{name}：有能按的");
+            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);

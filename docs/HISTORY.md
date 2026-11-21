@@ -1685,4 +1685,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 查了硬件和上游，计划写在 docs/research/musepipro-mainline-2026-11-21.md。顺序：板载声卡（只改设备树）、Wi‑Fi（看芯片）、HDMI（最大）。
 - Wi‑Fi 的芯片型号还不知道，要在板子的 Bianbu 下查。
 - 加了这块板的参考机型 `musepi`：headless 是照 UNO Q 定的（音频写的 qatom），不合这块板。`ARCH=riscv64` 默认用它。QEMU 里开机过了。
+- dragon 不在板子边上，先做不用板子的：`build.sh` 会在原版上打 `patches/` 里的补丁；写了四个设备树补丁（声卡、Wi‑Fi 的 SDIO）。
+  过了 dt-schema 校验，内核编过，QEMU 里开机正常，没上板。HDMI 比对的结论写进了计划。
 

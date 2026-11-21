@@ -35,8 +35,9 @@ setup_ap = "Qing"                     # 板载 Wi‑Fi 驱动进来以后才有�
 [audio]
 enabled = true
 command = "/bin/qaudio"
-# 主线内核里还没有板载声卡（ES8326），先用 USB 声卡：它是唯一的卡，卡号是 0。
-# 换成按名字找：写它在 /proc/asound/cards 里的名字。控制台里也能改。
+# 板载声卡 ES8326 的设备树在补丁里（image/board/musepipro/patches），还没上板验。
+# 它起来了就是卡 0；没起来就用 USB 声卡，那时 USB 声卡是卡 0。
+# 两块都在时卡号会变：上板以后改成按名字找（/proc/asound/cards 里的名字）。控制台里也能改。
 alsa = "hw:0"
 # barge = true   # 插话（ADR 0024）：说话时人开口就停下来听。到货在真房间里验过再开
 memory_mb = 64

@@ -12,6 +12,7 @@
 #   fw_dynamic.itb        厂商的 OpenSBI
 #   u-boot.itb            厂商的 U-Boot（打开了 FAT 写，boot.scr 要存次数）
 # 源码放 image/out/musepipro-src，第二次只增量。删掉 <输出目录> 里的哪个产物就重做哪一样。
+# 内核在原版上打 patches/ 里的补丁（还没进主线的驱动和设备树），补丁变了要删掉 Image 重做。
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=versions.sh
@@ -39,6 +40,18 @@ if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
   if [ ! -f "$K/Makefile" ]; then
     echo "   内核源码 $LINUX_TAG（浅克隆）"
     git clone -q --depth 1 --branch "$LINUX_TAG" "$LINUX_GIT" "$K"
+  fi
+  # 打补丁（patches/README.md）。补丁变了就回到原版重打：源码树里只有原版加这些补丁。
+  PATCHES=$(cat "$HERE"/patches/*.patch 2>/dev/null | sha256sum | cut -c1-16)
+  if [ "$(cat "$K/.qing-patches" 2>/dev/null)" != "$PATCHES" ]; then
+    git -C "$K" checkout -q -f --detach "$LINUX_TAG"
+    git -C "$K" clean -q -f -d -x -e build-musepipro -e build-check
+    for p in "$HERE"/patches/*.patch; do
+      [ -f "$p" ] || continue
+      echo "   补丁 $(basename "$p")"
+      git -C "$K" apply "$p"
+    done
+    echo "$PATCHES" > "$K/.qing-patches"
   fi
   B=$K/build-musepipro
   echo "   配置：defconfig + board/musepipro/kernel.config"

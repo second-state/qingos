@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Sat, 21 Nov 2026 01:13:26 +0000
+Subject: [PATCH 4/4] riscv: dts: spacemit: k1-musepi-pro: enable SDIO for the
+ Wi-Fi module
+
+The on-board Wi-Fi/Bluetooth module of the MusePi Pro sits on sdhci1
+(4-bit, 1.8 V I/O). GPIO67 switches its 3.3 V supply and GPIO116 is
+WL_REG_ON.
+
+Describe the supply as a fixed regulator and WL_REG_ON as an
+mmc-pwrseq-simple reset line, and enable sdhci1. The clock is kept at
+50 MHz until UHS tuning has been tested with the module.
+
+The Wi-Fi chip itself is not described yet: this only makes the card
+enumerate on the SDIO bus.
+---
+ .../riscv/boot/dts/spacemit/k1-musepi-pro.dts | 31 +++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts b/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
+index 0b988ddb5..f7c227bee 100644
+--- a/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
+@@ -23,6 +23,7 @@ aliases {
+ 		i2c8 = &i2c8;
+ 		mmc0 = &emmc;
+ 		mmc1 = &sdhci0;
++		mmc2 = &sdhci1;
+ 	};
+ 
+ 	chosen {
+@@ -86,6 +87,20 @@ reg_vcc5v_hub: regulator-vcc5v-hub {
+ 		enable-active-high;
+ 	};
+ 
++	reg_wlan_vcc: regulator-wlan-vcc {
++		compatible = "regulator-fixed";
++		regulator-name = "WLAN_VCC";
++		regulator-min-microvolt = <3300000>;
++		regulator-max-microvolt = <3300000>;
++		gpio = <&gpio K1_GPIO(67) GPIO_ACTIVE_HIGH>;
++		enable-active-high;
++	};
++
++	sdio_pwrseq: sdio-pwrseq {
++		compatible = "mmc-pwrseq-simple";
++		reset-gpios = <&gpio K1_GPIO(116) GPIO_ACTIVE_LOW>; /* WL_REG_ON */
++	};
++
+ 	sound {
+ 		compatible = "simple-audio-card";
+ 		simple-audio-card,name = "MusePi-Pro-ES8326";
+@@ -436,3 +451,19 @@ &sdhci0 {
+ 	sd-uhs-sdr104;
+ 	status = "okay";
+ };
++
++&sdhci1 {
++	pinctrl-names = "default";
++	pinctrl-0 = <&mmc2_cfg>;
++	bus-width = <4>;
++	non-removable;
++	no-mmc;
++	no-sd;
++	cap-sdio-irq;
++	keep-power-in-suspend;
++	max-frequency = <50000000>;
++	mmc-pwrseq = <&sdio_pwrseq>;
++	vmmc-supply = <&reg_wlan_vcc>;
++	vqmmc-supply = <&buck3_1v8>;
++	status = "okay";
++};

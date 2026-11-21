@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Sat, 21 Nov 2026 01:13:19 +0000
+Subject: [PATCH 1/4] riscv: dts: spacemit: k1: add I2S0 controller and pins
+
+Describe the I2S0 (SSPA0) controller of the SpacemiT K1 SoC. The
+driver (sound/soc/spacemit/k1_i2s.c) and the binding are already
+upstream, but no K1 board can use them without this node.
+
+Add the pin group that boards such as the MUSE Pi Pro use for it
+(GPIO111/112 for BCLK/LRCK, GPIO120-122 for TXD/RXD/SYSCLK, 1.8 V).
+---
+ arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi | 14 ++++++++++++++
+ arch/riscv/boot/dts/spacemit/k1.dtsi         | 15 +++++++++++++++
+ 2 files changed, 29 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi b/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
+index 8c57ca05d..213f7f934 100644
+--- a/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
+@@ -132,6 +132,19 @@ uart0-1-pins {
+ 		};
+ 	};
+ 
++	/omit-if-no-ref/
++	i2s0_2_cfg: i2s0-2-cfg {
++		i2s0-2-pins {
++			pinmux = <K1_PADCONF(111, 2)>,	/* i2s0_bclk */
++				 <K1_PADCONF(112, 2)>,	/* i2s0_lrck */
++				 <K1_PADCONF(120, 3)>,	/* i2s0_txd */
++				 <K1_PADCONF(121, 3)>,	/* i2s0_rxd */
++				 <K1_PADCONF(122, 3)>;	/* i2s0_sysclk */
++			bias-pull-up = <0>;
++			drive-strength = <11>;
++		};
++	};
++
+ 	/omit-if-no-ref/
+ 	uart0_2_cfg: uart0-2-cfg {
+ 		uart0-2-pins {
+@@ -646,4 +659,5 @@ mmc1-clk-pins {
+ 			power-source = <1800>;
+ 		};
+ 	};
++
+ };
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 3fabfd341..542ff60c4 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -1109,6 +1109,21 @@ spi3: spi@d401c000 {
+ 				status = "disabled";
+ 			};
+ 
++			i2s0: i2s@d4026000 {
++				compatible = "spacemit,k1-i2s";
++				reg = <0x0 0xd4026000 0x0 0x30>;
++				clocks = <&syscon_mpmu CLK_I2S_SYSCLK>,
++					 <&syscon_mpmu CLK_I2S_BCLK>,
++					 <&syscon_apbc CLK_SSPA0_BUS>,
++					 <&syscon_apbc CLK_SSPA0>;
++				clock-names = "sysclk", "bclk", "bus", "func";
++				resets = <&syscon_apbc RESET_SSPA0>;
++				dmas = <&pdma K1_PDMA_I2S0_TX>, <&pdma K1_PDMA_I2S0_RX>;
++				dma-names = "tx", "rx";
++				#sound-dai-cells = <0>;
++				status = "disabled";
++			};
++
+ 			/* sec_uart1: 0xf0612000, not available from Linux */
+ 		};
+ 

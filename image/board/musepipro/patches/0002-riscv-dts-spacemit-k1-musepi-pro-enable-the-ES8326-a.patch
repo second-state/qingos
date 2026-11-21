@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Sat, 21 Nov 2026 01:13:19 +0000
+Subject: [PATCH 2/4] riscv: dts: spacemit: k1-musepi-pro: enable the ES8326
+ audio codec
+
+The MusePi Pro has an Everest ES8326 codec on I2C2 (address 0x19)
+behind the 3.5 mm jack. It is wired to I2S0, and its headset
+interrupt is on GPIO126.
+
+Enable I2S0 with its pins, describe the codec and tie both together
+with a simple-audio-card. The SoC drives BCLK, LRCK and the system
+clock (MCLK = 64 * fs), as the vendor kernel does.
+---
+ .../riscv/boot/dts/spacemit/k1-musepi-pro.dts | 32 +++++++++++++++++++
+ 1 file changed, 32 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts b/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
+index 246f8f2ab..0b988ddb5 100644
+--- a/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
+@@ -7,6 +7,8 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/interrupt-controller/irq.h>
++
+ #include "k1.dtsi"
+ #include "k1-pinctrl.dtsi"
+ 
+@@ -83,6 +85,23 @@ reg_vcc5v_hub: regulator-vcc5v-hub {
+ 		gpio = <&gpio K1_GPIO(127) GPIO_ACTIVE_HIGH>; /* HUB_PWREN */
+ 		enable-active-high;
+ 	};
++
++	sound {
++		compatible = "simple-audio-card";
++		simple-audio-card,name = "MusePi-Pro-ES8326";
++		simple-audio-card,format = "i2s";
++		simple-audio-card,bitclock-master = <&cpu_dai>;
++		simple-audio-card,frame-master = <&cpu_dai>;
++		simple-audio-card,mclk-fs = <64>;
++
++		cpu_dai: simple-audio-card,cpu {
++			sound-dai = <&i2s0>;
++		};
++
++		simple-audio-card,codec {
++			sound-dai = <&es8326>;
++		};
++	};
+ };
+ 
+ &emmc {
+@@ -156,6 +175,13 @@ num-macs {
+ 			};
+ 		};
+ 	};
++
++	es8326: audio-codec@19 {
++		compatible = "everest,es8326";
++		reg = <0x19>;
++		interrupts-extended = <&gpio K1_GPIO(126) IRQ_TYPE_EDGE_RISING>;
++		#sound-dai-cells = <0>;
++	};
+ };
+ 
+ &i2c8 {
+@@ -282,6 +308,12 @@ dldo7 {
+ 	};
+ };
+ 
++&i2s0 {
++	pinctrl-0 = <&i2s0_2_cfg>;
++	pinctrl-names = "default";
++	status = "okay";
++};
++
+ &pcie1_phy {
+ 	pinctrl-names = "default";
+ 	pinctrl-0 = <&pcie1_3_cfg>;

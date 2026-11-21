@@ -13,6 +13,7 @@ SpacemiT M1（8 个 X60 核，riscv64，RVA22 + RVV 1.0；K1 的高频版）、8
 | 有 | 主线还没有 |
 |---|---|
 | 串口、eMMC、SD 卡、千兆网口、USB 3.0、PCIe（M.2）、电源芯片 P1、温度 | Wi‑Fi、蓝牙、HDMI、GPU、声卡、摄像头、视频编解码、AI 加速 |
+| 我们的补丁（`patches/`，还没上板）：板载声卡、Wi‑Fi 模组的 SDIO 和上电 | |
 
 所以先这样用：联网走网线，声音走 USB 声卡（`[audio] alsa` 写它在 `/proc/asound/cards` 里的名字），没有屏。
 **只用主线内核，不用厂商的 6.6（dragon 11-21 定）。** 主线没有的 Wi‑Fi、HDMI、板载声卡，我们自己写、往主线提。

@@ -18,6 +18,8 @@
 | 蓝牙 | 和 Wi‑Fi 同一个模组 | UART2，复位 GPIO63 |
 
 Wi‑Fi 的芯片型号要到板子上查。厂商的内核配置里同时开着 RTL8852BS 和 AIC8800 两种驱动。设备树注释里还提到 bcmdhd（博通的驱动）。
+板子的规格写的是 Wi‑Fi 6 加蓝牙 5.3。AIC8800D80 是 Wi‑Fi 6 加蓝牙 5.3，RTL8852BS 的模组写的多是蓝牙 5.2。所以 AIC8800 的可能大一些，还要到板子上确认。
+补丁 0003、0004 打上以后，第一次开机内核就会列出 SDIO 卡的厂商号：AIC 是 0xc8a1，Realtek 是 0x024c。
 
 ## 主线现在有什么（2026-11-21）
 
@@ -47,6 +49,22 @@ Wi‑Fi 的芯片型号要到板子上查。厂商的内核配置里同时开着
    - 补 K1 时钟驱动里缺的显示时钟和复位，加电源域。
    - 估计几周到几个月。先在邮件列表上问 SpacemiT 的人有没有在做 K1，免得两边重复。
 4. **HDMI 声音**：HDMI 通了以后做。
+
+## 11-21 不接板子先做了的
+
+- 补丁 0001、0002：声卡的设备树（I2S0 和引脚、ES8326、声卡的连接）。
+- 补丁 0003、0004：sdhci1、Wi‑Fi 模组的供电和 REG_ON。芯片的节点等型号。
+- 四个补丁过了 dt-schema 的校验（`CHECK_DTBS=y`），checkpatch 只缺 `Signed-off-by`。内核编过，QEMU 里开机正常。
+- 都还没上板。
+
+HDMI 这条路比对下来：
+
+- 主线的 K1 时钟驱动里已经有 HDMI 和 DPU 的时钟、复位（`CLK_HDMI`、`CLK_DPU_*`、`RESET_HDMI`、`RESET_DPU_*`）。
+- 主线还没有 K1 的电源域驱动。syscon 的绑定写了 `#power-domain-cells`，驱动没有。HDMI 在自己的电源域里，要先补这个。
+- K3 那组补丁的文件和厂商 K1 驱动的文件一一对得上（`dpu_saturn.c`、`saturn_fbcmem.c`、`spacemit_cmdlist.c`、`spacemit_dmmu.c`、`spacemit_planes.c`）。
+  K3 多一个 `dpu_saturn_hee.c`。看着是同一份驱动整理出来的：给它加 K1 的变体，比从头写省很多。
+- K1 的 HDMI 发送器是 SpacemiT 自己的，厂商的驱动 1200 行，PHY 也在里面。要新写一个 DRM bridge。
+- 所以 HDMI 要四件：K1 电源域、DPU 加 K1、HDMI 发送器、设备树。前两件先在邮件列表上问有没有人在做。
 
 ## 怎么在板子上验
 

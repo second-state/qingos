@@ -1676,3 +1676,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 没验：真板子（BROM 认不认卡、厂商 U-Boot 导不导 `env_k1-x.txt`、主线内核在板子上起不起来）；两个槽的退回；Mac 上用容器出一遍镜像。
 - 云端会话出镜像的环境和 Mac 的容器不一样（rustup 拿不到 riscv64 的 std，用的是 apt 的 rust-src 加 build-std）。Mac 上的容器照 Dockerfile 走，没在这次验。
 
+## 2026-11-21 板子 musepipro 只用主线内核
+
+- dragon 定：musepipro 的内核只用主线，不用厂商的 6.6。镜像本来就是主线 7.3，代码不用改。
+- 主线没有的 Wi‑Fi、HDMI、声卡：等主线合进去，或者我们自己往主线补。之前「要屏时再定」的那句改掉了。
+- 引导链（FSBL、OpenSBI、U-Boot）还是厂商的：主线 U-Boot 的 SPL 在 K1 上起不来。这不是内核，没改。
+

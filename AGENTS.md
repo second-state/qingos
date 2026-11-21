@@ -56,7 +56,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   以后要硬件：真电机、安全 MCU；真机器人还要估计身体的速度。
 - **MUSE Pi Pro**（板子 `musepipro`，SpacemiT M1，riscv64，11-20 加的）：第一块 riscv64 的板子。主线 7.3 内核加厂商的引导链，从 SD 卡开机，不动 eMMC。
   `ARCH=riscv64 image/docker/build.sh` 出 SD 卡镜像。QEMU 的 riscv64 virt 里能开机，`ARCH=riscv64 image/smoke.sh` 过。还没上真板子。
-  主线上没有 Wi‑Fi、HDMI、声卡：先走网线、USB 声卡、没屏。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
+  内核只用主线，不用厂商的 6.6（dragon 11-21 定）。主线上没有 Wi‑Fi、HDMI、声卡：先走网线、USB 声卡、没屏。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013）：继续找真模型的毛病，`./talk.sh anthropic`。

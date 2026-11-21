@@ -114,6 +114,8 @@ fn english(s: &str) -> Option<&'static str> {
         "读档" => "Load",
         "退出" => "Quit",
         "按 A 接着玩，按 B 退出，十字键选" => "A to resume, B to quit, D-pad to move",
+        "接着用" => "Resume",
+        "按 A 接着用，按 B 退出，十字键选" => "A to resume, B to quit, D-pad to move",
         "A 打开 · M 设置" => "A Open · M Settings",
         "A 确认 · B 返回 · M 回家" => "A OK · B Back · M Home",
         // 后台的 app 叫人（ADR 0042）

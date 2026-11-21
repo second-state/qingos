@@ -736,6 +736,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.full = None;
             v.full_menu = false;
         }
+        // 应用没有存档、读档。
+        Act::Slots(_) if v.full_not_game => {}
         Act::Slots(s) => {
             v.slots = Some(s);
             v.menu_note.clear();
@@ -816,6 +818,10 @@ fn auto_path(v: &View, app: &str) -> std::path::PathBuf {
 /// 关机前：整屏 app 开着就替它存一份。存不了只记一笔，照样关。
 fn auto_save(v: &View) {
     let Some((name, app)) = v.full.clone() else { return };
+    // 应用不替它存：它自己用 save 存要留的东西，下次从头开。
+    if v.full_not_game {
+        return;
+    }
     let path = auto_path(v, &name);
     match app.save().and_then(|b| Ok(qcore::write_atomic(&path, &b, None)?)) {
         Ok(()) => eprintln!("[screen] 关机前存档 {}", path.display()),
@@ -1127,8 +1133,9 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
     match (v.full_apps)().into_iter().find(|(n, _)| n == name) {
         Some(f) => {
             v.full = Some(f);
-            // 有关机前存的那份：叠着菜单层先问，选中框在「接着玩」上。
-            v.resume_ask = auto_path(v, name).is_file();
+            v.full_not_game = qcore::apps::installed(&qcore::apps::AppDirs::default()).iter().any(|a| a.name == name && a.not_game);
+            // 有关机前存的那份：叠着菜单层先问，选中框在「接着玩」上。应用不存，也不问。
+            v.resume_ask = !v.full_not_game && auto_path(v, name).is_file();
             v.full_menu = v.resume_ask;
             v.focus = v.resume_ask.then_some(0);
             v.menu_note.clear();
@@ -1174,6 +1181,7 @@ fn call_page(v: &View, b: &mut B, landscape: bool) -> El {
         El::text(line, TextStyle::new(fs_body(), ink())).center(),
         El::Space(0.0, 18.0),
         match paused {
+            Some(p) if v.full_not_game => El::text(pick(format!("{p} 停着"), format!("{p} is paused")), TextStyle::new(fs_small(), ink2())).center(),
             Some(p) => El::text(pick(format!("{p} 停着，存档还在"), format!("{p} is paused")), TextStyle::new(fs_small(), ink2())).center(),
             None => El::Space(0.0, 0.0),
         },
@@ -1202,6 +1210,12 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
     if v.resume_ask {
         return resume_page(b, name, landscape);
     }
+    // 应用（不是游戏）：没有存档、读档，「接着玩」叫「接着用」。
+    let mut buttons = vec![El::fill(), button_accent(b.id(Act::FullResume), tr(if v.full_not_game { "接着用" } else { "接着玩" }))];
+    if !v.full_not_game {
+        buttons.extend([El::Space(18.0, 0.0), button(b.id(Act::Slots(SaveMode::Save)), tr("存档")), El::Space(18.0, 0.0), button(b.id(Act::Slots(SaveMode::Load)), tr("读档"))]);
+    }
+    buttons.extend([El::Space(18.0, 0.0), button(b.id(Act::FullClose), tr("退出")), El::fill()]);
     let content = vec![
         El::vfill(),
         El::text(tr("停着"), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
@@ -1210,21 +1224,11 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
         El::Space(0.0, 18.0),
         El::text(menu_info(v, clock), TextStyle::new(fs_small(), ink2())).center(),
         El::Space(0.0, 30.0),
-        El::row(vec![
-            El::fill(),
-            // 「接着玩」排第一：十字键第一下选中它，不小心按了 A 也只是接着玩。
-            button_accent(b.id(Act::FullResume), tr("接着玩")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::Slots(SaveMode::Save)), tr("存档")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::Slots(SaveMode::Load)), tr("读档")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::FullClose), tr("退出")),
-            El::fill(),
-        ]),
+        // 「接着玩」排第一：十字键第一下选中它，不小心按了 A 也只是接着玩。
+        El::row(buttons),
         El::Space(0.0, 24.0),
         if v.menu_note.is_empty() {
-            El::text(tr("按 A 接着玩，按 B 退出，十字键选"), TextStyle::new(fs_small(), ink3())).center()
+            El::text(tr(if v.full_not_game { "按 A 接着用，按 B 退出，十字键选" } else { "按 A 接着玩，按 B 退出，十字键选" }), TextStyle::new(fs_small(), ink3())).center()
         } else {
             El::text(v.menu_note.clone(), TextStyle::new(fs_small(), accent())).center()
         },
@@ -4720,6 +4724,15 @@ mod tests {
         v.full_menu = true;
         act(&mut v, Act::LoadFrom(1), &bus, None);
         assert!(v.full_menu && v.menu_note.contains("另一个版本"), "{}", v.menu_note);
+        // 应用（清单 kind = "app"）：菜单层只有「接着用」「退出」，按了存档也不换页，关机前不替它存。
+        v.full_not_game = true;
+        v.menu_note.clear();
+        let l = labels(&v);
+        assert!(l.contains("FullResume") && l.contains("FullClose") && !l.contains("Slots"), "{l}");
+        act(&mut v, Act::Slots(SaveMode::Save), &bus, None);
+        assert!(v.slots.is_none());
+        auto_save(&v);
+        assert!(!auto_path(&v, "block").exists(), "应用关机前不存");
         let _ = std::fs::remove_dir_all(&v.saves_dir);
     }
 
@@ -5041,7 +5054,11 @@ mod tests {
         let mut vm = v.clone();
         vm.full = vm.full_apps.as_ref()().into_iter().next();
         vm.full_menu = true;
-        cases.push(("pixel-menu", vm));
+        cases.push(("pixel-menu", vm.clone()));
+        // 应用（不是游戏）的菜单层：没有存档、读档。
+        let mut vma = vm.clone();
+        vma.full_not_game = true;
+        cases.push(("pixel-menu-app", vma));
         let mut vsl = v.clone();
         vsl.full = vsl.full_apps.as_ref()().into_iter().next();
         vsl.full_menu = true;
@@ -5098,6 +5115,9 @@ mod tests {
         vem.full_menu = true;
         vem.battery = Some(80);
         cases.push(("pixel-en-menu", vem.clone()));
+        let mut vema = vem.clone();
+        vema.full_not_game = true;
+        cases.push(("pixel-en-menu-app", vema));
         let mut vesl = vem.clone();
         vesl.slots = Some(SaveMode::Save);
         vesl.focus = Some(0);

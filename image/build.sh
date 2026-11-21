@@ -331,9 +331,29 @@ if [ -n "${QING_MODEL_KEY:-}" ]; then
   mkdir -p "$ROOT/etc/qing"
   printf '%s\n' "$QING_MODEL_KEY" > "$ROOT/etc/qing/model.key"
   chmod 600 "$ROOT/etc/qing/model.key"
-  sed -i "s/^backend = .*/backend = \"${QING_MODEL_BACKEND:-anthropic}\"/" "$ROOT/etc/qing.toml"
-  [ -z "${QING_MODEL:-}" ] || sed -i "s/^model = .*/model = \"$QING_MODEL\"/" "$ROOT/etc/qing.toml"
-  [ -z "${QING_MODEL_BASE_URL:-}" ] || printf 'base_url = "%s"\n' "$QING_MODEL_BASE_URL" >> "$ROOT/etc/qing.toml"
+  # 只改 [model] 这一张表：从前 base_url 追加在文件末尾，产品配置最后是 [[image.app]] 时就落进了那张表，模型拿不到地址。
+  QING_MODEL_BACKEND=${QING_MODEL_BACKEND:-anthropic} python3 - "$ROOT/etc/qing.toml" <<'PY3'
+import os, re, sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+start = next((i for i, l in enumerate(lines) if l.strip() == "[model]"), None)
+if start is None:
+    lines += ["", "[model]"]
+    start = len(lines) - 1
+end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+want = {"backend": os.environ["QING_MODEL_BACKEND"], "model": os.environ.get("QING_MODEL", ""), "base_url": os.environ.get("QING_MODEL_BASE_URL", "")}
+for k, v in want.items():
+    if not v:
+        continue
+    line = f'{k} = "{v}"'
+    hit = next((i for i in range(start + 1, end) if re.match(rf"\s*{k}\s*=", lines[i])), None)
+    if hit is None:
+        lines.insert(start + 1, line)
+        end += 1
+    else:
+        lines[hit] = line
+open(p, "w").write("\n".join(lines))
+PY3
   echo "   真模型：${QING_MODEL_BACKEND:-anthropic}，key 在 /etc/qing/model.key（镜像里有 key，别外传）"
 fi
 # 内核给 init 开标准输入输出时要找 /dev/console；devtmpfs 还没挂上，所以先放一个。

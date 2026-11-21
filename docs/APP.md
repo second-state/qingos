@@ -432,7 +432,7 @@ app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`
 - **不用了的要删。** 按版本存的东西（照片、声音）换一次留一份，状态盘会满。家庭时光屏每次同步后用 `data_list` 找出计划里没有了的删掉。
 - **格式只加字段，不改、不删。** 新字段写 `#[serde(default)]`。不然升级后读不出旧数据，`unwrap_or_default()` 会把它当空的丢掉。
 - `timers.qapp.json` 归 qapp（定时的账），别用这个名字。
-- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`）放成 `in-<名字>`（ADR 0028）。用不用、先查什么，你定。
+- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`，网页上是 app 列表里的「传文件」）放成 `in-<名字>`（ADR 0028）。用不用、先查什么，你定。照片 app（orakimini 仓库的 `apps/photos`）是例子：每分钟收一次。
 
 跟着 app 装来的文件放在 app 目录的 `assets/` 下，`host::asset_read("名字")` 读，只读（ADR 0028）。镜像带 `.toml`、`.png`、`.jpg`、`.onnx`。
 

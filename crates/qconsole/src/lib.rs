@@ -173,7 +173,7 @@ impl Console {
                                 if live.recent.len() >= 60 {
                                     live.recent.pop_front();
                                 }
-                                live.recent.push_back(v);
+                                live.recent.push_back(without_image(v));
                             }
                         }
                         Err(RecvError::Lagged(_)) => {}
@@ -1337,11 +1337,23 @@ fn set_setting(inner: &Inner, body: &Value) -> Result<bool> {
     Ok(running)
 }
 
-/// 给页面的卡：图的数据不推（页面要的话单独拿）。
+/// 推给页面的图最多多大（base64 的字数）。小图（照片 app 的长边 400）在里面，页面直接画；
+/// 门口摄像头那种大图不推，免得页面的连接被它堵住。
+const PAGE_IMAGE_MAX: usize = 256 * 1024;
+
+/// 给页面的卡：小图带着数据，大图不带。
 fn card_json(c: &qcore::Card) -> Value {
     let mut v = serde_json::to_value(c).unwrap_or(Value::Null);
-    if v.get("kind").and_then(|k| k.as_str()) == Some("image") {
+    if v.get("kind").and_then(|k| k.as_str()) == Some("image") && v["data"].as_str().is_none_or(|d| d.len() > PAGE_IMAGE_MAX) {
         v["data"] = Value::Null;
+    }
+    v
+}
+
+/// 记进最近六十件事里的那一份：图的数据都不留，页面重开时只画标题和说明。
+fn without_image(mut v: Value) -> Value {
+    if v["card"]["kind"].as_str() == Some("image") {
+        v["card"]["data"] = Value::Null;
     }
     v
 }
@@ -1385,6 +1397,18 @@ async fn events(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 小图推给页面，大图不推；最近的事里都不留图。
+    #[test]
+    fn small_images_reach_the_page() {
+        let small = qcore::Card::image("t", "image/png", &[7u8; 1000], None, "s");
+        let big = qcore::Card::image("t", "image/png", &vec![7u8; 300 * 1024], None, "s");
+        assert!(card_json(&small)["data"].is_string());
+        assert!(card_json(&big)["data"].is_null());
+        let ev = event_json(&Event::Card(small)).unwrap();
+        assert!(ev["card"]["data"].is_string());
+        assert!(without_image(ev)["card"]["data"].is_null());
+    }
 
     /// 控制台换声卡：存下来，开机叠到配置上；写错的不收；reset 回到 qing.toml。
     #[test]

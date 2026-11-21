@@ -1689,3 +1689,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   过了 dt-schema 校验，内核编过，QEMU 里开机正常，没上板。HDMI 比对的结论写进了计划。
 - dragon 要在这块板上做产品，名字 orakimini。仓库建在他 Mac 的 `~/workspace/orakimini`（本地 git，还没有远端）：机型 `orakimini`（照 `musepi`）、空的产品配置、`product/build.sh`。
   云端用同样的 MACHINE、PRODUCT 出了镜像，QEMU 里开机，设备名和 orakimini.local 对。还没有 app。
+
+## 2026-11-21 orakimini：把 Oraki 搬到 QingOS 上的概念验证
+
+- dragon 要看公司的 Oraki（beclab-sg/oraki-ai 的 oraki-bot 分支：RK3588 + Debian 上的家庭 AI 盒子，Node、docker compose、Immich、Yuvomi）能不能跑在 QingOS 上。
+  不求全，挑几样有代表性的。他定了五样：对话加先问再做、任务和购物清单和日程、提醒、记忆、照片轻量版。不做多成员和 Telegram。模型用 Oraki 同一个 BEC 端点。
+- 做法：不搬 Oraki 的代码（QingOS 不跑别的 Linux 程序），照它的行为在 orakimini 仓库里写五个 wasm app。运行时一行没为它改，记忆用的是内核自带的。
+  分级照 Oraki：加、改直接做（本地档）；删每次都问（不可逆档，确认句子写真实的那一条）。对照写在 orakimini 的 docs/oraki-poc.md。
+- 为了让人在没屏的板子上试，控制台改了两样，都不认任何 app：
+  - 图卡画出图：长边 400 的小图（base64 不超过 256 KB）推给网页，大图照旧不推；最近六十件事里不留图。
+  - app 列表里每个在跑的 app 多一个「传文件」按钮，走原来的 `POST /api/apps/file`（ADR 0028）。
+- 修了出镜像带真模型的两处，Mac 上出的镜像从前带不上真模型：
+  - `base_url` 是追加在 qing.toml 末尾的。产品配置最后是 `[[image.app]]` 时，它落进了那张表。现在只改 `[model]` 那张表。
+  - `image/docker/build.sh` 没把 `QING_MODEL_*` 传进容器。现在用 `-e 名字` 传，key 不出现在命令行上。
+- 验了：orakimini 的 `scripts/day.sh`（开发机，假模型，24 项）全过；`scripts/qemu-test.sh`（QEMU 的 riscv64 virt，经控制台说话、传照片、按键）全过；
+  无头 Chrome 里看了控制台：照片转正画出来，传文件的按钮传上去两张。七场景彩排照旧过。
+- 没验：真模型（BEC 的 key 在 dragon 那里）、真板子、Mac 上用容器出一遍。
+- 开发机上起运行时别用带 `[net] dhcp = true` 的机型配置：它会去动这台机器的网卡（云端会话因此重启了两次）。

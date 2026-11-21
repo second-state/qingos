@@ -37,6 +37,7 @@ h2 { font-size: 15px; margin: 24px 0 8px; color: var(--dim); font-weight: 600; l
 #log .qcard .from { color: var(--dim); font-size: 12px; }
 #log .qcard .ttl { font-weight: 600; }
 #log .qcard .ln { white-space: pre-wrap; }
+#log .qcard img { display: block; max-width: 100%; max-height: 320px; margin: 4px 0; border-radius: 6px; }
 #log .qcard.ask { border-left-color: #d9980d; }
 .setgrp { margin-top: 10px; } .setgrp:first-child { margin-top: 0; }
 .setgrp h3 { margin: 0 0 4px; font-size: 14px; } .setgrp .meta { margin-bottom: 4px; }
@@ -190,7 +191,7 @@ function cardLines(c) {
     case 'text': return [c.body];
     case 'list': return c.items.map(i => (i.key ? '☐ ' : '') + [i.primary, i.secondary, i.badge].filter(Boolean).join('  '));
     case 'kv': return c.pairs.map(p => p.k + '：' + p.v);
-    case 'image': return [c.caption || '（图）'];
+    case 'image': return c.caption ? [c.caption] : [];
     case 'progress': return [Math.round(c.value * 100) + '%' + (c.label ? ' ' + c.label : '')];
     case 'notice': return [c.body];
     case 'ask': return [c.scope, c.options.map(o => o.key + ' ' + o.label).join(' · ')].filter(Boolean);
@@ -204,6 +205,8 @@ function logLine(ev) {
     const c = ev.card;
     el.className = 'qcard' + (c.kind === 'ask' ? ' ask' : '');
     el.innerHTML = `<div class="from">${esc(c.from)}</div>` + (c.title ? `<div class="ttl">${esc(c.title)}</div>` : '') +
+      // 图卡：只画 PNG、JPEG（屏上只认 PNG，网页两种都行）。data 是 app 给的 base64，按 data: 网址放进 img。
+      (c.kind === 'image' && /^image\/(png|jpeg)$/.test(c.mime) && /^[A-Za-z0-9+/=]*$/.test(c.data) ? `<img alt="" src="data:${c.mime};base64,${c.data}">` : '') +
       cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('') +
       ((c.actions || []).length ? `<div class="row">${c.actions.map(a => `<button data-act="${esc(a.key)}" data-from="${esc(c.from)}">${esc(a.label)}</button>`).join('')}</div>` : '');
     el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act, card: c.ref || null}); b.disabled = true; });
@@ -295,7 +298,26 @@ async function loadUsage() {
 async function loadApps() {
   const list = await api('/api/apps');
   if (!list.length) { $('#apps').innerHTML = '<div class="hint">一个 app 都没装</div>'; return; }
-  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.listen ? ' · 在局域网上等别人连进来' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.listen ? ' · 在局域网上等别人连进来' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.running ? `<button data-up="${esc(a.name)}">传文件</button>` : ''}${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  // 传文件给 app（ADR 0028）：放进它的数据目录，叫 in-<名字>。用不用、怎么用由 app 定。一次可以选几个。
+  $('#apps').querySelectorAll('[data-up]').forEach(b => b.onclick = () => {
+    const pick = document.createElement('input');
+    pick.type = 'file'; pick.multiple = true;
+    pick.onchange = async () => {
+      let ok = 0, bad = [];
+      for (const f of pick.files) {
+        const name = f.name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[.]+/, '').slice(-60) || 'file';
+        try {
+          const r = await fetch('/api/apps/file?app=' + encodeURIComponent(b.dataset.up) + '&name=' + encodeURIComponent(name), {method: 'POST', body: f});
+          const j = await r.json();
+          if (j.ok) ok++; else bad.push(f.name + '：' + (j.error || r.status));
+        } catch (e) { bad.push(f.name + '：' + e.message); }
+      }
+      b.textContent = '传了 ' + ok + ' 个' + (bad.length ? '，' + bad.length + ' 个没传上' : '');
+      if (bad.length) alert(bad.join('\n'));
+    };
+    pick.click();
+  });
   $('#apps').querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
     if (!confirm('卸掉 ' + b.dataset.un + '？下次开机就没它了。')) return;
     const r = await api('/api/apps/uninstall', {name: b.dataset.un});

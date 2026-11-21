@@ -754,6 +754,8 @@ async fn main() -> Result<()> {
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
                         h.offline();
+                        // Wi‑Fi 页也不再写「连着」：和顶上的图标一致。
+                        h.update(|w| w.current = None);
                     }
                 }
                 qnet::Change::Back(info) => {

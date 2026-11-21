@@ -325,9 +325,11 @@ fn carrier(ifname: &str) -> bool {
 pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
     const TICK: Duration = Duration::from_secs(10);
     const MAX_WAIT: Duration = Duration::from_secs(300);
-    let mut lost = false;
+    // 开机时没联上网就从「断了」算起：之后不管谁把网连上（配网热点、屏上连 Wi‑Fi），都报一次 Back。
+    let mut lost = current().filter(|i| i.lease_secs > 0).is_none();
     let mut wait = TICK;
-    let mut next_try = std::time::Instant::now();
+    // 开机没联上：和以前一样先等一轮再重连（开机刚试过）。
+    let mut next_try = std::time::Instant::now() + if lost { wait } else { Duration::ZERO };
     // 网关回过 ping 没有（有的网关不回 ping：那就不靠它判断），连着几次没回。
     let (mut gw_answers, mut gw_misses) = (false, 0u32);
     loop {
@@ -338,6 +340,11 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         // 链路本地地址（lease_secs 是 0）不算联上：DHCP 没拿到，接着试。
         let now_up = current().filter(|i| i.lease_secs > 0 && carrier(&i.ifname));
         if let Some(info) = now_up {
+            // 断着的时候别处把网连上了：也报一次，屏上的图标、地址才跟着换（11-21 真机上连着网，顶上还是没网）。
+            if lost {
+                eprintln!("[net] 网连上了：{info}");
+                on(Change::Back(info.clone()));
+            }
             lost = false;
             wait = TICK;
             if let Some(gw) = info.gateway {

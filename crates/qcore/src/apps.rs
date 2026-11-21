@@ -60,6 +60,8 @@ pub struct Installed {
     pub layouts: Vec<crate::layout::Layout>,
     /// 封面的完整路径（清单的 `cover`）。没有是 None。
     pub cover: Option<String>,
+    /// 应用（清单的 `kind = "app"`），不是游戏：整屏页没有存档、读档。
+    pub not_game: bool,
 }
 
 impl Installed {
@@ -93,6 +95,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),
         cover: (!m.app.cover.is_empty()).then(|| dir.join(&m.app.cover).to_string_lossy().into_owned()),
+        not_game: m.app.kind == "app",
     }
 }
 
@@ -366,6 +369,19 @@ mod tests {
         .unwrap();
         std::fs::write(dir.join("bin").join(name), b"#!/bin/sh\n").unwrap();
         dir
+    }
+
+    /// 清单写 kind = "app" 的是应用，不是游戏；不写是游戏。
+    #[test]
+    fn kind_app_is_not_a_game() {
+        let (_d, dirs) = dirs();
+        make_app(&dirs.factory, "game");
+        let dir = make_app(&dirs.factory, "clock");
+        let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), format!("{m}kind = \"app\"\n")).unwrap();
+        let all = installed(&dirs);
+        assert!(all.iter().any(|a| a.name == "clock" && a.not_game));
+        assert!(all.iter().any(|a| a.name == "game" && !a.not_game));
     }
 
     /// 后台收连接只给镜像里带的 app（ADR 0042）：后装的（集市、卡、推送、控制台都走暂存）写了 background 一律不收。

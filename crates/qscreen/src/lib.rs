@@ -701,6 +701,8 @@ pub(crate) struct View {
     pub full: Option<(String, Arc<dyn FullApp>)>,
     /// 整屏页上按了菜单键：系统层叠在上面，app 停着。
     pub full_menu: bool,
+    /// 前台的整屏 app 是应用（清单 `kind = "app"`），不是游戏：菜单层没有存档、读档，关机前不替它存。开的时候读一次清单。
+    pub full_not_game: bool,
     /// 后台的 app 在叫人（ADR 0042）：哪个 app、英文和中文的那句话、什么时候来的。有就叠一层，前台的游戏停着。
     pub calling: Option<(String, String, String, Instant)>,
     /// 家只列整屏 app（ADR 0031）。
@@ -867,6 +869,7 @@ impl Default for View {
             on_lang: |_| {},
             saves_dir: "/var/qing/saves".into(),
             resume_ask: false,
+            full_not_game: false,
             uninstall_ask: None,
             uninstall: Arc::new(|_| Ok(())),
             factory: Arc::new(|| anyhow::bail!("这台设备不能回出厂系统")),

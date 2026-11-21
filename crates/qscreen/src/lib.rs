@@ -293,6 +293,11 @@ fn power() -> Option<Power> {
     })
 }
 
+/// 电够写升级（ADR 0053）：没有电池、在充电、或者不低于 30%。
+pub fn power_ok() -> bool {
+    power().is_none_or(|p| p.charging || p.percent >= view::UPDATE_MIN_BATTERY)
+}
+
 /// 电量（百分比）。没有电池是 None。
 fn battery() -> Option<u8> {
     power().map(|p| p.percent)
@@ -411,6 +416,12 @@ pub struct UpdateView {
     pub busy: Option<String>,
     /// 上一次的结果：查不了、升级没成。
     pub note: String,
+    /// 最新的那版是紧急修复（发布清单的 `urgent`）。
+    pub urgent: bool,
+    /// 最新的那版的说明，按语言（发布清单的 `notes`）。
+    pub notes: std::collections::BTreeMap<String, String>,
+    /// 这次是设备自己在后台装的（紧急修复）：屏上不出升级页，写好了等人空着时问重启。
+    pub background: bool,
 }
 
 /// 运行时用它把系统更新的结果写回屏上。
@@ -782,6 +793,12 @@ pub(crate) struct View {
     pub place_req: Arc<dyn Fn(PlaceReq) + Send + Sync>,
     /// 系统页「系统更新」那行的样子。
     pub update: UpdateView,
+    /// 写好了的新版要在人空着时问重启：在玩的时候写好的（紧急修复不用这个，看 `update.urgent`）。
+    pub update_due: bool,
+    /// 上次问重启时 `touched` 是多少：问过没人按，等人再碰一下才再问。
+    pub update_asked: Option<Instant>,
+    /// 人按了「取消」的时候。过 [`view::UPDATE_LATER_FOR`] 再问。
+    pub update_later: Option<Instant>,
     /// 查更新、装更新：交给运行时。镜像没有 [update] 是 None。
     pub update_req: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
     /// 集市的页画什么（ADR 0037）。
@@ -890,6 +907,9 @@ impl Default for View {
             place: PlaceView::default(),
             place_req: Arc::new(|_| {}),
             update: UpdateView::default(),
+            update_due: false,
+            update_asked: None,
+            update_later: None,
             update_req: None,
             market: MarketView::default(),
             market_page: None,
@@ -1350,6 +1370,7 @@ impl Face {
                             view::power_tick(&mut v);
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
+                            view::update_ask_tick(&mut v);
                             ring = view::hold_tick(&mut v);
                             // 家只列整屏 app：写清单里的中文名。第一次见到才读清单。
                             if v.home_full && v.full.is_none() && v.tab == Tab::Home {
@@ -1705,9 +1726,19 @@ impl Face {
                         Event::Wake(_) => v.heard.clear(),
                         Event::Near(true) => v.near_until = Some(Instant::now() + Duration::from_secs(10)),
                         Event::Notice { source, text } if source == "升级" => {
+                            // 后台装的紧急修复、在玩的时候写的：不盖上来，写好了等人回到家空着时再问（view::update_ask_tick）。
+                            let quiet = v.update.background || v.full.is_some();
                             if text.starts_with("升级没成") {
-                                v.sys = Sys::None;
-                                v.note = text;
+                                if matches!(v.sys, Sys::Upgrading { .. }) {
+                                    v.sys = Sys::None;
+                                }
+                                if !v.update.background {
+                                    v.note = text;
+                                }
+                            } else if quiet {
+                                if text.contains("升级写好了") {
+                                    v.update_due = true;
+                                }
                             } else {
                                 v.sys = upgrade_sys(text);
                                 if matches!(v.sys, Sys::Upgrading { done: true, .. }) {

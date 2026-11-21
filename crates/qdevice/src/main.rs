@@ -745,7 +745,8 @@ async fn main() -> Result<()> {
         #[cfg(feature = "screen")]
         let h = face.as_ref().map(|f| f.wifi_handle());
         #[cfg(feature = "screen")]
-        let pair = console.as_ref().map(|c| (format!("http://{}/", shown_addr(&c.addr)), c.code.clone()));
+        // 控制台的监听地址和口令。给人看的地址等网回来再算：开机没联上网时这里还没有 IP（11-21 真机上屏上写 http://0.0.0.0/）。
+        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
         tokio::spawn(async move {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
                 qnet::Change::Lost(ifname) => {
@@ -759,7 +760,7 @@ async fn main() -> Result<()> {
                     println!("{DIM}网回来了：{info}{RESET}");
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
-                        h.online(pair.clone());
+                        h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
                         if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
                             // 重连时可能换成了附近别的、连上过的网（qnet::bring_up_known）：照真连着的写。
                             let ssid = qnet::wifi_ssid().unwrap_or_else(|| net.wifi_ssid.clone());
@@ -776,9 +777,22 @@ async fn main() -> Result<()> {
     // 配网热点（docs/adr/0021）：配了 [net] setup_ap，开机又没连上 Wi‑Fi，就开热点等手机来填。
     if cfg.net.dhcp && !cfg.net.setup_ap.trim().is_empty() {
         let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
+        #[cfg(feature = "screen")]
+        let h = face.as_ref().map(|f| f.wifi_handle());
+        #[cfg(feature = "screen")]
+        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
         tokio::spawn(async move {
             if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
                 println!("{DIM}联网：{info}{RESET}");
+                // 手机经热点配好的网：屏上也摘掉「没有网络」、写上控制台的地址（以前屏不知道联上了）。
+                #[cfg(feature = "screen")]
+                if let Some(h) = &h {
+                    h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
+                    if let Some(ssid) = qnet::wifi_ssid() {
+                        let ip = info.ip.to_string();
+                        h.update(|w| w.current = Some((ssid, ip)));
+                    }
+                }
                 after_online(&net, info.ip);
             }
         });
@@ -936,6 +950,29 @@ fn shown_addr(addr: &str) -> String {
     shown.trim_end_matches(":80").to_string()
 }
 
+/// 联上网时给人看的控制台地址：监听在 0.0.0.0 的话换成刚拿到的 `ip`；80 端口不写。
+#[cfg(any(feature = "screen", test))]
+fn console_url(addr: &str, ip: std::net::Ipv4Addr) -> String {
+    let shown = match addr.strip_prefix("0.0.0.0:") {
+        Some(port) => format!("{ip}:{port}"),
+        None => addr.to_string(),
+    };
+    format!("http://{}/", shown.trim_end_matches(":80"))
+}
+
+#[cfg(test)]
+mod console_url_tests {
+    use super::console_url;
+
+    #[test]
+    fn listening_on_all_shows_the_new_ip() {
+        let ip = std::net::Ipv4Addr::new(192, 168, 1, 23);
+        assert_eq!(console_url("0.0.0.0:80", ip), "http://192.168.1.23/");
+        assert_eq!(console_url("0.0.0.0:8080", ip), "http://192.168.1.23:8080/");
+        assert_eq!(console_url("10.0.0.5:80", ip), "http://10.0.0.5/", "听在一个地址上就写它");
+    }
+}
+
 /// 联上网之后：对时（之后每小时一次）、局域网里报名字。开机和屏上连 Wi‑Fi 都走这里，各只起一次。
 fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
     static CLOCK: std::sync::Once = std::sync::Once::new();
@@ -1091,7 +1128,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                             (Err(e), true) => format!("Connected to {ssid}, but not saved: {e:#}"),
                         };
                     });
-                    h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));
+                    h.online(console.map(|(addr, code)| (console_url(&addr, info.ip), code)));
                     after_online(net, info.ip);
                 }
                 wifi::Joined::Failed { mut why, back } => {

@@ -1681,4 +1681,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 定：musepipro 的内核只用主线，不用厂商的 6.6。镜像本来就是主线 7.3，代码不用改。
 - 主线没有的 Wi‑Fi、HDMI、声卡：等主线合进去，或者我们自己往主线补。之前「要屏时再定」的那句改掉了。
 - 引导链（FSBL、OpenSBI、U-Boot）还是厂商的：主线 U-Boot 的 SPL 在 K1 上起不来。这不是内核，没改。
+- dragon 又定了两条：主线没有的 Wi‑Fi、HDMI、板载声卡我们自己写、往主线提；引导链先用厂商的。
+- 查了硬件和上游，计划写在 docs/research/musepipro-mainline-2026-11-21.md。顺序：板载声卡（只改设备树）、Wi‑Fi（看芯片）、HDMI（最大）。
+- Wi‑Fi 的芯片型号还不知道，要在板子的 Bianbu 下查。
+- 加了这块板的参考机型 `musepi`：headless 是照 UNO Q 定的（音频写的 qatom），不合这块板。`ARCH=riscv64` 默认用它。QEMU 里开机过了。
 

@@ -8,7 +8,7 @@
 #   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/build.sh   # 机型和产品在产品自己的仓库里（ADR 0047）
 #   ARCH=riscv64 image/build.sh    # 板子 MUSE Pi Pro（image/board/musepipro）：要 rustup target add riscv64gc-unknown-linux-musl、
-#                                  # gcc-riscv64-linux-gnu；产物在 image/out/musepipro/，机型默认 headless
+#                                  # gcc-riscv64-linux-gnu；产物在 image/out/musepipro/，机型默认 musepi
 #
 # ARCH 选板子和机型（docs/adr/0020）：不写是机型 qemu，arm64 是 UNO Q 上的机型桌屏（desk）。MACHINE 换机型。
 #
@@ -24,11 +24,11 @@ if [ "${ARCH:-}" = arm64 ]; then
   OUT=${QING_OUT:-image/out/${BOARD:-unoq}}
   MACHINE=${MACHINE:-desk}
 elif [ "${ARCH:-}" = riscv64 ]; then
-  # 只有一块 riscv64 的板子：MUSE Pi Pro（image/board/musepipro）。主线内核上它没有屏，机型默认 headless。
+  # 只有一块 riscv64 的板子：MUSE Pi Pro（image/board/musepipro）。机型默认 musepi（这块板的参考机型）。
   TARGET=riscv64gc-unknown-linux-musl
   BOARD=${BOARD:-musepipro}
   OUT=${QING_OUT:-image/out/$BOARD}
-  MACHINE=${MACHINE:-headless}
+  MACHINE=${MACHINE:-musepi}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=${QING_OUT:-image/out}

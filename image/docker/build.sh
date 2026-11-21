@@ -7,7 +7,7 @@
 #   PRODUCT=../family-moments/display/product image/docker/build.sh   # 产品的镜像（docs/adr/0020、0047），两种 ARCH 都行
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 机型和产品在产品自己的仓库里（小黄鸭，ADR 0047）
 #   BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
-#   ARCH=riscv64 image/docker/build.sh    # 板子 MUSE Pi Pro（BOARD 默认 musepipro，机型默认 headless）：内核、引导链、SD 卡镜像在 image/out/musepipro
+#   ARCH=riscv64 image/docker/build.sh    # 板子 MUSE Pi Pro（BOARD 默认 musepipro，机型默认 musepi）：内核、引导链、SD 卡镜像在 image/out/musepipro
 #
 # 内核在容器里编：x86 交叉（源码和结果在 image/out/linux），板子的在 Apple 芯片上是本机编译（image/out/linux-qcom）。第二次只增量。
 # 容器只有 colima 给的核数：`colima start --cpu 8 --memory 8` 之后板子的内核约二十分钟。
@@ -21,7 +21,7 @@ docker image inspect "$TAG" >/dev/null 2>&1 || docker build -t "$TAG" image/dock
 # MACHINE、PRODUCT 可以是别的仓库里的目录（ADR 0047）：换成绝对路径，把那个仓库照原路径只读挂进容器。
 MOUNTS=()
 dir_of() { case "$1" in */*) (cd "$1" && pwd) ;; *) echo "$PWD/image/$2/$1" ;; esac; }
-M=$(dir_of "${MACHINE:-$(case "$ARCH" in arm64) echo desk ;; riscv64) echo headless ;; *) echo qemu ;; esac)}" machine)
+M=$(dir_of "${MACHINE:-$(case "$ARCH" in arm64) echo desk ;; riscv64) echo musepi ;; *) echo qemu ;; esac)}" machine)
 P=${PRODUCT:+$(dir_of "$PRODUCT" product)}
 for d in "$M" ${P:+"$P"}; do
   case "$d" in "$PWD"/*) continue ;; esac

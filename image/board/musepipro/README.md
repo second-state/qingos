@@ -1,7 +1,7 @@
 # 板子 musepipro（SpacemiT MUSE Pi Pro）
 
 SpacemiT M1（8 个 X60 核，riscv64，RVA22 + RVV 1.0；K1 的高频版）、8 或 16 GB 内存、eMMC、千兆网口、4 个 USB 3.0。
-这是 QingOS 的第一块 riscv64 板子。机型默认用参考机型 `headless`。
+这是 QingOS 的第一块 riscv64 板子。机型默认用参考机型 `musepi`（`image/machine/musepi`）。
 
 **状态（2026-11-20）：** 镜像出得来，在 QEMU 的 riscv64 virt 里能开机。还没上过真板子。
 真板子上第一次开机，先看串口（见下面「第一次上板」）。
@@ -15,12 +15,13 @@ SpacemiT M1（8 个 X60 核，riscv64，RVA22 + RVV 1.0；K1 的高频版）、8
 | 串口、eMMC、SD 卡、千兆网口、USB 3.0、PCIe（M.2）、电源芯片 P1、温度 | Wi‑Fi、蓝牙、HDMI、GPU、声卡、摄像头、视频编解码、AI 加速 |
 
 所以先这样用：联网走网线，声音走 USB 声卡（`[audio] alsa` 写它在 `/proc/asound/cards` 里的名字），没有屏。
-**只用主线内核，不用厂商的 6.6（dragon 11-21 定）。** 主线没有的，等主线合进去，或者我们自己往主线补。
+**只用主线内核，不用厂商的 6.6（dragon 11-21 定）。** 主线没有的 Wi‑Fi、HDMI、板载声卡，我们自己写、往主线提。
+计划和顺序在 docs/research/musepipro-mainline-2026-11-21.md。补好的补丁放 `patches/`。
 
 ## 出镜像
 
 ```sh
-ARCH=riscv64 image/docker/build.sh            # BOARD 默认 musepipro，机型默认 headless
+ARCH=riscv64 image/docker/build.sh            # BOARD 默认 musepipro，机型默认 musepi
 ```
 
 产物在 `image/out/musepipro/`：

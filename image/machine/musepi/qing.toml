@@ -1,0 +1,52 @@
+# 参考机型 musepi：板子 MUSE Pi Pro（image/board/musepipro）加网线，没屏（ADR 0047）。
+# 和 headless 一样只验系统。不同的是板子：headless 照 UNO Q 定，这一个照 MUSE Pi Pro 定。
+# 主线内核补上 HDMI、声卡、Wi‑Fi 以后，这里跟着加屏和声卡（docs/research/musepipro-mainline-2026-11-21.md）。
+#   ARCH=riscv64 image/docker/build.sh            # 机型默认就是这个
+
+[image]
+apps = []                             # 不带 app：只验系统
+
+[device]
+name = "qing"
+language = "zh"
+timezone = "+08:00"   # 内核只有 UTC，镜像没有 tzdata：写和 UTC 的差
+
+[user]
+name = "dragon"
+
+[model]
+backend = "mock"                      # 控制台里换成真模型、填 key；或者做镜像时给 QING_MODEL_KEY
+model = "claude-haiku-4-5-20251001"
+api_key_file = "/var/qing/model.key"
+
+[guard]
+confirm_timeout_secs = 45
+
+[storage]
+path = "/var/qing/qing.db"
+
+[net]
+dhcp = true
+timeout_secs = 40                     # 网线：插着就有地址。没插也不卡开机
+mdns = "qing"                         # 手机浏览器开 http://qing.local/ 就是控制台
+ntp = ["pool.ntp.org"]
+setup_ap = "Qing"                     # 板载 Wi‑Fi 驱动进来以后才有用（docs/adr/0021 第 9 条）。现在没有无线网卡，不开热点
+
+[audio]
+enabled = true
+command = "/bin/qaudio"
+# 主线内核里还没有板载声卡（ES8326），先用 USB 声卡：它是唯一的卡，卡号是 0。
+# 换成按名字找：写它在 /proc/asound/cards 里的名字。控制台里也能改。
+alsa = "hw:0"
+# barge = true   # 插话（ADR 0024）：说话时人开口就停下来听。到货在真房间里验过再开
+memory_mb = 64
+
+[screen]
+enabled = false                       # 没屏
+
+[console]
+enabled = true
+listen = "0.0.0.0:80"
+code = ""                             # 空着：人在配网页上自己设（4 到 8 位数字，存在状态盘上）。没设过开机随机
+dev_code = "1234"                     # 开发者模式下用这个，盖过人设的
+keys = true                           # 没有确认键：手机端（和控制台网页）的 A/B/C 算实体键（docs/adr/0026）

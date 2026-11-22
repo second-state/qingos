@@ -17,6 +17,18 @@ pub struct Spec {
     pub extra_env: Vec<(String, String)>,
     /// 交给它的一个 fd，在它那边是 3（通话的帧，docs/adr/0019）。
     pub pass_fd: Option<std::os::fd::RawFd>,
+    /// 关在几个目录里（工作区，ADR 0054）。有它时：进程在 `rw` 的第一个目录里起，自己一个进程组，
+    /// 标准错误也接管道；root 起的还加 Landlock 和 seccomp，加不上就不起。
+    pub confine: Option<Confine>,
+}
+
+/// 进程碰得到的路径。别的都打不开。
+#[derive(Clone, Default)]
+pub struct Confine {
+    /// 能读能写的目录。
+    pub rw: Vec<std::path::PathBuf>,
+    /// 只能读和执行的目录（工具盘）。
+    pub ro: Vec<std::path::PathBuf>,
 }
 
 pub struct Spawned {
@@ -32,7 +44,7 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
     cmd.args(&spec.args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
+        .stderr(if spec.confine.is_some() { Stdio::piped() } else { Stdio::inherit() })
         .env_clear()
         .env("PATH", "/bin")
         .kill_on_drop(true);
@@ -59,6 +71,25 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
             });
         }
     }
+    if let Some(c) = &spec.confine {
+        if let Some(dir) = c.rw.first() {
+            cmd.current_dir(dir);
+        }
+        // 自己一个进程组：超时的时候连它起的进程一起杀。
+        // SAFETY: 只调 setsid。
+        unsafe {
+            cmd.pre_exec(|| {
+                nix::libc::setsid();
+                Ok(())
+            });
+        }
+    }
+    // 关进目录的规则和系统调用的名单在这边备好（要打开目录、要分配），子进程里只剩两三个系统调用。
+    #[cfg(target_os = "linux")]
+    let cage = match (&spec.confine, root) {
+        (Some(c), true) => Some(cage::Cage::build(c).map_err(|e| anyhow!("工作区隔离不了，不跑：{e}"))?),
+        _ => None,
+    };
     #[cfg(target_os = "linux")]
     if root {
         let network = spec.network;
@@ -81,6 +112,13 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
                     .map_err(std::io::Error::from)?;
                 Ok(())
             });
+        }
+        // 降成普通用户以后再关：Landlock 和 seccomp 都要先 no_new_privs。
+        if let Some(cage) = cage {
+            // SAFETY: `enter` 里只有 prctl 和 landlock_restrict_self，不分配、不加锁。
+            unsafe {
+                cmd.pre_exec(move || cage.enter());
+            }
         }
     }
     let child = cmd.spawn()?;
@@ -118,4 +156,172 @@ fn cgroup(name: &str, pid: u32, memory_mb: u64) -> std::io::Result<()> {
     let _ = std::fs::write(dir.join("pids.max"), "32");
     std::fs::write(dir.join("cgroup.procs"), pid.to_string())?;
     Ok(())
+}
+
+/// Landlock 和 seccomp（ADR 0054）。只在 Linux 上、运行时是 root 时用。
+#[cfg(target_os = "linux")]
+mod cage {
+    use super::Confine;
+    use nix::libc;
+    use std::os::fd::{AsRawFd, OwnedFd};
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Landlock 管的文件操作（linux/landlock.h）。第 13 位起是后来的版本加的。
+    const EXECUTE: u64 = 1 << 0;
+    const WRITE_FILE: u64 = 1 << 1;
+    const READ_FILE: u64 = 1 << 2;
+    const READ_DIR: u64 = 1 << 3;
+    const V1: u64 = (1 << 13) - 1;
+    const REFER: u64 = 1 << 13;
+    const TRUNCATE: u64 = 1 << 14;
+    const IOCTL_DEV: u64 = 1 << 15;
+    const RULE_PATH_BENEATH: libc::c_int = 1;
+    const CREATE_RULESET_VERSION: u32 = 1;
+
+    #[repr(C)]
+    struct RulesetAttr {
+        handled_access_fs: u64,
+    }
+
+    #[repr(C, packed)]
+    struct PathBeneath {
+        allowed_access: u64,
+        parent_fd: i32,
+    }
+
+    pub struct Cage {
+        ruleset: OwnedFd,
+        filter: Vec<libc::sock_filter>,
+    }
+
+    impl Cage {
+        /// 在父进程里备好。内核没有 Landlock、目录打不开，都算失败：调用的人不该起这个进程。
+        pub fn build(c: &Confine) -> std::io::Result<Cage> {
+            // SAFETY: 系统调用，参数是空指针加标志，问内核支持到哪一版。
+            let abi = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, CREATE_RULESET_VERSION) };
+            if abi < 1 {
+                return Err(std::io::Error::other("内核没有 Landlock（CONFIG_SECURITY_LANDLOCK，CONFIG_LSM 里要有 landlock）"));
+            }
+            let mut handled = V1;
+            if abi >= 2 {
+                handled |= REFER;
+            }
+            if abi >= 3 {
+                handled |= TRUNCATE;
+            }
+            if abi >= 5 {
+                handled |= IOCTL_DEV;
+            }
+            let attr = RulesetAttr { handled_access_fs: handled };
+            // SAFETY: attr 活到调用结束，大小给对了。
+            let fd = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, std::mem::size_of::<RulesetAttr>(), 0u32) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // SAFETY: 刚拿到的 fd，只有这里有。
+            let ruleset = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
+            let allow = |path: &std::path::Path, access: u64| -> std::io::Result<()> {
+                let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(path)?;
+                let rule = PathBeneath { allowed_access: access, parent_fd: f.as_raw_fd() };
+                // SAFETY: rule 和两个 fd 都活到调用结束。
+                let r = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset.as_raw_fd(), RULE_PATH_BENEATH, &rule as *const PathBeneath, 0u32) };
+                if r < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            };
+            for dir in &c.rw {
+                allow(dir, handled)?;
+            }
+            for dir in &c.ro {
+                // 工具盘里没有的目录跳过：产品可以写几个候选的。
+                if dir.exists() {
+                    allow(dir, EXECUTE | READ_FILE | READ_DIR)?;
+                }
+            }
+            // sh 的重定向常用 /dev/null。只给这一个文件。
+            allow(std::path::Path::new("/dev/null"), (READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV) & handled)?;
+            Ok(Cage { ruleset, filter: filter() })
+        }
+
+        /// 在子进程里、exec 之前调。从这以后提不了权、出不了那几个目录、名单上的系统调用都报错。
+        pub fn enter(&self) -> std::io::Result<()> {
+            // SAFETY: 几个系统调用；filter 在父进程里分配好了，fork 以后子进程里有一份。
+            unsafe {
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if libc::syscall(libc::SYS_landlock_restrict_self, self.ruleset.as_raw_fd(), 0u32) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let prog = libc::sock_fprog { len: self.filter.len() as u16, filter: self.filter.as_ptr() as *mut libc::sock_filter };
+                if libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &prog as *const libc::sock_fprog) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const ARCH: u32 = 0xC000_003E;
+    #[cfg(target_arch = "aarch64")]
+    const ARCH: u32 = 0xC000_00B7;
+    #[cfg(target_arch = "riscv64")]
+    const ARCH: u32 = 0xC000_00F3;
+
+    /// 工作区里的进程用不到、又危险的系统调用：挂载、换根、换命名空间、装模块、看别的进程、改时钟、重启。
+    /// 它是普通用户，这些大多本来就没权限；禁掉是为了让内核少露一些面。
+    const DENIED: &[libc::c_long] = &[
+        libc::SYS_ptrace,
+        libc::SYS_process_vm_readv,
+        libc::SYS_process_vm_writev,
+        libc::SYS_mount,
+        libc::SYS_umount2,
+        libc::SYS_pivot_root,
+        libc::SYS_chroot,
+        libc::SYS_swapon,
+        libc::SYS_swapoff,
+        libc::SYS_unshare,
+        libc::SYS_setns,
+        libc::SYS_init_module,
+        libc::SYS_finit_module,
+        libc::SYS_delete_module,
+        libc::SYS_kexec_load,
+        libc::SYS_reboot,
+        libc::SYS_bpf,
+        libc::SYS_perf_event_open,
+        libc::SYS_userfaultfd,
+        libc::SYS_keyctl,
+        libc::SYS_add_key,
+        libc::SYS_request_key,
+        libc::SYS_open_by_handle_at,
+        libc::SYS_name_to_handle_at,
+        libc::SYS_personality,
+        libc::SYS_acct,
+        libc::SYS_settimeofday,
+        libc::SYS_clock_settime,
+        libc::SYS_adjtimex,
+        libc::SYS_sethostname,
+        libc::SYS_setdomainname,
+        libc::SYS_syslog,
+    ];
+
+    /// seccomp 的过滤程序：别的架构的调用方式直接杀掉；名单上的回「不许」；别的放行。
+    fn filter() -> Vec<libc::sock_filter> {
+        const LD_ABS: u16 = 0x20;
+        const JEQ: u16 = 0x15;
+        const RET: u16 = 0x06;
+        const KILL: u32 = 0x8000_0000;
+        const ERRNO: u32 = 0x0005_0000;
+        const ALLOW: u32 = 0x7fff_0000;
+        let ins = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
+        let mut f = vec![ins(LD_ABS, 0, 0, 4), ins(JEQ, 1, 0, ARCH), ins(RET, 0, 0, KILL), ins(LD_ABS, 0, 0, 0)];
+        for nr in DENIED {
+            f.push(ins(JEQ, 0, 1, *nr as u32));
+            f.push(ins(RET, 0, 0, ERRNO | libc::EPERM as u32));
+        }
+        f.push(ins(RET, 0, 0, ALLOW));
+        f
+    }
 }

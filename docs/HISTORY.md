@@ -1779,4 +1779,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 验过：测试（新加 3 个）、七场景、真模型十二项（`scripts/agent-check.sh` 用一个临时的包验了类别和 Skill）。
   - 大脑（`mind.rs` 和 `mind/`）现在约 1,530 行，ADR 定的上限是 2,500。
 - vibestudy 现在可以把「问清需求」「分块」写成 Skill，把孩子的情况写成类别。它的仓库这次没动。
-- 下一步：第 6 步工作区，先写 ADR。要改三块板子的内核配置（Landlock、seccomp），要在 QEMU 里验。
+- 第 6 步工作区做了运行时这头（ADR 0054）：
+  - 四个系统能力：`qing.run`、`qing.read`、`qing.write`、`qing.edit`。产品配置写了 `[workspace]` 才有。
+  - 命令和文件都在隔离的进程里做。隔离在 `crates/qmcp/src/isolate.rs` 上加了 Landlock 和 seccomp，没有加新的依赖。隔离做不成就不跑。
+  - 验过：开发机五个测试；Linux 容器里以 root 六个测试（`docker run --privileged … cargo test -p qmcp workspace`，镜像用 `qing-build`）；真模型十四项。
+  - 真模型试出、改了的：跑完命令回合就结束，结果没交回模型。现在系统能力没有卡的，做完接着问模型。
+  - **设备上还用不了**：内核配置没加，工具盘没进产品的镜像。要先在 QEMU 里验。riscv64 上的 seccomp 没编过。
+- 下一步：编带 Landlock 和 seccomp 的 QEMU 内核，产品的镜像带工具盘，在 QEMU 里跑工作区的测试；过了再加三块板子的内核配置。

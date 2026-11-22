@@ -109,6 +109,7 @@ impl AudioProcess {
             // 断句的门限：开发机上调声卡时用。别的环境变量不传（isolate.rs）。
             extra_env: std::env::var("QING_VAD_THRESHOLD").map(|v| vec![("QING_VAD_THRESHOLD".to_string(), v)]).unwrap_or_default(),
             pass_fd: Some(std::os::fd::AsRawFd::as_raw_fd(&call_fd)),
+            confine: None,
         })
         .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
         // 它那边已经有了，这边的这一头关掉。

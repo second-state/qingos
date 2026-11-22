@@ -20,6 +20,7 @@ pub mod audio;
 pub mod server;
 pub mod wasm;
 pub mod watch;
+pub mod workspace;
 
 pub use apps::Apps;
 pub use client::{connect_all, connect_into, McpProcess, RemoteCapability};

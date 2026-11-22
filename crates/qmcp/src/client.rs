@@ -111,6 +111,7 @@ impl McpProcess {
             network: spec.network,
             extra_env,
             pass_fd: None,
+            confine: None,
         })
         .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
         let crate::isolate::Spawned {

@@ -348,6 +348,13 @@ async fn main() -> Result<()> {
     let model = qcore::model::from_config(&cfg.model)?;
     let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), &keys, store.clone())?;
     let model = rt.model.clone();
+    // 工作区（ADR 0054）：产品配置里写了才有。起不来不拦开机，只是没有那四个能力。
+    if let Some(w) = &cfg.workspace {
+        match qmcp::workspace::Workspace::new(w.clone(), bus.clone()) {
+            Ok(ws) => ws.register(&registry),
+            Err(e) => eprintln!("[workspace] 用不了：{e:#}"),
+        }
+    }
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);

@@ -163,3 +163,40 @@ async fn barred_twice_ends_the_turn() {
     assert!(said.iter().any(|s| s.contains("不能")), "告诉人为什么：{said:?}");
     r.bus.emit(Event::Quit);
 }
+
+/// 一个没有卡的系统能力（像跑命令）：做了事，结果只有模型看得到。
+struct Work(Arc<AtomicUsize>);
+
+#[async_trait]
+impl Capability for Work {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new("qing.work", "干一件活", json!({ "type": "object" })).risk(Risk::Local)
+    }
+    async fn call(&self, _args: Value) -> anyhow::Result<Outcome> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(Outcome::silent(json!({ "stdout": "1060" }), "干了", Effect::Reversible))
+    }
+}
+
+/// app 的本地动作做完就收（灯亮了人看得见）。系统能力没有卡的不一样：它是一件事中间的一步，
+/// 结果要交回模型，由模型接着做或者告诉人（2026-11-22 真模型：写了脚本、跑了，回合就结束）。
+#[tokio::test]
+async fn a_system_capability_without_a_card_goes_back_to_the_model() {
+    let mut cfg = Config::default();
+    cfg.storage.path = ":memory:".into();
+    let (done, seen) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(vec![])));
+    let reg = Registry::new();
+    reg.add(Work(done.clone()));
+    reg.add(Move(Arc::new(AtomicUsize::new(0))));
+    let bus = Bus::new();
+    let call = |name: &str| ModelReply { tool_calls: vec![ToolCall { id: "c1".into(), name: name.into(), args: json!({}) }], ..Default::default() };
+    let model = Script { replies: Mutex::new(vec![call("qing.work"), ModelReply { text: Some("是一千零六十。".into()), ..Default::default() }, call("t.move")]), seen: seen.clone() };
+    let mut rt = Runtime::new(cfg, Arc::new(model), reg, bus.clone(), &qcore::Keys::new(&bus)).unwrap();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(turn(&bus, "帮我算一下吧").await, ["是一千零六十。"], "结果交回模型，模型说给人听");
+    assert_eq!((done.load(Ordering::SeqCst), seen.lock().unwrap().len()), (1, 2));
+    assert!(turn(&bus, "动一下吧").await.is_empty(), "app 的本地动作照旧：做完不说话");
+    assert_eq!(seen.lock().unwrap().len(), 3, "也不再问模型");
+    bus.emit(Event::Quit);
+}

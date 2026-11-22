@@ -1,0 +1,456 @@
+//! 工作区（docs/adr/0054）：系统 agent 在一个目录里跑命令、读写文件。
+//!
+//! 四个系统能力：`qing.run`、`qing.read`、`qing.write`、`qing.edit`。产品配置里写了 `[workspace]` 才登记。
+//! 命令和文件都在隔离的进程里做（isolate.rs）：运行时是 root，它自己不碰工作区里的文件，
+//! 不然命令放一个指到外面的符号链接，就能让运行时替它写出去。
+//! 不看命令的字来判断危不危险：靠隔离保证它出不去。
+
+use crate::isolate::{self, Confine};
+use anyhow::{anyhow, bail, Result};
+use async_trait::async_trait;
+use qcore::bus::{Bus, Event};
+use qcore::capability::{Capability, Effect, Outcome};
+use qcore::config::WorkspaceCfg;
+use qcore::types::{Risk, ToolSpec};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+/// 输出的头和尾各留多少字节，中间的丢掉。约四千个汉字。
+const KEEP: usize = 12_000;
+/// 一个文件最多读写多少字节。
+const FILE_MAX: usize = 1_000_000;
+/// 读文件一页多少行。
+const PAGE: usize = 200;
+
+pub struct Workspace {
+    cfg: WorkspaceCfg,
+    bus: Bus,
+}
+
+/// 跑完一条命令的结果。
+struct Ran {
+    stdout: String,
+    stderr: String,
+    /// 退出码。被信号杀掉的没有。
+    code: Option<i32>,
+    timed_out: bool,
+    halted: bool,
+}
+
+impl Workspace {
+    /// 建好目录，交给工作区的那个用户。四个能力共用这一份。
+    pub fn new(cfg: WorkspaceCfg, bus: Bus) -> Result<Arc<Self>> {
+        std::fs::create_dir_all(&cfg.dir).map_err(|e| anyhow!("建不了工作区 {}：{e}", cfg.dir))?;
+        if nix::unistd::geteuid().is_root() {
+            let id = Some(cfg.uid);
+            nix::unistd::chown(cfg.dir.as_str(), id.map(nix::unistd::Uid::from_raw), id.map(nix::unistd::Gid::from_raw))?;
+        }
+        Ok(Arc::new(Workspace { cfg, bus }))
+    }
+
+    /// 登记四个能力。
+    pub fn register(self: &Arc<Self>, registry: &qcore::Registry) {
+        registry.add(Run(self.clone()));
+        registry.add(Read(self.clone()));
+        registry.add(Write(self.clone()));
+        registry.add(Edit(self.clone()));
+    }
+
+    /// 在工作区里起一个隔离的进程，等它结束。`stdin` 有就写给它。超时、「全部停下」都杀整个进程组。
+    async fn exec(&self, command: &str, args: &[&str], stdin: Option<&[u8]>, keep: usize) -> Result<Ran> {
+        let root = nix::unistd::geteuid().is_root();
+        // 工具盘里的 bin 在前。开发机上（不是 root，不隔离）接上系统的。
+        let mut path: Vec<String> = self.cfg.tools.iter().flat_map(|t| [format!("{t}/bin"), t.clone()]).collect();
+        if !root {
+            path.extend(["/usr/bin".to_string(), "/bin".to_string()]);
+        }
+        let spec = isolate::Spec {
+            name: "workspace".into(),
+            command: command.into(),
+            args: args.iter().map(|a| a.to_string()).collect(),
+            uid: self.cfg.uid,
+            memory_mb: self.cfg.memory_mb,
+            network: false,
+            extra_env: vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())],
+            pass_fd: None,
+            confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect() }),
+        };
+        let mut halt = self.bus.subscribe();
+        let mut spawned = isolate::spawn(&spec)?;
+        if !spawned.isolated {
+            eprintln!("[workspace] 没有隔离（不是 root）：只在开发机上这样跑");
+        }
+        let pid = spawned.pid as i32;
+        let mut child_in = spawned.child.stdin.take();
+        let (mut out, mut err) = (spawned.child.stdout.take(), spawned.child.stderr.take());
+        let feed = async {
+            if let (Some(mut w), Some(bytes)) = (child_in.take(), stdin) {
+                let _ = w.write_all(bytes).await;
+            }
+            // 关掉标准输入：等着读的命令（cat）才会结束。
+        };
+        let all = async {
+            let (_, o, e, status) = tokio::join!(feed, clip(&mut out, keep), clip(&mut err, keep), spawned.child.wait());
+            (o, e, status)
+        };
+        let halted = async {
+            loop {
+                match halt.recv().await {
+                    Ok(Event::Halt) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                    _ => {}
+                }
+            }
+        };
+        let kill = || {
+            // 整个进程组：命令起的别的进程一起杀。
+            // SAFETY: 只调 kill。负的 pid 是进程组。
+            unsafe {
+                nix::libc::kill(-pid, nix::libc::SIGKILL);
+            }
+        };
+        let (mut timed_out, mut was_halted) = (false, false);
+        tokio::pin!(all);
+        let (stdout, stderr, status) = tokio::select! {
+            r = &mut all => r,
+            _ = tokio::time::sleep(Duration::from_secs(self.cfg.timeout_secs)) => {
+                timed_out = true;
+                kill();
+                all.await
+            }
+            _ = halted => {
+                was_halted = true;
+                kill();
+                all.await
+            }
+        };
+        // 正常结束的也清一遍：它可能留了后台进程。
+        kill();
+        Ok(Ran { stdout, stderr, code: status.ok().and_then(|s| s.code()), timed_out, halted: was_halted })
+    }
+
+    /// 读一个文件的全部（最多 `FILE_MAX`）。
+    async fn read_all(&self, path: &str) -> Result<String> {
+        let r = self.exec("sh", &["-c", r#"[ -f "$1" ] || { echo "没有这个文件：$1" >&2; exit 2; }; head -c "$2" -- "$1""#, "sh", path, &(FILE_MAX + 1).to_string()], None, FILE_MAX + 1).await?;
+        if r.code != Some(0) {
+            bail!("{}", r.stderr.trim());
+        }
+        if r.stdout.len() > FILE_MAX {
+            bail!("文件太大（超过 {FILE_MAX} 字节）。用 qing.run 看它的一部分");
+        }
+        Ok(r.stdout)
+    }
+
+    async fn write_all(&self, path: &str, content: &str) -> Result<()> {
+        if content.len() > FILE_MAX {
+            bail!("内容太大（超过 {FILE_MAX} 字节）");
+        }
+        // 先写到旁边的临时文件再改名：写到一半断了，原来的文件还在。
+        let script = r#"mkdir -p -- "$(dirname -- "$1")" && cat > "$1.tmp.$$" && mv -f -- "$1.tmp.$$" "$1""#;
+        let r = self.exec("sh", &["-c", script, "sh", path], Some(content.as_bytes()), KEEP).await?;
+        if r.code != Some(0) {
+            bail!("没写成：{}", r.stderr.trim());
+        }
+        Ok(())
+    }
+}
+
+/// 边读边限长：留头 `keep` 字节、尾 `keep` 字节，中间的丢掉，写明丢了多少。不先全读进内存。
+async fn clip<R: tokio::io::AsyncRead + Unpin>(r: &mut Option<R>, keep: usize) -> String {
+    let Some(r) = r.as_mut() else { return String::new() };
+    let (mut head, mut tail, mut dropped) = (Vec::new(), std::collections::VecDeque::new(), 0usize);
+    let mut buf = [0u8; 8192];
+    while let Ok(n) = r.read(&mut buf).await {
+        if n == 0 {
+            break;
+        }
+        for &b in &buf[..n] {
+            if head.len() < keep {
+                head.push(b);
+            } else {
+                tail.push_back(b);
+                if tail.len() > keep {
+                    tail.pop_front();
+                    dropped += 1;
+                }
+            }
+        }
+    }
+    let mut s = String::from_utf8_lossy(&head).into_owned();
+    if dropped > 0 {
+        s.push_str(&format!("\n……（中间丢了 {dropped} 字节）……\n"));
+    }
+    s.push_str(&String::from_utf8_lossy(&tail.into_iter().collect::<Vec<u8>>()));
+    s
+}
+
+/// 工作区里的一个相对路径。绝对路径和 `..` 不收：提前说清楚，比等隔离拦下来好懂。真正拦的是隔离。
+fn rel(args: &Value) -> Result<&str> {
+    let p = args["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("要 path"))?;
+    if p.starts_with('/') || p.split('/').any(|c| c == "..") {
+        bail!("path 写工作区里的相对路径，不带 ..：{p}");
+    }
+    Ok(p)
+}
+
+struct Run(Arc<Workspace>);
+
+#[async_trait]
+impl Capability for Run {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "qing.run",
+            "在工作区里跑一条命令",
+            json!({
+                "type": "object",
+                "properties": { "command": { "type": "string", "description": "交给 sh -c 的一条命令。在工作区的目录里跑，没有网络。每次是新的 sh：文件留着，变量和当前目录不留。设备上的程序不多（多半只有 busybox）：一条命令没有，就换 sh、awk 这些基本的" } },
+                "required": ["command"]
+            }),
+        )
+        .risk(Risk::Local)
+    }
+
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let command = args["command"].as_str().map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| anyhow!("要 command"))?;
+        let r = self.0.exec("sh", &["-c", command], None, KEEP).await?;
+        let how = match (r.halted, r.timed_out, r.code) {
+            (true, _, _) => "全部停下了，杀掉了".to_string(),
+            (_, true, _) => format!("超过 {} 秒，杀掉了", self.0.cfg.timeout_secs),
+            (_, _, Some(c)) => format!("退出码 {c}"),
+            _ => "被信号杀掉了".to_string(),
+        };
+        let result = json!({ "stdout": r.stdout, "stderr": r.stderr, "exit": r.code, "timed_out": r.timed_out });
+        Ok(Outcome::silent(result, format!("跑了一条命令：{how}"), Effect::Reversible))
+    }
+}
+
+struct Read(Arc<Workspace>);
+
+#[async_trait]
+impl Capability for Read {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "qing.read",
+            "读工作区里的一个文件",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区里的相对路径" },
+                    "offset": { "type": "integer", "description": "从第几行读起，从 1 起。不写就从头" },
+                    "limit": { "type": "integer", "description": "读几行。不写是 200" }
+                },
+                "required": ["path"]
+            }),
+        )
+        .risk(Risk::Local)
+    }
+
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let path = rel(&args)?;
+        let text = self.0.read_all(path).await?;
+        let from = args["offset"].as_u64().unwrap_or(1).max(1) as usize;
+        let limit = args["limit"].as_u64().map(|n| n as usize).unwrap_or(PAGE).clamp(1, 2000);
+        let total = text.lines().count();
+        let page: String = text.lines().enumerate().skip(from - 1).take(limit).map(|(i, l)| format!("{:>5}\t{l}\n", i + 1)).collect();
+        let next = (from - 1 + limit < total).then_some(from + limit);
+        Ok(Outcome::silent(json!({ "path": path, "text": page, "lines": total, "next_offset": next }), format!("读了 {path}"), Effect::None))
+    }
+}
+
+struct Write(Arc<Workspace>);
+
+#[async_trait]
+impl Capability for Write {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "qing.write",
+            "写工作区里的一个文件",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区里的相对路径。目录没有会建" },
+                    "content": { "type": "string", "description": "文件的全部内容。原来有的整份换掉" }
+                },
+                "required": ["path", "content"]
+            }),
+        )
+        .risk(Risk::Local)
+    }
+
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let path = rel(&args)?;
+        let content = args["content"].as_str().ok_or_else(|| anyhow!("要 content"))?;
+        self.0.write_all(path, content).await?;
+        Ok(Outcome::silent(json!({ "path": path, "bytes": content.len() }), format!("写了 {path}"), Effect::Reversible))
+    }
+}
+
+struct Edit(Arc<Workspace>);
+
+#[async_trait]
+impl Capability for Edit {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "qing.edit",
+            "改工作区里的一个文件",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "工作区里的相对路径" },
+                    "old": { "type": "string", "description": "要换掉的那一段，照文件里的原样写。它在文件里要恰好出现一次：多带几行上下文就能唯一" },
+                    "new": { "type": "string", "description": "换成的那一段" },
+                    "all": { "type": "boolean", "description": "出现几次就换几次。不写是只许出现一次" }
+                },
+                "required": ["path", "old", "new"]
+            }),
+        )
+        .risk(Risk::Local)
+    }
+
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let path = rel(&args)?;
+        let old = args["old"].as_str().filter(|o| !o.is_empty()).ok_or_else(|| anyhow!("要 old"))?;
+        let new = args["new"].as_str().ok_or_else(|| anyhow!("要 new"))?;
+        let text = self.0.read_all(path).await?;
+        let n = text.matches(old).count();
+        let all = args["all"].as_bool().unwrap_or(false);
+        match n {
+            0 => bail!("文件里没有 old 这一段。先用 qing.read 看原样，空格和换行要一样"),
+            1 => {}
+            _ if all => {}
+            _ => bail!("old 在文件里出现了 {n} 次。多带几行上下文让它唯一，或者写 all = true"),
+        }
+        self.0.write_all(path, &text.replace(old, new)).await?;
+        Ok(Outcome::silent(json!({ "path": path, "replaced": n }), format!("改了 {path}（{n} 处）"), Effect::Reversible))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 一个临时的工作区。root 跑（Linux 容器里）就是隔离的；工具盘给系统的几个目录，`/proc` 是为了看隔离的状态。
+    fn ws(tag: &str, timeout_secs: u64) -> (Arc<Workspace>, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("qing-ws-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let cfg = WorkspaceCfg {
+            dir: dir.to_string_lossy().into_owned(),
+            tools: ["/bin", "/usr", "/lib", "/lib64", "/proc"].map(String::from).to_vec(),
+            timeout_secs,
+            ..Default::default()
+        };
+        (Workspace::new(cfg, Bus::new()).unwrap(), dir)
+    }
+
+    async fn run(w: &Arc<Workspace>, command: &str) -> Value {
+        Run(w.clone()).call(json!({ "command": command })).await.unwrap().result
+    }
+
+    #[tokio::test]
+    async fn runs_a_command_in_the_workspace() {
+        let (w, dir) = ws("run", 20);
+        let r = run(&w, "echo 你好; echo 坏了 >&2; exit 3").await;
+        assert_eq!((r["stdout"].as_str().unwrap().trim(), r["stderr"].as_str().unwrap().trim(), r["exit"].as_i64()), ("你好", "坏了", Some(3)));
+        // 在工作区的目录里跑；每次是新的 sh，文件留着。
+        run(&w, "echo 一 > a.txt").await;
+        assert_eq!(run(&w, "cat a.txt").await["stdout"].as_str().unwrap().trim(), "一");
+        assert!(dir.join("a.txt").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn writes_reads_and_edits_files() {
+        let (w, dir) = ws("files", 20);
+        Write(w.clone()).call(json!({ "path": "notes/a.txt", "content": "第一行\n第二行\n第二行\n" })).await.unwrap();
+        let r = Read(w.clone()).call(json!({ "path": "notes/a.txt", "limit": 2 })).await.unwrap().result;
+        assert_eq!(r["text"], "    1\t第一行\n    2\t第二行\n");
+        assert_eq!((r["lines"].as_u64(), r["next_offset"].as_u64()), (Some(3), Some(3)));
+        let edit = |args: Value| {
+            let w = w.clone();
+            async move { Edit(w).call(args).await }
+        };
+        let e = edit(json!({ "path": "notes/a.txt", "old": "第二行", "new": "改了" })).await.unwrap_err();
+        assert!(e.to_string().contains("出现了 2 次"), "{e}");
+        let e = edit(json!({ "path": "notes/a.txt", "old": "没有的", "new": "x" })).await.unwrap_err();
+        assert!(e.to_string().contains("没有 old"), "{e}");
+        edit(json!({ "path": "notes/a.txt", "old": "第一行", "new": "头一行" })).await.unwrap();
+        edit(json!({ "path": "notes/a.txt", "old": "第二行", "new": "后面的", "all": true })).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("notes/a.txt")).unwrap(), "头一行\n后面的\n后面的\n");
+        assert!(Read(w.clone()).call(json!({ "path": "没有.txt" })).await.unwrap_err().to_string().contains("没有这个文件"));
+        for bad in ["/etc/passwd", "../x", "a/../../x", ""] {
+            assert!(Read(w.clone()).call(json!({ "path": bad })).await.is_err(), "{bad}");
+        }
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn a_slow_command_is_killed_with_its_children() {
+        let (w, dir) = ws("slow", 1);
+        let t0 = std::time::Instant::now();
+        let r = run(&w, "(sleep 30; echo 晚了 > late.txt) & echo 开始; sleep 30").await;
+        assert!(t0.elapsed() < Duration::from_secs(5), "一秒就杀：{:?}", t0.elapsed());
+        assert_eq!(r["timed_out"], true);
+        assert_eq!(r["stdout"].as_str().unwrap().trim(), "开始", "杀之前出的字留着");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn halt_kills_a_running_command() {
+        let (w, dir) = ws("halt", 30);
+        let bus = w.bus.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            bus.emit(Event::Halt);
+        });
+        let t0 = std::time::Instant::now();
+        let o = Run(w.clone()).call(json!({ "command": "sleep 30" })).await.unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(5));
+        assert!(o.summary.contains("全部停下"), "{}", o.summary);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test]
+    async fn long_output_keeps_the_head_and_the_tail() {
+        let (w, dir) = ws("long", 20);
+        let r = run(&w, "echo 开头; yes 中间的一行 | head -n 20000; echo 结尾").await;
+        let out = r["stdout"].as_str().unwrap();
+        assert!(out.starts_with("开头") && out.trim_end().ends_with("结尾"), "头和尾都在");
+        assert!(out.contains("中间丢了") && out.len() < 3 * KEEP, "中间的丢了，写明了：{}", out.len());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 隔离（ADR 0054）。只在 Linux 上、root 跑的时候验：开发机上不隔离，没得验。
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn the_process_cannot_leave_the_workspace() {
+        if !nix::unistd::geteuid().is_root() {
+            eprintln!("不是 root，跳过隔离的测试");
+            return;
+        }
+        let secret = std::env::temp_dir().join(format!("qing-secret-{}", std::process::id()));
+        std::fs::write(&secret, "不该看到").unwrap();
+        let (w, dir) = ws("cage", 20);
+        let s = secret.to_string_lossy();
+        // 外面的文件读不了、写不了；符号链接指到外面也不行；工具盘只读。
+        let r = run(&w, &format!("cat {s}; echo x > {s}; ln -s {s} link && cat link; echo y > /usr/x; echo 完")).await;
+        assert!(!r["stdout"].as_str().unwrap().contains("不该看到"), "{r}");
+        assert_eq!(std::fs::read_to_string(&secret).unwrap(), "不该看到", "外面的文件没被改");
+        assert!(!std::path::Path::new("/usr/x").exists());
+        assert!(r["stdout"].as_str().unwrap().contains("完"));
+        // 运行时替它读「文件」也走隔离的进程：链接指到外面，读不到。
+        let e = Read(w.clone()).call(json!({ "path": "link" })).await;
+        assert!(e.map(|o| !o.result["text"].as_str().unwrap_or("").contains("不该看到")).unwrap_or(true));
+        // 换了用户，提不了权，系统调用过了过滤。
+        let r = run(&w, "id -u; grep -E 'NoNewPrivs|Seccomp:' /proc/self/status").await;
+        let out = r["stdout"].as_str().unwrap();
+        assert!(out.starts_with("1020"), "{out}");
+        assert!(out.contains("NoNewPrivs:\t1") && out.contains("Seccomp:\t2"), "{out}");
+        // 没有网卡：只有回环，而且没起来。
+        let r = run(&w, "cat /proc/net/dev | grep -v lo: | grep ':' ; echo 网卡查完").await;
+        assert_eq!(r["stdout"].as_str().unwrap().trim(), "网卡查完", "{r}");
+        std::fs::remove_file(secret).ok();
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

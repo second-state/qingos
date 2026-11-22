@@ -33,7 +33,12 @@ sleep 1500
 sleep 25000
 EOS
 target/debug/qing --script "$T/script.txt" --db :memory: --app apps/samples/light --app apps/samples/timer --app apps/list --model "$MODEL" > "$T/out.txt" 2>&1
-python3 -I - "$T/out.txt" <<'PY'
+# 会话记在盘上：说一句，退出，再起来接着问。两次用同一个存储文件，隔不到两分钟。
+printf '我在想给家里的猫起名叫小白，你觉得这个名字怎么样\nsleep 12000\n' > "$T/s1.txt"
+printf '我刚才说想给猫起什么名字\nsleep 12000\n' > "$T/s2.txt"
+target/debug/qing --script "$T/s1.txt" --db "$T/talk.db" --model "$MODEL" > "$T/out1.txt" 2>&1
+target/debug/qing --script "$T/s2.txt" --db "$T/talk.db" --model "$MODEL" > "$T/out2.txt" 2>&1
+python3 -I - "$T/out.txt" "$T/out2.txt" "$T" <<'PY'
 import re, sys
 out = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
 bad = 0
@@ -50,5 +55,11 @@ after = rest.split("你> 现在几点了", 1)[-1]
 said = [l.strip()[2:] for l in after.splitlines() if l.strip().startswith("◆")]
 check(bool(said), f"停下以后下一句照常答：{said}")
 check(not any("故事" in s for s in said), "不接着做被停下的事")
+import glob
+out2 = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[2]).read())
+said2 = [l.strip()[2:] for l in out2.splitlines() if l.strip().startswith("◆")]
+check(any("小白" in s for s in said2), f"重启以后接着说：{said2}")
+logs = [p for p in glob.glob(sys.argv[3] + "/transcripts/*.jsonl") if '"talk":true' in open(p).readline()]
+check(len(logs) == 1, f"两次是同一个会话，一个文件：{len(logs)}")
 sys.exit(1 if bad else 0)
 PY

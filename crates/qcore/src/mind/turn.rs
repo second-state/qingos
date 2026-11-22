@@ -18,6 +18,19 @@ use tokio::sync::broadcast::Receiver;
 /// （2026-11-22 真模型：讲故事讲到一半停下，下一句问几点，它还想把故事讲完）。
 const HALTED: &str = "使用者说了「全部停下」，上面这件事不做了。不要接着做，也不用提它。";
 
+/// 给模型的一段说明（回合上下文、系统插的一句）：放进消息，也记一行。
+/// 给模型的每条消息在记录里都有一行，下一个回合的前文从记录重建（ADR 0053）。
+pub(super) fn note(messages: &mut Vec<Message>, rec: &mut Transcript, text: &str) {
+    rec.line(json!({ "type": "context", "text": text }));
+    messages.push(Message::Context(text.to_string()));
+}
+
+/// 一个调用的结果：放进消息，也记一行。没做的（被拦、被跳过、停下了）也是结果。
+fn result(messages: &mut Vec<Message>, rec: &mut Transcript, call: &crate::types::ToolCall, content: serde_json::Value) {
+    rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
+    messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
+}
+
 impl Mind {
     /// 问模型，直到回合停下。`background`：不是人在问，是事件来了让 agent 想一想。
     /// 它说的话不念，变成一张推的卡（按节奏放）；回"无"就什么都不发生；灯环也不转。
@@ -32,18 +45,24 @@ impl Mind {
     ) -> Result<()> {
         let mut specs = self.specs_for(agent);
         specs.push(show::spec(&self.pack));
-        // 人在追问窗口里接着说的话，带上前几轮；事件回合和点名的 agent 各说各的，不带。
+        // 人接着说的话，带上这个会话里前面的回合：从全文记录重建（ADR 0053）。
+        // 事件回合和点名的 agent 各说各的，不带，也不算进对话。
         let now = std::time::Instant::now();
-        let with_talk = !background && agent.is_none();
-        let earlier = if with_talk { self.talk.lock().unwrap().recall(now) } else { vec![] };
+        let talked = if !background && agent.is_none() {
+            self.transcripts.talk()
+        } else {
+            rec.line(json!({ "type": "aside" }));
+            Default::default()
+        };
         let system = self.system_prompt(agent);
         rec.system(&system);
-        let context = self.turn_context(agent, text);
-        rec.line(json!({ "type": "context", "text": context }));
         let mut messages = vec![Message::System(system)];
-        messages.extend(earlier);
-        let start = messages.len();
-        messages.push(Message::Context(context));
+        if let Some(s) = talked.summary {
+            messages.push(Message::Context(format!("这个会话里更早说过的事（摘要）：\n{s}")));
+        }
+        messages.extend(talked.turns.into_iter().flatten());
+        note(&mut messages, rec, &self.turn_context(agent, text));
+        rec.line(json!({ "type": "user", "text": text }));
         messages.push(Message::User(text.to_string()));
 
         let mut log = crate::bus::Round {
@@ -63,9 +82,6 @@ impl Mind {
         rec.line(json!({ "type": "end", "outcome": log.outcome }));
         log.took_ms = now.elapsed().as_millis() as u64;
         self.bus.emit(Event::Round(log));
-        if with_talk {
-            self.talk.lock().unwrap().remember(messages.split_off(start), std::time::Instant::now());
-        }
         r
     }
 
@@ -85,13 +101,14 @@ impl Mind {
     ) -> Result<()> {
         let mut turn = hooks::TurnState::default();
         for step in 0.. {
-            if !hooks::before_step(self, step, log, rec) {
-                return Ok(());
+            let last = hooks::before_step(self, step, background, messages, rec, &mut turn);
+            if last && step > 0 && log.outcome.is_empty() {
+                log.outcome = format!("走满 {step} 步");
             }
             if !background {
                 self.presence.ring(RingState::Thinking);
             }
-            let req = ModelRequest { principal: &me.id(), role: Role::Chat, messages, tools: specs, local_only: false };
+            let req = ModelRequest { principal: &me.id(), role: Role::Chat, messages, tools: if last { &[] } else { specs }, local_only: false };
             // 人在等回答：字一边出来一边切句，前面的句子先说（ADR 0024）。
             // 最新的一句先压着：后面可能是能力调用，模型调能力前常说一句「好的」，本地动作不出声。
             // 一句要等后面又出了一句、再来一段字才说，所以一次就给全的后端不分着说。
@@ -123,7 +140,7 @@ impl Mind {
             let Some(asked) = asked else {
                 rec.line(json!({ "type": "stop", "why": "halt" }));
                 log.outcome = "停下了".into();
-                messages.push(Message::Context(HALTED.into()));
+                note(messages, rec, HALTED);
                 return Ok(());
             };
             let (mut reply, model) = match asked {
@@ -137,7 +154,11 @@ impl Mind {
                     return Err(e);
                 }
             };
-            rec.line(json!({ "type": "reply", "model": model, "text": reply.text, "calls": reply.tool_calls }));
+            if last {
+                reply.tool_calls.clear();
+            }
+            // 这一行就是给模型看的那条消息（会话从记录重建）：截断时调用拿掉以后再记。`in` 是这次提示的 token 数。
+            let line = |r: &crate::model::ModelReply| json!({ "type": "reply", "model": model, "text": r.text, "calls": r.tool_calls, "in": r.usage.input });
 
             // 回答被截断了（ADR 0053）：里面的能力调用一个都不做，参数可能是半截的。
             // 告诉模型，让它重来：有调用的分小一点，只有话的接着说。最多两次，再截断就照没有调用的回答收尾。
@@ -146,6 +167,7 @@ impl Mind {
                 rec.line(json!({ "type": "truncated", "calls": calls }));
                 if turn.truncated < hooks::MAX_TRUNCATED {
                     turn.truncated += 1;
+                    rec.line(line(&reply));
                     if let Some(t) = reply.text.as_ref().filter(|t| !t.trim().is_empty()) {
                         messages.push(Message::Assistant { text: Some(t.clone()), tool_calls: vec![] });
                         // 这半截话里还没说出口的，现在说：后面接着的是下一段。
@@ -154,20 +176,22 @@ impl Mind {
                             self.say(rec, rest);
                         }
                     }
-                    messages.push(Message::Context(
+                    note(
+                        messages,
+                        rec,
                         if calls > 0 {
                             "上一个回答太长，被截断了，里面的能力调用没有做。把要做的事分小一点，重新来。"
                         } else {
                             "上一个回答被截断了。接着说完，不要重复说过的。"
-                        }
-                        .into(),
-                    ));
+                        },
+                    );
                     continue;
                 }
                 if calls > 0 && reply.text.is_none() {
                     reply.text = Some("这件事太长，我一次做不完。".into());
                 }
             }
+            rec.line(line(&reply));
 
             if reply.tool_calls.is_empty() {
                 // 回答也记进这一轮：下一轮带上前几轮时，模型要看得到自己答过了，不然它把前面的问题再答一遍（2026-11-04 真模型上看到的）。
@@ -186,31 +210,27 @@ impl Mind {
                     rec.line(json!({ "type": "stop", "why": "halt" }));
                     log.outcome = "停下了".into();
                     for rest in &reply.tool_calls[i..] {
-                        messages.push(Message::Tool { call_id: rest.id.clone(), content: json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }).to_string() });
+                        result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }));
                     }
-                    messages.push(Message::Context(HALTED.into()));
+                    note(messages, rec, HALTED);
                     return Ok(());
                 }
                 log.tools.push(call.name.clone());
                 match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
-                    Call::Result(content) => {
-                        rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
-                        messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
-                    }
+                    Call::Result(content) => result(messages, rec, call, content),
                     // 规矩不许：当结果交回模型，它可以换个做法，或者告诉人为什么不行（ADR 0053）。
                     Call::Barred(why) if turn.barred < hooks::MAX_BARRED => {
                         turn.barred += 1;
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why, "back": true }));
-                        messages.push(Message::Tool { call_id: call.id.clone(), content: json!({ "tool": call.name, "denied": why }).to_string() });
+                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }));
                     }
                     Call::Barred(why) | Call::Stop(why) => {
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why }));
                         log.outcome = format!("被拦：{why}");
                         // 每个调用都要有结果：追问时这几轮还要发给模型，缺了结果模型那边报错。
-                        messages.push(Message::Tool { call_id: call.id.clone(), content: json!({ "tool": call.name, "denied": why }).to_string() });
+                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }));
                         for rest in &reply.tool_calls[i + 1..] {
-                            let skipped = json!({ "tool": rest.name, "skipped": "前一个被拦下，这个没做" });
-                            messages.push(Message::Tool { call_id: rest.id.clone(), content: skipped.to_string() });
+                            result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "前一个被拦下，这个没做" }));
                         }
                         // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
                         if background {

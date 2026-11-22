@@ -36,7 +36,7 @@ pub(super) enum Op {
     Persona,
     /// 本地可逆的能力声明的意图对上了：不上远端，不花钱。
     Local,
-    /// 上下文太长就压缩。现在的回合短，先只占位置。
+    /// 会话太长就压缩：更早的回合换成一段摘要（ADR 0053）。
     Compact,
 }
 
@@ -66,7 +66,10 @@ pub(super) async fn run(op: Op, m: &Mind, ask: &mut Ask, rx: &mut Receiver<Event
         }
         Op::Persona => persona(m, ask, rec),
         Op::Local => local(m, ask, rx, rec).await,
-        Op::Compact => Next::Pass,
+        Op::Compact => {
+            compact(m, ask, rec).await;
+            Next::Pass
+        }
     }
 }
 
@@ -143,6 +146,48 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
         Performed::Failed(err) => m.say(rec, format!("没成：{err}")),
     }
     Next::Done
+}
+
+/// 压缩时留着不动的最近几个回合。
+const COMPACT_KEEP: usize = 2;
+
+/// 压缩（ADR 0053）：上一次问模型时提示超过了 agent 包定的长度，就把更早的回合写成一段摘要。
+/// 往记录里加一行 `summary`，原来的行不删；重建前文时摘要前面的回合只留最近几个。
+/// 按回合切，不拆开一个回合。没成（模型不通、没回字）就照原样带。
+async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
+    use crate::model::{Message, ModelRequest, Role};
+    if ask.agent.is_some() {
+        return;
+    }
+    let talked = m.transcripts.talk();
+    if talked.input < m.pack.turn.compact_at || talked.turns.len() <= COMPACT_KEEP {
+        return;
+    }
+    let mut text = talked.summary.map(|s| format!("更早的摘要：{s}\n")).unwrap_or_default();
+    for msg in talked.turns[..talked.turns.len() - COMPACT_KEEP].iter().flatten() {
+        match msg {
+            Message::User(t) => text.push_str(&format!("使用者：{t}\n")),
+            Message::Assistant { text: said, tool_calls } => {
+                if let Some(t) = said {
+                    text.push_str(&format!("你：{t}\n"));
+                }
+                for c in tool_calls {
+                    text.push_str(&format!("你做了 {} {}\n", c.name, c.args));
+                }
+            }
+            Message::Tool { content, .. } => text.push_str(&format!("结果：{}\n", content.chars().take(300).collect::<String>())),
+            _ => {}
+        }
+    }
+    let messages = [Message::System(m.pack.text("compact", &[])), Message::User(text)];
+    let req = ModelRequest { principal: &ask.me.id(), role: Role::Chat, messages: &messages, tools: &[], local_only: false };
+    match m.model.complete(req).await {
+        Ok((r, _)) if r.text.as_ref().is_some_and(|t| !t.trim().is_empty()) => {
+            rec.line(json!({ "type": "summary", "text": r.text, "keep": COMPACT_KEEP }));
+        }
+        Ok(_) => eprintln!("[mind] 压缩没成：模型没回字。照原样带"),
+        Err(e) => eprintln!("[mind] 压缩没成，照原样带：{e:#}"),
+    }
 }
 
 /// 句子开头点了谁的名：“让旅行助手……”“叫旅行助手……”“旅行助手，……”。返回它和剩下的话。

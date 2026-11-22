@@ -64,7 +64,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013、0053）：11-22 重新设计，写在 ADR 0053：会话只有一份记录、回合能取消、记忆分类别、Skill、产品的差别写在 agent 包里。
-  六步里做了第 1 步（截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环）。下一步是第 2 步：会话记录、压缩、回合预算。
+  六步里做了两步。第 1 步：截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环。第 2 步：会话记录（重启后接着说）、回合预算、压缩。
+  下一步是第 3 步：上下文分段、系统能力的登记簿、agent 包的新段。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   工作区（agent 在隔离的进程里跑命令、读写文件）还没写 ADR，设计在 `docs/research/agent-next-2026-11-22.md` 第四节。
   真模型的毛病继续找：`./talk.sh anthropic`。
 

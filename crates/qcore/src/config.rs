@@ -941,8 +941,6 @@ impl Default for ModelCfg {
 pub struct MindCfg {
     /// agent 包的目录（`agent.toml` + `prompts/`）。空着用编进运行时的那份。
     pub pack: String,
-    /// 一个回合最多问模型几次。
-    pub max_steps: usize,
     /// 走不走本地意图。句式只看字面，会把「别往前走」当成「往前走」。
     /// 会动的机型关掉（鸭子）：说的、打的都交给模型，多等一秒多。
     pub local_intents: bool,
@@ -950,7 +948,7 @@ pub struct MindCfg {
 
 impl Default for MindCfg {
     fn default() -> Self {
-        MindCfg { pack: String::new(), max_steps: 4, local_intents: true }
+        MindCfg { pack: String::new(), local_intents: true }
     }
 }
 

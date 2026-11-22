@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// 这个运行时提供的宿主接口版本。包的 `host` 比它新，就是给更新的运行时写的，不认。
-pub const HOST_API: &str = "2026-10-22";
+pub const HOST_API: &str = "2026-11-22";
 
 /// 包里必须有的提示词。
 const PROMPTS: &[&str] = &["system", "persona", "rules", "briefing", "memory", "context", "event", "show"];
@@ -23,7 +23,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("context", include_str!("../../../agent/prompts/context.md")),
     ("event", include_str!("../../../agent/prompts/event.md")),
     ("show", include_str!("../../../agent/prompts/show.md")),
+    ("compact", include_str!("../../../agent/prompts/compact.md")),
 ];
+
+/// 包里可以没有的提示词：没有就用自带的那份。老的包、产品的包因此不用跟着加文件。
+const OPTIONAL: &[&str] = &["compact"];
 
 #[derive(Debug, Clone)]
 pub struct AgentPack {
@@ -32,7 +36,29 @@ pub struct AgentPack {
     pub host: String,
     /// 全部内容的散列（FNV-1a，十六进制）：同一个版本号改过内容也看得出来。
     pub hash: String,
+    /// 回合的参数（`[turn]`）。
+    pub turn: Turn,
     prompts: BTreeMap<String, String>,
+}
+
+/// 回合的参数（ADR 0053）：包里的 `[turn]`。不写的用这里的默认值。
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(default)]
+pub struct Turn {
+    /// 人问的回合最多问模型几次。最后一次不带能力，只让模型收尾。
+    pub steps: usize,
+    /// 事件引出的回合最多几次。
+    pub event_steps: usize,
+    /// 多少秒没说话，下一句开新的会话。
+    pub session_idle: u64,
+    /// 提示超过多少 token，下一个回合开始前先压缩。
+    pub compact_at: u64,
+}
+
+impl Default for Turn {
+    fn default() -> Self {
+        Turn { steps: 12, event_steps: 4, session_idle: 120, compact_at: 30_000 }
+    }
 }
 
 #[derive(serde::Deserialize)]
@@ -40,6 +66,8 @@ struct Manifest {
     name: String,
     version: String,
     host: String,
+    #[serde(default)]
+    turn: Turn,
 }
 
 impl AgentPack {
@@ -57,6 +85,11 @@ impl AgentPack {
             let p = dir.join("prompts").join(format!("{name}.md"));
             let text = std::fs::read_to_string(&p).with_context(|| format!("读 {}", p.display()))?;
             files.insert(name.to_string(), text);
+        }
+        for name in OPTIONAL {
+            if let Ok(text) = std::fs::read_to_string(dir.join("prompts").join(format!("{name}.md"))) {
+                files.insert(name.to_string(), text);
+            }
         }
         Self::from_parts(&toml, files)
     }
@@ -92,7 +125,7 @@ impl AgentPack {
             h.write(k.as_bytes());
             h.write(v.as_bytes());
         }
-        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), prompts })
+        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), turn: m.turn, prompts })
     }
 
     /// 日志和全文记录里写的那一串：`qing@2026.10.22#1a2b3c4d`。
@@ -102,7 +135,8 @@ impl AgentPack {
 
     /// 一段提示词，`{名字}` 换成给的值。末尾的换行去掉，拼的人自己加。
     pub fn text(&self, name: &str, vars: &[(&str, &str)]) -> String {
-        let mut t = self.prompts.get(name).map(|s| s.trim_end().to_string()).unwrap_or_default();
+        let builtin = || BUILTIN.iter().find(|(k, _)| *k == name).map(|(_, v)| *v);
+        let mut t = self.prompts.get(name).map(String::as_str).or_else(builtin).map(|s| s.trim_end().to_string()).unwrap_or_default();
         for (k, v) in vars {
             t = t.replace(&format!("{{{k}}}"), v);
         }

@@ -24,7 +24,7 @@
 | `desk` | `image/machine/desk/` | 桌屏：UNO Q 加 8 寸触摸屏和喇叭 | 七场景彩排、产品家庭时光屏 |
 | `headless` | `image/machine/headless/` | UNO Q 上没屏的设备，只在 QEMU 里跑 | 配网热点的验收（`image/setup-ap-test.sh`） |
 | `musepi` | `image/machine/musepi/` | MUSE Pi Pro 加网线，没屏 | 主线内核补驱动时上板验（`image/board/musepipro`） |
-| `longmini` | `image/machine/longmini/` | 码客龙 Long Mini：K1 加 3.5 寸触摸屏、三个键、双麦（屏和键还没驱动） | 产品 orakimini、vibestudy（都在 dragon 的 Mac 上，还没有远端） |
+| `longmini` | `image/machine/longmini/` | 码客龙 Long Mini：K1 加 3.5 寸触摸屏、三个键、双麦（屏和键还没驱动） | 产品 orakimini、vibestudy（orakimini 在私有仓库 longzhi/orakimini；vibestudy 在 dragon 的 Mac 上，还没有远端） |
 | `handheld` | `image/machine/handheld/` | 掌机，照 `game` 的硬件，只在 QEMU 里跑 | 整屏、十字键、集市、附近、卡上的游戏（`image/game-test.sh` 这几个） |
 | `robot` | `image/machine/robot/` | 四足机器人，只在 QEMU 里跑，电机是开发机上的 MuJoCo 仿真 | 运动进程和身体接口（`image/robot-test.sh`，ADR 0050） |
 

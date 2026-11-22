@@ -28,23 +28,23 @@ pub fn scope_of(principal: &str, device_agent: &str) -> String {
 pub struct Remember {
     pub store: Arc<Store>,
     pub device_agent: String,
+    /// agent 包里写的类别（ADR 0053）。空的就不分类。
+    pub topics: Vec<crate::agent_pack::Topic>,
 }
 
 #[async_trait]
 impl Capability for Remember {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new(
-            "qing.remember",
-            "记住一件事",
-            json!({
-                "type": "object",
-                "properties": {
-                    "statement": { "type": "string", "description": "要记住的话，一句：我家在杭州、小明不吃辣" },
-                    "until": { "type": "string", "description": "会过期的事写到哪天为止，YYYY-MM-DD：这周出差写到周日。长期的不写" }
-                },
-                "required": ["statement"]
-            }),
-        )
+        let mut properties = json!({
+            "statement": { "type": "string", "description": "要记住的话，一句：我家在杭州、小明不吃辣" },
+            "until": { "type": "string", "description": "会过期的事写到哪天为止，YYYY-MM-DD：这周出差写到周日。长期的不写" },
+            "replaces": { "type": "string", "description": "这一条取代旧的哪一条：写旧的那句话里的几个字。事情变了才写，比如搬家了" }
+        });
+        if !self.topics.is_empty() {
+            let names: Vec<&str> = self.topics.iter().map(|t| t.name.as_str()).collect();
+            properties["topic"] = json!({ "type": "string", "enum": names, "description": "记进哪个类别。对不上哪一类就不写" });
+        }
+        ToolSpec::new("qing.remember", "记住一件事", json!({ "type": "object", "properties": properties, "required": ["statement"] }))
         .risk(Risk::Local)
         .intent("记住 {statement:text}")
         .intent("记一下 {statement:text}")
@@ -70,14 +70,25 @@ impl Capability for Remember {
                 Some(day.format("%Y-%m-%d").to_string())
             }
         };
-        match self.store.remember(st, by, &scope, until.as_deref(), origin)? {
-            Remembered::New => {}
+        // 类别只认 agent 包里写的。
+        let topic = args["topic"].as_str().map(str::trim).filter(|t| !t.is_empty());
+        let cap = match topic {
+            None => RESIDENT_MAX_CHARS,
+            Some(t) => match self.topics.iter().find(|x| x.name == t) {
+                Some(x) => x.max_chars(),
+                None => return Err(anyhow!("没有「{t}」这个类别。有的是：{}", self.topics.iter().map(|x| x.name.as_str()).collect::<Vec<_>>().join("、"))),
+            },
+        };
+        match self.store.remember_in(st, by, &scope, until.as_deref(), origin, topic.unwrap_or(""), cap)? {
+            Remembered::New => {
+                if let Some(old) = args["replaces"].as_str().map(str::trim).filter(|r| !r.is_empty()) {
+                    self.store.supersede(old, &scope, st)?;
+                }
+            }
             // 不算做了一件事：没有新的一行。
             Remembered::Already => return Err(anyhow!("已经记着了：{st}")),
             Remembered::Full { used } => {
-                return Err(anyhow!(
-                    "常驻记忆满了（{used} / {RESIDENT_MAX_CHARS} 字）。先用 qing.forget 删掉或合并旧的，再记"
-                ))
+                return Err(anyhow!("这一类记满了（{used} / {cap} 字）。先用 qing.forget 删掉或合并旧的，再记"))
             }
         }
         Ok(Outcome::with_card(
@@ -138,6 +149,48 @@ impl Capability for Forget {
     }
 }
 
+/// `qing.recall`：取记着的事（ADR 0053）。提示里只有类别的目录，全文从这里取。只读。
+pub struct Recall {
+    pub store: Arc<Store>,
+    pub device_agent: String,
+}
+
+/// 一次最多取几条。
+const RECALL_MAX: usize = 50;
+
+#[async_trait]
+impl Capability for Recall {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new(
+            "qing.recall",
+            "取记着的事",
+            json!({
+                "type": "object",
+                "properties": {
+                    "topic": { "type": "string", "description": "类别的名字：取这一类的全部" },
+                    "query": { "type": "string", "description": "几个字：在所有类别里按字面找" }
+                }
+            }),
+        )
+        .risk(Risk::Local)
+    }
+
+    async fn call(&self, args: Value) -> Result<Outcome> {
+        let pick = |k: &str| args[k].as_str().map(str::trim).filter(|s| !s.is_empty());
+        let (topic, query) = (pick("topic"), pick("query"));
+        if topic.is_none() && query.is_none() {
+            return Err(anyhow!("给类别的名字，或者给几个字"));
+        }
+        let by = args["_by"].as_str().unwrap_or("user:?");
+        // 看得到的范围：共享的加它自己的。人和系统 agent 的「自己的」就是系统 agent 那一份。
+        let scope = if scope_of(by, &self.device_agent) == "shared" { format!("agent:{}", self.device_agent) } else { by.to_string() };
+        let found = self.store.recall(&scope, topic, query, RECALL_MAX)?;
+        self.store.mark_used(&found.iter().map(|f| f.id).collect::<Vec<_>>())?;
+        let facts: Vec<Value> = found.iter().map(|f| json!({ "statement": f.statement, "topic": f.topic, "until": f.valid_until, "source": f.source })).collect();
+        Ok(Outcome::silent(json!({ "facts": facts }), format!("取了 {} 条记着的事", found.len()), Effect::None))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +201,7 @@ mod tests {
         let r = Remember {
             store: store.clone(),
             device_agent: "qing".into(),
+            topics: vec![],
         };
         r.call(json!({ "statement": "我家在杭州", "_by": "user:dragon" }))
             .await
@@ -177,7 +231,7 @@ mod tests {
     #[tokio::test]
     async fn until_makes_it_dated_and_bad_dates_are_refused() {
         let store = Arc::new(Store::in_memory().unwrap());
-        let r = Remember { store: store.clone(), device_agent: "qing".into() };
+        let r = Remember { store: store.clone(), device_agent: "qing".into(), topics: vec![] };
         let o = r
             .call(json!({ "statement": "这周去上海出差", "until": "2999-01-01", "_by": "user:dragon", "_origin": "person" }))
             .await
@@ -188,5 +242,48 @@ mod tests {
         assert!(r.call(json!({ "statement": "昨天的事", "until": "2000-01-01", "_by": "user:dragon" })).await.is_err());
         assert!(r.call(json!({ "statement": "乱写", "until": "下周", "_by": "user:dragon" })).await.is_err());
         assert!(r.call(json!({ "statement": "这周去上海出差", "until": "2999-01-01", "_by": "agent:qing" })).await.is_err(), "已经记着了");
+    }
+
+    fn topics() -> Vec<crate::agent_pack::Topic> {
+        #[derive(serde::Deserialize)]
+        struct T {
+            topic: Vec<crate::agent_pack::Topic>,
+        }
+        toml::from_str::<T>("[[topic]]\nname = \"家里人\"\nabout = \"谁是谁\"\nresident = true\n[[topic]]\nname = \"吃的\"\nabout = \"口味\"\nmax_chars = 10\n").unwrap().topic
+    }
+
+    /// 类别只认包里写的；每一类有自己的上限；取的时候按类别或者按几个字。
+    #[tokio::test]
+    async fn remembers_into_topics_and_recalls() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let r = Remember { store: store.clone(), device_agent: "qing".into(), topics: topics() };
+        assert!(r.spec().parameters["properties"]["topic"]["enum"].as_array().unwrap().iter().any(|n| n == "吃的"));
+        r.call(json!({ "statement": "小明不吃辣", "topic": "吃的", "_by": "user:dragon" })).await.unwrap();
+        r.call(json!({ "statement": "奶奶住在苏州", "topic": "家里人", "_by": "user:dragon" })).await.unwrap();
+        r.call(json!({ "statement": "我家在杭州", "_by": "user:dragon" })).await.unwrap();
+        let e = r.call(json!({ "statement": "随便", "topic": "天气", "_by": "user:dragon" })).await.unwrap_err();
+        assert!(e.to_string().contains("没有「天气」这个类别") && e.to_string().contains("家里人"), "{e}");
+        let e = r.call(json!({ "statement": "小红喜欢吃很甜很甜的东西", "topic": "吃的", "_by": "user:dragon" })).await.unwrap_err();
+        assert!(e.to_string().contains("记满了"), "这一类的上限是 10 个字：{e}");
+
+        let c = Recall { store: store.clone(), device_agent: "qing".into() };
+        let by_topic = c.call(json!({ "topic": "吃的", "_by": "agent:qing" })).await.unwrap();
+        assert_eq!(by_topic.result["facts"].as_array().unwrap().len(), 1);
+        assert_eq!(by_topic.result["facts"][0]["statement"], "小明不吃辣");
+        assert_eq!(by_topic.effect, Effect::None);
+        let by_words = c.call(json!({ "query": "苏州", "_by": "agent:qing" })).await.unwrap();
+        assert_eq!(by_words.result["facts"][0]["topic"], "家里人");
+        assert!(c.call(json!({ "_by": "agent:qing" })).await.is_err(), "类别和字都没给");
+    }
+
+    /// 事情变了：新的一条取代旧的。旧的标掉，不删，不再给 agent 看。
+    #[tokio::test]
+    async fn a_new_fact_replaces_an_old_one() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let r = Remember { store: store.clone(), device_agent: "qing".into(), topics: vec![] };
+        r.call(json!({ "statement": "我家在杭州", "_by": "user:dragon" })).await.unwrap();
+        r.call(json!({ "statement": "我家在上海", "replaces": "我家在", "_by": "user:dragon" })).await.unwrap();
+        let now: Vec<String> = store.facts_for("agent:qing").unwrap().into_iter().map(|f| f.statement).collect();
+        assert_eq!(now, ["我家在上海"]);
     }
 }

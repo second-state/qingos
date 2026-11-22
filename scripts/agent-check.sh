@@ -40,7 +40,37 @@ printf 'sleep 3000\n我在想给家里的猫起名叫小白，你觉得这个名
 printf 'sleep 3000\n我刚才说想给猫起什么名字\nsleep 12000\n' > "$T/s2.txt"
 target/debug/qing --script "$T/s1.txt" --db "$T/talk.db" --model "$MODEL" > "$T/out1.txt" 2>&1
 target/debug/qing --script "$T/s2.txt" --db "$T/talk.db" --model "$MODEL" > "$T/out2.txt" 2>&1
-python3 -I - "$T/out.txt" "$T/out2.txt" "$T" <<'PY'
+# 产品的 agent 包（ADR 0053）：照自带的抄一份，加一个不常驻的类别和一篇 Skill。
+mkdir -p "$T/pack/skills/ask" && cp -R agent/prompts "$T/pack/prompts"
+cat > "$T/pack/agent.toml" <<'EOS'
+name = "check"
+version = "1"
+host = "2026-11-22"
+[[topic]]
+name = "家里人"
+about = "家里人的事：谁住哪、谁喜欢什么"
+EOS
+cat > "$T/pack/skills/ask/SKILL.md" <<'EOS'
++++
+name = "做小报"
+about = "使用者说要做小报、手抄报时，照这篇做"
++++
+先只问一件事：这份小报给谁看。问的这句话里要有「给谁看」这三个字。别的先不问，也先不给建议。
+EOS
+printf '[mind]\npack = "%s"\n' "$T/pack" > "$T/pack.toml"
+cat > "$T/s3.txt" <<'EOS'
+sleep 3000
+奶奶住在苏州，这件事帮我存到家里人那一类里
+sleep 12000
+我想做一份关于火山的小报
+sleep 15000
+EOS
+printf 'sleep 3000\n奶奶住在哪个城市\nsleep 15000\n' > "$T/s4.txt"
+target/debug/qing --config "$T/pack.toml" --script "$T/s3.txt" --db "$T/pack.db" --model "$MODEL" > "$T/out3.txt" 2>&1
+# 换一个进程再问：隔了两分钟以上才是新的会话，这里还是同一个，所以把会话记录删掉，只留记忆。
+rm -rf "$T/transcripts"
+target/debug/qing --config "$T/pack.toml" --script "$T/s4.txt" --db "$T/pack.db" --model "$MODEL" > "$T/out4.txt" 2>&1
+python3 -I - "$T/out.txt" "$T/out2.txt" "$T" "$T/out3.txt" "$T/out4.txt" <<'PY'
 import re, sys
 out = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
 bad = 0
@@ -63,6 +93,21 @@ said2 = [l.strip()[2:] for l in out2.splitlines() if l.strip().startswith("◆")
 check(any("小白" in s for s in said2), f"重启以后接着说：{said2}")
 logs = [p for p in glob.glob(sys.argv[3] + "/transcripts/*.jsonl") if '"talk":true' in open(p).readline()]
 check(len(logs) == 1, f"两次是同一个会话，一个文件：{len(logs)}")
+def clean(path):
+    return re.sub(r"\x1b\[[0-9;]*m", "", open(path).read())
+def guards(text):
+    return re.findall(r"^\[guard\] (\S+)", text, re.M)
+def spoken(text):
+    return [l.strip()[2:] for l in text.splitlines() if l.strip().startswith("◆")]
+out3, out4 = clean(sys.argv[4]), clean(sys.argv[5])
+check("qing.remember" in guards(out3), f"记进了类别：{guards(out3)}")
+check("qing.skill" in guards(out3), "要做小报：先取了 Skill 的全文")
+check(any("给谁看" in s for s in spoken(out3)), f"照 Skill 说的问：{spoken(out3)}")
+check("qing.recall" in guards(out4), f"不常驻的类别：先取再答：{guards(out4)}")
+check(any("苏州" in s for s in spoken(out4)), f"答对了：{spoken(out4)}")
+if bad:
+    print("---- 类别和 Skill 那一段的输出 ----")
+    print("\n".join(l[:200] for l in (out3 + out4).splitlines() if l.startswith(("你>", "[guard]", "  ◆", "[agent]", "[mind]"))))
 if bad:
     # 没过：把第一段的原样打出来，看是模型慢、调不通，还是没做。
     print("---- 第一段的输出 ----")

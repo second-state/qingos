@@ -38,6 +38,7 @@ pub mod place;
 pub mod model;
 pub mod presence;
 pub mod runtime;
+pub mod skill;
 pub mod store;
 pub mod transcript;
 pub mod voice;

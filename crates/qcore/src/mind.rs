@@ -48,7 +48,7 @@ pub struct Mind {
     /// 屏上前台是哪一页、各 app 最新交的页：提示里告诉模型人眼前是什么（只读，不能按）。
     screen: std::sync::Mutex<Screen>,
     /// 提示词和参数（agent 包）。
-    pack: AgentPack,
+    pack: Arc<AgentPack>,
     /// 全文记录放在哪。
     transcripts: Transcripts,
     /// 正在做的那件事要不要停下（「全部停下」）。主循环在等模型、做下一个能力之前看它（ADR 0053）。
@@ -80,6 +80,7 @@ struct Screen {
 const SCREEN_ONLY: &[&str] = &["升级", "模型"];
 
 impl Mind {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         cfg: Config,
         model: ModelCaller,
@@ -88,11 +89,11 @@ impl Mind {
         presence: Presence,
         bus: Bus,
         voice: Arc<crate::voice::VoiceState>,
+        pack: Arc<AgentPack>,
     ) -> Self {
         let me = Principal::agent(cfg.device.name.clone());
         let user = Principal::user(cfg.user.name.clone());
         let rx = bus.subscribe();
-        let pack = AgentPack::pick(&cfg.mind.pack);
         eprintln!("[mind] agent 包 {}", pack.stamp());
         let transcripts = Transcripts::beside(&cfg.storage.path, model.scrubber());
         transcripts.prune();

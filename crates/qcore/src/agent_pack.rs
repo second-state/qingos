@@ -42,7 +42,55 @@ pub struct AgentPack {
     pub context_from: Vec<String>,
     /// 给模型看的系统能力（`[capabilities] system`，不带 `qing.`）。没写就全给。
     system: Option<Vec<String>>,
+    /// 记忆的类别（`[[topic]]`）。
+    pub topics: Vec<Topic>,
+    /// Skill（`skills/<名字>/SKILL.md`）。
+    pub skills: Vec<Skill>,
     prompts: BTreeMap<String, String>,
+}
+
+/// 记忆的一个类别（ADR 0053）。产品在包里写有哪些；模型不能新开。
+#[derive(Debug, Clone, serde::Deserialize)]
+pub struct Topic {
+    pub name: String,
+    /// 一句说明：这一类记什么。
+    #[serde(default)]
+    pub about: String,
+    /// 常驻：这一类的全文每次都进系统提示。不常驻的只进目录，模型要了才给。
+    #[serde(default)]
+    pub resident: bool,
+    #[serde(default)]
+    max_chars: Option<usize>,
+}
+
+impl Topic {
+    /// 这一类最多记多少字。常驻的要小，每次都进提示。
+    pub fn max_chars(&self) -> usize {
+        self.max_chars.unwrap_or(if self.resident { 2000 } else { 10_000 })
+    }
+}
+
+/// 一篇 Skill：教 agent 怎么做一类事的文字。提示里只放名字和说明，全文由 `qing.skill` 取。
+#[derive(Debug, Clone)]
+pub struct Skill {
+    pub name: String,
+    pub about: String,
+    pub body: String,
+}
+
+/// 读一篇 `SKILL.md`。开头两行 `+++` 之间是 TOML：`name`、`about`。没有这一段就用目录名，说明空着。
+fn parse_skill(dir_name: &str, text: &str) -> Skill {
+    #[derive(Default, serde::Deserialize)]
+    #[serde(default)]
+    struct Head {
+        name: String,
+        about: String,
+    }
+    let (head, body) = match text.strip_prefix("+++").and_then(|rest| rest.split_once("\n+++")) {
+        Some((head, body)) => (toml::from_str::<Head>(head).unwrap_or_default(), body),
+        None => (Head::default(), text),
+    };
+    Skill { name: if head.name.is_empty() { dir_name.to_string() } else { head.name }, about: head.about, body: body.trim().to_string() }
 }
 
 #[derive(Default, serde::Deserialize)]
@@ -88,13 +136,15 @@ struct Manifest {
     context: ContextCfg,
     #[serde(default)]
     capabilities: CapsCfg,
+    #[serde(default, rename = "topic")]
+    topics: Vec<Topic>,
 }
 
 impl AgentPack {
     /// 自带的那份。
     pub fn builtin() -> Self {
         let files = BUILTIN.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
-        Self::from_parts(BUILTIN_TOML, files).expect("自带的 agent 包坏了")
+        Self::from_parts(BUILTIN_TOML, files, vec![]).expect("自带的 agent 包坏了")
     }
 
     /// 读一个目录：`agent.toml` 加 `prompts/<名字>.md`。
@@ -111,7 +161,18 @@ impl AgentPack {
                 files.insert(name.to_string(), text);
             }
         }
-        Self::from_parts(&toml, files)
+        // Skill：`skills/` 下一个目录一篇。按名字排，目录的顺序不变，提示就不变。
+        let mut skills: Vec<Skill> = std::fs::read_dir(dir.join("skills"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| {
+                let text = std::fs::read_to_string(e.path().join("SKILL.md")).ok()?;
+                Some(parse_skill(&e.file_name().to_string_lossy(), &text))
+            })
+            .collect();
+        skills.sort_by(|a, b| a.name.cmp(&b.name));
+        Self::from_parts(&toml, files, skills)
     }
 
     /// 配置指了目录就读它，不行就退回自带的。
@@ -128,7 +189,7 @@ impl AgentPack {
         }
     }
 
-    fn from_parts(toml: &str, prompts: BTreeMap<String, String>) -> Result<Self> {
+    fn from_parts(toml: &str, prompts: BTreeMap<String, String>, skills: Vec<Skill>) -> Result<Self> {
         let m: Manifest = toml::from_str(toml).context("agent.toml")?;
         // 日期串按字面比：2026-10-22 < 2026-11-01。
         if m.host.as_str() > HOST_API {
@@ -145,7 +206,23 @@ impl AgentPack {
             h.write(k.as_bytes());
             h.write(v.as_bytes());
         }
-        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), turn: m.turn, context_from: m.context.from, system: m.capabilities.system, prompts })
+        for k in &skills {
+            h.write(k.name.as_bytes());
+            h.write(k.about.as_bytes());
+            h.write(k.body.as_bytes());
+        }
+        Ok(AgentPack {
+            name: m.name,
+            version: m.version,
+            host: m.host,
+            hash: format!("{:016x}", h.0),
+            turn: m.turn,
+            context_from: m.context.from,
+            system: m.capabilities.system,
+            topics: m.topics,
+            skills,
+            prompts,
+        })
     }
 
     /// 这个能力给不给模型看。app 的能力都给；系统能力（`qing.` 开头）看包里开了哪几个，没写就全给。

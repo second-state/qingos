@@ -71,7 +71,8 @@ CREATE TABLE IF NOT EXISTS facts (
   kind TEXT NOT NULL DEFAULT 'resident',
   valid_until TEXT,
   last_used TEXT,
-  origin TEXT NOT NULL DEFAULT ''
+  origin TEXT NOT NULL DEFAULT '',
+  topic TEXT NOT NULL DEFAULT ''
 );
 ";
 
@@ -96,7 +97,7 @@ impl ReadOnly {
         ReadOnly(store)
     }
 
-    /// 常驻的记忆：每次都进系统提示。
+    /// 不带日期的记忆，全部类别。哪些进系统提示由大脑按 agent 包的类别分。
     pub fn facts_for(&self, scope: &str) -> Result<Vec<Fact>> {
         self.0.facts_for(scope)
     }
@@ -125,6 +126,7 @@ impl Store {
             "valid_until TEXT",
             "last_used TEXT",
             "origin TEXT NOT NULL DEFAULT ''",
+            "topic TEXT NOT NULL DEFAULT ''",
         ] {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
         }
@@ -299,6 +301,12 @@ impl Store {
     /// `origin` 是哪类回合写的（人开口的回合 `person`、控制台 `console`），由守门人填，模型改不了。
     /// 同样的话已经记着：不再记一遍（防止 agent 把读到的记忆再记成自己的）。常驻的满了报错。
     pub fn remember(&self, statement: &str, source: &str, scope: &str, until: Option<&str>, origin: &str) -> Result<Remembered> {
+        self.remember_in(statement, source, scope, until, origin, "", RESIDENT_MAX_CHARS)
+    }
+
+    /// 记进一个类别（ADR 0053）。`topic` 空着是没分类的那些，它们常驻。`cap` 是这一类不带日期的最多多少字。
+    #[allow(clippy::too_many_arguments)]
+    pub fn remember_in(&self, statement: &str, source: &str, scope: &str, until: Option<&str>, origin: &str, topic: &str, cap: usize) -> Result<Remembered> {
         let conn = self.conn.lock().unwrap();
         let exists: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM facts WHERE gone = 0 AND key = ?1 AND scope = ?2)",
@@ -311,20 +319,48 @@ impl Store {
         let kind = if until.is_some() { "dated" } else { "resident" };
         if until.is_none() {
             let used: i64 = conn.query_row(
-                "SELECT COALESCE(SUM(LENGTH(key)), 0) FROM facts WHERE gone = 0 AND kind = 'resident' AND scope = ?1",
-                params![scope],
+                "SELECT COALESCE(SUM(LENGTH(key)), 0) FROM facts WHERE gone = 0 AND kind = 'resident' AND scope = ?1 AND topic = ?2",
+                params![scope, topic],
                 |r| r.get(0),
             )?;
             let n = statement.chars().count();
-            if used as usize + n > RESIDENT_MAX_CHARS {
+            if used as usize + n > cap {
                 return Ok(Remembered::Full { used: used as usize });
             }
         }
         conn.execute(
-            "INSERT INTO facts (ts, key, value, source, scope, kind, valid_until, origin) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7)",
-            params![now(), statement, source, scope, kind, until, origin],
+            "INSERT INTO facts (ts, key, value, source, scope, kind, valid_until, origin, topic) VALUES (?1, ?2, '', ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![now(), statement, source, scope, kind, until, origin, topic],
         )?;
         Ok(Remembered::New)
+    }
+
+    /// 新的一条取代旧的：这个范围里字面含 `what` 的旧条标成「被取代」（`gone = 2`），不删。`keep` 是新的那句，不动它。
+    pub fn supersede(&self, what: &str, scope: &str, keep: &str) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("UPDATE facts SET gone = 2 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0 AND key != ?3", params![scope, what, keep])?)
+    }
+
+    /// 取记着的事（`qing.recall`）：这个主体看得到的、没过期的。给了类别就取这一类的全部；
+    /// 给了几个字就在所有类别里按字面找，对上的多的在前。最多 `n` 条。
+    pub fn recall(&self, scope: &str, topic: Option<&str>, query: Option<&str>, n: usize) -> Result<Vec<Fact>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "{FACT} WHERE gone = 0 AND (scope = 'shared' OR scope = ?1) AND (valid_until IS NULL OR valid_until >= ?2) ORDER BY id"
+        ))?;
+        let today = chrono::Local::now().format("%Y-%m-%d").to_string();
+        let mut facts: Vec<Fact> = stmt.query_map(params![scope, today], row_to_fact)?.filter_map(|r| r.ok()).collect();
+        if let Some(t) = topic {
+            facts.retain(|f| f.topic == t);
+        }
+        if let Some(q) = query {
+            let want = pairs(q);
+            let mut hits: Vec<(usize, Fact)> = facts.into_iter().map(|f| (pairs(&f.statement).intersection(&want).count(), f)).filter(|(score, _)| *score > 0).collect();
+            hits.sort_by_key(|h| std::cmp::Reverse(h.0));
+            facts = hits.into_iter().map(|(_, f)| f).collect();
+        }
+        facts.truncate(n);
+        Ok(facts)
     }
 
     /// 忘掉：按字面找（包含就算），在这个范围里。返回忘了几条。
@@ -407,6 +443,8 @@ pub struct Fact {
     pub last_used: Option<String>,
     /// 哪类回合写的：`person`、`console`；老库里的为空。
     pub origin: String,
+    /// 类别（ADR 0053）。空着是没分类的。
+    pub topic: String,
 }
 
 /// 记一条的结果。
@@ -419,7 +457,7 @@ pub enum Remembered {
     Full { used: usize },
 }
 
-const FACT: &str = "SELECT id, ts, key, source, scope, kind, valid_until, last_used, origin FROM facts";
+const FACT: &str = "SELECT id, ts, key, source, scope, kind, valid_until, last_used, origin, topic FROM facts";
 
 fn row_to_fact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
     Ok(Fact {
@@ -432,6 +470,7 @@ fn row_to_fact(r: &rusqlite::Row<'_>) -> rusqlite::Result<Fact> {
         valid_until: r.get(6)?,
         last_used: r.get(7)?,
         origin: r.get(8)?,
+        topic: r.get(9)?,
     })
 }
 

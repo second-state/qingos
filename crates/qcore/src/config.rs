@@ -950,7 +950,7 @@ pub struct WorkspaceCfg {
     pub dir: String,
     /// 工具盘：进程能读、能执行的目录，只读。
     pub tools: Vec<String>,
-    /// 进程的 Linux 用户。
+    /// 进程的 Linux 用户。不和别的进程共用：app 从 1001 起，音频进程 1010，运动进程 1020。
     pub uid: u32,
     pub memory_mb: u64,
     /// 一条命令最多跑多久。
@@ -959,7 +959,7 @@ pub struct WorkspaceCfg {
 
 impl Default for WorkspaceCfg {
     fn default() -> Self {
-        WorkspaceCfg { dir: "/var/qing/workspace".into(), tools: vec!["/tools".into()], uid: 1020, memory_mb: 256, timeout_secs: 60 }
+        WorkspaceCfg { dir: "/var/qing/workspace".into(), tools: vec!["/tools".into()], uid: 1030, memory_mb: 256, timeout_secs: 60 }
     }
 }
 

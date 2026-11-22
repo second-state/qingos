@@ -1785,4 +1785,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 验过：开发机五个测试；Linux 容器里以 root 六个测试（`docker run --privileged … cargo test -p qmcp workspace`，镜像用 `qing-build`）；真模型十四项。
   - 真模型试出、改了的：跑完命令回合就结束，结果没交回模型。现在系统能力没有卡的，做完接着问模型。
   - **设备上还用不了**：内核配置没加，工具盘没进产品的镜像。要先在 QEMU 里验。riscv64 上的 seccomp 没编过。
-- 下一步：编带 Landlock 和 seccomp 的 QEMU 内核，产品的镜像带工具盘，在 QEMU 里跑工作区的测试；过了再加三块板子的内核配置。
+- 工作区的设备这头也做了：
+  - 板子 unoq 和 musepipro 的内核配置加 Landlock 和 seccomp。产品配置写了 `[workspace]`，镜像的 initramfs 带工具盘 `/tools`（`image/get-tools.sh`，静态的 busybox）。
+  - `image/workspace-test.sh`：三次开机，十四项。arm64 和 riscv64 在 QEMU 里都过。验收用的产品配置是 `image/product/workspace`。
+  - 改了一处：工作区的用户 1020 和运动进程的撞了，改成 1030。
+  - QEMU 里看到的一处：Landlock 不挡「看一个路径在不在」。读不了、列不了，但能知道文件在不在、多大。写进了 ADR 0054 的风险，先不做。
+  - 没做：板子 rg34xxsp 和 x86 的内核；真板子；orakimini 的产品配置。
+- 下一步：orakimini 的产品配置写 `[workspace]`，在 Long Mini 上试。

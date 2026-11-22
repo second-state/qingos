@@ -1,0 +1,6 @@
+# 只给验收用的产品配置：在机型的配置后面加一个工作区（ADR 0054）。image/workspace-test.sh 用它。
+#   PRODUCT=workspace ARCH=arm64 image/docker/build.sh
+
+[workspace]
+dir = "/var/qing/workspace"
+tools = ["/tools"]

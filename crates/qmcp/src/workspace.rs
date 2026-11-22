@@ -337,11 +337,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let cfg = WorkspaceCfg {
             dir: dir.to_string_lossy().into_owned(),
-            tools: ["/bin", "/usr", "/lib", "/lib64", "/proc"].map(String::from).to_vec(),
+            tools: tools(),
             timeout_secs,
             ..Default::default()
         };
         (Workspace::new(cfg, Bus::new()).unwrap(), dir)
+    }
+
+    /// 工具盘。设备上没有 /bin/sh：`QING_WS_TOOLS=/tools:/proc` 指到设备的工具盘（image/workspace-test.sh）。
+    fn tools() -> Vec<String> {
+        let t = std::env::var("QING_WS_TOOLS").unwrap_or_else(|_| "/bin:/usr:/lib:/lib64:/proc".into());
+        t.split(':').map(String::from).collect()
     }
 
     async fn run(w: &Arc<Workspace>, command: &str) -> Value {
@@ -445,7 +451,7 @@ mod tests {
         // 换了用户，提不了权，系统调用过了过滤。
         let r = run(&w, "id -u; grep -E 'NoNewPrivs|Seccomp:' /proc/self/status").await;
         let out = r["stdout"].as_str().unwrap();
-        assert!(out.starts_with("1020"), "{out}");
+        assert!(out.starts_with("1030"), "{out}");
         assert!(out.contains("NoNewPrivs:\t1") && out.contains("Seccomp:\t2"), "{out}");
         // 没有网卡：只有回环，而且没起来。
         let r = run(&w, "cat /proc/net/dev | grep -v lo: | grep ':' ; echo 网卡查完").await;

@@ -93,6 +93,8 @@ for kv in ${QING_CAP_ENV:-}; do APPEND="$APPEND qing.cap_env=$kv"; done
 [ -n "${QING_TRIAL:-}" ] && APPEND="$APPEND qing.trial"
 # 开发者模式（docs/adr/0010）：串口上 /sh 进开发盘里的 shell。开发盘 qing-dev.squashfs 要在状态盘上。
 [ -n "${QING_DEV:-}" ] && APPEND="$APPEND qing.dev=1"
+# 内核命令行上再加几项：QING_APPEND="lsm=lockdown"（image/workspace-test.sh 用它关掉 Landlock，验隔离做不成就不跑）。
+[ -n "${QING_APPEND:-}" ] && APPEND="$APPEND $QING_APPEND"
 # 看门狗验收：开机这么多秒后 qinit 停喂（image/watchdog-test.sh）。
 [ -n "${QING_WATCHDOG_STOP:-}" ] && APPEND="$APPEND qing.watchdog_stop=$QING_WATCHDOG_STOP"
 # 运行时卡死的验收：心跳多少秒不变算卡住（默认 60，image/hang-test.sh 用 15）。

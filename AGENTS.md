@@ -64,10 +64,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013、0053）：11-22 重新设计，写在 ADR 0053：会话只有一份记录、回合能取消、记忆分类别、Skill、产品的差别写在 agent 包里。
-  六步都动了，第 6 步只做了运行时这头。第 1 步：截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环。第 2 步：会话记录（重启后接着说）、回合预算、压缩。第 3 步：上下文分段、agent 包的 `[context] from` 和 `[capabilities] system`、`[model] max_tokens`。
+  六步都做了。第 1 步：截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环。第 2 步：会话记录（重启后接着说）、回合预算、压缩。第 3 步：上下文分段、agent 包的 `[context] from` 和 `[capabilities] system`、`[model] max_tokens`。
   第 4 步：记忆分类别（agent 包的 `[[topic]]`、`qing.recall`）。第 5 步：Skill（agent 包的 `skills/`、`qing.skill`）。
-  第 6 步：工作区（ADR 0054），四个系统能力在隔离的进程里跑命令、读写文件。开发机和 Linux 容器里验过，**设备上还用不了**：内核配置和工具盘没加。
-  下一步：在 QEMU 里验工作区，过了再加三块板子的内核配置。真模型下看回合用 `scripts/agent-check.sh anthropic`。
+  第 6 步：工作区（ADR 0054），四个系统能力在隔离的进程里跑命令、读写文件。产品配置写了 `[workspace]` 才有，出镜像时带工具盘。
+  arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`）。板子 rg34xxsp 和 x86 的内核没加。真板子上没跑过。
+  下一步：orakimini 的产品配置写 `[workspace]`，在 Long Mini 上试。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
 
 坑：

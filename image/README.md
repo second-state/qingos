@@ -21,6 +21,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/nearby-test.sh` | 附近的掌机互相装（ADR 0043）：Mac 上起假集市和假掌机，掌机收下更新的列表、从假掌机装、换过的包不装；Mac 上 curl 从掌机拿包，回家后端口关了（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |
 | `image/frame-test.sh` | 640×480 的真彩画面（ADR 0036）：开 color，截屏看不放大、居中、左右各 40 个黑点，右键挪白块；屏 480×320 时 color 起不来、日志说原因（先出 `MACHINE=handheld` 的镜像） |
 | `image/robot-test.sh` | 参考机型 robot（ADR 0050）：qinit 起运动进程，对着开发机上的 MuJoCo 仿真站起来、推一下不倒、全部停下、关机前先趴下（先出 `QING_OUT=image/out/robot MACHINE=robot` 的镜像） |
+| `image/workspace-test.sh` | 工作区（ADR 0054）：设备上以 root 跑工作区的那组测试；假的 Claude 调 `qing.run`，用镜像自己的工具盘；关掉 Landlock 时命令不跑。`ARCH=riscv64` 验 riscv64（先出 `PRODUCT=workspace ARCH=arm64` 或 `ARCH=riscv64` 的镜像） |
 | `image/screen-tour.sh` | 开机走一遍截图到 image/out/shots/ |
 
 QEMU 里重启就是退出（`image/run.sh` 带 `-no-reboot`）。`QING_DEV=1` 开开发者模式。

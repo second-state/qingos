@@ -203,7 +203,10 @@ class H(BaseHTTPRequestHandler):
                 r = json.loads(res.get("content", "{}"))
             except Exception:
                 r = {}
-            summary = r.get("summary", "")
+            summary = r.get("summary") or r.get("error", "")
+            # qing.run 的结果：把输出念出来，验收看得到命令真的跑了。
+            if isinstance(r.get("result"), dict) and "stdout" in r["result"]:
+                summary += "，输出 " + r["result"]["stdout"].strip()
             text = f"（假的 Claude）{summary}。"
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
@@ -219,6 +222,12 @@ class H(BaseHTTPRequestHandler):
             to = "上海" if "上海" in user else "北京"
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "tool_use", "id": "toolu_fake1", "name": flight, "input": {"to": to, "date": "后天"}}],
+                "stop_reason": "tool_use"}))
+        # 工作区（ADR 0054）：「跑一下：<命令>」就调 qing.run（image/workspace-test.sh）。
+        run = next((t for t in tools if t in ("qing.run", "qing__run")), None)
+        if "跑一下：" in user and run:
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_fake2", "name": run, "input": {"command": user.split("跑一下：", 1)[1].strip()}}],
                 "stop_reason": "tool_use"}))
         return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
             "content": [{"type": "text", "text": "（假的 Claude）这个我不会。"}], "stop_reason": "end_turn"}))

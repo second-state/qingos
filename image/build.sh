@@ -293,6 +293,13 @@ if upd is not None:
     print(f"   更新：{build}")
 PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
+# 工具盘（ADR 0054）：产品配置写了 [workspace] 才带。放在 initramfs 的 /tools，工作区的进程只能读、能执行。
+if python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then
+  TOOLS=image/out/tools/${ARCH:-x86_64}
+  image/get-tools.sh "${ARCH:-x86_64}"
+  mkdir -p "$ROOT/tools" && cp -a "$TOOLS/bin" "$ROOT/tools/"
+  echo "   工具盘：/tools（$(du -sh "$TOOLS/bin" | cut -f1)）"
+fi
 # 产品自己的系统 agent 包（ADR 0013）：[image.agent] dir 写目录，从写它的那个 qing.toml 所在的目录算（ADR 0047）。
 # 拷到 /etc/qing/agent，[mind] pack 指向它（配置里已经写了 pack 的不动）。没写就用编进运行时的那份。
 AGENT_DIR=$(python3 -c 'import os, sys, tomllib

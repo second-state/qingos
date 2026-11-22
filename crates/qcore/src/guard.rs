@@ -26,6 +26,8 @@ pub struct Guard {
     agents: crate::config::Agents,
     /// 等键的时候收到了"全部停下"：大脑回来后要接着停。
     halted: std::sync::atomic::AtomicBool,
+    /// 正在等人按键。大脑靠它分清这时来的一句话是回答（「算了」）还是下一句。
+    asking: std::sync::atomic::AtomicBool,
     /// 按键从这里来（实体键、屏上点的）。没有就等不到键，该问的都不做。
     keys: Option<KeyWatch>,
     /// 放行的那一行日志写到哪。默认写 stderr，测试换成自己收。
@@ -93,6 +95,7 @@ impl Guard {
     ) -> Self {
         Guard {
             halted: std::sync::atomic::AtomicBool::new(false),
+            asking: std::sync::atomic::AtomicBool::new(false),
             registry,
             store,
             presence,
@@ -173,6 +176,11 @@ impl Guard {
 
     pub fn specs(&self) -> Vec<ToolSpec> {
         self.registry.specs()
+    }
+
+    /// 是不是正在等人按键。
+    pub fn asking(&self) -> bool {
+        self.asking.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// `actor` 想替 `user` 做一件事。`rx` 用来等按键。
@@ -328,7 +336,9 @@ impl Guard {
     async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>, touch_ok: bool) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
         let mut held = Vec::new();
+        self.asking.store(true, std::sync::atomic::Ordering::SeqCst);
         let key = self.wait_key_inner(rx, keys, touch_ok, &mut held).await;
+        self.asking.store(false, std::sync::atomic::Ordering::SeqCst);
         for card in held {
             self.presence.repush(card);
         }

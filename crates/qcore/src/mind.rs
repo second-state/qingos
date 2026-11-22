@@ -54,6 +54,23 @@ pub struct Mind {
     pack: AgentPack,
     /// 全文记录放在哪。
     transcripts: Transcripts,
+    /// 正在做的那件事要不要停下（「全部停下」）。主循环在等模型、做下一个能力之前看它（ADR 0053）。
+    cancel: tokio::sync::watch::Sender<bool>,
+}
+
+/// 在做的一件事。
+type Work<'a> = std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>>;
+
+/// 要花时间的一件事。事件循环把它排进队，一次做一件；做的时候照样收事件（ADR 0053）。
+enum Job {
+    /// 人说的一句话。
+    Request(String),
+    /// 命令词。
+    Word(String),
+    /// 手机端直接点的一个能力。
+    Call { id: u64, call: crate::types::ToolCall },
+    /// 一个事件：订阅了的 agent 各自想一想。
+    Event { kind: &'static str, what: String },
 }
 
 #[derive(Default)]
@@ -136,6 +153,7 @@ impl Mind {
             screen: Default::default(),
             pack,
             transcripts,
+            cancel: tokio::sync::watch::Sender::new(false),
         }
     }
 
@@ -179,8 +197,68 @@ impl Mind {
                 }
             });
         }
+        // 一次做一件事，做的时候照样收事件：屏上的页跟得上，「全部停下」能打断等模型的回合。
+        // 做的时候来的别的事件先攒着（`backlog`），做完按原来的顺序处理，和以前排在总线里一样，只是不会丢。
+        let mut jobs: std::collections::VecDeque<Job> = Default::default();
+        let mut backlog: std::collections::VecDeque<Event> = Default::default();
+        // 在做的那件事：是不是人说的一句话，和它的 future。
+        let mut running: Option<(bool, Work<'_>)> = None;
+        // 给在做的那件事看的事件：守门人等键时要的那几种，由这里转过去。
+        let (to_job, _) = tokio::sync::broadcast::channel::<Event>(64);
         loop {
-            let ev = rx.recv().await;
+            if running.is_none() && !halted {
+                if let Some(job) = jobs.pop_front() {
+                    self.cancel.send_replace(false);
+                    let person = matches!(job, Job::Request(_));
+                    running = Some((person, Box::pin(self.work(job, to_job.subscribe()))));
+                }
+            }
+            let ev = if running.is_none() && !backlog.is_empty() {
+                Ok(backlog.pop_front().unwrap())
+            } else {
+                tokio::select! {
+                    _ = async { running.as_mut().unwrap().1.as_mut().await }, if running.is_some() => {
+                        let (person, _) = running.take().unwrap();
+                        // 做的时候收到了「全部停下」（等键时是守门人收到的）：接着停。
+                        if self.guard.take_halt() | *self.cancel.borrow() {
+                            halted = true;
+                            self.presence.ring(RingState::Muted);
+                            self.presence.say("都停了。按一下键继续。");
+                        } else if person {
+                            self.presence.ring(if self.voice.awake() { RingState::Listening } else { RingState::Idle });
+                        }
+                        continue;
+                    }
+                    ev = rx.recv() => ev,
+                }
+            };
+            // 有事在做：只处理不能等的，别的攒着。
+            if running.is_some() {
+                match ev {
+                    // 全部停下：打断在做的事，排着的也不做了。守门人在等键的话，它自己会说「不做」。
+                    Ok(Event::Halt) => {
+                        self.cancel.send_replace(true);
+                        jobs.clear();
+                        self.bus.emit(Event::Hush);
+                        let _ = to_job.send(Event::Halt);
+                    }
+                    Ok(Event::Quit) | Err(RecvError::Closed) => break,
+                    Ok(e @ (Event::Said | Event::Button(_) | Event::Touch(_))) => {
+                        let _ = to_job.send(e);
+                    }
+                    // 守门人在问：这句话是回答它的（「算了」）。不在问：是下一句，排在后面。
+                    Ok(Event::Request(t)) if self.guard.asking() => {
+                        let _ = to_job.send(Event::Request(t));
+                    }
+                    Ok(Event::Page(p)) => {
+                        self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
+                    }
+                    Ok(Event::Foreground(f)) => self.screen.lock().unwrap().fore = f,
+                    Ok(e) => backlog.push_back(e),
+                    Err(RecvError::Lagged(n)) => eprintln!("[mind] 事件来得太快，丢了 {n} 个"),
+                }
+                continue;
+            }
             // 停着：只认"继续"（按任何键、控制台）。
             if halted {
                 match ev {
@@ -203,7 +281,7 @@ impl Mind {
                         halted = false;
                         self.bus.emit(Event::Resume);
                         self.presence.ring(RingState::Idle);
-                        self.word(&w, &mut rx).await;
+                        jobs.push_back(Job::Word(w));
                     }
                     // 停着时手机端点的也不做：人要先「继续」。
                     Ok(Event::Call { id, .. }) => {
@@ -217,6 +295,7 @@ impl Mind {
             match ev {
                 Ok(Event::Halt) => {
                     halted = true;
+                    jobs.clear();
                     self.bus.emit(Event::Hush);
                     self.presence.ring(RingState::Muted);
                     self.presence.say("都停了。按一下键继续。");
@@ -298,20 +377,10 @@ impl Mind {
                             self.release(card, self.voice.muted());
                         }
                     }
-                    self.agents_on_event("tick", &format!("现在是 {at}"), &mut rx)
-                        .await;
+                    jobs.push_back(Job::Event { kind: "tick", what: format!("现在是 {at}") });
                 }
                 Ok(Event::Near(on)) => {
-                    self.agents_on_event(
-                        "near",
-                        if on {
-                            "有人走近了"
-                        } else {
-                            "人走开了"
-                        },
-                        &mut rx,
-                    )
-                    .await;
+                    jobs.push_back(Job::Event { kind: "near", what: if on { "有人走近了" } else { "人走开了" }.into() });
                 }
                 Ok(Event::Page(p)) => {
                     self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
@@ -320,32 +389,10 @@ impl Mind {
                 Ok(Event::Action { from, .. }) => {
                     last_action = Some((from, std::time::Instant::now()));
                 }
-                Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => self.word(&w, &mut rx).await,
-                Ok(Event::Call { id, call }) => {
-                    self.direct(id, call, &mut rx).await;
-                    if self.guard.take_halt() {
-                        halted = true;
-                        self.presence.ring(RingState::Muted);
-                        self.presence.say("都停了。按一下键继续。");
-                    }
-                }
+                Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => jobs.push_back(Job::Word(w)),
+                Ok(Event::Call { id, call }) => jobs.push_back(Job::Call { id, call }),
                 // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
-                Ok(Event::Request(text)) => {
-                    self.presence.ring(RingState::Listening);
-                    self.handle(&text, &mut rx).await;
-                    // 守门人等键的时候收到了"全部停下"：接着停。
-                    if self.guard.take_halt() {
-                        halted = true;
-                        self.presence.ring(RingState::Muted);
-                        self.presence.say("都停了。按一下键继续。");
-                        continue;
-                    }
-                    self.presence.ring(if self.voice.awake() {
-                        RingState::Listening
-                    } else {
-                        RingState::Idle
-                    });
-                }
+                Ok(Event::Request(text)) => jobs.push_back(Job::Request(text)),
                 // 系统自己的状态（升级进度、模型能不能用）：屏上画就够了，不念，也不叫 agent 想。
                 // 以前都念：合成接上以后，升级每一步都念一遍，模型恢复了念「好了」（2026-10-27 板子上）。
                 Ok(Event::Notice { source, .. }) if SCREEN_ONLY.contains(&source.as_str()) => {}
@@ -356,13 +403,35 @@ impl Mind {
                     } else {
                         self.presence.say(text.clone());
                     }
-                    self.agents_on_event("notice", &format!("{source}报：{text}"), &mut rx)
-                        .await;
+                    jobs.push_back(Job::Event { kind: "notice", what: format!("{source}报：{text}") });
                 }
                 Ok(Event::Quit) | Err(RecvError::Closed) => break,
                 _ => {}
             }
         }
+    }
+
+    /// 做一件排着的事。`rx` 是事件循环转过来的那几种事件，守门人等键时用。
+    async fn work(&self, job: Job, mut rx: Receiver<Event>) {
+        match job {
+            Job::Request(text) => {
+                self.presence.ring(RingState::Listening);
+                self.handle(&text, &mut rx).await;
+            }
+            Job::Word(w) => self.word(&w, &mut rx).await,
+            Job::Call { id, call } => self.direct(id, call, &mut rx).await,
+            Job::Event { kind, what } => self.agents_on_event(kind, &what, &mut rx).await,
+        }
+    }
+
+    /// 等到要停下的那一刻。已经要停了就马上回来。
+    pub(super) async fn cancelled(&self) {
+        let mut rx = self.cancel.subscribe();
+        let _ = rx.wait_for(|stop| *stop).await;
+    }
+
+    pub(super) fn is_cancelled(&self) -> bool {
+        *self.cancel.borrow()
     }
 
     /// 命令词表：本地能力没有槽的句式，加「全部停下」。

@@ -92,7 +92,8 @@ impl Mind {
             // 最新的一句先压着：后面可能是能力调用，模型调能力前常说一句「好的」，本地动作不出声。
             // 一句要等后面又出了一句、再来一段字才说，所以一次就给全的后端不分着说。
             let mut parts = 0;
-            let asked = if background || (turn.did_tools && turn.all_local) {
+            let ask = async {
+                if background || (turn.did_tools && turn.all_local) {
                 self.model.complete(req).await
             } else {
                 let mut buf = String::new();
@@ -108,6 +109,17 @@ impl Mind {
                         buf.push_str(t);
                     })
                     .await
+                }
+            };
+            // 「全部停下」：等模型的时候也停（ADR 0053）。回答丢掉，这个回合到这里。
+            let asked = tokio::select! {
+                r = ask => Some(r),
+                _ = self.cancelled() => None,
+            };
+            let Some(asked) = asked else {
+                rec.line(json!({ "type": "stop", "why": "halt" }));
+                log.outcome = "停下了".into();
+                return Ok(());
             };
             let (mut reply, model) = match asked {
                 Ok(r) => {
@@ -164,6 +176,15 @@ impl Mind {
 
             let stamp = Stamp { agent: Some(self.pack.stamp()), model: Some(model) };
             for (i, call) in reply.tool_calls.iter().enumerate() {
+                // 「全部停下」：没做的都不做了。每个调用照样有结果，下一轮带上这几轮时不缺。
+                if self.is_cancelled() {
+                    rec.line(json!({ "type": "stop", "why": "halt" }));
+                    log.outcome = "停下了".into();
+                    for rest in &reply.tool_calls[i..] {
+                        messages.push(Message::Tool { call_id: rest.id.clone(), content: json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }).to_string() });
+                    }
+                    return Ok(());
+                }
                 log.tools.push(call.name.clone());
                 match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
                     Call::Result(content) => {

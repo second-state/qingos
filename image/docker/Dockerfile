@@ -22,9 +22,10 @@ RUN /tmp/musl-cc.sh && rm /tmp/musl-cc.sh
 RUN apt-get update && apt-get install -y --no-install-recommends \
     swig python3-dev python3-setuptools python3-pyelftools libgnutls28-dev uuid-dev \
     && rm -rf /var/lib/apt/lists/*
-# 板子 musepipro：riscv64 的交叉 gcc（内核、厂商的 U-Boot 和 OpenSBI、链接擎），SD 卡的 GPT（sgdisk），厂商 U-Boot 要的 dtc。
+# 板子 musepipro：riscv64 的交叉 gcc（内核、厂商的 U-Boot 和 OpenSBI、链接擎），SD 卡的 GPT（sgdisk），厂商 U-Boot 要的 dtc，
+# mkimage（OpenSBI 的 fw_dynamic.itb 和 mk-sd.sh 的 boot.scr 要它，2026-11-22 Mac 上出镜像缺它停了）。
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gdisk device-tree-compiler \
+    gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gdisk device-tree-compiler u-boot-tools \
     && rm -rf /var/lib/apt/lists/*
 ENV CARGO_TARGET_DIR=/work/target-linux
 WORKDIR /work

@@ -10,6 +10,8 @@ linker = "x86_64-linux-gnu-gcc"
 # 板子 MUSE Pi Pro（image/board/musepipro）。
 [target.riscv64gc-unknown-linux-musl]
 linker = "riscv64-linux-gnu-gcc"
+# 这个目标默认不静态链接（aarch64、x86_64 的默认是）：不写就链到 glibc，libm 的函数找不到（2026-11-22，rustc 1.99）。
+rustflags = ["-C", "target-feature=+crt-static"]
 
 [env]
 CC_aarch64_unknown_linux_musl = "aarch64-linux-musl-cc"

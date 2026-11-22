@@ -116,7 +116,7 @@ PKGS="-p qinit -p qaudio"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
-# musl 的目标默认就是静态链接。
+# musl 的目标静态链接：aarch64、x86_64 默认就是，riscv64 在 .cargo/config.toml 里打开。
 # riscv64：libc 少 wasmtime 要的几个常量，换成打过补丁的一份（image/rv64-libc/README.md）。
 # cargo 会因此改 Cargo.lock，编完马上换回原来那份：下面记提交号时不该算 -dirty。
 CARGO_X=()

@@ -11,3 +11,13 @@ steps = 12            # 人问的回合最多问模型几次；最后一次不�
 event_steps = 4       # 事件引出的回合
 session_idle = 120    # 多少秒没说话，下一句开新的会话
 compact_at = 30000    # 提示超过多少 token，下一个回合开始前先压缩
+
+# 每个回合多带进上下文的东西：能力的名字。运行时在回合开始时各调一次，把结果放在回合上下文里。
+# 只认本地档、只读的能力，照常过守门人。产品用它带自己的状态，比如「这份作业做到哪了」。
+# [context]
+# from = ["project.status"]
+
+# 给模型看哪几个系统能力（不带 qing.）。不写就全给。
+# [capabilities]
+# system = ["show", "remember", "forget", "look"]
+

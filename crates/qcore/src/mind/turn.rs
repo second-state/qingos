@@ -44,7 +44,9 @@ impl Mind {
         rec: &mut Transcript,
     ) -> Result<()> {
         let mut specs = self.specs_for(agent);
-        specs.push(show::spec(&self.pack));
+        if self.pack.shows(show::SHOW) {
+            specs.push(show::spec(&self.pack));
+        }
         // 人接着说的话，带上这个会话里前面的回合：从全文记录重建（ADR 0053）。
         // 事件回合和点名的 agent 各说各的，不带，也不算进对话。
         let now = std::time::Instant::now();
@@ -61,7 +63,9 @@ impl Mind {
             messages.push(Message::Context(format!("这个会话里更早说过的事（摘要）：\n{s}")));
         }
         messages.extend(talked.turns.into_iter().flatten());
-        note(&mut messages, rec, &self.turn_context(agent, text));
+        let mut context = self.turn_context(agent, text);
+        context.push_str(&self.context_from(&specs, me, rx, background).await);
+        note(&mut messages, rec, &context);
         rec.line(json!({ "type": "user", "text": text }));
         messages.push(Message::User(text.to_string()));
 

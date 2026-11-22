@@ -814,6 +814,9 @@ pub struct ModelCfg {
     /// 出门前检查的第一步（2026-10-22）：比如 `judge = "lan"`，小判断只给家里那台。
     pub reach: std::collections::BTreeMap<String, String>,
     pub budget: BudgetCfg,
+    /// 一次回答最多多少 token（ADR 0053）。到了就截断，大脑让模型重来或者接着说。
+    /// 只有 Anthropic 的接口要这个数；OpenAI 兼容的不发，用对方的默认值。
+    pub max_tokens: u32,
 }
 
 /// 一个角色用的后端，按顺序试。配置里写一个名字或者一串都行。
@@ -875,6 +878,7 @@ impl BackendCfg {
             backends: vec![],
             roles: Default::default(),
             reach: Default::default(),
+            max_tokens: main.max_tokens,
             budget: main.budget.clone(),
         }
     }
@@ -931,6 +935,7 @@ impl Default for ModelCfg {
             roles: Default::default(),
             reach: Default::default(),
             budget: BudgetCfg::default(),
+            max_tokens: 2048,
         }
     }
 }

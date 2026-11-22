@@ -38,7 +38,23 @@ pub struct AgentPack {
     pub hash: String,
     /// 回合的参数（`[turn]`）。
     pub turn: Turn,
+    /// 每个回合多带进上下文的：能力的名字（`[context] from`）。只认本地档、只读的。
+    pub context_from: Vec<String>,
+    /// 给模型看的系统能力（`[capabilities] system`，不带 `qing.`）。没写就全给。
+    system: Option<Vec<String>>,
     prompts: BTreeMap<String, String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct ContextCfg {
+    from: Vec<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+struct CapsCfg {
+    system: Option<Vec<String>>,
 }
 
 /// 回合的参数（ADR 0053）：包里的 `[turn]`。不写的用这里的默认值。
@@ -68,6 +84,10 @@ struct Manifest {
     host: String,
     #[serde(default)]
     turn: Turn,
+    #[serde(default)]
+    context: ContextCfg,
+    #[serde(default)]
+    capabilities: CapsCfg,
 }
 
 impl AgentPack {
@@ -125,7 +145,15 @@ impl AgentPack {
             h.write(k.as_bytes());
             h.write(v.as_bytes());
         }
-        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), turn: m.turn, prompts })
+        Ok(AgentPack { name: m.name, version: m.version, host: m.host, hash: format!("{:016x}", h.0), turn: m.turn, context_from: m.context.from, system: m.capabilities.system, prompts })
+    }
+
+    /// 这个能力给不给模型看。app 的能力都给；系统能力（`qing.` 开头）看包里开了哪几个，没写就全给。
+    pub fn shows(&self, capability: &str) -> bool {
+        match (capability.strip_prefix("qing."), &self.system) {
+            (Some(short), Some(on)) => on.iter().any(|n| n == short),
+            _ => true,
+        }
     }
 
     /// 日志和全文记录里写的那一串：`qing@2026.10.22#1a2b3c4d`。

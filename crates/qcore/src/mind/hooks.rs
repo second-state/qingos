@@ -11,6 +11,7 @@ use super::{show, Mind};
 use crate::bus::Event;
 use crate::capability::Effect;
 use crate::guard::{Origin, Performed, Stamp};
+use crate::model::Message;
 use crate::transcript::Transcript;
 use crate::types::{Principal, Risk, ToolCall, ToolSpec};
 use serde_json::{json, Value};
@@ -24,6 +25,8 @@ pub(super) struct TurnState {
     pub truncated: usize,
     /// 被规矩拦了几次。
     pub barred: usize,
+    /// 说过「预算快用完了」。
+    pub warned: bool,
 }
 
 /// 回答被截断，最多让模型重来几次。
@@ -33,7 +36,7 @@ pub(super) const MAX_BARRED: usize = 1;
 
 impl Default for TurnState {
     fn default() -> Self {
-        TurnState { did_tools: false, all_local: true, truncated: 0, barred: 0 }
+        TurnState { did_tools: false, all_local: true, truncated: 0, barred: 0, warned: false }
     }
 }
 
@@ -47,14 +50,22 @@ pub(super) enum Call {
     Barred(String),
 }
 
-/// 下一步之前：一个回合最多问模型几次（`[mind] max_steps`）。
-pub(super) fn before_step(m: &Mind, step: usize, log: &mut crate::bus::Round, rec: &mut Transcript) -> bool {
-    if step < m.cfg.mind.max_steps {
+/// 下一步之前：回合预算（agent 包的 `[turn]`，ADR 0053）。返回这是不是最后一步。
+/// 剩两成时告诉模型一次。最后一步不带能力：让模型把做到哪了说给人听，不再悄悄停下。
+pub(super) fn before_step(m: &Mind, step: usize, background: bool, messages: &mut Vec<Message>, rec: &mut Transcript, turn: &mut TurnState) -> bool {
+    let budget = if background { m.pack.turn.event_steps } else { m.pack.turn.steps }.max(1);
+    let left = budget.saturating_sub(step);
+    if left <= 1 {
+        if step > 0 {
+            rec.line(json!({ "type": "stop", "why": "max_steps", "steps": step }));
+            super::turn::note(messages, rec, "这个回合的步数用完了。不要再调能力。用一两句话告诉使用者做到哪了、还差什么。");
+            turn.all_local = false;
+        }
         return true;
     }
-    rec.line(json!({ "type": "stop", "why": "max_steps", "steps": step }));
-    if log.outcome.is_empty() {
-        log.outcome = format!("走满 {step} 步");
+    if step > 0 && !turn.warned && left * 5 <= budget {
+        turn.warned = true;
+        super::turn::note(messages, rec, &format!("这个回合还能再做 {} 步。先做要紧的。", left - 1));
     }
     false
 }

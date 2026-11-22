@@ -17,7 +17,7 @@ use crate::agent_pack::AgentPack;
 use crate::bus::{Bus, Event};
 use crate::config::Config;
 use crate::guard::Guard;
-use crate::model::{Message, ModelCaller};
+use crate::model::ModelCaller;
 use crate::presence::Presence;
 use crate::store::ReadOnly;
 use crate::transcript::{Transcript, Transcripts};
@@ -41,9 +41,6 @@ pub struct Mind {
     rx: Receiver<Event>,
     me: Principal,
     user: Principal,
-    /// 最近的对话：上一句说了什么、答了什么。两分钟没人说话就清。
-    /// Sleep 不清：现在每次回答念完都 Sleep，人再按一下接着说，大脑要记得刚才在说什么（2026-10-28 板子上设闹钟，问了时间就忘了）。
-    talk: std::sync::Mutex<Talk>,
     /// 上一次调模型没成（额度用完、没 key、网不通）。屏上挂着横条，直到下一次成了。
     model_bad: std::sync::atomic::AtomicBool,
     /// 语音这张脸的状态（静音、在听），只读。
@@ -79,43 +76,6 @@ struct Screen {
     pages: std::collections::HashMap<(String, String), crate::page::Page>,
 }
 
-/// 最近几轮对话，按轮存：一轮是人的一句加模型的回答和工具往返，截断只按轮截，不会把工具调用和结果拆开。
-#[derive(Default)]
-struct Talk {
-    turns: Vec<Vec<Message>>,
-    last: Option<std::time::Instant>,
-}
-
-const TALK_TURNS: usize = 6;
-const TALK_WINDOW: std::time::Duration = std::time::Duration::from_secs(120);
-
-impl Talk {
-    fn recall(&mut self, now: std::time::Instant) -> Vec<Message> {
-        if self
-            .last
-            .is_some_and(|t| now.duration_since(t) > TALK_WINDOW)
-        {
-            self.clear();
-        }
-        self.turns.iter().flatten().cloned().collect()
-    }
-    fn remember(&mut self, turn: Vec<Message>, now: std::time::Instant) {
-        if turn.is_empty() {
-            return;
-        }
-        self.turns.push(turn);
-        if self.turns.len() > TALK_TURNS {
-            self.turns.remove(0);
-        }
-        self.last = Some(now);
-    }
-    fn clear(&mut self) {
-        self.turns.clear();
-        self.last = None;
-    }
-}
-
-
 /// 这些来源的 `Notice` 是系统自己的状态，只给屏看：升级进度（qconsole 的 ota）、模型能不能用（hooks.rs）。
 const SCREEN_ONLY: &[&str] = &["升级", "模型"];
 
@@ -148,7 +108,6 @@ impl Mind {
             rx,
             me,
             user,
-            talk: Default::default(),
             voice,
             screen: Default::default(),
             pack,
@@ -488,7 +447,9 @@ impl Mind {
         if t.is_empty() {
             return;
         }
-        let mut rec = self.transcripts.start(json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }));
+        // 人说的话接在现在这个会话后面；隔得久了开新的会话（agent 包的 `session_idle`）。
+        let idle = std::time::Duration::from_secs(self.pack.turn.session_idle);
+        let mut rec = self.transcripts.start_talk(json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }), idle);
         rec.line(json!({ "type": "input", "text": t }));
         let mut ask = ops::Ask { text: t.to_string(), agent: None, me: self.me.clone() };
         for op in ops::OPS {

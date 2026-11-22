@@ -95,19 +95,29 @@ async fn memory_context_transcript_and_recent_acts() {
     assert!(!contexts[0].contains("最近做过"), "{}", contexts[0]);
     assert!(contexts[1].contains("最近做过") && contexts[1].contains("qing.remember") && contexts[1].contains("记住了：这周去上海出差"), "{}", contexts[1]);
 
-    // 全文记录：每个回合一个文件，头里有格式版本和 agent 包，中间有输入、上下文、回答、结果。
+    // 全文记录：三句话接着说，是一个会话，一个文件（ADR 0053）。每个回合从 head 开始，
+    // 头里有格式版本和 agent 包，中间有输入、上下文、人的话、回答、结果。
     let tdir = dir.join("transcripts");
     let mut logs: Vec<_> = std::fs::read_dir(&tdir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "jsonl")).collect();
     logs.sort();
-    assert_eq!(logs.len(), 3);
-    let first: Vec<serde_json::Value> = std::fs::read_to_string(&logs[0]).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(logs.len(), 1);
+    let all: Vec<serde_json::Value> = std::fs::read_to_string(&logs[0]).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let mut turns: Vec<Vec<serde_json::Value>> = vec![];
+    for l in all {
+        if l["type"] == "head" {
+            turns.push(vec![]);
+        }
+        turns.last_mut().unwrap().push(l);
+    }
+    assert_eq!(turns.len(), 3);
+    let first = &turns[0];
     let kinds: Vec<&str> = first.iter().map(|l| l["type"].as_str().unwrap()).collect();
     // 记一下是本地动作：做完不再问模型要话，灯闪一下就算说完。
-    assert_eq!(kinds, ["head", "input", "system", "context", "reply", "result", "end"], "{first:?}");
+    assert_eq!(kinds, ["head", "input", "system", "context", "user", "reply", "result", "end"], "{first:?}");
     // 回答那行记着哪个模型，头里记着哪个 agent 包：守门人的日志里也有这两样。
-    assert!(first[4]["model"].as_str().is_some_and(|m| m.starts_with("main:")), "{:?}", first[4]);
-    assert_eq!(first[5]["tool"], "qing.remember");
-    let second = std::fs::read_to_string(&logs[1]).unwrap();
+    assert!(first[5]["model"].as_str().is_some_and(|m| m.starts_with("main:")), "{:?}", first[5]);
+    assert_eq!(first[6]["tool"], "qing.remember");
+    let second = serde_json::to_string(&turns[1]).unwrap();
     assert!(second.contains("\"type\":\"said\"") && second.contains("这周去上海出差"));
     assert_eq!(first[0]["v"], qcore::transcript::FORMAT);
     assert!(first[0]["agent"].as_str().unwrap().starts_with("qing@"));

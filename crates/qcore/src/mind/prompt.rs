@@ -14,6 +14,7 @@ type Section = fn(&Mind, Option<&AgentCfg>, &str) -> Option<String>;
 const SYSTEM: &[(&str, Section)] = &[
     ("identity", identity),
     ("rules", |m, _, _| Some(m.pack.text("rules", &[]) + "\n")),
+    ("skills", skills),
     ("briefing", briefing),
     ("memory", |m, _, _| Some(m.pack.text("memory", &[]) + "\n")),
     ("context", |m, _, _| Some(m.pack.text("context", &[]) + "\n")),
@@ -37,14 +38,45 @@ fn briefing(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
     (!names.is_empty()).then(|| m.pack.text("briefing", &[("names", &names.join("、"))]) + "\n")
 }
 
-/// 常驻记忆：共享的加这个 agent 自己的，带来源（人说的还是谁推的）。
-fn facts(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
-    let facts = m.store.facts_for(&m.scope(agent)).ok().filter(|f| !f.is_empty())?;
-    let mut p = String::from("记住的事（括号里是谁说的）：\n");
-    for f in facts {
-        p.push_str(&format!("- {}（{}）\n", f.statement, who_said(&f.source)));
+/// Skill 的目录（ADR 0053）：只放名字和一句说明，全文由模型调 `qing.skill` 取。包里没有就没有这一段。
+fn skills(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    if m.pack.skills.is_empty() {
+        return None;
+    }
+    let mut p = String::from("你有这几篇 Skill，每篇教你怎么做一类事。要做这类事，先用 qing.skill 取全文，照着做：\n");
+    for s in &m.pack.skills {
+        p.push_str(&format!("- {}：{}\n", s.name, s.about));
     }
     Some(p)
+}
+
+/// 记住的事（ADR 0053）：共享的加这个 agent 自己的，带来源（人说的还是谁推的）。
+/// 没分类的和常驻的类别给全文；别的类别只给目录，模型要了才给（`qing.recall`）。
+fn facts(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let facts = m.store.facts_for(&m.scope(agent)).unwrap_or_default();
+    let topics = &m.pack.topics;
+    let mut p = String::new();
+    let line = |f: &crate::store::Fact| format!("- {}（{}）\n", f.statement, who_said(&f.source));
+    let loose: String = facts.iter().filter(|f| f.topic.is_empty()).map(line).collect();
+    if !loose.is_empty() {
+        p.push_str("记住的事（括号里是谁说的）：\n");
+        p.push_str(&loose);
+    }
+    for t in topics.iter().filter(|t| t.resident) {
+        let own: String = facts.iter().filter(|f| f.topic == t.name).map(line).collect();
+        if !own.is_empty() {
+            p.push_str(&format!("记住的事 · {}：\n{own}", t.name));
+        }
+    }
+    if !topics.is_empty() {
+        p.push_str("记忆的类别。记的时候用 topic 写进对应的一类；标了「要取」的，全文用 qing.recall 取：\n");
+        for t in topics {
+            let n = facts.iter().filter(|f| f.topic == t.name).count();
+            let how = if t.resident { "上面有全文".to_string() } else { format!("{n} 条，要取") };
+            p.push_str(&format!("- {}：{}（{how}）\n", t.name, t.about));
+        }
+    }
+    (!p.is_empty()).then_some(p)
 }
 
 /// 模型自己不知道几点：“明天早上八点提醒我”要换算成秒，没有这句它只能猜。
@@ -148,7 +180,7 @@ mod tests {
     /// 段的顺序就是提示的样子：前面的不变，模型那边的前缀缓存才用得上。
     #[test]
     fn the_order_of_sections_is_pinned() {
-        assert_eq!(SYSTEM.iter().map(|s| s.0).collect::<Vec<_>>(), ["identity", "rules", "briefing", "memory", "context", "facts"]);
+        assert_eq!(SYSTEM.iter().map(|s| s.0).collect::<Vec<_>>(), ["identity", "rules", "skills", "briefing", "memory", "context", "facts"]);
         assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "recent", "dated"]);
     }
 }

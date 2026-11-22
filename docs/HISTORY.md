@@ -1772,4 +1772,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 验过：测试（新加 3 个）、七场景、真模型七项连跑六次全过。
   - `scripts/agent-check.sh` 起初时过时不过：进程刚起来就说第一句，撞上上一次运行留下的计时到点在念，这句话没进大脑。
     脚本开头加了等待。「念的时候不听」是我从输出推的，没读语音那头的代码核对。计时的样板 app 把计时存在盘上，`--db :memory:` 管不到它。
-- 下一步：第 4 步记忆分类别，第 5 步 Skill，第 6 步工作区（先写 ADR）。
+- 第 4、5 步也做了：
+  - 记忆分类别：`facts` 表加一列 `topic`。产品在 agent 包里写 `[[topic]]`。常驻的类别全文进提示，别的只进目录，模型用 `qing.recall` 取。
+    `qing.remember` 多了 `topic` 和 `replaces`（新的取代旧的）。不写类别的和以前一样。
+  - Skill：agent 包的 `skills/<目录>/SKILL.md`。提示里只放目录，模型用 `qing.skill` 取全文。
+  - 验过：测试（新加 3 个）、七场景、真模型十二项（`scripts/agent-check.sh` 用一个临时的包验了类别和 Skill）。
+  - 大脑（`mind.rs` 和 `mind/`）现在约 1,530 行，ADR 定的上限是 2,500。
+- vibestudy 现在可以把「问清需求」「分块」写成 Skill，把孩子的情况写成类别。它的仓库这次没动。
+- 下一步：第 6 步工作区，先写 ADR。要改三块板子的内核配置（Landlock、seccomp），要在 QEMU 里验。

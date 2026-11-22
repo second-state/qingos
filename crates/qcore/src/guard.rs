@@ -55,6 +55,9 @@ pub enum Performed {
     Failed(String),
 }
 
+/// 事件引出的回合也能用的系统能力：只读的。别的（记、忘、看一眼）不行。
+const EVENT_OK: &[&str] = &["qing.recall", "qing.skill"];
+
 enum Key {
     A,
     B,
@@ -212,7 +215,8 @@ impl Guard {
         if !self.allowed(actor, &spec.name) {
             return Performed::Barred(format!("{}不能{}。", actor.name(), spec.description));
         }
-        if origin == Origin::Event && spec.name.starts_with("qing.") {
+        // 只读的两个不拦：取记着的事、看 Skill。
+        if origin == Origin::Event && spec.name.starts_with("qing.") && !EVENT_OK.contains(&spec.name.as_str()) {
             return Performed::Barred("事件引出的回合不改记忆。".into());
         }
         // 内核自带的能力（qing.*）要知道是谁在做、哪类回合：记忆按主体分来源和范围，按回合记类别。

@@ -51,10 +51,17 @@ impl Runtime {
         let presence = Presence::new(bus.clone());
         // 内核自带的能力：记忆。app 换一套它们还在。
         let registry = registry;
+        // agent 包：记忆的类别、Skill 在里面。大脑用的是同一份。
+        let pack = Arc::new(crate::agent_pack::AgentPack::pick(&cfg.mind.pack));
         registry.add(crate::memory::Remember {
             store: store.clone(),
             device_agent: cfg.device.name.clone(),
+            topics: pack.topics.clone(),
         });
+        registry.add(crate::memory::Recall { store: store.clone(), device_agent: cfg.device.name.clone() });
+        if !pack.skills.is_empty() {
+            registry.add(crate::skill::Skill { pack: pack.clone() });
+        }
         registry.add(crate::memory::Forget {
             store: store.clone(),
             device_agent: cfg.device.name.clone(),
@@ -92,6 +99,7 @@ impl Runtime {
             presence.clone(),
             bus.clone(),
             voice.clone(),
+            pack,
         )
         .with_agents(agents.clone());
         let voice_cfg = crate::voice::VoiceCfg { user: cfg_user_name, near_cm };

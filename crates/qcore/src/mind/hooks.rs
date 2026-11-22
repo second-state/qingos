@@ -120,6 +120,12 @@ pub(super) async fn before_call(
             if effect == Effect::None {
                 turn.all_local = false;
             }
+            // 系统能力没有给人看的卡（跑命令、写文件）：结果只有模型看得到，是一件事中间的一步，要接着问模型。
+            // app 的本地动作人自己看得见（灯亮了），记住、忘掉有卡，这些照旧做完就收（2026-11-22 真模型：
+            // 写了脚本、跑了，回合就结束，结果没人知道）。
+            if call.name.starts_with("qing.") && card.is_none() {
+                turn.all_local = false;
+            }
             Call::Result(after_call(m, call, specs, summary, result, card, silent))
         }
         Performed::Denied(why) => Call::Stop(why),

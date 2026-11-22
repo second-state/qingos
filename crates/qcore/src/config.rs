@@ -22,6 +22,8 @@ pub struct Config {
     pub rhythm: RhythmCfg,
     /// 系统 agent 的循环（docs/adr/0013）。
     pub mind: MindCfg,
+    /// 系统 agent 的工作区（docs/adr/0054）。不写就没有。
+    pub workspace: Option<WorkspaceCfg>,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,
@@ -937,6 +939,27 @@ impl Default for ModelCfg {
             budget: BudgetCfg::default(),
             max_tokens: 2048,
         }
+    }
+}
+
+/// 系统 agent 的工作区（ADR 0054）：一个目录，加在里面跑的隔离的进程。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceCfg {
+    /// 工作区的目录。进程只能读写这里。
+    pub dir: String,
+    /// 工具盘：进程能读、能执行的目录，只读。
+    pub tools: Vec<String>,
+    /// 进程的 Linux 用户。
+    pub uid: u32,
+    pub memory_mb: u64,
+    /// 一条命令最多跑多久。
+    pub timeout_secs: u64,
+}
+
+impl Default for WorkspaceCfg {
+    fn default() -> Self {
+        WorkspaceCfg { dir: "/var/qing/workspace".into(), tools: vec!["/tools".into()], uid: 1020, memory_mb: 256, timeout_secs: 60 }
     }
 }
 

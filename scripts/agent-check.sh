@@ -70,7 +70,15 @@ target/debug/qing --config "$T/pack.toml" --script "$T/s3.txt" --db "$T/pack.db"
 # 换一个进程再问：隔了两分钟以上才是新的会话，这里还是同一个，所以把会话记录删掉，只留记忆。
 rm -rf "$T/transcripts"
 target/debug/qing --config "$T/pack.toml" --script "$T/s4.txt" --db "$T/pack.db" --model "$MODEL" > "$T/out4.txt" 2>&1
-python3 -I - "$T/out.txt" "$T/out2.txt" "$T" "$T/out3.txt" "$T/out4.txt" <<'PY'
+# 工作区（ADR 0054）：让它写一段脚本跑出结果。开发机上不隔离；隔离在 Linux 上用 cargo test -p qmcp workspace 验。
+printf '[workspace]\ndir = "%s"\ntools = []\n' "$T/ws" > "$T/ws.toml"
+cat > "$T/s5.txt" <<'EOS'
+sleep 3000
+在工作区里写一个脚本，算出一到一百里所有质数的和，跑一下，告诉我结果
+sleep 40000
+EOS
+target/debug/qing --config "$T/ws.toml" --script "$T/s5.txt" --db :memory: --model "$MODEL" > "$T/out5.txt" 2>&1
+python3 -I - "$T/out.txt" "$T/out2.txt" "$T" "$T/out3.txt" "$T/out4.txt" "$T/out5.txt" <<'PY'
 import re, sys
 out = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
 bad = 0
@@ -105,6 +113,13 @@ check("qing.skill" in guards(out3), "要做小报：先取了 Skill 的全文")
 check(any("给谁看" in s for s in spoken(out3)), f"照 Skill 说的问：{spoken(out3)}")
 check("qing.recall" in guards(out4), f"不常驻的类别：先取再答：{guards(out4)}")
 check(any("苏州" in s for s in spoken(out4)), f"答对了：{spoken(out4)}")
+out5 = clean(sys.argv[6])
+check("qing.run" in guards(out5), f"用了工作区：{guards(out5)}")
+said5 = "".join(spoken(out5))
+check("1060" in said5 or "一千零六十" in said5, f"算对了（一千零六十）：{spoken(out5)}")
+if bad:
+    print("---- 工作区那一段的输出 ----")
+    print("\n".join(l[:200] for l in out5.splitlines() if l.startswith(("你>", "[guard]", "  ◆", "[workspace]", "[mind]"))))
 if bad:
     print("---- 类别和 Skill 那一段的输出 ----")
     print("\n".join(l[:200] for l in (out3 + out4).splitlines() if l.startswith(("你>", "[guard]", "  ◆", "[agent]", "[mind]"))))

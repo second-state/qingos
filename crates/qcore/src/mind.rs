@@ -522,7 +522,8 @@ impl Mind {
 
     /// 这个 agent 看得到的说明书：自带的全部，装的只有它那份。
     fn specs_for(&self, agent: Option<&crate::config::AgentCfg>) -> Vec<crate::types::ToolSpec> {
-        let all = self.guard.specs();
+        // 系统能力看 agent 包开了哪几个（ADR 0053）：产品不要的不给模型看。
+        let all: Vec<_> = self.guard.specs().into_iter().filter(|s| self.pack.shows(&s.name)).collect();
         match agent {
             None => all,
             Some(a) => all

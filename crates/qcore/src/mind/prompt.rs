@@ -5,74 +5,127 @@
 //! 文字都在 agent 包里，这里只拼。
 
 use super::Mind;
+use crate::config::AgentCfg;
+
+/// 上下文的一段：有内容就给一段字（自己带换行），没有就不出现。`text` 是人说的话。
+type Section = fn(&Mind, Option<&AgentCfg>, &str) -> Option<String>;
+
+/// 系统提示的段，按这个顺序拼（ADR 0053）。加一种只加一个函数、这里一行。顺序由测试钉住。
+const SYSTEM: &[(&str, Section)] = &[
+    ("identity", identity),
+    ("rules", |m, _, _| Some(m.pack.text("rules", &[]) + "\n")),
+    ("briefing", briefing),
+    ("memory", |m, _, _| Some(m.pack.text("memory", &[]) + "\n")),
+    ("context", |m, _, _| Some(m.pack.text("context", &[]) + "\n")),
+    ("facts", facts),
+];
+
+/// 回合上下文的段。
+const TURN: &[(&str, Section)] = &[("now", now), ("screen", screen), ("recent", recent), ("dated", dated)];
+
+fn identity(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let (device, user) = (m.cfg.device.name.as_str(), m.cfg.user.name.as_str());
+    let p = match agent {
+        None => m.pack.text("system", &[("device", device), ("user", user)]),
+        Some(a) => m.pack.text("persona", &[("device", device), ("name", &a.name), ("user", user), ("prompt", a.prompt.trim())]),
+    };
+    Some(p + "\n")
+}
+
+fn briefing(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let names: Vec<String> = m.guard.specs().into_iter().filter(|s| s.briefing).map(|s| s.name).collect();
+    (!names.is_empty()).then(|| m.pack.text("briefing", &[("names", &names.join("、"))]) + "\n")
+}
+
+/// 常驻记忆：共享的加这个 agent 自己的，带来源（人说的还是谁推的）。
+fn facts(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let facts = m.store.facts_for(&m.scope(agent)).ok().filter(|f| !f.is_empty())?;
+    let mut p = String::from("记住的事（括号里是谁说的）：\n");
+    for f in facts {
+        p.push_str(&format!("- {}（{}）\n", f.statement, who_said(&f.source)));
+    }
+    Some(p)
+}
+
+/// 模型自己不知道几点：“明天早上八点提醒我”要换算成秒，没有这句它只能猜。
+fn now(_: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    Some(format!("回合上下文：\n现在是 {}。\n", chrono::Local::now().format("%Y-%m-%d %A %H:%M")))
+}
+
+/// 屏上开着的页：人说「第二条」「这个」，模型知道指什么。只给它看，不让它按（页上的按钮还不走能力）。
+fn screen(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let screen = m.screen.lock().unwrap();
+    let page = screen.fore.as_ref().and_then(|k| screen.pages.get(k))?;
+    let mut p = format!("屏上现在开着 {} 的一页，人看得见：\n", page.from);
+    for l in page.lines().iter().take(15) {
+        p.push_str(&format!("- {}\n", l.chars().take(80).collect::<String>()));
+    }
+    Some(p)
+}
+
+/// 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。从全文记录里读（docs/adr/0023）。
+fn recent(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let recent = m.transcripts.recent(5);
+    if recent.is_empty() {
+        return None;
+    }
+    let mut p = String::from("最近做过（新的在前）：\n");
+    for e in recent {
+        p.push_str(&format!("- {} {} {}：{}\n", e.ts, e.tool, e.args, e.summary));
+    }
+    Some(p)
+}
+
+/// 带日期的记忆：和这句话对得上的才带，过期的不带。
+fn dated(m: &Mind, agent: Option<&AgentCfg>, text: &str) -> Option<String> {
+    let facts = m.store.dated_for(&m.scope(agent), text).ok().filter(|f| !f.is_empty())?;
+    let mut p = String::from("相关的事（记着的，括号里是到哪天、谁说的）：\n");
+    for f in facts {
+        let until = f.valid_until.as_deref().unwrap_or("");
+        p.push_str(&format!("- {}（到 {until}，{}）\n", f.statement, who_said(&f.source)));
+    }
+    Some(p)
+}
 
 impl Mind {
-    pub(super) fn system_prompt(&self, agent: Option<&crate::config::AgentCfg>) -> String {
-        let (device, user) = (self.cfg.device.name.as_str(), self.cfg.user.name.as_str());
-        let mut p = match agent {
-            None => self.pack.text("system", &[("device", device), ("user", user)]),
-            Some(a) => self.pack.text("persona", &[("device", device), ("name", &a.name), ("user", user), ("prompt", a.prompt.trim())]),
-        };
-        p.push('\n');
-        p.push_str(&self.pack.text("rules", &[]));
-        p.push('\n');
-        let briefings: Vec<String> = self.guard.specs().into_iter().filter(|s| s.briefing).map(|s| s.name).collect();
-        if !briefings.is_empty() {
-            p.push_str(&self.pack.text("briefing", &[("names", &briefings.join("、"))]));
-            p.push('\n');
-        }
-        p.push_str(&self.pack.text("memory", &[]));
-        p.push('\n');
-        p.push_str(&self.pack.text("context", &[]));
-        p.push('\n');
-        // 常驻记忆：共享的加这个 agent 自己的，带来源（人说的还是谁推的）。
-        if let Ok(facts) = self.store.facts_for(&self.scope(agent)) {
-            if !facts.is_empty() {
-                p.push_str("记住的事（括号里是谁说的）：\n");
-                for f in facts {
-                    p.push_str(&format!("- {}（{}）\n", f.statement, who_said(&f.source)));
-                }
-            }
-        }
-        p
+    pub(super) fn system_prompt(&self, agent: Option<&AgentCfg>) -> String {
+        SYSTEM.iter().filter_map(|(_, f)| f(self, agent, "")).collect()
     }
 
     /// 这个回合的上下文。`text` 是人说的话：拿它找相关的带日期记忆。
-    pub(super) fn turn_context(&self, agent: Option<&crate::config::AgentCfg>, text: &str) -> String {
-        // 模型自己不知道几点：“明天早上八点提醒我”要换算成秒，没有这句它只能猜。
-        let mut p = format!("回合上下文：\n现在是 {}。\n", chrono::Local::now().format("%Y-%m-%d %A %H:%M"));
-        // 屏上开着的页：人说「第二条」「这个」，模型知道指什么。只给它看，不让它按（页上的按钮还不走能力）。
-        {
-            let screen = self.screen.lock().unwrap();
-            if let Some(page) = screen.fore.as_ref().and_then(|k| screen.pages.get(k)) {
-                p.push_str(&format!("屏上现在开着 {} 的一页，人看得见：\n", page.from));
-                for l in page.lines().iter().take(15) {
-                    p.push_str(&format!("- {}\n", l.chars().take(80).collect::<String>()));
-                }
-            }
-        }
-        // 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。从全文记录里读（docs/adr/0023）。
-        let recent = self.transcripts.recent(5);
-        if !recent.is_empty() {
-            p.push_str("最近做过（新的在前）：\n");
-            for e in recent {
-                p.push_str(&format!("- {} {} {}：{}\n", e.ts, e.tool, e.args, e.summary));
-            }
-        }
-        // 带日期的记忆：和这句话对得上的才带，过期的不带。
-        if let Ok(facts) = self.store.dated_for(&self.scope(agent), text) {
-            if !facts.is_empty() {
-                p.push_str("相关的事（记着的，括号里是到哪天、谁说的）：\n");
-                for f in facts {
-                    let until = f.valid_until.as_deref().unwrap_or("");
-                    p.push_str(&format!("- {}（到 {until}，{}）\n", f.statement, who_said(&f.source)));
-                }
-            }
-        }
-        p
+    pub(super) fn turn_context(&self, agent: Option<&AgentCfg>, text: &str) -> String {
+        TURN.iter().filter_map(|(_, f)| f(self, agent, text)).collect()
     }
 
-    fn scope(&self, agent: Option<&crate::config::AgentCfg>) -> String {
+    /// 产品要多带的（agent 包的 `[context] from`，ADR 0053）：每个回合开始时调一次这几个能力，结果放进回合上下文。
+    /// 只认本地档、这个 agent 用得了的；照常过守门人。做了改动的（不是只读）不带，日志里说一句：包写错了。
+    pub(super) async fn context_from(
+        &self,
+        specs: &[crate::types::ToolSpec],
+        me: &crate::types::Principal,
+        rx: &mut tokio::sync::broadcast::Receiver<crate::bus::Event>,
+        background: bool,
+    ) -> String {
+        use crate::guard::{Origin, Performed, Stamp};
+        let mut out = String::new();
+        for name in &self.pack.context_from {
+            let Some(spec) = specs.iter().find(|s| &s.name == name && s.risk == crate::types::Risk::Local) else { continue };
+            let call = crate::types::ToolCall { id: String::new(), name: name.clone(), args: serde_json::json!({}) };
+            let origin = if background { Origin::Event } else { Origin::Person };
+            let stamp = Stamp { agent: Some(self.pack.stamp()), model: None };
+            match self.guard.perform_by(&call, me, &self.user, rx, origin, &stamp).await {
+                Performed::Done { result, effect: crate::capability::Effect::None, .. } => {
+                    let text: String = result.to_string().chars().take(600).collect();
+                    out.push_str(&format!("{}（{name}）：{text}\n", spec.description));
+                }
+                Performed::Done { .. } => eprintln!("[mind] agent 包的 [context] from 里的 {name} 不是只读的，不带"),
+                _ => {}
+            }
+        }
+        out
+    }
+
+    fn scope(&self, agent: Option<&AgentCfg>) -> String {
         match agent {
             Some(a) => format!("agent:{}", a.name),
             None => format!("agent:{}", self.cfg.device.name),
@@ -85,5 +138,17 @@ fn who_said(source: &str) -> String {
         Some(("user", _)) => "使用者说的".to_string(),
         Some(("agent", n)) => format!("{n}记的"),
         _ => source.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 段的顺序就是提示的样子：前面的不变，模型那边的前缀缓存才用得上。
+    #[test]
+    fn the_order_of_sections_is_pinned() {
+        assert_eq!(SYSTEM.iter().map(|s| s.0).collect::<Vec<_>>(), ["identity", "rules", "briefing", "memory", "context", "facts"]);
+        assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "recent", "dated"]);
     }
 }

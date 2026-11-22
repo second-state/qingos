@@ -15,6 +15,7 @@ pub struct AnthropicModel {
     base_url: String,
     api_key: String,
     model: String,
+    max_tokens: u32,
 }
 
 impl AnthropicModel {
@@ -38,6 +39,7 @@ impl AnthropicModel {
             base_url,
             api_key,
             model,
+            max_tokens: cfg.max_tokens.max(256),
         })
     }
 }
@@ -49,7 +51,7 @@ impl Model for AnthropicModel {
     }
 
     async fn complete(&self, messages: &[Message], tools: &[ToolSpec]) -> Result<ModelReply> {
-        let body = request_body(&self.model, messages, tools);
+        let body = request_body(&self.model, self.max_tokens, messages, tools);
 
         let resp = self
             .client
@@ -87,7 +89,7 @@ impl Model for AnthropicModel {
 
     /// 流式（`"stream": true`）：文字块的字一到就交出去；工具调用的参数是一段段 JSON，收齐了再解。
     async fn complete_stream(&self, messages: &[Message], tools: &[ToolSpec], on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) -> Result<ModelReply> {
-        let mut body = request_body(&self.model, messages, tools);
+        let mut body = request_body(&self.model, self.max_tokens, messages, tools);
         body["stream"] = true.into();
         let resp = self
             .client
@@ -211,11 +213,11 @@ impl Stream {
 /// 请求体。系统提示带缓存标记（docs/adr/0013）：Anthropic 按 能力说明 → 系统提示 → 消息 的顺序拼，
 /// 标在系统提示末尾，前面两块一个任务里不变，下一次请求从缓存读，价格约一折。
 /// 前缀不到模型的最低长度（Haiku 4.5 是 4096 token）就不缓存，也不报错。
-fn request_body(model: &str, messages: &[Message], tools: &[ToolSpec]) -> Value {
+fn request_body(model: &str, max_tokens: u32, messages: &[Message], tools: &[ToolSpec]) -> Value {
     let (system, msgs) = to_wire(messages);
     let mut body = json!({
         "model": model,
-        "max_tokens": 1024,
+        "max_tokens": max_tokens,
         "messages": msgs,
     });
     if let Some(s) = system {
@@ -345,7 +347,7 @@ mod tests {
 
     #[test]
     fn system_prompt_carries_a_cache_mark_and_usage_counts_cache() {
-        let body = request_body("claude-haiku-4-5", &[Message::System("规矩".into()), Message::User("开灯".into())], &[]);
+        let body = request_body("claude-haiku-4-5", 2048, &[Message::System("规矩".into()), Message::User("开灯".into())], &[]);
         assert_eq!(body["system"][0]["text"], "规矩");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         let u = usage_of(&json!({ "input_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 20 }));

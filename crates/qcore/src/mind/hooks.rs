@@ -20,11 +20,20 @@ use tokio::sync::broadcast::Receiver;
 pub(super) struct TurnState {
     pub did_tools: bool,
     pub all_local: bool,
+    /// 回答被截断了几次。
+    pub truncated: usize,
+    /// 被规矩拦了几次。
+    pub barred: usize,
 }
+
+/// 回答被截断，最多让模型重来几次。
+pub(super) const MAX_TRUNCATED: usize = 2;
+/// 被规矩拦下，最多交回模型几次。再拦，回合停：模型在反复试。
+pub(super) const MAX_BARRED: usize = 1;
 
 impl Default for TurnState {
     fn default() -> Self {
-        TurnState { did_tools: false, all_local: true }
+        TurnState { did_tools: false, all_local: true, truncated: 0, barred: 0 }
     }
 }
 
@@ -32,8 +41,10 @@ impl Default for TurnState {
 pub(super) enum Call {
     /// 给模型看的结果（成了、没成都是结果，模型可以换个说法接着做）。
     Result(Value),
-    /// 被拦下：这个回合停，告诉人为什么。
+    /// 人没允许、没确认、没等到：这个回合停，告诉人为什么。
     Stop(String),
+    /// 规矩不许（这个 agent 不能用这个能力、事件回合不改记忆）：交回模型。
+    Barred(String),
 }
 
 /// 下一步之前：一个回合最多问模型几次（`[mind] max_steps`）。
@@ -101,6 +112,10 @@ pub(super) async fn before_call(
             Call::Result(after_call(m, call, specs, summary, result, card, silent))
         }
         Performed::Denied(why) => Call::Stop(why),
+        Performed::Barred(why) => {
+            turn.all_local = false;
+            Call::Barred(why)
+        }
         // 没成也告诉模型：它可以换个说法、接着做下一件（比如日历没配，天气照查）。
         // 本地的没成也一样：灯不闪，人不知道，要模型说一句或者换个做法。
         Performed::Failed(err) => {

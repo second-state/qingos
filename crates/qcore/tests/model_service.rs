@@ -31,6 +31,7 @@ impl Model for Spy {
                 output: 3,
                 cached: 0,
             },
+            ..Default::default()
         })
     }
 }

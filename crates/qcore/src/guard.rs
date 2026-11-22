@@ -26,6 +26,8 @@ pub struct Guard {
     agents: crate::config::Agents,
     /// 等键的时候收到了"全部停下"：大脑回来后要接着停。
     halted: std::sync::atomic::AtomicBool,
+    /// 正在等人按键。大脑靠它分清这时来的一句话是回答（「算了」）还是下一句。
+    asking: std::sync::atomic::AtomicBool,
     /// 按键从这里来（实体键、屏上点的）。没有就等不到键，该问的都不做。
     keys: Option<KeyWatch>,
     /// 放行的那一行日志写到哪。默认写 stderr，测试换成自己收。
@@ -47,6 +49,8 @@ pub enum Performed {
     },
     /// 人没允许、没确认、或没等到。里面是该说给人听的话。
     Denied(String),
+    /// 规矩不许：这个主体不能用这个能力，或者这类回合不能做这件事。和人的意思无关，所以大脑可以交回模型。
+    Barred(String),
     /// 能力本身出错了。
     Failed(String),
 }
@@ -91,6 +95,7 @@ impl Guard {
     ) -> Self {
         Guard {
             halted: std::sync::atomic::AtomicBool::new(false),
+            asking: std::sync::atomic::AtomicBool::new(false),
             registry,
             store,
             presence,
@@ -173,6 +178,11 @@ impl Guard {
         self.registry.specs()
     }
 
+    /// 是不是正在等人按键。
+    pub fn asking(&self) -> bool {
+        self.asking.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     /// `actor` 想替 `user` 做一件事。`rx` 用来等按键。
     pub async fn perform(
         &self,
@@ -200,10 +210,10 @@ impl Guard {
         };
         let spec = cap.spec();
         if !self.allowed(actor, &spec.name) {
-            return Performed::Denied(format!("{}不能{}。", actor.name(), spec.description));
+            return Performed::Barred(format!("{}不能{}。", actor.name(), spec.description));
         }
         if origin == Origin::Event && spec.name.starts_with("qing.") {
-            return Performed::Denied("事件引出的回合不改记忆。".into());
+            return Performed::Barred("事件引出的回合不改记忆。".into());
         }
         // 内核自带的能力（qing.*）要知道是谁在做、哪类回合：记忆按主体分来源和范围，按回合记类别。
         // 模型自己写的 `_by`、`_origin` 被盖掉。app 的能力拿不到这些。
@@ -326,7 +336,9 @@ impl Guard {
     async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>, touch_ok: bool) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
         let mut held = Vec::new();
+        self.asking.store(true, std::sync::atomic::Ordering::SeqCst);
         let key = self.wait_key_inner(rx, keys, touch_ok, &mut held).await;
+        self.asking.store(false, std::sync::atomic::Ordering::SeqCst);
         for card in held {
             self.presence.repush(card);
         }

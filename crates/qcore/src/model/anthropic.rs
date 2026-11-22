@@ -131,6 +131,7 @@ fn reply_of(resp: &Value) -> ModelReply {
         text,
         tool_calls,
         usage,
+        truncated: resp["stop_reason"] == "max_tokens",
     }
 }
 
@@ -140,6 +141,8 @@ struct Stream {
     text: String,
     tools: Vec<(usize, String, String, String)>,
     usage: Value,
+    /// `stop_reason` 是 `max_tokens`：回答到上限被截断了。
+    truncated: bool,
 }
 
 impl Stream {
@@ -172,6 +175,9 @@ impl Stream {
                 if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
                     self.usage["output_tokens"] = n.into();
                 }
+                if ev["delta"]["stop_reason"] == "max_tokens" {
+                    self.truncated = true;
+                }
             }
             "error" => anyhow::bail!("模型流里报错：{}", ev["error"]["message"].as_str().unwrap_or("")),
             _ => {}
@@ -180,16 +186,25 @@ impl Stream {
     }
 
     fn reply(self) -> ModelReply {
+        // 参数没拼完（解不开）也算截断：不能拿空的参数去做（ADR 0053）。
+        let mut truncated = self.truncated;
         let tool_calls = self
             .tools
             .into_iter()
             .map(|(_, id, name, args)| ToolCall {
                 id,
                 name: super::our_name(&name),
-                args: if args.trim().is_empty() { json!({}) } else { serde_json::from_str(&args).unwrap_or_else(|_| json!({})) },
+                args: if args.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&args).unwrap_or_else(|_| {
+                        truncated = true;
+                        json!({})
+                    })
+                },
             })
             .collect();
-        ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage) }
+        ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage), truncated }
     }
 }
 
@@ -335,6 +350,29 @@ mod tests {
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
         let u = usage_of(&json!({ "input_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 20 }));
         assert_eq!((u.input, u.cached, u.output), (5300, 5000, 20));
+    }
+
+    /// 到长度上限被截断：参数只来了半截。标出来，大脑不拿它去做（ADR 0053）。
+    #[test]
+    fn a_stream_cut_at_max_tokens_is_marked_truncated() {
+        let evs = [
+            json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "light__set", "input": {} } }),
+            json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{\"bright" } }),
+            json!({ "type": "message_delta", "delta": { "stop_reason": "max_tokens" }, "usage": { "output_tokens": 1024 } }),
+        ];
+        let mut acc = Stream::default();
+        for e in &evs {
+            acc.feed(e, &mut |_: &str| {}).unwrap();
+        }
+        assert!(acc.reply().truncated);
+        // 没说停止原因，可参数解不开：也算。
+        let mut acc = Stream::default();
+        for e in &evs[..2] {
+            acc.feed(e, &mut |_: &str| {}).unwrap();
+        }
+        assert!(acc.reply().truncated);
+        assert!(reply_of(&json!({ "stop_reason": "max_tokens", "content": [] })).truncated);
+        assert!(!reply_of(&json!({ "stop_reason": "tool_use", "content": [] })).truncated);
     }
 
     /// 照 Anthropic 文档里的事件顺序：一段字、一个工具调用（参数分两段来），用量在头尾。

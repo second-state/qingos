@@ -23,7 +23,7 @@ impl Model for Shower {
         *self.tools.lock().unwrap() = tools.iter().map(|t| t.name.clone()).collect();
         if let Some(Message::Tool { content, .. }) = messages.last() {
             self.results.lock().unwrap().push(content.clone());
-            return Ok(ModelReply { text: Some("放在屏上了。".into()), tool_calls: vec![], usage: Default::default() });
+            return Ok(ModelReply { text: Some("放在屏上了。".into()), tool_calls: vec![], ..Default::default() });
         }
         let args = json!({
             "kind": "list",
@@ -34,7 +34,7 @@ impl Model for Shower {
         Ok(ModelReply {
             text: None,
             tool_calls: vec![ToolCall { id: "c1".into(), name: "qing.show".into(), args }],
-            usage: Default::default(),
+            ..Default::default()
         })
     }
 }
@@ -94,7 +94,7 @@ impl Model for Reader {
         if let Some(Message::Context(s)) = messages.iter().rev().find(|m| matches!(m, Message::Context(_))) {
             *self.0.lock().unwrap() = s.clone();
         }
-        Ok(ModelReply { text: Some("好。".into()), tool_calls: vec![], usage: Default::default() })
+        Ok(ModelReply { text: Some("好。".into()), tool_calls: vec![], ..Default::default() })
     }
 }
 

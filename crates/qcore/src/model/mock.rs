@@ -60,7 +60,7 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: (!spoken.is_empty()).then(|| spoken.join("")),
                 tool_calls: vec![],
-                usage: Default::default(),
+                ..Default::default()
             });
         }
 
@@ -88,7 +88,7 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: None,
                 tool_calls: vec![],
-                usage: Default::default(),
+                ..Default::default()
             });
         }
         if let Some(mut call) = route(text, tools) {
@@ -96,11 +96,11 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: None,
                 tool_calls: vec![call],
-                usage: Default::default(),
+                ..Default::default()
             });
         }
         if ["做了什么", "干了什么", "做过什么"].iter().any(|w| text.contains(w)) {
-            return Ok(ModelReply { text: Some(recap(system)), tool_calls: vec![], usage: Default::default() });
+            return Ok(ModelReply { text: Some(recap(system)), tool_calls: vec![], ..Default::default() });
         }
         if is_greeting(text) {
             // 系统已经回过"早上好"了；模型只管简报。
@@ -116,13 +116,13 @@ impl Model for MockModel {
             return Ok(ModelReply {
                 text: None,
                 tool_calls: calls,
-                usage: Default::default(),
+                ..Default::default()
             });
         }
         Ok(ModelReply {
             text: Some("这个我还不会。".into()),
             tool_calls: vec![],
-            usage: Default::default(),
+            ..Default::default()
         })
     }
 }

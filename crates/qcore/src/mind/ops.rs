@@ -139,7 +139,7 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
                 m.presence.blink(summary);
             }
         }
-        Performed::Denied(why) => m.say(rec, why),
+        Performed::Denied(why) | Performed::Barred(why) => m.say(rec, why),
         Performed::Failed(err) => m.say(rec, format!("没成：{err}")),
     }
     Next::Done

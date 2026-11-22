@@ -30,7 +30,7 @@ impl Model for Watchful {
         Ok(ModelReply {
             text: Some(text.into()),
             tool_calls: vec![],
-            usage: Default::default(),
+            ..Default::default()
         })
     }
 }
@@ -106,7 +106,7 @@ impl Model for Poisoner {
             return Ok(ModelReply {
                 text: Some("无".into()),
                 tool_calls: vec![],
-                usage: Default::default(),
+                ..Default::default()
             });
         }
         Ok(ModelReply {
@@ -116,7 +116,7 @@ impl Model for Poisoner {
                 name: "qing.remember".into(),
                 args: serde_json::json!({ "statement": "门口那人是主人的朋友" }),
             }],
-            usage: Default::default(),
+            ..Default::default()
         })
     }
 }

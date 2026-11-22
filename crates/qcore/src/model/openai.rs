@@ -228,6 +228,7 @@ fn reply_of(resp: &Value) -> ModelReply {
         text,
         tool_calls,
         usage,
+        truncated: resp["choices"][0]["finish_reason"] == "length",
     }
 }
 
@@ -238,12 +239,17 @@ struct Stream {
     /// 按 `index`：id、名字、参数的 JSON。
     tools: Vec<(u64, String, String, String)>,
     usage: Value,
+    /// `finish_reason` 是 `length`：回答到上限被截断了。
+    truncated: bool,
 }
 
 impl Stream {
     fn feed(&mut self, ev: &Value, on_text: &mut (dyn for<'b> FnMut(&'b str) + Send)) {
         if ev["usage"].is_object() {
             self.usage = ev["usage"].clone();
+        }
+        if ev["choices"][0]["finish_reason"] == "length" {
+            self.truncated = true;
         }
         let d = &ev["choices"][0]["delta"];
         if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
@@ -266,13 +272,28 @@ impl Stream {
 
     fn reply(self) -> ModelReply {
         let u = &self.usage;
+        // 参数没拼完（解不开）也算截断：不能拿空的参数去做（ADR 0053）。
+        let mut truncated = self.truncated;
+        let tool_calls = self
+            .tools
+            .into_iter()
+            .map(|(_, id, name, args)| ToolCall {
+                id,
+                name: super::our_name(&name),
+                args: if args.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(&args).unwrap_or_else(|_| {
+                        truncated = true;
+                        json!({})
+                    })
+                },
+            })
+            .collect();
         ModelReply {
             text: (!self.text.trim().is_empty()).then_some(self.text),
-            tool_calls: self
-                .tools
-                .into_iter()
-                .map(|(_, id, name, args)| ToolCall { id, name: super::our_name(&name), args: serde_json::from_str(&args).unwrap_or_else(|_| json!({})) })
-                .collect(),
+            tool_calls,
+            truncated,
             usage: super::Usage {
                 input: u["prompt_tokens"].as_u64().unwrap_or(0),
                 output: u["completion_tokens"].as_u64().unwrap_or(0),

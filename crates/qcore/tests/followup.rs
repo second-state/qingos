@@ -32,7 +32,7 @@ impl Model for Recorder {
         Ok(ModelReply {
             text: Some("嗯。".into()),
             tool_calls: vec![],
-            usage: Default::default(),
+            ..Default::default()
         })
     }
 }

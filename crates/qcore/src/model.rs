@@ -36,6 +36,8 @@ pub struct ModelReply {
     pub tool_calls: Vec<ToolCall>,
     /// 这次用了多少 token（后端给的；给不了就是 0）。
     pub usage: Usage,
+    /// 回答到长度上限被截断了，或者能力的参数没拼完。这时里面的能力调用不能做（ADR 0053）。
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -653,7 +655,9 @@ impl ModelService {
             } else {
                 req.messages
             };
-            let got = match on_text.as_deref_mut() {
+            let mut attempt = 0;
+            let got = loop {
+                let got = match on_text.as_deref_mut() {
                 None => model.complete(messages, req.tools).await,
                 Some(f) => {
                     let mut sent = false;
@@ -667,6 +671,8 @@ impl ModelService {
                         Err(e) if sent => return Err(e.context(format!("{} 回答到一半断了", info.name))),
                         // 连不上、等超时：整段再问也一样，白等一遍（2026-11-04 scripts/offline.sh 量到吊着的网要 40 秒）。
                         Err(e) if unreachable(&e) => Err(e),
+                        // 后端忙：整段再问也是忙，交给下面等一下再试。
+                        Err(e) if busy_wait(&e, 0).is_some() => Err(e),
                         Err(e) => {
                             eprintln!("[model] {} 流式调不通，整段再问一次：{e:#}", info.name);
                             model.complete(messages, req.tools).await.inspect(|r| {
@@ -677,6 +683,17 @@ impl ModelService {
                         }
                         ok => ok,
                     }
+                }
+                };
+                // 后端忙（限流、它那头临时出错）：等一下，同一个后端再试。已经出了字的上面就返回了，到不了这里。
+                match &got {
+                    Err(e) if attempt < BUSY_RETRIES => {
+                        let Some(wait) = busy_wait(e, attempt) else { break got };
+                        eprintln!("[model] {} 忙，{} 毫秒后再试：{e:#}", info.name, wait.as_millis());
+                        tokio::time::sleep(wait).await;
+                        attempt += 1;
+                    }
+                    _ => break got,
                 }
             };
             let reply = match got {
@@ -923,6 +940,48 @@ impl ModelService {
 }
 
 /// store 里人加的后端。
+/// 后端回了「现在忙」：限流（429）或者它那头临时出错（5xx）。等一下再试可能就好（ADR 0053）。
+/// 说给人看的字和别的状态码一样。
+#[derive(Debug)]
+pub struct Busy {
+    pub status: u16,
+    /// 后端在 `Retry-After` 里说等几秒。
+    pub retry_after: Option<std::time::Duration>,
+    pub brief: String,
+}
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "模型返回 {}：{}", self.status, self.brief)
+    }
+}
+
+impl std::error::Error for Busy {}
+
+/// 同一个后端忙的时候最多再试几次。
+const BUSY_RETRIES: u32 = 2;
+
+/// 第 `attempt` 次（从 0 起）没成，等多久再试：后端说了就听它的，没说就 0.5 秒、1 秒。人在等，最多等 8 秒。
+fn busy_wait(e: &anyhow::Error, attempt: u32) -> Option<std::time::Duration> {
+    let b = e.chain().find_map(|c| c.downcast_ref::<Busy>())?;
+    let wait = b.retry_after.unwrap_or(std::time::Duration::from_millis(500 << attempt));
+    Some(wait.min(std::time::Duration::from_secs(8)))
+}
+
+/// 不是 2xx 的回应变成错误：忙的是 `Busy`，别的把状态码和正文头几行放进去（人要看得出是 key 错了还是型号不存在）。
+fn http_error(status: reqwest::StatusCode, retry_after: Option<std::time::Duration>, body: &str) -> anyhow::Error {
+    let brief = body.chars().take(300).collect::<String>().trim().to_string();
+    if status.as_u16() == 429 || status.is_server_error() {
+        return Busy { status: status.as_u16(), retry_after, brief }.into();
+    }
+    anyhow::anyhow!("模型返回 {}：{}", status.as_u16(), brief)
+}
+
+fn retry_after(resp: &reqwest::Response) -> Option<std::time::Duration> {
+    let secs: f64 = resp.headers().get(reqwest::header::RETRY_AFTER)?.to_str().ok()?.trim().parse().ok()?;
+    (secs >= 0.0).then(|| std::time::Duration::from_secs_f64(secs))
+}
+
 /// 网上连不到：连不上、没解析出地址、连上就断、等超时。不是对方回了错。
 pub fn unreachable(e: &anyhow::Error) -> bool {
     use std::io::ErrorKind::*;
@@ -992,9 +1051,8 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
 pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serde_json::Value) -> Result<()>) -> Result<Option<serde_json::Value>> {
     let status = resp.status();
     if !status.is_success() {
-        let body = resp.text().await.unwrap_or_default();
-        let brief: String = body.chars().take(300).collect();
-        bail!("模型返回 {}：{}", status.as_u16(), brief.trim());
+        let after = retry_after(&resp);
+        return Err(http_error(status, after, &resp.text().await.unwrap_or_default()));
     }
     let sse = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).is_some_and(|t| t.starts_with("text/event-stream"));
     if !sse {
@@ -1023,10 +1081,10 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
 /// 把回应读成 JSON；不是 2xx 就把状态码和正文头几行放进错误里（人要看得出是 key 错了还是型号不存在），key 不会在里面。
 pub(crate) async fn read_json(resp: reqwest::Response) -> Result<serde_json::Value> {
     let status = resp.status();
+    let after = retry_after(&resp);
     let body = resp.text().await.context("模型的回应读不完")?;
     if !status.is_success() {
-        let brief: String = body.chars().take(300).collect();
-        bail!("模型返回 {}：{}", status.as_u16(), brief.trim());
+        return Err(http_error(status, after, &body));
     }
     serde_json::from_str(&body).context("模型返回的不是 JSON")
 }
@@ -1103,6 +1161,56 @@ mod backend_tests {
 
 #[cfg(test)]
 mod wire_tests {
+    use super::*;
+
+    /// 前几次说忙，后面答「好」。数被问了几次。
+    struct Flaky(std::sync::atomic::AtomicU32, u32);
+
+    #[async_trait]
+    impl Model for Flaky {
+        fn name(&self) -> String {
+            "flaky".into()
+        }
+        async fn complete(&self, _messages: &[Message], _tools: &[ToolSpec]) -> Result<ModelReply> {
+            if self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < self.1 {
+                return Err(Busy { status: 429, retry_after: Some(std::time::Duration::from_millis(1)), brief: "慢一点".into() }.into());
+            }
+            Ok(ModelReply { text: Some("好".into()), ..Default::default() })
+        }
+    }
+
+    fn ask() -> ModelRequest<'static> {
+        ModelRequest { principal: "agent:qing", role: Role::Chat, messages: &[], tools: &[], local_only: false }
+    }
+
+    #[tokio::test]
+    async fn a_busy_backend_is_tried_again() {
+        let model = Arc::new(Flaky(Default::default(), 2));
+        let svc = ModelService::single(model.clone());
+        assert_eq!(svc.complete(ask()).await.unwrap().text.as_deref(), Some("好"));
+        assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 3, "忙了两次，第三次成了");
+    }
+
+    #[tokio::test]
+    async fn a_backend_that_stays_busy_fails_after_two_retries() {
+        let model = Arc::new(Flaky(Default::default(), 99));
+        let svc = ModelService::single(model.clone());
+        let e = svc.complete(ask()).await.unwrap_err();
+        assert!(e.to_string().contains("429"), "{e}");
+        assert_eq!(model.0.load(std::sync::atomic::Ordering::SeqCst), 3, "第一次加再试两次");
+    }
+
+    #[test]
+    fn only_busy_errors_wait() {
+        let busy: anyhow::Error = Busy { status: 529, retry_after: None, brief: String::new() }.into();
+        assert_eq!(busy_wait(&busy, 1), Some(std::time::Duration::from_secs(1)));
+        let long: anyhow::Error = Busy { status: 429, retry_after: Some(std::time::Duration::from_secs(60)), brief: String::new() }.into();
+        assert_eq!(busy_wait(&long, 0), Some(std::time::Duration::from_secs(8)), "人在等，不等一分钟");
+        assert_eq!(busy_wait(&anyhow::anyhow!("模型返回 401：key 不对"), 0), None);
+        assert!(http_error(reqwest::StatusCode::UNAUTHORIZED, None, "x").downcast_ref::<Busy>().is_none());
+        assert!(http_error(reqwest::StatusCode::TOO_MANY_REQUESTS, None, "x").downcast_ref::<Busy>().is_some());
+    }
+
     #[test]
     fn dots_go_out_as_double_underscores_and_come_back() {
         assert_eq!(super::wire_name("agenda.today"), "agenda__today");

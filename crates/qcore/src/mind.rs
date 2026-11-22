@@ -392,7 +392,7 @@ impl Mind {
                     None => {}
                 }
             }
-            crate::guard::Performed::Denied(why) => self.say(&mut rec, why),
+            crate::guard::Performed::Denied(why) | crate::guard::Performed::Barred(why) => self.say(&mut rec, why),
             crate::guard::Performed::Failed(err) => self.say(&mut rec, format!("没成：{err}")),
         }
     }
@@ -407,7 +407,7 @@ impl Mind {
                 }
                 json!({ "ok": true, "summary": summary, "result": result })
             }
-            crate::guard::Performed::Denied(why) => json!({ "ok": false, "error": why }),
+            crate::guard::Performed::Denied(why) | crate::guard::Performed::Barred(why) => json!({ "ok": false, "error": why }),
             crate::guard::Performed::Failed(err) => json!({ "ok": false, "error": err }),
         };
         self.bus.emit(Event::Called { id, result });

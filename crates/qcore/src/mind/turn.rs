@@ -109,7 +109,7 @@ impl Mind {
                     })
                     .await
             };
-            let (reply, model) = match asked {
+            let (mut reply, model) = match asked {
                 Ok(r) => {
                     hooks::model_ok(self);
                     r
@@ -121,6 +121,36 @@ impl Mind {
                 }
             };
             rec.line(json!({ "type": "reply", "model": model, "text": reply.text, "calls": reply.tool_calls }));
+
+            // 回答被截断了（ADR 0053）：里面的能力调用一个都不做，参数可能是半截的。
+            // 告诉模型，让它重来：有调用的分小一点，只有话的接着说。最多两次，再截断就照没有调用的回答收尾。
+            if reply.truncated {
+                let calls = std::mem::take(&mut reply.tool_calls).len();
+                rec.line(json!({ "type": "truncated", "calls": calls }));
+                if turn.truncated < hooks::MAX_TRUNCATED {
+                    turn.truncated += 1;
+                    if let Some(t) = reply.text.as_ref().filter(|t| !t.trim().is_empty()) {
+                        messages.push(Message::Assistant { text: Some(t.clone()), tool_calls: vec![] });
+                        // 这半截话里还没说出口的，现在说：后面接着的是下一段。
+                        let rest = crate::runtime::sentences(t).into_iter().skip(parts).collect::<String>();
+                        if !background && !rest.trim().is_empty() {
+                            self.say(rec, rest);
+                        }
+                    }
+                    messages.push(Message::Context(
+                        if calls > 0 {
+                            "上一个回答太长，被截断了，里面的能力调用没有做。把要做的事分小一点，重新来。"
+                        } else {
+                            "上一个回答被截断了。接着说完，不要重复说过的。"
+                        }
+                        .into(),
+                    ));
+                    continue;
+                }
+                if calls > 0 && reply.text.is_none() {
+                    reply.text = Some("这件事太长，我一次做不完。".into());
+                }
+            }
 
             if reply.tool_calls.is_empty() {
                 // 回答也记进这一轮：下一轮带上前几轮时，模型要看得到自己答过了，不然它把前面的问题再答一遍（2026-11-04 真模型上看到的）。
@@ -140,7 +170,13 @@ impl Mind {
                         rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
                         messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
                     }
-                    Call::Stop(why) => {
+                    // 规矩不许：当结果交回模型，它可以换个做法，或者告诉人为什么不行（ADR 0053）。
+                    Call::Barred(why) if turn.barred < hooks::MAX_BARRED => {
+                        turn.barred += 1;
+                        rec.line(json!({ "type": "denied", "tool": call.name, "why": why, "back": true }));
+                        messages.push(Message::Tool { call_id: call.id.clone(), content: json!({ "tool": call.name, "denied": why }).to_string() });
+                    }
+                    Call::Barred(why) | Call::Stop(why) => {
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why }));
                         log.outcome = format!("被拦：{why}");
                         // 每个调用都要有结果：追问时这几轮还要发给模型，缺了结果模型那边报错。

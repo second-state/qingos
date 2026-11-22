@@ -47,6 +47,8 @@ pub enum Performed {
     },
     /// 人没允许、没确认、或没等到。里面是该说给人听的话。
     Denied(String),
+    /// 规矩不许：这个主体不能用这个能力，或者这类回合不能做这件事。和人的意思无关，所以大脑可以交回模型。
+    Barred(String),
     /// 能力本身出错了。
     Failed(String),
 }
@@ -200,10 +202,10 @@ impl Guard {
         };
         let spec = cap.spec();
         if !self.allowed(actor, &spec.name) {
-            return Performed::Denied(format!("{}不能{}。", actor.name(), spec.description));
+            return Performed::Barred(format!("{}不能{}。", actor.name(), spec.description));
         }
         if origin == Origin::Event && spec.name.starts_with("qing.") {
-            return Performed::Denied("事件引出的回合不改记忆。".into());
+            return Performed::Barred("事件引出的回合不改记忆。".into());
         }
         // 内核自带的能力（qing.*）要知道是谁在做、哪类回合：记忆按主体分来源和范围，按回合记类别。
         // 模型自己写的 `_by`、`_origin` 被盖掉。app 的能力拿不到这些。

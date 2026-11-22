@@ -203,6 +203,9 @@ pub struct AppSection {
     pub background: bool,
     /// 按这个频率（每秒几次）调 app 的 qing_tick（docs/adr/0021）。0 是不调，最多 200。
     pub rate_hz: u32,
+    /// 是游戏还是应用：空的是游戏；"app" 是应用（时钟、记分板这类，不是游戏）。
+    /// 应用的整屏页在菜单层上没有存档、读档，关机前系统也不替它存（它自己用 save 存要留的东西）。
+    pub kind: String,
     /// 页的样子：空的是普通页；"full" 是整屏页，一整块屏的画面，没有系统栏（docs/adr/0030）。
     pub screen: String,
     /// 整屏页交哪种画面：空的是 240×160 的调色板画面；"640x480" 是真彩（RGB565），系统不放大（docs/adr/0036）。
@@ -242,6 +245,7 @@ impl Default for AppSection {
             mdns: String::new(),
             background: false,
             rate_hz: 0,
+            kind: String::new(),
             screen: String::new(),
             frame: String::new(),
             cover: String::new(),

@@ -46,6 +46,10 @@ pub enum Sys {
         title: String,
         until: Instant,
     },
+    /// 写好了的新版在人空着时问（[`update_ask_tick`]）：现在重启还是取消。到 `until` 没人按收起，不算取消。
+    UpdateAsk {
+        until: Instant,
+    },
 }
 
 /// 屏上问 agent（设计稿上点了「问 AI」）：在听、在等回答、回答了、没连上。
@@ -278,6 +282,8 @@ pub enum Act {
     Update(UpdateReq),
     /// 升级写好了那页：true 存档重启，false 以后再说（收起来，系统页那行还能点重启）。
     UpgradeDone(bool),
+    /// 问重启的那句上按了「取消」：过一天再问。
+    UpdateLater,
     /// 版面上的按钮：把那张常驻卡弹出来看。
     Open { app: String, ref_: String },
     /// 看完了，收起来回版面。
@@ -463,6 +469,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::UpgradeDone(false) => v.sys = Sys::None,
+        Act::UpdateLater => {
+            v.sys = Sys::None;
+            v.update_later = Some(Instant::now());
+            v.update_asked = None;
+        }
         Act::UpgradeDone(true) => {
             auto_save(v);
             bus.emit(Event::Reboot);
@@ -736,6 +747,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.full = None;
             v.full_menu = false;
         }
+        // 应用没有存档、读档。
+        Act::Slots(_) if v.full_not_game => {}
         Act::Slots(s) => {
             v.slots = Some(s);
             v.menu_note.clear();
@@ -816,6 +829,10 @@ fn auto_path(v: &View, app: &str) -> std::path::PathBuf {
 /// 关机前：整屏 app 开着就替它存一份。存不了只记一笔，照样关。
 fn auto_save(v: &View) {
     let Some((name, app)) = v.full.clone() else { return };
+    // 应用不替它存：它自己用 save 存要留的东西，下次从头开。
+    if v.full_not_game {
+        return;
+    }
     let path = auto_path(v, &name);
     match app.save().and_then(|b| Ok(qcore::write_atomic(&path, &b, None)?)) {
         Ok(()) => eprintln!("[screen] 关机前存档 {}", path.display()),
@@ -932,6 +949,10 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
         } else if matches!(v.sys, Sys::InstallAsk { .. }) {
             crate::install_reply(false);
             v.sys = Sys::None;
+        } else if matches!(v.sys, Sys::UpdateAsk { .. }) {
+            v.sys = Sys::None;
+            v.update_later = Some(Instant::now());
+            v.update_asked = None;
         } else if v.entry.is_some() {
             v.entry = None;
         } else if v.tab == Tab::Settings && v.page != Page::Index {
@@ -1127,8 +1148,9 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
     match (v.full_apps)().into_iter().find(|(n, _)| n == name) {
         Some(f) => {
             v.full = Some(f);
-            // 有关机前存的那份：叠着菜单层先问，选中框在「接着玩」上。
-            v.resume_ask = auto_path(v, name).is_file();
+            v.full_not_game = qcore::apps::installed(&qcore::apps::AppDirs::default()).iter().any(|a| a.name == name && a.not_game);
+            // 有关机前存的那份：叠着菜单层先问，选中框在「接着玩」上。应用不存，也不问。
+            v.resume_ask = !v.full_not_game && auto_path(v, name).is_file();
             v.full_menu = v.resume_ask;
             v.focus = v.resume_ask.then_some(0);
             v.menu_note.clear();
@@ -1174,6 +1196,7 @@ fn call_page(v: &View, b: &mut B, landscape: bool) -> El {
         El::text(line, TextStyle::new(fs_body(), ink())).center(),
         El::Space(0.0, 18.0),
         match paused {
+            Some(p) if v.full_not_game => El::text(pick(format!("{p} 停着"), format!("{p} is paused")), TextStyle::new(fs_small(), ink2())).center(),
             Some(p) => El::text(pick(format!("{p} 停着，存档还在"), format!("{p} is paused")), TextStyle::new(fs_small(), ink2())).center(),
             None => El::Space(0.0, 0.0),
         },
@@ -1202,6 +1225,12 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
     if v.resume_ask {
         return resume_page(b, name, landscape);
     }
+    // 应用（不是游戏）：没有存档、读档，「接着玩」叫「接着用」。
+    let mut buttons = vec![El::fill(), button_accent(b.id(Act::FullResume), tr(if v.full_not_game { "接着用" } else { "接着玩" }))];
+    if !v.full_not_game {
+        buttons.extend([El::Space(18.0, 0.0), button(b.id(Act::Slots(SaveMode::Save)), tr("存档")), El::Space(18.0, 0.0), button(b.id(Act::Slots(SaveMode::Load)), tr("读档"))]);
+    }
+    buttons.extend([El::Space(18.0, 0.0), button(b.id(Act::FullClose), tr("退出")), El::fill()]);
     let content = vec![
         El::vfill(),
         El::text(tr("停着"), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
@@ -1210,21 +1239,11 @@ fn full_menu(v: &View, b: &mut B, clock: &str, landscape: bool) -> El {
         El::Space(0.0, 18.0),
         El::text(menu_info(v, clock), TextStyle::new(fs_small(), ink2())).center(),
         El::Space(0.0, 30.0),
-        El::row(vec![
-            El::fill(),
-            // 「接着玩」排第一：十字键第一下选中它，不小心按了 A 也只是接着玩。
-            button_accent(b.id(Act::FullResume), tr("接着玩")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::Slots(SaveMode::Save)), tr("存档")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::Slots(SaveMode::Load)), tr("读档")),
-            El::Space(18.0, 0.0),
-            button(b.id(Act::FullClose), tr("退出")),
-            El::fill(),
-        ]),
+        // 「接着玩」排第一：十字键第一下选中它，不小心按了 A 也只是接着玩。
+        El::row(buttons),
         El::Space(0.0, 24.0),
         if v.menu_note.is_empty() {
-            El::text(tr("按 A 接着玩，按 B 退出，十字键选"), TextStyle::new(fs_small(), ink3())).center()
+            El::text(tr(if v.full_not_game { "按 A 接着用，按 B 退出，十字键选" } else { "按 A 接着玩，按 B 退出，十字键选" }), TextStyle::new(fs_small(), ink3())).center()
         } else {
             El::text(v.menu_note.clone(), TextStyle::new(fs_small(), accent())).center()
         },
@@ -1521,12 +1540,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
         Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
+        Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
             Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
             Tab::Home if fore_page(v).is_some() => page_el(v, fore_page(v).unwrap(), &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
-            Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape),
+            Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
             Tab::Stream => stream(v, &mut b, status, landscape),
@@ -1624,19 +1644,17 @@ fn who_chip(s: &str) -> El {
     El::boxed(Surface::Solid(color.with_alpha(40)), 999.0, El::text(s.to_string(), TextStyle::new(fs_meta(), color).bold().leading(1.0))).pad(Edges::xy(18.0, 8.0))
 }
 
-/// 顶上那条的电池：图标加百分比。插着电是绿的，低于 20% 又没插电是红的。没电池是 None。
+/// 顶上那条的电池：图标加百分比。插着电是绿的、带一道闪电，低于 20% 又没插电是红的。没电池是 None。
 fn battery_status(v: &View) -> Option<El> {
     let b = v.battery?;
     let color = if v.charging { green() } else if b <= 20 { red() } else { ink() };
-    Some(
-        El::row(vec![
-            El::Icon { icon: qui::Icon::Battery { level: b as f32 / 100.0 }, d: 26.0, color },
-            El::Space(6.0, 0.0),
-            El::text(&format!("{b}%"), TextStyle::new(fs_px(22.0), color).leading(1.0)),
-        ])
-        .w(Len::Fit)
-        .cross(Cross::Center),
-    )
+    let mut row = vec![El::Icon { icon: qui::Icon::Battery { level: b as f32 / 100.0 }, d: 26.0, color }];
+    // 在充电：电池后面一道闪电。只靠变绿，像素屏上看不出来（11-20 真机）。
+    if v.charging {
+        row.push(El::Icon { icon: qui::Icon::Bolt, d: 22.0, color });
+    }
+    row.extend([El::Space(6.0, 0.0), El::text(&format!("{b}%"), TextStyle::new(fs_px(22.0), color).leading(1.0))]);
+    Some(El::row(row).w(Len::Fit).cross(Cross::Center))
 }
 
 fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
@@ -3899,6 +3917,9 @@ pub(crate) fn power_tick(v: &mut View) {
         crate::install_reply_gone();
         v.sys = Sys::None;
     }
+    if matches!(v.sys, Sys::UpdateAsk { until } if until < Instant::now()) {
+        v.sys = Sys::None;
+    }
 }
 
 /// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
@@ -3931,6 +3952,67 @@ fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
 
 const POWER_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// 电量低于这个、又没在充电：不写升级，也不问重启（ADR 0053）。
+pub const UPDATE_MIN_BATTERY: u8 = 30;
+/// 人停手多久算空着：正在按键的那几下不打断。
+const UPDATE_ASK_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+/// 问重启等人按多久。没人按收起，等人再碰一下屏或键再问。
+const UPDATE_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+/// 按了「取消」多久以后再问。重启了也会再问（这个不存）。
+pub const UPDATE_LATER_FOR: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// 写好了的新版（紧急修复，或者在玩的时候写好的）在人空着的时候问重启。空着是人在、手上没事：
+/// 在家上，前台没有整屏 app、集市页、别的页、问话、要人的卡；盖子开着，屏没暗（停手不到五分钟）；
+/// 停手三秒以上；电够。没人按过的那次之后，要人再碰一下才再问；按了「取消」过一天再问。
+pub(crate) fn update_ask_tick(v: &mut View) {
+    let u = &v.update;
+    let due = u.installed && (u.urgent || v.update_due);
+    if !due || v.sys != Sys::None {
+        return;
+    }
+    let free = v.tab == Tab::Home
+        && v.full.is_none()
+        && v.market_page.is_none()
+        && v.fore.is_none()
+        && v.calling.is_none()
+        && v.ask.is_empty()
+        && v.ask_card.is_none()
+        && v.asking.is_none()
+        && v.entry.is_none()
+        && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    let idle = v.touched.elapsed();
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
+    let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
+    let touched_again = v.update_asked.is_none_or(|t| v.touched > t);
+    if free && here && power && !later && touched_again {
+        v.sys = Sys::UpdateAsk { until: Instant::now() + UPDATE_ASK_FOR };
+        v.update_asked = Some(v.touched);
+        v.focus = None; // 十字键第一下选「取消」
+    }
+}
+
+/// 问重启：哪一版、修了什么（发布清单的说明），「取消」「现在重启」。
+fn update_ask(v: &View, b: &mut B, landscape: bool) -> El {
+    let u = &v.update;
+    let l = u.latest.as_deref().unwrap_or("");
+    let lang = if en::en() { "en" } else { "zh" };
+    let note = u.notes.get(lang).or_else(|| u.notes.get("en")).cloned().unwrap_or_default();
+    let note = if note.is_empty() { tr(if u.urgent { "修了要紧的问题。" } else { "重启一次就是新的。" }).to_string() } else { note };
+    let content = vec![
+        El::vfill(),
+        El::text(pick(format!("新版 {l} 下好了"), format!("Version {l} is ready")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::Space(0.0, 18.0),
+        El::text(note, TextStyle::new(fs_body(), ink2()).lines(3)).center(),
+        El::Space(0.0, 36.0),
+        El::row(vec![El::fill(), button(b.id(Act::UpdateLater), tr("取消")), El::Space(24.0, 0.0), button_accent(b.id(Act::UpgradeDone(true)), tr("现在重启")), El::fill()]),
+        El::Space(0.0, 24.0),
+        El::text(tr("重启前存好游戏。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
+        El::vfill(),
+    ];
+    right_column(h1(tr(if u.urgent { "紧急修复" } else { "系统更新" })), None, content, landscape)
+}
+
 /// 全部停下。
 fn halted(v: &View, b: &mut B, landscape: bool) -> El {
     let content = vec![
@@ -3952,7 +4034,7 @@ fn update_row(v: &View, b: &mut B, form: Form) -> El {
     let u = &v.update;
     let now = pick(format!("现在 {}", u.current), format!("Now {}", u.current));
     let line = if let Some(busy) = &u.busy {
-        busy.clone()
+        tr_any(busy)
     } else if u.installed {
         pick(format!("{} 写好了，重启就是新的", u.latest.as_deref().unwrap_or("")), format!("{} is ready. Restart to use it", u.latest.as_deref().unwrap_or("")))
     } else if !u.note.is_empty() {
@@ -4323,6 +4405,71 @@ mod tests {
         assert!(rx.try_recv().is_err());
         act(&mut v, Act::UpgradeDone(true), &bus, None);
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「重启」：重启");
+    }
+
+    /// 写好了的紧急修复：人空着才问重启（在家、没在玩、停手三秒、屏没暗、电够），B 取消过一天再问，
+    /// 没人按收起以后等人再碰一下才再问。不自己重启。
+    #[test]
+    fn urgent_update_asks_only_when_idle() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut rx = bus.subscribe();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = game_view("zh");
+        v.update.installed = true;
+        v.touched = ago(10);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "不紧急、不是在玩的时候写好的：不问");
+        v.update.urgent = true;
+        v.full = v.full_apps.as_ref()().into_iter().next();
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "在玩：不问");
+        v.full = None;
+        v.touched = ago(1);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "正在按键：不问");
+        v.touched = ago(400);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "五分钟没人碰，人多半走了：不问");
+        v.touched = ago(10);
+        v.battery = Some(20);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "电不够：不问");
+        v.charging = true;
+        v.lid_closed = true;
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "盖子合着：不问");
+        v.lid_closed = false;
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "在充电、在家空着：问");
+        // 没人按，到点收起：不算取消，人不再碰就不再问。
+        v.sys = Sys::UpdateAsk { until: ago(1) };
+        power_tick(&mut v);
+        assert_eq!(v.sys, Sys::None);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "没人碰过：不再问");
+        v.touched = Instant::now() - std::time::Duration::from_secs(5);
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "人又碰了一下：再问");
+        // B 取消：过一天再问。
+        nav(&mut v, crate::input::KEY_B, &[], &[]);
+        assert_eq!(v.sys, Sys::None);
+        v.touched = ago(10);
+        update_ask_tick(&mut v);
+        assert_eq!(v.sys, Sys::None, "取消了：今天不再问");
+        v.update_later = Some(ago(25 * 3600));
+        update_ask_tick(&mut v);
+        assert!(matches!(v.sys, Sys::UpdateAsk { .. }), "过了一天：再问");
+        assert!(rx.try_recv().is_err(), "一直没自己重启");
+        act(&mut v, Act::UpgradeDone(true), &bus, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "「现在重启」：重启");
+        // 不紧急的，在玩的时候写好的：回家空着时也问。
+        let mut w = game_view("zh");
+        w.update.installed = true;
+        w.update_due = true;
+        w.touched = ago(10);
+        update_ask_tick(&mut w);
+        assert!(matches!(w.sys, Sys::UpdateAsk { .. }));
     }
 
     /// 英文界面上升级的进度和结果是英文（11-20 真机上英文界面的升级页写中文）。
@@ -4722,6 +4869,15 @@ mod tests {
         v.full_menu = true;
         act(&mut v, Act::LoadFrom(1), &bus, None);
         assert!(v.full_menu && v.menu_note.contains("另一个版本"), "{}", v.menu_note);
+        // 应用（清单 kind = "app"）：菜单层只有「接着用」「退出」，按了存档也不换页，关机前不替它存。
+        v.full_not_game = true;
+        v.menu_note.clear();
+        let l = labels(&v);
+        assert!(l.contains("FullResume") && l.contains("FullClose") && !l.contains("Slots"), "{l}");
+        act(&mut v, Act::Slots(SaveMode::Save), &bus, None);
+        assert!(v.slots.is_none());
+        auto_save(&v);
+        assert!(!auto_path(&v, "block").exists(), "应用关机前不存");
         let _ = std::fs::remove_dir_all(&v.saves_dir);
     }
 
@@ -5043,7 +5199,11 @@ mod tests {
         let mut vm = v.clone();
         vm.full = vm.full_apps.as_ref()().into_iter().next();
         vm.full_menu = true;
-        cases.push(("pixel-menu", vm));
+        cases.push(("pixel-menu", vm.clone()));
+        // 应用（不是游戏）的菜单层：没有存档、读档。
+        let mut vma = vm.clone();
+        vma.full_not_game = true;
+        cases.push(("pixel-menu-app", vma));
         let mut vsl = v.clone();
         vsl.full = vsl.full_apps.as_ref()().into_iter().next();
         vsl.full_menu = true;
@@ -5100,6 +5260,9 @@ mod tests {
         vem.full_menu = true;
         vem.battery = Some(80);
         cases.push(("pixel-en-menu", vem.clone()));
+        let mut vema = vem.clone();
+        vema.full_not_game = true;
+        cases.push(("pixel-en-menu-app", vema));
         let mut vesl = vem.clone();
         vesl.slots = Some(SaveMode::Save);
         vesl.focus = Some(0);
@@ -5179,6 +5342,22 @@ mod tests {
             vd.lang = lang.into();
             vd.sys = Sys::Upgrading { text: "vibeplay 1.0.2：升级写好了：4 个文件进了槽 b，下次开机试它，三次起不来就退回槽 a".into(), done: true };
             cases.push((format!("pixel-upgrade-done-{lang}"), vd));
+            // 空着时问重启：紧急修复带长说明、普通的没有说明。
+            for (tag, urgent, note) in [("urgent", true, true), ("plain", false, false)] {
+                let mut va = v.clone();
+                va.lang = lang.into();
+                va.update.latest = Some("1.0.10".into());
+                va.update.urgent = urgent;
+                if note {
+                    va.update.notes = [
+                        ("zh".to_string(), "修了连上 Wi‑Fi 以后控制台地址写 0.0.0.0、网络图标和 Wi‑Fi 页不一致的问题。应用的菜单上不再有存档。".to_string()),
+                        ("en".to_string(), "The console address no longer shows 0.0.0.0 after Wi‑Fi connects, and the network icon matches the Wi‑Fi page. Apps no longer show save slots.".to_string()),
+                    ]
+                    .into();
+                }
+                va.sys = Sys::UpdateAsk { until: Instant::now() + std::time::Duration::from_secs(60) };
+                cases.push((format!("pixel-update-ask-{tag}-{lang}"), va));
+            }
         }
         // 翻页的列表每一页都画：哪一页放不下都查得到（以前只挑几页，11-20 真机上没挑到的那页叠了字）。
         for (lang, page, n) in [("zh", Page::System, 12), ("en", Page::System, 12), ("zh", Page::Apps, data.apps.len()), ("en", Page::Apps, data.apps.len())] {
@@ -5189,6 +5368,57 @@ mod tests {
                 vp.page = page;
                 vp.list_scroll = start;
                 cases.push((format!("pixel-pages-{lang}-{page:?}-{start}"), vp));
+            }
+        }
+        // 集市的页：详情里每种装不了的原因、加上一条结果和从附近装，还有列表、安装确认、正在装。
+        // 11-21 真机上详情的红字压到屏底的常用键上、按钮被切掉，安装确认页的提示和常用键叠在一起。
+        {
+            let list = qcore::market::List::parse(
+                r#"{"format":1,"seq":1,"apps":[{"name":"block","version":"0.1.0","author":"alabulei1","size":190464,"langs":["en","zh"],
+                "title":{"en":"Block Drop","zh":"方块落"},
+                "description":{"en":"Turn and slide falling blocks to fill rows. Clear more, fall faster.","zh":"转动、挪动落下的方块，填满一行就消掉。消得越多，落得越快。"},
+                "permissions":{"network":true,"hosts":["api.example.com"],"lan":true}}]}"#
+                    .as_bytes(),
+            )
+            .unwrap();
+            let cover = v.covers.iter().find(|(n, _)| n == "courier").and_then(|(_, c)| c.clone()).unwrap();
+            let why = [
+                ("elsewhere", Some(qcore::market::Blocked::Elsewhere)),
+                ("system", Some(qcore::market::Blocked::System("1.2.0".into()))),
+                ("builtin", Some(qcore::market::Blocked::Builtin)),
+                ("get", None),
+            ];
+            for lang in ["zh", "en"] {
+                let mut vm = v.clone();
+                vm.lang = lang.into();
+                vm.market.on = true;
+                vm.market.list = Some(list.clone());
+                vm.market.covers.insert("block".into(), cover.clone());
+                for (tag, b) in &why {
+                    for extra in [false, true] {
+                        let mut vd = vm.clone();
+                        if let Some(b) = b {
+                            vd.market.blocked.insert("block".into(), b.clone());
+                        }
+                        if extra {
+                            vd.market.note = "装不了：取 https://api.vibeplay.korekore.ai/apps/block/0.1.0.vp：连不上".into();
+                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()] });
+                        }
+                        vd.market_page = Some(crate::view::market::MarketPage::Detail("block".into()));
+                        cases.push((format!("pixel-market-{tag}{}-{lang}", if extra { "-note" } else { "" }), vd));
+                    }
+                }
+                for (tag, page) in [
+                    ("list", crate::view::market::MarketPage::List { installed: false, top: 0 }),
+                    ("installed", crate::view::market::MarketPage::List { installed: true, top: 0 }),
+                    ("nearby", crate::view::market::MarketPage::Nearby { top: 0 }),
+                    ("access", crate::view::market::MarketPage::Access("block".into())),
+                    ("installing", crate::view::market::MarketPage::Installing("block".into())),
+                ] {
+                    let mut vp = vm.clone();
+                    vp.market_page = Some(page);
+                    cases.push((format!("pixel-market-{tag}-{lang}"), vp));
+                }
             }
         }
         let mut over = Vec::new();
@@ -5205,7 +5435,7 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || !hits.is_empty(), "{name}：有能按的");
+            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);

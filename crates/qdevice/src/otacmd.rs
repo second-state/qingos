@@ -3,10 +3,11 @@
 //!   qing ota keygen <私钥文件> <公钥文件>    新的一对。私钥只有自己能读，不进仓库；公钥放进镜像。
 //!   qing ota sign <升级包目录> <私钥文件>    签目录里的 SHA256SUMS，写 SHA256SUMS.sig（控制台推的升级）。
 //!   qing ota release <镜像目录> <输出目录> --channel <通道> --key <私钥文件>
-//!       [--dtb <名字>]… [--card <整卡镜像>] [--prev <上一个清单>] [--notes <说明.json>]
+//!       [--dtb <名字>]… [--card <整卡镜像>] [--prev <上一个清单>] [--notes <说明.json>] [--urgent]
 //!     出一个发布（ADR 0053 第 8 条）：读镜像目录里的 qing.toml 的 [update]，文件拷到 <输出目录>/files/<版本>/，
 //!     写 <输出目录>/<机型>/<通道>.json 和 .sig。--dtb 不写带上全部设备树。--card 压成 .gz 一起放，写进 card。
 //!     --prev 是这条通道现在线上的清单：新的版本要比它高，接口版本不能比它低。
+//!     --urgent 标成紧急修复：设备自己查到了就在后台下好，等人空着时问重启。
 //!   qing ota promote <清单> --to <通道> --key <私钥文件>
 //!     同一个发布换一条通道：改 channel 和 published，重签，写在旁边的 <通道>.json。文件不动。
 
@@ -18,7 +19,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "qing ota keygen <私钥文件> <公钥文件> | qing ota sign <升级包目录> <私钥文件> | \
-qing ota release <镜像目录> <输出目录> --channel <通道> --key <私钥文件> [--dtb <名字>]… [--card <整卡镜像>] [--prev <清单>] [--notes <说明.json>] | \
+qing ota release <镜像目录> <输出目录> --channel <通道> --key <私钥文件> [--dtb <名字>]… [--card <整卡镜像>] [--prev <清单>] [--notes <说明.json>] [--urgent] | \
 qing ota promote <清单> --to <通道> --key <私钥文件>";
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -87,6 +88,11 @@ impl Opts {
         while let Some(k) = it.next() {
             if !k.starts_with("--") {
                 bail!("不认的参数 {k}。用法：{USAGE}");
+            }
+            // 不带值的开关。
+            if k == "--urgent" {
+                v.push((k.clone(), String::new()));
+                continue;
             }
             let val = it.next().ok_or_else(|| anyhow!("{k} 后面要有值"))?;
             v.push((k.clone(), val.clone()));
@@ -234,6 +240,7 @@ fn release_manifest(image: &Path, out: &Path, channel: &str, o: &Opts, sk: &[u8]
         files,
         card,
         notes,
+        urgent: o.get("--urgent").is_some(),
     })
 }
 
@@ -325,8 +332,14 @@ mod tests {
         assert_eq!((m2.files, m2.card), (m.files, m.card));
 
         // 新版本：接口不低于上一个、版本更高才发。
+        assert!(!m2.urgent);
         image(&img, "1.0.1");
-        run(&s(&["release", &img_s, &out_s, "--channel", "beta", "--key", &key_s, "--prev", &beta.to_string_lossy()])).unwrap();
+        run(&s(&["release", &img_s, &out_s, "--channel", "beta", "--urgent", "--key", &key_s, "--prev", &beta.to_string_lossy()])).unwrap();
+        let m3: Manifest = serde_json::from_slice(&std::fs::read(&beta).unwrap()).unwrap();
+        assert!(m3.urgent, "--urgent 不带值");
+        run(&s(&["promote", &beta.to_string_lossy(), "--to", "stable", "--key", &key_s])).unwrap();
+        let m4: Manifest = serde_json::from_slice(&std::fs::read(&st).unwrap()).unwrap();
+        assert!(m4.urgent, "换通道还是紧急的");
     }
 
     #[test]

@@ -715,12 +715,13 @@ async fn main() -> Result<()> {
                 })
             },
             market,
-            // 系统更新（ADR 0053 第 5 条）：镜像有 [update] 才有那行。一次只做一件。
+            // 系统更新（ADR 0053 第 5 条）：镜像有 [update] 才有那行。一次只做一件。设备也自己查（update_auto）。
             update: qconsole::release::Ident::from_cfg(&cfg.update).map(|_| {
                 let h = f.update_handle();
                 let rt = tokio::runtime::Handle::current();
                 let (u, store, bus) = (cfg.update.clone(), store.clone(), bus.clone());
                 let one = Arc::new(tokio::sync::Mutex::new(()));
+                update_auto_loop(h.clone(), u.clone(), store.clone(), bus.clone(), one.clone());
                 Arc::new(move |req: qscreen::UpdateReq| {
                     let (h, u, store, bus, one) = (h.clone(), u.clone(), store.clone(), bus.clone(), one.clone());
                     rt.spawn(async move {
@@ -745,7 +746,8 @@ async fn main() -> Result<()> {
         #[cfg(feature = "screen")]
         let h = face.as_ref().map(|f| f.wifi_handle());
         #[cfg(feature = "screen")]
-        let pair = console.as_ref().map(|c| (format!("http://{}/", shown_addr(&c.addr)), c.code.clone()));
+        // 控制台的监听地址和口令。给人看的地址等网回来再算：开机没联上网时这里还没有 IP（11-21 真机上屏上写 http://0.0.0.0/）。
+        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
         tokio::spawn(async move {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
                 qnet::Change::Lost(ifname) => {
@@ -753,13 +755,15 @@ async fn main() -> Result<()> {
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
                         h.offline();
+                        // Wi‑Fi 页也不再写「连着」：和顶上的图标一致。
+                        h.update(|w| w.current = None);
                     }
                 }
                 qnet::Change::Back(info) => {
                     println!("{DIM}网回来了：{info}{RESET}");
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
-                        h.online(pair.clone());
+                        h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
                         if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
                             // 重连时可能换成了附近别的、连上过的网（qnet::bring_up_known）：照真连着的写。
                             let ssid = qnet::wifi_ssid().unwrap_or_else(|| net.wifi_ssid.clone());
@@ -776,9 +780,22 @@ async fn main() -> Result<()> {
     // 配网热点（docs/adr/0021）：配了 [net] setup_ap，开机又没连上 Wi‑Fi，就开热点等手机来填。
     if cfg.net.dhcp && !cfg.net.setup_ap.trim().is_empty() {
         let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
+        #[cfg(feature = "screen")]
+        let h = face.as_ref().map(|f| f.wifi_handle());
+        #[cfg(feature = "screen")]
+        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
         tokio::spawn(async move {
             if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
                 println!("{DIM}联网：{info}{RESET}");
+                // 手机经热点配好的网：屏上也摘掉「没有网络」、写上控制台的地址（以前屏不知道联上了）。
+                #[cfg(feature = "screen")]
+                if let Some(h) = &h {
+                    h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
+                    if let Some(ssid) = qnet::wifi_ssid() {
+                        let ip = info.ip.to_string();
+                        h.update(|w| w.current = Some((ssid, ip)));
+                    }
+                }
                 after_online(&net, info.ip);
             }
         });
@@ -936,8 +953,32 @@ fn shown_addr(addr: &str) -> String {
     shown.trim_end_matches(":80").to_string()
 }
 
-/// 联上网之后：对时（之后每小时一次）、局域网里报名字。开机和屏上连 Wi‑Fi 都走这里，各只起一次。
+/// 联上网时给人看的控制台地址：监听在 0.0.0.0 的话换成刚拿到的 `ip`；80 端口不写。
+#[cfg(any(feature = "screen", test))]
+fn console_url(addr: &str, ip: std::net::Ipv4Addr) -> String {
+    let shown = match addr.strip_prefix("0.0.0.0:") {
+        Some(port) => format!("{ip}:{port}"),
+        None => addr.to_string(),
+    };
+    format!("http://{}/", shown.trim_end_matches(":80"))
+}
+
+#[cfg(test)]
+mod console_url_tests {
+    use super::console_url;
+
+    #[test]
+    fn listening_on_all_shows_the_new_ip() {
+        let ip = std::net::Ipv4Addr::new(192, 168, 1, 23);
+        assert_eq!(console_url("0.0.0.0:80", ip), "http://192.168.1.23/");
+        assert_eq!(console_url("0.0.0.0:8080", ip), "http://192.168.1.23:8080/");
+        assert_eq!(console_url("10.0.0.5:80", ip), "http://10.0.0.5/", "听在一个地址上就写它");
+    }
+}
+
+/// 联上网之后：对时（之后每小时一次）、局域网里报名字、查一次更新。开机和屏上连 Wi‑Fi 都走这里，前两件各只起一次。
 fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
+    UPDATE_KICK.notify_one();
     static CLOCK: std::sync::Once = std::sync::Once::new();
     // 设备没有电池供电的时钟：联上网先对时。
     if !net.ntp.is_empty() {
@@ -974,6 +1015,98 @@ fn start_mdns(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
     }
 }
 
+/// 联上网了：叫 [`update_auto_loop`] 查一次更新。
+static UPDATE_KICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 自己查更新多久一次。
+#[cfg(feature = "screen")]
+const UPDATE_EVERY: Duration = Duration::from_secs(24 * 3600);
+/// 紧急修复电不够、没装成：多久以后再试。
+#[cfg(feature = "screen")]
+const UPDATE_RETRY: Duration = Duration::from_secs(30 * 60);
+/// 上次查到现在不到这么久，联上网不再查（开机时联网和开机 60 秒常常挨着）。
+#[cfg(feature = "screen")]
+const UPDATE_GAP: Duration = Duration::from_secs(10 * 60);
+
+/// 设备自己查更新：开机 60 秒后一次，联上网一次，以后每 24 小时一次。和屏上点的一次只做一件。
+#[cfg(feature = "screen")]
+fn update_auto_loop(h: qscreen::UpdateHandle, u: qcore::config::UpdateCfg, store: Arc<Store>, bus: Bus, one: Arc<tokio::sync::Mutex<()>>) {
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let mut last: Option<std::time::Instant> = None;
+        let mut next = tokio::time::Instant::now();
+        loop {
+            let kicked = tokio::select! {
+                _ = tokio::time::sleep_until(next) => false,
+                _ = UPDATE_KICK.notified() => true,
+            };
+            if kicked && last.is_some_and(|t| t.elapsed() < UPDATE_GAP) {
+                continue;
+            }
+            last = Some(std::time::Instant::now());
+            let retry = {
+                let _one = one.lock().await;
+                update_auto(&h, &u, &store, &bus).await
+            };
+            next = tokio::time::Instant::now() + if retry { UPDATE_RETRY } else { UPDATE_EVERY };
+        }
+    });
+}
+
+/// 自己查一次。最新的比这台新：屏上系统页那行写「有新版」。是紧急修复：在后台下好、写进另一个槽，
+/// 不出升级页，屏上等人空着时问重启（qscreen 的 update_ask_tick）。不自己重启。
+/// 电够才写（ADR 0053）。回 true 是紧急修复还没装上，过一会儿再试。
+#[cfg(feature = "screen")]
+async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, store: &Store, bus: &Bus) -> bool {
+    let Some(me) = qconsole::release::Ident::current(u, store) else { return false };
+    let mut skip = false;
+    h.update(|v| skip = v.installed || v.busy.is_some());
+    if skip {
+        return false;
+    }
+    let m = match qconsole::release::fetch(&u.url, &me).await {
+        Ok(m) => m,
+        Err(e) => {
+            println!("{DIM}自己查更新：{e:#}{RESET}");
+            return false;
+        }
+    };
+    let newer = qconsole::release::newer(&m.version, &me.version);
+    h.update(|v| {
+        v.latest = Some(m.version.clone());
+        v.newer = newer;
+        v.urgent = m.urgent;
+        v.notes = m.notes.clone();
+    });
+    if !newer || !m.urgent {
+        return false;
+    }
+    if !qscreen::power_ok() {
+        println!("{DIM}有紧急修复 {}，电不够，充上电再装{RESET}", m.version);
+        return true;
+    }
+    h.update(|v| {
+        v.background = true;
+        v.busy = Some("在升级…".into());
+        v.note.clear();
+    });
+    match qconsole::release::install(&u.url, &m, bus).await {
+        Ok(msg) => {
+            println!("{DIM}紧急修复在后台装好了：{msg}{RESET}");
+            h.update(|v| {
+                v.busy = None;
+                v.installed = true;
+            });
+            false
+        }
+        Err(e) => {
+            println!("{DIM}紧急修复没装成：{e:#}{RESET}");
+            h.update(|v| v.busy = None);
+            true
+        }
+    }
+}
+
 /// 屏上「系统更新」那行要做的事：查发布清单，或者装最新的（和控制台的 /api/update 一样）。结果写回屏上。
 /// 装的进度、写好了的那页走总线上的「升级」通知，和控制台推的一样。
 #[cfg(feature = "screen")]
@@ -993,10 +1126,14 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
     h.update(|v| {
         v.latest = Some(m.version.clone());
         v.newer = newer;
+        v.urgent = m.urgent;
+        v.notes = m.notes.clone();
     });
     if req == qscreen::UpdateReq::Check || !newer {
         return h.update(|v| v.busy = None);
     }
+    // 人点的：出升级页。
+    h.update(|v| v.background = false);
     match qconsole::release::install(&u.url, &m, bus).await {
         Ok(msg) => {
             println!("{DIM}屏上点的升级：{msg}{RESET}");
@@ -1091,7 +1228,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                             (Err(e), true) => format!("Connected to {ssid}, but not saved: {e:#}"),
                         };
                     });
-                    h.online(console.map(|(addr, code)| (format!("http://{}/", shown_addr(&addr)), code)));
+                    h.online(console.map(|(addr, code)| (console_url(&addr, info.ip), code)));
                     after_online(net, info.ip);
                 }
                 wifi::Joined::Failed { mut why, back } => {

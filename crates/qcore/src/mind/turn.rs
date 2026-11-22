@@ -14,6 +14,10 @@ use anyhow::Result;
 use serde_json::json;
 use tokio::sync::broadcast::Receiver;
 
+/// 回合被「全部停下」打断时留给下一个回合的一句：不留的话，模型看到上一句没答，会接着去答
+/// （2026-11-22 真模型：讲故事讲到一半停下，下一句问几点，它还想把故事讲完）。
+const HALTED: &str = "使用者说了「全部停下」，上面这件事不做了。不要接着做，也不用提它。";
+
 impl Mind {
     /// 问模型，直到回合停下。`background`：不是人在问，是事件来了让 agent 想一想。
     /// 它说的话不念，变成一张推的卡（按节奏放）；回"无"就什么都不发生；灯环也不转。
@@ -119,6 +123,7 @@ impl Mind {
             let Some(asked) = asked else {
                 rec.line(json!({ "type": "stop", "why": "halt" }));
                 log.outcome = "停下了".into();
+                messages.push(Message::Context(HALTED.into()));
                 return Ok(());
             };
             let (mut reply, model) = match asked {
@@ -183,6 +188,7 @@ impl Mind {
                     for rest in &reply.tool_calls[i..] {
                         messages.push(Message::Tool { call_id: rest.id.clone(), content: json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }).to_string() });
                     }
+                    messages.push(Message::Context(HALTED.into()));
                     return Ok(());
                 }
                 log.tools.push(call.name.clone());

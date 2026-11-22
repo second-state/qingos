@@ -35,7 +35,9 @@ impl Model for Slow {
             _ => None,
         });
         if said.as_deref() != Some("慢慢想一想吧") {
-            return Ok(ModelReply { text: Some("在。".into()), ..Default::default() });
+            // 上一个回合被停下了，模型要看得到：不然它会接着答那一句。
+            let halted = messages.iter().any(|m| matches!(m, Message::Context(t) if t.contains("全部停下")));
+            return Ok(ModelReply { text: Some(if halted { "知道停了。" } else { "在。" }.into()), ..Default::default() });
         }
         tokio::time::sleep(Duration::from_secs(2)).await;
         Ok(ModelReply { tool_calls: vec![ToolCall { id: "c1".into(), name: "t.move".into(), args: json!({}) }], ..Default::default() })
@@ -92,7 +94,7 @@ async fn halt_stops_a_turn_that_is_waiting_for_the_model() {
     pad.press(Button::A);
     hear(&mut rx, "继续", Duration::from_secs(1)).await;
     bus.emit(Event::Request("在吗朋友".into()));
-    hear(&mut rx, "在。", Duration::from_secs(1)).await;
+    hear(&mut rx, "知道停了", Duration::from_secs(1)).await;
     bus.emit(Event::Quit);
 }
 

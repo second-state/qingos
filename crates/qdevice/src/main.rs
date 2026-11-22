@@ -185,7 +185,8 @@ async fn main() -> Result<()> {
             factory: cfg.screen.factory,
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
         };
-        match qscreen::Face::start(opts, bus.clone(), keys.touch()) {
+        // 机身上的键（evdev 的游戏键、Long Mini 的三个键）在屏这头选中按钮：算实体键（ADR 0030）。手指点屏的不算。
+        match qscreen::Face::start(opts, bus.clone(), keys.touch(), keys.physical()) {
             Ok(f) => {
                 // app 起来以前记下屏多大：放不下 640×480 的真彩画面，写了 frame 的 app 起不来（ADR 0036）。
                 qmcp::full::set_screen(Some((f.size.0 as usize, f.size.1 as usize)));

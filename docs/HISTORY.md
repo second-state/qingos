@@ -1727,3 +1727,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - vibestudy 的 app `project`（需求卡 5 项、孩子定的分块、口述内容、逐页确认、孩子自己说出了几项）和 agent 包在它的仓库里。
   验了：开发机上 `scripts/day.sh` 全过；QEMU 里 `scripts/qemu-test.sh` 全过，开机日志里是 `agent 包 vibestudy@2026.11.21`。
 - 说出卡上按钮的字等于按那个按钮：孩子说「这页可以」，确认的是屏上那一页。`project` 确认完就翻到下一页，连说几次就能一页一页往下走。
+
+## 2026-11-22 Long Mini 的横屏和机身的键
+
+- qingos 的 Long Mini 支持合进了 main（dragon 说该合的就合）。合之前把 main 新的 13 个提交合进分支，全套检查、七场景彩排、两个产品的 QEMU 验收都过了。
+- 横屏 480×320：riscv64 内核把 DRM 和 virtio-gpu 编进去（从前是模块，QingOS 开机不装模块，屏起不来）。
+  机型 longmini 的屏打开了：板子上没有屏的驱动就不画（照桌屏的先例），QEMU 里 `QING_SCREEN=480x320` 画得出来。
+- **补了一个缺口：机身上的键在屏这头按的，从前不算实体键。** ADR 0030 定了游戏机的键算实体键、问人时 A 确认 B 取消，
+  可屏这头按的一律走触摸那一路。不可逆档只认实体键，所以掌机上、Long Mini 上按键确认删除都不认。现在：
+  - `qscreen::Face::start` 多一个口子：手指点屏的走触摸，十字键选中再按 A 的走实体键。
+  - 守门人在问、没出选中框时，A 直接确认，B 直接取消。不先选：选中框从页上第一个按钮起，可能落在问话卡上面别的卡上（QEMU 里试出来的）。
+- orakimini、vibestudy 的 QEMU 验收都接上 480×320 的屏，删东西的确认用模拟的机身键按，截图放各自的 `out/shots/`。
+- 云端出镜像下载不了字体：用这台机器上的 Noto Sans CJK 和 Inter 拆出来放进 `image/out/fonts`（LESSONS.md）。

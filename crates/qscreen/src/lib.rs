@@ -1024,7 +1024,10 @@ pub(crate) struct Hits {
 impl Face {
     /// 打开屏，开始跟着总线画。
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
-    pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad) -> Result<Face> {
+    /// `touch`：手指点屏按的按钮，算人在场，不算实体键。
+    /// `body`：机身上的键（十字键选中再按 A）按的按钮，算实体键（ADR 0030：游戏机、Long Mini 这类机身上的键）。
+    /// 不可逆档只认实体键（CONTEXT.md「实体键」）：只有屏、没有键的机型，这两个口子一样（都给 touch）。
+    pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad, body: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
@@ -1303,7 +1306,7 @@ impl Face {
             let landscape = qui::kit::is_landscape(size.0, size.1);
             let quiet = qcore::config::RhythmCfg { quiet_from: opts.quiet.0.clone(), quiet_to: opts.quiet.1.clone(), hold_while_talking: true };
             let bus3 = bus.clone();
-            let touch3 = touch.clone();
+            let body3 = body;
             let mut screen = screen;
             std::thread::Builder::new()
                 .name("qscreen".into())
@@ -1404,7 +1407,11 @@ impl Face {
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
-                            if v.calling.is_some() && v.sys == Sys::None && down & input::KEY_B != 0 {
+                            if !v.ask.is_empty() && v.focus.is_none() && v.sys == Sys::None && down & (input::KEY_A | input::KEY_B) != 0 {
+                                // 守门人在问、没出选中框：A 是确认，B 是取消（ADR 0030）。机身上的键，算实体键。
+                                // 不先让人用十字键选：选中框会从页上第一个按钮起，可能是问话卡上面别的卡。
+                                body3.press(if down & input::KEY_A != 0 { qcore::Button::A } else { qcore::Button::C });
+                            } else if v.calling.is_some() && v.sys == Sys::None && down & input::KEY_B != 0 {
                                 // 叫人的那层上按 B：接着玩。
                                 view::act(&mut v, view::Act::CallBack, &bus3, None);
                             } else if matches!(v.sys, Sys::InstallAsk { .. }) && v.focus.is_none() && down & input::KEY_A != 0 {
@@ -1435,7 +1442,8 @@ impl Face {
                                         v.focus = None;
                                     }
                                     if let view::Act::Key(b) = act {
-                                        touch3.press(b);
+                                        // 这一下是机身上的键按的：算实体键（ADR 0030）。
+                                        body3.press(b);
                                     } else {
                                         let st = store.lock().unwrap().clone();
                                         view::act(&mut v, act, &bus3, st.as_deref());

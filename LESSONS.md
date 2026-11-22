@@ -53,3 +53,7 @@
 
 - **开发机上起运行时，用的配置里不能有 `[net] dhcp = true`。** 设备的机型配置都写着它；拿来直接跑 `qing --config`，运行时会去配开发机的网卡。
   为什么：11-21 在云端用 orakimini 的机型配置起控制台，运行时报「网断了（eth0）」在那台机器上跑 DHCP，云端会话重启了两次。去掉 `[net]` 就好了（默认不管网）。
+
+- **云端会话出带屏的镜像，字体要自己备。** image/get-fonts.sh 从 GitHub 拉字体，云端的代理挡着，拉回来的是几百字节的错误页，屏起不来（「没找到字体」）。
+  这台机器的 /usr/share/fonts/opentype 下有 Noto Sans CJK（ttc）和 Inter（otf）：用 fontTools 从 ttc 里拆出 SC 那一款存成 NotoSansSC-*.otf，
+  Inter 用 image/font-subset.py 裁成 Inter-*.ttf、InterDisplay-*.ttf，放进 image/out/fonts。Mac 上不用管，get-fonts.sh 拉得到（2026-11-22）。

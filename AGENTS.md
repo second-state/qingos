@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-22）
+## 现在到哪了（2026-11-23）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -68,7 +68,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   第 4 步：记忆分类别（agent 包的 `[[topic]]`、`qing.recall`）。第 5 步：Skill（agent 包的 `skills/`、`qing.skill`）。
   第 6 步：工作区（ADR 0054），四个系统能力在隔离的进程里跑命令、读写文件。产品配置写了 `[workspace]` 才有，出镜像时带工具盘。
   arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`）。板子 rg34xxsp 和 x86 的内核没加。真板子上没跑过。
-  下一步：orakimini 的产品配置写 `[workspace]`，在 Long Mini 上试。真模型下看回合用 `scripts/agent-check.sh anthropic`。
+  orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。下一步：在 Long Mini 上试，真模型下试。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
 
 坑：

@@ -1,0 +1,27 @@
+--- a/drivers/power/supply/axp20x_usb_power.c
++++ b/drivers/power/supply/axp20x_usb_power.c
+@@ -1041,6 +1041,24 @@
+ 		msleep(50);
+ 		regmap_read(power->regmap, AXP717_TYPEC_CC_STATUS, &cc);
+ 		dev_info(&pdev->dev, "qing: type-c sink on, cc status 0x%02x\n", cc);
++	}
++
++	/*
++	 * QingOS: put the Type-C CC logic back to what the efuse gives
++	 * (CC detection off, port mode disabled). These registers keep
++	 * their value across a reboot, so a kernel that only stops
++	 * setting them is not enough after "qing,typec-sink" was used.
++	 */
++	if (device_property_read_bool(&pdev->dev, "qing,typec-off")) {
++		ret = regmap_update_bits(power->regmap,
++					 AXP717_TYPEC_CC_MODE_CONTROL,
++					 GENMASK(1, 0), 0x0);
++		if (!ret)
++			ret = regmap_update_bits(power->regmap,
++						 AXP717_MODULE_EN_CONTROL_1,
++						 BIT(3), 0);
++		if (ret)
++			return ret;
+ 	}
+ 
+ 	psy_cfg.fwnode = dev_fwnode(&pdev->dev);

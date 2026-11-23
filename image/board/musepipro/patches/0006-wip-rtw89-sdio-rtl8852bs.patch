@@ -1,0 +1,1666 @@
+diff --git a/drivers/net/wireless/realtek/rtw89/Kconfig b/drivers/net/wireless/realtek/rtw89/Kconfig
+index 7c678dd1f..24811ce8c 100644
+--- a/drivers/net/wireless/realtek/rtw89/Kconfig
++++ b/drivers/net/wireless/realtek/rtw89/Kconfig
+@@ -20,6 +20,9 @@ config RTW89_PCI
+ config RTW89_USB
+ 	tristate
+ 
++config RTW89_SDIO
++	tristate
++
+ config RTW89_8851B
+ 	tristate
+ 
+@@ -112,6 +115,18 @@ config RTW89_8852BU
+ 
+ 	  802.11ax USB wireless network (Wi-Fi 6) adapter
+ 
++config RTW89_8852BS
++	tristate "Realtek 8852BS SDIO wireless network (Wi-Fi 6) adapter"
++	depends on MMC
++	select RTW89_CORE
++	select RTW89_SDIO
++	select RTW89_8852B
++	select RTW89_8852B_COMMON
++	help
++	  Select this option will enable support for 8852BS chipset
++
++	  802.11ax SDIO wireless network (Wi-Fi 6) adapter
++
+ config RTW89_8852BTE
+ 	tristate "Realtek 8852BE-VT PCI wireless network (Wi-Fi 6) adapter"
+ 	depends on PCI
+diff --git a/drivers/net/wireless/realtek/rtw89/Makefile b/drivers/net/wireless/realtek/rtw89/Makefile
+index a85b77853..9758a6e2a 100644
+--- a/drivers/net/wireless/realtek/rtw89/Makefile
++++ b/drivers/net/wireless/realtek/rtw89/Makefile
+@@ -61,6 +61,9 @@ rtw89_8852be-objs := rtw8852be.o
+ obj-$(CONFIG_RTW89_8852BU) += rtw89_8852bu.o
+ rtw89_8852bu-objs := rtw8852bu.o
+ 
++obj-$(CONFIG_RTW89_8852BS) += rtw89_8852bs.o
++rtw89_8852bs-objs := rtw8852bs.o
++
+ obj-$(CONFIG_RTW89_8852BT) += rtw89_8852bt.o
+ rtw89_8852bt-objs := rtw8852bt.o \
+ 		    rtw8852bt_rfk.o \
+@@ -108,3 +111,6 @@ rtw89_pci-y := pci.o pci_be.o
+ obj-$(CONFIG_RTW89_USB) += rtw89_usb.o
+ rtw89_usb-y := usb.o
+ 
++obj-$(CONFIG_RTW89_SDIO) += rtw89_sdio.o
++rtw89_sdio-y := sdio.o
++
+diff --git a/drivers/net/wireless/realtek/rtw89/core.c b/drivers/net/wireless/realtek/rtw89/core.c
+index 397ebbfca..88bca7d18 100644
+--- a/drivers/net/wireless/realtek/rtw89/core.c
++++ b/drivers/net/wireless/realtek/rtw89/core.c
+@@ -7468,7 +7468,8 @@ static int rtw89_core_register_hw(struct rtw89_dev *rtwdev)
+ 	int ret;
+ 	int tx_headroom = IEEE80211_HT_CTL_LEN;
+ 
+-	if (rtwdev->hci.type == RTW89_HCI_TYPE_USB)
++	if (rtwdev->hci.type == RTW89_HCI_TYPE_USB ||
++	    rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
+ 		tx_headroom += chip->txwd_body_size + chip->txwd_info_size;
+ 
+ 	hw->vif_data_size = struct_size_t(struct rtw89_vif, links_inst, n);
+diff --git a/drivers/net/wireless/realtek/rtw89/core.h b/drivers/net/wireless/realtek/rtw89/core.h
+index 2b21d969e..7e979e56e 100644
+--- a/drivers/net/wireless/realtek/rtw89/core.h
++++ b/drivers/net/wireless/realtek/rtw89/core.h
+@@ -5872,6 +5872,7 @@ struct rtw89_board_variant {
+ union rtw89_bus_info {
+ 	const struct rtw89_pci_info *pci;
+ 	const struct rtw89_usb_info *usb;
++	const struct rtw89_sdio_info *sdio;
+ };
+ 
+ struct rtw89_driver_info {
+diff --git a/drivers/net/wireless/realtek/rtw89/mac.c b/drivers/net/wireless/realtek/rtw89/mac.c
+index df396fbfc..20a8db6f7 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac.c
++++ b/drivers/net/wireless/realtek/rtw89/mac.c
+@@ -1751,6 +1751,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.wde_size22_v1 = {RTW89_WDE_PG_128, 384, 0, 0,},
+ 	.wde_size23 = {RTW89_WDE_PG_64, 1022, 2,},
+ 	/* 8852B USB2.0/USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.wde_size13 = {RTW89_WDE_PG_64, 126, 2,},
+ 	.wde_size30 = {RTW89_WDE_PG_64, 220, 36,},
+ 	/* 8852C USB2.0 */
+ 	.wde_size31 = {RTW89_WDE_PG_64, 384, 0,},
+@@ -1784,6 +1786,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.ple_size27 = {RTW89_PLE_PG_128, 1396, 12,},
+ 	.ple_size29_v1 = {RTW89_PLE_PG_128, 1895, 182, 49152,},
+ 	/* 8852B USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.ple_size13 = {RTW89_PLE_PG_128, 688, 16,},
+ 	.ple_size31 = {RTW89_PLE_PG_128, 1392, 16,},
+ 	/* 8852C USB2.0 */
+ 	.ple_size34 = {RTW89_PLE_PG_128, 3374, 18,},
+@@ -1815,6 +1819,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.wde_qt23 = {958, 48, 0, 16,},
+ 	.wde_qt23_v1 = {371, 3, 0, 10,},
+ 	/* 8852B USB2.0/USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.wde_qt12 = {112, 8, 0, 6,},
+ 	.wde_qt30 = {210, 2, 0, 8,},
+ 	/* 8852C USB2.0 */
+ 	.wde_qt31 = {338, 6, 0, 40,},
+@@ -1848,6 +1854,9 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.ple_qt26 = {2654, 0, 1134, 48, 64, 13, 1478, 0, 64, 128, 120, 0,},
+ 	/* 8852B USB3.0 SCC turbo */
+ 	.ple_qt27 = {1040, 0, 16, 48, 13, 13, 178, 0, 32, 14, 8, 0,},
++	/* 8852B SDIO SCC */
++	.ple_qt34 = {320, 0, 16, 16, 26, 0, 178, 0, 16, 1, 8, 0,},
++	.ple_qt35 = {320, 0, 123, 16, 133, 0, 285, 0, 123, 1, 24, 0,},
+ 	.ple_qt28 = {1040, 0, 32, 48, 43, 13, 208, 0, 62, 14, 24, 0,},
+ 	/* USB 52C USB3.0 */
+ 	.ple_qt42 = {1068, 0, 16, 48, 4, 13, 178, 0, 16, 1, 8, 16, 0,},
+diff --git a/drivers/net/wireless/realtek/rtw89/mac.h b/drivers/net/wireless/realtek/rtw89/mac.h
+index 8419bcd39..38813c9e1 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac.h
++++ b/drivers/net/wireless/realtek/rtw89/mac.h
+@@ -948,6 +948,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_dle_size wde_size19;
+ 	const struct rtw89_dle_size wde_size22_v1;
+ 	const struct rtw89_dle_size wde_size23;
++	const struct rtw89_dle_size wde_size13;
+ 	const struct rtw89_dle_size wde_size30;
+ 	const struct rtw89_dle_size wde_size31;
+ 	const struct rtw89_dle_size ple_size0;
+@@ -968,6 +969,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_dle_size ple_size22_v1;
+ 	const struct rtw89_dle_size ple_size27;
+ 	const struct rtw89_dle_size ple_size29_v1;
++	const struct rtw89_dle_size ple_size13;
+ 	const struct rtw89_dle_size ple_size31;
+ 	const struct rtw89_dle_size ple_size34;
+ 	const struct rtw89_wde_quota wde_qt0;
+@@ -987,6 +989,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_wde_quota wde_qt19_v1;
+ 	const struct rtw89_wde_quota wde_qt23;
+ 	const struct rtw89_wde_quota wde_qt23_v1;
++	const struct rtw89_wde_quota wde_qt12;
+ 	const struct rtw89_wde_quota wde_qt30;
+ 	const struct rtw89_wde_quota wde_qt31;
+ 	const struct rtw89_ple_quota ple_qt0;
+@@ -1008,6 +1011,8 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_ple_quota ple_qt25;
+ 	const struct rtw89_ple_quota ple_qt26;
+ 	const struct rtw89_ple_quota ple_qt27;
++	const struct rtw89_ple_quota ple_qt34;
++	const struct rtw89_ple_quota ple_qt35;
+ 	const struct rtw89_ple_quota ple_qt28;
+ 	const struct rtw89_ple_quota ple_qt42;
+ 	const struct rtw89_ple_quota ple_qt43;
+diff --git a/drivers/net/wireless/realtek/rtw89/mac80211.c b/drivers/net/wireless/realtek/rtw89/mac80211.c
+index c1be69a3c..98b0bf6e0 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -98,7 +98,9 @@ static int rtw89_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
+ 	    !rtwdev->scanning)
+ 		rtw89_enter_ips(rtwdev);
+ 
+-	if (changed & IEEE80211_CONF_CHANGE_MONITOR)
++	/* redone by rtw89_core_start() when the MAC is powered on again */
++	if ((changed & IEEE80211_CONF_CHANGE_MONITOR) &&
++	    test_bit(RTW89_FLAG_POWERON, rtwdev->flags))
+ 		rtw89_physts_parsing_init(rtwdev);
+ 
+ 	return 0;
+diff --git a/drivers/net/wireless/realtek/rtw89/phy.c b/drivers/net/wireless/realtek/rtw89/phy.c
+index c78107e92..d43e9a85a 100644
+--- a/drivers/net/wireless/realtek/rtw89/phy.c
++++ b/drivers/net/wireless/realtek/rtw89/phy.c
+@@ -4007,7 +4007,8 @@ int ____rtw89_phy_rfk_report_wait(struct rtw89_dev *rtwdev, const char *rfk_name
+ 	 * calibrations take longer than on PCIe. Apply a 4x multiplier
+ 	 * to avoid spurious timeouts.
+ 	 */
+-	if (rtwdev->hci.type == RTW89_HCI_TYPE_USB)
++	if (rtwdev->hci.type == RTW89_HCI_TYPE_USB ||
++	    rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
+ 		ms *= 4;
+ 
+ 	/* Since we can't receive C2H event during SER, use a fixed delay. */
+diff --git a/drivers/net/wireless/realtek/rtw89/reg.h b/drivers/net/wireless/realtek/rtw89/reg.h
+index abeeb6100..bf6b55373 100644
+--- a/drivers/net/wireless/realtek/rtw89/reg.h
++++ b/drivers/net/wireless/realtek/rtw89/reg.h
+@@ -21,6 +21,7 @@
+ #define R_AX_SYS_PW_CTRL 0x0004
+ #define B_AX_SOP_ASWRM BIT(31)
+ #define B_AX_SOP_PWMM_DSWR BIT(29)
++#define B_AX_SOP_EASWR BIT(30)
+ #define B_AX_SOP_EDSWR BIT(28)
+ #define B_AX_XTAL_OFF_A_DIE BIT(22)
+ #define B_AX_DIS_WLBT_PDNSUSEN_SOPC BIT(18)
+@@ -126,6 +127,7 @@
+ #define B_AX_LTE_MUX_CTRL_PATH BIT(26)
+ 
+ #define R_AX_HCI_OPT_CTRL 0x0074
++#define B_AX_SDIO_DATA_PAD_SMT BIT(19)
+ #define BIT_WAKE_CTRL_V1 BIT(23)
+ #define BIT_WAKE_CTRL BIT(5)
+ 
+@@ -1075,6 +1077,7 @@
+ #define B_AX_DISPATCHER_CH_SEL_MASK GENMASK(3, 0)
+ 
+ #define R_AX_RXDMA_SETTING 0x8908
++#define B_AX_PLE_BURST_READ BIT(24)
+ #define B_AX_BULK_SIZE GENMASK(1, 0)
+ #define USB11_BULKSIZE 0x2
+ #define USB2_BULKSIZE 0x1
+@@ -2140,6 +2143,41 @@
+ #define B_AX_FSM_MON_UPD BIT(15)
+ #define B_AX_FSM_PAR_MASK GENMASK(14, 0)
+ 
++#define R_AX_SDIO_TX_CTRL 0x1000
++#define B_AX_CMD53_TX_FORMAT BIT(13)
++#define B_AX_RXINT_READ_MASK_DIS BIT(3)
++
++#define R_AX_SDIO_INDIRECT_ADDR 0x1040
++#define B_AX_INDIRECT_RDY BIT(31)
++#define R_AX_SDIO_INDIRECT_DATA 0x1044
++#define R_AX_SDIO_INDIRECT_CTRL 0x1048
++#define B_AX_INDIRECT_REG_R BIT(3)
++#define B_AX_INDIRECT_REG_W BIT(2)
++#define B_AX_INDIRECT_REG_SIZE_MASK GENMASK(1, 0)
++
++#define R_AX_SDIO_BUS_CTRL 0x1084
++#define B_AX_HCI_RESUME_RDY BIT(17)
++#define B_AX_HCI_SUS_REQ BIT(16)
++#define B_AX_EN_RPT_TXCRC BIT(9)
++
++#define R_AX_SDIO_HIMR 0x1100
++#define B_AX_RX_REQUEST_INT_EN BIT(0)
++
++#define R_AX_SDIO_HISR 0x1104
++#define B_AX_RX_REQUEST_INT BIT(0)
++
++#define R_AX_SDIO_RX_REQ_LEN 0x1108
++#define B_AX_RX_REQ_LEN_MASK GENMASK(17, 0)
++
++#define R_AX_SDIO_TXPG_WP 0x1110
++#define B_AX_SDIO_ACH12_AVAL_PG_MASK GENMASK(28, 16)
++#define B_AX_SDIO_WP_AVAL_PG_MASK GENMASK(12, 0)
++
++/* used WDE pages, two channels per register */
++#define R_AX_SDIO_TXPG_0 0x1114
++#define B_AX_SDIO_ACH_ODD_USE_PG_MASK GENMASK(28, 16)
++#define B_AX_SDIO_ACH_EVEN_USE_PG_MASK GENMASK(12, 0)
++
+ #define R_AX_CMAC_REG_START 0xC000
+ 
+ #define R_AX_CMAC_FUNC_EN 0xC000
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852b.c b/drivers/net/wireless/realtek/rtw89/rtw8852b.c
+index 356623341..0c8ef7756 100644
+--- a/drivers/net/wireless/realtek/rtw89/rtw8852b.c
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852b.c
+@@ -91,6 +91,48 @@ static const struct rtw89_hfc_param_ini rtw8852b_hfc_param_ini_usb[] = {
+ 	[RTW89_QTA_INVALID] = {NULL},
+ };
+ 
++static const struct rtw89_hfc_prec_cfg rtw8852b_hfc_preccfg_sdio = {
++	1, /* CH 0-11 pre-cost */
++	40, /* H2C pre-cost */
++	0, /* WP CH 0-7 pre-cost */
++	0, /* WP CH 8-11 pre-cost */
++	1, /* CH 0-11 full condition */
++	1, /* H2C full condition */
++	1, /* WP CH 0-7 full condition */
++	1, /* WP CH 8-11 full condition */
++};
++
++static const struct rtw89_hfc_ch_cfg rtw8852b_hfc_chcfg_sdio[] = {
++	{2, 102, grp_0}, /* ACH 0 */
++	{2, 102, grp_0}, /* ACH 1 */
++	{2, 102, grp_0}, /* ACH 2 */
++	{2, 102, grp_0}, /* ACH 3 */
++	{0, 0, grp_1}, /* ACH 4 */
++	{0, 0, grp_1}, /* ACH 5 */
++	{0, 0, grp_1}, /* ACH 6 */
++	{0, 0, grp_1}, /* ACH 7 */
++	{2, 102, grp_0}, /* B0MGQ */
++	{2, 102, grp_0}, /* B0HIQ */
++	{0, 0, grp_1}, /* B1MGQ */
++	{0, 0, grp_1}, /* B1HIQ */
++	{40, 0, 0} /* FWCMDQ */
++};
++
++static const struct rtw89_hfc_pub_cfg rtw8852b_hfc_pubcfg_sdio = {
++	112, /* Group 0 */
++	0, /* Group 1 */
++	112, /* Public Max */
++	0 /* WP threshold */
++};
++
++static const struct rtw89_hfc_param_ini rtw8852b_hfc_param_ini_sdio[] = {
++	[RTW89_QTA_SCC] = {rtw8852b_hfc_chcfg_sdio, &rtw8852b_hfc_pubcfg_sdio,
++			   &rtw8852b_hfc_preccfg_sdio, RTW89_HCIFC_SDIO},
++	[RTW89_QTA_DLFW] = {NULL, NULL,
++			    &rtw8852b_hfc_preccfg_sdio, RTW89_HCIFC_SDIO},
++	[RTW89_QTA_INVALID] = {NULL},
++};
++
+ static const struct rtw89_dle_mem rtw8852b_dle_mem_pcie[] = {
+ 	[RTW89_QTA_SCC] = {RTW89_QTA_SCC, &rtw89_mac_size.wde_size7,
+ 			   &rtw89_mac_size.ple_size6, &rtw89_mac_size.wde_qt7,
+@@ -121,6 +163,19 @@ static const struct rtw89_dle_mem rtw8852b_dle_mem_usb3[] = {
+ 			       NULL},
+ };
+ 
++static const struct rtw89_dle_mem rtw8852b_dle_mem_sdio[] = {
++	[RTW89_QTA_SCC] = {RTW89_QTA_SCC, &rtw89_mac_size.wde_size13,
++			   &rtw89_mac_size.ple_size13, &rtw89_mac_size.wde_qt12,
++			   &rtw89_mac_size.wde_qt12, &rtw89_mac_size.ple_qt34,
++			   &rtw89_mac_size.ple_qt35},
++	[RTW89_QTA_DLFW] = {RTW89_QTA_DLFW, &rtw89_mac_size.wde_size9,
++			    &rtw89_mac_size.ple_size8, &rtw89_mac_size.wde_qt4,
++			    &rtw89_mac_size.wde_qt4, &rtw89_mac_size.ple_qt13,
++			    &rtw89_mac_size.ple_qt13},
++	[RTW89_QTA_INVALID] = {RTW89_QTA_INVALID, NULL, NULL, NULL, NULL, NULL,
++			       NULL},
++};
++
+ static const u32 rtw8852b_h2c_regs[RTW89_H2CREG_MAX] = {
+ 	R_AX_H2CREG_DATA0, R_AX_H2CREG_DATA1,  R_AX_H2CREG_DATA2,
+ 	R_AX_H2CREG_DATA3
+@@ -389,11 +444,23 @@ static int rtw8852b_pwr_on_func(struct rtw89_dev *rtwdev)
+ 
+ 	rtw8852b_pwr_sps_ana(rtwdev);
+ 
++	if (rtwdev->hci.type == RTW89_HCI_TYPE_SDIO) {
++		rtw89_write32_clr(rtwdev, R_AX_SDIO_BUS_CTRL, B_AX_HCI_SUS_REQ);
++
++		ret = read_poll_timeout(rtw89_read32, val32,
++					val32 & B_AX_HCI_RESUME_RDY,
++					1000, 20000, false, rtwdev,
++					R_AX_SDIO_BUS_CTRL);
++		if (ret)
++			return ret;
++	}
++
+ 	rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_AFSM_WLSUS_EN |
+ 						    B_AX_AFSM_PCIE_SUS_EN);
+ 	rtw89_write32_set(rtwdev, R_AX_SYS_PW_CTRL, B_AX_DIS_WLBT_PDNSUSEN_SOPC);
+ 	rtw89_write32_set(rtwdev, R_AX_WLLPS_CTRL, B_AX_DIS_WLBT_LPSEN_LOPC);
+-	rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_APDM_HPDN);
++	if (rtwdev->hci.type != RTW89_HCI_TYPE_SDIO)
++		rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_APDM_HPDN);
+ 	rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_APFM_SWLPS);
+ 
+ 	ret = read_poll_timeout(rtw89_read32, val32, val32 & B_AX_RDY_SYSPWR,
+@@ -516,6 +583,10 @@ static int rtw8852b_pwr_off_func(struct rtw89_dev *rtwdev)
+ 	u32 val32;
+ 	int ret;
+ 
++	/* SDIO cannot use direct register access while the MAC powers down */
++	if (rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
++		clear_bit(RTW89_FLAG_POWERON, rtwdev->flags);
++
+ 	rtw8852b_pwr_sps_ana(rtwdev);
+ 
+ 	ret = rtw89_mac_write_xtal_si(rtwdev, XTAL_SI_ANAPAR_WL, XTAL_SI_RFC2RF,
+@@ -571,19 +642,26 @@ static int rtw8852b_pwr_off_func(struct rtw89_dev *rtwdev)
+ 		rtw89_write32(rtwdev, R_AX_WLLPS_CTRL, SW_LPS_OPTION);
+ 	else if (rtwdev->hci.type == RTW89_HCI_TYPE_USB)
+ 		rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_SOP_EDSWR);
++	else if (rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
++		rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_SOP_EDSWR |
++							    B_AX_SOP_EASWR);
+ 
+ 	rtw89_write32_set(rtwdev, R_AX_SYS_SWR_CTRL1, B_AX_SYM_CTRL_SPS_PWMFREQ);
+ 	rtw89_write32_mask(rtwdev, R_AX_SPS_DIG_ON_CTRL0, B_AX_REG_ZCDC_H_MASK, 0x3);
+ 
+ 	if (rtwdev->hci.type == RTW89_HCI_TYPE_PCIE) {
+ 		rtw89_write32_set(rtwdev, R_AX_SYS_PW_CTRL, B_AX_APFM_SWLPS);
+-	} else if (rtwdev->hci.type == RTW89_HCI_TYPE_USB) {
++	} else if (rtwdev->hci.type == RTW89_HCI_TYPE_USB ||
++		   rtwdev->hci.type == RTW89_HCI_TYPE_SDIO) {
+ 		val32 = rtw89_read32(rtwdev, R_AX_SYS_PW_CTRL);
+ 		val32 &= ~B_AX_AFSM_PCIE_SUS_EN;
+ 		val32 |= B_AX_AFSM_WLSUS_EN;
+ 		rtw89_write32(rtwdev, R_AX_SYS_PW_CTRL, val32);
+ 	}
+ 
++	if (rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
++		rtw89_write32_set(rtwdev, R_AX_SDIO_BUS_CTRL, B_AX_HCI_SUS_REQ);
++
+ 	return 0;
+ }
+ 
+@@ -889,7 +967,7 @@ static const struct rtw89_chip_ops rtw8852b_chip_ops = {
+ 	.fill_txdesc_fwcmd	= rtw89_core_fill_txdesc,
+ 	.get_ch_dma		= {rtw89_core_get_ch_dma,
+ 				   rtw89_core_get_ch_dma,
+-				   NULL,},
++				   rtw89_core_get_ch_dma,},
+ 	.cfg_ctrl_path		= rtw89_mac_cfg_ctrl_path,
+ 	.mac_cfg_gnt		= rtw89_mac_cfg_gnt,
+ 	.stop_sch_tx		= rtw89_mac_stop_sch_tx,
+@@ -959,11 +1037,11 @@ const struct rtw89_chip_info rtw8852b_chip_info = {
+ 		.hfc_param_ini	= {rtw8852b_hfc_param_ini_pcie,
+ 				   rtw8852b_hfc_param_ini_usb,
+ 				   rtw8852b_hfc_param_ini_usb,
+-				   NULL},
++				   rtw8852b_hfc_param_ini_sdio},
+ 		.dle_mem	= {rtw8852b_dle_mem_pcie,
+ 				   rtw8852b_dle_mem_usb3,
+ 				   rtw8852b_dle_mem_usb3,
+-				   NULL},
++				   rtw8852b_dle_mem_sdio},
+ 	},
+ 	.wde_qempty_acq_grpnum	= 4,
+ 	.wde_qempty_mgq_grpsel	= 4,
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852b_common.c b/drivers/net/wireless/realtek/rtw89/rtw8852b_common.c
+index 7c68260dc..5460fe149 100644
+--- a/drivers/net/wireless/realtek/rtw89/rtw8852b_common.c
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852b_common.c
+@@ -258,6 +258,9 @@ static int __rtw8852bx_read_efuse(struct rtw89_dev *rtwdev, u8 *log_map,
+ 	case RTW89_HCI_TYPE_USB:
+ 		ether_addr_copy(efuse->addr, map->u.mac_addr);
+ 		break;
++	case RTW89_HCI_TYPE_SDIO:
++		ether_addr_copy(efuse->addr, map->s.mac_addr);
++		break;
+ 	default:
+ 		return -EOPNOTSUPP;
+ 	}
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852b_common.h b/drivers/net/wireless/realtek/rtw89/rtw8852b_common.h
+index 3dce5422f..17d3da8e7 100644
+--- a/drivers/net/wireless/realtek/rtw89/rtw8852b_common.h
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852b_common.h
+@@ -26,6 +26,11 @@ struct rtw8852bx_e_efuse {
+ 	u8 mac_addr[ETH_ALEN];
+ };
+ 
++struct rtw8852bx_s_efuse {
++	u8 rsvd[0x1a];
++	u8 mac_addr[ETH_ALEN];
++};
++
+ struct rtw8852bx_tssi_offset {
+ 	u8 cck_tssi[TSSI_CCK_CH_GROUP_NUM];
+ 	u8 bw40_tssi[TSSI_MCS_2G_CH_GROUP_NUM];
+@@ -89,6 +94,7 @@ struct rtw8852bx_efuse {
+ 	union {
+ 		struct rtw8852bx_u_efuse u;
+ 		struct rtw8852bx_e_efuse e;
++		struct rtw8852bx_s_efuse s;
+ 	};
+ } __packed;
+ 
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852bs.c b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
+new file mode 100644
+index 000000000..cfbc39b30
+--- /dev/null
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
++/* Copyright(c) 2026  QingOS
++ */
++
++#include <linux/mmc/sdio_func.h>
++#include <linux/mmc/sdio_ids.h>
++#include <linux/module.h>
++#include "rtw8852b.h"
++#include "reg.h"
++#include "sdio.h"
++
++static const struct rtw89_sdio_info rtw8852b_sdio_info = {
++	.local_reg_start	= 0x1000,
++	.local_reg_end		= 0x1F00,
++	/*
++	 * 0x10000 and up is also the TX FIFO. Register access there has to be
++	 * exactly 4 bytes wide, which is what tells the two apart.
++	 */
++	.wlan_reg_end		= 0x1FFFF,
++	.indirect_addr		= R_AX_SDIO_INDIRECT_ADDR,
++	.indirect_data		= R_AX_SDIO_INDIRECT_DATA,
++	.indirect_ctrl		= R_AX_SDIO_INDIRECT_CTRL,
++};
++
++static const struct rtw89_driver_info rtw89_8852bs_info = {
++	.chip = &rtw8852b_chip_info,
++	.variant = NULL,
++	.board = NULL,
++	.quirks = NULL,
++	.dev_id_quirks = 0,
++	.bus = {
++		.sdio = &rtw8852b_sdio_info,
++	}
++};
++
++static const struct sdio_device_id rtw_8852bs_id_table[] = {
++	{
++		SDIO_DEVICE(SDIO_VENDOR_ID_REALTEK,
++			    SDIO_DEVICE_ID_REALTEK_RTW8852BS),
++		.driver_data = (kernel_ulong_t)&rtw89_8852bs_info,
++	},
++	{}
++};
++MODULE_DEVICE_TABLE(sdio, rtw_8852bs_id_table);
++
++static struct sdio_driver rtw_8852bs_driver = {
++	.name = KBUILD_MODNAME,
++	.id_table = rtw_8852bs_id_table,
++	.probe = rtw89_sdio_probe,
++	.remove = rtw89_sdio_remove,
++};
++module_sdio_driver(rtw_8852bs_driver);
++
++MODULE_DESCRIPTION("Realtek 802.11ax wireless 8852BS driver");
++MODULE_LICENSE("Dual BSD/GPL");
+diff --git a/drivers/net/wireless/realtek/rtw89/sdio.c b/drivers/net/wireless/realtek/rtw89/sdio.c
+new file mode 100644
+index 000000000..9089c5f0e
+--- /dev/null
++++ b/drivers/net/wireless/realtek/rtw89/sdio.c
+@@ -0,0 +1,1055 @@
++// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
++/* Copyright(c) 2026  QingOS
++ */
++
++#include <linux/mmc/sdio_func.h>
++#include <linux/module.h>
++#include <linux/unaligned.h>
++
++#include "debug.h"
++#include "mac.h"
++#include "phy.h"
++#include "reg.h"
++#include "sdio.h"
++
++/* The helpers below expect the caller to hold sdio_claim_host(). */
++
++static u8 rtw89_sdio_cmd52_read8(struct rtw89_dev *rtwdev, u32 addr)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	int ret;
++	u8 val;
++
++	val = sdio_readb(rtwsdio->func, addr & RTW89_SDIO_ADDR_MASK, &ret);
++	if (ret)
++		rtw89_warn(rtwdev, "sdio read8 failed (%#x): %d\n", addr, ret);
++
++	return val;
++}
++
++static void rtw89_sdio_cmd52_write8(struct rtw89_dev *rtwdev, u32 addr, u8 val)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	int ret;
++
++	sdio_writeb(rtwsdio->func, val, addr & RTW89_SDIO_ADDR_MASK, &ret);
++	if (ret)
++		rtw89_warn(rtwdev, "sdio write8 failed (%#x): %d\n", addr, ret);
++}
++
++static u32 rtw89_sdio_cmd53_read(struct rtw89_dev *rtwdev, u32 addr, u8 size)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct sdio_func *func = rtwsdio->func;
++	u32 val = 0;
++	int ret;
++
++	addr &= RTW89_SDIO_ADDR_MASK;
++
++	/* only 4 byte wide CMD53 is used on registers */
++	val = sdio_readl(func, addr, &ret);
++	if (size < 4)
++		val &= GENMASK(size * 8 - 1, 0);
++
++	if (ret)
++		rtw89_warn(rtwdev, "sdio read%u failed (%#x): %d\n",
++			   size * 8, addr, ret);
++
++	return val;
++}
++
++static void rtw89_sdio_cmd53_write32(struct rtw89_dev *rtwdev, u32 addr, u32 val)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	int ret;
++
++	sdio_writel(rtwsdio->func, val, addr & RTW89_SDIO_ADDR_MASK, &ret);
++	if (ret)
++		rtw89_warn(rtwdev, "sdio write32 failed (%#x): %d\n", addr, ret);
++}
++
++static bool rtw89_sdio_poweron(struct rtw89_dev *rtwdev)
++{
++	return test_bit(RTW89_FLAG_POWERON, rtwdev->flags);
++}
++
++static bool rtw89_sdio_is_local_reg(struct rtw89_dev *rtwdev, u32 addr)
++{
++	const struct rtw89_sdio_info *info = rtw89_sdio_priv(rtwdev)->info;
++
++	return addr >= info->local_reg_start && addr < info->local_reg_end;
++}
++
++/* BB and RF registers do not respond while the MAC is powered off */
++static bool rtw89_sdio_reg_unreachable(struct rtw89_dev *rtwdev, u32 addr)
++{
++	return !rtw89_sdio_poweron(rtwdev) &&
++	       addr >= rtwdev->chip->phy_def->cr_base;
++}
++
++static bool rtw89_sdio_is_wlan_reg(struct rtw89_dev *rtwdev, u32 addr)
++{
++	const struct rtw89_sdio_info *info = rtw89_sdio_priv(rtwdev)->info;
++
++	return addr <= info->wlan_reg_end;
++}
++
++static void rtw89_sdio_indirect_wait(struct rtw89_dev *rtwdev, u32 addr)
++{
++	const struct rtw89_sdio_info *info = rtw89_sdio_priv(rtwdev)->info;
++	int cnt;
++
++	for (cnt = 0; cnt < RTW89_SDIO_INDIRECT_POLL_CNT; cnt++) {
++		if (rtw89_sdio_cmd52_read8(rtwdev, info->indirect_addr + 3) &
++		    BIT(7))
++			return;
++	}
++
++	if (printk_ratelimit())
++		rtw89_warn(rtwdev, "sdio indirect access timeout (%#x)\n", addr);
++}
++
++/*
++ * After power off the chip is told to suspend its SDIO interface. MAC
++ * registers do not answer until it is resumed again.
++ */
++static void rtw89_sdio_leave_suspend(struct rtw89_dev *rtwdev)
++{
++	u32 addr = R_AX_SDIO_BUS_CTRL + 2;
++	int cnt;
++	u8 val;
++
++	val = rtw89_sdio_cmd52_read8(rtwdev, addr);
++	if (!(val & (B_AX_HCI_SUS_REQ >> 16)))
++		return;
++
++	rtw89_sdio_cmd52_write8(rtwdev, addr, val & ~(B_AX_HCI_SUS_REQ >> 16));
++
++	for (cnt = 0; cnt < 10000; cnt++) {
++		val = rtw89_sdio_cmd52_read8(rtwdev, addr);
++		if (val & (B_AX_HCI_RESUME_RDY >> 16))
++			return;
++	}
++
++	rtw89_warn(rtwdev, "sdio interface did not resume\n");
++}
++
++/*
++ * Registers outside of the SDIO local range cannot be reached directly while
++ * the MAC is powered off, and registers above wlan_reg_end can never be
++ * reached directly. Those go through the indirect address/data/control
++ * registers, which sit in the SDIO local range.
++ */
++static u32 rtw89_sdio_indirect_read(struct rtw89_dev *rtwdev, u32 addr, u8 size)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	const struct rtw89_sdio_info *info = rtwsdio->info;
++	u8 *buf = rtwsdio->io_buf;
++	u32 val = 0;
++	int cnt;
++	int ret;
++	u8 i;
++
++	if (!rtw89_sdio_poweron(rtwdev)) {
++		rtw89_sdio_leave_suspend(rtwdev);
++
++		put_unaligned_le32(addr | B_AX_INDIRECT_RDY, buf);
++		for (i = 0; i < 4; i++)
++			rtw89_sdio_cmd52_write8(rtwdev, info->indirect_addr + i,
++						buf[i]);
++		rtw89_sdio_cmd52_write8(rtwdev, info->indirect_ctrl,
++					B_AX_INDIRECT_REG_R);
++		rtw89_sdio_indirect_wait(rtwdev, addr);
++
++		for (i = 0; i < size; i++)
++			val |= rtw89_sdio_cmd52_read8(rtwdev,
++						      info->indirect_data + i) << (i * 8);
++
++		return val;
++	}
++
++	memset(buf, 0, RTW89_SDIO_INDIRECT_BUF_SIZE);
++	put_unaligned_le32(addr | B_AX_INDIRECT_RDY, buf);
++	buf[8] = B_AX_INDIRECT_REG_R;
++
++	ret = sdio_memcpy_toio(rtwsdio->func,
++			       info->indirect_addr & RTW89_SDIO_ADDR_MASK, buf,
++			       RTW89_SDIO_INDIRECT_BUF_SIZE);
++	if (ret) {
++		rtw89_warn(rtwdev, "sdio indirect read failed (%#x): %d\n",
++			   addr, ret);
++		return 0;
++	}
++
++	/* 1 byte of ready flag followed by the 4 bytes of data */
++	for (cnt = 0; cnt < RTW89_SDIO_INDIRECT_POLL_CNT; cnt++) {
++		ret = sdio_memcpy_fromio(rtwsdio->func, buf,
++					 (info->indirect_addr + 3) &
++					 RTW89_SDIO_ADDR_MASK, 8);
++		if (!ret && (buf[0] & BIT(7)))
++			break;
++	}
++
++	if (cnt == RTW89_SDIO_INDIRECT_POLL_CNT) {
++		rtw89_warn(rtwdev, "sdio indirect read timeout (%#x)\n", addr);
++		return 0;
++	}
++
++	val = get_unaligned_le32(buf + 1);
++	if (size < 4)
++		val &= GENMASK(size * 8 - 1, 0);
++
++	return val;
++}
++
++static void rtw89_sdio_indirect_write(struct rtw89_dev *rtwdev, u32 addr,
++				      u32 val, u8 size)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	const struct rtw89_sdio_info *info = rtwsdio->info;
++	u8 *buf = rtwsdio->io_buf;
++	/* size field: 0 = byte, 1 = word, 2 = dword */
++	u8 ctrl = B_AX_INDIRECT_REG_W |
++		  u8_encode_bits(size >> 1, B_AX_INDIRECT_REG_SIZE_MASK);
++	int ret;
++	u8 i;
++
++	memset(buf, 0, RTW89_SDIO_INDIRECT_BUF_SIZE);
++	put_unaligned_le32(addr | B_AX_INDIRECT_RDY, buf);
++	put_unaligned_le32(val, buf + 4);
++	buf[8] = ctrl;
++
++	if (!rtw89_sdio_poweron(rtwdev)) {
++		rtw89_sdio_leave_suspend(rtwdev);
++
++		for (i = 0; i < 4; i++)
++			rtw89_sdio_cmd52_write8(rtwdev, info->indirect_addr + i,
++						buf[i]);
++		for (i = 0; i < size; i++)
++			rtw89_sdio_cmd52_write8(rtwdev, info->indirect_data + i,
++						buf[4 + i]);
++		rtw89_sdio_cmd52_write8(rtwdev, info->indirect_ctrl, ctrl);
++	} else {
++		ret = sdio_memcpy_toio(rtwsdio->func,
++				       info->indirect_addr & RTW89_SDIO_ADDR_MASK,
++				       buf, RTW89_SDIO_INDIRECT_BUF_SIZE);
++		if (ret) {
++			rtw89_warn(rtwdev,
++				   "sdio indirect write failed (%#x): %d\n",
++				   addr, ret);
++			return;
++		}
++	}
++
++	rtw89_sdio_indirect_wait(rtwdev, addr);
++}
++
++/*
++ * Access rules, while the MAC is powered on:
++ *  - SDIO local registers: CMD53 for aligned 32 bit, CMD52 otherwise
++ *  - other registers up to wlan_reg_end: CMD53 reads of 4 bytes, CMD53 writes
++ *    only for aligned 32 bit, indirect writes otherwise
++ * While the MAC is powered off only SDIO local registers can be reached
++ * directly, and only with CMD52.
++ */
++static u32 __rtw89_sdio_read(struct rtw89_dev *rtwdev, u32 addr, u8 size)
++{
++	bool direct = rtw89_sdio_poweron(rtwdev) && IS_ALIGNED(addr, size);
++	u32 val = 0;
++	u8 i;
++
++	if (rtw89_sdio_is_local_reg(rtwdev, addr)) {
++		if (direct && size == 4)
++			return rtw89_sdio_cmd53_read(rtwdev, addr, size);
++
++		for (i = 0; i < size; i++)
++			val |= rtw89_sdio_cmd52_read8(rtwdev, addr + i) << (i * 8);
++
++		return val;
++	}
++
++	if (direct && rtw89_sdio_is_wlan_reg(rtwdev, addr))
++		return rtw89_sdio_cmd53_read(rtwdev, addr, size);
++
++	if (IS_ALIGNED(addr, size))
++		return rtw89_sdio_indirect_read(rtwdev, addr, size);
++
++	for (i = 0; i < size; i++)
++		val |= rtw89_sdio_indirect_read(rtwdev, addr + i, 1) << (i * 8);
++
++	return val;
++}
++
++static void __rtw89_sdio_write(struct rtw89_dev *rtwdev, u32 addr, u32 val,
++			       u8 size)
++{
++	bool direct = rtw89_sdio_poweron(rtwdev) && IS_ALIGNED(addr, size) &&
++		      size == 4;
++	u8 i;
++
++	if (rtw89_sdio_is_local_reg(rtwdev, addr)) {
++		if (direct) {
++			rtw89_sdio_cmd53_write32(rtwdev, addr, val);
++			return;
++		}
++
++		for (i = 0; i < size; i++)
++			rtw89_sdio_cmd52_write8(rtwdev, addr + i, val >> (i * 8));
++
++		return;
++	}
++
++	if (direct && rtw89_sdio_is_wlan_reg(rtwdev, addr)) {
++		rtw89_sdio_cmd53_write32(rtwdev, addr, val);
++		return;
++	}
++
++	if (IS_ALIGNED(addr, size)) {
++		rtw89_sdio_indirect_write(rtwdev, addr, val, size);
++		return;
++	}
++
++	for (i = 0; i < size; i++)
++		rtw89_sdio_indirect_write(rtwdev, addr + i,
++					  (val >> (i * 8)) & 0xff, 1);
++}
++
++static u32 rtw89_sdio_read(struct rtw89_dev *rtwdev, u32 addr, u8 size)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	u32 val;
++
++	/* power sequences mark SDIO local registers with this bit */
++	addr &= ~SDIO_LOCAL_BASE_ADDR;
++
++	if (rtw89_sdio_reg_unreachable(rtwdev, addr))
++		return 0;
++
++	sdio_claim_host(rtwsdio->func);
++	val = __rtw89_sdio_read(rtwdev, addr, size);
++	sdio_release_host(rtwsdio->func);
++
++	return val;
++}
++
++static void rtw89_sdio_write(struct rtw89_dev *rtwdev, u32 addr, u32 val,
++			     u8 size)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++
++	addr &= ~SDIO_LOCAL_BASE_ADDR;
++
++	if (rtw89_sdio_reg_unreachable(rtwdev, addr))
++		return;
++
++	sdio_claim_host(rtwsdio->func);
++	__rtw89_sdio_write(rtwdev, addr, val, size);
++	sdio_release_host(rtwsdio->func);
++}
++
++static u32 rtw89_sdio_read_cmac(struct rtw89_dev *rtwdev, u32 addr)
++{
++	u32 addr32, val32, shift;
++	int count;
++
++	addr32 = addr & ~0x3;
++	shift = (addr & 0x3) * 8;
++
++	for (count = 0; ; count++) {
++		val32 = rtw89_sdio_read(rtwdev, addr32, 4);
++		if (val32 != RTW89_R32_DEAD)
++			break;
++
++		if (count >= MAC_REG_POOL_COUNT) {
++			rtw89_warn(rtwdev, "%s: addr %#x = %#x\n",
++				   __func__, addr32, val32);
++			val32 = RTW89_R32_DEAD;
++			break;
++		}
++
++		rtw89_write32(rtwdev, R_AX_CK_EN, B_AX_CMAC_ALLCKEN);
++	}
++
++	return val32 >> shift;
++}
++
++static u8 rtw89_sdio_ops_read8(struct rtw89_dev *rtwdev, u32 addr)
++{
++	if (ACCESS_CMAC(addr))
++		return rtw89_sdio_read_cmac(rtwdev, addr);
++
++	return rtw89_sdio_read(rtwdev, addr, 1);
++}
++
++static u16 rtw89_sdio_ops_read16(struct rtw89_dev *rtwdev, u32 addr)
++{
++	if (ACCESS_CMAC(addr))
++		return rtw89_sdio_read_cmac(rtwdev, addr);
++
++	return rtw89_sdio_read(rtwdev, addr, 2);
++}
++
++static u32 rtw89_sdio_ops_read32(struct rtw89_dev *rtwdev, u32 addr)
++{
++	if (ACCESS_CMAC(addr))
++		return rtw89_sdio_read_cmac(rtwdev, addr);
++
++	return rtw89_sdio_read(rtwdev, addr, 4);
++}
++
++static void rtw89_sdio_ops_write8(struct rtw89_dev *rtwdev, u32 addr, u8 val)
++{
++	rtw89_sdio_write(rtwdev, addr, val, 1);
++}
++
++static void rtw89_sdio_ops_write16(struct rtw89_dev *rtwdev, u32 addr, u16 val)
++{
++	rtw89_sdio_write(rtwdev, addr, val, 2);
++}
++
++static void rtw89_sdio_ops_write32(struct rtw89_dev *rtwdev, u32 addr, u32 val)
++{
++	rtw89_sdio_write(rtwdev, addr, val, 4);
++}
++
++static int rtw89_sdio_tx_write_fwcmd(struct rtw89_dev *rtwdev,
++				     struct rtw89_core_tx_request *tx_req)
++{
++	struct rtw89_tx_desc_info *desc_info = &tx_req->desc_info;
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	u32 txdesc_size = rtwdev->chip->h2c_desc_size;
++	struct sk_buff *skb = tx_req->skb;
++	void *txdesc;
++
++	txdesc = skb_push(skb, txdesc_size);
++	memset(txdesc, 0, txdesc_size);
++	rtw89_chip_fill_txdesc_fwcmd(rtwdev, desc_info, txdesc);
++
++	skb_queue_tail(&rtwsdio->tx_queue[desc_info->ch_dma], skb);
++
++	return 0;
++}
++
++static int rtw89_sdio_ops_tx_write(struct rtw89_dev *rtwdev,
++				   struct rtw89_core_tx_request *tx_req)
++{
++	struct rtw89_tx_desc_info *desc_info = &tx_req->desc_info;
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct rtw89_tx_skb_data *skb_data;
++	struct sk_buff *skb = tx_req->skb;
++	struct rtw89_txwd_body *txdesc;
++	u32 txdesc_size;
++
++	if ((desc_info->ch_dma == RTW89_TXCH_CH12 ||
++	     tx_req->tx_type == RTW89_CORE_TX_TYPE_FWCMD) &&
++	    (desc_info->ch_dma != RTW89_TXCH_CH12 ||
++	     tx_req->tx_type != RTW89_CORE_TX_TYPE_FWCMD)) {
++		rtw89_err(rtwdev, "dma channel %d/TX type %d mismatch\n",
++			  desc_info->ch_dma, tx_req->tx_type);
++		return -EINVAL;
++	}
++
++	if (desc_info->ch_dma == RTW89_TXCH_CH12)
++		return rtw89_sdio_tx_write_fwcmd(rtwdev, tx_req);
++
++	txdesc_size = rtwdev->chip->txwd_body_size;
++	if (desc_info->en_wd_info)
++		txdesc_size += rtwdev->chip->txwd_info_size;
++
++	txdesc = skb_push(skb, txdesc_size);
++	memset(txdesc, 0, txdesc_size);
++	rtw89_chip_fill_txdesc(rtwdev, desc_info, txdesc);
++
++	le32p_replace_bits(&txdesc->dword0, 1, RTW89_TXWD_BODY0_STF_MODE);
++
++	skb_data = RTW89_TX_SKB_CB(skb);
++	if (tx_req->desc_info.sn)
++		skb_data->tx_rpt_sn = tx_req->desc_info.sn;
++	if (tx_req->desc_info.tx_cnt_lmt)
++		skb_data->tx_pkt_cnt_lmt = tx_req->desc_info.tx_cnt_lmt;
++
++	skb_queue_tail(&rtwsdio->tx_queue[desc_info->ch_dma], skb);
++
++	return 0;
++}
++
++static void rtw89_sdio_ops_tx_kick_off(struct rtw89_dev *rtwdev, u8 txch)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++
++	/* may run in atomic context, bus access has to sleep */
++	queue_work(rtwsdio->txwq, &rtwsdio->tx_work);
++}
++
++/* H2C and firmware download packets only need PLE pages of channel 12 */
++static int rtw89_sdio_tx_wait_h2c_pages(struct rtw89_dev *rtwdev, u32 len)
++{
++	u32 need = DIV_ROUND_UP(len, RTW89_SDIO_PLE_PAGE_SIZE) * 2;
++	u32 aval;
++
++	return read_poll_timeout(rtw89_read32_mask, aval, aval >= need,
++				 1000, 100000, false, rtwdev,
++				 R_AX_SDIO_TXPG_WP, B_AX_SDIO_ACH12_AVAL_PG_MASK);
++}
++
++static int rtw89_sdio_write_port(struct rtw89_dev *rtwdev, u8 txch,
++				 struct sk_buff *skb)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct sdio_func *func = rtwsdio->func;
++	u32 len8 = ALIGN(skb->len, 8);
++	u32 txlen;
++	u32 addr;
++	int ret;
++
++	sdio_claim_host(func);
++
++	/* one packet has to go out in a single CMD53 */
++	txlen = sdio_align_size(func, len8);
++	if (txlen > RTW89_SDIO_TX_BUF_SIZE) {
++		ret = -EMSGSIZE;
++		goto out;
++	}
++
++	memcpy(rtwsdio->tx_buf, skb->data, skb->len);
++	memset(rtwsdio->tx_buf + skb->len, 0, txlen - skb->len);
++
++	addr = RTW89_SDIO_TX_ADDR_BASE |
++	       u32_encode_bits(txch, RTW89_SDIO_TX_ADDR_CH) |
++	       u32_encode_bits(len8 / 8, RTW89_SDIO_TX_ADDR_LEN8);
++
++	ret = sdio_memcpy_toio(func, addr, rtwsdio->tx_buf, txlen);
++
++out:
++	sdio_release_host(func);
++
++	return ret;
++}
++
++/*
++ * A data frame needs one WDE page of its channel and PLE pages from the
++ * public pool. The chip reports used WDE pages per channel and the free PLE
++ * pages.
++ */
++static int rtw89_sdio_tx_wait_data_pages(struct rtw89_dev *rtwdev, u8 txch,
++					 u32 len)
++{
++	const struct rtw89_hfc_param_ini *param_ini;
++	u32 need = DIV_ROUND_UP(len + RTW89_SDIO_PLE_OVERHEAD,
++				RTW89_SDIO_PLE_PAGE_SIZE) * 2;
++	u32 reg = R_AX_SDIO_TXPG_0 + (txch / 2) * 4;
++	u32 mask = (txch & 1) ? B_AX_SDIO_ACH_ODD_USE_PG_MASK :
++				B_AX_SDIO_ACH_EVEN_USE_PG_MASK;
++	u32 max, used, aval;
++	int cnt;
++
++	param_ini = &rtwdev->chip->qta_def.hfc_param_ini[RTW89_HCI_DLE_TYPE_SDIO][RTW89_QTA_SCC];
++	max = param_ini->ch_cfg[txch].max;
++
++	for (cnt = 0; cnt < 200; cnt++) {
++		aval = rtw89_read32_mask(rtwdev, R_AX_SDIO_TXPG_WP,
++					 B_AX_SDIO_WP_AVAL_PG_MASK);
++		used = rtw89_read32_mask(rtwdev, reg, mask);
++		if (aval >= need && used < max)
++			return 0;
++
++		usleep_range(1000, 2000);
++	}
++
++	return -EBUSY;
++}
++
++static void rtw89_sdio_tx_status(struct rtw89_dev *rtwdev, struct sk_buff *skb,
++				 int ret)
++{
++	struct rtw89_txwd_body *txdesc = (struct rtw89_txwd_body *)skb->data;
++	struct ieee80211_tx_info *info;
++	u32 txdesc_size;
++
++	txdesc_size = rtwdev->chip->txwd_body_size;
++	if (le32_get_bits(txdesc->dword0, RTW89_TXWD_BODY0_WD_INFO_EN))
++		txdesc_size += rtwdev->chip->txwd_info_size;
++
++	skb_pull(skb, txdesc_size);
++
++	if (rtw89_is_tx_rpt_skb(rtwdev, skb)) {
++		if (!ret)
++			rtw89_tx_rpt_skb_add(rtwdev, skb);
++		else
++			rtw89_tx_rpt_tx_status(rtwdev, skb, RTW89_TX_MACID_DROP);
++		return;
++	}
++
++	info = IEEE80211_SKB_CB(skb);
++	ieee80211_tx_info_clear_status(info);
++
++	if (!ret) {
++		if (info->flags & IEEE80211_TX_CTL_NO_ACK)
++			info->flags |= IEEE80211_TX_STAT_NOACK_TRANSMITTED;
++		else
++			info->flags |= IEEE80211_TX_STAT_ACK;
++	}
++
++	ieee80211_tx_status_irqsafe(rtwdev->hw, skb);
++}
++
++/* highest priority first */
++static const u8 rtw89_sdio_tx_order[] = {
++	RTW89_TXCH_CH12, RTW89_TXCH_CH9, RTW89_TXCH_CH8,
++	RTW89_TXCH_ACH3, RTW89_TXCH_ACH2, RTW89_TXCH_ACH0, RTW89_TXCH_ACH1,
++};
++
++static struct sk_buff *rtw89_sdio_tx_dequeue(struct rtw89_sdio *rtwsdio, u8 *txch)
++{
++	struct sk_buff *skb;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(rtw89_sdio_tx_order); i++) {
++		*txch = rtw89_sdio_tx_order[i];
++		skb = skb_dequeue(&rtwsdio->tx_queue[*txch]);
++		if (skb)
++			return skb;
++	}
++
++	return NULL;
++}
++
++static void rtw89_sdio_tx_work(struct work_struct *work)
++{
++	struct rtw89_sdio *rtwsdio = container_of(work, struct rtw89_sdio,
++						  tx_work);
++	struct rtw89_dev *rtwdev = rtwsdio->rtwdev;
++	struct sk_buff *skb;
++	u8 txch;
++	int ret;
++
++	while ((skb = rtw89_sdio_tx_dequeue(rtwsdio, &txch))) {
++		if (txch == RTW89_TXCH_CH12)
++			ret = rtw89_sdio_tx_wait_h2c_pages(rtwdev, skb->len);
++		else
++			ret = rtw89_sdio_tx_wait_data_pages(rtwdev, txch, skb->len);
++
++		if (ret)
++			rtw89_warn(rtwdev, "sdio tx: no free pages on ch %u: %d\n",
++				   txch, ret);
++		else
++			ret = rtw89_sdio_write_port(rtwdev, txch, skb);
++		if (ret)
++			rtw89_err(rtwdev, "sdio tx failed (ch %u, len %u): %d\n",
++				  txch, skb->len, ret);
++
++		if (txch == RTW89_TXCH_CH12)
++			dev_kfree_skb_any(skb);
++		else
++			rtw89_sdio_tx_status(rtwdev, skb, ret);
++	}
++}
++
++static u32
++rtw89_sdio_ops_check_and_reclaim_tx_resource(struct rtw89_dev *rtwdev, u8 txch)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	u32 qlen;
++
++	if (txch == RTW89_TXCH_CH12)
++		return 1;
++
++	qlen = skb_queue_len(&rtwsdio->tx_queue[txch]);
++	if (qlen >= RTW89_SDIO_TX_MAX_QLEN)
++		return 0;
++
++	return RTW89_SDIO_TX_MAX_QLEN - qlen;
++}
++
++static void rtw89_sdio_rx_parse(struct rtw89_dev *rtwdev, u8 *pkt_ptr,
++				s32 remaining)
++{
++	struct rtw89_rx_desc_info desc_info;
++	struct sk_buff *skb;
++	s32 aligned_offset;
++	u32 pkt_offset;
++
++	do {
++		memset(&desc_info, 0, sizeof(desc_info));
++		rtw89_chip_query_rxdesc(rtwdev, &desc_info, pkt_ptr, 0);
++
++		pkt_offset = desc_info.offset + desc_info.rxd_len;
++		if (!desc_info.pkt_size ||
++		    remaining < (pkt_offset + desc_info.pkt_size)) {
++			rtw89_debug(rtwdev, RTW89_DBG_HCI,
++				    "Failed to get remaining RX pkt %u > %u\n",
++				    pkt_offset + desc_info.pkt_size, remaining);
++			return;
++		}
++
++		skb = rtw89_alloc_skb_for_rx(rtwdev, desc_info.pkt_size);
++		if (!skb)
++			return;
++
++		skb_put_data(skb, pkt_ptr + pkt_offset, desc_info.pkt_size);
++		rtw89_core_rx(rtwdev, &desc_info, skb);
++
++		/* next frame */
++		pkt_offset += desc_info.pkt_size;
++		aligned_offset = ALIGN(pkt_offset, RTW89_SDIO_RX_AGG_ALIGNMENT);
++		pkt_ptr += aligned_offset;
++		remaining -= aligned_offset;
++	} while (remaining > 0);
++}
++
++static void rtw89_sdio_rx(struct rtw89_dev *rtwdev)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct sdio_func *func = rtwsdio->func;
++	u32 len, rdlen;
++	int round;
++	int ret;
++
++	for (round = 0; round < RTW89_SDIO_RX_MAX_ROUNDS; round++) {
++		len = rtw89_read32_mask(rtwdev, R_AX_SDIO_RX_REQ_LEN,
++					B_AX_RX_REQ_LEN_MASK);
++		if (!len)
++			break;
++
++		/* one CMD53: whole blocks once it is more than a block */
++		rdlen = ALIGN(len, 4);
++		if (rdlen > RTW89_SDIO_BLOCK_SIZE)
++			rdlen = ALIGN(rdlen, RTW89_SDIO_BLOCK_SIZE);
++
++		if (rdlen > RTW89_SDIO_RX_BUF_SIZE) {
++			rtw89_err(rtwdev, "sdio rx: %u bytes do not fit\n", len);
++			break;
++		}
++
++		sdio_claim_host(func);
++		ret = sdio_memcpy_fromio(func, rtwsdio->rx_buf,
++					 RTW89_SDIO_RX_FIFO_ADDR, rdlen);
++		sdio_release_host(func);
++		if (ret) {
++			rtw89_err(rtwdev, "sdio rx failed (len %u): %d\n", len, ret);
++			break;
++		}
++
++		/* mac80211 wants RX with BH disabled */
++		local_bh_disable();
++		rtw89_sdio_rx_parse(rtwdev, rtwsdio->rx_buf, len);
++		local_bh_enable();
++	}
++}
++
++static void rtw89_sdio_irq(struct sdio_func *func)
++{
++	struct ieee80211_hw *hw = sdio_get_drvdata(func);
++	struct rtw89_dev *rtwdev = hw->priv;
++	u32 hisr;
++
++	hisr = rtw89_read32(rtwdev, R_AX_SDIO_HISR);
++
++	if (hisr & B_AX_RX_REQUEST_INT)
++		rtw89_sdio_rx(rtwdev);
++}
++
++/*
++ * The card keeps its interrupt line asserted while the MAC is powered off, so
++ * the SDIO interrupt is only claimed while the MAC runs.
++ */
++static int rtw89_sdio_enable_irq(struct rtw89_dev *rtwdev)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct sdio_func *func = rtwsdio->func;
++	int ret = 0;
++
++	sdio_claim_host(func);
++	if (!rtwsdio->irq_claimed) {
++		ret = sdio_claim_irq(func, rtw89_sdio_irq);
++		rtwsdio->irq_claimed = !ret;
++	}
++	sdio_release_host(func);
++
++	return ret;
++}
++
++static void rtw89_sdio_disable_irq(struct rtw89_dev *rtwdev)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	struct sdio_func *func = rtwsdio->func;
++
++	sdio_claim_host(func);
++	if (rtwsdio->irq_claimed) {
++		sdio_release_irq(func);
++		rtwsdio->irq_claimed = false;
++	}
++	sdio_release_host(func);
++}
++
++static void rtw89_sdio_purge_tx(struct rtw89_sdio *rtwsdio)
++{
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(rtwsdio->tx_queue); i++)
++		skb_queue_purge(&rtwsdio->tx_queue[i]);
++}
++
++static void rtw89_sdio_ops_reset(struct rtw89_dev *rtwdev)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++
++	cancel_work_sync(&rtwsdio->tx_work);
++	rtw89_sdio_purge_tx(rtwsdio);
++	rtw89_tx_rpt_skbs_purge(rtwdev);
++}
++
++static int rtw89_sdio_ops_mac_pre_init(struct rtw89_dev *rtwdev)
++{
++	rtw89_write32_set(rtwdev, R_AX_HCI_OPT_CTRL, B_AX_SDIO_DATA_PAD_SMT);
++
++	/* TX FIFO address carries the length in units of 8 bytes */
++	rtw89_write32_clr(rtwdev, R_AX_SDIO_TX_CTRL, B_AX_CMD53_TX_FORMAT);
++	rtw89_write32_set(rtwdev, R_AX_SDIO_TX_CTRL, B_AX_RXINT_READ_MASK_DIS);
++
++	rtw89_write16_set(rtwdev, R_AX_SDIO_BUS_CTRL, B_AX_EN_RPT_TXCRC);
++
++	return 0;
++}
++
++static int rtw89_sdio_ops_start(struct rtw89_dev *rtwdev)
++{
++	return 0; /* Nothing to do. */
++}
++
++static void rtw89_sdio_ops_stop(struct rtw89_dev *rtwdev)
++{
++	rtw89_write32(rtwdev, R_AX_SDIO_HIMR, 0);
++	rtw89_sdio_disable_irq(rtwdev);
++}
++
++static void rtw89_sdio_ops_pause(struct rtw89_dev *rtwdev, bool pause)
++{
++	/* Nothing to do. */
++}
++
++static void rtw89_sdio_ops_switch_mode(struct rtw89_dev *rtwdev, bool low_power)
++{
++	/* Nothing to do. */
++}
++
++static void rtw89_sdio_ops_recalc_int_mit(struct rtw89_dev *rtwdev)
++{
++	/* Nothing to do. */
++}
++
++static int rtw89_sdio_ops_mac_post_init(struct rtw89_dev *rtwdev)
++{
++	int ret;
++
++	rtw89_write32_clr(rtwdev, R_AX_RXDMA_SETTING, B_AX_PLE_BURST_READ);
++	rtw89_write32(rtwdev, R_AX_SDIO_RXAGG_0, RTW89_SDIO_RXAGG_0_VAL);
++
++	ret = rtw89_sdio_enable_irq(rtwdev);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to claim SDIO IRQ: %d\n", ret);
++		return ret;
++	}
++
++	/* C2H events are needed from here on */
++	rtw89_write32(rtwdev, R_AX_SDIO_HIMR, B_AX_RX_REQUEST_INT_EN);
++
++	return 0;
++}
++
++static int rtw89_sdio_ops_mac_pre_deinit(struct rtw89_dev *rtwdev)
++{
++	return 0; /* Nothing to do. */
++}
++
++static int rtw89_sdio_ops_deinit(struct rtw89_dev *rtwdev)
++{
++	return 0; /* Nothing to do. */
++}
++
++static void rtw89_sdio_ops_dump_err_status(struct rtw89_dev *rtwdev)
++{
++	rtw89_warn(rtwdev, "%s TODO\n", __func__);
++}
++
++static const struct rtw89_hci_ops rtw89_sdio_ops = {
++	.tx_write	= rtw89_sdio_ops_tx_write,
++	.tx_kick_off	= rtw89_sdio_ops_tx_kick_off,
++	.reset		= rtw89_sdio_ops_reset,
++	.start		= rtw89_sdio_ops_start,
++	.stop		= rtw89_sdio_ops_stop,
++	.pause		= rtw89_sdio_ops_pause,
++	.switch_mode	= rtw89_sdio_ops_switch_mode,
++	.recalc_int_mit = rtw89_sdio_ops_recalc_int_mit,
++
++	.read8		= rtw89_sdio_ops_read8,
++	.read16		= rtw89_sdio_ops_read16,
++	.read32		= rtw89_sdio_ops_read32,
++	.write8		= rtw89_sdio_ops_write8,
++	.write16	= rtw89_sdio_ops_write16,
++	.write32	= rtw89_sdio_ops_write32,
++
++	.mac_pre_init	= rtw89_sdio_ops_mac_pre_init,
++	.mac_pre_deinit	= rtw89_sdio_ops_mac_pre_deinit,
++	.mac_post_init	= rtw89_sdio_ops_mac_post_init,
++	.deinit		= rtw89_sdio_ops_deinit,
++
++	.check_and_reclaim_tx_resource = rtw89_sdio_ops_check_and_reclaim_tx_resource,
++	.dump_err_status = rtw89_sdio_ops_dump_err_status,
++};
++
++static int rtw89_sdio_claim(struct rtw89_dev *rtwdev, struct sdio_func *func)
++{
++	struct rtw89_sdio *rtwsdio = rtw89_sdio_priv(rtwdev);
++	int ret;
++
++	rtwsdio->io_buf = devm_kzalloc(&func->dev, RTW89_SDIO_INDIRECT_BUF_SIZE,
++				       GFP_KERNEL);
++	if (!rtwsdio->io_buf)
++		return -ENOMEM;
++
++	rtwsdio->tx_buf = devm_kmalloc(&func->dev, RTW89_SDIO_TX_BUF_SIZE,
++				       GFP_KERNEL);
++	if (!rtwsdio->tx_buf)
++		return -ENOMEM;
++
++	rtwsdio->rx_buf = devm_kmalloc(&func->dev, RTW89_SDIO_RX_BUF_SIZE,
++				       GFP_KERNEL);
++	if (!rtwsdio->rx_buf)
++		return -ENOMEM;
++
++	sdio_claim_host(func);
++
++	ret = sdio_enable_func(func);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to enable SDIO func: %d\n", ret);
++		goto out;
++	}
++
++	ret = sdio_set_block_size(func, RTW89_SDIO_BLOCK_SIZE);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to set SDIO block size: %d\n", ret);
++		sdio_disable_func(func);
++		goto out;
++	}
++
++	rtwsdio->func = func;
++	sdio_set_drvdata(func, rtwdev->hw);
++	SET_IEEE80211_DEV(rtwdev->hw, &func->dev);
++
++out:
++	sdio_release_host(func);
++
++	return ret;
++}
++
++static void rtw89_sdio_declaim(struct rtw89_dev *rtwdev, struct sdio_func *func)
++{
++	sdio_claim_host(func);
++	sdio_disable_func(func);
++	sdio_release_host(func);
++}
++
++int rtw89_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id)
++{
++	const struct rtw89_driver_info *info;
++	struct rtw89_dev *rtwdev;
++	struct rtw89_sdio *rtwsdio;
++	int ret;
++	int i;
++
++	info = (const struct rtw89_driver_info *)id->driver_data;
++
++	rtwdev = rtw89_alloc_ieee80211_hw(&func->dev,
++					  sizeof(struct rtw89_sdio), info);
++	if (!rtwdev) {
++		dev_err(&func->dev, "failed to allocate hw\n");
++		return -ENOMEM;
++	}
++
++	rtwsdio = rtw89_sdio_priv(rtwdev);
++	rtwsdio->rtwdev = rtwdev;
++	rtwsdio->info = info->bus.sdio;
++
++	rtwdev->hci.ops = &rtw89_sdio_ops;
++	rtwdev->hci.type = RTW89_HCI_TYPE_SDIO;
++	rtwdev->hci.dle_type = RTW89_HCI_DLE_TYPE_SDIO;
++	rtwdev->hci.tx_rpt_enabled = true;
++
++	ret = rtw89_sdio_claim(rtwdev, func);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to claim SDIO device: %d\n", ret);
++		goto err_free_hw;
++	}
++
++	for (i = 0; i < ARRAY_SIZE(rtwsdio->tx_queue); i++)
++		skb_queue_head_init(&rtwsdio->tx_queue[i]);
++	INIT_WORK(&rtwsdio->tx_work, rtw89_sdio_tx_work);
++
++	rtwsdio->txwq = alloc_ordered_workqueue("rtw89_sdio_tx", WQ_HIGHPRI);
++	if (!rtwsdio->txwq) {
++		ret = -ENOMEM;
++		goto err_declaim;
++	}
++
++	ret = rtw89_core_init(rtwdev);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to initialise core: %d\n", ret);
++		goto err_destroy_txwq;
++	}
++
++	ret = rtw89_chip_info_setup(rtwdev);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to setup chip information: %d\n", ret);
++		goto err_core_deinit;
++	}
++
++	ret = rtw89_core_register(rtwdev);
++	if (ret) {
++		rtw89_err(rtwdev, "failed to register core: %d\n", ret);
++		goto err_core_deinit;
++	}
++
++	set_bit(RTW89_FLAG_PROBE_DONE, rtwdev->flags);
++
++	return 0;
++
++err_core_deinit:
++	rtw89_core_deinit(rtwdev);
++err_destroy_txwq:
++	destroy_workqueue(rtwsdio->txwq);
++	rtw89_sdio_purge_tx(rtwsdio);
++err_declaim:
++	rtw89_sdio_declaim(rtwdev, func);
++err_free_hw:
++	rtw89_free_ieee80211_hw(rtwdev);
++
++	return ret;
++}
++EXPORT_SYMBOL(rtw89_sdio_probe);
++
++void rtw89_sdio_remove(struct sdio_func *func)
++{
++	struct ieee80211_hw *hw = sdio_get_drvdata(func);
++	struct rtw89_sdio *rtwsdio;
++	struct rtw89_dev *rtwdev;
++
++	if (!hw)
++		return;
++
++	rtwdev = hw->priv;
++	rtwsdio = rtw89_sdio_priv(rtwdev);
++
++	rtw89_core_unregister(rtwdev);
++	rtw89_sdio_disable_irq(rtwdev);
++
++	rtw89_core_deinit(rtwdev);
++	destroy_workqueue(rtwsdio->txwq);
++	rtw89_sdio_purge_tx(rtwsdio);
++	rtw89_sdio_declaim(rtwdev, func);
++	rtw89_free_ieee80211_hw(rtwdev);
++}
++EXPORT_SYMBOL(rtw89_sdio_remove);
++
++MODULE_DESCRIPTION("Realtek 802.11ax wireless SDIO driver");
++MODULE_LICENSE("Dual BSD/GPL");
+diff --git a/drivers/net/wireless/realtek/rtw89/sdio.h b/drivers/net/wireless/realtek/rtw89/sdio.h
+new file mode 100644
+index 000000000..e2120a035
+--- /dev/null
++++ b/drivers/net/wireless/realtek/rtw89/sdio.h
+@@ -0,0 +1,71 @@
++/* SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause */
++/* Copyright(c) 2026  QingOS
++ */
++
++#ifndef __RTW89_SDIO_H__
++#define __RTW89_SDIO_H__
++
++#include "core.h"
++#include "txrx.h"
++
++struct sdio_func;
++struct sdio_device_id;
++
++#define RTW89_SDIO_BLOCK_SIZE		512
++/* CMD52/CMD53 carry a 17 bit register address */
++#define RTW89_SDIO_ADDR_MASK		GENMASK(16, 0)
++#define RTW89_SDIO_INDIRECT_BUF_SIZE	12
++#define RTW89_SDIO_INDIRECT_POLL_CNT	50
++#define RTW89_SDIO_TX_BUF_SIZE		20480
++/* TX FIFO address: BIT(16) | channel << 12 | length in units of 8 bytes */
++#define RTW89_SDIO_TX_ADDR_BASE		BIT(16)
++#define RTW89_SDIO_TX_ADDR_CH		GENMASK(15, 12)
++#define RTW89_SDIO_TX_ADDR_LEN8		GENMASK(11, 0)
++#define RTW89_SDIO_PLE_PAGE_SIZE	128
++/* reserved space and payload descriptor a data frame takes in the PLE */
++#define RTW89_SDIO_PLE_OVERHEAD		56
++#define RTW89_SDIO_TX_MAX_QLEN		64
++#define RTW89_SDIO_RX_BUF_SIZE		30720
++#define RTW89_SDIO_RX_FIFO_ADDR		0x1F00
++#define RTW89_SDIO_RX_AGG_ALIGNMENT	8
++#define RTW89_SDIO_RX_MAX_ROUNDS	64
++
++/* enable, store in DMA, timeout 32, buffer size 30 KB */
++#define R_AX_SDIO_RXAGG_0		0x8900
++#define RTW89_SDIO_RXAGG_0_VAL		0xC000201E
++
++struct rtw89_sdio_info {
++	/* SDIO local registers, reachable by CMD52 even while MAC is off */
++	u32 local_reg_start;
++	u32 local_reg_end;
++	/* registers above this address need indirect access */
++	u32 wlan_reg_end;
++	u32 indirect_addr;
++	u32 indirect_data;
++	u32 indirect_ctrl;
++};
++
++struct rtw89_sdio {
++	struct rtw89_dev *rtwdev;
++	struct sdio_func *func;
++	const struct rtw89_sdio_info *info;
++	/* CMD53 needs a DMA capable buffer, protected by sdio_claim_host() */
++	u8 *io_buf;
++
++	struct sk_buff_head tx_queue[RTW89_TXCH_NUM];
++	struct workqueue_struct *txwq;
++	struct work_struct tx_work;
++	u8 *tx_buf;
++	u8 *rx_buf;
++	bool irq_claimed;
++};
++
++static inline struct rtw89_sdio *rtw89_sdio_priv(struct rtw89_dev *rtwdev)
++{
++	return (struct rtw89_sdio *)rtwdev->priv;
++}
++
++int rtw89_sdio_probe(struct sdio_func *func, const struct sdio_device_id *id);
++void rtw89_sdio_remove(struct sdio_func *func);
++
++#endif
+diff --git a/include/linux/mmc/sdio_ids.h b/include/linux/mmc/sdio_ids.h
+index afae93f6f..e9be64fe3 100644
+--- a/include/linux/mmc/sdio_ids.h
++++ b/include/linux/mmc/sdio_ids.h
+@@ -134,6 +134,7 @@
+ #define SDIO_DEVICE_ID_REALTEK_RTW8723DS_1ANT	0xd724
+ #define SDIO_DEVICE_ID_REALTEK_RTW8821DS	0xd821
+ #define SDIO_DEVICE_ID_REALTEK_RTW8723CS	0xb703
++#define SDIO_DEVICE_ID_REALTEK_RTW8852BS	0xb852
+ 
+ #define SDIO_VENDOR_ID_SIANO			0x039a
+ #define SDIO_DEVICE_ID_SIANO_NOVA_B0		0x0201

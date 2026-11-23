@@ -14,5 +14,17 @@
 	qing,typec-off;
 };
 
-// 不要在这里用 gpio-hog 钉 PI16（原厂 usb_drv_vbus_gpio）和 PH12（原厂 pmu_acin_usbid_drv）：
-// 1.0.12 钉了 PI16 低、PH12 高，真机上十字键、A B X Y、菜单键全不管用，只有摇杆能用（2026-11-23）。原因没查清。
+// USB‑C 口的控制线 PI16（原厂 usb_drv_vbus_gpio）：高 = 掌机往外供 5 V，充电头和电源芯片断开；低 = 受电。
+// 原厂系统一直管着它，主线设备树没提，脚悬空。Knulli 在 RG35XX SP 上查到它被拉高时完全充不进电（knulli-cfw/knulli-linux#112）。
+// 这里钉成低：只受电。这是试验，要真机验。
+//
+// 1.0.12 同时钉了 PI16 低和 PH12 高（原厂 pmu_acin_usbid_drv），真机上十字键、A B X Y、菜单键全不管用，只有摇杆能用（2026-11-23）。
+// 1.0.13 两个都去掉，按键好了。这一版只钉 PI16，看是哪一根的事。PH12 先不要碰。
+&pio {
+	usb-drv-vbus-hog {
+		gpio-hog;
+		gpios = <8 16 GPIO_ACTIVE_HIGH>; /* PI16 */
+		output-low;
+		line-name = "usb-drv-vbus";
+	};
+};

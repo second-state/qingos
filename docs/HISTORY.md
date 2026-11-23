@@ -1798,3 +1798,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - orakimini 的产品配置写了 `[workspace]`（longzhi/orakimini#1）。agent 包没有另写，四个系统能力默认都开。
 - 它的 riscv64 镜像在 QEMU 里验过（orakimini 的 `scripts/qemu-test.sh`）：命令跑了，用户是 1030，工作区外面的读不了。原来的各项没坏。
 - 没验：真模型；Long Mini。
+- 真模型（Haiku）在 orakimini 的镜像里试了工作区，QEMU 的 riscv64，五句都对。细节在 ADR 0054 的「做到哪了」。

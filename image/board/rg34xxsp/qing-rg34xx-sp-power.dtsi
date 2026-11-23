@@ -14,23 +14,5 @@
 	qing,typec-off;
 };
 
-// USB‑C 口的两根控制线，原厂系统一直管着，主线设备树没提，脚就悬空：
-// - PI16（原厂 usb_drv_vbus_gpio）：高 = 掌机往外供 5 V，充电头和电源芯片断开；低 = 受电。
-// - PH12（原厂 pmu_acin_usbid_drv）：原厂平时拉高，认出接的是外设时才拉低。
-// Knulli 在 RG35XX SP 上查到 PI16 被拉高时完全充不进电（knulli-cfw/knulli-linux#112）。
-// 我们这里悬空，对得上「同一根线有时能充、有时 0 V」。钉成原厂平时的样子：只受电。OTG 往外供电本来也没做。
-&pio {
-	usb-drv-vbus-hog {
-		gpio-hog;
-		gpios = <8 16 GPIO_ACTIVE_HIGH>; /* PI16 */
-		output-low;
-		line-name = "usb-drv-vbus";
-	};
-
-	usb-id-drv-hog {
-		gpio-hog;
-		gpios = <7 12 GPIO_ACTIVE_HIGH>; /* PH12 */
-		output-high;
-		line-name = "usb-id-drv";
-	};
-};
+// 不要在这里用 gpio-hog 钉 PI16（原厂 usb_drv_vbus_gpio）和 PH12（原厂 pmu_acin_usbid_drv）：
+// 1.0.12 钉了 PI16 低、PH12 高，真机上十字键、A B X Y、菜单键全不管用，只有摇杆能用（2026-11-23）。原因没查清。

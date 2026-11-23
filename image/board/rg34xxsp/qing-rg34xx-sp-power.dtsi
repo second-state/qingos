@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0+ OR MIT)
 // 充电照原厂系统设（原厂启动包里的设备树，Knulli 存了一份：pmu_runtime_chgcur = 1500，pmu_init_chgvol = 4100，pmu_usb_typec_used = 1）。
-// 主线写的是 1.024 A、4.2 V，Type‑C 检测没开：USB‑C 转 USB‑C 的充电头有时不送电（2026-11-23 真机上查到寄存器 0x0B 第 3 位是 0，0xE3 是 Disable）。
+// 主线写的是 1.024 A、4.2 V。
 
 // 充电电流 1.5 A（寄存器 64 mA 一档，实际 1472 mA，和原厂一样）；只充到 4.1 V，少一点电量，电池老得慢。
 &battery {
@@ -8,7 +8,8 @@
 	voltage-max-design-microvolt = <4100000>;
 };
 
-// Type‑C 检测开成只受电（SINK）。主线驱动没有这一项，靠 linux-patches/0001 和 0002（0002 改成原厂驱动的顺序：先开检测，再设模式）。
+// Type‑C 检测放回芯片出厂的样子（关着）。1.0.10、1.0.11 开成只受电（qing,typec-sink）：0xE7 一直是 DISABLE，
+// USB‑C 转 USB‑C 换了线也充不上，1.0.9 上是有时能充。数据手册写这两个寄存器上电才复位，重启不一定复位，所以写回去，不只是不写。
 &usb_power {
-	qing,typec-sink;
+	qing,typec-off;
 };

@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Mon, 23 Nov 2026 22:24:01 +0800
+Subject: [PATCH 2/8] wifi: rtw89: do not set up PHY status parsing while
+ powered off
+
+mac80211 can call the config callback with IEEE80211_CONF_CHANGE_MONITOR
+right after the interface went idle. rtw89 has entered IPS by then and the
+MAC is powered off, so rtw89_physts_parsing_init() reads and writes BB
+registers of a chip that does not answer.
+
+PCI and USB return garbage silently in this case. On SDIO every one of
+these accesses runs into a timeout. Skip the call while the MAC is
+powered off. rtw89_core_start() does the same setup through
+rtw89_phy_dm_init() when the MAC is powered on again.
+---
+ drivers/net/wireless/realtek/rtw89/mac80211.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/realtek/rtw89/mac80211.c b/drivers/net/wireless/realtek/rtw89/mac80211.c
+index c1be69a3c..98b0bf6e0 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -98,7 +98,9 @@ static int rtw89_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
+ 	    !rtwdev->scanning)
+ 		rtw89_enter_ips(rtwdev);
+ 
+-	if (changed & IEEE80211_CONF_CHANGE_MONITOR)
++	/* redone by rtw89_core_start() when the MAC is powered on again */
++	if ((changed & IEEE80211_CONF_CHANGE_MONITOR) &&
++	    test_bit(RTW89_FLAG_POWERON, rtwdev->flags))
+ 		rtw89_physts_parsing_init(rtwdev);
+ 
+ 	return 0;

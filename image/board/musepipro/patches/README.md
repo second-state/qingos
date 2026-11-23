@@ -10,7 +10,8 @@
 | 0003 | k1.dtsi 加 SDIO 控制器 sdhci1 和它的引脚 | 没提 | 没有 |
 | 0004 | MUSE Pi Pro 给 Wi‑Fi 模组上电、打开 sdhci1 | 没提 | 没有 |
 | 0005 | 别人发在上游的一组 7 个补丁（Yixun Lan、Long Wan，2026-09-02，「mmc: spacemit: improve clock and tuning logic」），原样拿来，文件取自 Armbian 的 `patch/kernel/archive/spacemit-7.3/005-…`。SDIO 这一路没有它不行：第 2 个删掉的那行对寄存器 0x3E 做 32 位读写，地址没对齐，一执行就是 load access fault，内核开机 1 秒 panic（11-23 在 Long Mini 上查到的） | 别人提的，还没合（7.4-rc4、linux-next 都没有） | 见 orakimini 的 docs/handoff.md |
-| 0006 | 给 rtw89 加 SDIO 支持（RTL8852BS）：`sdio.c`、`sdio.h`、`rtw8852bs.c`，8852B 的 SDIO 上下电分支、HFC 和 DLE 表、efuse 的 MAC 地址，core 里三处小改。**还在写（wip）**：不是 `git format-patch` 的格式，是一整份 diff；发包没做聚合；没做 AP 模式的验证。在源码树里改完用 `git diff -- drivers/net/wireless/realtek/rtw89 include/linux/mmc/sdio_ids.h` 导回来。发上游以前拆成补丁系列。厂商驱动只当资料查，没有拷贝 | 没提。主线和邮件列表上没有人在做（2026-11-23 查的） | 2026-11-23 在 Long Mini 上：上电、下固件、扫描、连上 WPA2 的路由器、DHCP、控制台网页能开 |
+| 0006 到 0013 | 给 rtw89 加 SDIO 支持（RTL8852BS），一个 8 个补丁的系列，`git format-patch` 的格式：0006 SDIO 的设备 ID；0007 没上电时不做 `physts_parsing_init`；0008 `tx_headroom` 和 RF 校准的等待时间把 SDIO 和 USB 一样对待；0009 SDIO 的寄存器；0010 8852B 在 SDIO 下的 DLE 大小；0011 8852B 的 SDIO 上下电、HFC、efuse；0012 SDIO 总线（`sdio.c`、`sdio.h`）；0013 8852BS 的驱动。厂商驱动只当资料查，没有拷贝。`checkpatch --strict` 只剩缺 `Signed-off-by`、MAINTAINERS、Kconfig 说明太短这三样。**发以前还要做的**：发包聚合；AP 模式没验；下电序列里清 `RTW89_FLAG_POWERON` 的做法要换成更干净的；空闲时还有两处间接访问超时没查完；每个补丁单独能不能编过没验；版权行现在写的是 QingOS | 没提。主线和邮件列表上没有人在做（2026-11-23 查的） | 2026-11-23 在 Long Mini 上（拆成系列以前的同一份代码）：上电、下固件、扫描、连上 WPA2 的路由器、DHCP、控制台网页能开 |
+| 0014 | 给设备树加 Long Mini 机身的三个键（gpio-keys，GPIO 72、70、73）。不往上游发：普通的 MUSE Pi Pro 没有这三个键 | 不提 | 没有（键码是在出厂系统里录的） |
 
 规矩：
 
@@ -19,4 +20,5 @@
   往上游发之前，换成 dragon 的名字和邮箱，加他的 `Signed-off-by`（DCO 的规矩：签的人对补丁负责）。
 - 提了以后在表里写版本和邮件列表的链接。合进主线、`LINUX_TAG` 升到带它的版本，就删掉这个补丁。
 - 改补丁：在 `image/out/musepipro-src/linux-<版本>` 里的分支上改、提交，再用 `git format-patch --zero-commit --no-signature` 导回这里。
+  rtw89 的系列在 `image/out/rtw89-series`（同一个仓库的另一个 worktree，底下垫着 0001 到 0005）。
 - 设备树改了以后跑一遍校验：`make O=build-check ARCH=riscv CHECK_DTBS=y spacemit/k1-musepi-pro.dtb`（要 `pip install dtschema`）。

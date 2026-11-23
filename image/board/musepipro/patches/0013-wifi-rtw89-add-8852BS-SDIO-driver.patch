@@ -1,0 +1,115 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Mon, 23 Nov 2026 22:24:07 +0800
+Subject: [PATCH 8/8] wifi: rtw89: add 8852BS SDIO driver
+
+Add the driver for RTL8852BS, the SDIO variant of RTL8852B. It is used
+for example on the SpacemiT MUSE Pi Pro board.
+
+Tested on a board with the SpacemiT K1 SoC: firmware download, scan,
+association with a WPA2 access point and DHCP.
+---
+ drivers/net/wireless/realtek/rtw89/Kconfig    | 12 ++++
+ drivers/net/wireless/realtek/rtw89/Makefile   |  3 +
+ .../net/wireless/realtek/rtw89/rtw8852bs.c    | 55 +++++++++++++++++++
+ 3 files changed, 70 insertions(+)
+ create mode 100644 drivers/net/wireless/realtek/rtw89/rtw8852bs.c
+
+diff --git a/drivers/net/wireless/realtek/rtw89/Kconfig b/drivers/net/wireless/realtek/rtw89/Kconfig
+index 59ee025df..24811ce8c 100644
+--- a/drivers/net/wireless/realtek/rtw89/Kconfig
++++ b/drivers/net/wireless/realtek/rtw89/Kconfig
+@@ -115,6 +115,18 @@ config RTW89_8852BU
+ 
+ 	  802.11ax USB wireless network (Wi-Fi 6) adapter
+ 
++config RTW89_8852BS
++	tristate "Realtek 8852BS SDIO wireless network (Wi-Fi 6) adapter"
++	depends on MMC
++	select RTW89_CORE
++	select RTW89_SDIO
++	select RTW89_8852B
++	select RTW89_8852B_COMMON
++	help
++	  Select this option will enable support for 8852BS chipset
++
++	  802.11ax SDIO wireless network (Wi-Fi 6) adapter
++
+ config RTW89_8852BTE
+ 	tristate "Realtek 8852BE-VT PCI wireless network (Wi-Fi 6) adapter"
+ 	depends on PCI
+diff --git a/drivers/net/wireless/realtek/rtw89/Makefile b/drivers/net/wireless/realtek/rtw89/Makefile
+index 1de697fae..9758a6e2a 100644
+--- a/drivers/net/wireless/realtek/rtw89/Makefile
++++ b/drivers/net/wireless/realtek/rtw89/Makefile
+@@ -61,6 +61,9 @@ rtw89_8852be-objs := rtw8852be.o
+ obj-$(CONFIG_RTW89_8852BU) += rtw89_8852bu.o
+ rtw89_8852bu-objs := rtw8852bu.o
+ 
++obj-$(CONFIG_RTW89_8852BS) += rtw89_8852bs.o
++rtw89_8852bs-objs := rtw8852bs.o
++
+ obj-$(CONFIG_RTW89_8852BT) += rtw89_8852bt.o
+ rtw89_8852bt-objs := rtw8852bt.o \
+ 		    rtw8852bt_rfk.o \
+diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852bs.c b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
+new file mode 100644
+index 000000000..cfbc39b30
+--- /dev/null
++++ b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
+@@ -0,0 +1,55 @@
++// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
++/* Copyright(c) 2026  QingOS
++ */
++
++#include <linux/mmc/sdio_func.h>
++#include <linux/mmc/sdio_ids.h>
++#include <linux/module.h>
++#include "rtw8852b.h"
++#include "reg.h"
++#include "sdio.h"
++
++static const struct rtw89_sdio_info rtw8852b_sdio_info = {
++	.local_reg_start	= 0x1000,
++	.local_reg_end		= 0x1F00,
++	/*
++	 * 0x10000 and up is also the TX FIFO. Register access there has to be
++	 * exactly 4 bytes wide, which is what tells the two apart.
++	 */
++	.wlan_reg_end		= 0x1FFFF,
++	.indirect_addr		= R_AX_SDIO_INDIRECT_ADDR,
++	.indirect_data		= R_AX_SDIO_INDIRECT_DATA,
++	.indirect_ctrl		= R_AX_SDIO_INDIRECT_CTRL,
++};
++
++static const struct rtw89_driver_info rtw89_8852bs_info = {
++	.chip = &rtw8852b_chip_info,
++	.variant = NULL,
++	.board = NULL,
++	.quirks = NULL,
++	.dev_id_quirks = 0,
++	.bus = {
++		.sdio = &rtw8852b_sdio_info,
++	}
++};
++
++static const struct sdio_device_id rtw_8852bs_id_table[] = {
++	{
++		SDIO_DEVICE(SDIO_VENDOR_ID_REALTEK,
++			    SDIO_DEVICE_ID_REALTEK_RTW8852BS),
++		.driver_data = (kernel_ulong_t)&rtw89_8852bs_info,
++	},
++	{}
++};
++MODULE_DEVICE_TABLE(sdio, rtw_8852bs_id_table);
++
++static struct sdio_driver rtw_8852bs_driver = {
++	.name = KBUILD_MODNAME,
++	.id_table = rtw_8852bs_id_table,
++	.probe = rtw89_sdio_probe,
++	.remove = rtw89_sdio_remove,
++};
++module_sdio_driver(rtw_8852bs_driver);
++
++MODULE_DESCRIPTION("Realtek 802.11ax wireless 8852BS driver");
++MODULE_LICENSE("Dual BSD/GPL");

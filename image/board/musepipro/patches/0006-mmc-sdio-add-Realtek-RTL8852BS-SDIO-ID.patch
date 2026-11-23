@@ -1,0 +1,23 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Mon, 23 Nov 2026 22:24:00 +0800
+Subject: [PATCH 1/8] mmc: sdio: add Realtek RTL8852BS SDIO ID
+
+Add the SDIO device ID of the Realtek RTL8852BS Wi-Fi 6 chip, so the
+rtw89 driver can use it.
+---
+ include/linux/mmc/sdio_ids.h | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/include/linux/mmc/sdio_ids.h b/include/linux/mmc/sdio_ids.h
+index afae93f6f..e9be64fe3 100644
+--- a/include/linux/mmc/sdio_ids.h
++++ b/include/linux/mmc/sdio_ids.h
+@@ -134,6 +134,7 @@
+ #define SDIO_DEVICE_ID_REALTEK_RTW8723DS_1ANT	0xd724
+ #define SDIO_DEVICE_ID_REALTEK_RTW8821DS	0xd821
+ #define SDIO_DEVICE_ID_REALTEK_RTW8723CS	0xb703
++#define SDIO_DEVICE_ID_REALTEK_RTW8852BS	0xb852
+ 
+ #define SDIO_VENDOR_ID_SIANO			0x039a
+ #define SDIO_DEVICE_ID_SIANO_NOVA_B0		0x0201

@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: QingOS <noreply@anthropic.com>
+Date: Tue, 24 Nov 2026 06:34:18 +0800
+Subject: [PATCH 08/15] wifi: rtw89: do not write the RX filter while powered
+ off
+
+mac80211 calls the configure_filter callback while rtw89 is in IPS and the
+MAC is powered off. The write to the RX filter register of the CMAC then
+goes to a chip that does not answer. PCI and USB do not notice. On SDIO
+every such access runs into a timeout.
+
+Only update hal.rx_fltr in this case. rtw89_mac_init() writes it to the
+chip when the MAC is powered on again.
+---
+ drivers/net/wireless/realtek/rtw89/mac80211.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/net/wireless/realtek/rtw89/mac80211.c b/drivers/net/wireless/realtek/rtw89/mac80211.c
+index 98b0bf6e0..c59c51590 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac80211.c
++++ b/drivers/net/wireless/realtek/rtw89/mac80211.c
+@@ -379,6 +379,10 @@ static void rtw89_ops_configure_filter(struct ieee80211_hw *hw,
+ 		rx_fltr &= ~B_AX_A_A1_MATCH;
+ 	}
+ 
++	/* rtw89_mac_init() writes hal.rx_fltr when the MAC is powered on again */
++	if (!test_bit(RTW89_FLAG_POWERON, rtwdev->flags))
++		return;
++
+ 	rtw89_mac_set_rx_fltr(rtwdev, RTW89_MAC_0, rx_fltr);
+ 	if (!rtwdev->dbcc_en)
+ 		return;

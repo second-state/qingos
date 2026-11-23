@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: QingOS <noreply@anthropic.com>
 Date: Mon, 23 Nov 2026 22:24:06 +0800
-Subject: [PATCH 7/8] wifi: rtw89: add SDIO HCI support
+Subject: [PATCH 13/15] wifi: rtw89: add SDIO HCI support
 
 Add an HCI for chips that are connected through SDIO. The core already
 has RTW89_HCI_TYPE_SDIO and takes it into account in several places, but
@@ -14,6 +14,10 @@ then only with CMD53 transfers of exactly 4 bytes: the range from 0x10000
 is shared with the TX FIFO, and the transfer length is what tells a
 register access from a TX packet. Everything else goes through the
 indirect access registers.
+
+The access method follows RTW89_FLAG_POWERON. Direct access stops working
+part way through the power off sequence, so rtw89_mac_power_switch()
+clears the flag before the sequence on SDIO instead of after it.
 
 TX: every DMA channel has its own FIFO address, which also carries the
 length of the transfer. tx_write() only queues the skb and a work item
@@ -30,9 +34,10 @@ chip keeps the interrupt line asserted while it is powered off.
  drivers/net/wireless/realtek/rtw89/Kconfig  |    3 +
  drivers/net/wireless/realtek/rtw89/Makefile |    2 +
  drivers/net/wireless/realtek/rtw89/core.h   |    1 +
+ drivers/net/wireless/realtek/rtw89/mac.c    |    7 +
  drivers/net/wireless/realtek/rtw89/sdio.c   | 1055 +++++++++++++++++++
  drivers/net/wireless/realtek/rtw89/sdio.h   |   71 ++
- 5 files changed, 1132 insertions(+)
+ 6 files changed, 1139 insertions(+)
  create mode 100644 drivers/net/wireless/realtek/rtw89/sdio.c
  create mode 100644 drivers/net/wireless/realtek/rtw89/sdio.h
 
@@ -72,6 +77,24 @@ index 2b21d969e..7e979e56e 100644
  };
  
  struct rtw89_driver_info {
+diff --git a/drivers/net/wireless/realtek/rtw89/mac.c b/drivers/net/wireless/realtek/rtw89/mac.c
+index 20a8db6f7..ee3a3c8dc 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac.c
++++ b/drivers/net/wireless/realtek/rtw89/mac.c
+@@ -1550,6 +1550,13 @@ static int rtw89_mac_power_switch(struct rtw89_dev *rtwdev, bool on)
+ 			return ret;
+ 	}
+ 
++	/*
++	 * SDIO picks the register access method by this flag. Direct access
++	 * stops working part way through the power off sequence.
++	 */
++	if (!on && rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
++		clear_bit(RTW89_FLAG_POWERON, rtwdev->flags);
++
+ 	ret = cfg_func ? cfg_func(rtwdev) : rtw89_mac_pwr_seq(rtwdev, cfg_seq);
+ 	if (ret)
+ 		return ret;
 diff --git a/drivers/net/wireless/realtek/rtw89/sdio.c b/drivers/net/wireless/realtek/rtw89/sdio.c
 new file mode 100644
 index 000000000..1366d1dd3

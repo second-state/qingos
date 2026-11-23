@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: QingOS <noreply@anthropic.com>
 Date: Mon, 23 Nov 2026 22:24:04 +0800
-Subject: [PATCH 5/8] wifi: rtw89: mac: add DLE sizes and quotas for RTL8852BS
+Subject: [PATCH 11/15] wifi: rtw89: mac: add DLE sizes and quotas for
+ RTL8852BS
 
 Add the WDE and PLE sizes and quotas that RTL8852B uses in SCC mode when
 it is connected through SDIO. The values are the ones the vendor driver

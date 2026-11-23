@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: QingOS <noreply@anthropic.com>
 Date: Mon, 23 Nov 2026 22:24:07 +0800
-Subject: [PATCH 8/8] wifi: rtw89: add 8852BS SDIO driver
+Subject: [PATCH 14/15] wifi: rtw89: add 8852BS SDIO driver
 
 Add the driver for RTL8852BS, the SDIO variant of RTL8852B. It is used
 for example on the SpacemiT MUSE Pi Pro board.

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: QingOS <noreply@anthropic.com>
 Date: Mon, 23 Nov 2026 22:24:05 +0800
-Subject: [PATCH 6/8] wifi: rtw89: 8852b: add SDIO power sequence, quota and
+Subject: [PATCH 12/15] wifi: rtw89: 8852b: add SDIO power sequence, quota and
  efuse layout
 
 Prepare the RTL8852B chip code for the SDIO variant RTL8852BS:
@@ -9,19 +9,18 @@ Prepare the RTL8852B chip code for the SDIO variant RTL8852BS:
 - Power on: tell the chip to leave SDIO suspend first and wait until it
   is ready. Do not clear B_AX_APDM_HPDN.
 - Power off: also clear B_AX_SOP_EASWR, and ask the chip to suspend its
-  SDIO interface at the end. Registers have to be accessed as if the MAC
-  was powered off already while the sequence runs.
+  SDIO interface at the end.
 - Add the HFC channel and public quotas and the DLE memory table.
 - Use the common DMA channel mapping.
 - Read the MAC address from the SDIO location in the efuse map.
 ---
- drivers/net/wireless/realtek/rtw89/rtw8852b.c | 88 +++++++++++++++++--
+ drivers/net/wireless/realtek/rtw89/rtw8852b.c | 84 +++++++++++++++++--
  .../wireless/realtek/rtw89/rtw8852b_common.c  |  3 +
  .../wireless/realtek/rtw89/rtw8852b_common.h  |  6 ++
- 3 files changed, 92 insertions(+), 5 deletions(-)
+ 3 files changed, 88 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852b.c b/drivers/net/wireless/realtek/rtw89/rtw8852b.c
-index 356623341..0c8ef7756 100644
+index 356623341..cdb4dbb27 100644
 --- a/drivers/net/wireless/realtek/rtw89/rtw8852b.c
 +++ b/drivers/net/wireless/realtek/rtw89/rtw8852b.c
 @@ -91,6 +91,48 @@ static const struct rtw89_hfc_param_ini rtw8852b_hfc_param_ini_usb[] = {
@@ -118,18 +117,7 @@ index 356623341..0c8ef7756 100644
  	rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_APFM_SWLPS);
  
  	ret = read_poll_timeout(rtw89_read32, val32, val32 & B_AX_RDY_SYSPWR,
-@@ -516,6 +583,10 @@ static int rtw8852b_pwr_off_func(struct rtw89_dev *rtwdev)
- 	u32 val32;
- 	int ret;
- 
-+	/* SDIO cannot use direct register access while the MAC powers down */
-+	if (rtwdev->hci.type == RTW89_HCI_TYPE_SDIO)
-+		clear_bit(RTW89_FLAG_POWERON, rtwdev->flags);
-+
- 	rtw8852b_pwr_sps_ana(rtwdev);
- 
- 	ret = rtw89_mac_write_xtal_si(rtwdev, XTAL_SI_ANAPAR_WL, XTAL_SI_RFC2RF,
-@@ -571,19 +642,26 @@ static int rtw8852b_pwr_off_func(struct rtw89_dev *rtwdev)
+@@ -571,19 +638,26 @@ static int rtw8852b_pwr_off_func(struct rtw89_dev *rtwdev)
  		rtw89_write32(rtwdev, R_AX_WLLPS_CTRL, SW_LPS_OPTION);
  	else if (rtwdev->hci.type == RTW89_HCI_TYPE_USB)
  		rtw89_write32_clr(rtwdev, R_AX_SYS_PW_CTRL, B_AX_SOP_EDSWR);
@@ -157,7 +145,7 @@ index 356623341..0c8ef7756 100644
  	return 0;
  }
  
-@@ -889,7 +967,7 @@ static const struct rtw89_chip_ops rtw8852b_chip_ops = {
+@@ -889,7 +963,7 @@ static const struct rtw89_chip_ops rtw8852b_chip_ops = {
  	.fill_txdesc_fwcmd	= rtw89_core_fill_txdesc,
  	.get_ch_dma		= {rtw89_core_get_ch_dma,
  				   rtw89_core_get_ch_dma,
@@ -166,7 +154,7 @@ index 356623341..0c8ef7756 100644
  	.cfg_ctrl_path		= rtw89_mac_cfg_ctrl_path,
  	.mac_cfg_gnt		= rtw89_mac_cfg_gnt,
  	.stop_sch_tx		= rtw89_mac_stop_sch_tx,
-@@ -959,11 +1037,11 @@ const struct rtw89_chip_info rtw8852b_chip_info = {
+@@ -959,11 +1033,11 @@ const struct rtw89_chip_info rtw8852b_chip_info = {
  		.hfc_param_ini	= {rtw8852b_hfc_param_ini_pcie,
  				   rtw8852b_hfc_param_ini_usb,
  				   rtw8852b_hfc_param_ini_usb,

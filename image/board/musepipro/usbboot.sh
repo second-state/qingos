@@ -25,7 +25,7 @@ head -c $((0x2ee00)) "$FACTORY/p1.bin" > "$W/fsbl.bin"
 head -c $((0x1e4600)) "$FACTORY/p4.bin" > "$W/u-boot.itb"
 
 # USBBOOT_SRC、USBBOOT_ARGS：换一套内核和启动参数（验这条路本身时送出厂的内核）。主线的参数和 boot.cmd 一样，再加 qinit 跑满几秒重启。
-ARGS=${USBBOOT_ARGS:-console=ttyS0,115200 earlycon=sbi clk_ignore_unused init=/init panic=5 qing.slot=a qing.reboot_after=$SECS qing.dev=1}
+ARGS=${USBBOOT_ARGS:-console=ttyGS0,115200 console=ttyS0,115200 earlycon=sbi clk_ignore_unused init=/init panic=5 qing.slot=a qing.reboot_after=$SECS qing.dev=1}
 # 送过去的一块：头 1 MiB 空着，1 MiB 处是 U-Boot 脚本（usbboot.cmd），2 MiB 起依次是内核、initramfs、设备树，各自对齐到 1 MiB。
 sz() { stat -f %z "$1"; }
 pad() { head -c $(( (0x100000 - $(sz "$1") % 0x100000) % 0x100000 )) /dev/zero; }

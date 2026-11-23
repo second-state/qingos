@@ -16,6 +16,8 @@ pub fn first_interface() -> Result<String> {
         .filter(|n| n != "lo")
         // 无线网卡要先连热点才有用（wifi.rs）：这里只找有线的。
         .filter(|n| !std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
+        // 调试线的网卡（ADR 0055）只通到电脑，不经它上网。
+        .filter(|n| !crate::usbline::is_gadget(n))
         .collect();
     names.sort();
     names

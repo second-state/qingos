@@ -37,3 +37,17 @@
 		};
 	};
 };
+
+/*
+ * 调试线（ADR 0055）：机身的 USB‑C 口接在 USB 2.0 的控制器上（出厂系统的 adb、fastboot 走的就是它），当 USB 设备用。
+ * 节点来自上游在审的补丁（image/board/musepipro/patches/0016）。出厂的设备树只开 udc、不开 otg，所以这里写死 peripheral。
+ * 2026-11-24 加的，还没上板子验。
+ */
+&usbphy0 {
+	status = "okay";
+};
+
+&usb2_0 {
+	dr_mode = "peripheral";
+	status = "okay";
+};

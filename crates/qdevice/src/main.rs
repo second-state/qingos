@@ -242,10 +242,6 @@ async fn main() -> Result<()> {
     qconsole::overlay_settings(&mut cfg, &store);
     // 整屏 app 问的语言：app 起来之前定好。屏上改了，屏再告诉它（`Ready::set_lang`）。
     qmcp::full::set_lang(&cfg.device.language);
-    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
-    if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
-        cfg.console.code = cfg.console.dev_code.clone();
-    }
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
     if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
         if !ssid.trim().is_empty() {
@@ -297,6 +293,15 @@ async fn main() -> Result<()> {
 
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
+    // 调试线的网卡（ADR 0055）：有就配上固定的地址，给电脑发地址。和联不联得上网没关系，所以排在联网前面。
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("QING_BOOT").is_some() {
+        tokio::spawn(async {
+            if let Err(e) = qnet::usbline::serve().await {
+                eprintln!("[net] 调试线的网卡没配上：{e:#}");
+            }
+        });
+    }
     if cfg.net.dhcp {
         // Wi‑Fi：配了名字就先连热点（口令在环境变量或文件里，不打印）。口令没有就说一声，走有线。
         let wifi = match cfg.net.wifi() {
@@ -524,6 +529,24 @@ async fn main() -> Result<()> {
                 network: false,
             });
         }
+        // 替人开整屏 app、在屏上问装不装：控制台的推 app 和调试工具的 dev.push 共用。
+        #[cfg(feature = "screen")]
+        let open_full = face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>);
+        #[cfg(not(feature = "screen"))]
+        let open_full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> = None;
+        #[cfg(feature = "screen")]
+        let ask_install = face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>);
+        #[cfg(not(feature = "screen"))]
+        let ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>> = None;
+        // 调试工具（ADR 0055）：只在开发者模式下登记。关着时登记簿里没有它们，MCP 的入口也不开。
+        let dev_tools = if qcore::dev_mode() {
+            let push = qconsole::dev::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
+            let tools = qconsole::dev::register(&registry, bus.clone(), push);
+            println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
+            tools
+        } else {
+            Vec::new()
+        };
         match qconsole::Console::start(qconsole::Deps {
             cfg: cfg.clone(),
             bus: bus.clone(),
@@ -556,16 +579,7 @@ async fn main() -> Result<()> {
                     None
                 }
             },
-            full: {
-                #[cfg(feature = "screen")]
-                {
-                    face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
-                }
-                #[cfg(not(feature = "screen"))]
-                {
-                    None
-                }
-            },
+            full: open_full,
             lid: {
                 #[cfg(feature = "screen")]
                 {
@@ -597,16 +611,8 @@ async fn main() -> Result<()> {
                     None
                 }
             },
-            ask_install: {
-                #[cfg(feature = "screen")]
-                {
-                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>)
-                }
-                #[cfg(not(feature = "screen"))]
-                {
-                    None
-                }
-            },
+            ask_install,
+            dev_tools,
         })
         .await
         {

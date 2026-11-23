@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 从开发机读板子的日志和系统现在的样子。只读，走控制台，不用回出厂系统。
-# 口令：开发者模式下是 qing.toml 的 dev_code（板子上 1234）；关着时开机随机，屏上看。
+# 口令：人在设置里设的；没设就开机随机四位，屏上、串口上看（开发者模式下也一样，ADR 0055）。
 #
 #   QING_CODE=1234 scripts/board-log.sh            这次开机：运行时 + 内核，各最后 300 行
 #   QING_CODE=1234 scripts/board-log.sh all        这次开机的全部

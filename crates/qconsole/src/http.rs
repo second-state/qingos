@@ -148,6 +148,8 @@ impl Response {
     pub async fn write(self, sock: &mut TcpStream) -> Result<()> {
         let reason = match self.status {
             200 => "OK",
+            202 => "Accepted",
+            405 => "Method Not Allowed",
             400 => "Bad Request",
             401 => "Unauthorized",
             403 => "Forbidden",

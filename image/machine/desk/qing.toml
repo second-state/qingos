@@ -83,7 +83,6 @@ hold_while_talking = true
 enabled = true
 listen = "0.0.0.0:80"
 code = ""                             # 空着：开机随机，屏上看
-dev_code = "1234"                     # 开发者模式下用这个（board-log.sh 不用每次去屏上看口令，docs/adr/0010）
 keys = true                           # 控制台网页上的 A/B/C 算实体键：板子上没接真键，不可逆的事现在只能从这里确认。
                                       # 局域网里知道口令的都能按。屏上点的不算实体键。接上 Modulino Buttons 改成 false
 

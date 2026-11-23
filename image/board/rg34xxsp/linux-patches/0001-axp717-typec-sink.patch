@@ -1,0 +1,27 @@
+--- a/drivers/power/supply/axp20x_usb_power.c
++++ b/drivers/power/supply/axp20x_usb_power.c
+@@ -1007,6 +1007,24 @@
+ 	if (power->usb_bc_en_bit) {
+ 		/* Enable USB Battery Charging specification detection */
+ 		ret = regmap_field_write(power->usb_bc_en_bit, 1);
++		if (ret)
++			return ret;
++	}
++
++	/*
++	 * QingOS: some boards (Anbernic RG34XX-SP) need the AXP717 Type-C
++	 * CC logic as a sink, or a USB-C charger does not turn on VBUS.
++	 * The efuse default keeps it off. Set the port mode first, then
++	 * enable CC detection.
++	 */
++	if (device_property_read_bool(&pdev->dev, "qing,typec-sink")) {
++		ret = regmap_update_bits(power->regmap,
++					 AXP717_TYPEC_CC_MODE_CONTROL,
++					 GENMASK(1, 0), 0x1);
++		if (!ret)
++			ret = regmap_update_bits(power->regmap,
++						 AXP717_MODULE_EN_CONTROL_1,
++						 BIT(3), BIT(3));
+ 		if (ret)
+ 			return ret;
+ 	}

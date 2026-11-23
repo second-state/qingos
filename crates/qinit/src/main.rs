@@ -101,6 +101,9 @@ fn main() {
     }
     std::thread::spawn(keep_boot_log);
     std::thread::spawn(watch_runtime);
+    if let Some(secs) = reboot_after(&fs::read_to_string("/proc/cmdline").unwrap_or_default()) {
+        std::thread::spawn(move || reboot_later(secs));
+    }
     // 运动进程比运行时先起，运行时崩了它不跟着停：它自己看运行时的心跳（ADR 0050）。
     if Path::new(MOTION).exists() && Path::new(MOTION_ARGS).exists() {
         std::thread::spawn(keep_motion);
@@ -353,6 +356,21 @@ fn watch_runtime() {
         }
         since = Instant::now();
     }
+}
+
+/// 开发卡用（image/board/musepipro/devloop.sh）：启动项带 `qing.reboot_after=<秒>`，跑这么久就存日志、重启。
+/// 板子没有屏、没有网、没有串口时，靠它回到出厂系统读日志。
+fn reboot_after(cmdline: &str) -> Option<u64> {
+    cmdline.split_whitespace().find_map(|kv| kv.strip_prefix("qing.reboot_after=")?.parse().ok())
+}
+
+fn reboot_later(secs: u64) {
+    sleep(Duration::from_secs(secs));
+    say(&format!("跑满 {secs} 秒（qing.reboot_after），存日志、重启"));
+    save_boot_log();
+    unmount_disks();
+    sleep(Duration::from_millis(200));
+    let _ = reboot(RebootMode::RB_AUTOBOOT);
 }
 
 /// 开发者模式：启动项带 `qing.dev=1`（QEMU 里验收用），或者状态盘上有 /var/qing/dev-mode（屏上的开关和 install.sh --dev 写它）。
@@ -1183,6 +1201,13 @@ fn say(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reboot_after_reads_the_cmdline() {
+        assert_eq!(reboot_after("console=ttyS0 qing.reboot_after=90 panic=5"), Some(90));
+        assert_eq!(reboot_after("console=ttyS0 panic=5"), None);
+        assert_eq!(reboot_after("qing.reboot_after=abc"), None);
+    }
 
     #[test]
     fn reset_keeps_only_what_is_not_the_users() {

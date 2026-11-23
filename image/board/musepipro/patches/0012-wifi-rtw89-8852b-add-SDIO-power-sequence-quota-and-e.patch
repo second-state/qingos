@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:05 +0800
 Subject: [PATCH 12/15] wifi: rtw89: 8852b: add SDIO power sequence, quota and
  efuse layout
@@ -13,6 +13,8 @@ Prepare the RTL8852B chip code for the SDIO variant RTL8852BS:
 - Add the HFC channel and public quotas and the DLE memory table.
 - Use the common DMA channel mapping.
 - Read the MAC address from the SDIO location in the efuse map.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/rtw8852b.c | 84 +++++++++++++++++--
  .../wireless/realtek/rtw89/rtw8852b_common.c  |  3 +

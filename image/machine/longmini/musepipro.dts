@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * 码客龙 Long Mini 的设备树：板子是 MUSE Pi Pro，加上机身自己的硬件。
+ * image/board/musepipro/build.sh 把它拷进内核源码的 arch/riscv/boot/dts/spacemit/ 再编。
+ * 普通的 MUSE Pi Pro（机型 musepi）没有这份文件，用主线的 k1-musepi-pro.dts。
+ */
+
+#include "k1-musepi-pro.dts"
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "Makelong Long Mini";
+
+	/*
+	 * 正面的三个键，从上到下：上、语音、下。GPIO 72、70、73，低有效。
+	 * 键码照出厂系统的（2026-11-23 用 evtest 录的），机型配置的 [screen.keys] 认这三个。
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-up {
+			label = "Up";
+			linux,code = <KEY_BACK>;
+			gpios = <&gpio K1_GPIO(72) GPIO_ACTIVE_LOW>;
+		};
+
+		key-voice {
+			label = "Voice";
+			linux,code = <KEY_FIND>;
+			gpios = <&gpio K1_GPIO(70) GPIO_ACTIVE_LOW>;
+		};
+
+		key-down {
+			label = "Down";
+			linux,code = <KEY_ENTER>;
+			gpios = <&gpio K1_GPIO(73) GPIO_ACTIVE_LOW>;
+		};
+	};
+};

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:02 +0800
 Subject: [PATCH 09/15] wifi: rtw89: handle SDIO like USB for TX headroom and
  RFK timeouts
@@ -10,6 +10,8 @@ skb, so it needs the same extra TX headroom.
 H2C and C2H also take longer than on PCIe, because every one of them is a
 CMD53 transfer. Use the longer RF calibration timeouts that USB already
 uses.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/core.c | 3 ++-
  drivers/net/wireless/realtek/rtw89/phy.c  | 3 ++-

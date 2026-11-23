@@ -6,7 +6,8 @@
 #
 # 产物（<输出目录> 里）：
 #   Image                 内核（主线 7.3），驱动都编在里面，不装模块
-#   k1-musepi-pro.dtb     主线的设备树
+#   k1-musepi-pro.dtb     设备树。机型目录里有 musepipro.dts 就编它（在板子的设备树上加这个机型的硬件），没有就是主线的。
+#                         文件名不跟机型变：开机脚本、OTA、工具都认这一个名字
 #   bootinfo_sd.bin       BROM 从 SD 卡第 0 字节读的头，说 FSBL 在哪
 #   FSBL.bin              厂商 U-Boot 的 SPL（加了 BROM 认的头）
 #   fw_dynamic.itb        厂商的 OpenSBI
@@ -36,8 +37,9 @@ checkout() {
 }
 
 # ---- 内核 ----
-if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
-  K=$SRC/linux-$LINUX_TAG
+K=$SRC/linux-$LINUX_TAG
+B=$K/build-musepipro
+if [ ! -f "$OUT/Image" ]; then
   if [ ! -f "$K/Makefile" ]; then
     echo "   内核源码 $LINUX_TAG（浅克隆）"
     git clone -q --depth 1 --branch "$LINUX_TAG" "$LINUX_GIT" "$K"
@@ -54,7 +56,6 @@ if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
     done
     echo "$PATCHES" > "$K/.qing-patches"
   fi
-  B=$K/build-musepipro
   echo "   配置：defconfig + board/musepipro/kernel.config"
   make -s -C "$K" O="$B" ARCH=riscv defconfig >/dev/null
   "$K/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$HERE/kernel.config" >/dev/null
@@ -65,13 +66,35 @@ if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
   done
   grep -q '^CONFIG_LOGO=y' "$B/.config" && { echo "   开机 logo 还开着" >&2; missing=1; }
   [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
-  echo "   编译（-j$JOBS，Image 和 $LINUX_DTB）"
-  make -s -C "$K" O="$B" ARCH=riscv -j"$JOBS" Image "$LINUX_DTB"
+  echo "   编译（-j$JOBS，Image）"
+  make -s -C "$K" O="$B" ARCH=riscv -j"$JOBS" Image
   cp "$B/arch/riscv/boot/Image" "$OUT/Image"
-  cp "$B/arch/riscv/boot/dts/$LINUX_DTB" "$OUT/k1-musepi-pro.dtb"
+  rm -f "$OUT/k1-musepi-pro.dtb"
   echo "   Image $(du -h "$OUT/Image" | cut -f1)"
 else
   echo "   已有 $OUT/Image（删掉它就会重做）"
+fi
+
+# ---- 设备树 ----
+# 同一块板子上的机型共用内核，差别写在设备树里：机型目录里的 musepipro.dts 引用板子的 k1-musepi-pro.dts，再加自己的硬件。
+# MACHINE 和 image/build.sh 的一样：image/machine/ 下的名字，或者一个目录（产品仓库里的机型，ADR 0047）。
+MACHINE=${MACHINE:-musepi}
+case "$MACHINE" in */*) MDTS=$MACHINE/musepipro.dts ;; *) MDTS=$HERE/../../machine/$MACHINE/musepipro.dts ;; esac
+if [ -f "$MDTS" ]; then DTS_ID=$(sha256sum < "$MDTS" | cut -c1-16); else DTS_ID=board; fi
+if [ ! -f "$OUT/k1-musepi-pro.dtb" ] || [ "$(cat "$OUT/.dtb-id" 2>/dev/null)" != "$DTS_ID" ]; then
+  [ -f "$B/.config" ] || { echo "   内核的构建目录不在：删掉 $OUT/Image 重做" >&2; exit 1; }
+  if [ -f "$MDTS" ]; then
+    cp "$MDTS" "$K/arch/riscv/boot/dts/spacemit/qing-machine.dts"
+    DTB=spacemit/qing-machine.dtb
+  else
+    DTB=$LINUX_DTB
+  fi
+  echo "   设备树 $DTB（机型 $MACHINE）"
+  make -s -C "$K" O="$B" ARCH=riscv "$DTB"
+  cp "$B/arch/riscv/boot/dts/$DTB" "$OUT/k1-musepi-pro.dtb"
+  echo "$DTS_ID" > "$OUT/.dtb-id"
+else
+  echo "   已有 $OUT/k1-musepi-pro.dtb（机型 $MACHINE）"
 fi
 
 # ---- 固件（内核的 firmware loader 要的文件）：image/build.sh 把 <输出目录>/firmware 放进 initramfs 的 /lib/firmware ----

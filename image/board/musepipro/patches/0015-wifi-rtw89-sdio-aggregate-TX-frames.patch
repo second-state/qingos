@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Tue, 24 Nov 2026 06:34:57 +0800
 Subject: [PATCH 15/15] wifi: rtw89: sdio: aggregate TX frames
 
@@ -11,6 +11,8 @@ first frame carries the number of frames.
 Put as many frames of one channel into a write as the chip has pages for
 at that moment, up to 50 frames or the size of the TX buffer. H2C commands
 and firmware download still go out one by one.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/sdio.c | 150 ++++++++++++++++++----
  drivers/net/wireless/realtek/rtw89/sdio.h |   2 +
@@ -18,7 +20,7 @@ and firmware download still go out one by one.
  3 files changed, 125 insertions(+), 28 deletions(-)
 
 diff --git a/drivers/net/wireless/realtek/rtw89/sdio.c b/drivers/net/wireless/realtek/rtw89/sdio.c
-index 1366d1dd3..565cc98ea 100644
+index ab08adb97..4e0293e02 100644
 --- a/drivers/net/wireless/realtek/rtw89/sdio.c
 +++ b/drivers/net/wireless/realtek/rtw89/sdio.c
 @@ -492,27 +492,26 @@ static int rtw89_sdio_tx_wait_h2c_pages(struct rtw89_dev *rtwdev, u32 len)
@@ -234,7 +236,7 @@ index 1366d1dd3..565cc98ea 100644
  }
  
 diff --git a/drivers/net/wireless/realtek/rtw89/sdio.h b/drivers/net/wireless/realtek/rtw89/sdio.h
-index e2120a035..e3e8e00b6 100644
+index e0e76a52b..d094644b9 100644
 --- a/drivers/net/wireless/realtek/rtw89/sdio.h
 +++ b/drivers/net/wireless/realtek/rtw89/sdio.h
 @@ -25,6 +25,8 @@ struct sdio_device_id;

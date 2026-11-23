@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Tue, 24 Nov 2026 06:34:18 +0800
 Subject: [PATCH 08/15] wifi: rtw89: do not write the RX filter while powered
  off
@@ -11,6 +11,8 @@ every such access runs into a timeout.
 
 Only update hal.rx_fltr in this case. rtw89_mac_init() writes it to the
 chip when the MAC is powered on again.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/mac80211.c | 4 ++++
  1 file changed, 4 insertions(+)

@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:03 +0800
 Subject: [PATCH 10/15] wifi: rtw89: add SDIO related registers
 
@@ -7,6 +7,8 @@ Add the SDIO local registers (indirect access, bus control, interrupt
 mask and status, RX request length, TX page counters) and the SDIO bits
 of a few MAC registers. They are needed by the SDIO HCI and by the
 RTL8852BS power sequence.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/reg.h | 38 ++++++++++++++++++++++++
  1 file changed, 38 insertions(+)

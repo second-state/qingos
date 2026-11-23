@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:01 +0800
 Subject: [PATCH 07/15] wifi: rtw89: do not set up PHY status parsing while
  powered off
@@ -13,6 +13,8 @@ PCI and USB return garbage silently in this case. On SDIO every one of
 these accesses runs into a timeout. Skip the call while the MAC is
 powered off. rtw89_core_start() does the same setup through
 rtw89_phy_dm_init() when the MAC is powered on again.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/mac80211.c | 4 +++-
  1 file changed, 3 insertions(+), 1 deletion(-)

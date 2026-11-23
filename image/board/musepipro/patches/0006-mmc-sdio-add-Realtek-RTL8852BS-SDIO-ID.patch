@@ -1,10 +1,12 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:00 +0800
 Subject: [PATCH 06/15] mmc: sdio: add Realtek RTL8852BS SDIO ID
 
 Add the SDIO device ID of the Realtek RTL8852BS Wi-Fi 6 chip, so the
 rtw89 driver can use it.
+
+Assisted-by: LLM
 ---
  include/linux/mmc/sdio_ids.h | 1 +
  1 file changed, 1 insertion(+)

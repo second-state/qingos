@@ -1,5 +1,5 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: QingOS <noreply@anthropic.com>
+From: Long Zhi <longzhi@gmail.com>
 Date: Mon, 23 Nov 2026 22:24:07 +0800
 Subject: [PATCH 14/15] wifi: rtw89: add 8852BS SDIO driver
 
@@ -8,6 +8,8 @@ for example on the SpacemiT MUSE Pi Pro board.
 
 Tested on a board with the SpacemiT K1 SoC: firmware download, scan,
 association with a WPA2 access point and DHCP.
+
+Assisted-by: LLM
 ---
  drivers/net/wireless/realtek/rtw89/Kconfig    | 12 ++++
  drivers/net/wireless/realtek/rtw89/Makefile   |  3 +
@@ -54,12 +56,12 @@ index 7bc284163..f612b879a 100644
  		    rtw8852bt_rfk.o \
 diff --git a/drivers/net/wireless/realtek/rtw89/rtw8852bs.c b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
 new file mode 100644
-index 000000000..cfbc39b30
+index 000000000..e86e26046
 --- /dev/null
 +++ b/drivers/net/wireless/realtek/rtw89/rtw8852bs.c
 @@ -0,0 +1,55 @@
 +// SPDX-License-Identifier: GPL-2.0 OR BSD-3-Clause
-+/* Copyright(c) 2026  QingOS
++/* Copyright(c) 2026  Long Zhi
 + */
 +
 +#include <linux/mmc/sdio_func.h>

@@ -1792,3 +1792,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - QEMU 里看到的一处：Landlock 不挡「看一个路径在不在」。读不了、列不了，但能知道文件在不在、多大。写进了 ADR 0054 的风险，先不做。
   - 没做：板子 rg34xxsp 和 x86 的内核；真板子；orakimini 的产品配置。
 - 下一步：orakimini 的产品配置写 `[workspace]`，在 Long Mini 上试。
+
+## 2026-11-23 orakimini 用上了工作区
+
+- orakimini 的产品配置写了 `[workspace]`（longzhi/orakimini#1）。agent 包没有另写，四个系统能力默认都开。
+- 它的 riscv64 镜像在 QEMU 里验过（orakimini 的 `scripts/qemu-test.sh`）：命令跑了，用户是 1030，工作区外面的读不了。原来的各项没坏。
+- 没验：真模型；Long Mini。

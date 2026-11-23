@@ -27,8 +27,14 @@ device = "/dev/dri/card0"
 form = "desk"                         # 全画：卡、按钮、问人的大卡
 front_secs = 45
 # 机身上的键：上、语音、下。在屏这头按算实体键（ADR 0030）：语音键当 A（确认、开始听），上键当 B（取消、回去），下键当「下」。
-# 键码要从设备树里查（gpio-keys 的 linux,code），查到写在这里，比如 a = [KEY_语音键的码]。
-# 没写的时候用默认的键位：QEMU 的键盘 X 是 A，Z 是 B，方向键是十字键。
+# 键码是 2026-11-23 在出厂系统里用 evtest 录的，设备树里照样写（image/board/musepipro/patches/0007）：
+# 上 GPIO 72 → 158（KEY_BACK），语音 GPIO 70 → 136（KEY_FIND），下 GPIO 73 → 28（KEY_ENTER）。
+# 主线内核上还没按过（屏没驱动，按了也看不到）。这张表排在默认的键位前面，没写到的键码照旧：QEMU 的键盘 X 还是 A，Z 还是 B。
+
+[screen.keys]
+a = [136]
+b = [158]
+down = [28]
 
 [console]
 enabled = true

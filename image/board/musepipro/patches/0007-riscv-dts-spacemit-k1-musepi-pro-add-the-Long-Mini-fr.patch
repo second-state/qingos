@@ -1,0 +1,48 @@
+From: QingOS <noreply@anthropic.com>
+Subject: [PATCH] riscv: dts: spacemit: k1-musepi-pro: add the Long Mini front keys
+
+Not for upstream: the Long Mini (Makelong) is a product built on the MUSE Pi
+Pro board. It has three keys on GPIO 72, 70 and 73, active low. The key codes
+are the ones its factory system uses (KEY_BACK, KEY_FIND, KEY_ENTER), recorded
+with evtest on 2026-11-23. A plain MUSE Pi Pro leaves these pins unconnected.
+---
+--- a/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
++++ b/arch/riscv/boot/dts/spacemit/k1-musepi-pro.dts
+@@ -7,6 +7,7 @@
+ 
+ /dts-v1/;
+ 
++#include <dt-bindings/input/input.h>
+ #include <dt-bindings/interrupt-controller/irq.h>
+ 
+ #include "k1.dtsi"
+@@ -28,6 +29,29 @@
+ 
+ 	chosen {
+ 		stdout-path = "serial0:115200n8";
++	};
++
++	/* Long Mini: three keys on the front, top to bottom: up, voice, down */
++	gpio-keys {
++		compatible = "gpio-keys";
++
++		key-up {
++			label = "Up";
++			linux,code = <KEY_BACK>;
++			gpios = <&gpio K1_GPIO(72) GPIO_ACTIVE_LOW>;
++		};
++
++		key-voice {
++			label = "Voice";
++			linux,code = <KEY_FIND>;
++			gpios = <&gpio K1_GPIO(70) GPIO_ACTIVE_LOW>;
++		};
++
++		key-down {
++			label = "Down";
++			linux,code = <KEY_ENTER>;
++			gpios = <&gpio K1_GPIO(73) GPIO_ACTIVE_LOW>;
++		};
+ 	};
+ 
+ 	leds {

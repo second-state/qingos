@@ -390,6 +390,12 @@ open(p, "w").write("\n".join(lines))
 PY3
   echo "   真模型：${QING_MODEL_BACKEND:-anthropic}，key 在 /etc/qing/model.key（镜像里有 key，别外传）"
 fi
+# 板子的固件（image/board/<板子>/build.sh 放在 $OUT/firmware 的）：编进内核的驱动开机就要，那时只有 initramfs。
+if [ -d "$OUT/firmware" ]; then
+  mkdir -p "$ROOT/lib/firmware"
+  cp -r "$OUT/firmware/." "$ROOT/lib/firmware/"
+  echo "   固件：$(cd "$OUT/firmware" && find . -type f | sed 's|^\./||' | tr '\n' ' ')"
+fi
 # 内核给 init 开标准输入输出时要找 /dev/console；devtmpfs 还没挂上，所以先放一个。
 mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true

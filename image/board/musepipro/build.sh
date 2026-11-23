@@ -11,6 +11,7 @@
 #   FSBL.bin              厂商 U-Boot 的 SPL（加了 BROM 认的头）
 #   fw_dynamic.itb        厂商的 OpenSBI
 #   u-boot.itb            厂商的 U-Boot（打开了 FAT 写，boot.scr 要存次数）
+#   firmware/             内核要的固件（Wi‑Fi），进 initramfs 的 /lib/firmware
 # 源码放 image/out/musepipro-src，第二次只增量。删掉 <输出目录> 里的哪个产物就重做哪一样。
 # 内核在原版上打 patches/ 里的补丁（还没进主线的驱动和设备树），补丁变了要删掉 Image 重做。
 set -euo pipefail
@@ -72,6 +73,19 @@ if [ ! -f "$OUT/Image" ] || [ ! -f "$OUT/k1-musepi-pro.dtb" ]; then
 else
   echo "   已有 $OUT/Image（删掉它就会重做）"
 fi
+
+# ---- 固件（内核的 firmware loader 要的文件）：image/build.sh 把 <输出目录>/firmware 放进 initramfs 的 /lib/firmware ----
+# Wi‑Fi 的驱动编在内核里，开机零点几秒就要固件，那时只有 initramfs。
+echo "$FIRMWARE_FILES" | while read -r f sum; do
+  [ -n "$f" ] || continue
+  if [ "$(sha256sum "$OUT/firmware/$f" 2>/dev/null | cut -d' ' -f1)" != "$sum" ]; then
+    echo "   固件 $f（linux-firmware $FIRMWARE_TAG）"
+    mkdir -p "$(dirname "$OUT/firmware/$f")"
+    curl -fsSL --retry 3 -o "$OUT/firmware/$f.part" "$FIRMWARE_URL/$FIRMWARE_TAG/$f"
+    [ "$(sha256sum "$OUT/firmware/$f.part" | cut -d' ' -f1)" = "$sum" ] || { echo "   $f 的 sha256 不对" >&2; exit 1; }
+    mv "$OUT/firmware/$f.part" "$OUT/firmware/$f"
+  fi
+done
 
 # ---- OpenSBI ----
 if [ ! -f "$OUT/fw_dynamic.itb" ]; then

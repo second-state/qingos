@@ -186,6 +186,7 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
         // 插着 USB 电量还掉（11-20 RG34XXSP）：看输入限流、BC1.2 认出的口、电池的电流和充电电流。
         ("电源", each("/sys/class/power_supply", &["type", "online", "status", "capacity", "voltage_now", "current_now", "input_current_limit", "voltage_min", "usb_type", "constant_charge_current", "constant_charge_current_max", "health"]) + POWER_NOTE),
         ("电源芯片的寄存器", pmic_registers()),
+        ("GPIO（内核占着的脚）", file("/sys/kernel/debug/gpio")),
         // 声卡写不进数据时看 DMA 的中断涨不涨（11-19 RG34XXSP 上没声音）。
         ("中断", file("/proc/interrupts")),
         // 放音：DMA 一次都没搬完（中断 0，11-19 RG34XXSP）。看 PCM 的指针动没动、codec 的寄存器、音频时钟、DMA 通道。

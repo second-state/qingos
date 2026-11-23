@@ -28,11 +28,11 @@ The SDIO interrupt is claimed only while the MAC is running, because the
 chip keeps the interrupt line asserted while it is powered off.
 ---
  drivers/net/wireless/realtek/rtw89/Kconfig  |    3 +
- drivers/net/wireless/realtek/rtw89/Makefile |    3 +
+ drivers/net/wireless/realtek/rtw89/Makefile |    2 +
  drivers/net/wireless/realtek/rtw89/core.h   |    1 +
  drivers/net/wireless/realtek/rtw89/sdio.c   | 1055 +++++++++++++++++++
  drivers/net/wireless/realtek/rtw89/sdio.h   |   71 ++
- 5 files changed, 1133 insertions(+)
+ 5 files changed, 1132 insertions(+)
  create mode 100644 drivers/net/wireless/realtek/rtw89/sdio.c
  create mode 100644 drivers/net/wireless/realtek/rtw89/sdio.h
 
@@ -51,16 +51,15 @@ index 7c678dd1f..59ee025df 100644
  	tristate
  
 diff --git a/drivers/net/wireless/realtek/rtw89/Makefile b/drivers/net/wireless/realtek/rtw89/Makefile
-index a85b77853..1de697fae 100644
+index a85b77853..7bc284163 100644
 --- a/drivers/net/wireless/realtek/rtw89/Makefile
 +++ b/drivers/net/wireless/realtek/rtw89/Makefile
-@@ -108,3 +108,6 @@ rtw89_pci-y := pci.o pci_be.o
+@@ -108,3 +108,5 @@ rtw89_pci-y := pci.o pci_be.o
  obj-$(CONFIG_RTW89_USB) += rtw89_usb.o
  rtw89_usb-y := usb.o
  
 +obj-$(CONFIG_RTW89_SDIO) += rtw89_sdio.o
 +rtw89_sdio-y := sdio.o
-+
 diff --git a/drivers/net/wireless/realtek/rtw89/core.h b/drivers/net/wireless/realtek/rtw89/core.h
 index 2b21d969e..7e979e56e 100644
 --- a/drivers/net/wireless/realtek/rtw89/core.h

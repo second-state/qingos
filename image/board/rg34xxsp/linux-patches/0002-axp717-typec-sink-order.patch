@@ -1,0 +1,49 @@
+--- a/drivers/power/supply/axp20x_usb_power.c
++++ b/drivers/power/supply/axp20x_usb_power.c
+@@ -7,6 +7,7 @@
+  */
+ 
+ #include <linux/bitops.h>
++#include <linux/delay.h>
+ #include <linux/device.h>
+ #include <linux/devm-helpers.h>
+ #include <linux/init.h>
+@@ -1014,19 +1015,32 @@
+ 	/*
+ 	 * QingOS: some boards (Anbernic RG34XX-SP) need the AXP717 Type-C
+ 	 * CC logic as a sink, or a USB-C charger does not turn on VBUS.
+-	 * The efuse default keeps it off. Set the port mode first, then
+-	 * enable CC detection.
++	 * The efuse default keeps it off. Same order as the vendor driver
++	 * (axp2202_usb_power.c): enable the CC logic first, then set the
++	 * port mode. Go through "disabled" so that the state machine
++	 * starts again.
+ 	 */
+ 	if (device_property_read_bool(&pdev->dev, "qing,typec-sink")) {
++		unsigned int cc = 0;
++
+ 		ret = regmap_update_bits(power->regmap,
+-					 AXP717_TYPEC_CC_MODE_CONTROL,
+-					 GENMASK(1, 0), 0x1);
++					 AXP717_MODULE_EN_CONTROL_1,
++					 BIT(3), BIT(3));
+ 		if (!ret)
+ 			ret = regmap_update_bits(power->regmap,
+-						 AXP717_MODULE_EN_CONTROL_1,
+-						 BIT(3), BIT(3));
++						 AXP717_TYPEC_CC_MODE_CONTROL,
++						 GENMASK(1, 0), 0x0);
+ 		if (ret)
+ 			return ret;
++		msleep(50);
++		ret = regmap_update_bits(power->regmap,
++					 AXP717_TYPEC_CC_MODE_CONTROL,
++					 GENMASK(1, 0), 0x1);
++		if (ret)
++			return ret;
++		msleep(50);
++		regmap_read(power->regmap, AXP717_TYPEC_CC_STATUS, &cc);
++		dev_info(&pdev->dev, "qing: type-c sink on, cc status 0x%02x\n", cc);
+ 	}
+ 
+ 	psy_cfg.fwnode = dev_fwnode(&pdev->dev);

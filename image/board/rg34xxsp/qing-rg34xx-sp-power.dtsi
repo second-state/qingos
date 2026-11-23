@@ -8,7 +8,7 @@
 	voltage-max-design-microvolt = <4100000>;
 };
 
-// Type‑C 检测开成只受电（SINK）。主线驱动没有这一项，靠 linux-patches/0001-axp717-typec-sink.patch。
+// Type‑C 检测开成只受电（SINK）。主线驱动没有这一项，靠 linux-patches/0001 和 0002（0002 改成原厂驱动的顺序：先开检测，再设模式）。
 &usb_power {
 	qing,typec-sink;
 };

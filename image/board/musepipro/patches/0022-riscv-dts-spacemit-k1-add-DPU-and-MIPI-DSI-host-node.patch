@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Tue, 24 Nov 2026 09:40:39 +0800
+Subject: [PATCH 22/22] riscv: dts: spacemit: k1: add DPU and MIPI DSI host
+ nodes
+
+Add the display processing unit that feeds the MIPI DSI host, and the DSI
+host. Both are disabled by default.
+
+Assisted-by: LLM
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 51 ++++++++++++++++++++++++++++
+ 1 file changed, 51 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index e865b81b9..7808cdd17 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -1134,6 +1134,57 @@ multimedia-bus {
+ 			#size-cells = <2>;
+ 			dma-ranges = <0x0 0x00000000 0x0 0x00000000 0x0 0x80000000>,
+ 				     <0x0 0x80000000 0x1 0x00000000 0x3 0x80000000>;
++
++			dpu: display-controller@c0340000 {
++				compatible = "spacemit,k1-dpu";
++				reg = <0x0 0xc0340000 0x0 0x2a000>;
++				interrupts = <90>;
++				clocks = <&syscon_apmu CLK_DPU_PXCLK>,
++					 <&syscon_apmu CLK_DPU_MCLK>,
++					 <&syscon_apmu CLK_DPU_HCLK>;
++				clock-names = "pixel", "core", "bus";
++				resets = <&syscon_apmu RESET_DPU_MCLK>,
++					 <&syscon_apmu RESET_DPU_HCLK>;
++				status = "disabled";
++
++				port {
++					dpu_out: endpoint {
++						remote-endpoint = <&dsi_in>;
++					};
++				};
++			};
++
++			dsi: dsi@d421a800 {
++				compatible = "spacemit,k1-dsi";
++				reg = <0x0 0xd421a800 0x0 0x200>,
++				      <0x0 0xd421a1a8 0x0 0x14>;
++				interrupts = <95>;
++				clocks = <&syscon_apmu CLK_DPU_BIT>,
++					 <&syscon_apmu CLK_DPU_ESC>;
++				clock-names = "bit", "esc";
++				resets = <&syscon_apmu RESET_MIPI>,
++					 <&syscon_apmu RESET_DPU_ESC>;
++				#address-cells = <1>;
++				#size-cells = <0>;
++				status = "disabled";
++
++				ports {
++					#address-cells = <1>;
++					#size-cells = <0>;
++
++					port@0 {
++						reg = <0>;
++
++						dsi_in: endpoint {
++							remote-endpoint = <&dpu_out>;
++						};
++					};
++
++					dsi_out: port@1 {
++						reg = <1>;
++					};
++				};
++			};
+ 		};
+ 
+ 		network-bus {

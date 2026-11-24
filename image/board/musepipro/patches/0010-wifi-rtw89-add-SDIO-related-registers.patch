@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Mon, 23 Nov 2026 22:24:03 +0800
+Subject: [PATCH 10/15] wifi: rtw89: add SDIO related registers
+
+Add the SDIO local registers (indirect access, bus control, interrupt
+mask and status, RX request length, TX page counters) and the SDIO bits
+of a few MAC registers. They are needed by the SDIO HCI and by the
+RTL8852BS power sequence.
+
+Assisted-by: LLM
+---
+ drivers/net/wireless/realtek/rtw89/reg.h | 38 ++++++++++++++++++++++++
+ 1 file changed, 38 insertions(+)
+
+diff --git a/drivers/net/wireless/realtek/rtw89/reg.h b/drivers/net/wireless/realtek/rtw89/reg.h
+index abeeb6100..bf6b55373 100644
+--- a/drivers/net/wireless/realtek/rtw89/reg.h
++++ b/drivers/net/wireless/realtek/rtw89/reg.h
+@@ -21,6 +21,7 @@
+ #define R_AX_SYS_PW_CTRL 0x0004
+ #define B_AX_SOP_ASWRM BIT(31)
+ #define B_AX_SOP_PWMM_DSWR BIT(29)
++#define B_AX_SOP_EASWR BIT(30)
+ #define B_AX_SOP_EDSWR BIT(28)
+ #define B_AX_XTAL_OFF_A_DIE BIT(22)
+ #define B_AX_DIS_WLBT_PDNSUSEN_SOPC BIT(18)
+@@ -126,6 +127,7 @@
+ #define B_AX_LTE_MUX_CTRL_PATH BIT(26)
+ 
+ #define R_AX_HCI_OPT_CTRL 0x0074
++#define B_AX_SDIO_DATA_PAD_SMT BIT(19)
+ #define BIT_WAKE_CTRL_V1 BIT(23)
+ #define BIT_WAKE_CTRL BIT(5)
+ 
+@@ -1075,6 +1077,7 @@
+ #define B_AX_DISPATCHER_CH_SEL_MASK GENMASK(3, 0)
+ 
+ #define R_AX_RXDMA_SETTING 0x8908
++#define B_AX_PLE_BURST_READ BIT(24)
+ #define B_AX_BULK_SIZE GENMASK(1, 0)
+ #define USB11_BULKSIZE 0x2
+ #define USB2_BULKSIZE 0x1
+@@ -2140,6 +2143,41 @@
+ #define B_AX_FSM_MON_UPD BIT(15)
+ #define B_AX_FSM_PAR_MASK GENMASK(14, 0)
+ 
++#define R_AX_SDIO_TX_CTRL 0x1000
++#define B_AX_CMD53_TX_FORMAT BIT(13)
++#define B_AX_RXINT_READ_MASK_DIS BIT(3)
++
++#define R_AX_SDIO_INDIRECT_ADDR 0x1040
++#define B_AX_INDIRECT_RDY BIT(31)
++#define R_AX_SDIO_INDIRECT_DATA 0x1044
++#define R_AX_SDIO_INDIRECT_CTRL 0x1048
++#define B_AX_INDIRECT_REG_R BIT(3)
++#define B_AX_INDIRECT_REG_W BIT(2)
++#define B_AX_INDIRECT_REG_SIZE_MASK GENMASK(1, 0)
++
++#define R_AX_SDIO_BUS_CTRL 0x1084
++#define B_AX_HCI_RESUME_RDY BIT(17)
++#define B_AX_HCI_SUS_REQ BIT(16)
++#define B_AX_EN_RPT_TXCRC BIT(9)
++
++#define R_AX_SDIO_HIMR 0x1100
++#define B_AX_RX_REQUEST_INT_EN BIT(0)
++
++#define R_AX_SDIO_HISR 0x1104
++#define B_AX_RX_REQUEST_INT BIT(0)
++
++#define R_AX_SDIO_RX_REQ_LEN 0x1108
++#define B_AX_RX_REQ_LEN_MASK GENMASK(17, 0)
++
++#define R_AX_SDIO_TXPG_WP 0x1110
++#define B_AX_SDIO_ACH12_AVAL_PG_MASK GENMASK(28, 16)
++#define B_AX_SDIO_WP_AVAL_PG_MASK GENMASK(12, 0)
++
++/* used WDE pages, two channels per register */
++#define R_AX_SDIO_TXPG_0 0x1114
++#define B_AX_SDIO_ACH_ODD_USE_PG_MASK GENMASK(28, 16)
++#define B_AX_SDIO_ACH_EVEN_USE_PG_MASK GENMASK(12, 0)
++
+ #define R_AX_CMAC_REG_START 0xC000
+ 
+ #define R_AX_CMAC_FUNC_EN 0xC000

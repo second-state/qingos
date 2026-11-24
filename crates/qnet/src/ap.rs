@@ -96,7 +96,7 @@ pub async fn setup(name: &str, psk: &str, timeout: std::time::Duration) -> anyho
     let dhcp = {
         let wl = wl.clone();
         tokio::spawn(async move {
-            if let Err(e) = crate::dhcp::serve(&wl, ADDR).await {
+            if let Err(e) = crate::dhcp::serve(&wl, ADDR, true).await {
                 eprintln!("[ap] DHCP 停了：{e:#}");
             }
         })

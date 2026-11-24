@@ -43,7 +43,9 @@ echo "qing: 起槽 ${qing_slot}（BOOT_ORDER=${BOOT_ORDER} a 剩 ${BOOT_a_LEFT} 
 env export -c -s 0x4000 ${qing_env} BOOT_ORDER BOOT_a_LEFT BOOT_b_LEFT
 fatwrite mmc ${boot_devnum}:${bootfs_part} ${qing_env} uboot.env 0x4000
 
-setenv bootargs "console=ttyS0,115200 earlycon=sbi clk_ignore_unused init=/init panic=5 qing.slot=${qing_slot}"
+# qing_extra：开发卡（devloop.cmd）加的启动参数，平常是空的。
+# console=ttyGS0：内核的日志也出在调试线的串口上（ADR 0055）。写在前面：/dev/console 认最后一个，还是硬件串口。没有调试线的机型上它不起作用。
+setenv bootargs "console=ttyGS0,115200 console=ttyS0,115200 earlycon=sbi clk_ignore_unused init=/init panic=5 qing.slot=${qing_slot} ${qing_extra}"
 load mmc ${boot_devnum}:${bootfs_part} ${kernel_addr_r} /${qing_slot}/Image
 load mmc ${boot_devnum}:${bootfs_part} ${ramdisk_addr} /${qing_slot}/initramfs.cpio.gz
 setenv qing_initrd_size ${filesize}

@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Mon, 23 Nov 2026 22:24:04 +0800
+Subject: [PATCH 11/15] wifi: rtw89: mac: add DLE sizes and quotas for
+ RTL8852BS
+
+Add the WDE and PLE sizes and quotas that RTL8852B uses in SCC mode when
+it is connected through SDIO. The values are the ones the vendor driver
+uses. WDE has 128 pages and PLE has 704 pages, which is the FIFO size
+minus the part reserved in SCC mode.
+
+Assisted-by: LLM
+---
+ drivers/net/wireless/realtek/rtw89/mac.c | 9 +++++++++
+ drivers/net/wireless/realtek/rtw89/mac.h | 5 +++++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/drivers/net/wireless/realtek/rtw89/mac.c b/drivers/net/wireless/realtek/rtw89/mac.c
+index df396fbfc..20a8db6f7 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac.c
++++ b/drivers/net/wireless/realtek/rtw89/mac.c
+@@ -1751,6 +1751,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.wde_size22_v1 = {RTW89_WDE_PG_128, 384, 0, 0,},
+ 	.wde_size23 = {RTW89_WDE_PG_64, 1022, 2,},
+ 	/* 8852B USB2.0/USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.wde_size13 = {RTW89_WDE_PG_64, 126, 2,},
+ 	.wde_size30 = {RTW89_WDE_PG_64, 220, 36,},
+ 	/* 8852C USB2.0 */
+ 	.wde_size31 = {RTW89_WDE_PG_64, 384, 0,},
+@@ -1784,6 +1786,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.ple_size27 = {RTW89_PLE_PG_128, 1396, 12,},
+ 	.ple_size29_v1 = {RTW89_PLE_PG_128, 1895, 182, 49152,},
+ 	/* 8852B USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.ple_size13 = {RTW89_PLE_PG_128, 688, 16,},
+ 	.ple_size31 = {RTW89_PLE_PG_128, 1392, 16,},
+ 	/* 8852C USB2.0 */
+ 	.ple_size34 = {RTW89_PLE_PG_128, 3374, 18,},
+@@ -1815,6 +1819,8 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.wde_qt23 = {958, 48, 0, 16,},
+ 	.wde_qt23_v1 = {371, 3, 0, 10,},
+ 	/* 8852B USB2.0/USB3.0 SCC turbo */
++	/* 8852B SDIO SCC */
++	.wde_qt12 = {112, 8, 0, 6,},
+ 	.wde_qt30 = {210, 2, 0, 8,},
+ 	/* 8852C USB2.0 */
+ 	.wde_qt31 = {338, 6, 0, 40,},
+@@ -1848,6 +1854,9 @@ const struct rtw89_mac_size_set rtw89_mac_size = {
+ 	.ple_qt26 = {2654, 0, 1134, 48, 64, 13, 1478, 0, 64, 128, 120, 0,},
+ 	/* 8852B USB3.0 SCC turbo */
+ 	.ple_qt27 = {1040, 0, 16, 48, 13, 13, 178, 0, 32, 14, 8, 0,},
++	/* 8852B SDIO SCC */
++	.ple_qt34 = {320, 0, 16, 16, 26, 0, 178, 0, 16, 1, 8, 0,},
++	.ple_qt35 = {320, 0, 123, 16, 133, 0, 285, 0, 123, 1, 24, 0,},
+ 	.ple_qt28 = {1040, 0, 32, 48, 43, 13, 208, 0, 62, 14, 24, 0,},
+ 	/* USB 52C USB3.0 */
+ 	.ple_qt42 = {1068, 0, 16, 48, 4, 13, 178, 0, 16, 1, 8, 16, 0,},
+diff --git a/drivers/net/wireless/realtek/rtw89/mac.h b/drivers/net/wireless/realtek/rtw89/mac.h
+index 8419bcd39..38813c9e1 100644
+--- a/drivers/net/wireless/realtek/rtw89/mac.h
++++ b/drivers/net/wireless/realtek/rtw89/mac.h
+@@ -948,6 +948,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_dle_size wde_size19;
+ 	const struct rtw89_dle_size wde_size22_v1;
+ 	const struct rtw89_dle_size wde_size23;
++	const struct rtw89_dle_size wde_size13;
+ 	const struct rtw89_dle_size wde_size30;
+ 	const struct rtw89_dle_size wde_size31;
+ 	const struct rtw89_dle_size ple_size0;
+@@ -968,6 +969,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_dle_size ple_size22_v1;
+ 	const struct rtw89_dle_size ple_size27;
+ 	const struct rtw89_dle_size ple_size29_v1;
++	const struct rtw89_dle_size ple_size13;
+ 	const struct rtw89_dle_size ple_size31;
+ 	const struct rtw89_dle_size ple_size34;
+ 	const struct rtw89_wde_quota wde_qt0;
+@@ -987,6 +989,7 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_wde_quota wde_qt19_v1;
+ 	const struct rtw89_wde_quota wde_qt23;
+ 	const struct rtw89_wde_quota wde_qt23_v1;
++	const struct rtw89_wde_quota wde_qt12;
+ 	const struct rtw89_wde_quota wde_qt30;
+ 	const struct rtw89_wde_quota wde_qt31;
+ 	const struct rtw89_ple_quota ple_qt0;
+@@ -1008,6 +1011,8 @@ struct rtw89_mac_size_set {
+ 	const struct rtw89_ple_quota ple_qt25;
+ 	const struct rtw89_ple_quota ple_qt26;
+ 	const struct rtw89_ple_quota ple_qt27;
++	const struct rtw89_ple_quota ple_qt34;
++	const struct rtw89_ple_quota ple_qt35;
+ 	const struct rtw89_ple_quota ple_qt28;
+ 	const struct rtw89_ple_quota ple_qt42;
+ 	const struct rtw89_ple_quota ple_qt43;

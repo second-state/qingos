@@ -31,13 +31,13 @@ pub struct Workspace {
 }
 
 /// 跑完一条命令的结果。
-struct Ran {
-    stdout: String,
-    stderr: String,
+pub(crate) struct Ran {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
     /// 退出码。被信号杀掉的没有。
-    code: Option<i32>,
-    timed_out: bool,
-    halted: bool,
+    pub(crate) code: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) halted: bool,
 }
 
 impl Workspace {
@@ -76,59 +76,9 @@ impl Workspace {
             network: false,
             extra_env: vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())],
             pass_fd: None,
-            confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect() }),
+            confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect(), view: false }),
         };
-        let mut halt = self.bus.subscribe();
-        let mut spawned = isolate::spawn(&spec)?;
-        if !spawned.isolated {
-            eprintln!("[workspace] 没有隔离（不是 root）：只在开发机上这样跑");
-        }
-        let pid = spawned.pid as i32;
-        let mut child_in = spawned.child.stdin.take();
-        let (mut out, mut err) = (spawned.child.stdout.take(), spawned.child.stderr.take());
-        let feed = async {
-            if let (Some(mut w), Some(bytes)) = (child_in.take(), stdin) {
-                let _ = w.write_all(bytes).await;
-            }
-            // 关掉标准输入：等着读的命令（cat）才会结束。
-        };
-        let all = async {
-            let (_, o, e, status) = tokio::join!(feed, clip(&mut out, keep), clip(&mut err, keep), spawned.child.wait());
-            (o, e, status)
-        };
-        let halted = async {
-            loop {
-                match halt.recv().await {
-                    Ok(Event::Halt) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => {}
-                }
-            }
-        };
-        let kill = || {
-            // 整个进程组：命令起的别的进程一起杀。
-            // SAFETY: 只调 kill。负的 pid 是进程组。
-            unsafe {
-                nix::libc::kill(-pid, nix::libc::SIGKILL);
-            }
-        };
-        let (mut timed_out, mut was_halted) = (false, false);
-        tokio::pin!(all);
-        let (stdout, stderr, status) = tokio::select! {
-            r = &mut all => r,
-            _ = tokio::time::sleep(Duration::from_secs(self.cfg.timeout_secs)) => {
-                timed_out = true;
-                kill();
-                all.await
-            }
-            _ = halted => {
-                was_halted = true;
-                kill();
-                all.await
-            }
-        };
-        // 正常结束的也清一遍：它可能留了后台进程。
-        kill();
-        Ok(Ran { stdout, stderr, code: status.ok().and_then(|s| s.code()), timed_out, halted: was_halted })
+        run_spec(&spec, &self.bus, stdin, keep, self.cfg.timeout_secs).await
     }
 
     /// 读一个文件的全部（最多 `FILE_MAX`）。
@@ -155,6 +105,61 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// 起一个隔离的进程，等它结束。`stdin` 有就写给它。超时、「全部停下」都杀整个进程组。工作区和 `qdb.run` 共用。
+pub(crate) async fn run_spec(spec: &isolate::Spec, bus: &Bus, stdin: Option<&[u8]>, keep: usize, timeout_secs: u64) -> Result<Ran> {
+    let mut halt = bus.subscribe();
+    let mut spawned = isolate::spawn(&spec)?;
+    if !spawned.isolated {
+        eprintln!("[{}] 没有隔离（不是 root）：只在开发机上这样跑", spec.name);
+    }
+    let pid = spawned.pid as i32;
+    let mut child_in = spawned.child.stdin.take();
+    let (mut out, mut err) = (spawned.child.stdout.take(), spawned.child.stderr.take());
+    let feed = async {
+        if let (Some(mut w), Some(bytes)) = (child_in.take(), stdin) {
+            let _ = w.write_all(bytes).await;
+        }
+        // 关掉标准输入：等着读的命令（cat）才会结束。
+    };
+    let all = async {
+        let (_, o, e, status) = tokio::join!(feed, clip(&mut out, keep), clip(&mut err, keep), spawned.child.wait());
+        (o, e, status)
+    };
+    let halted = async {
+        loop {
+            match halt.recv().await {
+                Ok(Event::Halt) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                _ => {}
+            }
+        }
+    };
+    let kill = || {
+        // 整个进程组：命令起的别的进程一起杀。
+        // SAFETY: 只调 kill。负的 pid 是进程组。
+        unsafe {
+            nix::libc::kill(-pid, nix::libc::SIGKILL);
+        }
+    };
+    let (mut timed_out, mut was_halted) = (false, false);
+    tokio::pin!(all);
+    let (stdout, stderr, status) = tokio::select! {
+        r = &mut all => r,
+        _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+            timed_out = true;
+            kill();
+            all.await
+        }
+        _ = halted => {
+            was_halted = true;
+            kill();
+            all.await
+        }
+    };
+    // 正常结束的也清一遍：它可能留了后台进程。
+    kill();
+    Ok(Ran { stdout, stderr, code: status.ok().and_then(|s| s.code()), timed_out, halted: was_halted })
 }
 
 /// 边读边限长：留头 `keep` 字节、尾 `keep` 字节，中间的丢掉，写明丢了多少。不先全读进内存。

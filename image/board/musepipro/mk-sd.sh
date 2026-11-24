@@ -29,10 +29,17 @@ STATE_MB=${STATE_MB:-1024}
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 
 # 分区 bootfs：FAT32。
-python3 -I "$HERE/../rg34xxsp/mkscr.py" "$HERE/boot.cmd" "$W/boot.scr" riscv
+# DEVLOOP=1：开发卡（devloop.sh）。boot.scr 换成 devloop.cmd，选槽的 boot.cmd 编成 qing.scr 由它调。
+if [ "${DEVLOOP:-0}" = 1 ]; then
+  python3 -I "$HERE/../rg34xxsp/mkscr.py" "$HERE/devloop.cmd" "$W/boot.scr" riscv
+  python3 -I "$HERE/../rg34xxsp/mkscr.py" "$HERE/boot.cmd" "$W/qing.scr" riscv
+else
+  python3 -I "$HERE/../rg34xxsp/mkscr.py" "$HERE/boot.cmd" "$W/boot.scr" riscv
+fi
 truncate -s "${BOOT_MB}M" "$W/boot.img"
 mkfs.vfat -F 32 -n QING "$W/boot.img" >/dev/null
 mcopy -i "$W/boot.img" "$W/boot.scr" "$HERE/env_k1-x.txt" ::/
+[ -f "$W/qing.scr" ] && mcopy -i "$W/boot.img" "$W/qing.scr" ::/
 mmd -i "$W/boot.img" ::/a ::/b
 mcopy -i "$W/boot.img" "$OUT/Image" "$OUT/initramfs.cpio.gz" "$OUT/k1-musepi-pro.dtb" ::/a/
 # 真设备用的那份数据盘（有屏才有字体），qinit 认的名字是 qing-data.squashfs。
@@ -61,7 +68,8 @@ sgdisk -a 1 -U R \
   -n 6:$S_STATE:+$N_STATE -c 6:state   -t 6:8300 \
   "$IMG" >/dev/null
 put() { dd if="$1" of="$IMG" bs=512 seek="$2" conv=notrunc status=none; }
-put "$OUT/bootinfo_sd.bin" 0
+# 开发卡不写 bootinfo：BROM 就不从卡开（从卡开会卡住，11-23 没查出原因），照常开 eMMC，由 eMMC 上的钩子读卡（devloop.sh hook）。
+[ "${DEVLOOP:-0}" = 1 ] || put "$OUT/bootinfo_sd.bin" 0
 put "$OUT/FSBL.bin" $S_FSBL
 put "$OUT/fw_dynamic.itb" $S_SBI
 put "$OUT/u-boot.itb" $S_UB

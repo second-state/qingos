@@ -1,0 +1,2 @@
+qing_hook=if load mmc ${boot_devnum}:${bootfs_part} ${scriptaddr} qing/qing.scr; then source ${scriptaddr}; fi
+bootcmd=run qing_hook; run autoboot

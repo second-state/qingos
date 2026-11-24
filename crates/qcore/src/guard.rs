@@ -15,6 +15,11 @@ use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 use tokio::time::Instant;
 
+/// 经控制台的 MCP 入口进来的外来 agent（ADR 0055）。主体写作 `agent:qdb`。
+pub const QDB_AGENT: &str = "qdb";
+/// 调试工具的名字都以它开头。只在开发者模式下登记。
+pub const QDB_PREFIX: &str = "qdb.";
+
 pub struct Guard {
     registry: Registry,
     store: Arc<Store>,
@@ -131,6 +136,12 @@ impl Guard {
 
     /// 这个 agent 能不能用这个能力。
     pub fn allowed(&self, actor: &Principal, tool: &str) -> bool {
+        // 调试工具（ADR 0055）和 `agent:qdb` 一一对应：别人用不了调试工具，`agent:qdb` 也只能用调试工具。
+        // 排在最前面：不然没配自带 agent 的设备上，下面那一条会把什么都放行。
+        let dev_actor = matches!(actor, Principal::Agent(n) if n == QDB_AGENT);
+        if dev_actor || tool.starts_with(QDB_PREFIX) {
+            return dev_actor && tool.starts_with(QDB_PREFIX);
+        }
         match actor {
             Principal::User(_) => true,
             Principal::Agent(n) if *n == self.default_agent || self.default_agent.is_empty() => {
@@ -164,6 +175,7 @@ impl Guard {
     /// 问人的时候报谁的名：自带的不报，装的报。
     fn who(&self, actor: &Principal) -> String {
         match actor {
+            Principal::Agent(n) if n == QDB_AGENT => "开发机上的 agent".into(),
             Principal::Agent(n) if *n != self.default_agent && !self.default_agent.is_empty() => {
                 n.clone()
             }
@@ -493,6 +505,23 @@ mod tests {
         match rx.recv().await.unwrap() {
             Event::Pushed(c) => assert_eq!(c.from, "family"),
             e => panic!("要的是放回来的推卡，来的是 {e:?}"),
+        }
+    }
+
+    /// 调试工具和 `agent:qdb` 一一对应（ADR 0055）：没配自带 agent 的设备上也一样。
+    #[test]
+    fn qdb_tools_and_the_qdb_agent_only_fit_each_other() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        for default_agent in ["", "qing"] {
+            let g = guard(&bus, &keys).with_agents(default_agent, Default::default());
+            let dev = Principal::agent(QDB_AGENT);
+            assert!(g.allowed(&dev, "qdb.log"));
+            assert!(!g.allowed(&dev, "tasks.delete"), "agent:qdb 只能用调试工具");
+            assert!(!g.allowed(&dev, "qing.remember"), "记忆也不行");
+            assert!(!g.allowed(&Principal::user("dragon"), "qdb.log"), "人从手机端也调不到");
+            assert!(!g.allowed(&Principal::agent("qing"), "qdb.log"), "设备自己的 agent 调不到");
+            assert!(g.allowed(&Principal::user("dragon"), "tasks.delete"));
         }
     }
 

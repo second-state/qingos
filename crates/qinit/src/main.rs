@@ -52,6 +52,7 @@ fn main() {
 
     mounts();
     std::thread::spawn(watchdog);
+    std::thread::spawn(usb_gadget);
     // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
     // 灯的驱动可能比 init 起得晚：头五分钟每秒点一次。
     std::thread::spawn(|| {
@@ -101,6 +102,9 @@ fn main() {
     }
     std::thread::spawn(keep_boot_log);
     std::thread::spawn(watch_runtime);
+    if let Some(secs) = reboot_after(&fs::read_to_string("/proc/cmdline").unwrap_or_default()) {
+        std::thread::spawn(move || reboot_later(secs));
+    }
     // 运动进程比运行时先起，运行时崩了它不跟着停：它自己看运行时的心跳（ADR 0050）。
     if Path::new(MOTION).exists() && Path::new(MOTION_ARGS).exists() {
         std::thread::spawn(keep_motion);
@@ -181,6 +185,50 @@ fn mounts() {
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
         Some("mode=0620"),
     );
+}
+
+/// 调试线（ADR 0055）：USB 口当 USB 设备用的板子上，配一个组合设备：两个串口（ACM）加一块网卡（NCM）。
+/// 第一个串口出日志（`GADGET_TTY`），第二个留给装 app 的消息（ADR 0040，还没接），网卡在设备这头叫 usb0，qnet 给它配地址。
+/// 有没有调试线看设备树：内核里有 USB 设备控制器（/sys/class/udc 下有东西）才配。控制器的驱动可能比 init 起得晚，等它半分钟。
+fn usb_gadget() {
+    let udc = (0..30).find_map(|_| {
+        let found = fs::read_dir("/sys/class/udc").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned());
+        if found.is_none() {
+            sleep(Duration::from_secs(1));
+        }
+        found
+    });
+    let Some(udc) = udc else { return };
+    let cfg = Path::new("/sys/kernel/config");
+    let none: Option<&str> = None;
+    let _ = mount(Some("configfs"), cfg, Some("configfs"), MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC | MsFlags::MS_NODEV, none);
+    match setup_gadget(&cfg.join("usb_gadget/qing"), &udc) {
+        Ok(()) => say(&format!("调试线：USB 口（{udc}）出两个串口和一块网卡")),
+        Err(e) => say(&format!("调试线配不上（{udc}）：{e}")),
+    }
+}
+
+/// 在 configfs 里写出这个组合设备。目录是内核建的：建一个目录，里面的文件就有了。最后写 UDC 才生效。
+fn setup_gadget(g: &Path, udc: &str) -> std::io::Result<()> {
+    let put = |rel: &str, val: &str| fs::write(g.join(rel), val);
+    for dir in ["strings/0x409", "configs/c.1/strings/0x409", "functions/acm.GS0", "functions/acm.GS1", "functions/ncm.usb0"] {
+        fs::create_dir_all(g.join(dir))?;
+    }
+    // Linux 基金会给组合设备留的编号：电脑上不用装驱动。
+    put("idVendor", "0x1d6b")?;
+    put("idProduct", "0x0104")?;
+    put("bcdUSB", "0x0200")?;
+    put("strings/0x409/manufacturer", "QingOS")?;
+    put("strings/0x409/product", "QingOS debug line")?;
+    put("strings/0x409/serialnumber", HOSTNAME)?;
+    put("configs/c.1/strings/0x409/configuration", "serial + serial + network")?;
+    for f in ["acm.GS0", "acm.GS1", "ncm.usb0"] {
+        let link = g.join("configs/c.1").join(f);
+        if fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(g.join("functions").join(f), link)?;
+        }
+    }
+    put("UDC", udc)
 }
 
 /// 声卡给音频进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
@@ -353,6 +401,21 @@ fn watch_runtime() {
         }
         since = Instant::now();
     }
+}
+
+/// 开发卡用（image/board/musepipro/devloop.sh）：启动项带 `qing.reboot_after=<秒>`，跑这么久就存日志、重启。
+/// 板子没有屏、没有网、没有串口时，靠它回到出厂系统读日志。
+fn reboot_after(cmdline: &str) -> Option<u64> {
+    cmdline.split_whitespace().find_map(|kv| kv.strip_prefix("qing.reboot_after=")?.parse().ok())
+}
+
+fn reboot_later(secs: u64) {
+    sleep(Duration::from_secs(secs));
+    say(&format!("跑满 {secs} 秒（qing.reboot_after），存日志、重启"));
+    save_boot_log();
+    unmount_disks();
+    sleep(Duration::from_millis(200));
+    let _ = reboot(RebootMode::RB_AUTOBOOT);
 }
 
 /// 开发者模式：启动项带 `qing.dev=1`（QEMU 里验收用），或者状态盘上有 /var/qing/dev-mode（屏上的开关和 install.sh --dev 写它）。
@@ -1011,7 +1074,26 @@ fn write_console(c: &mut File, bytes: &[u8], stuck: &mut bool) {
     }
 }
 
+/// 调试线的第一个串口。init 和运行时说的话也抄一份到这里：电脑接着线就能看到（控制台的口令也在里面）。
+const GADGET_TTY: &str = "/dev/ttyGS0";
+
+/// 往调试线的串口写一段。没有这个串口、电脑没接着、对面读得慢，都直接丢：日志文件里有，不能让它拖住开机。
+fn gadget_tty(bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    static TTY: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
+    let Ok(mut tty) = TTY.lock() else { return };
+    if tty.is_none() {
+        // O_NOCTTY：PID 1 不能让它当控制终端，不然线一拔就收到 SIGHUP。
+        *tty = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(GADGET_TTY).ok();
+    }
+    if let Some(f) = tty.as_mut() {
+        let _ = f.write(bytes);
+    }
+}
+
 fn append_log(bytes: &[u8]) {
+    gadget_tty(bytes);
     use std::io::Write;
     // 太大了就砍一半：留后面的，从一行的开头留（不切在一个字的中间）。
     if let Ok(meta) = fs::metadata(LOG_FILE) {
@@ -1183,6 +1265,28 @@ fn say(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gadget_is_written_out_and_bound_last() {
+        let g = std::env::temp_dir().join(format!("qing-gadget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&g);
+        setup_gadget(&g, "c0900000.usb").unwrap();
+        assert_eq!(fs::read_to_string(g.join("UDC")).unwrap(), "c0900000.usb");
+        assert_eq!(fs::read_to_string(g.join("idProduct")).unwrap(), "0x0104");
+        for f in ["acm.GS0", "acm.GS1", "ncm.usb0"] {
+            assert_eq!(fs::read_link(g.join("configs/c.1").join(f)).unwrap(), g.join("functions").join(f));
+        }
+        // 再配一遍不出错（链接已经在）。
+        setup_gadget(&g, "c0900000.usb").unwrap();
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn reboot_after_reads_the_cmdline() {
+        assert_eq!(reboot_after("console=ttyS0 qing.reboot_after=90 panic=5"), Some(90));
+        assert_eq!(reboot_after("console=ttyS0 panic=5"), None);
+        assert_eq!(reboot_after("qing.reboot_after=abc"), None);
+    }
 
     #[test]
     fn reset_keeps_only_what_is_not_the_users() {

@@ -8,6 +8,8 @@
 
 mod http;
 pub mod debug;
+pub mod qdb;
+mod mcp;
 pub mod market;
 pub mod nearby;
 pub mod ota;
@@ -63,6 +65,8 @@ pub struct Deps {
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
+    /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
+    pub qdb_tools: Vec<ToolSpec>,
 }
 
 impl Deps {
@@ -518,10 +522,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             if !qcore::dev_mode() {
                 return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
             }
-            let (status, body) = push_app(&inner, &req.body).await;
+            let d = &inner.deps;
+            let push = qdb::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
+            let (status, body) = push_app(&push, &req.body).await;
             Response::json(body).status(status).write(&mut sock).await
         }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
+        (_, "/mcp") => mcp::serve(&inner.deps, &req, &mut sock).await,
         ("GET", "/api/watch") => {
             // app 的现况（qmcp::watch）：app=名字。给开发机上的人看，app 一秒交几次，这里只给最新一份。
             let app = req.query("app").unwrap_or_default();
@@ -834,24 +841,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 return Response::json(json!({"ok":false,"error":"要 tool"})).status(400).write(&mut sock).await;
             }
             let args = if body["args"].is_object() { body["args"].clone() } else { json!({}) };
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            // 先订再发：结果不会比订早到。
-            let mut rx = inner.deps.bus.subscribe();
-            inner.deps.bus.emit(Event::Call { id, call: qcore::types::ToolCall { id: format!("phone-{id}"), name, args } });
-            let wait = async {
-                loop {
-                    match rx.recv().await {
-                        Ok(Event::Called { id: got, result }) if got == id => return result,
-                        Err(RecvError::Closed) => return json!({"ok":false,"error":"设备在关机"}),
-                        _ => {}
-                    }
-                }
-            };
-            // 大脑可能正在想别的一轮，守门人等键最多两分钟：给三分钟。
-            let r = tokio::time::timeout(std::time::Duration::from_secs(180), wait)
-                .await
-                .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}));
+            let r = call_tool(&inner.deps, name, args, None).await;
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/halt") => {
@@ -943,7 +933,30 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 /// 固定的网址，拿到的不是它们要的，就弹出这一页）。
 /// 装开发机推来的包。回状态码和身子：`{"name", "state": "updated" | "installed" | "declined" | "timeout"}`。
 /// 只收不要权限的整屏 app：要联网、麦克风这些的，走控制台「装 app」给人看清单。
-async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
+/// 调一个能力，等它做完：交给大脑，大脑交给守门人，权限、问人照旧。`agent` 有名字时主体是那个外来 agent（ADR 0055）。
+pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Option<String>) -> Value {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let from = if agent.is_some() { "mcp" } else { "phone" };
+    // 先订再发：结果不会比订早到。
+    let mut rx = deps.bus.subscribe();
+    deps.bus.emit(Event::Call { id, call: qcore::types::ToolCall { id: format!("{from}-{id}"), name, args }, agent });
+    let wait = async {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Called { id: got, result }) if got == id => return result,
+                Err(RecvError::Closed) => return json!({"ok":false,"error":"设备在关机"}),
+                _ => {}
+            }
+        }
+    };
+    // 大脑可能正在想别的一轮，守门人等键最多两分钟：给三分钟。
+    tokio::time::timeout(std::time::Duration::from_secs(180), wait)
+        .await
+        .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
+}
+
+pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
     let s = match qcore::apps::stage_tgz(&dirs, bytes) {
         Ok(s) => s,
@@ -957,7 +970,7 @@ async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
     if !known {
-        let ask = inner.deps.ask_install.clone();
+        let ask = deps.ask_install.clone();
         // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
         let app = a.clone();
         let yes = match ask {
@@ -974,15 +987,15 @@ async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
         }
     }
     // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
-    inner.deps.apps.stop(&name);
+    deps.apps.stop(&name);
     let r = match qcore::apps::commit(&dirs, &s.id) {
-        Ok(i) => inner.deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
+        Ok(i) => deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
         Err(e) => Err(e),
     };
     if let Err(e) = r {
         return (500, json!({"error": format!("装进去了，起不来：{e:#}")}));
     }
-    if let Some(open) = inner.deps.full.clone() {
+    if let Some(open) = deps.full.clone() {
         open(&name);
     }
     eprintln!("[console] 开发机推来 {name}（{} 字节），{}", bytes.len(), if known { "换掉了" } else { "新装" });
@@ -1038,9 +1051,11 @@ fn need_code(inner: &Inner) -> bool {
 }
 
 fn authorized(inner: &Inner, req: &Request) -> bool {
+    // MCP 的客户端多半只会带 Authorization：`Bearer <口令>` 也认。
     let given = req
         .header("x-qing-code")
         .map(|h| h.trim().to_string())
+        .or_else(|| req.header("authorization").and_then(|h| h.trim().strip_prefix("Bearer ").map(|c| c.trim().to_string())))
         .or_else(|| {
             req.header("cookie").and_then(|c| {
                 c.split(';')

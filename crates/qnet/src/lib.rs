@@ -25,6 +25,8 @@ pub mod ws;
 #[cfg(target_os = "linux")]
 pub mod ifconfig;
 #[cfg(target_os = "linux")]
+pub mod usbline;
+#[cfg(target_os = "linux")]
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod wifi;

@@ -12,3 +12,10 @@ UBOOT_GIT=https://github.com/spacemit-com/uboot-2022.10
 UBOOT_REV=3b5dc97b7e4909fe434405d222353553b2124b6a
 OPENSBI_GIT=https://github.com/spacemit-com/opensbi
 OPENSBI_REV=fe3b1fbb9a216d23a70988ee516ee60771417a7e
+
+# Wi‑Fi 固件（RTL8852BS，rtw89）：linux-firmware 的这个 tag。内核先要 rtw8852b_fw-2.bin，没有就用 -1。
+# 2026-11-23 在 Long Mini 上验过的就是这一份 -1（和出厂系统里的逐字节相同，固件版本 0.29.29.5）。换新的要上板子验。
+FIRMWARE_URL=https://gitlab.com/kernel-firmware/linux-firmware/-/raw
+FIRMWARE_TAG=20250109
+# 一行一个：路径 sha256
+FIRMWARE_FILES="rtw89/rtw8852b_fw-1.bin 2dc9f2fb587219ddace6120c4bf0543e4918ee0396b60ee8d0a6dcd690fb4b12"

@@ -294,9 +294,8 @@ if upd is not None:
 PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
 # 工具盘（ADR 0054）：产品配置写了 [workspace] 才带。放在 initramfs 的 /tools，工作区的进程只能读、能执行。
-# riscv64 的镜像都带：QDB 的 qdb.run（ADR 0055）要一个 sh，别的架构用开发盘里的，riscv64 没有开发盘。
-# 它只在开发者模式下用得上（qdb.run、串口上的 /sh），平常没有进程能执行它。
-if [ "${ARCH:-}" = riscv64 ] || python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then
+# QDB 的 qdb.run（ADR 0055）也用它里面的 sh：没写 [workspace] 又没有开发盘的镜像上，qdb.run 会说「镜像要带工具盘或者开发盘」。
+if python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then
   TOOLS=image/out/tools/${ARCH:-x86_64}
   image/get-tools.sh "${ARCH:-x86_64}"
   mkdir -p "$ROOT/tools" && cp -a "$TOOLS/bin" "$ROOT/tools/"

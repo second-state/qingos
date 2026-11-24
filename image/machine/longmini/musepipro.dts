@@ -12,6 +12,33 @@
 	model = "Makelong Long Mini";
 
 	/*
+	 * 屏的背光：PWM14（GPIO 44），周期 2000 ns，照出厂的设备树。
+	 * 屏本身还点不亮（docs/research/longmini-display-2026-11-24.md）：背光先开着，上板时它亮了就说明 PWM 这一路是通的。
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm14 0 2000 0>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <200>;
+	};
+
+	/* 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。面板的驱动接上以前没人用它们。 */
+	lcd_vdd: regulator-lcd-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-vdd";
+		gpio = <&gpio K1_GPIO(83) GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	lcd_vddi: regulator-lcd-vddi {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-vddi";
+		gpio = <&gpio K1_GPIO(82) GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
 	 * 正面的三个键，从上到下：上、语音、下。GPIO 72、70、73，低有效。
 	 * 键码照出厂系统的（2026-11-23 用 evtest 录的），机型配置的 [screen.keys] 认这三个。
 	 */
@@ -49,5 +76,22 @@
 
 &usb2_0 {
 	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&pwm14 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm14_1_cfg>;
+	status = "okay";
+};
+
+/*
+ * 触摸在这条总线上（和屏是同一颗 ST77926，地址 0x55，中断 GPIO 58，复位 GPIO 114），驱动还没写。
+ * 先把总线开起来：上板时看得到 0x55 就说明总线和管脚是对的。出厂的设备树用 100 kHz。
+ */
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_0_cfg>;
+	clock-frequency = <100000>;
 	status = "okay";
 };

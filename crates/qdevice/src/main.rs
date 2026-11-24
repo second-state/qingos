@@ -529,7 +529,7 @@ async fn main() -> Result<()> {
                 network: false,
             });
         }
-        // 替人开整屏 app、在屏上问装不装：控制台的推 app 和调试工具的 dev.push 共用。
+        // 替人开整屏 app、在屏上问装不装：控制台的推 app 和调试工具的 qdb.push 共用。
         #[cfg(feature = "screen")]
         let open_full = face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>);
         #[cfg(not(feature = "screen"))]
@@ -539,9 +539,10 @@ async fn main() -> Result<()> {
         #[cfg(not(feature = "screen"))]
         let ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>> = None;
         // 调试工具（ADR 0055）：只在开发者模式下登记。关着时登记簿里没有它们，MCP 的入口也不开。
-        let dev_tools = if qcore::dev_mode() {
-            let push = qconsole::dev::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
-            let tools = qconsole::dev::register(&registry, bus.clone(), push);
+        let qdb_tools = if qcore::dev_mode() {
+            let push = qconsole::qdb::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
+            let run = qconsole::qdb::RunDeps { cfg: cfg.clone(), store: store.clone(), specs: specs.clone() };
+            let tools = qconsole::qdb::register(&registry, bus.clone(), push, run);
             println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
             tools
         } else {
@@ -612,7 +613,7 @@ async fn main() -> Result<()> {
                 }
             },
             ask_install,
-            dev_tools,
+            qdb_tools,
         })
         .await
         {

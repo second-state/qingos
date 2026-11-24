@@ -1,7 +1,7 @@
 //! 控制台上的 MCP 入口（docs/adr/0055）：`POST /mcp`，一问一答的 JSON（MCP 的 HTTP 传输，不开事件流）。
 //!
 //! 只在开发者模式下有，要控制台的口令（`x-qing-code`、`Authorization: Bearer`、cookie 都认）。
-//! 调进来的是外来 agent，主体 `agent:dev`：只列得出、调得到调试工具（`dev.`），每一次都交给大脑、过守门人。
+//! 调进来的是外来 agent，主体 `agent:qdb`：只列得出、调得到调试工具（`qdb.`），每一次都交给大脑、过守门人。
 
 use crate::http::{Request, Response};
 use crate::Deps;
@@ -13,7 +13,7 @@ use tokio::net::TcpStream;
 const PROTOCOLS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 
 pub async fn serve(deps: &Deps, req: &Request, sock: &mut TcpStream) -> Result<()> {
-    if !qcore::dev_mode() || deps.dev_tools.is_empty() {
+    if !qcore::dev_mode() || deps.qdb_tools.is_empty() {
         return Response::json(json!({"error":"要开发者模式"})).status(404).write(sock).await;
     }
     if req.method != "POST" {
@@ -42,20 +42,20 @@ pub async fn serve(deps: &Deps, req: &Request, sock: &mut TcpStream) -> Result<(
             result(id, json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
-                "serverInfo": { "name": format!("qing-dev@{}", deps.cfg.device.name), "version": env!("CARGO_PKG_VERSION") },
+                "serverInfo": { "name": format!("qing-qdb@{}", deps.cfg.device.name), "version": env!("CARGO_PKG_VERSION") },
                 "instructions": "这台 QingOS 设备的调试工具。只读的直接做；会改东西的，设备上要有人按键确认。"
             }))
         }
         "ping" => result(id, json!({})),
-        "tools/list" => result(id, json!({ "tools": deps.dev_tools.iter().map(|s| s.to_mcp_json()).collect::<Vec<_>>() })),
+        "tools/list" => result(id, json!({ "tools": deps.qdb_tools.iter().map(|s| s.to_mcp_json()).collect::<Vec<_>>() })),
         "tools/call" => {
             let name = params["name"].as_str().unwrap_or("");
             // 说明书里没有的不往里送：守门人也会拦，这里先给一句清楚的话。
-            if !deps.dev_tools.iter().any(|s| s.name == name) {
+            if !deps.qdb_tools.iter().any(|s| s.name == name) {
                 result(id, tool_error(&format!("没有「{name}」这个调试工具")))
             } else {
                 let args = if params["arguments"].is_object() { params["arguments"].clone() } else { json!({}) };
-                let r = crate::call_tool(deps, name.to_string(), args, Some(qcore::guard::DEV_AGENT.to_string())).await;
+                let r = crate::call_tool(deps, name.to_string(), args, Some(qcore::guard::QDB_AGENT.to_string())).await;
                 result(id, tool_result(&r))
             }
         }

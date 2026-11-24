@@ -1,9 +1,9 @@
-//! 调试工具（docs/adr/0055）：开发者模式下多出来的一组系统能力，名字以 `dev.` 开头。
+//! 调试工具（docs/adr/0055）：开发者模式下多出来的一组系统能力，名字以 `qdb.` 开头。
 //!
-//! 给开发机上的 agent 查设备用。它经控制台的 MCP 入口（`/mcp`）调进来，主体是 `agent:dev`，每一次都过守门人。
-//! 设备自己的模型看不到这些能力（`qcore::guard::DEV_PREFIX`）。开发者模式关着时一个都不登记。
+//! 给开发机上的 agent 查设备用。它经控制台的 MCP 入口（`/mcp`）调进来，主体是 `agent:qdb`，每一次都过守门人。
+//! 设备自己的模型看不到这些能力（`qcore::guard::QDB_PREFIX`）。开发者模式关着时一个都不登记。
 //!
-//! 这里是包现有接口的四个：`dev.log`、`dev.snapshot`、`dev.reboot`、`dev.push`。
+//! 这里是包现有接口的四个：`qdb.log`、`qdb.snapshot`、`qdb.reboot`、`qdb.push`。`qdb.run` 在 qmcp（qdbrun.rs），隔离的代码在那边。
 
 use crate::debug;
 use anyhow::{anyhow, bail, Result};
@@ -25,13 +25,45 @@ pub struct PushDeps {
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 
+/// `qdb.run` 要知道的：哪些文件放着 key（不给读），现在有哪些 key 的值（输出里遮掉）。
+pub struct RunDeps {
+    pub cfg: qcore::Config,
+    pub store: Arc<qcore::Store>,
+    pub specs: Vec<ToolSpec>,
+}
+
+impl RunDeps {
+    /// 放 key 的文件：Wi‑Fi 的口令，模型的 key（主的和每一个另配的后端）。
+    fn key_files(&self) -> Vec<std::path::PathBuf> {
+        let model = &self.cfg.model;
+        let mut files = vec![self.cfg.net.wifi_psk_file.clone(), model.api_key_file.clone()];
+        files.extend(model.backends.iter().map(|b| b.api_key_file.clone()));
+        files.retain(|f| !f.trim().is_empty());
+        files.sort();
+        files.dedup();
+        files.into_iter().map(std::path::PathBuf::from).collect()
+    }
+
+    /// 现在的 key 的值：那几个文件里的，环境变量里的，能力的设置项里标了 secret 的。
+    fn secrets(&self) -> Vec<String> {
+        let model = &self.cfg.model;
+        let mut out: Vec<String> = self.key_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        let envs = std::iter::once(&model.api_key_env).chain(model.backends.iter().map(|b| &b.api_key_env)).chain(std::iter::once(&self.cfg.net.wifi_psk_env));
+        out.extend(envs.filter(|e| !e.is_empty()).filter_map(|e| std::env::var(e).ok()));
+        out.extend(crate::secret_values(&self.specs, &self.store));
+        out
+    }
+}
+
 /// 登记调试工具，回它们的说明书（MCP 入口的 `tools/list` 用）。只在开发者模式下调。
-pub fn register(registry: &qcore::Registry, bus: Bus, push: PushDeps) -> Vec<ToolSpec> {
+pub fn register(registry: &qcore::Registry, bus: Bus, push: PushDeps, run: RunDeps) -> Vec<ToolSpec> {
     registry.add(Log);
     registry.add(Snapshot);
-    registry.add(Reboot { bus });
+    registry.add(Reboot { bus: bus.clone() });
     registry.add(Push { deps: push });
-    registry.specs().into_iter().filter(|s| s.name.starts_with(qcore::guard::DEV_PREFIX)).collect()
+    let deny = run.key_files();
+    registry.add(qmcp::qdbrun::QdbRun { bus, deny, secrets: Arc::new(move || run.secrets()) });
+    registry.specs().into_iter().filter(|s| s.name.starts_with(qcore::guard::QDB_PREFIX)).collect()
 }
 
 /// 只留最后 `max` 字节，从一行的开头起。
@@ -53,14 +85,14 @@ fn read_lossy(path: impl AsRef<std::path::Path>) -> std::io::Result<String> {
     std::fs::read(path).map(|b| String::from_utf8_lossy(&b).into_owned())
 }
 
-/// `dev.log`：读日志。和 `/api/syslog` 是同一份东西。
+/// `qdb.log`：读日志。和 `/api/syslog` 是同一份东西。
 struct Log;
 
 #[async_trait]
 impl Capability for Log {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
-            "dev.log",
+            "qdb.log",
             "读设备的日志",
             json!({ "type": "object", "properties": {
                 "which": { "type": "string", "enum": ["boot", "prev", "day", "days"],
@@ -104,13 +136,13 @@ impl Capability for Log {
     }
 }
 
-/// `dev.snapshot`：系统现在的样子。和 `/api/debug` 是同一张表。
+/// `qdb.snapshot`：系统现在的样子。和 `/api/debug` 是同一张表。
 struct Snapshot;
 
 #[async_trait]
 impl Capability for Snapshot {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("dev.snapshot", "看系统现在的样子（驱动、网卡、声卡、屏、进程）", json!({ "type": "object", "properties": {} })).risk(Risk::Local)
+        ToolSpec::new("qdb.snapshot", "看系统现在的样子（驱动、网卡、声卡、屏、进程）", json!({ "type": "object", "properties": {} })).risk(Risk::Local)
     }
 
     async fn call(&self, _args: Value) -> Result<Outcome> {
@@ -120,7 +152,7 @@ impl Capability for Snapshot {
     }
 }
 
-/// `dev.reboot`：照常重启。进 bootloader 的 fastboot 那种还没有（ADR 0055 第 6 步）。
+/// `qdb.reboot`：照常重启。进 bootloader 的 fastboot 那种还没有（ADR 0055 第 6 步）。
 struct Reboot {
     bus: Bus,
 }
@@ -128,7 +160,7 @@ struct Reboot {
 #[async_trait]
 impl Capability for Reboot {
     fn spec(&self) -> ToolSpec {
-        ToolSpec::new("dev.reboot", "重启设备", json!({ "type": "object", "properties": {} })).risk(Risk::Remote)
+        ToolSpec::new("qdb.reboot", "重启设备", json!({ "type": "object", "properties": {} })).risk(Risk::Remote)
     }
 
     async fn call(&self, _args: Value) -> Result<Outcome> {
@@ -142,7 +174,7 @@ impl Capability for Reboot {
     }
 }
 
-/// `dev.push`：推一个整屏 app 的包（ADR 0034）。新的 app 屏上先问人；没有屏的设备装不了新的。
+/// `qdb.push`：推一个整屏 app 的包（ADR 0034）。新的 app 屏上先问人；没有屏的设备装不了新的。
 struct Push {
     deps: PushDeps,
 }
@@ -151,7 +183,7 @@ struct Push {
 impl Capability for Push {
     fn spec(&self) -> ToolSpec {
         ToolSpec::new(
-            "dev.push",
+            "qdb.push",
             "推一个整屏 app 的包",
             json!({ "type": "object", "properties": {
                 "tgz_base64": { "type": "string", "description": "app 的包（.tgz），base64" }
@@ -232,12 +264,15 @@ mod tests {
         let bus = Bus::new();
         let r = qcore::Registry::new();
         let apps = qmcp::Apps::new(r.clone(), Default::default(), bus.clone());
-        let specs = register(&r, bus, PushDeps { apps, ask_install: None, full: None });
-        assert!(specs.iter().all(|s| s.name.starts_with(qcore::guard::DEV_PREFIX)));
+        let run = RunDeps { cfg: qcore::Config::default(), store: Arc::new(qcore::Store::in_memory().unwrap()), specs: vec![] };
+        assert_eq!(run.key_files(), ["/etc/qing/model.key", "/var/qing/wifi.key"].map(std::path::PathBuf::from), "默认配置里放 key 的两个文件");
+        let specs = register(&r, bus, PushDeps { apps, ask_install: None, full: None }, run);
+        assert!(specs.iter().all(|s| s.name.starts_with(qcore::guard::QDB_PREFIX)));
         let risk = |n: &str| specs.iter().find(|s| s.name == n).unwrap().risk;
-        assert_eq!(risk("dev.log"), Risk::Local);
-        assert_eq!(risk("dev.snapshot"), Risk::Local);
-        assert_eq!(risk("dev.reboot"), Risk::Remote);
-        assert!(r.get("dev.push").is_some());
+        assert_eq!(risk("qdb.log"), Risk::Local);
+        assert_eq!(risk("qdb.snapshot"), Risk::Local);
+        assert_eq!(risk("qdb.reboot"), Risk::Remote);
+        assert!(r.get("qdb.push").is_some());
+        assert_eq!(risk("qdb.run"), Risk::Local, "它改不了东西，所以不逐条问人");
     }
 }

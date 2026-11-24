@@ -526,8 +526,8 @@ impl Mind {
     /// 这个 agent 看得到的说明书：自带的全部，装的只有它那份。
     fn specs_for(&self, agent: Option<&crate::config::AgentCfg>) -> Vec<crate::types::ToolSpec> {
         // 系统能力看 agent 包开了哪几个（ADR 0053）：产品不要的不给模型看。
-        // 调试工具（`dev.`，ADR 0055）只给外来的 `agent:dev` 用，设备自己的模型看不到。
-        let all: Vec<_> = self.guard.specs().into_iter().filter(|s| self.pack.shows(&s.name) && !s.name.starts_with(crate::guard::DEV_PREFIX)).collect();
+        // 调试工具（`qdb.`，ADR 0055）只给外来的 `agent:qdb` 用，设备自己的模型看不到。
+        let all: Vec<_> = self.guard.specs().into_iter().filter(|s| self.pack.shows(&s.name) && !s.name.starts_with(crate::guard::QDB_PREFIX)).collect();
         match agent {
             None => all,
             Some(a) => all

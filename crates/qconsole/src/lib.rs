@@ -8,7 +8,7 @@
 
 mod http;
 pub mod debug;
-pub mod dev;
+pub mod qdb;
 mod mcp;
 pub mod market;
 pub mod nearby;
@@ -65,8 +65,8 @@ pub struct Deps {
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
-    /// 调试工具的说明书（`dev::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
-    pub dev_tools: Vec<ToolSpec>,
+    /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
+    pub qdb_tools: Vec<ToolSpec>,
 }
 
 impl Deps {
@@ -523,7 +523,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
             }
             let d = &inner.deps;
-            let push = dev::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
+            let push = qdb::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
             let (status, body) = push_app(&push, &req.body).await;
             Response::json(body).status(status).write(&mut sock).await
         }
@@ -956,7 +956,7 @@ pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Opt
         .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
 }
 
-pub(crate) async fn push_app(deps: &dev::PushDeps, bytes: &[u8]) -> (u16, Value) {
+pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
     let s = match qcore::apps::stage_tgz(&dirs, bytes) {
         Ok(s) => s,

@@ -4,6 +4,7 @@
 // 包含链：rg35xx-sp（主线，有盖子）→ rg35xx-plus（Wi‑Fi）→ rg35xx-2024（补丁 0002、0010、0111、0126、0127 改过）。
 #include "sun50i-h700-anbernic-rg35xx-sp.dts"
 #include "qing-rg34xx-sp-input.dtsi"
+#include "qing-rg34xx-sp-power.dtsi"
 
 / {
 	model = "Anbernic RG34XX-SP";

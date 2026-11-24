@@ -61,6 +61,13 @@ if [ ! -f "$OUT/Image" ]; then
     done
     touch "$K/.qing-patched"
   fi
+  # 自己的补丁（linux-patches/）：每个打一次，记在源码树里。已经解开的源码树也会补上新加的。
+  for p in "$HERE"/linux-patches/*.patch; do
+    [ -f "$K/.qing-$(basename "$p")" ] && continue
+    patch -d "$K" -p1 --batch --forward --quiet < "$p" || { echo "   补丁打不上：$(basename "$p")" >&2; exit 1; }
+    echo "     $(basename "$p")"
+    touch "$K/.qing-$(basename "$p")"
+  done
 
   # 编进内核的固件：EXTRA_FIRMWARE_DIR 下照 request_firmware 的名字放。
   FW=$SRC/firmware

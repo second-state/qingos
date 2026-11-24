@@ -18,6 +18,9 @@
 | 0020 | K1 的 DPU 最小驱动和 DSI 主机驱动（`drivers/gpu/drm/spacemit/`，新写的，约 1300 行）和两份 binding。DSI 主机是 Marvell MMP 那一脉的；DPU 照厂商 U-Boot 的写法，一层、直写寄存器，不用命令表和它自己的 MMU。计划的 S6、S7 | 没提。DPU 往上提要等上游 K3 的显示系列合了，改写成它的变体 | 没有。内核编得过。机型 longmini 的设备树里先关着 |
 | 0021 | ST77926 的触摸驱动和 binding（`st77926_ts.c`，约 240 行）。协议照 Espressif 给同款芯片写的驱动，寄存器地址按 8 位写（猜的）。计划的 S2 | 没提 | 没有。内核编得过 |
 | 0022 | `k1.dtsi` 加 DPU 和 DSI 主机的节点，默认关着 | 没提 | 没有 |
+| 0023 | 别人发在上游的电源域驱动（Yixun Lan，「pmdomain: spacemit: Add power domain driver」v5，2026-11-18），两个补丁并成一个。`drivers/pmdomain/Kconfig`、`Makefile` 的两处是手改的：那个系列垫的树里有 `drivers/pmdomain/riscv`，v7.3 没有。K1 有七个域：VPU、GPU、LCD、ISP、音频、GNSS、HDMI | 别人提的，还没合 | 没有。内核编得过 |
+| 0024 | 让 K1 的 APMU 时钟驱动注册电源域驱动要绑的那个辅助设备（`spacemit_ccu.k1-apmu-pmdomain`）。0023 不带这一段，单独打上不生效 | 不提：系列的作者会有自己的写法 | 没有 |
+| 0025 | `k1.dtsi`：DPU 和 DSI 主机写上 LCD 电源域。驱动绑上以前内核先把域打开 | 没提 | 没有 |
 
 规矩：
 

@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Tue, 24 Nov 2026 09:16:13 +0800
+Subject: [PATCH 18/19] riscv: dts: spacemit: k1: add I2C1 pin group on GPIO 56
+ and 57
+
+The Makelong Long Mini has its touch controller on I2C1. The bus uses
+GPIO 56 (SCL) and 57 (SDA) with pin function 1, as in the device tree of
+the factory system. Add the pin group.
+
+Assisted-by: LLM
+---
+ arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi b/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
+index a42e7a40d..0a61cb6d3 100644
+--- a/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1-pinctrl.dtsi
+@@ -75,6 +75,13 @@ gmac1-clk-ref-pins {
+ 		};
+ 	};
+ 
++	i2c1_0_cfg: i2c1-0-cfg {
++		i2c1-0-pins {
++			pinmux = <K1_PADCONF(56, 1)>,	/* I2C1_SCL */
++				 <K1_PADCONF(57, 1)>;	/* I2C1_SDA */
++		};
++	};
++
+ 	i2c2_0_cfg: i2c2-0-cfg {
+ 		i2c2-0-pins {
+ 			pinmux = <K1_PADCONF(84, 4)>,	/* I2C2_SCL */

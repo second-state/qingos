@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Tue, 24 Nov 2026 10:49:43 +0800
+Subject: [PATCH 24/25] clk: spacemit: k1: register the APMU power domain
+ auxiliary device
+
+The SpacemiT power domain driver binds to an auxiliary device named
+"spacemit_ccu.k1-apmu-pmdomain", which shares the regmap of the APMU
+clock controller. Nothing registers this device for the K1 yet.
+
+Make the helper that registers the reset auxiliary device generic, and
+register a second device for CCUs that name one.
+
+Local glue for the power domain series (v5), which does not carry this
+part. Not for upstream as it is: the series author will have his own
+version.
+
+Assisted-by: LLM
+---
+ drivers/clk/spacemit/ccu-k1.c     |  1 +
+ drivers/clk/spacemit/ccu_common.c | 24 +++++++++++++++++-------
+ drivers/clk/spacemit/ccu_common.h |  1 +
+ 3 files changed, 19 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/clk/spacemit/ccu-k1.c b/drivers/clk/spacemit/ccu-k1.c
+index dee14d25f..727441ac3 100644
+--- a/drivers/clk/spacemit/ccu-k1.c
++++ b/drivers/clk/spacemit/ccu-k1.c
+@@ -972,6 +972,7 @@ static struct clk_hw *k1_ccu_apmu_hws[] = {
+ 
+ static const struct spacemit_ccu_data k1_ccu_apmu_data = {
+ 	.reset_name	= "k1-apmu-reset",
++	.pmdomain_name	= "k1-apmu-pmdomain",
+ 	.hws		= k1_ccu_apmu_hws,
+ 	.num		= ARRAY_SIZE(k1_ccu_apmu_hws),
+ };
+diff --git a/drivers/clk/spacemit/ccu_common.c b/drivers/clk/spacemit/ccu_common.c
+index 8696bb9cb..148781b40 100644
+--- a/drivers/clk/spacemit/ccu_common.c
++++ b/drivers/clk/spacemit/ccu_common.c
+@@ -79,16 +79,20 @@ static void spacemit_adev_unregister(void *data)
+ 	auxiliary_device_uninit(adev);
+ }
+ 
+-static int spacemit_ccu_reset_register(struct device *dev,
+-				       struct regmap *regmap,
+-				       const char *reset_name)
++/*
++ * Register an auxiliary device that shares the regmap of the CCU: the reset
++ * controller, and for some CCUs the power domain controller.
++ */
++static int spacemit_ccu_adev_register(struct device *dev,
++				      struct regmap *regmap,
++				      const char *name)
+ {
+ 	struct spacemit_ccu_adev *cadev;
+ 	struct auxiliary_device *adev;
+ 	int ret;
+ 
+-	/* Nothing to do if the CCU does not implement a reset controller */
+-	if (!reset_name)
++	/* Nothing to do if the CCU does not implement this function */
++	if (!name)
+ 		return 0;
+ 
+ 	cadev = kzalloc_obj(*cadev);
+@@ -98,7 +102,7 @@ static int spacemit_ccu_reset_register(struct device *dev,
+ 	cadev->regmap = regmap;
+ 
+ 	adev = &cadev->adev;
+-	adev->name = reset_name;
++	adev->name = name;
+ 	adev->dev.parent = dev;
+ 	adev->dev.release = spacemit_cadev_release;
+ 	adev->dev.of_node = dev->of_node;
+@@ -165,10 +169,16 @@ int spacemit_ccu_probe(struct platform_device *pdev, const char *compat)
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to register clocks\n");
+ 
+-	ret = spacemit_ccu_reset_register(dev, base_regmap, data->reset_name);
++	ret = spacemit_ccu_adev_register(dev, base_regmap, data->reset_name);
+ 	if (ret)
+ 		return dev_err_probe(dev, ret, "failed to register resets\n");
+ 
++	ret = spacemit_ccu_adev_register(dev, base_regmap,
++					 data->pmdomain_name);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "failed to register power domains\n");
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_NS_GPL(spacemit_ccu_probe, "CLK_SPACEMIT");
+diff --git a/drivers/clk/spacemit/ccu_common.h b/drivers/clk/spacemit/ccu_common.h
+index 8691698e0..79dc39aba 100644
+--- a/drivers/clk/spacemit/ccu_common.h
++++ b/drivers/clk/spacemit/ccu_common.h
+@@ -41,6 +41,7 @@ static inline struct ccu_common *hw_to_ccu_common(struct clk_hw *hw)
+ 
+ struct spacemit_ccu_data {
+ 	const char *reset_name;
++	const char *pmdomain_name;
+ 	struct clk_hw **hws;
+ 	size_t num;
+ };

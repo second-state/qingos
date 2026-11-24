@@ -25,7 +25,7 @@ if test "${qing_mode}" = 31; then
     echo "qing: 开 QingOS"
     # 出厂的启动命令是在 bootargs 后面接着加的：开不成 QingOS 时要把它改回原样。
     setenv qing_saved "${bootargs}"
-    setenv bootargs "console=ttyGS0,115200 console=ttyS0,115200 earlycon=sbi clk_ignore_unused init=/init panic=5 qing.slot=a qing.state=bootfs:qing-log"
+    setenv bootargs "console=ttyGS0,115200 console=ttyS0,115200 earlycon=sbi clk_ignore_unused pd_ignore_unused init=/init panic=5 qing.slot=a qing.state=bootfs:qing-log"
     if load mmc ${boot_devnum}:${bootfs_part} 0x00200000 qing/Image; then
       if load mmc ${boot_devnum}:${bootfs_part} 0x21000000 qing/initramfs.cpio.gz; then
         setenv qing_initrd_size ${filesize}

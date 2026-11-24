@@ -23,7 +23,7 @@
 		default-brightness-level = <200>;
 	};
 
-	/* 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。面板的驱动接上以前没人用它们。 */
+	/* 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。 */
 	lcd_vdd: regulator-lcd-vdd {
 		compatible = "regulator-fixed";
 		regulator-name = "lcd-vdd";
@@ -86,12 +86,57 @@
 };
 
 /*
- * 触摸在这条总线上（和屏是同一颗 ST77926，地址 0x55，中断 GPIO 58，复位 GPIO 114），驱动还没写。
- * 先把总线开起来：上板时看得到 0x55 就说明总线和管脚是对的。出厂的设备树用 100 kHz。
+ * 触摸在这条总线上（和屏是同一颗 ST77926，地址 0x55，中断 GPIO 58，复位 GPIO 114）。出厂的设备树用 100 kHz。
  */
 &i2c1 {
 	pinctrl-names = "default";
 	pinctrl-0 = <&i2c1_0_cfg>;
 	clock-frequency = <100000>;
 	status = "okay";
+
+	/* 协议是照别家同款芯片的驱动推的，复位的极性是猜的（低有效）。认不出来只是这个驱动起不来，不影响别的。 */
+	touchscreen@55 {
+		compatible = "sitronix,st77926-touch";
+		reg = <0x55>;
+		interrupts-extended = <&gpio K1_GPIO(58) IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpio K1_GPIO(114) GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <320>;
+		touchscreen-size-y = <480>;
+	};
+};
+
+/*
+ * 屏：DPU → DSI 主机 → ST77926 面板（patches/0019 到 0022，docs/research/longmini-display-2026-11-24.md）。
+ *
+ * DPU 和 DSI 主机先关着（下面两处 disabled）。驱动没上过板子，而且 LCD 的电源域要是关着，一碰 DPU 的寄存器整机就挂死，开不了机。
+ * 上板的顺序：先在出厂系统里读 0xd42828f0 的 bit12（域开没开），确认开着，再把这两处改成 okay、只重编设备树。
+ * 屏是竖的（320×480），机身横着用：转哪个方向上板看了再写 rotation。
+ */
+&dpu {
+	status = "disabled";
+};
+
+&dsi {
+	status = "disabled";
+
+	panel@0 {
+		compatible = "sitronix,st77926";
+		reg = <0>;
+		vdd-supply = <&lcd_vdd>;
+		vddi-supply = <&lcd_vddi>;
+		reset-gpios = <&gpio K1_GPIO(81) GPIO_ACTIVE_LOW>;
+		backlight = <&backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out_ep>;
+			};
+		};
+	};
+};
+
+&dsi_out {
+	dsi_out_ep: endpoint {
+		remote-endpoint = <&panel_in>;
+	};
 };

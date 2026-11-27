@@ -2886,9 +2886,12 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     }
     // 最前面的卡：整张。
     let mut rows = Vec::new();
-    if let Some(f) = &v.front {
-        // 在问的时候整卡只给看，不画它的按钮：先答问话卡。
-        content.push(card_el(&f.card, &f.when, b, v.ask.is_empty()));
+    // 横屏矮：在问的时候不画整卡，不然问话卡被挤出屏（2026-11-27 上板看到的）。
+    let front = v.front.as_ref().filter(|_| !(landscape && !v.ask.is_empty()));
+    if let Some(f) = front {
+        // 在问的时候整卡只给看，不画它的按钮：先答问话卡。横屏的清单卡只画几行，下面的卡流才露得出来。
+        let rows = if landscape { 3 } else { LIST_ROWS };
+        content.push(card_el_in(&f.card, &f.when, b, v.ask.is_empty(), false, vec![], rows));
         if !v.waiting.is_empty() {
             content.push(El::Space(0.0, 10.0));
             content.push(El::text(format!("还有 {} 条在等，{}完这条就来", v.waiting.len(), tap(v)), TextStyle::new(fs_meta(), ink3())));
@@ -2897,7 +2900,7 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     }
     // 卡流：一行一张。横屏矮，前面有整卡、问话卡时少画几行，不然挤出屏。
     let mut per: usize = if landscape { 6 } else { 8 };
-    if v.front.is_some() {
+    if front.is_some() {
         per -= if landscape { 3 } else { 2 };
     }
     if !v.ask.is_empty() {
@@ -3004,17 +3007,16 @@ fn card_kind_tile(c: &Card) -> (Glyph, Color) {
 }
 
 /// 一整张卡。
-fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
-    card_el_in(c, when, b, with_actions, false, vec![])
-}
+/// 清单卡一张最多画几行；多的写「还有几条」。
+const LIST_ROWS: usize = 6;
 
 /// 版面里的卡：没有「种类 · app · 时间」那行卡头，也不画卡的按钮（按钮在点开的整页上）。
 fn card_bare(c: &Card, when: &str, b: &mut B) -> El {
-    card_el_in(c, when, b, false, true, vec![])
+    card_el_in(c, when, b, false, true, vec![], LIST_ROWS)
 }
 
-/// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。
-fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, extra: Vec<El>) -> El {
+/// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。`rows`：清单卡最多画几行。
+fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, extra: Vec<El>, rows: usize) -> El {
     let kind = match &c.body {
         CardBody::Text { .. } => "TEXT",
         CardBody::List { .. } => "LIST",
@@ -3027,36 +3029,27 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     let title = c.title().map(str::to_string);
     let content: Vec<El> = match &c.body {
         CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(fs_px(26.0), ink()).leading(1.45).lines(4))],
-        CardBody::List { items, .. } => items
-            .iter()
-            .take(6)
-            .map(|i| {
-                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(1))];
-                if let Some(s) = &i.secondary {
-                    left.push(El::Space(0.0, 2.0));
-                    left.push(El::text(s.clone(), TextStyle::new(fs_px(19.0), ink2()).leading(1.3).lines(1)));
+        CardBody::List { items, .. } => {
+            // 段名变了画一行小字（app 用它分「明天」「买到了」这类）。和卡的标题一样的段名不画。
+            let mut out = Vec::new();
+            let mut cur: Option<&str> = title.as_deref();
+            for i in items.iter().take(rows) {
+                if let Some(sec) = i.section.as_deref() {
+                    if Some(sec) != cur {
+                        out.push(El::text(sec.to_string(), TextStyle::new(fs_meta(), ink2()).bold().leading(1.0).lines(1)).pad(Edges::new(0.0, 12.0, 0.0, 2.0)));
+                        cur = Some(sec);
+                    }
                 }
-                let mut cells = Vec::new();
-                // 带 key 的条目：左边一个强调色的点表示能点；点的区域是整行（老人的手指要大目标）。
-                let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-                cells.push(El::col(left).w(Len::Fill(1.0)));
-                if let Some(bd) = &i.badge {
-                    cells.push(El::Space(16.0, 0.0));
-                    cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
-                }
-                // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
-                if id.is_some() {
-                    cells.push(El::Space(12.0, 0.0));
-                    cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 20.0, color: ink3() });
-                }
-                // 只有框能带 id：整行套一个没有面的框。
-                let mut row = El::boxed(Surface::None, 0.0, El::row(cells)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
-                if let Some(id) = id {
-                    row = row.id(id);
-                }
-                El::col(vec![row, El::Divider])
-            })
-            .collect(),
+                out.push(list_item_el(c, i, b));
+            }
+            if items.len() > rows {
+                out.push(El::text(format!("还有 {} 条", items.len() - rows), TextStyle::new(fs_meta(), ink3())).pad(Edges::xy(0.0, 10.0)));
+            }
+            if items.is_empty() {
+                out.push(El::text("空的", TextStyle::new(fs_body(), ink2())).pad(Edges::xy(0.0, 10.0)));
+            }
+            out
+        }
         CardBody::Kv { pairs, .. } => pairs
             .iter()
             .take(6)
@@ -3110,6 +3103,39 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     card_frame_tile(glyph, color, &app_title(&c.from), when, title.as_deref(), content, actions)
 }
 
+/// 清单卡的一行。做完的字淡一点，末尾一个勾和「做完了」（app 给了 badge 就用它的字）。
+fn list_item_el(c: &Card, i: &qcore::card::ListItem, b: &mut B) -> El {
+    let mut left = vec![El::text(i.primary.clone(), TextStyle::new(fs_px(25.0), if i.done { ink3() } else { ink() }).leading(1.3).lines(1))];
+    if let Some(s) = &i.secondary {
+        left.push(El::Space(0.0, 2.0));
+        left.push(El::text(s.clone(), TextStyle::new(fs_px(19.0), ink2()).leading(1.3).lines(1)));
+    }
+    let mut cells = Vec::new();
+    let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
+    cells.push(El::col(left).w(Len::Fill(1.0)));
+    if i.done {
+        let color = mix(green(), ink(), 0.35);
+        cells.push(El::Space(16.0, 0.0));
+        cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Check), d: 18.0, color });
+        cells.push(El::Space(6.0, 0.0));
+        cells.push(El::text(i.badge.clone().unwrap_or_else(|| "做完了".into()), TextStyle::new(fs_meta(), color).leading(1.0).nowrap()));
+    } else if let Some(bd) = &i.badge {
+        cells.push(El::Space(16.0, 0.0));
+        cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
+    }
+    // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
+    if id.is_some() {
+        cells.push(El::Space(12.0, 0.0));
+        cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 20.0, color: ink3() });
+    }
+    // 只有框能带 id：整行套一个没有面的框。
+    let mut row = El::boxed(Surface::None, 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
+    if let Some(id) = id {
+        row = row.id(id);
+    }
+    El::col(vec![row, El::Divider])
+}
+
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
 /// 中间一行大字说什么，下面两个大按钮各占一半（远处看得清，走近一按就行）。
 /// `back`：收起按钮上的字。前台是页时收起回到页，叫「返回」。
@@ -3123,7 +3149,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），卡底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, radius(), El::text("回主屏", TextStyle::new(fs_card_h(), ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
-        return card_el_in(c, when, b, true, true, vec![back]);
+        return card_el_in(c, when, b, true, true, vec![back], LIST_ROWS);
     }
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
     let head = c.title().filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| app_title(&c.from));

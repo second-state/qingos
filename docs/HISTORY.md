@@ -1805,3 +1805,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 用 orakimini 的镜像（main 在 23ab8b0），经 `usbboot.sh` 送进内存开机，状态盘借 eMMC 的 `bootfs` 下面的 `qing-ws`。
 - 真模型（Haiku）试了五句，都对。QDB 的 `qdb.run` 经调试线另看了文件和属主。细节在 ADR 0054 的「做到哪了」。
 - 坑：eMMC 装了开机钩子（`emmc-boot`）以后，`usbboot.sh` 要多设一个 `qing_usb`，不然钩子把 `bootcmd` 盖回去，板子直接回出厂系统。
+
+## 2026-11-27 压缩用真模型验过
+
+- 开发机上用 Haiku 验了 ADR 0053 第 2 步的压缩。看到一处毛病：使用者说「不用记下来」的事，摘要里丢了。改了压缩的提示词，再验对了。细节在 ADR 0053 最后一段补记。

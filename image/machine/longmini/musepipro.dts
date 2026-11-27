@@ -13,20 +13,27 @@
 
 	/*
 	 * 屏的背光：PWM14（GPIO 44），周期 2000 ns，照出厂的设备树。
-	 * 屏本身还点不亮（docs/research/longmini-display-2026-11-24.md）：背光先开着，上板时它亮了就说明 PWM 这一路是通的。
+	 * 使能是 GPIO 31：出厂的设备树里没有它，是在板子上找出来的（出厂系统里它被拉高，主线里拉高了背光才亮，2026-11-27）。
+	 * 背光被面板引用，面板驱动开屏时才点亮。
 	 */
 	backlight: backlight {
 		compatible = "pwm-backlight";
 		pwms = <&pwm14 0 2000 0>;
+		enable-gpios = <&gpio K1_GPIO(31) GPIO_ACTIVE_HIGH>;
 		brightness-levels = <0 255>;
 		num-interpolated-steps = <255>;
 		default-brightness-level = <200>;
 	};
 
-	/* 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。 */
+	/*
+	 * 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。
+	 * 触摸和屏是同一颗芯片，也吃这两路：关着时触摸的 I2C 不应答。触摸的驱动还不会自己开供电，所以先一直开着。
+	 */
 	lcd_vdd: regulator-lcd-vdd {
 		compatible = "regulator-fixed";
 		regulator-name = "lcd-vdd";
+		regulator-always-on;
+		regulator-boot-on;
 		gpio = <&gpio K1_GPIO(83) GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
@@ -34,6 +41,8 @@
 	lcd_vddi: regulator-lcd-vddi {
 		compatible = "regulator-fixed";
 		regulator-name = "lcd-vddi";
+		regulator-always-on;
+		regulator-boot-on;
 		gpio = <&gpio K1_GPIO(82) GPIO_ACTIVE_HIGH>;
 		enable-active-high;
 	};
@@ -108,17 +117,15 @@
 /*
  * 屏：DPU → DSI 主机 → ST77926 面板（patches/0019 到 0022，docs/research/longmini-display-2026-11-24.md）。
  *
- * DPU 和 DSI 主机先关着（下面两处 disabled）。驱动没上过板子：第一次开机不该靠它们。
- * 它们在 LCD 电源域里，域关着时碰 DPU 的寄存器整机会挂死。电源域的驱动有了（patches/0023 到 0025），节点打开时内核先开域；
- * 这个驱动本身也没上过板子。上板的顺序：先确认别的都照常，再把这两处改成 okay、只重编设备树，看日志里域开没开、屏亮不亮。
- * 屏是竖的（320×480），机身横着用：转哪个方向上板看了再写 rotation。
+ * 2026-11-27 在板子上点亮了：面板的命令发得出去，画面出来，触摸有中断。
+ * 屏是竖的（320×480），机身横着用：转哪个方向还没写 rotation。
  */
 &dpu {
-	status = "disabled";
+	status = "okay";
 };
 
 &dsi {
-	status = "disabled";
+	status = "okay";
 
 	panel@0 {
 		compatible = "sitronix,st77926";
@@ -139,5 +146,21 @@
 &dsi_out {
 	dsi_out_ep: endpoint {
 		remote-endpoint = <&panel_in>;
+	};
+};
+
+/*
+ * DSI 的 D-PHY 吃 PMIC 的 dldo1（1.2 V，出厂系统叫 ldo5、dsi_1v2）。主线里没人用它，开机 33 秒会被关掉。
+ * DSI 主机的驱动还不会自己开这路，所以先一直开着。
+ */
+&i2c8 {
+	pmic@41 {
+		regulators {
+			dldo1 {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-always-on;
+			};
+		};
 	};
 };

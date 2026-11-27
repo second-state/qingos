@@ -60,7 +60,7 @@ else
   GO=(boot)
 fi
 echo "== 送主线（$(du -h "$W/qing-usb.bin" | cut -f1)），开机"
-FB stage:"$W/qing-usb.bin" "oem env:set bootcmd:source 0x08100000" "oem env:set fastboot_bootcmd:source 0x08100000" "${GO[@]}"
+FB stage:"$W/qing-usb.bin" "oem env:set bootcmd:source 0x08100000" "oem env:set fastboot_bootcmd:source 0x08100000" "oem env:set qing_usb:1" "${GO[@]}"
 
 echo "== 主线跑 $SECS 秒，再开回出厂系统（卡死了就断电重开，再 devloop.sh log）"
 # 计时到 0.1 秒：调试内核用回来的时间传数（debug/panic-debug.patch）。

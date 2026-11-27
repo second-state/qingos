@@ -13,6 +13,12 @@
 # 地址照 usbboot.cmd（booti 在这台上验过的）：内核 0x00200000，initramfs 0x21000000，设备树 0x31000000。
 # 注意：setexpr 的数是十六进制，字符 1 是 31。
 
+# usbboot.sh 经 fastboot 送主线来时设了 qing_usb：去跑它送的脚本。
+# 钩子把 bootcmd 换掉了，usbboot.sh 自己改的 bootcmd 会被 env_k1-x.txt 盖回去（2026-11-27 板子上见到的）。
+if test -n "${qing_usb}"; then
+  source 0x08100000
+fi
+
 setenv qing_mode 30
 if load mmc ${boot_devnum}:${bootfs_part} 0x30000000 qing/mode; then
   setexpr.b qing_mode *0x30000000

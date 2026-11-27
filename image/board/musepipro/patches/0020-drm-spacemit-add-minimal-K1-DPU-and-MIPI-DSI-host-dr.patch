@@ -312,7 +312,7 @@ new file mode 100644
 index 000000000..a5fc9d41b
 --- /dev/null
 +++ b/drivers/gpu/drm/spacemit/spacemit-k1-dpu.c
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,600 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SpacemiT K1 display processing unit (DPU), minimal KMS driver
@@ -584,18 +584,22 @@ index 000000000..a5fc9d41b
 +	const struct drm_display_mode *mode = &crtc->state->adjusted_mode;
 +	int ret;
 +
-+	clk_set_rate(dpu->clk_m, K1_DPU_MCLK_HZ);
-+	clk_set_rate(dpu->clk_pix, mode->clock * 1000);
++	/* the resets first, then the clocks, then the rates: see the DSI host */
++	reset_control_deassert(dpu->rst);
 +
-+	ret = clk_prepare_enable(dpu->clk_h);
++	ret = clk_prepare_enable(dpu->clk_pix);
 +	if (!ret)
 +		ret = clk_prepare_enable(dpu->clk_m);
 +	if (!ret)
-+		ret = clk_prepare_enable(dpu->clk_pix);
++		ret = clk_prepare_enable(dpu->clk_h);
 +	if (ret)
 +		drm_err(&dpu->drm, "failed to enable clocks: %d\n", ret);
 +
-+	reset_control_deassert(dpu->rst);
++	ret = clk_set_rate(dpu->clk_pix, mode->clock * 1000);
++	if (!ret)
++		ret = clk_set_rate(dpu->clk_m, K1_DPU_MCLK_HZ);
++	if (ret)
++		drm_err(&dpu->drm, "failed to set clock rates: %d\n", ret);
 +
 +	k1_dpu_set_timing(dpu, mode);
 +
@@ -914,7 +918,7 @@ new file mode 100644
 index 000000000..f602ccc21
 --- /dev/null
 +++ b/drivers/gpu/drm/spacemit/spacemit-k1-dsi.c
-@@ -0,0 +1,844 @@
+@@ -0,0 +1,853 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * SpacemiT K1 MIPI DSI host
@@ -1564,9 +1568,13 @@ index 000000000..f602ccc21
 +	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST)
 +		rate = rate / 100 * 114;
 +
-+	clk_set_rate(dsi->clk_bit, rate);
-+	clk_set_rate(dsi->clk_esc, K1_DSI_ESC_CLK_HZ);
++	reset_control_deassert(dsi->rst);
 +
++	/*
++	 * Enable the clocks before the rates change. A frequency change
++	 * request on a gated clock does not complete, and the clock stays
++	 * dead after that. Commands in LP mode need the bit clock too.
++	 */
 +	ret = clk_prepare_enable(dsi->clk_esc);
 +	if (ret)
 +		dev_err(dsi->dev, "failed to enable the escape clock\n");
@@ -1574,7 +1582,12 @@ index 000000000..f602ccc21
 +	if (ret)
 +		dev_err(dsi->dev, "failed to enable the bit clock\n");
 +
-+	reset_control_deassert(dsi->rst);
++	ret = clk_set_rate(dsi->clk_esc, K1_DSI_ESC_CLK_HZ);
++	if (ret)
++		dev_err(dsi->dev, "failed to set the escape clock rate\n");
++	ret = clk_set_rate(dsi->clk_bit, rate);
++	if (ret)
++		dev_err(dsi->dev, "failed to set the bit clock rate\n");
 +
 +	if (dsi->online) {
 +		writel(DSI_ONLINE_CTRL_0_VAL,

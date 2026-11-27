@@ -202,7 +202,7 @@ impl Bus {
     }
 }
 
-/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false。
+/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false（守门人对屏上点的多一道防误碰，ADR 0056）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Press {
     pub button: Button,
@@ -227,7 +227,7 @@ impl Keys {
         KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: true }
     }
 
-    /// 屏上点的：算人在场，不算实体键。
+    /// 屏上点的：确认也算，只是问话刚出来时点的不算（ADR 0056）。
     pub fn touch(&self) -> KeyPad {
         KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: false }
     }

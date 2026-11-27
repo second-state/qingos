@@ -2967,24 +2967,19 @@ fn ask_el(v: &View, b: &mut B) -> El {
             vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())],
         ),
     };
-    let irreversible = scope.as_deref().map(|s| s.contains("不可逆")).unwrap_or(false);
     let mut keys = Vec::new();
     for (i, (k, l)) in options.iter().enumerate() {
         let Some(btn) = button_of(k) else { continue };
         if i > 0 {
             keys.push(El::Space(22.0, 0.0));
         }
-        let label = if irreversible && k == "A" { format!("按实体键 {k} 确认") } else { l.clone() };
-        keys.push(ask_key(b.id(Act::Key(btn)), k, &label, k == "A"));
+        keys.push(ask_key(b.id(Act::Key(btn)), k, l, k == "A"));
     }
     let mut col = vec![El::text(title, TextStyle::new(fs_px(32.0), ink()).bold().leading(1.35).lines(2))];
     let from = v.ask_card.as_ref().map(|c| c.from.clone()).unwrap_or_else(|| "守门人".into());
     let mut line = from;
     if let Some(s) = &scope {
         line = format!("{line} · {s}");
-    }
-    if irreversible {
-        line = format!("{line} · 只认实体键");
     }
     col.push(El::Space(0.0, 8.0));
     col.push(meta(line));

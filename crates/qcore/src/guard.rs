@@ -20,6 +20,9 @@ pub const QDB_AGENT: &str = "qdb";
 /// 调试工具的名字都以它开头。只在开发者模式下登记。
 pub const QDB_PREFIX: &str = "qdb.";
 
+/// 问话刚出来多久以内屏上点的确认不算（防误碰）。实体键不受它管。
+const TOUCH_SETTLE: Duration = Duration::from_millis(600);
+
 pub struct Guard {
     registry: Registry,
     store: Arc<Store>,
@@ -281,7 +284,7 @@ impl Guard {
                             spec.description
                         ),
                     ));
-                    let standing = match self.wait_key(rx, &mut keys, true).await {
+                    let standing = match self.wait_key(rx, &mut keys).await {
                         Key::A => false,
                         Key::B => true,
                         Key::Cancel(why) => return Performed::Denied(why.into()),
@@ -310,7 +313,7 @@ impl Guard {
                     &[("A", "确认"), ("C", "取消")],
                     format!("{who}{preview}，确认吗？按确认键。"),
                 ));
-                match self.wait_key(rx, &mut keys, false).await {
+                match self.wait_key(rx, &mut keys).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
                     Key::Cancel(why) => return Performed::Denied(why.into()),
                 }
@@ -348,12 +351,13 @@ impl Guard {
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     /// `keys` 是问之前订的按键通道：问之前按的不算。总线上的 `Button` / `Touch` 不认：总线谁都能发。
-    /// `touch_ok`：屏上点的键算不算。"允许吗"算（人在场就行）；不可逆的只认实体键。
-    async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>, touch_ok: bool) -> Key {
+    /// 屏上点的和实体键一样算（2026-11-27 dragon 定，ADR 0056）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
+    /// 人正在点别的，问话卡弹到手指底下，不能算他同意了。
+    async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
         let mut held = Vec::new();
         self.asking.store(true, std::sync::atomic::Ordering::SeqCst);
-        let key = self.wait_key_inner(rx, keys, touch_ok, &mut held).await;
+        let key = self.wait_key_inner(rx, keys, &mut held).await;
         self.asking.store(false, std::sync::atomic::Ordering::SeqCst);
         for card in held {
             self.presence.repush(card);
@@ -365,9 +369,9 @@ impl Guard {
         &self,
         rx: &mut Receiver<Event>,
         keys: &mut Option<Receiver<Press>>,
-        touch_ok: bool,
         held: &mut Vec<crate::card::Card>,
     ) -> Key {
+        let asked = Instant::now();
         // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
         let mut deadline = Instant::now() + self.timeout * 2;
         loop {
@@ -394,10 +398,8 @@ impl Guard {
                     }
                     match p {
                         Press { button: Button::C, .. } => return Key::Cancel("好，不做。"),
-                        Press { button, physical } if physical || touch_ok => {
-                            return if button == Button::A { Key::A } else { Key::B };
-                        }
-                        Press { .. } => self.presence.say("这个不可逆，屏上点不算，要按实体键。"),
+                        Press { physical: false, .. } if asked.elapsed() < TOUCH_SETTLE => {}
+                        Press { button, .. } => return if button == Button::A { Key::A } else { Key::B },
                     }
                 }
                 ev = rx.recv() => match ev {
@@ -501,7 +503,7 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             pad.press(Button::A);
         });
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
         match rx.recv().await.unwrap() {
             Event::Pushed(c) => assert_eq!(c.from, "family"),
             e => panic!("要的是放回来的推卡，来的是 {e:?}"),
@@ -535,23 +537,37 @@ mod tests {
         let mut rx = bus.subscribe();
         let mut k = Some(keys.watch().subscribe());
         bus.emit(Event::Button(Button::A));
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 
-    /// 屏上点的：允许吗算，不可逆不算。
+    /// 屏上点的和实体键一样算；问话刚出来就点的不算（防误碰），实体键刚出来就按也算。
     #[tokio::test]
-    async fn a_touch_counts_only_where_presence_is_enough() {
+    async fn a_touch_counts_after_the_question_settles() {
         let bus = crate::bus::Bus::new();
         let keys = crate::bus::Keys::new(&bus);
-        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(100))
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(500))
             .with_keys(keys.watch());
         let mut rx = bus.subscribe();
+        // 刚出来就点：不算，等到超时。
         let mut k = Some(keys.watch().subscribe());
         keys.touch().press(Button::A);
-        assert!(matches!(g.wait_key(&mut rx, &mut k, true).await, Key::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
+        // 过了防误碰的时间再点：算。
         let mut k = Some(keys.watch().subscribe());
-        keys.touch().press(Button::A);
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        let pad = keys.touch();
+        tokio::spawn(async move {
+            tokio::time::sleep(TOUCH_SETTLE + Duration::from_millis(50)).await;
+            pad.press(Button::A);
+        });
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
+        // 实体键马上就算。
+        let mut k = Some(keys.watch().subscribe());
+        keys.physical().press(Button::A);
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
+        // 屏上点取消，马上就算。
+        let mut k = Some(keys.watch().subscribe());
+        keys.touch().press(Button::C);
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 
     struct Pay;
@@ -622,6 +638,6 @@ mod tests {
         keys.physical().press(Button::A);
         let mut rx = bus.subscribe();
         let mut k = Some(keys.watch().subscribe());
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 }

@@ -132,6 +132,8 @@ orakimini 的产品配置写了 `[workspace]`（11-23，longzhi/orakimini#1）�
 现在能力报错时，守门人也写一行「报错了，没做成」，报错的字不写。`qing.run` 每次的结果里带一句「工作区里没有网络，设备本身是联网的」：
 只写在说明里不够，busybox 的 `ping` 报权限错，模型猜成了「网卡是响应的」。arm64 的 QEMU 里用真模型（Haiku）试过，两处都对了。
 `image/workspace-test.sh` 设备上跑的那组测试多了一个（盘快满了），七个都过。
+11-27 晚上板子上又跑了一遍五句（orakimini 的 docs/handoff.md），都对。看到工作区里 `ls -l` 的时间是 UTC，模型照着念：
+隔离的进程清空了环境变量，运行时的 `TZ` 没交过去。现在交过去了，设备上的那组测试八个都过（arm64 的 QEMU）。
 
 真板子（码客龙 Long Mini，K1，主线 7.3）上用真模型（Haiku）试过同样五句（11-27），都对：
 算质数的和答一千零六十；notes.txt 写、改、读回来是「苹果、橙子、梨」；读 `/etc/qing.toml` 被拒；`ping` 退出码 1；

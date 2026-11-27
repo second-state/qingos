@@ -213,6 +213,8 @@ pub struct AppSection {
     /// 整屏页交哪种画面：空的是 240×160 的调色板画面；"640x480" 是真彩（RGB565），系统不放大（docs/adr/0036）。
     /// 只能和 screen = "full" 一起写。
     pub frame: String,
+    /// 画布（docs/adr/0058）：这个 app 在系统给的框里自己画（家的版面里、问话屏的角色框）。要写 rate_hz，不能和 screen = "full" 一起写。
+    pub canvas: bool,
     /// 封面：整屏 app 在家上的那张图，相对 app 目录的 PNG（比如 "assets/cover.png"）。空的是没有，家上写名字。
     /// 像素画法里照原样的点放大，不糊（ADR 0033）。
     pub cover: String,
@@ -250,6 +252,7 @@ impl Default for AppSection {
             kind: String::new(),
             screen: String::new(),
             frame: String::new(),
+            canvas: false,
             cover: String::new(),
             stick: String::new(),
             events: vec![],
@@ -283,6 +286,9 @@ impl AppManifest {
         }
         if a.rate_hz > 200 {
             anyhow::bail!("{}：rate_hz 最多 200", path.display());
+        }
+        if a.canvas && (a.rate_hz == 0 || a.screen == "full") {
+            anyhow::bail!("{}：写了 canvas 就要写 rate_hz，也不能是整屏页", path.display());
         }
         if a.listen != 0 && a.listen < 1024 {
             anyhow::bail!("{}：listen 要 1024 以上", path.display());
@@ -328,8 +334,8 @@ impl AppManifest {
         }
         let mut m = m;
         for l in m.layouts.iter_mut() {
-            if let Some(d) = &l.design {
-                l.design = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
+            if let Some(d) = &l.coords {
+                l.coords = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
             }
             l.check().with_context(|| format!("{}：[layout]", path.display()))?;
         }
@@ -362,6 +368,7 @@ impl AppManifest {
             rate_hz: a.rate_hz,
             screen: a.screen.clone(),
             frame: a.frame.clone(),
+            canvas: a.canvas,
             stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
@@ -700,6 +707,9 @@ pub struct CapProcess {
     /// 清单的 frame："640x480" 是真彩画面（docs/adr/0036），空的是 240×160。屏放不下的机型上起不来。
     #[serde(default)]
     pub frame: String,
+    /// 清单的 canvas：在系统给的框里自己画（docs/adr/0058）。只给 wasm app。
+    #[serde(default)]
+    pub canvas: bool,
     /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
     #[serde(default)]
     pub stick: String,
@@ -1050,7 +1060,15 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读不到配置 {}", path.display()))?;
-        let cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+        // 版面按坐标摆：文件相对这份配置所在的目录，读进来（产品的首屏，image/build.sh 把文件拷在 /etc 下）。
+        if let Some(l) = cfg.screen.layout.as_mut() {
+            if let Some(c) = &l.coords {
+                let base = path.parent().unwrap_or(Path::new("."));
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.layout]", path.display()))?);
+            }
+            l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
+        }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
             anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
         }
@@ -1265,6 +1283,15 @@ pub struct ScreenCfg {
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
     pub factory: bool,
+    /// 问话屏的角色框（docs/adr/0058 第 8 条）：`[screen.character] app = "oraki"`。写成子表，产品配置才加得上（机型写了 [screen]）。
+    pub character: CharacterCfg,
+}
+
+/// 问话屏的角色框给哪个 app 画。要是清单写了 canvas 的 app。空的是没有角色框。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct CharacterCfg {
+    pub app: String,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -1302,7 +1329,7 @@ impl Default for ScreenCfg {
         ScreenCfg {
             enabled: false,
             device: "/dev/dri/card0".into(),
-            // 整个字体目录：黑体、等宽之外，设计稿用的宋、楷、手写、大数字也在里面。
+            // 整个字体目录：黑体、等宽之外，坐标用的宋、楷、手写、大数字也在里面。
             fonts: vec!["/usr/share/qing/fonts".into()],
             form: "desk".into(),
             front_secs: 45,
@@ -1314,6 +1341,7 @@ impl Default for ScreenCfg {
             tabs: true,
             settings: Vec::new(),
             factory: true,
+            character: CharacterCfg::default(),
         }
     }
 }
@@ -1321,6 +1349,26 @@ impl Default for ScreenCfg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 产品的首屏写在 qing.toml：坐标文件相对 qing.toml，夜里那份也是，图在坐标文件旁边的 assets/。
+    #[test]
+    fn product_layout_coords_load_beside_config() {
+        let dir = std::env::temp_dir().join(format!("qing-coords-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home/assets")).unwrap();
+        std::fs::write(dir.join("home/home.toml"), "night = \"home/night.toml\"\n[[item]]\nat = [0, 0, 10, 10]\nimage = \"asset:a.png\"\n").unwrap();
+        std::fs::write(dir.join("home/night.toml"), "[[item]]\nat = [0, 0, 10, 10]\ntext = \"夜\"\n").unwrap();
+        std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"reminders:next\"]\ncoords = \"home/home.toml\"\n").unwrap();
+        let cfg = Config::load(&dir.join("qing.toml")).unwrap();
+        let l = cfg.screen.layout.unwrap();
+        let d = l.coords.as_ref().and_then(|c| c.get()).expect("读进来了");
+        assert_eq!(d.assets.as_deref(), Some(dir.join("home/assets").to_string_lossy().as_ref()));
+        assert!(d.night.is_some());
+        // 文件不在：开不了机前就说清楚
+        std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"a:b\"]\ncoords = \"home/none.toml\"\n").unwrap();
+        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("读不了坐标文件"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn quiet_hours_wrap_midnight() {

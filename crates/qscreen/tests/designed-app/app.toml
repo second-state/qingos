@@ -19,19 +19,19 @@ pushes_per_hour = 30                # 提醒可能密，别被每小时六张卡
 [[layout]]
 name = "时间优先"
 slots = ["photo", "next", "lunar", "weather:now", "today", "contact"]
-design = "layouts/clock-hub.toml"
+coords = "layouts/clock-hub.toml"
 
 # 照片优先：照设计图 family-photo（layouts/family-photo.toml）。照片铺满，左边压暗变虚，白字叠在上面。
 [[layout]]
 name = "照片优先"
 slots = ["photo", "next", "lunar", "today", "contact"]
-design = "layouts/family-photo.toml"
+coords = "layouts/family-photo.toml"
 
 # 农历优先：照设计图 lunar-calendar（layouts/lunar-calendar.toml）。底图是设计图里的桂花山水（assets/backdrop-lunar.jpg）。
 [[layout]]
 name = "农历优先"
 slots = ["photo", "lunar", "today", "contact"]
-design = "layouts/lunar-calendar.toml"
+coords = "layouts/lunar-calendar.toml"
 
 # 随 app 来的人格：问它今天爸妈要做什么、帮妈妈加个提醒。只能用 family.* 的能力。
 [[agent]]

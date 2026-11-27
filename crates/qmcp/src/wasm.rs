@@ -715,6 +715,30 @@ impl WasmApp {
                 Err(e) => eprintln!("[wasm] {} 交的页不认识：{e}", c.data().name),
             }
         })?;
+        // 画布（ADR 0058）：框多大（宽在高 32 位，高在低 32 位；框不在屏上是 0）、交一块、系统的状态。
+        // 只有清单写了 canvas 的 app 能用：别的拿到 0、交不上。
+        linker.func_wrap("qing", "canvas_size", |c: Caller<'_, Host>| -> u64 {
+            qcore::canvas::size(&c.data().name).map(|(w, h)| (w as u64) << 32 | h as u64).unwrap_or(0)
+        })?;
+        linker.func_wrap("qing", "canvas", |mut c: Caller<'_, Host>, p: u32, n: u32, ap: u32, an: u32| -> i32 {
+            let Some(mem) = memory_of(&mut c) else { return -1 };
+            let name = c.data().name.clone();
+            let Some((w, h)) = qcore::canvas::size(&name) else { return -1 };
+            let alt = String::from_utf8_lossy(&bytes(&mem, &c, ap, an.min(512))).into_owned();
+            let data = mem.data(&c);
+            let Some(px) = data.get(p as usize..p as usize + n as usize) else { return -1 };
+            match qcore::canvas::put(&name, w, h, px, &alt) {
+                Ok(()) => 0,
+                Err(_) => -1,
+            }
+        })?;
+        linker.func_wrap("qing", "canvas_state", |c: Caller<'_, Host>| -> u64 {
+            if qcore::canvas::allowed(&c.data().name) {
+                qcore::canvas::state_bits()
+            } else {
+                0
+            }
+        })?;
         linker.func_wrap("qing", "data_read", |mut c: Caller<'_, Host>, kp: u32, kn: u32| -> u64 {
             let Some(mem) = memory_of(&mut c) else { return 0 };
             let key = bytes(&mem, &c, kp, kn);
@@ -1069,6 +1093,17 @@ impl WasmApp {
                     let Some(app) = weak.upgrade() else { return };
                     // 整屏的 app 不在前台、或者系统层叠在上面：这一帧不调（ADR 0030 第 5 条）。
                     // 写了 background 的（ADR 0042）：在后台一秒调两次，收连接的事件不靠它，但 app 的定时活要转。
+                    // 画布的框不在屏上（ADR 0058 第 6 条）：和后台一样一秒调两次，不交帧也不费电。
+                    if qcore::canvas::allowed(&name) && qcore::canvas::size(&name).is_none() {
+                        if bg_at.elapsed().as_secs_f64() >= 1.0 / BACKGROUND_HZ as f64 {
+                            bg_at = std::time::Instant::now();
+                            app.tick();
+                        }
+                        drop(app);
+                        std::thread::sleep(period);
+                        next = std::time::Instant::now();
+                        continue;
+                    }
                     if app.full().paused() {
                         let behind = app.blueprint.background.live() && !app.halted.load(Ordering::Relaxed);
                         if behind && bg_at.elapsed().as_secs_f64() >= 1.0 / BACKGROUND_HZ as f64 {
@@ -1745,6 +1780,43 @@ mod tests {
             assert!(t0.elapsed().as_secs() < 3, "app 没了端口要放掉");
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
+    }
+
+    /// 画布（ADR 0058）：框在屏上时 app 交得上一块、大小对、带说明；状态变了交新的；框挪走就交不上。
+    /// 要一个写了画布的 app：QING_CANVAS_WASM=orakimini 的 apps/oraki/bin/oraki.cwasm（本机编的）。没给就跳过。
+    #[test]
+    fn canvas_app_puts_frames_into_its_box() {
+        let Ok(wasm) = std::env::var("QING_CANVAS_WASM") else {
+            eprintln!("没给 QING_CANVAS_WASM，跳过");
+            return;
+        };
+        let app = WasmApp::load("oraki", &wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        app.pause(false);
+        app.tick();
+        assert!(qcore::canvas::frame("oraki").is_none(), "没登记 canvas 交不上");
+        qcore::canvas::allow("oraki", true);
+        app.tick();
+        assert!(qcore::canvas::frame("oraki").is_none(), "框不在屏上不交");
+        qcore::canvas::show(&[("oraki".into(), (150, 150))]);
+        qcore::canvas::set_scene(qcore::canvas::Scene::Home, false);
+        app.tick();
+        let f = qcore::canvas::frame("oraki").expect("交了一块");
+        assert_eq!((f.w, f.h, f.rgba.len()), (150, 150, 150 * 150 * 4));
+        assert_eq!(qcore::canvas::alt("oraki"), "Oraki 在眨眼");
+        let t0 = std::time::Instant::now();
+        qcore::canvas::set_scene(qcore::canvas::Scene::Answer, false);
+        qcore::canvas::set_level(1.0);
+        app.tick();
+        eprintln!("[canvas] 画一张脸、交上去 {:?}", t0.elapsed());
+        let g = qcore::canvas::frame("oraki").unwrap();
+        assert!(g.seq > f.seq, "张嘴了，交新的一块");
+        assert_eq!(qcore::canvas::alt("oraki"), "Oraki 在说话");
+        qcore::canvas::show(&[]);
+        assert!(qcore::canvas::frame("oraki").is_none());
+        qcore::canvas::set_level(0.0);
+        qcore::canvas::set_scene(qcore::canvas::Scene::Other, false);
+        qcore::canvas::allow("oraki", false);
+        app.halt();
     }
 
     /// 一个手拼的模块：每次 `qing_tick` 给 MCU 发 "abc"（ADR 0021）。

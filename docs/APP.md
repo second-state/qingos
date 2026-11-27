@@ -66,22 +66,23 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 # tools   = ["agenda.list", "agenda.find"]
 
 # 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。槽一到八个。
-# 版式写 style 选自带的一种：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、photo（第一个槽的图铺满，其余叠在图下半截）；
-# 或者写 template 自己摆。template 是一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
+# 怎么摆，两种写一种：grid（格子）或 coords（坐标）。grid 写名字是用系统现成的：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、
+# photo（第一个槽的图铺满，其余叠在图下半截）；或者自己写一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
 # slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。
 # 槽还能写画法：look = "plain"（裸字，没框）、"hero"（kv 卡键大字）、"button"（大按钮，点了弹出那张卡，label 是按钮上的字）；
 # scale 字放大几倍；tint 底色（主题色名字或 "#rrggbb"）。text = "……" 是一行静态字，line = true 是一条线。系统块多一个 sys:date-full（2026年10月11日 星期日）。
 # 节点的 w 是在一行里占几分，默认 1。字号的基数、间距、字体归系统，这里只能按倍数放大。
 # 农历不是系统块：要的 app 用 `qapp::lunar` 算，自己钉一张卡。
 # 设置里存的版面优先；再是镜像 qing.toml 的 [screen.layout]；再是第一个带 [layout] 的 app 的。槽都空着时退回通用家。
+# 镜像 qing.toml 的 [screen.layout] 也能写 coords：文件相对 qing.toml 所在的目录，图放在坐标文件旁边的 assets/（产品的首屏，docs/adr/0057）。
 # [layout]
-# style = "side"
+# grid = "side"
 # slots = ["photo", "today", "sys:clock"]
 # 自己摆的例子：时钟大的在左上，日期和清单在它下面，照片占右边 2/5。
-# template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
+# grid = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 # 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。家庭时光屏的 app（family-moments 仓库的 display/app）有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
-# 要照设计图像素级摆（docs/adr/0014），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
+# 或者 coords（坐标）一个元素一个元素按坐标摆，能照设计图像素级做（docs/adr/0014）：写 coords = "layouts/xxx.toml"。坐标文件里：
 #   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
 #   [[item]] 一个元素：at = [x, y, 宽, 高]（1280 × 800 的设计单位），内容三选一：
 #     text = "{next.time}"（字；{ref.字段} 从槽里那张常驻卡取，{sys.clock} / date / date-full / weekday / ymd / md 是系统的）
@@ -91,9 +92,10 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 #     shrink（放不下缩字号），vertical（竖排），rotate（度），glow = [颜色, 散开]，shadow = [颜色, x, y, 散开]
 #   框：radius，fill = "#rrggbb(aa)" 或 "linear(角度, 颜色 位置, …)" / "radial(cx, cy, r, 颜色 位置, …)"，border，drop（影子），frost（毛玻璃）
 #   图：fit = cover / contain / fill，opacity，veil = [[边, 占几成, 颜色, 起点透明度, 终点透明度]]，soften = [[边, 占几成, 最虚多少]]
+#     frames = [["asset:a.png", 秒], …]：几张图轮着放，放完从头来（眨眼，docs/adr/0057）；只在家在屏上时放，image 是不放时画的那张
 #   行为：tap = "today"（点了开那张常驻卡；tap = "sys:ask" 是系统的说话按钮：点了开始听，问 QingOS 的 agent，屏画在听、等回答、回答、没连上几屏），when = "{next.time}"（空了不画），colors = { "妈妈" = "#F2DAD6" }（color、fill 写绑定时按值查）
 #   [overlay] 到点的提醒盖在版面上的样子：width、radius、pad、card、title / head / body = [字号, 颜色]、button = [高, 圆角, 字号]、primary / secondary = [底, 字]、dim、blur
-# 卡给设计稿的值用 `.with_field("time", "20:00")`。家庭时光屏的 app 有三份照设计图写的（`display/app/layouts/`）。
+# 卡给坐标里的字用 `.with_field("time", "20:00")`。家庭时光屏的 app 有三份照设计图写的（`display/app/layouts/`）。
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。

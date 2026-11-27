@@ -293,6 +293,27 @@ if upd is not None:
     print(f"   更新：{build}")
 PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
+# 版面按坐标摆（[screen.layout] coords，ADR 0057）：坐标文件所在的目录（图在它的 assets/ 里）拷到 etc/ 下同样的位置，
+# 运行时按 /etc/qing.toml 算相对路径。从写它的那个 qing.toml 所在的目录算；要放在子目录里，不能出这个目录。
+COORDS=$(python3 -c 'import os, sys, tomllib
+for d in sys.argv[1:]:
+    if not d:
+        continue
+    c = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("screen", {}).get("layout", {}).get("coords")
+    if not c:
+        continue
+    first = tomllib.load(open(os.path.join(d, c), "rb"))
+    for f in [c] + ([first["night"]] if "night" in first else []):
+        sub = os.path.dirname(os.path.normpath(f))
+        if os.path.isabs(f) or not sub or sub.startswith(".."):
+            sys.exit(f"[screen.layout] 的 {f}：坐标文件放在 qing.toml 旁边的子目录里（比如 home/home.toml）")
+        print(d, sub)' "$MDIR" "$PDIR" | sort -u) || exit 1
+while read -r d sub; do
+  [ -n "$d" ] || continue
+  mkdir -p "$ROOT/etc/$sub"
+  tar -C "$d/$sub" --exclude='.*' --exclude='*.py' --exclude='*.md' -cf - . | tar -C "$ROOT/etc/$sub" -xf -
+  echo "  版面：$sub/"
+done <<< "$COORDS"
 # 工具盘（ADR 0054）：产品配置写了 [workspace] 才带。放在 initramfs 的 /tools，工作区的进程只能读、能执行。
 # QDB 的 qdb.run（ADR 0055）也用它里面的 sh：没写 [workspace] 又没有开发盘的镜像上，qdb.run 会说「镜像要带工具盘或者开发盘」。
 if python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then

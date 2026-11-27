@@ -17,6 +17,7 @@ pub mod apps;
 pub mod body;
 pub mod bus;
 pub mod camera;
+pub mod canvas;
 pub mod capability;
 /// 卡：定义在 qtypes 里，这里原样导出。
 pub mod card {

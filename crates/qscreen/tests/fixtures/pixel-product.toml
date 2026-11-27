@@ -43,4 +43,4 @@ line = "#3A3556"
 # 运行时照这份画格子，人按 A 由运行时开游戏。产品只给数据，不给代码。
 [screen.layout]
 slots = ["sys:full"]
-template = { col = [{ slot = 1 }] }
+grid = { col = [{ slot = 1 }] }

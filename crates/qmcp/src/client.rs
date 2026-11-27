@@ -66,6 +66,8 @@ impl McpProcess {
             if full_screen {
                 app.full().synth(|s| s.set_rate(crate::full::DEVICE_RATE));
             }
+            // 画布（ADR 0058）：先登记，框来了才交得上。
+            qcore::canvas::allow(&spec.name, spec.canvas);
             if spec.rate_hz > 0 {
                 app.every(spec.rate_hz)?;
             }
@@ -187,6 +189,7 @@ impl McpProcess {
 
     pub fn stop(&self) {
         self.stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+        qcore::canvas::allow(&self.name, false);
         match &self.kind {
             Kind::Process(p) => {
                 let _ = p.child.lock().unwrap().start_kill();

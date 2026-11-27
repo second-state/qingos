@@ -1,4 +1,4 @@
-//! 设计稿画成一层层的元素（qcore::layout::Design）。坐标、字号是设计单位，qui 按屏缩放。
+//! 坐标画成一层层的元素（qcore::layout::Design）。坐标、字号是设计单位，qui 按屏缩放。
 //! 动态的字从版面槽里那几张常驻卡的字段取：`{next.time}`；系统块是 `{sys.clock}` 这些。
 
 use super::{decode_image, decode_image_bytes, Act, B};
@@ -262,7 +262,7 @@ fn spans_el(it: &Item, c: &Ctx) -> El {
 fn image_of(s: &str, c: &Ctx) -> Option<Arc<tiny_skia::Pixmap>> {
     if let Some(n) = s.strip_prefix("asset:") {
         let n = c.bind(n);
-        return asset(c.layout.design.as_ref()?.get()?.assets.as_deref()?, &n);
+        return asset(c.layout.coords.as_ref()?.get()?.assets.as_deref()?, &n);
     }
     let name = s.trim_start_matches('{').trim_end_matches('}');
     let card = c.card(name)?;
@@ -282,7 +282,10 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         }
     }
     let w = it.at[2];
-    let content = if let Some(t) = &it.text {
+    let content = if let Some(app) = &it.canvas {
+        // 画布：框归系统，里面由 app 画，画完贴上（ADR 0058）。
+        Some(b.canvas(app))
+    } else if let Some(t) = &it.text {
         let t = c.bind(t);
         if t.trim().is_empty() {
             return None;
@@ -305,6 +308,11 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         };
         Some(El::boxed(Surface::None, 0.0, el.w(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(cross).main(qui::Main::Start))
     } else if let Some(img) = &it.image {
+        // 写了帧、在放：这一刻的那张。
+        let img = match c.v.anim_ms.and_then(|ms| it.frame_at(ms)) {
+            Some((_, f)) => f,
+            None => img.as_str(),
+        };
         let Some(img) = image_of(img, c) else {
             // 图还没来（照片没同步）：有 placeholder 就画一个框，写一句话；没有就不画。
             let p = it.placeholder.as_ref()?;
@@ -368,7 +376,7 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
     Some(el)
 }
 
-/// 整张设计稿：底，再一层层元素。夜里有夜里那份就用它。
+/// 整份坐标：底，再一层层元素。夜里有夜里那份就用它。
 pub(super) fn design_el(d: &Design, c: &Ctx, b: &mut B) -> El {
     let d = match (&d.night, c.v.night) {
         (Some(n), true) => n.as_ref(),

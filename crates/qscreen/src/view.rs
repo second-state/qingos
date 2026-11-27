@@ -52,8 +52,8 @@ pub enum Sys {
     },
 }
 
-/// 屏上问 agent（设计稿上点了「问 AI」）：在听、在等回答、回答了、没连上。
-/// 只有照设计稿画的家上有；回答是大脑（agent 和模型服务）给的，屏只画。
+/// 屏上问 agent（坐标上点了「问 AI」）：在听、在等回答、回答了、没连上。
+/// 只有按坐标摆的家上有；回答是大脑（agent 和模型服务）给的，屏只画。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Asking {
     Listen,
@@ -294,7 +294,7 @@ pub enum Act {
     Home,
     /// 蒙层：接住点击，什么都不做，底下的版面点不到。
     Nothing,
-    /// 屏上的说话按钮（设计稿的 `tap = "sys:ask"`、「再问一句」）：开始听。
+    /// 屏上的说话按钮（坐标的 `tap = "sys:ask"`、「再问一句」）：开始听。
     Listen,
     /// 「说完了」：正在录的这句现在交出去。
     Spoken,
@@ -1368,7 +1368,10 @@ impl PageData {
         let installed = qcore::apps::installed(&qcore::apps::AppDirs::default());
         for a in &installed {
             for (i, l) in a.layouts.iter().enumerate() {
-                let name = l.name.clone().unwrap_or_else(|| l.style.clone().unwrap_or_else(|| format!("版面 {}", i + 1)));
+                let name = l.name.clone().unwrap_or_else(|| match &l.grid {
+                    Some(qcore::layout::Grid::Named(n)) => n.clone(),
+                    _ => format!("版面 {}", i + 1),
+                });
                 d.layouts.push((a.name.clone(), a.title_in(lang), name, l.for_app(&a.name)));
             }
         }
@@ -1431,11 +1434,19 @@ impl PageData {
 pub struct Tree {
     pub el: El,
     pub actions: Vec<(u32, Act)>,
+    /// 画布的框（ADR 0058）：框的 id 和哪个 app 画。画完从点中区里取框的位置，再把这些 id 从点中区里拿掉。
+    pub canvases: Vec<(u32, String)>,
 }
+
+/// 画布的框的 id 从这里往上数，和按钮的 id 分开。
+pub const CANVAS_ID: u32 = 1 << 30;
 
 struct B {
     actions: Vec<(u32, Act)>,
     next: u32,
+    canvases: Vec<(u32, String)>,
+    /// 画布框的号只往上数：清掉名单（底下虚掉的家不贴）以后，树里还留着旧框，号不能撞。
+    next_canvas: u32,
 }
 
 impl B {
@@ -1444,6 +1455,14 @@ impl B {
         self.next += 1;
         self.actions.push((id, a));
         id
+    }
+
+    /// 一个画布的框：占满给它的地方，里面由 `app` 画（ADR 0058）。
+    fn canvas(&mut self, app: &str) -> El {
+        let id = self.next_canvas;
+        self.next_canvas += 1;
+        self.canvases.push((id, app.to_string()));
+        El::boxed(Surface::None, 0.0, El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0)).h(Len::Fill(1.0)).id(id)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
     }
 }
 
@@ -1466,28 +1485,30 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let mut b = B {
         actions: Vec::new(),
         next: 1,
+        canvases: Vec::new(),
+        next_canvas: CANVAS_ID,
     };
     // 开机、关机：整屏只有这一件事。
     match &v.sys {
         Sys::Booting => {
-            return Tree { el: boot_screen(v, phase), actions: b.actions };
+            return Tree { el: boot_screen(v, phase), actions: b.actions, canvases: b.canvases };
         }
         Sys::Off { reboot } => {
-            return Tree { el: off_screen(*reboot), actions: b.actions };
+            return Tree { el: off_screen(*reboot), actions: b.actions, canvases: b.canvases };
         }
         _ => {}
     }
     // 后台的 app 在叫人（ADR 0042）：盖在前台的游戏和家上面。问话来了先画问话。
     if v.calling.is_some() && v.ask.is_empty() {
-        return Tree { el: call_page(v, &mut b, landscape), actions: b.actions };
+        return Tree { el: call_page(v, &mut b, landscape), actions: b.actions, canvases: b.canvases };
     }
     if let Some(e) = &v.entry {
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
-        return Tree { el, actions: b.actions };
+        return Tree { el, actions: b.actions, canvases: b.canvases };
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
     if v.full.is_some() && v.ask.is_empty() && matches!(v.sys, Sys::None) {
-        return Tree { el: full_menu(v, &mut b, clock, landscape), actions: b.actions };
+        return Tree { el: full_menu(v, &mut b, clock, landscape), actions: b.actions, canvases: b.canvases };
     }
     // 手环：只有一句话。
     if form == Form::Band {
@@ -1499,7 +1520,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             clock.to_string()
         };
         let el = El::col(vec![El::text(line, TextStyle::new(fs_card_h(), ink()).bold())]).pad(Edges::all(24.0)).h(Len::Fill(1.0));
-        return Tree { el, actions: b.actions };
+        return Tree { el, actions: b.actions, canvases: b.canvases };
     }
     // 三个入口在浮着的栏里（照 iOS 的标签栏）：竖屏贴屏底，横屏在顶上那条的中间（照 iPad，屏不够高）。
     // 顶上一条：钟、日期、状态。原来的左栏不用了。
@@ -1539,13 +1560,15 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 状态放顶上那条里，页头上不再放。
     let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
     let status = El::Space(0.0, 0.0);
-    // 问答盖在照设计稿画的家上（家虚掉）。要人的卡来了先让卡。
+    // 问答盖在按坐标摆的家上（家虚掉）。要人的卡来了先让卡。
     let front_wants = v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened);
     if let (Some(a), Tab::Home, Sys::None, false) = (&v.asking, v.tab, &v.sys, front_wants) {
         if designed(v) && fore_page(v).is_none() {
             let home = design_home(v, &mut b, clock);
+            // 底下的家虚着：它的画布不贴（ADR 0058）。角色框由问话屏自己留。
+            b.canvases.clear();
             let sheet = ask_screen(v, a, &mut b, clock, phase);
-            return Tree { el: El::stack(home, sheet).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)), actions: b.actions };
+            return Tree { el: El::stack(home, sheet).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)), actions: b.actions, canvases: b.canvases };
         }
     }
     let right = match &v.sys {
@@ -1571,7 +1594,12 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
     let el = if full {
         match (needs_you, v.front.as_ref()) {
-            (true, Some(f)) => El::stack(right, overlay(v, f, &mut b, clock)).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)),
+            (true, Some(f)) => El::stack(right, {
+                // 要人的卡盖着（可能是守门人在问）：底下的画布不贴（ADR 0058 第 7 条）。
+                b.canvases.clear();
+                overlay(v, f, &mut b, clock)
+            })
+            .blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)),
             _ => right,
         }
     } else {
@@ -1594,7 +1622,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             }
         }
     };
-    Tree { el, actions: b.actions }
+    Tree { el, actions: b.actions, canvases: b.canvases }
 }
 
 /// 屏底一行常用键（11-19 dragon 要的，出厂系统也有）：只给没有触摸、家只列整屏 app 的机型（game），只列这一页用得到的。
@@ -1619,7 +1647,7 @@ fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
     let style = overlay_style(v);
     let sheet = vec![front_big(&f.card, &f.when, b, v.opened, if v.fore.is_some() { "返回" } else { "回主屏" }, style), El::Space(0.0, 12.0), El::text(waiting, TextStyle::new(fs_meta(), paper()).lines(1)).center()];
     let (sheet, mid) = match style.and_then(|o| o.width) {
-        // 设计稿写了卡宽：定宽居中。
+        // 坐标写了卡宽：定宽居中。
         Some(w) => (El::col(sheet).w(Len::Px(w)), None),
         None => (El::col(sheet).w(Len::Fill(0.62)), Some(())),
     };
@@ -1631,12 +1659,12 @@ fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
     El::boxed(Surface::Solid(dim), 0.0, mid).pad(Edges::all(16.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Center).id(b.id(Act::Nothing))
 }
 
-/// 设计稿写的浮层样子（照设计稿画的家上才有）。
+/// 坐标写的浮层样子（按坐标摆的家上才有）。
 fn overlay_style(v: &View) -> Option<&qcore::layout::Overlay> {
     if !designed(v) {
         return None;
     }
-    v.layout.as_ref()?.design.as_ref()?.get()?.overlay.as_ref()
+    v.layout.as_ref()?.coords.as_ref()?.get()?.overlay.as_ref()
 }
 
 /// 条目开头是「08:30  …」这样的钟点：拆出来单独画一列。
@@ -2144,20 +2172,35 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     right_column(h1("今天"), Some(status), content, landscape)
 }
 
-/// 版面是设计稿、槽里有内容：家就照设计稿画满整屏，系统栏收起。
+/// 版面是坐标、槽里有内容：家就按坐标摆满整屏，系统栏收起。
 pub(crate) fn designed(v: &View) -> bool {
-    v.layout.as_ref().and_then(|l| l.design.as_ref()).and_then(|d| d.get()).is_some() && layout_has_content(v)
+    v.layout.as_ref().and_then(|l| l.coords.as_ref()).and_then(|d| d.get()).is_some() && layout_has_content(v)
 }
 
-/// 夜里设计稿有自己那份：屏就不再整体压暗。
+/// 版面里写了帧的元素，`ms` 这一刻各放到第几帧。画画的线程拿它和上一帧比，变了才重画。
+/// 家不在屏上（别的页、问话、系统画面、盖着卡）时是空的：不用定时重画。夜里看夜里那份写没写帧。
+pub(crate) fn frame_key(v: &View, ms: u64) -> Vec<usize> {
+    let on_home = v.tab == Tab::Home && v.sys == Sys::None && v.asking.is_none() && v.front.is_none() && v.ring != Some(RingState::Listening) && fore_page(v).is_none();
+    if !on_home || !designed(v) {
+        return vec![];
+    }
+    let Some(d) = v.layout.as_ref().and_then(|l| l.coords.as_ref()).and_then(|d| d.get()) else { return vec![] };
+    let d = match (&d.night, v.night) {
+        (Some(n), true) => n.as_ref(),
+        _ => d,
+    };
+    d.items.iter().filter_map(|it| it.frame_at(ms).map(|(i, _)| i)).collect()
+}
+
+/// 夜里坐标有自己那份：屏就不再整体压暗。
 pub(crate) fn designed_night(v: &View) -> bool {
-    designed(v) && v.layout.as_ref().and_then(|l| l.design.as_ref()).and_then(|d| d.get()).is_some_and(|d| d.night.is_some())
+    designed(v) && v.layout.as_ref().and_then(|l| l.coords.as_ref()).and_then(|d| d.get()).is_some_and(|d| d.night.is_some())
 }
 
-/// 照设计稿画的家。系统的事（没网、说的话、开发者模式）缩成顶上居中的一个小胶囊，不正常才有。
+/// 按坐标摆的家。系统的事（没网、说的话、开发者模式）缩成顶上居中的一个小胶囊，不正常才有。
 fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     let l = v.layout.as_ref().expect("有版面");
-    let d = l.design.as_ref().and_then(|d| d.get()).expect("有设计稿");
+    let d = l.coords.as_ref().and_then(|d| d.get()).expect("有坐标");
     let c = design::Ctx { layout: l, v, clock };
     let page = design::design_el(d, &c, b);
     let mut notes: Vec<String> = Vec::new();
@@ -3179,7 +3222,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
             }
         }
     }
-    // 设计稿的浮层：正文只占字的高；系统的占固定的高。
+    // 坐标的浮层：正文只占字的高；系统的占固定的高。
     // 大字估一下要几行（按卡宽、字数），两行就把正文的高留够，不压按钮。
     let head_lines = match (&c.body, o.width) {
         (CardBody::Text { body, .. }, Some(w)) => {
@@ -4234,7 +4277,7 @@ fn upgrading(text: &str, done: bool, b: &mut B, landscape: bool) -> El {
 }
 
 /// 在听：一个大圆点，几根跳动的条。
-/// 总线上来了一件事：问答走到下一步。只在照设计稿画的家上开始；开始了就跟到人点回首页。
+/// 总线上来了一件事：问答走到下一步。只在按坐标摆的家上开始；开始了就跟到人点回首页。
 pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
     let waiting = match &v.asking {
         Some(Asking::Wait(q)) => Some(q.clone()),
@@ -4289,6 +4332,21 @@ pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
     }
 }
 
+/// 现在是哪种画面：给画布 app 的状态（ADR 0058 第 5 条）。家指按坐标摆的家，别的页都算「别的」。
+pub(crate) fn scene_of(v: &View) -> qcore::canvas::Scene {
+    use qcore::canvas::Scene;
+    if v.tab != Tab::Home || v.sys != Sys::None || v.full.is_some() || !designed(v) || fore_page(v).is_some() {
+        return Scene::Other;
+    }
+    match &v.asking {
+        Some(Asking::Listen) => Scene::Listen,
+        Some(Asking::Wait(_)) => Scene::Think,
+        Some(Asking::Answer { .. }) => Scene::Answer,
+        Some(Asking::Failed(_)) => Scene::Offline,
+        None => Scene::Home,
+    }
+}
+
 /// 两个颜色按比例混：`k` 是 `b` 占多少。
 fn mix(a: Color, b: Color, k: f32) -> Color {
     let m = |x: u8, y: u8| (x as f32 * (1.0 - k) + y as f32 * k).round() as u8;
@@ -4296,7 +4354,7 @@ fn mix(a: Color, b: Color, k: f32) -> Color {
 }
 
 /// 问答的四个画面（在听、等回答、回答、没连上；照家庭时光屏「问 AI」的设计图）：左上「返回首页」，右上钟，中间按状态画。
-/// 坐标是设计单位（1280×800），qui 按屏缩放。主次按钮的颜色先取设计稿浮层的，没写就用主题的；别的颜色都从主题来（ADR 0017）。
+/// 坐标是设计单位（1280×800），qui 按屏缩放。主次按钮的颜色先取坐标浮层的，没写就用主题的；别的颜色都从主题来（ADR 0017）。
 fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     let o = overlay_style(v).cloned().unwrap_or_default();
     let pick = |p: &Option<(String, String)>, fill: Color, ink: Color| p.as_ref().map(|(f, c)| (design::color_of(f).unwrap_or(fill), design::color_of(c).unwrap_or(ink))).unwrap_or((fill, ink));
@@ -4346,7 +4404,17 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
             .paint(fill(mix(card(), green_fill, 0.14).with_alpha(235)), None, None, 0.0);
         ls.push(qui::Layer { at: (268.0, 130.0, 880.0, 96.0), el: El::row(vec![bubble, El::fill()]) });
     };
+    // 角色框（ADR 0058 第 8 条）：产品指定的 app 起来了，就在原来画话筒、转圈、断线图标的地方留一个框给它画。
+    let character = v.character.as_deref().filter(|_| v.character_live);
     match a {
+        Asking::Listen if character.is_some() => {
+            ls.push(lay((515.0, 100.0, 250.0, 250.0), b.canvas(character.unwrap())));
+            ls.push(lay((140.0, 400.0, 1000.0, 80.0), text("请说出你的问题", 60.0, head, 700)));
+            let (said, color) = if v.heard.is_empty() { ("说完点「说完了」，停一下也行", soft) } else { (v.heard.as_str(), head) };
+            ls.push(lay((140.0, 494.0, 1000.0, 50.0), text(said, 34.0, color, 400)));
+            ls.push(lay((240.0, 610.0, 390.0, 112.0), button("说完了", Some(Glyph::Check), true, b.id(Act::Spoken))));
+            ls.push(lay((650.0, 610.0, 390.0, 112.0), button("取消", None, false, b.id(Act::AskBack))));
+        }
         Asking::Listen => {
             // 大话筒，外面一圈跟着节奏胀缩。
             let k = (phase / 2 % 4) as f32;
@@ -4362,9 +4430,12 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
         }
         Asking::Wait(q) => {
             asked(&mut ls, q);
-            // 八个点围一圈，最亮的那个转着走。
+            // 八个点围一圈，最亮的那个转着走。有角色框就是角色在想。
             let lead = (phase / 2 % 8) as i32;
-            for i in 0..8 {
+            if let Some(app) = character {
+                ls.push(lay((555.0, 240.0, 170.0, 170.0), b.canvas(app)));
+            }
+            for i in (0..8).filter(|_| character.is_none()) {
                 let ang = i as f32 / 8.0 * std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
                 let (x, y) = (640.0 + 42.0 * ang.cos(), 338.0 + 42.0 * ang.sin());
                 let age = (lead - i).rem_euclid(8) as f32;
@@ -4382,15 +4453,27 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
                 .w(Len::Fill(1.0))
                 .h(Len::Fill(1.0))
                 .paint(o.card.as_deref().and_then(design::fill_of).or(fill(card())), None, shade(30).map(|color| qui::Drop { color, dx: 0.0, dy: 8.0, sigma: 20.0 }), 0.0);
-            ls.push(lay((90.0, 256.0, 1100.0, 346.0), card));
+            // 有角色框：角色在左边说，回答的卡往右让。
+            match character {
+                Some(app) => {
+                    ls.push(lay((90.0, 300.0, 220.0, 220.0), b.canvas(app)));
+                    ls.push(lay((330.0, 256.0, 860.0, 346.0), card));
+                }
+                None => ls.push(lay((90.0, 256.0, 1100.0, 346.0), card)),
+            }
             ls.push(lay((90.0, 630.0, 540.0, 112.0), button("再问一句", Some(Glyph::Mic), true, b.id(Act::Listen))));
             ls.push(lay((650.0, 630.0, 540.0, 112.0), button("返回首页", None, false, b.id(Act::AskBack))));
         }
         Asking::Failed(q) => {
             let g = if v.offline { Glyph::Wifi } else { Glyph::Cloud };
             let disc = El::boxed(Surface::None, 105.0, mid(icon(g, 120.0, soft))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(line), None, None, 0.0);
-            ls.push(lay((535.0, 58.0, 210.0, 210.0), disc));
-            ls.push(lay((580.0, 103.0, 120.0, 120.0), icon(Glyph::Slash, 120.0, accent())));
+            match character {
+                Some(app) => ls.push(lay((535.0, 58.0, 210.0, 210.0), b.canvas(app))),
+                None => {
+                    ls.push(lay((535.0, 58.0, 210.0, 210.0), disc));
+                    ls.push(lay((580.0, 103.0, 120.0, 120.0), icon(Glyph::Slash, 120.0, accent())));
+                }
+            }
             let title = if v.offline { "请检查网络，稍后再试" } else { "现在连不上，稍后再试" };
             ls.push(lay((90.0, 296.0, 1100.0, 86.0), text(title, 64.0, head, 700)));
             ls.push(lay((90.0, 392.0, 1100.0, 50.0), text("已经设好的提醒照常会响。", 34.0, soft, 400)));
@@ -5590,7 +5673,7 @@ mod tests {
         qui::theme::set(qui::theme::Theme::DEFAULT);
     }
 
-    /// 设计稿要用的所有字体：字体目录整个载入。
+    /// 坐标要用的所有字体：字体目录整个载入。
     fn all_fonts() -> Vec<String> {
         vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()]
     }
@@ -5636,6 +5719,7 @@ mod tests {
             }
         }
     }
+
 
     /// family 照设计稿的三张主屏，卡和设计图里一样（9 月 16 日、19:28）。QING_SHOTS=目录 存成 design-*.png，
     /// family-moments 的 display/app/compare.py 拿它和设计图逐个元素比。
@@ -5687,7 +5771,7 @@ mod tests {
         let mut q = qui::Qui::new(1280, 800, &all_fonts());
         for (i, (file, photo_name)) in [("design-clock-hub", "sample-couple.jpg"), ("design-family-photo", "sample-family.jpg"), ("design-lunar-calendar", "sample-elders.jpg")].iter().enumerate() {
             let Some(l) = m.layouts.get(i) else { continue };
-            if l.design.is_none() {
+            if l.coords.is_none() {
                 continue;
             }
             for night in [false, true] {
@@ -5697,7 +5781,7 @@ mod tests {
                 v.pinned = cards.iter().cloned().map(sh).collect();
                 v.pinned.push(sh(photo(photo_name)));
                 v.night = night;
-                assert!(designed(&v), "{file} 照设计稿画");
+                assert!(designed(&v), "{file} 按坐标摆");
                 let t0 = Instant::now();
                 let tree = build(&v, "19:28", "9 月 16 日 · 周三", &PageData::default(), Form::Desk, 0, true);
                 q.render(&tree.el, None);
@@ -5826,7 +5910,7 @@ mod tests {
     }
 
     /// 问 AI 一路走下来：点了在听 → 听到等回答 → 没连上 → 再试一次重发那句 → 回答 → 回首页不再录。
-    /// 没照设计稿画的家上，按键不进这几屏。
+    /// 没按坐标摆的家上，按键不进这几屏。
     #[test]
     fn ask_follows_the_bus() {
         let _theme = theme_lock();
@@ -5964,6 +6048,94 @@ mod tests {
         }
     }
 
+    /// 版面写了帧：家在屏上才要定时重画，按时间换帧；别的页、问话、盖着卡时不重画。夜里那份没写帧也不重画。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn layout_frames_only_on_home() {
+        use qcore::layout::{Design, DesignRef, Item};
+        let img = |n: &str| Item { at: [0.0, 0.0, 100.0, 100.0], image: Some(n.into()), ..Default::default() };
+        let night = Design { items: vec![img("asset:z.png")], ..Default::default() };
+        let d = Design { items: vec![Item { frames: vec![("asset:a.png".into(), 1.0), ("asset:b.png".into(), 0.5)], ..img("asset:a.png") }], night: Some(Box::new(night)), ..Default::default() };
+        let l = Layout { name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.layout = Some(l.for_app("demo"));
+        v.pinned = vec![Shown { card: Card::text("x", "").with_from("demo").with_ref("next").pinned(), at: Instant::now(), when: String::new() }];
+        assert_eq!(frame_key(&v, 0), vec![0]);
+        assert_eq!(frame_key(&v, 1200), vec![1]);
+        assert_eq!(frame_key(&v, 1500), vec![0]);
+        let mut asking = v.clone();
+        asking.asking = Some(Asking::Listen);
+        assert!(frame_key(&asking, 1200).is_empty());
+        let mut other = v.clone();
+        other.tab = Tab::Settings;
+        assert!(frame_key(&other, 1200).is_empty());
+        let mut night = v.clone();
+        night.night = true;
+        assert!(frame_key(&night, 1200).is_empty());
+    }
+
+    /// 画布的框（ADR 0058）：家的坐标里留一个框，app 交的那块贴进去，点它照样是说话键；
+    /// 问话屏上底下的家的框不贴，角色框给产品指定的 app（它起来了才留）；要人的卡盖着时不贴。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn canvas_boxes_on_home_and_ask_screens() {
+        use qcore::layout::{Design, DesignRef, Item};
+        let _theme = theme_lock();
+        let app = "canvas-view-test";
+        let d = Design { items: vec![Item { at: [80.0, 150.0, 400.0, 400.0], canvas: Some(app.into()), tap: Some("sys:ask".into()), ..Default::default() }], ..Default::default() };
+        let l = Layout { name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.layout = Some(l.for_app("demo"));
+        v.pinned = vec![Shown { card: Card::text("x", "").with_from("demo").with_ref("next").pinned(), at: Instant::now(), when: String::new() }];
+        let mut q = qui::Qui::new(480, 320, &fonts());
+        let draw = |v: &View, q: &mut qui::Qui| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let mut hs = q.render(&tree.el, None);
+            let boxes = crate::canvas::take_boxes(&mut hs, &tree.canvases);
+            (boxes, hs, tree.actions)
+        };
+        let (boxes, hs, actions) = draw(&v, &mut q);
+        assert_eq!(boxes.len(), 1);
+        let b = &boxes[0];
+        assert_eq!((b.app.as_str(), b.w, b.h), (app, 160, 160), "400 设计单位在 480 × 320 的屏上是 160 像素（按高缩放）");
+        // 点框的中间：是说话键，没被框的 id 挡住。
+        let (cx, cy) = ((b.x + 80) as f32, (b.y + 80) as f32);
+        let id = hs.iter().rev().find(|h| h.area.contains(cx, cy)).map(|h| h.id).unwrap();
+        assert!(actions.iter().any(|(i, a)| *i == id && matches!(a, Act::Listen)));
+        // app 交一块红的：贴到框里。
+        qcore::canvas::allow(app, true);
+        qcore::canvas::show(&[(app.into(), (160, 160))]);
+        qcore::canvas::put(app, 160, 160, &[255, 0, 0, 255].repeat(160 * 160), "红").unwrap();
+        crate::canvas::compose(&mut q.canvas.pix, None, &boxes);
+        let o = ((cy as usize) * 480 + cx as usize) * 4;
+        assert_eq!(&q.canvas.pix.data()[o..o + 4], &[255, 0, 0, 255]);
+        assert_eq!(scene_of(&v), qcore::canvas::Scene::Home);
+        // 问话屏：底下的家的框不贴；没写角色就没有框。
+        let mut ask = v.clone();
+        ask.asking = Some(Asking::Listen);
+        assert!(draw(&ask, &mut q).0.is_empty());
+        assert_eq!(scene_of(&ask), qcore::canvas::Scene::Listen);
+        // 写了角色、它起来了：在听那屏留一个角色框。
+        ask.character = Some(app.into());
+        ask.character_live = true;
+        let (boxes, _, _) = draw(&ask, &mut q);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!((boxes[0].w, boxes[0].h), (100, 100), "250 设计单位");
+        for a in [Asking::Wait("几点了".into()), Asking::Answer { q: "几点了".into(), a: "七点半。".into() }, Asking::Failed("几点了".into())] {
+            ask.asking = Some(a);
+            assert_eq!(draw(&ask, &mut q).0.len(), 1, "{:?}", ask.asking);
+        }
+        ask.character_live = false;
+        assert!(draw(&ask, &mut q).0.is_empty(), "角色的 app 没起来：照原来画");
+        // 要人的卡盖着（守门人可能在问）：底下的画布不贴。
+        let mut covered = v.clone();
+        covered.front = Some(Shown { card: Card::text("删掉「买菜」？", "").with_from("tasks").with_actions(&[("yes", "删"), ("no", "不删")]), at: Instant::now(), when: String::new() });
+        assert!(draw(&covered, &mut q).0.is_empty());
+        qcore::canvas::allow(app, false);
+    }
+
     #[test]
     fn appearance_auto_follows_quiet_hours() {
         let mut v = View::default();
@@ -5999,7 +6171,7 @@ mod tests {
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
-        v.layout = Some(qcore::layout::Layout { name: None, design: None, style: Some("side".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
+        v.layout = Some(qcore::layout::Layout { name: None, coords: None, grid: Some(qcore::layout::Grid::Named("side".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list(
@@ -6020,10 +6192,10 @@ mod tests {
         });
         cases.push(("home-layout", v.clone()));
         let mut vp = v.clone();
-        vp.layout.as_mut().unwrap().style = Some("stack".into());
+        vp.layout.as_mut().unwrap().grid = Some(qcore::layout::Grid::Named("stack".into()));
         cases.push(("home-layout-stack", vp));
         let mut vp = v.clone();
-        vp.layout = Some(qcore::layout::Layout { name: None, design: None, style: Some("photo".into()), template: None, slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
+        vp.layout = Some(qcore::layout::Layout { name: None, coords: None, grid: Some(qcore::layout::Grid::Named("photo".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
         // 一张样子照片：暖色的渐变加一个圆，编成 PNG 钉上。
         {
             let mut pm = tiny_skia::Pixmap::new(640, 400).unwrap();
@@ -6302,8 +6474,8 @@ mod tests {
         data.apps = vec![("family".into(), "家庭时光屏".into(), String::new(), false)];
         cases.push(("settings-model", v.clone()));
         data.layouts = vec![
-            ("family".into(), "家庭时光屏".into(), "时间优先".into(), qcore::layout::Layout::from_toml("name = \"时间优先\"\nstyle = \"side\"\nslots = [\"family:photo\", \"sys:clock\", \"family:today\"]").unwrap()),
-            ("family".into(), "家庭时光屏".into(), "照片优先".into(), qcore::layout::Layout::from_toml("name = \"照片优先\"\nstyle = \"photo\"\nslots = [\"family:photo\", \"sys:clock\"]").unwrap()),
+            ("family".into(), "家庭时光屏".into(), "时间优先".into(), qcore::layout::Layout::from_toml("name = \"时间优先\"\ngrid = \"side\"\nslots = [\"family:photo\", \"sys:clock\", \"family:today\"]").unwrap()),
+            ("family".into(), "家庭时光屏".into(), "照片优先".into(), qcore::layout::Layout::from_toml("name = \"照片优先\"\ngrid = \"photo\"\nslots = [\"family:photo\", \"sys:clock\"]").unwrap()),
         ];
         v.layout = Some(data.layouts[0].3.clone());
         v.quiet = ("22:30".into(), "07:00".into());

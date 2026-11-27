@@ -6,6 +6,7 @@
 //! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
 
 mod backlight;
+mod canvas;
 pub mod drm;
 pub mod input;
 mod view;
@@ -66,7 +67,7 @@ pub enum Form {
 }
 
 impl Form {
-    /// 画出来最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
+    /// 画出来最小的字不能比这个小（设计单位）。老人看的桌面屏要大一点。
     pub fn min_text(self) -> f32 {
         match self {
             Form::Desk => 14.0,
@@ -146,6 +147,8 @@ pub struct Options {
     pub factory: bool,
     /// 机型有旋钮（接着 MCU 的桥）。停下页的提示按它写。
     pub knob: bool,
+    /// 问话屏的角色框给哪个 app 画（`[screen.character] app`，ADR 0058）。空的是没有。
+    pub character: String,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -687,7 +690,7 @@ pub(crate) struct View {
     pub covers: Vec<(String, Option<Arc<tiny_skia::Pixmap>>)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
-    /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
+    /// 屏上问 agent 问到哪一步（按坐标摆的家上才有）。
     pub asking: Option<view::Asking>,
     /// 本地动作做完的回答：到这个时候自己回家。那只是一句确认，留着没用（2026-10-28 板子上停在「提醒」那屏）。
     pub ask_home_at: Option<Instant>,
@@ -699,6 +702,13 @@ pub(crate) struct View {
     pub quiet_now: bool,
     /// 白天没人碰屏，调暗一些（`view::dim`）。
     pub day_dim: bool,
+    /// 版面里的帧放到哪一刻（毫秒，Unix 时间）。None 是不放：写了帧的图画 `image` 那张（测试、截图默认这样）。
+    /// 画画的线程每一帧填，不进 `same`：换没换帧看 `view::frame_key`。
+    pub anim_ms: Option<u64>,
+    /// 问话屏的角色框给哪个 app 画（ADR 0058）。
+    pub character: Option<String>,
+    /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
+    pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
     pub waking: bool,
     /// 免打扰时段，给设置页看。
@@ -860,6 +870,9 @@ impl Default for View {
             appearance: view::Appearance::Light,
             quiet_now: false,
             day_dim: false,
+            anim_ms: None,
+            character: None,
+            character_live: false,
             waking: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
@@ -1081,6 +1094,7 @@ impl Face {
             v.has_factory = opts.factory;
             v.knob = opts.knob;
             v.lang = opts.lang.clone();
+            v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
@@ -1332,6 +1346,12 @@ impl Face {
                         eprintln!("[screen] 背光 {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
+                    // 版面里的帧上一次画到第几帧（view::frame_key）：变了才重画。
+                    let mut last_frames: Vec<usize> = vec![];
+                    // 画布的框（ADR 0058）：这一帧里的框、各贴到第几块、没贴画布的底稿。只换了画布就不重排整棵树。
+                    let mut boxes: Vec<canvas::Box> = vec![];
+                    let mut last_seqs: Vec<u64> = vec![];
+                    let mut base: Option<tiny_skia::Pixmap> = None;
                     // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
@@ -1528,7 +1548,10 @@ impl Face {
                                 g.place.unset = false;
                             }
                         }
-                        let v = view.lock().unwrap().clone();
+                        let mut v = view.lock().unwrap().clone();
+                        // 画布 app 读的状态（ADR 0058 第 5 条）；角色框要那个 app 起来了才留。
+                        qcore::canvas::set_scene(view::scene_of(&v), v.night);
+                        v.character_live = v.character.as_deref().is_some_and(qcore::canvas::allowed);
                         if let Some(b) = backlight.as_mut() {
                             b.set(view::brightness(&v));
                         }
@@ -1550,8 +1573,15 @@ impl Face {
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
+                        // 版面写了帧（眨眼）：按墙上的钟放，换帧那一刻重画整屏。
+                        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        let frames = view::frame_key(&v, ms);
+                        if !frames.is_empty() {
+                            v.anim_ms = Some(ms);
+                        }
                         let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                         let changed = want
+                            || frames != last_frames
                             || match &last {
                                 Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
                                 None => true,
@@ -1562,7 +1592,11 @@ impl Face {
                             qui::theme::set_dark(view::dark(&v));
                             let tree = view::build(&v, &clock, &chrono_date(!v.lang.starts_with("zh")), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
-                            let hs = q.render(&tree.el, pressed);
+                            let mut hs = q.render(&tree.el, pressed);
+                            // 画布的框：取出位置，告诉 app 框多大；底稿留一份，只换画布时从它抠回来。
+                            boxes = canvas::take_boxes(&mut hs, &tree.canvases);
+                            qcore::canvas::show(&boxes.iter().map(|b| (b.app.clone(), (b.w, b.h))).collect::<Vec<_>>());
+                            base = (!boxes.is_empty()).then(|| q.canvas.pix.clone());
                             if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
                                 let scale = q.scale();
                                 view::focus_ring(&mut q.canvas, area, scale);
@@ -1579,21 +1613,30 @@ impl Face {
                             }
                             clean = None;
                         }
+                        // 贴画布：整帧重画过就直接贴；只是画布换了一块，先抠回底稿再贴，不重排。
+                        let seqs = canvas::seqs(&boxes);
+                        let pasted = !boxes.is_empty() && (changed || seqs != last_seqs);
+                        if pasted {
+                            canvas::compose(&mut q.canvas.pix, if changed { None } else { base.as_ref() }, &boxes);
+                            last_seqs = seqs;
+                        }
+                        // 画好的这一帧变了（重画了，或贴了画布）：长按的圈从它重新留底。
+                        let fresh = changed || pasted;
                         let ring_key = ring.map(|(x, y, p)| (x, y, (p * 20.0) as u32));
-                        if changed || ring_key != last_ring {
+                        if fresh || ring_key != last_ring {
                             let scale = q.scale();
                             if let Some((x, y, p)) = ring {
                                 match &clean {
-                                    Some(c) if !changed => q.canvas.pix = c.clone(),
+                                    Some(c) if !fresh => q.canvas.pix = c.clone(),
                                     _ => clean = Some(q.canvas.pix.clone()),
                                 }
                                 view::hold_ring(&mut q.canvas, x / px as i32, y / px as i32, p, scale);
                             } else if let Some(c) = clean.take() {
-                                if !changed {
+                                if !fresh {
                                     q.canvas.pix = c;
                                 }
                             }
-                            // 背光调过了就不再压暗。设计稿有夜里那份：照它画，不再整体压暗。
+                            // 背光调过了就不再压暗。坐标有夜里那份：照它画，不再整体压暗。
                             let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
                             let shown: &[u8] = if px > 1 {
                                 let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
@@ -1624,8 +1667,10 @@ impl Face {
                         }
                         if changed {
                             last = Some((v.clone(), clock, phase / 4));
+                            last_frames = frames;
                         }
-                        std::thread::sleep(Duration::from_millis(if animating { 100 } else { 60 }));
+                        // 有画布的框：勤着看 app 交没交新的一块（一秒约三十次）。
+                        std::thread::sleep(Duration::from_millis(if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
                     }
                 })
                 .context("起不来画画的线程")?;
@@ -2012,6 +2057,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.blink_until.is_some() == b.blink_until.is_some()
         && a.flash.as_ref().map(|f| &f.0) == b.flash.as_ref().map(|f| &f.0)
         && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)
+        && a.character_live == b.character_live
 }
 
 /// 念的话的第一句（手环只画这个）。

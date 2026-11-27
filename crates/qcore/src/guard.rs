@@ -320,7 +320,11 @@ impl Guard {
         self.presence.ring(RingState::Working);
         let outcome = match cap.call(call.args.clone()).await {
             Ok(o) => o,
-            Err(e) => return Performed::Failed(e.to_string()),
+            Err(e) => {
+                // 放行了、做的时候报错：也写一行。报错的字不写，里面可能有私事；全文记录里有。
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "报错了，没做成", Effect::None, stamp));
+                return Performed::Failed(e.to_string());
+            }
         };
 
         (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, &outcome.summary, outcome.effect, stamp));
@@ -564,6 +568,34 @@ mod tests {
         async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
             Ok(crate::capability::Outcome::silent(json!({}), "付了 5 块", Effect::Permanent))
         }
+    }
+
+    struct Broken;
+    #[async_trait::async_trait]
+    impl crate::capability::Capability for Broken {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("t.read", "读一个文件", json!({ "type": "object" })).risk(Risk::Local)
+        }
+        async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            anyhow::bail!("/etc/私事.toml 不在工作区里")
+        }
+    }
+
+    /// 放行了、做的时候报错（2026-11-27 板子上：读工作区外面的路径）：也写一行，报错的字不写。
+    #[tokio::test]
+    async fn a_failed_call_still_writes_a_log_line() {
+        let bus = crate::bus::Bus::new();
+        let registry = Registry::new();
+        registry.add(Broken);
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let g = Guard::new(registry, Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(300))
+            .with_log(Arc::new(move |s| l.lock().unwrap().push(s)));
+        let call = ToolCall { id: "t1".into(), name: "t.read".into(), args: json!({}) };
+        let mut rx = bus.subscribe();
+        let r = g.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, Origin::Person, &Stamp::default()).await;
+        assert!(matches!(r, Performed::Failed(_)));
+        assert_eq!(*lines.lock().unwrap(), ["[guard] t.read · 报错了，没做成 · none · agent:qing 替 user:dragon"]);
     }
 
     /// 做完一件不可逆的事：写一行日志，里面有谁按的键和谁提议的。没做的不写。

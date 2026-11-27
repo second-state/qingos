@@ -1271,24 +1271,29 @@ pub struct ScreenCfg {
 /// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
-/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）。
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）；
+/// weight_text、weight_title（字重，100 到 900）。
+/// 外观（ADR 0017 补记）：appearance = light / dark / auto（auto：免打扰时段用深色），设置里存的优先；
+/// 深色那套的颜色写在 `[screen.theme.dark]` 里，名字同上，没写的用 iOS 深色模式的系统色。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(transparent)]
 pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);
 
 impl ThemeCfg {
-    /// 名字和值，值都换成字。
-    pub fn pairs(&self) -> Vec<(&str, String)> {
-        self.0
-            .iter()
-            .map(|(k, v)| {
-                let v = match v {
-                    toml::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                (k.as_str(), v)
-            })
-            .collect()
+    /// 名字和值，值都换成字。`[screen.theme.dark]` 里的名字前面加 "dark."。
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        let text = |v: &toml::Value| match v {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let mut out = Vec::new();
+        for (k, v) in &self.0 {
+            match v {
+                toml::Value::Table(t) => out.extend(t.iter().map(|(k2, v2)| (format!("{k}.{k2}"), text(v2)))),
+                _ => out.push((k.clone(), text(v))),
+            }
+        }
+        out
     }
 }
 

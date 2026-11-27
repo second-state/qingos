@@ -262,6 +262,8 @@ pub enum Act {
     Layout(Option<qcore::layout::LayoutRef>),
     /// 设置里选屏转几度用。存进设置，重启生效。
     Rotate(u32),
+    /// 设置里选外观。存进设置，马上换。
+    Appearance(Appearance),
     /// 设置页上的「重启」：转向改了要重启才生效。
     Reboot,
     /// 系统页上换界面的语言：`en` 或 `zh`。存进设置，马上生效。
@@ -439,6 +441,14 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 }
             }
             v.rotate_saved = (n != v.rotate).then_some(n);
+        }
+        Act::Appearance(a) => {
+            if let Some(s) = store {
+                if let Err(e) = s.set_setting(crate::SETTING_APPEARANCE, a.name()) {
+                    eprintln!("[screen] 存外观：{e:#}");
+                }
+            }
+            v.appearance = a;
         }
         Act::Reboot => bus.emit(Event::Reboot),
         Act::Lang(code) => {
@@ -2218,6 +2228,83 @@ pub(crate) fn hold_ring(cv: &mut qui::Canvas, x: i32, y: i32, p: f32, scale: f32
     }
 }
 
+/// 外观（ADR 0017 补记）：浅色、深色，或者自动（免打扰时段用深色）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+    Auto,
+}
+
+impl Appearance {
+    pub fn parse(s: &str) -> Option<Appearance> {
+        match s.trim() {
+            "light" => Some(Appearance::Light),
+            "dark" => Some(Appearance::Dark),
+            "auto" => Some(Appearance::Auto),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+            Appearance::Auto => "auto",
+        }
+    }
+}
+
+/// 这一帧用不用深色的那套画。
+pub(crate) fn dark(v: &View) -> bool {
+    match v.appearance {
+        Appearance::Light => false,
+        Appearance::Dark => true,
+        Appearance::Auto => v.quiet_now,
+    }
+}
+
+/// 主题的两套和外观，照 `[screen.theme]` 的名字和值搭（ADR 0017）。
+pub struct Themes {
+    pub light: Theme,
+    pub dark: Theme,
+    pub appearance: Appearance,
+    /// 不认识的名字、过不了底线退回默认的：一处一句，打日志用。
+    pub notes: Vec<String>,
+}
+
+impl Themes {
+    /// 名字和值：浅色那套的名字直接写；"dark." 开头的是深色那套的，先照浅色的搭，颜色换成深色，再换这些；
+    /// appearance 是外观的默认。`min_size` 是最小的字（底线）。
+    pub fn from_pairs(pairs: &[(String, String)], min_size: f32) -> Themes {
+        let mut notes = Vec::new();
+        let mut light = Theme::DEFAULT;
+        let mut appearance = Appearance::Light;
+        for (k, v) in pairs {
+            if k == "appearance" {
+                match Appearance::parse(v) {
+                    Some(a) => appearance = a,
+                    None => notes.push(format!("appearance = {v} 不认识（light / dark / auto），用 light")),
+                }
+            } else if !k.starts_with("dark.") && !light.put(k, v) {
+                notes.push(format!("{k} = {v} 不认识，不换"));
+            }
+        }
+        notes.extend(light.check(min_size));
+        let mut dark = light.dark();
+        let floor = dark;
+        for (k, v) in pairs {
+            if let Some(k) = k.strip_prefix("dark.") {
+                if !dark.put(k, v) {
+                    notes.push(format!("dark.{k} = {v} 不认识，不换"));
+                }
+            }
+        }
+        notes.extend(dark.check_against(min_size, floor).into_iter().map(|w| format!("深色：{w}")));
+        Themes { light, dark, appearance, notes }
+    }
+}
+
 /// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
 const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -2229,6 +2316,7 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
     let calm = !needs_you && !talking && v.sys == Sys::None;
     let idle = v.touched.elapsed();
+    v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
     v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
 }
@@ -3549,6 +3637,17 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     }
     let night = if v.quiet.0.is_empty() || v.quiet.1.is_empty() { "没设。qing.toml 的 [rhythm] 里写 quiet_from / quiet_to".to_string() } else { format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1) };
     rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    // 外观：浅色、深色、自动（免打扰时段用深色）。点了马上换。
+    let looks = [(Appearance::Light, "浅色"), (Appearance::Dark, "深色"), (Appearance::Auto, "自动")];
+    let segs: Vec<(u32, &str)> = looks.iter().map(|(a, l)| (b.id(Act::Appearance(*a)), *l)).collect();
+    let on = segs[looks.iter().position(|(a, _)| *a == v.appearance).unwrap_or(0)].0;
+    let look_note = match v.appearance {
+        Appearance::Light => "白底黑字".to_string(),
+        Appearance::Dark => "黑底白字".to_string(),
+        Appearance::Auto if v.quiet.0.is_empty() || v.quiet.1.is_empty() => "免打扰时段用深色；时段没设，一直浅色".to_string(),
+        Appearance::Auto => format!("{} 到 {} 用深色，别的时候浅色", v.quiet.0, v.quiet.1),
+    };
+    rows.push(icon_row(Glyph::Image, title("外观"), Some(meta(look_note)), vec![segmented(&segs, on)]));
     // 转向：竖的面板横着用选 90 或 270。存了和现在跑的不一样，就提示重启、给个「重启」。
     let chosen = v.rotate_saved.unwrap_or(v.rotate);
     let labels = ["0°", "90°", "180°", "270°"];
@@ -5137,7 +5236,7 @@ mod tests {
         let cfg = qcore::config::Config::load(&path).unwrap();
         let mut t = qui::theme::Theme::DEFAULT;
         for (k, v) in cfg.screen.theme.pairs() {
-            assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
+            assert!(t.put(&k, &v), "主题里 {k} = {v} 不认识");
         }
         assert!(t.pixel);
         assert_eq!(Form::Handheld.pixel_size(), 2, "360×240 的画布放大 2 倍是 720×480");
@@ -5757,17 +5856,46 @@ mod tests {
         assert_eq!(p.asking, None);
     }
 
-    /// 截图用的主题：QING_THEME=某个 qing.toml 就照它的 [screen.theme] 换，过一遍底线；没有就是默认的。
-    fn shot_theme() -> qui::theme::Theme {
-        let mut t = qui::theme::Theme::DEFAULT;
-        if let Ok(p) = std::env::var("QING_THEME") {
-            let cfg = qcore::config::Config::load(std::path::Path::new(&p)).unwrap();
-            for (k, v) in cfg.screen.theme.pairs() {
-                assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
-            }
-            assert!(t.check(Form::Desk.min_text()).is_empty(), "主题过不了底线");
-        }
+    /// 截图用的主题：QING_THEME=某个 qing.toml 就照它的 [screen.theme] 换（两套都换），过一遍底线；没有就是默认的。
+    /// QING_DARK=1 用深色的那套画。
+    fn shot_theme() -> Themes {
+        let pairs = match std::env::var("QING_THEME") {
+            Ok(p) => qcore::config::Config::load(std::path::Path::new(&p)).unwrap().screen.theme.pairs(),
+            Err(_) => Vec::new(),
+        };
+        let t = Themes::from_pairs(&pairs, Form::Desk.min_text());
+        assert!(t.notes.is_empty(), "主题：{:?}", t.notes);
         t
+    }
+
+    #[test]
+    fn themes_from_pairs() {
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let t = Themes::from_pairs(&[p("appearance", "auto"), p("weight_text", "500"), p("dark.card", "#202024"), p("dark.paper", "#0A0A0C")], 14.0);
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert_eq!(t.appearance, Appearance::Auto);
+        assert_eq!((t.light.weight_text, t.dark.weight_text), (500, 500), "字重两套一样");
+        assert_eq!((t.dark.card, t.dark.paper), (qui::Color::rgb(0x20, 0x20, 0x24), qui::Color::rgb(0x0A, 0x0A, 0x0C)));
+        assert_eq!(t.light.paper, Theme::DEFAULT.paper, "深色的名字不动浅色那套");
+        // 深色里写了过不了底线的颜色：退回默认的深色，不退回浅色。
+        let t = Themes::from_pairs(&[p("dark.ink", "#202020"), p("appearance", "night")], 14.0);
+        assert_eq!(t.notes.len(), 2, "{:?}", t.notes);
+        assert_eq!((t.dark.ink, t.dark.paper), (Theme::DEFAULT.dark().ink, Theme::DEFAULT.dark().paper));
+        assert_eq!(t.appearance, Appearance::Light);
+    }
+
+    #[test]
+    fn appearance_auto_follows_quiet_hours() {
+        let mut v = View::default();
+        assert!(!dark(&v));
+        v.appearance = Appearance::Dark;
+        assert!(dark(&v));
+        v.appearance = Appearance::Auto;
+        dim(&mut v, false);
+        assert!(!dark(&v));
+        dim(&mut v, true);
+        assert!(dark(&v), "免打扰时段用深色，不管有没有人碰屏");
+        assert_eq!(Appearance::parse(Appearance::Auto.name()), Some(Appearance::Auto));
     }
 
     /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
@@ -6034,7 +6162,10 @@ mod tests {
             }
         }
         // 系统画面用要看的主题画：QING_THEME=某个 qing.toml 就用它的 [screen.theme]（ADR 0017），没有就是默认的。
-        qui::theme::set(shot_theme());
+        let th = shot_theme();
+        qui::theme::set(th.light);
+        qui::theme::set_dark_theme(th.dark);
+        qui::theme::set_dark(std::env::var_os("QING_DARK").is_some());
         v.layout = None;
         v.pinned.clear();
         // 通用家：几张常驻卡，没有版面。卡流：最前面一张整卡、问话卡、后面几行。

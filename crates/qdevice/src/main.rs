@@ -173,7 +173,7 @@ async fn main() -> Result<()> {
             form: qscreen::Form::parse(&cfg.screen.form),
             lang: cfg.device.language.clone(),
             front_secs: cfg.screen.front_secs,
-            theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            theme: cfg.screen.theme.pairs(),
             layout: cfg.screen.layout.clone(),
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,

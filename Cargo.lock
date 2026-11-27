@@ -1445,7 +1445,6 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1559,7 +1558,6 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1639,7 +1637,6 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
 dependencies = [
  "serde",
  "serde_json",
@@ -1650,6 +1647,7 @@ name = "qui"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "skrifa 0.44.0",
  "tiny-skia",
 ]
 

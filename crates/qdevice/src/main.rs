@@ -868,6 +868,13 @@ async fn main() -> Result<()> {
         });
     }
 
+    // 调试线的串口（ADR 0055）：开发者模式下也能进 /sh。
+    #[cfg(unix)]
+    if qcore::dev_mode() && args.script.is_none() {
+        let user = user.clone();
+        std::thread::spawn(move || gadget_shell(&user));
+    }
+
     // 屏上、控制台要重启或关机时，读串口的线程还卡在读上：不能等它，收到退出就往下走。
     let mut quit_rx = bus.subscribe();
     let quit = async move {
@@ -1465,6 +1472,57 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
         s => bus.emit(Event::Heard(s.to_string())),
     }
     true
+}
+
+/// 调试线的串口（ADR 0055 第 4 条）：开发者模式下照 ADR 0010 能进 `/sh`。只认 `/sh`，
+/// 别的命令（/a 这些按键、说话）还是只在硬件串口上：插调试线的多半是开发机上的程序，不让它替人按键。
+/// 串口是 qinit 在另一个线程里配的，运行时起来时可能还没有：等它一分钟。线拔了再插，重开。
+#[cfg(unix)]
+fn gadget_shell(user: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    const TTY: &str = "/dev/ttyGS0";
+    let mut seen = false;
+    for tries in 0.. {
+        // O_NOCTTY：不让它当运行时的控制终端，线一拔不收 SIGHUP。O_NONBLOCK 只为开的时候不等，开了就去掉。
+        let opened = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(TTY);
+        let Ok(mut tty) = opened else {
+            if !seen && tries >= 30 {
+                return; // 没有调试线的机型
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        seen = true;
+        let fd = tty.as_raw_fd();
+        // SAFETY: fd 是刚开的串口。
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) & !libc::O_NONBLOCK) };
+        let mut buf = [0u8; 256];
+        loop {
+            // 串口是行模式：一次读到一行。
+            // SAFETY: 读进本地缓冲，长度是缓冲的长度。
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            match String::from_utf8_lossy(&buf[..n as usize]).trim() {
+                "" => {}
+                "/sh" => {
+                    eprintln!("[shell] {user} 调试线的串口上进了 shell");
+                    let _ = write!(tty, "{DIM}进 shell（{}）。exit 回到擎。{RESET}\r\n", shell::SHELL);
+                    let t = std::time::Instant::now();
+                    match shell::run_on(fd) {
+                        Ok(()) => { let _ = write!(tty, "\r\n{DIM}回到擎{RESET}\r\n"); }
+                        Err(e) => { let _ = write!(tty, "{DIM}shell 没起来：{e:#}{RESET}\r\n"); }
+                    }
+                    eprintln!("[shell] {user} 调试线的串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs());
+                }
+                _ => { let _ = write!(tty, "{DIM}调试线的串口上只认 /sh。别的命令打在硬件串口上。{RESET}\r\n"); }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {

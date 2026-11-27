@@ -10,8 +10,15 @@ use std::path::Path;
 /// 开发盘里的 shell（qinit 把开发盘挂到 /tools）。
 pub const SHELL: &str = "/tools/bin/sh";
 
+/// 在硬件串口上（运行时的 0 号描述符）。
 #[cfg(unix)]
 pub fn run() -> Result<()> {
+    run_on(0)
+}
+
+/// 在 `fd` 这个串口上起 shell：硬件串口是 0，调试线的串口（ADR 0055）是运行时自己开的。
+#[cfg(unix)]
+pub fn run_on(fd: std::os::unix::io::RawFd) -> Result<()> {
     use std::fs::File;
     use std::io::{Read, Write};
     use std::os::unix::io::FromRawFd;
@@ -32,14 +39,14 @@ pub fn run() -> Result<()> {
     // 串口切原始模式：一个字节一个字节给 shell，Ctrl-C 也原样给（由伪终端变成信号）。输出的换行处理留着。
     // SAFETY: termios 是普通结构，tcgetattr 填满它。
     let mut saved: libc::termios = unsafe { std::mem::zeroed() };
-    let tty = unsafe { libc::tcgetattr(0, &mut saved) } == 0;
+    let tty = unsafe { libc::tcgetattr(fd, &mut saved) } == 0;
     if tty {
         let mut raw = saved;
         // SAFETY: 改的是本地一份副本，再整个设回去。
         unsafe {
             libc::cfmakeraw(&mut raw);
             raw.c_oflag |= libc::OPOST | libc::ONLCR;
-            libc::tcsetattr(0, libc::TCSANOW, &raw);
+            libc::tcsetattr(fd, libc::TCSANOW, &raw);
         }
     }
 
@@ -67,7 +74,7 @@ pub fn run() -> Result<()> {
     let mut child = match spawned {
         Ok(c) => c,
         Err(e) => {
-            restore(tty, &saved);
+            restore(fd, tty, &saved);
             return Err(e).context("shell 起不来");
         }
     };
@@ -75,8 +82,8 @@ pub fn run() -> Result<()> {
     // shell → 串口。shell 退出后读伪终端会出错，线程就停。
     let mut from = master.try_clone()?;
     let out = std::thread::spawn(move || {
-        // SAFETY: 0 号描述符是串口，qinit 开的，一直在；这里只借来写，不关。
-        let mut console = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(0) });
+        // SAFETY: fd 是串口，在 shell 用完以前一直开着；这里只借来写，不关。
+        let mut console = std::mem::ManuallyDrop::new(unsafe { File::from_raw_fd(fd) });
         let mut buf = [0u8; 4096];
         while let Ok(n) = from.read(&mut buf) {
             if n == 0 || console.write_all(&buf[..n]).is_err() {
@@ -92,13 +99,13 @@ pub fn run() -> Result<()> {
         if child.try_wait()?.is_some() {
             break;
         }
-        let mut fds = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        let mut fds = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
         // SAFETY: 一个有效的 pollfd。
         if unsafe { libc::poll(&mut fds, 1, 200) } <= 0 {
             continue;
         }
         // SAFETY: 读进本地缓冲，长度是缓冲的长度。
-        let n = unsafe { libc::read(0, buf.as_mut_ptr().cast(), buf.len()) };
+        let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
         if n <= 0 {
             break;
         }
@@ -111,16 +118,16 @@ pub fn run() -> Result<()> {
     drop(to);
     // 抄输出的线程不等：shell 在后台起的程序还开着伪终端时它读不到头。那些程序退了它就停。
     drop(out);
-    restore(tty, &saved);
+    restore(fd, tty, &saved);
     Ok(())
 }
 
 #[cfg(unix)]
-fn restore(tty: bool, saved: &libc::termios) {
+fn restore(fd: std::os::unix::io::RawFd, tty: bool, saved: &libc::termios) {
     if tty {
         // SAFETY: 设回开始时读到的那一份。
         unsafe {
-            libc::tcsetattr(0, libc::TCSANOW, saved);
+            libc::tcsetattr(fd, libc::TCSANOW, saved);
         }
     }
 }

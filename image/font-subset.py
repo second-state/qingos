@@ -35,7 +35,9 @@ with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf
     f.write("".join(sorted(chars)))
     txt = f.name
 try:
-    subprocess.run(cmd + [src, f"--text-file={txt}", f"--output-file={out}", "--layout-features=*", "--no-hinting", "--desubroutinize"], check=True)
+    # --name-IDs=*：留下全部名字。pyftsubset 默认只留 0–6，丢了 16（字族名），
+    # Inter-Medium 就成了另一个字族「Inter Medium」，要 500 粗的字找不到它（2026-11-27 上板）。
+    subprocess.run(cmd + [src, f"--text-file={txt}", f"--output-file={out}", "--layout-features=*", "--name-IDs=*", "--no-hinting", "--desubroutinize"], check=True)
 finally:
     os.remove(txt)
 print(out, os.path.getsize(out) // 1024, "KB")

@@ -8,3 +8,5 @@ description = "擎 · 画屏的库：纯 Rust，tiny-skia 画，cosmic-text 排�
 [dependencies]
 tiny-skia = "0.12"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+# 字形的轮廓和 hinting：swash 写死了柔和的 hinting，小屏上笔画糊（ADR 0017 补记，2026-11-27）。和 swash 用同一版。
+skrifa = { version = "0.44", default-features = false, features = ["std"] }

@@ -93,6 +93,7 @@ fn english(s: &str) -> Option<&'static str> {
         "记住的事" => "Memory",
         "屏幕" => "Screen",
         "开发者模式" => "Developer mode",
+        "开发" => "Dev",
         "语言" => "Language",
         // 灯环状态
         "空闲" => "Idle",

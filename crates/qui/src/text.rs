@@ -1,12 +1,12 @@
-//! 字：cosmic-text 排版，swash 出字形。中文用思源黑体，数字和编号用 JetBrains Mono。
+//! 字：cosmic-text 排版，skrifa 出字形（强 hinting，`hinted`）；彩色的字形（emoji）还是 swash 出。中文用思源黑体，数字和编号用 JetBrains Mono。
 //! 设计稿还能按角色选字体（`Font`）：数字、宋、楷、手写，数据盘里带着开源的那几款。
 //! 没有字体文件时从系统字体里找。
 
 use crate::canvas::Canvas;
 use crate::theme::Color;
 use cosmic_text::{
-    fontdb, Attrs, Buffer, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent,
-    Weight, Wrap,
+    fontdb, Attrs, Buffer, CacheKey, Ellipsize, EllipsizeHeightLimit, Family, FontSystem, Metrics, Placement, Shaping, SwashCache,
+    SwashContent, SwashImage, Weight, Wrap,
 };
 use std::collections::HashMap;
 
@@ -160,6 +160,10 @@ struct LayoutKey {
 pub struct TextSystem {
     fs: FontSystem,
     cache: SwashCache,
+    /// 自己出的字形（`hinted`）。None：这个字形没有轮廓（彩色、点阵），交给 swash。
+    glyphs: HashMap<CacheKey, Option<SwashImage>>,
+    /// hinting 的实例按字体和字号建一次：建的时候要跑字体里的程序，慢。
+    hinters: HashMap<(fontdb::ID, u32), Option<skrifa::outline::HintingInstance>>,
     layouts: HashMap<LayoutKey, Buffer>,
     has_sans: bool,
     has_mono: bool,
@@ -230,6 +234,8 @@ impl TextSystem {
         TextSystem {
             fs: FontSystem::new_with_locale_and_db("zh-CN".into(), db),
             cache: SwashCache::new(),
+            glyphs: HashMap::new(),
+            hinters: HashMap::new(),
             layouts: HashMap::new(),
             has_sans: sans.is_some(),
             has_mono: mono.is_some(),
@@ -263,9 +269,9 @@ impl TextSystem {
         let w = if st.weight > 0 {
             Weight(st.weight)
         } else if st.bold {
-            Weight::BOLD
+            Weight(crate::theme::current().weight_title)
         } else {
-            Weight::NORMAL
+            Weight(crate::theme::current().weight_text)
         };
         let mut a = Attrs::new().family(family).weight(w);
         if st.tracking != 0.0 {
@@ -348,7 +354,7 @@ impl TextSystem {
         let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b.layout_runs().map(|run| (run.line_y, run.glyphs.iter().map(|g| g.physical((0.0, 0.0), 1.0)).collect())).collect();
         for (line_y, glyphs) in runs {
             for g in glyphs {
-                let Some(img) = self.cache.get_image(&mut self.fs, g.cache_key) else { continue };
+                let Some(img) = glyph_image(&mut self.fs, &mut self.cache, &mut self.glyphs, &mut self.hinters, g.cache_key) else { continue };
                 let (gw, gh) = (img.placement.width as usize, img.placement.height as usize);
                 let gx = g.x + img.placement.left;
                 let gy = g.y + line_y.round() as i32 - img.placement.top;
@@ -443,7 +449,7 @@ impl TextSystem {
             .collect();
         for (line_y, glyphs) in runs {
             for g in glyphs {
-                let Some(img) = self.cache.get_image(&mut self.fs, g.cache_key) else {
+                let Some(img) = glyph_image(&mut self.fs, &mut self.cache, &mut self.glyphs, &mut self.hinters, g.cache_key) else {
                     continue;
                 };
                 let w = img.placement.width as usize;
@@ -464,6 +470,90 @@ impl TextSystem {
             }
         }
     }
+}
+
+/// 一个字形的图。有轮廓的自己出（`hinted`），别的（彩色、点阵）交给 swash。
+fn glyph_image<'a>(
+    fs: &mut FontSystem,
+    cache: &'a mut SwashCache,
+    glyphs: &'a mut HashMap<CacheKey, Option<SwashImage>>,
+    hinters: &mut HashMap<(fontdb::ID, u32), Option<skrifa::outline::HintingInstance>>,
+    key: CacheKey,
+) -> Option<&'a SwashImage> {
+    if !glyphs.contains_key(&key) {
+        let img = hinted(fs, hinters, key);
+        glyphs.insert(key, img);
+    }
+    match glyphs.get(&key) {
+        Some(Some(img)) => Some(img),
+        _ => cache.get_image(fs, key).as_ref(),
+    }
+}
+
+/// 照 FreeType 的 MONO 那一档 hinting 出字形（skrifa 的 `HintingMode::Strong`），再抗锯齿画成灰度图。
+/// swash 写死了 LCD 横排的柔和 hinting：只对齐横线，竖线落在两列像素之间成了两列灰。
+/// 480×320 的屏上正文才 13、14 个像素，一笔一个像素，字就虚、歪（2026-11-27 上板，ADR 0017 补记）。
+/// 强 hinting 把横竖笔画都对到像素格上。字的步进不变，排版照旧。
+fn hinted(fs: &mut FontSystem, hinters: &mut HashMap<(fontdb::ID, u32), Option<skrifa::outline::HintingInstance>>, key: CacheKey) -> Option<SwashImage> {
+    use skrifa::outline::{DrawSettings, HintingInstance, HintingMode, OutlinePen};
+    use skrifa::{instance::Size, prelude::LocationRef, MetadataProvider};
+    struct Pen(tiny_skia::PathBuilder);
+    // 字体的 y 往上，画布的 y 往下：翻过来。
+    impl OutlinePen for Pen {
+        fn move_to(&mut self, x: f32, y: f32) {
+            self.0.move_to(x, -y);
+        }
+        fn line_to(&mut self, x: f32, y: f32) {
+            self.0.line_to(x, -y);
+        }
+        fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+            self.0.quad_to(x1, -y1, x, -y);
+        }
+        fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+            self.0.cubic_to(x1, -y1, x2, -y2, x, -y);
+        }
+        fn close(&mut self) {
+            self.0.close();
+        }
+    }
+    if key.flags.contains(cosmic_text::CacheKeyFlags::FAKE_ITALIC) {
+        return None;
+    }
+    let font = fs.get_font(key.font_id, key.font_weight)?;
+    let index = fs.db().face(key.font_id)?.index;
+    let fr = skrifa::FontRef::from_index(font.data(), index).ok()?;
+    let outlines = fr.outline_glyphs();
+    let glyph = outlines.get(skrifa::GlyphId::new(key.glyph_id as u32))?;
+    let size = f32::from_bits(key.font_size_bits);
+    let hint = !key.flags.contains(cosmic_text::CacheKeyFlags::DISABLE_HINTING);
+    let inst = if hint {
+        hinters
+            .entry((key.font_id, key.font_size_bits))
+            .or_insert_with(|| HintingInstance::new(&outlines, Size::new(size), LocationRef::default(), HintingMode::Strong).ok())
+            .as_ref()
+    } else {
+        None
+    };
+    let mut pen = Pen(tiny_skia::PathBuilder::new());
+    let drawn = match inst {
+        Some(i) => glyph.draw(DrawSettings::hinted(i, false), &mut pen),
+        None => glyph.draw(DrawSettings::unhinted(Size::new(size), LocationRef::default()), &mut pen),
+    };
+    drawn.ok()?;
+    let mut img = SwashImage::new();
+    img.content = SwashContent::Mask;
+    // 没有笔画的字形（空格）：空图，不再问 swash。
+    let Some(path) = pen.0.finish() else { return Some(img) };
+    // 横向挪零点几个像素（cosmic-text 把字的位置分四档），再对齐到整像素的格子上。
+    let (dx, dy) = (key.x_bin.as_float(), key.y_bin.as_float());
+    let b = path.bounds();
+    let (left, top) = ((b.left() + dx).floor() as i32, (b.top() - dy).floor() as i32);
+    let (w, h) = (((b.right() + dx).ceil() as i32 - left).max(1) as u32, ((b.bottom() - dy).ceil() as i32 - top).max(1) as u32);
+    let mut mask = tiny_skia::Mask::new(w, h)?;
+    mask.fill_path(&path, tiny_skia::FillRule::Winding, true, tiny_skia::Transform::from_translate(dx - left as f32, -dy - top as f32));
+    img.placement = Placement { left, top: -top, width: w, height: h };
+    img.data = mask.data().to_vec();
+    Some(img)
 }
 
 /// 像素画法开着时字号取 12 的整数倍（往下取，最小 12），行高取整：点阵字的点才对得上画布的点（ADR 0030 第 19 条）。

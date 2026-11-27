@@ -262,6 +262,8 @@ pub enum Act {
     Layout(Option<qcore::layout::LayoutRef>),
     /// 设置里选屏转几度用。存进设置，重启生效。
     Rotate(u32),
+    /// 设置里选外观。存进设置，马上换。
+    Appearance(Appearance),
     /// 设置页上的「重启」：转向改了要重启才生效。
     Reboot,
     /// 系统页上换界面的语言：`en` 或 `zh`。存进设置，马上生效。
@@ -439,6 +441,14 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 }
             }
             v.rotate_saved = (n != v.rotate).then_some(n);
+        }
+        Act::Appearance(a) => {
+            if let Some(s) = store {
+                if let Err(e) = s.set_setting(crate::SETTING_APPEARANCE, a.name()) {
+                    eprintln!("[screen] 存外观：{e:#}");
+                }
+            }
+            v.appearance = a;
         }
         Act::Reboot => bus.emit(Event::Reboot),
         Act::Lang(code) => {
@@ -1510,8 +1520,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 右上角：状态图标一排，然后是灯环状态的胶囊。
     let mut status = Vec::new();
     // 开发者模式开着：每一页的右上角都标着（docs/adr/0010）。
+    // 主题把字放大了，右边放不下五个字：只写「开发」（码客龙 Long Mini 的 480×320，2026-11-27 dragon 定）。
     if v.dev {
-        status.extend([tag(tr("开发者模式"), red()), El::Space(20.0, 0.0)]);
+        let word = if big_text() { tr("开发") } else { tr("开发者模式") };
+        status.extend([tag(word, red()), El::Space(20.0, 0.0)]);
     }
     // 电池跟在无线后面，没电池不画。
     let battery = battery_status(v).map(|b| [El::Space(12.0, 0.0), b]).into_iter().flatten();
@@ -2218,6 +2230,83 @@ pub(crate) fn hold_ring(cv: &mut qui::Canvas, x: i32, y: i32, p: f32, scale: f32
     }
 }
 
+/// 外观（ADR 0017 补记）：浅色、深色，或者自动（免打扰时段用深色）。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Appearance {
+    #[default]
+    Light,
+    Dark,
+    Auto,
+}
+
+impl Appearance {
+    pub fn parse(s: &str) -> Option<Appearance> {
+        match s.trim() {
+            "light" => Some(Appearance::Light),
+            "dark" => Some(Appearance::Dark),
+            "auto" => Some(Appearance::Auto),
+            _ => None,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Appearance::Light => "light",
+            Appearance::Dark => "dark",
+            Appearance::Auto => "auto",
+        }
+    }
+}
+
+/// 这一帧用不用深色的那套画。
+pub(crate) fn dark(v: &View) -> bool {
+    match v.appearance {
+        Appearance::Light => false,
+        Appearance::Dark => true,
+        Appearance::Auto => v.quiet_now,
+    }
+}
+
+/// 主题的两套和外观，照 `[screen.theme]` 的名字和值搭（ADR 0017）。
+pub struct Themes {
+    pub light: Theme,
+    pub dark: Theme,
+    pub appearance: Appearance,
+    /// 不认识的名字、过不了底线退回默认的：一处一句，打日志用。
+    pub notes: Vec<String>,
+}
+
+impl Themes {
+    /// 名字和值：浅色那套的名字直接写；"dark." 开头的是深色那套的，先照浅色的搭，颜色换成深色，再换这些；
+    /// appearance 是外观的默认。`min_size` 是最小的字（底线）。
+    pub fn from_pairs(pairs: &[(String, String)], min_size: f32) -> Themes {
+        let mut notes = Vec::new();
+        let mut light = Theme::DEFAULT;
+        let mut appearance = Appearance::Light;
+        for (k, v) in pairs {
+            if k == "appearance" {
+                match Appearance::parse(v) {
+                    Some(a) => appearance = a,
+                    None => notes.push(format!("appearance = {v} 不认识（light / dark / auto），用 light")),
+                }
+            } else if !k.starts_with("dark.") && !light.put(k, v) {
+                notes.push(format!("{k} = {v} 不认识，不换"));
+            }
+        }
+        notes.extend(light.check(min_size));
+        let mut dark = light.dark();
+        let floor = dark;
+        for (k, v) in pairs {
+            if let Some(k) = k.strip_prefix("dark.") {
+                if !dark.put(k, v) {
+                    notes.push(format!("dark.{k} = {v} 不认识，不换"));
+                }
+            }
+        }
+        notes.extend(dark.check_against(min_size, floor).into_iter().map(|w| format!("深色：{w}")));
+        Themes { light, dark, appearance, notes }
+    }
+}
+
 /// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
 const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
@@ -2229,6 +2318,7 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let talking = matches!(v.ring, Some(RingState::Listening) | Some(RingState::Thinking) | Some(RingState::Working)) || v.asking.is_some();
     let calm = !needs_you && !talking && v.sys == Sys::None;
     let idle = v.touched.elapsed();
+    v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
     v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
 }
@@ -2796,9 +2886,12 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     }
     // 最前面的卡：整张。
     let mut rows = Vec::new();
-    if let Some(f) = &v.front {
-        // 在问的时候整卡只给看，不画它的按钮：先答问话卡。
-        content.push(card_el(&f.card, &f.when, b, v.ask.is_empty()));
+    // 横屏矮：在问的时候不画整卡，不然问话卡被挤出屏（2026-11-27 上板看到的）。
+    let front = v.front.as_ref().filter(|_| !(landscape && !v.ask.is_empty()));
+    if let Some(f) = front {
+        // 在问的时候整卡只给看，不画它的按钮：先答问话卡。横屏的清单卡只画几行，下面的卡流才露得出来。
+        let rows = if landscape { 3 } else { LIST_ROWS };
+        content.push(card_el_in(&f.card, &f.when, b, v.ask.is_empty(), false, vec![], rows));
         if !v.waiting.is_empty() {
             content.push(El::Space(0.0, 10.0));
             content.push(El::text(format!("还有 {} 条在等，{}完这条就来", v.waiting.len(), tap(v)), TextStyle::new(fs_meta(), ink3())));
@@ -2807,7 +2900,7 @@ fn stream(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     }
     // 卡流：一行一张。横屏矮，前面有整卡、问话卡时少画几行，不然挤出屏。
     let mut per: usize = if landscape { 6 } else { 8 };
-    if v.front.is_some() {
+    if front.is_some() {
         per -= if landscape { 3 } else { 2 };
     }
     if !v.ask.is_empty() {
@@ -2874,24 +2967,19 @@ fn ask_el(v: &View, b: &mut B) -> El {
             vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())],
         ),
     };
-    let irreversible = scope.as_deref().map(|s| s.contains("不可逆")).unwrap_or(false);
     let mut keys = Vec::new();
     for (i, (k, l)) in options.iter().enumerate() {
         let Some(btn) = button_of(k) else { continue };
         if i > 0 {
             keys.push(El::Space(22.0, 0.0));
         }
-        let label = if irreversible && k == "A" { format!("按实体键 {k} 确认") } else { l.clone() };
-        keys.push(ask_key(b.id(Act::Key(btn)), k, &label, k == "A"));
+        keys.push(ask_key(b.id(Act::Key(btn)), k, l, k == "A"));
     }
     let mut col = vec![El::text(title, TextStyle::new(fs_px(32.0), ink()).bold().leading(1.35).lines(2))];
     let from = v.ask_card.as_ref().map(|c| c.from.clone()).unwrap_or_else(|| "守门人".into());
     let mut line = from;
     if let Some(s) = &scope {
         line = format!("{line} · {s}");
-    }
-    if irreversible {
-        line = format!("{line} · 只认实体键");
     }
     col.push(El::Space(0.0, 8.0));
     col.push(meta(line));
@@ -2914,17 +3002,16 @@ fn card_kind_tile(c: &Card) -> (Glyph, Color) {
 }
 
 /// 一整张卡。
-fn card_el(c: &Card, when: &str, b: &mut B, with_actions: bool) -> El {
-    card_el_in(c, when, b, with_actions, false, vec![])
-}
+/// 清单卡一张最多画几行；多的写「还有几条」。
+const LIST_ROWS: usize = 6;
 
 /// 版面里的卡：没有「种类 · app · 时间」那行卡头，也不画卡的按钮（按钮在点开的整页上）。
 fn card_bare(c: &Card, when: &str, b: &mut B) -> El {
-    card_el_in(c, when, b, false, true, vec![])
+    card_el_in(c, when, b, false, true, vec![], LIST_ROWS)
 }
 
-/// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。
-fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, extra: Vec<El>) -> El {
+/// `extra` 是系统加在卡底下动作那排的东西（比如「回主屏」）。`rows`：清单卡最多画几行。
+fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, extra: Vec<El>, rows: usize) -> El {
     let kind = match &c.body {
         CardBody::Text { .. } => "TEXT",
         CardBody::List { .. } => "LIST",
@@ -2937,36 +3024,27 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     let title = c.title().map(str::to_string);
     let content: Vec<El> = match &c.body {
         CardBody::Text { body, .. } => vec![El::text(body.clone(), TextStyle::new(fs_px(26.0), ink()).leading(1.45).lines(4))],
-        CardBody::List { items, .. } => items
-            .iter()
-            .take(6)
-            .map(|i| {
-                let mut left = vec![El::text(i.primary.clone(), TextStyle::new(fs_px(25.0), ink()).leading(1.3).lines(1))];
-                if let Some(s) = &i.secondary {
-                    left.push(El::Space(0.0, 2.0));
-                    left.push(El::text(s.clone(), TextStyle::new(fs_px(19.0), ink2()).leading(1.3).lines(1)));
+        CardBody::List { items, .. } => {
+            // 段名变了画一行小字（app 用它分「明天」「买到了」这类）。和卡的标题一样的段名不画。
+            let mut out = Vec::new();
+            let mut cur: Option<&str> = title.as_deref();
+            for i in items.iter().take(rows) {
+                if let Some(sec) = i.section.as_deref() {
+                    if Some(sec) != cur {
+                        out.push(El::text(sec.to_string(), TextStyle::new(fs_meta(), ink2()).bold().leading(1.0).lines(1)).pad(Edges::new(0.0, 12.0, 0.0, 2.0)));
+                        cur = Some(sec);
+                    }
                 }
-                let mut cells = Vec::new();
-                // 带 key 的条目：左边一个强调色的点表示能点；点的区域是整行（老人的手指要大目标）。
-                let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-                cells.push(El::col(left).w(Len::Fill(1.0)));
-                if let Some(bd) = &i.badge {
-                    cells.push(El::Space(16.0, 0.0));
-                    cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
-                }
-                // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
-                if id.is_some() {
-                    cells.push(El::Space(12.0, 0.0));
-                    cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 20.0, color: ink3() });
-                }
-                // 只有框能带 id：整行套一个没有面的框。
-                let mut row = El::boxed(Surface::None, 0.0, El::row(cells)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
-                if let Some(id) = id {
-                    row = row.id(id);
-                }
-                El::col(vec![row, El::Divider])
-            })
-            .collect(),
+                out.push(list_item_el(c, i, b));
+            }
+            if items.len() > rows {
+                out.push(El::text(format!("还有 {} 条", items.len() - rows), TextStyle::new(fs_meta(), ink3())).pad(Edges::xy(0.0, 10.0)));
+            }
+            if items.is_empty() {
+                out.push(El::text("空的", TextStyle::new(fs_body(), ink2())).pad(Edges::xy(0.0, 10.0)));
+            }
+            out
+        }
         CardBody::Kv { pairs, .. } => pairs
             .iter()
             .take(6)
@@ -3020,6 +3098,39 @@ fn card_el_in(c: &Card, when: &str, b: &mut B, with_actions: bool, bare: bool, e
     card_frame_tile(glyph, color, &app_title(&c.from), when, title.as_deref(), content, actions)
 }
 
+/// 清单卡的一行。做完的字淡一点，末尾一个勾和「做完了」（app 给了 badge 就用它的字）。
+fn list_item_el(c: &Card, i: &qcore::card::ListItem, b: &mut B) -> El {
+    let mut left = vec![El::text(i.primary.clone(), TextStyle::new(fs_px(25.0), if i.done { ink3() } else { ink() }).leading(1.3).lines(1))];
+    if let Some(s) = &i.secondary {
+        left.push(El::Space(0.0, 2.0));
+        left.push(El::text(s.clone(), TextStyle::new(fs_px(19.0), ink2()).leading(1.3).lines(1)));
+    }
+    let mut cells = Vec::new();
+    let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
+    cells.push(El::col(left).w(Len::Fill(1.0)));
+    if i.done {
+        let color = mix(green(), ink(), 0.35);
+        cells.push(El::Space(16.0, 0.0));
+        cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Check), d: 18.0, color });
+        cells.push(El::Space(6.0, 0.0));
+        cells.push(El::text(i.badge.clone().unwrap_or_else(|| "做完了".into()), TextStyle::new(fs_meta(), color).leading(1.0).nowrap()));
+    } else if let Some(bd) = &i.badge {
+        cells.push(El::Space(16.0, 0.0));
+        cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
+    }
+    // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
+    if id.is_some() {
+        cells.push(El::Space(12.0, 0.0));
+        cells.push(El::Icon { icon: qui::Icon::Glyph(Glyph::Forward), d: 20.0, color: ink3() });
+    }
+    // 只有框能带 id：整行套一个没有面的框。
+    let mut row = El::boxed(Surface::None, 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::xy(0.0, 12.0)).w(Len::Fill(1.0));
+    if let Some(id) = id {
+        row = row.id(id);
+    }
+    El::col(vec![row, El::Divider])
+}
+
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
 /// 中间一行大字说什么，下面两个大按钮各占一半（远处看得清，走近一按就行）。
 /// `back`：收起按钮上的字。前台是页时收起回到页，叫「返回」。
@@ -3033,7 +3144,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
     if matches!(c.body, CardBody::List { .. }) {
         // 清单整张画（条目能点），卡底下一个大的「回主屏」。
         let back = El::boxed(Surface::Raise, radius(), El::text("回主屏", TextStyle::new(fs_card_h(), ink()).bold().leading(1.0))).pad(Edges::xy(56.0, 24.0)).id(b.id(Act::CloseFront));
-        return card_el_in(c, when, b, true, true, vec![back]);
+        return card_el_in(c, when, b, true, true, vec![back], LIST_ROWS);
     }
     // 上面一行小字：卡的标题（app 说给谁、什么事），没有就是 app 名。
     let head = c.title().filter(|t| !t.is_empty()).map(str::to_string).unwrap_or_else(|| app_title(&c.from));
@@ -3464,7 +3575,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
         (title, rows)
     };
     let total = rows.len();
-    let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
+    let per = fit_rows(form.list_rows(matches!(v.page, Page::Model | Page::Agents)));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
     // 没有触摸：翻页是两个按钮，十字键选得到，并排放在页的最下面，在卡外面。
@@ -3522,6 +3633,24 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     if form == Form::Handheld { page.pad(Edges::new(20.0, 28.0, 48.0, 10.0)) } else { page }
 }
 
+/// 主题把字放大了（行和小字比默认的大）：顶栏、列表照默认字号排的地方放不下。
+fn big_text() -> bool {
+    let (t, d) = (current(), Theme::DEFAULT);
+    !t.pixel && t.size.row + t.size.meta > d.size.row + d.size.meta
+}
+
+/// 一页放几行，按主题的字号缩：`list_rows` 是照默认主题的字号定的，主题把行和小字放大了，一页放不下那么多
+/// （码客龙 Long Mini 的 480×320 上字放大了一半，「屏幕」页的第四行被截掉一半，2026-11-27）。只缩不放。
+/// 像素主题的行数是在掌机上单独量的（`list_rows`），不缩。
+fn fit_rows(n: usize) -> usize {
+    let (t, d) = (current(), Theme::DEFAULT);
+    if !big_text() {
+        return n;
+    }
+    let k = (d.size.row + d.size.meta) / (t.size.row + t.size.meta);
+    ((n as f32 * k).floor() as usize).max(1)
+}
+
 /// 版面在设置里叫什么：「家庭时光屏 · 时间优先」；清单里没有的（镜像写的）叫「镜像的」。
 fn layout_label(l: &Layout, d: &PageData) -> String {
     d.layouts.iter().find(|(_, _, _, x)| x == l).map(|(_, title, name, _)| format!("{title} · {name}")).unwrap_or_else(|| l.name.clone().unwrap_or_else(|| "镜像的".into()))
@@ -3549,6 +3678,17 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     }
     let night = if v.quiet.0.is_empty() || v.quiet.1.is_empty() { "没设。qing.toml 的 [rhythm] 里写 quiet_from / quiet_to".to_string() } else { format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1) };
     rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    // 外观：浅色、深色、自动（免打扰时段用深色）。点了马上换。
+    let looks = [(Appearance::Light, "浅色"), (Appearance::Dark, "深色"), (Appearance::Auto, "自动")];
+    let segs: Vec<(u32, &str)> = looks.iter().map(|(a, l)| (b.id(Act::Appearance(*a)), *l)).collect();
+    let on = segs[looks.iter().position(|(a, _)| *a == v.appearance).unwrap_or(0)].0;
+    let look_note = match v.appearance {
+        Appearance::Light => "白底黑字".to_string(),
+        Appearance::Dark => "黑底白字".to_string(),
+        Appearance::Auto if v.quiet.0.is_empty() || v.quiet.1.is_empty() => "免打扰时段用深色；时段没设，一直浅色".to_string(),
+        Appearance::Auto => format!("{} 到 {} 用深色，别的时候浅色", v.quiet.0, v.quiet.1),
+    };
+    rows.push(icon_row(Glyph::Image, title("外观"), Some(meta(look_note)), vec![segmented(&segs, on)]));
     // 转向：竖的面板横着用选 90 或 270。存了和现在跑的不一样，就提示重启、给个「重启」。
     let chosen = v.rotate_saved.unwrap_or(v.rotate);
     let labels = ["0°", "90°", "180°", "270°"];
@@ -5137,7 +5277,7 @@ mod tests {
         let cfg = qcore::config::Config::load(&path).unwrap();
         let mut t = qui::theme::Theme::DEFAULT;
         for (k, v) in cfg.screen.theme.pairs() {
-            assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
+            assert!(t.put(&k, &v), "主题里 {k} = {v} 不认识");
         }
         assert!(t.pixel);
         assert_eq!(Form::Handheld.pixel_size(), 2, "360×240 的画布放大 2 倍是 720×480");
@@ -5757,17 +5897,85 @@ mod tests {
         assert_eq!(p.asking, None);
     }
 
-    /// 截图用的主题：QING_THEME=某个 qing.toml 就照它的 [screen.theme] 换，过一遍底线；没有就是默认的。
-    fn shot_theme() -> qui::theme::Theme {
-        let mut t = qui::theme::Theme::DEFAULT;
-        if let Ok(p) = std::env::var("QING_THEME") {
-            let cfg = qcore::config::Config::load(std::path::Path::new(&p)).unwrap();
-            for (k, v) in cfg.screen.theme.pairs() {
-                assert!(t.put(k, &v), "主题里 {k} = {v} 不认识");
-            }
-            assert!(t.check(Form::Desk.min_text()).is_empty(), "主题过不了底线");
-        }
+    /// 截图用的主题：QING_THEME=某个 qing.toml 就照它的 [screen.theme] 换（两套都换），过一遍底线；没有就是默认的。
+    /// QING_DARK=1 用深色的那套画。
+    fn shot_theme() -> Themes {
+        let pairs = match std::env::var("QING_THEME") {
+            Ok(p) => qcore::config::Config::load(std::path::Path::new(&p)).unwrap().screen.theme.pairs(),
+            Err(_) => Vec::new(),
+        };
+        let t = Themes::from_pairs(&pairs, Form::Desk.min_text());
+        assert!(t.notes.is_empty(), "主题：{:?}", t.notes);
         t
+    }
+
+    #[test]
+    fn themes_from_pairs() {
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let t = Themes::from_pairs(&[p("appearance", "auto"), p("weight_text", "500"), p("dark.card", "#202024"), p("dark.paper", "#0A0A0C")], 14.0);
+        assert!(t.notes.is_empty(), "{:?}", t.notes);
+        assert_eq!(t.appearance, Appearance::Auto);
+        assert_eq!((t.light.weight_text, t.dark.weight_text), (500, 500), "字重两套一样");
+        assert_eq!((t.dark.card, t.dark.paper), (qui::Color::rgb(0x20, 0x20, 0x24), qui::Color::rgb(0x0A, 0x0A, 0x0C)));
+        assert_eq!(t.light.paper, Theme::DEFAULT.paper, "深色的名字不动浅色那套");
+        // 深色里写了过不了底线的颜色：退回默认的深色，不退回浅色。
+        let t = Themes::from_pairs(&[p("dark.ink", "#202020"), p("appearance", "night")], 14.0);
+        assert_eq!(t.notes.len(), 2, "{:?}", t.notes);
+        assert_eq!((t.dark.ink, t.dark.paper), (Theme::DEFAULT.dark().ink, Theme::DEFAULT.dark().paper));
+        assert_eq!(t.appearance, Appearance::Light);
+    }
+
+    /// 字放大的主题在 480×320 上（码客龙 Long Mini，orakimini 的字号）：顶栏右边不出屏，「屏幕」页一页放得下。
+    #[test]
+    fn big_text_fits_small_screen() {
+        let _theme = theme_lock();
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let pairs: Vec<(String, String)> = [("size_tiny", "30"), ("size_small", "32"), ("size_meta", "32"), ("size_body", "36"), ("size_button", "36"), ("size_row", "36"), ("size_card_title", "38"), ("size_head", "48")]
+            .iter()
+            .map(|(k, v)| p(k, v))
+            .collect();
+        let th = Themes::from_pairs(&pairs, Form::Desk.min_text());
+        qui::theme::set(th.light);
+        let mut q = qui::Qui::new(480, 320, &fonts());
+        let mut v = View::default();
+        v.sys = Sys::None;
+        (v.tabs, v.mic, v.touch) = (true, true, true);
+        v.dev = true;
+        v.tab = Tab::Settings;
+        v.page = Page::Screen;
+        let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        q.render(&tree.el, None);
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/big-text-screen.png")).unwrap();
+        }
+        qui::theme::set(Theme::DEFAULT);
+        assert!(text.contains("开发") && !text.contains("开发者模式"), "{text}");
+        assert!(text.contains("往上划"), "一页放不下四行，提示往上划：{text}");
+        // 顶栏右边最后几列是底色：「空闲」没有伸出屏。
+        let px = q.pixels();
+        let bg = th.light.paper;
+        for y in 0..50usize {
+            for x in 474..480usize {
+                let i = (y * 480 + x) * 4;
+                assert_eq!((px[i], px[i + 1], px[i + 2]), (bg.0, bg.1, bg.2), "({x}, {y}) 有东西，顶栏伸出屏了");
+            }
+        }
+    }
+
+    #[test]
+    fn appearance_auto_follows_quiet_hours() {
+        let mut v = View::default();
+        assert!(!dark(&v));
+        v.appearance = Appearance::Dark;
+        assert!(dark(&v));
+        v.appearance = Appearance::Auto;
+        dim(&mut v, false);
+        assert!(!dark(&v));
+        dim(&mut v, true);
+        assert!(dark(&v), "免打扰时段用深色，不管有没有人碰屏");
+        assert_eq!(Appearance::parse(Appearance::Auto.name()), Some(Appearance::Auto));
     }
 
     /// 每种系统画面都能搭出来、画出来，可点的东西该有就有。
@@ -6034,7 +6242,10 @@ mod tests {
             }
         }
         // 系统画面用要看的主题画：QING_THEME=某个 qing.toml 就用它的 [screen.theme]（ADR 0017），没有就是默认的。
-        qui::theme::set(shot_theme());
+        let th = shot_theme();
+        qui::theme::set(th.light);
+        qui::theme::set_dark_theme(th.dark);
+        qui::theme::set_dark(std::env::var_os("QING_DARK").is_some());
         v.layout = None;
         v.pinned.clear();
         // 通用家：几张常驻卡，没有版面。卡流：最前面一张整卡、问话卡、后面几行。

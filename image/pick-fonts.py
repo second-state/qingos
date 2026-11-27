@@ -64,10 +64,10 @@ text, title, number = (theme.get(k, d) for k, d in (("font_text", "sans"), ("fon
 if theme.get("pixel") is True:
     need("pixel", 400, "主题的像素画法")
 else:
-    # 系统界面：正文 400、500，标题 600、700，数字什么粗细都有。
-    for w in (400, 500):
+    # 系统界面：正文 400、500，标题 600、700，数字什么粗细都有。主题换了字重（weight_text、weight_title）再带那一档。
+    for w in {400, 500, int(theme.get("weight_text", 400))}:
         need(text, w, "主题的正文")
-    for w in (600, 700):
+    for w in {600, 700, int(theme.get("weight_title", 700))}:
         need(title, w, "主题的标题")
     for w in (400, 500, 600, 700):
         need(number, w, "主题的数字")

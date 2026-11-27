@@ -150,6 +150,8 @@ pub struct Options {
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
 pub const SETTING_ROTATE: &str = "screen.rotate";
+/// 设置里存外观的键：light / dark / auto（ADR 0017 补记）。
+pub const SETTING_APPEARANCE: &str = "screen.appearance";
 
 /// 画面转到面板上：画面是 w×h，面板是 pw×ph（90 / 270 时宽高对调）。`to_panel` 把画面的点换成面板的点，`to_view` 反过来（触摸用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -691,6 +693,10 @@ pub(crate) struct View {
     pub ask_home_at: Option<Instant>,
     /// 夜里调暗中。
     pub night: bool,
+    /// 外观：浅色、深色、自动（免打扰时段用深色）。设置里存的优先，没有用 `[screen.theme] appearance`。
+    pub appearance: view::Appearance,
+    /// 现在在免打扰时段里（`view::dim` 填）：外观是自动时，这段时间用深色。
+    pub quiet_now: bool,
     /// 白天没人碰屏，调暗一些（`view::dim`）。
     pub day_dim: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
@@ -851,6 +857,8 @@ impl Default for View {
             asking: None,
             ask_home_at: None,
             night: false,
+            appearance: view::Appearance::Light,
+            quiet_now: false,
             day_dim: false,
             waking: false,
             quiet: (String::new(), String::new()),
@@ -950,6 +958,10 @@ impl Face {
             .and_then(|s| s.setting(SETTING_ROTATE).ok().flatten())
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|n| *n != v.rotate);
+        // 外观：设置里存的优先（设置页换过）。
+        if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
+            v.appearance = a;
+        }
         // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
         if let Some(st) = self.store.lock().unwrap().as_ref() {
             let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
@@ -1024,25 +1036,18 @@ pub(crate) struct Hits {
 impl Face {
     /// 打开屏，开始跟着总线画。
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
-    /// `touch`：手指点屏按的按钮，算人在场，不算实体键。
-    /// `body`：机身上的键（十字键选中再按 A）按的按钮，算实体键（ADR 0030：游戏机、Long Mini 这类机身上的键）。
-    /// 不可逆档只认实体键（CONTEXT.md「实体键」）：只有屏、没有键的机型，这两个口子一样（都给 touch）。
+    /// `touch`：手指点屏按的按钮。`body`：机身上的键（十字键选中再按 A）按的按钮（ADR 0030）。
+    /// 守门人两样都认，只是问话刚出来时屏上点的确认不算（防误碰，ADR 0056）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad, body: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
-        if !opts.theme.is_empty() {
-            let mut t = qui::theme::Theme::DEFAULT;
-            for (k, v) in &opts.theme {
-                if !t.put(k, v) {
-                    eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
-                }
-            }
-            for why in t.check(opts.form.min_text() / opts.form.text_scale()) {
-                eprintln!("[screen] 主题：{why}");
-            }
-            qui::theme::set(t);
+        let themes = view::Themes::from_pairs(&opts.theme, opts.form.min_text() / opts.form.text_scale());
+        for why in &themes.notes {
+            eprintln!("[screen] 主题：{why}");
         }
+        qui::theme::set(themes.light);
+        qui::theme::set_dark_theme(themes.dark);
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
         // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
@@ -1068,6 +1073,7 @@ impl Face {
         {
             let mut v = view.lock().unwrap();
             v.rotate = rot.degrees;
+            v.appearance = themes.appearance;
             v.home_full = opts.home_full;
             v.mic = opts.mic;
             v.tabs = opts.tabs;
@@ -1552,6 +1558,8 @@ impl Face {
                             };
                         if changed {
                             let t0 = Instant::now();
+                            // 外观：这一帧用浅色还是深色的那套画。
+                            qui::theme::set_dark(view::dark(&v));
                             let tree = view::build(&v, &clock, &chrono_date(!v.lang.starts_with("zh")), &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let hs = q.render(&tree.el, pressed);
@@ -1954,6 +1962,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.appearance == b.appearance
+        && a.quiet_now == b.quiet_now
         && a.day_dim == b.day_dim
         && a.asking == b.asking
         && a.opened == b.opened

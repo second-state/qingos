@@ -47,6 +47,7 @@ pub(crate) struct Ran {
 }
 
 /// 这个目录所在的盘还剩多少字节（普通用户能用的）。看不了就当够。
+#[allow(clippy::unnecessary_cast)] // 两个数的类型各平台不一样（macOS 和 Linux），都转成 u64
 fn free_bytes(dir: &std::path::Path) -> u64 {
     nix::sys::statvfs::statvfs(dir).map(|s| s.blocks_available() as u64 * s.fragment_size() as u64).unwrap_or(u64::MAX)
 }
@@ -83,6 +84,11 @@ impl Workspace {
         if !root {
             path.extend(["/usr/bin".to_string(), "/bin".to_string()]);
         }
+        let mut env = vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())];
+        // 时区：运行时开机时按产品配置设了 TZ（qdevice 的 main）。不交给进程，`date`、`ls -l` 就是 UTC，模型照着念（2026-11-27 板子上）。
+        if let Ok(tz) = std::env::var("TZ") {
+            env.push(("TZ".into(), tz));
+        }
         isolate::Spec {
             name: "workspace".into(),
             command: command.into(),
@@ -90,7 +96,7 @@ impl Workspace {
             uid: self.cfg.uid,
             memory_mb: self.cfg.memory_mb,
             network: false,
-            extra_env: vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())],
+            extra_env: env,
             pass_fd: None,
             confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect(), view: false }),
         }
@@ -423,6 +429,17 @@ mod tests {
         let r = run_with_floor(&spec("for i in $(seq 1 64); do yes 0123456789abcdef | head -c 1048576 > f$i; sync; sleep 0.2; done"), &w.bus, None, KEEP, 60, free - (4 << 20)).await.unwrap();
         let n = std::fs::read_dir(&dir).unwrap().count();
         assert!(r.disk_full && n < 64, "disk_full = {}，写了 {n} 个", r.disk_full);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 运行时的时区交给进程。别的测试不看 TZ，这里设了不影响它们。
+    #[tokio::test]
+    async fn commands_use_the_device_time_zone() {
+        let (w, dir) = ws("tz", 20);
+        std::env::set_var("TZ", "UTC-8");
+        let z = run(&w, "date +%z").await["stdout"].as_str().unwrap().trim().to_string();
+        std::env::remove_var("TZ");
+        assert_eq!(z, "+0800");
         std::fs::remove_dir_all(dir).ok();
     }
 

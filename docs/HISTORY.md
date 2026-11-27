@@ -1799,3 +1799,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 它的 riscv64 镜像在 QEMU 里验过（orakimini 的 `scripts/qemu-test.sh`）：命令跑了，用户是 1030，工作区外面的读不了。原来的各项没坏。
 - 没验：真模型；Long Mini。
 - 真模型（Haiku）在 orakimini 的镜像里试了工作区，QEMU 的 riscv64，五句都对。细节在 ADR 0054 的「做到哪了」。
+
+## 2026-11-27 工作区在 Long Mini 真板子上跑通了
+
+- 用 orakimini 的镜像（main 在 23ab8b0），经 `usbboot.sh` 送进内存开机，状态盘借 eMMC 的 `bootfs` 下面的 `qing-ws`。
+- 真模型（Haiku）试了五句，都对。QDB 的 `qdb.run` 经调试线另看了文件和属主。细节在 ADR 0054 的「做到哪了」。
+- 坑：eMMC 装了开机钩子（`emmc-boot`）以后，`usbboot.sh` 要多设一个 `qing_usb`，不然钩子把 `bootcmd` 盖回去，板子直接回出厂系统。

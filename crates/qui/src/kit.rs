@@ -494,8 +494,9 @@ pub fn mark(d: f32, color: Color) -> El {
 pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
     let mut left = vec![El::text(clock, TextStyle::new(fs_px(30.0), ink()).mono().weight(600).leading(1.0).nowrap())];
     // 像素画法的屏窄（360 点宽）：放不下日期，只留钟。
+    // 日期放不下（中间有入口、主题把字放大了）就截短，后面加省略号，不压到入口上。
     if !crate::theme::current().pixel {
-        left.extend([El::Space(16.0, 0.0), El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap())]);
+        left.extend([El::Space(16.0, 0.0), El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0))]);
     }
     let left = El::row(left)
     .w(Len::Fill(1.0))

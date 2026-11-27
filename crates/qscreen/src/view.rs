@@ -1520,8 +1520,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 右上角：状态图标一排，然后是灯环状态的胶囊。
     let mut status = Vec::new();
     // 开发者模式开着：每一页的右上角都标着（docs/adr/0010）。
+    // 主题把字放大了，右边放不下五个字：只写「开发」（码客龙 Long Mini 的 480×320，2026-11-27 dragon 定）。
     if v.dev {
-        status.extend([tag(tr("开发者模式"), red()), El::Space(20.0, 0.0)]);
+        let word = if big_text() { tr("开发") } else { tr("开发者模式") };
+        status.extend([tag(word, red()), El::Space(20.0, 0.0)]);
     }
     // 电池跟在无线后面，没电池不画。
     let battery = battery_status(v).map(|b| [El::Space(12.0, 0.0), b]).into_iter().flatten();
@@ -3552,7 +3554,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
         (title, rows)
     };
     let total = rows.len();
-    let per = form.list_rows(matches!(v.page, Page::Model | Page::Agents));
+    let per = fit_rows(form.list_rows(matches!(v.page, Page::Model | Page::Agents)));
     let start = v.list_scroll.min(total.saturating_sub(1));
     let mut shown: Vec<El> = rows.into_iter().skip(start).take(per).collect();
     // 没有触摸：翻页是两个按钮，十字键选得到，并排放在页的最下面，在卡外面。
@@ -3608,6 +3610,24 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     let page = right_column(head, Some(status), shown, landscape);
     // 掌机：底下紧挨着屏底那行常用键，不用再留 24 的边。
     if form == Form::Handheld { page.pad(Edges::new(20.0, 28.0, 48.0, 10.0)) } else { page }
+}
+
+/// 主题把字放大了（行和小字比默认的大）：顶栏、列表照默认字号排的地方放不下。
+fn big_text() -> bool {
+    let (t, d) = (current(), Theme::DEFAULT);
+    !t.pixel && t.size.row + t.size.meta > d.size.row + d.size.meta
+}
+
+/// 一页放几行，按主题的字号缩：`list_rows` 是照默认主题的字号定的，主题把行和小字放大了，一页放不下那么多
+/// （码客龙 Long Mini 的 480×320 上字放大了一半，「屏幕」页的第四行被截掉一半，2026-11-27）。只缩不放。
+/// 像素主题的行数是在掌机上单独量的（`list_rows`），不缩。
+fn fit_rows(n: usize) -> usize {
+    let (t, d) = (current(), Theme::DEFAULT);
+    if !big_text() {
+        return n;
+    }
+    let k = (d.size.row + d.size.meta) / (t.size.row + t.size.meta);
+    ((n as f32 * k).floor() as usize).max(1)
 }
 
 /// 版面在设置里叫什么：「家庭时光屏 · 时间优先」；清单里没有的（镜像写的）叫「镜像的」。
@@ -5882,6 +5902,45 @@ mod tests {
         assert_eq!(t.notes.len(), 2, "{:?}", t.notes);
         assert_eq!((t.dark.ink, t.dark.paper), (Theme::DEFAULT.dark().ink, Theme::DEFAULT.dark().paper));
         assert_eq!(t.appearance, Appearance::Light);
+    }
+
+    /// 字放大的主题在 480×320 上（码客龙 Long Mini，orakimini 的字号）：顶栏右边不出屏，「屏幕」页一页放得下。
+    #[test]
+    fn big_text_fits_small_screen() {
+        let _theme = theme_lock();
+        let p = |k: &str, v: &str| (k.to_string(), v.to_string());
+        let pairs: Vec<(String, String)> = [("size_tiny", "30"), ("size_small", "32"), ("size_meta", "32"), ("size_body", "36"), ("size_button", "36"), ("size_row", "36"), ("size_card_title", "38"), ("size_head", "48")]
+            .iter()
+            .map(|(k, v)| p(k, v))
+            .collect();
+        let th = Themes::from_pairs(&pairs, Form::Desk.min_text());
+        qui::theme::set(th.light);
+        let mut q = qui::Qui::new(480, 320, &fonts());
+        let mut v = View::default();
+        v.sys = Sys::None;
+        (v.tabs, v.mic, v.touch) = (true, true, true);
+        v.dev = true;
+        v.tab = Tab::Settings;
+        v.page = Page::Screen;
+        let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        q.render(&tree.el, None);
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/big-text-screen.png")).unwrap();
+        }
+        qui::theme::set(Theme::DEFAULT);
+        assert!(text.contains("开发") && !text.contains("开发者模式"), "{text}");
+        assert!(text.contains("往上划"), "一页放不下四行，提示往上划：{text}");
+        // 顶栏右边最后几列是底色：「空闲」没有伸出屏。
+        let px = q.pixels();
+        let bg = th.light.paper;
+        for y in 0..50usize {
+            for x in 474..480usize {
+                let i = (y * 480 + x) * 4;
+                assert_eq!((px[i], px[i + 1], px[i + 2]), (bg.0, bg.1, bg.2), "({x}, {y}) 有东西，顶栏伸出屏了");
+            }
+        }
     }
 
     #[test]

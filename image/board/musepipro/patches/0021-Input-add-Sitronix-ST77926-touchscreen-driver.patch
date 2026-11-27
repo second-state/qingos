@@ -124,7 +124,7 @@ new file mode 100644
 index 000000000..229175d36
 --- /dev/null
 +++ b/drivers/input/touchscreen/st77926_ts.c
-@@ -0,0 +1,247 @@
+@@ -0,0 +1,245 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * Sitronix ST77926 touch controller
@@ -178,13 +178,15 @@ index 000000000..229175d36
 +	bool checksum;
 +};
 +
-+static int st77926_read(struct st77926_ts *ts, u8 reg, u8 *buf, u16 len)
++/* register addresses have 16 bits, the high byte first */
++static int st77926_read(struct st77926_ts *ts, u16 reg, u8 *buf, u16 len)
 +{
++	u8 addr[2] = { reg >> 8, reg & 0xff };
 +	struct i2c_msg msgs[] = {
 +		{
 +			.addr = ts->client->addr,
-+			.len = 1,
-+			.buf = &reg,
++			.len = sizeof(addr),
++			.buf = addr,
 +		}, {
 +			.addr = ts->client->addr,
 +			.flags = I2C_M_RD,
@@ -278,7 +280,8 @@ index 000000000..229175d36
 +{
 +	struct device *dev = &client->dev;
 +	struct st77926_ts *ts;
-+	u8 id, misc, max, res[4];
++	u8 info[ST77926_REG_MAX_CONTACTS + 1], max;
++	const u8 *res;
 +	u16 max_x, max_y;
 +	int ret;
 +
@@ -295,28 +298,23 @@ index 000000000..229175d36
 +
 +	st77926_reset(ts);
 +
-+	ret = st77926_read(ts, ST77926_REG_CHIP_ID, &id, 1);
-+	if (ret)
-+		return dev_err_probe(dev, ret, "failed to read the chip ID\n");
-+
-+	ret = st77926_read(ts, ST77926_REG_RESOLUTION, res, sizeof(res));
-+	if (!ret)
-+		ret = st77926_read(ts, ST77926_REG_MAX_CONTACTS, &max, 1);
-+	if (!ret)
-+		ret = st77926_read(ts, ST77926_REG_MISC, &misc, 1);
++	/* the status block: firmware version, resolution, number of contacts */
++	ret = st77926_read(ts, ST77926_REG_FW_VERSION, info, sizeof(info));
 +	if (ret)
 +		return dev_err_probe(dev, ret,
 +				     "failed to read the configuration\n");
 +
++	max = info[ST77926_REG_MAX_CONTACTS];
 +	if (!max || max > ST77926_MAX_CONTACTS)
 +		max = ST77926_MAX_CONTACTS;
 +	ts->max_contacts = max;
-+	ts->checksum = misc & ST77926_MISC_CHECKSUM;
++	/* the vendor driver does not check the last byte of a report */
++	ts->checksum = false;
++	res = &info[ST77926_REG_RESOLUTION];
 +	max_x = (res[0] & ST77926_COORD_HIGH) << 8 | res[1];
 +	max_y = (res[2] & ST77926_COORD_HIGH) << 8 | res[3];
 +
-+	dev_dbg(dev, "chip ID %#x, %ux%u, %u contacts, checksum %s\n", id,
-+		max_x, max_y, max, ts->checksum ? "on" : "off");
++	dev_dbg(dev, "%ux%u, %u contacts\n", max_x, max_y, max);
 +
 +	ts->input = devm_input_allocate_device(dev);
 +	if (!ts->input)

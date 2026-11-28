@@ -6,7 +6,7 @@
 # 环境变量：
 #   QING_KERNEL=<bzImage 路径>   直接用现成的，不编
 #   QING_KERNEL=ubuntu           偷懒：从 Ubuntu 的内核包里抽一个通用内核（15 MB，几十秒）
-#   KERNEL_VERSION=v6.18         编哪个版本（默认 v6.18）
+#   KERNEL_VERSION=v7.3          编哪个版本（默认是 image/kernel-version.sh 里的，所有板子同一个，docs/adr/0059）
 #   KERNEL_SRC=<目录>            源码放哪（默认 <输出目录>/linux，没有就从 GitHub 浅克隆）
 #   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-7.2（2026-10-12 从 6.18 换的：这块屏的驱动 7.2 才有），
 #                                配置是 defconfig + qcom.config + prune.config + image/board/unoq/kernel.config，
@@ -20,7 +20,9 @@ set -euo pipefail
 OUT=${1:?输出目录}
 HERE=$(cd "$(dirname "$0")" && pwd)
 CONFIG=$HERE/kernel.config
-VERSION=${KERNEL_VERSION:-v6.18}
+# shellcheck source=kernel-version.sh
+. "$HERE/kernel-version.sh"
+VERSION=${KERNEL_VERSION:-$QING_LINUX_TAG}
 SRC=${KERNEL_SRC:-$HERE/out/linux}   # 源码树放在 qingos 的 image/out 下，不跟着输出目录走（QING_OUT）
 mkdir -p "$OUT"
 
@@ -68,6 +70,18 @@ if [ "${ARCH:-}" = arm64 ]; then
   exit 0
 fi
 
+# 已有的源码树是别的版本（换过 kernel-version.sh）：取要的那个版本换过去，旧的编译结果清掉。
+switch_version() {
+  [ -f "$1/Makefile" ] || return 0
+  local have
+  have=v$(sed -n 's/^VERSION = //p' "$1/Makefile" | head -1).$(sed -n 's/^PATCHLEVEL = //p' "$1/Makefile" | head -1)
+  [ "$have" = "$VERSION" ] && return 0
+  echo "   源码树是 $have，换成 $VERSION"
+  git -C "$1" fetch -q --depth 1 origin tag "$VERSION"
+  git -C "$1" checkout -q -f --detach "$VERSION"
+  git -C "$1" clean -q -fdx
+}
+
 if [ "${ARCH:-}" = armv7 ]; then
   if [ -f "$OUT/zImage" ]; then
     echo "   已有 $OUT/zImage（删掉它就会重做）"
@@ -75,6 +89,7 @@ if [ "${ARCH:-}" = armv7 ]; then
   fi
   SRC=$(realpath -m "$SRC")
   OUT=$(realpath -m "$OUT")
+  switch_version "$SRC"
   if [ ! -f "$SRC/Makefile" ]; then
     echo "   拉源码 linux $VERSION（浅克隆，约 300 MB）"
     git clone -q --depth 1 --branch "$VERSION" https://github.com/torvalds/linux "$SRC"
@@ -123,6 +138,7 @@ case "${QING_KERNEL:-}" in
     exit 0 ;;
 esac
 
+switch_version "$SRC"
 if [ ! -f "$SRC/Makefile" ]; then
   echo "   拉源码 linux $VERSION（浅克隆，约 300 MB）"
   git clone -q --depth 1 --branch "$VERSION" https://github.com/torvalds/linux "$SRC"

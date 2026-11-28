@@ -1837,3 +1837,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - qscreen 加了电子纸（`panel = "epaper"`）：只交变了的矩形，隔几次整屏刷一次。状态盘可以是回环设备上的镜像文件。
 - 没验：人看屏和手指点屏（会话看不到屏）、扫码以后的书架和读书、Wi‑Fi 连网。
 - dragon 问为什么是 7.1：电子纸驱动只在 akemnade 的 7.1 的树上。当晚把它取成一个补丁，挪到主线 7.3，和 musepipro 一个版本。四个补丁原样打上，真机上验过。
+- dragon 定：所有板子的内核统一（ADR 0059）。版本只写在 `image/kernel-version.sh`，现在是 7.3。
+  QEMU 从 6.18 换过去（x86、armv7 的冒烟验收和 6.18 上结果一样），rg34xxsp 从 7.2 换过去（编得过，没上板），unoq 只做了评估。
+  这台 Mac 上跑 `image/smoke.sh` 要先 `brew install coreutils e2fsprogs`，PATH 里加 `/opt/homebrew/opt/e2fsprogs/sbin`。

@@ -2,8 +2,10 @@
 # shellcheck disable=SC2034
 
 # 内核：主线 7.3，MUSE Pi Pro 的设备树（k1-musepi-pro.dts）在里面。从 GitHub 浅克隆（kernel.org 在有的网络里拿不到）。
-LINUX_GIT=https://github.com/torvalds/linux
-LINUX_TAG=v7.3
+# 版本号所有板子同一个，在 image/kernel-version.sh（docs/adr/0059）。
+. "$(dirname "${BASH_SOURCE[0]}")/../../kernel-version.sh"
+LINUX_GIT=$QING_LINUX_GIT
+LINUX_TAG=$QING_LINUX_TAG
 LINUX_DTB=spacemit/k1-musepi-pro.dtb
 
 # 引导链用厂商的：主线 U-Boot 的 SPL 还起不来（2026-11，只到 DDR 初始化）。

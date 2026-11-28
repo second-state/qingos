@@ -8,7 +8,8 @@
 - 分支 `claude/awesome-bouman-523a21`，PR longzhi/qingos#237。dragon 说先不合。要他说「合并」才合。
 - 设备：Kindle Paperwhite 第一代，Wi‑Fi 版。机身印 `EY21`，序列号前四位 `B024`，固件 5.3.3。
 - QingOS 这头做完的：架构 `armv7` 在 QEMU 里开机，验收过。app 用 Pulley 解释着跑。
-- 设备这头还没开始：没越狱，没备份，没接串口。
+- 设备这头：越狱和 hotfix 装好了（11-28 在 Kindle 根目录看到 `mkk`、`rp`、`libkh`）。USBNetwork 没装上，没备份，没接串口。
+- 越狱用的文件在 `~/kindle-pw1/files/`，dragon 的越狱记录里有校验和。
 
 ## 铁的规矩
 
@@ -20,12 +21,17 @@
 
 ## 接下来的顺序
 
-1. **越狱**（dragon 动手）。
-   - 2023 和 2025 年的两篇文章都在 5.3.3 上直接越狱：把越狱包拷进 Kindle 的根目录，重启或点「更新您的 Kindle」。
-   - 2013 年的帖子说 5.3.3 装不了。两种说法对不上，先照新的试。
-   - 越狱包的文件名和版本还没核对。先对着那两篇文章和 MobileRead 的帖子核对，再给 dragon 逐步的清单。
-   - dragon 以前试过一次，没成功。先问他：用的哪个文件，屏上出现了什么。
-2. **装 KUAL 和 USBNetwork**。装好后电脑经 USB 线 ssh 进 Kindle。
+1. **越狱**。做完了，dragon 在 2026-10-31 前后做的。
+   - 这台原来是 5.6.1.1，先降到 5.3.3。
+   - 越狱包是 NiLuJe 的 `kindle-5.4-jailbreak.zip`（MobileRead t=186645，管 5.0.x 到 5.4.4.2）。屏底出现 `**** JAILBREAK ****`。
+   - 2013 年说 5.3.3 装不了的帖子讲的是另一个包（ixtab 的 `kpw_jb.zip`）。两种说法不冲突。
+   - 2025 年那篇文章要付费才能读，没核对。
+   - 越狱后要先装 `Update_hotfix_universal.bin`，别的安装包才装得上。hotfix 已经装了。
+2. **装 USBNetwork**。装好后电脑经 USB 线 ssh 进 Kindle。
+   - 安装包是 `Update_usbnet_0.22.N_install_touch_pw.bin`。装 hotfix 以前它装不上，会被 Kindle 删掉。
+   - 11-28 看 Kindle 根目录：没有 `usbnet` 目录，也没有这个安装包。所以要再放一次，再点「更新您的 Kindle」。
+   - 装好后在搜索栏输入 `;un` 开 USB 网络。Kindle 是 192.168.15.244，Mac 的网卡手动设 192.168.15.201/24。
+   - KUAL 在 5.3.3 上可能起不来。备份只要 ssh，先不装它。
 3. **备份**。ssh 进去，`dd` 整个 eMMC（`/dev/mmcblk0`，2 GB 左右）到电脑上。备份完核对大小和校验和。
 4. **取硬件的信息**，写进调研：
    - `dmesg`、`/proc/cpuinfo`、`/proc/meminfo`、`/proc/cmdline`、分区表、出厂内核的版本。

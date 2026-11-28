@@ -1,0 +1,302 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mfd: mc13xxx: power key from the device tree, and power off
+
+The Kindle Paperwhite 1 has its power key on the MC13892, and turns off through it.
+
+- mc13783-pwrbutton only took platform data, and matched on the Linux interrupt number,
+  which is a virtual number now. It reads the "buttons" node, binds to "mc13892-pwrbutton",
+  and reports every enabled button from the sense register.
+- mc13xxx-core registers a power-off handler for "system-power-controller": clear WDIRESET,
+  then run the restart handlers. The SoC watchdog pulls WDI low; with WDIRESET clear the
+  PMIC turns off (the stock kernel does the same with the pad as a GPIO).
+
+Not sent upstream.
+---
+diff --git a/drivers/input/misc/mc13783-pwrbutton.c b/drivers/input/misc/mc13783-pwrbutton.c
+index cb781ce96..5e93afcf4 100644
+--- a/drivers/input/misc/mc13783-pwrbutton.c
++++ b/drivers/input/misc/mc13783-pwrbutton.c
+@@ -26,6 +26,8 @@
+ #include <linux/interrupt.h>
+ #include <linux/platform_device.h>
+ #include <linux/mfd/mc13783.h>
++#include <linux/mod_devicetable.h>
++#include <linux/of.h>
+ #include <linux/sched.h>
+ #include <linux/slab.h>
+ 
+@@ -37,12 +39,19 @@ struct mc13783_pwrb {
+ #define MC13783_PWRB_B3_POL_INVERT	(1 << 2)
+ 	int flags;
+ 	unsigned short keymap[3];
++	const struct mc13xxx_buttons_platform_data *pdata;
++	/* The interrupt and the sense bit of each button. */
++	int irq[3];
++	u32 sense[3];
++	bool enabled[3];
+ };
+ 
+ #define MC13783_REG_INTERRUPT_SENSE_1		5
+ #define MC13783_IRQSENSE1_ONOFD1S		(1 << 3)
+ #define MC13783_IRQSENSE1_ONOFD2S		(1 << 4)
+ #define MC13783_IRQSENSE1_ONOFD3S		(1 << 5)
++#define MC13892_IRQSENSE1_PWRON3S		(1 << 2)
++#define MC13892_IRQ_PWRON3			26
+ 
+ #define MC13783_REG_POWER_CONTROL_2		15
+ #define MC13783_POWER_CONTROL_2_ON1BDBNC	4
+@@ -55,31 +64,19 @@ struct mc13783_pwrb {
+ static irqreturn_t button_irq(int irq, void *_priv)
+ {
+ 	struct mc13783_pwrb *priv = _priv;
+-	int val;
++	int val, i;
+ 
+ 	mc13xxx_reg_read(priv->mc13783, MC13783_REG_INTERRUPT_SENSE_1, &val);
+ 
+-	switch (irq) {
+-	case MC13783_IRQ_ONOFD1:
+-		val = val & MC13783_IRQSENSE1_ONOFD1S ? 1 : 0;
+-		if (priv->flags & MC13783_PWRB_B1_POL_INVERT)
+-			val ^= 1;
+-		input_report_key(priv->pwr, priv->keymap[0], val);
+-		break;
+-
+-	case MC13783_IRQ_ONOFD2:
+-		val = val & MC13783_IRQSENSE1_ONOFD2S ? 1 : 0;
+-		if (priv->flags & MC13783_PWRB_B2_POL_INVERT)
+-			val ^= 1;
+-		input_report_key(priv->pwr, priv->keymap[1], val);
+-		break;
+-
+-	case MC13783_IRQ_ONOFD3:
+-		val = val & MC13783_IRQSENSE1_ONOFD3S ? 1 : 0;
+-		if (priv->flags & MC13783_PWRB_B3_POL_INVERT)
+-			val ^= 1;
+-		input_report_key(priv->pwr, priv->keymap[2], val);
+-		break;
++	for (i = 0; i < 3; i++) {
++		int down;
++
++		if (!priv->enabled[i])
++			continue;
++		down = val & priv->sense[i] ? 1 : 0;
++		if (priv->flags & (1 << i))
++			down ^= 1;
++		input_report_key(priv->pwr, priv->keymap[i], down);
+ 	}
+ 
+ 	input_sync(priv->pwr);
+@@ -87,6 +84,65 @@ static irqreturn_t button_irq(int irq, void *_priv)
+ 	return IRQ_HANDLED;
+ }
+ 
++/* Read the "buttons" node of the PMIC (bindings/mfd/fsl,mc13xxx.yaml). */
++static const struct mc13xxx_buttons_platform_data *
++mc13783_pwrbutton_dt(struct platform_device *pdev)
++{
++	struct device_node *parent = pdev->dev.parent->of_node;
++	struct mc13xxx_buttons_platform_data *pdata;
++	struct device_node *buttons, *np;
++
++	if (!parent)
++		return NULL;
++	buttons = of_get_child_by_name(parent, "buttons");
++	if (!buttons)
++		return NULL;
++
++	pdata = devm_kzalloc(&pdev->dev, sizeof(*pdata), GFP_KERNEL);
++	if (!pdata) {
++		of_node_put(buttons);
++		return NULL;
++	}
++
++	for_each_child_of_node(buttons, np) {
++		u32 reg, code = KEY_POWER, ms = 30;
++		int flags = MC13783_BUTTON_ENABLE;
++
++		if (of_property_read_u32(np, "reg", &reg) || reg > 2)
++			continue;
++		of_property_read_u32(np, "linux,code", &code);
++		of_property_read_u32(np, "debounce-delay-ms", &ms);
++		if (ms >= 750)
++			flags |= MC13783_BUTTON_DBNC_750MS;
++		else if (ms >= 150)
++			flags |= MC13783_BUTTON_DBNC_150MS;
++		else if (ms >= 30)
++			flags |= MC13783_BUTTON_DBNC_30MS;
++		if (of_property_read_bool(np, "active-low"))
++			flags |= MC13783_BUTTON_POL_INVERT;
++		if (of_property_read_bool(np, "fsl,enable-reset"))
++			flags |= MC13783_BUTTON_RESET_EN;
++
++		switch (reg) {
++		case 0:
++			pdata->b1on_flags = flags;
++			pdata->b1on_key = code;
++			break;
++		case 1:
++			pdata->b2on_flags = flags;
++			pdata->b2on_key = code;
++			break;
++		case 2:
++			pdata->b3on_flags = flags;
++			pdata->b3on_key = code;
++			break;
++		}
++	}
++	of_node_put(buttons);
++
++	return pdata;
++}
++
+ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ {
+ 	const struct mc13xxx_buttons_platform_data *pdata;
+@@ -97,6 +153,8 @@ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ 	int reg = 0;
+ 
+ 	pdata = dev_get_platdata(&pdev->dev);
++	if (!pdata)
++		pdata = mc13783_pwrbutton_dt(pdev);
+ 	if (!pdata) {
+ 		dev_err(&pdev->dev, "missing platform data\n");
+ 		return -ENODEV;
+@@ -121,6 +179,21 @@ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ 
+ 	priv->pwr = pwr;
+ 	priv->mc13783 = mc13783;
++	priv->pdata = pdata;
++	priv->irq[0] = MC13783_IRQ_ONOFD1;
++	priv->irq[1] = MC13783_IRQ_ONOFD2;
++	priv->irq[2] = MC13783_IRQ_ONOFD3;
++	priv->sense[0] = MC13783_IRQSENSE1_ONOFD1S;
++	priv->sense[1] = MC13783_IRQSENSE1_ONOFD2S;
++	priv->sense[2] = MC13783_IRQSENSE1_ONOFD3S;
++	if (platform_get_device_id(pdev)->driver_data) {
++		/* MC13892: PWRON3 is bit 2 of interrupt status 1, not bit 5. */
++		priv->irq[2] = MC13892_IRQ_PWRON3;
++		priv->sense[2] = MC13892_IRQSENSE1_PWRON3S;
++	}
++	priv->enabled[0] = pdata->b1on_flags & MC13783_BUTTON_ENABLE;
++	priv->enabled[1] = pdata->b2on_flags & MC13783_BUTTON_ENABLE;
++	priv->enabled[2] = pdata->b3on_flags & MC13783_BUTTON_ENABLE;
+ 
+ 	mc13xxx_lock(mc13783);
+ 
+@@ -173,7 +246,7 @@ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ 		if (pdata->b3on_flags & MC13783_BUTTON_RESET_EN)
+ 			reg |= MC13783_POWER_CONTROL_2_ON3BRSTEN;
+ 
+-		err = mc13xxx_irq_request(mc13783, MC13783_IRQ_ONOFD3,
++		err = mc13xxx_irq_request(mc13783, priv->irq[2],
+ 					  button_irq, "b3on", priv);
+ 		if (err) {
+ 			dev_dbg(&pdev->dev, "Can't request irq: %d\n", err);
+@@ -208,7 +281,7 @@ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ 	mc13xxx_lock(mc13783);
+ 
+ 	if (pdata->b3on_flags & MC13783_BUTTON_ENABLE)
+-		mc13xxx_irq_free(mc13783, MC13783_IRQ_ONOFD3, priv);
++		mc13xxx_irq_free(mc13783, priv->irq[2], priv);
+ 
+ free_irq_b2:
+ 	if (pdata->b2on_flags & MC13783_BUTTON_ENABLE)
+@@ -231,14 +304,12 @@ static int mc13783_pwrbutton_probe(struct platform_device *pdev)
+ static void mc13783_pwrbutton_remove(struct platform_device *pdev)
+ {
+ 	struct mc13783_pwrb *priv = platform_get_drvdata(pdev);
+-	const struct mc13xxx_buttons_platform_data *pdata;
+-
+-	pdata = dev_get_platdata(&pdev->dev);
++	const struct mc13xxx_buttons_platform_data *pdata = priv->pdata;
+ 
+ 	mc13xxx_lock(priv->mc13783);
+ 
+ 	if (pdata->b3on_flags & MC13783_BUTTON_ENABLE)
+-		mc13xxx_irq_free(priv->mc13783, MC13783_IRQ_ONOFD3, priv);
++		mc13xxx_irq_free(priv->mc13783, priv->irq[2], priv);
+ 	if (pdata->b2on_flags & MC13783_BUTTON_ENABLE)
+ 		mc13xxx_irq_free(priv->mc13783, MC13783_IRQ_ONOFD2, priv);
+ 	if (pdata->b1on_flags & MC13783_BUTTON_ENABLE)
+@@ -250,7 +321,15 @@ static void mc13783_pwrbutton_remove(struct platform_device *pdev)
+ 	kfree(priv);
+ }
+ 
++static const struct platform_device_id mc13783_pwrbutton_ids[] = {
++	{ "mc13783-pwrbutton", 0 },
++	{ "mc13892-pwrbutton", 1 },
++	{ }
++};
++MODULE_DEVICE_TABLE(platform, mc13783_pwrbutton_ids);
++
+ static struct platform_driver mc13783_pwrbutton_driver = {
++	.id_table	= mc13783_pwrbutton_ids,
+ 	.probe		= mc13783_pwrbutton_probe,
+ 	.remove		= mc13783_pwrbutton_remove,
+ 	.driver		= {
+diff --git a/drivers/mfd/mc13xxx-core.c b/drivers/mfd/mc13xxx-core.c
+index 786eab3b2..97ea29e98 100644
+--- a/drivers/mfd/mc13xxx-core.c
++++ b/drivers/mfd/mc13xxx-core.c
+@@ -8,10 +8,12 @@
+  */
+ 
+ #include <linux/bitfield.h>
++#include <linux/delay.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/of_device.h>
+ #include <linux/platform_device.h>
++#include <linux/reboot.h>
+ #include <linux/mfd/core.h>
+ 
+ #include "mc13xxx.h"
+@@ -419,6 +421,31 @@ static inline int mc13xxx_probe_flags_dt(struct mc13xxx *mc13xxx)
+ }
+ #endif
+ 
++/*
++ * Power off (property "system-power-controller").
++ * With WDIRESET set, a low level on the WDI pin resets the board. With it clear, the same
++ * level turns the board off. The SoC watchdog drives the WDI pin, and its restart handler
++ * pulls the pin low. So: clear the bit while SPI can still sleep, then run the restart handlers.
++ */
++static int mc13xxx_power_off_prepare(struct sys_off_data *data)
++{
++	struct mc13xxx *mc13xxx = data->cb_data;
++
++	mc13xxx_lock(mc13xxx);
++	mc13xxx_reg_rmw(mc13xxx, MC13XXX_PWRCTRL, MC13XXX_PWRCTRL_WDIRESET, 0);
++	mc13xxx_unlock(mc13xxx);
++
++	return NOTIFY_DONE;
++}
++
++static int mc13xxx_power_off(struct sys_off_data *data)
++{
++	do_kernel_restart(NULL);
++	mdelay(2000);
++
++	return NOTIFY_DONE;
++}
++
+ int mc13xxx_common_init(struct device *dev)
+ {
+ 	struct mc13xxx_platform_data *pdata = dev_get_platdata(dev);
+@@ -494,6 +521,15 @@ int mc13xxx_common_init(struct device *dev)
+ 	if (mc13xxx->flags & MC13XXX_USE_RTC)
+ 		mc13xxx_add_subdevice(mc13xxx, "%s-rtc");
+ 
++	if (device_property_read_bool(dev, "system-power-controller")) {
++		devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
++					      SYS_OFF_PRIO_DEFAULT,
++					      mc13xxx_power_off_prepare, mc13xxx);
++		devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF,
++					      SYS_OFF_PRIO_DEFAULT,
++					      mc13xxx_power_off, mc13xxx);
++	}
++
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(mc13xxx_common_init);

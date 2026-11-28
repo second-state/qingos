@@ -41,12 +41,56 @@ pub async fn serve() -> Result<()> {
     crate::ifconfig::up(&ifname)?;
     crate::ifconfig::set_addr(&ifname, ADDR, MASK)?;
     eprintln!("[net] 调试线：{ifname} 是 {ADDR}，电脑接上线开 http://{ADDR}/");
+    if let Some(proxy) = crate::dev_proxy() {
+        eprintln!("[net] 借电脑的网：联网走调试线上的代理 {proxy}（开发者模式）");
+        tokio::spawn(host_clock(proxy));
+    }
     crate::dhcp::serve(&ifname, ADDR, false).await
+}
+
+/// 借电脑的网时对时：问代理现在几点。设备的时钟从 1970 年走起，不对时验不了证书。问到以后每小时再问一次。
+async fn host_clock(proxy: String) {
+    loop {
+        match ask_host_time(&proxy).await {
+            Ok(unix) => {
+                let t = crate::sntp::set_from_host(unix);
+                eprintln!("[net] 时间：调试线上的电脑给的，本机差 {:+.0} 秒{}", t.offset_secs, if t.clock_set { "，已拨准" } else { "，时钟没拨" });
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+            // 电脑那头的代理可能还没起：过一会儿再问。
+            Err(_) => tokio::time::sleep(Duration::from_secs(5)).await,
+        }
+    }
+}
+
+/// `GET http://qing.time/`，代理自己回，带一个 `X-Unix-Time: <秒>` 的头。走明文：这时候时钟不对，TLS 用不了。
+async fn ask_host_time(proxy: &str) -> Result<f64> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let addr = proxy.trim_start_matches("http://").trim_end_matches('/');
+    let mut s = tokio::time::timeout(Duration::from_secs(5), tokio::net::TcpStream::connect(addr)).await??;
+    s.write_all(b"GET http://qing.time/ HTTP/1.1\r\nHost: qing.time\r\nConnection: close\r\n\r\n").await?;
+    let mut buf = Vec::new();
+    let _ = tokio::time::timeout(Duration::from_secs(5), s.read_to_end(&mut buf)).await;
+    parse_host_time(&String::from_utf8_lossy(&buf)).ok_or_else(|| anyhow::anyhow!("代理没给时间"))
+}
+
+fn parse_host_time(reply: &str) -> Option<f64> {
+    let head = reply.split("\r\n\r\n").next()?;
+    let v = head.lines().find_map(|l| l.split_once(':').filter(|(k, _)| k.trim().eq_ignore_ascii_case("x-unix-time")).map(|(_, v)| v.trim().to_string()))?;
+    // 2025 年以前的不会是真的。
+    v.parse::<f64>().ok().filter(|t| *t > 1_735_689_600.0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_time_is_read_from_the_header() {
+        assert_eq!(parse_host_time("HTTP/1.1 200 OK\r\nX-Unix-Time: 1795860000\r\nContent-Length: 0\r\n\r\n"), Some(1795860000.0));
+        assert_eq!(parse_host_time("HTTP/1.1 200 OK\r\nx-unix-time: 12\r\n\r\n"), None, "太早的不要");
+        assert_eq!(parse_host_time("HTTP/1.1 502 Bad Gateway\r\n\r\n"), None);
+    }
 
     #[test]
     fn only_the_gadget_side_counts() {

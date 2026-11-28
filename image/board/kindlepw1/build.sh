@@ -6,7 +6,7 @@
 #   image/board/kindlepw1/build.sh <输出目录>
 #
 # 环境变量：
-#   KERNEL_SRC=<目录>   内核源码（默认 <输出目录>/linux，没有就浅克隆 akemnade/linux 的 kobo/drm-merged-7.1）
+#   KERNEL_SRC=<目录>   内核源码（默认 <输出目录>/linux，没有就浅克隆主线的 v7.3）
 #   EPDC_FW=<文件>      这台设备的波形文件（出厂系统的 /var/local/eink/panel/*.wrf）。每台不一样，不进仓库。
 #   WIFI_FW=<目录>      AR6003 的固件目录，里面是 ath6k/AR6003/hw2.1.1/。从出厂系统取，不进仓库。
 #   BUSYBOX=<文件>      静态的 armhf busybox
@@ -18,8 +18,8 @@ SRC=${KERNEL_SRC:-$OUT/linux}
 : "${EPDC_FW:?要这台设备的波形文件}" "${WIFI_FW:?要 AR6003 的固件目录}" "${BUSYBOX:?要静态的 armhf busybox}"
 mkdir -p "$OUT"
 if [ ! -f "$SRC/Makefile" ]; then
-  echo "   拉源码 akemnade/linux kobo/drm-merged-7.1（主线 7.1 加电子纸驱动 mxc-epdc）"
-  git clone -q --depth 1 --branch kobo/drm-merged-7.1 https://github.com/akemnade/linux.git "$SRC"
+  echo "   拉源码：主线 v7.3（电子纸驱动在 patches/0001 里）"
+  git clone -q --depth 1 --branch v7.3 https://github.com/torvalds/linux.git "$SRC"
 fi
 cd "$SRC"
 for p in "$HERE"/patches/*.patch; do

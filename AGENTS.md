@@ -64,7 +64,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
   app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。
   设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在私有仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
-  11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.1 加 akemnade 的电子纸驱动，从出厂系统里经 kexec 起来，不写出厂的分区。
+  11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.3 加电子纸驱动 mxc-epdc（主线没有，补丁取自 akemnade 的树），从出厂系统里经 kexec 起来，不写出厂的分区。
   电子纸、触摸、Wi‑Fi 芯片、eMMC、调试线都认到，QingOS 画出了页，微信读书 app 走到了扫码登录。小屏认电子纸：`[screen] panel = "epaper"`。
   没验的：人看屏和手指点屏、Wi‑Fi 连网、电池和电源键。现状和下一步在 vibepaper 的 AGENTS.md。调研在 docs/research/kindle-2026-11-28.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。

@@ -1,8 +1,9 @@
 # 板子 kindlepw1：Kindle Paperwhite 第一代
 
 2012 年的 Kindle Paperwhite（机身印 `EY21`，板名 YOSHIME，i.MX50，256 MB）。
-内核是主线 7.1 加 Andreas Kemnade 的电子纸驱动（`akemnade/linux` 的 `kobo/drm-merged-7.1`），不用厂商内核。
-2026-11-28 在真机上起来：电子纸、触摸、Wi‑Fi 芯片、eMMC、USB 调试线都认到，QingOS 画出了家和 app 的页。
+内核是主线 7.3 加四个补丁，不用厂商内核。和板子 musepipro 是同一个版本。
+主线没有 i.MX 电子纸控制器的驱动。`patches/0001` 是 Andreas Kemnade 的那一份，从他的树 `akemnade/linux` 的 `kobo/drm-merged-7.1` 原样取出来。
+2026-11-28 在真机上起来（先用 7.1 调通，同一天挪到 7.3，补丁没改就编过了）：电子纸、触摸、Wi‑Fi 芯片、eMMC、USB 调试线都认到，QingOS 画出了家和 app 的页。
 产品是 VibePaper，在 longzhi/vibepaper。越狱、备份、芯片的记录在那个仓库的 docs/。
 
 ## 怎么起来
@@ -26,9 +27,10 @@
 |---|---|
 | `imx50-amazon-celeste.dts` | 设备树 |
 | `kernel.config` | 接在 `imx_v6_v7_defconfig` 后面的配置 |
-| `patches/0001` | i.MX50 的电子纸时钟。主线的时钟驱动没有它们 |
-| `patches/0002` | 电子纸驱动支持第一代控制器（i.MX50 的 EPDC v1） |
-| `patches/0003` | 把内核日志写进出厂内核会打印的那块内存 |
+| `patches/0001` | 电子纸驱动 mxc-epdc，akemnade 的原样。主线没有 |
+| `patches/0002` | i.MX50 的电子纸时钟。主线的时钟驱动没有它们 |
+| `patches/0003` | 电子纸驱动支持第一代控制器（i.MX50 的 EPDC v1） |
+| `patches/0004` | 把内核日志写进出厂内核会打印的那块内存 |
 | `stage1/init` | 第一段引导 |
 | `kexec/kload.c` | 把 `boot.img` 交给 kexec 模块的小程序。不带 C 库，用内核的 nolibc 编 |
 | `build.sh` | 出 `boot.img` |
@@ -47,7 +49,7 @@ EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> BUSYBOX=<静态的 armhf busybox
 
 ## 没有串口时怎么看日志
 
-出厂内核把最后 16 KB 内存留作「看门狗复位后要打印的日志」。`patches/0003` 让主线内核也往那里写。
+出厂内核把最后 16 KB 内存留作「看门狗复位后要打印的日志」。`patches/0004` 让主线内核也往那里写。
 主线内核死了以后，看门狗复位，出厂系统开机时把这段日志打进 `/var/log/messages`，每行前面有 `# `。只有最后 168 行。
 
 ## 看门狗

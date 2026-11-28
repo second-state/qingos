@@ -960,7 +960,8 @@ fn block_devices() -> Vec<String> {
     };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk");
+        // loop：状态盘是别的文件系统里的一个镜像文件时，引导那一段先把它接成回环设备（板子 kindlepw1）。
+        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk") || name.starts_with("loop");
         if ok && !name.contains("boot") && !name.contains("rpmb") {
             v.push(format!("/dev/{name}"));
         }

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Stage 1: read the QingOS root file system from the Kindle user partition into RAM, then switch to it.
 # The kernel image stays small (the stock kexec loads it in a few seconds) and the system comes from the eMMC.
-# Nothing is written to the eMMC here: the user partition is mounted read-only.
+# The user partition is mounted read-only, unless it holds a state disk image (see below).
 export PATH=/bin:/sbin
 mount -t proc proc /proc
 mount -t sysfs sys /sys
@@ -28,8 +28,16 @@ cd /newroot
 zcat /us/vp/rootfs.cpio.gz | cpio -idm 2>/dev/null || fail "unpack"
 mkdir -p lib && cp -a /lib/firmware lib/ 2>/dev/null
 cd /
-umount /us
-losetup -d /dev/loop0
+# State disk: an ext4 image file on the user partition (label qing-state). qinit finds it by its label.
+# The user partition stays mounted, now writable. Only the blocks of that one file are written.
+if [ -f /us/vp/state.img ] && mount -o remount,rw /us; then
+  losetup /dev/loop1 /us/vp/state.img && say "state disk: /vp/state.img on /dev/loop1"
+  mkdir -p /newroot/us
+  mount -o move /us /newroot/us
+else
+  umount /us
+  losetup -d /dev/loop0
+fi
 [ -x /newroot/init ] || fail "no /init in the root file system"
 say "root file system unpacked, switching"
 umount /proc /sys 2>/dev/null

@@ -20,6 +20,9 @@ if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = aarch64 ]; then
 elif [ "${ARCH:-}" = riscv64 ]; then
   OUT=${QING_OUT:-image/out/musepipro}
   [ -f "$OUT/Image" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=riscv64 image/build.sh" >&2; exit 2; }
+elif [ "${ARCH:-}" = armv7 ]; then
+  OUT=${QING_OUT:-image/out/armv7}
+  [ -f "$OUT/zImage" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 ARCH=armv7 image/build.sh" >&2; exit 2; }
 else
   OUT=image/out
   [ -f "$OUT/vmlinuz" ] && [ -f "$OUT/initramfs.cpio.gz" ] || { echo "先跑 image/build.sh" >&2; exit 2; }
@@ -269,7 +272,8 @@ if [ -n "$DEV" ]; then expect_con '没有摄像头'; else expect_con '要开发�
 expect_con '要写 card,dev'
 expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set":true,"value":"小明的手机"'
 # 板子的配置不写所在地：第一次开机是没设的；QEMU 的配置给了北京
-if [ "$OUT" != image/out ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
+# armv7 没有板子，用的是机型 qemu 的配置
+if [ "$OUT" != image/out ] && [ "${ARCH:-}" != armv7 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
 expect_con '{"label":"杭州 · 浙江 · 中国","ok":true}'
 expect_con '"error":"要地名和经纬度"'
 expect "在控制台设了家在哪：杭州 · 浙江 · 中国"
@@ -280,7 +284,8 @@ expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
 expect "清单加了牛奶"
 echo "== 触摸：屏上点 A 算人在场（virtio-tablet → evdev）"
-expect "触摸 /dev/input/event0"
+# armv7 的 virt 上键盘排在前面，触摸是 event1
+if [ "${ARCH:-}" = armv7 ]; then expect "触摸 /dev/input/event1"; else expect "触摸 /dev/input/event0"; fi
 expect "要用你的航空账户查里程，允许吗"
 expect "查了航空里程：23450"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"

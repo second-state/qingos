@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-11-27）
+## 现在到哪了（2026-11-28）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -61,6 +61,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
   orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型；产品和实现都由 claude.ai 的会话「儿童AI对话学习硬件」在做）。
   orakimini 的远端是私有仓库 longzhi/orakimini，vibestudy 还没有远端；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
+- **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
+  app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。
+  下一步等 dragon 给 Kindle 的型号和固件版本，再定引导、内核、电子纸。调研和顺序在 docs/research/kindle-2026-11-28.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
 - **系统 agent**（ADR 0013、0053）：11-22 重新设计，写在 ADR 0053：会话只有一份记录、回合能取消、记忆分类别、Skill、产品的差别写在 agent 包里。

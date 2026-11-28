@@ -1809,3 +1809,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 ## 2026-11-27 压缩用真模型验过
 
 - 开发机上用 Haiku 验了 ADR 0053 第 2 步的压缩。看到一处毛病：使用者说「不用记下来」的事，摘要里丢了。改了压缩的提示词，再验对了。细节在 ADR 0053 最后一段补记。
+
+## 2026-11-28 QingOS 在 QEMU 的 armv7 里开机了
+
+- 起因：dragon 要在一台老 Kindle（32 位 ARM）上跑 QingOS。型号还不知道。调研在 docs/research/kindle-2026-11-28.md。
+- 加了第四种架构 `armv7`：`ARCH=armv7 image/docker/build.sh`、`ARCH=armv7 image/smoke.sh`。没有板子，只在 QEMU 的 virt 里跑，机型用 `qemu`。
+- app 在 armv7 上解释着跑（wasmtime 的 Pulley）：Cranelift 没有 32 位 ARM 的后端。Mac 上量，比本机码慢 15 到 38 倍。
+- 改了三处假定 64 位的代码（qscreen 的 `ioctl` 请求号和 `input_event` 的长度，qmcp 的 seccomp 架构号）。
+- 内存：整个系统用 48 MB 左右，给 64 MB 也能开机、跑回合。
+- 坑：32 位的内核要开 `CONFIG_COMPAT_32BIT_TIME`，不开 qinit 一睡就崩。
+- 看到一处旧的：`image/smoke.sh` 还在等「[family] tick 1」，家庭时光屏已经搬出仓库，这一项在哪种架构上都不会过。没改。
+- 没做：电子纸、真机、设备上从 `.wasm` 编字节码、工作区。下一步等 dragon 给型号。
+

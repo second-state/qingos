@@ -76,10 +76,22 @@ fn tool_error(text: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
-/// 大脑回的 `{"ok","summary","result"}` 变成 MCP 的结果。结果里有 `text` 的（日志、快照）直接给文字，别的给 JSON。
+/// 大脑回的 `{"ok","summary","result"}` 变成 MCP 的结果。结果里有 `text` 的（日志、快照）直接给文字，
+/// 有 `image` 的（截屏）给 MCP 的图片，别的给 JSON。
 fn tool_result(r: &Value) -> Value {
     if r["ok"] != true {
         return tool_error(r["error"].as_str().unwrap_or("没做成"));
+    }
+    let img = &r["result"]["image"];
+    if let (Some(mime), Some(data)) = (img["mime"].as_str(), img["data"].as_str()) {
+        // 图只放一份：structuredContent 里不再带 base64。
+        return json!({
+            "content": [
+                { "type": "image", "mimeType": mime, "data": data },
+                { "type": "text", "text": r["summary"].as_str().unwrap_or("") }
+            ],
+            "isError": false
+        });
     }
     let text = match r["result"]["text"].as_str() {
         Some(t) => t.to_string(),
@@ -106,5 +118,15 @@ mod tests {
         let r = tool_result(&json!({ "ok": false, "error": "dev不能重启设备。" }));
         assert_eq!(r["isError"], true);
         assert_eq!(r["content"][0]["text"], "dev不能重启设备。");
+    }
+
+    #[test]
+    fn tool_result_gives_image() {
+        let r = tool_result(&json!({ "ok": true, "summary": "截了屏（5 字节）", "result": { "image": { "mime": "image/png", "data": "aGVsbG8=" }, "bytes": 5 } }));
+        assert_eq!(r["content"][0]["type"], "image");
+        assert_eq!(r["content"][0]["mimeType"], "image/png");
+        assert_eq!(r["content"][0]["data"], "aGVsbG8=");
+        assert_eq!(r["content"][1]["text"], "截了屏（5 字节）");
+        assert!(r.get("structuredContent").is_none());
     }
 }

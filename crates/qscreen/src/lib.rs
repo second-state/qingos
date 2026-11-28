@@ -1508,7 +1508,7 @@ impl Face {
                             if v.toast.is_some_and(|(_, until)| until <= Instant::now()) {
                                 v.toast = None;
                             }
-                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::brightness(&v))
+                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::light(&v, epaper))
                         };
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
@@ -1576,7 +1576,7 @@ impl Face {
                         qcore::canvas::set_scene(view::scene_of(&v), v.night);
                         v.character_live = v.character.as_deref().is_some_and(qcore::canvas::allowed);
                         if let Some(b) = backlight.as_mut() {
-                            b.set(view::brightness(&v));
+                            b.set(view::light(&v, epaper));
                         }
                         let clock = chrono_clock();
                         // 设置页的数据：进设置页时读一次，之后每两秒读一次。
@@ -1663,7 +1663,7 @@ impl Face {
                                 }
                             }
                             // 背光调过了就不再压暗。坐标有夜里那份：照它画，不再整体压暗。
-                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
+                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::light(&v, epaper) };
                             let shown: &[u8] = if px > 1 {
                                 let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
                                 upscale(q.pixels(), sw, sh, px as usize, size.0 as usize, &mut big);

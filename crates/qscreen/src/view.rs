@@ -2383,6 +2383,15 @@ pub(crate) fn brightness(v: &View) -> f32 {
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
 }
 
+/// 电子纸的前光：没人碰也不调暗。读书时人很久不碰屏；纸上的字不靠光也在，光暗了只是看不清。
+/// 2026-11-28 在 Kindle 上：夜里半分钟没碰，前光降到 5%，看起来就是灭了。人调的亮度和合盖照旧。
+pub(crate) fn light(v: &View, epaper: bool) -> f32 {
+    if epaper && !v.lid_closed {
+        return v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
+    }
+    brightness(v)
+}
+
 /// 合上、打开盖子（ADR 0030 第 22 条）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
 /// 打开接着玩，不叠菜单层。不在整屏页上也一样黑屏、点亮。
 pub(crate) fn set_lid(v: &mut View, closed: bool) {
@@ -7280,6 +7289,8 @@ mod tests {
         dim(&mut v, true);
         assert!(v.night && !v.day_dim);
         assert_eq!(brightness(&v), 0.05, "夜里");
+        assert_eq!(light(&v, true), 1.0, "电子纸的前光夜里也不调暗");
+        assert_eq!(light(&v, false), 0.05);
         // 有人走近、要人的卡、系统画面：全亮。
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         dim(&mut v, false);

@@ -13,7 +13,13 @@ linker = "riscv64-linux-gnu-gcc"
 # 这个目标默认不静态链接（aarch64、x86_64 的默认是）：不写就链到 glibc，libm 的函数找不到（2026-11-22，rustc 1.99）。
 rustflags = ["-C", "target-feature=+crt-static"]
 
+# armv7（32 位 ARM）：先只在 QEMU 的 virt 里验。
+[target.armv7-unknown-linux-musleabihf]
+linker = "arm-linux-gnueabihf-gcc"
+
 [env]
+CC_armv7_unknown_linux_musleabihf = "armv7-linux-musl-cc"
+AR_armv7_unknown_linux_musleabihf = "armv7-linux-musl-ar"
 CC_aarch64_unknown_linux_musl = "aarch64-linux-musl-cc"
 AR_aarch64_unknown_linux_musl = "aarch64-linux-musl-ar"
 CC_x86_64_unknown_linux_musl = "x86_64-linux-musl-cc"

@@ -10,6 +10,8 @@ fn main() -> anyhow::Result<()> {
     let target = args.get(3).map(String::as_str);
     let out = match target {
         Some(t) if t.starts_with("riscv64") => riscv64(&wasm, t)?,
+        // 32 位 ARM：Cranelift 没有它的后端，编不出本机码。编成 Pulley（wasmtime 自带的解释器）的字节码，设备上解释着跑。
+        Some(t) if t.starts_with("armv7") => qfull::precompile(&wasm, Some("pulley32"))?,
         _ => qfull::precompile(&wasm, target)?,
     };
     std::fs::write(output, out)?;

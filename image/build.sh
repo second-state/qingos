@@ -7,6 +7,8 @@
 #   PRODUCT=../family-moments/display/product image/build.sh   # 出一个产品的镜像：机型的配置后面接上产品目录的 qing.toml
 #   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/build.sh   # 机型和产品在产品自己的仓库里（ADR 0047）
+#   ARCH=armv7 image/build.sh      # 32 位 ARM，只给 QEMU 的 virt：要 rustup target add armv7-unknown-linux-musleabihf、
+#                                  # gcc-arm-linux-gnueabihf；产物在 image/out/armv7/，机型默认 qemu
 #   ARCH=riscv64 image/build.sh    # 板子 MUSE Pi Pro（image/board/musepipro）：要 rustup target add riscv64gc-unknown-linux-musl、
 #                                  # gcc-riscv64-linux-gnu；产物在 image/out/musepipro/，机型默认 musepi
 #
@@ -29,6 +31,11 @@ elif [ "${ARCH:-}" = riscv64 ]; then
   BOARD=${BOARD:-musepipro}
   OUT=${QING_OUT:-image/out/$BOARD}
   MACHINE=${MACHINE:-musepi}
+elif [ "${ARCH:-}" = armv7 ]; then
+  # 32 位 ARM：没有板子，只在 QEMU 的 virt 里跑。机型用 qemu。app 不编本机码，编成 Pulley 的字节码（crates/qmcp/src/bin/compile.rs）。
+  TARGET=armv7-unknown-linux-musleabihf
+  OUT=${QING_OUT:-image/out/armv7}
+  MACHINE=${MACHINE:-qemu}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=${QING_OUT:-image/out}
@@ -505,6 +512,8 @@ fi
 echo "== 产物"
 if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = riscv64 ]; then
   ls -lh "$OUT/Image" "$OUT"/*.dtb "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
+elif [ "${ARCH:-}" = armv7 ]; then
+  ls -lh "$OUT/zImage" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
 else
   ls -lh "$OUT/vmlinuz" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
 fi

@@ -112,6 +112,7 @@ ADR 0040 定了 USB 串口给装 app 用，不给 shell。这份要一个串口�
 |---|---|---|---|
 | `qdb.log` | 读日志：这次开机的、上次开机的、哪一天的。能只要最后几行 | 本地 | 有（`/api/syslog`），包一层 |
 | `qdb.snapshot` | 系统现在的样子，那张写死的表 | 本地 | 有（`/api/debug`），包一层 |
+| `qdb.screen` | 截屏：屏上现在画的样子，回 MCP 的图片。没有屏的设备不登记 | 本地 | 有（`/api/screen`），包一层。2026-11-28 加的 |
 | `qdb.run` | 跑一条只读的命令（见上面第 3 条的 C） | 本地 | 没有 |
 | `qdb.push` | 推一个 app 的包 | 照 ADR 0034 | 有（`/api/apps/push`），包一层 |
 | `qdb.boot_once` | 把一套内核、initramfs、设备树写进另一个槽，下次开机只试它一次；起不来或者没在限定的时间里报到，自动回原来的槽 | 远端 | 没有。槽和次数是现成的（`boot.scr`、`qbootenv`） |
@@ -190,6 +191,7 @@ ADR 0040 定了 USB 串口给装 app 用，不给 shell。这份要一个串口�
 | 3 网卡 | `crates/qnet/src/usbline.rs`：给调试线的网卡配 `192.168.7.1`，给电脑发地址，不给网关和 DNS。选有线网卡时跳过它 | 认网卡的那段有单元测试。**没上板子** |
 | 4 MCP 的入口 | 控制台的 `POST /mcp`（`crates/qconsole/src/mcp.rs`）；`qdb.log`、`qdb.snapshot`、`qdb.reboot`、`qdb.push`（`qdb.rs`）；守门人里 `agent:qdb` 和 `qdb.` 一一对应；开发者模式不再用固定口令 | 开发机上起运行时用 curl 走过：列工具、读日志、重启要按键、口令不对进不来、开发者模式关着时没有入口、人从手机端调不到 `qdb.`。**没在 QEMU 的镜像里、没在板子上验** |
 | 5 `qdb.run` | `crates/qmcp/src/qdbrun.rs`，隔离在 `isolate.rs`（`Confine::view`）。做法见下面「`qdb.run` 是怎么做的」 | 隔离的那组测试在有全部权能的 Linux 容器里以 root 跑过。QEMU 里的验收脚本是 `image/qdb-test.sh` |
+| 4b `qdb.screen` | 2026-11-28 加的，dragon 定的。包控制台的 `/api/screen`，结果是 MCP 的图片（`image/png`）。守门人的日志只记一句话，图不进日志。截到的是运行时画的那一帧，不是电子纸上实际显示的样子 | 单元测试。**没在 QEMU 的镜像里、没在板子上验** |
 | 6 `qdb.boot_once`、进 fastboot 的重启、`qdb.write` | 没做。`qdb.boot_once` 要的看门狗：K1 的驱动写了（`image/board/musepipro/patches/0017`），没上板子 | |
 
 和这份写的不一样的地方：

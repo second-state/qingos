@@ -11,6 +11,8 @@
 #   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-7.2（2026-10-12 从 6.18 换的：这块屏的驱动 7.2 才有），
 #                                配置是 defconfig + qcom.config + prune.config + image/board/unoq/kernel.config，
 #                                产物 <输出目录>/Image 和 qrb2210-arduino-imola.dtb；要 gcc-aarch64-linux-gnu
+#   ARCH=armv7                   32 位 ARM，只给 QEMU 的 virt：kernel.config 去掉 x86 的几项，接上 kernel-armv7.config，
+#                                产物 <输出目录>/zImage；要 gcc-arm-linux-gnueabihf
 #
 # 产物：<输出目录>/vmlinuz，约 2.6 MB。源码树和编译结果留在 KERNEL_SRC，改配置重编只要增量。
 
@@ -63,6 +65,39 @@ if [ "${ARCH:-}" = arm64 ]; then
     fi
   done
   echo "   Image $(du -h "$OUT/Image" | cut -f1)，$DTB $(du -h "$OUT/$DTB" | cut -f1)"
+  exit 0
+fi
+
+if [ "${ARCH:-}" = armv7 ]; then
+  if [ -f "$OUT/zImage" ]; then
+    echo "   已有 $OUT/zImage（删掉它就会重做）"
+    exit 0
+  fi
+  SRC=$(realpath -m "$SRC")
+  OUT=$(realpath -m "$OUT")
+  if [ ! -f "$SRC/Makefile" ]; then
+    echo "   拉源码 linux $VERSION（浅克隆，约 300 MB）"
+    git clone -q --depth 1 --branch "$VERSION" https://github.com/torvalds/linux "$SRC"
+  fi
+  export ARCH=arm CROSS_COMPILE=${CROSS_COMPILE:-arm-linux-gnueabihf-}
+  # 编在源码树外面：x86 的那份编在树里，两边不混。
+  B=$SRC/build-armv7
+  mkdir -p "$B"
+  # x86 才有的几项去掉（64 位、8250 串口、ACPI、PNP、KVM 客户机、CMOS 时钟），再接上 armv7 的。
+  grep -v -E '^CONFIG_(64BIT|SERIAL_8250|SERIAL_8250_CONSOLE|SERIAL_8250_PNP|PNP|PNPACPI|ACPI|X86_PM_TIMER|HYPERVISOR_GUEST|PARAVIRT|KVM_GUEST|RTC_DRV_CMOS)=' "$CONFIG" > "$B/qing.config"
+  cat "$HERE/kernel-armv7.config" >> "$B/qing.config"
+  echo "   配置：allnoconfig + kernel.config（去掉 x86 的）+ kernel-armv7.config"
+  make -s -C "$SRC" O="$B" KCONFIG_ALLCONFIG="$B/qing.config" allnoconfig
+  missing=0
+  for key in $(grep '^CONFIG_.*=y' "$B/qing.config" | sed 's/=y//'); do
+    grep -q "^$key=y" "$B/.config" || { echo "   没开上：$key" >&2; missing=1; }
+  done
+  [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
+  JOBS=${JOBS:-$(nproc)}
+  echo "   编译（-j$JOBS）"
+  make -s -C "$SRC" O="$B" -j"$JOBS" zImage
+  cp "$B/arch/arm/boot/zImage" "$OUT/zImage"
+  echo "   zImage $(du -h "$OUT/zImage" | cut -f1)，$(grep -c '=y' "$B/.config") 个选项"
   exit 0
 fi
 

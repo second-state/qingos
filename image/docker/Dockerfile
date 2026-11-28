@@ -27,5 +27,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc-riscv64-linux-gnu libc6-dev-riscv64-cross gdisk device-tree-compiler u-boot-tools \
     && rm -rf /var/lib/apt/lists/*
+# armv7（32 位 ARM，先只在 QEMU 的 virt 里验，docs/research/kindle-2026-11-28.md）：Rust 目标和链接用的 gcc。
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup target add armv7-unknown-linux-musleabihf
 ENV CARGO_TARGET_DIR=/work/target-linux
 WORKDIR /work

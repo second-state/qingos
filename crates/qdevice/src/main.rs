@@ -543,7 +543,12 @@ async fn main() -> Result<()> {
         let qdb_tools = if qcore::dev_mode() {
             let push = qconsole::qdb::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
             let run = qconsole::qdb::RunDeps { cfg: cfg.clone(), store: store.clone(), specs: specs.clone() };
-            let tools = qconsole::qdb::register(&registry, bus.clone(), push, run);
+            // 截屏和控制台的 /api/screen 用同一个。没有屏的设备不登记 qdb.screen。
+            #[cfg(feature = "screen")]
+            let shot = face.as_ref().map(|_| Arc::new(qscreen::snapshot_png) as qconsole::qdb::ScreenFn);
+            #[cfg(not(feature = "screen"))]
+            let shot: Option<qconsole::qdb::ScreenFn> = None;
+            let tools = qconsole::qdb::register(&registry, bus.clone(), push, run, shot);
             println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
             tools
         } else {

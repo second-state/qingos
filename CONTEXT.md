@@ -233,7 +233,7 @@ Qt 有个同名的工具（Qt Debug Bridge），不是它。
 设备的 USB‑C 口当 USB 设备用时，电脑上看到的那几样东西：两个串口和一块网卡。不靠 Wi‑Fi，不靠路由器。设备在线上的地址是 192.168.7.1。码客龙 Long Mini 上写了，还没上板子验（ADR 0055）。
 
 **调试工具**：
-开发者模式下运行时多出来的一组系统能力，名字以 `qdb.` 开头。给电脑上的 agent 查设备、换内核用。经控制台的 MCP 入口（`/mcp`）调，要控制台的口令，主体是 `agent:qdb`。设备自己的模型看不到它们。有了 `qdb.log`、`qdb.snapshot`、`qdb.reboot`、`qdb.push`、`qdb.run`（只读的命令）；`qdb.boot_once`、`qdb.write` 还没做（ADR 0055）。
+开发者模式下运行时多出来的一组系统能力，名字以 `qdb.` 开头。给电脑上的 agent 查设备、换内核用。经控制台的 MCP 入口（`/mcp`）调，要控制台的口令，主体是 `agent:qdb`。设备自己的模型看不到它们。有了 `qdb.log`、`qdb.snapshot`、`qdb.screen`（截屏）、`qdb.reboot`、`qdb.push`、`qdb.run`（只读的命令）；`qdb.boot_once`、`qdb.write` 还没做（ADR 0055）。
 
 ## 感知与输出
 

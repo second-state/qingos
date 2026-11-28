@@ -559,7 +559,8 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 `mcu_send`、`mcu_recv`、`body_task`、`body_target`、`body_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
-异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
+异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, headers, body_b64}` 或 `{…, error}`）。
+联网的回复里有响应头：`headers` 是 `[[名字, 值], …]`，同名的头各占一项。qapp 的 `Response` 还不带它，要读响应头的 app 直接用导入函数（vibepaper 仓库的 `apps/weread/src/net.rs` 是例子）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。
 摇杆是 `{kind: "stick", axes: [左x, 左y, 右x, 右y]}`。

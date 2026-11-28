@@ -97,6 +97,15 @@ pub async fn sync(servers: &[String], timeout: Duration) -> Result<TimeSync> {
     Err(last_err)
 }
 
+/// 借电脑的网时（[`crate::dev_proxy`]）NTP 出不去：时间是电脑给的，照它拨。准到一秒上下，够验证书用。
+pub fn set_from_host(unix: f64) -> TimeSync {
+    let offset = unix - unix_now();
+    let clock_set = set_clock(unix).is_ok();
+    let r = TimeSync { server: "调试线上的电脑".into(), offset_secs: offset, delay_secs: 0.0, now_unix: unix, clock_set };
+    *LAST.write().unwrap() = Some(r.clone());
+    r
+}
+
 fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

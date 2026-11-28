@@ -3174,6 +3174,9 @@ fn list_item_el(c: &Card, i: &qcore::card::ListItem, b: &mut B) -> El {
     El::col(vec![row, El::Divider])
 }
 
+/// 要人的卡是图卡时，图画多高。
+const FRONT_IMAGE_H: f32 = 340.0;
+
 /// 版面上要人的卡：浮在版面中间的一张大卡。上一行小字说谁、几点（强调色），
 /// 中间一行大字说什么，下面两个大按钮各占一半（远处看得清，走近一按就行）。
 /// `back`：收起按钮上的字。前台是页时收起回到页，叫「返回」。
@@ -3213,6 +3216,16 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
                 body_col.push(El::Space(0.0, 8.0));
             }
         }
+        CardBody::Image { mime, data, caption, .. } => {
+            // 图整张画：要人对着屏用的图（登录的二维码），卡盖着页时也要看得到。
+            if let Some(img) = decode_image(mime, data) {
+                body_col.push(El::Image { img, h: FRONT_IMAGE_H, radius: radius_s(), w: Len::Fill(1.0) });
+            }
+            if let Some(cp) = caption.as_ref().filter(|c| !c.is_empty()) {
+                body_col.push(El::Space(0.0, 14.0));
+                body_col.push(El::text(cp.clone(), TextStyle::new(body_size, body_color).lines(2)));
+            }
+        }
         _ => {
             let (h, body) = gist(c);
             body_col.push(El::text(h, TextStyle::new(head_size, head_color).bold().leading(1.2).lines(2)));
@@ -3235,6 +3248,7 @@ fn front_big(c: &Card, when: &str, b: &mut B, opened: bool, back: &str, style: O
     let body_h = match (&c.body, style) {
         // 一行一对：按对数留高（一对一行字加行间）。
         (CardBody::Kv { pairs, .. }, Some(_)) => pairs.len() as f32 * (fs_card_h() * 1.3 + 8.0) + 8.0,
+        (CardBody::Image { .. }, _) => FRONT_IMAGE_H + 14.0 + body_size * 1.4 * 2.0,
         (_, Some(_)) => head_size * 1.2 * head_lines + if body_size > 0.0 { body_size * 1.4 + 14.0 } else { 0.0 },
         (_, None) => 180.0,
     };
@@ -5720,6 +5734,32 @@ mod tests {
         }
     }
 
+
+    /// 把一个 app 交的页画成图，给写 app 的人看排得对不对。不给 QING_PAGE 就什么都不做。
+    /// `QING_PAGE=页.json QING_SHOTS=目录 QING_PAGE_SIZE=758x1024 cargo test -p qscreen app_page_from_file_renders`
+    /// 文件是 `{"page": 页, "card": 盖在页上的卡（可以没有）}`，存成 app-page.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn app_page_from_file_renders() {
+        let Ok(path) = std::env::var("QING_PAGE") else { return };
+        let _theme = theme_lock();
+        let v_json: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let page: qcore::page::Page = serde_json::from_value(v_json["page"].clone()).unwrap();
+        let (w, h) = std::env::var("QING_PAGE_SIZE").ok().and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((758, 1024));
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.fore = Some((page.from.clone(), page.ref_.clone()));
+        v.pages.push(page);
+        if let Ok(card) = serde_json::from_value::<Card>(v_json["card"].clone()) {
+            v.front = Some(Shown { card, at: Instant::now(), when: "19:28".into() });
+        }
+        let tree = build(&v, "19:28", "11 月 28 日 · 周六", &PageData::default(), Form::Desk, 0, w > h);
+        let mut q = qui::Qui::new(w, h, &all_fonts());
+        q.render(&tree.el, None);
+        let dir = std::env::var("QING_SHOTS").unwrap_or_else(|_| ".".into());
+        let name = std::env::var("QING_PAGE_NAME").unwrap_or_else(|_| "app-page".into());
+        q.save_png(&format!("{dir}/{name}.png")).unwrap();
+    }
 
     /// family 照设计稿的三张主屏，卡和设计图里一样（9 月 16 日、19:28）。QING_SHOTS=目录 存成 design-*.png，
     /// family-moments 的 display/app/compare.py 拿它和设计图逐个元素比。

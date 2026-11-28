@@ -6,6 +6,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 |---|---|
 | `ARCH=arm64 image/docker/build.sh` | 出板子镜像（`MACHINE=`、`PRODUCT=` 选机型和产品，ADR 0020） |
 | `ARCH=arm64 image/smoke.sh` | 开机验收，Mac 上走 HVF，两分钟 |
+| `ARCH=armv7 image/smoke.sh` | 32 位 ARM 的镜像（`ARCH=armv7 image/docker/build.sh`）在 QEMU 的 virt 里开机验收。没有板子，app 解释着跑 |
 | `ARCH=riscv64 image/smoke.sh` | 板子 musepipro 的镜像在 QEMU 的 riscv64 virt 里开机验收。纯模拟，十分钟左右 |
 | `image/wifi-test.sh` | 两块模拟网卡上走完 WPA2 握手 |
 | `image/wifi-reconnect-test.sh` | 掉线重连、续租 |

@@ -3,7 +3,7 @@
 //! 给开发机上的 agent 查设备用。它经控制台的 MCP 入口（`/mcp`）调进来，主体是 `agent:qdb`，每一次都过守门人。
 //! 设备自己的模型看不到这些能力（`qcore::guard::QDB_PREFIX`）。开发者模式关着时一个都不登记。
 //!
-//! 这里是包现有接口的四个：`qdb.log`、`qdb.snapshot`、`qdb.reboot`、`qdb.push`。`qdb.run` 在 qmcp（qdbrun.rs），隔离的代码在那边。
+//! 这里是包现有接口的五个：`qdb.log`、`qdb.snapshot`、`qdb.screen`、`qdb.reboot`、`qdb.push`。`qdb.run` 在 qmcp（qdbrun.rs），隔离的代码在那边。
 
 use crate::debug;
 use anyhow::{anyhow, bail, Result};
@@ -55,10 +55,17 @@ impl RunDeps {
     }
 }
 
+/// 截屏：回屏上现在的样子（PNG）。和控制台的 `/api/screen` 用的是同一个。
+pub type ScreenFn = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+
 /// 登记调试工具，回它们的说明书（MCP 入口的 `tools/list` 用）。只在开发者模式下调。
-pub fn register(registry: &qcore::Registry, bus: Bus, push: PushDeps, run: RunDeps) -> Vec<ToolSpec> {
+/// 没有屏的设备 `screen` 是 None，这时不登记 `qdb.screen`。
+pub fn register(registry: &qcore::Registry, bus: Bus, push: PushDeps, run: RunDeps, screen: Option<ScreenFn>) -> Vec<ToolSpec> {
     registry.add(Log);
     registry.add(Snapshot);
+    if let Some(shot) = screen {
+        registry.add(Screen { shot });
+    }
     registry.add(Reboot { bus: bus.clone() });
     registry.add(Push { deps: push });
     let deny = run.key_files();
@@ -149,6 +156,29 @@ impl Capability for Snapshot {
         // 里面要起命令、读一批文件：放到阻塞的线程上。
         let text = tokio::task::spawn_blocking(debug::snapshot_text).await?;
         Ok(Outcome::silent(json!({ "text": text }), "看了系统现在的样子", Effect::None))
+    }
+}
+
+/// `qdb.screen`：截屏。和 `/api/screen` 是同一张图。
+/// 截到的是运行时画的那一帧。电子纸上实际显示成什么样，这张图看不出来。
+struct Screen {
+    shot: ScreenFn,
+}
+
+#[async_trait]
+impl Capability for Screen {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec::new("qdb.screen", "截屏：屏上现在画的样子（PNG）", json!({ "type": "object", "properties": {} })).risk(Risk::Local)
+    }
+
+    async fn call(&self, _args: Value) -> Result<Outcome> {
+        // 编 PNG 要一会儿：放到阻塞的线程上。
+        let shot = self.shot.clone();
+        let png = tokio::task::spawn_blocking(move || shot()).await?.ok_or_else(|| anyhow!("屏还没画出来"))?;
+        let bytes = png.len();
+        // 守门人的日志只记 summary，图不进日志。
+        let image = json!({ "mime": "image/png", "data": qcore::card::base64_encode(&png) });
+        Ok(Outcome::silent(json!({ "image": image, "bytes": bytes }), format!("截了屏（{bytes} 字节）"), Effect::None))
     }
 }
 
@@ -259,6 +289,17 @@ mod tests {
         assert!(Log.call(json!({ "which": "days" })).await.is_ok());
     }
 
+    #[tokio::test]
+    async fn screen_gives_image_or_error() {
+        let s = Screen { shot: Arc::new(|| Some(b"hello".to_vec())) };
+        let out = s.call(json!({})).await.unwrap();
+        let v = out.result;
+        assert_eq!(v["image"]["mime"], "image/png");
+        assert_eq!(unbase64(v["image"]["data"].as_str().unwrap()).unwrap(), b"hello");
+        let none = Screen { shot: Arc::new(|| None) };
+        assert!(none.call(json!({})).await.is_err(), "屏没画出来时报错");
+    }
+
     #[test]
     fn specs_are_dev_and_tiered() {
         let bus = Bus::new();
@@ -266,9 +307,11 @@ mod tests {
         let apps = qmcp::Apps::new(r.clone(), Default::default(), bus.clone());
         let run = RunDeps { cfg: qcore::Config::default(), store: Arc::new(qcore::Store::in_memory().unwrap()), specs: vec![] };
         assert_eq!(run.key_files(), ["/etc/qing/model.key", "/var/qing/wifi.key"].map(std::path::PathBuf::from), "默认配置里放 key 的两个文件");
-        let specs = register(&r, bus, PushDeps { apps, ask_install: None, full: None }, run);
+        let screen: ScreenFn = Arc::new(|| Some(vec![0x89, b'P', b'N', b'G']));
+        let specs = register(&r, bus, PushDeps { apps, ask_install: None, full: None }, run, Some(screen));
         assert!(specs.iter().all(|s| s.name.starts_with(qcore::guard::QDB_PREFIX)));
         let risk = |n: &str| specs.iter().find(|s| s.name == n).unwrap().risk;
+        assert_eq!(risk("qdb.screen"), Risk::Local, "截屏只读");
         assert_eq!(risk("qdb.log"), Risk::Local);
         assert_eq!(risk("qdb.snapshot"), Risk::Local);
         assert_eq!(risk("qdb.reboot"), Risk::Remote);

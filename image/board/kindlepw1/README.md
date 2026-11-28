@@ -1,0 +1,86 @@
+# 板子 kindlepw1：Kindle Paperwhite 第一代
+
+2012 年的 Kindle Paperwhite（机身印 `EY21`，板名 YOSHIME，i.MX50，256 MB）。
+内核是主线 7.3 加四个补丁，不用厂商内核。和板子 musepipro 是同一个版本。
+主线没有 i.MX 电子纸控制器的驱动。`patches/0001` 是 Andreas Kemnade 的那一份，从他的树 `akemnade/linux` 的 `kobo/drm-merged-7.1` 原样取出来。
+2026-11-28 在真机上起来（先用 7.1 调通，同一天挪到 7.3，补丁没改就编过了）：电子纸、触摸、Wi‑Fi 芯片、eMMC、USB 调试线都认到，QingOS 画出了家和 app 的页。
+产品是 VibePaper，在 longzhi/vibepaper。越狱、备份、芯片的记录在那个仓库的 docs/。
+
+## 怎么起来
+
+不写 eMMC。每次从出厂系统里跳进主线内核，重启就回到出厂系统。
+
+1. 出厂系统（固件 5.3.3，越狱，装了 USBNetwork）开机。
+2. 装载 kexec 模块 `kexec-mod.ko`。出厂内核 2.6.31 没开 kexec，模块来自 `katadelos/eink-emulator` 的 `kindle-kexec/module/linux-2.6.31`。
+3. `kload boot.img -e` 把 `boot.img` 交给模块并启动。`boot.img` 是 zImage 加设备树，8 MB 左右。
+4. 主线内核里的第一段引导（`stage1/init`）只读挂载用户盘，把 `/vp/rootfs.cpio.gz` 解到内存，切过去运行 qinit。
+
+用户盘是 eMMC 的第 4 分区。FAT 从分区的第 8192 字节开始，挂载时要带这个偏移。
+
+状态盘是用户盘上的一个镜像文件 `/vp/state.img`（ext4，卷标 `qing-state`，64 MB）。
+有这个文件时，第一段引导把用户盘改成可写，把文件接成回环设备，qinit 照卷标挂它。只写这一个文件占的块。
+没有这个文件时用户盘只读，账本和登录都在内存里。
+
+## 文件
+
+| 文件 | 是什么 |
+|---|---|
+| `imx50-amazon-celeste.dts` | 设备树 |
+| `kernel.config` | 接在 `imx_v6_v7_defconfig` 后面的配置 |
+| `patches/0001` | 电子纸驱动 mxc-epdc，akemnade 的原样。主线没有 |
+| `patches/0002` | i.MX50 的电子纸时钟。主线的时钟驱动没有它们 |
+| `patches/0003` | 电子纸驱动支持第一代控制器（i.MX50 的 EPDC v1） |
+| `patches/0004` | 把内核日志写进出厂内核会打印的那块内存 |
+| `stage1/init` | 第一段引导 |
+| `kexec/kload.c` | 把 `boot.img` 交给 kexec 模块的小程序。不带 C 库，用内核的 nolibc 编 |
+| `build.sh` | 出 `boot.img` |
+
+## 出 boot.img
+
+在 Linux 容器里：
+
+```sh
+EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> BUSYBOX=<静态的 armhf busybox> image/board/kindlepw1/build.sh <输出目录>
+```
+
+- 波形文件每台设备不一样。它在出厂系统的 `/var/local/eink/panel/*.wrf`，原样就是驱动要的格式。不进仓库。
+- Wi‑Fi 的固件在出厂系统的 `/opt/ar6k/target/AR6003/hw2.1.1/bin/`。怎么改名见 vibepaper 的 docs/wifi.md。不进仓库。
+- 根文件系统由产品仓库出（vibepaper 的 `product/pack-kindle.sh`），放到用户盘的 `vp/rootfs.cpio.gz`。
+
+## 没有串口时怎么看日志
+
+出厂内核把最后 16 KB 内存留作「看门狗复位后要打印的日志」。`patches/0004` 让主线内核也往那里写。
+主线内核死了以后，看门狗复位，出厂系统开机时把这段日志打进 `/var/log/messages`，每行前面有 `# `。只有最后 168 行。
+
+## 看门狗
+
+出厂内核开着看门狗（127 秒），关不掉。跳进主线内核以后没人喂，板子就复位回出厂系统。
+qinit 起来后自己喂。所以主线内核或 QingOS 卡死，设备会自己回到出厂系统。
+
+## 电子纸驱动补了什么
+
+原驱动只在第二代控制器（i.MX6）上用过。第一代差在这几处：
+
+- 时钟：电子纸的两个时钟挂在处理器用的 PLL1 下面。内核要一直占着 PLL1，不然关电子纸的时钟时处理器也停。
+- 16 个通道的完成位在 `EPDC_IRQ` 里，不在 `EPDC_IRQ1`。
+- 没有行跨度的寄存器：要更新的区域拷到一块单独的缓冲里，左边和宽度对齐到 8。
+- 不会自己选波形：只有黑白用 DU，有灰度用 GC16。整屏的更新用带闪的全刷。
+- 没有碰撞范围的寄存器：碰撞后原样重交。
+
+## 坑
+
+- 驱动空闲时关电子纸控制器的时钟。这时用 `devmem` 读它的寄存器，总线卡死，整机停住。
+- qinit 要有标准输入输出。第一段引导切过去时把它们接到 `/dev/kmsg`，不接它一起来就退出。
+- macOS 锁屏时不给没见过的 USB 网卡起名字。内核命令行写 `qing.usbhost=<地址>` 把调试线的网卡地址固定下来。
+- 面板是横着扫的 1024×758。竖着用要转 270 度（`qing.rotate=270`），转 90 度是倒的。
+- 电子纸电源芯片的中断脚一直是低的，设备树里没接它。
+- VCOM 是 2.50 V（出厂系统的 `papyrus_vcom_voltage`）。现在靠出厂系统留在芯片里的值，冷启动要自己写。
+
+## 还没做
+
+- 触摸在真机上的方向没核对。
+- Wi‑Fi：固件装上了，`wlan0` 有了。QingOS 自己的连接流程没在这块芯片上试过。MAC 地址用的是校准数据里的默认值。
+- 前光：设备树里有（PWM），没试过亮度。
+- 电池电量、电源键、合盖：没驱动。
+- 开机自己进 QingOS：现在要从出厂系统里手动跳。
+- 主电源芯片 MC13892 没接驱动，所有电源保持出厂系统留下的样子。

@@ -202,16 +202,30 @@ fn usb_gadget() {
     let cfg = Path::new("/sys/kernel/config");
     let none: Option<&str> = None;
     let _ = mount(Some("configfs"), cfg, Some("configfs"), MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC | MsFlags::MS_NODEV, none);
-    match setup_gadget(&cfg.join("usb_gadget/qing"), &udc) {
+    // 网卡默认是 NCM。macOS 认不成网口的板子上，内核命令行写 qing.usbnet=ecm 换成 ECM。
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let net = if cmdline.split_whitespace().any(|w| w == "qing.usbnet=ecm") { "ecm.usb0" } else { "ncm.usb0" };
+    // 电脑那头的网卡地址默认每次开机随机。电脑把它当成一块新网卡，macOS 锁屏时不给新网卡起名字，就连不上。
+    // 内核命令行写 qing.usbhost=<地址> 把它固定下来。
+    let host = cmdline.split_whitespace().find_map(|w| w.strip_prefix("qing.usbhost=")).map(str::to_string);
+    let g = cfg.join("usb_gadget/qing");
+    if let Some(host) = &host {
+        let _ = fs::create_dir_all(g.join("functions").join(net));
+        if let Err(e) = fs::write(g.join("functions").join(net).join("host_addr"), host) {
+            say(&format!("调试线：电脑那头的网卡地址（{host}）没写上：{e}"));
+        }
+    }
+    match setup_gadget(&g, &udc, net) {
         Ok(()) => say(&format!("调试线：USB 口（{udc}）出两个串口和一块网卡")),
         Err(e) => say(&format!("调试线配不上（{udc}）：{e}")),
     }
 }
 
 /// 在 configfs 里写出这个组合设备。目录是内核建的：建一个目录，里面的文件就有了。最后写 UDC 才生效。
-fn setup_gadget(g: &Path, udc: &str) -> std::io::Result<()> {
+fn setup_gadget(g: &Path, udc: &str, net: &str) -> std::io::Result<()> {
     let put = |rel: &str, val: &str| fs::write(g.join(rel), val);
-    for dir in ["strings/0x409", "configs/c.1/strings/0x409", "functions/acm.GS0", "functions/acm.GS1", "functions/ncm.usb0"] {
+    let net_dir = format!("functions/{net}");
+    for dir in ["strings/0x409", "configs/c.1/strings/0x409", "functions/acm.GS0", "functions/acm.GS1", net_dir.as_str()] {
         fs::create_dir_all(g.join(dir))?;
     }
     // Linux 基金会给组合设备留的编号：电脑上不用装驱动。
@@ -222,7 +236,7 @@ fn setup_gadget(g: &Path, udc: &str) -> std::io::Result<()> {
     put("strings/0x409/product", "QingOS debug line")?;
     put("strings/0x409/serialnumber", HOSTNAME)?;
     put("configs/c.1/strings/0x409/configuration", "serial + serial + network")?;
-    for f in ["acm.GS0", "acm.GS1", "ncm.usb0"] {
+    for f in ["acm.GS0", "acm.GS1", net] {
         let link = g.join("configs/c.1").join(f);
         if fs::symlink_metadata(&link).is_err() {
             std::os::unix::fs::symlink(g.join("functions").join(f), link)?;
@@ -1012,7 +1026,8 @@ fn block_devices() -> Vec<String> {
     };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk");
+        // loop：状态盘是别的文件系统里的一个镜像文件时，引导那一段先把它接成回环设备（板子 kindlepw1）。
+        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk") || name.starts_with("loop");
         if ok && !name.contains("boot") && !name.contains("rpmb") {
             v.push(format!("/dev/{name}"));
         }
@@ -1336,14 +1351,14 @@ mod tests {
     fn gadget_is_written_out_and_bound_last() {
         let g = std::env::temp_dir().join(format!("qing-gadget-{}", std::process::id()));
         let _ = fs::remove_dir_all(&g);
-        setup_gadget(&g, "c0900000.usb").unwrap();
+        setup_gadget(&g, "c0900000.usb", "ncm.usb0").unwrap();
         assert_eq!(fs::read_to_string(g.join("UDC")).unwrap(), "c0900000.usb");
         assert_eq!(fs::read_to_string(g.join("idProduct")).unwrap(), "0x0104");
         for f in ["acm.GS0", "acm.GS1", "ncm.usb0"] {
             assert_eq!(fs::read_link(g.join("configs/c.1").join(f)).unwrap(), g.join("functions").join(f));
         }
         // 再配一遍不出错（链接已经在）。
-        setup_gadget(&g, "c0900000.usb").unwrap();
+        setup_gadget(&g, "c0900000.usb", "ncm.usb0").unwrap();
         let _ = fs::remove_dir_all(&g);
     }
 

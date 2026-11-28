@@ -1,6 +1,6 @@
 //! DRM：找一个接着的屏，要一块 dumb buffer，映射到内存，设到 CRTC 上。全是 ioctl，不用 libdrm。
 //!
-//! 结构体按 drm_mode.h 一字不差地摆（64 位 Linux）。只做显示，不做 GPU。
+//! 结构体按 drm_mode.h 一字不差地摆。64 位和 32 位的 ARM 上大小一样（测试里对着 ioctl 号查）。只做显示，不做 GPU。
 
 use anyhow::{bail, Context, Result};
 use std::fs::{File, OpenOptions};
@@ -14,6 +14,10 @@ const DRM_IOCTL_MODE_SETCRTC: libc::c_ulong = 0xC06864A2;
 const DRM_IOCTL_MODE_ADDFB: libc::c_ulong = 0xC01C64AE;
 const DRM_IOCTL_MODE_CREATE_DUMB: libc::c_ulong = 0xC02064B2;
 const DRM_IOCTL_MODE_MAP_DUMB: libc::c_ulong = 0xC01064B3;
+/// `DRM_IOWR(0xB1, struct drm_mode_fb_dirty_cmd)`：结构体 24 个字节，32 位和 64 位一样。
+const DRM_IOCTL_MODE_DIRTYFB: libc::c_ulong = 0xC01864B1;
+/// 一次最多交几个矩形（内核的 `DRM_MODE_FB_DIRTY_MAX_CLIPS`）。
+const DIRTY_MAX_CLIPS: usize = 256;
 
 #[repr(C)]
 #[derive(Default, Clone, Copy)]
@@ -126,6 +130,34 @@ struct SetCrtc {
     gamma_size: u32,
     mode_valid: u32,
     mode: ModeInfo,
+}
+
+/// `struct drm_mode_fb_dirty_cmd`。
+#[repr(C)]
+#[derive(Default)]
+struct FbDirty {
+    fb_id: u32,
+    flags: u32,
+    color: u32,
+    num_clips: u32,
+    clips_ptr: u64,
+}
+
+/// `struct drm_clip_rect`：左上角在里面，右下角不在里面。
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+struct ClipRect {
+    x1: u16,
+    y1: u16,
+    x2: u16,
+    y2: u16,
+}
+
+/// 矩形裁到面板里，换成内核要的样子。裁完是空的就不要。
+fn clip(r: &crate::epaper::Rect, w: u32, h: u32) -> Option<ClipRect> {
+    let (x1, y1) = (r.x0.clamp(0, w as i32), r.y0.clamp(0, h as i32));
+    let (x2, y2) = (r.x1.clamp(0, w as i32), r.y1.clamp(0, h as i32));
+    (x2 > x1 && y2 > y1).then_some(ClipRect { x1: x1 as u16, y1: y1 as u16, x2: x2 as u16, y2: y2 as u16 })
 }
 
 fn ioctl<T>(fd: i32, req: libc::c_ulong, arg: &mut T, what: &str) -> Result<()> {
@@ -323,6 +355,43 @@ impl Screen {
         }
     }
 
+    /// 屏上正显示的那块 buffer。电子纸不翻页，一直画在这一块上，画完用 [`Screen::dirty`] 说哪里变了。
+    pub fn front(&mut self) -> Frame<'_> {
+        let b = &self.bufs[self.front];
+        // SAFETY: 这块内存是我们映射的，大小是 size。
+        let bytes = unsafe { std::slice::from_raw_parts_mut(b.map, b.size) };
+        Frame {
+            bytes,
+            width: self.width,
+            height: self.height,
+            pitch: self.pitch,
+        }
+    }
+
+    /// 告诉屏正显示的那块 buffer 上哪几个矩形变了（面板的坐标）。电子纸的驱动只刷这几块。
+    pub fn dirty(&mut self, rects: &[crate::epaper::Rect]) -> Result<()> {
+        let mut clips: Vec<ClipRect> = rects.iter().filter_map(|r| clip(r, self.width, self.height)).collect();
+        if clips.is_empty() {
+            return Ok(());
+        }
+        if clips.len() > DIRTY_MAX_CLIPS {
+            clips = vec![ClipRect { x1: 0, y1: 0, x2: self.width as u16, y2: self.height as u16 }];
+        }
+        let mut d = FbDirty {
+            fb_id: self.bufs[self.front].fb_id,
+            num_clips: clips.len() as u32,
+            clips_ptr: clips.as_mut_ptr() as usize as u64,
+            ..Default::default()
+        };
+        ioctl(self.fd, DRM_IOCTL_MODE_DIRTYFB, &mut d, "DIRTYFB")
+    }
+
+    /// 把正显示的那块再设一遍到 CRTC 上：屏不认 DIRTYFB 时用，整屏都交。
+    pub fn show_front(&mut self) -> Result<()> {
+        self.front = 1 - self.front;
+        self.flip()
+    }
+
     fn clear_back(&mut self) {
         self.back().bytes.fill(0);
     }
@@ -350,6 +419,34 @@ impl Screen {
     pub fn mode_name(&self) -> String {
         let end = self.mode.name.iter().position(|b| *b == 0).unwrap_or(32);
         String::from_utf8_lossy(&self.mode.name[..end]).to_string()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::epaper::Rect;
+
+    /// 内核头文件里这几个结构体多大，ioctl 号里就写着多大（第 16 到 29 位）。32 位的 ARM 上 u64 也按 8 对齐，大小一样。
+    #[test]
+    fn struct_sizes_match_ioctl_numbers() {
+        let size = |req: libc::c_ulong| ((req >> 16) & 0x3fff) as usize;
+        assert_eq!(std::mem::size_of::<CardRes>(), size(DRM_IOCTL_MODE_GETRESOURCES));
+        assert_eq!(std::mem::size_of::<GetConnector>(), size(DRM_IOCTL_MODE_GETCONNECTOR));
+        assert_eq!(std::mem::size_of::<GetEncoder>(), size(DRM_IOCTL_MODE_GETENCODER));
+        assert_eq!(std::mem::size_of::<SetCrtc>(), size(DRM_IOCTL_MODE_SETCRTC));
+        assert_eq!(std::mem::size_of::<FbCmd>(), size(DRM_IOCTL_MODE_ADDFB));
+        assert_eq!(std::mem::size_of::<CreateDumb>(), size(DRM_IOCTL_MODE_CREATE_DUMB));
+        assert_eq!(std::mem::size_of::<MapDumb>(), size(DRM_IOCTL_MODE_MAP_DUMB));
+        assert_eq!(std::mem::size_of::<FbDirty>(), size(DRM_IOCTL_MODE_DIRTYFB));
+        assert_eq!(std::mem::size_of::<ClipRect>(), 8);
+    }
+
+    #[test]
+    fn clip_stays_inside_the_panel() {
+        assert_eq!(clip(&Rect { x0: 10, y0: 20, x1: 30, y1: 40 }, 1024, 758), Some(ClipRect { x1: 10, y1: 20, x2: 30, y2: 40 }));
+        assert_eq!(clip(&Rect { x0: -5, y0: 700, x1: 2000, y1: 900 }, 1024, 758), Some(ClipRect { x1: 0, y1: 700, x2: 1024, y2: 758 }));
+        assert_eq!(clip(&Rect { x0: 1024, y0: 0, x1: 1100, y1: 10 }, 1024, 758), None);
     }
 }
 

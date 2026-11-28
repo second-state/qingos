@@ -213,6 +213,14 @@ expect() {
     echo "  FAIL $1"; fail=1
   fi
 }
+# 同上，按正则找。
+expect_re() {
+  if grep -qE -- "$1" "$LOG"; then
+    echo "  ok   $1"
+  else
+    echo "  FAIL $1"; fail=1
+  fi
+}
 
 echo "== 开机"
 expect "[init] qinit · PID 1"
@@ -284,8 +292,9 @@ expect_con '"kind":"anthropic"'
 expect "灯 → 50%"
 expect "清单加了牛奶"
 echo "== 触摸：屏上点 A 算人在场（virtio-tablet → evdev）"
-# armv7 的 virt 上键盘排在前面，触摸是 event1
-if [ "${ARCH:-}" = armv7 ]; then expect "触摸 /dev/input/event1"; else expect "触摸 /dev/input/event0"; fi
+# 触摸是 event0 还是 event1 看内核先认到键盘还是触摸：7.3 起 x86 上也是键盘在前（armv7 的 virt 一直是）。
+# 小屏自己找有绝对坐标的那个设备，哪个编号都行。
+expect_re "触摸 /dev/input/event[01]"
 expect "要用你的航空账户查里程，允许吗"
 expect "查了航空里程：23450"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"

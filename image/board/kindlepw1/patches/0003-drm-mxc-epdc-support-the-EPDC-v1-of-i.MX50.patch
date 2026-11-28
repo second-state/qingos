@@ -1,0 +1,205 @@
+diff --git a/drivers/gpu/drm/mxc-epdc/Kconfig b/drivers/gpu/drm/mxc-epdc/Kconfig
+index 78babc680..07d4a35a6 100644
+--- a/drivers/gpu/drm/mxc-epdc/Kconfig
++++ b/drivers/gpu/drm/mxc-epdc/Kconfig
+@@ -4,7 +4,7 @@ config DRM_MXC_EPDC
+ 	depends on DRM && OF
+ 	depends on (COMPILE_TEST || ARCH_MXC)
+ 	select DRM_KMS_HELPER
+-	select DRM_KMS_CMA_HELPER
++	select DRM_GEM_DMA_HELPER
+ 	select DRM_TTM_HELPER
+ 	select DRM_CLIENT_SELECTION
+ 	select DMA_CMA if HAVE_DMA_CONTIGUOUS
+diff --git a/drivers/gpu/drm/mxc-epdc/epdc_update.c b/drivers/gpu/drm/mxc-epdc/epdc_update.c
+index af5a73d33..c131e9ddd 100644
+--- a/drivers/gpu/drm/mxc-epdc/epdc_update.c
++++ b/drivers/gpu/drm/mxc-epdc/epdc_update.c
+@@ -197,6 +197,8 @@ static inline u64 epdc_get_colliding_luts(struct mxc_epdc *priv)
+ {
+ 	u64 val = (u64)(epdc_read(priv, EPDC_STATUS_COL));
+ 
++	if (priv->rev < 20)
++		return val & 0xFFFF;
+ 	val |= (u64)epdc_read(priv, EPDC_STATUS_COL2) << 32;
+ 	return val;
+ }
+@@ -229,8 +231,14 @@ static irqreturn_t mxc_epdc_irq_handler(int irq, void *dev_id)
+ 
+ 	ints_fired = epdc_read(priv, EPDC_IRQ_MASK) & epdc_read(priv, EPDC_IRQ);
+ 
+-	luts1_ints_fired = epdc_read(priv, EPDC_IRQ_MASK1) & epdc_read(priv, EPDC_IRQ1);
+-	luts2_ints_fired = epdc_read(priv, EPDC_IRQ_MASK2) & epdc_read(priv, EPDC_IRQ2);
++	if (priv->rev < 20) {
++		/* EPDC v1: the 16 LUT bits are in EPDC_IRQ itself. */
++		luts1_ints_fired = 0;
++		luts2_ints_fired = 0;
++	} else {
++		luts1_ints_fired = epdc_read(priv, EPDC_IRQ_MASK1) & epdc_read(priv, EPDC_IRQ1);
++		luts2_ints_fired = epdc_read(priv, EPDC_IRQ_MASK2) & epdc_read(priv, EPDC_IRQ2);
++	}
+ 
+ 	if (!(ints_fired || luts1_ints_fired || luts2_ints_fired))
+ 		return IRQ_HANDLED;
+@@ -264,8 +272,10 @@ static irqreturn_t mxc_epdc_irq_handler(int irq, void *dev_id)
+ 
+ 	/* Clear the interrupt mask for any interrupts signalled */
+ 	epdc_write(priv, EPDC_IRQ_MASK_CLEAR, ints_fired);
+-	epdc_write(priv, EPDC_IRQ_MASK1_CLEAR, luts1_ints_fired);
+-	epdc_write(priv, EPDC_IRQ_MASK2_CLEAR, luts2_ints_fired);
++	if (priv->rev >= 20) {
++		epdc_write(priv, EPDC_IRQ_MASK1_CLEAR, luts1_ints_fired);
++		epdc_write(priv, EPDC_IRQ_MASK2_CLEAR, luts2_ints_fired);
++	}
+ 
+ 	dev_dbg(priv->drm.dev,
+ 		"EPDC interrupts fired = 0x%x, LUTS1 fired = 0x%x, LUTS2 fired = 0x%x\n",
+@@ -745,6 +755,37 @@ static void epdc_submit_work_func(struct work_struct *work)
+ 
+ 	/* Program EPDC update to process buffer */
+ 
++	if (priv->rev < 20 && priv->v1_upd_virt) {
++		int w = drm_rect_width(&adj_update_region);
++		int h = drm_rect_height(&adj_update_region);
++		u8 *src = (u8 *)priv->epdc_mem_virt +
++			adj_update_region.y1 * priv->epdc_mem_width +
++			adj_update_region.x1;
++		u8 *dst = priv->v1_upd_virt;
++		bool grey = false;
++		int row, col;
++
++		for (row = 0; row < h; row++) {
++			u8 *line = src + row * priv->epdc_mem_width;
++
++			memcpy(dst + row * w, line, w);
++			for (col = 0; !grey && col < w; col++)
++				if (line[col] != 0x00 && line[col] != 0xf0)
++					grey = true;
++		}
++		update_addr = priv->v1_upd_phys;
++
++		/*
++		 * EPDC v1 cannot choose the waveform itself. Use DU for
++		 * black-and-white content and GC16 for anything else.
++		 */
++		if (upd_data_list->update_desc->upd_data.waveform_mode ==
++		    WAVEFORM_MODE_AUTO)
++			upd_data_list->update_desc->upd_data.waveform_mode =
++				grey ? priv->wv_modes.mode_gc16 :
++				       priv->wv_modes.mode_du;
++	}
++
+ 	epdc_set_update_area(priv, update_addr,
+ 			     adj_update_region.x1, adj_update_region.y1,
+ 			     drm_rect_width(&adj_update_region),
+@@ -847,6 +888,18 @@ int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
+ 				struct mxc_epdc *priv)
+ {
+ 	struct update_desc_list *upd_desc;
++	struct drm_rect aligned;
++
++	/*
++	 * EPDC v1 reads an update as lines of the update width, with no
++	 * stride. Keep the left edge and the width multiples of 8.
++	 */
++	if (priv->rev < 20) {
++		aligned = *clip;
++		aligned.x1 &= ~7;
++		aligned.x2 = min_t(int, ALIGN(aligned.x2, 8), priv->epdc_mem_width);
++		clip = &aligned;
++	}
+ 
+ 	if ((priv->rev < 30) || (priv->buf_pix_fmt == EPDC_FORMAT_BUF_PIXEL_FORMAT_P4N))
+ 		epdc_from_rgb_clear_lower_nibble(clip, vaddr, pitch,
+@@ -888,6 +941,16 @@ int mxc_epdc_send_single_update(struct drm_rect *clip, int pitch, void *vaddr,
+ 	upd_desc->upd_data.waveform_mode = WAVEFORM_MODE_AUTO;
+ 	upd_desc->upd_data.temp = TEMP_USE_AMBIENT;
+ 	upd_desc->upd_data.update_mode = UPDATE_MODE_PARTIAL;
++	/*
++	 * EPDC v1: a client that marks the whole screen as damaged asks for a
++	 * clean picture. Do a full (flashing) update with all grey levels.
++	 */
++	if (priv->rev < 20 && clip->x1 == 0 && clip->y1 == 0 &&
++	    clip->x2 >= priv->epdc_mem_width &&
++	    clip->y2 >= priv->epdc_mem_height) {
++		upd_desc->upd_data.update_mode = UPDATE_MODE_FULL;
++		upd_desc->upd_data.waveform_mode = priv->wv_modes.mode_gc16;
++	}
+ 	upd_desc->update_order = priv->order_cnt++;
+ 	list_add_tail(&upd_desc->list, &priv->upd_pending_list);
+ 
+@@ -929,8 +992,11 @@ static void epdc_intr_work_func(struct work_struct *work)
+ 	epdc_luts_avail = epdc_any_luts_available(priv);
+ 	epdc_collision = epdc_is_collision(priv);
+ 
+-	epdc_irq_stat = (u64)epdc_read(priv, EPDC_IRQ1) |
+-			((u64)epdc_read(priv, EPDC_IRQ2) << 32);
++	if (priv->rev < 20)
++		epdc_irq_stat = epdc_read(priv, EPDC_IRQ) & 0xFFFF;
++	else
++		epdc_irq_stat = (u64)epdc_read(priv, EPDC_IRQ1) |
++				((u64)epdc_read(priv, EPDC_IRQ2) << 32);
+ 	epdc_waiting_on_wb = (priv->cur_update != NULL) ? true : false;
+ 
+ 	/* Free any LUTs that have completed */
+@@ -1065,17 +1131,20 @@ static void epdc_intr_work_func(struct work_struct *work)
+ 			 * are provided by HW.  Recompute new bounds here.
+ 			 */
+ 
+-			coll_coord = epdc_read(priv, EPDC_UPD_COL_CORD);
+-			coll_size = epdc_read(priv, EPDC_UPD_COL_SIZE);
+-			drm_rect_init(&priv->cur_update->update_desc->upd_data.update_region,
+-				(coll_coord & EPDC_UPD_COL_CORD_XCORD_MASK)
+-					>> EPDC_UPD_COL_CORD_XCORD_OFFSET,
+-				(coll_coord & EPDC_UPD_COL_CORD_YCORD_MASK)
+-					>> EPDC_UPD_COL_CORD_YCORD_OFFSET,
+-				((coll_size & EPDC_UPD_COL_SIZE_WIDTH_MASK)
+-					>> EPDC_UPD_COL_SIZE_WIDTH_OFFSET),
+-				((coll_size & EPDC_UPD_COL_SIZE_HEIGHT_MASK)
+-					>> EPDC_UPD_COL_SIZE_HEIGHT_OFFSET));
++			/* EPDC v1 has no such registers: send the same region again. */
++			if (priv->rev >= 20) {
++				coll_coord = epdc_read(priv, EPDC_UPD_COL_CORD);
++				coll_size = epdc_read(priv, EPDC_UPD_COL_SIZE);
++				drm_rect_init(&priv->cur_update->update_desc->upd_data.update_region,
++					(coll_coord & EPDC_UPD_COL_CORD_XCORD_MASK)
++						>> EPDC_UPD_COL_CORD_XCORD_OFFSET,
++					(coll_coord & EPDC_UPD_COL_CORD_YCORD_MASK)
++						>> EPDC_UPD_COL_CORD_YCORD_OFFSET,
++					((coll_size & EPDC_UPD_COL_SIZE_WIDTH_MASK)
++						>> EPDC_UPD_COL_SIZE_WIDTH_OFFSET),
++					((coll_size & EPDC_UPD_COL_SIZE_HEIGHT_MASK)
++						>> EPDC_UPD_COL_SIZE_HEIGHT_OFFSET));
++			}
+ 
+ 			/*
+ 			 * If we collide with newer updates, then
+diff --git a/drivers/gpu/drm/mxc-epdc/mxc_epdc.h b/drivers/gpu/drm/mxc-epdc/mxc_epdc.h
+index 6166537a4..009728771 100644
+--- a/drivers/gpu/drm/mxc-epdc/mxc_epdc.h
++++ b/drivers/gpu/drm/mxc-epdc/mxc_epdc.h
+@@ -90,6 +90,9 @@ struct mxc_epdc {
+ 	u32 *working_buffer_virt;
+ 	dma_addr_t working_buffer_phys;
+ 	u32 working_buffer_size;
++	/* EPDC v1 has no stride register: the update is copied here, packed. */
++	void *v1_upd_virt;
++	dma_addr_t v1_upd_phys;
+ 
+ 	/* waveform related stuff */
+ 	int trt_entries;
+diff --git a/drivers/gpu/drm/mxc-epdc/mxc_epdc_drv.c b/drivers/gpu/drm/mxc-epdc/mxc_epdc_drv.c
+index a6125cfa5..3225d3f80 100644
+--- a/drivers/gpu/drm/mxc-epdc/mxc_epdc_drv.c
++++ b/drivers/gpu/drm/mxc-epdc/mxc_epdc_drv.c
+@@ -196,6 +196,10 @@ static void mxc_epdc_pipe_enable(struct drm_simple_display_pipe *pipe,
+ 	priv->epdc_mem_virt = dma_alloc_wc(priv->drm.dev,
+ 					   m->hdisplay * m->vdisplay,
+ 					   &priv->epdc_mem_phys, GFP_DMA | GFP_KERNEL);
++	if (priv->rev < 20 && !priv->v1_upd_virt)
++		priv->v1_upd_virt = dma_alloc_wc(priv->drm.dev,
++						 m->hdisplay * m->vdisplay,
++						 &priv->v1_upd_phys, GFP_DMA | GFP_KERNEL);
+ 	priv->working_buffer_size = m->hdisplay * m->vdisplay * 2;
+ 	priv->working_buffer_virt =
+ 		dma_alloc_coherent(priv->drm.dev,

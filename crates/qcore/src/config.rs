@@ -1272,6 +1272,13 @@ pub struct ScreenCfg {
     /// 屏转几度用：0 / 90 / 180 / 270。竖的面板（800×1280）横着用写 90 或 270，画面和触摸都在用户态转。
     /// 硬件转不了（QCM2290 没有旋转器），所以在这里转。
     pub rotate: u32,
+    /// 面板的种类：空着是普通的屏；"epaper" 是电子纸。电子纸只交变了的矩形，不画转圈、闪动这些会动的东西，默认用黑白灰的主题。
+    /// 电子纸的面板横着扫、要竖着用时，`rotate` 写 90 或 270，面板是横的也照转。
+    pub panel: String,
+    /// 电子纸：隔几次大的局部刷新做一次整屏刷新。0 是不做。
+    pub full_every: u32,
+    /// 触摸屏转几度才和画面对上。不写就和 `rotate` 一样（触摸屏和面板同一个方向）。
+    pub touch_rotate: Option<u32>,
     /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
     pub home: String,
     /// 实体键的键码（ADR 0030）：名字 → evdev 键码，盖过 qscreen 里默认的那张表。
@@ -1336,6 +1343,9 @@ impl Default for ScreenCfg {
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,
+            panel: String::new(),
+            full_every: 8,
+            touch_rotate: None,
             home: String::new(),
             keys: Default::default(),
             tabs: true,

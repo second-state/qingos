@@ -2383,11 +2383,14 @@ pub(crate) fn brightness(v: &View) -> f32 {
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
 }
 
-/// 电子纸的前光：没人碰也不调暗。读书时人很久不碰屏；纸上的字不靠光也在，光暗了只是看不清。
-/// 2026-11-28 在 Kindle 上：夜里半分钟没碰，前光降到 5%，看起来就是灭了。人调的亮度和合盖照旧。
+/// 电子纸的前光：五分钟没人碰才调暗到一成半，白天夜里一样。
+/// 桌屏的规矩是夜里半分钟没碰就降到 5%。读书时人一两分钟才翻一页，那样会读着读着就暗了；
+/// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
 pub(crate) fn light(v: &View, epaper: bool) -> f32 {
     if epaper && !v.lid_closed {
-        return v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let base = if idle { 0.15 } else { 1.0 };
+        return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
     }
     brightness(v)
 }
@@ -7289,8 +7292,17 @@ mod tests {
         dim(&mut v, true);
         assert!(v.night && !v.day_dim);
         assert_eq!(brightness(&v), 0.05, "夜里");
-        assert_eq!(light(&v, true), 1.0, "电子纸的前光夜里也不调暗");
         assert_eq!(light(&v, false), 0.05);
+        assert_eq!(light(&v, true), 0.15, "电子纸：夜里五分钟没碰也只到一成半");
+        v.touched = ago(60);
+        dim(&mut v, true);
+        assert!(v.night);
+        assert_eq!(light(&v, true), 1.0, "电子纸：夜里一分钟没碰还是全亮（在读书）");
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert_eq!(light(&v, true), 0.15, "电子纸：白天五分钟没碰");
+        v.touched = ago(301);
+        dim(&mut v, true);
         // 有人走近、要人的卡、系统画面：全亮。
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         dim(&mut v, false);

@@ -78,7 +78,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   真模型的毛病继续找：`./talk.sh anthropic`。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
-`unoq` 还在高通的分支 `qcom-7.2`，换到主线的评估在 ADR 0059 的最后。`rg34xxsp` 换到 7.3 以后还没上板。
+`unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。
 
 坑：
 - `.cwasm` 跟 `qmcp::wasm::config()` 绑着。改了它，要重跑 `scripts/build-apps.sh`。

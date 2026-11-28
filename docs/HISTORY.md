@@ -1840,3 +1840,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 定：所有板子的内核统一（ADR 0059）。版本只写在 `image/kernel-version.sh`，现在是 7.3。
   QEMU 从 6.18 换过去（x86、armv7 的冒烟验收和 6.18 上结果一样），rg34xxsp 从 7.2 换过去（编得过，没上板），unoq 只做了评估。
   这台 Mac 上跑 `image/smoke.sh` 要先 `brew install coreutils e2fsprogs`，PATH 里加 `/opt/homebrew/opt/e2fsprogs/sbin`。
+
+## 2026-11-28 unoq 的内核换到主线 7.3
+
+- 照 ADR 0059，`unoq` 不再用高通的整棵树 `qcom-7.2`。源码是主线 7.3 加 `image/board/unoq/patches/` 的两个声音的设备树补丁。
+- 高通的 `qcom.config`、`prune.config` 搬进板子目录。7.3 的硬件随机数选项改了名（`HW_RANDOM_QCOM`）。
+- 内核、五份设备树、镜像都出来了。`ARCH=arm64 image/smoke.sh` 过 85 项，失败的一项是哪里都过不了的 `[family] tick 1`。
+- 没上板。板子上跑的还是 `qcom-7.2` 出的镜像。上板顺序在 `image/board/unoq/README.md`。退回改 `versions.sh` 的 `UNOQ_KERNEL`。
+- Mac 上 `image/docker/build.sh` 要 Homebrew 的 bash（系统的 bash 3.2 读不了那个脚本）。内核编到一半报 `Too many open files` 时，容器要加 `--ulimit nofile=65536:65536`。

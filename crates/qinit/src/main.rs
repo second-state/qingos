@@ -769,11 +769,16 @@ fn ensure_esp() -> bool {
 enum BootKind {
     SystemdBoot,
     UBoot,
+    /// 没有自己的引导程序的板子（kindlepw1）：出厂系统里的脚本选槽，kexec 跳进来。环境文件在用户盘上。
+    Kexec,
     /// 码客龙：厂商 U-Boot 经钩子跑 qing/qing.scr（image/board/musepipro/emmc-boot.cmd，ADR 0059）。
     QingScr,
 }
 
 fn boot_kind() -> Option<BootKind> {
+    if Path::new(qbootenv::text::DIR).join(qbootenv::text::FILE).is_file() {
+        return Some(BootKind::Kexec);
+    }
     boot_kind_at(Path::new(ESP_DIR))
 }
 
@@ -861,8 +866,26 @@ fn bless_boot() {
     match boot_kind() {
         Some(BootKind::SystemdBoot) => bless_systemd_boot(&slot),
         Some(BootKind::UBoot) => bless_uboot(&slot),
+        Some(BootKind::Kexec) => bless_kexec(&slot),
         Some(BootKind::QingScr) => say(&bless_qing_scr(&Path::new(ESP_DIR).join("qing"), &slot)),
         None => {}
+    }
+}
+
+/// kexec 的板子：环境文件是文字的，在用户盘上（第一段引导挂成可写的）。出厂系统里的选槽脚本每次减一。
+fn bless_kexec(slot: &str) {
+    let path = Path::new(qbootenv::text::DIR).join(qbootenv::text::FILE);
+    let mut env = match qbootenv::text::read(&path) {
+        Ok(env) => env,
+        Err(e) => return say(&format!("记不下“启动成功”：读不了 {}：{e}", path.display())),
+    };
+    let before = env.left(slot);
+    if !env.bless(slot) {
+        return;
+    }
+    match qbootenv::text::write(&path, &env) {
+        Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
+        Err(e) => say(&format!("记不下“启动成功”：{e}")),
     }
 }
 

@@ -66,6 +66,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在私有仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
   11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.3 加电子纸驱动 mxc-epdc（主线没有，补丁取自 akemnade 的树），从出厂系统里经 kexec 起来，不写出厂的分区。
   电子纸、触摸、Wi‑Fi 芯片、eMMC、调试线都认到，QingOS 画出了页，微信读书 app 走到了扫码登录。小屏认电子纸：`[screen] panel = "epaper"`。
+  在线升级也能用（两个槽在用户盘上，选槽的是出厂系统里的脚本，ota.rs 里叫 `Kexec`），真机上升级和退回都验过。
   没验的：人看屏和手指点屏、Wi‑Fi 连网、电池和电源键。现状和下一步在 vibepaper 的 AGENTS.md。调研在 docs/research/kindle-2026-11-28.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
@@ -76,6 +77,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`），Long Mini 真板子上验过。板子 rg34xxsp 和 x86 的内核没加。
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
+
+**在线升级**：机制写在 ADR 0060（两个槽、签名的发布清单、三次起不来退回、三种引导）。动升级以前读它，不用重读代码。
+代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
 `unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。

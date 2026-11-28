@@ -1848,3 +1848,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 内核、五份设备树、镜像都出来了。`ARCH=arm64 image/smoke.sh` 过 85 项，失败的一项是哪里都过不了的 `[family] tick 1`。
 - 没上板。板子上跑的还是 `qcom-7.2` 出的镜像。上板顺序在 `image/board/unoq/README.md`。退回改 `versions.sh` 的 `UNOQ_KERNEL`。
 - Mac 上 `image/docker/build.sh` 要 Homebrew 的 bash（系统的 bash 3.2 读不了那个脚本）。内核编到一半报 `Too many open files` 时，容器要加 `--ulimit nofile=65536:65536`。
+
+## 2026-11-28 kindlepw1 能在线升级
+
+- dragon 要 VibePaper 有和 VibePlay 一样的在线升级。Kindle 没有我们的引导程序，所以加了第三种引导 `Kexec`（`qconsole/ota.rs`、qinit）。
+- 选槽的是出厂系统里的脚本 `image/board/kindlepw1/kexec/boot.sh`，逻辑照 rg34xxsp 的 `boot.cmd`。环境文件是文字的（`qbootenv::text`）。
+- `kload -s <槽>` 把设备树里 `qing.slot=a` 的那个字母改掉。第一段引导照它取槽里的系统。
+- `qing ota release` 认这种板子的镜像目录（`boot.img` 加 `rootfs.cpio.gz`）。
+- 真机上验了：0.1.0 升到 0.1.1；装一个坏的 0.1.2，三次起不来以后退回 0.1.1。QEMU 里验不了这条路（没有出厂系统）。
+- 没做：开机自己跑 `boot.sh`。升级后的重启现在由 Mac 起一次。

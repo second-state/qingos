@@ -173,12 +173,17 @@ fn release_manifest(image: &Path, out: &Path, channel: &str, o: &Opts, sk: &[u8]
     std::fs::create_dir_all(&dst)?;
 
     // 槽里的文件：内核、initramfs、设备树、数据盘（真设备用的那份，在槽里叫 qing-data.squashfs）。
-    let mut pick: Vec<(PathBuf, String)> = vec![
-        (image.join("Image"), "Image".into()),
-        (image.join("initramfs.cpio.gz"), "initramfs.cpio.gz".into()),
-    ];
+    // kexec 的板子（kindlepw1）：镜像目录里是 boot.img（内核、设备树、第一段引导）和 rootfs.cpio.gz，没有 Image。
+    let kexec = image.join("boot.img").is_file() && !image.join("Image").exists();
+    let mut pick: Vec<(PathBuf, String)> = if kexec {
+        vec![(image.join("boot.img"), "boot.img".into()), (image.join("rootfs.cpio.gz"), "rootfs.cpio.gz".into())]
+    } else {
+        vec![(image.join("Image"), "Image".into()), (image.join("initramfs.cpio.gz"), "initramfs.cpio.gz".into())]
+    };
     let dtbs = o.all("--dtb");
-    if dtbs.is_empty() {
+    if kexec {
+        // 设备树在 boot.img 里。
+    } else if dtbs.is_empty() {
         let mut all: Vec<String> = std::fs::read_dir(image)?
             .flatten()
             .map(|e| e.file_name().to_string_lossy().to_string())
@@ -189,8 +194,9 @@ fn release_manifest(image: &Path, out: &Path, channel: &str, o: &Opts, sk: &[u8]
     } else {
         pick.extend(dtbs.into_iter().map(|n| (image.join(&n), n)));
     }
+    // kexec 的板子没有给数据盘的地方：字体在 rootfs.cpio.gz 里。
     let data = image.join("qing-data-device.squashfs");
-    if data.exists() {
+    if data.exists() && !kexec {
         pick.push((data, "qing-data.squashfs".into()));
     }
     let mut files = Vec::new();

@@ -1819,5 +1819,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 内存：整个系统用 48 MB 左右，给 64 MB 也能开机、跑回合。
 - 坑：32 位的内核要开 `CONFIG_COMPAT_32BIT_TIME`，不开 qinit 一睡就崩。
 - 看到一处旧的：`image/smoke.sh` 还在等「[family] tick 1」，家庭时光屏已经搬出仓库，这一项在哪种架构上都不会过。没改。
-- 没做：电子纸、真机、设备上从 `.wasm` 编字节码、工作区。下一步等 dragon 给型号。
+- 没做：电子纸、真机、设备上从 `.wasm` 编字节码、工作区。
+- dragon 给了型号：Kindle Paperwhite 第一代（EY21，固件 5.3.3）。
+- 真 app 在 Pulley 下慢多少：七场景彩排里九个 app 合计慢 2 倍多（80 毫秒对 172 毫秒）。
+- 交接：dragon 换到能插 Kindle 的机器上接着做。交接写在 docs/research/kindle-handoff.md。PR #237 他说先不合。
 

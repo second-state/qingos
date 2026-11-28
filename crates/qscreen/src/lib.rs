@@ -8,6 +8,7 @@
 mod backlight;
 mod canvas;
 pub mod drm;
+pub mod epaper;
 pub mod input;
 mod view;
 
@@ -133,6 +134,12 @@ pub struct Options {
     pub quiet: (String, String),
     /// 屏转几度用：0 / 90 / 180 / 270。90 和 270 时画面按面板的宽高对调来排。
     pub rotate: u32,
+    /// 面板是电子纸（`[screen] panel = "epaper"`）：只交变了的矩形，不画转圈、闪动这些会动的东西，默认用黑白灰的主题。
+    pub epaper: bool,
+    /// 电子纸：隔几次大的局部刷新做一次整屏刷新。0 是不做。
+    pub full_every: u32,
+    /// 触摸屏转几度才和画面对上。没有就和 `rotate` 一样。
+    pub touch_rotate: Option<u32>,
     /// 家只列跑着的整屏 app（ADR 0031）。
     pub home_full: bool,
     /// 机型改的键码（名字 → evdev 键码），盖过默认的表。
@@ -1055,7 +1062,9 @@ impl Face {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
-        let themes = view::Themes::from_pairs(&opts.theme, opts.form.min_text() / opts.form.text_scale());
+        // 电子纸先垫一套黑白灰的；机型和产品写的排在后面，盖过它。
+        let theme_pairs: Vec<(String, String)> = if opts.epaper { epaper::theme().into_iter().chain(opts.theme.iter().cloned()).collect() } else { opts.theme.clone() };
+        let themes = view::Themes::from_pairs(&theme_pairs, opts.form.min_text() / opts.form.text_scale());
         for why in &themes.notes {
             eprintln!("[screen] 主题：{why}");
         }
@@ -1065,7 +1074,8 @@ impl Face {
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
         // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
         // 板子的 qing.toml 写着 90，同一份 initramfs 在 QEMU 里验收时不该跟着转（2026-10-20 验收挂过）。
-        let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height {
+        // 电子纸反过来：面板横着扫（1024×758），要竖着用，所以照转。
+        let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height && !opts.epaper {
             eprintln!("[screen] 面板已经是横的（{}×{}），不转 {}°", screen.width, screen.height, opts.rotate);
             0
         } else {
@@ -1102,7 +1112,14 @@ impl Face {
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
         *INJECT.lock().unwrap() = Some(gtx.clone());
-        let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx.clone());
+        // 触摸屏的方向可以和面板不一样（面板横着扫，触摸屏按竖着报）：按它自己转的度数，算出它没转时的宽高。
+        let touch_devices = match opts.touch_rotate {
+            Some(deg) => {
+                let (tw, th) = if matches!(deg, 90 | 270) { (rot.h, rot.w) } else { (rot.w, rot.h) };
+                input::start(tw, th, Rotation::new(deg, tw as u32, th as u32), gtx.clone())
+            }
+            None => input::start(screen.width as i32, screen.height as i32, rot, gtx.clone()),
+        };
         for d in input::start_power(gtx.clone()) {
             eprintln!("[screen] 电源键 {d}");
         }
@@ -1328,6 +1345,8 @@ impl Face {
             let bus3 = bus.clone();
             let body3 = body;
             let mut screen = screen;
+            let epaper = opts.epaper;
+            let mut paper = epaper.then(|| epaper::Paper::new(size, opts.full_every));
             std::thread::Builder::new()
                 .name("qscreen".into())
                 .spawn(move || {
@@ -1400,7 +1419,9 @@ impl Face {
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
                             view::update_ask_tick(&mut v);
-                            ring = view::hold_tick(&mut v);
+                            // 电子纸不画长按的进度圈：一圈要刷二十次。
+                            let hold = view::hold_tick(&mut v);
+                            ring = if epaper { None } else { hold };
                             // 家只列整屏 app：写清单里的中文名。第一次见到才读清单。
                             if v.home_full && v.full.is_none() && v.tab == Tab::Home {
                                 for (name, _) in (v.full_apps)() {
@@ -1522,14 +1543,11 @@ impl Face {
                                     }
                                     None => level,
                                 };
-                                blit(&mut screen, &big, level, rot);
                                 if want {
                                     *LAST_FRAME.lock().unwrap() = pixmap(&big, size);
                                     WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
                                 }
-                                if let Err(e) = screen.flip() {
-                                    eprintln!("[screen] flip：{e:#}");
-                                }
+                                present(&mut screen, &mut paper, &big, level, rot);
                             }
                             // 出来时整页重画。
                             last = None;
@@ -1549,6 +1567,11 @@ impl Face {
                             }
                         }
                         let mut v = view.lock().unwrap().clone();
+                        if epaper {
+                            // 电子纸不画会动的东西：按下去的样子、闪一下都不画，省两次刷新。
+                            v.pressed = None;
+                            v.blink_until = None;
+                        }
                         // 画布 app 读的状态（ADR 0058 第 5 条）；角色框要那个 app 起来了才留。
                         qcore::canvas::set_scene(view::scene_of(&v), v.night);
                         v.character_live = v.character.as_deref().is_some_and(qcore::canvas::allowed);
@@ -1567,15 +1590,18 @@ impl Face {
                                 data_lang = v.lang.clone();
                             }
                         }
-                        let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
+                        // 电子纸上转圈、跳动的那些停在第一格。
+                        let animating = !epaper
+                            && (matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
                             || matches!(v.asking, Some(view::Asking::Listen | view::Asking::Wait(_)))
-                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. });
+                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. }));
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
                         // 版面写了帧（眨眼）：按墙上的钟放，换帧那一刻重画整屏。
                         let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-                        let frames = view::frame_key(&v, ms);
+                        // 电子纸上版面的帧不换，停在不放时的那张。
+                        let frames = if epaper { vec![] } else { view::frame_key(&v, ms) };
                         if !frames.is_empty() {
                             v.anim_ms = Some(ms);
                         }
@@ -1655,13 +1681,10 @@ impl Face {
                                 }
                                 None => shown,
                             };
-                            blit(&mut screen, shown, level, rot);
+                            present(&mut screen, &mut paper, shown, level, rot);
                             if want {
                                 *LAST_FRAME.lock().unwrap() = if px > 1 { pixmap(&big, size) } else { Some(q.canvas.pix.clone()) };
                                 WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
-                            }
-                            if let Err(e) = screen.flip() {
-                                eprintln!("[screen] flip：{e:#}");
                             }
                             last_ring = ring_key;
                         }
@@ -1873,6 +1896,19 @@ fn pixmap(rgba: &[u8], size: (u32, u32)) -> Option<tiny_skia::Pixmap> {
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
 /// `level` 是亮度（0 到 1）：每个通道乘它。没有背光可调的屏，这就是调暗。
 /// `rot` 不是 0 时画面一个点一个点转到面板上（一百万个点，几毫秒）。
+/// 把一帧交给屏。普通的屏：画到后面那块再翻页。电子纸：只交变了的矩形，不压暗（压暗了是一片灰）。
+fn present(screen: &mut Screen, paper: &mut Option<epaper::Paper>, rgba: &[u8], level: f32, rot: Rotation) {
+    match paper {
+        Some(p) => p.show(screen, rgba, rot),
+        None => {
+            blit(screen, rgba, level, rot);
+            if let Err(e) = screen.flip() {
+                eprintln!("[screen] flip：{e:#}");
+            }
+        }
+    }
+}
+
 fn blit(screen: &mut Screen, rgba: &[u8], level: f32, rot: Rotation) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);

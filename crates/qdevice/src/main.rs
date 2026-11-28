@@ -131,6 +131,7 @@ async fn main() -> Result<()> {
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
     //   qing.mcu=<设备>            走二进制帧的 MCU 换一条线（QEMU 里接仿真，image/duck-test.sh）
     //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
+    //   qing.panel=epaper          把屏当电子纸用（QEMU 里验只交变了的矩形：内核命令行加 qing.panel=epaper qing.rotate=90）
     //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
     //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
     let mut exec: Option<String> = None;
@@ -151,6 +152,8 @@ async fn main() -> Result<()> {
                 cfg.bridge.serial = None; // 一台设备一个 MCU：这条线给了帧，文字的桥就不开
             } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
                 cfg.screen.rotate = v.parse().unwrap_or(0);
+            } else if let Some(v) = kv.strip_prefix("qing.panel=") {
+                cfg.screen.panel = v.to_string();
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
                 if let Some((k, v)) = v.split_once('=') {
                     for c in &mut cfg.capabilities {
@@ -177,6 +180,9 @@ async fn main() -> Result<()> {
             layout: cfg.screen.layout.clone(),
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
+            epaper: cfg.screen.panel == "epaper",
+            full_every: cfg.screen.full_every,
+            touch_rotate: cfg.screen.touch_rotate,
             home_full: cfg.screen.home == "full",
             keys: cfg.screen.keys.clone(),
             mic: cfg.audio.mic,

@@ -1824,3 +1824,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 真 app 在 Pulley 下慢多少：七场景彩排里九个 app 合计慢 2 倍多（80 毫秒对 172 毫秒）。
 - 交接：dragon 换到能插 Kindle 的机器上接着做。交接写在 docs/research/kindle-handoff.md。PR #237 他说先不合。
 
+- 设备这头（同一天，另一台机器）：dragon 以前已经越狱（先降到 5.3.3）。这次装上 USBNetwork，经 USB 线 ssh 进去。
+  NiLuJe 的包只能用 MRPI 装，在搜索栏输入 `;log mrpi`；用「更新您的 Kindle」装，菜单是灰的。
+- 备份了整个 eMMC（1,967,128,576 字节），三段只读的区和设备对过校验和。波形文件也拷了。都在 `~/kindle-pw1/`，不进仓库。
+- 查清了芯片：i.MX50（板名 YOSHIME）、MC13892、papyrus、cyttsp、AR6003。出厂内核 2.6.31。
+- 产品起名 VibePaper，建了私有仓库 longzhi/vibepaper。越狱、备份、硬件的记录在那里。板子的名字定为 `kindlepw1`，还没建。

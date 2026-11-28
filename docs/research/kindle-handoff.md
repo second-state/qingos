@@ -8,8 +8,10 @@
 - 分支 `claude/awesome-bouman-523a21`，PR longzhi/qingos#237。dragon 说先不合。要他说「合并」才合。
 - 设备：Kindle Paperwhite 第一代，Wi‑Fi 版。机身印 `EY21`，序列号前四位 `B024`，固件 5.3.3。
 - QingOS 这头做完的：架构 `armv7` 在 QEMU 里开机，验收过。app 用 Pulley 解释着跑。
-- 设备这头：越狱和 hotfix 装好了（11-28 在 Kindle 根目录看到 `mkk`、`rp`、`libkh`）。USBNetwork 没装上，没备份，没接串口。
-- 越狱用的文件在 `~/kindle-pw1/files/`，dragon 的越狱记录里有校验和。
+- 设备这头（11-28）：越狱了，装了 USBNetwork，能经 USB 线 ssh 进去。整个 eMMC 和波形文件备份在 `~/kindle-pw1/`。没接串口。
+- 产品叫 VibePaper，在私有仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
+  越狱和备份的做法在它的 docs/jailbreak.md，芯片和分区在它的 docs/hardware.md，下一步在它的 AGENTS.md。
+- 板子的名字定为 `kindlepw1`，还没建。
 
 ## 铁的规矩
 
@@ -21,23 +23,9 @@
 
 ## 接下来的顺序
 
-1. **越狱**。做完了，dragon 在 2026-10-31 前后做的。
-   - 这台原来是 5.6.1.1，先降到 5.3.3。
-   - 越狱包是 NiLuJe 的 `kindle-5.4-jailbreak.zip`（MobileRead t=186645，管 5.0.x 到 5.4.4.2）。屏底出现 `**** JAILBREAK ****`。
-   - 2013 年说 5.3.3 装不了的帖子讲的是另一个包（ixtab 的 `kpw_jb.zip`）。两种说法不冲突。
-   - 2025 年那篇文章要付费才能读，没核对。
-   - 越狱后要先装 `Update_hotfix_universal.bin`，别的安装包才装得上。hotfix 已经装了。
-2. **装 USBNetwork**。装好后电脑经 USB 线 ssh 进 Kindle。
-   - 安装包是 `Update_usbnet_0.22.N_install_touch_pw.bin`。装 hotfix 以前它装不上，会被 Kindle 删掉。
-   - 11-28 看 Kindle 根目录：没有 `usbnet` 目录，也没有这个安装包。所以要再放一次，再点「更新您的 Kindle」。
-   - 装好后在搜索栏输入 `;un` 开 USB 网络。Kindle 是 192.168.15.244，Mac 的网卡手动设 192.168.15.201/24。
-   - KUAL 在 5.3.3 上可能起不来。备份只要 ssh，先不装它。
-3. **备份**。ssh 进去，`dd` 整个 eMMC（`/dev/mmcblk0`，2 GB 左右）到电脑上。备份完核对大小和校验和。
-4. **取硬件的信息**，写进调研：
-   - `dmesg`、`/proc/cpuinfo`、`/proc/meminfo`、`/proc/cmdline`、分区表、出厂内核的版本。
-   - 触摸、前光、Wi‑Fi、电源芯片（电子纸的电源）的型号。
-   - 电子纸的波形文件在哪。拷到仓库外面。
-   - 出厂的引导程序是什么，有没有 fastboot 和 diags。
+第 1 到 4 步（越狱、USBNetwork、备份、取硬件的信息）11-28 做完了，记录在 vibepaper 仓库。
+要点：NiLuJe 的包只能用 MRPI 装，在搜索栏输入 `;log mrpi`。2013 年说 5.3.3 装不了的帖子讲的是另一个包。
+
 5. **定怎么起自己的内核**。这一步还没定，有三条路要查：
    - 接串口，在出厂的引导程序里敲 `bist fastboot`。
    - 越狱后在出厂系统里改启动模式，进 fastboot 或 diags。这条是我记得的，没查到出处。
@@ -58,7 +46,6 @@
 
 ## 没验证的
 
-- 硬件的数（i.MX508、256 MB、屏 758×1024）来自公开资料，没对着设备核对。第 4 步核对。
 - 设备上从 `.wasm` 编字节码（集市来的 app）。
 - 工作区在 armv7 上只编得过。
 

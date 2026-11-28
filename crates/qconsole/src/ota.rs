@@ -101,6 +101,18 @@ fn other_slot(slot: &str) -> String {
 pub enum BootKind {
     SystemdBoot,
     UBoot,
+    /// 没有自己的引导程序的板子（kindlepw1）：出厂系统里的一段脚本选槽，用 kexec 跳进来。
+    /// 槽和环境文件在用户盘的 `vp/` 下（`qbootenv::text`）。
+    Kexec,
+}
+
+/// 槽放在哪、是哪一种。先看 kexec 的那个目录：那种板子没有启动分区。
+pub fn boot_place() -> Option<(PathBuf, BootKind)> {
+    let kexec = Path::new(qbootenv::text::DIR);
+    if kexec.join(qbootenv::text::FILE).is_file() {
+        return Some((kexec.to_path_buf(), BootKind::Kexec));
+    }
+    boot_kind(Path::new(ESP)).map(|k| (PathBuf::from(ESP), k))
 }
 
 pub fn boot_kind(esp: &Path) -> Option<BootKind> {
@@ -163,17 +175,17 @@ pub struct Want {
 
 /// 下载、校验，全对了才写进另一个槽，再改启动的顺序。签名由调用的人验过。
 pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
-    let esp = Path::new(ESP);
-    let Some(kind) = boot_kind(esp) else {
+    let Some((place, kind)) = boot_place() else {
         bail!("没挂启动分区（{ESP} 下没有 loader/entries，也没有 boot.scr），这台机器不能这样升级");
     };
+    let esp = place.as_path();
     // U-Boot：先看 uboot.env 在不在、读不读得出。没有就不下载：写好槽也切不过去。
     let uboot_env = match kind {
         BootKind::UBoot => Some(read_uboot_env(esp)?),
-        BootKind::SystemdBoot => None,
+        BootKind::SystemdBoot | BootKind::Kexec => None,
     };
     let names: Vec<(String, String)> = wants.iter().map(|w| (w.name.clone(), w.sha256.clone())).collect();
-    check_names(&names)?;
+    check_names(&names, kind)?;
     if let Some(env) = &uboot_env {
         check_uboot_files(&names, env)?;
     }
@@ -200,8 +212,17 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
         got_files.push((w.name.clone(), bytes.to_vec()));
     }
 
-    let _rw = EspWritable::new()?;
+    // kexec 的板子：槽在用户盘上，第一段引导已经把它挂成可写（有状态盘时）。没有启动分区要换。
+    let _rw = match kind {
+        BootKind::Kexec => None,
+        _ => Some(EspWritable::new()?),
+    };
     match (kind, uboot_env) {
+        (BootKind::Kexec, _) => {
+            write_uboot_slot(esp, &other, &got_files).context("用户盘写不了（没有状态盘时它是只读的）")?;
+            progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
+            switch_kexec(esp, &other, &slot)?;
+        }
         (BootKind::UBoot, Some(env)) => {
             write_uboot_slot(esp, &other, &got_files)?;
             progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
@@ -234,16 +255,31 @@ fn check_file(w: &Want, bytes: &[u8]) -> Result<()> {
 }
 
 /// 文件名不能带路径（写进槽的目录），要有 initramfs。
-fn check_names(files: &[(String, String)]) -> Result<()> {
+fn check_names(files: &[(String, String)], kind: BootKind) -> Result<()> {
     for (n, _) in files {
         if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
             bail!("清单里有奇怪的文件名：{n}");
         }
     }
-    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
-        bail!("清单里没有 initramfs.cpio.gz");
+    // kexec 的板子：内核、设备树、第一段引导在 boot.img 里，系统在 rootfs.cpio.gz 里。
+    let need: &[&str] = match kind {
+        BootKind::Kexec => &["boot.img", "rootfs.cpio.gz"],
+        _ => &["initramfs.cpio.gz"],
+    };
+    for want in need {
+        if !files.iter().any(|(n, _)| n == want) {
+            bail!("清单里没有 {want}");
+        }
     }
     Ok(())
+}
+
+/// kexec 的板子：环境文件是文字的，出厂系统里的选槽脚本读它、减次数。
+fn switch_kexec(dir: &Path, other: &str, slot: &str) -> Result<()> {
+    let path = dir.join(qbootenv::text::FILE);
+    let mut env = qbootenv::text::read(&path).with_context(|| format!("读不了 {}", path.display()))?;
+    env.try_next(other, slot);
+    qbootenv::text::write(&path, &env).with_context(|| format!("写不了 {}", path.display()))
 }
 
 /// SHA256SUMS 的每一行：散列、文件名。
@@ -256,7 +292,8 @@ fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
         };
         files.push((n.trim_start_matches('*').to_string(), h.to_lowercase()));
     }
-    check_names(&files)?;
+    // 没挂启动分区时（开发机上）照最常见的那种查：要有 initramfs。
+    check_names(&files, boot_place().map_or(BootKind::SystemdBoot, |p| p.1))?;
     Ok(files)
 }
 
@@ -515,6 +552,27 @@ fn nix_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kexec_board_wants_boot_img_and_rootfs_and_switches_the_text_env() {
+        let f = |names: &[&str]| names.iter().map(|n| (n.to_string(), String::new())).collect::<Vec<_>>();
+        assert!(check_names(&f(&["boot.img", "rootfs.cpio.gz"]), BootKind::Kexec).is_ok());
+        assert!(check_names(&f(&["boot.img"]), BootKind::Kexec).is_err());
+        assert!(check_names(&f(&["boot.img", "rootfs.cpio.gz"]), BootKind::UBoot).is_err(), "别的板子还是要 initramfs");
+
+        let dir = std::env::temp_dir().join(format!("qing-kexec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("b/old-file"), b"x").unwrap();
+        std::fs::write(dir.join("boot.env"), "BOOT_ORDER=\"a b\"\nBOOT_a_LEFT=\"3\"\nBOOT_b_LEFT=\"0\"\n").unwrap();
+        write_uboot_slot(&dir, "b", &[("boot.img".into(), vec![1]), ("rootfs.cpio.gz".into(), vec![2])]).unwrap();
+        switch_kexec(&dir, "b", "a").unwrap();
+        assert!(!dir.join("b/old-file").exists(), "上一版的文件不留");
+        assert_eq!(std::fs::read(dir.join("b/rootfs.cpio.gz")).unwrap(), vec![2]);
+        let env = std::fs::read_to_string(dir.join("boot.env")).unwrap();
+        assert!(env.contains("BOOT_ORDER=\"b a\"") && env.contains("BOOT_b_LEFT=\"3\""), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn signature_must_match() {

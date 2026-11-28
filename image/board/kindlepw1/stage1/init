@@ -22,10 +22,16 @@ mkdir -p /us /newroot
 # The FAT file system starts 8192 bytes into the partition (the stock system mounts it the same way).
 losetup -o 8192 /dev/loop0 /dev/mmcblk2p4 || fail "losetup"
 mount -t vfat -o ro /dev/loop0 /us || fail "cannot mount the user partition: $(mount -t vfat -o ro /dev/loop0 /us 2>&1)"
-[ -f /us/vp/rootfs.cpio.gz ] || fail "no /vp/rootfs.cpio.gz on the user partition"
+# Which slot: the chooser in the stock system (kexec/boot.sh) passes it on the kernel command line.
+# A device without slots keeps the system in /vp/rootfs.cpio.gz.
+slot=$(sed -n 's/.*qing\.slot=\([ab]\).*/\1/p' /proc/cmdline)
+ROOTFS=/us/vp/$slot/rootfs.cpio.gz
+[ -f "$ROOTFS" ] || ROOTFS=/us/vp/rootfs.cpio.gz
+[ -f "$ROOTFS" ] || fail "no rootfs.cpio.gz for slot $slot on the user partition"
+say "slot $slot, system from ${ROOTFS#/us}"
 mount -t tmpfs -o size=160m,mode=755 tmpfs /newroot || fail "tmpfs"
 cd /newroot
-zcat /us/vp/rootfs.cpio.gz | cpio -idm 2>/dev/null || fail "unpack"
+zcat "$ROOTFS" | cpio -idm 2>/dev/null || fail "unpack"
 mkdir -p lib && cp -a /lib/firmware lib/ 2>/dev/null
 cd /
 # State disk: an ext4 image file on the user partition (label qing-state). qinit finds it by its label.

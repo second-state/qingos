@@ -12,7 +12,7 @@
 
 	chosen {
 		stdout-path = "serial0:115200n8";
-		bootargs = "console=ttymxc0,115200 clk_ignore_unused regulator_ignore_unused panic=10 rdinit=/init qing.dev=1 qing.rotate=270";
+		bootargs = "console=ttymxc0,115200 clk_ignore_unused regulator_ignore_unused panic=10 rdinit=/init qing.dev=1 qing.rotate=270 qing.slot=a";
 	};
 
 	memory@70000000 {
@@ -132,6 +132,8 @@
 		interrupts-extended = <&gpio4 2 IRQ_TYPE_EDGE_FALLING>;
 		reset-gpios = <&gpio4 0 GPIO_ACTIVE_LOW>;
 		bootloader-key = /bits/ 8 <0x00 0x01 0x02 0x03 0x04 0x05 0x06 0x07>;
+		/* The chip waits for this bit to flip after each report (the stock driver sets use_hndshk). */
+		use-handshake;
 		touchscreen-size-x = <758>;
 		touchscreen-size-y = <1024>;
 		active-interval-ms = <0>;

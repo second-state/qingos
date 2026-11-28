@@ -1840,3 +1840,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 定：所有板子的内核统一（ADR 0059）。版本只写在 `image/kernel-version.sh`，现在是 7.3。
   QEMU 从 6.18 换过去（x86、armv7 的冒烟验收和 6.18 上结果一样），rg34xxsp 从 7.2 换过去（编得过，没上板），unoq 只做了评估。
   这台 Mac 上跑 `image/smoke.sh` 要先 `brew install coreutils e2fsprogs`，PATH 里加 `/opt/homebrew/opt/e2fsprogs/sbin`。
+
+## 2026-11-28 kindlepw1 能在线升级
+
+- dragon 要 VibePaper 有和 VibePlay 一样的在线升级。Kindle 没有我们的引导程序，所以加了第三种引导 `Kexec`（`qconsole/ota.rs`、qinit）。
+- 选槽的是出厂系统里的脚本 `image/board/kindlepw1/kexec/boot.sh`，逻辑照 rg34xxsp 的 `boot.cmd`。环境文件是文字的（`qbootenv::text`）。
+- `kload -s <槽>` 把设备树里 `qing.slot=a` 的那个字母改掉。第一段引导照它取槽里的系统。
+- `qing ota release` 认这种板子的镜像目录（`boot.img` 加 `rootfs.cpio.gz`）。
+- 真机上验了：0.1.0 升到 0.1.1；装一个坏的 0.1.2，三次起不来以后退回 0.1.1。QEMU 里验不了这条路（没有出厂系统）。
+- 没做：开机自己跑 `boot.sh`。升级后的重启现在由 Mac 起一次。

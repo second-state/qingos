@@ -1364,7 +1364,7 @@ fn clip_event(id: u64, tag: &str, result: Result<(String, f64), String>) -> Valu
 }
 
 /// 替 app 联网：走底座的 HTTP 客户端。
-/// 请求：`{method, url, headers: [[k, v]], body_b64}`；回复：`{status, body_b64}` 或 `{error}`。
+/// 请求：`{method, url, headers: [[k, v]], body_b64}`；回复：`{status, headers: [[k, v]], body_b64}` 或 `{error}`。
 async fn http_async(req: Value) -> Value {
     let method = req["method"].as_str().unwrap_or("GET").to_uppercase();
     let url = req["url"].as_str().unwrap_or("").to_string();
@@ -1389,8 +1389,10 @@ async fn http_async(req: Value) -> Value {
         }
         let resp = r.send().await?;
         let status = resp.status().as_u16();
+        // 响应头也给 app：续期登录这类事，新的 cookie 只在 Set-Cookie 里。同名的头各占一项。
+        let heads: Vec<Value> = resp.headers().iter().filter_map(|(k, v)| Some(json!([k.as_str(), v.to_str().ok()?]))).collect();
         let bytes = resp.bytes().await?;
-        Ok::<_, anyhow::Error>(json!({ "status": status, "body_b64": qcore::card::base64_encode(&bytes) }))
+        Ok::<_, anyhow::Error>(json!({ "status": status, "headers": heads, "body_b64": qcore::card::base64_encode(&bytes) }))
     };
     match fut.await {
         Ok(v) => v,

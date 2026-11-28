@@ -659,6 +659,10 @@ fn esp_writable(rw: bool) -> bool {
     if !rw {
         sync();
     }
+    // 码客龙的启动分区是 ext4，有日志，一直可写着挂（ADR 0059）。
+    if boot_kind() == Some(BootKind::QingScr) {
+        return true;
+    }
     let flags = MsFlags::MS_REMOUNT | ESP_FLAGS | if rw { MsFlags::empty() } else { MsFlags::MS_RDONLY };
     match mount(None::<&str>, ESP_DIR, None::<&str>, flags, Some(ESP_OPTS)) {
         Ok(()) => true,
@@ -692,7 +696,24 @@ fn mount_esp() {
         }
         let _ = nix::mount::umount(ESP_DIR);
     }
+    // 码客龙（ADR 0059）：借出厂系统的启动分区（ext4，卷标 bootfs），里面有 qing/qing.scr。和状态盘借的是同一个分区，再挂一处。
+    for dev in block_devices() {
+        if ext4_label(&dev).as_deref() != Some(BOOTFS_LABEL) {
+            continue;
+        }
+        if mount(Some(dev.as_str()), ESP_DIR, Some("ext4"), ESP_FLAGS, None::<&str>).is_err() {
+            continue;
+        }
+        if boot_kind() == Some(BootKind::QingScr) {
+            say(&format!("启动分区 {dev}（ext4）挂到 {ESP_DIR}"));
+            return;
+        }
+        let _ = nix::mount::umount(ESP_DIR);
+    }
 }
+
+/// 码客龙的启动分区（出厂系统的 /boot）的卷标。
+const BOOTFS_LABEL: &str = "bootfs";
 
 /// 插着的卡（ADR 0034）：启动分区以外的 FAT 分区，只读挂到 /run/card。运行时照机型配置的 `[card]` 从里面装 app 包。
 /// 只读：拔卡、断电都不伤卡。没有就算了。
@@ -734,6 +755,8 @@ fn ensure_esp() -> bool {
 enum BootKind {
     SystemdBoot,
     UBoot,
+    /// 码客龙：厂商 U-Boot 经钩子跑 qing/qing.scr（image/board/musepipro/emmc-boot.cmd，ADR 0059）。
+    QingScr,
 }
 
 fn boot_kind() -> Option<BootKind> {
@@ -745,6 +768,8 @@ fn boot_kind_at(esp: &Path) -> Option<BootKind> {
         Some(BootKind::SystemdBoot)
     } else if esp.join("boot.scr").is_file() {
         Some(BootKind::UBoot)
+    } else if esp.join("qing/qing.scr").is_file() {
+        Some(BootKind::QingScr)
     } else {
         None
     }
@@ -765,11 +790,13 @@ fn slot_in(cmdline: &str) -> String {
 }
 
 /// 数据盘按这个顺序找（ADR 0053 第 6 条：数据盘跟着槽走，退回旧槽也用旧的那份）：
-/// U-Boot 的启动分区上这个槽的目录，状态盘上这个槽的目录（systemd-boot 的板子，启动分区小），
+/// U-Boot 的启动分区上这个槽的目录，码客龙的启动分区上 qing/ 下这个槽的目录（ADR 0059），
+/// 状态盘上这个槽的目录（systemd-boot 的板子，启动分区小），
 /// 再是以前的两个地方：状态盘的根、启动分区的 qing/。
 fn data_disk_candidates(slot: &str) -> Vec<PathBuf> {
     vec![
         Path::new(ESP_DIR).join(slot).join("qing-data.squashfs"),
+        Path::new(ESP_DIR).join("qing").join(slot).join("qing-data.squashfs"),
         PathBuf::from(format!("/var/qing/slot-{slot}/qing-data.squashfs")),
         PathBuf::from("/var/qing/qing-data.squashfs"),
         PathBuf::from("/boot/efi/qing/qing-data.squashfs"),
@@ -820,8 +847,47 @@ fn bless_boot() {
     match boot_kind() {
         Some(BootKind::SystemdBoot) => bless_systemd_boot(&slot),
         Some(BootKind::UBoot) => bless_uboot(&slot),
+        Some(BootKind::QingScr) => say(&bless_qing_scr(&Path::new(ESP_DIR).join("qing"), &slot)),
         None => {}
     }
+}
+
+/// 码客龙（ADR 0059）：U-Boot 只数次数，好的槽是哪个由这里写。`dir` 是启动分区的 qing/。返回该说的话。
+/// - next 是自己：升级的新槽站住了，good 改成自己，删掉 next。
+/// - next 是别的槽：新槽试了三次没站住，U-Boot 开回了 good（就是自己）。删掉 next，不再试。
+/// - 没有 next：good 不是自己时改成自己（刚装的、或者 good 坏了）。
+fn bless_qing_scr(dir: &Path, slot: &str) -> String {
+    let next = fs::read_to_string(dir.join("next")).ok();
+    let good = fs::read_to_string(dir.join("good")).ok().and_then(|g| g.chars().next()).map(String::from);
+    let next_slot = next.as_deref().and_then(|n| n.chars().next()).map(String::from);
+    let write_good = || write_synced(&dir.join("good"), slot.as_bytes());
+    let msg = match next_slot.as_deref() {
+        Some(n) if n == slot => match write_good() {
+            Ok(()) => format!("这次启动算成功了：新的槽 {slot} 站住了，以后开它"),
+            Err(e) => return format!("记不下“启动成功”：{e}"),
+        },
+        Some(n) => format!("新的槽 {n} 试了三次没起来，退回了槽 {slot}"),
+        None if good.as_deref() != Some(slot) => match write_good() {
+            Ok(()) => format!("这次启动算成功了：槽 {slot}"),
+            Err(e) => return format!("记不下“启动成功”：{e}"),
+        },
+        None => return format!("这次启动算成功了：槽 {slot}"),
+    };
+    if next.is_some() {
+        let _ = fs::remove_file(dir.join("next"));
+    }
+    sync();
+    msg
+}
+
+/// 先写到旁边、同步，再改名：断电时不会留下半个文件。
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("new");
+    let mut f = File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)
 }
 
 /// U-Boot 的板子：只改 boot.scr 已经存过的那份 uboot.env（qbootenv 说了为什么不从头写）。
@@ -1324,6 +1390,32 @@ mod tests {
         assert_eq!(boot_kind_at(&dir), Some(BootKind::UBoot));
         fs::create_dir_all(dir.join("loader/entries")).unwrap();
         assert_eq!(boot_kind_at(&dir), Some(BootKind::SystemdBoot));
+        let k = dir.join("k");
+        fs::create_dir_all(k.join("qing")).unwrap();
+        fs::write(k.join("qing/qing.scr"), b"x").unwrap();
+        assert_eq!(boot_kind_at(&k), Some(BootKind::QingScr));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn qing_scr_keeps_good_and_drops_next() {
+        let dir = std::env::temp_dir().join(format!("qing-scr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let read = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        // 刚装：没有 good，写成自己。
+        assert!(bless_qing_scr(&dir, "a").contains("槽 a"));
+        assert_eq!(read("good").as_deref(), Some("a"));
+        // 升级到 b，b 站住了。
+        fs::write(dir.join("next"), "b 1732771200").unwrap();
+        assert!(bless_qing_scr(&dir, "b").contains("站住了"));
+        assert_eq!(read("good").as_deref(), Some("b"));
+        assert_eq!(read("next"), None);
+        // 再升级到 a，a 没起来，U-Boot 开回了 b。
+        fs::write(dir.join("next"), "a 1732857600").unwrap();
+        assert!(bless_qing_scr(&dir, "b").contains("退回"));
+        assert_eq!(read("good").as_deref(), Some("b"));
+        assert_eq!(read("next"), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1331,7 +1423,8 @@ mod tests {
     fn the_slots_own_data_disk_comes_first() {
         let b = data_disk_candidates("b");
         assert_eq!(b[0], Path::new("/boot/efi/b/qing-data.squashfs"));
-        assert_eq!(b[1], Path::new("/var/qing/slot-b/qing-data.squashfs"));
-        assert!(b[2..].iter().all(|p| !p.to_string_lossy().contains("/a/")), "不拿另一个槽的");
+        assert_eq!(b[1], Path::new("/boot/efi/qing/b/qing-data.squashfs"));
+        assert_eq!(b[2], Path::new("/var/qing/slot-b/qing-data.squashfs"));
+        assert!(b[3..].iter().all(|p| !p.to_string_lossy().contains("/a/")), "不拿另一个槽的");
     }
 }

@@ -2,7 +2,8 @@
 # 让码客龙 Long Mini 不靠 Mac 自己开 QingOS：往 eMMC 的启动分区加一个启动项（dragon 2026-11-24 同意）。
 # 出厂系统（Bianbu）留着不动，Mac 经 adb 让它写文件。U-Boot 那边怎么选，看 emmc-boot.cmd。
 #
-#   emmc-boot.sh install <目录>   把目录里的 Image、initramfs.cpio.gz、k1-musepi-pro.dtb 放进 /boot/qing/，加钩子。装完还是开出厂系统
+#   emmc-boot.sh install <目录>   把目录里的 Image、initramfs.cpio.gz、k1-musepi-pro.dtb 放进 /boot/qing/a/（good 写 a），加钩子。装完还是开出厂系统
+#                                 给别人装用 install.sh（产品发布的，从网上取签过名的版本，ADR 0059）；这个是开发时装自己编的
 #   emmc-boot.sh qing             以后开机开 QingOS
 #   emmc-boot.sh factory          以后开机开出厂系统
 #   emmc-boot.sh status           现在是哪样
@@ -57,13 +58,20 @@ install() {
   for f in $FILES; do need=$((need + $(stat -f %z "$dir/$f") / 1048576 + 1)); done
   free=$(dev "df -m /boot | tail -1 | tr -s ' ' | cut -d' ' -f4")
   [ "$free" -ge "$need" ] || { echo "/boot 只剩 $free MiB，要 $need MiB" >&2; exit 1; }
-  dev "mkdir -p $Q && { test -f $Q/mode || printf 0 > $Q/mode; }"
+  # 两个槽（ADR 0059）：装进 a，a 就是好的；以前只有一个槽时放在 qing/ 下的文件删掉。
+  dev "mkdir -p $Q/a && { test -f $Q/mode || printf 0 > $Q/mode; } && rm -rf $Q/b $Q/next $Q/Image $Q/initramfs.cpio.gz $Q/k1-musepi-pro.dtb"
   for f in $FILES; do
     echo "  $f"
-    put "$dir/$f" "$Q/$f"
-    [ "$(dev "sha256sum $Q/$f | cut -d' ' -f1")" = "$(sha "$dir/$f")" ] || { echo "$Q/$f 写进去的和原来的不一样" >&2; exit 1; }
+    put "$dir/$f" "$Q/a/$f"
+    [ "$(dev "sha256sum $Q/a/$f | cut -d' ' -f1")" = "$(sha "$dir/$f")" ] || { echo "$Q/a/$f 写进去的和原来的不一样" >&2; exit 1; }
   done
+  # 数据盘（字体）跟着槽走，qinit 认的名字是 qing-data.squashfs。
+  if [ -f "$dir/qing-data-device.squashfs" ]; then
+    echo "  qing-data.squashfs"
+    put "$dir/qing-data-device.squashfs" "$Q/a/qing-data.squashfs"
+  fi
   put "$OUT/qing.scr" "$Q/qing.scr"
+  dev "printf a > $Q/good.new && sync && mv $Q/good.new $Q/good && sync"
   # 钩子最后加：文件都在了才让 U-Boot 看到。
   if dev "grep -q '^qing_hook=' $ENV"; then
     echo "已经有钩子了"
@@ -101,5 +109,5 @@ case "${1:-}" in
   factory) need_device; set_mode 0; echo "以后开机开出厂系统" ;;
   status) status ;;
   remove) remove ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 1 ;;
 esac

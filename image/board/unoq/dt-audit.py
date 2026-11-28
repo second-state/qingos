@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """对账：板子设备树里每个 compatible，对应的驱动在我们的内核配置里是不是 =y。
-在内核源码树里跑（image/out/linux-qcom），配置在 build-unoq/.config：
+在内核源码树里跑（image/out/linux-unoq（退回 qcom-7.2 时是 linux-qcom）），配置在 build-unoq/.config：
 
-    cd image/out/linux-qcom && python3 ../../board/unoq/dt-audit.py
+    cd image/out/linux-unoq && python3 ../../board/unoq/dt-audit.py
 
 y = 编进去了；M!! = 只是模块（我们不编模块，等于没有）；n!! = 没开；? = 没对上 Kconfig 符号（自己看一眼）。
 """

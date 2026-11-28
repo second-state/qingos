@@ -8,9 +8,10 @@
 #   QING_KERNEL=ubuntu           偷懒：从 Ubuntu 的内核包里抽一个通用内核（15 MB，几十秒）
 #   KERNEL_VERSION=v7.3          编哪个版本（默认是 image/kernel-version.sh 里的，所有板子同一个，docs/adr/0059）
 #   KERNEL_SRC=<目录>            源码放哪（默认 <输出目录>/linux，没有就从 GitHub 浅克隆）
-#   ARCH=arm64                   板子（Arduino UNO Q）：源码换成 qualcomm-linux/kernel 的 qcom-7.2（2026-10-12 从 6.18 换的：这块屏的驱动 7.2 才有），
-#                                配置是 defconfig + qcom.config + prune.config + image/board/unoq/kernel.config，
-#                                产物 <输出目录>/Image 和 qrb2210-arduino-imola.dtb；要 gcc-aarch64-linux-gnu
+#   ARCH=arm64                   板子（Arduino UNO Q）：主线（版本同上）加 image/board/unoq/patches，2026-11-28 从高通的 qcom-7.2 换过来（docs/adr/0059）。
+#                                配置是 defconfig + board/unoq 的 qcom.config + prune.config + kernel.config，
+#                                产物 <输出目录>/Image 和 qrb2210-arduino-imola.dtb；要 gcc-aarch64-linux-gnu。
+#                                退回 qcom-7.2：image/board/unoq/versions.sh 里 UNOQ_KERNEL=qcom-7.2
 #   ARCH=armv7                   32 位 ARM，只给 QEMU 的 virt：kernel.config 去掉 x86 的几项，接上 kernel-armv7.config，
 #                                产物 <输出目录>/zImage；要 gcc-arm-linux-gnueabihf
 #
@@ -26,6 +27,18 @@ VERSION=${KERNEL_VERSION:-$QING_LINUX_TAG}
 SRC=${KERNEL_SRC:-$HERE/out/linux}   # 源码树放在 qingos 的 image/out 下，不跟着输出目录走（QING_OUT）
 mkdir -p "$OUT"
 
+# 已有的源码树是别的版本（换过 kernel-version.sh）：取要的那个版本换过去，旧的编译结果清掉。
+switch_version() {
+  [ -f "$1/Makefile" ] || return 0
+  local have
+  have=v$(sed -n 's/^VERSION = //p' "$1/Makefile" | head -1).$(sed -n 's/^PATCHLEVEL = //p' "$1/Makefile" | head -1)
+  [ "$have" = "$VERSION" ] && return 0
+  echo "   源码树是 $have，换成 $VERSION"
+  git -C "$1" fetch -q --depth 1 origin tag "$VERSION"
+  git -C "$1" checkout -q -f --detach "$VERSION"
+  git -C "$1" clean -q -fdx
+}
+
 if [ "${ARCH:-}" = arm64 ]; then
   DTB=qrb2210-arduino-imola.dtb
   if [ -f "$OUT/Image" ] && [ -f "$OUT/$DTB" ]; then
@@ -33,21 +46,48 @@ if [ "${ARCH:-}" = arm64 ]; then
     exit 0
   fi
   # 源码树和 x86 的那份并排放在 image/out 下，不跟着输出目录走（输出目录是 image/out/unoq）。
-  SRC=$(realpath -m "${KERNEL_SRC:-$HERE/out/linux-qcom}")
+  BD=$HERE/board/unoq
+  # shellcheck source=board/unoq/versions.sh
+  . "$BD/versions.sh"
   OUT=$(realpath -m "$OUT")
-  BRANCH=${KERNEL_VERSION:-qcom-7.2}
-  if [ ! -f "$SRC/Makefile" ]; then
-    echo "   拉源码 qualcomm-linux/kernel $BRANCH（主线 + 这块板的设备树；浅克隆，约 2 GB）"
-    git clone -q --depth 1 --branch "$BRANCH" https://github.com/qualcomm-linux/kernel "$SRC"
-  fi
   export ARCH=arm64 CROSS_COMPILE=${CROSS_COMPILE:-aarch64-linux-gnu-}
-  B=$SRC/build-unoq
-  echo "   配置：defconfig + qcom.config + prune.config + board/unoq/kernel.config"
-  make -s -C "$SRC" O="$B" defconfig qcom.config prune.config >/dev/null
-  "$SRC/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$HERE/board/unoq/kernel.config" >/dev/null
+  if [ "$UNOQ_KERNEL" = qcom-7.2 ]; then
+    # 退路：高通的整棵树，配置片段在树里（2026-11-28 以前一直是这样）。
+    SRC=$(realpath -m "${KERNEL_SRC:-$HERE/out/linux-qcom}")
+    if [ ! -f "$SRC/Makefile" ]; then
+      echo "   拉源码 qualcomm-linux/kernel qcom-7.2（浅克隆，约 2 GB）"
+      git clone -q --depth 1 --branch qcom-7.2 https://github.com/qualcomm-linux/kernel "$SRC"
+    fi
+    B=$SRC/build-unoq
+    echo "   配置：defconfig + qcom.config + prune.config（树里的）+ board/unoq/kernel.config"
+    make -s -C "$SRC" O="$B" defconfig qcom.config prune.config >/dev/null
+    # 7.3 改过名的选项换回 7.2 的名字。
+    sed 's/^CONFIG_HW_RANDOM_QCOM=/CONFIG_CRYPTO_DEV_QCOM_RNG=/' "$BD/kernel.config" > "$B/qing-board.config"
+    "$SRC/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$B/qing-board.config" >/dev/null
+  else
+    SRC=$(realpath -m "${KERNEL_SRC:-$HERE/out/linux-unoq}")
+    switch_version "$SRC"
+    if [ ! -f "$SRC/Makefile" ]; then
+      echo "   拉源码 linux $VERSION（浅克隆，约 300 MB）"
+      git clone -q --depth 1 --branch "$VERSION" "$QING_LINUX_GIT" "$SRC"
+    fi
+    # 补丁打过的跳过；既打不上又不是打过的，停下。
+    for p in "$BD"/patches/*.patch; do
+      if git -C "$SRC" apply --check "$p" 2>/dev/null; then
+        git -C "$SRC" apply "$p"; echo "   补丁 $(basename "$p")"
+      elif ! git -C "$SRC" apply --check --reverse "$p" 2>/dev/null; then
+        echo "   补丁 $(basename "$p") 打不上 $VERSION" >&2; exit 1
+      fi
+    done
+    B=$SRC/build-unoq
+    echo "   配置：defconfig + board/unoq 的 qcom.config + prune.config + kernel.config"
+    make -s -C "$SRC" O="$B" defconfig >/dev/null
+    cp "$BD/kernel.config" "$B/qing-board.config"
+    "$SRC/scripts/kconfig/merge_config.sh" -m -O "$B" "$B/.config" "$BD/qcom.config" "$BD/prune.config" "$B/qing-board.config" >/dev/null
+  fi
   make -s -C "$SRC" O="$B" olddefconfig >/dev/null
   missing=0
-  for key in $(grep '^CONFIG_.*=y' "$HERE/board/unoq/kernel.config" | sed 's/=y//'); do
+  for key in $(grep '^CONFIG_.*=y' "$B/qing-board.config" | sed 's/=y//'); do
     grep -q "^$key=y" "$B/.config" || { echo "   没开上：$key" >&2; missing=1; }
   done
   [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
@@ -70,17 +110,6 @@ if [ "${ARCH:-}" = arm64 ]; then
   exit 0
 fi
 
-# 已有的源码树是别的版本（换过 kernel-version.sh）：取要的那个版本换过去，旧的编译结果清掉。
-switch_version() {
-  [ -f "$1/Makefile" ] || return 0
-  local have
-  have=v$(sed -n 's/^VERSION = //p' "$1/Makefile" | head -1).$(sed -n 's/^PATCHLEVEL = //p' "$1/Makefile" | head -1)
-  [ "$have" = "$VERSION" ] && return 0
-  echo "   源码树是 $have，换成 $VERSION"
-  git -C "$1" fetch -q --depth 1 origin tag "$VERSION"
-  git -C "$1" checkout -q -f --detach "$VERSION"
-  git -C "$1" clean -q -fdx
-}
 
 if [ "${ARCH:-}" = armv7 ]; then
   if [ -f "$OUT/zImage" ]; then

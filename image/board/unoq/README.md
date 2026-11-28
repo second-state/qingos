@@ -45,9 +45,10 @@ lsblk
 
    Mac 上不用装交叉工具链：`ARCH=arm64 image/docker/build.sh`，容器是 arm64 的，本机编（`colima start --cpu 8 --memory 8` 之后内核约二十分钟）。
 
-   内核是 [qualcomm-linux/kernel](https://github.com/qualcomm-linux/kernel) 的 `qcom-7.2`（主线 7.2 加这块板的设备树
-   `qrb2210-arduino-imola.dts`），配置 = `defconfig` + `qcom.config` + `prune.config` + [`kernel.config`](kernel.config)：
-   板子要的全编进去，不装模块。两核机器编一个多小时。
+   内核是主线（版本在 `image/kernel-version.sh`，现在是 7.3）加 [`patches/`](patches) 里的补丁（ADR 0059）。
+   配置 = `defconfig` + [`qcom.config`](qcom.config) + [`prune.config`](prune.config) + [`kernel.config`](kernel.config)：
+   板子要的全编进去，不装模块。两核机器编一个多小时。源码树在 `image/out/linux-unoq`。
+   2026-11-28 以前用高通的分支 `qcom-7.2`。退回的做法在 [`versions.sh`](versions.sh)，见下面「换到主线以后上板验」。
 
 2. 先在 QEMU 里跑一遍同一个 `Image` + initramfs（virt 机型，验的是用户态，不是板子的驱动）：
 
@@ -141,7 +142,7 @@ curl -X POST http://<QingOS 的地址>/api/reboot -H 'X-Qing-Code: <口令>'
 
 ## 驱动对过账了
 
-`dt-audit.py` 把这块板设备树里的每个 compatible 和我们内核配置里的驱动对了一遍（`cd image/out/linux-qcom && python3 ../../board/unoq/dt-audit.py`）。
+`dt-audit.py` 把这块板设备树里的每个 compatible 和我们内核配置里的驱动对了一遍（`cd image/out/linux-unoq && python3 ../../board/unoq/dt-audit.py`）。
 开机要的全是 =y：串口（GENI）、引脚、时钟、RPM 和电源、互连、SMMU、eMMC、USB（dwc3 + 两个 PHY）、PMIC（按键、复位、RTC）、
 温度、看门狗、cpufreq。差点漏掉的一组是 **USB‑C**：这块板的 dwc3 是 otg + usb-role-switch，谁当主机由 Type‑C 那套决定——
 连接器挂在 ANX7625（DP 桥，也是端口控制器）下面；没有 TCPM / ANX7625 / QMP combo PHY，dwc3 默认当“设备”，扩展坞上的
@@ -165,3 +166,41 @@ ADSP / modem 远程处理器、给 Arduino 工具用的 SPI 口。
 - 存储持久化：存储现在在内存盘里，重启没了；下一步用分区 69（或者 eMMC 上单开一个）加密挂上。
 - Wi‑Fi（WCN3988，ath10k）：内核这边编进去了（ath10k SNOC、modem 远程处理器），固件从出厂系统拷到状态盘 /var/qing/firmware（first-boot.sh 第 4 步），启动项 `firmware_class.path` 指过去。连热点是 qnet::wifi（纯 Rust：nl80211 + WPA2 四次握手），qing.toml `[net] wifi_ssid`，口令在 /var/qing/wifi.key。QEMU 里用模拟网卡和测试盘上的 hostapd 验过（`image/wifi-test.sh`），真卡上板验。
 - 功耗、OTA。
+
+## 换到主线以后上板验（2026-11-28 换的，还没上板）
+
+主线 7.3 加两个补丁，编得过，没上板。补丁都取自 `qualcomm-linux/kernel` 的 `qcom-7.2`，补丁头写了提交：
+
+| 补丁 | 为什么要 |
+|---|---|
+| `0001-arm64-dts-qcom-agatti-add-LPASS-devices` | 主线的 agatti.dtsi 没有 LPASS 的 rx/tx/va 宏和两路 soundwire |
+| `0002-arm64-dts-arduino-imola-add-support-for-sound` | 主线的 imola 没有声卡、PM4125 的 codec |
+
+外设对主线 7.3 查过的结果：
+
+- 主线直接有（驱动和设备树节点都在）：屏（DSI、JD9365 面板、`gpio-waveshare-dsi`）、触摸（Goodix）、CCI、摄像头（camss 认 `qcom,qcm2290-camss`，电源名和 `qing-camera0.dtsi` 一样）、
+  Wi‑Fi（ath10k SNOC）、modem 和 adsp（Q6V5 PAS 认 `sm6115` 的两个）、rmtfs、USB‑C（ANX7625、TCPM、QMP combo）、MCU 的串口和 spidev、看门狗、POWER 键。
+- 靠补丁：板载声音（Line out）。驱动在主线里，高通的驱动改动是别的芯片（shikra）的。
+- 没取的高通改动：
+  - `e7d4f4b2fff3`（pm4125 的 vbus 改成限电流）。它要配高通改过的驱动。主线的设备树和驱动是配好的一对。
+  - `2ca1b63b35a7`（adsp 的 FastRPC 给音频 PD 一块内存）。我们的声音走 APR，不走 FastRPC。
+  - `dd57f186597a`（dispcc 加 DSI1 和 sleep 时钟）。它要配高通改过的 dispcc 驱动。主线的是配好的一对。
+- 拿不准，要上板看：
+  - MPM：主线 7.3 的 MPM 自己注册电源域（qcom-7.2 改成了不注册，才有 10-20 的卡死）。`qing-board.dtsi` 绕开它的改动还留着：留着能开机，代价只是省电。
+    上板开得了机以后，可以试删掉它，看 CPU 进不进最深的省电。
+  - GPU 还是关着（`qing-board.dtsi` 第 3 条）。主线上 adreno 会不会再挡住显示，没核对。
+  - 声音的设备树绑定（`dtbs_check`）没跑。
+  - 关机断不了电的毛病在主线上是不是一样，没核对。
+
+上板的顺序（每一步不对就停下，看 `scripts/board-log.sh state`）：
+
+1. 开机进 QingOS，`/proc/cmdline` 和 `uname -r` 是 7.3。串口上没有 psci 或 genpd 反复重试。
+2. 屏亮、画出页。
+3. 触摸点得准（四个角）。
+4. Wi‑Fi 连上，日志和控制台能走 Wi‑Fi。modem 起来（ath10k 要它），40 秒后没有 `stalled initialization`。
+5. 声音：Line out 放测试音。
+6. 摄像头：有 IMX219 模块时换 `-screen-host-cam0.dtb` 试。
+7. 升级和退回：在线升级到另一个槽，再退回原来的槽。只插电源、不接电脑开一次机。
+
+退回 `qcom-7.2`：`versions.sh` 里改成 `UNOQ_KERNEL=qcom-7.2`，重新出镜像。别的不用动。
+已经装在板子上的话，用旧槽开机就是退回（A/B 槽，`install.sh --back` 那一套）。

@@ -1200,7 +1200,7 @@ fn full_home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape
             El::row(vec![
                 El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2)),
                 El::fill(),
-                button_s(b.id(act), tr("开")),
+                button_s(b.id(act), tr("打开")),
             ])
             .pad(Edges::new(10.0, 4.0, 10.0, 4.0)),
         );
@@ -1378,8 +1378,8 @@ fn slots_page(v: &View, b: &mut B, s: SaveMode, landscape: bool) -> El {
         let label = when.clone().unwrap_or_else(|| tr("空的").into());
         let mut row = vec![El::text(pick(format!("格子 {n}"), format!("Slot {n}")), TextStyle::new(fs_row_h(), ink())), El::Space(24.0, 0.0), El::text(label, TextStyle::new(fs_body(), ink2())), El::fill()];
         match (s, &when) {
-            (SaveMode::Save, _) => row.push(button_s(b.id(Act::SaveTo(n)), tr("存"))),
-            (SaveMode::Load, Some(_)) => row.push(button_s(b.id(Act::LoadFrom(n)), tr("读"))),
+            (SaveMode::Save, _) => row.push(button_s(b.id(Act::SaveTo(n)), tr("存档"))),
+            (SaveMode::Load, Some(_)) => row.push(button_s(b.id(Act::LoadFrom(n)), tr("读档"))),
             (SaveMode::Load, None) => {}
         }
         rows.push(El::row(row).cross(Cross::Center).pad(Edges::new(10.0, 4.0, 10.0, 4.0)));
@@ -1609,13 +1609,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let sys = tr("系统");
         let layer = match &v.sys {
             Sys::PowerAsk { .. } => pages::sys_layer(&mut b, sys, tr("关机吗？"), tr("关了以后，按一下电源键开机。你读到哪里不会丢。"), vec![(tr("关机").into(), Act::PowerOff(true), true), (tr("取消").into(), Act::PowerOff(false), false)]),
-            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("装「{title}」吗？"), format!("Install {title}?")), tr("开发机推来的 app。"), vec![(tr("装").into(), Act::Install(true), true), (tr("不装").into(), Act::Install(false), false)]),
+            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("安装「{title}」吗？"), format!("Install {title}?")), tr("开发机推来的 app。"), vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
             _ => {
                 let u = &v.update;
                 let lang = if en::en() { "en" } else { "zh" };
                 let note = u.notes.get(lang).or_else(|| u.notes.get("en")).cloned().unwrap_or_default();
-                let note = if note.is_empty() { tr("装的时候设备要重启一次。你读到哪里不会丢。").to_string() } else { note };
-                pages::sys_layer(&mut b, sys, tr("有新的版本可以装"), &note, vec![(tr("现在装").into(), Act::UpgradeDone(true), true), (tr("以后再装").into(), Act::UpdateLater, false)])
+                let note = if note.is_empty() { tr("安装时设备要重启一次。你读到哪里不会丢。").to_string() } else { note };
+                pages::sys_layer(&mut b, sys, tr("有新的版本可以安装"), &note, vec![(tr("现在安装").into(), Act::UpgradeDone(true), true), (tr("以后安装").into(), Act::UpdateLater, false)])
             }
         };
         return b.done(El::stack(base, layer));
@@ -3636,10 +3636,10 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             rows.push(list_row(El::text(tr("恢复出厂"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
             let (line, right) = match (v.dev, v.dev_ask) {
-                (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("打开"))]),
-                (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关掉"))]),
-                (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("打开"))]),
-                (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关掉"))]),
+                (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
+                (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
             };
             rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             ("系统", rows)
@@ -3680,7 +3680,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                                 El::Space(22.0, 0.0),
                                 El::text(format!("{} · {when}", src.to_uppercase()), TextStyle::new(fs_small(), ink3()).leading(1.0)),
                                 El::Space(22.0, 0.0),
-                                button_s(b.id(Act::Forget(*id)), "忘了"),
+                                button_s(b.id(Act::Forget(*id)), "忘记"),
                             ])
                             .pad(Edges::new(6.0, 20.0, 6.0, 20.0)),
                             El::Divider,
@@ -3702,12 +3702,12 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                     .map(|(name, title, m, removable)| {
                         let asking = v.uninstall_ask.as_ref() == Some(name);
                         let mut right = match (asking, *removable) {
-                            (true, _) => vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删"))],
+                            (true, _) => vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删除"))],
                             (false, true) => vec![button_s(b.id(Act::Uninstall(name.clone())), tr("卸载"))],
                             (false, false) => vec![],
                         };
                         if fulls.contains(name) && !asking {
-                            right.insert(0, button_s(b.id(Act::OpenFull(name.clone())), tr("开")));
+                            right.insert(0, button_s(b.id(Act::OpenFull(name.clone())), tr("打开")));
                         }
                         // 掌机一页只放两行：说明折成几行会把「往下翻」挤出屏（11-19 真机上），只留一行，多的用省略号。问话照常折行。
                         let m = if asking {
@@ -3776,8 +3776,8 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             _ => String::new(),
         };
         let right = match v.page {
-            Page::Wifi => Some(button_s(b.id(Act::WifiScan), tr("再扫"))),
-            Page::Place if v.place.busy.is_none() => Some(button_s(b.id(Act::PlaceSearch), "搜")),
+            Page::Wifi => Some(button_s(b.id(Act::WifiScan), tr("重新扫描"))),
+            Page::Place if v.place.busy.is_none() => Some(button_s(b.id(Act::PlaceSearch), "搜索")),
             _ => None,
         };
         let sec = section(&label, right, shown);
@@ -3827,7 +3827,7 @@ fn layout_label(l: &Layout, d: &PageData) -> String {
 /// 设置「屏幕」：通用家和各 app 带的版面各一行，点「用」换；夜里什么时候暗。
 fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     let title = |s: &str| El::text(s, TextStyle::new(fs_row_h(), ink()).leading(1.2));
-    let pick = |b: &mut B, on: bool, r: Option<qcore::layout::LayoutRef>| -> Vec<El> { if on { vec![check_mark()] } else { vec![button_s(b.id(Act::Layout(r)), "用")] } };
+    let pick = |b: &mut B, on: bool, r: Option<qcore::layout::LayoutRef>| -> Vec<El> { if on { vec![check_mark()] } else { vec![button_s(b.id(Act::Layout(r)), "使用")] } };
     let mut rows = Vec::new();
     // 屏有背光或前光：亮度在这里调。
     if v.light {
@@ -3907,11 +3907,11 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         let line = match here {
             Some((_, ip)) => format!("{strength} · {ip}"),
             None if n.wpa2 => format!("{strength} · {} dBm", n.signal_dbm),
-            None => pick(format!("{strength} · 不是 WPA2，连不了"), format!("{strength} · not WPA2, cannot join")),
+            None => pick(format!("{strength} · 不是 WPA2，不能连接"), format!("{strength} · not WPA2, cannot join")),
         };
         let right = match here {
             Some(_) => vec![check_mark()],
-            None if n.wpa2 && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连"))],
+            None if n.wpa2 && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
             None => vec![],
         };
         rows.push(icon_row(if n.wpa2 { Glyph::Lock } else { Glyph::Wifi }, title(&n.ssid), Some(meta(line)), right));
@@ -3953,9 +3953,9 @@ fn model_rows(b: &mut B, d: &PageData) -> Vec<El> {
         d.backends
             .iter()
             .map(|(name, line, glyph)| {
-                let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "改")];
+                let mut right = vec![button_s(b.id(Act::BackendEdit(name.clone())), "修改")];
                 if name != "main" {
-                    right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删"));
+                    right.push(button_s(b.id(Act::BackendDelete(name.clone())), "删除"));
                 }
                 icon_row(*glyph, title(name), Some(meta(line.clone())), right)
             })

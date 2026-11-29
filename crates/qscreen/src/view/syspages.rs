@@ -88,7 +88,7 @@ pub(super) fn index(v: &View, b: &mut B, d: &PageData) -> El {
             "apps" => (
                 Page::Apps,
                 "app".into(),
-                [Some(format!("装着 {} 个", d.apps.len())), d.apps.iter().find(|a| a.0 == v.default_app).map(|a| format!("默认是{}", a.1))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                [Some(format!("已安装 {} 个", d.apps.len())), d.apps.iter().find(|a| a.0 == v.default_app).map(|a| format!("默认是{}", a.1))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
             ),
             "system" => (
                 Page::System,
@@ -118,7 +118,7 @@ pub(super) fn index(v: &View, b: &mut B, d: &PageData) -> El {
 
 /// app：装着的那些。点一行进这个 app（走它的入口）。底下去集市。
 pub(super) fn apps(v: &View, b: &mut B, d: &PageData) -> El {
-    let mut rows = vec![El::Space(0.0, dp(16.0)), label(tr("装着的")), El::Space(0.0, dp(4.0))];
+    let mut rows = vec![El::Space(0.0, dp(16.0)), label(tr("已安装的")), El::Space(0.0, dp(4.0))];
     if d.apps.is_empty() {
         rows.push(El::text(tr("一个 app 都没安装。").to_string(), TextStyle::new(fs_px(dp(22.0)), ink2()).leading(1.6)));
     }
@@ -128,7 +128,7 @@ pub(super) fn apps(v: &View, b: &mut B, d: &PageData) -> El {
     for (i, (name, title, m, removable)) in shown.iter().enumerate() {
         let asking = v.uninstall_ask.as_ref() == Some(name);
         let right = match (asking, *removable) {
-            (true, _) => Some(El::row(vec![small_btn(b, tr("取消"), Act::UninstallSaves(None), false), El::Space(dp(10.0), 0.0), small_btn(b, tr("卸掉"), Act::UninstallSaves(Some(true)), true)]).w(Len::Fit)),
+            (true, _) => Some(El::row(vec![small_btn(b, tr("取消"), Act::UninstallSaves(None), false), El::Space(dp(10.0), 0.0), small_btn(b, tr("卸载"), Act::UninstallSaves(Some(true)), true)]).w(Len::Fit)),
             (false, true) => Some(small_btn(b, tr("卸载"), Act::Uninstall(name.clone()), false)),
             (false, false) => None,
         };
@@ -165,7 +165,7 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
     let start = top.min(apps.len().saturating_sub(1)) / per * per;
     if apps.is_empty() {
         let text = if !v.market.on {
-            tr("集市还没有开。\n这台设备现在只有装着的这几个 app。")
+            tr("集市还没有开。\n这台设备现在只有已安装的这几个 app。")
         } else if v.market.refreshing {
             tr("在取集市的清单…")
         } else if !v.market.note.is_empty() {
@@ -184,14 +184,14 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
         let busy = v.market.busy.as_ref().is_some_and(|(n, ..)| *n == e.name);
         let note = |s: &str| El::text(s.to_string(), TextStyle::new(fs_px(dp(22.0)), ink2()).leading(1.0).nowrap()).w(Len::Px(dp(120.0))).center();
         let right = if busy {
-            note(tr("在装…"))
+            note(tr("正在安装"))
         } else if v.market.blocked.contains_key(&e.name) {
-            note(tr("装不了"))
+            note(tr("不能安装"))
         } else if have {
-            note(tr("装着"))
+            note(tr("已安装"))
         } else {
             let st = TextStyle::new(fs_px(dp(24.0)), qui::theme::paper()).bold().leading(1.0);
-            let text = if v.market.records.contains_key(&e.name) { tr("更新") } else { tr("装") };
+            let text = if v.market.records.contains_key(&e.name) { tr("更新") } else { tr("安装") };
             El::boxed(Surface::Solid(ink()), 0.0, El::text(text.to_string(), st)).w(Len::Px(dp(120.0))).h(Len::Px(dp(64.0))).main(Main::Center).cross(Cross::Center).id(b.id(Act::MarketGet(e.name.clone())))
         };
         rows.push(row(b, title, None, qcore::market::pick(&e.description, lang), Some(right), Some(Act::Market(Some(market::MarketPage::Detail(e.name.clone())))), 124.0, i + 1 == shown.len()));
@@ -205,7 +205,7 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
         foot.push(El::Space(dp(12.0), 0.0));
         foot.push(small_btn(b, tr("往下翻"), Act::Market(Some(market::MarketPage::List { installed: false, top: start + per })), false));
     }
-    let bottom = if v.market.on { vec![El::row(foot).cross(Cross::Center), El::Space(0.0, dp(10.0)), El::text(tr("谁都能发布 app。装以前看清是谁做的。").to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.4))] } else { vec![] };
+    let bottom = if v.market.on { vec![El::row(foot).cross(Cross::Center), El::Space(0.0, dp(10.0)), El::text(tr("谁都能发布 app。安装以前看清是谁做的。").to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.4))] } else { vec![] };
     frame(v, b, tr("集市"), Act::Go("sys/apps".into()), rows, bottom)
 }
 
@@ -254,8 +254,8 @@ pub(super) fn entry(v: &View, e: &Entry, b: &mut B, note: &str) -> El {
     }
     under.push(El::fill());
     let done = match &e.what {
-        EntryWhat::Wifi { .. } => tr("连上"),
-        EntryWhat::Place => tr("搜"),
+        EntryWhat::Wifi { .. } => tr("连接"),
+        EntryWhat::Place => tr("搜索"),
         _ => tr("完成"),
     };
     let st = TextStyle::new(fs_px(dp(26.0)), qui::theme::paper()).bold().leading(1.0);

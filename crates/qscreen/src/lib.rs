@@ -850,6 +850,8 @@ pub(crate) struct View {
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
     pub lists: std::collections::BTreeMap<String, view::ListState>,
+    /// 页上的输入框里人打的字（ADR 0062 第 27 条）。键是 app、页、输入框的名字。去别的页时清掉。
+    pub fields: std::collections::BTreeMap<String, String>,
     /// 系统的出口是「点屏最上面的一条」（`[screen] exit = "top"`，只有触摸屏的设备）。有菜单键的设备用键。
     pub exit_top: bool,
     /// 出口引出的层在屏上：盖上来的系统栏。
@@ -860,6 +862,9 @@ pub(crate) struct View {
     pub status_bar: bool,
     /// 长文字的字号是第几档（`pages::TEXT_STEPS`）。系统的设置。
     pub text_step: usize,
+    /// 长文字的行距是哪一档（`pages::TEXT_LEADS`）、字体是哪一个（`pages::TEXT_FONTS`）。系统的设置。
+    pub text_lead: usize,
+    pub text_font: usize,
     /// 屏有背光或前光，亮度能调。
     pub light: bool,
     /// app 的数据放在哪：页里的图按文件名从这里读。
@@ -995,11 +1000,14 @@ impl Default for View {
             market_req: Arc::new(|_| {}),
             flows: Default::default(),
             lists: Default::default(),
+            fields: Default::default(),
             exit_top: false,
             exit_up: false,
             status_tap: false,
             status_bar: false,
             text_step: view::pages::TEXT_STEP_DEFAULT,
+            text_lead: view::pages::TEXT_LEAD_DEFAULT,
+            text_font: 0,
             light: false,
             data_root: if std::path::Path::new("/var/qing").is_dir() { "/var/qing/data".into() } else { std::env::temp_dir().join("qing-data") },
             taps: Vec::new(),
@@ -1049,6 +1057,13 @@ impl Face {
         // 长文字的字号：设置里存的那一档。
         if let Some(n) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(view::pages::SETTING_TEXT_STEP).ok().flatten()).and_then(|s| s.parse::<usize>().ok()) {
             v.text_step = n.min(view::pages::TEXT_STEPS.len() - 1);
+        }
+        let saved = |key: &str| self.store.lock().unwrap().as_ref().and_then(|s| s.setting(key).ok().flatten()).and_then(|s| s.parse::<usize>().ok());
+        if let Some(n) = saved(view::pages::SETTING_TEXT_LEAD) {
+            v.text_lead = n.min(view::pages::TEXT_LEADS.len() - 1);
+        }
+        if let Some(n) = saved(view::pages::SETTING_TEXT_FONT) {
+            v.text_font = n.min(view::pages::TEXT_FONTS.len() - 1);
         }
         // 外观：设置里存的优先（设置页换过）。
         if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
@@ -2263,6 +2278,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.exit_up == b.exit_up
         && a.asleep == b.asleep
         && a.text_step == b.text_step
+        && a.text_lead == b.text_lead
+        && a.text_font == b.text_font
         && a.page_late == b.page_late
         && a.lists == b.lists
         && a.flows.len() == b.flows.len()

@@ -185,7 +185,8 @@ async fn main() -> Result<()> {
             touch_rotate: cfg.screen.touch_rotate,
             home_full: cfg.screen.home == "full",
             keys: cfg.screen.keys.clone(),
-            mic: cfg.audio.mic,
+            // 音频整个关着的设备（没有声卡）没有麦克风：屏上不画「按住说话」「静音」「模型」这些。
+            mic: cfg.audio.enabled && cfg.audio.mic,
             tabs: cfg.screen.tabs,
             exit_top: cfg.screen.exit == "top",
             status_tap: cfg.screen.status_tap,
@@ -1159,7 +1160,9 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
             println!("{DIM}查更新：{e:#}{RESET}");
             return h.update(|v| {
                 v.busy = None;
-                v.note = format!("查不了更新：{e:#}");
+                // 屏上写人看得懂的一句。地址和原样的错在日志里（上面那一行）。
+                let why = format!("{e:#}");
+                v.note = if why.contains("404") { "更新的服务器上还没有这台设备的版本。".to_string() } else { "现在查不了更新。看一下网络，过一会儿再查。".to_string() };
             });
         }
     };

@@ -128,6 +128,8 @@ pub(crate) fn settle(v: &mut View, flows: &[(u32, String)], lists: &[(u32, Strin
 pub(crate) fn go(v: &mut View, addr: &str, bus: &Bus, store: Option<&Store>) {
     let a = Address::parse(addr);
     v.exit_up = false;
+    // 去别的页：上一页的输入框里打的字不留。
+    v.fields.clear();
     v.list_scroll = 0;
     if a.app == "sys" {
         if v.fore.take().is_some() {
@@ -196,10 +198,35 @@ pub(crate) fn perform(v: &mut View, app: &str, d: &Do, bus: &Bus, store: Option<
             let id = TAP_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             v.taps.push(id);
             v.exit_up = false;
-            let args = if args.is_null() { serde_json::json!({}) } else { args.clone() };
+            let mut args = if args.is_null() { serde_json::json!({}) } else { args.clone() };
+            // 这一页上输入框的值当参数带过去（ADR 0062 第 27 条：网页的表单）。按钮自己写了的参数不盖。
+            if let (Some(m), Some(p)) = (args.as_object_mut(), fore_page(v).filter(|p| p.from == app)) {
+                for (name, value) in inputs(v, p) {
+                    m.entry(name).or_insert(serde_json::Value::String(value));
+                }
+            }
             bus.emit(Event::Tap { id, call: qcore::ToolCall { id: format!("tap-{id}"), name: name.clone(), args } });
         }
     }
+}
+
+/// 这一页上的输入框现在的值：人打过的用人打的，没打过的用 app 交页时写的。
+pub(crate) fn inputs(v: &View, p: &Pg) -> Vec<(String, String)> {
+    fn walk(n: &N, out: &mut Vec<(String, String)>) {
+        match n {
+            N::Col { items, .. } | N::Row { items, .. } | N::Group { items, .. } => items.iter().for_each(|x| walk(x, out)),
+            N::Input { name, value, .. } => out.push((name.clone(), value.clone())),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(&p.tree, &mut out);
+    for (name, value) in out.iter_mut() {
+        if let Some(typed) = v.fields.get(&flow_key(&p.from, &p.ref_, name)) {
+            *value = typed.clone();
+        }
+    }
+    out
 }
 
 /// 长文字上点了往前、往后：翻一屏。已经到头了就做 app 写的那件事（上一章、下一章）。
@@ -453,6 +480,23 @@ pub(super) fn missing_page_el(v: &View, app: &str, b: &mut B, clock: &str) -> El
 pub(crate) const TEXT_STEPS: [(f32, f32); 6] = [(22.0, 42.0), (25.0, 47.0), (28.0, 52.0), (32.0, 58.0), (36.0, 64.0), (41.0, 72.0)];
 pub(crate) const TEXT_STEP_DEFAULT: usize = 2;
 pub(crate) const SETTING_TEXT_STEP: &str = "screen.text_step";
+/// 长文字的行距：三档。数是在字号那一档的行距上乘多少。
+pub(crate) const TEXT_LEADS: [(&str, f32); 3] = [("紧凑", 0.88), ("适中", 1.0), ("宽松", 1.14)];
+pub(crate) const TEXT_LEAD_DEFAULT: usize = 1;
+pub(crate) const SETTING_TEXT_LEAD: &str = "screen.text_lead";
+/// 长文字的字体。只列镜像里带着的。
+pub(crate) const TEXT_FONTS: [(&str, qui::Font); 2] = [("宋体", qui::Font::Serif), ("黑体", qui::Font::Sans)];
+pub(crate) const SETTING_TEXT_FONT: &str = "screen.text_font";
+
+/// 长文字现在用什么字画：字号、行距、字体都是系统的设置（ADR 0062：app 不管排版）。
+pub(crate) fn flow_style(v: &View) -> TextStyle {
+    let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
+    let (_, k) = TEXT_LEADS[v.text_lead.min(TEXT_LEADS.len() - 1)];
+    let (_, font) = TEXT_FONTS[v.text_font.min(TEXT_FONTS.len() - 1)];
+    // 黑体的笔画比宋体粗：用常规的粗细。
+    let weight = if matches!(font, qui::Font::Serif) { 500 } else { 400 };
+    TextStyle::new(fs_px(dp(size)), ink()).font(font).weight(weight).leading(lead * k / size).justify()
+}
 
 fn has_long_text(n: &N) -> bool {
     match n {
@@ -753,6 +797,32 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             let inner = El::row(cells).w(Len::Fit).cross(Cross::Center);
             El::boxed(surface, radius_b(), inner).pad(Edges::xy(24.0, 26.0)).w(Len::Fill(1.0)).main(Main::Center).id(id)
         }
+        N::Input { name, kind, label, value, hint } => {
+            use qcore::page::InputKind;
+            let key = flow_key(&p.from, &p.ref_, name);
+            let now = v.fields.get(&key).cloned().unwrap_or_else(|| value.clone());
+            let id = b.id(Act::Input { key, label: label.clone(), value: now.clone(), kind: *kind });
+            // 密码在屏上不显示：一个字一个圆点。空着时写浅字。
+            let (shown, color) = match (now.is_empty(), kind) {
+                (true, _) => (hint.clone(), ink2()),
+                (false, InputKind::Password) => ("•".repeat(now.chars().count()), ink()),
+                (false, _) => (now, ink()),
+            };
+            let line = if flat() { 2.0 } else { 1.0 };
+            let cell = El::boxed(Surface::None, if flat() { 0.0 } else { radius_b() }, El::text(shown, TextStyle::new(fs_card_h(), color).leading(1.0).lines(1)).w(Len::Fill(1.0)))
+                .paint(Some(qui::Fill::Solid(Color(255, 255, 255, 255))), Some((ink(), line)), None, if flat() { 0.0 } else { radius_b() })
+                .pad(Edges::xy(20.0, 0.0))
+                .h(Len::Px(72.0))
+                .w(Len::Fill(1.0))
+                .cross(Cross::Center)
+                .main(Main::Center)
+                .id(id);
+            if label.is_empty() {
+                cell
+            } else {
+                El::col(vec![El::text(label.clone(), TextStyle::new(size_px(&qcore::page::Size::Small), ink2()).bold().leading(1.2).lines(1)), cell]).gap(8.0).w(if in_row { Len::Fit } else { Len::Fill(1.0) })
+            }
+        }
         N::Choice { items, on } => {
             // 胶囊形的小钮，选着的那个是强调色；不撑满，靠左排。
             let pills = items
@@ -851,8 +921,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
         N::LongText { name, paras, para, ch, title, .. } => {
             let key = flow_key(&p.from, &p.ref_, name);
             let anchor = v.flows.get(&key).map(|s| s.anchor).unwrap_or(FlowAnchor::Start(*para, *ch));
-            let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
-            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify();
+            let st = flow_style(v);
             let id = b.next_flow;
             b.next_flow += 1;
             b.flows.push((id, key.clone()));

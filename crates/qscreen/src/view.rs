@@ -123,6 +123,8 @@ pub enum EntryWhat {
     Wifi { ssid: String },
     /// 搜家在哪：填地名。
     Place,
+    /// app 的页上的一个输入框（ADR 0062 第 27 条）：填完了值留在这一页上，等按钮带走。`key` 是 `View::fields` 的键。
+    PageField { key: String },
 }
 
 impl Entry {
@@ -169,6 +171,21 @@ impl Entry {
             reveal: false,
             kind: String::new(),
             what: EntryWhat::Wifi { ssid: ssid.into() },
+        }
+    }
+    /// app 的页上的一个输入框：一格。数字的那一种先出数字和符号的键盘。
+    pub fn page_field(key: &str, label: &str, value: &str, kind: qcore::page::InputKind) -> Entry {
+        use qcore::page::InputKind;
+        Entry {
+            crumb: String::new(),
+            title: if label.is_empty() { tr("输入").to_string() } else { label.to_string() },
+            fields: vec![Self::field(label, value, kind == InputKind::Password)],
+            cur: 0,
+            shift: false,
+            symbols: kind == InputKind::Number,
+            reveal: false,
+            kind: String::new(),
+            what: EntryWhat::PageField { key: key.into() },
         }
     }
     /// 搜家在哪：一格地名。屏上的键盘只有字母，拼音搜（hangzhou）。
@@ -240,6 +257,8 @@ pub enum Act {
     Type(Key),
     /// 表上点了第几格。
     Field(usize),
+    /// 点了 app 的页上的一个输入框：出键盘。
+    Input { key: String, label: String, value: String, kind: qcore::page::InputKind },
     /// 后端的种类。
     Kind(String),
     EntryCancel,
@@ -327,6 +346,9 @@ pub enum Act {
     ListTurn { key: String, from: usize },
     /// 长文字的字号大一档（1）或小一档（-1）。系统的设置，存下。
     TextStep(i8),
+    /// 字和版面：行距换到第几档、字体换到第几个。
+    TextLead(usize),
+    TextFont(usize),
     /// 屏的亮度亮一点（1）或暗一点（-1）。
     Light(i8),
 }
@@ -474,6 +496,19 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(pages::SETTING_TEXT_STEP, &n.to_string()) {
                         eprintln!("[screen] 存字号：{e:#}");
+                    }
+                }
+            }
+        }
+        Act::TextLead(n) | Act::TextFont(n) => {
+            let lead = matches!(a, Act::TextLead(_));
+            let (cur, max, key) = if lead { (&mut v.text_lead, pages::TEXT_LEADS.len(), pages::SETTING_TEXT_LEAD) } else { (&mut v.text_font, pages::TEXT_FONTS.len(), pages::SETTING_TEXT_FONT) };
+            let n = n.min(max - 1);
+            if n != *cur {
+                *cur = n;
+                if let Some(s) = store {
+                    if let Err(e) = s.set_setting(key, &n.to_string()) {
+                        eprintln!("[screen] 存字和版面：{e:#}");
                     }
                 }
             }
@@ -683,6 +718,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 }
             }
         }
+        Act::Input { key, label, value, kind } => {
+            v.exit_up = false;
+            v.note.clear();
+            v.entry = Some(Entry::page_field(&key, &label, &value, kind));
+        }
         Act::Field(i) => {
             if let Some(e) = v.entry.as_mut() {
                 e.cur = i.min(e.fields.len().saturating_sub(1));
@@ -710,6 +750,14 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             let Some(e) = v.entry.clone() else { return };
             let name = match &e.what {
                 EntryWhat::Backend { name } => name,
+                EntryWhat::PageField { key } => {
+                    // 值原样留在这一页上：前后的空格也算（密码）。app 这时什么都不收，等按钮。
+                    let value = e.fields.first().map(|f| f.value.clone()).unwrap_or_default();
+                    v.fields.insert(key.clone(), value);
+                    v.entry = None;
+                    v.note.clear();
+                    return;
+                }
                 EntryWhat::Place => {
                     let q = e.value("地名");
                     if q.is_empty() {
@@ -1700,7 +1748,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
     let status = El::Space(0.0, 0.0);
     // 问答盖在按坐标摆的家上（家虚掉）。要人的卡来了先让卡。
-    let front_wants = v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened);
+    let front_wants = v.front.as_ref().is_some_and(|f| covers(v, f));
     if let (Some(a), Tab::Home, Sys::None, false) = (&v.asking, v.tab, &v.sys, front_wants) {
         if designed(v) && fore_page(v).is_none() {
             let home = design_home(v, &mut b, clock);
@@ -1743,7 +1791,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。按住 3 秒进设置。
     let full = v.tab == Tab::Home && matches!(v.sys, Sys::None) && ring != RingState::Listening && (layout_has_content(v) || v.fore.is_some());
     // 要人的卡（到点提醒、捎话、人点开的清单）盖在整屏上：底下整个虚掉、蒙一层墨。
-    let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
+    let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().is_some_and(|f| covers(v, f));
     let el = if full {
         match (needs_you, v.front.as_ref()) {
             (true, Some(f)) => El::stack(right, {
@@ -1778,8 +1826,14 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     };
     // 问话卡是层（ADR 0062 第 5 条）：没有卡流那一页的产品上，它盖在现在的页上，在别的层上面。
     let el = if syspages::paper(v) && (!v.ask.is_empty() || v.ask_card.is_some()) && !matches!(v.sys, Sys::Halted | Sys::Off { .. } | Sys::Booting) {
-        let card = El::boxed(Surface::None, 0.0, ask_el(v, &mut b)).paint(Some(qui::Fill::Solid(paper())), Some((ink(), pages::dp(3.0))), None, 0.0).pad(Edges::all(pages::dp(8.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
-        let veil = El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0))).pad(Edges::xy(pages::dp(40.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing));
+        // 和要人的卡、系统问人的层一个样子：谁问的、一句大字、范围、几个回答。第一个回答是实心的。
+        let (title, scope, options): (String, Option<String>, Vec<(String, String)>) = match &v.ask_card {
+            Some(Card { body: CardBody::Ask { title, scope, options }, .. }) => (title.clone(), scope.clone(), options.iter().map(|o| (o.key.clone(), o.label.clone())).collect()),
+            _ => (v.ask.clone(), None, vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())]),
+        };
+        let from = v.ask_card.as_ref().map(|c| c.from.as_str()).filter(|f| *f != "qing").map(|f| app_title(f)).unwrap_or_else(|| tr("系统").to_string());
+        let buttons = options.iter().enumerate().filter_map(|(i, (k, l))| button_of(k).map(|btn| (l.clone(), Act::Key(btn), i == 0))).collect();
+        let veil = pages::sys_layer(&mut b, &from, &title, scope.as_deref().unwrap_or(""), buttons);
         El::stack(el, veil)
     } else {
         el
@@ -1802,6 +1856,12 @@ fn key_hint(v: &View) -> Option<&'static str> {
         Tab::Home if v.market_page.is_none() => tr("A 打开 · M 设置"),
         _ => tr("A 确认 · B 返回 · M 回家"),
     })
+}
+
+/// 最前面的这张卡盖不盖在页上。要人的卡（有按钮）、人点开的卡：盖。
+/// 没有卡流的产品（没有入口栏，卡退下去以后没有地方看）：每一张卡都盖，停够了自己收起。不然这张卡人看不到。
+fn covers(v: &View, f: &Shown) -> bool {
+    !f.card.actions.is_empty() || v.opened || !v.tabs
 }
 
 /// 整屏的浮层：清单是整页（回主屏、标题、日期、条目、底下的按钮），别的卡居中占六成宽。
@@ -1924,7 +1984,7 @@ pub(crate) fn frame_name(v: &View) -> String {
     if fore_page(v).is_some() {
         parts.push("页");
     }
-    if v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened) {
+    if v.front.as_ref().is_some_and(|f| covers(v, f)) {
         parts.push("浮层");
     }
     if v.asking.is_some() {
@@ -2132,7 +2192,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::Space(0.0, 18.0));
     }
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
-    let front_needs_you = v.layout.is_some() && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
+    let front_needs_you = v.layout.is_some() && v.front.as_ref().is_some_and(|f| covers(v, f));
     if !v.said.is_empty() && !front_needs_you {
         if v.layout.is_some() {
             // 有版面：说的话放进顶上那行标题的位置（下面 `head`），不占版面的地方。
@@ -2151,7 +2211,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     // 要人的卡（到点的提醒）来了，盖在版面上画整张，点完再露出版面。
     let mut laid = false;
     if let Some(l) = &v.layout {
-        let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
+        let needs_you = v.front.as_ref().filter(|f| covers(v, f));
         let mut under = layout_el(l, v, b, clock, date, landscape);
         if needs_you.is_some() && under.is_none() {
             // 版面空着也得让人把卡点完：浮层照盖。
@@ -3550,13 +3610,22 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Index | Page::Apps => ("app", vec![]),
         Page::Reading => {
-            let (size, lead) = pages::TEXT_STEPS[v.text_step.min(pages::TEXT_STEPS.len() - 1)];
             let step = pick(format!("第 {} 档，共 {} 档", v.text_step + 1, pages::TEXT_STEPS.len()), format!("{} of {}", v.text_step + 1, pages::TEXT_STEPS.len()));
-            let sample = El::text("　　我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年。", TextStyle::new(fs_px(pages::dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify());
+            let sample = El::text("　　我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年。", pages::flow_style(v));
+            // 一行几个选项：现在的那个字是粗的、带框。
+            let choose = |b: &mut B, name: &'static str, items: Vec<(&'static str, Act)>, cur: usize| {
+                let now = items.get(cur).map(|(l, _)| tr(l).to_string()).unwrap_or_default();
+                let buttons = items.into_iter().enumerate().filter(|(i, _)| *i != cur).map(|(_, (l, a))| button_s(b.id(a), tr(l))).collect();
+                list_row(El::text(tr(name), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(now)), buttons)
+            };
+            let leads = choose(b, "行距", pages::TEXT_LEADS.iter().enumerate().map(|(i, (l, _))| (*l, Act::TextLead(i))).collect(), v.text_lead);
+            let fonts = choose(b, "字体", pages::TEXT_FONTS.iter().enumerate().map(|(i, (l, _))| (*l, Act::TextFont(i))).collect(), v.text_font);
             (
                 "字和版面",
                 vec![
                     list_row(El::text(tr("字号"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(step)), vec![button_s(b.id(Act::TextStep(-1)), tr("小一点")), button_s(b.id(Act::TextStep(1)), tr("大一点"))]),
+                    leads,
+                    fonts,
                     El::boxed(Surface::None, 0.0, sample).pad(Edges::xy(6.0, 18.0)).w(Len::Fill(1.0)),
                 ],
             )
@@ -3576,7 +3645,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             rows.push(list_row(El::text(tr("睡着"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(sleep)), vec![]));
             ("电和睡觉", rows)
         }
-        Page::Screen => ("屏幕", screen_rows(v, b, d)),
+        Page::Screen => (if v.light { "屏和前光" } else { "屏幕" }, screen_rows(v, b, d)),
         Page::Wifi => ("Wi‑Fi", wifi_rows(v, b)),
         Page::Place => ("家在哪", place_rows(v, b)),
         Page::Model => ("模型", model_rows(b, d)),
@@ -3604,7 +3673,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 rows.push(update_row(v, b, form));
             }
             // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
-            rows.extend(d.info.iter().map(|(k, val)| {
+            // 给开发的人看的行不给用的人看：没有麦克风的设备不和模型说话，不写「模型」；「构建」只在开发者模式下写。
+            let for_people = |k: &str| !(k == "模型" && !v.mic) && !(k == "构建" && !v.dev);
+            rows.extend(d.info.iter().filter(|(k, _)| for_people(k)).map(|(k, val)| {
                 let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
                 // 掌机一页两行，行高得一样：值只占一行，长了用省略号（11-20 真机上版本折成两行，压了屏底的字）。
                 let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
@@ -3642,7 +3713,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
             };
             rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
-            ("系统", rows)
+            (if v.update_req.is_some() { "系统和升级" } else { "系统" }, rows)
         }
         Page::Perms => (
             "权限",
@@ -3768,6 +3839,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             Page::Perms => format!("授权 · {} 条", total),
             Page::Memory => format!("记住的 · {} 条", total),
             Page::Apps => pick(format!("已安装 · {} 个", total), format!("Installed · {total}")),
+            Page::Screen if designed(v) => tr("屏").to_string(),
             Page::Screen => "家怎么摆".to_string(),
             Page::Wifi => pick(format!("附近 · {} 个", v.wifi.nearby.len()), format!("Nearby · {}", v.wifi.nearby.len())),
             Page::Place => "所在地".to_string(),
@@ -3833,24 +3905,29 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     if v.light {
         rows.push(list_row(title(tr("亮度")), Some(meta(format!("{}%", v.bright))), vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))]));
     }
-    rows.extend([{
+    // 家是产品按坐标摆好的（`designed`）：家怎么摆是产品定的，这里不让人换成别的版面。
+    let fixed_home = designed(v);
+    if !fixed_home {
         let on = v.layout.is_none();
         let right = pick(b, on, None);
-        icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right)
-    }]);
-    for (app, app_title, name, l) in &d.layouts {
+        rows.push(icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right));
+    }
+    for (app, app_title, name, l) in d.layouts.iter().filter(|_| !fixed_home) {
         let on = v.layout.as_ref() == Some(l);
         let slots: Vec<String> = l.slots.iter().map(|s| s.rsplit(':').next().unwrap_or(s).to_string()).collect();
         let right = pick(b, on, Some(qcore::layout::LayoutRef { app: app.clone(), name: name.clone() }));
         rows.push(icon_row(Glyph::Image, title(&format!("{app_title} · {name}")), Some(meta(format!("占整屏 · {}", slots.join("、")))), right));
     }
-    if let Some(l) = &v.layout {
+    if let Some(l) = v.layout.as_ref().filter(|_| !fixed_home) {
         if !d.layouts.iter().any(|(_, _, _, x)| x == l) {
             rows.push(icon_row(Glyph::Image, title(&format!("版面 · {}", layout_label(l, d))), Some(meta("镜像 qing.toml 写的")), vec![check_mark()]));
         }
     }
-    let night = if v.quiet.0.is_empty() || v.quiet.1.is_empty() { "没设。qing.toml 的 [rhythm] 里写 quiet_from / quiet_to".to_string() } else { format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1) };
-    rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    // 夜里调暗的时段是镜像定的，这里只是告诉人。没定就不写这一行：人在这里改不了它。
+    if !v.quiet.0.is_empty() && !v.quiet.1.is_empty() {
+        let night = format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1);
+        rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    }
     // 外观：浅色、深色、自动（免打扰时段用深色）。点了马上换。
     let looks = [(Appearance::Light, "浅色"), (Appearance::Dark, "深色"), (Appearance::Auto, "自动")];
     let segs: Vec<(u32, &str)> = looks.iter().map(|(a, l)| (b.id(Act::Appearance(*a)), *l)).collect();
@@ -3875,7 +3952,10 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         }
         None => format!("现在 {}°。面板是竖的、要横着用就选 90 或 270；哪个对，试一下", v.rotate),
     };
-    rows.push(icon_row(Glyph::Image, title("转向"), Some(meta(note)), right));
+    // 家是产品按坐标摆好的：屏朝哪边是产品定的，转了家就摆不下。只在开发者模式下给。
+    if !fixed_home || v.dev {
+        rows.push(icon_row(Glyph::Image, title("转向"), Some(meta(note)), right));
+    }
     rows
 }
 
@@ -5980,6 +6060,124 @@ mod tests {
         vec![shelf, toc, reader, login]
     }
 
+    /// 问话卡是层（ADR 0062「层的次序」）：没有卡流的产品上，守门人问人时卡盖在现在的页上，屏不换到别的页。
+    /// QING_SHOTS=目录 存成 paper-ask-layer.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn ask_card_is_a_layer_on_paper() {
+        use qcore::page::{Node as N, Page as Pg};
+        let _theme = theme_lock();
+        qui::theme::set(paper_theme().light);
+        let mut q = qui::Qui::new(758, 1024, &all_fonts());
+        let mut v = View::default();
+        v.sys = Sys::None;
+        (v.tabs, v.mic, v.touch, v.exit_top) = (false, false, true, true);
+        v.app_titles.push(("book".into(), "读书".into()));
+        v.pages.push(Pg::new("shelf", "书架", N::col(vec![N::text("书架上的字"), N::action("同步", "book.sync", serde_json::json!({}))])).with_from("book"));
+        v.fore = Some(("book".into(), "shelf".into()));
+        assert!(ask_is_layer(&v));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        let under = tree.actions.len();
+        v.ask_card = Some(Card::ask("要把读到哪里报给微信读书", Some("这一次".into()), &[("A", "可以"), ("C", "取消")], "要报进度，可以吗"));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/paper-ask-layer.png")).unwrap();
+        }
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        // 页还在底下（没有换到别的页），问话卡在上面，带着回答的键。
+        assert_eq!(v.fore, Some(("book".into(), "shelf".into())));
+        assert!(text.contains("书架上的字") && text.contains("要把读到哪里报给微信读书") && text.contains("可以") && text.contains("取消"), "{text}");
+        assert!(tree.actions.iter().filter(|(_, a)| matches!(a, Act::Key(_))).count() == 2 && tree.actions.len() > under);
+    }
+
+    /// 没有卡流的产品：没按钮的卡也盖在页上（不然人看不到它）。有卡流的产品照旧，只有要人的卡盖。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn plain_card_covers_only_without_a_stream() {
+        let plain = Shown { card: Card::text("《河边》收到了，一共 3 章。", "").with_title("读书").with_from("reader"), at: Instant::now(), when: String::new() };
+        let mut v = View::default();
+        v.front = Some(plain.clone());
+        assert!(!covers(&v, &plain), "有卡流：退进卡流里看");
+        v.tabs = false;
+        assert!(covers(&v, &plain));
+        assert!(frame_name(&v).contains("浮层"), "{}", frame_name(&v));
+    }
+
+    /// 输入框（ADR 0062 第 27 条）：点了出键盘，打的字留在页上，按钮调能力时带过去。QING_SHOTS=目录 存成 paper-input*.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn app_page_input_goes_with_the_button() {
+        use qcore::page::{InputKind, Node as N, Page as Pg};
+        let _theme = theme_lock();
+        qui::theme::set(paper_theme().light);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut q = qui::Qui::new(758, 1024, &all_fonts());
+        let save = |q: &qui::Qui, name: &str| {
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/paper-{name}.png")).unwrap();
+            }
+        };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tabs = false;
+        v.touch = true;
+        v.exit_top = true;
+        v.app_titles.push(("book".into(), "读书".into()));
+        let page = Pg::new(
+            "search",
+            "搜索",
+            N::col(vec![
+                N::input("q").label("书名或作者").hint("可以打拼音"),
+                N::input("n").kind(InputKind::Number).label("最多几本").value("10"),
+                N::input("pin").kind(InputKind::Password).label("口令"),
+                N::action("搜索", "book.search", serde_json::json!({ "n": "3" })),
+            ]),
+        )
+        .with_from("book");
+        v.pages.push(page);
+        v.fore = Some(("book".into(), "search".into()));
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input");
+        let input = |tree: &Tree, name: &str| tree.actions.iter().find_map(|(_, a)| matches!(a, Act::Input { key, .. } if key.ends_with(name)).then(|| a.clone())).unwrap();
+        // 点第一个输入框：出键盘。打两个字，点完成。app 这时什么都不收。
+        act(&mut v, input(&tree, "q"), &bus, None);
+        assert!(matches!(v.entry.as_ref().map(|e| &e.what), Some(EntryWhat::PageField { .. })));
+        for c in "wang".chars() {
+            act(&mut v, Act::Type(Key::Char(c)), &bus, None);
+        }
+        frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input-keys");
+        act(&mut v, Act::EntryDone, &bus, None);
+        assert!(v.entry.is_none());
+        assert!(rx.try_recv().is_err(), "打字不给 app 发事件");
+        // 数字的那一种先出数字的键盘，带着现在的值。密码的那一格在页上只画圆点。
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        act(&mut v, input(&tree, "n"), &bus, None);
+        let e = v.entry.clone().unwrap();
+        assert!(e.symbols && e.fields[0].value == "10");
+        act(&mut v, Act::EntryCancel, &bus, None);
+        act(&mut v, input(&tree, "pin"), &bus, None);
+        assert!(v.entry.as_ref().unwrap().fields[0].secret);
+        for c in "s3".chars() {
+            act(&mut v, Act::Type(Key::Char(c)), &bus, None);
+        }
+        act(&mut v, Act::EntryDone, &bus, None);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input-filled");
+        // 点按钮：输入框的值当参数带过去。按钮自己写了的参数（n）不盖。
+        let call = tree.actions.iter().find_map(|(_, a)| matches!(a, Act::Do { d: qcore::page::Do::Call { .. }, .. }).then(|| a.clone())).unwrap();
+        act(&mut v, call, &bus, None);
+        let Ok(Event::Tap { call, .. }) = rx.try_recv() else { panic!("没有调能力") };
+        assert_eq!(call.name, "book.search");
+        assert_eq!(call.args, serde_json::json!({ "q": "wang", "n": "3", "pin": "s3" }));
+        // 去别的页：打的字不留。
+        act(&mut v, Act::Go("book/shelf".into()), &bus, None);
+        assert!(v.fields.is_empty());
+    }
+
     /// 页的每一样画一张（ADR 0062）：书架、目录、阅读页、叫出来的系统栏、登录、在等、出错。758×1024，电子纸的主题。
     /// QING_SHOTS=目录 存成 paper-*.png。
     #[test]
@@ -6145,6 +6343,15 @@ mod tests {
         // 换字号以后一行放的字数变了：这一屏从原来那个字所在的那一行开始，段不变。
         assert!(evs.iter().all(|e| matches!(e, Event::Position { start, .. } if start.0 == second.0 && start.1 <= second.1)), "换字号不换地方：{evs:?}");
         act(&mut v, Act::TextStep(-1), &bus, None);
+        // 行距换成松的、字体换成黑体：也不换地方。越界的档数落在最后一档。
+        act(&mut v, Act::TextLead(2), &bus, None);
+        act(&mut v, Act::TextFont(9), &bus, None);
+        assert_eq!((v.text_lead, v.text_font), (2, pages::TEXT_FONTS.len() - 1));
+        let (_, _, evs) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "reader-loose-sans");
+        assert!(evs.iter().all(|e| matches!(e, Event::Position { start, .. } if start.0 == second.0 && start.1 <= second.1)), "换行距和字体不换地方：{evs:?}");
+        act(&mut v, Act::TextLead(pages::TEXT_LEAD_DEFAULT), &bus, None);
+        act(&mut v, Act::TextFont(0), &bus, None);
         // 去目录（叫出来的层里点的）：有上一层，页头有「回」。现在的那一章有记号。
         act(&mut v, Act::Do { app: "book".into(), d: qcore::page::Do::go("toc?book=0") }, &bus, None);
         let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
@@ -6636,6 +6843,8 @@ mod tests {
         v.dev = true;
         v.tab = Tab::Settings;
         v.page = Page::Screen;
+        // 夜里的时段定了才有那一行：四行，一页放不下。
+        v.quiet = ("22:00".into(), "07:00".into());
         let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
         let mut text = String::new();
         all_text(&tree.el, &mut text);

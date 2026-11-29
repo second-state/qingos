@@ -438,7 +438,11 @@ qapp::main!(|app| {
 - **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
 - 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
   图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
-- **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。输入框还没有给 app 用。
+- **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。
+- **输入框**（ADR 0062 第 27 条）：`Node::input("q").label("书名或作者").hint("…")`，种类用 `.kind(InputKind::Number | Password)`。
+  人点它，系统出键盘。打的字留在页上，app 不收事件。这一页上的按钮调能力时，系统把每个输入框的值当参数带过去，参数名是输入框的名字。按钮自己写了的参数不盖。
+  密码在屏上是圆点，不进旁白。能力的预览（`preview`）里不要写密码那个参数：预览进日志。
+  键盘现在只有字母、数字、符号，不能打中文。
 - `spoken` 是旁白，必须写：一句完整的话，单独听得懂。
 - 本机测试：`host::test::page_at("reader?book=12")` 像系统那样要一页，`host::test::call("weread.chapter", json!({...}))` 像人点了按钮，
   `host::test::event(json!({"kind":"position", ...}))` 送一个事件，`host::test::went()` 看你说过去哪。

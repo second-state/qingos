@@ -148,7 +148,8 @@ pub(super) fn apps(v: &View, b: &mut B, d: &PageData) -> El {
         bottom.push(El::text(tr("默认的 app：这台设备平时用的那一个，家上摆的是它。").to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.6)));
         bottom.push(El::Space(0.0, dp(16.0)));
     }
-    if v.market.on {
+    // 集市的入口一直在（产品还没有配集市时，点进去写着还没有开）。
+    {
         let st = TextStyle::new(fs_px(dp(26.0)), qui::theme::paper()).bold().leading(1.0);
         bottom.push(El::boxed(Surface::Solid(ink()), 0.0, El::text(tr("去集市找别的 app").to_string(), st)).h(Len::Px(dp(80.0))).w(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center).id(b.id(Act::Go("sys/market".into()))));
     }
@@ -163,7 +164,15 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
     let per = 6;
     let start = top.min(apps.len().saturating_sub(1)) / per * per;
     if apps.is_empty() {
-        let text = if v.market.refreshing { tr("在取集市的清单…") } else if !v.market.note.is_empty() { v.market.note.as_str() } else { tr("集市里现在没有 app。") };
+        let text = if !v.market.on {
+            tr("集市还没有开。\n这台设备现在只有装着的这几个 app。")
+        } else if v.market.refreshing {
+            tr("在取集市的清单…")
+        } else if !v.market.note.is_empty() {
+            v.market.note.as_str()
+        } else {
+            tr("集市里现在没有 app。")
+        };
         rows.push(El::Space(0.0, dp(40.0)));
         rows.push(El::text(text.to_string(), TextStyle::new(fs_px(dp(24.0)), ink2()).leading(1.6)).center());
     }
@@ -196,7 +205,7 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
         foot.push(El::Space(dp(12.0), 0.0));
         foot.push(small_btn(b, tr("往下翻"), Act::Market(Some(market::MarketPage::List { installed: false, top: start + per })), false));
     }
-    let bottom = vec![El::row(foot).cross(Cross::Center), El::Space(0.0, dp(10.0)), El::text(tr("谁都能发布 app。装以前看清是谁做的。").to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.4))];
+    let bottom = if v.market.on { vec![El::row(foot).cross(Cross::Center), El::Space(0.0, dp(10.0)), El::text(tr("谁都能发布 app。装以前看清是谁做的。").to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.4))] } else { vec![] };
     frame(v, b, tr("集市"), Act::Go("sys/apps".into()), rows, bottom)
 }
 

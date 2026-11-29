@@ -1592,7 +1592,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return b.done(boot_screen(v, phase));
         }
         Sys::Off { reboot } => {
-            return b.done(off_screen(*reboot));
+            return b.done(off_screen(v, *reboot));
         }
         _ => {}
     }
@@ -2404,6 +2404,18 @@ pub(crate) fn brightness(v: &View) -> f32 {
     };
     // 人调的亮度（菜单键加十字键上下，ADR 0030 第 21 条）乘上去。
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
+}
+
+/// 电子纸的前光：五分钟没人碰才调暗到一成半，白天夜里一样。
+/// 桌屏的规矩是夜里半分钟没碰就降到 5%。读书时人一两分钟才翻一页，那样会读着读着就暗了；
+/// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
+pub(crate) fn light(v: &View, epaper: bool) -> f32 {
+    if epaper && !v.lid_closed {
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let base = if idle { 0.15 } else { 1.0 };
+        return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
+    }
+    brightness(v)
 }
 
 /// 合上、打开盖子（ADR 0030 第 22 条）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
@@ -4138,7 +4150,24 @@ fn dark_screen(col: Vec<El>) -> El {
 }
 
 /// 关机或者重启：黑底，字淡。
-fn off_screen(reboot: bool) -> El {
+/// 电子纸断电以后留着最后一屏：整屏黑看上去像没关好。所以电子纸上画白底，关机时写「已关机」和怎么开机。
+fn off_screen(v: &View, reboot: bool) -> El {
+    if v.epaper {
+        let black = Color::rgb(0, 0, 0);
+        let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
+        let col = vec![
+            El::vfill(),
+            El::row(vec![El::fill(), mark(240.0, black), El::fill()]),
+            El::Space(0.0, 6.0),
+            El::text("QingOS", TextStyle::new(fs_px(48.0), black).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+            El::Space(0.0, 30.0),
+            El::text(tr(title), TextStyle::new(fs_px(40.0), black).bold().leading(1.0)).center(),
+            El::Space(0.0, 16.0),
+            El::text(tr(hint), TextStyle::new(fs_body(), black)).center(),
+            El::vfill(),
+        ];
+        return El::boxed(Surface::Solid(Color::rgb(255, 255, 255)), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
+    }
     dark_screen(vec![
         El::vfill(),
         El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
@@ -7658,6 +7687,23 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
     }
 
+    /// 电子纸断电以后留着最后一屏：关机画面写「已关机」和怎么开机，不写「正在关机」。带背光的屏不变。
+    #[test]
+    fn epaper_off_screen_says_how_to_turn_on() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        let mut s = String::new();
+        all_text(&off_screen(&v, false), &mut s);
+        assert!(s.contains("正在关机"), "{s}");
+        v.epaper = true;
+        s.clear();
+        all_text(&off_screen(&v, false), &mut s);
+        assert!(s.contains("已关机") && s.contains("长按电源键开机") && !s.contains("正在关机"), "{s}");
+        s.clear();
+        all_text(&off_screen(&v, true), &mut s);
+        assert!(s.contains("正在重启"), "{s}");
+    }
+
     #[test]
     fn dev_mode_asks_twice() {
         let _theme = theme_lock();
@@ -7781,6 +7827,17 @@ mod tests {
         dim(&mut v, true);
         assert!(v.night && !v.day_dim);
         assert_eq!(brightness(&v), 0.05, "夜里");
+        assert_eq!(light(&v, false), 0.05);
+        assert_eq!(light(&v, true), 0.15, "电子纸：夜里五分钟没碰也只到一成半");
+        v.touched = ago(60);
+        dim(&mut v, true);
+        assert!(v.night);
+        assert_eq!(light(&v, true), 1.0, "电子纸：夜里一分钟没碰还是全亮（在读书）");
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert_eq!(light(&v, true), 0.15, "电子纸：白天五分钟没碰");
+        v.touched = ago(301);
+        dim(&mut v, true);
         // 有人走近、要人的卡、系统画面：全亮。
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         dim(&mut v, false);

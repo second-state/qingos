@@ -214,6 +214,8 @@ fn english(s: &str) -> Option<&'static str> {
         "存好游戏，现在重启。" => "Saves your game and restarts now.",
         "正在关机" => "Turning off",
         "数据写好了。" => "Your data is saved.",
+        "已关机" => "Turned off",
+        "长按电源键开机。" => "Hold the power key to turn on.",
         "点" => "Tap",
         "按" => "Press",
         // 问关机、装 app

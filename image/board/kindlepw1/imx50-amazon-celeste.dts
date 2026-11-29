@@ -222,6 +222,21 @@
 		>;
 	};
 
+	pinctrl_cspi: cspigrp {
+		fsl,pins = <
+			MX50_PAD_CSPI_SCLK__CSPI_SCLK		0x80000000
+			MX50_PAD_CSPI_MOSI__CSPI_MOSI		0x80000000
+			MX50_PAD_CSPI_MISO__CSPI_MISO		0x80000000
+			MX50_PAD_CSPI_SS0__GPIO4_11		0x80000000
+		>;
+	};
+
+	pinctrl_pmic: pmicgrp {
+		fsl,pins = <
+			MX50_PAD_UART1_CTS__GPIO6_8		0x80000000
+		>;
+	};
+
 	pinctrl_i2c3: i2c3grp {
 		fsl,pins = <
 			MX50_PAD_I2C3_SCL__I2C3_SCL		0x400001fd
@@ -299,6 +314,55 @@
 	phy_type = "utmi_wide";
 	dr_mode = "peripheral";
 	status = "okay";
+};
+
+/*
+ * The main PMIC (MC13892). Only the power key and power-off are used. The regulator, LED and
+ * charger drivers stay off: the stock boot loader has set the rails, and nothing here changes them.
+ * Which PWRON pin the key is on is not known, so all three report KEY_POWER.
+ */
+&cspi {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_cspi>;
+	cs-gpios = <&gpio4 11 GPIO_ACTIVE_HIGH>;
+	status = "okay";
+
+	pmic@0 {
+		compatible = "fsl,mc13892";
+		reg = <0>;
+		spi-max-frequency = <2000000>;
+		spi-cs-high;
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_pmic>;
+		interrupts-extended = <&gpio6 8 IRQ_TYPE_LEVEL_HIGH>;
+		system-power-controller;
+
+		buttons {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			onkey@0 {
+				reg = <0>;
+				linux,code = <KEY_POWER>;
+				debounce-delay-ms = <30>;
+				active-low;
+			};
+
+			onkey@1 {
+				reg = <1>;
+				linux,code = <KEY_POWER>;
+				debounce-delay-ms = <30>;
+				active-low;
+			};
+
+			onkey@2 {
+				reg = <2>;
+				linux,code = <KEY_POWER>;
+				debounce-delay-ms = <30>;
+				active-low;
+			};
+		};
+	};
 };
 
 &wdog1 {

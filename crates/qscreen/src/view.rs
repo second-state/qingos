@@ -1732,7 +1732,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let status_top = El::row(status).w(Len::Fit).cross(Cross::Center);
     let status = El::Space(0.0, 0.0);
     // 问答盖在按坐标摆的家上（家虚掉）。要人的卡来了先让卡。
-    let front_wants = v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened);
+    let front_wants = v.front.as_ref().is_some_and(|f| covers(v, f));
     if let (Some(a), Tab::Home, Sys::None, false) = (&v.asking, v.tab, &v.sys, front_wants) {
         if designed(v) && fore_page(v).is_none() {
             let home = design_home(v, &mut b, clock);
@@ -1775,7 +1775,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     // 有版面且槽里有内容：家占整屏，左栏收起（dragon 2026-10-10 定）。按住 3 秒进设置。
     let full = v.tab == Tab::Home && matches!(v.sys, Sys::None) && ring != RingState::Listening && (layout_has_content(v) || v.fore.is_some());
     // 要人的卡（到点提醒、捎话、人点开的清单）盖在整屏上：底下整个虚掉、蒙一层墨。
-    let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
+    let needs_you = full && v.tab == Tab::Home && ring != RingState::Listening && v.front.as_ref().is_some_and(|f| covers(v, f));
     let el = if full {
         match (needs_you, v.front.as_ref()) {
             (true, Some(f)) => El::stack(right, {
@@ -1834,6 +1834,12 @@ fn key_hint(v: &View) -> Option<&'static str> {
         Tab::Home if v.market_page.is_none() => tr("A 打开 · M 设置"),
         _ => tr("A 确认 · B 返回 · M 回家"),
     })
+}
+
+/// 最前面的这张卡盖不盖在页上。要人的卡（有按钮）、人点开的卡：盖。
+/// 没有卡流的产品（没有入口栏，卡退下去以后没有地方看）：每一张卡都盖，停够了自己收起。不然这张卡人看不到。
+fn covers(v: &View, f: &Shown) -> bool {
+    !f.card.actions.is_empty() || v.opened || !v.tabs
 }
 
 /// 整屏的浮层：清单是整页（回主屏、标题、日期、条目、底下的按钮），别的卡居中占六成宽。
@@ -1956,7 +1962,7 @@ pub(crate) fn frame_name(v: &View) -> String {
     if fore_page(v).is_some() {
         parts.push("页");
     }
-    if v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty() || v.opened) {
+    if v.front.as_ref().is_some_and(|f| covers(v, f)) {
         parts.push("浮层");
     }
     if v.asking.is_some() {
@@ -2164,7 +2170,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::Space(0.0, 18.0));
     }
     // 版面上盖着要人的卡时，卡就是那句话，不再重复画。
-    let front_needs_you = v.layout.is_some() && v.front.as_ref().map(|f| !f.card.actions.is_empty() || v.opened).unwrap_or(false);
+    let front_needs_you = v.layout.is_some() && v.front.as_ref().is_some_and(|f| covers(v, f));
     if !v.said.is_empty() && !front_needs_you {
         if v.layout.is_some() {
             // 有版面：说的话放进顶上那行标题的位置（下面 `head`），不占版面的地方。
@@ -2183,7 +2189,7 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     // 要人的卡（到点的提醒）来了，盖在版面上画整张，点完再露出版面。
     let mut laid = false;
     if let Some(l) = &v.layout {
-        let needs_you = v.front.as_ref().filter(|f| !f.card.actions.is_empty() || v.opened);
+        let needs_you = v.front.as_ref().filter(|f| covers(v, f));
         let mut under = layout_el(l, v, b, clock, date, landscape);
         if needs_you.is_some() && under.is_none() {
             // 版面空着也得让人把卡点完：浮层照盖。
@@ -6010,6 +6016,19 @@ mod tests {
         )
         .with_from("book");
         vec![shelf, toc, reader, login]
+    }
+
+    /// 没有卡流的产品：没按钮的卡也盖在页上（不然人看不到它）。有卡流的产品照旧，只有要人的卡盖。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn plain_card_covers_only_without_a_stream() {
+        let plain = Shown { card: Card::text("《河边》收到了，一共 3 章。", "").with_title("读书").with_from("reader"), at: Instant::now(), when: String::new() };
+        let mut v = View::default();
+        v.front = Some(plain.clone());
+        assert!(!covers(&v, &plain), "有卡流：退进卡流里看");
+        v.tabs = false;
+        assert!(covers(&v, &plain));
+        assert!(frame_name(&v).contains("浮层"), "{}", frame_name(&v));
     }
 
     /// 输入框（ADR 0062 第 27 条）：点了出键盘，打的字留在页上，按钮调能力时带过去。QING_SHOTS=目录 存成 paper-input*.png。

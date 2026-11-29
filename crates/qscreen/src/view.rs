@@ -3667,7 +3667,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 rows.push(update_row(v, b, form));
             }
             // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
-            rows.extend(d.info.iter().map(|(k, val)| {
+            // 给开发的人看的行不给用的人看：没有麦克风的设备不和模型说话，不写「模型」；「构建」只在开发者模式下写。
+            let for_people = |k: &str| !(k == "模型" && !v.mic) && !(k == "构建" && !v.dev);
+            rows.extend(d.info.iter().filter(|(k, _)| for_people(k)).map(|(k, val)| {
                 let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
                 // 掌机一页两行，行高得一样：值只占一行，长了用省略号（11-20 真机上版本折成两行，压了屏底的字）。
                 let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
@@ -3944,7 +3946,10 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
         }
         None => format!("现在 {}°。面板是竖的、要横着用就选 90 或 270；哪个对，试一下", v.rotate),
     };
-    rows.push(icon_row(Glyph::Image, title("转向"), Some(meta(note)), right));
+    // 家是产品按坐标摆好的：屏朝哪边是产品定的，转了家就摆不下。只在开发者模式下给。
+    if !fixed_home || v.dev {
+        rows.push(icon_row(Glyph::Image, title("转向"), Some(meta(note)), right));
+    }
     rows
 }
 

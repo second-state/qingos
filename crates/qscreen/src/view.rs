@@ -1698,12 +1698,13 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             Tab::Home if fore_page(v).is_some() => pages::page_el(v, fore_page(v).unwrap(), &mut b, clock),
             // 前台有地址，页还没来：系统画在等。
             Tab::Home if v.fore.is_some() => pages::missing_page_el(v, &v.fore.as_ref().unwrap().0, &mut b, clock),
-            Tab::Home if designed(v) => design_home(v, &mut b, clock),
+            // 集市的页排在家的前面：家按坐标摆满时也要换得过去。
             Tab::Home if syspages::paper(v) && matches!(v.market_page, Some(market::MarketPage::List { .. })) => {
                 let Some(market::MarketPage::List { top, .. }) = &v.market_page else { unreachable!() };
                 syspages::market_list(v, &mut b, *top)
             }
             Tab::Home if v.market_page.is_some() && syspages::paper(v) => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, false),
+            Tab::Home if designed(v) => design_home(v, &mut b, clock),
             Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
@@ -6154,9 +6155,13 @@ mod tests {
             let tree = shot(&mut v, &mut q, file);
             assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Page(Page::Index))), "{file}：页头的回是回设置");
         }
-        v.market_page = Some(market::MarketPage::List { installed: false, top: 0 });
-        v.tab = Tab::Home;
-        shot(&mut v, &mut q, "market");
+        // 从 app 那页点「去集市」：换到集市的清单，不留选中框。
+        v.touch = true;
+        act(&mut v, Act::Go("sys/market".into()), &bus, None);
+        assert!(v.tab == Tab::Home && matches!(v.market_page, Some(market::MarketPage::List { .. })) && v.focus.is_none());
+        let tree = shot(&mut v, &mut q, "market");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::MarketGet(n) if n == "rss")), "集市的清单上有「装」");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Go(s) if s == "sys/apps")), "集市的回是回 app 那页");
         v.market_page = None;
         v.tab = Tab::Settings;
         v.entry = Some(Entry::wifi("家里的网"));

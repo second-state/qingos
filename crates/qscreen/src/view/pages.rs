@@ -121,8 +121,15 @@ pub(crate) fn go(v: &mut View, addr: &str, bus: &Bus, store: Option<&Store>) {
                 v.tab = Tab::Settings;
                 act(v, Act::Page(Page::Screen), bus, store);
             }
-            "market" => act(v, Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })), bus, store),
+            "market" => {
+                v.tab = Tab::Home;
+                act(v, Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })), bus, store);
+            }
             _ => v.tab = Tab::Home,
+        }
+        // 手指点着去的：不留十字键的选中框。
+        if v.touch {
+            v.focus = None;
         }
         return;
     }

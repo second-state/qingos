@@ -1852,8 +1852,11 @@ impl Face {
                         Event::CallPerson { app, text, text_zh } => view::call_person(&mut v, &app, &text, &text_zh),
                         Event::Ask(t) => {
                             v.ask = t;
-                            // 问话来了，切到卡流让人看见。
-                            v.tab = Tab::Stream;
+                            // 问话来了，切到卡流让人看见。没有卡流入口的产品上问话卡是盖在页上的层，不换页。
+                            if !view::ask_is_layer(&v) {
+                                v.tab = Tab::Stream;
+                            }
+                            v.asleep = false;
                         }
                         Event::Card(c) => {
                             v.note_title(&c.from);

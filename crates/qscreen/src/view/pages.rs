@@ -394,6 +394,11 @@ pub(super) fn page_el(v: &View, p: &Pg, b: &mut B, clock: &str) -> El {
         inner.push(El::Space(0.0, 12.0));
         inner.push(El::boxed(Surface::Solid(ink()), radius_s(), El::text(line, TextStyle::new(fs_body(), paper()).bold().lines(1))).pad(Edges::xy(24.0, 14.0)).w(Len::Fill(1.0)));
     }
+    // 人点的按钮没做成：告诉人为什么，留几秒。
+    if let Some((text, _)) = &v.flash {
+        inner.push(El::Space(0.0, 12.0));
+        inner.push(El::boxed(Surface::Solid(ink()), 0.0, El::text(text.clone(), TextStyle::new(fs_body(), paper()).bold().lines(2))).pad(Edges::xy(24.0, 14.0)).w(Len::Fill(1.0)));
+    }
     col.push(El::boxed(Surface::None, 0.0, El::col(inner).h(Len::Fill(1.0))).pad(Edges::new(dp(32.0), dp(28.0), dp(32.0), dp(28.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch));
     El::boxed(Surface::Solid(paper()), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(block)
 }
@@ -808,7 +813,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             let key = flow_key(&p.from, &p.ref_, name);
             let anchor = v.flows.get(&key).map(|s| s.anchor).unwrap_or(FlowAnchor::Start(*para, *ch));
             let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
-            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify();
+            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size);
             let id = b.next_flow;
             b.next_flow += 1;
             b.flows.push((id, key.clone()));

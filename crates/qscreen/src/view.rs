@@ -1611,7 +1611,8 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let el = call_page(v, &mut b, landscape);
         return b.done(el);
     }
-    if let Some(e) = &v.entry {
+    // 键盘在「全部停下」的下面（ADR 0061「层的次序」）：停下、关机、升级时先画它们，表留着。
+    if let Some(e) = v.entry.as_ref().filter(|_| matches!(v.sys, Sys::None)) {
         if syspages::paper(v) {
             let el = syspages::entry(v, e, &mut b, &v.note);
             return b.done(el);
@@ -1746,7 +1747,20 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             }
         }
     };
+    // 问话卡是层（ADR 0061 第 5 条）：没有卡流那一页的产品上，它盖在现在的页上，在别的层上面。
+    let el = if syspages::paper(v) && (!v.ask.is_empty() || v.ask_card.is_some()) && !matches!(v.sys, Sys::Halted | Sys::Off { .. } | Sys::Booting) {
+        let card = El::boxed(Surface::None, 0.0, ask_el(v, &mut b)).paint(Some(qui::Fill::Solid(paper())), Some((ink(), pages::dp(3.0))), None, 0.0).pad(Edges::all(pages::dp(8.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
+        let veil = El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0))).pad(Edges::xy(pages::dp(40.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing));
+        El::stack(el, veil)
+    } else {
+        el
+    };
     b.done(el)
+}
+
+/// 问话卡在这台设备上是不是盖在页上的层。
+pub(crate) fn ask_is_layer(v: &View) -> bool {
+    syspages::paper(v)
 }
 
 /// 屏底一行常用键（11-19 dragon 要的，出厂系统也有）：只给没有触摸、家只列整屏 app 的机型（game），只列这一页用得到的。

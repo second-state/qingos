@@ -222,6 +222,9 @@ pub struct AppSection {
     pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
+    /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
+    /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
+    pub files: Vec<String>,
     /// 主动推卡的上限（每小时）。
     pub pushes_per_hour: u32,
 }
@@ -256,6 +259,7 @@ impl Default for AppSection {
             cover: String::new(),
             stick: String::new(),
             events: vec![],
+            files: vec![],
             pushes_per_hour: 6,
         }
     }
@@ -330,6 +334,11 @@ impl AppManifest {
                     "{}：不认识的事件 {e}（只有 tick / near / notice / mute）",
                     path.display()
                 );
+            }
+        }
+        for f in &a.files {
+            if f.is_empty() || f.len() > 8 || !f.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+                anyhow::bail!("{}：files 里写扩展名，小写字母和数字，不带点，比如 \"epub\"（写的是 {f:?}）", path.display());
             }
         }
         let mut m = m;
@@ -421,6 +430,23 @@ mod app_scan_tests {
             write(bad);
             assert!(AppManifest::load(&dir).is_err(), "{bad}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 清单的 files（ADR 0061）：扩展名，小写，不带点。写错了装不上，不是悄悄不收。
+    #[test]
+    fn files_are_plain_extensions() {
+        let dir = std::env::temp_dir().join(format!("qing-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |files: &str| std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\nfiles = {files}\n")).unwrap();
+        write("[\"epub\", \"txt\", \"mp3\"]");
+        assert_eq!(AppManifest::load(&dir).unwrap().app.files, ["epub", "txt", "mp3"]);
+        for bad in ["[\".epub\"]", "[\"EPUB\"]", "[\"\"]", "[\"*\"]", "[\"a/b\"]", "[\"verylongext\"]"] {
+            write(bad);
+            assert!(AppManifest::load(&dir).is_err(), "{bad}");
+        }
+        std::fs::write(dir.join("app.toml"), "[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n").unwrap();
+        assert!(AppManifest::load(&dir).unwrap().app.files.is_empty(), "没写就是不收");
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -55,6 +55,8 @@ pub struct Installed {
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，空的是不收。手机端看它找能开的 app。
     pub stick: String,
     pub events: Vec<String>,
+    /// 收人传来的哪几种文件（清单的 `files`，ADR 0061）：扩展名。空的是不收。
+    pub files: Vec<String>,
     pub agents: Vec<String>,
     /// 清单里建议的版面：第一个是默认的。
     pub layouts: Vec<crate::layout::Layout>,
@@ -65,6 +67,12 @@ pub struct Installed {
 }
 
 impl Installed {
+    /// 这个名字的文件它收不收（ADR 0061）：看扩展名，不分大小写。清单没写 `files` 的什么都不收。
+    pub fn accepts(&self, file_name: &str) -> bool {
+        let ext = file_name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).unwrap_or_default();
+        !ext.is_empty() && self.files.contains(&ext)
+    }
+
     /// 这种语言的界面上叫什么：`zh` 开头的取 `title_zh`，别的取 `title_en`；没写用 `title`（`title` 空着时已经是名字）。
     pub fn title_in(&self, lang: &str) -> String {
         let own = if lang.starts_with("zh") { &self.title_zh } else { &self.title_en };
@@ -92,6 +100,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         background: m.app.background,
         stick: m.app.stick.clone(),
         events: m.app.events.clone(),
+        files: m.app.files.clone(),
         agents: m.agents.iter().map(|a| a.name.clone()).collect(),
         layouts: m.layouts.clone(),
         cover: (!m.app.cover.is_empty()).then(|| dir.join(&m.app.cover).to_string_lossy().into_owned()),
@@ -518,5 +527,20 @@ mod tests {
                 let _ = std::fs::remove_dir_all(&self.0);
             }
         }
+    }
+
+    /// 收不收一个文件看扩展名（ADR 0061）：不分大小写；清单没写 files 的什么都不收。
+    #[test]
+    fn accepts_goes_by_extension() {
+        let (_d, dirs) = dirs();
+        let src = dirs.user.join("../src-reader");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("bin/reader"), b"x").unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"reader\"\ncommand = \"bin/reader\"\nfiles = [\"epub\", \"txt\"]\n").unwrap();
+        let a = describe(&AppManifest::load(&src).unwrap(), &src, false);
+        assert!(a.accepts("三体.epub") && a.accepts("NOTES.TXT") && a.accepts("a.b.epub"));
+        assert!(!a.accepts("song.mp3") && !a.accepts("epub") && !a.accepts("noext") && !a.accepts("x."));
+        let none = Installed { files: vec![], ..a };
+        assert!(!none.accepts("三体.epub"));
     }
 }

@@ -1069,6 +1069,14 @@ impl Config {
             }
             l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
         }
+        // 睡着时的那一幅：和版面一样的写法。
+        if let Some(l) = cfg.screen.asleep.as_mut() {
+            if let Some(c) = &l.coords {
+                let base = path.parent().unwrap_or(Path::new("."));
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.asleep]", path.display()))?);
+            }
+            l.check().with_context(|| format!("{}：[screen.asleep]", path.display()))?;
+        }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
             anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
         }
@@ -1299,6 +1307,8 @@ pub struct ScreenCfg {
     pub asleep: Option<crate::layout::Layout>,
     /// 多少秒没人碰屏就睡着（画 `asleep`，屏不再刷）。0 是不睡。
     pub asleep_secs: u64,
+    /// 默认的 app：这台设备平时用的那一个（读书的设备上是读书的 app）。设置的 app 那页给它标「默认」。
+    pub default_app: String,
     /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
@@ -1368,6 +1378,7 @@ impl Default for ScreenCfg {
             idle_home_secs: 60,
             asleep: None,
             asleep_secs: 0,
+            default_app: String::new(),
             settings: Vec::new(),
             factory: true,
             character: CharacterCfg::default(),

@@ -160,6 +160,8 @@ pub struct Options {
     pub asleep: Option<qcore::layout::Layout>,
     /// 多少秒没人碰屏就睡着。0 是不睡。
     pub asleep_secs: u64,
+    /// 默认的 app 的名字。
+    pub default_app: String,
     /// 设置首页列哪几项（`[screen] settings`）。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」（`[screen] factory`）。
@@ -874,6 +876,8 @@ pub(crate) struct View {
     pub asleep_after: Option<Duration>,
     /// 睡着了：屏上是睡着的画面，碰一下醒。
     pub asleep: bool,
+    /// 默认的 app（`[screen] default_app`）：这台设备平时用的那一个。app 那页给它标「默认」。
+    pub default_app: String,
 }
 
 impl Default for View {
@@ -1002,6 +1006,7 @@ impl Default for View {
             asleep_layout: None,
             asleep_after: None,
             asleep: false,
+            default_app: String::new(),
         }
     }
 }
@@ -1170,6 +1175,7 @@ impl Face {
             v.idle_home = (opts.idle_home_secs > 0).then(|| Duration::from_secs(opts.idle_home_secs));
             v.asleep_layout = opts.asleep.clone();
             v.asleep_after = (opts.asleep_secs > 0).then(|| Duration::from_secs(opts.asleep_secs));
+            v.default_app = opts.default_app.clone();
             v.settings = opts.settings.clone();
             v.has_factory = opts.factory;
             v.knob = opts.knob;

@@ -195,6 +195,12 @@ pub(crate) fn flow_turn(v: &mut View, key: &str, back: bool, bus: &Bus, store: O
 
 /// 每一帧看一眼：要的页过了几秒还没来，画「出错」。返回变没变。
 pub(crate) fn tick(v: &mut View) -> bool {
+    // 没人碰屏够久：睡着（产品写了才有）。系统在问人、要人的卡在屏上时不睡。
+    let busy = v.sys != Sys::None || !v.ask.is_empty() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
+    if !v.asleep && !busy && v.asleep_layout.is_some() && v.asleep_after.is_some_and(|d| v.touched.elapsed() > d) {
+        v.asleep = true;
+        v.exit_up = false;
+    }
     let late = v.fore.is_some() && fore_page(v).is_none() && v.page_asked.is_some_and(|t| t.elapsed() > PAGE_WAIT);
     if late != v.page_late {
         v.page_late = late;
@@ -811,4 +817,42 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             El::Flow(FlowEl { id, paras: Arc::new(paras.clone()), title: title.clone(), anchor, style: st, title_style: st.weight(700), indent: true, prev_id, next_id })
         }
     }
+}
+
+/// 要人的卡盖在页上（ADR 0061 第 5、9 条）：平的主题里的样子。谁发的、一句大字、说明、几个回答。
+/// 卡上的按钮是人对这件事的回答：第一个是实心的。人点开看的卡多一个「收起」。
+pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
+    let c = &f.card;
+    let (head, rest) = gist(c);
+    let mut col = vec![El::text(app_title(&c.from), TextStyle::new(fs_px(dp(18.0)), ink2()).bold().tracking(0.11).leading(1.0).lines(1))];
+    col.push(El::text(head, TextStyle::new(fs_px(dp(40.0)), ink()).bold().leading(1.25).lines(3)));
+    if let CardBody::Image { mime, data, .. } = &c.body {
+        if let Some(img) = decode_image(mime, data) {
+            let side = dp(300.0);
+            col.push(El::row(vec![El::fill(), El::boxed(Surface::None, 0.0, picture(img, qui::Fit::Contain)).w(Len::Px(side)).h(Len::Px(side)).cross(Cross::Stretch), El::fill()]));
+        }
+    }
+    if !rest.trim().is_empty() {
+        col.push(El::text(rest, TextStyle::new(fs_px(dp(24.0)), ink2()).leading(1.6).lines(6)));
+    }
+    let mut btns = Vec::new();
+    for (i, a) in c.actions.iter().take(3).enumerate() {
+        let id = b.id(Act::Action { from: c.from.clone(), key: a.key.clone(), item: None, card: c.ref_.clone() });
+        let strong = i == 0;
+        let st = TextStyle::new(fs_px(dp(28.0)), if strong { paper() } else { ink() }).leading(1.0).nowrap();
+        btns.push(outlined(El::text(a.label.clone(), if strong { st.bold() } else { st.weight(500) }), strong, 2.0).h(Len::Px(dp(84.0))).w(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center).id(id));
+    }
+    if v.opened || c.actions.is_empty() {
+        let st = TextStyle::new(fs_px(dp(28.0)), ink()).weight(500).leading(1.0).nowrap();
+        btns.push(outlined(El::text(tr("收起").to_string(), st), false, 2.0).h(Len::Px(dp(84.0))).w(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center).id(b.id(Act::CloseFront)));
+    }
+    col.push(El::Space(0.0, dp(8.0)));
+    col.push(El::row(btns).gap(dp(16.0)));
+    if !v.waiting.is_empty() {
+        col.push(El::text(format!("还有 {} 条在等", v.waiting.len()), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0)));
+    }
+    let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
+    let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));
+    // 底下的页蒙一层纸色：看得出还在，点不到。
+    El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
 }

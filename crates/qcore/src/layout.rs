@@ -430,6 +430,10 @@ pub struct Design {
     /// 底色（"#rrggbb"）或底图（"asset:名字.png"）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 这份坐标照多大的地方画的：[宽, 高]。写了就按实际的宽缩放（产品照自己的屏写，758 点宽的屏写 758）。
+    /// 不写是老的写法：设计单位（1280 × 800）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
     #[serde(default, rename = "item", skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
     /// 夜里（免打扰时段）换的那份：文件名。读进来放在 `night`。
@@ -491,9 +495,9 @@ impl Design {
             bail!("坐标里一个元素都没有");
         }
         for (i, it) in self.items.iter().enumerate() {
-            let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty(), it.canvas.is_some()].iter().filter(|b| **b).count();
+            let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty(), it.canvas.is_some(), it.icon.is_some()].iter().filter(|b| **b).count();
             if kinds > 1 {
-                bail!("第 {} 个元素：text、image、spans、canvas 只写一个", i + 1);
+                bail!("第 {} 个元素：text、image、spans、canvas、icon 只写一个", i + 1);
             }
             if let Some(f) = &it.font {
                 if !FONTS.contains(&f.as_str()) {
@@ -656,9 +660,18 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<(String, f32)>,
     // —— 行为 ——
-    /// 点了打开哪张卡（槽的 ref，或 "app:ref"）。
+    /// 点了做什么：打开一张卡（槽的 ref，或 "app:ref"）；或去一页（"go:地址"，地址能写绑定：`go:{now.go}`，ADR 0061）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tap: Option<String>,
+    /// 系统的线条图标的名字（home、settings、forward、back、wifi……）。大小照 `at`，颜色照 `color`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 框只填满左边的几成：0 到 100 的数，能写绑定（进度条：`value = "{now.pct}"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// 字能折行，最多几行。不写是一行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
     /// 这个绑定是空的就不画（"{next.time}"）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,

@@ -354,6 +354,8 @@ pub struct PagedOut {
 
 pub enum El {
     Group(Group),
+    /// 里面的东西照「这么宽的屏」画的：按实际的宽缩放。产品照自己的屏写坐标时用（758 点宽的屏写 758）。
+    Scaled(f32, Box<El>),
     Flow(FlowEl),
     Paged(PagedEl),
     Box(BoxEl),
@@ -956,7 +958,7 @@ impl<'a> Frame<'a> {
                 },
                 h: 22.0 * s,
             },
-            El::Picture(_) | El::Layers(_) | El::Flow(_) | El::Paged(_) => avail,
+            El::Picture(_) | El::Layers(_) | El::Flow(_) | El::Paged(_) | El::Scaled(..) => avail,
             El::Image { h, w, .. } => Size {
                 w: match w {
                     Len::Px(p) => p * s,
@@ -1238,6 +1240,12 @@ impl<'a> Frame<'a> {
                 }
             }
             El::Picture(p) => self.picture(p, area),
+            El::Scaled(w, child) => {
+                let old = self.s;
+                self.s = area.w / w.max(1.0);
+                self.paint(child, area);
+                self.s = old;
+            }
             El::Flow(f) => self.flow(f, area),
             El::Paged(g) => self.paged(g, area),
             El::Layers(ls) => {
@@ -1367,7 +1375,7 @@ fn child_len(c: &El, row: bool) -> (Len, Len) {
         El::Text(t) => (t.w, Len::Fit),
         El::Progress { w, .. } | El::Image { w, .. } => (*w, Len::Fit),
         El::Divider => (Len::Fill(1.0), Len::Fit),
-        El::Flow(_) | El::Paged(_) => (Len::Fill(1.0), Len::Fill(1.0)),
+        El::Flow(_) | El::Paged(_) | El::Scaled(..) => (Len::Fill(1.0), Len::Fill(1.0)),
         _ => (Len::Fit, Len::Fit),
     };
     if row {

@@ -15,6 +15,7 @@ mod design;
 mod en;
 pub(crate) mod market;
 pub(crate) mod pages;
+mod syspages;
 pub use pages::{FlowState, ListState};
 use en::{pick, tr, tr_any};
 
@@ -82,6 +83,10 @@ pub enum Page {
     Wifi,
     /// 家在哪（所在地，docs/adr/0016）：现在设的是哪，搜一个地名，点一个结果存下。
     Place,
+    /// 字和版面：长文字的字号（ADR 0061：字号是系统的设置）。
+    Reading,
+    /// 电和睡觉：电量，多久不动就睡。
+    Power,
 }
 
 /// 屏上正在填的一张表：几格文字，一块键盘。
@@ -306,6 +311,8 @@ pub enum Act {
     Retry,
     /// 去某一页（完整的地址，ADR 0061 第 20 条）。
     Go(String),
+    /// 睡着时碰了一下屏：醒。
+    Wake,
     /// 页头上的「回」：去前台这一页的上一层。app 拦不住。
     Back,
     /// 人操作了页上的一个控件：去某一页，或调一个能力。`app` 是这一页是谁的。
@@ -439,6 +446,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::Go(addr) => pages::go(v, &addr, bus, store),
+        Act::Wake => {
+            v.asleep = false;
+            v.touched = Instant::now();
+        }
         Act::Back => pages::back(v, bus, store),
         Act::Do { app, d } => pages::perform(v, &app, &d, bus, store),
         Act::Reload => {
@@ -1523,6 +1534,8 @@ struct B {
     next_flow: u32,
     /// 这一页上的第几个清单。
     list_n: usize,
+    /// 这一帧的钟：页头里写。
+    clock: String,
 }
 
 impl B {
@@ -1571,6 +1584,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         lists: Vec::new(),
         next_flow: 1,
         list_n: 0,
+        clock: clock.to_string(),
     };
     // 开机、关机：整屏只有这一件事。
     match &v.sys {
@@ -1582,12 +1596,26 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         }
         _ => {}
     }
+    // 睡着了：产品定的那一幅，碰一下醒。
+    if v.asleep {
+        if let Some(l) = v.asleep_layout.as_ref().filter(|l| l.coords.as_ref().and_then(|d| d.get()).is_some()) {
+            let d = l.coords.as_ref().and_then(|d| d.get()).expect("有坐标");
+            let c = design::Ctx { layout: l, v, clock };
+            let el = design::design_el(d, &c, &mut b);
+            let el = El::boxed(Surface::Solid(paper()), 0.0, el).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Wake));
+            return b.done(el);
+        }
+    }
     // 后台的 app 在叫人（ADR 0042）：盖在前台的游戏和家上面。问话来了先画问话。
     if v.calling.is_some() && v.ask.is_empty() {
         let el = call_page(v, &mut b, landscape);
         return b.done(el);
     }
     if let Some(e) = &v.entry {
+        if syspages::paper(v) {
+            let el = syspages::entry(v, e, &mut b, &v.note);
+            return b.done(el);
+        }
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
         return b.done(el);
     }
@@ -1654,7 +1682,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             // 底下的家虚着：它的画布不贴（ADR 0058）。角色框由问话屏自己留。
             b.canvases.clear();
             let sheet = ask_screen(v, a, &mut b, clock, phase);
-            let el = El::stack(home, sheet).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0));
+            let el = El::stack(home, sheet).blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(if card_look() == CardLook::Flat { 0.0 } else { 14.0 }));
             return b.done(el);
         }
     }
@@ -1670,6 +1698,11 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             // 前台有地址，页还没来：系统画在等。
             Tab::Home if v.fore.is_some() => pages::missing_page_el(v, &v.fore.as_ref().unwrap().0, &mut b, clock),
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
+            Tab::Home if syspages::paper(v) && matches!(v.market_page, Some(market::MarketPage::List { .. })) => {
+                let Some(market::MarketPage::List { top, .. }) = &v.market_page else { unreachable!() };
+                syspages::market_list(v, &mut b, *top)
+            }
+            Tab::Home if v.market_page.is_some() && syspages::paper(v) => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, false),
             Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
@@ -1688,12 +1721,14 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
                 b.canvases.clear();
                 overlay(v, f, &mut b, clock)
             })
-            .blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(14.0)),
+            .blur(overlay_style(v).and_then(|o| o.blur).unwrap_or(if card_look() == CardLook::Flat { 0.0 } else { 14.0 })),
             _ => right,
         }
     } else {
         // 机型不要那排入口：顶上只有钟和状态，底下不留空。
         match bar {
+            // 系统的页自己带页头（ADR 0061）：不再另画顶上那一条。
+            None if syspages::paper(v) && (v.tab == Tab::Settings || v.market_page.is_some()) && matches!(v.sys, Sys::None) => right,
             None => {
                 let mut col = vec![top_bar(clock, date, None, status_top), right];
                 if let Some(h) = key_hint(v) {
@@ -1730,6 +1765,10 @@ fn key_hint(v: &View) -> Option<&'static str> {
 fn overlay(v: &View, f: &Shown, b: &mut B, clock: &str) -> El {
     if matches!(f.card.body, CardBody::List { .. }) {
         return list_page(&f.card, b, clock);
+    }
+    // 平的主题（电子纸）：不虚化、不压暗，底下蒙一层纸色，卡是一个描边的框。
+    if card_look() == CardLook::Flat && overlay_style(v).is_none() {
+        return pages::card_layer(v, f, b);
     }
     // 底下那行永远占着位：有没有在等的，卡都在同一个高度。
     let waiting = if v.waiting.is_empty() { String::new() } else { format!("还有 {} 条在等，{}完这条就来", v.waiting.len(), tap(v)) };
@@ -2158,6 +2197,20 @@ fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     let d = l.coords.as_ref().and_then(|d| d.get()).expect("有坐标");
     let c = design::Ctx { layout: l, v, clock };
     let page = design::design_el(d, &c, b);
+    // 产品要状态栏：家上面一条，和别的页一样（ADR 0061 第 4 条）。网络、电量在它里面，不再另写。
+    if v.status_bar {
+        let date = {
+            use chrono::Datelike;
+            let now = chrono::Local::now().date_naive();
+            let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][now.weekday().num_days_from_monday() as usize];
+            format!("{}月{}日 {wd}", now.month(), now.day())
+        };
+        let mut col = vec![pages::status_bar(v, b, clock, &date), page];
+        if let Some((text, _)) = &v.flash {
+            col.push(El::boxed(Surface::Solid(ink()), 0.0, El::text(text.clone(), TextStyle::new(fs_body(), paper()).bold().lines(1))).pad(Edges::xy(24.0, 12.0)).w(Len::Fill(1.0)));
+        }
+        return El::col(col).h(Len::Fill(1.0));
+    }
     let mut notes: Vec<String> = Vec::new();
     if !v.said.is_empty() {
         notes.push(first_sentence(&v.said).to_string());
@@ -2530,6 +2583,11 @@ fn glyph_named(s: &str) -> Option<Glyph> {
         "list" => Glyph::List,
         "image" => Glyph::Image,
         "home" => Glyph::Home,
+        "settings" => Glyph::Settings,
+        "apps" => Glyph::Apps,
+        "forward" => Glyph::Forward,
+        "back" => Glyph::Back,
+        "wifi" => Glyph::Wifi,
         _ => return None,
     })
 }
@@ -3354,6 +3412,9 @@ fn base64_decode(s: &str) -> Option<Vec<u8>> {
 
 /// 设置的入口列表：每页一行，图标、名字、现在的状态，右边小箭头。横屏两列。
 fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool) -> El {
+    if syspages::paper(v) {
+        return syspages::index(v, b, d);
+    }
     let info = |k: &str| d.info.iter().find(|(key, _)| key == k).map(|(_, val)| val.clone()).unwrap_or_default();
     // 「系统」那行写系统的名字，不写设备名（设备名在系统页里，11-19 dragon 定）。
     let system = ["QingOS".to_string(), info("时区")].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
@@ -3428,8 +3489,38 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     if v.page == Page::Index {
         return settings_index(v, b, d, status, landscape);
     }
+    if v.page == Page::Apps && syspages::paper(v) {
+        return syspages::apps(v, b, d);
+    }
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Index | Page::Apps => ("app", vec![]),
+        Page::Reading => {
+            let (size, lead) = pages::TEXT_STEPS[v.text_step.min(pages::TEXT_STEPS.len() - 1)];
+            let step = pick(format!("第 {} 档，共 {} 档", v.text_step + 1, pages::TEXT_STEPS.len()), format!("{} of {}", v.text_step + 1, pages::TEXT_STEPS.len()));
+            let sample = El::text("　　我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年。", TextStyle::new(fs_px(pages::dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify());
+            (
+                "字和版面",
+                vec![
+                    list_row(El::text(tr("字号"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(step)), vec![button_s(b.id(Act::TextStep(-1)), tr("小一点")), button_s(b.id(Act::TextStep(1)), tr("大一点"))]),
+                    El::boxed(Surface::None, 0.0, sample).pad(Edges::xy(6.0, 18.0)).w(Len::Fill(1.0)),
+                ],
+            )
+        }
+        Page::Power => {
+            let mut rows = Vec::new();
+            let level = match (v.battery, v.charging) {
+                (Some(x), true) => format!("{x}% · 插着电"),
+                (Some(x), false) => format!("{x}%"),
+                (None, _) => "这台设备没有报电量".to_string(),
+            };
+            rows.push(list_row(El::text(tr("电量"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(level)), vec![]));
+            let sleep = match v.asleep_after {
+                Some(t) => format!("{} 分钟没人碰屏就睡着。碰一下屏醒。", t.as_secs() / 60),
+                None => "这台设备不自己睡着。".to_string(),
+            };
+            rows.push(list_row(El::text(tr("睡着"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(sleep)), vec![]));
+            ("电和睡觉", rows)
+        }
         Page::Screen => ("屏幕", screen_rows(v, b, d)),
         Page::Wifi => ("Wi‑Fi", wifi_rows(v, b)),
         Page::Place => ("家在哪", place_rows(v, b)),
@@ -3625,6 +3716,8 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             Page::Screen => "家怎么摆".to_string(),
             Page::Wifi => pick(format!("附近 · {} 个", v.wifi.nearby.len()), format!("Nearby · {}", v.wifi.nearby.len())),
             Page::Place => "所在地".to_string(),
+            Page::Reading => "读书时的字".to_string(),
+            Page::Power => "电".to_string(),
             _ => String::new(),
         };
         let right = match v.page {
@@ -3641,6 +3734,11 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     if let Some(p) = pager {
         shown.push(El::vfill());
         shown.push(p);
+    }
+    if syspages::paper(v) {
+        let mut body = vec![El::Space(0.0, pages::dp(12.0))];
+        body.extend(shown);
+        return syspages::frame(v, b, &tr_any(title), Act::Page(Page::Index), body, vec![]);
     }
     let head = page_head(b.id(Act::Page(Page::Index)), &tr_any(title));
     let page = right_column(head, Some(status), shown, landscape);
@@ -3675,11 +3773,16 @@ fn layout_label(l: &Layout, d: &PageData) -> String {
 fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     let title = |s: &str| El::text(s, TextStyle::new(fs_row_h(), ink()).leading(1.2));
     let pick = |b: &mut B, on: bool, r: Option<qcore::layout::LayoutRef>| -> Vec<El> { if on { vec![check_mark()] } else { vec![button_s(b.id(Act::Layout(r)), "用")] } };
-    let mut rows = vec![{
+    let mut rows = Vec::new();
+    // 屏有背光或前光：亮度在这里调。
+    if v.light {
+        rows.push(list_row(title(tr("亮度")), Some(meta(format!("{}%", v.bright))), vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))]));
+    }
+    rows.extend([{
         let on = v.layout.is_none();
         let right = pick(b, on, None);
         icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right)
-    }];
+    }]);
     for (app, app_title, name, l) in &d.layouts {
         let on = v.layout.as_ref() == Some(l);
         let slots: Vec<String> = l.slots.iter().map(|s| s.rsplit(':').next().unwrap_or(s).to_string()).collect();
@@ -5960,6 +6063,91 @@ mod tests {
         act(&mut v, Act::Go("book/shelf".into()), &bus, None);
         frame(&mut v, &mut q, "20:14", "");
         save(&q, "shelf-busy");
+        qui::theme::set(Themes::from_pairs(&[], 12.0).light);
+    }
+
+    /// 把一个产品的家和睡着的画面画成图，给做产品的人看。不给 QING_PRODUCT 就什么都不做。
+    /// `QING_PRODUCT=机型或产品的 qing.toml QING_CARDS=卡1.json,卡2.json QING_SHOTS=目录 QING_PAGE_SIZE=758x1024 cargo test -p qscreen product_home_from_files_renders`
+    /// 存成 `QING_PAGE_NAME`-home.png、-asleep.png、-card.png（盖着一张要人的卡）。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn product_home_from_files_renders() {
+        let Ok(path) = std::env::var("QING_PRODUCT") else { return };
+        let _theme = theme_lock();
+        let cfg = qcore::config::Config::load(std::path::Path::new(&path)).unwrap();
+        let t = Themes::from_pairs(&crate::epaper::theme().into_iter().chain(cfg.screen.theme.pairs()).collect::<Vec<_>>(), 12.0);
+        assert!(t.notes.is_empty(), "主题：{:?}", t.notes);
+        qui::theme::set(t.light);
+        let (w, h) = std::env::var("QING_PAGE_SIZE").ok().and_then(|s| s.split_once('x').map(|(a, b)| (a.parse().unwrap(), b.parse().unwrap()))).unwrap_or((758, 1024));
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tabs = cfg.screen.tabs;
+        v.mic = cfg.audio.mic;
+        v.touch = true;
+        v.exit_top = cfg.screen.exit == "top";
+        v.status_tap = cfg.screen.status_tap;
+        v.status_bar = cfg.screen.status_bar;
+        v.battery = Some(82);
+        v.layout = cfg.screen.layout.clone();
+        v.asleep_layout = cfg.screen.asleep.clone();
+        for f in std::env::var("QING_CARDS").unwrap_or_default().split(',').filter(|f| !f.is_empty()) {
+            let card: Card = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+            v.pinned.push(Shown { card, at: Instant::now(), when: "20:14".into() });
+        }
+        let dir = std::env::var("QING_SHOTS").unwrap_or_else(|_| ".".into());
+        let name = std::env::var("QING_PAGE_NAME").unwrap_or_else(|_| "product".into());
+        let mut q = qui::Qui::new(w, h, &all_fonts());
+        *design::TODAY.lock().unwrap() = chrono::NaiveDate::from_ymd_opt(2026, 11, 29);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "11月29日 星期日");
+        q.save_png(&format!("{dir}/{name}-home.png")).unwrap();
+        eprintln!("[shots] 家上能点的：{:?}", tree.actions.iter().map(|(_, a)| a).filter(|a| !matches!(a, Act::Nothing)).collect::<Vec<_>>());
+        let mut vc = v.clone();
+        vc.front = Some(Shown { card: Card::text("装的时候设备要重启一次，大约两分钟。你读到哪里不会丢。", "").with_title("有新的版本可以装").with_from("系统").with_actions(&[("now", "现在装"), ("later", "晚上再装")]).urgent(), at: Instant::now(), when: "20:14".into() });
+        frame(&mut vc, &mut q, "20:14", "");
+        q.save_png(&format!("{dir}/{name}-card.png")).unwrap();
+        if v.asleep_layout.is_some() {
+            v.asleep = true;
+            frame(&mut v, &mut q, "20:14", "");
+            q.save_png(&format!("{dir}/{name}-asleep.png")).unwrap();
+        }
+        // 系统的页：设置、app、集市、连 Wi‑Fi、字和版面。
+        v.asleep = false;
+        v.settings = cfg.screen.settings.clone();
+        v.default_app = cfg.screen.default_app.clone();
+        v.asleep_after = (cfg.screen.asleep_secs > 0).then(|| std::time::Duration::from_secs(cfg.screen.asleep_secs));
+        v.light = true;
+        v.bright = 40;
+        v.wifi.current = Some(("家里的网".into(), "192.168.1.34".into()));
+        v.market.on = true;
+        let mut data = PageData::default();
+        data.info = vec![("版本".into(), "0.1.1 · 已经是最新的版本".into())];
+        data.apps = vec![("weread".into(), "微信读书".into(), "扫码登录，看书架，一页一页读".into(), false), ("local".into(), "本地的书".into(), "读设备里存的书".into(), true), ("words".into(), "生词本".into(), "读书时记下的词".into(), true)];
+        let entry = |n: &str, t: &str, d: &str| qcore::market::Entry { name: n.into(), version: "1.0.0".into(), title: [("zh".to_string(), t.to_string())].into(), description: [("zh".to_string(), d.to_string())].into(), ..Default::default() };
+        v.market.list = Some(qcore::market::List { apps: vec![entry("rss", "读 RSS", "订几个网站，每天早上把新的文章取来。"), entry("poem", "古诗词", "每天一首。能按朝代和作者找。"), entry("dict", "字典", "读书时查一个字。不用联网。"), entry("local", "本地的书", "读设备里存的书。"), entry("words", "生词本", "记下读书时不认识的词。"), entry("weread", "微信读书", "扫码登录，读书架上的书。")], ..Default::default() });
+        v.app_titles = data.apps.iter().map(|a| (a.0.clone(), a.1.clone())).collect();
+        let bus = Bus::new();
+        let mut shot = |v: &mut View, q: &mut qui::Qui, file: &str| {
+            let tree = build(v, "20:14", "", &data, Form::Desk, 0, false);
+            q.render(&tree.el, None);
+            q.save_png(&format!("{dir}/{name}-{file}.png")).unwrap();
+            tree
+        };
+        act(&mut v, Act::Go("sys/settings".into()), &bus, None);
+        let tree = shot(&mut v, &mut q, "settings");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Home)), "设置的页头能回家");
+        for (page, file) in [(Page::Apps, "apps"), (Page::Reading, "reading"), (Page::Wifi, "wifi"), (Page::Screen, "screen"), (Page::Power, "power"), (Page::System, "system")] {
+            v.page = page;
+            let tree = shot(&mut v, &mut q, file);
+            assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Page(Page::Index))), "{file}：页头的回是回设置");
+        }
+        v.market_page = Some(market::MarketPage::List { installed: false, top: 0 });
+        v.tab = Tab::Home;
+        shot(&mut v, &mut q, "market");
+        v.market_page = None;
+        v.tab = Tab::Settings;
+        v.entry = Some(Entry::wifi("家里的网"));
+        v.entry.as_mut().unwrap().fields[0].value = "12345678".into();
+        shot(&mut v, &mut q, "wifi-password");
         qui::theme::set(Themes::from_pairs(&[], 12.0).light);
     }
 

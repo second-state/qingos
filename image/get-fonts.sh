@@ -23,7 +23,7 @@ trap 'rm -rf "$T"' EXIT
 sub() { [ -f "$D/$1" ] || { echo "   拉 $1"; curl -sSfL -o "$T/$1" "$2" && python3 -I "$(dirname "$0")/font-subset.py" "$T/$1" "$D/$1" ${3:-} >/dev/null; }; }
 for w in Light Medium Black; do sub NotoSansSC-$w.otf $N/NotoSansSC-$w.otf; done
 S=https://github.com/notofonts/noto-cjk/raw/main/Serif/SubsetOTF/SC
-for w in Regular SemiBold Bold Black; do sub NotoSerifSC-$w.otf $S/NotoSerifSC-$w.otf; done
+for w in Regular Medium SemiBold Bold Black; do sub NotoSerifSC-$w.otf $S/NotoSerifSC-$w.otf; done
 for w in Regular Medium; do sub LXGWWenKai-$w.ttf https://github.com/lxgw/LxgwWenKai/releases/download/v1.530/LXGWWenKai-$w.ttf; done
 sub LongCang-Regular.ttf https://github.com/google/fonts/raw/main/ofl/longcang/LongCang-Regular.ttf
 # Inter：界面上的拉丁字母和数字（汉字退到思源黑体，照 iOS 的 SF Pro 配苹方）；Inter Display：大数字。

@@ -193,6 +193,7 @@ async fn main() -> Result<()> {
             idle_home_secs: cfg.screen.idle_home_secs,
             asleep: cfg.screen.asleep.clone(),
             asleep_secs: cfg.screen.asleep_secs,
+            default_app: cfg.screen.default_app.clone(),
             settings: cfg.screen.settings.clone(),
             factory: cfg.screen.factory,
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),

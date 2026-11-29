@@ -1900,6 +1900,16 @@ impl Face {
                         // app 交出了系统要的页（ADR 0061 第 21 条）。从入口要来的，前台换成它真的地址。
                         Event::PageFor { asked, page } => {
                             v.note_title(&page.from);
+                            // 老写法的 app 没有入口，答不上来：它自己交过一页的话，人进这个 app 就开那一页（过渡用）。
+                            if asked.is_empty() && matches!(page.state, qcore::page::PageState::Failed { .. }) {
+                                if let Some(r) = v.pages.iter().find(|p| p.from == page.from && !p.ref_.is_empty()).map(|p| p.ref_.clone()) {
+                                    if v.fore.as_ref().is_some_and(|(a, r0)| *a == page.from && r0.is_empty()) {
+                                        v.fore = Some((page.from.clone(), r));
+                                        bus_nav.emit(Event::Foreground(v.fore.clone()));
+                                    }
+                                    continue;
+                                }
+                            }
                             view::pages::adopt(&mut v, &page);
                             if asked != page.ref_ && v.fore.as_ref().is_some_and(|(a, r)| *a == page.from && *r == asked) {
                                 v.fore = Some((page.from.clone(), page.ref_.clone()));

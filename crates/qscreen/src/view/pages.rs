@@ -480,8 +480,8 @@ pub(super) fn missing_page_el(v: &View, app: &str, b: &mut B, clock: &str) -> El
 pub(crate) const TEXT_STEPS: [(f32, f32); 6] = [(22.0, 42.0), (25.0, 47.0), (28.0, 52.0), (32.0, 58.0), (36.0, 64.0), (41.0, 72.0)];
 pub(crate) const TEXT_STEP_DEFAULT: usize = 2;
 pub(crate) const SETTING_TEXT_STEP: &str = "screen.text_step";
-/// 长文字的行距：紧、中、松。数是在字号那一档的行距上乘多少。
-pub(crate) const TEXT_LEADS: [(&str, f32); 3] = [("紧", 0.88), ("中", 1.0), ("松", 1.14)];
+/// 长文字的行距：三档。数是在字号那一档的行距上乘多少。
+pub(crate) const TEXT_LEADS: [(&str, f32); 3] = [("紧凑", 0.88), ("适中", 1.0), ("宽松", 1.14)];
 pub(crate) const TEXT_LEAD_DEFAULT: usize = 1;
 pub(crate) const SETTING_TEXT_LEAD: &str = "screen.text_lead";
 /// 长文字的字体。只列镜像里带着的。

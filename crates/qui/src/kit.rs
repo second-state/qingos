@@ -645,11 +645,12 @@ pub fn keyboard_sized(shift: bool, symbols: bool, labels: (&str, &str), key_h: f
     let digits = chars("1234567890", false, id);
     let r1 = chars(rows[0], upper, id);
     let r2 = chars(rows[1], upper, id);
-    // 点阵字的 ⇧ 是全宽的，等宽字里只露出半个：像素主题写 aA。
-    let shift_label = if crate::theme::current().pixel { "aA" } else { "⇧" };
+    // 点阵字里没有 ⇧ 和 ⌫（键帽是空的）：像素主题写 aA 和 Del。
+    let pixel = crate::theme::current().pixel;
+    let shift_label = if pixel { "aA" } else { "⇧" };
     let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { shift_label }, 1.5, h, shift && !symbols, true)];
     r3.extend(chars(rows[2], upper, id));
-    r3.push(key_cap(id(Key::Backspace), "⌫", 1.5, h, false, true));
+    r3.push(key_cap(id(Key::Backspace), if pixel { "Del" } else { "⌫" }, 1.5, h, false, true));
     // 符号层第三行有 . 和 /，底行这两格换成 ! 和 ^：三层合起来打得出全部可打印的 ASCII（Wi‑Fi 密码要）。
     let (left, right) = if symbols { ('!', '^') } else { ('.', '/') };
     let r4 = vec![

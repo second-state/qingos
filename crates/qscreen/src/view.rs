@@ -5304,6 +5304,14 @@ mod tests {
             e
         });
         cases.push(("pixel-en-entry", vee));
+        // 中文的 Wi‑Fi 密码页：字母层、符号层（有 ! 和 ^）。键帽上的字点阵字里都要有。
+        let mut vze = v.clone();
+        vze.entry = Some(Entry::wifi("Cafe"));
+        cases.push(("pixel-entry", vze.clone()));
+        if let Some(e) = vze.entry.as_mut() {
+            e.symbols = true;
+        }
+        cases.push(("pixel-entry-symbols", vze));
         let mut vep = ve.clone();
         vep.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-en-power", vep));

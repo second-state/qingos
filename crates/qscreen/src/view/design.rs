@@ -34,7 +34,10 @@ impl Ctx<'_> {
     fn value(&self, key: &str) -> String {
         let Some((name, field)) = key.rsplit_once('.') else { return String::new() };
         if name == "sys" {
-            return sys_value(field, self.clock);
+            return match field {
+                "battery" => self.v.battery.map(|b| format!("{b}%")).unwrap_or_default(),
+                _ => sys_value(field, self.clock),
+            };
         }
         let Some(c) = self.card(name) else { return String::new() };
         if let Some(v) = c.fields.get(field) {
@@ -181,8 +184,10 @@ fn style_of(it: &Item, c: &Ctx) -> TextStyle {
     if let Some(t) = it.tracking {
         st = st.tracking(t);
     }
-    if !it.vertical {
-        st = st.nowrap();
+    match it.lines {
+        Some(n) => st = st.lines(n),
+        None if !it.vertical => st = st.nowrap(),
+        None => {}
     }
     st
 }
@@ -294,9 +299,11 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         let mut el = text_el(&t, it, c);
         if it.shrink {
             if let El::Text(te) = &mut el {
-                let n = t.chars().count().max(1) as f32;
-                let guess = w / (n * 0.95);
-                if te.style.size > guess && t.chars().all(|ch| !ch.is_ascii()) {
+                // 一个汉字宽一个字号，字母和数字算半个多一点：放得下的最大字号是 宽 ÷ 字数。
+                // 原来除以 0.95 倍的字数，算大了，最后一个字被切掉；带字母的书名不缩（2026-11-29 真机上）。
+                let n = t.chars().map(|ch| if ch.is_ascii() { 0.58 } else { 1.0 }).sum::<f32>().max(1.0);
+                let guess = w / (n * 1.02);
+                if te.style.size > guess {
                     te.style.size = guess;
                 }
             }
@@ -330,6 +337,9 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         let veils = it.veils.iter().filter_map(|(s, f, col, a0, a1)| Some((side_of(s)?, *f, color_of(col)?, *a0, *a1))).collect();
         let softens = it.softens.iter().filter_map(|(s, f, sg)| Some((side_of(s)?, *f, *sg))).collect();
         Some(El::Picture(Picture { img, radius: it.radius.unwrap_or(0.0), fit, opacity: it.opacity.unwrap_or(1.0), veils, softens }))
+    } else if let Some(g) = it.icon.as_deref().and_then(super::glyph_named) {
+        let color = it.color.as_deref().map(|x| resolve_color(x, it, c)).unwrap_or_else(ink);
+        Some(El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: it.at[2].min(it.at[3]), color }).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Center).main(qui::Main::Center))
     } else if !it.spans.is_empty() {
         Some(El::boxed(Surface::None, 0.0, spans_el(it, c)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Center))
     } else {
@@ -337,6 +347,12 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
     };
     // 框：底、描边、影子、毛玻璃。字和图的元素也能带框（框先画）。
     let fill = it.fill.as_deref().map(|f| c.bind(f)).and_then(|f| it.colors.get(&f).cloned().or(Some(f))).and_then(|f| fill_of(&f));
+    // 只填满左边的几成（进度条）：一个按比例宽的实心框。
+    if let (Some(val), Some(f)) = (&it.value, fill.clone()) {
+        let k = (c.bind(val).trim().parse::<f32>().unwrap_or(0.0) / 100.0).clamp(0.0, 1.0);
+        let bar = El::row(vec![El::empty_box(Surface::None, 0.0).w(Len::Fill(k.max(0.0001))).h(Len::Fill(1.0)).paint(Some(f), None, None, 0.0), El::empty_box(Surface::None, 0.0).w(Len::Fill((1.0 - k).max(0.0001))).h(Len::Fill(1.0))]).h(Len::Fill(1.0));
+        return Some(El::boxed(Surface::None, 0.0, bar).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(qui::Cross::Stretch));
+    }
     let border = it.border.as_ref().and_then(|(col, w)| Some((color_of(col)?, *w)));
     let drop = it.drop.as_ref().and_then(drop_of);
     let framed = fill.is_some() || border.is_some() || drop.is_some() || it.frost.is_some() || it.glass;
@@ -358,6 +374,14 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         // `sys:ask` 是系统的：开始听，问 agent。别的是一张常驻卡（`today`、`family:today`）。
         let act = match t.split_once(':') {
             Some(("sys", "ask")) => Act::Listen,
+            // 去一页：地址能从卡的字段里取。地址是空的（卡还没来）就不能点。
+            Some(("go", addr)) => {
+                let addr = c.bind(addr);
+                if addr.trim().is_empty() {
+                    return Some(el);
+                }
+                Act::Go(addr)
+            }
             Some((a, r)) => Act::Open { app: a.to_string(), ref_: r.to_string() },
             None => {
                 let app = c.layout.parsed().iter().find_map(|s| match s {
@@ -398,5 +422,9 @@ pub(super) fn design_el(d: &Design, c: &Ctx, b: &mut B) -> El {
             layers.push(Layer { at: (it.at[0], it.at[1], it.at[2], it.at[3]), el });
         }
     }
-    El::boxed(Surface::None, 0.0, El::Layers(layers)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(Edges::all(0.0)).cross(qui::Cross::Stretch)
+    let all = match d.size {
+        Some([w, _]) => El::Scaled(w, Box::new(El::Layers(layers))),
+        None => El::Layers(layers),
+    };
+    El::boxed(Surface::None, 0.0, all).w(Len::Fill(1.0)).h(Len::Fill(1.0)).pad(Edges::all(0.0)).cross(qui::Cross::Stretch)
 }

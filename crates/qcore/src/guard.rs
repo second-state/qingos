@@ -78,13 +78,16 @@ enum Key {
 pub enum Origin {
     Person,
     Event,
+    /// 人自己在屏上点了按钮（ADR 0009 第 6 条、ADR 0062 第 25 条）：不问，直接做，日志记一行。
+    /// 只有屏发得出来；agent 和事件引出的回合拿不到这一档。
+    Touch,
 }
 
 impl Origin {
     /// 记忆里记的回合类别。
     pub fn key(self) -> &'static str {
         match self {
-            Origin::Person => "person",
+            Origin::Person | Origin::Touch => "person",
             Origin::Event => "event",
         }
     }
@@ -257,8 +260,11 @@ impl Guard {
 
         match spec.risk {
             Risk::Local => {}
+            // 人自己点的：不问。点的那一下就是确认。
+            _ if origin == Origin::Touch => confirmed_by = Some(user.id()),
             Risk::Remote => {
                 let granted = match origin {
+                    Origin::Touch => true,
                     Origin::Event => false,
                     Origin::Person => match self.store.use_grant(&actor.id(), &spec.name) {
                         Ok(g) => g.is_some(),

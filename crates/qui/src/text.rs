@@ -10,6 +10,29 @@ use cosmic_text::{
 };
 use std::collections::HashMap;
 
+/// 字的边缘加深多少（千分之几的指数）。1000 是不动。电子纸上用小于 1000 的：
+/// 灰的细笔画（宋体的横画不到一个点宽）在电子纸上发虚，把半透明的点往黑里推，笔画就实了。
+static INK_GAMMA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+
+/// 设字的边缘加深的指数：1.0 不动，0.5 是开平方（四成黑变六成多）。画屏的那头在电子纸上设一次。
+pub fn set_ink_gamma(g: f32) {
+    INK_GAMMA.store((g.clamp(0.2, 1.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 照指数算好的一张表：字形的每个点查一次。
+fn ink_lut() -> Option<[u8; 256]> {
+    let g = INK_GAMMA.load(std::sync::atomic::Ordering::Relaxed);
+    if g >= 1000 {
+        return None;
+    }
+    let g = g as f32 / 1000.0;
+    let mut t = [0u8; 256];
+    for (i, v) in t.iter_mut().enumerate() {
+        *v = ((i as f32 / 255.0).powf(g) * 255.0).round() as u8;
+    }
+    Some(t)
+}
+
 /// 字体的角色：设计稿按角色选，系统按装着的字体找最近的那款。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -61,6 +84,8 @@ pub struct TextStyle {
     pub max_lines: Option<usize>,
     /// 不换行，宽度不够就伸出去。
     pub nowrap: bool,
+    /// 两端对齐：折了行的每一行撑满宽度，最后一行不撑（书的正文）。
+    pub justify: bool,
 }
 
 impl TextStyle {
@@ -76,7 +101,12 @@ impl TextStyle {
             leading: 1.4,
             max_lines: None,
             nowrap: false,
+            justify: false,
         }
+    }
+    pub const fn justify(mut self) -> Self {
+        self.justify = true;
+        self
     }
     pub const fn nowrap(mut self) -> Self {
         self.nowrap = true;
@@ -134,6 +164,7 @@ impl TextStyle {
             leading: (self.leading * 100.0) as u32,
             max_lines: self.max_lines,
             nowrap: self.nowrap,
+            justify: self.justify,
         }
     }
 }
@@ -148,6 +179,7 @@ struct StyleKey {
     leading: u32,
     max_lines: Option<usize>,
     nowrap: bool,
+    justify: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -337,6 +369,33 @@ impl TextSystem {
         }
     }
 
+    /// 一段字（里面没有换行）在 width 里折成几行：每一行从第几个字开始。长文字靠它切屏。
+    pub fn line_starts(&mut self, text: &str, st: &TextStyle, width: f32) -> Vec<usize> {
+        let st = &pixel_snap(st);
+        if text.is_empty() {
+            return vec![0];
+        }
+        let b = self.buffer(text, st, width);
+        let mut bytes: Vec<usize> = b.layout_runs().filter_map(|run| run.glyphs.iter().map(|g| g.start).min()).collect();
+        bytes.sort_unstable();
+        bytes.dedup();
+        if bytes.first() != Some(&0) {
+            bytes.insert(0, 0);
+        }
+        // 字节下标换成第几个字。
+        let mut out = Vec::with_capacity(bytes.len());
+        let (mut chars, mut it) = (0usize, bytes.iter().peekable());
+        for (i, _) in text.char_indices() {
+            while it.peek().is_some_and(|b| **b <= i) {
+                out.push(chars);
+                it.next();
+            }
+            chars += 1;
+        }
+        out.dedup();
+        out
+    }
+
     /// 排好的字画成一张 alpha 图（w × h，左上角对着 (0, 0)）：柔光、影子、转角度要先有它。
     pub fn mask(&mut self, text: &str, st: &TextStyle, width: f32, w: usize, h: usize) -> Vec<u8> {
         let st = &pixel_snap(st);
@@ -387,9 +446,17 @@ impl TextSystem {
 
     /// 画到 (x, y)（左上角），在 width 宽度里排。
     pub fn draw(&mut self, cv: &mut Canvas, x: f32, y: f32, width: f32, text: &str, st: &TextStyle) {
-        if text.is_empty() {
+        self.draw_lines(cv, x, y, width, text, st, 0, usize::MAX)
+    }
+
+    /// 只画折好的行里的第 `from` 行起的 `n` 行，第 `from` 行画在 y。长文字的一屏常常从一段的中间开始。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lines(&mut self, cv: &mut Canvas, x: f32, y: f32, width: f32, text: &str, st: &TextStyle, from: usize, n: usize) {
+        if text.is_empty() || n == 0 {
             return;
         }
+        let to = from.saturating_add(n);
+        let y = y - from as f32 * pixel_snap(st).line_height();
         let st = &pixel_snap(st);
         let crisp = crate::theme::current().pixel;
         let color = st.color;
@@ -405,7 +472,9 @@ impl TextSystem {
             let k = ((st.size / 12.0).round() as i32).max(1);
             let glyphs: Vec<(i32, i32, cosmic_text::CacheKey)> = b
                 .layout_runs()
-                .flat_map(|run| {
+                .enumerate()
+                .filter(|(i, _)| *i >= from && *i < to)
+                .flat_map(|(_, run)| {
                     let base = (y + run.line_y).round() as i32;
                     run.glyphs
                         .iter()
@@ -438,15 +507,26 @@ impl TextSystem {
             }
             return;
         }
+        // 两端对齐：折了行的每一行（最后一行除外），多出来的宽平摊到字和字之间。汉字之间没有空格，所以不能只拉空格。
+        let total = b.layout_runs().count();
+        let justify = st.justify;
+        let size = st.size;
         let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b
             .layout_runs()
-            .map(|run| {
+            .enumerate()
+            .filter(|(i, _)| *i >= from && *i < to)
+            .map(|(i, run)| {
+                let n = run.glyphs.len();
+                let extra = width - run.line_w;
+                // 差得太多的行不拉（一行只有几个字）：拉开了更难看。
+                let gap = if justify && i + 1 < total && n > 1 && extra > 0.5 && extra < size * 3.0 { extra / (n as f32 - 1.0) } else { 0.0 };
                 (
                     run.line_y,
-                    run.glyphs.iter().map(|g| g.physical((x, y), 1.0)).collect(),
+                    run.glyphs.iter().enumerate().map(|(k, g)| g.physical((x + gap * k as f32, y), 1.0)).collect(),
                 )
             })
             .collect();
+        let lut = ink_lut();
         for (line_y, glyphs) in runs {
             for g in glyphs {
                 let Some(img) = glyph_image(&mut self.fs, &mut self.cache, &mut self.glyphs, &mut self.hinters, g.cache_key) else {
@@ -460,7 +540,13 @@ impl TextSystem {
                 let gx = g.x + img.placement.left;
                 let gy = g.y + line_y.round() as i32 - img.placement.top;
                 match img.content {
-                    SwashContent::Mask => cv.blit_mask(gx, gy, w, h, &img.data, color),
+                    SwashContent::Mask => match &lut {
+                        Some(t) => {
+                            let m: Vec<u8> = img.data.iter().map(|v| t[*v as usize]).collect();
+                            cv.blit_mask(gx, gy, w, h, &m, color)
+                        }
+                        None => cv.blit_mask(gx, gy, w, h, &img.data, color),
+                    },
                     SwashContent::SubpixelMask => {
                         let m: Vec<u8> = img.data.chunks(3).map(|c| ((c[0] as u16 + c[1] as u16 + c[2] as u16) / 3) as u8).collect();
                         cv.blit_mask(gx, gy, w, h, &m, color)

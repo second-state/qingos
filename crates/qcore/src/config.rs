@@ -1095,6 +1095,14 @@ impl Config {
             }
             l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
         }
+        // 睡着时的那一幅：和版面一样的写法。
+        if let Some(l) = cfg.screen.asleep.as_mut() {
+            if let Some(c) = &l.coords {
+                let base = path.parent().unwrap_or(Path::new("."));
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.asleep]", path.display()))?);
+            }
+            l.check().with_context(|| format!("{}：[screen.asleep]", path.display()))?;
+        }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
             anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
         }
@@ -1312,6 +1320,21 @@ pub struct ScreenCfg {
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
     pub tabs: bool,
+    /// 系统的出口（ADR 0062 第 6 条）：不要系统栏的页上，人怎么叫出系统栏。
+    /// "top"：点屏最上面的一条（只有触摸屏的设备）。空着：菜单键。两样都没有的设备不给不要系统栏的页。
+    pub exit: String,
+    /// 状态栏能不能点。能点时点了进设置。归产品定。
+    pub status_tap: bool,
+    /// 家上画不画状态栏（钟、电量、网络）。按坐标摆满屏的家默认不画。
+    pub status_bar: bool,
+    /// 多少秒没人碰屏就回家。0 是不回（读书的设备）。
+    pub idle_home_secs: u64,
+    /// 家上「睡着时」画什么：坐标文件（和 `[screen.layout] coords` 一样的写法）。不写就没有睡着的画面。
+    pub asleep: Option<crate::layout::Layout>,
+    /// 多少秒没人碰屏就睡着（画 `asleep`，屏不再刷）。0 是不睡。
+    pub asleep_secs: u64,
+    /// 默认的 app：这台设备平时用的那一个（读书的设备上是读书的 app）。设置的 app 那页给它标「默认」。
+    pub default_app: String,
     /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
@@ -1375,6 +1398,13 @@ impl Default for ScreenCfg {
             home: String::new(),
             keys: Default::default(),
             tabs: true,
+            exit: String::new(),
+            status_tap: false,
+            status_bar: false,
+            idle_home_secs: 60,
+            asleep: None,
+            asleep_secs: 0,
+            default_app: String::new(),
             settings: Vec::new(),
             factory: true,
             character: CharacterCfg::default(),

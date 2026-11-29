@@ -454,6 +454,14 @@ pub fn radius() -> f32 {
 pub fn radius_s() -> f32 {
     current().radius_s
 }
+/// 胶囊形的圆角。主题把圆角定成 0（直角的产品）时，胶囊也是直角。
+pub fn pill_r() -> f32 {
+    if current().radius <= 0.0 {
+        0.0
+    } else {
+        999.0
+    }
+}
 pub fn radius_b() -> f32 {
     current().radius_b
 }

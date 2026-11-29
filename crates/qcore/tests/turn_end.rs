@@ -23,6 +23,7 @@ impl Capability for Act {
             intents: vec![],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
     async fn check(&self, _args: &Value) -> anyhow::Result<()> {

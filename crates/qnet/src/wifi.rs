@@ -143,8 +143,22 @@ pub fn disconnect(ifname: &str) -> Result<()> {
     }
 }
 
-/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+/// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
+/// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+    match connect_once(ifname, cfg, timeout) {
+        Err(e) if format!("{e:#}").contains("等握手帧超时") => {
+            eprintln!("[wifi] 握手帧等超时，断开再连一次");
+            let _ = disconnect(ifname);
+            std::thread::sleep(Duration::from_millis(500));
+            connect_once(ifname, cfg, timeout)
+        }
+        r => r,
+    }
+}
+
+/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
         bail!("Wi‑Fi 口令要 8 到 63 个字符");
     }
@@ -696,8 +710,16 @@ pub mod nl {
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_STA_FLAGS2, &flags);
-            self.request(m).context("放行不了")?;
-            Ok(())
+            // 有的驱动没有这个命令（ath6kl 这类固件自己管连接的）：密钥装上以后固件自己放行。
+            // 说「不支持」（EOPNOTSUPP）算成功，和 wpa_supplicant 一样。2026-11-29 在 Kindle PW1 上碰到。
+            match self.request(m) {
+                Ok(_) => Ok(()),
+                Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.raw_os_error() == Some(95))) || format!("{e:#}").contains("os error 95") => {
+                    eprintln!("[wifi] 驱动不认「放行」，当它自己放行了");
+                    Ok(())
+                }
+                Err(e) => Err(e).context("放行不了"),
+            }
         }
 
         // ---- 当热点（crate::ap）----

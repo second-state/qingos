@@ -13,12 +13,15 @@ pub mod ui;
 pub use canvas::{Area, Canvas};
 pub use text::{Font, TextStyle, TextSystem};
 pub use theme::Color;
-pub use ui::{Align, Cross, Drop, Edges, El, Fill, Fit, Frame, Glyph, Hit, Icon, Layer, Len, Main, PhotoShade, Picture, Side, Surface, TextFx};
+pub use ui::{Align, Cross, Drop, Edges, El, Fill, Fit, FlowAnchor, FlowEl, FlowOut, Frame, Glyph, Hit, Icon, Layer, Len, Main, PagedEl, PagedOut, PhotoShade, Picture, Side, Surface, TextFx};
 
 /// 画布加字：一块屏要的全部。
 pub struct Qui {
     pub canvas: Canvas,
     pub text: TextSystem,
+    /// 上一帧里长文字和分屏的格子排成了什么样。
+    pub flows: Vec<FlowOut>,
+    pub paged: Vec<PagedOut>,
 }
 
 impl Qui {
@@ -26,6 +29,8 @@ impl Qui {
         Qui {
             canvas: Canvas::new(w, h),
             text: TextSystem::new(fonts),
+            flows: Vec::new(),
+            paged: Vec::new(),
         }
     }
 
@@ -38,7 +43,11 @@ impl Qui {
     pub fn render_checked(&mut self, root: &El, pressed: Option<u32>) -> (Vec<Hit>, Vec<Area>) {
         let mut f = Frame::new(&mut self.canvas, &mut self.text, pressed);
         f.render(root);
-        (f.hits, f.overflows)
+        let out = (std::mem::take(&mut f.hits), std::mem::take(&mut f.overflows));
+        let (flows, paged) = (std::mem::take(&mut f.flows), std::mem::take(&mut f.paged));
+        self.flows = flows;
+        self.paged = paged;
+        out
     }
 
     /// 设计稿到实际分辨率的缩放。

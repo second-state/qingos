@@ -715,6 +715,14 @@ impl WasmApp {
                 Err(e) => eprintln!("[wasm] {} 交的页不认识：{e}", c.data().name),
             }
         })?;
+        // 去自己的某一页（ADR 0062 第 21 条）：屏只在这个 app 在前台时照做。
+        linker.func_wrap("qing", "go", |mut c: Caller<'_, Host>, p: u32, n: u32| {
+            let Some(mem) = memory_of(&mut c) else { return };
+            let raw = bytes(&mem, &c, p, n);
+            if let Ok(addr) = String::from_utf8(raw) {
+                c.data().bus.emit(Event::Go { from: c.data().name.clone(), addr });
+            }
+        })?;
         // 画布（ADR 0058）：框多大（宽在高 32 位，高在低 32 位；框不在屏上是 0）、交一块、系统的状态。
         // 只有清单写了 canvas 的 app 能用：别的拿到 0、交不上。
         linker.func_wrap("qing", "canvas_size", |c: Caller<'_, Host>| -> u64 {

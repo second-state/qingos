@@ -306,11 +306,14 @@ COORDS=$(python3 -c 'import os, sys, tomllib
 for d in sys.argv[1:]:
     if not d:
         continue
-    c = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("screen", {}).get("layout", {}).get("coords")
-    if not c:
+    screen = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("screen", {})
+    c = screen.get("layout", {}).get("coords")
+    # 睡着时的那一幅（[screen.asleep]）和版面一样的写法。
+    extra = [x for x in [screen.get("asleep", {}).get("coords")] if x]
+    if not c and not extra:
         continue
-    first = tomllib.load(open(os.path.join(d, c), "rb"))
-    for f in [c] + ([first["night"]] if "night" in first else []):
+    first = tomllib.load(open(os.path.join(d, c), "rb")) if c else {}
+    for f in ([c] if c else []) + ([first["night"]] if "night" in first else []) + extra:
         sub = os.path.dirname(os.path.normpath(f))
         if os.path.isabs(f) or not sub or sub.startswith(".."):
             sys.exit(f"[screen.layout] 的 {f}：坐标文件放在 qing.toml 旁边的子目录里（比如 home/home.toml）")
@@ -318,7 +321,8 @@ for d in sys.argv[1:]:
 while read -r d sub; do
   [ -n "$d" ] || continue
   mkdir -p "$ROOT/etc/$sub"
-  tar -C "$d/$sub" --exclude='.*' --exclude='*.py' --exclude='*.md' -cf - . | tar -C "$ROOT/etc/$sub" -xf -
+  # 先列文件再打包：`--exclude='.*'` 在有的 tar 上连 `./名字` 也排除掉，目录拷过去是空的（2026-11-29）。
+  (cd "$d/$sub" && find . -type f ! -name '.*' ! -name '*.py' ! -name '*.md' -print0 | tar --null -T - -cf -) | tar -C "$ROOT/etc/$sub" -xf -
   echo "  版面：$sub/"
 done <<< "$COORDS"
 # 工具盘（ADR 0054）：产品配置写了 [workspace] 才带。放在 initramfs 的 /tools，工作区的进程只能读、能执行。

@@ -118,7 +118,7 @@ pub fn status_icons(wifi: bool, model: bool, sound: bool, battery: Option<f32>) 
 pub fn pill(dot: Color, text: &str, _sunk: bool) -> El {
     El::boxed(
         Surface::None,
-        999.0,
+        crate::theme::pill_r(),
         El::row(vec![
             El::Dot { color: dot, d: 14.0 },
             El::Space(12.0, 0.0),
@@ -178,7 +178,7 @@ pub fn toggle(id: u32, on: bool) -> El {
 
 /// 凹进去的小标签：角标、风险档。
 pub fn tag(text: &str, color: Color) -> El {
-    El::boxed(Surface::Well, 999.0, El::text(text, TextStyle::new(fs_tiny(), color).bold().leading(1.0)))
+    El::boxed(Surface::Well, crate::theme::pill_r(), El::text(text, TextStyle::new(fs_tiny(), color).bold().leading(1.0)))
         .pad(Edges::xy(12.0, 6.0))
 }
 
@@ -462,7 +462,7 @@ pub fn nav_row_tile(id: u32, glyph: crate::Glyph, tile: Option<Color>, title: &s
 
 /// 回上一页：一个圆钮，里面一个箭头（照 iOS）。`_text` 不再画：上一页叫什么，屏上标题旁边的小字有。
 pub fn back(id: u32, _text: &str) -> El {
-    El::boxed(Surface::Raise, 999.0, El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 30.0, color: ink() })
+    El::boxed(Surface::Raise, crate::theme::pill_r(), El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 30.0, color: ink() })
         .w(Len::Px(64.0))
         .h(Len::Px(64.0))
         .main(Main::Center)
@@ -526,10 +526,10 @@ pub fn tab_bar(items: &[(u32, crate::Glyph, &str, bool)]) -> El {
             ])
             .w(Len::Px(if pixel { 72.0 } else { 96.0 }));
             let on_fill = if pixel { Surface::Solid(hi()) } else { Surface::Solid(accent().with_alpha(26)) };
-            El::boxed(if *on { on_fill } else { Surface::None }, 999.0, inner).pad(Edges::xy(12.0, 10.0)).id(*id)
+            El::boxed(if *on { on_fill } else { Surface::None }, crate::theme::pill_r(), inner).pad(Edges::xy(12.0, 10.0)).id(*id)
         })
         .collect();
-    let bar = El::boxed(Surface::None, 999.0, El::row(cells).gap(4.0).w(Len::Fit)).pad(Edges::all(8.0)).w(Len::Fit);
+    let bar = El::boxed(Surface::None, crate::theme::pill_r(), El::row(cells).gap(4.0).w(Len::Fit)).pad(Edges::all(8.0)).w(Len::Fit);
     if pixel {
         return bar.paint(Some(crate::Fill::Solid(card())), None, None, 0.0);
     }

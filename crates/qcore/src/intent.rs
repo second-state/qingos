@@ -375,6 +375,7 @@ mod tests {
                 .collect(),
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 

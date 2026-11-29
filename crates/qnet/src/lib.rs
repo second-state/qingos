@@ -590,14 +590,31 @@ pub fn http_client() -> Result<reqwest::Client> {
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
         .connect_timeout(Duration::from_secs(5));
     // 借电脑的网：名字由代理去查，设备自己不用有 DNS。
+    // 设备自己有网（Wi‑Fi 连上了）就不借：拔了调试线代理就没了，不能连着 Wi‑Fi 还上不了网（2026-11-29 Kindle 上）。
     if let Some(p) = dev_proxy() {
-        b = b.proxy(reqwest::Proxy::all(&p)?);
+        b = b.proxy(reqwest::Proxy::custom(move |_| if own_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default()) { None } else { Some(p.clone()) }));
     }
     Ok(b.build()?)
 }
 
+/// 路由表（/proc/net/route 的样子）里有没有一条默认路由。调试线上的网卡没有默认路由，所以有就是设备自己有网。
+fn own_route(table: &str) -> bool {
+    table.lines().skip(1).any(|l| {
+        let mut f = l.split_whitespace();
+        matches!((f.next(), f.next()), (Some(_), Some("00000000")))
+    })
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_default_route_means_no_borrowing() {
+        let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+        assert!(!super::own_route(&format!("{head}usb0\t0007A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")), "只有调试线那一段");
+        assert!(super::own_route(&format!("{head}wlan0\t00000000\t0158A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\nusb0\t0007A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")));
+        assert!(!super::own_route(""));
+    }
+
     #[test]
     fn proxy_comes_from_the_kernel_command_line() {
         assert_eq!(super::proxy_in("console=ttymxc0 qing.dev=1 qing.proxy=http://192.168.7.100:8888 quiet").as_deref(), Some("http://192.168.7.100:8888"));

@@ -813,7 +813,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             let key = flow_key(&p.from, &p.ref_, name);
             let anchor = v.flows.get(&key).map(|s| s.anchor).unwrap_or(FlowAnchor::Start(*para, *ch));
             let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
-            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size);
+            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify();
             let id = b.next_flow;
             b.next_flow += 1;
             b.flows.push((id, key.clone()));

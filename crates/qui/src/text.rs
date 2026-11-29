@@ -319,11 +319,6 @@ impl TextSystem {
                 std::borrow::Cow::Borrowed(text)
             };
             b.set_text(&shown, &attrs, Shaping::Advanced, None);
-            if st.justify {
-                for line in b.lines.iter_mut() {
-                    line.set_align(Some(cosmic_text::Align::Justified));
-                }
-            }
             b.shape_until_scroll(&mut self.fs, true);
             self.layouts.insert(key.clone(), b);
         }
@@ -489,14 +484,22 @@ impl TextSystem {
             }
             return;
         }
+        // 两端对齐：折了行的每一行（最后一行除外），多出来的宽平摊到字和字之间。汉字之间没有空格，所以不能只拉空格。
+        let total = b.layout_runs().count();
+        let justify = st.justify;
+        let size = st.size;
         let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b
             .layout_runs()
             .enumerate()
             .filter(|(i, _)| *i >= from && *i < to)
-            .map(|(_, run)| {
+            .map(|(i, run)| {
+                let n = run.glyphs.len();
+                let extra = width - run.line_w;
+                // 差得太多的行不拉（一行只有几个字）：拉开了更难看。
+                let gap = if justify && i + 1 < total && n > 1 && extra > 0.5 && extra < size * 3.0 { extra / (n as f32 - 1.0) } else { 0.0 };
                 (
                     run.line_y,
-                    run.glyphs.iter().map(|g| g.physical((x, y), 1.0)).collect(),
+                    run.glyphs.iter().enumerate().map(|(k, g)| g.physical((x + gap * k as f32, y), 1.0)).collect(),
                 )
             })
             .collect();

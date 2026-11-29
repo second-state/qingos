@@ -1320,7 +1320,7 @@ pub struct ScreenCfg {
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
     pub tabs: bool,
-    /// 系统的出口（ADR 0061 第 6 条）：不要系统栏的页上，人怎么叫出系统栏。
+    /// 系统的出口（ADR 0062 第 6 条）：不要系统栏的页上，人怎么叫出系统栏。
     /// "top"：点屏最上面的一条（只有触摸屏的设备）。空着：菜单键。两样都没有的设备不给不要系统栏的页。
     pub exit: String,
     /// 状态栏能不能点。能点时点了进设置。归产品定。

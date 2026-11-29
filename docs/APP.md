@@ -400,7 +400,7 @@ vibeplay push <app>                                      # 推到开着开发者
 时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
-### 自己的页（ADR 0061）
+### 自己的页（ADR 0062）
 
 卡的形状是系统定的。想要一整屏自己排，登记**页**。一页有一个地址：页的名字加参数（`reader?book=12`）。
 系统记着前台的地址，向你要这一页。你必须在任何时候都能交出任何一个地址的页：只看地址和你存着的数据，不记「上次显示的是什么」。
@@ -438,7 +438,7 @@ qapp::main!(|app| {
 - **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
 - 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
   图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
-- **缺控件时停下来提**，不拿别的东西拼（ADR 0061 第 14 条）。输入框还没有给 app 用。
+- **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。输入框还没有给 app 用。
 - `spoken` 是旁白，必须写：一句完整的话，单独听得懂。
 - 本机测试：`host::test::page_at("reader?book=12")` 像系统那样要一页，`host::test::call("weread.chapter", json!({...}))` 像人点了按钮，
   `host::test::event(json!({"kind":"position", ...}))` 送一个事件，`host::test::went()` 看你说过去哪。

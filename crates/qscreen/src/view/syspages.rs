@@ -1,4 +1,4 @@
-//! 系统自己的页在「没有入口栏、平的主题」的产品上的样子（ADR 0061 第 4、30 条）：
+//! 系统自己的页在「没有入口栏、平的主题」的产品上的样子（ADR 0062 第 4、30 条）：
 //! 页头和 app 的页一样（回、页的名字、状态栏、回家），下面是一行一行的清单。
 //! 入口栏还在的产品（桌面屏）照旧，见 view.rs 的 `settings`。
 
@@ -209,7 +209,7 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
     frame(v, b, tr("集市"), Act::Go("sys/apps".into()), rows, bottom)
 }
 
-/// 屏上填一张表（连 Wi‑Fi 的口令）：页头，一格一格的输入框，下面是系统的键盘（ADR 0061 第 27 条：键盘是系统的层）。
+/// 屏上填一张表（连 Wi‑Fi 的口令）：页头，一格一格的输入框，下面是系统的键盘（ADR 0062 第 27 条：键盘是系统的层）。
 pub(super) fn entry(v: &View, e: &Entry, b: &mut B, note: &str) -> El {
     let clock = b.clock.clone();
     let title = match &e.what {

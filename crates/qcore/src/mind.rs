@@ -66,7 +66,7 @@ enum Job {
     Word(String),
     /// 手机端直接点的一个能力。
     Call { id: u64, call: crate::types::ToolCall, agent: Option<String> },
-    /// 人在屏上点的按钮调的能力（ADR 0061 第 25 条）。
+    /// 人在屏上点的按钮调的能力（ADR 0062 第 25 条）。
     Tap { id: u64, call: crate::types::ToolCall },
     /// 一个事件：订阅了的 agent 各自想一想。
     Event { kind: &'static str, what: String },
@@ -448,7 +448,7 @@ impl Mind {
         self.bus.emit(Event::Called { id, result });
     }
 
-    /// 人在屏上点了按钮（ADR 0061 第 25 条）：和 agent 调这个能力走同一条路，主体是人。
+    /// 人在屏上点了按钮（ADR 0062 第 25 条）：和 agent 调这个能力走同一条路，主体是人。
     /// 守门人不问，日志记一行。能力给的卡照常放；不说话。
     async fn tapped(&self, id: u64, call: crate::types::ToolCall, rx: &mut Receiver<Event>) {
         let result = match self.guard.perform(&call, &self.user, &self.user, rx, crate::guard::Origin::Touch).await {
@@ -547,7 +547,7 @@ impl Mind {
     fn specs_for(&self, agent: Option<&crate::config::AgentCfg>) -> Vec<crate::types::ToolSpec> {
         // 系统能力看 agent 包开了哪几个（ADR 0053）：产品不要的不给模型看。
         // 调试工具（`qdb.`，ADR 0055）只给外来的 `agent:qdb` 用，设备自己的模型看不到。
-        // 只在某一页能调的能力（ADR 0061 第 26 条）：那一页在前台时才给模型看。
+        // 只在某一页能调的能力（ADR 0062 第 26 条）：那一页在前台时才给模型看。
         let fore = self.screen.lock().unwrap().fore.clone();
         let on_screen = |s: &crate::types::ToolSpec| match &s.page {
             None => true,

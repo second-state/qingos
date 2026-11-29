@@ -1,4 +1,4 @@
-//! 页（ADR 0061）：怎么走、页头、状态栏、页的状态、控件树、出口的层。
+//! 页（ADR 0062）：怎么走、页头、状态栏、页的状态、控件树、出口的层。
 //! app 交内容，这里画；app 画不到页头和层。
 
 use super::*;
@@ -124,7 +124,7 @@ pub(crate) fn settle(v: &mut View, flows: &[(u32, String)], lists: &[(u32, Strin
     again
 }
 
-/// 去某一页（ADR 0061 第 20、21 条）。系统的页也有地址：`sys/home`、`sys/settings`、`sys/apps`、`sys/market`、`sys/wifi`。
+/// 去某一页（ADR 0062 第 20、21 条）。系统的页也有地址：`sys/home`、`sys/settings`、`sys/apps`、`sys/market`、`sys/wifi`。
 pub(crate) fn go(v: &mut View, addr: &str, bus: &Bus, store: Option<&Store>) {
     let a = Address::parse(addr);
     v.exit_up = false;
@@ -188,7 +188,7 @@ pub(crate) fn back(v: &mut View, bus: &Bus, store: Option<&Store>) {
 
 static TAP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
 
-/// 人操作了一个控件：去某一页，或调一个能力（ADR 0061 第 25 条）。
+/// 人操作了一个控件：去某一页，或调一个能力（ADR 0062 第 25 条）。
 pub(crate) fn perform(v: &mut View, app: &str, d: &Do, bus: &Bus, store: Option<&Store>) {
     match d {
         Do::Go { to } => go(v, &Address::resolve(app, to).to_string(), bus, store),
@@ -395,7 +395,7 @@ fn state_strip(st: &PageState) -> Option<El> {
     Some(El::boxed(Surface::Solid(bg), 0.0, El::text(text, TextStyle::new(fs_px(dp(18.0)), fg).weight(500).leading(1.0).lines(1))).pad(Edges::xy(dp(32.0), dp(10.0))).w(Len::Fill(1.0)))
 }
 
-/// 这台设备给不给「不要系统栏的页」：要有出口（ADR 0061 第 6 条）。点屏顶上，或有键。
+/// 这台设备给不给「不要系统栏的页」：要有出口（ADR 0062 第 6 条）。点屏顶上，或有键。
 fn bare_ok(v: &View) -> bool {
     v.exit_top || !v.touch
 }
@@ -462,7 +462,7 @@ fn has_long_text(n: &N) -> bool {
     }
 }
 
-/// 出口引出的层（ADR 0061 第 6 条）：上面是盖上来的系统栏，下面是页交给系统的按钮和常用的设置。点别处收起。
+/// 出口引出的层（ADR 0062 第 6 条）：上面是盖上来的系统栏，下面是页交给系统的按钮和常用的设置。点别处收起。
 fn exit_layer(v: &View, p: &Pg, b: &mut B, title: &str, back: Option<Act>, clock: &str) -> El {
     let top = page_header(v, b, title, back, clock, true);
     let close = El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0)).h(Len::Fill(1.0)).id(b.id(Act::Exit(false)));
@@ -648,7 +648,7 @@ fn cover_el(v: &View, app: &str, e: &Entry, id: Option<u32>) -> El {
     }
 }
 
-/// 清单：放不下归它（ADR 0061 第 16 条）。一屏放几条画过才知道；不止一屏时，底下一行写第几屏，带往前、往后。
+/// 清单：放不下归它（ADR 0062 第 16 条）。一屏放几条画过才知道；不止一屏时，底下一行写第几屏，带往前、往后。
 fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<String>, unit: &Option<String>, b: &mut B) -> El {
     if items.is_empty() {
         let text = empty.clone().unwrap_or_default();
@@ -863,7 +863,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
     }
 }
 
-/// 要人的卡盖在页上（ADR 0061 第 5、9 条）：平的主题里的样子。谁发的、一句大字、说明、几个回答。
+/// 要人的卡盖在页上（ADR 0062 第 5、9 条）：平的主题里的样子。谁发的、一句大字、说明、几个回答。
 /// 卡上的按钮是人对这件事的回答：第一个是实心的。人点开看的卡多一个「收起」。
 pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
     let c = &f.card;
@@ -901,7 +901,7 @@ pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
     El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
 }
 
-/// 系统问人一件事（关机吗、新版下好了、装不装）：盖在页上的层，和要人的卡一个样子（ADR 0061 第 5 条）。
+/// 系统问人一件事（关机吗、新版下好了、装不装）：盖在页上的层，和要人的卡一个样子（ADR 0062 第 5 条）。
 /// `buttons` 是回答：字、做什么、是不是主要的那个。
 pub(super) fn sys_layer(b: &mut B, label: &str, head: &str, text: &str, buttons: Vec<(String, Act, bool)>) -> El {
     let mut col = vec![El::text(label.to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).bold().tracking(0.11).leading(1.0).lines(1))];

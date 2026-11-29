@@ -83,7 +83,7 @@ pub enum Page {
     Wifi,
     /// 家在哪（所在地，docs/adr/0016）：现在设的是哪，搜一个地名，点一个结果存下。
     Place,
-    /// 字和版面：长文字的字号（ADR 0061：字号是系统的设置）。
+    /// 字和版面：长文字的字号（ADR 0062：字号是系统的设置）。
     Reading,
     /// 电和睡觉：电量，多久不动就睡。
     Power,
@@ -309,7 +309,7 @@ pub enum Act {
     AskBack,
     /// 「再试一次」：没连上时留着的那句重发。
     Retry,
-    /// 去某一页（完整的地址，ADR 0061 第 20 条）。
+    /// 去某一页（完整的地址，ADR 0062 第 20 条）。
     Go(String),
     /// 睡着时碰了一下屏：醒。
     Wake,
@@ -319,7 +319,7 @@ pub enum Act {
     Do { app: String, d: qcore::page::Do },
     /// 「再试」：再向 app 要一次前台这一页。
     Reload,
-    /// 系统的出口（ADR 0061 第 6 条）：true 是叫出盖上来的系统栏，false 是收起。
+    /// 系统的出口（ADR 0062 第 6 条）：true 是叫出盖上来的系统栏，false 是收起。
     Exit(bool),
     /// 长文字上点了往前（`back`）或往后：翻一屏。
     Flow { key: String, back: bool },
@@ -334,7 +334,7 @@ pub enum Act {
 /// 菜单键（不在整屏页上时）：家只列整屏 app 的机型（game）上，在家按它开设置（十字键往下翻到设置要按好几下，11-19 dragon 定）；
 /// 在设置、集市这些别处按它回家。别的机型照旧只回家。游戏里的菜单键不走这里：叠菜单层。
 pub fn menu_key(v: &mut View, bus: &Bus) {
-    // 不要系统栏的页在前台：菜单键是系统的出口，叫出、收起盖上来的系统栏（ADR 0061 第 6 条）。
+    // 不要系统栏的页在前台：菜单键是系统的出口，叫出、收起盖上来的系统栏（ADR 0062 第 6 条）。
     if v.tab == Tab::Home && fore_page(v).is_some_and(|p| p.bare) {
         v.exit_up = !v.exit_up;
         v.focus = None;
@@ -1600,7 +1600,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         }
         _ => {}
     }
-    // 系统在问人（关机吗、新版下好了、装不装）：没有入口栏的产品上是盖在页上的层，底下的页还在（ADR 0061 第 5 条）。
+    // 系统在问人（关机吗、新版下好了、装不装）：没有入口栏的产品上是盖在页上的层，底下的页还在（ADR 0062 第 5 条）。
     if syspages::paper(v) && matches!(v.sys, Sys::PowerAsk { .. } | Sys::UpdateAsk { .. } | Sys::InstallAsk { .. }) {
         let mut under = v.clone();
         under.sys = Sys::None;
@@ -1635,7 +1635,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let el = call_page(v, &mut b, landscape);
         return b.done(el);
     }
-    // 键盘在「全部停下」的下面（ADR 0061「层的次序」）：停下、关机、升级时先画它们，表留着。
+    // 键盘在「全部停下」的下面（ADR 0062「层的次序」）：停下、关机、升级时先画它们，表留着。
     if let Some(e) = v.entry.as_ref().filter(|_| matches!(v.sys, Sys::None)) {
         if syspages::paper(v) {
             let el = syspages::entry(v, e, &mut b, &v.note);
@@ -1757,7 +1757,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     } else {
         // 机型不要那排入口：顶上只有钟和状态，底下不留空。
         match bar {
-            // 系统的页自己带页头（ADR 0061）：不再另画顶上那一条。
+            // 系统的页自己带页头（ADR 0062）：不再另画顶上那一条。
             None if syspages::paper(v) && (v.tab == Tab::Settings || v.market_page.is_some()) && matches!(v.sys, Sys::None) => right,
             None => {
                 let mut col = vec![top_bar(clock, date, None, status_top), right];
@@ -1776,7 +1776,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             }
         }
     };
-    // 问话卡是层（ADR 0061 第 5 条）：没有卡流那一页的产品上，它盖在现在的页上，在别的层上面。
+    // 问话卡是层（ADR 0062 第 5 条）：没有卡流那一页的产品上，它盖在现在的页上，在别的层上面。
     let el = if syspages::paper(v) && (!v.ask.is_empty() || v.ask_card.is_some()) && !matches!(v.sys, Sys::Halted | Sys::Off { .. } | Sys::Booting) {
         let card = El::boxed(Surface::None, 0.0, ask_el(v, &mut b)).paint(Some(qui::Fill::Solid(paper())), Some((ink(), pages::dp(3.0))), None, 0.0).pad(Edges::all(pages::dp(8.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
         let veil = El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0))).pad(Edges::xy(pages::dp(40.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing));
@@ -2240,7 +2240,7 @@ fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     let d = l.coords.as_ref().and_then(|d| d.get()).expect("有坐标");
     let c = design::Ctx { layout: l, v, clock };
     let page = design::design_el(d, &c, b);
-    // 产品要状态栏：家上面一条，和别的页一样（ADR 0061 第 4 条）。网络、电量在它里面，不再另写。
+    // 产品要状态栏：家上面一条，和别的页一样（ADR 0062 第 4 条）。网络、电量在它里面，不再另写。
     if v.status_bar {
         let date = {
             use chrono::Datelike;
@@ -5922,7 +5922,7 @@ mod tests {
         tree.actions.iter().find(|(id, _)| *id == h.id).map(|(_, a)| a.clone())
     }
 
-    /// 一个读书的 app 的四页，照 ADR 0061 写：书架（清单，格子）、目录（清单，行）、阅读页（长文字，不要系统栏）、登录（图）。
+    /// 一个读书的 app 的四页，照 ADR 0062 写：书架（清单，格子）、目录（清单，行）、阅读页（长文字，不要系统栏）、登录（图）。
     pub(crate) fn book_pages() -> Vec<qcore::page::Page> {
         use qcore::page::{Do, Entry, Gap, Node as N, Page as Pg, Size, Tone};
         let books = [("朝花夕拾", "在读 · 37%", true), ("呐喊", "81%", false), ("红楼梦", "12%", false), ("聊斋志异", "4%", false), ("儒林外史", "还没读", false), ("西游记", "读完了", false), ("水浒传", "56%", false), ("三国演义", "还没读", false), ("彷徨", "读完了", false), ("野草", "还没读", false), ("浮生六记", "23%", false), ("老残游记", "还没读", false)];
@@ -5980,7 +5980,7 @@ mod tests {
         vec![shelf, toc, reader, login]
     }
 
-    /// 页的每一样画一张（ADR 0061）：书架、目录、阅读页、叫出来的系统栏、登录、在等、出错。758×1024，电子纸的主题。
+    /// 页的每一样画一张（ADR 0062）：书架、目录、阅读页、叫出来的系统栏、登录、在等、出错。758×1024，电子纸的主题。
     /// QING_SHOTS=目录 存成 paper-*.png。
     #[test]
     #[allow(clippy::field_reassign_with_default)]

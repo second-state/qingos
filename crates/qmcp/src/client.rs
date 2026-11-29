@@ -237,7 +237,7 @@ impl McpProcess {
                                 eprintln!("[app] {mine} 没接住摇杆：{e:#}");
                             }
                         }
-                        // 系统要一页（ADR 0061 第 21 条）：问 app，交回去。没有这一页、没答上来，交一页「出错」。
+                        // 系统要一页（ADR 0062 第 21 条）：问 app，交回去。没有这一页、没答上来，交一页「出错」。
                         Ok(Event::PageWant { app, addr }) if app == mine => {
                             let me3 = me2.clone();
                             let (mine2, bus2) = (mine.clone(), bus_out.clone());
@@ -270,7 +270,7 @@ impl McpProcess {
                                 eprintln!("[app] {mine} 没接住位置：{e:#}");
                             }
                         }
-                        // 自己的页上屏、离屏（ADR 0061 第 28 条）。
+                        // 自己的页上屏、离屏（ADR 0062 第 28 条）。
                         Ok(Event::Foreground(f)) => {
                             let now = f.filter(|(a, _)| *a == mine).map(|(_, r)| r);
                             if now != shown {

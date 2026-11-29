@@ -660,7 +660,7 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub frames: Vec<(String, f32)>,
     // —— 行为 ——
-    /// 点了做什么：打开一张卡（槽的 ref，或 "app:ref"）；或去一页（"go:地址"，地址能写绑定：`go:{now.go}`，ADR 0061）。
+    /// 点了做什么：打开一张卡（槽的 ref，或 "app:ref"）；或去一页（"go:地址"，地址能写绑定：`go:{now.go}`，ADR 0062）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tap: Option<String>,
     /// 系统的线条图标的名字（home、settings、forward、back、wifi……）。大小照 `at`，颜色照 `color`。

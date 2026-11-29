@@ -148,7 +148,7 @@ pub struct Options {
     pub mic: bool,
     /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
     pub tabs: bool,
-    /// 系统的出口是点屏最上面的一条（`[screen] exit = "top"`，ADR 0061 第 6 条）。
+    /// 系统的出口是点屏最上面的一条（`[screen] exit = "top"`，ADR 0062 第 6 条）。
     pub exit_top: bool,
     /// 状态栏能点，点了进设置。
     pub status_tap: bool,
@@ -846,7 +846,7 @@ pub(crate) struct View {
     pub market_page: Option<MarketPage>,
     /// 拉列表、装 app：交给运行时。
     pub market_req: Arc<dyn Fn(MarketReq) + Send + Sync>,
-    /// 长文字显示到哪（ADR 0061 第 16 条）：app、页、哪段文字 → 位置。
+    /// 长文字显示到哪（ADR 0062 第 16 条）：app、页、哪段文字 → 位置。
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
     pub lists: std::collections::BTreeMap<String, view::ListState>,
@@ -1897,7 +1897,7 @@ impl Face {
                             v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
                             v.pages.push(p);
                         }
-                        // app 交出了系统要的页（ADR 0061 第 21 条）。从入口要来的，前台换成它真的地址。
+                        // app 交出了系统要的页（ADR 0062 第 21 条）。从入口要来的，前台换成它真的地址。
                         Event::PageFor { asked, page } => {
                             v.note_title(&page.from);
                             // 老写法的 app 没有入口，答不上来：它自己交过一页的话，人进这个 app 就开那一页（过渡用）。

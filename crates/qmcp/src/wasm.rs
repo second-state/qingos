@@ -715,7 +715,7 @@ impl WasmApp {
                 Err(e) => eprintln!("[wasm] {} 交的页不认识：{e}", c.data().name),
             }
         })?;
-        // 去自己的某一页（ADR 0061 第 21 条）：屏只在这个 app 在前台时照做。
+        // 去自己的某一页（ADR 0062 第 21 条）：屏只在这个 app 在前台时照做。
         linker.func_wrap("qing", "go", |mut c: Caller<'_, Host>, p: u32, n: u32| {
             let Some(mem) = memory_of(&mut c) else { return };
             let raw = bytes(&mem, &c, p, n);

@@ -112,6 +112,10 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
                 let m1 = wpa::parse(&frame).expect("刚 parse 过");
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let done = wpa::handshake_from(&eapol, &pmk, own, ap, &m1, deadline).and_then(|k| {
+                    // 第 4 帧要用旧钥匙加密发出去，热点收到它才装新钥匙。新钥匙装得太快，网卡（ath6kl 在固件里加密）
+                    // 可能拿新钥匙去加密还没发走的第 4 帧，热点解不开，过几秒又从第 1 帧来，几次以后以原因码 15
+                    // （四次握手超时）断开（11-29 真机：五次里成了一次）。等一下再装。
+                    std::thread::sleep(Duration::from_millis(300));
                     let mut s = nl::Nl80211::open()?;
                     s.new_key_pairwise(idx, &ap, &k.tk)?;
                     s.new_key_group(idx, k.gtk_idx, &k.gtk, &k.gtk_rsc)?;

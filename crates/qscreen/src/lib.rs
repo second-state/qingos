@@ -1108,6 +1108,9 @@ impl Face {
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
+        // 电子纸：屏暗着（前光调暗了）时字还看得见，人是照着字点的，第一下就算数。
+        // 别的屏暗着时看不清画面，第一下只点亮。
+        let wake_only = !opts.epaper;
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
@@ -1159,7 +1162,7 @@ impl Face {
                         v.touched = Instant::now();
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
-                            v.waking = v.night || v.day_dim;
+                            v.waking = wake_only && (v.night || v.day_dim);
                         }
                         // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
                         match g {
@@ -1508,7 +1511,7 @@ impl Face {
                             if v.toast.is_some_and(|(_, until)| until <= Instant::now()) {
                                 v.toast = None;
                             }
-                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::brightness(&v))
+                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::light(&v, epaper))
                         };
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
@@ -1576,7 +1579,7 @@ impl Face {
                         qcore::canvas::set_scene(view::scene_of(&v), v.night);
                         v.character_live = v.character.as_deref().is_some_and(qcore::canvas::allowed);
                         if let Some(b) = backlight.as_mut() {
-                            b.set(view::brightness(&v));
+                            b.set(view::light(&v, epaper));
                         }
                         let clock = chrono_clock();
                         // 设置页的数据：进设置页时读一次，之后每两秒读一次。
@@ -1663,7 +1666,7 @@ impl Face {
                                 }
                             }
                             // 背光调过了就不再压暗。坐标有夜里那份：照它画，不再整体压暗。
-                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
+                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::light(&v, epaper) };
                             let shown: &[u8] = if px > 1 {
                                 let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
                                 upscale(q.pixels(), sw, sh, px as usize, size.0 as usize, &mut big);

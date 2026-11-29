@@ -2383,6 +2383,18 @@ pub(crate) fn brightness(v: &View) -> f32 {
     base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0
 }
 
+/// 电子纸的前光：五分钟没人碰才调暗到一成半，白天夜里一样。
+/// 桌屏的规矩是夜里半分钟没碰就降到 5%。读书时人一两分钟才翻一页，那样会读着读着就暗了；
+/// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
+pub(crate) fn light(v: &View, epaper: bool) -> f32 {
+    if epaper && !v.lid_closed {
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let base = if idle { 0.15 } else { 1.0 };
+        return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
+    }
+    brightness(v)
+}
+
 /// 合上、打开盖子（ADR 0030 第 22 条）：合上屏黑、整屏 app 停（画屏的线程看 `lid_closed` 不调它），
 /// 打开接着玩，不叠菜单层。不在整屏页上也一样黑屏、点亮。
 pub(crate) fn set_lid(v: &mut View, closed: bool) {
@@ -7280,6 +7292,17 @@ mod tests {
         dim(&mut v, true);
         assert!(v.night && !v.day_dim);
         assert_eq!(brightness(&v), 0.05, "夜里");
+        assert_eq!(light(&v, false), 0.05);
+        assert_eq!(light(&v, true), 0.15, "电子纸：夜里五分钟没碰也只到一成半");
+        v.touched = ago(60);
+        dim(&mut v, true);
+        assert!(v.night);
+        assert_eq!(light(&v, true), 1.0, "电子纸：夜里一分钟没碰还是全亮（在读书）");
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert_eq!(light(&v, true), 0.15, "电子纸：白天五分钟没碰");
+        v.touched = ago(301);
+        dim(&mut v, true);
         // 有人走近、要人的卡、系统画面：全亮。
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         dim(&mut v, false);

@@ -137,6 +137,19 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
     }
 }
 
+/// 这次连接断开时记一行：原因码（IEEE 802.11 的 reason code）、是热点断的还是本机断的。
+fn watch_disconnect(idx: u32, link_gen: u64) {
+    let Ok(mut s) = nl::Nl80211::open() else { return };
+    while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
+        if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_secs(1)) {
+            if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
+                eprintln!("[wifi] 断开了：原因码 {reason}，{}", if by_ap { "热点断的" } else { "本机这边断的" });
+            }
+            return;
+        }
+    }
+}
+
 /// 扫描结果 → 给人看的网络列表。
 pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     let mut out: Vec<crate::Network> = Vec::new();
@@ -247,6 +260,8 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
     let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
+    // 7. 断开时记下原因码：网卡的固件自己断的时候，日志里只有「网断了」，看不出为什么（11-29 Kindle PW1 一两分钟掉一次）。
+    let _ = std::thread::Builder::new().name("wifi-events".into()).spawn(move || watch_disconnect(idx, link_gen));
     Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
 }
 
@@ -312,6 +327,8 @@ pub mod nl {
     const ATTR_CONTROL_PORT: u16 = 68;
     const ATTR_PRIVACY: u16 = 70;
     const ATTR_STATUS_CODE: u16 = 72;
+    const ATTR_REASON_CODE: u16 = 54;
+    const ATTR_DISCONNECTED_BY_AP: u16 = 71;
     const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
     const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
     const ATTR_WPA_VERSIONS: u16 = 75;
@@ -674,6 +691,21 @@ pub mod nl {
                 _ => None,
             })
             .context("等关联")?
+        }
+
+        /// 等一秒，看有没有断开的事件。有就回（原因码，是不是热点断的）。
+        pub fn next_disconnect(&mut self, idx: u32, wait: Duration) -> Option<(u16, bool)> {
+            self.wait_event(Instant::now() + wait, |r| match r.cmd {
+                _ if event_ifindex(r) != Some(idx) => None,
+                CMD_DISCONNECT => {
+                    let a = attrs(&r.attrs);
+                    let reason = find(&a, ATTR_REASON_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
+                    Some(Ok((reason, find(&a, ATTR_DISCONNECTED_BY_AP).is_some())))
+                }
+                _ => None,
+            })
+            .ok()
+            .and_then(|r| r.ok())
         }
 
         fn wait_event<T>(&mut self, deadline: Instant, mut f: impl FnMut(&Reply) -> Option<Result<T>>) -> Result<Result<T>> {

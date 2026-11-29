@@ -5845,10 +5845,12 @@ mod tests {
         let mut rx = bus.subscribe();
         let mut tree = build(v, clock, date, &PageData::default(), Form::Desk, 0, false);
         let mut hits = q.render(&tree.el, None);
-        if pages::settle(v, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus) {
+        for _ in 0..6 {
+            if !pages::settle(v, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus) {
+                break;
+            }
             tree = build(v, clock, date, &PageData::default(), Form::Desk, 0, false);
             hits = q.render(&tree.el, None);
-            pages::settle(v, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus);
         }
         let mut evs = Vec::new();
         while let Ok(e) = rx.try_recv() {
@@ -6033,6 +6035,21 @@ mod tests {
             let (_, _, e2) = frame(&mut v, &mut q, "20:14", "");
             let Some(Event::Position { start: p2, .. }) = e2.first().cloned() else { panic!("{e2:?}") };
             assert!(p2 > p1);
+            // 一屏还没画完又点了两下：两下都算，画完接着翻两屏。
+            let key = v.flows.keys().next().unwrap().clone();
+            for _ in 0..3 {
+                act(&mut v, Act::Flow { key: key.clone(), back: false }, &bus, None);
+            }
+            let (_, _, evs) = frame(&mut v, &mut q, "20:14", "");
+            let starts: Vec<(u32, u32)> = evs.iter().filter_map(|e| if let Event::Position { start, .. } = e { Some(*start) } else { None }).collect();
+            // 中间的两屏没有交给屏，也不报给 app：只报最后停下的那一屏。
+            assert!(starts.len() == 1 && starts[0] > p2, "点了三下，翻了三屏，报一次：{starts:?}");
+            assert!(v.flows[&key].queued == 0 && v.flows[&key].fresh);
+            for _ in 0..3 {
+                act(&mut v, Act::Flow { key: key.clone(), back: true }, &bus, None);
+                frame(&mut v, &mut q, "20:14", "");
+            }
+            frame(&mut v, &mut q, "20:14", "");
             for at in [p1, p2, p1, p2] {
                 let p = page_at(at);
                 pages::adopt(&mut v, &p);

@@ -10,6 +10,29 @@ use cosmic_text::{
 };
 use std::collections::HashMap;
 
+/// 字的边缘加深多少（千分之几的指数）。1000 是不动。电子纸上用小于 1000 的：
+/// 灰的细笔画（宋体的横画不到一个点宽）在电子纸上发虚，把半透明的点往黑里推，笔画就实了。
+static INK_GAMMA: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+
+/// 设字的边缘加深的指数：1.0 不动，0.5 是开平方（四成黑变六成多）。画屏的那头在电子纸上设一次。
+pub fn set_ink_gamma(g: f32) {
+    INK_GAMMA.store((g.clamp(0.2, 1.0) * 1000.0) as u32, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 照指数算好的一张表：字形的每个点查一次。
+fn ink_lut() -> Option<[u8; 256]> {
+    let g = INK_GAMMA.load(std::sync::atomic::Ordering::Relaxed);
+    if g >= 1000 {
+        return None;
+    }
+    let g = g as f32 / 1000.0;
+    let mut t = [0u8; 256];
+    for (i, v) in t.iter_mut().enumerate() {
+        *v = ((i as f32 / 255.0).powf(g) * 255.0).round() as u8;
+    }
+    Some(t)
+}
+
 /// 字体的角色：设计稿按角色选，系统按装着的字体找最近的那款。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -503,6 +526,7 @@ impl TextSystem {
                 )
             })
             .collect();
+        let lut = ink_lut();
         for (line_y, glyphs) in runs {
             for g in glyphs {
                 let Some(img) = glyph_image(&mut self.fs, &mut self.cache, &mut self.glyphs, &mut self.hinters, g.cache_key) else {
@@ -516,7 +540,13 @@ impl TextSystem {
                 let gx = g.x + img.placement.left;
                 let gy = g.y + line_y.round() as i32 - img.placement.top;
                 match img.content {
-                    SwashContent::Mask => cv.blit_mask(gx, gy, w, h, &img.data, color),
+                    SwashContent::Mask => match &lut {
+                        Some(t) => {
+                            let m: Vec<u8> = img.data.iter().map(|v| t[*v as usize]).collect();
+                            cv.blit_mask(gx, gy, w, h, &m, color)
+                        }
+                        None => cv.blit_mask(gx, gy, w, h, &img.data, color),
+                    },
                     SwashContent::SubpixelMask => {
                         let m: Vec<u8> = img.data.chunks(3).map(|c| ((c[0] as u16 + c[1] as u16 + c[2] as u16) / 3) as u8).collect();
                         cv.blit_mask(gx, gy, w, h, &m, color)

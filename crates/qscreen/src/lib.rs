@@ -1131,6 +1131,10 @@ impl Face {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
+        // 电子纸：字的边缘加深。灰的细笔画在电子纸上发虚（2026-11-29 Kindle 上正文的宋体）。
+        if opts.epaper {
+            qui::text::set_ink_gamma(0.5);
+        }
         // 电子纸先垫一套黑白灰的；机型和产品写的排在后面，盖过它。
         let theme_pairs: Vec<(String, String)> = if opts.epaper { epaper::theme().into_iter().chain(opts.theme.iter().cloned()).collect() } else { opts.theme.clone() };
         let themes = view::Themes::from_pairs(&theme_pairs, opts.form.min_text() / opts.form.text_scale());
@@ -1700,19 +1704,18 @@ impl Face {
                             let mut hs = q.render(&tree.el, pressed);
                             // 长文字排到了哪、清单一屏放了几条：记下来，位置报给 app。
                             // 清单一屏放几条和想的不一样（第一次画）：照量出来的马上再画一帧，人看不到中间那一帧。
-                            {
+                            // 人在画的时候又点了翻屏：记着的那几下也在这里接着翻，只把最后一屏交给屏。
+                            for _ in 0..6 {
                                 let mut g = view.lock().unwrap();
-                                if view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3) {
-                                    v.lists = g.lists.clone();
-                                    v.flows = g.flows.clone();
-                                    drop(g);
-                                    tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
-                                    hs = q.render(&tree.el, pressed);
-                                    g = view.lock().unwrap();
-                                    view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3);
-                                }
+                                let again = view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3);
                                 v.lists = g.lists.clone();
                                 v.flows = g.flows.clone();
+                                drop(g);
+                                if !again {
+                                    break;
+                                }
+                                tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
+                                hs = q.render(&tree.el, pressed);
                             }
                             // 画布的框：取出位置，告诉 app 框多大；底稿留一份，只换画布时从它抠回来。
                             boxes = canvas::take_boxes(&mut hs, &tree.canvases);

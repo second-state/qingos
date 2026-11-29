@@ -22,6 +22,10 @@ pub struct FlowState {
     pub seen: Option<FlowOut>,
     /// 最近报给 app 的几个位置和时间。app 处理得慢时，它交回来的页带着的是前几屏的位置：那是回声，不是 app 要换位置。
     pub recent: Vec<((u32, u32), Instant)>,
+    /// 上一屏还没画完时人又点了几下：往后是正的，往前是负的。画完接着翻，不丢这几下。
+    pub queued: i8,
+    /// `seen` 是不是现在这个位置画出来的。人点了、换了位置以后，到画完以前是 false。
+    pub fresh: bool,
 }
 
 /// 报给 app 的位置，这么久以内 app 原样交回来都算回声。
@@ -68,7 +72,7 @@ pub(crate) fn adopt(v: &mut View, p: &Pg) {
             // 和报给它的一样（包括前几屏报的，它还没处理完）：不动。人连点两下时不照旧位置跳回去。
             Some(st) if st.told == Some(at) || st.given == at || st.recent.iter().any(|(p, t)| *p == at && t.elapsed() < ECHO) => st.given = at,
             _ => {
-                v.flows.insert(key, FlowState { anchor: FlowAnchor::Start(para, ch), given: at, told: None, seen: None, recent: Vec::new() });
+                v.flows.insert(key, FlowState { anchor: FlowAnchor::Start(para, ch), given: at, told: None, seen: None, recent: Vec::new(), queued: 0, fresh: false });
             }
         }
     }
@@ -83,6 +87,19 @@ pub(crate) fn settle(v: &mut View, flows: &[(u32, String)], lists: &[(u32, Strin
         let Some(st) = v.flows.get_mut(key) else { continue };
         st.seen = Some(*o);
         st.anchor = FlowAnchor::Start(o.start.0, o.start.1);
+        st.fresh = true;
+        // 画这一屏的时候人又点过：接着翻一屏，马上再画。到头了就不翻（不替人换章）。
+        if st.queued != 0 {
+            let back = st.queued < 0;
+            st.queued -= st.queued.signum();
+            if !(if back { o.at_start } else { o.at_end }) {
+                st.anchor = if back { FlowAnchor::End(o.start.0, o.start.1) } else { FlowAnchor::Start(o.end.0, o.end.1) };
+                st.fresh = false;
+                again = true;
+                continue;
+            }
+            st.queued = 0;
+        }
         if st.told != Some(o.start) {
             st.told = Some(o.start);
             st.recent.retain(|(_, t)| t.elapsed() < ECHO);
@@ -187,12 +204,16 @@ pub(crate) fn perform(v: &mut View, app: &str, d: &Do, bus: &Bus, store: Option<
 
 /// 长文字上点了往前、往后：翻一屏。已经到头了就做 app 写的那件事（上一章、下一章）。
 pub(crate) fn flow_turn(v: &mut View, key: &str, back: bool, bus: &Bus, store: Option<&Store>) {
-    let Some(seen) = v.flows.get(key).and_then(|s| s.seen) else { return };
+    let Some(st) = v.flows.get_mut(key) else { return };
+    // 上一屏还没画完：手里的位置是旧的。把这一下记着，画完接着翻（最多记三下）。
+    let Some(seen) = st.seen.filter(|_| st.fresh) else {
+        st.queued = (st.queued + if back { -1 } else { 1 }).clamp(-3, 3);
+        return;
+    };
     let edge = if back { seen.at_start } else { seen.at_end };
     if !edge {
-        if let Some(st) = v.flows.get_mut(key) {
-            st.anchor = if back { FlowAnchor::End(seen.start.0, seen.start.1) } else { FlowAnchor::Start(seen.end.0, seen.end.1) };
-        }
+        st.anchor = if back { FlowAnchor::End(seen.start.0, seen.start.1) } else { FlowAnchor::Start(seen.end.0, seen.end.1) };
+        st.fresh = false;
         return;
     }
     fn find<'a>(n: &'a N, name: &str) -> Option<(&'a Option<Do>, &'a Option<Do>)> {

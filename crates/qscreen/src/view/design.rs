@@ -299,9 +299,11 @@ fn item_el(it: &Item, c: &Ctx, b: &mut B) -> Option<El> {
         let mut el = text_el(&t, it, c);
         if it.shrink {
             if let El::Text(te) = &mut el {
-                let n = t.chars().count().max(1) as f32;
-                let guess = w / (n * 0.95);
-                if te.style.size > guess && t.chars().all(|ch| !ch.is_ascii()) {
+                // 一个汉字宽一个字号，字母和数字算半个多一点：放得下的最大字号是 宽 ÷ 字数。
+                // 原来除以 0.95 倍的字数，算大了，最后一个字被切掉；带字母的书名不缩（2026-11-29 真机上）。
+                let n = t.chars().map(|ch| if ch.is_ascii() { 0.58 } else { 1.0 }).sum::<f32>().max(1.0);
+                let guess = w / (n * 1.02);
+                if te.style.size > guess {
                     te.style.size = guess;
                 }
             }

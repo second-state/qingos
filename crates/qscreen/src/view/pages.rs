@@ -734,18 +734,27 @@ fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<Str
     if let Some(u) = unit {
         text = format!("{} {u} · {text}", items.len());
     }
-    let turn = |b: &mut B, g: Glyph, to: Option<usize>| {
+    let turn = |f: usize| Act::ListTurn { key: key.clone(), from: f };
+    let prev = (from > 0).then(|| turn(from.saturating_sub(per)));
+    let next = (from + per < items.len()).then(|| turn(from + per));
+    let foot = screen_foot(b, text, prev, next);
+    El::col(vec![grid, El::Space(0.0, dp(12.0)), foot]).h(Len::Fill(1.0))
+}
+
+/// 翻屏的清单底下那一行：左边「第 2 屏，共 3 屏」，右边往前、往后两个按钮。到头的那个是灰的，点不了。
+/// app 的清单和纸的产品上系统的清单用同一个。
+pub(super) fn screen_foot(b: &mut B, text: String, prev: Option<Act>, next: Option<Act>) -> El {
+    let turn = |b: &mut B, g: Glyph, to: Option<Act>| {
         let color = if to.is_some() { ink() } else { line() };
         let el = El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: dp(24.0), color }).paint(Some(qui::Fill::Solid(paper())), Some((color, dp(2.0))), None, 0.0).w(Len::Px(dp(96.0))).h(Len::Px(dp(60.0))).main(Main::Center).cross(Cross::Center);
         match to {
-            Some(f) => el.id(b.id(Act::ListTurn { key: key.clone(), from: f })),
+            Some(a) => el.id(b.id(a)),
             None => el,
         }
     };
-    let prev = turn(b, Glyph::Back, (from > 0).then(|| from.saturating_sub(per)));
-    let next = turn(b, Glyph::Forward, (from + per < items.len()).then_some(from + per));
-    let foot = El::row(vec![El::text(text, TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0)), prev, El::Space(dp(12.0), 0.0), next]).cross(Cross::Center);
-    El::col(vec![grid, El::Space(0.0, dp(12.0)), foot]).h(Len::Fill(1.0))
+    let prev = turn(b, Glyph::Back, prev);
+    let next = turn(b, Glyph::Forward, next);
+    El::row(vec![El::text(text, TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0)), prev, El::Space(dp(12.0), 0.0), next]).cross(Cross::Center)
 }
 
 /// 控件树的一个节点画成 qui 的元素。字号和颜色只按主题取。

@@ -3813,7 +3813,16 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     // 没有触摸：翻页是两个按钮，十字键选得到，并排放在页的最下面，在卡外面。
     // 「往上翻」原来单占顶上一行，中间那几页比第一页高一行，「往下翻」压到屏底的常用键上（11-20 真机）。有触摸照旧划。
     let mut pager = None;
-    if v.touch {
+    if syspages::paper(v) {
+        // 电子纸上清单翻屏（ADR 0062 第 16 条），样子和 app 的清单一样。划也照样翻。
+        if total > per {
+            let screens = total.div_ceil(per);
+            let text = format!("{total} 条 · 第 {} 屏，共 {screens} 屏", start / per + 1);
+            let prev = (start > 0).then(|| Act::ListPage(start.saturating_sub(per)));
+            let next = (total > start + per).then_some(Act::ListPage(start + per));
+            pager = Some(pages::screen_foot(b, text, prev, next));
+        }
+    } else if v.touch {
         if total > start + per {
             shown.push(El::Space(0.0, 14.0));
             shown.push(El::text(pick(format!("还有 {} 条 · 往上划", total - start - per), format!("{} more · swipe up", total - start - per)), TextStyle::new(fs_small(), ink3())).center());
@@ -7426,6 +7435,43 @@ mod tests {
                 q.save_png(&format!("{dir}/{name}.png")).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn paper_system_list_turns_by_screen() {
+        let _theme = theme_lock();
+        qui::theme::set(paper_theme().light);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        (v.tabs, v.mic, v.touch, v.exit_top) = (false, false, true, true);
+        v.tab = Tab::Settings;
+        v.page = Page::Wifi;
+        v.wifi.nearby = (0..30).map(|i| crate::WifiNet { ssid: format!("net-{i:02}"), signal_dbm: -50 - i, wpa2: true }).collect();
+        let text_of = |v: &View| {
+            let tree = build(v, "20:14", "", &PageData::default(), Form::Desk, 0, false);
+            let mut text = String::new();
+            all_text(&tree.el, &mut text);
+            (text, tree)
+        };
+        // 电子纸上：不写「往上划」，底下写第几屏，往后的按钮去下一屏。
+        let (text, tree) = text_of(&v);
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            let mut q = qui::Qui::new(758, 1024, &all_fonts());
+            q.render(&tree.el, None);
+            q.save_png(&format!("{dir}/paper-wifi-list.png")).unwrap();
+        }
+        assert!(!text.contains("往上划"), "{text}");
+        assert!(text.contains("条 · 第 1 屏，共"), "{text}");
+        let next = tree.actions.iter().find_map(|(_, a)| match a {
+            Act::ListPage(s) => Some(*s),
+            _ => None,
+        });
+        let start = next.expect("有往后的按钮");
+        assert!(start > 0);
+        act(&mut v, Act::ListPage(start), &Bus::new(), None);
+        let (text, _) = text_of(&v);
+        assert!(text.contains("条 · 第 2 屏，共"), "{text}");
+        qui::theme::set(Theme::DEFAULT);
     }
 
     #[test]

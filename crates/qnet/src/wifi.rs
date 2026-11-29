@@ -78,8 +78,8 @@ pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
 }
 
 /// 连上以后看着热点的钥匙帧，直到下一次连接或断开（[`LINK_GEN`] 变了）。
-/// 换组播钥匙：验过、解开、装上、回第 2 帧。要重新四次握手：断开，让 `keep` 照常重连。
-fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, ap: [u8; 6], keys: wpa::Keys, link_gen: u64) {
+/// 换组播钥匙：验过、解开、装上、回第 2 帧。要重新四次握手：就地答完、装上；答不成才断开，让 `keep` 照常重连。
+fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8; 6], ap: [u8; 6], mut keys: wpa::Keys, link_gen: u64) {
     let mut replay = keys.replay;
     while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
         let frame = match eapol.recv_from(Duration::from_secs(1)) {
@@ -104,10 +104,32 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, ap: [u8; 6], keys: wpa:
                     Err(e) => eprintln!("[wifi] 组播钥匙换不上：{e:#}"),
                 }
             }
-            Ok(None) if wpa::parse(&frame).is_some_and(|k| k.key_info & wpa::KI_PAIRWISE != 0 && k.key_info & wpa::KI_ACK != 0 && k.key_info & wpa::KI_MIC == 0) => {
-                eprintln!("[wifi] 热点要重新握手：断开，等着重连");
-                let _ = disconnect(ifname);
-                return;
+            // 别的连接已经开始了（connect_once 先改了 LINK_GEN）：这一帧是那边的，不管，退出。
+            Ok(None) if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) != link_gen => return,
+            Ok(None) if wpa::parse(&frame).is_some_and(|k| wpa::is_msg1(&k)) => {
+                // 热点重新握手（换单播钥匙，或者网卡的固件自己重新关联了）：就地答完，装上新钥匙。
+                // 以前是断开等重连：Kindle PW1 的 ath6kl 连 SINGTEL 的路由器，一两分钟来一次，网就一直断（11-29 真机）。
+                let m1 = wpa::parse(&frame).expect("刚 parse 过");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let done = wpa::handshake_from(&eapol, &pmk, own, ap, &m1, deadline).and_then(|k| {
+                    let mut s = nl::Nl80211::open()?;
+                    s.new_key_pairwise(idx, &ap, &k.tk)?;
+                    s.new_key_group(idx, k.gtk_idx, &k.gtk, &k.gtk_rsc)?;
+                    s.set_default_key(idx, k.gtk_idx)?;
+                    Ok(k)
+                });
+                match done {
+                    Ok(k) => {
+                        replay = k.replay;
+                        keys = k;
+                        eprintln!("[wifi] 热点重新握手，答完了，换上了新钥匙");
+                    }
+                    Err(e) => {
+                        eprintln!("[wifi] 热点重新握手没答成（{e:#}）：断开，等着重连");
+                        let _ = disconnect(ifname);
+                        return;
+                    }
+                }
             }
             Ok(None) => {}
             Err(e) => eprintln!("[wifi] 钥匙帧不对，不理：{e:#}"),
@@ -166,6 +188,9 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let idx = ifindex(ifname)?;
     let own = crate::ifconfig::hwaddr(ifname)?;
     let mut s = nl::Nl80211::open()?;
+    // 上一次连接看钥匙的线程先停：不然它把这次握手的第 1 帧当成「热点要重新握手」，
+    // 把这次连接断掉（11-29 真机：「关联上了，开始握手」紧跟着「热点要重新握手：断开」，再等 20 秒超时）。
+    LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     // 1. 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
     let bss = loop {
@@ -221,7 +246,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     // 6. 看着热点后来发的钥匙帧：每小时换组播钥匙（不答就被踢，11-20 真机上整点 10 分掉一次），要重新握手就断开重连。
     let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
-    let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, bssid, keys, link_gen));
+    let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
     Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
 }
 
@@ -1162,18 +1187,27 @@ pub mod wpa {
 
     /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
     pub fn handshake(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+        // 第 1 帧：带热点的随机数。
+        let m1 = loop {
+            let f = sock.recv(deadline)?;
+            if let Some(k) = parse(&f).filter(is_msg1) {
+                break k;
+            }
+        };
+        handshake_from(sock, pmk, own, ap, &m1, deadline)
+    }
+
+    /// 这一帧是四次握手的第 1 帧（单播、要回、没 MIC）。
+    pub fn is_msg1(k: &KeyFrame) -> bool {
+        k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0
+    }
+
+    /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
+    pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
         ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("随机数拿不到"))?;
-        // 第 1 帧：带热点的随机数。
-        let (m1, anonce) = loop {
-            let f = sock.recv(deadline)?;
-            if let Some(k) = parse(&f) {
-                if k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0 {
-                    break (k.clone(), k.nonce);
-                }
-            }
-        };
+        let anonce = m1.nonce;
         let ptk = ptk(pmk, &own, &ap, &anonce, &snonce);
         let (kck, kek, tk) = (&ptk[..16], &ptk[16..32], &ptk[32..48]);
         // 第 2 帧：我们的随机数、我们的 RSN 元素，带 MIC。

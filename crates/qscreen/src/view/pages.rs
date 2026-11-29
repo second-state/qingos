@@ -20,7 +20,12 @@ pub struct FlowState {
     pub told: Option<(u32, u32)>,
     /// 上一帧排成了什么样。不进 `same`。
     pub seen: Option<FlowOut>,
+    /// 最近报给 app 的几个位置和时间。app 处理得慢时，它交回来的页带着的是前几屏的位置：那是回声，不是 app 要换位置。
+    pub recent: Vec<((u32, u32), Instant)>,
 }
+
+/// 报给 app 的位置，这么久以内 app 原样交回来都算回声。
+const ECHO: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// 清单翻到哪一屏。键是 [`list_key`]。
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -60,9 +65,10 @@ pub(crate) fn adopt(v: &mut View, p: &Pg) {
         let key = flow_key(&p.from, &p.ref_, &name);
         let at = (para, ch);
         match v.flows.get_mut(&key) {
-            Some(st) if st.told == Some(at) || st.given == at => st.given = at,
+            // 和报给它的一样（包括前几屏报的，它还没处理完）：不动。人连点两下时不照旧位置跳回去。
+            Some(st) if st.told == Some(at) || st.given == at || st.recent.iter().any(|(p, t)| *p == at && t.elapsed() < ECHO) => st.given = at,
             _ => {
-                v.flows.insert(key, FlowState { anchor: FlowAnchor::Start(para, ch), given: at, told: None, seen: None });
+                v.flows.insert(key, FlowState { anchor: FlowAnchor::Start(para, ch), given: at, told: None, seen: None, recent: Vec::new() });
             }
         }
     }
@@ -79,6 +85,11 @@ pub(crate) fn settle(v: &mut View, flows: &[(u32, String)], lists: &[(u32, Strin
         st.anchor = FlowAnchor::Start(o.start.0, o.start.1);
         if st.told != Some(o.start) {
             st.told = Some(o.start);
+            st.recent.retain(|(_, t)| t.elapsed() < ECHO);
+            st.recent.push((o.start, Instant::now()));
+            if st.recent.len() > 32 {
+                st.recent.remove(0);
+            }
             let mut parts = key.split(SEP);
             if let (Some(app), Some(page), Some(name)) = (parts.next(), parts.next(), parts.next()) {
                 bus.emit(Event::Position { app: app.into(), page: page.into(), name: name.into(), start: o.start, end: o.end });

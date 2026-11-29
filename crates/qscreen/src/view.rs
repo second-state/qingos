@@ -6006,14 +6006,49 @@ mod tests {
         let mut again = pages[2].clone();
         if let qcore::page::Node::Col { items, .. } = &mut again.tree {
             if let qcore::page::Node::LongText { para, ch, .. } = &mut items[0] {
-                (*para, *ch) = second;
+                (*para, *ch) = (5, 0);
             }
         }
         pages::adopt(&mut v, &again);
         v.pages.retain(|p| p.ref_ != again.ref_);
         v.pages.push(again);
         let (_, _, evs) = frame(&mut v, &mut q, "20:14", "");
-        assert!(matches!(evs.first(), Some(Event::Position { start, .. }) if *start == second), "app 换了位置，照它的显示：{evs:?}");
+        assert!(matches!(evs.first(), Some(Event::Position { start: (5, 0), .. })), "app 换了位置（没报给过它的），照它的显示：{evs:?}");
+        // 人连点两下往后，app 慢：它先把第一下的位置交回来，再交第二下的。系统不跟着旧位置来回跳（2026-11-29 真机上来回翻个不停）。
+        {
+            let page_at = |at: (u32, u32)| {
+                let mut p = pages[2].clone();
+                if let qcore::page::Node::Col { items, .. } = &mut p.tree {
+                    if let qcore::page::Node::LongText { para, ch, .. } = &mut items[0] {
+                        (*para, *ch) = at;
+                    }
+                }
+                p
+            };
+            let (tree, hits, _) = frame(&mut v, &mut q, "20:14", "");
+            act(&mut v, tap_at(&tree, &hits, 600.0, 600.0).unwrap(), &bus, None);
+            let (tree, hits, e1) = frame(&mut v, &mut q, "20:14", "");
+            let Some(Event::Position { start: p1, .. }) = e1.first().cloned() else { panic!("{e1:?}") };
+            act(&mut v, tap_at(&tree, &hits, 600.0, 600.0).unwrap(), &bus, None);
+            let (_, _, e2) = frame(&mut v, &mut q, "20:14", "");
+            let Some(Event::Position { start: p2, .. }) = e2.first().cloned() else { panic!("{e2:?}") };
+            assert!(p2 > p1);
+            for at in [p1, p2, p1, p2] {
+                let p = page_at(at);
+                pages::adopt(&mut v, &p);
+                v.pages.retain(|x| x.ref_ != p.ref_);
+                v.pages.push(p);
+                let (_, _, evs) = frame(&mut v, &mut q, "20:14", "");
+                assert!(evs.is_empty(), "app 交回旧位置，屏不动、不再报：{evs:?}");
+            }
+            // 回到第二屏那个位置，后面的检查照旧。
+            let p = page_at(second);
+            v.flows.clear();
+            pages::adopt(&mut v, &p);
+            v.pages.retain(|x| x.ref_ != p.ref_);
+            v.pages.push(p);
+            frame(&mut v, &mut q, "20:14", "");
+        }
         // 点屏最上面的一条：系统的出口，叫出盖上来的系统栏。app 收不到这一下。
         let (tree, hits, _) = frame(&mut v, &mut q, "20:14", "");
         let a = tap_at(&tree, &hits, 400.0, 40.0).unwrap();

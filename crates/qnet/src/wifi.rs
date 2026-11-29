@@ -193,7 +193,12 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
     s.new_key_group(idx, keys.gtk_idx, &keys.gtk, &keys.gtk_rsc)?;
     s.set_default_key(idx, keys.gtk_idx)?;
-    s.set_authorized(idx, &bss.bssid)?;
+    // 自己管关联的网卡（fullmac，比如 ath6kl）在普通模式下不认这条：门由固件开，钥匙装上就能走数据。
+    // ath6kl 的 change_station 不是热点模式就回 EOPNOTSUPP（95）。wpa_supplicant 也不把这条失败当回事。
+    match s.set_authorized(idx, &bss.bssid) {
+        Err(e) if format!("{e:#}").contains("os error 95") => eprintln!("[wifi] 网卡不认放行这条，门由固件开"),
+        r => r?,
+    }
     eprintln!("[wifi] 握手好了，钥匙装上了");
     // 5. 关掉省电：RG34XXSP 的 rtw88（SDIO）省电时闲一阵就收不到包，载波还在，看着像连着（11-20 真机）。
     if let Err(e) = s.set_power_save(idx, false) {

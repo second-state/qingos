@@ -1826,8 +1826,14 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     };
     // 问话卡是层（ADR 0062 第 5 条）：没有卡流那一页的产品上，它盖在现在的页上，在别的层上面。
     let el = if syspages::paper(v) && (!v.ask.is_empty() || v.ask_card.is_some()) && !matches!(v.sys, Sys::Halted | Sys::Off { .. } | Sys::Booting) {
-        let card = El::boxed(Surface::None, 0.0, ask_el(v, &mut b)).paint(Some(qui::Fill::Solid(paper())), Some((ink(), pages::dp(3.0))), None, 0.0).pad(Edges::all(pages::dp(8.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
-        let veil = El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0))).pad(Edges::xy(pages::dp(40.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing));
+        // 和要人的卡、系统问人的层一个样子：谁问的、一句大字、范围、几个回答。第一个回答是实心的。
+        let (title, scope, options): (String, Option<String>, Vec<(String, String)>) = match &v.ask_card {
+            Some(Card { body: CardBody::Ask { title, scope, options }, .. }) => (title.clone(), scope.clone(), options.iter().map(|o| (o.key.clone(), o.label.clone())).collect()),
+            _ => (v.ask.clone(), None, vec![("A".into(), "可以".into()), ("B".into(), "以后都行".into()), ("C".into(), "取消".into())]),
+        };
+        let from = v.ask_card.as_ref().map(|c| c.from.as_str()).filter(|f| *f != "qing").map(|f| app_title(f)).unwrap_or_else(|| tr("系统").to_string());
+        let buttons = options.iter().enumerate().filter_map(|(i, (k, l))| button_of(k).map(|btn| (l.clone(), Act::Key(btn), i == 0))).collect();
+        let veil = pages::sys_layer(&mut b, &from, &title, scope.as_deref().unwrap_or(""), buttons);
         El::stack(el, veil)
     } else {
         el
@@ -6052,6 +6058,37 @@ mod tests {
         )
         .with_from("book");
         vec![shelf, toc, reader, login]
+    }
+
+    /// 问话卡是层（ADR 0062「层的次序」）：没有卡流的产品上，守门人问人时卡盖在现在的页上，屏不换到别的页。
+    /// QING_SHOTS=目录 存成 paper-ask-layer.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn ask_card_is_a_layer_on_paper() {
+        use qcore::page::{Node as N, Page as Pg};
+        let _theme = theme_lock();
+        qui::theme::set(paper_theme().light);
+        let mut q = qui::Qui::new(758, 1024, &all_fonts());
+        let mut v = View::default();
+        v.sys = Sys::None;
+        (v.tabs, v.mic, v.touch, v.exit_top) = (false, false, true, true);
+        v.app_titles.push(("book".into(), "读书".into()));
+        v.pages.push(Pg::new("shelf", "书架", N::col(vec![N::text("书架上的字"), N::action("同步", "book.sync", serde_json::json!({}))])).with_from("book"));
+        v.fore = Some(("book".into(), "shelf".into()));
+        assert!(ask_is_layer(&v));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        let under = tree.actions.len();
+        v.ask_card = Some(Card::ask("要把读到哪里报给微信读书", Some("这一次".into()), &[("A", "可以"), ("C", "取消")], "要报进度，可以吗"));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/paper-ask-layer.png")).unwrap();
+        }
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        // 页还在底下（没有换到别的页），问话卡在上面，带着回答的键。
+        assert_eq!(v.fore, Some(("book".into(), "shelf".into())));
+        assert!(text.contains("书架上的字") && text.contains("要把读到哪里报给微信读书") && text.contains("可以") && text.contains("取消"), "{text}");
+        assert!(tree.actions.iter().filter(|(_, a)| matches!(a, Act::Key(_))).count() == 2 && tree.actions.len() > under);
     }
 
     /// 没有卡流的产品：没按钮的卡也盖在页上（不然人看不到它）。有卡流的产品照旧，只有要人的卡盖。

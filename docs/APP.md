@@ -399,32 +399,50 @@ vibeplay push <app>                                      # 推到开着开发者
 时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
-### 自己的页（ADR 0009）
+### 自己的页（ADR 0061）
 
-卡的形状是系统定的。想要一整屏自己排，交一**页**：一棵界面树，系统照着画。
+卡的形状是系统定的。想要一整屏自己排，登记**页**。一页有一个地址：页的名字加参数（`reader?book=12`）。
+系统记着前台的地址，向你要这一页。你必须在任何时候都能交出任何一个地址的页：只看地址和你存着的数据，不记「上次显示的是什么」。
 
 ```rust
-let tree = Node::col(vec![
-    Node::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
-    Node::group(None, vec![Node::item("08:00  吃药").secondary("妈妈").badge("待提醒").key("r1")]),
-    Node::fill(),
-    Node::row(vec![Node::button("我的备忘", "notes").primary(), Node::button("我的闹钟", "alarms")]),
-]);
-host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
+qapp::main!(|app| {
+    app.add(Chapter);                      // 能力照常登记
+    app.entry(|| if signed_in() { "shelf".into() } else { "login".into() });   // 人从家进来去哪一页
+    app.page("shelf", |_| Page::new("", "书架", Node::covers(books()).unit("本")));
+    app.page("reader", |a| {
+        let book = a.get("book").unwrap_or_default();
+        Page::new("", &title_of(book), Node::col(vec![
+            Node::long_text(chapter_id(book), paras(book), para, ch)
+                .titled(chapter_title(book))
+                .edges(None, Some(Do::call("weread.chapter", json!({ "book": book, "to": "next" })))),
+        ]))
+        .with_parent("shelf")              // 上一层：系统在页头画「回」，人点了去这个地址，不问你
+        .bare()                            // 不要系统栏：内容占满屏
+        .hand(vec![Node::link("目录", format!("toc?book={book}"))])   // 交给系统的按钮：放在出口引出的层里
+        .with_spoken("《朝花夕拾》，读了 37%。")
+    });
+});
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）、
-  `icon`（一个图标）、`tag`（小标签，不能点）、`progress`（进度条，可带一行字）、`switch`（一行字加一个开关，点了收到 `action`，开关由你交新页改）、`divider`（一条横线）。
-- 图标只能选名字（`Icon`：天气的 sun、moon、cloud、partly_cloudy、rain、snow、thunder、fog、wind，常用的 home、bell、clock、calendar、check、plus、person、phone、message、heart、star、pill、list、image、mic、lock、location、warning、info）。
-  图标是系统画的线条图标。`button`、`item`、`tag` 能用 `.with_icon(Icon::Phone)` 在字前面带一个。`icon` 的大小用 `Size`，颜色用 `Tone`。
-  缺图标就提，不能自己交图。
-- 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
-- 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
-- 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。
-  页里往回走归你：收到动作就交一页新的（家庭时光屏的「我的备忘」「回到今天」就是这样）。回主屏归系统，在系统栏上，你拦不住。
-- 页上方那条系统栏写着你的名字（清单里的 `title`）。要人的卡、在听、全部停下都盖在页上面。
-- `spoken` 要写：没有屏的设备、agent 都靠它和页上的字。
-- 本机测试里 `qapp::host::test::pages()` 拿到交过的页。
+- **怎么走。** 你不画「回」和「回家」，系统画在页头里。跳转只有一个动作：去某一页。
+  你能主动说两件事：`qapp::changed("shelf")`（这一页变了，框架再交一次）和 `qapp::go("shelf")`（去自己的某一页，只在你在前台时管用）。
+  去一页不改变任何东西；要改东西，调能力。
+- **按钮只做两件事之一**：去某一页（`Node::link("目录", "toc?book=12")`），或调一个能力（`Node::action("换一个新码", "weread.login", json!({}))`）。
+  人点按钮和 agent 调这个能力走同一份代码。人自己点的，守门人不问，日志记一行。没有 `on_action`。
+  只在某一页上说得通的能力写 `ToolSpec::on_page("reader")`：agent 只在这一页在前台时看得到它。
+- **页的状态。** 正常、在等、出错。你只报：`Page::waiting("书架", "在取书架。")`、`Page::failed("书架", "没取到书架\n设备没有连上网。")`，
+  或给有内容的页 `.with_state(...)`。系统画，出错时系统给「再试」（再向你要一次这一页）。你不画「稍等」。
+- **放不下归控件。** 清单（`Node::list` 一条一行，`Node::covers` 一格一张图）和长文字（`Node::long_text`）自己处理放不下。
+  你交全部内容，不分屏，不知道一屏放几条。长文字每翻一屏给你一个 `Event::Position`：第几段的第几个字。原样存，交页时原样写回。
+- **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
+- 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
+  图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
+- **缺控件时停下来提**，不拿别的东西拼（ADR 0061 第 14 条）。输入框还没有给 app 用。
+- `spoken` 是旁白，必须写：一句完整的话，单独听得懂。
+- 本机测试：`host::test::page_at("reader?book=12")` 像系统那样要一页，`host::test::call("weread.chapter", json!({...}))` 像人点了按钮，
+  `host::test::event(json!({"kind":"position", ...}))` 送一个事件，`host::test::went()` 看你说过去哪。
+
+旧的写法（`host::page(Page::new("today", …))`，按钮带 `key`，收 `action`）还能跑。新写的 app 不用。
 
 ### 存数据
 

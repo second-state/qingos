@@ -6487,6 +6487,16 @@ mod tests {
         let tree = shot(&mut v, &mut q, "market");
         assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::MarketGet(n) if n == "rss")), "集市的清单上有「装」");
         assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Go(s) if s == "sys/apps")), "集市的回是回 app 那页");
+        // 集市里一个 app：详情、要权限时问一声、装的进度。
+        v.market_page = Some(market::MarketPage::Detail("rss".into()));
+        let tree = shot(&mut v, &mut q, "market-detail");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::MarketGet(n) if n == "rss")), "详情上有「安装」");
+        v.market_page = Some(market::MarketPage::Access("rss".into()));
+        shot(&mut v, &mut q, "market-access");
+        v.market.busy = Some(("rss".into(), market::MarketStep::Check, Instant::now()));
+        v.market_page = Some(market::MarketPage::Installing("rss".into()));
+        shot(&mut v, &mut q, "market-installing");
+        v.market.busy = None;
         // 系统问人：盖在页上的层，底下的页点不到。
         v.market_page = None;
         v.tab = Tab::Home;

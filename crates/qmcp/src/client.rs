@@ -220,6 +220,9 @@ impl McpProcess {
             let stick = !spec.stick.is_empty();
             // driving：上一个转出去的值不是四个 0。held：停下时正推着，等人松手。
             let (mut driving, mut held) = (false, false);
+            // 自己的哪一页在屏上。
+            let mut shown: Option<String> = None;
+            let bus_out = bus.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -232,6 +235,50 @@ impl McpProcess {
                                     break;
                                 }
                                 eprintln!("[app] {mine} 没接住摇杆：{e:#}");
+                            }
+                        }
+                        // 系统要一页（ADR 0061 第 21 条）：问 app，交回去。没有这一页、没答上来，交一页「出错」。
+                        Ok(Event::PageWant { app, addr }) if app == mine => {
+                            let me3 = me2.clone();
+                            let (mine2, bus2) = (mine.clone(), bus_out.clone());
+                            // 另起一个任务：app 交页时可能在等上一件事做完，不挡后面的事件。
+                            tokio::spawn(async move {
+                                let got = me3.request("qing/page", json!({ "addr": addr })).await;
+                                let page = match got.map(|r| serde_json::from_value::<qcore::page::Page>(r["page"].clone())) {
+                                    Ok(Ok(p)) => p.with_from(&mine2),
+                                    Ok(Err(_)) => {
+                                        let mut p = qcore::page::Page::failed("", "没有这一页。").with_from(&mine2);
+                                        p.ref_ = addr.clone();
+                                        p
+                                    }
+                                    Err(e) => {
+                                        eprintln!("[app] {mine2} 没交出页 {addr}：{e:#}");
+                                        let mut p = qcore::page::Page::failed("", "这个 app 现在没有回答。").with_from(&mine2);
+                                        p.ref_ = addr.clone();
+                                        p
+                                    }
+                                };
+                                bus2.emit(Event::PageFor { asked: addr, page });
+                            });
+                        }
+                        Ok(Event::Position { app, page, name, start, end }) if app == mine => {
+                            let p = json!({ "kind": "position", "page": page, "name": name, "para": start.0, "ch": start.1, "end_para": end.0, "end_ch": end.1 });
+                            if let Err(e) = me2.notify("notifications/qing/event", p).await {
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住位置：{e:#}");
+                            }
+                        }
+                        // 自己的页上屏、离屏（ADR 0061 第 28 条）。
+                        Ok(Event::Foreground(f)) => {
+                            let now = f.filter(|(a, _)| *a == mine).map(|(_, r)| r);
+                            if now != shown {
+                                for (page, on) in [(shown.take(), false), (now.clone(), true)] {
+                                    let Some(page) = page else { continue };
+                                    let _ = me2.notify("notifications/qing/event", json!({ "kind": "screen", "page": page, "on": on })).await;
+                                }
+                                shown = now;
                             }
                         }
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
@@ -532,6 +579,7 @@ impl RemoteCapability {
                 intents: serde_json::from_value(qing["intents"].clone()).unwrap_or_default(),
                 settings: serde_json::from_value(qing["settings"].clone()).unwrap_or_default(),
                 briefing: qing["briefing"].as_bool().unwrap_or(false),
+                page: qing["page"].as_str().map(str::to_string),
             },
             effect_hint,
         }

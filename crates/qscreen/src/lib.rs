@@ -148,6 +148,18 @@ pub struct Options {
     pub mic: bool,
     /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
     pub tabs: bool,
+    /// 系统的出口是点屏最上面的一条（`[screen] exit = "top"`，ADR 0061 第 6 条）。
+    pub exit_top: bool,
+    /// 状态栏能点，点了进设置。
+    pub status_tap: bool,
+    /// 家上画状态栏。
+    pub status_bar: bool,
+    /// 多少秒没人碰屏就回家。0 是不回。
+    pub idle_home_secs: u64,
+    /// 睡着时画什么（`[screen.asleep]`）。
+    pub asleep: Option<qcore::layout::Layout>,
+    /// 多少秒没人碰屏就睡着。0 是不睡。
+    pub asleep_secs: u64,
     /// 设置首页列哪几项（`[screen] settings`）。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」（`[screen] factory`）。
@@ -830,6 +842,38 @@ pub(crate) struct View {
     pub market_page: Option<MarketPage>,
     /// 拉列表、装 app：交给运行时。
     pub market_req: Arc<dyn Fn(MarketReq) + Send + Sync>,
+    /// 长文字显示到哪（ADR 0061 第 16 条）：app、页、哪段文字 → 位置。
+    pub flows: std::collections::BTreeMap<String, view::FlowState>,
+    /// 清单翻到哪一屏。
+    pub lists: std::collections::BTreeMap<String, view::ListState>,
+    /// 系统的出口是「点屏最上面的一条」（`[screen] exit = "top"`，只有触摸屏的设备）。有菜单键的设备用键。
+    pub exit_top: bool,
+    /// 出口引出的层在屏上：盖上来的系统栏。
+    pub exit_up: bool,
+    /// 状态栏能点，点了进设置（`[screen] status_tap`）。
+    pub status_tap: bool,
+    /// 家上画状态栏（`[screen] status_bar`）。按坐标摆满屏的家上默认不画。
+    pub status_bar: bool,
+    /// 长文字的字号是第几档（`pages::TEXT_STEPS`）。系统的设置。
+    pub text_step: usize,
+    /// 屏有背光或前光，亮度能调。
+    pub light: bool,
+    /// app 的数据放在哪：页里的图按文件名从这里读。
+    pub data_root: std::path::PathBuf,
+    /// 人点了按钮调的能力，还没做完的（`Event::Tap` 的 id）。
+    pub taps: Vec<u64>,
+    /// 向 app 要前台那一页是什么时候。
+    pub page_asked: Option<Instant>,
+    /// 要的页等了几秒还没来。
+    pub page_late: bool,
+    /// 多久没人碰屏就回家。None 是不回。
+    pub idle_home: Option<Duration>,
+    /// 睡着时画什么。
+    pub asleep_layout: Option<qcore::layout::Layout>,
+    /// 多久没人碰屏就睡着。None 是不睡。
+    pub asleep_after: Option<Duration>,
+    /// 睡着了：屏上是睡着的画面，碰一下醒。
+    pub asleep: bool,
 }
 
 impl Default for View {
@@ -942,6 +986,22 @@ impl Default for View {
             market: MarketView::default(),
             market_page: None,
             market_req: Arc::new(|_| {}),
+            flows: Default::default(),
+            lists: Default::default(),
+            exit_top: false,
+            exit_up: false,
+            status_tap: false,
+            status_bar: false,
+            text_step: view::pages::TEXT_STEP_DEFAULT,
+            light: false,
+            data_root: if std::path::Path::new("/var/qing").is_dir() { "/var/qing/data".into() } else { std::env::temp_dir().join("qing-data") },
+            taps: Vec::new(),
+            page_asked: None,
+            page_late: false,
+            idle_home: Some(view::IDLE_HOME),
+            asleep_layout: None,
+            asleep_after: None,
+            asleep: false,
         }
     }
 }
@@ -978,6 +1038,10 @@ impl Face {
             .and_then(|s| s.setting(SETTING_ROTATE).ok().flatten())
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|n| *n != v.rotate);
+        // 长文字的字号：设置里存的那一档。
+        if let Some(n) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(view::pages::SETTING_TEXT_STEP).ok().flatten()).and_then(|s| s.parse::<usize>().ok()) {
+            v.text_step = n.min(view::pages::TEXT_STEPS.len() - 1);
+        }
         // 外观：设置里存的优先（设置页换过）。
         if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
             v.appearance = a;
@@ -1100,6 +1164,12 @@ impl Face {
             v.home_full = opts.home_full;
             v.mic = opts.mic;
             v.tabs = opts.tabs;
+            v.exit_top = opts.exit_top;
+            v.status_tap = opts.status_tap;
+            v.status_bar = opts.status_bar;
+            v.idle_home = (opts.idle_home_secs > 0).then(|| Duration::from_secs(opts.idle_home_secs));
+            v.asleep_layout = opts.asleep.clone();
+            v.asleep_after = (opts.asleep_secs > 0).then(|| Duration::from_secs(opts.asleep_secs));
             v.settings = opts.settings.clone();
             v.has_factory = opts.factory;
             v.knob = opts.knob;
@@ -1418,6 +1488,8 @@ impl Face {
                             view::power_tick(&mut v);
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
+                            view::pages::tick(&mut v);
+                            v.light = backlight.is_some();
                             view::update_ask_tick(&mut v);
                             // 电子纸不画长按的进度圈：一圈要刷二十次。
                             let hold = view::hold_tick(&mut v);
@@ -1616,9 +1688,26 @@ impl Face {
                             let t0 = Instant::now();
                             // 外观：这一帧用浅色还是深色的那套画。
                             qui::theme::set_dark(view::dark(&v));
-                            let tree = view::build(&v, &clock, &chrono_date(!v.lang.starts_with("zh")), &data, form, phase, landscape);
+                            let date = chrono_date(!v.lang.starts_with("zh"));
+                            let mut tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
                             let mut hs = q.render(&tree.el, pressed);
+                            // 长文字排到了哪、清单一屏放了几条：记下来，位置报给 app。
+                            // 清单一屏放几条和想的不一样（第一次画）：照量出来的马上再画一帧，人看不到中间那一帧。
+                            {
+                                let mut g = view.lock().unwrap();
+                                if view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3) {
+                                    v.lists = g.lists.clone();
+                                    v.flows = g.flows.clone();
+                                    drop(g);
+                                    tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
+                                    hs = q.render(&tree.el, pressed);
+                                    g = view.lock().unwrap();
+                                    view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3);
+                                }
+                                v.lists = g.lists.clone();
+                                v.flows = g.flows.clone();
+                            }
                             // 画布的框：取出位置，告诉 app 框多大；底稿留一份，只换画布时从它抠回来。
                             boxes = canvas::take_boxes(&mut hs, &tree.canvases);
                             qcore::canvas::show(&boxes.iter().map(|b| (b.app.clone(), (b.w, b.h))).collect::<Vec<_>>());
@@ -1704,6 +1793,7 @@ impl Face {
             let view = view.clone();
             let store = store.clone();
             let product = opts.layout.clone();
+            let bus_nav = bus.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -1780,8 +1870,51 @@ impl Face {
                         }
                         Event::Page(p) => {
                             v.note_title(&p.from);
+                            view::pages::adopt(&mut v, &p);
                             v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
                             v.pages.push(p);
+                        }
+                        // app 交出了系统要的页（ADR 0061 第 21 条）。从入口要来的，前台换成它真的地址。
+                        Event::PageFor { asked, page } => {
+                            v.note_title(&page.from);
+                            view::pages::adopt(&mut v, &page);
+                            if asked != page.ref_ && v.fore.as_ref().is_some_and(|(a, r)| *a == page.from && *r == asked) {
+                                v.fore = Some((page.from.clone(), page.ref_.clone()));
+                                bus_nav.emit(Event::Foreground(v.fore.clone()));
+                            }
+                            v.pages.retain(|q| !(q.from == page.from && q.ref_ == page.ref_));
+                            v.pages.push(page);
+                            // 页留得太多就丢最旧的：人去的时候再要。
+                            if v.pages.len() > 24 {
+                                v.pages.remove(0);
+                            }
+                        }
+                        // app 说「去某一页」：只在它在前台时照做，只能去它自己的页。
+                        Event::Go { from, addr } => {
+                            if v.tab == Tab::Home && v.fore.as_ref().is_some_and(|(a, _)| *a == from) {
+                                let have = v.pages.iter().any(|p| p.from == from && p.ref_ == addr);
+                                v.exit_up = false;
+                                v.fore = Some((from.clone(), addr.clone()));
+                                v.page_asked = Some(Instant::now());
+                                v.page_late = false;
+                                bus_nav.emit(Event::Foreground(v.fore.clone()));
+                                if !have {
+                                    bus_nav.emit(Event::PageWant { app: from, addr });
+                                }
+                            }
+                        }
+                        // agent 带人去一页、卡上的按钮：照完整的地址去。
+                        Event::Show(addr) => {
+                            let st = store.lock().unwrap().clone();
+                            view::pages::go(&mut v, &addr, &bus_nav, st.as_deref());
+                        }
+                        // 人点的按钮调的能力做完了。没做成：告诉人为什么。
+                        Event::Called { id, result } if v.taps.contains(&id) => {
+                            v.taps.retain(|t| *t != id);
+                            if result["ok"] != true {
+                                let why = result["error"].as_str().unwrap_or("没做成").to_string();
+                                v.flash = Some((why, Instant::now() + Duration::from_secs(6)));
+                            }
                         }
                         Event::Pinned(c) => {
                             v.note_title(&c.from);
@@ -2094,6 +2227,13 @@ fn same(a: &View, b: &View) -> bool {
         && a.flash.as_ref().map(|f| &f.0) == b.flash.as_ref().map(|f| &f.0)
         && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)
         && a.character_live == b.character_live
+        && a.exit_up == b.exit_up
+        && a.asleep == b.asleep
+        && a.text_step == b.text_step
+        && a.page_late == b.page_late
+        && a.lists == b.lists
+        && a.flows.len() == b.flows.len()
+        && a.flows.iter().zip(b.flows.iter()).all(|((ka, x), (kb, y))| ka == kb && x.anchor == y.anchor)
 }
 
 /// 念的话的第一句（手环只画这个）。

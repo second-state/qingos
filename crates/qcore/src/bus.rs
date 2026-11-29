@@ -99,6 +99,21 @@ pub enum Event {
     Page(crate::page::Page),
     /// 屏上前台换了：哪个 app 的哪一页（`(from, ref)`），回家是 None。大脑据此知道人眼前是什么（ADR 0009 第 7 条）。
     Foreground(Option<(String, String)>),
+    /// 系统向 app 要一页（ADR 0061 第 21 条）。`addr` 是页的名字和参数；空的是 app 的入口。
+    /// 装 app 的运行时接它：问 app，交回 [`Event::PageFor`]。
+    PageWant { app: String, addr: String },
+    /// app 交出了系统要的那一页。`asked` 是要的时候写的地址：入口要来的页，`page.ref_` 才是它真的地址。
+    /// app 没有这一页、没答上来时，交来的是一页「出错」。
+    PageFor { asked: String, page: crate::page::Page },
+    /// app 说「去某一页」（自己的页）。屏只在这个 app 在前台时照做。
+    Go { from: String, addr: String },
+    /// 去某一页（完整的地址）：agent 带人去、卡上的按钮。屏照做。
+    Show(String),
+    /// 人在屏上点了一个调能力的按钮（ADR 0061 第 25 条）。大脑交给守门人：人自己点的不问，日志记一行。
+    /// 结果走 [`Event::Called`]，按 `id` 对回去。
+    Tap { id: u64, call: crate::types::ToolCall },
+    /// 长文字的控件显示到了哪里（ADR 0061 第 16 条）：转给那个 app。
+    Position { app: String, page: String, name: String, start: (u32, u32), end: (u32, u32) },
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。带着做了什么，有屏的设备画一下。

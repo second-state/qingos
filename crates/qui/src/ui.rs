@@ -296,8 +296,66 @@ pub struct Layer {
     pub el: El,
 }
 
+/// 长文字从哪里排起。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlowAnchor {
+    /// 这一屏从第几段的第几个字开始。
+    Start(u32, u32),
+    /// 这一屏排到第几段的第几个字为止（往回翻一屏）。段数超出就是排到最后。
+    End(u32, u32),
+}
+
+/// 长文字：一段一段的字，比一屏长。占满给它的地方，排满为止，排到哪报回来（[`FlowOut`]）。
+pub struct FlowEl {
+    pub id: u32,
+    pub paras: Arc<Vec<String>>,
+    /// 开头的标题：从第 0 段的第 0 个字排起时才画。
+    pub title: Option<String>,
+    pub anchor: FlowAnchor,
+    pub style: TextStyle,
+    pub title_style: TextStyle,
+    /// 每段开头空两个字。
+    pub indent: bool,
+    /// 点左边一条、点别处各是哪个按钮。
+    pub prev_id: Option<u32>,
+    pub next_id: Option<u32>,
+}
+
+/// 长文字这一帧排成了什么样。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlowOut {
+    pub id: u32,
+    pub start: (u32, u32),
+    /// 没显示出来的第一个字。排到末尾时是（段数, 0）。
+    pub end: (u32, u32),
+    pub at_start: bool,
+    pub at_end: bool,
+}
+
+/// 分屏的格子：一样高的东西排成几列，从第 `from` 个排起，放不下的不画。一屏放了几个报回来（[`PagedOut`]）。
+pub struct PagedEl {
+    pub id: u32,
+    pub items: Vec<El>,
+    pub cols: usize,
+    /// 一格多高、格子之间空多少（设计单位）。
+    pub row_h: f32,
+    pub gap: (f32, f32),
+    pub from: usize,
+    /// 格子之间画横线（清单的行）。
+    pub lines: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PagedOut {
+    pub id: u32,
+    /// 一屏放得下几个。
+    pub per: usize,
+}
+
 pub enum El {
     Group(Group),
+    Flow(FlowEl),
+    Paged(PagedEl),
     Box(BoxEl),
     Text(TextEl),
     /// 占位：定长的空。
@@ -595,6 +653,9 @@ pub struct Frame<'a> {
     pub s: f32,
     /// 放不下的列：孩子加起来比列高（多出来的那段压在后面的东西上）。测试查它，见 qscreen 的 pixel_theme_renders。
     pub overflows: Vec<Area>,
+    /// 长文字和分屏的格子这一帧排成了什么样。
+    pub flows: Vec<FlowOut>,
+    pub paged: Vec<PagedOut>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -616,7 +677,130 @@ impl<'a> Frame<'a> {
             pressed,
             s,
             overflows: Vec::new(),
+            flows: Vec::new(),
+            paged: Vec::new(),
         }
+    }
+
+    /// 长文字的一段，带上开头空的两个字。
+    fn flow_para<'t>(f: &FlowEl, p: &'t str) -> std::borrow::Cow<'t, str> {
+        if f.indent {
+            std::borrow::Cow::Owned(format!("\u{3000}\u{3000}{p}"))
+        } else {
+            std::borrow::Cow::Borrowed(p)
+        }
+    }
+
+    /// 往回翻一屏：排到 `(p, c)` 为止的这一屏从哪里开始。从后往前数行，数满一屏。
+    fn flow_back(&mut self, f: &FlowEl, st: &TextStyle, p: u32, c: u32, area: Area) -> (u32, u32) {
+        let lh = st.line_height().max(1.0);
+        let mut want = (area.h / lh).floor().max(1.0) as usize;
+        let ind = if f.indent { 2 } else { 0 };
+        let n = f.paras.len() as u32;
+        let (mut i, mut first) = (p.min(n), true);
+        loop {
+            // 这一段在 (p, c) 前面有几行。
+            let (starts, have) = if i < n {
+                let text = Self::flow_para(f, &f.paras[i as usize]);
+                let starts = self.text.line_starts(&text, st, area.w);
+                let have = match (first && i == p, c) {
+                    (true, 0) => 0,
+                    (true, _) => starts.iter().filter(|s| **s < c as usize + ind).count(),
+                    _ => starts.len(),
+                };
+                (starts, have)
+            } else {
+                (vec![], 0)
+            };
+            first = false;
+            if have >= want {
+                let k = have - want;
+                return (i, starts[k].saturating_sub(ind) as u32);
+            }
+            want -= have;
+            if i == 0 {
+                return (0, 0);
+            }
+            i -= 1;
+        }
+    }
+
+    fn flow(&mut self, f: &FlowEl, area: Area) {
+        let st = self.scaled(&f.style);
+        let lh = st.line_height().max(1.0);
+        let ind = if f.indent { 2 } else { 0 };
+        let n = f.paras.len() as u32;
+        let (p0, c0) = match f.anchor {
+            FlowAnchor::Start(p, c) if p < n => (p, c),
+            // 位置超出了：显示最后一屏。
+            FlowAnchor::Start(..) => self.flow_back(f, &st, n, 0, area),
+            FlowAnchor::End(p, c) => self.flow_back(f, &st, p, c, area),
+        };
+        let mut y = area.y;
+        let bottom = area.y + area.h;
+        if let (Some(t), (0, 0)) = (&f.title, (p0, c0)) {
+            let ts = self.scaled(&f.title_style);
+            let m = self.text.measure(t, &ts, area.w);
+            self.text.draw(self.cv, area.x, y, area.w, t, &ts);
+            // 标题下面空一行，再对到正文的行上。
+            y += ((m.h + lh * 0.9) / lh).ceil() * lh;
+        }
+        let (mut end, mut at_end) = ((n, 0u32), true);
+        let (mut start, mut first) = ((p0, c0), true);
+        for i in p0..n {
+            let room = ((bottom - y + 0.5) / lh).floor() as usize;
+            if room == 0 {
+                end = (i, 0);
+                at_end = false;
+                break;
+            }
+            let text = Self::flow_para(f, &f.paras[i as usize]);
+            let starts = self.text.line_starts(&text, &st, area.w);
+            // 这一段从第几行画起：开头的那一段从包含 c0 的那一行。
+            let from = if first && c0 > 0 { starts.iter().rposition(|x| *x <= c0 as usize + ind).unwrap_or(0) } else { 0 };
+            if first {
+                start = (i, starts[from].saturating_sub(ind) as u32);
+                first = false;
+            }
+            let draw = (starts.len() - from).min(room);
+            self.text.draw_lines(self.cv, area.x, y, area.w, &text, &st, from, draw);
+            y += draw as f32 * lh;
+            if from + draw < starts.len() {
+                end = (i, starts[from + draw].saturating_sub(ind) as u32);
+                at_end = false;
+                break;
+            }
+        }
+        // 点中区：左边四分之一是往前，别处是往后。
+        let left = area.w * 0.28;
+        if let Some(id) = f.next_id {
+            self.hits.push(Hit { id, area: Area::new(area.x + left, area.y, area.w - left, area.h) });
+        }
+        if let Some(id) = f.prev_id {
+            self.hits.push(Hit { id, area: Area::new(area.x, area.y, left, area.h) });
+        }
+        self.flows.push(FlowOut { id: f.id, start, end, at_start: start == (0, 0), at_end });
+    }
+
+    fn paged(&mut self, g: &PagedEl, area: Area) {
+        let s = self.s;
+        let cols = g.cols.max(1);
+        let (gx, gy) = (g.gap.0 * s, g.gap.1 * s);
+        let rh = g.row_h * s;
+        let rows = (((area.h + gy + 0.5) / (rh + gy)).floor() as usize).max(1);
+        let per = rows * cols;
+        let cw = (area.w - gx * (cols as f32 - 1.0)) / cols as f32;
+        let from = g.from.min(g.items.len().saturating_sub(1)) / per * per;
+        for (k, it) in g.items.iter().enumerate().skip(from).take(per) {
+            let (r, c) = ((k - from) / cols, (k - from) % cols);
+            let cell = Area::new(area.x + c as f32 * (cw + gx), area.y + r as f32 * (rh + gy), cw, rh);
+            self.paint(it, cell);
+            // 行和行之间一条线；最后一行下面不画。
+            if g.lines && c == 0 && k + cols < g.items.len().min(from + per) {
+                self.cv.fill_rect(Area::new(area.x, (cell.y + rh + gy / 2.0).round(), area.w, 1.0), theme::line());
+            }
+        }
+        self.paged.push(PagedOut { id: g.id, per });
     }
 
     /// 画整棵树，铺满画布。
@@ -718,7 +902,7 @@ impl<'a> Frame<'a> {
                 None => {
                     let mut tmp = Canvas::new(w, hgt);
                     let local = Area::new(0.0, 0.0, w as f32, hgt as f32);
-                    let mut f = Frame { cv: &mut tmp, text: self.text, hits: Vec::new(), pressed: None, s, overflows: Vec::new() };
+                    let mut f = Frame { cv: &mut tmp, text: self.text, hits: Vec::new(), pressed: None, s, overflows: Vec::new(), flows: Vec::new(), paged: Vec::new() };
                     f.picture_now(p, local);
                     let pm = Arc::new(tmp.pix);
                     self.cv.keep(key, pm.clone());
@@ -772,7 +956,7 @@ impl<'a> Frame<'a> {
                 },
                 h: 22.0 * s,
             },
-            El::Picture(_) | El::Layers(_) => avail,
+            El::Picture(_) | El::Layers(_) | El::Flow(_) | El::Paged(_) => avail,
             El::Image { h, w, .. } => Size {
                 w: match w {
                     Len::Px(p) => p * s,
@@ -1054,6 +1238,8 @@ impl<'a> Frame<'a> {
                 }
             }
             El::Picture(p) => self.picture(p, area),
+            El::Flow(f) => self.flow(f, area),
+            El::Paged(g) => self.paged(g, area),
             El::Layers(ls) => {
                 for l in ls {
                     let (x, y, w, h) = l.at;
@@ -1181,6 +1367,7 @@ fn child_len(c: &El, row: bool) -> (Len, Len) {
         El::Text(t) => (t.w, Len::Fit),
         El::Progress { w, .. } | El::Image { w, .. } => (*w, Len::Fit),
         El::Divider => (Len::Fill(1.0), Len::Fit),
+        El::Flow(_) | El::Paged(_) => (Len::Fill(1.0), Len::Fill(1.0)),
         _ => (Len::Fit, Len::Fit),
     };
     if row {
@@ -1576,3 +1763,68 @@ fn draw_icon(cv: &mut Canvas, icon: Icon, a: Area, color: Color) {
         }
     }
 }
+
+#[cfg(test)]
+mod flow_tests {
+    use super::*;
+    use crate::{Qui, TextStyle};
+
+    fn fonts() -> Vec<String> {
+        vec![concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts").to_string()]
+    }
+
+    fn flow(paras: &Arc<Vec<String>>, anchor: FlowAnchor) -> El {
+        let st = TextStyle::new(30.0, crate::theme::ink()).leading(1.8).justify();
+        El::Flow(FlowEl { id: 7, paras: paras.clone(), title: Some("第一章".into()), anchor, style: st, title_style: st.bold(), indent: true, prev_id: Some(1), next_id: Some(2) })
+    }
+
+    /// 长文字一屏一屏往后翻到末尾，每一屏接着上一屏；再从末尾一屏一屏翻回开头，不丢字、不重字。
+    #[test]
+    fn long_text_pages_forward_and_back() {
+        let paras: Arc<Vec<String>> = Arc::new((0..40).map(|i| format!("这是第{i}段。{}", "我家的后面有一个很大的园，相传叫作百草园。".repeat(1 + i % 5))).collect());
+        let mut q = Qui::new(600, 800, &fonts());
+        let mut at = (0u32, 0u32);
+        let mut screens = vec![];
+        loop {
+            let hits = q.render(&flow(&paras, FlowAnchor::Start(at.0, at.1)), None);
+            let o = q.flows[0];
+            assert_eq!(o.start, at, "从哪里排起就从哪里显示");
+            assert_eq!(hits.len(), 2, "左边往前，别处往后");
+            screens.push(o);
+            if o.at_end {
+                break;
+            }
+            assert!(o.end > o.start, "每一屏都往后走：{o:?}");
+            at = o.end;
+            assert!(screens.len() < 200);
+        }
+        assert!(screens.len() > 3 && screens[0].at_start);
+        // 位置超出：显示最后一屏，排到末尾。
+        q.render(&flow(&paras, FlowAnchor::Start(999, 0)), None);
+        assert!(q.flows[0].at_end && q.flows[0].start > (0, 0));
+        // 往回翻：排到这一屏的开头为止的那一屏，正好是往后翻时的上一屏（第一屏有标题，少几行，不比）。
+        for w in screens.windows(2).skip(1).rev() {
+            q.render(&flow(&paras, FlowAnchor::End(w[1].start.0, w[1].start.1)), None);
+            assert_eq!(q.flows[0].start, w[0].start, "往回翻到 {:?}", w[0]);
+            assert_eq!(q.flows[0].end, w[1].start);
+        }
+        q.render(&flow(&paras, FlowAnchor::End(screens[1].start.0, screens[1].start.1)), None);
+        assert!(q.flows[0].at_start, "翻回开头");
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/flow.png")).unwrap();
+        }
+    }
+
+    #[test]
+    fn paged_grid_reports_how_many_fit() {
+        let cell = |i: usize| El::boxed(Surface::Solid(crate::theme::lo()), 0.0, El::text(format!("{i}"), TextStyle::new(24.0, crate::theme::ink()))).w(Len::Fill(1.0)).h(Len::Fill(1.0));
+        let mut q = Qui::new(600, 800, &fonts());
+        let s = q.scale();
+        let grid = |from| El::Paged(PagedEl { id: 3, items: (0..30).map(cell).collect(), cols: 4, row_h: 150.0 / s, gap: (10.0 / s, 10.0 / s), from, lines: false });
+        q.render(&grid(0), None);
+        assert_eq!(q.paged, vec![PagedOut { id: 3, per: 20 }], "800 高放 5 行，一行 4 个");
+        q.render(&grid(25), None);
+        assert_eq!(q.paged[0].per, 20);
+    }
+}
+

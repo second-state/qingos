@@ -22,6 +22,7 @@ impl Capability for Sit {
             intents: vec![],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
     async fn call(&self, _args: Value) -> anyhow::Result<Outcome> {

@@ -109,13 +109,7 @@ async fn the_agent_sees_the_page_on_screen() {
     let mut rx = bus.subscribe();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;
-    let page = qcore::page::Page {
-        from: "family".into(),
-        ref_: "today".into(),
-        title: "今天的事情".into(),
-        tree: qcore::page::Node::text("08:00 吃药 妈妈"),
-        spoken: String::new(),
-    };
+    let page = qcore::page::Page::new("today", "今天的事情", qcore::page::Node::text("08:00 吃药 妈妈")).with_from("family");
     bus.emit(Event::Page(page));
     bus.emit(Event::Foreground(Some(("family".into(), "today".into()))));
     let said = |rx: &mut tokio::sync::broadcast::Receiver<Event>| {

@@ -61,6 +61,8 @@ pub struct TextStyle {
     pub max_lines: Option<usize>,
     /// 不换行，宽度不够就伸出去。
     pub nowrap: bool,
+    /// 两端对齐：折了行的每一行撑满宽度，最后一行不撑（书的正文）。
+    pub justify: bool,
 }
 
 impl TextStyle {
@@ -76,7 +78,12 @@ impl TextStyle {
             leading: 1.4,
             max_lines: None,
             nowrap: false,
+            justify: false,
         }
+    }
+    pub const fn justify(mut self) -> Self {
+        self.justify = true;
+        self
     }
     pub const fn nowrap(mut self) -> Self {
         self.nowrap = true;
@@ -134,6 +141,7 @@ impl TextStyle {
             leading: (self.leading * 100.0) as u32,
             max_lines: self.max_lines,
             nowrap: self.nowrap,
+            justify: self.justify,
         }
     }
 }
@@ -148,6 +156,7 @@ struct StyleKey {
     leading: u32,
     max_lines: Option<usize>,
     nowrap: bool,
+    justify: bool,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -310,6 +319,11 @@ impl TextSystem {
                 std::borrow::Cow::Borrowed(text)
             };
             b.set_text(&shown, &attrs, Shaping::Advanced, None);
+            if st.justify {
+                for line in b.lines.iter_mut() {
+                    line.set_align(Some(cosmic_text::Align::Justified));
+                }
+            }
             b.shape_until_scroll(&mut self.fs, true);
             self.layouts.insert(key.clone(), b);
         }
@@ -335,6 +349,33 @@ impl TextSystem {
             h: n as f32 * lh,
             lines: n,
         }
+    }
+
+    /// 一段字（里面没有换行）在 width 里折成几行：每一行从第几个字开始。长文字靠它切屏。
+    pub fn line_starts(&mut self, text: &str, st: &TextStyle, width: f32) -> Vec<usize> {
+        let st = &pixel_snap(st);
+        if text.is_empty() {
+            return vec![0];
+        }
+        let b = self.buffer(text, st, width);
+        let mut bytes: Vec<usize> = b.layout_runs().filter_map(|run| run.glyphs.iter().map(|g| g.start).min()).collect();
+        bytes.sort_unstable();
+        bytes.dedup();
+        if bytes.first() != Some(&0) {
+            bytes.insert(0, 0);
+        }
+        // 字节下标换成第几个字。
+        let mut out = Vec::with_capacity(bytes.len());
+        let (mut chars, mut it) = (0usize, bytes.iter().peekable());
+        for (i, _) in text.char_indices() {
+            while it.peek().is_some_and(|b| **b <= i) {
+                out.push(chars);
+                it.next();
+            }
+            chars += 1;
+        }
+        out.dedup();
+        out
     }
 
     /// 排好的字画成一张 alpha 图（w × h，左上角对着 (0, 0)）：柔光、影子、转角度要先有它。
@@ -387,9 +428,17 @@ impl TextSystem {
 
     /// 画到 (x, y)（左上角），在 width 宽度里排。
     pub fn draw(&mut self, cv: &mut Canvas, x: f32, y: f32, width: f32, text: &str, st: &TextStyle) {
-        if text.is_empty() {
+        self.draw_lines(cv, x, y, width, text, st, 0, usize::MAX)
+    }
+
+    /// 只画折好的行里的第 `from` 行起的 `n` 行，第 `from` 行画在 y。长文字的一屏常常从一段的中间开始。
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_lines(&mut self, cv: &mut Canvas, x: f32, y: f32, width: f32, text: &str, st: &TextStyle, from: usize, n: usize) {
+        if text.is_empty() || n == 0 {
             return;
         }
+        let to = from.saturating_add(n);
+        let y = y - from as f32 * pixel_snap(st).line_height();
         let st = &pixel_snap(st);
         let crisp = crate::theme::current().pixel;
         let color = st.color;
@@ -405,7 +454,9 @@ impl TextSystem {
             let k = ((st.size / 12.0).round() as i32).max(1);
             let glyphs: Vec<(i32, i32, cosmic_text::CacheKey)> = b
                 .layout_runs()
-                .flat_map(|run| {
+                .enumerate()
+                .filter(|(i, _)| *i >= from && *i < to)
+                .flat_map(|(_, run)| {
                     let base = (y + run.line_y).round() as i32;
                     run.glyphs
                         .iter()
@@ -440,7 +491,9 @@ impl TextSystem {
         }
         let runs: Vec<(f32, Vec<cosmic_text::PhysicalGlyph>)> = b
             .layout_runs()
-            .map(|run| {
+            .enumerate()
+            .filter(|(i, _)| *i >= from && *i < to)
+            .map(|(_, run)| {
                 (
                     run.line_y,
                     run.glyphs.iter().map(|g| g.physical((x, y), 1.0)).collect(),

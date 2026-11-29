@@ -48,6 +48,7 @@ impl Capability for Weather {
                 SettingSpec::text("QING_GEOCODE_URL", "地名接口", "一般不用改，默认 https://geocoding-api.open-meteo.com"),
             ],
             briefing: true,
+            page: None,
         }
     }
 
@@ -455,6 +456,7 @@ impl Capability for MessageSend {
                 SettingSpec::choice("QING_MESSAGE_KIND", "通道类型", &["", "bark", "ntfy", "webhook"]),
             ],
             briefing: false,
+            page: None,
         }
     }
 

@@ -1138,6 +1138,10 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
 
 /// 选中框画在哪：选中的那个按钮的点中区。
 pub(crate) fn focused_area(v: &View, hits: &[qui::Hit], actions: &[(u32, Act)]) -> Option<qui::Area> {
+    // 手指点的产品上不画十字键的选中框（没有键去挪它）。
+    if syspages::paper(v) && v.touch {
+        return None;
+    }
     let list = focusable(hits, actions);
     let (id, _) = list.get(v.focus?.min(list.len().checked_sub(1)?))?;
     hits.iter().find(|h| h.id == *id).map(|h| h.area)
@@ -1723,7 +1727,11 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
                 let Some(market::MarketPage::List { top, .. }) = &v.market_page else { unreachable!() };
                 syspages::market_list(v, &mut b, *top)
             }
-            Tab::Home if v.market_page.is_some() && syspages::paper(v) => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, false),
+            // 集市里一个 app 的详情、要的权限、装的进度：内容照旧，外面是和别的系统页一样的页头，「回」是回清单。
+            Tab::Home if v.market_page.is_some() && syspages::paper(v) => {
+                let inner = market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, false);
+                syspages::wrap(v, &mut b, tr("集市"), Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })), inner)
+            }
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
             Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),

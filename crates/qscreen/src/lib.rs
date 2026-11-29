@@ -1408,6 +1408,8 @@ impl Face {
                                     v.scroll = v.scroll.saturating_sub(1);
                                 }
                             }
+                            // 睡着时按电源键：醒，不问关不关。
+                            Gesture::Power if v.asleep => v.asleep = false,
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => view::menu_key(&mut v, &bus2),
                             Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) => {}

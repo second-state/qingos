@@ -277,3 +277,10 @@ pub(super) fn entry(v: &View, e: &Entry, b: &mut B, note: &str) -> El {
     let rule = El::empty_box(Surface::Solid(ink()), 0.0).w(Len::Fill(1.0)).h(Len::Px(dp(3.0)));
     El::boxed(Surface::Solid(paper_color()), 0.0, El::col(vec![head, body, rule, keys]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
 }
+
+/// 一页现成的内容外面套上页头（集市里的详情、装的进度）。
+pub(super) fn wrap(v: &View, b: &mut B, title: &str, back: Act, inner: El) -> El {
+    let clock = b.clock.clone();
+    let head = page_header(v, b, title, Some(back), &clock, false);
+    El::boxed(Surface::Solid(paper_color()), 0.0, El::col(vec![head, inner.h(Len::Fill(1.0))]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
+}

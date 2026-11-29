@@ -208,7 +208,8 @@ fn tabs(b: &mut B, at: usize) -> El {
 
 /// 页自己写不写按键的提示：没有触摸的机型屏底有系统的常用键（A 确认 · B 返回），再写一遍会叠在一起（11-21 真机上）。
 fn own_hint(v: &View) -> bool {
-    v.touch
+    // 页头带「回」的产品上不写按键的提示。
+    v.touch && !syspages::paper(v)
 }
 
 /// 底下一行：提示，翻页。`at` 给出翻到第几个时是哪一页。
@@ -451,7 +452,9 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     if let Some(p) = &v.market.from_peer {
         info.push(El::text(pick(format!("从附近的「{}」装", p.name), format!("Installs from {} nearby", p.name)), TextStyle::new(fs_small(), accent())));
     }
-    buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    if !syspages::paper(v) {
+        buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    }
     let body = El::row(vec![El::col(vec![cover_el(v, e, 240.0)]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(info).w(Len::Fill(1.2))]).cross(Cross::Start);
     let mut content = vec![body, El::vfill(), El::row(buttons).gap(18.0).w(Len::Fit)];
     if own_hint(v) {
@@ -503,7 +506,9 @@ fn detail_small(v: &View, b: &mut B, name: &str) -> El {
         info.push(El::Space(0.0, 8.0));
         info.push(El::text(t, TextStyle::new(fs_small(), c).lines(2)));
     }
-    buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    if !syspages::paper(v) {
+        buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    }
     let mut left = vec![cover_el(v, e, 170.0)];
     for btn in buttons {
         left.push(El::Space(0.0, 10.0));

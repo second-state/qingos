@@ -1494,7 +1494,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return Tree { el: boot_screen(v, phase), actions: b.actions, canvases: b.canvases };
         }
         Sys::Off { reboot } => {
-            return Tree { el: off_screen(*reboot), actions: b.actions, canvases: b.canvases };
+            return Tree { el: off_screen(v, *reboot), actions: b.actions, canvases: b.canvases };
         }
         _ => {}
     }
@@ -4074,7 +4074,24 @@ fn dark_screen(col: Vec<El>) -> El {
 }
 
 /// 关机或者重启：黑底，字淡。
-fn off_screen(reboot: bool) -> El {
+/// 电子纸断电以后留着最后一屏：整屏黑看上去像没关好。所以电子纸上画白底，关机时写「已关机」和怎么开机。
+fn off_screen(v: &View, reboot: bool) -> El {
+    if v.epaper {
+        let black = Color::rgb(0, 0, 0);
+        let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
+        let col = vec![
+            El::vfill(),
+            El::row(vec![El::fill(), mark(240.0, black), El::fill()]),
+            El::Space(0.0, 6.0),
+            El::text("QingOS", TextStyle::new(fs_px(48.0), black).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+            El::Space(0.0, 30.0),
+            El::text(tr(title), TextStyle::new(fs_px(40.0), black).bold().leading(1.0)).center(),
+            El::Space(0.0, 16.0),
+            El::text(tr(hint), TextStyle::new(fs_body(), black)).center(),
+            El::vfill(),
+        ];
+        return El::boxed(Surface::Solid(Color::rgb(255, 255, 255)), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch);
+    }
     dark_screen(vec![
         El::vfill(),
         El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
@@ -7167,6 +7184,23 @@ mod tests {
         act(&mut v, Act::PowerOff(true), &bus, None);
         assert_eq!(v.sys, Sys::Off { reboot: false });
         assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
+    }
+
+    /// 电子纸断电以后留着最后一屏：关机画面写「已关机」和怎么开机，不写「正在关机」。带背光的屏不变。
+    #[test]
+    fn epaper_off_screen_says_how_to_turn_on() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        let mut s = String::new();
+        all_text(&off_screen(&v, false), &mut s);
+        assert!(s.contains("正在关机"), "{s}");
+        v.epaper = true;
+        s.clear();
+        all_text(&off_screen(&v, false), &mut s);
+        assert!(s.contains("已关机") && s.contains("长按电源键开机") && !s.contains("正在关机"), "{s}");
+        s.clear();
+        all_text(&off_screen(&v, true), &mut s);
+        assert!(s.contains("正在重启"), "{s}");
     }
 
     #[test]

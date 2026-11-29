@@ -668,6 +668,8 @@ pub(crate) struct View {
     pub footer: String,
     /// 有触摸设备。
     pub touch: bool,
+    /// 面板是电子纸：断电以后最后一屏留在屏上，关机画面要按这个画。
+    pub epaper: bool,
     pub tab: Tab,
     pub page: Page,
     pub muted: bool,
@@ -881,6 +883,7 @@ impl Default for View {
             character: None,
             character_live: false,
             waking: false,
+            epaper: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
             rotate_saved: None,
@@ -1133,6 +1136,7 @@ impl Face {
             eprintln!("[screen] 按键状态 {d}");
         }
         view.lock().unwrap().touch = !touch_devices.is_empty();
+        view.lock().unwrap().epaper = opts.epaper;
         // 没有触摸设备也起手势线程：控制台注入的点也走它。
         {
             let view = view.clone();

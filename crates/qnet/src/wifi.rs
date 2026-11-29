@@ -691,8 +691,16 @@ pub mod nl {
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_STA_FLAGS2, &flags);
-            self.request(m).context("放行不了")?;
-            Ok(())
+            // 有的驱动没有这个命令（ath6kl 这类固件自己管连接的）：密钥装上以后固件自己放行。
+            // 说「不支持」（EOPNOTSUPP）算成功，和 wpa_supplicant 一样。2026-11-29 在 Kindle PW1 上碰到。
+            match self.request(m) {
+                Ok(_) => Ok(()),
+                Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.raw_os_error() == Some(95))) || format!("{e:#}").contains("os error 95") => {
+                    eprintln!("[wifi] 驱动不认「放行」，当它自己放行了");
+                    Ok(())
+                }
+                Err(e) => Err(e).context("放行不了"),
+            }
         }
 
         // ---- 当热点（crate::ap）----

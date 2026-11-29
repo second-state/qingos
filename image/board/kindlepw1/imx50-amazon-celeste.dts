@@ -88,6 +88,13 @@
 	clock-frequency = <100000>;
 	status = "okay";
 
+	/* 电量计。出厂内核里叫 Yoshi_Battery，寄存器是 TI 老一代的 bq27200 那一套（电量 0x0b、电压 0x08、电流 0x14）。
+	 * 2026-11-29 真机上：写成 bq27541 时电压对，电量读出来是乱的。 */
+	battery@55 {
+		compatible = "ti,bq27200";
+		reg = <0x55>;
+	};
+
 	/* "papyrus" in the lab126 kernel */
 	epd_pmic: pmic@68 {
 		compatible = "ti,tps65185";

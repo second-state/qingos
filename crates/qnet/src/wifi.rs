@@ -143,8 +143,22 @@ pub fn disconnect(ifname: &str) -> Result<()> {
     }
 }
 
-/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+/// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
+/// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+    match connect_once(ifname, cfg, timeout) {
+        Err(e) if format!("{e:#}").contains("等握手帧超时") => {
+            eprintln!("[wifi] 握手帧等超时，断开再连一次");
+            let _ = disconnect(ifname);
+            std::thread::sleep(Duration::from_millis(500));
+            connect_once(ifname, cfg, timeout)
+        }
+        r => r,
+    }
+}
+
+/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
         bail!("Wi‑Fi 口令要 8 到 63 个字符");
     }

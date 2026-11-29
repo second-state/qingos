@@ -2233,6 +2233,14 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
 }
 
+/// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
+/// 玩游戏只按键不碰屏：原来不算，白天五分钟、夜里半分钟屏就暗了（11-29 用户反馈）。
+pub(crate) fn keys_used(v: &mut View, down: u32, held: u32) {
+    if down != 0 || held != 0 {
+        v.touched = Instant::now();
+    }
+}
+
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
     // 盖子合着：屏黑着（有背光关背光）。
@@ -6847,6 +6855,25 @@ mod tests {
         booting.sys = Sys::Booting;
         hold_start(&mut booting, 1, 1);
         assert!(booting.hold.is_none());
+    }
+
+    #[test]
+    fn game_keys_keep_screen_bright() {
+        let _theme = theme_lock();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.touched = ago(301);
+        keys_used(&mut v, 0, 0);
+        dim(&mut v, false);
+        assert!(v.day_dim, "没按键：五分钟后暗");
+        keys_used(&mut v, crate::input::KEY_A, 0);
+        dim(&mut v, false);
+        assert_eq!(brightness(&v), 1.0, "按了 A：亮回来");
+        v.touched = ago(301);
+        keys_used(&mut v, 0, 1 << 3);
+        dim(&mut v, true);
+        assert_eq!(brightness(&v), 1.0, "一直按着右（赛车那样）：夜里也不暗");
     }
 
     #[test]

@@ -347,8 +347,7 @@ async fn main() -> Result<()> {
                 boot("联网", true);
                 #[cfg(feature = "screen")]
                 if let Some(f) = &face {
-                    // 借着电脑的网（调试线上的代理）时网是通的：不标成没有网络（2026-11-29 Kindle 上图标说没连，其实能上网）。
-                    f.offline(qnet::dev_proxy().is_none());
+                    f.offline(true);
                     let why = format!("开机没连上：{e:#}");
                     f.wifi_handle().update(|w| w.note = why);
                 }
@@ -788,7 +787,7 @@ async fn main() -> Result<()> {
                 qnet::Change::Lost(ifname) => {
                     println!("{DIM}网断了（{ifname}），自己重连{RESET}");
                     #[cfg(feature = "screen")]
-                    if let Some(h) = h.as_ref().filter(|_| qnet::dev_proxy().is_none()) {
+                    if let Some(h) = &h {
                         h.offline();
                         // Wi‑Fi 页也不再写「连着」：和顶上的图标一致。
                         h.update(|w| w.current = None);
@@ -1280,8 +1279,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                             why.push_str(&format!(" 回到 {old} 了。"));
                             println!("{DIM}回到「{old}」：{i}{RESET}");
                         }
-                        None if qnet::dev_proxy().is_none() => h.offline(),
-                        None => {}
+                        None => h.offline(),
                     }
                     h.update(|w| {
                         w.busy = None;

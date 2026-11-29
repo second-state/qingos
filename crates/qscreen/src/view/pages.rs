@@ -900,3 +900,23 @@ pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
     // 底下的页蒙一层纸色：看得出还在，点不到。
     El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
 }
+
+/// 系统问人一件事（关机吗、新版下好了、装不装）：盖在页上的层，和要人的卡一个样子（ADR 0061 第 5 条）。
+/// `buttons` 是回答：字、做什么、是不是主要的那个。
+pub(super) fn sys_layer(b: &mut B, label: &str, head: &str, text: &str, buttons: Vec<(String, Act, bool)>) -> El {
+    let mut col = vec![El::text(label.to_string(), TextStyle::new(fs_px(dp(18.0)), ink2()).bold().tracking(0.11).leading(1.0).lines(1))];
+    col.push(El::text(head.to_string(), TextStyle::new(fs_px(dp(40.0)), ink()).bold().leading(1.25).lines(3)));
+    if !text.trim().is_empty() {
+        col.push(El::text(text.to_string(), TextStyle::new(fs_px(dp(24.0)), ink2()).leading(1.6).lines(6)));
+    }
+    let mut btns = Vec::new();
+    for (label, a, strong) in buttons {
+        let st = TextStyle::new(fs_px(dp(28.0)), if strong { paper() } else { ink() }).leading(1.0).nowrap();
+        btns.push(outlined(El::text(label, if strong { st.bold() } else { st.weight(500) }), strong, 2.0).h(Len::Px(dp(84.0))).w(Len::Fill(1.0)).main(Main::Center).cross(Cross::Center).id(b.id(a)));
+    }
+    col.push(El::Space(0.0, dp(8.0)));
+    col.push(El::row(btns).gap(dp(16.0)));
+    let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
+    let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));
+    El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
+}

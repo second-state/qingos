@@ -1596,6 +1596,26 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         }
         _ => {}
     }
+    // 系统在问人（关机吗、新版下好了、装不装）：没有入口栏的产品上是盖在页上的层，底下的页还在（ADR 0061 第 5 条）。
+    if syspages::paper(v) && matches!(v.sys, Sys::PowerAsk { .. } | Sys::UpdateAsk { .. } | Sys::InstallAsk { .. }) {
+        let mut under = v.clone();
+        under.sys = Sys::None;
+        under.asleep = false;
+        let base = build(&under, clock, date, data, form, phase, landscape).el;
+        let sys = tr("系统");
+        let layer = match &v.sys {
+            Sys::PowerAsk { .. } => pages::sys_layer(&mut b, sys, tr("关机吗？"), tr("关了以后，按一下电源键开机。你读到哪里不会丢。"), vec![(tr("关机").into(), Act::PowerOff(true), true), (tr("取消").into(), Act::PowerOff(false), false)]),
+            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("装「{title}」吗？"), format!("Install {title}?")), tr("开发机推来的 app。"), vec![(tr("装").into(), Act::Install(true), true), (tr("不装").into(), Act::Install(false), false)]),
+            _ => {
+                let u = &v.update;
+                let lang = if en::en() { "en" } else { "zh" };
+                let note = u.notes.get(lang).or_else(|| u.notes.get("en")).cloned().unwrap_or_default();
+                let note = if note.is_empty() { tr("装的时候设备要重启一次。你读到哪里不会丢。").to_string() } else { note };
+                pages::sys_layer(&mut b, sys, tr("有新的版本可以装"), &note, vec![(tr("现在装").into(), Act::UpgradeDone(true), true), (tr("以后再装").into(), Act::UpdateLater, false)])
+            }
+        };
+        return b.done(El::stack(base, layer));
+    }
     // 睡着了：产品定的那一幅，碰一下醒。
     if v.asleep {
         if let Some(l) = v.asleep_layout.as_ref().filter(|l| l.coords.as_ref().and_then(|d| d.get()).is_some()) {
@@ -6243,7 +6263,18 @@ mod tests {
         let tree = shot(&mut v, &mut q, "market");
         assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::MarketGet(n) if n == "rss")), "集市的清单上有「装」");
         assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Go(s) if s == "sys/apps")), "集市的回是回 app 那页");
+        // 系统问人：盖在页上的层，底下的页点不到。
         v.market_page = None;
+        v.tab = Tab::Home;
+        for (sysv, file) in [(Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) }, "ask-power"), (Sys::UpdateAsk { until: Instant::now() + std::time::Duration::from_secs(60) }, "ask-update")] {
+            v.sys = sysv;
+            let tree = build(&v, "20:14", "", &data, Form::Desk, 0, false);
+            let hits = q.render(&tree.el, None);
+            q.save_png(&format!("{dir}/{name}-{file}.png")).unwrap();
+            assert!(!matches!(tap_at(&tree, &hits, 400.0, 150.0), Some(Act::Go(_))), "{file}：底下的家点不到");
+            assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::PowerOff(true) | Act::UpgradeDone(true))), "{file}：层上有回答");
+        }
+        v.sys = Sys::None;
         v.tab = Tab::Settings;
         v.entry = Some(Entry::wifi("家里的网"));
         v.entry.as_mut().unwrap().fields[0].value = "12345678".into();

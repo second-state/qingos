@@ -10,6 +10,9 @@ pub struct Request {
     pub path: String,
     headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// 请求体里还没从连接上读的字节数。只有传给 app 的文件（`/api/apps/file`）不是 0：
+    /// 它可以很大，`body` 里只有跟着请求头一起到的那一段，剩下的由处理它的地方边读边写盘（ADR 0061）。
+    pub rest: usize,
 }
 
 impl Request {
@@ -35,8 +38,10 @@ impl Request {
 
 const MAX_HEAD: usize = 16 * 1024;
 const MAX_BODY: usize = 64 * 1024;
-/// 传给 app 的文件（`/api/apps/file`，ADR 0028）和开发机推来的 app 包（`/api/apps/push`，ADR 0034）可以大一些：都不到几 MB。
+/// 开发机推来的 app 包（`/api/apps/push`，ADR 0034）可以大一些：不到几 MB，整个读进内存。
 const MAX_FILE: usize = 8 << 20;
+/// 传给 app 的文件（`/api/apps/file`，ADR 0028、0061）最大多少：一本带图的书、一张照片、一首歌都够。不读进内存，边收边写盘。
+pub const MAX_UPLOAD: usize = 512 << 20;
 
 /// 读一个请求。连接一开始就断了返回 None。
 /// 请求体比 [`MAX_BODY`] 大时，只有传文件的路径、`big_ok` 看了请求头说行（验过口令），才接着读（ADR 0028）。
@@ -76,11 +81,20 @@ pub async fn read_request(sock: &mut TcpStream, big_ok: impl FnOnce(&Request) ->
         .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
         .and_then(|(_, v)| v.parse().ok())
         .unwrap_or(0);
-    let mut req = Request { method, path, headers, body: Vec::new() };
-    if len > MAX_BODY && !(len <= MAX_FILE && (req.path.starts_with("/api/apps/file") || req.path.starts_with("/api/apps/push")) && big_ok(&req)) {
+    let mut req = Request { method, path, headers, body: Vec::new(), rest: 0 };
+    let file = req.path.split('?').next() == Some("/api/apps/file");
+    let cap = if file { MAX_UPLOAD } else if req.path.starts_with("/api/apps/push") { MAX_FILE } else { MAX_BODY };
+    if len > MAX_BODY && !(len <= cap && big_ok(&req)) {
         bail!("请求体太大");
     }
     let mut body = buf[head_end..].to_vec();
+    if file {
+        // 传给 app 的文件：到这里为止读到多少算多少，剩下的留在连接上（ADR 0061）。
+        body.truncate(len);
+        req.rest = len - body.len();
+        req.body = body;
+        return Ok(Some(req));
+    }
     while body.len() < len {
         let n = sock.read(&mut tmp).await?;
         if n == 0 {
@@ -171,5 +185,52 @@ impl Response {
         sock.write_all(&self.body).await?;
         sock.flush().await?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod upload_tests {
+    use super::*;
+    use tokio::net::TcpListener;
+
+    async fn send(raw: Vec<u8>) -> (TcpStream, tokio::task::JoinHandle<()>) {
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let h = tokio::spawn(async move {
+            let mut c = TcpStream::connect(addr).await.unwrap();
+            let _ = c.write_all(&raw).await;
+            let _ = c.shutdown().await;
+        });
+        (l.accept().await.unwrap().0, h)
+    }
+
+    /// 传给 app 的文件（ADR 0061）：请求体不读进内存，没读的留在连接上，`rest` 说还有多少。
+    #[tokio::test]
+    async fn file_body_is_left_on_the_socket() {
+        let body = vec![7u8; 300_000];
+        let mut raw = format!("POST /api/apps/file?app=a&name=b.epub HTTP/1.1\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        raw.extend_from_slice(&body);
+        let (mut sock, h) = send(raw).await;
+        let req = read_request(&mut sock, |_| true).await.unwrap().unwrap();
+        assert!(req.body.len() < 2048, "只有跟着请求头到的那一段：{}", req.body.len());
+        assert_eq!(req.body.len() + req.rest, 300_000);
+        let mut rest = Vec::new();
+        sock.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest.len(), req.rest);
+        h.await.unwrap();
+    }
+
+    /// 大的请求体只有口令对了才收；别的路径不因为这个变大。
+    #[tokio::test]
+    async fn big_bodies_need_the_code_and_the_file_path() {
+        let head = |path: &str, len: usize| format!("POST {path} HTTP/1.1\r\nContent-Length: {len}\r\n\r\n").into_bytes();
+        let (mut sock, _h) = send(head("/api/apps/file?app=a&name=b.epub", 300_000)).await;
+        assert!(read_request(&mut sock, |_| false).await.is_err(), "口令不对");
+        let (mut sock, _h) = send(head("/api/say", 300_000)).await;
+        assert!(read_request(&mut sock, |_| true).await.is_err(), "别的路径还是 64 KB");
+        let (mut sock, _h) = send(head("/api/apps/file?app=a&name=b.epub", MAX_UPLOAD + 1)).await;
+        assert!(read_request(&mut sock, |_| true).await.is_err(), "超过上限");
+        let (mut sock, _h) = send(head("/api/apps/filex", 300_000)).await;
+        assert!(read_request(&mut sock, |_| true).await.is_err(), "路径要正好是这一条");
     }
 }

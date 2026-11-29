@@ -91,6 +91,9 @@ pub enum Event {
     /// 人用摇杆开一个 app（ADR 0021「人直接控制」）：左 x、左 y、右 x、右 y，-1 到 1，右和上是正。
     /// 不进大脑，转给清单写了 stick 的那个 app；全部停下以后不转。
     Stick { from: String, axes: [f32; 4] },
+    /// 人给一个 app 传了一个文件（ADR 0061）：已经在它的数据目录里了，`key` 是它读这个文件用的名字（`in-<文件名>`）。
+    /// 不进大脑，只转给这个 app。
+    File { app: String, key: String, size: u64 },
     /// 屏上点了问话卡的键。只是告诉大家；守门人从 [`Keys`] 认："允许吗"认它，不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),
     /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。

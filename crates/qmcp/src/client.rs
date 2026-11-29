@@ -234,6 +234,14 @@ impl McpProcess {
                                 eprintln!("[app] {mine} 没接住摇杆：{e:#}");
                             }
                         }
+                        Ok(Event::File { app, key, size }) if app == mine => {
+                            if let Err(e) = me2.notify("notifications/qing/event", json!({ "kind": "file", "name": key, "size": size })).await {
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住传来的文件 {key}：{e:#}");
+                            }
+                        }
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
                             if let Err(e) = me2
                                 .notify(
@@ -457,20 +465,84 @@ fn data_root() -> std::path::PathBuf {
 /// 人传给 app 的文件放进它的数据目录，名字前面加这个（ADR 0028）。app 自己的数据不会被盖掉。
 pub const UPLOAD_PREFIX: &str = "in-";
 
-/// 控制台收到人传给 app 的文件（ADR 0028）：放进它的数据目录，叫 `in-<名字>`。
-/// app 要起过（数据目录有了）。名字和数据的 key 一样只能是一个文件名。回放下的路径。
-pub fn put_upload(app: &str, name: &str, bytes: &[u8]) -> anyhow::Result<std::path::PathBuf> {
-    let plain = |s: &str| !s.is_empty() && s.len() <= 64 && !s.contains('/') && !s.contains("..") && !s.starts_with('.');
-    if !plain(app) || !plain(name) {
-        anyhow::bail!("app 和 name 都要是一个文件名");
+/// 人传给 app 的文件叫什么（ADR 0061）：一个文件名，可以是中文。和数据的 key 一样不能有 `/`、`..`，不能以 `.` 开头；
+/// 另外不能有控制字符，加上前缀不超过文件系统的 255 字节。
+pub fn upload_name_ok(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 200 && !name.contains('/') && !name.contains('\\') && !name.contains("..") && !name.starts_with('.') && !name.chars().any(|c| c.is_control())
+}
+
+/// 状态盘上至少留这么多不给传来的文件用：账本、设置、升级还要写。
+const UPLOAD_RESERVE: u64 = 16 << 20;
+
+/// 正在收的一个文件（ADR 0028、0061）：控制台边从连接上读边写进来，写完 [`Upload::finish`] 才换成正式的名字。
+/// 中途断了、没 finish 就丢掉：临时文件删掉，app 看不到半个文件。
+pub struct Upload {
+    tmp: std::path::PathBuf,
+    path: std::path::PathBuf,
+    file: Option<std::fs::File>,
+    key: String,
+    size: u64,
+}
+
+impl Upload {
+    /// 开始收：app 要起过（数据目录有了），名字要是一个文件名，盘上要放得下 `total` 字节。
+    pub fn begin(app: &str, name: &str, total: u64) -> anyhow::Result<Upload> {
+        let plain = |s: &str| !s.is_empty() && s.len() <= 64 && !s.contains('/') && !s.contains("..") && !s.starts_with('.');
+        if !plain(app) {
+            anyhow::bail!("app 要是一个名字");
+        }
+        if !upload_name_ok(name) {
+            anyhow::bail!("文件名不行：要是一个文件名，不带目录，不以点开头，最长 200 字节");
+        }
+        let dir = data_root().join(app);
+        if !dir.is_dir() {
+            anyhow::bail!("{app} 没起过，没有数据目录");
+        }
+        if let Ok(st) = nix::sys::statvfs::statvfs(&dir) {
+            let free = st.blocks_available() as u64 * st.fragment_size() as u64;
+            if total.saturating_add(UPLOAD_RESERVE) > free {
+                anyhow::bail!("设备上放不下：这个文件 {} MB，还剩 {} MB", total.div_ceil(1 << 20), free >> 20);
+            }
+        }
+        let key = format!("{UPLOAD_PREFIX}{name}");
+        // 临时文件以点开头：app 的 data_list 不列它，data_read 也读不到。
+        let tmp = dir.join(format!(".{key}.tmp"));
+        let file = std::fs::File::create(&tmp)?;
+        Ok(Upload { tmp, path: dir.join(&key), file: Some(file), key, size: 0 })
     }
-    let dir = data_root().join(app);
-    if !dir.is_dir() {
-        anyhow::bail!("{app} 没起过，没有数据目录");
+
+    pub fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        self.size += bytes.len() as u64;
+        self.file.as_mut().expect("finish 之后不能再写").write_all(bytes)
     }
-    let path = dir.join(format!("{UPLOAD_PREFIX}{name}"));
-    qcore::write_atomic(&path, bytes, None)?;
-    Ok(path)
+
+    /// 收完了：刷盘，换成正式的名字。回 app 读它用的 key（`in-<名字>`）和大小。
+    pub fn finish(mut self) -> anyhow::Result<(String, u64)> {
+        let f = self.file.take().expect("只 finish 一次");
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&self.tmp, &self.path)?;
+        if let Some(d) = self.path.parent().and_then(|d| std::fs::File::open(d).ok()) {
+            let _ = d.sync_all();
+        }
+        Ok((self.key.clone(), self.size))
+    }
+}
+
+impl Drop for Upload {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = std::fs::remove_file(&self.tmp);
+        }
+    }
+}
+
+/// 一次给全的文件（小的）：放进 app 的数据目录，叫 `in-<名字>`。回 app 读它用的 key 和大小。
+pub fn put_upload(app: &str, name: &str, bytes: &[u8]) -> anyhow::Result<(String, u64)> {
+    let mut up = Upload::begin(app, name, bytes.len() as u64)?;
+    up.write(bytes)?;
+    up.finish()
 }
 
 /// 工具名是不是这个 app 的：`<app>.<动作>`，动作不空。
@@ -684,5 +756,34 @@ mod tests {
             risk_of(Some("whatever"), true, false, false),
             Risk::Irreversible
         );
+    }
+
+    /// 传给 app 的文件（ADR 0061）：名字可以是中文；收完才有正式的名字；半路丢掉不留东西。
+    #[test]
+    fn upload_lands_whole_or_not_at_all() {
+        let app = format!("up-test-{}", std::process::id());
+        let dir = data_root().join(&app);
+        assert!(Upload::begin(&app, "书.epub", 3).is_err(), "app 没起过（没有数据目录）不收");
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut up = Upload::begin(&app, "三体（全集）.epub", 6).unwrap();
+        up.write(b"abc").unwrap();
+        assert!(!dir.join("in-三体（全集）.epub").exists(), "没收完，app 看不到");
+        up.write(b"def").unwrap();
+        assert_eq!(up.finish().unwrap(), ("in-三体（全集）.epub".to_string(), 6));
+        assert_eq!(std::fs::read(dir.join("in-三体（全集）.epub")).unwrap(), b"abcdef");
+
+        let mut up = Upload::begin(&app, "half.txt", 100).unwrap();
+        up.write(b"only a part").unwrap();
+        drop(up);
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left, ["in-三体（全集）.epub"], "断在半路的不留临时文件");
+
+        for bad in ["", ".hidden", "a/b.txt", "..", "a..b", "a\\b", "a\nb", &"长".repeat(70)] {
+            assert!(Upload::begin(&app, bad, 1).is_err(), "{bad:?}");
+        }
+        assert!(Upload::begin(&app, "x.bin", u64::MAX / 2).is_err(), "放不下的在收之前就说");
+        assert_eq!(put_upload(&app, "small.txt", b"hi").unwrap(), ("in-small.txt".to_string(), 2));
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

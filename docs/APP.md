@@ -49,6 +49,7 @@ frame       = ""                  # 整屏页交哪种画面：不写是 240×16
 cover       = ""                  # 整屏 app 在家上的封面：app 目录里的 PNG，比如 "assets/cover.png"（docs/adr/0033）
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
+files       = []                  # 收人传来的哪几种文件：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收（docs/adr/0061）
 
 # 想收哪些系统事件（没写就一个都收不到）：
 #   tick    每分钟一次（主动提醒靠它）
@@ -434,7 +435,13 @@ app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`
 - **不用了的要删。** 按版本存的东西（照片、声音）换一次留一份，状态盘会满。家庭时光屏每次同步后用 `data_list` 找出计划里没有了的删掉。
 - **格式只加字段，不改、不删。** 新字段写 `#[serde(default)]`。不然升级后读不出旧数据，`unwrap_or_default()` 会把它当空的丢掉。
 - `timers.qapp.json` 归 qapp（定时的账），别用这个名字。
-- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`，网页上是 app 列表里的「传文件」）放成 `in-<名字>`（ADR 0028）。用不用、先查什么，你定。照片 app（orakimini 仓库的 `apps/photos`）是例子：每分钟收一次。
+- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`，网页上是 app 列表里的「传文件」）放成 `in-<文件名>`（ADR 0028、0061）。
+  - 清单里写 `files = ["epub", "txt"]` 才收，只收写了的那几种。没写的 app 在控制台上没有「传文件」，直接调接口也不收。
+  - 文件名照人给的原样，可以是中文，最长 200 字节。别把它当成只有字母数字。
+  - 文件到齐了你收到事件 `{kind: "file", name: "in-<文件名>", size}`（用 `app.on_event` 收），`name` 直接给 `data_read`。
+    app 没在跑时传不进来；但别只靠事件：起来的时候用 `data_list` 把 `in-` 开头的都看一遍，上次没处理完的在那里。
+  - 一个文件最大 512 MB，状态盘放不下的在收之前就回掉。`data_read` 是把整个文件读进你的内存，大文件要算一下 `memory_mb` 够不够。
+  - 用不用、先查什么，你定。用完不留的要自己 `data_delete`。
 
 跟着 app 装来的文件放在 app 目录的 `assets/` 下，`host::asset_read("名字")` 读，只读（ADR 0028）。镜像带 `.toml`、`.png`、`.jpg`、`.onnx`。
 
@@ -564,6 +571,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。
 摇杆是 `{kind: "stick", axes: [左x, 左y, 右x, 右y]}`。
+人传来一个文件是 `{kind: "file", name, size}`（清单写了 `files`，docs/adr/0061）。
 连进来的连接是 `{kind: "conn", id, what: "open" | "line" | "close", peer?, text?}`。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 

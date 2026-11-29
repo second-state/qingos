@@ -695,12 +695,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/file") => {
-            // 传一个文件给 app（ADR 0028）：app=名字&name=文件名，请求体是文件本身。放进它的数据目录，用不用由 app 定。
-            let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").unwrap_or_default());
-            let r = match qmcp::client::put_upload(&app, &name, &req.body) {
-                Ok(_) => {
-                    eprintln!("[console] 给 {app} 传了 {name}（{} 字节）", req.body.len());
-                    json!({"ok":true,"bytes":req.body.len()})
+            // 传一个文件给 app（ADR 0028、0061）：app=名字&name=文件名，请求体是文件本身。边收边写进它的数据目录，
+            // 收完告诉它（`file` 事件）。只收它清单的 `files` 里写了的那几种。
+            let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").map(|n| percent_decode(&n)).unwrap_or_default());
+            let r = match receive_file(&req, &mut sock, &app, &name).await {
+                Ok((key, size)) => {
+                    eprintln!("[console] 给 {app} 传了 {name}（{size} 字节）");
+                    inner.deps.bus.emit(Event::File { app, key: key.clone(), size });
+                    json!({"ok":true,"bytes":size,"key":key})
                 }
                 Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
             };
@@ -1048,6 +1050,54 @@ async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::
 fn need_code(inner: &Inner) -> bool {
     let set = inner.deps.store.setting(SETTING_CODE).ok().flatten().is_some_and(|c| !c.is_empty());
     !set && inner.deps.cfg.console.code.trim().is_empty() && !inner.deps.cfg.screen.enabled
+}
+
+/// 收一个传给 app 的文件（ADR 0061）：请求头后面跟着到的那段在 `req.body`，剩下的 `req.rest` 字节从连接上边读边写盘。
+/// 不收的（app 没装、没声明这种文件、放不下）在读之前就回掉。回 app 读它用的 key 和大小。
+async fn receive_file(req: &Request, sock: &mut tokio::net::TcpStream, app: &str, name: &str) -> anyhow::Result<(String, u64)> {
+    use tokio::io::AsyncReadExt;
+    let dirs = qcore::apps::AppDirs::default();
+    let Some(inst) = qcore::apps::installed(&dirs).into_iter().find(|a| a.name == app) else {
+        anyhow::bail!("没有这个 app：{app}");
+    };
+    if !inst.accepts(name) {
+        anyhow::bail!("{} 不收这种文件{}", inst.title, if inst.files.is_empty() { String::new() } else { format!("（它收 {}）", inst.files.join("、")) });
+    }
+    let mut up = qmcp::client::Upload::begin(app, name, (req.body.len() + req.rest) as u64)?;
+    up.write(&req.body)?;
+    let mut left = req.rest;
+    let mut buf = vec![0u8; 64 * 1024];
+    while left > 0 {
+        let want = left.min(buf.len());
+        // 对面两分钟一个字节都不来，算断了：不让一条挂着的连接占着半个文件。
+        let n = tokio::time::timeout(Duration::from_secs(120), sock.read(&mut buf[..want])).await.map_err(|_| anyhow::anyhow!("传到一半没动静了"))??;
+        if n == 0 {
+            anyhow::bail!("传到一半断了");
+        }
+        up.write(&buf[..n])?;
+        left -= n;
+    }
+    up.finish()
+}
+
+/// 查询串里的 %XX 换回字节（文件名可以是中文）。不是合法 UTF‑8 的回空串。
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
 }
 
 fn authorized(inner: &Inner, req: &Request) -> bool {
@@ -1479,5 +1529,14 @@ mod tests {
         l.fail(t0 + LOCK_WINDOW);
         l.ok();
         assert!(!l.locked(t0 + LOCK_WINDOW));
+    }
+
+    /// 传文件时名字在查询串里，中文是 %XX（ADR 0061）。
+    #[test]
+    fn file_names_come_percent_encoded() {
+        assert_eq!(percent_decode("%E4%B8%89%E4%BD%93%EF%BC%88%E5%85%A8%E9%9B%86%EF%BC%89.epub"), "三体（全集）.epub");
+        assert_eq!(percent_decode("plain-name_1.txt"), "plain-name_1.txt");
+        assert_eq!(percent_decode("100%.txt"), "100%.txt", "不成对的百分号照原样");
+        assert_eq!(percent_decode("%FF%FE"), "", "不是 UTF‑8 的不要");
     }
 }

@@ -1159,7 +1159,9 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
             println!("{DIM}查更新：{e:#}{RESET}");
             return h.update(|v| {
                 v.busy = None;
-                v.note = format!("查不了更新：{e:#}");
+                // 屏上写人看得懂的一句。地址和原样的错在日志里（上面那一行）。
+                let why = format!("{e:#}");
+                v.note = if why.contains("404") { "更新的服务器上还没有这台设备的版本。".to_string() } else { "现在查不了更新。看一下网络，过一会儿再查。".to_string() };
             });
         }
     };

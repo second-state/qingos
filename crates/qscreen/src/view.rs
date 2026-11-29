@@ -3639,7 +3639,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             rows.push(list_row(El::text(tr("睡着"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(sleep)), vec![]));
             ("电和睡觉", rows)
         }
-        Page::Screen => ("屏幕", screen_rows(v, b, d)),
+        Page::Screen => (if v.light { "屏和前光" } else { "屏幕" }, screen_rows(v, b, d)),
         Page::Wifi => ("Wi‑Fi", wifi_rows(v, b)),
         Page::Place => ("家在哪", place_rows(v, b)),
         Page::Model => ("模型", model_rows(b, d)),
@@ -3705,7 +3705,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
             };
             rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
-            ("系统", rows)
+            (if v.update_req.is_some() { "系统和升级" } else { "系统" }, rows)
         }
         Page::Perms => (
             "权限",
@@ -3831,6 +3831,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             Page::Perms => format!("授权 · {} 条", total),
             Page::Memory => format!("记住的 · {} 条", total),
             Page::Apps => pick(format!("已安装 · {} 个", total), format!("Installed · {total}")),
+            Page::Screen if designed(v) => tr("屏").to_string(),
             Page::Screen => "家怎么摆".to_string(),
             Page::Wifi => pick(format!("附近 · {} 个", v.wifi.nearby.len()), format!("Nearby · {}", v.wifi.nearby.len())),
             Page::Place => "所在地".to_string(),
@@ -3896,24 +3897,29 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     if v.light {
         rows.push(list_row(title(tr("亮度")), Some(meta(format!("{}%", v.bright))), vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))]));
     }
-    rows.extend([{
+    // 家是产品按坐标摆好的（`designed`）：家怎么摆是产品定的，这里不让人换成别的版面。
+    let fixed_home = designed(v);
+    if !fixed_home {
         let on = v.layout.is_none();
         let right = pick(b, on, None);
-        icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right)
-    }]);
-    for (app, app_title, name, l) in &d.layouts {
+        rows.push(icon_row(Glyph::Home, title("通用家"), Some(meta("时间、常驻卡、三个入口")), right));
+    }
+    for (app, app_title, name, l) in d.layouts.iter().filter(|_| !fixed_home) {
         let on = v.layout.as_ref() == Some(l);
         let slots: Vec<String> = l.slots.iter().map(|s| s.rsplit(':').next().unwrap_or(s).to_string()).collect();
         let right = pick(b, on, Some(qcore::layout::LayoutRef { app: app.clone(), name: name.clone() }));
         rows.push(icon_row(Glyph::Image, title(&format!("{app_title} · {name}")), Some(meta(format!("占整屏 · {}", slots.join("、")))), right));
     }
-    if let Some(l) = &v.layout {
+    if let Some(l) = v.layout.as_ref().filter(|_| !fixed_home) {
         if !d.layouts.iter().any(|(_, _, _, x)| x == l) {
             rows.push(icon_row(Glyph::Image, title(&format!("版面 · {}", layout_label(l, d))), Some(meta("镜像 qing.toml 写的")), vec![check_mark()]));
         }
     }
-    let night = if v.quiet.0.is_empty() || v.quiet.1.is_empty() { "没设。qing.toml 的 [rhythm] 里写 quiet_from / quiet_to".to_string() } else { format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1) };
-    rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    // 夜里调暗的时段是镜像定的，这里只是告诉人。没定就不写这一行：人在这里改不了它。
+    if !v.quiet.0.is_empty() && !v.quiet.1.is_empty() {
+        let night = format!("{} 到 {} 调暗；提醒来了、有人碰屏就亮", v.quiet.0, v.quiet.1);
+        rows.push(icon_row(Glyph::Clock, title("夜里"), Some(meta(night)), vec![]));
+    }
     // 外观：浅色、深色、自动（免打扰时段用深色）。点了马上换。
     let looks = [(Appearance::Light, "浅色"), (Appearance::Dark, "深色"), (Appearance::Auto, "自动")];
     let segs: Vec<(u32, &str)> = looks.iter().map(|(a, l)| (b.id(Act::Appearance(*a)), *l)).collect();
@@ -6795,6 +6801,8 @@ mod tests {
         v.dev = true;
         v.tab = Tab::Settings;
         v.page = Page::Screen;
+        // 夜里的时段定了才有那一行：四行，一页放不下。
+        v.quiet = ("22:00".into(), "07:00".into());
         let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
         let mut text = String::new();
         all_text(&tree.el, &mut text);

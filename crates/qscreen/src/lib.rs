@@ -1246,7 +1246,9 @@ impl Face {
                         v.touched = Instant::now();
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
-                            v.waking = wake_only && (v.night || v.day_dim);
+                            // 睡着时碰屏：这一下只醒，不点底下的东西。哪种屏都一样。
+                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep;
+                            v.asleep = false;
                         }
                         // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
                         match g {

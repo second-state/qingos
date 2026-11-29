@@ -123,6 +123,8 @@ pub enum EntryWhat {
     Wifi { ssid: String },
     /// 搜家在哪：填地名。
     Place,
+    /// app 的页上的一个输入框（ADR 0062 第 27 条）：填完了值留在这一页上，等按钮带走。`key` 是 `View::fields` 的键。
+    PageField { key: String },
 }
 
 impl Entry {
@@ -169,6 +171,21 @@ impl Entry {
             reveal: false,
             kind: String::new(),
             what: EntryWhat::Wifi { ssid: ssid.into() },
+        }
+    }
+    /// app 的页上的一个输入框：一格。数字的那一种先出数字和符号的键盘。
+    pub fn page_field(key: &str, label: &str, value: &str, kind: qcore::page::InputKind) -> Entry {
+        use qcore::page::InputKind;
+        Entry {
+            crumb: String::new(),
+            title: if label.is_empty() { tr("输入").to_string() } else { label.to_string() },
+            fields: vec![Self::field(label, value, kind == InputKind::Password)],
+            cur: 0,
+            shift: false,
+            symbols: kind == InputKind::Number,
+            reveal: false,
+            kind: String::new(),
+            what: EntryWhat::PageField { key: key.into() },
         }
     }
     /// 搜家在哪：一格地名。屏上的键盘只有字母，拼音搜（hangzhou）。
@@ -240,6 +257,8 @@ pub enum Act {
     Type(Key),
     /// 表上点了第几格。
     Field(usize),
+    /// 点了 app 的页上的一个输入框：出键盘。
+    Input { key: String, label: String, value: String, kind: qcore::page::InputKind },
     /// 后端的种类。
     Kind(String),
     EntryCancel,
@@ -683,6 +702,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 }
             }
         }
+        Act::Input { key, label, value, kind } => {
+            v.exit_up = false;
+            v.note.clear();
+            v.entry = Some(Entry::page_field(&key, &label, &value, kind));
+        }
         Act::Field(i) => {
             if let Some(e) = v.entry.as_mut() {
                 e.cur = i.min(e.fields.len().saturating_sub(1));
@@ -710,6 +734,14 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             let Some(e) = v.entry.clone() else { return };
             let name = match &e.what {
                 EntryWhat::Backend { name } => name,
+                EntryWhat::PageField { key } => {
+                    // 值原样留在这一页上：前后的空格也算（密码）。app 这时什么都不收，等按钮。
+                    let value = e.fields.first().map(|f| f.value.clone()).unwrap_or_default();
+                    v.fields.insert(key.clone(), value);
+                    v.entry = None;
+                    v.note.clear();
+                    return;
+                }
                 EntryWhat::Place => {
                     let q = e.value("地名");
                     if q.is_empty() {
@@ -5978,6 +6010,80 @@ mod tests {
         )
         .with_from("book");
         vec![shelf, toc, reader, login]
+    }
+
+    /// 输入框（ADR 0062 第 27 条）：点了出键盘，打的字留在页上，按钮调能力时带过去。QING_SHOTS=目录 存成 paper-input*.png。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn app_page_input_goes_with_the_button() {
+        use qcore::page::{InputKind, Node as N, Page as Pg};
+        let _theme = theme_lock();
+        qui::theme::set(paper_theme().light);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut q = qui::Qui::new(758, 1024, &all_fonts());
+        let save = |q: &qui::Qui, name: &str| {
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/paper-{name}.png")).unwrap();
+            }
+        };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tabs = false;
+        v.touch = true;
+        v.exit_top = true;
+        v.app_titles.push(("book".into(), "读书".into()));
+        let page = Pg::new(
+            "search",
+            "搜索",
+            N::col(vec![
+                N::input("q").label("书名或作者").hint("可以打拼音"),
+                N::input("n").kind(InputKind::Number).label("最多几本").value("10"),
+                N::input("pin").kind(InputKind::Password).label("口令"),
+                N::action("搜索", "book.search", serde_json::json!({ "n": "3" })),
+            ]),
+        )
+        .with_from("book");
+        v.pages.push(page);
+        v.fore = Some(("book".into(), "search".into()));
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input");
+        let input = |tree: &Tree, name: &str| tree.actions.iter().find_map(|(_, a)| matches!(a, Act::Input { key, .. } if key.ends_with(name)).then(|| a.clone())).unwrap();
+        // 点第一个输入框：出键盘。打两个字，点完成。app 这时什么都不收。
+        act(&mut v, input(&tree, "q"), &bus, None);
+        assert!(matches!(v.entry.as_ref().map(|e| &e.what), Some(EntryWhat::PageField { .. })));
+        for c in "wang".chars() {
+            act(&mut v, Act::Type(Key::Char(c)), &bus, None);
+        }
+        frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input-keys");
+        act(&mut v, Act::EntryDone, &bus, None);
+        assert!(v.entry.is_none());
+        assert!(rx.try_recv().is_err(), "打字不给 app 发事件");
+        // 数字的那一种先出数字的键盘，带着现在的值。密码的那一格在页上只画圆点。
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        act(&mut v, input(&tree, "n"), &bus, None);
+        let e = v.entry.clone().unwrap();
+        assert!(e.symbols && e.fields[0].value == "10");
+        act(&mut v, Act::EntryCancel, &bus, None);
+        act(&mut v, input(&tree, "pin"), &bus, None);
+        assert!(v.entry.as_ref().unwrap().fields[0].secret);
+        for c in "s3".chars() {
+            act(&mut v, Act::Type(Key::Char(c)), &bus, None);
+        }
+        act(&mut v, Act::EntryDone, &bus, None);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "input-filled");
+        // 点按钮：输入框的值当参数带过去。按钮自己写了的参数（n）不盖。
+        let call = tree.actions.iter().find_map(|(_, a)| matches!(a, Act::Do { d: qcore::page::Do::Call { .. }, .. }).then(|| a.clone())).unwrap();
+        act(&mut v, call, &bus, None);
+        let Ok(Event::Tap { call, .. }) = rx.try_recv() else { panic!("没有调能力") };
+        assert_eq!(call.name, "book.search");
+        assert_eq!(call.args, serde_json::json!({ "q": "wang", "n": "3", "pin": "s3" }));
+        // 去别的页：打的字不留。
+        act(&mut v, Act::Go("book/shelf".into()), &bus, None);
+        assert!(v.fields.is_empty());
     }
 
     /// 页的每一样画一张（ADR 0062）：书架、目录、阅读页、叫出来的系统栏、登录、在等、出错。758×1024，电子纸的主题。

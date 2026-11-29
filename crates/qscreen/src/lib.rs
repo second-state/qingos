@@ -850,6 +850,8 @@ pub(crate) struct View {
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
     pub lists: std::collections::BTreeMap<String, view::ListState>,
+    /// 页上的输入框里人打的字（ADR 0062 第 27 条）。键是 app、页、输入框的名字。去别的页时清掉。
+    pub fields: std::collections::BTreeMap<String, String>,
     /// 系统的出口是「点屏最上面的一条」（`[screen] exit = "top"`，只有触摸屏的设备）。有菜单键的设备用键。
     pub exit_top: bool,
     /// 出口引出的层在屏上：盖上来的系统栏。
@@ -995,6 +997,7 @@ impl Default for View {
             market_req: Arc::new(|_| {}),
             flows: Default::default(),
             lists: Default::default(),
+            fields: Default::default(),
             exit_top: false,
             exit_up: false,
             status_tap: false,

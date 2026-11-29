@@ -346,6 +346,9 @@ pub enum Act {
     ListTurn { key: String, from: usize },
     /// 长文字的字号大一档（1）或小一档（-1）。系统的设置，存下。
     TextStep(i8),
+    /// 字和版面：行距换到第几档、字体换到第几个。
+    TextLead(usize),
+    TextFont(usize),
     /// 屏的亮度亮一点（1）或暗一点（-1）。
     Light(i8),
 }
@@ -493,6 +496,19 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(pages::SETTING_TEXT_STEP, &n.to_string()) {
                         eprintln!("[screen] 存字号：{e:#}");
+                    }
+                }
+            }
+        }
+        Act::TextLead(n) | Act::TextFont(n) => {
+            let lead = matches!(a, Act::TextLead(_));
+            let (cur, max, key) = if lead { (&mut v.text_lead, pages::TEXT_LEADS.len(), pages::SETTING_TEXT_LEAD) } else { (&mut v.text_font, pages::TEXT_FONTS.len(), pages::SETTING_TEXT_FONT) };
+            let n = n.min(max - 1);
+            if n != *cur {
+                *cur = n;
+                if let Some(s) = store {
+                    if let Err(e) = s.set_setting(key, &n.to_string()) {
+                        eprintln!("[screen] 存字和版面：{e:#}");
                     }
                 }
             }
@@ -3588,13 +3604,22 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
     let (title, rows): (&str, Vec<El>) = match v.page {
         Page::Index | Page::Apps => ("app", vec![]),
         Page::Reading => {
-            let (size, lead) = pages::TEXT_STEPS[v.text_step.min(pages::TEXT_STEPS.len() - 1)];
             let step = pick(format!("第 {} 档，共 {} 档", v.text_step + 1, pages::TEXT_STEPS.len()), format!("{} of {}", v.text_step + 1, pages::TEXT_STEPS.len()));
-            let sample = El::text("　　我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年。", TextStyle::new(fs_px(pages::dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify());
+            let sample = El::text("　　我家的后面有一个很大的园，相传叫作百草园。现在是早已并屋子一起卖给朱文公的子孙了，连那最末次的相见也已经隔了七八年。", pages::flow_style(v));
+            // 一行几个选项：现在的那个字是粗的、带框。
+            let choose = |b: &mut B, name: &'static str, items: Vec<(&'static str, Act)>, cur: usize| {
+                let now = items.get(cur).map(|(l, _)| tr(l).to_string()).unwrap_or_default();
+                let buttons = items.into_iter().enumerate().filter(|(i, _)| *i != cur).map(|(_, (l, a))| button_s(b.id(a), tr(l))).collect();
+                list_row(El::text(tr(name), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(now)), buttons)
+            };
+            let leads = choose(b, "行距", pages::TEXT_LEADS.iter().enumerate().map(|(i, (l, _))| (*l, Act::TextLead(i))).collect(), v.text_lead);
+            let fonts = choose(b, "字体", pages::TEXT_FONTS.iter().enumerate().map(|(i, (l, _))| (*l, Act::TextFont(i))).collect(), v.text_font);
             (
                 "字和版面",
                 vec![
                     list_row(El::text(tr("字号"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(step)), vec![button_s(b.id(Act::TextStep(-1)), tr("小一点")), button_s(b.id(Act::TextStep(1)), tr("大一点"))]),
+                    leads,
+                    fonts,
                     El::boxed(Surface::None, 0.0, sample).pad(Edges::xy(6.0, 18.0)).w(Len::Fill(1.0)),
                 ],
             )
@@ -6270,6 +6295,15 @@ mod tests {
         // 换字号以后一行放的字数变了：这一屏从原来那个字所在的那一行开始，段不变。
         assert!(evs.iter().all(|e| matches!(e, Event::Position { start, .. } if start.0 == second.0 && start.1 <= second.1)), "换字号不换地方：{evs:?}");
         act(&mut v, Act::TextStep(-1), &bus, None);
+        // 行距换成松的、字体换成黑体：也不换地方。越界的档数落在最后一档。
+        act(&mut v, Act::TextLead(2), &bus, None);
+        act(&mut v, Act::TextFont(9), &bus, None);
+        assert_eq!((v.text_lead, v.text_font), (2, pages::TEXT_FONTS.len() - 1));
+        let (_, _, evs) = frame(&mut v, &mut q, "20:14", "");
+        save(&q, "reader-loose-sans");
+        assert!(evs.iter().all(|e| matches!(e, Event::Position { start, .. } if start.0 == second.0 && start.1 <= second.1)), "换行距和字体不换地方：{evs:?}");
+        act(&mut v, Act::TextLead(pages::TEXT_LEAD_DEFAULT), &bus, None);
+        act(&mut v, Act::TextFont(0), &bus, None);
         // 去目录（叫出来的层里点的）：有上一层，页头有「回」。现在的那一章有记号。
         act(&mut v, Act::Do { app: "book".into(), d: qcore::page::Do::go("toc?book=0") }, &bus, None);
         let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");

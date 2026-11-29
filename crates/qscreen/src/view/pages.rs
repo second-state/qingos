@@ -480,6 +480,23 @@ pub(super) fn missing_page_el(v: &View, app: &str, b: &mut B, clock: &str) -> El
 pub(crate) const TEXT_STEPS: [(f32, f32); 6] = [(22.0, 42.0), (25.0, 47.0), (28.0, 52.0), (32.0, 58.0), (36.0, 64.0), (41.0, 72.0)];
 pub(crate) const TEXT_STEP_DEFAULT: usize = 2;
 pub(crate) const SETTING_TEXT_STEP: &str = "screen.text_step";
+/// 长文字的行距：紧、中、松。数是在字号那一档的行距上乘多少。
+pub(crate) const TEXT_LEADS: [(&str, f32); 3] = [("紧", 0.88), ("中", 1.0), ("松", 1.14)];
+pub(crate) const TEXT_LEAD_DEFAULT: usize = 1;
+pub(crate) const SETTING_TEXT_LEAD: &str = "screen.text_lead";
+/// 长文字的字体。只列镜像里带着的。
+pub(crate) const TEXT_FONTS: [(&str, qui::Font); 2] = [("宋体", qui::Font::Serif), ("黑体", qui::Font::Sans)];
+pub(crate) const SETTING_TEXT_FONT: &str = "screen.text_font";
+
+/// 长文字现在用什么字画：字号、行距、字体都是系统的设置（ADR 0062：app 不管排版）。
+pub(crate) fn flow_style(v: &View) -> TextStyle {
+    let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
+    let (_, k) = TEXT_LEADS[v.text_lead.min(TEXT_LEADS.len() - 1)];
+    let (_, font) = TEXT_FONTS[v.text_font.min(TEXT_FONTS.len() - 1)];
+    // 黑体的笔画比宋体粗：用常规的粗细。
+    let weight = if matches!(font, qui::Font::Serif) { 500 } else { 400 };
+    TextStyle::new(fs_px(dp(size)), ink()).font(font).weight(weight).leading(lead * k / size).justify()
+}
 
 fn has_long_text(n: &N) -> bool {
     match n {
@@ -904,8 +921,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
         N::LongText { name, paras, para, ch, title, .. } => {
             let key = flow_key(&p.from, &p.ref_, name);
             let anchor = v.flows.get(&key).map(|s| s.anchor).unwrap_or(FlowAnchor::Start(*para, *ch));
-            let (size, lead) = TEXT_STEPS[v.text_step.min(TEXT_STEPS.len() - 1)];
-            let st = TextStyle::new(fs_px(dp(size)), ink()).font(qui::Font::Serif).weight(500).leading(lead / size).justify();
+            let st = flow_style(v);
             let id = b.next_flow;
             b.next_flow += 1;
             b.flows.push((id, key.clone()));

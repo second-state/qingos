@@ -7,6 +7,9 @@
 #
 #   boot.sh [目录]        目录默认 /mnt/us/vp
 #   QING_DRY=1 boot.sh    只选槽、存次数、打印槽的名字，不跳（测试用）
+#   QING_AUTO=1 boot.sh   出厂系统开机时自己跑的那一次。有两种情况不跳，留在出厂系统（退出码 2）：
+#                         目录里有文件 STAY；两个槽的次数都用完了（连着起不来，再试只会一直重启）。
+#                         留下以后，人手动跑一次不带 QING_AUTO 的 boot.sh，次数才重置。
 D=${1:-/mnt/us/vp}
 ENV=$D/boot.env
 PATH=$PATH:/sbin:/usr/sbin
@@ -18,6 +21,11 @@ case "$BOOT_ORDER" in "a b"|"b a") ;; *) BOOT_ORDER="a b" ;; esac
 case "$A" in [0-3]) ;; *) A=3 ;; esac
 case "$B" in [0-3]) ;; *) B=3 ;; esac
 
+if [ -n "$QING_AUTO" ] && [ -e "$D/STAY" ]; then
+  echo "qing: 有 $D/STAY，留在出厂系统" >&2
+  exit 2
+fi
+
 has() { [ -f "$D/$1/boot.img" ] && [ -f "$D/$1/rootfs.cpio.gz" ]; }
 slot=
 for s in $BOOT_ORDER; do
@@ -27,6 +35,10 @@ for s in $BOOT_ORDER; do
   if [ "$s" = a ] && [ "$A" -gt 0 ]; then A=$((A-1)); slot=a; fi
   if [ "$s" = b ] && [ "$B" -gt 0 ]; then B=$((B-1)); slot=b; fi
 done
+if [ -z "$slot" ] && [ -n "$QING_AUTO" ]; then
+  echo "qing: 两个槽都连着起不来，留在出厂系统（a 剩 $A b 剩 $B）" >&2
+  exit 2
+fi
 if [ -z "$slot" ]; then
   # 两个槽的次数都用完了：都重置，从排第一的、文件齐的那个起（总要起一个）。
   A=3; B=3

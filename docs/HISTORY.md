@@ -1857,3 +1857,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `qing ota release` 认这种板子的镜像目录（`boot.img` 加 `rootfs.cpio.gz`）。
 - 真机上验了：0.1.0 升到 0.1.1；装一个坏的 0.1.2，三次起不来以后退回 0.1.1。QEMU 里验不了这条路（没有出厂系统）。
 - 没做：开机自己跑 `boot.sh`。升级后的重启现在由 Mac 起一次。
+
+## 2026-11-30 Kindle 开机自己进 QingOS
+
+- dragon 要设备开机就进 QingOS，不再每次从电脑上起。先做不写出厂分区的那一档：出厂系统开机后自己跳。
+- `image/board/kindlepw1/kexec/boot.sh` 加了自动模式（`QING_AUTO=1`）：有 `vp/STAY` 不跳；两个槽的次数都用完不跳，不重置。
+- 钩子 `kexec/auto.sh` 装成用户盘的 `usbnet/bin/emergency.sh`，USBNetwork 的开机任务会跑它。
+- 真机上验了三件：有 STAY 时留在出厂系统；去掉以后重启，QingOS 自己起来，次数回到 3；次数都是 0 时留在出厂系统。
+- 没验：dragon 关机以后按电源键开机这条路。没做：上电直接进 QingOS（要写 eMMC 的内核分区），QingOS 里「回出厂系统」的入口。
+- 做法和坑在 image/board/kindlepw1/README.md 的「开机自己进 QingOS」。

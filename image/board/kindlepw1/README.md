@@ -33,6 +33,23 @@
 - 系统跑满 20 秒，qinit 把这个槽的次数改回 3。起不来时看门狗复位，回出厂系统，`boot.sh` 再选一次。
 - 要有状态盘（`vp/state.img`）：有它用户盘才是可写的，才写得了槽。
 
+## 开机自己进 QingOS
+
+2026-11-30 在真机上验过。出厂系统开机后自己跑选槽的脚本，人不用从电脑上起。不写出厂的分区。
+
+- 钩子是 `kexec/auto.sh`，装成用户盘的 `usbnet/bin/emergency.sh`。USBNetwork 的开机任务在 volumd 起来以后先看这个文件，有就只跑它。
+- 钩子用 `QING_AUTO=1` 跑 `boot.sh`。从按重启到 QingOS 的调试线通，量到 73 秒；钩子在出厂系统开机后 13 到 36 秒时跑。
+- 有两种情况不跳，留在出厂系统：用户盘上有文件 `vp/STAY`；两个槽的次数都用完了（连着 6 次没跑满 20 秒）。
+- 留下以后，从电脑上跑一次 `kindle-boot.sh`（它不带 `QING_AUTO`），或者把 `vp/boot.env` 里的次数改回 3，才会再跳。
+- 钩子的输出在 `vp/auto.log`，只留最近一次。
+- 关掉：删 `usbnet/bin/emergency.sh`。
+- 钩子只在 `boot.sh` 认 `QING_AUTO` 时才跳。旧的 `boot.sh` 次数用完会重置再起，自动跑会一直重启。
+
+坑：
+- 没跳的时候钩子照原样起 USBNetwork。验「次数用完」那一次它没起来，出厂系统停在 U 盘模式，原因没查。这时在电脑上能直接改 `vp/boot.env`。
+- QingOS 里还没有「回出厂系统」的入口。调试版里用 telnet 建 `/us/vp/STAY` 再重启。
+- 出厂系统里的 `reboot` 在 `/sbin`，USBNetwork 的 ssh 里 `PATH` 没有它。
+
 ## 文件
 
 | 文件 | 是什么 |

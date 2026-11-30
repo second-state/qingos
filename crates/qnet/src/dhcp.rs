@@ -138,6 +138,16 @@ pub async fn serve(ifname: &str, me: Ipv4Addr, route: bool) -> Result<()> {
         };
         let out = build_reply(&buf[..n], reply, ip, me, route);
         sock.send_to(&out, SocketAddrV4::new(Ipv4Addr::BROADCAST, 68)).await.context("DHCP 发不出去")?;
+        // 配网热点上记一行：连上来的手机拿没拿到地址，日志里看得出来（11-27 板子上握手后数据不通，查不到卡在哪）。
+        if route {
+            let what = match reply {
+                OFFER_REPLY => "来要地址，给了",
+                ACK => "确认了",
+                _ => "要的地址不对，回了 NAK，该用",
+            };
+            let m: Vec<String> = mac.iter().map(|b| format!("{b:02x}")).collect();
+            eprintln!("[ap] DHCP：{} {what} {ip}", m.join(":"));
+        }
     }
 }
 

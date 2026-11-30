@@ -54,7 +54,11 @@ if [ -z "$slot" ]; then
 fi
 
 # 先写旁边的文件、刷盘，再改名：断电时读到的总是完整的一份。
-printf 'BOOT_ORDER="%s"\nBOOT_a_LEFT="%s"\nBOOT_b_LEFT="%s"\n' "$BOOT_ORDER" "$A" "$B" > "$ENV.new" && sync && mv "$ENV.new" "$ENV" && sync
+printf 'BOOT_ORDER="%s"\nBOOT_a_LEFT="%s"\nBOOT_b_LEFT="%s"\n' "$BOOT_ORDER" "$A" "$B" > "$ENV.new" && sync && mv "$ENV.new" "$ENV" && sync || {
+  # 次数存不下去：自动跑的时候不跳。不然坏的槽扣不到次数，设备会一直重启。
+  echo "qing: 存不了 $ENV" >&2
+  [ -n "$QING_AUTO" ] && exit 2
+}
 echo "qing: 起槽 $slot（BOOT_ORDER=$BOOT_ORDER a 剩 $A b 剩 $B）"
 [ -n "$QING_DRY" ] && { echo "$slot"; exit 0; }
 

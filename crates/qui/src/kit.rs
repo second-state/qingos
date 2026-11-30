@@ -616,6 +616,17 @@ pub fn key_cap(id: u32, label: &str, w: f32, h: f32, down: bool, small: bool) ->
         .id(id)
 }
 
+/// 画图标的功能键（退格）：灰的底，图标和字一样的颜色。
+pub fn key_glyph(id: u32, g: crate::Glyph, w: f32, h: f32) -> El {
+    let surface = if press() == Press::Raise { Surface::Raise } else { Surface::Tint(lo()) };
+    El::boxed(surface, radius_s() * 0.75, El::Icon { icon: crate::Icon::Glyph(g), d: 30.0, color: ink() })
+        .w(Len::Fill(w))
+        .h(Len::Px(h))
+        .main(Main::Center)
+        .cross(Cross::Center)
+        .id(id)
+}
+
 /// 整块键盘：数字一行，三行字母（或符号），底下一行。`id` 给每个键一个号。
 pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> El {
     keyboard_labeled(shift, symbols, ("空格", "完成"), id)
@@ -650,7 +661,7 @@ pub fn keyboard_sized(shift: bool, symbols: bool, labels: (&str, &str), key_h: f
     let shift_label = if crate::theme::current().pixel { "aA" } else { "⇧" };
     let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { shift_label }, 1.5, h, shift && !symbols, true)];
     r3.extend(chars(rows[2], upper, id));
-    r3.push(key_cap(id(Key::Backspace), "⌫", 1.5, h, false, true));
+    r3.push(key_glyph(id(Key::Backspace), crate::Glyph::Erase, 1.5, h));
     let r4 = vec![
         key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, h, symbols, true),
         key_cap(id(Key::Char('.')), ".", 1.0, h, false, false),

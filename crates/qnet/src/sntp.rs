@@ -3,6 +3,7 @@
 //! 设备没有电池供电的时钟，开机时的时间不可信。联网之后问一次时间服务器，算出本机时钟和真实时间的差，
 //! 把系统时钟拨过去。之后每小时再对一次。日志的时间戳、提醒的时间都靠它。
 //! 拨时钟要 root。不是 root（开发机）就只记下偏差，不拨。
+//! 拨准了也写进 RTC：下次开机内核从 RTC 读时间，不联网也准（电池放空、RTC 掉电时除外）。
 
 use anyhow::{bail, Context, Result};
 use std::net::SocketAddr;
@@ -80,6 +81,9 @@ pub async fn sync(servers: &[String], timeout: Duration) -> Result<TimeSync> {
                 Ok((offset, delay)) => {
                     let now = unix_now() + offset;
                     let clock_set = set_clock(now).is_ok();
+                    if clock_set {
+                        save_rtc(now);
+                    }
                     let r = TimeSync {
                         server: server.clone(),
                         offset_secs: offset,
@@ -101,6 +105,9 @@ pub async fn sync(servers: &[String], timeout: Duration) -> Result<TimeSync> {
 pub fn set_from_host(unix: f64) -> TimeSync {
     let offset = unix - unix_now();
     let clock_set = set_clock(unix).is_ok();
+    if clock_set {
+        save_rtc(unix);
+    }
     let r = TimeSync { server: "调试线上的电脑".into(), offset_secs: offset, delay_secs: 0.0, now_unix: unix, clock_set };
     *LAST.write().unwrap() = Some(r.clone());
     r
@@ -184,6 +191,66 @@ fn set_clock(unix: f64) -> Result<()> {
 #[cfg(not(target_os = "linux"))]
 fn set_clock(_unix: f64) -> Result<()> {
     bail!("只在 Linux 上拨时钟")
+}
+
+/// 把准的时间写进 RTC。写不进只说一次：UNO Q 的 RTC 只能读（设备树没有 allow-set-time），每小时都会失败。
+fn save_rtc(unix: f64) {
+    static SAID: std::sync::Once = std::sync::Once::new();
+    if let Err(e) = set_rtc(unix) {
+        SAID.call_once(|| eprintln!("[net] 时间没写进 RTC：{e:#}"));
+    }
+}
+
+/// Linux 的 `struct rtc_time`（linux/rtc.h），和 `struct tm` 的前九项一样。
+#[cfg(target_os = "linux")]
+#[repr(C)]
+struct RtcTime {
+    sec: libc::c_int,
+    min: libc::c_int,
+    hour: libc::c_int,
+    mday: libc::c_int,
+    mon: libc::c_int,
+    year: libc::c_int,
+    wday: libc::c_int,
+    yday: libc::c_int,
+    isdst: libc::c_int,
+}
+
+/// RTC 存 UTC：内核开机读它（RTC_HCTOSYS）当 UTC。只准到秒。
+#[cfg(target_os = "linux")]
+fn set_rtc(unix: f64) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    // RTC_SET_TIME = _IOW('p', 0x0a, struct rtc_time)
+    const RTC_SET_TIME: libc::c_ulong = 0x4024_700a;
+    let secs = unix.round() as libc::time_t;
+    // SAFETY: 全是整数的结构，全零是合法值；gmtime_r 只写 tm。
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    if unsafe { libc::gmtime_r(&secs, &mut tm) }.is_null() {
+        bail!("算不出 UTC 时间");
+    }
+    let rt = RtcTime {
+        sec: tm.tm_sec,
+        min: tm.tm_min,
+        hour: tm.tm_hour,
+        mday: tm.tm_mday,
+        mon: tm.tm_mon,
+        year: tm.tm_year,
+        wday: tm.tm_wday,
+        yday: tm.tm_yday,
+        isdst: 0,
+    };
+    let f = std::fs::File::open("/dev/rtc0").context("打不开 /dev/rtc0")?;
+    // SAFETY: rt 是本地变量，调用期间有效；大小和内核的 struct rtc_time 一样（9 个 int）。
+    if unsafe { libc::ioctl(f.as_raw_fd(), RTC_SET_TIME as _, &rt) } < 0 {
+        bail!("RTC_SET_TIME：{}", std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// 不是 Linux（开发机）：不碰 RTC。
+#[cfg(not(target_os = "linux"))]
+fn set_rtc(_unix: f64) -> Result<()> {
+    bail!("只在 Linux 上写 RTC")
 }
 
 #[cfg(test)]
@@ -270,5 +337,19 @@ mod live {
             .unwrap();
         eprintln!("{r:?}");
         assert!(r.offset_secs.abs() < 60.0, "本机时钟差得离谱：{}", r.offset_secs);
+    }
+
+    /// 真写一次 /dev/rtc0（写的是现在的时间），再从 sysfs 读回来比。要 root 和 RTC，默认不跑：
+    /// `docker run --privileged ... cargo test -p qnet -- --ignored rtc_takes_the_time`。
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn rtc_takes_the_time() {
+        let now = unix_now();
+        set_rtc(now).unwrap();
+        let rd = |f: &str| std::fs::read_to_string(format!("/sys/class/rtc/rtc0/{f}")).unwrap();
+        let back = rd("since_epoch").trim().parse::<f64>().unwrap();
+        eprintln!("RTC：{} {}", rd("date").trim(), rd("time").trim());
+        assert!((back - now).abs() <= 2.0, "RTC 是 {back}，写的是 {now}");
     }
 }

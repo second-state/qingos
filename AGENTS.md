@@ -67,6 +67,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.3 加电子纸驱动 mxc-epdc（主线没有，补丁取自 akemnade 的树），从出厂系统里经 kexec 起来，不写出厂的分区。
   电子纸、触摸、Wi‑Fi 芯片、eMMC、调试线都认到，QingOS 画出了页，微信读书 app 走到了扫码登录。小屏认电子纸：`[screen] panel = "epaper"`。
   在线升级也能用（两个槽在用户盘上，选槽的是出厂系统里的脚本，ota.rs 里叫 `Kexec`），真机上升级和退回都验过。
+  出厂系统开机后自己跳进 QingOS（11-30，钩子在用户盘上，连着起不来就留在出厂系统）。上电直接进 QingOS 还没做。
   没验的：人看屏和手指点屏、Wi‑Fi 连网、电池和电源键。现状和下一步在 vibepaper 的 AGENTS.md。调研在 docs/research/kindle-2026-11-28.md。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。

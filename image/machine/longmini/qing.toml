@@ -20,9 +20,10 @@ memory_mb = 64
 
 [screen]
 # 正面的 3.5 寸屏，横着装（dragon 看了实物）：画面 480×320。官网写 320×480，面板本身多半是竖的，驱动要转 90 度。
-# 板子上主线内核还驱动不了（接口是 SPI 还是 MIPI DSI、触摸芯片，要从设备树里查）：没有 /dev/dri，起不来就不画。
+# 屏是 MIPI DSI 的 ST77926，驱动在 board/musepipro/patches/0019 到 0025，2026-11-27 在板子上点亮了。
 # QEMU 里有：image/run.sh 用 QING_SCREEN=480x320 接一块一样大的。驱动补上以后，面板是竖的就加 rotate = 90。
 enabled = true
+rotate = 90                           # 面板是竖的（320×480），机身横着用。2026-11-27 在板子上看过，方向对
 device = "/dev/dri/card0"
 form = "desk"                         # 全画：卡、按钮、问人的大卡
 front_secs = 45

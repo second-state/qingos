@@ -91,8 +91,19 @@ fn main() {
 
     // 这次启动算不算成功：运行时跑满 20 秒没退就算。systemd-boot 的试次数计数靠这个清零，
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
+    // 看的是同一个运行时进程连着跑了 20 秒：起来就崩、两秒一重起的不算（2026-12-02 板子上没 key 时一直重起，却记了成功）。
     std::thread::spawn(|| {
-        sleep(Duration::from_secs(20));
+        let (mut pid, mut since) = (0, Instant::now());
+        loop {
+            sleep(Duration::from_secs(1));
+            let now = RUNTIME_PID.load(Ordering::SeqCst);
+            if now != pid {
+                (pid, since) = (now, Instant::now());
+            }
+            if pid != 0 && since.elapsed() >= Duration::from_secs(20) {
+                break;
+            }
+        }
         ensure_esp();
         bless_boot();
     });

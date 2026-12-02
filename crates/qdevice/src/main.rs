@@ -365,7 +365,15 @@ async fn main() -> Result<()> {
         cfg.console.code = qconsole::random_code();
     }
     let registry = qcore::Registry::new();
-    let model = qcore::model::from_config(&cfg.model)?;
+    // 起不来（多半是存着真模型、还没填 key：发布的镜像不带 key，ADR 0059）也要开机，不然屏上、控制台里都填不了。
+    // 先用假模型；屏上的状态行照样提醒没模型（下面的 no_model）。
+    let model = match qcore::model::from_config(&cfg.model) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[model] 模型起不来，先用假模型：{e:#}");
+            Arc::new(qcore::model::mock::MockModel) as Arc<dyn qcore::model::Model>
+        }
+    };
     let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), &keys, store.clone())?;
     let model = rt.model.clone();
     // 工作区（ADR 0054）：产品配置里写了才有。起不来不拦开机，只是没有那四个能力。

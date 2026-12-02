@@ -126,7 +126,7 @@ for f in m["files"]:
   say "要装 $product $version"
   local name path want size
   while read -r name path want size; do
-    say "  下 $name（$((size / 1048576)) MiB）"
+    say "  下 ${name}（$((size / 1048576)) MiB）"
     curl -fsSL "$URL/$path" -o "$t/$name" || die "下不了 $name"
     [ "$(sha "$t/$name")" = "$want" ] || die "$name 校验不对"
   done < <(tail -n +2 "$t/list")
@@ -163,7 +163,7 @@ for f in m["files"]:
     cmp -s <(dev "cat $ENV") "$t/env.hook" || die "钩子写进去的和要写的不一样"
   fi
   put_text 1 "$Q/mode"
-  say "装好了：$product $version。现在重启进 QingOS"
+  say "装好了：$product ${version}。现在重启进 QingOS"
   adb reboot
   say "屏上没配 Wi-Fi 时会开配网热点：手机连上它，照屏上写的打开网页，设 Wi-Fi，再在设置里填模型的 key。"
 }

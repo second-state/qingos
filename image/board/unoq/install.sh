@@ -122,7 +122,7 @@ fi
 cat > "$ENTRY" <<EOF
 ${SORT}
 version    $VERSION
-title      擎 qing（$SLOT）
+title      擎 qing（${SLOT}）
 linux      /qing/$SLOT/Image
 initrd     /qing/$SLOT/initramfs.cpio.gz
 devicetree /qing/$SLOT/$DTB
@@ -137,6 +137,6 @@ elif [ "${1:-}" = --default ]; then
   echo "default qing-*" >> "$ESP/loader/loader.conf"
   echo "装好了，以后默认进擎。"
 else
-  echo "装好了。重启，串口上的启动菜单里选“擎 qing（$SLOT）”；稳了再 --default。"
+  echo "装好了。重启，串口上的启动菜单里选“擎 qing（${SLOT}）”；稳了再 --default。"
 fi
 command -v bootctl >/dev/null && bootctl list 2>/dev/null | sed -n '1,40p' || true

@@ -1911,3 +1911,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 坑：人说话时屏换到「最近」那页。当前项目不能看 tab，只看项目页开着哪个；那页上按 B 先回项目页。
 - 验了：新的 `image/project-test.sh`（新建、改坏、退回上一版、玩着改）和 `image/build-test.sh` 都过；cargo test、clippy、两个 lint、demo-day。
 - 没验：真模型下改代码要几轮、回合预算够不够；真机。项目页只画在掌机那种家上，桌屏还没有入口。
+
+## 2026-12-04 镜像里带的 app 能探本网段
+
+- ADR 0064。给 wardmend-box 的局域网检查用：一个 app 要看家里有哪些设备、开着哪些端口。
+- 清单写 `lan_probe = true`。只有镜像里带的能写：装的时候拒，开机时 `/var/qing/apps` 里的也不认（开发者模式除外）。
+- 宿主函数 `net_info`、`arp_table`、`udp_exchange`、`tcp_probe`、`tcp_exchange`；`http` 多了 `insecure` 和 `redirect: false`。只连本网段的私有地址。
+- 收发在 `qnet::probe`，查请求和记日志在 `qmcp::probe`。日志只写探了几个目标，不写内容。设置的应用页能关掉。
+- qapp 跟着加了包装和 `Event::Probe`，在 qingos-sdk 的分支 `claude/lan-probe`，还没推。
+- 验了：cargo test（474 个）、qmcp 带 wasm-compile 的端到端、clippy、两个 lint；新的 `image/probe-test.sh` 在 QEMU 里 11 项都过。
+- 没验：真机（Long Mini）上的家庭网络；/20 那么大的网段扫一遍要多久。

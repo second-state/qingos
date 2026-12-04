@@ -1411,6 +1411,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "probe-test"
+version = "0.1.0"
+dependencies = [
+ "qapp",
+]
+
+[[package]]
 name = "proc-macro2"
 version = "1.0.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1445,7 +1452,7 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1559,7 +1566,7 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1639,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "serde",
  "serde_json",

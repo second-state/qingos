@@ -61,6 +61,10 @@ impl McpProcess {
             if spec.background && spec.listen != 0 {
                 app.set_background();
             }
+            // 探本网段（ADR 0064）：只有镜像里带的 app 写得进来（装的时候查）。
+            if spec.lan_probe {
+                app.set_lan_probe();
+            }
             // 整屏的 app 先停着：屏把它打开到前台才跑（ADR 0030 第 5 条）。普通的 app 现在就跑：写了 listen 的开端口。
             app.pause(full_screen);
             if full_screen {

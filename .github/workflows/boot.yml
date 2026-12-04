@@ -4,6 +4,7 @@ on: [push, pull_request]
 jobs:
   mac:
     # 开发机模拟器在 Mac 上也得能编（Dragon 在 Mac 上跑 demo-day.sh）：只 check，不开 QEMU。
+    # qinit、qmotion 只在设备上跑，用 Linux 专有的接口：不在 Mac 上编。下面 boot 任务的 cargo test 编它们。
     runs-on: macos-latest
     permissions:
       contents: write
@@ -24,7 +25,7 @@ jobs:
             git checkout -q --orphan ci-logs && git rm -rq --cached . && git add -f check.log && git commit -qm "mac check log $(date -u +%FT%TZ)" && git push -qf origin ci-logs
             exit 1
           }
-      - run: cargo test -p qcore # qapp 在 qingos-sdk 仓库里测，这里它只是 git 依赖
+      - run: cargo test -p qcore # qapp 在 qingos-sdk 里，那边测
   boot:
     runs-on: ubuntu-latest
     steps:

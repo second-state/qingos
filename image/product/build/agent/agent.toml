@@ -1,0 +1,4 @@
+# 只给验收用的 agent 包（image/project-test.sh）：提示词借仓库的 agent/，多一个新项目的模板（ADR 0063 第 6 条）。
+name = "build-test"
+version = "2026.12.04"
+host = "2026-11-22"

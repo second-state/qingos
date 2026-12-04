@@ -22,7 +22,7 @@ const SYSTEM: &[(&str, Section)] = &[
 ];
 
 /// 回合上下文的段。
-const TURN: &[(&str, Section)] = &[("now", now), ("screen", screen), ("recent", recent), ("dated", dated)];
+const TURN: &[(&str, Section)] = &[("now", now), ("screen", screen), ("project", project), ("recent", recent), ("dated", dated)];
 
 fn identity(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
     let (device, user) = (m.cfg.device.name.as_str(), m.cfg.user.name.as_str());
@@ -93,6 +93,12 @@ fn screen(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
         p.push_str(&format!("- {}\n", l.chars().take(80).collect::<String>()));
     }
     Some(p)
+}
+
+/// 当前项目（ADR 0063 第 6、7 条）：人开着项目页或者在玩这个项目编出来的 app。人说的改动指它。
+fn project(_: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
+    let dir = crate::project::current()?;
+    Some(format!("当前项目是工作区里的 {dir}。人说要改什么，就是改这个项目：改它的代码，改完用 qing.build 编。\n"))
 }
 
 /// 最近做过的事：“上次那家”“那个提醒”指的是什么，模型自己能对上。从全文记录里读（docs/adr/0023）。
@@ -181,6 +187,6 @@ mod tests {
     #[test]
     fn the_order_of_sections_is_pinned() {
         assert_eq!(SYSTEM.iter().map(|s| s.0).collect::<Vec<_>>(), ["identity", "rules", "skills", "briefing", "memory", "context", "facts"]);
-        assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "recent", "dated"]);
+        assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "project", "recent", "dated"]);
     }
 }

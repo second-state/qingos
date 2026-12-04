@@ -1900,6 +1900,18 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：新的 `image/build-test.sh`（`MACHINE=handheld PRODUCT=build` 的镜像，对 fakeweb 里的假登录、假编译服务）全过；cargo test、两个 lint、demo-day。
 - 没验：真的 vibeplay-api（`/v1/build` 还没写）。
 
+## 2026-12-04 项目页和玩着改
+
+- ADR 0063 的第 6、7 条。项目页是系统页：产品配置写了 `[projects]`、又有工作区才有，页上叫什么归产品。
+- 当前项目：屏定，交给 `qcore::project`。项目页上开着的那个，或者在玩的 app 是它编出来的。回合上下文里写一句。
+- 一轮的进度走总线 `Event::Progress`：大脑发「在想」，工作区改文件发「在改」，`qing.build` 发「在编」「没编过」「装好了」。
+- 上一版：每轮第一次改当前项目以前，工作区把它拷进 `.prev/`。「退回上一版」换回去，再编、装。
+- 新建：从产品 agent 包的 `new-project/` 起，目录叫 app1、app2……，`{{name}}` 换成目录名。
+- 玩着改：`qing.build` 装好时把 app 和目录的对应存进 `/var/qing/projects.json`。在玩这样的 app 时一轮开始，盖一层，游戏停着；装好了收起。
+- 坑：人说话时屏换到「最近」那页。当前项目不能看 tab，只看项目页开着哪个；那页上按 B 先回项目页。
+- 验了：新的 `image/project-test.sh`（新建、改坏、退回上一版、玩着改）和 `image/build-test.sh` 都过；cargo test、clippy、两个 lint、demo-day。
+- 没验：真模型下改代码要几轮、回合预算够不够；真机。项目页只画在掌机那种家上，桌屏还没有入口。
+
 ## 2026-12-04 main 上的两个旧问题：边界检查和 qcaps 的测试
 
 - `boundary-lint.py` 报的 4 处：重启的两句提示写了「存好游戏」，改成系统的词「先存档」，英文去掉 game。

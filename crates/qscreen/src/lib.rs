@@ -1640,6 +1640,9 @@ impl Face {
                                 // 守门人在问、没出选中框：A 是确认，B 是取消（ADR 0030）。机身上的键，算实体键。
                                 // 不先让人用十字键选：选中框会从页上第一个按钮起，可能是问话卡上面别的卡。
                                 body3.press(if down & input::KEY_A != 0 { qcore::Button::A } else { qcore::Button::C });
+                            } else if v.ring == Some(RingState::Listening) && v.full.is_none() && v.sys == Sys::None && down & input::KEY_B != 0 {
+                                // 在听的页上按 B：不听了（底下的按键行写着）。
+                                view::act(&mut v, view::Act::AskBack, &bus3, None);
                             } else if v.calling.is_some() && v.sys == Sys::None && down & input::KEY_B != 0 {
                                 // 叫人的那层上按 B：接着玩。
                                 view::act(&mut v, view::Act::CallBack, &bus3, None);

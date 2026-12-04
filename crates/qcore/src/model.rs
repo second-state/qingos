@@ -289,7 +289,7 @@ pub struct ModelService {
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
-    /// 设备的语言，识别时告诉后端：不告诉它就自己猜，短句会猜成别的语言（2026-10-27 板子上把一句认成了丹麦语）。
+    /// 识别时告诉后端说的是哪种话（`[model] listen_language`，没写就是界面的语言）：不告诉它就自己猜，短句会猜成别的语言（2026-10-27 板子上把一句认成了丹麦语）。空的是不告诉。
     language: String,
 }
 
@@ -346,7 +346,11 @@ impl ModelService {
             private: Default::default(),
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
-            language: cfg.device.language.clone(),
+            language: match cfg.model.listen_language.as_str() {
+                "" => cfg.device.language.clone(),
+                "auto" => String::new(),
+                l => l.to_string(),
+            },
         })
     }
 

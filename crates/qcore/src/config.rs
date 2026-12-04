@@ -772,7 +772,7 @@ fn default_memory_mb() -> u64 {
 pub struct Device {
     /// 设备上 agent 的名字，也是日志里的 `agent:<name>`。
     pub name: String,
-    /// 界面和识别用的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。
+    /// 界面的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。识别时也告诉后端是这种话，除非 `[model] listen_language` 另写了。
     pub language: String,
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
     /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。
@@ -859,6 +859,10 @@ pub struct ModelCfg {
     /// 一次回答最多多少 token（ADR 0053）。到了就截断，大脑让模型重来或者接着说。
     /// 只有 Anthropic 的接口要这个数；OpenAI 兼容的不发，用对方的默认值。
     pub max_tokens: u32,
+    /// 识别时告诉后端说的是哪种话：`zh`、`en`；`auto` 是不告诉，让后端自己认。
+    /// 空着跟界面的语言走。界面和说话的语言可能不一样：12-04 VibePlay 的掌机是英文界面，人说中文，被认成了英文。
+    /// 不告诉也有坑：短句会认成别的语言（10-27 认成过丹麦语）。产品知道用的人说什么话，就写死。
+    pub listen_language: String,
 }
 
 /// 一个角色用的后端，按顺序试。配置里写一个名字或者一串都行。
@@ -922,6 +926,7 @@ impl BackendCfg {
             reach: Default::default(),
             max_tokens: main.max_tokens,
             budget: main.budget.clone(),
+            listen_language: main.listen_language.clone(),
         }
     }
 }
@@ -978,6 +983,7 @@ impl Default for ModelCfg {
             reach: Default::default(),
             budget: BudgetCfg::default(),
             max_tokens: 2048,
+            listen_language: String::new(),
         }
     }
 }

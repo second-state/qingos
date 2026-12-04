@@ -211,6 +211,9 @@ impl AudioProcess {
                             bus.emit(Event::Sleep)
                         }
                         Some("mixer") => eprintln!("[audio] 声卡 {} 的混音器：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
+                        // 录音卡的混音器设上了：插上时内核可能把音量留在最小，看得出到底设没设上。
+                        Some("capture_mixer") => eprintln!("[audio] 声卡 {} 的录音混音器设好了：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
+                        Some("tuned") => eprintln!("[audio] 麦克风调了：增益 {} dB，门限 {:.4}，录音混音器 {}", v["gain_db"], v["threshold"].as_f64().unwrap_or(0.0), v["capture_mixer"]),
                         // 放着话时多响：给画布 app 的嘴（ADR 0058）。
                         Some("level") => qcore::canvas::set_level(v["v"].as_f64().unwrap_or(0.0) as f32),
                         Some("said") => bus.emit(Event::Said),
@@ -221,7 +224,7 @@ impl AudioProcess {
                             v["took_ms"]
                         ),
                         Some("ready") => eprintln!(
-                            "[audio] 就绪：麦克风 {}，音箱 {}。按 A 说话",
+                            "[audio] 就绪：麦克风 {}，音箱 {}",
                             v["mic"].as_str().unwrap_or("?"),
                             v["speaker"].as_str().unwrap_or("?")
                         ),
@@ -299,6 +302,7 @@ impl AudioProcess {
                         Ok(Event::CallMute(on)) => json!({ "cmd": "mute", "on": on }),
                         Ok(Event::Answered { asks }) => json!({ "cmd": "follow", "open": asks }),
                         Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
+                        Ok(Event::MicTune { gain_db, threshold, capture_mixer }) => json!({ "cmd": "tune", "gain_db": gain_db, "threshold": threshold, "capture_mixer": capture_mixer }),
                         // 人取消了在听（或追问窗口自己过了）：不再录，录了一半的不要。
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),

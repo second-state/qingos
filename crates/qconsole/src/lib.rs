@@ -437,10 +437,17 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("POST", "/api/audio") => {
             // 音频进程用哪块声卡：{"alsa":"1,0","capture":"1,0","mixer":[]}；{"reset":true} 回到 qing.toml。重启生效。
+            // 调麦克风：{"gain_db":40,"threshold":0.02,"capture_mixer":["名字=值"]}。马上生效，也存下来。
             let body: Value = req.json().unwrap_or(Value::Null);
             let r = set_audio(&inner.deps.store, &body);
             Response::json(match r {
-                Ok(()) => json!({"ok":true,"restart":true}),
+                Ok(tune) => {
+                    let restart = ["alsa", "capture", "mixer", "reset"].iter().any(|k| !body[*k].is_null());
+                    if let Some(ev) = tune {
+                        inner.deps.bus.emit(ev);
+                    }
+                    json!({"ok":true,"restart":restart})
+                }
                 Err(e) => json!({"ok":false,"error":e.to_string()}),
             })
             .write(&mut sock)
@@ -1267,6 +1274,16 @@ pub fn overlay_settings(cfg: &mut Config, store: &Store) {
             cfg.audio.mixer = m;
         }
     }
+    // 麦克风调的三样：控制台 /api/audio 存的，盖过 qing.toml。调麦克风不用重出镜像。
+    if let Some(v) = store.setting("audio.capture_mixer").ok().flatten().and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()) {
+        cfg.audio.capture_mixer = v;
+    }
+    if let Some(v) = store.setting("audio.gain_db").ok().flatten().and_then(|v| v.parse::<f32>().ok()) {
+        cfg.audio.gain_db = v;
+    }
+    if let Some(v) = store.setting("audio.threshold").ok().flatten().and_then(|v| v.parse::<f32>().ok()) {
+        cfg.audio.threshold = Some(v);
+    }
     if let Some(v) = store.setting("audio.volume").ok().flatten().and_then(|v| v.parse::<u32>().ok()) {
         cfg.audio.volume = v.min(100);
     }
@@ -1355,13 +1372,27 @@ fn settings_json(inner: &Inner) -> Value {
 }
 
 /// 存音频进程用哪块声卡（`audio.alsa`、`audio.capture`、`audio.mixer`）。设备写 `card,dev` 或 auto；空值 = 照 qing.toml。
-fn set_audio(store: &qcore::store::Store, body: &Value) -> Result<()> {
+/// 也存麦克风调的三样（`audio.gain_db`、`audio.threshold`、`audio.capture_mixer`）：回一个事件，给音频进程马上用。
+fn set_audio(store: &qcore::store::Store, body: &Value) -> Result<Option<Event>> {
     if body["reset"].as_bool() == Some(true) {
-        for k in ["audio.alsa", "audio.capture", "audio.mixer"] {
+        for k in ["audio.alsa", "audio.capture", "audio.mixer", "audio.gain_db", "audio.threshold", "audio.capture_mixer"] {
             store.set_setting(k, "")?;
         }
-        return Ok(());
+        return Ok(None);
     }
+    let gain_db = match &body["gain_db"] {
+        Value::Null => None,
+        v => Some(v.as_f64().filter(|d| (-20.0..=60.0).contains(d)).ok_or_else(|| anyhow::anyhow!("gain_db 是 -20 到 60 的数"))? as f32),
+    };
+    let threshold = match &body["threshold"] {
+        Value::Null => None,
+        v => Some(v.as_f64().filter(|t| *t > 0.0 && *t < 1.0).ok_or_else(|| anyhow::anyhow!("threshold 是 0 到 1 之间的数"))? as f32),
+    };
+    let capture_mixer = match &body["capture_mixer"] {
+        Value::Null => None,
+        Value::Array(a) => Some(a.iter().map(|v| v.as_str().filter(|s| s.contains('=')).map(str::to_string).ok_or_else(|| anyhow::anyhow!("capture_mixer 是一串 名字=值"))).collect::<Result<Vec<_>>>()?),
+        _ => anyhow::bail!("capture_mixer 是一串 名字=值"),
+    };
     let device = |k: &str| -> Result<Option<String>> {
         match body.get(k) {
             None | Some(Value::Null) => Ok(None),
@@ -1392,7 +1423,16 @@ fn set_audio(store: &qcore::store::Store, body: &Value) -> Result<()> {
     if let Some(m) = mixer {
         store.set_setting("audio.mixer", &serde_json::to_string(&m)?)?;
     }
-    Ok(())
+    if let Some(d) = gain_db {
+        store.set_setting("audio.gain_db", &d.to_string())?;
+    }
+    if let Some(t) = threshold {
+        store.set_setting("audio.threshold", &t.to_string())?;
+    }
+    if let Some(m) = &capture_mixer {
+        store.set_setting("audio.capture_mixer", &serde_json::to_string(m)?)?;
+    }
+    Ok((gain_db.is_some() || threshold.is_some() || capture_mixer.is_some()).then_some(Event::MicTune { gain_db, threshold, capture_mixer }))
 }
 
 /// 存一个设置项。返回要不要重启才生效（能力在单独的进程里跑的时候）。
@@ -1501,6 +1541,23 @@ mod tests {
         let ev = event_json(&Event::Card(small)).unwrap();
         assert!(ev["card"]["data"].is_string());
         assert!(without_image(ev)["card"]["data"].is_null());
+    }
+
+    /// 控制台调麦克风：回一个事件给音频进程马上用，也存下来开机叠上；写错的不收；只调麦克风不用重启。
+    #[test]
+    fn mic_tune_is_live_and_saved() {
+        let store = qcore::store::Store::in_memory().unwrap();
+        let ev = set_audio(&store, &json!({"gain_db": 40, "capture_mixer": ["Mic Capture Volume=6144"]})).unwrap();
+        assert!(matches!(ev, Some(Event::MicTune { gain_db: Some(g), threshold: None, capture_mixer: Some(ref m) }) if g == 40.0 && m.len() == 1));
+        set_audio(&store, &json!({"threshold": 0.01})).unwrap();
+        let mut cfg = Config::default();
+        overlay_settings(&mut cfg, &store);
+        assert_eq!((cfg.audio.gain_db, cfg.audio.threshold), (40.0, Some(0.01)));
+        assert_eq!(cfg.audio.capture_mixer, vec!["Mic Capture Volume=6144".to_string()]);
+        assert!(set_audio(&store, &json!({"gain_db": 90})).is_err());
+        assert!(set_audio(&store, &json!({"threshold": 2})).is_err());
+        assert!(set_audio(&store, &json!({"capture_mixer": ["没有等号"]})).is_err());
+        assert!(set_audio(&store, &json!({"alsa": "1,0"})).unwrap().is_none(), "换声卡不发事件，要重启");
     }
 
     /// 控制台换声卡：存下来，开机叠到配置上；写错的不收；reset 回到 qing.toml。

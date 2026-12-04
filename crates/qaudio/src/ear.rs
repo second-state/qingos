@@ -189,6 +189,11 @@ impl Ear {
         self.deadline = self.clock + secs(self.cfg.answer_secs);
     }
 
+    /// 改断句的门限（控制台调麦克风时）。
+    pub fn set_threshold(&mut self, t: f32) {
+        self.cfg.threshold = t;
+    }
+
     /// 嘴在说话的时候不断句（没有回声消除，别听自己）。停了以后再聋一小会儿，等回声过去。
     pub fn set_speaking(&mut self, speaking: bool) {
         if self.echo_free {

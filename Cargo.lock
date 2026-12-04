@@ -1452,7 +1452,7 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#6d3654256cf06f746085c1df7a275610e6822ba5"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1566,7 +1566,7 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#6d3654256cf06f746085c1df7a275610e6822ba5"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1646,7 +1646,7 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#6d3654256cf06f746085c1df7a275610e6822ba5"
+source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
 dependencies = [
  "serde",
  "serde_json",

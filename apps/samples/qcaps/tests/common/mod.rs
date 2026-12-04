@@ -32,6 +32,7 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         stick: String::new(),
         screen: String::new(),
         frame: String::new(),
+        canvas: false,
         uid: None,
         env: Default::default(),
         events: vec![],

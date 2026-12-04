@@ -38,7 +38,7 @@ enabled = true                       # 只放声音：游戏的音调。QEMU 里
 mic = false                          # 开机时当没有麦克风：屏上不画卡流入口、模型和声音的图标、灯环状态
 mic_plug = true                      # 麦克风是插上的（真机只有 USB 声卡能录音）：开上了才画说话的东西，拔了收起
 # 真机的 USB 声卡（AB13X）插上时麦克风音量最小，耳机麦克风本身也小。产品的机型照卡写：
-# capture_mixer = ["Mic Capture Volume=6144"]   # 8191 录音会出 I/O 错
+# capture_mixer = ["Mic Capture Volume=6144"]   # 别设 8191：内核缓存里是 8191、卡里是 0，写了不生效
 # gain_db = 30
 command = "/bin/qaudio"
 alsa = "auto"

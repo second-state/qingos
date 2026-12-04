@@ -1881,7 +1881,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - VibePlay 要在掌机上说话做游戏（它的 ADR 0002）。系统这头写成 ADR 0063，先做前三条，编译和登录还没做。
 - 音频：机型配置的 `[audio]` 加 `mic_plug`、`capture_mixer`、`gain_db`、`threshold`。麦克风开上和断了时运行时发 `Event::Mic`，屏跟着画出或收起说话的东西。
 - 读到第一块声音才算麦克风开上。QEMU 的 virtio-snd 录音端开得了、一读就错，以前两秒一开一断。
-- 录音卡的混音器先设再开：7.3 的内核认 USB 声卡时试音量，可能留在最大，AB13X 最大时录音出 I/O 错。
+- 录音卡的混音器先设再开：7.3 的内核认 USB 声卡时试音量，最后把卡留在最小，缓存里却记着 8191。
+  所以 AB13X 别设 8191：和缓存一样，内核不往卡里写，卡停在最小。
 - 说话键：`[screen] talk = "r2"`，按下等于点一下旋钮。这个键不给游戏。参考机型 handheld 写了，QEMU 里键盘的 R 当 R2。
 - 内核（rg34xxsp）：`SND_USB_AUDIO=y`、Landlock、seccomp；ROCKNIX 的 OTG 主机补丁（`linux-patches/0004`）加 `qing-rg34xx-sp-usb.dtsi`，PI16 由 VBUS 稳压器管。
   AB13X 的 quirk 不用打：7.3 不再藏起 sticky 的音量控件。

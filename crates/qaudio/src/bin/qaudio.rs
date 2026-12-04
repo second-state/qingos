@@ -682,7 +682,7 @@ fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32) -> mpsc::Receive
                 let opened = alsa::parse_spec(&spec, Direction::Capture)
                     .context("没有采集设备")
                     .and_then(|(card, dev)| {
-                        // 先设再开：内核认 USB 声卡时试音量，可能留在最大（AB13X 最大时录音出 I/O 错）。
+                        // 先设再开：内核认 USB 声卡时试音量，可能把卡留在最小（AB13X 就是），一开录就要是设好的音量。
                         if !mixer.is_empty() {
                             set_mixer(card, &mixer);
                         }

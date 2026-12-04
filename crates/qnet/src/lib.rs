@@ -20,6 +20,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod lan;
 pub mod modem;
+pub mod probe;
 pub mod sntp;
 pub mod ws;
 #[cfg(target_os = "linux")]

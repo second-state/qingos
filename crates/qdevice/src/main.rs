@@ -257,6 +257,12 @@ async fn main() -> Result<()> {
     boot("状态盘", true);
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
+    // 人在设置里关掉的探本网段（ADR 0064 第 6 条）：app 起来之前读好。
+    for a in qcore::apps::installed(&qcore::apps::AppDirs::default()).into_iter().filter(|a| a.lan_probe) {
+        if store.setting(&qcore::apps::probe_setting_key(&a.name)).ok().flatten().as_deref() == Some("off") {
+            qcore::apps::set_probe_off(&a.name, true);
+        }
+    }
     // 整屏 app 问的语言：app 起来之前定好。屏上改了，屏再告诉它（`Ready::set_lang`）。
     qmcp::full::set_lang(&cfg.device.language);
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。

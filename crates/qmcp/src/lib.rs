@@ -18,6 +18,7 @@ pub mod isolate;
 pub mod lan;
 pub mod listen;
 pub mod mcu;
+pub mod probe;
 pub mod project;
 pub mod audio;
 pub mod server;

@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+// USB‑C 当主机：插 USB 声卡录音（板载 codec 没有录音）。照 ROCKNIX 的 0152-rg35xx-2024-enable-usb-otg，
+// 配合 linux-patches/0004（phy0 切到主机时开 VBUS）。ROCKNIX 里这样插 USB 声卡往外供电正常（2026-12-04）。
+// 没上过板。要看的：PI16 现在由 VBUS 稳压器管，不插东西时是低。
+// 以前用 gpio-hog 钉 PI16 低，十字键和 A B X Y 全不管用（qing-rg34xx-sp-power.dtsi 的注释）。上板先看键。
+
+/ {
+	reg_usb0_vbus: regulator-usb0-vbus {
+		compatible = "regulator-fixed";
+		enable-active-high;
+		gpio = <&pio 8 16 GPIO_ACTIVE_HIGH>; /* PI16：高 = 往外供 5 V */
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		regulator-name = "usb0-vbus";
+		vin-supply = <&reg_boost>;
+	};
+};
+
+// 主线写的是 peripheral（只做 gadget）。otg：ID 脚拉低时 phy0 切到 EHCI0/OHCI0。
+&usbotg {
+	dr_mode = "otg";
+};
+
+&usbphy {
+	usb0_id_det-gpios = <&pio 8 4 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>; /* PI4 */
+	usb0_vbus_power-supply = <&usb_power>;
+	usb0_vbus-supply = <&reg_usb0_vbus>;
+};

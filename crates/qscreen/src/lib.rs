@@ -144,8 +144,12 @@ pub struct Options {
     pub home_full: bool,
     /// 机型改的键码（名字 → evdev 键码），盖过默认的表。
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
+    /// 说话键（`[screen] talk`）：游戏键的名字，按一下开始听，断句后停。空的是没有。
+    pub talk: String,
     /// 机型有麦克风（qing.toml 的 `[audio] mic`）。没有就不画卡流入口、模型和声音的图标、灯环状态。
     pub mic: bool,
+    /// 麦克风是插上的（`[audio] mic_plug`）：`mic` 跟着音频进程报的开没开变（[`Event::Mic`]）。
+    pub mic_plug: bool,
     /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
     pub tabs: bool,
     /// 系统的出口是点屏最上面的一条（`[screen] exit = "top"`，ADR 0062 第 6 条）。
@@ -759,6 +763,8 @@ pub(crate) struct View {
     pub home_full: bool,
     /// 机型有麦克风。没有就不画说话的东西。
     pub mic: bool,
+    /// 麦克风是插上的：`mic` 跟着插拔变。
+    pub mic_plug: bool,
     /// 画「家 / 卡流 / 设置」那排入口。
     pub tabs: bool,
     /// 设置首页列哪几项。空着全列。
@@ -950,6 +956,7 @@ impl Default for View {
             calling: None,
             home_full: false,
             mic: true,
+            mic_plug: false,
             tabs: true,
             settings: Vec::new(),
             has_factory: true,
@@ -1190,6 +1197,7 @@ impl Face {
             v.appearance = themes.appearance;
             v.home_full = opts.home_full;
             v.mic = opts.mic;
+            v.mic_plug = opts.mic_plug;
             v.tabs = opts.tabs;
             v.exit_top = opts.exit_top;
             v.status_tap = opts.status_tap;
@@ -1226,6 +1234,9 @@ impl Face {
         }
         for name in input::set_keys(&opts.keys) {
             eprintln!("[screen] 机型配置的键名 {name} 不认得，不用");
+        }
+        if !input::set_talk(&opts.talk) {
+            eprintln!("[screen] 说话键 {} 不认得，不用", opts.talk);
         }
         for d in input::start_buttons(gtx) {
             eprintln!("[screen] 按键状态 {d}");
@@ -1298,6 +1309,13 @@ impl Face {
                                 continue;
                             }
                             Gesture::Chord(_) => continue,
+                            // 说话键：和点一下旋钮一样，没在听就开始听，在听就是说完了。麦克风没插上不管。
+                            Gesture::Talk => {
+                                if v.mic {
+                                    bus2.emit(Event::KnobClick);
+                                }
+                                continue;
+                            }
                             // 右摇杆推一下：系统界面上翻一页。游戏开着、没叠菜单层时不管（游戏以后自己读摇杆）。
                             Gesture::Scroll(d) => {
                                 if v.full.is_none() || v.full_menu {
@@ -1427,7 +1445,7 @@ impl Face {
                             Gesture::Power if v.asleep => v.asleep = false,
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => view::menu_key(&mut v, &bus2),
-                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) => {}
+                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) | Gesture::Talk => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -1850,6 +1868,7 @@ impl Face {
                             }
                         }
                         Event::Mute(m) => v.muted = m,
+                        Event::Mic(open) if v.mic_plug => v.mic = open,
                         Event::Halt => v.sys = Sys::Halted,
                         Event::Resume => {
                             if v.sys == Sys::Halted {

@@ -90,6 +90,18 @@ impl AudioProcess {
             args.push("--mixer".into());
             args.push(m.clone());
         }
+        for m in &cfg.capture_mixer {
+            args.push("--capture-mixer".into());
+            args.push(m.clone());
+        }
+        if let Some(t) = cfg.threshold {
+            args.push("--threshold".into());
+            args.push(t.to_string());
+        }
+        if cfg.gain_db != 0.0 {
+            args.push("--gain-db".into());
+            args.push(cfg.gain_db.to_string());
+        }
         args.push("--volume".into());
         args.push(cfg.volume.to_string());
         if cfg.barge {
@@ -137,6 +149,11 @@ impl AudioProcess {
                     };
                     note_device(&v);
                     match v["event"].as_str() {
+                        Some("device") if v["which"] == "mic" => {
+                            let open = v["open"].as_bool().unwrap_or(false);
+                            eprintln!("[audio] 麦克风{}", if open { "开了" } else { "没了" });
+                            bus.emit(Event::Mic(open));
+                        }
                         Some("heard") => {
                             if let Some(t) = v["text"].as_str() {
                                 bus.emit(Event::Heard(t.to_string()));

@@ -1137,6 +1137,14 @@ pub struct AudioCfg {
     pub mixer: Vec<String>,
     /// 喇叭音量 0..100。旋钮转了存在设置 `audio.volume` 里，开机叠上来。
     pub volume: u32,
+    /// 录音卡每次开上以后设的混音器控件，`名字=值`。USB 声卡插上时麦克风音量常是最小（掌机的 AB13X 要 `Mic Capture Volume=6144`）。
+    pub capture_mixer: Vec<String>,
+    /// 多响算有人说话（均方根，满刻度 1）。不写用 0.02，或环境变量 `QING_VAD_THRESHOLD`。
+    pub threshold: Option<f32>,
+    /// 麦克风的数字增益（dB）。麦克风本身小时放大；0 是不放大。
+    pub gain_db: f32,
+    /// 麦克风是插上的（USB 声卡）：屏上画不画说话的东西看它现在开没开，`mic` 只管开机时还没开的那一会儿。
+    pub mic_plug: bool,
     /// 机型有没有麦克风（一种能力，ADR 0020）。false 时屏上不画说话的东西：卡流入口、模型和声音的图标、灯环状态（机型 game）。
     /// 音频进程照样起，只放声音：没有说话的入口，就没人叫它听。
     pub mic: bool,
@@ -1156,6 +1164,10 @@ impl Default for AudioCfg {
             alsa: None,
             capture: None,
             mixer: Vec::new(),
+            capture_mixer: Vec::new(),
+            threshold: None,
+            gain_db: 0.0,
+            mic_plug: false,
             volume: 100,
             mic: true,
             barge: false,
@@ -1323,6 +1335,8 @@ pub struct ScreenCfg {
     /// 系统的出口（ADR 0062 第 6 条）：不要系统栏的页上，人怎么叫出系统栏。
     /// "top"：点屏最上面的一条（只有触摸屏的设备）。空着：菜单键。两样都没有的设备不给不要系统栏的页。
     pub exit: String,
+    /// 说话键：`keys` 里的一个名字（掌机写 r2）。按一下开始听，断句后停，再按一下是说完了。这个键不给游戏。空着没有。
+    pub talk: String,
     /// 状态栏能不能点。能点时点了进设置。归产品定。
     pub status_tap: bool,
     /// 家上画不画状态栏（钟、电量、网络）。按坐标摆满屏的家默认不画。
@@ -1399,6 +1413,7 @@ impl Default for ScreenCfg {
             keys: Default::default(),
             tabs: true,
             exit: String::new(),
+            talk: String::new(),
             status_tap: false,
             status_bar: false,
             idle_home_secs: 60,

@@ -35,6 +35,7 @@
 //!
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
+//! 麦克风太小（掌机的 USB 耳机）：`--capture-mixer 名字=值` 在录音卡每次开上时设，`--gain-db` 放大样本，`--threshold` 改门限。
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 //! 给了 `--barge`（插话，ADR 0024）：麦克风的声音先消掉回声再给耳朵，说话时也断句。设备在说话时人开口了，
 //! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
@@ -65,6 +66,12 @@ struct Args {
     capture: Option<String>,
     /// 声卡开好以后要设的混音器控件：`名字=值`。
     mixer: Vec<String>,
+    /// 录音卡每次开上以后要设的混音器控件（USB 声卡插上时麦克风音量常是最小）。
+    capture_mixer: Vec<String>,
+    /// 多响算有人说话；没给用 `EarConfig` 的默认。
+    threshold: Option<f32>,
+    /// 麦克风的数字增益（dB）：麦克风本身太小时放大。
+    gain_db: f32,
     /// 喇叭音量 0..100。
     volume: u32,
     realtime: bool,
@@ -81,6 +88,9 @@ fn parse_args() -> Args {
         alsa: None,
         capture: None,
         mixer: Vec::new(),
+        capture_mixer: Vec::new(),
+        threshold: None,
+        gain_db: 0.0,
         volume: 100,
         realtime: false,
         call_fd: None,
@@ -94,12 +104,15 @@ fn parse_args() -> Args {
             "--alsa" => a.alsa = it.next(),
             "--capture" => a.capture = it.next(),
             "--mixer" => a.mixer.extend(it.next()),
+            "--capture-mixer" => a.capture_mixer.extend(it.next()),
+            "--threshold" => a.threshold = it.next().and_then(|v| v.parse().ok()),
+            "--gain-db" => a.gain_db = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
                 std::process::exit(0);
             }
             _ => {}
@@ -187,7 +200,10 @@ fn gain_of(volume: u32) -> f32 {
 
 fn main() -> Result<()> {
     let args = parse_args();
-    let ear_cfg = EarConfig::default();
+    let mut ear_cfg = EarConfig::default();
+    if let Some(t) = args.threshold {
+        ear_cfg.threshold = t;
+    }
     let threshold = ear_cfg.threshold;
     let mut ear = Ear::new(ear_cfg);
     // 边说边交：运行时的识别后端会边听边认就用，不会就不管（ADR 0024）。
@@ -237,7 +253,7 @@ fn main() -> Result<()> {
             t0: Instant::now(),
             realtime: args.realtime,
         },
-        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone())),
+        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone(), args.capture_mixer.clone(), args.gain_db)),
         _ => Mic::None,
     };
 
@@ -654,7 +670,9 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
 
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
 /// USB 声卡什么时候插上都行，拔了再插也行：打不开就两秒试一次，一直试；读断了也两秒后重开。
-fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
+/// 每次开上都设一遍 `mixer`：USB 声卡插上时控件回到出厂的值。样本乘上 `gain_db` 的增益，削顶在 ±1。
+fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32) -> mpsc::Receiver<Vec<f32>> {
+    let gain = 10f32.powf(gain_db / 20.0);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut watch = Watch::new("麦克风", Instant::now() + BOOT_GRACE);
@@ -663,7 +681,13 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
                 // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
                 let opened = alsa::parse_spec(&spec, Direction::Capture)
                     .context("没有采集设备")
-                    .and_then(|(card, dev)| open_any(card, dev, Direction::Capture, CAPTURE_TRIES))
+                    .and_then(|(card, dev)| {
+                        // 先设再开：内核认 USB 声卡时试音量，可能留在最大（AB13X 最大时录音出 I/O 错）。
+                        if !mixer.is_empty() {
+                            set_mixer(card, &mixer);
+                        }
+                        open_any(card, dev, Direction::Capture, CAPTURE_TRIES)
+                    })
                     .and_then(|mut p| p.start().map(|_| p));
                 match opened {
                     Ok(p) => break p,
@@ -675,12 +699,12 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
                     }
                 }
             };
-            if let Some(what) = watch.opened() {
-                emit(json!({ "event": "error", "what": what }));
-            }
             let native = pcm.rate == SAMPLE_RATE;
             let frames = pcm.period_frames as usize;
             let mut buf = vec![0i16; frames * pcm.channels as usize];
+            // 读到第一块才算开上：有的录音端开得了、一读就错（QEMU 的 virtio-snd 没有录音后端）。
+            // 开了就算的话，麦克风两秒一开一断，插上的麦克风的屏跟着来回变。
+            let mut got = false;
             loop {
                 let n = match pcm.read(&mut buf) {
                     Ok(n) => n,
@@ -689,26 +713,44 @@ fn open_capture(spec: String) -> mpsc::Receiver<Vec<f32>> {
                         break;
                     }
                 };
+                if !got {
+                    got = true;
+                    if let Some(what) = watch.opened() {
+                        emit(json!({ "event": "error", "what": what }));
+                    }
+                }
                 let ch = pcm.channels as usize;
                 let mono: Vec<f32> = buf[..n * ch]
                     .chunks(ch)
                     .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
                     .collect();
-                let out = if native {
+                let mut out = if native {
                     mono
                 } else {
                     wav::resample(&mono, pcm.rate, SAMPLE_RATE)
                 };
+                amplify(&mut out, gain);
                 if tx.send(out).is_err() {
                     return;
                 }
             }
             drop(pcm);
-            watch.lost(Instant::now());
+            if got {
+                watch.lost(Instant::now());
+            }
             std::thread::sleep(RETRY);
         }
     });
     rx
+}
+
+/// 数字增益：乘上 `gain`，削顶在 ±1。
+fn amplify(s: &mut [f32], gain: f32) {
+    if gain != 1.0 {
+        for x in s {
+            *x = (*x * gain).clamp(-1.0, 1.0);
+        }
+    }
 }
 
 /// 声卡打不开时隔多久再试。
@@ -1032,8 +1074,21 @@ fn set_mixer(card: u32, mixer: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{game_in, game_take, Game, Watch, GAME_MAX};
+    use super::{amplify, game_in, game_take, Game, Watch, GAME_MAX};
     use std::time::{Duration, Instant};
+
+    /// 数字增益：30 dB 把 -60 dBFS 的话放到 -30 dBFS 上下，太响的削顶。
+    #[test]
+    fn gain_amplifies_and_clips() {
+        let g = 10f32.powf(30.0 / 20.0);
+        let mut s = [0.001, -0.001, 0.5, -0.5];
+        amplify(&mut s, g);
+        assert!((s[0] - 0.0316).abs() < 0.001 && (s[1] + 0.0316).abs() < 0.001);
+        assert_eq!(&s[2..], &[1.0, -1.0]);
+        let mut same = [0.3];
+        amplify(&mut same, 1.0);
+        assert_eq!(same, [0.3]);
+    }
 
     /// 游戏的声音：进来的帧排着，取的时候不够补静音；排太多扔掉旧的。
     #[test]

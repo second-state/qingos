@@ -5,6 +5,7 @@
 #include "sun50i-h700-anbernic-rg35xx-sp.dts"
 #include "qing-rg34xx-sp-input.dtsi"
 #include "qing-rg34xx-sp-power.dtsi"
+#include "qing-rg34xx-sp-usb.dtsi"
 
 / {
 	model = "Anbernic RG34XX-SP";

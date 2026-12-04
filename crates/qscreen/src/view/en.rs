@@ -202,6 +202,7 @@ fn english(s: &str) -> Option<&'static str> {
         "正在重启" => "Restarting",
         "重启" => "Restart",
         "系统更新" => "System update",
+        "系统和升级" => "System and updates",
         "检查" => "Check",
         "升级" => "Update",
         "以后" => "Later",

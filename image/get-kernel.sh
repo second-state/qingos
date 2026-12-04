@@ -23,6 +23,8 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CONFIG=$HERE/kernel.config
 # shellcheck source=kernel-version.sh
 . "$HERE/kernel-version.sh"
+# shellcheck source=kernel-inputs.sh
+. "$HERE/kernel-inputs.sh"
 VERSION=${KERNEL_VERSION:-$QING_LINUX_TAG}
 SRC=${KERNEL_SRC:-$HERE/out/linux}   # 源码树放在 qingos 的 image/out 下，不跟着输出目录走（QING_OUT）
 mkdir -p "$OUT"
@@ -41,8 +43,8 @@ switch_version() {
 
 if [ "${ARCH:-}" = arm64 ]; then
   DTB=qrb2210-arduino-imola.dtb
-  if [ -f "$OUT/Image" ] && [ -f "$OUT/$DTB" ]; then
-    echo "   已有 $OUT/Image（删掉它就会重做）"
+  if [ -f "$OUT/$DTB" ] && kernel_fresh "$OUT/Image" "$HERE/board/unoq" "$HERE/kernel-version.sh"; then
+    echo "   已有 $OUT/Image，编它的文件没变"
     exit 0
   fi
   # 源码树和 x86 的那份并排放在 image/out 下，不跟着输出目录走（输出目录是 image/out/unoq）。
@@ -106,14 +108,15 @@ if [ "${ARCH:-}" = arm64 ]; then
       echo "   设备树 $name 没编出来：" >&2; head -5 "$OUT/$name.dtc.log" >&2; exit 1
     fi
   done
+  kernel_stamp "$OUT/Image" "$HERE/board/unoq" "$HERE/kernel-version.sh"
   echo "   Image $(du -h "$OUT/Image" | cut -f1)，$DTB $(du -h "$OUT/$DTB" | cut -f1)"
   exit 0
 fi
 
 
 if [ "${ARCH:-}" = armv7 ]; then
-  if [ -f "$OUT/zImage" ]; then
-    echo "   已有 $OUT/zImage（删掉它就会重做）"
+  if kernel_fresh "$OUT/zImage" "$CONFIG" "$HERE/kernel-armv7.config" "$HERE/kernel-version.sh"; then
+    echo "   已有 $OUT/zImage，编它的文件没变"
     exit 0
   fi
   SRC=$(realpath -m "$SRC")
@@ -141,12 +144,14 @@ if [ "${ARCH:-}" = armv7 ]; then
   echo "   编译（-j$JOBS）"
   make -s -C "$SRC" O="$B" -j"$JOBS" zImage
   cp "$B/arch/arm/boot/zImage" "$OUT/zImage"
+  kernel_stamp "$OUT/zImage" "$CONFIG" "$HERE/kernel-armv7.config" "$HERE/kernel-version.sh"
   echo "   zImage $(du -h "$OUT/zImage" | cut -f1)，$(grep -c '=y' "$B/.config") 个选项"
   exit 0
 fi
 
-if [ -f "$OUT/vmlinuz" ]; then
-  echo "   已有 $OUT/vmlinuz（删掉它就会重做）"
+# QING_KERNEL 给的是现成的内核，不按输入判断。
+if [ -f "$OUT/vmlinuz" ] && { [ -n "${QING_KERNEL:-}" ] || kernel_fresh "$OUT/vmlinuz" "$CONFIG" "$HERE/kernel-version.sh"; }; then
+  echo "   已有 $OUT/vmlinuz，编它的文件没变"
   exit 0
 fi
 
@@ -191,4 +196,5 @@ JOBS=${JOBS:-$(nproc)}
 echo "   编译（-j$JOBS）"
 make -s -C "$SRC" -j"$JOBS" bzImage
 cp "$SRC/arch/x86/boot/bzImage" "$OUT/vmlinuz"
+kernel_stamp "$OUT/vmlinuz" "$CONFIG" "$HERE/kernel-version.sh"
 echo "   vmlinuz $(du -h "$OUT/vmlinuz" | cut -f1)，$(grep -c '=y' "$SRC/.config") 个选项"

@@ -83,7 +83,8 @@ echo "== 四、玩着改：说「改一下」"
 sleep 3
 say '改一下'
 check "盖上玩着改的那一层" wait_for "\[project\] 盖上玩着改的那一层：app1" 20
-check "编好换了新版" wait_for "\[build\] app1（源码 [0-9]* 字节）编好了：rocks updated" 60
+# 串口上两行会插在一起：这句在守门人的日志和屏上的流里各有一份，认哪份都行。
+check "编好换了新版" wait_for "编了 app1：updated" 60
 check "收起那一层" wait_for "\[project\] 收起玩着改的那一层：app1" 10
 printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
 # QEMU 开着时盘上的东西还在日志里没落盘：关了机再读。

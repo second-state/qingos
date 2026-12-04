@@ -4405,6 +4405,7 @@ pub(crate) fn power_tick(v: &mut View) {
 /// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
 pub(crate) fn install_ask_open(v: &mut View, title: String) {
     if matches!(v.sys, Sys::None | Sys::PowerAsk { .. } | Sys::InstallAsk { .. }) {
+        eprintln!("[screen] 屏上问装不装：{title}");
         v.sys = Sys::InstallAsk { title, until: Instant::now() + INSTALL_ASK_FOR };
         v.focus = None;
     } else {

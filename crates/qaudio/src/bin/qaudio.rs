@@ -16,7 +16,7 @@
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
 //!   {"event":"hangup","id":9,"secs":31.5}                              通话结束了（没有音箱时多一个 "heard"：对方的声音存成的文件）
 //!   {"event":"capture_mixer","card":1,"controls":["…=6144"]}           录音卡的混音器设上了（值和卡变了才说）
-//!   {"event":"tuned","gain_db":40,"threshold":0.02,"capture_mixer":null}  照 tune 调好了
+//!   {"event":"tuned","gain_db":40,"threshold":0.02,"silence_secs":0.9,"capture_mixer":null}  照 tune 调好了
 //!
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
@@ -25,7 +25,7 @@
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
-//!   {"cmd":"tune","gain_db":40,"threshold":0.02,"capture_mixer":["Mic Capture Volume=6144"]}
+//!   {"cmd":"tune","gain_db":40,"threshold":0.02,"silence_secs":0.9,"capture_mixer":["Mic Capture Volume=6144"]}
 //!                                            调麦克风（控制台设的），马上生效。没写或 null 的项不变
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"record","id":7}                  给 app 录一段（ADR 0018）：在听的不听了，叮一声开始录，不断句，最长 60 秒
@@ -76,6 +76,8 @@ struct Args {
     threshold: Option<f32>,
     /// 麦克风的数字增益（dB）：麦克风本身太小时放大。
     gain_db: f32,
+    /// 停多久算一句说完（秒）；没给用 `EarConfig` 的默认。
+    silence_secs: Option<f32>,
     /// 喇叭音量 0..100。
     volume: u32,
     realtime: bool,
@@ -95,6 +97,7 @@ fn parse_args() -> Args {
         capture_mixer: Vec::new(),
         threshold: None,
         gain_db: 0.0,
+        silence_secs: None,
         volume: 100,
         realtime: false,
         call_fd: None,
@@ -110,13 +113,14 @@ fn parse_args() -> Args {
             "--mixer" => a.mixer.extend(it.next()),
             "--capture-mixer" => a.capture_mixer.extend(it.next()),
             "--threshold" => a.threshold = it.next().and_then(|v| v.parse().ok()),
+            "--silence-secs" => a.silence_secs = it.next().and_then(|v| v.parse().ok()),
             "--gain-db" => a.gain_db = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
                 std::process::exit(0);
             }
             _ => {}
@@ -228,6 +232,9 @@ fn main() -> Result<()> {
     let mut ear_cfg = EarConfig::default();
     if let Some(t) = args.threshold {
         ear_cfg.threshold = t;
+    }
+    if let Some(s) = args.silence_secs {
+        ear_cfg.min_silence_secs = s;
     }
     let mut threshold = ear_cfg.threshold;
     let mut ear = Ear::new(ear_cfg);
@@ -394,11 +401,14 @@ fn main() -> Result<()> {
                             b.set_threshold(threshold);
                         }
                     }
+                    if let Some(s) = cmd["silence_secs"].as_f64().filter(|s| *s > 0.0 && *s <= 3.0) {
+                        ear.set_silence_secs(s as f32);
+                    }
                     if let Some(list) = cmd["capture_mixer"].as_array() {
                         *tune.mixer.lock().unwrap() = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
                         tune.mixer_changed.store(true, Ordering::Relaxed);
                     }
-                    emit(json!({ "event": "tuned", "gain_db": cmd["gain_db"], "threshold": threshold, "capture_mixer": cmd["capture_mixer"] }));
+                    emit(json!({ "event": "tuned", "gain_db": cmd["gain_db"], "threshold": threshold, "silence_secs": cmd["silence_secs"], "capture_mixer": cmd["capture_mixer"] }));
                 }
                 Some("sleep") => ear.sleep(),
                 Some("record") => {

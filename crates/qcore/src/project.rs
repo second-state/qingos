@@ -39,6 +39,8 @@ pub enum Step {
     Installed(String),
     /// 这一轮完了，没编。
     Idle,
+    /// 这一轮出错停了：给人看的原因（`Round::failed`）。
+    Stopped(String),
 }
 
 impl Step {

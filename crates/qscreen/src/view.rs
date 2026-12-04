@@ -7421,6 +7421,7 @@ mod tests {
             outcome: "说：记下了，明天八点半提醒妈妈吃降压药。".into(),
             took_ms: 2300,
             background: false,
+            failed: None,
         });
         v.expanded = Some("家庭助手".into());
         cases.push(("settings-agents", v.clone()));
@@ -8391,9 +8392,23 @@ mod tests {
         act(&mut v, Act::ProjectResume, &Bus::new(), None);
         projects::progress(&mut v, "app1".into(), Step::Editing);
         assert!(!projects::layer_on(&v));
-        projects::round_end(&mut v);
+        projects::round_end(&mut v, None);
         assert_eq!(v.projects.steps["app1"].0, Step::Idle, "这一轮没编");
         projects::progress(&mut v, "app1".into(), Step::Thinking);
         assert!(projects::layer_on(&v));
+        // 一轮出错停了：收起那一层，项目页写原因，不再叫人按键说的那句只在不忙时画。
+        projects::round_end(&mut v, Some("连不上模型"));
+        assert!(!projects::layer_on(&v));
+        v.full = None;
+        act(&mut v, Act::Projects(Some(P::One("app1".into()))), &Bus::new(), None);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:15", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("这一轮没做完：连不上模型") && text.contains("说出要怎么改"), "{text}");
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:16", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("在想") && !text.contains("说出要怎么改"), "在想时不叫人说：{text}");
     }
 }

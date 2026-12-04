@@ -2103,7 +2103,7 @@ impl Face {
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
                         Event::Progress { dir, step } => view::projects::progress(&mut v, dir, step),
                         Event::Round(r) => {
-                            view::projects::round_end(&mut v);
+                            view::projects::round_end(&mut v, r.failed.as_deref());
                             v.part = false;
                             v.rounds.push_front(r);
                             v.rounds.truncate(5);

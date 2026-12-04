@@ -194,6 +194,11 @@ impl Ear {
         self.cfg.threshold = t;
     }
 
+    /// 停多久算一句说完。下一段起用新的。
+    pub fn set_silence_secs(&mut self, s: f32) {
+        self.cfg.min_silence_secs = s;
+    }
+
     /// 嘴在说话的时候不断句（没有回声消除，别听自己）。停了以后再聋一小会儿，等回声过去。
     pub fn set_speaking(&mut self, speaking: bool) {
         if self.echo_free {
@@ -443,6 +448,26 @@ mod tests {
         feed(&mut ear, &quiet(1.0));
         assert_eq!(ear.follow(false), vec![EarEvent::Sleep], "回答不是问话：念完就不听了");
         assert!(!ear.is_listening());
+    }
+
+    /// 句中停 0.7 秒：默认 0.5 秒切成两句，放到 0.9 秒是一句。
+    #[test]
+    fn longer_silence_keeps_a_paused_sentence_whole() {
+        let mut audio = loud(1.0);
+        audio.extend(quiet(0.7));
+        audio.extend(loud(1.0));
+        audio.extend(quiet(1.5));
+        let count = |ear: &mut Ear| feed(ear, &audio).iter().filter(|e| matches!(e, EarEvent::Recorded(_))).count();
+        let mut ear = Ear::new(EarConfig::default());
+        ear.wake();
+        assert_eq!(count(&mut ear), 1, "默认 0.5 秒：停 0.7 秒就断句，第二半等回答时听不到");
+        let mut ear = Ear::new(EarConfig::default());
+        ear.set_silence_secs(0.9);
+        ear.wake();
+        let mut got = feed(&mut ear, &audio);
+        got.retain(|e| matches!(e, EarEvent::Recorded(_)));
+        let [EarEvent::Recorded(seg)] = got.as_slice() else { panic!("{got:?}") };
+        assert!(seg.len() as f32 / SAMPLE_RATE as f32 > 2.5, "两半在一句里");
     }
 
     /// 回答一直没来（没认出来、出错）：等够了回去不听。不在等回答时 follow 不管用。

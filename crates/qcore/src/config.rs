@@ -1153,6 +1153,8 @@ pub struct AudioCfg {
     pub threshold: Option<f32>,
     /// 麦克风的数字增益（dB）。麦克风本身小时放大；0 是不放大。
     pub gain_db: f32,
+    /// 停多久算一句说完（秒）。不写用 0.5；说话慢、句中常停顿的人（掌机上做东西）放到 0.8 到 1.0。
+    pub silence_secs: Option<f32>,
     /// 麦克风是插上的（USB 声卡）：屏上画不画说话的东西看它现在开没开，`mic` 只管开机时还没开的那一会儿。
     pub mic_plug: bool,
     /// 机型有没有麦克风（一种能力，ADR 0020）。false 时屏上不画说话的东西：卡流入口、模型和声音的图标、灯环状态（机型 game）。
@@ -1177,6 +1179,7 @@ impl Default for AudioCfg {
             capture_mixer: Vec::new(),
             threshold: None,
             gain_db: 0.0,
+            silence_secs: None,
             mic_plug: false,
             volume: 100,
             mic: true,

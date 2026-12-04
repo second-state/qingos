@@ -117,7 +117,7 @@ pub(crate) fn progress(v: &mut View, dir: String, step: Step) {
     // 在玩这个项目编出来的 app：盖上那一层，游戏停着。装好、这一轮没编：收起，新的 app 照常打开。
     let playing = v.full.as_ref().is_some_and(|(a, _)| dir_of_app(v, a).as_deref() == Some(dir.as_str()));
     match &step {
-        Step::Installed(_) | Step::Idle => {
+        Step::Installed(_) | Step::Idle | Step::Stopped(_) => {
             if v.projects.layer.as_deref() == Some(dir.as_str()) {
                 eprintln!("[project] 收起玩着改的那一层：{dir}");
                 v.projects.layer = None;
@@ -135,11 +135,11 @@ pub(crate) fn progress(v: &mut View, dir: String, step: Step) {
     v.projects.steps.insert(dir, (step, Instant::now()));
 }
 
-/// 大脑想完了一轮：还停在「在想」「在改」的项目，这一轮没编。
-pub(crate) fn round_end(v: &mut View) {
+/// 大脑想完了一轮：还停在「在想」「在改」的项目，这一轮没编；这一轮出错停了的，写原因。
+pub(crate) fn round_end(v: &mut View, failed: Option<&str>) {
     let open: Vec<String> = v.projects.steps.iter().filter(|(_, (s, _))| matches!(s, Step::Thinking | Step::Editing)).map(|(d, _)| d.clone()).collect();
     for d in open {
-        progress(v, d, Step::Idle);
+        progress(v, d, failed.map_or(Step::Idle, |w| Step::Stopped(w.into())));
     }
 }
 
@@ -182,6 +182,13 @@ fn step_line(s: &Step) -> (String, qui::Color) {
         Step::Failed(_) => (pick("没编过", "The build failed").into(), red()),
         Step::Installed(_) => (pick("编好了，装上了", "Built and installed").into(), green()),
         Step::Idle => (pick("这一轮没编", "Not built this round").into(), ink2()),
+        Step::Stopped(why) => {
+            let why_en = match why.as_str() {
+                "连不上模型" => "can't reach the model",
+                _ => "something went wrong",
+            };
+            (pick(format!("这一轮没做完：{why}"), format!("This round stopped: {why_en}")), red())
+        }
     }
 }
 
@@ -276,7 +283,10 @@ fn one(v: &View, b: &mut B, dir: &str, status: El, landscape: bool) -> El {
     }
     let app = v.projects.apps.get(dir).cloned().or(row.app.clone());
     let running = app.as_ref().filter(|a| (v.full_apps)().iter().any(|(n, _)| n == *a));
-    rows.push(El::text(talk_hint(v), TextStyle::new(fs_body(), ink2())));
+    // 还在做时不叫人说：上面写着「在想」，下面再叫人按键说，两句对不上。
+    if !step.as_ref().is_some_and(Step::busy) {
+        rows.push(El::text(talk_hint(v), TextStyle::new(fs_body(), ink2())));
+    }
     rows.push(El::vfill());
     let mut buttons = Vec::new();
     if let Some(a) = running {

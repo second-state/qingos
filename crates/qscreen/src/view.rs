@@ -224,6 +224,8 @@ pub enum Act {
     Resume,
     /// 卸一个后装的 app。立刻停。
     Uninstall(String),
+    /// 关掉（true）、打开一个 app 的探本网段（ADR 0064 第 6 条）。
+    LanProbe(String, bool),
     /// 开一个整屏 app（ADR 0030）。
     OpenFull(String),
     /// 进集市的一页；None 是回家（ADR 0037 第 8 条）。
@@ -685,6 +687,15 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     eprintln!("[screen] 收回权限：{e:#}");
                 }
             }
+        }
+        Act::LanProbe(name, off) => {
+            if let Some(s) = store {
+                if let Err(e) = s.set_setting(&qcore::apps::probe_setting_key(&name), if off { "off" } else { "on" }) {
+                    eprintln!("[screen] 存探本网段的开关：{e:#}");
+                }
+            }
+            qcore::apps::set_probe_off(&name, off);
+            eprintln!("[probe] {name} {}", if off { "人关掉了探本网段" } else { "人打开了探本网段" });
         }
         Act::Forget(id) => {
             if let Some(s) = store {
@@ -1500,6 +1511,8 @@ pub struct PageData {
     pub facts: Vec<(i64, String, String, String)>,
     /// 装着的 app：名字、标题、一行说明、能不能卸。
     pub apps: Vec<(String, String, String, bool)>,
+    /// 写了 lan_probe 的 app：名字、人关掉了没有（ADR 0064 第 6 条）。
+    pub probes: Vec<(String, bool)>,
     /// 模型后端：名字、一行说明、在哪（图标）。
     pub backends: Vec<(String, String, Glyph)>,
     /// 角色 → 后端。
@@ -1554,6 +1567,7 @@ impl PageData {
                 d.layouts.push((a.name.clone(), a.title_in(lang), name, l.for_app(&a.name)));
             }
         }
+        d.probes = installed.iter().filter(|a| a.lan_probe).map(|a| (a.name.clone(), qcore::apps::probe_off(&a.name))).collect();
         d.apps = installed
             .into_iter()
             .map(|a| {
@@ -1567,6 +1581,15 @@ impl PageData {
                 // 写了 listen 的：局域网上的设备能连进来（ADR 0035 第 8 条）。
                 if a.listen != 0 {
                     meta.push(pick("在局域网上等别人连进来", "Waits for connections on the local network").to_string());
+                }
+                // 写了 lan_probe 的：探本网段（ADR 0064 第 6 条）。人关掉了也写出来。
+                if a.lan_probe {
+                    let line = if qcore::apps::probe_off(&a.name) {
+                        pick("探本网段的设备和端口（关着）", "Probes devices and ports on the local network (off)")
+                    } else {
+                        pick("探本网段的设备和端口", "Probes devices and ports on the local network")
+                    };
+                    meta.push(line.to_string());
                 }
                 // 写了 background 的：不在前台也收（ADR 0042 第 6 条）。
                 if a.background {
@@ -3724,7 +3747,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             // 关机走电源键那个问话；重启点一次问一句，再点才做。都先替游戏存档。
             if v.home_full {
                 let (line, right) = if v.restart_ask {
-                    ("存好游戏，现在重启。", vec![button_s(b.id(Act::Restart(false)), tr("取消")), button_s(b.id(Act::Restart(true)), tr("重启"))])
+                    ("存好进度，现在重启。", vec![button_s(b.id(Act::Restart(false)), tr("取消")), button_s(b.id(Act::Restart(true)), tr("重启"))])
                 } else {
                     ("重启或关机", vec![button_s(b.id(Act::Restart(true)), tr("重启")), button_s(b.id(Act::PowerAsk), tr("关机"))])
                 };
@@ -3838,6 +3861,9 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                             (false, true) => vec![button_s(b.id(Act::Uninstall(name.clone())), tr("卸载"))],
                             (false, false) => vec![],
                         };
+                        if let Some((_, off)) = d.probes.iter().find(|(n, _)| n == name).filter(|_| !asking) {
+                            right.insert(0, button_s(b.id(Act::LanProbe(name.clone(), !off)), tr(if *off { "打开探测" } else { "关掉探测" })));
+                        }
                         if fulls.contains(name) && !asking {
                             right.insert(0, button_s(b.id(Act::OpenFull(name.clone())), tr("打开")));
                         }
@@ -4487,7 +4513,7 @@ fn update_ask(v: &View, b: &mut B, landscape: bool) -> El {
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button(b.id(Act::UpdateLater), tr("取消")), El::Space(24.0, 0.0), button_accent(b.id(Act::UpgradeDone(true)), tr("现在重启")), El::fill()]),
         El::Space(0.0, 24.0),
-        El::text(tr("重启前存好游戏。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
+        El::text(tr("重启前存好进度。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
     right_column(h1(tr(if u.urgent { "紧急修复" } else { "系统更新" })), None, content, landscape)

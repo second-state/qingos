@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-unknown-linux-musl
+          targets: aarch64-unknown-linux-musl,wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
           key: aarch64
@@ -23,7 +23,7 @@ jobs:
         with:
           path: image/out/linux-unoq
           key: kernel-unoq-${{ hashFiles('image/kernel-version.sh', 'image/board/unoq/versions.sh', 'image/board/unoq/*.config', 'image/board/unoq/patches/*') }}
-      - run: mkdir -p image/out/unoq && ARCH=arm64 image/build.sh 2>&1 | tee image/out/unoq/build.log
+      - run: set -o pipefail; mkdir -p image/out/unoq && ARCH=arm64 image/build.sh 2>&1 | tee image/out/unoq/build.log
       - name: 升级包的清单（控制台「升级」要它）
         run: cd image/out/unoq && sha256sum Image initramfs.cpio.gz qrb2210-arduino-imola.dtb qrb2210-arduino-imola-host.dtb qrb2210-arduino-imola-screen.dtb > SHA256SUMS
       - name: 同一个内核和 initramfs 先在 QEMU virt 里开机

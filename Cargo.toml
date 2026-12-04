@@ -19,6 +19,7 @@ members = [
     "crates/qui",
     "crates/full-block",
     "crates/full-echo",
+    "crates/probe-test",
     "crates/full-color",
 ]
 

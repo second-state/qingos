@@ -2,7 +2,7 @@
 # 给系统功能的验收用：没有触摸、十字键选按钮、整屏 app、集市、附近、卡上的游戏和 Wi‑Fi（image/game-test.sh 这几个）。
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   QING_SCREEN=720x480 ARCH=arm64 image/run.sh      # 屏和真机一样大；键盘当按键（键位见 crates/qscreen/src/input.rs）
-# 没有触摸、没有麦克风：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
+# 没有触摸，麦克风是插上的（R 键当说话键 R2）：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
 
 [image]
 apps = []                           # 不带 app：验收要的 app 放进状态盘（crates/full-*）
@@ -35,7 +35,11 @@ ntp = ["pool.ntp.org"]
 
 [audio]
 enabled = true                       # 只放声音：游戏的音调。QEMU 里是 virtio-snd
-mic = false                          # 没有麦克风：屏上不画卡流入口、模型和声音的图标、灯环状态
+mic = false                          # 开机时当没有麦克风：屏上不画卡流入口、模型和声音的图标、灯环状态
+mic_plug = true                      # 麦克风是插上的（真机只有 USB 声卡能录音）：开上了才画说话的东西，拔了收起
+# 真机的 USB 声卡（AB13X）插上时麦克风音量最小，耳机麦克风本身也小。产品的机型照卡写：
+# capture_mixer = ["Mic Capture Volume=6144"]   # 别设 8191：内核缓存里是 8191、卡里是 0，写了不生效
+# gain_db = 30
 command = "/bin/qaudio"
 alsa = "auto"
 memory_mb = 64
@@ -49,6 +53,8 @@ home = "full"                        # 家只列整屏 app（ADR 0031）
 tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
 settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪
 factory = false                      # 系统页不画「出厂系统」：那是 UNO Q 上的
+talk = "r2"                          # 说话键：按一下开始听，断句后停。R2 不给游戏（SDK 本来就读不到它）
+keys = { r2 = [0x139, 19] }          # R2 是 BTN_TR2；QEMU 里键盘的 R 当 R2
 
 [rhythm]
 quiet_from = ""

@@ -33,6 +33,8 @@ pub enum Gesture {
     Lid(bool),
     /// 右摇杆推了一下：往上是 -1，往下是 1。系统界面上翻一页。
     Scroll(i32),
+    /// 说话键按下去了（机型配置的 `[screen] talk`）。这个键不给游戏。
+    Talk,
 }
 
 /// 内核的 struct input_event 有多长：时间是两个 long，后面是 type(2)、code(2)、value(4)。64 位上 24 字节，32 位上 16 字节。
@@ -265,6 +267,20 @@ pub fn parse_keys(map: &std::collections::BTreeMap<String, Vec<u16>>) -> (Vec<(u
     (keys, bad)
 }
 
+/// 说话键是哪个游戏键（位）。0 是没有。
+static TALK: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// 开机时设一次说话键（`[screen] talk`，键的名字，比如 r2）。空的是没有。名字不认得返回 false。
+pub fn set_talk(name: &str) -> bool {
+    let bit = match key_name(name) {
+        _ if name.is_empty() => 0,
+        Some(Some(bit)) => bit,
+        _ => return false,
+    };
+    TALK.store(bit, std::sync::atomic::Ordering::SeqCst);
+    true
+}
+
 /// 开机时设一次机型的键码。返回不认得的名字。
 pub fn set_keys(map: &std::collections::BTreeMap<String, Vec<u16>>) -> Vec<String> {
     let (keys, bad) = parse_keys(map);
@@ -296,6 +312,8 @@ pub enum KeyOut {
 pub struct Chords {
     held: bool,
     used: bool,
+    /// 说话键的位，0 是没有：按下报 [`Gesture::Talk`]，不给游戏。
+    talk: u32,
 }
 
 impl Chords {
@@ -312,6 +330,8 @@ impl Chords {
                 self.held = false;
                 if self.used { KeyOut::None } else { KeyOut::Gesture(Gesture::Menu) }
             }
+            (_, Some(Some(bit)), 1) if bit == self.talk => KeyOut::Gesture(Gesture::Talk),
+            (_, Some(Some(bit)), 0) if bit == self.talk => KeyOut::None,
             (_, Some(Some(bit)), 1) if self.held => {
                 self.used = true;
                 KeyOut::Gesture(Gesture::Chord(bit))
@@ -351,7 +371,7 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
             .name("qing-buttons".into())
             .spawn(move || {
                 use std::sync::atomic::Ordering;
-                let mut chords = Chords::default();
+                let mut chords = Chords { talk: TALK.load(Ordering::SeqCst), ..Chords::default() };
                 // 四个轴现在推向哪边：左 x、左 y、右 x、右 y。
                 let mut dirs = [0i32; 4];
                 let mut buf = [0u8; EV_LEN * 16];
@@ -664,5 +684,20 @@ mod tests {
         assert_eq!(c.key(KEY_VOLUMEUP, 1), KeyOut::Gesture(Gesture::Volume(1)));
         assert_eq!(c.key(KEY_VOLUMEDOWN, 1), KeyOut::Gesture(Gesture::Volume(-1)));
         assert_eq!(c.key(KEY_VOLUMEDOWN, 0), KeyOut::None);
+    }
+
+    /// 说话键：按下报 Talk，按下松开都不给游戏；按着菜单键时也是说话。别的键照常。
+    #[test]
+    fn talk_key() {
+        assert!(set_talk("r2") && set_talk("") && !set_talk("r9"));
+        let mut c = Chords { talk: 1 << 13, ..Chords::default() };
+        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk), "BTN_TR2");
+        assert_eq!(c.key(0x139, 0), KeyOut::None);
+        assert_eq!(c.key(1, 1), KeyOut::None);
+        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk));
+        assert_eq!(c.key(1, 0), KeyOut::Gesture(Gesture::Menu), "说话键不算组合");
+        assert_eq!(c.key(0x138, 1), KeyOut::Bit(1 << 12, true), "L2 照常给游戏");
+        let mut none = Chords::default();
+        assert_eq!(none.key(0x139, 1), KeyOut::Bit(1 << 13, true), "没配说话键：R2 给游戏");
     }
 }

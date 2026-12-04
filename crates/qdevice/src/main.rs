@@ -185,8 +185,10 @@ async fn main() -> Result<()> {
             touch_rotate: cfg.screen.touch_rotate,
             home_full: cfg.screen.home == "full",
             keys: cfg.screen.keys.clone(),
+            talk: cfg.screen.talk.clone(),
             // 音频整个关着的设备（没有声卡）没有麦克风：屏上不画「按住说话」「静音」「模型」这些。
             mic: cfg.audio.enabled && cfg.audio.mic,
+            mic_plug: cfg.audio.enabled && cfg.audio.mic_plug,
             tabs: cfg.screen.tabs,
             exit_top: cfg.screen.exit == "top",
             status_tap: cfg.screen.status_tap,

@@ -1875,3 +1875,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 真机上验了三件：有 STAY 时留在出厂系统；去掉以后重启，QingOS 自己起来，次数回到 3；次数都是 0 时留在出厂系统。
 - 没验：dragon 关机以后按电源键开机这条路。没做：上电直接进 QingOS（要写 eMMC 的内核分区），QingOS 里「回出厂系统」的入口。
 - 做法和坑在 image/board/kindlepw1/README.md 的「开机自己进 QingOS」。
+
+## 2026-12-04 掌机说话：麦克风插上才有、说话键、内核
+
+- VibePlay 要在掌机上说话做游戏（它的 ADR 0002）。系统这头写成 ADR 0063，先做前三条，编译和登录还没做。
+- 音频：机型配置的 `[audio]` 加 `mic_plug`、`capture_mixer`、`gain_db`、`threshold`。麦克风开上和断了时运行时发 `Event::Mic`，屏跟着画出或收起说话的东西。
+- 读到第一块声音才算麦克风开上。QEMU 的 virtio-snd 录音端开得了、一读就错，以前两秒一开一断。
+- 录音卡的混音器先设再开：7.3 的内核认 USB 声卡时试音量，最后把卡留在最小，缓存里却记着 8191。
+  所以 AB13X 别设 8191：和缓存一样，内核不往卡里写，卡停在最小。
+- 说话键：`[screen] talk = "r2"`，按下等于点一下旋钮。这个键不给游戏。参考机型 handheld 写了，QEMU 里键盘的 R 当 R2。
+- 内核（rg34xxsp）：`SND_USB_AUDIO=y`、Landlock、seccomp；ROCKNIX 的 OTG 主机补丁（`linux-patches/0004`）加 `qing-rg34xx-sp-usb.dtsi`，PI16 由 VBUS 稳压器管。
+  AB13X 的 quirk 不用打：7.3 不再藏起 sticky 的音量控件。
+- 验了：cargo test、两个 lint、demo-day；`image/game-test.sh` 用 handheld 镜像和新内核各跑一遍，除了两项都过。
+  不过的两项和这次无关：系统页「电源」那行多了按钮，三下下键选到「重启」；handheld 没有预装游戏，没有「第一款游戏」可存。
+- 没验：QEMU 的录音端没有声音，说话键到开始听这一段只有单元测试。真机要 dragon 换卡：先看键（以前钉 PI16 低按键全坏），再插声卡看供电、录音。

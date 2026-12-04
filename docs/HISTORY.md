@@ -1899,3 +1899,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 和服务说话的部分在 qcore 的 build.rs，约定写在它的开头和 ADR 0063。
 - 验了：新的 `image/build-test.sh`（`MACHINE=handheld PRODUCT=build` 的镜像，对 fakeweb 里的假登录、假编译服务）全过；cargo test、两个 lint、demo-day。
 - 没验：真的 vibeplay-api（`/v1/build` 还没写）。
+
+## 2026-12-04 main 上的两个旧问题：边界检查和 qcaps 的测试
+
+- `boundary-lint.py` 报的 4 处：重启的两句提示写了「存好游戏」，改成系统的词「先存档」，英文去掉 game。
+- qcaps 的测试编不过：`CapProcess` 加了 `canvas` 以后，测试里那份没跟上，补上 `canvas: false`。
+- 清了 `~/workspace` 下 13 个 `qingos-*` worktree（都已合进 main）。PR #247 合进 main、解了 `kit.rs` 的冲突：删除键用 main 画的图形。
+- 验了：boundary-lint 干净；qcaps、qscreen 的测试；demo-day。

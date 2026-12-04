@@ -3663,7 +3663,7 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             // 关机走电源键那个问话；重启点一次问一句，再点才做。都先替游戏存档。
             if v.home_full {
                 let (line, right) = if v.restart_ask {
-                    ("存好游戏，现在重启。", vec![button_s(b.id(Act::Restart(false)), tr("取消")), button_s(b.id(Act::Restart(true)), tr("重启"))])
+                    ("先存档，现在重启。", vec![button_s(b.id(Act::Restart(false)), tr("取消")), button_s(b.id(Act::Restart(true)), tr("重启"))])
                 } else {
                     ("重启或关机", vec![button_s(b.id(Act::Restart(true)), tr("重启")), button_s(b.id(Act::PowerAsk), tr("关机"))])
                 };
@@ -4426,7 +4426,7 @@ fn update_ask(v: &View, b: &mut B, landscape: bool) -> El {
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button(b.id(Act::UpdateLater), tr("取消")), El::Space(24.0, 0.0), button_accent(b.id(Act::UpgradeDone(true)), tr("现在重启")), El::fill()]),
         El::Space(0.0, 24.0),
-        El::text(tr("重启前存好游戏。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
+        El::text(tr("重启前先存档。十字键选，按 A 确定，按 B 取消"), TextStyle::new(fs_small(), ink3())).center(),
         El::vfill(),
     ];
     right_column(h1(tr(if u.urgent { "紧急修复" } else { "系统更新" })), None, content, landscape)

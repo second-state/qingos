@@ -1912,9 +1912,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：新的 `image/project-test.sh`（新建、改坏、退回上一版、玩着改）和 `image/build-test.sh` 都过；cargo test、clippy、两个 lint、demo-day。
 - 没验：真模型下改代码要几轮、回合预算够不够；真机。项目页只画在掌机那种家上，桌屏还没有入口。
 
-## 2026-12-04 main 上的两个旧问题：边界检查和 qcaps 的测试
+## 2026-12-04 清掉 ~/workspace 下的 qingos-* worktree
 
-- `boundary-lint.py` 报的 4 处：重启的两句提示写了「存好游戏」，改成系统的词「先存档」，英文去掉 game。
-- qcaps 的测试编不过：`CapProcess` 加了 `canvas` 以后，测试里那份没跟上，补上 `canvas: false`。
-- 清了 `~/workspace` 下 13 个 `qingos-*` worktree（都已合进 main）。PR #247 合进 main、解了 `kit.rs` 的冲突：删除键用 main 画的图形。
-- 验了：boundary-lint 干净；qcaps、qscreen 的测试；demo-day。
+- `~/workspace` 下 13 个 `qingos-*` 是以前会话建的 qingos worktree，不是 crate。都已合进 main，删了；`qingos-sdk-gui` 也删了。
+- 留着的：`qingos-sdk`、`qingos-site`（独立仓库），`qingos-caret`（PR #247 没合）。
+- PR #247 合进 main、解了 `kit.rs` 的冲突：删除键用 main 画的图形，`!` 和 `^` 留着。
+- main 上的边界检查和 qcaps 的测试由 #262 修了（PR #258 同时在修，后合的那份只剩这段记录）。

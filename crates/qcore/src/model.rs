@@ -303,12 +303,12 @@ pub struct ModelService {
 /// 识别出的话设备支持哪几种语言。界面只有中文和英文。
 const LISTEN_LANGS: [&str; 2] = ["zh", "en"];
 
-/// 后端回的语言（`zh`、`zh-CN`、`chinese`、`eng`……）是设备支持的哪一种。不是就是 None。
+/// 后端回的语言（`zh`、`zh-CN`、`chinese`；scribe 回 ISO 639-3 的 `zho`、`eng`）是设备支持的哪一种。不是就是 None。
 fn listen_lang(code: &str) -> Option<&'static str> {
     let c = code.trim().to_ascii_lowercase();
     let c = c.split(['-', '_']).next().unwrap_or("");
     let l = match c {
-        "zh" | "cmn" | "zho" | "chi" | "chinese" | "mandarin" => "zh",
+        "zh" | "cmn" | "zho" | "chi" | "yue" | "chinese" | "mandarin" => "zh",
         "en" | "eng" | "english" => "en",
         _ => return None,
     };
@@ -1320,6 +1320,8 @@ mod wire_tests {
         let wav = std::path::Path::new("/nonexistent.wav");
         for (said, lang, want, asked) in [
             ("你好", Some("zh"), "你好", vec!["auto"]),
+            ("1、2、3。", Some("zho"), "1、2、3。", vec!["auto"]),
+            ("4、5、6。", Some("jpn"), "zh:4、5、6。", vec!["auto", "zh"]),
             ("turn it up", Some("english"), "turn it up", vec!["auto"]),
             ("Hvad laver du?", Some("danish"), "zh:Hvad laver du?", vec!["auto", "zh"]),
             ("Hvad laver du?", None, "Hvad laver du?", vec!["auto"]),

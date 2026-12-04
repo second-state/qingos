@@ -1,0 +1,138 @@
+    Updating crates.io index
+   Compiling qcore v0.1.0 (/Users/runner/work/qingos/qingos/crates/qcore)
+    Checking qnet v0.1.0 (/Users/runner/work/qingos/qingos/crates/qnet)
+    Checking qbody v0.1.0 (/Users/runner/work/qingos/qingos/crates/qbody)
+    Checking qui v0.1.0 (/Users/runner/work/qingos/qingos/crates/qui)
+    Checking qbootenv v0.1.0 (/Users/runner/work/qingos/qingos/crates/qbootenv)
+    Checking qaudio v0.1.0 (/Users/runner/work/qingos/qingos/crates/qaudio)
+    Checking agenda v0.1.0 (/Users/runner/work/qingos/qingos/apps/agenda)
+    Checking qmotion v0.1.0 (/Users/runner/work/qingos/qingos/crates/qmotion)
+    Checking qcaps v0.1.0 (/Users/runner/work/qingos/qingos/apps/samples/qcaps)
+error[E0425]: cannot find value `PF_CAN` in crate `libc`
+    --> crates/qmotion/src/motors.rs:218:41
+     |
+ 218 |             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+     |                                         ^^^^^^ not found in `libc`
+     |
+note: similarly named constant `PF_CNT` defined here
+    --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/apple/mod.rs:3104:1
+     |
+3104 | pub const PF_CNT: c_int = AF_CNT;
+     | ^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 218 -             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+ 218 +             let fd = libc::socket(libc::PF_CNT, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+     |
+
+error[E0425]: cannot find value `SOCK_NONBLOCK` in crate `libc`
+   --> crates/qmotion/src/motors.rs:218:72
+    |
+218 |             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+    |                                                                        ^^^^^^^^^^^^^ not found in `libc`
+    |
+note: similarly named constant `O_NONBLOCK` defined here
+   --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/mod.rs:275:1
+    |
+275 | pub const O_NONBLOCK: c_int = 0x4;
+    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+    |
+218 -             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+218 +             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::O_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+    |
+
+error[E0425]: cannot find value `SOCK_CLOEXEC` in crate `libc`
+    --> crates/qmotion/src/motors.rs:218:94
+     |
+ 218 |             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+     |                                                                                              ^^^^^^^^^^^^ not found in `libc`
+     |
+note: similarly named constant `O_CLOEXEC` defined here
+    --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/apple/mod.rs:2298:1
+     |
+2298 | pub const O_CLOEXEC: c_int = 0x01000000;
+     | ^^^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 218 -             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC, 1 /* CAN_RAW */);
+ 218 +             let fd = libc::socket(libc::PF_CAN, libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::O_CLOEXEC, 1 /* CAN_RAW */);
+     |
+
+error[E0425]: cannot find value `AF_CAN` in crate `libc`
+    --> crates/qmotion/src/motors.rs:222:52
+     |
+ 222 |             let addr = SockaddrCan { family: libc::AF_CAN as u16, ifindex: ifindex as i32, _addr: [0; 16] };
+     |                                                    ^^^^^^ not found in `libc`
+     |
+note: similarly named constant `AF_CNT` defined here
+    --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/apple/mod.rs:3053:1
+     |
+3053 | pub const AF_CNT: c_int = 21;
+     | ^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+ 222 -             let addr = SockaddrCan { family: libc::AF_CAN as u16, ifindex: ifindex as i32, _addr: [0; 16] };
+ 222 +             let addr = SockaddrCan { family: libc::AF_CNT as u16, ifindex: ifindex as i32, _addr: [0; 16] };
+     |
+
+error[E0425]: cannot find value `SYS_sched_setscheduler` in crate `libc`
+  --> crates/qmotion/src/rt.rs:22:36
+   |
+22 |             if libc::syscall(libc::SYS_sched_setscheduler, 0, libc::SCHED_FIFO, &p as *const libc::sched_param) == 0 {
+   |                                    ^^^^^^^^^^^^^^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find type `cpu_set_t` in crate `libc`
+  --> crates/qmotion/src/rt.rs:29:32
+   |
+29 |             let mut set: libc::cpu_set_t = std::mem::zeroed();
+   |                                ^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find function, tuple struct or tuple variant `CPU_SET` in crate `libc`
+    --> crates/qmotion/src/rt.rs:31:23
+     |
+  31 |                 libc::CPU_SET(*c, &mut set);
+     |                       ^^^^^^^ not found in `libc`
+     |
+note: similarly named constant `IPC_SET` defined here
+    --> /Users/runner/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/libc-0.2.190/src/unix/bsd/apple/mod.rs:4069:1
+     |
+4069 | pub const IPC_SET: c_int = 1;
+     | ^^^^^^^^^^^^^^^^^^^^^^^^
+help: a constant with a similar name exists
+     |
+  31 -                 libc::CPU_SET(*c, &mut set);
+  31 +                 libc::IPC_SET(*c, &mut set);
+     |
+
+error[E0425]: cannot find function `sched_setaffinity` in crate `libc`
+  --> crates/qmotion/src/rt.rs:33:22
+   |
+33 |             if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0 {
+   |                      ^^^^^^^^^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find type `cpu_set_t` in crate `libc`
+  --> crates/qmotion/src/rt.rs:33:69
+   |
+33 |             if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0 {
+   |                                                                     ^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find function `clock_nanosleep` in crate `libc`
+  --> crates/qmotion/src/rt.rs:55:26
+   |
+55 |     while unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, libc::TIMER_ABSTIME, &t, std::ptr::null_mut()) } == libc::EINTR {}
+   |                          ^^^^^^^^^^^^^^^ not found in `libc`
+
+error[E0425]: cannot find value `TIMER_ABSTIME` in crate `libc`
+  --> crates/qmotion/src/rt.rs:55:71
+   |
+55 |     while unsafe { libc::clock_nanosleep(libc::CLOCK_MONOTONIC, libc::TIMER_ABSTIME, &t, std::ptr::null_mut()) } == libc::EINTR {}
+   |                                                                       ^^^^^^^^^^^^^ not found in `libc`
+
+    Checking list v0.1.0 (/Users/runner/work/qingos/qingos/apps/list)
+    Checking full-echo v0.1.0 (/Users/runner/work/qingos/qingos/crates/full-echo)
+    Checking full-color v0.1.0 (/Users/runner/work/qingos/qingos/crates/full-color)
+    Checking full-block v0.1.0 (/Users/runner/work/qingos/qingos/crates/full-block)
+For more information about this error, try `rustc --explain E0425`.
+error: could not compile `qmotion` (bin "qmotion") due to 11 previous errors
+warning: build failed, waiting for other jobs to finish...

@@ -1,0 +1,5 @@
+[app]
+name = "{{name}}"
+title = "{{name}}"
+version = "0.1.0"
+screen = "full"

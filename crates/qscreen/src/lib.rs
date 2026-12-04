@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
 pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer};
+pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
 
 /// 屏上最后画的一帧的像素（转面板之前的样子）。开发者模式下控制台给人看（/api/screen）。
@@ -420,6 +421,8 @@ pub struct Ready {
     pub market: Option<Arc<dyn Fn(MarketReq) + Send + Sync>>,
     /// 系统更新要做的事（查、装）。镜像没有 [update] 是 None，系统页不画那行。运行时做完用 [`UpdateHandle`] 写回屏上。
     pub update: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
+    /// 项目页（ADR 0063 第 6 条）：开头的样子和要运行时做的事。没有是 None。运行时做完用 [`ProjectHandle`] 写回屏上。
+    pub projects: Option<(ProjectView, ProjectReqFn)>,
 }
 
 /// 屏上要运行时做的系统更新的事（ADR 0053 第 5 条）：人在系统页上点的。
@@ -587,6 +590,35 @@ impl MarketHandle {
     }
 }
 
+/// 屏交给运行时的项目页的事。
+pub type ProjectReqFn = Arc<dyn Fn(ProjectReq) + Send + Sync>;
+
+/// 运行时用它把项目页的结果写回屏上（列、新建、退回都在别的线程里做）。
+#[derive(Clone)]
+pub struct ProjectHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl ProjectHandle {
+    pub fn update(&self, f: impl FnOnce(&mut ProjectView)) {
+        f(&mut self.view.lock().unwrap().projects);
+    }
+
+    /// 新建好了：进这个项目的页。
+    pub fn open(&self, dir: &str) {
+        let mut v = self.view.lock().unwrap();
+        if matches!(v.projects_page, Some(ProjectPage::List { .. })) {
+            v.projects_page = Some(ProjectPage::One(dir.to_string()));
+            v.focus = Some(0);
+        }
+    }
+
+    /// 屏现在是英文界面：运行时写回的话跟着用英文。
+    pub fn en(&self) -> bool {
+        !self.view.lock().unwrap().lang.starts_with("zh")
+    }
+}
+
 /// 运行时用它把 Wi‑Fi 的结果写回屏上（扫、连都在别的线程里做）。
 #[derive(Clone)]
 pub struct WifiHandle {
@@ -628,6 +660,7 @@ impl Default for Ready {
             lang: "zh".into(),
             set_lang: |_| {},
             store: None,
+            projects: None,
             running: Arc::new(Vec::new),
             full_apps: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
@@ -765,6 +798,8 @@ pub(crate) struct View {
     pub mic: bool,
     /// 麦克风是插上的：`mic` 跟着插拔变。
     pub mic_plug: bool,
+    /// 说话键的名字（`[screen] talk`）。项目页的提示里写它。空的是没有。
+    pub talk: String,
     /// 画「家 / 卡流 / 设置」那排入口。
     pub tabs: bool,
     /// 设置首页列哪几项。空着全列。
@@ -852,6 +887,12 @@ pub(crate) struct View {
     pub market_page: Option<MarketPage>,
     /// 拉列表、装 app：交给运行时。
     pub market_req: Arc<dyn Fn(MarketReq) + Send + Sync>,
+    /// 项目页画什么（ADR 0063 第 6 条）。
+    pub projects: ProjectView,
+    /// 正在看项目页的哪一页。None 是没在项目页里。
+    pub projects_page: Option<ProjectPage>,
+    /// 列项目、新建、退回：交给运行时。
+    pub projects_req: ProjectReqFn,
     /// 长文字显示到哪（ADR 0062 第 16 条）：app、页、哪段文字 → 位置。
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
@@ -957,6 +998,7 @@ impl Default for View {
             home_full: false,
             mic: true,
             mic_plug: false,
+            talk: String::new(),
             tabs: true,
             settings: Vec::new(),
             has_factory: true,
@@ -1005,6 +1047,9 @@ impl Default for View {
             market: MarketView::default(),
             market_page: None,
             market_req: Arc::new(|_| {}),
+            projects: ProjectView::default(),
+            projects_page: None,
+            projects_req: Arc::new(|_| {}),
             flows: Default::default(),
             lists: Default::default(),
             fields: Default::default(),
@@ -1106,6 +1151,10 @@ impl Face {
         if let Some(m) = r.market {
             v.market_req = m;
         }
+        if let Some((p, req)) = r.projects {
+            v.projects = p;
+            v.projects_req = req;
+        }
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
         }
@@ -1118,6 +1167,11 @@ impl Face {
     /// 给运行时写回 Wi‑Fi 结果用。
     pub fn wifi_handle(&self) -> WifiHandle {
         WifiHandle { view: self.view.clone() }
+    }
+
+    /// 给运行时写回项目页的结果用。
+    pub fn project_handle(&self) -> ProjectHandle {
+        ProjectHandle { view: self.view.clone() }
     }
 
     /// 给运行时写回集市的结果用。
@@ -1198,6 +1252,7 @@ impl Face {
             v.home_full = opts.home_full;
             v.mic = opts.mic;
             v.mic_plug = opts.mic_plug;
+            v.talk = opts.talk.clone();
             v.tabs = opts.tabs;
             v.exit_top = opts.exit_top;
             v.status_tap = opts.status_tap;
@@ -1562,6 +1617,7 @@ impl Face {
                             }
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);
+                            view::projects::sync_current(&v);
                             if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
                                 power_at = Some(Instant::now());
                                 view::power_watch(&mut v, &bus3, power(), Instant::now());
@@ -1602,7 +1658,7 @@ impl Face {
                             } else if menu && v.focus.is_none() && v.slots.is_none() && down & input::KEY_A != 0 {
                                 v.full_menu = false;
                                 v.menu_note.clear();
-                            } else if (menu || power || v.full.is_none() || v.calling.is_some()) && down != 0 {
+                            } else if (menu || power || v.full.is_none() || v.calling.is_some() || view::projects::layer_on(&v)) && down != 0 {
                                 // 没有触摸也能用：十字键选按钮，A 按，B 回（ADR 0031）。
                                 let picked = {
                                     let h = hits.lock().unwrap();
@@ -1639,7 +1695,7 @@ impl Face {
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
-                            v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                            v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !view::projects::layer_on(&v) && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
                         };
                         if let Some(app) = live {
                             let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
@@ -2042,7 +2098,9 @@ impl Face {
                         }
                         Event::Notice { source, text } if source == "静音" => v.flash = Some((text, Instant::now() + Duration::from_secs(4))),
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
+                        Event::Progress { dir, step } => view::projects::progress(&mut v, dir, step),
                         Event::Round(r) => {
+                            view::projects::round_end(&mut v);
                             v.part = false;
                             v.rounds.push_front(r);
                             v.rounds.truncate(5);
@@ -2280,6 +2338,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.place == b.place
         && a.market == b.market
         && a.market_page == b.market_page
+        && a.projects == b.projects
+        && a.projects_page == b.projects_page
         && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
         && a.full_menu == b.full_menu
         && a.calling.as_ref().map(|c| (&c.0, &c.1, &c.2)) == b.calling.as_ref().map(|c| (&c.0, &c.1, &c.2))

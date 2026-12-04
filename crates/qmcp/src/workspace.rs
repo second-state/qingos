@@ -134,6 +134,57 @@ tar -cf - "$@" | base64"#;
         qcore::build::unbase64(&r.stdout).ok_or_else(|| anyhow!("打包的输出不是 base64"))
     }
 
+    /// 要改工作区了（ADR 0063 第 6 条）：这一轮第一次改当前项目，先给它留一份在 `.prev/` 里，屏上画「在改」。
+    /// 留不下不拦着改：日志里说一句，项目页上就没有「退回上一版」。
+    async fn changing(&self) {
+        if let Some(dir) = qcore::project::save_due() {
+            let script = r#"[ -d "$1" ] || exit 0; rm -rf -- ".prev/$1" && mkdir -p .prev && cp -a -- "$1" ".prev/$1""#;
+            match self.exec("sh", &["-c", script, "sh", &dir], None, KEEP).await {
+                Ok(r) if r.code == Some(0) => {}
+                Ok(r) => eprintln!("[workspace] 给 {dir} 留不下上一版：{}", r.stderr.trim()),
+                Err(e) => eprintln!("[workspace] 给 {dir} 留不下上一版：{e:#}"),
+            }
+        }
+        if let Some(dir) = qcore::project::current() {
+            self.bus.emit(qcore::bus::Event::Progress { dir, step: qcore::project::Step::Editing });
+        }
+    }
+
+    /// 工作区里的项目：有 app.toml 的目录，和它有没有上一版。按名字排。
+    pub async fn projects(&self) -> Result<Vec<(String, bool)>> {
+        let script = r#"for d in */; do d=${d%/}; [ -f "$d/app.toml" ] || continue; p=0; [ -d ".prev/$d" ] && p=1; echo "$p $d"; done"#;
+        let r = self.exec("sh", &["-c", script], None, KEEP).await?;
+        if r.code != Some(0) {
+            bail!("列不出项目：{}", r.stderr.trim());
+        }
+        let mut out: Vec<(String, bool)> = r.stdout.lines().filter_map(|l| l.split_once(' ')).map(|(p, d)| (d.to_string(), p == "1")).collect();
+        out.sort();
+        Ok(out)
+    }
+
+    /// 退回上一版：用 `.prev/` 里那份换掉现在的。只有一层，退过就没有了。
+    pub async fn restore(&self, dir: &str) -> Result<()> {
+        let script = r#"[ -d ".prev/$1" ] || { echo "$1 没有上一版" >&2; exit 2; }; rm -rf -- "$1" && mv -- ".prev/$1" "$1""#;
+        let r = self.exec("sh", &["-c", script, "sh", dir], None, KEEP).await?;
+        if r.code != Some(0) {
+            bail!("退不回去：{}", r.stderr.trim());
+        }
+        Ok(())
+    }
+
+    /// 从模板新建一个项目：`tar` 解进新目录，Cargo.toml 和 app.toml 里的 `{{name}}` 换成目录的名字。
+    pub async fn create(&self, dir: &str, tar: &[u8]) -> Result<()> {
+        let script = r#"[ -e "$1" ] && { echo "已经有 $1 了" >&2; exit 2; }
+mkdir -p -- "$1" && tar -xf - -C "$1" || exit 1
+for f in Cargo.toml app.toml; do [ -f "$1/$f" ] && sed -i "s/{{name}}/$1/g" "$1/$f"; done
+exit 0"#;
+        let r = self.exec("sh", &["-c", script, "sh", dir], Some(tar), KEEP).await?;
+        if r.code != Some(0) {
+            bail!("建不了 {dir}：{}", r.stderr.trim());
+        }
+        Ok(())
+    }
+
     async fn write_all(&self, path: &str, content: &str) -> Result<()> {
         if content.len() > FILE_MAX {
             bail!("内容太大（超过 {FILE_MAX} 字节）");
@@ -283,6 +334,7 @@ impl Capability for Run {
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
+        self.0.changing().await;
         let command = args["command"].as_str().map(str::trim).filter(|c| !c.is_empty()).ok_or_else(|| anyhow!("要 command"))?;
         let r = self.0.exec("sh", &["-c", command], None, KEEP).await?;
         let how = match (r.halted, r.timed_out, r.code) {
@@ -351,6 +403,7 @@ impl Capability for Write {
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
+        self.0.changing().await;
         let path = rel(&args)?;
         let content = args["content"].as_str().ok_or_else(|| anyhow!("要 content"))?;
         self.0.write_all(path, content).await?;
@@ -381,6 +434,7 @@ impl Capability for Edit {
     }
 
     async fn call(&self, args: Value) -> Result<Outcome> {
+        self.0.changing().await;
         let path = rel(&args)?;
         let old = args["old"].as_str().filter(|o| !o.is_empty()).ok_or_else(|| anyhow!("要 old"))?;
         let new = args["new"].as_str().ok_or_else(|| anyhow!("要 new"))?;

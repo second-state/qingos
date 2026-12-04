@@ -7,6 +7,7 @@ use crate::workspace::{rel, Workspace, KEEP};
 use anyhow::Result;
 use async_trait::async_trait;
 use qcore::build::{self, BuildCfg, Built, Login, Poll};
+use qcore::project::Step;
 use qcore::bus::{Bus, Event};
 use qcore::capability::{Capability, Effect, Outcome};
 use qcore::types::{Risk, ToolSpec};
@@ -24,6 +25,7 @@ const LOGIN_FOR: Duration = Duration::from_secs(15 * 60);
 /// 装一个包：和控制台的 `/api/apps/push` 同一条路。回 `{name, state}`。
 pub type InstallFn = Arc<dyn Fn(Vec<u8>) -> Pin<Box<dyn Future<Output = Result<Value>> + Send>> + Send + Sync>;
 
+#[derive(Clone)]
 pub struct Build {
     ws: Arc<Workspace>,
     cfg: BuildCfg,
@@ -119,10 +121,29 @@ impl Capability for Build {
         if !qcore::dev_mode() {
             anyhow::bail!("编出来的包没签名，只在开发者模式下能装。先开开发者模式");
         }
-        let path = rel(&args)?;
+        self.make(rel(&args)?).await
+    }
+}
+
+impl Build {
+    fn progress(&self, dir: &str, step: Step) {
+        self.bus.emit(Event::Progress { dir: dir.to_string(), step });
+    }
+
+    /// 编工作区里的一个目录，装上，打开。`qing.build` 和项目页的「退回上一版」共用。
+    pub async fn make(&self, path: &str) -> Result<Outcome> {
         let Some(token) = build::read_token(&self.cfg) else {
             return self.need_login("编之前要登录").await;
         };
+        self.progress(path, Step::Building);
+        let r = self.send(path, token).await;
+        if let Err(e) = &r {
+            self.progress(path, Step::Failed(format!("{e:#}")));
+        }
+        r
+    }
+
+    async fn send(&self, path: &str, token: String) -> Result<Outcome> {
         let tar = self.ws.tar_app(path, TAR_MAX).await?;
         let size = tar.len();
         match build::build(&self.cfg, &token, tar).await? {
@@ -132,6 +153,15 @@ impl Capability for Build {
                 let state = r["state"].as_str().unwrap_or("?").to_string();
                 eprintln!("[build] {path}（源码 {size} 字节）编好了：{name} {state}");
                 let done = matches!(state.as_str(), "installed" | "updated");
+                if done {
+                    // 玩着改要从前台的 app 找回目录（ADR 0063 第 7 条）。
+                    if let Err(e) = qcore::project::Map::default().record(path, &name) {
+                        eprintln!("[build] 记不下 {name} 和 {path} 的对应：{e:#}");
+                    }
+                    self.progress(path, Step::Installed(name.clone()));
+                } else {
+                    self.progress(path, Step::Idle);
+                }
                 let next = match state.as_str() {
                     "declined" => "人在屏上没让装",
                     "timeout" => "屏上问装不装，没人按",
@@ -141,10 +171,13 @@ impl Capability for Build {
             }
             Built::Failed(log) => {
                 eprintln!("[build] {path} 没编过");
-                Ok(Outcome::silent(json!({ "ok": false, "log": clip(&log, KEEP) }), format!("编 {path} 没编过"), Effect::None))
+                let log = clip(&log, KEEP);
+                self.progress(path, Step::Failed(log.clone()));
+                Ok(Outcome::silent(json!({ "ok": false, "log": log }), format!("编 {path} 没编过"), Effect::None))
             }
             Built::Unauthorized => {
                 build::forget_token(&self.cfg);
+                self.progress(path, Step::Idle);
                 self.need_login("登录过期了，要重新登录").await
             }
         }

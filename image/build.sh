@@ -344,7 +344,8 @@ for d in sys.argv[1:]:
 print(out)' "$MDIR" "$PDIR")
 if [ -n "$AGENT_DIR" ]; then
   [ -f "$AGENT_DIR/agent.toml" ] || { echo "[image.agent] dir 指的目录里没有 agent.toml：$AGENT_DIR" >&2; exit 1; }
-  rm -rf "$ROOT/etc/qing/agent" && mkdir -p "$ROOT/etc/qing" && cp -r "$AGENT_DIR" "$ROOT/etc/qing/agent"
+  # -L：包里的链接拷成文件（验收用的包借仓库的提示词）。
+  rm -rf "$ROOT/etc/qing/agent" && mkdir -p "$ROOT/etc/qing" && cp -rL "$AGENT_DIR" "$ROOT/etc/qing/agent"
   python3 - "$ROOT/etc/qing.toml" <<'PY4'
 import re, sys
 p = sys.argv[1]

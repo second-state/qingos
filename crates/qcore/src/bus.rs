@@ -139,6 +139,8 @@ pub enum Event {
     Speech(crate::card::Sound),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
+    /// 一个项目的这一轮做到哪了（docs/adr/0063 第 6 条）。`dir` 是工作区里的目录。屏上的项目页和玩着改的那一层照它画。
+    Progress { dir: String, step: crate::project::Step },
     /// 人问的这一轮，要念的都合成好、发过 `Speech` 了。音频进程放完它们：`asks`（最后一句是问话）就开追问窗口，
     /// 不是就结束这次听。
     Answered { asks: bool },

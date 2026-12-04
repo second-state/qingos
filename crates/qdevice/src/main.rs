@@ -550,6 +550,8 @@ async fn main() -> Result<()> {
     }
 
     // 局域网控制台。
+    // 云上编译（ADR 0063）：开发者模式下在下面登记，项目页的「退回上一版」也用它编。
+    let mut builder: Option<qmcp::build::Build> = None;
     let console = if cfg.console.enabled {
         let mut infos: Vec<qconsole::ProcInfo> = Vec::new();
         if let Some(s) = &audio {
@@ -586,7 +588,9 @@ async fn main() -> Result<()> {
                     let deps = deps.clone();
                     Box::pin(async move { qconsole::install_built(&deps, &pkg).await })
                 });
-                registry.add(qmcp::build::Build::new(ws.clone(), b.clone(), bus.clone(), install));
+                let b = qmcp::build::Build::new(ws.clone(), b.clone(), bus.clone(), install);
+                builder = Some(b.clone());
+                registry.add(b);
                 println!("{DIM}云上编译：qing.build{RESET}");
             }
             let tools = qconsole::qdb::register(&registry, bus.clone(), push, run, shot);
@@ -674,6 +678,9 @@ async fn main() -> Result<()> {
         None
     };
 
+    // 没有屏就没有项目页：编译能力照常登记，这里用不上它。
+    #[cfg(not(feature = "screen"))]
+    let _ = builder;
     // 小屏：开机做完了，给它控制台、存储，开始画家。
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
@@ -792,6 +799,34 @@ async fn main() -> Result<()> {
                     });
                 }) as Arc<dyn Fn(qscreen::UpdateReq) + Send + Sync>
             }),
+            // 项目页（ADR 0063 第 6 条）：产品配置写了 [projects]、又有工作区才有。模板在产品 agent 包的 new-project/ 里。
+            projects: match (&workspace, &cfg.projects) {
+                (Some(ws), Some(pc)) => {
+                    let template = (!cfg.mind.pack.is_empty()).then(|| std::path::Path::new(&cfg.mind.pack).join("new-project"));
+                    let p = qmcp::project::Projects::new(ws.clone(), builder.clone(), template);
+                    let view = qscreen::ProjectView {
+                        on: true,
+                        title: (pc.title.clone(), pc.title_en.clone()),
+                        can_new: p.can_create(),
+                        apps: qcore::project::Map::default().all(),
+                        ..Default::default()
+                    };
+                    let h = f.project_handle();
+                    let rt = tokio::runtime::Handle::current();
+                    let one = Arc::new(tokio::sync::Mutex::new(()));
+                    Some((
+                        view,
+                        Arc::new(move |req: qscreen::ProjectReq| {
+                            let (h, p, one) = (h.clone(), p.clone(), one.clone());
+                            rt.spawn(async move {
+                                let _one = one.lock().await;
+                                project_request(req, &h, &p).await;
+                            });
+                        }) as qscreen::ProjectReqFn,
+                    ))
+                }
+                _ => None,
+            },
         });
         f.update_handle().update(|u| u.current = cfg.update.version.clone());
         // 开机读到的所在地写上屏；还没设就挂横条（docs/adr/0016）。
@@ -1173,6 +1208,41 @@ async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, st
             h.update(|v| v.busy = None);
             true
         }
+    }
+}
+
+/// 项目页要的事（ADR 0063 第 6 条）：在工作区里做，做完列一遍，结果写回屏上。
+#[cfg(feature = "screen")]
+async fn project_request(req: qscreen::ProjectReq, h: &qscreen::ProjectHandle, p: &qmcp::project::Projects) {
+    let en = h.en();
+    let say = |zh: &str, e: &str| if en { e.to_string() } else { zh.to_string() };
+    let busy = match &req {
+        qscreen::ProjectReq::List => None,
+        qscreen::ProjectReq::New => Some(say("在建新项目……", "Making a new project…")),
+        qscreen::ProjectReq::Restore(_) => Some(say("在退回上一版，再编……", "Undoing the last change and building…")),
+    };
+    h.update(|v| v.busy = busy);
+    let r = match &req {
+        qscreen::ProjectReq::List => Ok(None),
+        qscreen::ProjectReq::New => p.create().await.map(Some),
+        qscreen::ProjectReq::Restore(dir) => p.restore(dir).await.map(|_| None),
+    };
+    let rows = p.list().await;
+    h.update(|v| {
+        v.busy = None;
+        if let Ok(rows) = &rows {
+            v.rows = rows.iter().map(|r| qscreen::ProjectRow { dir: r.dir.clone(), app: r.app.clone(), prev: r.prev }).collect();
+        }
+        v.note = match (&r, &rows) {
+            (Err(e), _) | (_, Err(e)) => format!("{e:#}"),
+            _ => String::new(),
+        };
+    });
+    if let Err(e) = &r {
+        eprintln!("[project] {req:?} 没成：{e:#}");
+    }
+    if let Ok(Some(dir)) = r {
+        h.open(&dir);
     }
 }
 

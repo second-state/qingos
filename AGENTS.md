@@ -47,6 +47,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 系统界面有英文和中文，`handheld` 默认英文。卡流、模型这些页还没英文。
   - 板子 `rg34xxsp` 编通了，没上板。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
+    项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。
 - **机器人**（中大型的两足、四足，不是小黄鸭）：方向在 docs/research/robot-2026-11-15.md。11-16 做了两步：
   身体接口（ADR 0049，`crates/qbody`）；运动进程（ADR 0050，`crates/qmotion`），机型写 `[motion]` 才有，qinit 起它。
   开发机上 `sim/robot/e2e.sh` 对着 MuJoCo 的 Go2 验，QEMU 里参考机型 `robot` 用 `image/robot-test.sh` 验。

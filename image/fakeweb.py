@@ -235,9 +235,24 @@ class H(BaseHTTPRequestHandler):
         tools = [t.get("name") for t in req.get("tools", [])]
         last = msgs[-1] if msgs else {}
         content = last.get("content")
+        build = next((t for t in tools if t in ("qing.build", "qing__build")), None)
+        write = next((t for t in tools if t in ("qing.write", "qing__write")), None)
+        # 当前项目（ADR 0063 第 6 条）：回合上下文里写着。
+        def project():
+            for m in msgs:
+                c = m.get("content")
+                for t in ([c] if isinstance(c, str) else [x.get("text", "") for x in c if isinstance(x, dict)] if isinstance(c, list) else []):
+                    if "当前项目是工作区里的 " in t:
+                        return t.split("当前项目是工作区里的 ", 1)[1].split("。", 1)[0]
+            return None
         # 工具结果回来了：念一句
         if isinstance(content, list) and any(c.get("type") == "tool_result" for c in content):
             res = next(c for c in content if c.get("type") == "tool_result")
+            # 改完当前项目的代码（「改一下」「改坏」）：接着编（image/project-test.sh）。
+            if res.get("tool_use_id") == "toolu_fake4" and build and project():
+                return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                    "content": [{"type": "tool_use", "id": "toolu_fake5", "name": build, "input": {"path": project()}}],
+                    "stop_reason": "tool_use"}))
             try:
                 r = json.loads(res.get("content", "{}"))
             except Exception:
@@ -273,8 +288,13 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "tool_use", "id": "toolu_fake2", "name": run, "input": {"command": user.split("跑一下：", 1)[1].strip()}}],
                 "stop_reason": "tool_use"}))
+        # 项目（ADR 0063 第 6、7 条）：「改一下」改当前项目的代码，「改坏」写一个编不过的，改完都接着编。
+        if ("改一下" in user or "改坏" in user) and write and project():
+            code = 'compile_error!("故意的");\n' if "改坏" in user else "// 改过\nfn main() {}\n"
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_fake4", "name": write, "input": {"path": project() + "/src/main.rs", "content": code}}],
+                "stop_reason": "tool_use"}))
         # 云上编译（ADR 0063）：「编一下：<目录>」就调 qing.build（image/build-test.sh）。
-        build = next((t for t in tools if t in ("qing.build", "qing__build")), None)
         if "编一下：" in user and build:
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "tool_use", "id": "toolu_fake3", "name": build, "input": {"path": user.split("编一下：", 1)[1].strip()}}],

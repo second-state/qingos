@@ -9,3 +9,11 @@ tools = ["/tools"]
 [build]
 url = "http://10.0.2.2:8768/v1/build"
 login = "http://10.0.2.2:8768/v1/login"
+
+# 项目页（ADR 0063 第 6 条）：模板在下面那个 agent 包的 new-project/ 里。
+[projects]
+title = "做东西"
+title_en = "Make"
+
+[image.agent]
+dir = "agent"

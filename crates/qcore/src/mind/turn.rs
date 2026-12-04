@@ -44,6 +44,11 @@ impl Mind {
         rec: &mut Transcript,
     ) -> Result<()> {
         let mut specs = self.specs_for(agent);
+        // 人说的话落在当前项目上（ADR 0063 第 6 条）：开一轮，屏上画「在想」。改代码前工作区按轮给项目留一份。
+        crate::project::begin_round();
+        if let Some(dir) = crate::project::current().filter(|_| !background) {
+            self.bus.emit(Event::Progress { dir, step: crate::project::Step::Thinking });
+        }
         if self.pack.shows(show::SHOW) {
             specs.push(show::spec(&self.pack));
         }

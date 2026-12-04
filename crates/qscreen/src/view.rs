@@ -15,6 +15,7 @@ mod design;
 mod en;
 pub(crate) mod market;
 pub(crate) mod pages;
+pub(crate) mod projects;
 mod syspages;
 pub use pages::{FlowState, ListState};
 use en::{pick, tr, tr_any};
@@ -229,6 +230,14 @@ pub enum Act {
     Market(Option<market::MarketPage>),
     /// 集市里点了「安装」「更新」：要权限的先问。
     MarketGet(String),
+    /// 进项目页的一页；None 是回家（ADR 0063 第 6 条）。
+    Projects(Option<projects::ProjectPage>),
+    /// 项目页上的「新建」：从产品 agent 包的模板起。
+    ProjectNew,
+    /// 项目页上的「退回上一版」。
+    ProjectRestore(String),
+    /// 玩着改的那一层上的「接着玩」：收起，这一轮不再盖。
+    ProjectResume,
     /// 「附近」一栏上点了一格：app 的名字、哪台掌机给的（ADR 0043）。
     NearbyPick(String, market::Peer),
     /// 叫人的那层上的「去看看」：把叫人的 app 换到前台（ADR 0042）。
@@ -362,7 +371,7 @@ pub fn menu_key(v: &mut View, bus: &Bus) {
         v.focus = None;
         return;
     }
-    if v.home_full && v.tab == Tab::Home && v.market_page.is_none() {
+    if v.home_full && v.tab == Tab::Home && v.market_page.is_none() && v.projects_page.is_none() {
         act(v, Act::Tab(Tab::Settings), bus, None);
         v.focus = None;
     } else {
@@ -463,6 +472,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.exit_up = false;
             v.tab = Tab::Home;
             v.market_page = None;
+            v.projects_page = None;
             if v.fore.take().is_some() {
                 bus.emit(Event::Foreground(None));
             }
@@ -859,6 +869,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.market_page = p;
         }
         Act::MarketGet(name) => market::get(v, &name),
+        Act::Projects(p) => projects::go(v, p),
+        Act::ProjectNew => {
+            v.projects.note.clear();
+            (v.projects_req)(projects::ProjectReq::New);
+        }
+        Act::ProjectRestore(dir) => {
+            v.projects.note.clear();
+            (v.projects_req)(projects::ProjectReq::Restore(dir));
+        }
+        Act::ProjectResume => {
+            v.projects.layer = None;
+            v.projects.quiet = true;
+            v.focus = None;
+        }
         Act::NearbyPick(name, peer) => {
             v.market.note.clear();
             v.market.from_peer = Some(peer);
@@ -1036,7 +1060,7 @@ pub(crate) const SETTING_LAST_FULL: &str = "screen.last_full";
 /// 设置的长列表看「往上翻」「往下翻」（`ListPage`），集市的列表看「<」「>」（同一栏、`top` 不一样的 `Market`）。
 pub(crate) fn page_step(v: &mut View, next: bool, actions: &[(u32, Act)]) -> Option<Act> {
     use market::MarketPage as M;
-    if v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.home_full {
+    if v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.projects_page.is_none() && v.home_full {
         let total = home_items(v).len();
         v.home_top = if next { (v.home_top + HOME_ROWS).min(total.saturating_sub(HOME_ROWS)) } else { v.home_top.saturating_sub(HOME_ROWS) };
         v.focus = None;
@@ -1047,6 +1071,10 @@ pub(crate) fn page_step(v: &mut View, next: bool, actions: &[(u32, Act)]) -> Opt
             (Act::ListPage(s), _) => Some(*s > v.list_scroll),
             (Act::Market(Some(M::List { installed: i, top: t })), Some(M::List { installed: j, top })) if i == j && t != top => Some(t > top),
             (Act::Market(Some(M::Nearby { top: t })), Some(M::Nearby { top })) if t != top => Some(t > top),
+            (Act::Projects(Some(projects::ProjectPage::List { top: t })), _) => match &v.projects_page {
+                Some(projects::ProjectPage::List { top }) if t != top => Some(t > top),
+                _ => None,
+            },
             _ => None,
         }
     };
@@ -1094,8 +1122,16 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             v.entry = None;
         } else if v.tab == Tab::Settings && v.page != Page::Index {
             v.page = Page::Index;
+        } else if projects::layer_on(v) {
+            // 玩着改的那一层上按 B：接着玩。
+            v.projects.layer = None;
+            v.projects.quiet = true;
         } else if v.market_page.is_some() {
             market::back(v);
+            return None;
+        } else if v.projects_page.is_some() && v.tab == Tab::Home {
+            // 屏在「最近」那页（人刚说过话）时，B 先回项目页，不往回走。
+            projects::back(v);
             return None;
         } else {
             v.tab = Tab::Home;
@@ -1106,7 +1142,7 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
     }
     // 系统界面上的几个键（游戏开着时这些键给游戏，不走到这里）：
     // L1、R1 在集市换栏，别处翻页；Start 在家上接着玩上次那个；Select 看选中那个 app 在集市里的详情。
-    let home = v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.sys == Sys::None;
+    let home = v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.projects_page.is_none() && v.sys == Sys::None;
     const SYNTH: u32 = u32::MAX; // 不是屏上哪个按钮按的：不画按下去的样子
     if down & (crate::input::KEY_L1 | crate::input::KEY_R1) != 0 {
         let next = down & crate::input::KEY_R1 != 0;
@@ -1130,9 +1166,9 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
         };
     }
     // 家只列整屏 app、多于三个：选中最后一行再往下，列表滚一行，选中框不动（第一行往上也一样）。
-    if let (Some(i), true) = (v.focus, v.home_full && v.tab == Tab::Home && v.full.is_none()) {
+    if let (Some(i), true) = (v.focus, v.home_full && v.tab == Tab::Home && v.full.is_none() && v.market_page.is_none() && v.projects_page.is_none()) {
         let total = home_items(v).len();
-        let rows: Vec<usize> = (0..n).filter(|&k| matches!(list[k].1, Act::OpenFull(_) | Act::Market(Some(_)))).collect();
+        let rows: Vec<usize> = (0..n).filter(|&k| matches!(list[k].1, Act::OpenFull(_) | Act::Market(Some(_)) | Act::Projects(Some(_)))).collect();
         let i = i.min(n - 1);
         if down & (DOWN | RIGHT) != 0 && rows.last() == Some(&i) && v.home_top + rows.len() < total {
             v.home_top += 1;
@@ -1211,10 +1247,21 @@ pub(crate) fn focus_ring(cv: &mut qui::Canvas, area: qui::Area, scale: f32) {
 const HOME_ROWS: usize = 3;
 
 /// 家上一格一格的：整屏 app 的名字，有集市的话最后一格是集市（None）。
-fn home_items(v: &View) -> Vec<Option<String>> {
-    let mut items: Vec<Option<String>> = (v.full_apps)().into_iter().map(|(n, _)| Some(n)).collect();
+/// 家上的一格：一个整屏 app，或者进系统的一页。
+#[derive(Clone, Debug, PartialEq)]
+enum Item {
+    App(String),
+    Market,
+    Projects,
+}
+
+fn home_items(v: &View) -> Vec<Item> {
+    let mut items: Vec<Item> = (v.full_apps)().into_iter().map(|(n, _)| Item::App(n)).collect();
+    if v.projects.on {
+        items.push(Item::Projects);
+    }
     if v.market.on && v.market_page.is_none() {
-        items.push(None);
+        items.push(Item::Market);
     }
     items
 }
@@ -1241,8 +1288,9 @@ fn full_home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape
     }
     for item in apps.iter().skip(top).take(if tiles.is_some() { 0 } else { HOME_ROWS }) {
         let (title, act) = match item {
-            Some(name) => (v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone()), Act::OpenFull(name.clone())),
-            None => (market_title().to_string(), Act::Market(Some(market::MarketPage::List { installed: false, top: 0 }))),
+            Item::App(name) => (v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone()), Act::OpenFull(name.clone())),
+            Item::Market => (market_title().to_string(), Act::Market(Some(market::MarketPage::List { installed: false, top: 0 }))),
+            Item::Projects => (projects::title(v), Act::Projects(Some(projects::ProjectPage::List { top: 0 }))),
         };
         rows.push(
             El::row(vec![
@@ -1692,6 +1740,11 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
         return b.done(el);
     }
+    // 玩着改（ADR 0063 第 7 条）：游戏停着，盖一层说这一轮到哪了。问话来了先画问话。
+    if projects::layer_on(v) && v.ask.is_empty() && matches!(v.sys, Sys::None) {
+        let el = projects::layer(v, &mut b);
+        return b.done(el);
+    }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
     if v.full.is_some() && v.ask.is_empty() && matches!(v.sys, Sys::None) {
         let el = full_menu(v, &mut b, clock, landscape);
@@ -1781,6 +1834,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
                 syspages::wrap(v, &mut b, tr("集市"), Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })), inner)
             }
             Tab::Home if designed(v) => design_home(v, &mut b, clock),
+            Tab::Home if v.home_full && v.projects_page.is_some() => projects::page(v, &mut b, v.projects_page.as_ref().unwrap(), status, landscape),
             Tab::Home if v.home_full && v.market_page.is_some() => market::page(v, &mut b, v.market_page.as_ref().unwrap(), status, landscape, form == Form::Handheld),
             Tab::Home if v.home_full => full_home(v, &mut b, status, clock, date, landscape),
             Tab::Home => home(v, &mut b, status, clock, date, landscape),
@@ -1853,7 +1907,7 @@ fn key_hint(v: &View) -> Option<&'static str> {
         return None;
     }
     Some(match v.tab {
-        Tab::Home if v.market_page.is_none() => tr("A 打开 · M 设置"),
+        Tab::Home if v.market_page.is_none() && v.projects_page.is_none() => tr("A 打开 · M 设置"),
         _ => tr("A 确认 · B 返回 · M 回家"),
     })
 }
@@ -2642,13 +2696,20 @@ fn full_tiles(v: &View, b: &mut B) -> El {
     let top = v.home_top.min(apps.len().saturating_sub(HOME_ROWS));
     let mut tiles = Vec::new();
     for item in apps.iter().skip(top).take(HOME_ROWS) {
-        let Some(name) = item else {
-            // 集市那一格：画一个摊子（设计稿 Main）。
-            let art = El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), El::row(vec![El::fill(), El::Icon { icon: qui::Icon::Glyph(Glyph::Apps), d: 90.0, color: accent() }, El::fill()]), El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(200.0));
-            let col = El::col(vec![art, El::Space(0.0, 16.0), El::text(market_title(), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center()]).w(Len::Fill(1.0));
-            tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(16.0)).w(Len::Fill(1.0)).id(b.id(Act::Market(Some(market::MarketPage::List { installed: false, top: 0 })))));
-            tiles.push(El::Space(28.0, 0.0));
-            continue;
+        let name = match item {
+            Item::App(name) => name,
+            // 集市那一格画一个摊子（设计稿 Main）；项目那一格画调节的图标：系统的页，没有封面。
+            Item::Market | Item::Projects => {
+                let (label, glyph, act) = match item {
+                    Item::Market => (market_title().to_string(), Glyph::Apps, Act::Market(Some(market::MarketPage::List { installed: false, top: 0 }))),
+                    _ => (projects::title(v), Glyph::Settings, Act::Projects(Some(projects::ProjectPage::List { top: 0 }))),
+                };
+                let art = El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), El::row(vec![El::fill(), El::Icon { icon: qui::Icon::Glyph(glyph), d: 90.0, color: accent() }, El::fill()]), El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(200.0));
+                let col = El::col(vec![art, El::Space(0.0, 16.0), El::text(label, TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center()]).w(Len::Fill(1.0));
+                tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(16.0)).w(Len::Fill(1.0)).id(b.id(act)));
+                tiles.push(El::Space(28.0, 0.0));
+                continue;
+            }
         };
         let title = v.app_titles.iter().find(|(a, _)| a == name).map(|(_, t)| t.clone()).unwrap_or_else(|| name.clone());
         let cover = v.covers.iter().find(|(a, _)| a == name).and_then(|(_, c)| c.clone());
@@ -8252,4 +8313,53 @@ mod tests {
         assert_eq!(v.asking, None);
     }
 
+
+    /// 项目页和玩着改（ADR 0063 第 6、7 条）：家上有那一格；开着一个项目时它是当前项目；
+    /// 在玩它编出来的 app 时，一轮开始就盖上那一层、游戏停着，装好了收起；按了「接着玩」这一轮不再盖。
+    #[test]
+    fn projects_page_and_play_to_change() {
+        use projects::ProjectPage as P;
+        use qcore::project::Step;
+        let _theme = theme_lock();
+        let mut q = qui::Qui::new(720, 480, &all_fonts());
+        let mut v = game_view("zh");
+        v.projects.on = true;
+        v.projects.title = ("做东西".into(), "Make".into());
+        v.projects.can_new = true;
+        v.projects.apps.insert("app1".into(), "skyfire".into());
+        v.projects.rows = vec![projects::Row { dir: "app1".into(), app: Some("skyfire".into()), prev: true }];
+        assert!(home_items(&v).contains(&Item::Projects), "家上有项目那一格");
+        act(&mut v, Act::Projects(Some(P::One("app1".into()))), &Bus::new(), None);
+        assert_eq!(projects::current(&v).as_deref(), Some("app1"));
+        v.tab = Tab::Stream;
+        assert_eq!(projects::current(&v).as_deref(), Some("app1"), "说话时屏换到「最近」，还是它");
+        v.tab = Tab::Home;
+        projects::progress(&mut v, "app1".into(), Step::Failed("error: 故意的".into()));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("没编过") && text.contains("退回上一版") && text.contains("编译输出") && text.contains("玩"), "{text}");
+        // 在玩 app1 编出来的 skyfire：当前项目还是 app1；一轮开始，盖上那一层。
+        act(&mut v, Act::Projects(None), &Bus::new(), None);
+        open_full(&mut v, "skyfire");
+        v.full_menu = false;
+        assert_eq!(projects::current(&v).as_deref(), Some("app1"));
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        assert!(projects::layer_on(&v));
+        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("在想") && text.contains("接着玩"), "{text}");
+        projects::progress(&mut v, "app1".into(), Step::Installed("skyfire".into()));
+        assert!(!projects::layer_on(&v), "装好了收起");
+        // 按了「接着玩」：这一轮不再盖，下一轮（在想）再盖。
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        act(&mut v, Act::ProjectResume, &Bus::new(), None);
+        projects::progress(&mut v, "app1".into(), Step::Editing);
+        assert!(!projects::layer_on(&v));
+        projects::round_end(&mut v);
+        assert_eq!(v.projects.steps["app1"].0, Step::Idle, "这一轮没编");
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        assert!(projects::layer_on(&v));
+    }
 }

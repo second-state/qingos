@@ -16,6 +16,7 @@ pub mod agent_pack;
 pub mod apps;
 pub mod body;
 pub mod build;
+pub mod project;
 pub mod bus;
 pub mod camera;
 pub mod canvas;

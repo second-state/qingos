@@ -10,6 +10,9 @@
   POST /message                   收消息：正文追加到 MSG_LOG，回 200
   POST /anthropic/v1/messages     假的 Claude（Messages API 的样子）：说航班就调 flight.search，
                                   拿到工具结果就说一句话；x-api-key 记到 MSG_LOG 里，验 key 真的传到了
+  POST /v1/login/start、/poll     假的设备码登录（ADR 0063）：第一次问回 pending，第二次给令牌
+  POST /v1/build                  假的编译服务：收到的 tar 存到 BUILD_DIR；令牌不对回 401；
+                                  源码里有 compile_error! 回 422 和编译器的输出；别的回 BUILD_PKG 那个包
 
   python3 image/fakeweb.py 8765
 """
@@ -27,6 +30,11 @@ CITIES = {
 
 
 # 家庭时光屏（family-moments 仓库的 display/app）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
+BUILD_DIR = os.environ.get("BUILD_DIR", "")
+BUILD_PKG = os.environ.get("BUILD_PKG", "")
+BUILD_TOKEN = "vp_" + "0123456789abcdef" * 4
+POLLS = {"n": 0}
+
 FAMILY_RESULTS = []
 FAMILY_PLAN = None
 
@@ -168,7 +176,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, '{"ok":false}')
             return self._send(200, '{"ok":true}')
         n = int(self.headers.get("Content-Length", "0"))
-        body = self.rfile.read(n).decode("utf-8", "replace")
+        raw = self.rfile.read(n)
+        if self.path.startswith("/v1/"):
+            return self._build(raw)
+        body = raw.decode("utf-8", "replace")
         if self.path == "/anthropic/v1/messages":
             return self._claude(body)
         if self.path.startswith("/message"):
@@ -181,6 +192,34 @@ class H(BaseHTTPRequestHandler):
             with open(MSG_LOG, "a") as f:
                 f.write(body + "\n")
             return self._send(200, json.dumps({"ok": True}))
+        return self._send(404, "not here\n", "text/plain")
+
+    def _build(self, raw):
+        """假的登录和编译服务（ADR 0063）。"""
+        import io, tarfile
+        if self.path == "/v1/login/start":
+            POLLS["n"] = 0
+            return self._send(200, json.dumps({"device_code": "dev-1", "user_code": "QING-1234", "verification_uri": "http://10.0.2.2/device", "interval": 1}))
+        if self.path == "/v1/login/poll":
+            POLLS["n"] += 1
+            if POLLS["n"] < 2:
+                return self._send(200, json.dumps({"pending": "authorization_pending"}))
+            return self._send(200, json.dumps({"token": BUILD_TOKEN, "login": "tester"}))
+        if self.path == "/v1/build":
+            if self.headers.get("Authorization", "") != "Bearer " + BUILD_TOKEN:
+                return self._send(401, json.dumps({"error": "bad token"}))
+            names, broken = [], False
+            with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+                for m in t.getmembers():
+                    names.append(m.name)
+                    if m.isfile() and m.name.endswith(".rs"):
+                        broken |= b"compile_error!" in t.extractfile(m).read()
+            if BUILD_DIR:
+                with open(os.path.join(BUILD_DIR, "names.txt"), "a") as f:
+                    f.write(" ".join(sorted(names)) + "\n")
+            if broken:
+                return self._send(422, json.dumps({"log": "error: 故意的编译错误\n --> src/main.rs:1:1"}))
+            return self._send(200, open(BUILD_PKG, "rb").read(), "application/octet-stream")
         return self._send(404, "not here\n", "text/plain")
 
     def _claude(self, body):
@@ -207,6 +246,11 @@ class H(BaseHTTPRequestHandler):
             # qing.run 的结果：把输出念出来，验收看得到命令真的跑了。
             if isinstance(r.get("result"), dict) and "stdout" in r["result"]:
                 summary += "，输出 " + r["result"]["stdout"].strip()
+            # qing.build 的结果：码、装没装、编译器说了什么。
+            if isinstance(r.get("result"), dict):
+                for k in ("user_code", "state", "log"):
+                    if k in r["result"]:
+                        summary += f"，{k} " + str(r["result"][k]).splitlines()[0]
             text = f"（假的 Claude）{summary}。"
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "text", "text": text}], "stop_reason": "end_turn"}))
@@ -228,6 +272,12 @@ class H(BaseHTTPRequestHandler):
         if "跑一下：" in user and run:
             return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
                 "content": [{"type": "tool_use", "id": "toolu_fake2", "name": run, "input": {"command": user.split("跑一下：", 1)[1].strip()}}],
+                "stop_reason": "tool_use"}))
+        # 云上编译（ADR 0063）：「编一下：<目录>」就调 qing.build（image/build-test.sh）。
+        build = next((t for t in tools if t in ("qing.build", "qing__build")), None)
+        if "编一下：" in user and build:
+            return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
+                "content": [{"type": "tool_use", "id": "toolu_fake3", "name": build, "input": {"path": user.split("编一下：", 1)[1].strip()}}],
                 "stop_reason": "tool_use"}))
         return self._send(200, json.dumps({"id": "msg_fake", "type": "message", "role": "assistant",
             "content": [{"type": "text", "text": "（假的 Claude）这个我不会。"}], "stop_reason": "end_turn"}))

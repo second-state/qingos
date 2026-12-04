@@ -1889,3 +1889,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test、两个 lint、demo-day；`image/game-test.sh` 用 handheld 镜像和新内核各跑一遍，除了两项都过。
   不过的两项和这次无关：系统页「电源」那行多了按钮，三下下键选到「重启」；handheld 没有预装游戏，没有「第一款游戏」可存。
 - 没验：QEMU 的录音端没有声音，说话键到开始听这一段只有单元测试。真机要 dragon 换卡：先看键（以前钉 PI16 低按键全坏），再插声卡看供电、录音。
+
+## 2026-12-04 云上编译：qing.build 和掌机登录
+
+- ADR 0063 的第 4、5 条。dragon 定：编出来的包没签名，先只在开发者模式下能装。
+- `qing.build`（qmcp 的 build.rs）：在工作区的隔离进程里把一个 app 目录打成 tar（只收 Cargo.toml、Cargo.lock、app.toml、src/、assets/），
+  带令牌发到产品配置 `[build] url`。回包就装：走开发机推送那条路，本机码由设备从 `.wasm` 编；编不过把编译器的输出交给模型。
+- 登录：没有令牌或者服务回 401 时开始设备码登录。屏上一张卡写码和网址，后台照间隔问，令牌存在 `/var/qing/build.token`（0600），不进日志。
+- 和服务说话的部分在 qcore 的 build.rs，约定写在它的开头和 ADR 0063。
+- 验了：新的 `image/build-test.sh`（`MACHINE=handheld PRODUCT=build` 的镜像，对 fakeweb 里的假登录、假编译服务）全过；cargo test、两个 lint、demo-day。
+- 没验：真的 vibeplay-api（`/v1/build` 还没写）。

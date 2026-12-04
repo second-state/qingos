@@ -9,6 +9,7 @@
 
 pub mod apps;
 pub mod body;
+pub mod build;
 pub mod call;
 pub mod client;
 pub mod qdbrun;

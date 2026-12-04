@@ -19,7 +19,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// 输出的头和尾各留多少字节，中间的丢掉。约四千个汉字。
-const KEEP: usize = 12_000;
+pub(crate) const KEEP: usize = 12_000;
 /// 一个文件最多读写多少字节。
 const FILE_MAX: usize = 1_000_000;
 /// 读文件一页多少行。
@@ -112,6 +112,26 @@ impl Workspace {
             bail!("文件太大（超过 {FILE_MAX} 字节）。用 qing.run 看它的一部分");
         }
         Ok(r.stdout)
+    }
+
+    /// 把工作区里的一个 app 目录打成 tar（ADR 0063）：只收 Cargo.toml、Cargo.lock、app.toml、src/、assets/。
+    /// 在隔离的进程里打，转成 base64 从标准输出交出来：运行时不按路径读工作区。最多 `max` 字节。
+    pub(crate) async fn tar_app(&self, dir: &str, max: usize) -> Result<Vec<u8>> {
+        let script = r#"cd -- "$1" || exit 2
+[ -f Cargo.toml ] && [ -f app.toml ] || { echo "$1 里要有 Cargo.toml 和 app.toml" >&2; exit 2; }
+set --
+for f in Cargo.toml Cargo.lock app.toml src assets; do [ -e "$f" ] && set -- "$@" "$f"; done
+tar -cf - "$@" | base64"#;
+        // base64 比原来多三分之一，再留一点换行。
+        let keep = max / 3 * 4 + max / 50 + 1024;
+        let r = self.exec("sh", &["-c", script, "sh", dir], None, keep).await?;
+        if r.code != Some(0) {
+            bail!("打不了包：{}", r.stderr.trim());
+        }
+        if r.stdout.len() >= keep {
+            bail!("源码太大（超过 {} MB）。assets 里放小一点的图和声音", max >> 20);
+        }
+        qcore::build::unbase64(&r.stdout).ok_or_else(|| anyhow!("打包的输出不是 base64"))
     }
 
     async fn write_all(&self, path: &str, content: &str) -> Result<()> {
@@ -237,7 +257,7 @@ async fn clip<R: tokio::io::AsyncRead + Unpin>(r: &mut Option<R>, keep: usize) -
 }
 
 /// 工作区里的一个相对路径。绝对路径和 `..` 不收：提前说清楚，比等隔离拦下来好懂。真正拦的是隔离。
-fn rel(args: &Value) -> Result<&str> {
+pub(crate) fn rel(args: &Value) -> Result<&str> {
     let p = args["path"].as_str().map(str::trim).filter(|p| !p.is_empty()).ok_or_else(|| anyhow!("要 path"))?;
     if p.starts_with('/') || p.split('/').any(|c| c == "..") {
         bail!("path 写工作区里的相对路径，不带 ..：{p}");

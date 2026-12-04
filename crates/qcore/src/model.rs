@@ -249,6 +249,11 @@ pub trait Model: Send + Sync {
         bail!("{} 不会识别", self.name())
     }
 
+    /// 不告诉后端语言，让它自己认：回文字和它认出的语言（后端回了才有，如 `zh`、`danish`）。会回语言的后端改写它。
+    async fn transcribe_detect(&self, wav: &std::path::Path) -> Result<(String, Option<String>)> {
+        Ok((self.transcribe(wav, "").await?, None))
+    }
+
     /// 合成一句话。WAV 的字节边收边交给 `out`：后端边合成边发的，第一块早到，早出声。会的后端才实现。
     async fn synthesize(&self, _text: &str, _out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         bail!("{} 不会合成", self.name())
@@ -289,8 +294,37 @@ pub struct ModelService {
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
-    /// 识别时告诉后端说的是哪种话（`[model] listen_language`，没写就是界面的语言）：不告诉它就自己猜，短句会猜成别的语言（2026-10-27 板子上把一句认成了丹麦语）。空的是不告诉。
+    /// 识别时告诉后端说的是哪种话（`[model] listen_language` 写死的）。空的是不告诉，让后端自己认。
     language: String,
+    /// 后端自己认出的语言设备不支持时（短句会猜错：2026-10-27 板子上把一句认成了丹麦语），用界面的语言再认一次。
+    fallback: String,
+}
+
+/// 识别出的话设备支持哪几种语言。界面只有中文和英文。
+const LISTEN_LANGS: [&str; 2] = ["zh", "en"];
+
+/// 后端回的语言（`zh`、`zh-CN`、`chinese`、`eng`……）是设备支持的哪一种。不是就是 None。
+fn listen_lang(code: &str) -> Option<&'static str> {
+    let c = code.trim().to_ascii_lowercase();
+    let c = c.split(['-', '_']).next().unwrap_or("");
+    let l = match c {
+        "zh" | "cmn" | "zho" | "chi" | "chinese" | "mandarin" => "zh",
+        "en" | "eng" | "english" => "en",
+        _ => return None,
+    };
+    LISTEN_LANGS.contains(&l).then_some(l)
+}
+
+/// 文字里有中文和英文都不用的字（假名、谚文、西里尔、带附加符号的拉丁字母……）：认成了别的语言。
+fn other_script(text: &str) -> bool {
+    text.chars().any(|c| {
+        !(c.is_ascii()
+            || ('\u{4e00}'..='\u{9fff}').contains(&c)
+            || ('\u{3400}'..='\u{4dbf}').contains(&c)
+            || ('\u{3000}'..='\u{303f}').contains(&c)
+            || ('\u{ff00}'..='\u{ffef}').contains(&c)
+            || matches!(c, '\u{2018}'..='\u{201d}' | '…' | '—' | '·'))
+    })
 }
 
 impl ModelService {
@@ -347,10 +381,10 @@ impl ModelService {
             store,
             main_cfg: std::sync::RwLock::new(cfg.model.clone()),
             language: match cfg.model.listen_language.as_str() {
-                "" => cfg.device.language.clone(),
-                "auto" => String::new(),
+                "" | "auto" => String::new(),
                 l => l.to_string(),
             },
+            fallback: cfg.device.language.clone(),
         })
     }
 
@@ -739,7 +773,7 @@ impl ModelService {
         }
         let mut last_err = None;
         for (info, model) in chain {
-            match model.transcribe(wav, &self.language).await {
+            match self.transcribe(&*model, wav).await {
                 Ok(text) => {
                     if let Some(store) = &self.store {
                         let _ = store.record_model_call(&CallRecord {
@@ -763,6 +797,23 @@ impl ModelService {
             }
         }
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+    }
+
+    /// 一个后端认一段录音。语言写死了就告诉它；没写死让它自己认，认出的语言设备不支持，用界面的语言再认一次。
+    async fn transcribe(&self, model: &dyn Model, wav: &std::path::Path) -> Result<String> {
+        if !self.language.is_empty() {
+            return model.transcribe(wav, &self.language).await;
+        }
+        let (text, lang) = model.transcribe_detect(wav).await?;
+        let off = match lang.as_deref() {
+            Some(l) => listen_lang(l).is_none(),
+            None => other_script(&text),
+        };
+        if !off || self.fallback.is_empty() {
+            return Ok(text);
+        }
+        eprintln!("[model] 识别认成了别的语言（{}），用 {} 再认一次", lang.as_deref().unwrap_or("看字"), self.fallback);
+        model.transcribe(wav, &self.fallback).await
     }
 
     /// 看图：路由 → 预算 → 调用 → 记账，和 `listen` 一样。图出门记在 `model_calls` 里（token 记 0）。
@@ -832,6 +883,10 @@ impl ModelService {
             }
         }
         let text = model.transcribe_stream(audio, &self.language).await?;
+        // 边听边认回不了语言：没写死语言、字又不是中文英文的，交回运行时拿整段录音走 `listen`，那里会用界面的语言再认。
+        if self.language.is_empty() && other_script(&text) {
+            bail!("认成了别的语言：{text}");
+        }
         if let Some(store) = &self.store {
             let _ = store.record_model_call(&CallRecord {
                 ts: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
@@ -1236,5 +1291,59 @@ mod wire_tests {
         let main = super::from_config(&cfg.model).unwrap();
         let svc = super::ModelService::new(&cfg, main, None);
         assert_eq!(svc.backends()[0].model, super::anthropic::DEFAULT_MODEL);
+    }
+
+    /// 自己认时回 `said` 和 `lang`；告诉了语言就回「告诉的语言:文字」。记下每次告诉了什么。
+    struct Ear(&'static str, Option<&'static str>, std::sync::Mutex<Vec<String>>);
+
+    #[async_trait]
+    impl Model for Ear {
+        fn name(&self) -> String {
+            "ear".into()
+        }
+        async fn complete(&self, _messages: &[Message], _tools: &[ToolSpec]) -> Result<ModelReply> {
+            Ok(ModelReply::default())
+        }
+        async fn transcribe(&self, _wav: &std::path::Path, language: &str) -> Result<String> {
+            self.2.lock().unwrap().push(language.to_string());
+            Ok(format!("{language}:{}", self.0))
+        }
+        async fn transcribe_detect(&self, _wav: &std::path::Path) -> Result<(String, Option<String>)> {
+            self.2.lock().unwrap().push("auto".into());
+            Ok((self.0.to_string(), self.1.map(str::to_string)))
+        }
+    }
+
+    /// 默认让后端自己认；认出的语言设备不支持（后端回的语言、或者看字），用界面的语言再认一次。
+    #[tokio::test]
+    async fn auto_language_falls_back_to_the_ui_language() {
+        let wav = std::path::Path::new("/nonexistent.wav");
+        for (said, lang, want, asked) in [
+            ("你好", Some("zh"), "你好", vec!["auto"]),
+            ("turn it up", Some("english"), "turn it up", vec!["auto"]),
+            ("Hvad laver du?", Some("danish"), "zh:Hvad laver du?", vec!["auto", "zh"]),
+            ("Hvad laver du?", None, "Hvad laver du?", vec!["auto"]),
+            ("こんにちは", None, "zh:こんにちは", vec!["auto", "zh"]),
+            ("把飞船改快一点，OK？", None, "把飞船改快一点，OK？", vec!["auto"]),
+        ] {
+            let ear = Arc::new(Ear(said, lang, Default::default()));
+            let svc = ModelService::single(ear.clone());
+            assert_eq!(svc.listen("p", wav).await.unwrap(), want, "{said} {lang:?}");
+            assert_eq!(*ear.2.lock().unwrap(), asked, "{said} {lang:?}");
+        }
+        assert_eq!(listen_lang("zh-CN"), Some("zh"));
+        assert_eq!(listen_lang("eng"), Some("en"));
+        assert_eq!(listen_lang("da"), None);
+    }
+
+    /// 写死了语言就只告诉后端那一种，不自己认。
+    #[tokio::test]
+    async fn pinned_language_is_told() {
+        let mut cfg = crate::config::Config::default();
+        cfg.model.listen_language = "en".into();
+        let ear = Arc::new(Ear("hi", Some("danish"), Default::default()));
+        let svc = ModelService::new(&cfg, ear.clone(), None);
+        assert_eq!(svc.listen("p", std::path::Path::new("/x.wav")).await.unwrap(), "en:hi");
+        assert_eq!(*ear.2.lock().unwrap(), vec!["en"]);
     }
 }

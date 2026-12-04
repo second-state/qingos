@@ -583,6 +583,11 @@ impl Config {
                         p.background = false;
                         notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
                     }
+                    // 探本网段也只给镜像里带的 app（ADR 0064），开发者模式下一样认。
+                    if p.lan_probe && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                        p.lan_probe = false;
+                        notes.push(format!("{}：后装的 app 不能探本网段，lan_probe 不算", dir.display()));
+                    }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
                     // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
                     let cmd = std::path::Path::new(&p.command);

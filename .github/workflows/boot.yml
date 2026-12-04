@@ -24,7 +24,7 @@ jobs:
             git checkout -q --orphan ci-logs && git rm -rq --cached . && git add -f check.log && git commit -qm "mac check log $(date -u +%FT%TZ)" && git push -qf origin ci-logs
             exit 1
           }
-      - run: cargo test -p qcore -p qapp
+      - run: cargo test -p qcore # qapp 在 qingos-sdk 仓库里测，这里它只是 git 依赖
   boot:
     runs-on: ubuntu-latest
     steps:

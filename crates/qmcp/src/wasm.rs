@@ -1845,6 +1845,84 @@ mod tests {
         app.halt();
     }
 
+    /// 探本网段（ADR 0064）：清单写了 lan_probe 才给；开发机上只许本机，本机上的假服务探得到；人关掉了就不给。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn probes_localhost_only_when_allowed() {
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/probe_test.wasm");
+        if !std::path::Path::new(wasm).exists() || std::env::var("QING_PROBE_NET").is_ok() || qnet::current().is_some() {
+            eprintln!("没有编好的 probe_test.wasm，或者不在开发机上，跳过");
+            return;
+        }
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let open = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = tcp.accept().await {
+                tokio::spawn(async move {
+                    let _ = s.write_all(b"SSH-2.0-fake\r\n").await;
+                    let mut b = [0u8; 16];
+                    if let Ok(n) = s.read(&mut b).await {
+                        let _ = s.write_all(&b[..n]).await;
+                    }
+                });
+            }
+        });
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let echo = udp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut b = [0u8; 64];
+            while let Ok((n, from)) = udp.recv_from(&mut b).await {
+                let _ = udp.send_to(&b[..n], from).await;
+            }
+        });
+        let args = json!({ "arguments": {
+            "ports": [format!("127.0.0.1:{open}"), format!("127.0.0.1:{closed}"), "192.168.1.1:80"],
+            "banner": format!("127.0.0.1:{open}"),
+            "udp": [format!("127.0.0.1:{echo}")],
+        }, "name": "probe.start" });
+        let app = WasmApp::load("probe", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let start = |app: &WasmApp| app.request("tools/call", args.clone()).unwrap()["structuredContent"]["result"].clone();
+        assert_eq!(start(&app)["ids"], json!([0, 0, 0]), "清单没写 lan_probe 不给");
+        app.set_lan_probe();
+        let r = start(&app);
+        assert!(r["ids"].as_array().unwrap().iter().all(|i| i.as_u64() > Some(0)), "{r}");
+        assert_eq!(r["net"]["ip"], "127.0.0.1", "开发机上本网段是本机：{r}");
+        let mut got = Value::Null;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            got = app.request("tools/call", json!({ "name": "probe.results", "arguments": {} })).unwrap()["structuredContent"]["result"].clone();
+            if got.as_array().map_or(0, |a| a.len()) == 3 {
+                break;
+            }
+        }
+        let by = |tag: &str| got.as_array().unwrap().iter().find(|e| e["tag"] == tag).cloned().unwrap_or(Value::Null);
+        assert!(by("ports")["error"].as_str().unwrap_or("").contains("127.0.0.1"), "网段外的目标整个请求拿到错：{got}");
+        let banner = &by("banner")["ok"];
+        let reads: Vec<Vec<u8>> = banner["reads_b64"].as_array().unwrap().iter().map(|r| qcore::card::base64_decode(r.as_str().unwrap()).unwrap()).collect();
+        assert_eq!(reads, vec![b"SSH-2.0-fake\r\n".to_vec(), b"ping".to_vec()], "{got}");
+        let replies = &by("udp")["ok"]["replies"];
+        assert_eq!(qcore::card::base64_decode(replies[0]["data_b64"].as_str().unwrap()).unwrap(), b"hi", "{got}");
+        // 只探本机的两个端口：一个开着、一个关着。
+        let only = json!({ "name": "probe.start", "arguments": { "ports": [format!("127.0.0.1:{open}"), format!("127.0.0.1:{closed}")], "banner": "", "udp": [] } });
+        app.request("tools/call", only).unwrap();
+        let mut states = Value::Null;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            let all = app.request("tools/call", json!({ "name": "probe.results", "arguments": {} })).unwrap()["structuredContent"]["result"].clone();
+            if let Some(e) = all.as_array().unwrap().iter().filter(|e| e["tag"] == "ports").find(|e| e["ok"].is_object()) {
+                states = e["ok"]["results"].clone();
+                break;
+            }
+        }
+        assert_eq!(states[0]["state"], "open", "{states}");
+        assert_eq!(states[1]["state"], "refused", "{states}");
+        qcore::apps::set_probe_off("probe", true);
+        assert_eq!(start(&app)["ids"], json!([0, 0, 0]), "人关掉了不给");
+        qcore::apps::set_probe_off("probe", false);
+    }
+
     /// 等连（ADR 0035）：跑着时开端口，收一行回一行；停下（不在前台、合盖）撤端口、断掉连接；接着跑再开；卸了不再开。
     /// 用 crates/full-echo，要先编好：cargo build --release --target wasm32-unknown-unknown -p full-echo。
     #[cfg(feature = "wasm-compile")]

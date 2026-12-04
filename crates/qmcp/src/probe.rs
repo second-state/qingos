@@ -34,7 +34,7 @@ pub enum Op {
 impl Op {
     pub fn as_str(self) -> &'static str {
         match self {
-            Op::Udp => "udp",
+            Op::Udp => "udp_exchange",
             Op::TcpProbe => "tcp_probe",
             Op::TcpExchange => "tcp_exchange",
         }

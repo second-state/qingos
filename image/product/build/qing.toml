@@ -1,0 +1,11 @@
+# 只给验收用的产品配置：工作区加云上编译（ADR 0063）。image/build-test.sh 用它。
+#   MACHINE=handheld PRODUCT=build ARCH=arm64 image/docker/build.sh
+# 编译和登录的地址是宿主机上的假服务（image/fakeweb.py），QEMU 里经 10.0.2.2 访问。
+
+[workspace]
+dir = "/var/qing/workspace"
+tools = ["/tools"]
+
+[build]
+url = "http://10.0.2.2:8768/v1/build"
+login = "http://10.0.2.2:8768/v1/login"

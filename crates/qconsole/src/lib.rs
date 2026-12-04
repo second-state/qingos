@@ -958,9 +958,24 @@ pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Opt
         .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
 }
 
+/// 装云上编出来的包（`qing.build`，ADR 0063）：和 `/api/apps/push` 同一条路，
+/// 只是本机码由设备从包里的 `.wasm` 编，和集市一样（ADR 0039）。回 `{name, state}`。
+pub async fn install_built(deps: &qdb::PushDeps, bytes: &[u8]) -> anyhow::Result<Value> {
+    match push_app_with(deps, bytes, true).await {
+        (200, v) => Ok(v),
+        (_, v) => anyhow::bail!("{}", v["error"].as_str().unwrap_or("装不上")),
+    }
+}
+
 pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value) {
+    push_app_with(deps, bytes, false).await
+}
+
+/// `compile`：本机码由设备从 `.wasm` 编，包里的 `.cwasm` 不用。
+async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
-    let s = match qcore::apps::stage_tgz(&dirs, bytes) {
+    let staged = if compile { qcore::apps::stage_tgz_unbuilt(&dirs, bytes) } else { qcore::apps::stage_tgz(&dirs, bytes) };
+    let s = match staged {
         Ok(s) => s,
         Err(e) => return (400, json!({"error": format!("{e:#}")})),
     };
@@ -968,6 +983,19 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
     if !qcore::apps::plain_full(&s) {
         qcore::apps::discard(&dirs, &s.id);
         return (400, json!({"error": "推的只能是不要权限的整屏 app。别的在控制台「装 app」里装"}));
+    }
+    if compile {
+        let dir = std::path::PathBuf::from(&s.path);
+        let built = async {
+            let m = qcore::config::AppManifest::load(&dir).context("包里的清单读不了")?;
+            let cwasm = dir.join(&m.app.command);
+            let _ = std::fs::remove_file(&cwasm);
+            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")?
+        };
+        if let Err(e) = built.await {
+            qcore::apps::discard(&dirs, &s.id);
+            return (400, json!({"error": format!("本机码编不出来：{e:#}")}));
+        }
     }
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
@@ -1000,7 +1028,7 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
     if let Some(open) = deps.full.clone() {
         open(&name);
     }
-    eprintln!("[console] 开发机推来 {name}（{} 字节），{}", bytes.len(), if known { "换掉了" } else { "新装" });
+    eprintln!("[console] {} {name}（{} 字节），{}", if compile { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
     (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
 }
 

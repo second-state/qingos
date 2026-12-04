@@ -17,6 +17,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/boot-fallback-test.sh` | 升级退回，真的 systemd-boot |
 | `image/game-test.sh` | 参考机型 handheld：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=handheld` 的镜像） |
 | `image/market-test.sh` | 集市（ADR 0037 到 0039）：Mac 上起假集市，掌机拉列表、装、要权限的按 A、自动更新、停用、开、卸（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |
+| `image/build-test.sh` | 云上编译（ADR 0063）：假的 Claude 调 `qing.build`，没登录出码、拿到令牌、只发五样源码、设备编本机码装上、编不过交回输出、不开开发者模式没有它（先出 `MACHINE=handheld PRODUCT=build ARCH=arm64` 的镜像） |
 | `image/listen-test.sh` | app 等连和 mDNS（ADR 0035）：开 echo，Mac 上 nc 连 7343 收发一行，看日志里回 mDNS，合盖撤端口（先出 `MACHINE=handheld` 的镜像） |
 | `image/call-test.sh` | 后台收连接、叫人（ADR 0042）：echo 写了 background，开着 block 时从 Mac 叫人，看停下、接着玩、去看看、合盖撤端口，存截图（先出 `MACHINE=handheld` 的镜像） |
 | `image/nearby-test.sh` | 附近的掌机互相装（ADR 0043）：Mac 上起假集市和假掌机，掌机收下更新的列表、从假掌机装、换过的包不装；Mac 上 curl 从掌机拿包，回家后端口关了（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |

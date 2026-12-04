@@ -379,12 +379,19 @@ async fn main() -> Result<()> {
     let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), &keys, store.clone())?;
     let model = rt.model.clone();
     // 工作区（ADR 0054）：产品配置里写了才有。起不来不拦开机，只是没有那四个能力。
-    if let Some(w) = &cfg.workspace {
-        match qmcp::workspace::Workspace::new(w.clone(), bus.clone()) {
-            Ok(ws) => ws.register(&registry),
-            Err(e) => eprintln!("[workspace] 用不了：{e:#}"),
-        }
-    }
+    let workspace = match &cfg.workspace {
+        Some(w) => match qmcp::workspace::Workspace::new(w.clone(), bus.clone()) {
+            Ok(ws) => {
+                ws.register(&registry);
+                Some(ws)
+            }
+            Err(e) => {
+                eprintln!("[workspace] 用不了：{e:#}");
+                None
+            }
+        },
+        None => None,
+    };
     // 每个 app 一个 wasm 模块（或者一个进程），由 app 总管起、停；登记簿和人格清单和守门人、大脑共用，装卸不用重启。
     let apps = qmcp::Apps::new(registry.clone(), rt.agents.clone(), bus.clone());
     boot("app", false);
@@ -572,6 +579,16 @@ async fn main() -> Result<()> {
             let shot = face.as_ref().map(|_| Arc::new(qscreen::snapshot_png) as qconsole::qdb::ScreenFn);
             #[cfg(not(feature = "screen"))]
             let shot: Option<qconsole::qdb::ScreenFn> = None;
+            // 云上编译（ADR 0063）：包没签名，只在开发者模式下有；要工作区和产品配置的 [build]。
+            if let (Some(ws), Some(b)) = (&workspace, &cfg.build) {
+                let deps = push.clone();
+                let install: qmcp::build::InstallFn = Arc::new(move |pkg| {
+                    let deps = deps.clone();
+                    Box::pin(async move { qconsole::install_built(&deps, &pkg).await })
+                });
+                registry.add(qmcp::build::Build::new(ws.clone(), b.clone(), bus.clone(), install));
+                println!("{DIM}云上编译：qing.build{RESET}");
+            }
             let tools = qconsole::qdb::register(&registry, bus.clone(), push, run, shot);
             println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
             tools

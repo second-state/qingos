@@ -24,6 +24,8 @@ pub struct Config {
     pub mind: MindCfg,
     /// 系统 agent 的工作区（docs/adr/0054）。不写就没有。
     pub workspace: Option<WorkspaceCfg>,
+    /// 云上编译（docs/adr/0063）：编译服务和登录的地址。不写就没有 `qing.build`。
+    pub build: Option<crate::build::BuildCfg>,
     /// 装的 agent：各有身份、规矩和能用的能力。系统自带的那个叫设备名，什么都能用。
     #[serde(rename = "agent")]
     pub agents: Vec<AgentCfg>,

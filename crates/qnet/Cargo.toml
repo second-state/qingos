@@ -9,7 +9,7 @@ description = "擎 · 底座里的网络：网卡配置、DHCP、DNS，纯 Rust�
 tokio = { workspace = true, features = ["net", "time", "rt", "macros", "sync"] }
 anyhow.workspace = true
 libc = "0.2"
-reqwest = { version = "0.12", default-features = false }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 ring = "0.17"
 # WebSocket（ws.rs）：通话和边听边认的识别、边收边放的合成。
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

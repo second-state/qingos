@@ -1,0 +1,9 @@
+# 探本网段的测试 app（docs/adr/0064）。只有镜像里带的才能写 lan_probe。
+[app]
+name        = "probe"
+title       = "探本网段的测试"
+version     = "0.1.0"
+description = "调探本网段的五个宿主函数，把事件记下来"
+command     = "bin/probe.cwasm"
+lan_probe   = true
+memory_mb   = 16

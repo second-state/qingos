@@ -48,6 +48,8 @@ pub struct Installed {
     pub mcu: bool,
     /// 要身体（docs/adr/0051）。
     pub body: bool,
+    /// 探本网段的设备和端口（docs/adr/0064）。
+    pub lan_probe: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035），0 是不等。
     pub listen: u16,
     /// 不在前台也收连接、能叫人（docs/adr/0042）。
@@ -96,6 +98,7 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         call: m.app.call,
         mcu: m.app.mcu,
         body: m.app.body,
+        lan_probe: m.app.lan_probe,
         listen: m.app.listen,
         background: m.app.background,
         stick: m.app.stick.clone(),
@@ -106,6 +109,29 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         cover: (!m.app.cover.is_empty()).then(|| dir.join(&m.app.cover).to_string_lossy().into_owned()),
         not_game: m.app.kind == "app",
     }
+}
+
+/// 人在设置里关掉了探本网段的 app（ADR 0064 第 6 条）。运行时和屏都看这一份。
+static PROBE_OFF: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// 设置里存开关的 key：值是 "off" 就是关了。
+pub fn probe_setting_key(app: &str) -> String {
+    format!("app.{app}.lan_probe")
+}
+
+/// 关掉、打开一个 app 的探本网段。只改内存里的；存进设置由调用的人做（[`probe_setting_key`]）。
+pub fn set_probe_off(app: &str, off: bool) {
+    let mut g = PROBE_OFF.lock().unwrap();
+    if off {
+        g.insert(app.to_string());
+    } else {
+        g.remove(app);
+    }
+}
+
+/// 人关掉了没有。
+pub fn probe_off(app: &str) -> bool {
+    PROBE_OFF.lock().unwrap().contains(app)
 }
 
 /// 扫两个目录，列出装着的。同名的后装的盖过出厂的。
@@ -149,6 +175,10 @@ fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     // 后台收连接、叫人只给镜像里带的 app（ADR 0042）：后装的（集市、卡、推送、控制台）都走这里，一律不收。
     if m.app.background {
         bail!("{} 写了 background：只有镜像里带的 app 能在后台收连接、叫人", m.app.name);
+    }
+    // 探本网段只给镜像里带的 app（ADR 0064）：系统查不了它发了什么，后装的一律不收。
+    if m.app.lan_probe {
+        bail!("{} 写了 lan_probe：只有镜像里带的 app 能探本网段", m.app.name);
     }
     // 一个端口只给一个 app：别的 app 占着，后装的装不上（ADR 0035）。同名的是换版本，不算。
     if m.app.listen != 0 {
@@ -236,7 +266,7 @@ pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
 pub fn plain_full(s: &Staged) -> bool {
     let a = &s.app;
     let full = AppManifest::load(Path::new(&s.path)).is_ok_and(|m| m.app.screen == "full");
-    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.body || a.listen != 0) && a.agents.is_empty()
+    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.body || a.lan_probe || a.listen != 0) && a.agents.is_empty()
 }
 
 /// app 包的扩展名（不带点）：系统的名字。包里是清单、`.wasm`、`.cwasm`、封面和素材，打成 tar.gz（[`pack`]）。
@@ -404,6 +434,23 @@ mod tests {
         let e = stage_dir(&dirs, &dir).unwrap_err();
         assert!(format!("{e:#}").contains("只有镜像里带的 app"), "{e:#}");
         let _ = std::fs::remove_dir_all(&src);
+    }
+
+    /// 探本网段只给镜像里带的 app（ADR 0064）：后装的写了 lan_probe 一律不收；镜像里带的照常列出来。
+    #[test]
+    fn lan_probe_is_refused_after_install() {
+        let (_d, dirs) = dirs();
+        let src = std::env::temp_dir().join(format!("qapps-probe-{}", std::process::id()));
+        let dir = make_app(&src, "probe");
+        let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), format!("{m}lan_probe = true\n")).unwrap();
+        let e = stage_dir(&dirs, &dir).unwrap_err();
+        assert!(format!("{e:#}").contains("只有镜像里带的 app 能探本网段"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&src);
+        let dir = make_app(&dirs.factory, "probe");
+        let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), format!("{m}lan_probe = true\n")).unwrap();
+        assert!(installed(&dirs).iter().any(|a| a.name == "probe" && a.lan_probe && a.factory));
     }
 
     /// 一个端口只给一个 app（ADR 0035）：别的 app 占着，后装的装不上；同名的换版本照装。

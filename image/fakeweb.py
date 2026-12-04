@@ -12,7 +12,8 @@
                                   拿到工具结果就说一句话；x-api-key 记到 MSG_LOG 里，验 key 真的传到了
   POST /v1/login/start、/poll     假的设备码登录（ADR 0063）：第一次问回 pending，第二次给令牌
   POST /v1/build                  假的编译服务：收到的 tar 存到 BUILD_DIR；令牌不对回 401；
-                                  源码里有 compile_error! 回 422 和编译器的输出；别的回 BUILD_PKG 那个包
+                                  源码里有 compile_error! 回 422 和编译器的输出；别的回 BUILD_PKG 那个包。
+                                  BUILD_REAL=1 时在宿主机上真编：解开 tar，跑 vibeplay pack（image/make-real.sh 用）
 
   python3 image/fakeweb.py 8765
 """
@@ -32,6 +33,7 @@ CITIES = {
 # 家庭时光屏（family-moments 仓库的 display/app）：子女设置的提醒、照片。提醒时间相对"现在"给，演示时两分钟内就到点。
 BUILD_DIR = os.environ.get("BUILD_DIR", "")
 BUILD_PKG = os.environ.get("BUILD_PKG", "")
+BUILD_REAL = os.environ.get("BUILD_REAL", "") == "1"
 BUILD_TOKEN = "vp_" + "0123456789abcdef" * 4
 POLLS = {"n": 0}
 
@@ -217,10 +219,29 @@ class H(BaseHTTPRequestHandler):
             if BUILD_DIR:
                 with open(os.path.join(BUILD_DIR, "names.txt"), "a") as f:
                     f.write(" ".join(sorted(names)) + "\n")
+            if BUILD_REAL:
+                return self._real_build(raw)
             if broken:
                 return self._send(422, json.dumps({"log": "error: 故意的编译错误\n --> src/main.rs:1:1"}))
             return self._send(200, open(BUILD_PKG, "rb").read(), "application/octet-stream")
         return self._send(404, "not here\n", "text/plain")
+
+    def _real_build(self, raw):
+        """在宿主机上真编：和编译服务一样，回包或者编译器的输出（只回最后 12 KB）。"""
+        import io, glob, subprocess, tarfile, tempfile
+        with tempfile.TemporaryDirectory() as d:
+            src = os.path.join(d, "src")
+            with tarfile.open(fileobj=io.BytesIO(raw)) as t:
+                t.extractall(src, filter="data")
+            r = subprocess.run(["vibeplay", "pack", src, "--out", os.path.join(d, "out")], capture_output=True, text=True, timeout=170)
+            pkgs = glob.glob(os.path.join(d, "out", "*.vp"))
+            log = (r.stdout + r.stderr)[-12000:]
+            if BUILD_DIR:
+                with open(os.path.join(BUILD_DIR, "builds.log"), "a") as f:
+                    f.write(f"== {datetime.datetime.now():%H:%M:%S} exit {r.returncode}\n{log}\n")
+            if r.returncode != 0 or not pkgs:
+                return self._send(422, json.dumps({"log": log}))
+            return self._send(200, open(pkgs[0], "rb").read(), "application/octet-stream")
 
     def _claude(self, body):
         """像 Claude 一样回：先要工具，再说话。只认航班，别的说不会。"""

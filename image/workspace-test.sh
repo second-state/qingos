@@ -77,7 +77,7 @@ printf '/sh\n' >&3; sleep 2
 printf 'mkdir -p /var/qing/tmp; chmod 1777 /var/qing/tmp; cd /var/qing\n' >&3
 printf 'QING_WS_TOOLS=/tools:/proc TMPDIR=/var/qing/tmp ./%s workspace:: --test-threads=1; echo ws-tests-exit-$?\n' "$(basename "$BIN")" >&3
 check "测试跑完" wait_for "ws-tests-exit-[0-9]" 120
-check "六个都过" has "test result: ok. 6 passed"
+check "八个都过" has "test result: ok. 8 passed"
 check "隔离的那个没有跳过" test -z "$(clean | grep '不是 root')"
 printf 'exit\n' >&3; sleep 2
 halt

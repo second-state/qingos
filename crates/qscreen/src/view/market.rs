@@ -208,7 +208,8 @@ fn tabs(b: &mut B, at: usize) -> El {
 
 /// 页自己写不写按键的提示：没有触摸的机型屏底有系统的常用键（A 确认 · B 返回），再写一遍会叠在一起（11-21 真机上）。
 fn own_hint(v: &View) -> bool {
-    v.touch
+    // 页头带「回」的产品上不写按键的提示。
+    v.touch && !syspages::paper(v)
 }
 
 /// 底下一行：提示，翻页。`at` 给出翻到第几个时是哪一页。
@@ -323,13 +324,13 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
         };
         let mut right = Vec::new();
         if asking {
-            right = vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删"))];
+            right = vec![button_s(b.id(Act::UninstallSaves(None)), tr("取消")), button_s(b.id(Act::UninstallSaves(Some(false))), tr("留着存档")), button_s(b.id(Act::UninstallSaves(Some(true))), tr("一起删除"))];
         } else {
             if e.is_some_and(|e| stop.is_none() && qcore::market::newer(&e.version, &r.version)) {
                 right.push(button_s(b.id(Act::MarketGet((*name).clone())), pick("更新", "Update")));
             }
             if fulls.contains(name) {
-                right.push(button_s(b.id(Act::OpenFull((*name).clone())), tr("开")));
+                right.push(button_s(b.id(Act::OpenFull((*name).clone())), tr("打开")));
             }
             right.push(button_s(b.id(Act::Uninstall((*name).clone())), tr("卸载")));
         }
@@ -416,12 +417,12 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)) else {
         return right_column(h1(pick("集市", "Market")), None, vec![El::text(pick("列表里没有它了。", "It is not in the list now."), TextStyle::new(fs_body(), ink2()))], landscape);
     };
-    let by = pick(format!("{} 做的", e.author), format!("by {}", e.author));
     let langs = e.langs.iter().map(|l| if l == "zh" { pick("中文", "Chinese") } else { pick("英文", "English") }).collect::<Vec<_>>().join(" ");
-    let mut info = vec![
-        El::text(by, TextStyle::new(fs_body(), ink2())),
-        El::text(format!("{}   {}", e.version, size_text(e.size)), TextStyle::new(fs_small(), ink2())),
-    ];
+    let mut info = Vec::new();
+    if !e.author.is_empty() {
+        info.push(El::text(pick(format!("{} 做的", e.author), format!("by {}", e.author)), TextStyle::new(fs_body(), ink2())));
+    }
+    info.push(El::text(format!("{}   {}", e.version, size_text(e.size)), TextStyle::new(fs_small(), ink2())));
     if !langs.is_empty() {
         info.push(El::text(pick(format!("app 里的字：{langs}"), format!("In the app: {langs}")), TextStyle::new(fs_small(), ink2())));
     }
@@ -430,20 +431,21 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     info.push(El::Space(0.0, 12.0));
     info.extend(perm_rows(e));
     let rec = v.market.records.get(name);
-    let mut buttons = Vec::new();
+    // 按钮先记下（id、字、是不是主要的），最后照产品排。
+    let mut buttons: Vec<(u32, String, bool)> = Vec::new();
     match (v.market.blocked.get(name), rec) {
         // 镜像预装的同名 app：不是出了错，说一声它已经在掌机上，能开就给开。
         (Some(Blocked::Builtin), _) => {
-            info.push(El::text(pick("这台掌机预装了它。", "It is built into this handheld."), TextStyle::new(fs_small(), ink2())));
+            info.push(El::text(pick("这台设备预装了它。", "It is built into this device."), TextStyle::new(fs_small(), ink2())));
             if (v.full_apps)().iter().any(|(n, _)| n == name) {
-                buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开")));
+                buttons.push((b.id(Act::OpenFull(name.to_string())), tr("打开").to_string(), true));
             }
         }
         (Some(why), _) => info.push(El::text(why.text(en::en()), TextStyle::new(fs_small(), red()))),
-        (None, Some(r)) if qcore::market::newer(&e.version, &r.version) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), pick("更新", "Update"))),
-        (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开"))),
+        (None, Some(r)) if qcore::market::newer(&e.version, &r.version) => buttons.push((b.id(Act::MarketGet(name.to_string())), pick("更新", "Update").to_string(), true)),
+        (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push((b.id(Act::OpenFull(name.to_string())), tr("打开").to_string(), true)),
         (None, Some(_)) => {}
-        (None, None) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), tr("安装"))),
+        (None, None) => buttons.push((b.id(Act::MarketGet(name.to_string())), tr("安装").to_string(), true)),
     }
     if !v.market.note.is_empty() {
         info.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red()).lines(2)));
@@ -451,8 +453,17 @@ fn detail(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     if let Some(p) = &v.market.from_peer {
         info.push(El::text(pick(format!("从附近的「{}」装", p.name), format!("Installs from {} nearby", p.name)), TextStyle::new(fs_small(), accent())));
     }
-    buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    if !syspages::paper(v) {
+        buttons.push((b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back").to_string(), false));
+    }
+    if stacked(v, landscape) {
+        let mut content = info;
+        content.push(El::vfill());
+        content.extend(full_width(buttons));
+        return right_column(h1(title_of(e)), None, content, landscape);
+    }
     let body = El::row(vec![El::col(vec![cover_el(v, e, 240.0)]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(info).w(Len::Fill(1.2))]).cross(Cross::Start);
+    let buttons = buttons.into_iter().map(|(id, l, strong)| if strong { button_accent(id, &l) } else { button(id, &l) }).collect::<Vec<_>>();
     let mut content = vec![body, El::vfill(), El::row(buttons).gap(18.0).w(Len::Fit)];
     if own_hint(v) {
         content.extend([El::Space(0.0, 12.0), El::text(pick("A 按，B 回去", "A to press, B back"), TextStyle::new(fs_small(), ink3()))]);
@@ -484,12 +495,12 @@ fn detail_small(v: &View, b: &mut B, name: &str) -> El {
         (Some(Blocked::Builtin), _) => {
             state = Some((pick("这台掌机预装了它。", "It is built into this handheld.").to_string(), ink2()));
             if (v.full_apps)().iter().any(|(n, _)| n == name) {
-                buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开")));
+                buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("打开")));
             }
         }
         (Some(why), _) => state = Some((why.text(en::en()), red())),
         (None, Some(r)) if qcore::market::newer(&e.version, &r.version) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), pick("更新", "Update"))),
-        (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("开"))),
+        (None, Some(_)) if (v.full_apps)().iter().any(|(n, _)| n == name) => buttons.push(button_accent(b.id(Act::OpenFull(name.to_string())), tr("打开"))),
         (None, Some(_)) => {}
         (None, None) => buttons.push(button_accent(b.id(Act::MarketGet(name.to_string())), tr("安装"))),
     }
@@ -503,7 +514,9 @@ fn detail_small(v: &View, b: &mut B, name: &str) -> El {
         info.push(El::Space(0.0, 8.0));
         info.push(El::text(t, TextStyle::new(fs_small(), c).lines(2)));
     }
-    buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    if !syspages::paper(v) {
+        buttons.push(button(b.id(Act::Market(Some(tab_back(v)))), pick("回去", "Back")));
+    }
     let mut left = vec![cover_el(v, e, 170.0)];
     for btn in buttons {
         left.push(El::Space(0.0, 10.0));
@@ -517,22 +530,54 @@ fn access(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)) else { return detail(v, b, name, landscape) };
     let title = title_of(e);
     let mut content = vec![
-        El::text(pick(format!("{} 做的   {}   {}", e.author, e.version, size_text(e.size)), format!("by {}   {}   {}", e.author, e.version, size_text(e.size))), TextStyle::new(fs_small(), ink2())),
+        El::text(
+            match e.author.as_str() {
+                "" => format!("{}   {}", e.version, size_text(e.size)),
+                a => pick(format!("{a} 做的   {}   {}", e.version, size_text(e.size)), format!("by {a}   {}   {}", e.version, size_text(e.size))),
+            },
+            TextStyle::new(fs_small(), ink2()),
+        ),
         El::Space(0.0, 18.0),
-        El::text(pick("它要：", "It asks for:"), TextStyle::new(fs_body(), ink2())),
-        El::Space(0.0, 8.0),
     ];
+    // 不要权限就只写「不要权限」，前面不写「它要：」。
+    if e.permissions.any() {
+        content.extend([El::text(pick("它要：", "It asks for:"), TextStyle::new(fs_body(), ink2())), El::Space(0.0, 8.0)]);
+    }
     content.extend(perm_rows(e));
     content.push(El::Space(0.0, 18.0));
-    content.push(El::text(pick(format!("集市不审核 app。信得过 {} 再装。", e.author), format!("The Market does not check apps. Install only if you trust {}.", e.author)), TextStyle::new(fs_small(), ink2()).lines(2)));
+    content.push(El::text(match e.author.as_str() {
+            "" => pick("集市不审核 app。信得过做它的人再装。".to_string(), "The Market does not check apps. Install only if you trust who made it.".to_string()),
+            a => pick(format!("集市不审核 app。信得过 {a} 再装。"), format!("The Market does not check apps. Install only if you trust {a}.")),
+        }, TextStyle::new(fs_small(), ink2()).lines(2)));
     content.push(El::vfill());
-    content.push(El::row(vec![button_accent(b.id(Act::MarketGet(name.to_string())), tr("安装")), button(b.id(Act::Market(Some(MarketPage::Detail(name.to_string())))), pick("回去", "Back"))]).gap(18.0).w(Len::Fit));
+    let install = b.id(Act::MarketGet(name.to_string()));
+    if stacked(v, landscape) {
+        content.extend(full_width(vec![(install, tr("安装").to_string(), true)]));
+    } else {
+        content.push(El::row(vec![button_accent(install, tr("安装")), button(b.id(Act::Market(Some(MarketPage::Detail(name.to_string())))), pick("回去", "Back"))]).gap(18.0).w(Len::Fit));
+    }
     if own_hint(v) {
         content.push(El::Space(0.0, 12.0));
         content.push(El::text(pick("按 A 安装，按 B 回去", "A install, B back"), TextStyle::new(fs_small(), ink3())));
     }
     let head = if v.market.records.contains_key(name) { pick(format!("更新《{title}》吗？"), format!("Update {title}?")) } else { pick(format!("安装《{title}》吗？"), format!("Install {title}?")) };
     right_column(h1(head), None, content, landscape)
+}
+
+/// 上下排：页头带「回」的竖屏产品（电子纸）上，一个 app 的页照「书的介绍」那样排：字从上往下，按钮在底下占满一行，不放封面。
+/// 封面是一个大字，竖屏上放在旁边挤窄了介绍，放在上面占掉半屏。
+fn stacked(v: &View, landscape: bool) -> bool {
+    syspages::paper(v) && !landscape
+}
+
+/// 按钮一个一行，占满宽。和 app 的页上的按钮（「开始读」）是同一个。
+fn full_width(buttons: Vec<(u32, String, bool)>) -> Vec<El> {
+    let mut out = Vec::new();
+    for (id, label, strong) in buttons {
+        out.push(El::Space(0.0, 12.0));
+        out.push(pages::button_el(id, &label, strong, None, false, false));
+    }
+    out
 }
 
 fn installing(v: &View, name: &str, landscape: bool) -> El {
@@ -556,11 +601,11 @@ fn installing(v: &View, name: &str, landscape: bool) -> El {
         col.push(El::row(vec![El::text(label.to_string(), TextStyle::new(fs_body(), color)), El::fill(), El::text(right, TextStyle::new(fs_body(), color))]).w(Len::Fill(1.0)));
         col.push(El::Space(0.0, 10.0));
     }
-    let art = match e {
-        Some(e) => cover_el(v, e, 200.0),
-        None => El::Space(0.0, 0.0),
+    let body = match e {
+        _ if stacked(v, landscape) => El::col(col).w(Len::Fill(1.0)),
+        Some(e) => El::row(vec![El::col(vec![cover_el(v, e, 200.0)]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(col).w(Len::Fill(1.2))]).cross(Cross::Start),
+        None => El::col(col).w(Len::Fill(1.0)),
     };
-    let body = El::row(vec![El::col(vec![art]).w(Len::Fill(0.8)), El::Space(32.0, 0.0), El::col(col).w(Len::Fill(1.2))]).cross(Cross::Start);
     let content = vec![
         body,
         El::vfill(),

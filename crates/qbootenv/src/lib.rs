@@ -129,12 +129,16 @@ pub fn read(path: &Path) -> std::io::Result<Result<Env, Error>> {
 
 /// 写回去：先写旁边的临时文件、刷盘，再改名换掉。启动分区要先换成可写。
 pub fn write(path: &Path, env: &Env) -> std::io::Result<()> {
-    use std::io::Write;
     let bytes = env.encode().map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    write_bytes(path, &bytes)
+}
+
+fn write_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
     let tmp = path.with_extension("env.new");
     {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(&bytes)?;
+        f.write_all(bytes)?;
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
@@ -144,6 +148,42 @@ pub fn write(path: &Path, env: &Env) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// 文字的环境文件：一行一个 `键=值`。给没有 U-Boot 的板子用（kindlepw1：选槽的是出厂系统里的一段 shell，
+/// 它算不了 CRC）。变量和 U-Boot 的那份一样：`BOOT_ORDER`、`BOOT_a_LEFT`、`BOOT_b_LEFT`。
+/// 写的时候先写临时文件再改名，所以读到的总是完整的一份。
+pub mod text {
+    use super::Env;
+    use std::path::Path;
+
+    /// 板子上放环境文件和两个槽的目录：用户盘的 `vp/`，第一段引导把用户盘挂在 `/us`。
+    pub const DIR: &str = "/us/vp";
+    pub const FILE: &str = "boot.env";
+
+    pub fn parse(s: &str) -> Env {
+        let vars = s
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.starts_with('#'))
+            .filter_map(|l| l.split_once('='))
+            .map(|(k, v)| (k.trim().to_string(), v.trim().trim_matches('"').to_string()))
+            .collect();
+        Env { vars, size: 0 }
+    }
+
+    /// 值带引号：出厂系统里的 shell 用 `.` 读这个文件，`BOOT_ORDER` 里有空格。
+    pub fn encode(env: &Env) -> String {
+        env.vars.iter().map(|(k, v)| format!("{k}=\"{v}\"\n")).collect()
+    }
+
+    pub fn read(path: &Path) -> std::io::Result<Env> {
+        Ok(parse(&std::fs::read_to_string(path)?))
+    }
+
+    pub fn write(path: &Path, env: &Env) -> std::io::Result<()> {
+        super::write_bytes(path, encode(env).as_bytes())
+    }
 }
 
 /// CRC32（IEEE，和 U-Boot、zlib 一样）。环境只有 64 KB，一位一位算就够快。
@@ -214,6 +254,18 @@ mod tests {
         assert_eq!(env.get("BOOT_ORDER"), Some("b a"));
         assert_eq!(env.left("b"), Some(TRIES));
         assert_eq!(env.get("bootcmd"), Some("run distro_bootcmd"), "别的变量不动");
+    }
+
+    #[test]
+    fn text_env_round_trips_and_a_shell_can_source_it() {
+        let mut env = text::parse("# 注释\nBOOT_ORDER=\"a b\"\nBOOT_a_LEFT=3\n\nBOOT_b_LEFT=\"1\"\n");
+        assert_eq!(env.get("BOOT_ORDER"), Some("a b"));
+        assert_eq!(env.left("b"), Some(1));
+        env.try_next("b", "a");
+        assert!(!env.bless("b"), "新槽已经是三次");
+        let out = text::encode(&env);
+        assert!(out.contains("BOOT_ORDER=\"b a\"\n") && out.contains("BOOT_b_LEFT=\"3\"\n"), "{out}");
+        assert_eq!(text::parse(&out), env);
     }
 
     #[test]

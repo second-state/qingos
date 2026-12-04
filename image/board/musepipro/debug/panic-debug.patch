@@ -1,0 +1,100 @@
+diff --git a/arch/riscv/kernel/traps.c b/arch/riscv/kernel/traps.c
+index f8292adda..8f45a318e 100644
+--- a/arch/riscv/kernel/traps.c
++++ b/arch/riscv/kernel/traps.c
+@@ -72,8 +72,20 @@ static void dump_instr(const char *loglvl, struct pt_regs *regs)
+ 	printk("%sCode: %s\n", loglvl, str);
+ }
+ 
++extern unsigned long qing_die_info[4];
++extern char qing_die_str[32];
++
+ void die(struct pt_regs *regs, const char *str)
+ {
++	/* QING DEBUG：记下第一次出错的现场，panic 时用时间传出来（kernel/panic.c）。 */
++	if (!qing_die_info[0] && !qing_die_str[0]) {
++		qing_die_info[0] = regs->epc;
++		qing_die_info[1] = regs->ra;
++		qing_die_info[2] = regs->badaddr;
++		qing_die_info[3] = regs->cause;
++		strscpy(qing_die_str, str, sizeof(qing_die_str));
++	}
++
+ 	static int die_counter;
+ 	int ret;
+ 	long cause;
+diff --git a/kernel/panic.c b/kernel/panic.c
+index 213725b61..fec112506 100644
+--- a/kernel/panic.c
++++ b/kernel/panic.c
+@@ -574,6 +574,10 @@ static void panic_other_cpus_shutdown(bool crash_kexec)
+  *
+  * Display a message, then perform cleanups. This function never returns.
+  */
++/* QING DEBUG：第一次 die() 时的现场，arch/riscv/kernel/traps.c 填。 */
++unsigned long qing_die_info[4];
++char qing_die_str[32];
++
+ void vpanic(const char *fmt, va_list args)
+ {
+ 	static char buf[PANIC_MSG_BUFSZ];
+@@ -581,6 +585,59 @@ void vpanic(const char *fmt, va_list args)
+ 	int state = 0;
+ 	bool _crash_kexec_post_notifiers = crash_kexec_post_notifiers;
+ 
++	/*
++	 * QING DEBUG：启动参数 qing_pk=<n> 时，重启前多等 4 秒 x 第 n 个半字节的值，用回到出厂系统的时间把它传出来。
++	 * 数据块（字节）：0 epc，8 ra，16 badaddr，24 cause（都是小端 8 字节，取自第一次 die()），32 panic 的原文 32 字节，64 die() 的说明 32 字节。
++	 * 半字节 n 是字节 n/2 的低 4 位（n 偶）或高 4 位（n 奇）。
++	 */
++	{
++		const char *q = strstr(saved_command_line, "qing_pk=");
++
++		if (q) {
++			static u8 blk[96];
++			static char qmsg[32];
++			unsigned long n = simple_strtoul(q + 8, NULL, 10), i;
++			va_list a3;
++			u8 nib = 0;
++
++			va_copy(a3, args);
++			vscnprintf(qmsg, sizeof(qmsg), fmt, a3);
++			va_end(a3);
++			memcpy(blk, qing_die_info, 32);
++			memcpy(blk + 32, qmsg, 32);
++			memcpy(blk + 64, qing_die_str, 32);
++			if (n / 2 < sizeof(blk))
++				nib = (blk[n / 2] >> ((n & 1) ? 4 : 0)) & 15;
++			for (i = 0; i < nib * 4000UL; i++)
++				mdelay(1);
++		}
++	}
++
++	/*
++	 * QING DEBUG（只在调试内核里，不进正式补丁）：板子没有串口，panic 一重启原文就没了。
++	 * 启动参数带 qing_panic_park 时不走 panic：把原文打进日志，停住出事的这一个上下文，
++	 * 别的核接着跑，用户态把 dmesg 存到盘上再重启。
++	 */
++	if (strstr(saved_command_line, "qing_panic_park")) {
++		static char qbuf[256];
++		va_list a2;
++
++		va_copy(a2, args);
++		vscnprintf(qbuf, sizeof(qbuf), fmt, a2);
++		va_end(a2);
++		pr_emerg("QING parked panic: %s\n", qbuf);
++		dump_stack();
++		if (in_interrupt() || irqs_disabled()) {
++			local_irq_disable();
++			for (;;)
++				cpu_relax();
++		}
++		for (;;) {
++			set_current_state(TASK_UNINTERRUPTIBLE);
++			schedule();
++		}
++	}
++
+ 	if (panic_on_warn) {
+ 		/*
+ 		 * This thread may hit another WARN() in the panic path.

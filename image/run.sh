@@ -21,6 +21,8 @@ case "$ARCH" in
   # 板子 MUSE Pi Pro 的镜像（ARCH=riscv64 image/build.sh 做的）也先在 virt 里跑：同一个内核、同一个 initramfs。
   # 固件用 QEMU 自带的 OpenSBI。riscv64 只能纯模拟，比 arm64 慢得多。
   riscv64) QEMU=qemu-system-riscv64; MACHINE="-M virt" ; CONSOLE=ttyS0;   OUT=${QING_OUT:-image/out/musepipro}; KERNEL=${QING_KERNEL:-$OUT/Image} ;;
+  # 32 位 ARM（ARCH=armv7 image/build.sh 做的）：没有板子，只在 virt 里跑。highmem=off：内核没开 LPAE，PCI 要放在 4 GB 以下。
+  armv7)   QEMU=qemu-system-arm;     MACHINE="-M virt,highmem=off" ; CONSOLE=ttyAMA0; OUT=${QING_OUT:-image/out/armv7}; KERNEL=${QING_KERNEL:-$OUT/zImage} ;;
   *) echo "不认识的 ARCH=$ARCH" >&2; exit 1 ;;
 esac
 
@@ -36,6 +38,9 @@ elif [ "$ARCH" = riscv64 ]; then
   # 照板子的 X60 核给扩展：RVV 1.0（VLEN 256）、Zba、Zbb、Zbs。app 的本机码按这几样编（crates/qmcp/src/bin/compile.rs），
   # 没有 V 的 CPU 装不了。不用 max：QEMU 8.2 的 max 加 7.3 的内核在这里开不了机，串口上没有内核的字（2026-11-20）。
   MACHINE="$MACHINE -cpu ${CPU:-rv64,v=true,vlen=256,zba=true,zbb=true,zbs=true}"
+elif [ "$ARCH" = armv7 ]; then
+  # virt 上的 32 位核只有 A7 和 A15。A7 和老设备上的 A8、A9 是同一档（ARMv7-A，有 NEON）。
+  MACHINE="$MACHINE -cpu ${CPU:-cortex-a7}"
 else
   # max：全部指令集都给（板子是 A53，没有 dotprod/fp16 这些；要验板子那档用 CPU=cortex-a53）。
   MACHINE="$MACHINE -cpu ${CPU:-max}"

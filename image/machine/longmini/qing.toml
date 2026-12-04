@@ -20,21 +20,27 @@ memory_mb = 64
 
 [screen]
 # 正面的 3.5 寸屏，横着装（dragon 看了实物）：画面 480×320。官网写 320×480，面板本身多半是竖的，驱动要转 90 度。
-# 板子上主线内核还驱动不了（接口是 SPI 还是 MIPI DSI、触摸芯片，要从设备树里查）：没有 /dev/dri，起不来就不画。
+# 屏是 MIPI DSI 的 ST77926，驱动在 board/musepipro/patches/0019 到 0025，2026-11-27 在板子上点亮了。
 # QEMU 里有：image/run.sh 用 QING_SCREEN=480x320 接一块一样大的。驱动补上以后，面板是竖的就加 rotate = 90。
 enabled = true
+rotate = 90                           # 面板是竖的（320×480），机身横着用。2026-11-27 在板子上看过，方向对
 device = "/dev/dri/card0"
 form = "desk"                         # 全画：卡、按钮、问人的大卡
 front_secs = 45
 # 机身上的键：上、语音、下。在屏这头按算实体键（ADR 0030）：语音键当 A（确认、开始听），上键当 B（取消、回去），下键当「下」。
-# 键码要从设备树里查（gpio-keys 的 linux,code），查到写在这里，比如 a = [KEY_语音键的码]。
-# 没写的时候用默认的键位：QEMU 的键盘 X 是 A，Z 是 B，方向键是十字键。
+# 键码是 2026-11-23 在出厂系统里用 evtest 录的，设备树里照样写（这个目录的 musepipro.dts）：
+# 上 GPIO 72 → 158（KEY_BACK），语音 GPIO 70 → 136（KEY_FIND），下 GPIO 73 → 28（KEY_ENTER）。
+# 主线内核上还没按过（屏没驱动，按了也看不到）。这张表排在默认的键位前面，没写到的键码照旧：QEMU 的键盘 X 还是 A，Z 还是 B。
+
+[screen.keys]
+a = [136]
+b = [158]
+down = [28]
 
 [console]
 enabled = true
 listen = "0.0.0.0:80"
 code = ""                             # 空着：人在配网页上自己设（4 到 8 位数字，存在状态盘上）。没设过开机随机
-dev_code = "1234"                     # 开发者模式下用这个，盖过人设的
 # 机身上的三个键还没接（GPIO，要设备树）：先让控制台网页的 A/B/C 也算实体键（ADR 0026）。
 # 机身的键接上以后，这里可以改成 false。
 keys = true

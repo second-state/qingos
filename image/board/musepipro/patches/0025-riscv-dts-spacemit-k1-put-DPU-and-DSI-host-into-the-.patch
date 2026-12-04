@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Tue, 24 Nov 2026 10:49:43 +0800
+Subject: [PATCH 25/25] riscv: dts: spacemit: k1: put DPU and DSI host into the
+ LCD power domain
+
+Both sit in the LCD power domain of the APMU. Reading DPU registers while
+the domain is off hangs the SoC.
+
+Assisted-by: LLM
+---
+ arch/riscv/boot/dts/spacemit/k1.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/riscv/boot/dts/spacemit/k1.dtsi b/arch/riscv/boot/dts/spacemit/k1.dtsi
+index 7808cdd17..78eaff17c 100644
+--- a/arch/riscv/boot/dts/spacemit/k1.dtsi
++++ b/arch/riscv/boot/dts/spacemit/k1.dtsi
+@@ -5,6 +5,7 @@
+ 
+ #include <dt-bindings/clock/spacemit,k1-syscon.h>
+ #include <dt-bindings/phy/phy.h>
++#include <dt-bindings/power/spacemit,k1-power.h>
+ 
+ #include "k1-pdma.h"
+ 
+@@ -1145,6 +1146,7 @@ dpu: display-controller@c0340000 {
+ 				clock-names = "pixel", "core", "bus";
+ 				resets = <&syscon_apmu RESET_DPU_MCLK>,
+ 					 <&syscon_apmu RESET_DPU_HCLK>;
++				power-domains = <&syscon_apmu K1_PMDOMAIN_LCD>;
+ 				status = "disabled";
+ 
+ 				port {
+@@ -1164,6 +1166,7 @@ dsi: dsi@d421a800 {
+ 				clock-names = "bit", "esc";
+ 				resets = <&syscon_apmu RESET_MIPI>,
+ 					 <&syscon_apmu RESET_DPU_ESC>;
++				power-domains = <&syscon_apmu K1_PMDOMAIN_LCD>;
+ 				#address-cells = <1>;
+ 				#size-cells = <0>;
+ 				status = "disabled";

@@ -70,6 +70,7 @@ fn tools() -> Vec<ToolSpec> {
         intents: vec![],
         settings: vec![],
         briefing: false,
+        page: None,
     }]
 }
 

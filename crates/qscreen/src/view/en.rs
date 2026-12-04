@@ -93,6 +93,7 @@ fn english(s: &str) -> Option<&'static str> {
         "记住的事" => "Memory",
         "屏幕" => "Screen",
         "开发者模式" => "Developer mode",
+        "开发" => "Dev",
         "语言" => "Language",
         // 灯环状态
         "空闲" => "Idle",
@@ -106,7 +107,7 @@ fn english(s: &str) -> Option<&'static str> {
         // 家只列整屏 app
         "还没有整屏的 app。" => "No full-screen apps yet.",
         "十字键选，A 开，菜单键回来" => "D-pad to move, A to open, Menu to return",
-        "开" => "Open",
+        "打开" => "Open",
         // 菜单层、存档
         "停着" => "Paused",
         "接着玩" => "Resume",
@@ -127,9 +128,7 @@ fn english(s: &str) -> Option<&'static str> {
         "从头开始" => "Start over",
         "按 A 选，按 B 不开了，十字键选" => "A to choose, B to go back, D-pad to move",
         "空的" => "Empty",
-        "存" => "Save",
-        "读" => "Load",
-        "B 回菜单" => "B to go back to the menu",
+                        "B 回菜单" => "B to go back to the menu",
         "没存上" => "Could not save",
         "没有电池" => "No battery",
         // 设置的首页
@@ -157,8 +156,8 @@ fn english(s: &str) -> Option<&'static str> {
         "关掉后没有 shell，控制台口令开机随机。现在重启。" => "Closes the shell. The console code changes at each start. Restarts now.",
         "关着。调试板子时打开" => "Off. Turn it on to debug the board.",
         "开着：串口上 /sh 进 shell" => "On: type /sh on the serial port for a shell",
-        "打开" => "Turn on",
-        "关掉" => "Turn off",
+        "开启" => "Turn on",
+        "关闭" => "Turn off",
         "取消" => "Cancel",
         "确定" => "OK",
         // 列表翻页
@@ -166,7 +165,7 @@ fn english(s: &str) -> Option<&'static str> {
         // app 页
         "一个 app 都没安装。" => "No apps installed.",
         "留着存档" => "Keep saves",
-        "一起删" => "Delete all",
+        "一起删除" => "Delete all",
         "卸载" => "Remove",
         "它有存档。连存档一起删吗？" => "It has saves. Delete them too?",
         "出厂" => "built-in",
@@ -176,12 +175,12 @@ fn english(s: &str) -> Option<&'static str> {
         "有网" => "network",
         "无网" => "no network",
         // Wi‑Fi
-        "再扫" => "Scan",
+        "重新扫描" => "Scan",
         "在扫附近的网络…" => "Scanning for networks…",
         "信号强" => "Strong signal",
         "信号中" => "Medium signal",
         "信号弱" => "Weak signal",
-        "连" => "Join",
+        "连接" => "Join",
         // 填表
         "口令" => "Password",
         "名字" => "Name",
@@ -213,6 +212,8 @@ fn english(s: &str) -> Option<&'static str> {
         "存好游戏，现在重启。" => "Saves your game and restarts now.",
         "正在关机" => "Turning off",
         "数据写好了。" => "Your data is saved.",
+        "已关机" => "Turned off",
+        "长按电源键开机。" => "Hold the power key to turn on.",
         "点" => "Tap",
         "按" => "Press",
         // 问关机、装 app

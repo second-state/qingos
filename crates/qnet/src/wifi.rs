@@ -78,8 +78,8 @@ pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
 }
 
 /// 连上以后看着热点的钥匙帧，直到下一次连接或断开（[`LINK_GEN`] 变了）。
-/// 换组播钥匙：验过、解开、装上、回第 2 帧。要重新四次握手：断开，让 `keep` 照常重连。
-fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, ap: [u8; 6], keys: wpa::Keys, link_gen: u64) {
+/// 换组播钥匙：验过、解开、装上、回第 2 帧。要重新四次握手：就地答完、装上；答不成才断开，让 `keep` 照常重连。
+fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8; 6], ap: [u8; 6], mut keys: wpa::Keys, link_gen: u64) {
     let mut replay = keys.replay;
     while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
         let frame = match eapol.recv_from(Duration::from_secs(1)) {
@@ -104,13 +104,52 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, ap: [u8; 6], keys: wpa:
                     Err(e) => eprintln!("[wifi] 组播钥匙换不上：{e:#}"),
                 }
             }
-            Ok(None) if wpa::parse(&frame).is_some_and(|k| k.key_info & wpa::KI_PAIRWISE != 0 && k.key_info & wpa::KI_ACK != 0 && k.key_info & wpa::KI_MIC == 0) => {
-                eprintln!("[wifi] 热点要重新握手：断开，等着重连");
-                let _ = disconnect(ifname);
-                return;
+            // 别的连接已经开始了（connect_once 先改了 LINK_GEN）：这一帧是那边的，不管，退出。
+            Ok(None) if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) != link_gen => return,
+            Ok(None) if wpa::parse(&frame).is_some_and(|k| wpa::is_msg1(&k)) => {
+                // 热点重新握手（换单播钥匙，或者网卡的固件自己重新关联了）：就地答完，装上新钥匙。
+                // 以前是断开等重连：Kindle PW1 的 ath6kl 连 SINGTEL 的路由器，一两分钟来一次，网就一直断（11-29 真机）。
+                let m1 = wpa::parse(&frame).expect("刚 parse 过");
+                let deadline = Instant::now() + Duration::from_secs(10);
+                let done = wpa::handshake_from(&eapol, &pmk, own, ap, &m1, deadline).and_then(|k| {
+                    // 第 4 帧要用旧钥匙加密发出去，热点收到它才装新钥匙。新钥匙装得太快，网卡（ath6kl 在固件里加密）
+                    // 可能拿新钥匙去加密还没发走的第 4 帧，热点解不开，过几秒又从第 1 帧来，几次以后以原因码 15
+                    // （四次握手超时）断开（11-29 真机：五次里成了一次）。等一下再装。
+                    std::thread::sleep(Duration::from_millis(300));
+                    let mut s = nl::Nl80211::open()?;
+                    s.new_key_pairwise(idx, &ap, &k.tk)?;
+                    s.new_key_group(idx, k.gtk_idx, &k.gtk, &k.gtk_rsc)?;
+                    s.set_default_key(idx, k.gtk_idx)?;
+                    Ok(k)
+                });
+                match done {
+                    Ok(k) => {
+                        replay = k.replay;
+                        keys = k;
+                        eprintln!("[wifi] 热点重新握手，答完了，换上了新钥匙");
+                    }
+                    Err(e) => {
+                        eprintln!("[wifi] 热点重新握手没答成（{e:#}）：断开，等着重连");
+                        let _ = disconnect(ifname);
+                        return;
+                    }
+                }
             }
             Ok(None) => {}
             Err(e) => eprintln!("[wifi] 钥匙帧不对，不理：{e:#}"),
+        }
+    }
+}
+
+/// 这次连接断开时记一行：原因码（IEEE 802.11 的 reason code）、是热点断的还是本机断的。
+fn watch_disconnect(idx: u32, link_gen: u64) {
+    let Ok(mut s) = nl::Nl80211::open() else { return };
+    while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
+        if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_secs(1)) {
+            if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
+                eprintln!("[wifi] 断开了：原因码 {reason}，{}", if by_ap { "热点断的" } else { "本机这边断的" });
+            }
+            return;
         }
     }
 }
@@ -143,8 +182,22 @@ pub fn disconnect(ifname: &str) -> Result<()> {
     }
 }
 
-/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+/// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
+/// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+    match connect_once(ifname, cfg, timeout) {
+        Err(e) if format!("{e:#}").contains("等握手帧超时") => {
+            eprintln!("[wifi] 握手帧等超时，断开再连一次");
+            let _ = disconnect(ifname);
+            std::thread::sleep(Duration::from_millis(500));
+            connect_once(ifname, cfg, timeout)
+        }
+        r => r,
+    }
+}
+
+/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
         bail!("Wi‑Fi 口令要 8 到 63 个字符");
     }
@@ -152,6 +205,9 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     let idx = ifindex(ifname)?;
     let own = crate::ifconfig::hwaddr(ifname)?;
     let mut s = nl::Nl80211::open()?;
+    // 上一次连接看钥匙的线程先停：不然它把这次握手的第 1 帧当成「热点要重新握手」，
+    // 把这次连接断掉（11-29 真机：「关联上了，开始握手」紧跟着「热点要重新握手：断开」，再等 20 秒超时）。
+    LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
     // 1. 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
     let bss = loop {
@@ -193,7 +249,12 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
     s.new_key_group(idx, keys.gtk_idx, &keys.gtk, &keys.gtk_rsc)?;
     s.set_default_key(idx, keys.gtk_idx)?;
-    s.set_authorized(idx, &bss.bssid)?;
+    // 自己管关联的网卡（fullmac，比如 ath6kl）在普通模式下不认这条：门由固件开，钥匙装上就能走数据。
+    // ath6kl 的 change_station 不是热点模式就回 EOPNOTSUPP（95）。wpa_supplicant 也不把这条失败当回事。
+    match s.set_authorized(idx, &bss.bssid) {
+        Err(e) if format!("{e:#}").contains("os error 95") => eprintln!("[wifi] 网卡不认放行这条，门由固件开"),
+        r => r?,
+    }
     eprintln!("[wifi] 握手好了，钥匙装上了");
     // 5. 关掉省电：RG34XXSP 的 rtw88（SDIO）省电时闲一阵就收不到包，载波还在，看着像连着（11-20 真机）。
     if let Err(e) = s.set_power_save(idx, false) {
@@ -202,7 +263,9 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     // 6. 看着热点后来发的钥匙帧：每小时换组播钥匙（不答就被踢，11-20 真机上整点 10 分掉一次），要重新握手就断开重连。
     let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
-    let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, bssid, keys, link_gen));
+    let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
+    // 7. 断开时记下原因码：网卡的固件自己断的时候，日志里只有「网断了」，看不出为什么（11-29 Kindle PW1 一两分钟掉一次）。
+    let _ = std::thread::Builder::new().name("wifi-events".into()).spawn(move || watch_disconnect(idx, link_gen));
     Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
 }
 
@@ -268,6 +331,8 @@ pub mod nl {
     const ATTR_CONTROL_PORT: u16 = 68;
     const ATTR_PRIVACY: u16 = 70;
     const ATTR_STATUS_CODE: u16 = 72;
+    const ATTR_REASON_CODE: u16 = 54;
+    const ATTR_DISCONNECTED_BY_AP: u16 = 71;
     const ATTR_CIPHER_SUITES_PAIRWISE: u16 = 73;
     const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
     const ATTR_WPA_VERSIONS: u16 = 75;
@@ -632,6 +697,21 @@ pub mod nl {
             .context("等关联")?
         }
 
+        /// 等一秒，看有没有断开的事件。有就回（原因码，是不是热点断的）。
+        pub fn next_disconnect(&mut self, idx: u32, wait: Duration) -> Option<(u16, bool)> {
+            self.wait_event(Instant::now() + wait, |r| match r.cmd {
+                _ if event_ifindex(r) != Some(idx) => None,
+                CMD_DISCONNECT => {
+                    let a = attrs(&r.attrs);
+                    let reason = find(&a, ATTR_REASON_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
+                    Some(Ok((reason, find(&a, ATTR_DISCONNECTED_BY_AP).is_some())))
+                }
+                _ => None,
+            })
+            .ok()
+            .and_then(|r| r.ok())
+        }
+
         fn wait_event<T>(&mut self, deadline: Instant, mut f: impl FnMut(&Reply) -> Option<Result<T>>) -> Result<Result<T>> {
             // 先看攒下的。
             let pending = std::mem::take(&mut self.pending);
@@ -691,8 +771,16 @@ pub mod nl {
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             flags.extend_from_slice(&(1u32 << STA_FLAG_AUTHORIZED).to_ne_bytes());
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_STA_FLAGS2, &flags);
-            self.request(m).context("放行不了")?;
-            Ok(())
+            // 有的驱动没有这个命令（ath6kl 这类固件自己管连接的）：密钥装上以后固件自己放行。
+            // 说「不支持」（EOPNOTSUPP）算成功，和 wpa_supplicant 一样。2026-11-29 在 Kindle PW1 上碰到。
+            match self.request(m) {
+                Ok(_) => Ok(()),
+                Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.raw_os_error() == Some(95))) || format!("{e:#}").contains("os error 95") => {
+                    eprintln!("[wifi] 驱动不认「放行」，当它自己放行了");
+                    Ok(())
+                }
+                Err(e) => Err(e).context("放行不了"),
+            }
         }
 
         // ---- 当热点（crate::ap）----
@@ -1135,18 +1223,27 @@ pub mod wpa {
 
     /// 四次握手。热点发 1，我们答 2，热点发 3（带组播钥匙），我们答 4。
     pub fn handshake(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], deadline: Instant) -> Result<Keys> {
+        // 第 1 帧：带热点的随机数。
+        let m1 = loop {
+            let f = sock.recv(deadline)?;
+            if let Some(k) = parse(&f).filter(is_msg1) {
+                break k;
+            }
+        };
+        handshake_from(sock, pmk, own, ap, &m1, deadline)
+    }
+
+    /// 这一帧是四次握手的第 1 帧（单播、要回、没 MIC）。
+    pub fn is_msg1(k: &KeyFrame) -> bool {
+        k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0
+    }
+
+    /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
+    pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
         ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("随机数拿不到"))?;
-        // 第 1 帧：带热点的随机数。
-        let (m1, anonce) = loop {
-            let f = sock.recv(deadline)?;
-            if let Some(k) = parse(&f) {
-                if k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0 {
-                    break (k.clone(), k.nonce);
-                }
-            }
-        };
+        let anonce = m1.nonce;
         let ptk = ptk(pmk, &own, &ap, &anonce, &snonce);
         let (kck, kek, tk) = (&ptk[..16], &ptk[16..32], &ptk[32..48]);
         // 第 2 帧：我们的随机数、我们的 RSN 元素，带 MIC。

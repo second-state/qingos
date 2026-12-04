@@ -1,5 +1,5 @@
-//! 版面：家的一种布局（docs/adr/0008）。版式加几个槽。
-//! 槽指向一个 app 的某张 ref 常驻卡，或一个系统块。版式的名单归这里，app 只能选。
+//! 版面：家的一种布局（docs/adr/0008）。几个槽加怎么摆：格子（grid）或坐标（coords）。
+//! 槽指向一个 app 的某张 ref 常驻卡，或一个系统块。系统现成的几种格子的名单归这里，app 只能选。
 
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
@@ -31,7 +31,7 @@ impl LayoutRef {
     }
 }
 
-/// 版式：槽怎么摆。一小段数据，不是代码。系统自带三种（`BUILTIN`），镜像的 qing.toml 和 app 清单也能自己写。
+/// 格子：槽怎么摆。一小段数据，不是代码。系统现成的三种（`BUILTIN`，写 `grid = "side"`），镜像的 qing.toml 和 app 清单也能自己写。
 /// 一个节点是下面五种之一（TOML 里写字段名就行，`w` 是在一行里占几分，默认 1）：
 /// - `row = [...]` 一行，从左到右；竖屏时画成一列
 /// - `col = [...]` 一列，从上到下
@@ -178,14 +178,14 @@ impl Node {
         self.named(&mut named);
         for i in &named {
             if *i == 0 || *i > n {
-                bail!("版式点了第 {i} 个槽，只有 {n} 个");
+                bail!("格子点了第 {i} 个槽，只有 {n} 个");
             }
         }
         Ok(())
     }
 }
 
-/// 系统自带的三种版式。名字给清单和设置的 `style` 用。
+/// 系统现成的三种格子。名字写在 `grid = "side"`。
 pub const BUILTIN: [(&str, &str); 3] = [
     // 一列，从上到下。
     ("stack", r#"rest = "col""#),
@@ -198,6 +198,14 @@ over = [{ rest = "row" }]"#),
 
 pub fn builtin(name: &str) -> Option<Node> {
     BUILTIN.iter().find(|(n, _)| *n == name).and_then(|(_, t)| toml::from_str(t).ok())
+}
+
+/// 版面的 `grid`：现成的名字，或自己写的树。
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Grid {
+    Named(String),
+    Own(Node),
 }
 
 /// 槽里放什么。
@@ -226,16 +234,13 @@ pub struct Layout {
     /// 给人看的名字：清单里带几个版面时，设置里按名字选。比如「时间优先」。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// 设计稿：照设计图一个一个摆元素（`Design`）。清单里写文件名（app 目录下的 TOML），装的时候读进来。
-    /// 和 `style`、`template` 三选一。有设计稿的版面占满整屏，系统栏收起。
+    /// 坐标：一个一个元素按坐标摆（`Design`）。写文件名（app 目录或产品目录下的 TOML），读配置时读进来。
+    /// 和 `grid` 二选一。按坐标摆的版面占满整屏，系统栏收起。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub design: Option<DesignRef>,
-    /// 自带版式的名字：stack / side / photo。和 `template` 二选一。
+    pub coords: Option<DesignRef>,
+    /// 格子：现成的名字（`grid = "side"`），或自己写的行、列、槽（`grid = { row = [...] }`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub style: Option<String>,
-    /// 自己写的版式。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub template: Option<Node>,
+    pub grid: Option<Grid>,
     /// 清单里写 `"photo"`（自家的 ref）、`"sys:clock"`；设置里存的是 `"family:photo"`。
     pub slots: Vec<String>,
 }
@@ -245,9 +250,8 @@ impl Layout {
     pub fn for_app(&self, app: &str) -> Layout {
         Layout {
             name: self.name.clone(),
-            design: self.design.clone(),
-            style: self.style.clone(),
-            template: self.template.clone(),
+            coords: self.coords.clone(),
+            grid: self.grid.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
         }
     }
@@ -256,24 +260,23 @@ impl Layout {
         if self.slots.is_empty() || self.slots.len() > 8 {
             bail!("槽要一到八个");
         }
-        if let Some(d) = &self.design {
-            if self.style.is_some() || self.template.is_some() {
-                bail!("design、style、template 只写一个");
+        if let Some(d) = &self.coords {
+            if self.grid.is_some() {
+                bail!("coords 和 grid 只写一个");
             }
             if let DesignRef::Loaded(d) = d {
                 d.check()?;
             }
             return self.check_slots();
         }
-        match (&self.style, &self.template) {
-            (Some(_), Some(_)) => bail!("style 和 template 只写一个"),
-            (None, None) => bail!("要写 style、template 或 design"),
-            (Some(name), None) => {
+        match &self.grid {
+            None => bail!("要写 grid 或 coords"),
+            Some(Grid::Named(name)) => {
                 if builtin(name).is_none() {
-                    bail!("没有版式 {name}（只有 stack / side / photo）");
+                    bail!("没有现成的格子 {name}（只有 stack / side / photo）");
                 }
             }
-            (None, Some(t)) => t.check(self.slots.len())?,
+            Some(Grid::Own(t)) => t.check(self.slots.len())?,
         }
         self.check_slots()
     }
@@ -307,9 +310,14 @@ impl Layout {
         Ok(l)
     }
 
-    /// 版式的树：自己写的，或自带的那份。
+    /// 格子的树：自己写的，或现成的那份。
     pub fn tree(&self) -> Node {
-        self.template.clone().or_else(|| self.style.as_deref().and_then(builtin)).unwrap_or_else(|| builtin("stack").unwrap())
+        match &self.grid {
+            Some(Grid::Own(t)) => Some(t.clone()),
+            Some(Grid::Named(n)) => builtin(n),
+            None => None,
+        }
+        .unwrap_or_else(|| builtin("stack").unwrap())
     }
 
     pub fn parsed(&self) -> Vec<Slot> {
@@ -329,7 +337,10 @@ impl Layout {
                         return Some(l);
                     }
                 } else if let Ok(l) = serde_json::from_str::<Layout>(&v) {
-                    return Some(l);
+                    // 键是改名前的（style、template、design）：读出来什么摆法都没有，当没设，往下退。
+                    if l.check().is_ok() {
+                        return Some(l);
+                    }
                 }
             }
         }
@@ -362,7 +373,7 @@ impl Layout {
     }
 }
 
-/// 清单里的设计稿：写的是文件名，装的时候读成 `Design`。设置里存的是读好的。
+/// 版面的坐标：写的是文件名，读配置时读成 `Design`。设置里存的是读好的。
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum DesignRef {
@@ -378,14 +389,27 @@ impl DesignRef {
         }
     }
 
-    /// 读文件：相对 app 目录。夜里的那份（`night`）一起读；图片从 app 目录的 assets/ 里找。
+    /// app 清单里的：文件相对 app 目录，图片从 app 目录的 assets/ 里找。
     pub fn load(&self, app_dir: &std::path::Path) -> Result<DesignRef> {
+        self.load_in(app_dir, &app_dir.join("assets"))
+    }
+
+    /// 镜像 qing.toml 的 `[screen.layout]` 里的：文件相对 qing.toml 所在的目录，图片在坐标文件旁边的 assets/ 里
+    /// （产品目录写 `coords = "home/home.toml"`，图放 `home/assets/`）。
+    pub fn load_beside(&self, base: &std::path::Path) -> Result<DesignRef> {
+        let DesignRef::File(name) = self else { return Ok(self.clone()) };
+        let assets = base.join(name).parent().map(|p| p.join("assets")).unwrap_or_else(|| base.join("assets"));
+        self.load_in(base, &assets)
+    }
+
+    /// 读文件：`name` 和夜里的那份（`night`）都相对 `base`；图片从 `assets` 里找。
+    fn load_in(&self, base: &std::path::Path, assets: &std::path::Path) -> Result<DesignRef> {
         let DesignRef::File(name) = self else { return Ok(self.clone()) };
         let read = |n: &str| -> Result<Design> {
-            let p = app_dir.join(n);
-            let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("读不了设计稿 {}：{e}", p.display()))?;
-            let mut d: Design = toml::from_str(&text).map_err(|e| anyhow::anyhow!("设计稿 {} 格式不对：{e}", p.display()))?;
-            d.assets = Some(app_dir.join("assets").to_string_lossy().into_owned());
+            let p = base.join(n);
+            let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("读不了坐标文件 {}：{e}", p.display()))?;
+            let mut d: Design = toml::from_str(&text).map_err(|e| anyhow::anyhow!("坐标文件 {} 格式不对：{e}", p.display()))?;
+            d.assets = Some(assets.to_string_lossy().into_owned());
             Ok(d)
         };
         let mut d = read(name)?;
@@ -397,7 +421,7 @@ impl DesignRef {
     }
 }
 
-/// 设计稿：照着设计图，一个元素一个元素摆。坐标、尺寸、字号都是设计单位（1280 × 800，系统按屏缩放），
+/// 坐标：一个元素一个元素按坐标摆。坐标、尺寸、字号都是设计单位（1280 × 800，系统按屏缩放），
 /// 后写的盖在先写的上面。动态的字从卡里取：`{next.time}` 是 ref 为 next 的那张卡的字段 time
 /// （kv 卡自带 k1、v1、k2…，文字卡有 body，图卡有 caption），`{sys.clock}` 是系统块
 /// （clock、date、date-full、weekday、ymd、md）。这是数据：画还是系统画（docs/adr/0008）。
@@ -406,12 +430,16 @@ pub struct Design {
     /// 底色（"#rrggbb"）或底图（"asset:名字.png"）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// 这份坐标照多大的地方画的：[宽, 高]。写了就按实际的宽缩放（产品照自己的屏写，758 点宽的屏写 758）。
+    /// 不写是老的写法：设计单位（1280 × 800）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<[f32; 2]>,
     #[serde(default, rename = "item", skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<Item>,
     /// 夜里（免打扰时段）换的那份：文件名。读进来放在 `night`。
     #[serde(default, rename = "night", skip_serializing)]
     pub night_file: Option<String>,
-    #[serde(default, rename = "night_design", skip_serializing_if = "Option::is_none")]
+    #[serde(default, rename = "night_coords", skip_serializing_if = "Option::is_none")]
     pub night: Option<Box<Design>>,
     /// app 的 assets/ 目录：读文件时填。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -464,16 +492,33 @@ pub struct Overlay {
 impl Design {
     pub fn check(&self) -> Result<()> {
         if self.items.is_empty() {
-            bail!("设计稿里一个元素都没有");
+            bail!("坐标里一个元素都没有");
         }
         for (i, it) in self.items.iter().enumerate() {
-            let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty()].iter().filter(|b| **b).count();
+            let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty(), it.canvas.is_some(), it.icon.is_some()].iter().filter(|b| **b).count();
             if kinds > 1 {
-                bail!("第 {} 个元素：text、image、spans 只写一个", i + 1);
+                bail!("第 {} 个元素：text、image、spans、canvas、icon 只写一个", i + 1);
             }
             if let Some(f) = &it.font {
                 if !FONTS.contains(&f.as_str()) {
                     bail!("第 {} 个元素：没有字体 {f}（只有 {}）", i + 1, FONTS.join(" / "));
+                }
+            }
+            if !it.frames.is_empty() {
+                let n = i + 1;
+                if it.image.is_none() {
+                    bail!("第 {n} 个元素：写了 frames 也要写 image（不动的时候画的那张）");
+                }
+                if it.frames.len() > MAX_FRAMES {
+                    bail!("第 {n} 个元素：frames 最多 {MAX_FRAMES} 张");
+                }
+                for (img, s) in &it.frames {
+                    if !img.starts_with("asset:") {
+                        bail!("第 {n} 个元素：frames 里只能写 app 自带的图（asset:名字.png），不是 {img}");
+                    }
+                    if !(MIN_FRAME_SECS..=60.0).contains(s) {
+                        bail!("第 {n} 个元素：一帧放 {MIN_FRAME_SECS} 到 60 秒，不是 {s}");
+                    }
                 }
             }
         }
@@ -482,12 +527,41 @@ impl Design {
         }
         Ok(())
     }
+
+    /// 有没有写了帧的元素：有才要定时重画。
+    pub fn animated(&self) -> bool {
+        self.items.iter().any(|it| !it.frames.is_empty())
+    }
 }
 
-/// 设计稿能用的字体：都是能随设备发的开源字体，数据盘里带着。
+/// 一个元素最多几帧。
+pub const MAX_FRAMES: usize = 16;
+/// 一帧最短放多久（秒）。屏是每 60 毫秒看一次要不要重画，再短也换不过来。
+pub const MIN_FRAME_SECS: f32 = 0.06;
+
+impl Item {
+    /// `ms`（从哪天起数的毫秒都行，比如 Unix 时间）这一刻该放第几帧、哪张图。没写 frames 是 None。
+    pub fn frame_at(&self, ms: u64) -> Option<(usize, &str)> {
+        let total: u64 = self.frames.iter().map(|(_, s)| (s * 1000.0) as u64).sum();
+        if total == 0 {
+            return None;
+        }
+        let mut t = ms % total;
+        for (i, (img, s)) in self.frames.iter().enumerate() {
+            let d = (s * 1000.0) as u64;
+            if t < d {
+                return Some((i, img));
+            }
+            t -= d;
+        }
+        None
+    }
+}
+
+/// 坐标里能用的字体：都是能随设备发的开源字体，数据盘里带着。
 pub const FONTS: [&str; 6] = ["sans", "serif", "kai", "hand", "display", "mono"];
 
-/// 设计稿的一个元素。`at` 是位置和大小；内容是字（`text`）、图（`image`）、一行几段（`spans`）三选一，
+/// 坐标里的一个元素。`at` 是位置和大小；内容是字（`text`）、图（`image`）、一行几段（`spans`）、画布（`canvas`）四选一，
 /// 都不写就是一个框（`fill`、`border`、`drop` 画框）。
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {
@@ -499,6 +573,9 @@ pub struct Item {
     /// "asset:名字.png"（app 自带），或 "{ref}"：那张图卡的图。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// 画布（ADR 0058）：这个框里由哪个 app 画（清单写了 canvas 的）。框的位置照 `at`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub canvas: Option<String>,
     /// 一行里的几段：字、图、竖线，从左往右排，各占各的宽。
     #[serde(default, rename = "span", skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<Item>,
@@ -579,10 +656,22 @@ pub struct Item {
     /// 越往边上越虚：[[边, 占几成, 最虚多少], …]。
     #[serde(default, rename = "soften", skip_serializing_if = "Vec::is_empty")]
     pub softens: Vec<(String, f32, f32)>,
+    /// 帧：几张 app 自带的图轮着放，[[图, 秒], …]，放完从头来（眨眼）。`image` 还要写：不动的时候画它。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub frames: Vec<(String, f32)>,
     // —— 行为 ——
-    /// 点了打开哪张卡（槽的 ref，或 "app:ref"）。
+    /// 点了做什么：打开一张卡（槽的 ref，或 "app:ref"）；或去一页（"go:地址"，地址能写绑定：`go:{now.go}`，ADR 0062）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tap: Option<String>,
+    /// 系统的线条图标的名字（home、settings、forward、back、wifi……）。大小照 `at`，颜色照 `color`。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
+    /// 框只填满左边的几成：0 到 100 的数，能写绑定（进度条：`value = "{now.pct}"`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// 字能折行，最多几行。不写是一行。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lines: Option<usize>,
     /// 这个绑定是空的就不画（"{next.time}"）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<String>,
@@ -606,9 +695,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn frames_parse_check_and_pick() {
+        let d: Design = toml::from_str(
+            r#"
+[[item]]
+at = [0, 0, 100, 100]
+image = "asset:open.png"
+frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0.1]]
+"#,
+        )
+        .unwrap();
+        d.check().unwrap();
+        assert!(d.animated());
+        let it = &d.items[0];
+        assert_eq!(it.frame_at(0), Some((0, "asset:open.png")));
+        assert_eq!(it.frame_at(1999), Some((0, "asset:open.png")));
+        assert_eq!(it.frame_at(2000), Some((1, "asset:half.png")));
+        assert_eq!(it.frame_at(2150), Some((2, "asset:shut.png")));
+        // 一轮 2.2 秒，放完从头来
+        assert_eq!(it.frame_at(2200), Some((0, "asset:open.png")));
+        assert_eq!(it.frame_at(22_000 + 2050), Some((1, "asset:half.png")));
+        assert_eq!(Item::default().frame_at(5), None);
+
+        let bad = |frames: &str, image: bool| {
+            let src = format!("[[item]]\n{}frames = {frames}\n", if image { "image = \"asset:a.png\"\n" } else { "" });
+            toml::from_str::<Design>(&src).unwrap().check().unwrap_err().to_string()
+        };
+        assert!(bad(r#"[["asset:a.png", 1.0]]"#, false).contains("也要写 image"));
+        assert!(bad(r#"[["{photo}", 1.0]]"#, true).contains("只能写 app 自带的图"));
+        assert!(bad(r#"[["asset:a.png", 0.01]]"#, true).contains("0.06 到 60 秒"));
+    }
+
+    #[test]
     fn manifest_slots_get_app_name() {
-        let l: Layout = toml::from_str("style = \"side\"\nslots = [\"photo\", \"today\", \"sys:clock\"]").unwrap();
-        assert_eq!(toml::from_str::<Layout>("style = \"photo\"\nslots = [\"a\"]").unwrap().tree(), builtin("photo").unwrap());
+        let l: Layout = toml::from_str("grid = \"side\"\nslots = [\"photo\", \"today\", \"sys:clock\"]").unwrap();
+        assert_eq!(toml::from_str::<Layout>("grid = \"photo\"\nslots = [\"a\"]").unwrap().tree(), builtin("photo").unwrap());
         l.check().unwrap();
         let l = l.for_app("family");
         assert_eq!(l.slots, ["family:photo", "family:today", "sys:clock"]);
@@ -618,21 +739,21 @@ mod tests {
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec!["sys:weather".into()] };
+        let l = Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec![] }.check().is_err());
-        assert!(Layout { name: None, design: None, style: Some("grid".into()), template: None, slots: vec!["sys:clock".into()] }.check().is_err());
+        assert!(Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec![] }.check().is_err());
+        assert!(Layout { name: None, coords: None, grid: Some(Grid::Named("big".into())), slots: vec!["sys:clock".into()] }.check().is_err());
     }
 
     /// 系统块「整屏 app」（ADR 0033）：产品的版面能放它。
     #[test]
     fn full_apps_is_a_sys_block() {
-        let l = Layout::from_toml("slots = [\"sys:full\"]\ntemplate = { col = [{ slot = 1 }] }").unwrap();
+        let l = Layout::from_toml("slots = [\"sys:full\"]\ngrid = { col = [{ slot = 1 }] }").unwrap();
         assert_eq!(l.parsed(), [Slot::Sys(SysBlock::Full)]);
     }
 
     #[test]
-    fn builtin_templates_parse() {
+    fn builtin_grids_parse() {
         for (name, _) in BUILTIN {
             assert!(builtin(name).is_some(), "{name}");
         }
@@ -640,31 +761,34 @@ mod tests {
     }
 
     #[test]
-    fn own_template_is_checked_and_round_trips() {
-        let t = "slots = [\"sys:clock\", \"lunar\", \"photo\"]\n[template]\nrow = [{ col = [{ slot = 1, big = true }, { slot = 2 }], w = 3 }, { slot = 3, w = 2 }]";
+    fn own_grid_is_checked_and_round_trips() {
+        let t = "slots = [\"sys:clock\", \"lunar\", \"photo\"]\n[grid]\nrow = [{ col = [{ slot = 1, big = true }, { slot = 2 }], w = 3 }, { slot = 3, w = 2 }]";
         let l: Layout = toml::from_str(t).unwrap();
         l.check().unwrap();
         assert_eq!(l.tree().w(), 1.0);
         let json = serde_json::to_string(&l).unwrap();
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), l);
         assert!(!json.contains("\"big\":false"));
-        let fancy = Layout::from_toml("slots = [\"sys:clock\", \"today\"]\n[template]\ncol = [{ text = \"家在\" }, { slot = 1, look = \"plain\", scale = 2.0, color = \"accent\" }, { line = true }, { slot = 2, look = \"button\", tint = \"#E4EBDD\", label = \"今天的事情\" }]").unwrap();
-        let on_photo = Layout::from_toml("slots = [\"photo\", \"sys:clock\"]\n[template]\nphoto = 1\nshade = \"left\"\nover = [{ slot = 2, look = \"plain\" }]").unwrap();
+        let fancy = Layout::from_toml("slots = [\"sys:clock\", \"today\"]\n[grid]\ncol = [{ text = \"家在\" }, { slot = 1, look = \"plain\", scale = 2.0, color = \"accent\" }, { line = true }, { slot = 2, look = \"button\", tint = \"#E4EBDD\", label = \"今天的事情\" }]").unwrap();
+        let on_photo = Layout::from_toml("slots = [\"photo\", \"sys:clock\"]\n[grid]\nphoto = 1\nshade = \"left\"\nover = [{ slot = 2, look = \"plain\" }]").unwrap();
         assert!(serde_json::to_string(&on_photo).unwrap().contains("\"shade\":\"left\""));
         let json = serde_json::to_string(&fancy).unwrap();
         assert!(json.contains("\"look\":\"button\"") && !json.contains("\"look\":\"card\""));
         assert_eq!(serde_json::from_str::<Layout>(&json).unwrap(), fancy);
-        let bad: Layout = toml::from_str("slots = [\"a\"]\n[template]\nslot = 2").unwrap();
+        let bad: Layout = toml::from_str("slots = [\"a\"]\n[grid]\nslot = 2").unwrap();
         assert!(bad.check().is_err());
-        let both: Layout = toml::from_str("style = \"side\"\nslots = [\"a\"]\n[template]\nslot = 1").unwrap();
-        assert!(both.check().is_err());
+        let named: Layout = toml::from_str("grid = \"side\"\nslots = [\"a\", \"b\"]").unwrap();
+        assert_eq!(named.grid, Some(Grid::Named("side".into())));
+        assert_eq!(serde_json::from_str::<Layout>(&serde_json::to_string(&named).unwrap()).unwrap(), named);
+        // 改名前的键（preset、style）不认：没写 grid。
+        assert!(Layout::from_toml("preset = \"side\"\nslots = [\"a\"]").unwrap_err().to_string().contains("要写 grid 或 coords"));
     }
 
     /// 装带版面的 app（ADR 0008 补记）：勾了用它的；没勾就把装之前的家定住；人选过的不改。
     #[test]
     fn install_asks_and_freezes_the_home() {
         let st = Store::in_memory().unwrap();
-        let theirs = Layout { name: Some("时间优先".into()), style: Some("stack".into()), template: None, slots: vec!["today".into()], design: None };
+        let theirs = Layout { name: Some("时间优先".into()), grid: Some(Grid::Named("stack".into())), slots: vec!["today".into()], coords: None };
         // 通用家，没勾：存成空串（明确是通用家），后装的 app 不会接管。
         Layout::after_install(&st, "family", &theirs, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().as_deref(), Some(""));
@@ -672,7 +796,7 @@ mod tests {
         Layout::after_install(&st, "family", &theirs, true, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
         // 人选过了，再装一个不勾：不动。
-        let other = Layout { name: None, style: Some("side".into()), template: None, slots: vec!["x".into()], design: None };
+        let other = Layout { name: None, grid: Some(Grid::Named("side".into())), slots: vec!["x".into()], coords: None };
         Layout::after_install(&st, "other", &other, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
     }
@@ -685,8 +809,8 @@ mod tests {
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
-        let l = Layout { name: None, design: None, style: Some("stack".into()), template: None, slots: vec!["sys:clock".into()] };
-        let product = Layout { name: None, design: None, style: Some("side".into()), template: None, slots: vec!["sys:date".into()] };
+        let l = Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:clock".into()] };
+        let product = Layout { name: None, coords: None, grid: Some(Grid::Named("side".into())), slots: vec!["sys:date".into()] };
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));
@@ -695,10 +819,13 @@ mod tests {
         // 指着一个不存在的 app：当没设，退到镜像的。
         LayoutRef { app: "nobody".into(), name: "x".into() }.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
+        // 改名前存的完整版面（键是 style）：当没设，退到镜像的。
+        st.set_setting(SETTING, r#"{"style":"side","slots":["sys:clock"]}"#).unwrap();
+        assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         // 指着装着的 app 清单里的版面：取到清单那份。
         let app = dir.join("f").join("demo");
         std::fs::create_dir_all(&app).unwrap();
-        std::fs::write(app.join("app.toml"), "[app]\nname = \"demo\"\ncommand = \"bin/demo\"\n[[layout]]\nname = \"甲\"\nstyle = \"stack\"\nslots = [\"a\"]\n[[layout]]\nname = \"乙\"\nstyle = \"side\"\nslots = [\"b\", \"sys:clock\"]\n").unwrap();
+        std::fs::write(app.join("app.toml"), "[app]\nname = \"demo\"\ncommand = \"bin/demo\"\n[[layout]]\nname = \"甲\"\ngrid = \"stack\"\nslots = [\"a\"]\n[[layout]]\nname = \"乙\"\ngrid = \"side\"\nslots = [\"b\", \"sys:clock\"]\n").unwrap();
         LayoutRef { app: "demo".into(), name: "乙".into() }.save(&st).unwrap();
         let got = Layout::current(Some(&st), Some(&product), &dirs).unwrap();
         assert_eq!((got.name.as_deref(), got.slots.as_slice()), (Some("乙"), &["demo:b".to_string(), "sys:clock".to_string()][..]));

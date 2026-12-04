@@ -107,8 +107,9 @@ async fn exchange(sock: &UdpSocket, packet: &[u8], xid: u32, want: u8) -> Result
 }
 
 /// DHCP 服务端：在 `ifname` 上给来要地址的发 `me` 那个 /24 网段里的地址（.100 起，同一台每次一样），
-/// 网关和 DNS 都是 `me`。只给配网热点用：没有续租的记账，不持久，最多 150 台。不返回。
-pub async fn serve(ifname: &str, me: Ipv4Addr) -> Result<()> {
+/// `route` 为真时网关和 DNS 都是 `me`（配网热点：手机的流量都引过来）；为假时不给网关和 DNS
+/// （调试线，ADR 0055：电脑只多一个网段，上网照旧走它自己的网）。没有续租的记账，不持久，最多 150 台。不返回。
+pub async fn serve(ifname: &str, me: Ipv4Addr, route: bool) -> Result<()> {
     let sock = open(ifname, 67).await?;
     let mut given: Vec<[u8; 6]> = Vec::new();
     let mut buf = vec![0u8; 1500];
@@ -135,8 +136,18 @@ pub async fn serve(ifname: &str, me: Ipv4Addr) -> Result<()> {
             REQUEST => NAK,
             _ => continue,
         };
-        let out = build_reply(&buf[..n], reply, ip, me);
+        let out = build_reply(&buf[..n], reply, ip, me, route);
         sock.send_to(&out, SocketAddrV4::new(Ipv4Addr::BROADCAST, 68)).await.context("DHCP 发不出去")?;
+        // 配网热点上记一行：连上来的手机拿没拿到地址，日志里看得出来（11-27 板子上握手后数据不通，查不到卡在哪）。
+        if route {
+            let what = match reply {
+                OFFER_REPLY => "来要地址，给了",
+                ACK => "确认了",
+                _ => "要的地址不对，回了 NAK，该用",
+            };
+            let m: Vec<String> = mac.iter().map(|b| format!("{b:02x}")).collect();
+            eprintln!("[ap] DHCP：{} {what} {ip}", m.join(":"));
+        }
     }
 }
 
@@ -166,7 +177,7 @@ fn parse_request(b: &[u8]) -> Option<(u8, [u8; 6], Option<Ipv4Addr>, Option<Ipv4
     Some((kind, mac, asked, server))
 }
 
-fn build_reply(req: &[u8], kind: u8, ip: Ipv4Addr, me: Ipv4Addr) -> Vec<u8> {
+fn build_reply(req: &[u8], kind: u8, ip: Ipv4Addr, me: Ipv4Addr, route: bool) -> Vec<u8> {
     let mut p = vec![0u8; 240];
     p[0] = 2; // op: 应答
     p[1] = 1;
@@ -186,13 +197,15 @@ fn build_reply(req: &[u8], kind: u8, ip: Ipv4Addr, me: Ipv4Addr) -> Vec<u8> {
         p.extend_from_slice(&[OPT_LEASE, 4]);
         p.extend_from_slice(&3600u32.to_be_bytes());
         p.extend_from_slice(&[OPT_MASK, 4, 255, 255, 255, 0]);
-        for opt in [OPT_ROUTER, OPT_DNS] {
-            p.extend_from_slice(&[opt, 4]);
-            p.extend_from_slice(&me.octets());
+        if route {
+            for opt in [OPT_ROUTER, OPT_DNS] {
+                p.extend_from_slice(&[opt, 4]);
+                p.extend_from_slice(&me.octets());
+            }
+            let url = format!("http://{me}/");
+            p.extend_from_slice(&[OPT_CAPTIVE_URL, url.len() as u8]);
+            p.extend_from_slice(url.as_bytes());
         }
-        let url = format!("http://{me}/");
-        p.extend_from_slice(&[OPT_CAPTIVE_URL, url.len() as u8]);
-        p.extend_from_slice(url.as_bytes());
     }
     p.push(OPT_END);
     while p.len() < 300 {
@@ -344,7 +357,7 @@ mod tests {
         let ip = Ipv4Addr::new(192, 168, 4, 100);
         let req = build(REQUEST, 7, mac, Some(ip), Some(me));
         assert_eq!(parse_request(&req), Some((REQUEST, mac, Some(ip), Some(me))));
-        let (kind, lease) = parse(&build_reply(&req, ACK, ip, me), 7).expect("该能解析");
+        let (kind, lease) = parse(&build_reply(&req, ACK, ip, me, true), 7).expect("该能解析");
         assert_eq!(kind, ACK);
         assert_eq!(lease.ip, ip);
         assert_eq!(lease.gateway, Some(me));

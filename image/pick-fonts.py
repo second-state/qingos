@@ -3,7 +3,7 @@
 
   python3 -I image/pick-fonts.py <根文件系统> <字体目录> <放到哪>
 
-读根文件系统里的 etc/qing.toml（[screen.theme]）和 apps/*/layouts/*.toml。
+读根文件系统里的 etc/qing.toml（[screen.theme]、[screen.layout] 的坐标文件）和 apps/*/layouts/*.toml。
 选字的规矩照 qui（crates/qui/src/text.rs）：
 - 主题 pixel = true：字全用点阵字，只带它。
 - 黑体（默认）按粗细换成主题的正文（不到 600）或标题（600 起）字体；等宽换成数字字体。
@@ -64,10 +64,10 @@ text, title, number = (theme.get(k, d) for k, d in (("font_text", "sans"), ("fon
 if theme.get("pixel") is True:
     need("pixel", 400, "主题的像素画法")
 else:
-    # 系统界面：正文 400、500，标题 600、700，数字什么粗细都有。
-    for w in (400, 500):
+    # 系统界面：正文 400、500，标题 600、700，数字什么粗细都有。主题换了字重（weight_text、weight_title）再带那一档。
+    for w in {400, 500, int(theme.get("weight_text", 400))}:
         need(text, w, "主题的正文")
-    for w in (600, 700):
+    for w in {600, 700, int(theme.get("weight_title", 700))}:
         need(title, w, "主题的标题")
     for w in (400, 500, 600, 700):
         need(number, w, "主题的数字")
@@ -86,6 +86,12 @@ else:
 
     for lay in sorted(root.glob("apps/*/layouts/*.toml")):
         walk(tomllib.loads(lay.read_text()), f"版面 {lay.relative_to(root)} ")
+    # 产品 qing.toml 的 [screen.layout] 写的坐标文件（image/build.sh 拷在 etc/ 下），夜里那份也算。
+    coords = cfg.get("screen", {}).get("layout", {}).get("coords")
+    if isinstance(coords, str):
+        first = tomllib.loads((root / "etc" / coords).read_text())
+        for f in [coords] + ([first["night"]] if isinstance(first.get("night"), str) else []):
+            walk(tomllib.loads((root / "etc" / f).read_text()), f"版面 etc/{f} ")
 
 shutil.rmtree(out, ignore_errors=True)
 out.mkdir(parents=True)

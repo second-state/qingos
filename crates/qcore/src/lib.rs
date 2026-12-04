@@ -17,6 +17,7 @@ pub mod apps;
 pub mod body;
 pub mod bus;
 pub mod camera;
+pub mod canvas;
 pub mod capability;
 /// 卡：定义在 qtypes 里，这里原样导出。
 pub mod card {
@@ -78,8 +79,8 @@ pub fn process_apps_allowed() -> bool {
     std::env::var_os("QING_BOOT").is_none() || dev_mode()
 }
 
-/// 时钟可信吗：早于 2025 年的时间不会是真的（擎 2026 年才有）。板子的 RTC 写不进，断电后从 1970 年走起，
-/// 联网对时以后才准。没对准以前不发走表：按钟点做事的 app 会把 1970-01-01 08:00 当成早上八点
+/// 时钟可信吗：早于 2025 年的时间不会是真的（擎 2026 年才有）。UNO Q 的 RTC 写不进，断电后从 1970 年走起；
+/// 掌机的 RTC 写得进（对时后 `qnet::sntp` 写），但电池放空时掉电清零。这两种都要联网对时以后才准。没对准以前不发走表：按钟点做事的 app 会把 1970-01-01 08:00 当成早上八点
 /// （2026-10-26 板子上开机就响了八点的提醒）。看年份不看「对过时没有」：开发机不对时，时钟本来就准。
 pub fn clock_ok(now: chrono::DateTime<chrono::Local>) -> bool {
     use chrono::Datelike;

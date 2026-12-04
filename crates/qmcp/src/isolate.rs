@@ -27,8 +27,12 @@ pub struct Spec {
 pub struct Confine {
     /// 能读能写的目录。
     pub rw: Vec<std::path::PathBuf>,
-    /// 只能读和执行的目录（工具盘）。
+    /// 只能读和执行的目录（工具盘）。也可以是单个文件。
     pub ro: Vec<std::path::PathBuf>,
+    /// 调试工具的 `qdb.run`（ADR 0055）：进程能看全系统、改不了东西。有它时：
+    /// 换成普通用户以后留两个权能，CAP_DAC_READ_SEARCH（读文件不看属主和权限位）和 CAP_SYSLOG（读内核日志）；
+    /// 系统调用的名单放开 syslog，加禁 socket 和 io_uring。能读哪些路径还是 `ro` 说了算（Landlock 不看权能）。
+    pub view: bool,
 }
 
 pub struct Spawned {
@@ -87,13 +91,14 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
     // 关进目录的规则和系统调用的名单在这边备好（要打开目录、要分配），子进程里只剩两三个系统调用。
     #[cfg(target_os = "linux")]
     let cage = match (&spec.confine, root) {
-        (Some(c), true) => Some(cage::Cage::build(c).map_err(|e| anyhow!("工作区隔离不了，不跑：{e}"))?),
+        (Some(c), true) => Some(cage::Cage::build(c).map_err(|e| anyhow!("隔离不了，不跑：{e}"))?),
         _ => None,
     };
     #[cfg(target_os = "linux")]
     if root {
         let network = spec.network;
         let uid = spec.uid;
+        let view = spec.confine.as_ref().is_some_and(|c| c.view);
         // 顺序要紧：先换网络命名空间（要 root），再降成普通用户。
         // SAFETY: pre_exec 里只有几个系统调用，不分配、不加锁。
         unsafe {
@@ -105,11 +110,17 @@ pub fn spawn(spec: &Spec) -> Result<Spawned> {
                         Err(e) => return Err(std::io::Error::from(e)),
                     }
                 }
+                if view {
+                    cage::keep_view_caps_before_setuid()?;
+                }
                 let gid = nix::unistd::Gid::from_raw(uid);
                 nix::unistd::setgroups(&[gid]).map_err(std::io::Error::from)?;
                 nix::unistd::setgid(gid).map_err(std::io::Error::from)?;
                 nix::unistd::setuid(nix::unistd::Uid::from_raw(uid))
                     .map_err(std::io::Error::from)?;
+                if view {
+                    cage::keep_view_caps_after_setuid()?;
+                }
                 Ok(())
             });
         }
@@ -222,6 +233,8 @@ mod cage {
             let ruleset = unsafe { <OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(fd as i32) };
             let allow = |path: &std::path::Path, access: u64| -> std::io::Result<()> {
                 let f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_PATH | libc::O_CLOEXEC).open(path)?;
+                // 单个文件上只能给文件的那几样权限，带上目录的内核不收。
+                let access = if f.metadata()?.is_dir() { access } else { access & (EXECUTE | WRITE_FILE | READ_FILE | TRUNCATE | IOCTL_DEV) };
                 let rule = PathBeneath { allowed_access: access, parent_fd: f.as_raw_fd() };
                 // SAFETY: rule 和两个 fd 都活到调用结束。
                 let r = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset.as_raw_fd(), RULE_PATH_BENEATH, &rule as *const PathBeneath, 0u32) };
@@ -241,7 +254,7 @@ mod cage {
             }
             // sh 的重定向常用 /dev/null。只给这一个文件。
             allow(std::path::Path::new("/dev/null"), (READ_FILE | WRITE_FILE | TRUNCATE | IOCTL_DEV) & handled)?;
-            Ok(Cage { ruleset, filter: filter() })
+            Ok(Cage { ruleset, filter: filter(c.view) })
         }
 
         /// 在子进程里、exec 之前调。从这以后提不了权、出不了那几个目录、名单上的系统调用都报错。
@@ -269,6 +282,9 @@ mod cage {
     const ARCH: u32 = 0xC000_00B7;
     #[cfg(target_arch = "riscv64")]
     const ARCH: u32 = 0xC000_00F3;
+    // 32 位 ARM：只编得过，工作区还没在这种机器上验过。
+    #[cfg(target_arch = "arm")]
+    const ARCH: u32 = 0x4000_0028;
 
     /// 工作区里的进程用不到、又危险的系统调用：挂载、换根、换命名空间、装模块、看别的进程、改时钟、重启。
     /// 它是普通用户，这些大多本来就没权限；禁掉是为了让内核少露一些面。
@@ -307,8 +323,81 @@ mod cage {
         libc::SYS_syslog,
     ];
 
+    /// `qdb.run` 多禁的（ADR 0055）：它留在设备的网络命名空间里（要看得到网卡的状态），所以不让它开 socket；
+    /// io_uring 能绕过系统调用的过滤去开 socket，一起禁。
+    const DENIED_VIEW: &[libc::c_long] = &[libc::SYS_socket, libc::SYS_socketpair, libc::SYS_io_uring_setup];
+
+    const CAP_DAC_READ_SEARCH: u32 = 2;
+    const CAP_SYSLOG: u32 = 34;
+    const VIEW_CAPS: [u32; 2] = [CAP_DAC_READ_SEARCH, CAP_SYSLOG];
+    const PR_CAP_AMBIENT: libc::c_int = 47;
+    const PR_CAP_AMBIENT_RAISE: libc::c_ulong = 2;
+
+    #[repr(C)]
+    struct CapHeader {
+        version: u32,
+        pid: i32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct CapData {
+        effective: u32,
+        permitted: u32,
+        inheritable: u32,
+    }
+
+    /// 还是 root 时调：换用户以后权能不清空；别的权能从上限里拿掉，以后 exec 什么都拿不回来。
+    /// 在 fork 以后、exec 以前跑：只有系统调用，不分配。
+    pub fn keep_view_caps_before_setuid() -> std::io::Result<()> {
+        // SAFETY: 只调 prctl。
+        unsafe {
+            if libc::prctl(libc::PR_SET_KEEPCAPS, 1, 0, 0, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            // 权能的编号是连着的，内核不认得的编号回 EINVAL：到那里就是拿完了。
+            for cap in 0..64u32 {
+                if VIEW_CAPS.contains(&cap) {
+                    continue;
+                }
+                if libc::prctl(libc::PR_CAPBSET_DROP, cap as libc::c_ulong, 0, 0, 0) != 0 {
+                    let e = std::io::Error::last_os_error();
+                    if e.raw_os_error() == Some(libc::EINVAL) {
+                        break;
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// 换成普通用户以后调：只留那两个权能，并且让它们过得了 exec（ambient）。
+    pub fn keep_view_caps_after_setuid() -> std::io::Result<()> {
+        let header = CapHeader { version: 0x2008_0522, pid: 0 };
+        let mut data = [CapData { effective: 0, permitted: 0, inheritable: 0 }; 2];
+        for cap in VIEW_CAPS {
+            let (i, bit) = ((cap / 32) as usize, 1u32 << (cap % 32));
+            data[i].effective |= bit;
+            data[i].permitted |= bit;
+            data[i].inheritable |= bit;
+        }
+        // SAFETY: header 和 data 活到调用结束，大小是这个版本要的两段。
+        unsafe {
+            if libc::syscall(libc::SYS_capset, &header as *const CapHeader, data.as_ptr()) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            for cap in VIEW_CAPS {
+                if libc::prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_RAISE, cap as libc::c_ulong, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// seccomp 的过滤程序：别的架构的调用方式直接杀掉；名单上的回「不许」；别的放行。
-    fn filter() -> Vec<libc::sock_filter> {
+    fn filter(view: bool) -> Vec<libc::sock_filter> {
         const LD_ABS: u16 = 0x20;
         const JEQ: u16 = 0x15;
         const RET: u16 = 0x06;
@@ -317,7 +406,9 @@ mod cage {
         const ALLOW: u32 = 0x7fff_0000;
         let ins = |code: u16, jt: u8, jf: u8, k: u32| libc::sock_filter { code, jt, jf, k };
         let mut f = vec![ins(LD_ABS, 0, 0, 4), ins(JEQ, 1, 0, ARCH), ins(RET, 0, 0, KILL), ins(LD_ABS, 0, 0, 0)];
-        for nr in DENIED {
+        // `qdb.run` 要读内核日志（dmesg 用的就是 syslog 这个调用）：读不读得到由 CAP_SYSLOG 管。
+        let denied = DENIED.iter().filter(|nr| !(view && **nr == libc::SYS_syslog)).chain(DENIED_VIEW.iter().filter(|_| view));
+        for nr in denied {
             f.push(ins(JEQ, 0, 1, *nr as u32));
             f.push(ins(RET, 0, 0, ERRNO | libc::EPERM as u32));
         }

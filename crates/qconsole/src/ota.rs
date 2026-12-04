@@ -101,6 +101,20 @@ fn other_slot(slot: &str) -> String {
 pub enum BootKind {
     SystemdBoot,
     UBoot,
+    /// 码客龙：厂商 U-Boot 经钩子跑 qing/qing.scr，启动分区是 ext4（ADR 0059）。
+    QingScr,
+    /// 没有自己的引导程序的板子（kindlepw1）：出厂系统里的一段脚本选槽，用 kexec 跳进来。
+    /// 槽和环境文件在用户盘的 `vp/` 下（`qbootenv::text`）。
+    Kexec,
+}
+
+/// 槽放在哪、是哪一种。先看 kexec 的那个目录：那种板子没有启动分区。
+pub fn boot_place() -> Option<(PathBuf, BootKind)> {
+    let kexec = Path::new(qbootenv::text::DIR);
+    if kexec.join(qbootenv::text::FILE).is_file() {
+        return Some((kexec.to_path_buf(), BootKind::Kexec));
+    }
+    boot_kind(Path::new(ESP)).map(|k| (PathBuf::from(ESP), k))
 }
 
 pub fn boot_kind(esp: &Path) -> Option<BootKind> {
@@ -108,6 +122,8 @@ pub fn boot_kind(esp: &Path) -> Option<BootKind> {
         Some(BootKind::SystemdBoot)
     } else if esp.join("boot.scr").is_file() {
         Some(BootKind::UBoot)
+    } else if esp.join("qing/qing.scr").is_file() {
+        Some(BootKind::QingScr)
     } else {
         None
     }
@@ -163,19 +179,22 @@ pub struct Want {
 
 /// 下载、校验，全对了才写进另一个槽，再改启动的顺序。签名由调用的人验过。
 pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
-    let esp = Path::new(ESP);
-    let Some(kind) = boot_kind(esp) else {
-        bail!("没挂启动分区（{ESP} 下没有 loader/entries，也没有 boot.scr），这台机器不能这样升级");
+    let Some((place, kind)) = boot_place() else {
+        bail!("没挂启动分区（{ESP} 下没有 loader/entries、boot.scr、qing/qing.scr），这台机器不能这样升级");
     };
+    let esp = place.as_path();
     // U-Boot：先看 uboot.env 在不在、读不读得出。没有就不下载：写好槽也切不过去。
     let uboot_env = match kind {
         BootKind::UBoot => Some(read_uboot_env(esp)?),
-        BootKind::SystemdBoot => None,
+        BootKind::SystemdBoot | BootKind::QingScr | BootKind::Kexec => None,
     };
     let names: Vec<(String, String)> = wants.iter().map(|w| (w.name.clone(), w.sha256.clone())).collect();
-    check_names(&names)?;
+    check_names(&names, kind)?;
     if let Some(env) = &uboot_env {
         check_uboot_files(&names, env)?;
+    }
+    if kind == BootKind::QingScr {
+        check_qing_scr_files(&names)?;
     }
 
     let slot = current_slot();
@@ -200,8 +219,23 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
         got_files.push((w.name.clone(), bytes.to_vec()));
     }
 
-    let _rw = EspWritable::new()?;
+    // kexec 的板子：槽在用户盘上，第一段引导已经把它挂成可写（有状态盘时）。没有启动分区要换。
+    let _rw = match kind {
+        BootKind::Kexec => None,
+        _ => Some(EspWritable::new(kind)?),
+    };
     match (kind, uboot_env) {
+        (BootKind::Kexec, _) => {
+            write_uboot_slot(esp, &other, &got_files).context("用户盘写不了（没有状态盘时它是只读的）")?;
+            progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
+            switch_kexec(esp, &other, &slot)?;
+        }
+        (BootKind::QingScr, _) => {
+            // 码客龙：槽是启动分区上的 qing/a/、qing/b/，数据盘也在里面（跟着槽走）。
+            write_uboot_slot(&esp.join("qing"), &other, &got_files)?;
+            progress(bus, format!("下次开机先试槽 {other}"));
+            switch_qing_scr(&esp.join("qing"), &other)?;
+        }
         (BootKind::UBoot, Some(env)) => {
             write_uboot_slot(esp, &other, &got_files)?;
             progress(bus, format!("改启动的顺序，下次开机先试槽 {other}"));
@@ -234,16 +268,31 @@ fn check_file(w: &Want, bytes: &[u8]) -> Result<()> {
 }
 
 /// 文件名不能带路径（写进槽的目录），要有 initramfs。
-fn check_names(files: &[(String, String)]) -> Result<()> {
+fn check_names(files: &[(String, String)], kind: BootKind) -> Result<()> {
     for (n, _) in files {
         if n.is_empty() || n.contains('/') || n.contains('\\') || n.contains("..") {
             bail!("清单里有奇怪的文件名：{n}");
         }
     }
-    if !files.iter().any(|(n, _)| n == "initramfs.cpio.gz") {
-        bail!("清单里没有 initramfs.cpio.gz");
+    // kexec 的板子：内核、设备树、第一段引导在 boot.img 里，系统在 rootfs.cpio.gz 里。
+    let need: &[&str] = match kind {
+        BootKind::Kexec => &["boot.img", "rootfs.cpio.gz"],
+        _ => &["initramfs.cpio.gz"],
+    };
+    for want in need {
+        if !files.iter().any(|(n, _)| n == want) {
+            bail!("清单里没有 {want}");
+        }
     }
     Ok(())
+}
+
+/// kexec 的板子：环境文件是文字的，出厂系统里的选槽脚本读它、减次数。
+fn switch_kexec(dir: &Path, other: &str, slot: &str) -> Result<()> {
+    let path = dir.join(qbootenv::text::FILE);
+    let mut env = qbootenv::text::read(&path).with_context(|| format!("读不了 {}", path.display()))?;
+    env.try_next(other, slot);
+    qbootenv::text::write(&path, &env).with_context(|| format!("写不了 {}", path.display()))
 }
 
 /// SHA256SUMS 的每一行：散列、文件名。
@@ -256,7 +305,8 @@ fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
         };
         files.push((n.trim_start_matches('*').to_string(), h.to_lowercase()));
     }
-    check_names(&files)?;
+    // 没挂启动分区时（开发机上）照最常见的那种查：要有 initramfs。
+    check_names(&files, boot_place().map_or(BootKind::SystemdBoot, |p| p.1))?;
     Ok(files)
 }
 
@@ -324,6 +374,26 @@ fn write_systemd_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> R
     Ok(())
 }
 
+/// 码客龙：qing.scr 开的是 qing/<槽>/ 下的这三个，名字写死在 emmc-boot.cmd 里。
+const QING_SCR_FILES: [&str; 3] = ["Image", "initramfs.cpio.gz", "k1-musepi-pro.dtb"];
+
+fn check_qing_scr_files(files: &[(String, String)]) -> Result<()> {
+    for want in QING_SCR_FILES {
+        if !files.iter().any(|(f, _)| f == want) {
+            bail!("清单里没有 {want}");
+        }
+    }
+    Ok(())
+}
+
+/// 码客龙：写 qing/next（「槽 编号」）。U-Boot 认得编号换了，就是新的一次试，给它三次；qinit 站住了改 good。
+/// 编号用现在的秒数：同一个槽升两次也分得开。
+fn switch_qing_scr(dir: &Path, other: &str) -> Result<()> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let path = dir.join("next");
+    qcore::write_atomic(&path, format!("{other} {secs}").as_bytes(), None).with_context(|| format!("写不了 {}", path.display()))
+}
+
 /// systemd-boot：照着现在这个槽的启动项写一份新槽的，带三次机会，默认进新槽。
 fn switch_systemd_boot(esp: &Path, slot: &str, other: &str, dtb: bool) -> Result<()> {
     let entries = esp.join("loader/entries");
@@ -361,6 +431,12 @@ fn switch_systemd_boot(esp: &Path, slot: &str, other: &str, dtb: bool) -> Result
 /// 回到擎是在出厂系统里跑 `install.sh --default`。返回出厂启动项的名字。
 pub fn boot_factory_next() -> Result<String> {
     let esp = Path::new(ESP);
+    // 码客龙：qing/mode 改成 0，钩子就开出厂系统。回擎在 Mac 上跑 install.sh qing（ADR 0059）。
+    if boot_kind(esp) == Some(BootKind::QingScr) {
+        let _rw = EspWritable::new(BootKind::QingScr)?;
+        qcore::write_atomic(&esp.join("qing/mode"), b"0", None)?;
+        return Ok("出厂系统（qing/mode 改成了 0）".into());
+    }
     let entries: Vec<String> = std::fs::read_dir(esp.join("loader/entries"))
         .with_context(|| format!("没挂启动分区（{ESP}/loader/entries）"))?
         .flatten()
@@ -368,7 +444,7 @@ pub fn boot_factory_next() -> Result<String> {
         .collect();
     let loader = esp.join("loader/loader.conf");
     let (conf, entry) = factory_conf(&std::fs::read_to_string(&loader).unwrap_or_default(), &entries)?;
-    let _rw = EspWritable::new()?;
+    let _rw = EspWritable::new(BootKind::SystemdBoot)?;
     qcore::write_atomic(&loader, conf.as_bytes(), None)?;
     Ok(entry)
 }
@@ -466,20 +542,26 @@ pub fn hex(b: &[u8]) -> String {
 }
 
 /// 启动分区平时只读挂着（qinit 这样挂，断电不坏）。要写时拿一个：换成可写；放下时刷盘、换回只读。
-struct EspWritable;
+/// 码客龙的启动分区是 ext4，一直可写着挂，不换（ADR 0059）。
+struct EspWritable(bool);
 
 impl EspWritable {
-    fn new() -> Result<Self> {
+    fn new(kind: BootKind) -> Result<Self> {
+        if kind == BootKind::QingScr {
+            return Ok(EspWritable(false));
+        }
         esp_remount(false).context("启动分区换不成可写")?;
-        Ok(EspWritable)
+        Ok(EspWritable(true))
     }
 }
 
 impl Drop for EspWritable {
     fn drop(&mut self) {
         nix_sync();
-        if let Err(e) = esp_remount(true) {
-            eprintln!("[ota] 启动分区换不回只读：{e}");
+        if self.0 {
+            if let Err(e) = esp_remount(true) {
+                eprintln!("[ota] 启动分区换不回只读：{e}");
+            }
         }
     }
 }
@@ -515,6 +597,27 @@ fn nix_sync() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kexec_board_wants_boot_img_and_rootfs_and_switches_the_text_env() {
+        let f = |names: &[&str]| names.iter().map(|n| (n.to_string(), String::new())).collect::<Vec<_>>();
+        assert!(check_names(&f(&["boot.img", "rootfs.cpio.gz"]), BootKind::Kexec).is_ok());
+        assert!(check_names(&f(&["boot.img"]), BootKind::Kexec).is_err());
+        assert!(check_names(&f(&["boot.img", "rootfs.cpio.gz"]), BootKind::UBoot).is_err(), "别的板子还是要 initramfs");
+
+        let dir = std::env::temp_dir().join(format!("qing-kexec-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("b")).unwrap();
+        std::fs::write(dir.join("b/old-file"), b"x").unwrap();
+        std::fs::write(dir.join("boot.env"), "BOOT_ORDER=\"a b\"\nBOOT_a_LEFT=\"3\"\nBOOT_b_LEFT=\"0\"\n").unwrap();
+        write_uboot_slot(&dir, "b", &[("boot.img".into(), vec![1]), ("rootfs.cpio.gz".into(), vec![2])]).unwrap();
+        switch_kexec(&dir, "b", "a").unwrap();
+        assert!(!dir.join("b/old-file").exists(), "上一版的文件不留");
+        assert_eq!(std::fs::read(dir.join("b/rootfs.cpio.gz")).unwrap(), vec![2]);
+        let env = std::fs::read_to_string(dir.join("boot.env")).unwrap();
+        assert!(env.contains("BOOT_ORDER=\"b a\"") && env.contains("BOOT_b_LEFT=\"3\""), "{env}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn signature_must_match() {
@@ -580,6 +683,21 @@ mod tests {
         assert_eq!(boot_kind(&d), Some(BootKind::UBoot));
         std::fs::create_dir_all(d.join("loader/entries")).unwrap();
         assert_eq!(boot_kind(&d), Some(BootKind::SystemdBoot));
+        let k = scratch("kind-scr");
+        std::fs::create_dir_all(k.join("qing")).unwrap();
+        std::fs::write(k.join("qing/qing.scr"), b"x").unwrap();
+        assert_eq!(boot_kind(&k), Some(BootKind::QingScr));
+    }
+
+    #[test]
+    fn qing_scr_package_needs_the_three_files_and_next_names_the_slot() {
+        let f = |ns: &[&str]| ns.iter().map(|n| (n.to_string(), "00".to_string())).collect::<Vec<_>>();
+        assert!(check_qing_scr_files(&f(&["Image", "initramfs.cpio.gz", "k1-musepi-pro.dtb"])).is_ok());
+        assert!(check_qing_scr_files(&f(&["Image", "initramfs.cpio.gz"])).is_err());
+        let d = scratch("next");
+        switch_qing_scr(&d, "b").unwrap();
+        let next = std::fs::read_to_string(d.join("next")).unwrap();
+        assert!(next.starts_with("b ") && next[2..].parse::<u64>().unwrap() > 0);
     }
 
     #[test]

@@ -65,7 +65,9 @@ enum Job {
     /// 命令词。
     Word(String),
     /// 手机端直接点的一个能力。
-    Call { id: u64, call: crate::types::ToolCall },
+    Call { id: u64, call: crate::types::ToolCall, agent: Option<String> },
+    /// 人在屏上点的按钮调的能力（ADR 0062 第 25 条）。
+    Tap { id: u64, call: crate::types::ToolCall },
     /// 一个事件：订阅了的 agent 各自想一想。
     Event { kind: &'static str, what: String },
 }
@@ -350,7 +352,8 @@ impl Mind {
                     last_action = Some((from, std::time::Instant::now()));
                 }
                 Ok(Event::Word(w)) if w != crate::intent::HALT_WORD && !self.voice.muted() => jobs.push_back(Job::Word(w)),
-                Ok(Event::Call { id, call }) => jobs.push_back(Job::Call { id, call }),
+                Ok(Event::Call { id, call, agent }) => jobs.push_back(Job::Call { id, call, agent }),
+                Ok(Event::Tap { id, call }) => jobs.push_back(Job::Tap { id, call }),
                 // 语音这张脸放行的话（静音、念按钮名它已经处理了）。
                 Ok(Event::Request(text)) => jobs.push_back(Job::Request(text)),
                 // 系统自己的状态（升级进度、模型能不能用）：屏上画就够了，不念，也不叫 agent 想。
@@ -379,7 +382,8 @@ impl Mind {
                 self.handle(&text, &mut rx).await;
             }
             Job::Word(w) => self.word(&w, &mut rx).await,
-            Job::Call { id, call } => self.direct(id, call, &mut rx).await,
+            Job::Call { id, call, agent } => self.direct(id, call, agent, &mut rx).await,
+            Job::Tap { id, call } => self.tapped(id, call, &mut rx).await,
             Job::Event { kind, what } => self.agents_on_event(kind, &what, &mut rx).await,
         }
     }
@@ -428,11 +432,29 @@ impl Mind {
 
     /// 手机端直接点的一个能力（docs/PHONE.md「直接调能力」）：人自己做的，日志里没有 agent 和模型。
     /// 结果交回手机端看，不念、不放卡：鸭子没有屏，设置的结果念出来没用。本地的照常闪一下灯。
-    async fn direct(&self, id: u64, call: crate::types::ToolCall, rx: &mut Receiver<Event>) {
-        let result = match self.guard.perform(&call, &self.user, &self.user, rx, crate::guard::Origin::Person).await {
+    async fn direct(&self, id: u64, call: crate::types::ToolCall, agent: Option<String>, rx: &mut Receiver<Event>) {
+        // 外来 agent 调的（ADR 0055）：主体是它自己，不是人。授权、日志都记在它名下。
+        let actor = agent.map(crate::types::Principal::agent).unwrap_or_else(|| self.user.clone());
+        let result = match self.guard.perform(&call, &actor, &self.user, rx, crate::guard::Origin::Person).await {
             crate::guard::Performed::Done { summary, result, silent, .. } => {
                 if silent {
                     self.presence.blink(summary.clone());
+                }
+                json!({ "ok": true, "summary": summary, "result": result })
+            }
+            crate::guard::Performed::Denied(why) | crate::guard::Performed::Barred(why) => json!({ "ok": false, "error": why }),
+            crate::guard::Performed::Failed(err) => json!({ "ok": false, "error": err }),
+        };
+        self.bus.emit(Event::Called { id, result });
+    }
+
+    /// 人在屏上点了按钮（ADR 0062 第 25 条）：和 agent 调这个能力走同一条路，主体是人。
+    /// 守门人不问，日志记一行。能力给的卡照常放；不说话。
+    async fn tapped(&self, id: u64, call: crate::types::ToolCall, rx: &mut Receiver<Event>) {
+        let result = match self.guard.perform(&call, &self.user, &self.user, rx, crate::guard::Origin::Touch).await {
+            crate::guard::Performed::Done { summary, result, card, .. } => {
+                if let Some(c) = card {
+                    self.presence.card(c);
                 }
                 json!({ "ok": true, "summary": summary, "result": result })
             }
@@ -524,7 +546,14 @@ impl Mind {
     /// 这个 agent 看得到的说明书：自带的全部，装的只有它那份。
     fn specs_for(&self, agent: Option<&crate::config::AgentCfg>) -> Vec<crate::types::ToolSpec> {
         // 系统能力看 agent 包开了哪几个（ADR 0053）：产品不要的不给模型看。
-        let all: Vec<_> = self.guard.specs().into_iter().filter(|s| self.pack.shows(&s.name)).collect();
+        // 调试工具（`qdb.`，ADR 0055）只给外来的 `agent:qdb` 用，设备自己的模型看不到。
+        // 只在某一页能调的能力（ADR 0062 第 26 条）：那一页在前台时才给模型看。
+        let fore = self.screen.lock().unwrap().fore.clone();
+        let on_screen = |s: &crate::types::ToolSpec| match &s.page {
+            None => true,
+            Some(pg) => fore.as_ref().is_some_and(|(app, r)| s.name.split('.').next() == Some(app.as_str()) && r.split('?').next() == Some(pg.as_str())),
+        };
+        let all: Vec<_> = self.guard.specs().into_iter().filter(|s| self.pack.shows(&s.name) && !s.name.starts_with(crate::guard::QDB_PREFIX) && on_screen(s)).collect();
         match agent {
             None => all,
             Some(a) => all

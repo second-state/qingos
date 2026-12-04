@@ -1799,3 +1799,79 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 它的 riscv64 镜像在 QEMU 里验过（orakimini 的 `scripts/qemu-test.sh`）：命令跑了，用户是 1030，工作区外面的读不了。原来的各项没坏。
 - 没验：真模型；Long Mini。
 - 真模型（Haiku）在 orakimini 的镜像里试了工作区，QEMU 的 riscv64，五句都对。细节在 ADR 0054 的「做到哪了」。
+
+## 2026-11-27 工作区在 Long Mini 真板子上跑通了
+
+- 用 orakimini 的镜像（main 在 23ab8b0），经 `usbboot.sh` 送进内存开机，状态盘借 eMMC 的 `bootfs` 下面的 `qing-ws`。
+- 真模型（Haiku）试了五句，都对。QDB 的 `qdb.run` 经调试线另看了文件和属主。细节在 ADR 0054 的「做到哪了」。
+- 坑：eMMC 装了开机钩子（`emmc-boot`）以后，`usbboot.sh` 要多设一个 `qing_usb`，不然钩子把 `bootcmd` 盖回去，板子直接回出厂系统。
+
+## 2026-11-27 压缩用真模型验过
+
+- 开发机上用 Haiku 验了 ADR 0053 第 2 步的压缩。看到一处毛病：使用者说「不用记下来」的事，摘要里丢了。改了压缩的提示词，再验对了。细节在 ADR 0053 最后一段补记。
+
+## 2026-11-28 QingOS 在 QEMU 的 armv7 里开机了
+
+- 起因：dragon 要在一台老 Kindle（32 位 ARM）上跑 QingOS。型号还不知道。调研在 docs/research/kindle-2026-11-28.md。
+- 加了第四种架构 `armv7`：`ARCH=armv7 image/docker/build.sh`、`ARCH=armv7 image/smoke.sh`。没有板子，只在 QEMU 的 virt 里跑，机型用 `qemu`。
+- app 在 armv7 上解释着跑（wasmtime 的 Pulley）：Cranelift 没有 32 位 ARM 的后端。Mac 上量，比本机码慢 15 到 38 倍。
+- 改了三处假定 64 位的代码（qscreen 的 `ioctl` 请求号和 `input_event` 的长度，qmcp 的 seccomp 架构号）。
+- 内存：整个系统用 48 MB 左右，给 64 MB 也能开机、跑回合。
+- 坑：32 位的内核要开 `CONFIG_COMPAT_32BIT_TIME`，不开 qinit 一睡就崩。
+- 看到一处旧的：`image/smoke.sh` 还在等「[family] tick 1」，家庭时光屏已经搬出仓库，这一项在哪种架构上都不会过。没改。
+- 没做：电子纸、真机、设备上从 `.wasm` 编字节码、工作区。
+- dragon 给了型号：Kindle Paperwhite 第一代（EY21，固件 5.3.3）。
+- 真 app 在 Pulley 下慢多少：七场景彩排里九个 app 合计慢 2 倍多（80 毫秒对 172 毫秒）。
+- 交接：dragon 换到能插 Kindle 的机器上接着做。交接写在 docs/research/kindle-handoff.md。PR #237 他说先不合。
+
+- 设备这头（同一天，另一台机器）：dragon 以前已经越狱（先降到 5.3.3）。这次装上 USBNetwork，经 USB 线 ssh 进去。
+  NiLuJe 的包只能用 MRPI 装，在搜索栏输入 `;log mrpi`；用「更新您的 Kindle」装，菜单是灰的。
+- 备份了整个 eMMC（1,967,128,576 字节），三段只读的区和设备对过校验和。波形文件也拷了。都在 `~/kindle-pw1/`，不进仓库。
+- 查清了芯片：i.MX50（板名 YOSHIME）、MC13892、papyrus、cyttsp、AR6003。出厂内核 2.6.31。
+- 产品起名 VibePaper，建了私有仓库 longzhi/vibepaper。越狱、备份、硬件的记录在那里。板子的名字定为 `kindlepw1`，还没建。
+- 同一天晚上，VibePaper 在真机上起来了。板子 `kindlepw1`：主线 7.1 加 akemnade 的电子纸驱动，出厂内核装 kexec 模块跳进去，重启就回出厂系统。
+  没有串口：内核日志写进出厂内核复位后会打印的那块内存，靠它调通的。看门狗是退路，起不来两分钟后自己回出厂系统。
+- 电子纸驱动只在第二代控制器上用过，给 i.MX50 的第一代补了五处：时钟、完成位、紧凑的更新缓冲、选波形、碰撞重交。细节在板子的 README。
+- 踩的坑：关电子纸的时钟会连 PLL1 一起关，处理器停住；驱动空闲时用 devmem 读它的寄存器，整机卡死；qinit 没有标准输入输出时一起来就退出；
+  macOS 锁屏时不给没见过的 USB 网卡起名字（加了 `qing.usbhost`）；面板要转 270 度，90 度是倒的。
+- qscreen 加了电子纸（`panel = "epaper"`）：只交变了的矩形，隔几次整屏刷一次。状态盘可以是回环设备上的镜像文件。
+- 没验：人看屏和手指点屏（会话看不到屏）、扫码以后的书架和读书、Wi‑Fi 连网。
+- dragon 问为什么是 7.1：电子纸驱动只在 akemnade 的 7.1 的树上。当晚把它取成一个补丁，挪到主线 7.3，和 musepipro 一个版本。四个补丁原样打上，真机上验过。
+- dragon 定：所有板子的内核统一（ADR 0059）。版本只写在 `image/kernel-version.sh`，现在是 7.3。
+  QEMU 从 6.18 换过去（x86、armv7 的冒烟验收和 6.18 上结果一样），rg34xxsp 从 7.2 换过去（编得过，没上板），unoq 只做了评估。
+  这台 Mac 上跑 `image/smoke.sh` 要先 `brew install coreutils e2fsprogs`，PATH 里加 `/opt/homebrew/opt/e2fsprogs/sbin`。
+
+## 2026-11-28 unoq 的内核换到主线 7.3
+
+- 照 ADR 0059，`unoq` 不再用高通的整棵树 `qcom-7.2`。源码是主线 7.3 加 `image/board/unoq/patches/` 的两个声音的设备树补丁。
+- 高通的 `qcom.config`、`prune.config` 搬进板子目录。7.3 的硬件随机数选项改了名（`HW_RANDOM_QCOM`）。
+- 内核、五份设备树、镜像都出来了。`ARCH=arm64 image/smoke.sh` 过 85 项，失败的一项是哪里都过不了的 `[family] tick 1`。
+- 没上板。板子上跑的还是 `qcom-7.2` 出的镜像。上板顺序在 `image/board/unoq/README.md`。退回改 `versions.sh` 的 `UNOQ_KERNEL`。
+- Mac 上 `image/docker/build.sh` 要 Homebrew 的 bash（系统的 bash 3.2 读不了那个脚本）。内核编到一半报 `Too many open files` 时，容器要加 `--ulimit nofile=65536:65536`。
+
+## 2026-11-28 kindlepw1 能在线升级
+
+- dragon 要 VibePaper 有和 VibePlay 一样的在线升级。Kindle 没有我们的引导程序，所以加了第三种引导 `Kexec`（`qconsole/ota.rs`、qinit）。
+- 选槽的是出厂系统里的脚本 `image/board/kindlepw1/kexec/boot.sh`，逻辑照 rg34xxsp 的 `boot.cmd`。环境文件是文字的（`qbootenv::text`）。
+- `kload -s <槽>` 把设备树里 `qing.slot=a` 的那个字母改掉。第一段引导照它取槽里的系统。
+- `qing ota release` 认这种板子的镜像目录（`boot.img` 加 `rootfs.cpio.gz`）。
+- 真机上验了：0.1.0 升到 0.1.1；装一个坏的 0.1.2，三次起不来以后退回 0.1.1。QEMU 里验不了这条路（没有出厂系统）。
+- 没做：开机自己跑 `boot.sh`。升级后的重启现在由 Mac 起一次。
+
+## 2026-11-29 对时以后写 RTC
+
+- dragon 报：掌机没电关机，充满再开机，连 Wi‑Fi 以前时间不对。
+- 原因：`qnet::sntp` 用 `clock_settime` 拨系统时钟，没人写 RTC。内核的 `RTC_SYSTOHC` 只在 `adjtimex` 对时以后写，这条路不触发。
+- 以前查到的「RTC 写不进」是 UNO Q 的。掌机的 sun6i RTC 写得进，做掌机时没再查。
+- 现在对时拨准以后写 `/dev/rtc0`（`RTC_SET_TIME`，存 UTC），每小时一次。写不进只说一次（UNO Q 每次都失败）。
+- Mac 上的 docker（`--privileged`，rtc-efi）里验了写进去、读得回：`cargo test -p qnet -- --ignored rtc_takes_the_time`。真机没验。
+- 还会错的一种：电池放空时 RTC 掉电清零，开机仍要等联网。存上次的时间（像 fake-hwclock）dragon 说先不做。
+
+## 2026-11-30 Kindle 开机自己进 QingOS
+
+- dragon 要设备开机就进 QingOS，不再每次从电脑上起。先做不写出厂分区的那一档：出厂系统开机后自己跳。
+- `image/board/kindlepw1/kexec/boot.sh` 加了自动模式（`QING_AUTO=1`）：有 `vp/STAY` 不跳；两个槽的次数都用完不跳，不重置。
+- 钩子 `kexec/auto.sh` 装成用户盘的 `usbnet/bin/emergency.sh`，USBNetwork 的开机任务会跑它。
+- 真机上验了三件：有 STAY 时留在出厂系统；去掉以后重启，QingOS 自己起来，次数回到 3；次数都是 0 时留在出厂系统。
+- 没验：dragon 关机以后按电源键开机这条路。没做：上电直接进 QingOS（要写 eMMC 的内核分区），QingOS 里「回出厂系统」的入口。
+- 做法和坑在 image/board/kindlepw1/README.md 的「开机自己进 QingOS」。

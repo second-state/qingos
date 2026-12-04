@@ -6,7 +6,9 @@
 //! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
 
 mod backlight;
+mod canvas;
 pub mod drm;
+pub mod epaper;
 pub mod input;
 mod view;
 
@@ -66,7 +68,7 @@ pub enum Form {
 }
 
 impl Form {
-    /// 画出来最小的字不能比这个小（设计稿的单位）。老人看的桌面屏要大一点。
+    /// 画出来最小的字不能比这个小（设计单位）。老人看的桌面屏要大一点。
     pub fn min_text(self) -> f32 {
         match self {
             Form::Desk => 14.0,
@@ -132,6 +134,12 @@ pub struct Options {
     pub quiet: (String, String),
     /// 屏转几度用：0 / 90 / 180 / 270。90 和 270 时画面按面板的宽高对调来排。
     pub rotate: u32,
+    /// 面板是电子纸（`[screen] panel = "epaper"`）：只交变了的矩形，不画转圈、闪动这些会动的东西，默认用黑白灰的主题。
+    pub epaper: bool,
+    /// 电子纸：隔几次大的局部刷新做一次整屏刷新。0 是不做。
+    pub full_every: u32,
+    /// 触摸屏转几度才和画面对上。没有就和 `rotate` 一样。
+    pub touch_rotate: Option<u32>,
     /// 家只列跑着的整屏 app（ADR 0031）。
     pub home_full: bool,
     /// 机型改的键码（名字 → evdev 键码），盖过默认的表。
@@ -140,16 +148,34 @@ pub struct Options {
     pub mic: bool,
     /// 画不画「家 / 卡流 / 设置」那排入口（qing.toml 的 `[screen] tabs`）。不画时设置在家的最下面一行。
     pub tabs: bool,
+    /// 系统的出口是点屏最上面的一条（`[screen] exit = "top"`，ADR 0062 第 6 条）。
+    pub exit_top: bool,
+    /// 状态栏能点，点了进设置。
+    pub status_tap: bool,
+    /// 家上画状态栏。
+    pub status_bar: bool,
+    /// 多少秒没人碰屏就回家。0 是不回。
+    pub idle_home_secs: u64,
+    /// 睡着时画什么（`[screen.asleep]`）。
+    pub asleep: Option<qcore::layout::Layout>,
+    /// 多少秒没人碰屏就睡着。0 是不睡。
+    pub asleep_secs: u64,
+    /// 默认的 app 的名字。
+    pub default_app: String,
     /// 设置首页列哪几项（`[screen] settings`）。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」（`[screen] factory`）。
     pub factory: bool,
     /// 机型有旋钮（接着 MCU 的桥）。停下页的提示按它写。
     pub knob: bool,
+    /// 问话屏的角色框给哪个 app 画（`[screen.character] app`，ADR 0058）。空的是没有。
+    pub character: String,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
 pub const SETTING_ROTATE: &str = "screen.rotate";
+/// 设置里存外观的键：light / dark / auto（ADR 0017 补记）。
+pub const SETTING_APPEARANCE: &str = "screen.appearance";
 
 /// 画面转到面板上：画面是 w×h，面板是 pw×ph（90 / 270 时宽高对调）。`to_panel` 把画面的点换成面板的点，`to_view` 反过来（触摸用）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,6 +682,8 @@ pub(crate) struct View {
     pub footer: String,
     /// 有触摸设备。
     pub touch: bool,
+    /// 面板是电子纸：断电以后最后一屏留在屏上，关机画面要按这个画。
+    pub epaper: bool,
     pub tab: Tab,
     pub page: Page,
     pub muted: bool,
@@ -685,14 +713,25 @@ pub(crate) struct View {
     pub covers: Vec<(String, Option<Arc<tiny_skia::Pixmap>>)>,
     /// 人刚在页上点了哪个 app 的按钮、什么时候：紧跟着这个 app 来的卡算人点开的，能收起回到页。
     pub page_tap: Option<(String, Instant)>,
-    /// 屏上问 agent 问到哪一步（照设计稿画的家上才有）。
+    /// 屏上问 agent 问到哪一步（按坐标摆的家上才有）。
     pub asking: Option<view::Asking>,
     /// 本地动作做完的回答：到这个时候自己回家。那只是一句确认，留着没用（2026-10-28 板子上停在「提醒」那屏）。
     pub ask_home_at: Option<Instant>,
     /// 夜里调暗中。
     pub night: bool,
+    /// 外观：浅色、深色、自动（免打扰时段用深色）。设置里存的优先，没有用 `[screen.theme] appearance`。
+    pub appearance: view::Appearance,
+    /// 现在在免打扰时段里（`view::dim` 填）：外观是自动时，这段时间用深色。
+    pub quiet_now: bool,
     /// 白天没人碰屏，调暗一些（`view::dim`）。
     pub day_dim: bool,
+    /// 版面里的帧放到哪一刻（毫秒，Unix 时间）。None 是不放：写了帧的图画 `image` 那张（测试、截图默认这样）。
+    /// 画画的线程每一帧填，不进 `same`：换没换帧看 `view::frame_key`。
+    pub anim_ms: Option<u64>,
+    /// 问话屏的角色框给哪个 app 画（ADR 0058）。
+    pub character: Option<String>,
+    /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
+    pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
     pub waking: bool,
     /// 免打扰时段，给设置页看。
@@ -807,6 +846,45 @@ pub(crate) struct View {
     pub market_page: Option<MarketPage>,
     /// 拉列表、装 app：交给运行时。
     pub market_req: Arc<dyn Fn(MarketReq) + Send + Sync>,
+    /// 长文字显示到哪（ADR 0062 第 16 条）：app、页、哪段文字 → 位置。
+    pub flows: std::collections::BTreeMap<String, view::FlowState>,
+    /// 清单翻到哪一屏。
+    pub lists: std::collections::BTreeMap<String, view::ListState>,
+    /// 页上的输入框里人打的字（ADR 0062 第 27 条）。键是 app、页、输入框的名字。去别的页时清掉。
+    pub fields: std::collections::BTreeMap<String, String>,
+    /// 系统的出口是「点屏最上面的一条」（`[screen] exit = "top"`，只有触摸屏的设备）。有菜单键的设备用键。
+    pub exit_top: bool,
+    /// 出口引出的层在屏上：盖上来的系统栏。
+    pub exit_up: bool,
+    /// 状态栏能点，点了进设置（`[screen] status_tap`）。
+    pub status_tap: bool,
+    /// 家上画状态栏（`[screen] status_bar`）。按坐标摆满屏的家上默认不画。
+    pub status_bar: bool,
+    /// 长文字的字号是第几档（`pages::TEXT_STEPS`）。系统的设置。
+    pub text_step: usize,
+    /// 长文字的行距是哪一档（`pages::TEXT_LEADS`）、字体是哪一个（`pages::TEXT_FONTS`）。系统的设置。
+    pub text_lead: usize,
+    pub text_font: usize,
+    /// 屏有背光或前光，亮度能调。
+    pub light: bool,
+    /// app 的数据放在哪：页里的图按文件名从这里读。
+    pub data_root: std::path::PathBuf,
+    /// 人点了按钮调的能力，还没做完的（`Event::Tap` 的 id）。
+    pub taps: Vec<u64>,
+    /// 向 app 要前台那一页是什么时候。
+    pub page_asked: Option<Instant>,
+    /// 要的页等了几秒还没来。
+    pub page_late: bool,
+    /// 多久没人碰屏就回家。None 是不回。
+    pub idle_home: Option<Duration>,
+    /// 睡着时画什么。
+    pub asleep_layout: Option<qcore::layout::Layout>,
+    /// 多久没人碰屏就睡着。None 是不睡。
+    pub asleep_after: Option<Duration>,
+    /// 睡着了：屏上是睡着的画面，碰一下醒。
+    pub asleep: bool,
+    /// 默认的 app（`[screen] default_app`）：这台设备平时用的那一个。app 那页给它标「默认」。
+    pub default_app: String,
 }
 
 impl Default for View {
@@ -851,8 +929,14 @@ impl Default for View {
             asking: None,
             ask_home_at: None,
             night: false,
+            appearance: view::Appearance::Light,
+            quiet_now: false,
             day_dim: false,
+            anim_ms: None,
+            character: None,
+            character_live: false,
             waking: false,
+            epaper: false,
             quiet: (String::new(), String::new()),
             rotate: 0,
             rotate_saved: None,
@@ -914,6 +998,26 @@ impl Default for View {
             market: MarketView::default(),
             market_page: None,
             market_req: Arc::new(|_| {}),
+            flows: Default::default(),
+            lists: Default::default(),
+            fields: Default::default(),
+            exit_top: false,
+            exit_up: false,
+            status_tap: false,
+            status_bar: false,
+            text_step: view::pages::TEXT_STEP_DEFAULT,
+            text_lead: view::pages::TEXT_LEAD_DEFAULT,
+            text_font: 0,
+            light: false,
+            data_root: if std::path::Path::new("/var/qing").is_dir() { "/var/qing/data".into() } else { std::env::temp_dir().join("qing-data") },
+            taps: Vec::new(),
+            page_asked: None,
+            page_late: false,
+            idle_home: Some(view::IDLE_HOME),
+            asleep_layout: None,
+            asleep_after: None,
+            asleep: false,
+            default_app: String::new(),
         }
     }
 }
@@ -950,6 +1054,21 @@ impl Face {
             .and_then(|s| s.setting(SETTING_ROTATE).ok().flatten())
             .and_then(|s| s.parse::<u32>().ok())
             .filter(|n| *n != v.rotate);
+        // 长文字的字号：设置里存的那一档。
+        if let Some(n) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(view::pages::SETTING_TEXT_STEP).ok().flatten()).and_then(|s| s.parse::<usize>().ok()) {
+            v.text_step = n.min(view::pages::TEXT_STEPS.len() - 1);
+        }
+        let saved = |key: &str| self.store.lock().unwrap().as_ref().and_then(|s| s.setting(key).ok().flatten()).and_then(|s| s.parse::<usize>().ok());
+        if let Some(n) = saved(view::pages::SETTING_TEXT_LEAD) {
+            v.text_lead = n.min(view::pages::TEXT_LEADS.len() - 1);
+        }
+        if let Some(n) = saved(view::pages::SETTING_TEXT_FONT) {
+            v.text_font = n.min(view::pages::TEXT_FONTS.len() - 1);
+        }
+        // 外观：设置里存的优先（设置页换过）。
+        if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
+            v.appearance = a;
+        }
         // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
         if let Some(st) = self.store.lock().unwrap().as_ref() {
             let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
@@ -1024,30 +1143,30 @@ pub(crate) struct Hits {
 impl Face {
     /// 打开屏，开始跟着总线画。
     /// `touch`：问话卡上点的键走它（守门人从按键通道认，不从总线认）。
-    /// `touch`：手指点屏按的按钮，算人在场，不算实体键。
-    /// `body`：机身上的键（十字键选中再按 A）按的按钮，算实体键（ADR 0030：游戏机、Long Mini 这类机身上的键）。
-    /// 不可逆档只认实体键（CONTEXT.md「实体键」）：只有屏、没有键的机型，这两个口子一样（都给 touch）。
+    /// `touch`：手指点屏按的按钮。`body`：机身上的键（十字键选中再按 A）按的按钮（ADR 0030）。
+    /// 守门人两样都认，只是问话刚出来时屏上点的确认不算（防误碰，ADR 0056）。
     pub fn start(opts: Options, bus: Bus, touch: qcore::KeyPad, body: qcore::KeyPad) -> Result<Face> {
         // 主题：开屏前换好。名字或值不对的只打一行，不换；过不了底线的退回默认值（ADR 0017）。
         // 字的基准大小归屏幕类型，主题只给用途之间的比例。
         qui::theme::set_text_scale(opts.form.text_scale());
-        if !opts.theme.is_empty() {
-            let mut t = qui::theme::Theme::DEFAULT;
-            for (k, v) in &opts.theme {
-                if !t.put(k, v) {
-                    eprintln!("[screen] 主题里 {k} = {v} 不认识，不换");
-                }
-            }
-            for why in t.check(opts.form.min_text() / opts.form.text_scale()) {
-                eprintln!("[screen] 主题：{why}");
-            }
-            qui::theme::set(t);
+        // 电子纸：字的边缘加深。灰的细笔画在电子纸上发虚（2026-11-29 Kindle 上正文的宋体）。
+        if opts.epaper {
+            qui::text::set_ink_gamma(0.5);
         }
+        // 电子纸先垫一套黑白灰的；机型和产品写的排在后面，盖过它。
+        let theme_pairs: Vec<(String, String)> = if opts.epaper { epaper::theme().into_iter().chain(opts.theme.iter().cloned()).collect() } else { opts.theme.clone() };
+        let themes = view::Themes::from_pairs(&theme_pairs, opts.form.min_text() / opts.form.text_scale());
+        for why in &themes.notes {
+            eprintln!("[screen] 主题：{why}");
+        }
+        qui::theme::set(themes.light);
+        qui::theme::set_dark_theme(themes.dark);
         let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
         // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
         // 板子的 qing.toml 写着 90，同一份 initramfs 在 QEMU 里验收时不该跟着转（2026-10-20 验收挂过）。
-        let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height {
+        // 电子纸反过来：面板横着扫（1024×758），要竖着用，所以照转。
+        let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height && !opts.epaper {
             eprintln!("[screen] 面板已经是横的（{}×{}），不转 {}°", screen.width, screen.height, opts.rotate);
             0
         } else {
@@ -1068,21 +1187,40 @@ impl Face {
         {
             let mut v = view.lock().unwrap();
             v.rotate = rot.degrees;
+            v.appearance = themes.appearance;
             v.home_full = opts.home_full;
             v.mic = opts.mic;
             v.tabs = opts.tabs;
+            v.exit_top = opts.exit_top;
+            v.status_tap = opts.status_tap;
+            v.status_bar = opts.status_bar;
+            v.idle_home = (opts.idle_home_secs > 0).then(|| Duration::from_secs(opts.idle_home_secs));
+            v.asleep_layout = opts.asleep.clone();
+            v.asleep_after = (opts.asleep_secs > 0).then(|| Duration::from_secs(opts.asleep_secs));
+            v.default_app = opts.default_app.clone();
             v.settings = opts.settings.clone();
             v.has_factory = opts.factory;
             v.knob = opts.knob;
             v.lang = opts.lang.clone();
+            v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
+        // 电子纸：屏暗着（前光调暗了）时字还看得见，人是照着字点的，第一下就算数。
+        // 别的屏暗着时看不清画面，第一下只点亮。
+        let wake_only = !opts.epaper;
 
         // 触摸：evdev 直接读。
         let (gtx, grx) = std::sync::mpsc::channel::<Gesture>();
         *INJECT.lock().unwrap() = Some(gtx.clone());
-        let touch_devices = input::start(screen.width as i32, screen.height as i32, rot, gtx.clone());
+        // 触摸屏的方向可以和面板不一样（面板横着扫，触摸屏按竖着报）：按它自己转的度数，算出它没转时的宽高。
+        let touch_devices = match opts.touch_rotate {
+            Some(deg) => {
+                let (tw, th) = if matches!(deg, 90 | 270) { (rot.h, rot.w) } else { (rot.w, rot.h) };
+                input::start(tw, th, Rotation::new(deg, tw as u32, th as u32), gtx.clone())
+            }
+            None => input::start(screen.width as i32, screen.height as i32, rot, gtx.clone()),
+        };
         for d in input::start_power(gtx.clone()) {
             eprintln!("[screen] 电源键 {d}");
         }
@@ -1093,6 +1231,7 @@ impl Face {
             eprintln!("[screen] 按键状态 {d}");
         }
         view.lock().unwrap().touch = !touch_devices.is_empty();
+        view.lock().unwrap().epaper = opts.epaper;
         // 没有触摸设备也起手势线程：控制台注入的点也走它。
         {
             let view = view.clone();
@@ -1122,7 +1261,9 @@ impl Face {
                         v.touched = Instant::now();
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
-                            v.waking = v.night || v.day_dim;
+                            // 睡着时碰屏：这一下只醒，不点底下的东西。哪种屏都一样。
+                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep;
+                            v.asleep = false;
                         }
                         // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
                         match g {
@@ -1282,6 +1423,8 @@ impl Face {
                                     v.scroll = v.scroll.saturating_sub(1);
                                 }
                             }
+                            // 睡着时按电源键：醒，不问关不关。
+                            Gesture::Power if v.asleep => v.asleep = false,
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => view::menu_key(&mut v, &bus2),
                             Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) => {}
@@ -1308,6 +1451,8 @@ impl Face {
             let bus3 = bus.clone();
             let body3 = body;
             let mut screen = screen;
+            let epaper = opts.epaper;
+            let mut paper = epaper.then(|| epaper::Paper::new(size, opts.full_every));
             std::thread::Builder::new()
                 .name("qscreen".into())
                 .spawn(move || {
@@ -1326,6 +1471,12 @@ impl Face {
                         eprintln!("[screen] 背光 {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
+                    // 版面里的帧上一次画到第几帧（view::frame_key）：变了才重画。
+                    let mut last_frames: Vec<usize> = vec![];
+                    // 画布的框（ADR 0058）：这一帧里的框、各贴到第几块、没贴画布的底稿。只换了画布就不重排整棵树。
+                    let mut boxes: Vec<canvas::Box> = vec![];
+                    let mut last_seqs: Vec<u64> = vec![];
+                    let mut base: Option<tiny_skia::Pixmap> = None;
                     // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
@@ -1373,8 +1524,12 @@ impl Face {
                             view::power_tick(&mut v);
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
+                            view::pages::tick(&mut v);
+                            v.light = backlight.is_some();
                             view::update_ask_tick(&mut v);
-                            ring = view::hold_tick(&mut v);
+                            // 电子纸不画长按的进度圈：一圈要刷二十次。
+                            let hold = view::hold_tick(&mut v);
+                            ring = if epaper { None } else { hold };
                             // 家只列整屏 app：写清单里的中文名。第一次见到才读清单。
                             if v.home_full && v.full.is_none() && v.tab == Tab::Home {
                                 for (name, _) in (v.full_apps)() {
@@ -1464,7 +1619,7 @@ impl Face {
                             if v.toast.is_some_and(|(_, until)| until <= Instant::now()) {
                                 v.toast = None;
                             }
-                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::brightness(&v))
+                            (v.toast.map(|t| (t.0, v.volume, v.bright)), view::light(&v, epaper))
                         };
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
@@ -1499,14 +1654,11 @@ impl Face {
                                     }
                                     None => level,
                                 };
-                                blit(&mut screen, &big, level, rot);
                                 if want {
                                     *LAST_FRAME.lock().unwrap() = pixmap(&big, size);
                                     WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
                                 }
-                                if let Err(e) = screen.flip() {
-                                    eprintln!("[screen] flip：{e:#}");
-                                }
+                                present(&mut screen, &mut paper, &big, level, rot);
                             }
                             // 出来时整页重画。
                             last = None;
@@ -1525,9 +1677,17 @@ impl Face {
                                 g.place.unset = false;
                             }
                         }
-                        let v = view.lock().unwrap().clone();
+                        let mut v = view.lock().unwrap().clone();
+                        if epaper {
+                            // 电子纸不画会动的东西：按下去的样子、闪一下都不画，省两次刷新。
+                            v.pressed = None;
+                            v.blink_until = None;
+                        }
+                        // 画布 app 读的状态（ADR 0058 第 5 条）；角色框要那个 app 起来了才留。
+                        qcore::canvas::set_scene(view::scene_of(&v), v.night);
+                        v.character_live = v.character.as_deref().is_some_and(qcore::canvas::allowed);
                         if let Some(b) = backlight.as_mut() {
-                            b.set(view::brightness(&v));
+                            b.set(view::light(&v, epaper));
                         }
                         let clock = chrono_clock();
                         // 设置页的数据：进设置页时读一次，之后每两秒读一次。
@@ -1541,23 +1701,55 @@ impl Face {
                                 data_lang = v.lang.clone();
                             }
                         }
-                        let animating = matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
+                        // 电子纸上转圈、跳动的那些停在第一格。
+                        let animating = !epaper
+                            && (matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
                             || matches!(v.asking, Some(view::Asking::Listen | view::Asking::Wait(_)))
-                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. });
+                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. }));
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
+                        // 版面写了帧（眨眼）：按墙上的钟放，换帧那一刻重画整屏。
+                        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+                        // 电子纸上版面的帧不换，停在不放时的那张。
+                        let frames = if epaper { vec![] } else { view::frame_key(&v, ms) };
+                        if !frames.is_empty() {
+                            v.anim_ms = Some(ms);
+                        }
                         let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                         let changed = want
+                            || frames != last_frames
                             || match &last {
                                 Some((lv, lc, lp)) => !same(lv, &v) || *lc != clock || (animating && *lp != phase / 4),
                                 None => true,
                             };
                         if changed {
                             let t0 = Instant::now();
-                            let tree = view::build(&v, &clock, &chrono_date(!v.lang.starts_with("zh")), &data, form, phase, landscape);
+                            // 外观：这一帧用浅色还是深色的那套画。
+                            qui::theme::set_dark(view::dark(&v));
+                            let date = chrono_date(!v.lang.starts_with("zh"));
+                            let mut tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
                             let pressed = v.pressed.map(|(id, _)| id);
-                            let hs = q.render(&tree.el, pressed);
+                            let mut hs = q.render(&tree.el, pressed);
+                            // 长文字排到了哪、清单一屏放了几条：记下来，位置报给 app。
+                            // 清单一屏放几条和想的不一样（第一次画）：照量出来的马上再画一帧，人看不到中间那一帧。
+                            // 人在画的时候又点了翻屏：记着的那几下也在这里接着翻，只把最后一屏交给屏。
+                            for _ in 0..6 {
+                                let mut g = view.lock().unwrap();
+                                let again = view::pages::settle(&mut g, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus3);
+                                v.lists = g.lists.clone();
+                                v.flows = g.flows.clone();
+                                drop(g);
+                                if !again {
+                                    break;
+                                }
+                                tree = view::build(&v, &clock, &date, &data, form, phase, landscape);
+                                hs = q.render(&tree.el, pressed);
+                            }
+                            // 画布的框：取出位置，告诉 app 框多大；底稿留一份，只换画布时从它抠回来。
+                            boxes = canvas::take_boxes(&mut hs, &tree.canvases);
+                            qcore::canvas::show(&boxes.iter().map(|b| (b.app.clone(), (b.w, b.h))).collect::<Vec<_>>());
+                            base = (!boxes.is_empty()).then(|| q.canvas.pix.clone());
                             if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
                                 let scale = q.scale();
                                 view::focus_ring(&mut q.canvas, area, scale);
@@ -1574,22 +1766,31 @@ impl Face {
                             }
                             clean = None;
                         }
+                        // 贴画布：整帧重画过就直接贴；只是画布换了一块，先抠回底稿再贴，不重排。
+                        let seqs = canvas::seqs(&boxes);
+                        let pasted = !boxes.is_empty() && (changed || seqs != last_seqs);
+                        if pasted {
+                            canvas::compose(&mut q.canvas.pix, if changed { None } else { base.as_ref() }, &boxes);
+                            last_seqs = seqs;
+                        }
+                        // 画好的这一帧变了（重画了，或贴了画布）：长按的圈从它重新留底。
+                        let fresh = changed || pasted;
                         let ring_key = ring.map(|(x, y, p)| (x, y, (p * 20.0) as u32));
-                        if changed || ring_key != last_ring {
+                        if fresh || ring_key != last_ring {
                             let scale = q.scale();
                             if let Some((x, y, p)) = ring {
                                 match &clean {
-                                    Some(c) if !changed => q.canvas.pix = c.clone(),
+                                    Some(c) if !fresh => q.canvas.pix = c.clone(),
                                     _ => clean = Some(q.canvas.pix.clone()),
                                 }
                                 view::hold_ring(&mut q.canvas, x / px as i32, y / px as i32, p, scale);
                             } else if let Some(c) = clean.take() {
-                                if !changed {
+                                if !fresh {
                                     q.canvas.pix = c;
                                 }
                             }
-                            // 背光调过了就不再压暗。设计稿有夜里那份：照它画，不再整体压暗。
-                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::brightness(&v) };
+                            // 背光调过了就不再压暗。坐标有夜里那份：照它画，不再整体压暗。
+                            let level = if backlight.is_some() || (v.night && view::designed_night(&v)) { 1.0 } else { view::light(&v, epaper) };
                             let shown: &[u8] = if px > 1 {
                                 let (sw, sh) = (size.0 as usize / px as usize, size.1 as usize / px as usize);
                                 upscale(q.pixels(), sw, sh, px as usize, size.0 as usize, &mut big);
@@ -1607,20 +1808,19 @@ impl Face {
                                 }
                                 None => shown,
                             };
-                            blit(&mut screen, shown, level, rot);
+                            present(&mut screen, &mut paper, shown, level, rot);
                             if want {
                                 *LAST_FRAME.lock().unwrap() = if px > 1 { pixmap(&big, size) } else { Some(q.canvas.pix.clone()) };
                                 WANT_FRAME.store(false, std::sync::atomic::Ordering::SeqCst);
-                            }
-                            if let Err(e) = screen.flip() {
-                                eprintln!("[screen] flip：{e:#}");
                             }
                             last_ring = ring_key;
                         }
                         if changed {
                             last = Some((v.clone(), clock, phase / 4));
+                            last_frames = frames;
                         }
-                        std::thread::sleep(Duration::from_millis(if animating { 100 } else { 60 }));
+                        // 有画布的框：勤着看 app 交没交新的一块（一秒约三十次）。
+                        std::thread::sleep(Duration::from_millis(if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
                     }
                 })
                 .context("起不来画画的线程")?;
@@ -1631,6 +1831,7 @@ impl Face {
             let view = view.clone();
             let store = store.clone();
             let product = opts.layout.clone();
+            let bus_nav = bus.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
                 loop {
@@ -1683,8 +1884,11 @@ impl Face {
                         Event::CallPerson { app, text, text_zh } => view::call_person(&mut v, &app, &text, &text_zh),
                         Event::Ask(t) => {
                             v.ask = t;
-                            // 问话来了，切到卡流让人看见。
-                            v.tab = Tab::Stream;
+                            // 问话来了，切到卡流让人看见。没有卡流入口的产品上问话卡是盖在页上的层，不换页。
+                            if !view::ask_is_layer(&v) {
+                                v.tab = Tab::Stream;
+                            }
+                            v.asleep = false;
                         }
                         Event::Card(c) => {
                             v.note_title(&c.from);
@@ -1707,8 +1911,61 @@ impl Face {
                         }
                         Event::Page(p) => {
                             v.note_title(&p.from);
+                            view::pages::adopt(&mut v, &p);
                             v.pages.retain(|q| !(q.from == p.from && q.ref_ == p.ref_));
                             v.pages.push(p);
+                        }
+                        // app 交出了系统要的页（ADR 0062 第 21 条）。从入口要来的，前台换成它真的地址。
+                        Event::PageFor { asked, page } => {
+                            v.note_title(&page.from);
+                            // 老写法的 app 没有入口，答不上来：它自己交过一页的话，人进这个 app 就开那一页（过渡用）。
+                            if asked.is_empty() && matches!(page.state, qcore::page::PageState::Failed { .. }) {
+                                if let Some(r) = v.pages.iter().find(|p| p.from == page.from && !p.ref_.is_empty()).map(|p| p.ref_.clone()) {
+                                    if v.fore.as_ref().is_some_and(|(a, r0)| *a == page.from && r0.is_empty()) {
+                                        v.fore = Some((page.from.clone(), r));
+                                        bus_nav.emit(Event::Foreground(v.fore.clone()));
+                                    }
+                                    continue;
+                                }
+                            }
+                            view::pages::adopt(&mut v, &page);
+                            if asked != page.ref_ && v.fore.as_ref().is_some_and(|(a, r)| *a == page.from && *r == asked) {
+                                v.fore = Some((page.from.clone(), page.ref_.clone()));
+                                bus_nav.emit(Event::Foreground(v.fore.clone()));
+                            }
+                            v.pages.retain(|q| !(q.from == page.from && q.ref_ == page.ref_));
+                            v.pages.push(page);
+                            // 页留得太多就丢最旧的：人去的时候再要。
+                            if v.pages.len() > 24 {
+                                v.pages.remove(0);
+                            }
+                        }
+                        // app 说「去某一页」：只在它在前台时照做，只能去它自己的页。
+                        Event::Go { from, addr } => {
+                            if v.tab == Tab::Home && v.fore.as_ref().is_some_and(|(a, _)| *a == from) {
+                                let have = v.pages.iter().any(|p| p.from == from && p.ref_ == addr);
+                                v.exit_up = false;
+                                v.fore = Some((from.clone(), addr.clone()));
+                                v.page_asked = Some(Instant::now());
+                                v.page_late = false;
+                                bus_nav.emit(Event::Foreground(v.fore.clone()));
+                                if !have {
+                                    bus_nav.emit(Event::PageWant { app: from, addr });
+                                }
+                            }
+                        }
+                        // agent 带人去一页、卡上的按钮：照完整的地址去。
+                        Event::Show(addr) => {
+                            let st = store.lock().unwrap().clone();
+                            view::pages::go(&mut v, &addr, &bus_nav, st.as_deref());
+                        }
+                        // 人点的按钮调的能力做完了。没做成：告诉人为什么。
+                        Event::Called { id, result } if v.taps.contains(&id) => {
+                            v.taps.retain(|t| *t != id);
+                            if result["ok"] != true {
+                                let why = result["error"].as_str().unwrap_or("没做成").to_string();
+                                v.flash = Some((why, Instant::now() + Duration::from_secs(6)));
+                            }
                         }
                         Event::Pinned(c) => {
                             v.note_title(&c.from);
@@ -1823,6 +2080,19 @@ fn pixmap(rgba: &[u8], size: (u32, u32)) -> Option<tiny_skia::Pixmap> {
 /// qui 的预乘 RGBA → DRM 的 XRGB8888。底色不透明，所以就是换个通道顺序。
 /// `level` 是亮度（0 到 1）：每个通道乘它。没有背光可调的屏，这就是调暗。
 /// `rot` 不是 0 时画面一个点一个点转到面板上（一百万个点，几毫秒）。
+/// 把一帧交给屏。普通的屏：画到后面那块再翻页。电子纸：只交变了的矩形，不压暗（压暗了是一片灰）。
+fn present(screen: &mut Screen, paper: &mut Option<epaper::Paper>, rgba: &[u8], level: f32, rot: Rotation) {
+    match paper {
+        Some(p) => p.show(screen, rgba, rot),
+        None => {
+            blit(screen, rgba, level, rot);
+            if let Err(e) = screen.flip() {
+                eprintln!("[screen] flip：{e:#}");
+            }
+        }
+    }
+}
+
 fn blit(screen: &mut Screen, rgba: &[u8], level: f32, rot: Rotation) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
@@ -1957,6 +2227,8 @@ fn same(a: &View, b: &View) -> bool {
         && a.pinned == b.pinned
         && a.layout == b.layout
         && a.night == b.night
+        && a.appearance == b.appearance
+        && a.quiet_now == b.quiet_now
         && a.day_dim == b.day_dim
         && a.asking == b.asking
         && a.opened == b.opened
@@ -2005,6 +2277,16 @@ fn same(a: &View, b: &View) -> bool {
         && a.blink_until.is_some() == b.blink_until.is_some()
         && a.flash.as_ref().map(|f| &f.0) == b.flash.as_ref().map(|f| &f.0)
         && a.pressed.map(|p| p.0) == b.pressed.map(|p| p.0)
+        && a.character_live == b.character_live
+        && a.exit_up == b.exit_up
+        && a.asleep == b.asleep
+        && a.text_step == b.text_step
+        && a.text_lead == b.text_lead
+        && a.text_font == b.text_font
+        && a.page_late == b.page_late
+        && a.lists == b.lists
+        && a.flows.len() == b.flows.len()
+        && a.flows.iter().zip(b.flows.iter()).all(|((ka, x), (kb, y))| ka == kb && x.anchor == y.anchor)
 }
 
 /// 念的话的第一句（手环只画这个）。

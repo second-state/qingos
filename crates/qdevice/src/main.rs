@@ -131,6 +131,7 @@ async fn main() -> Result<()> {
     //   qing.bridge=<设备>         桥走哪个串口（同一个镜像在 QEMU 和板子上串口名不一样）
     //   qing.mcu=<设备>            走二进制帧的 MCU 换一条线（QEMU 里接仿真，image/duck-test.sh）
     //   qing.rotate=<度>           屏转几度用（QEMU 里验竖面板横着用：QING_ROTATE=90 QING_SCREEN=800x1280 image/run.sh）
+    //   qing.panel=epaper          把屏当电子纸用（QEMU 里验只交变了的矩形：内核命令行加 qing.panel=epaper qing.rotate=90）
     //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
     //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
     let mut exec: Option<String> = None;
@@ -151,6 +152,8 @@ async fn main() -> Result<()> {
                 cfg.bridge.serial = None; // 一台设备一个 MCU：这条线给了帧，文字的桥就不开
             } else if let Some(v) = kv.strip_prefix("qing.rotate=") {
                 cfg.screen.rotate = v.parse().unwrap_or(0);
+            } else if let Some(v) = kv.strip_prefix("qing.panel=") {
+                cfg.screen.panel = v.to_string();
             } else if let Some(v) = kv.strip_prefix("qing.cap_env=") {
                 if let Some((k, v)) = v.split_once('=') {
                     for c in &mut cfg.capabilities {
@@ -173,17 +176,29 @@ async fn main() -> Result<()> {
             form: qscreen::Form::parse(&cfg.screen.form),
             lang: cfg.device.language.clone(),
             front_secs: cfg.screen.front_secs,
-            theme: cfg.screen.theme.pairs().into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+            theme: cfg.screen.theme.pairs(),
             layout: cfg.screen.layout.clone(),
             quiet: (cfg.rhythm.quiet_from.clone(), cfg.rhythm.quiet_to.clone()),
             rotate: cfg.screen.rotate,
+            epaper: cfg.screen.panel == "epaper",
+            full_every: cfg.screen.full_every,
+            touch_rotate: cfg.screen.touch_rotate,
             home_full: cfg.screen.home == "full",
             keys: cfg.screen.keys.clone(),
-            mic: cfg.audio.mic,
+            // 音频整个关着的设备（没有声卡）没有麦克风：屏上不画「按住说话」「静音」「模型」这些。
+            mic: cfg.audio.enabled && cfg.audio.mic,
             tabs: cfg.screen.tabs,
+            exit_top: cfg.screen.exit == "top",
+            status_tap: cfg.screen.status_tap,
+            status_bar: cfg.screen.status_bar,
+            idle_home_secs: cfg.screen.idle_home_secs,
+            asleep: cfg.screen.asleep.clone(),
+            asleep_secs: cfg.screen.asleep_secs,
+            default_app: cfg.screen.default_app.clone(),
             settings: cfg.screen.settings.clone(),
             factory: cfg.screen.factory,
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
+            character: cfg.screen.character.app.clone(),
         };
         // 机身上的键（evdev 的游戏键、Long Mini 的三个键）在屏这头选中按钮：算实体键（ADR 0030）。手指点屏的不算。
         match qscreen::Face::start(opts, bus.clone(), keys.touch(), keys.physical()) {
@@ -242,10 +257,6 @@ async fn main() -> Result<()> {
     qconsole::overlay_settings(&mut cfg, &store);
     // 整屏 app 问的语言：app 起来之前定好。屏上改了，屏再告诉它（`Ready::set_lang`）。
     qmcp::full::set_lang(&cfg.device.language);
-    // 开发者模式下控制台口令用固定的那个（不用每次去屏上看），盖过人设的；关着就照常（空着是开机随机）。
-    if qcore::dev_mode() && !cfg.console.dev_code.trim().is_empty() {
-        cfg.console.code = cfg.console.dev_code.clone();
-    }
     // 屏上连过的 Wi‑Fi 优先（qing.toml、启动参数里的是出厂时的）。
     if let Ok(Some(ssid)) = store.setting(qcore::config::SETTING_WIFI_SSID) {
         if !ssid.trim().is_empty() {
@@ -297,6 +308,15 @@ async fn main() -> Result<()> {
 
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
+    // 调试线的网卡（ADR 0055）：有就配上固定的地址，给电脑发地址。和联不联得上网没关系，所以排在联网前面。
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("QING_BOOT").is_some() {
+        tokio::spawn(async {
+            if let Err(e) = qnet::usbline::serve().await {
+                eprintln!("[net] 调试线的网卡没配上：{e:#}");
+            }
+        });
+    }
     if cfg.net.dhcp {
         // Wi‑Fi：配了名字就先连热点（口令在环境变量或文件里，不打印）。口令没有就说一声，走有线。
         let wifi = match cfg.net.wifi() {
@@ -345,7 +365,15 @@ async fn main() -> Result<()> {
         cfg.console.code = qconsole::random_code();
     }
     let registry = qcore::Registry::new();
-    let model = qcore::model::from_config(&cfg.model)?;
+    // 起不来（多半是存着真模型、还没填 key：发布的镜像不带 key，ADR 0059）也要开机，不然屏上、控制台里都填不了。
+    // 先用假模型；屏上的状态行照样提醒没模型（下面的 no_model）。
+    let model = match qcore::model::from_config(&cfg.model) {
+        Ok(m) => m,
+        Err(e) => {
+            eprintln!("[model] 模型起不来，先用假模型：{e:#}");
+            Arc::new(qcore::model::mock::MockModel) as Arc<dyn qcore::model::Model>
+        }
+    };
     let mut rt = Runtime::with_store(cfg.clone(), model, registry.clone(), bus.clone(), &keys, store.clone())?;
     let model = rt.model.clone();
     // 工作区（ADR 0054）：产品配置里写了才有。起不来不拦开机，只是没有那四个能力。
@@ -524,6 +552,30 @@ async fn main() -> Result<()> {
                 network: false,
             });
         }
+        // 替人开整屏 app、在屏上问装不装：控制台的推 app 和调试工具的 qdb.push 共用。
+        #[cfg(feature = "screen")]
+        let open_full = face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>);
+        #[cfg(not(feature = "screen"))]
+        let open_full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> = None;
+        #[cfg(feature = "screen")]
+        let ask_install = face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>);
+        #[cfg(not(feature = "screen"))]
+        let ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>> = None;
+        // 调试工具（ADR 0055）：只在开发者模式下登记。关着时登记簿里没有它们，MCP 的入口也不开。
+        let qdb_tools = if qcore::dev_mode() {
+            let push = qconsole::qdb::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
+            let run = qconsole::qdb::RunDeps { cfg: cfg.clone(), store: store.clone(), specs: specs.clone() };
+            // 截屏和控制台的 /api/screen 用同一个。没有屏的设备不登记 qdb.screen。
+            #[cfg(feature = "screen")]
+            let shot = face.as_ref().map(|_| Arc::new(qscreen::snapshot_png) as qconsole::qdb::ScreenFn);
+            #[cfg(not(feature = "screen"))]
+            let shot: Option<qconsole::qdb::ScreenFn> = None;
+            let tools = qconsole::qdb::register(&registry, bus.clone(), push, run, shot);
+            println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
+            tools
+        } else {
+            Vec::new()
+        };
         match qconsole::Console::start(qconsole::Deps {
             cfg: cfg.clone(),
             bus: bus.clone(),
@@ -556,16 +608,7 @@ async fn main() -> Result<()> {
                     None
                 }
             },
-            full: {
-                #[cfg(feature = "screen")]
-                {
-                    face.as_ref().map(|_| Arc::new(qscreen::open_full) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
-                }
-                #[cfg(not(feature = "screen"))]
-                {
-                    None
-                }
-            },
+            full: open_full,
             lid: {
                 #[cfg(feature = "screen")]
                 {
@@ -597,16 +640,8 @@ async fn main() -> Result<()> {
                     None
                 }
             },
-            ask_install: {
-                #[cfg(feature = "screen")]
-                {
-                    face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>)
-                }
-                #[cfg(not(feature = "screen"))]
-                {
-                    None
-                }
-            },
+            ask_install,
+            qdb_tools,
         })
         .await
         {
@@ -859,6 +894,13 @@ async fn main() -> Result<()> {
                 }
             }
         });
+    }
+
+    // 调试线的串口（ADR 0055）：开发者模式下也能进 /sh。
+    #[cfg(unix)]
+    if qcore::dev_mode() && args.script.is_none() {
+        let user = user.clone();
+        std::thread::spawn(move || gadget_shell(&user));
     }
 
     // 屏上、控制台要重启或关机时，读串口的线程还卡在读上：不能等它，收到退出就往下走。
@@ -1126,7 +1168,9 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
             println!("{DIM}查更新：{e:#}{RESET}");
             return h.update(|v| {
                 v.busy = None;
-                v.note = format!("查不了更新：{e:#}");
+                // 屏上写人看得懂的一句。地址和原样的错在日志里（上面那一行）。
+                let why = format!("{e:#}");
+                v.note = if why.contains("404") { "更新的服务器上还没有这台设备的版本。".to_string() } else { "现在查不了更新。看一下网络，过一会儿再查。".to_string() };
             });
         }
     };
@@ -1460,6 +1504,57 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
         s => bus.emit(Event::Heard(s.to_string())),
     }
     true
+}
+
+/// 调试线的串口（ADR 0055 第 4 条）：开发者模式下照 ADR 0010 能进 `/sh`。只认 `/sh`，
+/// 别的命令（/a 这些按键、说话）还是只在硬件串口上：插调试线的多半是开发机上的程序，不让它替人按键。
+/// 串口是 qinit 在另一个线程里配的，运行时起来时可能还没有：等它一分钟。线拔了再插，重开。
+#[cfg(unix)]
+fn gadget_shell(user: &str) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    const TTY: &str = "/dev/ttyGS0";
+    let mut seen = false;
+    for tries in 0.. {
+        // O_NOCTTY：不让它当运行时的控制终端，线一拔不收 SIGHUP。O_NONBLOCK 只为开的时候不等，开了就去掉。
+        let opened = std::fs::OpenOptions::new().read(true).write(true).custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK).open(TTY);
+        let Ok(mut tty) = opened else {
+            if !seen && tries >= 30 {
+                return; // 没有调试线的机型
+            }
+            std::thread::sleep(Duration::from_secs(2));
+            continue;
+        };
+        seen = true;
+        let fd = tty.as_raw_fd();
+        // SAFETY: fd 是刚开的串口。
+        unsafe { libc::fcntl(fd, libc::F_SETFL, libc::fcntl(fd, libc::F_GETFL) & !libc::O_NONBLOCK) };
+        let mut buf = [0u8; 256];
+        loop {
+            // 串口是行模式：一次读到一行。
+            // SAFETY: 读进本地缓冲，长度是缓冲的长度。
+            let n = unsafe { libc::read(fd, buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            match String::from_utf8_lossy(&buf[..n as usize]).trim() {
+                "" => {}
+                "/sh" => {
+                    eprintln!("[shell] {user} 调试线的串口上进了 shell");
+                    let _ = write!(tty, "{DIM}进 shell（{}）。exit 回到擎。{RESET}\r\n", shell::SHELL);
+                    let t = std::time::Instant::now();
+                    match shell::run_on(fd) {
+                        Ok(()) => { let _ = write!(tty, "\r\n{DIM}回到擎{RESET}\r\n"); }
+                        Err(e) => { let _ = write!(tty, "{DIM}shell 没起来：{e:#}{RESET}\r\n"); }
+                    }
+                    eprintln!("[shell] {user} 调试线的串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs());
+                }
+                _ => { let _ = write!(tty, "{DIM}调试线的串口上只认 /sh。别的命令打在硬件串口上。{RESET}\r\n"); }
+            }
+        }
+        std::thread::sleep(Duration::from_secs(1));
+    }
 }
 
 async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {

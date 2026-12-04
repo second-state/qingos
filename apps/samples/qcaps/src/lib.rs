@@ -91,6 +91,7 @@ impl Capability for Light {
             ],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 
@@ -183,6 +184,7 @@ impl Capability for Timer {
             ],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 
@@ -263,6 +265,7 @@ impl Capability for Flight {
             intents: flight_intents(),
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 
@@ -342,6 +345,7 @@ impl Capability for Miles {
             intents: vec![Intent::new("里程")],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 
@@ -376,6 +380,7 @@ impl Capability for Order {
             intents: vec![Intent::new("点 {item:word} 外卖"), Intent::new("订 {item:word} 外卖"), Intent::new("来 {item:word} 外卖")],
             settings: vec![],
             briefing: false,
+            page: None,
         }
     }
 

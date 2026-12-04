@@ -295,25 +295,51 @@ async function loadUsage() {
   const today = u.today.length ? u.today.map(t => `${t.principal} 走 ${t.backend}：${t.calls} 次，进 ${t.input} 出 ${t.output} token${t.left_device ? '，出门 ' + t.left_device + ' 次' : ''}`).join('<br>') : '今天还没用过模型';
   $('#modelUsage').innerHTML = `后端：${esc(backs)}<br>角色：${esc(roles)}<br>${today}`;
 }
+// 传给 app 的文件叫什么：照原名，去掉目录符号和开头的点；太长（设备上最多 200 字节）就截文件名、留扩展名。
+function uploadName(n) {
+  n = n.replace(/[\/\\\x00-\x1f]/g, '_').replace(/[.]{2,}/g, '.').replace(/^[.]+/, '') || 'file';
+  const bytes = t => new TextEncoder().encode(t).length;
+  const dot = n.lastIndexOf('.');
+  let base = dot > 0 ? n.slice(0, dot) : n;
+  const ext = dot > 0 ? n.slice(dot) : '';
+  while (bytes(base + ext) > 180 && base.length > 1) base = base.slice(0, -1);
+  return base + ext;
+}
+// 传一个文件，传的时候报百分比。fetch 不报上传进度，所以用 XMLHttpRequest。
+function sendFile(url, file, onPct) {
+  return new Promise(done => {
+    const x = new XMLHttpRequest();
+    x.open('POST', url);
+    x.upload.onprogress = e => { if (e.lengthComputable) onPct(Math.floor(e.loaded * 100 / e.total)); };
+    x.onload = () => { try { const j = JSON.parse(x.responseText); done(j.ok ? j : {ok: false, error: j.error || x.status}); } catch (e) { done({ok: false, error: '设备回的看不懂（' + x.status + '）'}); } };
+    x.onerror = () => done({ok: false, error: '连接断了（文件太大、设备放不下、或者设备不收这种文件时也会这样）'});
+    x.send(file);
+  });
+}
 async function loadApps() {
   const list = await api('/api/apps');
   if (!list.length) { $('#apps').innerHTML = '<div class="hint">一个 app 都没装</div>'; return; }
-  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.listen ? ' · 在局域网上等别人连进来' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.running ? `<button data-up="${esc(a.name)}">传文件</button>` : ''}${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
-  // 传文件给 app（ADR 0028）：放进它的数据目录，叫 in-<名字>。用不用、怎么用由 app 定。一次可以选几个。
+  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.listen ? ' · 在局域网上等别人连进来' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.running && (a.files || []).length ? `<button data-up="${esc(a.name)}" data-types="${esc(a.files.join(','))}">传文件（${esc(a.files.join('、'))}）</button>` : ''}${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  // 传文件给 app（ADR 0028、0061）：只有清单写了 files 的 app 有这个按钮，只能选它收的那几种。
+  // 文件边传边写进它的数据目录，叫 in-<文件名>，传完它收到 file 事件。名字照原样（可以是中文），一次可以选几个。
   $('#apps').querySelectorAll('[data-up]').forEach(b => b.onclick = () => {
+    const label = b.textContent;
     const pick = document.createElement('input');
     pick.type = 'file'; pick.multiple = true;
+    pick.accept = b.dataset.types.split(',').map(t => '.' + t).join(',');
     pick.onchange = async () => {
-      let ok = 0, bad = [];
+      let ok = 0, bad = [], i = 0;
+      b.disabled = true;
       for (const f of pick.files) {
-        const name = f.name.replace(/[^A-Za-z0-9._-]/g, '_').replace(/^[.]+/, '').slice(-60) || 'file';
-        try {
-          const r = await fetch('/api/apps/file?app=' + encodeURIComponent(b.dataset.up) + '&name=' + encodeURIComponent(name), {method: 'POST', body: f});
-          const j = await r.json();
-          if (j.ok) ok++; else bad.push(f.name + '：' + (j.error || r.status));
-        } catch (e) { bad.push(f.name + '：' + e.message); }
+        i++;
+        const name = uploadName(f.name);
+        const r = await sendFile('/api/apps/file?app=' + encodeURIComponent(b.dataset.up) + '&name=' + encodeURIComponent(name), f,
+          pct => b.textContent = '在传 ' + i + '/' + pick.files.length + ' · ' + pct + '%');
+        if (r.ok) ok++; else bad.push(f.name + '：' + r.error);
       }
+      b.disabled = false;
       b.textContent = '传了 ' + ok + ' 个' + (bad.length ? '，' + bad.length + ' 个没传上' : '');
+      setTimeout(() => b.textContent = label, 8000);
       if (bad.length) alert(bad.join('\n'));
     };
     pick.click();

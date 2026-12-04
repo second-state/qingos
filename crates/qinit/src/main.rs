@@ -52,6 +52,7 @@ fn main() {
 
     mounts();
     std::thread::spawn(watchdog);
+    std::thread::spawn(usb_gadget);
     // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
     // 灯的驱动可能比 init 起得晚：头五分钟每秒点一次。
     std::thread::spawn(|| {
@@ -90,8 +91,19 @@ fn main() {
 
     // 这次启动算不算成功：运行时跑满 20 秒没退就算。systemd-boot 的试次数计数靠这个清零，
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
+    // 看的是同一个运行时进程连着跑了 20 秒：起来就崩、两秒一重起的不算（2026-12-02 板子上没 key 时一直重起，却记了成功）。
     std::thread::spawn(|| {
-        sleep(Duration::from_secs(20));
+        let (mut pid, mut since) = (0, Instant::now());
+        loop {
+            sleep(Duration::from_secs(1));
+            let now = RUNTIME_PID.load(Ordering::SeqCst);
+            if now != pid {
+                (pid, since) = (now, Instant::now());
+            }
+            if pid != 0 && since.elapsed() >= Duration::from_secs(20) {
+                break;
+            }
+        }
         ensure_esp();
         bless_boot();
     });
@@ -101,6 +113,9 @@ fn main() {
     }
     std::thread::spawn(keep_boot_log);
     std::thread::spawn(watch_runtime);
+    if let Some(secs) = reboot_after(&fs::read_to_string("/proc/cmdline").unwrap_or_default()) {
+        std::thread::spawn(move || reboot_later(secs));
+    }
     // 运动进程比运行时先起，运行时崩了它不跟着停：它自己看运行时的心跳（ADR 0050）。
     if Path::new(MOTION).exists() && Path::new(MOTION_ARGS).exists() {
         std::thread::spawn(keep_motion);
@@ -181,6 +196,64 @@ fn mounts() {
         MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC,
         Some("mode=0620"),
     );
+}
+
+/// 调试线（ADR 0055）：USB 口当 USB 设备用的板子上，配一个组合设备：两个串口（ACM）加一块网卡（NCM）。
+/// 第一个串口出日志（`GADGET_TTY`），第二个留给装 app 的消息（ADR 0040，还没接），网卡在设备这头叫 usb0，qnet 给它配地址。
+/// 有没有调试线看设备树：内核里有 USB 设备控制器（/sys/class/udc 下有东西）才配。控制器的驱动可能比 init 起得晚，等它半分钟。
+fn usb_gadget() {
+    let udc = (0..30).find_map(|_| {
+        let found = fs::read_dir("/sys/class/udc").ok().and_then(|mut d| d.next()).and_then(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned());
+        if found.is_none() {
+            sleep(Duration::from_secs(1));
+        }
+        found
+    });
+    let Some(udc) = udc else { return };
+    let cfg = Path::new("/sys/kernel/config");
+    let none: Option<&str> = None;
+    let _ = mount(Some("configfs"), cfg, Some("configfs"), MsFlags::MS_NOSUID | MsFlags::MS_NOEXEC | MsFlags::MS_NODEV, none);
+    // 网卡默认是 NCM。macOS 认不成网口的板子上，内核命令行写 qing.usbnet=ecm 换成 ECM。
+    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
+    let net = if cmdline.split_whitespace().any(|w| w == "qing.usbnet=ecm") { "ecm.usb0" } else { "ncm.usb0" };
+    // 电脑那头的网卡地址默认每次开机随机。电脑把它当成一块新网卡，macOS 锁屏时不给新网卡起名字，就连不上。
+    // 内核命令行写 qing.usbhost=<地址> 把它固定下来。
+    let host = cmdline.split_whitespace().find_map(|w| w.strip_prefix("qing.usbhost=")).map(str::to_string);
+    let g = cfg.join("usb_gadget/qing");
+    if let Some(host) = &host {
+        let _ = fs::create_dir_all(g.join("functions").join(net));
+        if let Err(e) = fs::write(g.join("functions").join(net).join("host_addr"), host) {
+            say(&format!("调试线：电脑那头的网卡地址（{host}）没写上：{e}"));
+        }
+    }
+    match setup_gadget(&g, &udc, net) {
+        Ok(()) => say(&format!("调试线：USB 口（{udc}）出两个串口和一块网卡")),
+        Err(e) => say(&format!("调试线配不上（{udc}）：{e}")),
+    }
+}
+
+/// 在 configfs 里写出这个组合设备。目录是内核建的：建一个目录，里面的文件就有了。最后写 UDC 才生效。
+fn setup_gadget(g: &Path, udc: &str, net: &str) -> std::io::Result<()> {
+    let put = |rel: &str, val: &str| fs::write(g.join(rel), val);
+    let net_dir = format!("functions/{net}");
+    for dir in ["strings/0x409", "configs/c.1/strings/0x409", "functions/acm.GS0", "functions/acm.GS1", net_dir.as_str()] {
+        fs::create_dir_all(g.join(dir))?;
+    }
+    // Linux 基金会给组合设备留的编号：电脑上不用装驱动。
+    put("idVendor", "0x1d6b")?;
+    put("idProduct", "0x0104")?;
+    put("bcdUSB", "0x0200")?;
+    put("strings/0x409/manufacturer", "QingOS")?;
+    put("strings/0x409/product", "QingOS debug line")?;
+    put("strings/0x409/serialnumber", HOSTNAME)?;
+    put("configs/c.1/strings/0x409/configuration", "serial + serial + network")?;
+    for f in ["acm.GS0", "acm.GS1", net] {
+        let link = g.join("configs/c.1").join(f);
+        if fs::symlink_metadata(&link).is_err() {
+            std::os::unix::fs::symlink(g.join("functions").join(f), link)?;
+        }
+    }
+    put("UDC", udc)
 }
 
 /// 声卡给音频进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
@@ -353,6 +426,21 @@ fn watch_runtime() {
         }
         since = Instant::now();
     }
+}
+
+/// 开发卡用（image/board/musepipro/devloop.sh）：启动项带 `qing.reboot_after=<秒>`，跑这么久就存日志、重启。
+/// 板子没有屏、没有网、没有串口时，靠它回到出厂系统读日志。
+fn reboot_after(cmdline: &str) -> Option<u64> {
+    cmdline.split_whitespace().find_map(|kv| kv.strip_prefix("qing.reboot_after=")?.parse().ok())
+}
+
+fn reboot_later(secs: u64) {
+    sleep(Duration::from_secs(secs));
+    say(&format!("跑满 {secs} 秒（qing.reboot_after），存日志、重启"));
+    save_boot_log();
+    unmount_disks();
+    sleep(Duration::from_millis(200));
+    let _ = reboot(RebootMode::RB_AUTOBOOT);
 }
 
 /// 开发者模式：启动项带 `qing.dev=1`（QEMU 里验收用），或者状态盘上有 /var/qing/dev-mode（屏上的开关和 install.sh --dev 写它）。
@@ -596,6 +684,10 @@ fn esp_writable(rw: bool) -> bool {
     if !rw {
         sync();
     }
+    // 码客龙的启动分区是 ext4，有日志，一直可写着挂（ADR 0059）。
+    if boot_kind() == Some(BootKind::QingScr) {
+        return true;
+    }
     let flags = MsFlags::MS_REMOUNT | ESP_FLAGS | if rw { MsFlags::empty() } else { MsFlags::MS_RDONLY };
     match mount(None::<&str>, ESP_DIR, None::<&str>, flags, Some(ESP_OPTS)) {
         Ok(()) => true,
@@ -629,7 +721,24 @@ fn mount_esp() {
         }
         let _ = nix::mount::umount(ESP_DIR);
     }
+    // 码客龙（ADR 0059）：借出厂系统的启动分区（ext4，卷标 bootfs），里面有 qing/qing.scr。和状态盘借的是同一个分区，再挂一处。
+    for dev in block_devices() {
+        if ext4_label(&dev).as_deref() != Some(BOOTFS_LABEL) {
+            continue;
+        }
+        if mount(Some(dev.as_str()), ESP_DIR, Some("ext4"), ESP_FLAGS, None::<&str>).is_err() {
+            continue;
+        }
+        if boot_kind() == Some(BootKind::QingScr) {
+            say(&format!("启动分区 {dev}（ext4）挂到 {ESP_DIR}"));
+            return;
+        }
+        let _ = nix::mount::umount(ESP_DIR);
+    }
 }
+
+/// 码客龙的启动分区（出厂系统的 /boot）的卷标。
+const BOOTFS_LABEL: &str = "bootfs";
 
 /// 插着的卡（ADR 0034）：启动分区以外的 FAT 分区，只读挂到 /run/card。运行时照机型配置的 `[card]` 从里面装 app 包。
 /// 只读：拔卡、断电都不伤卡。没有就算了。
@@ -671,9 +780,16 @@ fn ensure_esp() -> bool {
 enum BootKind {
     SystemdBoot,
     UBoot,
+    /// 没有自己的引导程序的板子（kindlepw1）：出厂系统里的脚本选槽，kexec 跳进来。环境文件在用户盘上。
+    Kexec,
+    /// 码客龙：厂商 U-Boot 经钩子跑 qing/qing.scr（image/board/musepipro/emmc-boot.cmd，ADR 0059）。
+    QingScr,
 }
 
 fn boot_kind() -> Option<BootKind> {
+    if Path::new(qbootenv::text::DIR).join(qbootenv::text::FILE).is_file() {
+        return Some(BootKind::Kexec);
+    }
     boot_kind_at(Path::new(ESP_DIR))
 }
 
@@ -682,6 +798,8 @@ fn boot_kind_at(esp: &Path) -> Option<BootKind> {
         Some(BootKind::SystemdBoot)
     } else if esp.join("boot.scr").is_file() {
         Some(BootKind::UBoot)
+    } else if esp.join("qing/qing.scr").is_file() {
+        Some(BootKind::QingScr)
     } else {
         None
     }
@@ -702,11 +820,13 @@ fn slot_in(cmdline: &str) -> String {
 }
 
 /// 数据盘按这个顺序找（ADR 0053 第 6 条：数据盘跟着槽走，退回旧槽也用旧的那份）：
-/// U-Boot 的启动分区上这个槽的目录，状态盘上这个槽的目录（systemd-boot 的板子，启动分区小），
+/// U-Boot 的启动分区上这个槽的目录，码客龙的启动分区上 qing/ 下这个槽的目录（ADR 0059），
+/// 状态盘上这个槽的目录（systemd-boot 的板子，启动分区小），
 /// 再是以前的两个地方：状态盘的根、启动分区的 qing/。
 fn data_disk_candidates(slot: &str) -> Vec<PathBuf> {
     vec![
         Path::new(ESP_DIR).join(slot).join("qing-data.squashfs"),
+        Path::new(ESP_DIR).join("qing").join(slot).join("qing-data.squashfs"),
         PathBuf::from(format!("/var/qing/slot-{slot}/qing-data.squashfs")),
         PathBuf::from("/var/qing/qing-data.squashfs"),
         PathBuf::from("/boot/efi/qing/qing-data.squashfs"),
@@ -757,8 +877,65 @@ fn bless_boot() {
     match boot_kind() {
         Some(BootKind::SystemdBoot) => bless_systemd_boot(&slot),
         Some(BootKind::UBoot) => bless_uboot(&slot),
+        Some(BootKind::Kexec) => bless_kexec(&slot),
+        Some(BootKind::QingScr) => say(&bless_qing_scr(&Path::new(ESP_DIR).join("qing"), &slot)),
         None => {}
     }
+}
+
+/// kexec 的板子：环境文件是文字的，在用户盘上（第一段引导挂成可写的）。出厂系统里的选槽脚本每次减一。
+fn bless_kexec(slot: &str) {
+    let path = Path::new(qbootenv::text::DIR).join(qbootenv::text::FILE);
+    let mut env = match qbootenv::text::read(&path) {
+        Ok(env) => env,
+        Err(e) => return say(&format!("记不下“启动成功”：读不了 {}：{e}", path.display())),
+    };
+    let before = env.left(slot);
+    if !env.bless(slot) {
+        return;
+    }
+    match qbootenv::text::write(&path, &env) {
+        Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
+        Err(e) => say(&format!("记不下“启动成功”：{e}")),
+    }
+}
+
+/// 码客龙（ADR 0059）：U-Boot 只数次数，好的槽是哪个由这里写。`dir` 是启动分区的 qing/。返回该说的话。
+/// - next 是自己：升级的新槽站住了，good 改成自己，删掉 next。
+/// - next 是别的槽：新槽试了三次没站住，U-Boot 开回了 good（就是自己）。删掉 next，不再试。
+/// - 没有 next：good 不是自己时改成自己（刚装的、或者 good 坏了）。
+fn bless_qing_scr(dir: &Path, slot: &str) -> String {
+    let next = fs::read_to_string(dir.join("next")).ok();
+    let good = fs::read_to_string(dir.join("good")).ok().and_then(|g| g.chars().next()).map(String::from);
+    let next_slot = next.as_deref().and_then(|n| n.chars().next()).map(String::from);
+    let write_good = || write_synced(&dir.join("good"), slot.as_bytes());
+    let msg = match next_slot.as_deref() {
+        Some(n) if n == slot => match write_good() {
+            Ok(()) => format!("这次启动算成功了：新的槽 {slot} 站住了，以后开它"),
+            Err(e) => return format!("记不下“启动成功”：{e}"),
+        },
+        Some(n) => format!("新的槽 {n} 试了三次没起来，退回了槽 {slot}"),
+        None if good.as_deref() != Some(slot) => match write_good() {
+            Ok(()) => format!("这次启动算成功了：槽 {slot}"),
+            Err(e) => return format!("记不下“启动成功”：{e}"),
+        },
+        None => return format!("这次启动算成功了：槽 {slot}"),
+    };
+    if next.is_some() {
+        let _ = fs::remove_file(dir.join("next"));
+    }
+    sync();
+    msg
+}
+
+/// 先写到旁边、同步，再改名：断电时不会留下半个文件。
+fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("new");
+    let mut f = File::create(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    fs::rename(&tmp, path)
 }
 
 /// U-Boot 的板子：只改 boot.scr 已经存过的那份 uboot.env（qbootenv 说了为什么不从头写）。
@@ -883,7 +1060,8 @@ fn block_devices() -> Vec<String> {
     };
     for e in dir.flatten() {
         let name = e.file_name().to_string_lossy().to_string();
-        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk");
+        // loop：状态盘是别的文件系统里的一个镜像文件时，引导那一段先把它接成回环设备（板子 kindlepw1）。
+        let ok = name.starts_with("vd") || name.starts_with("sd") || name.starts_with("mmcblk") || name.starts_with("loop");
         if ok && !name.contains("boot") && !name.contains("rpmb") {
             v.push(format!("/dev/{name}"));
         }
@@ -1011,7 +1189,26 @@ fn write_console(c: &mut File, bytes: &[u8], stuck: &mut bool) {
     }
 }
 
+/// 调试线的第一个串口。init 和运行时说的话也抄一份到这里：电脑接着线就能看到（控制台的口令也在里面）。
+const GADGET_TTY: &str = "/dev/ttyGS0";
+
+/// 往调试线的串口写一段。没有这个串口、电脑没接着、对面读得慢，都直接丢：日志文件里有，不能让它拖住开机。
+fn gadget_tty(bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    static TTY: std::sync::Mutex<Option<File>> = std::sync::Mutex::new(None);
+    let Ok(mut tty) = TTY.lock() else { return };
+    if tty.is_none() {
+        // O_NOCTTY：PID 1 不能让它当控制终端，不然线一拔就收到 SIGHUP。
+        *tty = OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(GADGET_TTY).ok();
+    }
+    if let Some(f) = tty.as_mut() {
+        let _ = f.write(bytes);
+    }
+}
+
 fn append_log(bytes: &[u8]) {
+    gadget_tty(bytes);
     use std::io::Write;
     // 太大了就砍一半：留后面的，从一行的开头留（不切在一个字的中间）。
     if let Ok(meta) = fs::metadata(LOG_FILE) {
@@ -1185,6 +1382,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gadget_is_written_out_and_bound_last() {
+        let g = std::env::temp_dir().join(format!("qing-gadget-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&g);
+        setup_gadget(&g, "c0900000.usb", "ncm.usb0").unwrap();
+        assert_eq!(fs::read_to_string(g.join("UDC")).unwrap(), "c0900000.usb");
+        assert_eq!(fs::read_to_string(g.join("idProduct")).unwrap(), "0x0104");
+        for f in ["acm.GS0", "acm.GS1", "ncm.usb0"] {
+            assert_eq!(fs::read_link(g.join("configs/c.1").join(f)).unwrap(), g.join("functions").join(f));
+        }
+        // 再配一遍不出错（链接已经在）。
+        setup_gadget(&g, "c0900000.usb", "ncm.usb0").unwrap();
+        let _ = fs::remove_dir_all(&g);
+    }
+
+    #[test]
+    fn reboot_after_reads_the_cmdline() {
+        assert_eq!(reboot_after("console=ttyS0 qing.reboot_after=90 panic=5"), Some(90));
+        assert_eq!(reboot_after("console=ttyS0 panic=5"), None);
+        assert_eq!(reboot_after("qing.reboot_after=abc"), None);
+    }
+
+    #[test]
     fn reset_keeps_only_what_is_not_the_users() {
         let dir = std::env::temp_dir().join(format!("qing-reset-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -1220,6 +1439,32 @@ mod tests {
         assert_eq!(boot_kind_at(&dir), Some(BootKind::UBoot));
         fs::create_dir_all(dir.join("loader/entries")).unwrap();
         assert_eq!(boot_kind_at(&dir), Some(BootKind::SystemdBoot));
+        let k = dir.join("k");
+        fs::create_dir_all(k.join("qing")).unwrap();
+        fs::write(k.join("qing/qing.scr"), b"x").unwrap();
+        assert_eq!(boot_kind_at(&k), Some(BootKind::QingScr));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn qing_scr_keeps_good_and_drops_next() {
+        let dir = std::env::temp_dir().join(format!("qing-scr-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let read = |n: &str| fs::read_to_string(dir.join(n)).ok();
+        // 刚装：没有 good，写成自己。
+        assert!(bless_qing_scr(&dir, "a").contains("槽 a"));
+        assert_eq!(read("good").as_deref(), Some("a"));
+        // 升级到 b，b 站住了。
+        fs::write(dir.join("next"), "b 1732771200").unwrap();
+        assert!(bless_qing_scr(&dir, "b").contains("站住了"));
+        assert_eq!(read("good").as_deref(), Some("b"));
+        assert_eq!(read("next"), None);
+        // 再升级到 a，a 没起来，U-Boot 开回了 b。
+        fs::write(dir.join("next"), "a 1732857600").unwrap();
+        assert!(bless_qing_scr(&dir, "b").contains("退回"));
+        assert_eq!(read("good").as_deref(), Some("b"));
+        assert_eq!(read("next"), None);
         fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1227,7 +1472,8 @@ mod tests {
     fn the_slots_own_data_disk_comes_first() {
         let b = data_disk_candidates("b");
         assert_eq!(b[0], Path::new("/boot/efi/b/qing-data.squashfs"));
-        assert_eq!(b[1], Path::new("/var/qing/slot-b/qing-data.squashfs"));
-        assert!(b[2..].iter().all(|p| !p.to_string_lossy().contains("/a/")), "不拿另一个槽的");
+        assert_eq!(b[1], Path::new("/boot/efi/qing/b/qing-data.squashfs"));
+        assert_eq!(b[2], Path::new("/var/qing/slot-b/qing-data.squashfs"));
+        assert!(b[3..].iter().all(|p| !p.to_string_lossy().contains("/a/")), "不拿另一个槽的");
     }
 }

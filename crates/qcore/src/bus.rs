@@ -91,6 +91,9 @@ pub enum Event {
     /// 人用摇杆开一个 app（ADR 0021「人直接控制」）：左 x、左 y、右 x、右 y，-1 到 1，右和上是正。
     /// 不进大脑，转给清单写了 stick 的那个 app；全部停下以后不转。
     Stick { from: String, axes: [f32; 4] },
+    /// 人给一个 app 传了一个文件（ADR 0061）：已经在它的数据目录里了，`key` 是它读这个文件用的名字（`in-<文件名>`）。
+    /// 不进大脑，只转给这个 app。
+    File { app: String, key: String, size: u64 },
     /// 屏上点了问话卡的键。只是告诉大家；守门人从 [`Keys`] 认："允许吗"认它，不可逆的事不认（docs/FACE.md 第三条）。
     Touch(Button),
     /// 系统决定钉在家上的卡（简报回来的）。同一个 app 的新卡顶掉旧的。
@@ -99,6 +102,21 @@ pub enum Event {
     Page(crate::page::Page),
     /// 屏上前台换了：哪个 app 的哪一页（`(from, ref)`），回家是 None。大脑据此知道人眼前是什么（ADR 0009 第 7 条）。
     Foreground(Option<(String, String)>),
+    /// 系统向 app 要一页（ADR 0062 第 21 条）。`addr` 是页的名字和参数；空的是 app 的入口。
+    /// 装 app 的运行时接它：问 app，交回 [`Event::PageFor`]。
+    PageWant { app: String, addr: String },
+    /// app 交出了系统要的那一页。`asked` 是要的时候写的地址：入口要来的页，`page.ref_` 才是它真的地址。
+    /// app 没有这一页、没答上来时，交来的是一页「出错」。
+    PageFor { asked: String, page: crate::page::Page },
+    /// app 说「去某一页」（自己的页）。屏只在这个 app 在前台时照做。
+    Go { from: String, addr: String },
+    /// 去某一页（完整的地址）：agent 带人去、卡上的按钮。屏照做。
+    Show(String),
+    /// 人在屏上点了一个调能力的按钮（ADR 0062 第 25 条）。大脑交给守门人：人自己点的不问，日志记一行。
+    /// 结果走 [`Event::Called`]，按 `id` 对回去。
+    Tap { id: u64, call: crate::types::ToolCall },
+    /// 长文字的控件显示到了哪里（ADR 0062 第 16 条）：转给那个 app。
+    Position { app: String, page: String, name: String, start: (u32, u32), end: (u32, u32) },
     /// 灯环该变成什么样。
     Ring(RingState),
     /// 灯闪一下：本地动作做完了，不说话。带着做了什么，有屏的设备画一下。
@@ -163,7 +181,8 @@ pub enum Event {
     },
     /// 人在手机端直接点了一个能力（调参、查舵机……，docs/PHONE.md「直接调能力」）。不问模型，大脑交给守门人，
     /// 照常查权限、该问就问。只有控制台发它：控制台收的请求带着口令，是人。`id` 是控制台给的，结果按它对回去。
-    Call { id: u64, call: crate::types::ToolCall },
+    /// `agent` 有名字时不是人点的：是外来 agent 经控制台的 MCP 入口调的（ADR 0055），守门人按 `agent:<名字>` 查权限、记日志。
+    Call { id: u64, call: crate::types::ToolCall, agent: Option<String> },
     /// [`Event::Call`] 的结果：`{"ok":true,"summary","result"}`，或者 `{"ok":false,"error"}`。
     Called { id: u64, result: serde_json::Value },
     /// 守门人放行的一个能力做完了。
@@ -201,7 +220,7 @@ impl Bus {
     }
 }
 
-/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false。
+/// 人按的一下键。`physical`：实体键（桥、串口）是 true，屏上点的是 false（守门人对屏上点的多一道防误碰，ADR 0056）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Press {
     pub button: Button,
@@ -226,7 +245,7 @@ impl Keys {
         KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: true }
     }
 
-    /// 屏上点的：算人在场，不算实体键。
+    /// 屏上点的：确认也算，只是问话刚出来时点的不算（ADR 0056）。
     pub fn touch(&self) -> KeyPad {
         KeyPad { tx: self.tx.clone(), bus: self.bus.clone(), physical: false }
     }

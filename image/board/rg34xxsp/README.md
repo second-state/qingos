@@ -17,7 +17,7 @@ BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm6
 
 | 文件 | 是什么 |
 |---|---|
-| `Image` | 内核：kernel.org 7.2 加 ROCKNIX 的 8 个 H700 补丁。两版面板和 Wi‑Fi 的固件编在里面 |
+| `Image` | 内核：kernel.org 的主线（版本在 image/kernel-version.sh）加 ROCKNIX 的 7 个 H700 补丁和 linux-patches/ 里自己的。两版面板和 Wi‑Fi 的固件编在里面 |
 | `qing-rg34xx-sp.dtb`、`qing-rg34xx-sp-v2.dtb` | 两版屏的设备树（内存 LPDDR4）。`*-lpddr3.dtb` 是 LPDDR3 的，vdd-dram 1.2 V |
 | `u-boot-lpddr4.bin`、`u-boot-lpddr3.bin` | SPL + BL31（TF-A 2.12.0）+ U-Boot 2026.01，两种内存各一份 |
 | `initramfs.cpio.gz`、`qing-data.squashfs` | QingOS 自己（image/build.sh 出的，和 UNO Q 那份一样） |
@@ -45,7 +45,8 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 
 ## 里面有什么、为什么
 
-- **补丁只拿 8 个**（`versions.sh` 的 `LINUX_PATCHES`）：显示引擎和 LCD 通路、面板驱动、PWM 背光、mmc 别名、Wi‑Fi 的 SDIO。
+- **内核是主线 7.3**，版本在 `image/kernel-version.sh`，所有板子同一个（docs/adr/0059）。2026-11-28 从 7.2 换的：补丁打得上、内核和四份设备树编得过，**还没上板**。退回的做法写在 `versions.sh`。
+- **补丁拿 7 个**（`versions.sh` 的 `LINUX_PATCHES`），第 8 个（面板第一行）在 7.3 上打不上，挪成了 `linux-patches/0000`：显示引擎和 LCD 通路、面板驱动、PWM 背光、mmc 别名、Wi‑Fi 的 SDIO。
   休眠、摇杆、USB OTG、GPU、HDMI 声音都不拿。调研的补丁表有每一个的理由。
 - **键用主线的 gpio-keys**，不用 ROCKNIX 的摇杆驱动（补丁 0140）。键码和 qscreen 的默认表一样，`[screen.keys]` 不用写。
   所以我们的设备树（`qing-rg34xx-sp*.dts`）不照抄 ROCKNIX 的：去掉了 `&joypad` 和 `rocknix-dt-id`。

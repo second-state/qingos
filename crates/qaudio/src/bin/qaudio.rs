@@ -12,6 +12,7 @@
 //!   {"event":"barge"}                                                 设备在说话时人开口了（开了 --barge）：在放的已经停了，这句在听
 //!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
 //!   {"event":"said","text":"..."}
+//!   {"event":"level","v":0.42}                                        放着话时一秒二十次：这一小段多响（0 到 1，不算音量旋钮），放完报一次 0（画布的嘴，ADR 0058）
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
 //!   {"event":"hangup","id":9,"secs":31.5}                              通话结束了（没有音箱时多一个 "heard"：对方的声音存成的文件）
 //!
@@ -105,6 +106,18 @@ fn parse_args() -> Args {
         }
     }
     a
+}
+
+/// 放着话时多久报一次多响。
+const LEVEL_EVERY: Duration = Duration::from_millis(50);
+
+/// 一段声音多响，0 到 1：均方根放大 4 倍（说话的均方根多在 0.05 到 0.25），封顶 1。
+fn loudness(s: &[f32]) -> f32 {
+    if s.is_empty() {
+        return 0.0;
+    }
+    let rms = (s.iter().map(|x| x * x).sum::<f32>() / s.len() as f32).sqrt();
+    (rms * 4.0).min(1.0)
 }
 
 fn emit(v: Value) {
@@ -846,6 +859,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
             let silence = vec![0i16; step * ch];
             // 连着放的一串（一句回答切成好几段）：放空了才报一次 played。用的时间比声音长，就是中间等过下一段。
             let mut run: Option<(f32, Instant, bool)> = None;
+            let mut level_at = Instant::now();
             // 通话时对方的声音 16 kHz 转成声卡的采样率；一通电话一个，块和块接得上。
             let mut up: Option<qaudio::wav::Resampler> = None;
             // 游戏的声音也是 16 kHz：转成声卡的采样率，一直用这一个，块和块接得上。
@@ -857,6 +871,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 }
                 let Some((samples, rate, n)) = queue.pop_front() else {
                     if let Some((secs, t0, cut)) = run.take() {
+                        emit(json!({ "event": "level", "v": 0.0 }));
                         emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
                     }
                     // 在通话：放对方的一帧（20 ms），写满了会等，放的速度由声卡定。没在通话就灌静音。
@@ -919,6 +934,11 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         break;
                     }
                     let mut buf = Vec::with_capacity(frame_chunk.len() * ch);
+                    // 这一小段多响：一秒报二十次，给画布的嘴（ADR 0058）。报的是写进声卡的时候，比真响出来早一个缓冲。
+                    if level_at.elapsed() >= LEVEL_EVERY {
+                        level_at = Instant::now();
+                        emit(json!({ "event": "level", "v": (loudness(frame_chunk) * 100.0).round() / 100.0 }));
+                    }
                     // 每一块现读：放着的时候转旋钮，马上听得出来。
                     let g = f32::from_bits(gain2.load(Ordering::Relaxed));
                     // 在玩游戏：游戏的声音叠上去。

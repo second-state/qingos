@@ -53,10 +53,13 @@ device = "/dev/dri/card0"
 form = "desk"                        # desk 桌面终端（全画）/ watch 手表（标题和两行）/ band 手环（只念的话的第一句）/ handheld 掌机（全画）
 front_secs = 45                      # 最前面的卡停多久再退进卡流
 # rotate = 90                        # 屏转几度用（0 / 90 / 180 / 270）：竖的面板横着用写 90 或 270，画面和触摸都在用户态转
+# panel = "epaper"                   # 面板是电子纸：只交变了的矩形（DIRTYFB），不画会动的东西，默认用黑白灰的主题。面板横着扫、竖着用时 rotate 照转
+# full_every = 8                     # 电子纸：隔几次大的局部刷新做一次整屏刷新，清残影。0 是不做
+# touch_rotate = 0                   # 触摸屏转几度才和画面对上。不写就和 rotate 一样
 # 主题（docs/adr/0017）不写，用默认的。家庭时光屏的那组在 image/product/family-display/。
 # [screen.layout]                    # 版面（docs/adr/0008）：镜像自己写版式。设置里存的优先；没写时用第一个带 [layout] 的 app 的建议
 # slots = ["family:photo", "sys:clock", "family:today", "family:lunar", "sys:date"]
-# template = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }] }   # 设计稿的「时间优先」
+# grid = { row = [{ col = [{ slot = 2, big = true }, { row = [{ slot = 5 }, { slot = 4 }] }, { slot = 3 }], w = 3 }, { slot = 1, w = 2 }] }   # 设计稿的「时间优先」
 
 # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]

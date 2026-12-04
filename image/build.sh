@@ -7,6 +7,8 @@
 #   PRODUCT=../family-moments/display/product image/build.sh   # 出一个产品的镜像：机型的配置后面接上产品目录的 qing.toml
 #   MACHINE=headless ARCH=arm64 image/build.sh   # 板子上的别的机型（没屏的参考机型）
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/build.sh   # 机型和产品在产品自己的仓库里（ADR 0047）
+#   ARCH=armv7 image/build.sh      # 32 位 ARM，只给 QEMU 的 virt：要 rustup target add armv7-unknown-linux-musleabihf、
+#                                  # gcc-arm-linux-gnueabihf；产物在 image/out/armv7/，机型默认 qemu
 #   ARCH=riscv64 image/build.sh    # 板子 MUSE Pi Pro（image/board/musepipro）：要 rustup target add riscv64gc-unknown-linux-musl、
 #                                  # gcc-riscv64-linux-gnu；产物在 image/out/musepipro/，机型默认 musepi
 #
@@ -29,6 +31,11 @@ elif [ "${ARCH:-}" = riscv64 ]; then
   BOARD=${BOARD:-musepipro}
   OUT=${QING_OUT:-image/out/$BOARD}
   MACHINE=${MACHINE:-musepi}
+elif [ "${ARCH:-}" = armv7 ]; then
+  # 32 位 ARM：没有板子，只在 QEMU 的 virt 里跑。机型用 qemu。app 不编本机码，编成 Pulley 的字节码（crates/qmcp/src/bin/compile.rs）。
+  TARGET=armv7-unknown-linux-musleabihf
+  OUT=${QING_OUT:-image/out/armv7}
+  MACHINE=${MACHINE:-qemu}
 else
   TARGET=${TARGET:-x86_64-unknown-linux-musl}
   OUT=${QING_OUT:-image/out}
@@ -293,7 +300,33 @@ if upd is not None:
     print(f"   更新：{build}")
 PY2
 cp "$MERGED"                          "$ROOT/etc/qing.toml"
+# 版面按坐标摆（[screen.layout] coords，ADR 0057）：坐标文件所在的目录（图在它的 assets/ 里）拷到 etc/ 下同样的位置，
+# 运行时按 /etc/qing.toml 算相对路径。从写它的那个 qing.toml 所在的目录算；要放在子目录里，不能出这个目录。
+COORDS=$(python3 -c 'import os, sys, tomllib
+for d in sys.argv[1:]:
+    if not d:
+        continue
+    screen = tomllib.load(open(os.path.join(d, "qing.toml"), "rb")).get("screen", {})
+    c = screen.get("layout", {}).get("coords")
+    # 睡着时的那一幅（[screen.asleep]）和版面一样的写法。
+    extra = [x for x in [screen.get("asleep", {}).get("coords")] if x]
+    if not c and not extra:
+        continue
+    first = tomllib.load(open(os.path.join(d, c), "rb")) if c else {}
+    for f in ([c] if c else []) + ([first["night"]] if "night" in first else []) + extra:
+        sub = os.path.dirname(os.path.normpath(f))
+        if os.path.isabs(f) or not sub or sub.startswith(".."):
+            sys.exit(f"[screen.layout] 的 {f}：坐标文件放在 qing.toml 旁边的子目录里（比如 home/home.toml）")
+        print(d, sub)' "$MDIR" "$PDIR" | sort -u) || exit 1
+while read -r d sub; do
+  [ -n "$d" ] || continue
+  mkdir -p "$ROOT/etc/$sub"
+  # 先列文件再打包：`--exclude='.*'` 在有的 tar 上连 `./名字` 也排除掉，目录拷过去是空的（2026-11-29）。
+  (cd "$d/$sub" && find . -type f ! -name '.*' ! -name '*.py' ! -name '*.md' -print0 | tar --null -T - -cf -) | tar -C "$ROOT/etc/$sub" -xf -
+  echo "  版面：$sub/"
+done <<< "$COORDS"
 # 工具盘（ADR 0054）：产品配置写了 [workspace] 才带。放在 initramfs 的 /tools，工作区的进程只能读、能执行。
+# QDB 的 qdb.run（ADR 0055）也用它里面的 sh：没写 [workspace] 又没有开发盘的镜像上，qdb.run 会说「镜像要带工具盘或者开发盘」。
 if python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then
   TOOLS=image/out/tools/${ARCH:-x86_64}
   image/get-tools.sh "${ARCH:-x86_64}"
@@ -390,6 +423,12 @@ open(p, "w").write("\n".join(lines))
 PY3
   echo "   真模型：${QING_MODEL_BACKEND:-anthropic}，key 在 /etc/qing/model.key（镜像里有 key，别外传）"
 fi
+# 板子的固件（image/board/<板子>/build.sh 放在 $OUT/firmware 的）：编进内核的驱动开机就要，那时只有 initramfs。
+if [ -d "$OUT/firmware" ]; then
+  mkdir -p "$ROOT/lib/firmware"
+  cp -r "$OUT/firmware/." "$ROOT/lib/firmware/"
+  echo "   固件：$(cd "$OUT/firmware" && find . -type f | sed 's|^\./||' | tr '\n' ' ')"
+fi
 # 内核给 init 开标准输入输出时要找 /dev/console；devtmpfs 还没挂上，所以先放一个。
 mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
@@ -477,6 +516,8 @@ fi
 echo "== 产物"
 if [ "${ARCH:-}" = arm64 ] || [ "${ARCH:-}" = riscv64 ]; then
   ls -lh "$OUT/Image" "$OUT"/*.dtb "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
+elif [ "${ARCH:-}" = armv7 ]; then
+  ls -lh "$OUT/zImage" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
 else
   ls -lh "$OUT/vmlinuz" "$OUT/initramfs.cpio.gz" | awk '{print "   " $5 "\t" $9}'
 fi

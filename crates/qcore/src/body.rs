@@ -2,7 +2,7 @@
 //!
 //! - 身体一次只给一个 app：清单写了 `body = true` 的那个（qmcp 管谁拿着）。
 //! - 速度上限是系统设置 `body.speed_pct`：机器人配置里速度上限的百分之几。app 改不了。
-//!   只有内核自带的能力 `qing.body_speed` 能改，它是不可逆档：每次问人，只认实体键。
+//!   只有内核自带的能力 `qing.body_speed` 能改，它是不可逆档：每次问人，按实体键或点屏上的确认（ADR 0056）。
 
 use crate::capability::{Capability, Effect, Outcome};
 use crate::store::Store;
@@ -54,7 +54,7 @@ pub fn speed(store: &Store) -> u8 {
         .unwrap_or(SPEED_DEFAULT)
 }
 
-/// 内核自带的能力：改身体的速度上限。不可逆档：改上限关系到人的安全，每次都要人按实体键。
+/// 内核自带的能力：改身体的速度上限。不可逆档：改上限关系到人的安全，每次都要人按键或点屏上的确认。
 pub struct Speed {
     pub store: Arc<Store>,
 }

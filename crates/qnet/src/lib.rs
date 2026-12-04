@@ -25,6 +25,8 @@ pub mod ws;
 #[cfg(target_os = "linux")]
 pub mod ifconfig;
 #[cfg(target_os = "linux")]
+pub mod usbline;
+#[cfg(target_os = "linux")]
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod wifi;
@@ -560,18 +562,67 @@ impl reqwest::dns::Resolve for Resolver {
     }
 }
 
+/// 借电脑的网（docs/adr/0055 的调试线上）：板子的 Wi‑Fi 还没通时，设备经调试线上电脑开的 HTTP 代理出门。
+/// 只在开发者模式下认，地址从内核命令行来：`qing.proxy=http://192.168.7.100:8888`。没写、不是开发者模式都是 None。
+/// 电脑那头的代理要会 CONNECT，还要在 `GET http://qing.time/` 时回一个 `X-Unix-Time` 头（借网时对时用，见 [`usbline`]）。
+pub fn dev_proxy() -> Option<String> {
+    static PROXY: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    PROXY
+        .get_or_init(|| {
+            if std::env::var("QING_DEV").as_deref() != Ok("1") {
+                return None;
+            }
+            proxy_in(&std::fs::read_to_string("/proc/cmdline").unwrap_or_default())
+        })
+        .clone()
+}
+
+/// 内核命令行里的 `qing.proxy=`。只认 http:// 开头的。
+fn proxy_in(cmdline: &str) -> Option<String> {
+    cmdline.split_whitespace().find_map(|kv| kv.strip_prefix("qing.proxy=")).filter(|v| v.starts_with("http://") && v.len() > 7).map(str::to_string)
+}
+
 /// 一个用我们 DNS 的 HTTP 客户端。镜像里没有 /etc/ssl，根证书编在程序里。
 pub fn http_client() -> Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
+    let mut b = reqwest::Client::builder()
         .dns_resolver(std::sync::Arc::new(Resolver))
         .timeout(Duration::from_secs(20))
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
-        .connect_timeout(Duration::from_secs(5))
-        .build()?)
+        .connect_timeout(Duration::from_secs(5));
+    // 借电脑的网：名字由代理去查，设备自己不用有 DNS。
+    // 设备自己有网（Wi‑Fi 连上了）就不借：拔了调试线代理就没了，不能连着 Wi‑Fi 还上不了网（2026-11-29 Kindle 上）。
+    if let Some(p) = dev_proxy() {
+        b = b.proxy(reqwest::Proxy::custom(move |_| if own_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default()) { None } else { Some(p.clone()) }));
+    }
+    Ok(b.build()?)
+}
+
+/// 路由表（/proc/net/route 的样子）里有没有一条默认路由。调试线上的网卡没有默认路由，所以有就是设备自己有网。
+fn own_route(table: &str) -> bool {
+    table.lines().skip(1).any(|l| {
+        let mut f = l.split_whitespace();
+        matches!((f.next(), f.next()), (Some(_), Some("00000000")))
+    })
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_default_route_means_no_borrowing() {
+        let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
+        assert!(!super::own_route(&format!("{head}usb0\t0007A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")), "只有调试线那一段");
+        assert!(super::own_route(&format!("{head}wlan0\t00000000\t0158A8C0\t0003\t0\t0\t0\t00000000\t0\t0\t0\nusb0\t0007A8C0\t00000000\t0001\t0\t0\t0\t00FFFFFF\t0\t0\t0\n")));
+        assert!(!super::own_route(""));
+    }
+
+    #[test]
+    fn proxy_comes_from_the_kernel_command_line() {
+        assert_eq!(super::proxy_in("console=ttymxc0 qing.dev=1 qing.proxy=http://192.168.7.100:8888 quiet").as_deref(), Some("http://192.168.7.100:8888"));
+        assert_eq!(super::proxy_in("qing.dev=1"), None);
+        assert_eq!(super::proxy_in("qing.proxy=socks5://x:1"), None, "只认 http 的代理");
+        assert_eq!(super::proxy_in("qing.proxy=http://"), None);
+    }
+
     /// ping 的包：校验和对（整包再算一遍是 0），回答认得出是谁回给谁的。
     #[test]
     fn echo_packets() {

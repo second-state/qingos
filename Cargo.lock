@@ -576,7 +576,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1445,7 +1445,7 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
+source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1503,6 +1503,7 @@ name = "qconsole"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "libc",
  "qbootenv",
  "qcore",
@@ -1558,7 +1559,7 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
+source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1638,7 +1639,7 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#462132d53070be888586d77b1a17562044ff1079"
+source = "git+https://github.com/second-state/qingos-sdk#878701d4cd7704ef55d319a4a14ed490811a3aac"
 dependencies = [
  "serde",
  "serde_json",
@@ -1649,6 +1650,7 @@ name = "qui"
 version = "0.1.0"
 dependencies = [
  "cosmic-text",
+ "skrifa 0.44.0",
  "tiny-skia",
 ]
 
@@ -1705,7 +1707,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1889,7 +1891,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2973,7 +2975,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

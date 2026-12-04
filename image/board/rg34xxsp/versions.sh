@@ -5,16 +5,21 @@
 ROCKNIX_COMMIT=901d3152fc72b247f66dc05f5ec30a9c321d94ae
 ROCKNIX_RAW=https://raw.githubusercontent.com/ROCKNIX/distribution/$ROCKNIX_COMMIT/projects/ROCKNIX
 
-# 内核：kernel.org 的 7.2 原版。主线 7.4 还没有 H616 的 LCD 通路和这个面板驱动，所以钉在 7.2。
-LINUX_VERSION=7.2
-LINUX_URL=https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.2.tar.xz
-LINUX_SHA256=f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3
+# 内核：kernel.org 的原版，版本所有板子同一个，在 image/kernel-version.sh（docs/adr/0059）。
+# 主线还没有 H616 的 LCD 通路和这个面板驱动，靠下面 ROCKNIX 的补丁。
+# 2026-11-28 从 7.2 换到 7.3：补丁打得上、编得过，**还没上板**。ROCKNIX 自己的 H700 还在 7.2。
+# 上板不对时退回：LINUX_VERSION=7.2，LINUX_SHA256=f9fef3d14c0df53819026f4be74459835c2a0b0dcbf5b5bbd9ea19f0829402b3，
+# LINUX_PATCHES 里加回 0003-Update-sun8i_tcon_top.c.patch，删掉 linux-patches/0000-tcon-top-first-row.patch。
+. "$(dirname "${BASH_SOURCE[0]}")/../../kernel-version.sh"
+LINUX_VERSION=$QING_LINUX_VERSION
+LINUX_URL=$QING_LINUX_URL
+LINUX_SHA256=$QING_LINUX_SHA256
 
 # H700 的补丁里只拿亮屏、背光、存储、Wi‑Fi 要的。别的（休眠、摇杆、USB OTG、GPU）以后再看，理由见调研的补丁表。
 # 顺序就是打的顺序。0008 和 0010 一起拿：0010 的设备树引用 0008 加的 &pwm。
+# ROCKNIX 的 0003（面板第一行不对的修补）在 7.3 上打不上：那个文件主线改过。同样的一行改动在 linux-patches/0000。
 LINUX_PATCHES="
 0002-rg35xx-enable-HDMI-LCD.patch
-0003-Update-sun8i_tcon_top.c.patch
 0008-v8_20260804_james_hilliard1_introduce_allwinner_h616_pwm_controller.patch
 0010-rg35xx-enable-pwm-backlight.patch
 0110-v2_20250226_kikuchan98_drm_panel_add_generic_mipi_panel_driver.patch

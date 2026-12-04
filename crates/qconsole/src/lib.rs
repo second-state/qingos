@@ -8,6 +8,8 @@
 
 mod http;
 pub mod debug;
+pub mod qdb;
+mod mcp;
 pub mod market;
 pub mod nearby;
 pub mod ota;
@@ -63,6 +65,8 @@ pub struct Deps {
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
+    /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
+    pub qdb_tools: Vec<ToolSpec>,
 }
 
 impl Deps {
@@ -518,10 +522,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             if !qcore::dev_mode() {
                 return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
             }
-            let (status, body) = push_app(&inner, &req.body).await;
+            let d = &inner.deps;
+            let push = qdb::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
+            let (status, body) = push_app(&push, &req.body).await;
             Response::json(body).status(status).write(&mut sock).await
         }
         ("GET", "/api/debug") => Response::text(&debug::snapshot_text()).write(&mut sock).await,
+        (_, "/mcp") => mcp::serve(&inner.deps, &req, &mut sock).await,
         ("GET", "/api/watch") => {
             // app 的现况（qmcp::watch）：app=名字。给开发机上的人看，app 一秒交几次，这里只给最新一份。
             let app = req.query("app").unwrap_or_default();
@@ -688,12 +695,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/file") => {
-            // 传一个文件给 app（ADR 0028）：app=名字&name=文件名，请求体是文件本身。放进它的数据目录，用不用由 app 定。
-            let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").unwrap_or_default());
-            let r = match qmcp::client::put_upload(&app, &name, &req.body) {
-                Ok(_) => {
-                    eprintln!("[console] 给 {app} 传了 {name}（{} 字节）", req.body.len());
-                    json!({"ok":true,"bytes":req.body.len()})
+            // 传一个文件给 app（ADR 0028、0061）：app=名字&name=文件名，请求体是文件本身。边收边写进它的数据目录，
+            // 收完告诉它（`file` 事件）。只收它清单的 `files` 里写了的那几种。
+            let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").map(|n| percent_decode(&n)).unwrap_or_default());
+            let r = match receive_file(&req, &mut sock, &app, &name).await {
+                Ok((key, size)) => {
+                    eprintln!("[console] 给 {app} 传了 {name}（{size} 字节）");
+                    inner.deps.bus.emit(Event::File { app, key: key.clone(), size });
+                    json!({"ok":true,"bytes":size,"key":key})
                 }
                 Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
             };
@@ -834,24 +843,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 return Response::json(json!({"ok":false,"error":"要 tool"})).status(400).write(&mut sock).await;
             }
             let args = if body["args"].is_object() { body["args"].clone() } else { json!({}) };
-            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-            let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            // 先订再发：结果不会比订早到。
-            let mut rx = inner.deps.bus.subscribe();
-            inner.deps.bus.emit(Event::Call { id, call: qcore::types::ToolCall { id: format!("phone-{id}"), name, args } });
-            let wait = async {
-                loop {
-                    match rx.recv().await {
-                        Ok(Event::Called { id: got, result }) if got == id => return result,
-                        Err(RecvError::Closed) => return json!({"ok":false,"error":"设备在关机"}),
-                        _ => {}
-                    }
-                }
-            };
-            // 大脑可能正在想别的一轮，守门人等键最多两分钟：给三分钟。
-            let r = tokio::time::timeout(std::time::Duration::from_secs(180), wait)
-                .await
-                .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}));
+            let r = call_tool(&inner.deps, name, args, None).await;
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/halt") => {
@@ -943,7 +935,30 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 /// 固定的网址，拿到的不是它们要的，就弹出这一页）。
 /// 装开发机推来的包。回状态码和身子：`{"name", "state": "updated" | "installed" | "declined" | "timeout"}`。
 /// 只收不要权限的整屏 app：要联网、麦克风这些的，走控制台「装 app」给人看清单。
-async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
+/// 调一个能力，等它做完：交给大脑，大脑交给守门人，权限、问人照旧。`agent` 有名字时主体是那个外来 agent（ADR 0055）。
+pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Option<String>) -> Value {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let from = if agent.is_some() { "mcp" } else { "phone" };
+    // 先订再发：结果不会比订早到。
+    let mut rx = deps.bus.subscribe();
+    deps.bus.emit(Event::Call { id, call: qcore::types::ToolCall { id: format!("{from}-{id}"), name, args }, agent });
+    let wait = async {
+        loop {
+            match rx.recv().await {
+                Ok(Event::Called { id: got, result }) if got == id => return result,
+                Err(RecvError::Closed) => return json!({"ok":false,"error":"设备在关机"}),
+                _ => {}
+            }
+        }
+    };
+    // 大脑可能正在想别的一轮，守门人等键最多两分钟：给三分钟。
+    tokio::time::timeout(std::time::Duration::from_secs(180), wait)
+        .await
+        .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
+}
+
+pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
     let s = match qcore::apps::stage_tgz(&dirs, bytes) {
         Ok(s) => s,
@@ -957,7 +972,7 @@ async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
     if !known {
-        let ask = inner.deps.ask_install.clone();
+        let ask = deps.ask_install.clone();
         // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
         let app = a.clone();
         let yes = match ask {
@@ -974,15 +989,15 @@ async fn push_app(inner: &Inner, bytes: &[u8]) -> (u16, Value) {
         }
     }
     // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
-    inner.deps.apps.stop(&name);
+    deps.apps.stop(&name);
     let r = match qcore::apps::commit(&dirs, &s.id) {
-        Ok(i) => inner.deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
+        Ok(i) => deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
         Err(e) => Err(e),
     };
     if let Err(e) = r {
         return (500, json!({"error": format!("装进去了，起不来：{e:#}")}));
     }
-    if let Some(open) = inner.deps.full.clone() {
+    if let Some(open) = deps.full.clone() {
         open(&name);
     }
     eprintln!("[console] 开发机推来 {name}（{} 字节），{}", bytes.len(), if known { "换掉了" } else { "新装" });
@@ -1037,10 +1052,60 @@ fn need_code(inner: &Inner) -> bool {
     !set && inner.deps.cfg.console.code.trim().is_empty() && !inner.deps.cfg.screen.enabled
 }
 
+/// 收一个传给 app 的文件（ADR 0061）：请求头后面跟着到的那段在 `req.body`，剩下的 `req.rest` 字节从连接上边读边写盘。
+/// 不收的（app 没装、没声明这种文件、放不下）在读之前就回掉。回 app 读它用的 key 和大小。
+async fn receive_file(req: &Request, sock: &mut tokio::net::TcpStream, app: &str, name: &str) -> anyhow::Result<(String, u64)> {
+    use tokio::io::AsyncReadExt;
+    let dirs = qcore::apps::AppDirs::default();
+    let Some(inst) = qcore::apps::installed(&dirs).into_iter().find(|a| a.name == app) else {
+        anyhow::bail!("没有这个 app：{app}");
+    };
+    if !inst.accepts(name) {
+        anyhow::bail!("{} 不收这种文件{}", inst.title, if inst.files.is_empty() { String::new() } else { format!("（它收 {}）", inst.files.join("、")) });
+    }
+    let mut up = qmcp::client::Upload::begin(app, name, (req.body.len() + req.rest) as u64)?;
+    up.write(&req.body)?;
+    let mut left = req.rest;
+    let mut buf = vec![0u8; 64 * 1024];
+    while left > 0 {
+        let want = left.min(buf.len());
+        // 对面两分钟一个字节都不来，算断了：不让一条挂着的连接占着半个文件。
+        let n = tokio::time::timeout(Duration::from_secs(120), sock.read(&mut buf[..want])).await.map_err(|_| anyhow::anyhow!("传到一半没动静了"))??;
+        if n == 0 {
+            anyhow::bail!("传到一半断了");
+        }
+        up.write(&buf[..n])?;
+        left -= n;
+    }
+    up.finish()
+}
+
+/// 查询串里的 %XX 换回字节（文件名可以是中文）。不是合法 UTF‑8 的回空串。
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match (b[i], b.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok())) {
+            (b'%', Some(v)) => {
+                out.push(v);
+                i += 3;
+            }
+            (c, _) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_default()
+}
+
 fn authorized(inner: &Inner, req: &Request) -> bool {
+    // MCP 的客户端多半只会带 Authorization：`Bearer <口令>` 也认。
     let given = req
         .header("x-qing-code")
         .map(|h| h.trim().to_string())
+        .or_else(|| req.header("authorization").and_then(|h| h.trim().strip_prefix("Bearer ").map(|c| c.trim().to_string())))
         .or_else(|| {
             req.header("cookie").and_then(|c| {
                 c.split(';')
@@ -1464,5 +1529,14 @@ mod tests {
         l.fail(t0 + LOCK_WINDOW);
         l.ok();
         assert!(!l.locked(t0 + LOCK_WINDOW));
+    }
+
+    /// 传文件时名字在查询串里，中文是 %XX（ADR 0061）。
+    #[test]
+    fn file_names_come_percent_encoded() {
+        assert_eq!(percent_decode("%E4%B8%89%E4%BD%93%EF%BC%88%E5%85%A8%E9%9B%86%EF%BC%89.epub"), "三体（全集）.epub");
+        assert_eq!(percent_decode("plain-name_1.txt"), "plain-name_1.txt");
+        assert_eq!(percent_decode("100%.txt"), "100%.txt", "不成对的百分号照原样");
+        assert_eq!(percent_decode("%FF%FE"), "", "不是 UTF‑8 的不要");
     }
 }

@@ -1,0 +1,50 @@
+#!/bin/sh
+# Stage 1: read the QingOS root file system from the Kindle user partition into RAM, then switch to it.
+# The kernel image stays small (the stock kexec loads it in a few seconds) and the system comes from the eMMC.
+# The user partition is mounted read-only, unless it holds a state disk image (see below).
+export PATH=/bin:/sbin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev 2>/dev/null
+say() { echo "stage1: $*" > /dev/kmsg; }
+fail() {
+  say "FAILED: $*"
+  # Nobody feeds the watchdog here, so the board resets and the stock system comes back.
+  sleep 60
+  reboot -f
+}
+n=0
+while [ ! -b /dev/mmcblk2p4 ]; do
+  n=$((n+1)); [ $n -gt 100 ] && fail "no /dev/mmcblk2p4"
+  sleep 0.1
+done
+mkdir -p /us /newroot
+# The FAT file system starts 8192 bytes into the partition (the stock system mounts it the same way).
+losetup -o 8192 /dev/loop0 /dev/mmcblk2p4 || fail "losetup"
+mount -t vfat -o ro /dev/loop0 /us || fail "cannot mount the user partition: $(mount -t vfat -o ro /dev/loop0 /us 2>&1)"
+# Which slot: the chooser in the stock system (kexec/boot.sh) passes it on the kernel command line.
+# A device without slots keeps the system in /vp/rootfs.cpio.gz.
+slot=$(sed -n 's/.*qing\.slot=\([ab]\).*/\1/p' /proc/cmdline)
+ROOTFS=/us/vp/$slot/rootfs.cpio.gz
+[ -f "$ROOTFS" ] || ROOTFS=/us/vp/rootfs.cpio.gz
+[ -f "$ROOTFS" ] || fail "no rootfs.cpio.gz for slot $slot on the user partition"
+say "slot $slot, system from ${ROOTFS#/us}"
+mount -t tmpfs -o size=160m,mode=755 tmpfs /newroot || fail "tmpfs"
+cd /newroot
+zcat "$ROOTFS" | cpio -idm 2>/dev/null || fail "unpack"
+mkdir -p lib && cp -a /lib/firmware lib/ 2>/dev/null
+cd /
+# State disk: an ext4 image file on the user partition (label qing-state). qinit finds it by its label.
+# The user partition stays mounted, now writable. Only the blocks of that one file are written.
+if [ -f /us/vp/state.img ] && mount -o remount,rw /us; then
+  losetup /dev/loop1 /us/vp/state.img && say "state disk: /vp/state.img on /dev/loop1"
+  mkdir -p /newroot/us
+  mount -o move /us /newroot/us
+else
+  umount /us
+  losetup -d /dev/loop0
+fi
+[ -x /newroot/init ] || fail "no /init in the root file system"
+say "root file system unpacked, switching"
+umount /proc /sys 2>/dev/null
+exec switch_root /newroot /init < /dev/null > /dev/kmsg 2>&1

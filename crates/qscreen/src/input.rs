@@ -35,6 +35,10 @@ pub enum Gesture {
     Scroll(i32),
 }
 
+/// 内核的 struct input_event 有多长：时间是两个 long，后面是 type(2)、code(2)、value(4)。64 位上 24 字节，32 位上 16 字节。
+const EV_LEN: usize = 2 * std::mem::size_of::<libc::c_long>() + 8;
+/// type 从第几个字节起。
+const EV_T: usize = EV_LEN - 8;
 const EV_SYN: u16 = 0;
 const EV_KEY: u16 = 1;
 const EV_ABS: u16 = 3;
@@ -68,10 +72,10 @@ struct AbsInfo {
 
 fn abs_info(fd: i32, code: u16) -> Option<AbsInfo> {
     // EVIOCGABS(abs) = _IOR('E', 0x40 + abs, struct input_absinfo)
-    let req: libc::c_ulong = (2u64 << 30)
+    let req = ((2u64 << 30)
         | ((std::mem::size_of::<AbsInfo>() as u64) << 16)
         | (0x45u64 << 8)
-        | (0x40 + code as u64);
+        | (0x40 + code as u64)) as libc::c_ulong;
     let mut info = AbsInfo::default();
     let r = unsafe { libc::ioctl(fd, req as _, &mut info as *mut AbsInfo) };
     (r == 0 && info.maximum > info.minimum).then_some(info)
@@ -131,7 +135,7 @@ fn has_key(fd: i32, code: u16) -> bool {
 fn has_bit(fd: i32, ev: u16, code: u16) -> bool {
     // EVIOCGBIT(ev, len) = _IOC(_IOC_READ, 'E', 0x20 + ev, len)；键最多 0x2ff 个，96 字节。
     let mut bits = [0u8; 96];
-    let req: libc::c_ulong = (2u64 << 30) | ((bits.len() as u64) << 16) | (0x45u64 << 8) | (0x20 + ev as u64);
+    let req = ((2u64 << 30) | ((bits.len() as u64) << 16) | (0x45u64 << 8) | (0x20 + ev as u64)) as libc::c_ulong;
     let r = unsafe { libc::ioctl(fd, req as _, bits.as_mut_ptr()) };
     r >= 0 && bits[code as usize / 8] & (1 << (code % 8)) != 0
 }
@@ -157,16 +161,16 @@ pub fn start_power(tx: Sender<Gesture>) -> Vec<String> {
         std::thread::Builder::new()
             .name("qing-power".into())
             .spawn(move || {
-                let mut buf = [0u8; 24 * 16];
+                let mut buf = [0u8; EV_LEN * 16];
                 loop {
                     let n = match file.read(&mut buf) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => n,
                     };
-                    for ev in buf[..n].chunks_exact(24) {
-                        let ty = u16::from_ne_bytes([ev[16], ev[17]]);
-                        let code = u16::from_ne_bytes([ev[18], ev[19]]);
-                        let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                    for ev in buf[..n].chunks_exact(EV_LEN) {
+                        let ty = u16::from_ne_bytes([ev[EV_T], ev[EV_T + 1]]);
+                        let code = u16::from_ne_bytes([ev[EV_T + 2], ev[EV_T + 3]]);
+                        let value = i32::from_ne_bytes([ev[EV_T + 4], ev[EV_T + 5], ev[EV_T + 6], ev[EV_T + 7]]);
                         // 只看按下去（1）：按住不放的连发（2）、松开（0）都不算。
                         if (ty, code, value) == (EV_KEY, KEY_POWER, 1) && tx.send(Gesture::Power).is_err() {
                             return;
@@ -350,16 +354,16 @@ pub fn start_buttons(tx: Sender<Gesture>) -> Vec<String> {
                 let mut chords = Chords::default();
                 // 四个轴现在推向哪边：左 x、左 y、右 x、右 y。
                 let mut dirs = [0i32; 4];
-                let mut buf = [0u8; 24 * 16];
+                let mut buf = [0u8; EV_LEN * 16];
                 loop {
                     let n = match file.read(&mut buf) {
                         Ok(0) | Err(_) => return,
                         Ok(n) => n,
                     };
-                    for ev in buf[..n].as_chunks::<24>().0 {
-                        let ty = u16::from_ne_bytes([ev[16], ev[17]]);
-                        let code = u16::from_ne_bytes([ev[18], ev[19]]);
-                        let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+                    for ev in buf[..n].as_chunks::<EV_LEN>().0 {
+                        let ty = u16::from_ne_bytes([ev[EV_T], ev[EV_T + 1]]);
+                        let code = u16::from_ne_bytes([ev[EV_T + 2], ev[EV_T + 3]]);
+                        let value = i32::from_ne_bytes([ev[EV_T + 4], ev[EV_T + 5], ev[EV_T + 6], ev[EV_T + 7]]);
                         if ty == EV_SW && code == SW_LID {
                             if tx.send(Gesture::Lid(value == 1)).is_err() {
                                 return;
@@ -474,17 +478,17 @@ fn rumble_once(ms: u16) {
     eff[16..18].copy_from_slice(&0xc000u16.to_ne_bytes());
     eff[18..20].copy_from_slice(&0xc000u16.to_ne_bytes());
     // EVIOCSFF = _IOW('E', 0x80, struct ff_effect)
-    let req: libc::c_ulong = (1u64 << 30) | ((eff.len() as u64) << 16) | (0x45u64 << 8) | 0x80;
+    let req = ((1u64 << 30) | ((eff.len() as u64) << 16) | (0x45u64 << 8) | 0x80) as libc::c_ulong;
     if unsafe { libc::ioctl(file.as_raw_fd(), req as _, eff.as_mut_ptr()) } < 0 {
         eprintln!("[screen] 震动马达传不上效果：{}", std::io::Error::last_os_error());
         return;
     }
     *id = i16::from_ne_bytes([eff[2], eff[3]]);
-    // struct input_event：timeval(16) + type + code + value。放一次。
-    let mut ev = [0u8; 24];
-    ev[16..18].copy_from_slice(&EV_FF.to_ne_bytes());
-    ev[18..20].copy_from_slice(&(*id as u16).to_ne_bytes());
-    ev[20..24].copy_from_slice(&1i32.to_ne_bytes());
+    // 放一次。
+    let mut ev = [0u8; EV_LEN];
+    ev[EV_T..EV_T + 2].copy_from_slice(&EV_FF.to_ne_bytes());
+    ev[EV_T + 2..EV_T + 4].copy_from_slice(&(*id as u16).to_ne_bytes());
+    ev[EV_T + 4..EV_LEN].copy_from_slice(&1i32.to_ne_bytes());
     if let Err(e) = file.write_all(&ev) {
         eprintln!("[screen] 震动马达放不了：{e}");
     }
@@ -513,8 +517,7 @@ fn reader(
     rot: crate::Rotation,
     tx: Sender<Gesture>,
 ) {
-    // struct input_event：timeval(16) + type(2) + code(2) + value(4) = 24 字节（64 位）。
-    let mut buf = [0u8; 24 * 16];
+    let mut buf = [0u8; EV_LEN * 16];
     // 面板上的点（px, py）；画面上的点（x, y）是转过的。手势按画面的坐标算。
     let (mut px, mut py) = (0i32, 0i32);
     let (w, h) = (rot.w, rot.h);
@@ -530,10 +533,10 @@ fn reader(
             Ok(0) | Err(_) => return,
             Ok(n) => n,
         };
-        for ev in buf[..n].chunks_exact(24) {
-            let ty = u16::from_ne_bytes([ev[16], ev[17]]);
-            let code = u16::from_ne_bytes([ev[18], ev[19]]);
-            let value = i32::from_ne_bytes([ev[20], ev[21], ev[22], ev[23]]);
+        for ev in buf[..n].chunks_exact(EV_LEN) {
+            let ty = u16::from_ne_bytes([ev[EV_T], ev[EV_T + 1]]);
+            let code = u16::from_ne_bytes([ev[EV_T + 2], ev[EV_T + 3]]);
+            let value = i32::from_ne_bytes([ev[EV_T + 4], ev[EV_T + 5], ev[EV_T + 6], ev[EV_T + 7]]);
             match (ty, code) {
                 (EV_ABS, ABS_MT_POSITION_X) if mt => px = scale(value, &ax, pw),
                 (EV_ABS, ABS_MT_POSITION_Y) if mt => py = scale(value, &ay, ph),

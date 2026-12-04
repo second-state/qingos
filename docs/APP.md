@@ -49,6 +49,7 @@ frame       = ""                  # 整屏页交哪种画面：不写是 240×16
 cover       = ""                  # 整屏 app 在家上的封面：app 目录里的 PNG，比如 "assets/cover.png"（docs/adr/0033）
 stick       = ""                  # 收摇杆：人看到的名字（「开着走」）。空的是不收（docs/adr/0021「人直接控制」）
 memory_mb   = 64                  # wasm 的内存上限
+files       = []                  # 收人传来的哪几种文件：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收（docs/adr/0061）
 
 # 想收哪些系统事件（没写就一个都收不到）：
 #   tick    每分钟一次（主动提醒靠它）
@@ -66,22 +67,23 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 # tools   = ["agenda.list", "agenda.find"]
 
 # 可选：建议的版面（docs/adr/0008）。家按它摆：槽是你自己的 ref 常驻卡，或系统块 sys:clock / sys:date。槽一到八个。
-# 版式写 style 选自带的一种：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、photo（第一个槽的图铺满，其余叠在图下半截）；
-# 或者写 template 自己摆。template 是一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
+# 怎么摆，两种写一种：grid（格子）或 coords（坐标）。grid 写名字是用系统现成的：stack（一列）、side（第一个槽占 3/5，其余叠在另一边）、
+# photo（第一个槽的图铺满，其余叠在图下半截）；或者自己写一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
 # slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。
 # 槽还能写画法：look = "plain"（裸字，没框）、"hero"（kv 卡键大字）、"button"（大按钮，点了弹出那张卡，label 是按钮上的字）；
 # scale 字放大几倍；tint 底色（主题色名字或 "#rrggbb"）。text = "……" 是一行静态字，line = true 是一条线。系统块多一个 sys:date-full（2026年10月11日 星期日）。
 # 节点的 w 是在一行里占几分，默认 1。字号的基数、间距、字体归系统，这里只能按倍数放大。
 # 农历不是系统块：要的 app 用 `qapp::lunar` 算，自己钉一张卡。
 # 设置里存的版面优先；再是镜像 qing.toml 的 [screen.layout]；再是第一个带 [layout] 的 app 的。槽都空着时退回通用家。
+# 镜像 qing.toml 的 [screen.layout] 也能写 coords：文件相对 qing.toml 所在的目录，图放在坐标文件旁边的 assets/（产品的首屏，docs/adr/0057）。
 # [layout]
-# style = "side"
+# grid = "side"
 # slots = ["photo", "today", "sys:clock"]
 # 自己摆的例子：时钟大的在左上，日期和清单在它下面，照片占右边 2/5。
-# template = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
+# grid = { row = [{ col = [{ slot = 3, big = true }, { slot = 2 }], w = 3 }, { slot = 1, w = 2 }] }
 # 带几个版面就写 [[layout]]，每个有 name；第一个是默认的，别的人在设备的设置 → 屏幕里选。家庭时光屏的 app（family-moments 仓库的 display/app）有三个。
 # 到点要人的卡（带动作的）来了，系统盖在版面上画成大卡大按钮，点完露出版面；不带动作的卡直接进卡流。
-# 要照设计图像素级摆（docs/adr/0014），写 design = "layouts/xxx.toml"，不写 style、template。设计稿里：
+# 或者 coords（坐标）一个元素一个元素按坐标摆，能照设计图像素级做（docs/adr/0014）：写 coords = "layouts/xxx.toml"。坐标文件里：
 #   background = "#F4F1E9" 或 "asset:底图.jpg"（app 目录 assets/ 下的）；night = "layouts/xxx-night.toml"（夜里换的那份）
 #   [[item]] 一个元素：at = [x, y, 宽, 高]（1280 × 800 的设计单位），内容三选一：
 #     text = "{next.time}"（字；{ref.字段} 从槽里那张常驻卡取，{sys.clock} / date / date-full / weekday / ymd / md 是系统的）
@@ -91,9 +93,10 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 #     shrink（放不下缩字号），vertical（竖排），rotate（度），glow = [颜色, 散开]，shadow = [颜色, x, y, 散开]
 #   框：radius，fill = "#rrggbb(aa)" 或 "linear(角度, 颜色 位置, …)" / "radial(cx, cy, r, 颜色 位置, …)"，border，drop（影子），frost（毛玻璃）
 #   图：fit = cover / contain / fill，opacity，veil = [[边, 占几成, 颜色, 起点透明度, 终点透明度]]，soften = [[边, 占几成, 最虚多少]]
+#     frames = [["asset:a.png", 秒], …]：几张图轮着放，放完从头来（眨眼，docs/adr/0057）；只在家在屏上时放，image 是不放时画的那张
 #   行为：tap = "today"（点了开那张常驻卡；tap = "sys:ask" 是系统的说话按钮：点了开始听，问 QingOS 的 agent，屏画在听、等回答、回答、没连上几屏），when = "{next.time}"（空了不画），colors = { "妈妈" = "#F2DAD6" }（color、fill 写绑定时按值查）
 #   [overlay] 到点的提醒盖在版面上的样子：width、radius、pad、card、title / head / body = [字号, 颜色]、button = [高, 圆角, 字号]、primary / secondary = [底, 字]、dim、blur
-# 卡给设计稿的值用 `.with_field("time", "20:00")`。家庭时光屏的 app 有三份照设计图写的（`display/app/layouts/`）。
+# 卡给坐标里的字用 `.with_field("time", "20:00")`。家庭时光屏的 app 有三份照设计图写的（`display/app/layouts/`）。
 ```
 
 能力本身（工具、意图、设置项、卡）**不写在清单里**，由 app 在 `tools/list` 里声明——代码是唯一的来源，清单只管身份和权限。
@@ -121,7 +124,7 @@ Rust 里这是 `ToolSpec`；用 `qapp` 框架的话直接填结构体。别的�
 |---|---|---|
 | `local` | 不问，做完灯闪一下（说话问的再念一句摘要） | 写一行 |
 | `remote` | 第一次问："这一次 / 以后都行 / 不行"；人按了常设就不再问 | 写一行 |
-| `irreversible` | 每次都问，**只认实体键**，嘴上说"好"不算 | 写一行，写上谁按的键 |
+| `irreversible` | 每次都问，按实体键或点屏上的确认（ADR 0056），嘴上说"好"不算 | 写一行，写上谁按的键 |
 
 没有撤销（docs/adr/0023）。要能改回去，就给一个反着做的能力（`list.add` 和 `list.remove`）。人说「撤销」，模型用它。
 
@@ -397,32 +400,54 @@ vibeplay push <app>                                      # 推到开着开发者
 时间用 `host::local_now()`，是设备的本地时间（`[device] timezone`）；tick 的 `at` 也是本地时间。wasm 里没有钟，`chrono::Local::now()` 不对。
 主动推的卡**不能**要人拿主意——要人拿主意的事走能力和守门人。
 
-### 自己的页（ADR 0009）
+### 自己的页（ADR 0062）
 
-卡的形状是系统定的。想要一整屏自己排，交一**页**：一棵界面树，系统照着画。
+卡的形状是系统定的。想要一整屏自己排，登记**页**。一页有一个地址：页的名字加参数（`reader?book=12`）。
+系统记着前台的地址，向你要这一页。你必须在任何时候都能交出任何一个地址的页：只看地址和你存着的数据，不记「上次显示的是什么」。
 
 ```rust
-let tree = Node::col(vec![
-    Node::text("今天的事情").size(Size::Title).tone(Tone::Green).bold(),
-    Node::group(None, vec![Node::item("08:00  吃药").secondary("妈妈").badge("待提醒").key("r1")]),
-    Node::fill(),
-    Node::row(vec![Node::button("我的备忘", "notes").primary(), Node::button("我的闹钟", "alarms")]),
-]);
-host::page(Page::new("today", "今天的事情", tree).with_spoken("今天还有一件：八点妈妈吃药。"));
+qapp::main!(|app| {
+    app.add(Chapter);                      // 能力照常登记
+    app.entry(|| if signed_in() { "shelf".into() } else { "login".into() });   // 人从家进来去哪一页
+    app.page("shelf", |_| Page::new("", "书架", Node::covers(books()).unit("本")));
+    app.page("reader", |a| {
+        let book = a.get("book").unwrap_or_default();
+        Page::new("", &title_of(book), Node::col(vec![
+            Node::long_text(chapter_id(book), paras(book), para, ch)
+                .titled(chapter_title(book))
+                .edges(None, Some(Do::call("weread.chapter", json!({ "book": book, "to": "next" })))),
+        ]))
+        .with_parent("shelf")              // 上一层：系统在页头画「回」，人点了去这个地址，不问你
+        .bare()                            // 不要系统栏：内容占满屏
+        .hand(vec![Node::link("目录", format!("toc?book={book}"))])   // 交给系统的按钮：放在出口引出的层里
+        .with_spoken("《朝花夕拾》，读了 37%。")
+    });
+});
 ```
 
-- 节点只有这几种：`col`、`row`、`text`、`button`、`choice`（一组小切换钮，几个里选一个：`Node::choice(&[("全部", "who_all"), …], "who_all")`）、`item`（清单的一条）、`group`（一个框）、`fill`（把后面的推到底）、
-  `icon`（一个图标）、`tag`（小标签，不能点）、`progress`（进度条，可带一行字）、`switch`（一行字加一个开关，点了收到 `action`，开关由你交新页改）、`divider`（一条横线）。
-- 图标只能选名字（`Icon`：天气的 sun、moon、cloud、partly_cloudy、rain、snow、thunder、fog、wind，常用的 home、bell、clock、calendar、check、plus、person、phone、message、heart、star、pill、list、image、mic、lock、location、warning、info）。
-  图标是系统画的线条图标。`button`、`item`、`tag` 能用 `.with_icon(Icon::Phone)` 在字前面带一个。`icon` 的大小用 `Size`，颜色用 `Tone`。
-  缺图标就提，不能自己交图。
-- 字号（`Size`）和颜色（`Tone`）只能选名字，具体多大、什么色由镜像的主题定。要任意的样子，以后用画布（还没做）。
-- 同一个 ref 再交一次就整页换掉；人正看着就立刻换。版面上指向这个 ref 的按钮打开的是页。
-- 按钮点了，你收到 `action`，`key` 是按钮的 key，`card` 是页的 ref；带 key 的条目是 `key = item`。
-  页里往回走归你：收到动作就交一页新的（家庭时光屏的「我的备忘」「回到今天」就是这样）。回主屏归系统，在系统栏上，你拦不住。
-- 页上方那条系统栏写着你的名字（清单里的 `title`）。要人的卡、在听、全部停下都盖在页上面。
-- `spoken` 要写：没有屏的设备、agent 都靠它和页上的字。
-- 本机测试里 `qapp::host::test::pages()` 拿到交过的页。
+- **怎么走。** 你不画「回」和「回家」，系统画在页头里。跳转只有一个动作：去某一页。
+  你能主动说两件事：`qapp::changed("shelf")`（这一页变了，框架再交一次）和 `qapp::go("shelf")`（去自己的某一页，只在你在前台时管用）。
+  去一页不改变任何东西；要改东西，调能力。
+- **按钮只做两件事之一**：去某一页（`Node::link("目录", "toc?book=12")`），或调一个能力（`Node::action("换一个新码", "weread.login", json!({}))`）。
+  人点按钮和 agent 调这个能力走同一份代码。人自己点的，守门人不问，日志记一行。没有 `on_action`。
+  只在某一页上说得通的能力写 `ToolSpec::on_page("reader")`：agent 只在这一页在前台时看得到它。
+- **页的状态。** 正常、在等、出错。你只报：`Page::waiting("书架", "在取书架。")`、`Page::failed("书架", "没取到书架\n设备没有连上网。")`，
+  或给有内容的页 `.with_state(...)`。系统画，出错时系统给「再试」（再向你要一次这一页）。你不画「稍等」。
+- **放不下归控件。** 清单（`Node::list` 一条一行，`Node::covers` 一格一张图）和长文字（`Node::long_text`）自己处理放不下。
+  你交全部内容，不分屏，不知道一屏放几条。长文字每翻一屏给你一个 `Event::Position`：第几段的第几个字。原样存，交页时原样写回。
+- **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
+- 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
+  图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
+- **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。
+- **输入框**（ADR 0062 第 27 条）：`Node::input("q").label("书名或作者").hint("…")`，种类用 `.kind(InputKind::Number | Password)`。
+  人点它，系统出键盘。打的字留在页上，app 不收事件。这一页上的按钮调能力时，系统把每个输入框的值当参数带过去，参数名是输入框的名字。按钮自己写了的参数不盖。
+  密码在屏上是圆点，不进旁白。能力的预览（`preview`）里不要写密码那个参数：预览进日志。
+  键盘现在只有字母、数字、符号，不能打中文。
+- `spoken` 是旁白，必须写：一句完整的话，单独听得懂。
+- 本机测试：`host::test::page_at("reader?book=12")` 像系统那样要一页，`host::test::call("weread.chapter", json!({...}))` 像人点了按钮，
+  `host::test::event(json!({"kind":"position", ...}))` 送一个事件，`host::test::went()` 看你说过去哪。
+
+旧的写法（`host::page(Page::new("today", …))`，按钮带 `key`，收 `action`）还能跑。新写的 app 不用。
 
 ### 存数据
 
@@ -432,7 +457,13 @@ app 自己的数据按名字存字节：`host::data_write("state.json", &bytes)`
 - **不用了的要删。** 按版本存的东西（照片、声音）换一次留一份，状态盘会满。家庭时光屏每次同步后用 `data_list` 找出计划里没有了的删掉。
 - **格式只加字段，不改、不删。** 新字段写 `#[serde(default)]`。不然升级后读不出旧数据，`unwrap_or_default()` 会把它当空的丢掉。
 - `timers.qapp.json` 归 qapp（定时的账），别用这个名字。
-- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`，网页上是 app 列表里的「传文件」）放成 `in-<名字>`（ADR 0028）。用不用、先查什么，你定。照片 app（orakimini 仓库的 `apps/photos`）是例子：每分钟收一次。
+- `in-` 开头的名字归控制台：人从控制台传给你的文件（`POST /api/apps/file`，网页上是 app 列表里的「传文件」）放成 `in-<文件名>`（ADR 0028、0061）。
+  - 清单里写 `files = ["epub", "txt"]` 才收，只收写了的那几种。没写的 app 在控制台上没有「传文件」，直接调接口也不收。
+  - 文件名照人给的原样，可以是中文，最长 200 字节。别把它当成只有字母数字。
+  - 文件到齐了你收到事件 `{kind: "file", name: "in-<文件名>", size}`（用 `app.on_event` 收），`name` 直接给 `data_read`。
+    app 没在跑时传不进来；但别只靠事件：起来的时候用 `data_list` 把 `in-` 开头的都看一遍，上次没处理完的在那里。
+  - 一个文件最大 512 MB，状态盘放不下的在收之前就回掉。`data_read` 是把整个文件读进你的内存，大文件要算一下 `memory_mb` 够不够。
+  - 用不用、先查什么，你定。用完不留的要自己 `data_delete`。
 
 跟着 app 装来的文件放在 app 目录的 `assets/` 下，`host::asset_read("名字")` 读，只读（ADR 0028）。镜像带 `.toml`、`.png`、`.jpg`、`.onnx`。
 
@@ -557,10 +588,12 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 `mcu_send`、`mcu_recv`、`body_task`、`body_target`、`body_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
-异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, body_b64}` 或 `{…, error}`）。
+异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, headers, body_b64}` 或 `{…, error}`）。
+联网的回复里有响应头：`headers` 是 `[[名字, 值], …]`，同名的头各占一项。qapp 的 `Response` 还不带它，要读响应头的 app 直接用导入函数（vibepaper 仓库的 `apps/weread/src/net.rs` 是例子）。
 录音也是（`{kind: "recorded", id, tag, wav_b64}` 或 `{…, error}`），通话也是（`{kind: "call", id, state: "open" | "text" | "end", text?, why?}`）。
 清单写了 `rate_hz` 的，运行时按频率调模块导出的 `qing_tick()`。「全部停下」是 `{kind: "halt"}`。
 摇杆是 `{kind: "stick", axes: [左x, 左y, 右x, 右y]}`。
+人传来一个文件是 `{kind: "file", name, size}`（清单写了 `files`，docs/adr/0061）。
 连进来的连接是 `{kind: "conn", id, what: "open" | "line" | "close", peer?, text?}`。
 `qapp::main!` 把这些都接好，自己写 app 不用碰。
 

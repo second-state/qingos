@@ -1,0 +1,2 @@
+qing_hook=if part number mmc 0 bootfs qing_sdpart; then if load mmc 0:${qing_sdpart} ${scriptaddr} boot.scr; then setenv qing_sd 0; source ${scriptaddr}; fi; fi
+bootcmd=run qing_hook; run autoboot

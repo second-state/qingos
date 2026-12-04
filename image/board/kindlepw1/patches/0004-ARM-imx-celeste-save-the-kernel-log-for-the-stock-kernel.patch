@@ -1,0 +1,108 @@
+diff --git a/arch/arm/mach-imx/Makefile b/arch/arm/mach-imx/Makefile
+index 5c650bf40..00758a1e2 100644
+--- a/arch/arm/mach-imx/Makefile
++++ b/arch/arm/mach-imx/Makefile
+@@ -65,3 +65,4 @@ obj-$(CONFIG_SOC_IMXRT) += mach-imxrt.o
+ obj-$(CONFIG_SOC_VF610) += mach-vf610.o
+ 
+ obj-$(CONFIG_SOC_LS1021A) += mach-ls1021a.o
++obj-$(CONFIG_SOC_IMX50) += celeste-savemsg.o
+diff --git a/arch/arm/mach-imx/celeste-savemsg.c b/arch/arm/mach-imx/celeste-savemsg.c
+new file mode 100644
+index 000000000..07999da08
+--- /dev/null
++++ b/arch/arm/mach-imx/celeste-savemsg.c
+@@ -0,0 +1,93 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Kindle Paperwhite 1: copy the kernel log into the buffer that the stock
++ * lab126 kernel prints after a watchdog reset. This gives a log channel on a
++ * device with no serial console attached.
++ *
++ * Layout (from the lab126 2.6.31 source, mach/memory.h): the last 16 KiB of
++ * RAM hold 96-byte lines. The last line holds a magic value, the index of the
++ * first line and the index after the last line.
++ */
++#include <linux/console.h>
++#include <linux/init.h>
++#include <linux/io.h>
++#include <linux/of.h>
++#include <linux/string.h>
++
++#define SAVEMSG_BASE	0x7fffc000
++#define SAVEMSG_SIZE	0x4000
++#define SAVEMSG_LINE	96
++#define SAVEMSG_MAX	((SAVEMSG_SIZE / SAVEMSG_LINE) - 1)
++#define SAVEMSG_MAGIC	0xbeadeabe
++#define SAVEMSG_NONE	0xffffffff
++
++static char *savemsg_base;
++static u32 savemsg_cur;
++static u32 savemsg_start = SAVEMSG_NONE;
++static unsigned int savemsg_col;
++static bool savemsg_first;	/* keep the first lines, not the last */
++static bool savemsg_full;
++
++static void savemsg_write(struct console *con, const char *s, unsigned int n)
++{
++	u32 *ptrs = (u32 *)(savemsg_base + SAVEMSG_SIZE - SAVEMSG_LINE);
++
++	if (savemsg_full)
++		return;
++
++	while (n--) {
++		char *line = savemsg_base + savemsg_cur * SAVEMSG_LINE;
++		char c = *s++;
++
++		if (c != '\n' && (c < ' ' || c > '~'))
++			c = '?';
++		if (c != '\n')
++			line[savemsg_col++] = c;
++		if (c == '\n' || savemsg_col >= SAVEMSG_LINE - 3) {
++			line[savemsg_col++] = '\n';
++			line[savemsg_col] = 0;
++			savemsg_col = 0;
++			if (savemsg_start == SAVEMSG_NONE)
++				savemsg_start = savemsg_cur;
++			savemsg_cur = (savemsg_cur + 1) % SAVEMSG_MAX;
++			if (savemsg_cur == savemsg_start) {
++				if (savemsg_first) {
++					savemsg_full = true;
++					savemsg_cur = (savemsg_cur + SAVEMSG_MAX - 1) % SAVEMSG_MAX;
++				} else {
++					savemsg_start = (savemsg_start + 1) % SAVEMSG_MAX;
++				}
++			}
++			ptrs[1] = savemsg_start;
++			ptrs[2] = savemsg_cur;
++			ptrs[0] = SAVEMSG_MAGIC;
++			if (savemsg_full)
++				return;
++		}
++	}
++}
++
++static struct console savemsg_console = {
++	.name	= "savemsg",
++	.write	= savemsg_write,
++	.flags	= CON_PRINTBUFFER | CON_ENABLED | CON_ANYTIME,
++	.index	= -1,
++};
++
++static int __init savemsg_first_setup(char *s)
++{
++	savemsg_first = true;
++	return 0;
++}
++early_param("savemsg_first", savemsg_first_setup);
++
++static int __init savemsg_init(void)
++{
++	if (!of_machine_is_compatible("amazon,celeste"))
++		return 0;
++	savemsg_base = phys_to_virt(SAVEMSG_BASE);
++	memset(savemsg_base, 0, SAVEMSG_SIZE);
++	register_console(&savemsg_console);
++	return 0;
++}
++console_initcall(savemsg_init);

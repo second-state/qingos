@@ -10,7 +10,7 @@
 - 装新版、看日志、重启也能走 Wi‑Fi：
   - 日志：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|days|YYYY-MM-DD|state] [词]`，只读。`prev` 是上次开机的，`days` 列出按天存的日志，`state` 是远程处理器、驱动、声卡、网卡的快照。
   - 在线升级：`scripts/ota-pack.sh` 出包，Mac 上 `python3 -m http.server` 递出去，控制台 `/api/ota` 再 `/api/reboot`。
-- 内核是 `qualcomm-linux/kernel` 的 `qcom-7.2`。
+- 内核是主线 7.3 加 `patches/`（11-28 从 `qcom-7.2` 换的，ADR 0059）。**还没上板**：上板顺序和退回在 README.md「换到主线以后上板验」。板子上现在跑的还是 `qcom-7.2` 出的镜像。
 - 声音：载板的 Line out 能放，耳麦口录不到（先放着）。录音和摄像头用 M5 Atom，声卡按名字写 `qatom,0`。
 - 不可逆的确认：`[console] keys = true`，控制台网页的 A/B/C 算实体键。
 - 出厂系统里放文件用 /home/arduino/qing。`/etc/sudoers.d/qing` 让 arduino 免密码跑 install.sh 和 reboot（dragon 同意的）。

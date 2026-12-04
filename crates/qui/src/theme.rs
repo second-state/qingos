@@ -110,6 +110,10 @@ pub struct Theme {
     pub font_text: Font,
     pub font_title: Font,
     pub font_number: Font,
+    /// 字重：不加粗的字（正文、行）和加粗的字（标题、按钮）。100 到 900。默认 400、700。
+    /// 写了粗细的字（`TextStyle::weight`）不跟它。
+    pub weight_text: u16,
+    pub weight_title: u16,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
     /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
@@ -148,6 +152,8 @@ impl Theme {
         font_text: Font::Sans,
         font_title: Font::Sans,
         font_number: Font::Display,
+        weight_text: 400,
+        weight_title: 700,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
         pixel: false,
     };
@@ -178,9 +184,34 @@ impl Theme {
         font_text: Font::Sans,
         font_title: Font::Sans,
         font_number: Font::Display,
+        weight_text: 400,
+        weight_title: 700,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
         pixel: false,
     };
+
+    /// 深色的那套（ADR 0017 第 2 条「夜里：上面的颜色再给一套」）：颜色换成 iOS 深色模式的系统色，别的照这套。
+    /// 镜像在 `[screen.theme.dark]` 里按名字再换。强调色不用 iOS 深色的 0A84FF：白字在上面对比度不到 4.5。
+    pub fn dark(&self) -> Theme {
+        Theme {
+            paper: Color::rgb(0x00, 0x00, 0x00),
+            card: Color::rgb(0x1C, 0x1C, 0x1E),
+            ink: Color::rgb(0xF2, 0xF2, 0xF7),
+            ink2: Color::rgb(0x98, 0x98, 0x9F),
+            ink3: Color::rgb(0x6C, 0x6C, 0x70),
+            hi: Color::rgb(0x3A, 0x3A, 0x3C),
+            lo: Color::rgb(0x2C, 0x2C, 0x2E),
+            accent: Color::rgb(0x00, 0x71, 0xE3),
+            accent_ink: Color::rgb(0xFF, 0xFF, 0xFF),
+            blue: Color::rgb(0x0A, 0x84, 0xFF),
+            green: Color::rgb(0x30, 0xD1, 0x58),
+            red: Color::rgb(0xFF, 0x45, 0x3A),
+            orange: Color::rgb(0xFF, 0x9F, 0x0A),
+            purple: Color::rgb(0xBF, 0x5A, 0xF2),
+            line: Color::rgb(0x38, 0x38, 0x3A),
+            ..*self
+        }
+    }
 
     /// 按名字换一个值。颜色写 "#rrggbb"，尺寸写数，画法和字体写名字。
     /// 名字不认识或值不对就不换，返回 false。
@@ -228,6 +259,10 @@ impl Theme {
                     "frost" => CardLook::Frost,
                     _ => return false,
                 }
+            }
+            "weight_text" | "weight_title" => {
+                let Some(w) = value.trim().parse::<u16>().ok().filter(|w| (100..=900).contains(w)) else { return false };
+                *if name == "weight_text" { &mut self.weight_text } else { &mut self.weight_title } = w;
             }
             "font_text" | "font_title" | "font_number" => {
                 let Some(f) = Font::named(value) else { return false };
@@ -288,8 +323,12 @@ impl Theme {
     /// 查底线（ADR 0017 第 5 条）：字和底的对比度不低于 4.5:1，最小的字不小于 `min_size`。
     /// 不合格的值退回默认值。返回每一处退回的说明。
     pub fn check(&mut self, min_size: f32) -> Vec<String> {
+        self.check_against(min_size, Theme::DEFAULT)
+    }
+
+    /// 和 `check` 一样，颜色不合格退回 `d` 的。深色那套退回默认的深色。
+    pub fn check_against(&mut self, min_size: f32, d: Theme) -> Vec<String> {
         let mut out = Vec::new();
-        let d = Theme::DEFAULT;
         for (fg, bg) in [("ink", "paper"), ("ink", "card"), ("accent_ink", "accent")] {
             let (f, b) = (self.color(fg).unwrap(), self.color(bg).unwrap());
             let r = contrast(f, b);
@@ -330,14 +369,28 @@ impl Default for Theme {
     }
 }
 
-static THEME: std::sync::RwLock<Theme> = std::sync::RwLock::new(Theme::DEFAULT);
+/// 浅色、深色两套，和现在用哪套（外观，qscreen 按设置换）。
+static THEME: std::sync::RwLock<(Theme, Option<Theme>)> = std::sync::RwLock::new((Theme::DEFAULT, None));
+static DARK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// 换整套。开屏前调一次；测试里也能换回去。
+/// 换整套（浅色的）。深色的跟着它换成 `Theme::dark`。开屏前调一次；测试里也能换回去。
 pub fn set(t: Theme) {
-    *THEME.write().unwrap() = t;
+    *THEME.write().unwrap() = (t, None);
+}
+/// 换深色的那套。在 `set` 之后调。
+pub fn set_dark_theme(t: Theme) {
+    THEME.write().unwrap().1 = Some(t);
+}
+/// 用深色的那套画（true）还是浅色的。
+pub fn set_dark(on: bool) {
+    DARK.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+pub fn is_dark() -> bool {
+    DARK.load(std::sync::atomic::Ordering::Relaxed)
 }
 pub fn current() -> Theme {
-    *THEME.read().unwrap()
+    let (light, dark) = *THEME.read().unwrap();
+    if is_dark() { dark.unwrap_or_else(|| light.dark()) } else { light }
 }
 
 pub fn paper() -> Color {
@@ -400,6 +453,14 @@ pub fn radius() -> f32 {
 }
 pub fn radius_s() -> f32 {
     current().radius_s
+}
+/// 胶囊形的圆角。主题把圆角定成 0（直角的产品）时，胶囊也是直角。
+pub fn pill_r() -> f32 {
+    if current().radius <= 0.0 {
+        0.0
+    } else {
+        999.0
+    }
 }
 pub fn radius_b() -> f32 {
     current().radius_b
@@ -477,6 +538,29 @@ mod tests {
     #[test]
     fn default_passes_the_floor() {
         assert!(Theme::DEFAULT.clone().check(14.0).is_empty());
+        let d = Theme::DEFAULT.dark();
+        assert!(d.clone().check_against(14.0, d).is_empty());
+    }
+
+    #[test]
+    fn weights_by_name() {
+        let mut t = Theme::DEFAULT;
+        assert!(t.put("weight_text", "500"));
+        assert!(t.put("weight_title", "800"));
+        assert_eq!((t.weight_text, t.weight_title), (500, 800));
+        assert!(!t.put("weight_text", "1000"));
+        assert!(!t.put("weight_title", "bold"));
+        assert_eq!(t.weight_text, 500);
+    }
+
+    #[test]
+    fn dark_keeps_shape_and_changes_colors() {
+        let mut t = Theme::DEFAULT;
+        t.put("radius", "6");
+        let d = t.dark();
+        assert_eq!(d.radius, 6.0);
+        assert_ne!(d.paper, t.paper);
+        assert!(contrast(d.ink, d.paper) >= 4.5 && contrast(d.ink, d.card) >= 4.5);
     }
 
     #[test]

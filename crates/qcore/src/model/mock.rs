@@ -242,6 +242,7 @@ mod tests {
                 .collect(),
             settings: vec![],
             briefing,
+            page: None,
         }
     }
 

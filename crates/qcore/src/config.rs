@@ -213,6 +213,8 @@ pub struct AppSection {
     /// 整屏页交哪种画面：空的是 240×160 的调色板画面；"640x480" 是真彩（RGB565），系统不放大（docs/adr/0036）。
     /// 只能和 screen = "full" 一起写。
     pub frame: String,
+    /// 画布（docs/adr/0058）：这个 app 在系统给的框里自己画（家的版面里、问话屏的角色框）。要写 rate_hz，不能和 screen = "full" 一起写。
+    pub canvas: bool,
     /// 封面：整屏 app 在家上的那张图，相对 app 目录的 PNG（比如 "assets/cover.png"）。空的是没有，家上写名字。
     /// 像素画法里照原样的点放大，不糊（ADR 0033）。
     pub cover: String,
@@ -220,6 +222,9 @@ pub struct AppSection {
     pub stick: String,
     /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
     pub events: Vec<String>,
+    /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
+    /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
+    pub files: Vec<String>,
     /// 主动推卡的上限（每小时）。
     pub pushes_per_hour: u32,
 }
@@ -250,9 +255,11 @@ impl Default for AppSection {
             kind: String::new(),
             screen: String::new(),
             frame: String::new(),
+            canvas: false,
             cover: String::new(),
             stick: String::new(),
             events: vec![],
+            files: vec![],
             pushes_per_hour: 6,
         }
     }
@@ -283,6 +290,9 @@ impl AppManifest {
         }
         if a.rate_hz > 200 {
             anyhow::bail!("{}：rate_hz 最多 200", path.display());
+        }
+        if a.canvas && (a.rate_hz == 0 || a.screen == "full") {
+            anyhow::bail!("{}：写了 canvas 就要写 rate_hz，也不能是整屏页", path.display());
         }
         if a.listen != 0 && a.listen < 1024 {
             anyhow::bail!("{}：listen 要 1024 以上", path.display());
@@ -326,10 +336,15 @@ impl AppManifest {
                 );
             }
         }
+        for f in &a.files {
+            if f.is_empty() || f.len() > 8 || !f.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
+                anyhow::bail!("{}：files 里写扩展名，小写字母和数字，不带点，比如 \"epub\"（写的是 {f:?}）", path.display());
+            }
+        }
         let mut m = m;
         for l in m.layouts.iter_mut() {
-            if let Some(d) = &l.design {
-                l.design = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
+            if let Some(d) = &l.coords {
+                l.coords = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
             }
             l.check().with_context(|| format!("{}：[layout]", path.display()))?;
         }
@@ -362,6 +377,7 @@ impl AppManifest {
             rate_hz: a.rate_hz,
             screen: a.screen.clone(),
             frame: a.frame.clone(),
+            canvas: a.canvas,
             stick: a.stick.clone(),
             uid: None,
             env: Default::default(),
@@ -414,6 +430,23 @@ mod app_scan_tests {
             write(bad);
             assert!(AppManifest::load(&dir).is_err(), "{bad}");
         }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// 清单的 files（ADR 0061）：扩展名，小写，不带点。写错了装不上，不是悄悄不收。
+    #[test]
+    fn files_are_plain_extensions() {
+        let dir = std::env::temp_dir().join(format!("qing-files-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |files: &str| std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"t\"\ncommand = \"t.cwasm\"\nfiles = {files}\n")).unwrap();
+        write("[\"epub\", \"txt\", \"mp3\"]");
+        assert_eq!(AppManifest::load(&dir).unwrap().app.files, ["epub", "txt", "mp3"]);
+        for bad in ["[\".epub\"]", "[\"EPUB\"]", "[\"\"]", "[\"*\"]", "[\"a/b\"]", "[\"verylongext\"]"] {
+            write(bad);
+            assert!(AppManifest::load(&dir).is_err(), "{bad}");
+        }
+        std::fs::write(dir.join("app.toml"), "[app]\nname = \"t\"\ncommand = \"t.cwasm\"\n").unwrap();
+        assert!(AppManifest::load(&dir).unwrap().app.files.is_empty(), "没写就是不收");
         std::fs::remove_dir_all(&dir).ok();
     }
 
@@ -700,6 +733,9 @@ pub struct CapProcess {
     /// 清单的 frame："640x480" 是真彩画面（docs/adr/0036），空的是 240×160。屏放不下的机型上起不来。
     #[serde(default)]
     pub frame: String,
+    /// 清单的 canvas：在系统给的框里自己画（docs/adr/0058）。只给 wasm app。
+    #[serde(default)]
+    pub canvas: bool,
     /// 收摇杆（清单的 stick）：人看到的名字，空的是不收。
     #[serde(default)]
     pub stick: String,
@@ -1050,7 +1086,23 @@ impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("读不到配置 {}", path.display()))?;
-        let cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+        // 版面按坐标摆：文件相对这份配置所在的目录，读进来（产品的首屏，image/build.sh 把文件拷在 /etc 下）。
+        if let Some(l) = cfg.screen.layout.as_mut() {
+            if let Some(c) = &l.coords {
+                let base = path.parent().unwrap_or(Path::new("."));
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.layout]", path.display()))?);
+            }
+            l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
+        }
+        // 睡着时的那一幅：和版面一样的写法。
+        if let Some(l) = cfg.screen.asleep.as_mut() {
+            if let Some(c) = &l.coords {
+                let base = path.parent().unwrap_or(Path::new("."));
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.asleep]", path.display()))?);
+            }
+            l.check().with_context(|| format!("{}：[screen.asleep]", path.display()))?;
+        }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
             anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
         }
@@ -1179,8 +1231,6 @@ pub struct ConsoleCfg {
     pub listen: String,
     /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
     pub code: String,
-    /// 开发者模式下的口令，盖过 `code`。空着就不盖。
-    pub dev_code: String,
     /// 网页上的三个键算不算实体键。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
 }
@@ -1191,7 +1241,6 @@ impl Default for ConsoleCfg {
             enabled: true,
             listen: "0.0.0.0:8080".into(),
             code: String::new(),
-            dev_code: String::new(),
             keys: false,
         }
     }
@@ -1257,6 +1306,13 @@ pub struct ScreenCfg {
     /// 屏转几度用：0 / 90 / 180 / 270。竖的面板（800×1280）横着用写 90 或 270，画面和触摸都在用户态转。
     /// 硬件转不了（QCM2290 没有旋转器），所以在这里转。
     pub rotate: u32,
+    /// 面板的种类：空着是普通的屏；"epaper" 是电子纸。电子纸只交变了的矩形，不画转圈、闪动这些会动的东西，默认用黑白灰的主题。
+    /// 电子纸的面板横着扫、要竖着用时，`rotate` 写 90 或 270，面板是横的也照转。
+    pub panel: String,
+    /// 电子纸：隔几次大的局部刷新做一次整屏刷新。0 是不做。
+    pub full_every: u32,
+    /// 触摸屏转几度才和画面对上。不写就和 `rotate` 一样（触摸屏和面板同一个方向）。
+    pub touch_rotate: Option<u32>,
     /// 家上画什么：空着是通用家或版面；"full" 是跑着的整屏 app 的列表（ADR 0031，机型 game）。
     pub home: String,
     /// 实体键的键码（ADR 0030）：名字 → evdev 键码，盖过 qscreen 里默认的那张表。
@@ -1264,34 +1320,63 @@ pub struct ScreenCfg {
     pub keys: std::collections::BTreeMap<String, Vec<u16>>,
     /// 画不画「家 / 卡流 / 设置」那排入口。false：不画，设置在家的最下面一行（机型 game，屏矮）。
     pub tabs: bool,
+    /// 系统的出口（ADR 0062 第 6 条）：不要系统栏的页上，人怎么叫出系统栏。
+    /// "top"：点屏最上面的一条（只有触摸屏的设备）。空着：菜单键。两样都没有的设备不给不要系统栏的页。
+    pub exit: String,
+    /// 状态栏能不能点。能点时点了进设置。归产品定。
+    pub status_tap: bool,
+    /// 家上画不画状态栏（钟、电量、网络）。按坐标摆满屏的家默认不画。
+    pub status_bar: bool,
+    /// 多少秒没人碰屏就回家。0 是不回（读书的设备）。
+    pub idle_home_secs: u64,
+    /// 家上「睡着时」画什么：坐标文件（和 `[screen.layout] coords` 一样的写法）。不写就没有睡着的画面。
+    pub asleep: Option<crate::layout::Layout>,
+    /// 多少秒没人碰屏就睡着（画 `asleep`，屏不再刷）。0 是不睡。
+    pub asleep_secs: u64,
+    /// 默认的 app：这台设备平时用的那一个（读书的设备上是读书的 app）。设置的 app 那页给它标「默认」。
+    pub default_app: String,
     /// 设置首页列哪几项：system、wifi、place、model、agents、perms、memory、apps、screen，顺序固定。空着全列。
     pub settings: Vec<String>,
     /// 系统页画不画「出厂系统」：板子上留着出厂的系统才有用（UNO Q 有）。
     pub factory: bool,
+    /// 问话屏的角色框（docs/adr/0058 第 8 条）：`[screen.character] app = "oraki"`。写成子表，产品配置才加得上（机型写了 [screen]）。
+    pub character: CharacterCfg,
+}
+
+/// 问话屏的角色框给哪个 app 画。要是清单写了 canvas 的 app。空的是没有角色框。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct CharacterCfg {
+    pub app: String,
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
 /// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
-/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）。
+/// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）；
+/// weight_text、weight_title（字重，100 到 900）。
+/// 外观（ADR 0017 补记）：appearance = light / dark / auto（auto：免打扰时段用深色），设置里存的优先；
+/// 深色那套的颜色写在 `[screen.theme.dark]` 里，名字同上，没写的用 iOS 深色模式的系统色。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(transparent)]
 pub struct ThemeCfg(pub std::collections::BTreeMap<String, toml::Value>);
 
 impl ThemeCfg {
-    /// 名字和值，值都换成字。
-    pub fn pairs(&self) -> Vec<(&str, String)> {
-        self.0
-            .iter()
-            .map(|(k, v)| {
-                let v = match v {
-                    toml::Value::String(s) => s.clone(),
-                    other => other.to_string(),
-                };
-                (k.as_str(), v)
-            })
-            .collect()
+    /// 名字和值，值都换成字。`[screen.theme.dark]` 里的名字前面加 "dark."。
+    pub fn pairs(&self) -> Vec<(String, String)> {
+        let text = |v: &toml::Value| match v {
+            toml::Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        let mut out = Vec::new();
+        for (k, v) in &self.0 {
+            match v {
+                toml::Value::Table(t) => out.extend(t.iter().map(|(k2, v2)| (format!("{k}.{k2}"), text(v2)))),
+                _ => out.push((k.clone(), text(v))),
+            }
+        }
+        out
     }
 }
 
@@ -1300,18 +1385,29 @@ impl Default for ScreenCfg {
         ScreenCfg {
             enabled: false,
             device: "/dev/dri/card0".into(),
-            // 整个字体目录：黑体、等宽之外，设计稿用的宋、楷、手写、大数字也在里面。
+            // 整个字体目录：黑体、等宽之外，坐标用的宋、楷、手写、大数字也在里面。
             fonts: vec!["/usr/share/qing/fonts".into()],
             form: "desk".into(),
             front_secs: 45,
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,
+            panel: String::new(),
+            full_every: 8,
+            touch_rotate: None,
             home: String::new(),
             keys: Default::default(),
             tabs: true,
+            exit: String::new(),
+            status_tap: false,
+            status_bar: false,
+            idle_home_secs: 60,
+            asleep: None,
+            asleep_secs: 0,
+            default_app: String::new(),
             settings: Vec::new(),
             factory: true,
+            character: CharacterCfg::default(),
         }
     }
 }
@@ -1319,6 +1415,26 @@ impl Default for ScreenCfg {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 产品的首屏写在 qing.toml：坐标文件相对 qing.toml，夜里那份也是，图在坐标文件旁边的 assets/。
+    #[test]
+    fn product_layout_coords_load_beside_config() {
+        let dir = std::env::temp_dir().join(format!("qing-coords-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home/assets")).unwrap();
+        std::fs::write(dir.join("home/home.toml"), "night = \"home/night.toml\"\n[[item]]\nat = [0, 0, 10, 10]\nimage = \"asset:a.png\"\n").unwrap();
+        std::fs::write(dir.join("home/night.toml"), "[[item]]\nat = [0, 0, 10, 10]\ntext = \"夜\"\n").unwrap();
+        std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"reminders:next\"]\ncoords = \"home/home.toml\"\n").unwrap();
+        let cfg = Config::load(&dir.join("qing.toml")).unwrap();
+        let l = cfg.screen.layout.unwrap();
+        let d = l.coords.as_ref().and_then(|c| c.get()).expect("读进来了");
+        assert_eq!(d.assets.as_deref(), Some(dir.join("home/assets").to_string_lossy().as_ref()));
+        assert!(d.night.is_some());
+        // 文件不在：开不了机前就说清楚
+        std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"a:b\"]\ncoords = \"home/none.toml\"\n").unwrap();
+        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("读不了坐标文件"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn quiet_hours_wrap_midnight() {

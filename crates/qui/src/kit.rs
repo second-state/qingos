@@ -118,7 +118,7 @@ pub fn status_icons(wifi: bool, model: bool, sound: bool, battery: Option<f32>) 
 pub fn pill(dot: Color, text: &str, _sunk: bool) -> El {
     El::boxed(
         Surface::None,
-        999.0,
+        crate::theme::pill_r(),
         El::row(vec![
             El::Dot { color: dot, d: 14.0 },
             El::Space(12.0, 0.0),
@@ -178,7 +178,7 @@ pub fn toggle(id: u32, on: bool) -> El {
 
 /// 凹进去的小标签：角标、风险档。
 pub fn tag(text: &str, color: Color) -> El {
-    El::boxed(Surface::Well, 999.0, El::text(text, TextStyle::new(fs_tiny(), color).bold().leading(1.0)))
+    El::boxed(Surface::Well, crate::theme::pill_r(), El::text(text, TextStyle::new(fs_tiny(), color).bold().leading(1.0)))
         .pad(Edges::xy(12.0, 6.0))
 }
 
@@ -462,7 +462,7 @@ pub fn nav_row_tile(id: u32, glyph: crate::Glyph, tile: Option<Color>, title: &s
 
 /// 回上一页：一个圆钮，里面一个箭头（照 iOS）。`_text` 不再画：上一页叫什么，屏上标题旁边的小字有。
 pub fn back(id: u32, _text: &str) -> El {
-    El::boxed(Surface::Raise, 999.0, El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 30.0, color: ink() })
+    El::boxed(Surface::Raise, crate::theme::pill_r(), El::Icon { icon: crate::Icon::Glyph(crate::Glyph::Back), d: 30.0, color: ink() })
         .w(Len::Px(64.0))
         .h(Len::Px(64.0))
         .main(Main::Center)
@@ -494,8 +494,9 @@ pub fn mark(d: f32, color: Color) -> El {
 pub fn top_bar(clock: &str, date: &str, middle: Option<El>, status: El) -> El {
     let mut left = vec![El::text(clock, TextStyle::new(fs_px(30.0), ink()).mono().weight(600).leading(1.0).nowrap())];
     // 像素画法的屏窄（360 点宽）：放不下日期，只留钟。
+    // 日期放不下（中间有入口、主题把字放大了）就截短，后面加省略号，不压到入口上。
     if !crate::theme::current().pixel {
-        left.extend([El::Space(16.0, 0.0), El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap())]);
+        left.extend([El::Space(16.0, 0.0), El::text(date, TextStyle::new(fs_meta(), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0))]);
     }
     let left = El::row(left)
     .w(Len::Fill(1.0))
@@ -525,10 +526,10 @@ pub fn tab_bar(items: &[(u32, crate::Glyph, &str, bool)]) -> El {
             ])
             .w(Len::Px(if pixel { 72.0 } else { 96.0 }));
             let on_fill = if pixel { Surface::Solid(hi()) } else { Surface::Solid(accent().with_alpha(26)) };
-            El::boxed(if *on { on_fill } else { Surface::None }, 999.0, inner).pad(Edges::xy(12.0, 10.0)).id(*id)
+            El::boxed(if *on { on_fill } else { Surface::None }, crate::theme::pill_r(), inner).pad(Edges::xy(12.0, 10.0)).id(*id)
         })
         .collect();
-    let bar = El::boxed(Surface::None, 999.0, El::row(cells).gap(4.0).w(Len::Fit)).pad(Edges::all(8.0)).w(Len::Fit);
+    let bar = El::boxed(Surface::None, crate::theme::pill_r(), El::row(cells).gap(4.0).w(Len::Fit)).pad(Edges::all(8.0)).w(Len::Fit);
     if pixel {
         return bar.paint(Some(crate::Fill::Solid(card())), None, None, 0.0);
     }
@@ -615,6 +616,17 @@ pub fn key_cap(id: u32, label: &str, w: f32, h: f32, down: bool, small: bool) ->
         .id(id)
 }
 
+/// 画图标的功能键（退格）：灰的底，图标和字一样的颜色。
+pub fn key_glyph(id: u32, g: crate::Glyph, w: f32, h: f32) -> El {
+    let surface = if press() == Press::Raise { Surface::Raise } else { Surface::Tint(lo()) };
+    El::boxed(surface, radius_s() * 0.75, El::Icon { icon: crate::Icon::Glyph(g), d: 30.0, color: ink() })
+        .w(Len::Fill(w))
+        .h(Len::Px(h))
+        .main(Main::Center)
+        .cross(Cross::Center)
+        .id(id)
+}
+
 /// 整块键盘：数字一行，三行字母（或符号），底下一行。`id` 给每个键一个号。
 pub fn keyboard(shift: bool, symbols: bool, id: &mut dyn FnMut(Key) -> u32) -> El {
     keyboard_labeled(shift, symbols, ("空格", "完成"), id)
@@ -645,12 +657,12 @@ pub fn keyboard_sized(shift: bool, symbols: bool, labels: (&str, &str), key_h: f
     let digits = chars("1234567890", false, id);
     let r1 = chars(rows[0], upper, id);
     let r2 = chars(rows[1], upper, id);
-    // 点阵字里没有 ⇧ 和 ⌫（键帽是空的）：像素主题写 aA 和 Del。
+    // 点阵字里没有 ⇧（键帽是空的）：像素主题写 aA。删除键是画的图形，不靠字。
     let pixel = crate::theme::current().pixel;
     let shift_label = if pixel { "aA" } else { "⇧" };
     let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { shift_label }, 1.5, h, shift && !symbols, true)];
     r3.extend(chars(rows[2], upper, id));
-    r3.push(key_cap(id(Key::Backspace), if pixel { "Del" } else { "⌫" }, 1.5, h, false, true));
+    r3.push(key_glyph(id(Key::Backspace), crate::Glyph::Erase, 1.5, h));
     // 符号层第三行有 . 和 /，底行这两格换成 ! 和 ^：三层合起来打得出全部可打印的 ASCII（Wi‑Fi 密码要）。
     let (left, right) = if symbols { ('!', '^') } else { ('.', '/') };
     let r4 = vec![

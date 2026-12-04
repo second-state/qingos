@@ -1,0 +1,1774 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Long Zhi <longzhi@gmail.com>
+Date: Tue, 24 Nov 2026 09:40:38 +0800
+Subject: [PATCH 20/22] drm/spacemit: add minimal K1 DPU and MIPI DSI host
+ drivers
+
+Add drivers for the display path of the SpacemiT K1 that ends in a MIPI
+DSI panel.
+
+The DSI host descends from the one in Marvell PXA/MMP SoCs: the register
+names and offsets match drivers/video/fbdev/mmp/hw/mmp_ctrl.h, with the
+D-PHY block moved. Packets are built by software, with ECC and CRC. The
+driver supports video mode and commands in low power mode, and reads.
+
+The DPU is an earlier generation of the Saturn DPU that the K3 display
+series drives. The register layout differs. This driver programs one
+pipeline with direct register writes, the way the vendor boot loader does:
+one layer, one composer, the output control block. No command list, no
+DPU MMU, no scaling.
+
+The register layout and the values come from the vendor kernel and boot
+loader. The code is new.
+
+Not tested on hardware. Not for upstream in this form: one patch for two
+drivers and two bindings, and the DPU has to become a variant of the K3
+driver once that is merged.
+
+Assisted-by: LLM
+---
+ .../bindings/display/spacemit,k1-dpu.yaml     |  78 ++
+ .../bindings/display/spacemit,k1-dsi.yaml     | 104 +++
+ drivers/gpu/drm/Kconfig                       |   2 +
+ drivers/gpu/drm/Makefile                      |   1 +
+ drivers/gpu/drm/spacemit/Kconfig              |  29 +
+ drivers/gpu/drm/spacemit/Makefile             |   4 +
+ drivers/gpu/drm/spacemit/spacemit-k1-dpu.c    | 596 +++++++++++++
+ drivers/gpu/drm/spacemit/spacemit-k1-dsi.c    | 844 ++++++++++++++++++
+ 8 files changed, 1658 insertions(+)
+ create mode 100644 Documentation/devicetree/bindings/display/spacemit,k1-dpu.yaml
+ create mode 100644 Documentation/devicetree/bindings/display/spacemit,k1-dsi.yaml
+ create mode 100644 drivers/gpu/drm/spacemit/Kconfig
+ create mode 100644 drivers/gpu/drm/spacemit/Makefile
+ create mode 100644 drivers/gpu/drm/spacemit/spacemit-k1-dpu.c
+ create mode 100644 drivers/gpu/drm/spacemit/spacemit-k1-dsi.c
+
+diff --git a/Documentation/devicetree/bindings/display/spacemit,k1-dpu.yaml b/Documentation/devicetree/bindings/display/spacemit,k1-dpu.yaml
+new file mode 100644
+index 000000000..6cb48c919
+--- /dev/null
++++ b/Documentation/devicetree/bindings/display/spacemit,k1-dpu.yaml
+@@ -0,0 +1,78 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/display/spacemit,k1-dpu.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: SpacemiT K1 display processing unit
++
++maintainers:
++  - Long Zhi <longzhi@gmail.com>
++
++description:
++  The display processing unit of the SpacemiT K1 reads layers from memory,
++  composes them and generates the display timing. This binding describes the
++  instance whose output goes to the MIPI DSI host.
++
++properties:
++  compatible:
++    const: spacemit,k1-dpu
++
++  reg:
++    maxItems: 1
++
++  interrupts:
++    maxItems: 1
++
++  clocks:
++    items:
++      - description: pixel clock
++      - description: core clock
++      - description: bus clock
++
++  clock-names:
++    items:
++      - const: pixel
++      - const: core
++      - const: bus
++
++  resets:
++    items:
++      - description: core clock domain reset
++      - description: bus clock domain reset
++
++  port:
++    $ref: /schemas/graph.yaml#/properties/port
++    description: output to the MIPI DSI host
++
++required:
++  - compatible
++  - reg
++  - interrupts
++  - clocks
++  - clock-names
++  - resets
++  - port
++
++additionalProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/spacemit,k1-syscon.h>
++
++    display-controller@c0340000 {
++        compatible = "spacemit,k1-dpu";
++        reg = <0xc0340000 0x2a000>;
++        interrupts = <90>;
++        clocks = <&syscon_apmu CLK_DPU_PXCLK>, <&syscon_apmu CLK_DPU_MCLK>,
++                 <&syscon_apmu CLK_DPU_HCLK>;
++        clock-names = "pixel", "core", "bus";
++        resets = <&syscon_apmu RESET_DPU_MCLK>,
++                 <&syscon_apmu RESET_DPU_HCLK>;
++
++        port {
++            endpoint {
++                remote-endpoint = <&dsi_in>;
++            };
++        };
++    };
+diff --git a/Documentation/devicetree/bindings/display/spacemit,k1-dsi.yaml b/Documentation/devicetree/bindings/display/spacemit,k1-dsi.yaml
+new file mode 100644
+index 000000000..c44246dee
+--- /dev/null
++++ b/Documentation/devicetree/bindings/display/spacemit,k1-dsi.yaml
+@@ -0,0 +1,104 @@
++# SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
++%YAML 1.2
++---
++$id: http://devicetree.org/schemas/display/spacemit,k1-dsi.yaml#
++$schema: http://devicetree.org/meta-schemas/core.yaml#
++
++title: SpacemiT K1 MIPI DSI host
++
++maintainers:
++  - Long Zhi <longzhi@gmail.com>
++
++allOf:
++  - $ref: dsi-controller.yaml#
++
++properties:
++  compatible:
++    const: spacemit,k1-dsi
++
++  reg:
++    minItems: 1
++    items:
++      - description: DSI host and D-PHY registers
++      - description: DSI online control registers
++
++  interrupts:
++    maxItems: 1
++
++  clocks:
++    items:
++      - description: D-PHY bit clock
++      - description: escape clock
++
++  clock-names:
++    items:
++      - const: bit
++      - const: esc
++
++  resets:
++    items:
++      - description: DSI host reset
++      - description: escape clock domain reset
++
++  ports:
++    $ref: /schemas/graph.yaml#/properties/ports
++
++    properties:
++      port@0:
++        $ref: /schemas/graph.yaml#/properties/port
++        description: input from the display processing unit
++
++      port@1:
++        $ref: /schemas/graph.yaml#/properties/port
++        description: output to the panel
++
++    required:
++      - port@0
++      - port@1
++
++required:
++  - compatible
++  - reg
++  - interrupts
++  - clocks
++  - clock-names
++  - resets
++  - ports
++
++unevaluatedProperties: false
++
++examples:
++  - |
++    #include <dt-bindings/clock/spacemit,k1-syscon.h>
++
++    dsi@d421a800 {
++        compatible = "spacemit,k1-dsi";
++        reg = <0xd421a800 0x200>, <0xd421a1a8 0x14>;
++        interrupts = <95>;
++        clocks = <&syscon_apmu CLK_DPU_BIT>, <&syscon_apmu CLK_DPU_ESC>;
++        clock-names = "bit", "esc";
++        resets = <&syscon_apmu RESET_MIPI>, <&syscon_apmu RESET_DPU_ESC>;
++        #address-cells = <1>;
++        #size-cells = <0>;
++
++        ports {
++            #address-cells = <1>;
++            #size-cells = <0>;
++
++            port@0 {
++                reg = <0>;
++
++                endpoint {
++                    remote-endpoint = <&dpu_out>;
++                };
++            };
++
++            port@1 {
++                reg = <1>;
++
++                endpoint {
++                    remote-endpoint = <&panel_in>;
++                };
++            };
++        };
++    };
+diff --git a/drivers/gpu/drm/Kconfig b/drivers/gpu/drm/Kconfig
+index 323422861..a9cffe2a4 100644
+--- a/drivers/gpu/drm/Kconfig
++++ b/drivers/gpu/drm/Kconfig
+@@ -342,6 +342,8 @@ source "drivers/gpu/drm/rockchip/Kconfig"
+ source "drivers/gpu/drm/sitronix/Kconfig"
+ source "drivers/gpu/drm/solomon/Kconfig"
+ source "drivers/gpu/drm/sprd/Kconfig"
++
++source "drivers/gpu/drm/spacemit/Kconfig"
+ source "drivers/gpu/drm/sti/Kconfig"
+ source "drivers/gpu/drm/stm/Kconfig"
+ source "drivers/gpu/drm/sun4i/Kconfig"
+diff --git a/drivers/gpu/drm/Makefile b/drivers/gpu/drm/Makefile
+index e635fcffd..7f017396c 100644
+--- a/drivers/gpu/drm/Makefile
++++ b/drivers/gpu/drm/Makefile
+@@ -235,6 +235,7 @@ obj-$(CONFIG_DRM_HYPERV) += hyperv/
+ obj-y			+= sitronix/
+ obj-y			+= solomon/
+ obj-$(CONFIG_DRM_SPRD) += sprd/
++obj-y += spacemit/
+ obj-$(CONFIG_DRM_LOONGSON) += loongson/
+ obj-$(CONFIG_DRM_POWERVR) += imagination/
+ obj-$(CONFIG_DRM_VERISILICON_DC) += verisilicon/
+diff --git a/drivers/gpu/drm/spacemit/Kconfig b/drivers/gpu/drm/spacemit/Kconfig
+new file mode 100644
+index 000000000..7dd3e62fe
+--- /dev/null
++++ b/drivers/gpu/drm/spacemit/Kconfig
+@@ -0,0 +1,29 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++config DRM_SPACEMIT_K1_DPU
++	tristate "SpacemiT K1 display processing unit"
++	depends on ARCH_SPACEMIT || COMPILE_TEST
++	depends on DRM && OF
++	select DRM_KMS_HELPER
++	select DRM_GEM_DMA_HELPER
++	select DRM_CLIENT_SELECTION
++	select DRM_DISPLAY_HELPER
++	select DRM_BRIDGE_CONNECTOR
++	help
++	  Say Y here to enable the minimal KMS driver for the display
++	  processing unit of the SpacemiT K1 SoC. It drives one pipeline
++	  with one plane, which is enough for a panel on the MIPI DSI
++	  output.
++
++config DRM_SPACEMIT_K1_DSI
++	tristate "SpacemiT K1 MIPI DSI host"
++	depends on ARCH_SPACEMIT || COMPILE_TEST
++	depends on DRM && OF
++	select DRM_MIPI_DSI
++	select DRM_KMS_HELPER
++	select DRM_PANEL_BRIDGE
++	select CRC_CCITT
++	help
++	  Say Y here to enable the MIPI DSI host of the SpacemiT K1 SoC.
++	  The driver supports panels in video mode and sends commands in
++	  low power mode.
+diff --git a/drivers/gpu/drm/spacemit/Makefile b/drivers/gpu/drm/spacemit/Makefile
+new file mode 100644
+index 000000000..214f92399
+--- /dev/null
++++ b/drivers/gpu/drm/spacemit/Makefile
+@@ -0,0 +1,4 @@
++# SPDX-License-Identifier: GPL-2.0-only
++
++obj-$(CONFIG_DRM_SPACEMIT_K1_DPU) += spacemit-k1-dpu.o
++obj-$(CONFIG_DRM_SPACEMIT_K1_DSI) += spacemit-k1-dsi.o
+diff --git a/drivers/gpu/drm/spacemit/spacemit-k1-dpu.c b/drivers/gpu/drm/spacemit/spacemit-k1-dpu.c
+new file mode 100644
+index 000000000..a5fc9d41b
+--- /dev/null
++++ b/drivers/gpu/drm/spacemit/spacemit-k1-dpu.c
+@@ -0,0 +1,600 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * SpacemiT K1 display processing unit (DPU), minimal KMS driver
++ *
++ * Copyright (c) 2026 Long Zhi
++ *
++ * The K1 DPU is an earlier generation of the "Saturn" DPU of the K3. The
++ * register layout is different. This driver uses one of its pipelines in the
++ * simplest way the hardware allows: one RDMA layer scans out a contiguous
++ * buffer through one composer to the output control block, with direct
++ * register writes. It does not use the command list or the DPU's own MMU.
++ *
++ * One CRTC, one primary plane, no scaling. The pipeline is "online 2", the
++ * one that feeds the MIPI DSI host.
++ */
++
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/dma-mapping.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++
++#include <drm/clients/drm_client_setup.h>
++#include <drm/drm_atomic.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_bridge.h>
++#include <drm/drm_bridge_connector.h>
++#include <drm/drm_crtc.h>
++#include <drm/drm_drv.h>
++#include <drm/drm_encoder.h>
++#include <drm/drm_fb_dma_helper.h>
++#include <drm/drm_fbdev_dma.h>
++#include <drm/drm_fourcc.h>
++#include <drm/drm_framebuffer.h>
++#include <drm/drm_gem_atomic_helper.h>
++#include <drm/drm_gem_dma_helper.h>
++#include <drm/drm_gem_framebuffer_helper.h>
++#include <drm/drm_managed.h>
++#include <drm/drm_of.h>
++#include <drm/drm_plane.h>
++#include <drm/drm_print.h>
++#include <drm/drm_probe_helper.h>
++#include <drm/drm_vblank.h>
++
++/* DMA top */
++#define DPU_DMA_TOP_CFG			0x0a1c
++#define  DPU_DMA_TOP_CFG_DEFAULT	0x2223
++
++/* pipeline control, the fields of "online 2" */
++#define DPU_CTL2_PATH			0x0560
++#define  DPU_CTL2_PATH_OUTCTL_EN	BIT(18)
++/* the value the vendor boot loader writes for the layer used here */
++#define  DPU_CTL2_PATH_LAYER		0x8
++#define DPU_CTL2_CFG_RDY		0x056c
++#define  DPU_CTL2_CFG_RDY_SET		BIT(0)
++#define DPU_CTL2_MODE			0x0588
++#define  DPU_CTL2_MODE_VIDEO		0x821
++#define DPU_CTL2_SW_START		0x058c
++#define  DPU_CTL2_SW_START_SET		BIT(0)
++
++/* interrupts of "online 2" */
++#define DPU_INT_MASK			0x0910
++#define DPU_INT_STATUS			0x0938
++#define DPU_INT_RAW			0x0960
++#define  DPU_INT_VSYNC			BIT(0)
++#define  DPU_INT_EOF			BIT(1)
++#define  DPU_INT_CFG_RDY_CLR		BIT(4)
++#define  DPU_INT_UNDERFLOW		BIT(9)
++
++/* RDMA layer 3 */
++#define DPU_RDMA3_CFG			0x0d80
++#define  DPU_RDMA3_CFG_DEFAULT		0x202040
++#define DPU_RDMA3_ADDR_LO		0x0da0
++#define DPU_RDMA3_ADDR_HI		0x0da4
++#define DPU_RDMA3_STRIDE		0x0db8
++#define DPU_RDMA3_SIZE			0x0dbc
++#define DPU_RDMA3_CROP_START		0x0dc0
++#define DPU_RDMA3_CROP_END		0x0dc4
++#define DPU_RDMA3_FORMAT		0x0df0
++#define  DPU_RDMA_FORMAT_ARGB8888	4
++#define  DPU_RDMA_FORMAT_XRGB8888	8
++#define  DPU_RDMA_FORMAT_RGB565		22
++
++/* composer of this pipeline */
++#define DPU_CMP_BASE			0x4c00
++#define DPU_CMP_WIDTH			(DPU_CMP_BASE + 0x00)
++#define  DPU_CMP_WIDTH_EN		BIT(0)
++#define DPU_CMP_HEIGHT			(DPU_CMP_BASE + 0x04)
++#define DPU_CMP_BG_0			(DPU_CMP_BASE + 0x10)
++#define DPU_CMP_BG_1			(DPU_CMP_BASE + 0x14)
++#define DPU_CMP_LAYER_CFG		(DPU_CMP_BASE + 0x38)
++#define DPU_CMP_LAYER_START		(DPU_CMP_BASE + 0x48)
++#define DPU_CMP_LAYER_END_X		(DPU_CMP_BASE + 0x4c)
++#define DPU_CMP_LAYER_END_Y		(DPU_CMP_BASE + 0x50)
++#define DPU_CMP_LAYER_ALPHA		(DPU_CMP_BASE + 0x54)
++
++/* output control and timing */
++#define DPU_OUT_BASE			0x18000
++#define DPU_OUT_IN_SIZE			(DPU_OUT_BASE + 0x00)
++#define DPU_OUT_CFG			(DPU_OUT_BASE + 0x18)
++#define  DPU_OUT_CFG_FRAME_TIMING_EN	BIT(5)
++#define DPU_OUT_DISP_READY		(DPU_OUT_BASE + 0x7c)
++#define  DPU_OUT_DISP_READY_MAN_EN	BIT(8)
++#define DPU_OUT_H_PORCH			(DPU_OUT_BASE + 0x80)
++#define DPU_OUT_V_PORCH			(DPU_OUT_BASE + 0x84)
++#define DPU_OUT_SYNC			(DPU_OUT_BASE + 0x88)
++#define  DPU_OUT_SYNC_VSP		BIT(28)
++#define  DPU_OUT_SYNC_HSP		BIT(12)
++#define DPU_OUT_ACTIVE			(DPU_OUT_BASE + 0x8c)
++#define DPU_OUT_FORMAT			(DPU_OUT_BASE + 0x90)
++#define  DPU_OUT_FORMAT_RGB888		2
++
++#define K1_DPU_MCLK_HZ			491520000
++
++struct k1_dpu {
++	struct drm_device drm;
++	struct drm_crtc *crtc;
++	struct drm_plane *plane;
++	struct drm_encoder *encoder;
++	struct drm_connector *connector;
++	void __iomem *base;
++	struct clk *clk_pix;
++	struct clk *clk_m;
++	struct clk *clk_h;
++	struct reset_control *rst;
++};
++
++static struct k1_dpu *to_k1_dpu(struct drm_device *drm)
++{
++	return container_of(drm, struct k1_dpu, drm);
++}
++
++static void k1_dpu_write(struct k1_dpu *dpu, u32 reg, u32 val)
++{
++	writel(val, dpu->base + reg);
++}
++
++/* tell the hardware that a consistent set of registers is in place */
++static void k1_dpu_cfg_ready(struct k1_dpu *dpu)
++{
++	k1_dpu_write(dpu, DPU_CTL2_CFG_RDY, DPU_CTL2_CFG_RDY_SET);
++}
++
++static u32 k1_dpu_rdma_format(u32 fourcc)
++{
++	switch (fourcc) {
++	case DRM_FORMAT_ARGB8888:
++		return DPU_RDMA_FORMAT_ARGB8888;
++	case DRM_FORMAT_RGB565:
++		return DPU_RDMA_FORMAT_RGB565;
++	default:
++		return DPU_RDMA_FORMAT_XRGB8888;
++	}
++}
++
++static const u32 k1_dpu_formats[] = {
++	DRM_FORMAT_XRGB8888,
++	DRM_FORMAT_ARGB8888,
++	DRM_FORMAT_RGB565,
++};
++
++static int k1_dpu_plane_atomic_check(struct drm_plane *plane,
++				     struct drm_atomic_commit *state)
++{
++	struct drm_plane_state *new_state =
++		drm_atomic_get_new_plane_state(state, plane);
++	struct drm_crtc_state *crtc_state;
++
++	if (!new_state->crtc)
++		return 0;
++
++	crtc_state = drm_atomic_get_new_crtc_state(state, new_state->crtc);
++
++	/* no scaling, and the layer always covers the screen */
++	return drm_atomic_helper_check_plane_state(new_state, crtc_state,
++						   DRM_PLANE_NO_SCALING,
++						   DRM_PLANE_NO_SCALING,
++						   false, false);
++}
++
++static void k1_dpu_plane_atomic_update(struct drm_plane *plane,
++				       struct drm_atomic_commit *state)
++{
++	struct k1_dpu *dpu = to_k1_dpu(plane->dev);
++	struct drm_plane_state *new_state =
++		drm_atomic_get_new_plane_state(state, plane);
++	struct drm_framebuffer *fb = new_state->fb;
++	u32 w, h;
++	dma_addr_t addr;
++
++	if (!fb || !new_state->visible)
++		return;
++
++	w = drm_rect_width(&new_state->dst);
++	h = drm_rect_height(&new_state->dst);
++	addr = drm_fb_dma_get_gem_addr(fb, new_state, 0);
++
++	k1_dpu_write(dpu, DPU_RDMA3_CFG, DPU_RDMA3_CFG_DEFAULT);
++	k1_dpu_write(dpu, DPU_RDMA3_ADDR_LO, lower_32_bits(addr));
++	k1_dpu_write(dpu, DPU_RDMA3_ADDR_HI, upper_32_bits(addr));
++	k1_dpu_write(dpu, DPU_RDMA3_STRIDE, fb->pitches[0]);
++	k1_dpu_write(dpu, DPU_RDMA3_SIZE, h << 16 | w);
++	k1_dpu_write(dpu, DPU_RDMA3_CROP_START, 0);
++	k1_dpu_write(dpu, DPU_RDMA3_CROP_END, (h - 1) << 16 | (w - 1));
++	k1_dpu_write(dpu, DPU_RDMA3_FORMAT,
++		     k1_dpu_rdma_format(fb->format->format));
++
++	k1_dpu_write(dpu, DPU_CMP_WIDTH, w << 8 | DPU_CMP_WIDTH_EN);
++	k1_dpu_write(dpu, DPU_CMP_HEIGHT, h);
++	k1_dpu_write(dpu, DPU_CMP_BG_0, 0xff0000);
++	k1_dpu_write(dpu, DPU_CMP_BG_1, 0xff);
++	k1_dpu_write(dpu, DPU_CMP_LAYER_CFG, 0x7);
++	k1_dpu_write(dpu, DPU_CMP_LAYER_START, 0);
++	k1_dpu_write(dpu, DPU_CMP_LAYER_END_X, (w - 1) << 16);
++	k1_dpu_write(dpu, DPU_CMP_LAYER_END_Y, h - 1);
++	k1_dpu_write(dpu, DPU_CMP_LAYER_ALPHA, 0xff0000);
++}
++
++static const struct drm_plane_helper_funcs k1_dpu_plane_helper_funcs = {
++	.atomic_check = k1_dpu_plane_atomic_check,
++	.atomic_update = k1_dpu_plane_atomic_update,
++};
++
++static const struct drm_plane_funcs k1_dpu_plane_funcs = {
++	.update_plane = drm_atomic_helper_update_plane,
++	.disable_plane = drm_atomic_helper_disable_plane,
++	.reset = drm_atomic_helper_plane_reset,
++	.atomic_duplicate_state = drm_atomic_helper_plane_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_plane_destroy_state,
++};
++
++static void k1_dpu_set_timing(struct k1_dpu *dpu,
++			      const struct drm_display_mode *mode)
++{
++	u32 hfp = mode->hsync_start - mode->hdisplay;
++	u32 hsync = mode->hsync_end - mode->hsync_start;
++	u32 hbp = mode->htotal - mode->hsync_end;
++	u32 vfp = mode->vsync_start - mode->vdisplay;
++	u32 vsync = mode->vsync_end - mode->vsync_start;
++	u32 vbp = mode->vtotal - mode->vsync_end;
++	u32 size = mode->vdisplay << 16 | mode->hdisplay;
++	u32 sync = vsync << 16 | hsync;
++
++	if (!(mode->flags & DRM_MODE_FLAG_NHSYNC))
++		sync |= DPU_OUT_SYNC_HSP;
++	if (!(mode->flags & DRM_MODE_FLAG_NVSYNC))
++		sync |= DPU_OUT_SYNC_VSP;
++
++	k1_dpu_write(dpu, DPU_DMA_TOP_CFG, DPU_DMA_TOP_CFG_DEFAULT);
++	k1_dpu_write(dpu, DPU_OUT_IN_SIZE, size);
++	k1_dpu_write(dpu, DPU_OUT_CFG, DPU_OUT_CFG_FRAME_TIMING_EN);
++	k1_dpu_write(dpu, DPU_OUT_DISP_READY, DPU_OUT_DISP_READY_MAN_EN);
++	k1_dpu_write(dpu, DPU_OUT_H_PORCH, hbp << 16 | hfp);
++	k1_dpu_write(dpu, DPU_OUT_V_PORCH, vbp << 16 | vfp);
++	k1_dpu_write(dpu, DPU_OUT_SYNC, sync);
++	k1_dpu_write(dpu, DPU_OUT_ACTIVE, size);
++	k1_dpu_write(dpu, DPU_OUT_FORMAT, DPU_OUT_FORMAT_RGB888);
++}
++
++static void k1_dpu_crtc_atomic_enable(struct drm_crtc *crtc,
++				      struct drm_atomic_commit *state)
++{
++	struct k1_dpu *dpu = to_k1_dpu(crtc->dev);
++	const struct drm_display_mode *mode = &crtc->state->adjusted_mode;
++	int ret;
++
++	/* the resets first, then the clocks, then the rates: see the DSI host */
++	reset_control_deassert(dpu->rst);
++
++	ret = clk_prepare_enable(dpu->clk_pix);
++	if (!ret)
++		ret = clk_prepare_enable(dpu->clk_m);
++	if (!ret)
++		ret = clk_prepare_enable(dpu->clk_h);
++	if (ret)
++		drm_err(&dpu->drm, "failed to enable clocks: %d\n", ret);
++
++	ret = clk_set_rate(dpu->clk_pix, mode->clock * 1000);
++	if (!ret)
++		ret = clk_set_rate(dpu->clk_m, K1_DPU_MCLK_HZ);
++	if (ret)
++		drm_err(&dpu->drm, "failed to set clock rates: %d\n", ret);
++
++	k1_dpu_set_timing(dpu, mode);
++
++	k1_dpu_write(dpu, DPU_INT_STATUS, ~0);
++	k1_dpu_write(dpu, DPU_INT_MASK, DPU_INT_UNDERFLOW);
++
++	drm_crtc_vblank_on(crtc);
++}
++
++static void k1_dpu_crtc_atomic_flush(struct drm_crtc *crtc,
++				     struct drm_atomic_commit *state)
++{
++	struct k1_dpu *dpu = to_k1_dpu(crtc->dev);
++	struct drm_crtc_state *crtc_state = crtc->state;
++	struct drm_pending_vblank_event *event = crtc_state->event;
++
++	if (crtc_state->active) {
++		/* the plane registers are written by now */
++		if (drm_atomic_crtc_needs_modeset(crtc_state)) {
++			k1_dpu_write(dpu, DPU_CTL2_PATH,
++				     DPU_CTL2_PATH_OUTCTL_EN |
++				     DPU_CTL2_PATH_LAYER);
++			k1_dpu_write(dpu, DPU_CTL2_MODE, DPU_CTL2_MODE_VIDEO);
++			k1_dpu_cfg_ready(dpu);
++			k1_dpu_write(dpu, DPU_CTL2_SW_START,
++				     DPU_CTL2_SW_START_SET);
++		} else {
++			k1_dpu_cfg_ready(dpu);
++		}
++	}
++
++	if (!event)
++		return;
++
++	crtc_state->event = NULL;
++
++	spin_lock_irq(&crtc->dev->event_lock);
++	if (crtc_state->active && drm_crtc_vblank_get(crtc) == 0)
++		drm_crtc_arm_vblank_event(crtc, event);
++	else
++		drm_crtc_send_vblank_event(crtc, event);
++	spin_unlock_irq(&crtc->dev->event_lock);
++}
++
++static void k1_dpu_crtc_atomic_disable(struct drm_crtc *crtc,
++				       struct drm_atomic_commit *state)
++{
++	struct k1_dpu *dpu = to_k1_dpu(crtc->dev);
++	u32 val;
++
++	drm_crtc_vblank_off(crtc);
++
++	/* an empty path, and wait until the hardware has taken it */
++	k1_dpu_write(dpu, DPU_CTL2_PATH, 0);
++	k1_dpu_cfg_ready(dpu);
++	if (readl_poll_timeout(dpu->base + DPU_CTL2_CFG_RDY, val,
++			       !(val & DPU_CTL2_CFG_RDY_SET), 1000, 50000))
++		drm_warn(&dpu->drm, "the pipeline did not stop\n");
++
++	k1_dpu_write(dpu, DPU_INT_MASK, 0);
++
++	reset_control_assert(dpu->rst);
++	clk_disable_unprepare(dpu->clk_pix);
++	clk_disable_unprepare(dpu->clk_m);
++	clk_disable_unprepare(dpu->clk_h);
++
++	if (crtc->state->event && !crtc->state->active) {
++		spin_lock_irq(&crtc->dev->event_lock);
++		drm_crtc_send_vblank_event(crtc, crtc->state->event);
++		spin_unlock_irq(&crtc->dev->event_lock);
++		crtc->state->event = NULL;
++	}
++}
++
++static const struct drm_crtc_helper_funcs k1_dpu_crtc_helper_funcs = {
++	.atomic_enable = k1_dpu_crtc_atomic_enable,
++	.atomic_flush = k1_dpu_crtc_atomic_flush,
++	.atomic_disable = k1_dpu_crtc_atomic_disable,
++};
++
++static int k1_dpu_crtc_enable_vblank(struct drm_crtc *crtc)
++{
++	struct k1_dpu *dpu = to_k1_dpu(crtc->dev);
++
++	writel(readl(dpu->base + DPU_INT_MASK) | DPU_INT_VSYNC,
++	       dpu->base + DPU_INT_MASK);
++
++	return 0;
++}
++
++static void k1_dpu_crtc_disable_vblank(struct drm_crtc *crtc)
++{
++	struct k1_dpu *dpu = to_k1_dpu(crtc->dev);
++
++	writel(readl(dpu->base + DPU_INT_MASK) & ~DPU_INT_VSYNC,
++	       dpu->base + DPU_INT_MASK);
++}
++
++static const struct drm_crtc_funcs k1_dpu_crtc_funcs = {
++	.reset = drm_atomic_helper_crtc_reset,
++	.set_config = drm_atomic_helper_set_config,
++	.page_flip = drm_atomic_helper_page_flip,
++	.atomic_duplicate_state = drm_atomic_helper_crtc_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_crtc_destroy_state,
++	.enable_vblank = k1_dpu_crtc_enable_vblank,
++	.disable_vblank = k1_dpu_crtc_disable_vblank,
++};
++
++static irqreturn_t k1_dpu_irq(int irq, void *data)
++{
++	struct k1_dpu *dpu = data;
++	u32 status = readl(dpu->base + DPU_INT_RAW);
++
++	status &= readl(dpu->base + DPU_INT_MASK);
++	if (!status)
++		return IRQ_NONE;
++
++	writel(status, dpu->base + DPU_INT_STATUS);
++
++	if (status & DPU_INT_VSYNC)
++		drm_crtc_handle_vblank(dpu->crtc);
++	if (status & DPU_INT_UNDERFLOW)
++		drm_err_ratelimited(&dpu->drm, "frame timing underflow\n");
++
++	return IRQ_HANDLED;
++}
++
++static const struct drm_mode_config_funcs k1_dpu_mode_config_funcs = {
++	.fb_create = drm_gem_fb_create,
++	.atomic_check = drm_atomic_helper_check,
++	.atomic_commit = drm_atomic_helper_commit,
++};
++
++static const struct drm_mode_config_helper_funcs k1_dpu_mode_config_helpers = {
++	.atomic_commit_tail = drm_atomic_helper_commit_tail_rpm,
++};
++
++DEFINE_DRM_GEM_DMA_FOPS(k1_dpu_fops);
++
++static const struct drm_driver k1_dpu_driver = {
++	.driver_features = DRIVER_GEM | DRIVER_MODESET | DRIVER_ATOMIC,
++	.fops = &k1_dpu_fops,
++	DRM_GEM_DMA_DRIVER_OPS,
++	DRM_FBDEV_DMA_DRIVER_OPS,
++	.name = "spacemit-k1-dpu",
++	.desc = "SpacemiT K1 DPU",
++	.major = 1,
++	.minor = 0,
++};
++
++static int k1_dpu_modeset_init(struct k1_dpu *dpu)
++{
++	struct drm_device *drm = &dpu->drm;
++	struct drm_bridge *bridge;
++	int ret;
++
++	ret = drmm_mode_config_init(drm);
++	if (ret)
++		return ret;
++
++	drm->mode_config.min_width = 16;
++	drm->mode_config.min_height = 16;
++	drm->mode_config.max_width = 2560;
++	drm->mode_config.max_height = 2560;
++	drm->mode_config.funcs = &k1_dpu_mode_config_funcs;
++	drm->mode_config.helper_private = &k1_dpu_mode_config_helpers;
++
++	dpu->plane = drmm_universal_plane_alloc(drm, struct drm_plane, dev, 1,
++						&k1_dpu_plane_funcs,
++						k1_dpu_formats,
++						ARRAY_SIZE(k1_dpu_formats),
++						NULL, DRM_PLANE_TYPE_PRIMARY,
++						NULL);
++	if (IS_ERR(dpu->plane))
++		return PTR_ERR(dpu->plane);
++	drm_plane_helper_add(dpu->plane, &k1_dpu_plane_helper_funcs);
++
++	dpu->crtc = drmm_crtc_alloc_with_planes(drm, struct drm_crtc, dev,
++						dpu->plane, NULL,
++						&k1_dpu_crtc_funcs, NULL);
++	if (IS_ERR(dpu->crtc))
++		return PTR_ERR(dpu->crtc);
++	drm_crtc_helper_add(dpu->crtc, &k1_dpu_crtc_helper_funcs);
++
++	dpu->encoder = drmm_plain_encoder_alloc(drm, NULL,
++						DRM_MODE_ENCODER_DSI, NULL);
++	if (IS_ERR(dpu->encoder))
++		return PTR_ERR(dpu->encoder);
++	dpu->encoder->possible_crtcs = drm_crtc_mask(dpu->crtc);
++
++	bridge = devm_drm_of_get_bridge(drm->dev, drm->dev->of_node, 0, 0);
++	if (IS_ERR(bridge))
++		return dev_err_probe(drm->dev, PTR_ERR(bridge),
++				     "failed to get the DSI host\n");
++
++	ret = drm_bridge_attach(dpu->encoder, bridge, NULL,
++				DRM_BRIDGE_ATTACH_NO_CONNECTOR);
++	if (ret)
++		return ret;
++
++	dpu->connector = drm_bridge_connector_init(drm, dpu->encoder);
++	if (IS_ERR(dpu->connector))
++		return PTR_ERR(dpu->connector);
++
++	ret = drm_connector_attach_encoder(dpu->connector, dpu->encoder);
++	if (ret)
++		return ret;
++
++	ret = drm_vblank_init(drm, 1);
++	if (ret)
++		return ret;
++
++	drm_mode_config_reset(drm);
++
++	return 0;
++}
++
++static int k1_dpu_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct k1_dpu *dpu;
++	int irq, ret;
++
++	dpu = devm_drm_dev_alloc(dev, &k1_dpu_driver, struct k1_dpu, drm);
++	if (IS_ERR(dpu))
++		return PTR_ERR(dpu);
++
++	platform_set_drvdata(pdev, dpu);
++
++	dpu->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(dpu->base))
++		return PTR_ERR(dpu->base);
++
++	dpu->clk_pix = devm_clk_get(dev, "pixel");
++	if (IS_ERR(dpu->clk_pix))
++		return dev_err_probe(dev, PTR_ERR(dpu->clk_pix),
++				     "failed to get the pixel clock\n");
++
++	dpu->clk_m = devm_clk_get(dev, "core");
++	if (IS_ERR(dpu->clk_m))
++		return dev_err_probe(dev, PTR_ERR(dpu->clk_m),
++				     "failed to get the core clock\n");
++
++	dpu->clk_h = devm_clk_get(dev, "bus");
++	if (IS_ERR(dpu->clk_h))
++		return dev_err_probe(dev, PTR_ERR(dpu->clk_h),
++				     "failed to get the bus clock\n");
++
++	dpu->rst = devm_reset_control_array_get_exclusive(dev);
++	if (IS_ERR(dpu->rst))
++		return dev_err_probe(dev, PTR_ERR(dpu->rst),
++				     "failed to get the resets\n");
++
++	ret = dma_set_mask_and_coherent(dev, DMA_BIT_MASK(40));
++	if (ret)
++		return ret;
++
++	ret = k1_dpu_modeset_init(dpu);
++	if (ret)
++		return ret;
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(dev, irq, k1_dpu_irq, 0, dev_name(dev), dpu);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to request the IRQ\n");
++
++	ret = drm_dev_register(&dpu->drm, 0);
++	if (ret)
++		return ret;
++
++	drm_client_setup(&dpu->drm, NULL);
++
++	return 0;
++}
++
++static void k1_dpu_remove(struct platform_device *pdev)
++{
++	struct k1_dpu *dpu = platform_get_drvdata(pdev);
++
++	drm_dev_unregister(&dpu->drm);
++	drm_atomic_helper_shutdown(&dpu->drm);
++}
++
++static void k1_dpu_shutdown(struct platform_device *pdev)
++{
++	struct k1_dpu *dpu = platform_get_drvdata(pdev);
++
++	drm_atomic_helper_shutdown(&dpu->drm);
++}
++
++static const struct of_device_id k1_dpu_of_match[] = {
++	{ .compatible = "spacemit,k1-dpu" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, k1_dpu_of_match);
++
++static struct platform_driver k1_dpu_platform_driver = {
++	.probe = k1_dpu_probe,
++	.remove = k1_dpu_remove,
++	.shutdown = k1_dpu_shutdown,
++	.driver = {
++		.name = "spacemit-k1-dpu",
++		.of_match_table = k1_dpu_of_match,
++	},
++};
++module_platform_driver(k1_dpu_platform_driver);
++
++MODULE_AUTHOR("Long Zhi <longzhi@gmail.com>");
++MODULE_DESCRIPTION("SpacemiT K1 DPU minimal KMS driver");
++MODULE_LICENSE("GPL");
+diff --git a/drivers/gpu/drm/spacemit/spacemit-k1-dsi.c b/drivers/gpu/drm/spacemit/spacemit-k1-dsi.c
+new file mode 100644
+index 000000000..f602ccc21
+--- /dev/null
++++ b/drivers/gpu/drm/spacemit/spacemit-k1-dsi.c
+@@ -0,0 +1,853 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * SpacemiT K1 MIPI DSI host
++ *
++ * Copyright (c) 2026 Long Zhi
++ *
++ * The DSI host of the K1 descends from the one in Marvell PXA/MMP SoCs. The
++ * D-PHY configuration registers are in the same block. Packets are built by
++ * software: header, ECC, payload and CRC go into a packet buffer and the
++ * controller sends the buffer as it is.
++ *
++ * The driver supports video mode and commands in low power mode.
++ */
++
++#include <linux/bitfield.h>
++#include <linux/bits.h>
++#include <linux/clk.h>
++#include <linux/crc-ccitt.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/iopoll.h>
++#include <linux/math.h>
++#include <linux/mod_devicetable.h>
++#include <linux/module.h>
++#include <linux/platform_device.h>
++#include <linux/reset.h>
++
++#include <video/mipi_display.h>
++
++#include <drm/drm_atomic.h>
++#include <drm/drm_atomic_helper.h>
++#include <drm/drm_atomic_state_helper.h>
++#include <drm/drm_bridge.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_modes.h>
++#include <drm/drm_of.h>
++#include <drm/drm_print.h>
++
++#define DSI_CTRL_0			0x000
++#define  DSI_CTRL_0_SOFT_RST		BIT(31)
++#define  DSI_CTRL_0_SOFT_RST_REG	BIT(30)
++#define  DSI_CTRL_0_CLR_PHY_FIFO	BIT(29)
++#define  DSI_CTRL_0_RST_TXLP		BIT(28)
++#define  DSI_CTRL_0_RST_CPU		BIT(27)
++#define  DSI_CTRL_0_RST_CPN		BIT(26)
++#define  DSI_CTRL_0_RST_VPN		BIT(24)
++#define  DSI_CTRL_0_PHY_RST		BIT(23)
++#define  DSI_CTRL_0_VPN_TX_EN		BIT(8)
++#define  DSI_CTRL_0_VPN_SLV		BIT(4)
++#define  DSI_CTRL_0_CPN_EN		BIT(2)
++#define  DSI_CTRL_0_VPN_EN		BIT(0)
++#define  DSI_CTRL_0_RST_ALL	(DSI_CTRL_0_SOFT_RST | DSI_CTRL_0_SOFT_RST_REG | \
++				 DSI_CTRL_0_CLR_PHY_FIFO | DSI_CTRL_0_RST_TXLP | \
++				 DSI_CTRL_0_RST_CPU | DSI_CTRL_0_RST_CPN | \
++				 DSI_CTRL_0_RST_VPN | DSI_CTRL_0_PHY_RST)
++#define DSI_CTRL_1			0x004
++#define  DSI_CTRL_1_EOTP_EN		BIT(8)
++#define DSI_IRQ_ST			0x010
++#define DSI_IRQ_MASK			0x014
++#define  DSI_IRQ_RX_ERR			BIT(25)
++#define  DSI_IRQ_PHY_FIFO_UNDERRUN	BIT(23)
++#define  DSI_IRQ_VPN_UNDERRUN		BIT(19)
++#define  DSI_IRQ_VPN_OVERRUN		BIT(17)
++#define  DSI_IRQ_RX_PKT			BIT(2)
++#define  DSI_IRQ_ERRORS		(DSI_IRQ_PHY_FIFO_UNDERRUN | \
++				 DSI_IRQ_VPN_UNDERRUN | DSI_IRQ_VPN_OVERRUN)
++
++/* packets sent by the CPU */
++#define DSI_CPU_CMD_0			0x020
++#define  DSI_CPU_CMD_0_REQ		BIT(31)
++#define  DSI_CPU_CMD_0_SP		BIT(30)
++#define  DSI_CPU_CMD_0_TURN		BIT(29)
++#define  DSI_CPU_CMD_0_TXLP		BIT(27)
++#define  DSI_CPU_CMD_0_WC		GENMASK(15, 0)
++#define DSI_CPU_CMD_1			0x024
++#define  DSI_CPU_CMD_1_TXLP_LPDT	GENMASK(23, 20)
++#define DSI_CPU_CMD_3			0x02c
++#define  DSI_CPU_CMD_3_DAT_REQ		BIT(31)
++#define  DSI_CPU_CMD_3_DAT_RW		BIT(30)
++#define  DSI_CPU_CMD_3_DAT_ADDR		GENMASK(23, 16)
++#define DSI_CPU_WDAT			0x030
++
++/* packets received */
++#define DSI_RX_PKT_ST_0			0x060
++#define  DSI_RX_PKT_ST_0_PTR		GENMASK(21, 16)
++#define DSI_RX_PKT_HDR_0		0x064
++#define DSI_RX_PKT_CTRL			0x070
++#define  DSI_RX_PKT_CTRL_RD_REQ		BIT(31)
++#define  DSI_RX_PKT_CTRL_RD_PTR		GENMASK(21, 16)
++#define  DSI_RX_PKT_CTRL_RD_DATA	GENMASK(7, 0)
++#define DSI_RX_PKT_CTRL_1		0x074
++#define  DSI_RX_PKT_CTRL_1_BCNT		GENMASK(7, 0)
++
++#define DSI_LCD_BDG_CTRL0		0x084
++#define  DSI_LCD_BDG_CTRL0_AFULL_CNT	GENMASK(27, 16)
++#define  DSI_LCD_BDG_CTRL0_AFULL_BYPASS	BIT(6)
++#define  DSI_LCD_BDG_CTRL0_PIXEL_SWAP	BIT(1)
++#define  DSI_LCD_BDG_CTRL0_SPLIT_EN	BIT(0)
++
++/* video mode */
++#define DSI_VPN_CTRL_0			0x100
++#define DSI_VPN_CTRL_1			0x104
++#define  DSI_VPN_CTRL_1_VSYNC_RST_EN	BIT(31)
++#define  DSI_VPN_CTRL_1_HACT_WC_EN	BIT(26)
++#define  DSI_VPN_CTRL_1_HBP_PKT_EN	BIT(18)
++#define  DSI_VPN_CTRL_1_HSE_PKT_EN	BIT(17)
++#define  DSI_VPN_CTRL_1_HSA_PKT_EN	BIT(16)
++#define  DSI_VPN_CTRL_1_BURST_MODE	GENMASK(3, 2)
++#define  DSI_VPN_CTRL_1_RGB_TYPE	GENMASK(1, 0)
++#define DSI_VPN_TIMING_0		0x110
++#define DSI_VPN_TIMING_1		0x114
++#define DSI_VPN_TIMING_2		0x118
++#define DSI_VPN_TIMING_3		0x11c
++#define DSI_VPN_WC_0			0x120
++#define DSI_VPN_WC_1			0x124
++#define DSI_VPN_WC_2			0x128
++#define DSI_VPN_SLOT_CNT_0		0x130
++#define DSI_VPN_SLOT_CNT_1		0x134
++
++/* D-PHY */
++#define DSI_PHY_CTRL_1			0x184
++#define  DSI_PHY_CTRL_1_ADD_VALID	BIT(17)
++#define  DSI_PHY_CTRL_1_VDD_VALID	BIT(16)
++#define  DSI_PHY_CTRL_1_CONT_CLK	BIT(0)
++#define DSI_PHY_CTRL_2			0x188
++#define  DSI_PHY_CTRL_2_LANE_EN		GENMASK(7, 4)
++#define DSI_PHY_TIME_0			0x1c0
++#define  DSI_PHY_TIME_0_HS_EXIT		GENMASK(31, 24)
++#define  DSI_PHY_TIME_0_HS_TRAIL	GENMASK(23, 16)
++#define  DSI_PHY_TIME_0_HS_ZERO		GENMASK(15, 8)
++#define  DSI_PHY_TIME_0_HS_PREP		GENMASK(7, 0)
++#define DSI_PHY_TIME_1			0x1c4
++#define  DSI_PHY_TIME_1_TA_GET		GENMASK(31, 24)
++#define  DSI_PHY_TIME_1_TA_GO		GENMASK(23, 16)
++#define  DSI_PHY_TIME_1_WAKEUP		GENMASK(15, 0)
++#define DSI_PHY_TIME_2			0x1c8
++#define  DSI_PHY_TIME_2_CLK_EXIT	GENMASK(31, 24)
++#define  DSI_PHY_TIME_2_CLK_TRAIL	GENMASK(23, 16)
++#define  DSI_PHY_TIME_2_CLK_ZERO	GENMASK(15, 8)
++#define  DSI_PHY_TIME_2_CLK_LPX		GENMASK(7, 0)
++#define DSI_PHY_TIME_3			0x1cc
++#define  DSI_PHY_TIME_3_LPX		GENMASK(15, 8)
++#define  DSI_PHY_TIME_3_REQRDY		GENMASK(7, 0)
++#define DSI_PHY_ANA_PWR_CTRL		0x1e0
++#define  DSI_PHY_ANA_PWR_CTRL_RESET	BIT(8)
++#define  DSI_PHY_ANA_PWR_CTRL_PU	BIT(0)
++
++/* the second register block, "DSI online" in the vendor kernel */
++#define DSI_ONLINE_CTRL_0		0x00
++#define  DSI_ONLINE_CTRL_0_VAL		0x40000001
++#define DSI_ONLINE_CTRL_1		0x10
++#define  DSI_ONLINE_CTRL_1_VAL		0x1
++
++#define K1_DSI_TX_BUF_SIZE		256
++#define K1_DSI_RX_BUF_SIZE		64
++#define K1_DSI_ESC_CLK_HZ		51200000
++
++/* video mode types of DSI_VPN_CTRL_1_BURST_MODE */
++#define K1_DSI_VIDEO_SYNC_PULSE		0
++#define K1_DSI_VIDEO_SYNC_EVENT		1
++#define K1_DSI_VIDEO_BURST		2
++
++/* bytes around the payload of a blanking packet */
++#define K1_DSI_SHORT_PKT_LEN		4
++#define K1_DSI_LONG_PKT_OVERHEAD	6
++
++struct k1_dsi {
++	struct drm_bridge bridge;
++	struct mipi_dsi_host host;
++	struct drm_bridge *next_bridge;
++	struct device *dev;
++	void __iomem *base;
++	void __iomem *online;
++	struct clk *clk_bit;
++	struct clk *clk_esc;
++	struct reset_control *rst;
++
++	unsigned int lanes;
++	enum mipi_dsi_pixel_format format;
++	unsigned long mode_flags;
++};
++
++static struct k1_dsi *bridge_to_k1_dsi(struct drm_bridge *bridge)
++{
++	return container_of(bridge, struct k1_dsi, bridge);
++}
++
++static struct k1_dsi *host_to_k1_dsi(struct mipi_dsi_host *host)
++{
++	return container_of(host, struct k1_dsi, host);
++}
++
++static void k1_dsi_set_bits(struct k1_dsi *dsi, u32 reg, u32 bits)
++{
++	writel(readl(dsi->base + reg) | bits, dsi->base + reg);
++}
++
++static void k1_dsi_clear_bits(struct k1_dsi *dsi, u32 reg, u32 bits)
++{
++	writel(readl(dsi->base + reg) & ~bits, dsi->base + reg);
++}
++
++static void k1_dsi_update_bits(struct k1_dsi *dsi, u32 reg, u32 mask, u32 val)
++{
++	writel((readl(dsi->base + reg) & ~mask) | val, dsi->base + reg);
++}
++
++/*
++ * D-PHY timing. The counters run on the escape clock. The constants are the
++ * D-PHY minimum times in nanoseconds plus a number of unit intervals, as the
++ * vendor kernel uses them.
++ */
++static void k1_dsi_phy_set_timing(struct k1_dsi *dsi)
++{
++	unsigned long bit_mhz = clk_get_rate(dsi->clk_bit) / 1000000;
++	unsigned long esc_mhz = clk_get_rate(dsi->clk_esc) / 1000000;
++	int ui, esc_t, lpx_clk, lpx, ta_get, ta_go, wakeup;
++	int hs_prep, hs_zero, hs_trail, hs_exit, ck_zero, ck_trail;
++
++	if (!bit_mhz || !esc_mhz)
++		return;
++
++	ui = 1000 / bit_mhz + 1;
++	esc_t = 1000 / esc_mhz;
++
++	lpx_clk = 60 / esc_t + 1;
++	lpx = lpx_clk * esc_t;
++	ta_get = lpx * 5 / esc_t - 1;
++	ta_go = lpx * 4 / esc_t - 1;
++	wakeup = min(1000000 / esc_t + 1, 0xffff);
++
++	hs_prep = (40 + 4 * ui) / esc_t + 1;
++
++	/* the hardware adds 3 bytes of clock by itself */
++	hs_zero = 145 + 10 * ui - (hs_prep + 1) * esc_t;
++	hs_zero = (hs_zero - 3 * 8 * ui) / esc_t + 4;
++	hs_zero = max(hs_zero, 0);
++
++	hs_trail = max(60 + 4 * ui, 8 * ui) / esc_t + 1;
++	hs_trail = hs_trail > 3 ? hs_trail - 3 : 0;
++
++	hs_exit = 100 / esc_t + 1;
++
++	ck_zero = (300 - (hs_prep + 1) * esc_t) / esc_t + 1;
++	ck_trail = 60 / esc_t + 1;
++
++	writel(FIELD_PREP(DSI_PHY_TIME_0_HS_EXIT, hs_exit) |
++	       FIELD_PREP(DSI_PHY_TIME_0_HS_TRAIL, hs_trail) |
++	       FIELD_PREP(DSI_PHY_TIME_0_HS_ZERO, hs_zero) |
++	       FIELD_PREP(DSI_PHY_TIME_0_HS_PREP, hs_prep),
++	       dsi->base + DSI_PHY_TIME_0);
++	writel(FIELD_PREP(DSI_PHY_TIME_1_TA_GET, ta_get) |
++	       FIELD_PREP(DSI_PHY_TIME_1_TA_GO, ta_go) |
++	       FIELD_PREP(DSI_PHY_TIME_1_WAKEUP, wakeup),
++	       dsi->base + DSI_PHY_TIME_1);
++	writel(FIELD_PREP(DSI_PHY_TIME_2_CLK_EXIT, hs_exit) |
++	       FIELD_PREP(DSI_PHY_TIME_2_CLK_TRAIL, ck_trail) |
++	       FIELD_PREP(DSI_PHY_TIME_2_CLK_ZERO, ck_zero) |
++	       FIELD_PREP(DSI_PHY_TIME_2_CLK_LPX, lpx_clk),
++	       dsi->base + DSI_PHY_TIME_2);
++	writel(FIELD_PREP(DSI_PHY_TIME_3_LPX, lpx_clk) |
++	       FIELD_PREP(DSI_PHY_TIME_3_REQRDY, 0x3c),
++	       dsi->base + DSI_PHY_TIME_3);
++}
++
++static void k1_dsi_phy_power_on(struct k1_dsi *dsi)
++{
++	k1_dsi_set_bits(dsi, DSI_PHY_ANA_PWR_CTRL, DSI_PHY_ANA_PWR_CTRL_RESET);
++	k1_dsi_set_bits(dsi, DSI_PHY_ANA_PWR_CTRL, DSI_PHY_ANA_PWR_CTRL_PU);
++
++	/* continuous clock in HS mode */
++	k1_dsi_set_bits(dsi, DSI_PHY_CTRL_1, DSI_PHY_CTRL_1_CONT_CLK);
++	k1_dsi_set_bits(dsi, DSI_PHY_CTRL_1, DSI_PHY_CTRL_1_ADD_VALID);
++	k1_dsi_set_bits(dsi, DSI_PHY_CTRL_1, DSI_PHY_CTRL_1_VDD_VALID);
++
++	k1_dsi_phy_set_timing(dsi);
++
++	k1_dsi_update_bits(dsi, DSI_PHY_CTRL_2, DSI_PHY_CTRL_2_LANE_EN,
++			   FIELD_PREP(DSI_PHY_CTRL_2_LANE_EN,
++				      GENMASK(dsi->lanes - 1, 0)));
++}
++
++static void k1_dsi_phy_power_off(struct k1_dsi *dsi)
++{
++	k1_dsi_clear_bits(dsi, DSI_PHY_CTRL_1, DSI_PHY_CTRL_1_CONT_CLK);
++	k1_dsi_clear_bits(dsi, DSI_PHY_ANA_PWR_CTRL, DSI_PHY_ANA_PWR_CTRL_PU);
++	k1_dsi_clear_bits(dsi, DSI_PHY_ANA_PWR_CTRL,
++			  DSI_PHY_ANA_PWR_CTRL_RESET);
++}
++
++static unsigned int k1_dsi_video_type(struct k1_dsi *dsi)
++{
++	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST)
++		return K1_DSI_VIDEO_BURST;
++	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_SYNC_PULSE)
++		return K1_DSI_VIDEO_SYNC_PULSE;
++
++	return K1_DSI_VIDEO_SYNC_EVENT;
++}
++
++static unsigned int k1_dsi_rgb_type(enum mipi_dsi_pixel_format format)
++{
++	switch (format) {
++	case MIPI_DSI_FMT_RGB565:
++		return 0;
++	case MIPI_DSI_FMT_RGB666_PACKED:
++		return 1;
++	case MIPI_DSI_FMT_RGB666:
++		return 2;
++	default:
++		return 3;
++	}
++}
++
++/* horizontal timings are programmed in bytes on the link */
++static void k1_dsi_set_video_mode(struct k1_dsi *dsi,
++				  const struct drm_display_mode *mode)
++{
++	unsigned int bpp = mipi_dsi_pixel_format_to_bpp(dsi->format);
++	unsigned int type = k1_dsi_video_type(dsi);
++	u32 hact_b, hfp_b, hbp_b, hsync_b, htotal_b;
++	u32 hsa_wc, hbp_wc, hfp_wc, hlp_wc, slot, val;
++	u32 vsync = mode->vsync_end - mode->vsync_start;
++	u32 vbp = mode->vtotal - mode->vsync_end;
++
++	hact_b = mode->hdisplay * bpp / 8;
++	hfp_b = (mode->hsync_start - mode->hdisplay) * bpp / 8;
++	hsync_b = (mode->hsync_end - mode->hsync_start) * bpp / 8;
++	hbp_b = (mode->htotal - mode->hsync_end) * bpp / 8;
++	htotal_b = hact_b + hfp_b + hsync_b + hbp_b;
++
++	if (type == K1_DSI_VIDEO_SYNC_PULSE) {
++		hsa_wc = hsync_b - K1_DSI_SHORT_PKT_LEN -
++			 K1_DSI_LONG_PKT_OVERHEAD;
++		hbp_wc = hbp_b - K1_DSI_SHORT_PKT_LEN -
++			 K1_DSI_LONG_PKT_OVERHEAD;
++		hlp_wc = htotal_b - hsync_b - K1_DSI_SHORT_PKT_LEN -
++			 K1_DSI_LONG_PKT_OVERHEAD;
++	} else {
++		hsa_wc = 0;
++		hbp_wc = hsync_b + hbp_b - K1_DSI_SHORT_PKT_LEN -
++			 K1_DSI_LONG_PKT_OVERHEAD;
++		hlp_wc = htotal_b - K1_DSI_SHORT_PKT_LEN -
++			 K1_DSI_LONG_PKT_OVERHEAD;
++	}
++	hfp_wc = hfp_b - 2 * K1_DSI_LONG_PKT_OVERHEAD;
++	slot = (htotal_b - hact_b) / dsi->lanes + 3;
++
++	/* the values of the vendor kernel, their meaning is not documented */
++	writel(0x50 << 16 | (dsi->lanes == 1 ? 0xc12 : 0xc08),
++	       dsi->base + DSI_VPN_CTRL_0);
++
++	writel((hact_b / dsi->lanes) << 16 | htotal_b / dsi->lanes,
++	       dsi->base + DSI_VPN_TIMING_0);
++	writel((hsync_b / dsi->lanes) << 16 | hbp_b / dsi->lanes,
++	       dsi->base + DSI_VPN_TIMING_1);
++	writel(mode->vdisplay << 16 | mode->vtotal,
++	       dsi->base + DSI_VPN_TIMING_2);
++	writel(vsync << 16 | vbp, dsi->base + DSI_VPN_TIMING_3);
++
++	writel(hbp_wc << 16 | hsa_wc, dsi->base + DSI_VPN_WC_0);
++	writel(hfp_wc << 16 | hact_b, dsi->base + DSI_VPN_WC_1);
++	writel(hlp_wc, dsi->base + DSI_VPN_WC_2);
++	writel(slot << 16 | slot, dsi->base + DSI_VPN_SLOT_CNT_0);
++	writel(slot << 16 | slot, dsi->base + DSI_VPN_SLOT_CNT_1);
++
++	val = DSI_VPN_CTRL_1_VSYNC_RST_EN | DSI_VPN_CTRL_1_HACT_WC_EN |
++	      DSI_VPN_CTRL_1_HBP_PKT_EN |
++	      FIELD_PREP(DSI_VPN_CTRL_1_BURST_MODE, type) |
++	      FIELD_PREP(DSI_VPN_CTRL_1_RGB_TYPE,
++			 k1_dsi_rgb_type(dsi->format));
++	if (type == K1_DSI_VIDEO_SYNC_PULSE)
++		val |= DSI_VPN_CTRL_1_HSA_PKT_EN | DSI_VPN_CTRL_1_HSE_PKT_EN;
++	writel(val, dsi->base + DSI_VPN_CTRL_1);
++
++	k1_dsi_update_bits(dsi, DSI_LCD_BDG_CTRL0,
++			   DSI_LCD_BDG_CTRL0_AFULL_CNT, 0);
++	k1_dsi_set_bits(dsi, DSI_LCD_BDG_CTRL0,
++			DSI_LCD_BDG_CTRL0_AFULL_BYPASS |
++			DSI_LCD_BDG_CTRL0_PIXEL_SWAP);
++
++	k1_dsi_clear_bits(dsi, DSI_CTRL_0, DSI_CTRL_0_CPN_EN);
++	k1_dsi_set_bits(dsi, DSI_CTRL_0, DSI_CTRL_0_VPN_TX_EN |
++			DSI_CTRL_0_VPN_SLV | DSI_CTRL_0_VPN_EN);
++}
++
++/* error correction code of a packet header, as the DSI specification has it */
++static u8 k1_dsi_header_ecc(const u8 *header)
++{
++	static const u32 masks[] = {
++		0xf12cb7, 0xf2555b, 0x749a6d, 0xb8e38e, 0xdf03f0, 0xeffc00,
++	};
++	u32 val = header[0] | header[1] << 8 | header[2] << 16;
++	u8 ecc = 0;
++	int i;
++
++	for (i = 0; i < ARRAY_SIZE(masks); i++)
++		ecc |= (hweight32(val & masks[i]) & 1) << i;
++
++	return ecc;
++}
++
++/* copy the packet into the packet buffer of the controller, 4 bytes a time */
++static int k1_dsi_fill_tx_buffer(struct k1_dsi *dsi, const u8 *buf, size_t len)
++{
++	size_t i;
++	u32 val;
++	int ret;
++
++	for (i = 0; i < len; i += 4) {
++		u32 word = 0;
++		size_t n;
++
++		for (n = 0; n < 4 && i + n < len; n++)
++			word |= buf[i + n] << (n * 8);
++
++		writel(word, dsi->base + DSI_CPU_WDAT);
++		writel(DSI_CPU_CMD_3_DAT_REQ | DSI_CPU_CMD_3_DAT_RW |
++		       FIELD_PREP(DSI_CPU_CMD_3_DAT_ADDR, i),
++		       dsi->base + DSI_CPU_CMD_3);
++
++		ret = readl_poll_timeout(dsi->base + DSI_CPU_CMD_3, val,
++					 !(val & DSI_CPU_CMD_3_DAT_REQ),
++					 10, 10000);
++		if (ret)
++			return ret;
++	}
++
++	return 0;
++}
++
++static int k1_dsi_read_response(struct k1_dsi *dsi,
++				const struct mipi_dsi_msg *msg)
++{
++	u8 rx[K1_DSI_RX_BUF_SIZE];
++	u32 val, ptr, count, i;
++	size_t len;
++	int ret;
++
++	ret = readl_poll_timeout(dsi->base + DSI_IRQ_ST, val,
++				 val & DSI_IRQ_RX_PKT, 100, 100000);
++	if (ret) {
++		dev_err(dsi->dev, "no response from the peripheral\n");
++		return ret;
++	}
++	writel(val, dsi->base + DSI_IRQ_ST);
++
++	if (val & DSI_IRQ_RX_ERR)
++		dev_warn(dsi->dev, "acknowledge with error report: %#x\n",
++			 readl(dsi->base + DSI_RX_PKT_HDR_0));
++
++	ptr = FIELD_GET(DSI_RX_PKT_ST_0_PTR,
++			readl(dsi->base + DSI_RX_PKT_ST_0));
++	count = FIELD_GET(DSI_RX_PKT_CTRL_1_BCNT,
++			  readl(dsi->base + DSI_RX_PKT_CTRL_1));
++	count = min_t(u32, count, sizeof(rx));
++
++	for (i = 0; i < count; i++) {
++		val = readl(dsi->base + DSI_RX_PKT_CTRL);
++		val &= ~DSI_RX_PKT_CTRL_RD_PTR;
++		val |= DSI_RX_PKT_CTRL_RD_REQ |
++		       FIELD_PREP(DSI_RX_PKT_CTRL_RD_PTR, ptr + i);
++		writel(val, dsi->base + DSI_RX_PKT_CTRL);
++
++		ret = readl_poll_timeout(dsi->base + DSI_RX_PKT_CTRL, val,
++					 !(val & DSI_RX_PKT_CTRL_RD_REQ),
++					 10, 10000);
++		if (ret)
++			return ret;
++
++		rx[i] = FIELD_GET(DSI_RX_PKT_CTRL_RD_DATA, val);
++	}
++
++	if (!count)
++		return -EIO;
++
++	switch (rx[0]) {
++	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_1BYTE:
++	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_1BYTE:
++		len = 1;
++		break;
++	case MIPI_DSI_RX_GENERIC_SHORT_READ_RESPONSE_2BYTE:
++	case MIPI_DSI_RX_DCS_SHORT_READ_RESPONSE_2BYTE:
++		len = 2;
++		break;
++	case MIPI_DSI_RX_GENERIC_LONG_READ_RESPONSE:
++	case MIPI_DSI_RX_DCS_LONG_READ_RESPONSE:
++		if (count < 4)
++			return -EIO;
++		len = rx[1] | rx[2] << 8;
++		len = min_t(size_t, len, count - 4);
++		len = min(len, msg->rx_len);
++		memcpy(msg->rx_buf, &rx[4], len);
++		return len;
++	default:
++		dev_err(dsi->dev, "unexpected response type %#x\n", rx[0]);
++		return -EIO;
++	}
++
++	len = min3(len, msg->rx_len, (size_t)count - 1);
++	memcpy(msg->rx_buf, &rx[1], len);
++
++	return len;
++}
++
++static ssize_t k1_dsi_host_transfer(struct mipi_dsi_host *host,
++				    const struct mipi_dsi_msg *msg)
++{
++	struct k1_dsi *dsi = host_to_k1_dsi(host);
++	u8 buf[K1_DSI_TX_BUF_SIZE];
++	struct mipi_dsi_packet packet;
++	bool long_packet = mipi_dsi_packet_format_is_long(msg->type);
++	size_t len = K1_DSI_SHORT_PKT_LEN;
++	u32 val;
++	int ret;
++
++	ret = mipi_dsi_create_packet(&packet, msg);
++	if (ret)
++		return ret;
++
++	if (long_packet &&
++	    packet.payload_length + K1_DSI_LONG_PKT_OVERHEAD > sizeof(buf))
++		return -EINVAL;
++
++	memcpy(buf, packet.header, 3);
++	buf[3] = k1_dsi_header_ecc(buf);
++
++	if (long_packet) {
++		u16 crc = crc_ccitt(0xffff, packet.payload,
++				    packet.payload_length);
++
++		memcpy(&buf[4], packet.payload, packet.payload_length);
++		buf[4 + packet.payload_length] = crc & 0xff;
++		buf[5 + packet.payload_length] = crc >> 8;
++		len = packet.payload_length + K1_DSI_LONG_PKT_OVERHEAD;
++	}
++
++	ret = k1_dsi_fill_tx_buffer(dsi, buf, len);
++	if (ret) {
++		dev_err(dsi->dev, "packet buffer write timed out\n");
++		return ret;
++	}
++
++	/* a pending "packet received" status would end the wait too early */
++	if (msg->rx_len)
++		writel(DSI_IRQ_RX_PKT, dsi->base + DSI_IRQ_ST);
++
++	val = DSI_CPU_CMD_0_REQ | FIELD_PREP(DSI_CPU_CMD_0_WC, len);
++	if (!long_packet)
++		val |= DSI_CPU_CMD_0_SP;
++	if (msg->rx_len)
++		val |= DSI_CPU_CMD_0_TURN;
++	if (msg->flags & MIPI_DSI_MSG_USE_LPM)
++		val |= DSI_CPU_CMD_0_TXLP;
++	writel(val, dsi->base + DSI_CPU_CMD_0);
++
++	ret = readl_poll_timeout(dsi->base + DSI_CPU_CMD_0, val,
++				 !(val & DSI_CPU_CMD_0_REQ), 50, 50000);
++	if (ret) {
++		dev_err(dsi->dev, "packet type %#x was not sent\n", msg->type);
++		return ret;
++	}
++
++	if (msg->rx_len)
++		return k1_dsi_read_response(dsi, msg);
++
++	return msg->tx_len;
++}
++
++static int k1_dsi_host_attach(struct mipi_dsi_host *host,
++			      struct mipi_dsi_device *device)
++{
++	struct k1_dsi *dsi = host_to_k1_dsi(host);
++
++	if (device->lanes < 1 || device->lanes > 4)
++		return -EINVAL;
++
++	if (!(device->mode_flags & MIPI_DSI_MODE_VIDEO)) {
++		dev_err(dsi->dev, "only video mode is supported\n");
++		return -EINVAL;
++	}
++
++	dsi->lanes = device->lanes;
++	dsi->format = device->format;
++	dsi->mode_flags = device->mode_flags;
++
++	dsi->next_bridge = devm_drm_of_get_bridge(dsi->dev, dsi->dev->of_node,
++						  1, 0);
++	if (IS_ERR(dsi->next_bridge))
++		return dev_err_probe(dsi->dev, PTR_ERR(dsi->next_bridge),
++				     "failed to get the panel\n");
++
++	drm_bridge_add(&dsi->bridge);
++
++	return 0;
++}
++
++static int k1_dsi_host_detach(struct mipi_dsi_host *host,
++			      struct mipi_dsi_device *device)
++{
++	struct k1_dsi *dsi = host_to_k1_dsi(host);
++
++	drm_bridge_remove(&dsi->bridge);
++
++	return 0;
++}
++
++static const struct mipi_dsi_host_ops k1_dsi_host_ops = {
++	.attach = k1_dsi_host_attach,
++	.detach = k1_dsi_host_detach,
++	.transfer = k1_dsi_host_transfer,
++};
++
++static int k1_dsi_bridge_attach(struct drm_bridge *bridge,
++				struct drm_encoder *encoder,
++				enum drm_bridge_attach_flags flags)
++{
++	struct k1_dsi *dsi = bridge_to_k1_dsi(bridge);
++
++	return drm_bridge_attach(encoder, dsi->next_bridge, bridge, flags);
++}
++
++/*
++ * The link has to be up in LP mode before the panel is prepared, because the
++ * panel driver sends its commands then. Video starts in atomic_enable.
++ */
++static void k1_dsi_bridge_atomic_pre_enable(struct drm_bridge *bridge,
++					    struct drm_atomic_commit *state)
++{
++	struct k1_dsi *dsi = bridge_to_k1_dsi(bridge);
++	const struct drm_display_mode *mode;
++	struct drm_connector_state *conn_state;
++	struct drm_connector *connector;
++	unsigned long rate;
++	int ret;
++
++	connector = drm_atomic_get_new_connector_for_encoder(state,
++							     bridge->encoder);
++	conn_state = drm_atomic_get_new_connector_state(state, connector);
++	mode = &drm_atomic_get_new_crtc_state(state,
++					      conn_state->crtc)->adjusted_mode;
++
++	/* burst mode needs a link that is faster than the pixel stream */
++	rate = (unsigned long)mode->clock * 1000 / dsi->lanes *
++	       mipi_dsi_pixel_format_to_bpp(dsi->format);
++	if (dsi->mode_flags & MIPI_DSI_MODE_VIDEO_BURST)
++		rate = rate / 100 * 114;
++
++	reset_control_deassert(dsi->rst);
++
++	/*
++	 * Enable the clocks before the rates change. A frequency change
++	 * request on a gated clock does not complete, and the clock stays
++	 * dead after that. Commands in LP mode need the bit clock too.
++	 */
++	ret = clk_prepare_enable(dsi->clk_esc);
++	if (ret)
++		dev_err(dsi->dev, "failed to enable the escape clock\n");
++	ret = clk_prepare_enable(dsi->clk_bit);
++	if (ret)
++		dev_err(dsi->dev, "failed to enable the bit clock\n");
++
++	ret = clk_set_rate(dsi->clk_esc, K1_DSI_ESC_CLK_HZ);
++	if (ret)
++		dev_err(dsi->dev, "failed to set the escape clock rate\n");
++	ret = clk_set_rate(dsi->clk_bit, rate);
++	if (ret)
++		dev_err(dsi->dev, "failed to set the bit clock rate\n");
++
++	if (dsi->online) {
++		writel(DSI_ONLINE_CTRL_0_VAL,
++		       dsi->online + DSI_ONLINE_CTRL_0);
++		writel(DSI_ONLINE_CTRL_1_VAL,
++		       dsi->online + DSI_ONLINE_CTRL_1);
++	}
++
++	writel(DSI_CTRL_0_RST_ALL, dsi->base + DSI_CTRL_0);
++	usleep_range(1000, 2000);
++	writel(0, dsi->base + DSI_CTRL_0);
++	writel(~0, dsi->base + DSI_IRQ_ST);
++
++	k1_dsi_phy_power_on(dsi);
++
++	k1_dsi_clear_bits(dsi, DSI_LCD_BDG_CTRL0, DSI_LCD_BDG_CTRL0_SPLIT_EN);
++	k1_dsi_update_bits(dsi, DSI_CPU_CMD_1, DSI_CPU_CMD_1_TXLP_LPDT,
++			   FIELD_PREP(DSI_CPU_CMD_1_TXLP_LPDT,
++				      GENMASK(dsi->lanes - 1, 0)));
++	if (dsi->mode_flags & MIPI_DSI_MODE_NO_EOT_PACKET)
++		k1_dsi_clear_bits(dsi, DSI_CTRL_1, DSI_CTRL_1_EOTP_EN);
++	else
++		k1_dsi_set_bits(dsi, DSI_CTRL_1, DSI_CTRL_1_EOTP_EN);
++
++	k1_dsi_set_bits(dsi, DSI_IRQ_MASK, DSI_IRQ_ERRORS);
++}
++
++static void k1_dsi_bridge_atomic_enable(struct drm_bridge *bridge,
++					struct drm_atomic_commit *state)
++{
++	struct k1_dsi *dsi = bridge_to_k1_dsi(bridge);
++	struct drm_connector_state *conn_state;
++	struct drm_connector *connector;
++	struct drm_crtc_state *crtc_state;
++
++	connector = drm_atomic_get_new_connector_for_encoder(state,
++							     bridge->encoder);
++	conn_state = drm_atomic_get_new_connector_state(state, connector);
++	crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
++
++	k1_dsi_set_video_mode(dsi, &crtc_state->adjusted_mode);
++}
++
++static void k1_dsi_bridge_atomic_disable(struct drm_bridge *bridge,
++					 struct drm_atomic_commit *state)
++{
++	struct k1_dsi *dsi = bridge_to_k1_dsi(bridge);
++
++	k1_dsi_clear_bits(dsi, DSI_CTRL_0,
++			  DSI_CTRL_0_VPN_TX_EN | DSI_CTRL_0_VPN_EN);
++}
++
++static void k1_dsi_bridge_atomic_post_disable(struct drm_bridge *bridge,
++					      struct drm_atomic_commit *state)
++{
++	struct k1_dsi *dsi = bridge_to_k1_dsi(bridge);
++
++	k1_dsi_clear_bits(dsi, DSI_IRQ_MASK, DSI_IRQ_ERRORS);
++	k1_dsi_phy_power_off(dsi);
++
++	reset_control_assert(dsi->rst);
++	clk_disable_unprepare(dsi->clk_bit);
++	clk_disable_unprepare(dsi->clk_esc);
++}
++
++static const struct drm_bridge_funcs k1_dsi_bridge_funcs = {
++	.attach = k1_dsi_bridge_attach,
++	.atomic_pre_enable = k1_dsi_bridge_atomic_pre_enable,
++	.atomic_enable = k1_dsi_bridge_atomic_enable,
++	.atomic_disable = k1_dsi_bridge_atomic_disable,
++	.atomic_post_disable = k1_dsi_bridge_atomic_post_disable,
++	.atomic_duplicate_state = drm_atomic_helper_bridge_duplicate_state,
++	.atomic_destroy_state = drm_atomic_helper_bridge_destroy_state,
++	.atomic_create_state = drm_atomic_helper_bridge_create_state,
++};
++
++static irqreturn_t k1_dsi_irq(int irq, void *data)
++{
++	struct k1_dsi *dsi = data;
++	u32 status = readl(dsi->base + DSI_IRQ_ST) & DSI_IRQ_ERRORS;
++
++	if (!status)
++		return IRQ_NONE;
++
++	writel(status, dsi->base + DSI_IRQ_ST);
++
++	if (status & DSI_IRQ_VPN_UNDERRUN)
++		dev_err_ratelimited(dsi->dev, "video buffer underrun\n");
++	if (status & DSI_IRQ_VPN_OVERRUN)
++		dev_err_ratelimited(dsi->dev, "video buffer overrun\n");
++	if (status & DSI_IRQ_PHY_FIFO_UNDERRUN)
++		dev_err_ratelimited(dsi->dev, "PHY FIFO underrun\n");
++
++	return IRQ_HANDLED;
++}
++
++static int k1_dsi_probe(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct k1_dsi *dsi;
++	int irq, ret;
++
++	dsi = devm_drm_bridge_alloc(dev, struct k1_dsi, bridge,
++				    &k1_dsi_bridge_funcs);
++	if (IS_ERR(dsi))
++		return PTR_ERR(dsi);
++
++	dsi->dev = dev;
++	platform_set_drvdata(pdev, dsi);
++
++	dsi->base = devm_platform_ioremap_resource(pdev, 0);
++	if (IS_ERR(dsi->base))
++		return PTR_ERR(dsi->base);
++
++	/* optional: the two registers the vendor kernel writes before use */
++	if (platform_get_resource(pdev, IORESOURCE_MEM, 1)) {
++		dsi->online = devm_platform_ioremap_resource(pdev, 1);
++		if (IS_ERR(dsi->online))
++			return PTR_ERR(dsi->online);
++	}
++
++	dsi->clk_bit = devm_clk_get(dev, "bit");
++	if (IS_ERR(dsi->clk_bit))
++		return dev_err_probe(dev, PTR_ERR(dsi->clk_bit),
++				     "failed to get the bit clock\n");
++
++	dsi->clk_esc = devm_clk_get(dev, "esc");
++	if (IS_ERR(dsi->clk_esc))
++		return dev_err_probe(dev, PTR_ERR(dsi->clk_esc),
++				     "failed to get the escape clock\n");
++
++	dsi->rst = devm_reset_control_array_get_exclusive(dev);
++	if (IS_ERR(dsi->rst))
++		return dev_err_probe(dev, PTR_ERR(dsi->rst),
++				     "failed to get the resets\n");
++
++	irq = platform_get_irq(pdev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(dev, irq, k1_dsi_irq, 0, dev_name(dev), dsi);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to request the IRQ\n");
++
++	dsi->bridge.of_node = dev->of_node;
++	dsi->bridge.type = DRM_MODE_CONNECTOR_DSI;
++
++	dsi->host.dev = dev;
++	dsi->host.ops = &k1_dsi_host_ops;
++
++	ret = mipi_dsi_host_register(&dsi->host);
++	if (ret)
++		return dev_err_probe(dev, ret,
++				     "failed to register the DSI host\n");
++
++	return 0;
++}
++
++static void k1_dsi_remove(struct platform_device *pdev)
++{
++	struct k1_dsi *dsi = platform_get_drvdata(pdev);
++
++	mipi_dsi_host_unregister(&dsi->host);
++}
++
++static const struct of_device_id k1_dsi_of_match[] = {
++	{ .compatible = "spacemit,k1-dsi" },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, k1_dsi_of_match);
++
++static struct platform_driver k1_dsi_driver = {
++	.probe = k1_dsi_probe,
++	.remove = k1_dsi_remove,
++	.driver = {
++		.name = "spacemit-k1-dsi",
++		.of_match_table = k1_dsi_of_match,
++	},
++};
++module_platform_driver(k1_dsi_driver);
++
++MODULE_AUTHOR("Long Zhi <longzhi@gmail.com>");
++MODULE_DESCRIPTION("SpacemiT K1 MIPI DSI host driver");
++MODULE_LICENSE("GPL");

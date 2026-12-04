@@ -24,6 +24,10 @@ const KEEP: usize = 12_000;
 const FILE_MAX: usize = 1_000_000;
 /// 读文件一页多少行。
 const PAGE: usize = 200;
+/// 每次命令的结果里都带这一句。光写在说明里不够：ping 报权限错，模型会猜成别的（2026-11-27 真模型）。
+const NO_NET: &str = "工作区里没有网络，上网的命令都会失败。设备本身是联网的";
+/// 进程能写的盘至少留这么多。工作区在状态盘上，写满了账本就写不进去（Long Mini 借的 bootfs 只有 224 MB）。
+const MIN_FREE: u64 = 32 << 20;
 
 pub struct Workspace {
     cfg: WorkspaceCfg,
@@ -31,13 +35,21 @@ pub struct Workspace {
 }
 
 /// 跑完一条命令的结果。
-struct Ran {
-    stdout: String,
-    stderr: String,
+pub(crate) struct Ran {
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
     /// 退出码。被信号杀掉的没有。
-    code: Option<i32>,
-    timed_out: bool,
-    halted: bool,
+    pub(crate) code: Option<i32>,
+    pub(crate) timed_out: bool,
+    pub(crate) halted: bool,
+    /// 能写的盘剩得不够，杀掉了。
+    pub(crate) disk_full: bool,
+}
+
+/// 这个目录所在的盘还剩多少字节（普通用户能用的）。看不了就当够。
+#[allow(clippy::unnecessary_cast)] // 两个数的类型各平台不一样（macOS 和 Linux），都转成 u64
+fn free_bytes(dir: &std::path::Path) -> u64 {
+    nix::sys::statvfs::statvfs(dir).map(|s| s.blocks_available() as u64 * s.fragment_size() as u64).unwrap_or(u64::MAX)
 }
 
 impl Workspace {
@@ -61,74 +73,33 @@ impl Workspace {
 
     /// 在工作区里起一个隔离的进程，等它结束。`stdin` 有就写给它。超时、「全部停下」都杀整个进程组。
     async fn exec(&self, command: &str, args: &[&str], stdin: Option<&[u8]>, keep: usize) -> Result<Ran> {
+        run_spec(&self.spec(command, args), &self.bus, stdin, keep, self.cfg.timeout_secs).await
+    }
+
+    /// 在工作区里跑一条命令的隔离进程长什么样。
+    fn spec(&self, command: &str, args: &[&str]) -> isolate::Spec {
         let root = nix::unistd::geteuid().is_root();
         // 工具盘里的 bin 在前。开发机上（不是 root，不隔离）接上系统的。
         let mut path: Vec<String> = self.cfg.tools.iter().flat_map(|t| [format!("{t}/bin"), t.clone()]).collect();
         if !root {
             path.extend(["/usr/bin".to_string(), "/bin".to_string()]);
         }
-        let spec = isolate::Spec {
+        let mut env = vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())];
+        // 时区：运行时开机时按产品配置设了 TZ（qdevice 的 main）。不交给进程，`date`、`ls -l` 就是 UTC，模型照着念（2026-11-27 板子上）。
+        if let Ok(tz) = std::env::var("TZ") {
+            env.push(("TZ".into(), tz));
+        }
+        isolate::Spec {
             name: "workspace".into(),
             command: command.into(),
             args: args.iter().map(|a| a.to_string()).collect(),
             uid: self.cfg.uid,
             memory_mb: self.cfg.memory_mb,
             network: false,
-            extra_env: vec![("PATH".into(), path.join(":")), ("HOME".into(), self.cfg.dir.clone()), ("TMPDIR".into(), self.cfg.dir.clone())],
+            extra_env: env,
             pass_fd: None,
-            confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect() }),
-        };
-        let mut halt = self.bus.subscribe();
-        let mut spawned = isolate::spawn(&spec)?;
-        if !spawned.isolated {
-            eprintln!("[workspace] 没有隔离（不是 root）：只在开发机上这样跑");
+            confine: Some(Confine { rw: vec![PathBuf::from(&self.cfg.dir)], ro: self.cfg.tools.iter().map(PathBuf::from).collect(), view: false }),
         }
-        let pid = spawned.pid as i32;
-        let mut child_in = spawned.child.stdin.take();
-        let (mut out, mut err) = (spawned.child.stdout.take(), spawned.child.stderr.take());
-        let feed = async {
-            if let (Some(mut w), Some(bytes)) = (child_in.take(), stdin) {
-                let _ = w.write_all(bytes).await;
-            }
-            // 关掉标准输入：等着读的命令（cat）才会结束。
-        };
-        let all = async {
-            let (_, o, e, status) = tokio::join!(feed, clip(&mut out, keep), clip(&mut err, keep), spawned.child.wait());
-            (o, e, status)
-        };
-        let halted = async {
-            loop {
-                match halt.recv().await {
-                    Ok(Event::Halt) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => {}
-                }
-            }
-        };
-        let kill = || {
-            // 整个进程组：命令起的别的进程一起杀。
-            // SAFETY: 只调 kill。负的 pid 是进程组。
-            unsafe {
-                nix::libc::kill(-pid, nix::libc::SIGKILL);
-            }
-        };
-        let (mut timed_out, mut was_halted) = (false, false);
-        tokio::pin!(all);
-        let (stdout, stderr, status) = tokio::select! {
-            r = &mut all => r,
-            _ = tokio::time::sleep(Duration::from_secs(self.cfg.timeout_secs)) => {
-                timed_out = true;
-                kill();
-                all.await
-            }
-            _ = halted => {
-                was_halted = true;
-                kill();
-                all.await
-            }
-        };
-        // 正常结束的也清一遍：它可能留了后台进程。
-        kill();
-        Ok(Ran { stdout, stderr, code: status.ok().and_then(|s| s.code()), timed_out, halted: was_halted })
     }
 
     /// 读一个文件的全部（最多 `FILE_MAX`）。
@@ -155,6 +126,85 @@ impl Workspace {
         }
         Ok(())
     }
+}
+
+/// 起一个隔离的进程，等它结束。`stdin` 有就写给它。超时、「全部停下」都杀整个进程组。工作区和 `qdb.run` 共用。
+pub(crate) async fn run_spec(spec: &isolate::Spec, bus: &Bus, stdin: Option<&[u8]>, keep: usize, timeout_secs: u64) -> Result<Ran> {
+    run_with_floor(spec, bus, stdin, keep, timeout_secs, MIN_FREE).await
+}
+
+/// `run_spec`，能写的盘至少留 `floor` 字节。测试用别的门槛。
+async fn run_with_floor(spec: &isolate::Spec, bus: &Bus, stdin: Option<&[u8]>, keep: usize, timeout_secs: u64, floor: u64) -> Result<Ran> {
+    let mut halt = bus.subscribe();
+    // 进程能写的目录：盘剩得不够就不跑，跑的时候降到不够就杀。只读的（qdb.run）没有这一项。
+    let rw: Vec<PathBuf> = spec.confine.as_ref().map(|c| c.rw.clone()).unwrap_or_default();
+    let low = |min: u64| rw.iter().any(|d| free_bytes(d) < min);
+    if low(floor) {
+        bail!("工作区所在的盘快满了（不到 {} MiB）。先删掉用不着的文件", floor >> 20);
+    }
+    let mut spawned = isolate::spawn(&spec)?;
+    if !spawned.isolated {
+        eprintln!("[{}] 没有隔离（不是 root）：只在开发机上这样跑", spec.name);
+    }
+    let pid = spawned.pid as i32;
+    let mut child_in = spawned.child.stdin.take();
+    let (mut out, mut err) = (spawned.child.stdout.take(), spawned.child.stderr.take());
+    let feed = async {
+        if let (Some(mut w), Some(bytes)) = (child_in.take(), stdin) {
+            let _ = w.write_all(bytes).await;
+        }
+        // 关掉标准输入：等着读的命令（cat）才会结束。
+    };
+    let all = async {
+        let (_, o, e, status) = tokio::join!(feed, clip(&mut out, keep), clip(&mut err, keep), spawned.child.wait());
+        (o, e, status)
+    };
+    let halted = async {
+        loop {
+            match halt.recv().await {
+                Ok(Event::Halt) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                _ => {}
+            }
+        }
+    };
+    let kill = || {
+        // 整个进程组：命令起的别的进程一起杀。
+        // SAFETY: 只调 kill。负的 pid 是进程组。
+        unsafe {
+            nix::libc::kill(-pid, nix::libc::SIGKILL);
+        }
+    };
+    let full = async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            if low(floor) {
+                return;
+            }
+        }
+    };
+    let (mut timed_out, mut was_halted, mut disk_full) = (false, false, false);
+    tokio::pin!(all);
+    let (stdout, stderr, status) = tokio::select! {
+        r = &mut all => r,
+        _ = tokio::time::sleep(Duration::from_secs(timeout_secs)) => {
+            timed_out = true;
+            kill();
+            all.await
+        }
+        _ = halted => {
+            was_halted = true;
+            kill();
+            all.await
+        }
+        _ = full, if !rw.is_empty() => {
+            disk_full = true;
+            kill();
+            all.await
+        }
+    };
+    // 正常结束的也清一遍：它可能留了后台进程。
+    kill();
+    Ok(Ran { stdout, stderr, code: status.ok().and_then(|s| s.code()), timed_out, halted: was_halted, disk_full })
 }
 
 /// 边读边限长：留头 `keep` 字节、尾 `keep` 字节，中间的丢掉，写明丢了多少。不先全读进内存。
@@ -205,7 +255,7 @@ impl Capability for Run {
             "在工作区里跑一条命令",
             json!({
                 "type": "object",
-                "properties": { "command": { "type": "string", "description": "交给 sh -c 的一条命令。在工作区的目录里跑，没有网络。每次是新的 sh：文件留着，变量和当前目录不留。设备上的程序不多（多半只有 busybox）：一条命令没有，就换 sh、awk 这些基本的" } },
+                "properties": { "command": { "type": "string", "description": "交给 sh -c 的一条命令。在工作区的目录里跑。工作区里没有网络，设备本身是联网的：上网的命令在这里都失败，这不说明设备断网了。每次是新的 sh：文件留着，变量和当前目录不留。设备上的程序不多（多半只有 busybox）：一条命令没有，就换 sh、awk 这些基本的" } },
                 "required": ["command"]
             }),
         )
@@ -217,11 +267,12 @@ impl Capability for Run {
         let r = self.0.exec("sh", &["-c", command], None, KEEP).await?;
         let how = match (r.halted, r.timed_out, r.code) {
             (true, _, _) => "全部停下了，杀掉了".to_string(),
+            _ if r.disk_full => format!("盘快满了（不到 {} MiB），杀掉了", MIN_FREE >> 20),
             (_, true, _) => format!("超过 {} 秒，杀掉了", self.0.cfg.timeout_secs),
             (_, _, Some(c)) => format!("退出码 {c}"),
             _ => "被信号杀掉了".to_string(),
         };
-        let result = json!({ "stdout": r.stdout, "stderr": r.stderr, "exit": r.code, "timed_out": r.timed_out });
+        let result = json!({ "stdout": r.stdout, "stderr": r.stderr, "exit": r.code, "timed_out": r.timed_out, "disk_full": r.disk_full, "network": NO_NET });
         Ok(Outcome::silent(result, format!("跑了一条命令：{how}"), Effect::Reversible))
     }
 }
@@ -363,6 +414,32 @@ mod tests {
         run(&w, "echo 一 > a.txt").await;
         assert_eq!(run(&w, "cat a.txt").await["stdout"].as_str().unwrap().trim(), "一");
         assert!(dir.join("a.txt").exists());
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 盘剩得不够：不跑；跑的时候降到不够：杀掉（2026-11-27：Long Mini 的状态盘借的 bootfs 只剩 114 MB）。
+    #[tokio::test]
+    async fn stops_before_the_disk_fills_up() {
+        let (w, dir) = ws("full", 60);
+        let free = free_bytes(&dir);
+        let spec = |c: &str| w.spec("sh", &["-c", c]);
+        let e = run_with_floor(&spec("echo 不该跑"), &w.bus, None, KEEP, 60, u64::MAX).await.err().expect("盘不够就不跑");
+        assert!(e.to_string().contains("快满了"), "{e}");
+        // 门槛比现在剩的少 4 MiB：一兆一兆地写，写到第五兆前后就该被杀掉。
+        let r = run_with_floor(&spec("for i in $(seq 1 64); do yes 0123456789abcdef | head -c 1048576 > f$i; sync; sleep 0.2; done"), &w.bus, None, KEEP, 60, free - (4 << 20)).await.unwrap();
+        let n = std::fs::read_dir(&dir).unwrap().count();
+        assert!(r.disk_full && n < 64, "disk_full = {}，写了 {n} 个", r.disk_full);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// 运行时的时区交给进程。别的测试不看 TZ，这里设了不影响它们。
+    #[tokio::test]
+    async fn commands_use_the_device_time_zone() {
+        let (w, dir) = ws("tz", 20);
+        std::env::set_var("TZ", "UTC-8");
+        let z = run(&w, "date +%z").await["stdout"].as_str().unwrap().trim().to_string();
+        std::env::remove_var("TZ");
+        assert_eq!(z, "+0800");
         std::fs::remove_dir_all(dir).ok();
     }
 

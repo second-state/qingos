@@ -15,6 +15,14 @@ use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
 use tokio::time::Instant;
 
+/// 经控制台的 MCP 入口进来的外来 agent（ADR 0055）。主体写作 `agent:qdb`。
+pub const QDB_AGENT: &str = "qdb";
+/// 调试工具的名字都以它开头。只在开发者模式下登记。
+pub const QDB_PREFIX: &str = "qdb.";
+
+/// 问话刚出来多久以内屏上点的确认不算（防误碰）。实体键不受它管。
+const TOUCH_SETTLE: Duration = Duration::from_millis(600);
+
 pub struct Guard {
     registry: Registry,
     store: Arc<Store>,
@@ -70,13 +78,16 @@ enum Key {
 pub enum Origin {
     Person,
     Event,
+    /// 人自己在屏上点了按钮（ADR 0009 第 6 条、ADR 0062 第 25 条）：不问，直接做，日志记一行。
+    /// 只有屏发得出来；agent 和事件引出的回合拿不到这一档。
+    Touch,
 }
 
 impl Origin {
     /// 记忆里记的回合类别。
     pub fn key(self) -> &'static str {
         match self {
-            Origin::Person => "person",
+            Origin::Person | Origin::Touch => "person",
             Origin::Event => "event",
         }
     }
@@ -131,6 +142,12 @@ impl Guard {
 
     /// 这个 agent 能不能用这个能力。
     pub fn allowed(&self, actor: &Principal, tool: &str) -> bool {
+        // 调试工具（ADR 0055）和 `agent:qdb` 一一对应：别人用不了调试工具，`agent:qdb` 也只能用调试工具。
+        // 排在最前面：不然没配自带 agent 的设备上，下面那一条会把什么都放行。
+        let dev_actor = matches!(actor, Principal::Agent(n) if n == QDB_AGENT);
+        if dev_actor || tool.starts_with(QDB_PREFIX) {
+            return dev_actor && tool.starts_with(QDB_PREFIX);
+        }
         match actor {
             Principal::User(_) => true,
             Principal::Agent(n) if *n == self.default_agent || self.default_agent.is_empty() => {
@@ -164,6 +181,7 @@ impl Guard {
     /// 问人的时候报谁的名：自带的不报，装的报。
     fn who(&self, actor: &Principal) -> String {
         match actor {
+            Principal::Agent(n) if n == QDB_AGENT => "开发机上的 agent".into(),
             Principal::Agent(n) if *n != self.default_agent && !self.default_agent.is_empty() => {
                 n.clone()
             }
@@ -242,8 +260,11 @@ impl Guard {
 
         match spec.risk {
             Risk::Local => {}
+            // 人自己点的：不问。点的那一下就是确认。
+            _ if origin == Origin::Touch => confirmed_by = Some(user.id()),
             Risk::Remote => {
                 let granted = match origin {
+                    Origin::Touch => true,
                     Origin::Event => false,
                     Origin::Person => match self.store.use_grant(&actor.id(), &spec.name) {
                         Ok(g) => g.is_some(),
@@ -269,7 +290,7 @@ impl Guard {
                             spec.description
                         ),
                     ));
-                    let standing = match self.wait_key(rx, &mut keys, true).await {
+                    let standing = match self.wait_key(rx, &mut keys).await {
                         Key::A => false,
                         Key::B => true,
                         Key::Cancel(why) => return Performed::Denied(why.into()),
@@ -298,7 +319,7 @@ impl Guard {
                     &[("A", "确认"), ("C", "取消")],
                     format!("{who}{preview}，确认吗？按确认键。"),
                 ));
-                match self.wait_key(rx, &mut keys, false).await {
+                match self.wait_key(rx, &mut keys).await {
                     Key::A | Key::B => confirmed_by = Some(user.id()),
                     Key::Cancel(why) => return Performed::Denied(why.into()),
                 }
@@ -308,7 +329,11 @@ impl Guard {
         self.presence.ring(RingState::Working);
         let outcome = match cap.call(call.args.clone()).await {
             Ok(o) => o,
-            Err(e) => return Performed::Failed(e.to_string()),
+            Err(e) => {
+                // 放行了、做的时候报错：也写一行。报错的字不写，里面可能有私事；全文记录里有。
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "报错了，没做成", Effect::None, stamp));
+                return Performed::Failed(e.to_string());
+            }
         };
 
         (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, &outcome.summary, outcome.effect, stamp));
@@ -336,12 +361,13 @@ impl Guard {
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     /// `keys` 是问之前订的按键通道：问之前按的不算。总线上的 `Button` / `Touch` 不认：总线谁都能发。
-    /// `touch_ok`：屏上点的键算不算。"允许吗"算（人在场就行）；不可逆的只认实体键。
-    async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>, touch_ok: bool) -> Key {
+    /// 屏上点的和实体键一样算（2026-11-27 dragon 定，ADR 0056）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
+    /// 人正在点别的，问话卡弹到手指底下，不能算他同意了。
+    async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
         let mut held = Vec::new();
         self.asking.store(true, std::sync::atomic::Ordering::SeqCst);
-        let key = self.wait_key_inner(rx, keys, touch_ok, &mut held).await;
+        let key = self.wait_key_inner(rx, keys, &mut held).await;
         self.asking.store(false, std::sync::atomic::Ordering::SeqCst);
         for card in held {
             self.presence.repush(card);
@@ -353,9 +379,9 @@ impl Guard {
         &self,
         rx: &mut Receiver<Event>,
         keys: &mut Option<Receiver<Press>>,
-        touch_ok: bool,
         held: &mut Vec<crate::card::Card>,
     ) -> Key {
+        let asked = Instant::now();
         // 嘴可能还在合成问题（慢机器上要几十秒），所以先给双倍时间；听到“说完了”再从头计时。
         let mut deadline = Instant::now() + self.timeout * 2;
         loop {
@@ -382,10 +408,8 @@ impl Guard {
                     }
                     match p {
                         Press { button: Button::C, .. } => return Key::Cancel("好，不做。"),
-                        Press { button, physical } if physical || touch_ok => {
-                            return if button == Button::A { Key::A } else { Key::B };
-                        }
-                        Press { .. } => self.presence.say("这个不可逆，屏上点不算，要按实体键。"),
+                        Press { physical: false, .. } if asked.elapsed() < TOUCH_SETTLE => {}
+                        Press { button, .. } => return if button == Button::A { Key::A } else { Key::B },
                     }
                 }
                 ev = rx.recv() => match ev {
@@ -489,10 +513,27 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             pad.press(Button::A);
         });
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
         match rx.recv().await.unwrap() {
             Event::Pushed(c) => assert_eq!(c.from, "family"),
             e => panic!("要的是放回来的推卡，来的是 {e:?}"),
+        }
+    }
+
+    /// 调试工具和 `agent:qdb` 一一对应（ADR 0055）：没配自带 agent 的设备上也一样。
+    #[test]
+    fn qdb_tools_and_the_qdb_agent_only_fit_each_other() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        for default_agent in ["", "qing"] {
+            let g = guard(&bus, &keys).with_agents(default_agent, Default::default());
+            let dev = Principal::agent(QDB_AGENT);
+            assert!(g.allowed(&dev, "qdb.log"));
+            assert!(!g.allowed(&dev, "tasks.delete"), "agent:qdb 只能用调试工具");
+            assert!(!g.allowed(&dev, "qing.remember"), "记忆也不行");
+            assert!(!g.allowed(&Principal::user("dragon"), "qdb.log"), "人从手机端也调不到");
+            assert!(!g.allowed(&Principal::agent("qing"), "qdb.log"), "设备自己的 agent 调不到");
+            assert!(g.allowed(&Principal::user("dragon"), "tasks.delete"));
         }
     }
 
@@ -506,23 +547,37 @@ mod tests {
         let mut rx = bus.subscribe();
         let mut k = Some(keys.watch().subscribe());
         bus.emit(Event::Button(Button::A));
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 
-    /// 屏上点的：允许吗算，不可逆不算。
+    /// 屏上点的和实体键一样算；问话刚出来就点的不算（防误碰），实体键刚出来就按也算。
     #[tokio::test]
-    async fn a_touch_counts_only_where_presence_is_enough() {
+    async fn a_touch_counts_after_the_question_settles() {
         let bus = crate::bus::Bus::new();
         let keys = crate::bus::Keys::new(&bus);
-        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(100))
+        let g = Guard::new(Registry::new(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(500))
             .with_keys(keys.watch());
         let mut rx = bus.subscribe();
+        // 刚出来就点：不算，等到超时。
         let mut k = Some(keys.watch().subscribe());
         keys.touch().press(Button::A);
-        assert!(matches!(g.wait_key(&mut rx, &mut k, true).await, Key::A));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
+        // 过了防误碰的时间再点：算。
         let mut k = Some(keys.watch().subscribe());
-        keys.touch().press(Button::A);
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        let pad = keys.touch();
+        tokio::spawn(async move {
+            tokio::time::sleep(TOUCH_SETTLE + Duration::from_millis(50)).await;
+            pad.press(Button::A);
+        });
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
+        // 实体键马上就算。
+        let mut k = Some(keys.watch().subscribe());
+        keys.physical().press(Button::A);
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::A));
+        // 屏上点取消，马上就算。
+        let mut k = Some(keys.watch().subscribe());
+        keys.touch().press(Button::C);
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 
     struct Pay;
@@ -535,6 +590,34 @@ mod tests {
         async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
             Ok(crate::capability::Outcome::silent(json!({}), "付了 5 块", Effect::Permanent))
         }
+    }
+
+    struct Broken;
+    #[async_trait::async_trait]
+    impl crate::capability::Capability for Broken {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("t.read", "读一个文件", json!({ "type": "object" })).risk(Risk::Local)
+        }
+        async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            anyhow::bail!("/etc/私事.toml 不在工作区里")
+        }
+    }
+
+    /// 放行了、做的时候报错（2026-11-27 板子上：读工作区外面的路径）：也写一行，报错的字不写。
+    #[tokio::test]
+    async fn a_failed_call_still_writes_a_log_line() {
+        let bus = crate::bus::Bus::new();
+        let registry = Registry::new();
+        registry.add(Broken);
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let g = Guard::new(registry, Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(300))
+            .with_log(Arc::new(move |s| l.lock().unwrap().push(s)));
+        let call = ToolCall { id: "t1".into(), name: "t.read".into(), args: json!({}) };
+        let mut rx = bus.subscribe();
+        let r = g.perform_by(&call, &Principal::agent("qing"), &Principal::user("dragon"), &mut rx, Origin::Person, &Stamp::default()).await;
+        assert!(matches!(r, Performed::Failed(_)));
+        assert_eq!(*lines.lock().unwrap(), ["[guard] t.read · 报错了，没做成 · none · agent:qing 替 user:dragon"]);
     }
 
     /// 做完一件不可逆的事：写一行日志，里面有谁按的键和谁提议的。没做的不写。
@@ -593,6 +676,6 @@ mod tests {
         keys.physical().press(Button::A);
         let mut rx = bus.subscribe();
         let mut k = Some(keys.watch().subscribe());
-        assert!(matches!(g.wait_key(&mut rx, &mut k, false).await, Key::Cancel(_)));
+        assert!(matches!(g.wait_key(&mut rx, &mut k).await, Key::Cancel(_)));
     }
 }

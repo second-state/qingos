@@ -194,6 +194,8 @@ impl AudioProcess {
                             bus.emit(Event::Sleep)
                         }
                         Some("mixer") => eprintln!("[audio] 声卡 {} 的混音器：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
+                        // 放着话时多响：给画布 app 的嘴（ADR 0058）。
+                        Some("level") => qcore::canvas::set_level(v["v"].as_f64().unwrap_or(0.0) as f32),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(

@@ -1,0 +1,22 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] Input: cyttsp - report BTN_TOUCH and pointer emulation
+
+The driver reports multi-touch slots but never calls input_mt_sync_frame().
+So BTN_TOUCH and ABS_X/ABS_Y, which it declares, are never sent.
+Userspace that waits for BTN_TOUCH never sees a press.
+Found on the Kindle Paperwhite 1 (CY8CTMA340).
+
+---
+diff --git a/drivers/input/touchscreen/cyttsp_core.c b/drivers/input/touchscreen/cyttsp_core.c
+index 012dfcae0..500f86685 100644
+--- a/drivers/input/touchscreen/cyttsp_core.c
++++ b/drivers/input/touchscreen/cyttsp_core.c
+@@ -360,6 +360,8 @@ static void cyttsp_report_tchdata(struct cyttsp *ts)
+ 		input_mt_report_slot_inactive(input);
+ 	}
+ 
++	/* Also reports BTN_TOUCH and ABS_X/Y (pointer emulation). Without it userspace never sees a press. */
++	input_mt_sync_frame(input);
+ 	input_sync(input);
+ }
+ 

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: (GPL-2.0 OR MIT)
+/*
+ * 码客龙 Long Mini 的设备树：板子是 MUSE Pi Pro，加上机身自己的硬件。
+ * image/board/musepipro/build.sh 把它拷进内核源码的 arch/riscv/boot/dts/spacemit/ 再编。
+ * 普通的 MUSE Pi Pro（机型 musepi）没有这份文件，用主线的 k1-musepi-pro.dts。
+ */
+
+#include "k1-musepi-pro.dts"
+#include <dt-bindings/input/input.h>
+
+/ {
+	model = "Makelong Long Mini";
+
+	/*
+	 * 屏的背光：PWM14（GPIO 44），周期 2000 ns，照出厂的设备树。
+	 * 使能是 GPIO 31：出厂的设备树里没有它，是在板子上找出来的（出厂系统里它被拉高，主线里拉高了背光才亮，2026-11-27）。
+	 * 背光被面板引用，面板驱动开屏时才点亮。
+	 */
+	backlight: backlight {
+		compatible = "pwm-backlight";
+		pwms = <&pwm14 0 2000 0>;
+		enable-gpios = <&gpio K1_GPIO(31) GPIO_ACTIVE_HIGH>;
+		brightness-levels = <0 255>;
+		num-interpolated-steps = <255>;
+		default-brightness-level = <200>;
+	};
+
+	/*
+	 * 面板的两路上电使能（出厂的设备树叫 gpios-dc，上电时都拉高）。哪一路管什么还不知道。
+	 * 触摸和屏是同一颗芯片，也吃这两路：关着时触摸的 I2C 不应答。触摸的驱动还不会自己开供电，所以先一直开着。
+	 */
+	lcd_vdd: regulator-lcd-vdd {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-vdd";
+		regulator-always-on;
+		regulator-boot-on;
+		gpio = <&gpio K1_GPIO(83) GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	lcd_vddi: regulator-lcd-vddi {
+		compatible = "regulator-fixed";
+		regulator-name = "lcd-vddi";
+		regulator-always-on;
+		regulator-boot-on;
+		gpio = <&gpio K1_GPIO(82) GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+	};
+
+	/*
+	 * 正面的三个键，从上到下：上、语音、下。GPIO 72、70、73，低有效。
+	 * 键码照出厂系统的（2026-11-23 用 evtest 录的），机型配置的 [screen.keys] 认这三个。
+	 */
+	gpio-keys {
+		compatible = "gpio-keys";
+
+		key-up {
+			label = "Up";
+			linux,code = <KEY_BACK>;
+			gpios = <&gpio K1_GPIO(72) GPIO_ACTIVE_LOW>;
+		};
+
+		key-voice {
+			label = "Voice";
+			linux,code = <KEY_FIND>;
+			gpios = <&gpio K1_GPIO(70) GPIO_ACTIVE_LOW>;
+		};
+
+		key-down {
+			label = "Down";
+			linux,code = <KEY_ENTER>;
+			gpios = <&gpio K1_GPIO(73) GPIO_ACTIVE_LOW>;
+		};
+	};
+};
+
+/*
+ * 调试线（ADR 0055）：机身的 USB‑C 口接在 USB 2.0 的控制器上（出厂系统的 adb、fastboot 走的就是它），当 USB 设备用。
+ * 节点来自上游在审的补丁（image/board/musepipro/patches/0016）。出厂的设备树只开 udc、不开 otg，所以这里写死 peripheral。
+ * 2026-11-24 加的，还没上板子验。
+ */
+&usbphy0 {
+	status = "okay";
+};
+
+&usb2_0 {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&pwm14 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pwm14_1_cfg>;
+	status = "okay";
+};
+
+/*
+ * 触摸在这条总线上（和屏是同一颗 ST77926，地址 0x55，中断 GPIO 58，复位 GPIO 114）。出厂的设备树用 100 kHz。
+ */
+&i2c1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_0_cfg>;
+	clock-frequency = <100000>;
+	status = "okay";
+
+	/* 协议是照别家同款芯片的驱动推的，复位的极性是猜的（低有效）。认不出来只是这个驱动起不来，不影响别的。 */
+	touchscreen@55 {
+		compatible = "sitronix,st77926-touch";
+		reg = <0x55>;
+		interrupts-extended = <&gpio K1_GPIO(58) IRQ_TYPE_EDGE_FALLING>;
+		reset-gpios = <&gpio K1_GPIO(114) GPIO_ACTIVE_LOW>;
+		touchscreen-size-x = <320>;
+		touchscreen-size-y = <480>;
+	};
+};
+
+/*
+ * 屏：DPU → DSI 主机 → ST77926 面板（patches/0019 到 0022，docs/research/longmini-display-2026-11-24.md）。
+ *
+ * 2026-11-27 在板子上点亮了：面板的命令发得出去，画面出来，触摸有中断。
+ * 屏是竖的（320×480），机身横着用：转哪个方向还没写 rotation。
+ */
+&dpu {
+	status = "okay";
+};
+
+&dsi {
+	status = "okay";
+
+	panel@0 {
+		compatible = "sitronix,st77926";
+		reg = <0>;
+		vdd-supply = <&lcd_vdd>;
+		vddi-supply = <&lcd_vddi>;
+		reset-gpios = <&gpio K1_GPIO(81) GPIO_ACTIVE_LOW>;
+		backlight = <&backlight>;
+
+		port {
+			panel_in: endpoint {
+				remote-endpoint = <&dsi_out_ep>;
+			};
+		};
+	};
+};
+
+&dsi_out {
+	dsi_out_ep: endpoint {
+		remote-endpoint = <&panel_in>;
+	};
+};
+
+/*
+ * DSI 的 D-PHY 吃 PMIC 的 dldo1（1.2 V，出厂系统叫 ldo5、dsi_1v2）。主线里没人用它，开机 33 秒会被关掉。
+ * DSI 主机的驱动还不会自己开这路，所以先一直开着。
+ */
+&i2c8 {
+	pmic@41 {
+		regulators {
+			dldo1 {
+				regulator-min-microvolt = <1200000>;
+				regulator-max-microvolt = <1200000>;
+				regulator-always-on;
+			};
+		};
+	};
+};

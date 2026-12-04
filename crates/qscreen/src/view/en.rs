@@ -167,6 +167,8 @@ fn english(s: &str) -> Option<&'static str> {
         "留着存档" => "Keep saves",
         "一起删除" => "Delete all",
         "卸载" => "Remove",
+        "关掉探测" => "Stop probing",
+        "打开探测" => "Allow probing",
         "它有存档。连存档一起删吗？" => "It has saves. Delete them too?",
         "出厂" => "built-in",
         "后装" => "added",

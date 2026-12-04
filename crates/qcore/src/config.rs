@@ -201,6 +201,8 @@ pub struct AppSection {
     pub body: bool,
     /// 要局域网的通道（docs/adr/0029）：和别的设备上同名的 app 互相广播。
     pub lan: bool,
+    /// 探本网段的设备和端口（docs/adr/0064）：运行时替它收发，只连本网段的私有地址。只有镜像里带的 app 能写。
+    pub lan_probe: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035）：1024 以上，一个 app 一个。0 是不等。
     pub listen: u16,
     /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
@@ -252,6 +254,7 @@ impl Default for AppSection {
             mcu: false,
             body: false,
             lan: false,
+            lan_probe: false,
             listen: 0,
             mdns: String::new(),
             background: false,
@@ -375,6 +378,7 @@ impl AppManifest {
             mcu: a.mcu,
             body: a.body,
             lan: a.lan,
+            lan_probe: a.lan_probe,
             listen: a.listen,
             mdns: a.mdns.clone(),
             background: a.background,
@@ -719,6 +723,9 @@ pub struct CapProcess {
     /// 要局域网的通道（清单的 lan）。只给 wasm app。
     #[serde(default)]
     pub lan: bool,
+    /// 探本网段（清单的 lan_probe，docs/adr/0064）。只给 wasm app。
+    #[serde(default)]
+    pub lan_probe: bool,
     /// 等连的端口（清单的 listen），0 是不等。只给 wasm app。
     #[serde(default)]
     pub listen: u16,

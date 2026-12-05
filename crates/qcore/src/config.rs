@@ -1371,12 +1371,22 @@ pub struct ScreenCfg {
     pub factory: bool,
     /// 问话屏的角色框（docs/adr/0058 第 8 条）：`[screen.character] app = "oraki"`。写成子表，产品配置才加得上（机型写了 [screen]）。
     pub character: CharacterCfg,
+    /// 常开 app（docs/adr/0065）：`[screen.always] app = "名字"`。开机就进它的整屏页，一直在前台，没有家。
+    /// 写成子表，产品配置才加得上（机型写了 [screen]）。
+    pub always: AlwaysCfg,
 }
 
 /// 问话屏的角色框给哪个 app 画。要是清单写了 canvas 的 app。空的是没有角色框。
 #[derive(Debug, Clone, Deserialize, Default)]
 #[serde(default)]
 pub struct CharacterCfg {
+    pub app: String,
+}
+
+/// 常开 app 是哪个。要是整屏的 app（清单写 `screen = "full"`）。空的是没有：开机进家。
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+pub struct AlwaysCfg {
     pub app: String,
 }
 
@@ -1439,6 +1449,7 @@ impl Default for ScreenCfg {
             settings: Vec::new(),
             factory: true,
             character: CharacterCfg::default(),
+            always: AlwaysCfg::default(),
         }
     }
 }

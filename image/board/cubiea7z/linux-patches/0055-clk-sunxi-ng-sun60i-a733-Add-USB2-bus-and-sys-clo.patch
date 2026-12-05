@@ -1,0 +1,173 @@
+From patchwork Mon Nov 30 05:33:59 2026
+Content-Type: text/plain; charset="utf-8"
+MIME-Version: 1.0
+Content-Transfer-Encoding: 7bit
+X-Patchwork-Submitter: Alastair D'Silva <alastair@d-silva.org>
+X-Patchwork-Id: 15036309
+Received: from bombadil.infradead.org (bombadil.infradead.org
+ [198.137.202.133])
+	(using TLSv1.3 with cipher TLS_AES_256_GCM_SHA384 (256/256 bits)
+	 key-exchange X25519 server-signature ECDSA (prime256v1) server-digest
+ SHA256)
+	(No client certificate requested)
+	by smtp.subspace.kernel.org (Postfix) with ESMTPS id 36E98606A31C
+	for <linux-arm-kernel@archiver.kernel.org>;
+ Mon, 30 Nov 2026 06:59:35 +0000 (UTC)
+Authentication-Results: smtp.subspace.kernel.org;
+	dkim=pass (2048-bit key) header.d=lists.infradead.org
+ header.i=@lists.infradead.org header.a=rsa-sha256 header.s=bombadil.20210309
+ header.b=KQX9hM0O;
+	dkim=pass (2048-bit key) header.d=d-silva.org header.i=@d-silva.org
+ header.a=rsa-sha256 header.s=2025a header.b=G4igDCCQ
+DKIM-Signature: v=1; a=rsa-sha256; q=dns/txt; c=relaxed/relaxed;
+	d=lists.infradead.org; s=bombadil.20210309; h=Sender:List-Subscribe:List-Help
+	:List-Post:List-Archive:List-Unsubscribe:List-Id:Content-Transfer-Encoding:
+	MIME-Version:References:In-Reply-To:Message-ID:Date:Subject:Cc:To:From:
+	Reply-To:Content-Type:Content-ID:Content-Description:Resent-Date:Resent-From:
+	Resent-Sender:Resent-To:Resent-Cc:Resent-Message-ID:List-Unsubscribe-Post:
+	List-Owner; bh=HrJaQ4IGLrTeqJ8I6ef+9LA4sxmOsqML/877ZscWApY=; b=KQX9hM0OIgLsVR
+	ftJwirL396bgg8WksCQ/Z2c1F6wg9EX0KnJuwWANPEAbmWvrUxTWHPRn4MBbYkapVclgJrrlxWRP1
+	cRyZTO0BbMUypkAmLGpbhqVj38ACWQkpq/41NTRX6k+fC9a3k2dRUWqhO/qaVW9hLSxDWHA+gm/gN
+	RBVxr0nAXzOY/3v15Vo4F/OWr9B6cXbUSr9WhbgwAg4GtT1Dec0HUhuULUhQ459/1sx5/Y6UrcVrg
+	pco0Cv/rVqQ9Z+Ip8/ianlZ012xCvxLXJIzMc3jR283CZKACXpoAqMjVR7R5fsG6GQl29UVqpvJlz
+	bkwfLjEAB7WfjcEqGbWA==;
+Received: from localhost ([::1] helo=bombadil.infradead.org)
+	by bombadil.infradead.org with esmtp (Exim 4.100.1 #2 (Red Hat Linux))
+	id 1xXu2t-00000003Ino-2dQa;
+	Mon, 30 Nov 2026 05:35:23 +0000
+Received: from watt.d-silva.org ([119.15.109.137] helo=www.nmnhosting.com)
+	by bombadil.infradead.org with esmtps (Exim 4.100.1 #2 (Red Hat Linux))
+	id 1xXu2f-00000003IdT-0jn0;
+	Mon, 30 Nov 2026 05:35:10 +0000
+Received: from Hawking.lan (hawking.lan [10.0.1.4])
+	by www.nmnhosting.com (Postfix) with ESMTP id AC2FF4585E;
+	Mon, 30 Nov 2026 16:35:00 +1100 (AEDT)
+DKIM-Signature: v=1; a=rsa-sha256; c=relaxed/relaxed; d=d-silva.org; s=2025a;
+	t=1796016900;
+	h=from:from:reply-to:subject:subject:date:date:message-id:message-id:
+	 to:to:cc:cc:mime-version:mime-version:
+	 content-transfer-encoding:content-transfer-encoding:
+	 in-reply-to:in-reply-to:references:references;
+	bh=HrJaQ4IGLrTeqJ8I6ef+9LA4sxmOsqML/877ZscWApY=;
+	b=G4igDCCQhnS6PnDsffyCR533OMdnpxqyT9Kkjxiim999oWmKMDFZAt3cmAcxGEwhqbbJPt
+	2F6WWm4eclvDhAgFkBvS3du/zD62y8hO5/2HL475FVUSVppN71mVuBhACEWnc/P8QgrACZ
+	xQkcUyT13PjnZe88MNNo6n+PlczSo78iOdE8+KV3Doo4hIpH3YKFqD/jfNhlRQBbrcbP4J
+	iYaWOP17d+mph6oHIWROStV5Z1hX8ET1Ak2x4RA2OLptFRYnf5WfDWt4OD7AhR+mOSwep5
+	9LA0pLUEuvEd4YyHDB19bGMZ0FILru6Su0+4+grmgtp+ujqr6dl9elx+ma8w2g==
+X-GPT-Reason: legitimate; the email is a technical software patch
+	submission (Linux kernel style) which matches the sender's personal
+	domain (alastair@d-silva.org) and the recipient's personal domain
+	(alastair@d-silva.org); there are no phishing indicators, no sense
+	of urgency, and no external links; the content is a standard developer
+	"Signed-off-by" message regarding hardware clock implementations.
+From: Alastair D'Silva <alastair@d-silva.org>
+To: Vinod Koul <vkoul@kernel.org>,
+	Neil Armstrong <neil.armstrong@linaro.org>,
+	Manivannan Sadhasivam <mani@kernel.org>,
+	Rob Herring <robh@kernel.org>,
+	Krzysztof Kozlowski <krzk+dt@kernel.org>,
+	Conor Dooley <conor+dt@kernel.org>,
+	Chen-Yu Tsai <wens@kernel.org>,
+	Jernej Skrabec <jernej.skrabec@gmail.com>,
+	Samuel Holland <samuel@sholland.org>,
+	Greg Kroah-Hartman <gregkh@linuxfoundation.org>,
+	Stephen Boyd <sboyd@kernel.org>,
+	Brian Masney <bmasney+clk@redhat.com>,
+	Jerome Brunet <jbrunet+clk@baylibre.com>,
+	Thinh Nguyen <Thinh.Nguyen@synopsys.com>,
+	Mathias Nyman <mathias.nyman@intel.com>
+Cc: Philipp Zabel <p.zabel@pengutronix.de>,
+	Andre Przywara <andre.przywara@arm.com>,
+	Enzo Adriano <enzo.adriano.code@gmail.com>,
+	Vinicius Pedrosa <vinicius.eduardo.pedrosa@gmail.com>,
+	linux-phy@lists.infradead.org,
+	devicetree@vger.kernel.org,
+	linux-arm-kernel@lists.infradead.org,
+	linux-sunxi@lists.linux.dev,
+	linux-usb@vger.kernel.org,
+	linux-clk@vger.kernel.org,
+	linux-kernel@vger.kernel.org
+Subject: [PATCH v2 04/14] clk: sunxi-ng: sun60i-a733: Add USB2 bus and sys
+ clocks
+Date: Mon, 30 Nov 2026 16:33:59 +1100
+Message-ID: <20261130053428.253765-5-alastair@d-silva.org>
+X-Mailer: git-send-email 2.53.0
+In-Reply-To: <20261130053428.253765-1-alastair@d-silva.org>
+References: <20261130053428.253765-1-alastair@d-silva.org>
+X-Archived-By: <archiver.kernel.org>
+MIME-Version: 1.0
+X-CRM114-Version: 20100106-BlameMichelson ( TRE 0.9.0 (BSD) ) MR-646709E3 
+X-CRM114-CacheID: sfid-20261129_213509_609169_A3E092E7 
+X-CRM114-Status: GOOD (  11.61  )
+X-Spam-Score: -2.1 (--)
+X-BeenThere: linux-arm-kernel@lists.infradead.org
+X-Mailman-Version: 2.1.34
+Precedence: list
+List-Id: <linux-arm-kernel.lists.infradead.org>
+List-Archive: <http://lists.infradead.org/pipermail/linux-arm-kernel/>
+List-Post: <mailto:linux-arm-kernel@lists.infradead.org>
+List-Help: <mailto:linux-arm-kernel-request@lists.infradead.org?subject=help>
+List-Subscribe: 
+ <http://lists.infradead.org/mailman/listinfo/linux-arm-kernel>,
+ <mailto:linux-arm-kernel-request@lists.infradead.org?subject=subscribe>
+Sender: "linux-arm-kernel" <linux-arm-kernel-bounces@lists.infradead.org>
+X-Spam-Status: No, score=-18.9 required=3.0 tests=BAYES_00,DKIMWL_WL_HIGH,
+	DKIM_SIGNED,DKIM_VALID,DKIM_VALID_AU,DKIM_VALID_EF,
+	HEADER_FROM_DIFFERENT_DOMAINS,INCLUDES_CR_TRAILER,INCLUDES_PATCH,
+	MAILING_LIST_MULTI,SPF_HELO_NONE,SPF_PASS,USER_AGENT_GIT autolearn=ham
+	autolearn_force=no version=4.0.1
+X-Spam-Checker-Version: SpamAssassin 4.0.1 (2024-03-26) on
+	aws-us-west-2-korg-listserv-alma10-1
+
+Implement CLK_BUS_USB2 and CLK_USB2_SYS gate clocks for the A733 USB 3.0
+controller.
+
+Signed-off-by: Alastair D'Silva <alastair@d-silva.org>
+---
+ drivers/clk/sunxi-ng/ccu-sun60i-a733.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+index 958a2a2bcf76..ef22e82a4e05 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
++++ b/drivers/clk/sunxi-ng/ccu-sun60i-a733.c
+@@ -1317,6 +1317,8 @@ static SUNXI_CCU_M_DATA_WITH_MUX_GATE(usb2_mf_clk, "usb2-mf", usb2_mf_utmi_paren
+ 				      BIT(31),	/* gate */
+ 				      0);
+ 
++static SUNXI_CCU_GATE_HWS(bus_usb2_clk, "bus-usb2", ahb_hws, 0x135c, BIT(0), 0);
++
+ static SUNXI_CCU_M_DATA_WITH_MUX_GATE(usb2_u3_utmi_clk, "usb2-u3-utmi", usb2_mf_utmi_parents,
+ 				      0x1360,
+ 				      0, 5,	/* M */
+@@ -1569,6 +1571,8 @@ static SUNXI_CCU_M_HW_WITH_MUX_GATE(isp_clk, "isp", isp_parents, 0x1860,
+ 
+ static SUNXI_CCU_GATE_DATA(res_dcap_24m_clk, "res-dcap-24m", hosc, 0x1a00, BIT(3), 0);
+ 
++static SUNXI_CCU_GATE_HWS(usb2_sys_clk, "usb2-sys", mbus_hws, 0x1b30, BIT(0), 0);
++
+ static const struct clk_parent_data apb2jtag_parents[] = {
+ 	{ .hw = &sys_24M_clk.hw },
+ 	{ .fw_name = "losc" },
+@@ -1855,6 +1859,8 @@ static struct ccu_common *sun60i_a733_ccu_clks[] = {
+ 	&usb2_mf_clk.common,
+ 	&usb2_u3_utmi_clk.common,
+ 	&usb2_u2_pipe_clk.common,
++	&bus_usb2_clk.common,
++	&usb2_sys_clk.common,
+ 	&pcie_aux_clk.common,
+ 	&pcie_axi_slv_clk.common,
+ 	&serdes_phy_clk.common,
+@@ -2189,8 +2195,10 @@ static struct clk_hw_onecell_data sun60i_a733_hw_clks = {
+ 		[CLK_FANOUT1]		= &fanout1_clk.common.hw,
+ 		[CLK_FANOUT2]		= &fanout2_clk.common.hw,
+ 		[CLK_FANOUT3]		= &fanout3_clk.common.hw,
++		[CLK_BUS_USB2]		= &bus_usb2_clk.common.hw,
++		[CLK_USB2_SYS]		= &usb2_sys_clk.common.hw,
+ 	},
+-	.num	= CLK_FANOUT3 + 1,
++	.num	= CLK_USB2_SYS + 1,
+ };
+ 
+ static const struct ccu_reset_map sun60i_a733_ccu_resets[] = {
+

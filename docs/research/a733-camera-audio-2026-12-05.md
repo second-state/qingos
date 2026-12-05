@@ -1,7 +1,7 @@
 # A733 的摄像头、麦克风和 MCU 串口：主线上到哪了（2026-12-05）
 
 板子：Radxa Cubie A7Z **V1.1**（一个 4 lane 的 MIPI CSI 座，没有 DSI）。内核：主线 v7.3 加 `image/board/cubiea7z/linux-patches/` 的 51 个补丁。
-V2.00 的差别只有一条：多一个 4 lane 的 CSI 座（CAM1，接 mipi1 和 TWI3）和一个 DSI。
+V2.00 的差别只有一条：多一个 4 lane 的 CSI 座（CAM2，接 mipi0 和 TWI4）和一个 DSI。
 
 ## 结论
 
@@ -60,10 +60,14 @@ A733 的数据手册和用户手册 2025-07 起不要 NDA（[CNX](https://www.cn
 （[vin_tdm.c](https://github.com/radxa/allwinner-bsp/blob/cubie-aiot-v1.5.0/drivers/vin/vin-tdm/vin_tdm.c) 的 `tdm_check_wdr_mode`）。
 数据手册写 ISP 在线 8 MP@30 时支持 2F-WDR。主线要做 DOL，得再写 TDM（厂商这个文件 88 KB），CSI-2 要分 VC。
 
-**V1.1 的 CSI 座（推断，要对原理图）：** Radxa 的 A7Z 摄像头 overlay 都叫 CAM2，不分版本：
-走 `mipi0`、`csi0`，I2C 是 TWI4（PE10、PE11），PE12 是 PWDN，PE13 是 RESET，PE、PK、MCSI 三组脚接 BLDO1 1.8 V
-（[camera-4k-415-cam2.dtso](https://github.com/radxa-pkg/radxa-overlays/blob/main/arch/arm64/boot/dts/allwinner/overlays/cubie-a7z-radxa-camera-4k-415-cam2.dtso)）。
-overlay 里没有 MCLK 脚。Radxa 的模组可能自带晶振。IMX662 模组要 24、37.125 或 74.25 MHz 的 INCK：没有晶振就得从 A733 引 MCLK，先看原理图。
+**V1.1 的 CSI 座（V1.11 原理图第 10 页）：** J5，31 针。接 MCSIB 的 D0 到 D3 和时钟，4 lane。
+I2C 是 TWI3，另有 `MCSI-MCLK`（第 20 针 CAM0-CLK）、`MCSI-STBY-R`、`MCSI-RST-R`，上拉到 VCC-PE
+（[原理图 V1.11](https://dl.radxa.com/cubie/a7z/docs/hw/radxa_cubie_a7z_schematic_v1.11.pdf)）。
+所以 A733 给模组出 MCLK，IMX662 的 24 或 37.125 MHz 可以从这里来。
+Radxa 写着 "CAM2" 的 overlay（mipi0、TWI4、PE10 到 PE13）是给 V2.0 的，V1.1 不能照抄。
+V1.1 对应 V2.0 的 CAM1：`mipi1`、`csi1`、TWI3（PE3、PE4），PE8、PE9 控电源和复位
+（[rk628-cam1.dtso](https://github.com/radxa-pkg/radxa-overlays/blob/main/arch/arm64/boot/dts/allwinner/overlays/cubie-a7z-radxa-hdmi-in-4k-rk628-cam1.dtso)）。
+J5 的脚：SCL、SDA 第 24、25，复位第 27，待机第 23。PE 的脚号是推断，上板再核。
 
 ## B. IMX662 驱动
 
@@ -77,6 +81,9 @@ overlay 里没有 MCLK 脚。Radxa 的模组可能自带晶振。IMX662 模组�
 - **HDR 都没做。** 讨论里 Jai Luthra 说 DOL 和 DSS 要用 VC 或嵌入行分长短帧；Laurent Pinchart 说 IMX908 的 Clear HDR 结构又不一样。
   V4L2 有 streams 和 routing 能表示多个 VC，但没有一个主线 sensor 驱动做了 DOL。Sakari 的"通用 RAW 传感器模型"还在改。
 - 我们要加的：Clear HDR 的寄存器表和一个选模式的控件，写进 `sony-starvis2`，跟着这个系列提。Clear HDR 出的位深和压缩曲线要看 IMX662 的数据手册。
+
+**原型模组的输入时钟没定。** Sinoseen 那块 15 针、2 lane 的模组，有人说晶振是 24 MHz，有人说是 74.25 MHz。
+github.com/pauliustumas/imx662 的作者按 24 MHz 配出不了完整画面，换 74.25 MHz 才对。设备树先不写死，模组到了看晶振的丝印再定。
 
 ## C. 声音：I2S、DMA、XVF3800
 
@@ -143,6 +150,48 @@ MCLK 36（PB4）、BCLK 12（PB5）、LRCK 35（PB6）、DOUT0 40（PB7）、DIN
 最大的坑：
 - **ISP 和 3A 的量最大**，又没有调参工具。感知进程不一定要它，先证明不要。
 - **CSI 的驱动形态要维护者点头**：塞进 `sun6i-csi` 还是新开驱动。早发 RFC 问，别写完再改。
-- **CAM 座的 MCLK 和 lane 走线**没在 V1.1 的原理图上核过。
+- **CAM 座的 PE 脚号**是从 V2.0 的 CAM1 overlay 推的（TWI3 在 PE3、PE4）。原理图只给网络名，上板核。
 - **XVF3800 的打包格式**没有公开的规格，要读源码；48 kHz 的 INT 固件要自己编。
 - 上游的依赖多：DMA、DTS（v7）、AXP318W、USB 都还没进主线，换内核版本时每个都要重挑。
+
+## F. USB 主机（USBC2）
+
+**结论：** USBC2 接 A733 的 DWC3（USB 3.1 控制器），不是 MUSB，也不是 EHCI。USB 2.0 那一路走新的 `u2phy`。
+主线没有，Alastair D'Silva 11-30 发了 v2，不用自己写驱动。挑补丁大约 10 个，加 DTS 和 kernel.config。
+
+**硬件（[V1.11 原理图](https://dl.radxa.com/cubie/a7z/docs/hw/radxa_cubie_a7z_schematic_v1.11.pdf) 第 3、12、13 页）：**
+- USBC0（J16）是电源口。VBUS 经 FB2 直接接 VCC5V0_SYS，D+/D- 接 A733 的 USB0（OTG，sun4i-usb 的 PHY0）。
+- USB1 接板上的 Wi‑Fi/BT 模块。
+- USBC2（J4）接 USB2-DP/DM 和 COMBO0 的四个 lane（USB3 和 PCIe 共用 combophy0）。
+- USBC2 的 VBUS 由 A733 供：限流开关 SGM2576（U2），从 VCC5V0_SYS 取 5 V，EN 接 `USB0-DRVVBUS`，就是 PL2。
+  所以接设备的电流也从电源口来，电源要留余量。限流值查 SGM2576 的手册。
+- CC 由 ET7304Y 管（TCPC，S_TWI1 即 `r_i2c1`，地址 0x4e，中断 PL3）。v7.3 的 `tcpci_rt1711h` 已认 `etekmicro,et7304`。
+- 厂商 DTS 一样：`xhci2`（DWC3）、`u2phy`、combophy，VBUS 是 PL2（[A7Z board.dts](https://github.com/radxa/allwinner-device/blob/device-a733-v1.4.8/configs/cubie_a7z/linux-5.15/board.dts)）。
+
+**上游状态（都没合）：**
+
+| 系列 | 内容 | 和 USBC2 的关系 |
+|---|---|---|
+| [1226301](https://patchwork.kernel.org/project/linux-arm-kernel/list/?series=1226301) USB 3.0，v2 | u2phy 驱动（新，232 行）、DWC3 glue（52 行）、xHCI 的 W1C 端口状态 quirk、CCU 两个时钟、dtsi、A7Z 的 Type-C | 要的就是它 |
+| [1226284](https://patchwork.kernel.org/project/linux-arm-kernel/list/?series=1226284) PCIe 和 combophy，v2 | Cadence combophy 驱动 | 只有 USB3 要 |
+| [1226113](https://patchwork.kernel.org/project/linux-arm-kernel/list/?series=1226113) PCK-600 节点 | 电源域节点（驱动 v7.3 已有） | DWC3 挂 `PD_USB2`，要 |
+| [1226116](https://patchwork.kernel.org/project/linux-arm-kernel/list/?series=1226116) USB 2.0 主机，v2 | sun4i-usb 加 A733、EHCI/OHCI 节点 | 管 USB0、USB1（Wi‑Fi），不管 USBC2 |
+
+作者只在 OrangePi 4 Pro 上验过 5 Gbit/s。A7Z 的板级补丁只过了编译和 `dtbs_check`，没上过板。
+A523 不能借：主线的 A523 只有 MUSB 加 EHCI/OHCI（`sun55i-a523-usb-phy`），没有 DWC3。A733 的 u2phy 是新 IP。
+
+**要做的（只要 USB 2.0）：**
+1. 从 1226301 挑：u2phy 的绑定和驱动、CCU 的 `CLK_BUS_USB2`、`CLK_USB2_SYS`、DWC3 的绑定和 glue、xHCI quirk、dtsi 的 `dwc3` 和 `u2phy`。不挑 combophy。
+2. 挑 1226113 的 PCK-600 节点。
+3. A7Z 的 DTS：`dr_mode = "host"`，`maximum-speed = "high-speed"`，`phys` 只给 `u2phy`；PL2 做 `regulator-fixed` 常开。先不接 ET7304。
+4. kernel.config：USB、XHCI_PLAT、DWC3（host）、PHY_SUN60I_U2PHY、SND_USB_AUDIO、REGULATOR_FIXED_VOLTAGE。顺利时两三天。
+
+**和 I2S 比：**
+
+| | I2S（C 节） | USB（本节） |
+|---|---|---|
+| 内核 | DMA 5 个（已被收下）、I2S 的 DTS、一个 codec 桩 | 约 10 个（v2 在审）、DTS、配置 |
+| 固件和用户态 | 6 路要自己编 48 kHz 的 INT 固件，音频进程里拆包；只要 2 路就用标准固件 | Seeed 的 6 声道 UAC2 固件直接用，ALSA 直接出 6 路 |
+| 风险 | 打包格式没有公开规格；A733 上 `sun4i-i2s` 没人验过；音频 PLL 能不能出 24.576 MHz 那一档 | 补丁还会改，换版本要重挑；DWC3 不带 combophy、只跑 HS 没人验过；A7Z 板级没上过板；ReSpeaker 的电流走板子的电源口 |
+
+只算内核，I2S 少。算到出 6 路，USB 少：不用改固件，也不用拆包。

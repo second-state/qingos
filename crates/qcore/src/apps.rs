@@ -180,6 +180,10 @@ fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     if m.app.lan_probe {
         bail!("{} 写了 lan_probe：只有镜像里带的 app 能探本网段", m.app.name);
     }
+    // 感知信号只给镜像里带的 app（ADR 0066）。
+    if m.app.sense {
+        bail!("{} 写了 sense：只有镜像里带的 app 能收感知信号", m.app.name);
+    }
     // 一个端口只给一个 app：别的 app 占着，后装的装不上（ADR 0035）。同名的是换版本，不算。
     if m.app.listen != 0 {
         if let Some(other) = installed(dirs).into_iter().find(|i| i.listen == m.app.listen && i.name != m.app.name) {
@@ -451,6 +455,18 @@ mod tests {
         let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
         std::fs::write(dir.join("app.toml"), format!("{m}lan_probe = true\n")).unwrap();
         assert!(installed(&dirs).iter().any(|a| a.name == "probe" && a.lan_probe && a.factory));
+    }
+
+    #[test]
+    fn sense_is_refused_after_install() {
+        let (_d, dirs) = dirs();
+        let src = std::env::temp_dir().join(format!("qapps-sense-{}", std::process::id()));
+        let dir = make_app(&src, "watcher");
+        let m = std::fs::read_to_string(dir.join("app.toml")).unwrap();
+        std::fs::write(dir.join("app.toml"), format!("{m}sense = true\n")).unwrap();
+        let e = stage_dir(&dirs, &dir).unwrap_err();
+        assert!(format!("{e:#}").contains("只有镜像里带的 app 能收感知信号"), "{e:#}");
+        let _ = std::fs::remove_dir_all(&src);
     }
 
     /// 一个端口只给一个 app（ADR 0035）：别的 app 占着，后装的装不上；同名的换版本照装。

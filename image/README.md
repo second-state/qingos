@@ -26,6 +26,8 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/frame-test.sh` | 640×480 的真彩画面（ADR 0036）：开 color，截屏看不放大、居中、左右各 40 个黑点，右键挪白块；屏 480×320 时 color 起不来、日志说原因（先出 `MACHINE=handheld` 的镜像） |
 | `image/robot-test.sh` | 参考机型 robot（ADR 0050）：qinit 起运动进程，对着开发机上的 MuJoCo 仿真站起来、推一下不倒、全部停下、关机前先趴下（先出 `QING_OUT=image/out/robot MACHINE=robot` 的镜像） |
 | `image/workspace-test.sh` | 工作区（ADR 0054）：设备上以 root 跑工作区的那组测试；假的 Claude 调 `qing.run`，用镜像自己的工具盘；关掉 Landlock 时命令不跑。`ARCH=riscv64` 验 riscv64（先出 `PRODUCT=workspace ARCH=arm64` 或 `ARCH=riscv64` 的镜像） |
+| `image/always-test.sh` | 常开 app（ADR 0065）：开机进 block 的画面，菜单键不叠菜单层，按键照常给 block（先出 `MACHINE=handheld PRODUCT=always ARCH=arm64` 的镜像） |
+| `image/sense-test.sh` | 感知进程（ADR 0066）：编的脸，测试 app 收到感知信号，脸来过、走过，一秒不超过 10 条，信号不进日志（先出 `PRODUCT=sense ARCH=arm64` 的镜像） |
 | `image/screen-tour.sh` | 开机走一遍截图到 image/out/shots/ |
 
 QEMU 里重启就是退出（`image/run.sh` 带 `-no-reboot`）。`QING_DEV=1` 开开发者模式。

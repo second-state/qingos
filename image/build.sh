@@ -120,6 +120,9 @@ QCAPS=
 for d in $APPS; do if grep -q 'qcaps/bin/qcaps' "$d/app.toml"; then QCAPS=yes; fi; done
 PKGS="-p qinit -p qaudio"
 [ "$MOTION" = true ] && PKGS="$PKGS -p qmotion"
+# 感知进程（ADR 0066）：配置写了 [sense] 才带 qsense。
+SENSE=$(python3 -c 'import sys, tomllib; print("sense" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
+[ "$SENSE" = True ] && PKGS="$PKGS -p qsense"
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
@@ -252,6 +255,7 @@ while read -r a VP_DIR EXT; do
   echo "  装了 $f"
 done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
+[ "$SENSE" = True ] && cp "$TDIR/$TARGET/release/qsense" "$ROOT/bin/qsense"
 if [ "$MOTION" = true ]; then
   cp "$TDIR/$TARGET/release/qmotion" "$ROOT/bin/qmotion"
   # 机器人配置和它的策略文件（ADR 0052）放在 /etc/robot/。策略文件放在配置旁边，配置里的路径跟着改。

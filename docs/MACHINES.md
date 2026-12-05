@@ -13,6 +13,7 @@
 | Arduino UNO Q | `image/board/unoq/` | `desk`、`headless`、`vibeduck`；QEMU 里 `handheld` 也借它的内核 |
 | Anbernic RG 34XXSP 的主板（全志 H700） | `image/board/rg34xxsp/` | `game` |
 | SpacemiT MUSE Pi Pro（M1，riscv64） | `image/board/musepipro/` | `musepi`、`longmini`（还没上过真板子） |
+| Radxa Cubie A7Z（全志 A733） | `image/board/cubiea7z/` | `vibemochi`；起机时借 `headless`（还没上过真板子） |
 
 ## 参考机型（在 qingos 里）
 
@@ -34,6 +35,7 @@
 |---|---|---|---|
 | `vibeduck` | `unoq` | VibeDuck（小黄鸭） | second-state/vibeduck 的 `machine/`（私有） |
 | `game` | `rg34xxsp` | VibePlay | second-state/vibeplay 的 `machine/`（私有） |
+| `vibemochi` | `cubiea7z` | VibeMochi（糯糯） | longzhi/vibemochi 的 `machine/`（私有） |
 | `drrobotics-dev` | 还没有板子，在 QEMU（x86）里跑 | DrRobotics（机器人） | longzhi/drrobotics 的 `machine/`（私有） |
 
 家庭时光屏没有自己的机型：它用参考机型 `desk`。产品配置在 longzhi/family-moments 的 `display/product/`。

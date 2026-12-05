@@ -9,6 +9,7 @@
 #              这一段从 Radxa 的官方镜像里取（versions.sh 的 RADXA_IMG），不进仓库：厂商没给再分发的许可。
 #   16 MiB 起  分区 1，FAT32，卷标 QING：boot.scr，a/ 和 b/ 两个槽。
 #              槽里是 Image、initramfs.cpio.gz、qing-cubie-a7z.dtb、qing-data.squashfs。出厂只写 a。
+#              uboot.env（两个槽还剩几次）由 boot.scr 第一次开机时写出来。
 #   紧接着     分区 2，ext4，卷标 qing-state：状态盘
 # 产物 <输出目录>/qing-cubiea7z.img。写卡：dd if=qing-cubiea7z.img of=/dev/rdiskN bs=4m（先 diskutil list 看清是哪块）。
 # 这张卡上的是镜像，不能再分发：里面有厂商的二进制。

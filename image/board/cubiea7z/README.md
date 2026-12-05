@@ -1,7 +1,7 @@
 # 板子 cubiea7z：Radxa Cubie A7Z
 
 全志 A733：2 个 A76 加 6 个 A55，NPU 3 TOPS，1 GB LPDDR4，PMIC 是 AXP318W，从 TF 卡起。
-产品 VibeMochi（私有仓库 longzhi/vibemochi）用这块板。dragon 手上那块印着 V2.00。
+产品 VibeMochi（私有仓库 longzhi/vibemochi）用这块板。dragon 手上那块是 V1.1（12-05 更正，先前记成了 V2.00）：一个 4 lane 的 CSI，没有 DSI。
 
 ## 现在到哪了（2026-12-05）
 
@@ -58,6 +58,11 @@ VCC 不接。内核的控制台是 `ttyS0`。
 
 先用厂商的：官方镜像（`versions.sh` 的 `RADXA_IMG`）的 boot0 在卡的 128 KiB，U-Boot 包在 12 MiB。
 U-Boot 是厂商的 2018.07，找不到 `extlinux/extlinux.conf` 就跑启动分区上的 `boot.scr`（`boot.cmd`）。
+`boot.scr` 选槽，次数存在启动分区的 `uboot.env`，和 rg34xxsp 一样（ADR 0060）。
+不用 `saveenv`：厂商的 U-Boot 把环境存到它自己的 `env` 分区（官方镜像的固件里有 `Writing to env...`），这张卡上没有那个分区。
+`boot.cmd` 用 `load` 加 `env import -c` 读，用 `env export -c` 加 `fatwrite` 写。这几个命令厂商的 U-Boot 里都有（2026-12-05 在官方镜像的固件里查过字符串）。
+2018.07 有两个坑，`boot.cmd` 里都绕开了：`fatwrite` 的文件名不能带 `/`；`env export -c` 不看 `-s`，CRC 按厂商编译时的环境大小算，脚本读回去试出这个大小。
+这份脚本在主线 U-Boot v2018.07（qemu_arm64，环境 64 KiB 和 128 KiB 各编一份）里验过：换槽、次数用完重置、CRC 坏了用默认值、写出的文件 qbootenv 读得对。
 厂商的 BL31 在 DRAM 的 0x48000000，占 16 MiB。`qing-cubie-a7z.dts` 把这段留出来。
 
 以后换成自己编的：DockSeed/a733-bootchain（GPL-2.0，BL31 编源码、放在 SRAM）。它只做了 A7S。
@@ -71,6 +76,6 @@ V2.00 多了一个 MIPI DSI 和 CSI 合用的排线座，带触摸的中断和�
 
 ## 还没做
 
-- 上板。设备树的作者在 A7Z v1.11 上验过，V2.00 没人验过。
-- A/B 两个槽：要先查厂商的 U-Boot 把环境存在哪。现在 `boot.cmd` 只起槽 a。
+- 上板。设备树的作者在 A7Z v1.11 上验过，和 dragon 手上那块是同一版。
+- A/B 两个槽在板子上验：第一次开机写出 `uboot.env`，坏槽三次后退回，在线升级换槽。
 - USB、Wi‑Fi、屏、声音、NPU。

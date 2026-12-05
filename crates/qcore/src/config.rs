@@ -24,6 +24,8 @@ pub struct Config {
     pub mind: MindCfg,
     /// 系统 agent 的工作区（docs/adr/0054）。不写就没有。
     pub workspace: Option<WorkspaceCfg>,
+    /// 感知进程（docs/adr/0066）。不写就没有：不起它，摄像头不开。
+    pub sense: Option<SenseCfg>,
     /// 云上编译（docs/adr/0063）：编译服务和登录的地址。不写就没有 `qing.build`。
     pub build: Option<crate::build::BuildCfg>,
     /// 项目页（docs/adr/0063 第 6 条）：写了、又有工作区，才有。页上叫什么归产品。
@@ -203,6 +205,8 @@ pub struct AppSection {
     pub lan: bool,
     /// 探本网段的设备和端口（docs/adr/0064）：运行时替它收发，只连本网段的私有地址。只有镜像里带的 app 能写。
     pub lan_probe: bool,
+    /// 收感知信号（docs/adr/0066）：脸在哪、表情的系数。只有镜像里带的 app 能写。
+    pub sense: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035）：1024 以上，一个 app 一个。0 是不等。
     pub listen: u16,
     /// 系统替它回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"（docs/adr/0035）。端口就是 `listen`。空的是不回。
@@ -255,6 +259,7 @@ impl Default for AppSection {
             body: false,
             lan: false,
             lan_probe: false,
+            sense: false,
             listen: 0,
             mdns: String::new(),
             background: false,
@@ -379,6 +384,7 @@ impl AppManifest {
             body: a.body,
             lan: a.lan,
             lan_probe: a.lan_probe,
+            sense: a.sense,
             listen: a.listen,
             mdns: a.mdns.clone(),
             background: a.background,
@@ -588,6 +594,11 @@ impl Config {
                         p.lan_probe = false;
                         notes.push(format!("{}：后装的 app 不能探本网段，lan_probe 不算", dir.display()));
                     }
+                    // 感知信号也只给镜像里带的 app（ADR 0066），开发者模式下一样认。
+                    if p.sense && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                        p.sense = false;
+                        notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
+                    }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
                     // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
                     let cmd = std::path::Path::new(&p.command);
@@ -731,6 +742,9 @@ pub struct CapProcess {
     /// 探本网段（清单的 lan_probe，docs/adr/0064）。只给 wasm app。
     #[serde(default)]
     pub lan_probe: bool,
+    /// 收感知信号（清单的 sense，docs/adr/0066）。
+    #[serde(default)]
+    pub sense: bool,
     /// 等连的端口（清单的 listen），0 是不等。只给 wasm app。
     #[serde(default)]
     pub listen: u16,
@@ -1247,6 +1261,26 @@ impl Default for BodyCfg {
             lost_ms: 500,
             halt_ack_ms: 200,
         }
+    }
+}
+
+/// 感知进程（docs/adr/0066）：摄像头的画面只在它里面算，出来的是感知信号。和音频进程一样被隔离。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct SenseCfg {
+    pub command: String,
+    /// 摄像头的设备，比如 "/dev/video0"。读摄像头还没做（ADR 0066「还没做」）。
+    pub camera: Option<String>,
+    /// 不读摄像头，自己编一张脸来来去去：开发机和 QEMU 里验这条路用。
+    pub fake: bool,
+    /// 跑它的用户：和音频进程、运行时都不同。
+    pub uid: u32,
+    pub memory_mb: u64,
+}
+
+impl Default for SenseCfg {
+    fn default() -> Self {
+        SenseCfg { command: "/bin/qsense".into(), camera: None, fake: false, uid: 1040, memory_mb: 128 }
     }
 }
 

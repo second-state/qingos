@@ -64,6 +64,8 @@ A733 的数据手册和用户手册 2025-07 起不要 NDA（[CNX](https://www.cn
 走 `mipi0`、`csi0`，I2C 是 TWI4（PE10、PE11），PE12 是 PWDN，PE13 是 RESET，PE、PK、MCSI 三组脚接 BLDO1 1.8 V
 （[camera-4k-415-cam2.dtso](https://github.com/radxa-pkg/radxa-overlays/blob/main/arch/arm64/boot/dts/allwinner/overlays/cubie-a7z-radxa-camera-4k-415-cam2.dtso)）。
 overlay 里没有 MCLK 脚。Radxa 的模组可能自带晶振。IMX662 模组要 24、37.125 或 74.25 MHz 的 INCK：没有晶振就得从 A733 引 MCLK，先看原理图。
+12-05 VibeMochi 的会话对了 V1.11 原理图第 10 页：J5（31 针、0.3 mm、四 lane）第 20 脚 CAM0-CLK 接 MCSI-MCLK，座上有 MCLK。
+原理图上 I2C 写的是 TWI3（第 24、25 脚），和上面 overlay 推断的 TWI4 对不上，写设备树时以原理图为准，上板再核。复位第 27 脚，待机第 23 脚。
 
 ## B. IMX662 驱动
 
@@ -143,6 +145,6 @@ MCLK 36（PB4）、BCLK 12（PB5）、LRCK 35（PB6）、DOUT0 40（PB7）、DIN
 最大的坑：
 - **ISP 和 3A 的量最大**，又没有调参工具。感知进程不一定要它，先证明不要。
 - **CSI 的驱动形态要维护者点头**：塞进 `sun6i-csi` 还是新开驱动。早发 RFC 问，别写完再改。
-- **CAM 座的 MCLK 和 lane 走线**没在 V1.1 的原理图上核过。
+- **CAM 座的 I2C 是 TWI3 还是 TWI4**：原理图和 overlay 不一样（见 A 节）。MCLK 已在原理图上核过。
 - **XVF3800 的打包格式**没有公开的规格，要读源码；48 kHz 的 INT 固件要自己编。
 - 上游的依赖多：DMA、DTS（v7）、AXP318W、USB 都还没进主线，换内核版本时每个都要重挑。

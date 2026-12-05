@@ -84,6 +84,13 @@ impl Mind {
         let r = self.steps(&mut messages, &specs, agent, me, rx, background, several, &mut log, rec).await;
         if let Err(e) = &r {
             log.outcome = format!("出错：{e}");
+            // 人问的一轮出错：先念原因，再发 Round。念在 Round 后面，嘴那头当成下一句，还会开追问窗口。
+            let offline = crate::model::unreachable(e);
+            log.failed = Some(if offline { "连不上模型" } else { "出了点问题" }.into());
+            if !background {
+                // 念给人听的不带链接和英文的报错：那些在日志里（[model] 那几行）。
+                self.say(rec, if offline { "连不上模型，可能是网断了。".to_string() } else { format!("出了点问题：{e}") });
+            }
         }
         if log.outcome.is_empty() {
             log.outcome = "做完".into();

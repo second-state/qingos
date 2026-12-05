@@ -104,6 +104,7 @@ async fn anthropic_wire_format() {
         api_key_env: "QING_TEST_KEY".into(),
         api_key_file: "/nonexistent".into(),
         model: "claude-haiku-4-5-20251001".into(),
+        listen_language: String::new(),
     };
     let model = qcore::model::from_config(&cfg).unwrap();
     let r = model.complete(&convo(), &tools()).await.unwrap();
@@ -149,6 +150,7 @@ async fn openai_wire_format() {
         api_key_env: "QING_TEST_KEY2".into(),
         api_key_file: "/nonexistent".into(),
         model: "gpt-4o-mini".into(),
+        listen_language: String::new(),
     };
     let model = qcore::model::from_config(&cfg).unwrap();
     let r = model.complete(&convo(), &tools()).await.unwrap();

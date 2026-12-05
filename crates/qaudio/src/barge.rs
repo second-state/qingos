@@ -65,6 +65,11 @@ pub struct Barge {
 }
 
 impl Barge {
+    /// 改门限（控制台调麦克风时）。
+    pub fn set_threshold(&mut self, t: f32) {
+        self.threshold = t;
+    }
+
     pub fn new(far: Far, threshold: f32) -> Self {
         let config = Config {
             echo_canceller: Some(EchoCanceller { enforce_high_pass_filtering: false, ..Default::default() }),

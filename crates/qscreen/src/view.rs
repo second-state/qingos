@@ -1871,7 +1871,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
-            Tab::Home if ring == RingState::Listening => listening(phase, status, landscape),
+            Tab::Home if ring == RingState::Listening => listening(phase, status, landscape, form == Form::Handheld),
             Tab::Home if fore_page(v).is_some() => pages::page_el(v, fore_page(v).unwrap(), &mut b, clock),
             // 前台有地址，页还没来：系统画在等。
             Tab::Home if v.fore.is_some() => pages::missing_page_el(v, &v.fore.as_ref().unwrap().0, &mut b, clock),
@@ -1959,6 +1959,8 @@ fn key_hint(v: &View) -> Option<&'static str> {
         return None;
     }
     Some(match v.tab {
+        // 在听：机身的 B 取消（ADR 0030），说话键再按一下是说完了。
+        Tab::Home if v.ring == Some(RingState::Listening) => tr("停一下就算说完 · B 取消"),
         Tab::Home if v.market_page.is_none() && v.projects_page.is_none() => tr("A 打开 · M 设置"),
         _ => tr("A 确认 · B 返回 · M 回家"),
     })
@@ -4762,11 +4764,11 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     match a {
         Asking::Listen if character.is_some() => {
             ls.push(lay((515.0, 100.0, 250.0, 250.0), b.canvas(character.unwrap())));
-            ls.push(lay((140.0, 400.0, 1000.0, 80.0), text("请说出你的问题", 60.0, head, 700)));
-            let (said, color) = if v.heard.is_empty() { ("说完点「说完了」，停一下也行", soft) } else { (v.heard.as_str(), head) };
+            ls.push(lay((140.0, 400.0, 1000.0, 80.0), text(tr("请说出你的问题"), 60.0, head, 700)));
+            let (said, color) = if v.heard.is_empty() { (tr("说完点「说完了」，停一下也行"), soft) } else { (v.heard.as_str(), head) };
             ls.push(lay((140.0, 494.0, 1000.0, 50.0), text(said, 34.0, color, 400)));
-            ls.push(lay((240.0, 610.0, 390.0, 112.0), button("说完了", Some(Glyph::Check), true, b.id(Act::Spoken))));
-            ls.push(lay((650.0, 610.0, 390.0, 112.0), button("取消", None, false, b.id(Act::AskBack))));
+            ls.push(lay((240.0, 610.0, 390.0, 112.0), button(tr("说完了"), Some(Glyph::Check), true, b.id(Act::Spoken))));
+            ls.push(lay((650.0, 610.0, 390.0, 112.0), button(tr("取消"), None, false, b.id(Act::AskBack))));
         }
         Asking::Listen => {
             // 大话筒，外面一圈跟着节奏胀缩。
@@ -4775,11 +4777,11 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
             ls.push(lay((640.0 - ring / 2.0, 250.0 - ring / 2.0, ring, ring), El::empty_box(Surface::Solid(green_fill.with_alpha(40)), ring / 2.0).w(Len::Fill(1.0)).h(Len::Fill(1.0))));
             let disc = El::boxed(Surface::None, 110.0, mid(icon(Glyph::Mic, 120.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, shade(45).map(|color| qui::Drop { color, dx: 0.0, dy: 8.0, sigma: 18.0 }), 0.0);
             ls.push(lay((530.0, 140.0, 220.0, 220.0), disc));
-            ls.push(lay((140.0, 400.0, 1000.0, 80.0), text("请说出你的问题", 60.0, head, 700)));
-            let (said, color) = if v.heard.is_empty() { ("说完点「说完了」，停一下也行", soft) } else { (v.heard.as_str(), head) };
+            ls.push(lay((140.0, 400.0, 1000.0, 80.0), text(tr("请说出你的问题"), 60.0, head, 700)));
+            let (said, color) = if v.heard.is_empty() { (tr("说完点「说完了」，停一下也行"), soft) } else { (v.heard.as_str(), head) };
             ls.push(lay((140.0, 494.0, 1000.0, 50.0), text(said, 34.0, color, 400)));
-            ls.push(lay((240.0, 610.0, 390.0, 112.0), button("说完了", Some(Glyph::Check), true, b.id(Act::Spoken))));
-            ls.push(lay((650.0, 610.0, 390.0, 112.0), button("取消", None, false, b.id(Act::AskBack))));
+            ls.push(lay((240.0, 610.0, 390.0, 112.0), button(tr("说完了"), Some(Glyph::Check), true, b.id(Act::Spoken))));
+            ls.push(lay((650.0, 610.0, 390.0, 112.0), button(tr("取消"), None, false, b.id(Act::AskBack))));
         }
         Asking::Wait(q) => {
             asked(&mut ls, q);
@@ -4845,19 +4847,23 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     El::boxed(Surface::None, 0.0, El::Layers(ls)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).id(b.id(Act::Nothing))
 }
 
-fn listening(phase: u32, status: El, landscape: bool) -> El {
+/// `handheld`：掌机的屏矮，话筒圆和条缩小；提示不画在页上，写在底下的按键行里（`key_hint`）。
+fn listening(phase: u32, status: El, landscape: bool, handheld: bool) -> El {
     // 照 Siri：一个强调色的圆，里面白色的话筒；外面一圈淡的光晕。几根跳动的条是强调色。
+    let k = if handheld { 0.6 } else { 1.0 };
+    // 外面那圈光晕：掌机的像素主题不混色，用色板里的卡片色。
+    let halo = if handheld { card() } else { accent().with_alpha(34) };
     let ear = El::boxed(
-        Surface::Solid(accent().with_alpha(34)),
-        130.0,
-        El::boxed(Surface::Solid(accent()), 80.0, El::Icon { icon: qui::Icon::Glyph(Glyph::Mic), d: 72.0, color: hi() })
-            .w(Len::Px(160.0))
-            .h(Len::Px(160.0))
+        Surface::Solid(halo),
+        130.0 * k,
+        El::boxed(Surface::Solid(accent()), 80.0 * k, El::Icon { icon: qui::Icon::Glyph(Glyph::Mic), d: 72.0 * k, color: hi() })
+            .w(Len::Px(160.0 * k))
+            .h(Len::Px(160.0 * k))
             .main(qui::Main::Center)
             .cross(Cross::Center),
     )
-    .w(Len::Px(260.0))
-    .h(Len::Px(260.0))
+    .w(Len::Px(260.0 * k))
+    .h(Len::Px(260.0 * k))
     .main(qui::Main::Center)
     .cross(Cross::Center);
     let heights = [18.0, 34.0, 56.0, 40.0, 22.0, 48.0, 30.0];
@@ -4866,20 +4872,22 @@ fn listening(phase: u32, status: El, landscape: bool) -> El {
         if i > 0 {
             bars.push(El::Space(10.0, 0.0));
         }
-        let k = ((phase as usize + i) % 4) as f32;
-        let hh = (h * (0.6 + 0.2 * k)).clamp(12.0, 60.0);
+        let beat = ((phase as usize + i) % 4) as f32;
+        let hh = (h * (0.6 + 0.2 * beat)).clamp(12.0, 60.0) * k;
         bars.push(El::empty_box(Surface::Solid(accent()), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
     }
-    let content = vec![
+    let mut content = vec![
         El::vfill(),
         El::row(vec![El::fill(), ear, El::fill()]),
-        El::Space(0.0, 30.0),
-        El::row(vec![El::fill(), El::row(bars).w(Len::Fit).cross(Cross::End).h(Len::Px(60.0)), El::fill()]),
-        El::Space(0.0, 22.0),
-        El::text("说完停一下就行 · 按 C 取消", TextStyle::new(fs_body(), ink2())).center(),
-        El::vfill(),
+        El::Space(0.0, 30.0 * k),
+        El::row(vec![El::fill(), El::row(bars).w(Len::Fit).cross(Cross::End).h(Len::Px(60.0 * k)), El::fill()]),
     ];
-    right_column(h1("在听"), Some(status), content, landscape)
+    if !handheld {
+        content.push(El::Space(0.0, 22.0));
+        content.push(El::text(tr("说完停一下就行 · 按 C 取消"), TextStyle::new(fs_body(), ink2())).center());
+    }
+    content.push(El::vfill());
+    right_column(h1(tr("在听")), Some(status), content, landscape)
 }
 
 #[cfg(test)]
@@ -6030,6 +6038,14 @@ mod tests {
                 }
             }
         }
+        // 在听（12-04 真机拍照）：屏矮，话筒圆、条、提示叠到了底下的按键行上。
+        for lang in ["zh", "en"] {
+            let mut vl = v.clone();
+            vl.lang = lang.into();
+            vl.tab = Tab::Home;
+            vl.ring = Some(RingState::Listening);
+            cases.push((format!("pixel-listening-{lang}"), vl));
+        }
         let mut over = Vec::new();
         for (name, vc) in cases {
             let name = name.as_str();
@@ -6044,7 +6060,7 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || !hits.is_empty(), "{name}：有能按的");
+            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
@@ -7494,6 +7510,7 @@ mod tests {
             outcome: "说：记下了，明天八点半提醒妈妈吃降压药。".into(),
             took_ms: 2300,
             background: false,
+            failed: None,
         });
         v.expanded = Some("家庭助手".into());
         cases.push(("settings-agents", v.clone()));
@@ -8071,6 +8088,24 @@ mod tests {
         assert_eq!((game.tab, game.home_top), (Tab::Home, 0));
     }
 
+    /// 掌机的「在听」页（12-04 真机拍照）：英文界面不出中文；提示不叠在页上，写在按键行里，取消写 B（掌机没有 C）。B 真的取消。
+    #[test]
+    fn handheld_listening_page() {
+        let _theme = theme_lock();
+        let mut v = game_view("en");
+        v.tab = Tab::Home;
+        v.ring = Some(RingState::Listening);
+        let mut shown = String::new();
+        all_text(&build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true).el, &mut shown);
+        assert!(shown.contains("Listening") && shown.contains("B cancels"), "{shown}");
+        assert!(!shown.contains("C cancels"), "{shown}");
+        assert!(!shown.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "英文界面不出中文：{shown}");
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        act(&mut v, Act::AskBack, &bus, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Sleep)));
+    }
+
     #[test]
     #[allow(clippy::field_reassign_with_default)]
     fn pushed_app_asks_once_and_replies() {
@@ -8446,9 +8481,23 @@ mod tests {
         act(&mut v, Act::ProjectResume, &Bus::new(), None);
         projects::progress(&mut v, "app1".into(), Step::Editing);
         assert!(!projects::layer_on(&v));
-        projects::round_end(&mut v);
+        projects::round_end(&mut v, None);
         assert_eq!(v.projects.steps["app1"].0, Step::Idle, "这一轮没编");
         projects::progress(&mut v, "app1".into(), Step::Thinking);
         assert!(projects::layer_on(&v));
+        // 一轮出错停了：收起那一层，项目页写原因，不再叫人按键说的那句只在不忙时画。
+        projects::round_end(&mut v, Some("连不上模型"));
+        assert!(!projects::layer_on(&v));
+        v.full = None;
+        act(&mut v, Act::Projects(Some(P::One("app1".into()))), &Bus::new(), None);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:15", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("这一轮没做完：连不上模型") && text.contains("说出要怎么改"), "{text}");
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        let (tree, _, _) = frame(&mut v, &mut q, "20:16", "");
+        let mut text = String::new();
+        all_text(&tree.el, &mut text);
+        assert!(text.contains("在想") && !text.contains("说出要怎么改"), "在想时不叫人说：{text}");
     }
 }

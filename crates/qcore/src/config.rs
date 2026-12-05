@@ -798,7 +798,7 @@ fn default_memory_mb() -> u64 {
 pub struct Device {
     /// 设备上 agent 的名字，也是日志里的 `agent:<name>`。
     pub name: String,
-    /// 界面和识别用的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。
+    /// 界面的语言：`zh` 或 `en`。屏上设置里改过的（`SETTING_LANGUAGE`）盖过它。识别时也告诉后端是这种话，除非 `[model] listen_language` 另写了。
     pub language: String,
     /// 时区，写成和 UTC 的差：`+08:00`。空着就用系统的（开发机）。
     /// 内核只有 UTC；镜像里没有 tzdata，所以这里不认 `Asia/Shanghai` 这种名字。
@@ -885,6 +885,10 @@ pub struct ModelCfg {
     /// 一次回答最多多少 token（ADR 0053）。到了就截断，大脑让模型重来或者接着说。
     /// 只有 Anthropic 的接口要这个数；OpenAI 兼容的不发，用对方的默认值。
     pub max_tokens: u32,
+    /// 识别时告诉后端说的是哪种话。空着或 `auto`：不告诉，让后端自己认（产品不知道用的人说中文还是英文，dragon 12-04 定）。
+    /// 后端认出的语言设备不支持时（短句会猜错，10-27 认成过丹麦语），用界面的语言（`[device] language`）再认一次。
+    /// 写 `zh`、`en` 是写死：只在测试、或者确定只有一种话的设备上用。
+    pub listen_language: String,
 }
 
 /// 一个角色用的后端，按顺序试。配置里写一个名字或者一串都行。
@@ -948,6 +952,7 @@ impl BackendCfg {
             reach: Default::default(),
             max_tokens: main.max_tokens,
             budget: main.budget.clone(),
+            listen_language: main.listen_language.clone(),
         }
     }
 }
@@ -1004,6 +1009,7 @@ impl Default for ModelCfg {
             reach: Default::default(),
             budget: BudgetCfg::default(),
             max_tokens: 2048,
+            listen_language: String::new(),
         }
     }
 }
@@ -1173,6 +1179,8 @@ pub struct AudioCfg {
     pub threshold: Option<f32>,
     /// 麦克风的数字增益（dB）。麦克风本身小时放大；0 是不放大。
     pub gain_db: f32,
+    /// 停多久算一句说完（秒）。不写用 0.5；说话慢、句中常停顿的人（掌机上做东西）放到 0.8 到 1.0。
+    pub silence_secs: Option<f32>,
     /// 多声道的麦克风只取这一路（从 0 数）。不写是各路平均成一路。
     /// 麦克风阵列常把处理过的声音和原始的放在不同的声道里，平均了两样都不能用。
     pub capture_channel: Option<u32>,
@@ -1200,6 +1208,7 @@ impl Default for AudioCfg {
             capture_mixer: Vec::new(),
             threshold: None,
             gain_db: 0.0,
+            silence_secs: None,
             capture_channel: None,
             mic_plug: false,
             volume: 100,

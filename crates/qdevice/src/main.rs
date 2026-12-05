@@ -1035,9 +1035,11 @@ fn banner(
     }
     if let Some(s) = audio {
         println!(
-            "{DIM}音频进程：pid {}{}，按 A 说话{RESET}",
+            "{DIM}音频进程：pid {}{}，按 {} 说话{RESET}",
             s.pid,
             if s.isolated { "" } else { " 未隔离" },
+            // 机型定了说话键（掌机是 R2）就写它，不然是按键 A。
+            if cfg.screen.talk.is_empty() { "A".to_string() } else { cfg.screen.talk.to_uppercase() },
         );
     }
     if let Some(b) = bridge {

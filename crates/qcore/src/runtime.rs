@@ -269,7 +269,7 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
             }
             None => model.listen(&user, &wav).await,
         };
-        let _ = std::fs::remove_file(&wav);
+        drop_recording(&wav);
         match heard {
             Ok(t) if !t.is_empty() => bus.emit(Event::Heard(t)),
             Ok(_) => bus.emit(Event::Say(NOT_HEARD.into())),
@@ -711,6 +711,21 @@ const STICK_IDLE: Duration = Duration::from_secs(2);
 /// 同一个 app 多久写一行联网的日志。
 const APP_NET_EVERY: Duration = Duration::from_secs(3600);
 
+/// 认完的录音删掉。开发者模式下留着最后一段，好拿回来听麦克风录到了什么；下一段来了再删上一段。
+fn drop_recording(wav: &std::path::Path) {
+    static LAST: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
+    let mut last = LAST.lock().unwrap();
+    if let Some(old) = last.take() {
+        let _ = std::fs::remove_file(old);
+    }
+    if crate::dev_mode() {
+        eprintln!("[listen] 开发者模式：这段录音留在 {}", wav.display());
+        *last = Some(wav.to_path_buf());
+    } else {
+        let _ = std::fs::remove_file(wav);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1086,3 +1101,4 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+

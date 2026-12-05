@@ -40,6 +40,7 @@ mic_plug = true                      # 麦克风是插上的（真机只有 USB 
 # 真机的 USB 声卡（AB13X）插上时麦克风音量最小，耳机麦克风本身也小。产品的机型照卡写：
 # capture_mixer = ["Mic Capture Volume=6144"]   # 别设 8191：内核缓存里是 8191、卡里是 0，写了不生效
 # gain_db = 30
+silence_secs = 0.9                   # 停 0.9 秒才算说完：说「把飞船……改快一点」时句中常停，0.5 会切断
 command = "/bin/qaudio"
 alsa = "auto"
 memory_mb = 64

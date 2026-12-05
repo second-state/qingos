@@ -27,7 +27,7 @@ impl OpenAiModel {
             Err(e) => return Err(e),
         };
         Ok(OpenAiModel {
-            client: qnet::http_client()?,
+            client: qnet::http_client_waiting(crate::model::REPLY_WAIT)?,
             base_url: cfg.base_url.trim_end_matches('/').to_string(),
             api_key,
             model: cfg.model.clone(),

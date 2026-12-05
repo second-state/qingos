@@ -1020,6 +1020,10 @@ impl std::error::Error for Busy {}
 /// 同一个后端忙的时候最多再试几次。
 const BUSY_RETRIES: u32 = 2;
 
+/// 问模型一次最多等多久。模型一次写完一个游戏的源码要一分多钟，网络请求通常的二十秒不够（2026-12-04 真模型试跑，image/make-real.sh）。
+/// 连不上还是五秒就算没网（qnet::http_client_waiting）。
+pub(crate) const REPLY_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
+
 /// 第 `attempt` 次（从 0 起）没成，等多久再试：后端说了就听它的，没说就 0.5 秒、1 秒。人在等，最多等 8 秒。
 fn busy_wait(e: &anyhow::Error, attempt: u32) -> Option<std::time::Duration> {
     let b = e.chain().find_map(|c| c.downcast_ref::<Busy>())?;

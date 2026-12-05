@@ -373,15 +373,19 @@ pub fn ask_install(app: &qcore::apps::Installed) -> Option<bool> {
     rx.recv_timeout(view::INSTALL_ASK_FOR + Duration::from_secs(5)).ok()
 }
 
+/// 问和答都写进日志：验收脚本凭它按键、查结果（12-04 VibePlay 在 QEMU 里没人按，超时没装上）。
 fn install_reply(yes: bool) {
     if let Some(tx) = INSTALL_REPLY.lock().unwrap().take() {
+        eprintln!("[screen] 装不装：{}", if yes { "装" } else { "不装" });
         let _ = tx.send(yes);
     }
 }
 
 /// 没人按：不回话，问的那头马上知道。
 fn install_reply_gone() {
-    INSTALL_REPLY.lock().unwrap().take();
+    if INSTALL_REPLY.lock().unwrap().take().is_some() {
+        eprintln!("[screen] 装不装：没人按");
+    }
 }
 
 /// 开机做完之后才有的东西。
@@ -468,6 +472,11 @@ pub struct UpdateHandle {
 impl UpdateHandle {
     pub fn update(&self, f: impl FnOnce(&mut UpdateView)) {
         f(&mut self.view.lock().unwrap().update);
+    }
+
+    /// 屏现在是英文界面：运行时写回的话跟着用英文。
+    pub fn en(&self) -> bool {
+        !self.view.lock().unwrap().lang.starts_with("zh")
     }
 }
 

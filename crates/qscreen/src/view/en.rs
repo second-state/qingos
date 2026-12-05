@@ -209,6 +209,7 @@ fn english(s: &str) -> Option<&'static str> {
         "请说出你的问题" => "Ask your question",
         "说完点「说完了」，停一下也行" => "Tap Done when you finish, or just pause",
         "说完了" => "Done",
+        "系统和升级" => "System and updates",
         "检查" => "Check",
         "升级" => "Update",
         "以后" => "Later",

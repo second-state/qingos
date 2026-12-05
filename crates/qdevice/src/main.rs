@@ -1250,6 +1250,11 @@ async fn project_request(req: qscreen::ProjectReq, h: &qscreen::ProjectHandle, p
             v.rows = rows.iter().map(|r| qscreen::ProjectRow { dir: r.dir.clone(), app: r.app.clone(), prev: r.prev }).collect();
         }
         v.note = match (&r, &rows) {
+            // 英文界面上换掉开头；错的细节是中文，只认得出内核缺隔离这一种（真掌机上碰到过）。
+            (Err(e), _) | (_, Err(e)) if en => {
+                let why = format!("{e:#}");
+                if why.contains("Landlock") { "Cannot run it: the kernel has no Landlock to isolate the workspace.".to_string() } else { format!("Did not work: {why}") }
+            }
             (Err(e), _) | (_, Err(e)) => format!("{e:#}"),
             _ => String::new(),
         };
@@ -1267,6 +1272,7 @@ async fn project_request(req: qscreen::ProjectReq, h: &qscreen::ProjectHandle, p
 #[cfg(feature = "screen")]
 async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, store: &Store, bus: &Bus) {
     let Some(me) = qconsole::release::Ident::current(u, store) else { return };
+    let en = h.en();
     let m = match qconsole::release::fetch(&u.url, &me).await {
         Ok(m) => m,
         Err(e) => {
@@ -1275,7 +1281,13 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
                 v.busy = None;
                 // 屏上写人看得懂的一句。地址和原样的错在日志里（上面那一行）。
                 let why = format!("{e:#}");
-                v.note = if why.contains("404") { "更新的服务器上还没有这台设备的版本。".to_string() } else { "现在查不了更新。看一下网络，过一会儿再查。".to_string() };
+                v.note = match (why.contains("404"), en) {
+                    (true, false) => "更新的服务器上还没有这台设备的版本。",
+                    (true, true) => "The update server has no version for this device yet.",
+                    (false, false) => "现在查不了更新。看一下网络，过一会儿再查。",
+                    (false, true) => "Cannot check for updates now. Check the network and try again later.",
+                }
+                .to_string();
             });
         }
     };

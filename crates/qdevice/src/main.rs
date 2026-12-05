@@ -201,6 +201,7 @@ async fn main() -> Result<()> {
             factory: cfg.screen.factory,
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
             character: cfg.screen.character.app.clone(),
+            always: cfg.screen.always.app.clone(),
         };
         // 机身上的键（evdev 的游戏键、Long Mini 的三个键）在屏这头选中按钮：算实体键（ADR 0030）。手指点屏的不算。
         match qscreen::Face::start(opts, bus.clone(), keys.touch(), keys.physical()) {
@@ -433,6 +434,13 @@ async fn main() -> Result<()> {
         None
     };
     boot_log("音频", true);
+    // 感知进程（ADR 0066）：机型写了 [sense] 才起。起不来不挡开机。
+    if let Some(sc) = &cfg.sense {
+        match qmcp::sense::spawn(sc, bus.clone()) {
+            Ok(pid) => println!("{DIM}感知进程 pid {pid}{RESET}"),
+            Err(e) => println!("{DIM}感知进程起不来：{e:#}{RESET}"),
+        }
+    }
     // 整屏 app 的声音交给音频进程（ADR 0030）。没有整屏 app 时什么也不发。
     if audio.is_some() {
         let apps = apps.clone();

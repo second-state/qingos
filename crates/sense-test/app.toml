@@ -1,0 +1,10 @@
+# 感知信号的测试 app（docs/adr/0066）。只有镜像里带的才能写 sense。
+# 不在 apps/ 下：它不进镜像。image/sense-test.sh 编好放进状态盘，开发者模式下开机。
+[app]
+name        = "sensed"
+title       = "感知信号的测试"
+version     = "0.1.0"
+description = "把收到的感知信号记下来"
+command     = "bin/sensed.cwasm"
+sense       = true
+memory_mb   = 16

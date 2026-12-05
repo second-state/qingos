@@ -21,6 +21,7 @@ pub mod mcu;
 pub mod probe;
 pub mod project;
 pub mod audio;
+pub mod sense;
 pub mod server;
 pub mod wasm;
 pub mod watch;

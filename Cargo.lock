@@ -1644,6 +1644,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "qsense"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "qtypes"
 version = "0.3.0"
 source = "git+https://github.com/second-state/qingos-sdk#3af5c6a950d110ed9311a3ca531522cdcb9a488a"
@@ -1962,6 +1969,13 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 dependencies = [
  "serde",
  "serde_core",
+]
+
+[[package]]
+name = "sense-test"
+version = "0.1.0"
+dependencies = [
+ "qapp",
 ]
 
 [[package]]

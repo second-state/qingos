@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Kees Cook <kees+treewide@kernel.org>
+Date: Thu, 17 Sep 2026 14:13:16 -0700
+Subject: [PATCH 08/51] regulator: axp20x: Remove const from new_desc
+ allocation types
+
+In preparation for making the devm_kmalloc family of allocators type
+aware, we need to make sure that the returned type from the allocation
+matches the type of the variable being assigned. (Before, the allocator
+would always return "void *", which can be implicitly cast to any
+pointer type.)
+
+The assigned type is "struct regulator_desc *", but the converted
+allocation types would be "const struct regulator_desc *", as all three
+sizeof()s were taken from "*desc", and "desc" is
+"const struct regulator_desc *". As there is no general way to remove
+const qualifiers, take the size from the assignment target instead. No
+change in allocation size results.
+
+Build tested ARCH=x86_64 allmodconfig with GCC 16.2.0:
+drivers/regulator/axp20x-regulator.o
+
+Assisted-by: LLM coccinelle
+Signed-off-by: Kees Cook <kees+treewide@kernel.org>
+Link: https://patch.msgid.link/20260917211315.i.973-kees@kernel.org
+Signed-off-by: Mark Brown <broonie@kernel.org>
+(cherry picked from commit b53a09c957b682ce1d1f8e94a362c4466b6b74f6)
+---
+ drivers/regulator/axp20x-regulator.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/regulator/axp20x-regulator.c b/drivers/regulator/axp20x-regulator.c
+index da891415ef..ec6ec071ff 100644
+--- a/drivers/regulator/axp20x-regulator.c
++++ b/drivers/regulator/axp20x-regulator.c
+@@ -1652,7 +1652,7 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
+ 		    (regulators == axp803_regulators && i == AXP803_DC1SW) ||
+ 		    (regulators == axp809_regulators && i == AXP809_DC1SW) ||
+ 		    (regulators == axp15060_regulators && i == AXP15060_SW)) {
+-			new_desc = devm_kzalloc(&pdev->dev, sizeof(*desc),
++			new_desc = devm_kzalloc(&pdev->dev, sizeof(*new_desc),
+ 						GFP_KERNEL);
+ 			if (!new_desc)
+ 				return -ENOMEM;
+@@ -1665,7 +1665,7 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
+ 		if ((regulators == axp22x_regulators && i == AXP22X_DC5LDO) ||
+ 		    (regulators == axp809_regulators && i == AXP809_DC5LDO) ||
+ 		    (regulators == axp15060_regulators && i == AXP15060_CPUSLDO)) {
+-			new_desc = devm_kzalloc(&pdev->dev, sizeof(*desc),
++			new_desc = devm_kzalloc(&pdev->dev, sizeof(*new_desc),
+ 						GFP_KERNEL);
+ 			if (!new_desc)
+ 				return -ENOMEM;
+@@ -1677,7 +1677,7 @@ static int axp20x_regulator_probe(struct platform_device *pdev)
+ 
+ 
+ 		if (regulators == axp15060_regulators && i == AXP15060_RTC_LDO) {
+-			new_desc = devm_kzalloc(&pdev->dev, sizeof(*desc),
++			new_desc = devm_kzalloc(&pdev->dev, sizeof(*new_desc),
+ 						GFP_KERNEL);
+ 			if (!new_desc)
+ 				return -ENOMEM;

@@ -222,6 +222,7 @@ impl McpProcess {
             let mine = spec.name.clone();
             let halt = spec.mcu || spec.body;
             let stick = !spec.stick.is_empty();
+            let sense = spec.sense;
             // driving：上一个转出去的值不是四个 0。held：停下时正推着，等人松手。
             let (mut driving, mut held) = (false, false);
             // 自己的哪一页在屏上。
@@ -239,6 +240,17 @@ impl McpProcess {
                                     break;
                                 }
                                 eprintln!("[app] {mine} 没接住摇杆：{e:#}");
+                            }
+                        }
+                        // 感知信号（ADR 0066）：原样加上 kind。
+                        Ok(Event::Sense(v)) if sense => {
+                            let mut e = v;
+                            e["kind"] = json!("sense");
+                            if let Err(err) = me2.notify("notifications/qing/event", e).await {
+                                if me2.gone() {
+                                    break;
+                                }
+                                eprintln!("[app] {mine} 没接住感知信号：{err:#}");
                             }
                         }
                         // 系统要一页（ADR 0062 第 21 条）：问 app，交回去。没有这一页、没答上来，交一页「出错」。

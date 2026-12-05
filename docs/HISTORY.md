@@ -1922,6 +1922,19 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test（474 个）、qmcp 带 wasm-compile 的端到端、clippy、两个 lint；新的 `image/probe-test.sh` 在 QEMU 里 11 项都过。
 - 没验：真机（Long Mini）上的家庭网络；/20 那么大的网段扫一遍要多久。
 
+## 2026-12-04 VibePlay 试跑时碰到的几处
+
+- VibePlay 在 QEMU 和真掌机上试说话做游戏，报了几处系统的问题。
+- 内核：出镜像时只看 Image 在不在。rg34xxsp 12-04 加的 USB 主机、USB 声卡、Landlock、新设备树都没进镜像，用的还是 11-23 编的内核。
+  现在编完把编它的文件（配置、设备树、补丁、版本）算一个哈希，存在 `<产物>.inputs`。哈希变了就重编（`image/kernel-inputs.sh`，get-kernel.sh 和各板子都用）。
+  改完以后，每个输出目录第一次出镜像都会重编一次内核。
+- 英文界面：查更新的两句、「系统和升级」的标题、项目页上缺 Landlock 的报错，都有英文了。
+- 屏上问装不装、按了什么、没人按，都写进日志，脚本能凭它按键。
+- `[screen.layout]` 写旧名时，报错里写出旧名不认了（ADR 0057）。别的产品仓库现在没有旧写法。
+- `image/project-test.sh`：串口上两行会插在一起，「编好换了新版」改成认守门人和流里都有的那一句。
+- 验了：handheld 镜像出两遍（第一遍重编内核，第二遍说没变）；project-test 全过；cargo test、两个 lint。
+- 等 dragon 定：开发者模式下从工作区编出来的包，授权过 `qing.build` 以后还要不要再问装。
+
 ## 2026-12-04 真模型下说话做游戏
 
 - ADR 0063 第 9 条要在真模型下量回合预算。新的 `image/make-real.sh`：QEMU 里的掌机，agent 包用 VibePlay 的（f120ac5），模型照 VibePlay 的产品配置走 Token Station 上的 Sonnet 5.5。

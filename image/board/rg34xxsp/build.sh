@@ -15,6 +15,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=versions.sh
 . "$HERE/versions.sh"
+# shellcheck source=../../kernel-inputs.sh
+. "$HERE/../../kernel-inputs.sh"
 OUT=$(realpath -m "${1:?输出目录}")
 SRC=$(realpath -m "${RG_SRC:-$HERE/../../out/rg34xxsp-src}")
 mkdir -p "$OUT" "$SRC/dl"
@@ -48,7 +50,7 @@ untar() {
 }
 
 # ---- 内核 ----
-if [ ! -f "$OUT/Image" ]; then
+if ! kernel_fresh "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"; then
   K=$SRC/linux-$LINUX_VERSION
   if [ ! -f "$K/.qing-patched" ]; then
     echo "   内核源码 linux-$LINUX_VERSION，打 ROCKNIX 的 H700 补丁"
@@ -106,9 +108,10 @@ if [ ! -f "$OUT/Image" ]; then
     fi
   done; done
   cp "$B/arch/arm64/boot/Image" "$OUT/Image"
+  kernel_stamp "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"
   echo "   Image $(du -h "$OUT/Image" | cut -f1)"
 else
-  echo "   已有 $OUT/Image（删掉它就会重做）"
+  echo "   已有 $OUT/Image，编它的文件没变"
 fi
 
 # ---- BL31（TF-A）和 U-Boot ----

@@ -19,6 +19,8 @@ set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=versions.sh
 . "$HERE/versions.sh"
+# shellcheck source=../../kernel-inputs.sh
+. "$HERE/../../kernel-inputs.sh"
 OUT=$(realpath -m "${1:?输出目录}")
 SRC=$(realpath -m "${MP_SRC:-$HERE/../../out/musepipro-src}")
 mkdir -p "$OUT" "$SRC"
@@ -39,7 +41,7 @@ checkout() {
 # ---- 内核 ----
 K=$SRC/linux-$LINUX_TAG
 B=$K/build-musepipro
-if [ ! -f "$OUT/Image" ]; then
+if ! kernel_fresh "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"; then
   if [ ! -f "$K/Makefile" ]; then
     echo "   内核源码 $LINUX_TAG（浅克隆）"
     git clone -q --depth 1 --branch "$LINUX_TAG" "$LINUX_GIT" "$K"
@@ -69,10 +71,11 @@ if [ ! -f "$OUT/Image" ]; then
   echo "   编译（-j$JOBS，Image）"
   make -s -C "$K" O="$B" ARCH=riscv -j"$JOBS" Image
   cp "$B/arch/riscv/boot/Image" "$OUT/Image"
+  kernel_stamp "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"
   rm -f "$OUT/k1-musepi-pro.dtb"
   echo "   Image $(du -h "$OUT/Image" | cut -f1)"
 else
-  echo "   已有 $OUT/Image（删掉它就会重做）"
+  echo "   已有 $OUT/Image，编它的文件没变"
 fi
 
 # ---- 设备树 ----

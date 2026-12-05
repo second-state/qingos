@@ -86,6 +86,7 @@ VCC 不接。内核的控制台是 `ttyS0`。
 先用厂商的：官方镜像（`versions.sh` 的 `RADXA_IMG`）的 boot0 在卡的 128 KiB，U-Boot 包在 12 MiB。
 U-Boot 是厂商的 2018.07，找不到 `extlinux/extlinux.conf` 就跑启动分区上的 `boot.scr`（`boot.cmd`）。
 `boot.scr` 选槽，次数存在启动分区的 `uboot.env`，和 rg34xxsp 一样（ADR 0060）。
+`uboot.env` 里还存 `FDT_FILE`（这台用的设备树）：在线升级写槽前要读它，没有就不装。12-05 以前的 `boot.cmd` 漏存了它。
 不用 `saveenv`：厂商的 U-Boot 把环境存到它自己的 `env` 分区（官方镜像的固件里有 `Writing to env...`），这张卡上没有那个分区。
 `boot.cmd` 用 `load` 加 `env import -c` 读，用 `env export -c` 加 `fatwrite` 写。这几个命令厂商的 U-Boot 里都有（2026-12-05 在官方镜像的固件里查过字符串）。
 2018.07 有两个坑，`boot.cmd` 里都绕开了：`fatwrite` 的文件名不能带 `/`；`env export -c` 不看 `-s`，CRC 按厂商编译时的环境大小算，脚本读回去试出这个大小。

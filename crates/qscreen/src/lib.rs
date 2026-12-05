@@ -175,6 +175,8 @@ pub struct Options {
     pub knob: bool,
     /// 问话屏的角色框给哪个 app 画（`[screen.character] app`，ADR 0058）。空的是没有。
     pub character: String,
+    /// 常开 app（`[screen.always] app`，ADR 0065）。空的是没有。
+    pub always: String,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -776,6 +778,8 @@ pub(crate) struct View {
     pub anim_ms: Option<u64>,
     /// 问话屏的角色框给哪个 app 画（ADR 0058）。
     pub character: Option<String>,
+    /// 常开 app（ADR 0065）：它起来了就开它的整屏页，不叠菜单层，人关不掉。
+    pub always: Option<String>,
     /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
     pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
@@ -990,6 +994,7 @@ impl Default for View {
             day_dim: false,
             anim_ms: None,
             character: None,
+            always: None,
             character_live: false,
             waking: false,
             epaper: false,
@@ -1275,6 +1280,7 @@ impl Face {
             v.knob = opts.knob;
             v.lang = opts.lang.clone();
             v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
+            v.always = Some(opts.always.clone()).filter(|c| !c.is_empty());
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
@@ -1399,6 +1405,8 @@ impl Face {
                         // 整屏页上：菜单键叠上系统层、再按收起；点屏也叠上（有触摸的设备靠它出来）。别的手势不给页。
                         if v.full.is_some() {
                             match g {
+                                // 常开 app 在前台：菜单键、点屏都不叠菜单层（ADR 0065）。电源键照常问。
+                                Gesture::Menu | Gesture::Tap(..) if view::always_front(&v) && v.calling.is_none() => continue,
                                 // 叫人的那层上按菜单键：和「接着玩」一样收起。
                                 Gesture::Menu if v.calling.is_some() => {
                                     view::act(&mut v, view::Act::CallBack, &bus2, None);
@@ -1621,6 +1629,7 @@ impl Face {
                             if let Some(name) = FULL_OPEN.lock().unwrap().take() {
                                 view::open_full(&mut v, &name);
                             }
+                            view::always_tick(&mut v);
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
                             }

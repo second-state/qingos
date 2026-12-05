@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pengpeng Hou <hppiscas@163.com>
+Date: Thu, 3 Dec 2026 11:41:56 +0800
+Subject: [PATCH 32/51] clk: sunxi-ng: a523: export the main CCU OF module
+ alias
+
+The main A523 CCU driver can be built as a module. Its OF match table
+works once the module is loaded but is not exported for module
+autoloading. Export it to provide the matching OF alias.
+
+Fixes: 7cae1e2b5544 ("clk: sunxi-ng: Add support for the A523/T527 CCU PLLs")
+Signed-off-by: Pengpeng Hou <hppiscas@163.com>
+Link: https://patch.msgid.link/20261203034156.61689-1-hppiscas@163.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+(cherry picked from commit b5bf2acdefc53631921a0877243bc2c9bf18143e)
+---
+ drivers/clk/sunxi-ng/ccu-sun55i-a523.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+index 20dad06b37..d0c4c70900 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523.c
+@@ -1685,6 +1685,7 @@ static const struct of_device_id sun55i_a523_ccu_ids[] = {
+ 	{ .compatible = "allwinner,sun55i-a523-ccu" },
+ 	{ }
+ };
++MODULE_DEVICE_TABLE(of, sun55i_a523_ccu_ids);
+ 
+ static struct platform_driver sun55i_a523_ccu_driver = {
+ 	.probe	= sun55i_a523_ccu_probe,

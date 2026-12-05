@@ -1,0 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Pengpeng Hou <hppiscas@163.com>
+Date: Thu, 3 Dec 2026 11:43:17 +0800
+Subject: [PATCH 31/51] clk: sunxi-ng: a523: export the MCU CCU OF module alias
+
+The A523 MCU CCU driver uses sun55i_a523_mcu_ccu_ids for OF matching.
+Export that table so an OF modalias can load the module for the MCU
+clock controller.
+
+Fixes: 598e4b6713b5 ("clk: sunxi-ng: add support for the A523/T527 MCU CCU")
+Signed-off-by: Pengpeng Hou <hppiscas@163.com>
+Link: https://patch.msgid.link/20261203034317.62287-1-hppiscas@163.com
+Signed-off-by: Chen-Yu Tsai <wens@kernel.org>
+(cherry picked from commit 0e3103bd95f27817375c720c17b7a4a3d87728dc)
+---
+ drivers/clk/sunxi-ng/ccu-sun55i-a523-mcu.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/clk/sunxi-ng/ccu-sun55i-a523-mcu.c b/drivers/clk/sunxi-ng/ccu-sun55i-a523-mcu.c
+index 197844f0fe..f5f0f87cc3 100644
+--- a/drivers/clk/sunxi-ng/ccu-sun55i-a523-mcu.c
++++ b/drivers/clk/sunxi-ng/ccu-sun55i-a523-mcu.c
+@@ -453,6 +453,7 @@ static const struct of_device_id sun55i_a523_mcu_ccu_ids[] = {
+ 	{ .compatible = "allwinner,sun55i-a523-mcu-ccu" },
+ 	{ }
+ };
++MODULE_DEVICE_TABLE(of, sun55i_a523_mcu_ccu_ids);
+ 
+ static struct platform_driver sun55i_a523_mcu_ccu_driver = {
+ 	.probe	= sun55i_a523_mcu_ccu_probe,

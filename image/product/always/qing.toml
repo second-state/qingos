@@ -1,0 +1,6 @@
+# 只给验收用的产品配置：常开 app 是 block（ADR 0065）。image/always-test.sh 用它。
+#   MACHINE=handheld PRODUCT=always ARCH=arm64 image/docker/build.sh
+# block 不进镜像：验收脚本把它装进状态盘。它起来以前，屏上是家。
+
+[screen.always]
+app = "block"

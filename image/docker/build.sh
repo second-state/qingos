@@ -7,6 +7,7 @@
 #   PRODUCT=../family-moments/display/product image/docker/build.sh   # 产品的镜像（docs/adr/0020、0047），两种 ARCH 都行
 #   MACHINE=../vibeduck/machine PRODUCT=../vibeduck/product ARCH=arm64 image/docker/build.sh   # 机型和产品在产品自己的仓库里（小黄鸭，ADR 0047）
 #   BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm64 image/docker/build.sh   # 游戏机的真板子：内核、U-Boot、SD 卡镜像在 image/out/rg34xxsp
+#   BOARD=cubiea7z MACHINE=headless ARCH=arm64 image/docker/build.sh   # Radxa Cubie A7Z（全志 A733）：内核、设备树、SD 卡镜像在 image/out/cubiea7z
 #   ARCH=armv7 image/docker/build.sh      # 32 位 ARM，只给 QEMU 的 virt：产物在 image/out/armv7
 #   ARCH=riscv64 image/docker/build.sh    # 板子 MUSE Pi Pro（BOARD 默认 musepipro，机型默认 musepi）：内核、引导链、SD 卡镜像在 image/out/musepipro
 #
@@ -58,9 +59,9 @@ docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}
     echo "== SD 卡镜像"
     image/board/$BOARD/mk-sd.sh "${QING_OUT:-image/out/$BOARD}"
   elif [ "$ARCH" = arm64 ]; then
-    if [ "$BOARD" = rg34xxsp ]; then
-      echo "== 板子 rg34xxsp：内核、设备树、U-Boot"
-      image/board/rg34xxsp/build.sh "${QING_OUT:-image/out/rg34xxsp}"
+    if [ "$BOARD" = rg34xxsp ] || [ "$BOARD" = cubiea7z ]; then
+      echo "== 板子 $BOARD：内核、设备树（rg34xxsp 还有 U-Boot）"
+      image/board/$BOARD/build.sh "${QING_OUT:-image/out/$BOARD}"
     else
       echo "== 内核（arm64，$(uname -m) 上编）"
       ARCH=arm64 image/get-kernel.sh "${QING_OUT:-image/out/unoq}"
@@ -71,9 +72,9 @@ docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}
     image/get-devtools.sh image/out/dev
     echo "== 镜像（板子）"
     ARCH=arm64 BOARD="$BOARD" image/build.sh
-    if [ "$BOARD" = rg34xxsp ]; then
+    if [ "$BOARD" = rg34xxsp ] || [ "$BOARD" = cubiea7z ]; then
       echo "== SD 卡镜像"
-      image/board/rg34xxsp/mk-sd.sh "${QING_OUT:-image/out/rg34xxsp}"
+      image/board/$BOARD/mk-sd.sh "${QING_OUT:-image/out/$BOARD}"
     fi
   elif [ "$ARCH" = armv7 ]; then
     echo "== 内核（armv7，QEMU 的 virt）"

@@ -15,6 +15,8 @@
 //!   {"event":"level","v":0.42}                                        放着话时一秒二十次：这一小段多响（0 到 1，不算音量旋钮），放完报一次 0（画布的嘴，ADR 0058）
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
 //!   {"event":"hangup","id":9,"secs":31.5}                              通话结束了（没有音箱时多一个 "heard"：对方的声音存成的文件）
+//!   {"event":"capture_mixer","card":1,"controls":["…=6144"]}           录音卡的混音器设上了（值和卡变了才说）
+//!   {"event":"tuned","gain_db":40,"threshold":0.02,"silence_secs":0.9,"capture_mixer":null}  照 tune 调好了
 //!
 //! 运行时说（stdin）：
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
@@ -23,6 +25,8 @@
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
+//!   {"cmd":"tune","gain_db":40,"threshold":0.02,"silence_secs":0.9,"capture_mixer":["Mic Capture Volume=6144"]}
+//!                                            调麦克风（控制台设的），马上生效。没写或 null 的项不变
 //!   {"cmd":"sleep"}                          不听了：录了一半的不要
 //!   {"cmd":"record","id":7}                  给 app 录一段（ADR 0018）：在听的不听了，叮一声开始录，不断句，最长 60 秒
 //!   {"cmd":"stop","id":7,"send":true}        停下这一段：send 就交出去，不然扔掉
@@ -73,6 +77,8 @@ struct Args {
     threshold: Option<f32>,
     /// 麦克风的数字增益（dB）：麦克风本身太小时放大。
     gain_db: f32,
+    /// 停多久算一句说完（秒）；没给用 `EarConfig` 的默认。
+    silence_secs: Option<f32>,
     /// 多声道的麦克风只取这一路；没给是各路平均。
     capture_channel: Option<usize>,
     /// 喇叭音量 0..100。
@@ -94,6 +100,7 @@ fn parse_args() -> Args {
         capture_mixer: Vec::new(),
         threshold: None,
         gain_db: 0.0,
+        silence_secs: None,
         capture_channel: None,
         volume: 100,
         realtime: false,
@@ -110,6 +117,7 @@ fn parse_args() -> Args {
             "--mixer" => a.mixer.extend(it.next()),
             "--capture-mixer" => a.capture_mixer.extend(it.next()),
             "--threshold" => a.threshold = it.next().and_then(|v| v.parse().ok()),
+            "--silence-secs" => a.silence_secs = it.next().and_then(|v| v.parse().ok()),
             "--capture-channel" => a.capture_channel = it.next().and_then(|v| v.parse().ok()),
             "--gain-db" => a.gain_db = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
@@ -117,7 +125,7 @@ fn parse_args() -> Args {
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
                 std::process::exit(0);
             }
             _ => {}
@@ -154,6 +162,27 @@ enum Mic {
         realtime: bool,
     },
     Alsa(mpsc::Receiver<Vec<f32>>),
+}
+
+/// 录音这头能调的：控制台改了马上用（`tune` 命令）。
+struct CaptureTune {
+    /// 样本乘它（f32 的位）。
+    gain: AtomicU32,
+    /// 录音卡每次开上设的混音器。
+    mixer: Mutex<Vec<String>>,
+    /// 混音器改了：开着的卡现在就设一遍。
+    mixer_changed: AtomicBool,
+}
+
+impl CaptureTune {
+    fn new(gain_db: f32, mixer: Vec<String>) -> Arc<Self> {
+        Arc::new(CaptureTune { gain: AtomicU32::new(db_gain(gain_db).to_bits()), mixer: Mutex::new(mixer), mixer_changed: AtomicBool::new(false) })
+    }
+}
+
+/// 分贝换成乘的倍数。
+fn db_gain(db: f32) -> f32 {
+    10f32.powf(db / 20.0)
 }
 
 /// 音箱：把运行时给的声音文件放出去。
@@ -209,7 +238,10 @@ fn main() -> Result<()> {
     if let Some(t) = args.threshold {
         ear_cfg.threshold = t;
     }
-    let threshold = ear_cfg.threshold;
+    if let Some(s) = args.silence_secs {
+        ear_cfg.min_silence_secs = s;
+    }
+    let mut threshold = ear_cfg.threshold;
     let mut ear = Ear::new(ear_cfg);
     // 边说边交：运行时的识别后端会边听边认就用，不会就不管（ADR 0024）。
     ear.set_stream(true);
@@ -250,6 +282,7 @@ fn main() -> Result<()> {
     }
 
     // 麦克风。
+    let tune = CaptureTune::new(args.gain_db, args.capture_mixer.clone());
     let mut mic = match (&args.wav, args.capture.as_ref().or(args.alsa.as_ref())) {
         (Some(p), _) => Mic::File {
             samples: wav::read(p, SAMPLE_RATE)
@@ -258,7 +291,7 @@ fn main() -> Result<()> {
             t0: Instant::now(),
             realtime: args.realtime,
         },
-        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone(), args.capture_mixer.clone(), args.gain_db, args.capture_channel)),
+        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone(), tune.clone(), args.capture_channel)),
         _ => Mic::None,
     };
 
@@ -361,6 +394,26 @@ fn main() -> Result<()> {
                             speaker.send(tick_tone());
                         }
                     }
+                }
+                Some("tune") => {
+                    if let Some(db) = cmd["gain_db"].as_f64() {
+                        tune.gain.store(db_gain(db as f32).to_bits(), Ordering::Relaxed);
+                    }
+                    if let Some(t) = cmd["threshold"].as_f64().filter(|t| *t > 0.0 && *t < 1.0) {
+                        threshold = t as f32;
+                        ear.set_threshold(threshold);
+                        if let Some(b) = barge.as_mut() {
+                            b.set_threshold(threshold);
+                        }
+                    }
+                    if let Some(s) = cmd["silence_secs"].as_f64().filter(|s| *s > 0.0 && *s <= 3.0) {
+                        ear.set_silence_secs(s as f32);
+                    }
+                    if let Some(list) = cmd["capture_mixer"].as_array() {
+                        *tune.mixer.lock().unwrap() = list.iter().filter_map(|v| v.as_str().map(str::to_string)).collect();
+                        tune.mixer_changed.store(true, Ordering::Relaxed);
+                    }
+                    emit(json!({ "event": "tuned", "gain_db": cmd["gain_db"], "threshold": threshold, "silence_secs": cmd["silence_secs"], "capture_mixer": cmd["capture_mixer"] }));
                 }
                 Some("sleep") => ear.sleep(),
                 Some("record") => {
@@ -682,23 +735,31 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
 
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
 /// USB 声卡什么时候插上都行，拔了再插也行：打不开就两秒试一次，一直试；读断了也两秒后重开。
-/// 每次开上都设一遍 `mixer`：USB 声卡插上时控件回到出厂的值。样本乘上 `gain_db` 的增益，削顶在 ±1。
+/// 每次开上都设一遍混音器：USB 声卡插上时控件回到出厂的值。样本乘上增益，削顶在 ±1。两样都照 `tune`，改了马上用。
 /// 多声道的取 `channel` 那一路，没给就平均（mono_of）。
-fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32, channel: Option<usize>) -> mpsc::Receiver<Vec<f32>> {
-    let gain = 10f32.powf(gain_db / 20.0);
+fn open_capture(spec: String, tune: Arc<CaptureTune>, channel: Option<usize>) -> mpsc::Receiver<Vec<f32>> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut watch = Watch::new("麦克风", Instant::now() + BOOT_GRACE);
+        // 上次设好的（卡号、值）：一样就不再写日志。插上那会儿开不了时两秒试一次，不该每次都写。
+        let mut last_set: Option<(u32, Vec<String>)> = None;
+        let mut set_capture = |card: u32| {
+            let mixer = tune.mixer.lock().unwrap().clone();
+            if !mixer.is_empty() && set_mixer(card, &mixer) && last_set.as_ref() != Some(&(card, mixer.clone())) {
+                emit(json!({ "event": "capture_mixer", "card": card, "controls": mixer }));
+                last_set = Some((card, mixer));
+            }
+        };
         loop {
+            let mut card_open = 0;
             let mut pcm = loop {
                 // 先试单声道 16 kHz；USB 声卡多半只认 48 k 或 44.1 k、双声道，那就开它认的，自己转。
                 let opened = alsa::parse_spec(&spec, Direction::Capture)
                     .context("没有采集设备")
                     .and_then(|(card, dev)| {
                         // 先设再开：内核认 USB 声卡时试音量，可能把卡留在最小（AB13X 就是），一开录就要是设好的音量。
-                        if !mixer.is_empty() {
-                            set_mixer(card, &mixer);
-                        }
+                        set_capture(card);
+                        card_open = card;
                         open_any(card, dev, Direction::Capture, CAPTURE_TRIES)
                     })
                     .and_then(|mut p| p.start().map(|_| p));
@@ -738,7 +799,10 @@ fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32, channel: Option<
                 } else {
                     wav::resample(&mono, pcm.rate, SAMPLE_RATE)
                 };
-                amplify(&mut out, gain);
+                if tune.mixer_changed.swap(false, Ordering::Relaxed) {
+                    set_capture(card_open);
+                }
+                amplify(&mut out, f32::from_bits(tune.gain.load(Ordering::Relaxed)));
                 if tx.send(out).is_err() {
                     return;
                 }
@@ -1079,7 +1143,9 @@ fn clip_json((id, c): (u64, Clip), send: bool, out_dir: &std::path::Path, n: &mu
 }
 
 /// 设混音器：一条一条设，设不上的报出来，接着设下一条。
-fn set_mixer(card: u32, mixer: &[String]) {
+/// 设一串混音器。都设上了回 true；没设上的报错。
+fn set_mixer(card: u32, mixer: &[String]) -> bool {
+    let mut ok = true;
     for m in mixer {
         let r = match alsa::parse_mixer(m) {
             Some((name, value)) => alsa::mixer_set(card, name, value),
@@ -1087,8 +1153,10 @@ fn set_mixer(card: u32, mixer: &[String]) {
         };
         if let Err(e) = r {
             emit(json!({ "event": "error", "what": format!("混音器：{e:#}") }));
+            ok = false;
         }
     }
+    ok
 }
 
 #[cfg(test)]

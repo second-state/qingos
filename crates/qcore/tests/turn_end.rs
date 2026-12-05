@@ -58,6 +58,9 @@ impl Model for Caller {
             Message::User(t) => Some(t.clone()),
             _ => None,
         });
+        if said.as_deref() == Some("断网") {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "读不完").into());
+        }
         let call = |id: &str, name: &str| ToolCall { id: id.into(), name: format!("t.{name}"), args: json!({}) };
         let tool_calls = match said.as_deref() {
             Some("move然后move") => vec![call("c1", "move")],
@@ -171,5 +174,32 @@ async fn failed_check_skips_the_confirm() {
     }
     let last = seen.lock().unwrap().last().cloned().unwrap();
     assert!(matches!(last.last(), Some(Message::Tool { content, .. }) if content.contains("舵机在用力")));
+    bus.emit(Event::Quit);
+}
+
+/// 模型调不通：原因在这一轮里念，再发 Round（不然嘴那头当成下一句，还开追问窗口）；Round 带上原因，屏上的项目页照它写。
+#[tokio::test]
+async fn failed_turn_says_why_before_the_round_ends() {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (bus, _pad, mut rt) = runtime(seen.clone());
+    let mut rx = bus.subscribe();
+    rt.spawn();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    bus.emit(Event::Request("断网".into()));
+    let (said, failed) = tokio::time::timeout(Duration::from_secs(10), async {
+        let mut said = None;
+        loop {
+            match rx.recv().await {
+                Ok(Event::Say(t)) => said = Some(t),
+                Ok(Event::Round(r)) => return (said, r.failed),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("回合没走完");
+    assert_eq!(said.as_deref(), Some("连不上模型，可能是网断了。"), "原因在 Round 前面念");
+    assert_eq!(failed.as_deref(), Some("连不上模型"));
     bus.emit(Event::Quit);
 }

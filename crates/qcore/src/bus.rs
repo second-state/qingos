@@ -17,6 +17,8 @@ pub struct Round {
     pub took_ms: u64,
     /// 事件引出的（不是人在问）。
     pub background: bool,
+    /// 这一轮出错停了：给人看的原因（「连不上模型」「出了点问题」）。屏上的项目页照它写。
+    pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +61,8 @@ pub enum Event {
     KnobClick,
     /// 喇叭音量改了（0..100）。音频进程照它放。
     Volume(u32),
+    /// 控制台调了麦克风（`[audio]` 的 gain_db、threshold、silence_secs、capture_mixer）：音频进程马上照它听。没写的项不变。
+    MicTune { gain_db: Option<f32>, threshold: Option<f32>, silence_secs: Option<f32>, capture_mixer: Option<Vec<String>> },
     /// 不在前台的 app 叫人（docs/adr/0042）：屏停下前台的游戏，叠一层写着这句话。英文、中文各一句。
     CallPerson { app: String, text: String, text_zh: String },
     /// 距离传感器：前面多少厘米有东西。

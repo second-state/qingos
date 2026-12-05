@@ -28,6 +28,7 @@
 backend  = "openai"                  # 推荐（2026-11-04 dragon 定）：百炼新加坡区的 qwen-plus，量过最快，见下面的表
 base_url = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 model    = "qwen-plus"               # key 和识别、合成是同一把（百炼新加坡区）
+# listen_language = "zh"            # 写死识别的语言。不写让后端自己认；认出的不是中文、英文，用界面的语言再认一次
 
 [[model.backends]]                   # 备用：Claude。主用调不通时换它，答得更细，慢 0.5 到 2 秒
 name = "claude"

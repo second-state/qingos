@@ -1,0 +1,5 @@
+# 只给验收用的产品配置：在机型的配置后面加感知进程（ADR 0066），来源是编的脸。image/sense-test.sh 用它。
+#   PRODUCT=sense ARCH=arm64 image/docker/build.sh
+
+[sense]
+fake = true

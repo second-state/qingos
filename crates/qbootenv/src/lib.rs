@@ -1,13 +1,14 @@
 //! U-Boot 的环境文件（`uboot.env`，在启动分区上）：两个槽和还剩几次（ADR 0053 第 7 条）。
 //!
 //! 格式（`CONFIG_ENV_IS_IN_FAT`，没有 `SYS_REDUNDAND_ENVIRONMENT`）：前 4 字节是后面全部字节的 CRC32（小端），
-//! 后面是 `键=值\0键=值\0\0`，用 0 补满。整个文件 `CONFIG_ENV_SIZE` 大（全志是 0x10000）。
+//! 后面是 `键=值\0键=值\0\0`，用 0 补满。整个文件 `CONFIG_ENV_SIZE` 大，各家不一样，写回时照原文件的大小。
 //!
 //! 变量照 RAUC 的 bootchooser：`BOOT_ORDER="a b"` 先试谁，`BOOT_a_LEFT`、`BOOT_b_LEFT` 还剩几次。
 //! `boot.scr` 每次开机减一、存环境；系统起来了把这个槽的次数改回 [`TRIES`]。
 //!
 //! **只改已经有的文件，不从头写。** U-Boot 读到一份 CRC 对的环境，就整份用它、不用编进去的默认环境。
-//! 从头写的一份里没有 `bootcmd` 这些，板子就停在 U-Boot 里。文件第一次由 `boot.scr` 的 `saveenv` 写出来。
+//! 从头写的一份里没有 `bootcmd` 这些，板子就停在 U-Boot 里。文件第一次由 `boot.scr` 写出来
+//! （rg34xxsp 用 `saveenv`；cubiea7z 用 `env export -c` 加 `fatwrite`，只带这三个变量）。
 
 use std::collections::BTreeMap;
 use std::path::Path;

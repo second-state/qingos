@@ -1938,3 +1938,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 一轮出错（真机上模型 20 秒超时）：项目页停在「在想」，下面还写「按 R2 说」；出错的话念完又等人追问。
   现在出错的原因在这一轮里念，念完才发 `Round`，不再追问。`Round` 带上 `failed`，项目页写「这一轮没做完：连不上模型」。还在做时不画「按 R2 说」那句。
 - 验了：cargo test（新加断句、出错的回合、项目页的测试）、clippy、两个 lint、demo-day。没验：真掌机。
+
+## 2026-12-05 VibeMochi 的系统这头：板子 cubiea7z、常开 app、感知进程
+
+- 新产品 VibeMochi（糯糯），桌面陪伴机器人。产品的事归它自己的仓库和会话，这里只做系统这头。
+- 板子 `cubiea7z`：主线 7.3 没有 A733。补丁取自 sunxi 的树和邮件列表，共 51 个，取法在板子的 README。
+  引导链用 Radxa 官方镜像的前 16 MiB，不进仓库。BL31 在 0x48000000，设备树把它留出来。
+- 两个槽：厂商的 U-Boot 把环境存在它自己的 `env` 分区，卡上没有。`boot.cmd` 不用 `saveenv`，自己读写 `uboot.env`（`env import -c`、`env export -c`、`fatwrite`）。qinit 不用改。
+  2018.07 有两个坑：`fatwrite` 不认带 `/` 的文件名；`env export -c` 的 CRC 按编译时的大小算。在 QEMU 里的主线 v2018.07 上找到、绕开、验过。
+- 常开 app（ADR 0065）：开机进它的整屏页，人关不掉。系统的出口是问话卡和手机端。
+- 感知进程（ADR 0066）：`qsense` 被隔离、没有网络，画面不出这个进程。出来的是感知信号，只给镜像里带的、写了 `sense = true` 的 app。
+  现在的来源只有 `--fake`。qapp 还没有对应的 `Event`，app 在 `Event::Other` 里认 `kind = "sense"`。
+- 验了：cargo test（479 个，去掉 Mac 上编不过的 qinit、qmotion）、两个 lint、demo-day；`image/always-test.sh`、`image/sense-test.sh` 在 QEMU 里全过。
+- 没验：板子上的一切（开机、串口、两个槽）。感知进程读摄像头和模型还没做。

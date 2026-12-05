@@ -1,0 +1,12 @@
+[package]
+name = "sense-test"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "感知信号的测试 app：把收到的感知信号记下来（docs/adr/0066）"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+qapp.workspace = true

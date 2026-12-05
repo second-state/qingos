@@ -900,6 +900,12 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.market_page = Some(market::MarketPage::Detail(name));
             v.focus = market::focus_for(v.market_page.as_ref());
         }
+        // 有常开 app 的设备不换前台（ADR 0065）：「去看看」和「接着玩」一样，只收起这一层。
+        Act::CallGo if v.always.is_some() => {
+            if v.calling.take().is_some() {
+                v.focus = None;
+            }
+        }
         Act::CallGo => {
             if let Some((app, ..)) = v.calling.take() {
                 v.full_menu = false;
@@ -915,6 +921,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::FullResume => v.full_menu = false,
+        Act::FullClose if always_front(v) => v.full_menu = false,
         Act::FullClose => {
             v.full = None;
             v.full_menu = false;
@@ -1357,6 +1364,28 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
         }
         None => v.note = pick(format!("{name} 没在跑，或者不是整屏的 app"), format!("{name} is not running, or is not a full-screen app")),
     }
+}
+
+/// 常开 app（ADR 0065）：没开着就开它的整屏页。它还没起来（开机那几秒、重装的时候）先画家，起来了就进。
+/// 问话、系统的问话、叫人的那层盖着时不动：那一层收起以后再开。
+pub(crate) fn always_tick(v: &mut View) {
+    let Some(name) = v.always.clone() else { return };
+    if v.full.is_some() || !v.ask.is_empty() || v.sys != Sys::None || v.calling.is_some() {
+        return;
+    }
+    if (v.full_apps)().iter().any(|(n, _)| *n == name) {
+        open_full(v, &name);
+        // 常开 app 不问接着玩、不叠菜单层：一进来就是它的画面。
+        v.full_menu = false;
+        v.resume_ask = false;
+        v.focus = None;
+        eprintln!("[screen] 进常开 app {name}");
+    }
+}
+
+/// 前台是常开 app：菜单键、点屏不叠菜单层，人关不掉它（ADR 0065）。
+pub(crate) fn always_front(v: &View) -> bool {
+    v.always.as_ref().is_some_and(|a| v.full.as_ref().is_some_and(|f| f.0 == *a))
 }
 
 /// 叫人的那层叠上来以后，多久里按键不算（ADR 0042）。
@@ -5272,6 +5301,39 @@ mod tests {
         let _ = std::fs::remove_dir_all(&v.saves_dir);
         power_watch(&mut v, &bus, low(0, false), now);
         assert!(!v.saves_dir.exists());
+    }
+
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn always_app_opens_and_stays() {
+        let mut v = View::default();
+        v.always = Some("mochi".into());
+        let bus = Bus::new();
+        // 开机还在开机画面：不开。
+        always_tick(&mut v);
+        assert!(v.full.is_none(), "开机画面上不开");
+        v.sys = Sys::None;
+        // 它还没起来：先画家。
+        always_tick(&mut v);
+        assert!(v.full.is_none(), "没起来就画家");
+        v.full_apps = std::sync::Arc::new(|| vec![("mochi".to_string(), std::sync::Arc::new(Saver { fail: false }) as std::sync::Arc<dyn crate::FullApp>)]);
+        always_tick(&mut v);
+        assert!(always_front(&v) && !v.full_menu && !v.resume_ask, "起来了就进，不叠菜单层");
+        // 关不掉。
+        act(&mut v, Act::FullClose, &bus, None);
+        assert!(always_front(&v), "关不掉");
+        // 后台的 app 叫人：「去看看」不换前台，只收起这一层。
+        v.calling = Some(("timer".into(), "到点了".into(), "到点了".into(), Instant::now()));
+        act(&mut v, Act::CallGo, &bus, None);
+        assert!(v.calling.is_none() && always_front(&v), "不换前台");
+        // 没了（被卸掉、崩了）：再起来时再进。
+        v.full = None;
+        v.ask = "要关灯吗".into();
+        always_tick(&mut v);
+        assert!(v.full.is_none(), "问话盖着时不开");
+        v.ask.clear();
+        always_tick(&mut v);
+        assert!(always_front(&v), "问话收起以后回到它");
     }
 
     #[test]

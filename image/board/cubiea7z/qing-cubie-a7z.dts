@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
+// QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西。
+/dts-v1/;
+
+#include "sun60i-a733-cubie-a7z.dts"
+
+/ {
+	/*
+	 * 厂商的引导链把 BL31（和 OP-TEE）放在 DRAM 的 0x48000000，占 16 MiB。
+	 * 厂商设备树里有这一段（reserved-memory 的 bl31），主线的没有：Linux 用了它就会坏掉安全世界。
+	 * 换成自己编的引导链（BL31 在 SRAM）以后删掉。
+	 */
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		bl31@48000000 {
+			reg = <0x0 0x48000000 0x0 0x1000000>;
+			no-map;
+		};
+	};
+};

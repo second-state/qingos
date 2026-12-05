@@ -11,6 +11,7 @@ members = [
     "crates/qinit",
     "crates/qbootenv",
     "crates/qaudio",
+    "crates/qsense",
     "crates/qbody",
     "crates/qbridge",
     "crates/qmotion",
@@ -20,6 +21,7 @@ members = [
     "crates/full-block",
     "crates/full-echo",
     "crates/probe-test",
+    "crates/sense-test",
     "crates/full-color",
 ]
 

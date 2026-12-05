@@ -1974,3 +1974,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   现在的来源只有 `--fake`。qapp 还没有对应的 `Event`，app 在 `Event::Other` 里认 `kind = "sense"`。
 - 验了：cargo test（479 个，去掉 Mac 上编不过的 qinit、qmotion）、两个 lint、demo-day；`image/always-test.sh`、`image/sense-test.sh` 在 QEMU 里全过。
 - 没验：板子上的一切（开机、串口、两个槽）。感知进程读摄像头和模型还没做。
+- 麦克风改走 USB（dragon 定，XVF3800 的 6 声道固件）。USBC2 当 USB 2.0 主机：挑了邮件列表上 USB 3.0 那组里的 8 个补丁和电源域节点，不要 combophy。
+  音频进程的采集多试 4、6、8 个声道；`[audio] capture_channel` 只取一路给识别，不写是平均。
+  驱动的调研在 docs/research/a733-camera-audio-2026-12-05.md（摄像头、声音、串口、USB）。

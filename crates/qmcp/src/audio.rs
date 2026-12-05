@@ -102,6 +102,10 @@ impl AudioProcess {
             args.push("--silence-secs".into());
             args.push(s.to_string());
         }
+        if let Some(c) = cfg.capture_channel {
+            args.push("--capture-channel".into());
+            args.push(c.to_string());
+        }
         if cfg.gain_db != 0.0 {
             args.push("--gain-db".into());
             args.push(cfg.gain_db.to_string());

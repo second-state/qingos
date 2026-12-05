@@ -1935,6 +1935,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：handheld 镜像出两遍（第一遍重编内核，第二遍说没变）；project-test 全过；cargo test、两个 lint。
 - 等 dragon 定：开发者模式下从工作区编出来的包，授权过 `qing.build` 以后还要不要再问装。
 
+## 2026-12-04 真模型下说话做游戏
+
+- ADR 0063 第 9 条要在真模型下量回合预算。新的 `image/make-real.sh`：QEMU 里的掌机，agent 包用 VibePlay 的（f120ac5），模型照 VibePlay 的产品配置走 Token Station 上的 Sonnet 5.5。
+  假的编译服务加了 `BUILD_REAL=1`：在宿主机上解开源码，跑 `vibeplay pack` 真编。
+- 找到一个毛病：问模型和别的网络请求一样最多等 20 秒。模型调完本机能力以后不走流式，一次写完整个游戏要更久，回应读到一半断了，人听到「连不上模型」。
+  改成问模型最多等 300 秒（`qnet::http_client_waiting`、qcore 的 `REPLY_WAIT`），连不上还是五秒算没网。
+- 改完连说十句：都改对、编过、装上，21 次编译有 1 次没编过，模型同一轮改好。一句最多 11 次工具，输入 93 万个 token、88% 命中缓存，压缩了一次。数字写在 ADR 0063 第 9 条。
+- 模型做的打砖块用 `vibeplay shot` 截图看过：发球、打砖加分、掉球扣命都对。
+- 没验：真的 vibeplay-api（编译慢多少）、真机上说话（识别会出错）。
+
 ## 2026-12-05 VibeMochi 的系统这头：板子 cubiea7z、常开 app、感知进程
 
 - 新产品 VibeMochi（糯糯），桌面陪伴机器人。产品的事归它自己的仓库和会话，这里只做系统这头。

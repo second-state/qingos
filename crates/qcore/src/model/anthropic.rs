@@ -35,7 +35,7 @@ impl AnthropicModel {
             DEFAULT_MODEL.into()
         };
         Ok(AnthropicModel {
-            client: qnet::http_client()?,
+            client: qnet::http_client_waiting(crate::model::REPLY_WAIT)?,
             base_url,
             api_key,
             model,

@@ -583,11 +583,16 @@ fn proxy_in(cmdline: &str) -> Option<String> {
     cmdline.split_whitespace().find_map(|kv| kv.strip_prefix("qing.proxy=")).filter(|v| v.starts_with("http://") && v.len() > 7).map(str::to_string)
 }
 
-/// 一个用我们 DNS 的 HTTP 客户端。镜像里没有 /etc/ssl，根证书编在程序里。
+/// 一个用我们 DNS 的 HTTP 客户端。镜像里没有 /etc/ssl，根证书编在程序里。一个请求最多等二十秒。
 pub fn http_client() -> Result<reqwest::Client> {
+    http_client_waiting(Duration::from_secs(20))
+}
+
+/// 同上，一个请求最多等 `total`。
+pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
     let mut b = reqwest::Client::builder()
         .dns_resolver(std::sync::Arc::new(Resolver))
-        .timeout(Duration::from_secs(20))
+        .timeout(total)
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
         .connect_timeout(Duration::from_secs(5));
     // 借电脑的网：名字由代理去查，设备自己不用有 DNS。

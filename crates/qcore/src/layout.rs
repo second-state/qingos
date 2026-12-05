@@ -270,7 +270,7 @@ impl Layout {
             return self.check_slots();
         }
         match &self.grid {
-            None => bail!("要写 grid 或 coords"),
+            None => bail!("要写 grid 或 coords（旧名 template、style、design、preset 11-27 起不认，ADR 0057）"),
             Some(Grid::Named(name)) => {
                 if builtin(name).is_none() {
                     bail!("没有现成的格子 {name}（只有 stack / side / photo）");

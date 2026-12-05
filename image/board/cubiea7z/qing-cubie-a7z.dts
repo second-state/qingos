@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
-// QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西。
+// QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西，加 USBC2 当 USB 主机。
 /dts-v1/;
 
 #include "sun60i-a733-cubie-a7z.dts"
+/* PD_USB2：上游 A733 的 dtsi 是 PCIe 那组补丁才包含它，那组没打。 */
+#include <dt-bindings/power/allwinner,sun60i-a733-pck-600.h>
 
 / {
 	/*
@@ -19,5 +21,71 @@
 			reg = <0x0 0x48000000 0x0 0x1000000>;
 			no-map;
 		};
+	};
+};
+
+/*
+ * USBC2（原理图的 J4）当 USB 2.0 主机：VibeMochi 的麦克风阵列插在这里（USB 声卡）。
+ * 控制器是 DWC3，USB 2.0 走 u2phy。两个节点照邮件列表 series 1226301 第 10 个补丁（v2，2026-11-30），
+ * 去掉了 USB3 的 combophy：那组补丁还要 PCIe 和 combophy 的系列，只跑 USB 2.0 用不着。
+ * Type-C 的 CC 芯片（ET7304Y，r_i2c1）先不接：只当主机，VBUS 一直给。
+ * 上游合进主线以后，这两个节点改成只写 status、dr_mode 这些板子的设置。
+ */
+&{/soc@0} {
+	dwc3: usb@6a00000 {
+		compatible = "allwinner,sun60i-a733-dwc3";
+		reg = <0x06a00000 0x100000>;
+		interrupts = <GIC_SPI 155 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&ccu CLK_BUS_USB2>,
+			 <&ccu CLK_USB2_MF>,
+			 <&ccu CLK_USB2_SUSPEND>,
+			 <&ccu CLK_AHB_USB_SYS>,
+			 <&ccu CLK_USB2_U3_UTMI>,
+			 <&ccu CLK_USB2_U2_PIPE>,
+			 <&ccu CLK_USB2_SYS>,
+			 <&ccu CLK_MBUS_MSI_LITE2>;
+		clock-names = "bus_early", "ref", "suspend",
+			      "ahb", "utmi", "pipe", "sys", "mbus";
+		assigned-clocks = <&ccu CLK_USB2_SUSPEND>,
+				  <&ccu CLK_USB2_MF>;
+		assigned-clock-parents = <&ccu CLK_SYS_24M>,
+					 <&ccu CLK_SYS_24M>;
+		assigned-clock-rates = <24000000>, <24000000>;
+		resets = <&ccu RST_BUS_USB2>;
+		power-domains = <&pck600 PD_USB2>;
+		phys = <&u2phy>;
+		phy-names = "usb2-phy";
+		dr_mode = "host";
+		maximum-speed = "high-speed";
+		phy_type = "utmi";
+		/* 主机模式下 DWC3 的胶水层打开它（dwc3-generic-plat.c 的 dwc3_host_vbus_init）。 */
+		vbus-supply = <&reg_usbc2_vbus>;
+		snps,dis_enblslpm_quirk;
+		snps,dis-u1-entry-quirk;
+		snps,dis-u2-entry-quirk;
+		snps,dis_u2_susphy_quirk;
+		snps,dis_u3_susphy_quirk;
+	};
+
+	u2phy: phy@6b00000 {
+		compatible = "allwinner,sun60i-a733-u2phy";
+		reg = <0x06b00000 0x800>;
+		clocks = <&ccu CLK_BUS_OTG>, <&ccu CLK_AHB_USB_SYS>;
+		clock-names = "bus", "ahb";
+		resets = <&ccu RST_BUS_OTG>;
+		#phy-cells = <0>;
+	};
+};
+
+/ {
+	/* USBC2 的 VBUS：限流开关 SGM2576 从 VCC5V0_SYS 取 5 V，使能接 PL2。电流最终来自电源口。 */
+	reg_usbc2_vbus: regulator-usbc2-vbus {
+		compatible = "regulator-fixed";
+		regulator-name = "usbc2-vbus";
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+		gpios = <&r_pio 0 2 GPIO_ACTIVE_HIGH>; /* PL2 */
+		enable-active-high;
+		vin-supply = <&reg_vcc5v0>;
 	};
 };

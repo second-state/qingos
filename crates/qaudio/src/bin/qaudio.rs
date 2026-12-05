@@ -36,6 +36,7 @@
 //! 音频从哪来：`--alsa 设备`（auto 或 card,dev；录音端和播放端不同就再给 `--capture 设备`）或 `--wav 文件` 当麦克风（文件从第一次按键开始放）。
 //! 声音去哪：`--alsa` 的播放端。录音写到 `--out-dir 目录`（默认临时目录）。
 //! 麦克风太小（掌机的 USB 耳机）：`--capture-mixer 名字=值` 在录音卡每次开上时设，`--gain-db` 放大样本，`--threshold` 改门限。
+//! 多声道的麦克风（阵列）：`--capture-channel N` 只取第 N 路（从 0 数）；不给是各路平均。
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 //! 给了 `--barge`（插话，ADR 0024）：麦克风的声音先消掉回声再给耳朵，说话时也断句。设备在说话时人开口了，
 //! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
@@ -72,6 +73,8 @@ struct Args {
     threshold: Option<f32>,
     /// 麦克风的数字增益（dB）：麦克风本身太小时放大。
     gain_db: f32,
+    /// 多声道的麦克风只取这一路；没给是各路平均。
+    capture_channel: Option<usize>,
     /// 喇叭音量 0..100。
     volume: u32,
     realtime: bool,
@@ -91,6 +94,7 @@ fn parse_args() -> Args {
         capture_mixer: Vec::new(),
         threshold: None,
         gain_db: 0.0,
+        capture_channel: None,
         volume: 100,
         realtime: false,
         call_fd: None,
@@ -106,6 +110,7 @@ fn parse_args() -> Args {
             "--mixer" => a.mixer.extend(it.next()),
             "--capture-mixer" => a.capture_mixer.extend(it.next()),
             "--threshold" => a.threshold = it.next().and_then(|v| v.parse().ok()),
+            "--capture-channel" => a.capture_channel = it.next().and_then(|v| v.parse().ok()),
             "--gain-db" => a.gain_db = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.0),
             "--volume" => a.volume = it.next().and_then(|v| v.parse().ok()).unwrap_or(100).min(100),
             "--realtime" => a.realtime = true,
@@ -253,7 +258,7 @@ fn main() -> Result<()> {
             t0: Instant::now(),
             realtime: args.realtime,
         },
-        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone(), args.capture_mixer.clone(), args.gain_db)),
+        (None, Some(spec)) => Mic::Alsa(open_capture(spec.clone(), args.capture_mixer.clone(), args.gain_db, args.capture_channel)),
         _ => Mic::None,
     };
 
@@ -632,6 +637,13 @@ const CAPTURE_TRIES: &[(u32, u32)] = &[
     (32_000, 1),
     (32_000, 2),
     (8_000, 1),
+    // 麦克风阵列有的只给多声道（XVF3800 的 6 声道固件）：开它，取一路或平均（mono_of）。
+    (16_000, 4),
+    (16_000, 6),
+    (16_000, 8),
+    (48_000, 4),
+    (48_000, 6),
+    (48_000, 8),
 ];
 /// 播放按这个顺序试。
 const PLAYBACK_TRIES: &[(u32, u32)] = &[
@@ -671,7 +683,8 @@ fn open_any(card: u32, dev: u32, dir: Direction, tries: &[(u32, u32)]) -> Result
 /// 采集线程：20 ms 一块，转成 16 kHz 单声道 f32。板载声卡和播放一样要等：adsp 起来、播放线程设好混音器（录音通路也在里面）才开得了。
 /// USB 声卡什么时候插上都行，拔了再插也行：打不开就两秒试一次，一直试；读断了也两秒后重开。
 /// 每次开上都设一遍 `mixer`：USB 声卡插上时控件回到出厂的值。样本乘上 `gain_db` 的增益，削顶在 ±1。
-fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32) -> mpsc::Receiver<Vec<f32>> {
+/// 多声道的取 `channel` 那一路，没给就平均（mono_of）。
+fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32, channel: Option<usize>) -> mpsc::Receiver<Vec<f32>> {
     let gain = 10f32.powf(gain_db / 20.0);
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
@@ -719,11 +732,7 @@ fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32) -> mpsc::Receive
                         emit(json!({ "event": "error", "what": what }));
                     }
                 }
-                let ch = pcm.channels as usize;
-                let mono: Vec<f32> = buf[..n * ch]
-                    .chunks(ch)
-                    .map(|c| c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32)
-                    .collect();
+                let mono = mono_of(&buf[..n * pcm.channels as usize], pcm.channels as usize, channel);
                 let mut out = if native {
                     mono
                 } else {
@@ -742,6 +751,16 @@ fn open_capture(spec: String, mixer: Vec<String>, gain_db: f32) -> mpsc::Receive
         }
     });
     rx
+}
+
+/// 交错的多声道样本变成单声道：给了 `channel` 取那一路，没给或者声卡没那么多路就平均。
+fn mono_of(buf: &[i16], ch: usize, channel: Option<usize>) -> Vec<f32> {
+    buf.chunks(ch)
+        .map(|c| match channel.filter(|&i| i < ch) {
+            Some(i) => c[i] as f32 / 32768.0,
+            None => c.iter().map(|&s| s as f32 / 32768.0).sum::<f32>() / ch as f32,
+        })
+        .collect()
 }
 
 /// 数字增益：乘上 `gain`，削顶在 ±1。
@@ -1074,8 +1093,17 @@ fn set_mixer(card: u32, mixer: &[String]) {
 
 #[cfg(test)]
 mod tests {
-    use super::{amplify, game_in, game_take, Game, Watch, GAME_MAX};
+    use super::{amplify, game_in, game_take, mono_of, Game, Watch, GAME_MAX};
     use std::time::{Duration, Instant};
+
+    /// 6 声道的阵列：给了声道只取那一路；没给、或者给的超出声道数，平均。
+    #[test]
+    fn mono_picks_one_channel_or_averages() {
+        let buf: Vec<i16> = [0, 16384, 0, 0, 0, 0, 0, -16384, 0, 0, 0, 0].to_vec();
+        assert_eq!(mono_of(&buf, 6, Some(1)), vec![0.5, -0.5]);
+        assert_eq!(mono_of(&buf, 6, None), vec![0.5 / 6.0, -0.5 / 6.0]);
+        assert_eq!(mono_of(&buf, 6, Some(9)), vec![0.5 / 6.0, -0.5 / 6.0]);
+    }
 
     /// 数字增益：30 dB 把 -60 dBFS 的话放到 -30 dBFS 上下，太响的削顶。
     #[test]

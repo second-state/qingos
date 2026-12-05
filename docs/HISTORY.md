@@ -1922,6 +1922,36 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test（474 个）、qmcp 带 wasm-compile 的端到端、clippy、两个 lint；新的 `image/probe-test.sh` 在 QEMU 里 11 项都过。
 - 没验：真机（Long Mini）上的家庭网络；/20 那么大的网段扫一遍要多久。
 
+## 2026-12-04 VibePlay 试跑时碰到的几处
+
+- VibePlay 在 QEMU 和真掌机上试说话做游戏，报了几处系统的问题。
+- 内核：出镜像时只看 Image 在不在。rg34xxsp 12-04 加的 USB 主机、USB 声卡、Landlock、新设备树都没进镜像，用的还是 11-23 编的内核。
+  现在编完把编它的文件（配置、设备树、补丁、版本）算一个哈希，存在 `<产物>.inputs`。哈希变了就重编（`image/kernel-inputs.sh`，get-kernel.sh 和各板子都用）。
+  改完以后，每个输出目录第一次出镜像都会重编一次内核。
+- 英文界面：查更新的两句、「系统和升级」的标题、项目页上缺 Landlock 的报错，都有英文了。
+- 屏上问装不装、按了什么、没人按，都写进日志，脚本能凭它按键。
+- `[screen.layout]` 写旧名时，报错里写出旧名不认了（ADR 0057）。别的产品仓库现在没有旧写法。
+- `image/project-test.sh`：串口上两行会插在一起，「编好换了新版」改成认守门人和流里都有的那一句。
+- 验了：handheld 镜像出两遍（第一遍重编内核，第二遍说没变）；project-test 全过；cargo test、两个 lint。
+- 等 dragon 定：开发者模式下从工作区编出来的包，授权过 `qing.build` 以后还要不要再问装。
+
+## 2026-12-04 真模型下说话做游戏
+
+- ADR 0063 第 9 条要在真模型下量回合预算。新的 `image/make-real.sh`：QEMU 里的掌机，agent 包用 VibePlay 的（f120ac5），模型照 VibePlay 的产品配置走 Token Station 上的 Sonnet 5.5。
+  假的编译服务加了 `BUILD_REAL=1`：在宿主机上解开源码，跑 `vibeplay pack` 真编。
+- 找到一个毛病：问模型和别的网络请求一样最多等 20 秒。模型调完本机能力以后不走流式，一次写完整个游戏要更久，回应读到一半断了，人听到「连不上模型」。
+  改成问模型最多等 300 秒（`qnet::http_client_waiting`、qcore 的 `REPLY_WAIT`），连不上还是五秒算没网。
+- 改完连说十句：都改对、编过、装上，21 次编译有 1 次没编过，模型同一轮改好。一句最多 11 次工具，输入 93 万个 token、88% 命中缓存，压缩了一次。数字写在 ADR 0063 第 9 条。
+- 模型做的打砖块用 `vibeplay shot` 截图看过：发球、打砖加分、掉球扣命都对。
+- 没验：真的 vibeplay-api（编译慢多少）、真机上说话（识别会出错）。
+
+## 2026-12-04 清掉 ~/workspace 下的 qingos-* worktree
+
+- `~/workspace` 下 13 个 `qingos-*` 是以前会话建的 qingos worktree，不是 crate。都已合进 main，删了；`qingos-sdk-gui` 也删了。
+- 留着的：`qingos-sdk`、`qingos-site`（独立仓库），`qingos-caret`（PR #247 没合）。
+- PR #247 合进 main、解了 `kit.rs` 的冲突：删除键用 main 画的图形，`!` 和 `^` 留着。
+- main 上的边界检查和 qcaps 的测试由 #262 修了（PR #258 同时在修，后合的那份只剩这段记录）。
+
 ## 2026-12-05 VibeMochi 的系统这头：板子 cubiea7z、常开 app、感知进程
 
 - 新产品 VibeMochi（糯糯），桌面陪伴机器人。产品的事归它自己的仓库和会话，这里只做系统这头。
@@ -1934,10 +1964,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   现在的来源只有 `--fake`。qapp 还没有对应的 `Event`，app 在 `Event::Other` 里认 `kind = "sense"`。
 - 验了：cargo test（479 个，去掉 Mac 上编不过的 qinit、qmotion）、两个 lint、demo-day；`image/always-test.sh`、`image/sense-test.sh` 在 QEMU 里全过。
 - 没验：板子上的一切（开机、串口、两个槽）。感知进程读摄像头和模型还没做。
-
-## 2026-12-04 清掉 ~/workspace 下的 qingos-* worktree
-
-- `~/workspace` 下 13 个 `qingos-*` 是以前会话建的 qingos worktree，不是 crate。都已合进 main，删了；`qingos-sdk-gui` 也删了。
-- 留着的：`qingos-sdk`、`qingos-site`（独立仓库），`qingos-caret`（PR #247 没合）。
-- PR #247 合进 main、解了 `kit.rs` 的冲突：删除键用 main 画的图形，`!` 和 `^` 留着。
-- main 上的边界检查和 qcaps 的测试由 #262 修了（PR #258 同时在修，后合的那份只剩这段记录）。
+- 麦克风改走 USB（dragon 定，XVF3800 的 6 声道固件）。USBC2 当 USB 2.0 主机：挑了邮件列表上 USB 3.0 那组里的 8 个补丁和电源域节点，不要 combophy。
+  音频进程的采集多试 4、6、8 个声道；`[audio] capture_channel` 只取一路给识别，不写是平均。
+  驱动的调研在 docs/research/a733-camera-audio-2026-12-05.md（摄像头、声音、串口、USB）。

@@ -73,7 +73,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   出厂系统开机后自己跳进 QingOS（11-30，钩子在用户盘上，连着起不来就留在出厂系统）。上电直接进 QingOS 还没做。
   没验的：人看屏和手指点屏、Wi‑Fi 连网、电池和电源键。现状和下一步在 vibepaper 的 AGENTS.md。调研在 docs/research/kindle-2026-11-28.md。
 - **桌面陪伴机器人**（产品 VibeMochi，中文名糯糯，12-05 起）：在私有仓库 longzhi/vibemochi，放在平级的 `../vibemochi`。产品的现状写在它的 AGENTS.md。
-  板子 `cubiea7z`（Radxa Cubie A7Z，全志 A733）：主线 7.3 加 59 个补丁，引导链用厂商的，SD 卡镜像出得来。USBC2 当 USB 主机，接 USB 声卡（麦克风阵列）。**还没上板**，做法在 image/board/cubiea7z/README.md。
+  板子 `cubiea7z`（Radxa Cubie A7Z，全志 A733）：主线 7.3 加 65 个补丁，引导链用厂商的，SD 卡镜像出得来。排针上的 I2S0 接收音和功放（产品 12-05 定不要语音芯片）。USBC2 当 USB 主机的补丁留着。**还没上板**，做法在 image/board/cubiea7z/README.md。
   系统这头 12-05 加了两样：常开 app（ADR 0065，`[screen.always]`，`image/always-test.sh`）；感知进程（ADR 0066，`qsense`，配置写 `[sense]`，`image/sense-test.sh`）。
   感知进程现在只有编的脸，还不读摄像头。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。

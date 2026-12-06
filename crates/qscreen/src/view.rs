@@ -2704,7 +2704,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         let col = vec![
             label(lab),
             El::Space(0.0, 10.0),
-            El::text(h, TextStyle::new(fs_px(64.0), c.tone.as_ref().map(pages::tone_color).unwrap_or_else(ink)).bold().leading(1.15).lines(2)),
+            El::text(h, TextStyle::new(fs_px(64.0), c.tone.as_ref().map(pages::tone_color).unwrap_or_else(ink)).weight(weight_big()).leading(1.15).lines(2)),
             El::Space(0.0, 8.0),
             El::text(body, TextStyle::new(fs_card_h(), ink2()).lines(2)),
         ];
@@ -2944,7 +2944,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             let col = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
                     let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0)];
-                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).bold().leading(1.05).nowrap()));
+                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).weight(weight_big()).leading(1.05).nowrap()));
                     col.push(El::Space(0.0, 8.0));
                     col.push(El::text(pairs[0].v.clone(), TextStyle::new(fs_card_h() * k, if st.light { hi() } else { ink() }).bold().leading(1.2).lines(2)));
                     for pr in pairs.iter().skip(1) {

@@ -115,6 +115,10 @@ pub struct Theme {
     /// 写了粗细的字（`TextStyle::weight`）不跟它。
     pub weight_text: u16,
     pub weight_title: u16,
+    /// 版面的大字（hero、big 的第一行，比如分数）多粗。0 是跟标题一样。写 900 要镜像带 Black 那一款（pick-fonts 会带）。
+    pub weight_big: u16,
+    /// 黑体里的拉丁字母和数字用 Inter（默认）。false：用汉字那款字体自带的，数字和汉字一样粗、一个风格。
+    pub latin_inter: bool,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
     /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
@@ -156,6 +160,8 @@ impl Theme {
         font_number: Font::Display,
         weight_text: 400,
         weight_title: 700,
+        weight_big: 0,
+        latin_inter: true,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
         pixel: false,
     };
@@ -189,6 +195,8 @@ impl Theme {
         font_number: Font::Display,
         weight_text: 400,
         weight_title: 700,
+        weight_big: 0,
+        latin_inter: true,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
         pixel: false,
     };
@@ -264,9 +272,20 @@ impl Theme {
                     _ => return false,
                 }
             }
-            "weight_text" | "weight_title" => {
+            "weight_text" | "weight_title" | "weight_big" => {
                 let Some(w) = value.trim().parse::<u16>().ok().filter(|w| (100..=900).contains(w)) else { return false };
-                *if name == "weight_text" { &mut self.weight_text } else { &mut self.weight_title } = w;
+                *match name {
+                    "weight_text" => &mut self.weight_text,
+                    "weight_title" => &mut self.weight_title,
+                    _ => &mut self.weight_big,
+                } = w;
+            }
+            "latin" => {
+                self.latin_inter = match value {
+                    "inter" => true,
+                    "same" => false,
+                    _ => return false,
+                }
             }
             "font_text" | "font_title" | "font_number" => {
                 let Some(f) = Font::named(value) else { return false };
@@ -473,6 +492,15 @@ pub fn radius_b() -> f32 {
 pub fn orange() -> Color {
     current().orange
 }
+/// 版面的大字多粗：主题写了用写的，没写跟标题。
+pub fn weight_big() -> u16 {
+    let t = current();
+    if t.weight_big > 0 {
+        t.weight_big
+    } else {
+        t.weight_title
+    }
+}
 pub fn yellow() -> Color {
     current().yellow
 }
@@ -558,6 +586,10 @@ mod tests {
         assert_eq!((t.weight_text, t.weight_title), (500, 800));
         assert!(!t.put("weight_text", "1000"));
         assert!(!t.put("weight_title", "bold"));
+        // 大字没写跟标题；写了用写的。数字和字母默认用 Inter，写 same 用汉字那款的。
+        assert_eq!((t.weight_big, t.latin_inter), (0, true));
+        assert!(t.put("weight_big", "900") && t.put("latin", "same") && !t.put("latin", "arial"));
+        assert_eq!((t.weight_big, t.latin_inter), (900, false));
         assert_eq!(t.weight_text, 500);
     }
 

@@ -1442,7 +1442,7 @@ pub struct AlwaysCfg {
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
 /// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）；
-/// weight_text、weight_title（字重，100 到 900）。
+/// weight_text、weight_title（字重，100 到 900）；weight_big（版面的大字多粗，没写跟标题）；latin = inter / same（数字和字母用 Inter，还是用汉字那款自带的）。
 /// 外观（ADR 0017 补记）：appearance = light / dark / auto（auto：免打扰时段用深色），设置里存的优先；
 /// 深色那套的颜色写在 `[screen.theme.dark]` 里，名字同上，没写的用 iOS 深色模式的系统色。
 #[derive(Debug, Clone, Deserialize, Default)]

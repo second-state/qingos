@@ -2,311 +2,1299 @@
 <html lang="zh">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>擎 · 控制台</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>QingOS</title>
 <style>
-:root { --bg:#fff; --fg:#111; --dim:#777; --line:#e4e4e4; --card:#f7f7f7; --accent:#2b6cb0; }
-@media (prefers-color-scheme: dark) { :root { --bg:#111; --fg:#eee; --dim:#999; --line:#2a2a2a; --card:#1a1a1a; --accent:#7ab3f5; } }
-* { box-sizing: border-box; }
-body { margin:0; background:var(--bg); color:var(--fg); font: 15px/1.5 -apple-system, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
-main { max-width: 760px; margin: 0 auto; padding: 16px; }
-h1 { font-size: 20px; margin: 0 0 4px; display:flex; align-items:baseline; gap:10px; }
-h1 small { color: var(--dim); font-weight: normal; font-size: 13px; }
-h2 { font-size: 15px; margin: 24px 0 8px; color: var(--dim); font-weight: 600; letter-spacing: .04em; }
-.ring { display:flex; align-items:center; gap:10px; margin: 8px 0 2px; }
-.ring .dots { display:flex; gap:4px; }
-.ring .dots i { width:12px; height:12px; border-radius:50%; background:#999; display:block; transition: background .2s; }
-.ring .label { color: var(--dim); font-size: 13px; }
-.ring[data-s=idle] i { background:#9a9a9a; }
-.ring[data-s=listening] i { background:#f2f2f2; box-shadow: 0 0 0 1px #bbb inset; }
-.ring[data-s=thinking] i { background:#4c8ef5; }
-.ring[data-s=working] i { background:#2bc4c4; }
-.ring[data-s=needsyou] i { background:#f5b400; animation: pulse 1s infinite; }
-.ring[data-s=muted] i { background:#e04444; }
-@keyframes pulse { 50% { opacity:.3 } }
-.meta { color: var(--dim); font-size: 13px; }
-.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px; }
-#log { height: 300px; overflow:auto; font-size: 14px; }
-#log div { padding: 2px 0; }
-#log .heard { font-weight: 600; }
-#log .say { color: #2f9e44; }
-#log .ask { color: #d9980d; }
-#log .halt { color: #e04444; font-weight: 600; }
-#log .acted, #log .wake, #log .blink, #log .near, #log .notice, #log .mute, #log .button { color: var(--dim); font-size: 13px; }
-#log .qcard { margin: 4px 0 4px 14px; padding: 6px 10px; border-left: 3px solid var(--accent); background: var(--card); border-radius: 0 8px 8px 0; font-size: 13px; }
-#log .qcard .from { color: var(--dim); font-size: 12px; }
-#log .qcard .ttl { font-weight: 600; }
-#log .qcard .ln { white-space: pre-wrap; }
-#log .qcard img { display: block; max-width: 100%; max-height: 320px; margin: 4px 0; border-radius: 6px; }
-#log .qcard.ask { border-left-color: #d9980d; }
-.setgrp { margin-top: 10px; } .setgrp:first-child { margin-top: 0; }
-.setgrp h3 { margin: 0 0 4px; font-size: 14px; } .setgrp .meta { margin-bottom: 4px; }
-.setrow { display:flex; gap:8px; align-items:center; margin-top: 6px; flex-wrap: wrap; }
-.setrow label { min-width: 120px; font-size: 14px; }
-.row { display:flex; gap:8px; margin-top: 10px; flex-wrap: wrap; }
-input, select { font: inherit; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); }
-input[type=text], input[type=password] { flex: 1; min-width: 160px; }
-button { font: inherit; padding: 8px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg); color: var(--fg); cursor: pointer; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-button.key { min-width: 86px; }
-button:disabled { opacity: .5; cursor: default; }
-table { width:100%; border-collapse: collapse; font-size: 13px; }
-td, th { text-align:left; padding: 6px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
-th { color: var(--dim); font-weight: 600; }
-.tag { display:inline-block; white-space:nowrap; padding: 0 6px; border-radius: 6px; background: var(--line); font-size: 12px; }
-.tag.on { background: #2f9e44; color:#fff; }
-.tag.off { background: #e04444; color:#fff; }
-#pair { position: fixed; inset: 0; background: var(--bg); display:flex; align-items:center; justify-content:center; }
-#pair .card { width: 300px; }
-#pair[hidden] { display: none; }
-.hint { color: var(--dim); font-size: 13px; margin-top: 6px; }
-.err { color: #e04444; font-size: 13px; }
+/* 控制台的页。没有框架、不取外面的文件：字体用系统的，图标是页里的 SVG。
+   颜色只在这里定一次；暗色跟着系统。主色是青。 */
+:root {
+  --bg:#f6f5f1; --side:#efede7; --panel:#fff; --sunk:#f3f1ec; --bubble:#f0eee8;
+  --fg:#1d1c1a; --dim:#6c6a63; --faint:#a3a097; --line:#e7e4dd; --line2:#d8d4ca;
+  --accent:#0d7a70; --accent-2:#0a655d; --accent-soft:#e2f1ee; --on-accent:#fff;
+  --ok:#2f8a4e; --ok-soft:#e4f3e9; --warn:#b97300; --warn-soft:#fbf0dc; --bad:#c8372d; --bad-soft:#fbe7e5;
+  --shadow:0 1px 2px rgba(30,28,20,.04), 0 2px 8px rgba(30,28,20,.04);
+  --sans:-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --mono:ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) { :root {
+  --bg:#121312; --side:#161716; --panel:#1b1c1b; --sunk:#171817; --bubble:#252725;
+  --fg:#ecebe6; --dim:#9e9c95; --faint:#6b6964; --line:#2a2b29; --line2:#373835;
+  --accent:#4cc3b5; --accent-2:#6fd3c7; --accent-soft:#16302d; --on-accent:#08201d;
+  --ok:#5cc27f; --ok-soft:#173022; --warn:#e3a640; --warn-soft:#33270f; --bad:#ef6a5f; --bad-soft:#3a1a17;
+  --shadow:0 1px 2px rgba(0,0,0,.3);
+} }
+* { box-sizing:border-box; }
+html, body { margin:0; }
+body { background:var(--bg); color:var(--fg); font:14.5px/1.55 var(--sans); -webkit-font-smoothing:antialiased; }
+[hidden] { display:none !important; }
+a { color:var(--accent); }
+svg.i { width:18px; height:18px; flex:none; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+
+/* 框架：左边一栏导航，右边是内容；窄屏上导航到顶上。 */
+.shell { display:grid; grid-template-columns:236px minmax(0,1fr); min-height:100vh; background:linear-gradient(90deg, var(--side) 236px, transparent 236px); }
+.side { position:sticky; top:0; height:100vh; display:flex; flex-direction:column; gap:20px; padding:22px 14px 16px; background:var(--side); border-right:1px solid var(--line); }
+.brand { display:flex; align-items:center; gap:11px; padding:0 8px; min-width:0; }
+.brand .txt { min-width:0; }
+.brand b { display:block; font-size:15px; letter-spacing:.01em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.brand small { display:block; color:var(--dim); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+nav { display:flex; flex-direction:column; gap:2px; }
+nav a { display:flex; align-items:center; gap:11px; padding:8px 10px; border-radius:9px; color:var(--dim); text-decoration:none; font-weight:500; white-space:nowrap; }
+nav a:hover { background:color-mix(in srgb, var(--fg) 5%, transparent); color:var(--fg); }
+nav a.on { background:var(--panel); color:var(--fg); box-shadow:var(--shadow); }
+nav a.on svg { color:var(--accent); }
+.side-foot { margin-top:auto; display:flex; flex-direction:column; gap:8px; }
+.conn { font-size:12px; color:var(--warn); padding:0 8px; }
+main { padding:34px 40px 72px; max-width:1040px; width:100%; }
+main:has(#v-chat:not([hidden])) { padding-top:24px; padding-bottom:24px; }
+.view > header { margin-bottom:22px; }
+.view > header h1 { font-size:24px; line-height:1.25; margin:0; letter-spacing:-.01em; font-weight:650; }
+.view > header p { margin:6px 0 0; color:var(--dim); max-width:62ch; }
+@media (max-width: 860px) {
+  .shell { grid-template-columns:minmax(0,1fr); background:none; }
+  .side { position:sticky; z-index:10; height:auto; flex-direction:row; flex-wrap:wrap; align-items:center; gap:10px 12px; padding:10px 12px 0;
+          border-right:0; border-bottom:1px solid var(--line); background:color-mix(in srgb, var(--side) 90%, transparent); backdrop-filter:blur(12px); -webkit-backdrop-filter:blur(12px); }
+  .brand { flex:1; padding:0 2px; }
+  .side-foot { margin:0; flex-direction:row; }
+  .side-foot .btn { padding:5px 10px; font-size:13px; }
+  .conn { order:4; width:100%; padding:0 2px; }
+  nav { order:5; flex-direction:row; width:calc(100% + 24px); margin:0 -12px; padding:0 8px 8px; overflow-x:auto; scrollbar-width:none; }
+  nav::-webkit-scrollbar { display:none; }
+  nav a { padding:6px 11px; }
+  nav a svg { display:none; }
+  main { padding:22px 14px 56px; }
+  main:has(#v-chat:not([hidden])) { padding:12px 10px; }
+  .view > header h1 { font-size:21px; }
+}
+
+/* 面板、行、表 */
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:14px; box-shadow:var(--shadow); margin-bottom:18px; overflow:hidden; }
+.panel-h { display:flex; align-items:center; gap:10px; padding:14px 18px; border-bottom:1px solid var(--line); }
+.panel-h h2 { font-size:14.5px; margin:0; font-weight:620; flex:1; }
+.panel-h .aside { color:var(--dim); font-size:12.5px; }
+.panel-b { padding:16px 18px; }
+.panel-b > :first-child { margin-top:0; }
+.panel-f { padding:12px 18px; border-top:1px solid var(--line); background:var(--sunk); color:var(--dim); font-size:12.5px; }
+.cols { display:grid; grid-template-columns:repeat(auto-fit, minmax(300px, 1fr)); gap:18px; align-items:start; }
+.cols > .panel { margin-bottom:0; }
+.stack > * + * { margin-top:18px; }
+.rows > .r { display:flex; gap:14px; align-items:center; padding:13px 18px; border-top:1px solid var(--line); }
+.rows > .r:first-child { border-top:0; }
+.r .main { flex:1; min-width:0; }
+.r .ttl { font-weight:560; }
+.r .sub { color:var(--dim); font-size:12.5px; margin-top:2px; }
+.r .acts { display:flex; gap:6px; flex:none; flex-wrap:wrap; justify-content:flex-end; }
+.empty { padding:28px 18px; text-align:center; color:var(--dim); }
+.hint { color:var(--dim); font-size:12.5px; }
+.err { color:var(--bad); font-size:12.5px; }
+.kv { display:grid; grid-template-columns:max-content 1fr; gap:8px 18px; margin:0; }
+.kv dt { color:var(--dim); }
+.kv dd { margin:0; min-width:0; overflow-wrap:anywhere; }
+.mono { font-family:var(--mono); font-size:12.5px; }
+table { width:100%; border-collapse:collapse; }
+th, td { text-align:left; padding:10px 18px; border-top:1px solid var(--line); vertical-align:middle; }
+th { border-top:0; color:var(--dim); font-weight:500; font-size:12.5px; background:var(--sunk); }
+td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+.scroll-x { overflow-x:auto; }
+
+/* 小签 */
+.chip { display:inline-flex; align-items:center; gap:4px; padding:1px 8px; border-radius:99px; font-size:12px; line-height:20px; white-space:nowrap; background:var(--sunk); color:var(--dim); border:1px solid var(--line); }
+.chip.ok { background:var(--ok-soft); color:var(--ok); border-color:transparent; }
+.chip.bad { background:var(--bad-soft); color:var(--bad); border-color:transparent; }
+.chip.warn { background:var(--warn-soft); color:var(--warn); border-color:transparent; }
+.chip.accent { background:var(--accent-soft); color:var(--accent); border-color:transparent; }
+.chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:7px; }
+.dot { width:7px; height:7px; border-radius:50%; background:currentColor; display:inline-block; }
+
+/* 输入 */
+.btn { font:inherit; font-weight:540; text-decoration:none; display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:7px 14px; border-radius:9px; border:1px solid var(--line2); background:var(--panel); color:var(--fg); cursor:pointer; white-space:nowrap; transition:background .15s, border-color .15s, opacity .15s; }
+.btn:hover { background:var(--sunk); }
+.btn.primary { background:var(--accent); border-color:var(--accent); color:var(--on-accent); }
+.btn.primary:hover { background:var(--accent-2); border-color:var(--accent-2); }
+.btn.danger { color:var(--bad); border-color:color-mix(in srgb, var(--bad) 40%, var(--line2)); }
+.btn.danger:hover { background:var(--bad-soft); }
+.btn.solid-danger { background:var(--bad); border-color:var(--bad); color:#fff; }
+.btn.ghost { border-color:transparent; background:transparent; color:var(--dim); }
+.btn.ghost:hover { background:var(--sunk); color:var(--fg); }
+.btn.sm { padding:4px 10px; font-size:13px; border-radius:8px; }
+.btn:disabled { opacity:.45; cursor:default; }
+.btn svg.i { width:16px; height:16px; }
+input[type=text], input[type=password], input[type=url], input[type=number], select, textarea {
+  font:inherit; width:100%; min-width:0; padding:8px 11px; border:1px solid var(--line2); border-radius:9px; background:var(--panel); color:var(--fg); transition:border-color .15s, box-shadow .15s; }
+input:focus, select:focus, textarea:focus { outline:none; border-color:var(--accent); box-shadow:0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent); }
+.btn:focus-visible, nav a:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.field { display:block; margin-bottom:12px; }
+.field > span { display:block; font-size:12.5px; color:var(--dim); margin-bottom:5px; font-weight:500; }
+.line { display:flex; gap:8px; align-items:center; }
+.line > input, .line > select { flex:1; }
+.setrow { display:grid; grid-template-columns:minmax(110px, 180px) 1fr auto; gap:10px; align-items:center; padding:8px 0; }
+.setrow .hint { grid-column:2 / 4; margin-top:-4px; }
+@media (max-width: 560px) { .setrow { grid-template-columns:1fr auto; } .setrow > label { grid-column:1 / 3; } .setrow .hint { grid-column:1 / 3; } }
+.switch { position:relative; display:inline-block; width:40px; height:24px; flex:none; }
+.switch input { position:absolute; opacity:0; inset:0; margin:0; cursor:pointer; z-index:1; }
+.switch span { position:absolute; inset:0; border-radius:99px; background:var(--line2); transition:background .2s; }
+.switch span::after { content:""; position:absolute; top:3px; left:3px; width:18px; height:18px; border-radius:50%; background:#fff; box-shadow:0 1px 2px rgba(0,0,0,.2); transition:transform .2s; }
+.switch input:checked + span { background:var(--accent); }
+.switch input:checked + span::after { transform:translateX(16px); }
+.seg { display:inline-flex; padding:3px; gap:2px; border-radius:10px; background:var(--sunk); border:1px solid var(--line); }
+.seg button { font:inherit; font-size:13px; border:0; background:transparent; color:var(--dim); padding:4px 12px; border-radius:7px; cursor:pointer; }
+.seg button.on { background:var(--panel); color:var(--fg); box-shadow:var(--shadow); }
+details > summary { cursor:pointer; color:var(--dim); font-size:13px; list-style:none; display:flex; align-items:center; gap:6px; }
+details > summary::before { content:"›"; display:inline-block; transition:transform .15s; font-size:16px; line-height:1; }
+details[open] > summary::before { transform:rotate(90deg); }
+details > summary::-webkit-details-marker { display:none; }
+
+/* 灯环：八个点围成一圈，和设备上的灯环一样的六态。 */
+.ring { --size:28px; --dot:5px; --dur:1.1s; position:relative; width:var(--size); height:var(--size); flex:none; }
+.ring i { position:absolute; left:50%; top:50%; width:var(--dot); height:var(--dot); margin:calc(var(--dot) / -2); border-radius:50%;
+          background:var(--rc); transform:rotate(calc(var(--k) * 45deg)) translateY(calc(var(--size) / -2 + var(--dot) / 2)); transition:background .35s; }
+.ring.big { --size:132px; --dot:17px; }
+.ring.big i { box-shadow:0 0 18px color-mix(in srgb, var(--rc) 45%, transparent); }
+.ring[data-s=idle] { --rc:#b3b0a6; }
+.ring[data-s=listening] { --rc:#fbfbf8; }
+.ring[data-s=listening] i { box-shadow:0 0 0 1px var(--line2); animation:breathe 1.6s ease-in-out infinite; }
+.ring[data-s=thinking] { --rc:#4c8ef5; }
+.ring[data-s=working] { --rc:#1fb3a8; --dur:.7s; }
+.ring[data-s=thinking] i, .ring[data-s=working] i { animation:chase var(--dur) linear infinite; animation-delay:calc(var(--k) * var(--dur) / 8 - var(--dur)); }
+.ring[data-s=needsyou] { --rc:#f0a500; }
+.ring[data-s=needsyou] i { animation:pulse 1s ease-in-out infinite; }
+.ring[data-s=muted] { --rc:#e04444; }
+@keyframes chase { 0% { opacity:1; } 100% { opacity:.22; } }
+@keyframes pulse { 50% { opacity:.3; } }
+@keyframes breathe { 50% { opacity:.55; } }
+@media (prefers-reduced-motion: reduce) { .ring i { animation:none !important; } }
+
+/* 概览 */
+.hero { display:flex; gap:30px; align-items:center; padding:26px 28px; }
+.hero .who { min-width:0; }
+.hero .state { font-size:28px; font-weight:650; letter-spacing:-.01em; display:flex; align-items:baseline; gap:10px; }
+.hero .state small { font-size:15px; font-weight:500; color:var(--dim); }
+.hero .desc { color:var(--dim); margin-top:2px; }
+.hero .acts { display:flex; gap:8px; margin-top:16px; flex-wrap:wrap; }
+@media (max-width: 560px) {
+  .hero .ring.big { --size:96px; --dot:13px; }
+  .hero { flex-direction:column; text-align:center; gap:22px; } .hero .state { justify-content:center; } .hero .acts { justify-content:center; } }
+.tiles { display:grid; grid-template-columns:repeat(auto-fill, minmax(250px, 1fr)); gap:14px; margin-bottom:18px; }
+.tile { background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:15px 16px; box-shadow:var(--shadow); min-width:0; }
+.tile .k { color:var(--dim); font-size:12.5px; display:flex; align-items:center; gap:7px; }
+.tile .k svg.i { width:15px; height:15px; }
+.tile .v { font-size:16.5px; font-weight:600; margin-top:6px; overflow-wrap:anywhere; }
+.tile .s { color:var(--dim); font-size:12.5px; margin-top:3px; overflow-wrap:anywhere; }
+@media (max-width: 560px) { .tiles { grid-template-columns:1fr 1fr; gap:10px; } .tile { padding:12px 13px; } .tile .v { font-size:15px; } }
+
+/* 对话 */
+.chat { display:flex; flex-direction:column; height:calc(100vh - 70px); height:calc(100dvh - 70px); min-height:440px; margin-bottom:0; }
+@media (max-width: 860px) { .chat { height:calc(100dvh - 140px); min-height:380px; } }
+#log { flex:1; overflow-y:auto; padding:20px 18px 12px; display:flex; flex-direction:column; gap:6px; }
+#log .msg { max-width:min(78%, 620px); padding:8px 13px; border-radius:17px; white-space:pre-wrap; overflow-wrap:anywhere; }
+#log .msg.me { align-self:flex-end; background:var(--accent); color:var(--on-accent); border-bottom-right-radius:5px; }
+#log .msg.it { align-self:flex-start; background:var(--bubble); border-bottom-left-radius:5px; }
+#log .msg.ask { box-shadow:inset 3px 0 0 var(--warn); }
+#log .ev { align-self:flex-start; color:var(--dim); font-size:12.5px; padding:0 6px; display:flex; gap:6px; align-items:baseline; }
+#log .ev.halt { color:var(--bad); font-weight:600; }
+#log .when { align-self:center; color:var(--faint); font-size:11.5px; margin:10px 0 4px; }
+#log .qcard { align-self:flex-start; width:min(78%, 520px); background:var(--panel); border:1px solid var(--line); border-radius:14px; padding:10px 13px; box-shadow:var(--shadow); }
+#log .qcard.ask { border-color:color-mix(in srgb, var(--warn) 50%, var(--line)); }
+#log .qcard .from { color:var(--faint); font-size:11.5px; text-transform:none; }
+#log .qcard .ttl { font-weight:600; margin-top:1px; }
+#log .qcard .ln { white-space:pre-wrap; font-size:13.5px; }
+#log .qcard .ln.pick { cursor:pointer; border-radius:6px; padding:1px 4px; margin:0 -4px; }
+#log .qcard .ln.pick:hover { background:var(--sunk); }
+#log .qcard img { display:block; max-width:100%; max-height:320px; margin:6px 0; border-radius:8px; }
+#log .qcard .bar { height:6px; border-radius:99px; background:var(--sunk); overflow:hidden; margin:6px 0 2px; }
+#log .qcard .bar > div { height:100%; background:var(--accent); }
+#log .qcard .acts { display:flex; flex-wrap:wrap; gap:6px; margin-top:8px; }
+.composer { border-top:1px solid var(--line); padding:12px 14px; background:var(--panel); }
+.composer .line input { border-radius:22px; padding:9px 16px; }
+.composer .line .btn { border-radius:22px; padding:8px 16px; }
+.keys { display:flex; align-items:center; gap:6px; margin-top:10px; flex-wrap:wrap; }
+.keys .lbl { color:var(--dim); font-size:12.5px; margin-right:4px; }
+.keys .btn b { font-family:var(--mono); font-weight:600; }
+
+/* 配对 */
+#pair { position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; padding:20px; background:var(--bg); }
+#pair .box { width:min(360px, 100%); text-align:center; }
+#pair .ring { margin:0 auto 22px; }
+#pair h1 { font-size:22px; margin:0 0 6px; }
+#pair p { color:var(--dim); margin:0 0 20px; }
+#pair input { text-align:center; font-size:24px; letter-spacing:.4em; padding:12px; font-family:var(--mono); }
+#pair .btn { width:100%; margin-top:12px; padding:11px; }
+#pair .err { margin-top:10px; min-height:1.4em; }
+
+/* 开发者 */
+.screen-wrap { display:flex; justify-content:center; background:var(--sunk); border-radius:10px; padding:14px; }
+#devShot { max-width:100%; max-height:70vh; image-rendering:pixelated; border-radius:6px; cursor:crosshair; box-shadow:0 2px 12px rgba(0,0,0,.18); }
+pre.logs { margin:0; padding:14px 18px; font:12px/1.55 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; max-height:62vh; overflow:auto; background:var(--sunk); }
+
+/* 提示条 */
+#toast { position:fixed; left:50%; bottom:22px; transform:translate(-50%, 20px); opacity:0; pointer-events:none; z-index:60; max-width:min(560px, calc(100vw - 32px));
+         background:var(--fg); color:var(--bg); padding:10px 16px; border-radius:11px; font-size:13.5px; box-shadow:0 6px 24px rgba(0,0,0,.18); transition:opacity .2s, transform .2s; }
+#toast.show { opacity:1; transform:translate(-50%, 0); }
+#toast.bad { background:var(--bad); color:#fff; }
 </style>
 </head>
 <body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><path d="M3.5 10.5 12 4l8.5 6.5V20a1 1 0 0 1-1 1H15v-6H9v6H4.5a1 1 0 0 1-1-1z"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5.5A1.5 1.5 0 0 1 5.5 4h13A1.5 1.5 0 0 1 20 5.5v9a1.5 1.5 0 0 1-1.5 1.5H9l-5 4z"/></symbol>
+  <symbol id="i-apps" viewBox="0 0 24 24"><rect x="4" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.6"/></symbol>
+  <symbol id="i-grant" viewBox="0 0 24 24"><path d="M12 3.2 19.5 6v5.6c0 4.4-3.1 7.9-7.5 9.2-4.4-1.3-7.5-4.8-7.5-9.2V6z"/><path d="m8.8 12 2.3 2.3 4.3-4.6"/></symbol>
+  <symbol id="i-memory" viewBox="0 0 24 24"><path d="M6.5 3.5h11a1 1 0 0 1 1 1v16l-6.5-4-6.5 4v-16a1 1 0 0 1 1-1z"/></symbol>
+  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+  <symbol id="i-system" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx=".8"/><path d="M9 2.5V6M15 2.5V6M9 18v3.5M15 18v3.5M2.5 9H6M2.5 15H6M18 9h3.5M18 15h3.5"/></symbol>
+  <symbol id="i-dev" viewBox="0 0 24 24"><path d="m8 8-4 4 4 4M16 8l4 4-4 4M13.5 5l-3 14"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M8 5.5v13l10-6.5z"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="M5 12h13M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-model" viewBox="0 0 24 24"><path d="M12 3.5 19.5 8v8L12 20.5 4.5 16V8z"/><path d="M4.5 8 12 12.5 19.5 8M12 12.5v8"/></symbol>
+  <symbol id="i-net" viewBox="0 0 24 24"><path d="M3 9.5a13 13 0 0 1 18 0M6 13a8.5 8.5 0 0 1 12 0M9 16.5a4 4 0 0 1 6 0"/><circle cx="12" cy="19.5" r=".6"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v8M7 6.5a7.5 7.5 0 1 0 10 0"/></symbol>
+  <symbol id="i-sound" viewBox="0 0 24 24"><path d="M4.5 9.5h3l4.5-4v13l-4.5-4h-3z"/><path d="M15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"/></symbol>
+  <symbol id="i-slot" viewBox="0 0 24 24"><rect x="4" y="4.5" width="16" height="6" rx="1.5"/><rect x="4" y="13.5" width="16" height="6" rx="1.5"/><circle cx="7.5" cy="7.5" r=".6"/><circle cx="7.5" cy="16.5" r=".6"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 4v4M12 16v4M4 12h4M16 12h4M6.5 6.5l2.5 2.5M15 15l2.5 2.5M6.5 17.5 9 15M15 9l2.5-2.5"/></symbol>
+</svg>
+
 <div id="pair" hidden>
-  <div class="card">
-    <h1>擎</h1>
-    <div class="hint">这台设备开机时在串口上印了一个四位口令，输进来就配对了。</div>
-    <div class="row"><input id="code" type="text" inputmode="numeric" placeholder="口令" autofocus><button class="primary" id="pairBtn">配对</button></div>
+  <div class="box">
+    <div class="ring big" data-s="idle" id="pairRing"></div>
+    <h1 data-t="pairTitle"></h1>
+    <p data-t="pairHint"></p>
+    <input id="code" type="text" inputmode="numeric" autocomplete="one-time-code" data-tp="codePh" autofocus>
+    <button class="btn primary" id="pairBtn" data-t="pairBtn"></button>
     <div class="err" id="pairErr"></div>
   </div>
 </div>
 
-<main>
-  <h1>擎 <small id="who"></small></h1>
-  <div class="ring" id="ring" data-s="idle"><div class="dots"><i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div><span class="label" id="ringLabel">息</span></div>
-  <div class="meta" id="meta"></div>
-
-  <h2>对话</h2>
-  <div class="card">
-    <div id="log"></div>
-    <div class="row">
-      <input id="say" type="text" placeholder="对它说句话（和对着麦克风说一样）">
-      <button class="primary" id="sayBtn">说</button>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="ring" id="ring" data-s="idle"></div>
+      <div class="txt"><b id="devName">QingOS</b><small id="ringLabel"></small></div>
     </div>
-    <div class="row" id="keys">
-      <button class="key" data-k="A">A 确认</button>
-      <button class="key" data-k="B">B 常设</button>
-      <button class="key" data-k="C">C 取消</button>
-      <span class="hint" id="keysHint"></span>
+    <nav id="nav">
+      <a href="#home"><svg class="i"><use href="#i-home"/></svg><span data-t="navHome"></span></a>
+      <a href="#chat"><svg class="i"><use href="#i-chat"/></svg><span data-t="navChat"></span></a>
+      <a href="#apps"><svg class="i"><use href="#i-apps"/></svg><span data-t="navApps"></span></a>
+      <a href="#grants"><svg class="i"><use href="#i-grant"/></svg><span data-t="navGrants"></span></a>
+      <a href="#memory"><svg class="i"><use href="#i-memory"/></svg><span data-t="navMemory"></span></a>
+      <a href="#settings"><svg class="i"><use href="#i-settings"/></svg><span data-t="navSettings"></span></a>
+      <a href="#system"><svg class="i"><use href="#i-system"/></svg><span data-t="navSystem"></span></a>
+      <a href="#dev" id="navDev" hidden><svg class="i"><use href="#i-dev"/></svg><span data-t="navDev"></span></a>
+    </nav>
+    <div class="conn" id="conn" hidden data-t="offline"></div>
+    <div class="side-foot">
+      <button class="btn solid-danger" id="haltBtn"><svg class="i"><use href="#i-stop"/></svg><span data-t="haltAll"></span></button>
+      <button class="btn" id="resumeBtn" hidden><svg class="i"><use href="#i-play"/></svg><span data-t="resume"></span></button>
     </div>
-  </div>
+  </aside>
 
-  <h2>权限</h2>
-  <div class="card"><table id="grants"><thead><tr><th>#</th><th>时间</th><th>给谁</th><th>能力</th><th>种类</th><th></th></tr></thead><tbody></tbody></table><div class="hint">常设权限是你按 B 给的；撤销也是追加一条记录，原来那条不删。</div></div>
+  <main>
+    <!-- 概览 -->
+    <section class="view" id="v-home">
+      <div class="panel">
+        <div class="hero">
+          <div class="ring big" id="ringBig" data-s="idle"></div>
+          <div class="who">
+            <div class="state"><span id="heroState"></span><small id="heroChar"></small></div>
+            <div class="desc" id="heroDesc"></div>
+            <div class="hint" id="heroWho" style="margin-top:6px"></div>
+            <div class="acts">
+              <a class="btn primary" href="#chat"><svg class="i"><use href="#i-chat"/></svg><span data-t="quickSay"></span></a>
+              <a class="btn" href="#settings"><svg class="i"><use href="#i-model"/></svg><span data-t="quickModel"></span></a>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="tiles" id="tiles"></div>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="todayTitle"></h2><a class="aside" href="#settings" data-t="details"></a></div>
+        <div id="todayBox"></div>
+      </div>
+    </section>
 
-  <h2>模型</h2>
-  <div class="card">
-    <div class="meta" id="modelNow"></div>
-    <div class="row">
-      <select id="backend">
-        <option value="mock">假模型（几条规则，不联网）</option>
-        <option value="anthropic">Claude（anthropic）</option>
-        <option value="openai">OpenAI 兼容（OpenAI / DeepSeek / Qwen / Ollama）</option>
-      </select>
-      <input id="model" type="text" placeholder="型号，比如 qwen-plus、claude-haiku-5-5">
-    </div>
-    <div class="row" id="baseRow"><input id="base_url" type="text" placeholder="base_url，比如 https://api.deepseek.com/v1"></div>
-    <div class="row"><input id="key" type="password" placeholder="API key（写进设备上的文件，不回显）" autocomplete="off"><button class="primary" id="modelBtn">用这个</button></div>
-    <div class="hint" id="modelHint"></div>
-    <div class="meta" id="modelUsage" style="margin-top:8px"></div>
-  </div>
+    <!-- 对话 -->
+    <section class="view" id="v-chat" hidden>
+      <div class="panel chat">
+        <div id="log"></div>
+        <div class="composer">
+          <div class="line">
+            <input id="say" type="text" data-tp="sayPh" autocomplete="off">
+            <button class="btn primary" id="sayBtn"><svg class="i"><use href="#i-send"/></svg><span data-t="send"></span></button>
+          </div>
+          <div class="keys" id="keys">
+            <span class="lbl" data-t="keysLabel"></span>
+            <button class="btn sm" data-k="A"><b>A</b><span data-t="keyA"></span></button>
+            <button class="btn sm" data-k="B"><b>B</b><span data-t="keyB"></span></button>
+            <button class="btn sm" data-k="C"><b>C</b><span data-t="keyC"></span></button>
+            <span class="hint" id="keysHint"></span>
+          </div>
+        </div>
+      </div>
+    </section>
 
-  <h2>app</h2>
-  <div class="card">
-    <div id="apps"><div class="hint">还没扫到</div></div>
-    <div class="row" style="margin-top:8px">
-      <input id="appUrl" type="text" placeholder="app 包的网址（.tar.gz，qing app pack 打的）">
-      <button id="appStageBtn">装</button>
-    </div>
-    <div id="appStage" hidden class="setgrp"></div>
-    <div class="hint">装和卸都是下次开机生效。出厂的卸不掉。</div>
-  </div>
+    <!-- app -->
+    <section class="view" id="v-apps" hidden>
+      <header><h1 data-t="navApps"></h1><p data-t="appsHint"></p></header>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="appsTitle"></h2><span class="aside" id="appsCount"></span></div>
+        <div class="rows" id="apps"><div class="empty" data-t="loading"></div></div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="installTitle"></h2></div>
+        <div class="panel-b">
+          <div class="line"><input id="appUrl" type="url" data-tp="installPh"><button class="btn" id="appStageBtn" data-t="installBtn"></button></div>
+          <div id="appStage" hidden style="margin-top:14px"></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="settingsTitle"></h2></div>
+        <div class="panel-b" id="settings"><div class="hint" data-t="settingsNone"></div></div>
+        <div class="panel-f" data-t="settingsHint"></div>
+      </div>
+    </section>
 
-  <h2>家在哪</h2>
-  <div class="card">
-    <div class="meta" id="placeNow">还没设</div>
-    <div class="row">
-      <input id="placeQ" type="text" placeholder="城市或区县，比如 杭州、海淀">
-      <button id="placeBtn">搜</button>
-    </div>
-    <div id="placeFound"></div>
-    <div class="hint">设备的所在地，声明了要它的 app 才拿得到。搜的时候只把这几个字发给地名接口。</div>
-  </div>
+    <!-- 授权 -->
+    <section class="view" id="v-grants" hidden>
+      <header><h1 data-t="navGrants"></h1><p data-t="grantsHint"></p></header>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="grantsList"></h2><label class="hint line" style="gap:8px"><span data-t="showAll"></span><span class="switch"><input type="checkbox" id="grantsAll"><span></span></span></label></div>
+        <div class="scroll-x"><table id="grants"><thead><tr><th data-t="colCap"></th><th data-t="colWho"></th><th data-t="colKind"></th><th data-t="colTime"></th><th></th></tr></thead><tbody></tbody></table></div>
+      </div>
+    </section>
 
-  <h2>app 设置</h2>
-  <div class="card">
-    <div id="settings"><div class="hint">装着的能力没有要设的</div></div>
-    <div class="hint">每个 app 自己声明有哪些设置项，这里替它画。值只存在设备上，开机当环境变量给那个能力进程；密钥不回显。</div>
-  </div>
+    <!-- 记忆 -->
+    <section class="view" id="v-memory" hidden>
+      <header><h1 data-t="navMemory"></h1><p data-t="memHint"></p></header>
+      <div class="panel"><div class="rows" id="facts"></div></div>
+    </section>
 
-  <div id="senseBox" hidden>
-  <h2>摄像头</h2>
-  <div class="card">
-    <div class="row"><label><input id="senseCam" type="checkbox"> 开着</label> <span class="meta" id="senseNow"></span></div>
-    <div class="hint">关了就停掉感知进程，摄像头不开，开机也不开。开着时画面只在本机算，不存、不出门，出来的只有几个数。</div>
-  </div>
-  </div>
+    <!-- 设置 -->
+    <section class="view" id="v-settings" hidden>
+      <header><h1 data-t="navSettings"></h1></header>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="modelTitle"></h2><span class="aside" id="modelNow"></span></div>
+        <div class="panel-b">
+          <div class="cols" style="gap:0 18px">
+            <label class="field"><span data-t="lblBackend"></span>
+              <select id="backend">
+                <option value="mock" data-t="backendMock"></option>
+                <option value="anthropic" data-t="backendAnthropic"></option>
+                <option value="openai" data-t="backendOpenai"></option>
+              </select></label>
+            <label class="field"><span data-t="lblModel"></span><input id="model" type="text" data-tp="modelPh"></label>
+          </div>
+          <label class="field" id="baseRow"><span data-t="lblBase"></span><input id="base_url" type="url" data-tp="basePh"></label>
+          <label class="field"><span data-t="lblKey"></span><input id="key" type="password" data-tp="keyPh" autocomplete="off"></label>
+          <div class="line"><button class="btn primary" id="modelBtn" data-t="useThis"></button><span class="hint" id="modelHint"></span></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="usageTitle"></h2></div>
+        <div id="usage"></div>
+      </div>
+      <div class="cols">
+        <div class="panel">
+          <div class="panel-h"><h2 data-t="placeTitle"></h2><span class="aside" id="placeNow"></span></div>
+          <div class="panel-b">
+            <div class="line"><input id="placeQ" type="text" data-tp="placePh"><button class="btn" id="placeBtn" data-t="search"></button></div>
+            <div id="placeFound"></div>
+          </div>
+          <div class="panel-f" data-t="placeHint"></div>
+        </div>
+        <div class="stack">
+          <div class="panel">
+            <div class="panel-h"><h2 data-t="langTitle"></h2><span class="chip accent" id="langNow"></span></div>
+            <div class="panel-b hint" data-t="langHint"></div>
+          </div>
+          <div class="panel" id="senseBox" hidden>
+            <div class="panel-h"><h2 data-t="camTitle"></h2><span class="switch"><input type="checkbox" id="senseCam"><span></span></span></div>
+            <div class="panel-b"><div class="hint" id="senseNow"></div><div class="hint" style="margin-top:6px" data-t="camHint"></div></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-h"><h2 data-t="netTitle"></h2></div>
+        <div class="panel-b"><dl class="kv" id="net"></dl></div>
+        <div class="panel-f" data-t="netHint"></div>
+      </div>
+    </section>
 
-  <h2>网络</h2>
-  <div class="card"><div id="net"></div><div class="hint">现在是有线 / QEMU 的用户态网络；Wi‑Fi 配置下一步做。</div></div>
+    <!-- 系统 -->
+    <section class="view" id="v-system" hidden>
+      <header><h1 data-t="navSystem"></h1></header>
+      <div class="cols">
+        <div class="panel">
+          <div class="panel-h"><h2 data-t="verTitle"></h2></div>
+          <div class="panel-b"><dl class="kv" id="ver"></dl></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h"><h2 data-t="powerTitle"></h2></div>
+          <div class="panel-b">
+            <div class="line" style="flex-wrap:wrap">
+              <button class="btn" id="rebootBtn"><svg class="i"><use href="#i-power"/></svg><span id="rebootLbl" data-t="reboot"></span></button>
+              <button class="btn danger" id="haltBtn2"><svg class="i"><use href="#i-stop"/></svg><span data-t="haltAll"></span></button>
+              <button class="btn" id="resumeBtn2"><svg class="i"><use href="#i-play"/></svg><span data-t="resume"></span></button>
+            </div>
+            <div class="hint" style="margin-top:10px" data-t="haltHint"></div>
+          </div>
+        </div>
+      </div>
+      <div class="panel" style="margin-top:18px">
+        <div class="panel-h"><h2 data-t="updTitle"></h2><span class="aside" id="slotNow"></span></div>
+        <div class="panel-b">
+          <div id="updBox" hidden>
+            <div class="line"><button class="btn primary" id="updCheck" data-t="checkUpd"></button><span class="hint" id="updHint"></span></div>
+            <div id="updResult" style="margin-top:12px" hidden></div>
+          </div>
+          <details id="otaBox">
+            <summary data-t="otaTitle"></summary>
+            <div style="margin-top:12px">
+              <div class="line"><input id="otaUrl" type="url" data-tp="otaPh"><button class="btn" id="otaBtn" data-t="otaBtn"></button></div>
+              <div class="hint" id="otaHint" style="margin-top:8px"></div>
+            </div>
+          </details>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="procTitle"></h2><span class="aside" id="procCount"></span></div>
+        <div class="scroll-x"><table id="procs"><thead><tr><th data-t="colName"></th><th data-t="colKindP"></th><th class="num">pid</th><th data-t="colIso"></th><th data-t="colNet"></th></tr></thead><tbody></tbody></table></div>
+      </div>
+      <div class="panel">
+        <div class="panel-h">
+          <h2 data-t="logTitle"></h2>
+          <div class="seg" id="logSeg">
+            <button data-log="runtime" class="on" data-t="logRuntime"></button>
+            <button data-log="kernel" data-t="logKernel"></button>
+            <button data-log="prev" data-t="logPrev"></button>
+          </div>
+          <button class="btn sm ghost" id="logBtn" data-t="refresh"></button>
+        </div>
+        <pre class="logs" id="syslog"></pre>
+      </div>
+    </section>
 
-  <h2>系统</h2>
-  <div class="card">
-    <div class="meta" id="sysNow"></div>
-    <div class="row">
-      <input id="otaUrl" type="text" placeholder="升级包的网址，下面要有 SHA256SUMS、Image、initramfs.cpio.gz">
-      <button id="otaBtn">升级</button>
-      <button id="rebootBtn">重启</button>
-      <button id="haltBtn" style="border-color:#e04444;color:#e04444">全部停下</button>
-      <button id="resumeBtn">继续</button>
-    </div>
-    <div class="hint" id="otaHint">升级写进另一个槽，下次开机试它；起不来三次自动退回。</div>
-  </div>
-
-  <h2>进程</h2>
-  <div class="card"><table id="procs"><thead><tr><th>种类</th><th>名字</th><th>pid</th><th>隔离</th><th>网络</th></tr></thead><tbody></tbody></table></div>
-
-  <h2>日志 <button id="logBtn" style="font-size:12px;padding:2px 8px">看</button></h2>
-  <div class="card" id="syslogCard" hidden><pre id="syslog" style="font-size:12px;white-space:pre-wrap;max-height:360px;overflow:auto;margin:0"></pre></div>
-
-  <h2>记住的事</h2>
-  <div class="card"><table id="facts"><tbody></tbody></table></div>
-</main>
+    <!-- 开发者 -->
+    <section class="view" id="v-dev" hidden>
+      <header><h1 data-t="navDev"></h1><p data-t="devHint"></p></header>
+      <div class="panel">
+        <div class="panel-h"><h2 data-t="devScreen"></h2>
+          <label class="hint line" style="gap:8px"><span data-t="devAuto"></span><span class="switch"><input type="checkbox" id="devAuto"><span></span></span></label>
+          <button class="btn sm ghost" id="devShotBtn" data-t="refresh"></button>
+        </div>
+        <div class="panel-b">
+          <div class="screen-wrap"><img id="devShot" alt="" hidden><div class="hint" id="devShotHint"></div></div>
+          <div class="hint" style="margin-top:8px" data-t="devScreenHint"></div>
+        </div>
+      </div>
+      <div class="cols">
+        <div class="panel">
+          <div class="panel-h"><h2 data-t="devBeep"></h2><button class="btn sm" id="beepBtn" data-t="devBeep"></button></div>
+          <div class="panel-b hint" data-t="devBeepHint"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-h"><h2 data-t="devSnap"></h2><button class="btn sm ghost" id="snapBtn" data-t="refresh"></button></div>
+          <pre class="logs" id="snap" style="max-height:300px"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+<div id="toast"></div>
 
 <script>
-const $ = s => document.querySelector(s);
-const RING = {idle:'息', listening:'听', thinking:'想', working:'做', needsyou:'问', muted:'静'};
-let paired = true;
+// 页上的字：中文和英文两份，key 一样。一行一个，测试照这个格式查两份是不是一样多（page.rs）。
+const T = {
+  zh: {
+    title: 'QingOS 控制台',
+    navHome: '概览',
+    navChat: '对话',
+    navApps: 'app',
+    navGrants: '授权',
+    navMemory: '记忆',
+    navSettings: '设置',
+    navSystem: '系统',
+    navDev: '开发者',
+    haltAll: '全部停下',
+    resume: '继续',
+    offline: '和设备断开了，在重连…',
+    pairTitle: '连到这台设备',
+    pairHint: '输入控制台口令。口令在设备的屏上、串口上，也可以问它。',
+    codePh: '口令',
+    pairBtn: '配对',
+    pairWrong: '口令不对',
+    ring_idle: '闲着',
+    ring_listening: '在听',
+    ring_thinking: '在想',
+    ring_working: '在做',
+    ring_needsyou: '等你确认',
+    ring_muted: '静音了',
+    ringd_idle: '等你说话。',
+    ringd_listening: '在听你说话。',
+    ringd_thinking: '在想怎么做。',
+    ringd_working: '在做事。',
+    ringd_needsyou: '有一个动作在等你按键确认。',
+    ringd_muted: '麦克风关着，它听不到。',
+    heroWho: (d, u) => `设备「${d}」 · 人 ${u}`,
+    quickSay: '说句话',
+    quickModel: '换模型',
+    tileModel: '模型',
+    tileNet: '网络',
+    tileClock: '时间',
+    tileUptime: '开机多久',
+    tileSlot: '系统槽',
+    tileSound: '声音',
+    keyOk: 'key 已设好',
+    keyMissing: '还没有 key',
+    netHost: '用开发机的网络',
+    clockNone: '没对过时',
+    clockOk: '对过时',
+    clockOff: (s, off) => `${s} · 差 ${off} 秒`,
+    clockNotSet: '时钟没拨',
+    uptime: (d, h, m) => d ? `${d} 天 ${h} 小时` : h ? `${h} 小时 ${m} 分` : `${m} 分钟`,
+    since: (t) => `从 ${t} 起`,
+    slotNow: (s) => `槽 ${s}`,
+    canUpdate: '能在线升级',
+    noEsp: '没挂启动分区',
+    soundOn: '有声卡',
+    soundOff: '只能打字',
+    micOn: '麦克风开着',
+    micOff: '麦克风没开',
+    spkOn: '喇叭开着',
+    spkOff: '喇叭没开',
+    sigStrong: '信号好',
+    sigFair: '信号一般',
+    sigWeak: '信号弱',
+    bridge: (b) => `桥 ${b}`,
+    todayTitle: '今天的模型调用',
+    details: '看详情',
+    noCalls: '今天还没用过模型。',
+    calls: (n) => `${n} 次`,
+    tokens: (i, o) => `进 ${i} · 出 ${o} token`,
+    leftDevice: (n) => `出门 ${n} 次`,
+    sayPh: '对它说句话，和对着麦克风说一样',
+    send: '说',
+    keysLabel: '按键',
+    keyA: '确认',
+    keyB: '常设',
+    keyC: '取消',
+    keysOn: '这页上的键算确认。接好实体键以后，在 qing.toml 里关掉。',
+    keysOff: '这台设备不认这页上的键。',
+    chatEmpty: '还没有对话。说句话试试。',
+    evWake: (t) => `听到：${t}`,
+    evBlink: '灯闪了一下',
+    evHalt: '全部停下了',
+    evResume: '继续了',
+    evAction: (f, k) => `${f} 的动作：${k}`,
+    evNearOn: '有人走近',
+    evNearOff: '人走开了',
+    evMute: (on) => `静音开关${on ? '开了' : '关了'}`,
+    evButton: (w) => `按了 ${w}`,
+    appsHint: '装上马上能用，卸掉马上停。出厂的卸不掉。',
+    appsTitle: '装着的 app',
+    appsNone: '一个 app 都没装。',
+    factory: '出厂',
+    added: '后装',
+    running: '在跑',
+    stopped: '没跑',
+    capNet: '联网',
+    capNoNet: '不联网',
+    capLoc: '知道家在哪',
+    capMic: '能录音',
+    capCall: '能打电话',
+    capMcu: '用 MCU',
+    capBody: '用身体',
+    capProbe: '探本网段',
+    capListen: (p) => `等别人连进来 · 端口 ${p}`,
+    capBg: '后台收连接',
+    capEvents: (e) => `收 ${e}`,
+    capAgents: (a) => `人格 ${a}`,
+    upload: (t) => `传文件（${t}）`,
+    uploading: (i, n, p) => `在传 ${i}/${n} · ${p}%`,
+    uploaded: (ok, bad) => `传了 ${ok} 个` + (bad ? `，${bad} 个没传上` : ''),
+    uninstall: '卸掉',
+    uninstallAsk: (n) => `卸掉 ${n}？它马上停下。`,
+    installTitle: '从网址装',
+    installPh: 'app 包的网址（.tar.gz，qing app pack 打的）',
+    installBtn: '取包',
+    fetching: '在取包…',
+    fetchFail: (e) => `没取到：${e}`,
+    wants: '它要：',
+    wantNet: '联网',
+    wantNoNet: '不联网',
+    wantLoc: '知道家在哪',
+    wantMic: '录一段话（你点了它的按钮才录）',
+    wantCall: '打电话（你点了它的按钮才打、才接）',
+    wantListen: (p) => `在局域网上等别人连进来（端口 ${p}）`,
+    wantEvents: (e) => `收系统事件 ${e}`,
+    wantAgents: (a) => `带人格 ${a}`,
+    wantMcu: '用 MCU',
+    wantBody: '用身体',
+    useLayout: (n) => `家用它的版面（${n}）。不勾就保持现在的家。`,
+    layoutOwn: '它自带的',
+    installOk: '装上',
+    installNo: '不装',
+    installed: '装好了，现在就能用。',
+    installFail: (e) => `没装成：${e}`,
+    settingsTitle: 'app 设置',
+    settingsNone: '装着的能力没有要设的。',
+    settingsHint: '每个 app 声明自己的设置项，这里替它画。值只存在设备上，开机时交给那个能力进程。密钥不回显。',
+    auto: '（自动）',
+    secretSet: '已设好（留空不改）',
+    save: '保存',
+    saved: '存好了',
+    savedRestart: '存好了，重启设备后生效',
+    saveFail: (e) => `没存成：${e}`,
+    grantsHint: '你按 A 给一次授权，按 B 给常设授权。撤销也追加一条记录，原来那条不删。',
+    grantsList: '给过的授权',
+    showAll: '显示用过的和撤销的',
+    grantsNone: '还没给过授权。',
+    grantsNoneActive: '现在没有有效的授权。',
+    colCap: '能力',
+    colWho: '给谁',
+    colKind: '种类',
+    colTime: '时间',
+    gStanding: '常设',
+    gOnce: '一次',
+    gUsed: '一次，用过了',
+    gRevoked: '已撤销',
+    revoke: '撤销',
+    memHint: '你和 agent 让设备记住的事。哪一条都能忘掉。',
+    memNone: '还没记住什么。说「记住我家在杭州」试试。',
+    fromYou: '你说的',
+    fromAgent: (a) => `${a} 记的`,
+    onlyFor: (a) => `只有 ${a} 看得到`,
+    until: (d) => `到 ${d}`,
+    resident: '常驻',
+    dated: '带日期',
+    forget: '忘掉',
+    modelTitle: '模型',
+    modelNow: (n) => `现在用 ${n}`,
+    lblBackend: '后端',
+    lblModel: '型号',
+    lblBase: '地址（base_url）',
+    lblKey: 'API key',
+    backendMock: '假模型（几条规则，不联网）',
+    backendAnthropic: 'Claude（Anthropic）',
+    backendOpenai: 'OpenAI 兼容（OpenAI、DeepSeek、Qwen、Ollama）',
+    modelPh: '比如 claude-haiku-5-5、qwen-plus',
+    basePh: '比如 https://api.deepseek.com/v1',
+    keyPh: '写进设备上的文件，不回显。留空不改',
+    keyIn: (f) => `key 在 ${f}`,
+    useThis: '用这个',
+    switching: '在换…',
+    switched: (m) => `换好了：${m}`,
+    switchFail: (e) => `没换成：${e}`,
+    usageTitle: '今天的用量',
+    backendsLbl: '后端',
+    rolesLbl: '角色',
+    placeLocal: '本机',
+    placeLan: '局域网',
+    placeCloud: '云',
+    colPrincipal: '谁',
+    colBackend: '后端',
+    colCalls: '次数',
+    colIn: '进',
+    colOut: '出',
+    colLeft: '出门',
+    placeTitle: '所在地',
+    placeNow: (l) => `家在 ${l}`,
+    placeNone: '还没设',
+    placePh: '城市或区县，比如 杭州、海淀',
+    search: '搜',
+    searching: '在搜…',
+    noResult: '没找到，换个说法试试。',
+    searchFail: (e) => `搜不了：${e}`,
+    pickThis: '就是这里',
+    placeHint: '声明了要它的 app 才拿得到。搜的时候只把你输的字发给地名接口。',
+    langTitle: '语言',
+    langHint: '控制台跟着设备的语言。有屏的设备在屏上的设置里改；没屏的写在 qing.toml 的 [device] language。',
+    camTitle: '摄像头',
+    camRunning: '感知进程在跑。',
+    camStopped: '感知进程没在跑。',
+    camHint: '关了就停掉感知进程，摄像头不开，开机也不开。开着时画面只在本机算，不存、不出门，出来的只有几个数。',
+    netTitle: '网络',
+    netIf: '网口',
+    netIp: '地址',
+    netGw: '网关',
+    netDns: 'DNS',
+    netSignal: 'Wi‑Fi 信号',
+    netClock: '对时',
+    netHint: 'Wi‑Fi 在屏上的设置里连。没屏的设备连不上时，自己开配网热点。',
+    verTitle: '版本',
+    verProduct: '产品版本',
+    verBuild: '构建',
+    verChannel: '更新通道',
+    verDevice: '设备',
+    verUptime: '开机多久',
+    powerTitle: '电源',
+    reboot: '重启',
+    rebootAgain: '再点一次就重启',
+    rebooting: '在重启…',
+    haltHint: '全部停下：app 和身体马上停，等你按继续。',
+    updTitle: '升级',
+    checkUpd: '查更新',
+    checking: '在查…',
+    updLatest: (v) => `已经是最新的（${v}）`,
+    updNewer: (v) => `有新的版本：${v}`,
+    updInstall: '下载并装上',
+    updInstalling: '在升级，别断电…',
+    updDone: (m) => `${m}。点「重启」用新的。`,
+    updFail: (e) => `没升级成：${e}`,
+    otaTitle: '从网址升级',
+    otaPh: '升级包的网址，下面要有 SHA256SUMS、Image、initramfs.cpio.gz',
+    otaBtn: '升级',
+    otaHint: '写进另一个槽，下次开机试它；连着三次起不来就退回。',
+    otaNoEsp: '没挂启动分区，不能升级（QEMU 里没给，或者板子上没找到）。',
+    procTitle: '进程',
+    procNone: '没有单独的进程：开发机上 app 和运行时在一个进程里。',
+    colName: '名字',
+    colKindP: '种类',
+    colIso: '隔离',
+    colNet: '网络',
+    yes: '是',
+    no: '否',
+    logTitle: '日志',
+    logRuntime: '运行时',
+    logKernel: '内核',
+    logPrev: '上次开机',
+    refresh: '刷新',
+    logEmpty: '（空的）',
+    devHint: '开发者模式开着才有这一栏。屏上有家里的照片和提醒，别给别人看。',
+    devScreen: '屏',
+    devAuto: '每两秒刷新',
+    devScreenHint: '点截图就是点屏，按住不放算长按。',
+    devNoScreen: '没有屏，或者屏还没画出来。',
+    devBeep: '试音',
+    devBeepHint: '放一秒 440 Hz 的声音，听喇叭响不响。',
+    devSnap: '运行时快照',
+    loading: '在取…',
+    failed: (e) => `出错了：${e}`,
+    needPair: '要先配对',
+    badReply: (s) => `设备回的看不懂（${s}）`,
+    connLost: '连接断了（文件太大、设备放不下、或者设备不收这种文件时也会这样）',
+    done: '好了',
+  },
+  en: {
+    title: 'QingOS Console',
+    navHome: 'Overview',
+    navChat: 'Conversation',
+    navApps: 'Apps',
+    navGrants: 'Grants',
+    navMemory: 'Memory',
+    navSettings: 'Settings',
+    navSystem: 'System',
+    navDev: 'Developer',
+    haltAll: 'Stop all',
+    resume: 'Resume',
+    offline: 'Disconnected from the device. Reconnecting…',
+    pairTitle: 'Connect to this device',
+    pairHint: 'Enter the console code. The code is on the device screen and the serial port. You can also ask the device.',
+    codePh: 'Code',
+    pairBtn: 'Pair',
+    pairWrong: 'Wrong code',
+    ring_idle: 'Idle',
+    ring_listening: 'Listening',
+    ring_thinking: 'Thinking',
+    ring_working: 'Working',
+    ring_needsyou: 'Needs you',
+    ring_muted: 'Muted',
+    ringd_idle: 'Waiting for you to speak.',
+    ringd_listening: 'Listening to you.',
+    ringd_thinking: 'Working out what to do.',
+    ringd_working: 'Doing something.',
+    ringd_needsyou: 'An action waits for you to press a key.',
+    ringd_muted: 'The microphone is off. It cannot hear you.',
+    heroWho: (d, u) => `Device “${d}” · ${u}`,
+    quickSay: 'Say something',
+    quickModel: 'Change model',
+    tileModel: 'Model',
+    tileNet: 'Network',
+    tileClock: 'Clock',
+    tileUptime: 'Uptime',
+    tileSlot: 'System slot',
+    tileSound: 'Sound',
+    keyOk: 'Key set',
+    keyMissing: 'No key yet',
+    netHost: 'Uses the host network',
+    clockNone: 'Not synced',
+    clockOk: 'Synced',
+    clockOff: (s, off) => `${s} · off by ${off} s`,
+    clockNotSet: 'clock not set',
+    uptime: (d, h, m) => d ? `${d} d ${h} h` : h ? `${h} h ${m} min` : `${m} min`,
+    since: (t) => `Since ${t}`,
+    slotNow: (s) => `Slot ${s}`,
+    canUpdate: 'Online update ready',
+    noEsp: 'No boot partition',
+    soundOn: 'Sound card',
+    soundOff: 'Text only',
+    micOn: 'mic on',
+    micOff: 'mic off',
+    spkOn: 'speaker on',
+    spkOff: 'speaker off',
+    sigStrong: 'Strong signal',
+    sigFair: 'Fair signal',
+    sigWeak: 'Weak signal',
+    bridge: (b) => `Bridge ${b}`,
+    todayTitle: 'Model calls today',
+    details: 'Details',
+    noCalls: 'No model calls today.',
+    calls: (n) => `${n} ${n === 1 ? 'call' : 'calls'}`,
+    tokens: (i, o) => `${i} in · ${o} out tokens`,
+    leftDevice: (n) => `left the device ${n}×`,
+    sayPh: 'Say something. It is the same as speaking to the microphone.',
+    send: 'Send',
+    keysLabel: 'Keys',
+    keyA: 'Confirm',
+    keyB: 'Always',
+    keyC: 'Cancel',
+    keysOn: 'Keys on this page count as confirmation. Turn them off in qing.toml when the device has physical keys.',
+    keysOff: 'This device does not accept keys from this page.',
+    chatEmpty: 'No conversation yet. Say something.',
+    evWake: (t) => `Heard: ${t}`,
+    evBlink: 'The light blinked',
+    evHalt: 'Everything stopped',
+    evResume: 'Resumed',
+    evAction: (f, k) => `${f} action: ${k}`,
+    evNearOn: 'Someone came near',
+    evNearOff: 'The person left',
+    evMute: (on) => `Mute switch ${on ? 'on' : 'off'}`,
+    evButton: (w) => `Pressed ${w}`,
+    appsHint: 'An installed app starts at once. A removed app stops at once. Built-in apps cannot be removed.',
+    appsTitle: 'Installed apps',
+    appsNone: 'No apps installed.',
+    factory: 'Built-in',
+    added: 'Added',
+    running: 'Running',
+    stopped: 'Stopped',
+    capNet: 'Network',
+    capNoNet: 'No network',
+    capLoc: 'Location',
+    capMic: 'Microphone',
+    capCall: 'Calls',
+    capMcu: 'MCU',
+    capBody: 'Body',
+    capProbe: 'Scans the LAN',
+    capListen: (p) => `Accepts connections · port ${p}`,
+    capBg: 'Background connections',
+    capEvents: (e) => `Events: ${e}`,
+    capAgents: (a) => `Personas: ${a}`,
+    upload: (t) => `Upload (${t})`,
+    uploading: (i, n, p) => `Uploading ${i}/${n} · ${p}%`,
+    uploaded: (ok, bad) => `Uploaded ${ok}` + (bad ? `, ${bad} failed` : ''),
+    uninstall: 'Remove',
+    uninstallAsk: (n) => `Remove ${n}? It stops at once.`,
+    installTitle: 'Install from a URL',
+    installPh: 'Package URL (.tar.gz made with qing app pack)',
+    installBtn: 'Fetch',
+    fetching: 'Fetching the package…',
+    fetchFail: (e) => `Could not fetch: ${e}`,
+    wants: 'It asks for: ',
+    wantNet: 'network',
+    wantNoNet: 'no network',
+    wantLoc: 'your location',
+    wantMic: 'short recordings (only when you press its button)',
+    wantCall: 'calls (only when you press its button)',
+    wantListen: (p) => `incoming LAN connections (port ${p})`,
+    wantEvents: (e) => `system events ${e}`,
+    wantAgents: (a) => `personas ${a}`,
+    wantMcu: 'the MCU',
+    wantBody: 'the body',
+    useLayout: (n) => `Use its home layout (${n}). Leave this off to keep the current home.`,
+    layoutOwn: 'its own',
+    installOk: 'Install',
+    installNo: 'Cancel',
+    installed: 'Installed. You can use it now.',
+    installFail: (e) => `Not installed: ${e}`,
+    settingsTitle: 'App settings',
+    settingsNone: 'No installed capability has settings.',
+    settingsHint: 'Each app declares its settings, and this page shows them. Values stay on the device and go to the capability process at start. Secrets are not shown again.',
+    auto: '(auto)',
+    secretSet: 'Set (leave empty to keep)',
+    save: 'Save',
+    saved: 'Saved',
+    savedRestart: 'Saved. Restart the device to apply it.',
+    saveFail: (e) => `Not saved: ${e}`,
+    grantsHint: 'Key A gives a one-time grant. Key B gives an always grant. A revoke adds a record and keeps the old one.',
+    grantsList: 'Grants given',
+    showAll: 'Show used and revoked',
+    grantsNone: 'No grants yet.',
+    grantsNoneActive: 'No active grants.',
+    colCap: 'Capability',
+    colWho: 'To',
+    colKind: 'Kind',
+    colTime: 'Time',
+    gStanding: 'Always',
+    gOnce: 'Once',
+    gUsed: 'Once, used',
+    gRevoked: 'Revoked',
+    revoke: 'Revoke',
+    memHint: 'Facts that you or an agent asked the device to keep. You can remove any of them.',
+    memNone: 'Nothing yet. Try saying “Remember that I live in Hangzhou”.',
+    fromYou: 'From you',
+    fromAgent: (a) => `From ${a}`,
+    onlyFor: (a) => `only ${a} can see it`,
+    until: (d) => `until ${d}`,
+    resident: 'Always on',
+    dated: 'Dated',
+    forget: 'Forget',
+    modelTitle: 'Model',
+    modelNow: (n) => `Now ${n}`,
+    lblBackend: 'Backend',
+    lblModel: 'Model',
+    lblBase: 'Base URL',
+    lblKey: 'API key',
+    backendMock: 'Mock model (a few rules, offline)',
+    backendAnthropic: 'Claude (Anthropic)',
+    backendOpenai: 'OpenAI-compatible (OpenAI, DeepSeek, Qwen, Ollama)',
+    modelPh: 'e.g. claude-haiku-5-5, qwen-plus',
+    basePh: 'e.g. https://api.deepseek.com/v1',
+    keyPh: 'Saved to a file on the device and not shown again. Leave empty to keep.',
+    keyIn: (f) => `Key in ${f}`,
+    useThis: 'Apply',
+    switching: 'Switching…',
+    switched: (m) => `Switched: ${m}`,
+    switchFail: (e) => `Not switched: ${e}`,
+    usageTitle: 'Usage today',
+    backendsLbl: 'Backends',
+    rolesLbl: 'Roles',
+    placeLocal: 'on device',
+    placeLan: 'LAN',
+    placeCloud: 'cloud',
+    colPrincipal: 'Who',
+    colBackend: 'Backend',
+    colCalls: 'Calls',
+    colIn: 'In',
+    colOut: 'Out',
+    colLeft: 'Left device',
+    placeTitle: 'Location',
+    placeNow: (l) => `Home: ${l}`,
+    placeNone: 'Not set',
+    placePh: 'City or district, e.g. Hangzhou',
+    search: 'Search',
+    searching: 'Searching…',
+    noResult: 'Nothing found. Try another name.',
+    searchFail: (e) => `Cannot search: ${e}`,
+    pickThis: 'Use this',
+    placeHint: 'Only apps that declare it get it. A search sends only the words you type to the place service.',
+    langTitle: 'Language',
+    langHint: 'The console follows the device language. Change it in the screen settings. On a device without a screen, set [device] language in qing.toml.',
+    camTitle: 'Camera',
+    camRunning: 'The sense process is running.',
+    camStopped: 'The sense process is not running.',
+    camHint: 'Off stops the sense process. The camera stays off, also after a restart. When on, frames stay on the device: nothing is stored or sent, only a few numbers come out.',
+    netTitle: 'Network',
+    netIf: 'Interface',
+    netIp: 'Address',
+    netGw: 'Gateway',
+    netDns: 'DNS',
+    netSignal: 'Wi‑Fi signal',
+    netClock: 'Time sync',
+    netHint: 'Connect Wi‑Fi in the screen settings. A device without a screen opens a setup hotspot when it cannot connect.',
+    verTitle: 'Version',
+    verProduct: 'Product version',
+    verBuild: 'Build',
+    verChannel: 'Update channel',
+    verDevice: 'Device',
+    verUptime: 'Uptime',
+    powerTitle: 'Power',
+    reboot: 'Restart',
+    rebootAgain: 'Tap again to restart',
+    rebooting: 'Restarting…',
+    haltHint: 'Stop all: apps and the body stop at once and wait until you resume.',
+    updTitle: 'Update',
+    checkUpd: 'Check for updates',
+    checking: 'Checking…',
+    updLatest: (v) => `Up to date (${v})`,
+    updNewer: (v) => `New version: ${v}`,
+    updInstall: 'Download and install',
+    updInstalling: 'Updating. Keep the power on…',
+    updDone: (m) => `${m}. Restart to use it.`,
+    updFail: (e) => `Update failed: ${e}`,
+    otaTitle: 'Update from a URL',
+    otaPh: 'Update URL with SHA256SUMS, Image and initramfs.cpio.gz',
+    otaBtn: 'Update',
+    otaHint: 'Writes to the other slot and tries it at the next start. After three failed starts it goes back.',
+    otaNoEsp: 'No boot partition is mounted, so the device cannot update (QEMU has none, or the board did not find it).',
+    procTitle: 'Processes',
+    procNone: 'No separate processes. On a development machine, apps run inside the runtime process.',
+    colName: 'Name',
+    colKindP: 'Kind',
+    colIso: 'Isolated',
+    colNet: 'Network',
+    yes: 'Yes',
+    no: 'No',
+    logTitle: 'Logs',
+    logRuntime: 'Runtime',
+    logKernel: 'Kernel',
+    logPrev: 'Previous boot',
+    refresh: 'Refresh',
+    logEmpty: '(empty)',
+    devHint: 'This section is here because developer mode is on. The screen can show family photos and reminders, so keep it private.',
+    devScreen: 'Screen',
+    devAuto: 'Refresh every 2 s',
+    devScreenHint: 'Click the image to tap the screen. Hold to long-press.',
+    devNoScreen: 'No screen, or nothing drawn yet.',
+    devBeep: 'Test sound',
+    devBeepHint: 'Plays one second at 440 Hz. Listen for the speaker.',
+    devSnap: 'Runtime snapshot',
+    loading: 'Loading…',
+    failed: (e) => `Error: ${e}`,
+    needPair: 'Pair first',
+    badReply: (s) => `Unreadable reply from the device (${s})`,
+    connLost: 'Connection lost (also happens when the file is too big, the device is full, or it does not take this kind of file)',
+    done: 'Done',
+  },
+};
 
+const $ = s => document.querySelector(s);
+let LANG = document.documentElement.lang === 'en' ? 'en' : 'zh';
+function t(k, ...a) { const v = T[LANG][k] ?? T.zh[k] ?? k; return typeof v === 'function' ? v(...a) : v; }
+function applyText(root = document) {
+  root.querySelectorAll('[data-t]').forEach(e => { e.textContent = t(e.dataset.t); });
+  root.querySelectorAll('[data-tp]').forEach(e => { e.placeholder = t(e.dataset.tp); });
+}
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function ringDots(el) { el.innerHTML = Array.from({length: 8}, (_, k) => `<i style="--k:${k}"></i>`).join(''); }
+document.querySelectorAll('.ring').forEach(ringDots);
+function fmtNum(n) { return Number(n || 0).toLocaleString(LANG === 'en' ? 'en-US' : 'zh-CN'); }
+function hhmm(ts) { const d = new Date(+ts * 1000); return isNaN(d) ? '' : d.toLocaleTimeString(LANG === 'en' ? 'en-US' : 'zh-CN', {hour: '2-digit', minute: '2-digit'}); }
+
+let toastTimer;
+function toast(msg, bad) {
+  const el = $('#toast'); el.textContent = msg; el.className = 'show' + (bad ? ' bad' : '');
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.className = bad ? 'bad' : '', bad ? 6000 : 3000);
+}
+
+// 接口：回 401 就弹配对框。
+let paired = true;
 async function api(path, body) {
-  const r = await fetch(path, body === undefined ? {} : {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body)});
-  if (r.status === 401) { showPair(); throw new Error('要先配对'); }
+  const r = await fetch(path, body === undefined ? {} : {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+  if (r.status === 401) { showPair(); throw new Error(t('needPair')); }
   return r.json();
 }
 function showPair() { if (paired) { paired = false; $('#pair').hidden = false; $('#code').focus(); } }
 $('#pairBtn').onclick = async () => {
-  const r = await fetch('/api/login', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({code: $('#code').value.trim()})});
-  const j = await r.json();
-  if (j.ok) { paired = true; $('#pair').hidden = true; boot(); } else { $('#pairErr').textContent = j.error || '不对'; }
+  const r = await fetch('/api/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({code: $('#code').value.trim()})});
+  const j = await r.json().catch(() => ({}));
+  if (j.ok) { paired = true; $('#pair').hidden = true; $('#pairErr').textContent = ''; boot(); } else { $('#pairErr').textContent = j.error || t('pairWrong'); }
 };
 $('#code').addEventListener('keydown', e => { if (e.key === 'Enter') $('#pairBtn').click(); });
 
-function esc(s) { return String(s).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+// 分栏：地址的 # 是哪一栏。
+const VIEWS = ['home', 'chat', 'apps', 'grants', 'memory', 'settings', 'system', 'dev'];
+function route() {
+  let v = location.hash.slice(1);
+  if (!VIEWS.includes(v) || (v === 'dev' && $('#navDev').hidden)) v = 'home';
+  VIEWS.forEach(x => { $('#v-' + x).hidden = x !== v; });
+  document.querySelectorAll('#nav a').forEach(a => a.classList.toggle('on', a.getAttribute('href') === '#' + v));
+  if (v === 'chat') { const log = $('#log'); log.scrollTop = log.scrollHeight; }
+  if (v === 'system' && !logLoaded) loadSyslog();
+  if (v === 'dev') { loadShot(); loadSnap(); }
+  document.title = t('nav' + v[0].toUpperCase() + v.slice(1)) + ' · ' + (S ? S.device : 'QingOS');
+}
+window.addEventListener('hashchange', route);
+
+// 状态
+let S = null;
+function setRing(s) {
+  ['#ring', '#ringBig', '#pairRing'].forEach(q => { $(q).dataset.s = s; });
+  const map = {idle: '息', listening: '听', thinking: '想', working: '做', needsyou: '问', muted: '静'};
+  $('#ringLabel').textContent = t('ring_' + s);
+  $('#heroState').textContent = t('ring_' + s);
+  $('#heroChar').textContent = LANG === 'zh' ? (map[s] || '') : '';
+  $('#heroDesc').textContent = t('ringd_' + s);
+}
+function signal(dbm) { return dbm == null ? '' : dbm > -60 ? t('sigStrong') : dbm > -75 ? t('sigFair') : t('sigWeak'); }
+function uptime(secs) { const d = Math.floor(secs / 86400), h = Math.floor(secs % 86400 / 3600), m = Math.floor(secs % 3600 / 60); return t('uptime', d, h, m); }
+function clockText(c) { return c ? t('clockOff', c.server, (c.offset_secs >= 0 ? '+' : '') + c.offset_secs.toFixed(3)) + (c.set ? '' : ' · ' + t('clockNotSet')) : t('clockNone'); }
+function tile(icon, k, v, s) { return `<div class="tile"><div class="k"><svg class="i"><use href="#i-${icon}"/></svg>${esc(k)}</div><div class="v">${esc(v)}</div>${s ? `<div class="s">${esc(s)}</div>` : ''}</div>`; }
+
+async function loadState() {
+  const s = await api('/api/state');
+  S = s;
+  const relang = s.lang && s.lang !== LANG;
+  if (relang) { LANG = s.lang; document.documentElement.lang = LANG; applyText(); }
+  $('#devName').textContent = s.device;
+  $('#heroWho').textContent = t('heroWho', s.device, s.user);
+  setRing(s.ring);
+  $('#navDev').hidden = !s.dev;
+  const ni = s.net_info, sc = s.sound_card || {};
+  const sound = s.audio ? [sc.mic && (sc.mic.open ? t('micOn') : t('micOff')), sc.speaker && (sc.speaker.open ? t('spkOn') : t('spkOff'))].filter(Boolean).join(' · ') : '';
+  $('#tiles').innerHTML =
+    tile('model', t('tileModel'), s.model.name, s.model.backend === 'mock' ? '' : (s.model.has_key ? t('keyOk') : t('keyMissing'))) +
+    tile('net', t('tileNet'), ni ? ni.ip : t('netHost'), [ni && ni.ifname, signal(s.signal_dbm), s.bridge && t('bridge', s.bridge)].filter(Boolean).join(' · ')) +
+    tile('clock', t('tileClock'), s.clock ? t('clockOk') : t('clockNone'), s.clock ? clockText(s.clock) : '') +
+    tile('spark', t('tileUptime'), uptime(s.uptime_secs), t('since', new Date(Date.now() - s.uptime_secs * 1000).toLocaleString(LANG === 'en' ? 'en-US' : 'zh-CN', {month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'}))) +
+    tile('sound', t('tileSound'), s.audio ? t('soundOn') : t('soundOff'), sound) +
+    tile('slot', t('tileSlot'), t('slotNow', s.slot), s.esp ? t('canUpdate') : t('noEsp'));
+  // 对话里的键
+  $('#keys').querySelectorAll('button').forEach(b => b.disabled = !s.keys);
+  $('#keysHint').textContent = s.keys ? t('keysOn') : t('keysOff');
+  // 设置
+  $('#modelNow').textContent = t('modelNow', s.model.name);
+  if (!modelDirty) {
+    $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
+    $('#baseRow').hidden = s.model.backend !== 'openai';
+  }
+  $('#modelHint').textContent = s.model.backend === 'mock' ? '' : (s.model.has_key ? t('keyIn', s.model.key_file) : t('keyMissing'));
+  $('#langNow').textContent = LANG === 'en' ? 'English' : '中文';
+  const kv = (k, v) => v ? `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>` : '';
+  $('#net').innerHTML = ni
+    ? kv(t('netIf'), ni.ifname) + kv(t('netIp'), ni.ip + '/' + ni.prefix) + kv(t('netGw'), ni.gateway) + kv(t('netDns'), ni.dns.join(', ')) + kv(t('netSignal'), s.signal_dbm != null ? signal(s.signal_dbm) + ` (${s.signal_dbm} dBm)` : '') + kv(t('netClock'), clockText(s.clock))
+    : kv(t('netIf'), t('netHost')) + kv(t('netClock'), clockText(s.clock));
+  // 系统
+  $('#ver').innerHTML = kv(t('verDevice'), s.device) + kv('QingOS', s.version) + kv(t('verProduct'), s.product_version) + kv(t('verBuild'), s.build) +
+    kv(t('verChannel'), s.update && s.update.channel) + kv(t('tileSlot'), String(s.slot)) + kv(t('verUptime'), uptime(s.uptime_secs));
+  $('#slotNow').textContent = t('slotNow', s.slot);
+  $('#updBox').hidden = !s.update;
+  $('#otaBtn').disabled = !s.esp;
+  if (!$('#otaHint').dataset.busy) $('#otaHint').textContent = s.esp ? t('otaHint') : t('otaNoEsp');
+  $('#procCount').textContent = s.procs.length;
+  // 屏上换了语言：页上的字已经换了，接口回来的那几块重画一遍。
+  if (relang) { reloadAll(); if (logLoaded) loadSyslog(); route(); }
+  $('#procs tbody').innerHTML = s.procs.length ? '' : `<tr><td colspan="5" class="empty">${esc(t('procNone'))}</td></tr>`;
+  if (s.procs.length) $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="hint">${esc(p.kind)}</td><td class="num mono">${p.pid}</td><td>${p.isolated ? `<span class="chip ok">${t('yes')}</span>` : `<span class="chip bad">${t('no')}</span>`}</td><td>${p.network ? `<span class="chip">${t('yes')}</span>` : `<span class="chip">${t('no')}</span>`}</td></tr>`).join('');
+}
+
+// 对话
+let lastTs = 0, openSay = null;
+function joinParts(a, b) { return a + (/[\x21-\x7e]$/.test(a) && /^[\x21-\x7e]/.test(b) ? ' ' : '') + b; }
 function cardLines(c) {
   switch (c.kind) {
-    case 'text': return [c.body];
-    case 'list': return c.items.map(i => (i.key ? '☐ ' : '') + [i.primary, i.secondary, i.badge].filter(Boolean).join('  '));
-    case 'kv': return c.pairs.map(p => p.k + '：' + p.v);
+    case 'text': case 'notice': return [c.body];
+    case 'list': return c.items.map(i => [i.primary, i.secondary, i.badge].filter(Boolean).join('  '));
+    case 'kv': return c.pairs.map(p => p.k + (LANG === 'en' ? ': ' : '：') + p.v);
     case 'image': return c.caption ? [c.caption] : [];
-    case 'progress': return [Math.round(c.value * 100) + '%' + (c.label ? ' ' + c.label : '')];
-    case 'notice': return [c.body];
+    case 'progress': return c.label ? [c.label] : [];
     case 'ask': return [c.scope, c.options.map(o => o.key + ' ' + o.label).join(' · ')].filter(Boolean);
     default: return [];
   }
 }
 function logLine(ev) {
+  const log = $('#log');
+  if (ev.t === 'ring') return;
+  log.querySelector('.empty')?.remove();
+  if (ev.ts && +ev.ts - lastTs > 300) { const w = document.createElement('div'); w.className = 'when'; w.textContent = hhmm(ev.ts); log.appendChild(w); }
+  if (ev.ts) lastTs = +ev.ts;
+  const stick = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   const el = document.createElement('div');
-  el.className = ev.t;
+  if (ev.ts) el.title = hhmm(ev.ts);
+  if (ev.t === 'say' && openSay) {
+    openSay.textContent = joinParts(openSay.textContent, ev.text);
+    if (!ev.part) openSay = null;
+    if (stick) log.scrollTop = log.scrollHeight;
+    return;
+  }
+  if (ev.t === 'heard') openSay = null;
   if (ev.t === 'card') {
     const c = ev.card;
     el.className = 'qcard' + (c.kind === 'ask' ? ' ask' : '');
     el.innerHTML = `<div class="from">${esc(c.from)}</div>` + (c.title ? `<div class="ttl">${esc(c.title)}</div>` : '') +
-      // 图卡：只画 PNG、JPEG（屏上只认 PNG，网页两种都行）。data 是 app 给的 base64，按 data: 网址放进 img。
-      (c.kind === 'image' && /^image\/(png|jpeg)$/.test(c.mime) && /^[A-Za-z0-9+/=]*$/.test(c.data) ? `<img alt="" src="data:${c.mime};base64,${c.data}">` : '') +
+      // 图卡：只画 PNG、JPEG。data 是 app 给的 base64，按 data: 网址放进 img。
+      (c.kind === 'image' && /^image\/(png|jpeg)$/.test(c.mime) && /^[A-Za-z0-9+/=]*$/.test(c.data || '') ? `<img alt="" src="data:${c.mime};base64,${c.data}">` : '') +
+      (c.kind === 'progress' ? `<div class="bar"><div style="width:${Math.max(0, Math.min(100, Math.round(c.value * 100)))}%"></div></div>` : '') +
       cardLines(c).map(l => `<div class="ln">${esc(l)}</div>`).join('') +
-      ((c.actions || []).length ? `<div class="row">${c.actions.map(a => `<button data-act="${esc(a.key)}" data-from="${esc(c.from)}">${esc(a.label)}</button>`).join('')}</div>` : '');
-    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: b.dataset.from, key: b.dataset.act, card: c.ref || null}); b.disabled = true; });
+      ((c.actions || []).length ? `<div class="acts">${c.actions.map(a => `<button class="btn sm" data-act="${esc(a.key)}">${esc(a.label)}</button>`).join('')}</div>` : '');
+    el.querySelectorAll('[data-act]').forEach(b => b.onclick = async () => { await api('/api/action', {from: c.from, key: b.dataset.act, card: c.ref || null}); b.disabled = true; });
     // 带 key 的条目：点一行就是点了它。
-    if (c.kind === 'list') el.querySelectorAll('.ln').forEach((ln, i) => { const it = c.items[i]; if (it && it.key) { ln.style.cursor = 'pointer'; ln.onclick = async () => { await api('/api/action', {from: c.from, key: 'item', item: it.key, card: c.ref || null}); ln.style.opacity = .4; }; } });
-    const log = $('#log'); log.appendChild(el); log.scrollTop = log.scrollHeight;
-    return;
+    if (c.kind === 'list') el.querySelectorAll('.ln').forEach((ln, i) => { const it = c.items[i]; if (it && it.key) { ln.classList.add('pick'); ln.onclick = async () => { await api('/api/action', {from: c.from, key: 'item', item: it.key, card: c.ref || null}); ln.style.opacity = .4; }; } });
+  } else if (ev.t === 'heard') {
+    el.className = 'msg me'; el.textContent = ev.text;
+  } else if (ev.t === 'say' || ev.t === 'ask') {
+    el.className = 'msg it' + (ev.t === 'ask' ? ' ask' : ''); el.textContent = ev.text;
+    if (ev.part) openSay = el;
+  } else {
+    const line = {
+      acted: () => ['▸', ev.text],
+      wake: () => ['♪', t('evWake', ev.text)],
+      blink: () => ['✦', ev.text ? t('evBlink') + ' · ' + ev.text : t('evBlink')],
+      halt: () => ['■', t('evHalt')],
+      resume: () => ['▶', t('evResume')],
+      action: () => ['☞', t('evAction', ev.from, ev.key)],
+      near: () => ['◌', ev.on ? t('evNearOn') : t('evNearOff')],
+      notice: () => ['◌', ev.source + (LANG === 'en' ? ': ' : '：') + ev.text],
+      mute: () => ['⌧', t('evMute', ev.on)],
+      button: () => ['⌨', t('evButton', ev.which)],
+    }[ev.t];
+    if (!line) return;
+    const [mark, text] = line();
+    el.className = 'ev' + (ev.t === 'halt' ? ' halt' : '');
+    el.innerHTML = `<span>${mark}</span><span></span>`;
+    el.lastChild.textContent = text;
   }
-  const text = {
-    heard: () => '你> ' + ev.text,
-    say: () => '◆ ' + ev.text,
-    ask: () => '◆ ' + ev.text,
-    acted: () => '▸ ' + ev.text,
-    wake: () => '♪ 听到：' + ev.text,
-    blink: () => '✦ 闪',
-    halt: () => '■ 全部停下',
-    action: () => '☞ ' + ev.from + ' 的动作：' + ev.key,
-    resume: () => '▶ 继续',
-    near: () => ev.on ? '◌ 有人走近' : '◌ 人走开了',
-    notice: () => '◌ ' + ev.source + '：' + ev.text,
-    mute: () => '⌧ 静音开关 ' + (ev.on ? '开' : '关'),
-    button: () => '⌨ 按了 ' + ev.which,
-    ring: () => null,
-  }[ev.t];
-  const s = text ? text() : null;
-  if (s === null || s === undefined) return;
-  el.textContent = s;
-  const log = $('#log');
   log.appendChild(el);
-  log.scrollTop = log.scrollHeight;
-}
-function setRing(s) { $('#ring').dataset.s = s; $('#ringLabel').textContent = RING[s] || s; }
-
-async function loadState() {
-  const s = await api('/api/state');
-  $('#who').textContent = '设备「' + s.device + '」 · 用户 ' + s.user;
-  setRing(s.ring);
-  $('#meta').textContent = '模型 ' + s.model.name + ' · ' + (s.net || '网络走系统的') + (s.audio ? ' · 有声卡' : ' · 只能打字') + (s.bridge ? ' · 桥 ' + s.bridge : '');
-  $('#keys').querySelectorAll('button').forEach(b => b.disabled = !s.keys);
-  $('#keysHint').textContent = s.keys ? '网页上的键算确认（板子接好 MCU 后在 qing.toml 里关掉）' : '这台设备不认网页上的键';
-  $('#modelNow').textContent = '现在：' + s.model.name + (s.model.has_key ? '，key 在 ' + s.model.key_file : '，还没有 key');
-  $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
-  $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
-  $('#net').textContent = (s.net || '没有用设备自己的 DHCP（开发机上走系统的）') + ' · ' + s.time;
-  $('#sysNow').textContent = '现在在槽 ' + s.slot + (s.esp ? '，启动分区已挂上，可以升级' : '，没挂启动分区（QEMU 里没给，或者板子上没找到），不能升级');
-  $('#otaBtn').disabled = !s.esp;
-  $('#procs tbody').innerHTML = s.procs.map(p => `<tr><td>${p.kind}</td><td>${esc(p.name)}</td><td>${p.pid}</td><td>${p.isolated ? '<span class="tag on">是</span>' : '<span class="tag off">否</span>'}</td><td>${p.network ? '有网' : '无网'}</td></tr>`).join('');
-}
-async function loadGrants() {
-  const g = await api('/api/grants');
-  $('#grants tbody').innerHTML = g.map(x => {
-    const kind = x.revoked ? '<span class="tag off">已撤销</span>' : x.standing ? '<span class="tag on">常设</span>' : (x.used ? '<span class="tag">一次，用过了</span>' : '<span class="tag">一次</span>');
-    const btn = (!x.revoked && (x.standing || !x.used)) ? `<button data-revoke="${x.id}">撤销</button>` : '';
-    return `<tr><td>${x.id}</td><td>${esc(x.ts)}</td><td>${esc(x.principal)}</td><td>${esc(x.capability)}</td><td>${kind}</td><td>${btn}</td></tr>`;
-  }).join('') || '<tr><td colspan=6 class="hint">还没给过权限</td></tr>';
-  $('#grants').querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => { await api('/api/grants/revoke', {id: +b.dataset.revoke}); loadGrants(); });
-}
-async function loadFacts() {
-  const f = await api('/api/facts');
-  const who = s => s.startsWith('user:') ? '你说的' : s.startsWith('agent:') ? s.slice(6) + ' 记的' : s;
-  $('#facts tbody').innerHTML = f.map(x => `<tr><td>${esc(x.statement)}</td><td class="meta">${esc(who(x.source))}${x.scope === 'shared' ? '' : '，只有 ' + esc(x.scope.slice(6)) + ' 看得到'}${x.valid_until ? '，到 ' + esc(x.valid_until) : ''}</td><td class="meta">${esc(x.ts)}</td><td><button data-forget="${x.id}">忘掉</button></td></tr>`).join('') || '<tr><td class="hint">还没记住什么。说「记住我家在杭州」试试</td></tr>';
-  $('#facts').querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => { await api('/api/facts/forget', {id: +b.dataset.forget}); loadFacts(); });
+  if (stick) log.scrollTop = log.scrollHeight;
 }
 async function loadLog() {
   const l = await api('/api/log');
-  $('#log').innerHTML = '';
+  const log = $('#log'); log.innerHTML = ''; lastTs = 0; openSay = null;
+  if (!l.length) log.innerHTML = `<div class="empty" style="margin:auto">${esc(t('chatEmpty'))}</div>`;
   l.forEach(logLine);
+  log.scrollTop = log.scrollHeight;
 }
-
-$('#sayBtn').onclick = async () => { const t = $('#say').value.trim(); if (!t) return; $('#say').value = ''; await api('/api/say', {text: t}); };
-$('#say').addEventListener('keydown', e => { if (e.key === 'Enter') $('#sayBtn').click(); });
+$('#sayBtn').onclick = async () => { const v = $('#say').value.trim(); if (!v) return; $('#say').value = ''; try { await api('/api/say', {text: v}); } catch (e) { toast(e.message, true); } };
+$('#say').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) $('#sayBtn').click(); });
 $('#keys').querySelectorAll('button').forEach(b => b.onclick = () => api('/api/key', {which: b.dataset.k}));
-$('#backend').onchange = () => { $('#baseRow').style.display = $('#backend').value === 'openai' ? '' : 'none'; };
-$('#modelBtn').onclick = async () => {
-  $('#modelHint').textContent = '换着…';
-  const r = await api('/api/model', {backend: $('#backend').value, model: $('#model').value, base_url: $('#base_url').value, key: $('#key').value});
-  $('#key').value = '';
-  $('#modelHint').textContent = r.ok ? '换好了：' + r.model : '没换成：' + r.error;
-  loadState();
-};
 
+// 全部停下、继续：停下以后才露出「继续」。
+function showHalted(on) { $('#resumeBtn').hidden = !on; }
+for (const id of ['#haltBtn', '#haltBtn2']) $(id).onclick = async () => { await api('/api/halt', {}); showHalted(true); };
+for (const id of ['#resumeBtn', '#resumeBtn2']) $(id).onclick = async () => { await api('/api/resume', {}); showHalted(false); };
+
+// 今天的模型调用：概览上合起来，设置里分开列。
 async function loadUsage() {
   const u = await api('/api/model/usage');
-  const roles = Object.entries(u.roles).map(([r, b]) => r + '→' + b).join('　');
-  const backs = u.backends.map(b => `${b.name}：${b.kind} ${b.model}（${{local:'本机',lan:'局域网',cloud:'云'}[b.place]}）`).join('；');
-  const today = u.today.length ? u.today.map(t => `${t.principal} 走 ${t.backend}：${t.calls} 次，进 ${t.input} 出 ${t.output} token${t.left_device ? '，出门 ' + t.left_device + ' 次' : ''}`).join('<br>') : '今天还没用过模型';
-  $('#modelUsage').innerHTML = `后端：${esc(backs)}<br>角色：${esc(roles)}<br>${today}`;
+  const total = u.today.reduce((a, r) => ({calls: a.calls + r.calls, input: a.input + r.input, output: a.output + r.output, left: a.left + (r.left_device || 0)}), {calls: 0, input: 0, output: 0, left: 0});
+  $('#todayBox').innerHTML = u.today.length
+    ? `<div class="rows"><div class="r"><div class="main"><div class="ttl" style="font-size:20px">${esc(t('calls', fmtNum(total.calls)))}</div><div class="sub">${esc(t('tokens', fmtNum(total.input), fmtNum(total.output)))}${total.left ? ' · ' + esc(t('leftDevice', total.left)) : ''}</div></div></div></div>`
+    : `<div class="empty">${esc(t('noCalls'))}</div>`;
+  const place = p => ({local: t('placeLocal'), lan: t('placeLan'), cloud: t('placeCloud')}[p] || p);
+  const backs = u.backends.map(b => `<span class="chip"><b>${esc(b.name)}</b> ${esc(b.kind)} ${esc(b.model)} · ${esc(place(b.place))}</span>`).join('');
+  const roles = Object.entries(u.roles).map(([r, b]) => `<span class="chip accent">${esc(r)} → ${esc([].concat(b).join(', '))}</span>`).join('');
+  $('#usage').innerHTML =
+    `<div class="panel-b"><dl class="kv"><dt>${esc(t('backendsLbl'))}</dt><dd><div class="chips" style="margin:0">${backs}</div></dd><dt>${esc(t('rolesLbl'))}</dt><dd><div class="chips" style="margin:0">${roles}</div></dd></dl></div>` +
+    (u.today.length
+      ? `<div class="scroll-x"><table><thead><tr><th>${esc(t('colPrincipal'))}</th><th>${esc(t('colBackend'))}</th><th class="num">${esc(t('colCalls'))}</th><th class="num">${esc(t('colIn'))}</th><th class="num">${esc(t('colOut'))}</th><th class="num">${esc(t('colLeft'))}</th></tr></thead><tbody>` +
+        u.today.map(r => `<tr><td class="mono">${esc(r.principal)}</td><td>${esc(r.backend)}</td><td class="num">${fmtNum(r.calls)}</td><td class="num">${fmtNum(r.input)}</td><td class="num">${fmtNum(r.output)}</td><td class="num">${fmtNum(r.left_device)}</td></tr>`).join('') + '</tbody></table></div>'
+      : `<div class="panel-f">${esc(t('noCalls'))}</div>`);
+}
+
+// 模型
+let modelDirty = false;
+['#backend', '#model', '#base_url', '#key'].forEach(q => $(q).addEventListener('input', () => { modelDirty = true; }));
+$('#backend').onchange = () => { modelDirty = true; $('#baseRow').hidden = $('#backend').value !== 'openai'; };
+$('#modelBtn').onclick = async () => {
+  const b = $('#modelBtn'); b.disabled = true; $('#modelHint').textContent = t('switching');
+  try {
+    const r = await api('/api/model', {backend: $('#backend').value, model: $('#model').value, base_url: $('#base_url').value, key: $('#key').value});
+    $('#key').value = '';
+    if (r.ok) { modelDirty = false; toast(t('switched', r.model)); } else toast(t('switchFail', r.error), true);
+    await loadState(); loadUsage();
+  } finally { b.disabled = false; }
+};
+
+// app
+function appTitle(a) { return (LANG === 'en' ? a.title_en : a.title_zh) || a.title || a.name; }
+function caps(a) {
+  const c = [];
+  c.push(a.network ? `<span class="chip warn">${t('capNet')}</span>` : `<span class="chip">${t('capNoNet')}</span>`);
+  if (a.location) c.push(`<span class="chip warn">${t('capLoc')}</span>`);
+  if (a.mic) c.push(`<span class="chip warn">${t('capMic')}</span>`);
+  if (a.call) c.push(`<span class="chip warn">${t('capCall')}</span>`);
+  if (a.mcu) c.push(`<span class="chip">${t('capMcu')}</span>`);
+  if (a.body) c.push(`<span class="chip warn">${t('capBody')}</span>`);
+  if (a.lan_probe) c.push(`<span class="chip warn">${t('capProbe')}</span>`);
+  if (a.listen) c.push(`<span class="chip">${esc(t('capListen', a.listen))}</span>`);
+  if (a.background) c.push(`<span class="chip">${t('capBg')}</span>`);
+  if ((a.events || []).length) c.push(`<span class="chip">${esc(t('capEvents', a.events.join(', ')))}</span>`);
+  if ((a.agents || []).length) c.push(`<span class="chip accent">${esc(t('capAgents', a.agents.join(', ')))}</span>`);
+  return c.join('');
 }
 // 传给 app 的文件叫什么：照原名，去掉目录符号和开头的点；太长（设备上最多 200 字节）就截文件名、留扩展名。
 function uploadName(n) {
   n = n.replace(/[\/\\\x00-\x1f]/g, '_').replace(/[.]{2,}/g, '.').replace(/^[.]+/, '') || 'file';
-  const bytes = t => new TextEncoder().encode(t).length;
+  const bytes = s => new TextEncoder().encode(s).length;
   const dot = n.lastIndexOf('.');
   let base = dot > 0 ? n.slice(0, dot) : n;
   const ext = dot > 0 ? n.slice(dot) : '';
@@ -319,152 +1307,266 @@ function sendFile(url, file, onPct) {
     const x = new XMLHttpRequest();
     x.open('POST', url);
     x.upload.onprogress = e => { if (e.lengthComputable) onPct(Math.floor(e.loaded * 100 / e.total)); };
-    x.onload = () => { try { const j = JSON.parse(x.responseText); done(j.ok ? j : {ok: false, error: j.error || x.status}); } catch (e) { done({ok: false, error: '设备回的看不懂（' + x.status + '）'}); } };
-    x.onerror = () => done({ok: false, error: '连接断了（文件太大、设备放不下、或者设备不收这种文件时也会这样）'});
+    x.onload = () => { try { const j = JSON.parse(x.responseText); done(j.ok ? j : {ok: false, error: j.error || x.status}); } catch (e) { done({ok: false, error: t('badReply', x.status)}); } };
+    x.onerror = () => done({ok: false, error: t('connLost')});
     x.send(file);
   });
 }
 async function loadApps() {
   const list = await api('/api/apps');
-  if (!list.length) { $('#apps').innerHTML = '<div class="hint">一个 app 都没装</div>'; return; }
-  $('#apps').innerHTML = list.map(a => `<div class="setrow"><b>${esc(a.title)}</b> <span class="meta">${esc(a.name)} v${esc(a.version)} · ${a.factory ? '出厂' : '后装'} · ${a.running ? '<span class="tag on">在跑</span>' : '<span class="tag off">没跑</span>'} · ${a.network ? '有网' : '无网'}${a.location ? ' · 知道家在哪' : ''}${a.mic ? ' · 能录音' : ''}${a.call ? ' · 能打电话' : ''}${a.listen ? ' · 在局域网上等别人连进来' : ''}${a.events.length ? ' · 收 ' + a.events.join('、') : ''}${a.agents.length ? ' · 人格 ' + a.agents.join('、') : ''}</span>${a.running && (a.files || []).length ? `<button data-up="${esc(a.name)}" data-types="${esc(a.files.join(','))}">传文件（${esc(a.files.join('、'))}）</button>` : ''}${a.factory ? '' : `<button data-un="${esc(a.name)}">卸</button>`}</div><div class="hint">${esc(a.description)}</div>`).join('');
+  $('#appsCount').textContent = list.length || '';
+  if (!list.length) { $('#apps').innerHTML = `<div class="empty">${esc(t('appsNone'))}</div>`; return; }
+  $('#apps').innerHTML = list.map(a => `<div class="r"><div class="main">
+      <div class="ttl">${esc(appTitle(a))} <span class="hint mono" style="font-weight:400">${esc(a.name)}${a.version ? ' · v' + esc(a.version) : ''}</span></div>
+      ${a.description ? `<div class="sub">${esc(a.description)}</div>` : ''}
+      <div class="chips"><span class="chip ${a.running ? 'ok' : 'bad'}"><span class="dot"></span>${a.running ? t('running') : t('stopped')}</span>${a.factory === undefined ? '' : `<span class="chip">${a.factory ? t('factory') : t('added')}</span>`}${a.factory === undefined ? '' : caps(a)}</div>
+    </div><div class="acts">
+      ${a.running && (a.files || []).length ? `<button class="btn sm" data-up="${esc(a.name)}" data-types="${esc(a.files.join(','))}">${esc(t('upload', a.files.join(', ')))}</button>` : ''}
+      ${a.factory === false ? `<button class="btn sm danger" data-un="${esc(a.name)}" data-title="${esc(appTitle(a))}">${t('uninstall')}</button>` : ''}
+    </div></div>`).join('');
   // 传文件给 app（ADR 0028、0061）：只有清单写了 files 的 app 有这个按钮，只能选它收的那几种。
-  // 文件边传边写进它的数据目录，叫 in-<文件名>，传完它收到 file 事件。名字照原样（可以是中文），一次可以选几个。
+  // 文件边传边写进它的数据目录，传完它收到 file 事件。名字照原样（可以是中文），一次可以选几个。
   $('#apps').querySelectorAll('[data-up]').forEach(b => b.onclick = () => {
     const label = b.textContent;
     const pick = document.createElement('input');
     pick.type = 'file'; pick.multiple = true;
-    pick.accept = b.dataset.types.split(',').map(t => '.' + t).join(',');
+    pick.accept = b.dataset.types.split(',').map(x => '.' + x).join(',');
     pick.onchange = async () => {
       let ok = 0, bad = [], i = 0;
       b.disabled = true;
       for (const f of pick.files) {
         i++;
-        const name = uploadName(f.name);
-        const r = await sendFile('/api/apps/file?app=' + encodeURIComponent(b.dataset.up) + '&name=' + encodeURIComponent(name), f,
-          pct => b.textContent = '在传 ' + i + '/' + pick.files.length + ' · ' + pct + '%');
-        if (r.ok) ok++; else bad.push(f.name + '：' + r.error);
+        const r = await sendFile('/api/apps/file?app=' + encodeURIComponent(b.dataset.up) + '&name=' + encodeURIComponent(uploadName(f.name)), f,
+          pct => b.textContent = t('uploading', i, pick.files.length, pct));
+        if (r.ok) ok++; else bad.push(f.name + ': ' + r.error);
       }
-      b.disabled = false;
-      b.textContent = '传了 ' + ok + ' 个' + (bad.length ? '，' + bad.length + ' 个没传上' : '');
-      setTimeout(() => b.textContent = label, 8000);
-      if (bad.length) alert(bad.join('\n'));
+      b.disabled = false; b.textContent = label;
+      toast(t('uploaded', ok, bad.length) + (bad.length ? '\n' + bad.join('\n') : ''), bad.length > 0);
     };
     pick.click();
   });
   $('#apps').querySelectorAll('[data-un]').forEach(b => b.onclick = async () => {
-    if (!confirm('卸掉 ' + b.dataset.un + '？下次开机就没它了。')) return;
+    if (!confirm(t('uninstallAsk', b.dataset.title))) return;
     const r = await api('/api/apps/uninstall', {name: b.dataset.un});
-    if (!r.ok) alert(r.error); loadApps();
+    if (!r.ok) toast(r.error, true); loadApps(); loadState();
   });
 }
 $('#appStageBtn').onclick = async () => {
   const url = $('#appUrl').value.trim(); if (!url) return;
-  $('#appStage').hidden = false; $('#appStage').innerHTML = '<div class="meta">在拿包…</div>';
+  const box = $('#appStage'); box.hidden = false; box.innerHTML = `<div class="hint">${esc(t('fetching'))}</div>`;
   const r = await api('/api/apps/stage', {url});
-  if (!r.ok) { $('#appStage').innerHTML = '<div class="meta">没拿到：' + esc(r.error) + '</div>'; return; }
+  if (!r.ok) { box.innerHTML = `<div class="err">${esc(t('fetchFail', r.error))}</div>`; return; }
   const a = r.app;
-  $('#appStage').innerHTML = `<h3>${esc(a.title)} <span class="meta">${esc(a.name)} v${esc(a.version)}</span></h3><div class="meta">${esc(a.description)}</div>` +
-    `<div class="meta">它要：${a.network ? '联网' : '不联网'}${a.location ? '；知道家在哪' : ''}${a.mic ? '；录一段话（你点了它的按钮才录）' : ''}${a.call ? '；打电话（你点了它的按钮才打、才接）' : ''}${a.listen ? '；在局域网上等别人连进来（端口 ' + a.listen + '）' : ''}${a.events.length ? '；收系统事件 ' + a.events.join('、') : ''}${a.agents.length ? '；带人格 ' + a.agents.join('、') : ''}</div>` +
-    (a.layouts.length ? `<label class="meta"><input type="checkbox" id="appLayout"${r.home_generic ? ' checked' : ''}> 家用它的版面（${esc(a.layouts[0].name || '它自带的')}）；不勾就保持现在的家</label>` : '') +
-    `<div class="row"><button id="appOk">装上</button><button id="appNo">不装</button></div>`;
+  const want = [a.network ? t('wantNet') : t('wantNoNet'), a.location && t('wantLoc'), a.mic && t('wantMic'), a.call && t('wantCall'), a.mcu && t('wantMcu'), a.body && t('wantBody'),
+    a.listen && t('wantListen', a.listen), (a.events || []).length && t('wantEvents', a.events.join(', ')), (a.agents || []).length && t('wantAgents', a.agents.join(', '))].filter(Boolean);
+  box.innerHTML = `<div class="panel" style="margin:0;box-shadow:none;background:var(--sunk)"><div class="panel-b">
+      <div class="ttl" style="font-weight:600;font-size:15px">${esc(appTitle(a))} <span class="hint mono" style="font-weight:400">${esc(a.name)} · v${esc(a.version)}</span></div>
+      <div class="hint" style="margin:4px 0 10px">${esc(a.description)}</div>
+      <div>${esc(t('wants'))}${want.map(esc).join(LANG === 'en' ? ', ' : '；')}</div>
+      ${(a.layouts || []).length ? `<label class="line" style="margin-top:10px;align-items:flex-start"><input type="checkbox" id="appLayout"${r.home_generic ? ' checked' : ''} style="width:auto;margin-top:4px"><span>${esc(t('useLayout', a.layouts[0].name || t('layoutOwn')))}</span></label>` : ''}
+      <div class="line" style="margin-top:14px"><button class="btn primary" id="appOk">${esc(t('installOk'))}</button><button class="btn ghost" id="appNo">${esc(t('installNo'))}</button></div>
+    </div></div>`;
   $('#appOk').onclick = async () => {
     const body = {stage: r.stage};
     if ($('#appLayout')) body.use_layout = $('#appLayout').checked;
     const x = await api('/api/apps/install', body);
-    $('#appStage').innerHTML = x.ok ? '<div class="meta">装好了，现在就能用。</div>' : '<div class="meta">没装成：' + esc(x.error) + '</div>'; loadApps();
+    box.innerHTML = x.ok ? `<div class="hint" style="color:var(--ok)">${esc(t('installed'))}</div>` : `<div class="err">${esc(t('installFail', x.error))}</div>`;
+    if (x.ok) $('#appUrl').value = '';
+    loadApps(); loadSettings(); loadState();
   };
-  $('#appNo').onclick = async () => { await api('/api/apps/install', {stage: r.stage, cancel: true}); $('#appStage').hidden = true; };
+  $('#appNo').onclick = async () => { await api('/api/apps/install', {stage: r.stage, cancel: true}); box.hidden = true; };
 };
+$('#appUrl').addEventListener('keydown', e => { if (e.key === 'Enter') $('#appStageBtn').click(); });
+
 async function loadSettings() {
   const groups = await api('/api/settings');
-  if (!groups.length) return;
-  $('#settings').innerHTML = groups.map((g, gi) => `<div class="setgrp"><h3>${esc(g.capability)}</h3><div class="meta">${esc(g.description)}</div>` +
+  if (!groups.length) { $('#settings').innerHTML = `<div class="hint">${esc(t('settingsNone'))}</div>`; return; }
+  $('#settings').innerHTML = groups.map((g, gi) => `<div style="${gi ? 'margin-top:18px;padding-top:16px;border-top:1px solid var(--line)' : ''}"><div class="ttl" style="font-weight:600">${esc(g.capability)}</div>${g.description ? `<div class="hint">${esc(g.description)}</div>` : ''}` +
     g.items.map((it, ii) => {
       const id = `set_${gi}_${ii}`;
       let input;
-      if (it.kind === 'choice') input = `<select id="${id}">${it.choices.map(c => `<option value="${esc(c)}"${it.value === c ? ' selected' : ''}>${c === '' ? '（自动）' : esc(c)}</option>`).join('')}</select>`;
-      else if (it.kind === 'secret') input = `<input id="${id}" type="password" autocomplete="off" placeholder="${it.set ? '已设好（留空不改）' : esc(it.hint || '')}">`;
+      if (it.kind === 'choice') input = `<select id="${id}">${it.choices.map(c => `<option value="${esc(c)}"${it.value === c ? ' selected' : ''}>${c === '' ? esc(t('auto')) : esc(c)}</option>`).join('')}</select>`;
+      else if (it.kind === 'secret') input = `<input id="${id}" type="password" autocomplete="off" placeholder="${it.set ? esc(t('secretSet')) : esc(it.hint || '')}">`;
       else input = `<input id="${id}" type="text" value="${esc(it.value || '')}" placeholder="${esc(it.hint || '')}">`;
-      return `<div class="setrow"><label title="${esc(it.hint || '')}">${esc(it.label)}</label>${input}<button data-set="${id}" data-proc="${esc(g.process)}" data-key="${esc(it.key)}" data-kind="${it.kind}">保存</button><span class="hint" id="${id}_h"></span></div>`;
+      return `<div class="setrow"><label for="${id}" title="${esc(it.hint || '')}">${esc(it.label)}</label>${input}<button class="btn sm" data-set="${id}" data-proc="${esc(g.process)}" data-key="${esc(it.key)}" data-kind="${esc(it.kind)}">${esc(t('save'))}</button></div>`;
     }).join('') + '</div>').join('');
   $('#settings').querySelectorAll('[data-set]').forEach(b => b.onclick = async () => {
     const inp = $('#' + b.dataset.set); const value = inp.value;
     if (b.dataset.kind === 'secret' && !value) return;
     const r = await api('/api/settings', {process: b.dataset.proc, key: b.dataset.key, value});
     if (b.dataset.kind === 'secret') inp.value = '';
-    $('#' + b.dataset.set + '_h').textContent = r.ok ? ('存好了' + (r.restart ? '，重启设备后生效' : '')) : ('没存成：' + r.error);
-    if (r.ok && b.dataset.kind === 'secret') inp.placeholder = '已设好（留空不改）';
+    if (r.ok) toast(r.restart ? t('savedRestart') : t('saved')); else toast(t('saveFail', r.error), true);
+    if (r.ok && b.dataset.kind === 'secret') inp.placeholder = t('secretSet');
   });
 }
 
+// 授权
+let grantsCache = [];
+async function loadGrants() { grantsCache = await api('/api/grants'); drawGrants(); }
+function drawGrants() {
+  const all = $('#grantsAll').checked;
+  const live = x => !x.revoked && (x.standing || !x.used);
+  const rows = grantsCache.filter(x => all || live(x)).slice().reverse();
+  $('#grants tbody').innerHTML = rows.map(x => {
+    const kind = x.revoked ? `<span class="chip bad">${t('gRevoked')}</span>` : x.standing ? `<span class="chip ok">${t('gStanding')}</span>` : x.used ? `<span class="chip">${t('gUsed')}</span>` : `<span class="chip accent">${t('gOnce')}</span>`;
+    return `<tr><td class="mono">${esc(x.capability)}</td><td>${esc(x.principal)}</td><td>${kind}</td><td class="hint">${esc(x.ts)}</td><td style="text-align:right">${live(x) ? `<button class="btn sm danger" data-revoke="${x.id}">${t('revoke')}</button>` : ''}</td></tr>`;
+  }).join('') || `<tr><td colspan="5" class="empty">${esc(grantsCache.length ? t('grantsNoneActive') : t('grantsNone'))}</td></tr>`;
+  $('#grants').querySelectorAll('[data-revoke]').forEach(b => b.onclick = async () => { await api('/api/grants/revoke', {id: +b.dataset.revoke}); loadGrants(); });
+}
+$('#grantsAll').onchange = drawGrants;
+
+// 记忆
+async function loadFacts() {
+  const f = await api('/api/facts');
+  const who = s => s.startsWith('user:') ? t('fromYou') : s.startsWith('agent:') ? t('fromAgent', s.slice(6)) : s;
+  $('#facts').innerHTML = f.map(x => `<div class="r"><div class="main"><div>${esc(x.statement)}</div>
+      <div class="chips"><span class="chip">${esc(who(x.source))}</span>${x.kind === 'dated' ? `<span class="chip warn">${esc(t('dated'))}${x.valid_until ? ' · ' + esc(t('until', x.valid_until)) : ''}</span>` : `<span class="chip accent">${esc(t('resident'))}</span>`}${x.topic ? `<span class="chip">${esc(x.topic)}</span>` : ''}${x.scope && x.scope !== 'shared' ? `<span class="chip">${esc(t('onlyFor', x.scope.replace(/^agent:/, '')))}</span>` : ''}<span class="hint" style="align-self:center">${esc(x.ts)}</span></div>
+    </div><div class="acts"><button class="btn sm ghost" data-forget="${x.id}">${esc(t('forget'))}</button></div></div>`).join('') || `<div class="empty">${esc(t('memNone'))}</div>`;
+  $('#facts').querySelectorAll('[data-forget]').forEach(b => b.onclick = async () => { await api('/api/facts/forget', {id: +b.dataset.forget}); loadFacts(); });
+}
+
+// 所在地
 async function loadPlace() {
   const r = await api('/api/place');
-  $('#placeNow').textContent = r.place ? '家在 ' + r.place.label : '还没设';
+  $('#placeNow').textContent = r.place ? t('placeNow', r.place.label) : t('placeNone');
 }
 $('#placeBtn').onclick = async () => {
   const q = $('#placeQ').value.trim(); if (!q) return;
-  $('#placeFound').innerHTML = '<div class="hint">在搜…</div>';
+  const box = $('#placeFound');
+  box.innerHTML = `<div class="hint" style="margin-top:10px">${esc(t('searching'))}</div>`;
   const r = await api('/api/place/search', {q});
-  if (!r.ok) { $('#placeFound').innerHTML = '<div class="hint">搜不了：' + esc(r.error) + '</div>'; return; }
-  if (!r.found.length) { $('#placeFound').innerHTML = '<div class="hint">没找到，换个说法试试</div>'; return; }
-  $('#placeFound').innerHTML = r.found.map((f, i) => `<div class="setrow"><span>${esc(f.label)}</span><button data-place="${i}">就是这里</button></div>`).join('');
-  $('#placeFound').querySelectorAll('[data-place]').forEach(b => b.onclick = async () => {
+  if (!r.ok) { box.innerHTML = `<div class="err" style="margin-top:10px">${esc(t('searchFail', r.error))}</div>`; return; }
+  if (!r.found.length) { box.innerHTML = `<div class="hint" style="margin-top:10px">${esc(t('noResult'))}</div>`; return; }
+  box.innerHTML = `<div class="rows" style="margin:10px -18px -16px">` + r.found.map((f, i) => `<div class="r"><div class="main">${esc(f.label)}</div><button class="btn sm" data-place="${i}">${esc(t('pickThis'))}</button></div>`).join('') + '</div>';
+  box.querySelectorAll('[data-place]').forEach(b => b.onclick = async () => {
     const x = await api('/api/place', r.found[+b.dataset.place].place);
-    $('#placeFound').innerHTML = '<div class="hint">' + (x.ok ? '存好了' : '没存成：' + esc(x.error)) + '</div>';
+    box.innerHTML = '';
+    if (x.ok) { toast(t('saved')); $('#placeQ').value = ''; } else toast(t('saveFail', x.error), true);
     loadPlace();
   });
 };
-$('#placeQ').addEventListener('keydown', e => { if (e.key === 'Enter') $('#placeBtn').click(); });
+$('#placeQ').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.isComposing) $('#placeBtn').click(); });
 
-$('#otaBtn').onclick = async () => {
-  const url = $('#otaUrl').value.trim(); if (!url) return;
-  $('#otaHint').textContent = '升级中，别断电…'; $('#otaBtn').disabled = true;
-  const r = await api('/api/ota', {url});
-  $('#otaHint').textContent = r.ok ? r.message + '。点「重启」试新的。' : r.error;
-  $('#otaBtn').disabled = false;
-};
-$('#logBtn').onclick = async () => {
-  const l = await api('/api/syslog');
-  $('#syslogCard').hidden = false;
-  $('#syslog').textContent = '── init 和运行时 ──\n' + l.runtime + '\n\n── 内核 ──\n' + l.kernel;
-};
-let rebootArmed = 0;
-$('#haltBtn').onclick = async () => { await api('/api/halt', {}); };
-$('#resumeBtn').onclick = async () => { await api('/api/resume', {}); };
-$('#rebootBtn').onclick = async () => {
-  if (Date.now() - rebootArmed < 5000) { $('#rebootBtn').textContent = '重启中…'; await api('/api/reboot', {}); return; }
-  rebootArmed = Date.now(); $('#rebootBtn').textContent = '再点一次就重启';
-  setTimeout(() => { $('#rebootBtn').textContent = '重启'; }, 5000);
-};
-
-let es;
-function listen() {
-  if (es) es.close();
-  es = new EventSource('/api/events');
-  es.onmessage = m => {
-    const ev = JSON.parse(m.data);
-    if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
-    if (ev.t === 'acted') { loadGrants(); loadUsage(); loadFacts(); }
-  };
-  es.onerror = () => { setTimeout(listen, 3000); };
-}
-
+// 摄像头
 async function loadSense() {
   const s = await api('/api/sense');
   $('#senseBox').hidden = !s.available;
   $('#senseCam').checked = s.camera;
-  $('#senseNow').textContent = s.running ? '感知进程在跑' : '感知进程没在跑';
+  $('#senseNow').textContent = s.running ? t('camRunning') : t('camStopped');
 }
 $('#senseCam').onchange = async () => {
   const r = await api('/api/sense', {camera: $('#senseCam').checked});
-  if (!r.ok) alert(r.error);
+  if (!r.ok) toast(r.error, true);
   await loadSense();
 };
 
+// 升级
+$('#updCheck').onclick = async () => {
+  const b = $('#updCheck'), out = $('#updResult');
+  b.disabled = true; $('#updHint').textContent = t('checking'); out.hidden = true;
+  try {
+    const r = await api('/api/update');
+    $('#updHint').textContent = '';
+    out.hidden = false;
+    if (!r.ok) { out.innerHTML = `<div class="err">${esc(r.error)}</div>`; return; }
+    if (!r.newer) { out.innerHTML = `<div class="hint">${esc(t('updLatest', r.version))}</div>`; return; }
+    out.innerHTML = `<div class="ttl" style="font-weight:600">${esc(t('updNewer', r.latest))}</div>${r.notes ? `<div class="hint" style="white-space:pre-wrap;margin:6px 0 10px">${esc(r.notes)}</div>` : ''}<button class="btn primary" id="updGo">${esc(t('updInstall'))}</button>`;
+    $('#updGo').onclick = async () => {
+      $('#updGo').disabled = true; $('#updHint').textContent = t('updInstalling');
+      const x = await api('/api/update', {});
+      $('#updHint').textContent = '';
+      out.innerHTML = x.ok && x.message ? `<div style="color:var(--ok)">${esc(t('updDone', x.message))}</div>` : `<div class="err">${esc(t('updFail', x.error || '?'))}</div>`;
+    };
+  } finally { b.disabled = false; }
+};
+$('#otaBtn').onclick = async () => {
+  const url = $('#otaUrl').value.trim(); if (!url) return;
+  const h = $('#otaHint'); h.dataset.busy = '1'; h.textContent = t('updInstalling'); $('#otaBtn').disabled = true;
+  try {
+    const r = await api('/api/ota', {url});
+    h.textContent = r.ok ? t('updDone', r.message) : r.error;
+  } finally { $('#otaBtn').disabled = false; }
+};
+let rebootArmed = 0;
+$('#rebootBtn').onclick = async () => {
+  if (Date.now() - rebootArmed < 5000) { $('#rebootLbl').textContent = t('rebooting'); await api('/api/reboot', {}); return; }
+  rebootArmed = Date.now(); $('#rebootLbl').textContent = t('rebootAgain'); $('#rebootBtn').classList.add('danger');
+  setTimeout(() => { $('#rebootLbl').textContent = t('reboot'); $('#rebootBtn').classList.remove('danger'); }, 5000);
+};
+
+// 日志
+let logKind = 'runtime', logLoaded = false;
+async function loadSyslog() {
+  logLoaded = true;
+  const pre = $('#syslog'); pre.textContent = t('loading');
+  let text;
+  if (logKind === 'prev') text = await (await fetch('/api/syslog?prev=1&n=400')).text();
+  else { const l = await api('/api/syslog?n=400'); text = l[logKind]; }
+  pre.textContent = (text || '').trim() || t('logEmpty');
+  pre.scrollTop = pre.scrollHeight;
+}
+$('#logSeg').querySelectorAll('button').forEach(b => b.onclick = () => {
+  logKind = b.dataset.log;
+  $('#logSeg').querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+  loadSyslog();
+});
+$('#logBtn').onclick = loadSyslog;
+
+// 开发者：看屏、点屏、试音、快照。接口在开发者模式下才回。
+let shotUrl = null, shotTimer = null;
+async function loadShot() {
+  const r = await fetch('/api/screen');
+  const img = $('#devShot');
+  if (!r.ok) { img.hidden = true; $('#devShotHint').textContent = t('devNoScreen'); return; }
+  const blob = await r.blob();
+  if (shotUrl) URL.revokeObjectURL(shotUrl);
+  shotUrl = URL.createObjectURL(blob);
+  img.src = shotUrl; img.hidden = false; $('#devShotHint').textContent = '';
+}
+let pressAt = 0;
+$('#devShot').addEventListener('pointerdown', () => { pressAt = Date.now(); });
+$('#devShot').addEventListener('pointerup', async e => {
+  const img = e.currentTarget, r = img.getBoundingClientRect();
+  const x = Math.round((e.clientX - r.left) * img.naturalWidth / r.width), y = Math.round((e.clientY - r.top) * img.naturalHeight / r.height);
+  await api('/api/touch', {x, y, hold: Date.now() - pressAt > 600});
+  setTimeout(loadShot, 350);
+});
+$('#devShotBtn').onclick = loadShot;
+$('#devAuto').onchange = () => { clearInterval(shotTimer); if ($('#devAuto').checked) shotTimer = setInterval(() => { if (!$('#v-dev').hidden) loadShot(); }, 2000); };
+$('#beepBtn').onclick = async () => { const r = await api('/api/beep', {}); toast(r.ok ? t('done') : r.error, !r.ok); };
+async function loadSnap() { $('#snap').textContent = await (await fetch('/api/debug')).text(); }
+$('#snapBtn').onclick = loadSnap;
+
+// 事件流：断了三秒后重连，重连上了把错过的补上。
+let es, dropped = false;
+function listen() {
+  if (es) es.close();
+  es = new EventSource('/api/events');
+  es.onopen = () => { $('#conn').hidden = true; if (dropped) { dropped = false; loadState().catch(() => {}); loadLog().catch(() => {}); } };
+  es.onmessage = m => {
+    const ev = JSON.parse(m.data);
+    if (ev.t === 'ring') setRing(ev.s); else logLine(ev);
+    if (ev.t === 'halt') showHalted(true);
+    if (ev.t === 'resume') showHalted(false);
+    if (ev.t === 'acted') { loadGrants(); loadUsage(); loadFacts(); }
+  };
+  es.onerror = () => { es.close(); dropped = true; if (paired) $('#conn').hidden = false; setTimeout(listen, 3000); };
+}
+
+function reloadAll() {
+  [loadUsage, loadApps, loadPlace, loadSettings, loadSense, loadLog, loadGrants, loadFacts].forEach(f => f().catch(() => {}));
+}
+// 状态十五秒取一次：灯环以外的（开机多久、网络、屏上换的语言）跟着变。
+let polling = false;
 async function boot() {
-  try { await loadState(); await loadUsage(); await loadApps(); await loadPlace(); await loadSettings(); await loadSense(); await loadLog(); await loadGrants(); await loadFacts(); listen(); }
-  catch (e) { /* 401 已经弹了配对框 */ }
+  applyText();
+  try {
+    await loadState();
+    route();
+    reloadAll();
+    listen();
+    if (!polling) { polling = true; setInterval(() => { if (!document.hidden && paired) loadState().catch(() => {}); }, 15000); }
+  } catch (e) { /* 401 已经弹了配对框 */ }
 }
 boot();
 </script>

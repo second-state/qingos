@@ -2006,3 +2006,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - Anthropic 的第二个缓存点标在最后一条消息上，跟着回合往后挪。一个回合走好几步时，下一步从缓存读前面几步。真模型调用验过接口收。
 - 记录里每次调模型的那行多记 `stop`（为什么停）、`out`、`cached`、`ms`。每个调用的结果行多记 `ms`（含等人按键）。
 - 验了：cargo test、clippy、两个 lint、demo-day。没验：真设备上缓存实际读了多少。
+
+## 2026-12-06 出货镜像里的 busybox 换成 Toybox 和 mksh
+
+- 原因是许可证（ADR 0069，dragon 定）：工具盘、开发盘、kindlepw1 的第一段引导都随设备出货，busybox 是 GPLv2。Toybox 是 0BSD。
+- `sh` 用 mksh，不用 toysh。toysh 0.8.15 没有 `read`、`getopts`，`set` 不认 `--` 和 `-e`，工作区的 `tar_app` 一跑就错。Android 也是 Toybox 加 mksh。
+  mksh 是 MirOS 许可证，版权声明随镜像放在 `/tools/share/licenses/mksh`。
+- `image/get-tools.sh` 用 zig 的 musl-cc 静态编，四个架构（x86_64、arm64、riscv64、armv7）。开发盘和 kindlepw1 都用这一份。strace 也改成 musl。
+- QEMU 里挂过一次：设备没有 `/etc/passwd`，Toybox 的 `id` 查不到用户就退出。补了 Toybox（`image/toybox/`），查不到时印数字。
+- 给模型看的描述改成 Toybox 和 mksh。`ps aux` 在 Toybox 上报错，qdb.run 的描述提一句写 `ps -ef`。
+- 验了：cargo test、clippy、boundary-lint、demo-day；workspace-test 在 arm64 和 riscv64 都全过（含 `/sh` 和 `exit`）；arm64 的 qdb-test。
+  language-lint 这次加的都清了，HEAD 原有的还剩 178 处。
+- `ARCH=riscv64 image/smoke.sh` 没全过：开机、网络、进程、日志、关机都对；app、MCU、屏、触摸那些项挂了。
+  机型 musepi 没有 app（11-21 起 `apps = []`）、没有 MCU、没有屏，云端会话也取不到字体。挂的项和工具盘无关。smoke.sh 该按机型跳过这些项，还没改。
+- 没验：真模型（云端会话没有 key，要在 Mac 上跑 `scripts/agent-check.sh anthropic`）、wifi-reconnect-test（取不到 hostapd）、kindlepw1 真机。

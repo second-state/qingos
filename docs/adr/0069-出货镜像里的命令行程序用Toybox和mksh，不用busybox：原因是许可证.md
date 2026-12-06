@@ -33,6 +33,8 @@
   没有 `read`、`getopts`；`set` 只认 `-B -C -x -u -o`，不认 `--` 和 `-e`；`trap ... EXIT` 不跑；没有数组。
   工作区的 `tar_app` 用 `set --`，模型常写 `while read`、`set -e`。用 toysh，这些都失败。
 - **选 mksh。** Android 就是 Toybox 加 mksh。mksh 有 POSIX sh 的全部内建命令，`workspace.rs` 里的七段脚本在它上面都对。
+- **补了 Toybox 一处。** 设备没有 `/etc/passwd`。Toybox 的 `id`、`whoami` 查不到用户就报错退出，busybox 印数字。
+  模型常跑这两个，所以照 busybox 改：查不到时把数字当名字。补丁在 `image/toybox/`，`get-tools.sh` 编之前打上。
 - **源码用 git 取，核对提交号。** landley.net 和 mirbsd.org 的源码包在云端会话里取不到。GitHub 上的 git 取得到。
 - **板子 musepipro 的 usbboot 不换。** `usbboot.sh` 送的 initramfs（`image/out/usbboot-test/`）是开发机上手做的救急盘。它不在仓库里，也不出货。
 - **kindlepw1 的 `kexec/boot.sh`、`kexec/auto.sh` 不换。** 它们在出厂系统里跑，用 Kindle 出厂自带的 busybox。那份不是我们分发的。

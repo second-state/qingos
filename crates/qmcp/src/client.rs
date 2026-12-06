@@ -349,6 +349,8 @@ impl McpProcess {
             let wanted = spec.events.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
+                // 在不在听（ADR 0072）：灯环进出「在听」时各报一次。
+                let mut listening = false;
                 loop {
                     let ev = match rx.recv().await {
                         Ok(ev) => ev,
@@ -356,6 +358,10 @@ impl McpProcess {
                         Err(_) => break,
                     };
                     let p = match &ev {
+                        Event::Ring(r) if wanted.iter().any(|w| w == "listen") => match listen_edge(&mut listening, r) {
+                            Some(on) => json!({ "kind": "listen", "on": on }),
+                            None => continue,
+                        },
                         Event::Tick(at) if wanted.iter().any(|w| w == "tick") => {
                             json!({ "kind": "tick", "at": at })
                         }
@@ -854,5 +860,29 @@ mod tests {
         assert!(Upload::begin(&app, "x.bin", u64::MAX / 2).is_err(), "放不下的在收之前就说");
         assert_eq!(put_upload(&app, "small.txt", b"hi").unwrap(), ("in-small.txt".to_string(), 2));
         std::fs::remove_dir_all(&dir).ok();
+    }
+}
+
+/// 灯环换了状态：进了「在听」回 Some(true)，出了回 Some(false)，没跨过回 None（ADR 0072 的 listen 事件）。
+fn listen_edge(listening: &mut bool, ring: &qcore::RingState) -> Option<bool> {
+    let on = *ring == qcore::RingState::Listening;
+    (on != *listening).then(|| {
+        *listening = on;
+        on
+    })
+}
+
+#[cfg(test)]
+mod listen_tests {
+    use qcore::RingState;
+
+    #[test]
+    fn listen_reports_only_edges() {
+        let mut l = false;
+        let seen: Vec<_> = [RingState::Idle, RingState::Listening, RingState::Listening, RingState::Thinking, RingState::Idle, RingState::Listening]
+            .iter()
+            .map(|r| super::listen_edge(&mut l, r))
+            .collect();
+        assert_eq!(seen, [None, Some(true), None, Some(false), None, Some(true)]);
     }
 }

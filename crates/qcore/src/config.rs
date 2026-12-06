@@ -230,7 +230,7 @@ pub struct AppSection {
     pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
-    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
+    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0072）。
     pub events: Vec<String>,
     /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
     /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
@@ -341,9 +341,9 @@ impl AppManifest {
             }
         }
         for e in &a.events {
-            if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
+            if !["tick", "near", "notice", "mute", "listen"].contains(&e.as_str()) {
                 anyhow::bail!(
-                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute）",
+                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen）",
                     path.display()
                 );
             }

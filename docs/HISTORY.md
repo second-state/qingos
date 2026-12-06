@@ -2078,6 +2078,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 产品配置 `[audio.listen_sound] app` 指定一个镜像里带的 app。它调 `qapp::host::listen_sound(&wav)` 交一段，最长 1.5 秒。交空的换回叮。
 - 运行时存进设置 `audio.listen_sound`，开机交给音频进程（`--listen-sound`），换的时候发 `listen_sound` 命令。音频进程在原来叮的位置放它。
 - 不让 app 自己看到「在听」再叫：晚 100 到 300 ms，还会录进这句。
-- qingos-sdk 加了 `host::listen_sound`（second-state/qingos-sdk#13），Cargo.lock 跟到 af6b9d8。
+- qingos-sdk 加了 `host::listen_sound`（second-state/qingos-sdk#13）和 `Event::Listen`（#14），Cargo.lock 跟到 6b57a80。
+- app 订阅 `listen` 收到开始听、听完了（跟着灯环进出「在听」）。原来让 app 读 `canvas_state`，那只给画布 app，糯糯这种整屏页 app 读不到，产品会话试出来的。
+- 产品会话用糯糯 app 在 QEMU 里验过：app 交上了，音频进程换上了（0.38 秒）。
 - 合了 #266、#274、#275、#247，关了 #258、#185。
 - 验了：cargo test（三个新测试）、clippy、boundary-lint、demo-day。没验：真 app 从头走一遍、板子上听。

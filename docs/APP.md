@@ -57,6 +57,7 @@ files       = []                  # 收人传来的哪几种文件：扩展名�
 #   near    有人走近 / 走开
 #   notice  外设报的事
 #   mute    静音开关
+#   listen  设备开始听人说话 / 听完了（按键、唤醒词都算，ADR 0072）
 events = ["tick"]
 pushes_per_hour = 6               # 主动推卡的上限，超了系统只画不念
 

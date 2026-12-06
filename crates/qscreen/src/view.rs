@@ -2803,6 +2803,7 @@ struct SlotStyle<'a> {
     label: Option<&'a str>,
     icon: Option<&'a str>,
     rows: Option<usize>,
+    go: Option<&'a str>,
     /// 叠在照片上：字亮，框半透明。
     light: bool,
 }
@@ -2974,7 +2975,10 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
         Look::Button => {
             let Slot::Card { app, ref_ } = slot else { return hole() };
             let text = st.label.map(str::to_string).or_else(|| pinned_of(slot, v).and_then(|p| p.card.title().map(str::to_string))).unwrap_or_else(|| ref_.clone());
-            let id = b.id(Act::Open { app: app.clone(), ref_: ref_.clone() });
+            let id = b.id(match st.go {
+                Some(addr) => Act::Go(addr.to_string()),
+                None => Act::Open { app: app.clone(), ref_: ref_.clone() },
+            });
             El::boxed(
                 button_surface,
                 radius(),
@@ -3089,13 +3093,13 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
         }
     };
     match n {
-        Node::Slot { slot, big, look, scale, tint, color, label, icon, rows, .. } => {
+        Node::Slot { slot, big, look, scale, tint, color, label, icon, rows, go, .. } => {
             let i = slot.wrapping_sub(1);
             if *look == Look::Card && *scale == 1.0 && tint.is_none() && color.is_none() && rows.is_none() {
                 return one(i, *big, c, b);
             }
             let Some(s) = c.slots.get(i) else { return hole() };
-            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), icon: icon.as_deref(), rows: *rows, light };
+            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), icon: icon.as_deref(), rows: *rows, go: go.as_deref(), light };
             styled_slot(s, c, b, &st)
         }
         Node::Text { text, scale, .. } => El::text(text.clone(), TextStyle::new(fs_body() * scale, if light { hi().with_alpha(220) } else { ink2() }).leading(1.2).lines(1)),
@@ -6701,6 +6705,31 @@ mod tests {
             v.asleep = true;
             frame(&mut v, &mut q, "20:14", "");
             q.save_png(&format!("{dir}/{name}-asleep.png")).unwrap();
+        }
+        // app 的页（`QING_PAGES`：几个页的 JSON 文件）：照产品的主题画，存成 <名字>-page-<n>.png。
+        // 横屏、深色照配置；`QING_LCD=1` 不垫电子纸的主题（彩屏的产品）。
+        let pages_env = std::env::var("QING_PAGES").unwrap_or_default();
+        if !pages_env.is_empty() {
+            let lcd = std::env::var("QING_LCD").is_ok();
+            let base = if lcd { vec![] } else { crate::epaper::theme() };
+            let t2 = Themes::from_pairs(&base.into_iter().chain(cfg.screen.theme.pairs()).collect::<Vec<_>>(), 12.0);
+            qui::theme::set(if t2.appearance == Appearance::Dark { t2.dark } else { t2.light });
+            for (n, f) in pages_env.split(',').filter(|f| !f.is_empty()).enumerate() {
+                let page: qcore::page::Page = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+                let mut vp = v.clone();
+                vp.fore = Some((page.from.clone(), page.ref_.clone()));
+                vp.pages.push(page);
+                let bus = Bus::new();
+                for _ in 0..4 {
+                    let tree = build(&vp, "20:14", "", &PageData::default(), Form::Desk, 0, w > h);
+                    q.render(&tree.el, None);
+                    if !pages::settle(&mut vp, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus) {
+                        break;
+                    }
+                }
+                q.save_png(&format!("{dir}/{name}-page-{n}.png")).unwrap();
+            }
+            return;
         }
         // 系统的页：设置、app、集市、连 Wi‑Fi、字和版面。
         v.asleep = false;

@@ -439,6 +439,10 @@ qapp::main!(|app| {
 - **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
 - 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
   图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
+- **任务表**（ADR 0067）：一件正在做的、分很多项的事（扫描、升级、同步）。
+  `Node::run(rows).stages(&["找设备", "看端口", "细看"], 1, 0.62).counts(vec![Count::new(23, "台设备"), Count::new(1, "严重").tone(Tone::Red)])`。
+  一行是 `RunRow::new("群晖 NAS").sub("445 5000").note("看端口 54/90").state(RunState::Doing)`；状态有等着、正在做、做完了、有问题。
+  行放不下能拖着滚；没人碰时跟着正在做的那一行。每次有变化说 `qapp::changed`，交整页（一秒一次够了）。
 - **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。
 - **输入框**（ADR 0062 第 27 条）：`Node::input("q").label("书名或作者").hint("…")`，种类用 `.kind(InputKind::Number | Password)`。
   人点它，系统出键盘。打的字留在页上，app 不收事件。这一页上的按钮调能力时，系统把每个输入框的值当参数带过去，参数名是输入框的名字。按钮自己写了的参数不盖。

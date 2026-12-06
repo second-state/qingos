@@ -22,6 +22,8 @@ fi
 test -n "${BOOT_ORDER}" || setenv BOOT_ORDER "a b"
 test -n "${BOOT_a_LEFT}" || setenv BOOT_a_LEFT 3
 test -n "${BOOT_b_LEFT}" || setenv BOOT_b_LEFT 3
+# 这台用哪份设备树。在线升级写槽前要读它（qconsole 的 ota.rs），没有就不装：所以和次数一起存。
+test -n "${FDT_FILE}" || setenv FDT_FILE qing-cubie-a7z.dtb
 
 setenv qing_slot
 for s in ${BOOT_ORDER}; do
@@ -47,7 +49,7 @@ if test -z "${qing_slot}"; then
 fi
 
 echo "qing: 起槽 ${qing_slot}（BOOT_ORDER=${BOOT_ORDER} a 剩 ${BOOT_a_LEFT} b 剩 ${BOOT_b_LEFT}）"
-env export -c ${qing_env} BOOT_ORDER BOOT_a_LEFT BOOT_b_LEFT
+env export -c ${qing_env} BOOT_ORDER BOOT_a_LEFT BOOT_b_LEFT FDT_FILE
 # 2018.07 的 env export -c 不看 -s：CRC 盖满厂商编译时的 CONFIG_ENV_SIZE。读回去试出这个大小，文件就写这么大。
 setenv qing_env_size
 for n in 0x10000 0x20000 0x40000; do
@@ -62,7 +64,7 @@ setenv bootargs "console=ttyS0,115200 earlycon init=/init panic=5 qing.slot=${qi
 load ${devtype} ${devnum}:${distro_bootpart} 0x40200000 /${qing_slot}/Image
 load ${devtype} ${devnum}:${distro_bootpart} 0x4a000000 /${qing_slot}/initramfs.cpio.gz
 setenv qing_initrd_size ${filesize}
-load ${devtype} ${devnum}:${distro_bootpart} 0x46000000 /${qing_slot}/qing-cubie-a7z.dtb
+load ${devtype} ${devnum}:${distro_bootpart} 0x46000000 /${qing_slot}/${FDT_FILE}
 booti 0x40200000 0x4a000000:${qing_initrd_size} 0x46000000
 
 # 走到这里是这个槽的文件缺了或者坏了：重启，下次用掉的次数已经存了，用完就换另一个槽。

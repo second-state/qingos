@@ -1977,6 +1977,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 麦克风改走 USB（dragon 定，XVF3800 的 6 声道固件）。USBC2 当 USB 2.0 主机：挑了邮件列表上 USB 3.0 那组里的 8 个补丁和电源域节点，不要 combophy。
   音频进程的采集多试 4、6、8 个声道；`[audio] capture_channel` 只取一路给识别，不写是平均。
   驱动的调研在 docs/research/a733-camera-audio-2026-12-05.md（摄像头、声音、串口、USB）。
+- 麦克风又改了（产品的 ADR 0007，dragon 定「不要语音芯片」）：两个 PDM 麦克风经 ADAU7002 接排针上的 I2S0，功放 MAX98357A 也接 I2S0，回声消除在主板上用软件做。
+  - 内核：A733 的 DMA 驱动主线 7.4-rc1 收了，挑 5 个提交（0060 到 0064）；A733 I2S 的绑定取邮件列表（0065），驱动用 7.3 已有的 R329 变体。
+  - 设备树：DMA、I2S0、引脚、功放、ADAU7002、声卡。地址、中断、DRQ 取自 Allwinner 公开的 A733 用户手册 V1.00。
+    simple-audio-card 一条链路只认一个 codec，声卡用 audio-graph-card2（一个 I2S0 接两个 codec）。
+  - 没做 TI PCMD3140 的退路。它的驱动开机要读 TI 工具生成的固件文件，没有就起不来。
+  - USB 主机的补丁留着，等 I2S0 在板子上出声再定。
+- 验了：容器里编过内核、设备树、SD 卡镜像；`System.map` 里有 A733 的 DMA、sun4i-i2s、ADAU7002；反编译设备树，中断、时钟、复位的编号和手册、绑定头文件对得上。
+- 没验：板子上的一切。音频进程还没改（等台架测试）：收放同 48 kHz、两声道分开、隐私开关关着时的恒定满幅。
+- 修了一个在线升级的坑：cubiea7z 的 `boot.cmd` 只存次数，没存 `FDT_FILE`。在线升级写槽前要读它（`ota.rs`），读不到就拒绝。现在和次数一起存，设备树按它读。
+  在主线 U-Boot v2018.07（环境 64 KiB 和 128 KiB）里重跑了选槽的四种情况，都对。起因是产品问：机身盖住了 Type‑C，到用户手里只能在线升级。
 
 ## 2026-12-06 看了 openworker，补两处恢复和授权；实体键没有特别的含义
 
@@ -2033,9 +2043,26 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
   language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。
 
+## 2026-12-06 在线升级补三个洞：看门狗、次数存两份、新装的槽要取到发布清单
+
+- 起因：VibeMochi 量产用 SD 卡，身板没有 Type‑C 缺口，出厂以后只能靠在线升级。dragon 定由系统补这三个洞，排在 cubiea7z 起机之后；不依赖板子的部分先做。
+- 次数存两份（ADR 0060 第 7 条，只有 cubiea7z）：`boot.scr` 每次开机写次数，写 FAT 时断电会坏整个启动分区。
+  改成卡上分区外的两份：16 MiB 和 20 MiB，各占一个 4 MiB 的擦除单元，`QING_SEQ` 0、1、2 转着数，写旧的那份。启动分区挪到 24 MiB，分区 3 盖住这 8 MiB。
+  `qbootenv::raw` 读写同一种格式，`qbootenv::Store` 让 qinit 和 `ota.rs` 不用管存在哪。
+- 看门狗（cubiea7z）：设备树加节点（照 patchwork 15034561，A733 的和 A523 的一样，绑定是补丁 0066），内核编进驱动。
+  `boot.scr` 起内核前就开（16 秒），内核接着喂，最多替 qinit 喂 60 秒。qinit 本来就会喂。
+- 新装的槽（ADR 0069，所有板子）：从发布清单装的槽，要这次开机取到一份签名验过的清单，才记启动成功。等不到不记、不重启，重启三次退回旧槽。
+  `qconsole` 装好写 `/var/qing/update-probation`；新槽里一分钟取一次清单，取到写 `/run/qing.update-ok`；qinit 跑满 20 秒后看这两个文件。
+- 编号：ADR 0067（等级色和任务表）和 0068（实体键没有特别的含义）已经在 main 上，这一份是 0069。
+- 坑：`mk-sd.sh` 改了分区表，写启动分区的 `dd` 还写在 16 MiB，卡镜像的 FAT 是坏的。拿真的卡镜像开一次才查到，已改，测试脚本也加了这一步。
+- 坑：本机 `../.cargo/config.toml` 把 SDK 指到本地，本地 SDK 比 Cargo.lock 钉的新，qscreen 编不过。在仓库外面跑 cargo（`--manifest-path`）就照钉的编。
+- 验了：cargo test（493 个，去掉 qinit、qmotion）、clippy、两个 lint、demo-day；`boot-test/run-tests.sh`（U-Boot 2018.07，环境 64 KiB 和 128 KiB，加真的卡镜像起到内核）；
+  容器里编过内核、设备树、qinit、卡镜像，反编译设备树看了看门狗的节点，`System.map` 里有 sunxi_wdt。
+- 没验：板子上的一切（看门狗真的复位、厂商 U-Boot 跑这份 `boot.cmd`）；QEMU 里取真的发布清单、看 qinit 等它（要一个带 `[update]` 和测试公钥的镜像）。
+
 ## 2026-12-06 出货镜像里的 busybox 换成 Toybox 和 mksh
 
-- 原因是许可证（ADR 0069，dragon 定）：工具盘、开发盘、kindlepw1 的第一段引导都随设备出货，busybox 是 GPLv2。Toybox 是 0BSD。
+- 原因是许可证（ADR 0072，dragon 定）：工具盘、开发盘、kindlepw1 的第一段引导都随设备出货，busybox 是 GPLv2。Toybox 是 0BSD。
 - `sh` 用 mksh，不用 toysh。toysh 0.8.15 没有 `read`、`getopts`，`set` 不认 `--` 和 `-e`，工作区的 `tar_app` 一跑就错。Android 也是 Toybox 加 mksh。
   mksh 是 MirOS 许可证，版权声明随镜像放在 `/tools/share/licenses/mksh`。
 - `image/get-tools.sh` 用 zig 的 musl-cc 静态编，四个架构（x86_64、arm64、riscv64、armv7）。开发盘和 kindlepw1 都用这一份。strace 也改成 musl。
@@ -2046,3 +2073,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - `ARCH=riscv64 image/smoke.sh` 没全过：开机、网络、进程、日志、关机都对；app、MCU、屏、触摸那些项挂了。
   机型 musepi 没有 app（11-21 起 `apps = []`）、没有 MCU、没有屏，云端会话也取不到字体。挂的项和工具盘无关。smoke.sh 该按机型跳过这些项，还没改。
 - 没验：真模型（云端会话没有 key，要在 Mac 上跑 `scripts/agent-check.sh anthropic`）、wifi-reconnect-test（取不到 hostapd）、kindlepw1 真机。
+- 编号：写的时候 0069 是空的。合并前 main 上的在线升级先用了 0069，这一份改成 0072。

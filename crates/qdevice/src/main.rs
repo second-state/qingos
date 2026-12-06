@@ -256,6 +256,10 @@ async fn main() -> Result<()> {
         None => println!("{DIM}还没设家在哪：屏上设置 → 系统，或者控制台{RESET}"),
     }
     boot("状态盘", true);
+    // 升级以后第一次起的新槽：取到发布清单才算成功（ADR 0069）。不是新装的槽它马上就回。
+    if qconsole::release::Ident::from_cfg(&cfg.update).is_some() {
+        tokio::spawn(qconsole::release::prove_new_slot(cfg.update.clone(), store.clone()));
+    }
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
     // 人在设置里关掉的探本网段（ADR 0064 第 6 条）：app 起来之前读好。

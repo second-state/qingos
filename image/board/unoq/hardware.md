@@ -124,7 +124,7 @@
   头十分钟十五秒一次，之后十分钟一次，运行时退出、关机、重启前各一次。
   按天的日志在 `/var/qing/log/YYYY-MM-DD.log`（UTC），一分钟写一次盘，留三十天、最多 64 MB，恢复出厂时删。`board-log.sh days` 看有哪几天。debugfs 挂在 /sys/kernel/debug（看 devices_deferred）。
 - 开发者模式（docs/adr/0010）：`install.sh --try --dev`，或者设置 → 系统「开发者模式」（点两次，重启）。开着时口令是 1234，
-  串口上 `/sh` 进 shell（开发盘里的 Toybox、mksh 和 strace，挂在 /tools，ADR 0069），`exit` 回到 QingOS；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
+  串口上 `/sh` 进 shell（开发盘里的 Toybox、mksh 和 strace，挂在 /tools，ADR 0072），`exit` 回到 QingOS；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
 - 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着 QingOS，路由器断电一分钟再通电，
   串口或 `board-log.sh now net` 里该有「网断了」「重连上了」，屏上「没有网络」出现再消失。
 - 恢复出厂：设置 → 系统「恢复出厂」（点两次），或串口 `/reset 确定`。下次开机 qinit 清状态盘，固件留着（Wi‑Fi 照样起）。

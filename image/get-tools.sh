@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 工具盘（ADR 0054）：工作区里的进程能用的程序。静态编的 Toybox 和 mksh，不用 busybox（许可证，ADR 0069）。
+# 工具盘（ADR 0054）：工作区里的进程能用的程序。静态编的 Toybox 和 mksh，不用 busybox（许可证，ADR 0072）。
 # Toybox 给命令（0BSD），mksh 给 sh（MirOS 许可证，要附版权声明：放在 share/licenses/mksh）。
 # 开发盘（ADR 0010）也用这里编的这一份：image/get-devtools.sh 调它。
 # 在 qing-build 容器里跑。产品配置写了 [workspace]，image/build.sh 调它，把产物放进 initramfs 的 /tools。
@@ -42,7 +42,7 @@ fetch() {  # 目录 地址 标签 提交号
 fetch "$SRCS/toybox-$TB" https://github.com/landley/toybox "$TB" "$TB_COMMIT"
 fetch "$SRCS/mksh-$MK" https://github.com/MirBSD/mksh "mksh-$MK" "$MK_COMMIT"
 # 用 musl 静态编：容器里 zig 的 musl-cc（image/docker/musl-cc.sh）。
-# 不用 glibc：静态链进 glibc 要跟着 LGPL 走，许可证的事又回来了（ADR 0069）。
+# 不用 glibc：静态链进 glibc 要跟着 LGPL 走，许可证的事又回来了（ADR 0072）。
 # strip 用 binutils 的：容器和目标同一架构就是本机的 strip，不一样用交叉的。
 STRIP=strip; [ "$(uname -m)" = "$M" ] || STRIP=$X-strip
 # armv7 的 musl-cc 带 -mcpu=cortex_a8。只预处理（-E）时 zig 不认这个写法，toybox 和 mksh 的配置都要预处理：

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
-// QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西，加 USBC2 当 USB 主机。
+// QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西，
+// 加 USBC2 当 USB 主机，加排针上的 I2S0（两个数字麦克风和一个功放），加看门狗。
 /dts-v1/;
 
 #include "sun60i-a733-cubie-a7z.dts"
@@ -87,5 +88,153 @@
 		gpios = <&r_pio 0 2 GPIO_ACTIVE_HIGH>; /* PL2 */
 		enable-active-high;
 		vin-supply = <&reg_vcc5v0>;
+	};
+};
+
+/*
+ * 排针上的 I2S0：VibeMochi 的收音（两个 PDM 麦克风经 ADAU7002 进 DIN0）和一个 I²S 功放（MAX98357A 一类）。
+ * A7Z 出 BCLK 和 LRCK，收和放同一个时钟。MCLK（36 脚，PB4）不接：功放和转换芯片都不要。
+ *   BCLK 12 脚 PB5、LRCK 35 脚 PB6、DOUT0 40 脚 PB7、DIN0 38 脚 PB8。复用值 3（厂商 pinctrl-sun60iw2.c）。
+ * 地址、中断、DMA 请求号取自 A733 用户手册 V1.00：I2S0 在 0x02532000，中断 74（SPI 42），DRQ 3。
+ * DMA 控制器在 0x04601000，中断 143（SPI 111）。驱动是主线 7.4 收下的（补丁 0060 到 0064）。
+ * 上游的 A733 dtsi 有了这两个节点以后，这里只留引脚、声卡和 status。
+ */
+&{/soc@0} {
+	dma: dma-controller@4601000 {
+		compatible = "allwinner,sun60i-a733-dma";
+		reg = <0x04601000 0x2000>;
+		interrupts = <GIC_SPI 111 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&ccu CLK_BUS_DMA0>, <&ccu CLK_MBUS_DMA0>;
+		clock-names = "bus", "mbus";
+		dma-channels = <16>;
+		dma-requests = <64>;
+		resets = <&ccu RST_BUS_DMA0>;
+		#dma-cells = <1>;
+	};
+
+	i2s0: i2s@2532000 {
+		compatible = "allwinner,sun60i-a733-i2s",
+			     "allwinner,sun50i-r329-i2s";
+		reg = <0x02532000 0x1000>;
+		interrupts = <GIC_SPI 42 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&ccu CLK_BUS_I2SPCM0>, <&ccu CLK_I2SPCM0>;
+		clock-names = "apb", "mod";
+		resets = <&ccu RST_BUS_I2SPCM0>;
+		dmas = <&dma 3>, <&dma 3>;
+		dma-names = "rx", "tx";
+		/*
+		 * 驱动按采样率把模块时钟设成 24.576 MHz（48 kHz 一族）或 22.5792 MHz（44.1 kHz 一族）。
+		 * 24.576 MHz = PLL_AUDIO1 3072 MHz / 5 / 25；22.5792 MHz = PLL_AUDIO0_4X 90.3168 MHz / 4。先把两个 PLL 定住。
+		 */
+		assigned-clocks = <&ccu CLK_PLL_AUDIO1>, <&ccu CLK_PLL_AUDIO0_4X>;
+		assigned-clock-rates = <3072000000>, <90316800>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2s0_pins>;
+		#sound-dai-cells = <0>;
+
+		i2s0_port: port {
+			/* A7Z 当主：出 BCLK 和 LRCK。 */
+			bitclock-master;
+			frame-master;
+			format = "i2s";
+			/* 驱动要知道 MCLK 是采样率的几倍才能算分频。MCLK 不出到脚上。 */
+			mclk-fs = <256>;
+
+			i2s0_ep: endpoint {
+				remote-endpoint = <&sound_cpu_ep>;
+				/* 每个声道 32 个 BCLK：BCLK = 64 × 采样率，48 kHz 时 3.072 MHz。ADAU7002 拿它当 PDM 时钟。 */
+				dai-tdm-slot-num = <2>;
+				dai-tdm-slot-width = <32>;
+			};
+		};
+	};
+};
+
+&pio {
+	i2s0_pins: i2s0-pins {
+		pins = "PB5", "PB6", "PB7", "PB8";
+		function = "i2s0";
+		allwinner,pinmux = <3>;
+	};
+};
+
+/ {
+	/* 功放：MAX98357A 一类，不要 MCLK，没有控制线。SD_MODE 在板子上接好，不占 GPIO。 */
+	speaker_amp: audio-amplifier {
+		compatible = "maxim,max98357a";
+		#sound-dai-cells = <0>;
+
+		port {
+			amp_ep: endpoint {
+				remote-endpoint = <&sound_amp_ep>;
+			};
+		};
+	};
+
+	/*
+	 * 收音：两个 PDM 麦克风（左右声道）经 ADAU7002（PDM 转 I²S）进 DIN0。没有控制线，不用配置。
+	 * 它拿 BCLK 当 PDM 时钟，要至少 64 × 采样率；BCLK 停了它自己掉电。每个声道 20 位有效，左对齐在 32 位槽里。
+	 * IOVDD 接扩展板的 3.3 V，不写 IOVDD-supply（内核用一个假的电源）。
+	 */
+	mics: audio-codec-adau7002 {
+		compatible = "adi,adau7002";
+		#sound-dai-cells = <0>;
+
+		port {
+			mics_ep: endpoint {
+				remote-endpoint = <&sound_mics_ep>;
+			};
+		};
+	};
+
+	/*
+	 * 声卡：I2S0 一头，功放和麦克风两头（audio-graph-card2 的 Semi-Multi，CPU:Codec = 1:2）。
+	 * simple-audio-card 一条链路只认一个 codec，所以用这个。放音只走功放，收音只走麦克风。
+	 * 驱动要求收和放同一个采样率（symmetric_rate）：音频进程两头都开 48 kHz。
+	 */
+	sound {
+		compatible = "audio-graph-card2";
+		label = "mochi";
+		links = <&i2s0_port>;
+
+		multi {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			ports@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				port@0 {
+					reg = <0>;
+					sound_cpu_ep: endpoint { remote-endpoint = <&i2s0_ep>; };
+				};
+				port@1 {
+					reg = <1>;
+					sound_amp_ep: endpoint { remote-endpoint = <&amp_ep>; };
+				};
+				port@2 {
+					reg = <2>;
+					sound_mics_ep: endpoint { remote-endpoint = <&mics_ep>; };
+				};
+			};
+		};
+	};
+};
+
+/*
+ * 看门狗（ADR 0060）：系统卡死时复位整台机器，配合两个槽的退回。设备放在别人家里，没人去拔电。
+ * 上游 A733 的 dtsi 还没有这个节点。照邮件列表 patchwork 15034561（2026-11-29，绑定是补丁 0066）：
+ * A733 的看门狗和 A523 的一样，同一个地址，寄存器、钥匙、超时的写法都一样。作者在 A733 的板子上验过复位。
+ * 中断照厂商 dtsi（SPI 106）。boot.scr 起内核前已经把它开了（16 秒），驱动看到开着就接着喂，qinit 打开以后它喂。
+ */
+&{/soc@0} {
+	wdt: watchdog@2050000 {
+		compatible = "allwinner,sun60i-a733-wdt", "allwinner,sun55i-a523-wdt";
+		reg = <0x02050000 0x20>;
+		interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&hosc>, <&rtc CLK_OSC32K>;
+		clock-names = "hosc", "losc";
 	};
 };

@@ -2,7 +2,7 @@
 # 板子 kindlepw1（Kindle Paperwhite 第一代）：出一个 kexec 用的文件 boot.img。
 # boot.img = zImage（里面带第一段引导）+ 设备树。它不带 QingOS 的根文件系统。
 # 在 qing-build 容器里跑。要 gcc-arm-linux-gnueabihf、gcc-arm-linux-gnueabi、device-tree-compiler。
-# 第一段引导的命令行程序是 image/get-tools.sh 编的 Toybox 和 mksh（armv7，静态）。不用 busybox：boot.img 随产品出货（ADR 0069）。
+# 第一段引导的命令行程序是 image/get-tools.sh 编的 Toybox 和 mksh（armv7，静态）。不用 busybox：boot.img 随产品出货（ADR 0072）。
 #
 #   image/board/kindlepw1/build.sh <输出目录>
 #

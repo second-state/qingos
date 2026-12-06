@@ -52,7 +52,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **机器人**（中大型的两足、四足，不是小黄鸭）：方向在 docs/research/robot-2026-11-15.md。11-16 做了两步：
   身体接口（ADR 0049，`crates/qbody`）；运动进程（ADR 0050，`crates/qmotion`），机型写 `[motion]` 才有，qinit 起它。
   开发机上 `sim/robot/e2e.sh` 对着 MuJoCo 的 Go2 验，QEMU 里参考机型 `robot` 用 `image/robot-test.sh` 验。
-  动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要实体键。参考 app 在 `sim/robot/app`。
+  动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要人确认。参考 app 在 `sim/robot/app`。
   走路（ADR 0052）：策略在运动进程里算，产品交 ONNX 和 `[policy]`。参考的是 Helpforce 的 Go2 策略（`sim/robot/get.sh` 取）。
   产品叫 DrRobotics（名字还没定，商标要查），在私有仓库 longzhi/drrobotics：机型、机器人配置、机器人 app。
   下一步：dragon 先买开发板 Radxa ROCK 5 ITX（11-16 定，不买机器人）。到了加板子 `rock5itx`（主线内核加 `PREEMPT_RT`），量运动进程准不准时。
@@ -77,9 +77,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   在线升级补了三个洞（12-06，产品量产用 SD 卡，出厂后只能靠在线升级）：看门狗（`boot.scr` 起内核前就开）、次数存在分区外的两份（ADR 0060 第 7 条）、新装的槽要取到发布清单才记启动成功（ADR 0069，所有板子）。
   `boot.scr` 和卡的分区在线升级换不了，第一批出厂前要在板子上验过。`boot.cmd` 在 QEMU 里用 `image/board/cubiea7z/boot-test/run-tests.sh` 验。
   系统这头 12-05 加了两样：常开 app（ADR 0065，`[screen.always]`，`image/always-test.sh`）；感知进程（ADR 0066，`qsense`，配置写 `[sense]`，`image/sense-test.sh`）。
-  感知进程现在只有编的脸，还不读摄像头。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
+  感知进程现在只有编的脸，还不读摄像头。12-06 定感知统一在信号和规矩上（ADR 0070）：声音在音频进程算，身体在身体那头算。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
+  唤醒词回来了（12-06 定，ADR 0071 取代 0007）：在音频进程里本地认（tract 跑 sherpa-onnx 的模型），产品配置写 `[audio.wake]`。QEMU 里 `image/wake-test.sh` 验过，没上板。
 - **系统 agent**（ADR 0013、0053）：11-22 重新设计，写在 ADR 0053：会话只有一份记录、回合能取消、记忆分类别、Skill、产品的差别写在 agent 包里。
   六步都做了。第 1 步：截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环。第 2 步：会话记录（重启后接着说）、回合预算、压缩。第 3 步：上下文分段、agent 包的 `[context] from` 和 `[capabilities] system`、`[model] max_tokens`。
   第 4 步：记忆分类别（agent 包的 `[[topic]]`、`qing.recall`）。第 5 步：Skill（agent 包的 `skills/`、`qing.skill`）。

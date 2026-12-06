@@ -293,7 +293,7 @@ impl TextSystem {
             Family::Monospace
         } else if let Some(n) = self.roles.get(&face) {
             Family::Name(n)
-        } else if let (Font::Sans, Some(l)) = (face, self.latin) {
+        } else if let (Font::Sans, Some(l), true) = (face, self.latin, crate::theme::current().latin_inter) {
             Family::Name(l)
         } else {
             Family::SansSerif

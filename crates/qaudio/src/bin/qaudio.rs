@@ -10,8 +10,10 @@
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
 //!   {"event":"sleep"}
 //!   {"event":"barge"}                                                 设备在说话时人开口了（开了 --barge）：在放的已经停了，这句在听
+//!   {"event":"wake","word":"小糯小糯"}                                  认到唤醒词了（给了 --wake-model）：在放的已经停了，叮过了，在听
 //!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
 //!   {"event":"said","text":"..."}
+//!   {"event":"eof"}                                                   当麦克风的文件（--wav）放完了
 //!   {"event":"level","v":0.42}                                        放着话时一秒二十次：这一小段多响（0 到 1，不算音量旋钮），放完报一次 0（画布的嘴，ADR 0058）
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
 //!   {"event":"hangup","id":9,"secs":31.5}                              通话结束了（没有音箱时多一个 "heard"：对方的声音存成的文件）
@@ -34,6 +36,7 @@
 //!   {"cmd":"hangup","id":9}                  挂断
 //!   {"cmd":"mute","on":true}                 通话时静音：只停麦克风（发全零的帧），对方的声音照放
 //!   {"cmd":"hush"}                           闭嘴
+//!   {"cmd":"spot","on":false}                认不认唤醒词。静音时运行时说 false
 //!   {"cmd":"words","list":["全部停下","坐下"]}   命令词表：交给认命令词的芯片（ADR 0024；芯片还没接上，先只记日志）
 //!   {"cmd":"quit"}
 //!
@@ -44,6 +47,8 @@
 //! 说话的时候耳朵不断句：没有回声消除，别让它听见自己。
 //! 给了 `--barge`（插话，ADR 0024）：麦克风的声音先消掉回声再给耳朵，说话时也断句。设备在说话时人开口了，
 //! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
+//! 给了 `--wake-model 目录 --wake-word 名字 --wake-tokens "x iǎo n uò"`（ADR 0071）：没在听的时候一直认唤醒词，认到了和 `wake` 命令一样开始听。
+//! 声音只在这个进程里算。说话的时候不认（自己的声音会叫醒自己），开了 `--barge` 就用消过回声的声音认。`--wake-threshold` 改门限。
 //! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 //! 通话的时候：麦克风的声音消掉回声，一帧一帧发到 `--call-fd`；那里来的帧排着放。说话键不管用，来了要放的声音不放。
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
@@ -88,6 +93,11 @@ struct Args {
     call_fd: Option<i32>,
     /// 插话（ADR 0024）：说话时也听，消掉回声，人开口就停下来听。
     barge: bool,
+    /// 唤醒词（ADR 0071）：模型的目录、名字、模型认的写法、门限。
+    wake_model: Option<PathBuf>,
+    wake_word: String,
+    wake_tokens: String,
+    wake_threshold: f32,
 }
 
 fn parse_args() -> Args {
@@ -106,6 +116,10 @@ fn parse_args() -> Args {
         realtime: false,
         call_fd: None,
         barge: false,
+        wake_model: None,
+        wake_word: String::new(),
+        wake_tokens: String::new(),
+        wake_threshold: 0.25,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -124,8 +138,12 @@ fn parse_args() -> Args {
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
+            "--wake-model" => a.wake_model = it.next().map(PathBuf::from),
+            "--wake-word" => a.wake_word = it.next().unwrap_or_default(),
+            "--wake-tokens" => a.wake_tokens = it.next().unwrap_or_default(),
+            "--wake-threshold" => a.wake_threshold = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.25),
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word 名字 --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]]");
                 std::process::exit(0);
             }
             _ => {}
@@ -312,6 +330,10 @@ fn main() -> Result<()> {
     }));
 
     let chunk = (SAMPLE_RATE / 50) as usize;
+    let mut spotting = args.wake_model.clone().map(|dir| {
+        let word = qaudio::wake::Word { name: args.wake_word.clone(), tokens: args.wake_tokens.clone(), threshold: args.wake_threshold };
+        Spotting::start(dir, word, matches!(mic, Mic::File { realtime: false, .. }))
+    });
     let mut eof_sent = false;
 
     loop {
@@ -355,6 +377,11 @@ fn main() -> Result<()> {
                     }
                 }
                 Some("hush") => speaker.hush(),
+                Some("spot") => {
+                    if let Some(sp) = spotting.as_mut() {
+                        sp.on = cmd["on"].as_bool().unwrap_or(true);
+                    }
+                }
                 // 认命令词的芯片还没接上（ADR 0024）：先只记下有几个。
                 Some("words") => eprintln!("[audio] 命令词表 {} 个，还没有认命令词的芯片", cmd["list"].as_array().map_or(0, |l| l.len())),
                 // 通话时说话键不管用：不然对方的话被大脑听去。
@@ -495,6 +522,20 @@ fn main() -> Result<()> {
             }
         }
 
+        // 认到唤醒词了：和 `wake` 命令一样。认到以后这边可能已经在听、在录、在打电话了，那就不算。
+        if let Some(sp) = spotting.as_mut() {
+            while let Ok(word) = sp.found.try_recv() {
+                if !sp.on || ear.is_listening() || clip.is_some() || call.is_some() {
+                    continue;
+                }
+                eprintln!("[audio] 认到唤醒词「{word}」");
+                emit(json!({ "event": "wake", "word": word }));
+                speaker.hush();
+                speaker.send(listen_tone());
+                ear.wake();
+            }
+        }
+
         // 再喂一块音频。说话的时候不断句。
         let speaking =
             matches!(&speaker, Speaker::Alsa { busy, .. } if busy.load(Ordering::Relaxed));
@@ -509,8 +550,14 @@ fn main() -> Result<()> {
         }
         let got: Option<Vec<f32>> = match &mut mic {
             Mic::None => None,
-            // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。
-            Mic::File { pos, t0, .. } if *pos == 0 && !ear.is_listening() && clip.is_none() && call.is_none() => {
+            // 文件当麦克风：第一次按键才开始放，不然测试录音在没人听的时候就放完了。认唤醒词的时候模型载完就放。
+            Mic::File { pos, t0, .. }
+                if *pos == 0
+                    && !ear.is_listening()
+                    && clip.is_none()
+                    && call.is_none()
+                    && !spotting.as_ref().is_some_and(Spotting::loaded) =>
+            {
                 *t0 = Instant::now();
                 None
             }
@@ -556,6 +603,11 @@ fn main() -> Result<()> {
                 }
             },
         };
+        // 在录、在打电话、没有声音：不认唤醒词。
+        if let (Some(sp), true) = (spotting.as_mut(), got.is_none() || clip.is_some() || call.is_some()) {
+            sp.feed(&[], false);
+        }
+        let echo_free = barge.is_some();
         match got {
             Some(samples) if call.is_some() => {
                 let frames = lock(&line).as_mut().map(|c| c.near_in(&samples)).unwrap_or_default();
@@ -586,6 +638,10 @@ fn main() -> Result<()> {
                     }
                     None => samples,
                 };
+                // 没在听才认。说话时只认消过回声的声音。
+                if let Some(sp) = spotting.as_mut() {
+                    sp.feed(&samples, !ear.is_listening() && (!speaking || echo_free));
+                }
                 for ev in ear.push(&samples) {
                     emit(event_json(ev, &out_dir, &mut recorded, (ear.level().0, ear.level().1, threshold)));
                 }
@@ -601,6 +657,83 @@ fn main() -> Result<()> {
                 }
             }
         }
+    }
+}
+
+/// 认唤醒词的线程（ADR 0071）：模型在那里载、在那里算。主循环只递样本、收认到的词。
+struct Spotting {
+    /// 一块样本；None 是从头再来。
+    tx: mpsc::SyncSender<Option<Vec<f32>>>,
+    found: mpsc::Receiver<String>,
+    /// 模型载完了（载好了或载不了）。载完以前不递：不然开机时攒下一堆旧的声音。
+    loaded: Arc<AtomicBool>,
+    /// 运行时说的：静音时不认。
+    on: bool,
+    /// 上一块递了。停递的时候让它从头再来，前后两段声音不接在一起。
+    fed: bool,
+    /// 文件当麦克风、不按真的时间放：样本来得比算得快，等它，不扔。
+    wait: bool,
+}
+
+impl Spotting {
+    fn start(dir: PathBuf, word: qaudio::wake::Word, wait: bool) -> Spotting {
+        // 五秒的声音。满了是算不过来，扔掉新来的。等的时候只排一块：认到时文件不能已经放过去好几秒。
+        let (tx, rx) = mpsc::sync_channel::<Option<Vec<f32>>>(if wait { 1 } else { 250 });
+        let (found_tx, found) = mpsc::channel();
+        let loaded = Arc::new(AtomicBool::new(false));
+        let done = loaded.clone();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let spotter = qaudio::wake::Spotter::load(&dir, std::slice::from_ref(&word));
+            done.store(true, Ordering::Relaxed);
+            let mut s = match spotter {
+                Ok(s) => s,
+                Err(e) => {
+                    emit(json!({ "event": "error", "what": format!("唤醒词的模型载不了（{}）：{e:#}", dir.display()) }));
+                    return;
+                }
+            };
+            eprintln!("[audio] 唤醒词「{}」的模型载好了，用了 {} ms", word.name, t0.elapsed().as_millis());
+            for m in rx {
+                let Some(samples) = m else {
+                    s.reset();
+                    continue;
+                };
+                match s.push(&samples) {
+                    Ok(Some(w)) => {
+                        if found_tx.send(w).is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(e) => {
+                        emit(json!({ "event": "error", "what": format!("认唤醒词出错：{e:#}") }));
+                        s.reset();
+                    }
+                }
+            }
+        });
+        Spotting { tx, found, loaded, on: true, fed: false, wait }
+    }
+
+    fn loaded(&self) -> bool {
+        self.loaded.load(Ordering::Relaxed)
+    }
+
+    /// 递一块。`ok` 是 false：这块不该认，下回从头再来。
+    fn feed(&mut self, samples: &[f32], ok: bool) {
+        let ok = ok && self.on && self.loaded();
+        if ok {
+            let m = Some(samples.to_vec());
+            if self.wait {
+                let _ = self.tx.send(m);
+            } else {
+                let _ = self.tx.try_send(m);
+            }
+        } else if self.fed {
+            let _ = self.tx.send(None);
+        }
+        self.fed = ok;
     }
 }
 

@@ -38,6 +38,9 @@ pub struct ModelReply {
     pub usage: Usage,
     /// 回答到长度上限被截断了，或者能力的参数没拼完。这时里面的能力调用不能做（ADR 0053）。
     pub truncated: bool,
+    /// 为什么停：后端给的原样（`end_turn`、`tool_use`、`max_tokens`、`refusal`、`stop`、`length`……）。
+    /// 只记进全文记录，查毛病用。流没收到结束就断了的是空的。
+    pub stop: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -1046,6 +1049,12 @@ fn retry_after(resp: &reqwest::Response) -> Option<std::time::Duration> {
 }
 
 /// 网上连不到：连不上、没解析出地址、连上就断、等超时。不是对方回了错。
+/// 模型说提示太长、拒了：上下文撑满了。各家的说法不一样，看报错的字。
+pub fn too_long(e: &anyhow::Error) -> bool {
+    let s = format!("{e:#}").to_lowercase();
+    ["prompt is too long", "context_length_exceeded", "maximum context length", "context length", "too many tokens"].iter().any(|k| s.contains(k))
+}
+
 pub fn unreachable(e: &anyhow::Error) -> bool {
     use std::io::ErrorKind::*;
     e.chain().any(|c| {
@@ -1155,6 +1164,17 @@ pub(crate) async fn read_json(resp: reqwest::Response) -> Result<serde_json::Val
 /// 能力名 `light.set` 带点；Anthropic 和 OpenAI 的工具名只许 `[a-zA-Z0-9_-]`。出门把点换成 `__`，回来换回去。
 pub(crate) fn wire_name(name: &str) -> String {
     name.replace('.', "__")
+}
+
+/// 模型拒答了（Anthropic 的 `refusal`、OpenAI 的 `content_filter`）：话可能停在半句，调用可能只写了一半。
+/// 调用一个都不做；没话就补一句。不当截断：截断会让它重来，拒答重来也是拒。
+pub(crate) fn refused(mut r: ModelReply) -> ModelReply {
+    r.tool_calls.clear();
+    r.truncated = false;
+    if r.text.is_none() {
+        r.text = Some("这件事我不能做。".into());
+    }
+    r
 }
 
 pub(crate) fn our_name(wire: &str) -> String {

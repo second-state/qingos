@@ -32,7 +32,8 @@ CREATE TABLE IF NOT EXISTS grants (
   ts TEXT NOT NULL,
   principal TEXT NOT NULL,
   capability TEXT NOT NULL,
-  standing INTEGER NOT NULL
+  standing INTEGER NOT NULL,
+  pin TEXT NOT NULL DEFAULT ''
 );
 CREATE TABLE IF NOT EXISTS grant_uses (
   grant_id INTEGER NOT NULL,
@@ -131,6 +132,8 @@ impl Store {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
         }
         let _ = conn.execute("ALTER TABLE model_calls ADD COLUMN cached INTEGER NOT NULL DEFAULT 0", []);
+        // 老库的授权没有 `pin`：空的对不上任何能力定义，升级后各问一次。
+        let _ = conn.execute("ALTER TABLE grants ADD COLUMN pin TEXT NOT NULL DEFAULT ''", []);
         Ok(Store {
             conn: Mutex::new(conn),
         })
@@ -143,28 +146,30 @@ impl Store {
     // ---- 权限 ----
 
     /// 给某个主体一条权限。`standing` 为真是常设，否则只能用一次。
-    pub fn grant(&self, principal: &str, capability: &str, standing: bool) -> Result<i64> {
+    /// `pin` 是给的时候 app 的能力定义（守门人算）：定义变了，这条权限就不算了。
+    pub fn grant(&self, principal: &str, capability: &str, standing: bool, pin: &str) -> Result<i64> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO grants (ts, principal, capability, standing) VALUES (?1, ?2, ?3, ?4)",
-            params![now(), principal, capability, standing as i64],
+            "INSERT INTO grants (ts, principal, capability, standing, pin) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![now(), principal, capability, standing as i64, pin],
         )?;
         Ok(conn.last_insert_rowid())
     }
 
     /// 有没有可用的权限。有就返回 Some(是否常设)；一次性的会被这次用掉。
-    pub fn use_grant(&self, principal: &str, capability: &str) -> Result<Option<bool>> {
+    /// 只认 `pin` 和现在一样的：app 升级改了能力，以前的「以后都行」不再算。
+    pub fn use_grant(&self, principal: &str, capability: &str, pin: &str) -> Result<Option<bool>> {
         // 常设的授权是给整个 app 的（`agenda.*`）：允许过"联网查日程"，"几点开会"就不再问。
         let app_wide = format!("{}.*", capability.split('.').next().unwrap_or(capability));
         let conn = self.conn.lock().unwrap();
         let found: Option<(i64, bool)> = conn
             .query_row(
                 "SELECT g.id, g.standing FROM grants g
-                 WHERE g.principal = ?1 AND g.capability IN (?2, ?3)
+                 WHERE g.principal = ?1 AND g.capability IN (?2, ?3) AND g.pin = ?4
                    AND NOT EXISTS (SELECT 1 FROM grant_revocations r WHERE r.grant_id = g.id)
                    AND (g.standing = 1 OR NOT EXISTS (SELECT 1 FROM grant_uses u WHERE u.grant_id = g.id))
                  ORDER BY g.id DESC LIMIT 1",
-                params![principal, capability, app_wide],
+                params![principal, capability, app_wide, pin],
                 |r| Ok((r.get(0)?, r.get::<_, i64>(1)? != 0)),
             )
             .optional()?;
@@ -507,22 +512,16 @@ mod tests {
     #[test]
     fn one_time_grant_is_used_once_standing_is_not() {
         let s = Store::in_memory().unwrap();
-        assert_eq!(s.use_grant("agent:qing", "flight.search").unwrap(), None);
-        s.grant("agent:qing", "flight.search", false).unwrap();
-        assert_eq!(
-            s.use_grant("agent:qing", "flight.search").unwrap(),
-            Some(false)
-        );
-        assert_eq!(s.use_grant("agent:qing", "flight.search").unwrap(), None);
-        s.grant("agent:qing", "flight.search", true).unwrap();
-        assert_eq!(
-            s.use_grant("agent:qing", "flight.search").unwrap(),
-            Some(true)
-        );
-        assert_eq!(
-            s.use_grant("agent:qing", "flight.search").unwrap(),
-            Some(true)
-        );
+        let use_ = |pin: &str| s.use_grant("agent:qing", "flight.search", pin).unwrap();
+        assert_eq!(use_("v1"), None);
+        s.grant("agent:qing", "flight.search", false, "v1").unwrap();
+        assert_eq!(use_("v1"), Some(false));
+        assert_eq!(use_("v1"), None);
+        s.grant("agent:qing", "flight.*", true, "v1").unwrap();
+        assert_eq!(use_("v1"), Some(true));
+        assert_eq!(use_("v1"), Some(true));
+        // app 升级改了能力定义：常设的不算了。
+        assert_eq!(use_("v2"), None);
     }
 
     #[test]

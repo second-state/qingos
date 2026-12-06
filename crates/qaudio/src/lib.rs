@@ -6,6 +6,7 @@
 //! - [`barge`]：插话，设备说话时消掉回声，听人开口没有（ADR 0024）。
 //! - [`alsa`]：声卡，直接走内核的 ioctl。
 //! - [`wav`]：读写 WAV、重采样。测试和没有声卡的时候用。
+//! - [`wake`]：唤醒词，在本机认（docs/adr/0071）。
 //!
 //! 纯 Rust，没有模型。识别和合成由运行时的模型服务做（docs/adr/0004）。唤醒词去掉了（docs/adr/0007）。
 
@@ -14,6 +15,7 @@ pub mod barge;
 pub mod call;
 pub mod clip;
 pub mod ear;
+pub mod wake;
 pub mod wav;
 
 /// 耳朵用的采样率。

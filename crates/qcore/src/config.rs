@@ -642,6 +642,8 @@ impl Config {
 pub const SETTING_LANGUAGE: &str = "device.language";
 /// 换过的更新通道（开发者模式下「系统」页能换），盖过 `[update] channel`。
 pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
+/// 人关了摄像头（值是 `off`）：不起感知进程，摄像头的设备不开（docs/adr/0070）。没存过就是开着。
+pub const SETTING_SENSE_CAMERA: &str = "sense.camera";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
@@ -1191,8 +1193,30 @@ pub struct AudioCfg {
     pub mic: bool,
     /// 插话（ADR 0024）：设备说话时也听，消掉回声，人开口就停下来听。真房间里还没验过，先默认关。
     pub barge: bool,
+    /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
+    pub wake: Option<WakeCfg>,
     pub uid: u32,
     pub memory_mb: u64,
+}
+
+/// 唤醒词：叫什么、模型认的写法、门限、模型在哪。运行时不认它是什么词。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WakeCfg {
+    /// 词的名字，日志里用。
+    pub word: String,
+    /// 模型认的写法：模型的 tokens.txt 里的单位，用空格隔开。中文是拼音的声母和带调的韵母，比如 `x iǎo n uò`。
+    pub tokens: String,
+    /// 多有把握才算认到（0 到 1）。不写用 0.25。误唤醒多就调高。
+    pub threshold: Option<f32>,
+    /// 模型的目录：encoder.onnx、decoder.onnx、joiner.onnx、tokens.txt。
+    pub model: String,
+}
+
+impl Default for WakeCfg {
+    fn default() -> Self {
+        WakeCfg { word: String::new(), tokens: String::new(), threshold: None, model: "/usr/share/qing/wake".into() }
+    }
 }
 
 impl Default for AudioCfg {
@@ -1214,6 +1238,7 @@ impl Default for AudioCfg {
             volume: 100,
             mic: true,
             barge: false,
+            wake: None,
             uid: 1010,
             memory_mb: 64,
         }
@@ -1306,7 +1331,7 @@ pub struct ConsoleCfg {
     pub listen: String,
     /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
     pub code: String,
-    /// 网页上的三个键算不算实体键。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
+    /// 网页上的三个键算不算确认。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
 }
 
@@ -1438,11 +1463,11 @@ pub struct AlwaysCfg {
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
-/// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
+/// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、red、orange、yellow、purple、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
 /// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）；
-/// weight_text、weight_title（字重，100 到 900）。
+/// weight_text、weight_title（字重，100 到 900）；weight_big（版面的大字多粗，没写跟标题）；latin = inter / same（数字和字母用 Inter，还是用汉字那款自带的）；button = ink / accent（平的画法里，页上主要的按钮用墨色还是强调色）。
 /// 外观（ADR 0017 补记）：appearance = light / dark / auto（auto：免打扰时段用深色），设置里存的优先；
 /// 深色那套的颜色写在 `[screen.theme.dark]` 里，名字同上，没写的用 iOS 深色模式的系统色。
 #[derive(Debug, Clone, Deserialize, Default)]

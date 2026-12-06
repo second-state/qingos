@@ -81,7 +81,7 @@ impl Runtime {
         let model = ModelService::new(&cfg, model, Some(store.clone()));
         // 看看（look.rs）：要模型服务，所以在它后面登记。登记簿是同一本，守门人看得到。
         guard_registry.add(crate::look::Look { model: model.clone() });
-        // 有身体的机型（ADR 0051）：速度上限只有这个能力能改，每次要实体键。
+        // 有身体的机型（ADR 0051）：速度上限只有这个能力能改，每次要人确认。
         if cfg.body.link.is_some() {
             guard_registry.add(crate::body::Speed { store: store.clone() });
         }

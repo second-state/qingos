@@ -139,6 +139,11 @@ pub(super) async fn before_call(
             turn.all_local = false;
             Call::Result(json!({ "tool": call.name, "args": call.args, "error": err }))
         }
+        // 不知道做没做：不能当没成。模型要先查或者问人，不能直接再调一次（有常设授权的，再调就不问人了）。
+        Performed::Unknown(err) => {
+            turn.all_local = false;
+            Call::Result(json!({ "tool": call.name, "args": call.args, "outcome": "unknown", "error": err, "note": crate::transcript::UNKNOWN }))
+        }
     }
 }
 

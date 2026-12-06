@@ -141,6 +141,14 @@ th { color: var(--dim); font-weight: 600; }
     <div class="hint">每个 app 自己声明有哪些设置项，这里替它画。值只存在设备上，开机当环境变量给那个能力进程；密钥不回显。</div>
   </div>
 
+  <div id="senseBox" hidden>
+  <h2>摄像头</h2>
+  <div class="card">
+    <div class="row"><label><input id="senseCam" type="checkbox"> 开着</label> <span class="meta" id="senseNow"></span></div>
+    <div class="hint">关了就停掉感知进程，摄像头不开，开机也不开。开着时画面只在本机算，不存、不出门，出来的只有几个数。</div>
+  </div>
+  </div>
+
   <h2>网络</h2>
   <div class="card"><div id="net"></div><div class="hint">现在是有线 / QEMU 的用户态网络；Wi‑Fi 配置下一步做。</div></div>
 
@@ -246,7 +254,7 @@ async function loadState() {
   setRing(s.ring);
   $('#meta').textContent = '模型 ' + s.model.name + ' · ' + (s.net || '网络走系统的') + (s.audio ? ' · 有声卡' : ' · 只能打字') + (s.bridge ? ' · 桥 ' + s.bridge : '');
   $('#keys').querySelectorAll('button').forEach(b => b.disabled = !s.keys);
-  $('#keysHint').textContent = s.keys ? '网页上的键算实体键（板子接好 MCU 后在 qing.toml 里关掉）' : '这台设备只认实体键';
+  $('#keysHint').textContent = s.keys ? '网页上的键算确认（板子接好 MCU 后在 qing.toml 里关掉）' : '这台设备不认网页上的键';
   $('#modelNow').textContent = '现在：' + s.model.name + (s.model.has_key ? '，key 在 ' + s.model.key_file : '，还没有 key');
   $('#backend').value = s.model.backend; $('#model').value = s.model.model; $('#base_url').value = s.model.base_url;
   $('#baseRow').style.display = s.model.backend === 'openai' ? '' : 'none';
@@ -442,8 +450,20 @@ function listen() {
   es.onerror = () => { setTimeout(listen, 3000); };
 }
 
+async function loadSense() {
+  const s = await api('/api/sense');
+  $('#senseBox').hidden = !s.available;
+  $('#senseCam').checked = s.camera;
+  $('#senseNow').textContent = s.running ? '感知进程在跑' : '感知进程没在跑';
+}
+$('#senseCam').onchange = async () => {
+  const r = await api('/api/sense', {camera: $('#senseCam').checked});
+  if (!r.ok) alert(r.error);
+  await loadSense();
+};
+
 async function boot() {
-  try { await loadState(); await loadUsage(); await loadApps(); await loadPlace(); await loadSettings(); await loadLog(); await loadGrants(); await loadFacts(); listen(); }
+  try { await loadState(); await loadUsage(); await loadApps(); await loadPlace(); await loadSettings(); await loadSense(); await loadLog(); await loadGrants(); await loadFacts(); listen(); }
   catch (e) { /* 401 已经弹了配对框 */ }
 }
 boot();

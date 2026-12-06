@@ -2011,5 +2011,5 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   屏上的设置页和手机端还没有。麦克风的开关等声音的感知和唤醒词一起做。
 - 唤醒词的模型试过（子 agent 做的，我重跑了认词）：sherpa-onnx 的 zh-en 3M 用 tract 跑 fp32，10 个词和 sherpa-onnx 一样。
   原样的文件要改一处 `Range`（tract 的毛病）。程序 13 到 15 MB。见 docs/research/wake-word-2026-12-06.md。
-- 查了唤醒词模型的内存：Linux 加 musl 上约 30 MB，载入时最高 40 MB。macOS 上的 110 MB 是分配器留着还了的内存，活着的堆只有 15 MB。
+- 推理库定了用 tract（dragon 定）。查了唤醒词模型的内存：Linux 加 musl 上约 30 MB，载入时最高 40 MB。macOS 上的 110 MB 是分配器留着还了的内存，活着的堆只有 15 MB。
   改模型文件的脚本放在 scripts/kws-fix-range.py，别的试验程序在 scratchpad 里，没进仓库。

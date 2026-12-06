@@ -2025,7 +2025,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 ## 2026-12-06 唤醒词做了
 
 - 音频进程认唤醒词（ADR 0071）：`crates/qaudio/src/wake/` 是 fbank、认词的前缀树、tract 跑模型三块，纯 Rust。
-  fbank 照 kaldi 写，和 sherpa-onnx 算的差不到 0.0002。tract 的 `Range` 毛病在载入时改，`scripts/kws-fix-range.py` 删了。
+  fbank 照 kaldi 写，和 sherpa-onnx 算的差不到 0.0002。tract 的 `Range` 毛病在载入时改，`scripts/kws-fix-range.py` 删了。毛病报给了 tract（sonos/tract#3737）。
   sherpa-onnx 的 10 个测试词都认到，时间点一样。M2 上一秒声音用 25 ms，载入 0.7 秒。
 - 产品配置写 `[audio.wake]` 才有。出镜像时 `image/get-wake-model.sh` 取模型放进数据盘。arm64 的 qaudio 7.4 MB。
 - 认到以后音频进程自己停下在放的、叮一声、开始听，运行时发 `Wake("唤醒词")`。说话时不认，开了插话用消过回声的声音认。

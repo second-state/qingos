@@ -57,7 +57,7 @@ printf '往前走 5 秒\n' >&3       # 远端档：第一次问人（ADR 0052 �
 step wait_for "要往前走，允许吗" 1 20
 printf '/b\n' >&3
 step wait_for "「做什么」4 做完了" 1 30
-printf '速度上限改成 30\n' >&3   # 不可逆档：每次问人，只认实体键（串口的 /a 算实体键）
+printf '速度上限改成 30\n' >&3   # 不可逆档：每次问人（串口的 /a 是确认键）
 step wait_for "把身体的速度上限改成 30%" 1 20
 printf '/a\n' >&3
 step wait_for "速度上限：30%" 1 20

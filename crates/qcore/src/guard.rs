@@ -20,7 +20,8 @@ pub const QDB_AGENT: &str = "qdb";
 /// 调试工具的名字都以它开头。只在开发者模式下登记。
 pub const QDB_PREFIX: &str = "qdb.";
 
-/// 问话刚出来多久以内屏上点的确认不算（防误碰）。实体键不受它管。
+/// 问话刚出来多久以内屏上点的确认不算（防误碰：卡会弹到正在点屏的手指底下）。
+/// 机身的键不会自己挪到手指底下，不受它管。这不是信任高低，两种键一样算（ADR 0068）。
 const TOUCH_SETTLE: Duration = Duration::from_millis(600);
 
 pub struct Guard {
@@ -377,7 +378,7 @@ impl Guard {
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     /// `keys` 是问之前订的按键通道：问之前按的不算。总线上的 `Button` / `Touch` 不认：总线谁都能发。
-    /// 屏上点的和实体键一样算（2026-11-27 dragon 定，ADR 0056）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
+    /// 屏上点的和实体键一样算（ADR 0056、0068）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
     /// 人正在点别的，问话卡弹到手指底下，不能算他同意了。
     async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。

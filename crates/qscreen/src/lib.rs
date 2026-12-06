@@ -1663,6 +1663,9 @@ impl Face {
                             // 叫人的那层刚叠上来：玩的时候正按着的键不算，免得一下就按到「去看看」（ADR 0042）。
                             let fresh_call = v.calling.as_ref().is_some_and(|c| c.3.elapsed() < view::CALL_GRACE);
                             let down = if v.lid_closed || fresh_call { 0 } else { down };
+                            // 玩游戏按的键也算有人在用：屏不暗。
+                            let held = if v.lid_closed { 0 } else { input::buttons() };
+                            view::keys_used(&mut v, down, held);
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });

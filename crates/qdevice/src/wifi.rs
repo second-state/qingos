@@ -134,3 +134,44 @@ fn tell(bus: &Bus, ok: bool, text: String) {
     bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::tones_wav(hz)) }));
     bus.emit(Event::Say(text));
 }
+
+/// 英文界面上连不上的提示：qnet 的原因是中文的，认得出的换成一句英文，认不出的只说没连上（中文的原因在日志里）。
+/// `why` 是 [`join`] 给的 `Joined::Failed` 的原因。
+pub fn failed_en(ssid: &str, why: &str) -> String {
+    let has = |k: &str| why.contains(k);
+    if has("8 到 63") {
+        "The Wi‑Fi password must be 8 to 63 characters.".to_string()
+    } else if has("握手") || has("MIC") {
+        format!("Could not connect to {ssid}. Is the password right?")
+    } else if has("扫不到热点") {
+        format!("Could not find {ssid} nearby.")
+    } else if has("不是 WPA2") {
+        format!("{ssid} does not use WPA2‑PSK. This device can't join it.")
+    } else if has("DHCP") {
+        format!("Joined {ssid}, but got no IP address from it.")
+    } else {
+        format!("Could not connect to {ssid}.")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failed_en;
+
+    #[test]
+    fn failed_en_has_no_chinese() {
+        for (why, want) in [
+            ("连不上 Cafe：握手第三帧的 MIC 对不上：口令多半错了。口令对吗？", "Is the password right?"),
+            ("连不上 Cafe：等握手帧超时。口令对吗？", "Is the password right?"),
+            ("连不上 Cafe：扫不到热点「Cafe」", "nearby"),
+            ("连不上 Cafe：热点「Cafe」不是 WPA2‑PSK（CCMP），不会连", "WPA2"),
+            ("连不上 Cafe：Wi‑Fi 口令要 8 到 63 个字符", "8 to 63"),
+            ("连不上 Cafe：DHCP 等不到回复（类型 5）", "IP address"),
+            ("连不上 Cafe：热点拒绝了关联（状态码 17）", "Could not connect to Cafe."),
+        ] {
+            let got = failed_en("Cafe", why);
+            assert!(got.contains(want), "{why} → {got}");
+            assert!(!got.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{got}");
+        }
+    }
+}

@@ -1412,11 +1412,13 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     h.online(console.map(|(addr, code)| (console_url(&addr, info.ip), code)));
                     after_online(net, info.ip);
                 }
-                wifi::Joined::Failed { mut why, back } => {
+                wifi::Joined::Failed { why, back } => {
                     println!("{DIM}屏上连「{ssid}」没成：{why}{RESET}");
+                    // 英文界面上不写 qnet 的中文原因（11-29 真机上英文界面连不上时写的是中文）。
+                    let mut why = if h.en() { wifi::failed_en(&ssid, &why) } else { why };
                     match &back {
                         Some((old, i)) => {
-                            why.push_str(&format!(" 回到 {old} 了。"));
+                            why.push_str(&if h.en() { format!(" Back on {old}.") } else { format!(" 回到 {old} 了。") });
                             println!("{DIM}回到「{old}」：{i}{RESET}");
                         }
                         None => h.offline(),

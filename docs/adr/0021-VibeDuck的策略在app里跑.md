@@ -183,6 +183,8 @@ QEMU 里验过了（`image/duck-test.sh`，见补记「到货前」）。还没�
 **QingOS 自己刷 STM32**（第 10 条，`crates/qbridge/src/swd.rs`）：MPU 的三根 GPIO（TLMM 26、25、38）模拟 SWD，写 STM32U5 的闪存。
 出厂系统的 openocd 也用这三根。loader 在 0x0800_0000，程序在 0x0810_0000，和 Arduino 的上传一样。
 开机比数据盘上的固件和状态盘上记的，不一样才刷。只在按位模拟的芯片上验过。
+2026-12-06 加了 STM32G4 的 512 KB 那一类（VibeMochi 的 G474CE）：机型写 `[bridge] mcu_chip = "stm32g4"`。
+程序刷在 0x0800_0000，没有 loader、不写标记；寄存器、页、一次写 64 位照 RM0440 第 3 章。也只在按位模拟的芯片上验过。
 
 **QEMU 里验**（`image/duck-test.sh`）：鸭子的镜像，帧走 virtio 串口，仿真当 MCU。七项都过。
 板子上量周期：定频的线程每五分钟记一行一次算多久（平均、最长）。

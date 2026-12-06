@@ -89,6 +89,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
 
+**命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
+`image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
+
 **在线升级**：机制写在 ADR 0060（两个槽、签名的发布清单、三次起不来退回、三种引导）。动升级以前读它，不用重读代码。
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 

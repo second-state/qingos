@@ -15,7 +15,7 @@ ADR 0010 定了两条：设备对外只承诺 wasm app；人用的 shell 只在�
 ## 新词
 
 - **工作区**：系统 agent 干活的地方。是状态盘上的一个目录，加在里面跑的隔离的进程。
-- **工具盘**：工作区里的进程能用的程序。只读。现在只有 busybox。
+- **工具盘**：工作区里的进程能用的程序。只读。现在是 Toybox 的命令和 mksh（2026-12-06 前是 busybox，ADR 0072）。
 
 ## 决定
 
@@ -82,7 +82,7 @@ vibestudy 现在不写：它不产出文件，定位是让孩子自己想。
 板子的内核配置加：`CONFIG_SECURITY`、`CONFIG_SECURITY_LANDLOCK`、`CONFIG_SECCOMP`、`CONFIG_SECCOMP_FILTER`。`CONFIG_LSM` 默认的名单里有 `landlock`。
 先在 QEMU 里验过的板子才加。
 
-工具盘放在 initramfs 的 `/tools`。产品配置写了 `[workspace]`，出镜像时才带（`image/get-tools.sh` 编静态的 busybox，约 2 MB）。
+工具盘放在 initramfs 的 `/tools`。产品配置写了 `[workspace]`，出镜像时才带（`image/get-tools.sh` 编静态的 Toybox 和 mksh，约 1.3 MB；以前是 busybox，ADR 0072）。
 开发者模式下开发盘也挂在 `/tools`，盖在它上面：那时工作区的进程多一个 strace，`ptrace` 被 seccomp 禁了，用不了。
 
 ## 不做的

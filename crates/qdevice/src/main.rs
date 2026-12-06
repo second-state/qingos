@@ -1561,7 +1561,7 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
         "/ps" => print_ps(),
         "/body" => body_command(""),
         s if s.starts_with("/body ") => body_command(&s["/body ".len()..]),
-        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都写日志，里面打了什么不写。
+        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 sh，exit 回来。进出都写日志，里面打了什么不写。
         "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
         "/sh" => {
             let log = |summary: String| eprintln!("[shell] {user} {summary}");

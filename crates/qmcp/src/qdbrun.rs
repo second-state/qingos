@@ -52,7 +52,7 @@ impl Capability for QdbRun {
             json!({
                 "type": "object",
                 "properties": {
-                    "command": { "type": "string", "description": "交给 sh -c 的一条命令。能读全系统（/proc、/sys、日志、dmesg），改不了东西，开不了网络连接，读不了放 key 的文件。只有 /run/qing-qdb 能写，下次跑之前清空。设备上多半只有 busybox。" },
+                    "command": { "type": "string", "description": "交给 sh -c 的一条命令。能读全系统（/proc、/sys、日志、dmesg），改不了东西，开不了网络连接，读不了放 key 的文件。只有 /run/qing-qdb 能写，下次跑之前清空。设备上的命令多半是 Toybox 的，sh 是 mksh：没有 bash，GNU 的长选项多半不认，ps 写 ps -ef（ps aux 报错）。" },
                     "timeout": { "type": "integer", "description": "最多跑几秒。不写是 20，最多 120" }
                 },
                 "required": ["command"]
@@ -70,7 +70,7 @@ impl Capability for QdbRun {
         let secrets = (self.secrets)();
         // 命令的原文也记（ADR 0055 第 4 条）。守门人那一行只有能力的名字。命令里写着 key 的，记的时候也遮掉。
         eprintln!("[qdb.run] {}", redact(command, &secrets));
-        // 设备上要有 sh：开发盘或者工具盘（/tools/bin）里的 busybox。没有就说清楚，不然只报一句「没有这个文件」。
+        // 设备上要有 sh：开发盘或者工具盘里的 /tools/bin/sh。没有就说清楚，不然只报一句「没有这个文件」。
         if !PATH.split(':').any(|d| Path::new(d).join("sh").exists()) {
             bail!("设备上没有 sh（找过 {PATH}）：镜像要带工具盘或者开发盘");
         }

@@ -68,7 +68,7 @@ docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}
     fi
     echo "== 测试盘里的热点程序（验 Wi‑Fi 握手用）"
     image/get-hostapd.sh image/out/test
-    echo "== 开发盘的工具（静态的 busybox、strace）"
+    echo "== 开发盘的工具（静态的 Toybox、mksh、strace）"
     image/get-devtools.sh image/out/dev
     echo "== 镜像（板子）"
     ARCH=arm64 BOARD="$BOARD" image/build.sh

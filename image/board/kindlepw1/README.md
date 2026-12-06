@@ -72,10 +72,10 @@
 
 ## 出 boot.img
 
-在 Linux 容器里：
+在 qing-build 容器里（第一段引导的 Toybox 和 mksh 由 image/get-tools.sh 编，要容器里的 musl-cc）：
 
 ```sh
-EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> BUSYBOX=<静态的 armhf busybox> image/board/kindlepw1/build.sh <输出目录>
+EPDC_FW=<这台的 .wrf> WIFI_FW=<固件目录> image/board/kindlepw1/build.sh <输出目录>
 ```
 
 - 波形文件每台设备不一样。它在出厂系统的 `/var/local/eink/panel/*.wrf`，原样就是驱动要的格式。不进仓库。

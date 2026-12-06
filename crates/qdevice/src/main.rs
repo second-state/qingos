@@ -474,8 +474,10 @@ async fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     if let (Some(spec), Some(fw)) = (cfg.bridge.swd.clone(), cfg.bridge.mcu_firmware.clone()) {
         let record = std::path::Path::new(&cfg.storage.path).with_file_name("mcu-flashed.bin");
+        let chip = cfg.bridge.mcu_chip.clone();
         let done = tokio::task::spawn_blocking(move || {
-            qbridge::swd::sync(&spec, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
+            let chip = qbridge::swd::Chip::parse(&chip)?;
+            qbridge::swd::sync(&spec, chip, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
         })
         .await;
         match done {

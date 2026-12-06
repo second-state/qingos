@@ -37,6 +37,8 @@ tools = ["flight.search", "weather.get", "miles.check"]
 # serial = "/dev/ttyUSB0"        # 开发机上也可以指到 qmcu-sim --listen 开的 socket
 # baud = 115200
 # near_cm = 80
+# swd = "500000.pinctrl:26,25,38"  # 擎自己刷 MCU 的三根线：SWCLK、SWDIO、复位（ADR 0021）
+# mcu_chip = "stm32u5"           # 刷的芯片：stm32u5（不写就是它）或 stm32g4
 
 # # 节奏：app 主动推的卡什么时候放。免打扰时段攒着，过了一起放；人在说话时也先攒着。
 [rhythm]

@@ -1,12 +1,14 @@
-//! 擎自己刷 STM32（ADR 0021）：用 MPU 的三根 GPIO 模拟 SWD，写 STM32U5 的闪存。
+//! 擎自己刷 STM32（ADR 0021）：用 MPU 的三根 GPIO 模拟 SWD，写 MCU 的闪存。认两种芯片（[`Chip`]），机型的 `[bridge] mcu_chip` 选。
 //!
 //! UNO Q 上 MPU 的 TLMM gpio26 接 MCU 的 SWCLK，gpio25 接 SWDIO，gpio38 接复位（出厂系统里 openocd 也这么接）。
 //! GPIO 走内核的字符设备（/dev/gpiochipN，v2 接口），不要 libgpiod。
 //!
-//! 刷的东西和 Arduino 的上传一样：loader 在 0x0800_0000，程序（`*.elf-zsk.bin`）在 0x0810_0000。
-//! 先读回来比，一样就不写；不一样就擦了写，写完再读回来比。比完复位，往备份 SRAM 写一个数，loader 认它。
+//! 先读回来比，一样就不写；不一样就擦了写，写完再读回来比。比完复位，MCU 跑起来。
 //!
-//! 只认 TrustZone 关着（TZEN = 0）的芯片：开着的话非安全的闪存寄存器写不了，报错不刷。
+//! - STM32U5（UNO Q）：和 Arduino 的上传一样，loader 在 0x0800_0000，程序（`*.elf-zsk.bin`）在 0x0810_0000。
+//!   复位后往备份 SRAM 写一个数，loader 认它。只认 TrustZone 关着（TZEN = 0）的：开着的话非安全的闪存寄存器写不了，报错不刷。
+//! - STM32G4 的 512 KB 那一类（RM0440 第 3 章的第 3 类：G473、G474、G483、G484；VibeMochi 用 G474CE）：
+//!   程序就在 0x0800_0000，没有 loader，不写标记。读保护开着（RDP 不是 0xAA）报错不刷。别的类页的排法不一样，认出来不刷。
 
 use anyhow::{bail, Context, Result};
 use std::time::{Duration, Instant};
@@ -199,30 +201,106 @@ impl<P: Pins> Swd<P> {
     }
 }
 
-// ---- STM32U5 ----
+// ---- 芯片 ----
 
 const DHCSR: u32 = 0xE000_EDF0;
 const DEMCR: u32 = 0xE000_EDFC;
+const BASE: u32 = 0x0800_0000;
+/// 两种芯片的闪存控制器都在这里，寄存器的偏移不一样（[`Regs`]）。
 const FLASH: u32 = 0x4002_2000;
-const NSKEYR: u32 = FLASH + 0x08;
-const NSSR: u32 = FLASH + 0x20;
-const NSCR: u32 = FLASH + 0x28;
-const OPTR: u32 = FLASH + 0x40;
-const SR_BSY: u32 = 1 << 16;
-const SR_ERRORS: u32 = 0b1111_1010 | (1 << 13);
 const CR_PG: u32 = 1;
 const CR_PER: u32 = 1 << 1;
 const CR_BKER: u32 = 1 << 11;
 const CR_STRT: u32 = 1 << 16;
 const CR_LOCK: u32 = 1 << 31;
-const BASE: u32 = 0x0800_0000;
-const BANK: u32 = 0x10_0000;
-const PAGE: u32 = 0x2000;
+const SR_BSY: u32 = 1 << 16;
+
+/// STM32U5：只用非安全的那一套寄存器。一个 bank 1 MB，一页 8 KB。
+const U5_BANK: u32 = 0x10_0000;
 /// loader 认的：刚刷过（Arduino 的 flash_sketch.cfg 也写这个）。地址是非安全的备份 SRAM。
 const UPLOADED: (u32, u32) = (0x4003_6400, 0xCAFF_EEEE);
+/// STM32G4：芯片的编号在 DBGMCU_IDCODE 的低 12 位（RM0440 第 47 章），0x469 是第 3 类。
+const G4_IDCODE: u32 = 0xE004_2000;
+const G4_CAT3: u32 = 0x469;
+/// G4 的 FLASH_OPTR：DBANK（第 22 位）是 1 时两个 bank 各 256 KB、一页 2 KB；是 0 时一个 bank、一页 4 KB。
+const G4_DBANK: u32 = 1 << 22;
 
 pub const LOADER_ADDR: u32 = BASE;
-pub const SKETCH_ADDR: u32 = BASE + BANK;
+pub const SKETCH_ADDR: u32 = BASE + U5_BANK;
+
+/// 认得的芯片。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chip {
+    U5,
+    G4,
+}
+
+impl Chip {
+    /// 机型的 `[bridge] mcu_chip`：`stm32u5`（不写就是它）或 `stm32g4`。
+    pub fn parse(s: &str) -> Result<Chip> {
+        match s.trim() {
+            "" | "stm32u5" => Ok(Chip::U5),
+            "stm32g4" => Ok(Chip::G4),
+            other => bail!("[bridge] mcu_chip 不认得 {other}：只有 stm32u5、stm32g4"),
+        }
+    }
+
+    /// 程序刷在哪。
+    pub fn program_addr(self) -> u32 {
+        match self {
+            Chip::U5 => SKETCH_ADDR,
+            Chip::G4 => BASE,
+        }
+    }
+}
+
+/// 闪存控制器：寄存器在哪，页和 bank 多大，一次写几个字。连上以后照芯片和选项字节定。
+#[derive(Clone, Copy)]
+struct Regs {
+    keyr: u32,
+    sr: u32,
+    cr: u32,
+    /// 这几位是错（写 1 清掉）。
+    errors: u32,
+    page: u32,
+    /// 第二个 bank 从哪起（离 BASE 多远）。只有一个 bank 时比整片还大。
+    bank: u32,
+    /// 一次写几个 32 位的字：U5 一次 128 位，G4 一次 64 位。
+    unit: usize,
+}
+
+impl Regs {
+    const U5: Regs = Regs {
+        keyr: FLASH + 0x08,
+        sr: FLASH + 0x20,
+        cr: FLASH + 0x28,
+        errors: 0b1111_1010 | (1 << 13),
+        page: 0x2000,
+        bank: U5_BANK,
+        unit: 4,
+    };
+
+    /// G4 的第 3 类（RM0440 3.7）：KEYR 0x08、SR 0x10、CR 0x14。
+    /// 错：OPERR、PROGERR、WRPERR、PGAERR、SIZERR、PGSERR、MISSERR、FASTERR、RDERR。OPTVERR 不算，它说的是选项字节。
+    fn g4(dbank: bool) -> Regs {
+        Regs {
+            keyr: FLASH + 0x08,
+            sr: FLASH + 0x10,
+            cr: FLASH + 0x14,
+            errors: 0b11_1111_1010 | (1 << 14),
+            page: if dbank { 0x800 } else { 0x1000 },
+            bank: if dbank { 0x4_0000 } else { 0x10_0000 },
+            unit: 2,
+        }
+    }
+
+    /// 擦这一页要写进 CR 的：PER、哪个 bank、bank 里第几页。
+    fn erase_bits(&self, page: u32) -> u32 {
+        let per_bank = self.bank / self.page;
+        let bank = if page >= per_bank { CR_BKER } else { 0 };
+        CR_PER | bank | ((page % per_bank) << 3)
+    }
+}
 
 /// 一块要刷的：地址和内容。
 pub struct Image<'a> {
@@ -231,7 +309,7 @@ pub struct Image<'a> {
 }
 
 fn words(b: &[u8]) -> Vec<u32> {
-    // 补到 16 字节（一次写 128 位），补的是擦过的值 0xFF。
+    // 补到 16 字节（U5 一次写 128 位，G4 两次 64 位），补的是擦过的值 0xFF。
     let mut v = b.to_vec();
     v.resize(b.len().div_ceil(16) * 16, 0xFF);
     v.as_chunks::<4>().0.iter().map(|c| u32::from_le_bytes(*c)).collect()
@@ -243,8 +321,31 @@ pub struct Flashed {
     pub written: Vec<bool>,
 }
 
+/// 停住以后认芯片：对不上、开着保护就不刷。回闪存控制器的样子。
+fn check<P: Pins>(s: &mut Swd<P>, chip: Chip) -> Result<Regs> {
+    match chip {
+        Chip::U5 => {
+            if s.read32(FLASH + 0x40)? & (1 << 31) != 0 {
+                bail!("MCU 开着 TrustZone，擎不会刷");
+            }
+            Ok(Regs::U5)
+        }
+        Chip::G4 => {
+            let id = s.read32(G4_IDCODE)? & 0xFFF;
+            if id != G4_CAT3 {
+                bail!("MCU 的编号是 {id:#05X}，不是 512 KB 的 STM32G4（{G4_CAT3:#05X}）：[bridge] mcu_chip 写对了吗");
+            }
+            let optr = s.read32(FLASH + 0x20)?;
+            if optr & 0xFF != 0xAA {
+                bail!("MCU 开着读保护（RDP {:#04X}），擎不会刷", optr & 0xFF);
+            }
+            Ok(Regs::g4(optr & G4_DBANK != 0))
+        }
+    }
+}
+
 /// 连上、停住、比、需要就擦了写，再复位跑起来。`note` 收进度（给日志）。
-pub fn flash<P: Pins>(pins: P, images: &[Image], note: &mut dyn FnMut(&str)) -> Result<(Flashed, P)> {
+pub fn flash<P: Pins>(pins: P, chip: Chip, images: &[Image], note: &mut dyn FnMut(&str)) -> Result<(Flashed, P)> {
     let mut s = Swd::new(pins);
     // 拉着复位连上，停在复位后的第一条指令：MCU 上跑的程序碰不到闪存。
     s.p.reset(true)?;
@@ -262,9 +363,7 @@ pub fn flash<P: Pins>(pins: P, images: &[Image], note: &mut dyn FnMut(&str)) -> 
             bail!("MCU 停不住");
         }
     }
-    if s.read32(OPTR)? & (1 << 31) != 0 {
-        bail!("MCU 开着 TrustZone，擎不会刷");
-    }
+    let r = check(&mut s, chip)?;
 
     let mut written = Vec::new();
     for img in images {
@@ -277,25 +376,23 @@ pub fn flash<P: Pins>(pins: P, images: &[Image], note: &mut dyn FnMut(&str)) -> 
             continue;
         }
         note(&format!("{:#010X}：擦了写 {} 字节", img.addr, img.data.len()));
-        unlock(&mut s)?;
-        let first = (img.addr - BASE) / PAGE;
-        let last = (img.addr - BASE + 4 * w.len() as u32 - 1) / PAGE;
+        unlock(&mut s, &r)?;
+        let first = (img.addr - BASE) / r.page;
+        let last = (img.addr - BASE + 4 * w.len() as u32 - 1) / r.page;
         for page in first..=last {
-            let bank = if page >= BANK / PAGE { CR_BKER } else { 0 };
-            let pnb = (page % (BANK / PAGE)) << 3;
-            s.write32(NSCR, CR_PER | bank | pnb)?;
-            s.write32(NSCR, CR_PER | bank | pnb | CR_STRT)?;
-            wait(&mut s)?;
+            s.write32(r.cr, r.erase_bits(page))?;
+            s.write32(r.cr, r.erase_bits(page) | CR_STRT)?;
+            wait(&mut s, &r)?;
         }
-        s.write32(NSCR, CR_PG)?;
-        for (i, q) in w.chunks(4).enumerate() {
-            s.write_block(img.addr + 16 * i as u32, q)?;
+        s.write32(r.cr, CR_PG)?;
+        for (i, q) in w.chunks(r.unit).enumerate() {
+            s.write_block(img.addr + 4 * (r.unit * i) as u32, q)?;
             if i % 64 == 63 {
-                wait(&mut s)?;
+                wait(&mut s, &r)?;
             }
         }
-        wait(&mut s)?;
-        s.write32(NSCR, CR_LOCK)?;
+        wait(&mut s, &r)?;
+        s.write32(r.cr, CR_LOCK)?;
         s.read_block(img.addr, &mut now)?;
         if now != w {
             bail!("{:#010X} 写完读回来不一样", img.addr);
@@ -303,7 +400,7 @@ pub fn flash<P: Pins>(pins: P, images: &[Image], note: &mut dyn FnMut(&str)) -> 
         written.push(true);
     }
 
-    // 复位，跑起来；loader 起来以后告诉它刚刷过。
+    // 复位，跑起来。U5：loader 起来以后告诉它刚刷过。
     let demcr = s.read32(DEMCR)?;
     s.write32(DEMCR, demcr & !1)?;
     s.write32(DHCSR, 0xA05F_0000)?;
@@ -311,30 +408,32 @@ pub fn flash<P: Pins>(pins: P, images: &[Image], note: &mut dyn FnMut(&str)) -> 
     std::thread::sleep(Duration::from_millis(10));
     s.p.reset(false)?;
     std::thread::sleep(Duration::from_millis(100));
-    s.connect()?;
-    s.write32(UPLOADED.0, UPLOADED.1)?;
+    if chip == Chip::U5 {
+        s.connect()?;
+        s.write32(UPLOADED.0, UPLOADED.1)?;
+    }
     note("MCU 复位了，跑起来了");
     Ok((Flashed { written }, s.into_pins()))
 }
 
-fn unlock<P: Pins>(s: &mut Swd<P>) -> Result<()> {
-    if s.read32(NSCR)? & CR_LOCK != 0 {
-        s.write32(NSKEYR, 0x4567_0123)?;
-        s.write32(NSKEYR, 0xCDEF_89AB)?;
-        if s.read32(NSCR)? & CR_LOCK != 0 {
+fn unlock<P: Pins>(s: &mut Swd<P>, r: &Regs) -> Result<()> {
+    if s.read32(r.cr)? & CR_LOCK != 0 {
+        s.write32(r.keyr, 0x4567_0123)?;
+        s.write32(r.keyr, 0xCDEF_89AB)?;
+        if s.read32(r.cr)? & CR_LOCK != 0 {
             bail!("闪存解不开锁");
         }
     }
     // 清掉以前留下的错。
-    s.write32(NSSR, SR_ERRORS)
+    s.write32(r.sr, r.errors)
 }
 
-fn wait<P: Pins>(s: &mut Swd<P>) -> Result<()> {
+fn wait<P: Pins>(s: &mut Swd<P>, r: &Regs) -> Result<()> {
     let t = Instant::now();
     loop {
-        let sr = s.read32(NSSR)?;
-        if sr & SR_ERRORS != 0 {
-            bail!("闪存报错（NSSR {sr:08X}）");
+        let sr = s.read32(r.sr)?;
+        if sr & r.errors != 0 {
+            bail!("闪存报错（SR {sr:08X}）");
         }
         if sr & SR_BSY == 0 {
             return Ok(());
@@ -345,12 +444,12 @@ fn wait<P: Pins>(s: &mut Swd<P>) -> Result<()> {
     }
 }
 
-/// 开机时调：固件（和同一目录的 loader.bin）跟上次刷的（`record`，状态盘上一份拷贝）一样就什么都不做，
+/// 开机时调：固件（U5 还有同一目录的 loader.bin）跟上次刷的（`record`，状态盘上一份拷贝）一样就什么都不做，
 /// 不一样就连上 MCU 比、刷，刷完记下来。回 true 是真的连过 MCU。
 #[cfg(target_os = "linux")]
-pub fn sync(spec: &str, firmware: &std::path::Path, record: &std::path::Path, note: &mut dyn FnMut(&str)) -> Result<bool> {
+pub fn sync(spec: &str, chip: Chip, firmware: &std::path::Path, record: &std::path::Path, note: &mut dyn FnMut(&str)) -> Result<bool> {
     let fw = std::fs::read(firmware).with_context(|| format!("读不了 {}", firmware.display()))?;
-    let loader = std::fs::read(firmware.with_file_name("loader.bin")).ok();
+    let loader = if chip == Chip::U5 { std::fs::read(firmware.with_file_name("loader.bin")).ok() } else { None };
     let mut both = fw.clone();
     both.extend(loader.as_deref().unwrap_or_default());
     if std::fs::read(record).ok().as_deref() == Some(&both[..]) {
@@ -360,9 +459,9 @@ pub fn sync(spec: &str, firmware: &std::path::Path, record: &std::path::Path, no
     if let Some(l) = &loader {
         images.push(Image { addr: LOADER_ADDR, data: l });
     }
-    images.push(Image { addr: SKETCH_ADDR, data: &fw });
+    images.push(Image { addr: chip.program_addr(), data: &fw });
     let t = Instant::now();
-    let (r, _) = flash(gpio::open(spec)?, &images, note)?;
+    let (r, _) = flash(gpio::open(spec)?, chip, &images, note)?;
     note(&format!("对完了（{} 块，写了 {} 块，{:.1} 秒）", r.written.len(), r.written.iter().filter(|w| **w).count(), t.elapsed().as_secs_f32()));
     qcore::write_atomic(record, &both, None).context("记不下刷过的固件")?;
     Ok(true)
@@ -379,6 +478,8 @@ pub mod gpio {
 
     const INPUT: u64 = 1 << 2;
     const OUTPUT: u64 = 1 << 3;
+    /// 开漏：拉低时驱动，放开时不驱动（控制器不支持时内核换成输入来模拟）。
+    const OPEN_DRAIN: u64 = 1 << 6;
     const ATTR_OUTPUT_VALUES: u32 = 2;
 
     #[repr(C)]
@@ -531,7 +632,8 @@ pub mod gpio {
         Ok(GpioPins {
             clk: Line::request(&chip, clk, OUTPUT, false)?,
             dio: Line::request(&chip, dio, OUTPUT, true)?,
-            rst: Line::request(&chip, rst, OUTPUT, true)?,
+            // 复位线开漏：STM32 自己复位（看门狗）时也拉 NRST，推挽的高电平会顶住它。芯片里有上拉。
+            rst: Line::request(&chip, rst, OUTPUT | OPEN_DRAIN, true)?,
             dio_is_out: true,
         })
     }
@@ -575,8 +677,15 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
 
-    /// 模拟的 STM32U5：一位一位地照 SWD 的规矩应答，后面是 DP、AP、内存和闪存控制器。
+    /// 模拟的 STM32U5 或 G4：一位一位地照 SWD 的规矩应答，后面是 DP、AP、内存和闪存控制器。
     struct Target {
+        chip: Chip,
+        r: Regs,
+        /// G4 的芯片编号和选项字节（RDP、DBANK）。
+        idcode: u32,
+        optr: u32,
+        /// G4 一次写 64 位：先到的那个字等后一个。
+        half: Option<(u32, u32)>,
         // 线上
         clk: bool,
         host_dio: bool,
@@ -614,7 +723,25 @@ mod tests {
 
     impl Target {
         fn new() -> Self {
+            Self::with(Chip::U5, 0, 0x1F8E_F8AA & !(1 << 31))
+        }
+
+        /// 出厂的 G474：编号 0x469，RDP 0xAA，两个 bank。
+        fn g4() -> Self {
+            Self::with(Chip::G4, 0x1000_0469, 0xFBEF_F8AA)
+        }
+
+        fn with(chip: Chip, idcode: u32, optr: u32) -> Self {
+            let r = match chip {
+                Chip::U5 => Regs::U5,
+                Chip::G4 => Regs::g4(optr & G4_DBANK != 0),
+            };
             Target {
+                chip,
+                r,
+                idcode,
+                optr,
+                half: None,
                 clk: false,
                 host_dio: true,
                 host_drives: true,
@@ -643,57 +770,77 @@ mod tests {
         }
 
         fn mem_read(&mut self, a: u32) -> u32 {
-            match a {
-                DHCSR => (self.halted as u32) << 17,
-                NSCR => self.cr | (self.locked as u32) << 31,
-                NSSR => 0,
-                OPTR => 0x1F8E_F8AA & !(1 << 31),
-                _ if (BASE..BASE + 2 * BANK).contains(&a) => self.flash(a),
-                _ => *self.mem.get(&a).unwrap_or(&0),
+            let optr = if self.chip == Chip::U5 { FLASH + 0x40 } else { FLASH + 0x20 };
+            if a == DHCSR {
+                (self.halted as u32) << 17
+            } else if a == self.r.cr {
+                self.cr | (self.locked as u32) << 31
+            } else if a == self.r.sr {
+                0
+            } else if a == optr {
+                self.optr
+            } else if a == G4_IDCODE && self.chip == Chip::G4 {
+                self.idcode
+            } else if (BASE..BASE + 2 * U5_BANK).contains(&a) {
+                self.flash(a)
+            } else {
+                *self.mem.get(&a).unwrap_or(&0)
             }
         }
 
+        fn program(&mut self, a: u32, v: u32) {
+            let old = self.flash(a);
+            self.mem.insert(a, old & v);
+        }
+
         fn mem_write(&mut self, a: u32, v: u32) {
-            match a {
-                DHCSR => {
-                    if v >> 16 == 0xA05F {
-                        self.halted = v & 2 != 0;
+            if a == DHCSR {
+                if v >> 16 == 0xA05F {
+                    self.halted = v & 2 != 0;
+                }
+            } else if a == self.r.keyr {
+                self.key = match (self.key, v) {
+                    (0, 0x4567_0123) => 1,
+                    (1, 0xCDEF_89AB) => {
+                        self.locked = false;
+                        0
+                    }
+                    _ => 0,
+                }
+            } else if a == self.r.cr {
+                if v & CR_LOCK != 0 {
+                    self.locked = true;
+                }
+                if self.locked {
+                    return;
+                }
+                self.cr = v & !CR_LOCK & !CR_STRT;
+                if v & CR_STRT != 0 && v & CR_PER != 0 {
+                    let page = (v >> 3) & 0x7F;
+                    let base = BASE + if v & CR_BKER != 0 { self.r.bank } else { 0 } + page * self.r.page;
+                    for w in 0..self.r.page / 4 {
+                        self.mem.remove(&(base + 4 * w));
                     }
                 }
-                NSKEYR => {
-                    self.key = match (self.key, v) {
-                        (0, 0x4567_0123) => 1,
-                        (1, 0xCDEF_89AB) => {
-                            self.locked = false;
-                            0
-                        }
-                        _ => 0,
+            } else if (BASE..BASE + 2 * U5_BANK).contains(&a) {
+                assert!(!self.locked && self.cr & CR_PG != 0 && self.halted, "写闪存之前要解锁、开 PG、停住 CPU");
+                if self.chip == Chip::U5 {
+                    return self.program(a, v);
+                }
+                // G4：两个字一次，前一个对齐 8 字节，后一个紧跟着（RM0440 3.3.7）。
+                match self.half.take() {
+                    None => {
+                        assert_eq!(a % 8, 0, "64 位要对齐");
+                        self.half = Some((a, v));
+                    }
+                    Some((a0, v0)) => {
+                        assert_eq!(a, a0 + 4, "64 位的后一半要紧跟着");
+                        self.program(a0, v0);
+                        self.program(a, v);
                     }
                 }
-                NSCR => {
-                    if v & CR_LOCK != 0 {
-                        self.locked = true;
-                    }
-                    if self.locked {
-                        return;
-                    }
-                    self.cr = v & !CR_LOCK & !CR_STRT;
-                    if v & CR_STRT != 0 && v & CR_PER != 0 {
-                        let page = (v >> 3) & 0x7F;
-                        let base = BASE + if v & CR_BKER != 0 { BANK } else { 0 } + page * PAGE;
-                        for w in 0..PAGE / 4 {
-                            self.mem.remove(&(base + 4 * w));
-                        }
-                    }
-                }
-                _ if (BASE..BASE + 2 * BANK).contains(&a) => {
-                    assert!(!self.locked && self.cr & CR_PG != 0 && self.halted, "写闪存之前要解锁、开 PG、停住 CPU");
-                    let old = self.flash(a);
-                    self.mem.insert(a, old & v);
-                }
-                _ => {
-                    self.mem.insert(a, v);
-                }
+            } else {
+                self.mem.insert(a, v);
             }
         }
 
@@ -891,7 +1038,7 @@ mod tests {
         t.mem.insert(SKETCH_ADDR + 0x4F00, 0x1234_5678); // 程序后面、同一页里
         let imgs = [Image { addr: LOADER_ADDR, data: &loader }, Image { addr: SKETCH_ADDR, data: &sketch }];
         let mut notes = Vec::new();
-        let (r, t) = flash(t, &imgs, &mut |m: &str| notes.push(m.to_string())).unwrap();
+        let (r, t) = flash(t, Chip::U5, &imgs, &mut |m: &str| notes.push(m.to_string())).unwrap();
         assert_eq!(r.written, [false, true], "{notes:?}");
         for (i, w) in words(&sketch).iter().enumerate() {
             assert_eq!(t.flash(SKETCH_ADDR + 4 * i as u32), *w);
@@ -901,7 +1048,57 @@ mod tests {
         assert!(!t.halted, "刷完跑起来");
         assert_eq!(t.mem.get(&UPLOADED.0), Some(&UPLOADED.1));
         // 再刷一次：都一样，什么都不写。
-        let (r, _) = flash(t, &imgs, &mut |_: &str| {}).unwrap();
+        let (r, _) = flash(t, Chip::U5, &imgs, &mut |_: &str| {}).unwrap();
         assert_eq!(r.written, [false, false]);
+    }
+
+    #[test]
+    fn flashes_a_g4_at_the_start_without_loader_or_mark() {
+        let fw: Vec<u8> = (0..5000u32).map(|i| (i * 11 + 3) as u8).collect();
+        let mut t = Target::g4();
+        t.mem.insert(BASE + 0x1700, 0x1234_5678); // 第 3 页（2 KB 一页）里的旧东西
+        t.mem.insert(BASE + 0x1800, 0x0BAD_F00D); // 第 4 页，程序没碰到
+        let imgs = [Image { addr: Chip::G4.program_addr(), data: &fw }];
+        let mut notes = Vec::new();
+        let (r, t) = flash(t, Chip::G4, &imgs, &mut |m: &str| notes.push(m.to_string())).unwrap();
+        assert_eq!(r.written, [true], "{notes:?}");
+        for (i, w) in words(&fw).iter().enumerate() {
+            assert_eq!(t.flash(BASE + 4 * i as u32), *w);
+        }
+        assert_eq!(t.flash(BASE + 0x1700), 0xFFFF_FFFF, "同一页里的旧东西擦掉了");
+        assert_eq!(t.flash(BASE + 0x1800), 0x0BAD_F00D, "下一页不擦");
+        assert!(t.locked && !t.halted, "刷完锁上、跑起来");
+        assert_eq!(t.mem.get(&UPLOADED.0), None, "G4 不写 loader 的标记");
+        let (r, _) = flash(t, Chip::G4, &imgs, &mut |_: &str| {}).unwrap();
+        assert_eq!(r.written, [false]);
+    }
+
+    #[test]
+    fn g4_refuses_the_wrong_chip_and_read_protection() {
+        let fw = [1u8; 64];
+        let imgs = [Image { addr: BASE, data: &fw }];
+        let wrong = Target::with(Chip::G4, 0x1000_0468, 0xFBEF_F8AA);
+        let e = flash(wrong, Chip::G4, &imgs, &mut |_: &str| {}).err().unwrap();
+        assert!(format!("{e}").contains("0x468"), "{e}");
+        let rdp = Target::with(Chip::G4, 0x1000_0469, 0xFBEF_F8BB);
+        let e = flash(rdp, Chip::G4, &imgs, &mut |_: &str| {}).err().unwrap();
+        assert!(format!("{e}").contains("读保护"), "{e}");
+    }
+
+    #[test]
+    fn g4_pages_follow_dbank() {
+        let two = Regs::g4(true);
+        assert_eq!(two.erase_bits(3), CR_PER | 3 << 3);
+        assert_eq!(two.erase_bits(128), CR_PER | CR_BKER, "第二个 bank 的第 0 页在 0x0804_0000");
+        let one = Regs::g4(false);
+        assert_eq!((one.page, one.erase_bits(127)), (0x1000, CR_PER | 127 << 3), "一个 bank 时 4 KB 一页，不用 BKER");
+        assert_eq!(Regs::U5.erase_bits(130), CR_PER | CR_BKER | 2 << 3);
+    }
+
+    #[test]
+    fn chip_names() {
+        assert_eq!(Chip::parse("").unwrap(), Chip::U5);
+        assert_eq!(Chip::parse("stm32g4").unwrap(), Chip::G4);
+        assert!(Chip::parse("stm32f4").is_err());
     }
 }

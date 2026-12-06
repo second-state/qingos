@@ -2059,3 +2059,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test（493 个，去掉 qinit、qmotion）、clippy、两个 lint、demo-day；`boot-test/run-tests.sh`（U-Boot 2018.07，环境 64 KiB 和 128 KiB，加真的卡镜像起到内核）；
   容器里编过内核、设备树、qinit、卡镜像，反编译设备树看了看门狗的节点，`System.map` 里有 sunxi_wdt。
 - 没验：板子上的一切（看门狗真的复位、厂商 U-Boot 跑这份 `boot.cmd`）；QEMU 里取真的发布清单、看 qinit 等它（要一个带 `[update]` 和测试公钥的镜像）。
+
+## 2026-12-06 擎自己刷 STM32G4（VibeMochi 的 MCU）
+
+- 起因：VibeMochi 的 MCU 是 STM32G474CEU6，`crates/qbridge/src/swd.rs` 只认 STM32U5，固件刷不进去。产品会话转来固件会话的请求。
+- 机型写 `[bridge] mcu_chip = "stm32g4"`（不写是 `stm32u5`，UNO Q 照旧）。闪存控制器的差别收在 `Regs` 里：寄存器偏移、页、bank、一次写几个字。
+- G4 的数照 RM0440 Rev 9 第 3 章（第 3 类）核过：KEYR 0x08、SR 0x10、CR 0x14、OPTR 0x20；DBANK 是 1 时两个 bank、一页 2 KB，是 0 时一页 4 KB；一次写 64 位。
+  固件会话凭记忆给的数和手册一样。连上以后先看 DBGMCU_IDCODE 是 0x469、RDP 是 0xAA，不是就不刷。
+- 板子上用哪三根线：排针 32、33、37 是 PM5、PM3、PM4，在 R_PIO 上（驱动编进了内核，VCC-PM 是 3.3 V），A7Z 的设备树没用它们（PM2 是灯）。
+  GPIO 字符设备能来回换方向，可以模拟 SWD。线在 gpiochip `7025000.pinctrl` 上，PM 组从 32 起：PM3 是 35，PM4 是 36，PM5 是 37。
+- 验了：qbridge 的测试（按位模拟的 G4：只擦碰到的页、两个字一次写、认错芯片和读保护不刷）、cargo test、clippy、两个 lint、demo-day。
+- 没验：真芯片。按位模拟 SWD 的速度在 A733 上还没量。
+

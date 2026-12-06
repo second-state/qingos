@@ -98,6 +98,11 @@ if [ "$MOTION" = true ]; then
   [ -f "$MOTION_ROBOT" ] || { echo "[motion] robot 写的机器人配置不在：${MOTION_ROBOT:-（没写）}" >&2; exit 1; }
   [ "$(cfg body.link "")" = "unix:/run/qmotion/body.sock" ] || { echo "有运动进程时 [body] link 要写 unix:/run/qmotion/body.sock" >&2; exit 1; }
 fi
+# 唤醒词（ADR 0071）：配置写了 [audio.wake] tokens 才带模型，放数据盘的 wake/（/usr/share/qing/wake）。
+WAKE=$(cfg audio.wake.tokens "")
+if [ -n "$WAKE" ]; then
+  image/get-wake-model.sh || { echo "取不到唤醒词的模型" >&2; exit 1; }
+fi
 # 预装哪几个 app：[image] apps。不写就带 apps/ 下的全部（docs/adr/0020）。运行时不读这张表。
 ONLY=$(python3 -c 'import sys, tomllib
 a = tomllib.load(open(sys.argv[1], "rb")).get("image", {}).get("apps")
@@ -439,7 +444,7 @@ mknod -m 600 "$ROOT/dev/console" c 5 1 2>/dev/null || true
 mknod -m 666 "$ROOT/dev/null"    c 1 3 2>/dev/null || true
 ( cd "$ROOT" && find . -print0 | cpio --null -o -H newc --quiet ) | gzip -9 > "$OUT/initramfs.cpio.gz"
 
-echo "== 数据盘（squashfs，只读）：字体 + 测试音频"
+echo "== 数据盘（squashfs，只读）：字体、唤醒词的模型、测试音频"
 # 数据盘（squashfs，只读）：字体和测试录音。
 # 字体都是 OFL，image/get-fonts.sh 从 GitHub 拉到 image/out/fonts，拉过就不再拉。
 # 镜像只带这个机型用到的：image/pick-fonts.py 照主题和预装 app 的版面挑，缺了要用的就停（2026-11-11）。
@@ -455,9 +460,9 @@ else
 fi
 # 测试录音：两段响、中间安静，voice-test.sh 用它当麦克风（断句只看音量，不用真人声）。
 [ -f image/out/test/mic.wav ] || python3 image/test-mic.py image/out/test/mic.wav
-mksquashfs "$FONTS" image/out/test ${MCU_FW:+"$MCU_DIR"} "$OUT/qing-data.squashfs" \
+mksquashfs "$FONTS" image/out/test ${MCU_FW:+"$MCU_DIR"} ${WAKE:+image/out/wake} "$OUT/qing-data.squashfs" \
   -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null
-# 真设备用的数据盘：有屏带字体，有 MCU 固件带固件（mcu/）。测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
+# 真设备用的数据盘：有屏带字体，有 MCU 固件带固件（mcu/），有唤醒词带模型（wake/）。测试录音和热点程序（hostapd）只给 QEMU 里的验收用。install.sh 拷这一份。
 DATA=()
 [ "$SCREEN" = false ] || DATA+=("$FONTS")
 if [ -n "$MCU_FW" ]; then
@@ -465,6 +470,7 @@ if [ -n "$MCU_FW" ]; then
   [ -f "$FW" ] || { echo "没有 MCU 固件 $FW：先编机型的固件" >&2; exit 1; }
   DATA+=("$MCU_DIR")
 fi
+[ -z "$WAKE" ] || DATA+=(image/out/wake)
 if [ ${#DATA[@]} -gt 0 ]; then
   mksquashfs "${DATA[@]}" "$OUT/qing-data-device.squashfs" \
     -noappend -quiet -no-progress -all-root -keep-as-directory >/dev/null

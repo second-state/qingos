@@ -51,6 +51,8 @@ pub struct Deps {
     pub bridge: Option<String>,
     /// 装着的能力的说明书：设置项从这里来，控制台替它们画。
     pub specs: Vec<ToolSpec>,
+    /// 感知进程的开关（ADR 0070）。机型没写 `[sense]` 就没有。
+    pub sense: Option<Arc<qmcp::sense::Sense>>,
     /// 屏上现在的样子（PNG）。有屏的设备才有；只在开发者模式下给（/api/screen）。
     pub screen: Option<Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>>,
     /// 替人点屏（x, y, 长按）。也只在开发者模式下给（/api/touch）。
@@ -434,6 +436,31 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Sound(qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&qcore::presence::beep_wav()) }));
             inner.deps.bus.emit(Event::Say("试音".into()));
             Response::json(json!({"ok":true})).write(&mut sock).await
+        }
+        ("GET", "/api/sense") => {
+            // 摄像头的开关（ADR 0070）：{"available": 这台有没有感知进程, "camera": 人开没开, "running": 在不在跑}。
+            let camera = inner.deps.store.setting(qcore::config::SETTING_SENSE_CAMERA).ok().flatten().as_deref() != Some("off");
+            let running = inner.deps.sense.as_ref().and_then(|s| s.running()).is_some();
+            Response::json(json!({"available": inner.deps.sense.is_some(), "camera": camera, "running": running})).write(&mut sock).await
+        }
+        ("POST", "/api/sense") => {
+            // {"camera": false} 关摄像头：停掉感知进程，存下来，开机也不起。{"camera": true} 再开。马上生效。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = match (&inner.deps.sense, body["camera"].as_bool()) {
+                (None, _) => Err(anyhow::anyhow!("这台没有感知进程")),
+                (_, None) => Err(anyhow::anyhow!("要写 camera：true 或 false")),
+                (Some(s), Some(on)) => inner
+                    .deps
+                    .store
+                    .set_setting(qcore::config::SETTING_SENSE_CAMERA, if on { "on" } else { "off" })
+                    .and_then(|_| s.set(on)),
+            };
+            Response::json(match r {
+                Ok(pid) => json!({"ok": true, "running": pid.is_some()}),
+                Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+            })
+            .write(&mut sock)
+            .await
         }
         ("POST", "/api/audio") => {
             // 音频进程用哪块声卡：{"alsa":"1,0","capture":"1,0","mixer":[]}；{"reset":true} 回到 qing.toml。重启生效。

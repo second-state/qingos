@@ -2006,3 +2006,29 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - Anthropic 的第二个缓存点标在最后一条消息上，跟着回合往后挪。一个回合走好几步时，下一步从缓存读前面几步。真模型调用验过接口收。
 - 记录里每次调模型的那行多记 `stop`（为什么停）、`out`、`cached`、`ms`。每个调用的结果行多记 `ms`（含等人按键）。
 - 验了：cargo test、clippy、两个 lint、demo-day。没验：真设备上缓存实际读了多少。
+
+## 2026-12-06 理了感知；唤醒词回来了
+
+- 感知统一在信号和规矩上，不统一进程（ADR 0070，dragon 定）。三种感知信号：`face` 在感知进程，`sound` 在音频进程，`touch` 在身体那头。感知信号不进大脑。
+  距离的「有人走近」（`Event::Near`）照旧：系统自己用，也告诉大脑，不算感知信号。
+  声音不放进感知进程：收音设备只能一个进程开，回声消除要放音的数据。开关按硬件分，摄像头一个、麦克风一个。
+- 开始听（ADR 0071，取代 0007）：录音出门前要人给一个开始的信号，信号有键、唤醒词、看着设备说话三种。键不分哪种（ADR 0068）。
+  唤醒词在音频进程里本地认，和命令词同一个模型，词写在产品配置里。糯糯插着电，伸手按键断了陪伴的感觉，这是回来的原因。
+- CONTEXT.md 加了唤醒词、感知、感知信号、感知进程四个词。音频进程不再写「按 A 之后开始听」。
+- 摄像头的开关：设置项 `sense.camera`，控制台的「摄像头」一栏（`/api/sense`）。关了马上停掉感知进程，开机也不起；开了马上起。
+  屏上的设置页和手机端还没有。麦克风的开关等声音的感知和唤醒词一起做。
+- 唤醒词的模型试过（子 agent 做的，我重跑了认词）：sherpa-onnx 的 zh-en 3M 用 tract 跑 fp32，10 个词和 sherpa-onnx 一样。
+  原样的文件要改一处 `Range`（tract 的毛病）。程序 13 到 15 MB。见 docs/research/wake-word-2026-12-06.md。
+- 推理库定了用 tract（dragon 定）。查了唤醒词模型的内存：Linux 加 musl 上约 30 MB，载入时最高 40 MB。macOS 上的 110 MB 是分配器留着还了的内存，活着的堆只有 15 MB。
+  改模型文件的脚本放在 scripts/kws-fix-range.py，别的试验程序在 scratchpad 里，没进仓库。
+
+## 2026-12-06 唤醒词做了
+
+- 音频进程认唤醒词（ADR 0071）：`crates/qaudio/src/wake/` 是 fbank、认词的前缀树、tract 跑模型三块，纯 Rust。
+  fbank 照 kaldi 写，和 sherpa-onnx 算的差不到 0.0002。tract 的 `Range` 毛病在载入时改，`scripts/kws-fix-range.py` 删了。毛病报给了 tract（sonos/tract#3737）。
+  sherpa-onnx 的 10 个测试词都认到，时间点一样。M2 上一秒声音用 25 ms，载入 0.7 秒。
+- 产品配置写 `[audio.wake]` 才有。出镜像时 `image/get-wake-model.sh` 取模型放进数据盘。arm64 的 qaudio 7.4 MB。
+- 认到以后音频进程自己停下在放的、叮一声、开始听，运行时发 `Wake("唤醒词")`。说话时不认，开了插话用消过回声的声音认。
+- 静音时不认：按 C 静音现在也走 `Event::Mute`，运行时转成音频进程的 `spot` 命令。屏上的静音跟着变。
+- 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
+  language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。

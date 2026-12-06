@@ -1,0 +1,6 @@
+# 只给验收用的产品配置：在机型的配置后面加唤醒词（ADR 0071）。词是测试录音（image/out/test/wake.wav）里说的。image/wake-test.sh 用它。
+#   PRODUCT=wake ARCH=arm64 image/docker/build.sh
+
+[audio.wake]
+word = "文森特卡索"
+tokens = "w én s ēn t è k ǎ s uǒ"

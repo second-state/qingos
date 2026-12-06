@@ -642,6 +642,8 @@ impl Config {
 pub const SETTING_LANGUAGE: &str = "device.language";
 /// 换过的更新通道（开发者模式下「系统」页能换），盖过 `[update] channel`。
 pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
+/// 人关了摄像头（值是 `off`）：不起感知进程，摄像头的设备不开（docs/adr/0070）。没存过就是开着。
+pub const SETTING_SENSE_CAMERA: &str = "sense.camera";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。

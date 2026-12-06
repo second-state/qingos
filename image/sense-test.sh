@@ -3,7 +3,8 @@
 #   运行时起了感知进程，它说就绪、来源是 fake；
 #   sensed（crates/sense-test，写了 sense = true）装在状态盘上，开发者模式开机（后装的只有开发者模式下认 sense）；
 #   它收到感知信号：脸来过、走过（编的脸 12 秒一轮），最后一条是 face，不带协议的 event 字段；
-#   一秒不超过 10 条；感知信号不进日志。
+#   一秒不超过 10 条；感知信号不进日志；
+#   控制台关了摄像头，感知进程停下、信号不再来；再开又来（ADR 0070）。
 #
 #   PRODUCT=sense ARCH=arm64 image/docker/build.sh   # 先出参考机型 desk 加产品配置 sense 的镜像
 #   image/sense-test.sh                              # 约两分钟
@@ -69,6 +70,18 @@ n=$(( $(echo "$b" | field 'v.get("count", 0)') - $(echo "$a" | field 'v.get("cou
 secs=$(( t1 - t0 ))
 check "一秒不超过 10 条（$secs 秒 $n 条）" test "$n" -le $(( secs * 10 + 10 ))
 ! clean | grep -q -- "browDown"; check "感知信号不进日志" test $? -eq 0
+api() { curl -s -H "X-Qing-Code: $code" "$@"; }
+URL="http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/sense"
+api -X POST -d '{"camera":false}' "$URL" >/dev/null
+check "关了摄像头，感知进程停了" wait_for "\[sense\] 摄像头关了" 5
+check "控制台说没在跑" test "$(api "$URL" | field 'v.get("camera") is False and v.get("running") is False')" = True
+c1=$(results | field 'v.get("count", 0)'); sleep 3; c2=$(results | field 'v.get("count", 0)')
+check "关着没有信号（${c1} → ${c2}）" test "$c1" = "$c2"
+api -X POST -d '{"camera":true}' "$URL" >/dev/null
+ready2() { for _ in $(seq 10); do [ "$(clean | grep -c '\[sense\] 就绪')" -ge 2 ] && return 0; sleep 1; done; return 1; }
+check "再开，感知进程又就绪" ready2
+sleep 3; c3=$(results | field 'v.get("count", 0)')
+check "再开有信号（${c2} → ${c3}）" test "$c3" -gt "$c2"
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
 if [ -z "$fail" ]; then echo "== 感知进程在 QEMU 里走通了"; else echo "== 有一项没过，看 $LOG"; exit 1; fi

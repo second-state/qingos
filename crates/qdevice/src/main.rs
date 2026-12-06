@@ -434,11 +434,16 @@ async fn main() -> Result<()> {
         None
     };
     boot_log("音频", true);
-    // 感知进程（ADR 0066）：机型写了 [sense] 才起。起不来不挡开机。
-    if let Some(sc) = &cfg.sense {
-        match qmcp::sense::spawn(sc, bus.clone()) {
-            Ok(pid) => println!("{DIM}感知进程 pid {pid}{RESET}"),
-            Err(e) => println!("{DIM}感知进程起不来：{e:#}{RESET}"),
+    // 感知进程（ADR 0066）：机型写了 [sense] 才起。起不来不挡开机。人关了摄像头就不起，控制台能再开（ADR 0070）。
+    let sense = cfg.sense.clone().map(|sc| qmcp::sense::Sense::new(sc, bus.clone()));
+    if let Some(s) = &sense {
+        if store.setting(qcore::config::SETTING_SENSE_CAMERA).ok().flatten().as_deref() == Some("off") {
+            println!("{DIM}感知进程没起：人关了摄像头{RESET}");
+        } else {
+            match s.set(true) {
+                Ok(pid) => println!("{DIM}感知进程 pid {}{RESET}", pid.unwrap_or(0)),
+                Err(e) => println!("{DIM}感知进程起不来：{e:#}{RESET}"),
+            }
         }
     }
     // 整屏 app 的声音交给音频进程（ADR 0030）。没有整屏 app 时什么也不发。
@@ -624,6 +629,7 @@ async fn main() -> Result<()> {
             apps: apps.clone(),
             bridge: bridge.as_ref().map(|b| b.name.clone()),
             specs: specs.clone(),
+            sense: sense.clone(),
             // 开发者模式下控制台能看屏上现在的样子。
             screen: {
                 #[cfg(feature = "screen")]

@@ -3,7 +3,7 @@
 name        = "order"
 title       = "外卖"
 version     = "0.1.0"
-description = "点外卖并付款（样板：不可逆，只认实体键）"
+description = "点外卖并付款（样板：不可逆，每次要人确认）"
 command     = "../qcaps/bin/qcaps.cwasm"   # 七个样板共用一个 wasm 模块，装成哪个看 name
 network     = true
 memory_mb   = 64

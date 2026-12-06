@@ -92,8 +92,9 @@ pub struct Theme {
     pub green: Color,
     /// 出错、要人注意：没网、模型用不了、停了。只给状态，不给按钮。
     pub red: Color,
-    /// 设置入口的图标底色（iOS 设置里那种彩色小方块）。不给字用。
+    /// 设置入口的图标底色（iOS 设置里那种彩色小方块）。橙和黄也是等级色（ADR 0067）：红、橙、黄、绿说「多要紧」。
     pub orange: Color,
+    pub yellow: Color,
     pub purple: Color,
     /// 行与行之间的细线。
     pub line: Color,
@@ -114,6 +115,12 @@ pub struct Theme {
     /// 写了粗细的字（`TextStyle::weight`）不跟它。
     pub weight_text: u16,
     pub weight_title: u16,
+    /// 版面的大字（hero、big 的第一行，比如分数）多粗。0 是跟标题一样。写 900 要镜像带 Black 那一款（pick-fonts 会带）。
+    pub weight_big: u16,
+    /// 黑体里的拉丁字母和数字用 Inter（默认）。false：用汉字那款字体自带的，数字和汉字一样粗、一个风格。
+    pub latin_inter: bool,
+    /// 平的画法里，页上主要的按钮用强调色（底 `accent`、字 `accent_ink`）。默认 false：墨色的底、纸色的字。
+    pub button_accent: bool,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
     /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
@@ -141,6 +148,7 @@ impl Theme {
         green: Color::rgb(0x34, 0xC7, 0x59),
         red: Color::rgb(0xD7, 0x00, 0x15),
         orange: Color::rgb(0xFF, 0x95, 0x00),
+        yellow: Color::rgb(0xFF, 0xCC, 0x00),
         purple: Color::rgb(0xAF, 0x52, 0xDE),
         line: Color::rgb(0xE3, 0xE3, 0xE8),
         radius: 32.0,
@@ -154,6 +162,9 @@ impl Theme {
         font_number: Font::Display,
         weight_text: 400,
         weight_title: 700,
+        weight_big: 0,
+        latin_inter: true,
+        button_accent: false,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
         pixel: false,
     };
@@ -173,6 +184,7 @@ impl Theme {
         green: Color::rgb(0x3F, 0x87, 0x5A),
         red: Color::rgb(0xB8, 0x3B, 0x30),
         orange: Color::rgb(0xC0, 0x7A, 0x2C),
+        yellow: Color::rgb(0xB8, 0x96, 0x2E),
         purple: Color::rgb(0x7A, 0x5C, 0x9E),
         line: Color::rgb(0xE2, 0xDF, 0xD8),
         radius: 22.0,
@@ -186,6 +198,9 @@ impl Theme {
         font_number: Font::Display,
         weight_text: 400,
         weight_title: 700,
+        weight_big: 0,
+        latin_inter: true,
+        button_accent: false,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
         pixel: false,
     };
@@ -207,6 +222,7 @@ impl Theme {
             green: Color::rgb(0x30, 0xD1, 0x58),
             red: Color::rgb(0xFF, 0x45, 0x3A),
             orange: Color::rgb(0xFF, 0x9F, 0x0A),
+            yellow: Color::rgb(0xFF, 0xD6, 0x0A),
             purple: Color::rgb(0xBF, 0x5A, 0xF2),
             line: Color::rgb(0x38, 0x38, 0x3A),
             ..*self
@@ -260,9 +276,27 @@ impl Theme {
                     _ => return false,
                 }
             }
-            "weight_text" | "weight_title" => {
+            "weight_text" | "weight_title" | "weight_big" => {
                 let Some(w) = value.trim().parse::<u16>().ok().filter(|w| (100..=900).contains(w)) else { return false };
-                *if name == "weight_text" { &mut self.weight_text } else { &mut self.weight_title } = w;
+                *match name {
+                    "weight_text" => &mut self.weight_text,
+                    "weight_title" => &mut self.weight_title,
+                    _ => &mut self.weight_big,
+                } = w;
+            }
+            "button" => {
+                self.button_accent = match value {
+                    "accent" => true,
+                    "ink" => false,
+                    _ => return false,
+                }
+            }
+            "latin" => {
+                self.latin_inter = match value {
+                    "inter" => true,
+                    "same" => false,
+                    _ => return false,
+                }
             }
             "font_text" | "font_title" | "font_number" => {
                 let Some(f) = Font::named(value) else { return false };
@@ -292,6 +326,7 @@ impl Theme {
             "green" => &mut self.green,
             "red" => &mut self.red,
             "orange" => &mut self.orange,
+            "yellow" => &mut self.yellow,
             "purple" => &mut self.purple,
             "line" => &mut self.line,
             _ => return None,
@@ -468,6 +503,18 @@ pub fn radius_b() -> f32 {
 pub fn orange() -> Color {
     current().orange
 }
+/// 版面的大字多粗：主题写了用写的，没写跟标题。
+pub fn weight_big() -> u16 {
+    let t = current();
+    if t.weight_big > 0 {
+        t.weight_big
+    } else {
+        t.weight_title
+    }
+}
+pub fn yellow() -> Color {
+    current().yellow
+}
 pub fn purple() -> Color {
     current().purple
 }
@@ -476,6 +523,9 @@ pub fn shadow() -> f32 {
 }
 pub fn press() -> Press {
     current().press
+}
+pub fn main_button_accent() -> bool {
+    current().button_accent
 }
 pub fn card_look() -> CardLook {
     current().card_look
@@ -550,7 +600,13 @@ mod tests {
         assert_eq!((t.weight_text, t.weight_title), (500, 800));
         assert!(!t.put("weight_text", "1000"));
         assert!(!t.put("weight_title", "bold"));
+        // 大字没写跟标题；写了用写的。数字和字母默认用 Inter，写 same 用汉字那款的。
+        assert_eq!((t.weight_big, t.latin_inter), (0, true));
+        assert!(t.put("weight_big", "900") && t.put("latin", "same") && !t.put("latin", "arial"));
+        assert_eq!((t.weight_big, t.latin_inter), (900, false));
         assert_eq!(t.weight_text, 500);
+        // 主要的按钮默认墨色；产品写 accent 才用强调色。
+        assert!(!t.button_accent && t.put("button", "accent") && t.button_accent && !t.put("button", "blue"));
     }
 
     #[test]

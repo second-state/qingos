@@ -2,7 +2,7 @@
 //!
 //! - 身体一次只给一个 app：清单写了 `body = true` 的那个（qmcp 管谁拿着）。
 //! - 速度上限是系统设置 `body.speed_pct`：机器人配置里速度上限的百分之几。app 改不了。
-//!   只有内核自带的能力 `qing.body_speed` 能改，它是不可逆档：每次问人，按实体键或点屏上的确认（ADR 0056）。
+//!   只有内核自带的能力 `qing.body_speed` 能改，它是不可逆档：每次问人，哪种键按的确认都算（ADR 0068）。
 
 use crate::capability::{Capability, Effect, Outcome};
 use crate::store::Store;
@@ -136,7 +136,7 @@ mod tests {
     }
 
     #[test]
-    fn needs_a_physical_key() {
+    fn asks_every_time() {
         let s = Speed { store: Arc::new(Store::open(":memory:").unwrap()) };
         assert_eq!(s.spec().risk, Risk::Irreversible);
     }

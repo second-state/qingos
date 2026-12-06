@@ -910,6 +910,8 @@ pub(crate) struct View {
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
     pub lists: std::collections::BTreeMap<String, view::ListState>,
+    /// 前台的页上有任务表（ADR 0067）：它在 `lists` 里的键。手指拖的时候滚它。
+    pub run_key: Option<String>,
     /// 页上的输入框里人打的字（ADR 0062 第 27 条）。键是 app、页、输入框的名字。去别的页时清掉。
     pub fields: std::collections::BTreeMap<String, String>,
     /// 系统的出口是「点屏最上面的一条」（`[screen] exit = "top"`，只有触摸屏的设备）。有菜单键的设备用键。
@@ -1065,7 +1067,7 @@ impl Default for View {
             projects_page: None,
             projects_req: Arc::new(|_| {}),
             flows: Default::default(),
-            lists: Default::default(),
+            lists: Default::default(),             run_key: None,
             fields: Default::default(),
             exit_top: false,
             exit_up: false,
@@ -1458,7 +1460,17 @@ impl Face {
                                 v.pressed = None;
                                 v.hold = None;
                                 v.drag_px += dy;
-                                let step = 90;
+                                // 前台有任务表：一行一行跟着手指滚（行矮，一行的高度小）。
+                                if v.run_key.is_some() {
+                                    let step = 36;
+                                    let rows = v.drag_px / step;
+                                    if rows != 0 {
+                                        v.drag_px -= rows * step;
+                                        view::pages::run_drag(&mut v, rows);
+                                    }
+                                }
+                                // 任务表自己滚了：下面的卡流和设置的清单不动。
+                                let step = if v.run_key.is_some() { i32::MAX } else { 90 };
                                 while v.drag_px >= step {
                                     v.drag_px -= step;
                                     if v.tab == Tab::Settings {

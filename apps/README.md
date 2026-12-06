@@ -30,7 +30,7 @@
 | `samples/light` | 灯 | 调房间灯的亮度（样板：本地可逆） | desk、qemu |
 | `samples/message` | 发消息 | 推送到手机：Bark / ntfy / 任何 webhook。不可逆 | desk、qemu |
 | `samples/miles` | 里程 | 用你的航空账户查里程（样板：每次都要允许） | desk、qemu |
-| `samples/order` | 外卖 | 点外卖并付款（样板：不可逆，只认实体键） | desk、qemu |
+| `samples/order` | 外卖 | 点外卖并付款（样板：不可逆，每次要人确认） | desk、qemu |
 | `samples/timer` | 计时 | 倒计时、提醒（样板：本地可逆，到点推卡） | desk、qemu |
 | `samples/weather` | 天气 | Open-Meteo 查天气，不要 key；早上简报 | desk、qemu |
 

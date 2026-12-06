@@ -129,7 +129,8 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
                 if state.awake() && !state.muted() {
                     bus.emit(Event::Sleep);
                 } else {
-                    set_muted(!state.muted());
+                    // 走总线：音频进程要知道（静音时不认唤醒词），屏上的静音也跟着变。下面收到再改状态。
+                    bus.emit(Event::Mute(!state.muted()));
                 }
             }
             // 物理静音开关：硬件已经把麦克风断了，这里只是把灯和状态对上。

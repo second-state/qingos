@@ -55,6 +55,8 @@ pub struct Talked {
     pub turns: Vec<Vec<crate::model::Message>>,
     /// 最近一次问模型时整个提示有多少 token。压缩看它。
     pub input: u64,
+    /// 上次压缩以后，有一次模型说提示太长、拒了。下一个回合不看 `input`，先把前面的都压掉。
+    pub overflow: bool,
 }
 
 /// 重建时最多带几个回合：压缩做不成（模型不通）时的兜底。
@@ -210,7 +212,9 @@ fn rebuild(lines: &[Value]) -> Talked {
                 out.turns.drain(..cut);
                 out.turns.push(cur);
                 out.summary = Some(text());
+                out.overflow = false;
             }
+            "overflow" => out.overflow = true,
             kind => {
                 let m = match kind {
                     "context" => Message::Context(text()),
@@ -238,7 +242,46 @@ fn rebuild(lines: &[Value]) -> Talked {
     close(&mut out.turns, aside);
     let cut = out.turns.len().saturating_sub(MAX_TURNS);
     out.turns.drain(..cut);
+    for t in &mut out.turns {
+        fill_unknown(t);
+    }
     out
+}
+
+/// 「结果不明」时给模型的话：那个能力可能已经做了，不许它直接重做。
+/// 设备在回合中间停了、能力没回应、人说了「全部停下」，都用这一句。
+pub(crate) const UNKNOWN: &str = "这个能力没给回结果：设备停了、它没回应，或者人让停下了。它可能没做、做了一半，也可能做完了。先查清楚，或者问人，不要直接再做一次。";
+
+/// 记了调用、没记结果的，补一条「结果不明」。
+/// 设备在回合中间停了（断电、崩溃、升级重启）才会这样：问话卡等着人的时候也会。
+/// 模型那边要每个调用都有结果，缺了整个会话都问不成。
+fn fill_unknown(turn: &mut Vec<crate::model::Message>) {
+    use crate::model::Message;
+    let mut i = 0;
+    while i < turn.len() {
+        let Message::Assistant { tool_calls, .. } = &turn[i] else {
+            i += 1;
+            continue;
+        };
+        let ids: Vec<(String, String)> = tool_calls.iter().map(|c| (c.id.clone(), c.name.clone())).collect();
+        let mut end = i + 1;
+        while matches!(turn.get(end), Some(Message::Tool { .. })) {
+            end += 1;
+        }
+        let answered: Vec<String> = turn[i + 1..end]
+            .iter()
+            .filter_map(|m| match m {
+                Message::Tool { call_id, .. } => Some(call_id.clone()),
+                _ => None,
+            })
+            .collect();
+        for (id, name) in ids.into_iter().filter(|(id, _)| !answered.contains(id)) {
+            let content = json!({ "tool": name, "outcome": "unknown", "note": UNKNOWN }).to_string();
+            turn.insert(end, Message::Tool { call_id: id, content });
+            end += 1;
+        }
+        i = end;
+    }
 }
 
 /// 找「最近做过」时最多看几个文件（新的在前）。
@@ -461,6 +504,60 @@ mod session_tests {
         assert_eq!(kinds, ["context", "user", "assistant", "tool", "assistant"]);
         assert!(matches!(&t.turns[0][3], Message::Tool { call_id, content } if call_id == "c1" && content.contains("灯开了")));
         assert_eq!(t.input, 120);
+    }
+
+    /// 设备在回合中间停了：记了两个调用，只记了一个结果。重启后接着说，缺的那个补「结果不明」，
+    /// 紧跟在已有的结果后面，模型那边才收。下一个回合照常接上。
+    #[test]
+    fn a_call_without_a_result_is_filled_as_unknown() {
+        let dir = std::env::temp_dir().join(format!("qing-unknown-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("q.db").to_string_lossy().to_string();
+        {
+            let ts = Transcripts::beside(&db, plain());
+            let mut t = ts.start_talk(json!({}), std::time::Duration::from_secs(600));
+            t.line(json!({ "type": "user", "text": "给妈妈发消息，再开灯" }));
+            t.line(json!({ "type": "reply", "text": null, "calls": [
+                { "id": "c1", "name": "light.set", "args": {} },
+                { "id": "c2", "name": "chat.send", "args": {} }
+            ], "in": 100 }));
+            t.line(json!({ "type": "result", "id": "c1", "tool": "light.set", "content": { "summary": "灯开了" } }));
+            // 这里断电：c2 没有结果，回合也没有 end。
+        }
+        let ts = Transcripts::beside(&db, plain());
+        one_turn(&ts, 600, "关灯");
+        let t = ts.talk();
+        assert_eq!(t.turns.len(), 2);
+        let first = &t.turns[0];
+        assert_eq!(first.len(), 4, "user、调用、两个结果");
+        assert!(matches!(&first[2], Message::Tool { call_id, .. } if call_id == "c1"));
+        assert!(matches!(&first[3], Message::Tool { call_id, content } if call_id == "c2" && content.contains("unknown") && content.contains("不要直接再做")));
+        assert_eq!(t.turns[1].len(), 5, "下一个回合照常");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 模型说提示太长：记了 `overflow`，下一个回合要先全压；压过（有了 `summary`）就清掉。
+    #[test]
+    fn an_overflow_asks_for_compaction_until_a_summary() {
+        let lines = [
+            json!({ "type": "head" }),
+            json!({ "type": "user", "text": "读一下那个大文件" }),
+            json!({ "type": "reply", "text": "好", "in": 100 }),
+            json!({ "type": "error", "error": "模型返回 400：prompt is too long" }),
+            json!({ "type": "overflow" }),
+        ];
+        let t = rebuild(&lines);
+        assert!(t.overflow);
+        assert_eq!(t.input, 100, "看的不是 token 数");
+        let mut after = lines.to_vec();
+        after.push(json!({ "type": "head" }));
+        after.push(json!({ "type": "summary", "text": "读过一个大文件", "keep": 0 }));
+        let t = rebuild(&after);
+        assert!(!t.overflow);
+        assert!(t.turns.is_empty(), "keep 是 0：前面的回合一个都不留");
+        assert!(crate::model::too_long(&anyhow::anyhow!("模型返回 400：{{\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}")));
+        assert!(!crate::model::too_long(&anyhow::anyhow!("模型返回 401：invalid x-api-key")));
     }
 
     /// 隔得久了开新的会话：前面的不带。没有消息的回合（本地意图接走的）和不算进对话的回合不在里面。

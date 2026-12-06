@@ -289,6 +289,7 @@ impl Capability for Flight {
                 key: None,
                 done: false,
                 section: None,
+                tone: None,
             })
             .collect();
         let mut spoken = match list.first() {

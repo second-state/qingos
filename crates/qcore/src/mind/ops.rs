@@ -144,6 +144,7 @@ async fn local(m: &Mind, ask: &Ask, rx: &mut Receiver<Event>, rec: &mut Transcri
         }
         Performed::Denied(why) | Performed::Barred(why) => m.say(rec, why),
         Performed::Failed(err) => m.say(rec, format!("没成：{err}")),
+        Performed::Unknown(err) => m.say(rec, format!("不知道做成没有：{err}")),
     }
     Next::Done
 }
@@ -160,11 +161,13 @@ async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
         return;
     }
     let talked = m.transcripts.talk();
-    if talked.input < m.pack.turn.compact_at || talked.turns.len() <= COMPACT_KEEP {
+    // 上一回合模型说提示太长：不看 token 数，前面的回合一个都不留，全压成摘要。
+    let keep = if talked.overflow { 0 } else { COMPACT_KEEP };
+    if talked.turns.len() <= keep || (!talked.overflow && talked.input < m.pack.turn.compact_at) {
         return;
     }
     let mut text = talked.summary.map(|s| format!("更早的摘要：{s}\n")).unwrap_or_default();
-    for msg in talked.turns[..talked.turns.len() - COMPACT_KEEP].iter().flatten() {
+    for msg in talked.turns[..talked.turns.len() - keep].iter().flatten() {
         match msg {
             Message::User(t) => text.push_str(&format!("使用者：{t}\n")),
             Message::Assistant { text: said, tool_calls } => {
@@ -181,9 +184,17 @@ async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
     }
     let messages = [Message::System(m.pack.text("compact", &[])), Message::User(text)];
     let req = ModelRequest { principal: &ask.me.id(), role: Role::Chat, messages: &messages, tools: &[], local_only: false };
-    match m.model.complete(req).await {
+    // 「全部停下」：压缩也不等了，照原样带，下个回合再压。
+    let asked = tokio::select! {
+        r = m.model.complete(req) => r,
+        _ = m.cancelled() => {
+            eprintln!("[mind] 压缩没做完：全部停下了");
+            return;
+        }
+    };
+    match asked {
         Ok((r, _)) if r.text.as_ref().is_some_and(|t| !t.trim().is_empty()) => {
-            rec.line(json!({ "type": "summary", "text": r.text, "keep": COMPACT_KEEP }));
+            rec.line(json!({ "type": "summary", "text": r.text, "keep": keep }));
         }
         Ok(_) => eprintln!("[mind] 压缩没成：模型没回字。照原样带"),
         Err(e) => eprintln!("[mind] 压缩没成，照原样带：{e:#}"),

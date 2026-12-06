@@ -115,6 +115,14 @@ impl AudioProcess {
         if cfg.barge {
             args.push("--barge".into());
         }
+        // 唤醒词（ADR 0071）：词和写法都是产品配置给的，这里只传过去。
+        let wake = cfg.wake.as_ref().filter(|w| !w.tokens.trim().is_empty());
+        if let Some(w) = wake {
+            args.extend(["--wake-model".into(), w.model.clone(), "--wake-word".into(), w.word.clone(), "--wake-tokens".into(), w.tokens.clone()]);
+            if let Some(t) = w.threshold {
+                args.extend(["--wake-threshold".into(), t.to_string()]);
+            }
+        }
         // 通话的帧（docs/adr/0019）：一对 socket，那头在它的 fd 3。
         let call_fd = crate::call::audio_socket().context("建不了通话的 socket")?;
         args.push("--call-fd".into());
@@ -124,7 +132,8 @@ impl AudioProcess {
             command: cfg.command.clone(),
             args,
             uid: cfg.uid,
-            memory_mb: cfg.memory_mb,
+            // 唤醒词的模型和推理库在 Linux 上约 30 MB，载入时最高 40 MB（docs/research/wake-word-2026-12-06.md）。
+            memory_mb: cfg.memory_mb + if wake.is_some() { 64 } else { 0 },
             network: false,
             // 断句的门限：开发机上调声卡时用。别的环境变量不传（isolate.rs）。
             extra_env: std::env::var("QING_VAD_THRESHOLD").map(|v| vec![("QING_VAD_THRESHOLD".to_string(), v)]).unwrap_or_default(),
@@ -184,6 +193,13 @@ impl AudioProcess {
                         Some("barge") => {
                             eprintln!("[audio] 人插话了");
                             bus.emit(Event::Wake("插话".into()));
+                        }
+                        // 当麦克风的文件放完了（测试）：验收脚本靠它知道录音放过。
+                        Some("eof") => eprintln!("[audio] 当麦克风的文件放完了"),
+                        // 认到唤醒词了：音频进程已经停了在放的、叮过了、在听。和按了说话键一样。
+                        Some("wake") => {
+                            eprintln!("[audio] 认到唤醒词「{}」", v["word"].as_str().unwrap_or(""));
+                            bus.emit(Event::Wake("唤醒词".into()));
                         }
                         // 一句话的录音：交给运行时去识别。
                         Some("recorded") => {
@@ -308,6 +324,8 @@ impl AudioProcess {
                         Ok(Event::CallStart { id, .. }) => json!({ "cmd": "call", "id": id }),
                         Ok(Event::CallEnd { id, .. }) => json!({ "cmd": "hangup", "id": id }),
                         Ok(Event::CallMute(on)) => json!({ "cmd": "mute", "on": on }),
+                        // 静音了不认唤醒词（ADR 0070：关了麦克风，唤醒词一起停）。
+                        Ok(Event::Mute(on)) => json!({ "cmd": "spot", "on": !on }),
                         Ok(Event::Answered { asks }) => json!({ "cmd": "follow", "open": asks }),
                         Ok(Event::Volume(level)) => json!({ "cmd": "volume", "level": level }),
                         Ok(Event::MicTune { gain_db, threshold, silence_secs, capture_mixer }) => json!({ "cmd": "tune", "gain_db": gain_db, "threshold": threshold, "silence_secs": silence_secs, "capture_mixer": capture_mixer }),

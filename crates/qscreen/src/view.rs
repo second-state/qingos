@@ -2048,7 +2048,7 @@ fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
 }
 
 /// 清单的一行：钟点一列、谁、什么、状态；能点的末尾一个箭头。人点开的清单和 app 的页共用。
-fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, id: Option<u32>, icon: Option<Glyph>) -> El {
+fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, tone: Option<Color>, id: Option<u32>, icon: Option<Glyph>) -> El {
     let (time, what) = split_time(primary);
     let mut cells = Vec::new();
     if let Some(g) = icon {
@@ -2066,7 +2066,11 @@ fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done
     if done {
         cells.push(status_tag(Some(Glyph::Check), badge.unwrap_or("做完了"), green()));
     } else if let Some(bd) = badge {
-        cells.push(status_tag(Some(Glyph::Clock), bd, accent()));
+        // 带等级色的角标：颜色说多要紧，前面一个警告的记号（不只靠颜色）。
+        match tone {
+            Some(t) => cells.push(status_tag(Some(Glyph::Warning), bd, t)),
+            None => cells.push(status_tag(Some(Glyph::Clock), bd, accent())),
+        }
     }
     if id.is_some() {
         cells.push(El::Space(18.0, 0.0));
@@ -2184,7 +2188,7 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
             cur = i.section.as_deref();
         }
         let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, id, None);
+        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, i.tone.as_ref().map(pages::tone_color), id, None);
         if !rows.is_empty() {
             rows.push(El::Divider);
         }
@@ -2700,7 +2704,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         let col = vec![
             label(lab),
             El::Space(0.0, 10.0),
-            El::text(h, TextStyle::new(fs_px(64.0), ink()).bold().leading(1.15).lines(2)),
+            El::text(h, TextStyle::new(fs_px(64.0), c.tone.as_ref().map(pages::tone_color).unwrap_or_else(ink)).weight(weight_big()).leading(1.15).lines(2)),
             El::Space(0.0, 8.0),
             El::text(body, TextStyle::new(fs_card_h(), ink2()).lines(2)),
         ];
@@ -2799,6 +2803,7 @@ struct SlotStyle<'a> {
     label: Option<&'a str>,
     icon: Option<&'a str>,
     rows: Option<usize>,
+    go: Option<&'a str>,
     /// 叠在照片上：字亮，框半透明。
     light: bool,
 }
@@ -2847,6 +2852,9 @@ pub(crate) fn tint_color(s: &str) -> Option<Color> {
         "accent_ink" => accent_ink(),
         "blue" => blue(),
         "green" => green(),
+        "red" => red(),
+        "orange" => orange(),
+        "yellow" => yellow(),
         "line" => line(),
         "hi" => hi(),
         "lo" => lo(),
@@ -2924,10 +2932,20 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
         },
         Look::Hero => {
             let Some(p) = pinned_of(slot, v) else { return hole() };
+            // 卡带等级色（ADR 0067）：大字画成那个颜色，底染一点。版面写了 color、tint 的照版面。
+            let tone = p.card.tone.as_ref().map(pages::tone_color).filter(|_| !st.light);
+            let fg = match tone {
+                Some(t) if st.color.is_none() => t,
+                _ => fg,
+            };
+            let surface = match (tone, surface) {
+                (Some(t), Surface::Solid(c)) if st.tint.is_none() => Surface::Solid(mix(c, t, 0.16)),
+                (_, s) => s,
+            };
             let col = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
                     let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0)];
-                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).bold().leading(1.05).nowrap()));
+                    col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).weight(weight_big()).leading(1.05).nowrap()));
                     col.push(El::Space(0.0, 8.0));
                     col.push(El::text(pairs[0].v.clone(), TextStyle::new(fs_card_h() * k, if st.light { hi() } else { ink() }).bold().leading(1.2).lines(2)));
                     for pr in pairs.iter().skip(1) {
@@ -2957,7 +2975,10 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
         Look::Button => {
             let Slot::Card { app, ref_ } = slot else { return hole() };
             let text = st.label.map(str::to_string).or_else(|| pinned_of(slot, v).and_then(|p| p.card.title().map(str::to_string))).unwrap_or_else(|| ref_.clone());
-            let id = b.id(Act::Open { app: app.clone(), ref_: ref_.clone() });
+            let id = b.id(match st.go {
+                Some(addr) => Act::Go(addr.to_string()),
+                None => Act::Open { app: app.clone(), ref_: ref_.clone() },
+            });
             El::boxed(
                 button_surface,
                 radius(),
@@ -3072,13 +3093,13 @@ fn node_el(n: &Node, c: &mut Laying, b: &mut B, light: bool) -> El {
         }
     };
     match n {
-        Node::Slot { slot, big, look, scale, tint, color, label, icon, rows, .. } => {
+        Node::Slot { slot, big, look, scale, tint, color, label, icon, rows, go, .. } => {
             let i = slot.wrapping_sub(1);
             if *look == Look::Card && *scale == 1.0 && tint.is_none() && color.is_none() && rows.is_none() {
                 return one(i, *big, c, b);
             }
             let Some(s) = c.slots.get(i) else { return hole() };
-            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), icon: icon.as_deref(), rows: *rows, light };
+            let st = SlotStyle { big: *big, look: *look, scale: *scale, tint: tint.as_deref(), color: color.as_deref(), label: label.as_deref(), icon: icon.as_deref(), rows: *rows, go: go.as_deref(), light };
             styled_slot(s, c, b, &st)
         }
         Node::Text { text, scale, .. } => El::text(text.clone(), TextStyle::new(fs_body() * scale, if light { hi().with_alpha(220) } else { ink2() }).leading(1.2).lines(1)),
@@ -3405,7 +3426,11 @@ fn list_item_el(c: &Card, i: &qcore::card::ListItem, b: &mut B) -> El {
         cells.push(El::text(i.badge.clone().unwrap_or_else(|| "做完了".into()), TextStyle::new(fs_meta(), color).leading(1.0).nowrap()));
     } else if let Some(bd) = &i.badge {
         cells.push(El::Space(16.0, 0.0));
-        cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
+        cells.push(match i.tone.as_ref().map(pages::tone_color) {
+            // 等级色：角标画成那个颜色的小标签。字比底色靠墨一些，亮的颜色做字读不清。
+            Some(t) => El::boxed(Surface::Solid(t.with_alpha(48)), 999.0, El::text(bd.clone(), TextStyle::new(fs_meta(), mix(t, ink(), 0.35)).bold().leading(1.0).nowrap())).pad(Edges::xy(12.0, 5.0)),
+            None => El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()),
+        });
     }
     // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
     if id.is_some() {
@@ -6123,6 +6148,56 @@ mod tests {
     }
 
 
+    /// 任务表（ADR 0067）：阶段、计数、一行一项。没人碰时跟着正在做的那一行；人拖了照人的。
+    #[test]
+    fn run_follows_the_doing_row_until_dragged() {
+        let _theme = theme_lock();
+        use qcore::page::{Count, Node as N, Page as Pg, RunRow, RunState as S, Tone};
+        let rows: Vec<RunRow> = (0..40)
+            .map(|i| match i {
+                0 => RunRow::new("主路由器").sub("23 53 80").note("严重 1").state(S::Problem).tone(Tone::Red),
+                1..=19 => RunRow::new(format!("设备 {i}")).note("没开端口").state(S::Done),
+                20 => RunRow::new("群晖 NAS").note("看端口 54/90").state(S::Doing),
+                _ => RunRow::new(format!("设备 {i}")).note("排队"),
+            })
+            .collect();
+        let tree = N::col(vec![N::run(rows).stages(&["找设备", "看端口", "细看"], 1, 0.62).counts(vec![Count::new(40, "台设备"), Count::new(1, "严重").tone(Tone::Red)])]);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.pages.push(Pg::new("scan", "正在查", tree).with_from("demo").bare());
+        v.fore = Some(("demo".into(), "scan".into()));
+        let mut q = qui::Qui::new(960, 640, &all_fonts());
+        let draw = |v: &mut View, q: &mut qui::Qui| {
+            let bus = qcore::Bus::new();
+            let mut t = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            q.render(&t.el, None);
+            if pages::settle(v, &t.flows, &t.lists, &q.flows, &q.paged, &bus) {
+                t = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+                q.render(&t.el, None);
+                pages::settle(v, &t.flows, &t.lists, &q.flows, &q.paged, &bus);
+            }
+            let mut out = String::new();
+            all_text(&t.el, &mut out);
+            out
+        };
+        let text = draw(&mut v, &mut q);
+        assert!(text.contains("2 看端口 · 62%") && text.contains("1 找设备 · 完成"), "{text}");
+        let key = v.run_key.clone().expect("前台有任务表");
+        let st = v.lists[&key].clone();
+        assert!(st.per >= 3 && st.shown > 0 && st.shown <= 20 && 20 < st.shown + st.per, "正在做的那一行（第 20 行）在屏上：从 {} 起，一屏 {}", st.shown, st.per);
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/page-run.png")).unwrap();
+        }
+        // 人往回拖到头：照人的，不跳回正在做的那一行。
+        assert!(pages::run_drag(&mut v, -100));
+        draw(&mut v, &mut q);
+        assert_eq!(v.lists[&key].shown, 0);
+        // 过了 10 秒没碰：又跟着走。
+        v.lists.get_mut(&key).unwrap().moved_at = Some(Instant::now() - std::time::Duration::from_secs(11));
+        draw(&mut v, &mut q);
+        assert!(v.lists[&key].shown > 0);
+    }
+
     /// 电子纸的读书设备用的主题：黑白，平的，直角，描边的按钮。
     pub(crate) fn paper_theme() -> Themes {
         let pairs: Vec<(String, String)> = [
@@ -6572,6 +6647,21 @@ mod tests {
         qui::theme::set(Themes::from_pairs(&[], 12.0).light);
     }
 
+    /// 等级色（ADR 0067）：红、橙、黄是主题里的名字，版面和卡都能用。
+    #[test]
+    fn severity_tones_are_theme_colours() {
+        let _theme = theme_lock();
+        qui::theme::set(Theme::DEFAULT);
+        use qcore::page::Tone;
+        assert_eq!(pages::tone_color(&Tone::Red), red());
+        assert_eq!(pages::tone_color(&Tone::Orange), orange());
+        assert_eq!(pages::tone_color(&Tone::Yellow), yellow());
+        assert_eq!(tint_color("yellow"), Some(yellow()));
+        assert_eq!(tint_color("red"), Some(red()));
+        let mut th = Theme::DEFAULT;
+        assert!(th.put("yellow", "#F5C842"));
+    }
+
     /// 把一个产品的家和睡着的画面画成图，给做产品的人看。不给 QING_PRODUCT 就什么都不做。
     /// `QING_PRODUCT=机型或产品的 qing.toml QING_CARDS=卡1.json,卡2.json QING_SHOTS=目录 QING_PAGE_SIZE=758x1024 cargo test -p qscreen product_home_from_files_renders`
     /// 存成 `QING_PAGE_NAME`-home.png、-asleep.png、-card.png（盖着一张要人的卡）。
@@ -6615,6 +6705,31 @@ mod tests {
             v.asleep = true;
             frame(&mut v, &mut q, "20:14", "");
             q.save_png(&format!("{dir}/{name}-asleep.png")).unwrap();
+        }
+        // app 的页（`QING_PAGES`：几个页的 JSON 文件）：照产品的主题画，存成 <名字>-page-<n>.png。
+        // 横屏、深色照配置；`QING_LCD=1` 不垫电子纸的主题（彩屏的产品）。
+        let pages_env = std::env::var("QING_PAGES").unwrap_or_default();
+        if !pages_env.is_empty() {
+            let lcd = std::env::var("QING_LCD").is_ok();
+            let base = if lcd { vec![] } else { crate::epaper::theme() };
+            let t2 = Themes::from_pairs(&base.into_iter().chain(cfg.screen.theme.pairs()).collect::<Vec<_>>(), 12.0);
+            qui::theme::set(if t2.appearance == Appearance::Dark { t2.dark } else { t2.light });
+            for (n, f) in pages_env.split(',').filter(|f| !f.is_empty()).enumerate() {
+                let page: qcore::page::Page = serde_json::from_slice(&std::fs::read(f).unwrap()).unwrap();
+                let mut vp = v.clone();
+                vp.fore = Some((page.from.clone(), page.ref_.clone()));
+                vp.pages.push(page);
+                let bus = Bus::new();
+                for _ in 0..4 {
+                    let tree = build(&vp, "20:14", "", &PageData::default(), Form::Desk, 0, w > h);
+                    q.render(&tree.el, None);
+                    if !pages::settle(&mut vp, &tree.flows, &tree.lists, &q.flows, &q.paged, &bus) {
+                        break;
+                    }
+                }
+                q.save_png(&format!("{dir}/{name}-page-{n}.png")).unwrap();
+            }
+            return;
         }
         // 系统的页：设置、app、集市、连 Wi‑Fi、字和版面。
         v.asleep = false;

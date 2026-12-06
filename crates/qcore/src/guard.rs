@@ -43,6 +43,17 @@ pub struct Guard {
     log: Arc<dyn Fn(String) + Send + Sync>,
 }
 
+/// 等到总线上来了「全部停下」。总线关了就一直等：那时候也没有回合要停了。
+async fn halt(rx: &mut Receiver<Event>) {
+    loop {
+        match rx.recv().await {
+            Ok(Event::Halt) => return,
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending::<()>().await,
+            _ => {}
+        }
+    }
+}
+
 /// 一次动作的下场。
 #[derive(Debug)]
 #[allow(clippy::large_enum_variant)]
@@ -60,8 +71,11 @@ pub enum Performed {
     Denied(String),
     /// 规矩不许：这个主体不能用这个能力，或者这类回合不能做这件事。和人的意思无关，所以大脑可以交回模型。
     Barred(String),
-    /// 能力本身出错了。
+    /// 能力本身出错了，没做成。
     Failed(String),
+    /// 放行了、开始做了，可是不知道下场：等不到回应、能力进程中途退出、人说了「全部停下」。
+    /// 它可能已经做了，不能当没做成再做一次。
+    Unknown(String),
 }
 
 /// 事件引出的回合也能用的系统能力：只读的。别的（记、忘、看一眼）不行。
@@ -344,8 +358,20 @@ impl Guard {
         }
 
         self.presence.ring(RingState::Working);
-        let outcome = match cap.call(call.args.clone()).await {
+        // 做的时候也收「全部停下」：不等它做完就回来。它可能已经做了，所以是「结果不明」。
+        let called = tokio::select! {
+            r = cap.call(call.args.clone()) => r,
+            _ = halt(rx) => {
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "全部停下了，不知道做没做", Effect::None, stamp));
+                return Performed::Unknown("全部停下时它正在做".into());
+            }
+        };
+        let outcome = match called {
             Ok(o) => o,
+            Err(e) if crate::capability::is_unknown(&e) => {
+                (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "没回应，不知道做没做", Effect::None, stamp));
+                return Performed::Unknown(e.to_string());
+            }
             Err(e) => {
                 // 放行了、做的时候报错：也写一行。报错的字不写，里面可能有私事；全文记录里有。
                 (self.log)(log_line(&actor.id(), &user.id(), confirmed_by.as_deref(), &spec.name, "报错了，没做成", Effect::None, stamp));
@@ -618,6 +644,48 @@ mod tests {
         async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
             anyhow::bail!("/etc/私事.toml 不在工作区里")
         }
+    }
+
+    /// 一直不回的能力：守门人这头只能等，或者等到「全部停下」。
+    struct Slow;
+    #[async_trait::async_trait]
+    impl crate::capability::Capability for Slow {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("t.slow", "慢慢做一件事", json!({ "type": "object" })).risk(Risk::Local)
+        }
+        async fn call(&self, args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            if args["timeout"].as_bool().unwrap_or(false) {
+                return Err(anyhow::Error::new(crate::capability::Unknown("t 没回应".into())).context("调 t.slow"));
+            }
+            std::future::pending().await
+        }
+    }
+
+    /// 没回应、做的时候人说了全部停下：都是「结果不明」，不是「没做成」。日志也这么写。
+    #[tokio::test]
+    async fn no_answer_and_a_halt_mid_call_are_unknown() {
+        let bus = crate::bus::Bus::new();
+        let registry = Registry::new();
+        registry.add(Slow);
+        let lines = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = lines.clone();
+        let g = Guard::new(registry, Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(300))
+            .with_log(Arc::new(move |s| l.lock().unwrap().push(s)));
+        let (me, user) = (Principal::agent("qing"), Principal::user("dragon"));
+        let mut rx = bus.subscribe();
+        let call = ToolCall { id: "t1".into(), name: "t.slow".into(), args: json!({ "timeout": true }) };
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Unknown(_)));
+        let call = ToolCall { id: "t2".into(), name: "t.slow".into(), args: json!({}) };
+        let b = bus.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            b.emit(Event::Halt);
+        });
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Unknown(_)));
+        assert_eq!(
+            *lines.lock().unwrap(),
+            ["[guard] t.slow · 没回应，不知道做没做 · none · agent:qing 替 user:dragon", "[guard] t.slow · 全部停下了，不知道做没做 · none · agent:qing 替 user:dragon"]
+        );
     }
 
     /// 放行了、做的时候报错（2026-11-27 板子上：读工作区外面的路径）：也写一行，报错的字不写。

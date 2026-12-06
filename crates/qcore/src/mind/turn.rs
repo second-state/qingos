@@ -25,8 +25,39 @@ pub(super) fn note(messages: &mut Vec<Message>, rec: &mut Transcript, text: &str
     messages.push(Message::Context(text.to_string()));
 }
 
+/// 一个结果交给模型时最多几个字。多了留头和尾，中间省掉：
+/// 一次读回一个大文件，下一次问模型就超长被拒（ADR 0053 第 3 条「留头和尾」）。
+const RESULT_MAX: usize = 12_000;
+
+/// 太长的结果留头和尾。有 `result` 字段的只截它，别的字段（`summary` 这些）照留。
+fn shorten(mut content: serde_json::Value) -> serde_json::Value {
+    let cut = |v: &serde_json::Value| -> Option<serde_json::Value> {
+        let s = match v {
+            serde_json::Value::String(s) => s.clone(),
+            v => v.to_string(),
+        };
+        let n = s.chars().count();
+        if n <= RESULT_MAX {
+            return None;
+        }
+        let half = RESULT_MAX / 2;
+        let head: String = s.chars().take(half).collect();
+        let tail: String = s.chars().skip(n - half).collect();
+        Some(serde_json::Value::String(format!("{head}\n……（中间省掉了 {} 个字。要看就分段读）……\n{tail}", n - RESULT_MAX)))
+    };
+    if content.to_string().chars().count() <= RESULT_MAX {
+        return content;
+    }
+    if let Some(r) = content.get("result").and_then(cut) {
+        content["result"] = r;
+        return content;
+    }
+    cut(&content).unwrap_or(content)
+}
+
 /// 一个调用的结果：放进消息，也记一行。没做的（被拦、被跳过、停下了）也是结果。
 fn result(messages: &mut Vec<Message>, rec: &mut Transcript, call: &crate::types::ToolCall, content: serde_json::Value) {
+    let content = shorten(content);
     rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
     messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
 }
@@ -86,10 +117,20 @@ impl Mind {
             log.outcome = format!("出错：{e}");
             // 人问的一轮出错：先念原因，再发 Round。念在 Round 后面，嘴那头当成下一句，还会开追问窗口。
             let offline = crate::model::unreachable(e);
+            let full = crate::model::too_long(e);
             log.failed = Some(if offline { "连不上模型" } else { "出了点问题" }.into());
             if !background {
                 // 念给人听的不带链接和英文的报错：那些在日志里（[model] 那几行）。
-                self.say(rec, if offline { "连不上模型，可能是网断了。".to_string() } else { format!("出了点问题：{e}") });
+                self.say(
+                    rec,
+                    if offline {
+                        "连不上模型，可能是网断了。".to_string()
+                    } else if full {
+                        "前面说的太长了，这次没问成。你再说一遍。".to_string()
+                    } else {
+                        format!("出了点问题：{e}")
+                    },
+                );
             }
         }
         if log.outcome.is_empty() {
@@ -167,6 +208,10 @@ impl Mind {
                 Err(e) => {
                     hooks::model_failed(self, &e);
                     rec.line(json!({ "type": "error", "error": e.to_string() }));
+                    // 提示太长：记一行，下一个回合开头先把前面的都压成摘要。不记的话回回都一样长、回回被拒。
+                    if crate::model::too_long(&e) {
+                        rec.line(json!({ "type": "overflow" }));
+                    }
                     return Err(e);
                 }
             };
@@ -265,5 +310,25 @@ impl Mind {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 太长的结果留头和尾；有 `result` 的只截它，`summary` 照留。短的不动。
+    #[test]
+    fn a_long_result_keeps_the_head_and_the_tail() {
+        let short = json!({ "tool": "t", "result": "短" });
+        assert_eq!(shorten(short.clone()), short);
+        let long = format!("开头{}结尾", "中".repeat(RESULT_MAX * 2));
+        let r = shorten(json!({ "tool": "t", "result": long, "summary": "读了一个文件" }));
+        let s = r["result"].as_str().unwrap();
+        assert!(s.starts_with("开头") && s.ends_with("结尾") && s.contains("中间省掉了"));
+        assert!(s.chars().count() < RESULT_MAX + 100);
+        assert_eq!(r["summary"], "读了一个文件");
+        let bare = shorten(json!({ "error": "错".repeat(RESULT_MAX * 2) }));
+        assert!(bare.as_str().unwrap().contains("中间省掉了"));
     }
 }

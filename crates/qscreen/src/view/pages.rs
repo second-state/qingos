@@ -318,13 +318,21 @@ fn icon_btn(id: u32, g: Glyph) -> El {
 
 /// 描边的框：平的主题里按钮和格子的样子。`strong` 是实心的（主要的那个按钮）。
 fn outlined(child: El, strong: bool, line_px: f32) -> El {
-    let (fill, border) = if strong { (ink(), ink()) } else { (paper(), ink()) };
+    let (fill, border) = match strong {
+        true if main_button_accent() => (accent(), accent()),
+        true => (ink(), ink()),
+        false => (paper(), ink()),
+    };
     El::boxed(Surface::None, radius_s().min(dp(8.0)), child).paint(Some(qui::Fill::Solid(fill)), Some((border, dp(line_px))), None, 0.0)
 }
 
 /// 页上的按钮。
 pub(super) fn button_el(id: u32, label: &str, strong: bool, icon: Option<Glyph>, forward: bool, in_row: bool) -> El {
-    let color = if strong { paper() } else { ink() };
+    let color = match strong {
+        true if main_button_accent() => accent_ink(),
+        true => paper(),
+        false => ink(),
+    };
     let mut st = TextStyle::new(fs_px(dp(24.0)), color).leading(1.0).nowrap();
     st = if strong { st.bold() } else { st.weight(500) };
     let mut cells = Vec::new();

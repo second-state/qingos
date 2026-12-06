@@ -119,6 +119,8 @@ pub struct Theme {
     pub weight_big: u16,
     /// 黑体里的拉丁字母和数字用 Inter（默认）。false：用汉字那款字体自带的，数字和汉字一样粗、一个风格。
     pub latin_inter: bool,
+    /// 平的画法里，页上主要的按钮用强调色（底 `accent`、字 `accent_ink`）。默认 false：墨色的底、纸色的字。
+    pub button_accent: bool,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，
     /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
@@ -162,6 +164,7 @@ impl Theme {
         weight_title: 700,
         weight_big: 0,
         latin_inter: true,
+        button_accent: false,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
         pixel: false,
     };
@@ -197,6 +200,7 @@ impl Theme {
         weight_title: 700,
         weight_big: 0,
         latin_inter: true,
+        button_accent: false,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
         pixel: false,
     };
@@ -279,6 +283,13 @@ impl Theme {
                     "weight_title" => &mut self.weight_title,
                     _ => &mut self.weight_big,
                 } = w;
+            }
+            "button" => {
+                self.button_accent = match value {
+                    "accent" => true,
+                    "ink" => false,
+                    _ => return false,
+                }
             }
             "latin" => {
                 self.latin_inter = match value {
@@ -513,6 +524,9 @@ pub fn shadow() -> f32 {
 pub fn press() -> Press {
     current().press
 }
+pub fn main_button_accent() -> bool {
+    current().button_accent
+}
 pub fn card_look() -> CardLook {
     current().card_look
 }
@@ -591,6 +605,8 @@ mod tests {
         assert!(t.put("weight_big", "900") && t.put("latin", "same") && !t.put("latin", "arial"));
         assert_eq!((t.weight_big, t.latin_inter), (900, false));
         assert_eq!(t.weight_text, 500);
+        // 主要的按钮默认墨色；产品写 accent 才用强调色。
+        assert!(!t.button_accent && t.put("button", "accent") && t.button_accent && !t.put("button", "blue"));
     }
 
     #[test]

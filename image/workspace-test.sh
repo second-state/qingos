@@ -17,7 +17,7 @@ case "$ARCH" in
   *) echo "ARCH 写 arm64 或 riscv64" >&2; exit 2 ;;
 esac
 grep -q '^\[workspace\]' "$OUT/rootfs/etc/qing.toml" 2>/dev/null || { echo "$OUT 的镜像没有 [workspace]：先 PRODUCT=workspace ARCH=$ARCH image/docker/build.sh"; exit 2; }
-[ -x "$OUT/rootfs/tools/bin/busybox" ] || { echo "$OUT 的镜像里没有工具盘（/tools/bin/busybox）"; exit 2; }
+[ -x "$OUT/rootfs/tools/bin/sh" ] || { echo "$OUT 的镜像里没有工具盘（/tools/bin/sh）"; exit 2; }
 N=0   # 每次开机一份串口记录：workspace-1.log、-2、-3
 LOG=$OUT/workspace-0.log
 FIFO=$OUT/workspace.fifo
@@ -79,7 +79,8 @@ printf 'QING_WS_TOOLS=/tools:/proc TMPDIR=/var/qing/tmp ./%s workspace:: --test-
 check "测试跑完" wait_for "ws-tests-exit-[0-9]" 120
 check "八个都过" has "test result: ok. 8 passed"
 check "隔离的那个没有跳过" test -z "$(clean | grep '不是 root')"
-printf 'exit\n' >&3; sleep 2
+printf 'exit\n' >&3
+check "exit 回到擎" wait_for "回到擎" 10
 halt
 
 python3 image/fakeweb.py $PORT >/dev/null 2>&1 & WEB=$!

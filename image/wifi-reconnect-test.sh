@@ -2,7 +2,7 @@
 # Wi‑Fi 掉线重连的验收（qnet::keep）：板子的镜像在 QEMU 里开机，两块模拟无线网卡，测试盘上的 hostapd 在 wlan1 当热点。
 # 开发者模式进 shell 当「路由器」那头的人：
 #   1. 开机热点连上了，可是没有 DHCP，只有链路本地地址：算没联上，擎自己隔一会儿重试。
-#   2. shell 里给 wlan1 开 busybox 的 udhcpd（租约 60 秒）：擎下一次重试就拿到地址（「重连上了」），30 秒后续租（「续租了」）。
+#   2. shell 里给 wlan1 开开发盘上 Toybox 的 dhcpd（租约 60 秒）：擎下一次重试就拿到地址（「重连上了」），30 秒后续租（「续租了」）。
 #   3. 杀掉 hostapd：擎看到「网断了」。再开 hostapd：擎自己连回去（第二次「网回来了」）。
 #
 #   image/wifi-reconnect-test.sh      # 要先 ARCH=arm64 image/docker/build.sh；约五分钟
@@ -35,8 +35,8 @@ step wait_for "\[net\] 网断了" 1 60
 # 两块网卡在同一台机器上：回包的源地址是本机 wlan1 的，内核默认当异常丢掉。真路由器是另一台机器，没这事；测试里放开。
 sh_do "echo 1 > /proc/sys/net/ipv4/conf/wlan0/accept_local; echo 1 > /proc/sys/net/ipv4/conf/all/accept_local" \
       "ip addr add 192.168.77.1/24 dev wlan1" \
-      "printf 'start 192.168.77.100\nend 192.168.77.150\ninterface wlan1\nlease_file /tmp/leases\npidfile /tmp/udhcpd.pid\noption subnet 255.255.255.0\noption lease 60\n' > /tmp/udhcpd.conf" \
-      "touch /tmp/leases; udhcpd -f /tmp/udhcpd.conf &"   # 前台跑、放后台：日志打在串口上
+      "printf 'start 192.168.77.100\nend 192.168.77.150\ninterface wlan1\nlease_file /tmp/leases\npidfile /tmp/dhcpd.pid\noption subnet 255.255.255.0\noption lease 60\n' > /tmp/dhcpd.conf" \
+      "touch /tmp/leases; dhcpd -f /tmp/dhcpd.conf &"   # 前台跑、放后台：日志打在串口上
 step wait_for "\[net\] 重连上了" 1 200
 # 租约 60 秒：过半（30 秒）就续。
 step wait_for "\[net\] 续租了" 1 90

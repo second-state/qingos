@@ -1,37 +1,27 @@
 #!/usr/bin/env bash
-# 开发盘里的工具：静态编 busybox 和 strace，只给开发者模式下串口上的 shell 用（docs/adr/0010），不进设备用的数据盘。
+# 开发盘里的工具：静态编的 Toybox、mksh 和 strace，只给开发者模式下串口上的 shell 用（docs/adr/0010），不进设备用的数据盘。
+# 开发盘随设备出货（install.sh 把它拷进状态盘），所以只放许可证上没有麻烦的：Toybox 是 0BSD，mksh 是 MirOS（附版权声明），strace 是 LGPL-2.1（附源码地址）（ADR 0069）。
 # 在 qing-build 容器里跑（ARCH=arm64 image/docker/build.sh 会调它）；产物 image/out/dev/bin，image/build.sh 打成 qing-dev.squashfs。
 #
-#   image/get-devtools.sh [输出目录]        # 默认 image/out/dev
+#   image/get-devtools.sh [输出目录]        # 默认 image/out/dev；ARCH 默认 arm64（开发盘现在只有板子的 arm64）
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OUT=${1:-image/out/dev}
+A=${ARCH:-arm64}
+case "$A" in
+  arm64)   GNU=aarch64 ;;
+  riscv64) GNU=riscv64 ;;
+  x86_64)  GNU=x86_64 ;;
+  *) echo "不认识的架构 $A" >&2; exit 1 ;;
+esac
 SRC=image/out/devtools-src
 mkdir -p "$OUT/bin" "$SRC"
 
-BB=1.36.1
-if [ -x "$OUT/bin/busybox" ]; then
-  echo "   已有 $OUT/bin/busybox（删掉它就会重做）"
-else
-  if [ ! -f "$SRC/busybox-$BB/Makefile" ]; then
-    # 容器里没有 bzip2：用 python 解开。
-    curl -sSL "https://busybox.net/downloads/busybox-$BB.tar.bz2" \
-      | python3 -c 'import bz2,sys; sys.stdout.buffer.write(bz2.decompress(sys.stdin.buffer.read()))' \
-      | tar -x -C "$SRC"
-  fi
-  ( cd "$SRC/busybox-$BB"
-    make -s defconfig >/dev/null
-    # 静态编；tc 跟新内核头文件编不过，不要。
-    sed -i -e 's/^# CONFIG_STATIC is not set/CONFIG_STATIC=y/' -e 's/^CONFIG_TC=y/# CONFIG_TC is not set/' .config
-    make -s -j"$(nproc)" >/dev/null 2>&1 || make -j"$(nproc)" 2>&1 | tail -20
-  )
-  cp "$SRC/busybox-$BB/busybox" "$OUT/bin/busybox"
-  echo "   编好 $OUT/bin/busybox（$(du -h "$OUT/bin/busybox" | cut -f1)，静态）"
-fi
-# 每个命令一个链接：ls、cat、dmesg、ps、ip……
-for applet in $("$OUT/bin/busybox" --list); do
-  [ -e "$OUT/bin/$applet" ] || ln -s busybox "$OUT/bin/$applet"
-done
+# Toybox 和 mksh：和工具盘是同一份（image/get-tools.sh 编）。以前的 busybox 和它的链接都清掉，strace 留着。
+image/get-tools.sh "$A"
+find "$OUT/bin" -mindepth 1 -maxdepth 1 ! -name strace -exec rm -rf {} +
+rm -rf "$OUT/share"
+cp -a "image/out/tools/$A/." "$OUT/"
 
 ST=6.11
 if [ -x "$OUT/bin/strace" ]; then
@@ -40,10 +30,15 @@ else
   if [ ! -f "$SRC/strace-$ST/configure" ]; then
     curl -sSL "https://github.com/strace/strace/releases/download/v$ST/strace-$ST.tar.xz" | tar -xJ -C "$SRC"
   fi
-  ( cd "$SRC/strace-$ST"
-    ./configure -q --enable-mpers=no LDFLAGS=-static >/dev/null
+  # 用 musl 静态编，和 Toybox 一样：不把 glibc 静态链进来（ADR 0069）。容器和目标不同架构时交叉编。
+  # zig 的编译器是 clang，警告比 gcc 多：不把警告当错。
+  STRIP=strip; [ "$(uname -m)" = "$GNU" ] || STRIP=$GNU-linux-gnu-strip
+  B=$SRC/strace-build-$A
+  rm -rf "$B"; mkdir -p "$B"
+  ( cd "$B"
+    "../strace-$ST/configure" -q --host="$GNU-linux-musl" --enable-mpers=no --disable-gcc-Werror CC="$GNU-linux-musl-cc" LDFLAGS=-static >/dev/null
     make -s -j"$(nproc)" >/dev/null
   )
-  strip -o "$OUT/bin/strace" "$SRC/strace-$ST/src/strace"
+  "$STRIP" -o "$OUT/bin/strace" "$B/src/strace"
   echo "   编好 $OUT/bin/strace（$(du -h "$OUT/bin/strace" | cut -f1)，静态）"
 fi

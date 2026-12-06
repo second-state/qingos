@@ -2111,6 +2111,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 功能怎么理（dragon 同意先这样）：首页是对话加要人处理的事；app 的设置放进 app 里；授权、记忆、摄像头、所在地合成「隐私」；
   设置里放模型、语言、升级、重启；进程、日志、从网址升级、模型用量的明细收进开发者一栏。这一版的页还是七栏，下一步照这个改。
   画布上的设计稿：claude.ai 的「QingOS 控制台设计」（只有 dragon 看得到）。
-- 验了：cargo test（去掉 qinit）、clippy、两个 lint（language-lint 和 main 一样，184 处是老的）；开发机上起 qing，Playwright 截了中文、英文、手机宽、暗色；
+- 验了：cargo test（去掉 qinit）、clippy、两个 lint（language-lint 和 main 一样，184 处是老的）、demo-day；开发机上起 qing，Playwright 截了中文、英文、手机宽、暗色；
   屏上换语言（直接改存储）以后页跟着换；全部停下和继续。
-- demo-day 有两项失败（外卖的「上次那家」、全部停下的「都停了，不做」）。彩排走终端，不走控制台。
+- 坑：云端的容器没装 `wasm32-unknown-unknown`，build-apps.sh 编不出 app，demo-day 里的 app 全跳过，一大片失败。`rustup target add wasm32-unknown-unknown` 以后全过。

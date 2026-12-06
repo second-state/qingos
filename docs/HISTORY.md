@@ -2009,3 +2009,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - CONTEXT.md 加了唤醒词、感知、感知信号、感知进程四个词。音频进程不再写「按 A 之后开始听」。
 - 摄像头的开关：设置项 `sense.camera`，控制台的「摄像头」一栏（`/api/sense`）。关了马上停掉感知进程，开机也不起；开了马上起。
   屏上的设置页和手机端还没有。麦克风的开关等声音的感知和唤醒词一起做。
+- 唤醒词的模型试过（子 agent 做的，我重跑了认词）：sherpa-onnx 的 zh-en 3M 用 tract 跑 fp32，10 个词和 sherpa-onnx 一样。
+  原样的文件要改一处 `Range`（tract 的毛病）。程序 13 到 15 MB，内存约 110 MB（原因没查）。见 docs/research/wake-word-2026-12-06.md。
+  改模型文件的脚本放在 scripts/kws-fix-range.py，别的试验程序在 scratchpad 里，没进仓库。

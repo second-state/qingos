@@ -38,6 +38,9 @@ pub struct ModelReply {
     pub usage: Usage,
     /// 回答到长度上限被截断了，或者能力的参数没拼完。这时里面的能力调用不能做（ADR 0053）。
     pub truncated: bool,
+    /// 为什么停：后端给的原样（`end_turn`、`tool_use`、`max_tokens`、`refusal`、`stop`、`length`……）。
+    /// 只记进全文记录，查毛病用。流没收到结束就断了的是空的。
+    pub stop: String,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

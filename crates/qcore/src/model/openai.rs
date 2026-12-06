@@ -236,6 +236,7 @@ fn reply_of(resp: &Value) -> ModelReply {
         tool_calls,
         usage,
         truncated: resp["choices"][0]["finish_reason"] == "length",
+        stop: resp["choices"][0]["finish_reason"].as_str().unwrap_or("").to_string(),
     };
     if resp["choices"][0]["finish_reason"] == "content_filter" {
         return super::refused(r);
@@ -256,6 +257,8 @@ struct Stream {
     refused: bool,
     /// 收到了 `finish_reason`。没收到流就断了的，调用不做。
     stopped: bool,
+    /// `finish_reason` 的原样。
+    stop: String,
 }
 
 impl Stream {
@@ -264,6 +267,9 @@ impl Stream {
             self.usage = ev["usage"].clone();
         }
         let why = &ev["choices"][0]["finish_reason"];
+        if let Some(w) = why.as_str() {
+            self.stop = w.to_string();
+        }
         self.stopped |= why.is_string();
         self.truncated |= why == "length";
         self.refused |= why == "content_filter";
@@ -312,6 +318,7 @@ impl Stream {
             text: (!self.text.trim().is_empty()).then_some(self.text),
             tool_calls,
             truncated,
+            stop: self.stop,
             usage: super::Usage {
                 input: u["prompt_tokens"].as_u64().unwrap_or(0),
                 output: u["completion_tokens"].as_u64().unwrap_or(0),

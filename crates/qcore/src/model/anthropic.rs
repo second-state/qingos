@@ -134,6 +134,7 @@ fn reply_of(resp: &Value) -> ModelReply {
         tool_calls,
         usage,
         truncated: resp["stop_reason"] == "max_tokens",
+        stop: resp["stop_reason"].as_str().unwrap_or("").to_string(),
     };
     if resp["stop_reason"] == "refusal" {
         return super::refused(r);
@@ -153,6 +154,8 @@ struct Stream {
     refused: bool,
     /// 收到了结束（`stop_reason` 或 `message_stop`）。没收到流就断了的，调用不做。
     stopped: bool,
+    /// `stop_reason` 的原样。
+    stop: String,
 }
 
 impl Stream {
@@ -186,6 +189,9 @@ impl Stream {
                     self.usage["output_tokens"] = n.into();
                 }
                 let why = &ev["delta"]["stop_reason"];
+                if let Some(w) = why.as_str() {
+                    self.stop = w.to_string();
+                }
                 self.stopped |= why.is_string();
                 self.truncated |= why == "max_tokens";
                 self.refused |= why == "refusal";
@@ -218,7 +224,7 @@ impl Stream {
                 },
             })
             .collect();
-        let r = ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage), truncated };
+        let r = ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage), truncated, stop: self.stop };
         if refused {
             return super::refused(r);
         }
@@ -226,11 +232,21 @@ impl Stream {
     }
 }
 
-/// 请求体。系统提示带缓存标记（docs/adr/0013）：Anthropic 按 能力说明 → 系统提示 → 消息 的顺序拼，
-/// 标在系统提示末尾，前面两块一个任务里不变，下一次请求从缓存读，价格约一折。
+/// 请求体。带两个缓存标记（docs/adr/0013）：Anthropic 按 能力说明 → 系统提示 → 消息 的顺序拼。
+/// 一个标在系统提示末尾：前面两块一个任务里不变。一个标在最后一条消息上，跟着回合往后挪。
+/// 下一次请求开头一样的部分从缓存读，价格约一折。
 /// 前缀不到模型的最低长度（Haiku 4.5 是 4096 token）就不缓存，也不报错。
 fn request_body(model: &str, max_tokens: u32, messages: &[Message], tools: &[ToolSpec]) -> Value {
-    let (system, msgs) = to_wire(messages);
+    let (system, mut msgs) = to_wire(messages);
+    // 第二个缓存点标在最后一条消息的最后一块：一个回合走好几步时，下一步从缓存读前面几步（不到最低长度就不缓存）。
+    if let Some(last) = msgs.last_mut() {
+        if let Some(s) = last["content"].as_str().map(str::to_string) {
+            last["content"] = json!([{ "type": "text", "text": s }]);
+        }
+        if let Some(b) = last["content"].as_array_mut().and_then(|a| a.last_mut()) {
+            b["cache_control"] = json!({ "type": "ephemeral" });
+        }
+    }
     let mut body = json!({
         "model": model,
         "max_tokens": max_tokens,
@@ -366,11 +382,19 @@ mod tests {
         let body = request_body("claude-haiku-4-5", 2048, &[Message::System("规矩".into()), Message::User("开灯".into())], &[]);
         assert_eq!(body["system"][0]["text"], "规矩");
         assert_eq!(body["system"][0]["cache_control"]["type"], "ephemeral");
+        // 最后一条消息的最后一块也标：只是一句字的，换成块再标。
+        assert_eq!(body["messages"][0]["content"][0]["text"], "开灯");
+        assert_eq!(body["messages"][0]["content"][0]["cache_control"]["type"], "ephemeral");
+        let tool = Message::Tool { call_id: "t1".into(), content: "{}".into() };
+        let call = Message::Assistant { text: None, tool_calls: vec![ToolCall { id: "t1".into(), name: "light.set".into(), args: json!({}) }] };
+        let body = request_body("m", 2048, &[Message::User("开灯".into()), call, tool], &[]);
+        assert!(body["messages"][0]["content"].is_string(), "前面的不标");
+        assert_eq!(body["messages"][2]["content"][0]["cache_control"]["type"], "ephemeral");
         let u = usage_of(&json!({ "input_tokens": 300, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 5000, "output_tokens": 20 }));
         assert_eq!((u.input, u.cached, u.output), (5300, 5000, 20));
     }
 
-    /// 到长度上限被截断：参数只来了半截。标出来，大脑不拿它去做（ADR 0053）。
+    /// 流没收到结束就断了、模型拒答：里面的调用都不做。
     #[test]
     fn a_cut_stream_or_a_refusal_runs_no_call() {
         let start = json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "chat__send", "input": {} } });
@@ -397,6 +421,7 @@ mod tests {
         assert!(r.tool_calls.is_empty());
     }
 
+    /// 到长度上限被截断：参数只来了半截。标出来，大脑不拿它去做（ADR 0053）。
     #[test]
     fn a_stream_cut_at_max_tokens_is_marked_truncated() {
         let evs = [

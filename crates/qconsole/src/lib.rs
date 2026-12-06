@@ -4,7 +4,7 @@
 //! 选模型填 key。没有框架，HTTP/1.1 自己解析，页面是编进程序里的一个 HTML 文件。
 //!
 //! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
-//! 不回显；网页上的三个键算不算实体键由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
+//! 不回显；网页上的三个键算不算确认由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
 mod http;
 pub mod debug;
@@ -41,7 +41,7 @@ pub struct ProcInfo {
 pub struct Deps {
     pub cfg: Config,
     pub bus: Bus,
-    /// 控制台的 A、B、C 算实体键时才有（qing.toml 的 `[console] keys`）。
+    /// 控制台的 A、B、C 算确认时才有（qing.toml 的 `[console] keys`）。
     pub keys: Option<qcore::KeyPad>,
     pub store: Arc<Store>,
     pub model: Arc<ModelService>,
@@ -562,7 +562,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("POST", "/api/key") => {
             let Some(keys) = &inner.deps.keys else {
-                return Response::json(json!({"ok":false,"error":"这台设备只认实体键"}))
+                return Response::json(json!({"ok":false,"error":"这台设备不认网页上的键"}))
                     .status(403)
                     .write(&mut sock)
                     .await;

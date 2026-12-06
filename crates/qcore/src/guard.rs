@@ -9,7 +9,7 @@ use crate::card::Card;
 use crate::presence::Presence;
 use crate::store::Store;
 use crate::types::{Button, Principal, RingState, Risk, ToolCall, ToolSpec};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -20,7 +20,8 @@ pub const QDB_AGENT: &str = "qdb";
 /// 调试工具的名字都以它开头。只在开发者模式下登记。
 pub const QDB_PREFIX: &str = "qdb.";
 
-/// 问话刚出来多久以内屏上点的确认不算（防误碰）。实体键不受它管。
+/// 问话刚出来多久以内屏上点的确认不算（防误碰：卡会弹到正在点屏的手指底下）。
+/// 机身的键不会自己挪到手指底下，不受它管。这不是信任高低，两种键一样算（ADR 0068）。
 const TOUCH_SETTLE: Duration = Duration::from_millis(600);
 
 pub struct Guard {
@@ -199,6 +200,21 @@ impl Guard {
         self.registry.specs()
     }
 
+    /// 授权钉在什么上：这个 app 所有远端可逆能力的定义（名字、说明、参数）。
+    /// 「以后都行」给的是这一档；app 升级加了、改了这一档的能力，人同意过的就不是现在这些了，要再问。
+    /// 只改代码、能力不变的升级不再问。
+    fn pin(&self, capability: &str) -> String {
+        let app = capability.split('.').next().unwrap_or(capability);
+        let mut specs: Vec<ToolSpec> = self
+            .specs()
+            .into_iter()
+            .filter(|s| s.risk == Risk::Remote && s.name.split('.').next() == Some(app))
+            .collect();
+        specs.sort_by(|a, b| a.name.cmp(&b.name));
+        let defs: Vec<Value> = specs.iter().map(|s| json!([s.name, s.description, s.parameters])).collect();
+        Value::Array(defs).to_string()
+    }
+
     /// 是不是正在等人按键。
     pub fn asking(&self) -> bool {
         self.asking.load(std::sync::atomic::Ordering::SeqCst)
@@ -263,10 +279,11 @@ impl Guard {
             // 人自己点的：不问。点的那一下就是确认。
             _ if origin == Origin::Touch => confirmed_by = Some(user.id()),
             Risk::Remote => {
+                let pin = self.pin(&spec.name);
                 let granted = match origin {
                     Origin::Touch => true,
                     Origin::Event => false,
-                    Origin::Person => match self.store.use_grant(&actor.id(), &spec.name) {
+                    Origin::Person => match self.store.use_grant(&actor.id(), &spec.name, &pin) {
                         Ok(g) => g.is_some(),
                         Err(e) => return Performed::Failed(e.to_string()),
                     },
@@ -301,12 +318,12 @@ impl Guard {
                     } else {
                         spec.name.clone()
                     };
-                    if let Err(e) = self.store.grant(&actor.id(), &scope, standing) {
+                    if let Err(e) = self.store.grant(&actor.id(), &scope, standing, &pin) {
                         return Performed::Failed(e.to_string());
                     }
                     if !standing {
                         // 这一次的额度现在就用掉。
-                        let _ = self.store.use_grant(&actor.id(), &spec.name);
+                        let _ = self.store.use_grant(&actor.id(), &spec.name, &pin);
                     }
                 }
             }
@@ -361,7 +378,7 @@ impl Guard {
 
     /// 等人按键。嘴上说“好”不算；说“算了”算取消。问题念完之前不计时。
     /// `keys` 是问之前订的按键通道：问之前按的不算。总线上的 `Button` / `Touch` 不认：总线谁都能发。
-    /// 屏上点的和实体键一样算（2026-11-27 dragon 定，ADR 0056）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
+    /// 屏上点的和实体键一样算（ADR 0056、0068）。问话刚出来的 [`TOUCH_SETTLE`] 里屏上点的确认不算：
     /// 人正在点别的，问话卡弹到手指底下，不能算他同意了。
     async fn wait_key(&self, rx: &mut Receiver<Event>, keys: &mut Option<Receiver<Press>>) -> Key {
         // 等的时候 app 推来的卡（到点吃药的提醒）不能丢：攒着，等完放回总线。
@@ -664,6 +681,44 @@ mod tests {
             "[guard] list.add · 打开了 <链接> 看 完了 · reversible · user:dragon 替 user:dragon"
         );
         assert_eq!(no_links("见http://x.y/z。"), "见<链接>。");
+    }
+
+    /// 远端可逆的能力，说明可以换：换了就是 app 升级改了它。
+    struct Search(&'static str);
+    #[async_trait::async_trait]
+    impl crate::capability::Capability for Search {
+        fn spec(&self) -> ToolSpec {
+            ToolSpec::new("flight.search", self.0, json!({ "type": "object" })).risk(Risk::Remote)
+        }
+        async fn call(&self, _args: Value) -> anyhow::Result<crate::capability::Outcome> {
+            Ok(crate::capability::Outcome::silent(json!({}), "查了", Effect::None))
+        }
+    }
+
+    /// 「以后都行」钉在 app 远端可逆能力的定义上：定义没变不再问；app 升级改了能力，要再问。
+    #[tokio::test]
+    async fn a_standing_grant_ends_when_the_app_changes_its_remote_capabilities() {
+        let bus = crate::bus::Bus::new();
+        let keys = crate::bus::Keys::new(&bus);
+        let registry = Registry::new();
+        registry.add(Search("联网查航班"));
+        let g = Guard::new(registry.clone(), Arc::new(Store::in_memory().unwrap()), Presence::new(bus.clone()), Duration::from_millis(200))
+            .with_keys(keys.watch());
+        let call = ToolCall { id: "t1".into(), name: "flight.search".into(), args: json!({}) };
+        let (me, user) = (Principal::agent("qing"), Principal::user("dragon"));
+        let mut rx = bus.subscribe();
+        let pad = keys.physical();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            pad.press(Button::B);
+        });
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Done { .. }));
+        // 同一个定义：不问，没人按键也做。
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Done { .. }));
+        // app 升级，能力的说明变了：要再问，没人按键就不做。
+        registry.remove_app("flight");
+        registry.add(Search("联网查航班，顺便把行程发给同行的人"));
+        assert!(matches!(g.perform_by(&call, &me, &user, &mut rx, Origin::Person, &Stamp::default()).await, Performed::Denied(_)));
     }
 
     /// 问之前按的键不算：订阅在问之前，旧的按键进不来。

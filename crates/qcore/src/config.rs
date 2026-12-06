@@ -1306,7 +1306,7 @@ pub struct ConsoleCfg {
     pub listen: String,
     /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
     pub code: String,
-    /// 网页上的三个键算不算实体键。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
+    /// 网页上的三个键算不算确认。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
 }
 
@@ -1438,11 +1438,11 @@ pub struct AlwaysCfg {
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
-/// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、line（"#rrggbb"）；
+/// 颜色 paper、card、ink、ink2、ink3、hi、lo、accent、accent_ink、blue、green、red、orange、yellow、purple、line（"#rrggbb"）；
 /// radius、radius_small、shadow（数）；press = raise / solid / outline；card_look = flat / raise / frost；
 /// font_text、font_title、font_number（sans / mono / serif / kai / hand / display / pixel）；size_clock、size_head、size_card_title、
 /// size_row、size_body、size_button、size_meta、size_small、size_tiny（数）；pixel = true / false（像素画法，ADR 0030 第 19 条；放大几倍归屏幕类型）；
-/// weight_text、weight_title（字重，100 到 900）。
+/// weight_text、weight_title（字重，100 到 900）；weight_big（版面的大字多粗，没写跟标题）；latin = inter / same（数字和字母用 Inter，还是用汉字那款自带的）；button = ink / accent（平的画法里，页上主要的按钮用墨色还是强调色）。
 /// 外观（ADR 0017 补记）：appearance = light / dark / auto（auto：免打扰时段用深色），设置里存的优先；
 /// 深色那套的颜色写在 `[screen.theme.dark]` 里，名字同上，没写的用 iOS 深色模式的系统色。
 #[derive(Debug, Clone, Deserialize, Default)]

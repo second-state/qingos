@@ -150,6 +150,7 @@ fn item(e: &ics::Event) -> ListItem {
         key: None,
         done: false,
         section: None,
+        tone: None,
     }
 }
 

@@ -84,6 +84,9 @@ pub enum Node {
         icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<usize>,
+        /// 按钮（`look = "button"`）点了去 app 的一页，不弹卡：`go = "wardmend/scan"`（app 名/页的地址）。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        go: Option<String>,
         #[serde(default = "one", skip_serializing_if = "is_one")]
         w: f32,
     },

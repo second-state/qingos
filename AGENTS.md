@@ -52,7 +52,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **机器人**（中大型的两足、四足，不是小黄鸭）：方向在 docs/research/robot-2026-11-15.md。11-16 做了两步：
   身体接口（ADR 0049，`crates/qbody`）；运动进程（ADR 0050，`crates/qmotion`），机型写 `[motion]` 才有，qinit 起它。
   开发机上 `sim/robot/e2e.sh` 对着 MuJoCo 的 Go2 验，QEMU 里参考机型 `robot` 用 `image/robot-test.sh` 验。
-  动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要实体键。参考 app 在 `sim/robot/app`。
+  动作的权限（ADR 0051）：app 写 `body = true` 发命令，风险档照那份的表报；速度上限归系统，改它每次要人确认。参考 app 在 `sim/robot/app`。
   走路（ADR 0052）：策略在运动进程里算，产品交 ONNX 和 `[policy]`。参考的是 Helpforce 的 Go2 策略（`sim/robot/get.sh` 取）。
   产品叫 DrRobotics（名字还没定，商标要查），在私有仓库 longzhi/drrobotics：机型、机器人配置、机器人 app。
   下一步：dragon 先买开发板 Radxa ROCK 5 ITX（11-16 定，不买机器人）。到了加板子 `rock5itx`（主线内核加 `PREEMPT_RT`），量运动进程准不准时。

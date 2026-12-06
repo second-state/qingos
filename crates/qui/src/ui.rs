@@ -345,6 +345,8 @@ pub struct PagedEl {
     pub from: usize,
     /// 格子之间画横线（清单的行）。
     pub lines: bool,
+    /// 一行一行走（任务表）：就从第 `from` 个排起，不对到整屏上。最后一屏排满。
+    pub by_row: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -352,6 +354,8 @@ pub struct PagedOut {
     pub id: u32,
     /// 一屏放得下几个。
     pub per: usize,
+    /// 真的从第几个排起的。
+    pub from: usize,
 }
 
 pub enum El {
@@ -794,7 +798,7 @@ impl<'a> Frame<'a> {
         let rows = (((area.h + gy + 0.5) / (rh + gy)).floor() as usize).max(1);
         let per = rows * cols;
         let cw = (area.w - gx * (cols as f32 - 1.0)) / cols as f32;
-        let from = g.from.min(g.items.len().saturating_sub(1)) / per * per;
+        let from = if g.by_row { g.from.min(g.items.len().saturating_sub(per)) } else { g.from.min(g.items.len().saturating_sub(1)) / per * per };
         for (k, it) in g.items.iter().enumerate().skip(from).take(per) {
             let (r, c) = ((k - from) / cols, (k - from) % cols);
             let cell = Area::new(area.x + c as f32 * (cw + gx), area.y + r as f32 * (rh + gy), cw, rh);
@@ -804,7 +808,7 @@ impl<'a> Frame<'a> {
                 self.cv.fill_rect(Area::new(area.x, (cell.y + rh + gy / 2.0).round(), area.w, 1.0), theme::line());
             }
         }
-        self.paged.push(PagedOut { id: g.id, per });
+        self.paged.push(PagedOut { id: g.id, per, from });
     }
 
     /// 画整棵树，铺满画布。
@@ -1831,9 +1835,9 @@ mod flow_tests {
         let cell = |i: usize| El::boxed(Surface::Solid(crate::theme::lo()), 0.0, El::text(format!("{i}"), TextStyle::new(24.0, crate::theme::ink()))).w(Len::Fill(1.0)).h(Len::Fill(1.0));
         let mut q = Qui::new(600, 800, &fonts());
         let s = q.scale();
-        let grid = |from| El::Paged(PagedEl { id: 3, items: (0..30).map(cell).collect(), cols: 4, row_h: 150.0 / s, gap: (10.0 / s, 10.0 / s), from, lines: false });
+        let grid = |from| El::Paged(PagedEl { id: 3, items: (0..30).map(cell).collect(), cols: 4, row_h: 150.0 / s, gap: (10.0 / s, 10.0 / s), from, lines: false, by_row: false });
         q.render(&grid(0), None);
-        assert_eq!(q.paged, vec![PagedOut { id: 3, per: 20 }], "800 高放 5 行，一行 4 个");
+        assert_eq!(q.paged, vec![PagedOut { id: 3, per: 20, from: 0 }], "800 高放 5 行，一行 4 个");
         q.render(&grid(25), None);
         assert_eq!(q.paged[0].per, 20);
     }

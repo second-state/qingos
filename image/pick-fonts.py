@@ -7,7 +7,7 @@
 选字的规矩照 qui（crates/qui/src/text.rs）：
 - 主题 pixel = true：字全用点阵字，只带它。
 - 黑体（默认）按粗细换成主题的正文（不到 600）或标题（600 起）字体；等宽换成数字字体。
-- 拉丁字母和数字用 Inter，汉字用思源黑体。别的角色缺的汉字也退到思源黑体，所以带同样粗的一款。
+- 拉丁字母和数字用 Inter，汉字用思源黑体。主题写了 latin = "same" 就都用思源黑体。别的角色缺的汉字也退到思源黑体，所以带同样粗的一款。
 - 要的粗细没有文件时，照 CSS 的规矩找最近的（fontdb 也这样找）。
 后来装的 app 要的字体镜像里没有，就退到黑体。
 """
@@ -52,7 +52,8 @@ def take(fam, w, why):
 def need(role, w, why):
     take(FAMILY[role], w, why)
     if role == "sans":
-        take("Inter", w, why)
+        if theme.get("latin") != "same":  # latin = "same"：数字和字母用汉字那款自带的，不带 Inter
+            take("Inter", w, why)
     elif role != "pixel":
         take("NotoSansSC", w, why)
 
@@ -67,7 +68,7 @@ else:
     # 系统界面：正文 400、500，标题 600、700，数字什么粗细都有。主题换了字重（weight_text、weight_title）再带那一档。
     for w in {400, 500, int(theme.get("weight_text", 400))}:
         need(text, w, "主题的正文")
-    for w in {600, 700, int(theme.get("weight_title", 700))}:
+    for w in {600, 700, int(theme.get("weight_title", 700)), int(theme.get("weight_big", 700))}:
         need(title, w, "主题的标题")
     for w in (400, 500, 600, 700):
         need(number, w, "主题的数字")

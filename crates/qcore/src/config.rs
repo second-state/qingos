@@ -1258,6 +1258,8 @@ pub struct BridgeCfg {
     pub swd: Option<String>,
     /// 开机刷进 MCU 的固件（Arduino 编出的 `*.elf-zsk.bin`）。同一目录有 loader.bin 就一起对。和上次刷的一样就不动。
     pub mcu_firmware: Option<String>,
+    /// 刷的是哪种芯片：`stm32u5`（不写就是它，UNO Q）或 `stm32g4`（512 KB 的那一类）。见 qbridge::swd::Chip。
+    pub mcu_chip: String,
     pub baud: u32,
     /// 多近算“有人走近”（厘米）。
     pub near_cm: u32,
@@ -1270,6 +1272,7 @@ impl Default for BridgeCfg {
             mcu: None,
             swd: None,
             mcu_firmware: None,
+            mcu_chip: String::new(),
             baud: 115_200,
             near_cm: 80,
         }

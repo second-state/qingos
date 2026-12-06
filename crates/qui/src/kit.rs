@@ -657,16 +657,19 @@ pub fn keyboard_sized(shift: bool, symbols: bool, labels: (&str, &str), key_h: f
     let digits = chars("1234567890", false, id);
     let r1 = chars(rows[0], upper, id);
     let r2 = chars(rows[1], upper, id);
-    // 点阵字的 ⇧ 是全宽的，等宽字里只露出半个：像素主题写 aA。
-    let shift_label = if crate::theme::current().pixel { "aA" } else { "⇧" };
+    // 点阵字里没有 ⇧（键帽是空的）：像素主题写 aA。删除键是画的图形，不靠字。
+    let pixel = crate::theme::current().pixel;
+    let shift_label = if pixel { "aA" } else { "⇧" };
     let mut r3 = vec![key_cap(id(if symbols { Key::Symbols } else { Key::Shift }), if symbols { "abc" } else { shift_label }, 1.5, h, shift && !symbols, true)];
     r3.extend(chars(rows[2], upper, id));
     r3.push(key_glyph(id(Key::Backspace), crate::Glyph::Erase, 1.5, h));
+    // 符号层第三行有 . 和 /，底行这两格换成 ! 和 ^：三层合起来打得出全部可打印的 ASCII（Wi‑Fi 密码要）。
+    let (left, right) = if symbols { ('!', '^') } else { ('.', '/') };
     let r4 = vec![
         key_cap(id(Key::Symbols), if symbols { "abc" } else { "#+=" }, 1.5, h, symbols, true),
-        key_cap(id(Key::Char('.')), ".", 1.0, h, false, false),
+        key_cap(id(Key::Char(left)), &left.to_string(), 1.0, h, false, false),
         key_cap(id(Key::Space), labels.0, 5.0, h, false, true),
-        key_cap(id(Key::Char('/')), "/", 1.0, h, false, false),
+        key_cap(id(Key::Char(right)), &right.to_string(), 1.0, h, false, false),
         key_cap(id(Key::Done), labels.1, 1.5, h, false, true),
     ];
     let row = |keys: Vec<El>, inset: f32| El::row(keys).gap(gap).pad(Edges::xy(inset, 0.0));
@@ -684,4 +687,31 @@ pub fn text_field(id: u32, value: &str, secret: bool, caret: bool) -> El {
         .w(Len::Fill(1.0))
         .cross(Cross::Center)
         .id(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 三层（小写、大写、符号）合起来打得出全部 95 个可打印的 ASCII：密码里什么字都可能有。
+    #[test]
+    fn keyboard_types_all_printable_ascii() {
+        let mut got = std::collections::BTreeSet::new();
+        for (shift, symbols) in [(false, false), (true, false), (false, true)] {
+            keyboard(shift, symbols, &mut |k| {
+                match k {
+                    Key::Char(c) => {
+                        got.insert(c);
+                    }
+                    Key::Space => {
+                        got.insert(' ');
+                    }
+                    _ => {}
+                }
+                0
+            });
+        }
+        let missing: String = (' '..='~').filter(|c| !got.contains(c)).collect();
+        assert!(missing.is_empty(), "键盘上打不出：{missing:?}");
+    }
 }

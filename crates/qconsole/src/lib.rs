@@ -886,6 +886,20 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             inner.deps.bus.emit(Event::Reboot);
             Response::json(json!({"ok":true})).write(&mut sock).await
         }
+        ("POST", "/api/language") => {
+            // 换设备的语言：{"lang":"zh"|"en"}。只给没屏的设备：有屏的在屏上换，屏和这一页才一致。
+            // 页马上换；识别时告诉后端的语言开机才取，所以回 restart。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = match body["lang"].as_str() {
+                _ if inner.deps.cfg.screen.enabled => json!({"ok":false,"error":"这台有屏，在屏上的设置里换语言"}),
+                Some(l @ ("zh" | "en")) => match inner.deps.store.set_setting(qcore::config::SETTING_LANGUAGE, l) {
+                    Ok(()) => json!({"ok":true,"lang":l,"restart":true}),
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                },
+                _ => json!({"ok":false,"error":"lang 要是 zh 或 en"}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("GET", "/api/settings") => Response::json(settings_json(&inner)).write(&mut sock).await,
         // 所在地（docs/adr/0016）：看、搜地名、设。搜的时候只把人输的几个字发给地名接口。
         ("GET", "/api/place") => Response::json(json!({ "place": qcore::place::current().map(|p| json!({ "label": p.label(), "place": p })) }))
@@ -1214,6 +1228,8 @@ fn state(inner: &Inner) -> Value {
         "user": cfg.user.name,
         // 页用哪种语言：`zh` 或 `en`（page::ui_lang）。屏上换了语言，页取状态时跟着换。
         "lang": page::ui_lang(&ui_lang(inner)),
+        // 有屏的设备在屏上换语言，页上只显示；没屏的在页上换（/api/language）。
+        "screen": cfg.screen.enabled,
         // 开发者模式开着时，页上多一栏开发者用的（看屏、点屏、试音）。
         "dev": qcore::dev_mode(),
         // 这个镜像自己查更新（有 [update]）时，页上给「查更新」。

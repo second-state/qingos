@@ -65,6 +65,10 @@ impl McpProcess {
             if spec.lan_probe {
                 app.set_lan_probe();
             }
+            // 开始听的声音（ADR 0072）：只有产品配置指定的那个（读配置时查过只给镜像里带的）。
+            if spec.listen_sound {
+                app.set_listen_sound();
+            }
             // 整屏的 app 先停着：屏把它打开到前台才跑（ADR 0030 第 5 条）。普通的 app 现在就跑：写了 listen 的开端口。
             app.pause(full_screen);
             if full_screen {

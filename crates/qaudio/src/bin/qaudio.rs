@@ -37,6 +37,7 @@
 //!   {"cmd":"mute","on":true}                 通话时静音：只停麦克风（发全零的帧），对方的声音照放
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"spot","on":false}                认不认唤醒词。静音时运行时说 false
+//!   {"cmd":"listen_sound","wav":"..."}       换开始听的声音（ADR 0072）：app 交的一段，最长 1.5 秒。wav 是 null 换回叮
 //!   {"cmd":"words","list":["全部停下","坐下"]}   命令词表：交给认命令词的芯片（ADR 0024；芯片还没接上，先只记日志）
 //!   {"cmd":"quit"}
 //!
@@ -49,6 +50,7 @@
 //! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
 //! 给了 `--wake-model 目录 --wake-word 名字 --wake-tokens "x iǎo n uò"`（ADR 0071）：没在听的时候一直认唤醒词，认到了和 `wake` 命令一样开始听。
 //! 声音只在这个进程里算。说话的时候不认（自己的声音会叫醒自己），开了 `--barge` 就用消过回声的声音认。`--wake-threshold` 改门限。
+//! `--listen-sound 文件`（ADR 0072）：开始听人说话时（`wake` 命令、认到唤醒词）放这段，不放叮。给 app 录、打电话照旧叮。
 //! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 //! 通话的时候：麦克风的声音消掉回声，一帧一帧发到 `--call-fd`；那里来的帧排着放。说话键不管用，来了要放的声音不放。
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
@@ -98,6 +100,8 @@ struct Args {
     wake_word: String,
     wake_tokens: String,
     wake_threshold: f32,
+    /// 开始听的声音（ADR 0072）：app 交的一段 WAV。没给是叮。
+    listen_sound: Option<PathBuf>,
 }
 
 fn parse_args() -> Args {
@@ -120,6 +124,7 @@ fn parse_args() -> Args {
         wake_word: String::new(),
         wake_tokens: String::new(),
         wake_threshold: 0.25,
+        listen_sound: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
@@ -141,9 +146,10 @@ fn parse_args() -> Args {
             "--wake-model" => a.wake_model = it.next().map(PathBuf::from),
             "--wake-word" => a.wake_word = it.next().unwrap_or_default(),
             "--wake-tokens" => a.wake_tokens = it.next().unwrap_or_default(),
+            "--listen-sound" => a.listen_sound = it.next().map(PathBuf::from),
             "--wake-threshold" => a.wake_threshold = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.25),
             "-h" | "--help" => {
-                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word 名字 --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]]");
+                println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word 名字 --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]] [--listen-sound FILE]");
                 std::process::exit(0);
             }
             _ => {}
@@ -330,6 +336,8 @@ fn main() -> Result<()> {
     }));
 
     let chunk = (SAMPLE_RATE / 50) as usize;
+    // 开始听的声音：app 交的，或者系统的叮。
+    let mut listen = listen_sound_or_tone(args.listen_sound.as_deref());
     let mut spotting = args.wake_model.clone().map(|dir| {
         let word = qaudio::wake::Word { name: args.wake_word.clone(), tokens: args.wake_tokens.clone(), threshold: args.wake_threshold };
         Spotting::start(dir, word, matches!(mic, Mic::File { realtime: false, .. }))
@@ -377,6 +385,7 @@ fn main() -> Result<()> {
                     }
                 }
                 Some("hush") => speaker.hush(),
+                Some("listen_sound") => listen = listen_sound_or_tone(cmd["wav"].as_str().map(std::path::Path::new)),
                 Some("spot") => {
                     if let Some(sp) = spotting.as_mut() {
                         sp.on = cmd["on"].as_bool().unwrap_or(true);
@@ -393,7 +402,7 @@ fn main() -> Result<()> {
                     // 人开口了：在放的停掉，再叮一声，人知道它在听了。放的时候 busy，耳朵不把这一声当成人说的话。
                     // 停和叮在这里按顺序做：以前停是总线上另发的 Hush，晚到一步，把叮也停了（2026-10-27 板子上听不到叮）。
                     speaker.hush();
-                    speaker.send(listen_tone());
+                    speaker.send(listen.clone());
                     ear.wake();
                 }
                 Some("done") if clip.is_some() => emit(clip_json(clip.take().unwrap(), true, &out_dir, &mut clips)),
@@ -531,7 +540,7 @@ fn main() -> Result<()> {
                 eprintln!("[audio] 认到唤醒词「{word}」");
                 emit(json!({ "event": "wake", "word": word }));
                 speaker.hush();
-                speaker.send(listen_tone());
+                speaker.send(listen.clone());
                 ear.wake();
             }
         }
@@ -1038,6 +1047,28 @@ fn listen_tone() -> Vec<f32> {
     tone(0.12)
 }
 
+/// 开始听的声音（ADR 0072）：读 app 交的那段。没给、读不了、长过 1.5 秒都用叮，读不了的说一声。
+fn listen_sound_or_tone(path: Option<&std::path::Path>) -> Vec<f32> {
+    let Some(p) = path else { return listen_tone() };
+    match wav::read(p, SAMPLE_RATE) {
+        Ok(s) if !s.is_empty() && s.len() <= LISTEN_SOUND_MAX => {
+            eprintln!("[audio] 开始听的声音换成 app 交的（{:.2} 秒）", s.len() as f32 / SAMPLE_RATE as f32);
+            s
+        }
+        Ok(s) => {
+            emit(json!({ "event": "error", "what": format!("开始听的声音要 0 到 1.5 秒，这段 {:.2} 秒，用叮", s.len() as f32 / SAMPLE_RATE as f32) }));
+            listen_tone()
+        }
+        Err(e) => {
+            emit(json!({ "event": "error", "what": format!("开始听的声音读不了（{}）：{e:#}，用叮", p.display()) }));
+            listen_tone()
+        }
+    }
+}
+
+/// 开始听的声音最长多少样本：1.5 秒。
+const LISTEN_SOUND_MAX: usize = SAMPLE_RATE as usize * 3 / 2;
+
 /// 880 Hz 的一声，`secs` 秒，两头淡入淡出（不咔一下）。
 fn tone(secs: f32) -> Vec<f32> {
     let n = (SAMPLE_RATE as f32 * secs) as usize;
@@ -1375,6 +1406,20 @@ mod tests {
         assert_eq!(super::gain_of(0), 0.0);
         assert!((super::gain_of(50) - 0.25).abs() < 1e-6);
         assert_eq!(super::gain_of(300), 1.0, "超过 100 按 100");
+    }
+
+    #[test]
+    fn listen_sound_takes_up_to_one_and_a_half_seconds() {
+        let dir = std::env::temp_dir().join(format!("qaudio-listen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (short, long) = (dir.join("short.wav"), dir.join("long.wav"));
+        qaudio::wav::write(&short, &vec![0.1; 8000], 16_000).unwrap();
+        qaudio::wav::write(&long, &vec![0.1; 32_000], 16_000).unwrap();
+        assert_eq!(super::listen_sound_or_tone(Some(&short)).len(), 8000, "半秒的照用");
+        assert_eq!(super::listen_sound_or_tone(Some(&long)), super::listen_tone(), "两秒的太长，用叮");
+        assert_eq!(super::listen_sound_or_tone(Some(&dir.join("none.wav"))), super::listen_tone(), "读不了用叮");
+        assert_eq!(super::listen_sound_or_tone(None), super::listen_tone());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

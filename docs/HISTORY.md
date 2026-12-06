@@ -2071,3 +2071,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：qbridge 的测试（按位模拟的 G4：只擦碰到的页、两个字一次写、认错芯片和读保护不刷）、cargo test、clippy、两个 lint、demo-day。
 - 没验：真芯片。按位模拟 SWD 的速度在 A733 上还没量。
 
+
+## 2026-12-06 开始听的声音能换
+
+- VibeMochi 要糯糯被叫到时发自己的叽叽声，不发叮（ADR 0072，dragon 定）。按键和唤醒词叫醒用同一个声音。给 app 录、打电话的叮不换。
+- 产品配置 `[audio.listen_sound] app` 指定一个镜像里带的 app。它调 `qapp::host::listen_sound(&wav)` 交一段，最长 1.5 秒。交空的换回叮。
+- 运行时存进设置 `audio.listen_sound`，开机交给音频进程（`--listen-sound`），换的时候发 `listen_sound` 命令。音频进程在原来叮的位置放它。
+- 不让 app 自己看到「在听」再叫：晚 100 到 300 ms，还会录进这句。
+- qingos-sdk 加了 `host::listen_sound`（second-state/qingos-sdk#13），Cargo.lock 跟到 af6b9d8。
+- 合了 #266、#274、#275、#247，关了 #258、#185。
+- 验了：cargo test（三个新测试）、clippy、boundary-lint、demo-day。没验：真 app 从头走一遍、板子上听。

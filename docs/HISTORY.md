@@ -2013,3 +2013,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   原样的文件要改一处 `Range`（tract 的毛病）。程序 13 到 15 MB。见 docs/research/wake-word-2026-12-06.md。
 - 推理库定了用 tract（dragon 定）。查了唤醒词模型的内存：Linux 加 musl 上约 30 MB，载入时最高 40 MB。macOS 上的 110 MB 是分配器留着还了的内存，活着的堆只有 15 MB。
   改模型文件的脚本放在 scripts/kws-fix-range.py，别的试验程序在 scratchpad 里，没进仓库。
+
+## 2026-12-06 唤醒词做了
+
+- 音频进程认唤醒词（ADR 0071）：`crates/qaudio/src/wake/` 是 fbank、认词的前缀树、tract 跑模型三块，纯 Rust。
+  fbank 照 kaldi 写，和 sherpa-onnx 算的差不到 0.0002。tract 的 `Range` 毛病在载入时改，`scripts/kws-fix-range.py` 删了。
+  sherpa-onnx 的 10 个测试词都认到，时间点一样。M2 上一秒声音用 25 ms，载入 0.7 秒。
+- 产品配置写 `[audio.wake]` 才有。出镜像时 `image/get-wake-model.sh` 取模型放进数据盘。arm64 的 qaudio 7.4 MB。
+- 认到以后音频进程自己停下在放的、叮一声、开始听，运行时发 `Wake("唤醒词")`。说话时不认，开了插话用消过回声的声音认。
+- 静音时不认：按 C 静音现在也走 `Event::Mute`，运行时转成音频进程的 `spot` 命令。屏上的静音跟着变。
+- 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
+  language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。

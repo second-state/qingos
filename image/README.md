@@ -28,6 +28,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/workspace-test.sh` | 工作区（ADR 0054）：设备上以 root 跑工作区的那组测试；假的 Claude 调 `qing.run`，用镜像自己的工具盘；关掉 Landlock 时命令不跑。`ARCH=riscv64` 验 riscv64（先出 `PRODUCT=workspace ARCH=arm64` 或 `ARCH=riscv64` 的镜像） |
 | `image/always-test.sh` | 常开 app（ADR 0065）：开机进 block 的画面，菜单键不叠菜单层，按键照常给 block（先出 `MACHINE=handheld PRODUCT=always ARCH=arm64` 的镜像） |
 | `image/sense-test.sh` | 感知进程（ADR 0066）：编的脸，测试 app 收到感知信号，脸来过、走过，一秒不超过 10 条，信号不进日志（先出 `PRODUCT=sense ARCH=arm64` 的镜像） |
+| `image/wake-test.sh` | 唤醒词（ADR 0071）：不按键，录音里说了唤醒词，音频进程认到、运行时收到 `Wake("唤醒词")`、录下后面的话；按 C 静音后不认（先出 `PRODUCT=wake ARCH=arm64` 的镜像） |
 | `image/screen-tour.sh` | 开机走一遍截图到 image/out/shots/ |
 
 QEMU 里重启就是退出（`image/run.sh` 带 `-no-reboot`）。`QING_DEV=1` 开开发者模式。

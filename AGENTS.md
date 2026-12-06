@@ -78,7 +78,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   感知进程现在只有编的脸，还不读摄像头。12-06 定感知统一在信号和规矩上（ADR 0070）：声音在音频进程算，身体在身体那头算。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
-  唤醒词回来了（12-06 定，ADR 0071 取代 0007）：在音频进程里本地认，和命令词同一个模型，还没做。模型的试验在 docs/research/wake-word-2026-12-06.md。
+  唤醒词回来了（12-06 定，ADR 0071 取代 0007）：在音频进程里本地认（tract 跑 sherpa-onnx 的模型），产品配置写 `[audio.wake]`。QEMU 里 `image/wake-test.sh` 验过，没上板。
 - **系统 agent**（ADR 0013、0053）：11-22 重新设计，写在 ADR 0053：会话只有一份记录、回合能取消、记忆分类别、Skill、产品的差别写在 agent 包里。
   六步都做了。第 1 步：截断不执行、规矩不许交回模型、后端忙重试、回合不挡事件循环。第 2 步：会话记录（重启后接着说）、回合预算、压缩。第 3 步：上下文分段、agent 包的 `[context] from` 和 `[capabilities] system`、`[model] max_tokens`。
   第 4 步：记忆分类别（agent 包的 `[[topic]]`、`qing.recall`）。第 5 步：Skill（agent 包的 `skills/`、`qing.skill`）。

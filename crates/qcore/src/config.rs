@@ -1193,8 +1193,30 @@ pub struct AudioCfg {
     pub mic: bool,
     /// 插话（ADR 0024）：设备说话时也听，消掉回声，人开口就停下来听。真房间里还没验过，先默认关。
     pub barge: bool,
+    /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
+    pub wake: Option<WakeCfg>,
     pub uid: u32,
     pub memory_mb: u64,
+}
+
+/// 唤醒词：叫什么、模型认的写法、门限、模型在哪。运行时不认它是什么词。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct WakeCfg {
+    /// 词的名字，日志里用。
+    pub word: String,
+    /// 模型认的写法：模型的 tokens.txt 里的单位，用空格隔开。中文是拼音的声母和带调的韵母，比如 `x iǎo n uò`。
+    pub tokens: String,
+    /// 多有把握才算认到（0 到 1）。不写用 0.25。误唤醒多就调高。
+    pub threshold: Option<f32>,
+    /// 模型的目录：encoder.onnx、decoder.onnx、joiner.onnx、tokens.txt。
+    pub model: String,
+}
+
+impl Default for WakeCfg {
+    fn default() -> Self {
+        WakeCfg { word: String::new(), tokens: String::new(), threshold: None, model: "/usr/share/qing/wake".into() }
+    }
 }
 
 impl Default for AudioCfg {
@@ -1216,6 +1238,7 @@ impl Default for AudioCfg {
             volume: 100,
             mic: true,
             barge: false,
+            wake: None,
             uid: 1010,
             memory_mb: 64,
         }

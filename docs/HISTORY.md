@@ -2042,3 +2042,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 静音时不认：按 C 静音现在也走 `Event::Mute`，运行时转成音频进程的 `spot` 命令。屏上的静音跟着变。
 - 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
   language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。
+
+## 2026-12-06 在线升级补三个洞：看门狗、次数存两份、新装的槽要取到发布清单
+
+- 起因：VibeMochi 量产用 SD 卡，身板没有 Type‑C 缺口，出厂以后只能靠在线升级。dragon 定由系统补这三个洞，排在 cubiea7z 起机之后；不依赖板子的部分先做。
+- 次数存两份（ADR 0060 第 7 条，只有 cubiea7z）：`boot.scr` 每次开机写次数，写 FAT 时断电会坏整个启动分区。
+  改成卡上分区外的两份：16 MiB 和 20 MiB，各占一个 4 MiB 的擦除单元，`QING_SEQ` 0、1、2 转着数，写旧的那份。启动分区挪到 24 MiB，分区 3 盖住这 8 MiB。
+  `qbootenv::raw` 读写同一种格式，`qbootenv::Store` 让 qinit 和 `ota.rs` 不用管存在哪。
+- 看门狗（cubiea7z）：设备树加节点（照 patchwork 15034561，A733 的和 A523 的一样，绑定是补丁 0066），内核编进驱动。
+  `boot.scr` 起内核前就开（16 秒），内核接着喂，最多替 qinit 喂 60 秒。qinit 本来就会喂。
+- 新装的槽（ADR 0069，所有板子）：从发布清单装的槽，要这次开机取到一份签名验过的清单，才记启动成功。等不到不记、不重启，重启三次退回旧槽。
+  `qconsole` 装好写 `/var/qing/update-probation`；新槽里一分钟取一次清单，取到写 `/run/qing.update-ok`；qinit 跑满 20 秒后看这两个文件。
+- 编号：ADR 0067（等级色和任务表）和 0068（实体键没有特别的含义）已经在 main 上，这一份是 0069。
+- 坑：`mk-sd.sh` 改了分区表，写启动分区的 `dd` 还写在 16 MiB，卡镜像的 FAT 是坏的。拿真的卡镜像开一次才查到，已改，测试脚本也加了这一步。
+- 坑：本机 `../.cargo/config.toml` 把 SDK 指到本地，本地 SDK 比 Cargo.lock 钉的新，qscreen 编不过。在仓库外面跑 cargo（`--manifest-path`）就照钉的编。
+- 验了：cargo test（493 个，去掉 qinit、qmotion）、clippy、两个 lint、demo-day；`boot-test/run-tests.sh`（U-Boot 2018.07，环境 64 KiB 和 128 KiB，加真的卡镜像起到内核）；
+  容器里编过内核、设备树、qinit、卡镜像，反编译设备树看了看门狗的节点，`System.map` 里有 sunxi_wdt。
+- 没验：板子上的一切（看门狗真的复位、厂商 U-Boot 跑这份 `boot.cmd`）；QEMU 里取真的发布清单、看 qinit 等它（要一个带 `[update]` 和测试公钥的镜像）。

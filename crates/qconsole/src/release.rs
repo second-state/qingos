@@ -250,7 +250,27 @@ pub async fn fetch(base: &str, me: &Ident) -> Result<Manifest> {
     let keys = crate::ota::load_keys(Path::new(crate::ota::KEYS_DIR));
     let m = check(&bytes, &String::from_utf8_lossy(&sig), &keys, me, read_seen().as_deref())?;
     write_seen(&m.published);
+    // 这次开机取到过验过的清单：新装的槽靠它记启动成功（ADR 0069）。开发机上 /run 写不了，不管。
+    let _ = std::fs::write(qbootenv::probation::REACHED, m.version.as_bytes());
     Ok(m)
+}
+
+/// 新装的槽（ADR 0069）：一分钟取一次发布清单，取到为止。取到了 qinit 才记启动成功。
+/// 不靠屏上的自动查：没有屏的机型也要证明，而且那个查不到要等一天。不是新装的槽什么都不做。
+pub async fn prove_new_slot(u: qcore::config::UpdateCfg, store: std::sync::Arc<qcore::Store>) {
+    let slot = crate::ota::current_slot();
+    if qbootenv::probation::verdict(Path::new(qbootenv::probation::FILE), &slot) != qbootenv::probation::Verdict::Wait {
+        return;
+    }
+    let Some(me) = Ident::current(&u, &store) else { return };
+    println!("新装的槽 {slot}：取到发布清单才算升级成功");
+    loop {
+        match fetch(&u.url, &me).await {
+            Ok(m) => return println!("新装的槽 {slot} 取到了发布清单（最新 {}）", m.version),
+            Err(e) => println!("新装的槽 {slot} 还没取到发布清单：{e:#}"),
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    }
 }
 
 /// 装一个验过的发布：文件从 `base` 下拿。
@@ -268,6 +288,11 @@ pub async fn install(base: &str, m: &Manifest, bus: &qcore::Bus) -> Result<Strin
         .collect();
     crate::ota::progress(bus, format!("装 {} {}", m.product, m.version));
     let done = crate::ota::install(wants, bus).await?;
+    // 新槽起来以后要取到清单才算成功（ADR 0069）。记不下就照旧：跑满 20 秒算成功，不挡这次升级。
+    let new_slot = crate::ota::other_slot(&crate::ota::current_slot());
+    if let Err(e) = qbootenv::probation::start(Path::new(qbootenv::probation::FILE), &new_slot) {
+        println!("记不下“新装的槽要取到清单”：{e}");
+    }
     Ok(format!("{} {}：{done}", m.product, m.version))
 }
 

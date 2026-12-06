@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // QingOS 在 Radxa Cubie A7Z 上的设备树：主线（补丁里）的 A7Z 设备树，加厂商引导链要的一样东西，
-// 加 USBC2 当 USB 主机，加排针上的 I2S0（两个数字麦克风和一个功放）。
+// 加 USBC2 当 USB 主机，加排针上的 I2S0（两个数字麦克风和一个功放），加看门狗。
 /dts-v1/;
 
 #include "sun60i-a733-cubie-a7z.dts"
@@ -220,5 +220,21 @@
 				};
 			};
 		};
+	};
+};
+
+/*
+ * 看门狗（ADR 0060）：系统卡死时复位整台机器，配合两个槽的退回。设备放在别人家里，没人去拔电。
+ * 上游 A733 的 dtsi 还没有这个节点。照邮件列表 patchwork 15034561（2026-11-29，绑定是补丁 0066）：
+ * A733 的看门狗和 A523 的一样，同一个地址，寄存器、钥匙、超时的写法都一样。作者在 A733 的板子上验过复位。
+ * 中断照厂商 dtsi（SPI 106）。boot.scr 起内核前已经把它开了（16 秒），驱动看到开着就接着喂，qinit 打开以后它喂。
+ */
+&{/soc@0} {
+	wdt: watchdog@2050000 {
+		compatible = "allwinner,sun60i-a733-wdt", "allwinner,sun55i-a523-wdt";
+		reg = <0x02050000 0x20>;
+		interrupts = <GIC_SPI 106 IRQ_TYPE_LEVEL_HIGH 0>;
+		clocks = <&hosc>, <&rtc CLK_OSC32K>;
+		clock-names = "hosc", "losc";
 	};
 };

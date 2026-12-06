@@ -24,7 +24,9 @@ TB=0.8.15
 TB_COMMIT=a57b091d05ec366dcd4dd737784c03761cb6a4b1
 MK=R59c
 MK_COMMIT=8b6f1b53521283f667b0b7644899feaddaf08d71
-if [ -x "$OUT/bin/toybox" ] && [ -x "$OUT/bin/mksh" ]; then
+# 版本和补丁（image/toybox/*.patch）变了就重编：记在 $OUT/stamp。
+STAMP="$TB $MK $(cat image/toybox/*.patch | sha256sum | cut -c1-12)"
+if [ -x "$OUT/bin/toybox" ] && [ -x "$OUT/bin/mksh" ] && [ "$(cat "$OUT/stamp" 2>/dev/null)" = "$STAMP" ]; then
   echo "   已有 $OUT/bin/toybox 和 mksh（删掉 $OUT 就会重做）"
   exit 0
 fi
@@ -58,6 +60,9 @@ rm -rf "$OUT"; mkdir -p "$OUT/bin" "$OUT/share/licenses"
 # 每个架构一份源码的副本：toybox 把生成的文件放在源码目录里。
 B=$SRCS/toybox-build-$A
 rm -rf "$B"; cp -a "$SRCS/toybox-$TB" "$B"; rm -rf "$B/.git"
+# 自己的补丁：设备上没有 /etc/passwd，id 这些查不到用户时印数字（补丁开头写了为什么）。
+# 用 patch，不用 git apply：构建目录在 qingos 的仓库里面，git apply 会悄悄跳过。
+for p in "$TOP"/image/toybox/*.patch; do patch -s -p1 -d "$B" < "$p"; done
 # defconfig 不带 toys/pending 里的命令，要的这里打开：awk、tr、expr、diff、bc、xzcat、hexdump，
 # 开发盘上调试用的 ip、route、lsof、vi、more、stty，验 Wi‑Fi 重连用的 dhcpd（image/wifi-reconnect-test.sh）。
 # gzip 不在 pending 里，defconfig 也不带：tar 的 -z 要它。
@@ -94,4 +99,5 @@ for c in sh grep awk sed find ps dmesg mount devmem \
   [ -L "$OUT/bin/$c" ] || { echo "工具盘里没有 $c" >&2; exit 1; }
 done
 grep -q 'Provided that these terms' "$OUT/share/licenses/mksh" || { echo "没抠到 mksh 的版权声明" >&2; exit 1; }
+echo "$STAMP" > "$OUT/stamp"
 echo "   编好 $OUT：Toybox $TB（$(du -h "$OUT/bin/toybox" | cut -f1)）、mksh $MK（$(du -h "$OUT/bin/mksh" | cut -f1)），静态，$(ls "$OUT/bin" | wc -l) 个命令"

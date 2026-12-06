@@ -56,9 +56,14 @@ fn shorten(mut content: serde_json::Value) -> serde_json::Value {
 }
 
 /// 一个调用的结果：放进消息，也记一行。没做的（被拦、被跳过、停下了）也是结果。
-fn result(messages: &mut Vec<Message>, rec: &mut Transcript, call: &crate::types::ToolCall, content: serde_json::Value) {
+/// `ms`：这个调用从交给守门人到回来用了多久（含等人按键）。没做的没有。
+fn result(messages: &mut Vec<Message>, rec: &mut Transcript, call: &crate::types::ToolCall, content: serde_json::Value, ms: Option<u64>) {
     let content = shorten(content);
-    rec.line(json!({ "type": "result", "id": call.id, "tool": call.name, "content": content }));
+    let mut line = json!({ "type": "result", "id": call.id, "tool": call.name, "content": content });
+    if let Some(ms) = ms {
+        line["ms"] = ms.into();
+    }
+    rec.line(line);
     messages.push(Message::Tool { call_id: call.id.clone(), content: content.to_string() });
 }
 
@@ -101,6 +106,9 @@ impl Mind {
         messages.extend(talked.turns.into_iter().flatten());
         let mut context = self.turn_context(agent, text);
         context.push_str(&self.context_from(&specs, me, rx, background).await);
+        if context.contains("<app-data") {
+            context.push_str(super::prompt::DATA_RULE);
+        }
         note(&mut messages, rec, &context);
         rec.line(json!({ "type": "user", "text": text }));
         messages.push(Message::User(text.to_string()));
@@ -190,6 +198,7 @@ impl Mind {
                 }
             };
             // 「全部停下」：等模型的时候也停（ADR 0053）。回答丢掉，这个回合到这里。
+            let asked_at = std::time::Instant::now();
             let asked = tokio::select! {
                 r = ask => Some(r),
                 _ = self.cancelled() => None,
@@ -219,7 +228,12 @@ impl Mind {
                 reply.tool_calls.clear();
             }
             // 这一行就是给模型看的那条消息（会话从记录重建）：截断时调用拿掉以后再记。`in` 是这次提示的 token 数。
-            let line = |r: &crate::model::ModelReply| json!({ "type": "reply", "model": model, "text": r.text, "calls": r.tool_calls, "in": r.usage.input });
+            // 后面几样查毛病用：为什么停、回答多少 token、提示里多少从缓存读、等了多久（毫秒）。
+            let ms = asked_at.elapsed().as_millis() as u64;
+            let line = |r: &crate::model::ModelReply| {
+                json!({ "type": "reply", "model": model, "text": r.text, "calls": r.tool_calls, "in": r.usage.input,
+                        "stop": r.stop, "out": r.usage.output, "cached": r.usage.cached, "ms": ms })
+            };
 
             // 回答被截断了（ADR 0053）：里面的能力调用一个都不做，参数可能是半截的。
             // 告诉模型，让它重来：有调用的分小一点，只有话的接着说。最多两次，再截断就照没有调用的回答收尾。
@@ -271,27 +285,30 @@ impl Mind {
                     rec.line(json!({ "type": "stop", "why": "halt" }));
                     log.outcome = "停下了".into();
                     for rest in &reply.tool_calls[i..] {
-                        result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }));
+                        result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "全部停下了，这个没做" }), None);
                     }
                     note(messages, rec, HALTED);
                     return Ok(());
                 }
                 log.tools.push(call.name.clone());
-                match hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await {
-                    Call::Result(content) => result(messages, rec, call, content),
+                let called_at = std::time::Instant::now();
+                let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await;
+                let ms = Some(called_at.elapsed().as_millis() as u64);
+                match done {
+                    Call::Result(content) => result(messages, rec, call, content, ms),
                     // 规矩不许：当结果交回模型，它可以换个做法，或者告诉人为什么不行（ADR 0053）。
                     Call::Barred(why) if turn.barred < hooks::MAX_BARRED => {
                         turn.barred += 1;
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why, "back": true }));
-                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }));
+                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }), ms);
                     }
                     Call::Barred(why) | Call::Stop(why) => {
                         rec.line(json!({ "type": "denied", "tool": call.name, "why": why }));
                         log.outcome = format!("被拦：{why}");
                         // 每个调用都要有结果：追问时这几轮还要发给模型，缺了结果模型那边报错。
-                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }));
+                        result(messages, rec, call, json!({ "tool": call.name, "denied": why }), ms);
                         for rest in &reply.tool_calls[i + 1..] {
-                            result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "前一个被拦下，这个没做" }));
+                            result(messages, rec, rest, json!({ "tool": rest.name, "skipped": "前一个被拦下，这个没做" }), None);
                         }
                         // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
                         if background {

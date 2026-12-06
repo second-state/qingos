@@ -3,9 +3,10 @@
 全志 A733：2 个 A76 加 6 个 A55，NPU 3 TOPS，1 GB LPDDR4，PMIC 是 AXP318W，从 TF 卡起。
 产品 VibeMochi（私有仓库 longzhi/vibemochi）用这块板。dragon 手上那块是 V1.1（12-05 更正，先前记成了 V2.00）：一个 4 lane 的 CSI，没有 DSI。
 
-## 现在到哪了（2026-12-05）
+## 现在到哪了（2026-12-06）
 
-- 内核和设备树编得过：主线 7.3 加 `linux-patches/` 的 65 个补丁。
+- 内核和设备树编得过：主线 7.3 加 `linux-patches/` 的 66 个补丁。
+- 在线升级补了三个洞（12-06，没上板）：看门狗、次数存两份、新装的槽要取到发布清单（ADR 0060、0069）。见下面「引导链」。
 - 排针上的 I2S0（12-05 加的，没上板）：VibeMochi 的收音和功放。见下面「声音」。
 - USBC2 当 USB 2.0 主机（12-05 加的，没上板）。VibeMochi 原来用它接麦克风阵列，后来改走 I2S0（产品的 ADR 0007）。补丁先留着。
 - SD 卡镜像出得来：厂商的引导链加 QingOS 的分区。
@@ -85,16 +86,31 @@ VCC 不接。内核的控制台是 `ttyS0`。
 
 先用厂商的：官方镜像（`versions.sh` 的 `RADXA_IMG`）的 boot0 在卡的 128 KiB，U-Boot 包在 12 MiB。
 U-Boot 是厂商的 2018.07，找不到 `extlinux/extlinux.conf` 就跑启动分区上的 `boot.scr`（`boot.cmd`）。
-`boot.scr` 选槽，次数存在启动分区的 `uboot.env`，和 rg34xxsp 一样（ADR 0060）。
-`uboot.env` 里还存 `FDT_FILE`（这台用的设备树）：在线升级写槽前要读它，没有就不装。12-05 以前的 `boot.cmd` 漏存了它。
+`boot.scr` 选槽（ADR 0060）。次数不存在启动分区上，存在分区外的两份里（ADR 0060 第 7 条，12-06 改）：
+每次开机都写，写 FAT 时断电会坏整个启动分区。
+
+| 卡上的位置 | 放什么 |
+|---|---|
+| 16 MiB | 次数的 A 份（扇区 0x8000） |
+| 20 MiB | 次数的 B 份（扇区 0xA000） |
+| 24 MiB 起 | 分区 1，启动分区 |
+
+分区 3（类型 0xDA）盖住 16 到 24 MiB，qbootenv 照它找。官方镜像的第一个分区也从 16 MiB 起，厂商的引导链不用这一段。
+每份里还存 `FDT_FILE`（这台用的设备树）：在线升级写槽前要读它，没有就不装。
 不用 `saveenv`：厂商的 U-Boot 把环境存到它自己的 `env` 分区（官方镜像的固件里有 `Writing to env...`），这张卡上没有那个分区。
-`boot.cmd` 用 `load` 加 `env import -c` 读，用 `env export -c` 加 `fatwrite` 写。这几个命令厂商的 U-Boot 里都有（2026-12-05 在官方镜像的固件里查过字符串）。
-2018.07 有两个坑，`boot.cmd` 里都绕开了：`fatwrite` 的文件名不能带 `/`；`env export -c` 不看 `-s`，CRC 按厂商编译时的环境大小算，脚本读回去试出这个大小。
-这份脚本在主线 U-Boot v2018.07（qemu_arm64，环境 64 KiB 和 128 KiB 各编一份）里验过：换槽、次数用完重置、CRC 坏了用默认值、写出的文件 qbootenv 读得对。
+`boot.cmd` 用 `mmc read` 加 `env import -c` 读，用 `env export -c` 加 `mmc write` 写（命令写成 `${devtype} read`，QEMU 里是 `scsi`）。
+`env export -c` 不看 `-s`（2018.07 的坑）：CRC 按厂商编译时的环境大小算，脚本读回去试出这个大小。
+`boot-test/run-tests.sh` 在主线 U-Boot v2018.07（qemu_arm64，环境 64 KiB 和 128 KiB 各编一份）里验这份脚本：
+新卡、换槽、次数用完重置、一份写坏用另一份、两份都坏用默认值、qbootenv 写的那份。
+
+`boot.scr` 起内核前开看门狗（16 秒，最长）。内核的驱动看到它开着就接着喂，最多替 qinit 喂 60 秒（`WATCHDOG_OPEN_TIMEOUT`）。
+看门狗的节点上游还没有，照 patchwork 15034561 写（A733 的和 A523 的一样，作者在 A733 上验过复位）。
+`boot.scr` 和卡的分区，在线升级都换不了：第一批出厂前要在板子上验过。
+
 厂商的 BL31 在 DRAM 的 0x48000000，占 16 MiB。`qing-cubie-a7z.dts` 把这段留出来。
 
 以后换成自己编的：DockSeed/a733-bootchain（GPL-2.0，BL31 编源码、放在 SRAM）。它只做了 A7S。
-A7Z 要改的：DRAM 是 LPDDR4 不是 LPDDR5，厂商的 ddr.bin 认不认还不知道；看门狗要设备树接上。
+A7Z 要改的：DRAM 是 LPDDR4 不是 LPDDR5，厂商的 ddr.bin 认不认还不知道。
 
 ## V2.00 和 v1.11
 
@@ -105,7 +121,8 @@ V2.00 多了一个 MIPI DSI 和 CSI 合用的排线座，带触摸的中断和�
 ## 还没做
 
 - 上板。设备树的作者在 A7Z v1.11 上验过，和 dragon 手上那块是同一版。
-- A/B 两个槽在板子上验：第一次开机写出 `uboot.env`，坏槽三次后退回，在线升级换槽。
+- A/B 两个槽在板子上验：第一次开机写出次数的两份，坏槽三次后退回，在线升级换槽。
+- 上板验看门狗：`boot.scr` 开了以后内核接得住（不在 16 秒时重启）；停喂真的复位（`qing.watchdog_stop=`，见 image/watchdog-test.sh）。
 - 上板验 I2S0：DMA 在 A733 上第一次跑我们的内核；音频 PLL 能不能定在 3072 MHz。
 - 上板验 USB：插一个 USB 设备，认得出就行。Type-C 的 CC 芯片（ET7304Y）没接，VBUS 一直给。
 - Wi‑Fi、屏、摄像头、NPU。

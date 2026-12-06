@@ -7,9 +7,10 @@
 #   0          MBR
 #   128 KiB    厂商的 boot0；12 MiB 处是厂商的 U-Boot 包（BL31、U-Boot 2018.07）。
 #              这一段从 Radxa 的官方镜像里取（versions.sh 的 RADXA_IMG），不进仓库：厂商没给再分发的许可。
-#   16 MiB 起  分区 1，FAT32，卷标 QING：boot.scr，a/ 和 b/ 两个槽。
+#   16 MiB     两个槽还剩几次，A 份；20 MiB 是 B 份（ADR 0060）。boot.scr 第一次开机时写，出厂是空的。
+#              各占一个 4 MiB 的擦除单元。分区 3（类型 0xDA，没有文件系统）盖住这 8 MiB，qbootenv 照它找。
+#   24 MiB 起  分区 1，FAT32，卷标 QING：boot.scr，a/ 和 b/ 两个槽。
 #              槽里是 Image、initramfs.cpio.gz、qing-cubie-a7z.dtb、qing-data.squashfs。出厂只写 a。
-#              uboot.env（两个槽还剩几次）由 boot.scr 第一次开机时写出来。
 #   紧接着     分区 2，ext4，卷标 qing-state：状态盘
 # 产物 <输出目录>/qing-cubiea7z.img。写卡：dd if=qing-cubiea7z.img of=/dev/rdiskN bs=4m（先 diskutil list 看清是哪块）。
 # 这张卡上的是镜像，不能再分发：里面有厂商的二进制。
@@ -56,9 +57,10 @@ mkdir -p "$W/state"
 truncate -s "${STATE_MB}M" "$W/state.img"
 mkfs.ext4 -q -F -L qing-state -d "$W/state" "$W/state.img"
 
-# 拼起来：MBR 自己写（照 rg34xxsp），两个分区都从整 MiB 开始。分区 1 标成可启动：U-Boot 的 distro boot 先找它。
+# 拼起来：MBR 自己写（照 rg34xxsp），分区都从整 MiB 开始。分区 1 标成可启动：U-Boot 的 distro boot 先找它。
+# 分区 3 放在表的第三项，号不跟着位置走：分区 1、2 的号和别的板子一样。
 IMG=$OUT/qing-cubiea7z.img
-START1=$((16 * 2048)); SIZE1=$((BOOT_MB * 2048)); START2=$((START1 + SIZE1)); SIZE2=$((STATE_MB * 2048))
+START1=$((24 * 2048)); SIZE1=$((BOOT_MB * 2048)); START2=$((START1 + SIZE1)); SIZE2=$((STATE_MB * 2048))
 rm -f "$IMG"; truncate -s $(((START2 + SIZE2) * 512)) "$IMG"
 python3 -I - "$IMG" "$START1" "$SIZE1" "$START2" "$SIZE2" <<'PY'
 import struct, sys
@@ -69,11 +71,12 @@ mbr = bytearray(512)
 mbr[440:444] = struct.pack("<I", 0x51494E47)   # 磁盘号 "QING"
 mbr[446:462] = entry(True, 0x0C, s1, n1)       # FAT32（LBA）
 mbr[462:478] = entry(False, 0x83, s2, n2)      # Linux
+mbr[478:494] = entry(False, 0xDA, 16 * 2048, 8 * 2048)   # 次数的两份（boot.cmd、qbootenv::raw）
 mbr[510:512] = b"\x55\xaa"
 with open(img, "r+b") as f:
     f.write(mbr)
 PY
 dd if="$VENDOR" of="$IMG" bs=1024 skip=128 seek=128 conv=notrunc status=none
-dd if="$W/boot.img" of="$IMG" bs=1M seek=16 conv=notrunc status=none
+dd if="$W/boot.img" of="$IMG" bs=512 seek="$START1" conv=notrunc status=none
 dd if="$W/state.img" of="$IMG" bs=512 seek="$START2" conv=notrunc status=none
 echo "   SD 卡镜像 $IMG（$(du -h "$IMG" | cut -f1)）"

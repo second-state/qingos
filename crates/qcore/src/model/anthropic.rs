@@ -129,12 +129,16 @@ fn reply_of(resp: &Value) -> ModelReply {
     }
     let text = (!text.trim().is_empty()).then_some(text);
     let usage = usage_of(&resp["usage"]);
-    ModelReply {
+    let r = ModelReply {
         text,
         tool_calls,
         usage,
         truncated: resp["stop_reason"] == "max_tokens",
+    };
+    if resp["stop_reason"] == "refusal" {
+        return super::refused(r);
     }
+    r
 }
 
 /// 流式回答攒成一个回答。块按 `index` 记：文字块、工具块（id、名字、参数的 JSON 一段段拼起来）。
@@ -145,6 +149,10 @@ struct Stream {
     usage: Value,
     /// `stop_reason` 是 `max_tokens`：回答到上限被截断了。
     truncated: bool,
+    /// `stop_reason` 是 `refusal`：拒答了。
+    refused: bool,
+    /// 收到了结束（`stop_reason` 或 `message_stop`）。没收到流就断了的，调用不做。
+    stopped: bool,
 }
 
 impl Stream {
@@ -177,10 +185,12 @@ impl Stream {
                 if let Some(n) = ev["usage"]["output_tokens"].as_u64() {
                     self.usage["output_tokens"] = n.into();
                 }
-                if ev["delta"]["stop_reason"] == "max_tokens" {
-                    self.truncated = true;
-                }
+                let why = &ev["delta"]["stop_reason"];
+                self.stopped |= why.is_string();
+                self.truncated |= why == "max_tokens";
+                self.refused |= why == "refusal";
             }
+            "message_stop" => self.stopped = true,
             "error" => anyhow::bail!("模型流里报错：{}", ev["error"]["message"].as_str().unwrap_or("")),
             _ => {}
         }
@@ -189,7 +199,9 @@ impl Stream {
 
     fn reply(self) -> ModelReply {
         // 参数没拼完（解不开）也算截断：不能拿空的参数去做（ADR 0053）。
-        let mut truncated = self.truncated;
+        // 流没收到结束就断了（代理掐断、连接断了）也一样：调用的参数可能是半截的，空的也可能是没来得及发。
+        let mut truncated = self.truncated || (!self.stopped && !self.tools.is_empty());
+        let refused = self.refused;
         let tool_calls = self
             .tools
             .into_iter()
@@ -206,7 +218,11 @@ impl Stream {
                 },
             })
             .collect();
-        ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage), truncated }
+        let r = ModelReply { text: (!self.text.trim().is_empty()).then_some(self.text), tool_calls, usage: usage_of(&self.usage), truncated };
+        if refused {
+            return super::refused(r);
+        }
+        r
     }
 }
 
@@ -355,6 +371,32 @@ mod tests {
     }
 
     /// 到长度上限被截断：参数只来了半截。标出来，大脑不拿它去做（ADR 0053）。
+    #[test]
+    fn a_cut_stream_or_a_refusal_runs_no_call() {
+        let start = json!({ "type": "content_block_start", "index": 0, "content_block": { "type": "tool_use", "id": "t1", "name": "chat__send", "input": {} } });
+        let whole = json!({ "type": "content_block_delta", "index": 0, "delta": { "type": "input_json_delta", "partial_json": "{}" } });
+        // 流在调用开头就断了：参数是空的，可没收到结束，不做。
+        let mut acc = Stream::default();
+        acc.feed(&start, &mut |_: &str| {}).unwrap();
+        assert!(acc.reply().truncated);
+        // 收到了结束：空参数照常做。
+        let mut acc = Stream::default();
+        for e in [&start, &whole, &json!({ "type": "message_delta", "delta": { "stop_reason": "tool_use" } })] {
+            acc.feed(e, &mut |_: &str| {}).unwrap();
+        }
+        let r = acc.reply();
+        assert!(!r.truncated && r.tool_calls.len() == 1);
+        // 拒答：调用不做，不当截断，没话就补一句。
+        let mut acc = Stream::default();
+        for e in [&start, &json!({ "type": "message_delta", "delta": { "stop_reason": "refusal" } }), &json!({ "type": "message_stop" })] {
+            acc.feed(e, &mut |_: &str| {}).unwrap();
+        }
+        let r = acc.reply();
+        assert!(r.tool_calls.is_empty() && !r.truncated && r.text.is_some());
+        let r = reply_of(&json!({ "stop_reason": "refusal", "content": [{ "type": "tool_use", "id": "t1", "name": "chat__send", "input": { "to": "妈" } }] }));
+        assert!(r.tool_calls.is_empty());
+    }
+
     #[test]
     fn a_stream_cut_at_max_tokens_is_marked_truncated() {
         let evs = [

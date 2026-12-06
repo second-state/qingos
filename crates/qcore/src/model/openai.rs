@@ -231,12 +231,16 @@ fn reply_of(resp: &Value) -> ModelReply {
         // OpenAI 自己按前缀缓存，不用标记；读了多少在这里。
         cached: resp["usage"]["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
     };
-    ModelReply {
+    let r = ModelReply {
         text,
         tool_calls,
         usage,
         truncated: resp["choices"][0]["finish_reason"] == "length",
+    };
+    if resp["choices"][0]["finish_reason"] == "content_filter" {
+        return super::refused(r);
     }
+    r
 }
 
 /// 流式回答攒成一个回答。
@@ -248,6 +252,10 @@ struct Stream {
     usage: Value,
     /// `finish_reason` 是 `length`：回答到上限被截断了。
     truncated: bool,
+    /// `finish_reason` 是 `content_filter`：拒答了。
+    refused: bool,
+    /// 收到了 `finish_reason`。没收到流就断了的，调用不做。
+    stopped: bool,
 }
 
 impl Stream {
@@ -255,9 +263,10 @@ impl Stream {
         if ev["usage"].is_object() {
             self.usage = ev["usage"].clone();
         }
-        if ev["choices"][0]["finish_reason"] == "length" {
-            self.truncated = true;
-        }
+        let why = &ev["choices"][0]["finish_reason"];
+        self.stopped |= why.is_string();
+        self.truncated |= why == "length";
+        self.refused |= why == "content_filter";
         let d = &ev["choices"][0]["delta"];
         if let Some(t) = d["content"].as_str().filter(|t| !t.is_empty()) {
             self.text.push_str(t);
@@ -280,7 +289,9 @@ impl Stream {
     fn reply(self) -> ModelReply {
         let u = &self.usage;
         // 参数没拼完（解不开）也算截断：不能拿空的参数去做（ADR 0053）。
-        let mut truncated = self.truncated;
+        // 流没收到结束就断了也一样：调用的参数可能是半截的。
+        let mut truncated = self.truncated || (!self.stopped && !self.tools.is_empty());
+        let refused = self.refused;
         let tool_calls = self
             .tools
             .into_iter()
@@ -297,7 +308,7 @@ impl Stream {
                 },
             })
             .collect();
-        ModelReply {
+        let r = ModelReply {
             text: (!self.text.trim().is_empty()).then_some(self.text),
             tool_calls,
             truncated,
@@ -306,7 +317,11 @@ impl Stream {
                 output: u["completion_tokens"].as_u64().unwrap_or(0),
                 cached: u["prompt_tokens_details"]["cached_tokens"].as_u64().unwrap_or(0),
             },
+        };
+        if refused {
+            return super::refused(r);
         }
+        r
     }
 }
 
@@ -351,6 +366,7 @@ mod tests {
             json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "timer__set", "arguments": "" } }] } }] }),
             json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": "{\"seconds\":" } }] } }] }),
             json!({ "choices": [{ "delta": { "tool_calls": [{ "index": 0, "function": { "arguments": " 60}" } }] } }] }),
+            json!({ "choices": [{ "delta": {}, "finish_reason": "tool_calls" }] }),
             json!({ "choices": [], "usage": { "prompt_tokens": 50, "completion_tokens": 12, "prompt_tokens_details": { "cached_tokens": 40 } } }),
         ];
         let mut acc = Stream::default();
@@ -363,5 +379,19 @@ mod tests {
         assert_eq!(r.tool_calls[0].id, "c1");
         assert_eq!((r.tool_calls[0].name.as_str(), r.tool_calls[0].args["seconds"].as_i64()), ("timer.set", Some(60)));
         assert_eq!((r.usage.input, r.usage.output, r.usage.cached), (50, 12, 40));
+        assert!(!r.truncated);
+        // 没收到 finish_reason 流就断了：调用不做。
+        let mut acc = Stream::default();
+        for c in &chunks[..6] {
+            acc.feed(c, &mut |_: &str| {});
+        }
+        assert!(acc.reply().truncated);
+        // 拒答：调用不做。
+        let mut acc = Stream::default();
+        for c in chunks[3..6].iter().chain([&json!({ "choices": [{ "delta": {}, "finish_reason": "content_filter" }] })]) {
+            acc.feed(c, &mut |_: &str| {});
+        }
+        let r = acc.reply();
+        assert!(r.tool_calls.is_empty() && !r.truncated);
     }
 }

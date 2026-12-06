@@ -416,7 +416,7 @@ impl McpProcess {
                 let job = tokio::task::spawn_blocking(move || app.request(&m, params));
                 match tokio::time::timeout(Duration::from_secs(2 * crate::wasm::DEADLINE_SECS), job).await {
                     Ok(r) => r?,
-                    Err(_) => bail!("{} 没回应（{method}）", self.name),
+                    Err(_) => Err(qcore::capability::Unknown(format!("{} 没回应（{method}）", self.name)).into()),
                 }
             }
             Kind::Process(p) => {
@@ -428,10 +428,11 @@ impl McpProcess {
                     .await?;
                 match tokio::time::timeout(Duration::from_secs(30), rx).await {
                     Ok(Ok(r)) => r,
-                    Ok(Err(_)) => bail!("能力进程 {} 退出了", self.name),
+                    // 请求已经发出去了：退出或者不回，都不知道它做没做。
+                    Ok(Err(_)) => Err(qcore::capability::Unknown(format!("能力进程 {} 退出了", self.name)).into()),
                     Err(_) => {
                         pending.lock().unwrap().remove(&id);
-                        bail!("能力进程 {} 没回应", self.name)
+                        Err(qcore::capability::Unknown(format!("能力进程 {} 没回应", self.name)).into())
                     }
                 }
             }

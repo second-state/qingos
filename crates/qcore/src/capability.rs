@@ -30,6 +30,24 @@ pub trait Capability: Send + Sync {
     }
 }
 
+/// 能力做到一半就不知道下场了：等不到回应、能力进程中途退出。
+/// 和别的报错不一样：它可能已经做了。守门人交给模型时说「结果不明」，不让它直接再做一次。
+#[derive(Debug)]
+pub struct Unknown(pub String);
+
+impl std::fmt::Display for Unknown {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unknown {}
+
+/// 一个报错是不是 [`Unknown`]（外面包了说明也认）。
+pub fn is_unknown(e: &anyhow::Error) -> bool {
+    e.chain().any(|c| c.is::<Unknown>())
+}
+
 /// 登记簿。只有守门人拿着它。
 /// 登记簿。克隆出来的是同一本：装卸 app 时改这本，守门人、大脑立刻看到。
 #[derive(Clone, Default)]

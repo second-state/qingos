@@ -55,6 +55,8 @@ pub struct Talked {
     pub turns: Vec<Vec<crate::model::Message>>,
     /// 最近一次问模型时整个提示有多少 token。压缩看它。
     pub input: u64,
+    /// 上次压缩以后，有一次模型说提示太长、拒了。下一个回合不看 `input`，先把前面的都压掉。
+    pub overflow: bool,
 }
 
 /// 重建时最多带几个回合：压缩做不成（模型不通）时的兜底。
@@ -210,7 +212,9 @@ fn rebuild(lines: &[Value]) -> Talked {
                 out.turns.drain(..cut);
                 out.turns.push(cur);
                 out.summary = Some(text());
+                out.overflow = false;
             }
+            "overflow" => out.overflow = true,
             kind => {
                 let m = match kind {
                     "context" => Message::Context(text()),
@@ -244,11 +248,13 @@ fn rebuild(lines: &[Value]) -> Talked {
     out
 }
 
+/// 「结果不明」时给模型的话：那个能力可能已经做了，不许它直接重做。
+/// 设备在回合中间停了、能力没回应、人说了「全部停下」，都用这一句。
+pub(crate) const UNKNOWN: &str = "这个能力没给回结果：设备停了、它没回应，或者人让停下了。它可能没做、做了一半，也可能做完了。先查清楚，或者问人，不要直接再做一次。";
+
 /// 记了调用、没记结果的，补一条「结果不明」。
 /// 设备在回合中间停了（断电、崩溃、升级重启）才会这样：问话卡等着人的时候也会。
-/// 模型那边要每个调用都有结果，缺了整个会话都问不成。补的话不许它直接重做：那个能力可能已经做了。
-const UNKNOWN: &str = "设备在这个能力的结果记下来以前停了。它可能没做、做了一半，也可能做完了。先查清楚，或者问人，不要直接再做一次。";
-
+/// 模型那边要每个调用都有结果，缺了整个会话都问不成。
 fn fill_unknown(turn: &mut Vec<crate::model::Message>) {
     use crate::model::Message;
     let mut i = 0;
@@ -529,6 +535,29 @@ mod session_tests {
         assert!(matches!(&first[3], Message::Tool { call_id, content } if call_id == "c2" && content.contains("unknown") && content.contains("不要直接再做")));
         assert_eq!(t.turns[1].len(), 5, "下一个回合照常");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 模型说提示太长：记了 `overflow`，下一个回合要先全压；压过（有了 `summary`）就清掉。
+    #[test]
+    fn an_overflow_asks_for_compaction_until_a_summary() {
+        let lines = [
+            json!({ "type": "head" }),
+            json!({ "type": "user", "text": "读一下那个大文件" }),
+            json!({ "type": "reply", "text": "好", "in": 100 }),
+            json!({ "type": "error", "error": "模型返回 400：prompt is too long" }),
+            json!({ "type": "overflow" }),
+        ];
+        let t = rebuild(&lines);
+        assert!(t.overflow);
+        assert_eq!(t.input, 100, "看的不是 token 数");
+        let mut after = lines.to_vec();
+        after.push(json!({ "type": "head" }));
+        after.push(json!({ "type": "summary", "text": "读过一个大文件", "keep": 0 }));
+        let t = rebuild(&after);
+        assert!(!t.overflow);
+        assert!(t.turns.is_empty(), "keep 是 0：前面的回合一个都不留");
+        assert!(crate::model::too_long(&anyhow::anyhow!("模型返回 400：{{\"message\":\"prompt is too long: 210000 tokens > 200000 maximum\"}}")));
+        assert!(!crate::model::too_long(&anyhow::anyhow!("模型返回 401：invalid x-api-key")));
     }
 
     /// 隔得久了开新的会话：前面的不带。没有消息的回合（本地意图接走的）和不算进对话的回合不在里面。

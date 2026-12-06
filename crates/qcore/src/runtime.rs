@@ -214,7 +214,7 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
     }
 }
 
-/// app 交的开始听的声音（ADR 0072）存进设置，开机时交给音频进程。谁能交在 wasm 那头查过了。
+/// app 交的开始听的声音（ADR 0073）存进设置，开机时交给音频进程。谁能交在 wasm 那头查过了。
 async fn keep_listen_sound(bus: Bus, store: Arc<Store>) {
     let mut rx = bus.subscribe();
     loop {
@@ -998,7 +998,7 @@ mod tests {
         assert_eq!(store.setting("audio.volume").unwrap().as_deref(), Some("90"));
     }
 
-    /// app 交的开始听的声音存进设置，换回叮就存空的（ADR 0072）。
+    /// app 交的开始听的声音存进设置，换回叮就存空的（ADR 0073）。
     #[tokio::test]
     async fn listen_sound_is_kept() {
         let bus = Bus::new();

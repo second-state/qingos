@@ -39,7 +39,7 @@ const TICK_DEADLINE_SECS: u64 = 2;
 /// app 放的一段声音最长几秒（ADR 0027），按 16 kHz 单声道 16 位算字节。
 const CLIP_MAX_SECS: usize = 30;
 const CLIP_MAX_BYTES: usize = 44 + CLIP_MAX_SECS * 16_000 * 2;
-/// 开始听的声音最多多少字节（ADR 0072）：约 96 KB，48 kHz 单声道 16 位的 1 秒。时长由音频进程查（最长 1.5 秒）。
+/// 开始听的声音最多多少字节（ADR 0073）：约 96 KB，48 kHz 单声道 16 位的 1 秒。时长由音频进程查（最长 1.5 秒）。
 const LISTEN_SOUND_MAX_BYTES: usize = 44 + 24_000 * 2 * 2;
 
 /// 清单的 rate_hz 最高多少。
@@ -82,7 +82,7 @@ struct Host {
     lan: bool,
     /// 清单写了 lan_probe（docs/adr/0064）：能探本网段。人在设置里关掉的另外查（[`crate::probe::is_off`]）。
     probe: Arc<std::sync::atomic::AtomicBool>,
-    /// 产品配置指定它交开始听的声音（docs/adr/0072）。
+    /// 产品配置指定它交开始听的声音（docs/adr/0073）。
     voice: Arc<std::sync::atomic::AtomicBool>,
     /// app 要的探本网段的收发：编号、记号、哪一种、请求。做完给它一个 probe 事件。
     probes: Option<tokio::sync::mpsc::UnboundedSender<(u64, String, crate::probe::Op, Value)>>,
@@ -735,7 +735,7 @@ impl WasmApp {
             c.data().bus.emit(Event::Play { from: c.data().name.clone(), sound });
             0
         })?;
-        // 交开始听的声音（ADR 0072）：产品配置指定的 app 才收。长度 0 是换回系统的叮。回 0 收了，-1 不是 WAV 或太长，-2 不是它交的。
+        // 交开始听的声音（ADR 0073）：产品配置指定的 app 才收。长度 0 是换回系统的叮。回 0 收了，-1 不是 WAV 或太长，-2 不是它交的。
         linker.func_wrap("qing", "listen_sound", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
             if !c.data().voice.load(Ordering::Relaxed) {
                 eprintln!("[wasm] {} 交开始听的声音：产品配置没指定它，不收", c.data().name);
@@ -1366,7 +1366,7 @@ impl WasmApp {
         }
     }
 
-    /// 产品配置指定它交开始听的声音（ADR 0072）。读配置的时候已经查过只给镜像里带的 app。
+    /// 产品配置指定它交开始听的声音（ADR 0073）。读配置的时候已经查过只给镜像里带的 app。
     pub fn set_listen_sound(&self) {
         self.blueprint.voice.store(true, Ordering::Relaxed);
         eprintln!("[audio] {} 能交开始听的声音", self.name);

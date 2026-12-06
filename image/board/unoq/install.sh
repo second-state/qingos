@@ -92,7 +92,7 @@ elif [ -f "$HERE/qing-data.squashfs" ]; then
   cp "$HERE/qing-data.squashfs" "$ESP/qing/"
 fi
 
-# 开发盘（静态的 busybox、strace）：放进状态盘，开发者模式开着时 init 才挂。屏上打开开发者模式也要它在。
+# 开发盘（静态的 Toybox、mksh、strace）：放进状态盘，开发者模式开着时 init 才挂。屏上打开开发者模式也要它在。
 if [ -f "$HERE/qing-dev.squashfs" ]; then
   mkdir -p "$STATE"
   cp "$HERE/qing-dev.squashfs" "$STATE/"

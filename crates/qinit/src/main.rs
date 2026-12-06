@@ -12,7 +12,7 @@
 //! 8. 把 init 和运行时说的话按天存在状态盘上，留三十天（daylog.rs）
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
-//! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
+//! 开发者模式下多挂一个开发盘（静态编的命令行程序），串口上 `/sh` 用它（docs/adr/0010）。
 
 mod daylog;
 
@@ -471,7 +471,7 @@ fn dev_mode() -> bool {
     on
 }
 
-/// 开发盘：静态编的 busybox、strace，只给人调试用。状态盘上的优先，其次启动分区上的。
+/// 开发盘：静态编的命令行程序和 strace，只给人调试用。状态盘上的优先，其次启动分区上的。
 fn mount_dev_disk() {
     let _ = fs::create_dir_all(DEV_DIR);
     for image in [Path::new("/var/qing/qing-dev.squashfs"), Path::new("/boot/efi/qing/qing-dev.squashfs")] {

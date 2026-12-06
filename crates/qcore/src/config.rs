@@ -230,7 +230,7 @@ pub struct AppSection {
     pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
-    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0072）。
+    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0073）。
     pub events: Vec<String>,
     /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
     /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
@@ -431,7 +431,7 @@ mod app_scan_tests {
         }
     }
 
-    /// 开始听的声音（ADR 0072）：产品配置指定的 app 能交，别的不能。
+    /// 开始听的声音（ADR 0073）：产品配置指定的 app 能交，别的不能。
     #[test]
     fn listen_sound_goes_to_the_named_app() {
         let root = std::env::temp_dir().join(format!("qing-listen-sound-{}", std::process::id()));
@@ -618,7 +618,7 @@ impl Config {
                         p.sense = false;
                         notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
                     }
-                    // 开始听的声音（ADR 0072）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
+                    // 开始听的声音（ADR 0073）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
                     if self.audio.listen_sound.as_ref().is_some_and(|l| l.app == m.app.name) {
                         if dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
                             notes.push(format!("{}：后装的 app 不能交开始听的声音", dir.display()));
@@ -774,7 +774,7 @@ pub struct CapProcess {
     /// 收感知信号（清单的 sense，docs/adr/0066）。
     #[serde(default)]
     pub sense: bool,
-    /// 能交开始听的声音（docs/adr/0072）。清单里不写：产品配置 `[audio.listen_sound]` 指定，只给镜像里带的 app。
+    /// 能交开始听的声音（docs/adr/0073）。清单里不写：产品配置 `[audio.listen_sound]` 指定，只给镜像里带的 app。
     #[serde(skip)]
     pub listen_sound: bool,
     /// 等连的端口（清单的 listen），0 是不等。只给 wasm app。
@@ -1225,7 +1225,7 @@ pub struct AudioCfg {
     pub barge: bool,
     /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
     pub wake: Option<WakeCfg>,
-    /// 开始听的声音由哪个 app 交（ADR 0072）。产品配置写 `[audio.listen_sound] app = "名字"`。不写就是系统的叮。
+    /// 开始听的声音由哪个 app 交（ADR 0073）。产品配置写 `[audio.listen_sound] app = "名字"`。不写就是系统的叮。
     pub listen_sound: Option<ListenSoundCfg>,
     /// app 上次交的开始听的声音（WAV 的 base64）。不从配置读：开机时从设置 [`SETTING_LISTEN_SOUND`] 取。
     #[serde(skip)]
@@ -1234,7 +1234,7 @@ pub struct AudioCfg {
     pub memory_mb: u64,
 }
 
-/// 开始听的声音（ADR 0072）：哪个 app 能交。只认镜像里带的 app。
+/// 开始听的声音（ADR 0073）：哪个 app 能交。只认镜像里带的 app。
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
 pub struct ListenSoundCfg {

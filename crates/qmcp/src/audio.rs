@@ -115,7 +115,7 @@ impl AudioProcess {
         if cfg.barge {
             args.push("--barge".into());
         }
-        // 开始听的声音（ADR 0072）：app 上次交的那段。读不了就用系统的叮。
+        // 开始听的声音（ADR 0073）：app 上次交的那段。读不了就用系统的叮。
         if let Some(data) = &cfg.listen_wav {
             match sound_file(&qcore::card::Sound { mime: "audio/wav".into(), data: data.clone() }) {
                 Ok(p) => args.extend(["--listen-sound".into(), p.display().to_string()]),
@@ -306,7 +306,7 @@ impl AudioProcess {
                                 continue;
                             }
                         },
-                        // 换开始听的声音（ADR 0072）：音频进程收到就读进内存，文件留着也没用。None 是换回叮。
+                        // 换开始听的声音（ADR 0073）：音频进程收到就读进内存，文件留着也没用。None 是换回叮。
                         Ok(Event::ListenSound(s)) => match s.map(|s| sound_file(&s)).transpose() {
                             Ok(p) => {
                                 // 上一回的文件音频进程早读过了：删掉。

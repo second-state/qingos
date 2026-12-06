@@ -37,7 +37,7 @@
 //!   {"cmd":"mute","on":true}                 通话时静音：只停麦克风（发全零的帧），对方的声音照放
 //!   {"cmd":"hush"}                           闭嘴
 //!   {"cmd":"spot","on":false}                认不认唤醒词。静音时运行时说 false
-//!   {"cmd":"listen_sound","wav":"..."}       换开始听的声音（ADR 0072）：app 交的一段，最长 1.5 秒。wav 是 null 换回叮
+//!   {"cmd":"listen_sound","wav":"..."}       换开始听的声音（ADR 0073）：app 交的一段，最长 1.5 秒。wav 是 null 换回叮
 //!   {"cmd":"words","list":["全部停下","坐下"]}   命令词表：交给认命令词的芯片（ADR 0024；芯片还没接上，先只记日志）
 //!   {"cmd":"quit"}
 //!
@@ -50,7 +50,7 @@
 //! 在放的停掉，直接开始听这句，先说 `{"event":"barge"}`。只在有音箱时有用：回声消除要知道喇叭放了什么。
 //! 给了 `--wake-model 目录 --wake-word 名字 --wake-tokens "x iǎo n uò"`（ADR 0071）：没在听的时候一直认唤醒词，认到了和 `wake` 命令一样开始听。
 //! 声音只在这个进程里算。说话的时候不认（自己的声音会叫醒自己），开了 `--barge` 就用消过回声的声音认。`--wake-threshold` 改门限。
-//! `--listen-sound 文件`（ADR 0072）：开始听人说话时（`wake` 命令、认到唤醒词）放这段，不放叮。给 app 录、打电话照旧叮。
+//! `--listen-sound 文件`（ADR 0073）：开始听人说话时（`wake` 命令、认到唤醒词）放这段，不放叮。给 app 录、打电话照旧叮。
 //! 给 app 录的时候：点说话键、「说完了」都是这段录完、交出去；来了要放的声音不放（不然录进去）。
 //! 通话的时候：麦克风的声音消掉回声，一帧一帧发到 `--call-fd`；那里来的帧排着放。说话键不管用，来了要放的声音不放。
 //! `--call-fd` 是运行时给的一条 unix 数据报 socket（socketpair），一条消息一帧：16 kHz、单声道、16 位小端，20 ms。
@@ -100,7 +100,7 @@ struct Args {
     wake_word: String,
     wake_tokens: String,
     wake_threshold: f32,
-    /// 开始听的声音（ADR 0072）：app 交的一段 WAV。没给是叮。
+    /// 开始听的声音（ADR 0073）：app 交的一段 WAV。没给是叮。
     listen_sound: Option<PathBuf>,
 }
 
@@ -1047,7 +1047,7 @@ fn listen_tone() -> Vec<f32> {
     tone(0.12)
 }
 
-/// 开始听的声音（ADR 0072）：读 app 交的那段。没给、读不了、长过 1.5 秒都用叮，读不了的说一声。
+/// 开始听的声音（ADR 0073）：读 app 交的那段。没给、读不了、长过 1.5 秒都用叮，读不了的说一声。
 fn listen_sound_or_tone(path: Option<&std::path::Path>) -> Vec<f32> {
     let Some(p) = path else { return listen_tone() };
     match wav::read(p, SAMPLE_RATE) {

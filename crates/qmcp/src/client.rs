@@ -65,7 +65,7 @@ impl McpProcess {
             if spec.lan_probe {
                 app.set_lan_probe();
             }
-            // 开始听的声音（ADR 0072）：只有产品配置指定的那个（读配置时查过只给镜像里带的）。
+            // 开始听的声音（ADR 0073）：只有产品配置指定的那个（读配置时查过只给镜像里带的）。
             if spec.listen_sound {
                 app.set_listen_sound();
             }
@@ -349,7 +349,7 @@ impl McpProcess {
             let wanted = spec.events.clone();
             let mut rx = bus.subscribe();
             tokio::spawn(async move {
-                // 在不在听（ADR 0072）：灯环进出「在听」时各报一次。
+                // 在不在听（ADR 0073）：灯环进出「在听」时各报一次。
                 let mut listening = false;
                 loop {
                     let ev = match rx.recv().await {
@@ -863,7 +863,7 @@ mod tests {
     }
 }
 
-/// 灯环换了状态：进了「在听」回 Some(true)，出了回 Some(false)，没跨过回 None（ADR 0072 的 listen 事件）。
+/// 灯环换了状态：进了「在听」回 Some(true)，出了回 Some(false)，没跨过回 None（ADR 0073 的 listen 事件）。
 fn listen_edge(listening: &mut bool, ring: &qcore::RingState) -> Option<bool> {
     let on = *ring == qcore::RingState::Listening;
     (on != *listening).then(|| {

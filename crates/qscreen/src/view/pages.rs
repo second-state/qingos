@@ -39,6 +39,27 @@ pub struct ListState {
     pub per: usize,
     /// 人翻过：不再跟着「现在的那一条」走。
     pub moved: bool,
+    /// 任务表：人什么时候拖的。过了 [`RUN_HOLD`] 再跟着正在做的那一行走。
+    pub moved_at: Option<Instant>,
+    /// 任务表：上一帧真的从第几行画起的。
+    pub shown: usize,
+}
+
+/// 任务表：人拖过以后，这么久不自动滚。
+const RUN_HOLD: std::time::Duration = std::time::Duration::from_secs(10);
+
+fn run_key(app: &str, ref_: &str, n: usize) -> String {
+    format!("{app}{SEP}{ref_}{SEP}run{n}")
+}
+
+/// 任务表被人拖了 `rows` 行（正数往后）。前台没有任务表就不管，返回 false。
+pub(crate) fn run_drag(v: &mut View, rows: i32) -> bool {
+    let Some(key) = v.run_key.clone() else { return false };
+    let st = v.lists.entry(key).or_default();
+    st.from = (st.shown as i32 + rows).max(0) as usize;
+    st.shown = st.from;
+    st.moved_at = Some(Instant::now());
+    true
 }
 
 const SEP: char = '\u{1f}';
@@ -120,7 +141,10 @@ pub(crate) fn settle(v: &mut View, flows: &[(u32, String)], lists: &[(u32, Strin
             st.per = o.per;
             again = true;
         }
+        st.shown = o.from;
     }
+    // 前台的任务表：手指拖的时候找它。
+    v.run_key = lists.iter().map(|(_, k)| k).find(|k| k.rsplit(SEP).next().is_some_and(|n| n.starts_with("run"))).cloned();
     again
 }
 
@@ -724,8 +748,8 @@ fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<Str
     b.lists.push((id, key.clone()));
     let tall = items.iter().any(|x| x.sub.is_some());
     let grid = El::Paged(match look {
-        ListLook::Rows => PagedEl { id, items: cells, cols: 1, row_h: dp(if tall { 92.0 } else { 68.0 }), gap: (0.0, 0.0), from, lines: true },
-        ListLook::Covers => PagedEl { id, items: cells, cols, row_h: dp(238.0), gap: (dp(20.0), dp(22.0)), from, lines: false },
+        ListLook::Rows => PagedEl { id, items: cells, cols: 1, row_h: dp(if tall { 92.0 } else { 68.0 }), gap: (0.0, 0.0), from, lines: true, by_row: false },
+        ListLook::Covers => PagedEl { id, items: cells, cols, row_h: dp(238.0), gap: (dp(20.0), dp(22.0)), from, lines: false, by_row: false },
     });
     let screens = items.len().div_ceil(per);
     // 一屏放得下的一行行的清单不画底下那一行。格子的清单一直画：人要知道一共几本。
@@ -742,6 +766,95 @@ fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<Str
     let next = (from + per < items.len()).then(|| turn(from + per));
     let foot = screen_foot(b, text, prev, next);
     El::col(vec![grid, El::Space(0.0, dp(12.0)), foot]).h(Len::Fill(1.0))
+}
+
+/// 任务表（ADR 0067）：上面阶段和计数，下面一行一项。行放不下就滚：人拖过的照人的，不然跟着正在做的那一行。
+#[allow(clippy::too_many_arguments)]
+fn run_el(v: &View, p: &Pg, stages: &[String], at: usize, part: f32, counts: &[qcore::page::Count], rows: &[qcore::page::RunRow], b: &mut B) -> El {
+    use qcore::page::RunState as S;
+    let mut col = Vec::new();
+    if !stages.is_empty() {
+        let cells: Vec<El> = stages
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let (value, text, color) = match i.cmp(&at) {
+                    std::cmp::Ordering::Less => (1.0, format!("{} {name} · {}", i + 1, tr_any("完成")), ink2()),
+                    std::cmp::Ordering::Equal => (part.clamp(0.0, 1.0), format!("{} {name} · {}%", i + 1, (part * 100.0).round() as i64), ink()),
+                    std::cmp::Ordering::Greater => (0.0, format!("{} {name}", i + 1), ink3()),
+                };
+                El::col(vec![if flat() { bar_el(value) } else { El::Progress { value, w: Len::Fill(1.0) } }, El::Space(0.0, dp(6.0)), El::text(text, TextStyle::new(fs_small(), color).leading(1.0).lines(1))]).w(Len::Fill(1.0))
+            })
+            .collect();
+        col.push(El::row(cells).gap(dp(10.0)));
+        col.push(El::Space(0.0, dp(12.0)));
+    }
+    if !counts.is_empty() {
+        let cells: Vec<El> = counts
+            .iter()
+            .take(4)
+            .map(|c| {
+                let t = c.tone.as_ref().map(tone_color);
+                let surface = Surface::Solid(t.map(|t| super::mix(card(), t, 0.22)).unwrap_or_else(card));
+                let num = El::text(c.n.clone(), TextStyle::new(fs_card_h(), t.unwrap_or_else(ink)).weight(weight_big()).leading(1.0).nowrap());
+                let lab = El::text(c.label.clone(), TextStyle::new(fs_small(), ink2()).leading(1.0).lines(1));
+                El::boxed(surface, radius_s(), El::row(vec![num, El::Space(dp(8.0), 0.0), lab]).cross(Cross::Center)).pad(Edges::xy(dp(12.0), dp(8.0))).w(Len::Fill(1.0))
+            })
+            .collect();
+        col.push(El::row(cells).gap(dp(8.0)));
+        col.push(El::Space(0.0, dp(8.0)));
+    }
+    if rows.is_empty() {
+        return El::col(col);
+    }
+    let key = run_key(&p.from, &p.ref_, b.list_n);
+    b.list_n += 1;
+    let st = v.lists.get(&key).cloned().unwrap_or_default();
+    let per = st.per.max(1);
+    // 人刚拖过：照人的。不然让第一个正在做的行落在屏的中间偏上。
+    let held = st.moved_at.is_some_and(|t| t.elapsed() < RUN_HOLD);
+    let from = if held { st.from } else { rows.iter().position(|r| r.state == S::Doing).map(|i| i.saturating_sub(per / 3)).unwrap_or(0) };
+    let cells: Vec<El> = rows
+        .iter()
+        .map(|r| {
+            let (name, note) = match r.state {
+                S::Wait => (ink2(), ink3()),
+                S::Doing => (ink(), accent()),
+                S::Done => (ink(), super::mix(green(), ink(), 0.2)),
+                S::Problem => (ink(), r.tone.as_ref().map(tone_color).unwrap_or_else(red)),
+            };
+            // 记号说状态，不只靠颜色：正在做是实心的点，做完是勾，有问题是警告。
+            let mark = match r.state {
+                S::Wait => El::Space(dp(18.0), 0.0),
+                S::Doing => El::boxed(Surface::Solid(accent()), 999.0, El::Space(dp(10.0), dp(10.0))).pad(Edges::all(dp(4.0))),
+                S::Done => El::Icon { icon: qui::Icon::Glyph(Glyph::Check), d: dp(18.0), color: note },
+                S::Problem => El::Icon { icon: qui::Icon::Glyph(Glyph::Warning), d: dp(18.0), color: note },
+            };
+            let mut cells = vec![mark, El::Space(dp(10.0), 0.0), El::text(r.title.clone(), TextStyle::new(fs_body(), name).leading(1.0).nowrap())];
+            if let Some(s) = &r.sub {
+                cells.push(El::Space(dp(10.0), 0.0));
+                cells.push(El::text(s.clone(), TextStyle::new(fs_small(), ink3()).leading(1.0).lines(1)).w(Len::Fill(1.0)));
+            } else {
+                cells.push(El::fill());
+            }
+            if let Some(n) = &r.note {
+                cells.push(El::Space(dp(10.0), 0.0));
+                let st = TextStyle::new(fs_small(), note).leading(1.0).nowrap();
+                cells.push(El::text(n.clone(), if r.state == S::Problem { st.bold() } else { st }));
+            }
+            let surface = if r.state == S::Doing { Surface::Solid(accent().with_alpha(28)) } else { Surface::None };
+            let row = El::boxed(surface, radius_s(), El::row(cells).cross(Cross::Center)).pad(Edges::xy(dp(8.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).main(Main::Center);
+            match r.then.as_ref().map(|d| b.id(Act::Do { app: p.from.clone(), d: d.clone() })) {
+                Some(id) => row.id(id),
+                None => row,
+            }
+        })
+        .collect();
+    let id = b.next_flow;
+    b.next_flow += 1;
+    b.lists.push((id, key));
+    col.push(El::Paged(PagedEl { id, items: cells, cols: 1, row_h: fs_body() * 1.9, gap: (0.0, 0.0), from, lines: true, by_row: true }).h(Len::Fill(1.0)));
+    El::col(col).h(Len::Fill(1.0))
 }
 
 /// 翻屏的清单底下那一行：左边「第 2 屏，共 3 屏」，右边往前、往后两个按钮。到头的那个是灰的，点不了。
@@ -772,7 +885,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
     match n {
         N::Col { items, gap: g } => {
             // 列里有占满的控件（清单、长文字）：这一列也占满。
-            let grow = items.iter().any(|x| matches!(x, N::List { .. } | N::LongText { .. } | N::Fill));
+            let grow = items.iter().any(|x| matches!(x, N::List { .. } | N::Run { .. } | N::LongText { .. } | N::Fill));
             let col = El::col(items.iter().map(|x| tree_el(x, p, v, b, false)).collect()).gap(gap(*g));
             if grow {
                 col.h(Len::Fill(1.0))
@@ -912,6 +1025,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
         N::Fill if in_row => El::fill(),
         N::Fill => El::vfill(),
         N::List { items, look, empty, unit } => list_el(v, p, items, *look, empty, unit, b),
+        N::Run { stages, at, part, counts, rows } => run_el(v, p, stages, *at, *part, counts, rows, b),
         N::Image { file, mime, data, alt, size } => {
             let img = match file {
                 Some(f) => file_image(v, &p.from, f),

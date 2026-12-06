@@ -6144,6 +6144,56 @@ mod tests {
     }
 
 
+    /// 任务表（ADR 0067）：阶段、计数、一行一项。没人碰时跟着正在做的那一行；人拖了照人的。
+    #[test]
+    fn run_follows_the_doing_row_until_dragged() {
+        let _theme = theme_lock();
+        use qcore::page::{Count, Node as N, Page as Pg, RunRow, RunState as S, Tone};
+        let rows: Vec<RunRow> = (0..40)
+            .map(|i| match i {
+                0 => RunRow::new("主路由器").sub("23 53 80").note("严重 1").state(S::Problem).tone(Tone::Red),
+                1..=19 => RunRow::new(format!("设备 {i}")).note("没开端口").state(S::Done),
+                20 => RunRow::new("群晖 NAS").note("看端口 54/90").state(S::Doing),
+                _ => RunRow::new(format!("设备 {i}")).note("排队"),
+            })
+            .collect();
+        let tree = N::col(vec![N::run(rows).stages(&["找设备", "看端口", "细看"], 1, 0.62).counts(vec![Count::new(40, "台设备"), Count::new(1, "严重").tone(Tone::Red)])]);
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.pages.push(Pg::new("scan", "正在查", tree).with_from("demo").bare());
+        v.fore = Some(("demo".into(), "scan".into()));
+        let mut q = qui::Qui::new(960, 640, &all_fonts());
+        let draw = |v: &mut View, q: &mut qui::Qui| {
+            let bus = qcore::Bus::new();
+            let mut t = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            q.render(&t.el, None);
+            if pages::settle(v, &t.flows, &t.lists, &q.flows, &q.paged, &bus) {
+                t = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+                q.render(&t.el, None);
+                pages::settle(v, &t.flows, &t.lists, &q.flows, &q.paged, &bus);
+            }
+            let mut out = String::new();
+            all_text(&t.el, &mut out);
+            out
+        };
+        let text = draw(&mut v, &mut q);
+        assert!(text.contains("2 看端口 · 62%") && text.contains("1 找设备 · 完成"), "{text}");
+        let key = v.run_key.clone().expect("前台有任务表");
+        let st = v.lists[&key].clone();
+        assert!(st.per >= 3 && st.shown > 0 && st.shown <= 20 && 20 < st.shown + st.per, "正在做的那一行（第 20 行）在屏上：从 {} 起，一屏 {}", st.shown, st.per);
+        if let Ok(dir) = std::env::var("QING_SHOTS") {
+            q.save_png(&format!("{dir}/page-run.png")).unwrap();
+        }
+        // 人往回拖到头：照人的，不跳回正在做的那一行。
+        assert!(pages::run_drag(&mut v, -100));
+        draw(&mut v, &mut q);
+        assert_eq!(v.lists[&key].shown, 0);
+        // 过了 10 秒没碰：又跟着走。
+        v.lists.get_mut(&key).unwrap().moved_at = Some(Instant::now() - std::time::Duration::from_secs(11));
+        draw(&mut v, &mut q);
+        assert!(v.lists[&key].shown > 0);
+    }
+
     /// 电子纸的读书设备用的主题：黑白，平的，直角，描边的按钮。
     pub(crate) fn paper_theme() -> Themes {
         let pairs: Vec<(String, String)> = [

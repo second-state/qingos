@@ -117,6 +117,9 @@ async fn memory_context_transcript_and_recent_acts() {
     // 回答那行记着哪个模型，头里记着哪个 agent 包：守门人的日志里也有这两样。
     assert!(first[5]["model"].as_str().is_some_and(|m| m.starts_with("main:")), "{:?}", first[5]);
     assert_eq!(first[6]["tool"], "qing.remember");
+    // 查毛病用的几样：为什么停、等了多久；调用做了多久。
+    assert!(first[5]["stop"].is_string() && first[5]["ms"].is_u64() && first[5]["cached"].is_u64(), "{:?}", first[5]);
+    assert!(first[6]["ms"].is_u64(), "{:?}", first[6]);
     let second = serde_json::to_string(&turns[1]).unwrap();
     assert!(second.contains("\"type\":\"said\"") && second.contains("这周去上海出差"));
     assert_eq!(first[0]["v"], qcore::transcript::FORMAT);

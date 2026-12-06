@@ -160,7 +160,9 @@ fn recap(system: &str) -> String {
             let at = l.find('{')?;
             let mut it = serde_json::Deserializer::from_str(&l[at..]).into_iter::<Value>();
             it.next()?.ok()?;
-            l[at + it.byte_offset()..].strip_prefix('：')
+            let s = l[at + it.byte_offset()..].strip_prefix('：')?;
+            // 摘要放在 app 给的块里（`<app-data from="…">…</app-data>`）：念的时候去掉标记。
+            Some(s.split_once('>').filter(|_| s.starts_with("<app-data")).map_or(s, |(_, b)| b).trim_end_matches("</app-data>"))
         })
         .collect();
     if done.is_empty() {

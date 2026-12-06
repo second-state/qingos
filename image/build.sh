@@ -339,8 +339,9 @@ done <<< "$COORDS"
 if python3 -c 'import sys, tomllib; sys.exit("workspace" not in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED"; then
   TOOLS=image/out/tools/${ARCH:-x86_64}
   image/get-tools.sh "${ARCH:-x86_64}"
-  mkdir -p "$ROOT/tools" && cp -a "$TOOLS/bin" "$ROOT/tools/"
-  echo "   工具盘：/tools（$(du -sh "$TOOLS/bin" | cut -f1)）"
+  # bin 是 Toybox 和 mksh，share/licenses 是 mksh 的许可证要附的版权声明（ADR 0072）。
+  mkdir -p "$ROOT/tools" && cp -a "$TOOLS/." "$ROOT/tools/"
+  echo "   工具盘：/tools（$(du -sh "$TOOLS" | cut -f1)）"
 fi
 # 产品自己的系统 agent 包（ADR 0013）：[image.agent] dir 写目录，从写它的那个 qing.toml 所在的目录算（ADR 0047）。
 # 拷到 /etc/qing/agent，[mind] pack 指向它（配置里已经写了 pack 的不动）。没写就用编进运行时的那份。
@@ -478,8 +479,9 @@ else
   rm -f "$OUT/qing-data-device.squashfs"
 fi
 
-# 开发盘：静态的 busybox、strace（image/get-devtools.sh 编的，只有板子的 arm64）。开发者模式下才挂（docs/adr/0010）。
-if [ "${ARCH:-}" = arm64 ] && [ -x image/out/dev/bin/busybox ]; then
+# 开发盘：静态的 Toybox、mksh、strace（image/get-devtools.sh 编的，只有板子的 arm64）。开发者模式下才挂（docs/adr/0010）。
+# 它随设备出货（install.sh 拷进状态盘），里面只放许可证上没有麻烦的程序（ADR 0072）。
+if [ "${ARCH:-}" = arm64 ] && [ -x image/out/dev/bin/toybox ]; then
   mksquashfs image/out/dev "$OUT/qing-dev.squashfs" -noappend -quiet -no-progress -all-root >/dev/null
   echo "   开发盘 $OUT/qing-dev.squashfs（$(du -h "$OUT/qing-dev.squashfs" | cut -f1)）"
 fi

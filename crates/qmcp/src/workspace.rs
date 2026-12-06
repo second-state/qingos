@@ -326,7 +326,7 @@ impl Capability for Run {
             "在工作区里跑一条命令",
             json!({
                 "type": "object",
-                "properties": { "command": { "type": "string", "description": "交给 sh -c 的一条命令。在工作区的目录里跑。工作区里没有网络，设备本身是联网的：上网的命令在这里都失败，这不说明设备断网了。每次是新的 sh：文件留着，变量和当前目录不留。设备上的程序不多（多半只有 busybox）：一条命令没有，就换 sh、awk 这些基本的" } },
+                "properties": { "command": { "type": "string", "description": "交给 sh -c 的一条命令。在工作区的目录里跑。工作区里没有网络，设备本身是联网的：上网的命令在这里都失败，这不说明设备断网了。每次是新的 sh：文件留着，变量和当前目录不留。设备上的程序不多（多半是 Toybox 的命令，sh 是 mksh，没有 bash）：一条命令没有，就换 sh、awk 这些基本的" } },
                 "required": ["command"]
             }),
         )

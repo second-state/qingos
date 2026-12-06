@@ -1,0 +1,53 @@
+QingOS 上没有 /etc/passwd。id、whoami、groups 查不到用户就退出，busybox 是印数字。
+这里照 busybox：查不到时把数字当名字。image/get-tools.sh 编之前打上。
+
+diff --git a/lib/xwrap.c b/lib/xwrap.c
+index 3cd1503..30651ae 100644
+--- a/lib/xwrap.c
++++ b/lib/xwrap.c
+@@ -709,18 +709,43 @@ void xchroot(char *path)
+   xchdir("/");
+ }
+ 
++// No passwd or group entry (QingOS has no /etc/passwd): use the number as the
++// name, like busybox, instead of exiting.
+ struct passwd *xgetpwuid(uid_t uid)
+ {
++  static struct passwd fake;
++  static char name[24];
+   struct passwd *pwd = getpwuid(uid);
+-  if (!pwd) error_exit("bad uid %ld", (long)uid);
++
++  if (!pwd) {
++    sprintf(name, "%ld", (long)uid);
++    fake.pw_name = name;
++    fake.pw_passwd = "x";
++    fake.pw_uid = uid;
++    fake.pw_gid = uid;
++    fake.pw_gecos = "";
++    fake.pw_dir = "/";
++    fake.pw_shell = "/bin/sh";
++    pwd = &fake;
++  }
+   return pwd;
+ }
+ 
+ struct group *xgetgrgid(gid_t gid)
+ {
++  static struct group fake;
++  static char name[24];
++  static char *mem[] = {0};
+   struct group *group = getgrgid(gid);
+ 
+-  if (!group) perror_exit("gid %ld", (long)gid);
++  if (!group) {
++    sprintf(name, "%ld", (long)gid);
++    fake.gr_name = name;
++    fake.gr_passwd = "x";
++    fake.gr_gid = gid;
++    fake.gr_mem = mem;
++    group = &fake;
++  }
+   return group;
+ }
+ 

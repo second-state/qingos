@@ -525,6 +525,7 @@ qapp::main!(|app| {
 
 卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_title()` 标题（要人的大卡上是强调色的一行小字，正文第一行是大字，后面的行是说明），`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
 `ListItem::new("买牛奶").key("milk")` 是能点的条目；`.badge("待提醒")` 右边一个小标，`.done()` 是做完了的（打勾、绿色）。
+`.tone(Tone::Red)` 是等级色（ADR 0067）：角标画成那个颜色的小标签。红、橙、黄、绿只用来说多要紧，角标上要有字。整张卡的等级色写 `Card::with_tone`：版面的大字画成那个颜色。
 条目开头写「08:30  」这样的钟点，人点开清单看整页时，钟点单独画一列，`secondary` 画成小胶囊（谁）。
 `.section("明天 10月13日 星期二")` 说这条属于哪一段：段名变了，整页上画一行小字再起一个框；没有段的条目在第一框。
 清单卡的按钮（`with_actions`）只在点开的整页底下画，版面里的清单不画它们。`qapp::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。

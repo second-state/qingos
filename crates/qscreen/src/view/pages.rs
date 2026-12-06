@@ -585,7 +585,7 @@ fn size_px(size: &qcore::page::Size) -> f32 {
     }
 }
 
-fn tone_color(tone: &qcore::page::Tone) -> Color {
+pub(crate) fn tone_color(tone: &qcore::page::Tone) -> Color {
     use qcore::page::Tone;
     match tone {
         Tone::Ink => ink(),
@@ -594,6 +594,9 @@ fn tone_color(tone: &qcore::page::Tone) -> Color {
         Tone::Accent => accent(),
         Tone::Green => green(),
         Tone::Blue => blue(),
+        Tone::Red => red(),
+        Tone::Orange => orange(),
+        Tone::Yellow => yellow(),
     }
 }
 
@@ -851,7 +854,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
                 (None, Some(k)) => Some(b.id(act_of(p, &None, "item", Some(k)))),
                 _ => None,
             };
-            El::boxed(Surface::Tint(card()), radius(), list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id, icon.map(page_glyph))).pad(Edges::all(6.0)).w(Len::Fill(1.0))
+            El::boxed(Surface::Tint(card()), radius(), list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, None, id, icon.map(page_glyph))).pad(Edges::all(6.0)).w(Len::Fill(1.0))
         }
         N::Icon { icon, size, tone } => El::Icon { icon: qui::Icon::Glyph(page_glyph(*icon)), d: size_px(size) * 1.15, color: tone_color(tone) },
         N::Tag { text, tone, icon } => status_tag(icon.map(page_glyph), text, tone_color(tone)),
@@ -895,7 +898,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
                             (None, Some(k)) => Some(b.id(act_of(p, &None, "item", Some(k)))),
                             _ => None,
                         };
-                        list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, id, icon.map(page_glyph))
+                        list_row_el(primary, secondary.as_deref(), badge.as_deref(), *done, None, id, icon.map(page_glyph))
                     }
                     other => tree_el(other, p, v, b, false).pad(Edges::xy(22.0, 14.0)),
                 });

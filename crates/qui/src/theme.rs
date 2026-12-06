@@ -92,8 +92,9 @@ pub struct Theme {
     pub green: Color,
     /// 出错、要人注意：没网、模型用不了、停了。只给状态，不给按钮。
     pub red: Color,
-    /// 设置入口的图标底色（iOS 设置里那种彩色小方块）。不给字用。
+    /// 设置入口的图标底色（iOS 设置里那种彩色小方块）。橙和黄也是等级色（ADR 0067）：红、橙、黄、绿说「多要紧」。
     pub orange: Color,
+    pub yellow: Color,
     pub purple: Color,
     /// 行与行之间的细线。
     pub line: Color,
@@ -141,6 +142,7 @@ impl Theme {
         green: Color::rgb(0x34, 0xC7, 0x59),
         red: Color::rgb(0xD7, 0x00, 0x15),
         orange: Color::rgb(0xFF, 0x95, 0x00),
+        yellow: Color::rgb(0xFF, 0xCC, 0x00),
         purple: Color::rgb(0xAF, 0x52, 0xDE),
         line: Color::rgb(0xE3, 0xE3, 0xE8),
         radius: 32.0,
@@ -173,6 +175,7 @@ impl Theme {
         green: Color::rgb(0x3F, 0x87, 0x5A),
         red: Color::rgb(0xB8, 0x3B, 0x30),
         orange: Color::rgb(0xC0, 0x7A, 0x2C),
+        yellow: Color::rgb(0xB8, 0x96, 0x2E),
         purple: Color::rgb(0x7A, 0x5C, 0x9E),
         line: Color::rgb(0xE2, 0xDF, 0xD8),
         radius: 22.0,
@@ -207,6 +210,7 @@ impl Theme {
             green: Color::rgb(0x30, 0xD1, 0x58),
             red: Color::rgb(0xFF, 0x45, 0x3A),
             orange: Color::rgb(0xFF, 0x9F, 0x0A),
+            yellow: Color::rgb(0xFF, 0xD6, 0x0A),
             purple: Color::rgb(0xBF, 0x5A, 0xF2),
             line: Color::rgb(0x38, 0x38, 0x3A),
             ..*self
@@ -292,6 +296,7 @@ impl Theme {
             "green" => &mut self.green,
             "red" => &mut self.red,
             "orange" => &mut self.orange,
+            "yellow" => &mut self.yellow,
             "purple" => &mut self.purple,
             "line" => &mut self.line,
             _ => return None,
@@ -467,6 +472,9 @@ pub fn radius_b() -> f32 {
 }
 pub fn orange() -> Color {
     current().orange
+}
+pub fn yellow() -> Color {
+    current().yellow
 }
 pub fn purple() -> Color {
     current().purple

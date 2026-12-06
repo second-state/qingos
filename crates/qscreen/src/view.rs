@@ -2048,7 +2048,7 @@ fn status_tag(glyph: Option<Glyph>, text: &str, color: Color) -> El {
 }
 
 /// 清单的一行：钟点一列、谁、什么、状态；能点的末尾一个箭头。人点开的清单和 app 的页共用。
-fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, id: Option<u32>, icon: Option<Glyph>) -> El {
+fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done: bool, tone: Option<Color>, id: Option<u32>, icon: Option<Glyph>) -> El {
     let (time, what) = split_time(primary);
     let mut cells = Vec::new();
     if let Some(g) = icon {
@@ -2066,7 +2066,11 @@ fn list_row_el(primary: &str, secondary: Option<&str>, badge: Option<&str>, done
     if done {
         cells.push(status_tag(Some(Glyph::Check), badge.unwrap_or("做完了"), green()));
     } else if let Some(bd) = badge {
-        cells.push(status_tag(Some(Glyph::Clock), bd, accent()));
+        // 带等级色的角标：颜色说多要紧，前面一个警告的记号（不只靠颜色）。
+        match tone {
+            Some(t) => cells.push(status_tag(Some(Glyph::Warning), bd, t)),
+            None => cells.push(status_tag(Some(Glyph::Clock), bd, accent())),
+        }
     }
     if id.is_some() {
         cells.push(El::Space(18.0, 0.0));
@@ -2184,7 +2188,7 @@ fn list_page(c: &Card, b: &mut B, clock: &str) -> El {
             cur = i.section.as_deref();
         }
         let id = i.key.as_ref().map(|k| b.id(Act::Action { from: c.from.clone(), key: "item".into(), item: Some(k.clone()), card: c.ref_.clone() }));
-        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, id, None);
+        let row = list_row_el(&i.primary, i.secondary.as_deref(), i.badge.as_deref(), i.done, i.tone.as_ref().map(pages::tone_color), id, None);
         if !rows.is_empty() {
             rows.push(El::Divider);
         }
@@ -2700,7 +2704,7 @@ fn pinned_el(c: &Card, when: &str, b: &mut B, img_h: f32, big: bool) -> El {
         let col = vec![
             label(lab),
             El::Space(0.0, 10.0),
-            El::text(h, TextStyle::new(fs_px(64.0), ink()).bold().leading(1.15).lines(2)),
+            El::text(h, TextStyle::new(fs_px(64.0), c.tone.as_ref().map(pages::tone_color).unwrap_or_else(ink)).bold().leading(1.15).lines(2)),
             El::Space(0.0, 8.0),
             El::text(body, TextStyle::new(fs_card_h(), ink2()).lines(2)),
         ];
@@ -2847,6 +2851,9 @@ pub(crate) fn tint_color(s: &str) -> Option<Color> {
         "accent_ink" => accent_ink(),
         "blue" => blue(),
         "green" => green(),
+        "red" => red(),
+        "orange" => orange(),
+        "yellow" => yellow(),
         "line" => line(),
         "hi" => hi(),
         "lo" => lo(),
@@ -2924,6 +2931,16 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
         },
         Look::Hero => {
             let Some(p) = pinned_of(slot, v) else { return hole() };
+            // 卡带等级色（ADR 0067）：大字画成那个颜色，底染一点。版面写了 color、tint 的照版面。
+            let tone = p.card.tone.as_ref().map(pages::tone_color).filter(|_| !st.light);
+            let fg = match tone {
+                Some(t) if st.color.is_none() => t,
+                _ => fg,
+            };
+            let surface = match (tone, surface) {
+                (Some(t), Surface::Solid(c)) if st.tint.is_none() => Surface::Solid(mix(c, t, 0.16)),
+                (_, s) => s,
+            };
             let col = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
                     let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0)];
@@ -3405,7 +3422,11 @@ fn list_item_el(c: &Card, i: &qcore::card::ListItem, b: &mut B) -> El {
         cells.push(El::text(i.badge.clone().unwrap_or_else(|| "做完了".into()), TextStyle::new(fs_meta(), color).leading(1.0).nowrap()));
     } else if let Some(bd) = &i.badge {
         cells.push(El::Space(16.0, 0.0));
-        cells.push(El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()));
+        cells.push(match i.tone.as_ref().map(pages::tone_color) {
+            // 等级色：角标画成那个颜色的小标签。字比底色靠墨一些，亮的颜色做字读不清。
+            Some(t) => El::boxed(Surface::Solid(t.with_alpha(48)), 999.0, El::text(bd.clone(), TextStyle::new(fs_meta(), mix(t, ink(), 0.35)).bold().leading(1.0).nowrap())).pad(Edges::xy(12.0, 5.0)),
+            None => El::text(bd.clone(), TextStyle::new(fs_meta(), ink2()).leading(1.0).nowrap()),
+        });
     }
     // 能点的末尾一个小箭头（照 iOS），点的区域是整行（老人的手指要大目标）。
     if id.is_some() {
@@ -6570,6 +6591,21 @@ mod tests {
         frame(&mut v, &mut q, "20:14", "");
         save(&q, "shelf-busy");
         qui::theme::set(Themes::from_pairs(&[], 12.0).light);
+    }
+
+    /// 等级色（ADR 0067）：红、橙、黄是主题里的名字，版面和卡都能用。
+    #[test]
+    fn severity_tones_are_theme_colours() {
+        let _theme = theme_lock();
+        qui::theme::set(Theme::DEFAULT);
+        use qcore::page::Tone;
+        assert_eq!(pages::tone_color(&Tone::Red), red());
+        assert_eq!(pages::tone_color(&Tone::Orange), orange());
+        assert_eq!(pages::tone_color(&Tone::Yellow), yellow());
+        assert_eq!(tint_color("yellow"), Some(yellow()));
+        assert_eq!(tint_color("red"), Some(red()));
+        let mut th = Theme::DEFAULT;
+        assert!(th.put("yellow", "#F5C842"));
     }
 
     /// 把一个产品的家和睡着的画面画成图，给做产品的人看。不给 QING_PRODUCT 就什么都不做。

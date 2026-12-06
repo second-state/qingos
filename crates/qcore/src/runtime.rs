@@ -129,6 +129,7 @@ impl Runtime {
         tokio::spawn(log_sticks(self.bus.subscribe(), log, STICK_IDLE));
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
+        tokio::spawn(keep_listen_sound(self.bus.clone(), self.store.clone()));
         if let Some((state, cfg)) = self.voice.take() {
             let phrases = Phrases(self.phrases.clone());
             tokio::spawn(prepare_phrases(self.model.clone(), self.user.clone(), phrases.clone()));
@@ -210,6 +211,21 @@ async fn volume(bus: Bus, store: Arc<Store>, mut level: u32) {
             eprintln!("[runtime] 存不了音量：{e:#}");
         }
         bus.emit(Event::Volume(level));
+    }
+}
+
+/// app 交的开始听的声音（ADR 0073）存进设置，开机时交给音频进程。谁能交在 wasm 那头查过了。
+async fn keep_listen_sound(bus: Bus, store: Arc<Store>) {
+    let mut rx = bus.subscribe();
+    loop {
+        let value = match rx.recv().await {
+            Ok(Event::ListenSound(s)) => s.map(|s| s.data).unwrap_or_default(),
+            Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            _ => continue,
+        };
+        if let Err(e) = store.set_setting(crate::config::SETTING_LISTEN_SOUND, &value) {
+            eprintln!("[runtime] 存不了开始听的声音：{e:#}");
+        }
     }
 }
 
@@ -980,6 +996,22 @@ mod tests {
         }
         assert_eq!(seen, [95, 100, 90], "到 100 停住，多转的不算");
         assert_eq!(store.setting("audio.volume").unwrap().as_deref(), Some("90"));
+    }
+
+    /// app 交的开始听的声音存进设置，换回叮就存空的（ADR 0073）。
+    #[tokio::test]
+    async fn listen_sound_is_kept() {
+        let bus = Bus::new();
+        let store = Arc::new(Store::open(":memory:").unwrap());
+        tokio::spawn(keep_listen_sound(bus.clone(), store.clone()));
+        tokio::task::yield_now().await;
+        let key = crate::config::SETTING_LISTEN_SOUND;
+        bus.emit(Event::ListenSound(Some(crate::card::Sound { mime: "audio/wav".into(), data: "UklGRg==".into() })));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(store.setting(key).unwrap().as_deref(), Some("UklGRg=="));
+        bus.emit(Event::ListenSound(None));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(store.setting(key).unwrap().as_deref(), Some(""));
     }
 
     /// 录音旁边有同名 .txt（假模型的识别）：认出来发 Heard，录音删掉。

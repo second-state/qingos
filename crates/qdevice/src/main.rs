@@ -427,7 +427,14 @@ async fn main() -> Result<()> {
     // 音频进程：声卡。没开就只能打字。
     boot_log("音频", false);
     let audio = if cfg.audio.enabled {
-        match qmcp::AudioProcess::spawn(&cfg.audio, bus.clone()).await {
+        // app 上次交的开始听的声音（ADR 0073）。产品配置不再指定 app 时不用。
+        let mut audio_cfg = cfg.audio.clone();
+        audio_cfg.listen_wav = store
+            .setting(qcore::config::SETTING_LISTEN_SOUND)
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty() && cfg.audio.listen_sound.is_some());
+        match qmcp::AudioProcess::spawn(&audio_cfg, bus.clone()).await {
             Ok(p) => Some(p),
             Err(e) => {
                 println!("{DIM}音频进程起不来：{e}（先打字）{RESET}");

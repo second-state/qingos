@@ -1793,7 +1793,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.14.0",
+ "itertools 0.15.0",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -1825,7 +1825,7 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#4c2a809ff026f21639d7d839c6941cff4edb6bbb"
+source = "git+https://github.com/second-state/qingos-sdk#6b57a80e50959aea796a5ac2b5e49a3c14921b2f"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1940,7 +1940,7 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#4c2a809ff026f21639d7d839c6941cff4edb6bbb"
+source = "git+https://github.com/second-state/qingos-sdk#6b57a80e50959aea796a5ac2b5e49a3c14921b2f"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2027,7 +2027,7 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#4c2a809ff026f21639d7d839c6941cff4edb6bbb"
+source = "git+https://github.com/second-state/qingos-sdk#6b57a80e50959aea796a5ac2b5e49a3c14921b2f"
 dependencies = [
  "serde",
  "serde_json",

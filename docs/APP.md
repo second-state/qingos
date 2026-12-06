@@ -439,6 +439,10 @@ qapp::main!(|app| {
 - **图。** `Node::image_file("cover-12.jpg", "封面")` 是你数据里的一个文件；`Node::image_bytes("image/png", &png, "登录的二维码")` 直接带字节。第二个参数是这张图的旁白。
 - 别的节点：`col`、`row`、`text`、`choice`、`item`、`group`、`fill`、`icon`、`tag`、`progress`、`switch`、`divider`。
   图标只能选名字（`Icon`）。字号（`Size`）和颜色（`Tone`）只能选名字。页里没有坐标、像素、字号的数字。
+- **任务表**（ADR 0067）：一件正在做的、分很多项的事（扫描、升级、同步）。
+  `Node::run(rows).stages(&["找设备", "看端口", "细看"], 1, 0.62).counts(vec![Count::new(23, "台设备"), Count::new(1, "严重").tone(Tone::Red)])`。
+  一行是 `RunRow::new("群晖 NAS").sub("445 5000").note("看端口 54/90").state(RunState::Doing)`；状态有等着、正在做、做完了、有问题。
+  行放不下能拖着滚；没人碰时跟着正在做的那一行。每次有变化说 `qapp::changed`，交整页（一秒一次够了）。
 - **缺控件时停下来提**，不拿别的东西拼（ADR 0062 第 14 条）。
 - **输入框**（ADR 0062 第 27 条）：`Node::input("q").label("书名或作者").hint("…")`，种类用 `.kind(InputKind::Number | Password)`。
   人点它，系统出键盘。打的字留在页上，app 不收事件。这一页上的按钮调能力时，系统把每个输入框的值当参数带过去，参数名是输入框的名字。按钮自己写了的参数不盖。
@@ -525,6 +529,7 @@ qapp::main!(|app| {
 
 卡的构造：`Card::text / list / kv / notice / image / progress`，`.with_title()` 标题（要人的大卡上是强调色的一行小字，正文第一行是大字，后面的行是说明），`.with_actions()` 加按钮，`.with_ref()` 记号，`.pinned()` 常驻，`.urgent()` 不攒。
 `ListItem::new("买牛奶").key("milk")` 是能点的条目；`.badge("待提醒")` 右边一个小标，`.done()` 是做完了的（打勾、绿色）。
+`.tone(Tone::Red)` 是等级色（ADR 0067）：角标画成那个颜色的小标签。红、橙、黄、绿只用来说多要紧，角标上要有字。整张卡的等级色写 `Card::with_tone`：版面的大字画成那个颜色。
 条目开头写「08:30  」这样的钟点，人点开清单看整页时，钟点单独画一列，`secondary` 画成小胶囊（谁）。
 `.section("明天 10月13日 星期二")` 说这条属于哪一段：段名变了，整页上画一行小字再起一个框；没有段的条目在第一框。
 清单卡的按钮（`with_actions`）只在点开的整页底下画，版面里的清单不画它们。`qapp::spoken` 里有把数字念成汉字的工具（`cn_num`、`clock`、`duration`）。

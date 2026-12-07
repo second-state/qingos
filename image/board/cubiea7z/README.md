@@ -116,7 +116,7 @@ J5（CSI-R，31 针）接 VibeMochi 的摄像头：模组 → 头板 → Radxa A
 1. 不接模组开机。内核日志里有 `sensor not answering`，有 `/dev/video0`、`/dev/media0`、`/dev/v4l-subdev*`。没有就是驱动或设备树的事，先看 `dmesg | grep -i -E "csi|dphy|imx662"`。
 2. 量 I²C：示波器看 SCL、SDA 空闲时是不是 1.8 V，上升沿多长（100 kHz 要在 1 µs 以内）。不够就在头板的 1.8 V 一侧加上拉（2.2 k 到 4.7 k）。
 3. 对 PE8：照 A7Z 的原理图看 J5 的 23 脚（CM-PDN0）是不是 PE8。在控制台关掉摄像头，跑 `qsense --check /dev/video0`，那一脚应该变成 1.8 V。
-   再量头板转出来的那一脚是不是 3.3 V，接到模组的第 11 脚。
+   再量头板送到模组第 11 脚的电平：高的时候是 1.8 V（卖家说这一脚只能接 1.8 V），低的时候是 0。
 4. 看模组上晶振的丝印是不是 24.000。不是就改 `qing-cubie-a7z.dts` 的 `cam_xclk`。
 5. 合上隐私开关，接模组，开机。日志里没有 `sensor not answering` 就是读到了 ID。然后看测试图：
 

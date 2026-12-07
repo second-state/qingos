@@ -41,6 +41,7 @@ svg.i.fill { fill:currentColor; stroke:none; width:13px; height:13px; }
 .shell { display:flex; min-height:100vh; background:linear-gradient(to right, var(--ink) 232px, transparent 232px); }
 .rail { position:sticky; top:0; height:100vh; width:232px; flex:none; background:var(--ink); color:#E9E6DD; padding:28px 18px 22px; display:flex; flex-direction:column; gap:28px; }
 .brand { display:flex; align-items:center; gap:12px; padding:0 8px; min-width:0; }
+.logo { width:40px; height:40px; flex:none; margin:-4px; }
 .brand .txt { min-width:0; }
 .brand b { display:block; font-size:15px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
 .brand small { display:block; font-size:12px; color:var(--ink-dim); }
@@ -335,8 +336,13 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
 <div class="shell">
   <aside class="rail">
     <div class="brand">
-      <div class="ring" id="ring" data-s="idle" aria-hidden="true"></div>
-      <div class="txt"><b id="devName">QingOS</b><small id="ringLabel"></small></div>
+      <!-- QingOS 的标记：黑洞和一个被吸进去的人，合起来像 Q。和开机画面同一个（qui 的 kit::mark），比例照它。 -->
+      <svg class="logo" viewBox="0 0 100 100" role="img" aria-label="QingOS">
+        <defs><radialGradient id="logoHole"><stop offset="0" stop-color="#000"/><stop offset=".46" stop-color="#000"/><stop offset=".52" stop-color="#fff"/><stop offset=".62" stop-color="#fff" stop-opacity=".9"/><stop offset=".68" stop-color="#fff" stop-opacity=".31"/><stop offset=".78" stop-color="#fff" stop-opacity=".16"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient></defs>
+        <circle cx="50" cy="50" r="50" fill="url(#logoHole)"/>
+        <g fill="#fff"><circle cx="60.04" cy="60.04" r="4"/><polygon points="66.84,61.16 70.52,63.16 73.88,69.96 80.4,79.72 79.72,80.4 69.96,73.88 63.16,70.52 61.16,66.84"/></g>
+      </svg>
+      <div class="txt"><b>QingOS</b><small id="ringLabel"></small></div>
     </div>
     <nav id="nav" aria-label="QingOS">
       <a href="#home"><svg class="i"><use href="#i-home"/></svg><span data-t="navHome"></span></a>
@@ -1161,8 +1167,8 @@ window.addEventListener('hashchange', route);
 let S = null, halted = false, lastAsk = null, updInfo = null, appsCache = [], doneList = [];
 const CHAR = {idle: '息', listening: '听', thinking: '想', working: '做', needsyou: '问', muted: '静'};
 function setRing(s) {
-  ['#ring', '#pairRing'].forEach(q => { $(q).dataset.s = s; });
-  $('#ringLabel').textContent = 'QingOS · ' + t('ring_' + s);
+  $('#pairRing').dataset.s = s;
+  $('#ringLabel').textContent = t('ring_' + s);
   $('#heroState').textContent = t('ring_' + s);
   $('#heroChar').textContent = LANG === 'zh' ? (CHAR[s] || '') : '';
   $('#heroDesc').textContent = t('ringd_' + s);
@@ -1178,7 +1184,6 @@ async function loadState() {
   const relang = s.lang && s.lang !== LANG;
   if (relang) { LANG = s.lang; document.documentElement.lang = LANG; applyText(); }
   S = s;
-  $('#devName').textContent = s.device;
   setRing(s.ring);
   $('#navDev').hidden = $('#navSep').hidden = $('#devNote').hidden = !s.dev;
   const now = new Date();

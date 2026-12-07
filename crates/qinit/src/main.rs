@@ -36,6 +36,8 @@ const DATA_DIR: &str = "/usr/share/qing";
 const DEV_DIR: &str = "/tools";
 /// 音频进程的用户，和 qing.toml 里 [audio].uid 的默认值一致。
 const SENSES_UID: u32 = 1010;
+/// 感知进程的用户，和 qing.toml 里 [sense].uid 的默认值一致（ADR 0066）。
+const CAMERA_UID: u32 = 1040;
 /// 运动进程（ADR 0050）：机型写了 [motion]，出镜像时放进 /bin/qmotion 和它的参数（一行一个）。
 const MOTION: &str = "/bin/qmotion";
 const MOTION_ARGS: &str = "/etc/qmotion.args";
@@ -274,16 +276,25 @@ fn setup_gadget(g: &Path, udc: &str, net: &str) -> std::io::Result<()> {
 }
 
 /// 声卡给音频进程（固定 uid 1010），别的进程碰不到麦克风。没有 udev，这几行就是我们的 udev。
+/// 摄像头的三种设备文件（视频、媒体图、子设备）给感知进程（uid 1040，ADR 0074）：它要设管线的格式、调曝光。
 fn own_devices() {
     use std::os::unix::fs::{chown, PermissionsExt};
-    let Ok(dir) = fs::read_dir("/dev/snd") else {
-        return;
+    let own = |p: &Path, uid: u32| {
+        let _ = chown(p, Some(uid), Some(uid));
+        let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o600));
     };
-    for e in dir.flatten() {
-        let p = e.path();
-        let _ = chown(&p, Some(SENSES_UID), Some(SENSES_UID));
-        let _ = fs::set_permissions(&p, fs::Permissions::from_mode(0o600));
+    for e in fs::read_dir("/dev/snd").into_iter().flatten().flatten() {
+        own(&e.path(), SENSES_UID);
     }
+    for e in fs::read_dir("/dev").into_iter().flatten().flatten() {
+        if is_camera_node(&e.file_name().to_string_lossy()) {
+            own(&e.path(), CAMERA_UID);
+        }
+    }
+}
+
+fn is_camera_node(name: &str) -> bool {
+    ["video", "media", "v4l-subdev"].iter().any(|p| name.strip_prefix(p).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())))
 }
 
 /// 数据盘（squashfs，只读，放模型和字体）。按这个顺序找：
@@ -1400,6 +1411,16 @@ fn say(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn camera_nodes() {
+        for n in ["video0", "video12", "media0", "v4l-subdev3"] {
+            assert!(is_camera_node(n), "{n}");
+        }
+        for n in ["video", "videox", "media", "v4l-subdev", "snd", "vda"] {
+            assert!(!is_camera_node(n), "{n}");
+        }
+    }
 
     #[test]
     fn gadget_is_written_out_and_bound_last() {

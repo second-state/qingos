@@ -98,21 +98,27 @@ J5（CSI-R，31 针）接 VibeMochi 的摄像头：模组 → 头板 → Radxa A
 | I²C | TWI3（PE3、PE4），传感器在 0x1a | 厂商 CAM1 覆盖层 |
 | 模组的电 | PE8，高电平开（模组第 11 脚） | 厂商 CAM1 覆盖层：`power-gpios` |
 | 时钟 | 模组上的 24 MHz 晶振，主板不给 | 卖家说的 |
-| 复位 | 不接（AC008 不通） | 产品会话 |
+| 复位 | 不接（AC008 上 31 针的 27 脚悬空） | AC008 原理图 V1.1 |
+
+- AC008（原理图 V1.1，产品会话读的）：通 31 针的 14/15（D0）、11/12（D1）、17/18（时钟 A），D2、D3、时钟 B 不接。
+  模组的使能脚经 UM3204H 接 31 针的 23 脚 CM-PDN0，极性不变。23 脚是不是 PE8 还没对过原理图。主板的时钟不送（R95170 没装）。
+- I²C 的上拉：A7Z 这一侧（PE3、PE4，1.8 V）只有引脚的内部弱上拉，AC008 上没有外加的。UM3204H 内部带不带还没查。
+  驱动的速率不写就是 100 kHz，上拉弱也比 400 kHz 好过。
 
 - 管线：传感器 → D-PHY → MIPI1 → 解析器 1（0x05821000）→ ISP 的直通通道 → DMA 0（0x05830000，中断 SPI 117）→ `/dev/video0`。
 - 驱动不用传感器时关 PE8，传感器的寄存器跟着丢。每次开流重写。
 - 隐私开关断开时读不到传感器的 ID：驱动照设备树的型号注册，日志里有一行 `sensor not answering ... using the DT model`。
 - 链路先用最低一档：每条 lane 594 Mbit/s（`link-frequencies` 297 MHz），1080p 约 33 帧。稳了再往上。
-- 感知进程读它：产品配置写 `[sense] camera = "/dev/video0"`。上板时人看用 `qsense --check`（下面第 4 步）。
+- 感知进程读它：产品配置写 `[sense] camera = "/dev/video0"`。上板时人看用 `qsense --check`（下面第 5 步）。
 
 到货以后照这个顺序验，一步过了再做下一步：
 
 1. 不接模组开机。内核日志里有 `sensor not answering`，有 `/dev/video0`、`/dev/media0`、`/dev/v4l-subdev*`。没有就是驱动或设备树的事，先看 `dmesg | grep -i -E "csi|dphy|imx662"`。
-2. 对 PE8：照 A7Z 的原理图找 J5 上接 PE8 的那一脚。在控制台关掉摄像头，跑 `qsense --check /dev/video0`，那一脚应该变成 1.8 V。
+2. 量 I²C：示波器看 SCL、SDA 空闲时是不是 1.8 V，上升沿多长（100 kHz 要在 1 µs 以内）。不够就在头板的 1.8 V 一侧加上拉（2.2 k 到 4.7 k）。
+3. 对 PE8：照 A7Z 的原理图看 J5 的 23 脚（CM-PDN0）是不是 PE8。在控制台关掉摄像头，跑 `qsense --check /dev/video0`，那一脚应该变成 1.8 V。
    再量头板转出来的那一脚是不是 3.3 V，接到模组的第 11 脚。
-3. 看模组上晶振的丝印是不是 24.000。不是就改 `qing-cubie-a7z.dts` 的 `cam_xclk`。
-4. 合上隐私开关，接模组，开机。日志里没有 `sensor not answering` 就是读到了 ID。然后看测试图：
+4. 看模组上晶振的丝印是不是 24.000。不是就改 `qing-cubie-a7z.dts` 的 `cam_xclk`。
+5. 合上隐私开关，接模组，开机。日志里没有 `sensor not answering` 就是读到了 ID。然后看测试图：
 
    ```sh
    qsense --check /dev/video0 --pattern 3    # 全是 0x555：均值 0.333，最大 1365
@@ -120,9 +126,9 @@ J5（CSI-R，31 针）接 VibeMochi 的摄像头：模组 → 头板 → Radxa A
    ```
 
    帧率在 33 左右。最大对不上：看「对齐」那一项，再看 DMA 的格式（`sun55i_a523_csi.c` 的 `CFG`）。不来帧：先查 D-PHY 和 lane 的顺序。
-5. 看真画面：`qsense --check /dev/video0 --secs 20`。遮住镜头，均值掉下去，曝光行数涨到头再加增益。对着灯，曝光减下来。
-6. 拨隐私开关：控制台开着摄像头，拨下去日志有「摄像头没了」，拨回来有「就绪」。来回拨几次。
-7. 开着摄像头跑一小时，`top` 看感知进程占多少 CPU，`/proc/interrupts` 看中断数跟帧率对得上。
+6. 看真画面：`qsense --check /dev/video0 --secs 20`。遮住镜头，均值掉下去，曝光行数涨到头再加增益。对着灯，曝光减下来。
+7. 拨隐私开关：控制台开着摄像头，拨下去日志有「摄像头没了」，拨回来有「就绪」。来回拨几次。
+8. 开着摄像头跑一小时，`top` 看感知进程占多少 CPU，`/proc/interrupts` 看中断数跟帧率对得上。
 
 ## 引导链
 
@@ -167,6 +173,6 @@ V2.00 多了一个 MIPI DSI 和 CSI 合用的排线座，带触摸的中断和�
 - 上板验看门狗：`boot.scr` 开了以后内核接得住（不在 16 秒时重启）；停喂真的复位（`qing.watchdog_stop=`，见 image/watchdog-test.sh）。
 - 上板验 I2S0：DMA 在 A733 上第一次跑我们的内核；音频 PLL 能不能定在 3072 MHz。
 - 上板验 USB：插一个 USB 设备，认得出就行。Type-C 的 CC 芯片（ET7304Y）没接，VBUS 一直给。
-- 上板验摄像头：照上面「摄像头」的七步。
+- 上板验摄像头：照上面「摄像头」的八步。
 - 摄像头的 Clear HDR、ISP（ADR 0074「下一步」）。
 - Wi‑Fi、屏、NPU。

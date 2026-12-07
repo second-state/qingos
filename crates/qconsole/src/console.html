@@ -342,7 +342,7 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
         <circle cx="50" cy="50" r="50" fill="url(#logoHole)"/>
         <g fill="#fff"><circle cx="60.04" cy="60.04" r="4"/><polygon points="66.84,61.16 70.52,63.16 73.88,69.96 80.4,79.72 79.72,80.4 69.96,73.88 63.16,70.52 61.16,66.84"/></g>
       </svg>
-      <div class="txt"><b id="devName">QingOS</b><small id="ringLabel"></small></div>
+      <div class="txt"><b>QingOS</b><small id="ringLabel"></small></div>
     </div>
     <nav id="nav" aria-label="QingOS">
       <a href="#home"><svg class="i"><use href="#i-home"/></svg><span data-t="navHome"></span></a>
@@ -1168,7 +1168,7 @@ let S = null, halted = false, lastAsk = null, updInfo = null, appsCache = [], do
 const CHAR = {idle: '息', listening: '听', thinking: '想', working: '做', needsyou: '问', muted: '静'};
 function setRing(s) {
   $('#pairRing').dataset.s = s;
-  $('#ringLabel').textContent = 'QingOS · ' + t('ring_' + s);
+  $('#ringLabel').textContent = t('ring_' + s);
   $('#heroState').textContent = t('ring_' + s);
   $('#heroChar').textContent = LANG === 'zh' ? (CHAR[s] || '') : '';
   $('#heroDesc').textContent = t('ringd_' + s);
@@ -1184,7 +1184,6 @@ async function loadState() {
   const relang = s.lang && s.lang !== LANG;
   if (relang) { LANG = s.lang; document.documentElement.lang = LANG; applyText(); }
   S = s;
-  $('#devName').textContent = s.device;
   setRing(s.ring);
   $('#navDev').hidden = $('#navSep').hidden = $('#devNote').hidden = !s.dev;
   const now = new Date();

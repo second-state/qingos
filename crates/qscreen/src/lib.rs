@@ -326,6 +326,11 @@ fn power() -> Option<Power> {
     })
 }
 
+/// 现在的电量和在不在充电，给运行时的内部信号用（ADR 0076）。没有电池是 None。
+pub fn power_now() -> Option<(u8, bool)> {
+    power().map(|p| (p.percent, p.charging))
+}
+
 /// 电够写升级（ADR 0053）：没有电池、在充电、或者不低于 30%。
 pub fn power_ok() -> bool {
     power().is_none_or(|p| p.charging || p.percent >= view::UPDATE_MIN_BATTERY)

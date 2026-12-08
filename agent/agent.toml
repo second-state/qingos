@@ -29,6 +29,11 @@ compact_at = 30000    # 提示超过多少 token，下一个回合开始前先�
 # about = "谁是谁、住哪、生日"
 # resident = true
 
+# 整理记忆（docs/adr/0075）。默认关。
+# tidy：每天一次，没人用设备时让系统 agent 整理记忆（提示词是 prompts/tidy.md，包里没有就用自带的）。
+# [memory]
+# tidy = true
+
 # Skill：包里的 skills/<目录>/SKILL.md，一篇教 agent 怎么做一类事。只有文字。
 # 文件开头两行 +++ 之间写 name 和 about（TOML），后面是正文。提示里只放目录，模型用 qing.skill 取全文。
 

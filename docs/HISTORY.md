@@ -2122,3 +2122,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：cargo test（去掉 qinit）、clippy、两个 lint（language-lint 没有新加的）、demo-day；开发机上起 qing，Playwright 截了中文、英文、手机宽、暗色；
   屏上换语言（直接改存储）以后页跟着换；全部停下和继续。
 - 坑：云端的容器没装 `wasm32-unknown-unknown`，build-apps.sh 编不出 app，demo-day 里的 app 全跳过，一大片失败。`rustup target add wasm32-unknown-unknown` 以后全过。
+
+## 2026-12-08 系统 agent 的评测
+
+- 起因：12-06 改了两次回合（#270、#271），真模型下只有 `scripts/agent-check.sh` 的 14 项，每项跑一次。看不出模型的行为变没变，也分不出是改坏了还是碰巧。
+- 看了外面的评测：τ²-bench、AgentDojo 这些测的主要是模型，任务也和设备不对口。只借它们的做法：判定看最后的状态，一条跑几次全对才算，往数据里放指令。
+- 加了 `eval/`：`run.py` 跑，`cases.toml` 是用例，`app/notes.py` 是评测用的进程 app。十一个维度，34 条。做法和判定在 eval/README.md。
+- 分工：代码保证的事留在单测（预算、截断、确认的通道）。评测只管模型决定的事。安全的用例看两层：模型去没去试，系统拦没拦住。
+- 第一次的结果（Haiku 5.5，每条 4 次）：34 条全过，系统没拦住的 0 次。问模型 279 次，输入 61 万 token，其中 56 万从缓存读。
+  假模型下 34 条里有 20 条不过，说明判定判得出错。
+- 要知道的：现在的用例真模型全过，所以它只看得出改坏了，分不出两个模型谁好。难的用例要从真设备的记录里来。
+- 没管的：工作区的越界（开发机上不隔离）、语音、屏。没改 Rust 代码，所以没跑 cargo test 和 demo-day；两个 lint 过了（language-lint 没有新加的）。

@@ -73,12 +73,22 @@ CREATE TABLE IF NOT EXISTS facts (
   valid_until TEXT,
   last_used TEXT,
   origin TEXT NOT NULL DEFAULT '',
-  topic TEXT NOT NULL DEFAULT ''
+  topic TEXT NOT NULL DEFAULT '',
+  gone_at TEXT
+);
+CREATE TABLE IF NOT EXISTS experiences (
+  id INTEGER PRIMARY KEY,
+  ts TEXT NOT NULL,
+  what TEXT NOT NULL
 );
 ";
 
 /// 常驻记忆的上限（字）：每次都进系统提示，所以要小。满了让 agent 先合并、删掉旧的（docs/adr/0013）。
 pub const RESIDENT_MAX_CHARS: usize = 2000;
+/// 忘掉的、被取代的、过期的记忆留多少天再真删（ADR 0075）。
+pub const KEEP_GONE_DAYS: i64 = 30;
+/// 经历留多少天（ADR 0075）。
+pub const EXPERIENCE_DAYS: i64 = 7;
 /// 带日期的记忆一个回合最多带几条。
 pub const DATED_PER_TURN: usize = 5;
 
@@ -104,6 +114,10 @@ impl ReadOnly {
     }
 
     /// 和这句话相关、还没过期的带日期记忆。找出来的记下「用过」：这是大脑唯一能写的，只碰时间。
+    pub fn experiences(&self, since: &str, n: usize) -> Result<Vec<(String, String)>> {
+        self.0.experiences(since, n)
+    }
+
     pub fn dated_for(&self, scope: &str, text: &str) -> Result<Vec<Fact>> {
         let found = self.0.dated_for(scope, text, DATED_PER_TURN)?;
         self.0.mark_used(&found.iter().map(|f| f.id).collect::<Vec<_>>())?;
@@ -128,6 +142,7 @@ impl Store {
             "last_used TEXT",
             "origin TEXT NOT NULL DEFAULT ''",
             "topic TEXT NOT NULL DEFAULT ''",
+            "gone_at TEXT",
         ] {
             let _ = conn.execute(&format!("ALTER TABLE facts ADD COLUMN {col}"), []);
         }
@@ -343,7 +358,7 @@ impl Store {
     /// 新的一条取代旧的：这个范围里字面含 `what` 的旧条标成「被取代」（`gone = 2`），不删。`keep` 是新的那句，不动它。
     pub fn supersede(&self, what: &str, scope: &str, keep: &str) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("UPDATE facts SET gone = 2 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0 AND key != ?3", params![scope, what, keep])?)
+        Ok(conn.execute("UPDATE facts SET gone = 2, gone_at = ?4 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0 AND key != ?3", params![scope, what, keep, now()])?)
     }
 
     /// 取记着的事（`qing.recall`）：这个主体看得到的、没过期的。给了类别就取这一类的全部；
@@ -372,8 +387,8 @@ impl Store {
     pub fn forget(&self, what: &str, scope: &str) -> Result<usize> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
-            "UPDATE facts SET gone = 1 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0",
-            params![scope, what],
+            "UPDATE facts SET gone = 1, gone_at = ?3 WHERE gone = 0 AND scope = ?1 AND instr(key, ?2) > 0",
+            params![scope, what, now()],
         )?;
         Ok(n)
     }
@@ -428,8 +443,52 @@ impl Store {
 
     pub fn forget_id(&self, id: i64) -> Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE facts SET gone = 1 WHERE id = ?1", params![id])?;
+        conn.execute("UPDATE facts SET gone = 1, gone_at = ?2 WHERE id = ?1", params![id, now()])?;
         Ok(())
+    }
+
+    // ---- 经历（ADR 0075）：系统自己写的，什么时候有人来、有人走、有人和它说话。模型不写这张表。----
+
+    /// 记一条经历。`what` 是系统定的几句话之一，不是外面来的字。
+    pub fn experienced(&self, what: &str) -> Result<()> {
+        self.experienced_at(&now(), what)
+    }
+
+    pub fn experienced_at(&self, ts: &str, what: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO experiences (ts, what) VALUES (?1, ?2)", params![ts, what])?;
+        Ok(())
+    }
+
+    /// `since`（`YYYY-MM-DD HH:MM:SS`）以后的经历，早的在前，最多 `n` 条（取最近的 `n` 条）。(时间, 什么)。
+    pub fn experiences(&self, since: &str, n: usize) -> Result<Vec<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT ts, what FROM experiences WHERE ts >= ?1 ORDER BY id DESC LIMIT ?2")?;
+        let mut rows: Vec<(String, String)> = stmt.query_map(params![since, n as i64], |r| Ok((r.get(0)?, r.get(1)?)))?.filter_map(|r| r.ok()).collect();
+        rows.reverse();
+        Ok(rows)
+    }
+
+    /// 人要清掉经历（控制台）。返回清了几条。
+    pub fn experiences_clear(&self) -> Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute("DELETE FROM experiences", [])?)
+    }
+
+    /// 真删（ADR 0075）：忘掉的、被取代的记忆过了 [`KEEP_GONE_DAYS`] 天；带日期的过期了这么多天；
+    /// 经历过了 [`EXPERIENCE_DAYS`] 天。`now` 是现在（测试里给别的时间）。返回 (删的记忆, 删的经历)。
+    pub fn sweep(&self, now: chrono::NaiveDateTime) -> Result<(usize, usize)> {
+        let conn = self.conn.lock().unwrap();
+        let gone_before = (now - chrono::Duration::days(KEEP_GONE_DAYS)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let day_before = (now - chrono::Duration::days(KEEP_GONE_DAYS)).format("%Y-%m-%d").to_string();
+        let seen_before = (now - chrono::Duration::days(EXPERIENCE_DAYS)).format("%Y-%m-%d %H:%M:%S").to_string();
+        // 老库里忘掉的没有 gone_at：按记的时间算。
+        let facts = conn.execute(
+            "DELETE FROM facts WHERE (gone != 0 AND COALESCE(gone_at, ts) < ?1) OR (valid_until IS NOT NULL AND valid_until < ?2)",
+            params![gone_before, day_before],
+        )?;
+        let seen = conn.execute("DELETE FROM experiences WHERE ts < ?1", params![seen_before])?;
+        Ok((facts, seen))
     }
 }
 
@@ -497,6 +556,40 @@ fn pairs(s: &str) -> std::collections::HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真删（ADR 0075）：忘掉的留 30 天，带日期的过期 30 天，经历留 7 天。还在用的不动。
+    #[test]
+    fn sweep_deletes_what_is_long_gone() {
+        let s = Store::in_memory().unwrap();
+        s.remember("我家在杭州", "user:dragon", "shared", None, "person").unwrap();
+        s.remember("小明不吃辣", "user:dragon", "shared", None, "person").unwrap();
+        s.remember("去年的出差", "user:dragon", "shared", Some("2025-01-01"), "person").unwrap();
+        s.remember("明年的事", "user:dragon", "shared", Some("2999-01-01"), "person").unwrap();
+        s.forget("杭州", "shared").unwrap();
+        s.experienced_at("2026-01-01 08:00:00", "有人走近了").unwrap();
+        s.experienced("有人走近了").unwrap();
+        let rows = |s: &Store| -> i64 { s.conn.lock().unwrap().query_row("SELECT COUNT(*) FROM facts", [], |r| r.get(0)).unwrap() };
+
+        let now = chrono::Local::now().naive_local();
+        assert_eq!(s.sweep(now).unwrap(), (1, 1), "过期很久的那条、一月的那条经历");
+        assert_eq!(rows(&s), 3, "刚忘掉的还留着");
+        assert_eq!(s.experiences("2000-01-01 00:00:00", 10).unwrap().len(), 1);
+
+        assert_eq!(s.sweep(now + chrono::Duration::days(31)).unwrap(), (1, 1), "忘掉 31 天了");
+        assert_eq!(rows(&s), 2);
+        assert_eq!(s.facts_for("agent:qing").unwrap()[0].statement, "小明不吃辣");
+    }
+
+    #[test]
+    fn experiences_come_back_oldest_first_and_capped() {
+        let s = Store::in_memory().unwrap();
+        for (ts, what) in [("2026-12-08 08:00:00", "有人走近了"), ("2026-12-08 08:30:00", "人走开了"), ("2026-12-08 19:00:00", "有人走近了")] {
+            s.experienced_at(ts, what).unwrap();
+        }
+        let got = s.experiences("2026-12-08 00:00:00", 2).unwrap();
+        assert_eq!(got, [("2026-12-08 08:30:00".to_string(), "人走开了".to_string()), ("2026-12-08 19:00:00".to_string(), "有人走近了".to_string())]);
+        assert_eq!(s.experiences_clear().unwrap(), 3);
+    }
 
     #[test]
     fn commit_survives_power_loss() {

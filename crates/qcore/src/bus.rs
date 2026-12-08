@@ -99,6 +99,11 @@ pub enum Event {
     Stick { from: String, axes: [f32; 4] },
     /// 感知进程的一条感知信号（ADR 0066）：`{"what": "face", ...}`。不进大脑，转给清单写了 sense 的 app。
     Sense(serde_json::Value),
+    /// 内部信号（ADR 0077）：设备自己的状态变了，`{"what": "battery", ...}`、`{"what": "alone", ...}`。
+    /// 转给订阅了 `inner` 的 app 和 agent。
+    Inner(serde_json::Value),
+    /// 该整理记忆了（ADR 0076）：没人用设备，今天还没整理过。大脑排一个整理的回合。
+    Tidy,
     /// 人给一个 app 传了一个文件（ADR 0061）：已经在它的数据目录里了，`key` 是它读这个文件用的名字（`in-<文件名>`）。
     /// 不进大脑，只转给这个 app。
     File { app: String, key: String, size: u64 },

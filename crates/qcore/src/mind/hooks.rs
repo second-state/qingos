@@ -53,7 +53,7 @@ pub(super) enum Call {
 /// 下一步之前：回合预算（agent 包的 `[turn]`，ADR 0053）。返回这是不是最后一步。
 /// 剩两成时告诉模型一次。最后一步不带能力：让模型把做到哪了说给人听，不再悄悄停下。
 pub(super) fn before_step(m: &Mind, step: usize, background: bool, messages: &mut Vec<Message>, rec: &mut Transcript, turn: &mut TurnState) -> bool {
-    let budget = if background { m.pack.turn.event_steps } else { m.pack.turn.steps }.max(1);
+    let budget = if background && !m.is_tidying() { m.pack.turn.event_steps } else { m.pack.turn.steps }.max(1);
     let left = budget.saturating_sub(step);
     if left <= 1 {
         if step > 0 {
@@ -113,7 +113,13 @@ pub(super) async fn before_call(
     if specs.iter().find(|s| s.name == call.name).map(|s| s.risk) != Some(Risk::Local) {
         turn.all_local = false;
     }
-    let origin = if background { Origin::Event } else { Origin::Person };
+    let origin = if m.is_tidying() {
+        Origin::Tidy
+    } else if background {
+        Origin::Event
+    } else {
+        Origin::Person
+    };
     match m.guard.perform_by(call, me, &m.user, rx, origin, stamp).await {
         Performed::Done { summary, result, card, silent, effect, .. } => {
             // 查来的东西要模型说给人听：本地的查询也不算「灯闪过就完」。
@@ -157,6 +163,8 @@ fn after_call(
     card: Option<crate::card::Card>,
     silent: bool,
 ) -> Value {
+    // 整理记忆的回合：灯不闪，卡不放。
+    let (silent, card) = if m.is_tidying() { (false, None) } else { (silent, card) };
     if silent {
         m.presence.blink(summary.clone());
     }
@@ -195,7 +203,7 @@ pub(super) fn turn_end(
     if background {
         // 事件引出的话：不是回答，是它主动要说的——当一张推的卡，按节奏放。
         let nothing = ["无", "没有", "不用", "无。", "没有。", "不用。", ""];
-        if !nothing.contains(&t.as_str()) {
+        if !nothing.contains(&t.as_str()) && !m.is_tidying() {
             let from = agent.map(|a| a.name.clone()).unwrap_or_else(|| m.cfg.device.name.clone());
             rec.line(json!({ "type": "pushed", "text": t }));
             m.bus.emit(Event::Pushed(crate::card::Card::text(t.clone(), t).with_from(from)));

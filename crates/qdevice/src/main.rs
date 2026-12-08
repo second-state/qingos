@@ -955,6 +955,9 @@ async fn main() -> Result<()> {
     #[cfg(not(feature = "screen"))]
     let _ = face;
     let render = tokio::spawn(render(bus.subscribe(), cfg.audio.enabled));
+    // 内部信号的电量（ADR 0077）：读电池的代码在画屏那边，没屏的设备也用它。
+    #[cfg(feature = "screen")]
+    rt.with_power(Arc::new(qscreen::power_now));
     let mind = rt.spawn();
     // 大脑起来了再说：开机时跳过的 app。
     for (name, _) in &failed {

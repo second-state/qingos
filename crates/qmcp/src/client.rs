@@ -374,6 +374,12 @@ impl McpProcess {
                         Event::Notice { source, text } if wanted.iter().any(|w| w == "notice") => {
                             json!({ "kind": "notice", "source": source, "text": text })
                         }
+                        // 内部信号（ADR 0077）：原样加上 kind。
+                        Event::Inner(v) if wanted.iter().any(|w| w == "inner") => {
+                            let mut e = v.clone();
+                            e["kind"] = json!("inner");
+                            e
+                        }
                         Event::Quit => break,
                         _ => continue,
                     };

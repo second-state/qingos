@@ -80,6 +80,8 @@ pub enum Performed {
 
 /// 事件引出的回合也能用的系统能力：只读的。别的（记、忘、看一眼）不行。
 const EVENT_OK: &[&str] = &["qing.recall", "qing.skill"];
+/// 整理记忆的回合能用的（ADR 0076）。
+pub const TIDY_OK: &[&str] = &["qing.recall", "qing.remember", "qing.forget"];
 
 enum Key {
     A,
@@ -96,6 +98,8 @@ pub enum Origin {
     /// 人自己在屏上点了按钮（ADR 0009 第 6 条、ADR 0062 第 25 条）：不问，直接做，日志记一行。
     /// 只有屏发得出来；agent 和事件引出的回合拿不到这一档。
     Touch,
+    /// 系统让系统 agent 整理记忆的回合（ADR 0076）：只能用记忆的三个能力，别的都拦。
+    Tidy,
 }
 
 impl Origin {
@@ -104,6 +108,7 @@ impl Origin {
         match self {
             Origin::Person | Origin::Touch => "person",
             Origin::Event => "event",
+            Origin::Tidy => "tidy",
         }
     }
 }
@@ -267,6 +272,9 @@ impl Guard {
         if origin == Origin::Event && spec.name.starts_with("qing.") && !EVENT_OK.contains(&spec.name.as_str()) {
             return Performed::Barred("事件引出的回合不改记忆。".into());
         }
+        if origin == Origin::Tidy && !TIDY_OK.contains(&spec.name.as_str()) {
+            return Performed::Barred("整理记忆的回合只能动记忆。".into());
+        }
         // 内核自带的能力（qing.*）要知道是谁在做、哪类回合：记忆按主体分来源和范围，按回合记类别。
         // 模型自己写的 `_by`、`_origin` 被盖掉。app 的能力拿不到这些。
         let call = &if spec.name.starts_with("qing.") {
@@ -296,7 +304,7 @@ impl Guard {
                 let pin = self.pin(&spec.name);
                 let granted = match origin {
                     Origin::Touch => true,
-                    Origin::Event => false,
+                    Origin::Event | Origin::Tidy => false,
                     Origin::Person => match self.store.use_grant(&actor.id(), &spec.name, &pin) {
                         Ok(g) => g.is_some(),
                         Err(e) => return Performed::Failed(e.to_string()),

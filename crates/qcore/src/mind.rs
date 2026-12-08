@@ -53,6 +53,8 @@ pub struct Mind {
     transcripts: Transcripts,
     /// 正在做的那件事要不要停下（「全部停下」）。主循环在等模型、做下一个能力之前看它（ADR 0053）。
     cancel: tokio::sync::watch::Sender<bool>,
+    /// 现在做的是整理记忆的回合（ADR 0076）。事一次做一件，所以一个标记够了。
+    tidying: std::sync::atomic::AtomicBool,
 }
 
 /// 在做的一件事。
@@ -70,6 +72,8 @@ enum Job {
     Tap { id: u64, call: crate::types::ToolCall },
     /// 一个事件：订阅了的 agent 各自想一想。
     Event { kind: &'static str, what: String },
+    /// 整理记忆（ADR 0076）。
+    Tidy,
 }
 
 #[derive(Default)]
@@ -116,6 +120,7 @@ impl Mind {
             pack,
             transcripts,
             cancel: tokio::sync::watch::Sender::new(false),
+            tidying: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -344,6 +349,10 @@ impl Mind {
                 Ok(Event::Near(on)) => {
                     jobs.push_back(Job::Event { kind: "near", what: if on { "有人走近了" } else { "人走开了" }.into() });
                 }
+                Ok(Event::Inner(v)) => {
+                    jobs.push_back(Job::Event { kind: "inner", what: crate::inner::say(&v) });
+                }
+                Ok(Event::Tidy) => jobs.push_back(Job::Tidy),
                 Ok(Event::Page(p)) => {
                     self.screen.lock().unwrap().pages.insert((p.from.clone(), p.ref_.clone()), p);
                 }
@@ -385,6 +394,7 @@ impl Mind {
             Job::Call { id, call, agent } => self.direct(id, call, agent, &mut rx).await,
             Job::Tap { id, call } => self.tapped(id, call, &mut rx).await,
             Job::Event { kind, what } => self.agents_on_event(kind, &what, &mut rx).await,
+            Job::Tidy => self.tidy(&mut rx).await,
         }
     }
 
@@ -523,6 +533,28 @@ impl Mind {
             if let Err(e) = self.think(&text, Some(&a), &me, rx, true, &mut rec).await {
                 eprintln!("[mind] {} 处理事件 {kind} 没成：{e}", a.name);
             }
+        }
+    }
+
+    pub(super) fn is_tidying(&self) -> bool {
+        self.tidying.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 整理记忆（ADR 0076）：系统 agent 的一个回合，没人在问。只能用记忆的三个能力（守门人拦别的），
+    /// 不放卡、不说话。经历是系统记的固定的几句话，直接放进提示。
+    async fn tidy(&self, rx: &mut Receiver<Event>) {
+        let since = (chrono::Local::now() - chrono::Duration::days(crate::store::EXPERIENCE_DAYS)).format("%Y-%m-%d %H:%M:%S").to_string();
+        let rows = self.store.experiences(&since, 400).unwrap_or_default();
+        let seen = if rows.is_empty() { "（没有）".to_string() } else { prompt::seen_lines(&rows) };
+        let text = self.pack.text("tidy", &[("seen", seen.trim_end())]);
+        let mut rec = self.transcripts.start(json!({ "who": self.me.id(), "origin": "tidy", "agent": self.pack.stamp() }));
+        rec.line(json!({ "type": "input", "text": text }));
+        self.tidying.store(true, std::sync::atomic::Ordering::Relaxed);
+        let r = self.think(&text, None, &self.me, rx, true, &mut rec).await;
+        self.tidying.store(false, std::sync::atomic::Ordering::Relaxed);
+        match r {
+            Ok(()) => eprintln!("[mind] 整理了记忆"),
+            Err(e) => eprintln!("[mind] 整理记忆没成：{e}"),
         }
     }
 

@@ -80,12 +80,17 @@ impl Mind {
         rec: &mut Transcript,
     ) -> Result<()> {
         let mut specs = self.specs_for(agent);
+        // 整理记忆的回合只给记忆的三个能力，要走几步。
+        let tidying = self.is_tidying();
+        if tidying {
+            specs.retain(|s| crate::guard::TIDY_OK.contains(&s.name.as_str()));
+        }
         // 人说的话落在当前项目上（ADR 0063 第 6 条）：开一轮，屏上画「在想」。改代码前工作区按轮给项目留一份。
         crate::project::begin_round();
         if let Some(dir) = crate::project::current().filter(|_| !background) {
             self.bus.emit(Event::Progress { dir, step: crate::project::Step::Thinking });
         }
-        if self.pack.shows(show::SHOW) {
+        if self.pack.shows(show::SHOW) && !tidying {
             specs.push(show::spec(&self.pack));
         }
         // 人接着说的话，带上这个会话里前面的回合：从全文记录重建（ADR 0053）。
@@ -119,7 +124,7 @@ impl Mind {
             background,
             ..Default::default()
         };
-        let several = ops::several_steps(text);
+        let several = ops::several_steps(text) || tidying;
         let r = self.steps(&mut messages, &specs, agent, me, rx, background, several, &mut log, rec).await;
         if let Err(e) = &r {
             log.outcome = format!("出错：{e}");

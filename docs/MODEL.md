@@ -12,7 +12,7 @@
 | `chat` | 对话和规划：拿着上下文和能力说明书，决定说什么、调什么 | 配置里的大模型（云 / 局域网 / 本机）。人在等回答时流式问（OpenAI 兼容、Anthropic 都会），边出字边切句，前面的句子先说（ADR 0024） |
 | `judge` | 小判断：这句话归谁、要不要打扰人、一段话的要点 | 默认和 chat 同一个；有本机小模型就绑本机 |
 | `vision` | 看图：人说「看看前面有什么」，拍一张送去看（`qing.look`，ADR 0025） | OpenAI 兼容的 `image_url`，或 Anthropic 的 image 块。推荐百炼的 `qwen3-vl-plus`（11-05 量的：一张图 1.0 秒），和对话同一把 key。没绑就用 main：qwen-plus 不会看图，Claude 会 |
-| `listen` | 识别：录音变文字 | 百炼实时接口（`realtime`，边说边传，ADR 0024），或 OpenAI 兼容的 `/audio/transcriptions`（整段）。音频进程断句，运行时送去识别。没绑就用 main，Claude 不会识别。连不上时能在本机认（产品配置 `[audio.offline]`，ADR 0078） |
+| `listen` | 识别：录音变文字 | 百炼实时接口（`realtime`，边说边传，ADR 0024），或 OpenAI 兼容的 `/audio/transcriptions`（整段）。音频进程断句，运行时送去识别。没绑就用 main，Claude 不会识别 |
 | `speak` | 合成：文字变声音 | OpenAI 兼容的 `/audio/speech`（要 WAV）。**要绑了才用**，不退回 main。系统要说的话切成句子，最多三句一起合成，按顺序放；一句的声音边收边放（2026-10-24 加回来，ADR 0004 补记；10-27 改成并行、流式）。人开口时先和后端连上。16 个字以内的句子存下来，下次在本地放（ADR 0024）。app 的卡带 `sound` 的照旧放 app 的 |
 | `embed` | 记忆检索的嵌入 | 还没有 |
 

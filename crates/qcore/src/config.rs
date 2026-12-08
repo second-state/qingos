@@ -1243,8 +1243,6 @@ pub struct AudioCfg {
     pub barge: bool,
     /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
     pub wake: Option<WakeCfg>,
-    /// 断网时在本机认话（ADR 0078）。产品配置写 `[audio.offline]` 才有。
-    pub offline: Option<OfflineCfg>,
     /// 开始听的声音由哪个 app 交（ADR 0073）。产品配置写 `[audio.listen_sound] app = "名字"`。不写就是系统的叮。
     pub listen_sound: Option<ListenSoundCfg>,
     /// app 上次交的开始听的声音（WAV 的 base64）。不从配置读：开机时从设置 [`SETTING_LISTEN_SOUND`] 取。
@@ -1278,20 +1276,6 @@ pub struct WakeCfg {
     pub model: String,
 }
 
-/// 断网时在本机认话的模型（ADR 0078）。
-#[derive(Debug, Clone, Deserialize)]
-#[serde(default)]
-pub struct OfflineCfg {
-    /// 模型的目录：encoder.onnx、decoder.onnx、joiner.onnx、tokens.txt。
-    pub model: String,
-}
-
-impl Default for OfflineCfg {
-    fn default() -> Self {
-        OfflineCfg { model: "/usr/share/qing/listen".into() }
-    }
-}
-
 impl Default for WakeCfg {
     fn default() -> Self {
         WakeCfg { word: String::new(), tokens: String::new(), threshold: None, model: "/usr/share/qing/wake".into() }
@@ -1318,7 +1302,6 @@ impl Default for AudioCfg {
             mic: true,
             barge: false,
             wake: None,
-            offline: None,
             listen_sound: None,
             listen_wav: None,
             uid: 1010,

@@ -41,10 +41,6 @@ pub enum Event {
         wav: String,
         secs: f64,
     },
-    /// 连不上识别的后端：让音频进程在本机认这段录音（ADR 0078）。
-    Recognize { wav: String },
-    /// 音频进程在本机认完了。没认成是 None。
-    Recognized { wav: String, text: Option<String> },
     /// 追问窗口过了，耳朵回去只听名字。
     Sleep,
     /// 人点了「说完了」：正在录的这句现在交出去，不等安静。

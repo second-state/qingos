@@ -35,8 +35,6 @@ pub struct Runtime {
     /// 内部信号（ADR 0077）：配置，和读电池的函数（设备进程用 [`Runtime::with_power`] 给）。
     inner: (crate::config::InnerCfg, crate::config::RhythmCfg),
     power: Option<crate::inner::Power>,
-    /// 连不上识别的后端时在本机认（ADR 0078）。
-    local_listen: bool,
 }
 
 impl Runtime {
@@ -96,7 +94,6 @@ impl Runtime {
         let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
         let memory = (pack.memory.experience, pack.memory.tidy);
         let inner = (cfg.inner.clone(), cfg.rhythm.clone());
-        let local_listen = cfg.audio.enabled && cfg.audio.offline.is_some();
         let db = cfg.storage.path.as_str();
         let phrases = (db != ":memory:" && !db.is_empty())
             .then(|| std::path::Path::new(db).parent().unwrap_or(std::path::Path::new(".")).join("phrases"));
@@ -128,7 +125,6 @@ impl Runtime {
             memory,
             inner,
             power: None,
-            local_listen,
         })
     }
 
@@ -146,7 +142,7 @@ impl Runtime {
         tokio::spawn(log_app_clips(self.bus.subscribe(), log.clone()));
         tokio::spawn(log_app_calls(self.bus.subscribe(), log.clone()));
         tokio::spawn(log_sticks(self.bus.subscribe(), log, STICK_IDLE));
-        tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone(), self.local_listen));
+        tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         tokio::spawn(keep_listen_sound(self.bus.clone(), self.store.clone()));
         let (experience, tidy) = self.memory;
@@ -255,8 +251,7 @@ async fn keep_listen_sound(bus: Bus, store: Arc<Store>) {
 /// 语音这张脸的识别：录音送模型服务的 `listen` 角色，认出来发 `Heard`。录音用完就删。
 /// 后端会边听边认（ADR 0024）：人一开口（第一段 `Hearing`）就开一次识别，声音边收边送；
 /// 这句录完（`Recorded`）管子一关，字马上就出来。边听边认不成，拿整段录音再认一次。
-/// `local`：连不上后端时，让音频进程在本机认（ADR 0078，配置写了 `[audio.offline]`）。
-async fn listen(bus: Bus, model: Arc<ModelService>, user: String, local: bool) {
+async fn listen(bus: Bus, model: Arc<ModelService>, user: String) {
     use tokio::sync::mpsc;
     /// 送声音的管子能攒多少段（一段 100 ms）：连接慢的时候先攒着。
     const BACKLOG: usize = 300;
@@ -309,17 +304,6 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String, local: bool) {
             }
             None => model.listen(&user, &wav).await,
         };
-        // 连不上后端：在本机认。认出来的字照常走，对得上本地能力的就做了。
-        let heard = match heard {
-            Err(e) if local && offline(&e) => {
-                eprintln!("[listen] {e:#}；在本机认");
-                match heard_locally(&bus, &wav).await {
-                    Some(t) => Ok(t),
-                    None => Err(e),
-                }
-            }
-            h => h,
-        };
         drop_recording(&wav);
         match heard {
             Ok(t) if !t.is_empty() => bus.emit(Event::Heard(t)),
@@ -329,7 +313,7 @@ async fn listen(bus: Bus, model: Arc<ModelService>, user: String, local: bool) {
                 let why = format!("{e:#}");
                 let msg = if why.contains("不会识别") {
                     "识别还没接上，先打字或者点屏。"
-                } else if offline(&e) {
+                } else if why.contains("连不上") || why.contains("没连上") || why.contains("解析不出") {
                     OFFLINE
                 } else {
                     NOT_HEARD
@@ -488,43 +472,13 @@ async fn speak(bus: Bus, model: Arc<ModelService>, user: String, voice: Arc<crat
     }
 }
 
-/// 这个错是不是连不上识别的后端。
-fn offline(e: &anyhow::Error) -> bool {
-    let why = format!("{e:#}");
-    why.contains("连不上") || why.contains("没连上") || why.contains("解析不出")
-}
-
-/// 让音频进程在本机认这段录音，等它认完。没认成、没认出字、等太久都是 None。
-async fn heard_locally(bus: &Bus, wav: &std::path::Path) -> Option<String> {
-    /// 最多等多久：第一次要载入模型，板子上慢。
-    const WAIT: Duration = Duration::from_secs(30);
-    let mut rx = bus.subscribe();
-    let wav = wav.display().to_string();
-    bus.emit(Event::Recognize { wav: wav.clone() });
-    tokio::time::timeout(WAIT, async {
-        loop {
-            match rx.recv().await {
-                Ok(Event::Recognized { wav: w, text }) if w == wav => return text.filter(|t| !t.trim().is_empty()),
-                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
-                _ => {}
-            }
-        }
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
 /// 没听清时说的。
 const NOT_HEARD: &str = "没听清，再说一遍。";
 /// 连不上识别的后端时说的。
 const OFFLINE: &str = "没连上网，现在只能用按键。";
 
-/// 连不上模型时说的。本机认出了话（ADR 0078）、可对不上本地能力时，人听到的就是它。
-pub(crate) const MODEL_OFFLINE: &str = "连不上模型，可能是网断了。";
-
 /// 系统常说的几句：开机后有网就先合成好存下来，没网时也放得出来（ADR 0024）。
-const FIXED_PHRASES: &[&str] = &[NOT_HEARD, OFFLINE, MODEL_OFFLINE, "好的。"];
+const FIXED_PHRASES: &[&str] = &[NOT_HEARD, OFFLINE, "好的。"];
 
 /// 存下来的短句声音（ADR 0024「本地说的话也是固定的」）：合成过的短句存成 WAV，下次在本地放。
 /// 文件名是后端、音色、字的散列：换了后端或音色就是新的一套。存不了不要紧，下次再合成。
@@ -1090,7 +1044,7 @@ mod tests {
         std::fs::write(&wav, b"RIFF").unwrap();
         std::fs::write(dir.join("heard-001.txt"), "关灯\n").unwrap();
         let mut rx = bus.subscribe();
-        tokio::spawn(listen(bus.clone(), model, "user:dragon".into(), false));
+        tokio::spawn(listen(bus.clone(), model, "user:dragon".into()));
         tokio::task::yield_now().await;
         bus.emit(Event::Recorded { wav: wav.to_string_lossy().into_owned(), secs: 1.0 });
         let heard = tokio::time::timeout(Duration::from_secs(2), async {
@@ -1143,7 +1097,7 @@ mod tests {
         let wav = std::env::temp_dir().join(format!("qing-live-{}-{}.wav", std::process::id(), pieces.len()));
         std::fs::write(&wav, b"RIFF").unwrap();
         let mut rx = bus.subscribe();
-        tokio::spawn(listen(bus.clone(), model, "user:dragon".into(), false));
+        tokio::spawn(listen(bus.clone(), model, "user:dragon".into()));
         tokio::task::yield_now().await;
         for n in pieces {
             bus.emit(Event::Hearing(vec![0; *n]));
@@ -1172,54 +1126,6 @@ mod tests {
     async fn a_failed_live_hearing_falls_back_to_the_recording() {
         let model = ModelService::single(Arc::new(Streaming { fail: true }));
         assert_eq!(heard_after(model, &[3200]).await, "整段");
-    }
-
-    /// 连不上识别的后端。
-    struct Unplugged;
-
-    #[async_trait::async_trait]
-    impl crate::model::Model for Unplugged {
-        fn name(&self) -> String {
-            "unplugged".into()
-        }
-        async fn complete(&self, _: &[crate::model::Message], _: &[crate::types::ToolSpec]) -> anyhow::Result<crate::model::ModelReply> {
-            anyhow::bail!("不回答")
-        }
-        async fn transcribe(&self, _: &std::path::Path, _: &str) -> anyhow::Result<String> {
-            anyhow::bail!("连不上识别的后端")
-        }
-    }
-
-    /// 连不上后端（ADR 0078）：让音频进程在本机认，认出来照常发 Heard。本机也没认出来，才说没连上网。
-    #[tokio::test]
-    async fn an_unreachable_backend_falls_back_to_the_audio_process() {
-        for (answer, want) in [(Some("开灯"), Event::Heard("开灯".into())), (None, Event::Say(OFFLINE.into()))] {
-            let bus = Bus::new();
-            let mut rx = bus.subscribe();
-            tokio::spawn(listen(bus.clone(), ModelService::single(Arc::new(Unplugged)), "user:dragon".into(), true));
-            // 假的音频进程：收到 Recognize 就答。
-            let (bus2, mut asked) = (bus.clone(), bus.subscribe());
-            tokio::spawn(async move {
-                loop {
-                    if let Ok(Event::Recognize { wav }) = asked.recv().await {
-                        bus2.emit(Event::Recognized { wav, text: answer.map(str::to_string) });
-                    }
-                }
-            });
-            tokio::task::yield_now().await;
-            bus.emit(Event::Recorded { wav: "/nonexistent/heard-009.wav".into(), secs: 1.0 });
-            let got = tokio::time::timeout(Duration::from_secs(2), async {
-                loop {
-                    match rx.recv().await {
-                        Ok(e @ (Event::Heard(_) | Event::Say(_))) => return e,
-                        _ => {}
-                    }
-                }
-            })
-            .await
-            .expect("没等到");
-            assert_eq!(format!("{got:?}"), format!("{want:?}"));
-        }
     }
 
     /// 短句合成一次就存下来，第二次在本地放，声音一样。长句不存。

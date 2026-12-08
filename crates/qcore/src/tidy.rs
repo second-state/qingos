@@ -1,8 +1,6 @@
-//! 经历和整理（ADR 0075、0076）。
+//! 记忆的真删和整理（ADR 0075）。
 //!
-//! 经历：系统自己记的几件事，什么时候有人走近、走开、有人和设备说话。只记时间和这几句固定的话，
-//! 不记人说了什么。模型不写这张表。agent 包写了 `[memory] experience = true` 才记。
-//! 真删：每天一次，删掉忘了很久的记忆和旧的经历（`Store::sweep`）。所有产品都做。
+//! 真删：每天一次，删掉忘了很久的记忆（`Store::sweep`）。所有产品都做。
 //! 整理：每天一次，没人用设备时让系统 agent 整理记忆。agent 包写了 `[memory] tidy = true` 才做。
 
 use crate::bus::{Bus, Event};
@@ -10,12 +8,6 @@ use crate::store::Store;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-pub const NEAR: &str = "有人走近了";
-pub const AWAY: &str = "人走开了";
-pub const TALKED: &str = "有人和设备说话";
-
-/// 隔这么久再说话才算新的一次。
-const TALK_GAP: Duration = Duration::from_secs(600);
 /// 这么久没人用设备才整理。
 const TIDY_IDLE: Duration = Duration::from_secs(1800);
 /// 几点以后才整理：设备整夜开着就在凌晨做；白天才开机的，开机后第一次没人用时做。
@@ -31,17 +23,9 @@ fn tidy_due(now: chrono::NaiveDateTime, tidied: Option<&str>, idle: Duration) ->
     now.hour() >= TIDY_FROM_HOUR && tidied != Some(now.format("%Y-%m-%d").to_string().as_str()) && idle >= TIDY_IDLE
 }
 
-pub async fn run(bus: Bus, store: Arc<Store>, experience: bool, tidy: bool) {
+pub async fn run(bus: Bus, store: Arc<Store>, tidy: bool) {
     let mut rx = bus.subscribe();
     let mut last_person = Instant::now();
-    let mut last_talk: Option<Instant> = None;
-    let seen = |what: &str| {
-        if experience {
-            if let Err(e) = store.experienced(what) {
-                eprintln!("[memory] 经历没记上：{e:#}");
-            }
-        }
-    };
     loop {
         let ev = match rx.recv().await {
             Ok(ev) => ev,
@@ -52,21 +36,14 @@ pub async fn run(bus: Bus, store: Arc<Store>, experience: bool, tidy: bool) {
             last_person = Instant::now();
         }
         match ev {
-            Event::Near(on) => seen(if on { NEAR } else { AWAY }),
-            Event::Request(_) => {
-                if last_talk.is_none_or(|t| t.elapsed() >= TALK_GAP) {
-                    seen(TALKED);
-                }
-                last_talk = Some(Instant::now());
-            }
             // 走表只在时钟对准以后才有：按错的日期删东西会删错。
             Event::Tick(at) => {
                 let Ok(now) = chrono::DateTime::parse_from_rfc3339(&at).map(|t| t.naive_local()) else { continue };
                 let day = now.format("%Y-%m-%d").to_string();
                 if store.setting(SWEPT).ok().flatten().as_deref() != Some(day.as_str()) {
                     match store.sweep(now) {
-                        Ok((0, 0)) => {}
-                        Ok((facts, seen)) => eprintln!("[memory] 真删了 {facts} 条记忆、{seen} 条经历"),
+                        Ok(0) => {}
+                        Ok(n) => eprintln!("[memory] 真删了 {n} 条记忆"),
                         Err(e) => eprintln!("[memory] 真删没成：{e:#}"),
                     }
                     let _ = store.set_setting(SWEPT, &day);
@@ -101,27 +78,17 @@ mod tests {
         assert!(!tidy_due(at("2026-12-08 03:00"), None, Duration::from_secs(60)), "刚有人用过");
     }
 
-    /// 走近、走开、说话各记一条；连着说的几句只算一次；没开就不记。每天真删一次。
+    /// 每天真删一次：第一下走表就做，记下是哪天。
     #[tokio::test]
-    async fn writes_experiences_and_sweeps_daily() {
-        for on in [true, false] {
-            let (bus, store) = (Bus::new(), Arc::new(Store::in_memory().unwrap()));
-            store.experienced_at("2020-01-01 08:00:00", NEAR).unwrap();
-            let task = tokio::spawn(run(bus.clone(), store.clone(), on, false));
-            tokio::task::yield_now().await;
-            for ev in [Event::Near(true), Event::Request("开灯".into()), Event::Request("关灯".into()), Event::Near(false)] {
-                bus.emit(ev);
-            }
-            bus.emit(Event::Tick(chrono::Local::now().to_rfc3339()));
-            bus.emit(Event::Quit);
-            task.await.unwrap();
-            let got: Vec<String> = store.experiences("2000-01-01 00:00:00", 10).unwrap().into_iter().map(|e| e.1).collect();
-            if on {
-                assert_eq!(got, [NEAR, TALKED, AWAY]);
-            } else {
-                assert!(got.is_empty(), "没开不记；2020 年的那条被真删了");
-            }
-            assert!(store.setting(SWEPT).unwrap().is_some());
-        }
+    async fn sweeps_on_the_first_tick_of_the_day() {
+        let (bus, store) = (Bus::new(), Arc::new(Store::in_memory().unwrap()));
+        store.remember("去年的出差", "user:dragon", "shared", Some("2025-01-01"), "person").unwrap();
+        let task = tokio::spawn(run(bus.clone(), store.clone(), false));
+        tokio::task::yield_now().await;
+        bus.emit(Event::Tick(chrono::Local::now().to_rfc3339()));
+        bus.emit(Event::Quit);
+        task.await.unwrap();
+        assert_eq!(store.setting(SWEPT).unwrap(), Some(chrono::Local::now().format("%Y-%m-%d").to_string()));
+        assert_eq!(store.sweep(chrono::Local::now().naive_local()).unwrap(), 0, "已经删过了");
     }
 }

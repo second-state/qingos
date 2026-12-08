@@ -439,11 +439,6 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
             <div class="card-h"><div><h2 data-t="memTitle"></h2><div class="sub" data-t="memHint"></div></div></div>
             <div id="facts"></div>
           </section>
-          <section class="card" id="seenBox" hidden>
-            <div class="card-h"><div><h2 data-t="seenTitle"></h2><div class="sub" data-t="seenHint"></div></div>
-              <button class="btn sm danger" id="seenClear" data-t="seenClear"></button></div>
-            <div id="seen"></div>
-          </section>
         </div>
         <div class="side-col">
           <section class="card pad" id="senseBox" hidden>
@@ -708,9 +703,6 @@ const T = {
     memTitle: '记忆',
     memHint: '你和 agent 让它记住的事。哪一条都能忘掉。',
     memNone: '还没记住什么。说「记住我家在杭州」试试。',
-    seenTitle: '经历',
-    seenHint: '设备自己记的：什么时候有人走近、走开、有人和它说话。不记说了什么。留 7 天。',
-    seenClear: '全部清掉',
     fromYou: '你说的',
     fromAgent: (a) => `${a} 记的`,
     onlyFor: (a) => `只有 ${a} 看得到`,
@@ -969,9 +961,6 @@ const T = {
     memTitle: 'Memory',
     memHint: 'Facts that you or an agent asked it to keep. You can remove any of them.',
     memNone: 'Nothing yet. Try saying “Remember that I live in Hangzhou”.',
-    seenTitle: 'Experiences',
-    seenHint: 'The device records when a person comes near, leaves, or speaks to it. It does not record the words. Records are kept for 7 days.',
-    seenClear: 'Clear all',
     fromYou: 'From you',
     fromAgent: (a) => `From ${a}`,
     onlyFor: (a) => `Only ${a}`,
@@ -1554,14 +1543,6 @@ function drawGrants() {
 }
 $('#grantsAll').onchange = drawGrants;
 
-// 隐私：经历（ADR 0075）。一条都没有就不出现这一栏。
-async function loadSeen() {
-  const rows = await api('/api/experiences');
-  $('#seenBox').hidden = !rows.length;
-  $('#seen').innerHTML = rows.slice().reverse().slice(0, 30).map(x => `<div class="row"><div class="grow">${esc(x.what)}</div><span class="hint">${esc(x.ts.slice(5, 16))}</span></div>`).join('');
-}
-$('#seenClear').onclick = async () => { await api('/api/experiences/clear', {}); loadSeen(); };
-
 // 隐私：记忆
 async function loadFacts() {
   const f = await api('/api/facts');
@@ -1670,7 +1651,7 @@ function listen() {
 }
 
 function reloadAll() {
-  [loadUsage, loadApps, loadPlace, loadSense, loadLog, loadGrants, loadFacts, loadSeen, loadUpdate].forEach(f => f().catch(() => {}));
+  [loadUsage, loadApps, loadPlace, loadSense, loadLog, loadGrants, loadFacts, loadUpdate].forEach(f => f().catch(() => {}));
 }
 // 状态十五秒取一次：开机多久、网络、屏上换的语言跟着变。
 let polling = false;

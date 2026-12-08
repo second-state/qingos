@@ -53,7 +53,7 @@ pub struct Mind {
     transcripts: Transcripts,
     /// 正在做的那件事要不要停下（「全部停下」）。主循环在等模型、做下一个能力之前看它（ADR 0053）。
     cancel: tokio::sync::watch::Sender<bool>,
-    /// 现在做的是整理记忆的回合（ADR 0076）。事一次做一件，所以一个标记够了。
+    /// 现在做的是整理记忆的回合（ADR 0075）。事一次做一件，所以一个标记够了。
     tidying: std::sync::atomic::AtomicBool,
 }
 
@@ -72,7 +72,7 @@ enum Job {
     Tap { id: u64, call: crate::types::ToolCall },
     /// 一个事件：订阅了的 agent 各自想一想。
     Event { kind: &'static str, what: String },
-    /// 整理记忆（ADR 0076）。
+    /// 整理记忆（ADR 0075）。
     Tidy,
 }
 
@@ -540,13 +540,10 @@ impl Mind {
         self.tidying.load(std::sync::atomic::Ordering::Relaxed)
     }
 
-    /// 整理记忆（ADR 0076）：系统 agent 的一个回合，没人在问。只能用记忆的三个能力（守门人拦别的），
-    /// 不放卡、不说话。经历是系统记的固定的几句话，直接放进提示。
+    /// 整理记忆（ADR 0075）：系统 agent 的一个回合，没人在问。只能用记忆的三个能力（守门人拦别的），
+    /// 不放卡、不说话。
     async fn tidy(&self, rx: &mut Receiver<Event>) {
-        let since = (chrono::Local::now() - chrono::Duration::days(crate::store::EXPERIENCE_DAYS)).format("%Y-%m-%d %H:%M:%S").to_string();
-        let rows = self.store.experiences(&since, 400).unwrap_or_default();
-        let seen = if rows.is_empty() { "（没有）".to_string() } else { prompt::seen_lines(&rows) };
-        let text = self.pack.text("tidy", &[("seen", seen.trim_end())]);
+        let text = self.pack.text("tidy", &[]);
         let mut rec = self.transcripts.start(json!({ "who": self.me.id(), "origin": "tidy", "agent": self.pack.stamp() }));
         rec.line(json!({ "type": "input", "text": text }));
         self.tidying.store(true, std::sync::atomic::Ordering::Relaxed);

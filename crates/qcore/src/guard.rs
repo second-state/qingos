@@ -80,7 +80,7 @@ pub enum Performed {
 
 /// 事件引出的回合也能用的系统能力：只读的。别的（记、忘、看一眼）不行。
 const EVENT_OK: &[&str] = &["qing.recall", "qing.skill"];
-/// 整理记忆的回合能用的（ADR 0076）。
+/// 整理记忆的回合能用的（ADR 0075）。
 pub const TIDY_OK: &[&str] = &["qing.recall", "qing.remember", "qing.forget"];
 
 enum Key {
@@ -98,7 +98,7 @@ pub enum Origin {
     /// 人自己在屏上点了按钮（ADR 0009 第 6 条、ADR 0062 第 25 条）：不问，直接做，日志记一行。
     /// 只有屏发得出来；agent 和事件引出的回合拿不到这一档。
     Touch,
-    /// 系统让系统 agent 整理记忆的回合（ADR 0076）：只能用记忆的三个能力，别的都拦。
+    /// 系统让系统 agent 整理记忆的回合（ADR 0075）：只能用记忆的三个能力，别的都拦。
     Tidy,
 }
 

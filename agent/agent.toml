@@ -29,11 +29,9 @@ compact_at = 30000    # 提示超过多少 token，下一个回合开始前先�
 # about = "谁是谁、住哪、生日"
 # resident = true
 
-# 经历和整理（docs/adr/0075、0076）。两项都默认关。
-# experience：系统记下什么时候有人走近、走开、有人和设备说话，留 7 天。最近一天的放进回合上下文。
+# 整理记忆（docs/adr/0075）。默认关。
 # tidy：每天一次，没人用设备时让系统 agent 整理记忆（提示词是 prompts/tidy.md，包里没有就用自带的）。
 # [memory]
-# experience = true
 # tidy = true
 
 # Skill：包里的 skills/<目录>/SKILL.md，一篇教 agent 怎么做一类事。只有文字。

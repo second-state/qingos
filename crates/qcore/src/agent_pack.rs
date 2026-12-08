@@ -43,7 +43,7 @@ pub struct AgentPack {
     pub context_from: Vec<String>,
     /// 给模型看的系统能力（`[capabilities] system`，不带 `qing.`）。没写就全给。
     system: Option<Vec<String>>,
-    /// 经历和整理（`[memory]`，ADR 0075、0076）。
+    /// 整理记忆（`[memory]`，ADR 0075）。
     pub memory: Memory,
     /// 记忆的类别（`[[topic]]`）。
     pub topics: Vec<Topic>,
@@ -96,13 +96,11 @@ fn parse_skill(dir_name: &str, text: &str) -> Skill {
     Skill { name: if head.name.is_empty() { dir_name.to_string() } else { head.name }, about: head.about, body: body.trim().to_string() }
 }
 
-/// 包里的 `[memory]`。两项都默认关：开了，设备多记一样东西、每天多问模型一次，由产品定。
+/// 包里的 `[memory]`。默认关：开了，设备每天多问模型一次，由产品定。
 #[derive(Debug, Clone, Default, serde::Deserialize)]
 #[serde(default)]
 pub struct Memory {
-    /// 记经历（ADR 0075）：什么时候有人走近、走开、有人和设备说话。最近一天的进回合上下文。
-    pub experience: bool,
-    /// 每天整理一次记忆（ADR 0076）：没人用设备时，系统 agent 合并重复的、从经历里记下规律。
+    /// 每天整理一次记忆（ADR 0075）：没人用设备时，系统 agent 合并重复的。
     pub tidy: bool,
 }
 

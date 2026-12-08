@@ -326,7 +326,7 @@ fn power() -> Option<Power> {
     })
 }
 
-/// 现在的电量和在不在充电，给运行时的内部信号用（ADR 0077）。没有电池是 None。
+/// 现在的电量和在不在充电，给运行时的内部信号用（ADR 0076）。没有电池是 None。
 pub fn power_now() -> Option<(u8, bool)> {
     power().map(|p| (p.percent, p.charging))
 }

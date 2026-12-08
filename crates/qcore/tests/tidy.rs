@@ -1,4 +1,4 @@
-//! 经历和整理（ADR 0075、0076）：经历进回合上下文；整理的回合只能动记忆，不放卡、不说话。
+//! 整理记忆（ADR 0075）：整理的回合只能动记忆，不放卡、不说话。
 
 use async_trait::async_trait;
 use qcore::model::{Message, Model, ModelReply};
@@ -44,7 +44,7 @@ impl Model for Tidier {
                 call("1", "qing.remember", json!({ "statement": "小明不吃辣，也不吃香菜", "replaces": "小明不吃" })),
                 call("2", "lamp.on", json!({})),
             ],
-            2 => vec![call("3", "qing.remember", json!({ "statement": "晚上七点左右有人回来" }))],
+            2 => vec![call("3", "qing.forget", json!({ "what": "旧地址" }))],
             _ => return Ok(ModelReply { text: Some("整理好了，合并了两条。".into()), ..Default::default() }),
         };
         Ok(ModelReply { tool_calls: calls, ..Default::default() })
@@ -93,13 +93,13 @@ async fn round(rx: &mut tokio::sync::broadcast::Receiver<Event>) -> Vec<Event> {
 
 #[tokio::test]
 async fn tidy_round_only_touches_memory_and_stays_silent() {
-    let dir = pack("tidy", "[memory]\nexperience = true\ntidy = true\n");
+    let dir = pack("tidy", "[memory]\ntidy = true\n");
     let (seen, lamp): (Seen, _) = (Default::default(), Arc::new(AtomicUsize::new(0)));
     let (bus, mut rt) = start(&dir, &seen, &lamp);
     let store = rt.store.clone();
     store.remember("小明不吃辣", "user:dragon", "shared", None, "person").unwrap();
     store.remember("小明不吃香菜", "user:dragon", "shared", None, "person").unwrap();
-    store.experienced_at(&chrono::Local::now().format("%Y-%m-%d 19:02:00").to_string(), qcore::experience::NEAR).unwrap();
+    store.remember("旧地址在城西", "user:dragon", "shared", None, "person").unwrap();
     rt.spawn();
     tokio::time::sleep(Duration::from_millis(100)).await;
 
@@ -110,35 +110,12 @@ async fn tidy_round_only_touches_memory_and_stays_silent() {
     std::fs::remove_dir_all(&dir).ok();
 
     let facts: Vec<String> = store.facts_for("agent:qing").unwrap().into_iter().map(|f| f.statement).collect();
-    assert_eq!(facts, ["小明不吃辣，也不吃香菜", "晚上七点左右有人回来"], "合并了两条，记了一条规律");
+    assert_eq!(facts, ["小明不吃辣，也不吃香菜"], "合并了两条，忘了一条");
     assert_eq!(lamp.load(Ordering::SeqCst), 0, "整理的回合开不了灯");
     let (first, tools) = seen.lock().unwrap().first().cloned().unwrap();
     assert_eq!(tools, ["qing.forget", "qing.recall", "qing.remember"].map(String::from).to_vec(), "只给记忆的三个能力");
-    assert!(first.iter().any(|m| matches!(m, Message::User(t) if t.contains("19:02 有人走近了"))), "经历进了整理的提示");
+    assert!(first.iter().any(|m| matches!(m, Message::User(t) if t.contains("整理记着的事"))));
     for ev in &events {
         assert!(!matches!(ev, Event::Card(_) | Event::Pushed(_) | Event::Say(_) | Event::Blink(_)), "整理时不放卡、不说话、灯不闪：{ev:?}");
-    }
-}
-
-#[tokio::test]
-async fn experiences_reach_the_turn_context_only_when_the_pack_says_so() {
-    for (tag, extra, want) in [("seen-on", "[memory]\nexperience = true\n", true), ("seen-off", "", false)] {
-        let dir = pack(tag, extra);
-        let (seen, lamp): (Seen, _) = (Default::default(), Arc::new(AtomicUsize::new(0)));
-        let (bus, mut rt) = start(&dir, &seen, &lamp);
-        rt.spawn();
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        let mut rx = bus.subscribe();
-        bus.emit(Event::Near(true));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        bus.emit(Event::Request("今天怎么样".into()));
-        round(&mut rx).await;
-        bus.emit(Event::Quit);
-        std::fs::remove_dir_all(&dir).ok();
-
-        let (messages, _) = seen.lock().unwrap().last().cloned().unwrap();
-        let has = messages.iter().any(|m| matches!(m, Message::Context(t) if t.contains("最近一天的经历") && t.contains("有人走近了")));
-        assert_eq!(has, want, "{tag}");
     }
 }

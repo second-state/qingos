@@ -364,19 +364,6 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let f = inner.deps.store.facts_all().unwrap_or_default();
             Response::json(json!(f)).write(&mut sock).await
         }
-        // 经历（ADR 0075）：系统记的，人能看、能清掉。
-        ("GET", "/api/experiences") => {
-            let rows = inner.deps.store.experiences("0000", 200).unwrap_or_default();
-            let rows: Vec<Value> = rows.into_iter().map(|(ts, what)| json!({ "ts": ts, "what": what })).collect();
-            Response::json(json!(rows)).write(&mut sock).await
-        }
-        ("POST", "/api/experiences/clear") => {
-            let r = match inner.deps.store.experiences_clear() {
-                Ok(n) => json!({"ok":true,"cleared":n}),
-                Err(e) => json!({"ok":false,"error":e.to_string()}),
-            };
-            Response::json(r).write(&mut sock).await
-        }
         ("POST", "/api/facts/forget") => {
             // 人能删任何一条：记忆归人管。
             let body: Value = req.json().unwrap_or(Value::Null);

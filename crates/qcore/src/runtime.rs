@@ -30,9 +30,9 @@ pub struct Runtime {
     volume: u32,
     /// 存短句声音的目录（存储文件旁边的 `phrases/`）。`:memory:` 不存。
     phrases: Option<std::path::PathBuf>,
-    /// agent 包的 `[memory]`：记不记经历、整不整理（ADR 0075、0076）。
-    memory: (bool, bool),
-    /// 内部信号（ADR 0077）：配置，和读电池的函数（设备进程用 [`Runtime::with_power`] 给）。
+    /// agent 包的 `[memory] tidy`：每天整不整理记忆（ADR 0075）。
+    tidy: bool,
+    /// 内部信号（ADR 0076）：配置，和读电池的函数（设备进程用 [`Runtime::with_power`] 给）。
     inner: (crate::config::InnerCfg, crate::config::RhythmCfg),
     power: Option<crate::inner::Power>,
 }
@@ -92,7 +92,7 @@ impl Runtime {
         }
         let user = crate::types::Principal::user(cfg.user.name.clone()).id();
         let (cfg_user_name, near_cm, volume) = (cfg.user.name.clone(), cfg.bridge.near_cm, cfg.audio.volume);
-        let memory = (pack.memory.experience, pack.memory.tidy);
+        let tidy = pack.memory.tidy;
         let inner = (cfg.inner.clone(), cfg.rhythm.clone());
         let db = cfg.storage.path.as_str();
         let phrases = (db != ":memory:" && !db.is_empty())
@@ -122,13 +122,13 @@ impl Runtime {
             voice: Some((voice, voice_cfg)),
             volume,
             phrases,
-            memory,
+            tidy,
             inner,
             power: None,
         })
     }
 
-    /// 给读电池的函数（ADR 0077）：有它才有 `battery` 这个内部信号。要在 [`Runtime::spawn`] 之前调。
+    /// 给读电池的函数（ADR 0076）：有它才有 `battery` 这个内部信号。要在 [`Runtime::spawn`] 之前调。
     pub fn with_power(&mut self, power: crate::inner::Power) {
         self.power = Some(power);
     }
@@ -145,8 +145,7 @@ impl Runtime {
         tokio::spawn(listen(self.bus.clone(), self.model.clone(), self.user.clone()));
         tokio::spawn(volume(self.bus.clone(), self.store.clone(), self.volume));
         tokio::spawn(keep_listen_sound(self.bus.clone(), self.store.clone()));
-        let (experience, tidy) = self.memory;
-        tokio::spawn(crate::experience::run(self.bus.clone(), self.store.clone(), experience, tidy));
+        tokio::spawn(crate::tidy::run(self.bus.clone(), self.store.clone(), self.tidy));
         let (inner, rhythm) = self.inner.clone();
         tokio::spawn(crate::inner::run(self.bus.clone(), self.power.take(), inner, rhythm));
         if let Some((state, cfg)) = self.voice.take() {

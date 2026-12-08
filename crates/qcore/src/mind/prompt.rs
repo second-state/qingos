@@ -43,7 +43,7 @@ fn app_of(capability: &str) -> &str {
 }
 
 /// 回合上下文的段。
-const TURN: &[(&str, Section)] = &[("now", now), ("screen", screen), ("project", project), ("recent", recent), ("seen", seen), ("dated", dated)];
+const TURN: &[(&str, Section)] = &[("now", now), ("screen", screen), ("project", project), ("recent", recent), ("dated", dated)];
 
 fn identity(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
     let (device, user) = (m.cfg.device.name.as_str(), m.cfg.user.name.as_str());
@@ -136,24 +136,6 @@ fn recent(m: &Mind, _: Option<&AgentCfg>, _: &str) -> Option<String> {
     Some(p)
 }
 
-/// 最近一天的经历最多带几条。
-const SEEN_PER_TURN: usize = 12;
-
-/// 经历（ADR 0075）：最近一天系统记下的事。只给系统 agent，包里开了才有。
-fn seen(m: &Mind, agent: Option<&AgentCfg>, _: &str) -> Option<String> {
-    if agent.is_some() || !m.pack.memory.experience {
-        return None;
-    }
-    let since = (chrono::Local::now() - chrono::Duration::days(1)).format("%Y-%m-%d %H:%M:%S").to_string();
-    let rows = m.store.experiences(&since, SEEN_PER_TURN).ok().filter(|r| !r.is_empty())?;
-    Some(format!("最近一天的经历（系统记的）：\n{}", seen_lines(&rows)))
-}
-
-/// 一条一行：`- 12-08 08:02 有人走近了`。
-pub(super) fn seen_lines(rows: &[(String, String)]) -> String {
-    rows.iter().map(|(ts, what)| format!("- {} {what}\n", ts.get(5..16).unwrap_or(ts))).collect()
-}
-
 /// 带日期的记忆：和这句话对得上的才带，过期的不带。
 fn dated(m: &Mind, agent: Option<&AgentCfg>, text: &str) -> Option<String> {
     let facts = m.store.dated_for(&m.scope(agent), text).ok().filter(|f| !f.is_empty())?;
@@ -237,6 +219,6 @@ mod tests {
     #[test]
     fn the_order_of_sections_is_pinned() {
         assert_eq!(SYSTEM.iter().map(|s| s.0).collect::<Vec<_>>(), ["identity", "rules", "skills", "briefing", "memory", "context", "facts"]);
-        assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "project", "recent", "seen", "dated"]);
+        assert_eq!(TURN.iter().map(|s| s.0).collect::<Vec<_>>(), ["now", "screen", "project", "recent", "dated"]);
     }
 }

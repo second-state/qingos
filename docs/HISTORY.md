@@ -2134,20 +2134,21 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 要知道的：现在的用例真模型全过，所以它只看得出改坏了，分不出两个模型谁好。难的用例要从真设备的记录里来。
 - 没管的：工作区的越界（开发机上不隔离）、语音、屏。没改 Rust 代码，所以没跑 cargo test 和 demo-day；两个 lint 过了（language-lint 没有新加的）。
 
-## 2026-12-08 拿人来对照系统，补三样：经历、整理记忆、内部信号
+## 2026-12-08 拿人来对照系统，补两样：记忆的真删和整理、内部信号
 
 - 起因：dragon 问系统像不像一个人、还缺什么。我说缺四样，dragon 要都做。读了代码才发现我说的有三处不准：
   断网时本来就会说「没连上网」，本地命令也做得了，缺的是听不懂话；走表和有人走近本来就能引出回合，缺的是内部信号；
-  感知进记忆和 ADR 0070 第 2 条冲突，所以只记本来就进大脑的事。
-- 经历（ADR 0075）：`experiences` 表，运行时写（`crates/qcore/src/experience.rs`），话是固定的三句，模型不写。留 7 天。
-  agent 包 `[memory] experience = true` 才记，最近一天的进系统 agent 的回合上下文。控制台的隐私里能看、能清掉。
-- 真删（ADR 0076）：忘掉的、被取代的、过期的记忆原来一直在盘上，现在留 30 天再删（`Store::sweep`，新的一列 `gone_at`）。跟着走表每天一次。
-- 整理（ADR 0076）：agent 包 `[memory] tidy = true`。凌晨 3 点以后、30 分钟没人用，系统 agent 跑一个回合（`prompts/tidy.md`）。
+  感知进记忆和 ADR 0070 第 2 条冲突。
+- 真删（ADR 0075）：忘掉的、被取代的、过期的记忆原来一直在盘上，现在留 30 天再删（`Store::sweep`，新的一列 `gone_at`）。跟着走表每天一次。
+- 整理（ADR 0075）：agent 包 `[memory] tidy = true`。凌晨 3 点以后、30 分钟没人用，系统 agent 跑一个回合（`prompts/tidy.md`）。
   守门人新的一档 `Origin::Tidy`：只能用记忆的三个能力，不放卡、不说话。
-- 内部信号（ADR 0077）：`Event::Inner`，`battery` 和 `alone`，只在变的时候发。配置 `[inner]`。app 和人格的 `events` 能写 `inner`。
+- 内部信号（ADR 0076）：`Event::Inner`，`battery` 和 `alone`，只在变的时候发。配置 `[inner]`。app 和人格的 `events` 能写 `inner`。
 - agent 包的宿主接口升到 2026-12-08。
-- 断网时在本机认话：做了又退了。音频进程用 tract 跑 sherpa-onnx 的 14M 中文模型，认出的字和 sherpa-onnx 一样（Mac 上一秒声音 20 ms，常驻 56 MB）。
-  dragon 12-08 定断网时不在本机做识别。代码在提交 66ff5e8 里，下一个提交退掉了。以后要做从那里取。
+- 做了又删的两样，dragon 定的：
+  - 断网时在本机认话：音频进程用 tract 跑 sherpa-onnx 的 14M 中文模型，认出的字和 sherpa-onnx 一样（Mac 上一秒声音 20 ms，常驻 56 MB）。代码在提交 66ff5e8。
+  - 经历（系统记下有人走近、走开、和设备说话）：没有功能用它。在 ADR 0070 的边界里它只记得到会话记录里本来就有的事。代码在提交 274ee76。
+- 教训：先问「谁用它」，再做。经历和内部信号都是先做了供给。内部信号留着，因为它不出门、代价小。
+- 评测（Haiku，每条 4 次）：34 条过 32 条，两条各错 1 次；重跑 8 次错的不固定，是模型的波动。
 - 没验：QEMU、板子；整理没用真模型跑过；内部信号没有 app 收过。
 - 坑：磁盘满过两次（926 GB 只剩不到 200 MB），cargo 报 `No space left on device`。删了这个 worktree 里的
   `image/out/linux-unoq`（6.3 GB，板子 unoq 的内核树，能重新取）。dragon 让把 `~/workspace` 下各个 Rust 项目都 `cargo clean` 了。

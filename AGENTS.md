@@ -89,12 +89,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`），Long Mini 真板子上验过。板子 rg34xxsp 和 x86 的内核没加。
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
-  12-08 加了三样（dragon 拿人来对照系统，缺的）：
-  - 经历（ADR 0075）：系统记下有人走近、走开、和设备说话，留 7 天。agent 包写 `[memory] experience = true` 才记。感知信号照旧不进大脑。
-  - 记忆的真删和整理（ADR 0076）：忘掉的留 30 天再删，所有产品都做。agent 包写 `[memory] tidy = true`，每天没人用时整理一次。
-  - 内部信号（ADR 0077）：电量低了、很久没人用。配置 `[inner]`，app 和人格订阅 `inner`。
-  这三样都没在 QEMU 里验、没上板，整理没用真模型跑过。等 dragon 定：糯糯的「有没有脸」要不要变成 `Near`（ADR 0075「代价」）。
-  断网时不在本机做识别（dragon 12-08 定）。本机认话试通过，代码在提交 66ff5e8 里，没留在主线上。
+  12-08 加了两样（dragon 拿人来对照系统，缺的）：
+  - 记忆的真删和整理（ADR 0075）：忘掉的留 30 天再删，所有产品都做。agent 包写 `[memory] tidy = true`，每天没人用时整理一次。
+  - 内部信号（ADR 0076）：电量低了、很久没人用。配置 `[inner]`，app 和人格订阅 `inner`。
+  都没在 QEMU 里验、没上板，整理没用真模型跑过，内部信号还没有 app 用。
+  同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。

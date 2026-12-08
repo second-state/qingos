@@ -57,3 +57,8 @@
 - **云端会话出带屏的镜像，字体要自己备。** image/get-fonts.sh 从 GitHub 拉字体，云端的代理挡着，拉回来的是几百字节的错误页，屏起不来（「没找到字体」）。
   这台机器的 /usr/share/fonts/opentype 下有 Noto Sans CJK（ttc）和 Inter（otf）：用 fontTools 从 ttc 里拆出 SC 那一款存成 NotoSansSC-*.otf，
   Inter 用 image/font-subset.py 裁成 Inter-*.ttf、InterDisplay-*.ttf，放进 image/out/fonts。Mac 上不用管，get-fonts.sh 拉得到（2026-11-22）。
+
+- **云端会话里建 qing-build 容器，先另做一份构建目录，不改 image/docker/ 里的文件。** 容器里的程序走不了宿主机的代理，sh.rustup.rs、ziglang.org、w1.fi、landley.net 也被挡着。
+  做法：Dockerfile 拷到草稿目录，加上代理的证书和 `HTTPS_PROXY`；rustup 从 static.rust-lang.org 取（文件名要叫 rustup-init）；zig 用 PyPI 上的 ziglang 0.13.0。
+  `docker build --network host`，标签照 image/docker/build.sh 算的那个打。`docker run` 也要 `--network host`：在 PATH 前面放一个替它加这一项的 docker 小脚本。
+  为什么：12-06 换 Toybox 时容器建了三次才成（解析不了域名、rustup-init 改了名不认、脚本没有执行权限）。

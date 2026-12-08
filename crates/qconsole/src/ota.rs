@@ -88,7 +88,7 @@ pub fn current_slot() -> String {
         .unwrap_or_else(|| "a".into())
 }
 
-fn other_slot(slot: &str) -> String {
+pub(crate) fn other_slot(slot: &str) -> String {
     if slot == "a" {
         "b".into()
     } else {
@@ -183,7 +183,7 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
         bail!("没挂启动分区（{ESP} 下没有 loader/entries、boot.scr、qing/qing.scr），这台机器不能这样升级");
     };
     let esp = place.as_path();
-    // U-Boot：先看 uboot.env 在不在、读不读得出。没有就不下载：写好槽也切不过去。
+    // U-Boot：先看环境在不在、读不读得出。没有就不下载：写好槽也切不过去。
     let uboot_env = match kind {
         BootKind::UBoot => Some(read_uboot_env(esp)?),
         BootKind::SystemdBoot | BootKind::QingScr | BootKind::Kexec => None,
@@ -310,14 +310,16 @@ fn parse_sums(sums: &str) -> Result<Vec<(String, String)>> {
     Ok(files)
 }
 
+/// 测试里用：rg34xxsp 那种，环境是启动分区上的这个文件（qbootenv::Store::find 在开发机上找到的就是它）。
+#[cfg(test)]
 const UBOOT_ENV: &str = "uboot.env";
 
 fn read_uboot_env(esp: &Path) -> Result<qbootenv::Env> {
-    let path = esp.join(UBOOT_ENV);
-    match qbootenv::read(&path) {
+    let store = qbootenv::Store::find(esp);
+    match store.read() {
         Ok(Ok(env)) => Ok(env),
-        Ok(Err(e)) => bail!("{} 读不出来（{e}）：重启一次，让 boot.scr 重新存一份，再升级", path.display()),
-        Err(e) => bail!("没有 {}（{e}）：boot.scr 第一次开机会存它，重启一次再升级", path.display()),
+        Ok(Err(e)) => bail!("{store} 读不出来（{e}）：重启一次，让 boot.scr 重新存一份，再升级"),
+        Err(e) => bail!("没有 {store}（{e}）：boot.scr 第一次开机会存它，重启一次再升级"),
     }
 }
 
@@ -328,7 +330,7 @@ fn check_uboot_files(files: &[(String, String)], env: &qbootenv::Env) -> Result<
         bail!("清单里没有 Image");
     }
     let Some(fdt) = env.get("FDT_FILE").filter(|f| !f.is_empty()) else {
-        bail!("uboot.env 里没有 FDT_FILE：不知道这台用哪份设备树");
+        bail!("U-Boot 的环境里没有 FDT_FILE：不知道这台用哪份设备树");
     };
     if !has(fdt) {
         bail!("清单里没有这台用的设备树 {fdt}");
@@ -353,8 +355,8 @@ fn write_uboot_slot(esp: &Path, other: &str, files: &[(String, Vec<u8>)]) -> Res
 /// U-Boot：下次先试新槽，给它三次；旧槽排第二，退回用。
 fn switch_uboot(esp: &Path, mut env: qbootenv::Env, other: &str, slot: &str) -> Result<()> {
     env.try_next(other, slot);
-    let path = esp.join(UBOOT_ENV);
-    qbootenv::write(&path, &env).with_context(|| format!("写不了 {}", path.display()))
+    let store = qbootenv::Store::find(esp);
+    store.write(&env).with_context(|| format!("写不了 {store}"))
 }
 
 /// systemd-boot：内核、initramfs、设备树进启动分区的 qing/<槽>/；数据盘进状态盘的 slot-<槽>/（启动分区小，还和出厂系统共用）。

@@ -230,7 +230,7 @@ pub struct AppSection {
     pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
-    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute。
+    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0073）。
     pub events: Vec<String>,
     /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
     /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
@@ -341,9 +341,9 @@ impl AppManifest {
             }
         }
         for e in &a.events {
-            if !["tick", "near", "notice", "mute"].contains(&e.as_str()) {
+            if !["tick", "near", "notice", "mute", "listen"].contains(&e.as_str()) {
                 anyhow::bail!(
-                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute）",
+                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen）",
                     path.display()
                 );
             }
@@ -385,6 +385,7 @@ impl AppManifest {
             lan: a.lan,
             lan_probe: a.lan_probe,
             sense: a.sense,
+            listen_sound: false,
             listen: a.listen,
             mdns: a.mdns.clone(),
             background: a.background,
@@ -428,6 +429,24 @@ mod app_scan_tests {
             assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
             assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
         }
+    }
+
+    /// 开始听的声音（ADR 0073）：产品配置指定的 app 能交，别的不能。
+    #[test]
+    fn listen_sound_goes_to_the_named_app() {
+        let root = std::env::temp_dir().join(format!("qing-listen-sound-{}", std::process::id()));
+        for n in ["mochi", "other"] {
+            let d = root.join(n);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("app.toml"), format!("[app]\nname = \"{n}\"\ncommand = \"{n}.cwasm\"\n")).unwrap();
+            std::fs::write(d.join(format!("{n}.cwasm")), b"").unwrap();
+        }
+        let toml = format!("apps_dirs = [\"{}\"]\n[audio.listen_sound]\napp = \"mochi\"\n", root.display());
+        let mut cfg: Config = toml::from_str(&toml).unwrap();
+        cfg.resolve_apps();
+        let can = |n: &str| cfg.capabilities.iter().find(|c| c.name == n).unwrap().listen_sound;
+        assert!(can("mochi") && !can("other"));
+        let _ = std::fs::remove_dir_all(root);
     }
 
     /// 清单的 cover：app 目录里的 PNG，要真有这个文件（ADR 0033）。样板游戏都带。
@@ -599,6 +618,14 @@ impl Config {
                         p.sense = false;
                         notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
                     }
+                    // 开始听的声音（ADR 0073）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
+                    if self.audio.listen_sound.as_ref().is_some_and(|l| l.app == m.app.name) {
+                        if dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                            notes.push(format!("{}：后装的 app 不能交开始听的声音", dir.display()));
+                        } else {
+                            p.listen_sound = true;
+                        }
+                    }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
                     // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
                     let cmd = std::path::Path::new(&p.command);
@@ -747,6 +774,9 @@ pub struct CapProcess {
     /// 收感知信号（清单的 sense，docs/adr/0066）。
     #[serde(default)]
     pub sense: bool,
+    /// 能交开始听的声音（docs/adr/0073）。清单里不写：产品配置 `[audio.listen_sound]` 指定，只给镜像里带的 app。
+    #[serde(skip)]
+    pub listen_sound: bool,
     /// 等连的端口（清单的 listen），0 是不等。只给 wasm app。
     #[serde(default)]
     pub listen: u16,
@@ -1195,9 +1225,24 @@ pub struct AudioCfg {
     pub barge: bool,
     /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
     pub wake: Option<WakeCfg>,
+    /// 开始听的声音由哪个 app 交（ADR 0073）。产品配置写 `[audio.listen_sound] app = "名字"`。不写就是系统的叮。
+    pub listen_sound: Option<ListenSoundCfg>,
+    /// app 上次交的开始听的声音（WAV 的 base64）。不从配置读：开机时从设置 [`SETTING_LISTEN_SOUND`] 取。
+    #[serde(skip)]
+    pub listen_wav: Option<String>,
     pub uid: u32,
     pub memory_mb: u64,
 }
+
+/// 开始听的声音（ADR 0073）：哪个 app 能交。只认镜像里带的 app。
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default)]
+pub struct ListenSoundCfg {
+    pub app: String,
+}
+
+/// 设置项：app 交的开始听的声音，WAV 的 base64。空的是系统的叮。
+pub const SETTING_LISTEN_SOUND: &str = "audio.listen_sound";
 
 /// 唤醒词：叫什么、模型认的写法、门限、模型在哪。运行时不认它是什么词。
 #[derive(Debug, Clone, Deserialize)]
@@ -1239,6 +1284,8 @@ impl Default for AudioCfg {
             mic: true,
             barge: false,
             wake: None,
+            listen_sound: None,
+            listen_wav: None,
             uid: 1010,
             memory_mb: 64,
         }
@@ -1258,6 +1305,8 @@ pub struct BridgeCfg {
     pub swd: Option<String>,
     /// 开机刷进 MCU 的固件（Arduino 编出的 `*.elf-zsk.bin`）。同一目录有 loader.bin 就一起对。和上次刷的一样就不动。
     pub mcu_firmware: Option<String>,
+    /// 刷的是哪种芯片：`stm32u5`（不写就是它，UNO Q）或 `stm32g4`（512 KB 的那一类）。见 qbridge::swd::Chip。
+    pub mcu_chip: String,
     pub baud: u32,
     /// 多近算“有人走近”（厘米）。
     pub near_cm: u32,
@@ -1270,6 +1319,7 @@ impl Default for BridgeCfg {
             mcu: None,
             swd: None,
             mcu_firmware: None,
+            mcu_chip: String::new(),
             baud: 115_200,
             near_cm: 80,
         }

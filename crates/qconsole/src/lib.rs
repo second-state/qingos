@@ -215,7 +215,9 @@ fn event_json(ev: &Event) -> Option<Value> {
     Some(match ev {
         Event::Ring(s) => json!({"t":"ring","s":ring_name(*s),"ts":ts}),
         Event::Blink(what) => json!({"t":"blink","text":what,"ts":ts}),
-        Event::Say(t) | Event::SayPart(t) => json!({"t":"say","text":t,"ts":ts}),
+        Event::Say(t) => json!({"t":"say","text":t,"ts":ts}),
+        // 一段回答先说出来的一句：页把它和后面的 say 接成一段。
+        Event::SayPart(t) => json!({"t":"say","text":t,"part":true,"ts":ts}),
         Event::Ask(t) => json!({"t":"ask","text":t,"ts":ts}),
         Event::Heard(t) => json!({"t":"heard","text":t,"ts":ts}),
         Event::Wake(k) => json!({"t":"wake","text":k,"ts":ts}),
@@ -303,7 +305,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
 
     // 页面本身不用口令，口令在页面里输。
     if req.method == "GET" && (path == "/" || path == "/index.html") {
-        return Response::html(page::INDEX).write(&mut sock).await;
+        return Response::html(&page::index(&ui_lang(&inner))).write(&mut sock).await;
     }
     if req.method == "POST" && path == "/api/login" {
         let body: Value = req.json().unwrap_or(Value::Null);
@@ -779,15 +781,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             };
             let base = inner.deps.cfg.update.url.clone();
-            // 说明照屏上设的语言（设置里改过的存在 store），没改过照 qing.toml。
-            let lang = inner
-                .deps
-                .store
-                .setting(qcore::config::SETTING_LANGUAGE)
-                .ok()
-                .flatten()
-                .filter(|v| !v.trim().is_empty())
-                .unwrap_or_else(|| inner.deps.cfg.device.language.clone());
+            let lang = ui_lang(&inner);
             let install = req.method == "POST";
             let r = match release::fetch(&base, &me).await {
                 Err(e) => json!({"ok":false,"error":format!("查不了更新：{e:#}"),"version":me.version,"channel":me.channel}),
@@ -891,6 +885,20 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         ("POST", "/api/reboot") => {
             inner.deps.bus.emit(Event::Reboot);
             Response::json(json!({"ok":true})).write(&mut sock).await
+        }
+        ("POST", "/api/language") => {
+            // 换设备的语言：{"lang":"zh"|"en"}。只给没屏的设备：有屏的在屏上换，屏和这一页才一致。
+            // 页马上换；识别时告诉后端的语言开机才取，所以回 restart。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = match body["lang"].as_str() {
+                _ if inner.deps.cfg.screen.enabled => json!({"ok":false,"error":"这台有屏，在屏上的设置里换语言"}),
+                Some(l @ ("zh" | "en")) => match inner.deps.store.set_setting(qcore::config::SETTING_LANGUAGE, l) {
+                    Ok(()) => json!({"ok":true,"lang":l,"restart":true}),
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                },
+                _ => json!({"ok":false,"error":"lang 要是 zh 或 en"}),
+            };
+            Response::json(r).write(&mut sock).await
         }
         ("GET", "/api/settings") => Response::json(settings_json(&inner)).write(&mut sock).await,
         // 所在地（docs/adr/0016）：看、搜地名、设。搜的时候只把人输的几个字发给地名接口。
@@ -1104,7 +1112,7 @@ async fn setup(inner: &Inner, req: &Request, path: &str, sock: &mut tokio::net::
                 Some(e) => Response::json(json!({"ok": false, "error": e})).status(400).write(sock).await,
             }
         }
-        _ => Response::html(page::SETUP).write(sock).await,
+        _ => Response::html(&page::setup(&ui_lang(inner))).write(sock).await,
     }
 }
 
@@ -1189,6 +1197,18 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
     }
 }
 
+/// 设备现在的语言：屏上设置里改过的（存在 store）盖过 qing.toml。屏上一改，控制台下次取状态就跟着变。
+fn ui_lang(inner: &Inner) -> String {
+    inner
+        .deps
+        .store
+        .setting(qcore::config::SETTING_LANGUAGE)
+        .ok()
+        .flatten()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| inner.deps.cfg.device.language.clone())
+}
+
 /// 这台设备是谁（`[update]`），通道用设置里换过的。
 fn update_ident(inner: &Inner) -> Option<release::Ident> {
     release::Ident::current(&inner.deps.cfg.update, &inner.deps.store)
@@ -1206,6 +1226,14 @@ fn state(inner: &Inner) -> Value {
         "product_version": cfg.update.version,
         "build": cfg.update.build,
         "user": cfg.user.name,
+        // 页用哪种语言：`zh` 或 `en`（page::ui_lang）。屏上换了语言，页取状态时跟着换。
+        "lang": page::ui_lang(&ui_lang(inner)),
+        // 有屏的设备在屏上换语言，页上只显示；没屏的在页上换（/api/language）。
+        "screen": cfg.screen.enabled,
+        // 开发者模式开着时，页上多一栏开发者用的（看屏、点屏、试音）。
+        "dev": qcore::dev_mode(),
+        // 这个镜像自己查更新（有 [update]）时，页上给「查更新」。
+        "update": update_ident(inner).map(|me| json!({"version": me.version, "channel": me.channel})),
         "uptime_secs": inner.started.elapsed().as_secs(),
         "ring": ring_name(live.ring),
         "model": {
@@ -1218,6 +1246,12 @@ fn state(inner: &Inner) -> Value {
         },
         "net": net,
         "time": qnet::sntp::status(),
+        // 上面两样是中文的一句话，给老的手机端。页按自己的语言拼下面这两份。
+        "net_info": qnet::current().map(|i| json!({
+            "ifname": i.ifname, "ip": i.ip.to_string(), "prefix": u32::from(i.mask).count_ones(),
+            "gateway": i.gateway.map(|g| g.to_string()), "dns": i.dns.iter().map(|d| d.to_string()).collect::<Vec<_>>(),
+        })),
+        "clock": qnet::sntp::last().map(|t| json!({"server": t.server, "offset_secs": t.offset_secs, "set": t.clock_set})),
         "audio": cfg.audio.enabled,
         // 声卡开没开（音频进程说的）、Wi‑Fi 信号多强：手机「部件」里系统那几张卡看它。
         "sound_card": qmcp::audio::status(),

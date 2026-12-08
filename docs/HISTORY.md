@@ -1977,6 +1977,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 麦克风改走 USB（dragon 定，XVF3800 的 6 声道固件）。USBC2 当 USB 2.0 主机：挑了邮件列表上 USB 3.0 那组里的 8 个补丁和电源域节点，不要 combophy。
   音频进程的采集多试 4、6、8 个声道；`[audio] capture_channel` 只取一路给识别，不写是平均。
   驱动的调研在 docs/research/a733-camera-audio-2026-12-05.md（摄像头、声音、串口、USB）。
+- 麦克风又改了（产品的 ADR 0007，dragon 定「不要语音芯片」）：两个 PDM 麦克风经 ADAU7002 接排针上的 I2S0，功放 MAX98357A 也接 I2S0，回声消除在主板上用软件做。
+  - 内核：A733 的 DMA 驱动主线 7.4-rc1 收了，挑 5 个提交（0060 到 0064）；A733 I2S 的绑定取邮件列表（0065），驱动用 7.3 已有的 R329 变体。
+  - 设备树：DMA、I2S0、引脚、功放、ADAU7002、声卡。地址、中断、DRQ 取自 Allwinner 公开的 A733 用户手册 V1.00。
+    simple-audio-card 一条链路只认一个 codec，声卡用 audio-graph-card2（一个 I2S0 接两个 codec）。
+  - 没做 TI PCMD3140 的退路。它的驱动开机要读 TI 工具生成的固件文件，没有就起不来。
+  - USB 主机的补丁留着，等 I2S0 在板子上出声再定。
+- 验了：容器里编过内核、设备树、SD 卡镜像；`System.map` 里有 A733 的 DMA、sun4i-i2s、ADAU7002；反编译设备树，中断、时钟、复位的编号和手册、绑定头文件对得上。
+- 没验：板子上的一切。音频进程还没改（等台架测试）：收放同 48 kHz、两声道分开、隐私开关关着时的恒定满幅。
+- 修了一个在线升级的坑：cubiea7z 的 `boot.cmd` 只存次数，没存 `FDT_FILE`。在线升级写槽前要读它（`ota.rs`），读不到就拒绝。现在和次数一起存，设备树按它读。
+  在主线 U-Boot v2018.07（环境 64 KiB 和 128 KiB）里重跑了选槽的四种情况，都对。起因是产品问：机身盖住了 Type‑C，到用户手里只能在线升级。
 
 ## 2026-12-06 看了 openworker，补两处恢复和授权；实体键没有特别的含义
 
@@ -2032,6 +2042,86 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 静音时不认：按 C 静音现在也走 `Event::Mute`，运行时转成音频进程的 `spot` 命令。屏上的静音跟着变。
 - 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
   language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。
+
+## 2026-12-06 在线升级补三个洞：看门狗、次数存两份、新装的槽要取到发布清单
+
+- 起因：VibeMochi 量产用 SD 卡，身板没有 Type‑C 缺口，出厂以后只能靠在线升级。dragon 定由系统补这三个洞，排在 cubiea7z 起机之后；不依赖板子的部分先做。
+- 次数存两份（ADR 0060 第 7 条，只有 cubiea7z）：`boot.scr` 每次开机写次数，写 FAT 时断电会坏整个启动分区。
+  改成卡上分区外的两份：16 MiB 和 20 MiB，各占一个 4 MiB 的擦除单元，`QING_SEQ` 0、1、2 转着数，写旧的那份。启动分区挪到 24 MiB，分区 3 盖住这 8 MiB。
+  `qbootenv::raw` 读写同一种格式，`qbootenv::Store` 让 qinit 和 `ota.rs` 不用管存在哪。
+- 看门狗（cubiea7z）：设备树加节点（照 patchwork 15034561，A733 的和 A523 的一样，绑定是补丁 0066），内核编进驱动。
+  `boot.scr` 起内核前就开（16 秒），内核接着喂，最多替 qinit 喂 60 秒。qinit 本来就会喂。
+- 新装的槽（ADR 0069，所有板子）：从发布清单装的槽，要这次开机取到一份签名验过的清单，才记启动成功。等不到不记、不重启，重启三次退回旧槽。
+  `qconsole` 装好写 `/var/qing/update-probation`；新槽里一分钟取一次清单，取到写 `/run/qing.update-ok`；qinit 跑满 20 秒后看这两个文件。
+- 编号：ADR 0067（等级色和任务表）和 0068（实体键没有特别的含义）已经在 main 上，这一份是 0069。
+- 坑：`mk-sd.sh` 改了分区表，写启动分区的 `dd` 还写在 16 MiB，卡镜像的 FAT 是坏的。拿真的卡镜像开一次才查到，已改，测试脚本也加了这一步。
+- 坑：本机 `../.cargo/config.toml` 把 SDK 指到本地，本地 SDK 比 Cargo.lock 钉的新，qscreen 编不过。在仓库外面跑 cargo（`--manifest-path`）就照钉的编。
+- 验了：cargo test（493 个，去掉 qinit、qmotion）、clippy、两个 lint、demo-day；`boot-test/run-tests.sh`（U-Boot 2018.07，环境 64 KiB 和 128 KiB，加真的卡镜像起到内核）；
+  容器里编过内核、设备树、qinit、卡镜像，反编译设备树看了看门狗的节点，`System.map` 里有 sunxi_wdt。
+- 没验：板子上的一切（看门狗真的复位、厂商 U-Boot 跑这份 `boot.cmd`）；QEMU 里取真的发布清单、看 qinit 等它（要一个带 `[update]` 和测试公钥的镜像）。
+
+## 2026-12-06 擎自己刷 STM32G4（VibeMochi 的 MCU）
+
+- 起因：VibeMochi 的 MCU 是 STM32G474CEU6，`crates/qbridge/src/swd.rs` 只认 STM32U5，固件刷不进去。产品会话转来固件会话的请求。
+- 机型写 `[bridge] mcu_chip = "stm32g4"`（不写是 `stm32u5`，UNO Q 照旧）。闪存控制器的差别收在 `Regs` 里：寄存器偏移、页、bank、一次写几个字。
+- G4 的数照 RM0440 Rev 9 第 3 章（第 3 类）核过：KEYR 0x08、SR 0x10、CR 0x14、OPTR 0x20；DBANK 是 1 时两个 bank、一页 2 KB，是 0 时一页 4 KB；一次写 64 位。
+  固件会话凭记忆给的数和手册一样。连上以后先看 DBGMCU_IDCODE 是 0x469、RDP 是 0xAA，不是就不刷。
+- 板子上用哪三根线：排针 32、33、37 是 PM5、PM3、PM4，在 R_PIO 上（驱动编进了内核，VCC-PM 是 3.3 V），A7Z 的设备树没用它们（PM2 是灯）。
+  GPIO 字符设备能来回换方向，可以模拟 SWD。线在 gpiochip `7025000.pinctrl` 上，PM 组从 32 起：PM3 是 35，PM4 是 36，PM5 是 37。
+- 验了：qbridge 的测试（按位模拟的 G4：只擦碰到的页、两个字一次写、认错芯片和读保护不刷）、cargo test、clippy、两个 lint、demo-day。
+- 没验：真芯片。按位模拟 SWD 的速度在 A733 上还没量。
+
+## 2026-12-06 出货镜像里的 busybox 换成 Toybox 和 mksh
+
+- 原因是许可证（ADR 0072，dragon 定）：工具盘、开发盘、kindlepw1 的第一段引导都随设备出货，busybox 是 GPLv2。Toybox 是 0BSD。
+- `sh` 用 mksh，不用 toysh。toysh 0.8.15 没有 `read`、`getopts`，`set` 不认 `--` 和 `-e`，工作区的 `tar_app` 一跑就错。Android 也是 Toybox 加 mksh。
+  mksh 是 MirOS 许可证，版权声明随镜像放在 `/tools/share/licenses/mksh`。
+- `image/get-tools.sh` 用 zig 的 musl-cc 静态编，四个架构（x86_64、arm64、riscv64、armv7）。开发盘和 kindlepw1 都用这一份。strace 也改成 musl。
+- QEMU 里挂过一次：设备没有 `/etc/passwd`，Toybox 的 `id` 查不到用户就退出。补了 Toybox（`image/toybox/`），查不到时印数字。
+- 给模型看的描述改成 Toybox 和 mksh。`ps aux` 在 Toybox 上报错，qdb.run 的描述提一句写 `ps -ef`。
+- 验了：cargo test、clippy、boundary-lint、demo-day；workspace-test 在 arm64 和 riscv64 都全过（含 `/sh` 和 `exit`）；arm64 的 qdb-test。
+  language-lint 这次加的都清了，HEAD 原有的还剩 178 处。
+- `ARCH=riscv64 image/smoke.sh` 没全过：开机、网络、进程、日志、关机都对；app、MCU、屏、触摸那些项挂了。
+  机型 musepi 没有 app（11-21 起 `apps = []`）、没有 MCU、没有屏，云端会话也取不到字体。挂的项和工具盘无关。smoke.sh 该按机型跳过这些项，还没改。
+- 没验：真模型（云端会话没有 key，要在 Mac 上跑 `scripts/agent-check.sh anthropic`）、wifi-reconnect-test（取不到 hostapd）、kindlepw1 真机。
+- 编号：写的时候 0069 是空的。合并前 main 上的在线升级先用了 0069，这一份改成 0072。
+
+
+## 2026-12-06 开始听的声音能换
+
+- VibeMochi 要糯糯被叫到时发自己的叽叽声，不发叮（ADR 0073，dragon 定）。编号原来是 0072，合并前 main 上换 Toybox 那份先用了，改成 0073。按键和唤醒词叫醒用同一个声音。给 app 录、打电话的叮不换。
+- 产品配置 `[audio.listen_sound] app` 指定一个镜像里带的 app。它调 `qapp::host::listen_sound(&wav)` 交一段，最长 1.5 秒。交空的换回叮。
+- 运行时存进设置 `audio.listen_sound`，开机交给音频进程（`--listen-sound`），换的时候发 `listen_sound` 命令。音频进程在原来叮的位置放它。
+- 不让 app 自己看到「在听」再叫：晚 100 到 300 ms，还会录进这句。
+- qingos-sdk 加了 `host::listen_sound`（second-state/qingos-sdk#13）和 `Event::Listen`（#14），Cargo.lock 跟到 6b57a80。
+- app 订阅 `listen` 收到开始听、听完了（跟着灯环进出「在听」）。原来让 app 读 `canvas_state`，那只给画布 app，糯糯这种整屏页 app 读不到，产品会话试出来的。
+- 产品会话用糯糯 app 在 QEMU 里验过：app 交上了，音频进程换上了（0.38 秒）。
+- 合了 #266、#274、#275、#247，关了 #258、#185。
+- 验了：cargo test（三个新测试）、clippy、boundary-lint、demo-day。没验：真 app 从头走一遍、板子上听。
+
+## 2026-12-06 控制台跟着设备的语言，页重新画
+
+- 起因：dragon 要控制台照设备的语言显示，样子要好看，功能要理一理。
+- 语言：页上的字有中文和英文两份，都在页里。给页时把设备的语言写进 `<html lang>`，配对以前就是对的语言。
+  设备的语言是屏上设置里存的（`device.language`），没有就是 `[device] language`。`zh` 开头的给中文，别的给英文。
+  `/api/state` 多了 `lang`；屏上换了语言，页下次取状态时跟着换。配网页也有两份字。测试查两份字的 key 一样多。
+- 接口回的话（错误、对时、网络那一句）还是中文。`/api/state` 多了 `net_info`、`clock` 两份，页按自己的语言拼。
+- 样子：左边一栏导航，分概览、对话、app、授权、记忆、设置、系统，开发者模式下多「开发者」（看屏、点屏、试音、快照）。主色是青，暗色跟着系统。
+  对话是气泡；一段回答先说的几句（`SayPart`）带 `part`，页把它们接成一个气泡。页上补了已有接口：查更新（`/api/update`）、上次开机的日志。
+- 功能怎么理（dragon 同意先这样）：首页是对话加要人处理的事；app 的设置放进 app 里；授权、记忆、摄像头、所在地合成「隐私」；
+  设置里放模型、语言、升级、重启；进程、日志、从网址升级、模型用量的明细收进开发者一栏。
+  画布上的设计：claude.ai 的「QingOS 控制台设计」（只有 dragon 看得到）。
+- 第二版照画布上的设计改了页：四栏（首页、app、隐私、设置），开发者模式下多「开发者」一栏。左边一栏是深墨绿，窄屏上到顶上。
+  首页：深色卡写状态和今天的三个数（调用模型几次、token、替你做了几件事），下面是对话；右边是「要你处理的」和「刚才替你做的」。
+  dragon 看了以后要去掉首页上的大灯环（12-06），只留左上角的小灯环。12-07 左上角的小灯环也换成 QingOS 的标记（和开机画面的 `kit::mark` 一样，画成页里的 SVG），设备名不再写在它旁边：上面一行是 QingOS，下面一行是状态。
+  标签页的图标也是这个标记（控制台和配网页），垫一块深色的底，浅色、深色的标签栏上都看得清。
+  配对页上的灯环也换成这个标记（12-08）。控制台上没有灯环了，画灯环的 CSS 和代码删了；状态只写成字。
+  app 的设置按进程名放进那个 app 的卡里，对不上的放在「别的设置」。隐私的三个数都是真的：常设授权、记忆、能联网的 app。
+- 语言在控制台上能换了：新接口 `POST /api/language`，存进 `device.language`，页马上换，说话重启以后换。
+  有屏的设备不让在这里换（屏上的设置管它），页上只显示现在的语言。`/api/state` 多了 `screen`。
+- 验了：cargo test（去掉 qinit）、clippy、两个 lint（language-lint 没有新加的）、demo-day；开发机上起 qing，Playwright 截了中文、英文、手机宽、暗色；
+  屏上换语言（直接改存储）以后页跟着换；全部停下和继续。
+- 坑：云端的容器没装 `wasm32-unknown-unknown`，build-apps.sh 编不出 app，demo-day 里的 app 全跳过，一大片失败。`rustup target add wasm32-unknown-unknown` 以后全过。
 
 ## 2026-12-08 看了两款等宽字体，不引入
 

@@ -256,6 +256,10 @@ async fn main() -> Result<()> {
         None => println!("{DIM}还没设家在哪：屏上设置 → 系统，或者控制台{RESET}"),
     }
     boot("状态盘", true);
+    // 升级以后第一次起的新槽：取到发布清单才算成功（ADR 0069）。不是新装的槽它马上就回。
+    if qconsole::release::Ident::from_cfg(&cfg.update).is_some() {
+        tokio::spawn(qconsole::release::prove_new_slot(cfg.update.clone(), store.clone()));
+    }
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
     // 人在设置里关掉的探本网段（ADR 0064 第 6 条）：app 起来之前读好。
@@ -423,7 +427,14 @@ async fn main() -> Result<()> {
     // 音频进程：声卡。没开就只能打字。
     boot_log("音频", false);
     let audio = if cfg.audio.enabled {
-        match qmcp::AudioProcess::spawn(&cfg.audio, bus.clone()).await {
+        // app 上次交的开始听的声音（ADR 0073）。产品配置不再指定 app 时不用。
+        let mut audio_cfg = cfg.audio.clone();
+        audio_cfg.listen_wav = store
+            .setting(qcore::config::SETTING_LISTEN_SOUND)
+            .ok()
+            .flatten()
+            .filter(|v| !v.is_empty() && cfg.audio.listen_sound.is_some());
+        match qmcp::AudioProcess::spawn(&audio_cfg, bus.clone()).await {
             Ok(p) => Some(p),
             Err(e) => {
                 println!("{DIM}音频进程起不来：{e}（先打字）{RESET}");
@@ -470,8 +481,10 @@ async fn main() -> Result<()> {
     #[cfg(target_os = "linux")]
     if let (Some(spec), Some(fw)) = (cfg.bridge.swd.clone(), cfg.bridge.mcu_firmware.clone()) {
         let record = std::path::Path::new(&cfg.storage.path).with_file_name("mcu-flashed.bin");
+        let chip = cfg.bridge.mcu_chip.clone();
         let done = tokio::task::spawn_blocking(move || {
-            qbridge::swd::sync(&spec, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
+            let chip = qbridge::swd::Chip::parse(&chip)?;
+            qbridge::swd::sync(&spec, chip, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
         })
         .await;
         match done {
@@ -1406,11 +1419,13 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     h.online(console.map(|(addr, code)| (console_url(&addr, info.ip), code)));
                     after_online(net, info.ip);
                 }
-                wifi::Joined::Failed { mut why, back } => {
+                wifi::Joined::Failed { why, back } => {
                     println!("{DIM}屏上连「{ssid}」没成：{why}{RESET}");
+                    // 英文界面上不写 qnet 的中文原因（11-29 真机上英文界面连不上时写的是中文）。
+                    let mut why = if h.en() { wifi::failed_en(&ssid, &why) } else { why };
                     match &back {
                         Some((old, i)) => {
-                            why.push_str(&format!(" 回到 {old} 了。"));
+                            why.push_str(&if h.en() { format!(" Back on {old}.") } else { format!(" 回到 {old} 了。") });
                             println!("{DIM}回到「{old}」：{i}{RESET}");
                         }
                         None => h.offline(),
@@ -1553,7 +1568,7 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
         "/ps" => print_ps(),
         "/body" => body_command(""),
         s if s.starts_with("/body ") => body_command(&s["/body ".len()..]),
-        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 busybox，exit 回来。进出都写日志，里面打了什么不写。
+        // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 sh，exit 回来。进出都写日志，里面打了什么不写。
         "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
         "/sh" => {
             let log = |summary: String| eprintln!("[shell] {user} {summary}");

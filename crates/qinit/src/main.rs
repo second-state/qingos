@@ -12,7 +12,7 @@
 //! 8. 把 init 和运行时说的话按天存在状态盘上，留三十天（daylog.rs）
 //!
 //! 没有 shell，没有服务列表，没有运行级别。整台机器上就是它和运行时。
-//! 开发者模式下多挂一个开发盘（静态编的 busybox 这些），串口上 `/sh` 用它（docs/adr/0010）。
+//! 开发者模式下多挂一个开发盘（静态编的命令行程序），串口上 `/sh` 用它（docs/adr/0010）。
 
 mod daylog;
 
@@ -89,7 +89,7 @@ fn main() {
         uptime().unwrap_or_else(|| t0.elapsed().as_secs_f64())
     ));
 
-    // 这次启动算不算成功：运行时跑满 20 秒没退就算。systemd-boot 的试次数计数靠这个清零，
+    // 这次启动算不算成功：运行时跑满 20 秒没退就算；新装的槽还要取到发布清单（ADR 0069）。systemd-boot 的试次数计数靠这个清零，
     // 升级坏了就会在三次之后退回上一个槽（见 image/board/unoq/README.md 的 OTA 一节）。
     // 看的是同一个运行时进程连着跑了 20 秒：起来就崩、两秒一重起的不算（2026-12-02 板子上没 key 时一直重起，却记了成功）。
     std::thread::spawn(|| {
@@ -104,8 +104,25 @@ fn main() {
                 break;
             }
         }
+        // 升级以后第一次起的新槽还要取到发布清单（ADR 0069）：跑得起来但连不上升级服务器的版本，以后再也收不到修复。
+        // 等不到就一直不记，重启三次退回旧槽。设备不重启就一直跑着，不会因为家里断网自己退回。
+        use qbootenv::probation::{verdict, Verdict, FILE, REACHED};
+        let slot = current_slot();
+        match verdict(Path::new(FILE), &slot) {
+            Verdict::Wait => {
+                say(&format!("新装的槽 {slot}：取到发布清单才记启动成功"));
+                while !Path::new(REACHED).exists() {
+                    sleep(Duration::from_secs(5));
+                }
+                say(&format!("新装的槽 {slot} 取到了发布清单"));
+            }
+            Verdict::RolledBack(new) => say(&format!("新装的槽 {new} 没站住，退回了槽 {slot}")),
+            Verdict::Normal => {}
+        }
         ensure_esp();
         bless_boot();
+        // 记过了，或者退回了：以后照常。
+        let _ = fs::remove_file(FILE);
     });
     // 试装时没有串口线也没有状态盘：把日志抄到启动分区上，回出厂系统后 adb 能读。
     if trial() {
@@ -454,7 +471,7 @@ fn dev_mode() -> bool {
     on
 }
 
-/// 开发盘：静态编的 busybox、strace，只给人调试用。状态盘上的优先，其次启动分区上的。
+/// 开发盘：静态编的命令行程序和 strace，只给人调试用。状态盘上的优先，其次启动分区上的。
 fn mount_dev_disk() {
     let _ = fs::create_dir_all(DEV_DIR);
     for image in [Path::new("/var/qing/qing-dev.squashfs"), Path::new("/boot/efi/qing/qing-dev.squashfs")] {
@@ -866,7 +883,7 @@ fn is_fat(dev: &str) -> bool {
 
 /// 这次启动算成功：把这个槽的试次数清掉，它就不会被退回。哪个槽在 /proc/cmdline 的 qing.slot 里。
 /// - systemd-boot：启动项叫 `qing-a+3.conf` 的，每试一次改一次名（`qing-a+2-1.conf`……），改回 `qing-a.conf` 就不再倒数。
-/// - U-Boot：`uboot.env` 里 `BOOT_<槽>_LEFT` 改回 3（boot.scr 每次开机减一）。
+/// - U-Boot：环境里 `BOOT_<槽>_LEFT` 改回 3（boot.scr 每次开机减一）。
 fn bless_boot() {
     // 试装（install.sh --try）：不记成功，计数照样往下数，下次开机自己回出厂系统。没有串口线时靠它。
     if trial() {
@@ -938,26 +955,29 @@ fn write_synced(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     fs::rename(&tmp, path)
 }
 
-/// U-Boot 的板子：只改 boot.scr 已经存过的那份 uboot.env（qbootenv 说了为什么不从头写）。
+/// U-Boot 的板子：只改 boot.scr 已经存过的那份环境（qbootenv 说了为什么不从头写）。
+/// rg34xxsp 是启动分区上的 uboot.env；cubiea7z 是分区外的两份（qbootenv::raw），不用把启动分区换成可写。
 fn bless_uboot(slot: &str) {
-    let path = Path::new(ESP_DIR).join("uboot.env");
-    let mut env = match qbootenv::read(&path) {
+    let store = qbootenv::Store::find(Path::new(ESP_DIR));
+    let mut env = match store.read() {
         Ok(Ok(env)) => env,
-        Ok(Err(e)) => return say(&format!("记不下“启动成功”：{e}")),
-        Err(e) => return say(&format!("记不下“启动成功”：读不了 {}：{e}", path.display())),
+        Ok(Err(e)) => return say(&format!("记不下“启动成功”：{store}：{e}")),
+        Err(e) => return say(&format!("记不下“启动成功”：读不了 {store}：{e}")),
     };
     let before = env.left(slot);
     if !env.bless(slot) {
         return;
     }
-    if !esp_writable(true) {
+    if store.on_esp() && !esp_writable(true) {
         return;
     }
-    match qbootenv::write(&path, &env) {
+    match store.write(&env) {
         Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
         Err(e) => say(&format!("记不下“启动成功”：{e}")),
     }
-    esp_writable(false);
+    if store.on_esp() {
+        esp_writable(false);
+    }
 }
 
 fn bless_systemd_boot(slot: &str) {

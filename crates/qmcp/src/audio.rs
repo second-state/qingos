@@ -115,6 +115,13 @@ impl AudioProcess {
         if cfg.barge {
             args.push("--barge".into());
         }
+        // 开始听的声音（ADR 0073）：app 上次交的那段。读不了就用系统的叮。
+        if let Some(data) = &cfg.listen_wav {
+            match sound_file(&qcore::card::Sound { mime: "audio/wav".into(), data: data.clone() }) {
+                Ok(p) => args.extend(["--listen-sound".into(), p.display().to_string()]),
+                Err(e) => eprintln!("[audio] 开始听的声音用不了：{e}"),
+            }
+        }
         // 唤醒词（ADR 0071）：词和写法都是产品配置给的，这里只传过去。
         let wake = cfg.wake.as_ref().filter(|w| !w.tokens.trim().is_empty());
         if let Some(w) = wake {
@@ -281,6 +288,8 @@ impl AudioProcess {
                 // 系统合成的声音：音频进程收到 play 就读进内存，留最近一些文件就够，旧的删。
                 // 一句边收边放切成好几段，一下来好几段时音频进程还没读，留少了会删掉它没读的。
                 let mut played: std::collections::VecDeque<std::path::PathBuf> = Default::default();
+                // 换开始听的声音时写的文件。
+                let mut listen_file: Option<std::path::PathBuf> = None;
                 loop {
                     let cmd = match rx.recv().await {
                         Ok(Event::Speech(s)) => match sound_file(&s) {
@@ -294,6 +303,20 @@ impl AudioProcess {
                             }
                             Err(e) => {
                                 eprintln!("[audio] 合成的声音放不了：{e}");
+                                continue;
+                            }
+                        },
+                        // 换开始听的声音（ADR 0073）：音频进程收到就读进内存，文件留着也没用。None 是换回叮。
+                        Ok(Event::ListenSound(s)) => match s.map(|s| sound_file(&s)).transpose() {
+                            Ok(p) => {
+                                // 上一回的文件音频进程早读过了：删掉。
+                                if let Some(old) = std::mem::replace(&mut listen_file, p.clone()) {
+                                    let _ = std::fs::remove_file(old);
+                                }
+                                json!({ "cmd": "listen_sound", "wav": p })
+                            }
+                            Err(e) => {
+                                eprintln!("[audio] 开始听的声音用不了：{e}");
                                 continue;
                             }
                         },

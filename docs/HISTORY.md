@@ -2032,3 +2032,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 静音时不认：按 C 静音现在也走 `Event::Mute`，运行时转成音频进程的 `spot` 命令。屏上的静音跟着变。
 - 验了：cargo test（加了 `crates/qaudio/tests/wake.rs`，要真模型）、clippy、boundary-lint、demo-day、QEMU 里 `image/wake-test.sh`。
   language-lint 报的 184 处是以前就有的。没验：板子、真麦克风、误唤醒的次数。
+
+## 2026-12-08 看了两款等宽字体，不引入
+
+- dragon 问 OpenMono 和 Maple Mono 要不要引入。两款都是 OFL 1.1，能带进镜像。都不引入：等宽的字已经有 JetBrains Mono。
+  OpenMono（Anomaly 做，基于 Iosevka）只有拉丁、希腊、西里尔、亚美尼亚字母，没有汉字。裁到拉丁字符一款 120 KB。没有 hinting。
+  OpenMono Nerd 的 ASCII 字形和 OpenMono 一样，多了一万多个图标，图标各有自己的协议。
+  Maple Mono 只有 CN 版有汉字（v7 取自 Resource Han Rounded，圆体），汉字两个字母宽，一个字重约 8 MB。
+- QEMU 里出了四份镜像比过：默认主题、主题写 `font_number = "mono"` 再分别放 JetBrains Mono、OpenMono、OpenMono Nerd。图没进仓库。
+- 发现默认主题里等宽的字由主题的数字字体画，默认是 Inter Display（ADR 0017 定的），JetBrains Mono 不进默认的镜像。
+  四处注释还写着数字用 JetBrains Mono，改了。`image/get-fonts.sh` 的 `curl` 加了 `-f`：以前下载出错时把错误页存成字体文件，到 pick-fonts.py 才停，看不出原因。
+- 这个会话的代理挡 `github.com/<仓库>/raw/` 的链接，思源黑体拉不下来。换成 raw.githubusercontent.com 能拉。脚本没改。
+- 验了：cargo test、clippy、boundary-lint、demo-day。language-lint 报的 184 处是以前就有的。

@@ -1357,7 +1357,7 @@ impl Default for BodyCfg {
 #[serde(default)]
 pub struct SenseCfg {
     pub command: String,
-    /// 摄像头的设备，比如 "/dev/video0"。读摄像头还没做（ADR 0066「还没做」）。
+    /// 摄像头的视频设备，比如 "/dev/video0"。感知进程从它往回找到传感器，设好整条管线（ADR 0074）。
     pub camera: Option<String>,
     /// 不读摄像头，自己编一张脸来来去去：开发机和 QEMU 里验这条路用。
     pub fake: bool,

@@ -1,0 +1,71 @@
+From 86df66e88878f8adc344934e3a58b91a217ade76 Mon Sep 17 00:00:00 2001
+From: Dave Stevenson <dave.stevenson@raspberrypi.com>
+Date: Thu, 29 Oct 2026 14:18:29 +0000
+Subject: [PATCH 74/88] media: sony-starvis2: Put module into standby after
+ identify
+
+The module has to be brought out of standby in order to read
+some of the identification registers. Whilst it would be
+powered down via pm_runtime, should that be disabled it would
+be left in streaming mode.
+
+Restore standby mode after identify.
+
+Signed-off-by: Dave Stevenson <dave.stevenson@raspberrypi.com>
+---
+ drivers/media/i2c/sony-starvis2.c | 15 ++++++++++-----
+ 1 file changed, 10 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/i2c/sony-starvis2.c b/drivers/media/i2c/sony-starvis2.c
+index a6ae6634e0..ccfccd31be 100644
+--- a/drivers/media/i2c/sony-starvis2.c
++++ b/drivers/media/i2c/sony-starvis2.c
+@@ -1161,7 +1161,8 @@ static int starvis2_identify_model(struct starvis2 *starvis2)
+ 	 * This sensor's ID registers become accessible 80ms after coming out
+ 	 * of STANDBY mode.
+ 	 */
+-	cci_write(starvis2->cci, STARVIS2_REG_MODE_SELECT, 0, &ret);
++	cci_write(starvis2->cci, STARVIS2_REG_MODE_SELECT,
++		  STARVIS2_MODE_STREAMING, &ret);
+ 	fsleep(STARVIS2_MODULE_ID_DELAY);
+ 
+ 	cci_read(starvis2->cci, variant->id_reg, &val, &ret);
+@@ -1169,14 +1170,15 @@ static int starvis2_identify_model(struct starvis2 *starvis2)
+ 	if (ret) {
+ 		dev_err(&client->dev,
+ 			"I2C transaction failed ret = %d\n", ret);
+-		return ret;
++		goto err_standby;
+ 	}
+ 
+ 	val &= variant->id_mask;
+ 	if (val != variant->id_value) {
+ 		dev_err(&client->dev, "Chip ID mismatch: %x!=%llx\n",
+ 			variant->id_value, val);
+-		return -ENXIO;
++		ret = -ENXIO;
++		goto err_standby;
+ 	}
+ 
+ 	cci_read(starvis2->cci, STARVIS2_REG_MONOCHROME, &val, &ret);
+@@ -1184,7 +1186,7 @@ static int starvis2_identify_model(struct starvis2 *starvis2)
+ 	if (ret) {
+ 		dev_err(&client->dev,
+ 			"I2C transaction failed ret = %d\n", ret);
+-		return ret;
++		goto err_standby;
+ 	}
+ 
+ 	detected = val & STARVIS2_TYPE;
+@@ -1206,7 +1208,10 @@ static int starvis2_identify_model(struct starvis2 *starvis2)
+ 	}
+ 	starvis2->variant = starvis2->info->variant;
+ 
+-	return 0;
++err_standby:
++	cci_write(starvis2->cci, STARVIS2_REG_MODE_SELECT,
++		  STARVIS2_MODE_STANDBY, NULL);
++	return ret;
+ }
+ 
+ static const struct v4l2_subdev_video_ops starvis2_video_ops = {

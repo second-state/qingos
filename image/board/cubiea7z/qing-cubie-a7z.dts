@@ -238,3 +238,158 @@
 		clock-names = "hosc", "losc";
 	};
 };
+
+/*
+ * 摄像头（ADR 0074）：J5（CSI-R，31 针）上的 IMX662 模组，2 条 lane 进 MIPI1，只出 RAW12，不用 ISP。
+ * 接法：模组 → 头板 → Radxa AC008 排线 → J5。I²C 是 TWI3（PE3、PE4），头板转成 1.8 V。
+ * 模组板上自己有 24 MHz 晶振，主板不给 MCLK。AC008 不接复位脚。
+ * 模组第 11 脚（树莓派的 CAM_GPIO，开模组上的电源）接 J5 的待机脚 PE8，高电平开。
+ * PE8 是 J5 的 23 脚（A7Z V1.11 原理图第 7、10 页的 MCSI-STBY-R），板上有 100 k 上拉：驱动起来以前模组开着。
+ * TWI3 在板上有 2.2 k 上拉。
+ * 隐私开关断开时头板切断模组的电和这三条线：传感器驱动这时照样注册（补丁 0088），每次开流重写寄存器。
+ * D-PHY、MIPI1、CSI 的节点照 tcmichals 在 A7Z 上验过的写法（补丁 0085 到 0087 的出处），上游有了以后删。
+ * CSI 的地址和中断对过厂商设备树：解析器 1 在 0x05821000，DMA 0 在 0x05830000，DMA 0 的中断是 SPI 117。
+ */
+/ {
+	/* 模组板上的晶振。驱动只读它的频率，不开关它。 */
+	cam_xclk: clock-imx662 {
+		compatible = "fixed-clock";
+		#clock-cells = <0>;
+		clock-frequency = <24000000>;
+	};
+
+	/*
+	 * 模组的电：PE8 开模组板上的 LDO。驱动不用传感器时关掉它，省电，传感器的寄存器跟着丢。
+	 * 三路电（模拟、数字、接口）都在模组板上，用同一个开关。等 30 ms 让 LDO 和晶振稳住。
+	 */
+	reg_cam: regulator-cam {
+		compatible = "regulator-fixed";
+		regulator-name = "cam-power";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		gpios = <&pio 4 8 GPIO_ACTIVE_HIGH>; /* PE8 */
+		enable-active-high;
+		startup-delay-us = <30000>;
+	};
+};
+
+&pio {
+	i2c3_pe_pins: i2c3-pe-pins {
+		pins = "PE3", "PE4";
+		function = "twi3";
+		allwinner,pinmux = <2>;
+		bias-pull-up;
+	};
+
+	/* MCSIB 的 10 个脚（4 条 lane 加时钟），厂商设备树都复用了。AC008 只接前两条 lane。 */
+	mcsib_pins: mcsib-pins {
+		pins = "PK10", "PK11", "PK12", "PK13", "PK14",
+		       "PK15", "PK16", "PK17", "PK18", "PK19";
+		function = "mcsib";
+		allwinner,pinmux = <2>;
+		drive-strength = <10>;
+	};
+};
+
+&i2c3 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c3_pe_pins>;
+	status = "okay";
+
+	/* IMX662-AAQR（彩色）。写死型号：隐私开关断开时读不到 ID，驱动按这里的型号注册。 */
+	camera@1a {
+		compatible = "sony,imx662-aaqr";
+		reg = <0x1a>;
+		clocks = <&cam_xclk>;
+		avdd-supply = <&reg_cam>;
+		dvdd-supply = <&reg_cam>;
+		ovdd-supply = <&reg_cam>;
+
+		port {
+			imx662_out: endpoint {
+				remote-endpoint = <&mipi1_in_imx662>;
+				data-lanes = <1 2>;
+				/* 每条 lane 594 Mbit/s，1080p 约 33 帧。先用最低的一档，D-PHY 稳了再往上。 */
+				link-frequencies = /bits/ 64 <297000000>;
+			};
+		};
+	};
+};
+
+&{/soc@0} {
+	dphy1: phy@5810200 {
+		compatible = "allwinner,sun60i-a733-mipi-dphy",
+			     "allwinner,sun55i-a523-mipi-dphy";
+		reg = <0x05810200 0x100>,
+		      <0x05810000 0x100>;
+		reg-names = "phy", "combo-top";
+		#phy-cells = <0>;
+		power-domains = <&pck600 PD_VI>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&mcsib_pins>;
+	};
+
+	mipi1: csi@5811400 {
+		compatible = "allwinner,sun60i-a733-mipi-csi2",
+			     "allwinner,sun55i-a523-mipi-csi2";
+		reg = <0x05811400 0x400>;
+		phys = <&dphy1>;
+		phy-names = "dphy";
+		power-domains = <&pck600 PD_VI>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				mipi1_in_imx662: endpoint {
+					remote-endpoint = <&imx662_out>;
+					data-lanes = <1 2>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				mipi1_out_csi: endpoint {
+					remote-endpoint = <&csi_in_mipi1>;
+				};
+			};
+		};
+	};
+
+	csi: csi@5800800 {
+		compatible = "allwinner,sun60i-a733-csi",
+			     "allwinner,sun55i-a523-csi";
+		reg = <0x05800800 0x200>,
+		      <0x05821000 0x1000>,
+		      <0x05830000 0x1000>,
+		      <0x05800000 0x800>;
+		reg-names = "top", "parser", "dma", "ccu";
+		interrupts = <GIC_SPI 117 IRQ_TYPE_LEVEL_HIGH 0>;
+		power-domains = <&pck600 PD_VI>;
+		clocks = <&ccu CLK_BUS_CSI>,
+			 <&ccu CLK_CSI>,
+			 <&ccu CLK_MBUS_CSI>;
+		clock-names = "bus", "top", "mbus";
+		assigned-clocks = <&ccu CLK_CSI>;
+		assigned-clock-parents = <&ccu CLK_PLL_PERIPH0_600M>;
+		assigned-clock-rates = <600000000>;
+		resets = <&ccu RST_BUS_CSI>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@1 {
+				reg = <1>;
+
+				csi_in_mipi1: endpoint {
+					remote-endpoint = <&mipi1_out_csi>;
+				};
+			};
+		};
+	};
+};

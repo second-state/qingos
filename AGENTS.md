@@ -89,6 +89,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`），Long Mini 真板子上验过。板子 rg34xxsp 和 x86 的内核没加。
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
+  评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。

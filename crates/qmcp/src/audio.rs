@@ -130,6 +130,10 @@ impl AudioProcess {
                 args.extend(["--wake-threshold".into(), t.to_string()]);
             }
         }
+        // 断网时在本机认话（ADR 0078）。
+        if let Some(o) = &cfg.offline {
+            args.extend(["--offline-model".into(), o.model.clone()]);
+        }
         // 通话的帧（docs/adr/0019）：一对 socket，那头在它的 fd 3。
         let call_fd = crate::call::audio_socket().context("建不了通话的 socket")?;
         args.push("--call-fd".into());
@@ -140,7 +144,8 @@ impl AudioProcess {
             args,
             uid: cfg.uid,
             // 唤醒词的模型和推理库在 Linux 上约 30 MB，载入时最高 40 MB（docs/research/wake-word-2026-12-06.md）。
-            memory_mb: cfg.memory_mb + if wake.is_some() { 64 } else { 0 },
+            // 本机识别的模型常驻约 60 MB，载入时最高约 140 MB（ADR 0078）。
+            memory_mb: cfg.memory_mb + if wake.is_some() { 64 } else { 0 } + if cfg.offline.is_some() { 192 } else { 0 },
             network: false,
             // 断句的门限：开发机上调声卡时用。别的环境变量不传（isolate.rs）。
             extra_env: std::env::var("QING_VAD_THRESHOLD").map(|v| vec![("QING_VAD_THRESHOLD".to_string(), v)]).unwrap_or_default(),
@@ -207,6 +212,14 @@ impl AudioProcess {
                         Some("wake") => {
                             eprintln!("[audio] 认到唤醒词「{}」", v["word"].as_str().unwrap_or(""));
                             bus.emit(Event::Wake("唤醒词".into()));
+                        }
+                        // 本机认完了一句（ADR 0078）。
+                        Some("recognized") => {
+                            let wav = v["wav"].as_str().unwrap_or("").to_string();
+                            if let Some(e) = v["error"].as_str() {
+                                eprintln!("[audio] 本机没认成：{e}");
+                            }
+                            bus.emit(Event::Recognized { wav, text: v["text"].as_str().map(str::to_string) });
                         }
                         // 一句话的录音：交给运行时去识别。
                         Some("recorded") => {
@@ -356,6 +369,7 @@ impl AudioProcess {
                         Ok(Event::Sleep) => json!({ "cmd": "sleep" }),
                         Ok(Event::Hush) => json!({ "cmd": "hush" }),
                         Ok(Event::Words(list)) => json!({ "cmd": "words", "list": list }),
+                        Ok(Event::Recognize { wav }) => json!({ "cmd": "recognize", "wav": wav }),
                         Ok(Event::Quit) | Err(RecvError::Closed) => json!({ "cmd": "quit" }),
                         _ => continue,
                     };

@@ -7,6 +7,7 @@
 //!
 //! - [`fbank`]：声音的特征，照 kaldi 的做法。
 
+pub mod asr;
 pub mod fbank;
 mod graph;
 

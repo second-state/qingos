@@ -8,6 +8,7 @@
 //!   {"event":"word","text":"坐下"}                                    认命令词的芯片认出的一个词（ADR 0024；芯片还没接上）
 //!   {"event":"hearing","pcm":"<base64>"}                              正在说的这句的一小段（16 kHz 单声道 16 位小端），都在 recorded 前面
 //!   {"event":"recorded","wav":"/tmp/.../heard-001.wav","secs":2.1}   一句话的录音，识别归运行时
+//!   {"event":"recognized","wav":"/tmp/.../heard-001.wav","text":"开灯"}  在本机认完了一句（给了 --offline-model；不成是 "error"）
 //!   {"event":"sleep"}
 //!   {"event":"barge"}                                                 设备在说话时人开口了（开了 --barge）：在放的已经停了，这句在听
 //!   {"event":"wake","word":"小糯小糯"}                                  认到唤醒词了（给了 --wake-model）：在放的已经停了，叮过了，在听
@@ -36,6 +37,7 @@
 //!   {"cmd":"hangup","id":9}                  挂断
 //!   {"cmd":"mute","on":true}                 通话时静音：只停麦克风（发全零的帧），对方的声音照放
 //!   {"cmd":"hush"}                           闭嘴
+//!   {"cmd":"recognize","wav":"/tmp/.../heard-001.wav"}   在本机认这段录音（ADR 0078）：运行时连不上识别的后端时用
 //!   {"cmd":"spot","on":false}                认不认唤醒词。静音时运行时说 false
 //!   {"cmd":"listen_sound","wav":"..."}       换开始听的声音（ADR 0073）：app 交的一段，最长 1.5 秒。wav 是 null 换回叮
 //!   {"cmd":"words","list":["全部停下","坐下"]}   命令词表：交给认命令词的芯片（ADR 0024；芯片还没接上，先只记日志）
@@ -100,6 +102,7 @@ struct Args {
     wake_word: String,
     wake_tokens: String,
     wake_threshold: f32,
+    offline_model: Option<PathBuf>,
     /// 开始听的声音（ADR 0073）：app 交的一段 WAV。没给是叮。
     listen_sound: Option<PathBuf>,
 }
@@ -124,6 +127,7 @@ fn parse_args() -> Args {
         wake_word: String::new(),
         wake_tokens: String::new(),
         wake_threshold: 0.25,
+        offline_model: None,
         listen_sound: None,
     };
     let mut it = std::env::args().skip(1);
@@ -147,6 +151,7 @@ fn parse_args() -> Args {
             "--wake-word" => a.wake_word = it.next().unwrap_or_default(),
             "--wake-tokens" => a.wake_tokens = it.next().unwrap_or_default(),
             "--listen-sound" => a.listen_sound = it.next().map(PathBuf::from),
+            "--offline-model" => a.offline_model = it.next().map(PathBuf::from),
             "--wake-threshold" => a.wake_threshold = it.next().and_then(|v| v.parse().ok()).unwrap_or(0.25),
             "-h" | "--help" => {
                 println!("qaudio [--alsa auto|card,dev] [--capture card,dev] [--mixer 名字=值]... [--capture-mixer 名字=值]... [--threshold 0..1] [--gain-db dB] [--silence-secs 秒] [--volume 0..100] [--wav FILE] [--out-dir DIR] [--realtime] [--call-fd N] [--barge] [--wake-model DIR --wake-word 名字 --wake-tokens \"x iǎo n uò\" [--wake-threshold 0..1]] [--listen-sound FILE]");
@@ -342,6 +347,8 @@ fn main() -> Result<()> {
         let word = qaudio::wake::Word { name: args.wake_word.clone(), tokens: args.wake_tokens.clone(), threshold: args.wake_threshold };
         Spotting::start(dir, word, matches!(mic, Mic::File { realtime: false, .. }))
     });
+    // 断网时在本机认话的模型（ADR 0078）：第一次用到才载入，载入以后留着。
+    let offline: std::sync::Arc<std::sync::Mutex<Option<qaudio::wake::asr::Recognizer>>> = Default::default();
     let mut eof_sent = false;
 
     loop {
@@ -386,6 +393,34 @@ fn main() -> Result<()> {
                 }
                 Some("hush") => speaker.hush(),
                 Some("listen_sound") => listen = listen_sound_or_tone(cmd["wav"].as_str().map(std::path::Path::new)),
+                // 运行时连不上识别的后端：在本机认这句的录音。在另一个线程里认，不挡收音和放音。
+                Some("recognize") => {
+                    let wav = cmd["wav"].as_str().unwrap_or("").to_string();
+                    match args.offline_model.clone() {
+                        None => emit(json!({ "event": "recognized", "wav": wav, "error": "没有本机的识别模型" })),
+                        Some(dir) => {
+                            let offline = offline.clone();
+                            std::thread::spawn(move || {
+                                let mut rec = offline.lock().unwrap();
+                                let t0 = Instant::now();
+                                let text = (|| {
+                                    if rec.is_none() {
+                                        *rec = Some(qaudio::wake::asr::Recognizer::load(&dir)?);
+                                        eprintln!("[audio] 本机的识别模型载入了，{:.1} 秒", t0.elapsed().as_secs_f32());
+                                    }
+                                    qaudio::wake::asr::recognize_file(rec.as_mut().expect("刚载入"), std::path::Path::new(&wav))
+                                })();
+                                match text {
+                                    Ok(text) => {
+                                        eprintln!("[audio] 本机认了一句，{:.1} 秒", t0.elapsed().as_secs_f32());
+                                        emit(json!({ "event": "recognized", "wav": wav, "text": text }))
+                                    }
+                                    Err(e) => emit(json!({ "event": "recognized", "wav": wav, "error": format!("{e:#}") })),
+                                }
+                            });
+                        }
+                    }
+                }
                 Some("spot") => {
                     if let Some(sp) = spotting.as_mut() {
                         sp.on = cmd["on"].as_bool().unwrap_or(true);

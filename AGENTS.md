@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-12-06）
+## 现在到哪了（2026-12-08）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -90,6 +90,12 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
+  12-08 加了四样（dragon 拿人来对照系统，缺的）：
+  - 经历（ADR 0075）：系统记下有人走近、走开、和设备说话，留 7 天。agent 包写 `[memory] experience = true` 才记。感知信号照旧不进大脑。
+  - 记忆的真删和整理（ADR 0076）：忘掉的留 30 天再删，所有产品都做。agent 包写 `[memory] tidy = true`，每天没人用时整理一次。
+  - 内部信号（ADR 0077）：电量低了、很久没人用。配置 `[inner]`，app 和人格订阅 `inner`。
+  - 断网时在本机认话（ADR 0078）：产品配置写 `[audio.offline]`。开发机上用真模型验过；**镜像还不带模型，没在 QEMU 里验**。
+  这四样都没上板，整理没用真模型跑过。等 dragon 定：糯糯的「有没有脸」要不要变成 `Near`（ADR 0075「代价」）。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。

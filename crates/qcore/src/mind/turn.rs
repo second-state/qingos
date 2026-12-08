@@ -137,7 +137,7 @@ impl Mind {
                 self.say(
                     rec,
                     if offline {
-                        "连不上模型，可能是网断了。".to_string()
+                        crate::runtime::MODEL_OFFLINE.to_string()
                     } else if full {
                         "前面说的太长了，这次没问成。你再说一遍。".to_string()
                     } else {

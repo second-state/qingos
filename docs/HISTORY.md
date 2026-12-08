@@ -2133,3 +2133,27 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   假模型下 34 条里有 20 条不过，说明判定判得出错。
 - 要知道的：现在的用例真模型全过，所以它只看得出改坏了，分不出两个模型谁好。难的用例要从真设备的记录里来。
 - 没管的：工作区的越界（开发机上不隔离）、语音、屏。没改 Rust 代码，所以没跑 cargo test 和 demo-day；两个 lint 过了（language-lint 没有新加的）。
+
+## 2026-12-08 拿人来对照系统，补四样：经历、整理记忆、内部信号、断网时认话
+
+- 起因：dragon 问系统像不像一个人、还缺什么。我说缺四样，dragon 要都做。读了代码才发现我说的有三处不准：
+  断网时本来就会说「没连上网」，本地命令也做得了，缺的是听不懂话；走表和有人走近本来就能引出回合，缺的是内部信号；
+  感知进记忆和 ADR 0070 第 2 条冲突，所以只记本来就进大脑的事。
+- 经历（ADR 0075）：`experiences` 表，运行时写（`crates/qcore/src/experience.rs`），话是固定的三句，模型不写。留 7 天。
+  agent 包 `[memory] experience = true` 才记，最近一天的进系统 agent 的回合上下文。控制台的隐私里能看、能清掉。
+- 真删（ADR 0076）：忘掉的、被取代的、过期的记忆原来一直在盘上，现在留 30 天再删（`Store::sweep`，新的一列 `gone_at`）。跟着走表每天一次。
+- 整理（ADR 0076）：agent 包 `[memory] tidy = true`。凌晨 3 点以后、30 分钟没人用，系统 agent 跑一个回合（`prompts/tidy.md`）。
+  守门人新的一档 `Origin::Tidy`：只能用记忆的三个能力，不放卡、不说话。
+- 内部信号（ADR 0077）：`Event::Inner`，`battery` 和 `alone`，只在变的时候发。配置 `[inner]`。app 和人格的 `events` 能写 `inner`。
+- 断网时在本机认话（ADR 0078）：音频进程用 tract 跑 sherpa-onnx 的 14M 中文模型（`crates/qaudio/src/wake/asr.rs`），
+  运行时连不上识别的后端时让它认这句的录音。产品配置 `[audio.offline]`。同一段录音认出的字和 sherpa-onnx 一样。
+  模型先由一个子 agent 试通，我再接进音频进程和运行时。
+- agent 包的宿主接口升到 2026-12-08。
+- 验了：cargo test（去掉 qinit、qmotion，Mac 上编不了）、clippy、boundary-lint、language-lint（没有新加的）、demo-day；
+  真模型跑了 `crates/qaudio/tests/offline.rs`。
+- 没验：QEMU、板子；整理没用真模型跑过；内部信号没有 app 收过；运行时到音频进程中间那一段（qmcp 的 `audio.rs`）只编过。
+  镜像还不带识别的模型。
+- 坑：这台 Mac 的 `sha256sum` 不认 `-c --status`，`image/get-wake-model.sh` 在这里会报校验不对（模型已经在就不走到那一步）。
+  新的 `image/get-listen-model.sh` 自己比散列。wake 那个脚本没改。
+- 坑：磁盘满过两次（926 GB 只剩不到 200 MB），cargo 报 `No space left on device`。删了这个 worktree 里的
+  `image/out/linux-unoq`（6.3 GB，板子 unoq 的内核树，能重新取）和草稿目录里的旧构建。

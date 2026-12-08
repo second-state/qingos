@@ -1,0 +1,1040 @@
+From 0e3255c7036d755e89476ac7969642e5bd14d7a1 Mon Sep 17 00:00:00 2001
+From: dragon <dragon@localhost>
+Date: Mon, 7 Dec 2026 11:23:42 +0000
+Subject: [PATCH 87/88] media: sun6i-csi: Add A523/A733 RAW capture backend
+
+Move the hardware access behind hw_ops and add an A523/A733 backend.
+It routes parser -> ISP bypass -> DMA and captures RAW Bayer only.
+The ISP is not used.
+---
+ .../media/platform/sunxi/sun6i-csi/Makefile   |   3 +-
+ .../sunxi/sun6i-csi/sun55i_a523_csi.c         | 583 ++++++++++++++++++
+ .../platform/sunxi/sun6i-csi/sun6i_csi.c      | 100 ++-
+ .../platform/sunxi/sun6i-csi/sun6i_csi.h      |  33 +-
+ .../sunxi/sun6i-csi/sun6i_csi_bridge.c        |  36 +-
+ .../sunxi/sun6i-csi/sun6i_csi_bridge.h        |  10 +
+ .../sunxi/sun6i-csi/sun6i_csi_capture.c       |   7 +-
+ .../sunxi/sun6i-csi/sun6i_csi_capture.h       |   2 +
+ 8 files changed, 731 insertions(+), 43 deletions(-)
+ create mode 100644 drivers/media/platform/sunxi/sun6i-csi/sun55i_a523_csi.c
+
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/Makefile b/drivers/media/platform/sunxi/sun6i-csi/Makefile
+index 87e7a71514..fb85bd82b2 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/Makefile
++++ b/drivers/media/platform/sunxi/sun6i-csi/Makefile
+@@ -1,4 +1,5 @@
+ # SPDX-License-Identifier: GPL-2.0-only
+-sun6i-csi-y += sun6i_csi.o sun6i_csi_bridge.o sun6i_csi_capture.o
++sun6i-csi-y += sun6i_csi.o sun6i_csi_bridge.o sun6i_csi_capture.o \
++		sun55i_a523_csi.o
+ 
+ obj-$(CONFIG_VIDEO_SUN6I_CSI) += sun6i-csi.o
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun55i_a523_csi.c b/drivers/media/platform/sunxi/sun6i-csi/sun55i_a523_csi.c
+new file mode 100644
+index 0000000000..064dc10d0b
+--- /dev/null
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun55i_a523_csi.c
+@@ -0,0 +1,583 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Allwinner A523/A733 CSI capture backend (RAW only)
++ *
++ * The A523 and A733 camera blocks (CSIC) differ from the A31 CSI: the
++ * capture path is split into a parser, a top-level router, and a DMA
++ * engine (BK), with their own clock gates in a CSIC-internal CCU. This
++ * backend only implements RAW Bayer capture: parser -> ISP bypass channel
++ * -> VIPP bypass -> DMA. The hardware ISP is not used.
++ *
++ * Register layout from the Allwinner A733 User Manual and the vendor VIN
++ * driver (GPL-2.0). Based on the A523/A733 bring-up by Tim Michals
++ * <tcmichals@gmail.com>, which ran on Radxa Cubie A7A and A7Z silicon.
++ */
++
++#include <linux/atomic.h>
++#include <linux/clk.h>
++#include <linux/delay.h>
++#include <linux/interrupt.h>
++#include <linux/io.h>
++#include <linux/reset.h>
++
++#include <media/videobuf2-dma-contig.h>
++
++#include "sun6i_csi.h"
++#include "sun6i_csi_bridge.h"
++#include "sun6i_csi_capture.h"
++
++/* CSIC CCU (shared by all CSI instances) */
++
++#define SUN55I_A523_CSI_CCU_MODE			0x000
++#define SUN55I_A523_CSI_CCU_MCSI_CLK_MODE		BIT(0)
++#define SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE		BIT(1)
++#define SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE		BIT(31)
++
++#define SUN55I_A523_CSI_CCU_PARSER_CLK_EN		0x004
++#define SUN55I_A523_CSI_CCU_MCSI_PARSER0_CLK_EN		BIT(0)
++#define SUN55I_A523_CSI_CCU_MCSI_PARSER1_CLK_EN		BIT(1)
++#define SUN55I_A523_CSI_CCU_MCSI_COMBO0_CLK_EN		BIT(8)
++#define SUN55I_A523_CSI_CCU_MCSI_COMBO1_CLK_EN		BIT(9)
++#define SUN55I_A523_CSI_CCU_MCSI_MIPI0_CLK_EN		BIT(16)
++#define SUN55I_A523_CSI_CCU_MCSI_MIPI1_CLK_EN		BIT(17)
++#define SUN55I_A523_CSI_CCU_PARSER_ALL \
++	(SUN55I_A523_CSI_CCU_MCSI_PARSER0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_PARSER1_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_COMBO0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_COMBO1_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_MIPI0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_MIPI1_CLK_EN)
++
++#define SUN55I_A523_CSI_CCU_ISP_CLK_EN			0x008
++#define SUN55I_A523_CSI_CCU_MISP0_CLK_EN		BIT(0)
++#define SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN		BIT(4)
++#define SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN	BIT(12)
++#define SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN	BIT(16)
++#define SUN55I_A523_CSI_CCU_MISP_BRIDGE_GATING_DISABLE	BIT(20)
++#define SUN55I_A523_CSI_CCU_ISP_ALL \
++	(SUN55I_A523_CSI_CCU_MISP0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MISP0_BRIDGE_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MISP0_F2S0_BRIDGE_CH_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MISP0_S2F0_BRIDGE_CH_CLK_EN)
++
++#define SUN55I_A523_CSI_CCU_POST0_CLK_EN		0x00c
++#define SUN55I_A523_CSI_CCU_POST1_CLK_EN		0x010
++#define SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN		BIT(0)
++#define SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN		BIT(1)
++#define SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN		BIT(8)
++#define SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN		BIT(9)
++#define SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN		BIT(16)
++#define SUN55I_A523_CSI_CCU_POST_ALL \
++	(SUN55I_A523_CSI_CCU_MCSI_BK0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_BK1_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_VIPP0_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_VIPP1_CLK_EN | \
++	 SUN55I_A523_CSI_CCU_MCSI_POST_CLK_EN)
++
++/* CSIC top (shared): routes parser channels to ISP inputs and VIPPs */
++
++#define SUN55I_A523_CSI_TOP_EN_REG			0x000
++#define SUN55I_A523_CSI_TOP_EN				BIT(0)
++#define SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN		BIT(3)
++#define SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN		BIT(12)
++#define SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN		BIT(16)
++/* ISPn input m select: 0x030 + n * 0x10 + m * 4, value = parser * 4 + ch */
++#define SUN55I_A523_CSI_TOP_ISP_IN(n)			(0x030 + (n) * 0x10)
++/* VIPPn input select: 0x0a0 + n * 4, value = ISP * 4 + tx channel */
++#define SUN55I_A523_CSI_TOP_VIPP_IN(n)			(0x0a0 + (n) * 4)
++#define SUN55I_A523_CSI_TOP_MBUS_REQ_MAX		0x0f0
++
++/* Parser */
++
++#define SUN55I_A523_CSI_PRS_EN				0x000
++#define SUN55I_A523_CSI_PRS_EN_PRS			BIT(0)
++#define SUN55I_A523_CSI_PRS_EN_PCLK			BIT(15)
++#define SUN55I_A523_CSI_PRS_EN_MCSI			0x80008003
++#define SUN55I_A523_CSI_PRS_MCSI_IF_CFG			0x008
++#define SUN55I_A523_CSI_PRS_CAP				0x00c
++#define SUN55I_A523_CSI_PRS_CAP_CH0_VCAP		BIT(1)
++#define SUN55I_A523_CSI_PRS_CH0_INFMT			0x024
++#define SUN55I_A523_CSI_PRS_CH0_INFMT_RAW		0
++#define SUN55I_A523_CSI_PRS_CH0_HSIZE			0x028
++#define SUN55I_A523_CSI_PRS_CH0_VSIZE			0x02c
++
++/* DMA (BK) */
++
++#define SUN55I_A523_CSI_DMA_TOP_EN			0x000
++#define SUN55I_A523_CSI_DMA_MUL_CH_CFG			0x004
++#define SUN55I_A523_CSI_DMA_CH0_EN			0x200
++#define SUN55I_A523_CSI_DMA_EN				BIT(0)
++#define SUN55I_A523_CSI_DMA_CH0_CFG			0x204
++#define SUN55I_A523_CSI_DMA_CFG_FIELD_EITHER		(2 << 10)
++#define SUN55I_A523_CSI_DMA_CFG_OUTPUT_FMT(f)		((f) << 16)
++#define SUN55I_A523_CSI_DMA_FMT_RAW8			0
++#define SUN55I_A523_CSI_DMA_FMT_RAW10			1
++#define SUN55I_A523_CSI_DMA_FMT_RAW12			2
++#define SUN55I_A523_CSI_DMA_CH0_HSIZE			0x210
++#define SUN55I_A523_CSI_DMA_CH0_VSIZE			0x214
++#define SUN55I_A523_CSI_DMA_CH0_F0_BUFA			0x220
++#define SUN55I_A523_CSI_DMA_CH0_BUF_LEN			0x238
++#define SUN55I_A523_CSI_DMA_CH0_FLIP_SIZE		0x23c
++#define SUN55I_A523_CSI_DMA_CH0_INT_EN			0x250
++#define SUN55I_A523_CSI_DMA_CH0_INT_STA			0x254
++#define SUN55I_A523_CSI_DMA_INT_FRAME_DONE		BIT(1)
++#define SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG		BIT(7)
++#define SUN55I_A523_CSI_DMA_INT_VIDEO			0x002f00c7
++#define SUN55I_A523_CSI_DMA_INT_ALL			0xffffffff
++
++/* Address maps used to derive the instance numbers. */
++#define SUN55I_A523_CSI_PARSER_BASE			0x05820000
++#define SUN55I_A523_CSI_DMA_BASE			0x05830000
++#define SUN55I_A523_CSI_BLOCK_STRIDE			0x1000
++
++struct sun55i_a523_csi {
++	void __iomem		*ccu_base;
++	void __iomem		*top_base;
++	void __iomem		*parser_base;
++	void __iomem		*dma_base;
++
++	unsigned int		parser_id;
++	unsigned int		dma_id;
++
++	struct clk		*clock_bus;
++	struct clk		*clock_top;
++	struct clk		*clock_mbus;
++	struct reset_control	*reset;
++};
++
++/* The CSIC CCU and top are shared between the CSI instances. */
++static atomic_t sun55i_a523_csi_ccu_refcount = ATOMIC_INIT(0);
++static atomic_t sun55i_a523_csi_top_refcount = ATOMIC_INIT(0);
++
++static void sun55i_a523_csi_setbits(void __iomem *reg, u32 bits)
++{
++	writel(readl(reg) | bits, reg);
++}
++
++static void sun55i_a523_csi_clrbits(void __iomem *reg, u32 bits)
++{
++	writel(readl(reg) & ~bits, reg);
++}
++
++/* Interrupts */
++
++static irqreturn_t sun55i_a523_csi_interrupt(int irq, void *private)
++{
++	struct sun6i_csi_device *csi_dev = private;
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	u32 status;
++
++	status = readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
++	if (!status)
++		return IRQ_NONE;
++
++	if (status & SUN55I_A523_CSI_DMA_INT_FRAME_DONE)
++		sun6i_csi_capture_frame_done(csi_dev);
++
++	if (status & SUN55I_A523_CSI_DMA_INT_VSYNC_TRIG)
++		sun6i_csi_capture_sync(csi_dev);
++
++	writel(status, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
++	readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
++
++	return IRQ_HANDLED;
++}
++
++static void sun55i_a523_csi_irq_enable(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++
++	sun55i_a523_csi_setbits(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN,
++				SUN55I_A523_CSI_DMA_INT_VIDEO);
++}
++
++static void sun55i_a523_csi_irq_disable(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++
++	writel(0, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_EN);
++}
++
++static void sun55i_a523_csi_irq_clear(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++
++	writel(SUN55I_A523_CSI_DMA_INT_ALL,
++	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
++	readl(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_INT_STA);
++}
++
++/* Resources */
++
++static int sun55i_a523_csi_block_id(struct device *dev, struct resource *res,
++				    resource_size_t base, unsigned int *id)
++{
++	if (res->start < base ||
++	    (res->start - base) % SUN55I_A523_CSI_BLOCK_STRIDE)
++		return dev_err_probe(dev, -EINVAL, "unexpected address %pa\n",
++				     &res->start);
++
++	*id = (res->start - base) / SUN55I_A523_CSI_BLOCK_STRIDE;
++
++	return 0;
++}
++
++static int
++sun55i_a523_csi_resources_setup(struct sun6i_csi_device *csi_dev,
++				struct platform_device *platform_dev)
++{
++	struct device *dev = csi_dev->dev;
++	struct sun55i_a523_csi *a523;
++	struct resource *res;
++	int ret;
++	int irq;
++
++	a523 = devm_kzalloc(dev, sizeof(*a523), GFP_KERNEL);
++	if (!a523)
++		return -ENOMEM;
++
++	/* Shared blocks: mapped without claiming the region. */
++	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "top");
++	if (!res)
++		return dev_err_probe(dev, -EINVAL, "missing top resource\n");
++	a523->top_base = devm_ioremap(dev, res->start, resource_size(res));
++	if (!a523->top_base)
++		return -ENOMEM;
++
++	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "ccu");
++	if (!res)
++		return dev_err_probe(dev, -EINVAL, "missing ccu resource\n");
++	a523->ccu_base = devm_ioremap(dev, res->start, resource_size(res));
++	if (!a523->ccu_base)
++		return -ENOMEM;
++
++	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM,
++					   "parser");
++	if (!res)
++		return dev_err_probe(dev, -EINVAL, "missing parser resource\n");
++	ret = sun55i_a523_csi_block_id(dev, res, SUN55I_A523_CSI_PARSER_BASE,
++				       &a523->parser_id);
++	if (ret)
++		return ret;
++	a523->parser_base = devm_ioremap_resource(dev, res);
++	if (IS_ERR(a523->parser_base))
++		return PTR_ERR(a523->parser_base);
++
++	res = platform_get_resource_byname(platform_dev, IORESOURCE_MEM, "dma");
++	if (!res)
++		return dev_err_probe(dev, -EINVAL, "missing dma resource\n");
++	ret = sun55i_a523_csi_block_id(dev, res, SUN55I_A523_CSI_DMA_BASE,
++				       &a523->dma_id);
++	if (ret)
++		return ret;
++	a523->dma_base = devm_ioremap_resource(dev, res);
++	if (IS_ERR(a523->dma_base))
++		return PTR_ERR(a523->dma_base);
++
++	a523->clock_bus = devm_clk_get(dev, "bus");
++	if (IS_ERR(a523->clock_bus))
++		return dev_err_probe(dev, PTR_ERR(a523->clock_bus),
++				     "failed to acquire bus clock\n");
++
++	a523->clock_top = devm_clk_get(dev, "top");
++	if (IS_ERR(a523->clock_top))
++		return dev_err_probe(dev, PTR_ERR(a523->clock_top),
++				     "failed to acquire top clock\n");
++
++	a523->clock_mbus = devm_clk_get(dev, "mbus");
++	if (IS_ERR(a523->clock_mbus))
++		return dev_err_probe(dev, PTR_ERR(a523->clock_mbus),
++				     "failed to acquire MBUS clock\n");
++
++	a523->reset = devm_reset_control_get_shared(dev, NULL);
++	if (IS_ERR(a523->reset))
++		return dev_err_probe(dev, PTR_ERR(a523->reset),
++				     "failed to acquire reset\n");
++
++	csi_dev->priv = a523;
++
++	irq = platform_get_irq(platform_dev, 0);
++	if (irq < 0)
++		return irq;
++
++	ret = devm_request_irq(dev, irq, sun55i_a523_csi_interrupt, 0,
++			       dev_name(dev), csi_dev);
++	if (ret)
++		return dev_err_probe(dev, ret, "failed to request IRQ\n");
++
++	return 0;
++}
++
++static void
++sun55i_a523_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
++{
++}
++
++/* Runtime PM */
++
++static int sun55i_a523_csi_runtime_resume(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	struct device *dev = csi_dev->dev;
++	void __iomem *ccu = a523->ccu_base;
++	int ret;
++
++	ret = reset_control_deassert(a523->reset);
++	if (ret) {
++		dev_err(dev, "failed to deassert reset\n");
++		return ret;
++	}
++
++	ret = clk_prepare_enable(a523->clock_bus);
++	if (ret) {
++		dev_err(dev, "failed to enable bus clock\n");
++		goto error_reset;
++	}
++
++	ret = clk_prepare_enable(a523->clock_mbus);
++	if (ret) {
++		dev_err(dev, "failed to enable MBUS clock\n");
++		goto error_clock_bus;
++	}
++
++	ret = clk_prepare_enable(a523->clock_top);
++	if (ret) {
++		dev_err(dev, "failed to enable top clock\n");
++		goto error_clock_mbus;
++	}
++
++	/* Vendor sequence: clocks, 100 us, then the CSIC-internal gates. */
++	usleep_range(100, 120);
++
++	if (atomic_inc_return(&sun55i_a523_csi_ccu_refcount) > 1)
++		return 0;
++
++	/* Parser and post-processing run on the CSI clock. */
++	sun55i_a523_csi_setbits(ccu + SUN55I_A523_CSI_CCU_MODE,
++				SUN55I_A523_CSI_CCU_CLK_GATING_DISABLE |
++				SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
++				SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
++	readl(ccu + SUN55I_A523_CSI_CCU_MODE);
++
++	sun55i_a523_csi_setbits(ccu + SUN55I_A523_CSI_CCU_ISP_CLK_EN,
++				SUN55I_A523_CSI_CCU_ISP_ALL);
++	sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_ISP_CLK_EN,
++				SUN55I_A523_CSI_CCU_MISP_BRIDGE_GATING_DISABLE);
++	sun55i_a523_csi_setbits(ccu + SUN55I_A523_CSI_CCU_POST0_CLK_EN,
++				SUN55I_A523_CSI_CCU_POST_ALL);
++	sun55i_a523_csi_setbits(ccu + SUN55I_A523_CSI_CCU_POST1_CLK_EN,
++				SUN55I_A523_CSI_CCU_POST_ALL);
++	sun55i_a523_csi_setbits(ccu + SUN55I_A523_CSI_CCU_PARSER_CLK_EN,
++				SUN55I_A523_CSI_CCU_PARSER_ALL);
++	readl(ccu + SUN55I_A523_CSI_CCU_PARSER_CLK_EN);
++
++	return 0;
++
++error_clock_mbus:
++	clk_disable_unprepare(a523->clock_mbus);
++error_clock_bus:
++	clk_disable_unprepare(a523->clock_bus);
++error_reset:
++	reset_control_assert(a523->reset);
++
++	return ret;
++}
++
++static void sun55i_a523_csi_runtime_suspend(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	void __iomem *ccu = a523->ccu_base;
++
++	if (atomic_dec_return(&sun55i_a523_csi_ccu_refcount) == 0) {
++		sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_PARSER_CLK_EN,
++					SUN55I_A523_CSI_CCU_PARSER_ALL);
++		sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_POST1_CLK_EN,
++					SUN55I_A523_CSI_CCU_POST_ALL);
++		sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_POST0_CLK_EN,
++					SUN55I_A523_CSI_CCU_POST_ALL);
++		sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_ISP_CLK_EN,
++					SUN55I_A523_CSI_CCU_ISP_ALL);
++		sun55i_a523_csi_clrbits(ccu + SUN55I_A523_CSI_CCU_MODE,
++					SUN55I_A523_CSI_CCU_MCSI_CLK_MODE |
++					SUN55I_A523_CSI_CCU_MCSI_POST_CLK_MODE);
++		readl(ccu + SUN55I_A523_CSI_CCU_MODE);
++	}
++
++	clk_disable_unprepare(a523->clock_top);
++	clk_disable_unprepare(a523->clock_mbus);
++	clk_disable_unprepare(a523->clock_bus);
++	reset_control_assert(a523->reset);
++}
++
++/* Formats */
++
++static int sun55i_a523_csi_dma_format(u32 pixelformat, unsigned int *fmt)
++{
++	switch (pixelformat) {
++	case V4L2_PIX_FMT_SBGGR8:
++	case V4L2_PIX_FMT_SGBRG8:
++	case V4L2_PIX_FMT_SGRBG8:
++	case V4L2_PIX_FMT_SRGGB8:
++		*fmt = SUN55I_A523_CSI_DMA_FMT_RAW8;
++		return 0;
++	case V4L2_PIX_FMT_SBGGR10:
++	case V4L2_PIX_FMT_SGBRG10:
++	case V4L2_PIX_FMT_SGRBG10:
++	case V4L2_PIX_FMT_SRGGB10:
++		*fmt = SUN55I_A523_CSI_DMA_FMT_RAW10;
++		return 0;
++	case V4L2_PIX_FMT_SBGGR12:
++	case V4L2_PIX_FMT_SGBRG12:
++	case V4L2_PIX_FMT_SGRBG12:
++	case V4L2_PIX_FMT_SRGGB12:
++		*fmt = SUN55I_A523_CSI_DMA_FMT_RAW12;
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
++/* Capture */
++
++static void sun55i_a523_csi_capture_configure(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	struct v4l2_pix_format *pix_format = &csi_dev->capture.format.fmt.pix;
++	unsigned int width = pix_format->width;
++	unsigned int height = pix_format->height;
++	unsigned int stride = pix_format->bytesperline;
++	unsigned int fmt;
++
++	if (sun55i_a523_csi_dma_format(pix_format->pixelformat, &fmt)) {
++		dev_warn(csi_dev->dev, "unsupported capture format %p4cc\n",
++			 &pix_format->pixelformat);
++		return;
++	}
++
++	writel(SUN55I_A523_CSI_DMA_CFG_FIELD_EITHER |
++	       SUN55I_A523_CSI_DMA_CFG_OUTPUT_FMT(fmt),
++	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_CFG);
++	writel(width << 16, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_HSIZE);
++	writel(height << 16, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_VSIZE);
++	writel((stride << 16) | stride,
++	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_BUF_LEN);
++	writel((height << 16) | width,
++	       a523->dma_base + SUN55I_A523_CSI_DMA_CH0_FLIP_SIZE);
++}
++
++static void
++sun55i_a523_csi_buffer_configure(struct sun6i_csi_device *csi_dev,
++				 struct sun6i_csi_buffer *csi_buffer)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	struct vb2_buffer *vb2_buffer = &csi_buffer->v4l2_buffer.vb2_buf;
++	dma_addr_t address = vb2_dma_contig_plane_dma_addr(vb2_buffer, 0);
++
++	/* The DMA takes the address in 4-byte units. */
++	writel(address >> 2, a523->dma_base + SUN55I_A523_CSI_DMA_CH0_F0_BUFA);
++}
++
++/* Bridge */
++
++static void
++sun55i_a523_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
++				 struct sun6i_csi_bridge_source *source)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	unsigned int width, height;
++	unsigned int isp_id;
++
++	if (source != &csi_dev->bridge.source_mipi_csi2) {
++		dev_warn(csi_dev->dev, "only MIPI CSI-2 input is supported\n");
++		return;
++	}
++
++	sun6i_csi_bridge_dimensions(csi_dev, &width, &height);
++
++	/*
++	 * ISP0 is the hardware ISP. ISP1 to ISP3 are bypass channels in the
++	 * CSIC top. RAW capture uses ISP[dma_id + 1]: parser channel 0 goes
++	 * into its input 0, and its output channel 0 feeds VIPP[dma_id],
++	 * which bypasses to DMA[dma_id].
++	 */
++	isp_id = a523->dma_id + 1;
++	writel(a523->parser_id * 4,
++	       a523->top_base + SUN55I_A523_CSI_TOP_ISP_IN(isp_id));
++	writel(isp_id * 4,
++	       a523->top_base + SUN55I_A523_CSI_TOP_VIPP_IN(a523->dma_id));
++
++	/* Progressive RAW input on MCSI channel 0. */
++	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_MCSI_IF_CFG);
++	writel(SUN55I_A523_CSI_PRS_CH0_INFMT_RAW,
++	       a523->parser_base + SUN55I_A523_CSI_PRS_CH0_INFMT);
++	writel(width << 16, a523->parser_base + SUN55I_A523_CSI_PRS_CH0_HSIZE);
++	writel(height << 16, a523->parser_base + SUN55I_A523_CSI_PRS_CH0_VSIZE);
++}
++
++static void sun55i_a523_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++	void __iomem *parser = a523->parser_base;
++
++	if (atomic_inc_return(&sun55i_a523_csi_top_refcount) == 1) {
++		writel(SUN55I_A523_CSI_TOP_EN |
++		       SUN55I_A523_CSI_TOP_ISP_BRIDGE_EN |
++		       SUN55I_A523_CSI_TOP_ISP_F2S0_BRIDGE_EN |
++		       SUN55I_A523_CSI_TOP_ISP_S0F2_BRIDGE_EN,
++		       a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
++		writel(0x000f0f0f,
++		       a523->top_base + SUN55I_A523_CSI_TOP_MBUS_REQ_MAX);
++	}
++
++	sun55i_a523_csi_setbits(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN,
++				SUN55I_A523_CSI_DMA_EN);
++	writel(0, a523->dma_base + SUN55I_A523_CSI_DMA_MUL_CH_CFG);
++	sun55i_a523_csi_setbits(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN,
++				SUN55I_A523_CSI_DMA_EN);
++
++	/* Vendor parser reset sequence, then capture video on channel 0. */
++	writel(SUN55I_A523_CSI_PRS_EN_PCLK | SUN55I_A523_CSI_PRS_EN_PRS,
++	       parser + SUN55I_A523_CSI_PRS_EN);
++	writel(SUN55I_A523_CSI_PRS_EN_PCLK, parser + SUN55I_A523_CSI_PRS_EN);
++	writel(SUN55I_A523_CSI_PRS_EN_PCLK | SUN55I_A523_CSI_PRS_EN_PRS,
++	       parser + SUN55I_A523_CSI_PRS_EN);
++	writel(SUN55I_A523_CSI_PRS_EN_MCSI, parser + SUN55I_A523_CSI_PRS_EN);
++	writel(SUN55I_A523_CSI_PRS_CAP_CH0_VCAP,
++	       parser + SUN55I_A523_CSI_PRS_CAP);
++}
++
++static void sun55i_a523_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
++{
++	struct sun55i_a523_csi *a523 = csi_dev->priv;
++
++	sun55i_a523_csi_clrbits(a523->dma_base + SUN55I_A523_CSI_DMA_CH0_EN,
++				SUN55I_A523_CSI_DMA_EN);
++	sun55i_a523_csi_clrbits(a523->dma_base + SUN55I_A523_CSI_DMA_TOP_EN,
++				SUN55I_A523_CSI_DMA_EN);
++
++	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_CAP);
++	writel(0, a523->parser_base + SUN55I_A523_CSI_PRS_EN);
++
++	if (atomic_dec_return(&sun55i_a523_csi_top_refcount) == 0)
++		writel(0, a523->top_base + SUN55I_A523_CSI_TOP_EN_REG);
++}
++
++static const struct sun6i_csi_hw_ops sun55i_a523_csi_hw_ops = {
++	.resources_setup	= sun55i_a523_csi_resources_setup,
++	.resources_cleanup	= sun55i_a523_csi_resources_cleanup,
++	.runtime_resume		= sun55i_a523_csi_runtime_resume,
++	.runtime_suspend	= sun55i_a523_csi_runtime_suspend,
++	.irq_enable		= sun55i_a523_csi_irq_enable,
++	.irq_disable		= sun55i_a523_csi_irq_disable,
++	.irq_clear		= sun55i_a523_csi_irq_clear,
++	.bridge_enable		= sun55i_a523_csi_bridge_enable,
++	.bridge_disable		= sun55i_a523_csi_bridge_disable,
++	.bridge_configure	= sun55i_a523_csi_bridge_configure,
++	.capture_configure	= sun55i_a523_csi_capture_configure,
++	.buffer_configure	= sun55i_a523_csi_buffer_configure,
++};
++
++const struct sun6i_csi_variant sun55i_a523_csi_variant = {
++	.hw_ops			= &sun55i_a523_csi_hw_ops,
++	.source_stream_last	= true,
++};
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.c b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.c
+index af2a32c226..8a26cfaaf8 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.c
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.c
+@@ -54,9 +54,10 @@ static int sun6i_csi_isp_detect(struct sun6i_csi_device *csi_dev)
+ 
+ 	fwnode_handle_put(handle);
+ 
+-	if (!IS_ENABLED(CONFIG_VIDEO_SUN6I_ISP)) {
+-		dev_warn(dev,
+-			 "ISP link is detected but not enabled in kernel config!");
++	if (!IS_ENABLED(CONFIG_VIDEO_SUN6I_ISP) ||
++	    csi_dev->variant == &sun55i_a523_csi_variant) {
++		dev_dbg(dev,
++			"ISP link detected, but A523/A733 CSI owns capture device\n");
+ 		return 0;
+ 	}
+ 
+@@ -170,20 +171,18 @@ static irqreturn_t sun6i_csi_interrupt(int irq, void *private)
+ 	return IRQ_HANDLED;
+ }
+ 
+-static int sun6i_csi_suspend(struct device *dev)
++static void
++sun6i_csi_legacy_runtime_suspend(struct sun6i_csi_device *csi_dev)
+ {
+-	struct sun6i_csi_device *csi_dev = dev_get_drvdata(dev);
+-
+ 	reset_control_assert(csi_dev->reset);
+ 	clk_disable_unprepare(csi_dev->clock_ram);
+ 	clk_disable_unprepare(csi_dev->clock_mod);
+-
+-	return 0;
+ }
+ 
+-static int sun6i_csi_resume(struct device *dev)
++static int
++sun6i_csi_legacy_runtime_resume(struct sun6i_csi_device *csi_dev)
+ {
+-	struct sun6i_csi_device *csi_dev = dev_get_drvdata(dev);
++	struct device *dev = csi_dev->dev;
+ 	int ret;
+ 
+ 	ret = reset_control_deassert(csi_dev->reset);
+@@ -215,6 +214,22 @@ static int sun6i_csi_resume(struct device *dev)
+ 	return ret;
+ }
+ 
++static int sun6i_csi_suspend(struct device *dev)
++{
++	struct sun6i_csi_device *csi_dev = dev_get_drvdata(dev);
++
++	csi_dev->variant->hw_ops->runtime_suspend(csi_dev);
++
++	return 0;
++}
++
++static int sun6i_csi_resume(struct device *dev)
++{
++	struct sun6i_csi_device *csi_dev = dev_get_drvdata(dev);
++
++	return csi_dev->variant->hw_ops->runtime_resume(csi_dev);
++}
++
+ static const struct dev_pm_ops sun6i_csi_pm_ops = {
+ 	.runtime_suspend	= sun6i_csi_suspend,
+ 	.runtime_resume		= sun6i_csi_resume,
+@@ -227,19 +242,15 @@ static const struct regmap_config sun6i_csi_regmap_config = {
+ 	.max_register	= 0x9c,
+ };
+ 
+-static int sun6i_csi_resources_setup(struct sun6i_csi_device *csi_dev,
+-				     struct platform_device *platform_dev)
++static int sun6i_csi_legacy_resources_setup(struct sun6i_csi_device *csi_dev,
++					    struct platform_device *platform_dev)
+ {
+ 	struct device *dev = csi_dev->dev;
+-	const struct sun6i_csi_variant *variant;
++	const struct sun6i_csi_variant *variant = csi_dev->variant;
+ 	void __iomem *io_base;
+ 	int ret;
+ 	int irq;
+ 
+-	variant = of_device_get_match_data(dev);
+-	if (!variant)
+-		return -EINVAL;
+-
+ 	/* Registers */
+ 
+ 	io_base = devm_platform_ioremap_resource(platform_dev, 0);
+@@ -298,10 +309,6 @@ static int sun6i_csi_resources_setup(struct sun6i_csi_device *csi_dev,
+ 		goto error_clock_rate_exclusive;
+ 	}
+ 
+-	/* Runtime PM */
+-
+-	pm_runtime_enable(dev);
+-
+ 	return 0;
+ 
+ error_clock_rate_exclusive:
+@@ -310,10 +317,38 @@ static int sun6i_csi_resources_setup(struct sun6i_csi_device *csi_dev,
+ 	return ret;
+ }
+ 
++static void
++sun6i_csi_legacy_resources_cleanup(struct sun6i_csi_device *csi_dev)
++{
++	clk_rate_exclusive_put(csi_dev->clock_mod);
++}
++
++static int sun6i_csi_resources_setup(struct sun6i_csi_device *csi_dev,
++				     struct platform_device *platform_dev)
++{
++	struct device *dev = csi_dev->dev;
++	const struct sun6i_csi_variant *variant;
++	int ret;
++
++	variant = of_device_get_match_data(dev);
++	if (!variant)
++		return -EINVAL;
++
++	csi_dev->variant = variant;
++
++	ret = variant->hw_ops->resources_setup(csi_dev, platform_dev);
++	if (ret)
++		return ret;
++
++	pm_runtime_enable(dev);
++
++	return 0;
++}
++
+ static void sun6i_csi_resources_cleanup(struct sun6i_csi_device *csi_dev)
+ {
+ 	pm_runtime_disable(csi_dev->dev);
+-	clk_rate_exclusive_put(csi_dev->clock_mod);
++	csi_dev->variant->hw_ops->resources_cleanup(csi_dev);
+ }
+ 
+ static int sun6i_csi_probe(struct platform_device *platform_dev)
+@@ -387,12 +422,29 @@ static void sun6i_csi_remove(struct platform_device *pdev)
+ 	sun6i_csi_resources_cleanup(csi_dev);
+ }
+ 
++static const struct sun6i_csi_hw_ops sun6i_csi_legacy_hw_ops = {
++	.resources_setup	= sun6i_csi_legacy_resources_setup,
++	.resources_cleanup	= sun6i_csi_legacy_resources_cleanup,
++	.runtime_resume		= sun6i_csi_legacy_runtime_resume,
++	.runtime_suspend	= sun6i_csi_legacy_runtime_suspend,
++	.irq_enable		= sun6i_csi_bridge_irq_enable,
++	.irq_disable		= sun6i_csi_bridge_irq_disable,
++	.irq_clear		= sun6i_csi_bridge_irq_clear,
++	.bridge_enable		= sun6i_csi_bridge_enable,
++	.bridge_disable		= sun6i_csi_bridge_disable,
++	.bridge_configure	= sun6i_csi_bridge_configure,
++	.capture_configure	= sun6i_csi_capture_configure,
++	.buffer_configure	= sun6i_csi_capture_buffer_configure,
++};
++
+ static const struct sun6i_csi_variant sun6i_a31_csi_variant = {
+ 	.clock_mod_rate	= 297000000,
++	.hw_ops			= &sun6i_csi_legacy_hw_ops,
+ };
+ 
+ static const struct sun6i_csi_variant sun50i_a64_csi_variant = {
+ 	.clock_mod_rate	= 300000000,
++	.hw_ops			= &sun6i_csi_legacy_hw_ops,
+ };
+ 
+ static const struct of_device_id sun6i_csi_of_match[] = {
+@@ -416,6 +468,10 @@ static const struct of_device_id sun6i_csi_of_match[] = {
+ 		.compatible	= "allwinner,sun50i-a64-csi",
+ 		.data		= &sun50i_a64_csi_variant,
+ 	},
++	{
++		.compatible	= "allwinner,sun55i-a523-csi",
++		.data		= &sun55i_a523_csi_variant,
++	},
+ 	{},
+ };
+ 
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.h b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.h
+index bc3f0dae35..a7f03bff1f 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.h
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi.h
+@@ -24,6 +24,8 @@ enum sun6i_csi_port {
+ 	SUN6I_CSI_PORT_ISP		= 2,
+ };
+ 
++struct platform_device;
++
+ struct sun6i_csi_buffer {
+ 	struct vb2_v4l2_buffer		v4l2_buffer;
+ 	struct list_head		list;
+@@ -49,12 +51,41 @@ struct sun6i_csi_device {
+ 	struct reset_control		*reset;
+ 
+ 	bool				isp_available;
++
++	const struct sun6i_csi_variant	*variant;
++	void				*priv;
++};
++
++struct sun6i_csi_hw_ops {
++	int (*resources_setup)(struct sun6i_csi_device *csi_dev,
++			       struct platform_device *platform_dev);
++	void (*resources_cleanup)(struct sun6i_csi_device *csi_dev);
++	int (*runtime_resume)(struct sun6i_csi_device *csi_dev);
++	void (*runtime_suspend)(struct sun6i_csi_device *csi_dev);
++
++	void (*irq_enable)(struct sun6i_csi_device *csi_dev);
++	void (*irq_disable)(struct sun6i_csi_device *csi_dev);
++	void (*irq_clear)(struct sun6i_csi_device *csi_dev);
++
++	void (*bridge_enable)(struct sun6i_csi_device *csi_dev);
++	void (*bridge_disable)(struct sun6i_csi_device *csi_dev);
++	void (*bridge_configure)(struct sun6i_csi_device *csi_dev,
++				 struct sun6i_csi_bridge_source *source);
++
++	void (*capture_configure)(struct sun6i_csi_device *csi_dev);
++	void (*buffer_configure)(struct sun6i_csi_device *csi_dev,
++				 struct sun6i_csi_buffer *csi_buffer);
+ };
+ 
+ struct sun6i_csi_variant {
+-	unsigned long	clock_mod_rate;
++	unsigned long			clock_mod_rate;
++	const struct sun6i_csi_hw_ops	*hw_ops;
++	/* Stop the source after the bridge, not before. */
++	bool				source_stream_last;
+ };
+ 
++extern const struct sun6i_csi_variant sun55i_a523_csi_variant;
++
+ /* ISP */
+ 
+ int sun6i_csi_isp_complete(struct sun6i_csi_device *csi_dev,
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.c b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.c
+index d006d9dd01..6be9aeecec 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.c
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.c
+@@ -176,7 +176,7 @@ sun6i_csi_bridge_format_find(u32 mbus_code)
+ 
+ /* Bridge */
+ 
+-static void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
++void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 
+@@ -190,14 +190,14 @@ static void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev)
+ 		     SUN6I_CSI_CH_INT_EN_CD);
+ }
+ 
+-static void sun6i_csi_bridge_irq_disable(struct sun6i_csi_device *csi_dev)
++void sun6i_csi_bridge_irq_disable(struct sun6i_csi_device *csi_dev)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 
+ 	regmap_write(regmap, SUN6I_CSI_CH_INT_EN_REG, 0);
+ }
+ 
+-static void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
++void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 
+@@ -206,7 +206,7 @@ static void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev)
+ 		     SUN6I_CSI_CH_INT_STA_CLEAR);
+ }
+ 
+-static void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
++void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 
+@@ -217,7 +217,7 @@ static void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev)
+ 			   SUN6I_CSI_CAP_VCAP_ON);
+ }
+ 
+-static void sun6i_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
++void sun6i_csi_bridge_disable(struct sun6i_csi_device *csi_dev)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 
+@@ -390,8 +390,8 @@ static void sun6i_csi_bridge_configure_format(struct sun6i_csi_device *csi_dev)
+ 	regmap_write(regmap, SUN6I_CSI_CH_CFG_REG, value);
+ }
+ 
+-static void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
+-				       struct sun6i_csi_bridge_source *source)
++void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
++				struct sun6i_csi_bridge_source *source)
+ {
+ 	struct sun6i_csi_bridge *bridge = &csi_dev->bridge;
+ 
+@@ -408,6 +408,7 @@ static void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
+ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
+ {
+ 	struct sun6i_csi_device *csi_dev = v4l2_get_subdevdata(subdev);
++	const struct sun6i_csi_hw_ops *ops = csi_dev->variant->hw_ops;
+ 	struct sun6i_csi_bridge *bridge = &csi_dev->bridge;
+ 	struct media_pad *local_pad = &bridge->pads[SUN6I_CSI_BRIDGE_PAD_SINK];
+ 	bool capture_streaming = csi_dev->capture.state.streaming;
+@@ -434,7 +435,8 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
+ 		source = &bridge->source_mipi_csi2;
+ 
+ 	if (!on) {
+-		v4l2_subdev_call(source_subdev, video, s_stream, 0);
++		if (!csi_dev->variant->source_stream_last)
++			v4l2_subdev_call(source_subdev, video, s_stream, 0);
+ 		ret = 0;
+ 		goto disable;
+ 	}
+@@ -447,14 +449,14 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
+ 
+ 	/* Clear */
+ 
+-	sun6i_csi_bridge_irq_clear(csi_dev);
++	ops->irq_clear(csi_dev);
+ 
+ 	/* Configure */
+ 
+-	sun6i_csi_bridge_configure(csi_dev, source);
++	ops->bridge_configure(csi_dev, source);
+ 
+ 	if (capture_streaming)
+-		sun6i_csi_capture_configure(csi_dev);
++		ops->capture_configure(csi_dev);
+ 
+ 	/* State Update */
+ 
+@@ -464,9 +466,9 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
+ 	/* Enable */
+ 
+ 	if (capture_streaming)
+-		sun6i_csi_bridge_irq_enable(csi_dev);
++		ops->irq_enable(csi_dev);
+ 
+-	sun6i_csi_bridge_enable(csi_dev);
++	ops->bridge_enable(csi_dev);
+ 
+ 	ret = v4l2_subdev_call(source_subdev, video, s_stream, 1);
+ 	if (ret && ret != -ENOIOCTLCMD)
+@@ -476,9 +478,13 @@ static int sun6i_csi_bridge_s_stream(struct v4l2_subdev *subdev, int on)
+ 
+ disable:
+ 	if (capture_streaming)
+-		sun6i_csi_bridge_irq_disable(csi_dev);
++		ops->irq_disable(csi_dev);
++
++	ops->bridge_disable(csi_dev);
+ 
+-	sun6i_csi_bridge_disable(csi_dev);
++	/* Some variants stop the source only after the bridge is idle. */
++	if (!on && csi_dev->variant->source_stream_last)
++		v4l2_subdev_call(source_subdev, video, s_stream, 0);
+ 
+ 	pm_runtime_put(dev);
+ 
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.h b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.h
+index 44653b38f7..3dbe4eae02 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.h
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_bridge.h
+@@ -61,6 +61,16 @@ void sun6i_csi_bridge_format(struct sun6i_csi_device *csi_dev,
+ const struct sun6i_csi_bridge_format *
+ sun6i_csi_bridge_format_find(u32 mbus_code);
+ 
++/* Hardware */
++
++void sun6i_csi_bridge_irq_enable(struct sun6i_csi_device *csi_dev);
++void sun6i_csi_bridge_irq_disable(struct sun6i_csi_device *csi_dev);
++void sun6i_csi_bridge_irq_clear(struct sun6i_csi_device *csi_dev);
++void sun6i_csi_bridge_enable(struct sun6i_csi_device *csi_dev);
++void sun6i_csi_bridge_disable(struct sun6i_csi_device *csi_dev);
++void sun6i_csi_bridge_configure(struct sun6i_csi_device *csi_dev,
++				struct sun6i_csi_bridge_source *source);
++
+ /* Bridge */
+ 
+ int sun6i_csi_bridge_setup(struct sun6i_csi_device *csi_dev);
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.c b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.c
+index 65879f4802..8443c3a021 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.c
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.c
+@@ -329,9 +329,8 @@ static bool sun6i_csi_capture_format_match(u32 pixelformat, u32 mbus_code)
+ 
+ /* Capture */
+ 
+-static void
+-sun6i_csi_capture_buffer_configure(struct sun6i_csi_device *csi_dev,
+-				   struct sun6i_csi_buffer *csi_buffer)
++void sun6i_csi_capture_buffer_configure(struct sun6i_csi_device *csi_dev,
++					 struct sun6i_csi_buffer *csi_buffer)
+ {
+ 	struct regmap *regmap = csi_dev->regmap;
+ 	const struct v4l2_format_info *info;
+@@ -489,7 +488,7 @@ void sun6i_csi_capture_state_update(struct sun6i_csi_device *csi_dev)
+ 	csi_buffer = list_first_entry(&state->queue, struct sun6i_csi_buffer,
+ 				      list);
+ 
+-	sun6i_csi_capture_buffer_configure(csi_dev, csi_buffer);
++	csi_dev->variant->hw_ops->buffer_configure(csi_dev, csi_buffer);
+ 
+ 	list_del(&csi_buffer->list);
+ 
+diff --git a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.h b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.h
+index 3ee5ccefbd..2709020a21 100644
+--- a/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.h
++++ b/drivers/media/platform/sunxi/sun6i-csi/sun6i_csi_capture.h
+@@ -73,6 +73,8 @@ struct sun6i_csi_capture_format *sun6i_csi_capture_format_find(u32 pixelformat);
+ 
+ /* Capture */
+ 
++void sun6i_csi_capture_buffer_configure(struct sun6i_csi_device *csi_dev,
++					  struct sun6i_csi_buffer *csi_buffer);
+ void sun6i_csi_capture_configure(struct sun6i_csi_device *csi_dev);
+ void sun6i_csi_capture_state_update(struct sun6i_csi_device *csi_dev);
+ 

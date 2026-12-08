@@ -1,0 +1,113 @@
+From cd0402f462abd998f16a5ae791c39642d6ff5c60 Mon Sep 17 00:00:00 2001
+From: dragon <dragon@localhost>
+Date: Mon, 7 Dec 2026 11:23:43 +0000
+Subject: [PATCH 88/88] media: sony-starvis2: Survive sensor power loss
+
+A privacy switch can cut the sensor power at any time. Write the
+common registers on every stream start, do not touch the sensor in
+power_on, and probe with the DT model when the sensor does not answer.
+---
+ drivers/media/i2c/sony-starvis2.c | 53 +++++++++++++++++--------------
+ 1 file changed, 30 insertions(+), 23 deletions(-)
+
+diff --git a/drivers/media/i2c/sony-starvis2.c b/drivers/media/i2c/sony-starvis2.c
+index 465745a307..0171e2a48c 100644
+--- a/drivers/media/i2c/sony-starvis2.c
++++ b/drivers/media/i2c/sony-starvis2.c
+@@ -1711,7 +1711,6 @@ struct starvis2 {
+ 
+ 	struct gpio_desc *reset_gpio;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(starvis2_supply_name)];
+-	bool common_regs_written;
+ 
+ 	struct v4l2_ctrl_handler ctrl_handler;
+ 
+@@ -1966,9 +1965,6 @@ static int starvis2_write_common(struct starvis2 *starvis2)
+ 		cci_write(starvis2->cci, starvis2->variant->interface_sel_reg,
+ 			  STARVIS2_INTERFACE_2L_4L, &ret);
+ 
+-	if (!ret)
+-		starvis2->common_regs_written = true;
+-
+ 	return ret;
+ }
+ 
+@@ -2004,13 +2000,17 @@ static int starvis2_enable_streams(struct v4l2_subdev *sd,
+ 	if (ret < 0)
+ 		return ret;
+ 
+-	if (!starvis2->common_regs_written) {
+-		ret = starvis2_write_common(starvis2);
+-		if (ret) {
+-			dev_err(&client->dev, "%s failed to write common registers\n",
+-				__func__);
+-			goto err_rpm_put;
+-		}
++	/*
++	 * Write the common registers on every stream start, not only after
++	 * power on. The module power can be cut and restored behind our back
++	 * (a hardware privacy switch), which resets the sensor without a
++	 * runtime PM transition.
++	 */
++	ret = starvis2_write_common(starvis2);
++	if (ret) {
++		dev_err(&client->dev, "%s failed to write common registers\n",
++			__func__);
++		goto err_rpm_put;
+ 	}
+ 
+ 	crop = v4l2_subdev_state_get_crop(state, pad);
+@@ -2102,18 +2102,13 @@ static int starvis2_power_on(struct device *dev)
+ 
+ 	fsleep(20); /* T4 > 20us */
+ 
+-	ret = starvis2_write_common(starvis2);
+-	if (ret) {
+-		dev_err(&client->dev, "%s failed to write registers\n",
+-			__func__);
+-		goto clk_off;
+-	}
+-
++	/*
++	 * The registers are written at stream start. Power on does not touch
++	 * the sensor, so it does not fail when the module is unpowered: a
++	 * failed runtime resume would block runtime PM until the next probe.
++	 */
+ 	return 0;
+ 
+-clk_off:
+-	clk_disable_unprepare(starvis2->xclk);
+-
+ reg_off:
+ 	gpiod_set_value_cansleep(starvis2->reset_gpio, 1);
+ 	regulator_bulk_disable(ARRAY_SIZE(starvis2_supply_name),
+@@ -2133,8 +2128,6 @@ static int starvis2_power_off(struct device *dev)
+ 	regulator_bulk_disable(ARRAY_SIZE(starvis2_supply_name),
+ 			       starvis2->supplies);
+ 
+-	starvis2->common_regs_written = false;
+-
+ 	return 0;
+ }
+ 
+@@ -2163,6 +2156,20 @@ static int starvis2_identify_model(struct starvis2 *starvis2)
+ 
+ 	cci_read(starvis2->cci, variant->id_reg, &val, &ret);
+ 
++	if (ret && info->codes) {
++		/*
++		 * The DT names the exact model, so the driver can work without
++		 * reading the ID. The module may be unpowered by a hardware
++		 * privacy switch at boot. Register the sensor anyway: stream
++		 * start fails until the module is powered again.
++		 */
++		dev_warn(&client->dev,
++			 "sensor not answering (%d), using the DT model\n", ret);
++		starvis2->info = info;
++		starvis2->variant = info->variant;
++		return 0;
++	}
++
+ 	if (ret) {
+ 		dev_err(&client->dev,
+ 			"I2C transaction failed ret = %d\n", ret);

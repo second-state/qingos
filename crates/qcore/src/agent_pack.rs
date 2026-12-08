@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 /// 这个运行时提供的宿主接口版本。包的 `host` 比它新，就是给更新的运行时写的，不认。
-pub const HOST_API: &str = "2026-11-22";
+pub const HOST_API: &str = "2026-12-08";
 
 /// 包里必须有的提示词。
 const PROMPTS: &[&str] = &["system", "persona", "rules", "briefing", "memory", "context", "event", "show"];
@@ -24,10 +24,11 @@ const BUILTIN: &[(&str, &str)] = &[
     ("event", include_str!("../../../agent/prompts/event.md")),
     ("show", include_str!("../../../agent/prompts/show.md")),
     ("compact", include_str!("../../../agent/prompts/compact.md")),
+    ("tidy", include_str!("../../../agent/prompts/tidy.md")),
 ];
 
 /// 包里可以没有的提示词：没有就用自带的那份。老的包、产品的包因此不用跟着加文件。
-const OPTIONAL: &[&str] = &["compact"];
+const OPTIONAL: &[&str] = &["compact", "tidy"];
 
 #[derive(Debug, Clone)]
 pub struct AgentPack {
@@ -42,6 +43,8 @@ pub struct AgentPack {
     pub context_from: Vec<String>,
     /// 给模型看的系统能力（`[capabilities] system`，不带 `qing.`）。没写就全给。
     system: Option<Vec<String>>,
+    /// 整理记忆（`[memory]`，ADR 0075）。
+    pub memory: Memory,
     /// 记忆的类别（`[[topic]]`）。
     pub topics: Vec<Topic>,
     /// Skill（`skills/<名字>/SKILL.md`）。
@@ -93,6 +96,14 @@ fn parse_skill(dir_name: &str, text: &str) -> Skill {
     Skill { name: if head.name.is_empty() { dir_name.to_string() } else { head.name }, about: head.about, body: body.trim().to_string() }
 }
 
+/// 包里的 `[memory]`。默认关：开了，设备每天多问模型一次，由产品定。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Memory {
+    /// 每天整理一次记忆（ADR 0075）：没人用设备时，系统 agent 合并重复的。
+    pub tidy: bool,
+}
+
 #[derive(Default, serde::Deserialize)]
 #[serde(default)]
 struct ContextCfg {
@@ -136,6 +147,8 @@ struct Manifest {
     context: ContextCfg,
     #[serde(default)]
     capabilities: CapsCfg,
+    #[serde(default)]
+    memory: Memory,
     #[serde(default, rename = "topic")]
     topics: Vec<Topic>,
 }
@@ -219,6 +232,7 @@ impl AgentPack {
             turn: m.turn,
             context_from: m.context.from,
             system: m.capabilities.system,
+            memory: m.memory,
             topics: m.topics,
             skills,
             prompts,

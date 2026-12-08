@@ -1,9 +1,10 @@
 # 板子 cubiea7z 用的上游版本，全部钉住。build.sh 和 mk-sd.sh 用 source 读这个文件。
 
 # 内核：kernel.org 的原版，版本所有板子同一个，在 image/kernel-version.sh（docs/adr/0059）。
-# 主线 7.3 没有 A733。linux-patches/ 是 7.3 上的 51 个补丁（2026-12-05 做的）：
+# 主线 7.3 没有 A733。linux-patches/ 是 7.3 上的 88 个补丁（2026-12-05 起做的）：
 #   - sunxi 树 sunxi/for-next（e100b2aed274）里 A733 的时钟、引脚驱动，挑出来放到 7.3 上；
-#   - 邮件列表上还没合的：AXP318W（v9）、引脚自动电压（v4）、IRQ 组编号（v4）、设备树（v7，含 A7Z）。
+#   - 邮件列表上还没合的：AXP318W（v9）、引脚自动电压（v4）、IRQ 组编号（v4）、设备树（v7，含 A7Z）；
+#   - 摄像头（12-07）：Starvis 2 传感器驱动（v7），我们写的 A733 D-PHY、MIPI 接收、CSI。
 # 来源和怎么重做写在 README.md「补丁」。
 . "$(dirname "${BASH_SOURCE[0]}")/../../kernel-version.sh"
 LINUX_VERSION=$QING_LINUX_VERSION

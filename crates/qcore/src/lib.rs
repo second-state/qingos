@@ -31,6 +31,7 @@ pub mod page {
 }
 pub mod config;
 pub mod guard;
+pub mod inner;
 pub mod intent;
 pub mod layout;
 pub mod look;
@@ -43,6 +44,7 @@ pub mod presence;
 pub mod runtime;
 pub mod skill;
 pub mod store;
+pub mod tidy;
 pub mod transcript;
 pub mod voice;
 /// 纯数据类型：定义在 qtypes 里，这里原样导出。

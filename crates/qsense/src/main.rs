@@ -9,8 +9,18 @@
 //!
 //! 一秒最多 10 条，没变化不发。画面不写盘、不出这个进程；这个进程没有网络（运行时隔离它）。
 //!
-//!   qsense --fake            自己编一张脸来来去去（开发机、QEMU）
-//!   qsense --camera <设备>   读摄像头：还没做
+//! 读摄像头时，开了说一次 `{"event": "ready", "source": "camera", "width": 1920, "height": 1080, "format": "RG12"}`。
+//! 摄像头没了（隐私开关断开）说一次 error，回来了再说一次 ready。认脸还没做：现在只取帧、调曝光，不出 `face`。
+//!
+//!   qsense --fake                     自己编一张脸来来去去（开发机、QEMU）
+//!   qsense --camera <视频设备>        读摄像头（ADR 0074）
+//!   qsense --check <视频设备> [--pattern N] [--secs S]
+//!                                     上板时人看的：每秒打一行帧率、亮度、数据怎么对齐，S 秒后退出（默认 5）。
+//!                                     N 不是 0 时传感器出第 N 种测试图，不调曝光。不存画面。运行时的感知进程要先停（控制台关摄像头）。
+
+mod camera;
+mod raw;
+mod v4l2;
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -24,13 +34,60 @@ fn main() {
     if args.iter().any(|a| a == "--fake") {
         say(json!({ "event": "ready", "source": "fake" }));
         run(fake);
-    } else if let Some(dev) = args.iter().position(|a| a == "--camera").and_then(|i| args.get(i + 1)) {
-        say(json!({ "event": "error", "what": format!("还不会读摄像头 {dev}（ADR 0066「还没做」）") }));
-        std::process::exit(1);
+    } else if let Some(dev) = value(&args, "--camera") {
+        let mut cam = camera::V4l2 { path: dev, pattern: 0 };
+        // 认脸以前，帧只用来调曝光。
+        camera::serve(&mut cam, true, &mut say, &mut std::thread::sleep, &mut |_, _| true);
+    } else if let Some(dev) = value(&args, "--check") {
+        let pattern: i32 = value(&args, "--pattern").and_then(|v| v.parse().ok()).unwrap_or(0);
+        let secs: u64 = value(&args, "--secs").and_then(|v| v.parse().ok()).unwrap_or(5);
+        check(dev, pattern, Duration::from_secs(secs));
     } else {
-        eprintln!("用法：qsense --fake | --camera <设备>");
+        eprintln!("用法：qsense --fake | --camera <视频设备> | --check <视频设备> [--pattern N] [--secs S]");
         std::process::exit(2);
     }
+}
+
+/// `--名字 值` 的值。
+fn value(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+}
+
+/// 上板时看摄像头通没通：每秒一行。开不了就打出错在哪，不重试。
+fn check(dev: String, pattern: i32, secs: Duration) {
+    let mut cam = camera::V4l2 { path: dev, pattern };
+    let start = Instant::now();
+    let mut last: Option<Instant> = None;
+    camera::serve(
+        &mut cam,
+        pattern == 0,
+        &mut |v| {
+            println!("{v}");
+            if v["event"] == "error" {
+                std::process::exit(1);
+            }
+        },
+        &mut std::thread::sleep,
+        &mut |f, e| {
+            if last.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+                last = Some(Instant::now());
+                let s = f.stats;
+                println!(
+                    "帧率 {:>2}  均值 {:.3}  过曝 {:>4.1}%  最大 {:>4}  对齐 {}  曝光 {} 行  增益 {}  灰度图 {}×{}",
+                    f.fps,
+                    s.mean,
+                    s.clipped * 100.0,
+                    s.max,
+                    if s.msb { "高 12 位" } else { "低 12 位" },
+                    e.lines,
+                    e.gain,
+                    f.gray.width,
+                    f.gray.height
+                );
+            }
+            start.elapsed() < secs
+        },
+    );
 }
 
 /// 一行 JSON 到标准输出。写不进去（运行时没了）就退出。

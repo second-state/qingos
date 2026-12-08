@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-12-06）
+## 现在到哪了（2026-12-08）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -77,7 +77,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   在线升级补了三个洞（12-06，产品量产用 SD 卡，出厂后只能靠在线升级）：看门狗（`boot.scr` 起内核前就开）、次数存在分区外的两份（ADR 0060 第 7 条）、新装的槽要取到发布清单才记启动成功（ADR 0069，所有板子）。
   `boot.scr` 和卡的分区在线升级换不了，第一批出厂前要在板子上验过。`boot.cmd` 在 QEMU 里用 `image/board/cubiea7z/boot-test/run-tests.sh` 验。
   系统这头 12-05 加了两样：常开 app（ADR 0065，`[screen.always]`，`image/always-test.sh`）；感知进程（ADR 0066，`qsense`，配置写 `[sense]`，`image/sense-test.sh`）。
-  感知进程现在只有编的脸，还不读摄像头。12-06 定感知统一在信号和规矩上（ADR 0070）：声音在音频进程算，身体在身体那头算。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
+  感知进程能读摄像头了（12-07，ADR 0074）：J5 上的 IMX662 只出原始画面，不用 ISP。驱动是补丁 0067 到 0088，感知进程自己设管线、调曝光，隐私开关断开时等它回来。
+  模组没到货，没上板；到货后照 image/board/cubiea7z/README.md「摄像头」的八步验。认脸的模型还没有，所以还不出 `face`。
+  12-06 定感知统一在信号和规矩上（ADR 0070）：声音在音频进程算，身体在身体那头算。两个槽写进了 `boot.cmd`，没在板子上验。下一步：板子到了先接串口看内核日志。
 - **语音**：识别、合成走云上，见 docs/MODEL.md。可以直连百炼新加坡区的实时接口（ADR 0024），key 在 `.env` 的 `QING_DASHSCOPE_KEY`。
   插话写好了，默认关。认命令词的芯片（Atom 上的 ESP‑SR）还没接。
   唤醒词回来了（12-06 定，ADR 0071 取代 0007）：在音频进程里本地认（tract 跑 sherpa-onnx 的模型），产品配置写 `[audio.wake]`。QEMU 里 `image/wake-test.sh` 验过，没上板。
@@ -89,6 +91,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   arm64 和 riscv64 在 QEMU 里验过（`image/workspace-test.sh`），Long Mini 真板子上验过。板子 rg34xxsp 和 x86 的内核没加。
   orakimini 的产品配置写了 `[workspace]`（11-23），它的镜像在 QEMU 里验过。真模型（Haiku）在这份镜像里试过五句，QEMU 和 Long Mini 真板子上（11-27）都对。真模型下看回合用 `scripts/agent-check.sh anthropic`。
   真模型的毛病继续找：`./talk.sh anthropic`。
+  12-08 加了两样（dragon 拿人来对照系统，缺的）：
+  - 记忆的真删和整理（ADR 0075）：忘掉的留 30 天再删，所有产品都做。agent 包写 `[memory] tidy = true`，每天没人用时整理一次。
+  - 内部信号（ADR 0076）：电量低了、很久没人用。配置 `[inner]`，app 和人格订阅 `inner`。
+  都没在 QEMU 里验、没上板，整理没用真模型跑过，内部信号还没有 app 用。
+  同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。

@@ -20,6 +20,8 @@ pub struct Config {
     pub console: ConsoleCfg,
     pub screen: ScreenCfg,
     pub rhythm: RhythmCfg,
+    /// 内部信号（docs/adr/0076）。
+    pub inner: InnerCfg,
     /// 系统 agent 的循环（docs/adr/0013）。
     pub mind: MindCfg,
     /// 系统 agent 的工作区（docs/adr/0054）。不写就没有。
@@ -230,7 +232,7 @@ pub struct AppSection {
     pub cover: String,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，比如「开着走」。空的是不收。
     pub stick: String,
-    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0073）。
+    /// 想收到的系统事件：tick（每分钟）/ near / notice / mute / listen（开始听、听完了，ADR 0073）/ inner（内部信号，ADR 0076）。
     pub events: Vec<String>,
     /// 收人传来的哪几种文件（ADR 0061）：扩展名，小写，不带点，比如 ["epub", "txt"]。空的是不收。
     /// 写了，控制台上这个 app 才有「传文件」；文件到了 app 收到 `file` 事件。
@@ -341,9 +343,9 @@ impl AppManifest {
             }
         }
         for e in &a.events {
-            if !["tick", "near", "notice", "mute", "listen"].contains(&e.as_str()) {
+            if !["tick", "near", "notice", "mute", "listen", "inner"].contains(&e.as_str()) {
                 anyhow::bail!(
-                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen）",
+                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen / inner）",
                     path.display()
                 );
             }
@@ -1105,6 +1107,22 @@ impl Default for RhythmCfg {
     }
 }
 
+/// 内部信号（docs/adr/0076）：设备自己的状态变了，告诉订阅了 `inner` 的 app 和 agent。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct InnerCfg {
+    /// 电量低到百分之几算低。没有电池的设备不发。
+    pub battery_low: u8,
+    /// 几个小时没人用设备算很久。0 是不发。
+    pub alone_hours: u32,
+}
+
+impl Default for InnerCfg {
+    fn default() -> Self {
+        InnerCfg { battery_low: 20, alone_hours: 0 }
+    }
+}
+
 impl RhythmCfg {
     /// 现在在免打扰时段里吗。
     pub fn is_quiet(&self, now: chrono::NaiveTime) -> bool {
@@ -1357,7 +1375,7 @@ impl Default for BodyCfg {
 #[serde(default)]
 pub struct SenseCfg {
     pub command: String,
-    /// 摄像头的设备，比如 "/dev/video0"。读摄像头还没做（ADR 0066「还没做」）。
+    /// 摄像头的视频设备，比如 "/dev/video0"。感知进程从它往回找到传感器，设好整条管线（ADR 0074）。
     pub camera: Option<String>,
     /// 不读摄像头，自己编一张脸来来去去：开发机和 QEMU 里验这条路用。
     pub fake: bool,

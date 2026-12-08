@@ -3,9 +3,10 @@
 全志 A733：2 个 A76 加 6 个 A55，NPU 3 TOPS，1 GB LPDDR4，PMIC 是 AXP318W，从 TF 卡起。
 产品 VibeMochi（私有仓库 longzhi/vibemochi）用这块板。dragon 手上那块是 V1.1（12-05 更正，先前记成了 V2.00）：一个 4 lane 的 CSI，没有 DSI。
 
-## 现在到哪了（2026-12-06）
+## 现在到哪了（2026-12-07）
 
-- 内核和设备树编得过：主线 7.3 加 `linux-patches/` 的 66 个补丁。
+- 内核和设备树编得过：主线 7.3 加 `linux-patches/` 的 88 个补丁。
+- J5 上的摄像头（12-07 加的，没上板，模组没到货）：IMX662，只出原始画面（ADR 0074）。见下面「摄像头」。
 - 在线升级补了三个洞（12-06，没上板）：看门狗、次数存两份、新装的槽要取到发布清单（ADR 0060、0069）。见下面「引导链」。
 - 排针上的 I2S0（12-05 加的，没上板）：VibeMochi 的收音和功放。见下面「声音」。
 - USBC2 当 USB 2.0 主机（12-05 加的，没上板）。VibeMochi 原来用它接麦克风阵列，后来改走 I2S0（产品的 ADR 0007）。补丁先留着。
@@ -41,7 +42,7 @@ VCC 不接。内核的控制台是 `ttyS0`。
 
 ## 补丁
 
-7.3 没有 A733。补丁分三类，按文件名的顺序打：
+7.3 没有 A733。补丁分四类，按文件名的顺序打：
 
 1. sunxi 的树 `sunxi/for-next`（2026-12-05 是 e100b2aed274）里 A733 的时钟、引脚驱动。
    取法：在 v7.3 上 cherry-pick `v7.3..sunxi/for-next` 里改 `drivers/clk/sunxi-ng`、`drivers/pinctrl/sunxi`、
@@ -59,6 +60,11 @@ VCC 不接。内核的控制台是 `ttyS0`。
    - 1229706 A733 I2S 的绑定（回退到 R329，驱动不用改）。
 3. 主线 7.4-rc1 收下的：A733 的 DMA（`sun6i-dma`，0060 到 0064，torvalds/linux 的 3b18c8e46076 起 5 个提交）。
    - 不用的：1133227 的 RTC 补丁已经在 sunxi 的树里；1197576 被 1222998 盖住。
+4. 摄像头（ADR 0074）：
+   - 0067 到 0084：Dave Stevenson 的 Starvis 2 传感器驱动（邮件列表 v7，从「media: imx678: Rework into a common Starvis 2 sensor driver」起 18 个）。
+     第 1 个和 7.3 的 imx678 有冲突，按 7.3 改过上下文。
+   - 0085 到 0088：我们写的。A733 的 D-PHY、MIPI 接收、CSI（只出原始画面），传感器断电后能接着用。
+     照厂商的 VIN 驱动（GPL）和 tcmichals 在 A7Z 上验过的那一版（github.com/tcmichals 的 A733 树）。要往上游提。
 
 上游合进主线以后，这里的补丁一个个删掉。换内核版本时按上面的取法重做。
 
@@ -81,6 +87,52 @@ VCC 不接。内核的控制台是 `ttyS0`。
 - 隐私开关关着时麦克风没电，ADAU7002 解出来是两声道恒定的负满幅，不是 0。音频进程要把它当成「没在听」（还没做）。
 - 功放 MAX98357A 要求 BCLK 的低频抖动小于 0.5 ns RMS。手册表 4-2 给 PLL_AUDIO1 的抖动要求是 200 ps 峰峰值（典型频率 3.072 GHz，和设备树定的一样），远小于它。要上板用示波器量过才算数。
 - 上板先看：`/proc/asound/cards` 里有 `mochi`，放一段声音功放出声，录两声道左右各是一个麦克风。
+
+## 摄像头
+
+J5（CSI-R，31 针）接 VibeMochi 的摄像头：模组 → 头板 → Radxa AC008 排线 → J5。只出 12 位 Bayer 的原始画面，不用 ISP（ADR 0074）。
+
+| 什么 | 接在哪 | 出处 |
+|---|---|---|
+| MIPI | MIPI1（MCSIB，PK10 到 PK19），用 2 条 lane | tcmichals 在 A7Z 上验过 |
+| I²C | TWI3（PE3、PE4），传感器在 0x1a | 厂商 CAM1 覆盖层 |
+| 模组的电 | PE8，高电平开（模组第 11 脚） | A7Z V1.11 原理图第 7、10 页：J5 的 23 脚 MCSI-STBY-R |
+| 时钟 | 模组上的 24 MHz 晶振，主板不给 | 卖家说的 |
+| 复位 | 不接（AC008 上 31 针的 27 脚悬空） | AC008 原理图 V1.1 |
+
+- AC008（原理图 V1.1，产品会话读的）：通 31 针的 14/15（D0）、11/12（D1）、17/18（时钟 A），D2、D3、时钟 B 不接。
+  模组的使能脚经 UM3204H 接 31 针的 23 脚 CM-PDN0，极性不变。主板的时钟不送（R95170 没装）。
+- J5 上的几脚（A7Z V1.11 原理图，产品会话读的）：
+  - 23 脚 = PE8，经 RV3 100 k 上拉到 VCC-PE。上电以后、驱动起来以前，模组是开着的。驱动拿到这一脚以后才关。
+  - 24、25 脚 = TWI3 的 SCK、SDA（PE3、PE4），各有 2.2 k 上拉到 VCC-PE。主板这一侧不缺上拉。
+  - 27 脚 = PE9（复位，AC008 不接出去），20 脚 = PE5（MCLK，不用）。
+  - VCC-PE 是 BLDO1 的 1.8 V。
+- I²C 的速率用驱动默认的 100 kHz。
+
+- 管线：传感器 → D-PHY → MIPI1 → 解析器 1（0x05821000）→ ISP 的直通通道 → DMA 0（0x05830000，中断 SPI 117）→ `/dev/video0`。
+- 驱动不用传感器时关 PE8，传感器的寄存器跟着丢。每次开流重写。
+- 隐私开关断开时读不到传感器的 ID：驱动照设备树的型号注册，日志里有一行 `sensor not answering ... using the DT model`。
+- 链路先用最低一档：每条 lane 594 Mbit/s（`link-frequencies` 297 MHz），1080p 约 33 帧。稳了再往上。
+- 感知进程读它：产品配置写 `[sense] camera = "/dev/video0"`。上板时人看用 `qsense --check`（下面第 5 步）。
+
+到货以后照这个顺序验，一步过了再做下一步：
+
+1. 不接模组开机。内核日志里有 `sensor not answering`，有 `/dev/video0`、`/dev/media0`、`/dev/v4l-subdev*`。没有就是驱动或设备树的事，先看 `dmesg | grep -i -E "csi|dphy|imx662"`。
+2. 量 I²C：示波器看头板两侧的 SCL、SDA 空闲电平（A7Z 一侧 1.8 V），上升沿多长（100 kHz 要在 1 µs 以内）。主板上有 2.2 k 上拉，要看的是头板和 UM3204H 那一段。
+3. 量 PE8（J5 的 23 脚，原理图对过了）：在控制台关掉摄像头，这一脚过一会儿变成 0；跑 `qsense --check /dev/video0`，变成 1.8 V。
+   再量头板送到模组第 11 脚的电平：高的时候是 1.8 V（卖家说这一脚只能接 1.8 V），低的时候是 0。
+4. 看模组上晶振的丝印是不是 24.000。不是就改 `qing-cubie-a7z.dts` 的 `cam_xclk`。
+5. 合上隐私开关，接模组，开机。日志里没有 `sensor not answering` 就是读到了 ID。然后看测试图：
+
+   ```sh
+   qsense --check /dev/video0 --pattern 3    # 全是 0x555：均值 0.333，最大 1365
+   qsense --check /dev/video0 --pattern 4    # 全是 0xAAA：均值 0.667，最大 2730
+   ```
+
+   帧率在 33 左右。最大对不上：看「对齐」那一项，再看 DMA 的格式（`sun55i_a523_csi.c` 的 `CFG`）。不来帧：先查 D-PHY 和 lane 的顺序。
+6. 看真画面：`qsense --check /dev/video0 --secs 20`。遮住镜头，均值掉下去，曝光行数涨到头再加增益。对着灯，曝光减下来。
+7. 拨隐私开关：控制台开着摄像头，拨下去日志有「摄像头没了」，拨回来有「就绪」。来回拨几次。
+8. 开着摄像头跑一小时，`top` 看感知进程占多少 CPU，`/proc/interrupts` 看中断数跟帧率对得上。
 
 ## 引导链
 
@@ -125,4 +177,6 @@ V2.00 多了一个 MIPI DSI 和 CSI 合用的排线座，带触摸的中断和�
 - 上板验看门狗：`boot.scr` 开了以后内核接得住（不在 16 秒时重启）；停喂真的复位（`qing.watchdog_stop=`，见 image/watchdog-test.sh）。
 - 上板验 I2S0：DMA 在 A733 上第一次跑我们的内核；音频 PLL 能不能定在 3072 MHz。
 - 上板验 USB：插一个 USB 设备，认得出就行。Type-C 的 CC 芯片（ET7304Y）没接，VBUS 一直给。
-- Wi‑Fi、屏、摄像头、NPU。
+- 上板验摄像头：照上面「摄像头」的八步。
+- 摄像头的 Clear HDR、ISP（ADR 0074「下一步」）。
+- Wi‑Fi、屏、NPU。

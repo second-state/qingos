@@ -43,11 +43,7 @@ impl Model for OpenAiModel {
     }
 
     async fn transcribe(&self, wav: &std::path::Path, language: &str) -> Result<String> {
-        Ok(self.transcribe_wav(wav, language).await?.0)
-    }
-
-    async fn transcribe_detect(&self, wav: &std::path::Path) -> Result<(String, Option<String>)> {
-        self.transcribe_wav(wav, "").await
+        self.transcribe_wav(wav, language).await
     }
 
     /// 看图：Chat Completions 的 `image_url`，图放在 data URL 里。百炼的 qwen-vl、OpenAI、Ollama 的看图模型都认。
@@ -172,8 +168,7 @@ impl OpenAiModel {
     }
 
     /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model、一个 language（空着不带）。reqwest 没开 multipart，自己拼。
-    /// 回文字，和后端认出的语言（回了 `language` 或 `language_code` 才有）。
-    async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<(String, Option<String>)> {
+    async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<String> {
         let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
         let boundary = format!("qing{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let mut body = Vec::with_capacity(audio.len() + 512);
@@ -194,9 +189,7 @@ impl OpenAiModel {
             .await
             .context("连不上识别后端")?;
         let resp: Value = super::read_json(resp).await?;
-        let text = resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")?;
-        let lang = resp["language"].as_str().or(resp["language_code"].as_str()).filter(|l| !l.is_empty()).map(str::to_string);
-        Ok((text, lang))
+        resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")
     }
 }
 

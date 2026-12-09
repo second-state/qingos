@@ -247,14 +247,9 @@ pub trait Model: Send + Sync {
         Ok(r)
     }
 
-    /// 识别一段录音（WAV）。`language` 是设备的语言（`[device] language`，如 `zh`）。会的后端才实现。
+    /// 识别一段录音（WAV）。`language` 是说的哪种话（如 `zh`），空的是让后端自己认。会的后端才实现。
     async fn transcribe(&self, _wav: &std::path::Path, _language: &str) -> Result<String> {
         bail!("{} 不会识别", self.name())
-    }
-
-    /// 不告诉后端语言，让它自己认：回文字和它认出的语言（后端回了才有，如 `zh`、`danish`）。会回语言的后端改写它。
-    async fn transcribe_detect(&self, wav: &std::path::Path) -> Result<(String, Option<String>)> {
-        Ok((self.transcribe(wav, "").await?, None))
     }
 
     /// 合成一句话。WAV 的字节边收边交给 `out`：后端边合成边发的，第一块早到，早出声。会的后端才实现。
@@ -297,25 +292,10 @@ pub struct ModelService {
     store: Option<Arc<crate::store::Store>>,
     /// main 现在的配置（控制台、屏改过的也叠在上面）。改别的后端时没写的项沿用它。
     main_cfg: std::sync::RwLock<ModelCfg>,
-    /// 识别时告诉后端说的是哪种话（`[model] listen_language` 写死的）。空的是不告诉，让后端自己认。
+    /// 识别时告诉后端说的是哪种话（`[model] listen_language` 写死的）。空的是跟着界面的语言。
     language: String,
-    /// 后端自己认出的语言设备不支持时（短句会猜错：2026-10-27 板子上把一句认成了丹麦语），用界面的语言再认一次。
-    fallback: String,
-}
-
-/// 识别出的话设备支持哪几种语言。界面只有中文和英文。
-const LISTEN_LANGS: [&str; 2] = ["zh", "en"];
-
-/// 后端回的语言（`zh`、`zh-CN`、`chinese`；scribe 回 ISO 639-3 的 `zho`、`eng`）是设备支持的哪一种。不是就是 None。
-fn listen_lang(code: &str) -> Option<&'static str> {
-    let c = code.trim().to_ascii_lowercase();
-    let c = c.split(['-', '_']).next().unwrap_or("");
-    let l = match c {
-        "zh" | "cmn" | "zho" | "chi" | "yue" | "chinese" | "mandarin" => "zh",
-        "en" | "eng" | "english" => "en",
-        _ => return None,
-    };
-    LISTEN_LANGS.contains(&l).then_some(l)
+    /// 界面的语言（`[device] language`）。屏上设置里改过的（store 里）盖过它，每句话识别前现取。
+    ui_language: String,
 }
 
 /// 文字里有中文和英文都不用的字（假名、谚文、西里尔、带附加符号的拉丁字母……）：认成了别的语言。
@@ -387,7 +367,7 @@ impl ModelService {
                 "" | "auto" => String::new(),
                 l => l.to_string(),
             },
-            fallback: cfg.device.language.clone(),
+            ui_language: cfg.device.language.clone(),
         })
     }
 
@@ -802,21 +782,22 @@ impl ModelService {
         Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
     }
 
-    /// 一个后端认一段录音。语言写死了就告诉它；没写死让它自己认，认出的语言设备不支持，用界面的语言再认一次。
-    async fn transcribe(&self, model: &dyn Model, wav: &std::path::Path) -> Result<String> {
+    /// 识别告诉后端哪种话：写死的；没写死就是界面现在的语言，屏上设置里改过的（store）盖过 `[device] language`。
+    /// 每句现取，屏上一改语言，下一句就用新的。空的是不告诉，让后端自己认。
+    fn listen_language(&self) -> String {
         if !self.language.is_empty() {
-            return model.transcribe(wav, &self.language).await;
+            return self.language.clone();
         }
-        let (text, lang) = model.transcribe_detect(wav).await?;
-        let off = match lang.as_deref() {
-            Some(l) => listen_lang(l).is_none(),
-            None => other_script(&text),
-        };
-        if !off || self.fallback.is_empty() {
-            return Ok(text);
-        }
-        eprintln!("[model] 识别认成了别的语言（{}），用 {} 再认一次", lang.as_deref().unwrap_or("看字"), self.fallback);
-        model.transcribe(wav, &self.fallback).await
+        self.store
+            .as_ref()
+            .and_then(|s| s.setting(crate::config::SETTING_LANGUAGE).ok().flatten())
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| self.ui_language.clone())
+    }
+
+    /// 一个后端认一段录音，告诉它说的是哪种话（`listen_language`）。
+    async fn transcribe(&self, model: &dyn Model, wav: &std::path::Path) -> Result<String> {
+        model.transcribe(wav, &self.listen_language()).await
     }
 
     /// 看图：路由 → 预算 → 调用 → 记账，和 `listen` 一样。图出门记在 `model_calls` 里（token 记 0）。
@@ -885,9 +866,10 @@ impl ModelService {
                 bail!("今天的模型额度用完了");
             }
         }
-        let text = model.transcribe_stream(audio, &self.language).await?;
-        // 边听边认回不了语言：没写死语言、字又不是中文英文的，交回运行时拿整段录音走 `listen`，那里会用界面的语言再认。
-        if self.language.is_empty() && other_script(&text) {
+        let language = self.listen_language();
+        let text = model.transcribe_stream(audio, &language).await?;
+        // 没告诉后端语言、字又不是中文英文的：交回运行时拿整段录音走 `listen`。
+        if language.is_empty() && other_script(&text) {
             bail!("认成了别的语言：{text}");
         }
         if let Some(store) = &self.store {
@@ -1317,8 +1299,8 @@ mod wire_tests {
         assert_eq!(svc.backends()[0].model, super::anthropic::DEFAULT_MODEL);
     }
 
-    /// 自己认时回 `said` 和 `lang`；告诉了语言就回「告诉的语言:文字」。记下每次告诉了什么。
-    struct Ear(&'static str, Option<&'static str>, std::sync::Mutex<Vec<String>>);
+    /// 回「告诉的语言:said」，记下每次告诉了什么。
+    struct Ear(&'static str, std::sync::Mutex<Vec<String>>);
 
     #[async_trait]
     impl Model for Ear {
@@ -1329,47 +1311,42 @@ mod wire_tests {
             Ok(ModelReply::default())
         }
         async fn transcribe(&self, _wav: &std::path::Path, language: &str) -> Result<String> {
-            self.2.lock().unwrap().push(language.to_string());
+            self.1.lock().unwrap().push(language.to_string());
             Ok(format!("{language}:{}", self.0))
         }
-        async fn transcribe_detect(&self, _wav: &std::path::Path) -> Result<(String, Option<String>)> {
-            self.2.lock().unwrap().push("auto".into());
-            Ok((self.0.to_string(), self.1.map(str::to_string)))
-        }
     }
 
-    /// 默认让后端自己认；认出的语言设备不支持（后端回的语言、或者看字），用界面的语言再认一次。
+    /// 没写死就告诉后端界面现在的语言。屏上改了语言（存在 store），下一句就用新的，不用重启。
+    /// 掌机上「再装一次」让后端自己认，认成了英语「Technology」（2026-12-09）。
     #[tokio::test]
-    async fn auto_language_falls_back_to_the_ui_language() {
-        let wav = std::path::Path::new("/nonexistent.wav");
-        for (said, lang, want, asked) in [
-            ("你好", Some("zh"), "你好", vec!["auto"]),
-            ("1、2、3。", Some("zho"), "1、2、3。", vec!["auto"]),
-            ("4、5、6。", Some("jpn"), "zh:4、5、6。", vec!["auto", "zh"]),
-            ("turn it up", Some("english"), "turn it up", vec!["auto"]),
-            ("Hvad laver du?", Some("danish"), "zh:Hvad laver du?", vec!["auto", "zh"]),
-            ("Hvad laver du?", None, "Hvad laver du?", vec!["auto"]),
-            ("こんにちは", None, "zh:こんにちは", vec!["auto", "zh"]),
-            ("把飞船改快一点，OK？", None, "把飞船改快一点，OK？", vec!["auto"]),
-        ] {
-            let ear = Arc::new(Ear(said, lang, Default::default()));
-            let svc = ModelService::single(ear.clone());
-            assert_eq!(svc.listen("p", wav).await.unwrap(), want, "{said} {lang:?}");
-            assert_eq!(*ear.2.lock().unwrap(), asked, "{said} {lang:?}");
-        }
-        assert_eq!(listen_lang("zh-CN"), Some("zh"));
-        assert_eq!(listen_lang("eng"), Some("en"));
-        assert_eq!(listen_lang("da"), None);
+    async fn listen_follows_the_ui_language() {
+        let wav = std::path::Path::new("/x.wav");
+        let store = Arc::new(crate::store::Store::in_memory().unwrap());
+        let ear = Arc::new(Ear("再装一次", Default::default()));
+        let svc = ModelService::new(&crate::config::Config::default(), ear.clone(), Some(store.clone()));
+        assert_eq!(svc.listen("p", wav).await.unwrap(), "zh:再装一次", "qing.toml 的 [device] language");
+        store.set_setting(crate::config::SETTING_LANGUAGE, "en").unwrap();
+        assert_eq!(svc.listen("p", wav).await.unwrap(), "en:再装一次", "屏上改成英文");
+        assert_eq!(*ear.1.lock().unwrap(), vec!["zh", "en"]);
+
+        let mut cfg = crate::config::Config::default();
+        cfg.model.listen_language = "auto".into();
+        cfg.device.language = "en".into();
+        let ear = Arc::new(Ear("hi", Default::default()));
+        ModelService::new(&cfg, ear.clone(), None).listen("p", wav).await.unwrap();
+        assert_eq!(*ear.1.lock().unwrap(), vec!["en"], "auto 也是跟着界面");
     }
 
-    /// 写死了语言就只告诉后端那一种，不自己认。
+    /// 写死了语言就只告诉后端那一种，屏上改了语言也不变。
     #[tokio::test]
     async fn pinned_language_is_told() {
         let mut cfg = crate::config::Config::default();
         cfg.model.listen_language = "en".into();
-        let ear = Arc::new(Ear("hi", Some("danish"), Default::default()));
-        let svc = ModelService::new(&cfg, ear.clone(), None);
+        let store = Arc::new(crate::store::Store::in_memory().unwrap());
+        store.set_setting(crate::config::SETTING_LANGUAGE, "zh").unwrap();
+        let ear = Arc::new(Ear("hi", Default::default()));
+        let svc = ModelService::new(&cfg, ear.clone(), Some(store));
         assert_eq!(svc.listen("p", std::path::Path::new("/x.wav")).await.unwrap(), "en:hi");
-        assert_eq!(*ear.2.lock().unwrap(), vec!["en"]);
+        assert_eq!(*ear.1.lock().unwrap(), vec!["en"]);
     }
 }

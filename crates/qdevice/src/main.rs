@@ -864,8 +864,10 @@ async fn main() -> Result<()> {
         f.update_handle().update(|u| u.current = cfg.update.version.clone());
         // 开机读到的所在地写上屏；还没设就挂横条（docs/adr/0016）。
         let label = qcore::place::current().map(|p| p.label());
+        // 没有 app 声明要所在地（清单的 location）的产品不挂：设了也没人用。
+        let wanted = qcore::apps::installed(&qcore::apps::AppDirs::default()).iter().any(|a| a.location);
         f.place_handle().update(|p| {
-            p.unset = label.is_none();
+            p.unset = label.is_none() && wanted;
             p.current = label;
         });
     }

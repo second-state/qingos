@@ -119,7 +119,7 @@ pub struct Theme {
     pub weight_big: u16,
     /// 黑体里的拉丁字母和数字用 Inter（默认）。false：用汉字那款字体自带的，数字和汉字一样粗、一个风格。
     pub latin_inter: bool,
-    /// 平的画法里，页上主要的按钮用强调色（底 `accent`、字 `accent_ink`）。默认 false：墨色的底、纸色的字。
+    /// 平的画法里，页上主要的按钮用强调色（底 `accent`、字 `accent_ink`），次要的按钮用 `lo` 的底、不描边。默认 false：主要的墨色底、纸色字，次要的描边。
     pub button_accent: bool,
     pub size: Sizes,
     /// 像素画法（ADR 0030 第 19 条）：在缩小的画布上画，不带抗锯齿，字号取 12 的整数倍，

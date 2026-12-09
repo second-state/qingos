@@ -244,6 +244,9 @@ pub struct Layout {
     /// 格子：现成的名字（`grid = "side"`），或自己写的行、列、槽（`grid = { row = [...] }`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid: Option<Grid>,
+    /// 家占整屏时顶上那行小字开头的名字。没写是「擎」；写 `head = ""` 就不写名字（产品不想露系统的名字）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
     /// 清单里写 `"photo"`（自家的 ref）、`"sys:clock"`；设置里存的是 `"family:photo"`。
     pub slots: Vec<String>,
 }
@@ -253,6 +256,7 @@ impl Layout {
     pub fn for_app(&self, app: &str) -> Layout {
         Layout {
             name: self.name.clone(),
+            head: self.head.clone(),
             coords: self.coords.clone(),
             grid: self.grid.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
@@ -742,10 +746,10 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:weather".into()] };
+        let l = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec![] }.check().is_err());
-        assert!(Layout { name: None, coords: None, grid: Some(Grid::Named("big".into())), slots: vec!["sys:clock".into()] }.check().is_err());
+        assert!(Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec![] }.check().is_err());
+        assert!(Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("big".into())), slots: vec!["sys:clock".into()] }.check().is_err());
     }
 
     /// 系统块「整屏 app」（ADR 0033）：产品的版面能放它。
@@ -791,7 +795,7 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
     #[test]
     fn install_asks_and_freezes_the_home() {
         let st = Store::in_memory().unwrap();
-        let theirs = Layout { name: Some("时间优先".into()), grid: Some(Grid::Named("stack".into())), slots: vec!["today".into()], coords: None };
+        let theirs = Layout { head: None, name: Some("时间优先".into()), grid: Some(Grid::Named("stack".into())), slots: vec!["today".into()], coords: None };
         // 通用家，没勾：存成空串（明确是通用家），后装的 app 不会接管。
         Layout::after_install(&st, "family", &theirs, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().as_deref(), Some(""));
@@ -799,7 +803,7 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
         Layout::after_install(&st, "family", &theirs, true, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
         // 人选过了，再装一个不勾：不动。
-        let other = Layout { name: None, grid: Some(Grid::Named("side".into())), slots: vec!["x".into()], coords: None };
+        let other = Layout { head: None, name: None, grid: Some(Grid::Named("side".into())), slots: vec!["x".into()], coords: None };
         Layout::after_install(&st, "other", &other, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
     }
@@ -812,8 +816,8 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
-        let l = Layout { name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:clock".into()] };
-        let product = Layout { name: None, coords: None, grid: Some(Grid::Named("side".into())), slots: vec!["sys:date".into()] };
+        let l = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:clock".into()] };
+        let product = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("side".into())), slots: vec!["sys:date".into()] };
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));

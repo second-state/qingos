@@ -321,6 +321,7 @@ fn outlined(child: El, strong: bool, line_px: f32) -> El {
     let (fill, border) = match strong {
         true if main_button_accent() => (accent(), accent()),
         true => (ink(), ink()),
+        false if main_button_accent() => (lo(), lo()),
         false => (paper(), ink()),
     };
     El::boxed(Surface::None, radius_s().min(dp(8.0)), child).paint(Some(qui::Fill::Solid(fill)), Some((border, dp(line_px))), None, 0.0)

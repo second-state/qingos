@@ -2367,14 +2367,17 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     if laid {
         // 占整屏：没有左栏，标题换成一行小字，提示按住 3 秒进设置。
+        // 开头的名字归版面定（`[screen.layout] head`）。没写是「擎」，空的不写。
+        let label = v.layout.as_ref().and_then(|l| l.head.as_deref()).unwrap_or("擎");
+        let named = |s: &str| if label.is_empty() { s.to_string() } else { format!("{label} · {s}") };
         let head = if !v.said.is_empty() && !front_needs_you {
-            El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            El::text(named(&v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if !hints.is_empty() {
-            El::text(format!("擎 · {} · 按住 3 秒进设置", hints.join(" · ")), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            El::text(named(&format!("{} · 按住 3 秒进设置", hints.join(" · "))), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if v.said.is_empty() || front_needs_you {
-            El::text("擎 · 家 · 按住 3 秒进设置", TextStyle::new(fs_tiny(), ink3()).leading(1.0))
+            El::text(named("家 · 按住 3 秒进设置"), TextStyle::new(fs_tiny(), ink3()).leading(1.0))
         } else {
-            El::text(format!("擎 · {}", v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            El::text(named(&v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         };
         return right_column(head, Some(status), content, landscape);
     }
@@ -2996,7 +2999,8 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         None => El::Space(0.0, 0.0),
                     },
                     El::text(text, TextStyle::new(44.0 * k, fg).bold().leading(1.0).nowrap()).w(Len::Fill(1.0)),
-                    El::text("›", TextStyle::new(44.0 * k, fg2).bold().leading(1.0)),
+                    // 版面写了字色的：箭头跟着字色淡一点，不用灰（灰在有颜色的底上看不清）。
+                    El::text("›", TextStyle::new(44.0 * k, if st.color.is_some() { fg.with_alpha(170) } else { fg2 }).bold().leading(1.0)),
                 ])
                 .cross(Cross::Center),
             )
@@ -7190,7 +7194,7 @@ mod tests {
         let img = |n: &str| Item { at: [0.0, 0.0, 100.0, 100.0], image: Some(n.into()), ..Default::default() };
         let night = Design { items: vec![img("asset:z.png")], ..Default::default() };
         let d = Design { items: vec![Item { frames: vec![("asset:a.png".into(), 1.0), ("asset:b.png".into(), 0.5)], ..img("asset:a.png") }], night: Some(Box::new(night)), ..Default::default() };
-        let l = Layout { name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let l = Layout { head: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
         let mut v = View::default();
         v.sys = Sys::None;
         v.layout = Some(l.for_app("demo"));
@@ -7218,7 +7222,7 @@ mod tests {
         let _theme = theme_lock();
         let app = "canvas-view-test";
         let d = Design { items: vec![Item { at: [80.0, 150.0, 400.0, 400.0], canvas: Some(app.into()), tap: Some("sys:ask".into()), ..Default::default() }], ..Default::default() };
-        let l = Layout { name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let l = Layout { head: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
         let mut v = View::default();
         v.sys = Sys::None;
         v.layout = Some(l.for_app("demo"));
@@ -7305,7 +7309,7 @@ mod tests {
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
-        v.layout = Some(qcore::layout::Layout { name: None, coords: None, grid: Some(qcore::layout::Grid::Named("side".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
+        v.layout = Some(qcore::layout::Layout { head: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("side".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list(
@@ -7329,7 +7333,7 @@ mod tests {
         vp.layout.as_mut().unwrap().grid = Some(qcore::layout::Grid::Named("stack".into()));
         cases.push(("home-layout-stack", vp));
         let mut vp = v.clone();
-        vp.layout = Some(qcore::layout::Layout { name: None, coords: None, grid: Some(qcore::layout::Grid::Named("photo".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
+        vp.layout = Some(qcore::layout::Layout { head: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("photo".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
         // 一张样子照片：暖色的渐变加一个圆，编成 PNG 钉上。
         {
             let mut pm = tiny_skia::Pixmap::new(640, 400).unwrap();

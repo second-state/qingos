@@ -2059,6 +2059,8 @@ impl Face {
                                 let have = v.pages.iter().any(|p| p.from == from && p.ref_ == addr);
                                 v.exit_up = false;
                                 v.fore = Some((from.clone(), addr.clone()));
+                                // app 带人换了一页（任务做完去结果页）：回家的时间从这一页起数。
+                                v.touched = Instant::now();
                                 v.page_asked = Some(Instant::now());
                                 v.page_late = false;
                                 bus_nav.emit(Event::Foreground(v.fore.clone()));

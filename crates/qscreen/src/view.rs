@@ -2669,7 +2669,8 @@ pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
     // 产品不要这一条（读书的设备，人一屏要看几分钟）：`[screen] idle_home_secs = 0`。
     let Some(idle) = v.idle_home else { return };
     let wait = if v.entry.is_some() { IDLE_HOME_TYPING.max(idle) } else { idle };
-    if !away || wants_you || v.touched.elapsed() < wait {
+    // 前台是一张正在做的任务表（ADR 0067）：人在等它做完，不回。做完了 app 换页，从那时起数。
+    if !away || wants_you || v.touched.elapsed() < wait || pages::running(v) {
         return;
     }
     v.exit_up = false;
@@ -8530,9 +8531,20 @@ mod tests {
         idle_home(&mut v, &bus);
         assert_eq!(v.tab, Tab::Settings);
         v.sys = Sys::None;
-        // app 的页：收起，告诉总线前台回家了。
+        // app 的页上有正在做的任务表：不回。做完了才回。
         v.tab = Tab::Home;
         v.fore = Some(("family".into(), "today".into()));
+        let row = |st| qcore::page::RunRow::new("打印机").state(st);
+        let page = |st| {
+            let mut p = qcore::page::Page::new("today", "查", qcore::page::Node::col(vec![qcore::page::Node::run(vec![row(st)])]));
+            p.from = "family".into();
+            p
+        };
+        v.pages = vec![page(qcore::page::RunState::Doing)];
+        idle_home(&mut v, &bus);
+        assert!(v.fore.is_some(), "正在做的任务表不回家");
+        v.pages = vec![page(qcore::page::RunState::Done)];
+        // app 的页：收起，告诉总线前台回家了。
         idle_home(&mut v, &bus);
         assert!(v.fore.is_none());
         assert!(matches!(rx.try_recv(), Ok(Event::Foreground(None))));

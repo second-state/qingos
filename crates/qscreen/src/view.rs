@@ -1871,7 +1871,8 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
-            Tab::Home if ring == RingState::Listening => listening(phase, status, landscape, form == Form::Handheld),
+            // 在听：哪一页都换成在听的样子（「最近」页上按说话键也要看得见，2026-12 掌机上看不到）。
+            _ if ring == RingState::Listening => listening(phase, v.hear_level, status, landscape, form == Form::Handheld),
             Tab::Home if fore_page(v).is_some() => pages::page_el(v, fore_page(v).unwrap(), &mut b, clock),
             // 前台有地址，页还没来：系统画在等。
             Tab::Home if v.fore.is_some() => pages::missing_page_el(v, &v.fore.as_ref().unwrap().0, &mut b, clock),
@@ -1960,7 +1961,7 @@ fn key_hint(v: &View) -> Option<&'static str> {
     }
     Some(match v.tab {
         // 在听：机身的 B 取消（ADR 0030），说话键再按一下是说完了。
-        Tab::Home if v.ring == Some(RingState::Listening) => tr("停一下就算说完 · B 取消"),
+        _ if v.ring == Some(RingState::Listening) => tr("停一下就算说完 · B 取消"),
         Tab::Home if v.market_page.is_none() && v.projects_page.is_none() => tr("A 打开 · M 设置"),
         _ => tr("A 确认 · B 返回 · M 回家"),
     })
@@ -4668,7 +4669,12 @@ fn upgrading(text: &str, done: bool, b: &mut B, landscape: bool) -> El {
     right_column(h1(tr(if done { "升级写好了" } else { "正在升级" })), None, content, landscape)
 }
 
-/// 在听：一个大圆点，几根跳动的条。
+/// 在听时麦克风多响：画屏的线程每圈从音频进程报的那个数（0 到 1）取一次。不在听是 0，不重画。
+pub(crate) fn hear_tick(v: &mut View, mic: f32) {
+    let on = v.ring == Some(RingState::Listening) || v.asking == Some(Asking::Listen);
+    v.hear_level = if on { (mic.clamp(0.0, 1.0) * 10.0).round() as u8 } else { 0 };
+}
+
 /// 总线上来了一件事：问答走到下一步。只在按坐标摆的家上开始；开始了就跟到人点回首页。
 pub(crate) fn follow_ask(v: &mut View, ev: &Event) {
     let waiting = match &v.asking {
@@ -4808,9 +4814,8 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
             ls.push(lay((650.0, 610.0, 390.0, 112.0), button(tr("取消"), None, false, b.id(Act::AskBack))));
         }
         Asking::Listen => {
-            // 大话筒，外面一圈跟着节奏胀缩。
-            let k = (phase / 2 % 4) as f32;
-            let ring = 250.0 + 14.0 * k;
+            // 大话筒，外面一圈跟着麦克风多响胀缩。
+            let ring = 250.0 + 6.0 * v.hear_level.min(10) as f32;
             ls.push(lay((640.0 - ring / 2.0, 250.0 - ring / 2.0, ring, ring), El::empty_box(Surface::Solid(green_fill.with_alpha(40)), ring / 2.0).w(Len::Fill(1.0)).h(Len::Fill(1.0))));
             let disc = El::boxed(Surface::None, 110.0, mid(icon(Glyph::Mic, 120.0, green_ink))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).paint(fill(green_fill), None, shade(45).map(|color| qui::Drop { color, dx: 0.0, dy: 8.0, sigma: 18.0 }), 0.0);
             ls.push(lay((530.0, 140.0, 220.0, 220.0), disc));
@@ -4884,8 +4889,9 @@ fn ask_screen(v: &View, a: &Asking, b: &mut B, clock: &str, phase: u32) -> El {
     El::boxed(Surface::None, 0.0, El::Layers(ls)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).id(b.id(Act::Nothing))
 }
 
+/// 在听：一个大圆点，几根条跟着麦克风多响（`level` 0 到 10）高低。不出声时条都落到最矮。
 /// `handheld`：掌机的屏矮，话筒圆和条缩小；提示不画在页上，写在底下的按键行里（`key_hint`）。
-fn listening(phase: u32, status: El, landscape: bool, handheld: bool) -> El {
+fn listening(phase: u32, level: u8, status: El, landscape: bool, handheld: bool) -> El {
     // 照 Siri：一个强调色的圆，里面白色的话筒；外面一圈淡的光晕。几根跳动的条是强调色。
     let k = if handheld { 0.6 } else { 1.0 };
     // 外面那圈光晕：掌机的像素主题不混色，用色板里的卡片色。
@@ -4909,8 +4915,9 @@ fn listening(phase: u32, status: El, landscape: bool, handheld: bool) -> El {
         if i > 0 {
             bars.push(El::Space(10.0, 0.0));
         }
+        // 声音一样大时条也错开一点：照节拍各差四分之一。
         let beat = ((phase as usize + i) % 4) as f32;
-        let hh = (h * (0.6 + 0.2 * beat)).clamp(12.0, 60.0) * k;
+        let hh = (12.0 + (h - 12.0) / 44.0 * 48.0 * (level.min(10) as f32 / 10.0) * (0.75 + 0.25 * beat / 3.0)).clamp(12.0, 60.0) * k;
         bars.push(El::empty_box(Surface::Solid(accent()), 5.0).w(Len::Px(10.0)).h(Len::Px(hh)));
     }
     let mut content = vec![
@@ -7043,6 +7050,97 @@ mod tests {
                 assert!(opens.iter().any(|a| matches!(a, Act::Open { ref_, .. } if ref_ == "today")), "「今天的事情」能点：{opens:?} {:?}", tree.actions);
             }
         }
+    }
+
+    /// 掌机停在「最近」页（守门人问过话，切到了卡流）或设置页时按说话键：也换成在听的样子，底下写怎么说完。
+    /// 2026-12 RG34XXSP 上看不到：在听的样子原来只画在家上。
+    #[test]
+    fn listening_shows_on_every_page() {
+        let _theme = theme_lock();
+        let mut v = game_view("zh");
+        v.mic = true;
+        v.heard = "登录好了，编吧".into();
+        for tab in [Tab::Stream, Tab::Settings, Tab::Home] {
+            v.tab = tab;
+            v.ring = Some(RingState::Idle);
+            let mut before = String::new();
+            all_text(&build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true).el, &mut before);
+            assert!(!before.contains("停一下就算说完"), "{tab:?}：{before}");
+            v.ring = Some(RingState::Listening);
+            let mut s = String::new();
+            all_text(&build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true).el, &mut s);
+            assert!(s.contains("在听") && s.contains("停一下就算说完 · B 取消"), "{tab:?}：{s}");
+            assert!(!s.contains("最近"), "{tab:?}：在听盖住了这一页：{s}");
+        }
+    }
+
+    /// 装不装的问话在「最近」页上也盖住整页：语音那一轮还在做（灯是「做」）、卡流里有卡时一样。
+    /// 2026-12 RG34XXSP 上这一问等到超时没人按，查日志时先排除屏没画。
+    #[test]
+    fn install_ask_shows_on_the_recent_page() {
+        let _theme = theme_lock();
+        let mut v = game_view("zh");
+        v.mic = true;
+        v.tab = Tab::Stream;
+        v.ring = Some(RingState::Working);
+        v.heard = "登录好了，编吧。".into();
+        v.stream.push_back(Shown { card: Card::kv("longzhi 登录好了，可以编了", vec![], ""), at: Instant::now(), when: "16:20".into() });
+        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
+        let mut s = String::new();
+        all_text(&tree.el, &mut s);
+        assert!(s.contains("安装《贪吃蛇》吗") && !s.contains("最近"), "{s}");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Install(true))), "A 按得到「安装」");
+    }
+
+    /// 声波跟着麦克风：在听时取音频进程报的大小，不在听是 0；不出声时条都最矮，说话时条高起来。
+    #[test]
+    fn listening_bars_follow_the_mic() {
+        let _theme = theme_lock();
+        let mut v = game_view("zh");
+        v.mic = true;
+        hear_tick(&mut v, 0.8);
+        assert_eq!(v.hear_level, 0, "不在听不取");
+        v.ring = Some(RingState::Listening);
+        hear_tick(&mut v, 0.8);
+        assert_eq!(v.hear_level, 8);
+        // 屏上点的问话（按坐标摆的家）也算在听。
+        v.ring = Some(RingState::Idle);
+        v.asking = Some(Asking::Listen);
+        hear_tick(&mut v, 0.33);
+        assert_eq!(v.hear_level, 3);
+        v.asking = None;
+        hear_tick(&mut v, 0.33);
+        assert_eq!(v.hear_level, 0, "听完落回 0");
+        // 条：强调色、10 宽的那几根。
+        fn bars(e: &qui::El, out: &mut Vec<f32>) {
+            match e {
+                qui::El::Group(g) => g.children.iter().for_each(|c| bars(c, out)),
+                qui::El::Box(b) => {
+                    if let (qui::Len::Px(w), qui::Len::Px(h), Surface::Solid(c)) = (b.w, b.h, &b.surface) {
+                        if w == 10.0 && *c == accent() {
+                            out.push(h);
+                        }
+                    }
+                    for c in [&b.under, &b.child].into_iter().flatten() {
+                        bars(c, out);
+                    }
+                }
+                qui::El::Layers(ls) => ls.iter().for_each(|l| bars(&l.el, out)),
+                _ => {}
+            }
+        }
+        let heights = |level: u8, phase: u32| {
+            let mut out = vec![];
+            bars(&listening(phase, level, El::Space(0.0, 0.0), true, false), &mut out);
+            assert_eq!(out.len(), 7);
+            out
+        };
+        assert!(heights(0, 0).iter().all(|h| *h == 12.0), "不出声：都最矮");
+        assert_eq!(heights(0, 0), heights(0, 3), "不出声时不自己跳");
+        let (soft, loud) = (heights(3, 0), heights(10, 0));
+        assert!(soft.iter().zip(&loud).all(|(s, l)| s < l), "{soft:?} {loud:?}");
+        assert!(loud.iter().all(|h| *h <= 60.0));
     }
 
     /// 问 AI 一路走下来：点了在听 → 听到等回答 → 没连上 → 再试一次重发那句 → 回答 → 回首页不再录。

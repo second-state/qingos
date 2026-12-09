@@ -54,6 +54,8 @@ static SEQ: AtomicU64 = AtomicU64::new(0);
 static SCENE: AtomicU32 = AtomicU32::new(0);
 /// 说话的声音多大，0 到 255。
 static LEVEL: AtomicU32 = AtomicU32::new(0);
+/// 在听时麦克风多响，0 到 255。
+static MIC: AtomicU32 = AtomicU32::new(0);
 
 fn slots() -> std::sync::MutexGuard<'static, HashMap<String, Slot>> {
     SLOTS.lock().unwrap_or_else(|e| e.into_inner())
@@ -151,6 +153,15 @@ pub fn set_level(level: f32) {
 
 pub fn level() -> f32 {
     LEVEL.load(Ordering::Relaxed) as f32 / 255.0
+}
+
+/// 在听时麦克风多响（0 到 1）。音频进程在听时一秒报二十次，不听了报 0。屏照它画声波；不给 app。
+pub fn set_mic(level: f32) {
+    MIC.store((level.clamp(0.0, 1.0) * 255.0).round() as u32, Ordering::Relaxed);
+}
+
+pub fn mic() -> f32 {
+    MIC.load(Ordering::Relaxed) as f32 / 255.0
 }
 
 /// 给 app 的状态，一个数：低 8 位画面，第 8 位夜里，16 到 23 位声音大小（0 到 255）。

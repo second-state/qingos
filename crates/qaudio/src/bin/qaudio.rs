@@ -14,6 +14,7 @@
 //!   {"event":"clip","id":7,"wav":"/tmp/.../clip-001.wav","secs":8.2}   给 app 录的一段（不成是 "error"）
 //!   {"event":"said","text":"..."}
 //!   {"event":"eof"}                                                   当麦克风的文件（--wav）放完了
+//!   {"event":"mic","v":0.42}                                          在听人说话时一秒二十次：麦克风多响（0 到 1，按分贝摆），不听了报一次 0（屏上的声波）
 //!   {"event":"level","v":0.42}                                        放着话时一秒二十次：这一小段多响（0 到 1，不算音量旋钮），放完报一次 0（画布的嘴，ADR 0058）
 //!   {"event":"call","id":9,"error":"..."}                             通话开不了
 //!   {"event":"hangup","id":9,"secs":31.5}                              通话结束了（没有音箱时多一个 "heard"：对方的声音存成的文件）
@@ -343,6 +344,9 @@ fn main() -> Result<()> {
         Spotting::start(dir, word, matches!(mic, Mic::File { realtime: false, .. }))
     });
     let mut eof_sent = false;
+    // 在听时报给屏的麦克风多响：上次什么时候报的，报过不是 0 的没有。
+    let mut mic_at = Instant::now();
+    let mut mic_on = false;
 
     loop {
         // 先处理命令。
@@ -665,6 +669,19 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        }
+        // 在听：麦克风多响，一秒二十次报给屏画声波。不听了报一次 0。
+        match ear.mic() {
+            Some(v) if mic_at.elapsed() >= LEVEL_EVERY => {
+                mic_at = Instant::now();
+                mic_on = true;
+                emit(json!({ "event": "mic", "v": (v * 100.0).round() / 100.0 }));
+            }
+            None if mic_on => {
+                mic_on = false;
+                emit(json!({ "event": "mic", "v": 0.0 }));
+            }
+            _ => {}
         }
     }
 }

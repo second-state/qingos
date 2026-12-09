@@ -87,7 +87,7 @@ impl Mind {
         }
         // 人说的话落在当前项目上（ADR 0063 第 6 条）：开一轮，屏上画「在想」。改代码前工作区按轮给项目留一份。
         crate::project::begin_round();
-        if let Some(dir) = crate::project::current().filter(|_| !background) {
+        if let Some(dir) = Some(rec.key().to_string()).filter(|d| !d.is_empty() && !background) {
             self.bus.emit(Event::Progress { dir, step: crate::project::Step::Thinking });
         }
         if self.pack.shows(show::SHOW) && !tidying {
@@ -97,7 +97,7 @@ impl Mind {
         // 事件回合和点名的 agent 各说各的，不带，也不算进对话。
         let now = std::time::Instant::now();
         let talked = if !background && agent.is_none() {
-            self.transcripts.talk()
+            self.transcripts.talk(rec.key())
         } else {
             rec.line(json!({ "type": "aside" }));
             Default::default()
@@ -296,6 +296,10 @@ impl Mind {
                     return Ok(());
                 }
                 log.tools.push(call.name.clone());
+                // 屏的会话页画一行步骤（ADR 0077 第 4 条）。事件引出的回合没人在看。
+                if !background {
+                    self.bus.emit(Event::Calling { tool: call.name.clone(), args: call.args.clone() });
+                }
                 let called_at = std::time::Instant::now();
                 let done = hooks::before_call(self, call, specs, agent, me, rx, background, &stamp, &mut turn).await;
                 let ms = Some(called_at.elapsed().as_millis() as u64);

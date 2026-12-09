@@ -48,6 +48,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 板子 `rg34xxsp` 编通了，没上板。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
     项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。
+    12-09 改成一页会话（ADR 0077）：项目列表和会话页两层，一个项目一个会话，按住 R2 说话。QEMU 里验过，没上板。
     真模型试跑（`image/make-real.sh`，VibePlay 的 agent 包加 Sonnet 5.5，宿主机上真编）：十句都改对、编过，一句 14 到 51 秒。
 - **机器人**（中大型的两足、四足，不是小黄鸭）：方向在 docs/research/robot-2026-11-15.md。11-16 做了两步：
   身体接口（ADR 0049，`crates/qbody`）；运动进程（ADR 0050，`crates/qmotion`），机型写 `[motion]` 才有，qinit 起它。

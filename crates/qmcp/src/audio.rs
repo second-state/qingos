@@ -343,6 +343,8 @@ impl AudioProcess {
                             }
                         }
                         Ok(Event::Wake(src)) if src == "按键" || src == "屏" => json!({ "cmd": "wake" }),
+                        // 按住说话键（ADR 0077 第 6 条）：不断句，松开（done）才交出去。
+                        Ok(Event::Wake(src)) if src == qcore::voice::HOLD => json!({ "cmd": "wake", "hold": true }),
                         Ok(Event::Done) => json!({ "cmd": "done" }),
                         Ok(Event::Record { id, .. }) => json!({ "cmd": "record", "id": id }),
                         Ok(Event::RecordStop { id, send }) => json!({ "cmd": "stop", "id": id, "send": send }),

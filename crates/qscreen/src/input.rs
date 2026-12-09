@@ -33,8 +33,8 @@ pub enum Gesture {
     Lid(bool),
     /// 右摇杆推了一下：往上是 -1，往下是 1。系统界面上翻一页。
     Scroll(i32),
-    /// 说话键按下去了（机型配置的 `[screen] talk`）。这个键不给游戏。
-    Talk,
+    /// 说话键按下去了（true）、松开了（false）：按住说话（机型配置的 `[screen] talk`，ADR 0077 第 6 条）。这个键不给游戏。
+    Talk(bool),
 }
 
 /// 内核的 struct input_event 有多长：时间是两个 long，后面是 type(2)、code(2)、value(4)。64 位上 24 字节，32 位上 16 字节。
@@ -312,7 +312,7 @@ pub enum KeyOut {
 pub struct Chords {
     held: bool,
     used: bool,
-    /// 说话键的位，0 是没有：按下报 [`Gesture::Talk`]，不给游戏。
+    /// 说话键的位，0 是没有：按下、松开报 [`Gesture::Talk`]，不给游戏。
     talk: u32,
 }
 
@@ -330,8 +330,8 @@ impl Chords {
                 self.held = false;
                 if self.used { KeyOut::None } else { KeyOut::Gesture(Gesture::Menu) }
             }
-            (_, Some(Some(bit)), 1) if bit == self.talk => KeyOut::Gesture(Gesture::Talk),
-            (_, Some(Some(bit)), 0) if bit == self.talk => KeyOut::None,
+            (_, Some(Some(bit)), 1) if bit == self.talk => KeyOut::Gesture(Gesture::Talk(true)),
+            (_, Some(Some(bit)), 0) if bit == self.talk => KeyOut::Gesture(Gesture::Talk(false)),
             (_, Some(Some(bit)), 1) if self.held => {
                 self.used = true;
                 KeyOut::Gesture(Gesture::Chord(bit))
@@ -686,15 +686,16 @@ mod tests {
         assert_eq!(c.key(KEY_VOLUMEDOWN, 0), KeyOut::None);
     }
 
-    /// 说话键：按下报 Talk，按下松开都不给游戏；按着菜单键时也是说话。别的键照常。
+    /// 说话键：按下、松开都报 Talk（按住说话，ADR 0077），都不给游戏；按着菜单键时也是说话。别的键照常。
     #[test]
     fn talk_key() {
         assert!(set_talk("r2") && set_talk("") && !set_talk("r9"));
         let mut c = Chords { talk: 1 << 13, ..Chords::default() };
-        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk), "BTN_TR2");
-        assert_eq!(c.key(0x139, 0), KeyOut::None);
+        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk(true)), "BTN_TR2");
+        assert_eq!(c.key(0x139, 2), KeyOut::None, "按着不放的连发不算");
+        assert_eq!(c.key(0x139, 0), KeyOut::Gesture(Gesture::Talk(false)), "松开");
         assert_eq!(c.key(1, 1), KeyOut::None);
-        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk));
+        assert_eq!(c.key(0x139, 1), KeyOut::Gesture(Gesture::Talk(true)));
         assert_eq!(c.key(1, 0), KeyOut::Gesture(Gesture::Menu), "说话键不算组合");
         assert_eq!(c.key(0x138, 1), KeyOut::Bit(1 << 12, true), "L2 照常给游戏");
         let mut none = Chords::default();

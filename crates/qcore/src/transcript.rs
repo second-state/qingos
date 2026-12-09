@@ -2,6 +2,7 @@
 //!
 //! 对话的状态只有这一份：下一个回合带的前文从它重建，重启以后也从它读（ADR 0053）。
 //! 事件引出的回合、命令词各是一个文件，不接着说。
+//! 会话有一个键：当前项目的目录，空的是普通会话（ADR 0077 第 5 条）。每个键各自接着说。
 //!
 //! 记模型看到了什么、说了什么、做了哪个能力，用来查毛病。只在设备上，不出门。
 //! 大脑每回合的「最近做过」也从这里读（docs/adr/0023）。
@@ -33,11 +34,12 @@ pub struct Transcripts {
     seq: Arc<AtomicU64>,
     /// 上次删老文件是 1970 年起的第几天：设备几周不重启，也每天删一次。
     pruned: Arc<AtomicU64>,
-    /// 现在这个会话：它的文件和里面的行。没有目录时只在内存里。
-    live: Arc<std::sync::Mutex<Option<Live>>>,
-    /// 开机以后看没看过盘上最后一个会话。
-    loaded: Arc<std::sync::atomic::AtomicBool>,
+    /// 每个键现在的那个会话：它的文件和里面的行。没有目录时只在内存里。开机以后第一次用到一个键时读盘上它最后的那个会话。
+    lives: Arc<std::sync::Mutex<std::collections::BTreeMap<String, Slot>>>,
 }
+
+/// 一个键现在的会话。一个回合的记录拿着它，往里追加。
+type Slot = Arc<std::sync::Mutex<Option<Live>>>;
 
 /// 现在这个会话。`lines` 和文件里的一样（私事已经替掉）。
 struct Live {
@@ -70,11 +72,11 @@ impl Transcripts {
         } else {
             Some(Path::new(db).parent().unwrap_or(Path::new(".")).join("transcripts"))
         };
-        Transcripts { dir, scrub, seq: Default::default(), pruned: Default::default(), live: Default::default(), loaded: Default::default() }
+        Transcripts { dir, scrub, seq: Default::default(), pruned: Default::default(), lives: Default::default() }
     }
 
     pub fn none() -> Self {
-        Transcripts { dir: None, scrub: Arc::new(|s: &str| s.to_string()), seq: Default::default(), pruned: Default::default(), live: Default::default(), loaded: Default::default() }
+        Transcripts { dir: None, scrub: Arc::new(|s: &str| s.to_string()), seq: Default::default(), pruned: Default::default(), lives: Default::default() }
     }
 
     pub fn dir(&self) -> Option<&Path> {
@@ -97,16 +99,15 @@ impl Transcripts {
     /// 开一份不接着说的记录：事件引出的回合、命令词。`head` 里放谁、什么来源、哪个 agent 包。
     pub fn start(&self, head: Value) -> Transcript {
         let file = self.new_path().and_then(|p| open(&p));
-        self.begin(file, None, head)
+        self.begin(file, None, "", head)
     }
 
-    /// 开对话的一个回合。离上一次不到 `idle` 就接在同一个会话后面，不然开新的会话。
-    pub fn start_talk(&self, head: Value, idle: std::time::Duration) -> Transcript {
-        let mut live = self.live.lock().unwrap();
-        if !self.loaded.swap(true, Ordering::Relaxed) {
-            *live = self.load_last();
-        }
-        let fresh = live.as_ref().is_some_and(|l| l.last.elapsed().map(|d| d < idle).unwrap_or(true));
+    /// 开对话的一个回合，接在键 `key` 的会话后面（当前项目的目录，空的是普通会话）。
+    /// 普通会话离上一次不到 `idle` 才接着，不然开新的。项目的会话一直接着：回到这个项目就接着它的前文（ADR 0077 第 5 条）。
+    pub fn start_talk(&self, key: &str, head: Value, idle: std::time::Duration) -> Transcript {
+        let slot = self.slot(key);
+        let mut live = slot.lock().unwrap();
+        let fresh = live.as_ref().is_some_and(|l| !key.is_empty() || l.last.elapsed().map(|d| d < idle).unwrap_or(true));
         if !fresh {
             *live = Some(Live { path: self.new_path(), lines: vec![], last: std::time::SystemTime::now() });
         }
@@ -114,11 +115,20 @@ impl Transcripts {
         drop(live);
         let mut head = head;
         head["talk"] = json!(true);
-        self.begin(file, Some(self.live.clone()), head)
+        if !key.is_empty() {
+            head["project"] = json!(key);
+        }
+        self.begin(file, Some(slot), key, head)
     }
 
-    fn begin(&self, file: Option<std::fs::File>, live: Option<Arc<std::sync::Mutex<Option<Live>>>>, mut head: Value) -> Transcript {
-        let mut t = Transcript { file, dir: self.dir.clone(), scrub: self.scrub.clone(), live };
+    /// 键 `key` 现在的会话。第一次用到时读盘上它最后的那个。
+    fn slot(&self, key: &str) -> Slot {
+        let mut m = self.lives.lock().unwrap();
+        m.entry(key.to_string()).or_insert_with(|| Arc::new(std::sync::Mutex::new(self.load_last(key)))).clone()
+    }
+
+    fn begin(&self, file: Option<std::fs::File>, live: Option<Slot>, key: &str, mut head: Value) -> Transcript {
+        let mut t = Transcript { file, dir: self.dir.clone(), scrub: self.scrub.clone(), live, key: key.to_string() };
         head["type"] = json!("head");
         head["v"] = json!(FORMAT);
         t.line(head);
@@ -137,18 +147,25 @@ impl Transcripts {
         Some(dir.join(format!("{}-{n}.jsonl", chrono::Local::now().format("%Y%m%d-%H%M%S"))))
     }
 
-    /// 盘上最后一个会话：重启以后接着说。格式不是现在这一版的不读。
-    fn load_last(&self) -> Option<Live> {
-        for (_, _, path) in self.files().into_iter().rev().take(SCAN) {
-            let Ok(text) = std::fs::read_to_string(&path) else { continue };
-            let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
-            let Some(head) = lines.first() else { continue };
-            if head["talk"] != true {
+    /// 盘上键 `key` 最后一个会话：重启以后接着说。格式不是现在这一版的不读。
+    /// 只看每个文件的第一行（`head`）。项目隔几天才回来，所以文件都看（老文件 `KEEP_DAYS` 天以后删了）。
+    fn load_last(&self, key: &str) -> Option<Live> {
+        use std::io::BufRead;
+        for (_, _, path) in self.files().into_iter().rev() {
+            let Ok(f) = std::fs::File::open(&path) else { continue };
+            let mut first = String::new();
+            if std::io::BufReader::new(f).read_line(&mut first).is_err() {
+                continue;
+            }
+            let Ok(head) = serde_json::from_str::<Value>(&first) else { continue };
+            if head["talk"] != true || head["project"].as_str().unwrap_or("") != key {
                 continue;
             }
             if head["v"] != FORMAT {
                 return None;
             }
+            let text = std::fs::read_to_string(&path).ok()?;
+            let lines: Vec<Value> = text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect();
             let last = std::fs::metadata(&path).and_then(|m| m.modified()).ok()?;
             return Some(Live { path: Some(path), lines, last });
         }
@@ -171,13 +188,66 @@ impl Transcripts {
         files
     }
 
-    /// 现在这个会话里说过的：下一个回合带的前文。正在写的这个回合还没有消息，不在里面。
-    pub fn talk(&self) -> Talked {
-        match self.live.lock().unwrap().as_ref() {
+    /// 键 `key` 现在的会话里说过的：下一个回合带的前文。正在写的这个回合还没有消息，不在里面。
+    pub fn talk(&self, key: &str) -> Talked {
+        match self.slot(key).lock().unwrap().as_ref() {
             Some(l) => rebuild(&l.lines),
             None => Talked::default(),
         }
     }
+
+    /// 键 `key` 盘上最后那个会话里说过的，按先后：屏上的会话页照它画（ADR 0077 第 4 条）。
+    /// 只读盘，不碰内存里的会话：屏拿的是另一个 `Transcripts`。行写下去就在盘上了，读到的和大脑的一样。
+    pub fn said(&self, key: &str) -> Vec<Said> {
+        self.load_last(key).map(|l| said_of(&l.lines)).unwrap_or_default()
+    }
+}
+
+/// 会话里的一样东西，给人看的（[`Transcripts::said`]）。
+#[derive(Debug, Clone, PartialEq)]
+pub enum Said {
+    /// 人说的话（`input`）。
+    Person(String),
+    /// agent 说的话（`said`）：先说的几句和后面的接成一段。
+    Agent(String),
+    /// 调了一个能力：名字、参数、结果。还没有结果是 `Null`。
+    Call { tool: String, args: Value, result: Value },
+}
+
+fn said_of(lines: &[Value]) -> Vec<Said> {
+    let mut out: Vec<Said> = Vec::new();
+    // 调用的 id → 在 out 里第几个：结果来了填回去。
+    let mut calls: std::collections::HashMap<String, usize> = Default::default();
+    for l in lines {
+        let text = l["text"].as_str().unwrap_or("").trim();
+        match l["type"].as_str().unwrap_or("") {
+            "input" if !text.is_empty() => out.push(Said::Person(text.to_string())),
+            "said" if !text.is_empty() => match out.last_mut() {
+                Some(Said::Agent(a)) => a.push_str(text),
+                _ => out.push(Said::Agent(text.to_string())),
+            },
+            "reply" => {
+                for c in l["calls"].as_array().into_iter().flatten() {
+                    calls.insert(c["id"].as_str().unwrap_or("").to_string(), out.len());
+                    out.push(Said::Call { tool: c["name"].as_str().unwrap_or("").to_string(), args: c["args"].clone(), result: Value::Null });
+                }
+            }
+            "result" => match l["id"].as_str().and_then(|id| calls.get(id)) {
+                Some(&i) => {
+                    if let Some(Said::Call { result, .. }) = out.get_mut(i) {
+                        *result = l["content"].clone();
+                    }
+                }
+                // 本地做完的（没问模型）：行上写着做了什么。
+                None if l["id"].is_null() && l["summary"].is_string() => {
+                    out.push(Said::Call { tool: l["tool"].as_str().unwrap_or("").to_string(), args: l["args"].clone(), result: json!({ "summary": l["summary"] }) });
+                }
+                None => {}
+            },
+            _ => {}
+        }
+    }
+    out
 }
 
 fn open(path: &Path) -> Option<std::fs::File> {
@@ -336,10 +406,17 @@ pub struct Transcript {
     dir: Option<PathBuf>,
     scrub: Scrub,
     /// 这个回合属于对话：行也记进现在这个会话。
-    live: Option<Arc<std::sync::Mutex<Option<Live>>>>,
+    live: Option<Slot>,
+    /// 会话的键：当前项目的目录，空的是普通会话。
+    key: String,
 }
 
 impl Transcript {
+    /// 这个回合落在哪个会话：带前文、压缩都看它。
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     /// 一行。字符串值都过一遍替换。
     pub fn line(&mut self, mut v: Value) {
         if self.file.is_none() && self.live.is_none() {
@@ -475,7 +552,7 @@ mod session_tests {
     }
 
     fn one_turn(ts: &Transcripts, idle: u64, said: &str) {
-        let mut t = ts.start_talk(json!({}), std::time::Duration::from_secs(idle));
+        let mut t = ts.start_talk("", json!({}), std::time::Duration::from_secs(idle));
         t.line(json!({ "type": "context", "text": "现在是十点" }));
         t.line(json!({ "type": "user", "text": said }));
         t.line(json!({ "type": "reply", "text": null, "calls": [{ "id": "c1", "name": "light.set", "args": {} }], "in": 100 }));
@@ -489,7 +566,7 @@ mod session_tests {
     fn talk_is_rebuilt_from_the_lines() {
         let ts = Transcripts::beside(":memory:", plain());
         one_turn(&ts, 60, "开灯");
-        let t = ts.talk();
+        let t = ts.talk("");
         assert_eq!(t.turns.len(), 1);
         let kinds: Vec<&str> = t.turns[0]
             .iter()
@@ -516,7 +593,7 @@ mod session_tests {
         let db = dir.join("q.db").to_string_lossy().to_string();
         {
             let ts = Transcripts::beside(&db, plain());
-            let mut t = ts.start_talk(json!({}), std::time::Duration::from_secs(600));
+            let mut t = ts.start_talk("", json!({}), std::time::Duration::from_secs(600));
             t.line(json!({ "type": "user", "text": "给妈妈发消息，再开灯" }));
             t.line(json!({ "type": "reply", "text": null, "calls": [
                 { "id": "c1", "name": "light.set", "args": {} },
@@ -527,7 +604,7 @@ mod session_tests {
         }
         let ts = Transcripts::beside(&db, plain());
         one_turn(&ts, 600, "关灯");
-        let t = ts.talk();
+        let t = ts.talk("");
         assert_eq!(t.turns.len(), 2);
         let first = &t.turns[0];
         assert_eq!(first.len(), 4, "user、调用、两个结果");
@@ -565,15 +642,15 @@ mod session_tests {
     fn idle_starts_a_new_session_and_empty_turns_are_dropped() {
         let ts = Transcripts::beside(":memory:", plain());
         one_turn(&ts, 60, "开灯");
-        ts.start_talk(json!({}), std::time::Duration::from_secs(60)).line(json!({ "type": "input", "text": "关灯" }));
-        let mut aside = ts.start_talk(json!({}), std::time::Duration::from_secs(60));
+        ts.start_talk("", json!({}), std::time::Duration::from_secs(60)).line(json!({ "type": "input", "text": "关灯" }));
+        let mut aside = ts.start_talk("", json!({}), std::time::Duration::from_secs(60));
         aside.line(json!({ "type": "aside" }));
         aside.line(json!({ "type": "user", "text": "让管家看门" }));
         drop(aside);
         one_turn(&ts, 60, "几点了");
-        assert_eq!(ts.talk().turns.len(), 2, "两个有消息的回合");
+        assert_eq!(ts.talk("").turns.len(), 2, "两个有消息的回合");
         one_turn(&ts, 0, "新的一句");
-        let t = ts.talk();
+        let t = ts.talk("");
         assert_eq!(t.turns.len(), 1, "隔得久了：新的会话");
         assert!(matches!(&t.turns[0][1], Message::User(u) if u == "新的一句"));
     }
@@ -585,12 +662,86 @@ mod session_tests {
         for said in ["一", "二", "三"] {
             one_turn(&ts, 60, said);
         }
-        let mut t = ts.start_talk(json!({}), std::time::Duration::from_secs(60));
+        let mut t = ts.start_talk("", json!({}), std::time::Duration::from_secs(60));
         t.line(json!({ "type": "summary", "text": "说过一", "keep": 2 }));
         t.line(json!({ "type": "user", "text": "四" }));
-        let talked = ts.talk();
+        let talked = ts.talk("");
         assert_eq!(talked.summary.as_deref(), Some("说过一"));
         let users: Vec<String> = talked.turns.iter().flatten().filter_map(|m| if let Message::User(u) = m { Some(u.clone()) } else { None }).collect();
         assert_eq!(users, ["二", "三", "四"]);
+    }
+
+    fn users(t: &Talked) -> Vec<String> {
+        t.turns.iter().flatten().filter_map(|m| if let Message::User(u) = m { Some(u.clone()) } else { None }).collect()
+    }
+
+    fn turn_in(ts: &Transcripts, key: &str, idle: u64, said: &str) {
+        let mut t = ts.start_talk(key, json!({}), std::time::Duration::from_secs(idle));
+        assert_eq!(t.key(), key);
+        t.line(json!({ "type": "input", "text": said }));
+        t.line(json!({ "type": "user", "text": said }));
+        t.line(json!({ "type": "reply", "text": "好。", "calls": [], "in": 10 }));
+    }
+
+    /// 一个项目一个会话（ADR 0077 第 5 条）：各带各的前文。项目的会话隔得再久也接着，普通会话照 `idle` 开新的。
+    /// 重启以后每个键各自接着盘上最后的那个。
+    #[test]
+    fn each_project_keeps_its_own_session() {
+        let dir = std::env::temp_dir().join(format!("qing-keys-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("q.db").to_string_lossy().to_string();
+        {
+            let ts = Transcripts::beside(&db, plain());
+            turn_in(&ts, "app1", 600, "做个打砖块");
+            turn_in(&ts, "app2", 600, "做个贪吃蛇");
+            turn_in(&ts, "", 600, "几点了");
+            turn_in(&ts, "app1", 0, "球快一点");
+            assert_eq!(users(&ts.talk("app1")), ["做个打砖块", "球快一点"], "项目的会话不因为隔得久开新的");
+            assert_eq!(users(&ts.talk("app2")), ["做个贪吃蛇"]);
+            turn_in(&ts, "", 0, "讲个笑话");
+            assert_eq!(users(&ts.talk("")), ["讲个笑话"], "普通会话隔得久了开新的");
+        }
+        let ts = Transcripts::beside(&db, plain());
+        assert_eq!(users(&ts.talk("app1")), ["做个打砖块", "球快一点"], "重启以后接着");
+        assert_eq!(users(&ts.talk("app2")), ["做个贪吃蛇"]);
+        assert_eq!(users(&ts.talk("")), ["讲个笑话"]);
+        assert!(ts.talk("app9").turns.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 会话页读的（ADR 0077 第 4 条）：人说的、agent 说的（先说的几句接上）、调用和它的结果、本地做完的。
+    #[test]
+    fn said_lists_what_happened_in_order() {
+        let dir = std::env::temp_dir().join(format!("qing-said-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = dir.join("q.db").to_string_lossy().to_string();
+        let ts = Transcripts::beside(&db, plain());
+        let mut t = ts.start_talk("app1", json!({}), std::time::Duration::from_secs(60));
+        t.line(json!({ "type": "input", "text": "球快一点" }));
+        t.line(json!({ "type": "user", "text": "球快一点" }));
+        t.line(json!({ "type": "said", "text": "好的。", "part": true }));
+        t.line(json!({ "type": "reply", "text": "好的。", "calls": [{ "id": "c1", "name": "qing.edit", "args": { "path": "app1/src/lib.rs" } }, { "id": "c2", "name": "qing.build", "args": { "path": "app1" } }] }));
+        t.line(json!({ "type": "result", "id": "c1", "tool": "qing.edit", "content": { "summary": "改了" } }));
+        t.line(json!({ "type": "result", "id": "c2", "tool": "qing.build", "content": { "result": { "ok": true, "state": "updated" } } }));
+        t.line(json!({ "type": "said", "text": "改好了，" }));
+        t.line(json!({ "type": "said", "text": "去玩吧。" }));
+        drop(t);
+        let mut t = ts.start_talk("app1", json!({}), std::time::Duration::from_secs(60));
+        t.line(json!({ "type": "input", "text": "关灯" }));
+        t.line(json!({ "type": "result", "tool": "light.set", "args": {}, "summary": "灯关了" }));
+        drop(t);
+        let got = Transcripts::beside(&db, plain()).said("app1");
+        assert_eq!(got.len(), 7, "{got:?}");
+        assert_eq!(got[0], Said::Person("球快一点".into()));
+        assert_eq!(got[1], Said::Agent("好的。".into()));
+        assert!(matches!(&got[2], Said::Call { tool, result, .. } if tool == "qing.edit" && result["summary"] == "改了"));
+        assert!(matches!(&got[3], Said::Call { tool, args, result } if tool == "qing.build" && args["path"] == "app1" && result["result"]["state"] == "updated"));
+        assert_eq!(got[4], Said::Agent("改好了，去玩吧。".into()));
+        assert_eq!(got[5], Said::Person("关灯".into()));
+        assert!(matches!(&got[6], Said::Call { result, .. } if result["summary"] == "灯关了"));
+        assert!(ts.said("app2").is_empty() && ts.said("").is_empty(), "别的会话里没有");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

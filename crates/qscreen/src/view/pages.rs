@@ -234,6 +234,19 @@ pub(crate) fn perform(v: &mut View, app: &str, d: &Do, bus: &Bus, store: Option<
     }
 }
 
+/// 前台的页上有没有正在做的任务表（有一行是「正在做」）。有：没人碰屏也不回家（ADR 0067）。
+pub(crate) fn running(v: &View) -> bool {
+    fn walk(n: &N) -> bool {
+        match n {
+            N::Col { items, .. } | N::Row { items, .. } | N::Group { items, .. } => items.iter().any(walk),
+            N::Run { rows, .. } => rows.iter().any(|r| r.state == qcore::page::RunState::Doing),
+            _ => false,
+        }
+    }
+    let Some((app, addr)) = &v.fore else { return false };
+    v.pages.iter().find(|p| &p.from == app && &p.ref_ == addr).is_some_and(|p| walk(&p.tree))
+}
+
 /// 这一页上的输入框现在的值：人打过的用人打的，没打过的用 app 交页时写的。
 pub(crate) fn inputs(v: &View, p: &Pg) -> Vec<(String, String)> {
     fn walk(n: &N, out: &mut Vec<(String, String)>) {

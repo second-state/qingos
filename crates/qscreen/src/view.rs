@@ -2996,7 +2996,8 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                         None => El::Space(0.0, 0.0),
                     },
                     El::text(text, TextStyle::new(44.0 * k, fg).bold().leading(1.0).nowrap()).w(Len::Fill(1.0)),
-                    El::text("›", TextStyle::new(44.0 * k, fg2).bold().leading(1.0)),
+                    // 版面写了字色的：箭头跟着字色淡一点，不用灰（灰在有颜色的底上看不清）。
+                    El::text("›", TextStyle::new(44.0 * k, if st.color.is_some() { fg.with_alpha(170) } else { fg2 }).bold().leading(1.0)),
                 ])
                 .cross(Cross::Center),
             )

@@ -2667,7 +2667,15 @@ pub(crate) fn idle_home(v: &mut View, bus: &Bus) {
     let away = v.tab == Tab::Settings || v.fore.is_some() || (v.tab == Tab::Stream && layout_has_content(v));
     let wants_you = v.sys != Sys::None || !v.ask.is_empty() || v.ask_card.is_some() || v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     // 产品不要这一条（读书的设备，人一屏要看几分钟）：`[screen] idle_home_secs = 0`。
-    let Some(idle) = v.idle_home else { return };
+    // 版面写了的照版面（产品定，`[screen.layout] idle_home_secs`，0 是不回）。
+    let idle = match v.layout.as_ref().and_then(|l| l.idle_home_secs) {
+        Some(0) => return,
+        Some(s) => std::time::Duration::from_secs(s),
+        None => match v.idle_home {
+            Some(i) => i,
+            None => return,
+        },
+    };
     let wait = if v.entry.is_some() { IDLE_HOME_TYPING.max(idle) } else { idle };
     // 前台是一张正在做的任务表（ADR 0067）：人在等它做完，不回。做完了 app 换页，从那时起数。
     if !away || wants_you || v.touched.elapsed() < wait || pages::running(v) {
@@ -7195,7 +7203,7 @@ mod tests {
         let img = |n: &str| Item { at: [0.0, 0.0, 100.0, 100.0], image: Some(n.into()), ..Default::default() };
         let night = Design { items: vec![img("asset:z.png")], ..Default::default() };
         let d = Design { items: vec![Item { frames: vec![("asset:a.png".into(), 1.0), ("asset:b.png".into(), 0.5)], ..img("asset:a.png") }], night: Some(Box::new(night)), ..Default::default() };
-        let l = Layout { head: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let l = Layout { head: None, idle_home_secs: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
         let mut v = View::default();
         v.sys = Sys::None;
         v.layout = Some(l.for_app("demo"));
@@ -7223,7 +7231,7 @@ mod tests {
         let _theme = theme_lock();
         let app = "canvas-view-test";
         let d = Design { items: vec![Item { at: [80.0, 150.0, 400.0, 400.0], canvas: Some(app.into()), tap: Some("sys:ask".into()), ..Default::default() }], ..Default::default() };
-        let l = Layout { head: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
+        let l = Layout { head: None, idle_home_secs: None, name: None, coords: Some(DesignRef::Loaded(Box::new(d))), grid: None, slots: vec!["next".into()] };
         let mut v = View::default();
         v.sys = Sys::None;
         v.layout = Some(l.for_app("demo"));
@@ -7310,7 +7318,7 @@ mod tests {
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         cases.push(("home-first", v.clone()));
         // 版面：槽空着退回通用家；有一张就按版面摆，空槽画占位。
-        v.layout = Some(qcore::layout::Layout { head: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("side".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
+        v.layout = Some(qcore::layout::Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("side".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:today".into(), "family:lunar".into()] });
         cases.push(("home-layout-empty", v.clone()));
         v.pinned.push(Shown {
             card: Card::list(
@@ -7334,7 +7342,7 @@ mod tests {
         vp.layout.as_mut().unwrap().grid = Some(qcore::layout::Grid::Named("stack".into()));
         cases.push(("home-layout-stack", vp));
         let mut vp = v.clone();
-        vp.layout = Some(qcore::layout::Layout { head: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("photo".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
+        vp.layout = Some(qcore::layout::Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(qcore::layout::Grid::Named("photo".into())), slots: vec!["family:photo".into(), "sys:clock".into(), "family:lunar".into(), "family:today".into()] });
         // 一张样子照片：暖色的渐变加一个圆，编成 PNG 钉上。
         {
             let mut pm = tiny_skia::Pixmap::new(640, 400).unwrap();
@@ -8548,6 +8556,14 @@ mod tests {
         idle_home(&mut v, &bus);
         assert!(v.fore.is_none());
         assert!(matches!(rx.try_recv(), Ok(Event::Foreground(None))));
+        // 产品的版面写了 idle_home_secs = 0：不回。
+        v.tab = Tab::Settings;
+        v.touched = ago(600);
+        let mut l = v.layout.clone().unwrap();
+        l.idle_home_secs = Some(0);
+        v.layout = Some(l);
+        idle_home(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings, "版面说不回");
         // 通用家时卡把屏切到卡流：系统切的，不回。
         let mut plain = View::default();
         plain.sys = Sys::None;

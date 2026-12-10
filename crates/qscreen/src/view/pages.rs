@@ -212,6 +212,12 @@ pub(crate) fn back(v: &mut View, bus: &Bus, store: Option<&Store>) {
     }
 }
 
+/// 长文本首行空两格是中文书的排法：头一段以汉字（或假名、谚文）开头才空。英文的段落不空（12-10 英文的修法页每段都缩进了）。
+fn starts_cjk(paras: &[String]) -> bool {
+    let c = paras.iter().find_map(|p| p.trim_start().chars().next());
+    c.is_some_and(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF))
+}
+
 static TAP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
 
 /// 人操作了一个控件：去某一页，或调一个能力（ADR 0062 第 25 条）。
@@ -1075,7 +1081,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             b.flows.push((id, key.clone()));
             let prev_id = Some(b.id(Act::Flow { key: key.clone(), back: true }));
             let next_id = Some(b.id(Act::Flow { key, back: false }));
-            El::Flow(FlowEl { id, paras: Arc::new(paras.clone()), title: title.clone(), anchor, style: st, title_style: st.weight(700), indent: true, prev_id, next_id })
+            El::Flow(FlowEl { id, paras: Arc::new(paras.clone()), title: title.clone(), anchor, style: st, title_style: st.weight(700), indent: starts_cjk(paras), prev_id, next_id })
         }
     }
 }
@@ -1136,4 +1142,18 @@ pub(super) fn sys_layer(b: &mut B, label: &str, head: &str, text: &str, buttons:
     let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
     let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));
     El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starts_cjk;
+
+    #[test]
+    fn only_cjk_long_text_is_indented() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(starts_cjk(&s(&["怎么修", "1. 打开 HTTPS"])));
+        assert!(starts_cjk(&s(&["", "  第一章"])));
+        assert!(!starts_cjk(&s(&["How to fix", "1. Turn on HTTPS"])));
+        assert!(!starts_cjk(&s(&[])));
+    }
 }

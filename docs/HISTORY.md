@@ -2213,3 +2213,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 起因：wardmend-box 的家放两个 app 的格子（画好的样子：图标和 app 名一行，下面大字状态），点了进 app。hero 以前不能点，图标占整列的左边，半屏宽放不下。
 - 改：hero 认 `go`，点了去那一页；写了 `icon` 的，图标（淡主题色的圆底）和小标题排一行，小标题和下面几行跟着 `scale` 放大。qui 加 `Glyph::Shield`（盾牌带勾），版面的名字是 `shield`。别的产品没有用 hero 的，不受影响。
 - 验：`hero_tiles_go_to_their_apps`：两个格子和设置都点得到，截图和画好的样子对过（`QING_SHOTS`）。
+
+## 2026-12-10 有屏的不开配网热点
+
+- 起因：同事的 Long Mini（wardmend-box 1.0.5）没配过 Wi‑Fi，屏上 Wi‑Fi 页扫描报 Not supported (os error 95)。配网热点占着网卡（AP 模式扫不了），没配过 Wi‑Fi 的热点一直开着；屏上也没写热点的名字和口令。
+- 改：有屏的设备不开配网热点，在屏上的 Wi‑Fi 页配（ADR 0021 补记）。没屏的照旧。orakimini、vibestudy、wardmend-box 一起好了，产品的配置不用改。
+- 没做：屏上扫描时给热点开之前的列表、屏上连接交给热点（写过，dragon 定了不要：两条路抢一块网卡）。

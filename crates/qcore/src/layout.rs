@@ -230,6 +230,8 @@ pub enum SysBlock {
     DateFull,
     /// 跑着的整屏 app，一格一个，有封面画封面（ADR 0033）。只在家只列整屏 app 时画（`[screen] home = "full"`）。
     Full,
+    /// 设置的入口：齿轮和「设置」，点了进系统设置。字跟着系统的语言。唯一能点的系统块（ADR 0008 的补）。
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,7 +299,7 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date / date-full / full）");
+                    bail!("没有系统块 {name}（只有 clock / date / date-full / full / settings）");
                 }
             } else if s.is_empty() {
                 bail!("槽不能空");
@@ -698,6 +700,7 @@ fn sys_block(name: &str) -> Option<SysBlock> {
         "date" => Some(SysBlock::Date),
         "date-full" => Some(SysBlock::DateFull),
         "full" => Some(SysBlock::Full),
+        "settings" => Some(SysBlock::Settings),
         _ => None,
     }
 }

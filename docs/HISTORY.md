@@ -2186,3 +2186,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：配了 Wi‑Fi 的，每块板子都等网卡出来（最多 10 秒，出来了马上往下走）。以前只有 UNO Q（等 modem，最多 30 秒）等。
 - 验：`cargo test -p qnet` 过；Docker 里出 riscv64 的镜像编得过。真机上开机要等下次装镜像时看。
 - 顺带验了：按住 Long Mini 最上面的键上电，进出厂系统（ADR 0059 第 5 条要验的那一项）。
+
+## 2026-12-10 系统块 sys:settings：家上放一个设置的入口
+
+- 起因：wardmend-box 的家要放两个 app，加一个设置的入口（dragon 定的）。版面的 `label` 只有一种语言，`look = "button"` 又必须绑一张 app 的卡。
+- 改：qcore 的 `SysBlock` 加 `Settings`，版面写 `sys:settings`。四种画法都画齿轮和「设置」（英文 Settings），点了去 `sys/settings`。button 画法照样认 `label`、`icon`、`go`。ADR 0008 补了一句：它是唯一能点的系统块。
+- 验：`settings_block_goes_to_settings`：四种画法、中英文都画出字，家上只有这一个进设置的动作，点得到。截图看过（`QING_SHOTS`）。

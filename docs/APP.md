@@ -73,6 +73,7 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 # photo（第一个槽的图铺满，其余叠在图下半截）；或者自己写一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
 # slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。
 # 槽还能写画法：look = "plain"（裸字，没框）、"hero"（kv 卡键大字）、"button"（大按钮，点了弹出那张卡，label 是按钮上的字）；
+# go = "app/页" 是点了去那一页（button、hero 都认）；icon = "shield" 这样的图标名，hero 画在小标题那一行；
 # scale 字放大几倍；tint 底色（主题色名字或 "#rrggbb"）。text = "……" 是一行静态字，line = true 是一条线。系统块多一个 sys:date-full（2026年10月11日 星期日）
 # 和 sys:settings（齿轮和「设置」，点了进系统设置；look = "button" 时是一个大按钮）。
 # 节点的 w 是在一行里占几分，默认 1。字号的基数、间距、字体归系统，这里只能按倍数放大。

@@ -103,6 +103,7 @@ fn sheet() -> El {
         (Glyph::Pill, "药"),
         (Glyph::Check, "做完了"),
         (Glyph::Wifi, "Wi‑Fi"),
+        (Glyph::Shield, "盾牌"),
         (Glyph::Lock, "锁"),
         (Glyph::Mic, "话筒"),
         (Glyph::Retry, "再来"),

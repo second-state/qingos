@@ -557,6 +557,8 @@ pub struct WifiView {
     pub note: String,
     /// `note` 说的是成了（连上了）：画成绿的，不是红的。
     pub note_ok: bool,
+    /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
+    pub login: bool,
 }
 
 /// 运行时用它把集市的结果写回屏上（拉列表、装都在别的线程里做）。

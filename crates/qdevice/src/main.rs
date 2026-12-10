@@ -134,6 +134,7 @@ async fn main() -> Result<()> {
     //   qing.panel=epaper          把屏当电子纸用（QEMU 里验只交变了的矩形：内核命令行加 qing.panel=epaper qing.rotate=90）
     //   qing.wifi=<名字> qing.wifi_psk=<口令>   QEMU 里验 Wi‑Fi 握手（模拟网卡 + 测试盘里的热点程序）；板子上口令走文件
     //   qing.exec=<程序>           联网前先起一个程序（测试盘里的热点程序），参数用逗号分开
+    //   qing.portal_url=<地址>     检测登录页 Wi‑Fi 时取这个地址（QEMU 里指到宿主机上的假网关，image/portal-test.sh）
     let mut exec: Option<String> = None;
     if let Ok(cmdline) = std::fs::read_to_string("/proc/cmdline") {
         for kv in cmdline.split_whitespace() {
@@ -147,6 +148,8 @@ async fn main() -> Result<()> {
                 std::env::set_var(&cfg.net.wifi_psk_env, v);
             } else if let Some(v) = kv.strip_prefix("qing.exec=") {
                 exec = Some(v.to_string());
+            } else if let Some(v) = kv.strip_prefix("qing.portal_url=") {
+                let _ = PORTAL_URL.set(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.bridge=") {
                 cfg.bridge.serial = Some(v.to_string());
             } else if let Some(v) = kv.strip_prefix("qing.mcu=") {
@@ -210,6 +213,7 @@ async fn main() -> Result<()> {
             Ok(f) => {
                 // app 起来以前记下屏多大：放不下 640×480 的真彩画面，写了 frame 的 app 起不来（ADR 0036）。
                 qmcp::full::set_screen(Some((f.size.0 as usize, f.size.1 as usize)));
+                let _ = LOGIN_SCREEN.set(f.wifi_handle());
                 Some(f)
             }
             Err(e) => {
@@ -891,6 +895,7 @@ async fn main() -> Result<()> {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
                 qnet::Change::Lost(ifname) => {
                     println!("{DIM}网断了（{ifname}），自己重连{RESET}");
+                    show_login(LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, false, None);
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
                         h.offline();
@@ -1146,6 +1151,67 @@ fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
         });
     }
     start_mdns(net, ip);
+    check_login();
+}
+
+/// 屏上的 Wi‑Fi：写回登录页 Wi‑Fi 的检测结果。没屏就不设。
+#[cfg(feature = "screen")]
+static LOGIN_SCREEN: std::sync::OnceLock<qscreen::WifiHandle> = std::sync::OnceLock::new();
+/// 测试钩子 `qing.portal_url=`：检测时取它，不取 [`qnet::portal::URLS`]。
+static PORTAL_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+/// 第几次联网、断网。检测回来时网已经换过，结果作废。
+static LOGIN_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 看联上的网要不要先在网页上登录（qnet::portal）。要的话屏上挂横条，Wi‑Fi 页写一句。
+fn check_login() {
+    let round = LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    tokio::spawn(async move {
+        let check = match PORTAL_URL.get() {
+            Some(url) => qnet::portal::check_at(&[url]).await,
+            None => qnet::portal::check().await,
+        };
+        match check {
+            qnet::portal::Check::Open => {
+                println!("{DIM}外网通{RESET}");
+                show_login(round, false, None);
+            }
+            qnet::portal::Check::Login { login } => {
+                // 登录页的地址里常带着本机的 MAC 和会话号：日志里只写主机名。
+                let host = login.as_deref().and_then(|l| l.split("://").nth(1)).and_then(|r| r.split(['/', '?']).next()).unwrap_or("没给地址");
+                println!("{DIM}这个网要先在网页上登录（登录页在 {host}），外网不通{RESET}");
+                show_login(round, true, Some(host.to_string()));
+            }
+            qnet::portal::Check::Unknown(e) => println!("{DIM}没测出外网通不通：{e}{RESET}"),
+        }
+    });
+}
+
+#[cfg_attr(not(feature = "screen"), allow(unused_variables))]
+fn show_login(round: u64, login: bool, host: Option<String>) {
+    #[cfg(feature = "screen")]
+    if let Some(h) = LOGIN_SCREEN.get() {
+        if LOGIN_ROUND.load(std::sync::atomic::Ordering::SeqCst) != round {
+            return;
+        }
+        let en = h.en();
+        h.update(|w| {
+            if login {
+                // 走有线时没有 Wi‑Fi 的名字：只说「这个网」。
+                let name = w.current.as_ref().map(|c| c.0.clone());
+                let host = host.unwrap_or_default();
+                w.note = match (en, name) {
+                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
+                    (true, None) => format!("This network needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
+                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
+                    (false, None) => format!("这个网要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
+                };
+                w.note_ok = false;
+            } else if w.login {
+                w.note.clear();
+            }
+            w.login = login;
+        });
+    }
 }
 
 /// 局域网里叫得出名字：http://qing.local/。只起一次；地址变了，它回答现在的地址。

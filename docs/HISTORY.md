@@ -2249,3 +2249,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：`hero_tiles_go_to_their_apps` 加了第一次用的两张卡，两个格子一样高、不撑满屏；`page_header_grows_with_bar`：480×320 上 `bar = 1.6` 时回和回家点的地方至少 40×38 点。
 - 又改（dragon 定）：Long Mini 有三个实体键，回和回家用上键（B）。app 的页上短按回一层（最外面那层回家），按住 0.8 秒回家。
   机型的 `[screen.keys]` 里写了 b 的，页头不画右上的回家（只有 Long Mini 写了）。以前 B 在 app 的页上不管用：只把栏切回家，前台的页还在。
+
+## 2026-12-10 DHCP 客户端改走 raw socket：源地址 0.0.0.0，单播回复也收得到
+
+- 起因：同事的 Long Mini（wardmend-box 1.1.1）连家里的 Wi‑Fi，2.4、5 GHz 都握手成功，屏上写「Joined …, but got no IP address from it.」（`DHCP 等不到回复（类型 2）`）。dragon 家的路由器一直好的。
+- 根因：客户端用普通 UDP socket。一是源地址内核填别的网卡的（Long Mini 开机就给调试线 usb0 配了 192.168.7.1），协议要 0.0.0.0，严格的路由器（反向路径检查）当它是假的，不回；二是有的路由器不管 broadcast 位，单播回复发给还没配上的地址，内核直接丢。
+- 改：`dhcp::obtain` 用 AF_PACKET 收发，IP、UDP 头自己拼（和 udhcpc 一样）。服务端（配网热点、调试线）有地址，照旧 UDP。
+- 验：Linux 容器里两个 netns 加 veth，服务端那边开反向路径检查、带一个别的网卡地址：旧代码对广播回复、单播回复的服务器都等不到回复；新的两种都拿到租约。单元测试 `ip_udp_frame`、`udp_to_68_picks_replies`。真机（同事家的路由器）还没验。

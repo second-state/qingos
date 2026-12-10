@@ -1,11 +1,14 @@
 //! DHCP 客户端。只做 IPv4 的发现 → 要地址 → 拿到，够一台设备联网。
 //! 还有一个最小的服务端（[`serve`]）：配网热点给连上来的手机发地址（crate::ap）。
 //!
-//! 走普通 UDP socket：绑 0.0.0.0:68，绑到网卡上，广播到 255.255.255.255:67。
-//! 请求里把 broadcast 位置上，服务器就会广播回复，不用还没有地址的网卡去收单播。
+//! 客户端走 raw socket（AF_PACKET），和 udhcpc 一样：IP、UDP 头自己拼，源地址填 0.0.0.0；
+//! 回复不管广播还是单播（发给还没配上的地址）都收得到。普通 UDP socket 两样都做不到：源地址内核会填
+//! 别的网卡的（Long Mini 上是调试线的 192.168.7.1），严格的路由器当它是假的，不回；单播回复内核直接丢。
+//! 12-10 同事家的路由器 2.4、5 GHz 都握手成功、DHCP 等不到回复。服务端（[`serve`]）有地址，照旧走 UDP。
 
 use anyhow::{bail, Context, Result};
 use std::net::{Ipv4Addr, SocketAddrV4};
+use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::Duration;
 use tokio::net::UdpSocket;
 
@@ -42,7 +45,7 @@ pub struct Lease {
 
 /// 在这块网卡上拿一个租约。每一步最多试三次，每次等两秒。
 pub async fn obtain(ifname: &str, mac: [u8; 6]) -> Result<Lease> {
-    let sock = open(ifname, 68).await?;
+    let sock = Raw::open(ifname)?;
     let xid = xid(mac);
 
     let offer = exchange(&sock, &build(DISCOVER, xid, mac, None, None), xid, OFFER).await?;
@@ -51,10 +54,137 @@ pub async fn obtain(ifname: &str, mac: [u8; 6]) -> Result<Lease> {
     Ok(ack)
 }
 
+/// 网卡上收发 IPv4 包的 raw socket（AF_PACKET、SOCK_DGRAM：链路层头内核管，IP 头我们管）。
+struct Raw {
+    fd: tokio::io::unix::AsyncFd<OwnedFd>,
+    ifindex: i32,
+}
+
+impl Raw {
+    fn open(ifname: &str) -> Result<Raw> {
+        let name = std::ffi::CString::new(ifname)?;
+        // SAFETY: 标准的 if_nametoindex / socket / bind，参数都是我们填的；fd 交给 OwnedFd，出错时它来关。
+        unsafe {
+            let ifindex = libc::if_nametoindex(name.as_ptr()) as i32;
+            if ifindex == 0 {
+                bail!("没有网卡 {ifname}");
+            }
+            let fd = libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, (libc::ETH_P_IP as u16).to_be() as i32);
+            if fd < 0 {
+                bail!("开不了 raw socket：{}", std::io::Error::last_os_error());
+            }
+            let fd = OwnedFd::from_raw_fd(fd);
+            let addr = link_addr(ifindex, [0; 6]);
+            if libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t) < 0 {
+                bail!("raw socket 绑不到 {ifname}：{}", std::io::Error::last_os_error());
+            }
+            Ok(Raw { fd: tokio::io::unix::AsyncFd::new(fd)?, ifindex })
+        }
+    }
+
+    /// 把一个 DHCP 包从 0.0.0.0:68 广播到 255.255.255.255:67。
+    async fn send(&self, dhcp: &[u8]) -> Result<()> {
+        let pkt = ip_udp(dhcp);
+        let addr = link_addr(self.ifindex, [0xff; 6]);
+        loop {
+            let mut guard = self.fd.writable().await?;
+            // SAFETY: pkt 和 addr 都活到这次调用结束，长度是它们自己的。
+            let r = guard.try_io(|fd| {
+                let n = unsafe {
+                    libc::sendto(fd.get_ref().as_raw_fd(), pkt.as_ptr() as *const _, pkt.len(), 0, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t)
+                };
+                if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+            });
+            match r {
+                Ok(r) => return r.context("发不出 DHCP 包"),
+                Err(_would_block) => continue,
+            }
+        }
+    }
+
+    /// 收一个发到 68 端口的 UDP 包，返回 UDP 里的内容放在 `buf` 的哪一段。
+    async fn recv(&self, buf: &mut [u8]) -> Result<std::ops::Range<usize>> {
+        loop {
+            let mut guard = self.fd.readable().await?;
+            // SAFETY: 往 buf 里读，最多 buf.len() 个字节。
+            let r = guard.try_io(|fd| {
+                let n = unsafe { libc::recv(fd.get_ref().as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len(), 0) };
+                if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
+            });
+            let n = match r {
+                Ok(r) => r.context("DHCP 收不到")?,
+                Err(_would_block) => continue,
+            };
+            if let Some(range) = udp_to_68(&buf[..n]) {
+                return Ok(range);
+            }
+        }
+    }
+}
+
+fn link_addr(ifindex: i32, mac: [u8; 6]) -> libc::sockaddr_ll {
+    // SAFETY: sockaddr_ll 全是整数和字节数组，全零是合法的值。
+    let mut a: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+    a.sll_family = libc::AF_PACKET as u16;
+    a.sll_protocol = (libc::ETH_P_IP as u16).to_be();
+    a.sll_ifindex = ifindex;
+    a.sll_halen = 6;
+    a.sll_addr[..6].copy_from_slice(&mac);
+    a
+}
+
+/// IP 头 + UDP 头 + `dhcp`：0.0.0.0:68 → 255.255.255.255:67。UDP 校验和填 0（IPv4 允许不算）。
+fn ip_udp(dhcp: &[u8]) -> Vec<u8> {
+    let udp_len = 8 + dhcp.len();
+    let total = 20 + udp_len;
+    let mut p = Vec::with_capacity(total);
+    p.extend_from_slice(&[0x45, 0x10]); // 版本 4、头 20 字节；TOS：低延迟，udhcpc 也这么填
+    p.extend_from_slice(&(total as u16).to_be_bytes());
+    p.extend_from_slice(&[0, 0, 0, 0]); // id、分片
+    p.extend_from_slice(&[64, 17, 0, 0]); // TTL、UDP、校验和（下面填）
+    p.extend_from_slice(&[0, 0, 0, 0]); // 源 0.0.0.0
+    p.extend_from_slice(&[255, 255, 255, 255]); // 目的
+    let sum = checksum(&p);
+    p[10..12].copy_from_slice(&sum.to_be_bytes());
+    p.extend_from_slice(&68u16.to_be_bytes());
+    p.extend_from_slice(&67u16.to_be_bytes());
+    p.extend_from_slice(&(udp_len as u16).to_be_bytes());
+    p.extend_from_slice(&[0, 0]);
+    p.extend_from_slice(dhcp);
+    p
+}
+
+/// IP 头的校验和。
+fn checksum(b: &[u8]) -> u16 {
+    let mut sum: u32 = b.chunks(2).map(|c| u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]) as u32).sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// 一个 IPv4 包是不是发到 UDP 68 端口的；是就返回 UDP 内容在包里的位置。分片的不要。
+fn udp_to_68(p: &[u8]) -> Option<std::ops::Range<usize>> {
+    if p.len() < 20 || p[0] >> 4 != 4 || p[9] != 17 {
+        return None;
+    }
+    // 有后续分片或者不是第一片：DHCP 包不会分片，不认。
+    if u16::from_be_bytes([p[6], p[7]]) & 0x3fff != 0 {
+        return None;
+    }
+    let ihl = (p[0] & 0x0f) as usize * 4;
+    let total = (u16::from_be_bytes([p[2], p[3]]) as usize).min(p.len());
+    let udp = p.get(ihl..total)?;
+    if udp.len() < 8 || u16::from_be_bytes([udp[2], udp[3]]) != 68 {
+        return None;
+    }
+    let len = (u16::from_be_bytes([udp[4], udp[5]]) as usize).clamp(8, udp.len());
+    Some(ihl + 8..ihl + len)
+}
+
 /// 一个 UDP socket：绑 0.0.0.0:`port`、绑到网卡上、能广播。地址可以复用：
 /// 同一个端口别的网卡上也可能有人绑（各自绑在自己的网卡上），复用要在 bind 之前设。
 async fn open(ifname: &str, port: u16) -> Result<UdpSocket> {
-    use std::os::unix::io::FromRawFd;
     // SAFETY: 标准的 socket / setsockopt / bind，参数都是我们填的；fd 出错就关掉。
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
@@ -82,18 +212,15 @@ async fn open(ifname: &str, port: u16) -> Result<UdpSocket> {
     }
 }
 
-async fn exchange(sock: &UdpSocket, packet: &[u8], xid: u32, want: u8) -> Result<Lease> {
-    let server = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
+async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8) -> Result<Lease> {
     let mut buf = vec![0u8; 1500];
     for attempt in 1..=3 {
-        sock.send_to(packet, server)
-            .await
-            .context("发不出 DHCP 包")?;
+        sock.send(packet).await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
         loop {
-            let got = tokio::time::timeout_at(deadline, sock.recv_from(&mut buf)).await;
-            let Ok(Ok((n, _))) = got else { break };
-            match parse(&buf[..n], xid) {
+            let got = tokio::time::timeout_at(deadline, sock.recv(&mut buf)).await;
+            let Ok(Ok(range)) = got else { break };
+            match parse(&buf[range], xid) {
                 Some((kind, lease)) if kind == want => return Ok(lease),
                 Some((NAK, _)) => bail!("DHCP 服务器拒绝了"),
                 _ => continue,
@@ -347,6 +474,35 @@ mod tests {
         assert_eq!(lease.dns.len(), 2);
         assert_eq!(lease.lease_secs, 3600);
         assert!(parse(&p, xid ^ 1).is_none(), "xid 不对就不是给我们的");
+    }
+
+    /// 拼出来的 IP/UDP 包：源 0.0.0.0:68、目的 255.255.255.255:67，IP 头校验和对。
+    #[test]
+    fn ip_udp_frame() {
+        let dhcp = build(DISCOVER, 7, [2, 0, 0, 0, 0, 1], None, None);
+        let p = ip_udp(&dhcp);
+        assert_eq!(p.len(), 28 + dhcp.len());
+        assert_eq!(&p[12..20], &[0, 0, 0, 0, 255, 255, 255, 255]);
+        assert_eq!(checksum(&p[..20]), 0, "带上校验和再算一遍是 0");
+        assert_eq!(u16::from_be_bytes([p[22], p[23]]), 67);
+        assert_eq!(&p[28..], &dhcp[..]);
+        // 我们自己发的包（目的端口 67）收的时候不认。
+        assert!(udp_to_68(&p).is_none());
+    }
+
+    /// 收到的包：发到 68 端口的取出 UDP 内容，别的不要。
+    #[test]
+    fn udp_to_68_picks_replies() {
+        let mut p = ip_udp(b"hello");
+        p[20..24].copy_from_slice(&[0, 67, 0, 68]); // 服务器 67 → 我们 68
+        assert_eq!(&p[udp_to_68(&p).unwrap()], b"hello");
+        let mut tcp = p.clone();
+        tcp[9] = 6;
+        assert!(udp_to_68(&tcp).is_none());
+        let mut frag = p.clone();
+        frag[6] = 0x20; // 还有后续分片
+        assert!(udp_to_68(&frag).is_none());
+        assert!(udp_to_68(&p[..10]).is_none());
     }
 
     /// 服务端答的，客户端的 parse 认得。

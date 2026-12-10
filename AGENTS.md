@@ -44,7 +44,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 系统这头在这里：整屏 app 和十字键（ADR 0030 到 0033）、640×480 的真彩画面（0036）、等连和 mDNS（0035）、后台收连接叫人（0042）、
     集市的设备端（0037 到 0041）、附近的掌机互相装（0043）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
   - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
-  - 系统界面有英文和中文，`handheld` 默认英文。卡流、模型这些页还没英文。
+  - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
   - 板子 `rg34xxsp` 编通了，没上板。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
     项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。
@@ -64,6 +64,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   补好以前：走网线、USB 声卡、没屏。参考机型是 `musepi`。引导链先用厂商的。
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
   orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型；产品和实现都由 claude.ai 的会话「儿童AI对话学习硬件」在做）。
+  wardmend-box（`~/workspace/wardmend-box`）也用它：探本网段（ADR 0064）；看附近的 Wi‑Fi、测网速（ADR 0078，12-10 QEMU 里验过，没上板）。
   orakimini 的远端是私有仓库 longzhi/orakimini，vibestudy 还没有远端；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
   app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。

@@ -2169,6 +2169,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 坑：磁盘满过两次（926 GB 只剩不到 200 MB），cargo 报 `No space left on device`。删了这个 worktree 里的
   `image/out/linux-unoq`（6.3 GB，板子 unoq 的内核树，能重新取）。dragon 让把 `~/workspace` 下各个 Rust 项目都 `cargo clean` 了。
 
+## 2026-12-09 识别跟着系统的语言（VibePlay 真机报的）
+
+- 起因：掌机上说「再装一次」，后端自己认成英语，出来「Technology」。英语设备也支持，所以不会用界面的语言重认。
+- dragon 改了 12-04 的决定：不固定中文，跟着系统的语言设置。
+- `[model] listen_language` 空着或 `auto`：识别直接告诉后端界面现在的语言。屏上设置里改过的（`device.language`）盖过 qing.toml 的 `[device] language`，和控制台取语言一样。
+  每句话识别前现取，屏上一改，下一句就用新的。写死 `zh`、`en` 的照旧。
+- 删了「先自己认、认出别的语言再重认」那套：`Model::transcribe_detect`、后端回的语言码的解析。
+- 验了：cargo test（新测试：界面中文带 zh、屏上改英文下一句带 en、写死的不变）。
+- 没验：真掌机上说话。说英文时要先在屏上把语言换成英文。
+
 ## 2026-12-09 掌机上说话做 app 改成一页会话（ADR 0077）
 
 - dragon 在 RG34XXSP 上从头试了说话做游戏：页切来切去不好用，装不装的问话没画出来。定了一页会话的设计。
@@ -2179,3 +2189,63 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验了：单元测试；QEMU `image/project-test.sh` 走了新建、改坏、退回、装、玩着改、按住说话。
 - 没验：真机。边说边出的字没做（识别后端只在说完后给字）。
 - 坑：像素字体没有「▸」，步骤行用「•」。QEMU 里拿文件当麦克风（`qing.mic=`）现在算麦克风插着。
+
+## 2026-12-10 每台有屏的都能换语言，桌屏的页补英文
+
+- 起因：dragon 的同事要装 wardmend-box，要英文版。Long Mini 上换不了语言：屏上的「语言」那行只有 game 画，控制台的 `/api/language` 有屏的不让用。
+- 「语言」那行每台有屏的都画（dragon 定：系统的事，不让产品开关）。
+- 桌屏的页补英文：`en.rs` 加约 150 条，`view.rs` 约 150 处。新测试 `longmini_screens_have_no_chinese_in_english` 画了 100 多屏，英文下没有中文字（语言那行的「中文」按钮除外）。
+- 出镜像能换默认语言：`QING_LANGUAGE=en|zh`，只改 `[device] language`。产品发布的镜像用（wardmend-box 的 release.sh 设 en）。
+- 留着中文的：别的进程发来的字（`v.note`、模型的说明、Wi‑Fi 和家在哪的结果）、日志。模型说的话也和语言无关（提示词是中文的）。
+- 没验：英文在 480×320 上会不会截断，要在 QEMU 或板子上看。
+
+## 2026-12-10 开机等无线网卡出来，每块板子都等
+
+- 起因：dragon 说 wardmend-box 昨天连得上 Wi‑Fi，今天屏上写没连上。
+- 真机的日志（出厂系统里经 adb 读 `/boot/qing-log/log/`）：开机 2.46 秒看了一眼没有无线网卡，先离线；网卡 3.01 秒才出来（SDIO，要等固件加载）。
+  配网热点接着占住网卡 10 分钟，618 秒才连上。前一天几次开机网卡 1.8 秒就出来了，赶在看之前，所以都连上了。
+- 改：配了 Wi‑Fi 的，每块板子都等网卡出来（最多 10 秒，出来了马上往下走）。以前只有 UNO Q（等 modem，最多 30 秒）等。
+- 验：`cargo test -p qnet` 过；Docker 里出 riscv64 的镜像编得过。真机上开机要等下次装镜像时看。
+- 顺带验了：按住 Long Mini 最上面的键上电，进出厂系统（ADR 0059 第 5 条要验的那一项）。
+
+## 2026-12-10 探本网段的 app 也能看附近的 Wi‑Fi、测本机网速（ADR 0078）
+
+- 起因：wardmend-box 要加第二个 app，Wi‑Fi 体检（照 VibeScope 5G）。ADR 0064 的函数看不到 Wi‑Fi，`tcp_exchange` 测不了速。
+- 四个宿主函数：`wifi_scan`、`wifi_link`、`wifi_survey`、`lan_speed`。开关还是 `lan_probe`，不加清单的键（dragon 定）。
+  扫描的事件带信息元素原样，运行时不解。测速照 VibeScope 的 `wifi_test_server.py` 的协议，字节在运行时数。
+- 解 nl80211 回复的代码挪到 `qnet::nl80211`：所有平台都编，Mac 上能测。编号对过主线 7.3 的头文件。
+- 设置页那一行改成「探本网段的设备和端口，看附近的 Wi‑Fi」。
+- 验：`cargo test`（qnet 的 Linux 测试在 Docker 里跑）。QEMU 里两个脚本都过：
+  - 新的 `image/wifi-scan-test.sh`：hostapd 当热点，扫得到 qing-test（2412 MHz，信息元素里有名字），`wifi_link` 说连着它，只要 5 GHz 时没有它。
+  - `image/probe-test.sh` 加了测速：对 Mac 上真的 `wifi_test_server.py`（`SPEED_SERVER=`）和脚本里的小服务，下行、上行、40 个包的延迟都对。
+- 模拟网卡的 survey 只给一个信道，`active_ms` 是 0。真网卡给什么，要在 Long Mini 上看。
+- 没做：`wifi_pin`（改连指定的热点）、国家码。写在 ADR 的「以后」。
+- 坑：probe-test 用到 qapp 的新函数（qingos-sdk 的 `claude/wifi-scan`，b03f476）。SDK 合进去、`Cargo.lock` 钉到新提交以前，
+  `cargo test --workspace` 要 `--config` 指到本地的 SDK。
+
+## 2026-12-10 系统块 sys:settings：家上放一个设置的入口
+
+- 起因：wardmend-box 的家要放两个 app，加一个设置的入口（dragon 定的）。版面的 `label` 只有一种语言，`look = "button"` 又必须绑一张 app 的卡。
+- 改：qcore 的 `SysBlock` 加 `Settings`，版面写 `sys:settings`。四种画法都画齿轮和「设置」（英文 Settings），点了去 `sys/settings`。button 画法照样认 `label`、`icon`、`go`。ADR 0008 补了一句：它是唯一能点的系统块。
+- 验：`settings_block_goes_to_settings`：四种画法、中英文都画出字，家上只有这一个进设置的动作，点得到。截图看过（`QING_SHOTS`）。
+
+## 2026-12-10 hero 格子能点、图标在小标题那一行，加盾牌图标
+
+- 起因：wardmend-box 的家放两个 app 的格子（画好的样子：图标和 app 名一行，下面大字状态），点了进 app。hero 以前不能点，图标占整列的左边，半屏宽放不下。
+- 改：hero 认 `go`，点了去那一页；写了 `icon` 的，图标（淡主题色的圆底）和小标题排一行，小标题和下面几行跟着 `scale` 放大。qui 加 `Glyph::Shield`（盾牌带勾），版面的名字是 `shield`。别的产品没有用 hero 的，不受影响。
+- 验：`hero_tiles_go_to_their_apps`：两个格子和设置都点得到，截图和画好的样子对过（`QING_SHOTS`）。
+
+## 2026-12-10 有屏的不开配网热点
+
+- 起因：同事的 Long Mini（wardmend-box 1.0.5）没配过 Wi‑Fi，屏上 Wi‑Fi 页扫描报 Not supported (os error 95)。配网热点占着网卡（AP 模式扫不了），没配过 Wi‑Fi 的热点一直开着；屏上也没写热点的名字和口令。
+- 改：有屏的设备不开配网热点，在屏上的 Wi‑Fi 页配（ADR 0021 补记）。没屏的照旧。orakimini、vibestudy、wardmend-box 一起好了，产品的配置不用改。
+- 没做：屏上扫描时给热点开之前的列表、屏上连接交给热点（写过，dragon 定了不要：两条路抢一块网卡）。
+
+## 2026-12-10 版面一行的格子一样高；页头能跟着主题放大
+
+- 起因：dragon 在 Long Mini 上用 wardmend-box 1.1.0。第一次用时首页两个格子一高一低（右边的小字折成两行）；进了 app，页头左上的回、右上的回家太小，不好点。
+- 改：版面的一行用交叉轴 Stretch，带框的格子拉到最高的那个。qui 里一行的 Stretch 只在摆的时候拉，量的时候按最高的孩子算（以前量出来是能给的全部高度）。
+  主题加 `bar`（ADR 0017 的补）：页头放大几倍；回和回家点的地方比图标宽、高是整条页头（默认的也宽了一点）。
+- 验：`hero_tiles_go_to_their_apps` 加了第一次用的两张卡，两个格子一样高、不撑满屏；`page_header_grows_with_bar`：480×320 上 `bar = 1.6` 时回和回家点的地方至少 40×38 点。
+- 又改（dragon 定）：Long Mini 有三个实体键，回和回家用上键（B）。app 的页上短按回一层（最外面那层回家），按住 0.8 秒回家。
+  机型的 `[screen.keys]` 里写了 b 的，页头不画右上的回家（只有 Long Mini 写了）。以前 B 在 app 的页上不管用：只把栏切回家，前台的页还在。

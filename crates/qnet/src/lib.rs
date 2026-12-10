@@ -5,6 +5,7 @@
 //! - [`dns`]：最小的 DNS 解析，查 A 记录
 //! - [`sntp`]：时间同步，联网之后把系统时钟拨准
 //! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
+//! - [`nl80211`]：nl80211 的回复怎么拆（扫描、station、survey），所有平台都编
 //! - [`modem`]：UNO Q 的 Wi‑Fi 跑在 modem 上，modem 要的两个帮手（rmtfs、TFTP）
 //! - [`ap`]：配网热点：没有 Wi‑Fi 可连时自己开一个，手机连上来填家里的 Wi‑Fi
 //! - [`lan`]：局域网组播的 socket，同名 app 之间传话（ADR 0029）
@@ -20,6 +21,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod lan;
 pub mod modem;
+pub mod nl80211;
 pub mod probe;
 pub mod sntp;
 pub mod ws;
@@ -126,6 +128,14 @@ pub fn set_known(known: Vec<WifiCfg>) {
     let _ = known;
 }
 
+/// 存过的 Wi‑Fi 的名字（[`set_known`]），最近连的在前。不带口令。
+pub fn known_ssids() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return KNOWN.lock().unwrap().iter().map(|k| k.ssid.clone()).collect();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
 /// 现在想连的 Wi‑Fi 的名字（最后一次 bring_up 给的，或者 [`bring_up_known`] 换成的）。
 pub fn wifi_ssid() -> Option<String> {
     #[cfg(target_os = "linux")]
@@ -211,6 +221,50 @@ pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
     Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
 }
 
+/// 扫一遍附近的 Wi‑Fi，扫到的热点一个不少，带信息元素原样（ADR 0078）。没有无线网卡就报错。
+/// 同一时刻只扫一次；上一次扫完不到 [`RESCAN`]，不再扫，直接读内核留着的结果：扫描时网卡要离开自己的信道，扫多了自己的网会卡。
+#[cfg(target_os = "linux")]
+pub async fn scan_bss(timeout: Duration) -> Result<Vec<nl80211::Bss>> {
+    static LAST: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    let mut last = LAST.lock().await;
+    if last.is_some_and(|t| t.elapsed() < RESCAN) {
+        return tokio::task::spawn_blocking(move || wifi::last_scan(&wl)).await?;
+    }
+    ifconfig::up(&wl)?;
+    let r = tokio::task::spawn_blocking(move || wifi::scan_all(&wl, timeout)).await?;
+    *last = Some(std::time::Instant::now());
+    r
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn scan_bss(_timeout: Duration) -> Result<Vec<nl80211::Bss>> {
+    Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+}
+
+/// 两次扫描至少隔多久（[`scan_bss`]）。
+pub const RESCAN: Duration = Duration::from_secs(10);
+
+/// 现在连着的 Wi‑Fi：热点和它那头的 station（ADR 0078）。没有无线网卡是 Err，没连着是 Ok(None)。
+#[cfg(target_os = "linux")]
+pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    wifi::link_now(&wl)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
+    Err(anyhow!("Wi‑Fi 只在 Linux 上"))
+}
+
+/// 无线网卡每个信道的忙闲（ADR 0078）。没有网卡、驱动不给是空的。
+pub fn wifi_survey() -> Vec<nl80211::Survey> {
+    #[cfg(target_os = "linux")]
+    return wifi::first_wireless().map(|wl| wifi::survey(&wl)).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
 #[cfg(not(target_os = "linux"))]
 pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
@@ -233,7 +287,14 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             false
         }
     };
-    let wireless = if wifi.is_some() && modem { wait_wireless(timeout.min(Duration::from_secs(30))).await } else { wifi::first_wireless() };
+    // 配了 Wi‑Fi 就等无线网卡出来，出来了马上往下走。UNO Q 要等 modem，最多 30 秒；别的最多 10 秒。
+    // SDIO 的网卡要等固件加载完：Long Mini 上开机 1.8 到 3 秒才有。只看一眼的话，晚了半秒就当成没有网卡，
+    // 先离线，配网热点再占住网卡 10 分钟（12-10 真机上屏上写没连上，618 秒才连上）。
+    let wireless = match (wifi.is_some(), modem) {
+        (true, true) => wait_wireless(timeout.min(Duration::from_secs(30))).await,
+        (true, false) => wait_wireless(timeout.min(Duration::from_secs(10))).await,
+        (false, _) => wifi::first_wireless(),
+    };
     let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
@@ -485,7 +546,7 @@ async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
     apply(ifname.to_string(), lease)
 }
 
-/// 等无线网卡出来（modem 刚启动时还没有）。
+/// 等无线网卡出来（modem 刚启动、SDIO 的固件没加载完时还没有）。
 #[cfg(target_os = "linux")]
 async fn wait_wireless(wait: Duration) -> Option<String> {
     let deadline = std::time::Instant::now() + wait;
@@ -494,7 +555,7 @@ async fn wait_wireless(wait: Duration) -> Option<String> {
             return Some(w);
         }
         if std::time::Instant::now() >= deadline {
-            eprintln!("[wifi] modem 起了，{wait:?} 内没等到无线网卡");
+            eprintln!("[wifi] {wait:?} 内没等到无线网卡");
             return None;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -590,9 +651,18 @@ pub fn http_client() -> Result<reqwest::Client> {
 
 /// 同上，一个请求最多等 `total`。
 pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
+    Ok(builder().timeout(total).build()?)
+}
+
+/// 下大文件（升级包）用：不限总时长，30 秒一个字节都没收到才算断。
+/// 总共限 20 秒的话，30 MB 的内核要网速一直在 1.5 MB/s 以上才下得完（12-10 Long Mini 上下 Image 超时，升级没成）。
+pub fn http_client_download() -> Result<reqwest::Client> {
+    Ok(builder().read_timeout(Duration::from_secs(30)).build()?)
+}
+
+fn builder() -> reqwest::ClientBuilder {
     let mut b = reqwest::Client::builder()
         .dns_resolver(std::sync::Arc::new(Resolver))
-        .timeout(total)
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
         .connect_timeout(Duration::from_secs(5));
     // 借电脑的网：名字由代理去查，设备自己不用有 DNS。
@@ -600,7 +670,7 @@ pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
     if let Some(p) = dev_proxy() {
         b = b.proxy(reqwest::Proxy::custom(move |_| if own_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default()) { None } else { Some(p.clone()) }));
     }
-    Ok(b.build()?)
+    b
 }
 
 /// 路由表（/proc/net/route 的样子）里有没有一条默认路由。调试线上的网卡没有默认路由，所以有就是设备自己有网。

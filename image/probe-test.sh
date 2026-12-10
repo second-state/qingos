@@ -5,10 +5,13 @@
 #   tcp_probe 探出开着的端口是 open、没开的不是 open；tcp_exchange 读到 banner、发 ping 收回 ping；udp_exchange 收回 hi；
 #   ARP 表里有 10.0.2.2；网段外的地址（192.168.1.1）、公网地址（8.8.8.8）整个请求拿到错；
 #   日志写了探了几个目标，不写收发的内容。
+#   测速（ADR 0078）：Mac 上起测速服务（协议照 VibeScope 的 wifi_test_server.py），lan_speed 下行、上行收到字节，
+#   延迟 40 个包都回了；端口小于 1024 的拿到错。
 #
 #   ARCH=arm64 image/docker/build.sh    # 先出参考机型 desk 的镜像
 #   image/probe-test.sh                 # 约两分钟
 # 和 qingos-sdk 一起改、qapp 还没发布时：先自己编好 probe_test.wasm，PROBE_WASM=<路径> 给它，脚本不再编。
+# 用真的测速服务：SPEED_SERVER=<wifi_test_server.py 的路径>。不给就用下面一样协议的小服务。
 set -uo pipefail
 cd "$(dirname "$0")/.."
 [ "$(uname -s)" = Darwin ] && export PATH="/opt/homebrew/opt/e2fsprogs/sbin:$PATH"
@@ -34,6 +37,44 @@ s=[socket.socket() for _ in range(3)]
 [x.bind(("127.0.0.1",0)) for x in s]
 print(" ".join(str(x.getsockname()[1]) for x in s))')
 read -r OPEN UDP CLOSED <<<"$PORTS"
+PORTS=$(python3 -I -c 'import socket
+s=[socket.socket() for _ in range(2)]
+[x.bind(("127.0.0.1",0)) for x in s]
+print(" ".join(str(x.getsockname()[1]) for x in s))')
+read -r SPEED_TCP SPEED_UDP <<<"$PORTS"
+if [ -n "${SPEED_SERVER:-}" ]; then
+  python3 -I "$SPEED_SERVER" --tcp "$SPEED_TCP" --udp "$SPEED_UDP" --bind 127.0.0.1 >/dev/null & SPEED=$!
+else
+  python3 -I - "$SPEED_TCP" "$SPEED_UDP" <<'PY' & SPEED=$!
+import socket, sys, threading, time
+t = socket.socket(); t.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1); t.bind(("127.0.0.1", int(sys.argv[1]))); t.listen(4)
+d = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); d.bind(("127.0.0.1", int(sys.argv[2])))
+def udp():
+    while True:
+        b, a = d.recvfrom(2048); d.sendto(b, a)
+def one(c):
+    line = b""
+    while not line.endswith(b"\n"):
+        b = c.recv(1)
+        if not b: return c.close()
+        line += b
+    cmd, n = line.split()[:2]; n = min(max(float(n), 1.0), 30.0)
+    if cmd == b"DOWN":
+        end = time.monotonic() + n
+        while time.monotonic() < end: c.sendall(b"\0" * 65536)
+    else:
+        total, t0, tl = 0, None, None
+        while True:
+            b = c.recv(65536)
+            if not b: break
+            now = time.monotonic(); t0 = t0 or now; tl = now; total += len(b)
+        c.sendall(f"RESULT {total} {int((tl - t0) * 1000) if t0 else 0}\n".encode())
+    c.close()
+threading.Thread(target=udp, daemon=True).start()
+while True:
+    c, _ = t.accept(); threading.Thread(target=one, args=(c,), daemon=True).start()
+PY
+fi
 python3 -I - "$OPEN" "$UDP" <<'PY' & FAKE=$!
 import socket, sys, threading
 o, u = int(sys.argv[1]), int(sys.argv[2])
@@ -56,7 +97,7 @@ PY
 rm -f "$FIFO"; mkfifo "$FIFO"
 ( QING_TOUCH=0 QING_STATE=$STATE QING_DEV=1 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-trap 'kill $Q $FAKE 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
+trap 'kill $Q $FAKE $SPEED 2>/dev/null; exec 3>&-; rm -f "$FIFO" "$STATE"' EXIT
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
 wait_for() {  # 等「$1」出现，最多 $2 秒
   for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done
@@ -111,6 +152,17 @@ sleep 2
 check "网段外的地址拿到错" test "$(event ports | python3 -I -c 'import json,sys; print("error" in json.load(sys.stdin))')" = True
 check "公网地址拿到错" test "$(event banner | python3 -I -c 'import json,sys; print("error" in json.load(sys.stdin))')" = True
 ! clean | grep -q -- "fake-box"; check "收发的内容不进日志" test $? -eq 0
+# 测速同一时刻只许一个：一种测完再测下一种。
+speed() { call "{\"tool\":\"probe.speed\",\"args\":{\"to\":\"$1\",\"mode\":\"$2\",\"secs\":2}}" >/dev/null; sleep "$3"; event "$2"; }
+down=$(speed "$G:$SPEED_TCP" down 5)
+check "下行收到字节（${down}）" test "$(echo "$down" | python3 -I -c 'import json,sys; v=json.load(sys.stdin)["ok"]; print(v["bytes"]>65536 and 1000<=v["ms"]<=4000)' 2>/dev/null)" = True
+up=$(speed "$G:$SPEED_TCP" up 6)
+check "上行测速服务收到字节（${up}）" test "$(echo "$up" | python3 -I -c 'import json,sys; v=json.load(sys.stdin)["ok"]; print(v["bytes"]>65536 and 1000<=v["ms"]<=4000)' 2>/dev/null)" = True
+echo_=$(speed "$G:$SPEED_UDP" echo 3)
+check "延迟 40 个包都回了（$(echo "$echo_" | head -c 160)…）" test "$(echo "$echo_" | python3 -I -c 'import json,sys; v=json.load(sys.stdin)["ok"]["rtt_ms"]; print(len(v)==40 and all(r is not None for r in v))' 2>/dev/null)" = True
+check "日志写了测速" wait_for "\[probe\] probe lan_speed down $G:$SPEED_TCP 2 秒" 2
+low=$(speed "$G:80" down 1)
+check "端口小于 1024 拿到错（${low}）" test "$(echo "$low" | python3 -I -c 'import json,sys; print("1024" in json.load(sys.stdin).get("error",""))' 2>/dev/null)" = True
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
 if [ -z "$fail" ]; then echo "== 探本网段在 QEMU 里走通了"; else echo "== 有一项没过，看 $LOG"; exit 1; fi

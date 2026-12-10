@@ -695,6 +695,7 @@ pub struct NetCfg {
     pub wifi_psk_env: String,
     pub wifi_psk_file: String,
     /// 配网热点的名字（docs/adr/0021）：有无线网卡、Wi‑Fi 没连上时开它，手机连上来填家里的 Wi‑Fi。空着就不开。
+    /// 有屏的设备不开，在屏上的 Wi‑Fi 页配（热点占着网卡，屏上就扫不了）。
     pub setup_ap: String,
     /// 配网热点的口令。写在说明书上，人人都能知道：热点只在没网时开，配完就关。
     pub setup_psk: String,
@@ -919,8 +920,9 @@ pub struct ModelCfg {
     /// 一次回答最多多少 token（ADR 0053）。到了就截断，大脑让模型重来或者接着说。
     /// 只有 Anthropic 的接口要这个数；OpenAI 兼容的不发，用对方的默认值。
     pub max_tokens: u32,
-    /// 识别时告诉后端说的是哪种话。空着或 `auto`：不告诉，让后端自己认（产品不知道用的人说中文还是英文，dragon 12-04 定）。
-    /// 后端认出的语言设备不支持时（短句会猜错，10-27 认成过丹麦语），用界面的语言（`[device] language`）再认一次。
+    /// 识别时告诉后端说的是哪种话。空着或 `auto`：用界面现在的语言。屏上设置里改过的（`SETTING_LANGUAGE`）盖过 `[device] language`，
+    /// 每句现取，改了不用重启。12-04 定的是不告诉、让后端自己认；12-09 dragon 改成跟着系统的语言：
+    /// 短句会认错（掌机上「再装一次」认成了英语「Technology」），英语设备也支持，所以不会重认。
     /// 写 `zh`、`en` 是写死：只在测试、或者确定只有一种话的设备上用。
     pub listen_language: String,
 }

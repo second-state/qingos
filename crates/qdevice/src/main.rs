@@ -917,27 +917,21 @@ async fn main() -> Result<()> {
         });
     }
     // 配网热点（docs/adr/0021）：配了 [net] setup_ap，开机又没连上 Wi‑Fi，就开热点等手机来填。
-    if cfg.net.dhcp && !cfg.net.setup_ap.trim().is_empty() {
+    // 有屏的不开：在屏上的 Wi‑Fi 页配。热点占着网卡时屏上扫不了、连不了（12-10 Long Mini，nl80211 回 Not supported）。
+    #[cfg(feature = "screen")]
+    let has_screen = face.is_some();
+    #[cfg(not(feature = "screen"))]
+    let has_screen = false;
+    if wifi::wants_setup_ap(&cfg.net, has_screen) {
         let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
-        #[cfg(feature = "screen")]
-        let h = face.as_ref().map(|f| f.wifi_handle());
-        #[cfg(feature = "screen")]
-        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
         tokio::spawn(async move {
             if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
                 println!("{DIM}联网：{info}{RESET}");
-                // 手机经热点配好的网：屏上也摘掉「没有网络」、写上控制台的地址（以前屏不知道联上了）。
-                #[cfg(feature = "screen")]
-                if let Some(h) = &h {
-                    h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
-                    if let Some(ssid) = qnet::wifi_ssid() {
-                        let ip = info.ip.to_string();
-                        h.update(|w| w.current = Some((ssid, ip)));
-                    }
-                }
                 after_online(&net, info.ip);
             }
         });
+    } else if has_screen && !cfg.net.setup_ap.trim().is_empty() {
+        println!("{DIM}有屏：不开配网热点，在屏上的 Wi‑Fi 页配{RESET}");
     }
     banner(
         &cfg,

@@ -199,7 +199,8 @@ pub async fn install(wants: Vec<Want>, bus: &qcore::Bus) -> Result<String> {
 
     let slot = current_slot();
     let other = other_slot(&slot);
-    let client = qnet::http_client()?;
+    // 升级的文件几十 MB：不限总时长，卡住 30 秒才算断（qnet::http_client 一个请求限 20 秒，慢的网下不完）。
+    let client = qnet::http_client_download()?;
 
     // 一个一个拿，校验，先放在内存里：全对了才动启动分区
     let total = wants.len();

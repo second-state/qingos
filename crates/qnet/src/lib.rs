@@ -597,9 +597,18 @@ pub fn http_client() -> Result<reqwest::Client> {
 
 /// 同上，一个请求最多等 `total`。
 pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
+    Ok(builder().timeout(total).build()?)
+}
+
+/// 下大文件（升级包）用：不限总时长，30 秒一个字节都没收到才算断。
+/// 总共限 20 秒的话，30 MB 的内核要网速一直在 1.5 MB/s 以上才下得完（12-10 Long Mini 上下 Image 超时，升级没成）。
+pub fn http_client_download() -> Result<reqwest::Client> {
+    Ok(builder().read_timeout(Duration::from_secs(30)).build()?)
+}
+
+fn builder() -> reqwest::ClientBuilder {
     let mut b = reqwest::Client::builder()
         .dns_resolver(std::sync::Arc::new(Resolver))
-        .timeout(total)
         // Wi‑Fi 掉了，连接的请求石沉大海：五秒连不上就算没网，不等满二十秒。
         .connect_timeout(Duration::from_secs(5));
     // 借电脑的网：名字由代理去查，设备自己不用有 DNS。
@@ -607,7 +616,7 @@ pub fn http_client_waiting(total: Duration) -> Result<reqwest::Client> {
     if let Some(p) = dev_proxy() {
         b = b.proxy(reqwest::Proxy::custom(move |_| if own_route(&std::fs::read_to_string("/proc/net/route").unwrap_or_default()) { None } else { Some(p.clone()) }));
     }
-    Ok(b.build()?)
+    b
 }
 
 /// 路由表（/proc/net/route 的样子）里有没有一条默认路由。调试线上的网卡没有默认路由，所以有就是设备自己有网。

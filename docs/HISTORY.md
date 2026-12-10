@@ -2169,6 +2169,16 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 坑：磁盘满过两次（926 GB 只剩不到 200 MB），cargo 报 `No space left on device`。删了这个 worktree 里的
   `image/out/linux-unoq`（6.3 GB，板子 unoq 的内核树，能重新取）。dragon 让把 `~/workspace` 下各个 Rust 项目都 `cargo clean` 了。
 
+## 2026-12-09 识别跟着系统的语言（VibePlay 真机报的）
+
+- 起因：掌机上说「再装一次」，后端自己认成英语，出来「Technology」。英语设备也支持，所以不会用界面的语言重认。
+- dragon 改了 12-04 的决定：不固定中文，跟着系统的语言设置。
+- `[model] listen_language` 空着或 `auto`：识别直接告诉后端界面现在的语言。屏上设置里改过的（`device.language`）盖过 qing.toml 的 `[device] language`，和控制台取语言一样。
+  每句话识别前现取，屏上一改，下一句就用新的。写死 `zh`、`en` 的照旧。
+- 删了「先自己认、认出别的语言再重认」那套：`Model::transcribe_detect`、后端回的语言码的解析。
+- 验了：cargo test（新测试：界面中文带 zh、屏上改英文下一句带 en、写死的不变）。
+- 没验：真掌机上说话。说英文时要先在屏上把语言换成英文。
+
 ## 2026-12-10 每台有屏的都能换语言，桌屏的页补英文
 
 - 起因：dragon 的同事要装 wardmend-box，要英文版。Long Mini 上换不了语言：屏上的「语言」那行只有 game 画，控制台的 `/api/language` 有屏的不让用。

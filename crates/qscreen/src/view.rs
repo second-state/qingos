@@ -3120,9 +3120,13 @@ fn row_of(items: Vec<(El, f32)>, landscape: bool) -> El {
         if i > 0 {
             row.push(El::Space(26.0, 0.0));
         }
-        row.push(El::col(vec![e]).w(Len::Fill(w)));
+        // 带框的直接放进行里：一行的格子拉到一样高（最高的那个），框跟着一起高。别的包一层列，靠上。
+        row.push(match e {
+            El::Box(_) => e.w(Len::Fill(w)),
+            e => El::col(vec![e]).w(Len::Fill(w)),
+        });
     }
-    El::row(row).cross(Cross::Start).w(Len::Fill(1.0))
+    El::row(row).cross(Cross::Stretch).w(Len::Fill(1.0))
 }
 
 fn col_of(items: Vec<El>) -> El {
@@ -6226,6 +6230,38 @@ mod tests {
     }
 
 
+    /// 小触摸屏（3.5 寸，480×320）上的页头：主题写 `bar = 1.6`，回和回家点的地方大约一厘米宽、四十个点高。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn page_header_grows_with_bar() {
+        use qcore::page::{Node as N, Page as Pg};
+        let _theme = theme_lock();
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.pages.push(Pg::new("ap", "厨房的路由器", N::col(vec![N::text("信号 -48 dBm")])).with_from("demo").with_parent("aps"));
+        v.fore = Some(("demo".into(), "ap".into()));
+        for (bar, min_w, min_h) in [(1.0, 20.0, 20.0), (1.6, 40.0, 38.0)] {
+            let mut t = qui::theme::Theme::DEFAULT;
+            assert!(t.put("bar", &bar.to_string()));
+            qui::theme::set(t);
+            let tree = build(&v, "15:10", "", &PageData::default(), Form::Desk, 0, true);
+            let mut q = qui::Qui::new(480, 320, &all_fonts());
+            let hits = q.render(&tree.el, None);
+            for (want, is) in [("回", (|a: &Act| matches!(a, Act::Back)) as fn(&Act) -> bool), ("回家", |a: &Act| matches!(a, Act::Home))] {
+                let id = tree.actions.iter().find(|(_, a)| is(a)).map(|(id, _)| *id).unwrap_or_else(|| panic!("页头上有{want}"));
+                let a = hits.iter().find(|h| h.id == id).unwrap().area;
+                assert!(a.w >= min_w && a.h >= min_h, "bar = {bar}：{want}点的地方 {a:?}");
+            }
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/page-header-bar-{bar}.png")).unwrap();
+            }
+        }
+        let mut t = qui::theme::Theme::DEFAULT;
+        assert!(!t.put("bar", "0.5") && !t.put("bar", "4"), "bar 只认 1 到 3");
+        qui::theme::set(qui::theme::Theme::DEFAULT);
+    }
+
     /// 任务表（ADR 0067）：阶段、计数、一行一项。没人碰时跟着正在做的那一行；人拖了照人的。
     #[test]
     fn run_follows_the_doing_row_until_dragged() {
@@ -7340,19 +7376,35 @@ col = [
             let c = Card::kv(title, pairs.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), "").with_from("demo").with_ref(r).pinned();
             Shown { card: match tone { Some(t) => c.with_tone(t), None => c }, at: Instant::now(), when: String::new() }
         };
-        v.pinned = vec![
-            kv("网络体检", vec![("72 分", "C 级 · 3 条要处理"), ("上次", "12-09 10:20")], "score", Some(qcore::page::Tone::Orange)),
-            kv("Wi‑Fi 体检", vec![("重叠", "两台 AP 抢空口"), ("上次", "10:20")], "wifi", Some(qcore::page::Tone::Orange)),
-        ];
-        let mut q = qui::Qui::new(480, 320, &all_fonts());
-        let tree = build(&v, "10:24", "12 月 10 日 · 周四", &PageData::default(), Form::Desk, 0, true);
-        let hits = q.render(&tree.el, None);
-        for to in ["demo/scan", "demo/aps", "sys/settings"] {
-            let id = tree.actions.iter().find(|(_, a)| matches!(a, Act::Go(s) if s == to)).map(|(id, _)| *id).unwrap_or_else(|| panic!("没有去 {to} 的"));
-            assert!(hits.iter().any(|h| h.id == id), "{to} 点得到");
-        }
-        if let Some(dir) = &out {
-            q.save_png(&format!("{dir}/home-two-apps.png")).unwrap();
+        // 查过的，和第一次用（两个都还没查：右边的小字长，折成两行）。两个格子一样高。
+        for (name, pinned) in [
+            (
+                "home-two-apps",
+                vec![
+                    kv("网络体检", vec![("72 分", "C 级 · 3 条要处理"), ("上次", "12-09 10:20")], "score", Some(qcore::page::Tone::Orange)),
+                    kv("Wi‑Fi 体检", vec![("重叠", "两台 AP 抢空口"), ("上次", "10:20")], "wifi", Some(qcore::page::Tone::Orange)),
+                ],
+            ),
+            (
+                "home-two-apps-first",
+                vec![kv("网络体检", vec![("还没查", "点这里查一遍")], "score", None), kv("Wi‑Fi 体检", vec![("还没查", "点这里看附近的 Wi‑Fi")], "wifi", None)],
+            ),
+        ] {
+            v.pinned = pinned;
+            let mut q = qui::Qui::new(480, 320, &all_fonts());
+            let tree = build(&v, "10:24", "12 月 10 日 · 周四", &PageData::default(), Form::Desk, 0, true);
+            let hits = q.render(&tree.el, None);
+            let mut tiles = vec![];
+            for to in ["demo/scan", "demo/aps", "sys/settings"] {
+                let id = tree.actions.iter().find(|(_, a)| matches!(a, Act::Go(s) if s == to)).map(|(id, _)| *id).unwrap_or_else(|| panic!("没有去 {to} 的"));
+                let h = hits.iter().find(|h| h.id == id).unwrap_or_else(|| panic!("{name}：{to} 点不到"));
+                tiles.push(h.area);
+            }
+            assert_eq!((tiles[0].y, tiles[0].h), (tiles[1].y, tiles[1].h), "{name}：两个格子一样高 {tiles:?}");
+            assert!(tiles[0].h < 200.0, "{name}：格子不撑满屏 {tiles:?}");
+            if let Some(dir) = &out {
+                q.save_png(&format!("{dir}/{name}.png")).unwrap();
+            }
         }
         qui::theme::set(qui::theme::Theme::DEFAULT);
     }

@@ -126,6 +126,9 @@ pub struct Theme {
     /// 再一个点放大成几个点画到屏上（qscreen 放大）。缩小几倍看屏，归屏幕类型（`Form::pixel_size`）。
     /// 配点阵字（`font_text = "pixel"`）、方角、没有阴影。
     pub pixel: bool,
+    /// 页头（回、页名、回家那一条）放大几倍，1 到 3。默认 1 是照 8 寸屏定的；小的触摸屏（3.5 寸）上
+    /// 回和回家的图标只有三四毫米，手指点不准，产品在 `[screen.theme]` 里写 `bar = 1.6` 这样放大。
+    pub bar: f32,
 }
 
 impl Theme {
@@ -167,6 +170,7 @@ impl Theme {
         button_accent: false,
         size: Sizes { clock: 112.0, head: 44.0, card_title: 30.0, row: 24.0, body: 24.0, button: 24.0, meta: 21.0, small: 18.0, tiny: 16.0 },
         pixel: false,
+        bar: 1.0,
     };
 
     /// 最初那套（2026-10-08 到 10-30 的默认）：纸色底、凹凸的按钮、黛蓝强调。镜像想要就在 `[screen.theme]` 里照着写。
@@ -203,6 +207,7 @@ impl Theme {
         button_accent: false,
         size: Sizes { clock: 112.0, head: 30.0, card_title: 34.0, row: 28.0, body: 24.0, button: 24.0, meta: 20.0, small: 18.0, tiny: 17.0 },
         pixel: false,
+        bar: 1.0,
     };
 
     /// 深色的那套（ADR 0017 第 2 条「夜里：上面的颜色再给一套」）：颜色换成 iOS 深色模式的系统色，别的照这套。
@@ -252,6 +257,10 @@ impl Theme {
                     "radius_button" => &mut self.radius_b,
                     _ => &mut self.shadow,
                 } = n;
+            }
+            "bar" => {
+                let Some(n) = num().filter(|n| (1.0..=3.0).contains(n)) else { return false };
+                self.bar = n;
             }
             "pixel" => {
                 self.pixel = match value.trim() {
@@ -520,6 +529,10 @@ pub fn purple() -> Color {
 }
 pub fn shadow() -> f32 {
     current().shadow
+}
+/// 页头放大几倍（主题的 `bar`）。
+pub fn bar() -> f32 {
+    current().bar
 }
 pub fn press() -> Press {
     current().press

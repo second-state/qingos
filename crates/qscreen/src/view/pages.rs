@@ -331,8 +331,10 @@ fn rule(px: f32) -> El {
     El::empty_box(Surface::Solid(ink()), 0.0).w(Len::Fill(1.0)).h(Len::Px(dp(px)))
 }
 
+/// 页头上的回、回家：点的地方比图标宽，高是整条页头。跟着主题的 `bar` 放大。
 fn icon_btn(id: u32, g: Glyph) -> El {
-    El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: dp(30.0), color: ink() }).w(Len::Px(dp(56.0))).h(Len::Px(dp(56.0))).main(Main::Center).cross(Cross::Center).id(id)
+    let k = qui::theme::bar();
+    El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: dp(30.0 * k), color: ink() }).w(Len::Px(dp(64.0 * k))).h(Len::Px(dp(62.0 * k))).main(Main::Center).cross(Cross::Center).id(id)
 }
 
 /// 描边的框：平的主题里按钮和格子的样子。`strong` 是实心的（主要的那个按钮）。
@@ -407,15 +409,16 @@ fn status_el(v: &View, b: &mut B, clock: Option<&str>) -> El {
 
 /// 页头：回（有上一层才有）、页的名字、状态栏、回家。系统画的，app 画不到这里。
 pub(super) fn page_header(v: &View, b: &mut B, title: &str, back: Option<Act>, clock: &str, strong: bool) -> El {
+    let k = qui::theme::bar();
     let mut cells = Vec::new();
     match back {
         Some(a) => cells.extend([icon_btn(b.id(a), Glyph::Back), El::Space(dp(4.0), 0.0)]),
         None => cells.push(El::Space(dp(24.0), 0.0)),
     }
-    cells.push(El::text(title.to_string(), TextStyle::new(fs_px(dp(24.0)), ink()).bold().leading(1.0).lines(1)).w(Len::Fill(1.0)));
+    cells.push(El::text(title.to_string(), TextStyle::new(fs_px(dp(24.0 * k.sqrt())), ink()).bold().leading(1.0).lines(1)).w(Len::Fill(1.0)));
     cells.push(status_el(v, b, Some(clock)));
     cells.push(icon_btn(b.id(Act::Home), Glyph::Home));
-    let row = El::boxed(Surface::Solid(paper()), 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::new(dp(8.0), 0.0, dp(16.0), 0.0)).h(Len::Px(dp(62.0))).w(Len::Fill(1.0)).cross(Cross::Center);
+    let row = El::boxed(Surface::Solid(paper()), 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::new(0.0, 0.0, dp(4.0), 0.0)).h(Len::Px(dp(62.0 * k))).w(Len::Fill(1.0)).cross(Cross::Center);
     El::col(vec![row, rule(if strong { 3.0 } else { 2.0 })])
 }
 

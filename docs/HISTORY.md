@@ -2186,3 +2186,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：配了 Wi‑Fi 的，每块板子都等网卡出来（最多 10 秒，出来了马上往下走）。以前只有 UNO Q（等 modem，最多 30 秒）等。
 - 验：`cargo test -p qnet` 过；Docker 里出 riscv64 的镜像编得过。真机上开机要等下次装镜像时看。
 - 顺带验了：按住 Long Mini 最上面的键上电，进出厂系统（ADR 0059 第 5 条要验的那一项）。
+
+## 2026-12-10 有屏的不开配网热点
+
+- 起因：同事的 Long Mini（wardmend-box 1.0.5）没配过 Wi‑Fi，屏上 Wi‑Fi 页扫描报 Not supported (os error 95)。配网热点占着网卡（AP 模式扫不了），没配过 Wi‑Fi 的热点一直开着；屏上也没写热点的名字和口令。
+- 改：有屏的设备不开配网热点，在屏上的 Wi‑Fi 页配（ADR 0021 补记）。没屏的照旧。orakimini、vibestudy、wardmend-box 一起好了，产品的配置不用改。
+- 没做：屏上扫描时给热点开之前的列表、屏上连接交给热点（写过，dragon 定了不要：两条路抢一块网卡）。

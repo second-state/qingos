@@ -1,0 +1,316 @@
+//! nl80211 的回复怎么拆：扫到的热点、连着的热点（station）、每个信道的忙闲（survey）。
+//!
+//! 只拆字节，不碰 socket，所有平台都编：开发机上能测。收发在 [`crate::wifi`] 的 `nl`（只在 Linux 上）。
+//! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（主线 7.3）。
+
+/// netlink 属性的类型里，嵌套的标志位。
+pub const NLA_F_NESTED: u16 = 0x8000;
+
+// GET_SCAN 的回复：NL80211_ATTR_BSS 里嵌着 enum nl80211_bss。
+pub const ATTR_BSS: u16 = 47;
+const BSS_BSSID: u16 = 1;
+const BSS_FREQUENCY: u16 = 2;
+const BSS_INFORMATION_ELEMENTS: u16 = 6;
+const BSS_SIGNAL_MBM: u16 = 7;
+const BSS_STATUS: u16 = 9;
+const BSS_SEEN_MS_AGO: u16 = 10;
+const BSS_BEACON_IES: u16 = 11;
+/// enum nl80211_bss_status 的 NL80211_BSS_STATUS_ASSOCIATED。
+const BSS_STATUS_ASSOCIATED: u32 = 1;
+
+// GET_STATION 的回复：NL80211_ATTR_MAC 是对方，NL80211_ATTR_STA_INFO 里嵌着 enum nl80211_sta_info。
+pub const ATTR_MAC: u16 = 6;
+pub const ATTR_STA_INFO: u16 = 21;
+const STA_INFO_SIGNAL: u16 = 7;
+const STA_INFO_TX_BITRATE: u16 = 8;
+const STA_INFO_RX_BITRATE: u16 = 14;
+const STA_INFO_CONNECTED_TIME: u16 = 16;
+// 速率里嵌着 enum nl80211_rate_info：单位都是 100 kbit/s。
+const RATE_INFO_BITRATE: u16 = 1;
+const RATE_INFO_BITRATE32: u16 = 5;
+
+// GET_SURVEY 的回复：NL80211_ATTR_SURVEY_INFO 里嵌着 enum nl80211_survey_info。
+pub const ATTR_SURVEY_INFO: u16 = 84;
+const SURVEY_INFO_FREQUENCY: u16 = 1;
+const SURVEY_INFO_NOISE: u16 = 2;
+const SURVEY_INFO_IN_USE: u16 = 3;
+const SURVEY_INFO_TIME: u16 = 4;
+const SURVEY_INFO_TIME_BUSY: u16 = 5;
+
+/// 驱动没给信号（只给了 0 到 100 的「质量」）时 [`Bss::signal_mbm`] 的值。
+pub const NO_SIGNAL: i32 = -10000;
+
+/// 把属性区拆成 (类型, 数据)。嵌套的标志位去掉。
+pub fn attrs(buf: &[u8]) -> Vec<(u16, &[u8])> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 4 <= buf.len() {
+        let len = u16::from_ne_bytes([buf[i], buf[i + 1]]) as usize;
+        let ty = u16::from_ne_bytes([buf[i + 2], buf[i + 3]]) & !NLA_F_NESTED;
+        if len < 4 || i + len > buf.len() {
+            break;
+        }
+        out.push((ty, &buf[i + 4..i + len]));
+        i += (len + 3) & !3;
+    }
+    out
+}
+
+pub fn find<'a>(a: &[(u16, &'a [u8])], ty: u16) -> Option<&'a [u8]> {
+    a.iter().find(|(t, _)| *t == ty).map(|(_, d)| *d)
+}
+
+fn u32_of(a: &[(u16, &[u8])], ty: u16) -> Option<u32> {
+    find(a, ty).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]]))
+}
+
+fn u64_of(a: &[(u16, &[u8])], ty: u16) -> Option<u64> {
+    find(a, ty).and_then(|d| d.get(..8)).map(|d| u64::from_ne_bytes([d[0], d[1], d[2], d[3], d[4], d[5], d[6], d[7]]))
+}
+
+/// 一个字节的 dBm（内核放的是 s8）。
+fn dbm_of(a: &[(u16, &[u8])], ty: u16) -> Option<i32> {
+    find(a, ty).and_then(|d| d.first()).map(|b| *b as i8 as i32)
+}
+
+fn mac_of(d: &[u8]) -> Option<[u8; 6]> {
+    d.get(..6).map(|d| [d[0], d[1], d[2], d[3], d[4], d[5]])
+}
+
+/// MAC 写成 `aa:bb:cc:dd:ee:ff`。
+pub fn mac_str(m: &[u8; 6]) -> String {
+    m.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(":")
+}
+
+/// 扫到的一个热点。
+#[derive(Debug, Clone)]
+pub struct Bss {
+    pub bssid: [u8; 6],
+    pub freq: u32,
+    /// 信号，百分之一 dBm。驱动没给是 [`NO_SIGNAL`]。
+    pub signal_mbm: i32,
+    pub ssid: String,
+    pub rsn_ccmp_psk: bool,
+    /// 信息元素原样：探测响应的，没有就是信标的。
+    pub ies: Vec<u8>,
+    /// 多少毫秒以前收到的。
+    pub seen_ms_ago: Option<u32>,
+    /// 本机正连着它。
+    pub associated: bool,
+}
+
+/// GET_SCAN 回复的属性区 → 一个热点。没有 BSS 或 BSSID 的是 None。
+pub fn parse_bss(msg: &[u8]) -> Option<Bss> {
+    let a = attrs(msg);
+    let b = attrs(find(&a, ATTR_BSS)?);
+    let bssid = mac_of(find(&b, BSS_BSSID)?)?;
+    let freq = u32_of(&b, BSS_FREQUENCY).unwrap_or(0);
+    let signal_mbm = u32_of(&b, BSS_SIGNAL_MBM).map(|v| v as i32).unwrap_or(NO_SIGNAL);
+    // 探测响应的元素最全（信标里有的它都有）。被动扫描只收到信标时没有它，用信标的。
+    let ies = find(&b, BSS_INFORMATION_ELEMENTS).filter(|d| !d.is_empty()).or_else(|| find(&b, BSS_BEACON_IES)).unwrap_or(&[]).to_vec();
+    let (ssid, rsn) = parse_ies(&ies);
+    let rsn_ccmp_psk = rsn.map(rsn_is_ccmp_psk).unwrap_or(false);
+    let associated = u32_of(&b, BSS_STATUS) == Some(BSS_STATUS_ASSOCIATED);
+    Some(Bss { bssid, freq, signal_mbm, ssid, rsn_ccmp_psk, ies, seen_ms_ago: u32_of(&b, BSS_SEEN_MS_AGO), associated })
+}
+
+/// 信息元素：名字（id 0）和 RSN（id 48）。
+pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
+    let mut ssid = String::new();
+    let mut rsn = None;
+    let mut i = 0;
+    while i + 2 <= ies.len() {
+        let (id, len) = (ies[i], ies[i + 1] as usize);
+        let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
+        match id {
+            0 => ssid = String::from_utf8_lossy(body).to_string(),
+            48 => rsn = Some(body),
+            _ => {}
+        }
+        i += 2 + len;
+    }
+    (ssid, rsn)
+}
+
+/// RSN 元素里有没有「单播 CCMP + 认证 PSK」这一组。
+pub fn rsn_is_ccmp_psk(rsn: &[u8]) -> bool {
+    // version(2) group(4) pairwise_count(2) pairwise(4×n) akm_count(2) akm(4×n)
+    if rsn.len() < 8 {
+        return false;
+    }
+    let pc = u16::from_le_bytes([rsn[6], rsn[7]]) as usize;
+    let pairwise = (0..pc).filter_map(|k| rsn.get(8 + 4 * k..12 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x04]);
+    let ac_at = 8 + 4 * pc;
+    let Some(ac) = rsn.get(ac_at..ac_at + 2).map(|d| u16::from_le_bytes([d[0], d[1]]) as usize) else { return false };
+    let akm = (0..ac).filter_map(|k| rsn.get(ac_at + 2 + 4 * k..ac_at + 6 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x02]);
+    pairwise && akm
+}
+
+/// 频率在哪个频段：`"2.4"`、`"5"`、`"6"`。别的（60 GHz、900 MHz）是空的。
+pub fn band_of(freq: u32) -> &'static str {
+    match freq {
+        2400..=2500 => "2.4",
+        4900..=5924 => "5",
+        5925..=7125 => "6",
+        _ => "",
+    }
+}
+
+/// 连着的那一头（station 模式下是热点）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Station {
+    pub mac: [u8; 6],
+    pub signal_dbm: Option<i32>,
+    /// 最近一个包的速率，Mbit/s。
+    pub tx_mbps: Option<f64>,
+    pub rx_mbps: Option<f64>,
+    pub connected_secs: Option<u32>,
+}
+
+/// GET_STATION 回复的属性区 → 一个 station。没有 MAC 的是 None。
+pub fn parse_station(msg: &[u8]) -> Option<Station> {
+    let a = attrs(msg);
+    let mac = mac_of(find(&a, ATTR_MAC)?)?;
+    let info = find(&a, ATTR_STA_INFO).map(attrs).unwrap_or_default();
+    let rate = |ty: u16| -> Option<f64> {
+        let r = attrs(find(&info, ty)?);
+        // 32 位的放得下 6.5 Gbit/s 以上；16 位的老内核、老驱动才只给它。
+        let v = u32_of(&r, RATE_INFO_BITRATE32).or_else(|| find(&r, RATE_INFO_BITRATE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]]) as u32))?;
+        Some(v as f64 / 10.0)
+    };
+    Some(Station {
+        mac,
+        signal_dbm: dbm_of(&info, STA_INFO_SIGNAL),
+        tx_mbps: rate(STA_INFO_TX_BITRATE),
+        rx_mbps: rate(STA_INFO_RX_BITRATE),
+        connected_secs: u32_of(&info, STA_INFO_CONNECTED_TIME),
+    })
+}
+
+/// 一个信道的忙闲：网卡在这个信道上待了多久，其中多久空口有信号。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Survey {
+    pub freq: u32,
+    pub active_ms: Option<u64>,
+    pub busy_ms: Option<u64>,
+    pub noise_dbm: Option<i32>,
+    /// 网卡现在在这个信道上。
+    pub in_use: bool,
+}
+
+/// GET_SURVEY 回复的属性区 → 一个信道。没有频率的是 None。
+pub fn parse_survey(msg: &[u8]) -> Option<Survey> {
+    let a = attrs(msg);
+    let s = attrs(find(&a, ATTR_SURVEY_INFO)?);
+    Some(Survey {
+        freq: u32_of(&s, SURVEY_INFO_FREQUENCY)?,
+        active_ms: u64_of(&s, SURVEY_INFO_TIME),
+        busy_ms: u64_of(&s, SURVEY_INFO_TIME_BUSY),
+        noise_dbm: dbm_of(&s, SURVEY_INFO_NOISE),
+        in_use: find(&s, SURVEY_INFO_IN_USE).is_some(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 拼一个属性（带对齐）。
+    fn nla(ty: u16, data: &[u8]) -> Vec<u8> {
+        let mut v = Vec::new();
+        v.extend_from_slice(&((4 + data.len()) as u16).to_ne_bytes());
+        v.extend_from_slice(&ty.to_ne_bytes());
+        v.extend_from_slice(data);
+        while v.len() % 4 != 0 {
+            v.push(0);
+        }
+        v
+    }
+
+    fn nested(ty: u16, items: &[Vec<u8>]) -> Vec<u8> {
+        nla(ty | NLA_F_NESTED, &items.concat())
+    }
+
+    const BSSID: [u8; 6] = [0x02, 0x00, 0x00, 0x00, 0x01, 0x00];
+
+    /// 名字 home、一个 BSS Load（id 11）元素：IE 原样留着，一个字节都不解掉。
+    fn ies() -> Vec<u8> {
+        vec![0, 4, b'h', b'o', b'm', b'e', 11, 5, 3, 0, 128, 0, 0]
+    }
+
+    #[test]
+    fn scan_reply_keeps_the_ies_raw() {
+        let msg = [
+            nla(3, &7u32.to_ne_bytes()),
+            nested(
+                ATTR_BSS,
+                &[
+                    nla(BSS_BSSID, &BSSID),
+                    nla(BSS_FREQUENCY, &5180u32.to_ne_bytes()),
+                    nla(BSS_INFORMATION_ELEMENTS, &ies()),
+                    nla(BSS_SIGNAL_MBM, &(-4500i32).to_ne_bytes()),
+                    nla(BSS_STATUS, &BSS_STATUS_ASSOCIATED.to_ne_bytes()),
+                    nla(BSS_SEEN_MS_AGO, &120u32.to_ne_bytes()),
+                    nla(BSS_BEACON_IES, &[0, 1, b'x']),
+                ],
+            ),
+        ]
+        .concat();
+        let b = parse_bss(&msg).unwrap();
+        assert_eq!((mac_str(&b.bssid).as_str(), b.freq, b.signal_mbm, b.ssid.as_str()), ("02:00:00:00:01:00", 5180, -4500, "home"));
+        assert_eq!(b.ies, ies(), "探测响应的元素优先，原样");
+        assert_eq!((b.seen_ms_ago, b.associated), (Some(120), true));
+        assert_eq!(band_of(b.freq), "5");
+    }
+
+    #[test]
+    fn scan_reply_falls_back_to_beacon_ies_and_missing_fields() {
+        let msg = nested(ATTR_BSS, &[nla(BSS_BSSID, &BSSID), nla(BSS_FREQUENCY, &2437u32.to_ne_bytes()), nla(BSS_BEACON_IES, &ies())]);
+        let b = parse_bss(&msg).unwrap();
+        assert_eq!(b.ies, ies(), "没有探测响应就用信标的");
+        assert_eq!((b.signal_mbm, b.seen_ms_ago, b.associated), (NO_SIGNAL, None, false));
+        assert_eq!(band_of(b.freq), "2.4");
+        assert!(parse_bss(&nested(ATTR_BSS, &[nla(BSS_FREQUENCY, &2437u32.to_ne_bytes())])).is_none(), "没有 BSSID");
+        assert!(parse_bss(&nla(3, &7u32.to_ne_bytes())).is_none(), "没有 BSS");
+    }
+
+    #[test]
+    fn station_reply_gives_signal_rates_and_time() {
+        let tx = nested(STA_INFO_TX_BITRATE, &[nla(RATE_INFO_BITRATE, &1200u16.to_ne_bytes()), nla(RATE_INFO_BITRATE32, &8667u32.to_ne_bytes())]);
+        let rx = nested(STA_INFO_RX_BITRATE, &[nla(RATE_INFO_BITRATE, &540u16.to_ne_bytes())]);
+        let info = nested(ATTR_STA_INFO, &[nla(STA_INFO_CONNECTED_TIME, &75u32.to_ne_bytes()), nla(STA_INFO_SIGNAL, &[(-52i8) as u8]), tx, rx]);
+        let msg = [nla(3, &7u32.to_ne_bytes()), nla(ATTR_MAC, &BSSID), info].concat();
+        let s = parse_station(&msg).unwrap();
+        assert_eq!(s, Station { mac: BSSID, signal_dbm: Some(-52), tx_mbps: Some(866.7), rx_mbps: Some(54.0), connected_secs: Some(75) });
+        let bare = parse_station(&nla(ATTR_MAC, &BSSID)).unwrap();
+        assert_eq!((bare.signal_dbm, bare.tx_mbps, bare.connected_secs), (None, None, None));
+        assert!(parse_station(&nla(3, &7u32.to_ne_bytes())).is_none());
+    }
+
+    #[test]
+    fn survey_reply_gives_busy_time() {
+        // 64 位的值前面有一个 PAD 属性对齐（nla_put_u64_64bit），拆的时候跳过它。
+        let info = nested(
+            ATTR_SURVEY_INFO,
+            &[
+                nla(SURVEY_INFO_FREQUENCY, &5180u32.to_ne_bytes()),
+                nla(SURVEY_INFO_NOISE, &[(-92i8) as u8]),
+                nla(SURVEY_INFO_IN_USE, &[]),
+                nla(10, &[]),
+                nla(SURVEY_INFO_TIME, &1000u64.to_ne_bytes()),
+                nla(10, &[]),
+                nla(SURVEY_INFO_TIME_BUSY, &400u64.to_ne_bytes()),
+            ],
+        );
+        let s = parse_survey(&[nla(3, &7u32.to_ne_bytes()), info].concat()).unwrap();
+        assert_eq!(s, Survey { freq: 5180, active_ms: Some(1000), busy_ms: Some(400), noise_dbm: Some(-92), in_use: true });
+        let only = parse_survey(&nested(ATTR_SURVEY_INFO, &[nla(SURVEY_INFO_FREQUENCY, &2412u32.to_ne_bytes())])).unwrap();
+        assert_eq!(only, Survey { freq: 2412, active_ms: None, busy_ms: None, noise_dbm: None, in_use: false });
+        assert!(parse_survey(&nested(ATTR_SURVEY_INFO, &[])).is_none());
+    }
+
+    #[test]
+    fn bands_by_frequency() {
+        assert_eq!([band_of(2412), band_of(2484), band_of(5180), band_of(5885), band_of(5935), band_of(7115), band_of(58320)], ["2.4", "2.4", "5", "5", "6", "6", ""]);
+    }
+}

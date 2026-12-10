@@ -5,6 +5,7 @@
 //! - [`dns`]：最小的 DNS 解析，查 A 记录
 //! - [`sntp`]：时间同步，联网之后把系统时钟拨准
 //! - [`wifi`]：连 WPA2‑PSK 的热点（nl80211 扫描、关联，四次握手，装钥匙），不带 wpa_supplicant
+//! - [`nl80211`]：nl80211 的回复怎么拆（扫描、station、survey），所有平台都编
 //! - [`modem`]：UNO Q 的 Wi‑Fi 跑在 modem 上，modem 要的两个帮手（rmtfs、TFTP）
 //! - [`ap`]：配网热点：没有 Wi‑Fi 可连时自己开一个，手机连上来填家里的 Wi‑Fi
 //! - [`lan`]：局域网组播的 socket，同名 app 之间传话（ADR 0029）
@@ -20,6 +21,7 @@ pub mod dhcp;
 pub mod dns;
 pub mod lan;
 pub mod modem;
+pub mod nl80211;
 pub mod probe;
 pub mod sntp;
 pub mod ws;
@@ -126,6 +128,14 @@ pub fn set_known(known: Vec<WifiCfg>) {
     let _ = known;
 }
 
+/// 存过的 Wi‑Fi 的名字（[`set_known`]），最近连的在前。不带口令。
+pub fn known_ssids() -> Vec<String> {
+    #[cfg(target_os = "linux")]
+    return KNOWN.lock().unwrap().iter().map(|k| k.ssid.clone()).collect();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
+}
+
 /// 现在想连的 Wi‑Fi 的名字（最后一次 bring_up 给的，或者 [`bring_up_known`] 换成的）。
 pub fn wifi_ssid() -> Option<String> {
     #[cfg(target_os = "linux")]
@@ -209,6 +219,50 @@ pub async fn scan_wifi(timeout: Duration) -> Result<Vec<Network>> {
 #[cfg(not(target_os = "linux"))]
 pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
     Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+}
+
+/// 扫一遍附近的 Wi‑Fi，扫到的热点一个不少，带信息元素原样（ADR 0078）。没有无线网卡就报错。
+/// 同一时刻只扫一次；上一次扫完不到 [`RESCAN`]，不再扫，直接读内核留着的结果：扫描时网卡要离开自己的信道，扫多了自己的网会卡。
+#[cfg(target_os = "linux")]
+pub async fn scan_bss(timeout: Duration) -> Result<Vec<nl80211::Bss>> {
+    static LAST: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    let mut last = LAST.lock().await;
+    if last.is_some_and(|t| t.elapsed() < RESCAN) {
+        return tokio::task::spawn_blocking(move || wifi::last_scan(&wl)).await?;
+    }
+    ifconfig::up(&wl)?;
+    let r = tokio::task::spawn_blocking(move || wifi::scan_all(&wl, timeout)).await?;
+    *last = Some(std::time::Instant::now());
+    r
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn scan_bss(_timeout: Duration) -> Result<Vec<nl80211::Bss>> {
+    Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+}
+
+/// 两次扫描至少隔多久（[`scan_bss`]）。
+pub const RESCAN: Duration = Duration::from_secs(10);
+
+/// 现在连着的 Wi‑Fi：热点和它那头的 station（ADR 0078）。没有无线网卡是 Err，没连着是 Ok(None)。
+#[cfg(target_os = "linux")]
+pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    wifi::link_now(&wl)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
+    Err(anyhow!("Wi‑Fi 只在 Linux 上"))
+}
+
+/// 无线网卡每个信道的忙闲（ADR 0078）。没有网卡、驱动不给是空的。
+pub fn wifi_survey() -> Vec<nl80211::Survey> {
+    #[cfg(target_os = "linux")]
+    return wifi::first_wireless().map(|wl| wifi::survey(&wl)).unwrap_or_default();
+    #[cfg(not(target_os = "linux"))]
+    Vec::new()
 }
 
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。

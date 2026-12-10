@@ -8,7 +8,7 @@
 //! 反过来当热点（配网用）在 `crate::ap`，用的也是这两层。
 //!
 //! 只做 WPA2‑PSK（家里的路由器都是）。WPA3、企业认证、WEP 不做。
-//! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（7.2）。
+//! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（7.2；ADR 0078 加的几个对过 7.3）。
 
 use anyhow::{anyhow, bail, Context, Result};
 use std::time::{Duration, Instant};
@@ -54,6 +54,11 @@ pub struct Link {
 
 /// 扫一遍附近的网络（不限名字）。同名的几个热点只留信号最强的，信号强的在前；藏起来没名字的不要。
 pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
+    Ok(networks(scan_all(ifname, timeout)?))
+}
+
+/// 扫一遍，扫到的热点一个不少地给出来（藏起来的、同名的都在），带信息元素原样（ADR 0078）。
+pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
     let deadline = Instant::now() + timeout;
     let idx = ifindex(ifname)?;
     let mut s = nl::Nl80211::open()?;
@@ -68,13 +73,35 @@ pub fn scan(ifname: &str, timeout: Duration) -> Result<Vec<crate::Network>> {
     // 等超时也读：连着网时网卡每个信道都要离开再回来，SDIO 的 rtw88 十秒扫不完（11-19 RG34XXSP），
     // 内核里已经有的结果照样能用。一个都没有才算扫不了。
     if let Err(e) = s.wait_scan_done(idx, deadline) {
-        let found = networks(s.scan_results(idx)?);
+        let found = s.scan_results(idx)?;
         if found.is_empty() {
             return Err(e);
         }
         return Ok(found);
     }
-    Ok(networks(s.scan_results(idx)?))
+    s.scan_results(idx)
+}
+
+/// 内核留着的扫描结果，不重新扫。
+pub fn last_scan(ifname: &str) -> Result<Vec<nl::Bss>> {
+    nl::Nl80211::open()?.scan_results(ifindex(ifname)?)
+}
+
+/// 现在连着的热点（扫描结果里标着连着的那个）和它那头的信号、速率、连了多久。没连着是 None。
+/// 驱动不给 station 的（有的固件自己管连接）只有热点那一半。
+pub fn link_now(ifname: &str) -> Result<Option<(nl::Bss, Option<crate::nl80211::Station>)>> {
+    let idx = ifindex(ifname)?;
+    let mut s = nl::Nl80211::open()?;
+    // 热点模式（配网）下 station 是连上来的手机：先认扫描结果里「连着的」，再找它的 station。
+    let Some(bss) = s.scan_results(idx)?.into_iter().find(|b| b.associated) else { return Ok(None) };
+    let sta = s.stations(idx).ok().and_then(|v| v.into_iter().find(|t| t.mac == bss.bssid));
+    Ok(Some((bss, sta)))
+}
+
+/// 每个信道的忙闲。驱动不给是空的。
+pub fn survey(ifname: &str) -> Vec<crate::nl80211::Survey> {
+    let r = ifindex(ifname).and_then(|idx| nl::Nl80211::open()?.surveys(idx));
+    r.unwrap_or_default()
 }
 
 /// 连上以后看着热点的钥匙帧，直到下一次连接或断开（[`LINK_GEN`] 变了）。
@@ -276,6 +303,9 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
 pub mod nl {
     use super::*;
     use std::os::unix::io::{AsRawFd, FromRawFd, OwnedFd};
+    // 回复怎么拆在 crate::nl80211（所有平台都编，开发机上能测）。
+    pub use crate::nl80211::{attrs, find, parse_ies, rsn_is_ccmp_psk, Bss};
+    use crate::nl80211::NLA_F_NESTED;
 
     const NETLINK_GENERIC: i32 = 16;
     const GENL_ID_CTRL: u16 = 0x10;
@@ -290,13 +320,13 @@ pub mod nl {
     const NLM_F_DUMP: u16 = 0x300;
     const NLMSG_ERROR: u16 = 2;
     const NLMSG_DONE: u16 = 3;
-    const NLA_F_NESTED: u16 = 0x8000;
     const SOL_NETLINK: i32 = 270;
     const NETLINK_ADD_MEMBERSHIP: i32 = 1;
 
     // nl80211 的命令和属性（include/uapi/linux/nl80211.h）。
     pub const CMD_SET_KEY: u8 = 10;
     pub const CMD_NEW_KEY: u8 = 11;
+    const CMD_GET_STATION: u8 = 17;
     pub const CMD_SET_STATION: u8 = 18;
     pub const CMD_GET_SCAN: u8 = 32;
     pub const CMD_TRIGGER_SCAN: u8 = 33;
@@ -304,6 +334,7 @@ pub mod nl {
     pub const CMD_SCAN_ABORTED: u8 = 35;
     pub const CMD_CONNECT: u8 = 46;
     pub const CMD_DISCONNECT: u8 = 48;
+    const CMD_GET_SURVEY: u8 = 50;
     const CMD_SET_POWER_SAVE: u8 = 61;
     const ATTR_PS_STATE: u16 = 93;
     // 当热点用的（crate::ap）。
@@ -325,7 +356,6 @@ pub mod nl {
     const ATTR_WIPHY_FREQ: u16 = 38;
     const ATTR_IE: u16 = 42;
     const ATTR_SCAN_SSIDS: u16 = 45;
-    const ATTR_BSS: u16 = 47;
     const ATTR_SSID: u16 = 52;
     const ATTR_AUTH_TYPE: u16 = 53;
     const ATTR_CONTROL_PORT: u16 = 68;
@@ -359,10 +389,6 @@ pub mod nl {
     const STA_FLAG_AUTHENTICATED: u32 = 5;
     const STA_FLAG_ASSOCIATED: u32 = 7;
     const KEY_DEFAULT_TYPE_MULTICAST: u16 = 2;
-    const BSS_BSSID: u16 = 1;
-    const BSS_FREQUENCY: u16 = 2;
-    const BSS_INFORMATION_ELEMENTS: u16 = 6;
-    const BSS_SIGNAL_MBM: u16 = 7;
     const AUTHTYPE_OPEN_SYSTEM: u32 = 0;
     const WPA_VERSION_2: u32 = 1 << 1;
     const STA_FLAG_AUTHORIZED: u32 = 1;
@@ -443,26 +469,6 @@ pub mod nl {
         pub attrs: Vec<u8>,
         /// NLMSG_ERROR 里的错误码（0 是 ack）。
         pub error: i32,
-    }
-
-    /// 把属性区拆成 (类型, 数据)。嵌套的标志位去掉。
-    pub fn attrs(buf: &[u8]) -> Vec<(u16, &[u8])> {
-        let mut out = Vec::new();
-        let mut i = 0;
-        while i + 4 <= buf.len() {
-            let len = u16::from_ne_bytes([buf[i], buf[i + 1]]) as usize;
-            let ty = u16::from_ne_bytes([buf[i + 2], buf[i + 3]]) & !NLA_F_NESTED;
-            if len < 4 || i + len > buf.len() {
-                break;
-            }
-            out.push((ty, &buf[i + 4..i + len]));
-            i += (len + 3) & !3;
-        }
-        out
-    }
-
-    pub fn find<'a>(a: &[(u16, &'a [u8])], ty: u16) -> Option<&'a [u8]> {
-        a.iter().find(|(t, _)| *t == ty).map(|(_, d)| *d)
     }
 
     pub struct Nl80211 {
@@ -633,23 +639,21 @@ pub mod nl {
         pub fn scan_results(&mut self, idx: u32) -> Result<Vec<Bss>> {
             let mut m = self.cmd(NLM_F_DUMP, CMD_GET_SCAN);
             m.u32(ATTR_IFINDEX, idx);
-            let replies = self.request(m)?;
-            let mut out = Vec::new();
-            for r in replies {
-                let a = attrs(&r.attrs);
-                let Some(bss) = find(&a, ATTR_BSS) else { continue };
-                let b = attrs(bss);
-                let bssid: [u8; 6] = match find(&b, BSS_BSSID).and_then(|d| d.get(..6)) {
-                    Some(d) => [d[0], d[1], d[2], d[3], d[4], d[5]],
-                    None => continue,
-                };
-                let freq = find(&b, BSS_FREQUENCY).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(0);
-                let signal_mbm = find(&b, BSS_SIGNAL_MBM).and_then(|d| d.get(..4)).map(|d| i32::from_ne_bytes([d[0], d[1], d[2], d[3]])).unwrap_or(-10000);
-                let ies = find(&b, BSS_INFORMATION_ELEMENTS).unwrap_or(&[]);
-                let (ssid, rsn) = parse_ies(ies);
-                out.push(Bss { bssid, freq, signal_mbm, ssid, rsn_ccmp_psk: rsn.map(rsn_is_ccmp_psk).unwrap_or(false) });
-            }
-            Ok(out)
+            Ok(self.request(m)?.iter().filter_map(|r| crate::nl80211::parse_bss(&r.attrs)).collect())
+        }
+
+        /// 这块网卡连着的几头（GET_STATION 的 dump）。普通模式下只有热点一个。
+        pub fn stations(&mut self, idx: u32) -> Result<Vec<crate::nl80211::Station>> {
+            let mut m = self.cmd(NLM_F_DUMP, CMD_GET_STATION);
+            m.u32(ATTR_IFINDEX, idx);
+            Ok(self.request(m)?.iter().filter_map(|r| crate::nl80211::parse_station(&r.attrs)).collect())
+        }
+
+        /// 每个信道的忙闲（GET_SURVEY 的 dump）。驱动不支持时内核回错。
+        pub fn surveys(&mut self, idx: u32) -> Result<Vec<crate::nl80211::Survey>> {
+            let mut m = self.cmd(NLM_F_DUMP, CMD_GET_SURVEY);
+            m.u32(ATTR_IFINDEX, idx);
+            Ok(self.request(m)?.iter().filter_map(|r| crate::nl80211::parse_survey(&r.attrs)).collect())
         }
 
         pub fn disconnect(&mut self, idx: u32) -> Result<()> {
@@ -899,49 +903,6 @@ pub mod nl {
     fn event_ifindex(r: &Reply) -> Option<u32> {
         let a = attrs(&r.attrs);
         find(&a, ATTR_IFINDEX).and_then(|d| d.get(..4)).map(|d| u32::from_ne_bytes([d[0], d[1], d[2], d[3]]))
-    }
-
-    /// 扫到的一个热点。
-    #[derive(Debug, Clone)]
-    pub struct Bss {
-        pub bssid: [u8; 6],
-        pub freq: u32,
-        /// 信号，百分之一 dBm。
-        pub signal_mbm: i32,
-        pub ssid: String,
-        pub rsn_ccmp_psk: bool,
-    }
-
-    /// 信息元素：名字（id 0）和 RSN（id 48）。
-    pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
-        let mut ssid = String::new();
-        let mut rsn = None;
-        let mut i = 0;
-        while i + 2 <= ies.len() {
-            let (id, len) = (ies[i], ies[i + 1] as usize);
-            let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
-            match id {
-                0 => ssid = String::from_utf8_lossy(body).to_string(),
-                48 => rsn = Some(body),
-                _ => {}
-            }
-            i += 2 + len;
-        }
-        (ssid, rsn)
-    }
-
-    /// RSN 元素里有没有「单播 CCMP + 认证 PSK」这一组。
-    pub fn rsn_is_ccmp_psk(rsn: &[u8]) -> bool {
-        // version(2) group(4) pairwise_count(2) pairwise(4×n) akm_count(2) akm(4×n)
-        if rsn.len() < 8 {
-            return false;
-        }
-        let pc = u16::from_le_bytes([rsn[6], rsn[7]]) as usize;
-        let pairwise = (0..pc).filter_map(|k| rsn.get(8 + 4 * k..12 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x04]);
-        let ac_at = 8 + 4 * pc;
-        let Some(ac) = rsn.get(ac_at..ac_at + 2).map(|d| u16::from_le_bytes([d[0], d[1]]) as usize) else { return false };
-        let akm = (0..ac).filter_map(|k| rsn.get(ac_at + 2 + 4 * k..ac_at + 6 + 4 * k)).any(|s| s == [0x00, 0x0F, 0xAC, 0x02]);
-        pairwise && akm
     }
 }
 

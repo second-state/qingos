@@ -1612,12 +1612,12 @@ impl PageData {
                 if a.listen != 0 {
                     meta.push(pick("在局域网上等别人连进来", "Waits for connections on the local network").to_string());
                 }
-                // 写了 lan_probe 的：探本网段（ADR 0064 第 6 条）。人关掉了也写出来。
+                // 写了 lan_probe 的：探本网段（ADR 0064 第 6 条），看附近的 Wi‑Fi、测网速（ADR 0078）。人关掉了也写出来。
                 if a.lan_probe {
                     let line = if qcore::apps::probe_off(&a.name) {
-                        pick("探本网段的设备和端口（关着）", "Probes devices and ports on the local network (off)")
+                        pick("探本网段的设备和端口，看附近的 Wi‑Fi（关着）", "Probes the local network and nearby Wi‑Fi (off)")
                     } else {
-                        pick("探本网段的设备和端口", "Probes devices and ports on the local network")
+                        pick("探本网段的设备和端口，看附近的 Wi‑Fi", "Probes the local network and nearby Wi‑Fi")
                     };
                     meta.push(line.to_string());
                 }

@@ -225,7 +225,7 @@ fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     let all = &v.projects.rows;
     let top = top.min(all.len().saturating_sub(1)) / PER * PER;
     if top == 0 && v.projects.can_new {
-        rows.push(row_el(b, Act::ProjectNew, pick("＋ 新建一个", "+ New"), None, pick("说出要做什么样的游戏", "Say what game to make")));
+        rows.push(row_el(b, Act::ProjectNew, pick("＋ 新建一个", "+ New"), None, pick("说出要做什么样的 app", "Say what app to make")));
     }
     if top > 0 {
         rows.push(row_el(b, Act::Projects(Some(ProjectPage::List { top: top.saturating_sub(PER) })), pick("↑ 上一页", "↑ Previous"), None, ""));

@@ -3812,14 +3812,11 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
         Page::Model => ("模型", model_rows(b, d)),
         Page::Agents => ("agent", agent_rows(v, b, d)),
         Page::System => {
-            // 语言：只有家只列整屏 app 的机型（game）画。别的机型的页还没有英文（ADR 0032）。
+            // 语言：每台有屏的都画（12-10 dragon 定：系统的事，不让产品开关）。
             // 两种语言各写自己的字，看不懂现在这种的人也认得出自己那种。排第一行：一进系统页就看得到。
-            let lang = v.home_full.then(|| {
-                let segs = [(b.id(Act::Lang("en")), "English"), (b.id(Act::Lang("zh")), "中文")];
-                let on = if en::en() { segs[0].0 } else { segs[1].0 };
-                list_row(El::text(tr("语言"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), None, vec![segmented(&segs, on)])
-            });
-            let mut rows: Vec<El> = lang.into_iter().collect();
+            let segs = [(b.id(Act::Lang("en")), "English"), (b.id(Act::Lang("zh")), "中文")];
+            let on = if en::en() { segs[0].0 } else { segs[1].0 };
+            let mut rows = vec![list_row(El::text(tr("语言"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), None, vec![segmented(&segs, on)])];
             // 电源：重启、关机（11-19 dragon 要的）。和语言一样只有 game 画，排第二行：一进系统页就看得到。
             // 关机走电源键那个问话；重启点一次问一句，再点才做。都先替游戏存档。
             if v.home_full {
@@ -7851,6 +7848,28 @@ mod tests {
     }
 
     /// 机型 game 的样子：家只列整屏 app、没有麦克风和触摸、没有那排入口、设置只列三项，产品的版面和四款游戏。
+    /// 语言那行每台有屏的都画，不只 game（12-10 dragon 定）。桌屏的系统页第一行就是它，点了存进设置。
+    #[test]
+    fn desk_system_page_has_the_language_row() {
+        let _theme = theme_lock();
+        let store = Store::in_memory().unwrap();
+        let bus = qcore::Bus::new();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.tab = Tab::Settings;
+        v.page = Page::System;
+        assert!(!v.home_full);
+        let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let mut t = String::new();
+        all_text(&tree.el, &mut t);
+        assert!(t.contains("语言") && t.contains("English") && t.contains("中文"), "{t}");
+        let langs = tree.actions.iter().filter(|(_, a)| matches!(a, Act::Lang(_))).count();
+        assert_eq!(langs, 2);
+        act(&mut v, Act::Lang("en"), &bus, Some(&store));
+        assert_eq!(store.setting(qcore::config::SETTING_LANGUAGE).unwrap().as_deref(), Some("en"));
+    }
+
     fn game_view(lang: &str) -> View {
         let mut v = View::default();
         v.sys = Sys::None;

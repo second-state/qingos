@@ -1033,7 +1033,7 @@ impl<'a> Frame<'a> {
                         _ => avail.h,
                     } - pad.h(),
                 };
-                let sizes = self.layout_children(g, inner);
+                let sizes = self.layout_children(g, inner, false);
                 let gap = g.gap * s * sizes.len().saturating_sub(1) as f32;
                 // 交叉轴上要占满的孩子不算，它们跟着别人。
                 let cross_of = |i: usize, z: &Size| {
@@ -1075,7 +1075,9 @@ impl<'a> Frame<'a> {
     }
 
     /// 量一组孩子：先量按内容的和定死的，剩下的按权重分给占满的。
-    fn layout_children(&mut self, g: &Group, inner: Size) -> Vec<Size> {
+    /// `placing`：真要摆的时候（不是量）。一行里交叉轴 Stretch 的孩子这时才拉到行高；
+    /// 量的时候行高按最高的孩子算，不按能给的高度（不然一行要占满整屏）。
+    fn layout_children(&mut self, g: &Group, inner: Size, placing: bool) -> Vec<Size> {
         let s = self.s;
         let n = g.children.len();
         let gap = g.gap * s * n.saturating_sub(1) as f32;
@@ -1117,7 +1119,9 @@ impl<'a> Frame<'a> {
             let stretch = g.cross == Cross::Stretch || matches!(cross_len, Len::Fill(_));
             if stretch {
                 if g.row {
-                    sizes[i].h = inner.h.max(sizes[i].h);
+                    if placing || g.cross != Cross::Stretch {
+                        sizes[i].h = inner.h.max(sizes[i].h);
+                    }
                 } else {
                     sizes[i].w = inner.w;
                 }
@@ -1333,7 +1337,7 @@ impl<'a> Frame<'a> {
             El::Group(g) => {
                 let pad = Edges::new(g.pad.l * s, g.pad.t * s, g.pad.r * s, g.pad.b * s);
                 let inner = area.inset(pad.l, pad.t, pad.r, pad.b);
-                let sizes = self.layout_children(g, Size { w: inner.w, h: inner.h });
+                let sizes = self.layout_children(g, Size { w: inner.w, h: inner.h }, true);
                 let n = sizes.len();
                 let gap = g.gap * s;
                 let used: f32 = sizes.iter().map(|z| if g.row { z.w } else { z.h }).sum::<f32>()

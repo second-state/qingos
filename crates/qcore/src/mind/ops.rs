@@ -160,7 +160,8 @@ async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
     if ask.agent.is_some() {
         return;
     }
-    let talked = m.transcripts.talk();
+    // 压的是这一轮所在的会话（ADR 0077 第 5 条）。
+    let talked = m.transcripts.talk(rec.key());
     // 上一回合模型说提示太长：不看 token 数，前面的回合一个都不留，全压成摘要。
     let keep = if talked.overflow { 0 } else { COMPACT_KEEP };
     if talked.turns.len() <= keep || (!talked.overflow && talked.input < m.pack.turn.compact_at) {

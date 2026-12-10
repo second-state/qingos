@@ -54,7 +54,7 @@ home = "full"                        # 家只列整屏 app（ADR 0031）
 tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
 settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪
 factory = false                      # 系统页不画「出厂系统」：那是 UNO Q 上的
-talk = "r2"                          # 说话键：按一下开始听，断句后停。R2 不给游戏（SDK 本来就读不到它）
+talk = "r2"                          # 说话键：按住说话，松开交出（ADR 0077）。R2 不给游戏（SDK 本来就读不到它）
 keys = { r2 = [0x139, 19] }          # R2 是 BTN_TR2；QEMU 里键盘的 R 当 R2
 
 [rhythm]

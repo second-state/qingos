@@ -483,9 +483,11 @@ impl Mind {
         if t.is_empty() {
             return;
         }
-        // 人说的话接在现在这个会话后面；隔得久了开新的会话（agent 包的 `session_idle`）。
+        // 人说的话接在当前项目的会话后面，没有当前项目是普通会话（ADR 0077 第 5 条）。
+        // 普通会话隔得久了开新的（agent 包的 `session_idle`）；项目的会话一直接着。
         let idle = std::time::Duration::from_secs(self.pack.turn.session_idle);
-        let mut rec = self.transcripts.start_talk(json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }), idle);
+        let key = crate::project::current().unwrap_or_default();
+        let mut rec = self.transcripts.start_talk(&key, json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }), idle);
         rec.line(json!({ "type": "input", "text": t }));
         let mut ask = ops::Ask { text: t.to_string(), agent: None, me: self.me.clone() };
         for op in ops::OPS {

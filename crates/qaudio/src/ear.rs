@@ -96,7 +96,12 @@ pub struct Ear {
     fresh: Vec<f32>,
     /// 喂进来的已经消过回声（插话开着，ADR 0024）：说话时照样断句，停了也不用再聋。
     echo_free: bool,
+    /// 人按着说话键（ADR 0077 第 6 条）：不按停顿断句，也不因为还没开口超时，等 `done`。
+    hold: bool,
 }
+
+/// 按着说话键时一句最长多久（秒）：人一口气说一大段改法，不按 15 秒切。
+const HOLD_MAX_SECS: f32 = 60.0;
 
 /// 每段话往前补多少（秒）。
 const PRE_ROLL_SECS: f32 = 0.3;
@@ -127,6 +132,7 @@ impl Ear {
             stream: false,
             fresh: Vec::new(),
             echo_free: false,
+            hold: false,
         }
     }
 
@@ -225,6 +231,7 @@ impl Ear {
 
     /// 按键说话：开始听。
     pub fn wake(&mut self) {
+        self.hold = false;
         self.state = State::Listening;
         self.reset_detector();
         self.deadline = self.clock + secs(self.cfg.listen_secs);
@@ -232,9 +239,16 @@ impl Ear {
         self.loudest = 0.0;
     }
 
+    /// 按住说话键开始听（ADR 0077 第 6 条）：停顿不算说完，没开口也不超时，松开（`done`）才交出去。
+    pub fn wake_hold(&mut self) {
+        self.wake();
+        self.hold = true;
+    }
+
     /// 人说完了（点了「说完了」）：正在录的这句现在交出去，接着等回答，和自己停下一样。
     /// 手里没有正在录的话（那句已经自己断出去了，或者根本没说）：人说的是「不说了」，这次听就结束。
     pub fn done(&mut self) -> Vec<EarEvent> {
+        self.hold = false;
         let mut out = Vec::new();
         if self.state == State::Listening && self.seg.len() as u64 > secs(self.cfg.min_speech_secs) {
             self.hand_over(&mut out);
@@ -248,6 +262,7 @@ impl Ear {
 
     /// 不听了：录了一半的不要。
     pub fn sleep(&mut self) {
+        self.hold = false;
         self.state = State::Idle;
         self.reset_detector();
     }
@@ -297,15 +312,18 @@ impl Ear {
                     }
                 }
                 self.quiet_run = if loud { 0 } else { self.quiet_run + frame.len() as u64 };
-                let done = self.quiet_run >= secs(self.cfg.min_silence_secs)
-                    || self.seg.len() as u64 >= secs(self.cfg.max_speech_secs);
+                let done = if self.hold {
+                    self.seg.len() as u64 >= secs(HOLD_MAX_SECS)
+                } else {
+                    self.quiet_run >= secs(self.cfg.min_silence_secs) || self.seg.len() as u64 >= secs(self.cfg.max_speech_secs)
+                };
                 if done {
                     self.hand_over(&mut out);
                     break;
                 }
             }
         }
-        if self.seg.is_empty() && self.clock >= self.deadline {
+        if self.seg.is_empty() && self.clock >= self.deadline && !self.hold {
             self.state = State::Idle;
             self.reset_detector();
             out.push(EarEvent::Sleep);
@@ -396,6 +414,30 @@ mod tests {
         assert_eq!(ear.level(), (0.0, 0.0));
         feed(&mut ear, &quiet(7.0));
         assert_eq!(ear.level(), (0.0, 0.0), "没信号就是 0");
+    }
+
+    /// 按住说话键（ADR 0077 第 6 条）：中间停两秒不断句，十秒不开口也不睡；松开（done）交出整句。
+    /// 按着没说话就松开：当没说。
+    #[test]
+    fn holding_keeps_pauses_and_waits_for_done() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.1, min_silence_secs: 0.9, ..EarConfig::default() });
+        ear.wake_hold();
+        let mut audio = quiet(10.0);
+        audio.extend(loud(1.0));
+        audio.extend(quiet(2.0));
+        audio.extend(loud(1.0));
+        audio.extend(quiet(2.0));
+        assert!(feed(&mut ear, &audio).is_empty(), "停顿不交，不开口也不睡");
+        let got = ear.done();
+        let EarEvent::Recorded(r) = &got[0] else { panic!("{got:?}") };
+        assert!(r.len() as u64 > secs(5.5), "两段和中间的停顿都在：{}", r.len());
+        ear.wake_hold();
+        feed(&mut ear, &quiet(3.0));
+        assert!(matches!(ear.done().as_slice(), [EarEvent::Sleep]), "没说话就松开：当没说");
+        ear.wake();
+        let mut audio = loud(1.0);
+        audio.extend(quiet(1.0));
+        assert!(matches!(feed(&mut ear, &audio).as_slice(), [EarEvent::Recorded(_)]), "按一下的照旧断句");
     }
 
     /// 提示音放完以后从麦克风回来的那一下：不算开口，也不算进音量。之后说的话照样听。

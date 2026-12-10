@@ -59,6 +59,8 @@ pub enum Event {
     Knob(i32),
     /// 旋钮点了一下：没在听就开始听，在听就是说完了（语音这张脸管）。
     KnobClick,
+    /// 说话键按下（true）、松开（false）：按住说话（ADR 0077 第 6 条）。语音这张脸管：按下开始听，松开是说完了。
+    TalkKey(bool),
     /// 喇叭音量改了（0..100）。音频进程照它放。
     Volume(u32),
     /// 控制台调了麦克风（`[audio]` 的 gain_db、threshold、silence_secs、capture_mixer）：音频进程马上照它听。没写的项不变。
@@ -152,6 +154,8 @@ pub enum Event {
     Speech(crate::card::Sound),
     /// 大脑想完了一轮：谁、听到什么、调了哪些能力、结果、用了多久。屏上 agent 页看。
     Round(Round),
+    /// 大脑要调一个能力了：名字和参数（ADR 0077 第 4 条）。屏的会话页照它画一行步骤。事件引出的回合不发。
+    Calling { tool: String, args: serde_json::Value },
     /// 一个项目的这一轮做到哪了（docs/adr/0063 第 6 条）。`dir` 是工作区里的目录。屏上的项目页和玩着改的那一层照它画。
     Progress { dir: String, step: crate::project::Step },
     /// 人问的这一轮，要念的都合成好、发过 `Speech` 了。音频进程放完它们：`asks`（最后一句是问话）就开追问窗口，

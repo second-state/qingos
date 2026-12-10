@@ -139,6 +139,8 @@ async fn main() -> Result<()> {
         for kv in cmdline.split_whitespace() {
             if let Some(v) = kv.strip_prefix("qing.mic=") {
                 cfg.audio.wav = Some(v.to_string());
+                // 文件当麦克风：屏上当它插着（掌机的麦克风是插上才有的，文件不报插上）。
+                cfg.audio.mic = true;
             } else if let Some(v) = kv.strip_prefix("qing.wifi=") {
                 cfg.net.wifi_ssid = v.to_string();
             } else if let Some(v) = kv.strip_prefix("qing.wifi_psk=") {
@@ -751,6 +753,11 @@ async fn main() -> Result<()> {
         f.ready(qscreen::Ready {
             footer,
             info,
+            // 会话页照会话记录画（ADR 0077 第 3 条）：屏另开一份只读的。
+            history: {
+                let ts = qcore::transcript::Transcripts::beside(&cfg.storage.path, Arc::new(|s: &str| s.to_string()));
+                Some(Arc::new(move |k: &str| ts.said(k)))
+            },
             lang: cfg.device.language.clone(),
             set_lang: qmcp::full::set_lang,
             store: Some(store.clone()),

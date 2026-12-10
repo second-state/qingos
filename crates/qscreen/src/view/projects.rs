@@ -1,6 +1,6 @@
-//! 项目页（ADR 0063 第 6 条）和玩着改的那一层（第 7 条）。系统页，不是 app：它读 agent 的进度、工作区里的项目。
+//! 项目页（ADR 0063 第 6 条，12-09 改成 ADR 0077 的两层：项目列表、会话页）和玩着改（第 7 条）。系统页，不是 app：它读 agent 的进度、工作区里的项目。
 //! 列项目、新建、退回上一版都在运行时做（qmcp 的 project），做完用 `ProjectHandle` 写回这里。
-//! 一轮做到哪了走总线（`Event::Progress`）。当前项目由这里定，交给 `qcore::project`。
+//! 一轮做到哪了走总线（`Event::Progress`）。当前项目由这里定，交给 `qcore::project`。会话页在 `chat.rs`。
 
 use super::*;
 use qcore::project::Step;
@@ -9,12 +9,10 @@ use std::collections::BTreeMap;
 /// 项目页里正在看哪一页。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProjectPage {
-    /// 列表。`top` 是第一行是第几个。
+    /// 列表。`top` 是第一行是第几个项目。
     List { top: usize },
-    /// 一个项目：目录名。
-    One(String),
-    /// 一个项目上次没编过，编译器的输出。
-    Log(String),
+    /// 一个会话的会话页（ADR 0077）：项目的目录，空的是普通会话。
+    Chat(String),
 }
 
 /// 屏上要运行时做的项目的事。
@@ -56,14 +54,14 @@ pub struct ProjectView {
     pub busy: Option<String>,
     /// 上一件事没成：为什么。
     pub note: String,
-    /// 玩着改的那一层盖着：哪个项目。
+    /// 玩着改的会话条盖着：哪个会话（项目的目录，空的是普通会话）。
     pub layer: Option<String>,
     /// 人在那一层上按了「接着玩」：这一轮不再盖。下一轮（在想）再盖。
     pub quiet: bool,
 }
 
-/// 一页几行。
-const PER: usize = 3;
+/// 一页几行项目。
+const PER: usize = 4;
 
 pub(crate) fn title(v: &View) -> String {
     pick(v.projects.title.0.clone(), v.projects.title.1.clone())
@@ -74,7 +72,7 @@ fn dir_of_app(v: &View, app: &str) -> Option<String> {
     v.projects.apps.iter().find(|(_, a)| *a == app).map(|(d, _)| d.clone())
 }
 
-/// 当前项目：在玩的 app 是项目编出来的，就是那个项目；不然是项目页上开着的那个（人说话时屏可能在别的页上）。
+/// 当前项目：在玩的 app 是项目编出来的，就是那个项目；不然是开着的会话页的那个项目。
 pub(crate) fn current(v: &View) -> Option<String> {
     if !v.projects.on {
         return None;
@@ -82,9 +80,8 @@ pub(crate) fn current(v: &View) -> Option<String> {
     if let Some((app, _)) = &v.full {
         return dir_of_app(v, app);
     }
-    // 不看 tab：人说话时屏换到「最近」那页，项目页还开着，说的还是它。
     match &v.projects_page {
-        Some(ProjectPage::One(d) | ProjectPage::Log(d)) => Some(d.clone()),
+        Some(ProjectPage::Chat(d)) if !d.is_empty() => Some(d.clone()),
         _ => None,
     }
 }
@@ -114,10 +111,12 @@ pub(crate) fn progress(v: &mut View, dir: String, step: Step) {
     if step == Step::Thinking {
         v.projects.quiet = false;
     }
-    // 在玩这个项目编出来的 app：盖上那一层，游戏停着。装好、这一轮没编：收起，新的 app 照常打开。
+    super::chat::progress(v, &dir, &step);
+    // 在玩这个项目编出来的 app：盖上会话条，游戏停着。装好了收起，新的 app 照常打开。
+    // 这一轮没编、出错停了：条留着，人看完回话按 B 接着玩（ADR 0077 第 7 条）。
     let playing = v.full.as_ref().is_some_and(|(a, _)| dir_of_app(v, a).as_deref() == Some(dir.as_str()));
     match &step {
-        Step::Installed(_) | Step::Idle | Step::Stopped(_) => {
+        Step::Installed(_) => {
             if v.projects.layer.as_deref() == Some(dir.as_str()) {
                 eprintln!("[project] 收起玩着改的那一层：{dir}");
                 v.projects.layer = None;
@@ -148,26 +147,29 @@ pub(crate) fn layer_on(v: &View) -> bool {
     v.full.is_some() && v.projects.layer.is_some()
 }
 
-/// 进一页时选中框在哪：没有触摸，A 一下就是它（ADR 0031）。
-pub(crate) fn focus_for(_: Option<&ProjectPage>) -> Option<usize> {
-    Some(0)
-}
-
-/// 去一页。进列表时叫运行时列一遍。
+/// 去一页。进列表时叫运行时列一遍，选中框在第一行；进会话页时重读它的记录。
 pub(crate) fn go(v: &mut View, p: Option<ProjectPage>) {
-    if matches!(p, Some(ProjectPage::List { .. })) && !matches!(v.projects_page, Some(ProjectPage::List { .. })) {
-        (v.projects_req)(ProjectReq::List);
-    }
     v.projects.note.clear();
-    v.focus = p.as_ref().and_then(|p| focus_for(Some(p)));
-    v.projects_page = p;
+    match p {
+        Some(ProjectPage::Chat(k)) => super::chat::open(v, &k),
+        Some(ProjectPage::List { .. }) => {
+            if !matches!(v.projects_page, Some(ProjectPage::List { .. })) {
+                (v.projects_req)(ProjectReq::List);
+            }
+            v.focus = Some(0);
+            v.projects_page = p;
+        }
+        None => {
+            v.focus = None;
+            v.projects_page = None;
+        }
+    }
 }
 
-/// 按 B：往回走一页。列表上按 B 回家。
+/// 按 B：往回走一页。会话页回列表，列表回家。
 pub(crate) fn back(v: &mut View) {
     let to = match v.projects_page.take() {
-        Some(ProjectPage::Log(d)) => Some(ProjectPage::One(d)),
-        Some(ProjectPage::One(_)) => Some(ProjectPage::List { top: 0 }),
+        Some(ProjectPage::Chat(_)) => Some(ProjectPage::List { top: 0 }),
         _ => None,
     };
     go(v, to);
@@ -180,7 +182,7 @@ fn step_line(s: &Step) -> (String, qui::Color) {
         Step::Editing => (pick("在改代码", "Changing the code").into(), accent()),
         Step::Building => (pick("在编", "Building").into(), accent()),
         Step::Failed(_) => (pick("没编过", "The build failed").into(), red()),
-        Step::Installed(_) => (pick("编好了，装上了", "Built and installed").into(), green()),
+        Step::Installed(_) => (pick("装好了", "Installed").into(), green()),
         Step::Idle => (pick("这一轮没编", "Not built this round").into(), ink2()),
         Step::Stopped(why) => {
             let why_en = match why.as_str() {
@@ -192,142 +194,54 @@ fn step_line(s: &Step) -> (String, qui::Color) {
     }
 }
 
-/// 说话的提示：有说话键写键名，没有写「说话」。
-fn talk_hint(v: &View) -> String {
-    let key = v.talk.to_uppercase();
-    match (key.is_empty(), en::en()) {
-        (true, false) => "说出要怎么改。".into(),
-        (true, true) => "Say what to change.".into(),
-        (false, false) => format!("按 {key}，说出要怎么改。"),
-        (false, true) => format!("Press {key} and say what to change."),
-    }
-}
-
 pub(super) fn page(v: &View, b: &mut B, p: &ProjectPage, status: El, landscape: bool) -> El {
     match p {
         ProjectPage::List { top } => list(v, b, *top, status, landscape),
-        ProjectPage::One(d) => one(v, b, d, status, landscape),
-        ProjectPage::Log(d) => log(v, d, landscape),
+        // 会话页在 `chat::screen` 里画，走不到这里。
+        ProjectPage::Chat(k) => chat::page(v, b, k, 0),
     }
 }
 
-fn note_rows(v: &View, rows: &mut Vec<El>) {
-    if let Some(busy) = &v.projects.busy {
-        rows.push(El::text(busy.clone(), TextStyle::new(fs_small(), accent())));
-        rows.push(El::Space(0.0, 10.0));
-    } else if !v.projects.note.is_empty() {
-        rows.push(El::text(v.projects.note.clone(), TextStyle::new(fs_small(), red())));
-        rows.push(El::Space(0.0, 10.0));
+/// 列表的一行：上面一行名字和状态，下面一行最后一句话。整行能选。
+fn row_el(b: &mut B, act: Act, name: &str, state: Option<(String, qui::Color)>, words: &str) -> El {
+    let mut top = vec![El::text(name.to_string(), TextStyle::new(fs_row_h(), ink()).bold().leading(1.2).lines(1)), El::fill()];
+    if let Some((s, c)) = state {
+        top.push(El::text(s, TextStyle::new(fs_small(), c).leading(1.2).nowrap()));
     }
+    let mut col = vec![El::row(top).cross(Cross::Center)];
+    if !words.is_empty() {
+        col.push(El::text(words.to_string(), TextStyle::new(fs_small(), ink2()).leading(1.2).lines(1)));
+    }
+    El::boxed(Surface::None, 0.0, El::col(col).gap(2.0)).pad(Edges::new(12.0, 6.0, 12.0, 6.0)).w(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(act))
 }
 
 fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     let mut rows = Vec::new();
-    note_rows(v, &mut rows);
+    if let Some(busy) = &v.projects.busy {
+        rows.push(El::text(busy.clone(), TextStyle::new(fs_small(), accent())));
+    } else if !v.projects.note.is_empty() {
+        rows.push(El::text(v.projects.note.clone(), TextStyle::new(fs_small(), red())));
+    }
     let all = &v.projects.rows;
-    if all.is_empty() && v.projects.busy.is_none() {
-        rows.push(El::text(pick("还没有项目。", "No projects yet."), TextStyle::new(fs_body(), ink2())));
-        rows.push(El::Space(0.0, 10.0));
-    }
     let top = top.min(all.len().saturating_sub(1)) / PER * PER;
-    for r in all.iter().skip(top).take(PER) {
-        let line = match (v.projects.steps.get(&r.dir), &r.app) {
-            (Some((s, _)), _) => step_line(s).0,
-            (None, Some(a)) => app_title_of(v, a),
-            (None, None) => pick("还没编过", "Not built yet").into(),
-        };
-        rows.push(
-            El::row(vec![
-                El::col(vec![El::text(r.dir.clone(), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)), El::text(line, TextStyle::new(fs_small(), ink2()).lines(1))]).w(Len::Fill(1.0)),
-                button_s(b.id(Act::Projects(Some(ProjectPage::One(r.dir.clone())))), pick("打开", "Open")),
-            ])
-            .cross(Cross::Center)
-            .pad(Edges::new(6.0, 4.0, 6.0, 4.0)),
-        );
-        rows.push(El::Divider);
+    if top == 0 && v.projects.can_new {
+        rows.push(row_el(b, Act::ProjectNew, pick("＋ 新建一个", "+ New"), None, pick("说出要做什么样的 app", "Say what app to make")));
     }
-    rows.push(El::vfill());
-    let mut foot = Vec::new();
-    if v.projects.can_new {
-        foot.push(button_accent(b.id(Act::ProjectNew), pick("新建", "New")));
-    }
-    foot.push(El::fill());
     if top > 0 {
-        foot.push(button_s(b.id(Act::Projects(Some(ProjectPage::List { top: top.saturating_sub(PER) }))), "<"));
-        foot.push(El::Space(12.0, 0.0));
+        rows.push(row_el(b, Act::Projects(Some(ProjectPage::List { top: top.saturating_sub(PER) })), pick("↑ 上一页", "↑ Previous"), None, ""));
     }
-    if all.len() > PER {
-        foot.push(El::text(format!("{}/{}", top / PER + 1, all.len().div_ceil(PER)), TextStyle::new(fs_small(), ink2())));
+    for r in all.iter().skip(top).take(PER) {
+        let state = match (v.projects.steps.get(&r.dir), &r.app) {
+            (Some((s, _)), _) => Some(step_line(s)),
+            (None, Some(_)) => Some((pick("装好了", "Installed").into(), green())),
+            (None, None) => Some((pick("还没编过", "Not built yet").into(), ink2())),
+        };
+        let words = chat::last_words(v, &r.dir).unwrap_or_default();
+        rows.push(row_el(b, Act::Projects(Some(ProjectPage::Chat(r.dir.clone()))), &r.dir, state, &words));
     }
     if top + PER < all.len() {
-        foot.push(El::Space(12.0, 0.0));
-        foot.push(button_s(b.id(Act::Projects(Some(ProjectPage::List { top: top + PER }))), ">"));
-    }
-    rows.push(El::row(foot).cross(Cross::Center));
-    right_column(h1(title(v)), Some(status), rows, landscape)
-}
-
-fn app_title_of(v: &View, app: &str) -> String {
-    v.app_titles.iter().find(|(a, _)| a == app).map(|(_, t)| t.clone()).unwrap_or_else(|| app.to_string())
-}
-
-fn one(v: &View, b: &mut B, dir: &str, status: El, landscape: bool) -> El {
-    let row = v.projects.rows.iter().find(|r| r.dir == dir).cloned().unwrap_or(Row { dir: dir.into(), ..Default::default() });
-    let mut rows = Vec::new();
-    note_rows(v, &mut rows);
-    let step = v.projects.steps.get(dir).map(|(s, _)| s.clone());
-    if let Some(s) = &step {
-        let (line, color) = step_line(s);
-        rows.push(El::text(line, TextStyle::new(fs_body(), color)));
-        rows.push(El::Space(0.0, 8.0));
-    }
-    let app = v.projects.apps.get(dir).cloned().or(row.app.clone());
-    let running = app.as_ref().filter(|a| (v.full_apps)().iter().any(|(n, _)| n == *a));
-    // 还在做时不叫人说：上面写着「在想」，下面再叫人按键说，两句对不上。
-    if !step.as_ref().is_some_and(Step::busy) {
-        rows.push(El::text(talk_hint(v), TextStyle::new(fs_body(), ink2())));
+        rows.push(row_el(b, Act::Projects(Some(ProjectPage::List { top: top + PER })), pick("↓ 下一页", "↓ Next"), None, ""));
     }
     rows.push(El::vfill());
-    let mut buttons = Vec::new();
-    if let Some(a) = running {
-        buttons.push(button_accent(b.id(Act::OpenFull(a.clone())), pick("玩", "Play")));
-    }
-    if row.prev && !step.as_ref().is_some_and(Step::busy) {
-        buttons.push(button_s(b.id(Act::ProjectRestore(dir.to_string())), pick("退回上一版", "Undo last change")));
-    }
-    if matches!(step, Some(Step::Failed(_))) {
-        buttons.push(button_s(b.id(Act::Projects(Some(ProjectPage::Log(dir.to_string())))), pick("编译输出", "Build output")));
-    }
-    let mut foot = Vec::new();
-    for btn in buttons {
-        foot.push(btn);
-        foot.push(El::Space(14.0, 0.0));
-    }
-    foot.pop();
-    rows.push(El::row(foot).cross(Cross::Center));
-    right_column(h1(dir.to_string()), Some(status), rows, landscape)
-}
-
-/// 编译器的输出：只放得下最后几行，最要紧的错一般在后面。
-fn log(v: &View, dir: &str, landscape: bool) -> El {
-    let text = match v.projects.steps.get(dir) {
-        Some((Step::Failed(log), _)) => log.clone(),
-        _ => String::new(),
-    };
-    let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(10)..].join("\n");
-    let rows = vec![El::text(tail, TextStyle::new(fs_small(), ink()).lines(10)), El::vfill()];
-    right_column(h1(pick("编译输出", "Build output")), None, rows, landscape)
-}
-
-/// 玩着改的那一层：盖在停着的游戏上，说这一轮到哪了。
-pub(super) fn layer(v: &View, b: &mut B) -> El {
-    let dir = v.projects.layer.clone().unwrap_or_default();
-    let step = v.projects.steps.get(&dir).map(|(s, _)| s.clone()).unwrap_or(Step::Thinking);
-    let (line, _) = step_line(&step);
-    let body = match &step {
-        Step::Failed(log) => log.lines().rev().find(|l| l.contains("error")).unwrap_or("").chars().take(120).collect(),
-        _ => pick("改好、装好以后接着玩。", "It opens again when the change is installed.").to_string(),
-    };
-    pages::sys_layer(b, &title(v), &line, &body, vec![(pick("接着玩", "Keep playing").into(), Act::ProjectResume, true)])
+    right_column(h1(title(v)), Some(status), rows, landscape)
 }

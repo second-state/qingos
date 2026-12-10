@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
 pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer};
+pub use view::chat::HistoryFn as ChatHistoryFn;
 pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
 
@@ -292,6 +293,13 @@ fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     Ok(path)
 }
 
+/// 整屏 app 最新的一帧，原大小。
+fn shot_pixmap(app: &dyn FullApp) -> Option<Arc<tiny_skia::Pixmap>> {
+    let (rgb, w, h) = app.shot(1);
+    let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
+    tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32)?).map(Arc::new)
+}
+
 /// 电池：电量（百分比）和在不在充电。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Power {
@@ -434,6 +442,8 @@ pub struct Ready {
     pub update: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
     /// 项目页（ADR 0063 第 6 条）：开头的样子和要运行时做的事。没有是 None。运行时做完用 [`ProjectHandle`] 写回屏上。
     pub projects: Option<(ProjectView, ProjectReqFn)>,
+    /// 读一个会话的记录（ADR 0077 第 4 条）：会话页照它画。没有是 None，会话页只有这次开机以后从总线补的。
+    pub history: Option<ChatHistoryFn>,
 }
 
 /// 屏上要运行时做的系统更新的事（ADR 0053 第 5 条）：人在系统页上点的。
@@ -617,15 +627,17 @@ pub struct ProjectHandle {
 
 impl ProjectHandle {
     pub fn update(&self, f: impl FnOnce(&mut ProjectView)) {
-        f(&mut self.view.lock().unwrap().projects);
+        let mut v = self.view.lock().unwrap();
+        f(&mut v.projects);
+        // 列表上每行写最后一句话：新列出来的项目读一次记录。
+        view::chat::fill(&mut v);
     }
 
-    /// 新建好了：进这个项目的页。
+    /// 新建好了：进这个项目的会话页（ADR 0077 第 2 条）。
     pub fn open(&self, dir: &str) {
         let mut v = self.view.lock().unwrap();
         if matches!(v.projects_page, Some(ProjectPage::List { .. })) {
-            v.projects_page = Some(ProjectPage::One(dir.to_string()));
-            v.focus = Some(0);
+            view::chat::open(&mut v, dir);
         }
     }
 
@@ -677,6 +689,7 @@ impl Default for Ready {
             set_lang: |_| {},
             store: None,
             projects: None,
+            history: None,
             running: Arc::new(Vec::new),
             full_apps: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
@@ -913,6 +926,14 @@ pub(crate) struct View {
     pub projects_page: Option<ProjectPage>,
     /// 列项目、新建、退回：交给运行时。
     pub projects_req: ProjectReqFn,
+    /// 会话页画什么（ADR 0077）。
+    pub chat: view::chat::ChatView,
+    /// 读一个会话的记录。
+    pub chat_history: ChatHistoryFn,
+    /// 说话键按着：从什么时候起（底栏的录音条计时）。
+    pub talk_held: Option<Instant>,
+    /// 玩着改的会话条盖着时，停着的游戏那一帧：画在上半屏。
+    pub layer_shot: Option<Arc<tiny_skia::Pixmap>>,
     /// 长文字显示到哪（ADR 0062 第 16 条）：app、页、哪段文字 → 位置。
     pub flows: std::collections::BTreeMap<String, view::FlowState>,
     /// 清单翻到哪一屏。
@@ -1076,6 +1097,10 @@ impl Default for View {
             projects: ProjectView::default(),
             projects_page: None,
             projects_req: Arc::new(|_| {}),
+            chat: Default::default(),
+            chat_history: Arc::new(|_| Vec::new()),
+            talk_held: None,
+            layer_shot: None,
             flows: Default::default(),
             lists: Default::default(),             run_key: None,
             fields: Default::default(),
@@ -1181,6 +1206,9 @@ impl Face {
         if let Some((p, req)) = r.projects {
             v.projects = p;
             v.projects_req = req;
+        }
+        if let Some(h) = r.history {
+            v.chat_history = h;
         }
         if v.sys == Sys::Booting {
             v.sys = Sys::None;
@@ -1393,10 +1421,11 @@ impl Face {
                                 continue;
                             }
                             Gesture::Chord(_) => continue,
-                            // 说话键：和点一下旋钮一样，没在听就开始听，在听就是说完了。麦克风没插上不管。
-                            Gesture::Talk => {
-                                if v.mic {
-                                    bus2.emit(Event::KnobClick);
+                            // 说话键：按住说话，松开交出这一句（ADR 0077 第 6 条）。麦克风没插上不管。
+                            // 松开总是报：插拔、静音换了的时候按下去的，松开也要让语音那头知道。
+                            Gesture::Talk(down) => {
+                                if v.mic || (!down && v.talk_held.is_some()) {
+                                    view::chat::talk(&mut v, down, &bus2);
                                 }
                                 continue;
                             }
@@ -1541,7 +1570,7 @@ impl Face {
                             Gesture::Power if v.asleep => v.asleep = false,
                             Gesture::Power => view::power_key(&mut v),
                             Gesture::Menu => view::menu_key(&mut v, &bus2),
-                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) | Gesture::Talk => {}
+                            Gesture::Chord(_) | Gesture::Volume(_) | Gesture::Lid(_) | Gesture::Scroll(_) | Gesture::Talk(_) => {}
                             Gesture::SwipeHorizontal(_) => {
                                 // 划走最前面的卡。
                                 v.retire_front();
@@ -1696,7 +1725,22 @@ impl Face {
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
-                            if !v.ask.is_empty() && v.focus.is_none() && v.sys == Sys::None && down & (input::KEY_A | input::KEY_B) != 0 {
+                            // 会话页上的待决定的卡（ADR 0077 第 3 条）：A、B（还有 X）直接回答它，不看选中框在哪。
+                            let answer = if view::chat::on(&v) && !v.lid_closed { view::chat::answer(&v, down) } else { None };
+                            if v.talk_held.is_some() && down & input::KEY_B != 0 {
+                                // 按着说话键按 B：这一句不要了（ADR 0077 第 6 条）。
+                                view::chat::cancel_talk(&mut v, &bus3);
+                            } else if v.talk_held.is_some() {
+                                // 按着说话键：别的键不管，免得说着话按到页上的东西。
+                            } else if let Some(a) = answer {
+                                match a {
+                                    view::chat::Answer::Key(b) => body3.press(b),
+                                    view::chat::Answer::Install(yes) => view::act(&mut v, view::Act::Install(yes), &bus3, None),
+                                }
+                                v.focus = None;
+                            } else if view::chat::on(&v) && view::chat::pending(&v).is_some() {
+                                // 卡等着回答：别的键不去底下的页。
+                            } else if !v.ask.is_empty() && v.focus.is_none() && v.sys == Sys::None && down & (input::KEY_A | input::KEY_B) != 0 {
                                 // 守门人在问、没出选中框：A 是确认，B 是取消（ADR 0030）。机身上的键，算实体键。
                                 // 不先让人用十字键选：选中框会从页上第一个按钮起，可能是问话卡上面别的卡。
                                 body3.press(if down & input::KEY_A != 0 { qcore::Button::A } else { qcore::Button::C });
@@ -1709,6 +1753,12 @@ impl Face {
                             } else if matches!(v.sys, Sys::InstallAsk { .. }) && v.focus.is_none() && down & input::KEY_A != 0 {
                                 // 装不装的问话上没出选中框时，A 就是「装」（排第一、强调色的那个）。
                                 view::act(&mut v, view::Act::Install(true), &bus3, None);
+                            } else if down != 0 && (view::projects::layer_on(&v) || view::chat::open_key(&v).is_some()) && v.sys == Sys::None && v.calling.is_none() && v.entry.is_none() && v.full.as_ref().is_none_or(|_| view::projects::layer_on(&v)) {
+                                // 会话页、会话条（ADR 0077）：↑↓ 翻看，A 玩，Y 退回上一版，B 回列表或接着玩。
+                                if let Some(act) = view::chat::key(&mut v, down) {
+                                    let st = store.lock().unwrap().clone();
+                                    view::act(&mut v, act, &bus3, st.as_deref());
+                                }
                             } else if menu && down & input::KEY_B != 0 {
                                 // 问接着玩的那页上按 B：不开了，那份存档留着，下次再问。
                                 if v.slots.take().is_none() {
@@ -1812,6 +1862,13 @@ impl Face {
                             }
                         }
                         let mut v = view.lock().unwrap().clone();
+                        // 玩着改（ADR 0077 第 7 条）：会话条盖着时，停着的游戏那一帧画在上半屏。条收起来就丢掉。
+                        let layer = view::projects::layer_on(&v);
+                        if layer != v.layer_shot.is_some() {
+                            let shot = if layer { v.full.as_ref().and_then(|(_, a)| shot_pixmap(a.as_ref())) } else { None };
+                            view.lock().unwrap().layer_shot = shot.clone();
+                            v.layer_shot = shot;
+                        }
                         if epaper {
                             // 电子纸不画会动的东西：按下去的样子、闪一下都不画，省两次刷新。
                             v.pressed = None;
@@ -1839,7 +1896,8 @@ impl Face {
                         let animating = !epaper
                             && (matches!(v.ring, Some(RingState::Thinking) | Some(RingState::Working) | Some(RingState::Listening))
                             || matches!(v.asking, Some(view::Asking::Listen | view::Asking::Wait(_)))
-                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. }));
+                            || matches!(v.sys, Sys::Booting | Sys::Upgrading { .. })
+                            || view::chat::ticking(&v));
                         if animating {
                             phase = phase.wrapping_add(1);
                         }
@@ -2001,13 +2059,25 @@ impl Face {
                                 v.flash = Some((what, Instant::now() + Duration::from_secs(6)));
                             }
                         }
-                        Event::Say(t) if std::mem::take(&mut v.part) => v.said.push_str(&t),
+                        Event::Say(t) if std::mem::take(&mut v.part) => {
+                            if view::chat::on(&v) {
+                                view::chat::said(&mut v, &t, true);
+                            }
+                            v.said.push_str(&t)
+                        }
                         Event::Say(t) => {
+                            if view::chat::on(&v) {
+                                view::chat::said(&mut v, &t, false);
+                            }
                             v.said = t;
                             v.ask.clear();
                             v.ask_card = None;
                         }
                         Event::SayPart(t) => {
+                            if view::chat::on(&v) {
+                                let part = v.part;
+                                view::chat::said(&mut v, &t, part);
+                            }
                             if !std::mem::replace(&mut v.part, true) {
                                 v.said.clear();
                                 v.ask.clear();
@@ -2020,7 +2090,10 @@ impl Face {
                         Event::Ask(t) => {
                             v.ask = t;
                             // 问话来了，切到卡流让人看见。没有卡流入口的产品上问话卡是盖在页上的层，不换页。
-                            if !view::ask_is_layer(&v) {
+                            // 有会话页的：问话是会话页里待决定的卡，换到这一轮的会话页（ADR 0077 第 3 条）。
+                            if view::chat::on(&v) {
+                                view::chat::asked(&mut v);
+                            } else if !view::ask_is_layer(&v) {
                                 v.tab = Tab::Stream;
                             }
                             v.asleep = false;
@@ -2029,6 +2102,8 @@ impl Face {
                             v.note_title(&c.from);
                             if c.is_ask() {
                                 v.ask_card = Some(c);
+                            } else if view::chat::card(&mut v, &c) {
+                                // 放进会话页了（ADR 0077 第 3 条）。
                             } else {
                                 let shown = Shown {
                                     card: c,
@@ -2124,6 +2199,9 @@ impl Face {
                             v.layout = qcore::layout::Layout::current(st.as_deref(), product.as_ref(), &qcore::apps::AppDirs::default());
                         }
                         Event::Heard(t) => {
+                            if view::chat::on(&v) {
+                                view::chat::heard(&mut v, &t);
+                            }
                             v.heard = t;
                             v.said.clear();
                             v.note.clear();
@@ -2164,8 +2242,16 @@ impl Face {
                         Event::Notice { source, text } if source == "静音" => v.flash = Some((text, Instant::now() + Duration::from_secs(4))),
                         Event::Notice { source, text } => v.note = format!("{source}：{text}"),
                         Event::Progress { dir, step } => view::projects::progress(&mut v, dir, step),
+                        Event::Calling { tool, args } => {
+                            if view::chat::on(&v) {
+                                view::chat::calling(&mut v, &tool, &args);
+                            }
+                        }
                         Event::Round(r) => {
                             view::projects::round_end(&mut v, r.failed.as_deref());
+                            if !r.background {
+                                view::chat::round_end(&mut v);
+                            }
                             v.part = false;
                             v.rounds.push_front(r);
                             v.rounds.truncate(5);
@@ -2406,6 +2492,9 @@ fn same(a: &View, b: &View) -> bool {
         && a.market_page == b.market_page
         && a.projects == b.projects
         && a.projects_page == b.projects_page
+        && a.chat == b.chat
+        && a.talk_held.is_some() == b.talk_held.is_some()
+        && a.layer_shot.as_ref().map(Arc::as_ptr) == b.layer_shot.as_ref().map(Arc::as_ptr)
         && a.full.as_ref().map(|f| &f.0) == b.full.as_ref().map(|f| &f.0)
         && a.full_menu == b.full_menu
         && a.calling.as_ref().map(|c| (&c.0, &c.1, &c.2)) == b.calling.as_ref().map(|c| (&c.0, &c.1, &c.2))

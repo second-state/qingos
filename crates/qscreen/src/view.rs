@@ -11,6 +11,7 @@ use qui::{Cross, Edges, El, Glyph, Len, Main, Surface, TextStyle};
 use std::sync::Arc;
 use std::time::Instant;
 
+pub(crate) mod chat;
 mod design;
 mod en;
 pub(crate) mod market;
@@ -1756,6 +1757,10 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         }
         _ => {}
     }
+    // 有会话页的设备（ADR 0077）：会话页、玩着改的会话条、待决定的卡。待决定的卡排在叫人的那层、键盘、菜单层前面。
+    if let Some(el) = chat::screen(v, &mut b, phase) {
+        return b.done(el);
+    }
     // 系统在问人（关机吗、新版下好了、装不装）：没有入口栏的产品上是盖在页上的层，底下的页还在（ADR 0062 第 5 条）。
     if syspages::paper(v) && matches!(v.sys, Sys::PowerAsk { .. } | Sys::UpdateAsk { .. } | Sys::InstallAsk { .. }) {
         let mut under = v.clone();
@@ -1786,8 +1791,8 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return b.done(el);
         }
     }
-    // 后台的 app 在叫人（ADR 0042）：盖在前台的游戏和家上面。问话来了先画问话。
-    if v.calling.is_some() && v.ask.is_empty() {
+    // 后台的 app 在叫人（ADR 0042）：盖在前台的游戏和家上面。问话、系统的问话（装不装、关机）来了先画问话。
+    if v.calling.is_some() && v.ask.is_empty() && v.sys == Sys::None {
         let el = call_page(v, &mut b, landscape);
         return b.done(el);
     }
@@ -1798,11 +1803,6 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return b.done(el);
         }
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
-        return b.done(el);
-    }
-    // 玩着改（ADR 0063 第 7 条）：游戏停着，盖一层说这一轮到哪了。问话来了先画问话。
-    if projects::layer_on(v) && v.ask.is_empty() && matches!(v.sys, Sys::None) {
-        let el = projects::layer(v, &mut b);
         return b.done(el);
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
@@ -9245,66 +9245,303 @@ col = [
     }
 
 
-    /// 项目页和玩着改（ADR 0063 第 6、7 条）：家上有那一格；开着一个项目时它是当前项目；
-    /// 在玩它编出来的 app 时，一轮开始就盖上那一层、游戏停着，装好了收起；按了「接着玩」这一轮不再盖。
-    #[test]
-    fn projects_page_and_play_to_change() {
-        use projects::ProjectPage as P;
-        use qcore::project::Step;
-        let _theme = theme_lock();
-        let mut q = qui::Qui::new(720, 480, &all_fonts());
+    /// 有会话页的掌机（ADR 0077）：两个项目各有记录，屏照记录画。
+    fn chat_view() -> View {
+        use qcore::transcript::Said;
         let mut v = game_view("zh");
+        v.mic = true;
+        v.talk = "r2".into();
         v.projects.on = true;
-        v.projects.title = ("做东西".into(), "Make".into());
+        v.projects.title = ("做游戏".into(), "Make".into());
         v.projects.can_new = true;
         v.projects.apps.insert("app1".into(), "skyfire".into());
-        v.projects.rows = vec![projects::Row { dir: "app1".into(), app: Some("skyfire".into()), prev: true }];
+        v.projects.rows = vec![
+            projects::Row { dir: "app1".into(), app: Some("skyfire".into()), prev: true },
+            projects::Row { dir: "app2".into(), app: None, prev: false },
+        ];
+        v.chat_history = Arc::new(|k: &str| match k {
+            "app1" => vec![
+                Said::Person("做一个打飞机的游戏".into()),
+                Said::Call { tool: "qing.write".into(), args: serde_json::json!({"path": "app1/src/lib.rs"}), result: serde_json::json!({"result": {"ok": true}}) },
+                Said::Agent("写好了，发去编。".into()),
+            ],
+            "app2" => vec![Said::Person("做一个记账的".into()), Said::Agent("好，先问几句。".into())],
+            _ => vec![Said::Person("今天几号".into())],
+        });
+        v
+    }
+
+    fn text_of(v: &View) -> String {
+        let mut s = String::new();
+        all_text(&build(v, "20:14", "", &PageData::default(), Form::Handheld, 0, true).el, &mut s);
+        s
+    }
+
+    /// 只有两层（ADR 0077 第 1、2 条）：家 → 项目列表（第一行新建，每行写状态和最后一句）→ 会话页。
+    /// 会话页照记录画：人的话、agent 的话、工具的一步。没有「最近」页，没有项目详情页、编译输出页。
+    #[test]
+    fn projects_have_a_list_and_a_chat_page() {
+        use projects::ProjectPage as P;
+        let _theme = theme_lock();
+        let mut v = chat_view();
         assert!(home_items(&v).contains(&Item::Projects), "家上有项目那一格");
-        act(&mut v, Act::Projects(Some(P::One("app1".into()))), &Bus::new(), None);
+        act(&mut v, Act::Projects(Some(P::List { top: 0 })), &Bus::new(), None);
+        chat::fill(&mut v);
+        let s = text_of(&v);
+        assert!(s.contains("新建一个") && s.contains("写好了，发去编。") && s.contains("好，先问几句。") && s.contains("app2 还没编过"), "{s}");
+        act(&mut v, Act::Projects(Some(P::Chat("app1".into()))), &Bus::new(), None);
         assert_eq!(projects::current(&v).as_deref(), Some("app1"));
-        v.tab = Tab::Stream;
-        assert_eq!(projects::current(&v).as_deref(), Some("app1"), "说话时屏换到「最近」，还是它");
-        v.tab = Tab::Home;
-        projects::progress(&mut v, "app1".into(), Step::Failed("error: 故意的".into()));
-        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
-        let mut text = String::new();
-        all_text(&tree.el, &mut text);
-        assert!(text.contains("没编过") && text.contains("退回上一版") && text.contains("编译输出") && text.contains("玩"), "{text}");
-        // 在玩 app1 编出来的 skyfire：当前项目还是 app1；一轮开始，盖上那一层。
+        let s = text_of(&v);
+        assert!(s.contains("做一个打飞机的游戏") && s.contains("• 写了 src/lib.rs") && s.contains("写好了，发去编。"), "{s}");
+        assert!(s.contains("A 玩") && s.contains("Y 退回") && s.contains("B 返回") && s.contains("按住 R2 说话"), "{s}");
+        for gone in ["最近", "编译输出", "退回上一版"] {
+            assert!(!s.contains(gone), "没有「{gone}」：{s}");
+        }
+        // 守门人问话：不换到「最近」，留在这个会话页，画成待决定的卡。
+        v.ask = "要发去编，可以吗".into();
+        chat::asked(&mut v);
+        assert_eq!((v.tab, chat::open_key(&v).as_deref()), (Tab::Home, Some("app1")));
+        let s = text_of(&v);
+        assert!(s.contains("要发去编，可以吗") && s.contains("A 可以") && s.contains("等你") && !s.contains("最近"), "{s}");
+        // B 回列表，再 B 回家。
+        v.ask.clear();
+        assert!(matches!(chat::key(&mut v, crate::input::KEY_B), Some(Act::Projects(Some(P::List { top: 0 })))));
+    }
+
+    /// 一个项目一个会话（ADR 0077 第 4 条）：人在哪个项目的页上说，话落在哪个会话；换项目换内容。
+    /// 一轮完了重读记录，补的丢掉；不在项目里说的是普通会话。
+    #[test]
+    fn each_project_has_its_own_chat() {
+        use projects::ProjectPage as P;
+        let _theme = theme_lock();
+        let mut v = chat_view();
+        act(&mut v, Act::Projects(Some(P::Chat("app2".into()))), &Bus::new(), None);
+        assert_eq!(chat::key_now(&v), "app2");
+        chat::heard(&mut v, "加一个月份的图");
+        chat::calling(&mut v, "qing.edit", &serde_json::json!({"path": "app2/src/lib.rs"}));
+        chat::said(&mut v, "加好了", false);
+        let s = text_of(&v);
+        assert!(s.contains("做一个记账的") && s.contains("加一个月份的图") && s.contains("• 改了 src/lib.rs") && s.contains("加好了") && !s.contains("打飞机"), "{s}");
+        assert!(s.contains("在想"), "一轮还没完：{s}");
+        // 换到 app1：只有 app1 的。这一轮的话还记在 app2 上。
+        act(&mut v, Act::Projects(Some(P::Chat("app1".into()))), &Bus::new(), None);
+        assert_eq!(chat::key_now(&v), "app1");
+        let s = text_of(&v);
+        assert!(s.contains("打飞机") && !s.contains("加一个月份的图") && !s.contains("记账"), "{s}");
+        assert_eq!(chat::last_words(&v, "app2").as_deref(), Some("加好了"));
+        // 一轮完了：补的丢掉，照记录重读。
+        chat::round_end(&mut v);
+        assert!(!v.chat.live.contains_key("app2") && v.chat.turn.is_none());
+        // 回家：不在项目里，是普通会话。
         act(&mut v, Act::Projects(None), &Bus::new(), None);
+        assert_eq!(chat::key_now(&v), "");
+        chat::open(&mut v, "");
+        assert!(text_of(&v).contains("今天几号"));
+    }
+
+    /// 按住说话键（ADR 0077 第 6 条）：按下报 TalkKey(true)，屏换到当前会话的会话页，底栏是录音条；
+    /// 松开报 TalkKey(false)；按着按 B 取消（报 Sleep，松开时语音那头已经不在听）。在玩时按下盖上会话条。
+    #[test]
+    fn holding_the_talk_key_opens_the_chat() {
+        use projects::ProjectPage as P;
+        let _theme = theme_lock();
+        let bus = Bus::new();
+        let mut rx = bus.subscribe();
+        let mut v = chat_view();
+        act(&mut v, Act::Projects(Some(P::List { top: 0 })), &bus, None);
+        act(&mut v, Act::Projects(Some(P::Chat("app1".into()))), &bus, None);
+        act(&mut v, Act::Projects(None), &bus, None);
+        assert!(chat::open_key(&v).is_none());
+        while rx.try_recv().is_ok() {}
+        chat::talk(&mut v, true, &bus);
+        assert!(matches!(rx.try_recv(), Ok(Event::TalkKey(true))));
+        assert_eq!(chat::open_key(&v).as_deref(), Some(""), "家上按：普通会话");
+        v.ring = Some(RingState::Listening);
+        let s = text_of(&v);
+        assert!(s.contains("松开发送 · B 取消") && s.contains("0:00"), "{s}");
+        chat::talk(&mut v, false, &bus);
+        assert!(matches!(rx.try_recv(), Ok(Event::TalkKey(false))) && v.talk_held.is_none());
+        // 按着按 B：取消。
+        chat::talk(&mut v, true, &bus);
+        let _ = rx.try_recv();
+        chat::cancel_talk(&mut v, &bus);
+        assert!(matches!(rx.try_recv(), Ok(Event::Sleep)) && v.talk_held.is_none());
+        // 在项目的会话页上按：还是这个项目。
+        act(&mut v, Act::Projects(Some(P::Chat("app1".into()))), &bus, None);
+        chat::talk(&mut v, true, &bus);
+        assert_eq!(chat::open_key(&v).as_deref(), Some("app1"));
+        chat::talk(&mut v, false, &bus);
+        // 在玩 app1 编出来的 skyfire：按下盖上会话条，游戏停着；B 接着玩。
+        act(&mut v, Act::Projects(None), &bus, None);
         open_full(&mut v, "skyfire");
         v.full_menu = false;
         assert_eq!(projects::current(&v).as_deref(), Some("app1"));
+        chat::talk(&mut v, true, &bus);
+        assert!(projects::layer_on(&v));
+        let s = text_of(&v);
+        assert!(s.contains("写好了，发去编。") && s.contains("松开发送"), "{s}");
+        chat::talk(&mut v, false, &bus);
+        let s = text_of(&v);
+        assert!(s.contains("B 接着玩"), "{s}");
+        assert!(matches!(chat::key(&mut v, crate::input::KEY_B), Some(Act::ProjectResume)));
+    }
+
+    /// 玩着改（ADR 0077 第 7 条）：一轮开始盖上会话条；这一轮没编，条留着，人按 B 接着玩；装好了收起。
+    #[test]
+    fn play_to_change_keeps_the_strip() {
+        use qcore::project::Step;
+        let _theme = theme_lock();
+        let mut v = chat_view();
+        open_full(&mut v, "skyfire");
+        v.full_menu = false;
         projects::progress(&mut v, "app1".into(), Step::Thinking);
         assert!(projects::layer_on(&v));
-        let (tree, _, _) = frame(&mut v, &mut q, "20:14", "");
-        let mut text = String::new();
-        all_text(&tree.el, &mut text);
-        assert!(text.contains("在想") && text.contains("接着玩"), "{text}");
+        projects::round_end(&mut v, None);
+        assert!(projects::layer_on(&v), "这一轮没编：条留着");
+        act(&mut v, Act::ProjectResume, &Bus::new(), None);
+        assert!(!projects::layer_on(&v));
+        projects::progress(&mut v, "app1".into(), Step::Thinking);
+        projects::progress(&mut v, "app1".into(), Step::Building);
+        let s = text_of(&v);
+        assert!(s.contains("在编") && s.contains("• 在编……"), "{s}");
+        assert!(chat::ticking(&v), "在编的那一行计时");
         projects::progress(&mut v, "app1".into(), Step::Installed("skyfire".into()));
         assert!(!projects::layer_on(&v), "装好了收起");
-        // 按了「接着玩」：这一轮不再盖，下一轮（在想）再盖。
-        projects::progress(&mut v, "app1".into(), Step::Thinking);
-        act(&mut v, Act::ProjectResume, &Bus::new(), None);
-        projects::progress(&mut v, "app1".into(), Step::Editing);
-        assert!(!projects::layer_on(&v));
-        projects::round_end(&mut v, None);
-        assert_eq!(v.projects.steps["app1"].0, Step::Idle, "这一轮没编");
-        projects::progress(&mut v, "app1".into(), Step::Thinking);
-        assert!(projects::layer_on(&v));
-        // 一轮出错停了：收起那一层，项目页写原因，不再叫人按键说的那句只在不忙时画。
-        projects::round_end(&mut v, Some("连不上模型"));
-        assert!(!projects::layer_on(&v));
-        v.full = None;
-        act(&mut v, Act::Projects(Some(P::One("app1".into()))), &Bus::new(), None);
-        let (tree, _, _) = frame(&mut v, &mut q, "20:15", "");
-        let mut text = String::new();
-        all_text(&tree.el, &mut text);
-        assert!(text.contains("这一轮没做完：连不上模型") && text.contains("说出要怎么改"), "{text}");
-        projects::progress(&mut v, "app1".into(), Step::Thinking);
-        let (tree, _, _) = frame(&mut v, &mut q, "20:16", "");
-        let mut text = String::new();
-        all_text(&tree.el, &mut text);
-        assert!(text.contains("在想") && !text.contains("说出要怎么改"), "在想时不叫人说：{text}");
+        assert!(chat::lines(&v, "app1").iter().any(|l| matches!(l, chat::Line::Step(s) if s.starts_with("• 编好了，装上了"))));
+        // 没编过：失败的最后十行是一张卡。
+        projects::progress(&mut v, "app1".into(), Step::Building);
+        let log: String = (1..=30).map(|i| format!("line {i}\n")).collect();
+        projects::progress(&mut v, "app1".into(), Step::Failed(log));
+        let card = chat::lines(&v, "app1").into_iter().find_map(|l| if let chat::Line::Card { body, bad: true, .. } = l { Some(body) } else { None }).unwrap();
+        assert!(card.starts_with("line 21") && card.ends_with("line 30"), "{card}");
+    }
+
+    /// 待决定的卡（ADR 0077 第 3 条）：A、B 直接回答，X 是「以后都行」；装不装的 A 装 B 不装。
+    #[test]
+    fn pending_cards_answer_with_a_and_b() {
+        use chat::Answer;
+        let _theme = theme_lock();
+        let mut v = chat_view();
+        chat::open(&mut v, "app1");
+        assert_eq!(chat::answer(&v, crate::input::KEY_A), None, "没有卡：A 不回答");
+        v.ask_card = Some(Card::ask("要用远端的模型，可以吗", Some("这一次".into()), &[("A", "可以"), ("B", "以后都行"), ("C", "取消")], "要用远端"));
+        assert_eq!(chat::answer(&v, crate::input::KEY_A), Some(Answer::Key(qcore::Button::A)));
+        assert_eq!(chat::answer(&v, crate::input::KEY_B), Some(Answer::Key(qcore::Button::C)));
+        assert_eq!(chat::answer(&v, 1 << 6), Some(Answer::Key(qcore::Button::B)));
+        let s = text_of(&v);
+        assert!(s.contains("要用远端的模型，可以吗") && s.contains("A 可以 · X 以后都行 · B 取消") && !s.contains("B 返回"), "{s}");
+        v.ask_card = None;
+        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        assert_eq!(chat::answer(&v, crate::input::KEY_A), Some(Answer::Install(true)));
+        assert_eq!(chat::answer(&v, crate::input::KEY_B), Some(Answer::Install(false)));
+    }
+
+    /// 装不装的问话（ADR 0077 第 8 条）：2026-12-09 记了日志、屏上没画。不管屏在哪、上面盖着什么，都画在最上面。
+    #[test]
+    fn install_ask_shows_over_everything() {
+        let _theme = theme_lock();
+        type Set = Box<dyn Fn(&mut View)>;
+        let cases: Vec<(&str, Set)> = vec![
+            ("家", Box::new(|_| {})),
+            ("会话页", Box::new(|v| chat::open(v, "app1"))),
+            ("列表", Box::new(|v| act(v, Act::Projects(Some(projects::ProjectPage::List { top: 0 })), &Bus::new(), None))),
+            ("在听", Box::new(|v| v.ring = Some(RingState::Listening))),
+            ("在做", Box::new(|v| v.ring = Some(RingState::Working))),
+            ("设置", Box::new(|v| v.tab = Tab::Settings)),
+            ("叫人的那层", Box::new(|v| v.calling = Some(("courier".into(), "agent 要你".into(), "agent 要你".into(), Instant::now())))),
+            ("在玩", Box::new(|v| {
+                open_full(v, "thunder");
+                v.full_menu = false;
+            })),
+            ("玩着改", Box::new(|v| {
+                open_full(v, "skyfire");
+                v.full_menu = false;
+                projects::progress(v, "app1".into(), qcore::project::Step::Thinking);
+            })),
+            ("按着说话", Box::new(|v| v.talk_held = Some(Instant::now()))),
+        ];
+        for (name, set) in cases {
+            let mut v = chat_view();
+            set(&mut v);
+            install_ask_open(&mut v, "贪吃蛇".into());
+            let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
+            let mut s = String::new();
+            all_text(&tree.el, &mut s);
+            assert!(s.contains("安装《贪吃蛇》吗") && s.contains("A 安装 · B 不装"), "{name}：{s}");
+            assert_eq!(chat::answer(&v, crate::input::KEY_A), Some(chat::Answer::Install(true)), "{name}");
+        }
+    }
+
+    /// 会话页在像素掌机上（360×240）画出来的样子：列表、会话页、按着说话、待决定的卡、在编、玩着改的会话条。
+    /// QING_SHOTS=目录 存成 chat-*.png（放大 2 倍）。
+    #[test]
+    fn pixel_chat_page_renders() {
+        use qcore::transcript::Said;
+        let _theme = theme_lock();
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../image/out/fonts");
+        if !std::path::Path::new(dir).join("FusionPixel12px-Mono-zhHans.ttf").is_file() {
+            eprintln!("没有点阵字（image/get-fonts.sh），跳过");
+            return;
+        }
+        let cfg = game_cfg();
+        let mut t = qui::theme::Theme::DEFAULT;
+        for (k, v) in cfg.screen.theme.pairs() {
+            assert!(t.put(&k, &v), "主题里 {k} = {v} 不认识");
+        }
+        qui::theme::set(t);
+        let mut q = qui::Qui::new(360, 240, &[format!("{dir}/FusionPixel12px-Mono-zhHans.ttf")]);
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut v = chat_view();
+        v.chat_history = Arc::new(|k: &str| match k {
+            "app1" => vec![
+                Said::Person("做一个打飞机的游戏，飞机在下面，敌人从上面来".into()),
+                Said::Agent("好。先写一个最小的：左右移动、自动开火、敌机往下掉。".into()),
+                Said::Call { tool: "qing.write".into(), args: serde_json::json!({"path": "app1/src/lib.rs"}), result: serde_json::json!({"result": {"ok": true}}) },
+                Said::Call { tool: "qing.write".into(), args: serde_json::json!({"path": "app1/app.toml"}), result: serde_json::json!({"result": {"ok": true}}) },
+                Said::Call { tool: "qing.build".into(), args: serde_json::json!({"path": "app1"}), result: serde_json::json!({"result": {"ok": true, "state": "installed"}}) },
+                Said::Agent("装好了，按 A 玩。".into()),
+            ],
+            "app2" => vec![Said::Person("做一个记账的".into()), Said::Agent("好，先问几句。".into())],
+            _ => vec![],
+        });
+        let mut shot = |v: &mut View, file: &str| {
+            let tree = build(v, "20:14", "", &PageData::default(), Form::Handheld, 0, true);
+            q.render(&tree.el, None);
+            if let Some(o) = &out {
+                q.save_png(&format!("{o}/chat-{file}.png")).unwrap();
+            }
+            let mut s = String::new();
+            all_text(&tree.el, &mut s);
+            s
+        };
+        act(&mut v, Act::Projects(Some(projects::ProjectPage::List { top: 0 })), &Bus::new(), None);
+        chat::fill(&mut v);
+        assert!(shot(&mut v, "list").contains("新建一个"));
+        chat::open(&mut v, "app1");
+        assert!(shot(&mut v, "page").contains("装好了，按 A 玩。"));
+        chat::heard(&mut v, "敌人太快了，慢一点");
+        chat::calling(&mut v, "qing.edit", &serde_json::json!({"path": "app1/src/lib.rs"}));
+        projects::progress(&mut v, "app1".into(), qcore::project::Step::Building);
+        assert!(shot(&mut v, "building").contains("在编"));
+        v.talk_held = Some(Instant::now() - std::time::Duration::from_secs(3));
+        v.ring = Some(RingState::Listening);
+        v.hear_level = 6;
+        assert!(shot(&mut v, "talk").contains("松开发送"));
+        v.talk_held = None;
+        v.ring = Some(RingState::Working);
+        install_ask_open(&mut v, "烈空战机".into());
+        assert!(shot(&mut v, "install").contains("安装《烈空战机》吗"));
+        v.sys = Sys::None;
+        v.ask_card = Some(Card::ask("要用远端的模型改代码，可以吗", Some("这一次".into()), &[("A", "可以"), ("B", "以后都行"), ("C", "取消")], "要用远端"));
+        assert!(shot(&mut v, "ask").contains("X 以后都行"));
+        v.ask_card = None;
+        projects::progress(&mut v, "app1".into(), qcore::project::Step::Failed("error[E0425]: cannot find value `speed` in this scope\n --> src/lib.rs:42:9\n  |\n42 |         speed += 1;\n  |         ^^^^^ not found in this scope".into()));
+        assert!(shot(&mut v, "failed").contains("没编过"));
+        chat::round_end(&mut v);
+        act(&mut v, Act::Projects(None), &Bus::new(), None);
+        open_full(&mut v, "skyfire");
+        v.full_menu = false;
+        projects::progress(&mut v, "app1".into(), qcore::project::Step::Thinking);
+        assert!(shot(&mut v, "strip").contains("B 接着玩"));
     }
 }

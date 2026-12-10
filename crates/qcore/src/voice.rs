@@ -41,6 +41,9 @@ pub struct VoiceCfg {
     pub near_cm: u32,
 }
 
+/// 按住说话键开始的听（`Wake` 的来源）：音频进程照它不断句，松开才交出去。
+pub const HOLD: &str = "按住";
+
 pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: VoiceCfg) {
     let mut rx = bus.subscribe();
     // 守门人在问：A、C 是给它的（走按键通道），这里不当成开口、静音。
@@ -117,6 +120,15 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
             Ok(Event::Button(Button::A)) if !asking && !halted => {
                 if !state.muted() {
                     bus.emit(Event::Wake("按键".into()));
+                }
+            }
+            // 按住说话键（ADR 0077 第 6 条）：按下没在听就开始听，这一句不按停顿断句；松开时在听就是说完了。
+            // 通话、给 app 录的那段、守门人在问、全部停下、静音时不管。
+            Ok(Event::TalkKey(down)) if call.is_none() && clip.is_none() && !asking && !halted && !state.muted() => {
+                if down && !state.awake() {
+                    bus.emit(Event::Wake(HOLD.into()));
+                } else if !down && state.awake() {
+                    bus.emit(Event::Done);
                 }
             }
             // 点旋钮：没在听就开始听（和 A 一样）；在听就是说完了，和屏上「说完了」一样。
@@ -281,6 +293,30 @@ mod tests {
         assert!(state.awake());
         bus.emit(Event::KnobClick);
         assert!(next(&mut rx, |e| matches!(e, Event::Done)).await.is_some());
+    }
+
+    /// 按住说话键（ADR 0077 第 6 条）：按下开始听（来源是「按住」，音频进程不断句），松开是说完了。
+    /// 按着时 C（屏上的 B）取消以后再松开：不再交一句。守门人在问时不管。
+    #[tokio::test]
+    async fn talk_key_holds_to_talk() {
+        let (bus, state, mut rx) = face().await;
+        bus.emit(Event::TalkKey(true));
+        assert!(matches!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await, Some(Event::Wake(w)) if w == HOLD));
+        assert!(state.awake());
+        bus.emit(Event::TalkKey(true));
+        bus.emit(Event::TalkKey(false));
+        assert!(matches!(next(&mut rx, |e| matches!(e, Event::Done | Event::Wake(_))).await, Some(Event::Done)), "按着再按不重开，松开交出");
+        bus.emit(Event::Sleep);
+        bus.emit(Event::TalkKey(true));
+        assert!(next(&mut rx, |e| matches!(e, Event::Wake(_))).await.is_some());
+        bus.emit(Event::Button(Button::C));
+        assert!(next(&mut rx, |e| matches!(e, Event::Sleep)).await.is_some());
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        assert!(!state.awake());
+        bus.emit(Event::TalkKey(false));
+        bus.emit(Event::Ring(RingState::NeedsYou));
+        bus.emit(Event::TalkKey(true));
+        assert!(next(&mut rx, |e| matches!(e, Event::Done | Event::Wake(_))).await.is_none(), "取消以后松开不交；在问时按下不开始听");
     }
 
     /// 给 app 录的时候：旋钮、A 是发送，C 是不发了，都不叫醒大脑。录完了旋钮回去管听。

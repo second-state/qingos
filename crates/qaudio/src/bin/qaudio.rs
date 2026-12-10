@@ -25,6 +25,7 @@
 //!   {"cmd":"say","text":"...","wav":"..."}   wav 有就放这个文件（声音是 app 的卡带来的，运行时存成文件）；没有就只回 said
 //!   {"cmd":"play","wav":"..."}               放运行时合成的一句（speak 角色）。排在前面的后面
 //!   {"cmd":"wake"}                           人按了说话键：在放的停掉，叮一声，开始听
+//!   {"cmd":"wake","hold":true}               人按住了说话键：同上，可是不按停顿断句，等 done（ADR 0077）
 //!   {"cmd":"done"}                           人说完了：正在录的这句现在交出去
 //!   {"cmd":"follow","open":true}             回答都交过来了：前面的放完，open 就开追问窗口，不然这次听结束
 //!   {"cmd":"volume","level":70}              喇叭音量 0..100（旋钮转的）。没在放就嘀一声，人听得出多响
@@ -407,7 +408,12 @@ fn main() -> Result<()> {
                     // 停和叮在这里按顺序做：以前停是总线上另发的 Hush，晚到一步，把叮也停了（2026-10-27 板子上听不到叮）。
                     speaker.hush();
                     speaker.send(listen.clone());
-                    ear.wake();
+                    // 按住说话键（ADR 0077 第 6 条）：不断句，松开才交出去。
+                    if cmd["hold"] == true {
+                        ear.wake_hold();
+                    } else {
+                        ear.wake();
+                    }
                 }
                 Some("done") if clip.is_some() => emit(clip_json(clip.take().unwrap(), true, &out_dir, &mut clips)),
                 Some("done") => {

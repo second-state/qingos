@@ -2266,3 +2266,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：qnet 里对本机的假服务验 204、302、200、连不上；屏的 `login_wifi_has_a_banner`；QEMU 里 `image/portal-test.sh`。
 - 没做：在设备上登录。dragon 要在设备上直接登，不经手机。
 - 同一天定了自己写浏览器（ADR 0079）。先查了现成的（docs/research/browser-2026-12-10.md）：没有完整又小的纯 Rust 浏览器。还没开工。
+
+## 2026-12-11 英文界面连不上 Wi‑Fi 时，提示说清卡在哪一步
+
+- 起因：同事的 Long Mini 连手机热点和家里路由器都失败，英文屏上只写 "Could not connect to …"。看照片不知道卡在哪，只能等他发日志。
+- 改：`qdevice/src/wifi.rs` 的 `failed_en` 多认几种原因：热点拒绝关联（带状态码）、热点断开、关联超时、加密钥匙出错、没拿到地址（含超时和 raw socket 出错）。认不出的带上 os error 号。
+- 验：`failed_en_has_no_chinese` 加了这几种原因。
+- 顺带：12-10 的 DHCP 改动在真机上验过了。同事重试后从 iPhone 热点拿到 172.20.10.2。他前几次失败的原因还不知道。

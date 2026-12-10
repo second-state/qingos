@@ -73,22 +73,22 @@ pub(super) fn index(v: &View, b: &mut B, d: &PageData) -> El {
                 Page::Wifi,
                 "Wi‑Fi".into(),
                 match &v.wifi.current {
-                    Some((ssid, _)) => format!("连着「{ssid}」"),
+                    Some((ssid, _)) => pick(format!("连着「{ssid}」"), format!("Connected to {ssid}")),
                     None if v.offline => tr("没有网络").into(),
                     None => tr("没连 Wi‑Fi").into(),
                 },
             ),
-            "reading" => (Page::Reading, tr("字和版面").into(), format!("字号第 {} 档，共 {} 档 · {} 点", v.text_step + 1, pages::TEXT_STEPS.len(), size as u32)),
-            "screen" => (Page::Screen, tr(if v.light { "屏和前光" } else { "屏幕" }).into(), if v.light { format!("前光 {}%", v.bright) } else { String::new() }),
+            "reading" => (Page::Reading, tr("字和版面").into(), pick(format!("字号第 {} 档，共 {} 档 · {} 点", v.text_step + 1, pages::TEXT_STEPS.len(), size as u32), format!("Size {} of {} · {} pt", v.text_step + 1, pages::TEXT_STEPS.len(), size as u32))),
+            "screen" => (Page::Screen, tr(if v.light { "屏和前光" } else { "屏幕" }).into(), if v.light { format!("{} {}%", tr("前光"), v.bright) } else { String::new() }),
             "power" => (
                 Page::Power,
                 tr("电和睡觉").into(),
-                [v.battery.map(|x| format!("电量 {x}%")), v.asleep_after.map(|t| format!("{} 分钟不动就睡", t.as_secs() / 60))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                [v.battery.map(|x| format!("{} {x}%", tr("电量"))), v.asleep_after.map(|t| pick(format!("{} 分钟不动就睡", t.as_secs() / 60), format!("Sleeps after {} min", t.as_secs() / 60)))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
             ),
             "apps" => (
                 Page::Apps,
                 "app".into(),
-                [Some(format!("已安装 {} 个", d.apps.len())), d.apps.iter().find(|a| a.0 == v.default_app).map(|a| format!("默认是{}", a.1))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
+                [Some(pick(format!("已安装 {} 个", d.apps.len()), format!("{} installed", d.apps.len()))), d.apps.iter().find(|a| a.0 == v.default_app).map(|a| pick(format!("默认是{}", a.1), format!("Default: {}", a.1)))].into_iter().flatten().collect::<Vec<_>>().join(" · "),
             ),
             "system" => (
                 Page::System,
@@ -98,8 +98,8 @@ pub(super) fn index(v: &View, b: &mut B, d: &PageData) -> El {
             "place" => (Page::Place, tr("家在哪").into(), v.place.current.clone().unwrap_or_else(|| tr("还没设").into())),
             "model" => (Page::Model, tr("模型").into(), String::new()),
             "agents" => (Page::Agents, "agent".into(), String::new()),
-            "perms" => (Page::Perms, tr("权限").into(), format!("{} 条", d.grants.len())),
-            "memory" => (Page::Memory, tr("记住的事").into(), format!("{} 条", d.facts.len())),
+            "perms" => (Page::Perms, tr("权限").into(), pick(format!("{} 条", d.grants.len()), d.grants.len().to_string())),
+            "memory" => (Page::Memory, tr("记住的事").into(), pick(format!("{} 条", d.facts.len()), d.facts.len().to_string())),
             _ => continue,
         };
         rows.push(row(b, &title, None, &sub, None, Some(Act::Page(page)), 100.0, i + 1 == names.len()));
@@ -197,7 +197,7 @@ pub(super) fn market_list(v: &View, b: &mut B, top: usize) -> El {
         rows.push(row(b, title, None, qcore::market::pick(&e.description, lang), Some(right), Some(Act::Market(Some(market::MarketPage::Detail(e.name.clone())))), 124.0, i + 1 == shown.len()));
     }
     let screens = apps.len().div_ceil(per).max(1);
-    let mut foot = vec![El::text(format!("{} 个 app · 第 {} 屏，共 {screens} 屏", apps.len(), start / per + 1), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0))];
+    let mut foot = vec![El::text(pick(format!("{} 个 app · 第 {} 屏，共 {screens} 屏", apps.len(), start / per + 1), format!("{} apps · screen {} of {screens}", apps.len(), start / per + 1)), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0).lines(1)).w(Len::Fill(1.0))];
     if start > 0 {
         foot.push(small_btn(b, tr("往上翻"), Act::Market(Some(market::MarketPage::List { installed: false, top: start - per })), false));
     }
@@ -220,7 +220,7 @@ pub(super) fn entry(v: &View, e: &Entry, b: &mut B, note: &str) -> El {
     let mut col = Vec::new();
     for (i, f) in e.fields.iter().enumerate() {
         let name = match &e.what {
-            EntryWhat::Wifi { ssid } => format!("「{ssid}」的密码"),
+            EntryWhat::Wifi { ssid } => pick(format!("「{ssid}」的密码"), format!("Password for {ssid}")),
             _ => tr_any(&f.name).to_string(),
         };
         let cur = i == e.cur;

@@ -779,7 +779,7 @@ fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<Str
         return El::col(vec![grid]).h(Len::Fill(1.0));
     }
     let now = from / per + 1;
-    let mut text = format!("第 {now} 屏，共 {screens} 屏");
+    let mut text = pick(format!("第 {now} 屏，共 {screens} 屏"), format!("Screen {now} of {screens}"));
     if let Some(u) = unit {
         text = format!("{} {u} · {text}", items.len());
     }
@@ -1110,7 +1110,7 @@ pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
     col.push(El::Space(0.0, dp(8.0)));
     col.push(El::row(btns).gap(dp(16.0)));
     if !v.waiting.is_empty() {
-        col.push(El::text(format!("还有 {} 条在等", v.waiting.len()), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0)));
+        col.push(El::text(pick(format!("还有 {} 条在等", v.waiting.len()), format!("{} more waiting", v.waiting.len())), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0)));
     }
     let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
     let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));

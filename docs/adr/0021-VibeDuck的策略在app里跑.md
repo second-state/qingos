@@ -273,3 +273,12 @@ XGO 用网页上两个摇杆开它，Microduck 带一个手柄。人想直接开
 
 这一页写的 `apps/duck`、`sim/vibeduck`、`firmware/qduck` 和鸭子的 `scripts/`，现在在私有仓库 second-state/vibeduck 里（ADR 0046）。
 新路径是 `app/`、`sim/`、`firmware/`、`scripts/`。决定本身不变。
+
+## 补记：有屏的不开配网热点（2026-12-10，dragon 定）
+
+配网热点是给没屏的设备的（VibeDuck、headless）。有屏的设备在屏上的 Wi‑Fi 页配网，不开热点，`[net] setup_ap` 配了也不开。
+
+- 起因：同事装的 wardmend-box（Long Mini）没配过 Wi‑Fi，开机就开热点。热点占着网卡，网卡在 AP 模式，屏上的 Wi‑Fi 页扫描报 `nl80211 说不行：Not supported (os error 95)`，连接也连不了。没配过 Wi‑Fi 的，热点十分钟后又开，屏上一直用不了。屏上也没写热点的名字、口令、网址。
+- 一块网卡同时只能干一件事。两条配网的路抢一块网卡，不如有屏的只留屏上这一条。
+- 判断：`qdevice::wifi::wants_setup_ap`（用 DHCP、配了 setup_ap、没有屏）。有没有屏看开机时屏起没起来。
+- 代价：口令只能在屏上的键盘上打。

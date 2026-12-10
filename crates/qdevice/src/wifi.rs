@@ -91,6 +91,12 @@ pub fn load_at_boot(net: &NetCfg, current: Option<&qnet::WifiCfg>) {
     qnet::set_known(known);
 }
 
+/// 开不开配网热点：配了 `[net] setup_ap`、用 DHCP、没有屏。有屏的在屏上的 Wi‑Fi 页配：
+/// 一块网卡当了热点就扫不了、连不了，屏上的 Wi‑Fi 页就坏了（12-10 Long Mini）。
+pub fn wants_setup_ap(net: &NetCfg, has_screen: bool) -> bool {
+    net.dhcp && !net.setup_ap.trim().is_empty() && !has_screen
+}
+
 /// 配网热点（docs/adr/0021）：Wi‑Fi 没连上就开热点，等手机来填；填了就去连，直到连上。
 /// 没屏，用声音报结果：升上去两声是连上了，降下来两声是没连上（热点再开）。连上了返回联网的样子。
 pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::NetInfo> {
@@ -156,7 +162,19 @@ pub fn failed_en(ssid: &str, why: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::failed_en;
+    use super::{failed_en, wants_setup_ap};
+
+    #[test]
+    fn setup_ap_only_without_a_screen() {
+        let mut net = qcore::config::NetCfg { dhcp: true, setup_ap: "Box".into(), ..Default::default() };
+        assert!(wants_setup_ap(&net, false));
+        assert!(!wants_setup_ap(&net, true));
+        net.setup_ap = " ".into();
+        assert!(!wants_setup_ap(&net, false));
+        net.setup_ap = "Box".into();
+        net.dhcp = false;
+        assert!(!wants_setup_ap(&net, false));
+    }
 
     #[test]
     fn failed_en_has_no_chinese() {

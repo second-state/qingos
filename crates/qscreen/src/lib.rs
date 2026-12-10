@@ -925,6 +925,8 @@ pub(crate) struct View {
     pub exit_up: bool,
     /// 状态栏能点，点了进设置（`[screen] status_tap`）。
     pub status_tap: bool,
+    /// 机型写了机身上的回去键（`[screen.keys]` 里有 b，Long Mini 的上键）：短按回一层，按住回家；页头不画回家。
+    pub back_key: bool,
     /// 家上画状态栏（`[screen] status_bar`）。按坐标摆满屏的家上默认不画。
     pub status_bar: bool,
     /// 长文字的字号是第几档（`pages::TEXT_STEPS`）。系统的设置。
@@ -1077,6 +1079,7 @@ impl Default for View {
             exit_top: false,
             exit_up: false,
             status_tap: false,
+            back_key: false,
             status_bar: false,
             text_step: view::pages::TEXT_STEP_DEFAULT,
             text_lead: view::pages::TEXT_LEAD_DEFAULT,
@@ -1277,6 +1280,7 @@ impl Face {
             v.tabs = opts.tabs;
             v.exit_top = opts.exit_top;
             v.status_tap = opts.status_tap;
+            v.back_key = opts.keys.contains_key("b");
             v.status_bar = opts.status_bar;
             v.idle_home = (opts.idle_home_secs > 0).then(|| Duration::from_secs(opts.idle_home_secs));
             v.asleep_layout = opts.asleep.clone();
@@ -1589,6 +1593,8 @@ impl Face {
                     let mut full_buf = vec![0u32; size.0 as usize * size.1 as usize];
                     // 整屏页上一次画的那一条（音量、亮度、截图）：变了要重画一帧。
                     let mut full_toast: Option<(view::Toast, u32, u32)> = None;
+                    // 回去键（B）从什么时候按住的、按住回家做过没有。
+                    let mut b_held: Option<(Instant, bool)> = None;
                     // 整屏大小的 RGBA：整屏 app 的画面、像素画法放大以后的系统页，都先放这里再交给屏。
                     let mut big = vec![0u8; size.0 as usize * size.1 as usize * 4];
                     loop {
@@ -1671,6 +1677,18 @@ impl Face {
                             // 玩游戏按的键也算有人在用：屏不暗。
                             let held = if v.lid_closed { 0 } else { input::buttons() };
                             view::keys_used(&mut v, down, held);
+                            // 机身上的回去键按住 0.8 秒：直接回家（短按回一层，在 view::nav 里）。
+                            if v.back_key {
+                                b_held = match (held & input::KEY_B != 0, b_held) {
+                                    (false, _) => None,
+                                    (true, None) => Some((Instant::now(), false)),
+                                    (true, Some((t, false))) if t.elapsed() >= view::BACK_HOLD => {
+                                        view::act(&mut v, view::Act::Home, &bus3, None);
+                                        Some((t, true))
+                                    }
+                                    (true, b) => b,
+                                };
+                            }
                             let menu = v.full.is_some() && v.full_menu && v.sys == Sys::None;
                             // 整屏页上按了电源键：关机的问话也用十字键选。
                             let power = v.full.is_some() && matches!(v.sys, Sys::PowerAsk { .. } | Sys::InstallAsk { .. });
@@ -2059,6 +2077,8 @@ impl Face {
                                 let have = v.pages.iter().any(|p| p.from == from && p.ref_ == addr);
                                 v.exit_up = false;
                                 v.fore = Some((from.clone(), addr.clone()));
+                                // app 带人换了一页（任务做完去结果页）：回家的时间从这一页起数。
+                                v.touched = Instant::now();
                                 v.page_asked = Some(Instant::now());
                                 v.page_late = false;
                                 bus_nav.emit(Event::Foreground(v.fore.clone()));

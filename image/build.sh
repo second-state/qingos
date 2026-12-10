@@ -434,6 +434,29 @@ open(p, "w").write("\n".join(lines))
 PY3
   echo "   真模型：${QING_MODEL_BACKEND:-anthropic}，key 在 /etc/qing/model.key（镜像里有 key，别外传）"
 fi
+# 界面的默认语言：QING_LANGUAGE=en|zh image/build.sh 换掉 [device] language（产品发布的镜像用，开发的镜像照产品配置）。
+# 设备上在设置里换过的，以设置里存的为准。
+if [ -n "${QING_LANGUAGE:-}" ]; then
+  case "$QING_LANGUAGE" in en|zh) ;; *) echo "QING_LANGUAGE 只能是 en 或 zh：$QING_LANGUAGE" >&2; exit 1 ;; esac
+  python3 - "$ROOT/etc/qing.toml" "$QING_LANGUAGE" <<'PYLANG'
+import re, sys
+p, lang = sys.argv[1], sys.argv[2]
+lines = open(p).read().split("\n")
+start = next((i for i, l in enumerate(lines) if l.strip() == "[device]"), None)
+if start is None:
+    lines += ["", "[device]"]
+    start = len(lines) - 1
+end = next((i for i in range(start + 1, len(lines)) if lines[i].lstrip().startswith("[")), len(lines))
+line = f'language = "{lang}"'
+hit = next((i for i in range(start + 1, end) if re.match(r"\s*language\s*=", lines[i])), None)
+if hit is None:
+    lines.insert(start + 1, line)
+else:
+    lines[hit] = line
+open(p, "w").write("\n".join(lines))
+PYLANG
+  echo "   界面的默认语言：$QING_LANGUAGE"
+fi
 # 板子的固件（image/board/<板子>/build.sh 放在 $OUT/firmware 的）：编进内核的驱动开机就要，那时只有 initramfs。
 if [ -d "$OUT/firmware" ]; then
   mkdir -p "$ROOT/lib/firmware"

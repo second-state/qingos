@@ -1021,8 +1021,25 @@ impl WasmApp {
             let v = serde_json::to_vec(&crate::probe::arp_table()).unwrap_or_default();
             give(&mut c, &mem, &v)
         })?;
-        // 三种收发是异步的：记下请求就回编号，做完给 app 一个 `{kind: "probe", op, id, tag, ...}` 事件。回 0 是没给。
-        for op in [crate::probe::Op::Udp, crate::probe::Op::TcpProbe, crate::probe::Op::TcpExchange] {
+        // 设备自己的 Wi‑Fi 连接和每个信道的忙闲（ADR 0078）：也是 lan_probe 才给，同步回 JSON。没有无线网卡时连接回 0。
+        linker.func_wrap("qing", "wifi_link", |mut c: Caller<'_, Host>| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            if !c.data().may_probe() {
+                return 0;
+            }
+            let Some(v) = crate::probe::wifi_link() else { return 0 };
+            give(&mut c, &mem, &serde_json::to_vec(&v).unwrap_or_default())
+        })?;
+        linker.func_wrap("qing", "wifi_survey", |mut c: Caller<'_, Host>| -> u64 {
+            let Some(mem) = memory_of(&mut c) else { return 0 };
+            if !c.data().may_probe() {
+                return 0;
+            }
+            let v = serde_json::to_vec(&crate::probe::wifi_survey()).unwrap_or_default();
+            give(&mut c, &mem, &v)
+        })?;
+        // 三种收发、扫 Wi‑Fi、测速是异步的：记下请求就回编号，做完给 app 一个 `{kind: "probe", op, id, tag, ...}` 事件。回 0 是没给。
+        for op in crate::probe::Op::ALL {
             linker.func_wrap("qing", op.as_str(), move |mut c: Caller<'_, Host>, p: u32, n: u32| -> u64 {
                 let Some(mem) = memory_of(&mut c) else { return 0 };
                 let req: Value = serde_json::from_slice(&bytes(&mem, &c, p, n)).unwrap_or(Value::Null);
@@ -1959,6 +1976,51 @@ mod tests {
         qcore::apps::set_probe_off("probe", true);
         assert_eq!(start(&app)["ids"], json!([0, 0, 0]), "人关掉了不给");
         qcore::apps::set_probe_off("probe", false);
+    }
+
+    /// 看附近的 Wi‑Fi、测网速（ADR 0078）：和探本网段一样，清单写了 lan_probe、人没关才给。
+    /// 开发机上没有无线网卡：连接是 None、忙闲是空的、扫描的事件是错。测延迟对本机的回显服务测得到。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wifi_and_speed_only_when_allowed() {
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/probe_test.wasm");
+        if !std::path::Path::new(wasm).exists() || std::env::var("QING_PROBE_NET").is_ok() || qnet::current().is_some() || cfg!(target_os = "linux") {
+            eprintln!("没有编好的 probe_test.wasm，或者不在开发机上，跳过");
+            return;
+        }
+        let udp = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let echo = udp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut b = [0u8; 64];
+            while let Ok((n, from)) = udp.recv_from(&mut b).await {
+                let _ = udp.send_to(&b[..n], from).await;
+            }
+        });
+        let app = WasmApp::load("wifiprobe", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let call = |name: &str, args: Value| app.request("tools/call", json!({ "name": name, "arguments": args })).unwrap()["structuredContent"]["result"].clone();
+        let speed = json!({ "to": format!("127.0.0.1:{echo}"), "mode": "echo" });
+        assert_eq!(call("probe.wifi", json!({ "bands": ["5"] }))["id"], 0, "清单没写 lan_probe 不给");
+        assert_eq!(call("probe.speed", speed.clone())["id"], 0);
+        app.set_lan_probe();
+        let r = call("probe.wifi", json!({ "bands": ["5"] }));
+        assert!(r["id"].as_u64() > Some(0), "{r}");
+        assert_eq!((&r["link"], &r["survey"]), (&Value::Null, &json!([])), "开发机上没有无线网卡：{r}");
+        assert!(call("probe.speed", speed.clone())["id"].as_u64() > Some(0));
+        let mut got = Value::Null;
+        for _ in 0..50 {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            got = call("probe.results", json!({}));
+            if got.as_array().map_or(0, |a| a.len()) == 2 {
+                break;
+            }
+        }
+        let by = |tag: &str| got.as_array().unwrap().iter().find(|e| e["tag"] == tag).cloned().unwrap_or(Value::Null);
+        assert_eq!(by("wifi")["op"], "wifi_scan", "{got}");
+        assert!(by("wifi")["error"].as_str().unwrap_or("").contains("Linux"), "{got}");
+        assert_eq!(by("echo")["ok"]["rtt_ms"].as_array().map(|a| a.iter().filter(|r| r.is_number()).count()), Some(qnet::probe::ECHO_COUNT), "{got}");
+        qcore::apps::set_probe_off("wifiprobe", true);
+        assert_eq!(call("probe.wifi", json!({}))["id"], 0, "人关掉了不给");
+        qcore::apps::set_probe_off("wifiprobe", false);
     }
 
     /// 等连（ADR 0035）：跑着时开端口，收一行回一行；停下（不在前台、合盖）撤端口、断掉连接；接着跑再开；卸了不再开。

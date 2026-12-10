@@ -44,10 +44,10 @@ case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac
 image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
-# 真模型（image/build.sh 读）：QING_MODEL_KEY 等四个照环境里的传进容器。`-e 名字` 不带值：key 不出现在命令行上，没设就不传。
+# 真模型（image/build.sh 读）：QING_MODEL_KEY 等四个照环境里的传进容器。QING_LANGUAGE 也一样。`-e 名字` 不带值：key 不出现在命令行上，没设就不传。
 # 本机一起改 qingos-sdk 时：QING_MOUNT="<放 .cargo/config.toml 的目录> <qingos-sdk 的目录>"，照原路径挂进容器，cargo 和本机一样走 patch。
 for m in ${QING_MOUNT:-}; do MOUNTS+=(-v "$m:$m:ro"); done
-docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e PANEL="${PANEL:-}" -e DDR="${DDR:-}" -e QING_OUT="${QING_OUT:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" -e QING_MODEL_KEY -e QING_MODEL_BACKEND -e QING_MODEL -e QING_MODEL_BASE_URL "$TAG" bash -c '
+docker run --rm -v "$PWD:$PWD" -v "$GITDIR:$GITDIR:ro" ${MOUNTS[@]+"${MOUNTS[@]}"} -w "$PWD" -e CARGO_TARGET_DIR="$PWD/target-linux" -e ARCH="$ARCH" -e PRODUCT="${PRODUCT:-}" -e MACHINE="${MACHINE:-}" -e BOARD="${BOARD:-}" -e PANEL="${PANEL:-}" -e DDR="${DDR:-}" -e QING_OUT="${QING_OUT:-}" -e QING_MARKET_URL="${QING_MARKET_URL:-}" -e QING_MODEL_KEY -e QING_MODEL_BACKEND -e QING_MODEL -e QING_MODEL_BASE_URL -e QING_LANGUAGE "$TAG" bash -c '
   set -e
   git config --global --add safe.directory "*"
   if [ "$ARCH" = riscv64 ]; then

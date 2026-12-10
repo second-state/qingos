@@ -212,6 +212,12 @@ pub(crate) fn back(v: &mut View, bus: &Bus, store: Option<&Store>) {
     }
 }
 
+/// 长文本首行空两格是中文书的排法：头一段以汉字（或假名、谚文）开头才空。英文的段落不空（12-10 英文的修法页每段都缩进了）。
+fn starts_cjk(paras: &[String]) -> bool {
+    let c = paras.iter().find_map(|p| p.trim_start().chars().next());
+    c.is_some_and(|c| matches!(c as u32, 0x3040..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF))
+}
+
 static TAP_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1 << 40);
 
 /// 人操作了一个控件：去某一页，或调一个能力（ADR 0062 第 25 条）。
@@ -232,6 +238,19 @@ pub(crate) fn perform(v: &mut View, app: &str, d: &Do, bus: &Bus, store: Option<
             bus.emit(Event::Tap { id, call: qcore::ToolCall { id: format!("tap-{id}"), name: name.clone(), args } });
         }
     }
+}
+
+/// 前台的页上有没有正在做的任务表（有一行是「正在做」）。有：没人碰屏也不回家（ADR 0067）。
+pub(crate) fn running(v: &View) -> bool {
+    fn walk(n: &N) -> bool {
+        match n {
+            N::Col { items, .. } | N::Row { items, .. } | N::Group { items, .. } => items.iter().any(walk),
+            N::Run { rows, .. } => rows.iter().any(|r| r.state == qcore::page::RunState::Doing),
+            _ => false,
+        }
+    }
+    let Some((app, addr)) = &v.fore else { return false };
+    v.pages.iter().find(|p| &p.from == app && &p.ref_ == addr).is_some_and(|p| walk(&p.tree))
 }
 
 /// 这一页上的输入框现在的值：人打过的用人打的，没打过的用 app 交页时写的。
@@ -312,8 +331,10 @@ fn rule(px: f32) -> El {
     El::empty_box(Surface::Solid(ink()), 0.0).w(Len::Fill(1.0)).h(Len::Px(dp(px)))
 }
 
+/// 页头上的回、回家：点的地方比图标宽，高是整条页头。跟着主题的 `bar` 放大。
 fn icon_btn(id: u32, g: Glyph) -> El {
-    El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: dp(30.0), color: ink() }).w(Len::Px(dp(56.0))).h(Len::Px(dp(56.0))).main(Main::Center).cross(Cross::Center).id(id)
+    let k = qui::theme::bar();
+    El::boxed(Surface::None, 0.0, El::Icon { icon: qui::Icon::Glyph(g), d: dp(30.0 * k), color: ink() }).w(Len::Px(dp(64.0 * k))).h(Len::Px(dp(62.0 * k))).main(Main::Center).cross(Cross::Center).id(id)
 }
 
 /// 描边的框：平的主题里按钮和格子的样子。`strong` 是实心的（主要的那个按钮）。
@@ -386,17 +407,23 @@ fn status_el(v: &View, b: &mut B, clock: Option<&str>) -> El {
     }
 }
 
-/// 页头：回（有上一层才有）、页的名字、状态栏、回家。系统画的，app 画不到这里。
+/// 页头：回（有上一层才有）、页的名字、状态栏、回家（机身有回去键的不画）。系统画的，app 画不到这里。
 pub(super) fn page_header(v: &View, b: &mut B, title: &str, back: Option<Act>, clock: &str, strong: bool) -> El {
+    let k = qui::theme::bar();
     let mut cells = Vec::new();
     match back {
         Some(a) => cells.extend([icon_btn(b.id(a), Glyph::Back), El::Space(dp(4.0), 0.0)]),
         None => cells.push(El::Space(dp(24.0), 0.0)),
     }
-    cells.push(El::text(title.to_string(), TextStyle::new(fs_px(dp(24.0)), ink()).bold().leading(1.0).lines(1)).w(Len::Fill(1.0)));
+    cells.push(El::text(title.to_string(), TextStyle::new(fs_px(dp(24.0 * k.sqrt())), ink()).bold().leading(1.0).lines(1)).w(Len::Fill(1.0)));
     cells.push(status_el(v, b, Some(clock)));
-    cells.push(icon_btn(b.id(Act::Home), Glyph::Home));
-    let row = El::boxed(Surface::Solid(paper()), 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::new(dp(8.0), 0.0, dp(16.0), 0.0)).h(Len::Px(dp(62.0))).w(Len::Fill(1.0)).cross(Cross::Center);
+    // 机身上有回去键的（按住回家）：页头不画回家。
+    if v.back_key {
+        cells.push(El::Space(dp(16.0), 0.0));
+    } else {
+        cells.push(icon_btn(b.id(Act::Home), Glyph::Home));
+    }
+    let row = El::boxed(Surface::Solid(paper()), 0.0, El::row(cells).cross(Cross::Center)).pad(Edges::new(0.0, 0.0, dp(4.0), 0.0)).h(Len::Px(dp(62.0 * k))).w(Len::Fill(1.0)).cross(Cross::Center);
     El::col(vec![row, rule(if strong { 3.0 } else { 2.0 })])
 }
 
@@ -766,7 +793,7 @@ fn list_el(v: &View, p: &Pg, items: &[Entry], look: ListLook, empty: &Option<Str
         return El::col(vec![grid]).h(Len::Fill(1.0));
     }
     let now = from / per + 1;
-    let mut text = format!("第 {now} 屏，共 {screens} 屏");
+    let mut text = pick(format!("第 {now} 屏，共 {screens} 屏"), format!("Screen {now} of {screens}"));
     if let Some(u) = unit {
         text = format!("{} {u} · {text}", items.len());
     }
@@ -1062,7 +1089,7 @@ pub(super) fn tree_el(n: &N, p: &Pg, v: &View, b: &mut B, in_row: bool) -> El {
             b.flows.push((id, key.clone()));
             let prev_id = Some(b.id(Act::Flow { key: key.clone(), back: true }));
             let next_id = Some(b.id(Act::Flow { key, back: false }));
-            El::Flow(FlowEl { id, paras: Arc::new(paras.clone()), title: title.clone(), anchor, style: st, title_style: st.weight(700), indent: true, prev_id, next_id })
+            El::Flow(FlowEl { id, paras: Arc::new(paras.clone()), title: title.clone(), anchor, style: st, title_style: st.weight(700), indent: starts_cjk(paras), prev_id, next_id })
         }
     }
 }
@@ -1097,7 +1124,7 @@ pub(super) fn card_layer(v: &View, f: &Shown, b: &mut B) -> El {
     col.push(El::Space(0.0, dp(8.0)));
     col.push(El::row(btns).gap(dp(16.0)));
     if !v.waiting.is_empty() {
-        col.push(El::text(format!("还有 {} 条在等", v.waiting.len()), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0)));
+        col.push(El::text(pick(format!("还有 {} 条在等", v.waiting.len()), format!("{} more waiting", v.waiting.len())), TextStyle::new(fs_px(dp(18.0)), ink2()).leading(1.0)));
     }
     let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
     let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));
@@ -1123,4 +1150,18 @@ pub(super) fn sys_layer(b: &mut B, label: &str, head: &str, text: &str, buttons:
     let card = El::boxed(Surface::None, 0.0, El::col(col).gap(dp(20.0))).paint(Some(qui::Fill::Solid(paper())), Some((ink(), dp(3.0))), None, 0.0).pad(Edges::new(dp(40.0), dp(40.0), dp(40.0), dp(36.0))).w(Len::Fill(1.0)).cross(Cross::Stretch);
     let col = El::col(vec![El::vfill(), card, El::vfill(), El::vfill()]).h(Len::Fill(1.0));
     El::boxed(Surface::Solid(paper().with_alpha(190)), 0.0, col).pad(Edges::xy(dp(56.0), 0.0)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::Nothing))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::starts_cjk;
+
+    #[test]
+    fn only_cjk_long_text_is_indented() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert!(starts_cjk(&s(&["怎么修", "1. 打开 HTTPS"])));
+        assert!(starts_cjk(&s(&["", "  第一章"])));
+        assert!(!starts_cjk(&s(&["How to fix", "1. Turn on HTTPS"])));
+        assert!(!starts_cjk(&s(&[])));
+    }
 }

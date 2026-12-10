@@ -109,6 +109,8 @@ pub enum Glyph {
     Check,
     /// Wi‑Fi：三道弧，底下一个点。
     Wifi,
+    /// 盾牌，中间一个勾：安全、体检。
+    Shield,
     /// 锁：要口令的网络。
     Lock,
     /// 话筒：圆头的胶囊，下面托一道弧和一根杆。
@@ -1031,7 +1033,7 @@ impl<'a> Frame<'a> {
                         _ => avail.h,
                     } - pad.h(),
                 };
-                let sizes = self.layout_children(g, inner);
+                let sizes = self.layout_children(g, inner, false);
                 let gap = g.gap * s * sizes.len().saturating_sub(1) as f32;
                 // 交叉轴上要占满的孩子不算，它们跟着别人。
                 let cross_of = |i: usize, z: &Size| {
@@ -1073,7 +1075,9 @@ impl<'a> Frame<'a> {
     }
 
     /// 量一组孩子：先量按内容的和定死的，剩下的按权重分给占满的。
-    fn layout_children(&mut self, g: &Group, inner: Size) -> Vec<Size> {
+    /// `placing`：真要摆的时候（不是量）。一行里交叉轴 Stretch 的孩子这时才拉到行高；
+    /// 量的时候行高按最高的孩子算，不按能给的高度（不然一行要占满整屏）。
+    fn layout_children(&mut self, g: &Group, inner: Size, placing: bool) -> Vec<Size> {
         let s = self.s;
         let n = g.children.len();
         let gap = g.gap * s * n.saturating_sub(1) as f32;
@@ -1115,7 +1119,9 @@ impl<'a> Frame<'a> {
             let stretch = g.cross == Cross::Stretch || matches!(cross_len, Len::Fill(_));
             if stretch {
                 if g.row {
-                    sizes[i].h = inner.h.max(sizes[i].h);
+                    if placing || g.cross != Cross::Stretch {
+                        sizes[i].h = inner.h.max(sizes[i].h);
+                    }
                 } else {
                     sizes[i].w = inner.w;
                 }
@@ -1331,7 +1337,7 @@ impl<'a> Frame<'a> {
             El::Group(g) => {
                 let pad = Edges::new(g.pad.l * s, g.pad.t * s, g.pad.r * s, g.pad.b * s);
                 let inner = area.inset(pad.l, pad.t, pad.r, pad.b);
-                let sizes = self.layout_children(g, Size { w: inner.w, h: inner.h });
+                let sizes = self.layout_children(g, Size { w: inner.w, h: inner.h }, true);
                 let n = sizes.len();
                 let gap = g.gap * s;
                 let used: f32 = sizes.iter().map(|z| if g.row { z.w } else { z.h }).sum::<f32>()
@@ -1453,6 +1459,10 @@ fn glyph_segs(g: Glyph) -> &'static [Seg] {
             Arc(0.5, 0.84, 0.44, -PI / 2.0 - 0.7, -PI / 2.0 + 0.7),
             Arc(0.5, 0.84, 0.68, -PI / 2.0 - 0.7, -PI / 2.0 + 0.7),
             Dot(0.5, 0.82),
+        ],
+        Glyph::Shield => &[
+            Line(&[(0.5, 0.08), (0.84, 0.2), (0.84, 0.48), (0.78, 0.66), (0.66, 0.8), (0.5, 0.92), (0.34, 0.8), (0.22, 0.66), (0.16, 0.48), (0.16, 0.2), (0.5, 0.08)]),
+            Line(&[(0.34, 0.5), (0.46, 0.62), (0.68, 0.38)]),
         ],
         Glyph::Lock => &[Rect(0.2, 0.46, 0.6, 0.44, 0.08), Line(&[(0.32, 0.46), (0.32, 0.34)]), Arc(0.5, 0.34, 0.18, PI, 2.0 * PI), Line(&[(0.68, 0.34), (0.68, 0.46)])],
         Glyph::Mic => &[Rect(0.36, 0.08, 0.28, 0.5, 0.14), Arc(0.5, 0.42, 0.26, 0.0, PI), Line(&[(0.5, 0.68), (0.5, 0.86)]), Line(&[(0.34, 0.88), (0.66, 0.88)])],

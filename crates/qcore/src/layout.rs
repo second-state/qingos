@@ -38,7 +38,7 @@ impl LayoutRef {
 /// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的；`look` 是画法：card（带框，默认）、plain（裸字，没框）、
 ///   hero（kv 卡：键大字，值在下面）、button（一个大按钮，点了把那张卡弹出来看）；`scale` 字放大几倍（裸字和图）；
 ///   `tint` 底色（主题色的名字、"#rrggbb" 或 "none"，给 card / hero / button）；`color` 字的颜色（plain / hero 的大字、button 的字）；`label` 按钮上的字；
-///   `icon` 图标的名字（hero 和 button 的左边：pill / bell / clock / person / list / image）；`rows` 清单卡最多画几条，多的点开看
+///   `icon` 图标的名字（button 画在左边，hero 画在小标题那一行：pill / bell / clock / person / list / image / home / settings / apps / wifi / shield）；`rows` 清单卡最多画几条，多的点开看
 /// - `text = "……"` 一行静态字（产品自己的话）；`scale` 字放大几倍
 /// - `line = true` 一条细线
 /// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图上，字用亮色：`shade = "bottom"`（默认）是一行叠在下半截，
@@ -84,7 +84,7 @@ pub enum Node {
         icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<usize>,
-        /// 按钮（`look = "button"`）点了去 app 的一页，不弹卡：`go = "wardmend/scan"`（app 名/页的地址）。
+        /// 点了去 app 的一页：`go = "wardmend/scan"`（app 名/页的地址）。按钮（`look = "button"`）写了不弹卡；hero 写了才能点。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         go: Option<String>,
         #[serde(default = "one", skip_serializing_if = "is_one")]
@@ -230,6 +230,8 @@ pub enum SysBlock {
     DateFull,
     /// 跑着的整屏 app，一格一个，有封面画封面（ADR 0033）。只在家只列整屏 app 时画（`[screen] home = "full"`）。
     Full,
+    /// 设置的入口：齿轮和「设置」，点了进系统设置。字跟着系统的语言。唯一能点的系统块（ADR 0008 的补）。
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -247,6 +249,10 @@ pub struct Layout {
     /// 家占整屏时顶上那行小字开头的名字。没写是「擎」；写 `head = ""` 就不写名字（产品不想露系统的名字）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
+    /// 不在家时多久没人碰屏就回家（秒）。没写照 `[screen] idle_home_secs`（默认 60）；写 0 是不回。
+    /// 产品自己定：桌屏要回家（爸妈误触），查东西的盒子不要（人在看结果）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub idle_home_secs: Option<u64>,
     /// 清单里写 `"photo"`（自家的 ref）、`"sys:clock"`；设置里存的是 `"family:photo"`。
     pub slots: Vec<String>,
 }
@@ -257,6 +263,7 @@ impl Layout {
         Layout {
             name: self.name.clone(),
             head: self.head.clone(),
+            idle_home_secs: self.idle_home_secs,
             coords: self.coords.clone(),
             grid: self.grid.clone(),
             slots: self.slots.iter().map(|s| if s.contains(':') { s.clone() } else { format!("{app}:{s}") }).collect(),
@@ -292,7 +299,7 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date / date-full / full）");
+                    bail!("没有系统块 {name}（只有 clock / date / date-full / full / settings）");
                 }
             } else if s.is_empty() {
                 bail!("槽不能空");
@@ -693,6 +700,7 @@ fn sys_block(name: &str) -> Option<SysBlock> {
         "date" => Some(SysBlock::Date),
         "date-full" => Some(SysBlock::DateFull),
         "full" => Some(SysBlock::Full),
+        "settings" => Some(SysBlock::Settings),
         _ => None,
     }
 }
@@ -746,10 +754,10 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
 
     #[test]
     fn unknown_sys_block_is_refused() {
-        let l = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:weather".into()] };
+        let l = Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:weather".into()] };
         assert!(l.check().is_err());
-        assert!(Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec![] }.check().is_err());
-        assert!(Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("big".into())), slots: vec!["sys:clock".into()] }.check().is_err());
+        assert!(Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec![] }.check().is_err());
+        assert!(Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(Grid::Named("big".into())), slots: vec!["sys:clock".into()] }.check().is_err());
     }
 
     /// 系统块「整屏 app」（ADR 0033）：产品的版面能放它。
@@ -795,7 +803,7 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
     #[test]
     fn install_asks_and_freezes_the_home() {
         let st = Store::in_memory().unwrap();
-        let theirs = Layout { head: None, name: Some("时间优先".into()), grid: Some(Grid::Named("stack".into())), slots: vec!["today".into()], coords: None };
+        let theirs = Layout { head: None, idle_home_secs: None, name: Some("时间优先".into()), grid: Some(Grid::Named("stack".into())), slots: vec!["today".into()], coords: None };
         // 通用家，没勾：存成空串（明确是通用家），后装的 app 不会接管。
         Layout::after_install(&st, "family", &theirs, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().as_deref(), Some(""));
@@ -803,7 +811,7 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
         Layout::after_install(&st, "family", &theirs, true, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
         // 人选过了，再装一个不勾：不动。
-        let other = Layout { head: None, name: None, grid: Some(Grid::Named("side".into())), slots: vec!["x".into()], coords: None };
+        let other = Layout { head: None, idle_home_secs: None, name: None, grid: Some(Grid::Named("side".into())), slots: vec!["x".into()], coords: None };
         Layout::after_install(&st, "other", &other, false, None).unwrap();
         assert_eq!(st.setting(SETTING).unwrap().unwrap(), r#"{"app":"family","name":"时间优先"}"#);
     }
@@ -816,8 +824,8 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
         let st = Store::open(dir.join("t.db").to_str().unwrap()).unwrap();
         let dirs = crate::apps::AppDirs { factory: dir.join("f"), user: dir.join("u") };
         assert_eq!(Layout::current(Some(&st), None, &dirs), None);
-        let l = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:clock".into()] };
-        let product = Layout { head: None, name: None, coords: None, grid: Some(Grid::Named("side".into())), slots: vec!["sys:date".into()] };
+        let l = Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(Grid::Named("stack".into())), slots: vec!["sys:clock".into()] };
+        let product = Layout { head: None, idle_home_secs: None, name: None, coords: None, grid: Some(Grid::Named("side".into())), slots: vec!["sys:date".into()] };
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(product.clone()));
         l.save(&st).unwrap();
         assert_eq!(Layout::current(Some(&st), Some(&product), &dirs), Some(l));

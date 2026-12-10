@@ -233,7 +233,14 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             false
         }
     };
-    let wireless = if wifi.is_some() && modem { wait_wireless(timeout.min(Duration::from_secs(30))).await } else { wifi::first_wireless() };
+    // 配了 Wi‑Fi 就等无线网卡出来，出来了马上往下走。UNO Q 要等 modem，最多 30 秒；别的最多 10 秒。
+    // SDIO 的网卡要等固件加载完：Long Mini 上开机 1.8 到 3 秒才有。只看一眼的话，晚了半秒就当成没有网卡，
+    // 先离线，配网热点再占住网卡 10 分钟（12-10 真机上屏上写没连上，618 秒才连上）。
+    let wireless = match (wifi.is_some(), modem) {
+        (true, true) => wait_wireless(timeout.min(Duration::from_secs(30))).await,
+        (true, false) => wait_wireless(timeout.min(Duration::from_secs(10))).await,
+        (false, _) => wifi::first_wireless(),
+    };
     let ifname = match (wifi, wireless) {
         (Some(w), Some(wl)) => {
             ifconfig::up(&wl)?;
@@ -485,7 +492,7 @@ async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
     apply(ifname.to_string(), lease)
 }
 
-/// 等无线网卡出来（modem 刚启动时还没有）。
+/// 等无线网卡出来（modem 刚启动、SDIO 的固件没加载完时还没有）。
 #[cfg(target_os = "linux")]
 async fn wait_wireless(wait: Duration) -> Option<String> {
     let deadline = std::time::Instant::now() + wait;
@@ -494,7 +501,7 @@ async fn wait_wireless(wait: Duration) -> Option<String> {
             return Some(w);
         }
         if std::time::Instant::now() >= deadline {
-            eprintln!("[wifi] modem 起了，{wait:?} 内没等到无线网卡");
+            eprintln!("[wifi] {wait:?} 内没等到无线网卡");
             return None;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;

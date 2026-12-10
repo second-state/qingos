@@ -247,6 +247,8 @@ impl AudioProcess {
                         Some("tuned") => eprintln!("[audio] 麦克风调了：增益 {} dB，门限 {:.4}，断句 {} 秒，录音混音器 {}", v["gain_db"], v["threshold"].as_f64().unwrap_or(0.0), v["silence_secs"], v["capture_mixer"]),
                         // 放着话时多响：给画布 app 的嘴（ADR 0058）。
                         Some("level") => qcore::canvas::set_level(v["v"].as_f64().unwrap_or(0.0) as f32),
+                        // 在听时麦克风多响：屏上的声波。
+                        Some("mic") => qcore::canvas::set_mic(v["v"].as_f64().unwrap_or(0.0) as f32),
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(

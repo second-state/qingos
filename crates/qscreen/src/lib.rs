@@ -712,6 +712,8 @@ pub(crate) struct View {
     pub ask: String,
     pub ask_card: Option<Card>,
     pub heard: String,
+    /// 在听时麦克风多响，0 到 10：声波照它画（音频进程报的，`qcore::canvas::mic`）。不在听是 0。
+    pub hear_level: u8,
     pub note: String,
     /// 最前面的卡。
     pub front: Option<Shown>,
@@ -965,6 +967,7 @@ impl Default for View {
             ask: String::new(),
             ask_card: None,
             heard: String::new(),
+            hear_level: 0,
             note: String::new(),
             front: None,
             stream: VecDeque::new(),
@@ -1635,6 +1638,7 @@ impl Face {
                                 v.near_until = None;
                             }
                             view::power_tick(&mut v);
+                            view::hear_tick(&mut v, qcore::canvas::mic());
                             view::dim(&mut v, quiet.is_quiet(chrono::Local::now().time()));
                             view::idle_home(&mut v, &bus3);
                             view::pages::tick(&mut v);
@@ -2353,6 +2357,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.said == b.said
         && a.ask == b.ask
         && a.heard == b.heard
+        && a.hear_level == b.hear_level
         && a.note == b.note
         && a.front == b.front
         && a.waiting.len() == b.waiting.len()

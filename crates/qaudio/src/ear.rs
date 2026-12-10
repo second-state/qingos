@@ -88,6 +88,8 @@ pub struct Ear {
     /// 这次听的时候最大的样本、最响的一帧（RMS）：没听到人说话时看麦克风是没信号还是太小。
     peak: f32,
     loudest: f32,
+    /// 最近喂的那一块里最响的一帧（RMS）：屏上的声波。
+    last: f32,
     /// 边录边交出去。
     stream: bool,
     /// 还没交出去的那一小段。
@@ -121,6 +123,7 @@ impl Ear {
             quiet_run: 0,
             peak: 0.0,
             loudest: 0.0,
+            last: 0.0,
             stream: false,
             fresh: Vec::new(),
             echo_free: false,
@@ -155,6 +158,13 @@ impl Ear {
     /// 这次听的时候麦克风有多响：(最大的样本, 最响的一帧的 RMS)，满刻度是 1.0。按键开始听时清零。
     pub fn level(&self) -> (f32, f32) {
         (self.peak, self.loudest)
+    }
+
+    /// 在听人说话时，最近喂的那一块多响（0 到 1，按分贝摆：-50 dB 是 0，-10 dB 是 1）：屏上的声波跟着它动。
+    /// 不在听（没按键、等回答、自己在说话、等回声过去）是 None。
+    pub fn mic(&self) -> Option<f32> {
+        let on = self.state == State::Listening && !self.speaking && self.clock > self.deaf_until;
+        on.then(|| if self.last > 0.0 { ((20.0 * self.last.log10() + 50.0) / 40.0).clamp(0.0, 1.0) } else { 0.0 })
     }
 
     /// 这次听还没结束：在断句，或者在等回答。
@@ -256,8 +266,10 @@ impl Ear {
             }
             return out;
         }
+        self.last = 0.0;
         for frame in samples.chunks(FRAME) {
             let r = rms(frame);
+            self.last = self.last.max(r);
             self.loudest = self.loudest.max(r);
             self.peak = frame.iter().fold(self.peak, |m, s| m.max(s.abs()));
             let loud = r >= self.cfg.threshold;
@@ -403,6 +415,30 @@ mod tests {
         let events = feed(&mut ear, &audio);
         assert!(matches!(events.as_slice(), [EarEvent::Recorded(_)]), "{events:?}");
         assert!(ear.level().0 > 0.29);
+    }
+
+    /// 声波跟着麦克风：在听时说话响、不说话是 0；没按键、等回答时没有。
+    #[test]
+    fn mic_follows_the_voice_while_listening() {
+        let mut ear = Ear::new(EarConfig { threshold: 0.1, ..EarConfig::default() });
+        ear.push(&loud(0.1));
+        assert_eq!(ear.mic(), None, "没按键不听");
+        ear.wake();
+        assert_eq!(ear.mic(), Some(0.0), "按了键还没喂");
+        ear.push(&loud(0.1));
+        let talk = ear.mic().unwrap();
+        assert!(talk > 0.8, "{talk}");
+        ear.push(&quiet(0.1));
+        assert_eq!(ear.mic(), Some(0.0), "停下来就落回去");
+        let soft: Vec<f32> = (0..secs(0.1) as usize).map(|i| if i % 2 == 0 { 0.01 } else { -0.01 }).collect();
+        ear.push(&soft);
+        let low = ear.mic().unwrap();
+        assert!(low > 0.1 && low < talk, "小声也看得出在动：{low}");
+        // 说完一句交出去，在等回答：不画。
+        let mut audio = loud(1.0);
+        audio.extend(quiet(1.0));
+        feed(&mut ear, &audio);
+        assert_eq!(ear.mic(), None, "等回答");
     }
 
     #[test]

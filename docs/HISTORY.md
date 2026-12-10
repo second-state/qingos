@@ -2168,3 +2168,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 没验：QEMU、板子；整理没用真模型跑过；内部信号没有 app 收过。
 - 坑：磁盘满过两次（926 GB 只剩不到 200 MB），cargo 报 `No space left on device`。删了这个 worktree 里的
   `image/out/linux-unoq`（6.3 GB，板子 unoq 的内核树，能重新取）。dragon 让把 `~/workspace` 下各个 Rust 项目都 `cargo clean` 了。
+
+## 2026-12-10 每台有屏的都能换语言，桌屏的页补英文
+
+- 起因：dragon 的同事要装 wardmend-box，要英文版。Long Mini 上换不了语言：屏上的「语言」那行只有 game 画，控制台的 `/api/language` 有屏的不让用。
+- 「语言」那行每台有屏的都画（dragon 定：系统的事，不让产品开关）。
+- 桌屏的页补英文：`en.rs` 加约 150 条，`view.rs` 约 150 处。新测试 `longmini_screens_have_no_chinese_in_english` 画了 100 多屏，英文下没有中文字（语言那行的「中文」按钮除外）。
+- 出镜像能换默认语言：`QING_LANGUAGE=en|zh`，只改 `[device] language`。产品发布的镜像用（wardmend-box 的 release.sh 设 en）。
+- 留着中文的：别的进程发来的字（`v.note`、模型的说明、Wi‑Fi 和家在哪的结果）、日志。模型说的话也和语言无关（提示词是中文的）。
+- 没验：英文在 480×320 上会不会截断，要在 QEMU 或板子上看。

@@ -89,6 +89,18 @@ fn sys_value(field: &str, clock: &str) -> String {
     use chrono::Datelike;
     let now = today();
     let wd = ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"][now.weekday().num_days_from_monday() as usize];
+    // 英文界面：「Wednesday」「Dec 10」「Wednesday, Dec 10」。
+    if super::en::en() {
+        return match field {
+            "clock" => clock.to_string(),
+            "weekday" => now.format("%A").to_string(),
+            "md" => now.format("%b %-d").to_string(),
+            "ymd" => now.format("%b %-d, %Y").to_string(),
+            "date" => now.format("%A, %b %-d").to_string(),
+            "date-full" => now.format("%A, %b %-d, %Y").to_string(),
+            _ => String::new(),
+        };
+    }
     match field {
         "clock" => clock.to_string(),
         "weekday" => wd.to_string(),

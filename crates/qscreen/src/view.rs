@@ -2766,7 +2766,16 @@ fn slot_el(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big: bool)
                 .w(Len::Fill(1.0)),
         ),
         Slot::Sys(SysBlock::Full) => Some(full_tiles(v, b)),
+        Slot::Sys(SysBlock::Settings) => Some(El::boxed(Surface::Flat, radius(), settings_row(ink(), if big { fs_card_h() } else { 34.0 })).pad(Edges::xy(30.0, 22.0)).w(Len::Fill(1.0)).id(b.id(Act::Go(SETTINGS.into())))),
     }
+}
+
+/// 系统块「设置」点了去的地址：系统设置页。
+const SETTINGS: &str = "sys/settings";
+
+/// 系统块「设置」的内容：齿轮和「设置」两个字，字跟着系统的语言。
+fn settings_row(fg: Color, size: f32) -> El {
+    El::row(vec![El::Icon { icon: qui::Icon::Glyph(Glyph::Settings), d: size * 1.1, color: fg }, El::Space(size * 0.4, 0.0), El::text(tr("设置"), TextStyle::new(size, fg).bold().leading(1.0).nowrap())]).cross(Cross::Center)
 }
 
 /// 系统块「整屏 app」（ADR 0033）：一行 HOME_ROWS 格（3 格），从 `home_top` 那个起。格子上是封面和名字，按了就开。
@@ -2845,6 +2854,7 @@ fn glyph_named(s: &str) -> Option<Glyph> {
         "forward" => Glyph::Forward,
         "back" => Glyph::Back,
         "wifi" => Glyph::Wifi,
+        "shield" => Glyph::Shield,
         _ => return None,
     })
 }
@@ -2925,6 +2935,7 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             Slot::Sys(SysBlock::Date) => El::text(c.date, TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
             Slot::Sys(SysBlock::DateFull) => El::text(c.date_full.clone(), TextStyle::new(40.0 * k, fg).bold().leading(1.15).nowrap()),
             Slot::Sys(SysBlock::Full) => full_tiles(v, b),
+            Slot::Sys(SysBlock::Settings) => El::boxed(Surface::None, 0.0, settings_row(fg, 40.0 * k)).id(b.id(Act::Go(SETTINGS.into()))),
             Slot::Card { .. } => {
                 let Some(p) = pinned_of(slot, v) else { return hole() };
                 match &p.card.body {
@@ -2953,6 +2964,10 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
             }
         },
         Look::Hero => {
+            // hero 画的是常驻卡的键和值；「设置」没有卡，画成带框的那种。
+            if *slot == Slot::Sys(SysBlock::Settings) {
+                return slot_el(slot, v, b, c.clock, c.date, st.big).unwrap_or_else(hole);
+            }
             let Some(p) = pinned_of(slot, v) else { return hole() };
             // 卡带等级色（ADR 0067）：大字画成那个颜色，底染一点。版面写了 color、tint 的照版面。
             let tone = p.card.tone.as_ref().map(pages::tone_color).filter(|_| !st.light);
@@ -2964,48 +2979,63 @@ fn styled_slot(slot: &Slot, c: &Laying, b: &mut B, st: &SlotStyle) -> El {
                 (Some(t), Surface::Solid(c)) if st.tint.is_none() => Surface::Solid(mix(c, t, 0.16)),
                 (_, s) => s,
             };
-            let col = match &p.card.body {
+            // 小标题：写了图标的，图标（淡主题色的圆底）和小标题排一行，像一个 app 的格子。
+            let head = |title: String| -> El {
+                match st.icon.and_then(glyph_named) {
+                    Some(g) => El::row(vec![
+                        El::boxed(Surface::Solid(mix(card(), accent(), 0.22)), 999.0, El::Icon { icon: qui::Icon::Glyph(g), d: 30.0 * k, color: accent() }).pad(Edges::all(14.0 * k)),
+                        El::Space(18.0 * k, 0.0),
+                        El::text(title, TextStyle::new(fs_small() * k, fg2).nowrap()).w(Len::Fill(1.0)),
+                    ])
+                    .cross(Cross::Center),
+                    None => El::text(title, TextStyle::new(fs_small(), fg2)),
+                }
+            };
+            let body = match &p.card.body {
                 CardBody::Kv { title, pairs } if !pairs.is_empty() => {
-                    let mut col = vec![El::text(title.clone().unwrap_or_default(), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0)];
+                    let mut col = vec![head(title.clone().unwrap_or_default()), El::Space(0.0, 8.0)];
                     col.push(El::text(pairs[0].k.clone(), TextStyle::new(58.0 * k, fg).weight(weight_big()).leading(1.05).nowrap()));
                     col.push(El::Space(0.0, 8.0));
                     col.push(El::text(pairs[0].v.clone(), TextStyle::new(fs_card_h() * k, if st.light { hi() } else { ink() }).bold().leading(1.2).lines(2)));
                     for pr in pairs.iter().skip(1) {
                         col.push(El::Space(0.0, 4.0));
-                        col.push(El::text(format!("{} {}", pr.k, pr.v), TextStyle::new(fs_body(), fg2).lines(1)));
+                        col.push(El::text(format!("{} {}", pr.k, pr.v), TextStyle::new(fs_body() * k, fg2).lines(1)));
                     }
-                    col
+                    El::col(col)
                 }
                 _ => {
                     let (h, body) = gist(&p.card);
-                    vec![El::text(app_name(&p.card.from), TextStyle::new(fs_small(), fg2)), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, fg).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(fs_body(), fg2).lines(2))]
+                    El::col(vec![head(app_name(&p.card.from).to_string()), El::Space(0.0, 8.0), El::text(h, TextStyle::new(44.0 * k, fg).bold().leading(1.15).lines(2)), El::Space(0.0, 6.0), El::text(body, TextStyle::new(fs_body(), fg2).lines(2))])
                 }
             };
             let pad = if matches!(surface, Surface::None) { Edges::xy(0.0, 0.0) } else { Edges::xy(36.0, 22.0) };
-            let body = match st.icon.and_then(glyph_named) {
-                // 左边一个圆底的图标，像效果图里的药丸。
-                Some(g) => El::row(vec![
-                    El::boxed(Surface::Solid(st.color.and_then(tint_color).unwrap_or_else(accent)), 999.0, El::Icon { icon: qui::Icon::Glyph(g), d: 34.0, color: accent_ink() }).pad(Edges::all(16.0)),
-                    El::Space(22.0, 0.0),
-                    El::col(col).w(Len::Fill(1.0)),
-                ])
-                .cross(Cross::Center),
-                None => El::col(col),
-            };
-            El::boxed(surface, radius(), body).pad(pad).w(Len::Fill(1.0))
+            let el = El::boxed(surface, radius(), body).pad(pad).w(Len::Fill(1.0));
+            // 写了 go 的：点了去那一页（app 名/页的地址），和按钮一样。没写的不能点。
+            match st.go {
+                Some(addr) => el.id(b.id(Act::Go(addr.to_string()))),
+                None => el,
+            }
         }
         Look::Button => {
-            let Slot::Card { app, ref_ } = slot else { return hole() };
-            let text = st.label.map(str::to_string).or_else(|| pinned_of(slot, v).and_then(|p| p.card.title().map(str::to_string))).unwrap_or_else(|| ref_.clone());
+            // 按钮要么弹一张常驻卡，要么是系统块「设置」（齿轮，进系统设置）。
+            let (text, act, glyph) = match slot {
+                Slot::Card { app, ref_ } => (
+                    st.label.map(str::to_string).or_else(|| pinned_of(slot, v).and_then(|p| p.card.title().map(str::to_string))).unwrap_or_else(|| ref_.clone()),
+                    Act::Open { app: app.clone(), ref_: ref_.clone() },
+                    None,
+                ),
+                Slot::Sys(SysBlock::Settings) => (st.label.unwrap_or(tr("设置")).to_string(), Act::Go(SETTINGS.into()), Some(Glyph::Settings)),
+                Slot::Sys(_) => return hole(),
+            };
             let id = b.id(match st.go {
                 Some(addr) => Act::Go(addr.to_string()),
-                None => Act::Open { app: app.clone(), ref_: ref_.clone() },
+                None => act,
             });
             El::boxed(
                 button_surface,
                 radius(),
                 El::row(vec![
-                    match st.icon.and_then(glyph_named) {
+                    match st.icon.and_then(glyph_named).or(glyph) {
                         Some(g) => El::row(vec![El::Icon { icon: qui::Icon::Glyph(g), d: 40.0 * k, color: fg }, El::Space(22.0, 0.0)]),
                         None => El::Space(0.0, 0.0),
                     },
@@ -3036,6 +3066,7 @@ fn slot_on_photo(slot: &Slot, v: &View, b: &mut B, clock: &str, date: &str, big:
         Slot::Sys(SysBlock::Clock) => El::text(clock, TextStyle::new(if big { fs_clock() } else { 56.0 }, hi()).mono().leading(1.0).tracking(-0.02).nowrap()),
         Slot::Sys(SysBlock::Date) | Slot::Sys(SysBlock::DateFull) => El::text(date, light),
         Slot::Sys(SysBlock::Full) => full_tiles(v, b),
+        Slot::Sys(SysBlock::Settings) => El::boxed(Surface::None, 0.0, settings_row(hi(), if big { fs_h1() } else { fs_card_h() })).id(b.id(Act::Go(SETTINGS.into()))),
         Slot::Card { .. } => {
             let Some(p) = pinned_of(slot, v) else {
                 return El::text(tr("还没有内容"), TextStyle::new(fs_meta(), hi().with_alpha(160)));
@@ -7238,6 +7269,92 @@ mod tests {
         let mut night = v.clone();
         night.night = true;
         assert!(frame_key(&night, 1200).is_empty());
+    }
+
+    /// 系统块「设置」（ADR 0008 的补）：四种画法都画齿轮和「设置」，点了去系统设置；系统是英文时写 Settings。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn settings_block_goes_to_settings() {
+        let _theme = theme_lock();
+        let out = std::env::var("QING_SHOTS").ok();
+        let home = |look: &str| {
+            let t = format!(
+                "slots = [\"sys:clock\", \"sys:settings\", \"score\", \"wifi\"]\n[grid]\ncol = [\n  {{ row = [{{ slot = 1, look = \"plain\", w = 2 }}, {{ slot = 2, look = \"{look}\", tint = \"card\", scale = 0.7, w = 1 }}] }},\n  {{ row = [{{ slot = 3, look = \"hero\" }}, {{ slot = 4, look = \"hero\" }}] }},\n]"
+            );
+            Layout::from_toml(&t).unwrap().for_app("demo")
+        };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tabs = false;
+        let kv = |title: &str, k: &str, val: &str, r: &str| Shown { card: Card::kv(title, vec![(k.into(), val.into())], "").with_from("demo").with_ref(r).pinned(), at: Instant::now(), when: String::new() };
+        v.pinned = vec![kv("网络体检", "72 分", "C 级 · 3 条要处理", "score"), kv("Wi‑Fi 体检", "重叠", "两台 AP 抢空口", "wifi")];
+        let mut q = qui::Qui::new(480, 320, &fonts());
+        for look in ["button", "card", "plain", "hero"] {
+            v.layout = Some(home(look));
+            for (lang, word) in [("zh", "设置"), ("en", "Settings")] {
+                v.lang = lang.into();
+                let tree = build(&v, "10:24", "", &PageData::default(), Form::Desk, 0, true);
+                let hits = q.render(&tree.el, None);
+                let mut text = String::new();
+                all_text(&tree.el, &mut text);
+                assert!(text.contains(word), "{look} {lang}：{text}");
+                let go: Vec<u32> = tree.actions.iter().filter(|(_, a)| matches!(a, Act::Go(s) if s == "sys/settings")).map(|(id, _)| *id).collect();
+                assert_eq!(go.len(), 1, "{look} {lang}：家上只有这一个进设置的");
+                assert!(hits.iter().any(|h| h.id == go[0]), "{look} {lang}：点得到");
+                if let Some(dir) = &out {
+                    q.save_png(&format!("{dir}/home-settings-{look}-{lang}.png")).unwrap();
+                }
+            }
+        }
+        // 版面检查认它；不认识的系统块还是不收。
+        assert!(Layout::from_toml("slots = [\"sys:settings\"]\ngrid = { col = [{ slot = 1 }] }").is_ok());
+        v.lang = "zh".into();
+    }
+
+    /// 两个 app 的格子加设置（wardmend-box 的家）：hero 写了图标，图标和小标题排一行；写了 go，点了进那个 app。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn hero_tiles_go_to_their_apps() {
+        let _theme = theme_lock();
+        let mut t = qui::theme::Theme::DEFAULT;
+        for (k, c) in [("paper", "#0B1220"), ("card", "#141D2E"), ("ink", "#EEF2F8"), ("ink2", "#9AA6BC"), ("accent", "#5B9DFF"), ("accent_ink", "#0B1220"), ("orange", "#FF9F43"), ("green", "#3DD68C"), ("hi", "#26324A"), ("lo", "#1C2740"), ("line", "#1A2438")] {
+            assert!(t.put(k, c));
+        }
+        qui::theme::set(t);
+        let out = std::env::var("QING_SHOTS").ok();
+        let l = Layout::from_toml(
+            r#"slots = ["sys:clock", "sys:date", "sys:settings", "score", "wifi"]
+[grid]
+col = [
+  { row = [{ slot = 1, look = "plain", scale = 0.5, w = 1 }, { slot = 2, look = "plain", scale = 0.7, w = 1.2 }, { slot = 3, look = "button", tint = "card", scale = 0.8, w = 1.3 }] },
+  { row = [{ slot = 4, look = "hero", icon = "shield", go = "demo/scan", scale = 1.7 }, { slot = 5, look = "hero", icon = "wifi", go = "demo/aps", scale = 1.7 }] },
+]"#,
+        )
+        .unwrap()
+        .for_app("demo");
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.tabs = false;
+        v.layout = Some(l);
+        let kv = |title: &str, pairs: Vec<(&str, &str)>, r: &str, tone: Option<qcore::page::Tone>| {
+            let c = Card::kv(title, pairs.into_iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(), "").with_from("demo").with_ref(r).pinned();
+            Shown { card: match tone { Some(t) => c.with_tone(t), None => c }, at: Instant::now(), when: String::new() }
+        };
+        v.pinned = vec![
+            kv("网络体检", vec![("72 分", "C 级 · 3 条要处理"), ("上次", "12-09 10:20")], "score", Some(qcore::page::Tone::Orange)),
+            kv("Wi‑Fi 体检", vec![("重叠", "两台 AP 抢空口"), ("上次", "10:20")], "wifi", Some(qcore::page::Tone::Orange)),
+        ];
+        let mut q = qui::Qui::new(480, 320, &all_fonts());
+        let tree = build(&v, "10:24", "12 月 10 日 · 周四", &PageData::default(), Form::Desk, 0, true);
+        let hits = q.render(&tree.el, None);
+        for to in ["demo/scan", "demo/aps", "sys/settings"] {
+            let id = tree.actions.iter().find(|(_, a)| matches!(a, Act::Go(s) if s == to)).map(|(id, _)| *id).unwrap_or_else(|| panic!("没有去 {to} 的"));
+            assert!(hits.iter().any(|h| h.id == id), "{to} 点得到");
+        }
+        if let Some(dir) = &out {
+            q.save_png(&format!("{dir}/home-two-apps.png")).unwrap();
+        }
+        qui::theme::set(qui::theme::Theme::DEFAULT);
     }
 
     /// 画布的框（ADR 0058）：家的坐标里留一个框，app 交的那块贴进去，点它照样是说话键；

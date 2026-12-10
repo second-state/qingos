@@ -38,7 +38,7 @@ impl LayoutRef {
 /// - `slot = 1` 第几个槽（从 1 数）；`big = true` 画大的；`look` 是画法：card（带框，默认）、plain（裸字，没框）、
 ///   hero（kv 卡：键大字，值在下面）、button（一个大按钮，点了把那张卡弹出来看）；`scale` 字放大几倍（裸字和图）；
 ///   `tint` 底色（主题色的名字、"#rrggbb" 或 "none"，给 card / hero / button）；`color` 字的颜色（plain / hero 的大字、button 的字）；`label` 按钮上的字；
-///   `icon` 图标的名字（hero 和 button 的左边：pill / bell / clock / person / list / image）；`rows` 清单卡最多画几条，多的点开看
+///   `icon` 图标的名字（button 画在左边，hero 画在小标题那一行：pill / bell / clock / person / list / image / home / settings / apps / wifi / shield）；`rows` 清单卡最多画几条，多的点开看
 /// - `text = "……"` 一行静态字（产品自己的话）；`scale` 字放大几倍
 /// - `line = true` 一条细线
 /// - `photo = 1` 第几个槽的图铺满，`over = [...]` 叠在图上，字用亮色：`shade = "bottom"`（默认）是一行叠在下半截，
@@ -84,7 +84,7 @@ pub enum Node {
         icon: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rows: Option<usize>,
-        /// 按钮（`look = "button"`）点了去 app 的一页，不弹卡：`go = "wardmend/scan"`（app 名/页的地址）。
+        /// 点了去 app 的一页：`go = "wardmend/scan"`（app 名/页的地址）。按钮（`look = "button"`）写了不弹卡；hero 写了才能点。
         #[serde(default, skip_serializing_if = "Option::is_none")]
         go: Option<String>,
         #[serde(default = "one", skip_serializing_if = "is_one")]
@@ -230,6 +230,8 @@ pub enum SysBlock {
     DateFull,
     /// 跑着的整屏 app，一格一个，有封面画封面（ADR 0033）。只在家只列整屏 app 时画（`[screen] home = "full"`）。
     Full,
+    /// 设置的入口：齿轮和「设置」，点了进系统设置。字跟着系统的语言。唯一能点的系统块（ADR 0008 的补）。
+    Settings,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -297,7 +299,7 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date / date-full / full）");
+                    bail!("没有系统块 {name}（只有 clock / date / date-full / full / settings）");
                 }
             } else if s.is_empty() {
                 bail!("槽不能空");
@@ -698,6 +700,7 @@ fn sys_block(name: &str) -> Option<SysBlock> {
         "date" => Some(SysBlock::Date),
         "date-full" => Some(SysBlock::DateFull),
         "full" => Some(SysBlock::Full),
+        "settings" => Some(SysBlock::Settings),
         _ => None,
     }
 }

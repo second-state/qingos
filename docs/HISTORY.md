@@ -2201,3 +2201,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 没做：`wifi_pin`（改连指定的热点）、国家码。写在 ADR 的「以后」。
 - 坑：probe-test 用到 qapp 的新函数（qingos-sdk 的 `claude/wifi-scan`，b03f476）。SDK 合进去、`Cargo.lock` 钉到新提交以前，
   `cargo test --workspace` 要 `--config` 指到本地的 SDK。
+
+## 2026-12-10 系统块 sys:settings：家上放一个设置的入口
+
+- 起因：wardmend-box 的家要放两个 app，加一个设置的入口（dragon 定的）。版面的 `label` 只有一种语言，`look = "button"` 又必须绑一张 app 的卡。
+- 改：qcore 的 `SysBlock` 加 `Settings`，版面写 `sys:settings`。四种画法都画齿轮和「设置」（英文 Settings），点了去 `sys/settings`。button 画法照样认 `label`、`icon`、`go`。ADR 0008 补了一句：它是唯一能点的系统块。
+- 验：`settings_block_goes_to_settings`：四种画法、中英文都画出字，家上只有这一个进设置的动作，点得到。截图看过（`QING_SHOTS`）。
+
+## 2026-12-10 hero 格子能点、图标在小标题那一行，加盾牌图标
+
+- 起因：wardmend-box 的家放两个 app 的格子（画好的样子：图标和 app 名一行，下面大字状态），点了进 app。hero 以前不能点，图标占整列的左边，半屏宽放不下。
+- 改：hero 认 `go`，点了去那一页；写了 `icon` 的，图标（淡主题色的圆底）和小标题排一行，小标题和下面几行跟着 `scale` 放大。qui 加 `Glyph::Shield`（盾牌带勾），版面的名字是 `shield`。别的产品没有用 hero 的，不受影响。
+- 验：`hero_tiles_go_to_their_apps`：两个格子和设置都点得到，截图和画好的样子对过（`QING_SHOTS`）。

@@ -63,6 +63,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   补好以前：走网线、USB 声卡、没屏。参考机型是 `musepi`。引导链先用厂商的。
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
   orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型；产品和实现都由 claude.ai 的会话「儿童AI对话学习硬件」在做）。
+  wardmend-box（`~/workspace/wardmend-box`）也用它：探本网段（ADR 0064）；看附近的 Wi‑Fi、测网速（ADR 0078，12-10 QEMU 里验过，没上板）。
   orakimini 的远端是私有仓库 longzhi/orakimini，vibestudy 还没有远端；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
   app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。

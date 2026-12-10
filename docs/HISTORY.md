@@ -2186,3 +2186,18 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：配了 Wi‑Fi 的，每块板子都等网卡出来（最多 10 秒，出来了马上往下走）。以前只有 UNO Q（等 modem，最多 30 秒）等。
 - 验：`cargo test -p qnet` 过；Docker 里出 riscv64 的镜像编得过。真机上开机要等下次装镜像时看。
 - 顺带验了：按住 Long Mini 最上面的键上电，进出厂系统（ADR 0059 第 5 条要验的那一项）。
+
+## 2026-12-10 探本网段的 app 也能看附近的 Wi‑Fi、测本机网速（ADR 0078）
+
+- 起因：wardmend-box 要加第二个 app，Wi‑Fi 体检（照 VibeScope 5G）。ADR 0064 的函数看不到 Wi‑Fi，`tcp_exchange` 测不了速。
+- 四个宿主函数：`wifi_scan`、`wifi_link`、`wifi_survey`、`lan_speed`。开关还是 `lan_probe`，不加清单的键（dragon 定）。
+  扫描的事件带信息元素原样，运行时不解。测速照 VibeScope 的 `wifi_test_server.py` 的协议，字节在运行时数。
+- 解 nl80211 回复的代码挪到 `qnet::nl80211`：所有平台都编，Mac 上能测。编号对过主线 7.3 的头文件。
+- 设置页那一行改成「探本网段的设备和端口，看附近的 Wi‑Fi」。
+- 验：`cargo test`（qnet 的 Linux 测试在 Docker 里跑）。QEMU 里两个脚本都过：
+  - 新的 `image/wifi-scan-test.sh`：hostapd 当热点，扫得到 qing-test（2412 MHz，信息元素里有名字），`wifi_link` 说连着它，只要 5 GHz 时没有它。
+  - `image/probe-test.sh` 加了测速：对 Mac 上真的 `wifi_test_server.py`（`SPEED_SERVER=`）和脚本里的小服务，下行、上行、40 个包的延迟都对。
+- 模拟网卡的 survey 只给一个信道，`active_ms` 是 0。真网卡给什么，要在 Long Mini 上看。
+- 没做：`wifi_pin`（改连指定的热点）、国家码。写在 ADR 的「以后」。
+- 坑：probe-test 用到 qapp 的新函数（qingos-sdk 的 `claude/wifi-scan`，b03f476）。SDK 合进去、`Cargo.lock` 钉到新提交以前，
+  `cargo test --workspace` 要 `--config` 指到本地的 SDK。

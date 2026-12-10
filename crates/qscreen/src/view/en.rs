@@ -264,6 +264,8 @@ fn english(s: &str) -> Option<&'static str> {
         "图看不了" => "Cannot show the picture",
         "还没有内容" => "Nothing yet",
         "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。" => "Tap to join Wi‑Fi. Local things still work.",
+        "Wi‑Fi 要网页登录" => "Wi‑Fi needs a web sign-in",
+        "这台设备还不能在网页上登录。换一个 Wi‑Fi，或者连手机热点。" => "This device cannot sign in on a web page yet. Use another Wi‑Fi or a phone hotspot.",
         "模型用不了" => "Model unavailable",
         "没有 key。点这里去填。" => "No key. Tap to add one.",
         "本地的事照常。" => "Local things still work.",

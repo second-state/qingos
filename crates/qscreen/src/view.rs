@@ -2283,6 +2283,13 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
             content.push(banner(Glyph::Wifi, red(), tr("没有网络"), tr("点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。")).id(b.id(Act::WifiOpen)));
             content.push(El::Space(0.0, 18.0));
         }
+    } else if v.wifi.login {
+        if full {
+            hints.push(tr("Wi‑Fi 要网页登录").into());
+        } else {
+            content.push(banner(Glyph::Wifi, red(), tr("Wi‑Fi 要网页登录"), tr("这台设备还不能在网页上登录。换一个 Wi‑Fi，或者连手机热点。")).id(b.id(Act::WifiOpen)));
+            content.push(El::Space(0.0, 18.0));
+        }
     }
     if v.dev && full {
         hints.push(tr("开发者模式").into());
@@ -2445,6 +2452,8 @@ fn design_home(v: &View, b: &mut B, clock: &str) -> El {
     }
     if v.offline {
         notes.push(tr("没有网络").into());
+    } else if v.wifi.login {
+        notes.push(tr("Wi‑Fi 要网页登录").into());
     }
     if v.no_model {
         notes.push(tr("模型用不了").into());
@@ -3758,6 +3767,7 @@ fn settings_index(v: &View, b: &mut B, d: &PageData, status: El, landscape: bool
             Some(accent()),
             "Wi‑Fi",
             Some(match &v.wifi.current {
+                Some((ssid, _)) if v.wifi.login => pick(format!("{ssid} 要网页登录"), format!("{ssid} needs a web sign-in")),
                 Some((ssid, _)) => pick(format!("连着 {ssid}"), format!("Connected to {ssid}")),
                 None if v.offline => tr("没有网络").into(),
                 None => tr("没连 Wi‑Fi").into(),
@@ -7986,6 +7996,7 @@ col = [
             busy: None,
             note: String::new(),
             note_ok: false,
+            login: false,
         };
         cases.push(("settings-wifi", v.clone()));
         cases.push(("settings-wifi-portrait", v.clone()));
@@ -8128,6 +8139,35 @@ col = [
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+    }
+
+    /// 连着的 Wi‑Fi 要网页登录：家上挂横条，点了去 Wi‑Fi 页；设置里那行也这么写。断了网就只说没有网络。
+    #[test]
+    fn login_wifi_has_a_banner() {
+        let _theme = theme_lock();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        v.wifi.login = true;
+        let text = |v: &View| {
+            let mut t = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut t);
+            t
+        };
+        let home = text(&v);
+        assert!(home.contains("Wi‑Fi 要网页登录") && home.contains("连手机热点"), "{home}");
+        act(&mut v, Act::WifiOpen, &Bus::new(), None);
+        assert_eq!((v.tab, v.page), (Tab::Settings, Page::Wifi));
+        v.page = Page::Index;
+        assert!(text(&v).contains("Hotel 要网页登录"), "{}", text(&v));
+        v.tab = Tab::Home;
+        v.offline = true;
+        let home = text(&v);
+        assert!(home.contains("没有网络") && !home.contains("网页登录"), "{home}");
+        v.lang = "en".into();
+        v.offline = false;
+        assert!(text(&v).contains("Wi‑Fi needs a web sign-in"), "{}", text(&v));
     }
 
     /// 树上所有的字，连成一串。

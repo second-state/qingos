@@ -73,6 +73,7 @@ pub(super) fn index(v: &View, b: &mut B, d: &PageData) -> El {
                 Page::Wifi,
                 "Wi‑Fi".into(),
                 match &v.wifi.current {
+                    Some((ssid, _)) if v.wifi.login => pick(format!("「{ssid}」要网页登录"), format!("{ssid} needs a web sign-in")),
                     Some((ssid, _)) => pick(format!("连着「{ssid}」"), format!("Connected to {ssid}")),
                     None if v.offline => tr("没有网络").into(),
                     None => tr("没连 Wi‑Fi").into(),

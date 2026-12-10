@@ -100,6 +100,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
+**登录页 Wi‑Fi**（12-10）：联上网后检测，是的话家上挂横条（`qnet::portal`，`image/portal-test.sh`）。设备上登录还没做：dragon 要在设备上直接登，不经手机。
+定了自己写一个浏览器（ADR 0079，12-10）：JS 引擎、排版、DOM 树的接口都自己写，仓库在 longzhi 下，名字没定，还没开工。调研在 docs/research/browser-2026-12-10.md。
+
 **命令行程序**（ADR 0072，12-06）：工具盘、开发盘、kindlepw1 的第一段引导都是 Toybox 0.8.15 加 mksh R59c，不用 busybox（许可证）。
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
 

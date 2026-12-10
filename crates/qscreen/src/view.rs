@@ -1113,6 +1113,9 @@ fn market_tab(v: &View, next: bool) -> Option<Act> {
     (to != at).then(|| Act::Market(Some(tabs[to].clone())))
 }
 
+/// 机身上的回去键按住多久算「回家」。
+pub(crate) const BACK_HOLD: std::time::Duration = std::time::Duration::from_millis(800);
+
 /// 屏上看得到的按钮，按出现的先后。十字键在这里面选（ADR 0031）。
 fn focusable<'a>(hits: &[qui::Hit], actions: &'a [(u32, Act)]) -> Vec<&'a (u32, Act)> {
     actions.iter().filter(|(id, _)| hits.iter().any(|h| h.id == *id)).collect()
@@ -1151,6 +1154,10 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             // 屏在「最近」那页（人刚说过话）时，B 先回项目页，不往回走。
             projects::back(v);
             return None;
+        } else if v.fore.is_some() && v.tab == Tab::Home {
+            // app 的页上：和页头的「回」一样，回上一层，最外面那层回家。
+            v.focus = None;
+            return Some((u32::MAX, Act::Back));
         } else {
             v.tab = Tab::Home;
             v.home_top = 0;
@@ -6260,6 +6267,12 @@ mod tests {
         let mut t = qui::theme::Theme::DEFAULT;
         assert!(!t.put("bar", "0.5") && !t.put("bar", "4"), "bar 只认 1 到 3");
         qui::theme::set(qui::theme::Theme::DEFAULT);
+        // 机身上有回去键的（Long Mini）：页头不画回家；按回去键是「回」，和页头的一样。
+        v.back_key = true;
+        let tree = build(&v, "15:10", "", &PageData::default(), Form::Desk, 0, true);
+        assert!(!tree.actions.iter().any(|(_, a)| matches!(a, Act::Home)), "有回去键：页头没有回家");
+        assert!(tree.actions.iter().any(|(_, a)| matches!(a, Act::Back)), "页头的回还在");
+        assert!(matches!(nav(&mut v, crate::input::KEY_B, &[], &[]), Some((_, Act::Back))), "回去键在 app 的页上是回");
     }
 
     /// 任务表（ADR 0067）：阶段、计数、一行一项。没人碰时跟着正在做的那一行；人拖了照人的。

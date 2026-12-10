@@ -43,7 +43,7 @@ body        = false               # 要不要身体：给机器人发「做什�
 lan         = false               # 要不要和局域网里别的设备上同名的 app 互相广播（docs/adr/0029）
 listen      = 0                   # 在局域网上等别人连进来的端口，1024 以上，一个 app 一个。0 是不等（docs/adr/0035），装的时候人看得到
 mdns        = ""                  # 系统替你回的 mDNS 服务，比如 "_vibebuddy-vibeplay._tcp"，端口就是 listen。要先写 listen
-lan_probe   = false               # 要不要探本网段的设备和端口（docs/adr/0064）。只有镜像里带的 app 能写，集市和后装的都不收
+lan_probe   = false               # 要不要探本网段的设备和端口、看附近的 Wi‑Fi、测本机网速（docs/adr/0064、0078）。只有镜像里带的 app 能写，集市和后装的都不收
 rate_hz     = 0                   # 要系统按固定频率调你（docs/adr/0021），最多 200。0 是不调
 screen      = ""                  # 写 "full" 是整屏页：一整块屏的画面，没有系统栏，要配 rate_hz = 60（docs/adr/0030）
 frame       = ""                  # 整屏页交哪种画面：不写是 240×160、256 色；"640x480" 是真彩，系统不放大（docs/adr/0036）
@@ -73,7 +73,9 @@ pushes_per_hour = 6               # 主动推卡的上限，超了系统只画�
 # photo（第一个槽的图铺满，其余叠在图下半截）；或者自己写一棵树，节点是：row = [...]（一行，竖屏退成一列）、col = [...]（一列）、
 # slot = 2（第几个槽，从 1 数；big = true 画大的）、photo = 1 加 over = [...]（图铺满，over 叠在下半截）、rest = "col" / "row"（还没摆的槽）。
 # 槽还能写画法：look = "plain"（裸字，没框）、"hero"（kv 卡键大字）、"button"（大按钮，点了弹出那张卡，label 是按钮上的字）；
-# scale 字放大几倍；tint 底色（主题色名字或 "#rrggbb"）。text = "……" 是一行静态字，line = true 是一条线。系统块多一个 sys:date-full（2026年10月11日 星期日）。
+# go = "app/页" 是点了去那一页（button、hero 都认）；icon = "shield" 这样的图标名，hero 画在小标题那一行；
+# scale 字放大几倍；tint 底色（主题色名字或 "#rrggbb"）。text = "……" 是一行静态字，line = true 是一条线。系统块多一个 sys:date-full（2026年10月11日 星期日）
+# 和 sys:settings（齿轮和「设置」，点了进系统设置；look = "button" 时是一个大按钮）。
 # 节点的 w 是在一行里占几分，默认 1。字号的基数、间距、字体归系统，这里只能按倍数放大。
 # 农历不是系统块：要的 app 用 `qapp::lunar` 算，自己钉一张卡。
 # 设置里存的版面优先；再是镜像 qing.toml 的 [screen.layout]；再是第一个带 [layout] 的 app 的。槽都空着时退回通用家。
@@ -524,6 +526,7 @@ qapp::main!(|app| {
 | `record_start(tag)` / `record_stop(id, send)` | 录一段话，录完给你一个 `Event::Recorded { tag, result }`。清单要了 `mic`、人点了你的按钮才通 |
 | `call_start(url, token, who)` / `call_send(id, text)` / `call_stop(id)` / `call_listen(url, token)` | 打电话、等来电，事件是 `Event::Call { id, state }`。清单要了 `call`；开始打要人点你的按钮 |
 | `net_info()` / `arp_table()` / `udp_exchange(to, data, wait_ms, tag)` / `tcp_probe(to, timeout_ms, tag)` / `tcp_exchange(to, tls, steps, timeout_ms, tag)` / `http_start_lan(…)` | 探本网段：本网段是什么、ARP 表、收发 UDP、看端口开没开、连上收发几步。只连本网段的私有地址。事件是 `Event::Probe { id, tag, op, result }`。清单要了 `lan_probe`（docs/adr/0064） |
+| `wifi_scan(bands, tag)` / `wifi_link()` / `wifi_survey()` / `lan_speed(to, mode, secs, tag)` | 看附近的 Wi‑Fi：扫一遍（事件里每个热点带信息元素原样）、设备自己连着哪台、每个信道多忙。测设备到本网段测速服务的下行、上行、延迟。扫描和测速的事件也是 `Event::Probe`。清单要了 `lan_probe`（docs/adr/0078） |
 | `push(card)` | 主动给人看一张卡。系统按节奏放；常驻的 `card.pinned()` |
 | `log(text)` | 一行日志，前面带你的名字 |
 | `watch(&json)` | 交一份现况（最长 16 KB）。系统只留最新的一份，控制台 `GET /api/watch?app=<名字>` 原样给人看。控制回路一秒交几次，调参的时候对着看 |
@@ -594,7 +597,7 @@ qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清�
 方法名和 MCP 一样（`tools/list`、`tools/call`、`qing/check`、`notifications/qing/event`）。
 导入在 `qing` 模块里：`log`、`push`、`sound`、`sound_stop`、`asset_read`、`data_read`、`data_write`、`data_list`、`data_delete`、`now`、`tz_offset`、`http`、`http_start`、
 `setting`、`location`、`name`、`after`、`record_start`、`record_stop`、`call_start`、`call_send`、`call_stop`、`call_listen`、
-`mcu_send`、`mcu_recv`、`body_task`、`body_target`、`body_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`、`net_info`、`arp_table`、`udp_exchange`、`tcp_probe`、`tcp_exchange`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
+`mcu_send`、`mcu_recv`、`body_task`、`body_target`、`body_recv`、`lan_send`、`lan_recv`、`conn_send`、`conn_close`、`mdns_set`、`random`、`call_person`、`net_info`、`arp_table`、`udp_exchange`、`tcp_probe`、`tcp_exchange`、`wifi_scan`、`wifi_link`、`wifi_survey`、`lan_speed`，签名见 qingos-sdk 的 `qapp/src/lib.rs` 和 `docs/ABI.md`。
 整屏页的几个在同一个模块里：`frame(pixels, palette) -> i32`、`frame565(pixels) -> i32`（清单写了 `frame = "640x480"`）、`buttons() -> u32`、`tone(channel, hz, ms, volume) -> i32`、`tone_wav(ptr, len) -> i32`，
 签名和位图见 `crates/qmcp/src/full.rs`。请求是运行时用 `qing_alloc` 放进去的，`qing_call` 用完自己释放。
 异步联网的结果和定时一样，走 `notifications/qing/event`（`{kind: "http", id, tag, status, headers, body_b64}` 或 `{…, error}`）。

@@ -2187,6 +2187,33 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：`cargo test -p qnet` 过；Docker 里出 riscv64 的镜像编得过。真机上开机要等下次装镜像时看。
 - 顺带验了：按住 Long Mini 最上面的键上电，进出厂系统（ADR 0059 第 5 条要验的那一项）。
 
+## 2026-12-10 探本网段的 app 也能看附近的 Wi‑Fi、测本机网速（ADR 0078）
+
+- 起因：wardmend-box 要加第二个 app，Wi‑Fi 体检（照 VibeScope 5G）。ADR 0064 的函数看不到 Wi‑Fi，`tcp_exchange` 测不了速。
+- 四个宿主函数：`wifi_scan`、`wifi_link`、`wifi_survey`、`lan_speed`。开关还是 `lan_probe`，不加清单的键（dragon 定）。
+  扫描的事件带信息元素原样，运行时不解。测速照 VibeScope 的 `wifi_test_server.py` 的协议，字节在运行时数。
+- 解 nl80211 回复的代码挪到 `qnet::nl80211`：所有平台都编，Mac 上能测。编号对过主线 7.3 的头文件。
+- 设置页那一行改成「探本网段的设备和端口，看附近的 Wi‑Fi」。
+- 验：`cargo test`（qnet 的 Linux 测试在 Docker 里跑）。QEMU 里两个脚本都过：
+  - 新的 `image/wifi-scan-test.sh`：hostapd 当热点，扫得到 qing-test（2412 MHz，信息元素里有名字），`wifi_link` 说连着它，只要 5 GHz 时没有它。
+  - `image/probe-test.sh` 加了测速：对 Mac 上真的 `wifi_test_server.py`（`SPEED_SERVER=`）和脚本里的小服务，下行、上行、40 个包的延迟都对。
+- 模拟网卡的 survey 只给一个信道，`active_ms` 是 0。真网卡给什么，要在 Long Mini 上看。
+- 没做：`wifi_pin`（改连指定的热点）、国家码。写在 ADR 的「以后」。
+- 坑：probe-test 用到 qapp 的新函数（qingos-sdk 的 `claude/wifi-scan`，b03f476）。SDK 合进去、`Cargo.lock` 钉到新提交以前，
+  `cargo test --workspace` 要 `--config` 指到本地的 SDK。
+
+## 2026-12-10 系统块 sys:settings：家上放一个设置的入口
+
+- 起因：wardmend-box 的家要放两个 app，加一个设置的入口（dragon 定的）。版面的 `label` 只有一种语言，`look = "button"` 又必须绑一张 app 的卡。
+- 改：qcore 的 `SysBlock` 加 `Settings`，版面写 `sys:settings`。四种画法都画齿轮和「设置」（英文 Settings），点了去 `sys/settings`。button 画法照样认 `label`、`icon`、`go`。ADR 0008 补了一句：它是唯一能点的系统块。
+- 验：`settings_block_goes_to_settings`：四种画法、中英文都画出字，家上只有这一个进设置的动作，点得到。截图看过（`QING_SHOTS`）。
+
+## 2026-12-10 hero 格子能点、图标在小标题那一行，加盾牌图标
+
+- 起因：wardmend-box 的家放两个 app 的格子（画好的样子：图标和 app 名一行，下面大字状态），点了进 app。hero 以前不能点，图标占整列的左边，半屏宽放不下。
+- 改：hero 认 `go`，点了去那一页；写了 `icon` 的，图标（淡主题色的圆底）和小标题排一行，小标题和下面几行跟着 `scale` 放大。qui 加 `Glyph::Shield`（盾牌带勾），版面的名字是 `shield`。别的产品没有用 hero 的，不受影响。
+- 验：`hero_tiles_go_to_their_apps`：两个格子和设置都点得到，截图和画好的样子对过（`QING_SHOTS`）。
+
 ## 2026-12-10 有屏的不开配网热点
 
 - 起因：同事的 Long Mini（wardmend-box 1.0.5）没配过 Wi‑Fi，屏上 Wi‑Fi 页扫描报 Not supported (os error 95)。配网热点占着网卡（AP 模式扫不了），没配过 Wi‑Fi 的热点一直开着；屏上也没写热点的名字和口令。

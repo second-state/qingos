@@ -300,6 +300,136 @@ async fn read_some(io: &mut Box<dyn Io>, max: usize, end: tokio::time::Instant) 
     (got, false)
 }
 
+/// 测速最多几秒（ADR 0078）。
+pub const MAX_SPEED_SECS: u64 = 10;
+/// 测延迟发几个包、隔多久。
+pub const ECHO_COUNT: usize = 40;
+const ECHO_GAP: Duration = Duration::from_millis(20);
+/// 最后一个包发出以后，再等多久回包。
+const ECHO_TAIL: Duration = Duration::from_secs(1);
+
+/// 同一时刻只测一次：两次一起测，量出来的都不对。
+fn speed_lock() -> std::result::Result<tokio::sync::MutexGuard<'static, ()>, tokio::sync::TryLockError> {
+    static LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    LOCK.try_lock()
+}
+
+const SPEED_BUSY: &str = "上一次测速还没完";
+
+/// 测下行：连上测速服务，发 `DOWN 秒数`，它连着发这么多秒。数收到的字节，从第一个字节到最后一个字节记时间。
+/// 回（字节数，毫秒）。对方多发也只收到 `secs` 加 5 秒为止。
+pub async fn speed_down(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
+    let _one = speed_lock().map_err(|_| anyhow!(SPEED_BUSY))?;
+    let end = tokio::time::Instant::now() + Duration::from_secs(secs + 5);
+    pace().await;
+    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("连不上：超时"))??;
+    tcp.write_all(format!("DOWN {secs}\n").as_bytes()).await?;
+    let mut buf = vec![0u8; MAX_BYTES];
+    let (mut bytes, mut first, mut last) = (0u64, None, None);
+    loop {
+        match tokio::time::timeout_at(end, tcp.read(&mut buf)).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => break,
+            Ok(Ok(n)) => {
+                let now = Instant::now();
+                first.get_or_insert(now);
+                last = Some(now);
+                bytes += n as u64;
+            }
+        }
+    }
+    match (first, last) {
+        (Some(f), Some(l)) => Ok((bytes, l.duration_since(f).as_millis() as u64)),
+        _ => bail!("对方一个字节都没发"),
+    }
+}
+
+/// 测上行：发 `UP 秒数`，连着发这么多秒，关掉发的一头。测速服务回 `RESULT 字节数 毫秒`：它那边收到的才算数。
+pub async fn speed_up(to: SocketAddrV4, secs: u64) -> Result<(u64, u64)> {
+    let _one = speed_lock().map_err(|_| anyhow!(SPEED_BUSY))?;
+    let end = tokio::time::Instant::now() + Duration::from_secs(secs + 15);
+    pace().await;
+    let mut tcp = tokio::time::timeout_at(end, tokio::net::TcpStream::connect(to)).await.map_err(|_| anyhow!("连不上：超时"))??;
+    tcp.write_all(format!("UP {secs}\n").as_bytes()).await?;
+    let chunk = vec![0u8; MAX_BYTES];
+    let stop = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < stop {
+        match tokio::time::timeout_at(stop, tcp.write_all(&chunk)).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => bail!("发着断了：{e}"),
+            Err(_) => break,
+        }
+    }
+    tcp.shutdown().await?;
+    let text = String::from_utf8_lossy(&read_line(&mut tcp, end).await).to_string();
+    let f: Vec<&str> = text.split_whitespace().collect();
+    match (f.first(), f.get(1).and_then(|b| b.parse().ok()), f.get(2).and_then(|m| m.parse().ok())) {
+        (Some(&"RESULT"), Some(b), Some(m)) => Ok((b, m)),
+        _ => bail!("对方没回 RESULT"),
+    }
+}
+
+/// 读到换行、对方关、或者到 `end`。
+async fn read_line(tcp: &mut tokio::net::TcpStream, end: tokio::time::Instant) -> Vec<u8> {
+    let mut line = Vec::new();
+    let mut buf = [0u8; 256];
+    while !line.contains(&b'\n') && line.len() < 1024 {
+        match tokio::time::timeout_at(end, tcp.read(&mut buf)).await {
+            Ok(Ok(n)) if n > 0 => line.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    line
+}
+
+/// 测延迟：往回显服务发 [`ECHO_COUNT`] 个 UDP 包，隔 20 毫秒一个。回每个包的来回毫秒，没回的是 None。
+/// 包里是「qing」、序号、这一次的记号（取自时钟）：认得出是哪一个，上一次迟到的包不算。
+pub async fn udp_echo(to: SocketAddrV4) -> Result<Vec<Option<f64>>> {
+    let _one = speed_lock().map_err(|_| anyhow!(SPEED_BUSY))?;
+    let sock = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await?;
+    sock.connect(to).await?;
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().subsec_nanos().to_be_bytes();
+    let packet = |i: usize| -> Vec<u8> { [&b"qing"[..], &(i as u32).to_be_bytes(), &nonce].concat() };
+    let mut sent: Vec<Option<Instant>> = vec![None; ECHO_COUNT];
+    let mut rtt: Vec<Option<f64>> = vec![None; ECHO_COUNT];
+    let mut buf = [0u8; 2048];
+    let start = tokio::time::Instant::now();
+    let mut next = 0;
+    let end = start + ECHO_GAP * ECHO_COUNT as u32 + ECHO_TAIL;
+    loop {
+        let send_at = start + ECHO_GAP * next as u32;
+        let until = if next < ECHO_COUNT { send_at } else { end };
+        tokio::select! {
+            _ = tokio::time::sleep_until(until) => {
+                if next >= ECHO_COUNT {
+                    break;
+                }
+                pace().await;
+                sent[next] = Some(Instant::now());
+                // 一个包发不出去（ARP 还没回）算丢了，接着发。
+                let _ = sock.send(&packet(next)).await;
+                next += 1;
+            }
+            r = sock.recv(&mut buf) => {
+                let Ok(n) = r else { continue };
+                let b = &buf[..n];
+                if n < 12 || &b[..4] != b"qing" || b[8..12] != nonce {
+                    continue;
+                }
+                let i = u32::from_be_bytes([b[4], b[5], b[6], b[7]]) as usize;
+                if let (Some(Some(t)), Some(slot)) = (sent.get(i), rtt.get_mut(i)) {
+                    if slot.is_none() {
+                        *slot = Some((t.elapsed().as_secs_f64() * 10000.0).round() / 10.0);
+                    }
+                }
+                if next >= ECHO_COUNT && rtt.iter().zip(&sent).all(|(r, s)| r.is_some() || s.is_none()) {
+                    break;
+                }
+            }
+        }
+    }
+    Ok(rtt)
+}
+
 /// 不验证书的 TLS：只为读对方的证书和版本。
 fn any_cert() -> Arc<tokio_rustls::rustls::ClientConfig> {
     use tokio_rustls::rustls;
@@ -473,6 +603,66 @@ mod tests {
         assert_eq!(st, vec![TcpState::Open, TcpState::Refused]);
         let ex = tcp_exchange(at([127, 0, 0, 1], port), false, &[(vec![], 64), (b"ping".to_vec(), 64)], Duration::from_secs(3)).await.unwrap();
         assert_eq!(ex.reads, vec![b"SSH-2.0-test\r\n".to_vec(), b"ping".to_vec()]);
+    }
+
+    /// 照 wifi_test_server.py 的协议起一个假的测速服务：DOWN 连发、UP 收完回 RESULT、UDP 回显（偶数号的包不回）。
+    /// 测速同一时刻只许一个，所以三样在一个测试里按顺序测。
+    #[tokio::test]
+    async fn speed_against_a_fake_test_server() {
+        let tcp = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = tcp.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = tcp.accept().await {
+                tokio::spawn(async move {
+                    let mut line = Vec::new();
+                    let mut b = [0u8; 1];
+                    while s.read(&mut b).await.unwrap_or(0) == 1 && b[0] != b'\n' {
+                        line.push(b[0]);
+                    }
+                    let line = String::from_utf8(line).unwrap();
+                    let secs: f64 = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+                    if line.starts_with("DOWN") {
+                        let end = Instant::now() + Duration::from_secs_f64(secs);
+                        while Instant::now() < end {
+                            if s.write_all(&[0u8; 65536]).await.is_err() {
+                                return;
+                            }
+                        }
+                    } else {
+                        let (mut total, t0) = (0u64, Instant::now());
+                        let mut buf = vec![0u8; 65536];
+                        while let Ok(n) = s.read(&mut buf).await {
+                            if n == 0 {
+                                break;
+                            }
+                            total += n as u64;
+                        }
+                        let _ = s.write_all(format!("RESULT {total} {}\n", t0.elapsed().as_millis()).as_bytes()).await;
+                    }
+                });
+            }
+        });
+        let to = at([127, 0, 0, 1], port);
+        let (bytes, ms) = speed_down(to, 1).await.unwrap();
+        assert!(bytes > 65536 && (500..3000).contains(&ms), "{bytes} 字节 {ms} 毫秒");
+        let (bytes, ms) = speed_up(to, 1).await.unwrap();
+        assert!(bytes > 65536 && (500..3000).contains(&ms), "{bytes} 字节 {ms} 毫秒");
+
+        let echo = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let uport = echo.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let mut b = [0u8; 64];
+            while let Ok((n, from)) = echo.recv_from(&mut b).await {
+                if n >= 8 && b[7] % 2 == 1 {
+                    let _ = echo.send_to(&b[..n], from).await;
+                }
+            }
+        });
+        let rtt = udp_echo(at([127, 0, 0, 1], uport)).await.unwrap();
+        assert_eq!(rtt.len(), ECHO_COUNT);
+        assert!(rtt.iter().enumerate().all(|(i, r)| r.is_some() == (i % 2 == 1)), "{rtt:?}");
+        assert!(rtt[1].unwrap() < 100.0, "{rtt:?}");
+        assert!(speed_down(at([127, 0, 0, 1], std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()), 1).await.is_err(), "关着的端口");
     }
 
     #[tokio::test]

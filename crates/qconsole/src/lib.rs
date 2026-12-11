@@ -57,6 +57,8 @@ pub struct Deps {
     pub screen: Option<Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>>,
     /// 替人点屏（x, y, 长按）。也只在开发者模式下给（/api/touch）。
     pub touch: Option<Arc<dyn Fn(i32, i32, bool) -> bool + Send + Sync>>,
+    /// 替人在屏上开着的键盘里打字，再按「完成」。也只在开发者模式下给（/api/type）。
+    pub type_text: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 替人开一个整屏 app（名字）。也只在开发者模式下给（/api/full）。
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 替合盖开关报一下（合上是 true）。也只在开发者模式下给（/api/lid）。
@@ -491,6 +493,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let (x, y, hold) = (body["x"].as_i64().unwrap_or(-1) as i32, body["y"].as_i64().unwrap_or(-1) as i32, body["hold"].as_bool().unwrap_or(false));
             let ok = match inner.deps.touch.clone() {
                 Some(f) if x >= 0 && y >= 0 => tokio::task::spawn_blocking(move || f(x, y, hold)).await.unwrap_or(false),
+                _ => false,
+            };
+            Response::json(json!({"ok": ok})).write(&mut sock).await
+        }
+        ("POST", "/api/type") => {
+            // 开发者替人在屏上的键盘里打字、按「完成」：{"text":"…"}。QEMU 的验收脚本用它填表（ADR 0079 的网页登录）。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let ok = match (inner.deps.type_text.clone(), body["text"].as_str()) {
+                (Some(f), Some(text)) => f(text),
                 _ => false,
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await

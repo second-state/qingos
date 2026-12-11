@@ -22,6 +22,8 @@ mod appcmd;
 mod market;
 mod otacmd;
 mod shell;
+#[cfg(feature = "screen")]
+mod web;
 mod wifi;
 
 struct Args {
@@ -670,6 +672,16 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            type_text: {
+                #[cfg(feature = "screen")]
+                {
+                    face.as_ref().map(|_| Arc::new(qscreen::type_text) as Arc<dyn Fn(&str) -> bool + Send + Sync>)
+                }
+                #[cfg(not(feature = "screen"))]
+                {
+                    None
+                }
+            },
             full: open_full,
             lid: {
                 #[cfg(feature = "screen")]
@@ -802,6 +814,7 @@ async fn main() -> Result<()> {
             },
             model: Some(model.clone()),
             agents: cfg.agents.clone(),
+            web: web::requests(&cfg, f.web_handle()),
             wifi: {
                 let h = f.wifi_handle();
                 let rt = tokio::runtime::Handle::current();
@@ -1145,7 +1158,11 @@ fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
                         ),
                         Err(e) => println!("{DIM}对时失败：{e}{RESET}"),
                     }
-                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                    // 一小时对一次。网页登录成了也马上对一次：登录以前对不上。
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_secs(3600)) => {}
+                        _ = CLOCK_KICK.notified() => {}
+                    }
                 }
             });
         });
@@ -1162,15 +1179,33 @@ static PORTAL_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// 第几次联网、断网。检测回来时网已经换过，结果作废。
 static LOGIN_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// 这台设备能在网页上登录：带着浏览器进程（ADR 0079）。
+#[cfg_attr(not(feature = "screen"), allow(dead_code))]
+static WEB_CAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 叫对时的那个循环马上再对一次。
+static CLOCK_KICK: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 测一次外网通不通（qnet::portal）。
+async fn portal_check() -> qnet::portal::Check {
+    match PORTAL_URL.get() {
+        Some(url) => qnet::portal::check_at(&[url]).await,
+        None => qnet::portal::check().await,
+    }
+}
+
+/// 在网页上登录成了：摘掉横条，等着网的事现在做（对时、查更新）。
+#[cfg(feature = "screen")]
+fn after_login() {
+    show_login(LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, false, None);
+    CLOCK_KICK.notify_one();
+    UPDATE_KICK.notify_one();
+}
+
 /// 看联上的网要不要先在网页上登录（qnet::portal）。要的话屏上挂横条，Wi‑Fi 页写一句。
 fn check_login() {
     let round = LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     tokio::spawn(async move {
-        let check = match PORTAL_URL.get() {
-            Some(url) => qnet::portal::check_at(&[url]).await,
-            None => qnet::portal::check().await,
-        };
-        match check {
+        match portal_check().await {
             qnet::portal::Check::Open => {
                 println!("{DIM}外网通{RESET}");
                 show_login(round, false, None);
@@ -1199,11 +1234,19 @@ fn show_login(round: u64, login: bool, host: Option<String>) {
                 // 走有线时没有 Wi‑Fi 的名字：只说「这个网」。
                 let name = w.current.as_ref().map(|c| c.0.clone());
                 let host = host.unwrap_or_default();
+                // 带着浏览器（ADR 0079）：说去哪登录。没带：说换一个网。
+                let can = WEB_CAN.load(std::sync::atomic::Ordering::SeqCst);
+                let what = match (en, can) {
+                    (true, true) => "Tap Web sign-in.",
+                    (true, false) => "This device cannot do it yet. Use another Wi‑Fi or a phone hotspot.",
+                    (false, true) => "点「网页登录」。",
+                    (false, false) => "这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。",
+                };
                 w.note = match (en, name) {
-                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
-                    (true, None) => format!("This network needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
-                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
-                    (false, None) => format!("这个网要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
+                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). {what}"),
+                    (true, None) => format!("This network needs a web sign-in ({host}). {what}"),
+                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。{what}"),
+                    (false, None) => format!("这个网要先在网页上登录（{host}）。{what}"),
                 };
                 w.note_ok = false;
             } else if w.login {

@@ -42,6 +42,8 @@ fi
 case "${MACHINE:-}" in */*) MACHINE=$M ;; esac
 case "${PRODUCT:-}" in */*) PRODUCT=$P ;; esac
 image/git-fetch.sh "$M/qing.toml" ${P:+"$P/qing.toml"}
+# 浏览器进程引的 Gloria 也在这边取（私有仓库）。取不到不拦：配置没写 [browser] 的镜像用不到它。
+image/gloria-fetch.sh || echo "   没取到 Gloria：配置写了 [browser] 的镜像编不出来" >&2
 # 路径在容器里和外面一样：worktree 的 .git 是一个指回主仓库的文件，路径不同 git 就不认。
 GITDIR=$(git rev-parse --path-format=absolute --git-common-dir)
 # 真模型（image/build.sh 读）：QING_MODEL_KEY 等四个照环境里的传进容器。QING_LANGUAGE 也一样。`-e 名字` 不带值：key 不出现在命令行上，没设就不传。

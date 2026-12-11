@@ -128,6 +128,8 @@ PKGS="-p qinit -p qaudio"
 # 感知进程（ADR 0066）：配置写了 [sense] 才带 qsense。
 SENSE=$(python3 -c 'import sys, tomllib; print("sense" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
 [ "$SENSE" = True ] && PKGS="$PKGS -p qsense"
+# 浏览器进程（ADR 0079）：配置写了 [browser] 才带 qbrowser。它自己一个工作区，下面单独编。
+BROWSER=$(python3 -c 'import sys, tomllib; print("browser" in tomllib.load(open(sys.argv[1], "rb")))' "$MERGED")
 
 # 交叉编译时可以换个 target 目录（docker 里和开发机不混）。
 TDIR=${CARGO_TARGET_DIR:-target}
@@ -151,6 +153,19 @@ fi
 if [ ${#CARGO_X[@]} -gt 0 ]; then
   cp "$OUT/.Cargo.lock.keep" Cargo.lock && rm -f "$OUT/.Cargo.lock.keep"
   trap - EXIT
+fi
+if [ "$BROWSER" = True ]; then
+  echo "== 浏览器进程（qbrowser）"
+  # 取好的 Gloria 在 image/out/src/gloria（image/gloria-fetch.sh）：依赖指到它，容器里不用连私有仓库。
+  # cargo 会因此改 crates/qbrowser/Cargo.lock，编完换回原来那份。没取就照 Cargo.toml 去 GitHub 拿。
+  BX=()
+  G=$PWD/image/out/src/gloria/crates
+  if [ -d "$G/gloria" ]; then
+    BX=(--config "patch.\"https://github.com/longzhi/gloria\".gloria.path=\"$G/gloria\"" --config "patch.\"https://github.com/longzhi/gloria\".gloria-ref.path=\"$G/gloria-ref\"")
+    cp crates/qbrowser/Cargo.lock "$OUT/.qbrowser.lock.keep"
+  fi
+  cargo build --release --quiet --target "$TARGET" --target-dir "$TDIR" --manifest-path crates/qbrowser/Cargo.toml ${BX[@]+"${BX[@]}"} || { [ ${#BX[@]} -eq 0 ] || cp "$OUT/.qbrowser.lock.keep" crates/qbrowser/Cargo.lock; exit 1; }
+  [ ${#BX[@]} -eq 0 ] || { cp "$OUT/.qbrowser.lock.keep" crates/qbrowser/Cargo.lock && rm -f "$OUT/.qbrowser.lock.keep"; }
 fi
 
 echo "== 根文件系统"
@@ -261,6 +276,7 @@ while read -r a VP_DIR EXT; do
 done <<< "$VP_LIST"
 cp "$TDIR/$TARGET/release/qaudio" "$ROOT/bin/qaudio"
 [ "$SENSE" = True ] && cp "$TDIR/$TARGET/release/qsense" "$ROOT/bin/qsense"
+[ "$BROWSER" = True ] && cp "$TDIR/$TARGET/release/qbrowser" "$ROOT/bin/qbrowser"
 if [ "$MOTION" = true ]; then
   cp "$TDIR/$TARGET/release/qmotion" "$ROOT/bin/qmotion"
   # 机器人配置和它的策略文件（ADR 0052）放在 /etc/robot/。策略文件放在配置旁边，配置里的路径跟着改。

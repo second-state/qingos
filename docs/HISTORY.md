@@ -2266,3 +2266,18 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：qnet 里对本机的假服务验 204、302、200、连不上；屏的 `login_wifi_has_a_banner`；QEMU 里 `image/portal-test.sh`。
 - 没做：在设备上登录。dragon 要在设备上直接登，不经手机。
 - 同一天定了自己写浏览器（ADR 0079）。先查了现成的（docs/research/browser-2026-12-10.md）：没有完整又小的纯 Rust 浏览器。还没开工。
+
+## 2026-12-11 在设备上登录登录页 Wi‑Fi：浏览器进程 qbrowser
+
+- 起因：dragon 要在设备上直接登录酒店那种 Wi‑Fi，不经手机。Gloria（自己写的浏览器，ADR 0079）的引擎和排版能用了。
+- 改：加浏览器进程 `qbrowser`（`crates/qbrowser`，自己一个工作区）。它链接 Gloria，把页画成图；没有网络，网页由运行时替它取。
+  屏上：家的横条、Wi‑Fi 页的「网页登录」开它；页头只写登录页的主机名；点输入框出屏上的键盘。画面走画布，名字 `qing.web`。
+  每取完一页运行时再测一次外网，通了就关页、摘横条、对一次时间。配置写 `[browser]` 才带，`desk`、`longmini` 写了。
+  控制台加 `/api/type`（开发者模式）：替人在屏上的键盘里打字，验收脚本用。
+- 验：`crates/qbrowser` 的 `login.rs`（假网关，开发机）；QEMU 里 `image/weblogin-test.sh`：假网关要房间号、口令、同意、脚本算的口令、cookie 都对才放行。
+- 坑：屏的线程拿着屏的锁调运行时给的函数。函数里再拿这把锁就死锁，屏不动了。现在函数只排队，事在运行时的任务里做。
+  页里的脚本用了引擎没有的全局对象时整段停，按钮退回成默认的提交，把半张表单发出去。靠这条验收抓到 Gloria 缺 `URLSearchParams`，当天补了。
+- 同一天 Gloria 加了 GBK、同源的 iframe、栈保护，`qbrowser` 跟到 `a9351c0`：`image/weblogin-test.sh gbk` 也过。
+- 浏览器那一页的页头跟着主题的 `bar` 放大。机身的回去键（B）：键盘开着是取消，网页有上一页就回上一页，没有就关页。
+- QEMU 里三遍都过：1280×800、480×320、GBK 的登录页。riscv64 上没跑过登录（`longmini` 参考机型不联网）。
+- 没做：屏上打中文、没触摸屏的设备、跨源的 iframe。没上板。真的登录页一个都没试过。

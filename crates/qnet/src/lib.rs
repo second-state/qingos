@@ -10,6 +10,7 @@
 //! - [`ap`]：配网热点：没有 Wi‑Fi 可连时自己开一个，手机连上来填家里的 Wi‑Fi
 //! - [`lan`]：局域网组播的 socket，同名 app 之间传话（ADR 0029）
 //! - [`portal`]：联上网以后看这个 Wi‑Fi 要不要先在网页上登录
+//! - [`web`]：替浏览器进程取网页（它自己没有网络）
 //!
 //! [`bring_up`] 把三件事串起来；[`Resolver`] 让 reqwest 用我们自己的 DNS，
 //! 这样镜像里不用 /etc/resolv.conf，也不碰 glibc 的 NSS。
@@ -24,6 +25,7 @@ pub mod lan;
 pub mod modem;
 pub mod nl80211;
 pub mod portal;
+pub mod web;
 pub mod probe;
 pub mod sntp;
 pub mod ws;

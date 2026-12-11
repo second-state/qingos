@@ -1,0 +1,323 @@
+//! 浏览器进程里的那一半（ADR 0079 第 6、7 条）：一张 Gloria 的页，加上它和运行时之间交的消息。
+//!
+//! 这个进程不碰屏，也不碰网络。运行时替它取网页，把点屏、打的字交给它；它把页画成图交回去。
+//! 这样网页里的脚本开不了任何连接，也读不到设备上的文件。
+//!
+//! 两边在标准输入、标准输出上说话。一条消息是一行 JSON；有 `len` 的，后面紧跟 `len` 个字节。
+//!
+//! 运行时 → 浏览器：
+//! - `{"op":"open","url":…}` 开一个地址
+//! - `{"op":"size","w":…,"h":…,"scale":…}` 框有多大（屏上的像素），一个 CSS 像素合几个屏上的像素
+//! - `{"op":"tap","x":…,"y":…}` 点了框里的一处（屏上的像素）
+//! - `{"op":"scroll","dy":…}` 往下滚多少（屏上的像素，负的是往上）
+//! - `{"op":"text","value":…}` 人在屏上的键盘里填完了：换掉正在填的那一格
+//! - `{"op":"blur"}` 人没填，收起了键盘
+//! - `{"op":"back"}` 回上一页
+//! - `{"op":"net","id":…,"ev":"response","status":…,"headers":[[名,值]…],"url":…}`
+//! - `{"op":"net","id":…,"ev":"data","len":…}` 加内容
+//! - `{"op":"net","id":…,"ev":"done"}`、`{"op":"net","id":…,"ev":"error","what":…}`
+//!
+//! 浏览器 → 运行时：
+//! - `{"ev":"fetch","id":…,"method":…,"url":…,"headers":[…],"len":…}` 加请求的内容：替我取
+//! - `{"ev":"cancel","id":…}` 不要了
+//! - `{"ev":"frame","w":…,"h":…,"len":…}` 加一帧（预乘的 RGBA）
+//! - `{"ev":"page","url":…,"title":…,"loading":…,"back":…}` 页换了地址、标题，或者取完了
+//! - `{"ev":"loaded","url":…,"status":…}` 一页连同它的样式和图都取完了
+//! - `{"ev":"input","kind":"text"|"password"|"number","value":…}` 人点了一个输入框：出键盘
+//! - `{"ev":"alert","text":…}` 页要说一句话
+
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::rc::Rc;
+
+use gloria::host::{Clock, Network, NetworkEvent, Request, RequestId};
+use gloria::input::TextInputKind;
+use gloria::navigate::PageEvent;
+use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, PointerButton, Viewport};
+use gloria_ref::{CosmicText, SharedText};
+use serde_json::{json, Value};
+
+/// 运行时交来的一条。
+#[derive(Debug)]
+pub enum In {
+    Open(String),
+    Size { w: u32, h: u32, scale: f32 },
+    Tap { x: f32, y: f32 },
+    Scroll { dy: f32 },
+    Text(String),
+    Blur,
+    Back,
+    Net(u32, NetworkEvent),
+}
+
+/// 交给运行时的一条。
+#[derive(Debug)]
+pub enum Out {
+    Fetch { id: u32, request: Request },
+    Cancel(u32),
+    Frame { w: u32, h: u32, rgba: Vec<u8> },
+    Page { url: String, title: String, loading: bool, back: bool },
+    Loaded { url: String, status: u16 },
+    Input { kind: &'static str, value: String },
+    Alert(String),
+}
+
+type Outs = Rc<RefCell<Vec<Out>>>;
+type Events = Rc<RefCell<VecDeque<(RequestId, NetworkEvent)>>>;
+
+/// 页的网络：请求交给运行时，回来的事件排在这里等页来取。
+struct Wire {
+    out: Outs,
+    events: Events,
+}
+
+impl Network for Wire {
+    fn start(&mut self, id: RequestId, request: Request) {
+        self.out.borrow_mut().push(Out::Fetch { id: id.0, request });
+    }
+    fn cancel(&mut self, id: RequestId) {
+        self.events.borrow_mut().retain(|(i, _)| *i != id);
+        self.out.borrow_mut().push(Out::Cancel(id.0));
+    }
+    fn poll(&mut self) -> Option<(RequestId, NetworkEvent)> {
+        self.events.borrow_mut().pop_front()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Since(std::time::Instant);
+
+impl Clock for Since {
+    fn now(&self) -> f64 {
+        self.0.elapsed().as_secs_f64() * 1000.0
+    }
+}
+
+/// 页的对话框。`alert` 交给屏去说；`confirm` 当作人点了「确定」（登录页上问的是「确定登录吗」这一类）；`prompt` 不答。
+struct Says(Outs);
+
+impl Dialogs for Says {
+    fn alert(&mut self, message: &str) {
+        self.0.borrow_mut().push(Out::Alert(message.to_string()));
+    }
+    fn confirm(&mut self, _message: &str) -> bool {
+        true
+    }
+    fn prompt(&mut self, _message: &str, _default: &str) -> Option<String> {
+        None
+    }
+}
+
+/// 一步最少隔多久：页一直要动画帧时也不空转。
+const MIN_WAIT_MS: f64 = 30.0;
+
+pub struct Browser {
+    page: Page,
+    text: SharedText,
+    out: Outs,
+    events: Events,
+    clock: Since,
+    scale: f32,
+    /// 框的大小知道了才画。
+    sized: bool,
+    /// 要重画（大小变了）。
+    dirty: bool,
+    /// 刚点了一下：看看点中的是不是输入框。
+    tapped: bool,
+    status: u16,
+    last: (String, String, bool, bool),
+}
+
+impl Browser {
+    /// `fonts` 是字体文件或放字体的目录。`en` 是英文界面。
+    /// 取不到系统的随机数就不开页：页拿它做会话号，不能是猜得到的。
+    pub fn new(fonts: &[String], en: bool) -> std::io::Result<Browser> {
+        let entropy = gloria_ref::OsEntropy::new()?;
+        let out: Outs = Rc::default();
+        let events: Events = Rc::default();
+        let clock = Since(std::time::Instant::now());
+        let text = SharedText::new(text_host(fonts));
+        let hosts = Hosts::new(Box::new(text.clone()), Box::new(Wire { out: out.clone(), events: events.clone() }), Box::new(clock), Box::new(entropy));
+        let mut page = Page::new(hosts, Viewport { width: 480.0, height: 320.0, device_pixel_ratio: 1.0 });
+        page.set_engine_setup(gloria_ref::engine_setup());
+        page.set_dialogs(Box::new(Says(out.clone())));
+        page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };
+        Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default() })
+    }
+
+    /// 告诉引擎这个线程还有多少栈能用：嵌套太深的页到了这个数就停，不把栈写穿。在线程开头调。
+    pub fn stack(&mut self, bytes: usize) {
+        self.page.set_stack_budget(bytes);
+    }
+
+    pub fn handle(&mut self, m: In) {
+        match m {
+            In::Open(url) => self.page.navigate(&url),
+            In::Size { w, h, scale } => {
+                let scale = if scale.is_finite() && scale >= 0.5 { scale } else { 1.0 };
+                self.scale = scale;
+                self.page.set_viewport(Viewport { width: w as f32 / scale, height: h as f32 / scale, device_pixel_ratio: scale });
+                self.sized = w > 0 && h > 0;
+                self.dirty = true;
+            }
+            In::Tap { x, y } => {
+                let (x, y) = (x / self.scale, y / self.scale);
+                self.page.handle_event(InputEvent::PointerMove { x, y });
+                self.page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
+                self.page.pump();
+                self.page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
+                self.tapped = true;
+            }
+            In::Scroll { dy } => self.page.scroll_by(0.0, dy / self.scale),
+            In::Text(value) => {
+                if self.page.text_input_state().is_some() {
+                    self.page.select_all();
+                    if value.is_empty() {
+                        self.page.handle_event(InputEvent::KeyDown { key: Key::Backspace, modifiers: Modifiers::default() });
+                        self.page.handle_event(InputEvent::KeyUp { key: Key::Backspace, modifiers: Modifiers::default() });
+                    } else {
+                        self.page.handle_event(InputEvent::Text(value));
+                    }
+                }
+                // 填完了就放开这一格：插入符不再闪，页不用每半秒重画一次。
+                self.page.focus_element(None, false);
+            }
+            In::Blur => self.page.focus_element(None, false),
+            In::Back => {
+                if self.page.can_go_back() {
+                    self.page.go_back();
+                }
+            }
+            In::Net(id, event) => self.events.borrow_mut().push_back((RequestId(id), event)),
+        }
+    }
+
+    /// 让页往前走一步：收网络事件、跑到点的定时器、排版。返回要交出去的消息，和最多等多少毫秒再走下一步。
+    pub fn step(&mut self) -> (Vec<Out>, Option<f64>) {
+        let mut paint = std::mem::take(&mut self.dirty);
+        let mut pump = self.page.pump();
+        paint |= pump.needs_paint;
+        // 排版会带出新的请求，脚本会再改页：多走几步，到页不变为止。
+        for _ in 0..8 {
+            if !pump.needs_paint && self.events.borrow().is_empty() {
+                break;
+            }
+            pump = self.page.pump();
+            paint |= pump.needs_paint;
+        }
+        for e in self.page.take_events() {
+            match e {
+                PageEvent::NavigationCommitted { status, .. } => self.status = status,
+                PageEvent::LoadFinished { url } => self.out.borrow_mut().push(Out::Loaded { url, status: self.status }),
+                PageEvent::LoadFailed { url, .. } => self.out.borrow_mut().push(Out::Loaded { url, status: 0 }),
+                _ => {}
+            }
+        }
+        // 页的脚本出的错写到标准错误，运行时记进日志：登录不了时靠它查。控制台的普通输出不记（里面什么都可能有）。
+        for e in self.page.take_log() {
+            if e.level == gloria::page::LogLevel::Error {
+                eprintln!("脚本出错：{}", e.text.chars().take(300).collect::<String>());
+            }
+        }
+        let now = (self.page.url().to_string(), self.page.title().to_string(), pump.loading, self.page.can_go_back());
+        if now != self.last {
+            self.last = now.clone();
+            self.out.borrow_mut().push(Out::Page { url: now.0, title: now.1, loading: now.2, back: now.3 });
+        }
+        if std::mem::take(&mut self.tapped) {
+            if let Some(s) = self.page.text_input_state() {
+                let kind = match s.kind {
+                    TextInputKind::Password => "password",
+                    TextInputKind::Number | TextInputKind::Tel => "number",
+                    _ => "text",
+                };
+                self.out.borrow_mut().push(Out::Input { kind, value: s.value });
+            }
+        }
+        if paint && self.sized {
+            let pix = gloria_ref::render_page(&self.page, &self.text);
+            self.out.borrow_mut().push(Out::Frame { w: pix.width(), h: pix.height(), rgba: pix.take() });
+        }
+        let wait = pump.next_timer.map(|t| (t - self.clock.now()).max(MIN_WAIT_MS));
+        (std::mem::take(&mut *self.out.borrow_mut()), wait)
+    }
+
+    pub fn page(&self) -> &Page {
+        &self.page
+    }
+}
+
+/// 排字：只用给的字体。`fonts` 里可以是文件，也可以是目录（里面的字体都载入），和小屏读的是同一份。
+/// Gloria 照文件的顺序定通用的族名（正文用第一个文件的，等宽用第一个等宽的），所以思源黑体、JetBrains Mono 排前面。
+fn text_host(fonts: &[String]) -> CosmicText {
+    let mut files: Vec<std::path::PathBuf> = Vec::new();
+    for p in fonts {
+        let path = std::path::Path::new(p);
+        if path.is_dir() {
+            files.extend(std::fs::read_dir(path).into_iter().flatten().filter_map(|e| e.ok().map(|e| e.path())));
+        } else {
+            files.push(path.to_path_buf());
+        }
+    }
+    files.retain(|f| matches!(f.extension().and_then(|e| e.to_str()), Some("otf" | "ttf" | "ttc")));
+    const FIRST: [&str; 4] = ["NotoSansSC-Regular", "NotoSansSC", "JetBrainsMono-Regular", "JetBrainsMono"];
+    files.sort_by_key(|f| {
+        let name = f.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        (FIRST.iter().position(|p| name.starts_with(p)).unwrap_or(FIRST.len()), name)
+    });
+    // 一个字体都没给（开发机上的测试）：用系统的。
+    if files.is_empty() {
+        return CosmicText::new();
+    }
+    CosmicText::from_files(&files)
+}
+
+/// 一行 JSON 加跟着的字节，读成一条。认不出的返回 None。
+pub fn decode(head: &Value, body: Vec<u8>) -> Option<In> {
+    let f = |k: &str| head[k].as_f64().map(|v| v as f32);
+    Some(match head["op"].as_str()? {
+        "open" => In::Open(head["url"].as_str()?.to_string()),
+        "size" => In::Size { w: head["w"].as_u64()? as u32, h: head["h"].as_u64()? as u32, scale: f("scale").unwrap_or(1.0) },
+        "tap" => In::Tap { x: f("x")?, y: f("y")? },
+        "scroll" => In::Scroll { dy: f("dy")? },
+        "text" => In::Text(head["value"].as_str()?.to_string()),
+        "blur" => In::Blur,
+        "back" => In::Back,
+        "net" => {
+            let id = head["id"].as_u64()? as u32;
+            let event = match head["ev"].as_str()? {
+                "response" => NetworkEvent::Response {
+                    status: head["status"].as_u64()? as u16,
+                    headers: pairs(&head["headers"]),
+                    url: head["url"].as_str()?.to_string(),
+                },
+                "data" => NetworkEvent::Data(body),
+                "done" => NetworkEvent::Done,
+                "error" => NetworkEvent::Error(head["what"].as_str().unwrap_or("?").to_string()),
+                _ => return None,
+            };
+            In::Net(id, event)
+        }
+        _ => return None,
+    })
+}
+
+fn pairs(v: &Value) -> Vec<(String, String)> {
+    v.as_array().map(|a| a.iter().filter_map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect()).unwrap_or_default()
+}
+
+/// 一条写成一行 JSON 和跟着的字节。
+pub fn encode(m: Out) -> (Value, Vec<u8>) {
+    match m {
+        Out::Fetch { id, request } => {
+            let headers: Vec<Value> = request.headers.iter().map(|(k, v)| json!([k, v])).collect();
+            (json!({ "ev": "fetch", "id": id, "method": request.method, "url": request.url, "headers": headers, "len": request.body.len() }), request.body)
+        }
+        Out::Cancel(id) => (json!({ "ev": "cancel", "id": id }), Vec::new()),
+        Out::Frame { w, h, rgba } => (json!({ "ev": "frame", "w": w, "h": h, "len": rgba.len() }), rgba),
+        Out::Page { url, title, loading, back } => (json!({ "ev": "page", "url": url, "title": title, "loading": loading, "back": back }), Vec::new()),
+        Out::Loaded { url, status } => (json!({ "ev": "loaded", "url": url, "status": status }), Vec::new()),
+        Out::Input { kind, value } => (json!({ "ev": "input", "kind": kind, "value": value }), Vec::new()),
+        Out::Alert(text) => (json!({ "ev": "alert", "text": text }), Vec::new()),
+    }
+}

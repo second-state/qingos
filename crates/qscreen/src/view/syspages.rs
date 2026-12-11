@@ -268,7 +268,7 @@ pub(super) fn entry(v: &View, e: &Entry, b: &mut B, note: &str) -> El {
         match &e.what {
             EntryWhat::Wifi { .. } => tr("密码只存在这台设备上。app 和 agent 读不到它。").to_string(),
             EntryWhat::Place => tr("输地名的拼音：hangzhou。").to_string(),
-            EntryWhat::Backend { .. } | EntryWhat::PageField { .. } => String::new(),
+            EntryWhat::Backend { .. } | EntryWhat::PageField { .. } | EntryWhat::Web => String::new(),
         }
     };
     col.push(El::text(hint, TextStyle::new(fs_px(dp(18.0)), if note.is_empty() { ink2() } else { ink() }).leading(1.6)));

@@ -28,6 +28,8 @@ pub struct Config {
     pub workspace: Option<WorkspaceCfg>,
     /// 感知进程（docs/adr/0066）。不写就没有：不起它，摄像头不开。
     pub sense: Option<SenseCfg>,
+    /// 浏览器进程（docs/adr/0079）。不写就没有：登录页 Wi‑Fi 只挂横条，不能在设备上登录。
+    pub browser: Option<BrowserCfg>,
     /// 云上编译（docs/adr/0063）：编译服务和登录的地址。不写就没有 `qing.build`。
     pub build: Option<crate::build::BuildCfg>,
     /// 项目页（docs/adr/0063 第 6 条）：写了、又有工作区，才有。页上叫什么归产品。
@@ -1389,6 +1391,22 @@ pub struct SenseCfg {
 impl Default for SenseCfg {
     fn default() -> Self {
         SenseCfg { command: "/bin/qsense".into(), camera: None, fake: false, uid: 1040, memory_mb: 128 }
+    }
+}
+
+/// 浏览器进程（docs/adr/0079）：网页在它里面排版、跑脚本，出来的是一帧一帧的图。它没有网络，读不到设备上的文件。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BrowserCfg {
+    pub command: String,
+    /// 跑它的用户：和运行时、别的进程都不同。
+    pub uid: u32,
+    pub memory_mb: u64,
+}
+
+impl Default for BrowserCfg {
+    fn default() -> Self {
+        BrowserCfg { command: "/bin/qbrowser".into(), uid: 1050, memory_mb: 192 }
     }
 }
 

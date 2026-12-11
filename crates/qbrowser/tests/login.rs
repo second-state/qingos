@@ -1,0 +1,121 @@
+//! 走一遍登录页 Wi‑Fi 的登录：被网关重定向到登录页，填两格，点按钮，脚本拼出口令再提交，跳到成功页。
+//! 测试自己当运行时：浏览器要取什么，照一张表回给它。
+
+use gloria::host::{NetworkEvent, Request};
+use qbrowser::{Browser, In, Out};
+
+const LOGIN: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>酒店 Wi‑Fi</title><style>
+body{margin:0} input,button{position:absolute;left:20px;width:200px;height:30px;box-sizing:border-box}
+#room{top:20px} #pw{top:70px} #go{top:120px}
+</style></head><body>
+<form id="f" action="/auth" method="post">
+<input id="room" name="room" type="text"><input id="pw" name="pw" type="password">
+<input type="hidden" name="token" id="token">
+<button id="go" type="button">连接</button></form>
+<script>
+document.getElementById('go').addEventListener('click', function () {
+  var room = document.getElementById('room').value;
+  if (!room) { alert('请填房间号'); return; }
+  document.getElementById('token').value = 'T' + room.split('').reverse().join('');
+  document.getElementById('f').submit();
+});
+</script></body></html>"#;
+
+/// 假的网关：没登录时什么都重定向到登录页。
+struct Gateway {
+    posted: Option<String>,
+}
+
+impl Gateway {
+    fn answer(&mut self, r: &Request) -> (u16, Vec<(String, String)>, Vec<u8>) {
+        let html = |s: &str| (200, vec![("Content-Type".to_string(), "text/html; charset=utf-8".to_string())], s.as_bytes().to_vec());
+        let to = |l: &str| (302, vec![("Location".to_string(), l.to_string())], Vec::new());
+        match (r.method.as_str(), r.url.as_str()) {
+            ("GET", "http://gw.test/login") => html(LOGIN),
+            ("POST", "http://gw.test/auth") => {
+                self.posted = Some(String::from_utf8_lossy(&r.body).into_owned());
+                to("/ok")
+            }
+            ("GET", "http://gw.test/ok") => html("<title>连上了</title><p>连上了</p>"),
+            _ => to("http://gw.test/login"),
+        }
+    }
+}
+
+/// 走到浏览器没有新的请求为止，回它要的每一个。返回这段时间它交出来的消息。
+fn run(b: &mut Browser, gw: &mut Gateway) -> Vec<Out> {
+    let mut seen = Vec::new();
+    for _ in 0..50 {
+        let (outs, _) = b.step();
+        if outs.is_empty() {
+            break;
+        }
+        for o in outs {
+            if let Out::Fetch { id, request } = &o {
+                let (status, headers, body) = gw.answer(request);
+                b.handle(In::Net(*id, NetworkEvent::Response { status, headers, url: request.url.clone() }));
+                if !body.is_empty() {
+                    b.handle(In::Net(*id, NetworkEvent::Data(body)));
+                }
+                b.handle(In::Net(*id, NetworkEvent::Done));
+            }
+            seen.push(o);
+        }
+    }
+    seen
+}
+
+fn last_page(outs: &[Out]) -> Option<(String, String)> {
+    outs.iter().rev().find_map(|o| match o {
+        Out::Page { url, title, .. } => Some((url.clone(), title.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn login_page_wifi_from_redirect_to_connected() {
+    let mut gw = Gateway { posted: None };
+    let mut b = Browser::new(&[], false).unwrap();
+    b.handle(In::Size { w: 480, h: 640, scale: 2.0 });
+    b.handle(In::Open("http://www.google.cn/generate_204".into()));
+    let outs = run(&mut b, &mut gw);
+    assert_eq!(last_page(&outs), Some(("http://gw.test/login".into(), "酒店 Wi‑Fi".into())), "跟着网关到了登录页");
+    assert!(outs.iter().any(|o| matches!(o, Out::Loaded { url, status: 200 } if url == "http://gw.test/login")));
+    let frame = outs.iter().rev().find_map(|o| match o {
+        Out::Frame { w, h, rgba } => Some((*w, *h, rgba.len())),
+        _ => None,
+    });
+    assert_eq!(frame, Some((480, 640, 480 * 640 * 4)), "画的一帧和框一样大");
+
+    // 没填就点按钮：页说一句话，不提交。点的是屏上的像素，一个 CSS 像素合两个。
+    b.handle(In::Tap { x: 100.0, y: 270.0 });
+    let outs = run(&mut b, &mut gw);
+    assert!(outs.iter().any(|o| matches!(o, Out::Alert(t) if t == "请填房间号")), "{outs:?}");
+    assert_eq!(gw.posted, None);
+
+    // 点第一格：要键盘。填完交回去。
+    b.handle(In::Tap { x: 100.0, y: 70.0 });
+    let outs = run(&mut b, &mut gw);
+    assert!(outs.iter().any(|o| matches!(o, Out::Input { kind: "text", value } if value.is_empty())), "{outs:?}");
+    b.handle(In::Text("1208".into()));
+    run(&mut b, &mut gw);
+    // 第二格是口令。
+    b.handle(In::Tap { x: 100.0, y: 170.0 });
+    let outs = run(&mut b, &mut gw);
+    assert!(outs.iter().any(|o| matches!(o, Out::Input { kind: "password", .. })), "{outs:?}");
+    b.handle(In::Text("abc 123".into()));
+    run(&mut b, &mut gw);
+    // 再点第一格：带着刚才填的值。改掉它。
+    b.handle(In::Tap { x: 100.0, y: 70.0 });
+    let outs = run(&mut b, &mut gw);
+    assert!(outs.iter().any(|o| matches!(o, Out::Input { kind: "text", value } if value == "1208")), "{outs:?}");
+    b.handle(In::Text("1209".into()));
+    run(&mut b, &mut gw);
+
+    // 点按钮：脚本拼出口令，提交，跳到成功页。
+    b.handle(In::Tap { x: 100.0, y: 270.0 });
+    let outs = run(&mut b, &mut gw);
+    assert_eq!(gw.posted.as_deref(), Some("room=1209&pw=abc+123&token=T9021"));
+    assert_eq!(last_page(&outs), Some(("http://gw.test/ok".into(), "连上了".into())));
+    assert!(outs.iter().any(|o| matches!(o, Out::Loaded { url, status: 200 } if url == "http://gw.test/ok")));
+}

@@ -52,7 +52,7 @@
 11. **Gloria 是库，不依赖 qui**（12-10 补）。名字叫 Gloria，仓库是私有的 longzhi/gloria，JS 引擎是里面独立的库 `gloria-js`。
     - 字、画、网络、时钟四样写成接口，由用它的那一方实现。qui 是 QingOS 的界面库，库不该反过来依赖它。
     - Gloria 自带一个参考后端，用 cosmic-text 和 tiny-skia 把页画成图。开发机上靠它看页、比图。`gloria` 和 `gloria-js` 两个库不依赖这两样。
-    - QingOS 这头加一个外壳程序：用 git 依赖引 Gloria，钉一个提交；实现四个接口；它就是第 6 条的那个进程。
+    - QingOS 这头加一个外壳程序：用 git 依赖引 Gloria（12-11 dragon 定：跟主干，不钉提交；出镜像时打出用的提交号）；实现四个接口；它就是第 6 条的那个进程。
 
 12. **外壳程序叫 `qbrowser`**（12-11，dragon 定名）。它在 `crates/qbrowser`，自己一个 Cargo 工作区。
     - 原因：Gloria 是私有仓库。放在大工作区外面，没有权限的人照样编得了系统。

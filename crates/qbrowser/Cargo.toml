@@ -9,10 +9,11 @@ description = "QingOS · 浏览器进程（ADR 0079）：链接 Gloria，把网�
 [workspace]
 
 [dependencies]
-# Gloria（longzhi/gloria）：钉一个提交。gloria-ref 的画法和排字用的是 tiny-skia、cosmic-text，和 qui 同一版。
-gloria = { git = "https://github.com/longzhi/gloria", rev = "a9351c0fba756bc2606a085000df242f1232c9ad" }
+# Gloria（longzhi/gloria）：跟主干，不钉提交（dragon 12-11 定）。Cargo.lock 记着上次用的提交：`cargo update -p gloria -p gloria-ref` 跟到最新。
+# 出镜像时用的是主干当时最新的（image/gloria-fetch.sh），不看 Cargo.lock。gloria-ref 的画法和排字用的是 tiny-skia、cosmic-text，和 qui 同一版。
+gloria = { git = "https://github.com/longzhi/gloria", branch = "main" }
 # 不要 fontconfig（设备上没有），不要全部语言的数据（只带中文、英文，小 5 MB 左右）。
-gloria-ref = { git = "https://github.com/longzhi/gloria", rev = "a9351c0fba756bc2606a085000df242f1232c9ad", default-features = false }
+gloria-ref = { git = "https://github.com/longzhi/gloria", branch = "main", default-features = false }
 serde_json = "1"
 
 # 和系统别的程序一样：按体积优化。

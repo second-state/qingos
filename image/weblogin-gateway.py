@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""假的登录页网关（image/weblogin-test.sh 用）：没登录时什么都重定向到登录页，登录对了才放行。
+
+  weblogin-gateway.py <端口> <记录文件> [gbk]
+
+登录页是常见的那种：外面的样式表和脚本，一个表单（房间号、口令、同意条款），按钮由脚本接着：
+先检查，再算一个隐藏的口令，再提交。提交对了，/generate_204 才回 204。
+每一格、按钮各有一种别处没有的底色：验收脚本在截图里找这几种颜色，算出该点哪里。
+写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
+"""
+import http.server, sys, urllib.parse
+
+PORT, LOG = int(sys.argv[1]), sys.argv[2]
+GBK = len(sys.argv) > 3 and sys.argv[3] == "gbk"
+ROOM, PW = "1208", "qing2026"
+state = {"in": False}
+
+CSS = """
+body { margin: 0; font-family: sans-serif; background: #f4f6fa; color: #223; }
+.top { display: flex; justify-content: space-between; background: #1d3557; color: #fff; padding: 10px 14px; }
+.card { margin: 14px; padding: 14px; background: #fff; border-radius: 10px; border: 1px solid #c8d0dc; }
+h1 { font-size: 18px; margin: 0 0 10px; }
+input[type=text], input[type=password] { display: block; width: 100%; box-sizing: border-box; height: 34px; margin: 0 0 10px; border: 1px solid #889; padding: 0 8px; font-size: 16px; }
+#room { background: #c8e6ff; } #pw { background: #ffe6c8; }
+label.agree { display: block; background: #c8ffc8; padding: 8px; margin: 0 0 10px; }
+#go { display: block; width: 100%; height: 38px; background: #dc2828; color: #fff; border: 0; border-radius: 6px; font-size: 16px; }
+#err { color: #b00020; }
+"""
+
+JS = """
+window.addEventListener('DOMContentLoaded', function () {
+  var q = new URLSearchParams(location.search);
+  if (q.get('err')) document.getElementById('err').textContent = '房间号或口令不对';
+  document.getElementById('go').addEventListener('click', function (e) {
+    e.preventDefault();
+    var room = document.getElementById('room').value.trim();
+    var err = document.getElementById('err');
+    if (!room) { err.textContent = '请填房间号'; return; }
+    if (!document.getElementById('agree').checked) { err.textContent = '请先同意使用条款'; return; }
+    var sum = 0;
+    for (var i = 0; i < room.length; i++) sum = (sum * 31 + room.charCodeAt(i)) % 65521;
+    document.getElementById('token').value = 'T' + sum.toString(16);
+    setTimeout(function () { document.getElementById('f').submit(); }, 50);
+  });
+});
+"""
+
+LOGIN = """<!doctype html><html><head><meta charset="%s"><title>酒店 Wi-Fi</title>
+<meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"></head><body>
+<div class="top"><b>酒店 Wi-Fi</b><span>English</span></div>
+<div class="card"><h1>请登录后上网</h1>
+<form id="f" action="/auth" method="post">
+<input id="room" name="room" type="text" placeholder="房间号">
+<input id="pw" name="pw" type="password" placeholder="口令">
+<label class="agree"><input id="agree" name="agree" type="checkbox"> 我同意《使用条款》</label>
+<input id="token" name="token" type="hidden">
+<button id="go">连接</button>
+<p id="err"></p>
+</form></div><script src="/portal.js"></script></body></html>"""
+
+OK = """<!doctype html><html><head><meta charset="utf-8"><title>连上了</title></head>
+<body style="font-family:sans-serif;background:#e8ffe8"><h1>连上了</h1><p>您可以上网 24 小时。</p></body></html>"""
+
+
+def token(room):
+    s = 0
+    for c in room:
+        s = (s * 31 + ord(c)) % 65521
+    return "T%x" % s
+
+
+class H(http.server.BaseHTTPRequestHandler):
+    def note(self, what):
+        with open(LOG, "a") as f:
+            f.write(what + "\n")
+
+    def send(self, status, ctype="", body=b"", headers=()):
+        self.send_response(status)
+        if ctype:
+            self.send_header("Content-Type", ctype)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        path = self.path.split("?")[0]
+        self.note("GET %s cookie=%s" % (path, self.headers.get("Cookie", "")))
+        if path == "/style.css":
+            return self.send(200, "text/css", CSS.encode())
+        if path == "/portal.js":
+            return self.send(200, "application/javascript", JS.encode())
+        if path == "/login":
+            if GBK:
+                return self.send(200, "text/html; charset=gbk", (LOGIN % "gbk").encode("gbk"), [("Set-Cookie", "sid=s42; Path=/")])
+            return self.send(200, "text/html; charset=utf-8", (LOGIN % "utf-8").encode(), [("Set-Cookie", "sid=s42; Path=/")])
+        if path == "/ok":
+            return self.send(200, "text/html; charset=utf-8", OK.encode())
+        if path == "/generate_204" and state["in"]:
+            return self.send(204)
+        # 没登录：什么都引到登录页。地址里带一个像 MAC 的参数（不该进设备的日志）。
+        self.send(302, headers=[("Location", "http://10.0.2.2:%d/login?mac=52-54-00-12-34-56" % PORT)])
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8", "replace")
+        f = urllib.parse.parse_qs(body)
+        get = lambda k: f.get(k, [""])[0]
+        good = get("room") == ROOM and get("pw") == PW and get("agree") == "on" and get("token") == token(ROOM) and "sid=s42" in self.headers.get("Cookie", "")
+        # 口令不记：只记对不对。
+        self.note("POST %s room=%s agree=%s token=%s cookie=%s -> %s" % (self.path, get("room"), get("agree"), get("token"), self.headers.get("Cookie", ""), "ok" if good else "bad"))
+        if self.path == "/auth" and good:
+            state["in"] = True
+            return self.send(302, headers=[("Location", "/ok")])
+        self.send(302, headers=[("Location", "/login?err=1")])
+
+    def log_message(self, *a):
+        pass
+
+
+http.server.ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

@@ -127,6 +127,8 @@ pub enum EntryWhat {
     Place,
     /// app 的页上的一个输入框（ADR 0062 第 27 条）：填完了值留在这一页上，等按钮带走。`key` 是 `View::fields` 的键。
     PageField { key: String },
+    /// 网页上的一个输入框（ADR 0079）：填完了交给浏览器。
+    Web,
 }
 
 impl Entry {
@@ -188,6 +190,20 @@ impl Entry {
             reveal: false,
             kind: String::new(),
             what: EntryWhat::PageField { key: key.into() },
+        }
+    }
+    /// 网页上的一个输入框：一格，带着格里现在的值。
+    pub fn web(kind: &str, value: &str) -> Entry {
+        Entry {
+            crumb: String::new(),
+            title: tr("输入").to_string(),
+            fields: vec![Self::field("", value, kind == "password")],
+            cur: 0,
+            shift: false,
+            symbols: kind == "number",
+            reveal: false,
+            kind: String::new(),
+            what: EntryWhat::Web,
         }
     }
     /// 搜家在哪：一格地名。屏上的键盘只有字母，拼音搜（hangzhou）。
@@ -288,6 +304,12 @@ pub enum Act {
     WifiPick(String),
     /// 家上「没有网络」的横条：直接去 Wi‑Fi 页。
     WifiOpen,
+    /// 「Wi‑Fi 要网页登录」：开浏览器去登录页（ADR 0079）。
+    WebOpen,
+    WebClose,
+    WebBack,
+    /// 点在网页上。位置不在这里：屏照点中区算出来，直接交给浏览器。
+    WebTap,
     /// 家上「模型用不了」的横条：直接去设置的模型页。
     ModelOpen,
     /// 家上「还没设家在哪」的横条：直接去家在哪那页。
@@ -412,6 +434,16 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Wifi), bus, store);
         }
+        Act::WebOpen => {
+            v.web = crate::WebView { can: true, on: true, loading: true, ..Default::default() };
+            (v.web_req)(crate::WebReq::Open);
+        }
+        Act::WebClose => {
+            v.web.on = false;
+            (v.web_req)(crate::WebReq::Close);
+        }
+        Act::WebBack => (v.web_req)(crate::WebReq::Back),
+        Act::WebTap => {}
         Act::ModelOpen => {
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Model), bus, store);
@@ -765,6 +797,9 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::EntryCancel => {
+            if v.entry.as_ref().is_some_and(|e| e.what == EntryWhat::Web) {
+                (v.web_req)(crate::WebReq::Blur);
+            }
             v.entry = None;
             v.note.clear();
         }
@@ -778,6 +813,14 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     v.fields.insert(key.clone(), value);
                     v.entry = None;
                     v.note.clear();
+                    return;
+                }
+                EntryWhat::Web => {
+                    // 值原样交给网页：前后的空格也算。
+                    let value = e.fields.first().map(|f| f.value.clone()).unwrap_or_default();
+                    v.entry = None;
+                    v.note.clear();
+                    (v.web_req)(crate::WebReq::Text(value));
                     return;
                 }
                 EntryWhat::Place => {
@@ -1140,8 +1183,16 @@ pub(crate) fn nav(v: &mut View, down: u32, hits: &[qui::Hit], actions: &[(u32, A
             v.sys = Sys::None;
             v.update_later = Some(Instant::now());
             v.update_asked = None;
+        } else if v.entry.as_ref().is_some_and(|e| e.what == EntryWhat::Web) {
+            // 网页的输入框：和点「取消」一样，告诉浏览器放开那一格。
+            v.focus = None;
+            return Some((u32::MAX, Act::EntryCancel));
         } else if v.entry.is_some() {
             v.entry = None;
+        } else if v.web.on {
+            // 浏览器的页：网页有上一页就回上一页，没有就关掉。
+            v.focus = None;
+            return Some((u32::MAX, if v.web.back { Act::WebBack } else { Act::WebClose }));
         } else if v.tab == Tab::Settings && v.page != Page::Index {
             v.page = Page::Index;
         } else if projects::layer_on(v) {
@@ -1450,6 +1501,63 @@ fn call_page(v: &View, b: &mut B, landscape: bool) -> El {
         El::vfill(),
     ];
     right_column(h1(tr("叫你")), None, content, landscape)
+}
+
+/// 替人在开着的键盘里打字，再按「完成」（控制台 /api/type，验收脚本用）。键盘没开就不管。
+pub(crate) fn type_text(v: &mut View, text: &str, bus: &Bus) {
+    if v.entry.is_none() {
+        return;
+    }
+    for c in text.chars() {
+        act(v, Act::Type(if c == ' ' { Key::Space } else { Key::Char(c) }), bus, None);
+    }
+    act(v, Act::Type(Key::Done), bus, None);
+}
+
+/// 浏览器的页是不是在最前面：点屏、挪手指都归它。
+pub(crate) fn web_front(v: &View) -> bool {
+    v.web.on && v.entry.is_none() && v.ask.is_empty() && matches!(v.sys, Sys::None) && v.calling.is_none() && !v.asleep
+}
+
+/// 浏览器的页：顶上一条是系统画的（关闭、页的标题和主机、返回），下面的框里是浏览器交的图。
+/// 顶上那条网页盖不住：人总能看到自己在哪个主机上，总能关掉。
+fn web_screen(v: &View, b: &mut B) -> El {
+    let w = &v.web;
+    let title = if w.title.is_empty() { tr("网页登录").to_string() } else { w.title.clone() };
+    let under = if !w.note.is_empty() {
+        w.note.clone()
+    } else if w.loading {
+        tr("在打开…").to_string()
+    } else {
+        w.host.clone()
+    };
+    // 这一条跟着主题的 `bar` 放大（ADR 0017 的补），和 app 的页头一样：小屏的产品把它调大，手指才点得中。
+    let k = qui::theme::bar();
+    // 字色照 qui 的次要按钮：凸起的主题是墨色，平的主题是强调色。
+    let btn_ink = if qui::theme::press() == qui::theme::Press::Raise { ink() } else { accent() };
+    let btn = |id: u32, label: &str| {
+        El::boxed(Surface::Raise, radius_b(), El::text(label.to_string(), TextStyle::new(fs_px(pages::dp(20.0 * k)), btn_ink).bold().leading(1.0)))
+            .pad(Edges::xy(28.0 * k, 0.0))
+            .h(Len::Px(pages::dp(48.0 * k)))
+            .main(Main::Center)
+            .cross(Cross::Center)
+            .id(id)
+    };
+    let mut bar = vec![
+        btn(b.id(Act::WebClose), tr("关闭")),
+        El::Space(12.0, 0.0),
+        El::col(vec![
+            El::text(title, TextStyle::new(fs_px(pages::dp(18.0 * k.sqrt())), ink()).bold().leading(1.1).lines(1)),
+            El::text(under, TextStyle::new(fs_px(pages::dp(15.0 * k.sqrt())), if w.note.is_empty() { ink2() } else { red() }).leading(1.1).lines(1)),
+        ])
+        .w(Len::Fill(1.0)),
+    ];
+    if w.back {
+        bar.extend([El::Space(12.0, 0.0), btn(b.id(Act::WebBack), tr("返回"))]);
+    }
+    let page = El::boxed(Surface::None, 0.0, b.canvas(crate::WEB_CANVAS)).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch).id(b.id(Act::WebTap));
+    let bar = El::row(bar).cross(Cross::Center).pad(Edges::xy(10.0, 0.0)).h(Len::Px(pages::dp(62.0 * k)));
+    El::boxed(Surface::Solid(paper()), 0.0, El::col(vec![bar, page]).w(Len::Fill(1.0)).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
 }
 
 /// 整屏页上按了菜单键：叠上来的系统层。游戏停着（ADR 0030 第 5 条）。
@@ -1803,6 +1911,11 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
             return b.done(el);
         }
         let el = entry_screen(e, &mut b, &v.note, landscape, matches!(form, Form::Handheld));
+        return b.done(el);
+    }
+    // 浏览器的页（ADR 0079）：盖在家和设置上面。问话、系统的层来了先画它们。
+    if web_front(v) {
+        let el = web_screen(v, &mut b);
         return b.done(el);
     }
     // 整屏页叠着菜单层：只有这一层。问话来了先画问话。
@@ -2287,7 +2400,12 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         if full {
             hints.push(tr("Wi‑Fi 要网页登录").into());
         } else {
-            content.push(banner(Glyph::Wifi, red(), tr("Wi‑Fi 要网页登录"), tr("这台设备还不能在网页上登录。换一个 Wi‑Fi，或者连手机热点。")).id(b.id(Act::WifiOpen)));
+            // 带着浏览器的设备：点了就在这里登录（ADR 0079）。
+            if v.web.can {
+                content.push(banner(Glyph::Wifi, red(), tr("Wi‑Fi 要网页登录"), tr("点这里，在网页上登录。")).id(b.id(Act::WebOpen)));
+            } else {
+                content.push(banner(Glyph::Wifi, red(), tr("Wi‑Fi 要网页登录"), tr("这台设备还不能在网页上登录。换一个 Wi‑Fi，或者连手机热点。")).id(b.id(Act::WifiOpen)));
+            }
             content.push(El::Space(0.0, 18.0));
         }
     }
@@ -4200,6 +4318,10 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         rows.push(plain_row(busy));
     } else if !w.note.is_empty() {
         rows.push(El::text(w.note.clone(), TextStyle::new(fs_body(), if w.note_ok { green() } else { red() }).lines(2)).pad(Edges::new(6.0, 20.0, 6.0, 20.0)));
+    }
+    // 连着的网要网页登录，设备带着浏览器：这里也能去登录（家上没有横条的产品靠它）。
+    if w.login && v.web.can {
+        rows.push(icon_row(Glyph::Wifi, title(tr("Wi‑Fi 要网页登录")), None, vec![button_s(b.id(Act::WebOpen), tr("网页登录"))]));
     }
     if let Some((ssid, ip)) = &w.current {
         if !w.nearby.iter().any(|n| &n.ssid == ssid) {
@@ -8168,6 +8290,69 @@ col = [
         v.lang = "en".into();
         v.offline = false;
         assert!(text(&v).contains("Wi‑Fi needs a web sign-in"), "{}", text(&v));
+    }
+
+    /// 带着浏览器的设备（ADR 0079）：横条点了开浏览器的页；点输入框出键盘，填完交给浏览器；关闭收起。
+    #[test]
+    fn login_wifi_opens_the_browser() {
+        use crate::WebReq;
+        use std::sync::Mutex;
+        let _theme = theme_lock();
+        let got: Arc<Mutex<Vec<WebReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        v.wifi.login = true;
+        v.web.can = true;
+        let g = got.clone();
+        v.web_req = Arc::new(move |r| g.lock().unwrap().push(r));
+        let tree = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let text = |v: &View| {
+            let mut t = String::new();
+            all_text(&tree(v).el, &mut t);
+            t
+        };
+        let home = text(&v);
+        assert!(home.contains("点这里，在网页上登录") && !home.contains("连手机热点"), "{home}");
+        act(&mut v, Act::WebOpen, &Bus::new(), None);
+        assert!(v.web.on && web_front(&v));
+        // 浏览器的页：系统的那一条，一个画布的框，框上能点。
+        v.web.title = "酒店 Wi‑Fi".into();
+        v.web.host = "gw.hotel.example".into();
+        v.web.loading = false;
+        v.web.back = true;
+        let t = tree(&v);
+        assert_eq!(t.canvases.iter().map(|c| c.1.as_str()).collect::<Vec<_>>(), [crate::WEB_CANVAS]);
+        assert!(t.actions.iter().any(|(_, a)| matches!(a, Act::WebTap)));
+        let page = text(&v);
+        assert!(page.contains("酒店 Wi‑Fi") && page.contains("gw.hotel.example") && page.contains("关闭") && page.contains("返回"), "{page}");
+        // 浏览器说人点了口令的那一格：出键盘。打两个字，完成：交给浏览器，键盘收起。
+        v.entry = Some(Entry::web("password", ""));
+        assert!(!web_front(&v), "键盘开着时点屏不归网页");
+        act(&mut v, Act::Type(Key::Char('a')), &Bus::new(), None);
+        act(&mut v, Act::Type(Key::Char('b')), &Bus::new(), None);
+        act(&mut v, Act::EntryDone, &Bus::new(), None);
+        assert!(v.entry.is_none() && web_front(&v));
+        // 机身的回去键：键盘开着时是取消；网页有上一页就回上一页，没有就关掉。
+        v.entry = Some(Entry::web("text", ""));
+        assert!(matches!(nav(&mut v, crate::input::KEY_B, &[], &[]), Some((_, Act::EntryCancel))));
+        v.entry = None;
+        assert!(matches!(nav(&mut v, crate::input::KEY_B, &[], &[]), Some((_, Act::WebBack))));
+        v.web.back = false;
+        assert!(matches!(nav(&mut v, crate::input::KEY_B, &[], &[]), Some((_, Act::WebClose))));
+        v.web.back = true;
+        // 再点一格，取消：告诉浏览器放开那一格。
+        v.entry = Some(Entry::web("text", "1208"));
+        act(&mut v, Act::EntryCancel, &Bus::new(), None);
+        act(&mut v, Act::WebBack, &Bus::new(), None);
+        act(&mut v, Act::WebClose, &Bus::new(), None);
+        assert!(!v.web.on);
+        assert_eq!(*got.lock().unwrap(), vec![WebReq::Open, WebReq::Text("ab".into()), WebReq::Blur, WebReq::Back, WebReq::Close]);
+        // Wi‑Fi 页上也有去登录的按钮。
+        v.tab = Tab::Settings;
+        v.page = Page::Wifi;
+        assert!(tree(&v).actions.iter().any(|(_, a)| matches!(a, Act::WebOpen)));
     }
 
     /// 树上所有的字，连成一串。

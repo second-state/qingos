@@ -1,0 +1,95 @@
+#!/usr/bin/env bash
+# 在设备上登录「登录页 Wi‑Fi」（ADR 0079）在 QEMU 里的验收。浏览器进程是 qbrowser，链接 Gloria。
+# 宿主机上起假网关（image/weblogin-gateway.py）：没登录时什么都引到登录页，表单填对了才放行。走一遍：
+#   一、开机：检测出要登录，家上挂横条。
+#   二、点横条：开浏览器的页，画出登录页（样式表、脚本都是另取的）。
+#   三、点房间号、口令两格，用屏上的键盘填；勾同意；点「连接」。页里的脚本算口令再提交。
+#   四、网关放行：设备再测一次外网，通了，页自己关，横条摘掉。
+# 该点哪里是在截图里找颜色算的（image/png-find.py）。每一步截一张屏，放在 image/out/weblogin-shots/。
+#
+#   ARCH=arm64 image/docker/build.sh      # 机型的配置要有 [browser]（desk 有）
+#   image/weblogin-test.sh [gbk]          # 约两分钟。写 gbk：登录页用 GBK 编码发
+# Long Mini 的机型和屏（480×320，riscv64）：
+#   MACHINE=longmini ARCH=riscv64 image/docker/build.sh
+#   ARCH=riscv64 QING_SCREEN=480x320 image/weblogin-test.sh
+set -uo pipefail
+cd "$(dirname "$0")/.."
+PORT=8792
+ARCH=${ARCH:-arm64}
+export ARCH
+if [ "$ARCH" = riscv64 ]; then OUT=image/out/musepipro; else OUT=image/out/unoq; fi
+[ -x "$OUT/rootfs/bin/qbrowser" ] || { echo "镜像里没有 qbrowser：配置写 [browser]，再 ARCH=$ARCH image/docker/build.sh"; exit 2; }
+LOG=$OUT/weblogin.log
+GW=$OUT/weblogin-gateway.log
+MON=$OUT/weblogin-monitor.sock
+FIFO=$OUT/weblogin.fifo
+SHOTS=image/out/weblogin-shots
+rm -rf "$SHOTS"; mkdir -p "$SHOTS"; rm -f "$GW"; : > "$GW"
+fail=
+check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
+clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
+wait_for() { for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done; return 1; }
+gw_wait() { for _ in $(seq "$2"); do grep -q -- "$1" "$GW" && return 0; sleep 1; done; return 1; }
+CON=http://127.0.0.1:8083
+api() { curl -s -m 20 -H "X-Qing-Code: $CODE" "$@"; }
+shot() { api -o "$SHOTS/$1.png" "$CON/api/screen"; }
+# 在屏上找一种颜色的那一块，点它的中心。等它出现最多 $3 秒。
+tap() {
+  local at
+  for _ in $(seq "${3:-10}"); do
+    shot "$2"
+    at=$(python3 -I image/png-find.py "$SHOTS/$2.png" "$1") && break
+    at=; sleep 1
+  done
+  [ -n "$at" ] || return 1
+  set -- $at
+  api -X POST -d "{\"x\":$1,\"y\":$2}" "$CON/api/touch" | grep -q '"ok":true'
+}
+type_in() { api -X POST --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$1")" "$CON/api/type" | grep -q '"ok":true'; }
+
+python3 -I image/weblogin-gateway.py "$PORT" "$GW" ${1:-} >/dev/null 2>&1 & G=$!
+Q=
+trap 'kill $G $Q 2>/dev/null; rm -f "$FIFO"' EXIT
+rm -f "$FIFO" "$MON" "$LOG"; mkfifo "$FIFO"
+( QING_DEV=1 QING_APPEND="qing.portal_url=http://10.0.2.2:$PORT/generate_204" QING_MONITOR=$MON QING_CONSOLE_PORT=8083 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
+exec 3>"$FIFO"
+
+echo "== 一、开机，检测出要登录"
+check "串口上说要先在网页上登录" wait_for "要先在网页上登录" 150
+CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+sleep 3; shot 1-home
+
+echo "== 二、点横条，开登录页"
+# 横条的图标是红的，在家上最上面：点它。记下屏上红的有多少，登录以后要少。
+RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 | cut -d' ' -f3)
+AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 50 top)
+check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
+check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
+check "网关发了登录页、样式表、脚本" sh -c "for f in /login /style.css /portal.js; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
+
+echo "== 三、填表，提交"
+check "点了房间号那一格" tap c8e6ff 2-login 15
+sleep 1; shot 3-keyboard
+check "用屏上的键盘填了房间号" type_in 1208
+sleep 1
+check "点了口令那一格" tap ffe6c8 4-room 10
+sleep 1
+check "填了口令" type_in qing2026
+sleep 1
+check "勾了同意" tap c8ffc8 5-pw 10
+sleep 1
+check "点了「连接」" tap dc2828 6-agree 10
+check "网关收到的表单是对的（房间号、同意、脚本算的口令、cookie）" gw_wait "POST /auth room=1208 agree=on token=T[0-9a-f]* cookie=sid=s42 -> ok" 15
+
+echo "== 四、放行以后"
+check "设备再测，外网通了" wait_for "外网通" 30
+sleep 3; shot 7-after
+RED1=$(python3 -I image/png-find.py "$SHOTS/7-after.png" d70015 1 | cut -d' ' -f3)
+check "页关了，横条摘了（红的图标 ${RED0:-?} → ${RED1:-0} 个像素）" test "${RED1:-0}" -lt "${RED0:-0}"
+check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
+check "日志里没有填的口令" sh -c "! grep -q 'qing2026' '$LOG'"
+check "没有错的提交" sh -c "! grep -q -- '-> bad' '$GW'"
+
+printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
+clean | grep -aE "外网|网页上登录|浏览器|脚本出错" | head -12
+if [ -z "$fail" ]; then echo "== 在设备上登录登录页 Wi‑Fi 过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${GW}、${SHOTS}/"; exit 1; fi

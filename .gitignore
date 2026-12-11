@@ -17,3 +17,4 @@ crates/*/bin/
 sim/robot/out/
 sim/robot/app/bin/
 sim/robot/app/target/
+crates/qbrowser/target/

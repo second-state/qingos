@@ -43,6 +43,15 @@ pub fn inject_touch(x: i32, y: i32, hold: bool) -> bool {
     tx.send(if hold { Gesture::LongPress(x, y) } else { Gesture::Tap(x, y) }).is_ok()
 }
 
+/// 要替人打的字（控制台 /api/type）：画屏的线程下一圈取走。
+static TYPED: Mutex<Option<String>> = Mutex::new(None);
+
+/// 替人在屏上开着的键盘里打这些字，再按「完成」。键盘没开就不管。开发者模式下控制台用：QEMU 的验收脚本靠它填表。
+pub fn type_text(text: &str) -> bool {
+    *TYPED.lock().unwrap() = Some(text.to_string());
+    true
+}
+
 /// 要一张屏上现在的样子。画屏的线程下一次画完留一份像素，这里编成 PNG；屏没变就重画一帧。等那一帧最多两秒。
 pub fn snapshot_png() -> Option<Vec<u8>> {
     WANT_FRAME.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -434,6 +443,8 @@ pub struct Ready {
     pub agents: Vec<qcore::config::AgentCfg>,
     /// 设置「Wi‑Fi」要做的事（扫、连）。运行时去做，做完用 [`WifiHandle`] 把结果写回屏上。
     pub wifi: Arc<dyn Fn(WifiReq) + Send + Sync>,
+    /// 浏览器要做的事（ADR 0079）。没有浏览器是 None：横条照旧说登录不了。
+    pub web: Option<Arc<dyn Fn(WebReq) + Send + Sync>>,
     /// 设置「家在哪」要做的事（搜、存）。运行时去做，做完用 [`PlaceHandle`] 写回屏上。
     pub place: Arc<dyn Fn(PlaceReq) + Send + Sync>,
     /// 集市要做的事（拉列表、装）。没有集市是 None。运行时做完用 [`MarketHandle`] 写回屏上。
@@ -559,6 +570,87 @@ pub struct WifiView {
     pub note_ok: bool,
     /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
     pub login: bool,
+}
+
+/// 浏览器的框在画布里叫这个名字（ADR 0079 第 7 条）。app 的名字里没有点，撞不上。
+pub const WEB_CANVAS: &str = "qing.web";
+
+/// 屏上要运行时替浏览器做的事。坐标、长度都是框里的像素。
+#[derive(Clone, Debug, PartialEq)]
+pub enum WebReq {
+    /// 开浏览器，去登录页。
+    Open,
+    Close,
+    Back,
+    /// 框有多大；一个 CSS 像素合几个屏上的像素。
+    Size { w: u32, h: u32, scale: f32 },
+    Tap { x: f32, y: f32 },
+    /// 往下滚多少（负的是往上）。
+    Scroll { dy: f32 },
+    /// 人在键盘上填完了页上的一格。
+    Text(String),
+    /// 人没填，收起了键盘。
+    Blur,
+}
+
+/// 浏览器那一层看到的。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WebView {
+    /// 这台设备带着浏览器：横条点了能登录。
+    pub can: bool,
+    /// 浏览器的页开着。
+    pub on: bool,
+    pub title: String,
+    /// 页在哪个主机上。只显示主机：整个地址里可能有口令。
+    pub host: String,
+    pub loading: bool,
+    /// 能回上一页。
+    pub back: bool,
+    /// 页说的一句话，或者为什么没开成。
+    pub note: String,
+}
+
+/// 框多宽就用几倍：宽的屏上一个 CSS 像素合两三个屏上的像素，字才不小。
+pub fn web_scale(w: u32) -> f32 {
+    match w {
+        0..720 => 1.0,
+        720..1600 => 2.0,
+        _ => 3.0,
+    }
+}
+
+/// 运行时用它把浏览器的状态写回屏上。
+#[derive(Clone)]
+pub struct WebHandle {
+    view: Arc<Mutex<View>>,
+}
+
+impl WebHandle {
+    pub fn update(&self, f: impl FnOnce(&mut WebView)) {
+        f(&mut self.view.lock().unwrap().web);
+    }
+
+    /// 人点了页上的一个输入框：出键盘，带着格里现在的值。`kind` 是 text、password、number。
+    pub fn input(&self, kind: &str, value: &str) {
+        let mut v = self.view.lock().unwrap();
+        if v.web.on {
+            v.entry = Some(view::Entry::web(kind, value));
+            v.note.clear();
+        }
+    }
+
+    /// 关掉浏览器的页（登录成了）。键盘开着也收起。
+    pub fn close(&self) {
+        let mut v = self.view.lock().unwrap();
+        v.web.on = false;
+        if v.entry.as_ref().is_some_and(|e| e.what == view::EntryWhat::Web) {
+            v.entry = None;
+        }
+    }
+
+    pub fn en(&self) -> bool {
+        !self.view.lock().unwrap().lang.starts_with("zh")
+    }
 }
 
 /// 运行时用它把集市的结果写回屏上（拉列表、装都在别的线程里做）。
@@ -702,6 +794,7 @@ impl Default for Ready {
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
+            web: None,
             place: Arc::new(|_| {}),
             market: None,
             update: None,
@@ -902,6 +995,8 @@ pub(crate) struct View {
     pub wifi: WifiView,
     /// 扫、连 Wi‑Fi：交给运行时。
     pub wifi_req: Arc<dyn Fn(WifiReq) + Send + Sync>,
+    pub web: WebView,
+    pub web_req: Arc<dyn Fn(WebReq) + Send + Sync>,
     /// 设置「家在哪」那页的样子。
     pub place: PlaceView,
     /// 搜地名、存所在地：交给运行时。
@@ -1086,6 +1181,8 @@ impl Default for View {
             entry: None,
             wifi: WifiView::default(),
             wifi_req: Arc::new(|_| {}),
+            web: WebView::default(),
+            web_req: Arc::new(|_| {}),
             place: PlaceView::default(),
             place_req: Arc::new(|_| {}),
             update: UpdateView::default(),
@@ -1200,6 +1297,10 @@ impl Face {
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;
+        v.web.can = r.web.is_some();
+        if let Some(web) = r.web {
+            v.web_req = web;
+        }
         v.place_req = r.place;
         v.update_req = r.update;
         if let Some(m) = r.market {
@@ -1224,6 +1325,11 @@ impl Face {
     /// 给运行时写回 Wi‑Fi 结果用。
     pub fn wifi_handle(&self) -> WifiHandle {
         WifiHandle { view: self.view.clone() }
+    }
+
+    /// 给运行时写回浏览器的状态用。
+    pub fn web_handle(&self) -> WebHandle {
+        WebHandle { view: self.view.clone() }
     }
 
     /// 给运行时写回项目页的结果用。
@@ -1498,6 +1604,13 @@ impl Face {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(80)));
                                 }
                             }
+                            // 浏览器的页在前面：手指挪多少，页滚多少。别的手势不管。
+                            Gesture::Drag(dy) if view::web_front(&v) => {
+                                v.pressed = None;
+                                v.hold = None;
+                                (v.web_req)(WebReq::Scroll { dy: dy as f32 / px as f32 });
+                            }
+                            Gesture::LongPress(..) | Gesture::SwipeVertical(_) | Gesture::SwipeHorizontal(_) if view::web_front(&v) => {}
                             Gesture::Drag(dy) => {
                                 // 拖起来就不是按按钮了，也不是长按。每挪过一行的高度翻一行，列表跟着手指走。
                                 v.pressed = None;
@@ -1534,10 +1647,15 @@ impl Face {
                             Gesture::Tap(x, y) => {
                                 let act = {
                                     let h = hits.lock().unwrap();
-                                    let id = h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32)).map(|h| h.id);
-                                    id.and_then(|id| h.actions.iter().find(|(i, _)| *i == id).map(|(_, a)| (id, a.clone())))
+                                    let hit = h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32));
+                                    hit.and_then(|hit| h.actions.iter().find(|(i, _)| *i == hit.id).map(|(_, a)| (hit.id, a.clone(), hit.area)))
                                 };
-                                if let Some((id, act)) = act {
+                                if let Some((id, act, area)) = act {
+                                    if matches!(act, view::Act::WebTap) {
+                                        // 点在网页上：交给浏览器，位置换成框里的。
+                                        (v.web_req)(WebReq::Tap { x: x as f32 / px as f32 - area.x, y: y as f32 / px as f32 - area.y });
+                                        continue;
+                                    }
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
                                     if let view::Act::Key(b) = act {
                                         touch.press(b);
@@ -1621,6 +1739,7 @@ impl Face {
                     // 画布的框（ADR 0058）：这一帧里的框、各贴到第几块、没贴画布的底稿。只换了画布就不重排整棵树。
                     let mut boxes: Vec<canvas::Box> = vec![];
                     let mut last_seqs: Vec<u64> = vec![];
+                    let mut last_web: Option<(u32, u32)> = None;
                     let mut base: Option<tiny_skia::Pixmap> = None;
                     // 整屏页：正在跑的那个 app、画面的底稿。
                     let mut full_on: Option<Arc<dyn FullApp>> = None;
@@ -1686,6 +1805,9 @@ impl Face {
                             }
                             if let Some(name) = FULL_OPEN.lock().unwrap().take() {
                                 view::open_full(&mut v, &name);
+                            }
+                            if let Some(text) = TYPED.lock().unwrap().take() {
+                                view::type_text(&mut v, &text, &bus3);
                             }
                             view::always_tick(&mut v);
                             if let Some(closed) = LID.lock().unwrap().take() {
@@ -1943,6 +2065,14 @@ impl Face {
                             // 画布的框：取出位置，告诉 app 框多大；底稿留一份，只换画布时从它抠回来。
                             boxes = canvas::take_boxes(&mut hs, &tree.canvases);
                             qcore::canvas::show(&boxes.iter().map(|b| (b.app.clone(), (b.w, b.h))).collect::<Vec<_>>());
+                            // 浏览器的框：大小告诉浏览器。框不在屏上时画布不留它的图，回来时要它重画一帧。
+                            let web_box = boxes.iter().find(|b| b.app == WEB_CANVAS).map(|b| (b.w, b.h));
+                            if web_box != last_web {
+                                last_web = web_box;
+                                if let Some((w, h)) = web_box {
+                                    (v.web_req)(WebReq::Size { w, h, scale: web_scale(w * px) / px as f32 });
+                                }
+                            }
                             base = (!boxes.is_empty()).then(|| q.canvas.pix.clone());
                             if let Some(area) = view::focused_area(&v, &hs, &tree.actions) {
                                 let scale = q.scale();
@@ -2489,6 +2619,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.expanded == b.expanded
         && a.entry == b.entry
         && a.wifi == b.wifi
+        && a.web == b.web
         && a.place == b.place
         && a.market == b.market
         && a.market_page == b.market_page

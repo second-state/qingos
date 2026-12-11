@@ -141,23 +141,40 @@ fn tell(bus: &Bus, ok: bool, text: String) {
     bus.emit(Event::Say(text));
 }
 
-/// 英文界面上连不上的提示：qnet 的原因是中文的，认得出的换成一句英文，认不出的只说没连上（中文的原因在日志里）。
-/// `why` 是 [`join`] 给的 `Joined::Failed` 的原因。
+/// 英文界面上连不上的提示：qnet 的原因是中文的，换成一句英文，说清卡在哪一步（扫描、关联、握手、拿地址），
+/// 看屏幕照片就知道往哪查（12-10 同事真机上连不上，屏上只有一句 Could not connect，得等日志）。
+/// 认不出的只说没连上，带上 os error 号（中文的原因在日志里）。`why` 是 [`join`] 给的 `Joined::Failed` 的原因。
 pub fn failed_en(ssid: &str, why: &str) -> String {
     let has = |k: &str| why.contains(k);
     if has("8 到 63") {
         "The Wi‑Fi password must be 8 to 63 characters.".to_string()
-    } else if has("握手") || has("MIC") {
-        format!("Could not connect to {ssid}. Is the password right?")
     } else if has("扫不到热点") {
         format!("Could not find {ssid} nearby.")
     } else if has("不是 WPA2") {
         format!("{ssid} does not use WPA2‑PSK. This device can't join it.")
-    } else if has("DHCP") {
+    } else if let Some(code) = between(why, "状态码 ", "）") {
+        format!("{ssid} refused to connect (status {code}).")
+    } else if has("热点断开了") {
+        format!("{ssid} dropped the connection. Try again.")
+    } else if has("等关联") {
+        format!("{ssid} did not answer. Try again.")
+    } else if has("握手") || has("MIC") {
+        format!("Could not connect to {ssid}. Is the password right?")
+    } else if has("钥匙") {
+        format!("Could not set up encryption with {ssid}.")
+    } else if has("DHCP") || has("没拿到地址") || has("raw socket") {
         format!("Joined {ssid}, but got no IP address from it.")
+    } else if let Some(n) = between(why, "os error ", ")") {
+        format!("Could not connect to {ssid} (error {n}).")
     } else {
         format!("Could not connect to {ssid}.")
     }
+}
+
+/// `s` 里 `start` 后面、`end` 前面的那段。
+fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
+    let rest = &s[s.find(start)? + start.len()..];
+    Some(&rest[..rest.find(end)?])
 }
 
 #[cfg(test)]
@@ -185,7 +202,14 @@ mod tests {
             ("连不上 Cafe：热点「Cafe」不是 WPA2‑PSK（CCMP），不会连", "WPA2"),
             ("连不上 Cafe：Wi‑Fi 口令要 8 到 63 个字符", "8 to 63"),
             ("连不上 Cafe：DHCP 等不到回复（类型 5）", "IP address"),
-            ("连不上 Cafe：热点拒绝了关联（状态码 17）", "Could not connect to Cafe."),
+            ("连不上 Cafe：等关联：热点拒绝了关联（状态码 17）", "refused to connect (status 17)"),
+            ("连不上 Cafe：等关联：热点断开了", "dropped the connection"),
+            ("连不上 Cafe：等关联：超时", "did not answer"),
+            ("连不上 Cafe：第三帧里没有组播钥匙", "encryption"),
+            ("连不上 Cafe：20s 内没拿到地址；先用链路本地地址 169.254.1.2（只在局域网里能找到它）", "IP address"),
+            ("连不上 Cafe：开不了 raw socket：Operation not permitted (os error 1)；先用链路本地地址 169.254.1.2", "IP address"),
+            ("连不上 Cafe：连不上热点：nl80211 说不行：Device or resource busy (os error 16)", "(error 16)"),
+            ("连不上 Cafe：内核没回 netlink", "Could not connect to Cafe."),
         ] {
             let got = failed_en("Cafe", why);
             assert!(got.contains(want), "{why} → {got}");

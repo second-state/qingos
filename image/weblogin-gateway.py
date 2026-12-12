@@ -1,16 +1,16 @@
 #!/usr/bin/env python3
 """假的登录页网关（image/weblogin-test.sh 用）：没登录时什么都重定向到登录页，登录对了才放行。
 
-  weblogin-gateway.py <端口> <记录文件> [gbk|heap|dom]
+  weblogin-gateway.py <端口> <记录文件> [gbk|heap|dom|img]
 
 登录页是常见的那种：外面的样式表和脚本，一个表单（房间号、口令、同意条款），按钮由脚本接着：
 先检查，再算一个隐藏的口令，再提交。提交对了，/generate_204 才回 204。
 每一格、按钮各有一种别处没有的底色：验收脚本在截图里找这几种颜色，算出该点哪里。
 写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
-写了 heap、dom：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
-dom 往页里加元素（排版用的内存引擎不算，靠进程的内存上限）。
+写了 heap、dom、img：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
+dom 往页里加元素（引擎的排版有上限），img 一直加大图片（解开的图片加起来多少引擎不算，靠进程的内存上限）。
 """
-import http.server, sys, urllib.parse
+import http.server, struct, sys, urllib.parse, zlib
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
 MODE = sys.argv[3] if len(sys.argv) > 3 else ""
@@ -69,8 +69,22 @@ HOGS = {
     "heap": "var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });",
     "dom": "var s = '<div><span>x</span><b>y</b></div>'; for (var i = 0; i < 14; i++) s += s;"
     " setInterval(function () { document.body.insertAdjacentHTML('beforeend', s); }, 5);",
+    "img": "var n = 0; setInterval(function () { var i = new Image(); i.width = 8; i.src = '/big.png?' + n++;"
+    " document.body.appendChild(i); }, 50);",
 }
 HOG = """<!doctype html><html><head><meta charset="utf-8"><title>要内存</title></head><body><p>要内存</p><script>%s</script></body></html>"""
+
+
+def png(side):
+    """一张全黑的大图：文件很小，解开是 side × side × 4 字节。"""
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+    rows = (b"\0" + b"\0\0\0\xff" * side) * side
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b""))
+
+
+BIG_PNG = png(2048) if MODE == "img" else b""
 
 
 def token(room):
@@ -102,6 +116,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, "text/css", CSS.encode())
         if path == "/portal.js":
             return self.send(200, "application/javascript", JS.encode())
+        if path == "/big.png" and BIG_PNG:
+            return self.send(200, "image/png", BIG_PNG)
         if path == "/login" and MODE in HOGS:
             return self.send(200, "text/html; charset=utf-8", (HOG % HOGS[MODE]).encode())
         if path == "/login":

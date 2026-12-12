@@ -2300,3 +2300,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   QEMU 里 `image/weblogin-test.sh heap`（引擎停的）、`dom`（内核按 cgroup 杀的）：浏览器进程停了，屏上说了，运行时没重启。
   Gloria 跟到 `65cd880`，正常登录的三遍（1280×800、480×320、GBK）重跑都过。arm64 上 `qbrowser` 7.3 MB。
 - 没做：这些数没在真机上量过。
+
+## 2026-12-12 排版用的内存也有上限了
+
+- 起因：Gloria 加了排版的上限（`d567959`），默认 256 MB，比 `qbrowser` 进程的上限（192 MB）大。
+- 改：`qbrowser` 设 48 MB。排版超了，进程和堆满时一样退出，屏上说浏览器停了。
+- 验：`login.rs` 加一条（加了几十万个元素的页被停下）。`image/weblogin-test.sh dom` 现在是引擎停的。
+  加了 `img`（一直加大图片，解开的图片加起来多少 Gloria 不算）：内核按 cgroup 杀的。六种验收都过。
+- Gloria 自己说进程实际用的比它的两个上限加起来多，所以 cgroup 那一层留着。
+- 没做：这些数没在真机上量过。

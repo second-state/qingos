@@ -76,7 +76,8 @@
       运行时是 root 却没设上这个上限时，不开浏览器。
     - 里层：`qbrowser` 把 Gloria 的各项上限设小（堆 96 MB、每个 worker 16 MB、最多 2 个 worker、画布 16 MB、
       Blob 8 MB、等着的消息 4 MB、iframe 8 个）。数写在 `crates/qbrowser/src/lib.rs` 开头。Gloria 的默认值是给桌面定的，比外层还大。
-    - 里层不全：排版用的内存 Gloria 不算。所以外层不能撤。
+    - 里层不全：Gloria 的数是估的，进程实际用的更多；解开的图片加起来多少它不算。所以外层不能撤。
+      排版的上限是 Gloria 后来加的（12-12），`qbrowser` 设 48 MB。
     - 页把堆用满时 `qbrowser` 退出。两层哪一层停的，屏上都说「浏览器停了」，人关掉这一页再试。
 
 第 4 条的补（12-11，dragon 定）：JIT 现在不做，以后做不做再看。`qbrowser` 是单独的程序，JIT 要自己带一份 Cranelift，「不加体积」不成立。

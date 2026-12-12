@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """在一张 PNG 里找一种颜色，打印这种颜色的那一块的中心：`x y 像素数`。没找到就退出 1。
 
-  png-find.py <图.png> <RRGGBB> [最少多少个像素] [top]
+  png-find.py <图.png> <RRGGBB|red> [最少多少个像素] [top|head]
+
+颜色写 red：认偏红的像素，不管是哪个主题的红。top 只算最上面那一块（状态栏下面）；head 只算最上面八分之一（状态栏那一行）。
 
 验收脚本用它在屏的截图里找该点哪里（image/weblogin-test.sh）。只认 8 位的 RGB、RGBA，不隔行。
 """
@@ -47,10 +49,12 @@ def read(path):
 
 def main():
     w, h, bpp, rows = read(sys.argv[1])
-    want = bytes.fromhex(sys.argv[2])
+    reddish = sys.argv[2] == "red"
+    want = b"" if reddish else bytes.fromhex(sys.argv[2])
     least = int(sys.argv[3]) if len(sys.argv) > 3 else 50
     # top：只算最上面的那一块（从第一行有这种颜色的地方往下一段）。屏上有几块同色时用。
     top = len(sys.argv) > 4 and sys.argv[4] == "top"
+    head = len(sys.argv) > 4 and sys.argv[4] == "head"
     n = sx = sy = 0
     first = None
     for y, row in enumerate(rows):
@@ -58,9 +62,12 @@ def main():
             continue  # 状态栏里也有红的（「开发者模式」），不算
         if top and first is not None and y > first + h // 12:
             break
+        if head and y >= h // 8:
+            break
         for x in range(w):
             p = row[x * bpp:x * bpp + 3]
-            if abs(p[0] - want[0]) < 5 and abs(p[1] - want[1]) < 5 and abs(p[2] - want[2]) < 5:
+            if (p[0] >= 180 and p[0] - p[1] >= 80 and p[0] - p[2] >= 80) if reddish else \
+                    (abs(p[0] - want[0]) < 5 and abs(p[1] - want[1]) < 5 and abs(p[2] - want[2]) < 5):
                 n, sx, sy = n + 1, sx + x, sy + y
                 if first is None:
                     first = y

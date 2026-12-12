@@ -2508,7 +2508,15 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         let head = if !v.said.is_empty() && !front_needs_you {
             El::text(named(&v.said), TextStyle::new(fs_meta(), ink()).leading(1.0).lines(1)).w(Len::Fill(1.0))
         } else if !hints.is_empty() {
-            El::text(named(&format!("{} · {}", hints.join(" · "), tr("按住 3 秒进设置"))), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0))
+            let line = El::text(named(&format!("{} · {}", hints.join(" · "), tr("按住 3 秒进设置"))), TextStyle::new(fs_meta(), red()).leading(1.0).lines(1)).w(Len::Fill(1.0));
+            // 要网页登录时这行能点，和不占整屏时的横条一样（ADR 0079）。
+            // 字不能点，包进一个没有底的盒子。
+            let tap = |line: El, id: u32| El::boxed(Surface::None, 0.0, line).w(Len::Fill(1.0)).id(id);
+            match (v.offline, v.wifi.login, v.web.can) {
+                (false, true, true) => tap(line, b.id(Act::WebOpen)),
+                (false, true, false) => tap(line, b.id(Act::WifiOpen)),
+                _ => line,
+            }
         } else if v.said.is_empty() || front_needs_you {
             El::text(named(&format!("{} · {}", tr("家"), tr("按住 3 秒进设置"))), TextStyle::new(fs_tiny(), ink3()).leading(1.0))
         } else {
@@ -8354,6 +8362,35 @@ col = [
         v.page = Page::Wifi;
         assert!(tree(&v).actions.iter().any(|(_, a)| matches!(a, Act::WebOpen)));
     }
+
+    /// 家按版面占整屏时，要网页登录只剩顶上那行字：这行也能点，点了开浏览器的页（没有浏览器去 Wi‑Fi 页）。
+    #[test]
+    #[allow(clippy::field_reassign_with_default)]
+    fn login_wifi_line_on_a_full_layout_home() {
+        let _theme = theme_lock();
+        let l = Layout { head: Some(String::new()), idle_home_secs: None, name: None, coords: None, grid: None, slots: vec!["sys:clock".into(), "sys:settings".into(), "next".into()] };
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.layout = Some(l.for_app("demo"));
+        v.pinned = vec![Shown { card: Card::text("x", "").with_from("demo").with_ref("next").pinned(), at: Instant::now(), when: String::new() }];
+        assert!(layout_has_content(&v));
+        // 在 480 × 320 的屏上画，点顶上那行字的中间，看点中的是什么。
+        let mut q = qui::Qui::new(480, 320, &fonts());
+        let mut tap_head = |v: &View| {
+            let tree = build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+            let hs = q.render(&tree.el, None);
+            let hit = hs.iter().rev().find(|h| h.area.contains(100.0, 15.0)).map(|h| h.id);
+            hit.and_then(|id| tree.actions.iter().find(|(i, _)| *i == id).map(|(_, a)| a.clone()))
+        };
+        assert!(tap_head(&v).is_none());
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        v.wifi.login = true;
+        assert!(matches!(tap_head(&v), Some(Act::WifiOpen)));
+        v.web.can = true;
+        assert!(matches!(tap_head(&v), Some(Act::WebOpen)));
+    }
+
 
     /// 树上所有的字，连成一串。
     fn all_text(e: &qui::El, out: &mut String) {

@@ -112,9 +112,11 @@ impl Dialogs for Says {
 const MIN_WAIT_MS: f64 = 30.0;
 
 // 页能用多少。引擎的默认值是给桌面定的，比这个进程的内存上限（192 MB，运行时用 cgroup 设）还大。
-// 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。排版用的内存引擎不算，靠 cgroup 兜住。
+// 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。引擎的数是估的，进程实际用的会多一些，多出来的靠 cgroup 兜住。
 /// 页的脚本的堆。Gloria 量过的登录页用 5 到 100 MB。
 const HEAP: usize = 96 << 20;
+/// 一份文档的排版。Gloria 量过的大网页最多用 107 MB，登录页小得多。
+const LAYOUT: usize = 48 << 20;
 /// 一个 worker 的堆，和最多几个 worker。
 const WORKER_HEAP: usize = 16 << 20;
 const WORKERS: usize = 2;
@@ -161,6 +163,7 @@ impl Browser {
         page.set_engine_setup(gloria_ref::engine_setup());
         page.set_dialogs(Box::new(Says(out.clone())));
         page.set_heap_limit(HEAP);
+        page.set_layout_limit(LAYOUT);
         page.set_worker_heap_limit(WORKER_HEAP);
         page.set_worker_limit(WORKERS);
         page.set_worker_budget(WORKER_SLICE, WORKER_TASK);

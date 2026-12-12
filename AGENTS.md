@@ -108,7 +108,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   出镜像时 `image/gloria-fetch.sh` 在本机取主干最新的，打出提交号；容器里不连私有仓库。开发机上 `cargo update -p gloria -p gloria-ref` 跟到最新。
   坑：Gloria 的宿主接口一变，这边出镜像时会编不过，改 `crates/qbrowser/src/lib.rs`。发版前跑 `image/weblogin-test.sh`。
 - 网页能用多少内存有两层上限（ADR 0079 第 16 条，12-12）：进程的 cgroup（192 MB），和 `qbrowser` 设小的 Gloria 的各项上限。
-  Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom` 验要内存的页会被停下。
+  Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom`、`img` 验要内存的页会被停下（前两种引擎停，`img` 内核停）。
 - Gloria 自己拿 40 个真实网页验过（12-11）：10 页正确，23 页有缺陷，7 页坏了，没有崩溃。所以真的登录页不一定登得上。
 - 没做的：屏上打中文、没触摸屏的设备、跨源的 iframe、JIT、WASM。调研在 docs/research/browser-2026-12-10.md。
 

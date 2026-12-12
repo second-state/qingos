@@ -105,6 +105,12 @@ pub fn start(cfg: &BrowserCfg, fonts: &[String], en: bool, web: qnet::web::Web, 
         confine: Some(crate::isolate::Confine { rw: vec![], ro, view: false }),
     })
     .with_context(|| format!("起不来浏览器进程 {}", cfg.command))?;
+    // 运行时是 root 却没隔离上：内存的上限没设上。网页能要多少内存由它自己定，没有上限就不开。
+    // 开发机上运行时不是 root，照旧不隔离地跑。
+    if !isolated && cfg!(target_os = "linux") && nix::unistd::geteuid().is_root() {
+        let _ = child.start_kill();
+        return Err(anyhow!("浏览器进程的内存上限没设上，不开"));
+    }
     let mut stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
     let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
     if let Some(err) = child.stderr.take() {

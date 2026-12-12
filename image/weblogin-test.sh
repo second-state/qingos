@@ -9,6 +9,9 @@
 #
 #   ARCH=arm64 image/docker/build.sh      # 机型的配置要有 [browser]（desk 有）
 #   image/weblogin-test.sh [gbk]          # 约两分钟。写 gbk：登录页用 GBK 编码发
+#   image/weblogin-test.sh heap           # 登录页换成一张只要内存的页（脚本的对象）：验引擎的堆上限
+#   image/weblogin-test.sh dom            # 同上，往页里加元素：验进程的内存上限（cgroup）
+# 后两种验的是：浏览器进程停了，屏上说了，系统照常。
 # Long Mini 的机型和屏（480×320，riscv64）：
 #   MACHINE=longmini ARCH=riscv64 image/docker/build.sh
 #   ARCH=riscv64 QING_SCREEN=480x320 image/weblogin-test.sh
@@ -65,7 +68,27 @@ RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 | cut -d' ' -f3)
 AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 50 top)
 check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
-check "网关发了登录页、样式表、脚本" sh -c "for f in /login /style.css /portal.js; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
+WANT="/login /style.css /portal.js"
+case "${1:-}" in heap|dom) WANT=/login ;; esac
+check "网关发了登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
+
+if [ "${1:-}" = heap ] || [ "${1:-}" = dom ]; then
+  echo "== 三、页一直要内存"
+  check "浏览器进程隔离着（内存上限设上了）" wait_for "浏览器进程起来了.*隔离着" 5
+  check "浏览器进程停了" wait_for "浏览器进程退出了" 120
+  if [ "$1" = heap ]; then
+    check "是引擎停的：堆到了上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q '这一页用的内存太多'"
+  else
+    check "是内核停的：进程到了内存上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -qi 'out of memory\|oom-kill\|Killed process'"
+  fi
+  sleep 2; shot 2-stopped
+  check "系统照常：控制台还答话，屏还画得出" sh -c "test -s '$SHOTS/2-stopped.png' && python3 -I image/png-find.py '$SHOTS/2-stopped.png' d70015 1 >/dev/null; curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Qing-Code: $CODE' $CON/api/screen | grep -q 200"
+  check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac '口令 [0-9]\{4\}') -le 2"
+  printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
+  clean | grep -aiE "浏览器|out of memory|oom|Killed process|内存太多" | head -12
+  if [ -z "$fail" ]; then echo "== 要内存的页（$1）被停下，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${SHOTS}/"; exit 1; fi
+  exit 0
+fi
 
 echo "== 三、填表，提交"
 check "点了房间号那一格" tap c8e6ff 2-login 15

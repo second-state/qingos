@@ -2289,3 +2289,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：`qdevice/src/wifi.rs` 的 `failed_en` 多认几种原因：热点拒绝关联（带状态码）、热点断开、关联超时、加密钥匙出错、没拿到地址（含超时和 raw socket 出错）。认不出的带上 os error 号。
 - 验：`failed_en_has_no_chinese` 加了这几种原因。
 - 顺带：12-10 的 DHCP 改动在真机上验过了。同事重试后从 iPhone 热点拿到 172.20.10.2。他前几次失败的原因还不知道。
+
+## 2026-12-12 网页能用多少内存有两层上限
+
+- 起因：Gloria 一天里加了 worker、canvas、堆的上限等功能，默认值是给桌面定的（堆 512 MB），比 `qbrowser` 进程的上限（192 MB）还大。
+  它还量出：排版用的内存不在它的上限里，一张页能把进程吃到 2.9 GB。所以进程的上限是最后一层，要验过。
+- 改：`qbrowser` 把 Gloria 的八个值设小（数在 `crates/qbrowser/src/lib.rs` 开头）。页把堆用满时进程退出。
+  运行时是 root 却没设上 cgroup 时，不开浏览器（以前只打一行日志照常跑）。worker 的一件事跑到一半停着时，马上接着跑。
+- 验：`crates/qbrowser` 的 `login.rs` 加一条（要大块的页只是脚本出错，造小对象的页被停下）。
+  QEMU 里 `image/weblogin-test.sh heap`（引擎停的）、`dom`（内核按 cgroup 杀的）：浏览器进程停了，屏上说了，运行时没重启。
+  Gloria 跟到 `65cd880`，正常登录的三遍（1280×800、480×320、GBK）重跑都过。arm64 上 `qbrowser` 7.3 MB。
+- 没做：这些数没在真机上量过。

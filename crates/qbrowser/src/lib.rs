@@ -111,6 +111,23 @@ impl Dialogs for Says {
 /// 一步最少隔多久：页一直要动画帧时也不空转。
 const MIN_WAIT_MS: f64 = 30.0;
 
+// 页能用多少。引擎的默认值是给桌面定的，比这个进程的内存上限（192 MB，运行时用 cgroup 设）还大。
+// 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。排版用的内存引擎不算，靠 cgroup 兜住。
+/// 页的脚本的堆。Gloria 量过的登录页用 5 到 100 MB。
+const HEAP: usize = 96 << 20;
+/// 一个 worker 的堆，和最多几个 worker。
+const WORKER_HEAP: usize = 16 << 20;
+const WORKERS: usize = 2;
+/// 一个 worker 的一件事最多跑多少步（引擎的默认是 100 亿）。一片的步数用引擎的默认。
+const WORKER_SLICE: u64 = 1_000_000;
+const WORKER_TASK: u64 = 500_000_000;
+/// 画布、等着的消息、Blob 各占多少。
+const CANVAS: usize = 16 << 20;
+const MESSAGES: usize = 4 << 20;
+const BLOBS: usize = 8 << 20;
+/// 最多几个 iframe。
+const FRAMES: usize = 8;
+
 pub struct Browser {
     page: Page,
     text: SharedText,
@@ -126,6 +143,8 @@ pub struct Browser {
     tapped: bool,
     status: u16,
     last: (String, String, bool, bool),
+    /// 页把堆用满了。
+    full: bool,
 }
 
 impl Browser {
@@ -141,8 +160,16 @@ impl Browser {
         let mut page = Page::new(hosts, Viewport { width: 480.0, height: 320.0, device_pixel_ratio: 1.0 });
         page.set_engine_setup(gloria_ref::engine_setup());
         page.set_dialogs(Box::new(Says(out.clone())));
+        page.set_heap_limit(HEAP);
+        page.set_worker_heap_limit(WORKER_HEAP);
+        page.set_worker_limit(WORKERS);
+        page.set_worker_budget(WORKER_SLICE, WORKER_TASK);
+        page.set_canvas_limit(CANVAS);
+        page.set_message_limit(MESSAGES);
+        page.set_blob_limit(BLOBS);
+        page.set_frame_limit(FRAMES);
         page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };
-        Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default() })
+        Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default(), full: false })
     }
 
     /// 告诉引擎这个线程还有多少栈能用：嵌套太深的页到了这个数就停，不把栈写穿。在线程开头调。
@@ -210,6 +237,7 @@ impl Browser {
                 PageEvent::NavigationCommitted { status, .. } => self.status = status,
                 PageEvent::LoadFinished { url } => self.out.borrow_mut().push(Out::Loaded { url, status: self.status }),
                 PageEvent::LoadFailed { url, .. } => self.out.borrow_mut().push(Out::Loaded { url, status: 0 }),
+                PageEvent::OutOfMemory { .. } => self.full = true,
                 _ => {}
             }
         }
@@ -238,8 +266,21 @@ impl Browser {
             let pix = gloria_ref::render_page(&self.page, &self.text);
             self.out.borrow_mut().push(Out::Frame { w: pix.width(), h: pix.height(), rgba: pix.take() });
         }
-        let wait = pump.next_timer.map(|t| (t - self.clock.now()).max(MIN_WAIT_MS));
+        // worker 的一件事跑到一半停着：马上接着跑，不等。
+        let least = if self.page.has_suspended_task() { 1.0 } else { MIN_WAIT_MS };
+        let wait = pump.next_timer.map(|t| (t - self.clock.now()).max(least));
         (std::mem::take(&mut *self.out.borrow_mut()), wait)
+    }
+
+    /// 页把堆用满了。这一页自己好不了（引擎留着它占的内存）：进程该退出，让人关掉重来。
+    pub fn full(&self) -> bool {
+        self.full
+    }
+
+    /// 页的堆用到过多少、上限是多少（字节）。
+    pub fn heap(&mut self) -> (usize, usize) {
+        let m = self.page.heap_memory();
+        (m.peak, m.limit)
     }
 
     pub fn page(&self) -> &Page {

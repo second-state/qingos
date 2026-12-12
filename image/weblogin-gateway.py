@@ -1,17 +1,20 @@
 #!/usr/bin/env python3
 """假的登录页网关（image/weblogin-test.sh 用）：没登录时什么都重定向到登录页，登录对了才放行。
 
-  weblogin-gateway.py <端口> <记录文件> [gbk]
+  weblogin-gateway.py <端口> <记录文件> [gbk|heap|dom]
 
 登录页是常见的那种：外面的样式表和脚本，一个表单（房间号、口令、同意条款），按钮由脚本接着：
 先检查，再算一个隐藏的口令，再提交。提交对了，/generate_204 才回 204。
 每一格、按钮各有一种别处没有的底色：验收脚本在截图里找这几种颜色，算出该点哪里。
 写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
+写了 heap、dom：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
+dom 往页里加元素（排版用的内存引擎不算，靠进程的内存上限）。
 """
 import http.server, sys, urllib.parse
 
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
-GBK = len(sys.argv) > 3 and sys.argv[3] == "gbk"
+MODE = sys.argv[3] if len(sys.argv) > 3 else ""
+GBK = MODE == "gbk"
 ROOM, PW = "1208", "qing2026"
 state = {"in": False}
 
@@ -62,6 +65,14 @@ OK = """<!doctype html><html><head><meta charset="utf-8"><title>连上了</title
 <body style="font-family:sans-serif;background:#e8ffe8"><h1>连上了</h1><p>您可以上网 24 小时。</p></body></html>"""
 
 
+HOGS = {
+    "heap": "var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });",
+    "dom": "var s = '<div><span>x</span><b>y</b></div>'; for (var i = 0; i < 14; i++) s += s;"
+    " setInterval(function () { document.body.insertAdjacentHTML('beforeend', s); }, 5);",
+}
+HOG = """<!doctype html><html><head><meta charset="utf-8"><title>要内存</title></head><body><p>要内存</p><script>%s</script></body></html>"""
+
+
 def token(room):
     s = 0
     for c in room:
@@ -91,6 +102,8 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, "text/css", CSS.encode())
         if path == "/portal.js":
             return self.send(200, "application/javascript", JS.encode())
+        if path == "/login" and MODE in HOGS:
+            return self.send(200, "text/html; charset=utf-8", (HOG % HOGS[MODE]).encode())
         if path == "/login":
             if GBK:
                 return self.send(200, "text/html; charset=gbk", (LOGIN % "gbk").encode("gbk"), [("Set-Cookie", "sid=s42; Path=/")])

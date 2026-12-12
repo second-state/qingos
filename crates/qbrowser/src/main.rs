@@ -93,6 +93,10 @@ fn main() {
                     return;
                 }
             }
+            if browser.full() {
+                eprintln!("这一页用的内存太多，停了");
+                std::process::exit(3);
+            }
         }
     });
     let _ = page.expect("起不了线程").join();

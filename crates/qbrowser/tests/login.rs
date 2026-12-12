@@ -21,6 +21,10 @@ document.getElementById('go').addEventListener('click', function () {
 });
 </script></body></html>"#;
 
+/// 两张只要内存的页，留着不放。一张要大块（引擎给脚本一个 RangeError），一张要很多小对象（引擎停掉这件事）。
+const BIG: &str = "<title>要大块</title><script>var a = []; for (;;) a.push(new ArrayBuffer(8 << 20));</script>";
+const HOG: &str = "<title>要内存</title><script>var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });</script>";
+
 /// 假的网关：没登录时什么都重定向到登录页。
 struct Gateway {
     posted: Option<String>,
@@ -37,6 +41,9 @@ impl Gateway {
                 to("/ok")
             }
             ("GET", "http://gw.test/ok") => html("<title>连上了</title><p>连上了</p>"),
+            ("GET", "http://gw.test/hog") => html(HOG),
+            ("GET", "http://gw.test/big") => html(BIG),
+            ("GET", "http://gw.test/small") => html("<title>小</title><script>var a = new ArrayBuffer(1 << 20);</script>"),
             _ => to("http://gw.test/login"),
         }
     }
@@ -118,4 +125,23 @@ fn login_page_wifi_from_redirect_to_connected() {
     assert_eq!(gw.posted.as_deref(), Some("room=1209&pw=abc+123&token=T9021"));
     assert_eq!(last_page(&outs), Some(("http://gw.test/ok".into(), "连上了".into())));
     assert!(outs.iter().any(|o| matches!(o, Out::Loaded { url, status: 200 } if url == "http://gw.test/ok")));
+}
+
+/// 页一直要内存：到了堆的上限引擎停掉它的脚本。要大块的，脚本出错、页还在；要小对象的，浏览器说「满了」（进程拿它退出）。
+#[test]
+fn a_page_that_takes_all_memory_is_stopped() {
+    let mut gw = Gateway { posted: None };
+    let mut b = Browser::new(&[], false).unwrap();
+    b.handle(In::Size { w: 480, h: 640, scale: 1.0 });
+    b.handle(In::Open("http://gw.test/small".into()));
+    run(&mut b, &mut gw);
+    assert!(!b.full(), "1 MB 的页不该算满");
+    b.handle(In::Open("http://gw.test/big".into()));
+    run(&mut b, &mut gw);
+    let (peak, limit) = b.heap();
+    assert!(limit > 0 && peak <= limit, "堆过了上限：{peak} > {limit}");
+    assert!(!b.full(), "要大块的页只是脚本出错");
+    b.handle(In::Open("http://gw.test/hog".into()));
+    run(&mut b, &mut gw);
+    assert!(b.full(), "要内存的页没被停");
 }

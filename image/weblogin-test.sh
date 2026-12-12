@@ -60,13 +60,18 @@ exec 3>"$FIFO"
 
 echo "== 一、开机，检测出要登录"
 check "串口上说要先在网页上登录" wait_for "要先在网页上登录" 150
+# 慢的机器上外网的检测比控制台先说完：等控制台打出口令再取。
+wait_for '口令 [0-9]\{4\}' 60
 CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
 sleep 3; shot 1-home
 
 echo "== 二、点横条，开登录页"
 # 横条的图标是红的，在家上最上面：点它。记下屏上红的有多少，登录以后要少。
-RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 | cut -d' ' -f3)
-AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" d70015 50 top)
+# 家按版面占整屏时（产品配置写了 [screen.layout]）没有横条，只有顶上一行红字：点那一行。
+RED=(d70015 50 top); CNT=(d70015 1)
+python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}" >/dev/null || { RED=(red 20 head); CNT=(red 1 head); }
+RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${CNT[@]}" | cut -d' ' -f3)
+AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}")
 check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
 WANT="/login /style.css /portal.js"
@@ -108,8 +113,13 @@ check "网关收到的表单是对的（房间号、同意、脚本算的口令�
 echo "== 四、放行以后"
 check "设备再测，外网通了" wait_for "外网通" 30
 sleep 3; shot 7-after
-RED1=$(python3 -I image/png-find.py "$SHOTS/7-after.png" d70015 1 | cut -d' ' -f3)
-check "页关了，横条摘了（红的图标 ${RED0:-?} → ${RED1:-0} 个像素）" test "${RED1:-0}" -lt "${RED0:-0}"
+RED1=$(python3 -I image/png-find.py "$SHOTS/7-after.png" "${CNT[@]}" | cut -d' ' -f3)
+if [ "${RED[1]}" = 50 ]; then
+  check "页关了，横条摘了（红的 ${RED0:-?} → ${RED1:-0} 个像素）" test "${RED1:-0}" -lt "${RED0:-0}"
+else
+  # 版面家上那一行摘了提示，后面的字补上来，红的不一定变少：看页关了（屏上没有登录页的格子）。提示摘没摘，qscreen 的单元测试管。
+  check "页关了" sh -c "grep -q '网页登录成了' '$LOG' && ! python3 -I image/png-find.py '$SHOTS/7-after.png' c8e6ff >/dev/null"
+fi
 check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
 check "日志里没有填的口令" sh -c "! grep -q 'qing2026' '$LOG'"
 check "没有错的提交" sh -c "! grep -q -- '-> bad' '$GW'"

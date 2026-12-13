@@ -5266,6 +5266,11 @@ mod tests {
             eprintln!("没有字体（image/get-fonts.sh），跳过");
             return;
         }
+        let dir = std::env::temp_dir().join(format!("qscreen-many-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/x")).unwrap();
+        std::fs::write(dir.join("a/x/app.toml"), "[app]\nname = \"x\"\nversion = \"1\"\ncommand = \"bin/x\"\n").unwrap();
+        let app = qcore::apps::installed(&qcore::apps::AppDirs { factory: dir.join("a"), user: dir.join("u") }).remove(0);
+        let _ = std::fs::remove_dir_all(&dir);
         let out = std::env::var("QING_SHOTS").ok();
         let mut q = qui::Qui::new(720, 480, &fonts());
         for lang in ["zh", "en"] {
@@ -5274,7 +5279,8 @@ mod tests {
             let mut a = qcore::apps::Asks::default();
             a.market = qcore::market::Perms { network: true, location: true, mic: true, call: true, listen: 7342, lan: true, mdns: true, ..Default::default() };
             a.background = true;
-            let note = format!("{} {}", tr("电脑上装来的，换掉集市装的那个。"), a.lines(lang == "en").join(if lang == "en" { ", " } else { "、" }));
+            let mic = qcore::apps::Asks { market: qcore::market::Perms { mic: true, ..Default::default() }, ..Default::default() };
+            let note = install_note(&qcore::apps::InstallAsk { app: app.clone(), replaces: Some(qcore::apps::Replaces::Market), asks: a, added: mic });
             install_ask_open(&mut v, "烈空战机".into(), note.clone(), true);
             let tree = build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true);
             q.render(&tree.el, None);

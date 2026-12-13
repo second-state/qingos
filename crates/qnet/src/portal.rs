@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 /// 按顺序试的地址。都只回一个空的 204。
-/// 先试 gstatic：多数系统用它，google.cn 只在中国大陆还有用。第一个连不上（中国大陆）再试 google.cn（2026-12-13 dragon 定）。
-pub const URLS: &[&str] = &["http://connectivitycheck.gstatic.com/generate_204", "http://www.google.cn/generate_204"];
+/// 只有 gstatic：多数系统用它。掌机不在中国大陆卖，不留 google.cn 兜底（2026-12-13 dragon 定，ADR 0080 第 7 条）。
+pub const URLS: &[&str] = &["http://connectivitycheck.gstatic.com/generate_204"];
 
 /// 检测的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -112,9 +112,8 @@ mod tests {
     }
 
     #[test]
-    fn gstatic_is_tried_before_google_cn() {
-        assert!(URLS[0].starts_with("http://connectivitycheck.gstatic.com/"), "{URLS:?}");
-        assert!(URLS[1].starts_with("http://www.google.cn/"), "google.cn 留着兜底：{URLS:?}");
+    fn only_gstatic_is_tried() {
+        assert_eq!(URLS, ["http://connectivitycheck.gstatic.com/generate_204"]);
     }
 
     #[test]

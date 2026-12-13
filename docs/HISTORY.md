@@ -2325,7 +2325,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 ## 2026-12-13 整屏 app 能知道自己在不在前台
 
 - 起因：VibeBuddy 只在配对页显示在屏上时接受配对（vibebuddy PR #317）。系统不告诉 app 在不在前台，它只能用帧率猜，要等 2 秒。
-- 改（ADR 0080）：前台是「画面在屏上、按键交给它」。菜单层、叫人的层、问话、合盖都算不在前台。
+- 改（ADR 0082）：前台是「画面在屏上、按键交给它」。菜单层、叫人的层、问话、合盖都算不在前台。
   qingos-sdk 加导入函数 `front`（`qapp::full::front()`）和事件 `{kind: "front", on}`（`qapp::Event::Front`）。状态在 `qfull::full::Full` 里，Player 一直在前台。
   运行时起实例前设成不在前台，屏调 `FullApp::pause` 时一起设（qdevice 的 `FullScreen`），变了由 `WasmApp::set_front` 发事件。
 - SDK 在 second-state/qingos-sdk 的 `front-event` 分支。Cargo.lock 先钉在那个分支的提交（8281f31），SDK 合并后跟到 main。

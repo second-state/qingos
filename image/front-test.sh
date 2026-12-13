@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 整屏 app 知道自己在不在前台（ADR 0080），在 QEMU 里验。要对上：
+# 整屏 app 知道自己在不在前台（ADR 0082），在 QEMU 里验。要对上：
 #   echo（crates/full-echo，清单加 background = true）装在状态盘上，开发者模式开机；起来时问到的是 0；
 #   打开它：1；叠上菜单层：0；收起：1；合上盖子：0；打开：1；换到 block：0，block 到了前台；
 #   echo 收到的事件按顺序是 1 0 1 0 1 0（起来时问到的记成 s0）。

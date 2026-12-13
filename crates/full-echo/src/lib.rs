@@ -2,7 +2,7 @@
 //! 收到一行回同一行；收到 `bye` 关掉那条连接；收到 `random` 回 16 个随机字节的十六进制。
 //! 收到 `call 一句话` 就叫人（清单写了 background 才叫得成，ADR 0042），回 `called` 或 `not called`。
 //! 起来时把 mDNS 的实例名设成 `echo-test`，TXT 带 `v=1`。
-//! 在不在前台（ADR 0080）：收到 `front` 回 1 或 0；收到 `fronts` 回起来时问到的和后来收到的事件，像 `s0 1 0`。
+//! 在不在前台（ADR 0082）：收到 `front` 回 1 或 0；收到 `fronts` 回起来时问到的和后来收到的事件，像 `s0 1 0`。
 
 use qapp::full::{self, Frame, H};
 use qapp::{host, Conn, Event};

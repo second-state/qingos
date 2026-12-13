@@ -1118,7 +1118,7 @@ impl WasmApp {
             next_http: Arc::new(AtomicU64::new(0)),
             full: Arc::new(crate::full::Full::new(frame)),
         };
-        // 起来时谁都不在前台：屏换它上来才算（ADR 0080）。qinit 里问就是 0。
+        // 起来时谁都不在前台：屏换它上来才算（ADR 0082）。qinit 里问就是 0。
         blueprint.full.set_front(false);
         let inner = blueprint.instantiate(HashSet::new())?;
         // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
@@ -1385,7 +1385,7 @@ impl WasmApp {
         }
     }
 
-    /// 到前台、不在前台了（ADR 0080）：屏换它上来、换走时调（菜单层、问话、合盖都算换走）。
+    /// 到前台、不在前台了（ADR 0082）：屏换它上来、换走时调（菜单层、问话、合盖都算换走）。
     /// 变了才给 app 发 `{kind: "front", on}`，和连接的事件走同一条，按顺序交。停着的 app 也收。
     pub fn set_front(&self, on: bool) {
         if !self.blueprint.full.set_front(on) {
@@ -1914,7 +1914,7 @@ mod tests {
         app.halt();
     }
 
-    /// 在不在前台（ADR 0080）：起来时问是 0；屏换它上来、换走，app 按顺序收到 front 事件，问到的跟着变；没变不发。
+    /// 在不在前台（ADR 0082）：起来时问是 0；屏换它上来、换走，app 按顺序收到 front 事件，问到的跟着变；没变不发。
     /// 用编好的 crates/full-echo（它记下 qinit 时问到的和收到的事件），没有就跳过。
     #[cfg(feature = "wasm-compile")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

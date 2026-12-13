@@ -1565,7 +1565,7 @@ struct FullScreen(Arc<qmcp::wasm::WasmApp>);
 
 #[cfg(feature = "screen")]
 impl qscreen::FullApp for FullScreen {
-    /// 屏换它上来（false）、换走（true）。在不在前台跟着变（ADR 0080）。
+    /// 屏换它上来（false）、换走（true）。在不在前台跟着变（ADR 0082）。
     fn pause(&self, on: bool) {
         self.0.pause(on);
         self.0.set_front(!on);

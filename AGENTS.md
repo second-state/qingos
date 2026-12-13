@@ -126,6 +126,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 本机一起改 SDK 时，`../.cargo/config.toml` 的 patch 指到本地。这时 Cargo.lock 少了 git 来源，别提交它。
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
 - 私有仓库里钉的 app（`[[image.git]]`）在容器里取不了：`image/docker/build.sh` 先在本机用 `image/git-fetch.sh` 取。
+- 后装的包只用 `.wasm`（ADR 0034 第 9 条，12-13）：包里的 `.cwasm` 装的时候删掉，设备自己编。后装的 app 只读设备编的 `<app 目录>/.native/<名字>.cwasm`。验收脚本往状态盘的 apps/ 里直接放编好的 app：本机码放那里，再放 `.cwasm-scrubbed`，不然开机清掉。
 
 先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：集市地址和公钥写在产品配置里。`QING_MARKET_URL` 只给 QEMU 测试用，`image/market-test.sh` 验设备这头。

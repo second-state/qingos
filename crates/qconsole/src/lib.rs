@@ -1027,10 +1027,11 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
     push_app_with(deps, bytes, false).await
 }
 
-/// `compile`：本机码由设备从 `.wasm` 编，包里的 `.cwasm` 不用。
-async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u16, Value) {
+/// `cloud`：云上编出来的包。只差在日志里怎么说：本机码都由设备从 `.wasm` 编。
+async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
-    let staged = if compile { qcore::apps::stage_tgz_unbuilt(&dirs, bytes) } else { qcore::apps::stage_tgz(&dirs, bytes) };
+    // 包里的 .cwasm 暂存时就删了：两条路都由设备从 .wasm 编（ADR 0034 第 9 条）。
+    let staged = qcore::apps::stage_tgz(&dirs, bytes);
     let s = match staged {
         Ok(s) => s,
         Err(e) => return (400, json!({"error": format!("{e:#}")})),
@@ -1040,13 +1041,15 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u1
         qcore::apps::discard(&dirs, &s.id);
         return (400, json!({"error": "推的只能是不要权限的整屏 app。别的在控制台「装 app」里装"}));
     }
-    if compile {
+    // 先编好再问人：.wasm 坏了当场说。
+    {
         let dir = std::path::PathBuf::from(&s.path);
         let built = async {
             let m = qcore::config::AppManifest::load(&dir).context("包里的清单读不了")?;
-            let cwasm = dir.join(&m.app.command);
-            let _ = std::fs::remove_file(&cwasm);
-            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")?
+            let spec = qcore::apps::installed_process(&m, &dir)?;
+            let src = spec.wasm_source().context("包里没有 .wasm")?;
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("编的线程没了")?
         };
         if let Err(e) = built.await {
             qcore::apps::discard(&dirs, &s.id);
@@ -1084,7 +1087,7 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u1
     if let Some(open) = deps.full.clone() {
         open(&name);
     }
-    eprintln!("[console] {} {name}（{} 字节），{}", if compile { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
+    eprintln!("[console] {} {name}（{} 字节），{}", if cloud { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
     (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
 }
 

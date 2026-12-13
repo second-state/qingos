@@ -2321,3 +2321,40 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验收脚本：版面家上点那一行；先等控制台打出口令（riscv64 上外网的检测先说完，以前会取不到口令）；
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
+
+## 2026-12-13 后装的包不再用包里的本机码
+
+- 起因：一位家长问掌机安不安全，我们审了代码。卡上的包、控制台从网址装的、开发机推的包，里面的 `.cwasm` 直接加载。
+  `.cwasm` 是本机码，wasm 的隔离管不住它。卡上的包开机自己装，不问人。所以换一张卡就能在运行时的进程里跑任意代码。
+  解包时照着符号链接拷文件，设备上别的文件能拷进 app 的目录（单元测试先证实了：拷进来的是那个文件的内容）。
+- 改（ADR 0034 第 9 条）：所有后装的路（卡、控制台、推送、集市、附近的掌机）都走 `qcore::apps::stage_tgz`。
+  暂存时删掉包里所有的 `.cwasm`；command 要是包里的 `.cwasm`，旁边有 `.wasm`，不然不装。包里只收普通文件和目录。
+  `stage_tgz_unbuilt` 删了：两种包现在一样处理。
+- 本机码在 `qmcp::Apps::start` 里编：没有就先在别的线程编好再起。开机时这些 app 放到后台一个一个编，不挡开机，屏上开它说「在准备」。
+- 升级以前装的：开机时把后装目录里的 `.cwasm` 删一次（`scrub_installed`，记号是 `.cwasm-scrubbed`）。
+  QEMU 的验收脚本往状态盘里直接放编好的 app，所以先放这个记号。
+- 量的数：Mac 上一个 540 KB 的游戏编 0.9 秒（用户态），最多 44 MB。H700 上照 ADR 0039 估计 5 到 10 秒一个。
+- 验：单元测试先证实两个洞，再修（`qcore::apps` 五条；`qmcp::wasm` 的 `a_packaged_cwasm_is_never_loaded`：包里放另一个模块编的本机码，不修时跑的是它）。
+  QEMU 里 `image/push-test.sh` 加了几项：包里的 `.cwasm` 换成 full-color 编的，卡上装、推送、从网址装都跑 block 的代码；带符号链接的、没有 `.wasm` 的三条路都不收。
+  `image/market-test.sh` 全过。`image/game-test.sh` 只有「往下翻」一项没过：系统页多了「重启或关机」一行（1e100a5），脚本按三下落到了重启上，和这次无关。
+- 没验：H700 真机上编一个游戏要几秒；开机时后台编的时候开游戏，屏上说「在准备」（QEMU 里编得快，没赶上）。
+- 往状态盘里直接放编好的 app 的验收脚本（八个）先放 `.cwasm-scrubbed`，不然开机删掉它们的本机码。
+
+
+## 2026-12-13 #308 审查后补：本机码放在包决定不了的地方
+
+- 审查找到一个能绕过的洞：`command = "bin/.cwasm"`。判断用 `ends_with(".cwasm")`，过了；删用 `extension()`，Rust 认为 `.cwasm` 没有扩展名，没删。
+  包里的本机码照样加载。另外 `bin/..cwasm` 照 `with_extension("wasm")` 算出来是 `bin/..`，指到目录上。
+- 改（ADR 0034 第 9 条）：
+  - 设备编的本机码放在 `<app 目录>/.native/<名字>.cwasm`（`qcore::apps::native_path`）。后装的 app 起的时候只认这里（`installed_process`），包里的本机码一个都不读。
+    暂存时删掉包里的 `.native` 目录。
+  - 删和判断用同一套规则：名字小写以 `.cwasm` 结尾的都删；command 要 `wasm_of` 认（扩展名正好是 `cwasm`，主干不空、不以点开头）。
+    算 `.wasm` 的路径只用 `wasm_of`。`compile` 改成给源和目标两个路径，`WasmApp::load` 多一个源的参数。
+  - `.wasm` 不超过 32 MB，包解开不超过 128 MB（解包时看包头上的大小）。
+  - 编之前记一次（`.native/<名字>.tries`）。编了两次没编出来就不再编，屏上开它时说要重新装。
+  - 以前装的进程 app 开机不起，屏上开它时说要卸掉。`scrub_installed` 清的时候也删 `.native`，给进程 app 记一句。
+- 八个往状态盘里直接放 app 的验收脚本：本机码改放 `.native/<名字>.cwasm`。
+- 验：单元测试加了 `bin/.cwasm`、`bin/..cwasm`、`bin/x.CwAsM`、包里的 `.native/`，暂存、起、`scrub_installed` 三处都覆盖；编了两次停、`.wasm` 太大两条。
+  `cargo test --workspace`、`./demo-day.sh` 全过。QEMU 里 `image/push-test.sh` 全过：卡上、推送、从网址装的包都带了 `.native/` 下的假本机码，跑的都是 block；`command = "bin/.cwasm"` 的包卡上和推送都不收。
+  `image/game-test.sh` 有两项没过：「往下翻」和「关机前替第一款游戏存了一份」。3d7e1dd 出的镜像一样没过，和这次无关（掌机机型不带 app，往上四下落到了「设置」上）。
+- 没验：真机上内存不够时编到一半被杀、下次开机不再编；屏上开一个起不来的 app 时的那句话（只在单元测试和代码里看过）。

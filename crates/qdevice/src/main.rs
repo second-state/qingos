@@ -124,6 +124,10 @@ async fn main() -> Result<()> {
             println!("{DIM}{note}{RESET}");
         }
     }
+    // 升级以前后装的 app 用的是包里带的本机码：只清一次，起的时候从 .wasm 编（ADR 0034 第 9 条）。
+    for note in qcore::apps::scrub_installed(&qcore::apps::AppDirs::default()) {
+        println!("{DIM}{note}{RESET}");
+    }
     for note in cfg.resolve_apps() {
         println!("{DIM}app：{note}{RESET}");
     }
@@ -422,7 +426,26 @@ async fn main() -> Result<()> {
             eprintln!("[market] {name} 在停用单上：不起");
         }
     }
+    // 还没有本机码的（卡上刚装的、升级后清过的）：一个在 H700 上要编 5 到 10 秒，不挡开机。
+    // 先起别的；这些在后台一个一个编（一次只编一个，内存最多多占几十 MB），编好就起。屏上开它时说「在准备」。
+    let (later, caps): (Vec<_>, Vec<_>) = caps.into_iter().partition(qmcp::apps::unbuilt);
     let (procs, failed) = apps.start_all(&caps, &cfg.agents).await;
+    if !later.is_empty() {
+        for c in &later {
+            qcore::apps::set_preparing(&c.name, true);
+        }
+        let (apps, agents) = (apps.clone(), cfg.agents.clone());
+        tokio::spawn(async move {
+            for spec in later {
+                let (_, failed) = apps.start_all(std::slice::from_ref(&spec), &agents).await;
+                for (name, e) in &failed {
+                    eprintln!("[app] {name} 起不来，跳过：{e:#}");
+                    qcore::apps::set_broken(name, &format!("{name} 的本机码编不出来，要重新装"), &format!("{name} could not be built. Install it again."));
+                }
+                qcore::apps::set_preparing(&spec.name, false);
+            }
+        });
+    }
     boot("app", true);
     // 起不来的 app 跳过，屏上、嘴上说一声：别的照常用。
     for (name, e) in &failed {

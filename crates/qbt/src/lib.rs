@@ -1,4 +1,4 @@
-//! 蓝牙（ADR 0080）。QingOS 不跑 BlueZ，用内核给的两样接口自己写：
+//! 蓝牙（ADR 0081）。QingOS 不跑 BlueZ，用内核给的两样接口自己写：
 //!
 //! - [`mgmt`]：运行时这头。开关控制器、只开低功耗、会变的私有地址、广播。要 root（CAP_NET_ADMIN），所以在运行时里。
 //! - 蓝牙进程 `qbt`（src/main.rs）：听 L2CAP 上 ATT 的固定信道，跑 [`att`] 的 GATT 服务和 [`web`] 的消息。

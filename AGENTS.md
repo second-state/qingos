@@ -46,7 +46,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
   - 板子 `rg34xxsp` 编通了，没上板。
-  - 蓝牙（12-13，ADR 0080）：底座和从网站装的掌机这头做了。蓝牙进程 `crates/qbt`，协议在 docs/BLUETOOTH.md，机型写 `[bluetooth]` 才有。
+  - 蓝牙（12-13，ADR 0081）：底座和从网站装的掌机这头做了。蓝牙进程 `crates/qbt`，协议在 docs/BLUETOOTH.md，机型写 `[bluetooth]` 才有。
     QEMU 里 `image/bt-test.sh` 用假芯片验，没上板（步骤在 image/board/rg34xxsp/README.md）。网站那头没做。手柄、耳机以后做。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
     项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。

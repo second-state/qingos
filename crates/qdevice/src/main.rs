@@ -840,7 +840,7 @@ async fn main() -> Result<()> {
                     rt.spawn(async move { place_request(req, &h, &url, &store, &user).await });
                 })
             },
-            // 蓝牙（ADR 0080）：有集市、配置写了 [bluetooth] 才有设置里的开关和「网站」那一栏。
+            // 蓝牙（ADR 0081）：有集市、配置写了 [bluetooth] 才有设置里的开关和「网站」那一栏。
             bluetooth: market.is_some() && cfg.bluetooth.is_some(),
             market,
             // 系统更新（ADR 0053 第 5 条）：镜像有 [update] 才有那行。一次只做一件。设备也自己查（update_auto）。

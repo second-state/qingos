@@ -12,7 +12,7 @@ pub enum MarketPage {
     List { installed: bool, top: usize },
     /// 「附近」那一栏：附近的掌机给的、自己能装的（ADR 0043）。开着这一栏时这台掌机也分享。
     Nearby { top: usize },
-    /// 「网站」那一栏：网页经蓝牙把 app 传过来（ADR 0040、0080）。开着这一栏时掌机广播，屏上有六位数。
+    /// 「网站」那一栏：网页经蓝牙把 app 传过来（ADR 0040、0081）。开着这一栏时掌机广播，屏上有六位数。
     Site,
     Detail(String),
     /// 要权限的 app：装之前列出来，人按 A 才装。
@@ -40,7 +40,7 @@ pub enum MarketReq {
     Nearby(bool),
     /// 从附近的一台掌机装或更新这个。要权限的，屏上已经问过人。
     InstallFrom(String, Peer),
-    /// 开（true）或关「网站」那一栏：开蓝牙、广播、等网页连（ADR 0080）。
+    /// 开（true）或关「网站」那一栏：开蓝牙、广播、等网页连（ADR 0081）。
     Site(bool),
     /// 网页传来的 app 要权限：人按了「安装」（true）或「不装」（false）。
     SiteAnswer(bool),
@@ -95,7 +95,7 @@ pub struct MarketView {
     pub sharing: bool,
     /// 在看的详情是从「附近」点进来的：从这台掌机装。
     pub from_peer: Option<Peer>,
-    /// 这台设备有蓝牙（配置写了 [bluetooth]）：多一栏「网站」（ADR 0080）。
+    /// 这台设备有蓝牙（配置写了 [bluetooth]）：多一栏「网站」（ADR 0081）。
     pub bt: bool,
     /// 人在设置里开了蓝牙。屏自己记，也存在设置里。
     pub bt_on: bool,
@@ -220,7 +220,7 @@ pub(crate) fn answer(v: &mut View, yes: bool) {
     v.focus = focus_for(v, v.market_page.as_ref());
 }
 
-/// 「网站」那一栏开着、人开了蓝牙，才叫运行时开蓝牙、广播（ADR 0080）：和「附近」一样，在家上、没开游戏、盖子开着。
+/// 「网站」那一栏开着、人开了蓝牙，才叫运行时开蓝牙、广播（ADR 0081）：和「附近」一样，在家上、没开游戏、盖子开着。
 /// 屏每一帧都叫这个，变了才发请求。关了以后六位数、连着的网页都清掉。
 pub(crate) fn sync_site(v: &mut View) {
     let want = v.market.on && v.market.bt && v.market.bt_on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && v.market_page == Some(MarketPage::Site);
@@ -482,7 +482,7 @@ fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
-/// 「网站」那一栏（ADR 0040、0080）：屏上一个六位数，网页经蓝牙连上来、输对了才收。
+/// 「网站」那一栏（ADR 0040、0081）：屏上一个六位数，网页经蓝牙连上来、输对了才收。
 /// 网页传来的 app 不要权限的直接装；要权限的在这里列出来，人按「安装」才装。
 fn site(v: &View, b: &mut B, status: El, landscape: bool) -> El {
     let mut rows = vec![tabs(v, b, 3), El::Space(0.0, 16.0)];

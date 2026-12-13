@@ -62,7 +62,7 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **两个槽**（ADR 0053 第 7 条）：启动分区上 `boot.cmd` 编成的 `boot.scr` 选槽，次数存在 `uboot.env`。槽是 `a/`、`b/`，数据盘跟着槽走。
   qinit 跑满 20 秒记成功（`qbootenv`），在线升级写另一个槽。一个槽连着三次没起来，就起另一个。
 
-## 蓝牙（ADR 0080，没上板）
+## 蓝牙（ADR 0081，没上板）
 
 和 Wi‑Fi 同一颗 RTL8821CS，接在 uart1，H5 协议。主线的 `hci_h5` 加 `btrtl`，固件 `rtl_bt/rtl8821cs_fw.bin`、`rtl8821cs_config.bin` 编进内核。
 QEMU 里只验到 mgmt 以上（`image/bt-test.sh`）。上板照下面验，一步一个结果，记进 HISTORY.md。
@@ -70,7 +70,7 @@ QEMU 里只验到 mgmt 以上（`image/bt-test.sh`）。上板照下面验，一
 1. 串口看开机日志：`dmesg | grep -i blue` 有 `hci0`，有 `RTL: fw version`，没有 `firmware load failed`。
 2. 开发盘的 shell 里看 `ls /sys/class/bluetooth`：有 `hci0`。
 3. 设置 → 系统里开蓝牙，进集市的「网站」一栏。日志有 `[bt] 控制器 hci0：地址 …`。记下地址。
-   地址是 `00:00:00:00:00:00` 或两台一样时，要从 Wi‑Fi 的 MAC 推一个（ADR 0080「后果」）。
+   地址是 `00:00:00:00:00:00` 或两台一样时，要从 Wi‑Fi 的 MAC 推一个（ADR 0081「后果」）。
 4. 日志有 `[bt] 蓝牙进程在听了`。没有的话看 `[bt]` 开头的错：普通用户能不能听 ATT 的固定信道。
 5. 电脑上的 Chrome 打开 `chrome://bluetooth-internals`，扫描。看得到 `QingOS`，地址每次开那一页都不一样。
 6. 安卓手机的 Chrome 也扫一次。nRF Connect 一类的 app 能连上，能看到 `docs/BLUETOOTH.md` 写的服务和两个特征。

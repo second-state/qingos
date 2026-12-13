@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 从网站装（ADR 0040、0080），在 QEMU 里验设备这头。QEMU 没有蓝牙：
+# 从网站装（ADR 0040、0081），在 QEMU 里验设备这头。QEMU 没有蓝牙：
 #   内核用游戏机板子 rg34xxsp 的那个（编进了 vhci），测试盘上的 bt-fake 经 /dev/vhci 假一块低功耗蓝牙的芯片，
 #   运行时开广播以后它当一个网页连上来，照 docs/BLUETOOTH.md 说话。六位数由这个脚本从日志里读出来，经 HTTP 给它。
 # 验的：

@@ -249,9 +249,9 @@ pub enum Act {
     Market(Option<market::MarketPage>),
     /// 集市里点了「安装」「更新」：要权限的先问。
     MarketGet(String),
-    /// 「网站」那一栏上，网页传来的要权限的 app：装（true）或不装（ADR 0080）。
+    /// 「网站」那一栏上，网页传来的要权限的 app：装（true）或不装（ADR 0081）。
     SiteAnswer(bool),
-    /// 系统页的蓝牙开关（ADR 0080）。存进设置。
+    /// 系统页的蓝牙开关（ADR 0081）。存进设置。
     Bluetooth(bool),
     /// 进项目页的一页；None 是回家（ADR 0063 第 6 条）。
     Projects(Option<projects::ProjectPage>),
@@ -4041,13 +4041,11 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
                 list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(val), vec![])
             }));
-            // 蓝牙（ADR 0080）：配置写了 [bluetooth] 才画。默认关；开着也只在集市的「网站」那一栏开着时才开电、广播。
+            // 蓝牙（ADR 0081）：配置写了 [bluetooth] 才画。默认关；开着也只在集市的「网站」那一栏开着时才开电、广播。
             if v.market.bt {
-                rows.push(list_row(
-                    El::text(pick("蓝牙", "Bluetooth"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
-                    Some(meta(pick("从网站装 app 时用".to_string(), "Used to install apps from the website".to_string()))),
-                    vec![toggle(b.id(Act::Bluetooth(!v.market.bt_on)), v.market.bt_on)],
-                ));
+                // 说明只占一行：掌机一页两行，行高得一样（照控制台、自动升级那几行）。
+                let what = if form == Form::Handheld { El::text(tr("从网站装 app 时用"), TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(tr("从网站装 app 时用")) };
+                rows.push(list_row(El::text(tr("蓝牙"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(what), vec![toggle(b.id(Act::Bluetooth(!v.market.bt_on)), v.market.bt_on)]));
             }
             // 静音是不念字：没有麦克风的机型不说话，不画。
             if v.mic {
@@ -5438,7 +5436,7 @@ mod tests {
         assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
     }
 
-    /// 集市的「网站」一栏（ADR 0080）：有蓝牙才有这一栏；设置里开了蓝牙、看着这一栏才叫运行时广播；
+    /// 集市的「网站」一栏（ADR 0081）：有蓝牙才有这一栏；设置里开了蓝牙、看着这一栏才叫运行时广播；
     /// 网页传来要权限的，选中框跳到「安装」上，B 是不装；回家就关。
     #[test]
     fn site_tab_opens_bluetooth_only_while_shown() {

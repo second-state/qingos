@@ -81,7 +81,7 @@ app 在清单里写 `location = true` 才拿得到（docs/adr/0016）。屏上�
 现在只用来登录登录页 Wi‑Fi。配置里是 `[browser]`。
 
 **蓝牙进程（`qbt`）**：
-听低功耗蓝牙连接、跑 GATT 服务的本机进程（docs/adr/0080）。普通用户，不拿权能。开电、广播、断开由运行时用 mgmt 做。
+听低功耗蓝牙连接、跑 GATT 服务的本机进程（docs/adr/0081）。普通用户，不拿权能。开电、广播、断开由运行时用 mgmt 做。
 现在只用来从网站装（`docs/BLUETOOTH.md`）。配置里是 `[bluetooth]`。
 
 ## 使用者

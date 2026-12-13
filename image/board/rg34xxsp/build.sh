@@ -94,7 +94,7 @@ if ! kernel_fresh "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"; then
   done
   grep -q '^CONFIG_DRM_SUN8I_DW_HDMI=y' "$B/.config" && { echo "   HDMI 还开着" >&2; missing=1; }
   grep -q '^CONFIG_LOGO=y' "$B/.config" && { echo "   开机 logo 还开着" >&2; missing=1; }
-  grep -q '^CONFIG_BT_\(HIDP\|RFCOMM\|BNEP\)=[ym]' "$B/.config" && { echo "   蓝牙多编了对着空口的协议（ADR 0080）" >&2; missing=1; }
+  grep -q '^CONFIG_BT_\(HIDP\|RFCOMM\|BNEP\)=[ym]' "$B/.config" && { echo "   蓝牙多编了对着空口的协议（ADR 0081）" >&2; missing=1; }
   grep -q '^CONFIG_RESET_GPIO=[ym]' "$B/.config" && { echo "   RESET_GPIO 还开着：Wi‑Fi 上不了电" >&2; missing=1; }
   [ "$missing" = 0 ] || { echo "   内核配置有依赖没满足，看上面" >&2; exit 1; }
 

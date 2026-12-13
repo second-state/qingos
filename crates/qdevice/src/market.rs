@@ -173,7 +173,7 @@ fn near_off(n: Near) {
 }
 
 /// 起集市：回屏发请求用的那个函数。`me` 是设备名，附近的掌机看到的就是它。
-/// `bt` 是配置的 `[bluetooth]`：有它才有「网站」那一栏（ADR 0080）。
+/// `bt` 是配置的 `[bluetooth]`：有它才有「网站」那一栏（ADR 0081）。
 pub fn start(m: Market, h: MarketHandle, me: &str, bt: Option<qcore::config::BluetoothCfg>) -> Arc<dyn Fn(MarketReq) + Send + Sync> {
     let m = Arc::new(m);
     // 一次只做一件：在装的时候点了别的，等装完再做。

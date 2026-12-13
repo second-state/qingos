@@ -2354,3 +2354,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - 编之前记一次（`.native/<名字>.tries`）。编了两次没编出来就不再编，屏上开它时说要重新装。
   - 以前装的进程 app 开机不起，屏上开它时说要卸掉。`scrub_installed` 清的时候也删 `.native`，给进程 app 记一句。
 - 八个往状态盘里直接放 app 的验收脚本：本机码改放 `.native/<名字>.cwasm`。
+- 验：单元测试加了 `bin/.cwasm`、`bin/..cwasm`、`bin/x.CwAsM`、包里的 `.native/`，暂存、起、`scrub_installed` 三处都覆盖；编了两次停、`.wasm` 太大两条。
+  `cargo test --workspace`、`./demo-day.sh` 全过。QEMU 里 `image/push-test.sh` 全过：卡上、推送、从网址装的包都带了 `.native/` 下的假本机码，跑的都是 block；`command = "bin/.cwasm"` 的包卡上和推送都不收。
+  `image/game-test.sh` 有两项没过：「往下翻」和「关机前替第一款游戏存了一份」。3d7e1dd 出的镜像一样没过，和这次无关（掌机机型不带 app，往上四下落到了「设置」上）。
+- 没验：真机上内存不够时编到一半被杀、下次开机不再编；屏上开一个起不来的 app 时的那句话（只在单元测试和代码里看过）。

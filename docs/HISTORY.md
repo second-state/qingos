@@ -2392,3 +2392,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：qingos-sdk 的单元测试；qmcp 的 `front_is_read_at_start_and_sent_on_change`；QEMU 里 `image/front-test.sh`
   （起来问到 0，打开、菜单层、合盖、开盖、换到 block，问到的和事件 `s0 1 0 1 0 1 0` 都对）。`image/call-test.sh` 重跑过。
 - 没验：真机；叫人的层、会话条盖上来时的事件（和菜单层走同一处，没单独跑）。
+
+
+## 2026-12-13 卡上装 app：不许用局域网，不换别处装的同名 app
+
+- 起因：#308 以后接着审卡上装 app。「不要权限」漏了 `lan`：卡上的包能在局域网上收发。卡上的包还会换掉集市装的同名 app、盖过预装的，拿到它的数据。
+- 改（ADR 0034 第 10 条）：`plain_full` 加上 `lan` 和 `mdns`，卡上、推送两条路都用它。`mdns` 本来要和 `listen` 一起写，已经挡住了，这里直接查。
+  卡上的包和预装的同名不装；已装的同名 app 目录里没有 `.from-card`、`.from-push` 的不换。日志里说一句。推送装的现在放 `.from-push`。
+- 验：qcore 的 `card_refuses_lan_and_mdns`、`card_replaces_only_what_card_or_push_installed`（先红后绿）。QEMU 里 `image/push-test.sh` 加了卡上的 `lan` 包、和状态盘上 `kept` 同名的包、推 `lan` 包三项。
+- 没改：推送对已装的同名 app（包括集市装的）照旧不问就换。要不要也限，等定。

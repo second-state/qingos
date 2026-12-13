@@ -6,6 +6,7 @@
 #   控制台从网址装：POST /api/apps/stage 再 /api/apps/install。
 # 包里带的本机码不用，设备从 .wasm 编，放在 .native/（ADR 0034 第 9 条）：包里的 bin/、.native/ 下的 .cwasm 是 full-color 编的，跑的要是 block 的画面。
 # 带符号链接的、没有 .wasm 的、command 是 bin/.cwasm 的包装不上。
+# 要局域网（lan）的卡上不装、推不进来；卡上和集市装的 kept 同名的包不换它（ADR 0034 第 10 条）。
 # 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.wasm、bin/<名字>.cwasm 的 tar.gz。
 #
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
@@ -45,6 +46,8 @@ pkg block 方块
 pkg block-two 方块二
 pkg block-net 联网方块 "network = true"
 pkg block-url 网址方块
+pkg block-lan 局域网方块 "lan = true"
+pkg kept 卡上的同名
 pkg bare 没有wasm && rm "$WORK/bare/bin/bare.wasm" && tar czf "$WORK/bare.qpk" -C "$WORK/bare" app.toml bin
 # command 是 bin/.cwasm（只有扩展名）：旁边放本机码和照 with_extension 算的 bin/.cwasm.wasm。不装。
 pkg dot 点 && sed -i.bak 's#^command *=.*#command = "bin/.cwasm"#' "$WORK/dot/app.toml" && cp "$WORK/dot/bin/dot.cwasm" "$WORK/dot/bin/.cwasm" \
@@ -54,8 +57,13 @@ pkg peek 偷看 && ln -s /etc/qing.toml "$WORK/peek/cover.png" && tar czf "$WORK
 
 echo "== 卡：FAT，games 目录里放 block.qpk，旁边一个不相干的文件"
 rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
-mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" "$WORK/bare.qpk" "$WORK/peek.qpk" "$WORK/dot.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
-rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" "$WORK/bare.qpk" "$WORK/peek.qpk" "$WORK/dot.qpk" "$WORK/block-lan.qpk" "$WORK/kept.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
+# 状态盘上先有一个 kept，当作集市装的：目录里没有 .from-card、.from-push。
+SEED=$WORK/seed; mkdir -p "$SEED/apps/kept/bin" "$SEED/apps/kept/.native"; touch "$SEED/apps/.cwasm-scrubbed"
+sed -e 's/^name *=.*/name = "kept"/' -e 's/^title *=.*/title = "集市装的"/' -e 's#^command *=.*#command = "bin/kept.cwasm"#' crates/full-block/app.toml > "$SEED/apps/kept/app.toml"
+cp target/wasm32-unknown-unknown/release/full_block.wasm "$SEED/apps/kept/bin/kept.wasm"
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$SEED/apps/kept/.native/kept.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
+rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$SEED" "$STATE"
 
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
@@ -78,6 +86,8 @@ check "卡上的 block.qpk 装上了" wait_for "卡上的 block.qpk：装好了 
 check "卡上带符号链接的不装" wait_for "卡上的 peek.qpk：包里有符号链接" 1
 check "卡上没有 .wasm 的不装" wait_for "卡上的 bare.qpk：包里没有 bin/bare.wasm" 1
 check "卡上 command 是 bin/.cwasm 的不装" wait_for "卡上的 dot.qpk：.*command 要是包里的 .cwasm" 1
+check "卡上要局域网的不装" wait_for "卡上的 block-lan.qpk：要权限" 1
+check "卡上的包不换集市装的同名 app" wait_for "卡上的 kept.qpk：和已装的 kept 同名" 1
 check "卡上的 block 在后台从 .wasm 编了本机码" wait_for "block 从 .wasm 编了本机码" 120
 CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
@@ -103,6 +113,8 @@ check "换完打开了：屏上是 block 的画面" test $? -eq 0
 
 r=$(api -X POST --data-binary @"$WORK/block-net.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "要联网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
+r=$(api -X POST --data-binary @"$WORK/block-lan.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+check "要局域网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
 r=$(api -X POST --data-binary @"$WORK/bare.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "没有 .wasm 的推不进来（${r}）" grep -q "包里没有 bin/bare.wasm.* 400$" <<<"$r"
 r=$(api -X POST --data-binary @"$WORK/dot.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")

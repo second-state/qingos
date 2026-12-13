@@ -459,11 +459,12 @@ pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     Ok(describe(&m, &dest, false))
 }
 
-/// 暂存的是不要权限的整屏 app：不联网、不用麦克风、不等连这些，没有人格。开发机推来的、卡上的只收这种（ADR 0034）：不用给人看清单。
+/// 暂存的是不要权限的整屏 app：不联网、不用麦克风、不用局域网、不等连这些，没有人格。开发机推来的、卡上的只收这种（ADR 0034）：不用给人看清单。
 pub fn plain_full(s: &Staged) -> bool {
     let a = &s.app;
-    let full = AppManifest::load(Path::new(&s.path)).is_ok_and(|m| m.app.screen == "full");
-    full && !(a.network || a.location || a.mic || a.call || a.mcu || a.body || a.lan_probe || a.listen != 0) && a.agents.is_empty()
+    let Ok(m) = AppManifest::load(Path::new(&s.path)) else { return false };
+    let local = m.app.lan || !m.app.mdns.is_empty();
+    m.app.screen == "full" && !(a.network || a.location || a.mic || a.call || a.mcu || a.body || a.lan_probe || a.listen != 0 || local) && a.agents.is_empty()
 }
 
 /// app 包的扩展名（不带点）：系统的名字。包里是清单、`.wasm`、`.cwasm`、封面和素材，打成 tar.gz（[`pack`]）。
@@ -491,6 +492,10 @@ pub fn import_card(dirs: &AppDirs, root: &Path, dir: &str, ext: &str) -> Vec<Str
                 discard(dirs, &s.id);
                 bail!("要权限，卡上不装：在控制台「装 app」里装");
             }
+            if let Err(e) = card_may_replace(dirs, &s.app.name) {
+                discard(dirs, &s.id);
+                return Err(e);
+            }
             let i = commit(dirs, &s.id)?;
             std::fs::write(Path::new(&i.dir).join(CARD_MARK), &mark)?;
             Ok(i)
@@ -503,8 +508,23 @@ pub fn import_card(dirs: &AppDirs, root: &Path, dir: &str, ext: &str) -> Vec<Str
     notes
 }
 
+/// 卡上的包只换以前从卡上、推送装的同名 app。预装的、集市和控制台装的都不换：换了，卡上的包就拿到它的数据。
+fn card_may_replace(dirs: &AppDirs, name: &str) -> Result<()> {
+    if dirs.factory.join(name).join("app.toml").is_file() {
+        bail!("和预装的 {name} 同名：不装");
+    }
+    let dest = dirs.user.join(name);
+    if dest.exists() && !dest.join(CARD_MARK).is_file() && !dest.join(PUSH_MARK).is_file() {
+        bail!("和已装的 {name} 同名，那个不是卡上或推送装的：不换");
+    }
+    Ok(())
+}
+
 /// 从卡上装的 app 目录里记着是哪个包：包没换就不再装。
 const CARD_MARK: &str = ".from-card";
+
+/// 开发机推送装的 app 目录里放这个空文件：卡上同名的包可以换它。
+pub const PUSH_MARK: &str = ".from-push";
 
 /// 不要了：删掉暂存的。
 pub fn discard(dirs: &AppDirs, stage_id: &str) {
@@ -932,6 +952,57 @@ mod tests {
         assert!(notes.len() == 1 && notes[0].contains("装好了 Moon"), "{notes:?}");
         let it = installed(&dirs).into_iter().find(|i| i.name == "moon").unwrap();
         assert_eq!((it.title_in("zh"), it.title_in("en")), ("月亮".to_string(), "Moon".to_string()), "没写 title_en 用 title");
+    }
+
+    /// 整屏的包，清单的 [app] 末尾加 `extra`。
+    fn card_pkg(d: &Path, name: &str, version: &str, extra: &str) -> Vec<u8> {
+        let src = make_app(&d.join(format!("src-{name}-{version}")), name);
+        std::fs::write(src.join("app.toml"), format!("[app]\nname = \"{name}\"\ntitle = \"{name}\"\nversion = \"{version}\"\ncommand = \"bin/{name}.cwasm\"\nscreen = \"full\"\n{extra}")).unwrap();
+        pack(&src).unwrap()
+    }
+
+    #[test]
+    fn card_refuses_lan_and_mdns() {
+        let (d, dirs) = dirs();
+        let card = d.path().join("card");
+        std::fs::create_dir_all(card.join("g")).unwrap();
+        std::fs::write(card.join("g/a.qpk"), card_pkg(d.path(), "lanapp", "0.1.0", "lan = true\n")).unwrap();
+        std::fs::write(card.join("g/b.qpk"), card_pkg(d.path(), "mdnsapp", "0.1.0", "listen = 7342\nmdns = \"_x._tcp\"\n")).unwrap();
+        let notes = import_card(&dirs, &card, "g", PKG_EXT);
+        assert!(notes.len() == 2 && notes.iter().all(|n| n.contains("要权限")), "{notes:?}");
+        assert!(installed(&dirs).is_empty());
+    }
+
+    #[test]
+    fn card_replaces_only_what_card_or_push_installed() {
+        let (d, dirs) = dirs();
+        let card = d.path().join("card");
+        std::fs::create_dir_all(card.join("g")).unwrap();
+        // 预装的 pre；集市（或控制台）装的 mkt；以前推送装的 pushed。
+        make_app(&dirs.factory, "pre");
+        let mkt = stage_tgz(&dirs, &card_pkg(d.path(), "mkt", "1.0.0", "")).unwrap();
+        commit(&dirs, &mkt.id).unwrap();
+        let pushed = stage_tgz(&dirs, &card_pkg(d.path(), "pushed", "1.0.0", "")).unwrap();
+        let i = commit(&dirs, &pushed.id).unwrap();
+        std::fs::write(Path::new(&i.dir).join(PUSH_MARK), "").unwrap();
+        for (f, n) in [("pre", "pre"), ("mkt", "mkt"), ("pushed", "pushed"), ("own", "own")] {
+            std::fs::write(card.join(format!("g/{f}.qpk")), card_pkg(d.path(), n, "2.0.0", "")).unwrap();
+        }
+        let notes = import_card(&dirs, &card, "g", PKG_EXT);
+        let note = |f: &str| notes.iter().find(|n| n.contains(&format!("{f}.qpk"))).cloned().unwrap_or_default();
+        assert!(note("pre").contains("同名"), "{notes:?}");
+        assert!(note("mkt").contains("同名"), "{notes:?}");
+        assert!(note("pushed").contains("装好了"), "{notes:?}");
+        assert!(note("own").contains("装好了"), "{notes:?}");
+        let ver = |n: &str| installed(&dirs).into_iter().find(|i| i.name == n).map(|i| (i.version, i.factory));
+        assert_eq!(ver("pre"), Some(("0.1.0".into(), true)), "预装的不被盖过");
+        assert_eq!(ver("mkt"), Some(("1.0.0".into(), false)), "集市装的不换");
+        assert_eq!(ver("pushed"), Some(("2.0.0".into(), false)));
+        // 卡上装的，卡上来了新包：换。
+        std::fs::write(card.join("g/own3.qpk"), card_pkg(d.path(), "own", "3.0.0", "")).unwrap();
+        let notes = import_card(&dirs, &card, "g", PKG_EXT);
+        assert!(notes.iter().any(|n| n.contains("own3.qpk") && n.contains("装好了")), "{notes:?}");
+        assert_eq!(ver("own"), Some(("3.0.0".into(), false)));
     }
 
     #[test]

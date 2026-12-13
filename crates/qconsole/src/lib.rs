@@ -1194,7 +1194,11 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
     // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
     deps.apps.stop(&name);
     let r = match qcore::apps::commit(&dirs, &s.id) {
-        Ok(i) => deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
+        Ok(i) => {
+            // 记下是推送装的：卡上同名的包以后可以换它。
+            let _ = std::fs::write(std::path::Path::new(&i.dir).join(qcore::apps::PUSH_MARK), "");
+            deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ())
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = r {

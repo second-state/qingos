@@ -1151,6 +1151,8 @@ impl WasmApp {
             next_http: Arc::new(AtomicU64::new(0)),
             full: Arc::new(crate::full::Full::new(frame)),
         };
+        // 起来时谁都不在前台：屏换它上来才算（ADR 0082）。qinit 里问就是 0。
+        blueprint.full.set_front(false);
         let inner = blueprint.instantiate(HashSet::new())?;
         // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
         if mcu {
@@ -1413,6 +1415,18 @@ impl WasmApp {
             l.stop();
         } else {
             l.start();
+        }
+    }
+
+    /// 到前台、不在前台了（ADR 0082）：屏换它上来、换走时调（菜单层、问话、合盖都算换走）。
+    /// 变了才给 app 发 `{kind: "front", on}`，和连接的事件走同一条，按顺序交。停着的 app 也收。
+    pub fn set_front(&self, on: bool) {
+        if !self.blueprint.full.set_front(on) {
+            return;
+        }
+        eprintln!("[app] {} {}", self.name, if on { "到前台了" } else { "不在前台了" });
+        if let Some(d) = &self.blueprint.deliver {
+            let _ = d.send(json!({ "kind": "front", "on": on }));
         }
     }
 
@@ -2016,6 +2030,41 @@ mod tests {
         assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "合盖撤端口");
         app.lid(false);
         assert_eq!(ask("ping"), "ping", "打开再开");
+        app.halt();
+    }
+
+    /// 在不在前台（ADR 0082）：起来时问是 0；屏换它上来、换走，app 按顺序收到 front 事件，问到的跟着变；没变不发。
+    /// 用编好的 crates/full-echo（它记下 qinit 时问到的和收到的事件），没有就跳过。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn front_is_read_at_start_and_sent_on_change() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpStream;
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_echo.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_echo.wasm，跳过");
+            return;
+        }
+        const PORT: u16 = 47_213;
+        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        app.pause(false);
+        let ask = |line: &str| {
+            let c = TcpStream::connect(("127.0.0.1", PORT)).expect("端口开着");
+            c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            (&c).write_all(format!("{line}\n").as_bytes()).unwrap();
+            let mut back = String::new();
+            BufReader::new(c).read_line(&mut back).unwrap();
+            back.trim().to_string()
+        };
+        assert_eq!(ask("front"), "0", "起来时不在前台");
+        for on in [true, true, false, true, false] {
+            app.set_front(on);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(ask("fronts"), "s0 1 0 1 0", "qinit 时是 0；没变的那次不发");
+        app.set_front(true);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(ask("front"), "1");
         app.halt();
     }
 

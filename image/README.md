@@ -26,6 +26,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/project-test.sh` | 项目页和玩着改（ADR 0063 第 6、7 条）：家上进项目页从模板新建、改坏留上一版、退回上一版再编装上、玩着改盖上那一层编好换新版（镜像和上一行一样） |
 | `image/listen-test.sh` | app 等连和 mDNS（ADR 0035）：开 echo，Mac 上 nc 连 7343 收发一行，看日志里回 mDNS，合盖撤端口（先出 `MACHINE=handheld` 的镜像） |
 | `image/call-test.sh` | 后台收连接、叫人（ADR 0042）：echo 写了 background，开着 block 时从 Mac 叫人，看停下、接着玩、去看看、合盖撤端口，存截图（先出 `MACHINE=handheld` 的镜像） |
+| `image/front-test.sh` | 整屏 app 在不在前台（ADR 0082）：echo 起来时问到 0，打开、叠菜单层、合盖、开盖、换到 block，问到的和收到的事件都对（先出 `MACHINE=handheld` 的镜像） |
 | `image/nearby-test.sh` | 附近的掌机互相装（ADR 0043）：Mac 上起假集市和假掌机，掌机收下更新的列表、从假掌机装、换过的包不装；Mac 上 curl 从掌机拿包，回家后端口关了（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |
 | `image/frame-test.sh` | 640×480 的真彩画面（ADR 0036）：开 color，截屏看不放大、居中、左右各 40 个黑点，右键挪白块；屏 480×320 时 color 起不来、日志说原因（先出 `MACHINE=handheld` 的镜像） |
 | `image/robot-test.sh` | 参考机型 robot（ADR 0050）：qinit 起运动进程，对着开发机上的 MuJoCo 仿真站起来、推一下不倒、全部停下、关机前先趴下（先出 `QING_OUT=image/out/robot MACHINE=robot` 的镜像） |

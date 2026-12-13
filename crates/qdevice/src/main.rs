@@ -440,6 +440,7 @@ async fn main() -> Result<()> {
                 let (_, failed) = apps.start_all(std::slice::from_ref(&spec), &agents).await;
                 for (name, e) in &failed {
                     eprintln!("[app] {name} 起不来，跳过：{e:#}");
+                    qcore::apps::set_broken(name, &format!("{name} 的本机码编不出来，要重新装"), &format!("{name} could not be built. Install it again."));
                 }
                 qcore::apps::set_preparing(&spec.name, false);
             }

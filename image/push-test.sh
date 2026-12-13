@@ -4,8 +4,8 @@
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
 #   要权限的包推不进来；
 #   控制台从网址装：POST /api/apps/stage 再 /api/apps/install。
-# 包里带的 .cwasm 不用，设备从 .wasm 编（ADR 0034 第 9 条）：包里的 .cwasm 是 full-color 编的，跑的要是 block 的画面。
-# 带符号链接的、没有 .wasm 的包装不上。
+# 包里带的本机码不用，设备从 .wasm 编，放在 .native/（ADR 0034 第 9 条）：包里的 bin/、.native/ 下的 .cwasm 是 full-color 编的，跑的要是 block 的画面。
+# 带符号链接的、没有 .wasm 的、command 是 bin/.cwasm 的包装不上。
 # 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.wasm、bin/<名字>.cwasm 的 tar.gz。
 #
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
@@ -31,25 +31,30 @@ cargo build --release --quiet --target wasm32-unknown-unknown -p full-block -p f
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 pkg() {  # pkg <名字> <标题> [清单多加的一行]：打成 $WORK/<名字>.qpk
   local d=$WORK/$1
-  mkdir -p "$d/bin"
+  mkdir -p "$d/bin" "$d/.native"
   sed -e "s/^name *=.*/name = \"$1\"/" -e "s/^title *=.*/title = \"$2\"/" -e "s#^command *=.*#command = \"bin/$1.cwasm\"#" crates/full-block/app.toml > "$d/app.toml"
   [ -n "${3:-}" ] && echo "$3" >> "$d/app.toml"
   cp target/wasm32-unknown-unknown/release/full_block.wasm "$d/bin/$1.wasm"
   # 包里的本机码是另一个 app（full-color）编的：设备要是用了它，屏上就不是 block 的画面。
+  # 设备放本机码的地方（.native/）也放一份：设备也不能用。
   target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_color.wasm "$d/bin/$1.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
-  tar czf "$WORK/$1.qpk" -C "$d" app.toml bin
+  cp "$d/bin/$1.cwasm" "$d/.native/$1.cwasm"
+  tar czf "$WORK/$1.qpk" -C "$d" app.toml bin .native
 }
 pkg block 方块
 pkg block-two 方块二
 pkg block-net 联网方块 "network = true"
 pkg block-url 网址方块
 pkg bare 没有wasm && rm "$WORK/bare/bin/bare.wasm" && tar czf "$WORK/bare.qpk" -C "$WORK/bare" app.toml bin
+# command 是 bin/.cwasm（只有扩展名）：旁边放本机码和照 with_extension 算的 bin/.cwasm.wasm。不装。
+pkg dot 点 && sed -i.bak 's#^command *=.*#command = "bin/.cwasm"#' "$WORK/dot/app.toml" && cp "$WORK/dot/bin/dot.cwasm" "$WORK/dot/bin/.cwasm" \
+  && cp "$WORK/dot/bin/dot.wasm" "$WORK/dot/bin/.cwasm.wasm" && tar czf "$WORK/dot.qpk" -C "$WORK/dot" app.toml bin
 # 带一个符号链接，指到设备上的配置：解包时拒绝。
 pkg peek 偷看 && ln -s /etc/qing.toml "$WORK/peek/cover.png" && tar czf "$WORK/peek.qpk" -C "$WORK/peek" app.toml bin cover.png
 
 echo "== 卡：FAT，games 目录里放 block.qpk，旁边一个不相干的文件"
 rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
-mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" "$WORK/bare.qpk" "$WORK/peek.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" "$WORK/bare.qpk" "$WORK/peek.qpk" "$WORK/dot.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
 
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -72,6 +77,7 @@ check "卡上的 block.qpk 装上了" wait_for "卡上的 block.qpk：装好了 
 ! clean | grep -q "notes.txt"; check "卡上别的文件不管" test $? -eq 0
 check "卡上带符号链接的不装" wait_for "卡上的 peek.qpk：包里有符号链接" 1
 check "卡上没有 .wasm 的不装" wait_for "卡上的 bare.qpk：包里没有 bin/bare.wasm" 1
+check "卡上 command 是 bin/.cwasm 的不装" wait_for "卡上的 dot.qpk：.*command 要是包里的 .cwasm" 1
 check "卡上的 block 在后台从 .wasm 编了本机码" wait_for "block 从 .wasm 编了本机码" 120
 CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
@@ -99,6 +105,8 @@ r=$(api -X POST --data-binary @"$WORK/block-net.qpk" -w ' %{http_code}' "http://
 check "要联网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
 r=$(api -X POST --data-binary @"$WORK/bare.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "没有 .wasm 的推不进来（${r}）" grep -q "包里没有 bin/bare.wasm.* 400$" <<<"$r"
+r=$(api -X POST --data-binary @"$WORK/dot.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+check "command 是 bin/.cwasm 的推不进来（${r}）" grep -q "command 要是包里的 .cwasm.* 400$" <<<"$r"
 r=$(api -X POST --data-binary @"$WORK/peek.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "带符号链接的推不进来（${r}）" grep -q "符号链接.* 400$" <<<"$r"
 

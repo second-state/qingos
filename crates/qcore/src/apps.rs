@@ -152,6 +152,19 @@ pub fn preparing(app: &str) -> bool {
     PREPARING.lock().unwrap().contains(app)
 }
 
+/// 装着、但起不来的后装 app：屏上开它时说为什么（中文、英文）。开机时记。
+static BROKEN: std::sync::Mutex<std::collections::BTreeMap<String, (String, String)>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 记下一个起不来的 app 和原因（中文、英文各一句）。
+pub fn set_broken(app: &str, zh: &str, en: &str) {
+    BROKEN.lock().unwrap().insert(app.to_string(), (zh.to_string(), en.to_string()));
+}
+
+/// 它为什么起不来：（中文，英文）。起得来的回 None。
+pub fn broken(app: &str) -> Option<(String, String)> {
+    BROKEN.lock().unwrap().get(app).cloned()
+}
+
 /// 扫两个目录，列出装着的。同名的后装的盖过出厂的。
 pub fn installed(dirs: &AppDirs) -> Vec<Installed> {
     let mut out: Vec<Installed> = Vec::new();
@@ -217,25 +230,82 @@ pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
     })
 }
 
-/// 后装的 app 只用包里的 `.wasm`（ADR 0034 第 9 条、0039）：包里的 `.cwasm` 都删掉，本机码由设备自己编。
-/// `.cwasm` 是直接跑的本机码，wasm 的隔离管不住它。不是镜像带的、不是这台设备编的，一律不用。
-/// command 要是包里的一个 `.cwasm`，旁边有同名的 `.wasm`。装上以后第一次起时编（qmcp 的 `WasmApp::load`）。
+/// 后装的 app 只用包里的 `.wasm`（ADR 0034 第 9 条、0039）。`.cwasm` 是直接跑的本机码，wasm 的隔离管不住它。
+/// 暂存时删掉包里所有的本机码和 [`NATIVE`] 目录。设备编的本机码只放在 [`native_path`]，起的时候只认那里。
+/// command 要是包里的一个 `x.cwasm`，旁边有 `x.wasm`。`.wasm` 和解开后的总大小有上限：设备要在主进程里编它。
 fn wasm_only(m: &AppManifest, dir: &Path) -> Result<()> {
-    use std::path::Component;
-    let cmd = Path::new(&m.app.command);
-    let inside = cmd.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
-    if !inside || !m.app.command.ends_with(".cwasm") {
-        bail!("{} 的 command 要是包里的 .cwasm（比如 bin/{}.cwasm）：后装的只能是 wasm app", m.app.name, m.app.name);
-    }
+    let wasm = package_wasm(m)?;
     remove_cwasm(dir)?;
-    let wasm = cmd.with_extension("wasm");
-    if !dir.join(&wasm).is_file() {
-        bail!("包里没有 {}：后装的 app 要带 .wasm，本机码由设备自己编，不用包里编好的", wasm.display());
+    let native = dir.join(NATIVE);
+    if native.exists() {
+        std::fs::remove_dir_all(&native).with_context(|| format!("删不掉 {}", native.display()))?;
+    }
+    let total = dir_size(dir)?;
+    if total > MAX_UNPACKED {
+        bail!("包解开有 {} MB，超过 {} MB：不装", total >> 20, MAX_UNPACKED >> 20);
+    }
+    let meta = std::fs::metadata(dir.join(&wasm)).map_err(|_| anyhow!("包里没有 {}：后装的 app 要带 .wasm，本机码由设备自己编，不用包里编好的", wasm.display()))?;
+    if !meta.is_file() {
+        bail!("包里的 {} 不是文件", wasm.display());
+    }
+    if meta.len() > MAX_WASM {
+        bail!("{} 有 {} MB，超过 {} MB：设备编不了这么大的", wasm.display(), meta.len() >> 20, MAX_WASM >> 20);
     }
     Ok(())
 }
 
-/// 删掉目录里所有的 `.cwasm`（扩展名不分大小写）。回删了几个。
+/// 设备编本机码的目录，在 app 目录里。包里带的这个目录暂存时整个删掉：里面只有设备自己写的东西。
+pub const NATIVE: &str = ".native";
+
+/// 后装的 app 的本机码放这：`<app 目录>/.native/<name>.cwasm`。由运行时定，包决定不了。
+/// 名字只有字母、数字、`_`、`-`（清单校验过），所以总在这个目录里。卸、重装时跟着 app 目录一起删。
+pub fn native_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(NATIVE).join(format!("{name}.cwasm"))
+}
+
+/// `.wasm` 最大多少（32 MB）。设备在主进程里编：太大的会把内存小的机器吃光。
+pub const MAX_WASM: u64 = 32 << 20;
+
+/// 包解开后最多多大（128 MB），封面和素材都算。
+pub const MAX_UNPACKED: u64 = 128 << 20;
+
+/// `x.cwasm` 对应的源码 `x.wasm`，在同一个目录。扩展名要正好是小写的 `cwasm`，主干不空、不以点开头。别的回 None。
+/// 本机码和源码的对应只用这一个函数算。
+pub fn wasm_of(cwasm: &Path) -> Option<PathBuf> {
+    let stem = cwasm.file_stem()?.to_str()?;
+    if cwasm.extension()? != "cwasm" || stem.is_empty() || stem.starts_with('.') {
+        return None;
+    }
+    Some(cwasm.with_extension("wasm"))
+}
+
+/// 清单的 command 对应的包里的 `.wasm`（相对 app 目录）。command 要是包里的 `x.cwasm`（[`wasm_of`]）。
+fn package_wasm(m: &AppManifest) -> Result<PathBuf> {
+    use std::path::Component;
+    let cmd = Path::new(&m.app.command);
+    let inside = cmd.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    match wasm_of(cmd) {
+        Some(w) if inside => Ok(w),
+        _ => bail!("{} 的 command 要是包里的 .cwasm（比如 bin/{}.cwasm）：后装的只能是 wasm app", m.app.name, m.app.name),
+    }
+}
+
+/// 后装的 app 的能力进程（ADR 0034 第 9 条）：command 换成 [`native_path`]，源码是包里的 `.wasm`。
+/// 包里的 `.cwasm` 一个都不认。command 不是包里的 `.cwasm`（进程 app、以前装的怪名字）：不起。
+pub fn installed_process(m: &AppManifest, dir: &Path) -> Result<crate::config::CapProcess> {
+    let wasm = package_wasm(m)?;
+    let mut p = m.process(dir);
+    p.wasm = Some(dir.join(wasm).to_string_lossy().into_owned());
+    p.command = native_path(dir, &m.app.name).to_string_lossy().into_owned();
+    Ok(p)
+}
+
+/// 本机码的文件：名字小写以后以 `.cwasm` 结尾（`.cwasm`、`x.CwAsM` 都算）。删的时候用这个，比 [`wasm_of`] 认的宽。
+fn is_native(p: &Path) -> bool {
+    p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().ends_with(".cwasm"))
+}
+
+/// 删掉目录里所有的本机码（[`is_native`]）。回删了几个。
 fn remove_cwasm(dir: &Path) -> Result<usize> {
     let mut n = 0;
     for e in std::fs::read_dir(dir)? {
@@ -243,10 +313,21 @@ fn remove_cwasm(dir: &Path) -> Result<usize> {
         let meta = std::fs::symlink_metadata(&p)?;
         if meta.is_dir() {
             n += remove_cwasm(&p)?;
-        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cwasm")) {
+        } else if is_native(&p) {
             std::fs::remove_file(&p).with_context(|| format!("删不掉 {}", p.display()))?;
             n += 1;
         }
+    }
+    Ok(n)
+}
+
+/// 目录里文件的总大小。不跟符号链接。
+fn dir_size(dir: &Path) -> Result<u64> {
+    let mut n = 0;
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        let meta = std::fs::symlink_metadata(&p)?;
+        n += if meta.is_dir() { dir_size(&p)? } else { meta.len() };
     }
     Ok(n)
 }
@@ -255,7 +336,8 @@ fn remove_cwasm(dir: &Path) -> Result<usize> {
 const SCRUBBED: &str = ".cwasm-scrubbed";
 
 /// 开机时清一遍以前装的（ADR 0034 第 9 条）：这次升级以前，后装的 app 用的是包里带的 `.cwasm`。
-/// 只做一次：删掉后装目录里所有的 `.cwasm`，下次起的时候从 `.wasm` 编。没有 `.wasm` 的起不来，要重新装。回删过的 app 每个一句话。
+/// 只做一次：删掉后装目录里所有的本机码（[`is_native`]）和 [`NATIVE`] 目录，起的时候从 `.wasm` 编。
+/// 没有 `.wasm` 的起不来，要重新装。不是 wasm app 的（进程 app）开机不起（[`installed_process`]）。每个有事的 app 回一句话。
 pub fn scrub_installed(dirs: &AppDirs) -> Vec<String> {
     let mut notes = Vec::new();
     if !dirs.user.is_dir() || dirs.user.join(SCRUBBED).exists() {
@@ -265,20 +347,27 @@ pub fn scrub_installed(dirs: &AppDirs) -> Vec<String> {
     subs.sort();
     for dir in subs {
         let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        match remove_cwasm(&dir) {
-            Ok(0) => continue,
-            Ok(_) => {}
+        let removed = remove_cwasm(&dir).and_then(|n| {
+            let native = dir.join(NATIVE);
+            if native.exists() {
+                std::fs::remove_dir_all(&native).with_context(|| format!("删不掉 {}", native.display()))?;
+            }
+            Ok(n)
+        });
+        let removed = match removed {
+            Ok(n) => n,
             Err(e) => {
                 notes.push(format!("{name}：包里带的本机码删不掉：{e:#}"));
                 return notes;
             }
-        }
-        let wasm_beside = AppManifest::load(&dir).is_ok_and(|m| m.app.command.ends_with(".cwasm") && dir.join(&m.app.command).with_extension("wasm").is_file());
-        notes.push(if wasm_beside {
-            format!("{name}：包里带的本机码删了，起的时候从 .wasm 编")
-        } else {
-            format!("{name}：包里带的本机码删了，没有 .wasm，起不来了，要重新装")
-        });
+        };
+        let note = match AppManifest::load(&dir).and_then(|m| installed_process(&m, &dir)) {
+            Err(_) => format!("{name}：不是 wasm app，后装的不能起，停用了。卸掉它"),
+            Ok(p) if !p.wasm_source().is_some_and(|w| w.is_file()) => format!("{name}：包里带的本机码删了，没有 .wasm，起不来了，要重新装"),
+            Ok(_) if removed > 0 => format!("{name}：包里带的本机码删了，起的时候从 .wasm 编"),
+            Ok(_) => continue,
+        };
+        notes.push(note);
     }
     if let Err(e) = std::fs::write(dirs.user.join(SCRUBBED), "") {
         notes.push(format!("记不下清过了：{e}"));
@@ -326,6 +415,7 @@ pub fn stage_tgz(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
 fn unpack(bytes: &[u8], to: &Path) -> Result<()> {
     let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
     ar.set_overwrite(true);
+    let mut total = 0u64;
     for e in ar.entries().context("解不开这个包（要 .tar.gz）")? {
         let mut e = e.context("解不开这个包（要 .tar.gz）")?;
         let kind = e.header().entry_type();
@@ -338,6 +428,10 @@ fn unpack(bytes: &[u8], to: &Path) -> Result<()> {
         }
         if !kind.is_file() && !kind.is_dir() {
             bail!("包里有特殊文件（{path}）：不装。包里只能有普通文件和目录");
+        }
+        total = total.saturating_add(e.header().size().unwrap_or(u64::MAX));
+        if total > MAX_UNPACKED {
+            bail!("包解开超过 {} MB：不装", MAX_UNPACKED >> 20);
         }
         if !e.unpack_in(to).with_context(|| format!("解不开 {path}"))? {
             bail!("包里的 {path} 指到包外面：不装");
@@ -600,16 +694,74 @@ mod tests {
         let (d, dirs) = dirs();
         let src = make_app(&d.path().join("src"), "demo");
         std::fs::create_dir_all(src.join("assets")).unwrap();
-        std::fs::write(src.join("assets/extra.CWASM"), b"more native code").unwrap();
+        std::fs::create_dir_all(src.join(NATIVE)).unwrap();
+        // 名字上的花样：只有扩展名的、两个点的、大小写不同的，和设备放本机码的目录。
+        for f in ["assets/extra.CWASM", "bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM", ".native/demo.cwasm", ".native/demo.tries"] {
+            std::fs::write(src.join(f), b"more native code").unwrap();
+        }
         let st = stage_tgz(&dirs, &pack(&src).unwrap()).unwrap();
         let staged = walk(Path::new(&st.path));
         assert!(staged.iter().any(|p| p.ends_with("bin/demo.wasm")), "{staged:?}");
-        assert!(!staged.iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cwasm"))), "{staged:?}");
+        assert!(!staged.iter().any(|p| is_native(p) || p.to_string_lossy().contains(NATIVE)), "{staged:?}");
         let it = commit(&dirs, &st.id).unwrap();
         assert!(!Path::new(&it.dir).join("bin/demo.cwasm").exists());
         // 从目录装（设备上的 qing app install）也一样。
         let st = stage_dir(&dirs, &src).unwrap();
-        assert!(!Path::new(&st.path).join("bin/demo.cwasm").exists());
+        let staged = walk(Path::new(&st.path));
+        assert!(!staged.iter().any(|p| is_native(p) || p.to_string_lossy().contains(NATIVE)), "{staged:?}");
+    }
+
+    /// 后装的 app 起的时候：本机码只认 `.native/<name>.cwasm`，源码是包里的 `.wasm`。
+    #[test]
+    fn an_installed_app_runs_only_device_built_code() {
+        let (d, _) = dirs();
+        let dir = make_app(d.path(), "demo");
+        let m = AppManifest::load(&dir).unwrap();
+        let p = installed_process(&m, &dir).unwrap();
+        assert_eq!(Path::new(&p.command), dir.join(".native/demo.cwasm"));
+        assert_eq!(p.wasm_source().unwrap(), dir.join("bin/demo.wasm"));
+        // 出厂的照旧：清单写的 .cwasm，源码在旁边。
+        let f = m.process(&dir);
+        assert_eq!(Path::new(&f.command), dir.join("bin/demo.cwasm"));
+        assert_eq!(f.wasm_source().unwrap(), dir.join("bin/demo.wasm"));
+        // 进程 app、怪名字：不起。
+        for cmd in ["bin/demo", "bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM", "/apps/list/bin/list.cwasm", "../x/bin/x.cwasm"] {
+            std::fs::write(dir.join("app.toml"), format!("[app]\nname = \"demo\"\ncommand = \"{cmd}\"\n")).unwrap();
+            assert!(installed_process(&AppManifest::load(&dir).unwrap(), &dir).is_err(), "{cmd}");
+        }
+    }
+
+    #[test]
+    fn wasm_of_needs_a_plain_cwasm_name() {
+        assert_eq!(wasm_of(Path::new("bin/x.cwasm")), Some(PathBuf::from("bin/x.wasm")));
+        for p in ["bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM", "bin/x.wasm", "bin/x"] {
+            assert_eq!(wasm_of(Path::new(p)), None, "{p}");
+        }
+        assert!(["a.cwasm", ".cwasm", "..cwasm", "x.CwAsM", "x.CWASM"].iter().all(|n| is_native(Path::new(n))));
+        assert!(!is_native(Path::new("x.wasm")) && !is_native(Path::new("cwasm")));
+    }
+
+    /// 太大的不装：`.wasm` 超过 32 MB，或者解开超过 128 MB（包头上写的大小就够判断，不用真解开）。
+    #[test]
+    fn a_huge_package_is_refused() {
+        let (d, dirs) = dirs();
+        let src = make_app(&d.path().join("src"), "demo");
+        std::fs::File::create(src.join("bin/demo.wasm")).unwrap().set_len(MAX_WASM + 1).unwrap();
+        let e = stage_dir(&dirs, &src).unwrap_err();
+        assert!(format!("{e:#}").contains("超过 32 MB"), "{e:#}");
+        let mut buf = Vec::new();
+        {
+            let mut ar = tar::Builder::new(flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default()));
+            let mut h = tar::Header::new_gnu();
+            h.set_size(MAX_UNPACKED + 1);
+            h.set_mode(0o644);
+            h.set_cksum();
+            ar.append_data(&mut h, "demo/big", &b""[..]).unwrap();
+            ar.into_inner().unwrap().finish().unwrap();
+        }
+        let e = stage_tgz(&dirs, &buf).unwrap_err();
+        assert!(format!("{e:#}").contains("超过 128 MB"), "{e:#}");
+        assert!(walk(&stage_root(&dirs)).is_empty());
     }
 
     /// 没有 `.wasm` 的包装不上：只有本机码的、进程 app、command 指到包外面的都不收。
@@ -620,7 +772,7 @@ mod tests {
         std::fs::remove_file(src.join("bin/demo.wasm")).unwrap();
         let e = stage_tgz(&dirs, &pack(&src).unwrap()).unwrap_err();
         assert!(format!("{e:#}").contains("包里没有 bin/demo.wasm"), "{e:#}");
-        for cmd in ["bin/demo", "/apps/list/bin/list.cwasm", "../list/bin/list.cwasm"] {
+        for cmd in ["bin/demo", "/apps/list/bin/list.cwasm", "../list/bin/list.cwasm", "bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM"] {
             std::fs::write(src.join("app.toml"), format!("[app]\nname = \"demo\"\ncommand = \"{cmd}\"\n")).unwrap();
             let e = stage_dir(&dirs, &src).unwrap_err();
             assert!(format!("{e:#}").contains("command 要是包里的 .cwasm"), "{cmd}：{e:#}");
@@ -633,19 +785,34 @@ mod tests {
     fn old_installs_are_scrubbed_once() {
         let (d, dirs) = dirs();
         let old = make_app(&dirs.user, "old");
+        std::fs::create_dir_all(old.join(NATIVE)).unwrap();
+        // 以前的包能放的怪名字，和设备放本机码的地方。
+        for f in ["bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM", ".native/old.cwasm"] {
+            std::fs::write(old.join(f), b"native code from the package").unwrap();
+        }
         let bare = make_app(&dirs.user, "bare");
         std::fs::remove_file(bare.join("bin/bare.wasm")).unwrap();
         // 本来就没有本机码的（卡上新装的）：不说。
         std::fs::remove_file(make_app(&dirs.user, "clean").join("bin/clean.cwasm")).unwrap();
+        // 以前装的进程 app：不起，说一声。
+        let proc_ = make_app(&dirs.user, "proc");
+        std::fs::write(proc_.join("app.toml"), "[app]\nname = \"proc\"\ncommand = \"bin/proc\"\n").unwrap();
+        // 以前装的、command 是怪名字的：也不起。
+        let odd = make_app(&dirs.user, "odd");
+        std::fs::write(odd.join("app.toml"), "[app]\nname = \"odd\"\ncommand = \"bin/.cwasm\"\n").unwrap();
         let notes = scrub_installed(&dirs);
-        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes.len(), 4, "{notes:?}");
         assert!(notes[0].contains("bare") && notes[0].contains("要重新装"), "{notes:?}");
-        assert!(notes[1].contains("old") && notes[1].contains("从 .wasm 编"), "{notes:?}");
-        assert!(!old.join("bin/old.cwasm").exists() && !bare.join("bin/bare.cwasm").exists());
+        assert!(notes[1].contains("odd") && notes[1].contains("停用"), "{notes:?}");
+        assert!(notes[2].contains("old") && notes[2].contains("从 .wasm 编"), "{notes:?}");
+        assert!(notes[3].contains("proc") && notes[3].contains("停用"), "{notes:?}");
+        let left: Vec<_> = walk(&dirs.user).into_iter().filter(|p| is_native(p) || p.to_string_lossy().contains(NATIVE)).collect();
+        assert!(left.is_empty(), "{left:?}");
         // 设备编出来的，下次开机不再删。
-        std::fs::write(old.join("bin/old.cwasm"), b"built here").unwrap();
+        std::fs::create_dir_all(old.join(NATIVE)).unwrap();
+        std::fs::write(native_path(&old, "old"), b"built here").unwrap();
         assert!(scrub_installed(&dirs).is_empty());
-        assert!(old.join("bin/old.cwasm").is_file());
+        assert!(native_path(&old, "old").is_file());
         // 出厂的不动。
         let f = make_app(&dirs.factory, "f");
         let _ = d;

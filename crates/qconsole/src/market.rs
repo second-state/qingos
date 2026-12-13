@@ -215,10 +215,11 @@ impl Market {
         let m = AppManifest::load(dir).context("包里的清单读不了")?;
         check_manifest(&m, e)?;
         step(Step::Prepare);
-        let cwasm = dir.join(&m.app.command);
-        // 包里的 .cwasm 是别人编的本机码，不用（ADR 0039）。
-        let _ = std::fs::remove_file(&cwasm);
-        tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")??;
+        // 包里的本机码暂存时就删了（ADR 0039、0034 第 9 条）。编到设备放本机码的地方，装上以后起的时候只认那里。
+        let spec = qcore::apps::installed_process(&m, dir)?;
+        let src = spec.wasm_source().context("包里没有 .wasm")?;
+        let cwasm = std::path::PathBuf::from(&spec.command);
+        tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("编的线程没了")??;
         Ok(())
     }
 }

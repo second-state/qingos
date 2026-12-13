@@ -2340,3 +2340,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 没验：H700 真机上编一个游戏要几秒；开机时后台编的时候开游戏，屏上说「在准备」（QEMU 里编得快，没赶上）。
 - 往状态盘里直接放编好的 app 的验收脚本（八个）先放 `.cwasm-scrubbed`，不然开机删掉它们的本机码。
 
+
+## 2026-12-13 #308 审查后补：本机码放在包决定不了的地方
+
+- 审查找到一个能绕过的洞：`command = "bin/.cwasm"`。判断用 `ends_with(".cwasm")`，过了；删用 `extension()`，Rust 认为 `.cwasm` 没有扩展名，没删。
+  包里的本机码照样加载。另外 `bin/..cwasm` 照 `with_extension("wasm")` 算出来是 `bin/..`，指到目录上。
+- 改（ADR 0034 第 9 条）：
+  - 设备编的本机码放在 `<app 目录>/.native/<名字>.cwasm`（`qcore::apps::native_path`）。后装的 app 起的时候只认这里（`installed_process`），包里的本机码一个都不读。
+    暂存时删掉包里的 `.native` 目录。
+  - 删和判断用同一套规则：名字小写以 `.cwasm` 结尾的都删；command 要 `wasm_of` 认（扩展名正好是 `cwasm`，主干不空、不以点开头）。
+    算 `.wasm` 的路径只用 `wasm_of`。`compile` 改成给源和目标两个路径，`WasmApp::load` 多一个源的参数。
+  - `.wasm` 不超过 32 MB，包解开不超过 128 MB（解包时看包头上的大小）。
+  - 编之前记一次（`.native/<名字>.tries`）。编了两次没编出来就不再编，屏上开它时说要重新装。
+  - 以前装的进程 app 开机不起，屏上开它时说要卸掉。`scrub_installed` 清的时候也删 `.native`，给进程 app 记一句。
+- 八个往状态盘里直接放 app 的验收脚本：本机码改放 `.native/<名字>.cwasm`。

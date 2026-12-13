@@ -41,6 +41,7 @@ pub fn spec(name: &str, module: &str) -> CapProcess {
         events: vec![],
         pushes_per_hour: 6,
         dir: None,
+        wasm: None,
     }
 }
 

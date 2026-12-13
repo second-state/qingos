@@ -581,8 +581,9 @@ qing app pack apps/list                     # 打成 list-0.2.0.tar.gz（清单 
 qing app install family-0.1.0.tar.gz        # 设备上的命令行：校验清单、拷进去、下次开机起（目录也行）
 ```
 
-后装的 app 只用包里的 `.wasm`（2026-12-13 起，ADR 0034 第 9 条）。包里的 `.cwasm` 在装的时候删掉，设备第一次起它时从 `.wasm` 编。
+后装的 app 只用包里的 `.wasm`（2026-12-13 起，ADR 0034 第 9 条）。包里的 `.cwasm` 在装的时候删掉，设备第一次起它时从 `.wasm` 编，放在 app 目录的 `.native/` 里。
 所以包里一定要有 `.wasm`，command 要是包里的 `bin/<名字>.cwasm`。没有 `.wasm` 的包装不上。包里也不能有符号链接。
+`.wasm` 不能超过 32 MB，包解开不能超过 128 MB。
 `.cwasm` 和 wasmtime 的版本绑在一起。运行时升级换了 wasmtime，旁边有 `.wasm` 的 app 开机自己重编，不用重新打包。
 
 人用的路在控制台「app」：填包的网址，系统拿下来、解开、把清单给人看（要不要网、收哪些事件、带不带人格），

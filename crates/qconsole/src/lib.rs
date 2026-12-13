@@ -1046,9 +1046,10 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
         let dir = std::path::PathBuf::from(&s.path);
         let built = async {
             let m = qcore::config::AppManifest::load(&dir).context("包里的清单读不了")?;
-            let cwasm = dir.join(&m.app.command);
-            let _ = std::fs::remove_file(&cwasm);
-            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")?
+            let spec = qcore::apps::installed_process(&m, &dir)?;
+            let src = spec.wasm_source().context("包里没有 .wasm")?;
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("编的线程没了")?
         };
         if let Err(e) = built.await {
             qcore::apps::discard(&dirs, &s.id);

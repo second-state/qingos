@@ -19,6 +19,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/boot-fallback-test.sh` | 升级退回，真的 systemd-boot |
 | `image/board/cubiea7z/boot-test/run-tests.sh` | 板子 cubiea7z 的 `boot.cmd`（ADR 0060 第 7 条）：和厂商同版本的 U-Boot 2018.07 里换槽、次数用完、一份写坏、两份都坏；有卡镜像就再起一次到内核。要 docker（第一次编 U-Boot） |
 | `image/game-test.sh` | 参考机型 handheld：十字键从家里开游戏，看画面、听 880 Hz、菜单层（先出 `MACHINE=handheld` 的镜像） |
+| `image/bt-test.sh` | 参考机型 handheld 的蓝牙（ADR 0080）：用 rg34xxsp 的内核和假芯片 `bt-fake`，验从网站装的整条流程（先出 `MACHINE=handheld` 的镜像，再出 rg34xxsp 的内核） |
 | `image/market-test.sh` | 集市（ADR 0037 到 0039）：Mac 上起假集市，掌机拉列表、装、要权限的按 A、自动更新、停用、开、卸（先出 `QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64` 的镜像） |
 | `image/build-test.sh` | 云上编译（ADR 0063）：假的 Claude 调 `qing.build`，没登录出码、拿到令牌、只发五样源码、设备编本机码装上、编不过交回输出、不开开发者模式没有它（先出 `MACHINE=handheld PRODUCT=build ARCH=arm64` 的镜像） |
 | `image/make-real.sh` | 真模型下说话做游戏（ADR 0063 第 9 条）：不是验收，看毛病。项目页上新建，说几句话，每句记用时、工具和编译的次数；宿主机上用 `vibeplay pack` 真编。要网、要 key 文件（镜像要带 `[projects]`，agent 包用产品的） |

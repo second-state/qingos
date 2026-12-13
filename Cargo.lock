@@ -189,6 +189,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-fake"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "qbt",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1825,7 +1833,6 @@ dependencies = [
 [[package]]
 name = "qapp"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#534a3e446d7e5c9c23f3129e6df3fb11d972eaf4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1863,6 +1870,14 @@ dependencies = [
  "qcore",
  "serde_json",
  "tokio",
+]
+
+[[package]]
+name = "qbt"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
 ]
 
 [[package]]
@@ -1927,6 +1942,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "qbridge",
+ "qbt",
  "qconsole",
  "qcore",
  "qmcp",
@@ -1940,7 +1956,6 @@ dependencies = [
 [[package]]
 name = "qfull"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#534a3e446d7e5c9c23f3129e6df3fb11d972eaf4"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2028,7 +2043,6 @@ dependencies = [
 [[package]]
 name = "qtypes"
 version = "0.3.0"
-source = "git+https://github.com/second-state/qingos-sdk#534a3e446d7e5c9c23f3129e6df3fb11d972eaf4"
 dependencies = [
  "serde",
  "serde_json",

@@ -405,6 +405,7 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
           <button class="btn primary" id="appStageBtn" data-t="installBtn"></button>
         </div>
       </header>
+      <p class="hint" id="appNeedDev" hidden data-t="installNeedDev" style="margin:0 0 18px"></p>
       <div id="appStage" hidden></div>
       <div class="line" style="justify-content:space-between;align-items:baseline;margin-bottom:12px;flex-wrap:wrap">
         <h2 style="margin:0;font-size:15px;font-weight:600" id="appsCount"></h2>
@@ -652,6 +653,8 @@ const T = {
     installNo: '不装',
     installed: '装好了，现在就能用。',
     installFail: (e) => `没装成：${e}`,
+    installNeedDev: '从网址装 app 要先开开发者模式：在设备屏上的设置里打开，重启以后生效。装新 app 时，设备屏上还会问一次。',
+    installAskScreen: '在设备屏上按「安装」（A 键）确认。',
     appsCount: (n) => `装着的 · ${n}`,
     appsLegend: '橙色的签要你留意',
     appsNone: '一个 app 都没装。',
@@ -910,6 +913,8 @@ const T = {
     installNo: 'Cancel',
     installed: 'Installed. You can use it now.',
     installFail: (e) => `Not installed: ${e}`,
+    installNeedDev: 'To install an app from a URL, turn on developer mode first. Turn it on in the settings on the device screen, then restart. The device screen also asks before it installs a new app.',
+    installAskScreen: 'Confirm on the device screen: press Install (the A key).',
     appsCount: (n) => `Installed · ${n}`,
     appsLegend: 'Orange tags need your attention',
     appsNone: 'No apps installed.',
@@ -1171,6 +1176,9 @@ async function loadState() {
   S = s;
   setRing(s.ring);
   $('#navDev').hidden = $('#navSep').hidden = $('#devNote').hidden = !s.dev;
+  // 从网址装 app 要开发者模式（ADR 0080 第 9 条）。
+  $('#appNeedDev').hidden = !!s.dev;
+  $('#appUrl').disabled = $('#appStageBtn').disabled = !s.dev;
   const now = new Date();
   $('#today').textContent = now.toLocaleDateString(locale(), {month: 'long', day: 'numeric', weekday: 'long'});
   $('#greet').textContent = t('greet', now.getHours(), s.user);
@@ -1513,6 +1521,8 @@ $('#appStageBtn').onclick = async () => {
   $('#appOk').onclick = async () => {
     const body = {stage: r.stage};
     if ($('#appLayout')) body.use_layout = $('#appLayout').checked;
+    // 新 app 要人在设备屏上点头：请求等着，最多一分钟。
+    if (!(appsCache || []).some(x => x.name === a.name)) box.innerHTML = `<section class="dark stage"><div style="color:var(--ink-text)">${esc(t('installAskScreen'))}</div></section>`;
     const x = await api('/api/apps/install', body);
     box.hidden = true;
     if (x.ok) { toast(t('installed')); $('#appUrl').value = ''; } else toast(t('installFail', x.error), true);

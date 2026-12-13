@@ -236,7 +236,7 @@ fn english(s: &str) -> Option<&'static str> {
         "关机吗？" => "Turn off?",
         "关了以后，按一下 POWER 键开机。" => "To turn it on again, press POWER.",
         "关机" => "Turn off",
-        "开发机推来的新 app。以后同一个再推来不问。" => "A new app from your computer. Its updates install without asking.",
+        "电脑上装来的新 app。以后同一个再装不问。" => "A new app from your computer. Its updates install without asking.",
         "安装" => "Install",
         "不安装" => "Skip",
         "按 A 安装，按 B 不安装" => "A to install, B to skip",
@@ -394,7 +394,7 @@ fn english(s: &str) -> Option<&'static str> {
         // 没有入口栏的产品（ADR 0062）：系统的页、问人的层
         "集市" => "Market",
         "关了以后，按一下电源键开机。你读到哪里不会丢。" => "Press the power key to turn it on again. Your place is kept.",
-        "开发机推来的 app。" => "An app from your computer.",
+        "电脑上装来的 app。" => "An app from your computer.",
         "有新的版本可以安装" => "A new version is ready to install",
         "安装时设备要重启一次。你读到哪里不会丢。" => "The device restarts once to install it. Your place is kept.",
         "现在安装" => "Install now",

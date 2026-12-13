@@ -810,6 +810,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("POST", "/api/apps/stage") => {
             // 装一个 app，第一步：从网址拿包，解开、校验，给人看清单。人点头了再 /api/apps/install。
+            // 和推送一样要开发者模式（ADR 0080 第 9 条）：包没有签名，网址谁都能给。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(404).write(&mut sock).await;
+            }
             let body: Value = req.json().unwrap_or(Value::Null);
             let url = body["url"].as_str().map(str::trim).unwrap_or("");
             if url.is_empty() {
@@ -829,33 +833,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/install") => {
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(404).write(&mut sock).await;
+            }
             let body: Value = req.json().unwrap_or(Value::Null);
-            let stage = body["stage"].as_str().unwrap_or("");
-            let dirs = qcore::apps::AppDirs::default();
-            let r = if body["cancel"].as_bool().unwrap_or(false) {
-                qcore::apps::discard(&dirs, stage);
-                json!({"ok":true})
-            } else {
-                // 装之前在用的家：不用它的版面时把这个定住。
-                let before = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &dirs);
-                match qcore::apps::commit(&dirs, stage) {
-                    // 装完立刻起：能力和人格当场登记，不用重启。
-                    Ok(a) => match inner.deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
-                        Ok(_) => {
-                            if let Some(first) = a.layouts.first() {
-                                let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
-                                if let Err(e) = qcore::layout::Layout::after_install(&inner.deps.store, &a.name, first, use_it, before.as_ref()) {
-                                    eprintln!("[console] 存版面：{e:#}");
-                                }
-                            }
-                            inner.deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
-                            json!({"ok":true,"app":a})
-                        }
-                        Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
-                    },
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
-                }
-            };
+            let r = install_staged(&inner.deps, &qcore::apps::AppDirs::default(), &body).await;
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/file") => {
@@ -1130,6 +1112,67 @@ pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Opt
         .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
 }
 
+/// 控制台装 app 的第二步：暂存的包装上、起来。`body`：`stage`，`cancel` 是不装了，`use_layout` 是家用它的版面。
+/// 新 app 先在屏上问人，和推送一样（ADR 0080 第 9 条）。
+async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, body: &Value) -> Value {
+    let stage = body["stage"].as_str().unwrap_or("");
+    if body["cancel"].as_bool().unwrap_or(false) {
+        qcore::apps::discard(dirs, stage);
+        json!({"ok":true})
+    } else {
+        let app = match qcore::apps::staged(dirs, stage) {
+            Ok(a) => a,
+            Err(e) => return json!({"ok":false,"error":format!("{e:#}")}),
+        };
+        if let Some(state) = ask_new(deps.ask_install.clone(), dirs, &app).await {
+            qcore::apps::discard(dirs, stage);
+            let error = if state == "timeout" { "设备屏上没人按：没装" } else { "设备屏上选了不安装" };
+            return json!({"ok":false,"state":state,"error":error});
+        }
+        // 装之前在用的家：不用它的版面时把这个定住。
+        let before = qcore::layout::Layout::current(Some(&deps.store), deps.cfg.screen.layout.as_ref(), dirs);
+        match qcore::apps::commit(dirs, stage) {
+            // 装完立刻起：能力和人格当场登记，不用重启。
+            Ok(a) => match deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
+                Ok(_) => {
+                    if let Some(first) = a.layouts.first() {
+                        let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
+                        if let Err(e) = qcore::layout::Layout::after_install(&deps.store, &a.name, first, use_it, before.as_ref()) {
+                            eprintln!("[console] 存版面：{e:#}");
+                        }
+                    }
+                    deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
+                    json!({"ok":true,"app":a})
+                }
+                Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
+            },
+            Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+        }
+    }
+}
+
+/// 新 app 先在屏上问人，人按了才装（ADR 0034）。已装的同名的不问。回 None 是可以装；
+/// 不装回原因：`declined` 是人选了不装（没有屏也算），`timeout` 是没人按。
+async fn ask_new(ask: Option<AskInstall>, dirs: &qcore::apps::AppDirs, app: &qcore::apps::Installed) -> Option<&'static str> {
+    if qcore::apps::installed(dirs).iter().any(|i| i.name == app.name) {
+        return None;
+    }
+    let app = app.clone();
+    let yes = match ask {
+        Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
+        // 没有屏的设备没法问：不装。
+        None => Some(false),
+    };
+    match yes {
+        Some(true) => None,
+        Some(false) => Some("declined"),
+        None => Some("timeout"),
+    }
+}
+
+/// 在屏上问人装不装一个新 app：回 None 是没人按。
+pub type AskInstall = Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>;
+
 /// 装云上编出来的包（`qing.build`，ADR 0063）：和 `/api/apps/push` 同一条路，
 /// 只是本机码由设备从包里的 `.wasm` 编，和集市一样（ADR 0039）。回 `{name, state}`。
 pub async fn install_built(deps: &qdb::PushDeps, bytes: &[u8]) -> anyhow::Result<Value> {
@@ -1174,22 +1217,10 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
     }
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
-    if !known {
-        let ask = deps.ask_install.clone();
-        // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
-        let app = a.clone();
-        let yes = match ask {
-            Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
-            // 没有屏的设备没法问：不装。
-            None => Some(false),
-        };
-        match yes {
-            Some(true) => {}
-            other => {
-                qcore::apps::discard(&dirs, &s.id);
-                return (200, json!({"name": name, "state": if other.is_none() { "timeout" } else { "declined" }}));
-            }
-        }
+    // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
+    if let Some(state) = ask_new(deps.ask_install.clone(), &dirs, a).await {
+        qcore::apps::discard(&dirs, &s.id);
+        return (200, json!({"name": name, "state": state}));
     }
     // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
     deps.apps.stop(&name);
@@ -1879,6 +1910,60 @@ mod tests {
         store.set_switch(qcore::config::SETTING_CONSOLE, true).unwrap();
         let third = Console::start(deps(false, store)).await.unwrap();
         assert!(third.is_on(), "人开过：配置写默认关也开");
+    }
+
+    /// 控制台从网址装 app 要开发者模式，和推送一样（dragon 12-13 定，ADR 0080 第 9 条）。测试进程里没有 QING_DEV。
+    #[tokio::test]
+    async fn installing_from_a_url_needs_dev_mode() {
+        assert!(!qcore::dev_mode());
+        let c = Console::start(deps(true, Arc::new(Store::in_memory().unwrap()))).await.unwrap();
+        let addr = c.addr().unwrap();
+        for (path, body) in [("/api/apps/stage", r#"{"url":"http://127.0.0.1:9/x.qpk"}"#), ("/api/apps/install", r#"{"stage":"x"}"#)] {
+            let req = format!("POST {path} HTTP/1.1\r\nX-Qing-Code: {}\r\nContent-Length: {}\r\n\r\n{body}", c.code, body.len());
+            assert_eq!(status(&addr, &req).await, Some(404), "{path}");
+        }
+    }
+
+    /// 装新 app 先在屏上问人，人按了才装。已装的同名的不问，照推送的做法。
+    #[tokio::test]
+    async fn installing_a_new_app_asks_on_the_screen() {
+        let root = std::env::temp_dir().join(format!("qconsole-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = root.join("src/dial");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"dial\"\nversion = \"0.1.0\"\ncommand = \"bin/dial.cwasm\"\nnetwork = true\n").unwrap();
+        std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let n = asked.clone();
+            d.ask_install = Some(Arc::new(move |_: &qcore::apps::Installed| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer
+            }));
+            d
+        };
+        let names = || qcore::apps::installed(&dirs).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // 人按了「不安装」、没人按、没有屏：都不装，暂存的删掉。
+        for d in [with(Some(false)), with(None), deps(false, Arc::new(Store::in_memory().unwrap()))] {
+            let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+            let r = install_staged(&d, &dirs, &json!({"stage": st.id})).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(names().is_empty() && !std::path::Path::new(&st.path).exists(), "{r}");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // 人按了「安装」：装上（假的 .wasm 起不来，那是另一回事）。
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(true)), &dirs, &json!({"stage": st.id})).await;
+        assert_eq!(names(), ["dial"]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+        // 再装同名的：不问。
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(false)), &dirs, &json!({"stage": st.id})).await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(!std::path::Path::new(&st.path).exists(), "换上了");
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[tokio::test]

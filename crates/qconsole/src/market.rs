@@ -224,12 +224,9 @@ impl Market {
     }
 }
 
-/// 包里的清单和列表里的那一项对得上，也没有集市一直不收的东西（ADR 0037 第 5 条）。
-fn check_manifest(m: &AppManifest, e: &Entry) -> Result<()> {
+/// 集市一直不收的东西（ADR 0037 第 5 条）。不在开发者模式时从电脑装的 app 也照它（ADR 0080 第 9 条）。
+pub(crate) fn refused(m: &AppManifest) -> Result<()> {
     let a = &m.app;
-    if a.name != e.name || a.version != e.version {
-        bail!("包里的是 {} {}，列表里是 {} {}", a.name, a.version, e.name, e.version);
-    }
     if a.mcu {
         bail!("{} 要 MCU：集市不收", a.name);
     }
@@ -239,6 +236,16 @@ fn check_manifest(m: &AppManifest, e: &Entry) -> Result<()> {
     if !m.agents.is_empty() {
         bail!("{} 带人格：集市不收", a.name);
     }
+    Ok(())
+}
+
+/// 包里的清单和列表里的那一项对得上，也没有集市一直不收的东西（ADR 0037 第 5 条）。
+fn check_manifest(m: &AppManifest, e: &Entry) -> Result<()> {
+    let a = &m.app;
+    if a.name != e.name || a.version != e.version {
+        bail!("包里的是 {} {}，列表里是 {} {}", a.name, a.version, e.name, e.version);
+    }
+    refused(m)?;
     // 清单里还没有 hosts（ADR 0041 第 7 步做）：先不比它。
     let want = Perms { hosts: Vec::new(), ..e.permissions.clone() };
     if Perms::of(m) != want {

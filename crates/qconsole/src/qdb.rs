@@ -21,7 +21,7 @@ const LOG_MAX: usize = 200_000;
 #[derive(Clone)]
 pub struct PushDeps {
     pub apps: Arc<qmcp::Apps>,
-    pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
+    pub ask_install: Option<crate::AskInstall>,
     pub full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
 }
 

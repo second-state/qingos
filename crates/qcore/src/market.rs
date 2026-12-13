@@ -89,23 +89,32 @@ impl Perms {
         self.network || self.location || self.mic || self.call || self.listen != 0 || self.lan || self.mdns
     }
 
-    /// 比 `old` 多要了什么。更新时多要了就不自动装（ADR 0037 第 8 条）。
+    /// 比 `old` 多要了没有。更新时多要了就不自动装（ADR 0037 第 8 条）。
     pub fn adds_to(&self, old: &Perms) -> bool {
-        (self.network && !old.network)
-            || self.hosts.iter().any(|h| !old.hosts.contains(h))
-            || (self.location && !old.location)
-            || (self.mic && !old.mic)
-            || (self.call && !old.call)
-            || (self.listen != 0 && self.listen != old.listen)
-            || (self.lan && !old.lan)
-            || (self.mdns && !old.mdns)
+        let more = self.added(old);
+        more.any() || !more.hosts.is_empty()
+    }
+
+    /// 比 `old` 多要的那几样。屏上问更新时只列这些（ADR 0080 第 9 条）。
+    pub fn added(&self, old: &Perms) -> Perms {
+        Perms {
+            network: self.network && !old.network,
+            hosts: self.hosts.iter().filter(|h| !old.hosts.contains(h)).cloned().collect(),
+            location: self.location && !old.location,
+            mic: self.mic && !old.mic,
+            call: self.call && !old.call,
+            listen: if self.listen != old.listen { self.listen } else { 0 },
+            lan: self.lan && !old.lan,
+            mdns: self.mdns && !old.mdns,
+        }
     }
 
     /// 装之前屏上列的那几行。
     pub fn lines(&self, en: bool) -> Vec<String> {
         let pick = |zh: &str, e: &str| if en { e.to_string() } else { zh.to_string() };
         let mut out = Vec::new();
-        if self.network {
+        // 只多了几个地址时 `network` 是 false（[`Perms::added`]）：也列。
+        if self.network || !self.hosts.is_empty() {
             out.push(match (self.hosts.is_empty(), en) {
                 (true, _) => pick("上网", "Internet"),
                 (false, false) => format!("上网，只连 {}", self.hosts.join("、")),

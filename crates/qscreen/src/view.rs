@@ -46,9 +46,13 @@ pub enum Sys {
     PowerAsk {
         until: Instant,
     },
-    /// 开发机推来一个新 app（控制台 /api/apps/push，ADR 0034）：问人装不装。到 `until` 没人按算不装。
+    /// 电脑上装来一个 app（推送、控制台从网址装，ADR 0034、ADR 0080 第 9 条）：问人装不装。到 `until` 没人按算不装。
     InstallAsk {
         title: String,
+        /// 名字底下那句：从哪来、要什么权限（[`install_note`]）。
+        note: String,
+        /// 换掉已装的同名 app：标题说「更新」。
+        update: bool,
         until: Instant,
     },
     /// 写好了的新版在人空着时问（[`update_ask_tick`]）：现在重启还是取消。到 `until` 没人按收起，不算取消。
@@ -1914,7 +1918,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let sys = tr("系统");
         let layer = match &v.sys {
             Sys::PowerAsk { .. } => pages::sys_layer(&mut b, sys, tr("关机吗？"), tr("关了以后，按一下电源键开机。你读到哪里不会丢。"), vec![(tr("关机").into(), Act::PowerOff(true), true), (tr("取消").into(), Act::PowerOff(false), false)]),
-            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("安装「{title}」吗？"), format!("Install {title}?")), tr("电脑上装来的 app。"), vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
+            Sys::InstallAsk { title, note, update, .. } => pages::sys_layer(&mut b, sys, &install_head(title, *update, "「", "」"), note, vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
             _ => {
                 let u = &v.update;
                 let lang = if en::en() { "en" } else { "zh" };
@@ -2024,7 +2028,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
     let right = match &v.sys {
         Sys::Halted => halted(v, &mut b, landscape),
         Sys::PowerAsk { .. } => power_ask(v, &mut b, landscape),
-        Sys::InstallAsk { title, .. } => install_ask(title, &mut b, landscape),
+        Sys::InstallAsk { title, note, update, .. } => install_ask(&install_head(title, *update, "《", "》"), note, &mut b, landscape),
         Sys::UpdateAsk { .. } => update_ask(v, &mut b, landscape),
         Sys::Upgrading { text, done } => upgrading(text, *done, &mut b, landscape),
         _ => match v.tab {
@@ -4756,11 +4760,11 @@ pub(crate) fn power_tick(v: &mut View) {
     }
 }
 
-/// 开发机推来一个新 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
-pub(crate) fn install_ask_open(v: &mut View, title: String) {
+/// 电脑上装来一个 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
+pub(crate) fn install_ask_open(v: &mut View, title: String, note: String, update: bool) {
     if matches!(v.sys, Sys::None | Sys::PowerAsk { .. } | Sys::InstallAsk { .. }) {
-        eprintln!("[screen] 屏上问装不装：{title}");
-        v.sys = Sys::InstallAsk { title, until: Instant::now() + INSTALL_ASK_FOR };
+        eprintln!("[screen] 屏上问装不装：{title}（{}{note}）", if update { "更新。" } else { "" });
+        v.sys = Sys::InstallAsk { title, note, update, until: Instant::now() + INSTALL_ASK_FOR };
         v.focus = None;
     } else {
         crate::install_reply_gone();
@@ -4770,12 +4774,44 @@ pub(crate) fn install_ask_open(v: &mut View, title: String) {
 /// 装不装等人按多久。开发机那头等得比这个久一点。
 pub const INSTALL_ASK_FOR: std::time::Duration = std::time::Duration::from_secs(60);
 
-fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
+/// 问话的标题：新装说「安装」，换同名的说「更新」。`open`、`close` 是书名号。
+pub(crate) fn install_head(title: &str, update: bool, open: &str, close: &str) -> String {
+    match update {
+        false => pick(format!("安装{open}{title}{close}吗？"), format!("Install {title}?")),
+        true => pick(format!("更新{open}{title}{close}吗？"), format!("Update {title}?")),
+    }
+}
+
+/// 问话标题底下那句（ADR 0080 第 9 条）：从哪来，要的全部权限；换同名的再写比旧的多要了哪几样。
+/// 网页上的清单不可信，人在设备屏上看到的才算。
+pub(crate) fn install_note(q: &qcore::apps::InstallAsk) -> String {
+    use qcore::apps::Replaces;
+    let en = en::en();
+    let join = |l: &[String]| l.join(if en { ", " } else { "、" });
+    let (all, added) = (q.asks.lines(en), q.added.lines(en));
+    let mut out = vec![match &q.replaces {
+        None => tr("电脑上装来的新 app。"),
+        Some(Replaces::Other) => tr("电脑上装来的，换掉已装的那个。"),
+        Some(Replaces::Market) => tr("电脑上装来的，换掉集市装的那个。"),
+        Some(Replaces::Factory) => tr("电脑上装来的，换掉预装的那个。"),
+    }
+    .to_string()];
+    out.push(match all.is_empty() {
+        true => tr("不要任何权限。").to_string(),
+        false => pick(format!("它要：{}。", join(&all)), format!("It needs: {}.", join(&all))),
+    });
+    if q.replaces.is_some() && !added.is_empty() {
+        out.push(pick(format!("比原来多要：{}。", join(&added)), format!("New: {}.", join(&added))));
+    }
+    out.join(if en { " " } else { "" })
+}
+
+fn install_ask(head: &str, note: &str, b: &mut B, landscape: bool) -> El {
     let content = vec![
         El::vfill(),
-        El::text(pick(format!("安装《{title}》吗？"), format!("Install {title}?")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
+        El::text(head.to_string(), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
-        El::text(tr("电脑上装来的新 app。以后同一个再装不问。"), TextStyle::new(fs_body(), ink2())).center(),
+        El::text(note.to_string(), TextStyle::new(fs_body(), ink2()).lines(4)).center(),
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), tr("安装")), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), tr("不安装")), El::fill()]),
         El::Space(0.0, 24.0),
@@ -5198,6 +5234,59 @@ mod tests {
     use super::*;
     use crate::View;
     use std::time::Instant;
+
+    /// 屏上问装 app 那句：列全部权限，换同名的写多要的，中英文（ADR 0080 第 9 条）。
+    #[test]
+    fn install_note_lists_permissions() {
+        use qcore::apps::{Asks, InstallAsk, Replaces};
+        let dir = std::env::temp_dir().join(format!("qscreen-note-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("a/x")).unwrap();
+        std::fs::write(dir.join("a/x/app.toml"), "[app]\nname = \"x\"\nversion = \"1\"\ncommand = \"bin/x\"\nnetwork = true\nmic = true\n").unwrap();
+        let app = qcore::apps::installed(&qcore::apps::AppDirs { factory: dir.join("a"), user: dir.join("u") }).remove(0);
+        let all = Asks::of(&app);
+        let mic = Asks { market: qcore::market::Perms { mic: true, ..Default::default() }, ..Default::default() };
+        let q = |replaces, asks: &Asks, added: &Asks| InstallAsk { app: app.clone(), replaces, asks: asks.clone(), added: added.clone() };
+        en::set("zh");
+        assert_eq!(install_note(&q(None, &all, &all)), "电脑上装来的新 app。它要：上网、录音。");
+        assert_eq!(install_note(&q(None, &Asks::default(), &Asks::default())), "电脑上装来的新 app。不要任何权限。");
+        assert_eq!(install_note(&q(Some(Replaces::Other), &all, &mic)), "电脑上装来的，换掉已装的那个。它要：上网、录音。比原来多要：录音。");
+        assert_eq!(install_note(&q(Some(Replaces::Market), &all, &Asks::default())), "电脑上装来的，换掉集市装的那个。它要：上网、录音。");
+        en::set("en");
+        assert_eq!(install_note(&q(Some(Replaces::Other), &all, &mic)), "From your computer. It replaces the installed one. It needs: Internet, Record sound. New: Record sound.");
+        assert_eq!(install_head("X", true, "《", "》"), "Update X?");
+        en::set("zh");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 掌机的屏（720×480）上问装 app：权限多的时候那句折行，不出屏。QING_SHOTS=目录 存成 install-ask-*.png。
+    #[test]
+    fn install_ask_with_many_permissions_renders() {
+        let _theme = theme_lock();
+        if !std::path::Path::new(&fonts()[0]).is_file() {
+            eprintln!("没有字体（image/get-fonts.sh），跳过");
+            return;
+        }
+        let out = std::env::var("QING_SHOTS").ok();
+        let mut q = qui::Qui::new(720, 480, &fonts());
+        for lang in ["zh", "en"] {
+            let mut v = game_view(lang);
+            en::set(lang);
+            let mut a = qcore::apps::Asks::default();
+            a.market = qcore::market::Perms { network: true, location: true, mic: true, call: true, listen: 7342, lan: true, mdns: true, ..Default::default() };
+            a.background = true;
+            let note = format!("{} {}", tr("电脑上装来的，换掉集市装的那个。"), a.lines(lang == "en").join(if lang == "en" { ", " } else { "、" }));
+            install_ask_open(&mut v, "烈空战机".into(), note.clone(), true);
+            let tree = build(&v, "19:28", "", &PageData::default(), Form::Handheld, 0, true);
+            q.render(&tree.el, None);
+            if let Some(o) = &out {
+                q.save_png(&format!("{o}/install-ask-{lang}.png")).unwrap();
+            }
+            let mut s = String::new();
+            all_text(&tree.el, &mut s);
+            assert!(s.contains(&note), "{s}");
+        }
+        en::set("zh");
+    }
 
     /// 主题是全局的：画屏的用例一个一个跑，换了主题的不影响别的。
     fn theme_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -6217,7 +6306,7 @@ mod tests {
         vht.sys = Sys::Halted;
         cases.push(("pixel-halted", vht));
         let mut vi = v.clone();
-        vi.sys = Sys::InstallAsk { title: "烈空战机".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        vi.sys = Sys::InstallAsk { note: String::new(), update: false, title: "烈空战机".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("pixel-install", vi));
         // 英文界面（机型 game 默认）：家、菜单层、存档、系统页（第一页有语言那行）、问话、表。名字是清单的 title。
         let mut ve = v.clone();
@@ -6293,7 +6382,7 @@ mod tests {
         vep.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("pixel-en-power", vep));
         let mut vei = ve.clone();
-        vei.sys = Sys::InstallAsk { title: "Skyfire".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        vei.sys = Sys::InstallAsk { note: String::new(), update: false, title: "Skyfire".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("pixel-en-install", vei));
         let data = PageData {
             // 构建那行比屏宽（11-20 真机上版本折成两行，把「往下翻」压到屏底的常用键上）。
@@ -7439,7 +7528,7 @@ mod tests {
         v.ring = Some(RingState::Working);
         v.heard = "登录好了，编吧。".into();
         v.stream.push_back(Shown { card: Card::kv("longzhi 登录好了，可以编了", vec![], ""), at: Instant::now(), when: "16:20".into() });
-        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
         let mut s = String::new();
         all_text(&tree.el, &mut s);
@@ -8681,7 +8770,7 @@ col = [
         v.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         cases.push(("power", v));
         let mut v = base.clone();
-        v.sys = Sys::InstallAsk { title: base.app_titles[2].1.clone(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: base.app_titles[2].1.clone(), until: Instant::now() + std::time::Duration::from_secs(60) };
         cases.push(("install", v));
         let mut v = base.clone();
         v.sys = Sys::Booting;
@@ -8981,7 +9070,7 @@ col = [
         v.sys = Sys::PowerAsk { until: Instant::now() + std::time::Duration::from_secs(10) };
         push("power-ask", v);
         let mut v = base.clone();
-        v.sys = Sys::InstallAsk { title: "Oraki".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "Oraki".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         push("install", v);
         for urgent in [false, true] {
             let mut v = base.clone();
@@ -9260,7 +9349,7 @@ col = [
         let ask = |v: &mut View| {
             let (tx, rx) = std::sync::mpsc::channel();
             *crate::INSTALL_REPLY.lock().unwrap() = Some(tx);
-            install_ask_open(v, "抓星星".into());
+            install_ask_open(v, "抓星星".into(), String::new(), false);
             rx
         };
         // A 选「装」：回 true，问话收起。
@@ -9276,7 +9365,7 @@ col = [
         assert_eq!((rx.try_recv().ok(), &v.sys), (Some(false), &Sys::None));
         // 没人按：到点收起，问的那头马上知道（不用等到自己超时）。
         let rx = ask(&mut v);
-        v.sys = Sys::InstallAsk { title: "抓星星".into(), until: Instant::now() - std::time::Duration::from_secs(1) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "抓星星".into(), until: Instant::now() - std::time::Duration::from_secs(1) };
         power_tick(&mut v);
         assert_eq!(v.sys, Sys::None);
         assert!(matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)));
@@ -9806,7 +9895,7 @@ col = [
         let s = text_of(&v);
         assert!(s.contains("要用远端的模型，可以吗") && s.contains("A 可以 · X 以后都行 · B 取消") && !s.contains("B 返回"), "{s}");
         v.ask_card = None;
-        v.sys = Sys::InstallAsk { title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
+        v.sys = Sys::InstallAsk { note: String::new(), update: false, title: "贪吃蛇".into(), until: Instant::now() + std::time::Duration::from_secs(60) };
         assert_eq!(chat::answer(&v, crate::input::KEY_A), Some(Answer::Install(true)));
         assert_eq!(chat::answer(&v, crate::input::KEY_B), Some(Answer::Install(false)));
     }
@@ -9838,7 +9927,7 @@ col = [
         for (name, set) in cases {
             let mut v = chat_view();
             set(&mut v);
-            install_ask_open(&mut v, "贪吃蛇".into());
+            install_ask_open(&mut v, "贪吃蛇".into(), String::new(), false);
             let tree = build(&v, "16:20", "", &PageData::default(), Form::Handheld, 0, true);
             let mut s = String::new();
             all_text(&tree.el, &mut s);
@@ -9904,7 +9993,7 @@ col = [
         assert!(shot(&mut v, "talk").contains("松开发送"));
         v.talk_held = None;
         v.ring = Some(RingState::Working);
-        install_ask_open(&mut v, "烈空战机".into());
+        install_ask_open(&mut v, "烈空战机".into(), String::new(), false);
         assert!(shot(&mut v, "install").contains("安装《烈空战机》吗"));
         v.sys = Sys::None;
         v.ask_card = Some(Card::ask("要用远端的模型改代码，可以吗", Some("这一次".into()), &[("A", "可以"), ("B", "以后都行"), ("C", "取消")], "要用远端"));

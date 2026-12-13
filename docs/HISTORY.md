@@ -2411,3 +2411,25 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 查过别的入口：推送、`qdb.push`、`qing.build` 已经要开发者模式。集市的包有签名，不在这次。设备上的命令 `qing app install` 不走控制台。
 - 验：qconsole 的 `installing_from_a_url_needs_dev_mode`、`installing_a_new_app_asks_on_the_screen`（先红后绿）。QEMU 里 `image/push-test.sh` 从网址装改成按 B 不装、再按 A 装。
 - 没做：屏上的问话只写名字，不列权限。从网址装的 app 可以要权限，人在网页上看到清单，屏上只看到名字。
+
+
+## 2026-12-13 屏上问装 app：列出权限，换同名的多要了也问
+
+- 起因：#312 以后屏上的问话只写名字。从网址装的 app 能要权限，人只在网页上看到清单，网页不可信。推送对已装的同名 app 不问就换，包括集市装的。
+- 改（ADR 0080 第 9 条，dragon 12-13 同意）：屏上问装新 app 时，名字底下列出要的权限，中英文都有，什么都不要写「不要任何权限」。
+  换同名的：新版多要了权限就问，只写多出来的；换集市装的、预装的，权限没多也问（来源变了）。换上集市装的以后去掉它的集市记录。
+  比法复用集市的：`Perms::added`（`adds_to` 改用它）、`Perms::lines`。是否要问在 `qcore::apps::install_ask`，推送和从网址装都走 `ask_new`。
+- 验：qcore 的 `install_ask_lists_new_and_added_permissions`；qconsole 的 `replacing_with_more_permissions_asks_on_the_screen`（先红后绿）、`replacing_a_market_app_asks_and_leaves_the_market`。
+  QEMU 里 `image/push-test.sh` 加一段：从网址装一个多要联网的新版，屏上写着多要的；按 B 旧的还在，再装一次按 A 换上。推的包不许要权限，所以这段走网址。
+- 没验：真机屏上的字。换预装的 app 只有单元测试。
+
+
+## 2026-12-13 从电脑装 app 不要开发者模式，每次在屏上问
+
+- 起因：上午定的「从网址装要开发者模式」（#312）让人为装一个游戏打开开发者模式。它还打开看屏、点屏、摄像头、经 Wi‑Fi 的调试工具、进程 app、串口 shell，又要重启。dragon 下午推翻。
+- 改（ADR 0080 第 9 条重写）：`/api/apps/push`（GET、POST）、`/api/apps/stage`、`/api/apps/install` 不要开发者模式。
+  不在开发者模式时每次装都在屏上问，同一个再装也问；集市不收的（MCU、身体、人格）不装。开发者模式下照上一段：新的、多要权限的、换集市装的或预装的才问。
+  屏上问话列全部权限，换同名的再写比原来多要的。网页上装 app 那块不再关着，写着「装的时候在设备屏上按 A」。别的调试入口还要开发者模式。
+- 验：qconsole 的 `installing_from_a_computer_needs_no_dev_mode`（先红后绿）、`outside_dev_mode_every_install_asks`；qscreen 的 `install_note_lists_permissions`。
+  QEMU 里 `image/push-test.sh` 加第二次开机，不开开发者模式：推新的按 B 没装、按 A 装上，同一个再推还问。
+- 没验：真机屏上的字。网站和 SDK 里「要开发者模式」的说法由另一个会话改。

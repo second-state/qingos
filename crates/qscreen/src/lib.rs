@@ -382,16 +382,16 @@ pub fn lid(closed: bool) -> bool {
     true
 }
 
-/// 开发机推来的新 app 要问的那句（它的清单）：画屏的线程下一圈取走，按屏的语言挑名字。
-static INSTALL_OPEN: Mutex<Option<qcore::apps::Installed>> = Mutex::new(None);
+/// 电脑上装来的 app 要问的那句：画屏的线程下一圈取走，按屏的语言挑名字、写权限。
+static INSTALL_OPEN: Mutex<Option<qcore::apps::InstallAsk>> = Mutex::new(None);
 /// 人按了以后往这里回话。
 pub(crate) static INSTALL_REPLY: Mutex<Option<std::sync::mpsc::Sender<bool>>> = Mutex::new(None);
 
-/// 在屏上问人装不装一个新 app，等人按（ADR 0034）。回 None 是没人按、或者屏现在不能问。控制台在开发者模式下用。
-pub fn ask_install(app: &qcore::apps::Installed) -> Option<bool> {
+/// 在屏上问人装不装，等人按（ADR 0034、ADR 0080 第 9 条）。回 None 是没人按、或者屏现在不能问。控制台从电脑装 app 时用。
+pub fn ask_install(q: &qcore::apps::InstallAsk) -> Option<bool> {
     let (tx, rx) = std::sync::mpsc::channel();
     *INSTALL_REPLY.lock().unwrap() = Some(tx);
-    *INSTALL_OPEN.lock().unwrap() = Some(app.clone());
+    *INSTALL_OPEN.lock().unwrap() = Some(q.clone());
     rx.recv_timeout(view::INSTALL_ASK_FOR + Duration::from_secs(5)).ok()
 }
 
@@ -1852,9 +1852,9 @@ impl Face {
                                 power_at = Some(Instant::now());
                                 view::power_watch(&mut v, &bus3, power(), Instant::now());
                             }
-                            if let Some(app) = INSTALL_OPEN.lock().unwrap().take() {
-                                let title = app.title_in(&v.lang);
-                                view::install_ask_open(&mut v, title);
+                            if let Some(q) = INSTALL_OPEN.lock().unwrap().take() {
+                                let title = q.app.title_in(&v.lang);
+                                view::install_ask_open(&mut v, title, view::install_note(&q), q.replaces.is_some());
                             }
                             // 菜单层上没有触摸也能选：没出选中框时 A 接着玩；B 在存档那页回菜单，在菜单上退出。
                             // 十字键出选中框以后，A 按选中的（ADR 0031）。

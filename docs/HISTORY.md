@@ -2334,3 +2334,4 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 登录页 Wi‑Fi 的检测先连 `connectivitycheck.gstatic.com`，连不上再连 `www.google.cn`。
 - 去掉卡上配 Wi‑Fi（第 8 条）：卡上的明文口令拔卡就能读。删了 `[card] wifi`、读文件的代码、`image/card-wifi-test.sh`。老配置里的 `wifi = ...` 不报错，不起作用。
 - 坑：开机时串口的缓冲常是满的，不阻塞地写口令会丢。改成另开线程，写不进去等一会儿再写。
+- 验：x86 的 `image/smoke.sh` 过 84 项，旧版本的包被拒。失败的一项是以前就有的 `[family] tick 1`。

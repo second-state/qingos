@@ -364,6 +364,7 @@ impl AppManifest {
             events: a.events.clone(),
             pushes_per_hour: a.pushes_per_hour,
             dir: Some(dir.to_string_lossy().into_owned()),
+            wasm: None,
         }
     }
 }
@@ -554,36 +555,50 @@ impl Config {
                         self.agents.retain(|x| x.name != a.name);
                         self.agents.push(a);
                     }
-                    let mut p = m.process(&dir);
+                    let user = dir.starts_with("/var/qing/apps");
+                    // 后装的只认设备编的本机码，源码是包里的 .wasm（ADR 0034 第 9 条）。不是 wasm app 的不起。
+                    let mut p = if user {
+                        match crate::apps::installed_process(&m, &dir) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                crate::apps::set_broken(&m.app.name, &format!("{} 不是 wasm app，后装的不能起。卸掉它", m.app.name), &format!("{} is not a wasm app. Installed apps must be wasm. Uninstall it.", m.app.name));
+                                notes.push(format!("{}：{e:#}，不起", dir.display()));
+                                continue;
+                            }
+                        }
+                    } else {
+                        m.process(&dir)
+                    };
                     // 后台收连接、叫人只给镜像里带的 app（ADR 0042）。状态盘上后装的写了也不认。
                     // 开发者模式下认：写 app 的人和 QEMU 里的验收要它。
-                    if p.background && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.background && user && !crate::dev_mode() {
                         p.background = false;
                         notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
                     }
                     // 探本网段也只给镜像里带的 app（ADR 0064），开发者模式下一样认。
-                    if p.lan_probe && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.lan_probe && user && !crate::dev_mode() {
                         p.lan_probe = false;
                         notes.push(format!("{}：后装的 app 不能探本网段，lan_probe 不算", dir.display()));
                     }
                     // 感知信号也只给镜像里带的 app（ADR 0066），开发者模式下一样认。
-                    if p.sense && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.sense && user && !crate::dev_mode() {
                         p.sense = false;
                         notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
                     }
                     // 开始听的声音（ADR 0073）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
                     if self.audio.listen_sound.as_ref().is_some_and(|l| l.app == m.app.name) {
-                        if dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                        if user && !crate::dev_mode() {
                             notes.push(format!("{}：后装的 app 不能交开始听的声音", dir.display()));
                         } else {
                             p.listen_sound = true;
                         }
                     }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
-                    // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
-                    let cmd = std::path::Path::new(&p.command);
-                    let wasm_only = p.command.ends_with(".cwasm") && cmd.with_extension("wasm").is_file();
-                    if !cmd.is_file() && !wasm_only {
+                    // 本机码不在、有 .wasm 的不跳过：起的时候编（ADR 0047）。
+                    if !std::path::Path::new(&p.command).is_file() && !p.wasm_source().is_some_and(|w| w.is_file()) {
+                        if user {
+                            crate::apps::set_broken(&m.app.name, &format!("{} 没有 .wasm，要重新装", m.app.name), &format!("{} has no .wasm. Install it again.", m.app.name));
+                        }
                         notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
                         continue;
                     }
@@ -773,6 +788,20 @@ pub struct CapProcess {
     /// app 目录（从 app.toml 来的才有）。
     #[serde(default)]
     pub dir: Option<String>,
+    /// 后装的 app 的源码：包里的 `.wasm`（ADR 0034 第 9 条）。有它时 command 是设备编的本机码（`qcore::apps::native_path`），
+    /// 只从它编，不认包里的任何 `.cwasm`。配置里写不了。
+    #[serde(skip)]
+    pub wasm: Option<String>,
+}
+
+impl CapProcess {
+    /// 编本机码用的 `.wasm`：后装的是包里的那个，别的是 command 旁边同名的（[`crate::apps::wasm_of`]）。
+    pub fn wasm_source(&self) -> Option<std::path::PathBuf> {
+        match &self.wasm {
+            Some(w) => Some(w.into()),
+            None => crate::apps::wasm_of(Path::new(&self.command)),
+        }
+    }
 }
 
 fn default_pushes() -> u32 {

@@ -51,7 +51,7 @@ impl McpProcess {
         // wasm 的 app：不起进程，装成 wasm app。
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.wasm.as_deref().map(std::path::Path::new), spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
             // 身体（ADR 0051）：最后才占，前面哪一步没成，身体都还空着。app 卸了 Drop 放掉。
             if spec.body {
                 crate::body::claim(&spec.name).map_err(|e| anyhow::anyhow!("{} 起不来：{e}", spec.name))?;

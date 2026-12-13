@@ -2321,3 +2321,28 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验收脚本：版面家上点那一行；先等控制台打出口令（riscv64 上外网的检测先说完，以前会取不到口令）；
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
+
+## 2026-12-13 掌机蓝牙的范围（只有文档）
+
+- 起因：VibePlay 的网站写着掌机有蓝牙 4.2，镜像里用不了。dragon 定要支持。
+- 查清：蓝牙和 Wi‑Fi 同一颗 RTL8821CS，蓝牙在 uart1。主线 7.3 的驱动和设备树都有，不用写驱动。
+  用不了是因为 `BT=m`、`BT_HCIUART_RTL` 没开、固件没编进去、defconfig 关了 `BT_LE`。
+- 写了调研 `docs/research/bluetooth-2026-12-13.md` 和 ADR 0081 的草稿（待 dragon 定）。建议先做底座，第一个用途是 ADR 0040 的从网站装。
+- 没改代码，没上板。
+
+## 2026-12-13 蓝牙的底座和从网站装（掌机这头）
+
+- 起因：dragon 12-13 定 ADR 0081：先做蓝牙底座，第一个用途是从网站装（ADR 0040）。只用低功耗蓝牙，不配对，不存钥匙，只在那一页开着时能连。
+- 内核：rg34xxsp 开 `BT`、`BT_LE`、`BT_HCIUART_RTL`，两个固件编进内核，不编 HIDP、RFCOMM、BNEP（build.sh 查）。QEMU 用的 `BT_HCIVHCI` 也编进去。
+- 蓝牙进程 `qbt`：听 ATT 的固定信道，跑 GATT 服务和协议。普通用户（uid 1060），不拿权能。开电、广播、断开由运行时用 mgmt 做。
+- 运行时（`qdevice/src/market/site.rs`）：集市多一栏「网站」，设置 → 系统多一个蓝牙开关（默认关）。装的流程和集市共用：签名、sha256、从 `.wasm` 编。
+  `qconsole::market` 拆出 `install_bytes`、`installable`。
+- 协议写在 `docs/BLUETOOTH.md`，网站那头照它写（另一个会话）。
+- 验：`image/bt-test.sh`，rg34xxsp 的内核加测试盘上的 `bt-fake`（经 vhci 假芯片，再当网页）。
+  26 项全过：关着不广播；开了以后控制器只有低功耗、用会变的地址；`qbt` 用普通用户听上 ATT；六位数错满三次换号、断开；
+  网页带来的列表收下；装好 web1；sha256 不对的不装；要权限的等人按 A；回家关电。demo-day 七场景全过。
+- ADR 号：草稿用的 0080 和 PR #309（控制台、自动升级）撞了，蓝牙这份改成 0081。设置的键改成 `bluetooth.on`，照 #309 的写法。
+- 坑：720×480 上系统页分四页，蓝牙开关在第四页。验收脚本照这个按键。
+- 出事：杀自己的镜像构建时用了 `docker ps -q | xargs docker kill`，把本机别的容器也杀了。马上逐个 `docker start` 回来了。以后只杀自己起的容器。
+- 坑：关掉 ATT 的 socket 不会断开连上来的 LE 连接。错满三次要运行时用 mgmt 断。
+- 没做：没上板。上板的十步在 image/board/rg34xxsp/README.md。手柄、耳机没做。

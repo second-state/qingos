@@ -30,6 +30,8 @@ pub struct Config {
     pub sense: Option<SenseCfg>,
     /// 浏览器进程（docs/adr/0079）。不写就没有：登录页 Wi‑Fi 只挂横条，不能在设备上登录。
     pub browser: Option<BrowserCfg>,
+    /// 蓝牙（docs/adr/0081）。不写就没有：设置里没有蓝牙开关，集市没有「网站」那一栏。
+    pub bluetooth: Option<BluetoothCfg>,
     /// 云上编译（docs/adr/0063）：编译服务和登录的地址。不写就没有 `qing.build`。
     pub build: Option<crate::build::BuildCfg>,
     /// 项目页（docs/adr/0063 第 6 条）：写了、又有工作区，才有。页上叫什么归产品。
@@ -675,6 +677,8 @@ pub const SETTING_LANGUAGE: &str = "device.language";
 pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
 /// 人关了摄像头（值是 `off`）：不起感知进程，摄像头的设备不开（docs/adr/0070）。没存过就是开着。
 pub const SETTING_SENSE_CAMERA: &str = "sense.camera";
+/// 人在设置里开了蓝牙（值是 `on`）。没存过就是关着（docs/adr/0081）。
+pub const SETTING_BLUETOOTH: &str = "bluetooth.on";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
@@ -1407,6 +1411,25 @@ pub struct BrowserCfg {
 impl Default for BrowserCfg {
     fn default() -> Self {
         BrowserCfg { command: "/bin/qbrowser".into(), uid: 1050, memory_mb: 192 }
+    }
+}
+
+/// 蓝牙（docs/adr/0081）。运行时用 mgmt 开关控制器、广播；空口上的字节由蓝牙进程 `qbt` 解析，它是普通用户，不碰状态盘。
+/// 现在只有一个用途：集市的「网站」那一栏开着时，网页用 Web Bluetooth 把游戏传过来（ADR 0040）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BluetoothCfg {
+    pub command: String,
+    /// 跑它的用户：和运行时、别的进程都不同。
+    pub uid: u32,
+    pub memory_mb: u64,
+    /// 广播里的名字。不用设备名：设备名常是人起的，路过的人不该看到。
+    pub name: String,
+}
+
+impl Default for BluetoothCfg {
+    fn default() -> Self {
+        BluetoothCfg { command: "/bin/qbt".into(), uid: 1060, memory_mb: 96, name: "QingOS".into() }
     }
 }
 

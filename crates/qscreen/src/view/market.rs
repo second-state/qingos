@@ -12,6 +12,8 @@ pub enum MarketPage {
     List { installed: bool, top: usize },
     /// 「附近」那一栏：附近的掌机给的、自己能装的（ADR 0043）。开着这一栏时这台掌机也分享。
     Nearby { top: usize },
+    /// 「网站」那一栏：网页经蓝牙把 app 传过来（ADR 0040、0081）。开着这一栏时掌机广播，屏上有六位数。
+    Site,
     Detail(String),
     /// 要权限的 app：装之前列出来，人按 A 才装。
     Access(String),
@@ -38,6 +40,27 @@ pub enum MarketReq {
     Nearby(bool),
     /// 从附近的一台掌机装或更新这个。要权限的，屏上已经问过人。
     InstallFrom(String, Peer),
+    /// 开（true）或关「网站」那一栏：开蓝牙、广播、等网页连（ADR 0081）。
+    Site(bool),
+    /// 网页传来的 app 要权限：人按了「安装」（true）或「不装」（false）。
+    SiteAnswer(bool),
+}
+
+/// 「网站」那一栏看到的。运行时写。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SiteView {
+    /// 屏上的六位数。空的是蓝牙还没开好。
+    pub code: String,
+    /// 有一个网页连着。
+    pub connected: bool,
+    /// 网页给对了六位数。
+    pub opened: bool,
+    /// 网页传来、要权限、等人按「安装」的 app。
+    pub ask: Option<String>,
+    /// 刚装好的 app。
+    pub done: Option<String>,
+    /// 为什么没装成，或者蓝牙为什么开不了。
+    pub note: String,
 }
 
 /// 附近的一台掌机：名字（设备名）、地址（ip:端口）、它给的、这台能装的 app。
@@ -72,6 +95,14 @@ pub struct MarketView {
     pub sharing: bool,
     /// 在看的详情是从「附近」点进来的：从这台掌机装。
     pub from_peer: Option<Peer>,
+    /// 这台设备有蓝牙（配置写了 [bluetooth]）：多一栏「网站」（ADR 0081）。
+    pub bt: bool,
+    /// 人在设置里开了蓝牙。屏自己记，也存在设置里。
+    pub bt_on: bool,
+    /// 「网站」那一栏。
+    pub site: SiteView,
+    /// 屏上叫运行时开着「网站」那一栏。屏自己记，见 [`sync_site`]。
+    pub site_open: bool,
 }
 
 impl PartialEq for MarketView {
@@ -87,6 +118,10 @@ impl PartialEq for MarketView {
             && self.nearby == o.nearby
             && self.sharing == o.sharing
             && self.from_peer == o.from_peer
+            && self.bt == o.bt
+            && self.bt_on == o.bt_on
+            && self.site == o.site
+            && self.site_open == o.site_open
     }
 }
 
@@ -110,11 +145,21 @@ fn reason(m: &BTreeMap<String, String>) -> String {
     pick_lang(m, if en::en() { "en" } else { "zh" }).to_string()
 }
 
+/// 顶上几栏：全部、已装的、附近；有蓝牙的再加「网站」。
+pub(crate) fn tab_pages(v: &View) -> Vec<MarketPage> {
+    let mut t = vec![MarketPage::List { installed: false, top: 0 }, MarketPage::List { installed: true, top: 0 }, MarketPage::Nearby { top: 0 }];
+    if v.market.bt {
+        t.push(MarketPage::Site);
+    }
+    t
+}
+
 /// 进一页时选中框在哪：没有触摸，A 一下就是它（ADR 0031）。
-/// 列表上在第一格（前面是三栏的按钮），详情、权限页上在第一个按钮（「安装」）。
-pub(crate) fn focus_for(p: Option<&MarketPage>) -> Option<usize> {
+/// 列表上在第一格（前面是几栏的按钮），详情、权限页上在第一个按钮（「安装」）。
+pub(crate) fn focus_for(v: &View, p: Option<&MarketPage>) -> Option<usize> {
+    let tabs = tab_pages(v).len();
     match p {
-        Some(MarketPage::List { .. }) | Some(MarketPage::Nearby { .. }) => Some(3),
+        Some(MarketPage::List { .. }) | Some(MarketPage::Nearby { .. }) | Some(MarketPage::Site) => Some(tabs),
         Some(MarketPage::Installing(_)) | None => None,
         Some(_) => Some(0),
     }
@@ -138,7 +183,7 @@ pub(crate) fn get(v: &mut View, name: &str) {
         (v.market_req)(req);
         v.market_page = Some(MarketPage::Installing(name.to_string()));
     }
-    v.focus = focus_for(v.market_page.as_ref());
+    v.focus = focus_for(v, v.market_page.as_ref());
 }
 
 /// 详情、权限页往回走到哪一栏：从「附近」点进来的回「附近」。
@@ -150,8 +195,12 @@ fn tab_back(v: &View) -> MarketPage {
     }
 }
 
-/// 按 B：往回走一页。列表上按 B 回家。
+/// 按 B：往回走一页。列表上按 B 回家。「网站」那一栏上在问装不装时，B 是不装。
 pub(crate) fn back(v: &mut View) {
+    if v.market_page == Some(MarketPage::Site) && v.market.site.ask.is_some() {
+        answer(v, false);
+        return;
+    }
     v.market_page = match v.market_page.take() {
         Some(MarketPage::Access(n)) => Some(MarketPage::Detail(n)),
         Some(MarketPage::Detail(_)) | Some(MarketPage::Installing(_)) => Some(tab_back(v)),
@@ -160,7 +209,36 @@ pub(crate) fn back(v: &mut View) {
     if !matches!(v.market_page, Some(MarketPage::Detail(_))) {
         v.market.from_peer = None;
     }
-    v.focus = focus_for(v.market_page.as_ref());
+    v.focus = focus_for(v, v.market_page.as_ref());
+}
+
+/// 网页传来的 app 要权限：人按了「安装」或「不装」。
+pub(crate) fn answer(v: &mut View, yes: bool) {
+    if v.market.site.ask.take().is_some() {
+        (v.market_req)(MarketReq::SiteAnswer(yes));
+    }
+    v.focus = focus_for(v, v.market_page.as_ref());
+}
+
+/// 「网站」那一栏开着、人开了蓝牙，才叫运行时开蓝牙、广播（ADR 0081）：和「附近」一样，在家上、没开游戏、盖子开着。
+/// 屏每一帧都叫这个，变了才发请求。关了以后六位数、连着的网页都清掉。
+pub(crate) fn sync_site(v: &mut View) {
+    let want = v.market.on && v.market.bt && v.market.bt_on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && v.market_page == Some(MarketPage::Site);
+    if want != v.market.site_open {
+        v.market.site_open = want;
+        if !want {
+            let note = std::mem::take(&mut v.market.site.note);
+            v.market.site = SiteView { note, ..SiteView::default() };
+        }
+        (v.market_req)(MarketReq::Site(want));
+    }
+    // 网页传来的要权限：选中框放到「安装」上，A 一下就是它（没有触摸，ADR 0031）。答之前不能去别的栏，B 是不装。
+    if v.market_page == Some(MarketPage::Site) && v.market.site.ask.is_some() {
+        let first = tab_pages(v).len();
+        if v.focus.is_none_or(|f| f < first) {
+            v.focus = Some(first);
+        }
+    }
 }
 
 /// 「附近」开着才叫运行时分享、找附近的掌机（ADR 0043 第 2 条）：在家上、看着这一栏（或从它点进去的详情）、没开游戏、盖子开着。
@@ -182,6 +260,7 @@ pub(super) fn page(v: &View, b: &mut B, p: &MarketPage, status: El, landscape: b
         MarketPage::List { installed: false, top } => list(v, b, *top, status, landscape),
         MarketPage::List { installed: true, top } => installed(v, b, *top, status, landscape),
         MarketPage::Nearby { top } => nearby(v, b, *top, status, landscape),
+        MarketPage::Site => site(v, b, status, landscape),
         MarketPage::Detail(n) if small => detail_small(v, b, n),
         MarketPage::Detail(n) => detail(v, b, n, landscape),
         MarketPage::Access(n) => access(v, b, n, landscape),
@@ -189,15 +268,17 @@ pub(super) fn page(v: &View, b: &mut B, p: &MarketPage, status: El, landscape: b
     }
 }
 
-/// 顶上三栏：全部、已装的、附近。`at` 是现在在第几栏。
-fn tabs(b: &mut B, at: usize) -> El {
-    let all = [
-        (pick("全部", "All"), MarketPage::List { installed: false, top: 0 }),
-        (pick("已装的", "Installed"), MarketPage::List { installed: true, top: 0 }),
-        (pick("附近", "Nearby"), MarketPage::Nearby { top: 0 }),
-    ];
+/// 顶上几栏：全部、已装的、附近，有蓝牙的还有网站。`at` 是现在在第几栏。
+fn tabs(v: &View, b: &mut B, at: usize) -> El {
+    let label = |p: &MarketPage| match p {
+        MarketPage::List { installed: false, .. } => pick("全部", "All"),
+        MarketPage::List { installed: true, .. } => pick("已装的", "Installed"),
+        MarketPage::Nearby { .. } => pick("附近", "Nearby"),
+        _ => pick("网站", "Web"),
+    };
     let mut row = Vec::new();
-    for (i, (label, p)) in all.into_iter().enumerate() {
+    for (i, p) in tab_pages(v).into_iter().enumerate() {
+        let label = label(&p);
         let id = b.id(Act::Market(Some(p)));
         row.push(if i == at { button_accent(id, label) } else { button_s(id, label) });
         row.push(El::Space(18.0, 0.0));
@@ -258,7 +339,7 @@ fn tile_line(v: &View, e: &Entry) -> String {
 }
 
 fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 0), El::Space(0.0, 16.0)];
+    let mut rows = vec![tabs(v, b, 0), El::Space(0.0, 16.0)];
     let stopped = |n: &str| v.market.list.as_ref().is_some_and(|l| l.stop(n).is_some());
     let apps: Vec<&Entry> = v.market.list.as_ref().map(|l| l.apps.iter().filter(|e| !stopped(&e.name)).collect()).unwrap_or_default();
     if !v.market.note.is_empty() {
@@ -296,7 +377,7 @@ fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
 }
 
 fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 1), El::Space(0.0, 22.0)];
+    let mut rows = vec![tabs(v, b, 1), El::Space(0.0, 22.0)];
     if !v.market.note.is_empty() {
         rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
         rows.push(El::Space(0.0, 12.0));
@@ -355,7 +436,7 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
 
 /// 「附近」那一栏：附近的掌机给的、这台能装的，一格一个（ADR 0043）。
 fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 2), El::Space(0.0, 16.0)];
+    let mut rows = vec![tabs(v, b, 2), El::Space(0.0, 16.0)];
     rows.push(El::text(
         pick("开着这一栏时，附近的掌机也能从这台装。要连同一个 Wi‑Fi。", "While this tab is open, handhelds nearby can install from this one too. Both must be on the same Wi‑Fi."),
         TextStyle::new(fs_small(), ink2()).lines(2),
@@ -398,6 +479,62 @@ fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     }
     rows.push(El::vfill());
     rows.push(foot(v, b, |top| MarketPage::Nearby { top }, top, offers.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
+    right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
+}
+
+/// 「网站」那一栏（ADR 0040、0081）：屏上一个六位数，网页经蓝牙连上来、输对了才收。
+/// 网页传来的 app 不要权限的直接装；要权限的在这里列出来，人按「安装」才装。
+fn site(v: &View, b: &mut B, status: El, landscape: bool) -> El {
+    let mut rows = vec![tabs(v, b, 3), El::Space(0.0, 16.0)];
+    let s = &v.market.site;
+    let line = |t: String, c| El::text(t, TextStyle::new(fs_small(), c).lines(2));
+    if !v.market.bt_on {
+        rows.push(El::text(pick("蓝牙关着。到设置 → 系统里打开，再回来。", "Bluetooth is off. Turn it on in Settings → System, then come back."), TextStyle::new(fs_body(), ink2()).lines(2)));
+        rows.push(El::vfill());
+        return right_column(h1(pick("集市", "Market")), Some(status), rows, landscape);
+    }
+    if let Some(name) = &s.ask {
+        let e = v.market.list.as_ref().and_then(|l| l.app(name));
+        let title = e.map(title_of).unwrap_or_else(|| name.clone());
+        rows.push(El::text(pick(format!("网页要装《{title}》。"), format!("The web page wants to install {title}.")), TextStyle::new(fs_body(), ink())));
+        rows.push(El::Space(0.0, 8.0));
+        if let Some(e) = e {
+            rows.push(El::text(pick("它要：", "It asks for:"), TextStyle::new(fs_small(), ink2())));
+            rows.extend(perm_rows(e));
+        }
+        rows.push(El::vfill());
+        rows.push(El::row(vec![button_accent(b.id(Act::SiteAnswer(true)), tr("安装")), button(b.id(Act::SiteAnswer(false)), pick("不装", "Don't install"))]).gap(18.0).w(Len::Fit));
+        return right_column(h1(pick("集市", "Market")), Some(status), rows, landscape);
+    }
+    rows.push(line(pick("在电脑或安卓手机的 Chrome 里打开集市的网站，点「用蓝牙装」，再输这个数：".into(), "In Chrome on a computer or an Android phone, open the Market website, choose Install over Bluetooth, and type this number:".into()), ink2()));
+    rows.push(El::Space(0.0, 12.0));
+    let code = if s.code.is_empty() { pick("……".to_string(), "…".to_string()) } else { format!("{} {}", &s.code[..3], &s.code[3..]) };
+    rows.push(El::text(code, TextStyle::new(fs_px(64.0), accent()).bold().leading(1.0)));
+    rows.push(El::Space(0.0, 12.0));
+    let (state, color) = match (&v.market.busy, s) {
+        (Some((n, st, _)), x) if x.opened => {
+            let step = match st {
+                MarketStep::Download => pick("在收", "Receiving"),
+                MarketStep::Check => pick("在校验", "Checking"),
+                MarketStep::Prepare => pick("在准备", "Preparing"),
+                MarketStep::Install => pick("在装", "Installing"),
+            };
+            let title = v.market.list.as_ref().and_then(|l| l.app(n)).map(title_of).unwrap_or_else(|| n.clone());
+            (pick(format!("{step}《{title}》……"), format!("{step} {title}…")), accent())
+        }
+        _ if !s.note.is_empty() => (s.note.clone(), red()),
+        (_, x) if x.done.is_some() => {
+            let n = x.done.clone().unwrap_or_default();
+            let title = v.market.list.as_ref().and_then(|l| l.app(&n)).map(title_of).unwrap_or(n);
+            (pick(format!("《{title}》装好了。在家上打开它。"), format!("{title} is installed. Open it from Home.")), ink())
+        }
+        (_, x) if x.opened => (pick("网页连上了，在传。".to_string(), "The web page is connected and sending.".to_string()), accent()),
+        (_, x) if x.connected => (pick("有网页连上来了，等它输数。".to_string(), "A web page connected. Waiting for the number.".to_string()), ink2()),
+        _ if s.code.is_empty() => (pick("在开蓝牙……".to_string(), "Turning on Bluetooth…".to_string()), ink2()),
+        _ => (pick("等网页连上来。离开这一页就停。".to_string(), "Waiting for a web page. Leaving this page stops it.".to_string()), ink2()),
+    };
+    rows.push(line(state, color));
+    rows.push(El::vfill());
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 

@@ -32,6 +32,11 @@ LINUX_PATCHES="
 PANEL_FW="anbernic,rg34xx-sp-panel.panel anbernic,rg34xx-sp-v2-panel.panel"
 LINUX_FIRMWARE_TAG=20260309
 WIFI_FW=rtw88/rtw8821c_fw.bin
+# 蓝牙的固件（ADR 0081）。linux-firmware 里 rtl8821cs_config.bin 是链到 rtl8761b_config.bin 的链接，git.kernel.org 的 plain 不跟链接：
+# 取 BT_CFG_SRC，存成 BT_CFG。ROCKNIX 的 H700 用的是同样两份（devices/H700/config/kernel-firmware.dat）。
+BT_FW=rtl_bt/rtl8821cs_fw.bin
+BT_CFG=rtl_bt/rtl8821cs_config.bin
+BT_CFG_SRC=rtl_bt/rtl8761b_config.bin
 
 # U-Boot 和 BL31。
 UBOOT_VERSION=v2026.01

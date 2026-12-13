@@ -440,6 +440,16 @@ fn unpack(bytes: &[u8], to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// 暂存的包是哪个 app：给人看、问人用。
+pub fn staged(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
+    if stage_id.is_empty() || stage_id.contains('/') || stage_id.contains("..") {
+        bail!("奇怪的暂存号");
+    }
+    let dir = stage_root(dirs).join(stage_id);
+    let m = AppManifest::load(&dir).context("暂存的包不在了，重新装")?;
+    Ok(describe(&m, &dir, false))
+}
+
 /// 人点头了：挪进后装目录。同名的旧的换掉。
 pub fn commit(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     if stage_id.contains('/') || stage_id.contains("..") {

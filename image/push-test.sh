@@ -3,7 +3,7 @@
 #   插着的卡：卡上 games 目录里的 .qpk 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
 #   要权限的包推不进来；
-#   控制台从网址装：POST /api/apps/stage 再 /api/apps/install。
+#   控制台从网址装：POST /api/apps/stage 再 /api/apps/install。和推送一样要开发者模式，新的屏上问一句，按 A 才装（ADR 0080 第 9 条）。
 # 包里带的本机码不用，设备从 .wasm 编，放在 .native/（ADR 0034 第 9 条）：包里的 bin/、.native/ 下的 .cwasm 是 full-color 编的，跑的要是 block 的画面。
 # 带符号链接的、没有 .wasm 的、command 是 bin/.cwasm 的包装不上。
 # 要局域网（lan）的卡上不装、推不进来；卡上和集市装的 kept 同名的包不换它（ADR 0034 第 10 条）。
@@ -125,8 +125,20 @@ check "带符号链接的推不进来（${r}）" grep -q "符号链接.* 400$" <
 r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/block-url.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
 check "从网址暂存 block-url（${r:0:80}）" grep -q '"ok":true' <<<"$r"
 STAGE=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("stage",""))' "$r")
-r=$(api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install")
-check "人点头了，装上、起来了（${r:0:80}）" grep -q '"ok":true' <<<"$r"
+# 新的：屏上问一句，请求等着。先按 B 不装，再暂存一次按 A 装。
+api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install" > "$WORK/url.json" & P=$!
+check "从网址装新的：屏上问了" wait_for "屏上问装不装：网址方块" 10
+mon "sendkey z"
+wait $P
+check "按 B 不装（$(head -c 80 "$WORK/url.json")）" grep -q '"state":"declined"' "$WORK/url.json"
+r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/block-url.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
+STAGE=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("stage",""))' "$r")
+api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install" > "$WORK/url.json" & P=$!
+sleep 3
+mon "sendkey x"
+wait $P
+r=$(cat "$WORK/url.json")
+check "按 A 装上、起来了（${r:0:80}）" grep -q '"ok":true' <<<"$r"
 check "从网址装的从 .wasm 编了本机码" wait_for "block-url 从 .wasm 编了本机码" 1
 r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/peek.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
 check "从网址装带符号链接的不收（${r:0:80}）" grep -q '符号链接.*"ok":false' <<<"$r"

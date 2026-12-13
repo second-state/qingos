@@ -1914,7 +1914,7 @@ pub fn build(v: &View, clock: &str, date: &str, data: &PageData, form: Form, pha
         let sys = tr("系统");
         let layer = match &v.sys {
             Sys::PowerAsk { .. } => pages::sys_layer(&mut b, sys, tr("关机吗？"), tr("关了以后，按一下电源键开机。你读到哪里不会丢。"), vec![(tr("关机").into(), Act::PowerOff(true), true), (tr("取消").into(), Act::PowerOff(false), false)]),
-            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("安装「{title}」吗？"), format!("Install {title}?")), tr("开发机推来的 app。"), vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
+            Sys::InstallAsk { title, .. } => pages::sys_layer(&mut b, sys, &pick(format!("安装「{title}」吗？"), format!("Install {title}?")), tr("电脑上装来的 app。"), vec![(tr("安装").into(), Act::Install(true), true), (tr("不安装").into(), Act::Install(false), false)]),
             _ => {
                 let u = &v.update;
                 let lang = if en::en() { "en" } else { "zh" };
@@ -4775,7 +4775,7 @@ fn install_ask(title: &str, b: &mut B, landscape: bool) -> El {
         El::vfill(),
         El::text(pick(format!("安装《{title}》吗？"), format!("Install {title}?")), TextStyle::new(fs_px(44.0), ink()).bold().leading(1.0)).center(),
         El::Space(0.0, 18.0),
-        El::text(tr("开发机推来的新 app。以后同一个再推来不问。"), TextStyle::new(fs_body(), ink2())).center(),
+        El::text(tr("电脑上装来的新 app。以后同一个再装不问。"), TextStyle::new(fs_body(), ink2())).center(),
         El::Space(0.0, 36.0),
         El::row(vec![El::fill(), button_accent(b.id(Act::Install(true)), tr("安装")), El::Space(24.0, 0.0), button(b.id(Act::Install(false)), tr("不安装")), El::fill()]),
         El::Space(0.0, 24.0),

@@ -2401,3 +2401,13 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   卡上的包和预装的同名不装；已装的同名 app 目录里没有 `.from-card`、`.from-push` 的不换。日志里说一句。推送装的现在放 `.from-push`。
 - 验：qcore 的 `card_refuses_lan_and_mdns`、`card_replaces_only_what_card_or_push_installed`（先红后绿）。QEMU 里 `image/push-test.sh` 加了卡上的 `lan` 包、和状态盘上 `kept` 同名的包、推 `lan` 包三项。
 - 没改：推送对已装的同名 app（包括集市装的）照旧不问就换。要不要也限，等定。
+
+
+## 2026-12-13 控制台从网址装 app：要开发者模式，新 app 在屏上问
+
+- 起因：拿到控制台口令，不在开发者模式下也能从任意网址装没签名的 app，屏上不问。ADR 0080 当时接受了这一点。dragon 12-13 定改成和推送一样。
+- 改（ADR 0080 第 9 条）：`/api/apps/stage`、`/api/apps/install` 不在开发者模式下回 404。装新 app 先走推送的屏上问话（`ask_new`，两处共用），按 A 才装；同名的照旧直接换。
+  控制台网页上，不在开发者模式时网址框关着，写着要先开。屏上问话的中文从「开发机推来的」改成「电脑上装来的」。
+- 查过别的入口：推送、`qdb.push`、`qing.build` 已经要开发者模式。集市的包有签名，不在这次。设备上的命令 `qing app install` 不走控制台。
+- 验：qconsole 的 `installing_from_a_url_needs_dev_mode`、`installing_a_new_app_asks_on_the_screen`（先红后绿）。QEMU 里 `image/push-test.sh` 从网址装改成按 B 不装、再按 A 装。
+- 没做：屏上的问话只写名字，不列权限。从网址装的 app 可以要权限，人在网页上看到清单，屏上只看到名字。

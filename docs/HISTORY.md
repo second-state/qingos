@@ -2433,3 +2433,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：qconsole 的 `installing_from_a_computer_needs_no_dev_mode`（先红后绿）、`outside_dev_mode_every_install_asks`；qscreen 的 `install_note_lists_permissions`。
   QEMU 里 `image/push-test.sh` 加第二次开机，不开开发者模式：推新的按 B 没装、按 A 装上，同一个再推还问。
 - 没验：真机屏上的字。网站和 SDK 里「要开发者模式」的说法由另一个会话改。
+
+
+## 2026-12-13 登录页 Wi‑Fi 的检测只连 gstatic
+
+- dragon 定：去掉 `www.google.cn` 兜底。掌机不在中国大陆卖，美国的家长在网站的服务器表里看到 .cn 会起疑（ADR 0080 第 7 条改写）。
+  `qnet::portal::URLS` 只剩 gstatic。连不上时照旧算说不清，不算登录页 Wi‑Fi。qbrowser 的登录测试里假网关拦的地址也换成 gstatic。
+- 顺手：屏上装 app 那张截图的测试改用真的 `install_note`。以前测试自己拼那句话，拼出了多余的空格、少了「它要：」。屏上真的那句本来就对。

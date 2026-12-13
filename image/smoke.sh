@@ -98,7 +98,7 @@ CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 console_check() {
   {
     local code
-    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
     echo "code=$code"
     curl -s -o /dev/null -w "nocode=%{http_code}\n" "$CON/api/state"
     curl -s -H "X-Qing-Code: $code" "$CON/api/state"; echo
@@ -137,6 +137,7 @@ console_check() {
     # 升级：从假外网拿包写进槽 b（有启动分区替身的时候）
     if [ -n "${QING_ESP:-}" ]; then
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota-tamper"}' "$CON/api/ota"; echo   # 清单被改过：不装
+      curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota-old"}' "$CON/api/ota"; echo   # 旧版本：不在开发者模式下不装
       curl -s -m 120 -H "X-Qing-Code: $code" -X POST -d '{"url":"http://10.0.2.2:8765/ota"}' "$CON/api/ota"; echo
     fi
     curl -s -H "X-Qing-Code: $code" "$CON/api/syslog" | head -c 30000; echo
@@ -182,7 +183,7 @@ feed2() {
   printf '清单上有什么\n';  sleep 2
   # 按天的日志：第一次开机的话重启以后还在，控制台读得到。
   local code
-  code=$(grep -ao '口令 [0-9]\{4\}' "$LOG2" | head -1 | cut -d' ' -f2)
+  code=$(grep -ao '口令 [0-9]\{6\}' "$LOG2" | head -1 | cut -d' ' -f2)
   { curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?days=1"; echo
     curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)" | head -c 200000; } > "$DAY_LOG" 2>&1
   printf '/sh\n';      sleep 1
@@ -199,7 +200,7 @@ feed3() {
   sleep "${BOOT_WAIT:-25}"
   printf '清单上有什么\n';  sleep 2
   local code
-  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   curl -s -m 5 -H "X-Qing-Code: $code" -X POST "$CON/api/reboot" >/dev/null; sleep 8
 }
 # 行缓冲：feed3 要在跑的当中从 $LOG3 里读口令。
@@ -265,7 +266,7 @@ else
   echo "  FAIL 宿主机没收到消息"; fail=1
 fi
 echo "== 控制台（宿主机 curl 进虚拟机的 80）"
-expect "控制台：http://10.0.2.15/  口令 "
+expect "控制台：http://10.0.2.15/"
 expect_con() {
   if grep -qF -- "$1" "$CON_LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi
 }
@@ -363,6 +364,7 @@ echo "== 启动分区：这次启动算成功 + 升级写进另一个槽"
 expect "启动分区 /dev/vdc 挂到 /boot/efi"
 expect "这次启动算成功了：qing-a+2-1.conf → qing-a.conf"
 expect_con "清单的签名不对"
+[ -n "$DEV" ] || expect_con "包是 0.0.1，不比这台的"
 expect_con "升级写好了：2 个文件进了槽 b"
   if ! command -v mdir >/dev/null; then
     echo "  跳过 启动分区里面没看（没有 mtools：brew install mtools）"

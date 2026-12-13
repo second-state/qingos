@@ -289,48 +289,6 @@ async fn main() -> Result<()> {
         }
     }
 
-    // 卡上的 Wi‑Fi 文件（机型写 `[card] wifi`）：没键盘的机器在电脑上写好，插卡开机就连。
-    // 没用过的那份盖过上面的；连上了才记下指纹，同一份以后不再用，屏上后来换的网不会被它盖掉。
-    let card_wifi = match cfg.card.wifi.trim() {
-        "" => None,
-        name => match qcore::config::card_wifi(&std::path::Path::new("/run/card").join(name)) {
-            Ok(Some(w)) if store.setting(qcore::config::SETTING_WIFI_CARD).ok().flatten().as_deref() != Some(w.mark.as_str()) => {
-                println!("{DIM}卡上的 {name}：连 {}{RESET}", w.ssid);
-                cfg.net.wifi_ssid = w.ssid.clone();
-                std::env::set_var(&cfg.net.wifi_psk_env, &w.psk);
-                Some(w)
-            }
-            Ok(_) => None,
-            Err(e) => {
-                println!("{DIM}卡上的 Wi‑Fi 文件用不了：{e:#}{RESET}");
-                None
-            }
-        },
-    };
-
-    // 用卡上的文件连上了无线（拿到地址才算；开机没拿到、后来重连上也算）：和屏上连上一样存下，再记下这份文件。
-    if let Some(w) = card_wifi.clone() {
-        let (store, psk_file, net) = (store.clone(), cfg.net.wifi_psk_file.clone(), cfg.net.clone());
-        tokio::spawn(async move {
-            let on_wifi = || qnet::current().is_some_and(|i| i.lease_secs > 0 && std::path::Path::new(&format!("/sys/class/net/{}/wireless", i.ifname)).exists());
-            for _ in 0..600 {
-                if on_wifi() {
-                    let saved = qcore::model::write_key(&psk_file, &w.psk)
-                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_SSID, &w.ssid))
-                        .and_then(|_| store.set_setting(qcore::config::SETTING_WIFI_CARD, &w.mark))
-                        .and_then(|_| crate::wifi::remember(&net, &w.ssid, &w.psk));
-                    match saved {
-                        Ok(()) => println!("{DIM}用卡上的文件连上了 {}，存下了{RESET}", w.ssid),
-                        Err(e) => println!("{DIM}用卡上的文件连上了 {}，可是没存住：{e:#}{RESET}", w.ssid),
-                    }
-                    return;
-                }
-                tokio::time::sleep(Duration::from_secs(1)).await;
-            }
-            println!("{DIM}卡上写的 {} 十分钟没连上，没存{RESET}", w.ssid);
-        });
-    }
-
     // 先联网：能力进程要靠它拿 DNS。
     boot("联网", false);
     // 调试线的网卡（ADR 0055）：有就配上固定的地址，给电脑发地址。和联不联得上网没关系，所以排在联网前面。
@@ -386,8 +344,15 @@ async fn main() -> Result<()> {
     }
 
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
+    // 随机不出口令（读不了 /dev/urandom）就不起控制台：拿时间凑的口令能猜（ADR 0080 第 2 条）。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
-        cfg.console.code = qconsole::random_code();
+        match qconsole::random_code() {
+            Ok(code) => cfg.console.code = code,
+            Err(e) => {
+                println!("{DIM}控制台这次不起：{e:#}{RESET}");
+                cfg.console.enabled = false;
+            }
+        }
     }
     let registry = qcore::Registry::new();
     // 起不来（多半是存着真模型、还没填 key：发布的镜像不带 key，ADR 0059）也要开机，不然屏上、控制台里都填不了。
@@ -758,16 +723,16 @@ async fn main() -> Result<()> {
     // 小屏：开机做完了，给它控制台、存储，开始画家。
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
-        let footer = match &console {
-            Some(c) => format!("控制台 http://{}/  口令 {}", console_addr(c), c.code),
-            None => String::new(),
-        };
         // 版本：有 [update] 的镜像写产品版本和两个仓库的提交（ADR 0053 第 2 条），没有的写 qingos 自己的版本。
         // 提交单占一行「构建」：和版本挤一行太长，掌机上会被省略号截掉（11-20 真机）。
         let version = if cfg.update.version.is_empty() {
             qcore::VERSION.to_string()
         } else {
-            let product = if cfg.update.product == "vibeplay" { "VibePlay".to_string() } else { cfg.update.product.clone() };
+            let product = match cfg.update.product.as_str() {
+                "vibeplay" => "VibePlay",
+                "" => "QingOS",
+                p => p,
+            };
             format!("{product} {}", cfg.update.version)
         };
         let mut info = vec![("版本".to_string(), version)];
@@ -782,15 +747,11 @@ async fn main() -> Result<()> {
         if !cfg.device.timezone.is_empty() {
             info.push(("时区".to_string(), cfg.device.timezone.clone()));
         }
-        if let Some(c) = &console {
-            info.push(("控制台".to_string(), format!("http://{}/ · 口令 {}", console_addr(c), c.code)));
-        }
         // 真模型但没 key：屏上状态行提醒。假模型不算。
         f.no_model(cfg.model.backend != "mock" && cfg.model.api_key().is_err());
         // 集市（ADR 0037）：镜像写了地址才有。屏上发请求，market 模块去做。
         let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle(), &cfg.device.name));
         f.ready(qscreen::Ready {
-            footer,
             info,
             // 会话页照会话记录画（ADR 0077 第 3 条）：屏另开一份只读的。
             history: {
@@ -843,7 +804,7 @@ async fn main() -> Result<()> {
                 let rt = tokio::runtime::Handle::current();
                 let net = cfg.net.clone();
                 let store = store.clone();
-                let console = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
+                let console = console.clone();
                 // 一次只做一件：连着的时候点了「再扫」，等连完再扫。
                 let one = Arc::new(tokio::sync::Mutex::new(()));
                 Arc::new(move |req: qscreen::WifiReq| {
@@ -878,6 +839,17 @@ async fn main() -> Result<()> {
                         update_request(req, &h, &u, &store, &bus).await;
                     });
                 }) as Arc<dyn Fn(qscreen::UpdateReq) + Send + Sync>
+            }),
+            // 局域网控制台的开关（ADR 0080 第 1 条）：屏上开了才监听，关了马上停。
+            console: console.as_ref().map(|c| {
+                let view = qscreen::ConsoleView { on: c.is_on(), url: format!("http://{}/", console_addr(c)), code: c.code.clone() };
+                let c = c.clone();
+                let set: qscreen::ConsoleSetFn = Arc::new(move |on| {
+                    c.set_on(on)?;
+                    println!("{DIM}控制台{}{RESET}", if on { "开了" } else { "关了" });
+                    Ok(format!("http://{}/", console_addr(&c)))
+                });
+                (view, set)
             }),
             // 项目页（ADR 0063 第 6 条）：产品配置写了 [projects]、又有工作区才有。模板在产品 agent 包的 new-project/ 里。
             projects: match (&workspace, &cfg.projects) {
@@ -926,7 +898,7 @@ async fn main() -> Result<()> {
         let h = face.as_ref().map(|f| f.wifi_handle());
         #[cfg(feature = "screen")]
         // 控制台的监听地址和口令。给人看的地址等网回来再算：开机没联上网时这里还没有 IP（11-21 真机上屏上写 http://0.0.0.0/）。
-        let pair = console.as_ref().map(|c| (c.addr.clone(), c.code.clone()));
+        let pair = console.clone();
         tokio::spawn(async move {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
                 qnet::Change::Lost(ifname) => {
@@ -943,7 +915,7 @@ async fn main() -> Result<()> {
                     println!("{DIM}网回来了：{info}{RESET}");
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
-                        h.online(pair.as_ref().map(|(addr, code)| (console_url(addr, info.ip), code.clone())));
+                        h.online(pair.as_ref().map(|c| (console_url(&console_listen(c), info.ip), c.code.clone())));
                         if std::path::Path::new(&format!("/sys/class/net/{}/wireless", info.ifname)).exists() {
                             // 重连时可能换成了附近别的、连上过的网（qnet::bring_up_known）：照真连着的写。
                             let ssid = qnet::wifi_ssid().unwrap_or_else(|| net.wifi_ssid.clone());
@@ -982,6 +954,9 @@ async fn main() -> Result<()> {
         bridge.as_deref(),
         console.as_deref(),
     );
+    if let Some(c) = &console {
+        announce_code(&c.code);
+    }
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
         println!(
@@ -1111,12 +1086,13 @@ fn banner(
     if let Some(b) = bridge {
         println!("{DIM}桥：{}，{} 波特{RESET}", b.name, cfg.bridge.baud);
     }
+    // 口令不进日志文件（ADR 0080 第 4 条）：这一行经 qinit 写进 /run/qing.log，所以不带口令。
     if let Some(c) = console {
-        println!(
-            "{DIM}控制台：http://{}/  口令 {}{RESET}",
-            console_addr(c),
-            c.code
-        );
+        if c.is_on() {
+            println!("{DIM}控制台：http://{}/{RESET}", console_addr(c));
+        } else {
+            println!("{DIM}控制台关着：设置 → 系统里打开{RESET}");
+        }
     }
     println!(
         "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /stick 摇杆 · /ps 进程 · /net 网络 · /quit 退出{}",
@@ -1125,9 +1101,66 @@ fn banner(
     println!();
 }
 
+/// 控制台的口令给人看（ADR 0080 第 4 条）。口令不进日志文件：qinit 把运行时的输出抄进日志，所以设备上不经它，
+/// 直接写到板子的串口（`/sys/class/tty/console/active` 列的那几个）。调试线的串口（`ttyGS*`）插线就能读，
+/// 只在开发者模式下写。开发机上（不是 qinit 起的）照常打在终端上。
+fn announce_code(code: &str) {
+    if std::env::var_os("QING_BOOT").is_none() {
+        println!("{DIM}控制台口令 {code}{RESET}");
+        return;
+    }
+    println!("{DIM}控制台口令在屏上（设置 → 系统）和串口上，不进日志{RESET}");
+    let line = format!("控制台口令 {code}（只印在串口上，不进日志）\r\n");
+    let active = std::fs::read_to_string("/sys/class/tty/console/active").unwrap_or_default();
+    let ttys = code_ttys(&active, qcore::dev_mode());
+    // 开机时串口上的话多，缓冲常是满的：另开一个线程，写不进去就等一会儿再写。
+    std::thread::spawn(move || {
+        for tty in ttys {
+            let path = format!("/dev/{tty}");
+            if let Err(e) = write_tty(&path, line.as_bytes()) {
+                println!("{DIM}口令没写到 {path}：{e}{RESET}");
+            }
+        }
+    });
+}
+
+/// 口令写到哪几个串口。`active` 是内核在用的控制台（`ttyS0 ttyGS0`）。调试线的（`ttyGS*`）只在开发者模式下写。
+/// 读不到就写 `console`（`/dev/console`）。
+fn code_ttys(active: &str, dev: bool) -> Vec<String> {
+    let mut out: Vec<String> = active.split_whitespace().filter(|t| dev || !t.starts_with("ttyGS")).map(str::to_string).collect();
+    if active.trim().is_empty() {
+        out.push("console".into());
+    }
+    if dev && !out.iter().any(|t| t == "ttyGS0") {
+        out.push("ttyGS0".into());
+    }
+    out
+}
+
+/// 往一个串口写一段。不阻塞、不当控制终端：缓冲满了等 50 毫秒再写，最多等 5 秒；没有这个口、等不到都报错。
+fn write_tty(path: &str, mut bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK | libc::O_NOCTTY).open(path)?;
+    for _ in 0..100 {
+        match f.write(bytes) {
+            Ok(n) if n == bytes.len() => return Ok(()),
+            Ok(n) => bytes = &bytes[n..],
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(std::io::ErrorKind::TimedOut.into())
+}
+
 /// 控制台该用什么地址打开：监听在 0.0.0.0 的话换成设备自己的 IP；80 端口不写。
 fn console_addr(c: &qconsole::Console) -> String {
-    shown_addr(&c.addr)
+    shown_addr(&console_listen(c))
+}
+
+/// 控制台监听的地址。关着时照配置写的那个：开了多半就是它。
+fn console_listen(c: &qconsole::Console) -> String {
+    c.addr().unwrap_or_else(|| c.listen_addr().to_string())
 }
 
 /// 控制台听在 0.0.0.0 上：给人看的地址换成现在联着的 IP。
@@ -1147,6 +1180,27 @@ fn console_url(addr: &str, ip: std::net::Ipv4Addr) -> String {
         None => addr.to_string(),
     };
     format!("http://{}/", shown.trim_end_matches(":80"))
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::code_ttys;
+
+    #[test]
+    fn code_goes_to_the_board_serial_and_to_the_usb_line_only_in_developer_mode() {
+        assert_eq!(code_ttys("ttyS0 ttyGS0\n", false), ["ttyS0"], "调试线的串口插线就能读：不写");
+        assert_eq!(code_ttys("ttyGS0", false), Vec::<String>::new(), "只有调试线：不写，屏上看");
+        assert_eq!(code_ttys("ttyS0 ttyGS0", true), ["ttyS0", "ttyGS0"]);
+        assert_eq!(code_ttys("ttyAMA0", true), ["ttyAMA0", "ttyGS0"], "开发者模式：调试线也写");
+        assert_eq!(code_ttys("", false), ["console"], "读不到在用的控制台：写 /dev/console");
+    }
+
+    /// 写得进去是 Ok；没有这个口报错（调用的人印出来，不带口令）。
+    #[test]
+    fn write_tty_reports_a_missing_port() {
+        assert!(super::write_tty("/dev/null", "控制台口令 123456\r\n".as_bytes()).is_ok());
+        assert!(super::write_tty("/dev/qing-no-such-tty", b"x").is_err());
+    }
 }
 
 #[cfg(test)]
@@ -1306,6 +1360,7 @@ const UPDATE_RETRY: Duration = Duration::from_secs(30 * 60);
 const UPDATE_GAP: Duration = Duration::from_secs(10 * 60);
 
 /// 设备自己查更新：开机 60 秒后一次，联上网一次，以后每 24 小时一次。和屏上点的一次只做一件。
+/// 设置里关了自动升级就不查（ADR 0080 第 6 条）。
 #[cfg(feature = "screen")]
 fn update_auto_loop(h: qscreen::UpdateHandle, u: qcore::config::UpdateCfg, store: Arc<Store>, bus: Bus, one: Arc<tokio::sync::Mutex<()>>) {
     tokio::spawn(async move {
@@ -1318,6 +1373,12 @@ fn update_auto_loop(h: qscreen::UpdateHandle, u: qcore::config::UpdateCfg, store
                 _ = UPDATE_KICK.notified() => true,
             };
             if kicked && last.is_some_and(|t| t.elapsed() < UPDATE_GAP) {
+                continue;
+            }
+            // 人关了自动升级（ADR 0080 第 6 条）：后台不查，紧急修复也不装。人在系统页点「检查」照样查。
+            // 隔 UPDATE_GAP 再看一次开关：人重新打开后，最多十分钟就接着查，不等一整天。
+            if !store.switch(qcore::config::SETTING_UPDATE_AUTO, true) {
+                next = tokio::time::Instant::now() + UPDATE_GAP;
                 continue;
             }
             last = Some(std::time::Instant::now());
@@ -1517,7 +1578,7 @@ async fn place_request(req: qscreen::PlaceReq, h: &qscreen::PlaceHandle, url: &s
 
 /// 屏上「Wi‑Fi」页要做的事：扫，或者连一个。结果写回屏上。口令不打印。
 #[cfg(feature = "screen")]
-async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<(String, String)>) {
+async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<Arc<qconsole::Console>>) {
     match req {
         qscreen::WifiReq::Scan => match qnet::scan_wifi(Duration::from_secs(10)).await {
             Ok(list) => h.update(|w| {
@@ -1554,7 +1615,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                             (Err(e), true) => format!("Connected to {ssid}, but not saved: {e:#}"),
                         };
                     });
-                    h.online(console.map(|(addr, code)| (console_url(&addr, info.ip), code)));
+                    h.online(console.map(|c| (console_url(&console_listen(&c), info.ip), c.code.clone())));
                     after_online(net, info.ip);
                 }
                 wifi::Joined::Failed { why, back } => {
@@ -2049,6 +2110,8 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 println!("  \x1b[97m{}{}  闪  {DIM}{what}{RESET}", "✦".repeat(8), RESET);
                 last_ring = None;
             }
+            // 念的口令不进日志（ADR 0080 第 4 条）：这里打印的话 qinit 会写进日志文件。
+            Ok(Event::Say(t) | Event::SayPart(t)) if t.starts_with(qcore::mind::CODE_SAID) => println!("  \x1b[92m◆ {}……{RESET}", qcore::mind::CODE_SAID),
             Ok(Event::Say(t) | Event::SayPart(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
             Ok(Event::Halt) => println!("  \x1b[91m■ 全部停下{RESET}"),

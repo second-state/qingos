@@ -132,7 +132,7 @@ evs=[e for e in (f(json.load(sys.stdin)) or []) if e.get("tag")==sys.argv[1]]
 print(json.dumps(evs[-1] if evs else None))' "$1"; }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
 G=10.0.2.2
 r=$(call "{\"tool\":\"probe.start\",\"args\":{\"ports\":[\"$G:$OPEN\",\"$G:$CLOSED\"],\"banner\":\"$G:$OPEN\",\"udp\":[\"$G:$UDP\"]}}")

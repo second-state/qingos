@@ -7,6 +7,7 @@
   GET  /calendar.ics              假的日历：今天 10:00 产品周会、14:00 和小明、18:00 接孩子，外加一条“十分钟后”的（验提醒）
   GET  /ota/<文件>                 升级包：从 OTA_DIR 里给文件（SHA256SUMS、SHA256SUMS.sig、Image、initramfs.cpio.gz）
   GET  /ota-tamper/<文件>          同一个升级包，可是清单多了一个换行：签名对不上，设备该拒绝
+  GET  /ota-old/<文件>             旧版本的升级包（OTA_DIR 旁边的 ota-old）：设备不在开发者模式下该拒绝
   POST /message                   收消息：正文追加到 MSG_LOG，回 200
   POST /anthropic/v1/messages     假的 Claude（Messages API 的样子）：说航班就调 flight.search，
                                   拿到工具结果就说一句话；x-api-key 记到 MSG_LOG 里，验 key 真的传到了
@@ -129,9 +130,10 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
         q = urllib.parse.parse_qs(u.query)
-        if (u.path.startswith("/ota/") or u.path.startswith("/ota-tamper/")) and OTA_DIR:
+        if (u.path.startswith("/ota/") or u.path.startswith("/ota-tamper/") or u.path.startswith("/ota-old/")) and OTA_DIR:
             name = os.path.basename(u.path)
-            path = os.path.join(OTA_DIR, name)
+            base = OTA_DIR.rstrip("/") + "-old" if u.path.startswith("/ota-old/") else OTA_DIR
+            path = os.path.join(base, name)
             if os.path.isfile(path):
                 with open(path, "rb") as f:
                     data = f.read()

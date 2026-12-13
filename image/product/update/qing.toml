@@ -1,0 +1,10 @@
+# 只给验收用的产品配置：自己查更新指到宿主机上的假服务（ADR 0080 第 6 条）。image/console-switch-test.sh 用它。
+#   MACHINE=handheld PRODUCT=update ARCH=arm64 image/docker/build.sh
+# 假服务只记设备来取了什么、回 404：验的是查没查，不是装。
+
+[update]
+url = "http://10.0.2.2:8792/updates"
+product = "qingtest"
+machine = "handheld"
+version = "1.0.0"
+channel = "stable"

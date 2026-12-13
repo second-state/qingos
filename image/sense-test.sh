@@ -56,7 +56,7 @@ print(json.dumps(f(json.load(sys.stdin))))'
 field() { python3 -I -c 'import json,sys; v=json.load(sys.stdin) or {}; print(eval(sys.argv[1], {}, {"v": v}))' "$1"; }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "起了感知进程" wait_for "感知进程 pid" 5
 check "感知进程就绪，来源是 fake" wait_for "\[sense\] 就绪：来源 fake" 5
 a=$(results); t0=$(date +%s)

@@ -86,49 +86,10 @@ pub struct CardCfg {
     /// app 包的扩展名，不带点。不写是 [`crate::apps::PKG_EXT`]。产品可以用自己的名字（VibePlay 写 `vp`，ADR 0048）。
     #[serde(default = "pkg_ext")]
     pub ext: String,
-    /// 卡根目录上的 Wi‑Fi 文件名（比如 `wifi.toml`）。空着不读。见 [`card_wifi`]。
-    pub wifi: String,
 }
 
 fn pkg_ext() -> String {
     crate::apps::PKG_EXT.into()
-}
-
-/// 卡上的 Wi‑Fi 文件：没有键盘的机器在电脑上写好，插卡开机就连。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardWifi {
-    pub ssid: String,
-    pub psk: String,
-    /// 文件内容的指纹。连上了存进设置 [`SETTING_WIFI_CARD`]，同一份不再用（卡只读挂，删不了文件）。
-    pub mark: String,
-}
-
-/// 读卡上的 Wi‑Fi 文件。文件这样写：
-/// ```toml
-/// ssid = "家里的网"
-/// password = "口令"
-/// ```
-/// 没有文件是 `Ok(None)`。口令 8 到 63 个字符（WPA2）。
-pub fn card_wifi(path: &std::path::Path) -> Result<Option<CardWifi>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
-    };
-    #[derive(Deserialize)]
-    struct File {
-        ssid: String,
-        password: String,
-    }
-    let f: File = toml::from_str(&text).with_context(|| format!("{} 要写 ssid 和 password 两行", path.display()))?;
-    let ssid = f.ssid.trim().to_string();
-    anyhow::ensure!(!ssid.is_empty(), "{} 里的 ssid 是空的", path.display());
-    let n = f.password.chars().count();
-    anyhow::ensure!((8..=63).contains(&n), "{} 里的口令要 8 到 63 个字符，现在是 {n} 个", path.display());
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    Ok(Some(CardWifi { ssid, psk: f.password, mark: format!("{:016x}", h.finish()) }))
 }
 
 /// TOML 里一个字符串和一列字符串都认。
@@ -545,23 +506,11 @@ mod app_scan_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 卡上的 wifi.toml：没有是 None；写对了读出名字和口令；口令太短、少一行都报错；内容变了指纹跟着变。
+    /// 卡上配 Wi‑Fi 去掉了（ADR 0080 第 8 条）。老配置里还写着 `[card] wifi` 的照样读得进来。
     #[test]
-    fn card_wifi_file() {
-        let dir = std::env::temp_dir().join(format!("qing-card-wifi-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("wifi.toml");
-        assert_eq!(card_wifi(&f).unwrap(), None);
-        std::fs::write(&f, "ssid = \" 家里 \"\npassword = \"12345678\"\n").unwrap();
-        let a = card_wifi(&f).unwrap().unwrap();
-        assert_eq!((a.ssid.as_str(), a.psk.as_str()), ("家里", "12345678"));
-        std::fs::write(&f, "ssid = \"家里\"\npassword = \"87654321\"\n").unwrap();
-        assert_ne!(card_wifi(&f).unwrap().unwrap().mark, a.mark);
-        std::fs::write(&f, "ssid = \"家里\"\npassword = \"1234\"\n").unwrap();
-        assert!(card_wifi(&f).unwrap_err().to_string().contains("8 到 63"));
-        std::fs::write(&f, "ssid = \"家里\"\n").unwrap();
-        assert!(card_wifi(&f).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn old_card_wifi_line_is_ignored() {
+        let c: Config = toml::from_str("[card]\ndir = \"games\"\nwifi = \"wifi.toml\"\n").unwrap();
+        assert_eq!(c.card.dir, ["games"]);
     }
 }
 
@@ -690,12 +639,16 @@ pub const SETTING_LANGUAGE: &str = "device.language";
 pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
 /// 人关了摄像头（值是 `off`）：不起感知进程，摄像头的设备不开（docs/adr/0070）。没存过就是开着。
 pub const SETTING_SENSE_CAMERA: &str = "sense.camera";
+/// 人在屏上开、关了局域网控制台（`on` / `off`，ADR 0080 第 1 条）。没存过照 `[console] default_on`。
+pub const SETTING_CONSOLE: &str = "console.on";
+/// 人关了系统升级的自动检查和下载（`off`，ADR 0080 第 6 条）。没存过就是开着。
+pub const SETTING_UPDATE_AUTO: &str = "update.auto";
+/// 人关了集市里 app 的自动更新（`off`，ADR 0080 第 6 条）。没存过就是开着。
+pub const SETTING_MARKET_AUTO: &str = "market.auto";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
 pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
-/// 用过的卡上 Wi‑Fi 文件的指纹（[`CardWifi::mark`]）。
-pub const SETTING_WIFI_CARD: &str = "net.wifi_card";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -1446,10 +1399,12 @@ pub struct ConsoleCfg {
     pub enabled: bool,
     /// 监听地址。设备上 0.0.0.0:80；开发机上默认 8080。
     pub listen: String,
-    /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
+    /// 配对口令。空着就开机随机六位数，屏上看（ADR 0080 第 2、4 条）。
     pub code: String,
     /// 网页上的三个键算不算确认。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
+    /// 人没在屏上开关过时，控制台开不开（ADR 0080 第 1 条）。`false`：有控制台，可是开机不监听，人在「设置 → 系统」里打开才监听。
+    pub default_on: bool,
 }
 
 impl Default for ConsoleCfg {
@@ -1459,6 +1414,7 @@ impl Default for ConsoleCfg {
             listen: "0.0.0.0:8080".into(),
             code: String::new(),
             keys: false,
+            default_on: true,
         }
     }
 }

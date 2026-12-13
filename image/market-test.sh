@@ -4,7 +4,8 @@
 #   签名错的列表不收；浏览、装一个不要权限的（包里的 .cwasm 是坏的，设备从 .wasm 编）；
 #   要权限的不按 A 不装、按了才装；sha256 不对的、带人格的不装；
 #   出新版后不加权限的自动更新，加了权限的不自动装；旧的列表重放回来不收；
-#   停用单上的停掉，从停用单上去掉再起来；卸掉。
+#   停用单上的停掉，从停用单上去掉再起来；卸掉；
+#   关了 app 自动更新（ADR 0080 第 6 条）：出了新版不自己装，停用单照样管用。
 #
 #   QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   image/market-test.sh                     # 约五分钟
@@ -48,6 +49,11 @@ mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
 key() { for k in "$@"; do mon "sendkey $k"; sleep 0.5; done; }
 shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(seq 20); do [ -s "$SHOTS/$1.ppm" ] && break; sleep 0.2; done; }
 no() { ! clean | grep -q -- "$1"; }
+# 等「$1」出现到第 $2 次，最多 $3 秒。
+wait_count() {
+  for _ in $(seq "$3"); do [ "$(clean | grep -c -- "$1")" -ge "$2" ] && return 0; sleep 1; done
+  return 1
+}
 # 屏上最多的颜色是不是 block 的底色（深蓝），和 image/game-test.sh 一样。
 mostly_game() {
   python3 -I - "$SHOTS/$1.ppm" <<'PY'
@@ -136,6 +142,23 @@ key left left x; sleep 1     # 选中框从第一格往左是「附近」，再�
 shot 8-installed
 key right x; sleep 2         # 第一行 nearby：开、卸载（最后那份列表里没有它，没有「更新」）
 check "卸了 nearby" wait_for "\[market\] 卸了 nearby" 10
+
+echo "== 关了 app 自动更新：新版不自己装，停用单照样管用"
+key z z z
+key down up x; sleep 0.5     # 家上往上绕到「设置」
+key down x; sleep 1          # 设置首页第一项「系统」
+# 系统页第一页往下五格是「下一页」；第二页第一行是「app 自动更新」（这个镜像没有 [update]，没有系统升级那两行）。
+key down down down down down x; sleep 1
+key down x; sleep 1
+shot 10-auto-off
+gen 7 plain:1.2.0 --stop plain
+open_market
+check "关着自动更新，停用单照样停了 plain" wait_count "停用单上有 plain：停了" 2 20
+gen 8 plain:1.2.0
+open_market
+check "从停用单上去掉，plain 起来了（收到了有 1.2.0 的列表）" wait_count "plain 不在停用单上了：起来了" 2 20
+sleep 10
+check "关着自动更新，plain 1.2.0 没自己装" no "\[market\] 装了 plain 1.2.0"
 
 shot 9-end
 echo

@@ -66,7 +66,7 @@ PY
 }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 ! clean | grep "\[listen\] echo" >/dev/null; check "echo 停着，没开端口" test $? -eq 0
 api full '{"app":"echo"}'
 check "开了 echo：端口开了" wait_for "\[listen\] echo 7343 开了" 5

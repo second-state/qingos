@@ -71,7 +71,7 @@ print(json.dumps(evs[n-1] if len(evs)>=n else None, ensure_ascii=False))' "$1" "
 wait_event() { for _ in $(seq "$2"); do e=$(event wifi "$1"); [ "$e" != null ] && { echo "$e"; return 0; }; sleep 1; done; echo null; }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -a -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -a -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
 check "连上 qing-test（握手好了）" wait_for "握手好了" 120
 # 两块网卡在同一台机器上：回包的源地址是本机 wlan1 的，内核默认当异常丢掉。照 image/wifi-reconnect-test.sh 放开。

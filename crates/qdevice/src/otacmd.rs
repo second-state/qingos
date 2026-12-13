@@ -44,6 +44,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let (dir, sk_path) = (arg(1, "升级包目录")?, arg(2, "私钥文件")?);
             let sk = read_key(sk_path)?;
             let sums = std::fs::read(dir.join("SHA256SUMS")).with_context(|| format!("{} 下没有 SHA256SUMS", dir.display()))?;
+            version_listed(dir, &String::from_utf8_lossy(&sums))?;
             std::fs::write(dir.join("SHA256SUMS.sig"), qconsole::ota::sign(&sums, &sk)? + "\n")?;
             println!("签好了：{}", dir.join("SHA256SUMS.sig").display());
             Ok(())
@@ -267,6 +268,18 @@ fn hash_file(path: &Path) -> Result<(String, u64)> {
     Ok((qconsole::ota::hex(&h.finalize()), n))
 }
 
+/// 控制台推的包要带 VERSION，SHA256SUMS 里要列着它（ADR 0080 第 5 条）：设备不认没有版本的包，签了也装不上。
+fn version_listed(dir: &Path, sums: &str) -> Result<()> {
+    let how = "在包目录里写一行版本号（echo 1.2.0 > VERSION），把它也列进清单（sha256sum Image initramfs.cpio.gz VERSION > SHA256SUMS），再签。\
+               scripts/ota-pack.sh 出的包已经带着";
+    let file = qconsole::ota::VERSION_FILE;
+    if !sums.lines().any(|l| l.split_whitespace().nth(1).map(|n| n.trim_start_matches('*')) == Some(file)) {
+        bail!("SHA256SUMS 里没有 {file}：设备不装不知道版本的包。{how}");
+    }
+    let v = std::fs::read_to_string(dir.join(file)).with_context(|| format!("{} 下没有 {file}。{how}", dir.display()))?;
+    qconsole::ota::check_version(v.trim(), None, true).with_context(|| format!("{}", dir.join(file).display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +289,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// 签以前看 VERSION：清单里没列、文件没有、写的不是版本号，都不签。
+    #[test]
+    fn sign_wants_a_version_in_the_sums() {
+        let d = scratch("version");
+        assert!(version_listed(&d, "aa  Image\n").unwrap_err().to_string().contains("SHA256SUMS 里没有 VERSION"));
+        assert!(version_listed(&d, "aa  Image\nbb  VERSION\n").unwrap_err().to_string().contains("下没有 VERSION"));
+        std::fs::write(d.join("VERSION"), "1.2 .0\n").unwrap();
+        assert!(version_listed(&d, "aa  Image\nbb  VERSION\n").is_err());
+        std::fs::write(d.join("VERSION"), "1.2.0\n").unwrap();
+        assert!(version_listed(&d, "aa  Image\nbb *VERSION\n").is_ok());
+        std::fs::remove_dir_all(&d).ok();
     }
 
     fn image(dir: &Path, version: &str) {

@@ -2321,3 +2321,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验收脚本：版面家上点那一行；先等控制台打出口令（riscv64 上外网的检测先说完，以前会取不到口令）；
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
+
+## 2026-12-13 掌机蓝牙的范围（只有文档）
+
+- 起因：VibePlay 的网站写着掌机有蓝牙 4.2，镜像里用不了。dragon 定要支持。
+- 查清：蓝牙和 Wi‑Fi 同一颗 RTL8821CS，蓝牙在 uart1。主线 7.3 的驱动和设备树都有，不用写驱动。
+  用不了是因为 `BT=m`、`BT_HCIUART_RTL` 没开、固件没编进去、defconfig 关了 `BT_LE`。
+- 写了调研 `docs/research/bluetooth-2026-12-13.md` 和 ADR 0080 的草稿（待 dragon 定）。建议先做底座，第一个用途是 ADR 0040 的从网站装。
+- 没改代码，没上板。

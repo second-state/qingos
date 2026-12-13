@@ -52,6 +52,10 @@ pub struct Installed {
     pub lan_probe: bool,
     /// 在局域网上等别人连进来的端口（docs/adr/0035），0 是不等。
     pub listen: u16,
+    /// 和附近的同一个 app 说话（清单的 `lan`）。
+    pub lan: bool,
+    /// 在局域网上报名字（清单的 `mdns`）。
+    pub mdns: bool,
     /// 不在前台也收连接、能叫人（docs/adr/0042）。
     pub background: bool,
     /// 收摇杆（docs/adr/0021「人直接控制」）：人看到的名字，空的是不收。手机端看它找能开的 app。
@@ -100,6 +104,8 @@ fn describe(m: &AppManifest, dir: &Path, factory: bool) -> Installed {
         body: m.app.body,
         lan_probe: m.app.lan_probe,
         listen: m.app.listen,
+        lan: m.app.lan,
+        mdns: !m.app.mdns.is_empty(),
         background: m.app.background,
         stick: m.app.stick.clone(),
         events: m.app.events.clone(),
@@ -448,6 +454,117 @@ pub fn staged(dirs: &AppDirs, stage_id: &str) -> Result<Installed> {
     let dir = stage_root(dirs).join(stage_id);
     let m = AppManifest::load(&dir).context("暂存的包不在了，重新装")?;
     Ok(describe(&m, &dir, false))
+}
+
+/// app 要的权限，屏上问装不装时列（ADR 0080 第 9 条）。集市也收的那几样是 [`Perms`](crate::market::Perms)，
+/// 比法和集市的自动更新一样；加上集市不收、控制台装得进来的几样。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Asks {
+    pub market: crate::market::Perms,
+    pub mcu: bool,
+    pub body: bool,
+    pub lan_probe: bool,
+    pub background: bool,
+    /// 带的人格。
+    pub agents: Vec<String>,
+}
+
+impl Asks {
+    pub fn of(a: &Installed) -> Asks {
+        Asks {
+            market: crate::market::Perms {
+                network: a.network,
+                hosts: Vec::new(),
+                location: a.location,
+                mic: a.mic,
+                call: a.call,
+                listen: a.listen,
+                lan: a.lan,
+                mdns: a.mdns,
+            },
+            mcu: a.mcu,
+            body: a.body,
+            lan_probe: a.lan_probe,
+            background: a.background,
+            agents: a.agents.clone(),
+        }
+    }
+
+    /// 比 `old` 多要的那几样。
+    pub fn added(&self, old: &Asks) -> Asks {
+        Asks {
+            market: self.market.added(&old.market),
+            mcu: self.mcu && !old.mcu,
+            body: self.body && !old.body,
+            lan_probe: self.lan_probe && !old.lan_probe,
+            background: self.background && !old.background,
+            agents: self.agents.iter().filter(|n| !old.agents.contains(n)).cloned().collect(),
+        }
+    }
+
+    /// 屏上列的那几样，用大白话。什么都不要是空的。
+    pub fn lines(&self, en: bool) -> Vec<String> {
+        let pick = |zh: &str, e: &str| if en { e.to_string() } else { zh.to_string() };
+        let mut out = self.market.lines(en);
+        if self.lan_probe {
+            out.push(pick("找局域网里的设备", "Look for devices on the local network"));
+        }
+        if self.background {
+            out.push(pick("不在前台也收连接、叫你", "Take connections and call you in the background"));
+        }
+        if self.body {
+            out.push(pick("让身体动", "Move the body"));
+        }
+        if self.mcu {
+            out.push(pick("用 MCU", "Use the MCU"));
+        }
+        if !self.agents.is_empty() {
+            out.push(pick("带自己的人格", "Bring its own persona"));
+        }
+        out
+    }
+}
+
+/// 要换掉的同名 app 是从哪来的。
+#[derive(Clone, Debug, PartialEq)]
+pub enum Replaces {
+    /// 从集市装的。
+    Market,
+    /// 镜像里预装的。
+    Factory,
+    /// 推送、控制台、卡上装的。
+    Other,
+}
+
+/// 屏上问装不装的那一问（ADR 0080 第 9 条）。
+#[derive(Clone, Debug)]
+pub struct InstallAsk {
+    pub app: Installed,
+    /// 换掉已装的同名 app：它从哪来。新装是 None。
+    pub replaces: Option<Replaces>,
+    /// 它要的全部权限。
+    pub asks: Asks,
+    /// 比已装的同名 app 多要的。新装的和 `asks` 一样。
+    pub added: Asks,
+}
+
+/// 电脑上装来的 app（推送、控制台从网址装）要不要在屏上问；不用问回 None（ADR 0080 第 9 条）。
+/// `always`（不在开发者模式）：每次都问。开发者模式下新装的要问；换同名的，多要了权限要问，
+/// 换集市装的、预装的也要问（来源变了），别的直接换。`from_market`：这个名字是不是从集市装的。
+pub fn install_ask(dirs: &AppDirs, from_market: impl Fn(&str) -> bool, app: &Installed, always: bool) -> Option<InstallAsk> {
+    let all = Asks::of(app);
+    let Some(old) = installed(dirs).into_iter().find(|i| i.name == app.name) else {
+        return Some(InstallAsk { app: app.clone(), replaces: None, asks: all.clone(), added: all });
+    };
+    let from = if from_market(&old.name) {
+        Replaces::Market
+    } else if old.factory {
+        Replaces::Factory
+    } else {
+        Replaces::Other
+    };
+    let added = all.added(&Asks::of(&old));
+    (always || added != Asks::default() || from != Replaces::Other).then(|| InstallAsk { app: app.clone(), replaces: Some(from), asks: all, added })
 }
 
 /// 人点头了：挪进后装目录。同名的旧的换掉。
@@ -1013,6 +1130,43 @@ mod tests {
         let notes = import_card(&dirs, &card, "g", PKG_EXT);
         assert!(notes.iter().any(|n| n.contains("own3.qpk") && n.contains("装好了")), "{notes:?}");
         assert_eq!(ver("own"), Some(("3.0.0".into(), false)));
+    }
+
+    /// 电脑上装来的要不要问、列什么（ADR 0080 第 9 条）。
+    #[test]
+    fn install_ask_lists_new_and_added_permissions() {
+        let (d, dirs) = dirs();
+        let staged = |name: &str, version: &str, extra: &str| stage_tgz(&dirs, &card_pkg(d.path(), name, version, extra)).unwrap().app;
+        // 新的：要问，全列；什么都不要的列空。
+        let a = staged("web", "1.0.0", "network = true\nmic = true\n");
+        let q = install_ask(&dirs, |_| false, &a, false).expect("新的要问");
+        assert_eq!(q.replaces, None);
+        assert_eq!(q.asks.lines(false), ["上网", "录音"]);
+        assert_eq!(q.asks.lines(true), ["Internet", "Record sound"]);
+        let plain = staged("plain", "1.0.0", "");
+        assert!(install_ask(&dirs, |_| false, &plain, false).unwrap().asks.lines(false).is_empty());
+        // 装上 web 1.0：联网、录音。
+        let st = stage_tgz(&dirs, &card_pkg(d.path(), "web", "1.0.1", "network = true\nmic = true\n")).unwrap();
+        commit(&dirs, &st.id).unwrap();
+        // 新版没多要：不问；少要了也不问。
+        assert!(install_ask(&dirs, |_| false, &staged("web", "1.1.0", "network = true\nmic = true\n"), false).is_none());
+        assert!(install_ask(&dirs, |_| false, &staged("web", "1.2.0", "network = true\n"), false).is_none());
+        // 多要了局域网和定位：问，只列多出来的。
+        let q = install_ask(&dirs, |_| false, &staged("web", "2.0.0", "network = true\nmic = true\nlan = true\nlocation = true\n"), false).expect("多要了要问");
+        assert_eq!(q.replaces, Some(Replaces::Other));
+        assert_eq!(q.added.lines(false), ["知道设备在哪", "和附近的同一个 app 说话"]);
+        assert_eq!(q.asks.lines(false), ["上网", "知道设备在哪", "录音", "和附近的同一个 app 说话"]);
+        // 集市装的：权限没多也问（来源变了）。
+        let q = install_ask(&dirs, |n| n == "web", &staged("web", "1.1.0", "network = true\nmic = true\n"), false).expect("换集市装的要问");
+        assert_eq!(q.replaces, Some(Replaces::Market));
+        assert!(q.added.lines(false).is_empty());
+        // 预装的：一样问。
+        make_app(&dirs.factory, "pre");
+        let q = install_ask(&dirs, |_| false, &staged("pre", "2.0.0", ""), false).expect("换预装的要问");
+        assert_eq!(q.replaces, Some(Replaces::Factory));
+        // 不在开发者模式：同一个再装也问，列全部权限。
+        let q = install_ask(&dirs, |_| false, &staged("web", "1.1.0", "network = true\nmic = true\n"), true).expect("每次都问");
+        assert_eq!((q.replaces, q.asks.lines(false), q.added.lines(false).len()), (Some(Replaces::Other), vec!["上网".to_string(), "录音".to_string()], 0));
     }
 
     #[test]

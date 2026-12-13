@@ -68,7 +68,7 @@ pub struct Deps {
     /// 手动加一台附近的掌机（地址:端口）。QEMU 不过组播，找不到别的掌机。也只在开发者模式下给（/api/nearby，ADR 0043）。
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
-    pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
+    pub ask_install: Option<AskInstall>,
     /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
     pub qdb_tools: Vec<ToolSpec>,
 }
@@ -674,18 +674,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
         ("GET", "/api/apps/push") => {
-            // 开发机配对时问一下（ADR 0034）：口令对、开发者模式开着才回 200。
-            if !qcore::dev_mode() {
-                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
+            // 开发机配对时问一下（ADR 0034）：口令对就回 200。不要开发者模式（ADR 0080 第 9 条）。
             let apps: Vec<String> = inner.deps.apps.running().iter().filter(|p| p.full().is_some()).map(|p| p.name.clone()).collect();
             Response::json(json!({"device": inner.deps.cfg.device.name, "apps": apps})).write(&mut sock).await
         }
         ("POST", "/api/apps/push") => {
-            // 开发机推来一个整屏 app 的包（ADR 0034）：同名的换掉再打开；新的先在屏上问人。
-            if !qcore::dev_mode() {
-                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
+            // 开发机推来一个整屏 app 的包（ADR 0034）：同名的换掉再打开。不要开发者模式；
+            // 不在开发者模式时每次都在屏上问，开发者模式下新的、多要权限的才问（ADR 0080 第 9 条）。
             let d = &inner.deps;
             let push = qdb::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
             let (status, body) = push_app(&push, &req.body).await;
@@ -810,18 +805,22 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("POST", "/api/apps/stage") => {
             // 装一个 app，第一步：从网址拿包，解开、校验，给人看清单。人点头了再 /api/apps/install。
-            // 和推送一样要开发者模式（ADR 0080 第 9 条）：包没有签名，网址谁都能给。
-            if !qcore::dev_mode() {
-                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
+            // 和推送一样，不要开发者模式，装的时候在屏上问（ADR 0080 第 9 条）。
             let body: Value = req.json().unwrap_or(Value::Null);
             let url = body["url"].as_str().map(str::trim).unwrap_or("");
             if url.is_empty() {
                 return Response::json(json!({"ok":false,"error":"要 url"})).status(400).write(&mut sock).await;
             }
+            let dirs = qcore::apps::AppDirs::default();
             let r = async {
                 let bytes = qnet::http_client()?.get(url).send().await?.error_for_status()?.bytes().await?;
-                qcore::apps::stage_tgz(&qcore::apps::AppDirs::default(), &bytes)
+                let s = qcore::apps::stage_tgz(&dirs, &bytes)?;
+                // 不在开发者模式：集市不收的这里也不收，暂存时就说。
+                if let Err(e) = outside_dev(qcore::dev_mode(), std::path::Path::new(&s.path)) {
+                    qcore::apps::discard(&dirs, &s.id);
+                    return Err(e);
+                }
+                Ok(s)
             }
             .await;
             // 家现在是不是通用家：装带版面的 app 时，「家用它的版面」默认勾不勾（ADR 0008 补记）。
@@ -833,11 +832,8 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/install") => {
-            if !qcore::dev_mode() {
-                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
             let body: Value = req.json().unwrap_or(Value::Null);
-            let r = install_staged(&inner.deps, &qcore::apps::AppDirs::default(), &body).await;
+            let r = install_staged(&inner.deps, &qcore::apps::AppDirs::default(), &qcore::market::Disk::default(), qcore::dev_mode(), &body).await;
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/file") => {
@@ -1113,8 +1109,9 @@ pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Opt
 }
 
 /// 控制台装 app 的第二步：暂存的包装上、起来。`body`：`stage`，`cancel` 是不装了，`use_layout` 是家用它的版面。
-/// 新 app 先在屏上问人，和推送一样（ADR 0080 第 9 条）。
-async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, body: &Value) -> Value {
+/// 先在屏上问人，和推送一样（ADR 0080 第 9 条）：`dev` 是开发者模式，只问新 app、多要权限的新版；不是就每次都问，
+/// 集市不收的也不收。
+async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, market: &qcore::market::Disk, dev: bool, body: &Value) -> Value {
     let stage = body["stage"].as_str().unwrap_or("");
     if body["cancel"].as_bool().unwrap_or(false) {
         qcore::apps::discard(dirs, stage);
@@ -1124,7 +1121,11 @@ async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, body: &Value) 
             Ok(a) => a,
             Err(e) => return json!({"ok":false,"error":format!("{e:#}")}),
         };
-        if let Some(state) = ask_new(deps.ask_install.clone(), dirs, &app).await {
+        if let Err(e) = outside_dev(dev, std::path::Path::new(&app.dir)) {
+            qcore::apps::discard(dirs, stage);
+            return json!({"ok":false,"error":format!("{e:#}")});
+        }
+        if let Some(state) = ask_new(deps.ask_install.clone(), dirs, market, &app, !dev).await {
             qcore::apps::discard(dirs, stage);
             let error = if state == "timeout" { "设备屏上没人按：没装" } else { "设备屏上选了不安装" };
             return json!({"ok":false,"state":state,"error":error});
@@ -1133,33 +1134,35 @@ async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, body: &Value) 
         let before = qcore::layout::Layout::current(Some(&deps.store), deps.cfg.screen.layout.as_ref(), dirs);
         match qcore::apps::commit(dirs, stage) {
             // 装完立刻起：能力和人格当场登记，不用重启。
-            Ok(a) => match deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
-                Ok(_) => {
-                    if let Some(first) = a.layouts.first() {
-                        let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
-                        if let Err(e) = qcore::layout::Layout::after_install(&deps.store, &a.name, first, use_it, before.as_ref()) {
-                            eprintln!("[console] 存版面：{e:#}");
+            Ok(a) => {
+                left_market(market, &a.name);
+                match deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
+                    Ok(_) => {
+                        if let Some(first) = a.layouts.first() {
+                            let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
+                            if let Err(e) = qcore::layout::Layout::after_install(&deps.store, &a.name, first, use_it, before.as_ref()) {
+                                eprintln!("[console] 存版面：{e:#}");
+                            }
                         }
+                        deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
+                        json!({"ok":true,"app":a})
                     }
-                    deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
-                    json!({"ok":true,"app":a})
+                    Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
                 }
-                Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
-            },
+            }
             Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
         }
     }
 }
 
-/// 新 app 先在屏上问人，人按了才装（ADR 0034）。已装的同名的不问。回 None 是可以装；
+/// 电脑上装来的 app 要问的先在屏上问人，人按了才装（ADR 0034、ADR 0080 第 9 条）。`always`（不在开发者模式）：每次都问。
+/// 开发者模式下问新 app、多要了权限的新版，换掉集市装的、预装的（[`qcore::apps::install_ask`]）。回 None 是可以装；
 /// 不装回原因：`declined` 是人选了不装（没有屏也算），`timeout` 是没人按。
-async fn ask_new(ask: Option<AskInstall>, dirs: &qcore::apps::AppDirs, app: &qcore::apps::Installed) -> Option<&'static str> {
-    if qcore::apps::installed(dirs).iter().any(|i| i.name == app.name) {
-        return None;
-    }
-    let app = app.clone();
+async fn ask_new(ask: Option<AskInstall>, dirs: &qcore::apps::AppDirs, market: &qcore::market::Disk, app: &qcore::apps::Installed, always: bool) -> Option<&'static str> {
+    let records = market.records();
+    let q = qcore::apps::install_ask(dirs, |n| records.contains_key(n), app, always)?;
     let yes = match ask {
-        Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
+        Some(f) => tokio::task::spawn_blocking(move || f(&q)).await.ok().flatten(),
         // 没有屏的设备没法问：不装。
         None => Some(false),
     };
@@ -1170,8 +1173,27 @@ async fn ask_new(ask: Option<AskInstall>, dirs: &qcore::apps::AppDirs, app: &qco
     }
 }
 
-/// 在屏上问人装不装一个新 app：回 None 是没人按。
-pub type AskInstall = Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>;
+/// 在屏上问人装不装：回 None 是没人按。
+pub type AskInstall = Arc<dyn Fn(&qcore::apps::InstallAsk) -> Option<bool> + Send + Sync>;
+
+/// 不在开发者模式时，从电脑装的 app 和集市装的守一样的规矩：集市不收的不装（ADR 0080 第 9 条）。
+/// 后装的 app 写了 background、lan_probe、sense 也不算，那由运行时管（`qcore::config`）。
+fn outside_dev(dev: bool, dir: &std::path::Path) -> Result<()> {
+    if dev {
+        return Ok(());
+    }
+    let m = qcore::config::AppManifest::load(dir).context("包里的清单读不了")?;
+    market::refused(&m).context("不在开发者模式")
+}
+
+/// 换掉了集市装的 app：它不再是集市的了。去掉记录，集市不再自动换它（ADR 0080 第 9 条）。
+fn left_market(market: &qcore::market::Disk, name: &str) {
+    if market.records().contains_key(name) {
+        if let Err(e) = market.set_record(name, None) {
+            eprintln!("[console] 去掉 {name} 的集市记录：{e:#}");
+        }
+    }
+}
 
 /// 装云上编出来的包（`qing.build`，ADR 0063）：和 `/api/apps/push` 同一条路，
 /// 只是本机码由设备从包里的 `.wasm` 编，和集市一样（ADR 0039）。回 `{name, state}`。
@@ -1189,6 +1211,7 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
 /// `cloud`：云上编出来的包。只差在日志里怎么说：本机码都由设备从 `.wasm` 编。
 async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
+    let market = qcore::market::Disk::default();
     // 包里的 .cwasm 暂存时就删了：两条路都由设备从 .wasm 编（ADR 0034 第 9 条）。
     let staged = qcore::apps::stage_tgz(&dirs, bytes);
     let s = match staged {
@@ -1218,7 +1241,8 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
     // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
-    if let Some(state) = ask_new(deps.ask_install.clone(), &dirs, a).await {
+    // 不在开发者模式时每次都问（ADR 0080 第 9 条）。
+    if let Some(state) = ask_new(deps.ask_install.clone(), &dirs, &market, a, !qcore::dev_mode()).await {
         qcore::apps::discard(&dirs, &s.id);
         return (200, json!({"name": name, "state": state}));
     }
@@ -1228,6 +1252,7 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
         Ok(i) => {
             // 记下是推送装的：卡上同名的包以后可以换它。
             let _ = std::fs::write(std::path::Path::new(&i.dir).join(qcore::apps::PUSH_MARK), "");
+            left_market(&market, &name);
             deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ())
         }
         Err(e) => Err(e),
@@ -1845,6 +1870,11 @@ mod tests {
         assert_eq!(cfg.console.code, "4821");
     }
 
+    /// 测试里没有集市装的 app。
+    fn no_market() -> qcore::market::Disk {
+        qcore::market::Disk { dir: std::env::temp_dir().join("qconsole-no-market") }
+    }
+
     fn deps(default_on: bool, store: Arc<Store>) -> Deps {
         let mut cfg = Config::default();
         cfg.console.listen = "127.0.0.1:0".into();
@@ -1912,15 +1942,19 @@ mod tests {
         assert!(third.is_on(), "人开过：配置写默认关也开");
     }
 
-    /// 控制台从网址装 app 要开发者模式，和推送一样（dragon 12-13 定，ADR 0080 第 9 条）。测试进程里没有 QING_DEV。
+    /// 从电脑装 app 不要开发者模式，每次在屏上问（dragon 12-13 定，ADR 0080 第 9 条）。别的调试入口还要。测试进程里没有 QING_DEV。
     #[tokio::test]
-    async fn installing_from_a_url_needs_dev_mode() {
+    async fn installing_from_a_computer_needs_no_dev_mode() {
         assert!(!qcore::dev_mode());
         let c = Console::start(deps(true, Arc::new(Store::in_memory().unwrap()))).await.unwrap();
         let addr = c.addr().unwrap();
-        for (path, body) in [("/api/apps/stage", r#"{"url":"http://127.0.0.1:9/x.qpk"}"#), ("/api/apps/install", r#"{"stage":"x"}"#)] {
-            let req = format!("POST {path} HTTP/1.1\r\nX-Qing-Code: {}\r\nContent-Length: {}\r\n\r\n{body}", c.code, body.len());
-            assert_eq!(status(&addr, &req).await, Some(404), "{path}");
+        let req = |m: &str, path: &str, body: &str| format!("{m} {path} HTTP/1.1\r\nX-Qing-Code: {}\r\nContent-Length: {}\r\n\r\n{body}", c.code, body.len());
+        assert_eq!(status(&addr, &req("GET", "/api/apps/push", "")).await, Some(200), "配对");
+        assert_eq!(status(&addr, &req("POST", "/api/apps/push", "not a package")).await, Some(400), "推：包坏了，不是 404");
+        assert_eq!(status(&addr, &req("POST", "/api/apps/stage", r#"{"url":"http://127.0.0.1:9/x.qpk"}"#)).await, Some(200), "暂存：拿不到包，回 ok false");
+        for (m, path) in [("GET", "/api/screen"), ("GET", "/api/camera"), ("POST", "/api/touch"), ("POST", "/api/type"), ("POST", "/api/full")] {
+            let got = status(&addr, &req(m, path, "{}")).await;
+            assert!(matches!(got, Some(403 | 404)), "{path} 还要开发者模式：{got:?}");
         }
     }
 
@@ -1938,7 +1972,7 @@ mod tests {
         let with = |answer: Option<bool>| {
             let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
             let n = asked.clone();
-            d.ask_install = Some(Arc::new(move |_: &qcore::apps::Installed| {
+            d.ask_install = Some(Arc::new(move |_: &qcore::apps::InstallAsk| {
                 n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 answer
             }));
@@ -1948,21 +1982,157 @@ mod tests {
         // 人按了「不安装」、没人按、没有屏：都不装，暂存的删掉。
         for d in [with(Some(false)), with(None), deps(false, Arc::new(Store::in_memory().unwrap()))] {
             let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
-            let r = install_staged(&d, &dirs, &json!({"stage": st.id})).await;
+            let r = install_staged(&d, &dirs, &no_market(), true, &json!({"stage": st.id})).await;
             assert_eq!(r["ok"], false, "{r}");
             assert!(names().is_empty() && !std::path::Path::new(&st.path).exists(), "{r}");
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
         // 人按了「安装」：装上（假的 .wasm 起不来，那是另一回事）。
         let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
-        install_staged(&with(Some(true)), &dirs, &json!({"stage": st.id})).await;
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
         assert_eq!(names(), ["dial"]);
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
         // 再装同名的：不问。
         let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
-        install_staged(&with(Some(false)), &dirs, &json!({"stage": st.id})).await;
+        install_staged(&with(Some(false)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
         assert!(!std::path::Path::new(&st.path).exists(), "换上了");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 换已装的同名 app：新版多要了权限，屏上问；不多要直接换（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn replacing_with_more_permissions_asks_on_the_screen() {
+        let root = std::env::temp_dir().join(format!("qconsole-more-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = |version: &str, extra: &str| {
+            let src = root.join(format!("src/dial-{version}"));
+            std::fs::create_dir_all(src.join("bin")).unwrap();
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"dial\"\nversion = \"{version}\"\ncommand = \"bin/dial.cwasm\"\n{extra}")).unwrap();
+            std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+            src
+        };
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let n = asked.clone();
+            d.ask_install = Some(Arc::new(move |_: &qcore::apps::InstallAsk| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer
+            }));
+            d
+        };
+        let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let version = || qcore::apps::installed(&dirs).into_iter().find(|a| a.name == "dial").map(|a| a.version);
+        let st = qcore::apps::stage_dir(&dirs, &src("0.1.0", "")).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.1.0".into()), 1));
+        // 新版要联网：按 B、没人按、没有屏，都不换，旧的留着，暂存的删掉。
+        let more = src("0.2.0", "network = true\n");
+        for d in [with(Some(false)), with(None), deps(false, Arc::new(Store::in_memory().unwrap()))] {
+            let st = qcore::apps::stage_dir(&dirs, &more).unwrap();
+            let r = install_staged(&d, &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(!std::path::Path::new(&st.path).exists(), "{r}");
+            assert_eq!(version(), Some("0.1.0".into()), "{r}");
+        }
+        assert_eq!(count(), 3);
+        let st = qcore::apps::stage_dir(&dirs, &more).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.2.0".into()), 4));
+        // 再一版，权限没多：不问，直接换。
+        let st = qcore::apps::stage_dir(&dirs, &src("0.3.0", "network = true\n")).unwrap();
+        install_staged(&with(Some(false)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.3.0".into()), 4));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 不在开发者模式：每次都问，同一个再装也问；集市不收的不装（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn outside_dev_mode_every_install_asks() {
+        let root = std::env::temp_dir().join(format!("qconsole-nodev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = |name: &str, extra: &str| {
+            let src = root.join(format!("src/{name}"));
+            std::fs::create_dir_all(src.join("bin")).unwrap();
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"{name}\"\nversion = \"0.1.0\"\ncommand = \"bin/{name}.cwasm\"\n{extra}")).unwrap();
+            std::fs::write(src.join(format!("bin/{name}.wasm")), b"\0asm").unwrap();
+            src
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let seen = seen.clone();
+            d.ask_install = Some(Arc::new(move |q: &qcore::apps::InstallAsk| {
+                seen.lock().unwrap().push((q.replaces.clone(), q.asks.lines(false)));
+                answer
+            }));
+            d
+        };
+        let dial = src("dial", "network = true\n");
+        let names = || qcore::apps::installed(&dirs).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // 新的：按 B 不装；按 A 装上。
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        install_staged(&with(Some(false)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert!(names().is_empty());
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert_eq!(names(), ["dial"]);
+        // 同一个再装：还问，列全部权限；按 B 旧的留着，暂存的删掉。
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        let r = install_staged(&with(Some(false)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert_eq!(r["state"], "declined", "{r}");
+        assert!(names() == ["dial"] && !std::path::Path::new(&st.path).exists());
+        let want = |r: Option<qcore::apps::Replaces>| (r, vec!["上网".to_string()]);
+        assert_eq!(*seen.lock().unwrap(), [want(None), want(None), want(Some(qcore::apps::Replaces::Other))]);
+        // 集市不收的：MCU、身体、人格，不问就不装。开发者模式下装得上。
+        for (name, extra) in [("m", "mcu = true\n"), ("b", "body = true\n"), ("p", "[[agent]]\nname = \"x\"\nprompt = \"y\"\n")] {
+            let st = qcore::apps::stage_dir(&dirs, &src(name, extra)).unwrap();
+            let r = install_staged(&with(Some(true)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+            assert!(r["error"].as_str().unwrap_or("").contains("集市不收"), "{name}：{r}");
+            assert!(!std::path::Path::new(&st.path).exists());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3, "集市不收的没问");
+        let st = qcore::apps::stage_dir(&dirs, &src("m", "mcu = true\n")).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert!(names().contains(&"m".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 换集市装的 app：权限没多也问（来源变了）；换上以后去掉集市的记录（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn replacing_a_market_app_asks_and_leaves_the_market() {
+        let root = std::env::temp_dir().join(format!("qconsole-mkt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let market = qcore::market::Disk { dir: root.join("market") };
+        let src = root.join("src/dial");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"dial\"\nversion = \"0.1.0\"\ncommand = \"bin/dial.cwasm\"\n").unwrap();
+        std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        qcore::apps::commit(&dirs, &st.id).unwrap();
+        market.set_record("dial", Some(qcore::market::Record { version: "0.1.0".into(), ..Default::default() })).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let seen = seen.clone();
+            d.ask_install = Some(Arc::new(move |q: &qcore::apps::InstallAsk| {
+                seen.lock().unwrap().push(q.replaces.clone());
+                answer
+            }));
+            d
+        };
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        let r = install_staged(&with(Some(false)), &dirs, &market, true, &json!({"stage": st.id})).await;
+        assert_eq!(r["state"], "declined", "{r}");
+        assert!(market.records().contains_key("dial"), "没换：还是集市的");
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(true)), &dirs, &market, true, &json!({"stage": st.id})).await;
+        assert!(!market.records().contains_key("dial"), "换上了：集市不再管它");
+        assert_eq!(*seen.lock().unwrap(), [Some(qcore::apps::Replaces::Market), Some(qcore::apps::Replaces::Market)]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

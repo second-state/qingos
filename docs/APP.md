@@ -256,7 +256,7 @@ rate_hz = 60
 vibeplay run <app>                                       # 开窗口玩：放大 3 倍，方向键、X=A、Z=B，Esc 退出
 vibeplay run <app> --headless --frames 60 --input 脚本   # 不开窗口，印出发的音调
 vibeplay shot <app> --frames 30 --input 脚本 --out a.png # 第 30 帧存成 PNG
-vibeplay push <app>                                      # 推到开着开发者模式的设备上（POST /api/apps/push）
+vibeplay push <app>                                      # 推到设备上，设备屏上按 A 装（POST /api/apps/push）
 ```
 
 画面、按键、声音的代码在 qingos-sdk 的 qfull 里：设备的运行时和 `vibeplay` 用同一份。
@@ -264,7 +264,8 @@ vibeplay push <app>                                      # 推到开着开发者
 
 设备这头装整屏 app 有两条路，都只收不要权限的整屏 app：
 
-- 开发者模式下 `POST /api/apps/push`，请求体是包。同名的直接换掉、打开；新的屏上问一句，人按 A 才装。
+- `POST /api/apps/push`，请求体是包。设备屏上问一句，列出要的权限，人按 A 才装；装完打开。不要开发者模式（ADR 0080 第 9 条）。
+  不在开发者模式时每次都问。开发者模式下同名的直接换，只有新的、多要权限的、换集市装的或预装的才问。
 - 机型配置写了 `[card]` 的，开机时装插着的卡上 `dir` 目录里扩展名是 `ext` 的包。卡是人插的，不问。
   和预装的、集市或控制台装的 app 同名时不装，日志里说一句（ADR 0034 第 10 条）。
 

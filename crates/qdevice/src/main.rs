@@ -597,9 +597,9 @@ async fn main() -> Result<()> {
         #[cfg(not(feature = "screen"))]
         let open_full: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>> = None;
         #[cfg(feature = "screen")]
-        let ask_install = face.as_ref().map(|_| Arc::new(qscreen::ask_install) as Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>);
+        let ask_install = face.as_ref().map(|_| Arc::new(qscreen::ask_install) as qconsole::AskInstall);
         #[cfg(not(feature = "screen"))]
-        let ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>> = None;
+        let ask_install: Option<qconsole::AskInstall> = None;
         // 调试工具（ADR 0055）：只在开发者模式下登记。关着时登记簿里没有它们，MCP 的入口也不开。
         let qdb_tools = if qcore::dev_mode() {
             let push = qconsole::qdb::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };

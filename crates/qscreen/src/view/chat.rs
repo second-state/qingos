@@ -276,14 +276,15 @@ pub(crate) fn ticking(v: &View) -> bool {
 /// 待决定的卡：装不装、守门人的问话。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Pending {
-    Install(String),
+    /// 标题、底下那句（[`super::install_note`]）。
+    Install(String, String),
     /// 问的话、范围、A 和 X（以后都行）的字，X 没有是 None。
     Ask { title: String, scope: String, yes: String, always: Option<String> },
 }
 
 pub(crate) fn pending(v: &View) -> Option<Pending> {
-    if let Sys::InstallAsk { title, .. } = &v.sys {
-        return Some(Pending::Install(title.clone()));
+    if let Sys::InstallAsk { title, note, update, .. } = &v.sys {
+        return Some(Pending::Install(super::install_head(title, *update, "《", "》"), note.clone()));
     }
     if v.ask.is_empty() && v.ask_card.is_none() {
         return None;
@@ -321,8 +322,8 @@ const DOWN: u32 = 1 << 1;
 pub(crate) fn answer(v: &View, down: u32) -> Option<Answer> {
     let (a, b) = (down & crate::input::KEY_A != 0, down & crate::input::KEY_B != 0);
     match pending(v)? {
-        Pending::Install(_) if a => Some(Answer::Install(true)),
-        Pending::Install(_) if b => Some(Answer::Install(false)),
+        Pending::Install(..) if a => Some(Answer::Install(true)),
+        Pending::Install(..) if b => Some(Answer::Install(false)),
         Pending::Ask { .. } if a => Some(Answer::Key(qcore::Button::A)),
         Pending::Ask { always: Some(_), .. } if down & KEY_X != 0 => Some(Answer::Key(qcore::Button::B)),
         Pending::Ask { .. } if b => Some(Answer::Key(qcore::Button::C)),
@@ -491,7 +492,7 @@ fn card_el(title: &str, body: &str, edge: Color, keys: Option<&str>) -> El {
 /// 待决定的卡。
 fn pending_el(p: &Pending) -> El {
     match p {
-        Pending::Install(t) => card_el(&pick(format!("安装《{t}》吗？"), format!("Install {t}?")), pick("装好就打开。", "It opens when installed."), accent(), Some(pick("A 安装 · B 不装", "A Install · B No"))),
+        Pending::Install(head, note) => card_el(head, note, accent(), Some(pick("A 安装 · B 不装", "A Install · B No"))),
         Pending::Ask { title, scope, yes, always } => {
             let keys = match always {
                 Some(al) => format!("A {yes} · X {al} · B {}", tr("取消")),

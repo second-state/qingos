@@ -301,6 +301,8 @@ async fn main() -> Result<()> {
         });
     }
     if cfg.net.dhcp {
+        // 存的口令是明文的（升级以前存的），先加密写回（ADR 0083）。
+        crate::wifi::seal_at_boot(&cfg.net);
         // Wi‑Fi：配了名字就先连热点（口令在环境变量或文件里，不打印）。口令没有就说一声，走有线。
         let wifi = match cfg.net.wifi() {
             Some((ssid, Ok(psk))) => Some(qnet::WifiCfg { ssid, psk }),

@@ -2440,3 +2440,17 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 定：去掉 `www.google.cn` 兜底。掌机不在中国大陆卖，美国的家长在网站的服务器表里看到 .cn 会起疑（ADR 0080 第 7 条改写）。
   `qnet::portal::URLS` 只剩 gstatic。连不上时照旧算说不清，不算登录页 Wi‑Fi。qbrowser 的登录测试里假网关拦的地址也换成 gstatic。
 - 顺手：屏上装 app 那张截图的测试改用真的 `install_note`。以前测试自己拼那句话，拼出了多余的空格、少了「它要：」。屏上真的那句本来就对。
+
+
+## 2026-12-13 存下的 Wi‑Fi 口令加密（ADR 0083）
+
+- 起因：口令明文存在状态盘的 `wifi.key`、`wifi-known.json`。RG34XXSP 的状态盘在 TF 卡上，拔卡就能读。网站的安全页已经写了会加密。
+- 改：两个文件换成一行 `qseal1:<来源>:<base64>`，ChaCha20-Poly1305（`ring`）。新模块 `qcore::seal`。
+  密钥用 HKDF 从芯片编号派生，现在只认全志的 SID（`sunxi-sid0`），`rg34xxsp` 的内核开了 `CONFIG_NVMEM_SUNXI_SID`。
+  读不到芯片编号退回状态盘上的随机密钥 `seal.key`，不算保护。旧明文开机时加密写回，先在原处用 0 盖掉。解不开当作没存过。
+  `qdb.run` 不许读的文件加上 `wifi-known.json`、`seal.key`，遮掉的值用解出来的口令。不改成只存 PSK（理由在 ADR 第 6 条）。
+- 验：`qcore::seal` 的四个单元测试，qdevice 的 `known_networks_are_not_stored_in_plain_text`（先红后绿）。
+  QEMU 里 `image/setup-ap-test.sh`（参考机型 `headless`）：状态盘上先放明文的旧口令，连上以后关机，镜像里找不到新旧口令。
+  这个脚本 12-06 换成 Toybox 以后就跑不通了（手机那头用了 `udhcpc`、`nslookup`、`wget --header`），也没跟上配网页标题改成英文。
+  这次改成固定地址、`host`、`nc`，不再验热点的 DHCP。
+- 没验：真的 RG34XXSP 上读不读得到 SID；开了驱动的内核没重新编。

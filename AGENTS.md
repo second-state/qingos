@@ -135,7 +135,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：集市地址和公钥写在产品配置里。`QING_MARKET_URL` 只给 QEMU 测试用，`image/market-test.sh` 验设备这头。
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
-以后做：key 的保护、状态盘加密。外来 agent、多设备、多用户，等有需要再做。
+以后做：key 的保护、状态盘加密。存下的 Wi‑Fi 口令 12-13 加密了（ADR 0083）：密钥从芯片编号来，只挡住只拿到卡的人；读不到芯片编号的板子没有保护。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。
 还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭和游戏机的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
 

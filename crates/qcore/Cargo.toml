@@ -24,6 +24,8 @@ tar = "0.4"
 flate2 = "1"
 # 摄像头（camera.rs）走 V4L2 的 ioctl、mmap。
 libc = "0.2"
+# 状态盘上的口令加密（seal.rs，ADR 0083）：AEAD、HKDF、随机数。qnet 已经用它。
+ring = "0.17"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["net", "io-util"] }

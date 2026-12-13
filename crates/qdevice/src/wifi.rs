@@ -23,8 +23,8 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
     let timeout = Duration::from_secs(net.timeout_secs.max(20));
     match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() })).await {
         Ok(info) => {
-            // 连上了才存：口令写文件（只有 root 能读），名字进设置；再记进连上过的网里。
-            let saved = qcore::model::write_key(&net.wifi_psk_file, psk)
+            // 连上了才存：口令加密后写文件（只有 root 能读，ADR 0083），名字进设置；再记进连上过的网里。
+            let saved = qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI, std::path::Path::new(&net.wifi_psk_file), psk.as_bytes())
                 .and_then(|_| store.set_setting(SETTING_WIFI_SSID, ssid))
                 .and_then(|_| remember(net, ssid, psk));
             Joined::Ok { info, saved }
@@ -49,25 +49,41 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
 /// 最多记多少个连上过的网。
 const KNOWN_MAX: usize = 16;
 
-/// 连上过的网存在口令文件旁边的 wifi-known.json（只有 root 能读）：`[["名字","口令"], …]`，最近连的在前。
+/// 读连上过的网（`NetCfg::known_file`，加密的：`[["名字","口令"], …]`，最近连的在前）。没有、解不开是空的。
 /// 恢复出厂时和状态盘上别的文件一起删掉。
-fn known_path(net: &NetCfg) -> std::path::PathBuf {
-    std::path::Path::new(&net.wifi_psk_file).with_file_name("wifi-known.json")
-}
-
-/// 读连上过的网。没有、读不了是空的。
 pub fn load_known(net: &NetCfg) -> Vec<qnet::WifiCfg> {
-    let Ok(bytes) = std::fs::read(known_path(net)) else { return Vec::new() };
-    let pairs: Vec<(String, String)> = serde_json::from_slice(&bytes).unwrap_or_default();
-    pairs.into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
+    net.known_wifi().into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
 }
 
 fn save_known(net: &NetCfg, known: &[qnet::WifiCfg]) -> anyhow::Result<()> {
     let pairs: Vec<(&str, &str)> = known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect();
-    let path = known_path(net);
-    qcore::write_atomic(&path, &serde_json::to_vec(&pairs)?, Some(0o600)).map_err(|e| anyhow::anyhow!("写不了 {}：{e}", path.display()))?;
+    qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI_KNOWN, &net.known_file(), &serde_json::to_vec(&pairs)?)?;
     qnet::set_known(known.to_vec());
     Ok(())
+}
+
+/// 开机时先调：加密以前的明文、用状态盘密钥加密而现在读得到芯片编号的，重新加密写回（ADR 0083 第 3、4 条）。
+/// 解不开的说一句，不动它：当作没存过。
+pub fn seal_at_boot(net: &NetCfg) {
+    use qcore::seal::Opened;
+    let keys = net.seal_keys();
+    for (path, purpose) in [(std::path::PathBuf::from(&net.wifi_psk_file), qcore::config::SEAL_WIFI), (net.known_file(), qcore::config::SEAL_WIFI_KNOWN)] {
+        let plain = match qcore::seal::read(&keys, purpose, &path) {
+            None | Some(Opened::Sealed { stale: false, .. }) => continue,
+            Some(Opened::Foreign(_)) => {
+                eprintln!("[wifi] {} 里存的口令解不开（卡换过设备？）：当作没存过，重新连一次", path.display());
+                continue;
+            }
+            Some(Opened::Plain(p)) => p,
+            Some(Opened::Sealed { plain, .. }) => plain,
+        };
+        // 旧的口令文件末尾有换行：去掉再存。
+        let plain = if purpose == qcore::config::SEAL_WIFI { String::from_utf8_lossy(&plain).trim().as_bytes().to_vec() } else { plain };
+        match qcore::seal::write(&keys, purpose, &path, &plain) {
+            Ok(()) => eprintln!("[wifi] {} 加密好了", path.display()),
+            Err(e) => eprintln!("[wifi] {} 加密不了：{e:#}", path.display()),
+        }
+    }
 }
 
 /// 记下一个连上了的网，放到最前面（同名的旧口令换掉）。
@@ -180,6 +196,23 @@ fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
 #[cfg(test)]
 mod tests {
     use super::{failed_en, wants_setup_ap};
+
+    /// 连上过的网存成密文，读回来一样（ADR 0083）。盘上找不到口令。
+    #[test]
+    fn known_networks_are_not_stored_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("qing-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let net = qcore::config::NetCfg { wifi_psk_file: dir.join("wifi.key").to_string_lossy().into_owned(), ..Default::default() };
+        super::remember(&net, "home", "hunter2-password").unwrap();
+        let known = super::load_known(&net);
+        assert_eq!(known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect::<Vec<_>>(), [("home", "hunter2-password")]);
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let bytes = std::fs::read(e.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("hunter2-password"), "{} 里有明文", e.path().display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn setup_ap_only_without_a_screen() {

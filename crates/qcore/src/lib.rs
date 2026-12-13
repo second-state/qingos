@@ -42,6 +42,7 @@ pub mod place;
 pub mod model;
 pub mod presence;
 pub mod runtime;
+pub mod seal;
 pub mod skill;
 pub mod store;
 pub mod tidy;

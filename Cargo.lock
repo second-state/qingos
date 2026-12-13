@@ -1910,6 +1910,7 @@ dependencies = [
  "qnet",
  "qtypes",
  "reqwest",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",

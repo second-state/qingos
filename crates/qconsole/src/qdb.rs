@@ -33,10 +33,12 @@ pub struct RunDeps {
 }
 
 impl RunDeps {
-    /// 放 key 的文件：Wi‑Fi 的口令，模型的 key（主的和每一个另配的后端）。
+    /// 放 key 的文件：Wi‑Fi 的口令、连上过的网、加密它们的随机密钥（ADR 0083），模型的 key（主的和每一个另配的后端）。
     fn key_files(&self) -> Vec<std::path::PathBuf> {
         let model = &self.cfg.model;
-        let mut files = vec![self.cfg.net.wifi_psk_file.clone(), model.api_key_file.clone()];
+        let net = &self.cfg.net;
+        let state = qcore::seal::Keys::disk_path(&net.state_dir());
+        let mut files = vec![net.wifi_psk_file.clone(), net.known_file().to_string_lossy().into_owned(), state.to_string_lossy().into_owned(), model.api_key_file.clone()];
         files.extend(model.backends.iter().map(|b| b.api_key_file.clone()));
         files.retain(|f| !f.trim().is_empty());
         files.sort();
@@ -44,10 +46,12 @@ impl RunDeps {
         files.into_iter().map(std::path::PathBuf::from).collect()
     }
 
-    /// 现在的 key 的值：那几个文件里的，环境变量里的，能力的设置项里标了 secret 的。
+    /// 现在的 key 的值：那几个文件里的，Wi‑Fi 解出来的口令，环境变量里的，能力的设置项里标了 secret 的。
     fn secrets(&self) -> Vec<String> {
         let model = &self.cfg.model;
         let mut out: Vec<String> = self.key_files().iter().filter_map(|f| std::fs::read_to_string(f).ok()).collect();
+        out.extend(self.cfg.net.wifi().and_then(|(_, p)| p.ok()));
+        out.extend(self.cfg.net.known_wifi().into_iter().map(|(_, p)| p));
         let envs = std::iter::once(&model.api_key_env).chain(model.backends.iter().map(|b| &b.api_key_env)).chain(std::iter::once(&self.cfg.net.wifi_psk_env));
         out.extend(envs.filter(|e| !e.is_empty()).filter_map(|e| std::env::var(e).ok()));
         out.extend(crate::secret_values(&self.specs, &self.store));
@@ -306,7 +310,7 @@ mod tests {
         let r = qcore::Registry::new();
         let apps = qmcp::Apps::new(r.clone(), Default::default(), bus.clone());
         let run = RunDeps { cfg: qcore::Config::default(), store: Arc::new(qcore::Store::in_memory().unwrap()), specs: vec![] };
-        assert_eq!(run.key_files(), ["/etc/qing/model.key", "/var/qing/wifi.key"].map(std::path::PathBuf::from), "默认配置里放 key 的两个文件");
+        assert_eq!(run.key_files(), ["/etc/qing/model.key", "/var/qing/seal.key", "/var/qing/wifi-known.json", "/var/qing/wifi.key"].map(std::path::PathBuf::from), "默认配置里放 key 的几个文件");
         let screen: ScreenFn = Arc::new(|| Some(vec![0x89, b'P', b'N', b'G']));
         let specs = register(&r, bus, PushDeps { apps, ask_install: None, full: None }, run, Some(screen));
         assert!(specs.iter().all(|s| s.name.starts_with(qcore::guard::QDB_PREFIX)));

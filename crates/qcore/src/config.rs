@@ -687,8 +687,14 @@ impl Default for NetCfg {
     }
 }
 
+/// 口令文件的用途（[`crate::seal`] 的附加数据）。
+pub const SEAL_WIFI: &str = "wifi";
+/// 连上过的网那个文件的用途。
+pub const SEAL_WIFI_KNOWN: &str = "wifi-known";
+
 impl NetCfg {
     /// Wi‑Fi 的口令：先看环境变量，再看文件。没配名字就 None。
+    /// 文件是加密的（ADR 0083）。解不开（卡插到了别的设备上）当作没有口令。
     pub fn wifi(&self) -> Option<(String, Result<String>)> {
         let ssid = self.wifi_ssid.trim();
         if ssid.is_empty() {
@@ -699,12 +705,33 @@ impl NetCfg {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(Ok)
-            .unwrap_or_else(|| {
-                std::fs::read_to_string(&self.wifi_psk_file)
-                    .map(|s| s.trim().to_string())
-                    .with_context(|| format!("环境变量 {} 和文件 {} 里都没有 Wi‑Fi 口令", self.wifi_psk_env, self.wifi_psk_file))
+            .unwrap_or_else(|| match crate::seal::read(&self.seal_keys(), SEAL_WIFI, Path::new(&self.wifi_psk_file)) {
+                None => Err(anyhow::anyhow!("环境变量 {} 和文件 {} 里都没有 Wi‑Fi 口令", self.wifi_psk_env, self.wifi_psk_file)),
+                Some(crate::seal::Opened::Foreign(_)) => Err(anyhow::anyhow!("存的 Wi‑Fi 口令解不开，重新连一次")),
+                Some(o) => Ok(String::from_utf8_lossy(&o.plain().unwrap_or_default()).trim().to_string()),
             });
         Some((ssid.to_string(), psk))
+    }
+
+    /// 放口令的目录（状态盘上）。
+    pub fn state_dir(&self) -> std::path::PathBuf {
+        Path::new(&self.wifi_psk_file).parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// 加密口令用的密钥（ADR 0083）。
+    pub fn seal_keys(&self) -> crate::seal::Keys {
+        crate::seal::Keys::device(&self.state_dir())
+    }
+
+    /// 连上过的网存在口令文件旁边的 wifi-known.json（加密的，只有 root 能读）。
+    pub fn known_file(&self) -> std::path::PathBuf {
+        Path::new(&self.wifi_psk_file).with_file_name("wifi-known.json")
+    }
+
+    /// 连上过的网：名字、口令，最近连的在前。没有、解不开是空的。
+    pub fn known_wifi(&self) -> Vec<(String, String)> {
+        let Some(plain) = crate::seal::read(&self.seal_keys(), SEAL_WIFI_KNOWN, &self.known_file()).and_then(crate::seal::Opened::plain) else { return Vec::new() };
+        serde_json::from_slice(&plain).unwrap_or_default()
     }
 }
 

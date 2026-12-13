@@ -64,7 +64,7 @@ halt() { printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null
 CON=http://127.0.0.1:8082
 api() { curl -s -m 20 -H "X-Qing-Code: $CODE" "$@"; }
 claude() {
-  CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   api -X POST -d "{\"backend\":\"anthropic\",\"model\":\"claude-haiku-4-5-20251001\",\"base_url\":\"http://10.0.2.2:$PORT/anthropic\",\"key\":\"sk-build-test\"}" "$CON/api/model" >/dev/null
 }
 say() { api -X POST --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$1")" "$CON/api/say" >/dev/null; }

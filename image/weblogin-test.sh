@@ -61,8 +61,8 @@ exec 3>"$FIFO"
 echo "== 一、开机，检测出要登录"
 check "串口上说要先在网页上登录" wait_for "要先在网页上登录" 150
 # 慢的机器上外网的检测比控制台先说完：等控制台打出口令再取。
-wait_for '口令 [0-9]\{4\}' 60
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+wait_for '口令 [0-9]\{6\}' 60
+CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 sleep 3; shot 1-home
 
 echo "== 二、点横条，开登录页"
@@ -89,7 +89,7 @@ if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
   fi
   sleep 2; shot 2-stopped
   check "系统照常：控制台还答话，屏还画得出" sh -c "test -s '$SHOTS/2-stopped.png' && python3 -I image/png-find.py '$SHOTS/2-stopped.png' d70015 1 >/dev/null; curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Qing-Code: $CODE' $CON/api/screen | grep -q 200"
-  check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac '口令 [0-9]\{4\}') -le 2"
+  check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac '口令 [0-9]\{6\}') -le 2"
   printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
   clean | grep -aiE "浏览器|out of memory|oom|Killed process|内存太多" | head -12
   if [ -z "$fail" ]; then echo "== 要内存的页（$1）被停下，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${SHOTS}/"; exit 1; fi

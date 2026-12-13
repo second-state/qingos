@@ -455,7 +455,22 @@ pub struct Ready {
     pub projects: Option<(ProjectView, ProjectReqFn)>,
     /// 读一个会话的记录（ADR 0077 第 4 条）：会话页照它画。没有是 None，会话页只有这次开机以后从总线补的。
     pub history: Option<ChatHistoryFn>,
+    /// 局域网控制台（ADR 0080 第 1 条）：开机时开没开、地址、口令，和开关它的那头。镜像没有控制台是 None，系统页不画那行。
+    pub console: Option<(ConsoleView, ConsoleSetFn)>,
 }
+
+/// 系统页「控制台」那行（ADR 0080 第 1 条）。
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ConsoleView {
+    /// 在监听。
+    pub on: bool,
+    /// 给人看的地址：`http://192.168.1.23/`。
+    pub url: String,
+    pub code: String,
+}
+
+/// 开、关控制台，存进设置。开了回给人看的地址（`http://…/`）。
+pub type ConsoleSetFn = Arc<dyn Fn(bool) -> anyhow::Result<String> + Send + Sync>;
 
 /// 屏上要运行时做的系统更新的事（ADR 0053 第 5 条）：人在系统页上点的。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -669,6 +684,11 @@ impl MarketHandle {
         self.view.lock().unwrap().full.as_ref().map(|f| f.0.clone())
     }
 
+    /// 人没在设置里关 app 自动更新（ADR 0080 第 6 条）。
+    pub fn auto_market(&self) -> bool {
+        self.view.lock().unwrap().auto_market
+    }
+
     pub fn has_cover(&self, name: &str) -> bool {
         self.view.lock().unwrap().market.covers.contains_key(name)
     }
@@ -756,11 +776,9 @@ impl WifiHandle {
     pub fn online(&self, url: Option<(String, String)>) {
         let mut v = self.view.lock().unwrap();
         v.offline = false;
-        if let Some((url, code)) = url {
-            v.footer = format!("控制台 {url}  口令 {code}");
-            if let Some(i) = v.info.iter_mut().find(|(k, _)| k == "控制台") {
-                i.1 = format!("{url} · 口令 {code}");
-            }
+        if let (Some((url, code)), Some(c)) = (url, v.console.as_mut()) {
+            c.url = url;
+            c.code = code;
         }
     }
 
@@ -784,6 +802,7 @@ impl Default for Ready {
             store: None,
             projects: None,
             history: None,
+            console: None,
             running: Arc::new(Vec::new),
             full_apps: Arc::new(Vec::new),
             uninstall: Arc::new(|_| Ok(())),
@@ -983,6 +1002,13 @@ pub(crate) struct View {
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 点了开发者模式的开关，等人再确定一次。
     pub dev_ask: bool,
+    /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
+    pub console: Option<ConsoleView>,
+    pub console_set: ConsoleSetFn,
+    /// 系统升级自己查、自己下（ADR 0080 第 6 条）。存在设置里，运行时每次查以前读。
+    pub auto_update: bool,
+    /// 集市里不加权限的更新自己装（ADR 0080 第 6 条）。
+    pub auto_market: bool,
     pub model: Option<Arc<qcore::ModelService>>,
     pub agents: Vec<qcore::config::AgentCfg>,
     /// 大脑最近几轮，新的在前。
@@ -1174,6 +1200,10 @@ impl Default for View {
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
+            console: None,
+            console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
+            auto_update: true,
+            auto_market: true,
             model: None,
             agents: Vec::new(),
             rounds: VecDeque::new(),
@@ -1294,6 +1324,14 @@ impl Face {
         v.reset = r.reset;
         v.dev = r.dev;
         v.dev_set = r.dev_set;
+        if let Some((c, set)) = r.console {
+            v.console = Some(c);
+            v.console_set = set;
+        }
+        if let Some(st) = self.store.lock().unwrap().as_ref() {
+            v.auto_update = st.switch(qcore::config::SETTING_UPDATE_AUTO, true);
+            v.auto_market = st.switch(qcore::config::SETTING_MARKET_AUTO, true);
+        }
         v.model = r.model;
         v.agents = r.agents;
         v.wifi_req = r.wifi;

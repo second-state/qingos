@@ -5,8 +5,9 @@
 
 use std::time::Duration;
 
-/// 按顺序试的地址。都只回一个空的 204。第一个在国内也能取到。
-pub const URLS: &[&str] = &["http://www.google.cn/generate_204", "http://connectivitycheck.gstatic.com/generate_204"];
+/// 按顺序试的地址。都只回一个空的 204。
+/// 先试 gstatic：多数系统用它，google.cn 只在中国大陆还有用。第一个连不上（中国大陆）再试 google.cn（2026-12-13 dragon 定）。
+pub const URLS: &[&str] = &["http://connectivitycheck.gstatic.com/generate_204", "http://www.google.cn/generate_204"];
 
 /// 检测的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -108,6 +109,12 @@ mod tests {
         assert!(matches!(check_at(&[&dead]).await, Check::Unknown(_)));
         let url = serve("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
         assert_eq!(check_at(&[&dead, &url]).await, Check::Open, "第一个连不上，试第二个");
+    }
+
+    #[test]
+    fn gstatic_is_tried_before_google_cn() {
+        assert!(URLS[0].starts_with("http://connectivitycheck.gstatic.com/"), "{URLS:?}");
+        assert!(URLS[1].starts_with("http://www.google.cn/"), "google.cn 留着兜底：{URLS:?}");
     }
 
     #[test]

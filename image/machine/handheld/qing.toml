@@ -1,5 +1,5 @@
 # 参考机型 handheld：掌机，只在 QEMU 里跑（ADR 0047）。照机型 game（RG 34XXSP）的硬件，不带产品的东西。
-# 给系统功能的验收用：没有触摸、十字键选按钮、整屏 app、集市、附近、卡上的游戏和 Wi‑Fi（image/game-test.sh 这几个）。
+# 给系统功能的验收用：没有触摸、十字键选按钮、整屏 app、集市、附近、卡上的游戏（image/game-test.sh 这几个）。
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh
 #   QING_SCREEN=720x480 ARCH=arm64 image/run.sh      # 屏和真机一样大；键盘当按键（键位见 crates/qscreen/src/input.rs）
 # 没有触摸，麦克风是插上的（R 键当说话键 R2）：十字键选按钮，A 按，B 回；菜单键（QEMU 里是 Esc）在游戏里叠上菜单层，在别处回家。
@@ -67,10 +67,9 @@ enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
 code = ""
 keys = true              # 没有确认键：不可逆的事从控制台的 A/B/C 确认
+# default_on = false     # 有控制台，开机不监听：人在设置 → 系统里打开（ADR 0080）。验收脚本要控制台，参考机型开着
 
 # 插着的卡上 games 或「游戏」目录里的 app 包（.qpk），开机时装上（ADR 0034、0048）。卡是人插的，不再问。
 [card]
 dir = ["games", "游戏"]
 ext = "qpk"                         # 系统的扩展名，不写也是它。VibePlay 的机型写 vp
-# 卡根目录上的 wifi.toml（ssid、password 两行）：没键盘，在电脑上写好，插卡开机就连。
-wifi = "wifi.toml"

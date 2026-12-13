@@ -80,7 +80,7 @@ PY
 echo "== 屏 720×480"
 boot 720x480
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 ! clean | grep "color 起不来" >/dev/null; check "color 起来了" test $? -eq 0
 curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d '{"app":"color"}' "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/full"
 sleep 2

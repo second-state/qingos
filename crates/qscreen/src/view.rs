@@ -334,6 +334,12 @@ pub enum Act {
     Reset(bool),
     /// 系统页的开发者模式开关：第一次点问一句，确定了改开关再重启。false 是取消。
     Dev(bool),
+    /// 系统页的控制台开关：true 开始监听，false 马上停（ADR 0080 第 1 条）。存进设置。
+    Console(bool),
+    /// 系统页「自动升级」的开关（ADR 0080 第 6 条）。存进设置。
+    AutoUpdate(bool),
+    /// 系统页「app 自动更新」的开关：集市里不加权限的更新自己装（ADR 0080 第 6 条）。存进设置。
+    AutoMarket(bool),
     /// 按电源键之后的「关机」。false 是取消。
     PowerOff(bool),
     /// 系统页的「关机」：和按电源键一样，先问一句。
@@ -426,7 +432,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 act(v, Act::WifiScan, bus, store);
             }
             // 进系统页就查一次更新：一进来就看得到有没有新版。查过的不再查，人可以点「检查」。
-            if p == Page::System && v.update.latest.is_none() && v.update.note.is_empty() {
+            // 关了自动升级不查（ADR 0080 第 6 条）：人点「检查」才查。
+            if p == Page::System && v.auto_update && v.update.latest.is_none() && v.update.note.is_empty() {
                 act(v, Act::Update(UpdateReq::Check), bus, store);
             }
         }
@@ -682,6 +689,29 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 Ok(()) => bus.emit(Event::Reboot),
                 Err(e) => v.note = pick(format!("改不了开发者模式：{e:#}"), format!("Could not change developer mode: {e:#}")),
             }
+        }
+        Act::Console(on) => match (v.console_set)(on) {
+            Ok(url) => {
+                if let Some(c) = v.console.as_mut() {
+                    c.on = on;
+                    if !url.is_empty() {
+                        c.url = url;
+                    }
+                }
+            }
+            Err(e) => v.note = pick(format!("控制台没开成：{e:#}"), format!("Could not change the console: {e:#}")),
+        },
+        Act::AutoUpdate(on) => {
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_UPDATE_AUTO, on)) {
+                eprintln!("[screen] 存自动升级：{e:#}");
+            }
+            v.auto_update = on;
+        }
+        Act::AutoMarket(on) => {
+            if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_MARKET_AUTO, on)) {
+                eprintln!("[screen] 存 app 自动更新：{e:#}");
+            }
+            v.auto_market = on;
         }
         Act::Layout(r) => {
             // 存进设置：空串是明确要通用家，盖过镜像和清单的建议；有就存「哪个 app 的哪个版面」，画的时候去清单取。
@@ -2496,8 +2526,13 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
         content.push(El::vfill());
     }
     // 底下那行「控制台 … 口令」：版面占整屏时不画，设置 → 系统里有同样的一行。
-    if !v.footer.is_empty() && !laid {
-        let footer = if en::en() { v.footer.replace("控制台", "Console").replace("口令", "code") } else { v.footer.clone() };
+    // 控制台关着不画（ADR 0080 第 1 条）。
+    let footer = match &v.console {
+        Some(c) if c.on => format!("控制台 {}  口令 {}", c.url, c.code),
+        _ => v.footer.clone(),
+    };
+    if !footer.is_empty() && !laid {
+        let footer = if en::en() { footer.replace("控制台", "Console").replace("口令", "code") } else { footer };
         content.push(El::text(footer, TextStyle::new(fs_small(), ink3()).lines(1)));
     }
     if laid {
@@ -4015,8 +4050,17 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 };
                 rows.push(list_row(El::text(tr("电源"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             }
+            // 一行的说明：掌机一页两行，行高得一样，只占一行（11-20 真机）。
+            let line = |text: String| if form == Form::Handheld { El::text(text, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(text) };
             if v.update_req.is_some() {
                 rows.push(update_row(v, b, form));
+                // 关了不在后台查，紧急修复也不自己装：人点「检查」才查（ADR 0080 第 6 条）。
+                let what = if v.auto_update { "自己查新版。紧急修复自己下好" } else { "关着：你点「检查」才查" };
+                rows.push(list_row(El::text(tr("自动升级"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr(what).into())), vec![toggle(b.id(Act::AutoUpdate(!v.auto_update)), v.auto_update)]));
+            }
+            if v.market.on {
+                let what = if v.auto_market { "不加权限的更新自己装" } else { "关着：在集市里点「更新」才装" };
+                rows.push(list_row(El::text(tr("app 自动更新"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr(what).into())), vec![toggle(b.id(Act::AutoMarket(!v.auto_market)), v.auto_market)]));
             }
             // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
             // 给开发的人看的行不给用的人看：没有麦克风的设备不和模型说话，不写「模型」；「构建」只在开发者模式下写。
@@ -4027,6 +4071,11 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
                 list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(val), vec![])
             }));
+            // 局域网控制台（ADR 0080 第 1 条）：开着写地址和口令，关着不监听。
+            if let Some(c) = &v.console {
+                let what = if c.on { pick(format!("{} · 口令 {}", c.url, c.code), format!("{} · code {}", c.url, c.code)) } else { tr("关着。打开后，同一个网里的手机、电脑凭口令能管这台设备").into() };
+                rows.push(list_row(El::text(tr("控制台"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(what)), vec![toggle(b.id(Act::Console(!c.on)), c.on)]));
+            }
             // 静音是不念字：没有麦克风的机型不说话，不画。
             if v.mic {
                 rows.push(list_row(
@@ -5197,6 +5246,63 @@ mod tests {
         assert!(matches!(rx.try_recv(), Ok(Event::Reboot)), "再点：重启");
         act(&mut v, Act::PowerAsk, &bus, None);
         assert!(matches!(v.sys, Sys::PowerAsk { .. }), "关机：先问");
+    }
+
+    /// 系统页的三个开关（ADR 0080 第 1、6 条）：控制台开了写地址和口令、关了不写；自动升级、app 自动更新存进设置；
+    /// 关了自动升级，进系统页不自己查。
+    #[test]
+    fn system_page_switches_console_and_automatic_updates() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let store = Store::in_memory().unwrap();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.tab = Tab::Settings;
+        v.page = Page::System;
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = asked.clone();
+        v.update_req = Some(std::sync::Arc::new(move |r| a.lock().unwrap().push(r)));
+        v.market.on = true;
+        let set = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = set.clone();
+        v.console = Some(crate::ConsoleView { on: false, url: "http://10.0.2.15/".into(), code: "305918".into() });
+        v.console_set = std::sync::Arc::new(move |on| {
+            s2.lock().unwrap().push(on);
+            Ok("http://10.0.2.15/".into())
+        });
+        let text = |v: &View| {
+            let mut s = String::new();
+            all_text(&build(v, "20:14", "", &PageData::default(), Form::Desk, 0, true).el, &mut s);
+            s
+        };
+        let t = text(&v);
+        assert!(t.contains("控制台") && t.contains("关着") && !t.contains("305918"), "关着不写口令：{t}");
+        assert!(!t.contains("口令 305918"));
+        act(&mut v, Act::Console(true), &bus, Some(&store));
+        assert_eq!(*set.lock().unwrap(), vec![true]);
+        let t = text(&v);
+        assert!(t.contains("http://10.0.2.15/ · 口令 305918"), "{t}");
+        act(&mut v, Act::Console(false), &bus, Some(&store));
+        assert!(!v.console.as_ref().unwrap().on);
+
+        assert!(t.contains("自动升级") && t.contains("app 自动更新"), "{t}");
+        act(&mut v, Act::AutoUpdate(false), &bus, Some(&store));
+        act(&mut v, Act::AutoMarket(false), &bus, Some(&store));
+        assert!(!v.auto_update && !v.auto_market);
+        assert!(!store.switch(qcore::config::SETTING_UPDATE_AUTO, true) && !store.switch(qcore::config::SETTING_MARKET_AUTO, true));
+        act(&mut v, Act::Page(Page::System), &bus, Some(&store));
+        assert!(asked.lock().unwrap().is_empty(), "关了自动升级：进系统页不自己查");
+        act(&mut v, Act::Update(UpdateReq::Check), &bus, Some(&store));
+        assert_eq!(*asked.lock().unwrap(), vec![UpdateReq::Check], "点「检查」照样查");
+        act(&mut v, Act::AutoUpdate(true), &bus, Some(&store));
+        assert!(store.switch(qcore::config::SETTING_UPDATE_AUTO, false));
+
+        // 英文界面
+        v.lang = "en".into();
+        v.console.as_mut().unwrap().on = true;
+        let t = text(&v);
+        assert!(t.contains("Console") && t.contains("code 305918") && t.contains("Automatic updates") && t.contains("Automatic app updates"), "{t}");
     }
 
     /// 系统更新：进系统页查一次；在查的时候再点不重复；有新版点「升级」；写好了那页「以后」收起、B 收起、「重启」重启。

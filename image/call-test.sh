@@ -63,8 +63,8 @@ except OSError:
 PY
 }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "它在等你说话\|口令 [0-9]\{6\}" 150
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "echo 在后台收连接" wait_for "\[call\] echo 在后台收连接" 10
 check "没开到前台，端口就开着" wait_for "\[listen\] echo 7343 开了" 10
 api full '{"app":"block"}'; sleep 3

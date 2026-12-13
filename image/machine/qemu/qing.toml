@@ -70,7 +70,7 @@ hold_while_talking = true
 [console]
 enabled = true
 listen = "0.0.0.0:80"    # 局域网控制台：手机浏览器打开 http://<设备地址>/，口令印在串口上
-code = ""                # 空着就每次开机随机四位；想固定就写在这
+code = ""                # 空着就每次开机随机六位；想固定就写在这
 keys = true              # 网页上的 A/B/C 算实体键。板子接好 MCU 之后改成 false，不可逆的事只认真键
 
 # 装的 agent：各有身份（日志里 agent:<名字>）、规矩、能用的能力。守门人按 tools 拦，不只是提示里说说。

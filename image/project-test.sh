@@ -64,7 +64,7 @@ rm -f "$FIFO" "$MON"; mkfifo "$FIFO"
 ( env QING_DEV=1 QING_TOUCH=0 QING_MIC=/usr/share/qing/test/mic.wav QING_SCREEN=720x480 QING_MONITOR=$MON QING_STATE=$STATE QING_CONSOLE_PORT=8082 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
 check "开机（开发者模式）" wait_for "它在等你说话" 150
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 api -X POST -d "{\"backend\":\"anthropic\",\"model\":\"claude-haiku-4-5-20251001\",\"base_url\":\"http://10.0.2.2:$PORT/anthropic\",\"key\":\"sk-project-test\"}" "$CON/api/model" >/dev/null
 
 echo "== 一、进项目列表，新建"

@@ -54,7 +54,7 @@ rm -f "$FIFO" "$MON"; mkfifo "$FIFO"
 ( env QING_DEV=1 QING_TOUCH=0 QING_SCREEN=720x480 QING_MONITOR=$MON QING_STATE=$STATE QING_CONSOLE_PORT=8082 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
 wait_for "它在等你说话" 150 || { echo "没开起来，看 $LOG"; exit 1; }
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 # key 从文件经标准输入给 curl，不进命令行、不进日志。
 python3 -I - "$KEY_FILE" "$MODEL" "$BASE_URL" <<'PY' | api -X POST --data-binary @- "$CON/api/model" | grep -q '"ok":true' || { echo "设不了模型"; exit 1; }
 import json, sys

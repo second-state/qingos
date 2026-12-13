@@ -43,7 +43,7 @@ for i in $(seq 480); do
   [ "$i" = 480 ] && { echo "开机超时，串口记录："; tail -20 "$LOG"; exit 1; }
 done
 grep '小屏' "$LOG" | head -1
-CODE=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+CODE=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 sleep 3
 

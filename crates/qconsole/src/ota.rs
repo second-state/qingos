@@ -141,7 +141,7 @@ pub(crate) fn progress(bus: &qcore::Bus, text: String) {
 }
 
 /// 控制台推的升级（开发用）：网址下面是 SHA256SUMS 和它的签名。返回该说给人听的话。
-pub async fn upgrade(url: &str, bus: &qcore::Bus, mine: &str, any_version: bool) -> Result<String> {
+pub async fn upgrade(url: &str, bus: &qcore::Bus, mine: Option<&str>, any_version: bool) -> Result<String> {
     progress(bus, "取清单".into());
     let url = url.trim().trim_end_matches('/');
     let sums = String::from_utf8(get_bytes(&format!("{url}/SHA256SUMS")).await?).context("SHA256SUMS 不是文本")?;
@@ -173,12 +173,19 @@ pub async fn upgrade(url: &str, bus: &qcore::Bus, mine: &str, any_version: bool)
 pub const VERSION_FILE: &str = "VERSION";
 
 /// 包的版本 `version` 能不能装到版本是 `mine` 的这台上。比法和自己查更新一样（[`crate::release::newer`]）。
+/// `mine` 是镜像的 `[update] version`；没写是 `None`，这台不知道自己是哪一版，比不了：不装。
 /// `any_version`（开发者模式）：开发的人要退回旧的版本，什么版本都装。
-pub fn check_version(version: &str, mine: &str, any_version: bool) -> Result<()> {
+pub fn check_version(version: &str, mine: Option<&str>, any_version: bool) -> Result<()> {
     if version.is_empty() || version.len() > 64 || version.contains(char::is_whitespace) {
         bail!("{VERSION_FILE} 里不是一个版本号：不装");
     }
-    if !any_version && !crate::release::newer(version, mine) {
+    if any_version {
+        return Ok(());
+    }
+    let Some(mine) = mine else {
+        bail!("这台的镜像没写 [update] version，不知道自己是哪一版：不在开发者模式下不装");
+    };
+    if !crate::release::newer(version, mine) {
         bail!("包是 {version}，不比这台的 {mine} 新：不装（不在开发者模式下不能装旧的或一样的版本）");
     }
     Ok(())
@@ -632,14 +639,18 @@ mod tests {
     #[test]
     fn package_must_be_newer_unless_developer_mode() {
         use super::check_version;
-        assert!(check_version("1.2.0", "1.1.9", false).is_ok());
-        let e = check_version("1.1.9", "1.2.0", false).unwrap_err().to_string();
+        let mine = Some("1.2.0");
+        assert!(check_version("1.2.1", mine, false).is_ok());
+        let e = check_version("1.1.9", mine, false).unwrap_err().to_string();
         assert!(e.contains("不比这台的 1.2.0 新"), "{e}");
-        assert!(check_version("1.2.0", "1.2.0", false).is_err(), "一样的版本也不装");
-        assert!(check_version("1.2.0-beta.1", "1.2.0", false).is_err(), "预发布比正式的旧");
-        assert!(check_version("1.1.9", "1.2.0", true).is_ok(), "开发者模式下能退回");
-        assert!(check_version("", "1.2.0", true).is_err());
-        assert!(check_version("1.3 .0", "1.2.0", false).is_err());
+        assert!(check_version("1.2.0", mine, false).is_err(), "一样的版本也不装");
+        assert!(check_version("1.2.0-beta.1", mine, false).is_err(), "预发布比正式的旧");
+        assert!(check_version("1.1.9", mine, true).is_ok(), "开发者模式下能退回");
+        assert!(check_version("", mine, true).is_err());
+        assert!(check_version("1.3 .0", mine, false).is_err());
+        let e = check_version("9.9.9", None, false).unwrap_err().to_string();
+        assert!(e.contains("没写 [update] version"), "镜像不知道自己的版本：不装 {e}");
+        assert!(check_version("0.0.1", None, true).is_ok(), "开发者模式下照装");
     }
 
     use super::*;

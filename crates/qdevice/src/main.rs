@@ -340,8 +340,15 @@ async fn main() -> Result<()> {
     }
 
     // 控制台口令：没写就开机随机一个。放进配置里，大脑被问到“口令”能念出来。
+    // 随机不出口令（读不了 /dev/urandom）就不起控制台：拿时间凑的口令能猜（ADR 0080 第 2 条）。
     if cfg.console.enabled && cfg.console.code.trim().is_empty() {
-        cfg.console.code = qconsole::random_code();
+        match qconsole::random_code() {
+            Ok(code) => cfg.console.code = code,
+            Err(e) => {
+                println!("{DIM}控制台这次不起：{e:#}{RESET}");
+                cfg.console.enabled = false;
+            }
+        }
     }
     let registry = qcore::Registry::new();
     // 起不来（多半是存着真模型、还没填 key：发布的镜像不带 key，ADR 0059）也要开机，不然屏上、控制台里都填不了。
@@ -693,14 +700,16 @@ async fn main() -> Result<()> {
     // 小屏：开机做完了，给它控制台、存储，开始画家。
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
-        // 底下那行和系统页的控制台那行，屏照 console 画（ADR 0080 第 1 条）：关着时不写口令。
-        let footer = String::new();
         // 版本：有 [update] 的镜像写产品版本和两个仓库的提交（ADR 0053 第 2 条），没有的写 qingos 自己的版本。
         // 提交单占一行「构建」：和版本挤一行太长，掌机上会被省略号截掉（11-20 真机）。
         let version = if cfg.update.version.is_empty() {
             qcore::VERSION.to_string()
         } else {
-            let product = if cfg.update.product == "vibeplay" { "VibePlay".to_string() } else { cfg.update.product.clone() };
+            let product = match cfg.update.product.as_str() {
+                "vibeplay" => "VibePlay",
+                "" => "QingOS",
+                p => p,
+            };
             format!("{product} {}", cfg.update.version)
         };
         let mut info = vec![("版本".to_string(), version)];
@@ -720,7 +729,6 @@ async fn main() -> Result<()> {
         // 集市（ADR 0037）：镜像写了地址才有。屏上发请求，market 模块去做。
         let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle(), &cfg.device.name));
         f.ready(qscreen::Ready {
-            footer,
             info,
             // 会话页照会话记录画（ADR 0077 第 3 条）：屏另开一份只读的。
             history: {
@@ -1345,8 +1353,9 @@ fn update_auto_loop(h: qscreen::UpdateHandle, u: qcore::config::UpdateCfg, store
                 continue;
             }
             // 人关了自动升级（ADR 0080 第 6 条）：后台不查，紧急修复也不装。人在系统页点「检查」照样查。
+            // 隔 UPDATE_GAP 再看一次开关：人重新打开后，最多十分钟就接着查，不等一整天。
             if !store.switch(qcore::config::SETTING_UPDATE_AUTO, true) {
-                next = tokio::time::Instant::now() + UPDATE_EVERY;
+                next = tokio::time::Instant::now() + UPDATE_GAP;
                 continue;
             }
             last = Some(std::time::Instant::now());

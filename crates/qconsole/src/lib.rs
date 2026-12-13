@@ -127,7 +127,7 @@ struct Lockout {
 
 const LOCK_AFTER: u32 = 5;
 const LOCK_WINDOW: Duration = Duration::from_secs(60);
-/// 最多记这么多个地址。记满了，没记过的新地址当它锁着：不让换着地址猜的人把账撑大。
+/// 最多记这么多个地址：不让换着地址猜的人把账撑大。记满了，挤掉最早记下、没锁着的那条；都锁着才不让新地址试。
 const LOCK_ADDRS: usize = 256;
 
 impl Lockout {
@@ -174,11 +174,21 @@ impl Lockouts {
         if let Some(l) = self.by.get_mut(&k) {
             return l.locked(now);
         }
-        // 没记过的地址：账满了先清掉过期的，还满就当锁着。
+        // 没记过的地址：账满了先清掉过期的；还满，挤掉最早记下、没锁着的那条；都锁着才当锁着。
+        // 不挤的话，有人用 256 个地址各错一次，设备的人从自己的地址来也进不去。
         if self.by.len() >= LOCK_ADDRS {
             self.by.retain(|_, l| !l.expired(now));
         }
-        self.by.len() >= LOCK_ADDRS
+        if self.by.len() >= LOCK_ADDRS {
+            let oldest = self.by.iter_mut().filter_map(|(k, l)| (!l.locked(now)).then_some((*k, l.first))).min_by_key(|(_, first)| *first);
+            match oldest {
+                Some((k, _)) => {
+                    self.by.remove(&k);
+                }
+                None => return true,
+            }
+        }
+        false
     }
     fn fail(&mut self, ip: std::net::IpAddr, now: Instant) {
         if self.locked(ip, now) {
@@ -195,7 +205,7 @@ impl Console {
     /// 起控制台。开不开照屏上存的开关，没存过照 `[console] default_on`（ADR 0080 第 1 条）。关着时不监听端口。
     pub async fn start(deps: Deps) -> Result<Arc<Console>> {
         let code = if deps.cfg.console.code.trim().is_empty() {
-            random_code()
+            random_code()?
         } else {
             deps.cfg.console.code.trim().to_string()
         };
@@ -379,19 +389,18 @@ fn check_code(code: &str) -> Result<(), &'static str> {
 }
 
 /// 六位配对口令（ADR 0080 第 2 条）。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
-pub fn random_code() -> String {
-    // 六位数，第一位不是 0。取自 /dev/urandom，没有就拿时间凑。
+pub fn random_code() -> Result<String> {
+    // 六位数，第一位不是 0。取自 /dev/urandom。读不到就报错，不拿时间凑：时间凑的能猜（ADR 0080 第 2 条）。
     // 只读四个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
     use std::io::Read;
     let mut b = [0u8; 4];
-    let n = match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
-        Ok(()) => u32::from_le_bytes(b),
-        Err(_) => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(123456),
-    };
-    format!("{:06}", 100_000 + n % 900_000)
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("读不了 /dev/urandom，没法随机出口令")?;
+    Ok(format!("{:06}", 100_000 + u32::from_le_bytes(b) % 900_000))
+}
+
+/// 比口令：花的时间和哪一位不对无关（ADR 0080 第 3 条）。长度不一样直接不对：长度不是秘密。
+fn same_code(given: &str, code: &str) -> bool {
+    given.len() == code.len() && given.bytes().zip(code.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
 // ---- 路由 ----
@@ -423,7 +432,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await;
         }
-        let right = code == *inner.code.lock().unwrap();
+        let right = same_code(code, &inner.code.lock().unwrap());
         return if right {
             inner.lock.lock().unwrap().ok(ip);
             Response::json(json!({"ok":true}))
@@ -943,9 +952,9 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             }
             // 升级不念：进度和结果都在屏上的升级页，控制台也回了。念出来没用（2026-10-27 dragon）。
-            // 只装比这台新的（ADR 0080 第 5 条）。开发者模式下开发的人要退回旧版，什么版本都装。
+            // 只装比这台新的；镜像没写版本的不装（ADR 0080 第 5 条）。开发者模式下开发的人要退回旧版，什么版本都装。
             let mine = own_version(&inner.deps.cfg);
-            let r = match ota::upgrade(&url, &inner.deps.bus, &mine, qcore::dev_mode()).await {
+            let r = match ota::upgrade(&url, &inner.deps.bus, mine, qcore::dev_mode()).await {
                 Ok(m) => {
                     // 屏上的升级页靠它换成「写好了」：以前只念不发，屏一直停在「正在升级 · 别断电」（2026-10-26 板子上）。
                     inner.deps.bus.emit(Event::Notice {
@@ -1309,7 +1318,7 @@ fn authorized(inner: &Inner, req: &Request, ip: std::net::IpAddr) -> bool {
     if lock.locked(ip, now) {
         return false;
     }
-    if given == *inner.code.lock().unwrap() {
+    if same_code(&given, &inner.code.lock().unwrap()) {
         lock.ok(ip);
         true
     } else {
@@ -1318,14 +1327,9 @@ fn authorized(inner: &Inner, req: &Request, ip: std::net::IpAddr) -> bool {
     }
 }
 
-/// 这台现在是哪一版：产品的版本（`[update] version`）；镜像没写就用 QingOS 自己的版本号（不带提交）。
-fn own_version(cfg: &Config) -> String {
-    let v = cfg.update.version.trim();
-    if v.is_empty() {
-        qcore::VERSION.split('（').next().unwrap_or("").trim().to_string()
-    } else {
-        v.to_string()
-    }
+/// 这台现在是哪一版：镜像的 `[update] version`。没写是 `None`：QingOS 自己的版本号（Cargo.toml）不随包变，不能拿来比。
+fn own_version(cfg: &Config) -> Option<&str> {
+    Some(cfg.update.version.trim()).filter(|v| !v.is_empty())
 }
 
 /// 设备现在的语言：屏上设置里改过的（存在 store）盖过 qing.toml。屏上一改，控制台下次取状态就跟着变。
@@ -1918,25 +1922,52 @@ mod tests {
         assert!(l.locked("::ffff:10.0.0.9".parse().unwrap(), t0));
     }
 
+    /// 账满了：新地址挤掉最早记下、没锁着的那条，能试；记着的锁照旧。都锁着时新地址才不让试，过期了又能试。
     #[test]
-    fn full_book_turns_new_addresses_away_until_old_ones_expire() {
+    fn full_book_drops_the_oldest_unlocked_address() {
         let t0 = Instant::now();
+        let ip = |i: usize| -> std::net::IpAddr { std::net::Ipv4Addr::from(0x0a00_0000 + i as u32).into() };
+        let mut l = Lockouts::default();
+        for _ in 0..LOCK_AFTER {
+            l.fail(ip(0), t0);
+        }
+        for i in 1..LOCK_ADDRS {
+            l.fail(ip(i), t0 + Duration::from_millis(i as u64));
+        }
+        let me: std::net::IpAddr = "172.16.0.1".parse().unwrap();
+        assert!(!l.locked(me, t0 + Duration::from_secs(1)), "账满了，设备的人从自己的地址来照样能试");
+        l.fail(me, t0 + Duration::from_secs(1));
+        assert_eq!(l.by.len(), LOCK_ADDRS, "挤掉了一条，账没变大");
+        assert!(l.by.contains_key(&ip(0)), "锁着的那条不挤");
+        assert!(!l.by.contains_key(&ip(1)), "挤掉的是最早记下、没锁着的");
+        assert!(l.locked(ip(0), t0 + Duration::from_secs(1)), "锁着的照旧锁着");
+
         let mut l = Lockouts::default();
         for i in 0..LOCK_ADDRS {
-            l.fail(std::net::Ipv4Addr::from(0x0a00_0000 + i as u32).into(), t0);
+            for _ in 0..LOCK_AFTER {
+                l.fail(ip(i), t0);
+            }
         }
-        let new: std::net::IpAddr = "172.16.0.1".parse().unwrap();
-        assert!(l.locked(new, t0), "账满了：新地址当锁着");
-        assert!(!l.locked(new, t0 + LOCK_WINDOW), "旧的过期了，清掉，新地址能试");
+        assert!(l.locked(me, t0), "都锁着：新地址不让试");
+        assert!(!l.locked(me, t0 + LOCK_WINDOW), "过期了清掉，新地址能试");
     }
 
     #[test]
     fn random_code_is_six_digits() {
         for _ in 0..200 {
-            let c = random_code();
+            let c = random_code().unwrap();
             assert_eq!(c.len(), 6, "{c}");
             assert!(c.bytes().all(|b| b.is_ascii_digit()) && !c.starts_with('0'), "{c}");
         }
+    }
+
+    #[test]
+    fn codes_compare_by_every_digit() {
+        assert!(same_code("123456", "123456"));
+        assert!(!same_code("123450", "123456"));
+        assert!(!same_code("023456", "123456"));
+        assert!(!same_code("12345", "123456"));
+        assert!(!same_code("", "123456"));
     }
 
     /// 传文件时名字在查询串里，中文是 %XX（ADR 0061）。

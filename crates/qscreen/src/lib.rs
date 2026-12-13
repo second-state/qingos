@@ -413,8 +413,6 @@ fn install_reply_gone() {
 /// 开机做完之后才有的东西。
 #[derive(Clone)]
 pub struct Ready {
-    /// 底下那行：控制台地址、口令。
-    pub footer: String,
     /// 设置页「系统」那几行：名字、值。
     pub info: Vec<(String, String)>,
     /// 界面的语言：设置里存的（`qcore::config::SETTING_LANGUAGE`）叠过 qing.toml 以后的那个，`zh` 或 `en`。
@@ -795,7 +793,6 @@ impl WifiHandle {
 impl Default for Ready {
     fn default() -> Self {
         Ready {
-            footer: String::new(),
             info: Vec::new(),
             lang: "zh".into(),
             set_lang: |_| {},
@@ -861,7 +858,6 @@ pub(crate) struct View {
     pub blink_until: Option<Instant>,
     /// 刚做完的事（本地、不说话）或「静音中」：家上留几秒。
     pub flash: Option<(String, Instant)>,
-    pub footer: String,
     /// 有触摸设备。
     pub touch: bool,
     /// 面板是电子纸：断电以后最后一屏留在屏上，关机画面要按这个画。
@@ -1123,7 +1119,6 @@ impl Default for View {
             info_until: None,
             blink_until: None,
             flash: None,
-            footer: String::new(),
             touch: false,
             tab: Tab::Home,
             page: Page::Index,
@@ -1313,7 +1308,6 @@ impl Face {
             }
             v.last_full = st.setting(view::SETTING_LAST_FULL).ok().flatten().filter(|s| !s.is_empty());
         }
-        v.footer = r.footer;
         v.info = r.info;
         v.lang = r.lang;
         v.on_lang = r.set_lang;
@@ -2631,7 +2625,9 @@ fn same(a: &View, b: &View) -> bool {
         && a.pages == b.pages
         && a.fore == b.fore
         && a.ask_card == b.ask_card
-        && a.footer == b.footer
+        && a.console == b.console
+        && a.auto_update == b.auto_update
+        && a.auto_market == b.auto_market
         && a.tab == b.tab
         && a.page == b.page
         && a.muted == b.muted

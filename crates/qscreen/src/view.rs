@@ -2527,12 +2527,8 @@ fn home(v: &View, b: &mut B, status: El, clock: &str, date: &str, landscape: boo
     }
     // 底下那行「控制台 … 口令」：版面占整屏时不画，设置 → 系统里有同样的一行。
     // 控制台关着不画（ADR 0080 第 1 条）。
-    let footer = match &v.console {
-        Some(c) if c.on => format!("控制台 {}  口令 {}", c.url, c.code),
-        _ => v.footer.clone(),
-    };
-    if !footer.is_empty() && !laid {
-        let footer = if en::en() { footer.replace("控制台", "Console").replace("口令", "code") } else { footer };
+    if let Some(c) = v.console.as_ref().filter(|c| c.on && !laid) {
+        let footer = pick(format!("控制台 {}  口令 {}", c.url, c.code), format!("Console {}  code {}", c.url, c.code));
         content.push(El::text(footer, TextStyle::new(fs_small(), ink3()).lines(1)));
     }
     if laid {
@@ -4062,13 +4058,12 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                 let what = if v.auto_market { "不加权限的更新自己装" } else { "关着：在集市里点「更新」才装" };
                 rows.push(list_row(El::text(tr("app 自动更新"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(line(tr(what).into())), vec![toggle(b.id(Act::AutoMarket(!v.auto_market)), v.auto_market)]));
             }
-            // 系统页的名字是运行时给的中文键；控制台那行的值里有「口令」两个字。
+            // 系统页的名字是运行时给的中文键。
             // 给开发的人看的行不给用的人看：没有麦克风的设备不和模型说话，不写「模型」；「构建」只在开发者模式下写。
             let for_people = |k: &str| !(k == "模型" && !v.mic) && !(k == "构建" && !v.dev);
             rows.extend(d.info.iter().filter(|(k, _)| for_people(k)).map(|(k, val)| {
-                let val = if en::en() && k == "控制台" { val.replace("口令", "code") } else { val.clone() };
                 // 掌机一页两行，行高得一样：值只占一行，长了用省略号（11-20 真机上版本折成两行，压了屏底的字）。
-                let val = if form == Form::Handheld { El::text(val, TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val) };
+                let val = if form == Form::Handheld { El::text(val.clone(), TextStyle::new(fs_meta(), ink2()).lines(1)) } else { meta(val.clone()) };
                 list_row(El::text(tr_any(k), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(val), vec![])
             }));
             // 局域网控制台（ADR 0080 第 1 条）：开着写地址和口令，关着不监听。
@@ -6296,7 +6291,7 @@ mod tests {
         cases.push(("pixel-en-install", vei));
         let data = PageData {
             // 构建那行比屏宽（11-20 真机上版本折成两行，把「往下翻」压到屏底的常用键上）。
-            info: [("版本", "VibePlay 1.0.1"), ("构建", "qingos fe48ac1 · vibeplay ef13e28 · 比屏宽的提交也只占一行"), ("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("版本", "VibePlay 1.0.1"), ("构建", "qingos fe48ac1 · vibeplay ef13e28 · 比屏宽的提交也只占一行"), ("设备", "qing"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             apps: [("courier", "Gale Courier", false), ("thunder", "Thunder Strike", false), ("skyfire", "Skyfire", false), ("vibebuddy", "VibeBuddy", true)]
                 .iter()
                 .map(|(n, t, r)| (n.to_string(), t.to_string(), "v0.1.0 · Built-in · Running · Online · Waits for connections on the local network · Also while not in front".to_string(), *r))
@@ -8543,6 +8538,7 @@ col = [
         let mut v = View::default();
         v.sys = Sys::None;
         v.lang = lang.into();
+        v.console = Some(test_console());
         v.home_full = true;
         v.mic = false;
         v.touch = false;
@@ -8581,7 +8577,7 @@ col = [
             v
         };
         let data = PageData {
-            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("设备", "qing"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             apps: vec![
                 ("skyfire".into(), base.app_titles[2].1.clone(), { en::set(lang); let m = format!("v0.1.0 · {} · {} · {}", tr("后装"), tr("在跑"), tr("无网")); en::set("zh"); m }, true),
                 ("full-block".into(), "full-block".into(), "v0.1.0".into(), false),
@@ -8739,7 +8735,12 @@ col = [
 
     /// 码客龙 Long Mini（机型 longmini）的样子：桌屏横着用，有触摸、麦克风和那排入口，设置全列。
     fn longmini_view(lang: &str) -> View {
-        View { sys: Sys::None, lang: lang.into(), touch: true, mic: true, tabs: true, home_full: false, settings: vec![], app_titles: vec![("oraki".into(), "Oraki".into())], ..Default::default() }
+        View { sys: Sys::None, lang: lang.into(), touch: true, mic: true, tabs: true, home_full: false, settings: vec![], app_titles: vec![("oraki".into(), "Oraki".into())], console: Some(test_console()), ..Default::default() }
+    }
+
+    /// 开着的控制台（系统页那行、家底下那行）。
+    fn test_console() -> crate::ConsoleView {
+        crate::ConsoleView { on: true, url: "http://10.0.2.15/".into(), code: "123456".into() }
     }
 
     /// 机型 longmini 画得到的每一屏（字照英文的样子给）：名字和这一屏的全部字。
@@ -8748,7 +8749,7 @@ col = [
         let bus = qcore::Bus::new();
         let base = longmini_view(lang);
         let data = PageData {
-            info: [("版本", "0.9.0"), ("构建", "abc123"), ("设备", "longmini"), ("模型", "mock"), ("时区", "+08:00"), ("控制台", "http://10.0.2.15/ · 口令 123456")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            info: [("版本", "0.9.0"), ("构建", "abc123"), ("设备", "longmini"), ("模型", "mock"), ("时区", "+08:00")].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
             grants: vec![(1, "lamp.set".into(), "user:dragon · always · 12-10 09:00".into(), true), (2, "net.fetch".into(), "agent:oraki · once · 12-10 09:01".into(), false)],
             facts: vec![(1, "Likes green tea".into(), "user".into(), "12-10".into())],
             apps: vec![("oraki".into(), "Oraki".into(), "v0.1.0 · added · running · network".into(), true), ("clock".into(), "Clock".into(), "v0.1.0 · built-in · stopped · no network".into(), false)],
@@ -8773,7 +8774,7 @@ col = [
         v.near_until = Some(Instant::now() + std::time::Duration::from_secs(5));
         v.said = "Hello there. How can I help?".into();
         v.flash = Some(("Lamp → 30%".into(), Instant::now() + std::time::Duration::from_secs(5)));
-        v.footer = "控制台 http://10.0.2.15/  口令 123456".into();
+        v.console = Some(test_console());
         v.ring = Some(RingState::Thinking);
         push("home", v);
         push("home-empty", base.clone());

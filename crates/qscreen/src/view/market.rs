@@ -319,7 +319,7 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
             (None, Some(e)) if qcore::market::newer(&e.version, &r.version) && e.permissions.adds_to(&r.perms) => {
                 (pick(format!("{} 要更多权限", e.version), format!("{} asks for more", e.version)), accent())
             }
-            (None, Some(e)) if qcore::market::newer(&e.version, &r.version) => (pick(format!("{} 等它不开的时候自动装", e.version), format!("{} installs when it is closed", e.version)), ink2()),
+            (None, Some(e)) if qcore::market::newer(&e.version, &r.version) => (waiting_line(&e.version, v.auto_market), ink2()),
             _ => (pick("已经是最新的".to_string(), "Up to date".to_string()), ink2()),
         };
         let mut right = Vec::new();
@@ -612,4 +612,28 @@ fn installing(v: &View, name: &str, landscape: bool) -> El {
         El::text(pick("哪一步没成，屏上说是哪一步，什么都不留。", "If a step fails, the screen names it and nothing stays."), TextStyle::new(fs_small(), ink2())),
     ];
     right_column(h1(pick(format!("在装《{title}》"), format!("Installing {title}"))), None, content, landscape)
+}
+
+/// 有新版、不加权限的那一行。app 自动更新关着（ADR 0080 第 6 条）时不会自己装，叫人点「更新」。
+fn waiting_line(version: &str, auto: bool) -> String {
+    match auto {
+        true => pick(format!("{version} 等它不开的时候自动装"), format!("{version} installs when it is closed")),
+        false => pick(format!("有新版 {version}，点「更新」装"), format!("New version {version}: tap Update to install")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{en, waiting_line};
+
+    /// 关了 app 自动更新，那一行不说「自动装」，中英文都是。
+    #[test]
+    fn waiting_line_follows_the_automatic_updates_switch() {
+        en::set("zh");
+        assert_eq!(waiting_line("1.2.0", true), "1.2.0 等它不开的时候自动装");
+        assert_eq!(waiting_line("1.2.0", false), "有新版 1.2.0，点「更新」装");
+        en::set("en");
+        assert_eq!(waiting_line("1.2.0", false), "New version 1.2.0: tap Update to install");
+        en::set("zh");
+    }
 }

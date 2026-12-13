@@ -116,7 +116,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
 
 **在线升级**：机制写在 ADR 0060（两个槽、签名的发布清单、三次起不来退回、三种引导）。动升级以前读它，不用重读代码。
-系统包要带签过名的 `VERSION`，不在开发者模式下只装更新的版本（ADR 0080 第 5 条）。
+系统包要带签过名的 `VERSION`，不在开发者模式下只装比镜像的 `[update] version` 新的；镜像没写版本的（`desk` 等）只在开发者模式下装（ADR 0080 第 5 条）。
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 
 **家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。

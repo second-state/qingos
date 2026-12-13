@@ -3,7 +3,7 @@
 //! 手机或电脑连上同一个局域网，打开 `http://<设备地址>/`：看状态、对它说话、看日志、管权限、
 //! 选模型填 key。没有框架，HTTP/1.1 自己解析，页面是编进程序里的一个 HTML 文件。
 //!
-//! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
+//! 安全：只在局域网；第一次打开要输配对口令（开机随机六位数，屏上和串口上看，不进日志，ADR 0080）；key 写进设备上的文件，
 //! 不回显；网页上的三个键算不算确认由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
 mod http;
@@ -81,8 +81,25 @@ impl Deps {
 }
 
 pub struct Console {
-    pub addr: String,
     pub code: String,
+    inner: Arc<Inner>,
+    /// 开控制台时在这里接客：屏上的开关是在画屏的线程里按的，不在 tokio 里。
+    rt: tokio::runtime::Handle,
+    run: Mutex<Option<Running>>,
+}
+
+/// 开着的控制台：监听的地址、接客的任务。
+struct Running {
+    addr: String,
+    accept: tokio::task::JoinHandle<()>,
+    /// 丢掉它，正连着的请求（包括一直开着的事件流）都断（ADR 0080 第 1 条：关了立刻停）。
+    _stop: tokio::sync::watch::Sender<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
 }
 
 /// 最近发生的事，页面打开时先补上。
@@ -97,10 +114,11 @@ struct Inner {
     code: Mutex<String>,
     started: Instant,
     live: Mutex<Live>,
-    lock: Mutex<Lockout>,
+    lock: Mutex<Lockouts>,
 }
 
-/// 命令词猜错的账：一分钟里错五次就锁一分钟。四位数不限速一万次就穷举完了。
+/// 口令猜错的账，按来源的地址记：一分钟里错五次，这个地址锁一分钟（ADR 0080 第 3 条）。
+/// 不锁整台设备：有人在网里乱猜，人从自己的地址照样能进。
 #[derive(Default)]
 struct Lockout {
     fails: u32,
@@ -109,6 +127,8 @@ struct Lockout {
 
 const LOCK_AFTER: u32 = 5;
 const LOCK_WINDOW: Duration = Duration::from_secs(60);
+/// 最多记这么多个地址：不让换着地址猜的人把账撑大。记满了，挤掉最早记下、没锁着的那条；都锁着才不让新地址试。
+const LOCK_ADDRS: usize = 256;
 
 impl Lockout {
     fn locked(&mut self, now: Instant) -> bool {
@@ -128,32 +148,68 @@ impl Lockout {
         self.first.get_or_insert(now);
         self.fails += 1;
     }
-    fn ok(&mut self) {
-        *self = Lockout::default();
+    fn expired(&self, now: Instant) -> bool {
+        self.first.is_none_or(|t| now.duration_since(t) >= LOCK_WINDOW)
+    }
+}
+
+/// 每个来源一本账。IPv6 按前 64 位记：一台机器在一个网里能随手换很多个地址，前 64 位换不了。
+#[derive(Default)]
+struct Lockouts {
+    by: std::collections::HashMap<std::net::IpAddr, Lockout>,
+}
+
+impl Lockouts {
+    fn key(ip: std::net::IpAddr) -> std::net::IpAddr {
+        match ip {
+            std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => v4.into(),
+                None => std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1)).into(),
+            },
+            v4 => v4,
+        }
+    }
+    fn locked(&mut self, ip: std::net::IpAddr, now: Instant) -> bool {
+        let k = Self::key(ip);
+        if let Some(l) = self.by.get_mut(&k) {
+            return l.locked(now);
+        }
+        // 没记过的地址：账满了先清掉过期的；还满，挤掉最早记下、没锁着的那条；都锁着才当锁着。
+        // 不挤的话，有人用 256 个地址各错一次，设备的人从自己的地址来也进不去。
+        if self.by.len() >= LOCK_ADDRS {
+            self.by.retain(|_, l| !l.expired(now));
+        }
+        if self.by.len() >= LOCK_ADDRS {
+            let oldest = self.by.iter_mut().filter_map(|(k, l)| (!l.locked(now)).then_some((*k, l.first))).min_by_key(|(_, first)| *first);
+            match oldest {
+                Some((k, _)) => {
+                    self.by.remove(&k);
+                }
+                None => return true,
+            }
+        }
+        false
+    }
+    fn fail(&mut self, ip: std::net::IpAddr, now: Instant) {
+        if self.locked(ip, now) {
+            return;
+        }
+        self.by.entry(Self::key(ip)).or_default().fail(now);
+    }
+    fn ok(&mut self, ip: std::net::IpAddr) {
+        self.by.remove(&Self::key(ip));
     }
 }
 
 impl Console {
+    /// 起控制台。开不开照屏上存的开关，没存过照 `[console] default_on`（ADR 0080 第 1 条）。关着时不监听端口。
     pub async fn start(deps: Deps) -> Result<Arc<Console>> {
-        let listener = match TcpListener::bind(&deps.cfg.console.listen).await {
-            Ok(l) => l,
-            // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                let host = deps.cfg.console.listen.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
-                let l = TcpListener::bind(format!("{host}:0"))
-                    .await
-                    .with_context(|| format!("控制台监听不了 {}，换空端口也不行", deps.cfg.console.listen))?;
-                eprintln!("[console] {} 被占着，改用 {}", deps.cfg.console.listen, l.local_addr()?);
-                l
-            }
-            Err(e) => return Err(e).with_context(|| format!("控制台监听不了 {}", deps.cfg.console.listen)),
-        };
-        let addr = listener.local_addr()?.to_string();
         let code = if deps.cfg.console.code.trim().is_empty() {
-            random_code()
+            random_code()?
         } else {
             deps.cfg.console.code.trim().to_string()
         };
+        let on = deps.store.switch(qcore::config::SETTING_CONSOLE, deps.cfg.console.default_on);
         let inner = Arc::new(Inner {
             deps,
             code: Mutex::new(code.clone()),
@@ -162,7 +218,7 @@ impl Console {
                 ring: RingState::Idle,
                 recent: VecDeque::new(),
             }),
-            lock: Mutex::new(Lockout::default()),
+            lock: Mutex::new(Lockouts::default()),
         });
 
         // 跟着总线记最近的事。
@@ -191,23 +247,80 @@ impl Console {
             });
         }
 
-        // 接客。
-        {
-            let inner = inner.clone();
-            tokio::spawn(async move {
-                loop {
-                    let Ok((sock, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let inner = inner.clone();
-                    tokio::spawn(async move {
-                        let _ = serve(inner, sock).await;
-                    });
-                }
-            });
+        let c = Console { code, inner, rt: tokio::runtime::Handle::current(), run: Mutex::new(None) };
+        if on {
+            c.listen()?;
         }
+        Ok(Arc::new(c))
+    }
 
-        Ok(Arc::new(Console { addr, code }))
+    /// 现在监听的地址（`0.0.0.0:80`）。关着是 None。
+    pub fn addr(&self) -> Option<String> {
+        self.run.lock().unwrap().as_ref().map(|r| r.addr.clone())
+    }
+
+    /// 配置里写的监听地址：关着时给人看的地址照它写。
+    pub fn listen_addr(&self) -> &str {
+        &self.inner.deps.cfg.console.listen
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.run.lock().unwrap().is_some()
+    }
+
+    /// 开或关，存进设置，重启后照它（ADR 0080 第 1 条）。关：马上不监听，正连着的请求也断。
+    pub fn set_on(&self, on: bool) -> Result<()> {
+        if on {
+            self.listen()?;
+        } else {
+            self.run.lock().unwrap().take();
+            eprintln!("[console] 关了，不再监听");
+        }
+        self.inner.deps.store.set_switch(qcore::config::SETTING_CONSOLE, on)
+    }
+
+    /// 开始监听。已经开着就不动。
+    fn listen(&self) -> Result<()> {
+        let mut run = self.run.lock().unwrap();
+        if run.is_some() {
+            return Ok(());
+        }
+        let want = &self.inner.deps.cfg.console.listen;
+        let std = match std::net::TcpListener::bind(want) {
+            Ok(l) => l,
+            // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                let host = want.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
+                let l = std::net::TcpListener::bind(format!("{host}:0")).with_context(|| format!("控制台监听不了 {want}，换空端口也不行"))?;
+                eprintln!("[console] {want} 被占着，改用 {}", l.local_addr()?);
+                l
+            }
+            Err(e) => return Err(e).with_context(|| format!("控制台监听不了 {want}")),
+        };
+        std.set_nonblocking(true)?;
+        let addr = std.local_addr()?.to_string();
+        let _rt = self.rt.enter();
+        let listener = TcpListener::from_std(std)?;
+        let (stop, stopped) = tokio::sync::watch::channel(());
+        let inner = self.inner.clone();
+        let accept = self.rt.spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    continue;
+                };
+                let inner = inner.clone();
+                let mut stopped = stopped.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = serve(inner, sock) => {}
+                        _ = stopped.changed() => {}
+                    }
+                });
+            }
+        });
+        eprintln!("[console] 在 {addr} 上监听");
+        *run = Some(Running { addr, accept, _stop: stop });
+        Ok(())
     }
 }
 
@@ -275,26 +388,27 @@ fn check_code(code: &str) -> Result<(), &'static str> {
     }
 }
 
-/// 四位配对口令。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
-pub fn random_code() -> String {
-    // 四位数，别是 0000。取自 /dev/urandom，没有就拿时间凑。
-    // 只读两个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
+/// 六位配对口令（ADR 0080 第 2 条）。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
+pub fn random_code() -> Result<String> {
+    // 六位数，第一位不是 0。取自 /dev/urandom。读不到就报错，不拿时间凑：时间凑的能猜（ADR 0080 第 2 条）。
+    // 只读四个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
     use std::io::Read;
-    let mut b = [0u8; 2];
-    let n = match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
-        Ok(()) => u16::from_le_bytes(b) as u32,
-        Err(_) => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(1234),
-    };
-    format!("{:04}", 1000 + n % 9000)
+    let mut b = [0u8; 4];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("读不了 /dev/urandom，没法随机出口令")?;
+    Ok(format!("{:06}", 100_000 + u32::from_le_bytes(b) % 900_000))
+}
+
+/// 比口令：花的时间和哪一位不对无关（ADR 0080 第 3 条）。长度不一样直接不对：长度不是秘密。
+fn same_code(given: &str, code: &str) -> bool {
+    given.len() == code.len() && given.bytes().zip(code.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
 // ---- 路由 ----
 
 async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()> {
-    let req = match http::read_request(&mut sock, |head| authorized(&inner, head)).await? {
+    // 口令猜错按来源的地址记（ADR 0080 第 3 条）。拿不到地址的连接不接。
+    let ip = sock.peer_addr()?.ip();
+    let req = match http::read_request(&mut sock, |head| authorized(&inner, head, ip)).await? {
         Some(r) => r,
         None => return Ok(()),
     };
@@ -312,15 +426,15 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
     if req.method == "POST" && path == "/api/login" {
         let body: Value = req.json().unwrap_or(Value::Null);
         let code = body["code"].as_str().unwrap_or("").trim();
-        if inner.lock.lock().unwrap().locked(Instant::now()) {
+        if inner.lock.lock().unwrap().locked(ip, Instant::now()) {
             return Response::json(json!({"ok":false,"error":"错太多次了，一分钟后再试"}))
                 .status(429)
                 .write(&mut sock)
                 .await;
         }
-        let right = code == *inner.code.lock().unwrap();
+        let right = same_code(code, &inner.code.lock().unwrap());
         return if right {
-            inner.lock.lock().unwrap().ok();
+            inner.lock.lock().unwrap().ok(ip);
             Response::json(json!({"ok":true}))
                 .header(
                     "Set-Cookie",
@@ -329,14 +443,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await
         } else {
-            inner.lock.lock().unwrap().fail(Instant::now());
+            inner.lock.lock().unwrap().fail(ip, Instant::now());
             Response::json(json!({"ok":false,"error":"口令不对"}))
                 .status(401)
                 .write(&mut sock)
                 .await
         };
     }
-    if !authorized(&inner, &req) {
+    if !authorized(&inner, &req, ip) {
         return Response::json(json!({"error":"要先配对"}))
             .status(401)
             .write(&mut sock)
@@ -838,7 +952,9 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             }
             // 升级不念：进度和结果都在屏上的升级页，控制台也回了。念出来没用（2026-10-27 dragon）。
-            let r = match ota::upgrade(&url, &inner.deps.bus).await {
+            // 只装比这台新的；镜像没写版本的不装（ADR 0080 第 5 条）。开发者模式下开发的人要退回旧版，什么版本都装。
+            let mine = own_version(&inner.deps.cfg);
+            let r = match ota::upgrade(&url, &inner.deps.bus, mine, qcore::dev_mode()).await {
                 Ok(m) => {
                     // 屏上的升级页靠它换成「写好了」：以前只念不发，屏一直停在「正在升级 · 别断电」（2026-10-26 板子上）。
                     inner.deps.bus.emit(Event::Notice {
@@ -1027,10 +1143,11 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
     push_app_with(deps, bytes, false).await
 }
 
-/// `compile`：本机码由设备从 `.wasm` 编，包里的 `.cwasm` 不用。
-async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u16, Value) {
+/// `cloud`：云上编出来的包。只差在日志里怎么说：本机码都由设备从 `.wasm` 编。
+async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
-    let staged = if compile { qcore::apps::stage_tgz_unbuilt(&dirs, bytes) } else { qcore::apps::stage_tgz(&dirs, bytes) };
+    // 包里的 .cwasm 暂存时就删了：两条路都由设备从 .wasm 编（ADR 0034 第 9 条）。
+    let staged = qcore::apps::stage_tgz(&dirs, bytes);
     let s = match staged {
         Ok(s) => s,
         Err(e) => return (400, json!({"error": format!("{e:#}")})),
@@ -1040,13 +1157,15 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u1
         qcore::apps::discard(&dirs, &s.id);
         return (400, json!({"error": "推的只能是不要权限的整屏 app。别的在控制台「装 app」里装"}));
     }
-    if compile {
+    // 先编好再问人：.wasm 坏了当场说。
+    {
         let dir = std::path::PathBuf::from(&s.path);
         let built = async {
             let m = qcore::config::AppManifest::load(&dir).context("包里的清单读不了")?;
-            let cwasm = dir.join(&m.app.command);
-            let _ = std::fs::remove_file(&cwasm);
-            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")?
+            let spec = qcore::apps::installed_process(&m, &dir)?;
+            let src = spec.wasm_source().context("包里没有 .wasm")?;
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("编的线程没了")?
         };
         if let Err(e) = built.await {
             qcore::apps::discard(&dirs, &s.id);
@@ -1084,7 +1203,7 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u1
     if let Some(open) = deps.full.clone() {
         open(&name);
     }
-    eprintln!("[console] {} {name}（{} 字节），{}", if compile { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
+    eprintln!("[console] {} {name}（{} 字节），{}", if cloud { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
     (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
 }
 
@@ -1184,7 +1303,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn authorized(inner: &Inner, req: &Request) -> bool {
+fn authorized(inner: &Inner, req: &Request, ip: std::net::IpAddr) -> bool {
     // MCP 的客户端多半只会带 Authorization：`Bearer <口令>` 也认。
     let given = req
         .header("x-qing-code")
@@ -1199,16 +1318,21 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
     let Some(given) = given else { return false };
     let mut lock = inner.lock.lock().unwrap();
     let now = Instant::now();
-    if lock.locked(now) {
+    if lock.locked(ip, now) {
         return false;
     }
-    if given == *inner.code.lock().unwrap() {
-        lock.ok();
+    if same_code(&given, &inner.code.lock().unwrap()) {
+        lock.ok(ip);
         true
     } else {
-        lock.fail(now);
+        lock.fail(ip, now);
         false
     }
+}
+
+/// 这台现在是哪一版：镜像的 `[update] version`。没写是 `None`：QingOS 自己的版本号（Cargo.toml）不随包变，不能拿来比。
+fn own_version(cfg: &Config) -> Option<&str> {
+    Some(cfg.update.version.trim()).filter(|v| !v.is_empty())
 }
 
 /// 设备现在的语言：屏上设置里改过的（存在 store）盖过 qing.toml。屏上一改，控制台下次取状态就跟着变。
@@ -1686,20 +1810,167 @@ mod tests {
         assert_eq!(cfg.console.code, "4821");
     }
 
-    #[test]
-    fn five_wrong_codes_lock_for_a_minute() {
-        let t0 = Instant::now();
-        let mut l = Lockout::default();
-        for _ in 0..4 {
-            l.fail(t0);
+    fn deps(default_on: bool, store: Arc<Store>) -> Deps {
+        let mut cfg = Config::default();
+        cfg.console.listen = "127.0.0.1:0".into();
+        cfg.console.default_on = default_on;
+        let bus = Bus::new();
+        let model: Arc<dyn qcore::model::Model> = Arc::new(qcore::model::mock::MockModel);
+        Deps {
+            model: ModelService::new(&cfg, model, None),
+            apps: qmcp::Apps::new(qcore::Registry::new(), Arc::new(std::sync::RwLock::new(Vec::new())), bus.clone()),
+            cfg,
+            bus,
+            keys: None,
+            store,
+            procs: Vec::new(),
+            bridge: None,
+            specs: Vec::new(),
+            sense: None,
+            screen: None,
+            touch: None,
+            type_text: None,
+            full: None,
+            lid: None,
+            battery: None,
+            nearby_peer: None,
+            ask_install: None,
+            qdb_tools: Vec::new(),
         }
-        assert!(!l.locked(t0));
-        l.fail(t0);
-        assert!(l.locked(t0 + Duration::from_secs(30)));
-        assert!(!l.locked(t0 + LOCK_WINDOW));
-        l.fail(t0 + LOCK_WINDOW);
-        l.ok();
-        assert!(!l.locked(t0 + LOCK_WINDOW));
+    }
+
+    /// 发一个请求，回状态码。连不上是 None。
+    async fn status(addr: &str, req: &str) -> Option<u16> {
+        use tokio::io::AsyncReadExt;
+        let mut s = tokio::net::TcpStream::connect(addr).await.ok()?;
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.ok()?;
+        String::from_utf8_lossy(&out).split_whitespace().nth(1)?.parse().ok()
+    }
+
+    #[tokio::test]
+    async fn console_off_by_default_does_not_listen_until_switched_on_and_stays_as_saved() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let c = Console::start(deps(false, store.clone())).await.unwrap();
+        assert!(!c.is_on() && c.addr().is_none(), "default_on = false：开机不监听");
+        assert_eq!(c.code.len(), 6);
+
+        c.set_on(true).unwrap();
+        let addr = c.addr().expect("开了就监听");
+        assert_eq!(status(&addr, "GET / HTTP/1.1\r\n\r\n").await, Some(200));
+        let auth = format!("GET /api/state HTTP/1.1\r\nX-Qing-Code: {}\r\n\r\n", c.code);
+        assert_eq!(status(&addr, &auth).await, Some(200));
+        assert_eq!(store.setting(qcore::config::SETTING_CONSOLE).unwrap().as_deref(), Some("on"));
+
+        c.set_on(false).unwrap();
+        assert!(c.addr().is_none());
+        tokio::task::yield_now().await;
+        assert_eq!(status(&addr, "GET / HTTP/1.1\r\n\r\n").await, None, "关了：端口不再接");
+        assert_eq!(store.setting(qcore::config::SETTING_CONSOLE).unwrap().as_deref(), Some("off"));
+
+        // 重启：存着的开关盖过配置。
+        let again = Console::start(deps(true, store.clone())).await.unwrap();
+        assert!(!again.is_on(), "人关过：配置写默认开也不开");
+        store.set_switch(qcore::config::SETTING_CONSOLE, true).unwrap();
+        let third = Console::start(deps(false, store)).await.unwrap();
+        assert!(third.is_on(), "人开过：配置写默认关也开");
+    }
+
+    #[tokio::test]
+    async fn wrong_codes_lock_only_the_guessing_address() {
+        let c = Console::start(deps(true, Arc::new(Store::in_memory().unwrap()))).await.unwrap();
+        let addr = c.addr().unwrap();
+        for _ in 0..5 {
+            assert_eq!(status(&addr, "GET /api/state HTTP/1.1\r\nX-Qing-Code: 000000\r\n\r\n").await, Some(401));
+        }
+        let right = format!("GET /api/state HTTP/1.1\r\nX-Qing-Code: {}\r\n\r\n", c.code);
+        assert_eq!(status(&addr, &right).await, Some(401), "这个地址锁着：对的口令也不认");
+        // 人自己的地址不跟着锁。
+        let owner: std::net::IpAddr = "192.168.1.23".parse().unwrap();
+        assert!(!c.inner.lock.lock().unwrap().locked(owner, Instant::now()));
+    }
+
+    #[test]
+    fn five_wrong_codes_lock_that_address_for_a_minute() {
+        let t0 = Instant::now();
+        let (bad, owner): (std::net::IpAddr, std::net::IpAddr) = ("192.168.1.66".parse().unwrap(), "192.168.1.23".parse().unwrap());
+        let mut l = Lockouts::default();
+        for _ in 0..4 {
+            l.fail(bad, t0);
+        }
+        assert!(!l.locked(bad, t0));
+        l.fail(bad, t0);
+        assert!(l.locked(bad, t0 + Duration::from_secs(30)));
+        assert!(!l.locked(owner, t0 + Duration::from_secs(30)), "别的地址不跟着锁：人照样进得来");
+        assert!(!l.locked(bad, t0 + LOCK_WINDOW));
+        l.fail(bad, t0 + LOCK_WINDOW);
+        l.ok(bad);
+        assert!(!l.locked(bad, t0 + LOCK_WINDOW));
+    }
+
+    #[test]
+    fn ipv6_addresses_in_one_prefix_share_a_lock() {
+        let t0 = Instant::now();
+        let mut l = Lockouts::default();
+        for i in 0..5 {
+            l.fail(format!("2001:db8:1:2::{i:x}").parse().unwrap(), t0);
+        }
+        assert!(l.locked("2001:db8:1:2::ffff".parse().unwrap(), t0), "换后 64 位不算新地址");
+        assert!(!l.locked("2001:db8:1:3::1".parse().unwrap(), t0));
+        // IPv4 映射成 IPv6 的地址和原来的 IPv4 是同一个。
+        for _ in 0..5 {
+            l.fail("10.0.0.9".parse().unwrap(), t0);
+        }
+        assert!(l.locked("::ffff:10.0.0.9".parse().unwrap(), t0));
+    }
+
+    /// 账满了：新地址挤掉最早记下、没锁着的那条，能试；记着的锁照旧。都锁着时新地址才不让试，过期了又能试。
+    #[test]
+    fn full_book_drops_the_oldest_unlocked_address() {
+        let t0 = Instant::now();
+        let ip = |i: usize| -> std::net::IpAddr { std::net::Ipv4Addr::from(0x0a00_0000 + i as u32).into() };
+        let mut l = Lockouts::default();
+        for _ in 0..LOCK_AFTER {
+            l.fail(ip(0), t0);
+        }
+        for i in 1..LOCK_ADDRS {
+            l.fail(ip(i), t0 + Duration::from_millis(i as u64));
+        }
+        let me: std::net::IpAddr = "172.16.0.1".parse().unwrap();
+        assert!(!l.locked(me, t0 + Duration::from_secs(1)), "账满了，设备的人从自己的地址来照样能试");
+        l.fail(me, t0 + Duration::from_secs(1));
+        assert_eq!(l.by.len(), LOCK_ADDRS, "挤掉了一条，账没变大");
+        assert!(l.by.contains_key(&ip(0)), "锁着的那条不挤");
+        assert!(!l.by.contains_key(&ip(1)), "挤掉的是最早记下、没锁着的");
+        assert!(l.locked(ip(0), t0 + Duration::from_secs(1)), "锁着的照旧锁着");
+
+        let mut l = Lockouts::default();
+        for i in 0..LOCK_ADDRS {
+            for _ in 0..LOCK_AFTER {
+                l.fail(ip(i), t0);
+            }
+        }
+        assert!(l.locked(me, t0), "都锁着：新地址不让试");
+        assert!(!l.locked(me, t0 + LOCK_WINDOW), "过期了清掉，新地址能试");
+    }
+
+    #[test]
+    fn random_code_is_six_digits() {
+        for _ in 0..200 {
+            let c = random_code().unwrap();
+            assert_eq!(c.len(), 6, "{c}");
+            assert!(c.bytes().all(|b| b.is_ascii_digit()) && !c.starts_with('0'), "{c}");
+        }
+    }
+
+    #[test]
+    fn codes_compare_by_every_digit() {
+        assert!(same_code("123456", "123456"));
+        assert!(!same_code("123450", "123456"));
+        assert!(!same_code("023456", "123456"));
+        assert!(!same_code("12345", "123456"));
+        assert!(!same_code("", "123456"));
     }
 
     /// 传文件时名字在查询串里，中文是 %XX（ADR 0061）。

@@ -246,6 +246,19 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).collect())
     }
 
+    /// 开关类的设置：存着 `on` 是开、`off` 是关，没存过（或读不出）是 `default`。
+    pub fn switch(&self, key: &str, default: bool) -> bool {
+        match self.setting(key).ok().flatten().as_deref() {
+            Some("on") => true,
+            Some("off") => false,
+            _ => default,
+        }
+    }
+
+    pub fn set_switch(&self, key: &str, on: bool) -> Result<()> {
+        self.set_setting(key, if on { "on" } else { "off" })
+    }
+
     pub fn setting(&self, key: &str) -> Result<Option<String>> {
         let conn = self.conn.lock().unwrap();
         Ok(conn
@@ -514,6 +527,19 @@ fn pairs(s: &str) -> std::collections::HashSet<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn switches_keep_on_off_and_fall_back_to_the_default() {
+        let s = Store::in_memory().unwrap();
+        assert!(s.switch("console.on", true));
+        assert!(!s.switch("console.on", false));
+        s.set_switch("console.on", false).unwrap();
+        assert!(!s.switch("console.on", true));
+        s.set_switch("console.on", true).unwrap();
+        assert!(s.switch("console.on", false));
+        s.set_setting("console.on", "maybe").unwrap();
+        assert!(s.switch("console.on", true), "认不出的值照默认");
+    }
 
     /// 真删（ADR 0075）：忘掉的留 30 天，带日期的过期 30 天。还在用的不动。
     #[test]

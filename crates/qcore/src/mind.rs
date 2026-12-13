@@ -9,6 +9,7 @@
 
 mod hooks;
 mod ops;
+pub use ops::CODE_SAID;
 mod prompt;
 mod show;
 mod turn;

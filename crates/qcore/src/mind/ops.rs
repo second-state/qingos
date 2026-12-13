@@ -73,6 +73,9 @@ pub(super) async fn run(op: Op, m: &Mind, ask: &mut Ask, rx: &mut Receiver<Event
     }
 }
 
+/// 念控制台口令的那句话的开头。日志里看到它开头的话就遮掉后面。
+pub const CODE_SAID: &str = "控制台的口令是";
+
 fn code(m: &Mind, ask: &Ask, rec: &mut Transcript) -> Next {
     if !ask.text.contains("口令") || m.cfg.console.code.is_empty() {
         return Next::Pass;
@@ -80,7 +83,9 @@ fn code(m: &Mind, ask: &Ask, rec: &mut Transcript) -> Next {
     const DIGITS: [&str; 10] = ["零", "一", "二", "三", "四", "五", "六", "七", "八", "九"];
     let digits: Vec<&str> =
         m.cfg.console.code.chars().filter_map(|c| c.to_digit(10)).map(|d| DIGITS[d as usize]).collect();
-    m.say(rec, format!("控制台的口令是{}。", digits.join(" ")));
+    // 口令不进日志（ADR 0080 第 4 条）：全文记录里只记念过，设备进程打印时也遮掉（看 CODE_SAID）。
+    rec.line(json!({ "type": "said", "text": format!("{CODE_SAID}……") }));
+    m.presence.say(format!("{CODE_SAID}{}。", digits.join(" ")));
     Next::Done
 }
 

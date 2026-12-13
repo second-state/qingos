@@ -104,9 +104,24 @@ sudo mount /dev/mmcblk0p69 /mnt && sudo cp qing-data-device.squashfs /mnt/qing-d
 `image/out/unoq/`），签好名，在电脑上开个 HTTP 服务，控制台「系统」里填地址点「升级」：
 
 ```sh
-scripts/ota-pack.sh                  # 拷到 image/out/unoq-ota，写 SHA256SUMS，用 ~/.config/qing/ota-signing.key 签
+scripts/ota-pack.sh                  # 拷到 image/out/unoq-ota，写 VERSION 和 SHA256SUMS，用 ~/.config/qing/ota-signing.key 签
 cd image/out/unoq-ota && python3 -m http.server 8000   # 然后控制台里填 http://<电脑的地址>:8000/
 ```
+
+**包要带版本**（2026-12-13，ADR 0080 第 5 条）：包目录里有 `VERSION`（一行版本号），`SHA256SUMS` 里列着它。
+`scripts/ota-pack.sh` 自己写；手写的包这样：
+
+```sh
+echo 1.2.0 > VERSION
+sha256sum Image initramfs.cpio.gz *.dtb VERSION > SHA256SUMS   # Mac 上是 shasum -a 256
+qing ota sign . ~/.config/qing/ota-signing.key                  # 清单里没有 VERSION 就不签
+```
+
+不在开发者模式下，设备只装比镜像的 `[update] version` 新的包；镜像没写版本（`desk` 就没写）的一律不装。
+所以 `desk` 上这样升级要先开开发者模式。
+
+**先打开控制台**：机型写了 `[console] default_on = false` 的，开机时控制台关着，端口不通。
+先在设置 → 系统里打开「控制台」，口令在那一行上。
 
 **升级包要签名**（2026-10-20）：设备只装镜像里带着的公钥（`image/ota-keys/*.pub`，装在 /etc/qing-ota）认的包。
 SHA256SUMS.sig 没有、对不上，就不装。私钥只在出包的电脑上：`cargo run -p qdevice -- ota keygen <私钥> image/ota-keys/<名字>.pub`

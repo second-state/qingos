@@ -28,7 +28,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-12-11）
+## 现在到哪了（2026-12-13）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -116,7 +116,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
 
 **在线升级**：机制写在 ADR 0060（两个槽、签名的发布清单、三次起不来退回、三种引导）。动升级以前读它，不用重读代码。
+系统包要带签过名的 `VERSION`，不在开发者模式下只装比镜像的 `[update] version` 新的；镜像没写版本的（`desk` 等）只在开发者模式下装（ADR 0080 第 5 条）。
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
+
+**家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。
+自动升级和 app 自动更新能关。卡上配 Wi‑Fi 去掉了。QEMU 里 `image/console-switch-test.sh` 验两个开关。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
 `unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。
@@ -126,6 +130,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 本机一起改 SDK 时，`../.cargo/config.toml` 的 patch 指到本地。这时 Cargo.lock 少了 git 来源，别提交它。
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
 - 私有仓库里钉的 app（`[[image.git]]`）在容器里取不了：`image/docker/build.sh` 先在本机用 `image/git-fetch.sh` 取。
+- 后装的包只用 `.wasm`（ADR 0034 第 9 条，12-13）：包里的 `.cwasm` 装的时候删掉，设备自己编。后装的 app 只读设备编的 `<app 目录>/.native/<名字>.cwasm`。验收脚本往状态盘的 apps/ 里直接放编好的 app：本机码放那里，再放 `.cwasm-scrubbed`，不然开机清掉。
 
 先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：集市地址和公钥写在产品配置里。`QING_MARKET_URL` 只给 QEMU 测试用，`image/market-test.sh` 验设备这头。

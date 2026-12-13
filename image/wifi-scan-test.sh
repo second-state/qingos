@@ -23,10 +23,12 @@ WASM=${PROBE_WASM:-target/wasm32-unknown-unknown/release/probe_test.wasm}
 [ -n "${PROBE_WASM:-}" ] || cargo build --release --quiet --target wasm32-unknown-unknown -p probe-test || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/probe/bin"
+mkdir -p "$STATE_DIR/apps/probe/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/probe-test/app.toml "$STATE_DIR/apps/probe/"
 cp "$OUT/qing-dev.squashfs" "$STATE_DIR/"   # shell 要它
-target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/bin/probe.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/.native/probe.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
@@ -69,7 +71,7 @@ print(json.dumps(evs[n-1] if len(evs)>=n else None, ensure_ascii=False))' "$1" "
 wait_event() { for _ in $(seq "$2"); do e=$(event wifi "$1"); [ "$e" != null ] && { echo "$e"; return 0; }; sleep 1; done; echo null; }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -a -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -a -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
 check "连上 qing-test（握手好了）" wait_for "握手好了" 120
 # 两块网卡在同一台机器上：回包的源地址是本机 wlan1 的，内核默认当异常丢掉。照 image/wifi-reconnect-test.sh 放开。

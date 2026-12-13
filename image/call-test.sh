@@ -25,12 +25,14 @@ echo "== 编 echo（wasm，再编成 arm64 的本机码），清单加 backgroun
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/echo/bin"
+mkdir -p "$STATE_DIR/apps/echo/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 { cat crates/full-echo/app.toml; echo 'background  = true'; } > "$STATE_DIR/apps/echo/app.toml"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/bin/echo.cwasm" aarch64-unknown-linux-musl || exit 1
-mkdir -p "$STATE_DIR/apps/block/bin"
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/.native/echo.cwasm" aarch64-unknown-linux-musl || exit 1
+mkdir -p "$STATE_DIR/apps/block/.native"
 cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/.native/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO"; mkfifo "$FIFO"
@@ -63,8 +65,8 @@ except OSError:
 PY
 }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "它在等你说话\|口令 [0-9]\{6\}" 150
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "echo 在后台收连接" wait_for "\[call\] echo 在后台收连接" 10
 check "没开到前台，端口就开着" wait_for "\[listen\] echo 7343 开了" 10
 api full '{"app":"block"}'; sleep 3

@@ -8,8 +8,9 @@
 - 调试串口接在 JCTL 上（11-02）：1.8 V 转接头，Mac 上是 `/dev/cu.usbmodem*`，115200。QingOS 的终端在上面，开发者模式下 `/sh` 进 shell。
   接法见 hardware.md「2026-11-02 调试串口」。Mac 上的 VibeBuddy 会抢这个口，用之前先退出它。
 - 装新版、看日志、重启也能走 Wi‑Fi：
-  - 日志：`QING_CODE=1234 scripts/board-log.sh [now|all|prev|days|YYYY-MM-DD|state] [词]`，只读。`prev` 是上次开机的，`days` 列出按天存的日志，`state` 是远程处理器、驱动、声卡、网卡的快照。
+  - 日志：`QING_CODE=123456 scripts/board-log.sh [now|all|prev|days|YYYY-MM-DD|state] [词]`，只读。`prev` 是上次开机的，`days` 列出按天存的日志，`state` 是远程处理器、驱动、声卡、网卡的快照。
   - 在线升级：`scripts/ota-pack.sh` 出包，Mac 上 `python3 -m http.server` 递出去，控制台 `/api/ota` 再 `/api/reboot`。
+    包要带 `VERSION`；`desk` 没写 `[update] version`，只在开发者模式下装得上（ADR 0080 第 5 条）。
 - 内核是主线 7.3 加 `patches/`（11-28 从 `qcom-7.2` 换的，ADR 0059）。**还没上板**：上板顺序和退回在 README.md「换到主线以后上板验」。板子上现在跑的还是 `qcom-7.2` 出的镜像。
 - 声音：载板的 Line out 能放，耳麦口录不到（先放着）。录音和摄像头用 M5 Atom，声卡按名字写 `qatom,0`。
 - 不可逆的确认：`[console] keys = true`，控制台网页的 A/B/C 算实体键。

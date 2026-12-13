@@ -26,9 +26,11 @@ WASM=${PROBE_WASM:-target/wasm32-unknown-unknown/release/probe_test.wasm}
 [ -n "${PROBE_WASM:-}" ] || cargo build --release --quiet --target wasm32-unknown-unknown -p probe-test || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/probe/bin"
+mkdir -p "$STATE_DIR/apps/probe/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/probe-test/app.toml "$STATE_DIR/apps/probe/"
-target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/bin/probe.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/.native/probe.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 echo "== Mac 上起假服务：TCP 给 banner 再回一遍收到的，UDP 原样回"
@@ -130,7 +132,7 @@ evs=[e for e in (f(json.load(sys.stdin)) or []) if e.get("tag")==sys.argv[1]]
 print(json.dumps(evs[-1] if evs else None))' "$1"; }
 
 check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
 G=10.0.2.2
 r=$(call "{\"tool\":\"probe.start\",\"args\":{\"ports\":[\"$G:$OPEN\",\"$G:$CLOSED\"],\"banner\":\"$G:$OPEN\",\"udp\":[\"$G:$UDP\"]}}")

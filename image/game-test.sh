@@ -27,9 +27,11 @@ echo "== 编 block（wasm，再编成 arm64 的本机码）"
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/block/bin"
+mkdir -p "$STATE_DIR/apps/block/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/.native/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO" "$MON" "$SAID"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
@@ -212,7 +214,7 @@ shot 4l-loaded
 read -r xl _ <<<"$(block_at 4l-loaded)"
 check "读档以后方块回到存档时的地方（${xs:-?} → ${xm:-?} → ${xl:-?}）" test "${xm:-0}" -gt "$(( ${xs:-0} + 50 ))" -a "$(( ${xl:-0} - ${xs:-0} ))" -le 10 -a "$(( ${xs:-0} - ${xl:-0} ))" -le 10
 # 合盖停，开盖接着（ADR 0030 第 22 条）。QEMU 没有盖子：开发者模式的控制台 /api/lid 替它报。
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 lid() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"closed\":$1}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/lid"; }
 # 屏上九成五以上的点三个通道都小于 8：黑了。
 is_dark() {
@@ -272,7 +274,7 @@ mon "sendkey x"; sleep 3
 shot 6-sample
 check "选第一款游戏开，换了一屏" differs 5-exit 6-sample
 # 没电前自动存（ADR 0030 第 20 条）。QEMU 没有电池：开发者模式的控制台 /api/battery 替它报。运行时十秒看一次电池。
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 battery() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"percent\":$1,\"charging\":$2}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/battery"; }
 battery 2 true; sleep 12
 ! clean | grep -q "电量低到关机线"; check "电量低但在充电，不关机" test $? -eq 0

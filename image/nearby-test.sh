@@ -71,8 +71,8 @@ shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(
 api() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "$2" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/$1"; }
 share() { curl -s -m 5 -o "$1" -w '%{http_code}' "http://127.0.0.1:$SHARE_PORT/nearby/$2"; }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "它在等你说话\|口令 [0-9]\{6\}" 150
+code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "手动加一台附近的掌机" api nearby "{\"addr\":\"10.0.2.2:$PEER_PORT\"}"
 
 echo "== 拿的这头"

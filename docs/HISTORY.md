@@ -2322,6 +2322,66 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
+## 2026-12-13 后装的包不再用包里的本机码
+
+- 起因：一位家长问掌机安不安全，我们审了代码。卡上的包、控制台从网址装的、开发机推的包，里面的 `.cwasm` 直接加载。
+  `.cwasm` 是本机码，wasm 的隔离管不住它。卡上的包开机自己装，不问人。所以换一张卡就能在运行时的进程里跑任意代码。
+  解包时照着符号链接拷文件，设备上别的文件能拷进 app 的目录（单元测试先证实了：拷进来的是那个文件的内容）。
+- 改（ADR 0034 第 9 条）：所有后装的路（卡、控制台、推送、集市、附近的掌机）都走 `qcore::apps::stage_tgz`。
+  暂存时删掉包里所有的 `.cwasm`；command 要是包里的 `.cwasm`，旁边有 `.wasm`，不然不装。包里只收普通文件和目录。
+  `stage_tgz_unbuilt` 删了：两种包现在一样处理。
+- 本机码在 `qmcp::Apps::start` 里编：没有就先在别的线程编好再起。开机时这些 app 放到后台一个一个编，不挡开机，屏上开它说「在准备」。
+- 升级以前装的：开机时把后装目录里的 `.cwasm` 删一次（`scrub_installed`，记号是 `.cwasm-scrubbed`）。
+  QEMU 的验收脚本往状态盘里直接放编好的 app，所以先放这个记号。
+- 量的数：Mac 上一个 540 KB 的游戏编 0.9 秒（用户态），最多 44 MB。H700 上照 ADR 0039 估计 5 到 10 秒一个。
+- 验：单元测试先证实两个洞，再修（`qcore::apps` 五条；`qmcp::wasm` 的 `a_packaged_cwasm_is_never_loaded`：包里放另一个模块编的本机码，不修时跑的是它）。
+  QEMU 里 `image/push-test.sh` 加了几项：包里的 `.cwasm` 换成 full-color 编的，卡上装、推送、从网址装都跑 block 的代码；带符号链接的、没有 `.wasm` 的三条路都不收。
+  `image/market-test.sh` 全过。`image/game-test.sh` 只有「往下翻」一项没过：系统页多了「重启或关机」一行（1e100a5），脚本按三下落到了重启上，和这次无关。
+- 没验：H700 真机上编一个游戏要几秒；开机时后台编的时候开游戏，屏上说「在准备」（QEMU 里编得快，没赶上）。
+- 往状态盘里直接放编好的 app 的验收脚本（八个）先放 `.cwasm-scrubbed`，不然开机删掉它们的本机码。
+
+
+## 2026-12-13 #308 审查后补：本机码放在包决定不了的地方
+
+- 审查找到一个能绕过的洞：`command = "bin/.cwasm"`。判断用 `ends_with(".cwasm")`，过了；删用 `extension()`，Rust 认为 `.cwasm` 没有扩展名，没删。
+  包里的本机码照样加载。另外 `bin/..cwasm` 照 `with_extension("wasm")` 算出来是 `bin/..`，指到目录上。
+- 改（ADR 0034 第 9 条）：
+  - 设备编的本机码放在 `<app 目录>/.native/<名字>.cwasm`（`qcore::apps::native_path`）。后装的 app 起的时候只认这里（`installed_process`），包里的本机码一个都不读。
+    暂存时删掉包里的 `.native` 目录。
+  - 删和判断用同一套规则：名字小写以 `.cwasm` 结尾的都删；command 要 `wasm_of` 认（扩展名正好是 `cwasm`，主干不空、不以点开头）。
+    算 `.wasm` 的路径只用 `wasm_of`。`compile` 改成给源和目标两个路径，`WasmApp::load` 多一个源的参数。
+  - `.wasm` 不超过 32 MB，包解开不超过 128 MB（解包时看包头上的大小）。
+  - 编之前记一次（`.native/<名字>.tries`）。编了两次没编出来就不再编，屏上开它时说要重新装。
+  - 以前装的进程 app 开机不起，屏上开它时说要卸掉。`scrub_installed` 清的时候也删 `.native`，给进程 app 记一句。
+- 八个往状态盘里直接放 app 的验收脚本：本机码改放 `.native/<名字>.cwasm`。
+- 验：单元测试加了 `bin/.cwasm`、`bin/..cwasm`、`bin/x.CwAsM`、包里的 `.native/`，暂存、起、`scrub_installed` 三处都覆盖；编了两次停、`.wasm` 太大两条。
+  `cargo test --workspace`、`./demo-day.sh` 全过。QEMU 里 `image/push-test.sh` 全过：卡上、推送、从网址装的包都带了 `.native/` 下的假本机码，跑的都是 block；`command = "bin/.cwasm"` 的包卡上和推送都不收。
+  `image/game-test.sh` 有两项没过：「往下翻」和「关机前替第一款游戏存了一份」。3d7e1dd 出的镜像一样没过，和这次无关（掌机机型不带 app，往上四下落到了「设置」上）。
+- 没验：真机上内存不够时编到一半被杀、下次开机不再编；屏上开一个起不来的 app 时的那句话（只在单元测试和代码里看过）。
+
+
+## 2026-12-13 家里网络上的安全（ADR 0080）
+
+- 起因：VibePlay 的一位客户问掌机在家里网络上安不安全。审代码找到八处，dragon 定了修法。
+- 控制台能关：设置 → 系统里有「控制台」开关，关了马上不监听，存在设置 `console.on`，重启后照它。
+  机型配置 `[console] default_on = false` 是开机就关着，人打开以前不监听。不写是开着，别的机型照旧。
+- 口令六位，开机随机。防猜的锁按来源的地址算：一个地址错了被锁，别的地址照常（IPv6 按前 64 位）。
+- 口令不进日志：`/run/qing.log`、按天的日志、`/api/syslog` 里都没有。只印在硬件串口上，调试线的串口只在开发者模式下印。屏上照样显示。念口令时全文记录里也不写数字。
+- `/api/ota`：系统包要带签过名的 `VERSION`（`scripts/ota-pack.sh` 写）。不在开发者模式下只装比这台新的版本。
+- 自动升级（设置 `update.auto`）、app 自动更新（`market.auto`）能关，默认开。关了自动升级，后台不查，紧急修复也只在人点「检查」后显示，不自己装。
+- 登录页 Wi‑Fi 的检测先连 `connectivitycheck.gstatic.com`，连不上再连 `www.google.cn`。
+- 去掉卡上配 Wi‑Fi（第 8 条）：卡上的明文口令拔卡就能读。删了 `[card] wifi`、读文件的代码、`image/card-wifi-test.sh`。老配置里的 `wifi = ...` 不报错，不起作用。
+- 坑：开机时串口的缓冲常是满的，不阻塞地写口令会丢。改成另开线程，写不进去等一会儿再写。
+- 验：x86 的 `image/smoke.sh` 过 84 项，旧版本的包被拒。失败的一项是以前就有的 `[family] tick 1`。
+- 审查后改的（同一天）：
+  - 镜像没写 `[update] version` 的，`/api/ota` 不在开发者模式下不装：拿 `Cargo.toml` 的版本比，旧包标高一点就能装上。参考机型 `qemu` 写了 `version = "1.0.0"`。
+  - 锁的账满了挤掉最早的、没锁着的地址：以前满了谁都进不去。比口令用定长时间。读不到 `/dev/urandom` 就不起控制台。
+  - 关着自动升级时每 10 分钟看一次开关。`qing ota sign` 不签没有 `VERSION` 的包。集市那行关着自动更新时叫人点「更新」。
+  - 屏的「要不要重画」以前不比控制台、两个开关：只有它们变了不重画。补上了。
+  - `image/market-test.sh` 加了一段：关了 app 自动更新，新版不自己装，停用单照样管用。17 项都过。
+  - 重跑：`image/console-switch-test.sh` 14 项、x86 的 `image/smoke.sh` 84 项（旧包拒的是「不比这台的 1.0.0 新」）、`./demo-day.sh` 都过。
+
+
 ## 2026-12-13 整屏 app 能知道自己在不在前台
 
 - 起因：VibeBuddy 只在配对页显示在屏上时接受配对（vibebuddy PR #317）。系统不告诉 app 在不在前台，它只能用帧率猜，要等 2 秒。

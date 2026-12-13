@@ -93,7 +93,10 @@ async fn refresh(m: &Market, h: &MarketHandle) {
     }
     show(m, h);
     covers(m, h).await;
-    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。
+    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。人在设置里关了就不装，在集市里点「更新」才装（ADR 0080 第 6 条）。
+    if !h.auto_market() {
+        return;
+    }
     if let Some(list) = m.disk.list() {
         for (name, u) in m.updates(&list) {
             if let Update::Auto(_) = u {

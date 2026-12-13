@@ -558,11 +558,16 @@ if [ -z "${ARCH:-}" ] || [ "${ARCH:-}" = x86_64 ]; then
   mcopy -i "$ESP" "$OUT/vmlinuz" ::/qing/a/Image
   mcopy -i "$ESP" "$OUT/initramfs.cpio.gz" ::/qing/a/initramfs.cpio.gz
   rm -f "$OUT/loader.conf" "$OUT/qing-a+2-1.conf"
-  mkdir -p "$OUT/ota"
-  cp "$OUT/vmlinuz" "$OUT/ota/Image"; cp "$OUT/initramfs.cpio.gz" "$OUT/ota/"
-  ( cd "$OUT/ota" && sha256sum Image initramfs.cpio.gz > SHA256SUMS )
-  # 签名：和 `qing ota sign` 出的一样（Ed25519，base64）。
-  openssl pkeyutl -sign -inkey image/out/ota-test.pem -rawin -in "$OUT/ota/SHA256SUMS" | base64 -w0 > "$OUT/ota/SHA256SUMS.sig"
+  # 两个包：ota 是比镜像新的版本，要装上；ota-old 是旧版本，设备不在开发者模式下不装（ADR 0080 第 5 条）。
+  for pkg in ota:99.0.0 ota-old:0.0.1; do
+    dir=$OUT/${pkg%%:*}
+    mkdir -p "$dir"
+    cp "$OUT/vmlinuz" "$dir/Image"; cp "$OUT/initramfs.cpio.gz" "$dir/"
+    echo "${pkg#*:}" > "$dir/VERSION"
+    ( cd "$dir" && sha256sum Image initramfs.cpio.gz VERSION > SHA256SUMS )
+    # 签名：和 `qing ota sign` 出的一样（Ed25519，base64）。
+    openssl pkeyutl -sign -inkey image/out/ota-test.pem -rawin -in "$dir/SHA256SUMS" | base64 -w0 > "$dir/SHA256SUMS.sig"
+  done
 fi
 
 echo "== 产物"

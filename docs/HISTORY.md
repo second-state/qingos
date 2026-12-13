@@ -2321,3 +2321,14 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验收脚本：版面家上点那一行；先等控制台打出口令（riscv64 上外网的检测先说完，以前会取不到口令）；
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
+
+## 2026-12-13 整屏 app 能知道自己在不在前台
+
+- 起因：VibeBuddy 只在配对页显示在屏上时接受配对（vibebuddy PR #317）。系统不告诉 app 在不在前台，它只能用帧率猜，要等 2 秒。
+- 改（ADR 0080）：前台是「画面在屏上、按键交给它」。菜单层、叫人的层、问话、合盖都算不在前台。
+  qingos-sdk 加导入函数 `front`（`qapp::full::front()`）和事件 `{kind: "front", on}`（`qapp::Event::Front`）。状态在 `qfull::full::Full` 里，Player 一直在前台。
+  运行时起实例前设成不在前台，屏调 `FullApp::pause` 时一起设（qdevice 的 `FullScreen`），变了由 `WasmApp::set_front` 发事件。
+- SDK 在 second-state/qingos-sdk 的 `front-event` 分支。Cargo.lock 先钉在那个分支的提交（8281f31），SDK 合并后跟到 main。
+- 验：qingos-sdk 的单元测试；qmcp 的 `front_is_read_at_start_and_sent_on_change`；QEMU 里 `image/front-test.sh`
+  （起来问到 0，打开、菜单层、合盖、开盖、换到 block，问到的和事件 `s0 1 0 1 0 1 0` 都对）。`image/call-test.sh` 重跑过。
+- 没验：真机；叫人的层、会话条盖上来时的事件（和菜单层走同一处，没单独跑）。

@@ -1637,6 +1637,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// 后装的包（卡上的、控制台装的、推来的）带着 `.cwasm`：暂存时删掉，装上以后跑的是设备从 `.wasm` 编的（ADR 0034 第 9 条）。
+    /// 包里的 `.cwasm` 是另一个模块编的真本机码（回 2）。跑的要是它，就绕过了 wasm 的隔离。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn a_packaged_cwasm_is_never_loaded() {
+        let root = std::env::temp_dir().join(format!("qing-pkg-cwasm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let src = root.join("src/t");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"t\"\nversion = \"0.1.0\"\ncommand = \"bin/t.cwasm\"\nscreen = \"full\"\n").unwrap();
+        std::fs::write(src.join("bin/t.wasm"), spin_wasm()).unwrap();
+        let other: Vec<u8> = {
+            let mut w = spin_wasm();
+            let at = w.windows(11).position(|x| x == b"\"result\":1}").unwrap() + 9;
+            w[at] = b'2';
+            w
+        };
+        std::fs::write(src.join("bin/t.cwasm"), engine().unwrap().precompile_module(&other).unwrap()).unwrap();
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let st = qcore::apps::stage_tgz(&dirs, &qcore::apps::pack(&src).unwrap()).unwrap();
+        let it = qcore::apps::commit(&dirs, &st.id).unwrap();
+        let cwasm = std::path::Path::new(&it.dir).join("bin/t.cwasm");
+        assert!(!cwasm.exists(), "包里的本机码暂存时就删了");
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "跑的是设备从 .wasm 编的");
+        assert!(cwasm.is_file(), "编好的存在清单写的地方，下次直接用");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// .wasm 坏了：编不了，报错，原来的 .cwasm 不动。
     #[cfg(feature = "device-compile")]
     #[test]

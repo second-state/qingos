@@ -26,6 +26,8 @@ cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo -p fu
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/echo/bin"
+# 这里编的本机码当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 { cat crates/full-echo/app.toml; echo 'background  = true'; } > "$STATE_DIR/apps/echo/app.toml"
 target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/bin/echo.cwasm" aarch64-unknown-linux-musl || exit 1
 mkdir -p "$STATE_DIR/apps/block/bin"

@@ -180,7 +180,7 @@ impl Market {
         if got != e.sha256.to_lowercase() {
             bail!("包的 sha256 对不上列表：不装");
         }
-        let staged = qcore::apps::stage_tgz_unbuilt(&self.dirs, &bytes)?;
+        let staged = qcore::apps::stage_tgz(&self.dirs, &bytes)?;
         let id = staged.id.clone();
         let r = self.check_and_build(&e, Path::new(&staged.path), step).await;
         if let Err(err) = r {

@@ -1421,6 +1421,7 @@ pub(crate) fn open_full(v: &mut View, name: &str) {
             v.focus = v.resume_ask.then_some(0);
             v.menu_note.clear();
         }
+        None if qcore::apps::preparing(name) => v.note = pick(format!("{name} 在准备，过几秒再开"), format!("{name} is getting ready. Try again in a few seconds.")),
         None => v.note = pick(format!("{name} 没在跑，或者不是整屏的 app"), format!("{name} is not running, or is not a full-screen app")),
     }
 }

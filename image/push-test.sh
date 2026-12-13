@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
-# 参考机型 handheld 在 QEMU 里装 app 的两条路（ADR 0034）：
+# 参考机型 handheld 在 QEMU 里装 app 的三条路（ADR 0034）：
 #   插着的卡：卡上 games 目录里的 .qpk 开机时装上，不问（机型也认「游戏」目录，qcore 的单元测试验）；
 #   开发机推：开发者模式下 POST /api/apps/push。同名的直接换、换完打开；新的屏上问一句，按 A 才装；
-#   要权限的包推不进来。
-# 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.cwasm 的 tar.gz。
+#   要权限的包推不进来；
+#   控制台从网址装：POST /api/apps/stage 再 /api/apps/install。
+# 包里带的 .cwasm 不用，设备从 .wasm 编（ADR 0034 第 9 条）：包里的 .cwasm 是 full-color 编的，跑的要是 block 的画面。
+# 带符号链接的、没有 .wasm 的包装不上。
+# 包用 crates/full-block 编：和 vibeplay pack 出的一样，是 app.toml 加 bin/<名字>.wasm、bin/<名字>.cwasm 的 tar.gz。
 #
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
 #   image/push-test.sh                                               # 约两分钟
@@ -24,31 +27,40 @@ PORT=18080
 WORK=$(mktemp -d)
 
 echo "== 编 block，打三个包：卡上的 block、新的 block-two、要联网的 block-net"
-cargo build --release --quiet --target wasm32-unknown-unknown -p full-block || exit 1
+cargo build --release --quiet --target wasm32-unknown-unknown -p full-block -p full-color || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 pkg() {  # pkg <名字> <标题> [清单多加的一行]：打成 $WORK/<名字>.qpk
   local d=$WORK/$1
   mkdir -p "$d/bin"
   sed -e "s/^name *=.*/name = \"$1\"/" -e "s/^title *=.*/title = \"$2\"/" -e "s#^command *=.*#command = \"bin/$1.cwasm\"#" crates/full-block/app.toml > "$d/app.toml"
   [ -n "${3:-}" ] && echo "$3" >> "$d/app.toml"
-  target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$d/bin/$1.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
+  cp target/wasm32-unknown-unknown/release/full_block.wasm "$d/bin/$1.wasm"
+  # 包里的本机码是另一个 app（full-color）编的：设备要是用了它，屏上就不是 block 的画面。
+  target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_color.wasm "$d/bin/$1.cwasm" aarch64-unknown-linux-musl >/dev/null || exit 1
   tar czf "$WORK/$1.qpk" -C "$d" app.toml bin
 }
 pkg block 方块
 pkg block-two 方块二
 pkg block-net 联网方块 "network = true"
+pkg block-url 网址方块
+pkg bare 没有wasm && rm "$WORK/bare/bin/bare.wasm" && tar czf "$WORK/bare.qpk" -C "$WORK/bare" app.toml bin
+# 带一个符号链接，指到设备上的配置：解包时拒绝。
+pkg peek 偷看 && ln -s /etc/qing.toml "$WORK/peek/cover.png" && tar czf "$WORK/peek.qpk" -C "$WORK/peek" app.toml bin cover.png
 
 echo "== 卡：FAT，games 目录里放 block.qpk，旁边一个不相干的文件"
 rm -f "$CARD"; truncate -s 32M "$CARD"; mformat -i "$CARD" -F :: || exit 1
-mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
+mmd -i "$CARD" ::games && mcopy -i "$CARD" "$WORK/block.qpk" "$WORK/bare.qpk" "$WORK/peek.qpk" ::games/ && echo x > "$WORK/notes.txt" && mcopy -i "$CARD" "$WORK/notes.txt" ::games/ || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state "$STATE"
 
 rm -f "$FIFO" "$MON"; mkfifo "$FIFO"; mkdir -p "$SHOTS"
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
 wait_for() { for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done; return 1; }
+# 控制台从网址装：宿主机上起一个文件服务，虚拟机里是 10.0.2.2。
+WEB=18090
+python3 -I -m http.server "$WEB" --bind 127.0.0.1 --directory "$WORK" >/dev/null 2>&1 & H=$!
 ( QING_DEV=1 QING_CARD=$CARD QING_TOUCH=0 QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_CONSOLE_PORT=$PORT ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-trap 'kill $Q 2>/dev/null; exec 3>&-; rm -rf "$FIFO" "$STATE" "$CARD" "$WORK"' EXIT
+trap 'kill $Q $H 2>/dev/null; exec 3>&-; rm -rf "$FIFO" "$STATE" "$CARD" "$WORK"' EXIT
 fail=
 check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  FAIL $what"; fail=1; fi; }
 mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
@@ -58,6 +70,9 @@ check "开机" wait_for "它在等你说话" 150
 check "卡挂上了（只读）" wait_for "卡 /dev/.* 挂到 /run/card（只读）" 1
 check "卡上的 block.qpk 装上了" wait_for "卡上的 block.qpk：装好了 方块" 1
 ! clean | grep -q "notes.txt"; check "卡上别的文件不管" test $? -eq 0
+check "卡上带符号链接的不装" wait_for "卡上的 peek.qpk：包里有符号链接" 1
+check "卡上没有 .wasm 的不装" wait_for "卡上的 bare.qpk：包里没有 bin/bare.wasm" 1
+check "卡上的 block 在后台从 .wasm 编了本机码" wait_for "block 从 .wasm 编了本机码" 120
 CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
 api() { curl -s -m 90 -H "x-qing-code: $CODE" "$@"; }
@@ -82,6 +97,19 @@ check "换完打开了：屏上是 block 的画面" test $? -eq 0
 
 r=$(api -X POST --data-binary @"$WORK/block-net.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
 check "要联网的推不进来（${r}）" grep -q "不要权限的整屏 app.* 400$" <<<"$r"
+r=$(api -X POST --data-binary @"$WORK/bare.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+check "没有 .wasm 的推不进来（${r}）" grep -q "包里没有 bin/bare.wasm.* 400$" <<<"$r"
+r=$(api -X POST --data-binary @"$WORK/peek.qpk" -w ' %{http_code}' "http://127.0.0.1:$PORT/api/apps/push")
+check "带符号链接的推不进来（${r}）" grep -q "符号链接.* 400$" <<<"$r"
+
+r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/block-url.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
+check "从网址暂存 block-url（${r:0:80}）" grep -q '"ok":true' <<<"$r"
+STAGE=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("stage",""))' "$r")
+r=$(api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install")
+check "人点头了，装上、起来了（${r:0:80}）" grep -q '"ok":true' <<<"$r"
+check "从网址装的从 .wasm 编了本机码" wait_for "block-url 从 .wasm 编了本机码" 1
+r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/peek.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
+check "从网址装带符号链接的不收（${r:0:80}）" grep -q '符号链接.*"ok":false' <<<"$r"
 
 # 新的：屏上问一句。请求等着，按 A（QEMU 里是 X 键）才回。
 api -X POST --data-binary @"$WORK/block-two.qpk" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/two.json" & P=$!
@@ -103,4 +131,4 @@ check "两个都在跑（${r}）" grep -q '"block-two"' <<<"$r"
 
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }
 printf '/quit\n' >&3; sleep 2
-if [ -z "$fail" ]; then echo "== 卡上装、开发机推都走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi
+if [ -z "$fail" ]; then echo "== 卡上装、开发机推、从网址装都走通了（截图在 ${SHOTS}）"; else echo "== 有一项没过，看 $LOG 和 $SHOTS"; exit 1; fi

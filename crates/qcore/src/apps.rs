@@ -134,6 +134,24 @@ pub fn probe_off(app: &str) -> bool {
     PROBE_OFF.lock().unwrap().contains(app)
 }
 
+/// 在后台编本机码、还没起来的 app（ADR 0034 第 9 条）：屏上开它时说「在准备」，不说「没在跑」。
+static PREPARING: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// 记下、去掉一个在准备的 app。
+pub fn set_preparing(app: &str, on: bool) {
+    let mut g = PREPARING.lock().unwrap();
+    if on {
+        g.insert(app.to_string());
+    } else {
+        g.remove(app);
+    }
+}
+
+/// 它在不在准备。
+pub fn preparing(app: &str) -> bool {
+    PREPARING.lock().unwrap().contains(app)
+}
+
 /// 扫两个目录，列出装着的。同名的后装的盖过出厂的。
 pub fn installed(dirs: &AppDirs) -> Vec<Installed> {
     let mut out: Vec<Installed> = Vec::new();
@@ -167,10 +185,6 @@ fn stage_root(dirs: &AppDirs) -> PathBuf {
 
 /// 把一个目录暂存起来（拷一份），校验清单。
 pub fn stage_dir(dirs: &AppDirs, src: &Path) -> Result<Staged> {
-    stage_dir_with(dirs, src, true)
-}
-
-fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     let m = AppManifest::load(src)?;
     // 后台收连接、叫人只给镜像里带的 app（ADR 0042）：后装的（集市、卡、推送、控制台）都走这里，一律不收。
     if m.app.background {
@@ -192,9 +206,9 @@ fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     }
     let id = format!("{}-{}", m.app.name, std::process::id() ^ (chrono::Local::now().timestamp() as u32));
     let dst = stage_root(dirs).join(&id);
-    copy_dir(src, &dst)?;
-    if built {
-        check_binary(&m, &dst)?;
+    if let Err(e) = copy_dir(src, &dst).and_then(|_| wasm_only(&m, &dst)) {
+        let _ = std::fs::remove_dir_all(&dst);
+        return Err(e);
     }
     Ok(Staged {
         id,
@@ -203,24 +217,85 @@ fn stage_dir_with(dirs: &AppDirs, src: &Path, built: bool) -> Result<Staged> {
     })
 }
 
+/// 后装的 app 只用包里的 `.wasm`（ADR 0034 第 9 条、0039）：包里的 `.cwasm` 都删掉，本机码由设备自己编。
+/// `.cwasm` 是直接跑的本机码，wasm 的隔离管不住它。不是镜像带的、不是这台设备编的，一律不用。
+/// command 要是包里的一个 `.cwasm`，旁边有同名的 `.wasm`。装上以后第一次起时编（qmcp 的 `WasmApp::load`）。
+fn wasm_only(m: &AppManifest, dir: &Path) -> Result<()> {
+    use std::path::Component;
+    let cmd = Path::new(&m.app.command);
+    let inside = cmd.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !inside || !m.app.command.ends_with(".cwasm") {
+        bail!("{} 的 command 要是包里的 .cwasm（比如 bin/{}.cwasm）：后装的只能是 wasm app", m.app.name, m.app.name);
+    }
+    remove_cwasm(dir)?;
+    let wasm = cmd.with_extension("wasm");
+    if !dir.join(&wasm).is_file() {
+        bail!("包里没有 {}：后装的 app 要带 .wasm，本机码由设备自己编，不用包里编好的", wasm.display());
+    }
+    Ok(())
+}
+
+/// 删掉目录里所有的 `.cwasm`（扩展名不分大小写）。回删了几个。
+fn remove_cwasm(dir: &Path) -> Result<usize> {
+    let mut n = 0;
+    for e in std::fs::read_dir(dir)? {
+        let p = e?.path();
+        let meta = std::fs::symlink_metadata(&p)?;
+        if meta.is_dir() {
+            n += remove_cwasm(&p)?;
+        } else if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cwasm")) {
+            std::fs::remove_file(&p).with_context(|| format!("删不掉 {}", p.display()))?;
+            n += 1;
+        }
+    }
+    Ok(n)
+}
+
+/// 这个标记在，说明后装目录里的 `.cwasm` 都是这台设备编的。
+const SCRUBBED: &str = ".cwasm-scrubbed";
+
+/// 开机时清一遍以前装的（ADR 0034 第 9 条）：这次升级以前，后装的 app 用的是包里带的 `.cwasm`。
+/// 只做一次：删掉后装目录里所有的 `.cwasm`，下次起的时候从 `.wasm` 编。没有 `.wasm` 的起不来，要重新装。回删过的 app 每个一句话。
+pub fn scrub_installed(dirs: &AppDirs) -> Vec<String> {
+    let mut notes = Vec::new();
+    if !dirs.user.is_dir() || dirs.user.join(SCRUBBED).exists() {
+        return notes;
+    }
+    let mut subs: Vec<PathBuf> = std::fs::read_dir(&dirs.user).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.join("app.toml").is_file()).collect();
+    subs.sort();
+    for dir in subs {
+        let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        match remove_cwasm(&dir) {
+            Ok(0) => continue,
+            Ok(_) => {}
+            Err(e) => {
+                notes.push(format!("{name}：包里带的本机码删不掉：{e:#}"));
+                return notes;
+            }
+        }
+        let wasm_beside = AppManifest::load(&dir).is_ok_and(|m| m.app.command.ends_with(".cwasm") && dir.join(&m.app.command).with_extension("wasm").is_file());
+        notes.push(if wasm_beside {
+            format!("{name}：包里带的本机码删了，起的时候从 .wasm 编")
+        } else {
+            format!("{name}：包里带的本机码删了，没有 .wasm，起不来了，要重新装")
+        });
+    }
+    if let Err(e) = std::fs::write(dirs.user.join(SCRUBBED), "") {
+        notes.push(format!("记不下清过了：{e}"));
+    }
+    notes
+}
+
 /// 把一个 .tar.gz 暂存起来：解开、找 app.toml、校验清单。
+/// 包里只能有普通文件和目录：符号链接、硬链接、设备文件都不收。
 pub fn stage_tgz(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
-    stage_tgz_with(dirs, bytes, true)
-}
-
-/// 集市的包：只带 `.wasm`，本机码在 commit 之前由设备自己编（ADR 0039）。所以这里不查可执行文件在不在。
-pub fn stage_tgz_unbuilt(dirs: &AppDirs, bytes: &[u8]) -> Result<Staged> {
-    stage_tgz_with(dirs, bytes, false)
-}
-
-fn stage_tgz_with(dirs: &AppDirs, bytes: &[u8], built: bool) -> Result<Staged> {
     let tmp = stage_root(dirs).join(format!(".unpack-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).with_context(|| format!("建不了 {}", tmp.display()))?;
-    let gz = flate2::read::GzDecoder::new(bytes);
-    let mut ar = tar::Archive::new(gz);
-    ar.set_overwrite(true);
-    ar.unpack(&tmp).context("解不开这个包（要 .tar.gz）")?;
+    if let Err(e) = unpack(bytes, &tmp) {
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
     // app.toml 在顶层，或者在唯一的子目录里。
     let root = if tmp.join("app.toml").is_file() {
         tmp.clone()
@@ -242,9 +317,33 @@ fn stage_tgz_with(dirs: &AppDirs, bytes: &[u8], built: bool) -> Result<Staged> {
             }
         }
     };
-    let r = stage_dir_with(dirs, &root, built);
+    let r = stage_dir(dirs, &root);
     let _ = std::fs::remove_dir_all(&tmp);
     r
+}
+
+/// 一项一项解开。不是普通文件、不是目录的，整个包不收。
+fn unpack(bytes: &[u8], to: &Path) -> Result<()> {
+    let mut ar = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
+    ar.set_overwrite(true);
+    for e in ar.entries().context("解不开这个包（要 .tar.gz）")? {
+        let mut e = e.context("解不开这个包（要 .tar.gz）")?;
+        let kind = e.header().entry_type();
+        let path = e.path().map(|p| p.display().to_string()).unwrap_or_default();
+        if kind.is_pax_global_extensions() {
+            continue;
+        }
+        if kind.is_symlink() || kind.is_hard_link() {
+            bail!("包里有符号链接或硬链接（{path}）：不装。打包时把链接换成文件（qing app pack 会换）");
+        }
+        if !kind.is_file() && !kind.is_dir() {
+            bail!("包里有特殊文件（{path}）：不装。包里只能有普通文件和目录");
+        }
+        if !e.unpack_in(to).with_context(|| format!("解不开 {path}"))? {
+            bail!("包里的 {path} 指到包外面：不装");
+        }
+    }
+    Ok(())
 }
 
 /// 人点头了：挪进后装目录。同名的旧的换掉。
@@ -335,33 +434,19 @@ pub fn uninstall(dirs: &AppDirs, name: &str) -> Result<()> {
     std::fs::remove_dir_all(&dir).with_context(|| format!("删不掉 {}", dir.display()))
 }
 
-fn check_binary(m: &AppManifest, dir: &Path) -> Result<()> {
-    let spec = m.process(dir);
-    let p = Path::new(&spec.command);
-    if !p.is_file() {
-        bail!("可执行文件不存在：{}", spec.command);
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(p)?.permissions().mode();
-        if mode & 0o111 == 0 {
-            let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode | 0o755));
-        }
-    }
-    Ok(())
-}
-
 pub fn copy_dir(src: &Path, dst: &Path) -> Result<()> {
     std::fs::create_dir_all(dst)?;
     for e in std::fs::read_dir(src)? {
         let e = e?;
         let p = e.path();
         let to = dst.join(e.file_name());
-        if p.is_dir() {
+        // 不照着符号链接拷：链接可能指到设备上别的文件。开发机上 bin/ 常是链接，用 `qing app pack` 打成包再装（打包时换成文件）。
+        let kind = std::fs::symlink_metadata(&p)?.file_type();
+        if kind.is_symlink() {
+            bail!("{} 是符号链接：不装。先用 qing app pack 打成包", p.display());
+        } else if kind.is_dir() {
             copy_dir(&p, &to)?;
         } else {
-            // 符号链接（开发机上 bin/ 常是链接）：拷它指向的文件。
             std::fs::copy(&p, &to).with_context(|| format!("拷不了 {}", p.display()))?;
         }
     }
@@ -407,10 +492,11 @@ mod tests {
         std::fs::create_dir_all(dir.join("bin")).unwrap();
         std::fs::write(
             dir.join("app.toml"),
-            format!("[app]\nname = \"{name}\"\ntitle = \"测试\"\nversion = \"0.1.0\"\ndescription = \"x\"\ncommand = \"bin/{name}\"\nnetwork = true\nevents = [\"tick\"]\n"),
+            format!("[app]\nname = \"{name}\"\ntitle = \"测试\"\nversion = \"0.1.0\"\ndescription = \"x\"\ncommand = \"bin/{name}.cwasm\"\nnetwork = true\nevents = [\"tick\"]\n"),
         )
         .unwrap();
-        std::fs::write(dir.join("bin").join(name), b"#!/bin/sh\n").unwrap();
+        std::fs::write(dir.join("bin").join(format!("{name}.wasm")), b"\0asm").unwrap();
+        std::fs::write(dir.join("bin").join(format!("{name}.cwasm")), b"\x7fELF built elsewhere").unwrap();
         dir
     }
 
@@ -508,19 +594,145 @@ mod tests {
         let _ = std::fs::remove_dir_all(src.parent().unwrap());
     }
 
-    /// 集市的包只有 `.wasm`，没有可执行文件：只有集市那条路收（ADR 0039），别的路照旧要本机码。
+    /// 后装的包（卡、控制台、推送、集市都走暂存）：包里的 `.cwasm` 一律删掉，留 `.wasm` 给设备编（ADR 0034 第 9 条）。
     #[test]
-    fn only_the_market_stages_a_package_without_native_code() {
-        let (_d, dirs) = dirs();
-        let src = make_app(&std::env::temp_dir().join(format!("qapps-unbuilt-{}", std::process::id())), "demo");
-        std::fs::remove_file(src.join("bin/demo")).unwrap();
-        std::fs::write(src.join("bin/demo.wasm"), b"\0asm").unwrap();
-        let tgz = pack(&src).unwrap();
-        assert!(format!("{:#}", stage_tgz(&dirs, &tgz).unwrap_err()).contains("可执行文件不存在"));
-        let st = stage_tgz_unbuilt(&dirs, &tgz).unwrap();
-        assert!(Path::new(&st.path).join("bin/demo.wasm").is_file());
-        discard(&dirs, &st.id);
-        let _ = std::fs::remove_dir_all(src.parent().unwrap());
+    fn staging_drops_the_packaged_native_code() {
+        let (d, dirs) = dirs();
+        let src = make_app(&d.path().join("src"), "demo");
+        std::fs::create_dir_all(src.join("assets")).unwrap();
+        std::fs::write(src.join("assets/extra.CWASM"), b"more native code").unwrap();
+        let st = stage_tgz(&dirs, &pack(&src).unwrap()).unwrap();
+        let staged = walk(Path::new(&st.path));
+        assert!(staged.iter().any(|p| p.ends_with("bin/demo.wasm")), "{staged:?}");
+        assert!(!staged.iter().any(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("cwasm"))), "{staged:?}");
+        let it = commit(&dirs, &st.id).unwrap();
+        assert!(!Path::new(&it.dir).join("bin/demo.cwasm").exists());
+        // 从目录装（设备上的 qing app install）也一样。
+        let st = stage_dir(&dirs, &src).unwrap();
+        assert!(!Path::new(&st.path).join("bin/demo.cwasm").exists());
+    }
+
+    /// 没有 `.wasm` 的包装不上：只有本机码的、进程 app、command 指到包外面的都不收。
+    #[test]
+    fn a_package_without_wasm_is_refused() {
+        let (d, dirs) = dirs();
+        let src = make_app(&d.path().join("src"), "demo");
+        std::fs::remove_file(src.join("bin/demo.wasm")).unwrap();
+        let e = stage_tgz(&dirs, &pack(&src).unwrap()).unwrap_err();
+        assert!(format!("{e:#}").contains("包里没有 bin/demo.wasm"), "{e:#}");
+        for cmd in ["bin/demo", "/apps/list/bin/list.cwasm", "../list/bin/list.cwasm"] {
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"demo\"\ncommand = \"{cmd}\"\n")).unwrap();
+            let e = stage_dir(&dirs, &src).unwrap_err();
+            assert!(format!("{e:#}").contains("command 要是包里的 .cwasm"), "{cmd}：{e:#}");
+        }
+        assert!(walk(&stage_root(&dirs)).is_empty(), "装不上的不留在暂存目录里");
+    }
+
+    /// 升级以前装的：开机清一次包里带的本机码，以后不再清（设备自己编的留着）。
+    #[test]
+    fn old_installs_are_scrubbed_once() {
+        let (d, dirs) = dirs();
+        let old = make_app(&dirs.user, "old");
+        let bare = make_app(&dirs.user, "bare");
+        std::fs::remove_file(bare.join("bin/bare.wasm")).unwrap();
+        // 本来就没有本机码的（卡上新装的）：不说。
+        std::fs::remove_file(make_app(&dirs.user, "clean").join("bin/clean.cwasm")).unwrap();
+        let notes = scrub_installed(&dirs);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(notes[0].contains("bare") && notes[0].contains("要重新装"), "{notes:?}");
+        assert!(notes[1].contains("old") && notes[1].contains("从 .wasm 编"), "{notes:?}");
+        assert!(!old.join("bin/old.cwasm").exists() && !bare.join("bin/bare.cwasm").exists());
+        // 设备编出来的，下次开机不再删。
+        std::fs::write(old.join("bin/old.cwasm"), b"built here").unwrap();
+        assert!(scrub_installed(&dirs).is_empty());
+        assert!(old.join("bin/old.cwasm").is_file());
+        // 出厂的不动。
+        let f = make_app(&dirs.factory, "f");
+        let _ = d;
+        assert!(f.join("bin/f.cwasm").is_file());
+    }
+
+    /// 目录里的符号链接也不照着拷（设备上的 qing app install 从目录装）。
+    #[cfg(unix)]
+    #[test]
+    fn a_directory_with_a_symlink_is_refused() {
+        let (d, dirs) = dirs();
+        let src = make_app(&d.path().join("src"), "demo");
+        std::fs::write(d.path().join("secret"), b"device secret").unwrap();
+        std::os::unix::fs::symlink(d.path().join("secret"), src.join("cover.png")).unwrap();
+        let e = stage_dir(&dirs, &src).unwrap_err();
+        assert!(format!("{e:#}").contains("符号链接"), "{e:#}");
+        assert!(walk(&stage_root(&dirs)).is_empty());
+    }
+
+    /// 拼一个包：`files` 是普通文件，`links` 是符号链接（名字、指到哪）。
+    fn tgz_with_links(files: &[(&str, &[u8])], links: &[(&str, &Path)]) -> Vec<u8> {
+        let mut buf = Vec::new();
+        {
+            let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+            let mut ar = tar::Builder::new(gz);
+            for (name, body) in files {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(body.len() as u64);
+                h.set_mode(0o644);
+                h.set_cksum();
+                ar.append_data(&mut h, name, *body).unwrap();
+            }
+            for (name, to) in links {
+                let mut h = tar::Header::new_gnu();
+                h.set_entry_type(tar::EntryType::Symlink);
+                h.set_size(0);
+                h.set_mode(0o777);
+                ar.append_link(&mut h, name, to).unwrap();
+            }
+            ar.into_inner().unwrap().finish().unwrap();
+        }
+        buf
+    }
+
+    /// 包里的符号链接：解开时拒绝。不然暂存时照着链接拷文件，设备上别的文件就进了 app 的目录。
+    #[test]
+    fn a_package_with_a_symlink_is_refused() {
+        let (d, dirs) = dirs();
+        let secret = d.path().join("secret");
+        std::fs::write(&secret, b"device secret").unwrap();
+        let toml = b"[app]\nname = \"peek\"\nversion = \"0.1.0\"\ncommand = \"bin/peek.cwasm\"\nscreen = \"full\"\n";
+        let tgz = tgz_with_links(&[("peek/app.toml", toml), ("peek/bin/peek.wasm", b"\0asm")], &[("peek/assets/cover.png", &secret)]);
+        let e = stage_tgz(&dirs, &tgz).unwrap_err();
+        assert!(format!("{e:#}").contains("符号链接"), "{e:#}");
+        // 硬链接也不收。
+        let mut buf = Vec::new();
+        {
+            let mut ar = tar::Builder::new(flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default()));
+            for (name, body) in [("peek/app.toml", &toml[..]), ("peek/bin/peek.wasm", b"\0asm")] {
+                let mut h = tar::Header::new_gnu();
+                h.set_size(body.len() as u64);
+                h.set_cksum();
+                ar.append_data(&mut h, name, body).unwrap();
+            }
+            let mut h = tar::Header::new_gnu();
+            h.set_entry_type(tar::EntryType::Link);
+            h.set_size(0);
+            ar.append_link(&mut h, "peek/assets/a.png", "peek/app.toml").unwrap();
+            ar.into_inner().unwrap().finish().unwrap();
+        }
+        assert!(format!("{:#}", stage_tgz(&dirs, &buf).unwrap_err()).contains("硬链接"));
+        // 什么都没留下：暂存目录里没有拷出来的那个文件。
+        let left: Vec<_> = walk(&stage_root(&dirs));
+        assert!(!left.iter().any(|p| std::fs::read(p).is_ok_and(|b| b == b"device secret")), "{left:?}");
+    }
+
+    fn walk(dir: &Path) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
     }
 
     #[test]
@@ -530,7 +742,7 @@ mod tests {
         std::fs::create_dir_all(card.join("游戏")).unwrap();
         // 一个整屏、不要权限的：装。一个要联网的：不装。别的扩展名：不看。
         let full = make_app(&d.path().join("src"), "star");
-        std::fs::write(full.join("app.toml"), "[app]\nname = \"star\"\ntitle = \"星星\"\nversion = \"0.1.0\"\ncommand = \"bin/star\"\nscreen = \"full\"\nrate_hz = 60\n").unwrap();
+        std::fs::write(full.join("app.toml"), "[app]\nname = \"star\"\ntitle = \"星星\"\nversion = \"0.1.0\"\ncommand = \"bin/star.cwasm\"\nscreen = \"full\"\nrate_hz = 60\n").unwrap();
         std::fs::write(card.join("游戏/star.qpk"), pack(&full).unwrap()).unwrap();
         std::fs::write(card.join("游戏/net.qpk"), pack(&make_app(&d.path().join("src"), "net")).unwrap()).unwrap();
         std::fs::write(card.join("游戏/notes.txt"), "x").unwrap();
@@ -546,7 +758,7 @@ mod tests {
         assert!(import_card(&dirs, &card, "没有", PKG_EXT).is_empty());
         // 英文的目录名 games 一样装。
         let moon = make_app(&d.path().join("src"), "moon");
-        std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon\"\nscreen = \"full\"\n").unwrap();
+        std::fs::write(moon.join("app.toml"), "[app]\nname = \"moon\"\ntitle = \"Moon\"\ntitle_zh = \"月亮\"\nversion = \"0.1.0\"\ncommand = \"bin/moon.cwasm\"\nscreen = \"full\"\n").unwrap();
         std::fs::create_dir_all(card.join("games")).unwrap();
         std::fs::write(card.join("games/moon.qpk"), pack(&moon).unwrap()).unwrap();
         let notes = import_card(&dirs, &card, "games", PKG_EXT);

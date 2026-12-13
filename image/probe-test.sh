@@ -27,6 +27,8 @@ WASM=${PROBE_WASM:-target/wasm32-unknown-unknown/release/probe_test.wasm}
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
 mkdir -p "$STATE_DIR/apps/probe/bin"
+# 这里编的本机码当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/probe-test/app.toml "$STATE_DIR/apps/probe/"
 target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/bin/probe.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"

@@ -13,6 +13,12 @@ use std::sync::{Arc, Mutex};
 
 const FIRST_UID: u32 = 1001;
 
+/// 这个 wasm app 还没有本机码，要从旁边的 `.wasm` 编：清单写的 `.cwasm` 不在，`.wasm` 在。
+pub fn unbuilt(spec: &CapProcess) -> bool {
+    let cmd = Path::new(&spec.command);
+    spec.command.ends_with(".cwasm") && !cmd.exists() && cmd.with_extension("wasm").is_file()
+}
+
 /// 一个跑着的 app：它的进程（或者 wasm 实例）和它带来的人格。
 struct Running {
     proc: Arc<McpProcess>,
@@ -40,6 +46,14 @@ impl Apps {
 
     /// 起一个 app。同名的先停掉。人格的 tools 没写就是它自己的全部能力。
     pub async fn start(&self, spec: &CapProcess, agents: &[AgentCfg]) -> Result<Arc<McpProcess>> {
+        // 还没有本机码的（后装的 app 只带 .wasm，ADR 0034 第 9 条）：先在别的线程编好，别挡着事件循环。
+        #[cfg(feature = "device-compile")]
+        if unbuilt(spec) {
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            let t = std::time::Instant::now();
+            tokio::task::spawn_blocking(move || crate::wasm::compile(&cwasm)).await.context("编的线程没了")?.with_context(|| format!("{} 的本机码编不出来", spec.name))?;
+            eprintln!("[app] {} 从 .wasm 编了本机码，用了 {:.2} 秒", spec.name, t.elapsed().as_secs_f64());
+        }
         self.stop(&spec.name);
         let uid = spec.uid.unwrap_or_else(|| self.next_uid.fetch_add(1, Ordering::Relaxed));
         let p = McpProcess::spawn(spec, uid, self.bus.clone()).await?;

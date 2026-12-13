@@ -2321,3 +2321,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验收脚本：版面家上点那一行；先等控制台打出口令（riscv64 上外网的检测先说完，以前会取不到口令）；
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
+
+## 2026-12-13 qbrowser 跟到 Gloria 05f8e21
+
+- Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%。
+- `Page` 那层的接口没变，`qbrowser` 只改 Cargo.lock。`cargo test` 过，clippy 没有新警告。
+- 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
+- 行为变了一处：页给 `location` 赋无效的网址，现在抛错。验收的登录页没碰到。

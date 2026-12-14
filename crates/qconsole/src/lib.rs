@@ -663,6 +663,30 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("POST", "/api/wifi/power_save") => {
+            // 开发者临时开、关 Wi‑Fi 省电：{"on":true}。量耗电、看开着掉不掉包（12-14 RG34XXSP）。重连、重启以后回到关。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            #[cfg(target_os = "linux")]
+            let (card, set) = (qnet::wifi::first_wireless(), qnet::wifi::power_save as fn(&str, bool) -> Result<()>);
+            // 开发机上没有 nl80211。
+            #[cfg(not(target_os = "linux"))]
+            let (card, set) = (None::<String>, (|_, _| Ok(())) as fn(&str, bool) -> Result<()>);
+            let r = match (card, body["on"].as_bool()) {
+                (Some(ifname), Some(on)) => match set(&ifname, on) {
+                    Ok(()) => {
+                        eprintln!("[console] Wi‑Fi 省电{}", if on { "开了" } else { "关了" });
+                        json!({"ok":true,"on":on})
+                    }
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                },
+                (None, _) => json!({"ok":false,"error":"没有无线网卡"}),
+                (_, None) => json!({"ok":false,"error":"要写 on：true 或 false"}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/nearby") => {
             // 开发者手动加一台附近的掌机：{"addr":"10.0.2.2:7351"}。QEMU 的用户网络不过组播，验收脚本用（ADR 0043）。
             if !qcore::dev_mode() {

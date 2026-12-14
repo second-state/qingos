@@ -1104,7 +1104,8 @@ fn auto_save(v: &View) {
 /// 电量低到这个百分比、又没在充电：先存档再关机（ADR 0030 第 20 条）。
 pub(crate) const BATTERY_OFF_AT: u8 = 3;
 /// 盖子合着超过这么久：先存档再关机（ADR 0030 第 20 条）。
-pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+// 12-14 从 30 分钟改成 3 分钟：没有休眠，合着盖 CPU 和 Wi‑Fi 都开着，放在包里电掉得快。关机前存一份，开机接着玩。
+pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(3 * 60);
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。

@@ -410,7 +410,9 @@ pub fn menu_key(v: &mut View, bus: &Bus) {
         act(v, Act::Tab(Tab::Settings), bus, None);
         v.focus = None;
     } else {
-        v.tab = Tab::Home;
+        // 集市、项目页开在家这一栏上：只设 tab 等于没动，要像 B 退到底一样关掉它们（12-14 真机上详情页按 M 不动）。
+        act(v, Act::Home, bus, None);
+        v.focus = None;
     }
 }
 
@@ -5547,6 +5549,24 @@ mod tests {
         desk.tab = Tab::Home;
         menu_key(&mut desk, &bus);
         assert_eq!(desk.tab, Tab::Home, "桌屏：照旧回家");
+    }
+
+    /// 集市、项目页开在家这一栏上：按菜单键关掉它们回家，不是什么都不做（12-14 真机上详情页按 M 不动）。
+    #[test]
+    fn menu_key_leaves_market_and_projects() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        v.tab = Tab::Home;
+        v.market_page = Some(market::MarketPage::Detail("2048".into()));
+        menu_key(&mut v, &bus);
+        assert_eq!((v.tab, v.market_page.is_none()), (Tab::Home, true), "集市详情页按：回家");
+        menu_key(&mut v, &bus);
+        assert_eq!(v.tab, Tab::Settings, "回到家再按：开设置");
+        v.tab = Tab::Home;
+        v.projects_page = Some(projects::ProjectPage::List { top: 0 });
+        menu_key(&mut v, &bus);
+        assert!(v.projects_page.is_none(), "项目页按：回家");
     }
 
     /// 后台的 app 叫人（ADR 0042）：盖在游戏上，游戏停着；B（CallBack）接着玩；A（CallGo）换到叫人的 app。

@@ -2322,7 +2322,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
-## 2026-12-13 qbrowser 跟到 Gloria e53d6fa
+## 2026-12-13 qbrowser 跟到 Gloria 582026f
 
 - Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
   worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
@@ -2332,6 +2332,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 12-14 第四次：Gloria 给 `pushState` 存的东西单独一份预算（`Page::set_history_limit`，默认 32 MiB），`qbrowser` 设成 4 MiB。
   同时修了几处能绕过预算、吃到几 GB 的路子（同一个 Blob 的多份副本、长网址、`FormData` 重复放文件）；在 `qbrowser` 里它们原来也只会碰到 cgroup 被停掉。
 - 验收的假网关先给一张过渡页，用 meta refresh 跳到登录页（真的网关常这样），六种都过。
+- 12-15 第五次：Gloria 把空白的处理改成照标准（只认 ASCII 空白；`http-equiv=" refresh"` 不再跳），还有编译器链式、`createAttribute`。只改 Cargo.lock，六种都过，meta refresh 照常跳。
 - `Page` 那层的接口没变，`qbrowser` 只改 Cargo.lock。`cargo test` 过，clippy 没有新警告。
 - 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
 - 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。

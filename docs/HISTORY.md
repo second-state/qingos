@@ -2440,3 +2440,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - dragon 定：去掉 `www.google.cn` 兜底。掌机不在中国大陆卖，美国的家长在网站的服务器表里看到 .cn 会起疑（ADR 0080 第 7 条改写）。
   `qnet::portal::URLS` 只剩 gstatic。连不上时照旧算说不清，不算登录页 Wi‑Fi。qbrowser 的登录测试里假网关拦的地址也换成 gstatic。
 - 顺手：屏上装 app 那张截图的测试改用真的 `install_note`。以前测试自己拼那句话，拼出了多余的空格、少了「它要：」。屏上真的那句本来就对。
+
+## 2026-12-14 开发者口令；存着的更新通道只在开发者模式下管用（ADR 0084）
+
+- 起因：VibePlay 的用户能在屏上开开发者模式，再换到 beta。关了开发者模式，存着的 beta 还管用。dragon 定：开发者模式只给自己的人，用户只在 stable 上。
+- 改：`Ident::current` 多一个 `dev`，不是开发者模式就用出厂的通道。产品配置加 `[dev] screen`（默认 true）和 `[dev] unlock`（口令的 SHA-256）。
+  控制台加 `POST /api/dev/unlock`：口令对了，屏跳到系统页最后问一句，人按「开启」才开。`/api/state` 加 `dev_unlock`。网页上的通道那一行只在开发者模式下有。
+- 验：三个单元测试（ADR 0084「怎么验」）。QEMU 里 `image/dev-unlock-test.sh` 全过：开三次机，口令开、换 beta、删开关后回到 stable。
+- 坑：Mac 上 `LANG` 是 UTF-8 时，串口日志里半个汉字的字节让 `sed` 报错，`wait_for` 什么都看不到。新脚本设了 `LC_ALL=C`。别的验收脚本没改。
+- 没验：真掌机。

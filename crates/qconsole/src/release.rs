@@ -93,8 +93,13 @@ impl Ident {
     }
 
     /// 和 [`Ident::from_cfg`] 一样，频道照存着的设置（开发者模式下在控制台改的）。控制台和屏上的「系统更新」都用它。
-    pub fn current(u: &qcore::config::UpdateCfg, store: &qcore::Store) -> Option<Ident> {
+    /// `dev` 是这次开机是不是开发者模式：不是就不看存着的通道，只用出厂的（docs/adr/0084 第 1 条）。
+    /// 开发者模式关掉以后，留在设置里的 beta 不再管用。
+    pub fn current(u: &qcore::config::UpdateCfg, store: &qcore::Store, dev: bool) -> Option<Ident> {
         let mut me = Ident::from_cfg(u)?;
+        if !dev {
+            return Some(me);
+        }
         if let Ok(Some(c)) = store.setting(qcore::config::SETTING_UPDATE_CHANNEL) {
             if !c.trim().is_empty() {
                 me.channel = c.trim().to_string();
@@ -262,7 +267,7 @@ pub async fn prove_new_slot(u: qcore::config::UpdateCfg, store: std::sync::Arc<q
     if qbootenv::probation::verdict(Path::new(qbootenv::probation::FILE), &slot) != qbootenv::probation::Verdict::Wait {
         return;
     }
-    let Some(me) = Ident::current(&u, &store) else { return };
+    let Some(me) = Ident::current(&u, &store, qcore::dev_mode()) else { return };
     println!("新装的槽 {slot}：取到发布清单才算升级成功");
     loop {
         match fetch(&u.url, &me).await {
@@ -417,5 +422,15 @@ mod tests {
         let me = Ident::from_cfg(&u).unwrap();
         assert_eq!(me.channel, "stable");
         assert_eq!(manifest_url(&u.url, &me.machine, &me.channel), "https://u/vibeplay/game/stable.json");
+    }
+
+    /// 存着的通道只在开发者模式下管用（docs/adr/0084 第 1 条）：关了开发者模式，留着的 beta 回到出厂的 stable。
+    #[test]
+    fn stored_channel_counts_only_in_dev_mode() {
+        let u = qcore::config::UpdateCfg { url: "https://u/vibeplay".into(), product: "vibeplay".into(), machine: "game".into(), version: "1.0.0".into(), channel: "stable".into(), build: String::new() };
+        let store = qcore::Store::in_memory().unwrap();
+        store.set_setting(qcore::config::SETTING_UPDATE_CHANNEL, "beta").unwrap();
+        assert_eq!(Ident::current(&u, &store, true).unwrap().channel, "beta");
+        assert_eq!(Ident::current(&u, &store, false).unwrap().channel, "stable");
     }
 }

@@ -69,6 +69,8 @@ pub struct Deps {
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<AskInstall>,
+    /// 开发者口令对了，在屏上问人开不开开发者模式（docs/adr/0084 第 3 条）。人按了屏上的「开启」才开、重启。没屏的设备没有。
+    pub ask_dev: Option<Arc<dyn Fn() + Send + Sync>>,
     /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
     pub qdb_tools: Vec<ToolSpec>,
 }
@@ -380,6 +382,19 @@ fn chrono_now() -> String {
 pub const SETTING_CODE: &str = "console.code";
 
 /// 人自己设的口令行不行：4 到 8 位数字（大脑念口令只念数字）。
+/// 开发者口令对不对（docs/adr/0084 第 3 条）。`hash` 是产品配置里的 `sha256:<十六进制>`。
+/// 回 None：没配口令，或者配的写法不对。口令是长的随机串，所以不加盐、不用慢哈希。
+fn dev_unlock_ok(hash: &str, password: &str) -> Option<bool> {
+    use sha2::{Digest, Sha256};
+    let want = hash.trim().strip_prefix("sha256:")?.to_ascii_lowercase();
+    if want.len() != 64 || !want.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let got = ota::hex(&Sha256::digest(password.as_bytes()));
+    // 逐字节比完，不早退。
+    Some(!password.is_empty() && got.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
+}
+
 fn check_code(code: &str) -> Result<(), &'static str> {
     if (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit()) {
         Ok(())
@@ -860,6 +875,28 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     json!({"ok":true})
                 }
                 Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/dev/unlock") => {
+            // 开发者口令（docs/adr/0084 第 3 条）：口令对了只在屏上问，人在设备上按「开启」才开。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let pw = body["password"].as_str().unwrap_or("");
+            let r = if qcore::dev_mode() {
+                json!({"ok":false,"error":"开发者模式已经开着"})
+            } else {
+                match (&inner.deps.ask_dev, dev_unlock_ok(&inner.deps.cfg.dev.unlock, pw)) {
+                    (None, _) | (_, None) => json!({"ok":false,"error":"这台设备不能用口令开开发者模式"}),
+                    (_, Some(false)) => {
+                        eprintln!("[console] 开发者口令不对");
+                        json!({"ok":false,"error":"口令不对"})
+                    }
+                    (Some(ask), Some(true)) => {
+                        eprintln!("[console] 开发者口令对了，在屏上问");
+                        ask();
+                        json!({"ok":true})
+                    }
+                }
             };
             Response::json(r).write(&mut sock).await
         }
@@ -1409,7 +1446,7 @@ fn ui_lang(inner: &Inner) -> String {
 
 /// 这台设备是谁（`[update]`），通道用设置里换过的。
 fn update_ident(inner: &Inner) -> Option<release::Ident> {
-    release::Ident::current(&inner.deps.cfg.update, &inner.deps.store)
+    release::Ident::current(&inner.deps.cfg.update, &inner.deps.store, qcore::dev_mode())
 }
 
 fn state(inner: &Inner) -> Value {
@@ -1430,6 +1467,8 @@ fn state(inner: &Inner) -> Value {
         "screen": cfg.screen.enabled,
         // 开发者模式开着时，页上多一栏开发者用的（看屏、点屏、试音）。
         "dev": qcore::dev_mode(),
+        // 能用开发者口令开（docs/adr/0084 第 3 条）：页上给输口令的那一行。
+        "dev_unlock": !qcore::dev_mode() && inner.deps.ask_dev.is_some() && !inner.deps.cfg.dev.unlock.is_empty(),
         // 这个镜像自己查更新（有 [update]）时，页上给「查更新」。
         "update": update_ident(inner).map(|me| json!({"version": me.version, "channel": me.channel})),
         "uptime_secs": inner.started.elapsed().as_secs(),
@@ -1900,8 +1939,23 @@ mod tests {
             battery: None,
             nearby_peer: None,
             ask_install: None,
+            ask_dev: None,
             qdb_tools: Vec::new(),
         }
+    }
+
+    /// 开发者口令（docs/adr/0084 第 3 条）：配置写 sha256 的哈希，对上才算；没配、写法不对都不能用。
+    #[test]
+    fn dev_unlock_checks_the_sha256() {
+        use sha2::Digest;
+        let real = format!("sha256:{}", ota::hex(&sha2::Sha256::digest(b"correct horse")));
+        assert_eq!(dev_unlock_ok(&real, "correct horse"), Some(true));
+        assert_eq!(dev_unlock_ok(&real.to_uppercase().replace("SHA256:", "sha256:"), "correct horse"), Some(true));
+        assert_eq!(dev_unlock_ok(&real, "correct horsE"), Some(false));
+        assert_eq!(dev_unlock_ok(&real, ""), Some(false));
+        assert_eq!(dev_unlock_ok("", "x"), None);
+        assert_eq!(dev_unlock_ok("md5:abc", "x"), None);
+        assert_eq!(dev_unlock_ok("sha256:abc", "x"), None);
     }
 
     /// 发一个请求，回状态码。连不上是 None。

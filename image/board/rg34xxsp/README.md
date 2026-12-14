@@ -5,7 +5,7 @@
 
 **状态（2026-11-19）：** 真机到了，QingOS 在上面起来了，屏亮。到的那台**屏是 v2，内存是 LPDDR3**（boot0 里 dram_type=7），`mk-sd.sh` 的默认就是这台。
 11-19 在真机上查出几处，改在这里：声卡要的 `DMA_SUN6I` 原来是模块；Wi‑Fi 要关掉 `RESET_GPIO`；HDMI 节点开着屏就黑；LPDDR3 的 vdd-dram 要 1.2 V；内核的企鹅 logo 关掉。
-12-04 加了 USB‑C 当主机、USB 声卡、Landlock（ADR 0063），编通了、QEMU 里起得来，**没上板**。上板先看键：以前钉 PI16 低时按键全坏。
+12-04 加了 USB‑C 当主机、USB 声卡、Landlock（ADR 0063），编通了、QEMU 里起得来，**没上板**。上板先看键：以前钉 PI16 低时按键全坏。 12-14：VibePlay 1.0.17 上了真机，菜单键不管用。两个 dts 不再 include `qing-rg34xx-sp-usb.dtsi`，USB 主机先不要。
 11-11 起这个内核在 QEMU 里也能起：`QING_KERNEL=image/out/rg34xxsp/Image image/game-test.sh`，用户态用机型 game 的镜像，33 项全过。
 
 ## 出镜像

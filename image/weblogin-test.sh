@@ -74,9 +74,9 @@ RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${CNT[@]}" | cut -d' ' 
 AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}")
 check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
-WANT="/login /style.css /portal.js"
-case "${1:-}" in heap|dom|img) WANT=/login ;; esac
-check "网关发了登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
+WANT="/welcome /login /style.css /portal.js"
+case "${1:-}" in heap|dom|img) WANT="/welcome /login" ;; esac
+check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
 
 if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
   echo "== 三、页一直要内存"

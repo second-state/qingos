@@ -602,6 +602,11 @@ async fn main() -> Result<()> {
         let ask_install = face.as_ref().map(|_| Arc::new(qscreen::ask_install) as qconsole::AskInstall);
         #[cfg(not(feature = "screen"))]
         let ask_install: Option<qconsole::AskInstall> = None;
+        // 开发者口令对了在屏上问（docs/adr/0084 第 3 条）。没屏的设备不能用口令开。
+        #[cfg(feature = "screen")]
+        let ask_dev = face.as_ref().map(|_| Arc::new(qscreen::ask_dev) as Arc<dyn Fn() + Send + Sync>);
+        #[cfg(not(feature = "screen"))]
+        let ask_dev: Option<Arc<dyn Fn() + Send + Sync>> = None;
         // 调试工具（ADR 0055）：只在开发者模式下登记。关着时登记簿里没有它们，MCP 的入口也不开。
         let qdb_tools = if qcore::dev_mode() {
             let push = qconsole::qdb::PushDeps { apps: apps.clone(), ask_install: ask_install.clone(), full: open_full.clone() };
@@ -705,6 +710,7 @@ async fn main() -> Result<()> {
                 }
             },
             ask_install,
+            ask_dev,
             qdb_tools,
         })
         .await
@@ -783,6 +789,7 @@ async fn main() -> Result<()> {
                 let user = user.clone();
                 Arc::new(move |on: bool| set_dev_mode(on, &user))
             },
+            dev_screen: cfg.dev.screen,
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {
@@ -1398,7 +1405,7 @@ fn update_auto_loop(h: qscreen::UpdateHandle, u: qcore::config::UpdateCfg, store
 /// 电够才写（ADR 0053）。回 true 是紧急修复还没装上，过一会儿再试。
 #[cfg(feature = "screen")]
 async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, store: &Store, bus: &Bus) -> bool {
-    let Some(me) = qconsole::release::Ident::current(u, store) else { return false };
+    let Some(me) = qconsole::release::Ident::current(u, store, qcore::dev_mode()) else { return false };
     let mut skip = false;
     h.update(|v| skip = v.installed || v.busy.is_some());
     if skip {
@@ -1491,7 +1498,7 @@ async fn project_request(req: qscreen::ProjectReq, h: &qscreen::ProjectHandle, p
 /// 装的进度、写好了的那页走总线上的「升级」通知，和控制台推的一样。
 #[cfg(feature = "screen")]
 async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, store: &Store, bus: &Bus) {
-    let Some(me) = qconsole::release::Ident::current(u, store) else { return };
+    let Some(me) = qconsole::release::Ident::current(u, store, qcore::dev_mode()) else { return };
     let en = h.en();
     let m = match qconsole::release::fetch(&u.url, &me).await {
         Ok(m) => m,

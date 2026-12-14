@@ -688,6 +688,8 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::Dev(false) => v.dev_ask = false,
+        // 产品关了屏上的开关（docs/adr/0084 第 2 条）：关着时不能从屏上开，只能用开发者口令叫出这句问话。
+        Act::Dev(true) if !v.dev_ask && !v.dev && !v.dev_screen => {}
         Act::Dev(true) if !v.dev_ask => v.dev_ask = true,
         Act::Dev(true) => {
             v.dev_ask = false;
@@ -4108,13 +4110,16 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             };
             rows.push(list_row(El::text(tr("恢复出厂"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
-            let (line, right) = match (v.dev, v.dev_ask) {
-                (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
-                (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
-                (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("开启"))]),
-                (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
-            };
-            rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
+            // 产品关了屏上的开关（docs/adr/0084 第 2 条）：关着、也没在问时不画这一行。
+            if v.dev || v.dev_ask || v.dev_screen {
+                let (line, right) = match (v.dev, v.dev_ask) {
+                    (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                    (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
+                    (false, false) => ("关着。调试板子时打开", vec![button_s(b.id(Act::Dev(true)), tr("开启"))]),
+                    (true, false) => ("开着：串口上 /sh 进 shell", vec![button_s(b.id(Act::Dev(true)), tr("关闭"))]),
+                };
+                rows.push(list_row(El::text(tr("开发者模式"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
+            }
             (if v.update_req.is_some() { "系统和升级" } else { "系统" }, rows)
         }
         Page::Perms => (
@@ -4771,6 +4776,22 @@ pub(crate) fn install_ask_open(v: &mut View, title: String, note: String, update
     } else {
         crate::install_reply_gone();
     }
+}
+
+/// 开发者口令对了（docs/adr/0084 第 3 条）：到系统页，翻到开发者模式那一行，问开不开。人按「开启」才开、重启。
+pub(crate) fn dev_ask_open(v: &mut View) {
+    if v.dev {
+        return;
+    }
+    eprintln!("[screen] 开发者口令对了，问开不开开发者模式");
+    v.tab = Tab::Settings;
+    v.page = Page::System;
+    // 这一行在系统页最后：翻到底（画的时候按行数截）。
+    v.list_scroll = usize::MAX;
+    v.focus = None;
+    v.dev_ask = true;
+    v.asleep = false;
+    v.touched = Instant::now();
 }
 
 /// 装不装等人按多久。开发机那头等得比这个久一点。
@@ -9450,6 +9471,49 @@ col = [
         s.clear();
         all_text(&off_screen(&v, true), &mut s);
         assert!(s.contains("正在重启"), "{s}");
+    }
+
+    /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；
+    /// 开发者口令对了才到系统页问，人按「开启」才开。开着时这一行在，能关。
+    #[test]
+    fn dev_mode_without_screen_toggle_opens_only_by_unlock() {
+        let _theme = theme_lock();
+        use std::sync::Mutex;
+        // 系统页最后一屏上的字。
+        let last = |v: &View| {
+            let mut v = v.clone();
+            v.list_scroll = usize::MAX;
+            let tree = build(&v, "16:58", "11 月 27 日 · 周五", &PageData::default(), Form::Desk, 0, true);
+            let mut text = String::new();
+            all_text(&tree.el, &mut text);
+            text
+        };
+        let got: Arc<Mutex<Vec<bool>>> = Arc::new(Mutex::new(Vec::new()));
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        v.dev_screen = false;
+        let g = got.clone();
+        v.dev_set = Arc::new(move |on| {
+            g.lock().unwrap().push(on);
+            Ok(())
+        });
+        let bus = Bus::new();
+        v.tab = Tab::Settings;
+        v.page = Page::System;
+        assert!(!last(&v).contains("开发者模式"), "{}", last(&v));
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert!(!v.dev_ask);
+        // 口令对了：到系统页最后，问一句。
+        v.tab = Tab::Home;
+        dev_ask_open(&mut v);
+        assert!(v.tab == Tab::Settings && v.page == Page::System && v.dev_ask);
+        assert!(last(&v).contains("能拿 root"), "{}", last(&v));
+        act(&mut v, Act::Dev(true), &bus, None);
+        assert_eq!(*got.lock().unwrap(), vec![true]);
+        // 开着：这一行在，能关。
+        v.dev = true;
+        assert!(last(&v).contains("串口上 /sh"), "{}", last(&v));
     }
 
     #[test]

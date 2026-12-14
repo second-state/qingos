@@ -555,6 +555,7 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
             <div class="sub" id="otaHint" style="margin:4px 0 12px"></div>
             <div class="line"><label class="sr" for="otaUrl" data-t="otaPh"></label><input id="otaUrl" type="url" data-tp="otaPh"><button class="btn sm" id="otaBtn" data-t="otaBtn"></button></div>
             <div class="line" id="chanBox" hidden style="margin-top:12px"><label class="sr" for="chan" data-t="verChannel"></label><input id="chan" type="text" data-tp="chanPh"><button class="btn sm" id="chanBtn" data-t="save"></button></div>
+            <div class="line" id="unlockBox" hidden style="margin-top:12px"><label class="sr" for="unlockPw" data-t="unlockPh"></label><input id="unlockPw" type="password" autocomplete="off" data-tp="unlockPh"><button class="btn sm" id="unlockBtn" data-t="unlockBtn"></button></div>
           </section>
           <section class="card pad">
             <div class="line" style="justify-content:space-between"><h2 data-t="devBeep"></h2><button class="btn sm" id="beepBtn" data-t="devBeepBtn"></button></div>
@@ -828,6 +829,9 @@ const T = {
     otaHint: '网址下面要有 SHA256SUMS、Image、initramfs.cpio.gz。写进另一个槽，下次开机试它。',
     otaNoEsp: '没挂启动分区，不能升级（QEMU 里没给，或者板子上没找到）。',
     chanPh: '更新通道，比如 beta',
+    unlockPh: '开发者口令',
+    unlockBtn: '开发者模式',
+    unlockAsk: '口令对了。在设备屏上按「开启」。',
     loading: '在取…',
     needPair: '要先配对',
     badReply: (s) => `设备回的看不懂（${s}）`,
@@ -1088,6 +1092,9 @@ const T = {
     otaHint: 'The URL must hold SHA256SUMS, Image and initramfs.cpio.gz. It writes to the other slot and tries it at the next start.',
     otaNoEsp: 'No boot partition is mounted, so the device cannot update (QEMU has none, or the board did not find it).',
     chanPh: 'Update channel, e.g. beta',
+    unlockPh: 'Developer password',
+    unlockBtn: 'Developer mode',
+    unlockAsk: 'The password is correct. Press Turn on on the device screen.',
     loading: 'Loading…',
     needPair: 'Pair first',
     badReply: (s) => `Unreadable reply from the device (${s})`,
@@ -1198,7 +1205,8 @@ async function loadState() {
     kv(t('netSignal'), s.signal_dbm != null ? signal(s.signal_dbm) + ` (${s.signal_dbm} dBm)` : '') + kv(t('netClock'), clockText(s.clock));
   $('#otaBtn').disabled = !s.esp;
   if (!$('#otaHint').dataset.busy) $('#otaHint').textContent = s.esp ? t('otaHint') : t('otaNoEsp');
-  $('#chanBox').hidden = !s.update;
+  $('#chanBox').hidden = !s.update || !s.dev;
+  $('#unlockBox').hidden = !s.dev_unlock;
   $('#procCount').textContent = s.procs.length || '';
   $('#procs tbody').innerHTML = s.procs.length
     ? s.procs.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="hint">${esc(p.kind)}</td><td class="num mono">${p.pid}</td><td><span class="chip ${p.isolated ? 'ok' : 'bad'}">${p.isolated ? t('yes') : t('no')}</span></td><td><span class="chip">${p.network ? t('yes') : t('no')}</span></td></tr>`).join('')
@@ -1636,6 +1644,12 @@ $('#chanBtn').onclick = async () => {
   const ch = $('#chan').value.trim(); if (!ch) return;
   const r = await api('/api/update/channel', {channel: ch});
   if (r.ok) { toast(t('saved')); $('#chan').value = ''; await loadState(); loadUpdate(); } else toast(t('saveFail', r.error), true);
+};
+$('#unlockBtn').onclick = async () => {
+  const pw = $('#unlockPw').value; if (!pw) return;
+  const r = await api('/api/dev/unlock', {password: pw});
+  $('#unlockPw').value = '';
+  toast(r.ok ? t('unlockAsk') : r.error, !r.ok);
 };
 
 // 事件流：断了三秒后重连，重连上了把错过的补上。

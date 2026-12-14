@@ -2454,3 +2454,12 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   这个脚本 12-06 换成 Toybox 以后就跑不通了（手机那头用了 `udhcpc`、`nslookup`、`wget --header`），也没跟上配网页标题改成英文。
   这次改成固定地址、`host`、`nc`，不再验热点的 DHCP。
 - 没验：真的 RG34XXSP 上读不读得到 SID；开了驱动的内核没重新编。
+
+## 2026-12-14 开发者口令；存着的更新通道只在开发者模式下管用（ADR 0084）
+
+- 起因：VibePlay 的用户能在屏上开开发者模式，再换到 beta。关了开发者模式，存着的 beta 还管用。dragon 定：开发者模式只给自己的人，用户只在 stable 上。
+- 改：`Ident::current` 多一个 `dev`，不是开发者模式就用出厂的通道。产品配置加 `[dev] screen`（默认 true）和 `[dev] unlock`（口令的 SHA-256）。
+  控制台加 `POST /api/dev/unlock`：口令对了，屏跳到系统页最后问一句，人按「开启」才开。`/api/state` 加 `dev_unlock`。网页上的通道那一行只在开发者模式下有。
+- 验：三个单元测试（ADR 0084「怎么验」）。QEMU 里 `image/dev-unlock-test.sh` 全过：开三次机，口令开、换 beta、删开关后回到 stable。
+- 坑：Mac 上 `LANG` 是 UTF-8 时，串口日志里半个汉字的字节让 `sed` 报错，`wait_for` 什么都看不到。新脚本设了 `LC_ALL=C`。别的验收脚本没改。
+- 没验：真掌机。

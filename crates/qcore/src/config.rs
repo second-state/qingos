@@ -51,6 +51,24 @@ pub struct Config {
     pub market: MarketCfg,
     /// 自己查更新（ADR 0053 第 3 条）。产品的 qing.toml 写；空着不自己查。
     pub update: UpdateCfg,
+    /// 开发者模式怎么打开（docs/adr/0084）。产品的 qing.toml 写；不写就和以前一样，屏上能开。
+    pub dev: DevCfg,
+}
+
+/// 开发者模式怎么打开（docs/adr/0084）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DevCfg {
+    /// 关着时，系统页上有没有「开发者模式」这一行。`false`：只有开着时才有（用来关）。
+    pub screen: bool,
+    /// 开发者口令的哈希，写法 `sha256:<64 位十六进制>`。空着不能用口令开。口令本身不进仓库。
+    pub unlock: String,
+}
+
+impl Default for DevCfg {
+    fn default() -> Self {
+        DevCfg { screen: true, unlock: String::new() }
+    }
 }
 
 /// 设备怎么认自己：取哪份发布清单，自己是哪一版。

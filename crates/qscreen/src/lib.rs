@@ -382,6 +382,14 @@ pub fn lid(closed: bool) -> bool {
     true
 }
 
+/// 开发者口令对了（控制台 /api/dev/unlock）：画屏的线程下一圈取走，到系统页问开不开（docs/adr/0084 第 3 条）。
+static DEV_ASK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 在屏上问人开不开开发者模式。人按「开启」才开、重启；不等人按。
+pub fn ask_dev() {
+    DEV_ASK.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// 电脑上装来的 app 要问的那句：画屏的线程下一圈取走，按屏的语言挑名字、写权限。
 static INSTALL_OPEN: Mutex<Option<qcore::apps::InstallAsk>> = Mutex::new(None);
 /// 人按了以后往这里回话。
@@ -435,6 +443,8 @@ pub struct Ready {
     pub dev: bool,
     /// 开、关开发者模式（写状态盘上的开关文件、记账）。重启后生效。
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
+    /// 关着时系统页上有没有开发者模式这一行（产品配置 `[dev] screen`，docs/adr/0084 第 2 条）。
+    pub dev_screen: bool,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -807,6 +817,7 @@ impl Default for Ready {
             reset: Arc::new(|| anyhow::bail!("这台设备不能恢复出厂")),
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
+            dev_screen: true,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -998,6 +1009,8 @@ pub(crate) struct View {
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 点了开发者模式的开关，等人再确定一次。
     pub dev_ask: bool,
+    /// 关着时系统页上有没有开发者模式这一行（docs/adr/0084 第 2 条）。
+    pub dev_screen: bool,
     /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
     pub console: Option<ConsoleView>,
     pub console_set: ConsoleSetFn,
@@ -1195,6 +1208,7 @@ impl Default for View {
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
+            dev_screen: true,
             console: None,
             console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
             auto_update: true,
@@ -1318,6 +1332,7 @@ impl Face {
         v.reset = r.reset;
         v.dev = r.dev;
         v.dev_set = r.dev_set;
+        v.dev_screen = r.dev_screen;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
             v.console_set = set;
@@ -1851,6 +1866,9 @@ impl Face {
                             if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
                                 power_at = Some(Instant::now());
                                 view::power_watch(&mut v, &bus3, power(), Instant::now());
+                            }
+                            if DEV_ASK.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                                view::dev_ask_open(&mut v);
                             }
                             if let Some(q) = INSTALL_OPEN.lock().unwrap().take() {
                                 let title = q.app.title_in(&v.lang);

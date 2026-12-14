@@ -2449,3 +2449,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 验：三个单元测试（ADR 0084「怎么验」）。QEMU 里 `image/dev-unlock-test.sh` 全过：开三次机，口令开、换 beta、删开关后回到 stable。
 - 坑：Mac 上 `LANG` 是 UTF-8 时，串口日志里半个汉字的字节让 `sed` 报错，`wait_for` 什么都看不到。新脚本设了 `LC_ALL=C`。别的验收脚本没改。
 - 没验：真掌机。
+
+## 2026-12-14 rg34xxsp 的 CPU 降频
+
+- 起因：同事说掌机耗电快。查代码：降频的驱动在 defconfig 里是模块，我们不装模块，CPU 一直停在 1008 MHz。
+- 改：`kernel.config` 把 `ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM` 编进内核。设备树去掉 1008 MHz 以上的几档：先只省电。`/api/debug` 加「CPU 频率」「温度」。
+- 没验：没上板，没量过耗电。上板先看能开机、键好用，再看 `/api/debug` 的 `time_in_state`。
+- 还没做的耗电点：没有休眠（合盖 30 分钟才关机）；Wi‑Fi 省电关着（11-20 开着收不到包）；画面不用 GPU。

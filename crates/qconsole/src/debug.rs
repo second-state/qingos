@@ -185,6 +185,9 @@ pub fn snapshot() -> Vec<(&'static str, String)> {
         ("RTC", each("/sys/class/rtc", &["name", "date", "time"])),
         // 插着 USB 电量还掉（11-20 RG34XXSP）：看输入限流、BC1.2 认出的口、电池的电流和充电电流。
         ("电源", each("/sys/class/power_supply", &["type", "online", "status", "capacity", "voltage_now", "current_now", "input_current_limit", "voltage_min", "usb_type", "constant_charge_current", "constant_charge_current_max", "health"]) + POWER_NOTE),
+        // 耗电（12-14 RG34XXSP）：CPU 降没降频、每一档停了多久（time_in_state）、芯片多热。
+        ("CPU 频率", each("/sys/devices/system/cpu/cpufreq", &["scaling_governor", "scaling_cur_freq", "scaling_min_freq", "scaling_max_freq", "scaling_available_frequencies", "stats/time_in_state"])),
+        ("温度", each("/sys/class/thermal", &["type", "temp"])),
         ("电源芯片的寄存器", pmic_registers()),
         ("GPIO（内核占着的脚）", file("/sys/kernel/debug/gpio")),
         // 声卡写不进数据时看 DMA 的中断涨不涨（11-19 RG34XXSP 上没声音）。

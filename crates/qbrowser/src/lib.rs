@@ -129,6 +129,8 @@ const MESSAGES: usize = 4 << 20;
 const BLOBS: usize = 8 << 20;
 /// 最多几个 iframe。
 const FRAMES: usize = 8;
+/// 页用 `pushState` 存的东西（引擎的默认是 32 MiB）。登录页用不到几 KiB。
+const HISTORY: usize = 4 << 20;
 
 pub struct Browser {
     page: Page,
@@ -171,6 +173,7 @@ impl Browser {
         page.set_message_limit(MESSAGES);
         page.set_blob_limit(BLOBS);
         page.set_frame_limit(FRAMES);
+        page.set_history_limit(HISTORY);
         page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };
         Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default(), full: false })
     }

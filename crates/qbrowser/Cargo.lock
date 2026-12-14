@@ -233,7 +233,7 @@ dependencies = [
 [[package]]
 name = "gloria"
 version = "0.0.1"
-source = "git+https://github.com/longzhi/gloria?branch=main#dfeb9d13992b7fd9136fc554631b1860ab8e795c"
+source = "git+https://github.com/longzhi/gloria?branch=main#e53d6fa74f497c84c2ead6ae8a221beba8acaf80"
 dependencies = [
  "cssparser",
  "encoding_rs",
@@ -250,12 +250,12 @@ dependencies = [
 [[package]]
 name = "gloria-js"
 version = "0.0.1"
-source = "git+https://github.com/longzhi/gloria?branch=main#dfeb9d13992b7fd9136fc554631b1860ab8e795c"
+source = "git+https://github.com/longzhi/gloria?branch=main#e53d6fa74f497c84c2ead6ae8a221beba8acaf80"
 
 [[package]]
 name = "gloria-locale-data"
 version = "0.0.1"
-source = "git+https://github.com/longzhi/gloria?branch=main#dfeb9d13992b7fd9136fc554631b1860ab8e795c"
+source = "git+https://github.com/longzhi/gloria?branch=main#e53d6fa74f497c84c2ead6ae8a221beba8acaf80"
 dependencies = [
  "gloria-js",
 ]
@@ -263,7 +263,7 @@ dependencies = [
 [[package]]
 name = "gloria-ref"
 version = "0.0.1"
-source = "git+https://github.com/longzhi/gloria?branch=main#dfeb9d13992b7fd9136fc554631b1860ab8e795c"
+source = "git+https://github.com/longzhi/gloria?branch=main#e53d6fa74f497c84c2ead6ae8a221beba8acaf80"
 dependencies = [
  "cosmic-text",
  "gloria",
@@ -277,7 +277,7 @@ dependencies = [
 [[package]]
 name = "gloria-tzif"
 version = "0.0.1"
-source = "git+https://github.com/longzhi/gloria?branch=main#dfeb9d13992b7fd9136fc554631b1860ab8e795c"
+source = "git+https://github.com/longzhi/gloria?branch=main#e53d6fa74f497c84c2ead6ae8a221beba8acaf80"
 dependencies = [
  "gloria-js",
 ]

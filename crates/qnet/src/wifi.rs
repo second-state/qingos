@@ -209,6 +209,11 @@ pub fn disconnect(ifname: &str) -> Result<()> {
     }
 }
 
+/// 开、关网卡的省电。连上时我们关掉它（见 [`connect`] 第 5 步）；这里给调试用：量耗电、看开着还掉不掉包。重连以后又是关的。
+pub fn power_save(ifname: &str, on: bool) -> Result<()> {
+    nl::Nl80211::open()?.set_power_save(ifindex(ifname)?, on)
+}
+
 /// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
 /// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {

@@ -2470,6 +2470,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：`kernel.config` 把 `ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM` 编进内核。设备树去掉 1008 MHz 以上的几档：先只省电。`/api/debug` 加「CPU 频率」「温度」。
 - 没验：没上板，没量过耗电。上板先看能开机、键好用，再看 `/api/debug` 的 `time_in_state`。
 - 还没做的耗电点：没有休眠（合盖 30 分钟才关机）；Wi‑Fi 省电关着（11-20 开着收不到包）；画面不用 GPU。
+- 同一天又加两处：合盖关机从 30 分钟改成 3 分钟（`LID_OFF_AFTER`，没有休眠时先这样少掉电）；
+  开发者模式的控制台加 `POST /api/wifi/power_save {"on":true}`，临时开、关 Wi‑Fi 省电，量耗电、看掉不掉包。默认还是关。
+- 休眠没做：要改 TF‑A、加 5 个内核补丁，QEMU 里验不了，等掌机在手边再做。
+
 
 ## 2026-12-15 开发者模式开和关都只在控制台（ADR 0084 第 2 条改）
 

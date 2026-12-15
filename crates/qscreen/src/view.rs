@@ -4094,6 +4094,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                     vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
                 ));
             }
+            // 亮度：设置首页没有「屏幕」那一项的机型（掌机只列三项）放在这里。不然人只能靠菜单键加上下调，没人知道（12-15 dragon）。
+            if v.light && !v.settings.is_empty() && !v.settings.iter().any(|k| k == "screen") {
+                rows.push(list_row(
+                    El::text(tr("亮度"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                    Some(meta(format!("{}%", v.bright))),
+                    vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))],
+                ));
+            }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
             let (line, right) = if v.factory_ask {
                 ("下次开机进出厂系统，现在重启。回擎要在出厂系统里安装。", vec![button_s(b.id(Act::Factory(false)), tr("取消")), button_s(b.id(Act::Factory(true)), tr("确定"))])

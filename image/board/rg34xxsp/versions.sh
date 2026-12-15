@@ -28,6 +28,16 @@ LINUX_PATCHES="
 0127-enable-mmc1-for-RG35XX-2024.patch
 "
 
+# 休眠要的（调研第 9 条）：唤醒那一下电源键不上报、休眠时关显示时钟、放开屏的脚、480 MHz 标成休眠用的频率。
+# 0163（声卡休眠）在 7.3 上有一块打不上，改过的在 linux-patches/0163-…-for-7.3.patch。
+# 每个打一次，各记各的：已经解开的源码树也补得上。
+LINUX_PATCHES_SUSPEND="
+0157-input-axp20x-pek-do-not-report-the-key-press-that-woke-the-system.patch
+0161-drm-sun4i-gate-the-display-pipeline-across-system-suspend.patch
+0162-pinctrl-sunxi-release-the-lcd0-pads-while-the-panel-is-off.patch
+0210-h616-cpu-opp-mark-480MHz-as-suspend-opp.patch
+"
+
 # 编进内核的固件：两版面板，加 Wi‑Fi。面板固件是 ROCKNIX 仓库里的二进制，没有文本源。
 PANEL_FW="anbernic,rg34xx-sp-panel.panel anbernic,rg34xx-sp-v2-panel.panel"
 LINUX_FIRMWARE_TAG=20260309
@@ -39,3 +49,9 @@ UBOOT_URL=https://github.com/u-boot/u-boot/archive/v2026.01.tar.gz
 UBOOT_SHA256=03bb43c58d2343ee48dd191e0f181f0108425b179d84519add3a977071c3f654
 TFA_VERSION=v2.12.0
 TFA_GIT=https://github.com/ARM-software/arm-trusted-firmware
+
+# 休眠（PSCI SYSTEM_SUSPEND）：ROCKNIX 给 TF-A 的两个补丁，加一段在 SRAM 里跑的代码（内存进自刷新、等唤醒）。
+# 两种内存各编一份，BL31 里都带着，开机时照内存选。
+SUSPEND_STUB_COMMIT=712653d11230b2450061ddb8e25f31e072da7a48
+SUSPEND_STUB_URL=https://github.com/MagnominusGit/h700-suspend-stub/archive/$SUSPEND_STUB_COMMIT.tar.gz
+SUSPEND_STUB_SHA256=3698da9aad40c26c10f6aa31f8366158914e0a351d31f1084c6b8032147f4616

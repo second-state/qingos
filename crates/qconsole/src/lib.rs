@@ -663,6 +663,27 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("POST", "/api/debug/suspend") => {
+            // 开发者试休眠（rg34xxsp，12-15）：先回话，一秒后往 /sys/power/state 写 mem。醒了在日志里说睡了多久。
+            // 合盖就睡的逻辑没接上之前，只有这一个入口。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let states = std::fs::read_to_string("/sys/power/state").unwrap_or_default();
+            if !states.split_whitespace().any(|s| s == "mem") {
+                return Response::json(json!({"ok":false,"error":format!("内核不能休眠：/sys/power/state 是「{}」", states.trim())})).write(&mut sock).await;
+            }
+            std::thread::spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                eprintln!("[console] 休眠：写 mem（mem_sleep：{}）", std::fs::read_to_string("/sys/power/mem_sleep").unwrap_or_default().trim());
+                let t = std::time::SystemTime::now();
+                match std::fs::write("/sys/power/state", "mem") {
+                    Ok(()) => eprintln!("[console] 醒了：墙上的钟过了 {:.0} 秒", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+                    Err(e) => eprintln!("[console] 休眠没成：{e}"),
+                }
+            });
+            Response::json(json!({"ok":true,"states":states.trim()})).write(&mut sock).await
+        }
         ("POST", "/api/wifi/power_save") => {
             // 开发者临时开、关 Wi‑Fi 省电：{"on":true}。量耗电、看开着掉不掉包（12-14 RG34XXSP）。重连、重启以后回到关。
             if !qcore::dev_mode() {

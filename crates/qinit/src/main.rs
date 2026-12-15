@@ -48,7 +48,7 @@ const MOTION_DIR: &str = "/run/qmotion";
 fn main() {
     let t0 = Instant::now();
     if std::process::id() != 1 {
-        eprintln!("qinit 只能当 PID 1 跑（现在是 {}）", std::process::id());
+        eprintln!("qinit runs only as PID 1 (this is {})", std::process::id());
         std::process::exit(1);
     }
 
@@ -87,7 +87,7 @@ fn main() {
     let _ = sethostname(HOSTNAME);
     let console = attach_console();
     say(&format!(
-        "qinit · PID 1 · 文件系统挂好 · 开机 {:.2} 秒",
+        "qinit · PID 1 · file systems mounted · uptime {:.2} s",
         uptime().unwrap_or_else(|| t0.elapsed().as_secs_f64())
     ));
 
@@ -112,13 +112,13 @@ fn main() {
         let slot = current_slot();
         match verdict(Path::new(FILE), &slot) {
             Verdict::Wait => {
-                say(&format!("新装的槽 {slot}：取到发布清单才记启动成功"));
+                say(&format!("new slot {slot}: the start counts as good after it gets the release manifest"));
                 while !Path::new(REACHED).exists() {
                     sleep(Duration::from_secs(5));
                 }
-                say(&format!("新装的槽 {slot} 取到了发布清单"));
+                say(&format!("new slot {slot} got the release manifest"));
             }
-            Verdict::RolledBack(new) => say(&format!("新装的槽 {new} 没站住，退回了槽 {slot}")),
+            Verdict::RolledBack(new) => say(&format!("new slot {new} did not work, back on slot {slot}")),
             Verdict::Normal => {}
         }
         ensure_esp();
@@ -141,7 +141,7 @@ fn main() {
     }
 
     loop {
-        say(&format!("起 {RUNTIME}"));
+        say(&format!("starting {RUNTIME}"));
         let _ = fs::remove_file(ALIVE_FILE);
         let child = match spawn_runtime(&console, dev) {
             Ok(c) => {
@@ -149,7 +149,7 @@ fn main() {
                 c
             }
             Err(e) => {
-                say(&format!("起不来：{e}，两秒后再试"));
+                say(&format!("cannot start it: {e}. Trying again in 2 s"));
                 sleep(Duration::from_secs(2));
                 continue;
             }
@@ -158,13 +158,13 @@ fn main() {
         RUNTIME_PID.store(0, Ordering::SeqCst);
         match exit {
             Exit::Clean => {
-                say("运行时说关机。再见。");
+                say("the runtime asks to power off. Goodbye.");
                 stop_motion();
                 save_boot_log();
                 poweroff();
             }
             Exit::Reboot => {
-                say("运行时说重启。");
+                say("the runtime asks to restart.");
                 stop_motion();
                 save_boot_log();
                 unmount_disks();
@@ -173,7 +173,7 @@ fn main() {
                 poweroff();
             }
             Exit::Crashed(why) => {
-                say(&format!("运行时退出了（{why}），两秒后再起"));
+                say(&format!("the runtime exited ({why}), starting it again in 2 s"));
                 save_boot_log();
                 sleep(Duration::from_secs(2));
             }
@@ -242,12 +242,12 @@ fn usb_gadget() {
     if let Some(host) = &host {
         let _ = fs::create_dir_all(g.join("functions").join(net));
         if let Err(e) = fs::write(g.join("functions").join(net).join("host_addr"), host) {
-            say(&format!("调试线：电脑那头的网卡地址（{host}）没写上：{e}"));
+            say(&format!("debug cable: cannot write the network address of the computer side ({host}): {e}"));
         }
     }
     match setup_gadget(&g, &udc, net) {
-        Ok(()) => say(&format!("调试线：USB 口（{udc}）出两个串口和一块网卡")),
-        Err(e) => say(&format!("调试线配不上（{udc}）：{e}")),
+        Ok(()) => say(&format!("debug cable: the USB port ({udc}) offers two serial ports and a network card")),
+        Err(e) => say(&format!("cannot configure the debug cable ({udc}): {e}")),
     }
 }
 
@@ -314,12 +314,12 @@ fn mount_data_disk() {
         match loop_mount(image, DATA_DIR) {
             Ok(dev) => {
                 say(&format!(
-                    "数据盘 {}（{dev}）挂到 {DATA_DIR}",
+                    "data disk {} ({dev}) mounted on {DATA_DIR}",
                     image.display()
                 ));
                 return;
             }
-            Err(e) => say(&format!("数据盘 {} 挂不上：{e}", image.display())),
+            Err(e) => say(&format!("cannot mount data disk {}: {e}", image.display())),
         }
     }
     let mut last_err = String::new();
@@ -336,18 +336,18 @@ fn mount_data_disk() {
                 None::<&str>,
             ) {
                 Ok(()) => {
-                    say(&format!("数据盘 {dev} 挂到 {DATA_DIR}"));
+                    say(&format!("data disk {dev} mounted on {DATA_DIR}"));
                     return;
                 }
-                Err(e) => last_err = format!("{dev} 挂不上：{e}"),
+                Err(e) => last_err = format!("cannot mount {dev}: {e}"),
             }
         }
         sleep(Duration::from_millis(50));
     }
     if last_err.is_empty() {
-        say("没有数据盘（语音模型不在），只能打字");
+        say("no data disk (no speech models), typed input only");
     } else {
-        say(&format!("数据盘没挂上：{last_err}"));
+        say(&format!("the data disk is not mounted: {last_err}"));
     }
 }
 
@@ -376,17 +376,17 @@ fn watchdog() {
         f
     });
     let Some((mut f, path)) = dev else {
-        return say("没有看门狗（/dev/watchdog0），卡死了不会自己重启");
+        return say("no watchdog (/dev/watchdog0), a hang will not restart the device");
     };
     // WDIOC_SETTIMEOUT：_IOWR('W', 6, int)。驱动会改成它做得到的值，写回来。
     const WDIOC_SETTIMEOUT: libc::c_ulong = 0xC004_5706;
     let mut secs = WATCHDOG_SECS;
     // SAFETY: 参数是一个 int 的地址。
     if unsafe { libc::ioctl(f.as_raw_fd(), WDIOC_SETTIMEOUT as _, &mut secs) } < 0 {
-        say(&format!("看门狗设不了超时：{}，用驱动默认的", std::io::Error::last_os_error()));
+        say(&format!("cannot set the watchdog timeout: {}, using the driver default", std::io::Error::last_os_error()));
     }
     let name = fs::read_to_string("/sys/class/watchdog/watchdog0/identity").unwrap_or_default();
-    say(&format!("看门狗 {path}（{}）：{secs} 秒没喂就重启", name.trim()));
+    say(&format!("watchdog {path} ({}): restarts the device after {secs} s without a feed", name.trim()));
     // 测试钩子：启动参数 `qing.watchdog_stop=<秒>`，过这么久停喂，看硬件是不是真的重启（image/watchdog-test.sh）。
     let stop = fs::read_to_string("/proc/cmdline")
         .unwrap_or_default()
@@ -397,20 +397,20 @@ fn watchdog() {
     let every = Duration::from_secs((secs.max(3) / 3) as u64);
     loop {
         if STARVE.load(Ordering::SeqCst) {
-            say(&format!("不喂看门狗了，{secs} 秒后硬件重启"));
+            say(&format!("watchdog feed stopped, the hardware restarts in {secs} s"));
             loop {
                 sleep(Duration::from_secs(3600));
             }
         }
         if stop.is_some_and(|s| t0.elapsed() >= Duration::from_secs(s)) {
-            say(&format!("测试：不喂看门狗了，{secs} 秒后应该重启"));
+            say(&format!("test: watchdog feed stopped, the device must restart in {secs} s"));
             loop {
                 sleep(Duration::from_secs(3600));
             }
         }
         use std::io::Write;
         if let Err(e) = f.write_all(b"\0") {
-            say(&format!("喂看门狗失败：{e}"));
+            say(&format!("cannot feed the watchdog: {e}"));
         }
         sleep(every);
     }
@@ -444,12 +444,12 @@ fn watch_runtime() {
         if since.elapsed() < limit {
             continue;
         }
-        say(&format!("运行时 {} 秒没心跳，卡住了：杀掉重起", since.elapsed().as_secs()));
+        say(&format!("no heartbeat from the runtime for {} s, it hangs: killing it and starting it again", since.elapsed().as_secs()));
         let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
         hangs.retain(|t| t.elapsed() < Duration::from_secs(600));
         hangs.push(Instant::now());
         if hangs.len() >= 3 {
-            say("十分钟里卡了三次，重起救不回来：停喂看门狗，让硬件重启整台");
+            say("three hangs in ten minutes, a new start does not help: watchdog feed stopped so that the hardware restarts the device");
             STARVE.store(true, Ordering::SeqCst);
         }
         since = Instant::now();
@@ -464,7 +464,7 @@ fn reboot_after(cmdline: &str) -> Option<u64> {
 
 fn reboot_later(secs: u64) {
     sleep(Duration::from_secs(secs));
-    say(&format!("跑满 {secs} 秒（qing.reboot_after），存日志、重启"));
+    say(&format!("ran for {secs} s (qing.reboot_after), saving the log and restarting"));
     save_boot_log();
     unmount_disks();
     sleep(Duration::from_millis(200));
@@ -477,7 +477,7 @@ fn dev_mode() -> bool {
     let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
     let on = cmdline.split_whitespace().any(|kv| kv == "qing.dev=1") || Path::new("/var/qing/dev-mode").exists();
     if on {
-        say("开发者模式开着：串口上 /sh 能进 shell");
+        say("developer mode is on: /sh on the serial port opens a shell");
     }
     on
 }
@@ -490,11 +490,11 @@ fn mount_dev_disk() {
             continue;
         }
         match loop_mount(image, DEV_DIR) {
-            Ok(dev) => return say(&format!("开发盘 {}（{dev}）挂到 {DEV_DIR}", image.display())),
-            Err(e) => say(&format!("开发盘 {} 挂不上：{e}", image.display())),
+            Ok(dev) => return say(&format!("developer disk {} ({dev}) mounted on {DEV_DIR}", image.display())),
+            Err(e) => say(&format!("cannot mount developer disk {}: {e}", image.display())),
         }
     }
-    say("没有开发盘（qing-dev.squashfs），/sh 用不了");
+    say("no developer disk (qing-dev.squashfs), /sh does not work");
 }
 
 /// 把一个文件当块设备（loop），挂成 squashfs。没有 losetup，自己 ioctl。
@@ -502,12 +502,12 @@ fn loop_mount(image: &Path, target: &str) -> Result<String, String> {
     use std::os::unix::io::AsRawFd;
     const LOOP_CTL_GET_FREE: libc::c_ulong = 0x4C82;
     const LOOP_SET_FD: libc::c_ulong = 0x4C00;
-    let ctl = File::open("/dev/loop-control").map_err(|e| format!("/dev/loop-control：{e}"))?;
+    let ctl = File::open("/dev/loop-control").map_err(|e| format!("/dev/loop-control: {e}"))?;
     // SAFETY: 标准 ioctl，没有参数。
     let n = unsafe { libc::ioctl(ctl.as_raw_fd(), LOOP_CTL_GET_FREE as _) };
     if n < 0 {
         return Err(format!(
-            "要不到空闲的 loop：{}",
+            "cannot get a free loop device: {}",
             std::io::Error::last_os_error()
         ));
     }
@@ -519,15 +519,15 @@ fn loop_mount(image: &Path, target: &str) -> Result<String, String> {
         }
         sleep(Duration::from_millis(50));
     }
-    let backing = File::open(image).map_err(|e| format!("{}：{e}", image.display()))?;
+    let backing = File::open(image).map_err(|e| format!("{}: {e}", image.display()))?;
     let loopdev = OpenOptions::new()
         .read(true)
         .write(true)
         .open(&dev)
-        .map_err(|e| format!("{dev}：{e}"))?;
+        .map_err(|e| format!("{dev}: {e}"))?;
     // SAFETY: LOOP_SET_FD 的参数就是文件描述符。
     if unsafe { libc::ioctl(loopdev.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) } < 0 {
-        return Err(format!("LOOP_SET_FD：{}", std::io::Error::last_os_error()));
+        return Err(format!("LOOP_SET_FD: {}", std::io::Error::last_os_error()));
     }
     // 关掉我们开的那个，不然 mount 要独占它会说忙。loop 设了 fd 之后不关我们也在。
     drop(loopdev);
@@ -539,7 +539,7 @@ fn loop_mount(image: &Path, target: &str) -> Result<String, String> {
         MsFlags::MS_RDONLY,
         None::<&str>,
     )
-    .map_err(|e| format!("挂 {dev}：{e}"))?;
+    .map_err(|e| format!("mount {dev}: {e}"))?;
     Ok(dev)
 }
 
@@ -575,16 +575,16 @@ fn mount_state_disk() {
             ) {
                 Ok(()) => {
                     say(&format!(
-                        "状态盘 {dev} 挂到 /var/qing（账本、设置、key 都在这）"
+                        "state disk {dev} mounted on /var/qing (settings, grants and keys are here)"
                     ));
                     return;
                 }
-                Err(e) => say(&format!("状态盘 {dev} 挂不上：{e}")),
+                Err(e) => say(&format!("cannot mount state disk {dev}: {e}")),
             }
         }
         sleep(Duration::from_millis(50));
     }
-    say("没有状态盘（卷标 qing-state 的 ext4），账本在内存里，重启就没");
+    say("no state disk (ext4 with label qing-state): the state is in memory and is lost at restart");
 }
 
 /// 远程处理器（板子上的 adsp 这些）：内核开机零点几秒就要它们的固件，那时状态盘还没挂，固件在状态盘上，
@@ -605,8 +605,8 @@ fn start_remoteprocs() {
         }
         let name = fs::read_to_string(p.join("name")).unwrap_or_default();
         match fs::write(p.join("state"), "start") {
-            Ok(()) => say(&format!("远程处理器 {} 起了", name.trim())),
-            Err(e) => say(&format!("远程处理器 {} 起不来：{e}", name.trim())),
+            Ok(()) => say(&format!("remote processor {} started", name.trim())),
+            Err(e) => say(&format!("cannot start remote processor {}: {e}", name.trim())),
         }
     }
 }
@@ -620,18 +620,18 @@ fn borrow_state_dir(label: &str, dir: &str) -> bool {
     };
     let _ = fs::create_dir_all(HOST_DIR);
     if let Err(e) = mount(Some(dev.as_str()), HOST_DIR, Some("ext4"), MsFlags::MS_NOATIME | MsFlags::MS_NODEV | MsFlags::MS_NOSUID, None::<&str>) {
-        say(&format!("借的分区 {dev}（卷标 {label}）挂不上：{e}"));
+        say(&format!("cannot mount the borrowed partition {dev} (label {label}): {e}"));
         return false;
     }
     let src = Path::new(HOST_DIR).join(dir);
     let _ = fs::create_dir_all(&src);
     match mount(Some(src.as_path()), "/var/qing", None::<&str>, MsFlags::MS_BIND, None::<&str>) {
         Ok(()) => {
-            say(&format!("状态盘借 {dev}（卷标 {label}）的 {dir} 目录，挂到 /var/qing（账本、设置、key 都在这）"));
+            say(&format!("the state disk borrows directory {dir} of {dev} (label {label}), mounted on /var/qing (settings, grants and keys are here)"));
             true
         }
         Err(e) => {
-            say(&format!("借的目录 {} 绑不上：{e}", src.display()));
+            say(&format!("cannot bind the borrowed directory {}: {e}", src.display()));
             let _ = nix::mount::umount(HOST_DIR);
             false
         }
@@ -656,7 +656,7 @@ fn factory_reset() {
         return;
     }
     let gone = wipe_state(state);
-    say(&format!("恢复出厂：清掉了 {} 样（{}）", gone.len(), gone.join("、")));
+    say(&format!("factory reset: removed {} items ({})", gone.len(), gone.join(", ")));
 }
 
 /// 状态盘上要了恢复出厂的标记。
@@ -676,7 +676,7 @@ fn wipe_state(state: &Path) -> Vec<String> {
         let r = if p.is_dir() && !p.is_symlink() { fs::remove_dir_all(&p) } else { fs::remove_file(&p) };
         match r {
             Ok(()) => gone.push(name),
-            Err(err) => say(&format!("恢复出厂：{name} 删不掉：{err}")),
+            Err(err) => say(&format!("factory reset: cannot delete {name}: {err}")),
         }
     }
     gone.sort();
@@ -693,9 +693,9 @@ fn seed_state() {
             Ok(_) => {
                 use std::os::unix::fs::PermissionsExt;
                 let _ = fs::set_permissions(dst, fs::Permissions::from_mode(0o600));
-                say("模型 key 从镜像放进状态盘");
+                say("copied the model key from the image to the state disk");
             }
-            Err(e) => say(&format!("模型 key 放不进状态盘：{e}")),
+            Err(e) => say(&format!("cannot copy the model key to the state disk: {e}")),
         }
     }
 }
@@ -720,7 +720,7 @@ fn esp_writable(rw: bool) -> bool {
     match mount(None::<&str>, ESP_DIR, None::<&str>, flags, Some(ESP_OPTS)) {
         Ok(()) => true,
         Err(e) => {
-            say(&format!("启动分区换成{}不行：{e}", if rw { "可写" } else { "只读" }));
+            say(&format!("cannot make the boot partition {}: {e}", if rw { "writable" } else { "read-only" }));
             false
         }
     }
@@ -744,7 +744,7 @@ fn mount_esp() {
             continue;
         }
         if boot_kind().is_some() {
-            say(&format!("启动分区 {dev} 挂到 {ESP_DIR}（只读，要写时才换）"));
+            say(&format!("boot partition {dev} mounted on {ESP_DIR} (read-only, writable only during a write)"));
             return;
         }
         let _ = nix::mount::umount(ESP_DIR);
@@ -758,7 +758,7 @@ fn mount_esp() {
             continue;
         }
         if boot_kind() == Some(BootKind::QingScr) {
-            say(&format!("启动分区 {dev}（ext4）挂到 {ESP_DIR}"));
+            say(&format!("boot partition {dev} (ext4) mounted on {ESP_DIR}"));
             return;
         }
         let _ = nix::mount::umount(ESP_DIR);
@@ -781,7 +781,7 @@ fn mount_card() {
             continue;
         }
         if mount(Some(dev.as_str()), CARD_DIR, Some("vfat"), ESP_FLAGS | MsFlags::MS_RDONLY, Some(ESP_OPTS)).is_ok() {
-            say(&format!("卡 {dev} 挂到 {CARD_DIR}（只读）"));
+            say(&format!("card {dev} mounted on {CARD_DIR} (read-only)"));
             return;
         }
     }
@@ -871,12 +871,12 @@ fn wait_for_emmc() {
     let t0 = Instant::now();
     while t0.elapsed() < Duration::from_secs(20) {
         if block_devices().iter().any(|d| d.starts_with("/dev/mmcblk") && d.contains('p')) {
-            say(&format!("eMMC 出来了（等了 {:.1} 秒）", t0.elapsed().as_secs_f64()));
+            say(&format!("the eMMC is there (waited {:.1} s)", t0.elapsed().as_secs_f64()));
             return;
         }
         sleep(Duration::from_millis(200));
     }
-    say("等了 20 秒没见到 eMMC 分区");
+    say("no eMMC partition after 20 s");
 }
 
 /// FAT 的引导扇区：0x36 处 "FAT12/16"，或 0x52 处 "FAT32"，末尾 55 AA。
@@ -898,7 +898,7 @@ fn is_fat(dev: &str) -> bool {
 fn bless_boot() {
     // 试装（install.sh --try）：不记成功，计数照样往下数，下次开机自己回出厂系统。没有串口线时靠它。
     if trial() {
-        say("试装：不记启动成功，下次开机回出厂系统");
+        say("trial install: this start is not recorded as good, the next start goes to the factory system");
         return;
     }
     let slot = current_slot();
@@ -916,15 +916,15 @@ fn bless_kexec(slot: &str) {
     let path = Path::new(qbootenv::text::DIR).join(qbootenv::text::FILE);
     let mut env = match qbootenv::text::read(&path) {
         Ok(env) => env,
-        Err(e) => return say(&format!("记不下“启动成功”：读不了 {}：{e}", path.display())),
+        Err(e) => return say(&format!("cannot record the good start: cannot read {}: {e}", path.display())),
     };
     let before = env.left(slot);
     if !env.bless(slot) {
         return;
     }
     match qbootenv::text::write(&path, &env) {
-        Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
-        Err(e) => say(&format!("记不下“启动成功”：{e}")),
+        Ok(()) => say(&format!("this start is good: tries of slot {slot} {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
+        Err(e) => say(&format!("cannot record the good start: {e}")),
     }
 }
 
@@ -939,15 +939,15 @@ fn bless_qing_scr(dir: &Path, slot: &str) -> String {
     let write_good = || write_synced(&dir.join("good"), slot.as_bytes());
     let msg = match next_slot.as_deref() {
         Some(n) if n == slot => match write_good() {
-            Ok(()) => format!("这次启动算成功了：新的槽 {slot} 站住了，以后开它"),
-            Err(e) => return format!("记不下“启动成功”：{e}"),
+            Ok(()) => format!("this start is good: new slot {slot} works and is now the default"),
+            Err(e) => return format!("cannot record the good start: {e}"),
         },
-        Some(n) => format!("新的槽 {n} 试了三次没起来，退回了槽 {slot}"),
+        Some(n) => format!("new slot {n} failed three starts, back on slot {slot}"),
         None if good.as_deref() != Some(slot) => match write_good() {
-            Ok(()) => format!("这次启动算成功了：槽 {slot}"),
-            Err(e) => return format!("记不下“启动成功”：{e}"),
+            Ok(()) => format!("this start is good: slot {slot}"),
+            Err(e) => return format!("cannot record the good start: {e}"),
         },
-        None => return format!("这次启动算成功了：槽 {slot}"),
+        None => return format!("this start is good: slot {slot}"),
     };
     if next.is_some() {
         let _ = fs::remove_file(dir.join("next"));
@@ -972,8 +972,8 @@ fn bless_uboot(slot: &str) {
     let store = qbootenv::Store::find(Path::new(ESP_DIR));
     let mut env = match store.read() {
         Ok(Ok(env)) => env,
-        Ok(Err(e)) => return say(&format!("记不下“启动成功”：{store}：{e}")),
-        Err(e) => return say(&format!("记不下“启动成功”：读不了 {store}：{e}")),
+        Ok(Err(e)) => return say(&format!("cannot record the good start: {store}: {e}")),
+        Err(e) => return say(&format!("cannot record the good start: cannot read {store}: {e}")),
     };
     let before = env.left(slot);
     if !env.bless(slot) {
@@ -983,8 +983,8 @@ fn bless_uboot(slot: &str) {
         return;
     }
     match store.write(&env) {
-        Ok(()) => say(&format!("这次启动算成功了：槽 {slot} 的次数 {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
-        Err(e) => say(&format!("记不下“启动成功”：{e}")),
+        Ok(()) => say(&format!("this start is good: tries of slot {slot} {} → {}", before.map_or("?".into(), |n| n.to_string()), qbootenv::TRIES)),
+        Err(e) => say(&format!("cannot record the good start: {e}")),
     }
     if store.on_esp() {
         esp_writable(false);
@@ -1005,8 +1005,8 @@ fn bless_systemd_boot(slot: &str) {
                 return;
             }
             match fs::rename(e.path(), &good) {
-                Ok(()) => say(&format!("这次启动算成功了：{name} → qing-{slot}.conf")),
-                Err(err) => say(&format!("记不下“启动成功”：{err}")),
+                Ok(()) => say(&format!("this start is good: {name} → qing-{slot}.conf")),
+                Err(err) => say(&format!("cannot record the good start: {err}")),
             }
             esp_writable(false);
         }
@@ -1123,7 +1123,7 @@ fn attach_console() -> File {
         .write(true)
         .open("/dev/console")
         .or_else(|_| OpenOptions::new().read(true).write(true).open("/dev/null"))
-        .expect("连 /dev/null 都没有");
+        .expect("there is no /dev/null");
     let fd = console.as_raw_fd();
     for target in 0..3 {
         let _ = dup2(fd, target);
@@ -1131,7 +1131,7 @@ fn attach_console() -> File {
     console
 }
 
-/// 运行时说的话也留一份在 /run/qing.log（内存里），控制台页面能看——板子上没接串口的时候靠这个。
+/// 运行时说的话也留一份在 /run/qing.log（内存里，不带终端的颜色），控制台页面能看——板子上没接串口的时候靠这个。
 const LOG_FILE: &str = "/run/qing.log";
 const LOG_CAP: u64 = 256 * 1024;
 
@@ -1182,12 +1182,13 @@ fn tee(mut from: Box<dyn std::io::Read + Send>, mut console: Option<File>) {
     let mut buf = [0u8; 4096];
     // 上次等了也写不进去：没人读。之后写不进去就直接丢，不再等，直到又写进去一次。
     let mut stuck = false;
+    let mut plain = daylog::Plain::default();
     loop {
         let n = match from.read(&mut buf) {
             Ok(0) | Err(_) => break,
             Ok(n) => n,
         };
-        append_log(&buf[..n]);
+        append_log(&plain.strip(&buf[..n]));
         if let Some(c) = console.as_mut() {
             write_console(c, &buf[..n], &mut stuck);
         }
@@ -1273,16 +1274,16 @@ fn wait_for(child: std::process::Child) -> Exit {
             Ok(WaitStatus::Exited(pid, 0)) if pid == mine => return Exit::Clean,
             Ok(WaitStatus::Exited(pid, 3)) if pid == mine => return Exit::Reboot,
             Ok(WaitStatus::Exited(pid, code)) if pid == mine => {
-                return Exit::Crashed(format!("退出码 {code}"))
+                return Exit::Crashed(format!("exit code {code}"))
             }
             Ok(WaitStatus::Signaled(pid, sig, _)) if pid == mine => {
-                return Exit::Crashed(format!("信号 {sig:?}"))
+                return Exit::Crashed(format!("signal {sig:?}"))
             }
             Ok(WaitStatus::Exited(pid, _)) | Ok(WaitStatus::Signaled(pid, _, _)) if pid.as_raw() == MOTION_PID.load(Ordering::SeqCst) => {
                 MOTION_PID.store(0, Ordering::SeqCst);
             }
             Ok(_) => continue, // 别人的孩子，收了就行
-            Err(nix::errno::Errno::ECHILD) => return Exit::Crashed("没了".into()),
+            Err(nix::errno::Errno::ECHILD) => return Exit::Crashed("gone".into()),
             Err(nix::errno::Errno::EINTR) => continue,
             Err(e) => return Exit::Crashed(e.to_string()),
         }
@@ -1302,7 +1303,7 @@ fn keep_motion() {
     let _ = fs::create_dir_all(MOTION_DIR);
     let _ = std::os::unix::fs::chown(MOTION_DIR, Some(MOTION_UID), Some(MOTION_UID));
     while !MOTION_STOP.load(Ordering::SeqCst) {
-        say(&format!("起 {MOTION}"));
+        say(&format!("starting {MOTION}"));
         let mut cmd = Command::new(MOTION);
         cmd.args(&args).env_clear().env("PATH", "/bin").current_dir(MOTION_DIR);
         // SAFETY: fork 之后、exec 之前只调不分配内存的系统调用。
@@ -1324,7 +1325,7 @@ fn keep_motion() {
         let mut child = match child {
             Ok(c) => c,
             Err(e) => {
-                say(&format!("运动进程起不来：{e}，两秒后再试"));
+                say(&format!("cannot start the motion process: {e}. Trying again in 2 s"));
                 sleep(Duration::from_secs(2));
                 continue;
             }
@@ -1345,7 +1346,7 @@ fn keep_motion() {
             sleep(Duration::from_millis(200));
         }
         if !MOTION_STOP.load(Ordering::SeqCst) {
-            say("运动进程退出了，两秒后再起");
+            say("the motion process exited, starting it again in 2 s");
             sleep(Duration::from_secs(2));
         }
     }
@@ -1358,7 +1359,7 @@ fn stop_motion() {
     if pid <= 0 {
         return;
     }
-    say("让运动进程先去安全姿势");
+    say("telling the motion process to go to the safe pose");
     let _ = kill(Pid::from_raw(pid), Signal::SIGTERM);
     let t = Instant::now();
     while t.elapsed() < Duration::from_secs(6) {
@@ -1367,7 +1368,7 @@ fn stop_motion() {
             _ => return,
         }
     }
-    say("运动进程六秒没退，杀掉");
+    say("the motion process did not exit in 6 s, killing it");
     let _ = kill(Pid::from_raw(pid), Signal::SIGKILL);
 }
 
@@ -1494,16 +1495,16 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let read = |n: &str| fs::read_to_string(dir.join(n)).ok();
         // 刚装：没有 good，写成自己。
-        assert!(bless_qing_scr(&dir, "a").contains("槽 a"));
+        assert!(bless_qing_scr(&dir, "a").contains("slot a"));
         assert_eq!(read("good").as_deref(), Some("a"));
         // 升级到 b，b 站住了。
         fs::write(dir.join("next"), "b 1732771200").unwrap();
-        assert!(bless_qing_scr(&dir, "b").contains("站住了"));
+        assert!(bless_qing_scr(&dir, "b").contains("now the default"));
         assert_eq!(read("good").as_deref(), Some("b"));
         assert_eq!(read("next"), None);
         // 再升级到 a，a 没起来，U-Boot 开回了 b。
         fs::write(dir.join("next"), "a 1732857600").unwrap();
-        assert!(bless_qing_scr(&dir, "b").contains("退回"));
+        assert!(bless_qing_scr(&dir, "b").contains("back on slot b"));
         assert_eq!(read("good").as_deref(), Some("b"));
         assert_eq!(read("next"), None);
         fs::remove_dir_all(&dir).unwrap();

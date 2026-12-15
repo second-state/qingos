@@ -384,7 +384,7 @@ pub(crate) fn talk(v: &mut View, down: bool, bus: &Bus) {
     let key = key_now(v);
     if v.full.is_some() {
         if v.projects.layer.is_none() {
-            eprintln!("[project] 按住说话：盖上会话条（{}）", title_of(&key));
+            eprintln!("[project] hold to talk: showing the chat bar ({})", title_of(&key));
             v.projects.layer = Some(key);
             v.focus = None;
         }

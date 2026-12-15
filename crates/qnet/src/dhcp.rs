@@ -67,16 +67,16 @@ impl Raw {
         unsafe {
             let ifindex = libc::if_nametoindex(name.as_ptr()) as i32;
             if ifindex == 0 {
-                bail!("没有网卡 {ifname}");
+                bail!("no network card {ifname}");
             }
             let fd = libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, (libc::ETH_P_IP as u16).to_be() as i32);
             if fd < 0 {
-                bail!("开不了 raw socket：{}", std::io::Error::last_os_error());
+                bail!("cannot open a raw socket: {}", std::io::Error::last_os_error());
             }
             let fd = OwnedFd::from_raw_fd(fd);
             let addr = link_addr(ifindex, [0; 6]);
             if libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as libc::socklen_t) < 0 {
-                bail!("raw socket 绑不到 {ifname}：{}", std::io::Error::last_os_error());
+                bail!("cannot bind the raw socket to {ifname}: {}", std::io::Error::last_os_error());
             }
             Ok(Raw { fd: tokio::io::unix::AsyncFd::new(fd)?, ifindex })
         }
@@ -96,7 +96,7 @@ impl Raw {
                 if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
             });
             match r {
-                Ok(r) => return r.context("发不出 DHCP 包"),
+                Ok(r) => return r.context("cannot send the DHCP packet"),
                 Err(_would_block) => continue,
             }
         }
@@ -112,7 +112,7 @@ impl Raw {
                 if n < 0 { Err(std::io::Error::last_os_error()) } else { Ok(n as usize) }
             });
             let n = match r {
-                Ok(r) => r.context("DHCP 收不到")?,
+                Ok(r) => r.context("cannot receive DHCP")?,
                 Err(_would_block) => continue,
             };
             if let Some(range) = udp_to_68(&buf[..n]) {
@@ -189,24 +189,24 @@ async fn open(ifname: &str, port: u16) -> Result<UdpSocket> {
     unsafe {
         let fd = libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK, 0);
         if fd < 0 {
-            bail!("开不了 UDP：{}", std::io::Error::last_os_error());
+            bail!("cannot open UDP: {}", std::io::Error::last_os_error());
         }
         let std = std::net::UdpSocket::from_raw_fd(fd);
         let one: libc::c_int = 1;
         let int = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
-        for (opt, what) in [(libc::SO_REUSEADDR, "地址复用"), (libc::SO_BROADCAST, "广播")] {
+        for (opt, what) in [(libc::SO_REUSEADDR, "address reuse"), (libc::SO_BROADCAST, "broadcast")] {
             if libc::setsockopt(fd, libc::SOL_SOCKET, opt, &one as *const _ as *const _, int) < 0 {
-                bail!("开不了{what}：{}", std::io::Error::last_os_error());
+                bail!("cannot turn on {what}: {}", std::io::Error::last_os_error());
             }
         }
         if libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, ifname.as_ptr() as *const _, ifname.len() as _) < 0 {
-            bail!("绑不到网卡 {ifname}：{}", std::io::Error::last_os_error());
+            bail!("cannot bind to network card {ifname}: {}", std::io::Error::last_os_error());
         }
         let mut addr: libc::sockaddr_in = std::mem::zeroed();
         addr.sin_family = libc::AF_INET as libc::sa_family_t;
         addr.sin_port = port.to_be();
         if libc::bind(fd, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t) < 0 {
-            bail!("绑不上 {port} 端口：{}", std::io::Error::last_os_error());
+            bail!("cannot bind to port {port}: {}", std::io::Error::last_os_error());
         }
         Ok(UdpSocket::from_std(std)?)
     }
@@ -222,12 +222,12 @@ async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8) -> Result<Lease
             let Ok(Ok(range)) = got else { break };
             match parse(&buf[range], xid) {
                 Some((kind, lease)) if kind == want => return Ok(lease),
-                Some((NAK, _)) => bail!("DHCP 服务器拒绝了"),
+                Some((NAK, _)) => bail!("the DHCP server refused"),
                 _ => continue,
             }
         }
         if attempt == 3 {
-            bail!("DHCP 等不到回复（类型 {want}）");
+            bail!("no DHCP reply (type {want})");
         }
     }
     unreachable!()
@@ -241,7 +241,7 @@ pub async fn serve(ifname: &str, me: Ipv4Addr, route: bool) -> Result<()> {
     let mut given: Vec<[u8; 6]> = Vec::new();
     let mut buf = vec![0u8; 1500];
     loop {
-        let (n, _) = sock.recv_from(&mut buf).await.context("DHCP 收不到")?;
+        let (n, _) = sock.recv_from(&mut buf).await.context("cannot receive DHCP")?;
         let Some((kind, mac, asked, server)) = parse_request(&buf[..n]) else { continue };
         // 客户端选了别的服务端：不是给我们的。
         if server.is_some_and(|s| s != me) {
@@ -264,16 +264,16 @@ pub async fn serve(ifname: &str, me: Ipv4Addr, route: bool) -> Result<()> {
             _ => continue,
         };
         let out = build_reply(&buf[..n], reply, ip, me, route);
-        sock.send_to(&out, SocketAddrV4::new(Ipv4Addr::BROADCAST, 68)).await.context("DHCP 发不出去")?;
+        sock.send_to(&out, SocketAddrV4::new(Ipv4Addr::BROADCAST, 68)).await.context("cannot send DHCP")?;
         // 配网热点上记一行：连上来的手机拿没拿到地址，日志里看得出来（11-27 板子上握手后数据不通，查不到卡在哪）。
         if route {
             let what = match reply {
-                OFFER_REPLY => "来要地址，给了",
-                ACK => "确认了",
-                _ => "要的地址不对，回了 NAK，该用",
+                OFFER_REPLY => "asked for an address, gave",
+                ACK => "confirmed",
+                _ => "asked for a wrong address, sent NAK, it must use",
             };
             let m: Vec<String> = mac.iter().map(|b| format!("{b:02x}")).collect();
-            eprintln!("[ap] DHCP：{} {what} {ip}", m.join(":"));
+            eprintln!("[ap] DHCP: {} {what} {ip}", m.join(":"));
         }
     }
 }

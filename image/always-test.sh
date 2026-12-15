@@ -67,8 +67,8 @@ if n > 100:
 PY
 }
 
-check "开机" wait_for "它在等你说话" 150
-check "进常开 app" wait_for "进常开 app block" 60
+check "开机" wait_for "type a sentence" 150
+check "进常开 app" wait_for "opened the always-on app block" 60
 sleep 2
 shot 1-boot
 check "屏上是 block 的画面，不是家" mostly_game 1-boot

@@ -127,7 +127,7 @@ impl Mind {
         let several = ops::several_steps(text) || tidying;
         let r = self.steps(&mut messages, &specs, agent, me, rx, background, several, &mut log, rec).await;
         if let Err(e) = &r {
-            log.outcome = format!("出错：{e}");
+            log.outcome = format!("出错：{}", crate::said::zh_top(e));
             // 人问的一轮出错：先念原因，再发 Round。念在 Round 后面，嘴那头当成下一句，还会开追问窗口。
             let offline = crate::model::unreachable(e);
             let full = crate::model::too_long(e);
@@ -141,7 +141,7 @@ impl Mind {
                     } else if full {
                         "前面说的太长了，这次没问成。你再说一遍。".to_string()
                     } else {
-                        format!("出了点问题：{e}")
+                        format!("出了点问题：{}", crate::said::zh_top(e))
                     },
                 );
             }
@@ -321,7 +321,7 @@ impl Mind {
                         }
                         // 事件引出的回合被拦下来不念：没人在问，念了只会吓人。
                         if background {
-                            eprintln!("[mind] 事件回合被拦：{why}");
+                            eprintln!("[mind] event turn blocked: {why}");
                         } else {
                             self.say(rec, why);
                         }

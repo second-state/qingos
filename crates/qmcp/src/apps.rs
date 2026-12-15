@@ -50,13 +50,13 @@ impl Apps {
         if let Some(src) = spec.wasm_source().filter(|_| unbuilt(spec)) {
             let cwasm = std::path::PathBuf::from(&spec.command);
             let t = std::time::Instant::now();
-            tokio::task::spawn_blocking(move || crate::wasm::compile(&src, &cwasm)).await.context("编的线程没了")?.with_context(|| format!("{} 的本机码编不出来", spec.name))?;
-            eprintln!("[app] {} 从 .wasm 编了本机码，用了 {:.2} 秒", spec.name, t.elapsed().as_secs_f64());
+            tokio::task::spawn_blocking(move || crate::wasm::compile(&src, &cwasm)).await.context("the compile thread died")?.with_context(|| format!("cannot compile {} to native code", spec.name))?;
+            eprintln!("[app] {} compiled from .wasm to native code in {:.2} s", spec.name, t.elapsed().as_secs_f64());
         }
         self.stop(&spec.name);
         let uid = spec.uid.unwrap_or_else(|| self.next_uid.fetch_add(1, Ordering::Relaxed));
         let p = McpProcess::spawn(spec, uid, self.bus.clone()).await?;
-        for cap in p.tools().await.with_context(|| format!("{} 的能力清单拿不到", spec.name))? {
+        for cap in p.tools().await.with_context(|| format!("cannot get the capability list of {}", spec.name))? {
             self.registry.add(cap);
         }
         let mut names = Vec::new();
@@ -89,7 +89,7 @@ impl Apps {
                 Ok(p) => out.push(p),
                 Err(e) => failed.push((spec.name.clone(), e)),
             }
-            eprintln!("[app] {} 起好了，用了 {:.2} 秒", spec.name, t.elapsed().as_secs_f64());
+            eprintln!("[app] {} started in {:.2} s", spec.name, t.elapsed().as_secs_f64());
         }
         (out, failed)
     }

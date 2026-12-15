@@ -62,8 +62,8 @@ to_system() { key down up x; sleep 0.5; key down x; sleep 0.5; }
 
 echo "== 第一次开机"
 boot
-check "开机" wait_for "它在等你说话" 150
-CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "type a sentence" 150
+CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "串口上有 6 位口令（${CODE:-无}）" test -n "${CODE:-}"
 check "控制台答话（$(status)）" test "$(status)" = 200
 check "控制台的日志里没有口令" sh -c "! curl -s -m 10 -H 'X-Qing-Code: $CODE' '$CON/api/syslog?n=0&format=text' | grep -q '$CODE'"
@@ -86,9 +86,9 @@ exec 3>&-
 
 echo "== 第二次开机：同一块状态盘"
 boot
-check "开机" wait_for "它在等你说话" 150
-check "串口说控制台关着" wait_for "控制台关着" 5
-CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "type a sentence" 150
+check "串口说控制台关着" wait_for "\[console\] off" 5
+CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "控制台还关着，端口不通（$(status)）" test "$(status)" = 000
 sleep 75
 check "关了自动升级：过了 60 秒没自己查（$n1 → $(updates)）" test "$(updates)" = "$n1"

@@ -39,7 +39,7 @@ pub async fn check_at(urls: &[&str]) -> Check {
         Ok(c) => c,
         Err(e) => return Check::Unknown(format!("{e:#}")),
     };
-    let mut last = String::from("没有地址可试");
+    let mut last = String::from("no address to try");
     for url in urls {
         match client.get(*url).send().await {
             Ok(r) => {
@@ -49,7 +49,7 @@ pub async fn check_at(urls: &[&str]) -> Check {
                 let body = r.bytes().await.map(|b| b.len()).unwrap_or(0);
                 return judge(status, location, body);
             }
-            Err(e) => last = format!("{url}：{e}"),
+            Err(e) => last = format!("{url}: {e}"),
         }
     }
     Check::Unknown(last)

@@ -74,7 +74,7 @@ pub async fn run(bus: Bus, power: Option<Power>, cfg: InnerCfg, rhythm: RhythmCf
                 let quiet = rhythm.is_quiet(chrono::Local::now().time());
                 let found = [st.battery(&cfg, power.as_ref().and_then(|p| p())), st.alone(&cfg, last.elapsed(), quiet)];
                 for v in found.into_iter().flatten() {
-                    eprintln!("[inner] {}", say(&v));
+                    eprintln!("[inner] {v}");
                     bus.emit(Event::Inner(v));
                 }
             }

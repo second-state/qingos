@@ -84,17 +84,17 @@ check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  
 mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
 shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(seq 20); do [ -s "$SHOTS/$1.ppm" ] && break; sleep 0.2; done; }
 
-check "开机" wait_for "它在等你说话" 150
-check "卡挂上了（只读）" wait_for "卡 /dev/.* 挂到 /run/card（只读）" 1
-check "卡上的 block.qpk 装上了" wait_for "卡上的 block.qpk：装好了 方块" 1
+check "开机" wait_for "type a sentence" 150
+check "卡挂上了（只读）" wait_for "card /dev/.* mounted on /run/card (read-only)" 1
+check "卡上的 block.qpk 装上了" wait_for "block.qpk on the card: installed 方块" 1
 ! clean | grep -q "notes.txt"; check "卡上别的文件不管" test $? -eq 0
-check "卡上带符号链接的不装" wait_for "卡上的 peek.qpk：包里有符号链接" 1
-check "卡上没有 .wasm 的不装" wait_for "卡上的 bare.qpk：包里没有 bin/bare.wasm" 1
-check "卡上 command 是 bin/.cwasm 的不装" wait_for "卡上的 dot.qpk：.*command 要是包里的 .cwasm" 1
-check "卡上要局域网的不装" wait_for "卡上的 block-lan.qpk：要权限" 1
-check "卡上的包不换集市装的同名 app" wait_for "卡上的 kept.qpk：和已装的 kept 同名" 1
-check "卡上的 block 在后台从 .wasm 编了本机码" wait_for "block 从 .wasm 编了本机码" 120
-CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
+check "卡上带符号链接的不装" wait_for "peek.qpk on the card: the package has a symbolic link" 1
+check "卡上没有 .wasm 的不装" wait_for "bare.qpk on the card: the package has no bin/bare.wasm" 1
+check "卡上 command 是 bin/.cwasm 的不装" wait_for "dot.qpk on the card: the command of .* must be a .cwasm in the package" 1
+check "卡上要局域网的不装" wait_for "block-lan.qpk on the card: it needs permissions" 1
+check "卡上的包不换集市装的同名 app" wait_for "kept.qpk on the card: kept has the same name as an installed app" 1
+check "卡上的 block 在后台从 .wasm 编了本机码" wait_for "block compiled from .wasm" 120
+CODE=$(clean | grep -o "password [0-9]\{6\}" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
 api() { curl -s -m 90 -H "x-qing-code: $CODE" "$@"; }
 
@@ -132,7 +132,7 @@ check "从网址暂存 block-url（${r:0:80}）" grep -q '"ok":true' <<<"$r"
 STAGE=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("stage",""))' "$r")
 # 新的：屏上问一句，请求等着。先按 B 不装，再暂存一次按 A 装。
 api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install" > "$WORK/url.json" & P=$!
-check "从网址装新的：屏上问了，写着不要权限" wait_for "屏上问装不装：网址方块（A new app from your computer. It needs no access.）" 10
+check "从网址装新的：屏上问了，写着不要权限" wait_for "asking on the screen to install: 网址方块 (A new app from your computer. It needs no access.)" 10
 sleep 1
 shot 2-url-new
 mon "sendkey z"
@@ -146,13 +146,13 @@ mon "sendkey x"
 wait $P
 r=$(cat "$WORK/url.json")
 check "按 A 装上、起来了（${r:0:80}）" grep -q '"ok":true' <<<"$r"
-check "从网址装的从 .wasm 编了本机码" wait_for "block-url 从 .wasm 编了本机码" 1
+check "从网址装的从 .wasm 编了本机码" wait_for "block-url compiled from .wasm" 1
 net() { api "http://127.0.0.1:$PORT/api/apps" | python3 -I -c 'import json,sys; print([a.get("network") for a in json.load(sys.stdin) if a["name"] == "block-url"])'; }
 # 新版多要联网：屏上问，只写多出来的。按 B 旧的留着；再装一次，按 A 换上。
 r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/block-url-net.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
 STAGE=$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("stage",""))' "$r")
 api -X POST -d "{\"stage\":\"$STAGE\"}" "http://127.0.0.1:$PORT/api/apps/install" > "$WORK/more.json" & P=$!
-check "多要联网的新版：屏上问了，写着多要的" wait_for "屏上问装不装：网址方块（更新。From your computer. It replaces the installed one. It needs: Internet. New: Internet.）" 10
+check "多要联网的新版：屏上问了，写着多要的" wait_for "asking on the screen to install: 网址方块 (update. From your computer. It replaces the installed one. It needs: Internet. New: Internet.)" 10
 sleep 1
 shot 3-url-more
 mon "sendkey z"
@@ -168,7 +168,7 @@ wait $P
 check "按 A 换上了（$(head -c 80 "$WORK/more.json")）" grep -q '"ok":true' "$WORK/more.json"
 r=$(net); check "新版联网（${r}）" test "$r" = "[True]"
 r=$(api -X POST -d "{\"url\":\"http://10.0.2.2:$WEB/peek.qpk\"}" "http://127.0.0.1:$PORT/api/apps/stage")
-check "从网址装带符号链接的不收（${r:0:80}）" grep -q '符号链接.*"ok":false' <<<"$r"
+check "从网址装带符号链接的不收（${r:0:80}）" grep -q 'symbolic link.*"ok":false' <<<"$r"
 
 # 新的：屏上问一句。请求等着，按 A（QEMU 里是 X 键）才回。
 api -X POST --data-binary @"$WORK/block-two.qpk" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/two.json" & P=$!
@@ -198,8 +198,8 @@ LOG=$OUT/push-nodev.log
 rm -f "$MON"
 ( QING_TOUCH=0 QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_CONSOLE_PORT=$PORT ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-check "开机（不是开发者模式）" wait_for "它在等你说话" 150
-CODE=$(clean | grep -o "口令 [0-9]*" | head -1 | cut -d' ' -f2)
+check "开机（不是开发者模式）" wait_for "type a sentence" 150
+CODE=$(clean | grep -o "password [0-9]\{6\}" | head -1 | cut -d' ' -f2)
 check "串口上有控制台口令（${CODE:-无}）" test -n "${CODE:-}"
 r=$(api -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PORT/api/screen")
 check "看屏还要开发者模式（${r}）" test "$r" = 403
@@ -207,7 +207,7 @@ r=$(api "http://127.0.0.1:$PORT/api/apps/push")
 check "配对不要开发者模式（${r:0:60}）" grep -q '"device"' <<<"$r"
 # 新的：按 B 不装。
 api -X POST --data-binary @"$WORK/block-three.qpk" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/three.json" & P=$!
-check "推新的 block-three：屏上问了" wait_for "屏上问装不装：方块三（A new app from your computer. It needs no access.）" 60
+check "推新的 block-three：屏上问了" wait_for "asking on the screen to install: 方块三 (A new app from your computer. It needs no access.)" 60
 sleep 1
 shot 4-nodev-new
 mon "sendkey z"
@@ -223,7 +223,7 @@ wait $P
 check "按 A 装上了（$(cat "$WORK/three.json")）" grep -q '"state":"installed"' "$WORK/three.json"
 # 同一个再推：还问。
 api -X POST --data-binary @"$WORK/block-three.qpk" "http://127.0.0.1:$PORT/api/apps/push" > "$WORK/three.json" & P=$!
-check "同一个再推：屏上还问" wait_for "屏上问装不装：方块三（更新。From your computer. It replaces the installed one. It needs no access.）" 30
+check "同一个再推：屏上还问" wait_for "asking on the screen to install: 方块三 (update. From your computer. It replaces the installed one. It needs no access.)" 30
 sleep 1
 shot 5-nodev-again
 mon "sendkey x"

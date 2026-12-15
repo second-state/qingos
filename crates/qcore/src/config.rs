@@ -1,5 +1,6 @@
 //! 一个配置文件：qing.toml。
 
+use crate::said::{both, Explain};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::Path;
@@ -264,9 +265,9 @@ impl AppManifest {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("app.toml");
         let text =
-            std::fs::read_to_string(&path).with_context(|| format!("读不了 {}", path.display()))?;
+            std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let m: AppManifest =
-            toml::from_str(&text).with_context(|| format!("{} 格式不对", path.display()))?;
+            toml::from_str(&text).with_context(|| format!("bad format in {}", path.display()))?;
         let a = &m.app;
         if a.name.is_empty()
             || !a
@@ -274,74 +275,74 @@ impl AppManifest {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
-            anyhow::bail!("{}：name 只能是字母数字和 _ -，不能空", path.display());
+            anyhow::bail!("{}: name can have only letters, digits, _ and -, and must not be empty", path.display());
         }
         // qing.* 是运行时自带的能力（记忆），守门人对所有 agent 放行。app 不能叫这个名字。
         if a.name == "qing" {
-            anyhow::bail!("{}：name 不能是 qing，这个名字归运行时", path.display());
+            anyhow::bail!("{}: name cannot be qing, the runtime has that name", path.display());
         }
         if a.command.is_empty() {
-            anyhow::bail!("{}：要有 command", path.display());
+            anyhow::bail!("{}: command is necessary", path.display());
         }
         if a.rate_hz > 200 {
-            anyhow::bail!("{}：rate_hz 最多 200", path.display());
+            anyhow::bail!("{}: rate_hz must be 200 or less", path.display());
         }
         if a.canvas && (a.rate_hz == 0 || a.screen == "full") {
-            anyhow::bail!("{}：写了 canvas 就要写 rate_hz，也不能是整屏页", path.display());
+            anyhow::bail!("{}: canvas needs rate_hz, and cannot be a full-screen app", path.display());
         }
         if a.listen != 0 && a.listen < 1024 {
-            anyhow::bail!("{}：listen 要 1024 以上", path.display());
+            anyhow::bail!("{}: listen must be 1024 or higher", path.display());
         }
         if !a.mdns.is_empty() {
             if a.listen == 0 {
-                anyhow::bail!("{}：写了 mdns 就要写 listen", path.display());
+                anyhow::bail!("{}: mdns needs listen", path.display());
             }
             if !mdns_service_ok(&a.mdns) {
-                anyhow::bail!("{}：mdns 写成 \"_名字._tcp\"，名字是小写字母、数字和 -", path.display());
+                anyhow::bail!("{}: write mdns as \"_name._tcp\". The name has lowercase letters, digits and -", path.display());
             }
         }
         if a.background && a.listen == 0 {
-            anyhow::bail!("{}：写了 background 就要写 listen", path.display());
+            anyhow::bail!("{}: background needs listen", path.display());
         }
         if !a.screen.is_empty() && a.screen != "full" {
-            anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
+            anyhow::bail!("{}: screen must be absent or \"full\"", path.display());
         }
         if !a.frame.is_empty() {
             if a.frame != "640x480" {
-                anyhow::bail!("{}：frame 只能不写或写 \"640x480\"", path.display());
+                anyhow::bail!("{}: frame must be absent or \"640x480\"", path.display());
             }
             if a.screen != "full" {
-                anyhow::bail!("{}：写了 frame 就要写 screen = \"full\"", path.display());
+                anyhow::bail!("{}: frame needs screen = \"full\"", path.display());
             }
         }
         if !a.cover.is_empty() {
             let p = Path::new(&a.cover);
             if p.is_absolute() || a.cover.contains("..") || !a.cover.ends_with(".png") {
-                anyhow::bail!("{}：cover 写 app 目录里的 PNG，比如 \"assets/cover.png\"", path.display());
+                anyhow::bail!("{}: cover is a PNG in the app directory, for example \"assets/cover.png\"", path.display());
             }
             if !dir.join(p).is_file() {
-                anyhow::bail!("{}：没有封面 {}", path.display(), a.cover);
+                anyhow::bail!("{}: no cover {}", path.display(), a.cover);
             }
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute", "listen", "inner"].contains(&e.as_str()) {
                 anyhow::bail!(
-                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen / inner）",
+                    "{}: unknown event {e} (only tick / near / notice / mute / listen / inner)",
                     path.display()
                 );
             }
         }
         for f in &a.files {
             if f.is_empty() || f.len() > 8 || !f.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
-                anyhow::bail!("{}：files 里写扩展名，小写字母和数字，不带点，比如 \"epub\"（写的是 {f:?}）", path.display());
+                anyhow::bail!("{}: files has file extensions, lowercase letters and digits without a dot, for example \"epub\" (this one is {f:?})", path.display());
             }
         }
         let mut m = m;
         for l in m.layouts.iter_mut() {
             if let Some(d) = &l.coords {
-                l.coords = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
+                l.coords = Some(d.load(dir).with_context(|| format!("{}: [layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
             }
-            l.check().with_context(|| format!("{}：[layout]", path.display()))?;
+            l.check().with_context(|| format!("{}: [layout]", path.display()))?;
         }
         Ok(m)
     }
@@ -411,7 +412,7 @@ mod app_scan_tests {
             assert!(list.command.ends_with("list.cwasm"), "{}", list.command);
         } else {
             assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
-            assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("list") && n.contains("skipped")), "{notes:?}");
         }
     }
 
@@ -580,7 +581,7 @@ impl Config {
                             Ok(p) => p,
                             Err(e) => {
                                 crate::apps::set_broken(&m.app.name, &format!("{} 不是 wasm app，后装的不能起。卸掉它", m.app.name), &format!("{} is not a wasm app. Installed apps must be wasm. Uninstall it.", m.app.name));
-                                notes.push(format!("{}：{e:#}，不起", dir.display()));
+                                notes.push(format!("{}: {e:#}, not started", dir.display()));
                                 continue;
                             }
                         }
@@ -591,22 +592,22 @@ impl Config {
                     // 开发者模式下认：写 app 的人和 QEMU 里的验收要它。
                     if p.background && user && !crate::dev_mode() {
                         p.background = false;
-                        notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot accept connections in the background, background ignored", dir.display()));
                     }
                     // 探本网段也只给镜像里带的 app（ADR 0064），开发者模式下一样认。
                     if p.lan_probe && user && !crate::dev_mode() {
                         p.lan_probe = false;
-                        notes.push(format!("{}：后装的 app 不能探本网段，lan_probe 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot probe the local network, lan_probe ignored", dir.display()));
                     }
                     // 感知信号也只给镜像里带的 app（ADR 0066），开发者模式下一样认。
                     if p.sense && user && !crate::dev_mode() {
                         p.sense = false;
-                        notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot get sense signals, sense ignored", dir.display()));
                     }
                     // 开始听的声音（ADR 0073）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
                     if self.audio.listen_sound.as_ref().is_some_and(|l| l.app == m.app.name) {
                         if user && !crate::dev_mode() {
-                            notes.push(format!("{}：后装的 app 不能交开始听的声音", dir.display()));
+                            notes.push(format!("{}: an installed app cannot supply the listen sound", dir.display()));
                         } else {
                             p.listen_sound = true;
                         }
@@ -617,12 +618,12 @@ impl Config {
                         if user {
                             crate::apps::set_broken(&m.app.name, &format!("{} 没有 .wasm，要重新装", m.app.name), &format!("{} has no .wasm. Install it again.", m.app.name));
                         }
-                        notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
+                        notes.push(format!("{}: no {}, skipped", dir.display(), m.app.command));
                         continue;
                     }
                     found.push((m.app.name.clone(), p));
                 }
-                Err(e) => notes.push(format!("{}：{e:#}", dir.display())),
+                Err(e) => notes.push(format!("{}: {e:#}", dir.display())),
             }
         }
         for (name, proc_) in found {
@@ -639,7 +640,7 @@ impl Config {
         self.capabilities.retain(|c| {
             if c.command.is_empty() {
                 notes.push(format!(
-                    "{}：配置里有它的默认设置，但没找到这个 app（/apps/{} 或 /var/qing/apps/{}）",
+                    "{}: the configuration has default settings for it, but there is no such app (/apps/{} or /var/qing/apps/{})",
                     c.name, c.name, c.name
                 ));
                 false
@@ -724,8 +725,8 @@ impl NetCfg {
             .filter(|s| !s.is_empty())
             .map(Ok)
             .unwrap_or_else(|| match crate::seal::read(&self.seal_keys(), SEAL_WIFI, Path::new(&self.wifi_psk_file)) {
-                None => Err(anyhow::anyhow!("环境变量 {} 和文件 {} 里都没有 Wi‑Fi 口令", self.wifi_psk_env, self.wifi_psk_file)),
-                Some(crate::seal::Opened::Foreign(_)) => Err(anyhow::anyhow!("存的 Wi‑Fi 口令解不开，重新连一次")),
+                None => Err(anyhow::anyhow!("no Wi‑Fi password in the environment variable {} or in the file {}", self.wifi_psk_env, self.wifi_psk_file)),
+                Some(crate::seal::Opened::Foreign(_)) => Err(anyhow::anyhow!("cannot decrypt the saved Wi‑Fi password, connect again")),
                 Some(o) => Ok(String::from_utf8_lossy(&o.plain().unwrap_or_default()).trim().to_string()),
             });
         Some((ssid.to_string(), psk))
@@ -1050,10 +1051,10 @@ impl ModelCfg {
                 return Ok(k.trim().to_string());
             }
         }
-        let k = std::fs::read_to_string(&self.api_key_file).with_context(|| {
-            format!(
-                "环境变量 {} 和文件 {} 里都没有 key",
-                self.api_key_env, self.api_key_file
+        let k = std::fs::read_to_string(&self.api_key_file).said(|| {
+            both(
+                format!("no key in the environment variable {} or in the file {}", self.api_key_env, self.api_key_file),
+                format!("环境变量 {} 和文件 {} 里都没有 key", self.api_key_env, self.api_key_file),
             )
         })?;
         Ok(k.trim().to_string())
@@ -1202,26 +1203,26 @@ impl Default for Storage {
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
-            .with_context(|| format!("读不到配置 {}", path.display()))?;
-        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+            .with_context(|| format!("cannot read the configuration {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("bad format in the configuration {}", path.display()))?;
         // 版面按坐标摆：文件相对这份配置所在的目录，读进来（产品的首屏，image/build.sh 把文件拷在 /etc 下）。
         if let Some(l) = cfg.screen.layout.as_mut() {
             if let Some(c) = &l.coords {
                 let base = path.parent().unwrap_or(Path::new("."));
-                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.layout]", path.display()))?);
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}: [screen.layout]", path.display()))?);
             }
-            l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
+            l.check().with_context(|| format!("{}: [screen.layout]", path.display()))?;
         }
         // 睡着时的那一幅：和版面一样的写法。
         if let Some(l) = cfg.screen.asleep.as_mut() {
             if let Some(c) = &l.coords {
                 let base = path.parent().unwrap_or(Path::new("."));
-                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.asleep]", path.display()))?);
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}: [screen.asleep]", path.display()))?);
             }
-            l.check().with_context(|| format!("{}：[screen.asleep]", path.display()))?;
+            l.check().with_context(|| format!("{}: [screen.asleep]", path.display()))?;
         }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
-            anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
+            anyhow::bail!("{}: write only one of serial and mcu in [bridge] (a device has one MCU)", path.display());
         }
         Ok(cfg)
     }
@@ -1664,7 +1665,7 @@ mod tests {
         assert!(d.night.is_some());
         // 文件不在：开不了机前就说清楚
         std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"a:b\"]\ncoords = \"home/none.toml\"\n").unwrap();
-        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("读不了坐标文件"));
+        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("cannot read the coordinate file"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

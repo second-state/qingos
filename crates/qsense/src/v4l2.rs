@@ -277,7 +277,7 @@ impl Drop for Fd {
 }
 
 fn with(what: &str, e: Error) -> Error {
-    Error::new(e.kind(), format!("{what}：{e}"))
+    Error::new(e.kind(), format!("{what}: {e}"))
 }
 
 fn name(bytes: &[u8]) -> String {
@@ -328,7 +328,7 @@ impl Graph {
         fd.ioctl(MEDIA_IOC_G_TOPOLOGY, &mut t)?;
         // 两次之间图变了（驱动刚注册完）：数目对不上就当这次没读到。
         if t.num_entities as usize != entities.len() || t.num_pads as usize != pads.len() || t.num_links as usize != links.len() || t.num_interfaces as usize != interfaces.len() {
-            return Err(Error::new(ErrorKind::Interrupted, "媒体图在变"));
+            return Err(Error::new(ErrorKind::Interrupted, "the media graph is changing"));
         }
         Ok(Graph { entities, interfaces, pads, links })
     }
@@ -373,12 +373,12 @@ impl Graph {
             }
             cands.sort_by_key(|(_, _, l)| l.flags & LINK_FL_ENABLED == 0);
             let Some(hop) = cands.into_iter().next() else {
-                return Err(Error::new(ErrorKind::NotFound, format!("{} 前面没接东西", self.entity_name(entity))));
+                return Err(Error::new(ErrorKind::NotFound, format!("nothing is connected before {}", self.entity_name(entity))));
             };
             entity = hop.1.entity_id;
             hops.push(hop);
         }
-        Err(Error::new(ErrorKind::InvalidData, "媒体图里有环"))
+        Err(Error::new(ErrorKind::InvalidData, "the media graph has a loop"))
     }
 }
 
@@ -408,28 +408,28 @@ impl Pipeline {
     /// 找到视频设备所在的媒体设备，把传感器的格式抄到管线每一段，要缓冲，开流。
     pub fn open(video_path: &str) -> Result<Pipeline> {
         if cfg!(not(target_pointer_width = "64")) {
-            return Err(Error::new(ErrorKind::Unsupported, "结构体按 64 位写的，32 位的内核接口不一样"));
+            return Err(Error::new(ErrorKind::Unsupported, "the structures are for 64 bits, the 32-bit kernel interface is different"));
         }
         let video = Fd::open(video_path)?;
         let mut cap = Capability::default();
         video.ioctl(VIDIOC_QUERYCAP, &mut cap).map_err(|e| with(video_path, e))?;
         let caps = if cap.device_caps != 0 { cap.device_caps } else { cap.capabilities };
         if caps & CAP_VIDEO_CAPTURE == 0 || caps & CAP_STREAMING == 0 {
-            return Err(Error::new(ErrorKind::Unsupported, format!("{video_path}（{}）不是能开流的摄像头", name(&cap.driver))));
+            return Err(Error::new(ErrorKind::Unsupported, format!("{video_path} ({}) is not a camera that can stream", name(&cap.driver))));
         }
         let rdev = std::fs::metadata(video_path)?.rdev();
         let (media, graph, video_entity) = find_graph(rdev)?;
         let hops = graph.upstream(video_entity)?;
         let Some((_, sensor_pad, _)) = hops.last().copied() else {
-            return Err(Error::new(ErrorKind::NotFound, format!("{video_path} 前面没有传感器")));
+            return Err(Error::new(ErrorKind::NotFound, format!("there is no sensor before {video_path}")));
         };
-        let sensor_path = graph.subdev_of(sensor_pad.entity_id).ok_or_else(|| Error::new(ErrorKind::NotFound, "传感器没有子设备文件"))?;
+        let sensor_path = graph.subdev_of(sensor_pad.entity_id).ok_or_else(|| Error::new(ErrorKind::NotFound, "the sensor has no subdevice file"))?;
         let sensor = Stage { entity: sensor_pad.entity_id, fd: Fd::open(&sensor_path)?, path: sensor_path };
         let mut sf = SubdevFormat { which: SUBDEV_FORMAT_ACTIVE, pad: sensor_pad.index, ..Default::default() };
         sensor.fd.ioctl(VIDIOC_SUBDEV_G_FMT, &mut sf).map_err(|e| with(&sensor.path, e))?;
         let fmt = sf.format;
         let Some((_, fourcc)) = RAW12.iter().find(|(c, _)| *c == fmt.code) else {
-            return Err(Error::new(ErrorKind::Unsupported, format!("传感器出的格式 0x{:04x} 不是 12 位 Bayer", fmt.code)));
+            return Err(Error::new(ErrorKind::Unsupported, format!("the sensor format 0x{:04x} is not 12-bit Bayer", fmt.code)));
         };
         // 中间每一段（MIPI 接收、CSI 的桥）：输入、输出端口都设成传感器的格式。连接没开就打开。
         for (sink, src, link) in hops.iter().rev() {
@@ -437,12 +437,12 @@ impl Pipeline {
                 let mut d = LinkDesc { flags: LINK_FL_ENABLED, ..Default::default() };
                 d.source = PadDesc { entity: src.entity_id, index: src.index as u16, ..Default::default() };
                 d.sink = PadDesc { entity: sink.entity_id, index: sink.index as u16, ..Default::default() };
-                media.ioctl(MEDIA_IOC_SETUP_LINK, &mut d).map_err(|e| with("打开媒体连接", e))?;
+                media.ioctl(MEDIA_IOC_SETUP_LINK, &mut d).map_err(|e| with("enable the media link", e))?;
             }
             if sink.entity_id == video_entity {
                 continue;
             }
-            let path = graph.subdev_of(sink.entity_id).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{} 没有子设备文件", graph.entity_name(sink.entity_id))))?;
+            let path = graph.subdev_of(sink.entity_id).ok_or_else(|| Error::new(ErrorKind::NotFound, format!("{} has no subdevice file", graph.entity_name(sink.entity_id))))?;
             let stage = Stage { entity: sink.entity_id, fd: Fd::open(&path)?, path };
             for pad in graph.pads.iter().filter(|p| p.entity_id == stage.entity) {
                 let mut f = SubdevFormat { which: SUBDEV_FORMAT_ACTIVE, pad: pad.index, format: fmt, ..Default::default() };
@@ -457,10 +457,10 @@ impl Pipeline {
         }
         let mut f = Format { type_: BUF_TYPE_CAPTURE, _pad: 0, pix: PixFormat::default(), _rest: [0; 152] };
         f.pix = PixFormat { width: fmt.width, height: fmt.height, pixelformat: u32::from_le_bytes(**fourcc), field: FIELD_NONE, ..Default::default() };
-        video.ioctl(VIDIOC_S_FMT, &mut f).map_err(|e| with("设视频格式", e))?;
+        video.ioctl(VIDIOC_S_FMT, &mut f).map_err(|e| with("set the video format", e))?;
         let pix = f.pix;
         if pix.width != fmt.width || pix.height != fmt.height || pix.pixelformat != u32::from_le_bytes(**fourcc) {
-            return Err(Error::new(ErrorKind::Unsupported, format!("视频设备不认 {}×{} {}", fmt.width, fmt.height, String::from_utf8_lossy(*fourcc))));
+            return Err(Error::new(ErrorKind::Unsupported, format!("the video device does not support {}×{} {}", fmt.width, fmt.height, String::from_utf8_lossy(*fourcc))));
         }
         let mut p = Pipeline { video, sensor, bufs: Vec::new(), queued: false, width: pix.width, height: pix.height, stride: pix.bytesperline.max(pix.width * 2), fourcc: **fourcc };
         p.start()?;
@@ -469,13 +469,13 @@ impl Pipeline {
 
     fn start(&mut self) -> Result<()> {
         let mut rb = RequestBuffers { count: BUFFERS, type_: BUF_TYPE_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
-        self.video.ioctl(VIDIOC_REQBUFS, &mut rb).map_err(|e| with("要缓冲", e))?;
+        self.video.ioctl(VIDIOC_REQBUFS, &mut rb).map_err(|e| with("request buffers", e))?;
         for i in 0..rb.count {
             let mut b = Buffer { index: i, type_: BUF_TYPE_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
             self.video.ioctl(VIDIOC_QUERYBUF, &mut b)?;
             let ptr = unsafe { libc::mmap(std::ptr::null_mut(), b.length as usize, libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED, self.video.0, b.offset as libc::off_t) };
             if ptr == libc::MAP_FAILED {
-                return Err(with("映射缓冲", Error::last_os_error()));
+                return Err(with("map a buffer", Error::last_os_error()));
             }
             self.bufs.push((ptr, b.length as usize));
             self.video.ioctl(VIDIOC_QBUF, &mut b)?;
@@ -483,7 +483,7 @@ impl Pipeline {
         self.queued = true;
         let mut t = BUF_TYPE_CAPTURE as i32;
         // 开流时传感器才上电、写寄存器：隐私开关断着时这一步报错。
-        self.video.ioctl(VIDIOC_STREAMON, &mut t).map_err(|e| with("开流", e))
+        self.video.ioctl(VIDIOC_STREAMON, &mut t).map_err(|e| with("start the stream", e))
     }
 
     /// 等下一帧，最多等 `timeout`。来了把它交给 `f`，再还回去。等不到算摄像头没了。
@@ -494,10 +494,10 @@ impl Pipeline {
             return Err(Error::last_os_error());
         }
         if n == 0 {
-            return Err(Error::new(ErrorKind::TimedOut, format!("{} 秒没来一帧", timeout.as_secs())));
+            return Err(Error::new(ErrorKind::TimedOut, format!("no frame in {} s", timeout.as_secs())));
         }
         if pfd.revents & libc::POLLERR != 0 {
-            return Err(Error::new(ErrorKind::BrokenPipe, "视频设备报错"));
+            return Err(Error::new(ErrorKind::BrokenPipe, "the video device reports an error"));
         }
         let mut b = Buffer { type_: BUF_TYPE_CAPTURE, memory: MEMORY_MMAP, ..Default::default() };
         self.video.ioctl(VIDIOC_DQBUF, &mut b)?;
@@ -547,7 +547,7 @@ fn find_graph(rdev: u64) -> Result<(Fd, Graph, u32)> {
             }
         }
     }
-    Err(Error::new(ErrorKind::NotFound, "没有哪个媒体设备管这个视频设备"))
+    Err(Error::new(ErrorKind::NotFound, "no media device has this video device"))
 }
 
 fn media_paths() -> Vec<String> {

@@ -43,8 +43,8 @@ pub async fn run(bus: Bus, store: Arc<Store>, tidy: bool) {
                 if store.setting(SWEPT).ok().flatten().as_deref() != Some(day.as_str()) {
                     match store.sweep(now) {
                         Ok(0) => {}
-                        Ok(n) => eprintln!("[memory] 真删了 {n} 条记忆"),
-                        Err(e) => eprintln!("[memory] 真删没成：{e:#}"),
+                        Ok(n) => eprintln!("[memory] deleted {n} forgotten memories for good"),
+                        Err(e) => eprintln!("[memory] cannot delete forgotten memories: {e:#}"),
                     }
                     let _ = store.set_setting(SWEPT, &day);
                 }

@@ -38,7 +38,7 @@ impl Backlight {
             Ok(()) => self.last = Some(v),
             Err(e) => {
                 // 写不了就别每帧都试：记下来，日志只打一次。
-                eprintln!("[screen] 背光写不了 {}：{e}", self.dir.display());
+                eprintln!("[screen] cannot write the backlight {}: {e}", self.dir.display());
                 self.last = Some(v);
             }
         }

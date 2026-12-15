@@ -9,6 +9,7 @@
 //!
 //! 给 app 的事件：`open`（连上了）、`text`（来了一条文字）、`end`（结束了，`why` 是为什么）。编号 0 是来电那条连接。
 
+use qcore::said::{both, Said};
 use anyhow::{bail, Context, Result};
 use futures_util::{SinkExt, StreamExt};
 use qcore::{Bus, Event};
@@ -77,11 +78,11 @@ pub fn busy() -> bool {
 
 /// 给音频进程的一对 socket：自己这头留下（读它发的帧、往它发帧），回另一头给它（起进程时放到它的 fd 3）。
 pub fn audio_socket() -> Result<std::os::unix::net::UnixDatagram> {
-    let (mine, theirs) = std::os::unix::net::UnixDatagram::pair().context("建不了通话的 socket")?;
+    let (mine, theirs) = std::os::unix::net::UnixDatagram::pair().context("cannot create the call socket")?;
     mine.set_nonblocking(true)?;
     let mine = Arc::new(UnixDatagram::from_std(mine)?);
     if AUDIO.set(mine.clone()).is_err() {
-        bail!("通话的 socket 已经有了");
+        bail!("the call socket already exists");
     }
     tokio::spawn(async move {
         let mut buf = vec![0u8; 4096];
@@ -115,7 +116,7 @@ pub async fn run(bus: Bus, app: String, id: u64, url: String, token: String, who
     // 通了几秒：从对方的第一帧声音算起，响铃的时间不算。运行时不认信令，看不出什么时候接通的。
     let mut heard: Option<Instant> = None;
     let why = match connect(&url, &token).await {
-        Err(e) => format!("连不上：{e:#}"),
+        Err(e) => both(format!("cannot connect: {e:#}"), format!("连不上：{}", qcore::said::zh(&e))),
         Ok(ws) => {
             let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "open" }));
             talk(ws, &bus, id, &mut rx, &deliver, &mut heard).await
@@ -123,12 +124,12 @@ pub async fn run(bus: Bus, app: String, id: u64, url: String, token: String, who
     };
     *TO_NET.lock().unwrap() = None;
     let _ = CALLING.compare_exchange(id, 0, Ordering::Relaxed, Ordering::Relaxed);
-    eprintln!("[call] {app} 的第 {id} 通结束：{why}");
+    eprintln!("[call] {app} call {id} ended: {why}");
     bus.emit(Event::CallEnd { app, id, who, secs: heard.map_or(0.0, |t| t.elapsed().as_secs_f64()) });
-    let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "end", "why": why }));
+    let _ = deliver.send(json!({ "kind": "call", "id": id, "state": "end", "why": why.zh() }));
 }
 
-async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mpsc::UnboundedReceiver<Out>, deliver: &Deliver, heard: &mut Option<Instant>) -> String {
+async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mpsc::UnboundedReceiver<Out>, deliver: &Deliver, heard: &mut Option<Instant>) -> Said {
     let (mut sink, mut stream) = ws.split();
     let (ftx, mut frx) = mpsc::channel::<Vec<u8>>(16);
     *TO_NET.lock().unwrap() = Some(ftx);
@@ -136,7 +137,7 @@ async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mps
     let longest = tokio::time::sleep(LONGEST);
     tokio::pin!(longest);
     let mut ping = tokio::time::interval(PING);
-    let bye = |why: &'static str| (Message::Close(Some(CloseFrame { code: CloseCode::Normal, reason: why.into() })), why);
+    let bye = |en: &'static str, zh: &'static str| (Message::Close(Some(CloseFrame { code: CloseCode::Normal, reason: zh.into() })), both(en, zh));
     let (last, why) = loop {
         tokio::select! {
             m = stream.next() => match m {
@@ -149,29 +150,29 @@ async fn talk(ws: WebSocketStream<Box<dyn Io>>, bus: &Bus, id: u64, rx: &mut mps
                         let _ = a.try_send(&b);
                     }
                 }
-                Some(Ok(Message::Close(_))) | None => return "对方关了连接".into(),
-                Some(Err(e)) => return format!("断了：{e}"),
+                Some(Ok(Message::Close(_))) | None => return both("the other side closed the connection", "对方关了连接"),
+                Some(Err(e)) => return both(format!("the connection broke: {e}"), format!("断了：{e}")),
                 Some(Ok(_)) => {}
             },
             Some(f) = frx.recv() => {
                 if let Err(e) = sink.send(Message::Binary(f.into())).await {
-                    return format!("发不出去：{e}");
+                    return both(format!("cannot send: {e}"), format!("发不出去：{e}"));
                 }
             }
             o = rx.recv() => match o {
                 Some(Out::Text(t)) => {
                     if let Err(e) = sink.send(Message::Text(t.into())).await {
-                        return format!("发不出去：{e}");
+                        return both(format!("cannot send: {e}"), format!("发不出去：{e}"));
                     }
                 }
-                Some(Out::Stop) | None => break bye("挂了"),
+                Some(Out::Stop) | None => break bye("hung up", "挂了"),
             },
             ev = events.recv() => match ev {
-                Ok(Event::CallStop { id: i }) if i == id => break bye("挂了"),
-                Ok(Event::Quit) => break bye("关机"),
+                Ok(Event::CallStop { id: i }) if i == id => break bye("hung up", "挂了"),
+                Ok(Event::Quit) => break bye("power off", "关机"),
                 _ => {}
             },
-            _ = &mut longest => break bye("打了一个小时"),
+            _ = &mut longest => break bye("the call was one hour long", "打了一个小时"),
             _ = ping.tick() => {
                 let _ = sink.send(Message::Ping(Vec::new().into())).await;
             }
@@ -202,9 +203,9 @@ pub fn listen(app: &str, url: String, token: String, deliver: Deliver) {
                 Ok(ws) => {
                     wait = Duration::from_secs(2);
                     let why = hear(ws, &mut rx, &deliver).await;
-                    eprintln!("[call] {name} 的来电连接断了：{why}");
+                    eprintln!("[call] the incoming-call connection of {name} closed: {why}");
                 }
-                Err(e) => eprintln!("[call] {name} 的来电连接连不上：{e:#}"),
+                Err(e) => eprintln!("[call] cannot open the incoming-call connection of {name}: {e:#}"),
             }
             tokio::time::sleep(wait).await;
             wait = (wait * 2).min(Duration::from_secs(60));
@@ -237,7 +238,7 @@ async fn hear(ws: WebSocketStream<Box<dyn Io>>, rx: &mut mpsc::UnboundedReceiver
                 Some(Ok(Message::Text(t))) => {
                     let _ = deliver.send(json!({ "kind": "call", "id": 0, "state": "text", "text": t.as_str() }));
                 }
-                Some(Ok(Message::Close(_))) | None => return "对方关了连接".into(),
+                Some(Ok(Message::Close(_))) | None => return "the other side closed the connection".into(),
                 Some(Err(e)) => return format!("{e}"),
                 Some(Ok(_)) => {}
             },

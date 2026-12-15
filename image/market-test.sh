@@ -75,13 +75,13 @@ open_market() {
   key down up up x; sleep 3
 }
 
-check "开机" wait_for "它在等你说话" 150
+check "开机" wait_for "type a sentence" 150
 
 echo "== 签名错的列表"
 gen 1 plain:1.0.0 --bad-sig
 open_market
 shot 1-market
-check "签名错的列表不收" wait_for "集市列表的签名不对" 20
+check "签名错的列表不收" wait_for "the signature of the market list is wrong" 20
 
 echo "== 正常的列表：装一个不要权限的"
 gen 2 plain:1.0.0 'nearby:1.0.0:listen = 9100' 'persona:1.0.0:[[agent]]\nname = "p"' badsha:1.0.0 --bad-sha badsha
@@ -90,7 +90,7 @@ shot 2-list
 key x; sleep 1               # 第一格：plain → 详情
 shot 2-detail
 key x; sleep 8               # 安装
-check "装上 plain（从 .wasm 编，包里的 .cwasm 是坏的）" wait_for "\[market\] 装了 plain 1.0.0" 60
+check "装上 plain（从 .wasm 编，包里的 .cwasm 是坏的）" wait_for "\[market\] installed plain 1.0.0" 60
 
 echo "== 要权限的：不按 A 不装"
 open_market
@@ -98,37 +98,37 @@ key right x; sleep 1         # 第二格：nearby → 详情
 key x; sleep 1               # 安装 → 列出要的权限
 shot 3-access
 key z; sleep 2               # B：不装，回详情
-check "没按 A，nearby 没装" no "\[market\] 装了 nearby"
+check "没按 A，nearby 没装" no "\[market\] installed nearby"
 key x; sleep 1; shot 3-access2; key x; sleep 8   # 再按安装，权限页上按 A
-check "按了 A，nearby 装上" wait_for "\[market\] 装了 nearby 1.0.0" 60
+check "按了 A，nearby 装上" wait_for "\[market\] installed nearby 1.0.0" 60
 
 echo "== 不收的包"
 open_market
 key right right x; sleep 1; key x; sleep 3    # 第三格：persona
-check "带人格的不装" wait_for "带人格：集市不收" 30
+check "带人格的不装" wait_for "has a persona: the market refuses it" 30
 open_market
 key right right right x; sleep 1; key x; sleep 1; key x; sleep 5   # 第三格往右是「>」翻页，第二页第一格是 badsha
-check "sha256 不对的不装" wait_for "sha256 对不上列表" 30
+check "sha256 不对的不装" wait_for "the sha256 of the package does not match the list" 30
 
 echo "== 新版：不加权限的自动装，加了权限的不自动装"
 gen 3 plain:1.1.0 'nearby:1.1.0:listen = 9100\nmdns = "_t._tcp"'
 open_market
-check "plain 自动更新到 1.1.0" wait_for "\[market\] 装了 plain 1.1.0" 60
+check "plain 自动更新到 1.1.0" wait_for "\[market\] installed plain 1.1.0" 60
 sleep 3
-check "nearby 1.1.0 多要了权限，不自动装" no "\[market\] 装了 nearby 1.1.0"
+check "nearby 1.1.0 多要了权限，不自动装" no "\[market\] installed nearby 1.1.0"
 
 echo "== 旧的列表重放回来"
 gen 2 plain:1.0.0
 open_market
-check "seq 旧的列表不收" wait_for "比见过的 3 旧" 20
+check "seq 旧的列表不收" wait_for "older than the last one 3" 20
 
 echo "== 停用单"
 gen 4 plain:1.1.0 --stop plain
 open_market
-check "停用单上的 plain 停了" wait_for "停用单上有 plain：停了" 20
+check "停用单上的 plain 停了" wait_for "plain is on the stop list: stopped" 20
 gen 5 plain:1.1.0
 open_market
-check "从停用单上去掉，plain 起来了" wait_for "plain 不在停用单上了：起来了" 20
+check "从停用单上去掉，plain 起来了" wait_for "plain is not on the stop list any more: started" 20
 
 echo "== 开、卸"
 open_market
@@ -141,7 +141,7 @@ open_market
 key left left x; sleep 1     # 选中框从第一格往左是「附近」，再往左是「已装的」
 shot 8-installed
 key right x; sleep 2         # 第一行 nearby：开、卸载（最后那份列表里没有它，没有「更新」）
-check "卸了 nearby" wait_for "\[market\] 卸了 nearby" 10
+check "卸了 nearby" wait_for "\[market\] removed nearby" 10
 
 echo "== 关了 app 自动更新：新版不自己装，停用单照样管用"
 key z z z
@@ -153,12 +153,12 @@ key down x; sleep 1
 shot 10-auto-off
 gen 7 plain:1.2.0 --stop plain
 open_market
-check "关着自动更新，停用单照样停了 plain" wait_count "停用单上有 plain：停了" 2 20
+check "关着自动更新，停用单照样停了 plain" wait_count "plain is on the stop list: stopped" 2 20
 gen 8 plain:1.2.0
 open_market
-check "从停用单上去掉，plain 起来了（收到了有 1.2.0 的列表）" wait_count "plain 不在停用单上了：起来了" 2 20
+check "从停用单上去掉，plain 起来了（收到了有 1.2.0 的列表）" wait_count "plain is not on the stop list any more: started" 2 20
 sleep 10
-check "关着自动更新，plain 1.2.0 没自己装" no "\[market\] 装了 plain 1.2.0"
+check "关着自动更新，plain 1.2.0 没自己装" no "\[market\] installed plain 1.2.0"
 
 shot 9-end
 echo

@@ -33,12 +33,12 @@ pub fn load(store: &Store, default: Option<&Place>) -> Option<Place> {
     p
 }
 
-/// 人设了所在地：存进设置、写日志、马上生效。`who` 是谁设的（`person:dragon`），`via` 是在哪设的（屏上、控制台）。
+/// 人设了所在地：存进设置、写日志、马上生效。`who` 是谁设的（`person:dragon`），`via` 是在哪设的，日志里用（`on the screen`、`in the console`）。
 pub fn save(store: &Store, p: &Place, who: &str, via: &str) -> Result<()> {
     store.set_setting(SETTING, &serde_json::to_string(p)?)?;
     put(Some(p.clone()));
     // 是人自己设的，不是以人的名义做的事：不过守门人，写日志（docs/adr/0022）。
-    eprintln!("[place] {who} 在{via}设了家在哪：{}", p.label());
+    eprintln!("[place] {who} set the home place {via}: {}", p.label());
     Ok(())
 }
 

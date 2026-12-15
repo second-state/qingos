@@ -70,16 +70,16 @@ print(json.dumps(evs[n-1] if len(evs)>=n else None, ensure_ascii=False))' "$1" "
 # 等第 $1 条 wifi 事件，最多 $2 秒。
 wait_event() { for _ in $(seq "$2"); do e=$(event wifi "$1"); [ "$e" != null ] && { echo "$e"; return 0; }; sleep 1; done; echo null; }
 
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -a -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
-check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
-check "连上 qing-test（握手好了）" wait_for "握手好了" 120
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -a -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "日志说 probe 能探本网段" wait_for "\[probe\] probe can probe the local network" 5
+check "连上 qing-test（握手好了）" wait_for "handshake done" 120
 # 两块网卡在同一台机器上：回包的源地址是本机 wlan1 的，内核默认当异常丢掉。照 image/wifi-reconnect-test.sh 放开。
 sh_do "echo 1 > /proc/sys/net/ipv4/conf/wlan0/accept_local; echo 1 > /proc/sys/net/ipv4/conf/all/accept_local" \
       "ip addr add 192.168.77.1/24 dev wlan1" \
       "printf 'start 192.168.77.100\nend 192.168.77.150\ninterface wlan1\nlease_file /tmp/leases\npidfile /tmp/dhcpd.pid\noption subnet 255.255.255.0\noption lease 600\n' > /tmp/dhcpd.conf" \
       "touch /tmp/leases; dhcpd -f /tmp/dhcpd.conf &"
-check "Wi‑Fi 上拿到地址（重连上了）" wait_for "\[net\] 重连上了" 200
+check "Wi‑Fi 上拿到地址（重连上了）" wait_for "\[net\] online again" 200
 # 控制台从 eth0 进来（QEMU 的用户态网络把 Mac 的 8080 转到 10.0.2.15:80）。擎连的是 Wi‑Fi，eth0 没人配。
 sh_do "ifconfig eth0 10.0.2.15 netmask 255.255.255.0 up"
 sleep 2
@@ -90,7 +90,7 @@ check "probe.wifi 给了编号（$(echo "$r" | pick id)）" test "$(echo "$r" | 
 check "wifi_link 说连着 qing-test（${link}）" test "$(echo "$link" | python3 -I -c 'import json,sys; v=json.load(sys.stdin) or {}; print(v.get("ssid"), v.get("freq"), bool(v.get("bssid")), "qing-test" in (v.get("known") or []))')" = "qing-test 2412 True True"
 check "wifi_link 有信号（$(echo "$link" | pick signal_dbm)）" test "$(echo "$link" | pick signal_dbm)" != null
 check "wifi_survey 是一列（$(echo "$r" | pick survey | head -c 200)）" test "$(echo "$r" | pick survey | python3 -I -c 'import json,sys; print(isinstance(json.load(sys.stdin), list))')" = True
-check "日志写了扫描" wait_for "\[probe\] probe wifi_scan 全部频段" 5
+check "日志写了扫描" wait_for "\[probe\] probe wifi_scan all bands" 5
 e=$(wait_event 1 30)
 check "扫描的事件里有 qing-test，2412 MHz，信息元素里有它的名字（$(echo "$e" | head -c 300)）" test "$(echo "$e" | python3 -I -c 'import json,sys,base64
 v=json.load(sys.stdin) or {}

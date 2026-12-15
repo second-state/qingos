@@ -39,12 +39,12 @@ target/debug/qing --script "$T/script.txt" --db :memory: --app apps/agenda --app
 python3 -I - "$T/out.txt" <<'PY'
 import re, sys
 out = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
-# 每一轮：「你> 问话」后面到下一句问话之间念出来的话（◆ 开头）。按键那几行不算一轮。
+# 每一轮：「you> 问话」后面到下一句问话之间念出来的话（◆ 开头）。按键那几行不算一轮。
 rounds, cur = [], None
 for line in out.splitlines():
-    if line.startswith("你> /"):
+    if line.startswith("you> /"):
         continue
-    if line.startswith("你> "):
+    if line.startswith("you> "):
         cur = [line[3:], ""]
         rounds.append(cur)
     elif cur and "◆" in line:

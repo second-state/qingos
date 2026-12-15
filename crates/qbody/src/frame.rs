@@ -31,7 +31,7 @@ pub fn crc16(data: &[u8]) -> u16 {
 
 /// 一帧的字节。内容超过 [`MAX`] 是调用的人错了。
 pub fn encode(chan: u8, payload: &[u8]) -> Vec<u8> {
-    assert!(payload.len() <= MAX, "帧太长：{} 字节", payload.len());
+    assert!(payload.len() <= MAX, "the frame is too long: {} bytes", payload.len());
     let mut out = Vec::with_capacity(HEAD + payload.len() + 2);
     out.extend_from_slice(&SYNC);
     out.push(chan);

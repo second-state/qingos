@@ -21,7 +21,7 @@ fn main() {
             "--font" => fonts.extend(args.next()),
             "--en" => en = true,
             _ => {
-                eprintln!("用法：qbrowser --font <字体文件或目录> [--font …] [--en]");
+                eprintln!("usage: qbrowser --font <font file or directory> [--font …] [--en]");
                 std::process::exit(2);
             }
         }
@@ -54,7 +54,7 @@ fn main() {
         let mut browser = match Browser::new(&fonts, en) {
             Ok(b) => b,
             Err(e) => {
-                eprintln!("取不到系统的随机数：{e}");
+                eprintln!("cannot get random numbers from the system: {e}");
                 std::process::exit(1);
             }
         };
@@ -94,10 +94,10 @@ fn main() {
                 }
             }
             if browser.full() {
-                eprintln!("这一页用的内存太多，停了");
+                eprintln!("this page uses too much memory, stopped");
                 std::process::exit(3);
             }
         }
     });
-    let _ = page.expect("起不了线程").join();
+    let _ = page.expect("cannot start the thread").join();
 }

@@ -131,64 +131,64 @@ impl Robot {
         let mut r: Robot = toml::from_str(text).map_err(|e| e.to_string())?;
         let n = r.joints.len();
         if n == 0 || n > MAX_JOINTS {
-            return Err(format!("关节要 1 到 {MAX_JOINTS} 个，写了 {n} 个"));
+            return Err(format!("a robot must have 1 to {MAX_JOINTS} joints, this one has {n}"));
         }
         for (what, v) in [("kp", &mut r.kp), ("kd", &mut r.kd)] {
             if v.len() == 1 {
                 *v = vec![v[0]; n];
             }
             if v.len() != n {
-                return Err(format!("{what} 要 1 个或 {n} 个数"));
+                return Err(format!("{what} needs 1 or {n} numbers"));
             }
         }
         if r.lo.len() != n || r.hi.len() != n {
-            return Err(format!("lo、hi 要 {n} 个数"));
+            return Err(format!("lo and hi need {n} numbers"));
         }
         if r.lo.iter().zip(&r.hi).any(|(l, h)| l >= h) {
-            return Err("每个关节的 lo 要小于 hi".into());
+            return Err("lo must be less than hi for each joint".into());
         }
         if r.max_vel.is_nan() || r.max_vel <= 0.0 {
-            return Err("max_vel 要大于 0".into());
+            return Err("max_vel must be more than 0".into());
         }
         if r.rate_hz == 0 || r.rate_hz > 2000 {
-            return Err("rate_hz 要 1 到 2000".into());
+            return Err("rate_hz must be 1 to 2000".into());
         }
         if r.poses.len() > 255 {
-            return Err("姿势最多 255 个".into());
+            return Err("at most 255 poses".into());
         }
         for p in &r.poses {
             if p.q.len() != n {
-                return Err(format!("姿势「{}」要 {n} 个角度", p.name));
+                return Err(format!("pose \"{}\" needs {n} angles", p.name));
             }
             if p.q.iter().enumerate().any(|(i, q)| *q < r.lo[i] || *q > r.hi[i]) {
-                return Err(format!("姿势「{}」超出了关节的范围", p.name));
+                return Err(format!("pose \"{}\" is out of the range of the joints", p.name));
             }
         }
         if let Some(c) = &r.can {
             if c.ids.len() != n || (!c.dir.is_empty() && c.dir.len() != n) || (!c.offset.is_empty() && c.offset.len() != n) {
-                return Err(format!("[can] 的 ids、dir、offset 要 {n} 个"));
+                return Err(format!("ids, dir and offset in [can] need {n} items"));
             }
         }
         if let Some(p) = &r.policy {
             let m = p.joints.len();
             if m == 0 || p.default.len() != m {
-                return Err("[policy] 的 joints 和 default 要一样多，都不能空".into());
+                return Err("joints and default in [policy] must have the same length and not be empty".into());
             }
             if let Some(j) = p.joints.iter().find(|j| !r.joints.contains(j)) {
-                return Err(format!("[policy] 的关节「{j}」不在 joints 里"));
+                return Err(format!("joint \"{j}\" in [policy] is not in joints"));
             }
             if let Some(o) = p.obs.iter().find(|o| obs_width(o, m).is_none()) {
-                return Err(format!("[policy] 不认的输入「{o}」"));
+                return Err(format!("[policy] has the unknown input \"{o}\""));
             }
             if p.hz == 0 || !r.rate_hz.is_multiple_of(p.hz) {
-                return Err(format!("rate_hz {} 要是 [policy] hz {} 的整数倍", r.rate_hz, p.hz));
+                return Err(format!("rate_hz {} must be a multiple of [policy] hz {}", r.rate_hz, p.hz));
             }
             if r.poses.iter().any(|x| x.name == p.task) {
-                return Err(format!("[policy] 的 task「{}」和一个姿势同名", p.task));
+                return Err(format!("task \"{}\" in [policy] has the same name as a pose", p.task));
             }
         }
         if r.pose(&r.safe).is_none() {
-            return Err(format!("safe 写的姿势「{}」没有", r.safe));
+            return Err(format!("safe names the pose \"{}\", which does not exist", r.safe));
         }
         Ok(r)
     }

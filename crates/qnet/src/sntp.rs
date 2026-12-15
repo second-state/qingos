@@ -56,18 +56,18 @@ pub async fn query(addr: SocketAddr, timeout: Duration) -> Result<(f64, f64)> {
     let req = build_request(t1);
     sock.send_to(&req, addr)
         .await
-        .with_context(|| format!("发不到时间服务器 {addr}"))?;
+        .with_context(|| format!("cannot send to time server {addr}"))?;
     let mut buf = [0u8; 68];
     let (n, _) = tokio::time::timeout(timeout, sock.recv_from(&mut buf))
         .await
-        .map_err(|_| anyhow::anyhow!("时间服务器 {addr} 没回"))??;
+        .map_err(|_| anyhow::anyhow!("no reply from time server {addr}"))??;
     let t4 = unix_now();
     parse_reply(&buf[..n], t1, t4)
 }
 
 /// 按顺序试每个服务器，第一个回的就用。算出偏差之后拨系统时钟（要 root；不行就只记下）。
 pub async fn sync(servers: &[String], timeout: Duration) -> Result<TimeSync> {
-    let mut last_err = anyhow::anyhow!("没有时间服务器");
+    let mut last_err = anyhow::anyhow!("no time server");
     for server in servers {
         let ips = match crate::resolve(server).await {
             Ok(ips) => ips,
@@ -131,24 +131,24 @@ fn build_request(t1: f64) -> [u8; 48] {
 /// 解析回复，算偏差和来回时间（RFC 4330 第 5 节的公式）。
 fn parse_reply(p: &[u8], t1: f64, t4: f64) -> Result<(f64, f64)> {
     if p.len() < 48 {
-        bail!("时间服务器的回复太短（{} 字节）", p.len());
+        bail!("the reply from the time server is too short ({} bytes)", p.len());
     }
     let mode = p[0] & 7;
     if mode != 4 && mode != 2 {
-        bail!("时间服务器的回复模式不对（{mode}）");
+        bail!("bad mode in the reply from the time server ({mode})");
     }
     let stratum = p[1];
     if stratum == 0 {
-        bail!("时间服务器拒绝了（stratum 0）");
+        bail!("the time server refused (stratum 0)");
     }
     let originate = u64::from_be_bytes(p[24..32].try_into().unwrap());
     if originate != to_ntp(t1) {
-        bail!("时间服务器的回复不是给这次请求的");
+        bail!("the reply from the time server is not for this request");
     }
     let t2 = from_ntp(u64::from_be_bytes(p[32..40].try_into().unwrap()));
     let t3 = from_ntp(u64::from_be_bytes(p[40..48].try_into().unwrap()));
     if t3 <= 0.0 {
-        bail!("时间服务器的时间不合法");
+        bail!("bad time from the time server");
     }
     let offset = ((t2 - t1) + (t3 - t4)) / 2.0;
     let delay = (t4 - t1) - (t3 - t2);
@@ -182,7 +182,7 @@ fn set_clock(unix: f64) -> Result<()> {
     // SAFETY: timespec 是本地变量，调用期间有效。
     let rc = unsafe { libc::clock_settime(libc::CLOCK_REALTIME, &ts) };
     if rc != 0 {
-        bail!("拨不了时钟：{}", std::io::Error::last_os_error());
+        bail!("cannot set the clock: {}", std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -190,14 +190,14 @@ fn set_clock(unix: f64) -> Result<()> {
 /// 不是 Linux（开发机）：不碰系统时钟。
 #[cfg(not(target_os = "linux"))]
 fn set_clock(_unix: f64) -> Result<()> {
-    bail!("只在 Linux 上拨时钟")
+    bail!("the clock is set only on Linux")
 }
 
 /// 把准的时间写进 RTC。写不进只说一次：UNO Q 的 RTC 只能读（设备树没有 allow-set-time），每小时都会失败。
 fn save_rtc(unix: f64) {
     static SAID: std::sync::Once = std::sync::Once::new();
     if let Err(e) = set_rtc(unix) {
-        SAID.call_once(|| eprintln!("[net] 时间没写进 RTC：{e:#}"));
+        SAID.call_once(|| eprintln!("[net] cannot write the time to the RTC: {e:#}"));
     }
 }
 
@@ -226,7 +226,7 @@ fn set_rtc(unix: f64) -> Result<()> {
     // SAFETY: 全是整数的结构，全零是合法值；gmtime_r 只写 tm。
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     if unsafe { libc::gmtime_r(&secs, &mut tm) }.is_null() {
-        bail!("算不出 UTC 时间");
+        bail!("cannot calculate the UTC time");
     }
     let rt = RtcTime {
         sec: tm.tm_sec,
@@ -239,10 +239,10 @@ fn set_rtc(unix: f64) -> Result<()> {
         yday: tm.tm_yday,
         isdst: 0,
     };
-    let f = std::fs::File::open("/dev/rtc0").context("打不开 /dev/rtc0")?;
+    let f = std::fs::File::open("/dev/rtc0").context("cannot open /dev/rtc0")?;
     // SAFETY: rt 是本地变量，调用期间有效；大小和内核的 struct rtc_time 一样（9 个 int）。
     if unsafe { libc::ioctl(f.as_raw_fd(), RTC_SET_TIME as _, &rt) } < 0 {
-        bail!("RTC_SET_TIME：{}", std::io::Error::last_os_error());
+        bail!("RTC_SET_TIME: {}", std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -250,7 +250,7 @@ fn set_rtc(unix: f64) -> Result<()> {
 /// 不是 Linux（开发机）：不碰 RTC。
 #[cfg(not(target_os = "linux"))]
 fn set_rtc(_unix: f64) -> Result<()> {
-    bail!("只在 Linux 上写 RTC")
+    bail!("the RTC is written only on Linux")
 }
 
 #[cfg(test)]

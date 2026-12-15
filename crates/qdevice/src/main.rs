@@ -88,14 +88,14 @@ async fn main() -> Result<()> {
             }
         });
     }
-    println!("擎 {}", qcore::VERSION);
+    println!("QingOS {}", qcore::VERSION);
     let args = parse_args();
     let mut cfg = Config::load_or_default(&args.config)?;
     // 时区：内核只有 UTC，镜像没有 tzdata。配置里写 +08:00，这里换成 TZ 的 POSIX 格式，chrono::Local 就认了。
     match (cfg.device.timezone.trim().is_empty(), cfg.device.posix_tz()) {
         (true, _) => {}
         (false, Some(tz)) => std::env::set_var("TZ", tz),
-        (false, None) => println!("时区写错了：{}（要像 +08:00）", cfg.device.timezone),
+        (false, None) => println!("bad time zone: {} (must be like +08:00)", cfg.device.timezone),
     }
     if let Some(db) = args.db {
         cfg.storage.path = db;
@@ -129,7 +129,7 @@ async fn main() -> Result<()> {
         println!("{DIM}{note}{RESET}");
     }
     for note in cfg.resolve_apps() {
-        println!("{DIM}app：{note}{RESET}");
+        println!("app: {note}");
     }
     // 测试钩子，走内核命令行：
     //   qing.mic=<wav>            用一个文件当麦克风
@@ -223,7 +223,7 @@ async fn main() -> Result<()> {
                 Some(f)
             }
             Err(e) => {
-                println!("{DIM}小屏起不来：{e:#}（没屏就没屏）{RESET}");
+                println!("[screen] cannot start the screen: {e:#} (running without a screen)");
                 None
             }
         }
@@ -236,7 +236,14 @@ async fn main() -> Result<()> {
     let boot_log = |step: &str, done: bool| {
         if std::env::var_os("QING_BOOT").is_some() {
             let secs = std::fs::read_to_string("/proc/uptime").ok().and_then(|u| u.split_whitespace().next()?.parse::<f64>().ok()).unwrap_or(0.0);
-            eprintln!("[boot] {step}{} · 开机 {secs:.2} 秒", if done { "好了" } else { "开始" });
+            // 屏照中文的名字画（en.rs 换成英文），日志写英文。
+            let step = match step {
+                "状态盘" => "state disk",
+                "联网" => "network",
+                "音频" => "audio",
+                other => other,
+            };
+            eprintln!("[boot] {step} {} · uptime {secs:.2} s", if done { "done" } else { "started" });
         }
     };
     #[cfg(feature = "screen")]
@@ -254,8 +261,8 @@ async fn main() -> Result<()> {
         let mut parts = line.split(',');
         let prog = parts.next().unwrap_or_default().to_string();
         match std::process::Command::new(&prog).args(parts).spawn() {
-            Ok(_) => println!("{DIM}起了 {prog}{RESET}"),
-            Err(e) => println!("{DIM}{prog} 起不来：{e}{RESET}"),
+            Ok(_) => println!("started {prog}"),
+            Err(e) => println!("cannot start {prog}: {e}"),
         }
     }
     // 记忆先开（在联网之前：屏上连过的 Wi‑Fi 存在这里）：控制台里改过的设置（选了哪个模型、能力的设置项）叠在配置上——
@@ -264,8 +271,8 @@ async fn main() -> Result<()> {
     let store = Arc::new(Store::open(&cfg.storage.path)?);
     // 所在地（docs/adr/0016）：设置里的优先，没有用配置里的。app 起来之前读好。
     match qcore::place::load(&store, cfg.device.place.as_ref()) {
-        Some(p) => println!("{DIM}家在 {}{RESET}", p.label()),
-        None => println!("{DIM}还没设家在哪：屏上设置 → 系统，或者控制台{RESET}"),
+        Some(p) => println!("[place] home is {}", p.label()),
+        None => println!("[place] no home place yet: set it in Settings → System on the screen, or in the console"),
     }
     boot("状态盘", true);
     // 升级以后第一次起的新槽：取到发布清单才算成功（ADR 0069）。不是新装的槽它马上就回。
@@ -296,7 +303,7 @@ async fn main() -> Result<()> {
     if std::env::var_os("QING_BOOT").is_some() {
         tokio::spawn(async {
             if let Err(e) = qnet::usbline::serve().await {
-                eprintln!("[net] 调试线的网卡没配上：{e:#}");
+                eprintln!("[net] cannot configure the network card of the debug cable: {e:#}");
             }
         });
     }
@@ -307,7 +314,7 @@ async fn main() -> Result<()> {
         let wifi = match cfg.net.wifi() {
             Some((ssid, Ok(psk))) => Some(qnet::WifiCfg { ssid, psk }),
             Some((ssid, Err(e))) => {
-                println!("{DIM}Wi‑Fi「{ssid}」连不了：{e}；用有线{RESET}");
+                println!("[wifi] cannot connect to \"{ssid}\": {e}. Using the wired network");
                 None
             }
             None => None,
@@ -316,7 +323,7 @@ async fn main() -> Result<()> {
         crate::wifi::load_at_boot(&cfg.net, wifi.as_ref());
         match qnet::bring_up_known(Duration::from_secs(cfg.net.timeout_secs), wifi).await {
             Ok(info) => {
-                println!("{DIM}联网：{info}{RESET}");
+                println!("[net] online: {info}");
                 boot("联网", true);
                 #[cfg(feature = "screen")]
                 if let (Some(f), Some(ssid)) = (&face, qnet::wifi_ssid()) {
@@ -329,13 +336,20 @@ async fn main() -> Result<()> {
                 after_online(&cfg.net, info.ip);
             }
             Err(e) => {
-                println!("{DIM}没联上网：{e}（先离线跑）{RESET}");
+                println!("[net] not online: {e} (running offline for now)");
                 boot("联网", true);
                 #[cfg(feature = "screen")]
                 if let Some(f) = &face {
                     f.offline(true);
-                    let why = format!("开机没连上：{e:#}");
-                    f.wifi_handle().update(|w| w.note = why);
+                    // 配了 Wi‑Fi 的说卡在哪一步；走有线的照写原因。
+                    let ssid = cfg.net.wifi().map(|(s, _)| s);
+                    let h = f.wifi_handle();
+                    let why = match (&ssid, h.en()) {
+                        (Some(s), en) => wifi::failed(s, &format!("{e:#}"), en),
+                        (None, true) => format!("Not connected at startup: {e:#}"),
+                        (None, false) => format!("开机没连上：{e:#}"),
+                    };
+                    h.update(|w| w.note = why);
                 }
                 // 链路本地地址也值得报个名字：网线直连电脑也能开 http://qing.local/
                 if let Some(info) = qnet::current() {
@@ -351,7 +365,7 @@ async fn main() -> Result<()> {
         match qconsole::random_code() {
             Ok(code) => cfg.console.code = code,
             Err(e) => {
-                println!("{DIM}控制台这次不起：{e:#}{RESET}");
+                println!("[console] not started this time: {e:#}");
                 cfg.console.enabled = false;
             }
         }
@@ -362,7 +376,7 @@ async fn main() -> Result<()> {
     let model = match qcore::model::from_config(&cfg.model) {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("[model] 模型起不来，先用假模型：{e:#}");
+            eprintln!("[model] cannot start the model, using the mock model for now: {e:#}");
             Arc::new(qcore::model::mock::MockModel) as Arc<dyn qcore::model::Model>
         }
     };
@@ -376,7 +390,7 @@ async fn main() -> Result<()> {
                 Some(ws)
             }
             Err(e) => {
-                eprintln!("[workspace] 用不了：{e:#}");
+                eprintln!("[workspace] not available: {e:#}");
                 None
             }
         },
@@ -390,7 +404,7 @@ async fn main() -> Result<()> {
     let caps: Vec<_> = cfg.capabilities.iter().filter(|c| !stopped.contains(&c.name)).cloned().collect();
     for name in &stopped {
         if caps.len() < cfg.capabilities.len() && cfg.capabilities.iter().any(|c| &c.name == name) {
-            eprintln!("[market] {name} 在停用单上：不起");
+            eprintln!("[market] {name} is on the stop list: not started");
         }
     }
     // 还没有本机码的（卡上刚装的、升级后清过的）：一个在 H700 上要编 5 到 10 秒，不挡开机。
@@ -406,7 +420,7 @@ async fn main() -> Result<()> {
             for spec in later {
                 let (_, failed) = apps.start_all(std::slice::from_ref(&spec), &agents).await;
                 for (name, e) in &failed {
-                    eprintln!("[app] {name} 起不来，跳过：{e:#}");
+                    eprintln!("[app] cannot start {name}, skipped: {e:#}");
                     qcore::apps::set_broken(name, &format!("{name} 的本机码编不出来，要重新装"), &format!("{name} could not be built. Install it again."));
                 }
                 qcore::apps::set_preparing(&spec.name, false);
@@ -416,7 +430,7 @@ async fn main() -> Result<()> {
     boot("app", true);
     // 起不来的 app 跳过，屏上、嘴上说一声：别的照常用。
     for (name, e) in &failed {
-        eprintln!("[app] {name} 起不来，跳过：{e:#}");
+        eprintln!("[app] cannot start {name}, skipped: {e:#}");
     }
     let specs = registry.specs();
     // 设置项里 secret 的值（推送 key、日历链接）不能跟着上下文出门。
@@ -435,7 +449,7 @@ async fn main() -> Result<()> {
         match qmcp::AudioProcess::spawn(&audio_cfg, bus.clone()).await {
             Ok(p) => Some(p),
             Err(e) => {
-                println!("{DIM}音频进程起不来：{e}（先打字）{RESET}");
+                println!("[audio] cannot start the audio process: {e} (typed input for now)");
                 None
             }
         }
@@ -447,11 +461,11 @@ async fn main() -> Result<()> {
     let sense = cfg.sense.clone().map(|sc| qmcp::sense::Sense::new(sc, bus.clone()));
     if let Some(s) = &sense {
         if store.setting(qcore::config::SETTING_SENSE_CAMERA).ok().flatten().as_deref() == Some("off") {
-            println!("{DIM}感知进程没起：人关了摄像头{RESET}");
+            println!("[sense] the sense process is not started: the person turned off the camera");
         } else {
             match s.set(true) {
-                Ok(pid) => println!("{DIM}感知进程 pid {}{RESET}", pid.unwrap_or(0)),
-                Err(e) => println!("{DIM}感知进程起不来：{e:#}{RESET}"),
+                Ok(pid) => println!("[sense] sense process pid {}", pid.unwrap_or(0)),
+                Err(e) => println!("[sense] cannot start the sense process: {e:#}"),
             }
         }
     }
@@ -466,7 +480,7 @@ async fn main() -> Result<()> {
         Some(path) => match qbridge::Bridge::open(path, cfg.bridge.baud, bus.clone(), keys.physical()) {
             Ok(b) => Some(b),
             Err(e) => {
-                println!("{DIM}桥起不来：{e}（没有实体键）{RESET}");
+                println!("[bridge] cannot start the bridge: {e} (no physical keys)");
                 None
             }
         },
@@ -482,13 +496,13 @@ async fn main() -> Result<()> {
         let chip = cfg.bridge.mcu_chip.clone();
         let done = tokio::task::spawn_blocking(move || {
             let chip = qbridge::swd::Chip::parse(&chip)?;
-            qbridge::swd::sync(&spec, chip, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] 刷固件：{m}"))
+            qbridge::swd::sync(&spec, chip, std::path::Path::new(&fw), &record, &mut |m: &str| eprintln!("[mcu] flash firmware: {m}"))
         })
         .await;
         match done {
             Ok(Ok(_)) => {}
-            Ok(Err(e)) => eprintln!("[mcu] 刷固件没成：{e:#}（MCU 上原来的固件照跑）"),
-            Err(e) => eprintln!("[mcu] 刷固件的线程没了：{e}"),
+            Ok(Err(e)) => eprintln!("[mcu] cannot flash the firmware: {e:#} (the old firmware on the MCU still runs)"),
+            Err(e) => eprintln!("[mcu] the firmware flash thread died: {e}"),
         }
     }
     // 身体接口（ADR 0049）：`[body] link` 是单独的一条线（运动进程、另一台电脑）；
@@ -515,7 +529,7 @@ async fn main() -> Result<()> {
                     }
                 });
             }
-            Err(e) => println!("{DIM}身体接不上：{e}{RESET}"),
+            Err(e) => println!("[body] cannot connect to the body: {e}"),
         }
     }
     if let Some(path) = &cfg.bridge.mcu {
@@ -558,7 +572,7 @@ async fn main() -> Result<()> {
                     }
                 });
             }
-            Err(e) => println!("{DIM}MCU 接不上：{e}{RESET}"),
+            Err(e) => println!("[mcu] cannot connect to the MCU: {e}"),
         }
     }
     // 身体给 app 和守门人（ADR 0051）：清单写了 body = true 的 app 发命令，qing.body_speed 改速度上限。
@@ -626,10 +640,10 @@ async fn main() -> Result<()> {
                 let b = qmcp::build::Build::new(ws.clone(), b.clone(), bus.clone(), install);
                 builder = Some(b.clone());
                 registry.add(b);
-                println!("{DIM}云上编译：qing.build{RESET}");
+                println!("[build] cloud build: qing.build");
             }
             let tools = qconsole::qdb::register(&registry, bus.clone(), push, run, shot);
-            println!("{DIM}开发者模式：调试工具 {} 个，MCP 的入口在控制台的 /mcp{RESET}", tools.len());
+            println!("developer mode: {} debug tools, the MCP entry is /mcp on the console", tools.len());
             tools
         } else {
             Vec::new()
@@ -717,7 +731,7 @@ async fn main() -> Result<()> {
         {
             Ok(c) => Some(c),
             Err(e) => {
-                println!("{DIM}控制台起不来：{e}{RESET}");
+                println!("[console] cannot start the console: {e}");
                 None
             }
         }
@@ -800,7 +814,7 @@ async fn main() -> Result<()> {
                     if disk.records().contains_key(name) {
                         // 屏上的那份由屏自己去掉：这里是在按键的线程里调的，屏的状态正锁着。
                         disk.set_record(name, None)?;
-                        eprintln!("[market] 卸了 {name}");
+                        eprintln!("[market] removed {name}");
                     }
                     Ok(())
                 })
@@ -855,7 +869,7 @@ async fn main() -> Result<()> {
                 let c = c.clone();
                 let set: qscreen::ConsoleSetFn = Arc::new(move |on| {
                     c.set_on(on)?;
-                    println!("{DIM}控制台{}{RESET}", if on { "开了" } else { "关了" });
+                    println!("[console] {}", if on { "on" } else { "off" });
                     Ok(format!("http://{}/", console_addr(&c)))
                 });
                 (view, set)
@@ -910,8 +924,7 @@ async fn main() -> Result<()> {
         let pair = console.clone();
         tokio::spawn(async move {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
-                qnet::Change::Lost(ifname) => {
-                    println!("{DIM}网断了（{ifname}），自己重连{RESET}");
+                qnet::Change::Lost(_) => {
                     show_login(LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, false, None);
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
@@ -921,7 +934,6 @@ async fn main() -> Result<()> {
                     }
                 }
                 qnet::Change::Back(info) => {
-                    println!("{DIM}网回来了：{info}{RESET}");
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
                         h.online(pair.as_ref().map(|c| (console_url(&console_listen(c), info.ip), c.code.clone())));
@@ -948,12 +960,12 @@ async fn main() -> Result<()> {
         let (net, store, bus) = (cfg.net.clone(), store.clone(), bus.clone());
         tokio::spawn(async move {
             if let Some(info) = wifi::setup_loop(&net, &store, &bus).await {
-                println!("{DIM}联网：{info}{RESET}");
+                println!("[net] online: {info}");
                 after_online(&net, info.ip);
             }
         });
     } else if has_screen && !cfg.net.setup_ap.trim().is_empty() {
-        println!("{DIM}有屏：不开配网热点，在屏上的 Wi‑Fi 页配{RESET}");
+        println!("[ap] this device has a screen: no setup access point, use the Wi‑Fi page on the screen");
     }
     banner(
         &cfg,
@@ -969,14 +981,14 @@ async fn main() -> Result<()> {
     #[cfg(feature = "screen")]
     if let Some(f) = &face {
         println!(
-            "{DIM}小屏：{}，{}×{}{}{RESET}",
+            "[screen] {}, {}×{}{}",
             f.mode,
             f.size.0,
             f.size.1,
             if f.touch_devices.is_empty() {
                 String::new()
             } else {
-                format!("，触摸 {}", f.touch_devices.join(" "))
+                format!(", touch {}", f.touch_devices.join(" "))
             }
         );
     }
@@ -1003,7 +1015,7 @@ async fn main() -> Result<()> {
                 match rx.recv().await {
                     Ok(Event::Reboot) => {
                         reboot.store(true, std::sync::atomic::Ordering::SeqCst);
-                        println!("{DIM}要重启了{RESET}");
+                        println!("restarting");
                         bus2.emit(Event::Quit);
                         break;
                     }
@@ -1061,12 +1073,12 @@ fn banner(
                 .next()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(0.0);
-            format!(" · 开机 {secs:.2} 秒亮灯")
+            format!(" · light on after {secs:.2} s")
         }
         _ => String::new(),
     };
     println!(
-        "{}擎 qing{} · 设备「{}」 · 模型 {} · 存储 {}{}",
+        "{}QingOS{} · device \"{}\" · model {} · storage {}{}",
         BOLD, RESET, cfg.device.name, model, cfg.storage.path, boot
     );
     if !procs.is_empty() {
@@ -1077,34 +1089,34 @@ fn banner(
                     "{}(pid {}{})",
                     p.name,
                     p.pid,
-                    if p.isolated { "" } else { " 未隔离" }
+                    if p.isolated { "" } else { " not isolated" }
                 )
             })
             .collect();
-        println!("{DIM}能力进程：{}{RESET}", list.join(" "));
+        println!("app processes: {}", list.join(" "));
     }
     if let Some(s) = audio {
         println!(
-            "{DIM}音频进程：pid {}{}，按 {} 说话{RESET}",
+            "[audio] audio process: pid {}{}, press {} to talk",
             s.pid,
-            if s.isolated { "" } else { " 未隔离" },
+            if s.isolated { "" } else { " not isolated" },
             // 机型定了说话键（掌机是 R2）就写它，不然是按键 A。
             if cfg.screen.talk.is_empty() { "A".to_string() } else { cfg.screen.talk.to_uppercase() },
         );
     }
     if let Some(b) = bridge {
-        println!("{DIM}桥：{}，{} 波特{RESET}", b.name, cfg.bridge.baud);
+        println!("[bridge] {}, {} baud", b.name, cfg.bridge.baud);
     }
     // 口令不进日志文件（ADR 0080 第 4 条）：这一行经 qinit 写进 /run/qing.log，所以不带口令。
     if let Some(c) = console {
         if c.is_on() {
-            println!("{DIM}控制台：http://{}/{RESET}", console_addr(c));
+            println!("[console] http://{}/", console_addr(c));
         } else {
-            println!("{DIM}控制台关着：设置 → 系统里打开{RESET}");
+            println!("[console] off: turn it on in Settings → System");
         }
     }
     println!(
-        "{}对它说话直接打字；/a 确认 · /b 以后都允许 · /c 取消或静音 · /halt 全部停下 · /stick 摇杆 · /ps 进程 · /net 网络 · /quit 退出{}",
+        "{}Type to talk to it. /a confirm · /b always allow · /c cancel or mute · /halt stop everything · /stick stick · /ps processes · /net network · /quit quit{}",
         DIM, RESET
     );
     println!();
@@ -1115,11 +1127,11 @@ fn banner(
 /// 只在开发者模式下写。开发机上（不是 qinit 起的）照常打在终端上。
 fn announce_code(code: &str) {
     if std::env::var_os("QING_BOOT").is_none() {
-        println!("{DIM}控制台口令 {code}{RESET}");
+        println!("[console] password {code}");
         return;
     }
-    println!("{DIM}控制台口令在屏上（设置 → 系统）和串口上，不进日志{RESET}");
-    let line = format!("控制台口令 {code}（只印在串口上，不进日志）\r\n");
+    println!("[console] the password is on the screen (Settings → System) and on the serial port, not in the log");
+    let line = format!("[console] password {code} (only on the serial port, not in the log)\r\n");
     let active = std::fs::read_to_string("/sys/class/tty/console/active").unwrap_or_default();
     let ttys = code_ttys(&active, qcore::dev_mode());
     // 开机时串口上的话多，缓冲常是满的：另开一个线程，写不进去就等一会儿再写。
@@ -1127,7 +1139,7 @@ fn announce_code(code: &str) {
         for tty in ttys {
             let path = format!("/dev/{tty}");
             if let Err(e) = write_tty(&path, line.as_bytes()) {
-                println!("{DIM}口令没写到 {path}：{e}{RESET}");
+                println!("[console] cannot write the password to {path}: {e}");
             }
         }
     });
@@ -1237,12 +1249,12 @@ fn after_online(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
                 loop {
                     match qnet::sntp::sync(&servers, Duration::from_secs(5)).await {
                         Ok(t) => println!(
-                            "{DIM}时间：{}，本机差 {:+.3} 秒{}{RESET}",
+                            "[net] time from {}, offset {:+.3} s{}",
                             t.server,
                             t.offset_secs,
-                            if t.clock_set { "，已拨准" } else { "，时钟没拨（不是 root）" }
+                            if t.clock_set { ", clock set" } else { ", clock not set (not root)" }
                         ),
-                        Err(e) => println!("{DIM}对时失败：{e}{RESET}"),
+                        Err(e) => println!("[net] cannot get the time: {e}"),
                     }
                     // 一小时对一次。网页登录成了也马上对一次：登录以前对不上。
                     tokio::select! {
@@ -1293,16 +1305,16 @@ fn check_login() {
     tokio::spawn(async move {
         match portal_check().await {
             qnet::portal::Check::Open => {
-                println!("{DIM}外网通{RESET}");
+                println!("[net] the internet is reachable");
                 show_login(round, false, None);
             }
             qnet::portal::Check::Login { login } => {
                 // 登录页的地址里常带着本机的 MAC 和会话号：日志里只写主机名。
-                let host = login.as_deref().and_then(|l| l.split("://").nth(1)).and_then(|r| r.split(['/', '?']).next()).unwrap_or("没给地址");
-                println!("{DIM}这个网要先在网页上登录（登录页在 {host}），外网不通{RESET}");
-                show_login(round, true, Some(host.to_string()));
+                let host = login.as_deref().and_then(|l| l.split("://").nth(1)).and_then(|r| r.split(['/', '?']).next());
+                println!("[net] this network needs a web sign-in first (sign-in page on {}), the internet is not reachable", host.unwrap_or("an unknown host"));
+                show_login(round, true, Some(host.unwrap_or("没给地址").to_string()));
             }
-            qnet::portal::Check::Unknown(e) => println!("{DIM}没测出外网通不通：{e}{RESET}"),
+            qnet::portal::Check::Unknown(e) => println!("[net] cannot find out if the internet is reachable: {e}"),
         }
     });
 }
@@ -1349,8 +1361,8 @@ fn start_mdns(net: &qcore::config::NetCfg, ip: std::net::Ipv4Addr) {
     let name = net.mdns.trim().to_string();
     if !name.is_empty() {
         MDNS.call_once(|| match qnet::mdns::start(&name, ip) {
-            Ok(()) => println!("{DIM}局域网名字：{name}.local → {ip}{RESET}"),
-            Err(e) => println!("{DIM}mDNS 起不来：{e}{RESET}"),
+            Ok(()) => println!("[mdns] name on the local network: {name}.local → {ip}"),
+            Err(e) => println!("[mdns] cannot start: {e}"),
         });
     }
 }
@@ -1414,7 +1426,7 @@ async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, st
     let m = match qconsole::release::fetch(&u.url, &me).await {
         Ok(m) => m,
         Err(e) => {
-            println!("{DIM}自己查更新：{e:#}{RESET}");
+            println!("[update] cannot check for updates: {e:#}");
             return false;
         }
     };
@@ -1429,7 +1441,7 @@ async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, st
         return false;
     }
     if !qscreen::power_ok() {
-        println!("{DIM}有紧急修复 {}，电不够，充上电再装{RESET}", m.version);
+        println!("[update] urgent fix {} is available, the battery is too low, it installs when the device charges", m.version);
         return true;
     }
     h.update(|v| {
@@ -1438,8 +1450,8 @@ async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, st
         v.note.clear();
     });
     match qconsole::release::install(&u.url, &m, bus).await {
-        Ok(msg) => {
-            println!("{DIM}紧急修复在后台装好了：{msg}{RESET}");
+        Ok(_) => {
+            println!("[update] urgent fix {} is installed in the background", m.version);
             h.update(|v| {
                 v.busy = None;
                 v.installed = true;
@@ -1447,7 +1459,7 @@ async fn update_auto(h: &qscreen::UpdateHandle, u: &qcore::config::UpdateCfg, st
             false
         }
         Err(e) => {
-            println!("{DIM}紧急修复没装成：{e:#}{RESET}");
+            println!("[update] cannot install the urgent fix: {e:#}");
             h.update(|v| v.busy = None);
             true
         }
@@ -1477,17 +1489,17 @@ async fn project_request(req: qscreen::ProjectReq, h: &qscreen::ProjectHandle, p
             v.rows = rows.iter().map(|r| qscreen::ProjectRow { dir: r.dir.clone(), app: r.app.clone(), prev: r.prev }).collect();
         }
         v.note = match (&r, &rows) {
-            // 英文界面上换掉开头；错的细节是中文，只认得出内核缺隔离这一种（真掌机上碰到过）。
+            // 内核缺隔离的（真掌机上碰到过）说清楚一点。
             (Err(e), _) | (_, Err(e)) if en => {
                 let why = format!("{e:#}");
                 if why.contains("Landlock") { "Cannot run it: the kernel has no Landlock to isolate the workspace.".to_string() } else { format!("Did not work: {why}") }
             }
-            (Err(e), _) | (_, Err(e)) => format!("{e:#}"),
+            (Err(e), _) | (_, Err(e)) => qcore::said::zh(e),
             _ => String::new(),
         };
     });
     if let Err(e) = &r {
-        eprintln!("[project] {req:?} 没成：{e:#}");
+        eprintln!("[project] {req:?} failed: {e:#}");
     }
     if let Ok(Some(dir)) = r {
         h.open(&dir);
@@ -1503,7 +1515,7 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
     let m = match qconsole::release::fetch(&u.url, &me).await {
         Ok(m) => m,
         Err(e) => {
-            println!("{DIM}查更新：{e:#}{RESET}");
+            println!("[update] cannot check for updates: {e:#}");
             return h.update(|v| {
                 v.busy = None;
                 // 屏上写人看得懂的一句。地址和原样的错在日志里（上面那一行）。
@@ -1532,7 +1544,7 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
     h.update(|v| v.background = false);
     match qconsole::release::install(&u.url, &m, bus).await {
         Ok(msg) => {
-            println!("{DIM}屏上点的升级：{msg}{RESET}");
+            println!("[update] {} {} is installed, asked for on the screen", m.product, m.version);
             bus.emit(Event::Notice { source: "升级".into(), text: msg });
             h.update(|v| {
                 v.busy = None;
@@ -1540,8 +1552,8 @@ async fn update_request(req: qscreen::UpdateReq, h: &qscreen::UpdateHandle, u: &
             });
         }
         Err(e) => {
-            let msg = format!("升级没成：{e:#}");
-            println!("{DIM}{msg}{RESET}");
+            println!("[update] failed: {e:#}");
+            let msg = format!("升级没成：{}", qcore::said::pick(&e, en));
             bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
             h.update(|v| {
                 v.busy = None;
@@ -1563,12 +1575,12 @@ async fn place_request(req: qscreen::PlaceReq, h: &qscreen::PlaceHandle, url: &s
             }),
             Err(e) => h.update(|p| {
                 p.busy = None;
-                p.note = format!("搜不了：{e:#}");
+                p.note = format!("搜不了：{}", qcore::said::zh(&e));
             }),
         },
         qscreen::PlaceReq::Pick(place) => {
-            let r = qcore::place::save(store, &place, user, "屏上");
-            println!("{DIM}屏上设了家在哪：{}{RESET}", place.label());
+            let r = qcore::place::save(store, &place, user, "on the screen");
+            println!("[place] home place set on the screen: {}", place.label());
             h.update(|p| {
                 p.busy = None;
                 p.found.clear();
@@ -1606,10 +1618,10 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
             }
         },
         qscreen::WifiReq::Join { ssid, psk } => {
-            println!("{DIM}屏上连 Wi‑Fi「{ssid}」{RESET}");
+            println!("[wifi] connecting to \"{ssid}\", asked for on the screen");
             match wifi::join(net, store, &ssid, &psk).await {
                 wifi::Joined::Ok { info, saved } => {
-                    println!("{DIM}联网：{info}{RESET}");
+                    println!("[net] online: {info}");
                     let ip = info.ip.to_string();
                     // 先问屏是哪种语言：update 里拿着屏的锁，不能再问。
                     let en = h.en();
@@ -1628,13 +1640,12 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                     after_online(net, info.ip);
                 }
                 wifi::Joined::Failed { why, back } => {
-                    println!("{DIM}屏上连「{ssid}」没成：{why}{RESET}");
-                    // 英文界面上不写 qnet 的中文原因（11-29 真机上英文界面连不上时写的是中文）。
-                    let mut why = if h.en() { wifi::failed_en(&ssid, &why) } else { why };
+                    println!("[wifi] cannot connect to \"{ssid}\": {why}");
+                    let mut why = wifi::failed(&ssid, &why, h.en());
                     match &back {
                         Some((old, i)) => {
                             why.push_str(&if h.en() { format!(" Back on {old}.") } else { format!(" 回到 {old} 了。") });
-                            println!("{DIM}回到「{old}」：{i}{RESET}");
+                            println!("[wifi] back on \"{old}\": {i}");
                         }
                         None => h.offline(),
                     }
@@ -1705,12 +1716,12 @@ impl qscreen::FullApp for FullScreen {
 #[cfg(feature = "screen")]
 fn set_dev_mode(on: bool, user: &str) -> Result<()> {
     if on {
-        std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("写不了 {}", qcore::DEV_FLAG))?;
+        std::fs::write(qcore::DEV_FLAG, "屏上打开的\n").with_context(|| format!("cannot write {}", qcore::DEV_FLAG))?;
     } else if std::path::Path::new(qcore::DEV_FLAG).exists() {
-        std::fs::remove_file(qcore::DEV_FLAG).with_context(|| format!("删不了 {}", qcore::DEV_FLAG))?;
+        std::fs::remove_file(qcore::DEV_FLAG).with_context(|| format!("cannot delete {}", qcore::DEV_FLAG))?;
     }
-    let what = if on { "打开" } else { "关掉" };
-    println!("{DIM}{user} 在屏上{what}了开发者模式，重启后生效{RESET}");
+    let what = if on { "on" } else { "off" };
+    println!("[console] {user} turned developer mode {what} on the screen, it changes after a restart");
     Ok(())
 }
 
@@ -1720,20 +1731,20 @@ static BODY: std::sync::OnceLock<std::sync::Arc<qbridge::body::Body>> = std::syn
 /// `/body`：看身体的状态。`/body <名字> [JSON 参数]`：发一个「做什么」（开发用，不过守门人）。
 fn body_command(rest: &str) {
     let Some(b) = BODY.get() else {
-        println!("{DIM}没有身体：机型没写 [body]，也没有 MCU{RESET}");
+        println!("no body: the machine has no [body] and no MCU");
         return;
     };
     let rest = rest.trim();
     if rest.is_empty() {
         let s = b.status();
-        let state = s.state.map(|x| x.name()).unwrap_or("没报过");
-        println!("{DIM}身体：{} {}，{}，{}，健康 {}{RESET}", s.name, s.version, if s.alive { "有心跳" } else { "没心跳" }, state, s.health.as_deref().unwrap_or("没报过"));
+        let state = s.state.map(|x| x.name()).unwrap_or("no report");
+        println!("body: {} {}, {}, {}, health {}", s.name, s.version, if s.alive { "heartbeat" } else { "no heartbeat" }, state, s.health.as_deref().unwrap_or("no report"));
         return;
     }
     let (name, args) = rest.split_once(' ').unwrap_or((rest, "{}"));
     match b.task(name, args.trim()) {
-        Ok(id) => println!("{DIM}发了「做什么」{id}：{name}{RESET}"),
-        Err(e) => println!("{DIM}没发：{e}{RESET}"),
+        Ok(id) => println!("task {id} sent: {name}"),
+        Err(e) => println!("not sent: {e}"),
     }
 }
 
@@ -1779,21 +1790,21 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
         "/body" => body_command(""),
         s if s.starts_with("/body ") => body_command(&s["/body ".len()..]),
         // 开发者模式下的 shell（docs/adr/0010）：串口交给开发盘里的 sh，exit 回来。进出都写日志，里面打了什么不写。
-        "/sh" if !qcore::dev_mode() => println!("{DIM}shell 要开发者模式：设置 → 系统里打开，重启后生效{RESET}"),
+        "/sh" if !qcore::dev_mode() => println!("the shell needs developer mode: turn it on in the console, then restart"),
         "/sh" => {
             let log = |summary: String| eprintln!("[shell] {user} {summary}");
-            log("串口上进了 shell".into());
-            println!("{DIM}进 shell（{}）。exit 回到擎。{RESET}", shell::SHELL);
+            log("opened a shell on the serial port".into());
+            println!("shell ({}). exit goes back to QingOS.", shell::SHELL);
             let t = std::time::Instant::now();
             match shell::run() {
-                Ok(()) => println!("\r\n{DIM}回到擎{RESET}"),
-                Err(e) => println!("{DIM}shell 没起来：{e:#}{RESET}"),
+                Ok(()) => println!("\r\nback in QingOS"),
+                Err(e) => println!("cannot start the shell: {e:#}"),
             }
-            log(format!("串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs()));
+            log(format!("closed the shell on the serial port (open for {} s)", t.elapsed().as_secs()));
         }
         "/net" => match qnet::current() {
-            Some(info) => println!("{DIM}网络：{info}{RESET}"),
-            None => println!("{DIM}网络：没有用 DHCP 配过（开发机上走系统的）{RESET}"),
+            Some(info) => println!("network: {info}"),
+            None => println!("network: no DHCP setup by QingOS (a development computer uses its own)"),
         },
         s if s.starts_with("/resolve ") || s.starts_with("/fetch ") => {
             let (cmd, arg) = s.split_once(' ').unwrap();
@@ -1808,15 +1819,15 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ),
-                        Err(e) => format!("{arg} 解析失败：{e}"),
+                        Err(e) => format!("cannot resolve {arg}: {e}"),
                     }
                 } else {
                     match fetch(&arg).await {
                         Ok(t) => t,
-                        Err(e) => format!("{arg} 取失败：{e}"),
+                        Err(e) => format!("cannot get {arg}: {e}"),
                     }
                 };
-                println!("{DIM}{line}{RESET}");
+                println!("{line}");
             });
         }
         "/quit" | "/q" => {
@@ -1827,24 +1838,24 @@ fn handle_line(line: &str, bus: &Bus, keys: &KeyPad, user: &str) -> bool {
             bus.emit(Event::Reboot);
             return false;
         }
-        // 恢复出厂：清掉授权、设置、key、Wi‑Fi 口令、后装的 app（qinit 下次开机清）。要再打一遍「/reset 确定」。
-        "/reset" => println!("{DIM}恢复出厂会清掉授权、设置、key、Wi‑Fi 口令、后装的 app，清了找不回来。确定就打：/reset 确定{RESET}"),
-        "/reset 确定" => match qcore::request_factory_reset() {
+        // 恢复出厂：清掉授权、设置、key、Wi‑Fi 口令、后装的 app（qinit 下次开机清）。要再打一遍「/reset yes」。
+        "/reset" => println!("a factory reset deletes grants, settings, keys, Wi‑Fi passwords and installed apps. You cannot undo it. To continue, type: /reset yes"),
+        "/reset yes" | "/reset 确定" => match qcore::request_factory_reset() {
             Ok(()) => {
-                println!("{DIM}恢复出厂：现在重启，开机时清{RESET}");
+                println!("factory reset: restarting now, the data is deleted at startup");
                 bus.emit(Event::Reboot);
                 return false;
             }
-            Err(e) => println!("{DIM}恢复出厂没成：{e:#}{RESET}"),
+            Err(e) => println!("factory reset failed: {e:#}"),
         },
         // 回出厂系统：下次开机进它，然后重启。回擎在出厂系统里跑 install.sh --default。
         "/factory" => match qconsole::ota::boot_factory_next() {
             Ok(entry) => {
-                println!("{DIM}下次开机进出厂系统（{entry}），现在重启{RESET}");
+                println!("the next start goes to the factory system ({entry}), restarting now");
                 bus.emit(Event::Reboot);
                 return false;
             }
-            Err(e) => println!("{DIM}回不了出厂系统：{e:#}{RESET}"),
+            Err(e) => println!("cannot go to the factory system: {e:#}"),
         },
         s if s.starts_with('#') => {}
         s => bus.emit(Event::Heard(s.to_string())),
@@ -1887,16 +1898,16 @@ fn gadget_shell(user: &str) {
             match String::from_utf8_lossy(&buf[..n as usize]).trim() {
                 "" => {}
                 "/sh" => {
-                    eprintln!("[shell] {user} 调试线的串口上进了 shell");
-                    let _ = write!(tty, "{DIM}进 shell（{}）。exit 回到擎。{RESET}\r\n", shell::SHELL);
+                    eprintln!("[shell] {user} opened a shell on the debug cable");
+                    let _ = write!(tty, "{DIM}shell ({}). exit goes back to QingOS.{RESET}\r\n", shell::SHELL);
                     let t = std::time::Instant::now();
                     match shell::run_on(fd) {
-                        Ok(()) => { let _ = write!(tty, "\r\n{DIM}回到擎{RESET}\r\n"); }
-                        Err(e) => { let _ = write!(tty, "{DIM}shell 没起来：{e:#}{RESET}\r\n"); }
+                        Ok(()) => { let _ = write!(tty, "\r\n{DIM}back in QingOS{RESET}\r\n"); }
+                        Err(e) => { let _ = write!(tty, "{DIM}cannot start the shell: {e:#}{RESET}\r\n"); }
                     }
-                    eprintln!("[shell] {user} 调试线的串口上的 shell 关了（用了 {} 秒）", t.elapsed().as_secs());
+                    eprintln!("[shell] {user} closed the shell on the debug cable (open for {} s)", t.elapsed().as_secs());
                 }
-                _ => { let _ = write!(tty, "{DIM}调试线的串口上只认 /sh。别的命令打在硬件串口上。{RESET}\r\n"); }
+                _ => { let _ = write!(tty, "{DIM}the debug cable knows only /sh. Type other commands on the hardware serial port.{RESET}\r\n"); }
             }
         }
         std::thread::sleep(Duration::from_secs(1));
@@ -1905,7 +1916,7 @@ fn gadget_shell(user: &str) {
 
 async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {
     tokio::task::spawn_blocking(move || {
-        println!("{DIM}它在等你说话：打一句回车，比如“早上好”“刚才做了什么”。{RESET}");
+        println!("ready: type a sentence and press Enter");
         // 按字节读，坏字节换成 �：输入法切换时混进一个非 UTF-8 的字节不该把整台关了。
         let stdin = std::io::stdin();
         let mut stdin = stdin.lock();
@@ -1916,7 +1927,7 @@ async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {
                 Ok(0) => break,
                 Ok(_) => {}
                 Err(e) => {
-                    println!("{DIM}键盘读不了了：{e}，退出{RESET}");
+                    println!("cannot read the input any more: {e}, exiting");
                     break;
                 }
             }
@@ -1925,7 +1936,7 @@ async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {
                 return;
             }
         }
-        println!("{DIM}键盘那头关了（Ctrl-D 或者输入结束），退出{RESET}");
+        println!("the input closed (Ctrl-D or end of input), exiting");
         bus.emit(Event::Quit);
     })
     .await
@@ -1934,7 +1945,7 @@ async fn run_stdin(bus: Bus, keys: KeyPad, user: String) {
 
 async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, user: &str) -> Result<()> {
     let text =
-        std::fs::read_to_string(path).with_context(|| format!("读不到脚本 {}", path.display()))?;
+        std::fs::read_to_string(path).with_context(|| format!("cannot read the script {}", path.display()))?;
     for line in text.lines() {
         let line = line.trim();
         if let Some(n) = line.strip_prefix("sleep ") {
@@ -1943,7 +1954,7 @@ async fn run_script(path: &PathBuf, bus: &Bus, keys: &KeyPad, user: &str) -> Res
             continue;
         }
         if !line.is_empty() && !line.starts_with('#') {
-            println!("{BOLD}你> {line}{RESET}");
+            println!("{BOLD}you> {line}{RESET}");
         }
         if !handle_line(line, bus, keys, user) {
             return Ok(());
@@ -1962,7 +1973,7 @@ async fn fetch(url: &str) -> Result<String> {
     let body = resp.text().await.unwrap_or_default();
     let head: String = body.chars().take(200).collect();
     Ok(format!(
-        "{url} → {status}，{} 字节：{}",
+        "{url} → {status}, {} bytes: {}",
         body.len(),
         head.replace('\n', " ")
     ))
@@ -1972,7 +1983,7 @@ async fn fetch(url: &str) -> Result<String> {
 fn print_ps() {
     let mut out = std::io::stdout().lock();
     let Ok(dir) = std::fs::read_dir("/proc") else {
-        let _ = writeln!(out, "{DIM}这台机器没有 /proc{RESET}");
+        let _ = writeln!(out, "{DIM}this computer has no /proc{RESET}");
         return;
     };
     let netns_of = |pid: u32| std::fs::read_link(format!("/proc/{pid}/ns/net")).ok();
@@ -2011,14 +2022,14 @@ fn print_ps() {
             })
             .unwrap_or_default();
         let net = match (netns_of(pid), &host_net) {
-            (Some(a), Some(b)) if &a != b => "无网".to_string(),
-            (Some(_), Some(_)) => "有网".to_string(),
+            (Some(a), Some(b)) if &a != b => "no".to_string(),
+            (Some(_), Some(_)) => "yes".to_string(),
             _ => "-".to_string(),
         };
         rows.push((pid, field("Uid:"), field("VmRSS:"), cgroup, net, cmd));
     }
     rows.sort();
-    let _ = writeln!(out, "{DIM}── 进程 ──{RESET}");
+    let _ = writeln!(out, "{DIM}── processes ──{RESET}");
     let _ = writeln!(
         out,
         "{DIM}{:>5}  {:>5}  {:>8}  {:<14} {:<4} cmd{RESET}",
@@ -2054,7 +2065,7 @@ fn print_machine(out: &mut impl Write) {
     };
     let (total, avail) = (kb("MemTotal:"), kb("MemAvailable:"));
     if total > 0 {
-        let _ = writeln!(out, "内存：总 {} MB，用了 {} MB，可用 {} MB", total / 1024, (total - avail) / 1024, avail / 1024);
+        let _ = writeln!(out, "memory: total {} MB, used {} MB, available {} MB", total / 1024, (total - avail) / 1024, avail / 1024);
     }
     // /proc/stat 第一行：cpu user nice system idle iowait irq softirq ...
     let cpu = || -> Option<(u64, u64)> {
@@ -2069,7 +2080,7 @@ fn print_machine(out: &mut impl Write) {
             let (dt, di) = (t1.saturating_sub(t0), i1.saturating_sub(i0));
             if let Some(pct) = ((dt - di) * 100).checked_div(dt) {
                 let load = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
-                let _ = writeln!(out, "CPU：这一秒 {pct}%，负载 {}", load.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
+                let _ = writeln!(out, "CPU: {pct}% in the last second, load {}", load.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
             }
         }
     }
@@ -2103,8 +2114,19 @@ fn ring_line(state: RingState) -> String {
         color(state),
         glyph.repeat(8),
         RESET,
-        state.label()
+        ring_name(state)
     )
+}
+
+fn ring_name(state: RingState) -> &'static str {
+    match state {
+        RingState::Idle => "idle",
+        RingState::Listening => "listening",
+        RingState::Thinking => "thinking",
+        RingState::Working => "working",
+        RingState::NeedsYou => "waiting for a key",
+        RingState::Muted => "muted",
+    }
 }
 
 async fn render(mut rx: Receiver<Event>, show_heard: bool) {
@@ -2118,15 +2140,15 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                 }
             }
             Ok(Event::Blink(what)) => {
-                println!("  \x1b[97m{}{}  闪  {DIM}{what}{RESET}", "✦".repeat(8), RESET);
+                println!("  \x1b[97m{}{}  blink  {DIM}{what}{RESET}", "✦".repeat(8), RESET);
                 last_ring = None;
             }
             // 念的口令不进日志（ADR 0080 第 4 条）：这里打印的话 qinit 会写进日志文件。
             Ok(Event::Say(t) | Event::SayPart(t)) if t.starts_with(qcore::mind::CODE_SAID) => println!("  \x1b[92m◆ {}……{RESET}", qcore::mind::CODE_SAID),
             Ok(Event::Say(t) | Event::SayPart(t)) => println!("  \x1b[92m◆ {t}{RESET}"),
             Ok(Event::Ask(t)) => println!("  \x1b[93m◆ {t}{RESET}"),
-            Ok(Event::Halt) => println!("  \x1b[91m■ 全部停下{RESET}"),
-            Ok(Event::Resume) => println!("  {DIM}▶ 继续{RESET}"),
+            Ok(Event::Halt) => println!("  \x1b[91m■ full stop{RESET}"),
+            Ok(Event::Resume) => println!("  {DIM}▶ resume{RESET}"),
             Ok(Event::Card(c)) => {
                 // 卡：标题一行，内容一行一条，角上标谁发的。问话卡的话已经由 Ask 念过了，这里只画选项。
                 let title = c.title().map(|t| format!(" {t}")).unwrap_or_default();
@@ -2152,17 +2174,30 @@ async fn render(mut rx: Receiver<Event>, show_heard: bool) {
                     println!("  {DIM}│ {}{RESET}", btns.join(" "));
                 }
             }
-            Ok(Event::Action { from, key, item, .. }) => println!("  {DIM}☞ {from} 收到动作：{key}{}{RESET}", item.map(|i| format!("（{i}）")).unwrap_or_default()),
+            Ok(Event::Action { from, key, item, .. }) => println!("  {DIM}☞ {from} got the action {key}{}{RESET}", item.map(|i| format!(" ({i})")).unwrap_or_default()),
             Ok(Event::Acted { summary }) => println!("  {DIM}▸ {summary}{RESET}"),
-            Ok(Event::Wake(k)) => println!("  {DIM}♪ 听到：{k}{RESET}"),
-            Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}：{text}{RESET}"),
-            Ok(Event::Near(true)) => println!("  {DIM}◌ 有人走近{RESET}"),
-            Ok(Event::Near(false)) => println!("  {DIM}◌ 人走开了{RESET}"),
+            Ok(Event::Wake(k)) => {
+                // 谁叫的：`Wake` 带的词是程序认的（qmcp::audio、qscreen），日志写英文。
+                let by = match k.as_str() {
+                    "按键" => "the key",
+                    qcore::voice::HOLD => "holding the key",
+                    "屏" => "the screen",
+                    "插话" => "an interruption",
+                    "唤醒词" => "the wake word",
+                    other => other,
+                };
+                println!("  {DIM}♪ woken by {by}{RESET}");
+            }
+            // 系统自己的几种通知是给屏看的中文：发的地方另写英文的日志。
+            Ok(Event::Notice { source, .. }) if ["升级", "模型", "静音", "app"].contains(&source.as_str()) => {}
+            Ok(Event::Notice { source, text }) => println!("  {DIM}◌ {source}: {text}{RESET}"),
+            Ok(Event::Near(true)) => println!("  {DIM}◌ a person came near{RESET}"),
+            Ok(Event::Near(false)) => println!("  {DIM}◌ the person left{RESET}"),
             Ok(Event::Mute(on)) => {
-                println!("  {DIM}⌧ 静音开关 {}{RESET}", if on { "开" } else { "关" })
+                println!("  {DIM}⌧ mute switch {}{RESET}", if on { "on" } else { "off" })
             }
             // 音频进程听来的话打印出来；打字的那种本来就在屏幕上。
-            Ok(Event::Heard(t)) if show_heard => println!("{BOLD}你> {t}{RESET}"),
+            Ok(Event::Heard(t)) if show_heard => println!("{BOLD}you> {t}{RESET}"),
             Ok(Event::Quit) | Err(RecvError::Closed) => break,
             Ok(_) | Err(RecvError::Lagged(_)) => {}
         }

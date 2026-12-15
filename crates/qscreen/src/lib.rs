@@ -294,11 +294,11 @@ const SHOTS_DIR: &str = "/var/qing/shots";
 fn save_shot(name: &str, app: &dyn FullApp) -> Result<String> {
     let (rgb, w, h) = app.shot(3);
     let rgba: Vec<u8> = rgb.as_chunks::<3>().0.iter().flat_map(|c| [c[0], c[1], c[2], 255]).collect();
-    let pix = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32).context("截图的大小不对")?).context("截图的大小不对")?;
+    let pix = tiny_skia::Pixmap::from_vec(rgba, tiny_skia::IntSize::from_wh(w as u32, h as u32).context("bad screenshot size")?).context("bad screenshot size")?;
     std::fs::create_dir_all(SHOTS_DIR)?;
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let path = format!("{SHOTS_DIR}/{name}-{secs}.png");
-    pix.save_png(&path).with_context(|| format!("写不了 {path}"))?;
+    pix.save_png(&path).with_context(|| format!("cannot write {path}"))?;
     Ok(path)
 }
 
@@ -406,7 +406,7 @@ pub fn ask_install(q: &qcore::apps::InstallAsk) -> Option<bool> {
 /// 问和答都写进日志：验收脚本凭它按键、查结果（12-04 VibePlay 在 QEMU 里没人按，超时没装上）。
 fn install_reply(yes: bool) {
     if let Some(tx) = INSTALL_REPLY.lock().unwrap().take() {
-        eprintln!("[screen] 装不装：{}", if yes { "装" } else { "不装" });
+        eprintln!("[screen] install or not: {}", if yes { "install" } else { "do not install" });
         let _ = tx.send(yes);
     }
 }
@@ -414,7 +414,7 @@ fn install_reply(yes: bool) {
 /// 没人按：不回话，问的那头马上知道。
 fn install_reply_gone() {
     if INSTALL_REPLY.lock().unwrap().take().is_some() {
-        eprintln!("[screen] 装不装：没人按");
+        eprintln!("[screen] install or not: no answer");
     }
 }
 
@@ -1428,31 +1428,31 @@ impl Face {
         let theme_pairs: Vec<(String, String)> = if opts.epaper { epaper::theme().into_iter().chain(opts.theme.iter().cloned()).collect() } else { opts.theme.clone() };
         let themes = view::Themes::from_pairs(&theme_pairs, opts.form.min_text() / opts.form.text_scale());
         for why in &themes.notes {
-            eprintln!("[screen] 主题：{why}");
+            eprintln!("[screen] theme: {why}");
         }
         qui::theme::set(themes.light);
         qui::theme::set_dark_theme(themes.dark);
-        let screen = Screen::open(&opts.device).with_context(|| format!("屏 {}", opts.device))?;
+        let screen = Screen::open(&opts.device).with_context(|| format!("screen {}", opts.device))?;
         // 面板是竖的、要横着用：画面按转过的宽高排，画到面板上时转，触摸坐标转回来。
         // 转 90 / 270 是说「面板是竖的，要横着用」：面板本来就是横的（QEMU 的 1280×800）就不转。
         // 板子的 qing.toml 写着 90，同一份 initramfs 在 QEMU 里验收时不该跟着转（2026-10-20 验收挂过）。
         // 电子纸反过来：面板横着扫（1024×758），要竖着用，所以照转。
         let rotate = if matches!(opts.rotate, 90 | 270) && screen.width > screen.height && !opts.epaper {
-            eprintln!("[screen] 面板已经是横的（{}×{}），不转 {}°", screen.width, screen.height, opts.rotate);
+            eprintln!("[screen] the panel is already landscape ({}×{}), not rotated by {}°", screen.width, screen.height, opts.rotate);
             0
         } else {
             opts.rotate
         };
         let rot = Rotation::new(rotate, screen.width, screen.height);
         let size = (rot.w as u32, rot.h as u32);
-        let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}，转 {}°", screen.mode_name(), rot.degrees) };
+        let mode = if rot.degrees == 0 { screen.mode_name() } else { format!("{}, rotated {}°", screen.mode_name(), rot.degrees) };
         // 像素画法（ADR 0030 第 19 条）：在缩小 px 倍的画布上画，画完一个点放大成 px×px 个点。点中区跟着小画布，手指的坐标除以 px。
         let px = if qui::theme::current().pixel { opts.form.pixel_size() } else { 1 };
         let mut q = qui::Qui::new(size.0 / px, size.1 / px, &opts.fonts);
         if !q.text.has_fonts() {
             // 一个字体都没有，排版库会直接 panic，整个运行时跟着退出（2026-10-20 上板，没有数据盘时一直重启）。
             // 不开屏，别的照常跑。
-            anyhow::bail!("没找到字体（{}），不开屏", opts.fonts.join(" / "));
+            anyhow::bail!("no font found ({}), the screen stays off", opts.fonts.join(" / "));
         }
         let view = Arc::new(Mutex::new(View::default()));
         {
@@ -1497,16 +1497,16 @@ impl Face {
             None => input::start(screen.width as i32, screen.height as i32, rot, gtx.clone()),
         };
         for d in input::start_power(gtx.clone()) {
-            eprintln!("[screen] 电源键 {d}");
+            eprintln!("[screen] power key {d}");
         }
         for name in input::set_keys(&opts.keys) {
-            eprintln!("[screen] 机型配置的键名 {name} 不认得，不用");
+            eprintln!("[screen] the machine configuration has the unknown key name {name}, ignored");
         }
         if !input::set_talk(&opts.talk) {
-            eprintln!("[screen] 说话键 {} 不认得，不用", opts.talk);
+            eprintln!("[screen] unknown talk key {}, ignored", opts.talk);
         }
         for d in input::start_buttons(gtx) {
-            eprintln!("[screen] 按键状态 {d}");
+            eprintln!("[screen] key state {d}");
         }
         view.lock().unwrap().touch = !touch_devices.is_empty();
         view.lock().unwrap().epaper = opts.epaper;
@@ -1525,7 +1525,7 @@ impl Face {
                         || std::fs::read_to_string("/proc/cmdline").map(|c| c.contains("qing.screen_debug")).unwrap_or(false);
                     for g in grx {
                         if debug {
-                            eprintln!("[screen] 手势 {g:?}");
+                            eprintln!("[screen] gesture {g:?}");
                         }
                         let mut v = view.lock().unwrap();
                         // 合盖：合上停、打开接着。盖着的时候别的手势都不算。
@@ -1555,10 +1555,10 @@ impl Face {
                                 v.bright = if bit & 1 != 0 { (v.bright + view::BRIGHT_STEP).min(100) } else { v.bright.saturating_sub(view::BRIGHT_STEP).max(view::BRIGHT_STEP) };
                                 if let Some(st) = store.lock().unwrap().as_ref() {
                                     if let Err(e) = st.set_setting(SETTING_BRIGHT, &v.bright.to_string()) {
-                                        eprintln!("[screen] 存不了亮度：{e:#}");
+                                        eprintln!("[screen] cannot save the brightness: {e:#}");
                                     }
                                 }
-                                eprintln!("[screen] 亮度 → {}%", v.bright);
+                                eprintln!("[screen] brightness → {}%", v.bright);
                                 v.toast = Some((view::Toast::Bright, Instant::now() + TOAST));
                                 continue;
                             }
@@ -1567,10 +1567,10 @@ impl Face {
                                 if let Some((name, app)) = v.full.clone() {
                                     match save_shot(&name, app.as_ref()) {
                                         Ok(path) => {
-                                            eprintln!("[screen] 截图 {path}");
+                                            eprintln!("[screen] screenshot {path}");
                                             v.toast = Some((view::Toast::Shot, Instant::now() + Duration::from_millis(300)));
                                         }
-                                        Err(e) => eprintln!("[screen] 截不了图：{e:#}"),
+                                        Err(e) => eprintln!("[screen] cannot take a screenshot: {e:#}"),
                                     }
                                 }
                                 continue;
@@ -1778,7 +1778,7 @@ impl Face {
                     // 有背光就调背光（真的暗，也省电）；没有就画的时候每个点乘亮度。
                     let mut backlight = backlight::Backlight::find();
                     if let Some(b) = &backlight {
-                        eprintln!("[screen] 背光 {}", b.name());
+                        eprintln!("[screen] backlight {}", b.name());
                     }
                     let mut last_ring: Option<(i32, i32, u32)> = None;
                     // 版面里的帧上一次画到第几帧（view::frame_key）：变了才重画。
@@ -2131,7 +2131,7 @@ impl Face {
                             // 一帧画了多久：超过 100 毫秒才记（板子上看玻璃、虚化贵不贵）。
                             let ms = t0.elapsed().as_millis();
                             if ms > 100 {
-                                eprintln!("[screen] 一帧 {ms} ms（{}）", view::frame_name(&v));
+                                eprintln!("[screen] one frame took {ms} ms ({})", view::frame_name(&v));
                             }
                             {
                                 let mut h = hits.lock().unwrap();
@@ -2197,7 +2197,7 @@ impl Face {
                         std::thread::sleep(Duration::from_millis(if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
                     }
                 })
-                .context("起不来画画的线程")?;
+                .context("cannot start the drawing thread")?;
         }
 
         // 跟着总线改内容。
@@ -2494,7 +2494,7 @@ fn present(screen: &mut Screen, paper: &mut Option<epaper::Paper>, rgba: &[u8], 
         None => {
             blit(screen, rgba, level, rot);
             if let Err(e) = screen.flip() {
-                eprintln!("[screen] flip：{e:#}");
+                eprintln!("[screen] flip: {e:#}");
             }
         }
     }

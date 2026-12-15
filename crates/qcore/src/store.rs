@@ -116,7 +116,7 @@ impl ReadOnly {
 
 impl Store {
     pub fn open(path: &str) -> Result<Self> {
-        let conn = Connection::open(path).with_context(|| format!("打不开 {path}"))?;
+        let conn = Connection::open(path).with_context(|| format!("cannot open {path}"))?;
         // 提交 = 删掉回滚日志。默认（FULL）删完不刷目录，断电后日志回来，最后一次提交被退掉。
         // EXTRA 删完再刷一次目录：屏上说记下了，断电也在（2026-10-21 板子上拔电抓到的）。
         conn.execute_batch("PRAGMA synchronous = EXTRA;")?;

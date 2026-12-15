@@ -1,5 +1,6 @@
 //! 推理接口。大脑只认这一个 trait，后面接谁都行。
 
+use crate::said::{both, Explain};
 use crate::config::ModelCfg;
 use crate::types::{ToolCall, ToolSpec};
 use anyhow::{bail, Context, Result};
@@ -70,7 +71,7 @@ impl Place {
             "lan" | "局域网" => Place::Lan,
             "local" | "本机" => Place::Local,
             other => {
-                eprintln!("[model] reach 写的「{other}」认不出，当本机：不出门");
+                eprintln!("[model] unknown reach \"{other}\", treated as local: nothing leaves the device");
                 Place::Local
             }
         }
@@ -188,6 +189,10 @@ pub struct ModelRequest<'a> {
 pub struct ModelCaller(Arc<ModelService>);
 
 impl ModelCaller {
+    pub(crate) fn ui_language_now(&self) -> String {
+        self.0.ui_language_now()
+    }
+
     pub fn new(svc: Arc<ModelService>) -> Self {
         ModelCaller(svc)
     }
@@ -249,17 +254,17 @@ pub trait Model: Send + Sync {
 
     /// 识别一段录音（WAV）。`language` 是说的哪种话（如 `zh`），空的是让后端自己认。会的后端才实现。
     async fn transcribe(&self, _wav: &std::path::Path, _language: &str) -> Result<String> {
-        bail!("{} 不会识别", self.name())
+        bail!(both(format!("{} cannot recognize speech", self.name()), format!("{} 不会识别", self.name())))
     }
 
     /// 合成一句话。WAV 的字节边收边交给 `out`：后端边合成边发的，第一块早到，早出声。会的后端才实现。
     async fn synthesize(&self, _text: &str, _out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
-        bail!("{} 不会合成", self.name())
+        bail!(both(format!("{} cannot synthesize speech", self.name()), format!("{} 不会合成", self.name())))
     }
 
     /// 看一张图（JPEG），回答 `question`。会的后端才实现。
     async fn describe(&self, _jpeg: &[u8], _question: &str) -> Result<String> {
-        bail!("{} 不会看图：在 [model.roles] 给 vision 绑一个看图的后端", self.name())
+        bail!(both(format!("{} cannot look at pictures: bind a vision backend to vision in [model.roles]", self.name()), format!("{} 不会看图：在 [model.roles] 给 vision 绑一个看图的后端", self.name())))
     }
 
     /// 先和后端连上，真要调的时候省掉建连接的时间。不发人的东西，失败了不管。
@@ -272,7 +277,7 @@ pub trait Model: Send + Sync {
 
     /// 边听边认（ADR 0024）：录音一块一块从 `audio` 来（16 kHz 单声道 16 位小端），管子关了就是说完了。会的后端才实现。
     async fn transcribe_stream(&self, _audio: tokio::sync::mpsc::Receiver<Vec<u8>>, _language: &str) -> Result<String> {
-        bail!("{} 不会边听边认", self.name())
+        bail!(both(format!("{} cannot recognize speech while it listens", self.name()), format!("{} 不会边听边认", self.name())))
     }
 }
 
@@ -333,7 +338,7 @@ impl ModelService {
             let mc = b.to_model_cfg(&cfg.model);
             match from_config(&mc) {
                 Ok(m) => backends.push((info(&b.name, &mc, &m), m)),
-                Err(e) => eprintln!("[model] 后端 {} 起不来：{e}", b.name),
+                Err(e) => eprintln!("[model] cannot start backend {}: {e}", b.name),
             }
         }
         let mut roles: std::collections::BTreeMap<String, Vec<String>> =
@@ -344,7 +349,7 @@ impl ModelService {
         for (role, chain) in &roles {
             for n in chain {
                 if !backends.iter().any(|(i, _)| i.name == *n) {
-                    eprintln!("[model] 角色 {role} 绑的后端 {n} 没有：不会用它，也不会换成别的");
+                    eprintln!("[model] role {role} is bound to backend {n}, which does not exist: not used, and not replaced");
                 }
             }
         }
@@ -389,7 +394,7 @@ impl ModelService {
     pub fn save_backend(&self, e: BackendEdit) -> Result<String> {
         let name = e.name.trim().to_string();
         if name.is_empty() || name.contains(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_') {
-            bail!("后端的名字只能是英文字母、数字、- 和 _");
+            bail!(both("a backend name can have only letters, digits, - and _", "后端的名字只能是英文字母、数字、- 和 _"));
         }
         let main = self.main_cfg.read().unwrap().clone();
         let pick = |v: &str, d: &str| if v.trim().is_empty() { d.to_string() } else { v.trim().to_string() };
@@ -397,7 +402,7 @@ impl ModelService {
             let mut m = main.clone();
             m.backend = pick(&e.backend, &m.backend);
             if m.backend == "realtime" {
-                bail!("realtime 只做识别、合成，不能当 main：另加一个后端，绑到 listen 或 speak");
+                bail!(both("realtime only recognizes and synthesizes speech, it cannot be main: add another backend and bind this one to listen or speak", "realtime 只做识别、合成，不能当 main：另加一个后端，绑到 listen 或 speak"));
             }
             m.model = pick(&e.model, &m.model);
             m.base_url = pick(&e.base_url, &m.base_url);
@@ -456,7 +461,7 @@ impl ModelService {
     /// 删一个后端。main 删不掉。指着它的角色回到 main。key 文件一起删。
     pub fn remove_backend(&self, name: &str) -> Result<()> {
         if name == "main" {
-            bail!("main 删不掉，只能改");
+            bail!(both("you cannot delete main, only change it", "main 删不掉，只能改"));
         }
         let removed = {
             let mut b = self.backends.write().unwrap();
@@ -465,7 +470,7 @@ impl ModelService {
             before != b.len()
         };
         if !removed {
-            bail!("没有叫 {name} 的后端");
+            bail!(both(format!("there is no backend {name}"), format!("没有叫 {name} 的后端")));
         }
         {
             let mut r = self.roles.write().unwrap();
@@ -533,7 +538,7 @@ impl ModelService {
     /// chat 角色绑的那个后端叫什么（终端和控制台显示用）。
     pub fn name(&self) -> String {
         self.pick(Role::Chat, false)
-            .and_then(|c| c.into_iter().next().ok_or_else(|| anyhow::anyhow!("没有模型")))
+            .and_then(|c| c.into_iter().next().ok_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
             .map(|(i, m)| {
                 format!(
                     "{}{}",
@@ -572,12 +577,12 @@ impl ModelService {
     pub fn bind_role(&self, role: &str, chain: Vec<String>) -> Result<()> {
         let known = [Role::Chat, Role::Judge, Role::Listen, Role::Speak, Role::Vision, Role::Embed];
         if !known.iter().any(|r| r.key() == role) {
-            bail!("没有这个角色：{role}");
+            bail!(both(format!("there is no role {role}"), format!("没有这个角色：{role}")));
         }
         {
             let backends = self.backends.read().unwrap();
             if let Some(n) = chain.iter().find(|n| !backends.iter().any(|(i, _)| i.name == **n)) {
-                bail!("没有后端 {n}");
+                bail!(both(format!("there is no backend {n}"), format!("没有后端 {n}")));
             }
         }
         self.roles.write().unwrap().insert(role.to_string(), chain.clone());
@@ -598,7 +603,7 @@ impl ModelService {
     fn pick(&self, role: Role, local_only: bool) -> Result<Vec<(BackendInfo, Arc<dyn Model>)>> {
         let backends = self.backends.read().unwrap();
         if backends.is_empty() {
-            bail!("没有模型");
+            bail!(both("no model", "没有模型"));
         }
         let chain = self
             .roles
@@ -613,7 +618,7 @@ impl ModelService {
             .map(|(i, m)| (i.clone(), m.clone()))
             .collect();
         if chosen.is_empty() {
-            bail!("{} 绑的后端（{}）一个都没有", role.key(), chain.join("、"));
+            bail!(both(format!("none of the backends bound to {} ({}) exist", role.key(), chain.join("、")), format!("{} 绑的后端（{}）一个都没有", role.key(), chain.join("、"))));
         }
         // 最远能到哪：角色配的（`[model.reach]`）和这次请求要的（不出门）取近的。
         let mut limit = self.reach.get(role.key()).copied().unwrap_or(Place::Cloud);
@@ -633,8 +638,8 @@ impl ModelService {
             .find(|(i, _)| i.place <= limit)
             .map(|(i, m)| vec![(i.clone(), m.clone())])
             .ok_or_else(|| match limit {
-                Place::Local => anyhow::anyhow!("这事不能出门，可本机没有模型"),
-                l => anyhow::anyhow!("{} 不能出{}，可{}以内没有模型", role.key(), l.zh(), l.zh()),
+                Place::Local => anyhow::anyhow!(both("this must not leave the device, but there is no local model", "这事不能出门，可本机没有模型")),
+                l => anyhow::anyhow!(both(format!("{} must not leave {l:?}, but there is no model in it", role.key()), format!("{} 不能出{}，可{}以内没有模型", role.key(), l.zh(), l.zh()))),
             })
     }
 
@@ -662,7 +667,7 @@ impl ModelService {
                 .unwrap_or(self.budget);
             let used = store.tokens_today(req.principal).unwrap_or(0);
             if used >= limit {
-                bail!("今天的模型额度用完了（{used} / {limit}）");
+                bail!(both(format!("the model quota for today is used up ({used} / {limit})"), format!("今天的模型额度用完了（{used} / {limit}）")));
             }
         }
         let mut last_err = None;
@@ -689,13 +694,13 @@ impl ModelService {
                         })
                         .await;
                     match r {
-                        Err(e) if sent => return Err(e.context(format!("{} 回答到一半断了", info.name))),
+                        Err(e) if sent => return Err(e).said(|| both(format!("{} broke off in the middle of the answer", info.name), format!("{} 回答到一半断了", info.name))),
                         // 连不上、等超时：整段再问也一样，白等一遍（2026-11-04 scripts/offline.sh 量到吊着的网要 40 秒）。
                         Err(e) if unreachable(&e) => Err(e),
                         // 后端忙：整段再问也是忙，交给下面等一下再试。
                         Err(e) if busy_wait(&e, 0).is_some() => Err(e),
                         Err(e) => {
-                            eprintln!("[model] {} 流式调不通，整段再问一次：{e:#}", info.name);
+                            eprintln!("[model] streaming from {} failed, asking again without streaming: {e:#}", info.name);
                             model.complete(messages, req.tools).await.inspect(|r| {
                                 if let Some(t) = &r.text {
                                     f(t);
@@ -710,7 +715,7 @@ impl ModelService {
                 match &got {
                     Err(e) if attempt < BUSY_RETRIES => {
                         let Some(wait) = busy_wait(e, attempt) else { break got };
-                        eprintln!("[model] {} 忙，{} 毫秒后再试：{e:#}", info.name, wait.as_millis());
+                        eprintln!("[model] {} is busy, trying again in {} ms: {e:#}", info.name, wait.as_millis());
                         tokio::time::sleep(wait).await;
                         attempt += 1;
                     }
@@ -720,7 +725,7 @@ impl ModelService {
             let reply = match got {
                 Ok(r) => r,
                 Err(e) => {
-                    eprintln!("[model] {} 调不通：{e:#}", info.name);
+                    eprintln!("[model] {} failed: {e:#}", info.name);
                     last_err = Some(e);
                     continue;
                 }
@@ -740,7 +745,7 @@ impl ModelService {
             }
             return Ok((reply, format!("{}:{}", info.name, info.model)));
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
     }
 
     /// 识别：路由 → 预算 → 调用 → 记账，和 `complete` 一样。录音出门记在 `model_calls` 里（token 记 0）。
@@ -751,7 +756,7 @@ impl ModelService {
             let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
             let used = store.tokens_today(principal).unwrap_or(0);
             if used >= limit {
-                bail!("今天的模型额度用完了（{used} / {limit}）");
+                bail!(both(format!("the model quota for today is used up ({used} / {limit})"), format!("今天的模型额度用完了（{used} / {limit}）")));
             }
         }
         let mut last_err = None;
@@ -774,12 +779,12 @@ impl ModelService {
                     return Ok(text);
                 }
                 Err(e) => {
-                    eprintln!("[model] {} 识别不了：{e:#}", info.name);
+                    eprintln!("[model] {} could not recognize the speech: {e:#}", info.name);
                     last_err = Some(e);
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
     }
 
     /// 识别告诉后端哪种话：写死的；没写死就是界面现在的语言，屏上设置里改过的（store）盖过 `[device] language`。
@@ -788,6 +793,11 @@ impl ModelService {
         if !self.language.is_empty() {
             return self.language.clone();
         }
+        self.ui_language_now()
+    }
+
+    /// 界面现在的语言。
+    pub(crate) fn ui_language_now(&self) -> String {
         self.store
             .as_ref()
             .and_then(|s| s.setting(crate::config::SETTING_LANGUAGE).ok().flatten())
@@ -808,7 +818,7 @@ impl ModelService {
             let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
             let used = store.tokens_today(principal).unwrap_or(0);
             if used >= limit {
-                bail!("今天的模型额度用完了（{used} / {limit}）");
+                bail!(both(format!("the model quota for today is used up ({used} / {limit})"), format!("今天的模型额度用完了（{used} / {limit}）")));
             }
         }
         let mut last_err = None;
@@ -831,12 +841,12 @@ impl ModelService {
                     return Ok(text);
                 }
                 Err(e) => {
-                    eprintln!("[model] {} 看不了图：{e:#}", info.name);
+                    eprintln!("[model] {} could not look at the picture: {e:#}", info.name);
                     last_err = Some(e);
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
     }
 
     /// `speak` 排第一的后端是谁、什么型号、什么音色。存下来的提示音按它分：换了后端或音色，旧的不用。
@@ -856,21 +866,21 @@ impl ModelService {
     /// 边听边认：和 `listen` 一样记账，只用排第一的后端（声音已经送出去了，换不了下一个）。
     /// 失败了运行时拿整段录音再走 `listen`。
     pub async fn listen_stream(&self, principal: &str, audio: tokio::sync::mpsc::Receiver<Vec<u8>>) -> Result<String> {
-        let (info, model) = self.pick(Role::Listen, false)?.into_iter().next().context("没有识别的后端")?;
+        let (info, model) = self.pick(Role::Listen, false)?.into_iter().next().said(|| both("there is no backend that recognizes speech", "没有识别的后端"))?;
         if !model.streams() {
-            bail!("{} 不会边听边认", info.name);
+            bail!(both(format!("{} cannot recognize speech while it listens", info.name), format!("{} 不会边听边认", info.name)));
         }
         if let Some(store) = &self.store {
             let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
             if store.tokens_today(principal).unwrap_or(0) >= limit {
-                bail!("今天的模型额度用完了");
+                bail!(both("the model quota for today is used up", "今天的模型额度用完了"));
             }
         }
         let language = self.listen_language();
         let text = model.transcribe_stream(audio, &language).await?;
         // 没告诉后端语言、字又不是中文英文的：交回运行时拿整段录音走 `listen`。
         if language.is_empty() && other_script(&text) {
-            bail!("认成了别的语言：{text}");
+            bail!(both(format!("recognized another language: {text}"), format!("认成了别的语言：{text}")));
         }
         if let Some(store) = &self.store {
             let _ = store.record_model_call(&CallRecord {
@@ -897,14 +907,14 @@ impl ModelService {
             let limit = self.agent_budgets.get(principal).copied().unwrap_or(self.budget);
             let used = store.tokens_today(principal).unwrap_or(0);
             if used >= limit {
-                bail!("今天的模型额度用完了（{used} / {limit}）");
+                bail!(both(format!("the model quota for today is used up ({used} / {limit})"), format!("今天的模型额度用完了（{used} / {limit}）")));
             }
         }
         let private = self.scrub_text(text) != text;
         let mut last_err = None;
         for (info, model) in chain {
             if private && info.place != Place::Local {
-                last_err = Some(anyhow::anyhow!("这句有私事，不发去{}合成", info.place.zh()));
+                last_err = Some(anyhow::anyhow!(both(format!("this sentence is private, not sent to {:?} for speech synthesis", info.place), format!("这句有私事，不发去{}合成", info.place.zh()))));
                 continue;
             }
             let mut sent = false;
@@ -931,14 +941,14 @@ impl ModelService {
                     }
                     return Ok(());
                 }
-                Err(e) if sent => return Err(e.context(format!("{} 合成到一半断了", info.name))),
+                Err(e) if sent => return Err(e).said(|| both(format!("{} broke off in the middle of the speech", info.name), format!("{} 合成到一半断了", info.name))),
                 Err(e) => {
-                    eprintln!("[model] {} 合成不了：{e:#}", info.name);
+                    eprintln!("[model] {} could not synthesize the speech: {e:#}", info.name);
                     last_err = Some(e);
                 }
             }
         }
-        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("没有模型")))
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!(both("no model", "没有模型"))))
     }
 
     /// 人开始说话时调：这个角色排第一的后端先连上。回答要等人说完、模型想完，这段时间够连好。
@@ -996,7 +1006,7 @@ pub struct Busy {
 
 impl std::fmt::Display for Busy {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "模型返回 {}：{}", self.status, self.brief)
+        write!(f, "the model returned {}: {}", self.status, self.brief)
     }
 }
 
@@ -1022,7 +1032,7 @@ fn http_error(status: reqwest::StatusCode, retry_after: Option<std::time::Durati
     if status.as_u16() == 429 || status.is_server_error() {
         return Busy { status: status.as_u16(), retry_after, brief }.into();
     }
-    anyhow::anyhow!("模型返回 {}：{}", status.as_u16(), brief)
+    both(format!("the model returned {}: {}", status.as_u16(), brief), format!("模型返回 {}：{}", status.as_u16(), brief)).into()
 }
 
 fn retry_after(resp: &reqwest::Response) -> Option<std::time::Duration> {
@@ -1063,7 +1073,7 @@ fn saved_backends(st: &crate::store::Store) -> Vec<crate::config::BackendCfg> {
 
 /// key 写进文件：只有本人能读。断电不留空文件（空的 Wi‑Fi 口令文件，开机就连不上网）。
 pub fn write_key(path: &str, key: &str) -> Result<()> {
-    crate::write_atomic(std::path::Path::new(path), format!("{key}\n").as_bytes(), Some(0o600)).with_context(|| format!("写不了 {path}"))
+    crate::write_atomic(std::path::Path::new(path), format!("{key}\n").as_bytes(), Some(0o600)).with_context(|| format!("cannot write {path}"))
 }
 
 fn info(name: &str, cfg: &ModelCfg, model: &Arc<dyn Model>) -> BackendInfo {
@@ -1095,7 +1105,7 @@ pub fn from_config(cfg: &ModelCfg) -> Result<Arc<dyn Model>> {
         "openai" => Ok(Arc::new(openai::OpenAiModel::new(cfg)?)),
         "anthropic" | "claude" => Ok(Arc::new(anthropic::AnthropicModel::new(cfg)?)),
         "realtime" => Ok(Arc::new(realtime::RealtimeModel::new(cfg)?)),
-        other => bail!("不认识的模型后端：{other}（可选 mock / openai / anthropic / realtime）"),
+        other => bail!("unknown model backend: {other} (use mock / openai / anthropic / realtime)"),
     }
 }
 
@@ -1113,7 +1123,7 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
         return read_json(resp).await.map(Some);
     }
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp.chunk().await.context("模型的回应读不完")? {
+    while let Some(chunk) = resp.chunk().await.said(|| both("the reply of the model is incomplete", "模型的回应读不完"))? {
         buf.extend_from_slice(&chunk);
         while let Some(end) = buf.iter().position(|b| *b == b'\n') {
             let line: Vec<u8> = buf.drain(..=end).collect();
@@ -1126,7 +1136,7 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
             if data.is_empty() {
                 continue;
             }
-            f(serde_json::from_str(data).context("模型流里的一条不是 JSON")?)?;
+            f(serde_json::from_str(data).said(|| both("an item in the model stream is not JSON", "模型流里的一条不是 JSON"))?)?;
         }
     }
     Ok(None)
@@ -1136,11 +1146,11 @@ pub(crate) async fn read_sse(mut resp: reqwest::Response, mut f: impl FnMut(serd
 pub(crate) async fn read_json(resp: reqwest::Response) -> Result<serde_json::Value> {
     let status = resp.status();
     let after = retry_after(&resp);
-    let body = resp.text().await.context("模型的回应读不完")?;
+    let body = resp.text().await.said(|| both("the reply of the model is incomplete", "模型的回应读不完"))?;
     if !status.is_success() {
         return Err(http_error(status, after, &body));
     }
-    serde_json::from_str(&body).context("模型返回的不是 JSON")
+    serde_json::from_str(&body).said(|| both("the model did not return JSON", "模型返回的不是 JSON"))
 }
 
 /// 能力名 `light.set` 带点；Anthropic 和 OpenAI 的工具名只许 `[a-zA-Z0-9_-]`。出门把点换成 `__`，回来换回去。

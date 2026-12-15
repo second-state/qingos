@@ -42,6 +42,8 @@ jobs:
           key: kernel-v6.18-${{ hashFiles('image/kernel.config') }}
       - name: 边界 lint：系统本体里不许出现 app 的词
         run: python3 scripts/boundary-lint.py
+      - name: 日志 lint：设备上的日志写英文
+        run: python3 scripts/log-lint.py
       - run: cargo test
       - name: 七场景彩排（开发机模式，假模型假外网）
         run: ./demo-day.sh

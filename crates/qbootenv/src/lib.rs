@@ -37,9 +37,9 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Error::TooSmall(n) => write!(f, "环境文件只有 {n} 字节"),
-            Error::BadCrc => f.write_str("环境文件的 CRC 对不上"),
-            Error::TooBig => f.write_str("变量太多，环境文件装不下"),
+            Error::TooSmall(n) => write!(f, "the environment file has only {n} bytes"),
+            Error::BadCrc => f.write_str("the CRC of the environment file does not match"),
+            Error::TooBig => f.write_str("too many variables for the environment file"),
         }
     }
 }
@@ -189,7 +189,7 @@ impl std::fmt::Display for Store {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Store::File(p) => write!(f, "{}", p.display()),
-            Store::Raw(p) => write!(f, "{} 上的两份环境", p.display()),
+            Store::Raw(p) => write!(f, "the two environments on {}", p.display()),
         }
     }
 }

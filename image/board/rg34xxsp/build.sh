@@ -63,6 +63,13 @@ if ! kernel_fresh "$OUT/Image" "$HERE" "$HERE/../../kernel-version.sh"; then
     done
     touch "$K/.qing-patched"
   fi
+  for p in $LINUX_PATCHES_SUSPEND; do
+    [ -f "$K/.qing-rk-$p" ] && continue
+    fetch "$ROCKNIX_RAW/devices/H700/patches/linux/$p" "$SRC/dl/patches/$p"
+    patch -d "$K" -p1 --batch --forward --quiet < "$SRC/dl/patches/$p" || { echo "   补丁打不上：$p" >&2; exit 1; }
+    echo "     $p"
+    touch "$K/.qing-rk-$p"
+  done
   # 自己的补丁（linux-patches/）：每个打一次，记在源码树里。已经解开的源码树也会补上新加的。
   for p in "$HERE"/linux-patches/*.patch; do
     [ -f "$K/.qing-$(basename "$p")" ] && continue
@@ -116,14 +123,6 @@ fi
 
 # ---- BL31（TF-A）和 U-Boot ----
 if [ ! -f "$OUT/u-boot-lpddr4.bin" ] || [ ! -f "$OUT/u-boot-lpddr3.bin" ]; then
-  T=$SRC/tf-a-$TFA_VERSION
-  [ -f "$T/Makefile" ] || git clone -q --depth 1 --branch "$TFA_VERSION" "$TFA_GIT" "$T"
-  BL31=$T/build/sun50i_h616/release/bl31.bin
-  if [ ! -f "$BL31" ]; then
-    echo "   BL31：TF-A $TFA_VERSION，PLAT=sun50i_h616（原版，没有 ROCKNIX 的深睡补丁）"
-    make -s -C "$T" PLAT=sun50i_h616 DEBUG=0 -j"$JOBS" bl31 >/dev/null
-  fi
-
   U=$SRC/u-boot-$UBOOT_VERSION
   if [ ! -f "$U/.qing-patched" ]; then
     echo "   U-Boot $UBOOT_VERSION"
@@ -135,6 +134,37 @@ if [ ! -f "$OUT/u-boot-lpddr4.bin" ] || [ ! -f "$OUT/u-boot-lpddr3.bin" ]; then
     patch -d "$U" -p1 --batch --forward --quiet < "$SRC/dl/u-boot-0001.patch"
     touch "$U/.qing-patched"
   fi
+  # BL31 带休眠（PSCI SYSTEM_SUSPEND）。休眠那段代码用 U-Boot 的内存驱动和配置编，所以 U-Boot 的源码要先在。
+  # 源码树另起一个名字：原版那份（没打补丁）可能还在缓存里。
+  T=$SRC/tf-a-$TFA_VERSION-suspend
+  if [ ! -f "$T/.qing-patched" ]; then
+    rm -rf "$T"
+    git clone -q --depth 1 --branch "$TFA_VERSION" "$TFA_GIT" "$T"
+    # ROCKNIX 还有一个 000-use-gcc-for-asm：它的构建环境要的。这里原版就编得过，打了反而找不到编译器。
+    for p in 001-allwinner-h616-psci-system-suspend.patch; do
+      fetch "$ROCKNIX_RAW/packages/tools/atf/patches/H700/$p" "$SRC/dl/tfa-$p"
+      patch -d "$T" -p1 --batch --forward --quiet < "$SRC/dl/tfa-$p" || { echo "   TF-A 的补丁打不上：$p" >&2; exit 1; }
+    done
+    touch "$T/.qing-patched"
+  fi
+  STUB=$SRC/h700-suspend-stub
+  if [ ! -f "$STUB/suspend_stub_lpddr4.bin" ] || [ ! -f "$STUB/suspend_stub_lpddr3.bin" ]; then
+    fetch "$SUSPEND_STUB_URL" "$SRC/dl/h700-suspend-stub.tar.gz" "$SUSPEND_STUB_SHA256"
+    untar "$SRC/dl/h700-suspend-stub.tar.gz" "$STUB"
+    for ddr in lpddr4 lpddr3; do
+      cfg=anbernic_rg35xx_h700_defconfig
+      [ "$ddr" = lpddr3 ] && cfg=anbernic_rg35xx_h700_lpddr3_defconfig
+      mkdir -p "$STUB/build-$ddr"
+      make -s -C "$STUB/build-$ddr" -f "$STUB/Makefile" SRC_DIR="$STUB" UBOOT_DIR="$U" ATF_DIR="$T" DEFCONFIG="$U/configs/$cfg" OUT="suspend_stub_$ddr.bin" >/dev/null
+      echo "   休眠的那段代码（$ddr）$(stat -c %s "$STUB/suspend_stub_$ddr.bin") 字节"
+    done
+  fi
+  BL31=$T/build/sun50i_h616/release/bl31.bin
+  if [ ! -f "$BL31" ]; then
+    echo "   BL31：TF-A $TFA_VERSION，PLAT=sun50i_h616，带休眠"
+    make -s -C "$T" PLAT=sun50i_h616 DEBUG=0 -j"$JOBS" SUNXI_SYSTEM_SUSPEND=1 SUNXI_SUSPEND_STUB="$STUB/suspend_stub_lpddr4.bin" SUNXI_SUSPEND_STUB2="$STUB/suspend_stub_lpddr3.bin" bl31 >/dev/null
+  fi
+
   # LPDDR4 用主线的配置；LPDDR3 用 ROCKNIX 的。两份都不等开机菜单。
   for ddr in lpddr4 lpddr3; do
     [ -f "$OUT/u-boot-$ddr.bin" ] && continue

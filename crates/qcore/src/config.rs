@@ -1493,6 +1493,8 @@ pub struct ScreenCfg {
     pub front_secs: u64,
     /// 白天多久没人碰就把屏调暗（秒）。掌机靠电池，背光占一半的电，写短一点。
     pub dim_secs: u64,
+    /// 出厂的亮度（百分比，10 到 100）。人调过以后用人调的。
+    pub bright: u32,
     pub theme: ThemeCfg,
     /// 镜像 qing.toml 定的版面（docs/adr/0008）。设置里存的优先；这里的优先于 app 清单的建议。
     pub layout: Option<crate::layout::Layout>,
@@ -1595,6 +1597,7 @@ impl Default for ScreenCfg {
             form: "desk".into(),
             front_secs: 45,
             dim_secs: 300,
+            bright: 100,
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,

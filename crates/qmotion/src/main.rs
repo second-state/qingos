@@ -67,20 +67,20 @@ fn args() -> Result<Args, String> {
     let mut a = Args { robot: String::new(), motors: String::new(), listen: String::new(), prio: 80, cores: vec![] };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
-        let mut v = || it.next().ok_or(format!("{k} 后面要一个值"));
+        let mut v = || it.next().ok_or(format!("{k} needs a value"));
         match k.as_str() {
             "--robot" => a.robot = v()?,
             "--motors" => a.motors = v()?,
             "--listen" => a.listen = v()?,
-            "--prio" => a.prio = v()?.parse().map_err(|_| "--prio 要一个数")?,
+            "--prio" => a.prio = v()?.parse().map_err(|_| "--prio needs a number")?,
             "--cores" => {
-                a.cores = v()?.split(',').filter(|s| !s.is_empty()).map(|s| s.trim().parse().map_err(|_| "--cores 写 2,3 这样")).collect::<Result<_, _>>()?
+                a.cores = v()?.split(',').filter(|s| !s.is_empty()).map(|s| s.trim().parse().map_err(|_| "write --cores like 2,3")).collect::<Result<_, _>>()?
             }
-            _ => return Err(format!("不认 {k}")),
+            _ => return Err(format!("unknown option {k}")),
         }
     }
     if a.robot.is_empty() || a.motors.is_empty() || a.listen.is_empty() {
-        return Err("要 --robot、--motors、--listen".into());
+        return Err("--robot, --motors and --listen are necessary".into());
     }
     Ok(a)
 }
@@ -89,14 +89,14 @@ fn main() {
     let a = match args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!("qmotion：{e}\n用法：qmotion --robot <文件> --motors sim:<主机>:<端口>|can:<网口> --listen unix:<路径>|tcp:<主机>:<端口> [--prio 80] [--cores 2,3]");
+            eprintln!("qmotion: {e}\nusage: qmotion --robot <file> --motors sim:<host>:<port>|can:<interface> --listen unix:<path>|tcp:<host>:<port> [--prio 80] [--cores 2,3]");
             std::process::exit(2);
         }
     };
     let robot = match std::fs::read_to_string(&a.robot).map_err(|e| e.to_string()).and_then(|t| Robot::parse(&t)) {
         Ok(r) => r,
         Err(e) => {
-            eprintln!("[运动] 机器人配置 {} 不对：{e}", a.robot);
+            eprintln!("[motion] bad robot configuration {}: {e}", a.robot);
             std::process::exit(1);
         }
     };
@@ -105,16 +105,16 @@ fn main() {
         let dir = std::path::Path::new(&a.robot).parent().unwrap_or(std::path::Path::new("."));
         let path = dir.join(&p.file);
         let w = std::fs::read(&path)
-            .map_err(|e| format!("读不到 {}：{e}", path.display()))
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))
             .and_then(|b| policy::Policy::load(&b))
             .and_then(|pol| Walker::new(&robot, pol));
         match w {
             Ok(w) => {
-                eprintln!("[运动] 走路的策略：{}，「{}」让它走", path.display(), p.task);
+                eprintln!("[motion] walking policy: {}, \"{}\" starts the walk", path.display(), p.task);
                 Some(w)
             }
             Err(e) => {
-                eprintln!("[运动] 走路的策略用不了：{e}");
+                eprintln!("[motion] cannot use the walking policy: {e}");
                 None
             }
         }
@@ -122,16 +122,16 @@ fn main() {
     let motors: Box<dyn Motors + Send> = if let Some(addr) = a.motors.strip_prefix("sim:") {
         match motors::Sim::open(addr) {
             Ok(m) => Box::new(m),
-            Err(e) => fail(&format!("连不上仿真 {addr}：{e}")),
+            Err(e) => fail(&format!("cannot connect to the simulator {addr}: {e}")),
         }
     } else if let Some(ifname) = a.motors.strip_prefix("can:") {
-        let Some(cfg) = robot.can.clone() else { fail("走 CAN 要在机器人配置里写 [can]") };
+        let Some(cfg) = robot.can.clone() else { fail("CAN needs [can] in the robot configuration") };
         match motors::Can::open(ifname, cfg) {
             Ok(m) => Box::new(m),
-            Err(e) => fail(&format!("打不开 CAN 口 {ifname}：{e}")),
+            Err(e) => fail(&format!("cannot open the CAN interface {ifname}: {e}")),
         }
     } else {
-        fail(&format!("--motors 不认 {}", a.motors))
+        fail(&format!("--motors does not know {}", a.motors))
     };
     // SAFETY: 处理函数只写一个原子量。
     unsafe {
@@ -144,21 +144,21 @@ fn main() {
         outbox: Mutex::new(Outbox { state: State::Ready, events: [None; OUTBOX], stats: rt::Stats::default(), tilt_deg: 0.0, limp: true }),
         ticks: AtomicU64::new(0),
     });
-    eprintln!("[运动] {}：{} 个关节，每秒 {} 拍，电机 {}，等运行时连 {}", robot.name, robot.joints.len(), robot.rate_hz, a.motors, a.listen);
+    eprintln!("[motion] {}: {} joints, {} ticks/s, motors {}, waiting for the runtime on {}", robot.name, robot.joints.len(), robot.rate_hz, a.motors, a.listen);
 
     {
         let shared = shared.clone();
         let robot = robot.clone();
         let listen = a.listen.clone();
-        std::thread::Builder::new().name("身体接口".into()).spawn(move || serve(&listen, &robot, &shared)).unwrap();
+        std::thread::Builder::new().name("body".into()).spawn(move || serve(&listen, &robot, &shared)).unwrap();
     }
     control_loop(&robot, walker, motors, &shared, a.prio, &a.cores);
     QUIT.store(true, Ordering::Relaxed);
-    eprintln!("[运动] 停了");
+    eprintln!("[motion] stopped");
 }
 
 fn fail(msg: &str) -> ! {
-    eprintln!("[运动] {msg}");
+    eprintln!("[motion] {msg}");
     std::process::exit(1);
 }
 
@@ -183,7 +183,7 @@ fn control_loop(robot: &Robot, walker: Option<Walker>, mut motors: Box<dyn Motor
     loop {
         if QUIT.load(Ordering::Relaxed) && quit_at.is_none() {
             quit_at = Some(rt::now_ns());
-            eprintln!("[运动] 要退出了：先去安全姿势「{}」", robot.safe);
+            eprintln!("[motion] exiting: going to the safe pose \"{}\" first", robot.safe);
         }
         if let Some(t) = quit_at {
             if !have_motors || ctl.limp() || rt::now_ns() - t > 5_000_000_000 {
@@ -222,7 +222,7 @@ fn control_loop(robot: &Robot, walker: Option<Walker>, mut motors: Box<dyn Motor
             motors.send(&out[..n]);
             for (slot, i) in events.iter_mut().zip(&inputs[..k]) {
                 *slot = match *i {
-                    Input::Task { id, .. } => Some(Event::Progress { id, progress: Progress::Refused, note: "电机还没回话" }),
+                    Input::Task { id, .. } => Some(Event::Progress { id, progress: Progress::Refused, note: "no reply from the motors yet" }),
                     Input::Halt => Some(Event::Halted),
                     _ => None,
                 };
@@ -287,7 +287,7 @@ impl Listener {
             l.set_nonblocking(true)?;
             Ok(Listener::Tcp(l))
         } else {
-            Err(std::io::Error::other("--listen 写 unix:<路径> 或 tcp:<主机>:<端口>"))
+            Err(std::io::Error::other("write --listen as unix:<path> or tcp:<host>:<port>"))
         }
     }
 
@@ -314,7 +314,7 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
     let l = match Listener::bind(listen) {
         Ok(l) => l,
         Err(e) => {
-            eprintln!("[运动] 开不了 {listen}：{e}");
+            eprintln!("[motion] cannot open {listen}: {e}");
             QUIT.store(true, Ordering::Relaxed);
             return;
         }
@@ -332,7 +332,7 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
         if conn.is_none() {
             match l.accept() {
                 Some(c) => {
-                    eprintln!("[运动] 运行时连上了");
+                    eprintln!("[motion] the runtime connected");
                     conn = Some(c);
                     dec = Decoder::default();
                     let hello = Msg::Hello { proto: qbody::msg::PROTO, name: robot.name.clone(), version: env!("CARGO_PKG_VERSION").into() };
@@ -346,13 +346,13 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
         if let Some(c) = conn.as_mut() {
             match c.read(&mut buf) {
                 Ok(0) => {
-                    eprintln!("[运动] 运行时断开了");
+                    eprintln!("[motion] the runtime disconnected");
                     conn = None;
                 }
                 Ok(k) => got = dec.push(&buf[..k]),
                 Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
                 Err(e) => {
-                    eprintln!("[运动] 运行时的线出错：{e}");
+                    eprintln!("[motion] error on the line to the runtime: {e}");
                     conn = None;
                 }
             }
@@ -366,11 +366,11 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
             match m {
                 Msg::Beat { .. } => {
                     if watch.beat(now) == Some(Change::Came) {
-                        eprintln!("[运动] 有运行时的心跳了");
+                        eprintln!("[motion] heartbeat from the runtime received");
                         push(shared, Input::Back);
                     }
                 }
-                Msg::Hello { name, version, .. } => eprintln!("[运动] 运行时是 {name} {version}"),
+                Msg::Hello { name, version, .. } => eprintln!("[motion] the runtime is {name} {version}"),
                 Msg::Halt => push(shared, Input::Halt),
                 Msg::Task { id, name, args } => match robot.pose(&name) {
                     Some(pose) => push(shared, Input::Task { id, pose }),
@@ -379,7 +379,7 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
                         let f = |k: &str| v[k].as_f64().unwrap_or(0.0) as f32;
                         push(shared, Input::Walk { id, vx: f("vx"), vy: f("vy"), yaw: f("yaw"), secs: f("secs") });
                     }
-                    None => send(&mut conn, &Msg::TaskState { id, progress: Progress::Refused, note: format!("不认「{name}」") }),
+                    None => send(&mut conn, &Msg::TaskState { id, progress: Progress::Refused, note: format!("unknown task \"{name}\"") }),
                 },
                 Msg::Target { joints } => {
                     if joints.len() == robot.joints.len() {
@@ -387,18 +387,18 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
                         q[..joints.len()].copy_from_slice(&joints);
                         push(shared, Input::Target { q });
                     } else if !std::mem::replace(&mut said_bad_target, true) {
-                        eprintln!("[运动] 「目标」有 {} 个关节，这里是 {} 个，不理", joints.len(), robot.joints.len());
+                        eprintln!("[motion] the target has {} joints, this robot has {}, ignored", joints.len(), robot.joints.len());
                     }
                 }
                 Msg::Limits { speed_pct } => {
-                    eprintln!("[运动] 速度上限：{speed_pct}%");
+                    eprintln!("[motion] speed limit: {speed_pct}%");
                     push(shared, Input::Speed { pct: speed_pct });
                 }
                 Msg::Halted | Msg::TaskState { .. } | Msg::Health { .. } | Msg::Log { .. } => {}
             }
         }
         if watch.check(now) == Some(Change::Lost) {
-            eprintln!("[运动] {} 毫秒没有运行时的心跳，去安全姿势「{}」", robot.lost_ms, robot.safe);
+            eprintln!("[motion] no heartbeat from the runtime for {} ms, going to the safe pose \"{}\"", robot.lost_ms, robot.safe);
             push(shared, Input::Lost);
         }
 
@@ -438,7 +438,7 @@ fn serve(listen: &str, robot: &Robot, shared: &Shared) {
             );
             send(&mut conn, &Msg::Health { json: json.clone() });
             if std::env::var_os("QMOTION_HEALTH").is_some() {
-                eprintln!("[运动] 健康 {json}");
+                eprintln!("[motion] health {json}");
             }
         }
     }
@@ -460,14 +460,14 @@ fn push(shared: &Shared, i: Input) {
     }
     match inbox.cmds.iter_mut().find(|c| c.is_none()) {
         Some(slot) => *slot = Some(i),
-        None => eprintln!("[运动] 命令太多，丢了一个"),
+        None => eprintln!("[motion] too many commands, dropped one"),
     }
 }
 
 fn send(conn: &mut Option<Box<dyn Conn>>, m: &Msg) {
     if let Some(c) = conn.as_mut() {
         if c.write_all(&frame::encode(frame::BODY, &m.encode())).is_err() {
-            eprintln!("[运动] 写不出去，断开");
+            eprintln!("[motion] cannot write, disconnecting");
             *conn = None;
         }
     }

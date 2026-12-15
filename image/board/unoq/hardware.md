@@ -127,7 +127,7 @@
   串口上 `/sh` 进 shell（开发盘里的 Toybox、mksh 和 strace，挂在 /tools，ADR 0072），`exit` 回到 QingOS；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
 - 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着 QingOS，路由器断电一分钟再通电，
   串口或 `board-log.sh now net` 里该有「网断了」「重连上了」，屏上「没有网络」出现再消失。
-- 恢复出厂：设置 → 系统「恢复出厂」（点两次），或串口 `/reset 确定`。下次开机 qinit 清状态盘，固件留着（Wi‑Fi 照样起）。
+- 恢复出厂：设置 → 系统「恢复出厂」（点两次），或串口 `/reset yes`。下次开机 qinit 清状态盘，固件留着（Wi‑Fi 照样起）。
 - 断电：启动分区平时只读挂（`mount | grep efi` 看是 ro），要写的那一下才换成可写。上板验法：开机后各个时刻拔电十来次，
   每次都要能起来、Wi‑Fi 自己连上、清单和记住的事还在。
 - 运行时卡死：qinit 看运行时的心跳，60 秒没变杀掉重起，十分钟三次停喂看门狗。上板验法：开发者模式 `/sh` 里 `kill -STOP $(pidof qing)`。
@@ -245,7 +245,7 @@
    板子上那份 install.sh 要是还没有 `--back`，先 `adb push image/board/unoq/install.sh /home/arduino/qing/`。
 5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
-   日志里守门人那一行要有「按了键」（ADR 0023 以前看的是账本的 `confirmed_by`）。
+   日志里守门人那一行要有 `pressed the key`（ADR 0023 以前看的是账本的 `confirmed_by`）。
 7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。
 
 ## 2026-11-02 调试串口

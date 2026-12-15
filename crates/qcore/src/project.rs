@@ -59,7 +59,7 @@ static SAVED: Mutex<Option<(String, u64)>> = Mutex::new(None);
 pub fn set_current(dir: Option<String>) {
     let mut c = CURRENT.lock().unwrap();
     if *c != dir {
-        eprintln!("[project] 当前项目：{}", dir.as_deref().unwrap_or("没有"));
+        eprintln!("[project] current project: {}", dir.as_deref().unwrap_or("none"));
         *c = dir;
     }
 }
@@ -131,7 +131,7 @@ pub fn template_tar(dir: &std::path::Path) -> anyhow::Result<Vec<u8>> {
     use anyhow::Context;
     let mut ar = tar::Builder::new(Vec::new());
     ar.follow_symlinks(false);
-    ar.append_dir_all(".", dir).with_context(|| format!("打不了模板 {}", dir.display()))?;
+    ar.append_dir_all(".", dir).with_context(|| format!("cannot pack the template {}", dir.display()))?;
     Ok(ar.into_inner()?)
 }
 

@@ -2470,3 +2470,20 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 改：`[dev] screen = false` 时，系统页只在口令对了问话的那一会儿有这一行。控制台加 `POST /api/dev/lock`：删开关、重启。
 - 坑：输口令的那一行原来放在控制台的「开发者」页，那一页只在开发者模式开着时有，关着时人找不到。QEMU 的验收直接调接口，没走网页，没查出来。挪到了「设置」页。
 - 验：`image/dev-unlock-test.sh` 全过（第三次开机改成用 `/api/dev/lock` 关）。网页上的位置没在浏览器里看过，等真机。
+
+## 2026-12-15 日志全改成英文（ADR 0085）
+
+- dragon 定：QingOS 的日志都写英文。版本行以前写「擎 0.1.0」，现在写 `QingOS 0.1.0 (日期 提交)`。
+- 改：运行时、qinit、音频、感知、运动、浏览器几个进程和自带的 app。内容照原样：人说的话、能力写的那一句总结。
+  人在界面上也看得到的错误，用新模块 `qcore::said` 写中英两句。控制台和屏按界面的语言取。
+- 顺手：状态盘上的日志不再带颜色控制码（控制台的 Logs 页以前露出 `[2m`、`[0m`），qinit 写之前去掉。断网、重连各打两行一样的，去掉一行。
+- 新加 `scripts/log-lint.py`：查打日志的语句里有没有中文。
+- 坑：`runtime.rs` 靠错误里的字判断连不连得上，屏靠 `Notice` 的中文来源判断是不是升级。改这些字以前，先搜谁在认它。
+- 坑：验收脚本从日志里取口令，原来写 `口令 [0-9]*`。英文日志里先有一句 `the password is on the screen`，取到空的。现在都写六位数字。
+- 验收脚本里有几步早就过时了，这次修了：
+  - `front-test.sh` 只取口令的前四位，本机码也没放在 `.native/`。
+  - `wifi-reconnect-test.sh` 等开机时的「网断了」，11-21 起就不打这一句。
+  - `qdb-test.sh` 的状态盘只放 `wifi.key`。12-13 起这份文件加密，遮口令要靠连上过的网那份清单。
+- 还没过的两步，改动前也不过：`game-test.sh` 的「往下翻」和「替第一款游戏存了一份」。系统页多了电源那一行，`handheld` 也不再预装游戏，脚本没跟上。
+- 验了：cargo test（qinit、qmotion 在容器里跑）、彩排、`desk`、`handheld`、`headless` 和几份产品配置的 QEMU 验收。没上板。`robot-test.sh`、`voice-test.sh`、`powercut-test.sh`、`sim/robot/e2e.sh`、真模型的几个没跑。
+- 等连的日志在 SDK 里（`qfull/src/listen.rs`，qingos-sdk 的分支 `claude/log-english`）。它合并以前，`listen-test.sh`、`call-test.sh`、`front-test.sh` 认不到新的字。

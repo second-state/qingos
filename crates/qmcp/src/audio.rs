@@ -119,7 +119,7 @@ impl AudioProcess {
         if let Some(data) = &cfg.listen_wav {
             match sound_file(&qcore::card::Sound { mime: "audio/wav".into(), data: data.clone() }) {
                 Ok(p) => args.extend(["--listen-sound".into(), p.display().to_string()]),
-                Err(e) => eprintln!("[audio] 开始听的声音用不了：{e}"),
+                Err(e) => eprintln!("[audio] cannot use the listen sound: {e}"),
             }
         }
         // 唤醒词（ADR 0071）：词和写法都是产品配置给的，这里只传过去。
@@ -131,7 +131,7 @@ impl AudioProcess {
             }
         }
         // 通话的帧（docs/adr/0019）：一对 socket，那头在它的 fd 3。
-        let call_fd = crate::call::audio_socket().context("建不了通话的 socket")?;
+        let call_fd = crate::call::audio_socket().context("cannot create the call socket")?;
         args.push("--call-fd".into());
         args.push("3".into());
         let spawned = crate::isolate::spawn(&crate::isolate::Spec {
@@ -147,7 +147,7 @@ impl AudioProcess {
             pass_fd: Some(std::os::fd::AsRawFd::as_raw_fd(&call_fd)),
             confine: None,
         })
-        .with_context(|| format!("起不来音频进程 {}", cfg.command))?;
+        .with_context(|| format!("cannot start the audio process {}", cfg.command))?;
         // 它那边已经有了，这边的这一头关掉。
         drop(call_fd);
         let crate::isolate::Spawned {
@@ -155,8 +155,8 @@ impl AudioProcess {
             pid,
             isolated,
         } = spawned;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let child_status: Arc<tokio::sync::Mutex<Option<Child>>> = Arc::new(tokio::sync::Mutex::new(Some(child)));
         let child_for_reader = child_status.clone();
         let stdin = Arc::new(Mutex::new(stdin));
@@ -175,7 +175,7 @@ impl AudioProcess {
                     match v["event"].as_str() {
                         Some("device") if v["which"] == "mic" => {
                             let open = v["open"].as_bool().unwrap_or(false);
-                            eprintln!("[audio] 麦克风{}", if open { "开了" } else { "没了" });
+                            eprintln!("[audio] microphone {}", if open { "open" } else { "gone" });
                             bus.emit(Event::Mic(open));
                         }
                         Some("heard") => {
@@ -186,7 +186,7 @@ impl AudioProcess {
                         // 认命令词的芯片认出了一个词（ADR 0024）。
                         Some("word") => {
                             if let Some(w) = v["text"].as_str() {
-                                eprintln!("[audio] 命令词：{w}");
+                                eprintln!("[audio] command word: {w}");
                                 bus.emit(Event::Word(w.to_string()));
                             }
                         }
@@ -198,21 +198,21 @@ impl AudioProcess {
                         }
                         // 人插话了：音频进程已经停了在放的、开始听这句。运行时丢掉没念的，和按了说话键一样。
                         Some("barge") => {
-                            eprintln!("[audio] 人插话了");
+                            eprintln!("[audio] the person interrupted");
                             bus.emit(Event::Wake("插话".into()));
                         }
                         // 当麦克风的文件放完了（测试）：验收脚本靠它知道录音放过。
-                        Some("eof") => eprintln!("[audio] 当麦克风的文件放完了"),
+                        Some("eof") => eprintln!("[audio] the file that stands in for the microphone ended"),
                         // 认到唤醒词了：音频进程已经停了在放的、叮过了、在听。和按了说话键一样。
                         Some("wake") => {
-                            eprintln!("[audio] 认到唤醒词「{}」", v["word"].as_str().unwrap_or(""));
+                            eprintln!("[audio] heard the wake word \"{}\"", v["word"].as_str().unwrap_or(""));
                             bus.emit(Event::Wake("唤醒词".into()));
                         }
                         // 一句话的录音：交给运行时去识别。
                         Some("recorded") => {
                             let secs = v["secs"].as_f64().unwrap_or(0.0);
                             let wav = v["wav"].as_str().unwrap_or("").to_string();
-                            eprintln!("[audio] 录了 {secs:.1} 秒：{wav}");
+                            eprintln!("[audio] recorded {secs:.1} s: {wav}");
                             if !wav.is_empty() {
                                 bus.emit(Event::Recorded { wav, secs });
                             }
@@ -222,29 +222,29 @@ impl AudioProcess {
                             let id = v["id"].as_u64().unwrap_or(0);
                             let result = match (v["wav"].as_str(), v["error"].as_str()) {
                                 (Some(w), _) => Ok((w.to_string(), v["secs"].as_f64().unwrap_or(0.0))),
-                                (None, e) => Err(e.unwrap_or("没录上").to_string()),
+                                (None, e) => Err(e.unwrap_or("no recording").to_string()),
                             };
-                            eprintln!("[audio] 给 app 录的第 {id} 段：{result:?}");
+                            eprintln!("[audio] recording {id} for an app: {result:?}");
                             bus.emit(Event::Clip { id, result });
                         }
                         // 通话那头开不了声音：挂掉（docs/adr/0019）。
                         Some("call") => {
                             let id = v["id"].as_u64().unwrap_or(0);
-                            eprintln!("[audio] 第 {id} 通开不了声音：{}", v["error"]);
+                            eprintln!("[audio] cannot open the sound for call {id}: {}", v["error"]);
                             bus.emit(Event::CallStop { id });
                         }
-                        Some("hangup") => eprintln!("[audio] 第 {} 通的声音停了，{:.1} 秒{}", v["id"], v["secs"].as_f64().unwrap_or(0.0), v["heard"].as_str().map(|h| format!("，对方的声音存在 {h}")).unwrap_or_default()),
+                        Some("hangup") => eprintln!("[audio] the sound of call {} stopped after {:.1} s{}", v["id"], v["secs"].as_f64().unwrap_or(0.0), v["heard"].as_str().map(|h| format!(", the sound of the other side is in {h}")).unwrap_or_default()),
                         Some("sleep") => {
                             // 麦克风这次多响：没听到人说话时分得清是没信号（全是 0）还是太小（没到门限）。
                             if let (Some(p), Some(l), Some(t)) = (v["peak"].as_f64(), v["loudest"].as_f64(), v["threshold"].as_f64()) {
-                                eprintln!("[audio] 这次听完：最大的样本 {p:.4}，最响的一帧 {l:.4}，门限 {t:.4}");
+                                eprintln!("[audio] done listening: peak sample {p:.4}, loudest frame {l:.4}, threshold {t:.4}");
                             }
                             bus.emit(Event::Sleep)
                         }
-                        Some("mixer") => eprintln!("[audio] 声卡 {} 的混音器：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
+                        Some("mixer") => eprintln!("[audio] mixer of sound card {}: {}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default()),
                         // 录音卡的混音器设上了：插上时内核可能把音量留在最小，看得出到底设没设上。
-                        Some("capture_mixer") => eprintln!("[audio] 声卡 {} 的录音混音器设好了：{}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("；")).unwrap_or_default()),
-                        Some("tuned") => eprintln!("[audio] 麦克风调了：增益 {} dB，门限 {:.4}，断句 {} 秒，录音混音器 {}", v["gain_db"], v["threshold"].as_f64().unwrap_or(0.0), v["silence_secs"], v["capture_mixer"]),
+                        Some("capture_mixer") => eprintln!("[audio] capture mixer of sound card {} set: {}", v["card"], v["controls"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default()),
+                        Some("tuned") => eprintln!("[audio] microphone adjusted: gain {} dB, threshold {:.4}, end of speech {} s, capture mixer {}", v["gain_db"], v["threshold"].as_f64().unwrap_or(0.0), v["silence_secs"], v["capture_mixer"]),
                         // 放着话时多响：给画布 app 的嘴（ADR 0058）。
                         Some("level") => qcore::canvas::set_level(v["v"].as_f64().unwrap_or(0.0) as f32),
                         // 在听时麦克风多响：屏上的声波。
@@ -252,12 +252,12 @@ impl AudioProcess {
                         Some("said") => bus.emit(Event::Said),
                         Some("error") => eprintln!("[audio] {}", v["what"]),
                         Some("played") => eprintln!(
-                            "[audio] 放完 {:.1} 秒，用了 {} 毫秒（多出来的是等下一段）",
+                            "[audio] played {:.1} s in {} ms (the extra time is the wait for the next part)",
                             v["secs"].as_f64().unwrap_or(0.0),
                             v["took_ms"]
                         ),
                         Some("ready") => eprintln!(
-                            "[audio] 就绪：麦克风 {}，音箱 {}",
+                            "[audio] ready: microphone {}, speaker {}",
                             v["mic"].as_str().unwrap_or("?"),
                             v["speaker"].as_str().unwrap_or("?")
                         ),
@@ -270,12 +270,12 @@ impl AudioProcess {
                     Ok(Ok(st)) => {
                         use std::os::unix::process::ExitStatusExt;
                         match (st.code(), st.signal()) {
-                            (Some(c), _) => eprintln!("[audio] 音频进程退出了（退出码 {c}）"),
-                            (None, Some(sig)) => eprintln!("[audio] 音频进程退出了（信号 {sig}{}）", match sig { 4 => "，非法指令：CPU 不支持它编译时假定的指令集", 11 => "，段错误", 9 => "，被杀（内存超了？）", 6 => "，abort", _ => "" }),
-                            _ => eprintln!("[audio] 音频进程退出了"),
+                            (Some(c), _) => eprintln!("[audio] the audio process exited (exit code {c})"),
+                            (None, Some(sig)) => eprintln!("[audio] the audio process exited (signal {sig}{})", match sig { 4 => ", illegal instruction: the CPU does not have the instruction set it was compiled for", 11 => ", segmentation fault", 9 => ", killed (out of memory?)", 6 => ", abort", _ => "" }),
+                            _ => eprintln!("[audio] the audio process exited"),
                         }
                     }
-                    _ => eprintln!("[audio] 音频进程退出了"),
+                    _ => eprintln!("[audio] the audio process exited"),
                 }
             });
         }
@@ -304,7 +304,7 @@ impl AudioProcess {
                                 cmd
                             }
                             Err(e) => {
-                                eprintln!("[audio] 合成的声音放不了：{e}");
+                                eprintln!("[audio] cannot play the synthesized speech: {e}");
                                 continue;
                             }
                         },
@@ -318,14 +318,14 @@ impl AudioProcess {
                                 json!({ "cmd": "listen_sound", "wav": p })
                             }
                             Err(e) => {
-                                eprintln!("[audio] 开始听的声音用不了：{e}");
+                                eprintln!("[audio] cannot use the listen sound: {e}");
                                 continue;
                             }
                         },
                         Ok(Event::Sound(s)) => {
                             match sound_file(&s) {
                                 Ok(p) => pending = Some(p),
-                                Err(e) => eprintln!("[audio] 卡带的声音放不了：{e}"),
+                                Err(e) => eprintln!("[audio] cannot play the sound of the card: {e}"),
                             }
                             continue;
                         }
@@ -386,11 +386,11 @@ impl AudioProcess {
 /// 卡带的声音写成文件，给音频进程读。它是另一个用户，所以文件谁都能读；放在临时目录，下一句来时删。
 fn sound_file(s: &qcore::card::Sound) -> Result<std::path::PathBuf> {
     if s.mime != "audio/wav" {
-        anyhow::bail!("只认 audio/wav，这是 {}", s.mime);
+        anyhow::bail!("only audio/wav is accepted, this is {}", s.mime);
     }
-    let bytes = qcore::card::base64_decode(&s.data).ok_or_else(|| anyhow!("声音数据不是 base64"))?;
+    let bytes = qcore::card::base64_decode(&s.data).ok_or_else(|| anyhow!("the sound data is not base64"))?;
     if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
-        anyhow::bail!("不是 WAV");
+        anyhow::bail!("not a WAV file");
     }
     static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);

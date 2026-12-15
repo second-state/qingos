@@ -3,6 +3,7 @@
 //! 包没签名，所以只在开发者模式下登记（dragon 12-04 定），装包走开发机推送的那条路（ADR 0034）。
 //! 没登录或者令牌不认时开始登录：屏上一张卡写着码和网址，后台照间隔问，登录好了再来一张卡。
 
+use qcore::said::both;
 use crate::workspace::{rel, Workspace, KEEP};
 use anyhow::Result;
 use async_trait::async_trait;
@@ -55,15 +56,15 @@ impl Build {
             let said = loop {
                 tokio::time::sleep(Duration::from_secs(mine.interval)).await;
                 if t0.elapsed() > LOGIN_FOR {
-                    break "登录的码过期了。再编一次会给新的码".to_string();
+                    break both("the sign-in code expired. Build again to get a new one", "登录的码过期了。再编一次会给新的码");
                 }
                 match build::login_poll(&cfg, &mine.device_code).await {
                     Ok(Poll::Pending) => continue,
                     Ok(Poll::Done { token, login }) => match build::save_token(&cfg, &token) {
-                        Ok(()) => break if login.is_empty() { "登录好了，可以编了".to_string() } else { format!("{login} 登录好了，可以编了") },
-                        Err(e) => break format!("登录好了，令牌存不下：{e:#}"),
+                        Ok(()) => break if login.is_empty() { both("signed in", "登录好了，可以编了") } else { both(format!("{login} signed in"), format!("{login} 登录好了，可以编了")) },
+                        Err(e) => break both(format!("signed in, but cannot save the token: {e:#}"), format!("登录好了，令牌存不下：{}", qcore::said::zh(&e))),
                     },
-                    Err(e) => break format!("登录没成：{e:#}"),
+                    Err(e) => break both(format!("sign-in failed: {e:#}"), format!("登录没成：{}", qcore::said::zh(&e))),
                 }
             };
             eprintln!("[build] {said}");
@@ -71,7 +72,7 @@ impl Build {
             if slot.as_ref().is_some_and(|(l, _)| l.device_code == mine.device_code) {
                 *slot = None;
             }
-            bus.emit(Event::Card(qcore::card::Card::text(said.clone(), said)));
+            bus.emit(Event::Card(qcore::card::Card::text(said.zh(), said.zh())));
         });
         Ok(l)
     }
@@ -138,7 +139,7 @@ impl Build {
         self.progress(path, Step::Building);
         let r = self.send(path, token).await;
         if let Err(e) = &r {
-            self.progress(path, Step::Failed(format!("{e:#}")));
+            self.progress(path, Step::Failed(qcore::said::zh(e)));
         }
         r
     }
@@ -151,12 +152,12 @@ impl Build {
                 let r = (self.install)(pkg).await?;
                 let name = r["name"].as_str().unwrap_or("?").to_string();
                 let state = r["state"].as_str().unwrap_or("?").to_string();
-                eprintln!("[build] {path}（源码 {size} 字节）编好了：{name} {state}");
+                eprintln!("[build] {path} ({size} bytes of source) built: {name} {state}");
                 let done = matches!(state.as_str(), "installed" | "updated");
                 if done {
                     // 玩着改要从前台的 app 找回目录（ADR 0063 第 7 条）。
                     if let Err(e) = qcore::project::Map::default().record(path, &name) {
-                        eprintln!("[build] 记不下 {name} 和 {path} 的对应：{e:#}");
+                        eprintln!("[build] cannot record that {name} comes from {path}: {e:#}");
                     }
                     self.progress(path, Step::Installed(name.clone()));
                 } else {
@@ -170,7 +171,7 @@ impl Build {
                 Ok(Outcome::silent(json!({ "ok": done, "app": name, "state": state, "next": next }), format!("编了 {path}：{state}"), Effect::Reversible))
             }
             Built::Failed(log) => {
-                eprintln!("[build] {path} 没编过");
+                eprintln!("[build] {path} did not compile");
                 let log = clip(&log, KEEP);
                 self.progress(path, Step::Failed(log.clone()));
                 Ok(Outcome::silent(json!({ "ok": false, "log": log }), format!("编 {path} 没编过"), Effect::None))

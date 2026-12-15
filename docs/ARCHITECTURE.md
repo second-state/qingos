@@ -152,11 +152,11 @@ shell 只在开发者模式下有，只走串口（ADR 0010）。
 一行的样子：
 
 ```
-[guard] order.place · 点了麻辣烫，35 分钟到 · permanent · agent:qing 替 user:dragon · user:dragon 按了键 · qing@2026.11.04#8b680ed0 · main:claude-haiku-4-5
+[guard] order.place · 点了麻辣烫，35 分钟到 · permanent · agent:qing for user:dragon · user:dragon pressed the key · qing@2026.11.04#8b680ed0 · main:claude-haiku-4-5
 ```
 
 依次是：哪个能力、一句话、留了什么痕迹（`effect`）、谁做的、替谁、谁按的键、agent 包、模型。
-没按键就没有「按了键」那段。没问模型就没有模型那段。参数和结果不写，里面可能有私事。一句话里的链接换成「<链接>」。
+没按键就没有 `pressed the key` 那段。没问模型就没有模型那段。参数和结果不写，里面可能有私事。一句话里的链接换成 `<link>`。日志写英文，能力写的那一句照原样（ADR 0085）。
 
 `effect` 有三种：`none`（只是查了一下）、`reversible`（改了，能改回去）、`permanent`（改了，改不回去）。
 

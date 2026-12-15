@@ -98,7 +98,7 @@ CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 console_check() {
   {
     local code
-    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+    code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
     echo "code=$code"
     curl -s -o /dev/null -w "nocode=%{http_code}\n" "$CON/api/state"
     curl -s -H "X-Qing-Code: $code" "$CON/api/state"; echo
@@ -183,24 +183,24 @@ feed2() {
   printf '清单上有什么\n';  sleep 2
   # 按天的日志：第一次开机的话重启以后还在，控制台读得到。
   local code
-  code=$(grep -ao '口令 [0-9]\{6\}' "$LOG2" | head -1 | cut -d' ' -f2)
+  code=$(grep -ao 'password [0-9]\{6\}' "$LOG2" | head -1 | cut -d' ' -f2)
   { curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?days=1"; echo
     curl -s -m 5 -H "X-Qing-Code: $code" "$CON/api/syslog?day=$(date -u +%F)" | head -c 200000; } > "$DAY_LOG" 2>&1
   printf '/sh\n';      sleep 1
-  printf '/reset 确定\n'; sleep 6   # 恢复出厂：写标记、重启（QEMU 退出），第三次开机时清
+  printf '/reset yes\n'; sleep 6   # 恢复出厂：写标记、重启（QEMU 退出），第三次开机时清
 }
 DAY_LOG=$OUT/smoke-daylog.txt; : > "$DAY_LOG"
 # 行缓冲：feed2 要在跑的当中从 $LOG2 里读口令。
 feed2 | timeout "${TIMEOUT:-180}" image/run.sh 2>&1 | stdbuf -oL sed 's/\x1b\[[0-9;]*m//g' | stdbuf -oL tr -d '\r' > "$LOG2"
 
 # 第三次开机：恢复出厂清过了，清单是空的，数据盘还在。最后从控制台要重启（不走串口）：运行时得自己退出来，
-# qinit 说「运行时说重启」（2026-10-21 板子上屏、控制台的重启卡在读串口的线程上，没生效）。
+# qinit 说「the runtime asks to restart」（2026-10-21 板子上屏、控制台的重启卡在读串口的线程上，没生效）。
 LOG3=$OUT/boot3.log
 feed3() {
   sleep "${BOOT_WAIT:-25}"
   printf '清单上有什么\n';  sleep 2
   local code
-  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+  code=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG3" | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   curl -s -m 5 -H "X-Qing-Code: $code" -X POST "$CON/api/reboot" >/dev/null; sleep 8
 }
 # 行缓冲：feed3 要在跑的当中从 $LOG3 里读口令。
@@ -225,11 +225,11 @@ expect_re() {
 
 echo "== 开机"
 expect "[init] qinit · PID 1"
-expect "秒亮灯"
-expect "秒没喂就重启"           # 看门狗喂上了（停喂会不会真重启看 image/watchdog-test.sh）
-if [ -f "$OUT/qing-data.squashfs" ]; then expect "数据盘 /var/qing/qing-data.squashfs（/dev/loop0）挂到 /usr/share/qing"; fi
+expect "light on after"
+expect "without a feed"           # 看门狗喂上了（停喂会不会真重启看 image/watchdog-test.sh）
+if [ -f "$OUT/qing-data.squashfs" ]; then expect "data disk /var/qing/qing-data.squashfs (/dev/loop0) mounted on /usr/share/qing"; fi
 echo "== 网络（纯 Rust：DHCP、DNS、HTTP）"
-expect "联网：eth0 10.0.2.15/24 网关 10.0.2.2 DNS 10.0.2.3"
+expect "online: eth0 10.0.2.15/24 gateway 10.0.2.2 DNS 10.0.2.3"
 expect "github.com → "
 expect "$TOKEN"
 if [ -n "${SMOKE_TLS:-}" ]; then
@@ -244,10 +244,10 @@ expect "/qing/audio"            # cgroup
 echo "== 家庭时光屏连设计稿一起装上了（清单里的设计稿、图少一个，app 就起不来）"
 expect "[family] tick 1"
 echo "== 桥：MCU 在第二个串口上"
-if [ "$OUT" = image/out ]; then expect "桥：/dev/ttyS1，115200 波特"; else expect "桥：/dev/hvc0，115200 波特"; fi
-expect "MCU 在线 v1，8 颗灯，3 个键"
-expect "静音开关 开"
-expect "有人走近"
+if [ "$OUT" = image/out ]; then expect "[bridge] /dev/ttyS1, 115200 baud"; else expect "[bridge] /dev/hvc0, 115200 baud"; fi
+expect "MCU online v1, 8 LEDs, 3 buttons"
+expect "mute switch on"
+expect "a person came near"
 if grep -q "等到了 ring=needsyou" "$MCU_LOG" && grep -q "按了 A" "$MCU_LOG"; then
   echo "  ok   MCU 看到了灯环状态、按了键"
 else
@@ -266,14 +266,14 @@ else
   echo "  FAIL 宿主机没收到消息"; fail=1
 fi
 echo "== 控制台（宿主机 curl 进虚拟机的 80）"
-expect "控制台：http://10.0.2.15/"
+expect "[console] http://10.0.2.15/"
 expect_con() {
   if grep -qF -- "$1" "$CON_LOG"; then echo "  ok   $1"; else echo "  FAIL $1"; fail=1; fi
 }
 expect_con "nocode=401"
 expect_con '"device":"qing"'
 expect_con '"name":"light"'
-expect_con '[guard] light.set · 灯 → 50% · reversible · agent:qing 替 user:'
+expect_con '[guard] light.set · 灯 → 50% · reversible · agent:qing for user:'
 expect_con '"key":"QING_MESSAGE_URL","kind":"secret","label":"消息发到哪","set":true,"value":null'
 expect_con '{"ok":true,"restart":true}'
 expect_con '"error":"没有这个设置项"'
@@ -285,7 +285,7 @@ expect_con '"key":"QING_MESSAGE_TO","kind":"text","label":"默认发给谁","set
 if [ "$OUT" != image/out ] && [ "${ARCH:-}" != armv7 ]; then expect_con '{"place":null}'; else expect_con '"label":"北京"'; fi
 expect_con '{"label":"杭州 · 浙江 · 中国","ok":true}'
 expect_con '"error":"要地名和经纬度"'
-expect "在控制台设了家在哪：杭州 · 浙江 · 中国"
+expect "set the home place in the console: 杭州 · 浙江 · 中国"
 expect_con '"capability":"flight.*"'
 expect_con '"principal":"agent:qing"'
 expect_con ' · qing@'
@@ -295,7 +295,7 @@ expect "清单加了牛奶"
 echo "== 触摸：屏上点 A 算人在场（virtio-tablet → evdev）"
 # 触摸是 event0 还是 event1 看内核先认到键盘还是触摸：7.3 起 x86 上也是键盘在前（armv7 的 virt 一直是）。
 # 小屏自己找有绝对坐标的那个设备，哪个编号都行。
-expect_re "触摸 /dev/input/event[01]"
+expect_re "touch /dev/input/event[01]"
 expect "要用你的航空账户查里程，允许吗"
 expect "查了航空里程：23450"
 echo "== 真模型的路：anthropic 后端，key 从控制台进状态盘，请求打到宿主机上假的 Claude"
@@ -309,12 +309,12 @@ fi
 echo "== 日志从控制台也看得到（板子上没串口就靠它）"
 expect_con "[init] qinit · PID 1"
 expect_con '"kernel":"<'            # 内核日志能读到（环满了之后开头那行会被顶掉）
-expect_con "== 运行时 =="
-expect_con "== 远程处理器 =="
-expect_con "== 等着的驱动（devices_deferred） =="
+expect_con "== runtime =="
+expect_con "== remote processors =="
+expect_con "== deferred drivers (devices_deferred) =="
 expect_con "qaudio"                  # 进程表里有音频进程
 echo "== 小屏（virtio-gpu，qui 画到 DRM 上）"
-expect "小屏："
+expect_re '\[screen\] .*, 1280×800'
 if grep -q "lit=[1-9][0-9]\{3,\}" "$CON_LOG"; then
   echo "  ok   截图上有字（$(grep -o 'screen=[^ ]* lit=[0-9]*' "$CON_LOG")）"
 else
@@ -322,13 +322,13 @@ else
 fi
 echo "== 四件事（两次确认都是 MCU 按的键）"
 expect "灯 → 30%"
-expect "闪"
+expect "blink"
 expect "允许吗？按确认键是这一次"
 expect "最早一班C A 一三零二"
 expect "确认吗？按确认键"
 expect "这个得按键才算"
 expect "下单了，咖啡"
-expect "按了键 · qing@"
+expect "pressed the key · qing@"
 echo "== 回顾：「最近做过」从全文记录里读（docs/adr/0023）"
 expect "最近做了："
 expect "点了咖啡，35 分钟到；"
@@ -357,12 +357,12 @@ sys.exit(0 if secs >= 2.0 else 1)
 PY
 then echo "  ok   系统的话有声音"; else echo "  FAIL 系统的话没有声音"; fail=1; fi
 echo "== 关机"
-expect "运行时说关机"
+expect "the runtime asks to power off"
 expect "Power down"
 if [ -n "${QING_ESP:-}" ]; then
 echo "== 启动分区：这次启动算成功 + 升级写进另一个槽"
-expect "启动分区 /dev/vdc 挂到 /boot/efi"
-expect "这次启动算成功了：qing-a+2-1.conf → qing-a.conf"
+expect "boot partition /dev/vdc mounted on /boot/efi"
+expect "this start is good: qing-a+2-1.conf → qing-a.conf"
 expect_con "清单的签名不对"
 [ -n "$DEV" ] || expect_con "包是 0.0.1，不比这台的"
 expect_con "升级写好了：2 个文件进了槽 b"
@@ -379,56 +379,56 @@ expect_con "升级写好了：2 个文件进了槽 b"
 fi
 if [ -n "$DEV" ]; then
 echo "== 开发者模式：串口上的 shell"
-expect "开发者模式开着"
-expect "开发盘 /var/qing/qing-dev.squashfs"
-expect "进 shell（/tools/bin/sh）"
+expect "developer mode is on"
+expect "developer disk /var/qing/qing-dev.squashfs"
+expect "shell (/tools/bin/sh)"
 expect "qing-shell-42"
 expect "strace -- version"
 expect "transcripts-2-ok"
-expect "回到擎"
-if grep -qF "shell 要开发者模式" "$LOG2" && grep -qF "串口上的 shell 关了" "$LOG"; then
+expect "back in QingOS"
+if grep -qF "the shell needs developer mode" "$LOG2" && grep -qF "closed the shell on the serial port" "$LOG"; then
   echo "  ok   第二次开机不是开发者模式，/sh 进不去；日志里记着上次进出 shell"
 else
   echo "  FAIL 第二次开机 /sh 的回答或者日志不对（看 $LOG、$LOG2）"; fail=1
 fi
 fi
 echo "== 状态盘：重启之后数据还在"
-expect "状态盘 /dev/vdb 挂到 /var/qing"
-if grep -qF "清单上一样：牛奶" "$LOG2" && grep -qF "状态盘 /dev/vdb" "$LOG2"; then
+expect "state disk /dev/vdb mounted on /var/qing"
+if grep -qF "清单上一样：牛奶" "$LOG2" && grep -qF "state disk /dev/vdb" "$LOG2"; then
   echo "  ok   第二次开机清单里还有第一次加的牛奶"
 else
   echo "  FAIL 第二次开机清单没了（看 $LOG2）"; fail=1
 fi
 
 echo "== 恢复出厂：第三次开机清掉了人的数据，数据盘还在"
-if grep -qF "恢复出厂：现在重启" "$LOG2" && grep -q "恢复出厂：清掉了.*qing.db" "$LOG3" \
-   && grep -qF "清单是空的" "$LOG3" && grep -qF "数据盘 /var/qing/qing-data.squashfs" "$LOG3"; then
+if grep -qF "factory reset: restarting now" "$LOG2" && grep -q "factory reset: removed .*qing.db" "$LOG3" \
+   && grep -qF "清单是空的" "$LOG3" && grep -qF "data disk /var/qing/qing-data.squashfs" "$LOG3"; then
   echo "  ok   清单空了，数据盘照样挂上"
 else
   echo "  FAIL 恢复出厂不对（看 $LOG2、$LOG3）"; fail=1
 fi
 echo "== 按天的日志：重启以后还在，恢复出厂清掉"
 TODAY=$(date -u +%F)
-if grep -qx "$TODAY" "$DAY_LOG" && grep -q "状态盘 /dev/vdb 挂到" "$DAY_LOG"; then
+if grep -qx "$TODAY" "$DAY_LOG" && grep -q "state disk /dev/vdb mounted on" "$DAY_LOG"; then
   echo "  ok   第二次开机控制台读得到 $TODAY 的日志，有第一次开机"
 else
   echo "  FAIL 第二次开机没读到按天的日志（看 $DAY_LOG）"; fail=1
 fi
 # 守门人放行的那几行（docs/adr/0023）也在按天的日志里：第一次开机点的咖啡，重启以后查得到谁按的键。
-if grep -q "\[guard\] order.place · 点了咖啡.* 按了键" "$DAY_LOG"; then
+if grep -q "\[guard\] order.place · 点了咖啡.* pressed the key" "$DAY_LOG"; then
   echo "  ok   按天的日志里有第一次开机守门人放行的咖啡，写着谁按的键"
 else
   echo "  FAIL 按天的日志里没有守门人放行咖啡那一行（看 $DAY_LOG）"; fail=1
 fi
 # 恢复出厂删了日志目录：第三次开机关机前写的只有它自己。
-n=$(debugfs -R "cat /log/$TODAY.log" "$QING_STATE" 2>/dev/null | grep -c "状态盘 /dev/vdb 挂到")
+n=$(debugfs -R "cat /log/$TODAY.log" "$QING_STATE" 2>/dev/null | grep -c "state disk /dev/vdb mounted on")
 if [ "$n" = 1 ]; then
   echo "  ok   恢复出厂以后日志里只有第三次开机"
 else
   echo "  FAIL 恢复出厂以后日志里有 $n 次开机（要 1 次）"; fail=1
 fi
 echo "== 控制台要重启：运行时自己退出来"
-if grep -qF "运行时说重启" "$LOG3"; then
+if grep -qF "the runtime asks to restart" "$LOG3"; then
   echo "  ok   qinit 收到了重启"
 else
   echo "  FAIL 控制台要了重启，运行时没退出（看 $LOG3）"; fail=1

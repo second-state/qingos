@@ -132,7 +132,7 @@ impl Capability for Log {
             "boot" => {
                 let runtime = pick(&read_lossy("/run/qing.log").unwrap_or_default());
                 let kernel = pick(&debug::dmesg());
-                format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")
+                format!("== runtime ==\n{runtime}\n\n== kernel ==\n{kernel}\n")
             }
             "prev" => pick(&read_lossy(debug::PREV_BOOT_LOG).map_err(|e| anyhow!("没有上次开机的日志：{e}"))?),
             "days" => debug::log_days().join("\n"),

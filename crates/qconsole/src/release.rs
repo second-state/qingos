@@ -4,7 +4,8 @@
 //! 收之前查：签名、`format`、产品、机型、通道一样，`published` 不比上次收下的旧。版本比自己新才装。
 //! 出发布的人用 `qing ota release`、`qing ota promote`（qdevice）写它。
 
-use anyhow::{bail, Context, Result};
+use qcore::said::{both, Explain};
+use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -116,27 +117,27 @@ pub fn manifest_url(base: &str, machine: &str, channel: &str) -> String {
 
 /// 验签名、读、查是不是给这台设备的。`seen` 是上次收下的 `published`。版本新不新另外比（[`newer`]）。
 pub fn check(bytes: &[u8], sig_b64: &str, keys: &[Vec<u8>], me: &Ident, seen: Option<&str>) -> Result<Manifest> {
-    crate::ota::verify(bytes, sig_b64, keys).context("发布清单的签名不对，不收")?;
-    let v: serde_json::Value = serde_json::from_slice(bytes).context("发布清单不是 JSON")?;
+    crate::ota::verify(bytes, sig_b64, keys).said(|| both("the signature of the release manifest is wrong, refused", "发布清单的签名不对，不收"))?;
+    let v: serde_json::Value = serde_json::from_slice(bytes).said(|| both("the release manifest is not JSON", "发布清单不是 JSON"))?;
     if v["format"].as_u64() != Some(FORMAT as u64) {
-        bail!("发布清单的格式是 {}，这台设备只认 {FORMAT}：先重写卡升级", v["format"]);
+        bail!(both(format!("the release manifest has format {}, this device knows only {FORMAT}: write the card again to update", v["format"]), format!("发布清单的格式是 {}，这台设备只认 {FORMAT}：先重写卡升级", v["format"])));
     }
-    let m: Manifest = serde_json::from_value(v).context("发布清单少了字段")?;
+    let m: Manifest = serde_json::from_value(v).said(|| both("the release manifest does not have all fields", "发布清单少了字段"))?;
     if m.product != me.product || m.machine != me.machine {
-        bail!("这份发布是给 {} 的 {} 的，这台是 {} 的 {}", m.product, m.machine, me.product, me.machine);
+        bail!(both(format!("this release is for {} {}, this device is {} {}", m.product, m.machine, me.product, me.machine), format!("这份发布是给 {} 的 {} 的，这台是 {} 的 {}", m.product, m.machine, me.product, me.machine)));
     }
     if m.channel != me.channel {
-        bail!("这份发布在通道 {}，这台在 {}", m.channel, me.channel);
+        bail!(both(format!("this release is in channel {}, this device is in {}", m.channel, me.channel), format!("这份发布在通道 {}，这台在 {}", m.channel, me.channel)));
     }
     if !valid_time(&m.published) {
-        bail!("发布时间的写法不对：{}（要 2026-11-21T10:00:00Z 这样）", m.published);
+        bail!(both(format!("bad release time: {} (must be like 2026-11-21T10:00:00Z)", m.published), format!("发布时间的写法不对：{}（要 2026-11-21T10:00:00Z 这样）", m.published)));
     }
     if let Some(seen) = seen.filter(|s| valid_time(s)) {
         if m.published.as_str() < seen {
-            bail!("这份发布清单（{}）比上次收下的（{seen}）旧，不收", m.published);
+            bail!(both(format!("this release manifest ({}) is older than the last accepted one ({seen}), refused", m.published), format!("这份发布清单（{}）比上次收下的（{seen}）旧，不收", m.published)));
         }
     }
-    parse_version(&m.version).with_context(|| format!("版本号不对：{}", m.version))?;
+    parse_version(&m.version).said(|| both(format!("bad version number: {}", m.version), format!("版本号不对：{}", m.version)))?;
     Ok(m)
 }
 
@@ -251,7 +252,7 @@ fn write_seen(published: &str) {
 pub async fn fetch(base: &str, me: &Ident) -> Result<Manifest> {
     let url = manifest_url(base, &me.machine, &me.channel);
     let bytes = crate::ota::get_bytes(&url).await?;
-    let sig = crate::ota::get_bytes(&format!("{url}.sig")).await.context("发布清单没有签名，不收")?;
+    let sig = crate::ota::get_bytes(&format!("{url}.sig")).await.said(|| both("the release manifest has no signature, refused", "发布清单没有签名，不收"))?;
     let keys = crate::ota::load_keys(Path::new(crate::ota::KEYS_DIR));
     let m = check(&bytes, &String::from_utf8_lossy(&sig), &keys, me, read_seen().as_deref())?;
     write_seen(&m.published);
@@ -268,11 +269,11 @@ pub async fn prove_new_slot(u: qcore::config::UpdateCfg, store: std::sync::Arc<q
         return;
     }
     let Some(me) = Ident::current(&u, &store, qcore::dev_mode()) else { return };
-    println!("新装的槽 {slot}：取到发布清单才算升级成功");
+    println!("[ota] new slot {slot}: the update counts as good after it gets the release manifest");
     loop {
         match fetch(&u.url, &me).await {
-            Ok(m) => return println!("新装的槽 {slot} 取到了发布清单（最新 {}）", m.version),
-            Err(e) => println!("新装的槽 {slot} 还没取到发布清单：{e:#}"),
+            Ok(m) => return println!("[ota] new slot {slot} got the release manifest (latest {})", m.version),
+            Err(e) => println!("[ota] new slot {slot} does not have the release manifest yet: {e:#}"),
         }
         tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     }
@@ -291,12 +292,12 @@ pub async fn install(base: &str, m: &Manifest, bus: &qcore::Bus) -> Result<Strin
             size: Some(f.size),
         })
         .collect();
-    crate::ota::progress(bus, format!("装 {} {}", m.product, m.version));
+    crate::ota::progress(bus, format!("installing {} {}", m.product, m.version), format!("装 {} {}", m.product, m.version));
     let done = crate::ota::install(wants, bus).await?;
     // 新槽起来以后要取到清单才算成功（ADR 0069）。记不下就照旧：跑满 20 秒算成功，不挡这次升级。
     let new_slot = crate::ota::other_slot(&crate::ota::current_slot());
     if let Err(e) = qbootenv::probation::start(Path::new(qbootenv::probation::FILE), &new_slot) {
-        println!("记不下“新装的槽要取到清单”：{e}");
+        println!("[ota] cannot record that the new slot must get the manifest: {e}");
     }
     Ok(format!("{} {}：{done}", m.product, m.version))
 }
@@ -348,12 +349,12 @@ mod tests {
     fn manifests_for_someone_else_are_refused() {
         let base = serde_json::to_value(sample()).unwrap();
         for (k, v, why) in [
-            ("product", r#""family""#, "给 family 的"),
-            ("machine", r#""desk""#, "的 desk"),
-            ("channel", r#""stable""#, "通道 stable"),
-            ("format", "2", "格式是 2"),
-            ("published", r#""2026-11-21 10:00""#, "写法不对"),
-            ("version", r#""1.1""#, "版本号不对"),
+            ("product", r#""family""#, "for family"),
+            ("machine", r#""desk""#, "vibeplay desk"),
+            ("channel", r#""stable""#, "channel stable"),
+            ("format", "2", "format 2"),
+            ("published", r#""2026-11-21 10:00""#, "bad release time"),
+            ("version", r#""1.1""#, "bad version number"),
         ] {
             let mut m = base.clone();
             m[k] = serde_json::from_str(v).unwrap();
@@ -367,7 +368,7 @@ mod tests {
     fn replayed_old_manifest_and_bad_signature_are_refused() {
         let (b, s, k) = signed(&serde_json::to_value(sample()).unwrap());
         let e = check(&b, &s, &k, &me(), Some("2026-11-22T00:00:00Z")).unwrap_err().to_string();
-        assert!(e.contains("比上次收下的"), "{e}");
+        assert!(e.contains("older than the last accepted"), "{e}");
         let mut changed = b.clone();
         *changed.iter_mut().find(|c| **c == b'1').unwrap() = b'2';
         assert!(check(&changed, &s, &k, &me(), None).is_err());

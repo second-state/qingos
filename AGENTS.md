@@ -16,6 +16,7 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
 - **任何 key、链接不进仓库、不进日志**：模型 key 只在 `QING_MODEL_KEY` 或 `/var/qing/model.key`；推送地址、日历私密链接、语音网关地址只在环境变量、`.env`（已 gitignore）、控制台设置里。
   提交前 `git diff` 看一眼。升级包的签名私钥在 dragon 的 Mac 上（`~/.config/qing/ota-signing.key`）。
 - **"app" 这个名字保留**，文档和代码里都用小写 app。"能力"指 app 提供的一个动作，不指 app 本身。
+- **日志写英文**（ADR 0085）：内容（人说的话、能力的一句总结）照原样。人在界面上也看得到的错误用 `qcore::said::both` 写中英两句。`python3 scripts/log-lint.py` 必须干净。
 - **运行时不认任何 app 的词**（灯、外卖、航班……只能出现在 apps/ 里）：`python3 scripts/boundary-lint.py` 必须干净。
 - 提交信息用中文，说"为什么"；每个 commit 末尾带 `Co-Authored-By` 和 `Claude-Session` 两行（新会话换成自己的）。
 - 做之前不问，做完说结果；只有不可逆、两边都说得通的决定才停下来问。
@@ -23,7 +24,7 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
 ## 每次改完要过的
 
 ```sh
-cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/language-lint.py
+cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/log-lint.py && python3 scripts/language-lint.py
 ./demo-day.sh                 # 七场景彩排，假模型假外网，约两分钟；Mac 上也能跑
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。

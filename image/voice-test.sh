@@ -50,8 +50,8 @@ send "/a"
 step "听到：按键" 60
 step "[audio] 录了" 120
 # 测试录音里有两句话。
-deadline=$((SECONDS + 120 * SLOW)); until [ "$(grep -c '\[audio\] 录了' "$LOG")" -ge 2 ] || [ $SECONDS -ge $deadline ]; do sleep 2; done
-[ "$(grep -c '\[audio\] 录了' "$LOG")" -ge 2 ] && echo "  ok   两句话都录下来了 ($SECONDS s)" || { echo "  FAIL 第二句没录到"; fail=1; }
+deadline=$((SECONDS + 120 * SLOW)); until [ "$(grep -c '\[audio\] recorded' "$LOG")" -ge 2 ] || [ $SECONDS -ge $deadline ]; do sleep 2; done
+[ "$(grep -c '\[audio\] recorded' "$LOG")" -ge 2 ] && echo "  ok   两句话都录下来了 ($SECONDS s)" || { echo "  FAIL 第二句没录到"; fail=1; }
 send "/quit"
 step "Power down" 60
 [ "$fail" = 0 ] && echo "== 全部通过" || echo "== 有失败，看 $LOG"

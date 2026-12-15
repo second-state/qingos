@@ -63,7 +63,7 @@ impl Spotter {
     /// 载入模型，记下要认的词。词里有模型不认的 token 就报错。
     pub fn load(dir: &Path, words: &[Word]) -> Result<Spotter> {
         if words.is_empty() {
-            bail!("没有要认的词");
+            bail!("no word to recognize");
         }
         let tokens: HashMap<String, i64> = std::fs::read_to_string(dir.join("tokens.txt"))
             .context("tokens.txt")?
@@ -73,16 +73,16 @@ impl Spotter {
                 Some((it.next()?.to_string(), it.next()?.parse().ok()?))
             })
             .collect();
-        let unk = *tokens.get("<unk>").ok_or_else(|| anyhow!("tokens.txt 里没有 <unk>"))?;
+        let unk = *tokens.get("<unk>").ok_or_else(|| anyhow!("tokens.txt has no <unk>"))?;
         let mut list = Vec::new();
         for w in words {
             let ids = w
                 .tokens
                 .split_whitespace()
-                .map(|t| tokens.get(t).copied().ok_or_else(|| anyhow!("「{}」里的 token `{t}` 模型不认", w.name)))
+                .map(|t| tokens.get(t).copied().ok_or_else(|| anyhow!("\"{}\" has the token `{t}`, which the model does not know", w.name)))
                 .collect::<Result<Vec<i64>>>()?;
             if ids.is_empty() {
-                bail!("「{}」没有 token", w.name);
+                bail!("\"{}\" has no tokens", w.name);
             }
             list.push((ids, w.name.clone(), BOOST, w.threshold));
         }
@@ -90,16 +90,16 @@ impl Spotter {
         let (dec, dmeta) = load(&dir.join("decoder.onnx"), &[("y", vec![1, 2])])?;
         let (joi, jmeta) = load(&dir.join("joiner.onnx"), &[])?;
         let num = |m: &HashMap<String, String>, k: &str| -> Result<usize> {
-            m.get(k).and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("模型的元数据里没有 {k}"))
+            m.get(k).and_then(|v| v.parse().ok()).ok_or_else(|| anyhow!("the model metadata has no {k}"))
         };
         if num(&dmeta, "context_size")? != 2 {
-            bail!("decoder 的 context_size 不是 2");
+            bail!("the context_size of the decoder is not 2");
         }
         let zero: TVec<TValue> = enc.model().input_outlets()?[1..]
             .iter()
             .map(|o| {
                 let f = enc.model().outlet_fact(*o)?;
-                let shape: Vec<usize> = f.shape.as_concrete().ok_or_else(|| anyhow!("encoder 的状态形状不定"))?.to_vec();
+                let shape: Vec<usize> = f.shape.as_concrete().ok_or_else(|| anyhow!("the encoder state shape is not fixed"))?.to_vec();
                 Ok(Tensor::zero_dt(f.datum_type, &shape)?.into_tvalue())
             })
             .collect::<Result<_>>()?;
@@ -170,7 +170,7 @@ impl Spotter {
     }
 
     fn best(&self) -> &graph::Hyp {
-        self.hyps.iter().max_by(|a, b| a.lp.total_cmp(&b.lp)).expect("至少一条")
+        self.hyps.iter().max_by(|a, b| a.lp.total_cmp(&b.lp)).expect("at least one")
     }
 
     /// encoder 的一帧：每条假设过 decoder 和 joiner，取全体最好的 4 个接着走。
@@ -247,18 +247,18 @@ fn load(path: &Path, fixed: &[(&str, Vec<usize>)]) -> Result<(Plan, HashMap<Stri
     let mut onnx = tract_onnx::onnx();
     onnx.ignore_value_info = true;
     let bytes = std::fs::read(path).with_context(|| path.display().to_string())?;
-    let mut proto = onnx.proto_model_for_read(&mut &bytes[..]).map_err(|e| anyhow!("{}：{e:?}", path.display()))?;
+    let mut proto = onnx.proto_model_for_read(&mut &bytes[..]).map_err(|e| anyhow!("{}: {e:?}", path.display()))?;
     drop(bytes);
     let meta = proto.metadata_props.iter().map(|p| (p.key.clone(), p.value.clone())).collect();
     if let Some(g) = proto.graph.as_mut() {
         fix_range(g)?;
     }
-    let mut m = onnx.model_for_proto_model(&proto).map_err(|e| anyhow!("{}：{e:?}", path.display()))?;
+    let mut m = onnx.model_for_proto_model(&proto).map_err(|e| anyhow!("{}: {e:?}", path.display()))?;
     drop(proto);
     for i in 0..m.inputs.len() {
         let name = m.node(m.inputs[i].node).name.clone();
         let f = m.input_fact(i)?.clone();
-        let dt = f.datum_type.concretize().ok_or_else(|| anyhow!("{name} 的类型不定"))?;
+        let dt = f.datum_type.concretize().ok_or_else(|| anyhow!("the type of {name} is not fixed"))?;
         let shape: Vec<usize> = match fixed.iter().find(|(n, _)| *n == name) {
             Some((_, s)) => s.clone(),
             None => f.shape.dims().map(|d| d.concretize().and_then(|d| d.to_i64().ok()).map_or(1, |v| v as usize)).collect(),
@@ -296,7 +296,7 @@ fn fix_range(g: &mut pb::GraphProto) -> Result<usize> {
             continue;
         };
         if scalar(step) != Some(-1) {
-            bail!("Range 的步长不是 -1：{}", n.name);
+            bail!("the step of Range is not -1: {}", n.name);
         }
         let p = format!("/qing_range{k}");
         k += 1;

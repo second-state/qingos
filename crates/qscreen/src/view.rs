@@ -553,7 +553,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 v.text_step = n;
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(pages::SETTING_TEXT_STEP, &n.to_string()) {
-                        eprintln!("[screen] 存字号：{e:#}");
+                        eprintln!("[screen] cannot save the text size: {e:#}");
                     }
                 }
             }
@@ -566,7 +566,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                 *cur = n;
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(key, &n.to_string()) {
-                        eprintln!("[screen] 存字和版面：{e:#}");
+                        eprintln!("[screen] cannot save the text and the layout: {e:#}");
                     }
                 }
             }
@@ -609,7 +609,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Rotate(n) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(crate::SETTING_ROTATE, &n.to_string()) {
-                    eprintln!("[screen] 存转向：{e:#}");
+                    eprintln!("[screen] cannot save the rotation: {e:#}");
                 }
             }
             v.rotate_saved = (n != v.rotate).then_some(n);
@@ -617,7 +617,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Appearance(a) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(crate::SETTING_APPEARANCE, a.name()) {
-                    eprintln!("[screen] 存外观：{e:#}");
+                    eprintln!("[screen] cannot save the appearance: {e:#}");
                 }
             }
             v.appearance = a;
@@ -627,7 +627,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             // 存进设置，马上换：屏上的字、app 的名字、整屏 app 问到的语言。不用重启。
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(qcore::config::SETTING_LANGUAGE, code) {
-                    eprintln!("[screen] 存语言：{e:#}");
+                    eprintln!("[screen] cannot save the language: {e:#}");
                 }
             }
             v.lang = code.to_string();
@@ -675,7 +675,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.factory_ask = false;
             match (v.factory)() {
                 Ok(_) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("回不了出厂系统：{e:#}"), format!("Could not go to the factory system: {e:#}")),
+                Err(e) => v.note = pick(format!("回不了出厂系统：{}", qcore::said::zh(&e)), format!("Could not go to the factory system: {e:#}")),
             }
         }
         Act::Reset(false) => v.reset_ask = false,
@@ -684,7 +684,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.reset_ask = false;
             match (v.reset)() {
                 Ok(()) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("恢复出厂没成：{e:#}"), format!("Factory reset failed: {e:#}")),
+                Err(e) => v.note = pick(format!("恢复出厂没成：{}", qcore::said::zh(&e)), format!("Factory reset failed: {e:#}")),
             }
         }
         Act::Dev(false) => v.dev_ask = false,
@@ -695,7 +695,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.dev_ask = false;
             match (v.dev_set)(!v.dev) {
                 Ok(()) => bus.emit(Event::Reboot),
-                Err(e) => v.note = pick(format!("改不了开发者模式：{e:#}"), format!("Could not change developer mode: {e:#}")),
+                Err(e) => v.note = pick(format!("改不了开发者模式：{}", qcore::said::zh(&e)), format!("Could not change developer mode: {e:#}")),
             }
         }
         Act::Console(on) => match (v.console_set)(on) {
@@ -707,17 +707,17 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     }
                 }
             }
-            Err(e) => v.note = pick(format!("控制台没开成：{e:#}"), format!("Could not change the console: {e:#}")),
+            Err(e) => v.note = pick(format!("控制台没开成：{}", qcore::said::zh(&e)), format!("Could not change the console: {e:#}")),
         },
         Act::AutoUpdate(on) => {
             if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_UPDATE_AUTO, on)) {
-                eprintln!("[screen] 存自动升级：{e:#}");
+                eprintln!("[screen] cannot save the automatic update setting: {e:#}");
             }
             v.auto_update = on;
         }
         Act::AutoMarket(on) => {
             if let Some(Err(e)) = store.map(|s| s.set_switch(qcore::config::SETTING_MARKET_AUTO, on)) {
-                eprintln!("[screen] 存 app 自动更新：{e:#}");
+                eprintln!("[screen] cannot save the automatic app update setting: {e:#}");
             }
             v.auto_market = on;
         }
@@ -729,7 +729,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     None => s.set_setting(qcore::layout::SETTING, ""),
                 };
                 if let Err(e) = res {
-                    eprintln!("[screen] 存版面：{e:#}");
+                    eprintln!("[screen] cannot save the layout: {e:#}");
                 }
             }
             v.layout = r.and_then(|r| r.resolve(&qcore::apps::AppDirs::default()));
@@ -755,23 +755,23 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::Revoke(id) => {
             if let Some(s) = store {
                 if let Err(e) = s.revoke(id, "screen:touch") {
-                    eprintln!("[screen] 收回权限：{e:#}");
+                    eprintln!("[screen] cannot remove the permission: {e:#}");
                 }
             }
         }
         Act::LanProbe(name, off) => {
             if let Some(s) = store {
                 if let Err(e) = s.set_setting(&qcore::apps::probe_setting_key(&name), if off { "off" } else { "on" }) {
-                    eprintln!("[screen] 存探本网段的开关：{e:#}");
+                    eprintln!("[screen] cannot save the network probe switch: {e:#}");
                 }
             }
             qcore::apps::set_probe_off(&name, off);
-            eprintln!("[probe] {name} {}", if off { "人关掉了探本网段" } else { "人打开了探本网段" });
+            eprintln!("[probe] {name} {}", if off { "the person turned off the local network probe" } else { "the person turned on the local network probe" });
         }
         Act::Forget(id) => {
             if let Some(s) = store {
                 if let Err(e) = s.forget_id(id) {
-                    eprintln!("[screen] 忘记：{e:#}");
+                    eprintln!("[screen] cannot forget: {e:#}");
                 }
             }
         }
@@ -904,7 +904,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                     v.entry = None;
                     v.note = pick(format!("后端 {name} 存好了"), format!("Backend {name} saved"));
                 }
-                Some(Err(err)) => v.note = format!("{err:#}"),
+                Some(Err(err)) => v.note = qcore::said::pick(&err, en::en()),
                 None => v.note = tr("没有模型服务").into(),
             }
         }
@@ -921,7 +921,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         Act::BackendDelete(name) => {
             v.note = match v.model.as_ref().map(|m| m.remove_backend(&name)) {
                 Some(Ok(())) => pick(format!("后端 {name} 删了"), format!("Backend {name} deleted")),
-                Some(Err(err)) => format!("{err:#}"),
+                Some(Err(err)) => qcore::said::pick(&err, en::en()),
                 None => tr("没有模型服务").into(),
             };
         }
@@ -940,7 +940,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if v.full.as_ref().is_some_and(|f| f.0 == name) && v.last_full.as_deref() != Some(name.as_str()) {
                 if let Some(s) = store {
                     if let Err(e) = s.set_setting(SETTING_LAST_FULL, &name) {
-                        eprintln!("[screen] 存不了上次开的 app：{e:#}");
+                        eprintln!("[screen] cannot save the last open app: {e:#}");
                     }
                 }
                 v.last_full = Some(name);
@@ -992,7 +992,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             if let Some((app, ..)) = v.calling.take() {
                 v.full_menu = false;
                 v.focus = None;
-                eprintln!("[call] 人去看 {app}");
+                eprintln!("[call] the person opened {app}");
                 open_full(v, &app);
             }
         }
@@ -1025,11 +1025,11 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             });
             v.menu_note = match saved {
                 Ok(()) => {
-                    eprintln!("[screen] 存档 {}", path.display());
+                    eprintln!("[screen] saved {}", path.display());
                     pick(format!("存在格子 {n} 里了"), format!("Saved to slot {n}"))
                 }
                 Err(e) => {
-                    eprintln!("[screen] 存不了档 {}：{e:#}", path.display());
+                    eprintln!("[screen] cannot save {}: {e:#}", path.display());
                     tr("没存上").into()
                 }
             };
@@ -1041,20 +1041,20 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             let loaded = if go { std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) } else { Ok(()) };
             // 哪个都用掉这一份：只问一次。
             if let Err(e) = std::fs::remove_file(&path) {
-                eprintln!("[screen] 删不了 {}：{e}", path.display());
+                eprintln!("[screen] cannot delete {}: {e}", path.display());
             }
             (v.resume_ask, v.focus) = (false, None);
             match loaded {
                 Ok(()) => {
                     if go {
-                        eprintln!("[screen] 接着玩 {}", path.display());
+                        eprintln!("[screen] resumed {}", path.display());
                     }
                     (v.full_menu, v.menu_note) = (false, String::new());
                 }
                 // 读不了（多半是 app 换了版本）：菜单层上说一声，按 A 从头开始。
                 Err(e) => {
-                    eprintln!("[screen] 接不上 {}：{e:#}", path.display());
-                    v.menu_note = pick(format!("接不上，从头开始：{e}"), format!("Could not resume. Starting over: {e}"));
+                    eprintln!("[screen] cannot resume {}: {e:#}", path.display());
+                    v.menu_note = pick(format!("接不上，从头开始：{}", qcore::said::zh_top(&e)), format!("Could not resume. Starting over: {e}"));
                 }
             }
         }
@@ -1064,12 +1064,12 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             match std::fs::read(&path).map_err(anyhow::Error::from).and_then(|b| app.load(&b)) {
                 // 读好了直接接着玩。
                 Ok(()) => {
-                    eprintln!("[screen] 读档 {}", path.display());
+                    eprintln!("[screen] loaded {}", path.display());
                     (v.slots, v.focus, v.full_menu, v.menu_note) = (None, None, false, String::new());
                 }
                 Err(e) => {
-                    eprintln!("[screen] 读不了档 {}：{e:#}", path.display());
-                    v.menu_note = format!("{e}");
+                    eprintln!("[screen] cannot load {}: {e:#}", path.display());
+                    v.menu_note = pick(qcore::said::zh_top(&e), e.to_string());
                     (v.slots, v.focus) = (None, None);
                 }
             }
@@ -1096,8 +1096,8 @@ fn auto_save(v: &View) {
     }
     let path = auto_path(v, &name);
     match app.save().and_then(|b| Ok(qcore::write_atomic(&path, &b, None)?)) {
-        Ok(()) => eprintln!("[screen] 关机前存档 {}", path.display()),
-        Err(e) => eprintln!("[screen] 关机前存不了档 {}：{e:#}", path.display()),
+        Ok(()) => eprintln!("[screen] saved before power off {}", path.display()),
+        Err(e) => eprintln!("[screen] cannot save before power off {}: {e:#}", path.display()),
     }
 }
 
@@ -1115,13 +1115,13 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
         return;
     }
     let why = if power.is_some_and(|p| !p.charging && p.percent <= BATTERY_OFF_AT) {
-        "电量低到关机线"
+        "battery at the power-off level"
     } else if v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
-        "盖子合久了"
+        "lid closed for a long time"
     } else {
         return;
     };
-    eprintln!("[screen] {why}，存档后关机");
+    eprintln!("[screen] {why}, saving and powering off");
     auto_save(v);
     v.sys = Sys::Off { reboot: false };
     bus.emit(Event::Quit);
@@ -1130,15 +1130,15 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
 /// 卸一个 app。`saves` 是真的就连它的存档一起删。
 fn uninstall(v: &mut View, name: &str, saves: bool) {
     if let Err(e) = (v.uninstall)(name) {
-        eprintln!("[screen] 卸 {name}：{e:#}");
+        eprintln!("[screen] remove {name}: {e:#}");
         return;
     }
     v.market.records.remove(name);
     if saves {
         let dir = v.saves_dir.join(name);
         match std::fs::remove_dir_all(&dir) {
-            Ok(()) => eprintln!("[screen] 删了存档 {}", dir.display()),
-            Err(e) => eprintln!("[screen] 删不了存档 {}：{e}", dir.display()),
+            Ok(()) => eprintln!("[screen] deleted the saves {}", dir.display()),
+            Err(e) => eprintln!("[screen] cannot delete the saves {}: {e}", dir.display()),
         }
     }
 }
@@ -1482,7 +1482,7 @@ pub(crate) fn always_tick(v: &mut View) {
         v.full_menu = false;
         v.resume_ask = false;
         v.focus = None;
-        eprintln!("[screen] 进常开 app {name}");
+        eprintln!("[screen] opened the always-on app {name}");
     }
 }
 
@@ -1497,7 +1497,7 @@ pub(crate) const CALL_GRACE: std::time::Duration = std::time::Duration::from_mil
 /// 后台的 app 叫人（ADR 0042）：停下前台的游戏，叠一层。合着盖不叫：运行时已经挡了，这里再挡一次。
 pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
     if v.lid_closed {
-        eprintln!("[call] {app} 叫人，盖子合着，不叫");
+        eprintln!("[call] {app} calls the person, the lid is closed, not shown");
         return;
     }
     let front = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "家".into());
@@ -1505,7 +1505,7 @@ pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
         // 它自己就在前台：人看得见它，不用叠。
         return;
     }
-    eprintln!("[call] {app} 停下了 {front}");
+    eprintln!("[call] {app} paused {front}");
     v.calling = Some((app.to_string(), text.to_string(), text_zh.to_string(), Instant::now()));
     // 有震动马达的掌机震两下：人没看着屏也知道（没有马达什么也不做）。
     #[cfg(not(test))]
@@ -2745,10 +2745,10 @@ impl Themes {
             if k == "appearance" {
                 match Appearance::parse(v) {
                     Some(a) => appearance = a,
-                    None => notes.push(format!("appearance = {v} 不认识（light / dark / auto），用 light")),
+                    None => notes.push(format!("appearance = {v} is unknown (light / dark / auto), using light")),
                 }
             } else if !k.starts_with("dark.") && !light.put(k, v) {
-                notes.push(format!("{k} = {v} 不认识，不换"));
+                notes.push(format!("{k} = {v} is unknown, not changed"));
             }
         }
         notes.extend(light.check(min_size));
@@ -2757,7 +2757,7 @@ impl Themes {
         for (k, v) in pairs {
             if let Some(k) = k.strip_prefix("dark.") {
                 if !dark.put(k, v) {
-                    notes.push(format!("dark.{k} = {v} 不认识，不换"));
+                    notes.push(format!("dark.{k} = {v} is unknown, not changed"));
                 }
             }
         }
@@ -2832,7 +2832,7 @@ pub(crate) fn set_lid(v: &mut View, closed: bool) {
     v.lid_closed = closed;
     v.lid_at = closed.then(Instant::now);
     v.touched = Instant::now();
-    eprintln!("[screen] 盖子{}", if closed { "合上了" } else { "打开了" });
+    eprintln!("[screen] lid {}", if closed { "closed" } else { "opened" });
 }
 
 /// 亮度一下调多少（百分比），也是最暗能调到多少。
@@ -4770,7 +4770,7 @@ pub(crate) fn power_tick(v: &mut View) {
 /// 电脑上装来一个 app：问装不装。开机、升级、关机的时候不问（那时候算没人按）。
 pub(crate) fn install_ask_open(v: &mut View, title: String, note: String, update: bool) {
     if matches!(v.sys, Sys::None | Sys::PowerAsk { .. } | Sys::InstallAsk { .. }) {
-        eprintln!("[screen] 屏上问装不装：{title}（{}{note}）", if update { "更新。" } else { "" });
+        eprintln!("[screen] asking on the screen to install: {title} ({}{note})", if update { "update. " } else { "" });
         v.sys = Sys::InstallAsk { title, note, update, until: Instant::now() + INSTALL_ASK_FOR };
         v.focus = None;
     } else {
@@ -4783,7 +4783,7 @@ pub(crate) fn dev_ask_open(v: &mut View) {
     if v.dev {
         return;
     }
-    eprintln!("[screen] 开发者口令对了，问开不开开发者模式");
+    eprintln!("[screen] the developer password is correct, asking to turn on developer mode");
     v.tab = Tab::Settings;
     v.page = Page::System;
     // 这一行在系统页最后：翻到底（画的时候按行数截）。

@@ -10,7 +10,7 @@ const RTF_GATEWAY: u16 = 0x0002;
 /// /sys/class/net 里第一块有线网卡（不是 lo，不是无线的）。
 pub fn first_interface() -> Result<String> {
     let mut names: Vec<String> = std::fs::read_dir("/sys/class/net")
-        .context("没有 /sys/class/net")?
+        .context("no /sys/class/net")?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
         .filter(|n| n != "lo")
@@ -23,7 +23,7 @@ pub fn first_interface() -> Result<String> {
     names
         .into_iter()
         .next()
-        .ok_or_else(|| anyhow!("没有有线网卡"))
+        .ok_or_else(|| anyhow!("no wired network card"))
 }
 
 /// 网卡的 MAC。
@@ -34,15 +34,15 @@ pub fn hwaddr(ifname: &str) -> Result<[u8; 6]> {
         .split(':')
         .map(|h| u8::from_str_radix(h, 16))
         .collect::<Result<_, _>>()
-        .context("MAC 格式不对")?;
-    bytes.try_into().map_err(|_| anyhow!("MAC 长度不对"))
+        .context("bad MAC format")?;
+    bytes.try_into().map_err(|_| anyhow!("bad MAC length"))
 }
 
 fn control_socket() -> Result<OwnedFd> {
     // SAFETY: 标准的 socket(2)。
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };
     if fd < 0 {
-        bail!("开不了控制 socket：{}", std::io::Error::last_os_error());
+        bail!("cannot open the control socket: {}", std::io::Error::last_os_error());
     }
     // SAFETY: fd 刚由 socket(2) 返回，归我们所有。
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -50,7 +50,7 @@ fn control_socket() -> Result<OwnedFd> {
 
 fn ifreq(ifname: &str) -> Result<libc::ifreq> {
     if ifname.len() >= libc::IFNAMSIZ {
-        bail!("网卡名太长：{ifname}");
+        bail!("the network card name is too long: {ifname}");
     }
     // SAFETY: ifreq 是普通的 C 结构体，全零是合法值。
     let mut req: libc::ifreq = unsafe { std::mem::zeroed() };
@@ -75,7 +75,7 @@ fn ioctl(fd: &OwnedFd, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -
     // SAFETY: arg 指向的结构体和 req 对应的 ioctl 是配套的，由调用处保证。
     let r = unsafe { libc::ioctl(fd.as_raw_fd(), req as _, arg) };
     if r < 0 {
-        bail!("{what}：{}", std::io::Error::last_os_error());
+        bail!("{what}: {}", std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -84,12 +84,12 @@ fn ioctl(fd: &OwnedFd, req: libc::c_ulong, arg: *mut libc::c_void, what: &str) -
 pub fn down(ifname: &str) -> Result<()> {
     let fd = control_socket()?;
     let mut req = ifreq(ifname)?;
-    ioctl(&fd, libc::SIOCGIFFLAGS, &mut req as *mut _ as *mut _, "读网卡状态")?;
+    ioctl(&fd, libc::SIOCGIFFLAGS, &mut req as *mut _ as *mut _, "read the network card state")?;
     // SAFETY: 刚用 SIOCGIFFLAGS 填过，ifru_flags 是有效的。
     unsafe {
         req.ifr_ifru.ifru_flags &= !((libc::IFF_UP | libc::IFF_RUNNING) as libc::c_short);
     }
-    ioctl(&fd, libc::SIOCSIFFLAGS, &mut req as *mut _ as *mut _, "放下网卡")
+    ioctl(&fd, libc::SIOCSIFFLAGS, &mut req as *mut _ as *mut _, "bring the network card down")
 }
 
 /// 把网卡拉起来（IFF_UP）。
@@ -100,7 +100,7 @@ pub fn up(ifname: &str) -> Result<()> {
         &fd,
         libc::SIOCGIFFLAGS,
         &mut req as *mut _ as *mut _,
-        "读网卡状态",
+        "read the network card state",
     )?;
     // SAFETY: 刚用 SIOCGIFFLAGS 填过，ifru_flags 是有效的。
     unsafe {
@@ -110,7 +110,7 @@ pub fn up(ifname: &str) -> Result<()> {
         &fd,
         libc::SIOCSIFFLAGS,
         &mut req as *mut _ as *mut _,
-        "拉起网卡",
+        "bring the network card up",
     )
 }
 
@@ -123,7 +123,7 @@ pub fn set_addr(ifname: &str, ip: Ipv4Addr, mask: Ipv4Addr) -> Result<()> {
         &fd,
         libc::SIOCSIFADDR,
         &mut req as *mut _ as *mut _,
-        "配地址",
+        "set the address",
     )?;
     let mut req = ifreq(ifname)?;
     req.ifr_ifru.ifru_addr = sockaddr_in(mask);
@@ -131,7 +131,7 @@ pub fn set_addr(ifname: &str, ip: Ipv4Addr, mask: Ipv4Addr) -> Result<()> {
         &fd,
         libc::SIOCSIFNETMASK,
         &mut req as *mut _ as *mut _,
-        "配掩码",
+        "set the netmask",
     )
 }
 
@@ -148,7 +148,7 @@ pub fn add_default_route(gateway: Ipv4Addr) -> Result<()> {
         &fd,
         libc::SIOCADDRT,
         &mut rt as *mut _ as *mut _,
-        "加默认路由",
+        "add the default route",
     ) {
         Err(e) if e.to_string().contains("File exists") => Ok(()),
         r => r,

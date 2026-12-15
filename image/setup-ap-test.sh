@@ -48,11 +48,11 @@ post() {  # 手机在配网页上交一个 Wi‑Fi（第二个参数是控制台
   http POST 192.168.4.1 /api/setup 192.168.4.1 "{\"ssid\":\"qing-test\",\"psk\":\"$1\",\"code\":\"${2:-}\"}"
 }
 
-check "开机开了配网热点" wait_for "热点「Qing」开了" 1 180
+check "开机开了配网热点" wait_for "access point \"Qing\" is on" 1 180
 # 手机：连热点。
 sh_do "printf 'network={\n ssid=\"Qing\"\n psk=\"qing1234\"\n key_mgmt=WPA-PSK\n proto=RSN\n pairwise=CCMP\n}\n' > /tmp/w.conf" \
       "/usr/share/qing/test/wpa_supplicant -B -i wlan2 -c /tmp/w.conf"
-check "手机连上热点（擎当热点那头握手）" wait_for "连上来了，钥匙装好了" 1 60
+check "手机连上热点（擎当热点那头握手）" wait_for "connected, keys installed" 1 60
 sh_do "ip addr add 192.168.4.100/24 dev wlan2" \
       "host captive.apple.com 192.168.4.1"
 http GET 192.168.4.1 /api/setup 192.168.4.1
@@ -67,18 +67,18 @@ sh_do "echo 1 > /proc/sys/net/ipv4/conf/all/accept_local; echo 1 > /proc/sys/net
       "touch /tmp/leases; dhcpd -f /tmp/dhcpd.conf &"
 post wrong-password-1
 check "错口令：交上去了" wait_for '"ok":true' 1 10
-check "错口令：擎连不上" wait_for "\[ap\] 连不上 qing-test" 1 120
-check "错口令：热点再开" wait_for "热点「Qing」开了" 2 60
-check "手机自己连回来" wait_for "连上来了，钥匙装好了" 2 60
+check "错口令：擎连不上" wait_for "\[ap\] cannot connect to qing-test" 1 120
+check "错口令：热点再开" wait_for "access point \"Qing\" is on" 2 60
+check "手机自己连回来" wait_for "connected, keys installed" 2 60
 post qing-test-12345678 12
-check "控制台口令只有两位：不收" wait_for "控制台口令要 4 到 8 位数字" 1 10
+check "控制台口令只有两位：不收" wait_for "the console password must be 4 to 8 digits" 1 10
 post qing-test-12345678 4821
 check "对的口令：交上去了" wait_for '"ok":true' 2 10
-check "热点关了" wait_for "\[ap\] 热点关了" 2 20
-check "擎连上 qing-test、拿到地址" wait_for "联网：wlan0 192.168.77" 1 90
+check "热点关了" wait_for "\[ap\] the access point is off" 2 20
+check "擎连上 qing-test、拿到地址" wait_for "online: wlan0 192.168.77" 1 90
 http POST 127.0.0.1 /api/login 127.0.0.1 '{"code":"4821"}'
 check "控制台认配网页上设的口令" wait_for '"ok":true' 3 10
-check "开机把旧的明文口令加密了" wait_for "wifi-known.json 加密好了" 1 1
+check "开机把旧的明文口令加密了" wait_for "encrypted .*wifi-known.json" 1 1
 printf '/quit\n' >&3; sleep 2
 exec 3>&-
 for _ in $(seq 60); do kill -0 $Q 2>/dev/null || break; sleep 1; done
@@ -87,5 +87,5 @@ check "状态盘上的 wifi.key 是密文" sealed wifi.key
 check "状态盘上的 wifi-known.json 是密文" sealed wifi-known.json
 n=$(grep -a -c -e qing-test-12345678 -e old-net-password-77 -e old-key-password-88 "$STATE")
 check "状态盘的镜像里找不到口令（${n} 处）" test "$n" = 0
-clean | grep -aE "\[ap\]|\[wifi\]|联网|udhcpc: lease" | head -30
+clean | grep -aE "\[ap\]|\[wifi\]|online|udhcpc: lease" | head -30
 if [ -z "$fail" ]; then echo "== 配网热点走通了"; else echo "== 有一项没过，看 $LOG"; exit 1; fi

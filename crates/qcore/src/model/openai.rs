@@ -1,5 +1,6 @@
 //! OpenAI 兼容后端：OpenAI、DeepSeek、Qwen、本地 Ollama / vLLM 都走这一个。
 
+use crate::said::{both, Explain};
 use super::{Message, Model, ModelReply};
 use crate::config::ModelCfg;
 use crate::types::{ToolCall, ToolSpec};
@@ -56,9 +57,9 @@ impl Model for OpenAiModel {
                 { "type": "text", "text": question },
             ] }],
         });
-        let resp = self.client.post(format!("{}/chat/completions", self.base_url)).bearer_auth(&self.api_key).json(&body).send().await.context("连不上看图后端")?;
+        let resp = self.client.post(format!("{}/chat/completions", self.base_url)).bearer_auth(&self.api_key).json(&body).send().await.said(|| both("cannot connect to the vision backend", "连不上看图后端"))?;
         let resp: Value = super::read_json(resp).await?;
-        reply_of(&resp).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).context("看图后端没回字")
+        reply_of(&resp).text.map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).said(|| both("the vision backend returned no text", "看图后端没回字"))
     }
 
     /// `/audio/speech`：要 WAV。音色没配就不带，后端用它自己的默认。收到一块交一块。
@@ -74,16 +75,16 @@ impl Model for OpenAiModel {
             .json(&body)
             .send()
             .await
-            .context("连不上合成后端")?;
+            .said(|| both("cannot connect to the speech synthesis backend", "连不上合成后端"))?;
         let status = resp.status();
         if !status.is_success() {
             let bytes = resp.bytes().await.unwrap_or_default();
-            anyhow::bail!("合成后端回 {status}：{}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)]));
+            anyhow::bail!(both(format!("the speech synthesis backend replied {status}: {}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)])), format!("合成后端回 {status}：{}", String::from_utf8_lossy(&bytes[..bytes.len().min(300)]))));
         }
         let mut first = true;
-        while let Some(chunk) = resp.chunk().await.context("合成后端的回复读不完")? {
+        while let Some(chunk) = resp.chunk().await.said(|| both("the reply of the speech synthesis backend is incomplete", "合成后端的回复读不完"))? {
             if first && !chunk.starts_with(b"RIFF") {
-                anyhow::bail!("合成后端回的不是 WAV");
+                anyhow::bail!(both("the speech synthesis backend did not return WAV", "合成后端回的不是 WAV"));
             }
             first = false;
             out(&chunk);
@@ -103,7 +104,7 @@ impl Model for OpenAiModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?;
+            .said(|| both("cannot connect to the model", "连不上模型"))?;
         let mut acc = Stream::default();
         let whole = super::read_sse(resp, |ev| {
             acc.feed(&ev, on_text);
@@ -137,7 +138,7 @@ impl Model for OpenAiModel {
             .json(&body)
             .send()
             .await
-            .context("连不上模型")?;
+            .said(|| both("cannot connect to the model", "连不上模型"))?;
         Ok(reply_of(&super::read_json(resp).await?))
     }
 }
@@ -169,7 +170,7 @@ impl OpenAiModel {
 
     /// `/audio/transcriptions`：multipart 表单，一个 file、一个 model、一个 language（空着不带）。reqwest 没开 multipart，自己拼。
     async fn transcribe_wav(&self, wav: &std::path::Path, language: &str) -> Result<String> {
-        let audio = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
+        let audio = std::fs::read(wav).with_context(|| format!("cannot read the recording {}", wav.display()))?;
         let boundary = format!("qing{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
         let mut body = Vec::with_capacity(audio.len() + 512);
         body.extend_from_slice(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\n{}\r\n", self.model).as_bytes());
@@ -187,9 +188,9 @@ impl OpenAiModel {
             .body(body)
             .send()
             .await
-            .context("连不上识别后端")?;
+            .said(|| both("cannot connect to the speech recognition backend", "连不上识别后端"))?;
         let resp: Value = super::read_json(resp).await?;
-        resp["text"].as_str().map(|t| t.trim().to_string()).context("识别后端没回 text")
+        resp["text"].as_str().map(|t| t.trim().to_string()).said(|| both("the speech recognition backend returned no text", "识别后端没回 text"))
     }
 }
 

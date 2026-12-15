@@ -71,22 +71,22 @@ impl Keys {
     /// `create`：随机密钥没有时生成一个（加密时）。解密时不生成。
     fn key(&self, src: Source, purpose: &str, create: bool) -> Result<LessSafeKey> {
         let ikm = match src {
-            Source::Chip => self.chip.clone().ok_or_else(|| anyhow!("读不到芯片编号"))?,
+            Source::Chip => self.chip.clone().ok_or_else(|| anyhow!("cannot read the chip ID"))?,
             Source::Disk => match std::fs::read(&self.disk) {
                 Ok(k) if k.len() == 32 => k,
-                Ok(_) => bail!("{} 不是 32 字节", self.disk.display()),
+                Ok(_) => bail!("{} is not 32 bytes", self.disk.display()),
                 Err(_) if create => {
                     let mut k = [0u8; 32];
-                    SystemRandom::new().fill(&mut k).map_err(|_| anyhow!("取不到随机数"))?;
-                    crate::write_atomic(&self.disk, &k, Some(0o600)).with_context(|| format!("写不了 {}", self.disk.display()))?;
+                    SystemRandom::new().fill(&mut k).map_err(|_| anyhow!("cannot get random numbers"))?;
+                    crate::write_atomic(&self.disk, &k, Some(0o600)).with_context(|| format!("cannot write {}", self.disk.display()))?;
                     k.to_vec()
                 }
-                Err(e) => bail!("读不了 {}：{e}", self.disk.display()),
+                Err(e) => bail!("cannot read {}: {e}", self.disk.display()),
             },
         };
         let prk = ring::hkdf::Salt::new(ring::hkdf::HKDF_SHA256, SALT).extract(&ikm);
         let info = [purpose.as_bytes()];
-        let okm = prk.expand(&info, &CHACHA20_POLY1305).map_err(|_| anyhow!("派生不了密钥"))?;
+        let okm = prk.expand(&info, &CHACHA20_POLY1305).map_err(|_| anyhow!("cannot derive the key"))?;
         Ok(LessSafeKey::new(UnboundKey::from(okm)))
     }
 }
@@ -121,9 +121,9 @@ pub fn seal(keys: &Keys, purpose: &str, plain: &[u8]) -> Result<String> {
     let src = keys.best();
     let key = keys.key(src, purpose, true)?;
     let mut nonce = [0u8; NONCE_LEN];
-    SystemRandom::new().fill(&mut nonce).map_err(|_| anyhow!("取不到随机数"))?;
+    SystemRandom::new().fill(&mut nonce).map_err(|_| anyhow!("cannot get random numbers"))?;
     let mut buf = plain.to_vec();
-    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad(src, purpose).as_bytes()), &mut buf).map_err(|_| anyhow!("加密不了"))?;
+    key.seal_in_place_append_tag(Nonce::assume_unique_for_key(nonce), Aad::from(aad(src, purpose).as_bytes()), &mut buf).map_err(|_| anyhow!("cannot encrypt"))?;
     let mut out = nonce.to_vec();
     out.extend_from_slice(&buf);
     Ok(format!("{MAGIC}:{}:{}\n", src.tag(), crate::card::base64_encode(&out)))
@@ -135,21 +135,21 @@ pub fn open(keys: &Keys, purpose: &str, text: &[u8]) -> Opened {
         return Opened::Plain(text.to_vec());
     };
     let r = (|| -> Result<(Vec<u8>, Source)> {
-        let (tag, b64) = rest.split_once(':').context("格式不对")?;
+        let (tag, b64) = rest.split_once(':').context("bad format")?;
         let src = match tag {
             "chip" => Source::Chip,
             "disk" => Source::Disk,
-            _ => bail!("不认识的来源 {tag}"),
+            _ => bail!("unknown source {tag}"),
         };
-        let raw = crate::card::base64_decode(b64).context("base64 不对")?;
+        let raw = crate::card::base64_decode(b64).context("bad base64")?;
         if raw.len() < NONCE_LEN {
-            bail!("太短");
+            bail!("too short");
         }
         let (n, ct) = raw.split_at(NONCE_LEN);
         let key = keys.key(src, purpose, false)?;
         let mut buf = ct.to_vec();
-        let nonce = Nonce::try_assume_unique_for_key(n).map_err(|_| anyhow!("nonce 不对"))?;
-        let plain = key.open_in_place(nonce, Aad::from(aad(src, purpose).as_bytes()), &mut buf).map_err(|_| anyhow!("密钥对不上"))?;
+        let nonce = Nonce::try_assume_unique_for_key(n).map_err(|_| anyhow!("bad nonce"))?;
+        let plain = key.open_in_place(nonce, Aad::from(aad(src, purpose).as_bytes()), &mut buf).map_err(|_| anyhow!("the key does not match"))?;
         Ok((plain.to_vec(), src))
     })();
     match r {
@@ -167,7 +167,7 @@ pub fn read(keys: &Keys, purpose: &str, path: &Path) -> Option<Opened> {
 pub fn write(keys: &Keys, purpose: &str, path: &Path, plain: &[u8]) -> Result<()> {
     let line = seal(keys, purpose, plain)?;
     wipe(path);
-    crate::write_atomic(path, line.as_bytes(), Some(0o600)).with_context(|| format!("写不了 {}", path.display()))
+    crate::write_atomic(path, line.as_bytes(), Some(0o600)).with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// 在原处用 0 盖掉文件的内容。没有这个文件就不管。

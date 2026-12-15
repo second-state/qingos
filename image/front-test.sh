@@ -22,13 +22,13 @@ echo "== 编 echo 和 block（wasm，再编成 arm64 的本机码），echo 的�
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo -p full-block || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/echo/bin" "$STATE_DIR/apps/block/bin"
-# 这里编的本机码当作设备自己编的：开机不清（ADR 0034 第 9 条，PR #308）。
+mkdir -p "$STATE_DIR/apps/echo/.native" "$STATE_DIR/apps/block/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
 touch "$STATE_DIR/apps/.cwasm-scrubbed"
 { cat crates/full-echo/app.toml; echo 'background  = true'; } > "$STATE_DIR/apps/echo/app.toml"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/bin/echo.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/.native/echo.cwasm" aarch64-unknown-linux-musl || exit 1
 cp crates/full-block/app.toml "$STATE_DIR/apps/block/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/bin/block.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_block.wasm "$STATE_DIR/apps/block/.native/block.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO"; mkfifo "$FIFO"
@@ -46,9 +46,9 @@ mon() { python3 image/monitor.py "$MON" "$1" >/dev/null; }
 talk() { { printf '%s\nbye\n' "$1"; sleep 2; } | nc -w 5 127.0.0.1 "$PORT" 2>/dev/null; }
 front_is() { local got; got=$(talk front); check "$1（问到 ${got}）" test "$got" = "$2"; }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{4\}" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
-check "echo 在后台开着端口" wait_for "\[listen\] echo 7343 开了" 10
+check "开机" wait_for "type a sentence\|password [0-9]\{6\}" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "echo 在后台开着端口" wait_for "\[listen\] echo 7343 open" 10
 front_is "起来以后还没打开：不在前台" 0
 api full '{"app":"echo"}'; sleep 2
 front_is "打开 echo：在前台" 1
@@ -57,12 +57,12 @@ front_is "叠上菜单层：不在前台" 0
 mon "sendkey x"; sleep 1.5
 front_is "菜单层上按 A 接着玩：回到前台" 1
 api lid '{"closed":true}'; sleep 1.5
-check "合上盖子：日志说 echo 不在前台了" test "$(clean | grep -c '\[app\] echo 不在前台了')" -eq 2
+check "合上盖子：日志说 echo 不在前台了" test "$(clean | grep -c '\[app\] echo is not in the foreground')" -eq 2
 api lid '{"closed":false}'; sleep 3
 front_is "打开盖子：回到前台" 1
 api full '{"app":"block"}'; sleep 2
 front_is "换到 block：echo 不在前台" 0
-check "block 到了前台" wait_for "\[app\] block 到前台了" 3
+check "block 到了前台" wait_for "\[app\] block is in the foreground" 3
 got=$(talk fronts)
 check "echo 收到的事件按顺序（${got}）" test "$got" = "s0 1 0 1 0 1 0"
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }

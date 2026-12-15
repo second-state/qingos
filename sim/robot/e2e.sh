@@ -41,23 +41,23 @@ def at(t0, t1):
     return [r for r in rows if t0 <= r["t"] < t1]
 
 check(all(r["z"] < 0.15 for r in at(0, 1)), "开始时趴着")
-check("有心跳了" in qing and "对面是 Go2 仿真" in qing, "运行时和运动进程连上了")
-check("不做：不认「跳」" in qing, "不认的名字回「不做」")
+check("heartbeat received" in qing and "the other side is Go2 仿真" in qing, "运行时和运动进程连上了")
+check('refused: unknown task "跳"' in qing, "不认的名字回「不做」")
 stood = [r for r in rows if r["z"] > 0.25]
 check(bool(stood), f"站起来了：躯干最高 {max(r['z'] for r in rows):.3f} 米")
 push = at(7.5, 9.5)
 check(push and all(r["z"] > 0.22 for r in push) and max(r["tilt"] for r in push) < 30,
       f"推一下没倒：最多歪 {max((r['tilt'] for r in push), default=0):.1f}°")
-check("对面停了" in qing, "全部停下：运动进程回了「停了」")
-check("没发：全部停下了" in qing, "停着时运行时不发「做什么」")
+check("the other side stopped" in qing, "全部停下：运动进程回了「停了」")
+check("not sent: everything is stopped" in qing, "停着时运行时不发「做什么」")
 lie = [r for r in rows if r["strong"] and r["z"] < 0.15 and r["t"] > 10]
 check(bool(lie), "继续以后趴下了")
-check(qing.count("做完了") >= 3, "站起来、趴下、站起来都报了做完")
-check("去安全姿势「趴下」" in mot, "运行时退出后，运动进程去安全姿势")
+check(len(re.findall(r"task \d+ done", qing)) >= 3, "站起来、趴下、站起来都报了做完")
+check('going to the safe pose "趴下"' in mot, "运行时退出后，运动进程去安全姿势")
 check("好，站起来" in qing and "好，趴下" in qing, "说「站起来」「趴下」：app 经身体接口发了「做什么」")
-check("速度上限：50%" in mot, "开机时运动进程收到系统的速度上限 50%")
-check("把身体的速度上限改成 20%" in qing and "速度上限：20%" not in mot, "改速度上限要问人：按取消就不改")
-check("速度上限：30%" in mot and "从 50% 改成了 30%" in qing, "按了实体键才改成 30%")
+check("speed limit: 50%" in mot, "开机时运动进程收到系统的速度上限 50%")
+check("把身体的速度上限改成 20%" in qing and "speed limit: 20%" not in mot, "改速度上限要问人：按取消就不改")
+check("speed limit: 30%" in mot and "从 50% 改成了 30%" in qing, "按了实体键才改成 30%")
 walk = [r for r in rows if r["t"] > 28]
 x0 = walk[0]["x"] if walk else 0
 check(walk and max(r["x"] for r in walk) - x0 > 0.8, f"往前走了：走出去 {max((r['x'] for r in walk), default=0) - x0:.2f} 米（命令 0.8 米每秒 × 30%，5 秒）")
@@ -65,12 +65,12 @@ check(qing.count("要往前走，允许吗") == 1 and qing.count("[guard] go2.fo
 yaws = [r["yaw"] for r in walk]
 turned = sum(abs((b - a + 180) % 360 - 180) for a, b in zip(yaws, yaws[1:]))
 check(turned > 30, f"转圈了：一共转了 {turned:.0f}°")
-check(qing.count("对面停了") >= 2, "走着的时候全部停下：运动进程回了「停了」")
-check("先站起来" not in mot and "走路的策略：" in mot, "运动进程接上了走路的策略")
+check(qing.count("the other side stopped") >= 2, "走着的时候全部停下：运动进程回了「停了」")
+check("stand up first" not in mot and "walking policy:" in mot, "运动进程接上了走路的策略")
 end = rows[-25:]
 check(all(r["z"] < 0.15 and not r["strong"] for r in end), f"最后趴着、放软了：躯干 {end[-1]['z']:.3f} 米")
 check(max(r["tilt"] for r in rows) < 45, f"一次都没摔：最多歪 {max(r['tilt'] for r in rows):.1f}°")
-h = re.findall(r'健康 (\{.*\})', mot)
+h = re.findall(r'health (\{.*\})', mot)
 if h:
     s = json.loads(h[-1])
     print(f"  开发机上：每拍最晚醒 {s['worst_late_us']} 微秒，平均 {s['mean_late_us']}，算一拍最久 {s['worst_work_us']} 微秒，超时 {s['overruns']} 次（不是实时内核，只看个数）")

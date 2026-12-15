@@ -143,9 +143,9 @@ impl Perms {
 impl List {
     /// 解析列表的字节。不认的格式整份不收；不认的字段跳过。
     pub fn parse(bytes: &[u8]) -> Result<List> {
-        let l: List = serde_json::from_slice(bytes).context("列表不是认得的 JSON")?;
+        let l: List = serde_json::from_slice(bytes).context("the list is not known JSON")?;
         if l.format != FORMAT {
-            bail!("列表的格式是 {}，这台设备只认 {FORMAT}", l.format);
+            bail!("the list has format {}, this device knows only {FORMAT}", l.format);
         }
         Ok(l)
     }
@@ -244,9 +244,9 @@ impl Disk {
         let l = List::parse(bytes)?;
         let seen = self.seq();
         if l.seq < seen {
-            bail!("列表的 seq 是 {}，比见过的 {seen} 旧，不收", l.seq);
+            bail!("the seq of the list is {}, older than the last one {seen}, refused", l.seq);
         }
-        std::fs::create_dir_all(&self.dir).with_context(|| format!("建不了 {}", self.dir.display()))?;
+        std::fs::create_dir_all(&self.dir).with_context(|| format!("cannot create {}", self.dir.display()))?;
         // 只带一个 app 的列表不盖掉同一个 seq 的全列表：停用单两份一样，全的那份 app 多。
         let partial = self.list().is_some_and(|old| old.seq == l.seq && old.apps.len() > l.apps.len());
         if !partial {
@@ -318,8 +318,8 @@ impl Disk {
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("new");
-    std::fs::write(&tmp, bytes).with_context(|| format!("写不了 {}", tmp.display()))?;
-    std::fs::rename(&tmp, path).with_context(|| format!("换不了 {}", path.display()))
+    std::fs::write(&tmp, bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
+    std::fs::rename(&tmp, path).with_context(|| format!("cannot replace {}", path.display()))
 }
 
 /// sha256 的前 8 个字：日志里写这么多。

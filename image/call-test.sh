@@ -65,15 +65,15 @@ except OSError:
 PY
 }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{6\}" 150
-code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
-check "echo 在后台收连接" wait_for "\[call\] echo 在后台收连接" 10
-check "没开到前台，端口就开着" wait_for "\[listen\] echo 7343 开了" 10
+check "开机" wait_for "type a sentence\|password [0-9]\{6\}" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "echo 在后台收连接" wait_for "\[call\] echo accepts connections in the background" 10
+check "没开到前台，端口就开着" wait_for "\[listen\] echo 7343 open" 10
 api full '{"app":"block"}'; sleep 3
 shot playing
 got=$(talk "call Claude needs you")
 check "叫成了（${got}）" test "$got" = called
-check "日志说 echo 停下了 block" wait_for "\[call\] echo 停下了 block" 3
+check "日志说 echo 停下了 block" wait_for "\[call\] echo paused block" 3
 sleep 1; shot calling
 mon "sendkey z"; sleep 1.5
 shot resumed
@@ -83,10 +83,10 @@ echo "   等 30 秒再叫……"; sleep 30
 got=$(talk "call Look at this")
 check "过了 30 秒又叫成了（${got}）" test "$got" = called
 sleep 1; mon "sendkey x"; sleep 1.5
-check "按 A：人去看 echo" wait_for "\[call\] 人去看 echo" 3
+check "按 A：人去看 echo" wait_for "\[call\] the person opened echo" 3
 shot went
 api lid '{"closed":true}'
-check "合上盖子：后台的端口也撤了" wait_for "\[listen\] echo 7343 撤了" 5
+check "合上盖子：后台的端口也撤了" wait_for "\[listen\] echo 7343 closed" 5
 check "合着时收不到回话" dead
 api lid '{"closed":false}'
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }

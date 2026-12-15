@@ -62,7 +62,7 @@ sudo dd if=image/out/musepipro/qing-musepipro.img of=/dev/rdiskN bs=4m
    - BROM 和 FSBL 的几行（`try sd...`），然后 OpenSBI 的字符画。没有：BROM 没从卡上起，板子会照旧起 Bianbu。见下面「起不来时」。
    - U-Boot 打 `qing: 读 boot.scr`，再打 `qing: 起槽 a`。
    - 内核日志，然后 `[init] qinit · PID 1`。
-   - `联网：eth0 …` 和 `控制台：http://<地址>/  口令 …`。手机或 Mac 的浏览器开那个地址。
+   - `online: eth0 …`、`[console] http://<地址>/` 和 `password …`。手机或 Mac 的浏览器开那个地址。
 
 ## 卡上的样子
 

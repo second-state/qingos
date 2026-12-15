@@ -26,7 +26,7 @@ impl Model for MockModel {
         let txt = wav.with_extension("txt");
         std::fs::read_to_string(&txt)
             .map(|t| t.trim().to_string())
-            .map_err(|e| anyhow::anyhow!("假模型识别要 {}：{e}", txt.display()))
+            .map_err(|e| anyhow::anyhow!("the mock model needs {} to recognize speech: {e}", txt.display()))
     }
 
     /// 看图：不看，回一句固定的话，带上图多大。测试看得出图送到了。

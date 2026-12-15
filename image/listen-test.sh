@@ -65,23 +65,23 @@ except OSError:
 PY
 }
 
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 ! clean | grep "\[listen\] echo" >/dev/null; check "echo 停着，没开端口" test $? -eq 0
 api full '{"app":"echo"}'
-check "开了 echo：端口开了" wait_for "\[listen\] echo 7343 开了" 5
-check "mDNS 回 echo-test" wait_for "\[mdns\] echo 回 _qing-echo._tcp：实例「echo-test」" 3
+check "开了 echo：端口开了" wait_for "\[listen\] echo 7343 open" 5
+check "mDNS 回 echo-test" wait_for "\[mdns\] echo answers _qing-echo._tcp: instance \"echo-test\"" 3
 SECRET="hello-from-mac-$$"
 got=$(talk "$SECRET")
 check "nc 发一行，收回同一行（${got}）" test "$got" = "$SECRET"
-check "日志说来了 10.0.2.2" wait_for "\[listen\] echo 7343 来了 10.0.2.2" 3
-check "bye 以后日志说走了" wait_for "\[listen\] echo 7343 走了 10.0.2.2" 3
+check "日志说来了 10.0.2.2" wait_for "\[listen\] echo 7343 connected 10.0.2.2" 3
+check "bye 以后日志说走了" wait_for "\[listen\] echo 7343 disconnected 10.0.2.2" 3
 api lid '{"closed":true}'
-check "合上盖子：端口撤了" wait_for "\[listen\] echo 7343 撤了" 5
-check "合上盖子：mDNS 撤了" wait_for "\[mdns\] echo 撤了 _qing-echo._tcp" 3
+check "合上盖子：端口撤了" wait_for "\[listen\] echo 7343 closed" 5
+check "合上盖子：mDNS 撤了" wait_for "\[mdns\] echo withdrew _qing-echo._tcp" 3
 check "合着时收不到回话" dead
 api lid '{"closed":false}'
-check "打开盖子：端口又开了" wait_n "\[listen\] echo 7343 开了" 2 5
+check "打开盖子：端口又开了" wait_n "\[listen\] echo 7343 open" 2 5
 got=$(talk again)
 check "打开盖子又能收发（${got}）" test "$got" = again
 ! clean | grep -q -- "$SECRET"; check "收发的内容不进日志" test $? -eq 0

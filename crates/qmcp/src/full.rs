@@ -22,7 +22,7 @@ fn fits_on(format: Format, screen: Option<(usize, usize)>) -> Result<(), String>
     let Some((sw, sh)) = screen else { return Ok(()) };
     let (w, h) = format.size();
     if format.fit(sw, sh).0 == 0 {
-        return Err(format!("要 {w}×{h} 的屏（清单的 frame），这台的屏是 {sw}×{sh}"));
+        return Err(format!("it needs a {w}×{h} screen (frame in the manifest), this screen is {sw}×{sh}"));
     }
     Ok(())
 }

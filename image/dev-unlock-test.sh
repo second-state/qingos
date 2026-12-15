@@ -51,8 +51,8 @@ boot() {
   rm -f "$MON"
   ( QING_TOUCH=0 QING_STATE=$STATE QING_SCREEN=720x480 QING_MONITOR=$MON QING_CONSOLE_PORT=$PORT ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
-  wait_for "它在等你说话" 150 || return 1
-  CODE=$(clean | grep -ao '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+  wait_for "type a sentence" 150 || return 1
+  CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   test -n "${CODE:-}"
 }
 gone() { for _ in $(seq 30); do kill -0 "$Q" 2>/dev/null || return 0; sleep 1; done; return 1; }
@@ -78,14 +78,14 @@ check "不是开发者模式" test "$(api /api/state | field dev)" = false
 check "页上给输口令（dev_unlock）" test "$(api /api/state | field dev_unlock)" = true
 check "不让换通道" sh -c "curl -s -m 10 -H 'X-Qing-Code: $CODE' -X POST -d '{\"channel\":\"beta\"}' '$CON/api/update/channel' | grep -q '开发者模式下才能换通道'"
 check "错的口令不认" sh -c "curl -s -m 10 -H 'X-Qing-Code: $CODE' -X POST -d '{\"password\":\"nope\"}' '$CON/api/dev/unlock' | grep -q '口令不对'"
-check "屏上没问" not_in_log "问开不开开发者模式"
+check "屏上没问" not_in_log "asking to turn on developer mode"
 check "对的口令认了" test "$(post /api/dev/unlock "{\"password\":\"$PASSWORD\"}" | field ok)" = true
-check "屏上问开不开" wait_for "问开不开开发者模式" 5
+check "屏上问开不开" wait_for "asking to turn on developer mode" 5
 sleep 1
 shot 1-ask
 # 问话那一行在系统页最后一屏：往下一格是「取消」，再往右是「开启」。
 key ${ON_KEYS:-down right x}
-check "人按了「开启」" wait_for "在屏上打开了开发者模式" 10
+check "人按了「开启」" wait_for "turned developer mode on on the screen" 10
 check "重启（QEMU 自己退出）" gone
 exec 3>&-
 

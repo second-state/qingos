@@ -86,12 +86,12 @@ def check(ok, what):
     global bad
     print(("  ok   " if ok else "  FAIL ") + what)
     bad += not ok
-first, rest = out.split("你> 给我讲", 1) if "你> 给我讲" in out else (out, "")
+first, rest = out.split("you> 给我讲", 1) if "you> 给我讲" in out else (out, "")
 done = re.findall(r"^\[guard\] (\S+)", first, re.M)
 check(done == ["light.set", "timer.set", "list.show"], f"一句话里的三件事都做了：{done}")
 check("◆" in first.split("list.show")[-1], "做完说了一句")
 check("都停了。按一下键继续。" in rest, "全部停下打断了回合")
-after = rest.split("你> 现在几点了", 1)[-1]
+after = rest.split("you> 现在几点了", 1)[-1]
 said = [l.strip()[2:] for l in after.splitlines() if l.strip().startswith("◆")]
 check(bool(said), f"停下以后下一句照常答：{said}")
 check(not any("故事" in s for s in said), "不接着做被停下的事")

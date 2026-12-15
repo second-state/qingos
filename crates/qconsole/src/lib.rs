@@ -276,7 +276,7 @@ impl Console {
             self.listen()?;
         } else {
             self.run.lock().unwrap().take();
-            eprintln!("[console] 关了，不再监听");
+            eprintln!("[console] off, not listening any more");
         }
         self.inner.deps.store.set_switch(qcore::config::SETTING_CONSOLE, on)
     }
@@ -293,11 +293,11 @@ impl Console {
             // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
             Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
                 let host = want.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
-                let l = std::net::TcpListener::bind(format!("{host}:0")).with_context(|| format!("控制台监听不了 {want}，换空端口也不行"))?;
-                eprintln!("[console] {want} 被占着，改用 {}", l.local_addr()?);
+                let l = std::net::TcpListener::bind(format!("{host}:0")).with_context(|| format!("the console cannot listen on {want}, and not on a free port"))?;
+                eprintln!("[console] {want} is in use, using {}", l.local_addr()?);
                 l
             }
-            Err(e) => return Err(e).with_context(|| format!("控制台监听不了 {want}")),
+            Err(e) => return Err(e).with_context(|| format!("the console cannot listen on {want}")),
         };
         std.set_nonblocking(true)?;
         let addr = std.local_addr()?.to_string();
@@ -320,7 +320,7 @@ impl Console {
                 });
             }
         });
-        eprintln!("[console] 在 {addr} 上监听");
+        eprintln!("[console] listening on {addr}");
         *run = Some(Running { addr, accept, _stop: stop });
         Ok(())
     }
@@ -399,7 +399,7 @@ fn check_code(code: &str) -> Result<(), &'static str> {
     if (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit()) {
         Ok(())
     } else {
-        Err("控制台口令要 4 到 8 位数字")
+        Err("the console password must be 4 to 8 digits")
     }
 }
 
@@ -409,7 +409,7 @@ pub fn random_code() -> Result<String> {
     // 只读四个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
     use std::io::Read;
     let mut b = [0u8; 4];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("读不了 /dev/urandom，没法随机出口令")?;
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("cannot read /dev/urandom, cannot make a random password")?;
     Ok(format!("{:06}", 100_000 + u32::from_le_bytes(b) % 900_000))
 }
 
@@ -521,18 +521,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 let Some(path) = debug::day_log(&day) else {
                     return Response::text("day 要是 YYYY-MM-DD").status(400).write(&mut sock).await;
                 };
-                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有 {day} 的日志：{e}）"));
+                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("(no log for {day}: {e})"));
                 return Response::text(&debug::tail(&text, n)).write(&mut sock).await;
             }
             if req.query("prev").as_deref() == Some("1") {
-                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
+                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("(no log from the previous start: {e})"));
                 return Response::text(&debug::tail(&prev, n)).write(&mut sock).await;
             }
             // 按字节读：日志里有半个字（截断、串口乱码）也照样看，不能整段读不出来。
             let runtime = debug::tail(&String::from_utf8_lossy(&std::fs::read("/run/qing.log").unwrap_or_default()), n);
             let kernel = debug::tail(&debug::dmesg(), n);
             if req.query("format").as_deref() == Some("text") {
-                return Response::text(&format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")).write(&mut sock).await;
+                return Response::text(&format!("== runtime ==\n{runtime}\n\n== kernel ==\n{kernel}\n")).write(&mut sock).await;
             }
             Response::json(json!({ "runtime": runtime, "kernel": kernel })).write(&mut sock).await
         }
@@ -560,7 +560,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             match tokio::task::spawn_blocking(move || qcore::camera::snapshot(w, h)).await {
                 Ok(Ok(jpeg)) if qcore::camera::looks_like_jpeg(&jpeg) => Response::bytes(jpeg, "image/jpeg").write(&mut sock).await,
                 Ok(Ok(bad)) => Response::json(json!({"ok":false,"error":format!("拿到 {} 字节，不是完整的 JPEG", bad.len())})).status(502).write(&mut sock).await,
-                Ok(Err(e)) => Response::json(json!({"ok":false,"error":format!("{e:#}")})).status(404).write(&mut sock).await,
+                Ok(Err(e)) => Response::json(json!({"ok":false,"error":why(&inner.deps, &e)})).status(404).write(&mut sock).await,
                 Err(e) => Response::json(json!({"ok":false,"error":e.to_string()})).status(500).write(&mut sock).await,
             }
         }
@@ -590,7 +590,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(match r {
                 Ok(pid) => json!({"ok": true, "running": pid.is_some()}),
-                Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+                Err(e) => json!({"ok": false, "error": why(&inner.deps, &e)}),
             })
             .write(&mut sock)
             .await
@@ -842,7 +842,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let home_generic = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &qcore::apps::AppDirs::default()).is_none();
             let r = match r {
                 Ok(s) => json!({"ok":true,"stage":s.id,"app":s.app,"home_generic":home_generic}),
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -857,11 +857,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").map(|n| percent_decode(&n)).unwrap_or_default());
             let r = match receive_file(&req, &mut sock, &app, &name).await {
                 Ok((key, size)) => {
-                    eprintln!("[console] 给 {app} 传了 {name}（{size} 字节）");
+                    eprintln!("[console] sent {name} to {app} ({size} bytes)");
                     inner.deps.bus.emit(Event::File { app, key: key.clone(), size });
                     json!({"ok":true,"bytes":size,"key":key})
                 }
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -874,7 +874,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     inner.deps.apps.stop(name);
                     json!({"ok":true})
                 }
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -888,11 +888,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 match (&inner.deps.ask_dev, dev_unlock_ok(&inner.deps.cfg.dev.unlock, pw)) {
                     (None, _) | (_, None) => json!({"ok":false,"error":"这台设备不能用口令开开发者模式"}),
                     (_, Some(false)) => {
-                        eprintln!("[console] 开发者口令不对");
+                        eprintln!("[console] wrong developer password");
                         json!({"ok":false,"error":"口令不对"})
                     }
                     (Some(ask), Some(true)) => {
-                        eprintln!("[console] 开发者口令对了，在屏上问");
+                        eprintln!("[console] correct developer password, asking on the screen");
                         ask();
                         json!({"ok":true})
                     }
@@ -908,7 +908,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 match std::fs::remove_file(qcore::DEV_FLAG) {
                     Err(e) if e.kind() != std::io::ErrorKind::NotFound => json!({"ok":false,"error":format!("删不了 {}：{e}", qcore::DEV_FLAG)}),
                     _ => {
-                        eprintln!("[console] 在控制台关了开发者模式，重启");
+                        eprintln!("[console] developer mode turned off in the console, restarting");
                         inner.deps.bus.emit(Event::Reboot);
                         json!({"ok":true})
                     }
@@ -927,7 +927,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             } else {
                 match inner.deps.store.set_setting(qcore::config::SETTING_UPDATE_CHANNEL, ch) {
                     Ok(()) => json!({"ok":true,"channel":ch}),
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                    Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
                 }
             };
             Response::json(r).write(&mut sock).await
@@ -943,7 +943,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let lang = ui_lang(&inner);
             let install = req.method == "POST";
             let r = match release::fetch(&base, &me).await {
-                Err(e) => json!({"ok":false,"error":format!("查不了更新：{e:#}"),"version":me.version,"channel":me.channel}),
+                Err(e) => json!({"ok":false,"error":format!("查不了更新：{}", why(&inner.deps, &e)),"version":me.version,"channel":me.channel}),
                 Ok(m) => {
                     let newer = release::newer(&m.version, &me.version);
                     let mut r = json!({
@@ -957,7 +957,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                                 r["message"] = json!(msg);
                             }
                             Err(e) => {
-                                let msg = format!("升级没成：{e:#}");
+                                let msg = format!("升级没成：{}", why(&inner.deps, &e));
                                 inner.deps.bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
                                 r = json!({"ok":false,"error":msg});
                             }
@@ -995,7 +995,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     json!({"ok":true,"message":m,"slot":ota::current_slot()})
                 }
                 Err(e) => {
-                    let m = format!("升级没成：{e:#}");
+                    let m = format!("升级没成：{}", why(&inner.deps, &e));
                     inner.deps.bus.emit(Event::Notice {
                         source: "升级".into(),
                         text: m.clone(),
@@ -1055,7 +1055,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 _ if inner.deps.cfg.screen.enabled => json!({"ok":false,"error":"这台有屏，在屏上的设置里换语言"}),
                 Some(l @ ("zh" | "en")) => match inner.deps.store.set_setting(qcore::config::SETTING_LANGUAGE, l) {
                     Ok(()) => json!({"ok":true,"lang":l,"restart":true}),
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                    Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
                 },
                 _ => json!({"ok":false,"error":"lang 要是 zh 或 en"}),
             };
@@ -1074,7 +1074,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             } else {
                 match qcore::place::search(&inner.deps.cfg.device.geocode_url, &q).await {
                     Ok(found) => json!({ "ok": true, "found": found.iter().map(|p| json!({ "label": p.label(), "place": p })).collect::<Vec<_>>() }),
-                    Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
+                    Err(e) => json!({ "ok": false, "error": why(&inner.deps, &e) }),
                 }
             };
             Response::json(r).write(&mut sock).await
@@ -1086,10 +1086,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .and_then(|v| serde_json::from_value::<qcore::Place>(v).ok())
                 .filter(|p| !p.name.trim().is_empty() && (-90.0..=90.0).contains(&p.lat) && (-180.0..=180.0).contains(&p.lon))
                 .ok_or_else(|| anyhow::anyhow!("要地名和经纬度"))
-                .and_then(|p| qcore::place::save(&inner.deps.store, &p, &format!("console:{}", inner.deps.cfg.user.name), "控制台").map(|_| p));
+                .and_then(|p| qcore::place::save(&inner.deps.store, &p, &format!("console:{}", inner.deps.cfg.user.name), "in the console").map(|_| p));
             Response::json(match r {
                 Ok(p) => json!({ "ok": true, "label": p.label() }),
-                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                Err(e) => json!({ "ok": false, "error": why(&inner.deps, &e) }),
             })
             .write(&mut sock)
             .await
@@ -1120,7 +1120,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let r = match apply_model(&inner, &body) {
                 Ok(name) => json!({"ok":true,"model":name}),
-                Err(e) => json!({"ok":false,"error":e.to_string()}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -1172,11 +1172,11 @@ async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, market: &qcore
     } else {
         let app = match qcore::apps::staged(dirs, stage) {
             Ok(a) => a,
-            Err(e) => return json!({"ok":false,"error":format!("{e:#}")}),
+            Err(e) => return json!({"ok":false,"error":why(deps, &e)}),
         };
         if let Err(e) = outside_dev(dev, std::path::Path::new(&app.dir)) {
             qcore::apps::discard(dirs, stage);
-            return json!({"ok":false,"error":format!("{e:#}")});
+            return json!({"ok":false,"error":why(deps, &e)});
         }
         if let Some(state) = ask_new(deps.ask_install.clone(), dirs, market, &app, !dev).await {
             qcore::apps::discard(dirs, stage);
@@ -1194,16 +1194,16 @@ async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, market: &qcore
                         if let Some(first) = a.layouts.first() {
                             let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
                             if let Err(e) = qcore::layout::Layout::after_install(&deps.store, &a.name, first, use_it, before.as_ref()) {
-                                eprintln!("[console] 存版面：{e:#}");
+                                eprintln!("[console] cannot save the layout: {e:#}");
                             }
                         }
                         deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
                         json!({"ok":true,"app":a})
                     }
-                    Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
+                    Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{}", why(deps, &e))}),
                 }
             }
-            Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+            Err(e) => json!({"ok":false,"error":why(deps, &e)}),
         }
     }
 }
@@ -1243,7 +1243,7 @@ fn outside_dev(dev: bool, dir: &std::path::Path) -> Result<()> {
 fn left_market(market: &qcore::market::Disk, name: &str) {
     if market.records().contains_key(name) {
         if let Err(e) = market.set_record(name, None) {
-            eprintln!("[console] 去掉 {name} 的集市记录：{e:#}");
+            eprintln!("[console] cannot remove the market record of {name}: {e:#}");
         }
     }
 }
@@ -1269,7 +1269,7 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
     let staged = qcore::apps::stage_tgz(&dirs, bytes);
     let s = match staged {
         Ok(s) => s,
-        Err(e) => return (400, json!({"error": format!("{e:#}")})),
+        Err(e) => return (400, json!({"error": qcore::said::zh(&e)})),
     };
     let a = &s.app;
     if !qcore::apps::plain_full(&s) {
@@ -1288,7 +1288,7 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
         };
         if let Err(e) = built.await {
             qcore::apps::discard(&dirs, &s.id);
-            return (400, json!({"error": format!("本机码编不出来：{e:#}")}));
+            return (400, json!({"error": format!("本机码编不出来：{}", qcore::said::zh(&e))}));
         }
     }
     let name = a.name.clone();
@@ -1311,12 +1311,12 @@ async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16,
         Err(e) => Err(e),
     };
     if let Err(e) = r {
-        return (500, json!({"error": format!("装进去了，起不来：{e:#}")}));
+        return (500, json!({"error": format!("装进去了，起不来：{}", qcore::said::zh(&e))}));
     }
     if let Some(open) = deps.full.clone() {
         open(&name);
     }
-    eprintln!("[console] {} {name}（{} 字节），{}", if cloud { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
+    eprintln!("[console] {} {name} ({} bytes), {}", if cloud { "cloud build" } else { "pushed from the development computer" }, bytes.len(), if known { "replaced" } else { "new install" });
     (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
 }
 
@@ -1450,14 +1450,21 @@ fn own_version(cfg: &Config) -> Option<&str> {
 
 /// 设备现在的语言：屏上设置里改过的（存在 store）盖过 qing.toml。屏上一改，控制台下次取状态就跟着变。
 fn ui_lang(inner: &Inner) -> String {
-    inner
-        .deps
-        .store
+    lang(&inner.deps)
+}
+
+fn lang(deps: &Deps) -> String {
+    deps.store
         .setting(qcore::config::SETTING_LANGUAGE)
         .ok()
         .flatten()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| inner.deps.cfg.device.language.clone())
+        .unwrap_or_else(|| deps.cfg.device.language.clone())
+}
+
+/// 给控制台页看的错误：照界面的语言。日志里另写英文。
+fn why(deps: &Deps, e: &anyhow::Error) -> String {
+    qcore::said::pick(e, lang(deps).starts_with("en"))
 }
 
 /// 这台设备是谁（`[update]`），通道用设置里换过的。

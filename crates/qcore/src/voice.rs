@@ -73,6 +73,7 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
             Ok(Event::Record { id, .. }) => {
                 if state.muted() {
                     bus.emit(Event::RecordStop { id, send: false });
+                    eprintln!("[voice] muted: an app cannot record");
                     bus.emit(Event::Notice { source: "静音".into(), text: "静音中，录不了。按 C 解开。".into() });
                 } else {
                     clip = Some(id);
@@ -179,6 +180,7 @@ pub async fn run(bus: Bus, presence: Presence, state: Arc<VoiceState>, cfg: Voic
             Ok(Event::Heard(text)) => {
                 let spoken = std::mem::take(&mut recorded);
                 if state.muted() {
+                    eprintln!("[voice] muted: did not listen");
                     bus.emit(Event::Notice { source: "静音".into(), text: "静音中，没有听。按 C 解开。".into() });
                     continue;
                 }

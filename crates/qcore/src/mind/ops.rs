@@ -194,7 +194,7 @@ async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
     let asked = tokio::select! {
         r = m.model.complete(req) => r,
         _ = m.cancelled() => {
-            eprintln!("[mind] 压缩没做完：全部停下了");
+            eprintln!("[mind] compaction not finished: everything stopped");
             return;
         }
     };
@@ -202,8 +202,8 @@ async fn compact(m: &Mind, ask: &Ask, rec: &mut Transcript) {
         Ok((r, _)) if r.text.as_ref().is_some_and(|t| !t.trim().is_empty()) => {
             rec.line(json!({ "type": "summary", "text": r.text, "keep": keep }));
         }
-        Ok(_) => eprintln!("[mind] 压缩没成：模型没回字。照原样带"),
-        Err(e) => eprintln!("[mind] 压缩没成，照原样带：{e:#}"),
+        Ok(_) => eprintln!("[mind] compaction failed: the model returned no text. Keeping the full history"),
+        Err(e) => eprintln!("[mind] compaction failed, keeping the full history: {e:#}"),
     }
 }
 

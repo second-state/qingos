@@ -71,25 +71,25 @@ shot() { rm -f "$SHOTS/$1.ppm"; mon "screendump $PWD/$SHOTS/$1.ppm"; for _ in $(
 api() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "$2" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/$1"; }
 share() { curl -s -m 5 -o "$1" -w '%{http_code}' "http://127.0.0.1:$SHARE_PORT/nearby/$2"; }
 
-check "开机" wait_for "它在等你说话\|口令 [0-9]\{6\}" 150
-code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "type a sentence\|password [0-9]\{6\}" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 check "手动加一台附近的掌机" api nearby "{\"addr\":\"10.0.2.2:$PEER_PORT\"}"
 
 echo "== 拿的这头"
 # 家上十字键第一下选中第一格，往上绕到「设置」，再往上是「集市」。进了集市选中框在第一格，往左是「附近」。
 key down up up x; sleep 3
 key left x
-check "开了「附近」：分享服务起来了" wait_for "\[nearby\] 在 7350 端口" 10
-check "收下了假掌机更新的列表" wait_for "\[nearby\] 收下了 10.0.2.2:$PEER_PORT 的集市列表，seq 2" 20
+check "开了「附近」：分享服务起来了" wait_for "\[nearby\] nearby handhelds can install from port 7350" 10
+check "收下了假掌机更新的列表" wait_for "\[nearby\] accepted the market list of 10.0.2.2:$PEER_PORT, seq 2" 20
 sleep 2; shot 1-nearby
 key x; sleep 1                 # 第一格 lent → 详情，写着从附近的谁装
 shot 2-detail
 key x
-check "从附近的掌机装了 lent" wait_for "\[market\] 装了 lent 1.0.0.*走的附近 10.0.2.2:$PEER_PORT" 60
+check "从附近的掌机装了 lent" wait_for "\[market\] installed lent 1.0.0.*through the nearby device 10.0.2.2:$PEER_PORT" 60
 sleep 1; key z; sleep 6        # B 回「附近」，等它再问一次：lent 装了，第一格是 fresh
 shot 3-after
 key x; sleep 1; key x
-check "fresh 的包被换过：不装" wait_for "装 fresh 没成.*sha256 对不上列表" 30
+check "fresh 的包被换过：不装" wait_for "cannot install fresh.*the sha256 of the package does not match the list" 30
 key z; sleep 1
 
 echo "== 给的这头（还开着「附近」）"
@@ -97,18 +97,18 @@ T=$(mktemp -d)
 check "apps 里有 lent" bash -c "[ \"\$(curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/apps)\" != '' ] && curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/apps | grep -q '\"lent\"'"
 check "lent 的包能拿" test "$(share "$T/lent.qpk" pkg/lent)" = 200
 check "包的 sha256 和列表一样" test "$(shasum -a 256 "$T/lent.qpk" | cut -d' ' -f1)" = "$LENT_SHA"
-check "日志说给了 lent" wait_for "\[nearby\] 给 .* 传了 lent" 5
+check "日志说给了 lent" wait_for "\[nearby\] sent lent to" 5
 check "列表能拿" test "$(share "$T/list.json" list.json)" = 200
 check "没装的 plain 拿不到" test "$(share "$T/x" pkg/plain)" = 404
 check "别的文件拿不到" test "$(share "$T/x" from.json)" = 404
 key z; sleep 2                 # B 回家
-check "回家：端口关了，mDNS 撤了" wait_for "\[nearby\] 关了" 5
+check "回家：端口关了，mDNS 撤了" wait_for "\[nearby\] off" 5
 check "回家以后拿不到" bash -c "[ \"\$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:$SHARE_PORT/nearby/apps)\" != 200 ]"
 rm -rf "$T"
 shot 4-home
 # 屏没卡住（关「附近」时屏拿着自己的锁）：再开一次，端口又开了。
 key z z z; key down up up x; sleep 3; key left x
-check "再开「附近」：屏还在动，端口又开了" bash -c "[ \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -c '\[nearby\] 在 7350 端口') -ge 2 ]"
+check "再开「附近」：屏还在动，端口又开了" bash -c "[ \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -c '\[nearby\] nearby handhelds can install from port 7350') -ge 2 ]"
 key z z; sleep 1
 
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }

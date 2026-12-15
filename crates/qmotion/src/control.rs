@@ -152,14 +152,14 @@ pub struct Walker {
 impl Walker {
     /// 接上一个策略。输入的宽度和策略对不上就不接。
     pub fn new(r: &Robot, policy: Policy) -> Result<Walker, String> {
-        let p = r.policy.as_ref().ok_or("机器人配置没写 [policy]")?;
+        let p = r.policy.as_ref().ok_or("the robot configuration has no [policy]")?;
         let m = p.joints.len();
         let width: usize = p.obs.iter().map(|o| obs_width(o, m).unwrap_or(0)).sum();
         if width != policy.n_in {
-            return Err(format!("[policy] 的输入一共 {width} 个，策略要 {} 个", policy.n_in));
+            return Err(format!("the [policy] inputs add up to {width}, the policy needs {}", policy.n_in));
         }
         if policy.n_out != m {
-            return Err(format!("策略出 {} 个，[policy] 有 {m} 个关节", policy.n_out));
+            return Err(format!("the policy gives {} outputs, [policy] has {m} joints", policy.n_out));
         }
         let obs = p
             .obs
@@ -391,17 +391,17 @@ impl Controller {
             match *input {
                 Input::Task { id, pose } => {
                     if self.lost {
-                        self.emit(Event::Progress { id, progress: Progress::Refused, note: "运行时的心跳断着" });
+                        self.emit(Event::Progress { id, progress: Progress::Refused, note: "no heartbeat from the runtime" });
                         continue;
                     }
-                    self.drop_task("换成了新的「做什么」");
+                    self.drop_task("a new task replaced it");
                     self.halted = false;
                     self.fallen = false;
                     self.emit(Event::Progress { id, progress: Progress::Accepted, note: "" });
                     self.start_move(pose, id);
                 }
                 Input::Halt => {
-                    self.drop_task("全部停下了");
+                    self.drop_task("everything is stopped");
                     self.halted = true;
                     if matches!(self.mode, Mode::Walk { .. }) {
                         self.walk_stop();
@@ -412,11 +412,11 @@ impl Controller {
                 }
                 Input::Walk { id, vx, vy, yaw, secs } => {
                     let why = if self.lost {
-                        Some("运行时的心跳断着")
+                        Some("no heartbeat from the runtime")
                     } else if self.walker.is_none() {
-                        Some("机器人配置里没有走路的策略")
+                        Some("the robot configuration has no walking policy")
                     } else if self.limp() || self.fallen {
-                        Some("先站起来")
+                        Some("stand up first")
                     } else {
                         None
                     };
@@ -424,7 +424,7 @@ impl Controller {
                         self.emit(Event::Progress { id, progress: Progress::Refused, note });
                         continue;
                     }
-                    self.drop_task("换成了新的「做什么」");
+                    self.drop_task("a new task replaced it");
                     self.halted = false;
                     self.emit(Event::Progress { id, progress: Progress::Accepted, note: "" });
                     let cmd = self.walk_cmd([vx, vy, yaw]);
@@ -443,7 +443,7 @@ impl Controller {
                         continue;
                     }
                     if !matches!(self.mode, Mode::Stream) {
-                        self.drop_task("换成了「目标」");
+                        self.drop_task("a target replaced it");
                     }
                     self.target = q;
                     self.mode = Mode::Stream;
@@ -451,7 +451,7 @@ impl Controller {
                 Input::Lost => {
                     if !self.lost {
                         self.lost = true;
-                        self.drop_task("运行时的心跳断了");
+                        self.drop_task("the heartbeat from the runtime stopped");
                         if matches!(self.mode, Mode::Walk { .. }) {
                             self.walk_stop();
                             if let Mode::Walk { then_safe, .. } = &mut self.mode {
@@ -473,7 +473,7 @@ impl Controller {
         }
 
         if !self.limp() && s.imu.tilt_deg() > self.max_tilt {
-            self.drop_task("摔了");
+            self.drop_task("it fell");
             self.fallen = true;
             self.mode = Mode::Limp;
         }
@@ -642,7 +642,7 @@ mod tests {
         r.run(20);
         let at = r.q();
         r.step(&[Input::Halt]);
-        assert!(r.seen.contains(&Event::Progress { id: 1, progress: Progress::Failed, note: "全部停下了" }));
+        assert!(r.seen.contains(&Event::Progress { id: 1, progress: Progress::Failed, note: "everything is stopped" }));
         assert!(r.seen.contains(&Event::Halted));
         assert_eq!(r.c.state(), State::Halted);
         r.step(&[target(-1.0, -1.0)]);
@@ -662,7 +662,7 @@ mod tests {
         r.step(&[Input::Lost]);
         assert_eq!(r.c.state(), State::Safe);
         r.step(&[Input::Task { id: 2, pose: 0 }]);
-        assert!(r.seen.contains(&Event::Progress { id: 2, progress: Progress::Refused, note: "运行时的心跳断着" }));
+        assert!(r.seen.contains(&Event::Progress { id: 2, progress: Progress::Refused, note: "no heartbeat from the runtime" }));
         r.run(100);
         assert_eq!(r.q(), [0.0, 0.0]);
         assert!(r.c.limp());
@@ -682,7 +682,7 @@ mod tests {
         r.step(&[]);
         assert!(r.c.limp());
         assert_eq!(r.c.state(), State::Fault);
-        assert!(r.seen.contains(&Event::Progress { id: 1, progress: Progress::Failed, note: "摔了" }));
+        assert!(r.seen.contains(&Event::Progress { id: 1, progress: Progress::Failed, note: "it fell" }));
         r.step(&[target(0.1, 0.1)]);
         assert!(r.c.limp(), "摔了不理「目标」");
     }

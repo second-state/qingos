@@ -6,6 +6,7 @@
 //! 合成用 `commit` 模式：一句一次 `append` 加一次 `commit`，系统自己切句（runtime 的 `sentences`）。
 //! 合成的连接用完放回去，下一句接着用，省掉建连接的时间（小智也是一直连着）。空了太久的不用。
 
+use crate::said::{both, Explain};
 use super::{Message, Model, ModelReply};
 use crate::config::ModelCfg;
 use crate::types::ToolSpec;
@@ -45,7 +46,7 @@ impl RealtimeModel {
     pub fn new(cfg: &ModelCfg) -> Result<Self> {
         let base = cfg.base_url.trim_end_matches('/');
         if !base.starts_with("wss://") && !base.starts_with("ws://") {
-            bail!("百炼实时接口的地址要是 wss://（比如 wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime）");
+            bail!(both("the address of the Bailian realtime interface must be wss:// (for example wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime)", "百炼实时接口的地址要是 wss://（比如 wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime）"));
         }
         Ok(RealtimeModel {
             url: format!("{base}?model={}", cfg.model),
@@ -70,7 +71,7 @@ impl RealtimeModel {
         if let Some(ws) = reused {
             return Ok((ws, true));
         }
-        let mut ws = qnet::ws::connect(&self.url, &self.api_key, CONNECT).await.context("连不上百炼")?;
+        let mut ws = qnet::ws::connect(&self.url, &self.api_key, CONNECT).await.said(|| both("cannot connect to Bailian", "连不上百炼"))?;
         wait_for(&mut ws, "session.created").await?;
         if self.speaks() {
             send(
@@ -97,7 +98,7 @@ impl RealtimeModel {
             let v = next(ws).await?;
             match v["type"].as_str().unwrap_or("") {
                 "response.audio.delta" => {
-                    let pcm = v["delta"].as_str().and_then(crate::card::base64_decode).context("合成回的声音解不开")?;
+                    let pcm = v["delta"].as_str().and_then(crate::card::base64_decode).context("cannot decode the synthesized sound")?;
                     if !*sent {
                         out(&wav_head(TTS_RATE));
                         *sent = true;
@@ -105,7 +106,7 @@ impl RealtimeModel {
                     out(&pcm);
                 }
                 "response.done" => return Ok(()),
-                "error" => bail!("百炼合成报错：{}", brief(&v["error"])),
+                "error" => bail!(both(format!("Bailian speech synthesis error: {}", brief(&v["error"])), format!("百炼合成报错：{}", brief(&v["error"])))),
                 _ => {}
             }
         }
@@ -142,8 +143,8 @@ impl RealtimeModel {
                 "conversation.item.input_audio_transcription.completed" => {
                     return Ok(v["transcript"].as_str().unwrap_or("").trim().to_string());
                 }
-                "conversation.item.input_audio_transcription.failed" => bail!("百炼没认出来：{}", brief(&v["error"])),
-                "error" => bail!("百炼识别报错：{}", brief(&v["error"])),
+                "conversation.item.input_audio_transcription.failed" => bail!(both(format!("Bailian could not recognize the speech: {}", brief(&v["error"])), format!("百炼没认出来：{}", brief(&v["error"])))),
+                "error" => bail!(both(format!("Bailian speech recognition error: {}", brief(&v["error"])), format!("百炼识别报错：{}", brief(&v["error"])))),
                 _ => {}
             }
         }
@@ -157,7 +158,7 @@ impl Model for RealtimeModel {
     }
 
     async fn complete(&self, _messages: &[Message], _tools: &[ToolSpec]) -> Result<ModelReply> {
-        bail!("{} 只做识别、合成，不会回答", self.name())
+        bail!(both(format!("{} only recognizes and synthesizes speech, it cannot answer", self.name()), format!("{} 只做识别、合成，不会回答", self.name())))
     }
 
     fn streams(&self) -> bool {
@@ -165,7 +166,7 @@ impl Model for RealtimeModel {
     }
 
     async fn transcribe(&self, wav: &std::path::Path, language: &str) -> Result<String> {
-        let bytes = std::fs::read(wav).with_context(|| format!("读不了录音 {}", wav.display()))?;
+        let bytes = std::fs::read(wav).with_context(|| format!("cannot read the recording {}", wav.display()))?;
         let pcm = pcm_of(&bytes, ASR_RATE)?;
         let (tx, rx) = mpsc::channel(1);
         tx.send(pcm).await.ok();
@@ -175,12 +176,12 @@ impl Model for RealtimeModel {
 
     async fn transcribe_stream(&self, mut audio: mpsc::Receiver<Vec<u8>>, language: &str) -> Result<String> {
         if self.speaks() {
-            bail!("{} 是合成的型号，不会识别", self.name());
+            bail!(both(format!("{} is a speech synthesis model, it cannot recognize speech", self.name()), format!("{} 是合成的型号，不会识别", self.name())));
         }
         let (mut ws, _) = self.take().await?;
         let r = tokio::time::timeout(Duration::from_secs(120), self.hear_once(&mut ws, &mut audio, language))
             .await
-            .map_err(|_| anyhow!("识别两分钟没完"))?;
+            .map_err(|_| anyhow!(both("the speech recognition did not finish in two minutes", "识别两分钟没完")))?;
         // 一条连接只认一句：识别的会话设一次就定了，不放回去。
         let _ = send(&mut ws, json!({ "type": "session.finish" })).await;
         let _ = ws.close(None).await;
@@ -189,7 +190,7 @@ impl Model for RealtimeModel {
 
     async fn synthesize(&self, text: &str, out: &mut (dyn for<'b> FnMut(&'b [u8]) + Send)) -> Result<()> {
         if !self.speaks() {
-            bail!("{} 是识别的型号，不会合成", self.name());
+            bail!(both(format!("{} is a speech recognition model, it cannot synthesize speech", self.name()), format!("{} 是识别的型号，不会合成", self.name())));
         }
         let mut sent = false;
         // 放回去的连接可能已经被后端断了：还没出声就换一条新的再试一次。
@@ -200,11 +201,11 @@ impl Model for RealtimeModel {
                     self.put_back(ws);
                     return Ok(());
                 }
-                Err(e) if reused && !sent => eprintln!("[model] 百炼空着的连接断了，重连：{e:#}"),
+                Err(e) if reused && !sent => eprintln!("[model] the idle Bailian connection closed, connecting again: {e:#}"),
                 Err(e) => return Err(e),
             }
         }
-        bail!("百炼合成连了两次都不成")
+        bail!(both("Bailian speech synthesis failed two times", "百炼合成连了两次都不成"))
     }
 
     /// 先连上一条放着。识别的下一句、合成的下一句都直接用它。
@@ -214,13 +215,13 @@ impl Model for RealtimeModel {
         }
         match self.take().await {
             Ok((ws, _)) => self.put_back(ws),
-            Err(e) => eprintln!("[model] 百炼预先连不上：{e:#}"),
+            Err(e) => eprintln!("[model] cannot connect to Bailian in advance: {e:#}"),
         }
     }
 }
 
 async fn send(ws: &mut Ws, v: Value) -> Result<()> {
-    ws.send(Frame::text(v.to_string())).await.context("发不出去")
+    ws.send(Frame::text(v.to_string())).await.said(|| both("cannot send", "发不出去"))
 }
 
 /// 下一条后端发来的 JSON。连接断了、等太久都是错。
@@ -228,12 +229,12 @@ async fn next(ws: &mut Ws) -> Result<Value> {
     loop {
         let frame = tokio::time::timeout(REPLY, ws.next())
             .await
-            .map_err(|_| anyhow!("百炼 {REPLY:?} 没回话"))?
-            .ok_or_else(|| anyhow!("百炼断开了"))?
-            .context("百炼的连接出错")?;
+            .map_err(|_| anyhow!(both(format!("no reply from Bailian in {REPLY:?}"), format!("百炼 {REPLY:?} 没回话"))))?
+            .ok_or_else(|| anyhow!(both("Bailian disconnected", "百炼断开了")))?
+            .said(|| both("error on the Bailian connection", "百炼的连接出错"))?;
         match frame {
-            Frame::Text(t) => return serde_json::from_str(&t).context("百炼回的不是 JSON"),
-            Frame::Close(_) => bail!("百炼断开了"),
+            Frame::Text(t) => return serde_json::from_str(&t).said(|| both("Bailian did not return JSON", "百炼回的不是 JSON")),
+            Frame::Close(_) => bail!(both("Bailian disconnected", "百炼断开了")),
             _ => {}
         }
     }
@@ -244,7 +245,7 @@ async fn wait_for(ws: &mut Ws, kind: &str) -> Result<()> {
         let v = next(ws).await?;
         match v["type"].as_str().unwrap_or("") {
             t if t == kind => return Ok(()),
-            "error" => bail!("百炼报错：{}", brief(&v["error"])),
+            "error" => bail!(both(format!("Bailian error: {}", brief(&v["error"])), format!("百炼报错：{}", brief(&v["error"])))),
             _ => {}
         }
     }
@@ -277,7 +278,7 @@ fn wav_head(rate: u32) -> Vec<u8> {
 /// WAV 文件里的声音：要 16 位单声道、给定的采样率。音频进程录的就是这样。
 fn pcm_of(wav: &[u8], rate: u32) -> Result<Vec<u8>> {
     if wav.len() < 12 || &wav[..4] != b"RIFF" || &wav[8..12] != b"WAVE" {
-        bail!("录音不是 WAV");
+        bail!("the recording is not WAV");
     }
     let mut i = 12;
     let mut ok = false;
@@ -290,7 +291,7 @@ fn pcm_of(wav: &[u8], rate: u32) -> Result<Vec<u8>> {
                 let r = u32::from_le_bytes(body[4..8].try_into().unwrap());
                 let bits = u16::from_le_bytes([body[14], body[15]]);
                 if channels != 1 || r != rate || bits != 16 {
-                    bail!("录音是 {channels} 声道、{r} Hz、{bits} 位，要单声道、{rate} Hz、16 位");
+                    bail!("the recording has {channels} channels, {r} Hz, {bits} bits. It must be mono, {rate} Hz, 16 bits");
                 }
                 ok = true;
             }
@@ -299,7 +300,7 @@ fn pcm_of(wav: &[u8], rate: u32) -> Result<Vec<u8>> {
         }
         i += 8 + n + (n & 1);
     }
-    bail!("录音里找不到声音")
+    bail!("no sound in the recording")
 }
 
 #[cfg(test)]

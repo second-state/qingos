@@ -41,7 +41,7 @@ pub fn advertise(app: &str, svc: Service) {
     if let Some(o) = old.filter(|o| o.instance != svc.instance || o.kind != svc.kind) {
         send(|host, ip| build_service(0, &o, host, ip, true));
     }
-    eprintln!("[mdns] {app} 回 {}：实例「{}」，端口 {}，TXT {} 项", svc.kind, svc.instance, svc.port, svc.txt.len());
+    eprintln!("[mdns] {app} answers {}: instance \"{}\", port {}, {} TXT items", svc.kind, svc.instance, svc.port, svc.txt.len());
     send(|host, ip| build_service(0, &svc, host, ip, false));
 }
 
@@ -52,7 +52,7 @@ pub fn withdraw(app: &str) {
         g.iter().position(|(a, _)| a == app).map(|i| g.remove(i).1)
     };
     if let Some(o) = old {
-        eprintln!("[mdns] {app} 撤了 {}", o.kind);
+        eprintln!("[mdns] {app} withdrew {}", o.kind);
         send(|host, ip| build_service(0, &o, host, ip, true));
     }
 }

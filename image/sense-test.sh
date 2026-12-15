@@ -55,10 +55,10 @@ print(json.dumps(f(json.load(sys.stdin))))'
 }
 field() { python3 -I -c 'import json,sys; v=json.load(sys.stdin) or {}; print(eval(sys.argv[1], {}, {"v": v}))' "$1"; }
 
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{6\}' | head -1 | cut -d' ' -f2)
-check "起了感知进程" wait_for "感知进程 pid" 5
-check "感知进程就绪，来源是 fake" wait_for "\[sense\] 就绪：来源 fake" 5
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "起了感知进程" wait_for "sense process pid" 5
+check "感知进程就绪，来源是 fake" wait_for "\[sense\] ready: source fake" 5
 a=$(results); t0=$(date +%s)
 echo "  开始：$a"
 sleep 25
@@ -75,12 +75,12 @@ check "一秒不超过 10 条（$secs 秒 $n 条）" test "$n" -le $(( secs * 10
 api() { curl -s -H "X-Qing-Code: $code" "$@"; }
 URL="http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/sense"
 api -X POST -d '{"camera":false}' "$URL" >/dev/null
-check "关了摄像头，感知进程停了" wait_for "\[sense\] 摄像头关了" 5
+check "关了摄像头，感知进程停了" wait_for "\[sense\] the camera is off" 5
 check "控制台说没在跑" test "$(api "$URL" | field 'v.get("camera") is False and v.get("running") is False')" = True
 c1=$(results | field 'v.get("count", 0)'); sleep 3; c2=$(results | field 'v.get("count", 0)')
 check "关着没有信号（${c1} → ${c2}）" test "$c1" = "$c2"
 api -X POST -d '{"camera":true}' "$URL" >/dev/null
-ready2() { for _ in $(seq 10); do [ "$(clean | grep -c '\[sense\] 就绪')" -ge 2 ] && return 0; sleep 1; done; return 1; }
+ready2() { for _ in $(seq 10); do [ "$(clean | grep -c '\[sense\] ready')" -ge 2 ] && return 0; sleep 1; done; return 1; }
 check "再开，感知进程又就绪" ready2
 sleep 3; c3=$(results | field 'v.get("count", 0)')
 check "再开有信号（${c2} → ${c3}）" test "$c3" -gt "$c2"

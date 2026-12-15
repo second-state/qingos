@@ -67,7 +67,7 @@ fn start(cfg: &SenseCfg, bus: Bus) -> Result<Running> {
     let args = match (&cfg.camera, cfg.fake) {
         (_, true) => vec!["--fake".to_string()],
         (Some(dev), false) => vec!["--camera".to_string(), dev.clone()],
-        (None, false) => return Err(anyhow!("[sense] 没写 camera，也没写 fake")),
+        (None, false) => return Err(anyhow!("[sense] has neither camera nor fake")),
     };
     let crate::isolate::Spawned { mut child, pid, .. } = crate::isolate::spawn(&crate::isolate::Spec {
         name: "sense".into(),
@@ -80,8 +80,8 @@ fn start(cfg: &SenseCfg, bus: Bus) -> Result<Running> {
         pass_fd: None,
         confine: None,
     })
-    .with_context(|| format!("起不来感知进程 {}", cfg.command))?;
-    let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
+    .with_context(|| format!("cannot start the sense process {}", cfg.command))?;
+    let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
     let (stop, mut stopped) = oneshot::channel::<()>();
     let done = Arc::new(AtomicBool::new(false));
     let done2 = done.clone();
@@ -94,7 +94,7 @@ fn start(cfg: &SenseCfg, bus: Bus) -> Result<Running> {
                     let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                     match v["event"].as_str() {
                         Some("signal") => bus.emit(Event::Sense(signal(v))),
-                        Some("ready") => eprintln!("[sense] 就绪：来源 {}", v["source"].as_str().unwrap_or("?")),
+                        Some("ready") => eprintln!("[sense] ready: source {}", v["source"].as_str().unwrap_or("?")),
                         Some("error") => eprintln!("[sense] {}", v["what"].as_str().unwrap_or("?")),
                         _ => {}
                     }
@@ -102,14 +102,14 @@ fn start(cfg: &SenseCfg, bus: Bus) -> Result<Running> {
                 _ = &mut stopped => {
                     let _ = child.kill().await;
                     done2.store(true, Ordering::SeqCst);
-                    eprintln!("[sense] 摄像头关了，停了感知进程");
+                    eprintln!("[sense] the camera is off, stopped the sense process");
                     return;
                 }
             }
         }
         let st = child.wait().await;
         done2.store(true, Ordering::SeqCst);
-        eprintln!("[sense] 感知进程退出了：{st:?}");
+        eprintln!("[sense] the sense process exited: {st:?}");
     });
     Ok(Running { pid, stop, done })
 }

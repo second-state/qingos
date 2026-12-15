@@ -15,19 +15,19 @@ pub type Ws = WebSocketStream<Box<dyn Io>>;
 
 /// 连 `ws://` 或 `wss://`，key 放 `Authorization` 头。`within` 里连不上算失败。
 pub async fn connect(url: &str, token: &str, within: Duration) -> Result<Ws> {
-    let mut req = url.into_client_request().context("地址不对")?;
-    req.headers_mut().insert("authorization", format!("Bearer {token}").parse().context("key 里有不能放进头的字")?);
+    let mut req = url.into_client_request().context("bad address")?;
+    req.headers_mut().insert("authorization", format!("Bearer {token}").parse().context("the key has characters that a header cannot have")?);
     let uri = req.uri().clone();
-    let host = uri.host().ok_or_else(|| anyhow!("地址里没有主机"))?.to_string();
+    let host = uri.host().ok_or_else(|| anyhow!("the address has no host"))?.to_string();
     let tls = match uri.scheme_str() {
         Some("wss") => true,
         Some("ws") => false,
-        _ => bail!("只认 ws:// 和 wss://"),
+        _ => bail!("only ws:// and wss:// are supported"),
     };
     let port = uri.port_u16().unwrap_or(if tls { 443 } else { 80 });
     let ip = match host.parse::<std::net::IpAddr>() {
         Ok(ip) => ip,
-        Err(_) => *crate::resolve(&host).await?.first().ok_or_else(|| anyhow!("{host} 解析不出地址"))?,
+        Err(_) => *crate::resolve(&host).await?.first().ok_or_else(|| anyhow!("cannot resolve {host}"))?,
     };
     let fut = async {
         let tcp = tokio::net::TcpStream::connect((ip, port)).await?;
@@ -41,7 +41,7 @@ pub async fn connect(url: &str, token: &str, within: Duration) -> Result<Ws> {
         let (ws, _) = tokio_tungstenite::client_async(req, io).await?;
         anyhow::Ok(ws)
     };
-    tokio::time::timeout(within, fut).await.map_err(|_| anyhow!("{within:?} 没连上"))?
+    tokio::time::timeout(within, fut).await.map_err(|_| anyhow!("no connection in {within:?}"))?
 }
 
 /// TLS：ring，根证书用 webpki-roots。和 reqwest 那边一样，不读系统的证书。

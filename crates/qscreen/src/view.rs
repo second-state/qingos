@@ -1108,6 +1108,29 @@ pub(crate) const BATTERY_OFF_AT: u8 = 3;
 // 12-15 改成 15 分钟，充电时不关：3 分钟太快，合上去接个电话回来就得重新开机；充电时关机没有理由（dragon 定）。休眠接上以后这里只管睡了很久的情况。
 pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
 
+/// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
+pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
+    let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
+    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+}
+
+/// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
+/// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
+/// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
+pub(crate) fn lid_sleep(v: &mut View) {
+    auto_save(v);
+    eprintln!("[screen] 盖子合着，休眠");
+    let t = std::time::SystemTime::now();
+    match std::fs::write("/sys/power/state", "mem") {
+        Ok(()) => eprintln!("[screen] 醒了，睡了 {:.0} 秒", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Err(e) => eprintln!("[screen] 休眠没成：{e}"),
+    }
+    v.slept_at = Some(Instant::now());
+}
+
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。
 pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, now: Instant) {
@@ -9477,6 +9500,25 @@ col = [
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；
     /// 开发者口令对了才到系统页问，人按「开启」才开。开着时这一行在，能关。
+    /// 合盖休眠（rg34xxsp，12-15）：机型开了才睡；盖子合 3 秒才睡；醒了盖子还合着，再过 3 秒才再睡；开着盖不睡。
+    #[test]
+    fn lid_sleep_waits_and_does_not_loop() {
+        let mut v = View::default();
+        v.sys = Sys::None;
+        let t0 = Instant::now();
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "机型没开合盖休眠");
+        v.lid_sleep = true;
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.slept_at = Some(shut + LID_SLEEP_AFTER);
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
+        set_lid(&mut v, false);
+        assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
+    }
+
     #[test]
     fn dev_mode_without_screen_toggle_opens_only_by_unlock() {
         let _theme = theme_lock();

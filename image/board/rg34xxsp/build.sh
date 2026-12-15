@@ -142,6 +142,10 @@ if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; t
     grep -q 'sector += 2048 - (128 - 8) \* 2;' "$U/arch/arm/mach-sunxi/board.c" || { echo "   U-Boot 的备份位置改不上：这一版的 board.c 变了" >&2; exit 1; }
     touch "$U/.qing-split"
   fi
+  # LPDDR4 也用 ROCKNIX 的配置。主线的 anbernic_rg35xx_h700_defconfig 编出来的在真机上走不到 U-Boot
+  #（12-15 在一台 LPDDR4、屏 v1 的机器上试的；内存参数两份一样，差在 EFI 和上电的几项）。
+  # ROCKNIX 的还让 U-Boot 一起来就点灯：灯亮了就是过了内存初始化。
+  [ -f "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig" ] || fetch "$ROCKNIX_RAW/devices/H700/packages/u-boot-DDR4/sources/configs/anbernic_rg35xx_h700_lpddr4_defconfig" "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig"
   # BL31 带休眠（PSCI SYSTEM_SUSPEND）。休眠那段代码用 U-Boot 的内存驱动和配置编，所以 U-Boot 的源码要先在。
   # 源码树另起一个名字：原版那份（没打补丁）可能还在缓存里。
   T=$SRC/tf-a-$TFA_VERSION-suspend
@@ -160,7 +164,7 @@ if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; t
     fetch "$SUSPEND_STUB_URL" "$SRC/dl/h700-suspend-stub.tar.gz" "$SUSPEND_STUB_SHA256"
     untar "$SRC/dl/h700-suspend-stub.tar.gz" "$STUB"
     for ddr in lpddr4 lpddr3; do
-      cfg=anbernic_rg35xx_h700_defconfig
+      cfg=anbernic_rg35xx_h700_lpddr4_defconfig
       [ "$ddr" = lpddr3 ] && cfg=anbernic_rg35xx_h700_lpddr3_defconfig
       mkdir -p "$STUB/build-$ddr"
       make -s -C "$STUB/build-$ddr" -f "$STUB/Makefile" SRC_DIR="$STUB" UBOOT_DIR="$U" ATF_DIR="$T" DEFCONFIG="$U/configs/$cfg" OUT="suspend_stub_$ddr.bin" >/dev/null
@@ -173,10 +177,10 @@ if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; t
     make -s -C "$T" PLAT=sun50i_h616 DEBUG=0 -j"$JOBS" SUNXI_SYSTEM_SUSPEND=1 SUNXI_SUSPEND_STUB="$STUB/suspend_stub_lpddr4.bin" SUNXI_SUSPEND_STUB2="$STUB/suspend_stub_lpddr3.bin" bl31 >/dev/null
   fi
 
-  # LPDDR4 用主线的配置；LPDDR3 用 ROCKNIX 的。两份都不等开机菜单。
+  # 两种内存都用 ROCKNIX 的配置。两份都不等开机菜单。
   for ddr in lpddr4 lpddr3; do
     [ -f "$OUT/firmware-$ddr.bin" ] && continue
-    cfg=anbernic_rg35xx_h700_defconfig
+    cfg=anbernic_rg35xx_h700_lpddr4_defconfig
     [ "$ddr" = lpddr3 ] && cfg=anbernic_rg35xx_h700_lpddr3_defconfig
     UB=$U/build-$ddr
     make -s -C "$U" O="$UB" "$cfg" >/dev/null

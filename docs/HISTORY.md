@@ -2486,4 +2486,5 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   - `qdb-test.sh` 的状态盘只放 `wifi.key`。12-13 起这份文件加密，遮口令要靠连上过的网那份清单。
 - 还没过的两步，改动前也不过：`game-test.sh` 的「往下翻」和「替第一款游戏存了一份」。系统页多了电源那一行，`handheld` 也不再预装游戏，脚本没跟上。
 - 验了：cargo test（qinit、qmotion 在容器里跑）、彩排、`desk`、`handheld`、`headless` 和几份产品配置的 QEMU 验收。没上板。`robot-test.sh`、`voice-test.sh`、`powercut-test.sh`、`sim/robot/e2e.sh`、真模型的几个没跑。
-- 等连的日志在 SDK 里（`qfull/src/listen.rs`，qingos-sdk 的分支 `claude/log-english`）。它合并以前，`listen-test.sh`、`call-test.sh`、`front-test.sh` 认不到新的字。
+- 等连的日志在 SDK 里（`qfull/src/listen.rs`，qingos-sdk#18 已合并，`Cargo.lock` 跟到了 ac49c14）。
+  本机用 patch 指到 `~/workspace/qingos-sdk` 的，要先拉那边的 main，不然 `listen-test.sh`、`call-test.sh`、`front-test.sh` 认不到新的字。

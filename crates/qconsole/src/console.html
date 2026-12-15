@@ -506,6 +506,8 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
             <button class="btn" id="rebootBtn" style="min-height:44px"><svg class="i" style="width:16px;height:16px"><use href="#i-power"/></svg><span id="rebootLbl" data-t="reboot"></span></button>
             <p class="hint" style="margin:10px 0 0" data-t="rebootHint"></p>
           </section>
+          <!-- 开发者口令（docs/adr/0084）：放在设置页。开发者页只有开发者模式开着才有，关着时人到不了那里。 -->
+          <div class="line" id="unlockBox" hidden><label class="sr" for="unlockPw" data-t="unlockPh"></label><input id="unlockPw" type="password" autocomplete="off" data-tp="unlockPh"><button class="btn sm" id="unlockBtn" data-t="unlockBtn"></button></div>
           <a class="dashed" id="devNote" href="#dev" hidden style="display:block;color:inherit">
             <div class="line" style="gap:10px"><svg class="i" style="color:var(--dim)"><use href="#i-dev"/></svg><b data-t="devNoteTitle"></b></div>
             <p class="hint" style="margin:8px 0 0" data-t="devNote"></p>
@@ -555,7 +557,7 @@ pre.logs { margin:0; padding:14px 24px; font:12px/1.55 var(--mono); white-space:
             <div class="sub" id="otaHint" style="margin:4px 0 12px"></div>
             <div class="line"><label class="sr" for="otaUrl" data-t="otaPh"></label><input id="otaUrl" type="url" data-tp="otaPh"><button class="btn sm" id="otaBtn" data-t="otaBtn"></button></div>
             <div class="line" id="chanBox" hidden style="margin-top:12px"><label class="sr" for="chan" data-t="verChannel"></label><input id="chan" type="text" data-tp="chanPh"><button class="btn sm" id="chanBtn" data-t="save"></button></div>
-            <div class="line" id="unlockBox" hidden style="margin-top:12px"><label class="sr" for="unlockPw" data-t="unlockPh"></label><input id="unlockPw" type="password" autocomplete="off" data-tp="unlockPh"><button class="btn sm" id="unlockBtn" data-t="unlockBtn"></button></div>
+            <div class="line" id="lockBox" hidden style="margin-top:12px;justify-content:space-between"><span class="hint" data-t="lockHint"></span><button class="btn sm" id="lockBtn" data-t="lockBtn"></button></div>
           </section>
           <section class="card pad">
             <div class="line" style="justify-content:space-between"><h2 data-t="devBeep"></h2><button class="btn sm" id="beepBtn" data-t="devBeepBtn"></button></div>
@@ -829,6 +831,8 @@ const T = {
     otaHint: '网址下面要有 SHA256SUMS、Image、initramfs.cpio.gz。写进另一个槽，下次开机试它。',
     otaNoEsp: '没挂启动分区，不能升级（QEMU 里没给，或者板子上没找到）。',
     chanPh: '更新通道，比如 beta',
+    lockHint: '开发者模式开着',
+    lockBtn: '关闭并重启',
     unlockPh: '开发者口令',
     unlockBtn: '开发者模式',
     unlockAsk: '口令对了。在设备屏上按「开启」。',
@@ -1092,6 +1096,8 @@ const T = {
     otaHint: 'The URL must hold SHA256SUMS, Image and initramfs.cpio.gz. It writes to the other slot and tries it at the next start.',
     otaNoEsp: 'No boot partition is mounted, so the device cannot update (QEMU has none, or the board did not find it).',
     chanPh: 'Update channel, e.g. beta',
+    lockHint: 'Developer mode is on',
+    lockBtn: 'Turn off and restart',
     unlockPh: 'Developer password',
     unlockBtn: 'Developer mode',
     unlockAsk: 'The password is correct. Press Turn on on the device screen.',
@@ -1207,6 +1213,7 @@ async function loadState() {
   if (!$('#otaHint').dataset.busy) $('#otaHint').textContent = s.esp ? t('otaHint') : t('otaNoEsp');
   $('#chanBox').hidden = !s.update || !s.dev;
   $('#unlockBox').hidden = !s.dev_unlock;
+  $('#lockBox').hidden = !s.dev;
   $('#procCount').textContent = s.procs.length || '';
   $('#procs tbody').innerHTML = s.procs.length
     ? s.procs.map(p => `<tr><td><b>${esc(p.name)}</b></td><td class="hint">${esc(p.kind)}</td><td class="num mono">${p.pid}</td><td><span class="chip ${p.isolated ? 'ok' : 'bad'}">${p.isolated ? t('yes') : t('no')}</span></td><td><span class="chip">${p.network ? t('yes') : t('no')}</span></td></tr>`).join('')
@@ -1644,6 +1651,10 @@ $('#chanBtn').onclick = async () => {
   const ch = $('#chan').value.trim(); if (!ch) return;
   const r = await api('/api/update/channel', {channel: ch});
   if (r.ok) { toast(t('saved')); $('#chan').value = ''; await loadState(); loadUpdate(); } else toast(t('saveFail', r.error), true);
+};
+$('#lockBtn').onclick = async () => {
+  const r = await api('/api/dev/lock', {});
+  toast(r.ok ? t('done') : r.error, !r.ok);
 };
 $('#unlockBtn').onclick = async () => {
   const pw = $('#unlockPw').value; if (!pw) return;

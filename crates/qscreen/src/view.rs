@@ -2767,8 +2767,8 @@ impl Themes {
     }
 }
 
-/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
-const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。这是默认的；机型用 `[screen] dim_secs` 改。
+pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
 /// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
@@ -2780,7 +2780,7 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
-    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
+    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
 }
 
 /// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
@@ -2813,7 +2813,7 @@ pub(crate) fn brightness(v: &View) -> f32 {
 /// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
 pub(crate) fn light(v: &View, epaper: bool) -> f32 {
     if epaper && !v.lid_closed {
-        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > v.dim_after);
         let base = if idle { 0.15 } else { 1.0 };
         return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
     }
@@ -4876,7 +4876,7 @@ pub(crate) fn update_ask_tick(v: &mut View) {
         && v.entry.is_none()
         && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     let idle = v.touched.elapsed();
-    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < v.dim_after;
     let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
     let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
     let touched_again = v.update_asked.is_none_or(|t| v.touched > t);

@@ -445,6 +445,8 @@ pub struct Ready {
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 关着时系统页上有没有开发者模式这一行（产品配置 `[dev] screen`，docs/adr/0084 第 2 条）。
     pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -818,6 +820,7 @@ impl Default for Ready {
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -1011,6 +1014,8 @@ pub(crate) struct View {
     pub dev_ask: bool,
     /// 关着时系统页上有没有开发者模式这一行（docs/adr/0084 第 2 条）。
     pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
     /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
     pub console: Option<ConsoleView>,
     pub console_set: ConsoleSetFn,
@@ -1209,6 +1214,7 @@ impl Default for View {
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
             dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
             console: None,
             console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
             auto_update: true,
@@ -1333,6 +1339,7 @@ impl Face {
         v.dev = r.dev;
         v.dev_set = r.dev_set;
         v.dev_screen = r.dev_screen;
+        v.dim_after = r.dim_after;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
             v.console_set = set;

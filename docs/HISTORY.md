@@ -2322,7 +2322,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
-## 2026-12-13 qbrowser 跟到 Gloria 71d955b
+## 2026-12-13 qbrowser 跟到 Gloria 0567513
 
 - Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
   worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
@@ -2339,6 +2339,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 第九次：`Referer` 照标准的策略发；校验脚本的 `integrity`；响应边收边给；日期和颜色控件能请宿主弹选择器（`qbrowser` 没接，日期照样能手动输入）；还有滤镜、双向文本、多列、字体加载、字节流、装饰器。
   带 `crossorigin` 的跨源脚本，服务器没发 `Access-Control-Allow-Origin` 的，以前能加载，现在照标准不加载。六种验收没有专门测这一条。只改 Cargo.lock，六种都过。
 - 第十次：Gloria 有了 HTTP 缓存，宿主给了才用；`qbrowser` 不开，登录页要拿网关最新的回答，也省内存。还有文档里选文字和编辑、Web Animations API。只改 Cargo.lock，六种都过。
+- 第十一次：竖排、换行和空白照新的标准、`calc-size()`、OffscreenCanvas、定制内置元素。竖排的字由 `gloria-ref` 画，`qbrowser` 不用改。只改 Cargo.lock，六种都过。
+  Gloria 在开发机上量到排版变慢：从 71d955b 到它还没推送的 1bad255，慢 12% 到 23%，这一版占一部分。它在查原因。板子上没量。
 - `Page` 那层的接口没变，`qbrowser` 只改 Cargo.lock。`cargo test` 过，clippy 没有新警告。
 - 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
 - 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。

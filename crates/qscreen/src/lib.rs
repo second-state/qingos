@@ -447,6 +447,8 @@ pub struct Ready {
     pub dev_screen: bool,
     /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
     pub dim_after: Duration,
+    /// 出厂的亮度（`[screen] bright`）。设置里存了人调的就用人调的。
+    pub bright: u32,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -821,6 +823,7 @@ impl Default for Ready {
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_screen: true,
             dim_after: view::DAY_DIM_AFTER,
+            bright: 100,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -1317,7 +1320,8 @@ impl Face {
         if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
             v.appearance = a;
         }
-        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
+        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。没存过亮度用机型出厂的。
+        v.bright = r.bright.clamp(view::BRIGHT_STEP, 100);
         if let Some(st) = self.store.lock().unwrap().as_ref() {
             let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
             if let Some(n) = get("audio.volume") {

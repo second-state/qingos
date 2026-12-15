@@ -5,7 +5,7 @@
 #   Esc+X 截图，音量键调音量，Esc+下调亮度；菜单层上存档、读档；
 #   block 开着按电源键关机，关之前替它存一份；同一块状态盘再开机，开 block 先问接着玩，选了方块回到关机时的地方；
 #   合上盖子屏黑、按键不算，打开接着玩（ADR 0030 第 22 条）；
-#   B 退出回家；再选第一款游戏开；电量低到关机线（在充电不算），替它存一份再关机（ADR 0030 第 20 条）。
+#   B 退出回家；再选 block 开，不问，接着刚才的地方；电量低到关机线（在充电不算），替它存一份再关机（ADR 0030 第 20 条）。
 # block 是 crates/full-block，不进镜像：这里编好放进状态盘的 /var/qing/apps，排在镜像预装的整屏 app 后面。
 #
 #   MACHINE=handheld ARCH=arm64 image/docker/build.sh   # 先出参考机型 handheld 的镜像
@@ -84,17 +84,6 @@ print(f"  强调色的点 {a} → {b}")
 sys.exit(0 if b - a > 200 else 1)
 PY
 }
-# 两张截图有一成以上的点不一样：换了一屏。只差一个钟的两张家差千分之一。
-# 像素主题的家和样板游戏的底色都是深紫，所以差 12 就算不一样。
-differs() {
-  python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
-import sys
-a, b = (open(f, "rb").read().split(maxsplit=4)[4] for f in sys.argv[1:3])
-n = sum(1 for i in range(0, min(len(a), len(b)), 30) if abs(a[i] - b[i]) > 12)
-print(f"  {n * 100 // (len(a) // 30)}% 的点不一样")
-sys.exit(0 if n > len(a) // 30 // 10 else 1)
-PY
-}
 # 同一页翻了一页：页头（屏的上面三成，返回键和页名）一样，下面有百分之二以上的点不一样。
 paged() {
   python3 -I - "$SHOTS/$1.ppm" "$SHOTS/$2.ppm" <<'PY'
@@ -124,7 +113,7 @@ PY
 }
 
 # block 在家里排第几个：镜像预装的整屏 app 数加一。
-BLOCK_AT=$(( $(grep -l '^screen *= *"full"' "$OUT"/rootfs/apps/*/app.toml | wc -l) + 1 ))
+BLOCK_AT=$(( $(grep -l '^screen *= *"full"' "$OUT"/rootfs/apps/*/app.toml 2>/dev/null | wc -l) + 1 ))
 
 check "开机" wait_for "type a sentence" 150
 check "运行时找到键盘" wait_for "key state /dev/input" 1
@@ -137,7 +126,12 @@ shot 0-home
 mon "sendkey down"; sleep 0.4; mon "sendkey up"; sleep 0.4; mon "sendkey x"; sleep 1   # 第一行 → 「设置」
 mon "sendkey down"; sleep 0.4; mon "sendkey x"; sleep 1                               # 「系统」
 shot 0-sys1
-for _ in 1 2 3; do mon "sendkey down"; sleep 0.4; done; mon "sendkey x"; sleep 1     # 第一行是语言的两个按钮，第三下选中「往下翻」
+# 选中框的次序是各行的按钮、「往下翻」、左上角的返回。第一下选中第一个按钮，往上一下绕到返回，再往上一下是「往下翻」。
+# 从末尾数：上面加了行，按键次数不变。
+mon "sendkey down"; sleep 0.4
+for _ in 1 2; do mon "sendkey up"; sleep 0.4; done
+shot 0-sys1f
+mon "sendkey x"; sleep 1
 shot 0-sys2
 check "系统页按「往下翻」，还在系统页，换了下面几行" paged 0-sys1 0-sys2
 mon "sendkey z"; sleep 0.5; mon "sendkey z"; sleep 1                                  # B 回设置，再 B 回家
@@ -268,11 +262,13 @@ mon "sendkey esc"; sleep 0.5
 mon "sendkey z"; sleep 1   # 菜单层上 B 是退出
 shot 5-exit
 ! mostly_game 5-exit; check "按 B 退出，回到家" test $? -eq 0
-# 选中框还在 block 上：往上四下到第一款游戏，按 A 开。
-for _ in 1 2 3 4; do mon "sendkey up"; sleep 0.4; done
-mon "sendkey x"; sleep 3
-shot 6-sample
-check "选第一款游戏开，换了一屏" differs 5-exit 6-sample
+# 再开 block（参考机型 handheld 没预装游戏）：auto.sav 刚才用掉了，所以不问。退出只是停着它，方块还在刚才的地方。
+for _ in $(seq "$BLOCK_AT"); do mon "sendkey down"; sleep 0.4; done
+mon "sendkey x"; sleep 2
+shot 6-again
+check "再选 block 开，不问接着玩，屏上是它的画面" mostly_game 6-again
+read -r xa _ <<<"$(block_at 6-again)"
+check "方块还在退出时的地方（${xr:-?} → ${xa:-?}）" test -n "${xa:-}" -a "$(( ${xa:-0} - ${xr:-0} ))" -le 10 -a "$(( ${xr:-0} - ${xa:-0} ))" -le 10
 # 没电前自动存（ADR 0030 第 20 条）。QEMU 没有电池：开发者模式的控制台 /api/battery 替它报。运行时十秒看一次电池。
 code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 battery() { curl -s -o /dev/null -H "X-Qing-Code: $code" -X POST -d "{\"percent\":$1,\"charging\":$2}" "http://127.0.0.1:${QING_CONSOLE_PORT:-8080}/api/battery"; }
@@ -280,7 +276,7 @@ battery 2 true; sleep 12
 ! clean | grep -q "battery at the power-off level"; check "电量低但在充电，不关机" test $? -eq 0
 battery 2 false
 check "电量低到关机线，运行时说要关机" wait_for "battery at the power-off level, saving and powering off" 15
-check "关机前替第一款游戏存了一份" wait_for "saved before power off /var/qing/saves/.*/auto.sav" 5
+check "关机前替 block 存了一份" wait_for "saved before power off /var/qing/saves/block/auto.sav" 5
 for _ in $(seq 30); do kill -0 $Q 2>/dev/null || break; sleep 1; done
 ! kill -0 $Q 2>/dev/null; check "QEMU 自己退了（关机了）" test $? -eq 0
 exec 3>&-

@@ -788,6 +788,7 @@ async fn main() -> Result<()> {
                 Arc::new(move |on: bool| set_dev_mode(on, &user))
             },
             dev_screen: cfg.dev.screen,
+            dim_after: std::time::Duration::from_secs(cfg.screen.dim_secs),
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {

@@ -1998,6 +1998,20 @@ impl Face {
                             let toast_moved = toast != full_toast;
                             if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want || toast_moved) {
                                 full_toast = toast;
+                                // 平常的一帧直接拷到屏上（12-15 RG34XXSP：一秒 60 帧，下面那条路每帧转两遍格式，这条线程占半个核）。
+                                // 有背光时亮度不在这里乘；没有提示条、不截图、屏不转、不是电子纸才走这条。
+                                if toast.is_none() && !want && backlight.is_some() && paper.is_none() && rot.degrees == 0 && blit_xrgb(&mut screen, &full_buf) {
+                                    if let Some(b) = backlight.as_mut() {
+                                        b.set(level);
+                                    }
+                                    if let Err(e) = screen.flip() {
+                                        eprintln!("[screen] flip：{e:#}");
+                                    }
+                                    last = None;
+                                    clean = None;
+                                    std::thread::sleep(Duration::from_millis(5));
+                                    continue;
+                                }
                                 for (d, s) in big.as_chunks_mut::<4>().0.iter_mut().zip(&full_buf) {
                                     d.copy_from_slice(&[(s >> 16) as u8, (s >> 8) as u8, *s as u8, 255]);
                                 }
@@ -2500,6 +2514,25 @@ fn present(screen: &mut Screen, paper: &mut Option<epaper::Paper>, rgba: &[u8], 
     }
 }
 
+/// 整屏 app 的一帧（每个点 0x00RRGGBB）直接拷进后缓冲：小端上它就是 XRGB8888 的字节。大小对不上回 false，不拷。
+fn blit_xrgb(screen: &mut Screen, src: &[u32]) -> bool {
+    let f = screen.back();
+    let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
+    if src.len() != w * h || f.bytes.len() < (h.saturating_sub(1)) * pitch + w * 4 {
+        return false;
+    }
+    xrgb_rows(src, f.bytes, w, pitch);
+    true
+}
+
+fn xrgb_rows(src: &[u32], dst: &mut [u8], w: usize, pitch: usize) {
+    for (row, out) in src.chunks_exact(w).zip(dst.chunks_mut(pitch)) {
+        for (s, d) in row.iter().zip(out.as_chunks_mut::<4>().0.iter_mut()) {
+            *d = s.to_le_bytes();
+        }
+    }
+}
+
 fn blit(screen: &mut Screen, rgba: &[u8], level: f32, rot: Rotation) {
     let f = screen.back();
     let (w, h, pitch) = (f.width as usize, f.height as usize, f.pitch as usize);
@@ -2721,6 +2754,18 @@ pub(crate) fn button_of(key: &str) -> Option<Button> {
 
 #[cfg(test)]
 mod queue_tests {
+
+    /// 直接拷的那条路写出来的字节，和原来转两遍的那条路（亮度 1）一样：B、G、R、0。行尾的填充（pitch 比宽多的）不动。
+    #[test]
+    fn xrgb_rows_match_the_slow_path() {
+        let src = [0x0011_2233u32, 0x00aa_bbcc, 0x00ff_0000, 0x0000_00ff];
+        let mut dst = [0xeeu8; 2 * 12];
+        super::xrgb_rows(&src, &mut dst, 2, 12);
+        assert_eq!(dst[..8], [0x33, 0x22, 0x11, 0, 0xcc, 0xbb, 0xaa, 0]);
+        assert_eq!(dst[8..12], [0xee; 4]);
+        assert_eq!(dst[12..20], [0, 0, 0xff, 0, 0xff, 0, 0, 0]);
+    }
+
     use super::*;
 
     fn shown(c: Card) -> Shown {

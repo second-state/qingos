@@ -673,13 +673,29 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             if !states.split_whitespace().any(|s| s == "mem") {
                 return Response::json(json!({"ok":false,"error":format!("内核不能休眠：/sys/power/state 是「{}」", states.trim())})).write(&mut sock).await;
             }
-            std::thread::spawn(|| {
+            // {"secs":5,"times":50}：用 RTC 的闹钟自己醒，连睡这么多次，数醒不过来的有几次（醒不过来看门狗会重启，日志就断在那一次）。
+            // 不写 secs：睡到有人按电源键或开盖。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let secs = body["secs"].as_u64();
+            let times = body["times"].as_u64().unwrap_or(1).clamp(1, 1000);
+            std::thread::spawn(move || {
                 std::thread::sleep(std::time::Duration::from_secs(1));
-                eprintln!("[console] 休眠：写 mem（mem_sleep：{}）", std::fs::read_to_string("/sys/power/mem_sleep").unwrap_or_default().trim());
-                let t = std::time::SystemTime::now();
-                match std::fs::write("/sys/power/state", "mem") {
-                    Ok(()) => eprintln!("[console] 醒了：墙上的钟过了 {:.0} 秒", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
-                    Err(e) => eprintln!("[console] 休眠没成：{e}"),
+                for n in 1..=times {
+                    if let Some(secs) = secs {
+                        // 先清掉旧的闹钟再定新的：还有没到点的闹钟时直接写会报忙。
+                        let _ = std::fs::write("/sys/class/rtc/rtc0/wakealarm", "0");
+                        if let Err(e) = std::fs::write("/sys/class/rtc/rtc0/wakealarm", format!("+{secs}")) {
+                            eprintln!("[console] 定不了闹钟：{e}");
+                            return;
+                        }
+                    }
+                    eprintln!("[console] 休眠 {n}/{times}：写 mem");
+                    let t = std::time::SystemTime::now();
+                    match std::fs::write("/sys/power/state", "mem") {
+                        Ok(()) => eprintln!("[console] 醒了 {n}/{times}：墙上的钟过了 {:.0} 秒", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+                        Err(e) => eprintln!("[console] 休眠没成 {n}/{times}：{e}"),
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
                 }
             });
             Response::json(json!({"ok":true,"states":states.trim()})).write(&mut sock).await

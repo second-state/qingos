@@ -689,7 +689,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
         }
         Act::Dev(false) => v.dev_ask = false,
         // 产品关了屏上的开关（docs/adr/0084 第 2 条）：关着时不能从屏上开，只能用开发者口令叫出这句问话。
-        Act::Dev(true) if !v.dev_ask && !v.dev && !v.dev_screen => {}
+        Act::Dev(true) if !v.dev_ask && !v.dev_screen => {}
         Act::Dev(true) if !v.dev_ask => v.dev_ask = true,
         Act::Dev(true) => {
             v.dev_ask = false;
@@ -4110,8 +4110,8 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
             };
             rows.push(list_row(El::text(tr("恢复出厂"), TextStyle::new(fs_row_h(), ink()).leading(1.2)), Some(meta(tr(line))), right));
             // 开发者模式：串口上能进 shell、能起进程 app、控制台用固定口令（docs/adr/0010）。点一次问一句，再点才改、重启。
-            // 产品关了屏上的开关（docs/adr/0084 第 2 条）：关着、也没在问时不画这一行。
-            if v.dev || v.dev_ask || v.dev_screen {
+            // 产品关了屏上的开关（docs/adr/0084 第 2 条）：没在问时不画这一行，开着也不画。开和关都在控制台。
+            if v.dev_ask || v.dev_screen {
                 let (line, right) = match (v.dev, v.dev_ask) {
                     (false, true) => ("打开后串口上能进 shell，能拿 root。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("开启"))]),
                     (true, true) => ("关掉后没有 shell，控制台口令开机随机。现在重启。", vec![button_s(b.id(Act::Dev(false)), tr("取消")), button_s(b.id(Act::Dev(true)), tr("关闭"))]),
@@ -9511,9 +9511,10 @@ col = [
         assert!(last(&v).contains("能拿 root"), "{}", last(&v));
         act(&mut v, Act::Dev(true), &bus, None);
         assert_eq!(*got.lock().unwrap(), vec![true]);
-        // 开着：这一行在，能关。
+        // 开着：这一行也不在。关在控制台。
         v.dev = true;
-        assert!(last(&v).contains("串口上 /sh"), "{}", last(&v));
+        v.dev_ask = false;
+        assert!(!last(&v).contains("串口上 /sh"), "{}", last(&v));
     }
 
     #[test]

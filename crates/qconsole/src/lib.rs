@@ -900,6 +900,22 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(r).write(&mut sock).await
         }
+        ("POST", "/api/dev/lock") => {
+            // 关开发者模式（docs/adr/0084 第 2 条）：产品把屏上的那一行拿掉了，在这里关。删开关、重启，不问：关是往安全的方向走。
+            let r = if !qcore::dev_mode() {
+                json!({"ok":false,"error":"开发者模式没开着"})
+            } else {
+                match std::fs::remove_file(qcore::DEV_FLAG) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => json!({"ok":false,"error":format!("删不了 {}：{e}", qcore::DEV_FLAG)}),
+                    _ => {
+                        eprintln!("[console] 在控制台关了开发者模式，重启");
+                        inner.deps.bus.emit(Event::Reboot);
+                        json!({"ok":true})
+                    }
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/update/channel") => {
             // 换更新通道（VibePlay ADR 0001 第 2 条）：只在开发者模式下能换，别人只用出厂的通道。
             let body: Value = req.json().unwrap_or(Value::Null);

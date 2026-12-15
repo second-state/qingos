@@ -3,7 +3,7 @@
 #   一、开机：不是开发者模式。控制台不让换通道。错的口令不认。
 #       对的口令：屏跳到系统页问开不开，按「开启」，写开关、重启。
 #   二、同一块状态盘再开机：是开发者模式。能把通道换成 beta，查更新取 beta.json。
-#   三、删掉状态盘上的开关（等于关了开发者模式）再开机：存着的 beta 不管用，查更新取 stable.json。
+#   三、在控制台关掉开发者模式（/api/dev/lock），它自己重启：存着的 beta 不管用，查更新取 stable.json。
 #
 #   MACHINE=handheld PRODUCT=update ARCH=arm64 image/docker/build.sh   # 先出镜像
 #   image/dev-unlock-test.sh                                           # 约五分钟（开三次机）
@@ -98,13 +98,11 @@ check "通道是 beta" test "$(api /api/state | field update.channel)" = '"beta"
 : > "$HITS"
 api /api/update >/dev/null
 check "查更新取 beta.json" grep -q '/handheld/beta.json' "$HITS"
-echo "/reboot" >&3
+check "在控制台关开发者模式" test "$(post /api/dev/lock '{}' | field ok)" = true
 check "重启（QEMU 自己退出）" gone
 exec 3>&-
 
-echo "== 第三次开机：删掉开关（关了开发者模式），设置里还存着 beta"
-debugfs -w -R "rm dev-mode" "$STATE" >/dev/null 2>&1
-check "开关删掉了" sh -c "! debugfs -R 'ls' '$STATE' 2>/dev/null | grep -q dev-mode"
+echo "== 第三次开机：在控制台关了开发者模式，设置里还存着 beta"
 check "开机，串口上有口令" boot
 check "不是开发者模式" test "$(api /api/state | field dev)" = false
 check "通道回到 stable" test "$(api /api/state | field update.channel)" = '"stable"'

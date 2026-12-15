@@ -200,6 +200,14 @@ fn release_manifest(image: &Path, out: &Path, channel: &str, o: &Opts, sk: &[u8]
     if data.exists() && !kexec {
         pick.push((data, "qing-data.squashfs".into()));
     }
+    // 开机固件（rg34xxsp）：镜像目录里有就带上，只带挑中的设备树用的那种内存的。设备自己换（qconsole::bootfw）。
+    for ddr in ["lpddr3", "lpddr4"] {
+        let name = format!("firmware-{ddr}.bin");
+        let wanted = pick.iter().any(|(_, n)| n.ends_with(".dtb") && n.contains("lpddr3") == (ddr == "lpddr3"));
+        if wanted && image.join(&name).is_file() {
+            pick.push((image.join(&name), name));
+        }
+    }
     let mut files = Vec::new();
     for (src, name) in pick {
         std::fs::copy(&src, dst.join(&name)).with_context(|| format!("拷不了 {}", src.display()))?;
@@ -310,7 +318,7 @@ mod tests {
             format!("[update]\nurl = \"https://u/vibeplay\"\nproduct = \"vibeplay\"\nmachine = \"game\"\nversion = \"{version}\"\nchannel = \"stable\"\nbuild = \"qingos a · vibeplay b\"\n"),
         )
         .unwrap();
-        for (n, b) in [("Image", "k"), ("initramfs.cpio.gz", "i"), ("v1.dtb", "1"), ("v2.dtb", "2"), ("qing-data-device.squashfs", "d"), ("card.img", "cardcard")] {
+        for (n, b) in [("Image", "k"), ("initramfs.cpio.gz", "i"), ("v1.dtb", "1"), ("v2.dtb", "2"), ("qing-data-device.squashfs", "d"), ("card.img", "cardcard"), ("firmware-lpddr3.bin", "f3"), ("firmware-lpddr4.bin", "f4")] {
             std::fs::write(dir.join(n), b).unwrap();
         }
     }
@@ -344,7 +352,7 @@ mod tests {
         assert_eq!(m.version, "1.0.0");
         assert_eq!(m.interface, qcore::INTERFACE);
         let names: Vec<_> = m.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Image", "initramfs.cpio.gz", "v2.dtb", "qing-data.squashfs"], "只带 --dtb 写的那份");
+        assert_eq!(names, ["Image", "initramfs.cpio.gz", "v2.dtb", "qing-data.squashfs", "firmware-lpddr4.bin"], "只带 --dtb 写的那份，开机固件只带它用的那种内存的");
         assert_eq!(std::fs::read(out.join(&m.files[3].path)).unwrap(), b"d");
         let card = m.card.as_ref().unwrap();
         assert_eq!(card.extract_size, 8);

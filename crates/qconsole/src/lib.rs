@@ -12,6 +12,7 @@ pub mod qdb;
 mod mcp;
 pub mod market;
 pub mod nearby;
+pub mod bootfw;
 pub mod ota;
 pub mod release;
 mod page;

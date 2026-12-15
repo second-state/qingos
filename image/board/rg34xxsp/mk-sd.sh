@@ -7,7 +7,10 @@
 #
 # 卡上的样子（照 ROCKNIX，见 docs/research/rg34xxsp-bringup-2026-11-10.md 第 5.4 节）：
 #   0          MBR
-#   8 KiB      u-boot-<DDR>.bin（BROM 从这里读 SPL）
+#   8 KiB      SPL A（BROM 先读这份）       开机固件 firmware-<DDR>.bin 切成 SPL 和 FIT，各写两份：
+#   256 KiB    SPL B（A 坏了 BROM 读这份）   在线换固件时断电也有一份能起（crates/qconsole/src/bootfw.rs）
+#   1 MiB      FIT A（BL31 + U-Boot）
+#   2 MiB      FIT B
 #   16 MiB 起  分区 1，FAT32，卷标 QING：boot.scr（选槽，ADR 0053 第 7 条），a/ 和 b/ 两个槽。
 #              槽里是 Image、initramfs.cpio.gz、这台用的 dtb、qing-data.squashfs（数据盘跟着槽走）。
 #              出厂只写 a，b 空着，第一次在线升级写 b。uboot.env 由 boot.scr 第一次开机时 saveenv 写出来。
@@ -19,7 +22,7 @@ PANEL=${PANEL:-v2}
 DDR=${DDR:-lpddr3}
 case "$PANEL" in v1) DTB=qing-rg34xx-sp ;; v2) DTB=qing-rg34xx-sp-v2 ;; *) echo "PANEL 只能是 v1 或 v2" >&2; exit 1 ;; esac
 case "$DDR" in lpddr4) DTB=$DTB.dtb ;; lpddr3) DTB=$DTB-lpddr3.dtb ;; *) echo "DDR 只能是 lpddr4 或 lpddr3" >&2; exit 1 ;; esac
-for f in Image initramfs.cpio.gz "$DTB" "u-boot-$DDR.bin"; do
+for f in Image initramfs.cpio.gz "$DTB" "firmware-$DDR.bin"; do
   [ -f "$OUT/$f" ] || { echo "没有 $OUT/$f：先在 VibePlay 的仓库里跑 BOARD=rg34xxsp product/build.sh" >&2; exit 1; }
 done
 BOOT_MB=${BOOT_MB:-256}
@@ -61,7 +64,13 @@ mbr[510:512] = b"\x55\xaa"
 with open(img, "r+b") as f:
     f.write(mbr)
 PY
-dd if="$OUT/u-boot-$DDR.bin" of="$IMG" bs=1024 seek=8 conv=notrunc status=none
+# SPL 多长写在它的头里（0x10，小端）。
+FW=$OUT/firmware-$DDR.bin
+SPL_LEN=$(od -An -tu4 -j16 -N4 "$FW" | tr -d ' ')
+[ $((SPL_LEN % 512)) = 0 ] && [ "$SPL_LEN" -le $((248 * 1024)) ] || { echo "SPL 的长度不对：$SPL_LEN" >&2; exit 1; }
+[ $(($(stat -c %s "$FW") - SPL_LEN)) -le $((1024 * 1024)) ] || { echo "FIT 超过 1 MiB，放不下" >&2; exit 1; }
+for at in 16 512; do dd if="$FW" of="$IMG" bs=512 seek=$at count=$((SPL_LEN / 512)) conv=notrunc status=none; done
+for at in 2048 4096; do dd if="$FW" of="$IMG" bs=512 skip=$((SPL_LEN / 512)) seek=$at conv=notrunc status=none; done
 dd if="$W/boot.img" of="$IMG" bs=1M seek=16 conv=notrunc status=none
 dd if="$W/state.img" of="$IMG" bs=512 seek="$START2" conv=notrunc status=none
 echo "   SD 卡镜像 $IMG（$(du -h "$IMG" | cut -f1)，屏 $PANEL，内存 $DDR）"

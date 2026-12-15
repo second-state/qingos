@@ -16,7 +16,7 @@
 //! 老的卡（12-15 以前）只有一份：SPL 在 8 KiB，FIT 紧跟着，盖住了 256 KiB。搬到新布局时，
 //! 写 SPL A 的那一下（40 KiB）断电就起不来，要重新刷卡。只有这一下，搬过以后没有。
 //!
-//! 新固件是槽里的 `firmware-<内存>.bin`（`u-boot-sunxi-with-spl.bin` 原样），SPL 的版本串里带 [`MARK`]：
+//! 新固件是槽里的 `firmware.bin`（`u-boot-sunxi-with-spl.bin` 原样），SPL 的版本串里带 [`MARK`]：
 //! 没带的是老布局编的，不写。
 
 use anyhow::{bail, Context, Result};
@@ -235,8 +235,13 @@ fn power_ok() -> bool {
         .unwrap_or(true)
 }
 
-/// 这个槽带的固件：`firmware-lpddr3.bin` 或 `firmware-lpddr4.bin`，看这台用的设备树（`FDT_FILE`）。没带就是 None。
+/// 这个槽带的固件：`firmware.bin`（两种内存都认，1.0.27 起）。没带就是 None。
+/// 1.0.26 的包分两种内存各一份（`firmware-lpddr3.bin`、`firmware-lpddr4.bin`），看这台用的设备树（`FDT_FILE`）。
 fn slot_firmware(esp: &Path, slot: &str) -> Option<PathBuf> {
+    let both = esp.join(slot).join("firmware.bin");
+    if both.is_file() {
+        return Some(both);
+    }
     let env = qbootenv::Store::find(esp).read().ok()?.ok()?;
     let fdt = env.get("FDT_FILE").filter(|f| !f.is_empty())?;
     let ddr = if fdt.contains("lpddr3") { "lpddr3" } else { "lpddr4" };

@@ -1,0 +1,225 @@
+--- a/arch/arm/mach-sunxi/dram_sun50i_h616.c
++++ b/arch/arm/mach-sunxi/dram_sun50i_h616.c
+@@ -22,6 +22,46 @@
+ #include <asm/arch/prcm.h>
+ #include <linux/bitops.h>
+ #include <linux/delay.h>
++
++#ifdef CONFIG_QING_DRAM_AUTO
++/*
++ * QingOS: one SPL for boards with LPDDR4 and boards with LPDDR3.
++ * sunxi_dram_init() tries LPDDR4 first, then LPDDR3. A try with the wrong
++ * type must fail and return, not panic: a timeout sets a flag instead.
++ */
++#include <axp_pmic.h>
++#include <time.h>
++
++static bool qing_timeout;
++
++static void qing_await_completion(u32 *reg, u32 mask, u32 val)
++{
++	unsigned long tmo = timer_get_us() + 200000;
++
++	/* One timeout ends this try: do not wait again for each step. */
++	if (qing_timeout)
++		return;
++	while ((readl(reg) & mask) != val) {
++		if (timer_get_us() > tmo) {
++			qing_timeout = true;
++			return;
++		}
++	}
++}
++#define mctl_await_completion qing_await_completion
++
++void mctl_set_timing_params_lpddr3(const struct dram_para *para);
++void mctl_set_timing_params_lpddr4(const struct dram_para *para);
++
++static void qing_set_timing_params(const struct dram_para *para)
++{
++	if (para->type == SUNXI_DRAM_TYPE_LPDDR3)
++		mctl_set_timing_params_lpddr3(para);
++	else
++		mctl_set_timing_params_lpddr4(para);
++}
++#define mctl_set_timing_params qing_set_timing_params
++#endif
+ 
+ enum {
+ 	MBUS_QOS_LOWEST = 0,
+@@ -246,6 +286,14 @@
+ 	0x18, 0x04, 0x1a
+ #endif
+ };
++#ifdef CONFIG_QING_DRAM_AUTO
++static const u8 phy_init_lpddr3[] = {
++	0x18, 0x00, 0x04, 0x09, 0x06, 0x05, 0x02, 0x19,
++	0x17, 0x03, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
++	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
++	0x08, 0x01, 0x1a
++};
++#endif
+ #else /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
+ static const u8 phy_init[] = {
+ #ifdef CONFIG_SUNXI_DRAM_H616_DDR3_1333
+@@ -265,6 +313,14 @@
+ 	0x18, 0x03, 0x1a
+ #endif
+ };
++#ifdef CONFIG_QING_DRAM_AUTO
++static const u8 phy_init_lpddr3[] = {
++	0x18, 0x06, 0x00, 0x05, 0x04, 0x03, 0x09, 0x02,
++	0x08, 0x01, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
++	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
++	0x17, 0x19, 0x1a
++};
++#endif
+ #endif /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
+ #define MASK_BYTE(reg, nr) (((reg) >> ((nr) * 8)) & 0x1f)
+ static void mctl_phy_configure_odt(const struct dram_para *para)
+@@ -964,8 +1020,14 @@
+ 	writel(val2, SUNXI_DRAM_PHY0_BASE + 0x37c);
+ 
+ 	ptr = (u32 *)(SUNXI_DRAM_PHY0_BASE + 0xc0);
++#ifdef CONFIG_QING_DRAM_AUTO
++	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
++		writel(para->type == SUNXI_DRAM_TYPE_LPDDR3 ?
++		       phy_init_lpddr3[i] : phy_init[i], &ptr[i]);
++#else
+ 	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
+ 		writel(phy_init[i], &ptr[i]);
++#endif
+ 
+ 	if (para->tpr10 & TPR10_CA_BIT_DELAY)
+ 		mctl_phy_ca_bit_delay_compensation(para, config);
+@@ -1338,8 +1400,83 @@
+ 	.tpr10 = CONFIG_DRAM_SUNXI_TPR10,
+ 	.tpr11 = CONFIG_DRAM_SUNXI_TPR11,
+ 	.tpr12 = CONFIG_DRAM_SUNXI_TPR12,
++};
++
++#ifdef CONFIG_QING_DRAM_AUTO
++/* The values of anbernic_rg35xx_h700_lpddr3_defconfig. */
++static const struct dram_para para_lpddr3 = {
++	.clk = CONFIG_DRAM_CLK,
++	.type = SUNXI_DRAM_TYPE_LPDDR3,
++	.dx_odt = 0x06060606,
++	.dx_dri = 0x0d0d0d0d,
++	.ca_dri = 0x1919,
++	.odt_en = 0x9988eeee,
++	.tpr0 = CONFIG_DRAM_SUNXI_TPR0,
++	.tpr2 = CONFIG_DRAM_SUNXI_TPR2,
++	.tpr6 = 0x2fb08080,
++	.tpr10 = 0x402f4489,
++	.tpr11 = 0x10121013,
++	.tpr12 = 0x0d0e0d0e,
+ };
+ 
++/* Training passed: make sure that the memory keeps what we write. */
++static bool qing_mem_ok(void)
++{
++	u32 *base = (u32 *)CFG_SYS_SDRAM_BASE;
++	unsigned int i, pass;
++
++	for (pass = 0; pass < 2; pass++) {
++		u32 x = pass ? 0xffffffff : 0;
++
++		for (i = 0; i < 256; i++)
++			writel((0x5a5a0000 + i * 0x01010101) ^ x, &base[i]);
++		for (i = 0; i < 256; i++)
++			if (readl(&base[i]) != ((0x5a5a0000 + i * 0x01010101) ^ x))
++				return false;
++	}
++	return true;
++}
++
++/* The same order as mctl_auto_detect_rank_width(), but a failure returns. */
++static bool qing_try(const struct dram_para *p, struct dram_config *config)
++{
++	static const u8 combos[4][2] = { {1, 2}, {1, 1}, {0, 2}, {0, 1} };
++	unsigned int i;
++
++	config->cols = 8;
++	config->rows = 13;
++	for (i = 0; i < ARRAY_SIZE(combos); i++) {
++		config->bus_full_width = combos[i][0];
++		config->ranks = combos[i][1];
++		qing_timeout = false;
++		if (mctl_core_init(p, config) && !qing_timeout && qing_mem_ok())
++			return true;
++	}
++	return false;
++}
++
++/*
++ * LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V: the supply only goes up.
++ * U-Boot proper and the kernel read the type from the controller (MSTR).
++ */
++static const struct dram_para *qing_detect(struct dram_config *config)
++{
++	axp_set_dcdc3(1100);
++	mdelay(5);
++	if (qing_try(&para, config)) {
++		printf(" LPDDR4");
++		return &para;
++	}
++	axp_set_dcdc3(1200);
++	mdelay(5);
++	if (qing_try(&para_lpddr3, config)) {
++		printf(" LPDDR3");
++		return &para_lpddr3;
++	}
++	panic("No DRAM setup works.\n");
++}
++#endif
++
+ unsigned long sunxi_dram_init(void)
+ {
+ 	void *const prcm = (void *)SUNXI_PRCM_BASE;
+@@ -1349,10 +1486,17 @@
+ 	setbits_le32(prcm + CCU_PRCM_RES_CAL_CTRL, BIT(8));
+ 	clrbits_le32(prcm + CCU_PRCM_OHMS240, 0x3f);
+ 
++#ifdef CONFIG_QING_DRAM_AUTO
++	const struct dram_para *p = qing_detect(&config);
++
++	mctl_auto_detect_dram_size(p, &config);
++	mctl_core_init(p, &config);
++#else
+ 	mctl_auto_detect_rank_width(&para, &config);
+ 	mctl_auto_detect_dram_size(&para, &config);
+ 
+ 	mctl_core_init(&para, &config);
++#endif
+ 
+ 	size = mctl_calc_size(&config);
+ 
+--- a/arch/arm/mach-sunxi/dram_timings/Makefile
++++ b/arch/arm/mach-sunxi/dram_timings/Makefile
+@@ -10,3 +10,10 @@
+ obj-$(CONFIG_SUNXI_DRAM_A133_LPDDR4)	+= a133_lpddr4.o
+ obj-$(CONFIG_SUNXI_DRAM_A523_DDR3)	+= a523_ddr3.o
+ obj-$(CONFIG_SUNXI_DRAM_A523_LPDDR4)	+= a523_lpddr4.o
++
++# QingOS: both H616 timings in one SPL (CONFIG_QING_DRAM_AUTO).
++ifdef CONFIG_QING_DRAM_AUTO
++obj-y	+= h616_lpddr3.o
++CFLAGS_h616_lpddr3.o += -Dmctl_set_timing_params=mctl_set_timing_params_lpddr3
++CFLAGS_h616_lpddr4_2133.o += -Dmctl_set_timing_params=mctl_set_timing_params_lpddr4
++endif
+--- a/arch/arm/mach-sunxi/Kconfig
++++ b/arch/arm/mach-sunxi/Kconfig
+@@ -708,6 +708,13 @@
+ 	  This option is the LPDDR4 timing used by the stock boot0 by
+ 	  Allwinner.
+ endchoice
++
++config QING_DRAM_AUTO
++	bool "QingOS: try LPDDR4, then LPDDR3, on the H616 DRAM controller"
++	depends on SUNXI_DRAM_H616_LPDDR4
++	help
++	  One SPL for boards that come with LPDDR4 or with LPDDR3 memory
++	  (Anbernic RG34XXSP). The Kconfig values are the LPDDR4 ones.
+ endif
+ 
+ config DRAM_TYPE

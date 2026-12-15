@@ -8,8 +8,8 @@
 #   Image                      内核，两版面板和 Wi‑Fi 的固件编在里面
 #   qing-rg34xx-sp.dtb         屏 v1 的设备树；qing-rg34xx-sp-v2.dtb 是屏 v2 的；
 #                              *-lpddr3.dtb 是内存 LPDDR3 的（vdd-dram 1.2 V）
-#   firmware-lpddr4.bin        开机固件：SPL + BL31 + U-Boot。mk-sd.sh 切成 SPL 和 FIT，各写两份（qconsole::bootfw 的布局）；
-#                              firmware-lpddr3.bin 是内存 LPDDR3 的那份。在线升级也带它，设备自己换
+#   firmware.bin               开机固件：SPL + BL31 + U-Boot，两种内存都认。mk-sd.sh 切成 SPL 和 FIT，各写两份
+#                              （qconsole::bootfw 的布局）。在线升级也带它，设备自己换
 # 屏是哪一版、内存是哪种，到货才知道（docs/research/rg34xxsp-bringup-2026-11-10.md「查不到的」），两样都出。
 # 下载的包和源码树放 image/out/rg34xxsp-src，第二次只增量。删掉 <输出目录>/Image 或 u-boot-*.bin 就重做那一样。
 set -euo pipefail
@@ -123,7 +123,7 @@ else
 fi
 
 # ---- BL31（TF-A）和 U-Boot ----
-if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; then
+if [ ! -f "$OUT/firmware.bin" ]; then
   U=$SRC/u-boot-$UBOOT_VERSION
   if [ ! -f "$U/.qing-patched" ]; then
     echo "   U-Boot $UBOOT_VERSION"
@@ -146,6 +146,14 @@ if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; t
   #（12-15 在一台 LPDDR4、屏 v1 的机器上试的；内存参数两份一样，差在 EFI 和上电的几项）。
   # ROCKNIX 的还让 U-Boot 一起来就点灯：灯亮了就是过了内存初始化。
   [ -f "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig" ] || fetch "$ROCKNIX_RAW/devices/H700/packages/u-boot-DDR4/sources/configs/anbernic_rg35xx_h700_lpddr4_defconfig" "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig"
+  # 一份固件认两种内存（uboot-patches/0001）：SPL 先照 LPDDR4 试，不成再照 LPDDR3 试。
+  # 厂家两种内存都用，外观看不出来；12-15 见过 LPDDR3 配屏 v2、LPDDR4 配屏 v1。
+  if [ ! -f "$U/.qing-dram-auto" ]; then
+    for p in "$HERE"/uboot-patches/*.patch; do
+      patch -d "$U" -p1 --batch --forward --quiet < "$p" || { echo "   U-Boot 的补丁打不上：$p" >&2; exit 1; }
+    done
+    touch "$U/.qing-dram-auto"
+  fi
   # BL31 带休眠（PSCI SYSTEM_SUSPEND）。休眠那段代码用 U-Boot 的内存驱动和配置编，所以 U-Boot 的源码要先在。
   # 源码树另起一个名字：原版那份（没打补丁）可能还在缓存里。
   T=$SRC/tf-a-$TFA_VERSION-suspend
@@ -177,24 +185,20 @@ if [ ! -f "$OUT/firmware-lpddr4.bin" ] || [ ! -f "$OUT/firmware-lpddr3.bin" ]; t
     make -s -C "$T" PLAT=sun50i_h616 DEBUG=0 -j"$JOBS" SUNXI_SYSTEM_SUSPEND=1 SUNXI_SUSPEND_STUB="$STUB/suspend_stub_lpddr4.bin" SUNXI_SUSPEND_STUB2="$STUB/suspend_stub_lpddr3.bin" bl31 >/dev/null
   fi
 
-  # 两种内存都用 ROCKNIX 的配置。两份都不等开机菜单。
-  for ddr in lpddr4 lpddr3; do
-    [ -f "$OUT/firmware-$ddr.bin" ] && continue
-    cfg=anbernic_rg35xx_h700_lpddr4_defconfig
-    [ "$ddr" = lpddr3 ] && cfg=anbernic_rg35xx_h700_lpddr3_defconfig
-    UB=$U/build-$ddr
-    make -s -C "$U" O="$UB" "$cfg" >/dev/null
-    "$U/scripts/config" --file "$UB/.config" --set-val BOOTDELAY 0
-    # FIT A 在 1 MiB（0x7f0 + 16 个扇区）。版本串带 qing-split：设备靠它认新布局的 SPL，没带的不写。
-    "$U/scripts/config" --file "$UB/.config" --set-val SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR 0x7f0 --set-str LOCALVERSION "-qing-split"
-    make -s -C "$U" O="$UB" olddefconfig >/dev/null
-    # H616 没有 SCP（crust），给一个空的，binman 就不找了。
-    make -s -C "$U" O="$UB" -j"$JOBS" BL31="$BL31" SCP=/dev/null >/dev/null
-    grep -q "qing-split" "$UB/spl/sunxi-spl.bin" || { echo "   SPL 里没有 qing-split：设备不会认这份固件" >&2; exit 1; }
-    cp "$UB/u-boot-sunxi-with-spl.bin" "$OUT/firmware-$ddr.bin"
-    rm -f "$OUT/u-boot-$ddr.bin"   # 老布局的那份，别再写到卡上
-    echo "   开机固件（$ddr）$(du -h "$OUT/firmware-$ddr.bin" | cut -f1)"
-  done
+  # 用 ROCKNIX 的 LPDDR4 配置，加上「两种内存都试」。不等开机菜单。
+  UB=$U/build-auto
+  make -s -C "$U" O="$UB" anbernic_rg35xx_h700_lpddr4_defconfig >/dev/null
+  "$U/scripts/config" --file "$UB/.config" --set-val BOOTDELAY 0 --enable QING_DRAM_AUTO
+  # FIT A 在 1 MiB（0x7f0 + 16 个扇区）。版本串带 qing-split：设备靠它认新布局的 SPL，没带的不写。
+  "$U/scripts/config" --file "$UB/.config" --set-val SYS_MMCSD_RAW_MODE_U_BOOT_SECTOR 0x7f0 --set-str LOCALVERSION "-qing-split"
+  make -s -C "$U" O="$UB" olddefconfig >/dev/null
+  grep -q "^CONFIG_QING_DRAM_AUTO=y" "$UB/.config" || { echo "   QING_DRAM_AUTO 没开上" >&2; exit 1; }
+  # H616 没有 SCP（crust），给一个空的，binman 就不找了。
+  make -s -C "$U" O="$UB" -j"$JOBS" BL31="$BL31" SCP=/dev/null >/dev/null
+  grep -q "qing-split" "$UB/spl/sunxi-spl.bin" || { echo "   SPL 里没有 qing-split：设备不会认这份固件" >&2; exit 1; }
+  cp "$UB/u-boot-sunxi-with-spl.bin" "$OUT/firmware.bin"
+  rm -f "$OUT"/u-boot-lpddr*.bin "$OUT"/firmware-lpddr*.bin   # 以前分两种内存各一份，别再写到卡上
+  echo "   开机固件 $(du -h "$OUT/firmware.bin" | cut -f1)"
 else
-  echo "   已有 firmware-lpddr4.bin、firmware-lpddr3.bin（删掉就会重做）"
+  echo "   已有 firmware.bin（删掉就会重做）"
 fi

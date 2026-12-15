@@ -20,7 +20,7 @@ BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm6
 |---|---|
 | `Image` | 内核：kernel.org 的主线（版本在 image/kernel-version.sh）加 ROCKNIX 的 7 个 H700 补丁和 linux-patches/ 里自己的。两版面板和 Wi‑Fi 的固件编在里面 |
 | `qing-rg34xx-sp.dtb`、`qing-rg34xx-sp-v2.dtb` | 两版屏的设备树（内存 LPDDR4）。`*-lpddr3.dtb` 是 LPDDR3 的，vdd-dram 1.2 V |
-| `firmware-lpddr4.bin`、`firmware-lpddr3.bin` | 开机固件：SPL + BL31（TF-A 2.12.0，带休眠）+ U-Boot 2026.01，两种内存各一份。卡上各写两份，在线升级也带（`crates/qconsole/src/bootfw.rs`） |
+| `firmware.bin` | 开机固件：SPL + BL31（TF-A 2.12.0，带休眠）+ U-Boot 2026.01。SPL 先照 LPDDR4 试，不成再照 LPDDR3 试（`uboot-patches/`），一份两种内存都认。卡上各写两份，在线升级也带（`crates/qconsole/src/bootfw.rs`） |
 | `initramfs.cpio.gz`、`qing-data.squashfs` | QingOS 自己（image/build.sh 出的，和 UNO Q 那份一样） |
 | `qing-rg34xxsp.img` | 拼好的 SD 卡镜像（`mk-sd.sh`），默认屏 v2、LPDDR3。`PANEL=`、`DDR=` 换 |
 

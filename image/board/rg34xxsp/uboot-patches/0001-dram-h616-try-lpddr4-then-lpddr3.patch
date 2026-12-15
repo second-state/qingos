@@ -1,10 +1,9 @@
 --- a/arch/arm/mach-sunxi/dram_sun50i_h616.c
 +++ b/arch/arm/mach-sunxi/dram_sun50i_h616.c
-@@ -22,6 +22,46 @@
- #include <asm/arch/prcm.h>
+@@ -23,6 +23,50 @@
  #include <linux/bitops.h>
  #include <linux/delay.h>
-+
+ 
 +#ifdef CONFIG_QING_DRAM_AUTO
 +/*
 + * QingOS: one SPL for boards with LPDDR4 and boards with LPDDR3.
@@ -14,11 +13,15 @@
 +#include <axp_pmic.h>
 +#include <time.h>
 +
-+static bool qing_timeout;
++/*
++ * Not in .bss: the SPL has its .bss in DRAM (CONFIG_SPL_BSS_START_ADDR),
++ * and this code runs before there is DRAM.
++ */
++static bool qing_timeout __section(".data");
 +
 +static void qing_await_completion(u32 *reg, u32 mask, u32 val)
 +{
-+	unsigned long tmo = timer_get_us() + 200000;
++	unsigned long tmo = timer_get_us() + 1000000;
 +
 +	/* One timeout ends this try: do not wait again for each step. */
 +	if (qing_timeout)
@@ -44,10 +47,11 @@
 +}
 +#define mctl_set_timing_params qing_set_timing_params
 +#endif
- 
++
  enum {
  	MBUS_QOS_LOWEST = 0,
-@@ -246,6 +286,14 @@
+ 	MBUS_QOS_LOW,
+@@ -246,6 +290,14 @@
  	0x18, 0x04, 0x1a
  #endif
  };
@@ -62,7 +66,7 @@
  #else /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
  static const u8 phy_init[] = {
  #ifdef CONFIG_SUNXI_DRAM_H616_DDR3_1333
-@@ -265,6 +313,14 @@
+@@ -265,6 +317,14 @@
  	0x18, 0x03, 0x1a
  #endif
  };
@@ -77,22 +81,22 @@
  #endif /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
  #define MASK_BYTE(reg, nr) (((reg) >> ((nr) * 8)) & 0x1f)
  static void mctl_phy_configure_odt(const struct dram_para *para)
-@@ -964,8 +1020,14 @@
+@@ -964,8 +1024,14 @@
  	writel(val2, SUNXI_DRAM_PHY0_BASE + 0x37c);
  
  	ptr = (u32 *)(SUNXI_DRAM_PHY0_BASE + 0xc0);
 +#ifdef CONFIG_QING_DRAM_AUTO
-+	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
+ 	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
 +		writel(para->type == SUNXI_DRAM_TYPE_LPDDR3 ?
 +		       phy_init_lpddr3[i] : phy_init[i], &ptr[i]);
 +#else
- 	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
++	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
  		writel(phy_init[i], &ptr[i]);
 +#endif
  
  	if (para->tpr10 & TPR10_CA_BIT_DELAY)
  		mctl_phy_ca_bit_delay_compensation(para, config);
-@@ -1338,8 +1400,83 @@
+@@ -1338,8 +1404,96 @@
  	.tpr10 = CONFIG_DRAM_SUNXI_TPR10,
  	.tpr11 = CONFIG_DRAM_SUNXI_TPR11,
  	.tpr12 = CONFIG_DRAM_SUNXI_TPR12,
@@ -145,29 +149,42 @@
 +		config->bus_full_width = combos[i][0];
 +		config->ranks = combos[i][1];
 +		qing_timeout = false;
-+		if (mctl_core_init(p, config) && !qing_timeout && qing_mem_ok())
++		if (mctl_core_init(p, config) && !qing_timeout)
 +			return true;
 +	}
 +	return false;
 +}
 +
 +/*
++ * Training passed with the smallest geometry. Find the size, set the
++ * controller up for it, then check that the memory keeps what we write.
++ * (The check is not valid before this: the address map is not final.)
++ */
++static bool qing_finish(const struct dram_para *p, struct dram_config *config)
++{
++	mctl_auto_detect_dram_size(p, config);
++	qing_timeout = false;
++	return mctl_core_init(p, config) && !qing_timeout && qing_mem_ok();
++}
++
++/*
 + * LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V: the supply only goes up.
 + * U-Boot proper and the kernel read the type from the controller (MSTR).
 + */
-+static const struct dram_para *qing_detect(struct dram_config *config)
++static void qing_detect(struct dram_config *config)
 +{
 +	axp_set_dcdc3(1100);
 +	mdelay(5);
-+	if (qing_try(&para, config)) {
++	if (qing_try(&para, config) && qing_finish(&para, config)) {
 +		printf(" LPDDR4");
-+		return &para;
++		return;
 +	}
 +	axp_set_dcdc3(1200);
 +	mdelay(5);
-+	if (qing_try(&para_lpddr3, config)) {
++	if (qing_try(&para_lpddr3, config) &&
++	    qing_finish(&para_lpddr3, config)) {
 +		printf(" LPDDR3");
-+		return &para_lpddr3;
++		return;
 +	}
 +	panic("No DRAM setup works.\n");
 +}
@@ -176,15 +193,12 @@
  unsigned long sunxi_dram_init(void)
  {
  	void *const prcm = (void *)SUNXI_PRCM_BASE;
-@@ -1349,10 +1486,17 @@
+@@ -1349,10 +1503,14 @@
  	setbits_le32(prcm + CCU_PRCM_RES_CAL_CTRL, BIT(8));
  	clrbits_le32(prcm + CCU_PRCM_OHMS240, 0x3f);
  
 +#ifdef CONFIG_QING_DRAM_AUTO
-+	const struct dram_para *p = qing_detect(&config);
-+
-+	mctl_auto_detect_dram_size(p, &config);
-+	mctl_core_init(p, &config);
++	qing_detect(&config);
 +#else
  	mctl_auto_detect_rank_width(&para, &config);
  	mctl_auto_detect_dram_size(&para, &config);

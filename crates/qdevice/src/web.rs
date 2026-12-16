@@ -69,8 +69,7 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
             }
             WebReq::Back => Cmd::Back,
             WebReq::Size { w, h, scale } => Cmd::Size { w, h, scale },
-            WebReq::Tap { x, y } => Cmd::Tap { x, y },
-            WebReq::Scroll { dy } => Cmd::Scroll { dy },
+            WebReq::Touch { x, y, phase } => Cmd::Touch { x, y, phase },
             WebReq::Text(t) => Cmd::Text(t),
             WebReq::Blur => Cmd::Blur,
         };

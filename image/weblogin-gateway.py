@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """假的登录页网关（image/weblogin-test.sh 用）：没登录时什么都重定向到登录页，登录对了才放行。
 
-  weblogin-gateway.py <端口> <记录文件> [gbk|heap|dom|img]
+  weblogin-gateway.py <端口> <记录文件> [gbk|heap|dom|img|drag]
 
 登录页是常见的那种：外面的样式表和脚本，一个表单（房间号、口令、同意条款），按钮由脚本接着：
 先检查，再算一个隐藏的口令，再提交。提交对了，/generate_204 才回 204。
@@ -10,6 +10,7 @@
 写了 gbk：登录页用 GBK 编码发（国内的网关常这样）。
 写了 heap、dom、img：登录页换成一张只要内存的页，验浏览器进程会被停下。heap 造脚本的小对象（引擎的堆有上限），
 dom 往页里加元素（引擎的排版有上限），img 一直加大图片（解开的图片加起来多少引擎不算，靠进程的内存上限）。
+写了 drag：登录页换成一张要用手指拖的页：只听触摸的滑块（滑动验证常这样写），和比屏高的页。拖成了就来取 /slid、/scrolled。
 """
 import http.server, struct, sys, urllib.parse, zlib
 
@@ -78,6 +79,16 @@ HOGS = {
 }
 HOG = """<!doctype html><html><head><meta charset="utf-8"><title>要内存</title></head><body><p>要内存</p><script>%s</script></body></html>"""
 
+DRAG = """<!doctype html><html><head><meta charset="utf-8"><title>拖滑块</title><style>
+body { margin: 0; height: 3000px; } #bar { height: 50px; background: #c8e6ff; } #below { height: 90px; background: #ffe6c8; }
+</style></head><body><div id="bar"></div><div id="below"></div><script>
+var bar = document.getElementById('bar'), from = null, sent = {};
+function tell(what) { if (!sent[what]) { sent[what] = 1; fetch(what); } }
+bar.addEventListener('touchstart', function (e) { from = e.touches[0].clientX; e.preventDefault(); });
+bar.addEventListener('touchmove', function (e) { if (e.touches[0].clientX - from > 80) tell(window.scrollY ? '/bad' : '/slid'); });
+window.addEventListener('scroll', function () { if (window.scrollY > 20) tell('/scrolled'); });
+</script></body></html>"""
+
 
 def png(side):
     """一张全黑的大图：文件很小，解开是 side × side × 4 字节。"""
@@ -124,6 +135,10 @@ class H(http.server.BaseHTTPRequestHandler):
             return self.send(200, "image/png", BIG_PNG)
         if path == "/login" and MODE in HOGS:
             return self.send(200, "text/html; charset=utf-8", (HOG % HOGS[MODE]).encode())
+        if path == "/login" and MODE == "drag":
+            return self.send(200, "text/html; charset=utf-8", DRAG.encode())
+        if path in ("/slid", "/scrolled"):
+            return self.send(200, "text/plain", b"ok")
         if path == "/login":
             if GBK:
                 return self.send(200, "text/html; charset=gbk", (LOGIN % "gbk").encode("gbk"), [("Set-Cookie", "sid=s42; Path=/")])

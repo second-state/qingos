@@ -12,9 +12,10 @@
 #   image/weblogin-test.sh heap           # 登录页换成一张只要内存的页（脚本的对象）：验引擎的堆上限
 #   image/weblogin-test.sh dom            # 同上，往页里加元素：验引擎的排版上限
 #   image/weblogin-test.sh img            # 同上，一直加大图片：验进程的内存上限（cgroup）
-# 后三种验的是：浏览器进程停了，屏上说了，系统照常。
+# 上面三种验的是：浏览器进程停了，屏上说了，系统照常。
+#   image/weblogin-test.sh drag           # 登录页换成一张要用手指拖的页：拖滑块、滚页，走 QEMU 的触摸设备
 # Long Mini 的机型和屏（480×320，riscv64）：
-#   MACHINE=longmini ARCH=riscv64 image/docker/build.sh
+#   MACHINE=longmini PRODUCT=<产品的目录> ARCH=riscv64 image/docker/build.sh   # 机型的配置不联网，要产品配置写 [net] dhcp = true
 #   ARCH=riscv64 QING_SCREEN=480x320 image/weblogin-test.sh
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -49,6 +50,31 @@ tap() {
   set -- $at
   api -X POST -d "{\"x\":$1,\"y\":$2}" "$CON/api/touch" | grep -q '"ok":true'
 }
+# 手指从一种颜色的那一块的中心拖开（$3、$4 是往右、往下多少个像素）。走 QEMU 的触摸设备，不走控制台。
+drag() {
+  shot "$2"
+  python3 -I - "$OUT/qmp.sock" "$SHOTS/$2.png" "$3" "$4" $(python3 -I image/png-find.py "$SHOTS/$2.png" "$1") <<'PY'
+import json, socket, struct, sys, time
+sock, png, dx, dy, x, y = sys.argv[1], sys.argv[2], *map(int, sys.argv[3:7])
+w, h = struct.unpack(">II", open(png, "rb").read()[16:24])
+s = socket.socket(socket.AF_UNIX); s.connect(sock); f = s.makefile("rw"); f.readline()
+def say(cmd, **args):
+    f.write(json.dumps({"execute": cmd, "arguments": args}) + "\n"); f.flush()
+    while True:
+        r = json.loads(f.readline())
+        if "error" in r: sys.exit(str(r))
+        if "return" in r: return
+def at(px, py):
+    say("input-send-event", events=[{"type": "abs", "data": {"axis": a, "value": v * 32767 // n}} for a, v, n in (("x", px, w), ("y", py, h))])
+def button(down):
+    say("input-send-event", events=[{"type": "btn", "data": {"button": "left", "down": down}}])
+say("qmp_capabilities")
+at(x, y); time.sleep(.1); button(True)
+for i in range(1, 21):
+    time.sleep(.03); at(x + dx * i // 20, y + dy * i // 20)
+time.sleep(.1); button(False)
+PY
+}
 type_in() { api -X POST --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$1")" "$CON/api/type" | grep -q '"ok":true'; }
 
 python3 -I image/weblogin-gateway.py "$PORT" "$GW" ${1:-} >/dev/null 2>&1 & G=$!
@@ -75,7 +101,7 @@ AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}")
 check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
 WANT="/welcome /login /style.css /portal.js"
-case "${1:-}" in heap|dom|img) WANT="/welcome /login" ;; esac
+case "${1:-}" in heap|dom|img|drag) WANT="/welcome /login" ;; esac
 check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
 
 if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
@@ -93,6 +119,21 @@ if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
   printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
   clean | grep -aiE "浏览器|out of memory|oom|Killed process|内存太多" | head -12
   if [ -z "$fail" ]; then echo "== 要内存的页（$1）被停下，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${SHOTS}/"; exit 1; fi
+  exit 0
+fi
+
+if [ "${1:-}" = drag ]; then
+  echo "== 三、用手指拖"
+  for _ in $(seq 15); do shot 2-drag; python3 -I image/png-find.py "$SHOTS/2-drag.png" c8e6ff >/dev/null && break; sleep 1; done
+  check "拖滑块" drag c8e6ff 2-drag 200 0
+  check "页收到了触摸" gw_wait "GET /slid" 10
+  check "在别处往上拖" drag ffe6c8 3-drag 0 -200
+  check "页滚了" gw_wait "GET /scrolled" 10
+  sleep 1; shot 4-scrolled
+  check "屏上的滑块滚出去了" sh -c "! python3 -I image/png-find.py '$SHOTS/4-scrolled.png' c8e6ff >/dev/null"
+  check "拖滑块时页没滚" sh -c "! grep -q 'GET /bad' '$GW'"
+  printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
+  if [ -z "$fail" ]; then echo "== 手指拖过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${GW}、${SHOTS}/"; exit 1; fi
   exit 0
 fi
 

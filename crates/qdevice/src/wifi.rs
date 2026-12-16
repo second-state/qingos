@@ -47,6 +47,14 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str, going_back
     }
 }
 
+/// 断开，再连现在这个。登录页的会话跟着这次连接，重连才有新的（ADR 0079 第 20 条）。
+pub async fn rejoin(net: &NetCfg) -> anyhow::Result<(String, qnet::NetInfo)> {
+    let want = qnet::wifi_want().ok_or_else(|| anyhow::anyhow!("no Wi‑Fi network to join again"))?;
+    let ssid = want.ssid.clone();
+    let info = qnet::bring_up(Duration::from_secs(net.timeout_secs.max(20)), Some(want)).await?;
+    Ok((ssid, info))
+}
+
 /// 最多记多少个连上过的网。
 const KNOWN_MAX: usize = 16;
 

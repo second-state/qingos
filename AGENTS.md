@@ -103,8 +103,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 
 **没有密码的 Wi‑Fi**：12-16 起能连（ADR 0086）。人在屏上点了才连，不存，重启后不自动连。QEMU 里 `image/open-wifi-test.sh` 验过，没上板。
 
-**登录页 Wi‑Fi**：联上网后检测（`qnet::portal`，12-10），是的话家上挂横条。12-11 能在设备上登录了（ADR 0079 第 12 到 15 条）：
-点横条开登录页，屏上的键盘填表，外网通了页自己关。人刚点了加入的，登录页自己打开（第 17 条）。配置写 `[browser]` 才有，现在 `desk`、`longmini` 写了。QEMU 里 `image/weblogin-test.sh` 验过，没上板。
+**登录页 Wi‑Fi**：联上网后检测（`qnet::portal`，12-10），是的话弹窗问去不去登录（第 20 条）。12-11 能在设备上登录了（ADR 0079 第 12 到 15 条）：
+点「去登录」开登录页，屏上的键盘填表，外网通了页自己关。登录没成，「再试一次」会重连。人刚点了加入的，登录页自己打开（第 17 条）。配置写 `[browser]` 才有，现在 `desk`、`longmini` 写了。QEMU 里 `image/weblogin-test.sh` 验过，没上板。
 - 浏览器进程 `qbrowser` 在 `crates/qbrowser`，自己一个 Cargo 工作区，不在 `cargo test --workspace` 里：进它的目录另跑 `cargo test`、`cargo clippy`。
   它没有网络，网页由运行时替它取（`qnet::web`、`qmcp::browser`、`qdevice` 的 `web.rs`）。arm64 上 7 MB。
 - 它链接 Gloria（自己写的浏览器，私有仓库 longzhi/gloria，平级的 `../gloria`），跟主干，不钉提交（dragon 12-11 定）。

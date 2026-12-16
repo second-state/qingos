@@ -220,6 +220,8 @@ async fn main() -> Result<()> {
                 // app 起来以前记下屏多大：放不下 640×480 的真彩画面，写了 frame 的 app 起不来（ADR 0036）。
                 qmcp::full::set_screen(Some((f.size.0 as usize, f.size.1 as usize)));
                 let _ = LOGIN_SCREEN.set(f.wifi_handle());
+                // 联网检测可能比浏览器那一块先跑完：能不能登录，这里先说。
+                WEB_CAN.store(web::installed(&cfg), std::sync::atomic::Ordering::SeqCst);
                 Some(f)
             }
             Err(e) => {
@@ -931,7 +933,10 @@ async fn main() -> Result<()> {
                     if let Some(h) = &h {
                         h.offline();
                         // Wi‑Fi 页也不再写「连着」：和顶上的图标一致。
-                        h.update(|w| w.current = None);
+                        h.update(|w| {
+                            w.current = None;
+                            w.ask_later = false;
+                        });
                     }
                 }
                 qnet::Change::Back(info) => {
@@ -1301,6 +1306,9 @@ async fn portal_check() -> qnet::portal::Check {
 /// 在网页上登录成了：摘掉横条，等着网的事现在做（对时、查更新）。
 #[cfg(feature = "screen")]
 fn after_login() {
+    if let Some(h) = LOGIN_SCREEN.get() {
+        h.login_over(true);
+    }
     show_login(LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, false, None);
     CLOCK_KICK.notify_one();
     UPDATE_KICK.notify_one();
@@ -1322,6 +1330,10 @@ fn check_login() {
                 qnet::portal::Check::Open => {
                     println!("[net] the internet is reachable");
                     LOGIN_ASKED.store(false, SeqCst);
+                    #[cfg(feature = "screen")]
+                    if let Some(h) = LOGIN_SCREEN.get() {
+                        h.login_over(false);
+                    }
                     return show_login(round, false, None);
                 }
                 qnet::portal::Check::Login { via, login } => break (via, login),
@@ -1352,8 +1364,12 @@ fn check_login() {
         *LOGIN_VIA.lock().unwrap() = Some(via);
         show_login(round, true, Some(host.unwrap_or("没给地址").to_string()));
         #[cfg(feature = "screen")]
-        if LOGIN_ASKED.swap(false, SeqCst) && LOGIN_SCREEN.get().is_some_and(|h| h.open_login()) {
-            println!("[net] opening the sign-in page: the network was joined on the screen");
+        if let Some(h) = LOGIN_SCREEN.get() {
+            if LOGIN_ASKED.swap(false, SeqCst) && h.open_login() {
+                println!("[net] opening the sign-in page: the network was joined on the screen");
+            } else {
+                h.ask_login();
+            }
         }
     });
 }
@@ -1364,7 +1380,13 @@ fn show_unsure(round: u64) {
     #[cfg(feature = "screen")]
     if let Some(h) = LOGIN_SCREEN.get() {
         if LOGIN_ROUND.load(std::sync::atomic::Ordering::SeqCst) == round {
-            h.update(|w| w.unsure = true);
+            h.update(|w| {
+                w.unsure = true;
+                // 人在等重连的登录页，没等到。
+                if w.ask == Some(qscreen::LoginAsk::Retry) {
+                    w.ask = Some(qscreen::LoginAsk::Failed);
+                }
+            });
         }
     }
 }
@@ -1378,27 +1400,24 @@ fn show_login(round: u64, login: bool, host: Option<String>) {
         }
         let en = h.en();
         h.update(|w| {
-            if login {
+            // 带着浏览器（ADR 0079）：有弹窗，Wi‑Fi 页上另有一行，这里不再说。没带：说换一个网。
+            if login && !WEB_CAN.load(std::sync::atomic::Ordering::SeqCst) {
                 // 走有线时没有 Wi‑Fi 的名字：只说「这个网」。
                 let name = w.current.as_ref().map(|c| c.0.clone());
                 let host = host.unwrap_or_default();
-                // 带着浏览器（ADR 0079）：说去哪登录。没带：说换一个网。
-                let can = WEB_CAN.load(std::sync::atomic::Ordering::SeqCst);
-                let what = match (en, can) {
-                    (true, true) => "Tap Web sign-in.",
-                    (true, false) => "This device cannot do it yet. Use another Wi‑Fi or a phone hotspot.",
-                    (false, true) => "点「网页登录」。",
-                    (false, false) => "这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。",
-                };
                 w.note = match (en, name) {
-                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). {what}"),
-                    (true, None) => format!("This network needs a web sign-in ({host}). {what}"),
-                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。{what}"),
-                    (false, None) => format!("这个网要先在网页上登录（{host}）。{what}"),
+                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
+                    (true, None) => format!("This network needs a web sign-in ({host}). This device cannot do it yet. Use another Wi‑Fi or a phone hotspot."),
+                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
+                    (false, None) => format!("这个网要先在网页上登录（{host}）。这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。"),
                 };
                 w.note_ok = false;
-            } else if w.login {
+            } else if !login && w.login && !WEB_CAN.load(std::sync::atomic::Ordering::SeqCst) {
                 w.note.clear();
+            }
+            if !login {
+                // 网断了、换了：上一个网的弹窗不留。在等重连的、刚说能上网了的留着。
+                w.ask = w.ask.filter(|a| matches!(a, qscreen::LoginAsk::Retry | qscreen::LoginAsk::Online));
             }
             w.login = login;
             w.unsure = false;
@@ -1680,9 +1699,49 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 })
             }
         },
+        qscreen::WifiReq::Rejoin => {
+            use std::sync::atomic::Ordering::SeqCst;
+            println!("[wifi] joining the same network again for a new sign-in page, asked for on the screen");
+            LOGIN_ROUND.fetch_add(1, SeqCst);
+            match wifi::rejoin(net).await {
+                Ok((ssid, info)) => {
+                    println!("[net] online: {info}");
+                    let ip = info.ip.to_string();
+                    h.update(|w| {
+                        w.busy = None;
+                        w.current = Some((ssid, ip));
+                    });
+                    h.online(console.map(|c| (console_url(&console_listen(&c), info.ip), c.code.clone())));
+                    LOGIN_ASKED.store(true, SeqCst);
+                    after_online(net, info.ip);
+                }
+                Err(e) => {
+                    println!("[wifi] cannot join the same network again: {e:#}");
+                    let en = h.en();
+                    h.offline();
+                    // 掉线重连（qnet::keep）会接着试。
+                    h.update(|w| {
+                        let ssid = w.current.take().map(|c| c.0).unwrap_or_default();
+                        w.busy = None;
+                        (w.login, w.ask) = (false, None);
+                        w.note = wifi::failed(&ssid, &format!("{e:#}"), en);
+                        w.note_ok = false;
+                    });
+                }
+            }
+        }
         qscreen::WifiReq::Join { ssid, psk } => {
             println!("[wifi] connecting to \"{ssid}\", asked for on the screen");
-            match wifi::join(net, store, &ssid, &psk).await {
+            // 原来那个网这就断开了：它的登录检查作废。
+            LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            LOGIN_ASKED.store(false, std::sync::atomic::Ordering::SeqCst);
+            let going_back = |why: &str, old: &str| {
+                println!("[wifi] cannot connect to \"{ssid}\": {why}. Going back to \"{old}\"");
+                let en = h.en();
+                let failed = wifi::failed(&ssid, why, en);
+                h.update(|w| w.busy = Some(if en { format!("{failed} Going back to {old}…") } else { format!("{failed}正在连回 {old}…") }));
+            };
+            match wifi::join(net, store, &ssid, &psk, going_back).await {
                 wifi::Joined::Ok { info, saved } => {
                     println!("[net] online: {info}");
                     let ip = info.ip.to_string();
@@ -1719,8 +1778,14 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                         w.busy = None;
                         w.note = why;
                         w.note_ok = false;
-                        w.current = back.map(|(s, i)| (s, i.ip.to_string()));
+                        // 人正要换网：登录的弹窗不出来，不盖住没连上的原因。
+                        w.ask_later = true;
+                        w.current = back.as_ref().map(|(s, i)| (s.clone(), i.ip.to_string()));
                     });
+                    // 回到的那个网可能还要网页登录：再查一次。
+                    if let Some((_, i)) = back {
+                        after_online(net, i.ip);
+                    }
                 }
             }
         }

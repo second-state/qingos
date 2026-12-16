@@ -566,7 +566,7 @@ impl PlaceHandle {
 #[derive(Clone, Debug, PartialEq)]
 pub enum WifiReq {
     Scan,
-    /// 连这个网络。口令只经过这里，存在设备上，不进日志。
+    /// 连这个网络。口令只经过这里，存在设备上，不进日志。没有密码的网络口令是空的。
     Join { ssid: String, psk: String },
 }
 
@@ -575,8 +575,22 @@ pub enum WifiReq {
 pub struct WifiNet {
     pub ssid: String,
     pub signal_dbm: i32,
-    /// 是 WPA2‑PSK：我们只连得了这种。
-    pub wpa2: bool,
+    pub kind: WifiKind,
+}
+
+/// 一个网络要什么才连得上。头两种连得了。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WifiKind {
+    /// WPA2 的口令。
+    Password,
+    /// 没有密码。
+    Open,
+    /// 只认 WPA3。
+    Wpa3,
+    /// 企业认证，要账号。
+    Account,
+    /// 别的加密（WEP 这些）。
+    Other,
 }
 
 /// 设置「Wi‑Fi」那页看到的：连着哪个、附近有哪些、正在做什么。

@@ -9,6 +9,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `ARCH=armv7 image/smoke.sh` | 32 位 ARM 的镜像（`ARCH=armv7 image/docker/build.sh`）在 QEMU 的 virt 里开机验收。没有板子，app 解释着跑 |
 | `ARCH=riscv64 image/smoke.sh` | 板子 musepipro 的镜像在 QEMU 的 riscv64 virt 里开机验收。纯模拟，十分钟左右 |
 | `image/wifi-test.sh` | 两块模拟网卡上走完 WPA2 握手 |
+| `image/open-wifi-test.sh` | 在屏上点一个没有密码的 Wi‑Fi（ADR 0086）：连上、拿到地址、说要网页登录；掉线自己重连；口令文件没写 |
 | `image/wifi-reconnect-test.sh` | 掉线重连、续租 |
 | `image/setup-ap-test.sh` | 配网热点 |
 | `image/portal-test.sh` | 登录页 Wi‑Fi 的检测：假网关重定向时串口说要登录、屏上挂横条；真外网时说外网通 |

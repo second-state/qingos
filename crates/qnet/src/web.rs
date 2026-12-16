@@ -105,6 +105,8 @@ impl Web {
             req = req.body(f.body);
         }
         let mut r = req.send().await.map_err(|e| format!("{e}"))?;
+        // 检测时网关没给时间的，登录页的回答里多半有。
+        crate::sntp::set_from_web(r.headers());
         let headers = r.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
         on(Got::Response { status: r.status().as_u16(), headers, url: r.url().to_string() });
         let mut total = 0;

@@ -12,16 +12,18 @@ pub enum Joined {
     Failed { why: String, back: Option<(String, qnet::NetInfo)> },
 }
 
-/// 连 `ssid`。口令不打印。
+/// 连 `ssid`。口令不打印。空口令是连没有密码的：连上了也不存，原来存的那个不动，下次开机还连原来的。
+/// 为什么不存：没有密码的热点谁都能开一个同名的，自己连过去会连到假的。
 pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined {
     // 连不上时回到原来那个：设置里存的，或者开机配的。
     let mut before = net.clone();
     if let Ok(Some(s)) = store.setting(SETTING_WIFI_SSID) {
         before.wifi_ssid = s;
     }
-    let before = before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p }));
+    let before = qnet::wifi_open().or_else(|| before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p })));
     let timeout = Duration::from_secs(net.timeout_secs.max(20));
     match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() })).await {
+        Ok(info) if psk.is_empty() => Joined::Ok { info, saved: Ok(()) },
         Ok(info) => {
             // 连上了才存：口令加密后写文件（只有 root 能读，ADR 0083），名字进设置；再记进连上过的网里。
             let saved = qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI, std::path::Path::new(&net.wifi_psk_file), psk.as_bytes())
@@ -163,6 +165,8 @@ pub fn failed(ssid: &str, why: &str, en: bool) -> String {
         ("The Wi‑Fi password must be 8 to 63 characters.".to_string(), "Wi‑Fi 口令要 8 到 63 个字符。".to_string())
     } else if has("cannot find the access point") {
         (format!("Could not find {ssid} nearby."), format!("附近扫不到 {ssid}。"))
+    } else if has("not an open network") {
+        (format!("{ssid} now needs a password. Scan again."), format!("{ssid} 现在要密码。再扫一遍。"))
     } else if has("not WPA2") {
         (format!("{ssid} does not use WPA2‑PSK. This device can't join it."), format!("{ssid} 不是 WPA2‑PSK，这台设备连不了。"))
     } else if let Some(code) = between(why, "status code ", ")") {
@@ -232,6 +236,7 @@ mod tests {
             ("timeout waiting for a handshake frame", "Is the password right?", "口令对吗"),
             ("cannot find the access point \"Cafe\"", "nearby", "扫不到"),
             ("the access point \"Cafe\" is not WPA2‑PSK (CCMP), cannot connect", "WPA2", "WPA2"),
+            ("the access point \"Cafe\" is not an open network, cannot connect without a password", "now needs a password", "现在要密码"),
             ("the Wi‑Fi password must be 8 to 63 characters", "8 to 63", "8 到 63"),
             ("no DHCP reply (type 5)", "IP address", "没拿到地址"),
             ("wait for the association: the access point refused the association (status code 17)", "refused to connect (status 17)", "状态码 17"),

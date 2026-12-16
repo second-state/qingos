@@ -8,6 +8,7 @@ description = "擎 · 底座里的网络：网卡配置、DHCP、DNS，纯 Rust�
 [dependencies]
 tokio = { workspace = true, features = ["net", "time", "rt", "macros", "sync"] }
 anyhow.workspace = true
+chrono.workspace = true
 libc = "0.2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-webpki-roots"] }
 ring = "0.17"

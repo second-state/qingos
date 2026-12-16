@@ -2533,3 +2533,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 「关闭」在翻译表里是关开发者模式用的 `Turn off`。登录页的改成 `Close`，单独写。
 - 键盘的标题有翻译。可是键盘由浏览器进程叫出来，那个线程没设过语言。现在先设语言。
 - 验了：`cargo test -p qscreen`；wardmend-box 的产品配置在 QEMU 里（arm64，480×320）跑 `image/weblogin-test.sh`，看了截图。没上板。
+
+## 2026-12-16 文档和语音验收跟上英文日志
+
+- 12-15 日志改成英文时，漏了六份文档里引用的旧日志，和 `voice-test.sh` 要找的字。拿那次删掉的中文逐条比对，都换了。
+- `voice-test.sh` 还等着录到第二句。10-27 起，回答是问话才接着听，所以第二句本来就不录。现在查只录了一句。
+- 12-14 新加的「Wi‑Fi 省电」那句日志是中文，也改了。
+- 验了：`voice-test.sh`（`desk`，arm64）、`cargo test -p qconsole`、clippy、彩排、`log-lint.py`。没上板。

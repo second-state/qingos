@@ -605,6 +605,8 @@ pub struct WifiView {
     pub note: String,
     /// `note` 说的是成了（连上了）：画成绿的，不是红的。
     pub note_ok: bool,
+    /// `note` 说的是刚才为什么没连上：要网页登录的提示不盖掉它，登录另有一行。
+    pub join_failed: bool,
     /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
     pub login: bool,
     /// 查了几次，外网一直没有回答：不知道要不要登录。还在查。

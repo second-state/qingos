@@ -239,18 +239,24 @@ pub fn power_save(ifname: &str, on: bool) -> Result<()> {
 }
 
 /// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
-/// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
+/// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。只多试一次。
+/// 口令错多半看得出来（[`wpa::handshake_from`]），那就不再试。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
+    let started = Instant::now();
     match connect_once(ifname, cfg, timeout) {
         Err(e) if format!("{e:#}").contains("timeout waiting for a handshake frame") => {
             eprintln!("[wifi] timeout waiting for a handshake frame, disconnecting and trying once more");
             let _ = disconnect(ifname);
             std::thread::sleep(Duration::from_millis(500));
-            connect_once(ifname, cfg, timeout)
+            connect_once(ifname, cfg, timeout.saturating_sub(started.elapsed()).max(Duration::from_secs(15)))
         }
         r => r,
     }
 }
+
+/// 四次握手最多等多久。热点一秒重发一次，发四次就放弃：再等也没有了。
+/// 以前一直等到整个过程的时限，口令输错要 80 多秒才说（12-16 dragon 在 Long Mini 上碰到）。
+const HANDSHAKE: Duration = Duration::from_secs(8);
 
 /// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。没有密码的连上就放行了。整个过程最多等 `timeout`。
 fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
@@ -307,7 +313,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
 
     // 3. 四次握手。
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
-    let keys = wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline)?;
+    let keys = wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE))?;
 
     // 4. 装钥匙，放行。
     s.new_key_pairwise(idx, &bss.bssid, &keys.tk)?;
@@ -1251,33 +1257,51 @@ pub mod wpa {
         k.key_info & KI_PAIRWISE != 0 && k.key_info & KI_ACK != 0 && k.key_info & KI_MIC == 0
     }
 
+    /// 第 2 帧答了几次，热点还是重发第 1 帧，就算口令不对。
+    const ANSWERS: u32 = 3;
+
     /// 已经收到第 1 帧，接着握手：连着网时热点重新握手也走这里。
+    /// 口令不对时热点不认第 2 帧的 MIC，也不说，只重发第 1 帧。没收到第 2 帧也是重发：所以每次都再答，答够了才算口令不对。
     pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
         ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("cannot get random numbers"))?;
-        let anonce = m1.nonce;
-        let ptk = ptk(pmk, &own, &ap, &anonce, &snonce);
-        let (kck, kek, tk) = (&ptk[..16], &ptk[16..32], &ptk[32..48]);
-        // 第 2 帧：我们的随机数、我们的 RSN 元素，带 MIC。
-        let mut m2 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC, m1.replay, &snonce, &super::nl::RSN_IE);
-        sign(kck, &mut m2);
-        sock.send_to(&ap, &m2)?;
+        // 第 2 帧：我们的随机数、我们的 RSN 元素，带 MIC。钥匙从两边的随机数来。
+        let answer = |nonce: &[u8; 32], replay: u64| -> Result<[u8; 48]> {
+            let ptk = ptk(pmk, &own, &ap, nonce, &snonce);
+            let mut m2 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC, replay, &snonce, &super::nl::RSN_IE);
+            sign(&ptk[..16], &mut m2);
+            sock.send_to(&ap, &m2)?;
+            Ok(ptk)
+        };
+        let (mut keys, mut first, mut answers) = (answer(&m1.nonce, m1.replay)?, m1.replay, 1);
         // 第 3 帧：验 MIC，解出组播钥匙。
         let m3 = loop {
-            let f = sock.recv(deadline)?;
+            let f = match sock.recv(deadline) {
+                Err(_) if answers > 1 && Instant::now() >= deadline => bail!("no handshake message 3 after {answers} answers: probably a wrong password"),
+                f => f?,
+            };
             let Some(k) = parse(&f) else { continue };
+            if is_msg1(&k) {
+                if answers >= ANSWERS {
+                    bail!("the access point did not accept handshake message 2 ({answers} times): probably a wrong password");
+                }
+                (keys, first) = (answer(&k.nonce, k.replay)?, k.replay);
+                answers += 1;
+                continue;
+            }
             if k.key_info & KI_PAIRWISE == 0 || k.key_info & KI_MIC == 0 || k.key_info & KI_INSTALL == 0 {
                 continue;
             }
-            if mic(kck, &f) != k.mic {
+            if mic(&keys[..16], &f) != k.mic {
                 bail!("the MIC of handshake message 3 does not match: probably a wrong password");
             }
-            if k.replay <= m1.replay && k.replay != m1.replay + 1 {
+            if k.replay <= first {
                 continue;
             }
             break k;
         };
+        let (kck, kek, tk) = (&keys[..16], &keys[16..32], &keys[32..48]);
         let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("cannot unwrap the group key"))? } else { m3.data.clone() };
         let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("no group key in handshake message 3"))?;
         // 第 4 帧：知道了。

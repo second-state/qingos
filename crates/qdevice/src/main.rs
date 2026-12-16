@@ -1390,13 +1390,15 @@ fn show_login(round: u64, login: bool, host: Option<String>) {
                     (false, true) => "点「网页登录」。",
                     (false, false) => "这台设备还不能登录，换一个 Wi‑Fi，或者连手机热点。",
                 };
-                w.note = match (en, name) {
-                    (true, Some(n)) => format!("{n} needs a web sign-in ({host}). {what}"),
-                    (true, None) => format!("This network needs a web sign-in ({host}). {what}"),
-                    (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。{what}"),
-                    (false, None) => format!("这个网要先在网页上登录（{host}）。{what}"),
-                };
-                w.note_ok = false;
+                if !(w.join_failed && can) {
+                    w.note = match (en, name) {
+                        (true, Some(n)) => format!("{n} needs a web sign-in ({host}). {what}"),
+                        (true, None) => format!("This network needs a web sign-in ({host}). {what}"),
+                        (false, Some(n)) => format!("「{n}」要先在网页上登录（{host}）。{what}"),
+                        (false, None) => format!("这个网要先在网页上登录（{host}）。{what}"),
+                    };
+                    w.note_ok = false;
+                }
             } else if w.login {
                 w.note.clear();
             }
@@ -1670,6 +1672,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 w.busy = None;
                 w.note.clear();
                 w.note_ok = false;
+                w.join_failed = false;
             }),
             Err(e) => {
                 let en = h.en();
@@ -1682,7 +1685,16 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
         },
         qscreen::WifiReq::Join { ssid, psk } => {
             println!("[wifi] connecting to \"{ssid}\", asked for on the screen");
-            match wifi::join(net, store, &ssid, &psk).await {
+            // 原来那个网这就断开了：它的登录检查作废。
+            LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            LOGIN_ASKED.store(false, std::sync::atomic::Ordering::SeqCst);
+            let going_back = |why: &str, old: &str| {
+                println!("[wifi] cannot connect to \"{ssid}\": {why}. Going back to \"{old}\"");
+                let en = h.en();
+                let failed = wifi::failed(&ssid, why, en);
+                h.update(|w| w.busy = Some(if en { format!("{failed} Going back to {old}…") } else { format!("{failed}正在连回 {old}…") }));
+            };
+            match wifi::join(net, store, &ssid, &psk, going_back).await {
                 wifi::Joined::Ok { info, saved } => {
                     println!("[net] online: {info}");
                     let ip = info.ip.to_string();
@@ -1719,8 +1731,13 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                         w.busy = None;
                         w.note = why;
                         w.note_ok = false;
-                        w.current = back.map(|(s, i)| (s, i.ip.to_string()));
+                        w.join_failed = true;
+                        w.current = back.as_ref().map(|(s, i)| (s.clone(), i.ip.to_string()));
                     });
+                    // 回到的那个网可能还要网页登录：再查一次。
+                    if let Some((_, i)) = back {
+                        after_online(net, i.ip);
+                    }
                 }
             }
         }

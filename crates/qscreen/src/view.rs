@@ -4404,6 +4404,8 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
 fn join_wifi(v: &mut View, ssid: String, psk: String) {
     v.wifi.busy = Some(pick(format!("在连 {ssid}…"), format!("Joining {ssid}…")));
     v.wifi.note.clear();
+    // 网卡马上离开原来那个网：勾和「网页登录」这就摘掉，不然点了没有用。
+    (v.wifi.current, v.wifi.login, v.wifi.unsure, v.wifi.join_failed) = (None, false, false, false);
     (v.wifi_req)(WifiReq::Join { ssid, psk });
 }
 
@@ -8406,6 +8408,7 @@ col = [
             busy: None,
             note: String::new(),
             note_ok: false,
+            join_failed: false,
             login: false,
             unsure: false,
         };
@@ -8571,8 +8574,11 @@ col = [
             assert!(text.contains(want), "{text}");
         }
         assert_eq!(built.actions.iter().filter(|(_, a)| matches!(a, Act::WifiPick(_))).count(), 1, "只有没有密码的那个能点");
+        v.wifi.current = Some(("Cafe".into(), "10.0.0.8".into()));
+        (v.wifi.login, v.wifi.unsure) = (true, true);
         act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
         assert!(v.entry.is_none(), "不出键盘");
+        assert_eq!((&v.wifi.current, v.wifi.login, v.wifi.unsure), (&None, false, false), "原来那个网的勾和登录都摘掉");
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 Hotel…"));
         assert_eq!(*got.lock().unwrap(), vec![WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }]);
     }

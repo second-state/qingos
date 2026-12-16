@@ -14,7 +14,8 @@ pub enum Joined {
 
 /// 连 `ssid`。口令不打印。空口令是连没有密码的：连上了也不存，原来存的那个不动，下次开机还连原来的。
 /// 为什么不存：没有密码的热点谁都能开一个同名的，自己连过去会连到假的。
-pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined {
+/// 没连上、开始往回连时调 `going_back(原因, 原来那个网)`：往回连也要几秒到几十秒，先让人知道没连上。
+pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str, going_back: impl Fn(&str, &str)) -> Joined {
     // 连不上时回到原来那个：设置里存的，或者开机配的。
     let mut before = net.clone();
     if let Ok(Some(s)) = store.setting(SETTING_WIFI_SSID) {
@@ -36,6 +37,7 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
             let back = match before.filter(|b| b.ssid != ssid) {
                 Some(b) => {
                     let old = b.ssid.clone();
+                    going_back(&why, &old);
                     qnet::bring_up(timeout, Some(b)).await.ok().map(|i| (old, i))
                 }
                 None => None,
@@ -121,7 +123,7 @@ pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::
             return None;
         }
         match qnet::ap::setup(net.setup_ap.trim(), &net.setup_psk, Duration::from_secs(600)).await {
-            Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk).await {
+            Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk, |_, _| {}).await {
                 Joined::Ok { info, saved } => {
                     if let Err(e) = saved {
                         eprintln!("[ap] connected to {}, but not saved: {e:#}", w.ssid);
@@ -234,6 +236,8 @@ mod tests {
         for (why, want, zh) in [
             ("the MIC of handshake message 3 does not match: probably a wrong password", "Is the password right?", "口令对吗"),
             ("timeout waiting for a handshake frame", "Is the password right?", "口令对吗"),
+            ("the access point did not accept handshake message 2 (3 times): probably a wrong password", "Is the password right?", "口令对吗"),
+            ("no handshake message 3 after 2 answers: probably a wrong password", "Is the password right?", "口令对吗"),
             ("cannot find the access point \"Cafe\"", "nearby", "扫不到"),
             ("the access point \"Cafe\" is not WPA2‑PSK (CCMP), cannot connect", "WPA2", "WPA2"),
             ("the access point \"Cafe\" is not an open network, cannot connect without a password", "now needs a password", "现在要密码"),

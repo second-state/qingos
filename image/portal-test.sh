@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 登录页 Wi‑Fi 的检测在 QEMU 里（qnet::portal）：
-#   1. 宿主机上起一个假网关，取 /generate_204 时重定向到登录页。内核命令行 qing.portal_url= 让设备去取它。
+#   1. 宿主机上先不起假网关：设备取不到，说再查。再起假网关，取 /generate_204 时重定向到登录页。内核命令行 qing.portal_url= 让设备去取它。
 #      串口上要有「needs a web sign-in first」，日志里只写登录页的主机名。屏截一张，看家上的横条。
 #   2. 不指假网关：QEMU 的用户态网络通着外网，设备去取真的地址，串口上要有「外网通」。宿主机要能上外网。
 #
@@ -20,7 +20,8 @@ check() { local what=$1; shift; if "$@"; then echo "  ok   $what"; else echo "  
 clean() { sed 's/\x1b\[[0-9;]*m//g' "$LOG" 2>/dev/null | tr -d '\r'; }
 wait_for() { for _ in $(seq "$2"); do clean | grep -q -- "$1" && return 0; sleep 1; done; return 1; }
 
-# 假网关：什么都重定向到登录页，登录页的地址里带一个像 MAC 的参数（不该进日志）。
+# 假网关：过一会儿才起（刚联上时网关常常还没好）。什么都重定向到登录页，登录页的地址里带一个像 MAC 的参数（不该进日志）。
+gateway() {
 python3 -I - "$PORT" <<'PY' >/dev/null 2>&1 & G=$!
 import sys, http.server
 class H(http.server.BaseHTTPRequestHandler):
@@ -32,6 +33,8 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
 PY
+}
+G=
 Q=
 trap 'kill $G $Q 2>/dev/null' EXIT
 
@@ -44,7 +47,9 @@ stop() { printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null
 
 echo "== 1. 假网关"
 boot "qing.portal_url=http://10.0.2.2:$PORT/generate_204"
-check "串口上说要先在网页上登录" wait_for "needs a web sign-in first" 120
+check "第一下没有回答，说再查" wait_for "cannot find out if the internet is reachable, checking again" 120
+gateway
+check "再查到了：要先在网页上登录" wait_for "needs a web sign-in first" 90
 check "日志里写登录页的主机名" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'sign-in page on 10.0.2.2:$PORT'"
 check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
 sleep 2

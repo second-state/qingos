@@ -607,6 +607,8 @@ pub struct WifiView {
     pub note_ok: bool,
     /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
     pub login: bool,
+    /// 查了几次，外网一直没有回答：不知道要不要登录。还在查。
+    pub unsure: bool,
 }
 
 /// 浏览器的框在画布里叫这个名字（ADR 0079 第 7 条）。app 的名字里没有点，撞不上。
@@ -808,6 +810,12 @@ impl WifiHandle {
 
     pub fn offline(&self) {
         self.view.lock().unwrap().offline = true;
+    }
+
+    /// 人刚点了加入的 Wi‑Fi 要登录：替人打开登录页。人离开了 Wi‑Fi 页和家、在做别的，就不打断，横条还在。
+    /// 回开了没有。
+    pub fn open_login(&self) -> bool {
+        view::open_login(&mut self.view.lock().unwrap())
     }
 
     /// 屏现在是英文界面：运行时写回的话跟着用英文。

@@ -2533,3 +2533,15 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 「关闭」在翻译表里是关开发者模式用的 `Turn off`。登录页的改成 `Close`，单独写。
 - 键盘的标题有翻译。可是键盘由浏览器进程叫出来，那个线程没设过语言。现在先设语言。
 - 验了：`cargo test -p qscreen`；wardmend-box 的产品配置在 QEMU 里（arm64，480×320）跑 `image/weblogin-test.sh`，看了截图。没上板。
+
+## 2026-12-16 酒店的 Wi‑Fi 连上了，登录页没打开
+
+- dragon 用 wardmend-box 1.1.9 在酒店里连上了 `#JSW-FREE`。手机、iPad、电脑都弹登录页，盒子没弹。
+- 浏览器在镜像里。没弹有两种可能，没有日志，分不出是哪种：提示只是家顶上一行小字，没看到；或者检测没认出来。
+- 改（ADR 0079 第 17 到 19 条，ADR 0080 第 7 条）：
+  - 人刚点了加入的，登录页自己打开。开机、重连的只提示。
+  - 没查出来就再查。以前只查一次，没查出来屏上什么都不说。
+  - 检测加上苹果的地址，和 gstatic 同时取，有一个被拦就算要登录。浏览器去的是被拦的那个。
+- 顺手：换了网、新网还没查出来时，屏上不再留着上一个网的「要网页登录」。
+- 验了：cargo test、clippy。QEMU（arm64 的 `desk`）里 `open-wifi-test.sh` 18 项、`portal-test.sh` 7 项（第 2 节取真的 gstatic 和苹果）、
+  `weblogin-test.sh` 16 项、`wifi-reconnect-test.sh` 6 项、`wifi-test.sh` 过。没在真的酒店 Wi‑Fi 上验。

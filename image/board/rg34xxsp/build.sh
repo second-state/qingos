@@ -123,7 +123,9 @@ else
 fi
 
 # ---- BL31（TF-A）和 U-Boot ----
-if [ ! -f "$OUT/firmware.bin" ]; then
+# 固件照这个脚本和 uboot-patches/ 编：哪个变了就重编。只看「文件在不在」会用上旧的
+#（12-16 出 1.0.27 时差一点把会卡死的那版 SPL 发出去）。
+if ! kernel_fresh "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"; then
   U=$SRC/u-boot-$UBOOT_VERSION
   if [ ! -f "$U/.qing-patched" ]; then
     echo "   U-Boot $UBOOT_VERSION"
@@ -148,11 +150,15 @@ if [ ! -f "$OUT/firmware.bin" ]; then
   [ -f "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig" ] || fetch "$ROCKNIX_RAW/devices/H700/packages/u-boot-DDR4/sources/configs/anbernic_rg35xx_h700_lpddr4_defconfig" "$U/configs/anbernic_rg35xx_h700_lpddr4_defconfig"
   # 一份固件认两种内存（uboot-patches/0001）：SPL 先照 LPDDR4 试，不成再照 LPDDR3 试。
   # 厂家两种内存都用，外观看不出来；12-15 见过 LPDDR3 配屏 v2、LPDDR4 配屏 v1。
+  # 源码树上记着打的是哪一版补丁。补丁改了，树还是旧的：不猜，删掉树重来。
+  PATCHES=$(cat "$HERE"/uboot-patches/*.patch | sha256sum | cut -c1-16)
   if [ ! -f "$U/.qing-dram-auto" ]; then
     for p in "$HERE"/uboot-patches/*.patch; do
       patch -d "$U" -p1 --batch --forward --quiet < "$p" || { echo "   U-Boot 的补丁打不上：$p" >&2; exit 1; }
     done
-    touch "$U/.qing-dram-auto"
+    echo "$PATCHES" > "$U/.qing-dram-auto"
+  elif [ "$(cat "$U/.qing-dram-auto")" != "$PATCHES" ]; then
+    echo "   uboot-patches/ 改过了，$U 还是照旧补丁打的：删掉这个目录再来" >&2; exit 1
   fi
   # BL31 带休眠（PSCI SYSTEM_SUSPEND）。休眠那段代码用 U-Boot 的内存驱动和配置编，所以 U-Boot 的源码要先在。
   # 源码树另起一个名字：原版那份（没打补丁）可能还在缓存里。
@@ -197,8 +203,9 @@ if [ ! -f "$OUT/firmware.bin" ]; then
   make -s -C "$U" O="$UB" -j"$JOBS" BL31="$BL31" SCP=/dev/null >/dev/null
   grep -q "qing-split" "$UB/spl/sunxi-spl.bin" || { echo "   SPL 里没有 qing-split：设备不会认这份固件" >&2; exit 1; }
   cp "$UB/u-boot-sunxi-with-spl.bin" "$OUT/firmware.bin"
+  kernel_stamp "$OUT/firmware.bin" "$HERE/build.sh" "$HERE/uboot-patches"
   rm -f "$OUT"/u-boot-lpddr*.bin "$OUT"/firmware-lpddr*.bin   # 以前分两种内存各一份，别再写到卡上
   echo "   开机固件 $(du -h "$OUT/firmware.bin" | cut -f1)"
 else
-  echo "   已有 firmware.bin（删掉就会重做）"
+  echo "   已有 firmware.bin，编它的文件没变"
 fi

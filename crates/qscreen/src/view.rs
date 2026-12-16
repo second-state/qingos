@@ -447,10 +447,7 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             v.tab = Tab::Settings;
             act(v, Act::Page(Page::Wifi), bus, store);
         }
-        Act::WebOpen => {
-            v.web = crate::WebView { can: true, on: true, loading: true, ..Default::default() };
-            (v.web_req)(crate::WebReq::Open);
-        }
+        Act::WebOpen => web_open(v),
         Act::WebClose => {
             v.web.on = false;
             (v.web_req)(crate::WebReq::Close);
@@ -1561,6 +1558,26 @@ pub(crate) fn type_text(v: &mut View, text: &str, bus: &Bus) {
         act(v, Act::Type(if c == ' ' { Key::Space } else { Key::Char(c) }), bus, None);
     }
     act(v, Act::Type(Key::Done), bus, None);
+}
+
+fn web_open(v: &mut View) {
+    v.web = crate::WebView { can: true, on: true, loading: true, ..Default::default() };
+    (v.web_req)(crate::WebReq::Open);
+}
+
+/// 见 [`crate::WifiHandle::open_login`]。
+pub(crate) fn open_login(v: &mut View) -> bool {
+    let here = match v.tab {
+        Tab::Home => v.fore.is_none(),
+        Tab::Settings => v.page == Page::Wifi,
+        Tab::Stream => false,
+    };
+    let free = v.full.is_none() && v.front.is_none() && v.asking.is_none() && v.entry.is_none() && v.ask.is_empty() && matches!(v.sys, Sys::None) && v.calling.is_none() && !v.asleep;
+    if !(v.web.can && !v.web.on && here && free) {
+        return false;
+    }
+    web_open(v);
+    true
 }
 
 /// 浏览器的页是不是在最前面：点屏、挪手指都归它。
@@ -4403,6 +4420,9 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     // 连着的网要网页登录，设备带着浏览器：这里也能去登录（家上没有横条的产品靠它）。
     if w.login && v.web.can {
         rows.push(icon_row(Glyph::Wifi, title(tr("Wi‑Fi 要网页登录")), None, vec![button_s(b.id(Act::WebOpen), tr("网页登录"))]));
+    }
+    if w.unsure {
+        rows.push(icon_row(Glyph::Wifi, title(tr("外网没有回答")), Some(meta(tr("每分钟再查一次。"))), vec![]));
     }
     if let Some((ssid, ip)) = &w.current {
         if !w.nearby.iter().any(|n| &n.ssid == ssid) {
@@ -8387,6 +8407,7 @@ col = [
             note: String::new(),
             note_ok: false,
             login: false,
+            unsure: false,
         };
         cases.push(("settings-wifi", v.clone()));
         cases.push(("settings-wifi-portrait", v.clone()));
@@ -8605,6 +8626,60 @@ col = [
         std::thread::spawn(move || web.input("text", "")).join().unwrap();
         let keys = text();
         assert!(keys.contains("Enter text") && !keys.contains("输入"), "{keys}");
+    }
+
+    /// 人刚点了加入的 Wi‑Fi 要登录：登录页自己打开（ADR 0079 第 17 条）。人在做别的就不打断。
+    #[test]
+    fn the_sign_in_page_opens_by_itself_only_where_the_person_waits_for_it() {
+        use crate::WebReq;
+        let got: Arc<std::sync::Mutex<Vec<WebReq>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let fresh = || {
+            let mut v = View { tab: Tab::Settings, page: Page::Wifi, sys: Sys::None, ..Default::default() };
+            v.web.can = true;
+            let g = got.clone();
+            v.web_req = Arc::new(move |r| g.lock().unwrap().push(r));
+            v
+        };
+        let mut v = fresh();
+        assert!(open_login(&mut v) && v.web.on, "还在 Wi‑Fi 页");
+        assert!(!open_login(&mut v), "已经开着：不重开，填了一半的不丢");
+        let mut v = fresh();
+        v.tab = Tab::Home;
+        assert!(open_login(&mut v), "回到家了");
+        assert_eq!(*got.lock().unwrap(), [WebReq::Open, WebReq::Open]);
+
+        let busy: [(&str, fn(&mut View)); 6] = [
+            ("没带浏览器", |v| v.web.can = false),
+            ("在别的设置页", |v| v.page = Page::System),
+            ("开着一个 app 的页", |v| (v.tab, v.fore) = (Tab::Home, Some(("wifi".into(), "aps".into())))),
+            ("在打字", |v| v.entry = Some(Entry::place())),
+            ("全部停下", |v| v.sys = Sys::Halted),
+            ("屏睡着", |v| v.asleep = true),
+        ];
+        for (what, set) in busy {
+            let mut v = fresh();
+            set(&mut v);
+            assert!(!open_login(&mut v) && !v.web.on, "{what}");
+        }
+        assert_eq!(got.lock().unwrap().len(), 2);
+    }
+
+    /// 一直查不出来：Wi‑Fi 页写一行，中英文。
+    #[test]
+    fn no_internet_answer_has_a_row() {
+        let _theme = theme_lock();
+        let mut v = View { tab: Tab::Settings, page: Page::Wifi, sys: Sys::None, lang: "zh".into(), ..Default::default() };
+        v.wifi.current = Some(("Hotel".into(), "10.0.0.8".into()));
+        let text = |v: &View| {
+            let mut t = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut t);
+            t
+        };
+        assert!(!text(&v).contains("外网没有回答"));
+        v.wifi.unsure = true;
+        assert!(text(&v).contains("外网没有回答"), "{}", text(&v));
+        v.lang = "en".into();
+        assert!(text(&v).contains("No internet answer") && text(&v).contains("every minute"), "{}", text(&v));
     }
 
     /// 带着浏览器的设备（ADR 0079）：横条点了开浏览器的页；点输入框出键盘，填完交给浏览器；关闭收起。

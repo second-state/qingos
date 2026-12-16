@@ -925,6 +925,7 @@ async fn main() -> Result<()> {
         tokio::spawn(async move {
             qnet::keep(Duration::from_secs(net.timeout_secs), move |change| match change {
                 qnet::Change::Lost(_) => {
+                    LOGIN_ASKED.store(false, std::sync::atomic::Ordering::SeqCst);
                     show_login(LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1, false, None);
                     #[cfg(feature = "screen")]
                     if let Some(h) = &h {
@@ -1276,6 +1277,12 @@ static LOGIN_SCREEN: std::sync::OnceLock<qscreen::WifiHandle> = std::sync::OnceL
 static PORTAL_URL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// 第几次联网、断网。检测回来时网已经换过，结果作废。
 static LOGIN_ROUND: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 人刚在屏上点了加入这个 Wi‑Fi：要登录的话替人打开登录页，只开一次。自己连上的、重连的不开（ADR 0079 第 17 条）。
+static LOGIN_ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// 检测时被网关拦下的地址：浏览器去登录时取它。没拦的地址取回来不是登录页。
+static LOGIN_VIA: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+/// 没查出来时隔几秒再查。都查完了还没有，屏上说一声，以后每分钟查一次。
+const LOGIN_RETRY: [u64; 3] = [2, 5, 10];
 
 /// 这台设备能在网页上登录：带着浏览器进程（ADR 0079）。
 #[cfg_attr(not(feature = "screen"), allow(dead_code))]
@@ -1299,24 +1306,67 @@ fn after_login() {
     UPDATE_KICK.notify_one();
 }
 
-/// 看联上的网要不要先在网页上登录（qnet::portal）。要的话屏上挂横条，Wi‑Fi 页写一句。
+/// 看联上的网要不要先在网页上登录（qnet::portal）。要的话屏上挂横条，Wi‑Fi 页写一句；人刚点了加入的，登录页也打开。
+/// 没查出来就再查，直到有结果或者网换了：刚联上时第一下常常丢。
 fn check_login() {
-    let round = LOGIN_ROUND.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    use std::sync::atomic::Ordering::SeqCst;
+    let round = LOGIN_ROUND.fetch_add(1, SeqCst) + 1;
     tokio::spawn(async move {
-        match portal_check().await {
-            qnet::portal::Check::Open => {
-                println!("[net] the internet is reachable");
-                show_login(round, false, None);
+        let mut tries = 0;
+        let (via, login) = loop {
+            let got = portal_check().await;
+            if LOGIN_ROUND.load(SeqCst) != round {
+                return;
             }
-            qnet::portal::Check::Login { login } => {
-                // 登录页的地址里常带着本机的 MAC 和会话号：日志里只写主机名。
-                let host = login.as_deref().and_then(|l| l.split("://").nth(1)).and_then(|r| r.split(['/', '?']).next());
-                println!("[net] this network needs a web sign-in first (sign-in page on {}), the internet is not reachable", host.unwrap_or("an unknown host"));
-                show_login(round, true, Some(host.unwrap_or("没给地址").to_string()));
+            match got {
+                qnet::portal::Check::Open => {
+                    println!("[net] the internet is reachable");
+                    LOGIN_ASKED.store(false, SeqCst);
+                    return show_login(round, false, None);
+                }
+                qnet::portal::Check::Login { via, login } => break (via, login),
+                qnet::portal::Check::Unknown(e) => {
+                    let wait = LOGIN_RETRY.get(tries).copied().unwrap_or(60);
+                    if tries == 0 {
+                        // 上一个网要登录，不等于这个网也要。
+                        show_login(round, false, None);
+                    }
+                    // 一分钟一次的不再写日志。
+                    if tries <= LOGIN_RETRY.len() {
+                        println!("[net] cannot find out if the internet is reachable, checking again in {wait} s: {e}");
+                    }
+                    if tries == LOGIN_RETRY.len() {
+                        show_unsure(round);
+                    }
+                    tries += 1;
+                    tokio::time::sleep(Duration::from_secs(wait)).await;
+                    if LOGIN_ROUND.load(SeqCst) != round {
+                        return;
+                    }
+                }
             }
-            qnet::portal::Check::Unknown(e) => println!("[net] cannot find out if the internet is reachable: {e}"),
+        };
+        // 登录页的地址里常带着本机的 MAC 和会话号：日志里只写主机名。
+        let host = login.as_deref().and_then(|l| l.split("://").nth(1)).and_then(|r| r.split(['/', '?']).next());
+        println!("[net] this network needs a web sign-in first (sign-in page on {}), the internet is not reachable", host.unwrap_or("an unknown host"));
+        *LOGIN_VIA.lock().unwrap() = Some(via);
+        show_login(round, true, Some(host.unwrap_or("没给地址").to_string()));
+        #[cfg(feature = "screen")]
+        if LOGIN_ASKED.swap(false, SeqCst) && LOGIN_SCREEN.get().is_some_and(|h| h.open_login()) {
+            println!("[net] opening the sign-in page: the network was joined on the screen");
         }
     });
+}
+
+/// 查了几次都没有回答：Wi‑Fi 页写一行。
+#[cfg_attr(not(feature = "screen"), allow(unused_variables))]
+fn show_unsure(round: u64) {
+    #[cfg(feature = "screen")]
+    if let Some(h) = LOGIN_SCREEN.get() {
+        if LOGIN_ROUND.load(std::sync::atomic::Ordering::SeqCst) == round {
+            h.update(|w| w.unsure = true);
+        }
+    }
 }
 
 #[cfg_attr(not(feature = "screen"), allow(unused_variables))]
@@ -1351,6 +1401,7 @@ fn show_login(round: u64, login: bool, host: Option<String>) {
                 w.note.clear();
             }
             w.login = login;
+            w.unsure = false;
         });
     }
 }
@@ -1651,6 +1702,7 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                         };
                     });
                     h.online(console.map(|c| (console_url(&console_listen(&c), info.ip), c.code.clone())));
+                    LOGIN_ASKED.store(true, std::sync::atomic::Ordering::SeqCst);
                     after_online(net, info.ip);
                 }
                 wifi::Joined::Failed { why, back } => {

@@ -40,8 +40,8 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
         let mut now = running.lock().unwrap();
         let cmd = match req {
             WebReq::Open => {
-                // 去的是检测用的那个地址：网关把它引到登录页。记着的登录页地址可能带着过期的会话号。
-                let url = crate::PORTAL_URL.get().cloned().unwrap_or_else(|| qnet::portal::URLS[0].to_string());
+                // 去的是检测时被拦的那个地址：网关把它引到登录页。记着的登录页地址可能带着过期的会话号。
+                let url = crate::LOGIN_VIA.lock().unwrap().clone().unwrap_or_else(|| qnet::portal::URLS[0].to_string());
                 let on = seen(h.clone(), running.clone());
                 *now = match qmcp::browser::start(bcfg, fonts, h.en(), web.clone(), on) {
                     Ok(b) => {

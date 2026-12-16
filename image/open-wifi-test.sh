@@ -68,6 +68,8 @@ sh_do "echo 1 > /proc/sys/net/ipv4/conf/wlan0/accept_local; echo 1 > /proc/sys/n
       "printf 'start 192.168.77.100\nend 192.168.77.150\ninterface wlan1\nlease_file /tmp/leases\npidfile /tmp/dhcpd.pid\noption subnet 255.255.255.0\noption lease 3600\n' > /tmp/dhcpd.conf" \
       "touch /tmp/leases; dhcpd -f /tmp/dhcpd.conf &"
 
+check "开机自己连上的，不自己打开登录页" sh -c "! grep -q 'browser process started' '$LOG'"
+
 echo "== 二、在屏上连没有密码的热点"
 shot 1-home
 # 顶上的「设置」，「Wi‑Fi」那一行，再是第一个热点的「连接」。
@@ -77,6 +79,8 @@ check "点了「连接」" tap 1156 443
 check "关联上了，没有握手" wait_for "associated, no password on this network" 60
 check "拿到了地址" wait_for "wlan0.*192\.168\.77\." 60
 check "又检测了一次，要网页登录" wait_for "needs a web sign-in first" 60 2
+check "人点了加入的，登录页自己打开" wait_for "opening the sign-in page" 10
+check "浏览器进程起来了" wait_for "the browser process started" 20
 sleep 2; shot 4-joined
 
 echo "== 三、掉线自己重连"
@@ -85,6 +89,8 @@ check "知道断了" wait_for "\[net\] offline" 60
 sh_do "/usr/share/qing/test/hostapd -B /var/qing/open.conf"
 check "自己连回来了" wait_for "\[net\] online again" 200
 check "第二次也是没有密码地连的" wait_for "associated, no password on this network" 5 2
+check "又检测了一次" wait_for "needs a web sign-in first" 60 3
+check "自己重连的，不再打开登录页" test "$(clean | grep -c 'opening the sign-in page')" -eq 1
 
 echo "== 四、没存"
 sh_do "echo stored=\$(ls /var/qing | grep -c '^wifi')"

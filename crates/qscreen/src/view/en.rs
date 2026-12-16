@@ -276,6 +276,8 @@ fn english(s: &str) -> Option<&'static str> {
         "还没有内容" => "Nothing yet",
         "点这里连 Wi‑Fi。本地的事照常；要网的事等网回来。" => "Tap to join Wi‑Fi. Local things still work.",
         "Wi‑Fi 要网页登录" => "Wi‑Fi needs a web sign-in",
+        "外网没有回答" => "No internet answer",
+        "每分钟再查一次。" => "Checks again every minute.",
         "点这里，在网页上登录。" => "Tap to sign in on the web page.",
         "网页登录" => "Web sign-in",
         "在打开…" => "Opening…",

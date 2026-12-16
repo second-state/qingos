@@ -2322,7 +2322,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
-## 2026-12-13 qbrowser 跟到 Gloria 0567513
+## 2026-12-13 qbrowser 跟到 Gloria 1bad255
 
 - Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
   worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
@@ -2341,6 +2341,8 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 第十次：Gloria 有了 HTTP 缓存，宿主给了才用；`qbrowser` 不开，登录页要拿网关最新的回答，也省内存。还有文档里选文字和编辑、Web Animations API。只改 Cargo.lock，六种都过。
 - 第十一次：竖排、换行和空白照新的标准、`calc-size()`、OffscreenCanvas、定制内置元素。竖排的字由 `gloria-ref` 画，`qbrowser` 不用改。只改 Cargo.lock，六种都过。
   Gloria 在开发机上量到排版变慢：从 71d955b 到它还没推送的 1bad255，慢 12% 到 23%，这一版占一部分。它在查原因。板子上没量。
+- 第十二次：样式表里图片的相对地址照样式表的目录算（以前照文档的目录，背景图会取错地址）；修了 8 处画错的根因，QQ 邮箱、百度、Gitee、163 的登录页都碰到过；注音；表单控件的尺寸。只改 Cargo.lock，六种都过。
+  这就是上面说慢 12% 到 23% 的那一版。Gloria 已经修好，还没推送。给产品发版等修好的那一版。
 - `Page` 那层的接口没变，`qbrowser` 只改 Cargo.lock。`cargo test` 过，clippy 没有新警告。
 - 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
 - 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。

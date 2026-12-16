@@ -5,6 +5,11 @@ use qmcp::browser::{Browser, Cmd, Seen};
 use qscreen::{WebHandle, WebReq, WEB_CANVAS};
 use std::sync::{Arc, Mutex};
 
+/// 配了 `[browser]`，程序也在。
+pub fn installed(cfg: &qcore::Config) -> bool {
+    cfg.browser.as_ref().is_some_and(|b| std::path::Path::new(&b.command).is_file())
+}
+
 /// 屏要浏览器做的事交到这里。没配 `[browser]`、程序不在：None，屏上照旧说登录不了。
 pub fn requests(cfg: &qcore::Config, h: WebHandle) -> Option<Arc<dyn Fn(WebReq) + Send + Sync>> {
     let bcfg = cfg.browser.clone()?;
@@ -16,11 +21,11 @@ pub fn requests(cfg: &qcore::Config, h: WebHandle) -> Option<Arc<dyn Fn(WebReq) 
         Ok(w) => w,
         Err(e) => {
             println!("[browser] cannot start the network for the browser: {e:#}");
+            crate::WEB_CAN.store(false, std::sync::atomic::Ordering::SeqCst);
             return None;
         }
     };
     qcore::canvas::allow(WEB_CANVAS, true);
-    crate::WEB_CAN.store(true, std::sync::atomic::Ordering::SeqCst);
     let fonts = cfg.screen.fonts.clone();
     let running: Arc<Mutex<Option<Browser>>> = Arc::new(Mutex::new(None));
     // 屏的线程拿着屏的锁调过来：这里只排队，不碰屏。事在运行时的一个任务里按顺序做。
@@ -40,8 +45,8 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
         let mut now = running.lock().unwrap();
         let cmd = match req {
             WebReq::Open => {
-                // 去的是检测用的那个地址：网关把它引到登录页。记着的登录页地址可能带着过期的会话号。
-                let url = crate::PORTAL_URL.get().cloned().unwrap_or_else(|| qnet::portal::URLS[0].to_string());
+                // 去的是检测时被拦的那个地址：网关把它引到登录页。记着的登录页地址可能带着过期的会话号。
+                let url = crate::LOGIN_VIA.lock().unwrap().clone().unwrap_or_else(|| qnet::portal::URLS[0].to_string());
                 let on = seen(h.clone(), running.clone());
                 *now = match qmcp::browser::start(bcfg, fonts, h.en(), web.clone(), on) {
                     Ok(b) => {
@@ -64,6 +69,9 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
                 if now.take().is_some() {
                     println!("[browser] the browser process is closed");
                 }
+                drop(now);
+                // 有的网关放行要几秒：人关页时再测一次。
+                recheck(h.clone(), running.clone());
                 return;
             }
             WebReq::Back => Cmd::Back,
@@ -81,6 +89,18 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
 /// 地址里的主机。屏上和日志里只写它：整个地址里常带着本机的 MAC、会话号。
 fn host_of(url: &str) -> String {
     url.split("://").nth(1).and_then(|r| r.split(['/', '?', '#']).next()).unwrap_or_default().to_string()
+}
+
+/// 登录成了没有，不看页上写了什么：再测一次外网。通了就关掉浏览器。
+fn recheck(h: WebHandle, running: Arc<Mutex<Option<Browser>>>) {
+    tokio::spawn(async move {
+        if crate::portal_check().await == qnet::portal::Check::Open {
+            println!("[browser] web sign-in done: the internet is reachable");
+            running.lock().unwrap().take();
+            h.close();
+            crate::after_login();
+        }
+    });
 }
 
 /// 浏览器交回来的东西怎么办。
@@ -103,16 +123,7 @@ fn seen(h: WebHandle, running: Arc<Mutex<Option<Browser>>>) -> Arc<dyn Fn(Seen) 
         Seen::Alert(text) => h.update(|w| w.note = text),
         Seen::Loaded { url, status } => {
             println!("[browser] page loaded: {} ({status})", host_of(&url));
-            let (h, running) = (h.clone(), running.clone());
-            tokio::spawn(async move {
-                // 登录成了没有，不看页上写了什么：再测一次外网。
-                if crate::portal_check().await == qnet::portal::Check::Open {
-                    println!("[browser] web sign-in done: the internet is reachable");
-                    running.lock().unwrap().take();
-                    h.close();
-                    crate::after_login();
-                }
-            });
+            recheck(h.clone(), running.clone());
         }
         Seen::Gone(why) => {
             println!("[browser] {why}");

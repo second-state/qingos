@@ -568,6 +568,21 @@ pub enum WifiReq {
     Scan,
     /// 连这个网络。口令只经过这里，存在设备上，不进日志。没有密码的网络口令是空的。
     Join { ssid: String, psk: String },
+    /// 断开，再连现在这个，拿一个新的登录页（ADR 0079 第 20 条）。
+    Rejoin,
+}
+
+/// 连着的网要网页登录时，盖在家和 Wi‑Fi 页上的那个弹窗（ADR 0079 第 20 条）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoginAsk {
+    /// 连着的网要登录：去不去登录。
+    Need,
+    /// 登录页关了，还没登录成：再试一次，还是换个 Wi‑Fi。
+    Failed,
+    /// 人点了再试一次：在断开、重连。
+    Retry,
+    /// 登录成了。几秒后自己收起。
+    Online,
 }
 
 /// 附近的一个网络。
@@ -607,6 +622,12 @@ pub struct WifiView {
     pub note_ok: bool,
     /// 连着的 Wi‑Fi 要先在网页上登录才通外网（qnet::portal）。家上挂横条。
     pub login: bool,
+    /// 查了几次，外网一直没有回答：不知道要不要登录。还在查。
+    pub unsure: bool,
+    /// 要网页登录的弹窗。人不在家和 Wi‑Fi 页、在做别的时不画，回来了再画。
+    pub ask: Option<LoginAsk>,
+    /// 人点了「以后再说」：断网、换网以前不再弹。
+    pub ask_later: bool,
 }
 
 /// 浏览器的框在画布里叫这个名字（ADR 0079 第 7 条）。app 的名字里没有点，撞不上。
@@ -810,6 +831,22 @@ impl WifiHandle {
         self.view.lock().unwrap().offline = true;
     }
 
+    /// 人刚点了加入的 Wi‑Fi 要登录：替人打开登录页。人离开了 Wi‑Fi 页和家、在做别的，就不打断，横条还在。
+    /// 回开了没有。
+    pub fn open_login(&self) -> bool {
+        view::open_login(&mut self.view.lock().unwrap())
+    }
+
+    /// 连着的网要登录，登录页没有自己打开：弹窗问人。
+    pub fn ask_login(&self) {
+        view::ask_login(&mut self.view.lock().unwrap());
+    }
+
+    /// 能上网了。`signed_in` 是人刚在这里登录成的；不是的话，只有弹窗还在时才说。
+    pub fn login_over(&self, signed_in: bool) {
+        view::login_over(&mut self.view.lock().unwrap(), signed_in);
+    }
+
     /// 屏现在是英文界面：运行时写回的话跟着用英文。
     pub fn en(&self) -> bool {
         !self.view.lock().unwrap().lang.starts_with("zh")
@@ -885,6 +922,8 @@ pub(crate) struct View {
     pub blink_until: Option<Instant>,
     /// 刚做完的事（本地、不说话）或「静音中」：家上留几秒。
     pub flash: Option<(String, Instant)>,
+    /// 「能上网了」的弹窗到什么时候收起。
+    pub online_until: Option<Instant>,
     /// 有触摸设备。
     pub touch: bool,
     /// 面板是电子纸：断电以后最后一屏留在屏上，关机画面要按这个画。
@@ -1148,6 +1187,7 @@ impl Default for View {
             info_until: None,
             blink_until: None,
             flash: None,
+            online_until: None,
             touch: false,
             tab: Tab::Home,
             page: Page::Index,
@@ -1860,6 +1900,12 @@ impl Face {
                             }
                             if v.flash.as_ref().map(|(_, t)| *t < Instant::now()).unwrap_or(false) {
                                 v.flash = None;
+                            }
+                            if v.online_until.is_some_and(|t| t < Instant::now()) {
+                                v.online_until = None;
+                                if v.wifi.ask == Some(LoginAsk::Online) {
+                                    v.wifi.ask = None;
+                                }
                             }
                             if v.pressed.map(|(_, t)| t < Instant::now()).unwrap_or(false) {
                                 v.pressed = None;

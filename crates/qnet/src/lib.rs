@@ -149,12 +149,17 @@ pub fn wifi_ssid() -> Option<String> {
     None
 }
 
-/// 现在想连的是一个没有密码的 Wi‑Fi 时，给出它。它没存过（重启就忘），换网没换成时照它退回去。
-pub fn wifi_open() -> Option<WifiCfg> {
+/// 现在想连的 Wi‑Fi，带口令：重新连它时用。
+pub fn wifi_want() -> Option<WifiCfg> {
     #[cfg(target_os = "linux")]
-    return WANT.lock().unwrap().clone().filter(|w| w.psk.is_empty());
+    return WANT.lock().unwrap().clone();
     #[cfg(not(target_os = "linux"))]
     None
+}
+
+/// 现在想连的是一个没有密码的 Wi‑Fi 时，给出它。它没存过（重启就忘），换网没换成时照它退回去。
+pub fn wifi_open() -> Option<WifiCfg> {
+    wifi_want().filter(|w| w.psk.is_empty())
 }
 
 /// 挑一个连：想连的附近有，或者什么都没扫到，就连想连的；不然连附近有的、最近连过的那个。都不在附近还是想连的。

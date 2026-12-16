@@ -34,7 +34,7 @@ impl Listen {
             let mut g = PORTS.lock().unwrap();
             let m = g.get_or_insert_with(HashMap::new);
             if let Some((other, _)) = m.get(&port).filter(|(a, _)| a != app) {
-                bail!("{app} 起不来：端口 {port} 已经给了 {other}");
+                bail!("cannot start {app}: port {port} already belongs to {other}");
             }
             m.insert(port, (app.to_string(), me));
         }
@@ -60,7 +60,7 @@ impl Listen {
         }
         match self.inner.start() {
             Ok(_) => self.advertise(),
-            Err(e) => eprintln!("[listen] {} {} 开不了：{e}", self.app, self.port),
+            Err(e) => eprintln!("[listen] {} cannot open {}: {e}", self.app, self.port),
         }
     }
 
@@ -80,7 +80,7 @@ impl Listen {
         if self.inner.bound().is_some() {
             self.inner.stop();
             if let Err(e) = self.inner.start() {
-                eprintln!("[listen] {} {} 开不了：{e}", self.app, self.port);
+                eprintln!("[listen] {} cannot open {}: {e}", self.app, self.port);
             }
         }
     }
@@ -144,12 +144,12 @@ fn withdraw(app: &str) {
 /// 开发机（Mac）上没有 mDNS 应答器：只记日志。
 #[cfg(not(target_os = "linux"))]
 fn advertise(app: &str, kind: &str, instance: String, port: u16, txt: Vec<String>) {
-    eprintln!("[mdns] {app} 会回 {kind}：实例「{instance}」，端口 {port}，TXT {} 项（这台不是 Linux，不发）", txt.len());
+    eprintln!("[mdns] {app} would answer {kind}: instance \"{instance}\", port {port}, {} TXT items (not Linux, not sent)", txt.len());
 }
 
 #[cfg(not(target_os = "linux"))]
 fn withdraw(app: &str) {
-    eprintln!("[mdns] {app} 撤了（这台不是 Linux，不发）");
+    eprintln!("[mdns] {app} withdrawn (not Linux, not sent)");
 }
 
 #[cfg(test)]

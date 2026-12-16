@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # 登录页 Wi‑Fi 的检测在 QEMU 里（qnet::portal）：
 #   1. 宿主机上起一个假网关，取 /generate_204 时重定向到登录页。内核命令行 qing.portal_url= 让设备去取它。
-#      串口上要有「要先在网页上登录」，日志里只写登录页的主机名。屏截一张，看家上的横条。
+#      串口上要有「needs a web sign-in first」，日志里只写登录页的主机名。屏截一张，看家上的横条。
 #   2. 不指假网关：QEMU 的用户态网络通着外网，设备去取真的地址，串口上要有「外网通」。宿主机要能上外网。
 #
 #   ARCH=arm64 image/docker/build.sh
@@ -44,8 +44,8 @@ stop() { printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null
 
 echo "== 1. 假网关"
 boot "qing.portal_url=http://10.0.2.2:$PORT/generate_204"
-check "串口上说要先在网页上登录" wait_for "要先在网页上登录" 120
-check "日志里写登录页的主机名" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q '登录页在 10.0.2.2:$PORT'"
+check "串口上说要先在网页上登录" wait_for "needs a web sign-in first" 120
+check "日志里写登录页的主机名" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'sign-in page on 10.0.2.2:$PORT'"
 check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
 sleep 2
 rm -f "$SHOT"; python3 image/monitor.py "$MON" "screendump $PWD/$SHOT" >/dev/null
@@ -55,9 +55,9 @@ stop
 
 echo "== 2. 真的外网"
 boot ""
-check "串口上说外网通" wait_for "外网通" 120
-check "没说要登录" sh -c "! grep -q '要先在网页上登录' '$LOG'"
+check "串口上说外网通" wait_for "the internet is reachable" 120
+check "没说要登录" sh -c "! grep -q 'needs a web sign-in first' '$LOG'"
 stop
 
-clean | grep -aE "联网|外网|网页上登录" | head -6
+clean | grep -aE "online|the internet|web sign-in" | head -6
 if [ -z "$fail" ]; then echo "== 登录页 Wi‑Fi 的检测过了"; else echo "== 没过，看 $LOG"; exit 1; fi

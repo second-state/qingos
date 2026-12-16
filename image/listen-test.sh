@@ -25,9 +25,11 @@ echo "== 编 echo（wasm，再编成 arm64 的本机码）"
 cargo build --release --quiet --target wasm32-unknown-unknown -p full-echo || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/echo/bin"
+mkdir -p "$STATE_DIR/apps/echo/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/full-echo/app.toml "$STATE_DIR/apps/echo/"
-target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/bin/echo.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile target/wasm32-unknown-unknown/release/full_echo.wasm "$STATE_DIR/apps/echo/.native/echo.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 rm -f "$FIFO"; mkfifo "$FIFO"
@@ -63,23 +65,23 @@ except OSError:
 PY
 }
 
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 ! clean | grep "\[listen\] echo" >/dev/null; check "echo 停着，没开端口" test $? -eq 0
 api full '{"app":"echo"}'
-check "开了 echo：端口开了" wait_for "\[listen\] echo 7343 开了" 5
-check "mDNS 回 echo-test" wait_for "\[mdns\] echo 回 _qing-echo._tcp：实例「echo-test」" 3
+check "开了 echo：端口开了" wait_for "\[listen\] echo 7343 open" 5
+check "mDNS 回 echo-test" wait_for "\[mdns\] echo answers _qing-echo._tcp: instance \"echo-test\"" 3
 SECRET="hello-from-mac-$$"
 got=$(talk "$SECRET")
 check "nc 发一行，收回同一行（${got}）" test "$got" = "$SECRET"
-check "日志说来了 10.0.2.2" wait_for "\[listen\] echo 7343 来了 10.0.2.2" 3
-check "bye 以后日志说走了" wait_for "\[listen\] echo 7343 走了 10.0.2.2" 3
+check "日志说来了 10.0.2.2" wait_for "\[listen\] echo 7343 connected 10.0.2.2" 3
+check "bye 以后日志说走了" wait_for "\[listen\] echo 7343 disconnected 10.0.2.2" 3
 api lid '{"closed":true}'
-check "合上盖子：端口撤了" wait_for "\[listen\] echo 7343 撤了" 5
-check "合上盖子：mDNS 撤了" wait_for "\[mdns\] echo 撤了 _qing-echo._tcp" 3
+check "合上盖子：端口撤了" wait_for "\[listen\] echo 7343 closed" 5
+check "合上盖子：mDNS 撤了" wait_for "\[mdns\] echo withdrew _qing-echo._tcp" 3
 check "合着时收不到回话" dead
 api lid '{"closed":false}'
-check "打开盖子：端口又开了" wait_n "\[listen\] echo 7343 开了" 2 5
+check "打开盖子：端口又开了" wait_n "\[listen\] echo 7343 open" 2 5
 got=$(talk again)
 check "打开盖子又能收发（${got}）" test "$got" = again
 ! clean | grep -q -- "$SECRET"; check "收发的内容不进日志" test $? -eq 0

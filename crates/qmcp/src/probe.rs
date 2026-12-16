@@ -112,7 +112,7 @@ pub async fn run(app: &str, op: Op, req: &Value) -> Value {
     match run_inner(app, op, req).await {
         Ok(v) => v,
         Err(e) => {
-            eprintln!("[probe] {app} {} 没做：{e}", op.as_str());
+            eprintln!("[probe] {app} {} not done: {e}", op.as_str());
             json!({ "error": e })
         }
     }
@@ -130,10 +130,10 @@ async fn run_inner(app: &str, op: Op, req: &Value) -> Result<Value, String> {
 async fn wifi_scan(app: &str, req: &Value) -> Result<Value, String> {
     let bands: Vec<&str> = match &req["bands"] {
         Value::Null => vec![],
-        Value::Array(a) => a.iter().map(|b| b.as_str().filter(|b| ["2.4", "5", "6"].contains(b)).ok_or_else(|| format!("bands 只认 \"2.4\"、\"5\"、\"6\"，不认 {b}"))).collect::<Result<_, _>>()?,
-        _ => return Err("bands 要是一列".into()),
+        Value::Array(a) => a.iter().map(|b| b.as_str().filter(|b| ["2.4", "5", "6"].contains(b)).ok_or_else(|| format!("bands accepts only \"2.4\", \"5\", \"6\", not {b}"))).collect::<Result<_, _>>()?,
+        _ => return Err("bands must be a list".into()),
     };
-    eprintln!("[probe] {app} wifi_scan {}", if bands.is_empty() { "全部频段".to_string() } else { bands.join(",") });
+    eprintln!("[probe] {app} wifi_scan {}", if bands.is_empty() { "all bands".to_string() } else { bands.join(",") });
     let found = qnet::scan_bss(Duration::from_secs(SCAN_SECS)).await.map_err(|e| format!("{e:#}"))?;
     let bss: Vec<Value> = found
         .into_iter()
@@ -149,33 +149,33 @@ async fn wifi_scan(app: &str, req: &Value) -> Result<Value, String> {
             })
         })
         .collect();
-    eprintln!("[probe] {app} wifi_scan 扫到 {} 个", bss.len());
+    eprintln!("[probe] {app} wifi_scan found {}", bss.len());
     Ok(json!({ "bss": bss }))
 }
 
 /// `lan_speed`：对端是本网段的测速服务（ADR 0064 第 3 条的网段，端口 1024 以上）。
 async fn lan_speed(app: &str, req: &Value) -> Result<Value, String> {
-    let scope = Scope::current().ok_or("还没联网")?;
-    let to: SocketAddrV4 = req["to"].as_str().and_then(|s| s.parse().ok()).ok_or("to 要是 IPv4 的 \"ip:端口\"")?;
+    let scope = Scope::current().ok_or("not online yet")?;
+    let to: SocketAddrV4 = req["to"].as_str().and_then(|s| s.parse().ok()).ok_or("to must be an IPv4 \"ip:port\"")?;
     let mode = req["mode"].as_str().unwrap_or("");
     let proto = match mode {
         "down" | "up" => Proto::Tcp,
         "echo" => Proto::Udp,
-        _ => return Err("mode 只认 down、up、echo".into()),
+        _ => return Err("mode accepts only down, up, echo".into()),
     };
     if to.port() < MIN_SPEED_PORT {
-        return Err(format!("测速的端口要 {MIN_SPEED_PORT} 以上"));
+        return Err(format!("the speed test port must be {MIN_SPEED_PORT} or higher"));
     }
     // 第 3 条放行的组播（mDNS、SSDP）不是测速服务。
     if to.ip().is_multicast() {
-        return Err(format!("{} 是组播地址", to.ip()));
+        return Err(format!("{} is a multicast address", to.ip()));
     }
     scope.check(to, proto)?;
     let secs = req["secs"].as_u64().unwrap_or(5);
     if mode != "echo" && !(1..=qnet::probe::MAX_SPEED_SECS).contains(&secs) {
-        return Err(format!("secs 要 1 到 {}", qnet::probe::MAX_SPEED_SECS));
+        return Err(format!("secs must be 1 to {}", qnet::probe::MAX_SPEED_SECS));
     }
-    eprintln!("[probe] {app} lan_speed {mode} {to}{}", if mode == "echo" { String::new() } else { format!(" {secs} 秒") });
+    eprintln!("[probe] {app} lan_speed {mode} {to}{}", if mode == "echo" { String::new() } else { format!(" {secs} s") });
     let v = match mode {
         "echo" => json!({ "rtt_ms": qnet::probe::udp_echo(to).await.map_err(|e| e.to_string())? }),
         _ => {
@@ -188,11 +188,11 @@ async fn lan_speed(app: &str, req: &Value) -> Result<Value, String> {
 
 /// 三种收发（ADR 0064）。
 async fn exchange(app: &str, op: Op, req: &Value) -> Result<Value, String> {
-    let scope = Scope::current().ok_or("还没联网")?;
+    let scope = Scope::current().ok_or("not online yet")?;
     let proto = if op == Op::Udp { Proto::Udp } else { Proto::Tcp };
     let to = targets(&req["to"])?;
     if op == Op::TcpExchange && to.len() != 1 {
-        return Err("tcp_exchange 只连一个目标".into());
+        return Err("tcp_exchange connects to one target only".into());
     }
     for t in &to {
         scope.check(*t, proto)?;
@@ -200,16 +200,16 @@ async fn exchange(app: &str, op: Op, req: &Value) -> Result<Value, String> {
     let ms = |k: &str, default: u64| -> Result<Duration, String> {
         let v = req[k].as_u64().unwrap_or(default);
         if v > MAX_WAIT_MS {
-            return Err(format!("{k} 最多 {MAX_WAIT_MS}"));
+            return Err(format!("{k} must be {MAX_WAIT_MS} or less"));
         }
         Ok(Duration::from_millis(v))
     };
-    eprintln!("[probe] {app} {} {} 个目标", op.as_str(), to.len());
+    eprintln!("[probe] {app} {} {} targets", op.as_str(), to.len());
     match op {
         Op::Udp => {
-            let data = req["data_b64"].as_str().map(|s| base64_decode(s).ok_or("data_b64 不是 base64")).transpose()?.unwrap_or_default();
+            let data = req["data_b64"].as_str().map(|s| base64_decode(s).ok_or("data_b64 is not base64")).transpose()?.unwrap_or_default();
             if data.len() > qnet::probe::MAX_BYTES {
-                return Err("一个包最多 64 KB".into());
+                return Err("a packet must be 64 KB or less".into());
             }
             let replies = qnet::probe::udp_exchange(&to, &data, ms("wait_ms", 0)?, MAX_REPLIES).await.map_err(|e| e.to_string())?;
             Ok(json!({ "replies": replies.into_iter().map(|(from, b)| json!({ "from": from.to_string(), "data_b64": base64_encode(&b) })).collect::<Vec<_>>() }))
@@ -227,7 +227,7 @@ async fn exchange(app: &str, op: Op, req: &Value) -> Result<Value, String> {
             }
             Ok(v)
         }
-        Op::WifiScan | Op::LanSpeed => Err("不是收发".into()),
+        Op::WifiScan | Op::LanSpeed => Err("not an exchange".into()),
     }
 }
 
@@ -236,28 +236,28 @@ fn targets(v: &Value) -> Result<Vec<SocketAddrV4>, String> {
     let list: Vec<&Value> = match v {
         Value::String(_) => vec![v],
         Value::Array(a) => a.iter().collect(),
-        _ => return Err("to 要是 \"ip:端口\" 或一列".into()),
+        _ => return Err("to must be \"ip:port\" or a list".into()),
     };
     if list.is_empty() {
-        return Err("to 是空的".into());
+        return Err("to is empty".into());
     }
     if list.len() > MAX_TARGETS {
-        return Err(format!("一次最多 {MAX_TARGETS} 个目标"));
+        return Err(format!("at most {MAX_TARGETS} targets at a time"));
     }
-    list.into_iter().map(|t| t.as_str().and_then(|s| s.parse::<SocketAddrV4>().ok()).ok_or_else(|| format!("{t} 不是 IPv4 的 ip:端口"))).collect()
+    list.into_iter().map(|t| t.as_str().and_then(|s| s.parse::<SocketAddrV4>().ok()).ok_or_else(|| format!("{t} is not an IPv4 ip:port"))).collect()
 }
 
 /// `steps`：`[{send_b64, read_max}]`，最多 [`MAX_STEPS`] 步。没写是一步：只读。
 fn steps(v: &Value) -> Result<Vec<(Vec<u8>, usize)>, String> {
     let Some(a) = v.as_array() else { return Ok(vec![(vec![], 4096)]) };
     if a.is_empty() || a.len() > MAX_STEPS {
-        return Err(format!("steps 要 1 到 {MAX_STEPS} 步"));
+        return Err(format!("steps must be 1 to {MAX_STEPS}"));
     }
     a.iter()
         .map(|s| {
-            let send = s["send_b64"].as_str().map(|b| base64_decode(b).ok_or("send_b64 不是 base64")).transpose()?.unwrap_or_default();
+            let send = s["send_b64"].as_str().map(|b| base64_decode(b).ok_or("send_b64 is not base64")).transpose()?.unwrap_or_default();
             if send.len() > qnet::probe::MAX_BYTES {
-                return Err("一步最多发 64 KB".to_string());
+                return Err("one step sends 64 KB or less".to_string());
             }
             Ok((send, s["read_max"].as_u64().unwrap_or(4096).min(qnet::probe::MAX_BYTES as u64) as usize))
         })
@@ -271,7 +271,7 @@ pub fn wants_lan_http(req: &Value) -> bool {
 
 /// 局域网的 HTTP：地址只能是本网段的 IPv4 地址。可以就回客户端。
 pub fn lan_http(app: &str, req: &Value) -> Result<qnet::probe::HttpClient, String> {
-    let scope = Scope::current().ok_or("还没联网")?;
+    let scope = Scope::current().ok_or("not online yet")?;
     let to = qnet::probe::url_target(req["url"].as_str().unwrap_or("")).map_err(|e| e.to_string())?;
     scope.check(to, Proto::Tcp)?;
     eprintln!("[probe] {app} http {to}");
@@ -312,7 +312,7 @@ mod tests {
         let v = run("t", Op::TcpProbe, &json!({ "to": [format!("127.0.0.1:{port}")], "timeout_ms": 500 })).await;
         assert_eq!(v["results"][0]["state"], "open", "{v}");
         let v = run("t", Op::Udp, &json!({ "to": "127.0.0.1:9", "wait_ms": 20000 })).await;
-        assert!(v["error"].as_str().unwrap().contains("最多"), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("or less"), "{v}");
     }
 
     /// 测速（ADR 0078）：目标照第 3 条查，端口 1024 以上，不许组播；mode、secs 不对拿到错。本机的回显服务测得到。
@@ -327,8 +327,8 @@ mod tests {
             (json!({ "to": "127.0.0.1:5300", "mode": "sideways" }), "mode"),
             (json!({ "to": "127.0.0.1:5300", "mode": "up", "secs": 11 }), "secs"),
             (json!({ "to": "127.0.0.1:5300", "mode": "down", "secs": 0 }), "secs"),
-            (json!({ "to": "224.0.0.251:5353", "mode": "echo" }), "组播"),
-            (json!({ "to": "router:5300", "mode": "echo" }), "ip:端口"),
+            (json!({ "to": "224.0.0.251:5353", "mode": "echo" }), "multicast"),
+            (json!({ "to": "router:5300", "mode": "echo" }), "ip:port"),
         ] {
             let v = run("t", Op::LanSpeed, &req).await;
             assert!(v["error"].as_str().unwrap_or("").contains(want), "{req} → {v}");
@@ -350,9 +350,9 @@ mod tests {
     #[tokio::test]
     async fn wifi_scan_checks_bands() {
         let v = run("t", Op::WifiScan, &json!({ "bands": ["7"] })).await;
-        assert!(v["error"].as_str().unwrap().contains("不认"), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("accepts only"), "{v}");
         let v = run("t", Op::WifiScan, &json!({ "bands": "5" })).await;
-        assert!(v["error"].as_str().unwrap().contains("一列"), "{v}");
+        assert!(v["error"].as_str().unwrap().contains("must be a list"), "{v}");
         if !cfg!(target_os = "linux") {
             let v = run("t", Op::WifiScan, &json!({ "bands": ["2.4", "5"] })).await;
             assert!(v["error"].as_str().unwrap().contains("Linux"), "{v}");

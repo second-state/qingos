@@ -1,5 +1,6 @@
 //! 一个配置文件：qing.toml。
 
+use crate::said::{both, Explain};
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use std::path::Path;
@@ -51,6 +52,24 @@ pub struct Config {
     pub market: MarketCfg,
     /// 自己查更新（ADR 0053 第 3 条）。产品的 qing.toml 写；空着不自己查。
     pub update: UpdateCfg,
+    /// 开发者模式怎么打开（docs/adr/0084）。产品的 qing.toml 写；不写就和以前一样，屏上能开。
+    pub dev: DevCfg,
+}
+
+/// 开发者模式怎么打开（docs/adr/0084）。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct DevCfg {
+    /// 关着时，系统页上有没有「开发者模式」这一行。`false`：只有开着时才有（用来关）。
+    pub screen: bool,
+    /// 开发者口令的哈希，写法 `sha256:<64 位十六进制>`。空着不能用口令开。口令本身不进仓库。
+    pub unlock: String,
+}
+
+impl Default for DevCfg {
+    fn default() -> Self {
+        DevCfg { screen: true, unlock: String::new() }
+    }
 }
 
 /// 设备怎么认自己：取哪份发布清单，自己是哪一版。
@@ -86,49 +105,10 @@ pub struct CardCfg {
     /// app 包的扩展名，不带点。不写是 [`crate::apps::PKG_EXT`]。产品可以用自己的名字（VibePlay 写 `vp`，ADR 0048）。
     #[serde(default = "pkg_ext")]
     pub ext: String,
-    /// 卡根目录上的 Wi‑Fi 文件名（比如 `wifi.toml`）。空着不读。见 [`card_wifi`]。
-    pub wifi: String,
 }
 
 fn pkg_ext() -> String {
     crate::apps::PKG_EXT.into()
-}
-
-/// 卡上的 Wi‑Fi 文件：没有键盘的机器在电脑上写好，插卡开机就连。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CardWifi {
-    pub ssid: String,
-    pub psk: String,
-    /// 文件内容的指纹。连上了存进设置 [`SETTING_WIFI_CARD`]，同一份不再用（卡只读挂，删不了文件）。
-    pub mark: String,
-}
-
-/// 读卡上的 Wi‑Fi 文件。文件这样写：
-/// ```toml
-/// ssid = "家里的网"
-/// password = "口令"
-/// ```
-/// 没有文件是 `Ok(None)`。口令 8 到 63 个字符（WPA2）。
-pub fn card_wifi(path: &std::path::Path) -> Result<Option<CardWifi>> {
-    let text = match std::fs::read_to_string(path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e).with_context(|| format!("读不了 {}", path.display())),
-    };
-    #[derive(Deserialize)]
-    struct File {
-        ssid: String,
-        password: String,
-    }
-    let f: File = toml::from_str(&text).with_context(|| format!("{} 要写 ssid 和 password 两行", path.display()))?;
-    let ssid = f.ssid.trim().to_string();
-    anyhow::ensure!(!ssid.is_empty(), "{} 里的 ssid 是空的", path.display());
-    let n = f.password.chars().count();
-    anyhow::ensure!((8..=63).contains(&n), "{} 里的口令要 8 到 63 个字符，现在是 {n} 个", path.display());
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    Ok(Some(CardWifi { ssid, psk: f.password, mark: format!("{:016x}", h.finish()) }))
 }
 
 /// TOML 里一个字符串和一列字符串都认。
@@ -285,9 +265,9 @@ impl AppManifest {
     pub fn load(dir: &Path) -> Result<Self> {
         let path = dir.join("app.toml");
         let text =
-            std::fs::read_to_string(&path).with_context(|| format!("读不了 {}", path.display()))?;
+            std::fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
         let m: AppManifest =
-            toml::from_str(&text).with_context(|| format!("{} 格式不对", path.display()))?;
+            toml::from_str(&text).with_context(|| format!("bad format in {}", path.display()))?;
         let a = &m.app;
         if a.name.is_empty()
             || !a
@@ -295,74 +275,74 @@ impl AppManifest {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
-            anyhow::bail!("{}：name 只能是字母数字和 _ -，不能空", path.display());
+            anyhow::bail!("{}: name can have only letters, digits, _ and -, and must not be empty", path.display());
         }
         // qing.* 是运行时自带的能力（记忆），守门人对所有 agent 放行。app 不能叫这个名字。
         if a.name == "qing" {
-            anyhow::bail!("{}：name 不能是 qing，这个名字归运行时", path.display());
+            anyhow::bail!("{}: name cannot be qing, the runtime has that name", path.display());
         }
         if a.command.is_empty() {
-            anyhow::bail!("{}：要有 command", path.display());
+            anyhow::bail!("{}: command is necessary", path.display());
         }
         if a.rate_hz > 200 {
-            anyhow::bail!("{}：rate_hz 最多 200", path.display());
+            anyhow::bail!("{}: rate_hz must be 200 or less", path.display());
         }
         if a.canvas && (a.rate_hz == 0 || a.screen == "full") {
-            anyhow::bail!("{}：写了 canvas 就要写 rate_hz，也不能是整屏页", path.display());
+            anyhow::bail!("{}: canvas needs rate_hz, and cannot be a full-screen app", path.display());
         }
         if a.listen != 0 && a.listen < 1024 {
-            anyhow::bail!("{}：listen 要 1024 以上", path.display());
+            anyhow::bail!("{}: listen must be 1024 or higher", path.display());
         }
         if !a.mdns.is_empty() {
             if a.listen == 0 {
-                anyhow::bail!("{}：写了 mdns 就要写 listen", path.display());
+                anyhow::bail!("{}: mdns needs listen", path.display());
             }
             if !mdns_service_ok(&a.mdns) {
-                anyhow::bail!("{}：mdns 写成 \"_名字._tcp\"，名字是小写字母、数字和 -", path.display());
+                anyhow::bail!("{}: write mdns as \"_name._tcp\". The name has lowercase letters, digits and -", path.display());
             }
         }
         if a.background && a.listen == 0 {
-            anyhow::bail!("{}：写了 background 就要写 listen", path.display());
+            anyhow::bail!("{}: background needs listen", path.display());
         }
         if !a.screen.is_empty() && a.screen != "full" {
-            anyhow::bail!("{}：screen 只能不写或写 \"full\"", path.display());
+            anyhow::bail!("{}: screen must be absent or \"full\"", path.display());
         }
         if !a.frame.is_empty() {
             if a.frame != "640x480" {
-                anyhow::bail!("{}：frame 只能不写或写 \"640x480\"", path.display());
+                anyhow::bail!("{}: frame must be absent or \"640x480\"", path.display());
             }
             if a.screen != "full" {
-                anyhow::bail!("{}：写了 frame 就要写 screen = \"full\"", path.display());
+                anyhow::bail!("{}: frame needs screen = \"full\"", path.display());
             }
         }
         if !a.cover.is_empty() {
             let p = Path::new(&a.cover);
             if p.is_absolute() || a.cover.contains("..") || !a.cover.ends_with(".png") {
-                anyhow::bail!("{}：cover 写 app 目录里的 PNG，比如 \"assets/cover.png\"", path.display());
+                anyhow::bail!("{}: cover is a PNG in the app directory, for example \"assets/cover.png\"", path.display());
             }
             if !dir.join(p).is_file() {
-                anyhow::bail!("{}：没有封面 {}", path.display(), a.cover);
+                anyhow::bail!("{}: no cover {}", path.display(), a.cover);
             }
         }
         for e in &a.events {
             if !["tick", "near", "notice", "mute", "listen", "inner"].contains(&e.as_str()) {
                 anyhow::bail!(
-                    "{}：不认识的事件 {e}（只有 tick / near / notice / mute / listen / inner）",
+                    "{}: unknown event {e} (only tick / near / notice / mute / listen / inner)",
                     path.display()
                 );
             }
         }
         for f in &a.files {
             if f.is_empty() || f.len() > 8 || !f.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()) {
-                anyhow::bail!("{}：files 里写扩展名，小写字母和数字，不带点，比如 \"epub\"（写的是 {f:?}）", path.display());
+                anyhow::bail!("{}: files has file extensions, lowercase letters and digits without a dot, for example \"epub\" (this one is {f:?})", path.display());
             }
         }
         let mut m = m;
         for l in m.layouts.iter_mut() {
             if let Some(d) = &l.coords {
-                l.coords = Some(d.load(dir).with_context(|| format!("{}：[layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
+                l.coords = Some(d.load(dir).with_context(|| format!("{}: [layout] {}", path.display(), l.name.clone().unwrap_or_default()))?);
             }
-            l.check().with_context(|| format!("{}：[layout]", path.display()))?;
+            l.check().with_context(|| format!("{}: [layout]", path.display()))?;
         }
         Ok(m)
     }
@@ -403,6 +383,7 @@ impl AppManifest {
             events: a.events.clone(),
             pushes_per_hour: a.pushes_per_hour,
             dir: Some(dir.to_string_lossy().into_owned()),
+            wasm: None,
         }
     }
 }
@@ -431,7 +412,7 @@ mod app_scan_tests {
             assert!(list.command.ends_with("list.cwasm"), "{}", list.command);
         } else {
             assert!(cfg.capabilities.iter().all(|c| c.name != "list"));
-            assert!(notes.iter().any(|n| n.contains("list") && n.contains("跳过")), "{notes:?}");
+            assert!(notes.iter().any(|n| n.contains("list") && n.contains("skipped")), "{notes:?}");
         }
     }
 
@@ -544,23 +525,11 @@ mod app_scan_tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// 卡上的 wifi.toml：没有是 None；写对了读出名字和口令；口令太短、少一行都报错；内容变了指纹跟着变。
+    /// 卡上配 Wi‑Fi 去掉了（ADR 0080 第 8 条）。老配置里还写着 `[card] wifi` 的照样读得进来。
     #[test]
-    fn card_wifi_file() {
-        let dir = std::env::temp_dir().join(format!("qing-card-wifi-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let f = dir.join("wifi.toml");
-        assert_eq!(card_wifi(&f).unwrap(), None);
-        std::fs::write(&f, "ssid = \" 家里 \"\npassword = \"12345678\"\n").unwrap();
-        let a = card_wifi(&f).unwrap().unwrap();
-        assert_eq!((a.ssid.as_str(), a.psk.as_str()), ("家里", "12345678"));
-        std::fs::write(&f, "ssid = \"家里\"\npassword = \"87654321\"\n").unwrap();
-        assert_ne!(card_wifi(&f).unwrap().unwrap().mark, a.mark);
-        std::fs::write(&f, "ssid = \"家里\"\npassword = \"1234\"\n").unwrap();
-        assert!(card_wifi(&f).unwrap_err().to_string().contains("8 到 63"));
-        std::fs::write(&f, "ssid = \"家里\"\n").unwrap();
-        assert!(card_wifi(&f).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn old_card_wifi_line_is_ignored() {
+        let c: Config = toml::from_str("[card]\ndir = \"games\"\nwifi = \"wifi.toml\"\n").unwrap();
+        assert_eq!(c.card.dir, ["games"]);
     }
 }
 
@@ -605,42 +574,56 @@ impl Config {
                         self.agents.retain(|x| x.name != a.name);
                         self.agents.push(a);
                     }
-                    let mut p = m.process(&dir);
+                    let user = dir.starts_with("/var/qing/apps");
+                    // 后装的只认设备编的本机码，源码是包里的 .wasm（ADR 0034 第 9 条）。不是 wasm app 的不起。
+                    let mut p = if user {
+                        match crate::apps::installed_process(&m, &dir) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                crate::apps::set_broken(&m.app.name, &format!("{} 不是 wasm app，后装的不能起。卸掉它", m.app.name), &format!("{} is not a wasm app. Installed apps must be wasm. Uninstall it.", m.app.name));
+                                notes.push(format!("{}: {e:#}, not started", dir.display()));
+                                continue;
+                            }
+                        }
+                    } else {
+                        m.process(&dir)
+                    };
                     // 后台收连接、叫人只给镜像里带的 app（ADR 0042）。状态盘上后装的写了也不认。
                     // 开发者模式下认：写 app 的人和 QEMU 里的验收要它。
-                    if p.background && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.background && user && !crate::dev_mode() {
                         p.background = false;
-                        notes.push(format!("{}：后装的 app 不能在后台收连接，background 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot accept connections in the background, background ignored", dir.display()));
                     }
                     // 探本网段也只给镜像里带的 app（ADR 0064），开发者模式下一样认。
-                    if p.lan_probe && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.lan_probe && user && !crate::dev_mode() {
                         p.lan_probe = false;
-                        notes.push(format!("{}：后装的 app 不能探本网段，lan_probe 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot probe the local network, lan_probe ignored", dir.display()));
                     }
                     // 感知信号也只给镜像里带的 app（ADR 0066），开发者模式下一样认。
-                    if p.sense && dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
+                    if p.sense && user && !crate::dev_mode() {
                         p.sense = false;
-                        notes.push(format!("{}：后装的 app 不能收感知信号，sense 不算", dir.display()));
+                        notes.push(format!("{}: an installed app cannot get sense signals, sense ignored", dir.display()));
                     }
                     // 开始听的声音（ADR 0073）：产品配置指定的那个 app 能交，后装的同名 app 不算，开发者模式下一样认。
                     if self.audio.listen_sound.as_ref().is_some_and(|l| l.app == m.app.name) {
-                        if dir.starts_with("/var/qing/apps") && !crate::dev_mode() {
-                            notes.push(format!("{}：后装的 app 不能交开始听的声音", dir.display()));
+                        if user && !crate::dev_mode() {
+                            notes.push(format!("{}: an installed app cannot supply the listen sound", dir.display()));
                         } else {
                             p.listen_sound = true;
                         }
                     }
                     // 目录在、可执行文件不在（没编）：跳过，别让整台起不来。
-                    // .cwasm 不在、旁边有 .wasm 的不跳过：装的时候编（ADR 0047）。
-                    let cmd = std::path::Path::new(&p.command);
-                    let wasm_only = p.command.ends_with(".cwasm") && cmd.with_extension("wasm").is_file();
-                    if !cmd.is_file() && !wasm_only {
-                        notes.push(format!("{}：没有 {}，跳过", dir.display(), m.app.command));
+                    // 本机码不在、有 .wasm 的不跳过：起的时候编（ADR 0047）。
+                    if !std::path::Path::new(&p.command).is_file() && !p.wasm_source().is_some_and(|w| w.is_file()) {
+                        if user {
+                            crate::apps::set_broken(&m.app.name, &format!("{} 没有 .wasm，要重新装", m.app.name), &format!("{} has no .wasm. Install it again.", m.app.name));
+                        }
+                        notes.push(format!("{}: no {}, skipped", dir.display(), m.app.command));
                         continue;
                     }
                     found.push((m.app.name.clone(), p));
                 }
-                Err(e) => notes.push(format!("{}：{e:#}", dir.display())),
+                Err(e) => notes.push(format!("{}: {e:#}", dir.display())),
             }
         }
         for (name, proc_) in found {
@@ -657,7 +640,7 @@ impl Config {
         self.capabilities.retain(|c| {
             if c.command.is_empty() {
                 notes.push(format!(
-                    "{}：配置里有它的默认设置，但没找到这个 app（/apps/{} 或 /var/qing/apps/{}）",
+                    "{}: the configuration has default settings for it, but there is no such app (/apps/{} or /var/qing/apps/{})",
                     c.name, c.name, c.name
                 ));
                 false
@@ -675,12 +658,16 @@ pub const SETTING_LANGUAGE: &str = "device.language";
 pub const SETTING_UPDATE_CHANNEL: &str = "update.channel";
 /// 人关了摄像头（值是 `off`）：不起感知进程，摄像头的设备不开（docs/adr/0070）。没存过就是开着。
 pub const SETTING_SENSE_CAMERA: &str = "sense.camera";
+/// 人在屏上开、关了局域网控制台（`on` / `off`，ADR 0080 第 1 条）。没存过照 `[console] default_on`。
+pub const SETTING_CONSOLE: &str = "console.on";
+/// 人关了系统升级的自动检查和下载（`off`，ADR 0080 第 6 条）。没存过就是开着。
+pub const SETTING_UPDATE_AUTO: &str = "update.auto";
+/// 人关了集市里 app 的自动更新（`off`，ADR 0080 第 6 条）。没存过就是开着。
+pub const SETTING_MARKET_AUTO: &str = "market.auto";
 
 /// 网络。设备上开 DHCP；开发机上系统已经联好了，不用管。
 /// 屏上连过的 Wi‑Fi 名字存在设置里，优先于 qing.toml。口令在 `wifi_psk_file`。
 pub const SETTING_WIFI_SSID: &str = "net.wifi_ssid";
-/// 用过的卡上 Wi‑Fi 文件的指纹（[`CardWifi::mark`]）。
-pub const SETTING_WIFI_CARD: &str = "net.wifi_card";
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default)]
@@ -719,8 +706,14 @@ impl Default for NetCfg {
     }
 }
 
+/// 口令文件的用途（[`crate::seal`] 的附加数据）。
+pub const SEAL_WIFI: &str = "wifi";
+/// 连上过的网那个文件的用途。
+pub const SEAL_WIFI_KNOWN: &str = "wifi-known";
+
 impl NetCfg {
     /// Wi‑Fi 的口令：先看环境变量，再看文件。没配名字就 None。
+    /// 文件是加密的（ADR 0083）。解不开（卡插到了别的设备上）当作没有口令。
     pub fn wifi(&self) -> Option<(String, Result<String>)> {
         let ssid = self.wifi_ssid.trim();
         if ssid.is_empty() {
@@ -731,12 +724,35 @@ impl NetCfg {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .map(Ok)
-            .unwrap_or_else(|| {
-                std::fs::read_to_string(&self.wifi_psk_file)
-                    .map(|s| s.trim().to_string())
-                    .with_context(|| format!("环境变量 {} 和文件 {} 里都没有 Wi‑Fi 口令", self.wifi_psk_env, self.wifi_psk_file))
-            });
+            .unwrap_or_else(|| match crate::seal::read(&self.seal_keys(), SEAL_WIFI, Path::new(&self.wifi_psk_file)) {
+                None => Err(anyhow::anyhow!("no Wi‑Fi password in the environment variable {} or in the file {}", self.wifi_psk_env, self.wifi_psk_file)),
+                Some(crate::seal::Opened::Foreign(_)) => Err(anyhow::anyhow!("cannot decrypt the saved Wi‑Fi password, connect again")),
+                Some(o) => Ok(String::from_utf8_lossy(&o.plain().unwrap_or_default()).trim().to_string()),
+            })
+            // 空口令在 qnet 里是「连没有密码的」。这里存的、配的都是要口令的：空的是坏了，不拿去连同名的没有密码的热点。
+            .and_then(|p| if p.is_empty() { Err(anyhow::anyhow!("the saved Wi‑Fi password is empty, connect again")) } else { Ok(p) });
         Some((ssid.to_string(), psk))
+    }
+
+    /// 放口令的目录（状态盘上）。
+    pub fn state_dir(&self) -> std::path::PathBuf {
+        Path::new(&self.wifi_psk_file).parent().map(Path::to_path_buf).unwrap_or_default()
+    }
+
+    /// 加密口令用的密钥（ADR 0083）。
+    pub fn seal_keys(&self) -> crate::seal::Keys {
+        crate::seal::Keys::device(&self.state_dir())
+    }
+
+    /// 连上过的网存在口令文件旁边的 wifi-known.json（加密的，只有 root 能读）。
+    pub fn known_file(&self) -> std::path::PathBuf {
+        Path::new(&self.wifi_psk_file).with_file_name("wifi-known.json")
+    }
+
+    /// 连上过的网：名字、口令，最近连的在前。没有、解不开是空的。
+    pub fn known_wifi(&self) -> Vec<(String, String)> {
+        let Some(plain) = crate::seal::read(&self.seal_keys(), SEAL_WIFI_KNOWN, &self.known_file()).and_then(crate::seal::Opened::plain) else { return Vec::new() };
+        serde_json::from_slice(&plain).unwrap_or_default()
     }
 }
 
@@ -820,6 +836,20 @@ pub struct CapProcess {
     /// app 目录（从 app.toml 来的才有）。
     #[serde(default)]
     pub dir: Option<String>,
+    /// 后装的 app 的源码：包里的 `.wasm`（ADR 0034 第 9 条）。有它时 command 是设备编的本机码（`qcore::apps::native_path`），
+    /// 只从它编，不认包里的任何 `.cwasm`。配置里写不了。
+    #[serde(skip)]
+    pub wasm: Option<String>,
+}
+
+impl CapProcess {
+    /// 编本机码用的 `.wasm`：后装的是包里的那个，别的是 command 旁边同名的（[`crate::apps::wasm_of`]）。
+    pub fn wasm_source(&self) -> Option<std::path::PathBuf> {
+        match &self.wasm {
+            Some(w) => Some(w.into()),
+            None => crate::apps::wasm_of(Path::new(&self.command)),
+        }
+    }
 }
 
 fn default_pushes() -> u32 {
@@ -1023,10 +1053,10 @@ impl ModelCfg {
                 return Ok(k.trim().to_string());
             }
         }
-        let k = std::fs::read_to_string(&self.api_key_file).with_context(|| {
-            format!(
-                "环境变量 {} 和文件 {} 里都没有 key",
-                self.api_key_env, self.api_key_file
+        let k = std::fs::read_to_string(&self.api_key_file).said(|| {
+            both(
+                format!("no key in the environment variable {} or in the file {}", self.api_key_env, self.api_key_file),
+                format!("环境变量 {} 和文件 {} 里都没有 key", self.api_key_env, self.api_key_file),
             )
         })?;
         Ok(k.trim().to_string())
@@ -1175,26 +1205,26 @@ impl Default for Storage {
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let text = std::fs::read_to_string(path)
-            .with_context(|| format!("读不到配置 {}", path.display()))?;
-        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("配置格式不对 {}", path.display()))?;
+            .with_context(|| format!("cannot read the configuration {}", path.display()))?;
+        let mut cfg: Self = toml::from_str(&text).with_context(|| format!("bad format in the configuration {}", path.display()))?;
         // 版面按坐标摆：文件相对这份配置所在的目录，读进来（产品的首屏，image/build.sh 把文件拷在 /etc 下）。
         if let Some(l) = cfg.screen.layout.as_mut() {
             if let Some(c) = &l.coords {
                 let base = path.parent().unwrap_or(Path::new("."));
-                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.layout]", path.display()))?);
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}: [screen.layout]", path.display()))?);
             }
-            l.check().with_context(|| format!("{}：[screen.layout]", path.display()))?;
+            l.check().with_context(|| format!("{}: [screen.layout]", path.display()))?;
         }
         // 睡着时的那一幅：和版面一样的写法。
         if let Some(l) = cfg.screen.asleep.as_mut() {
             if let Some(c) = &l.coords {
                 let base = path.parent().unwrap_or(Path::new("."));
-                l.coords = Some(c.load_beside(base).with_context(|| format!("{}：[screen.asleep]", path.display()))?);
+                l.coords = Some(c.load_beside(base).with_context(|| format!("{}: [screen.asleep]", path.display()))?);
             }
-            l.check().with_context(|| format!("{}：[screen.asleep]", path.display()))?;
+            l.check().with_context(|| format!("{}: [screen.asleep]", path.display()))?;
         }
         if cfg.bridge.serial.is_some() && cfg.bridge.mcu.is_some() {
-            anyhow::bail!("{}：[bridge] 的 serial 和 mcu 只能写一个（一台设备一个 MCU）", path.display());
+            anyhow::bail!("{}: write only one of serial and mcu in [bridge] (a device has one MCU)", path.display());
         }
         Ok(cfg)
     }
@@ -1417,10 +1447,12 @@ pub struct ConsoleCfg {
     pub enabled: bool,
     /// 监听地址。设备上 0.0.0.0:80；开发机上默认 8080。
     pub listen: String,
-    /// 配对口令。空着就开机随机四位数，印在串口上（设备会说出来）。
+    /// 配对口令。空着就开机随机六位数，屏上看（ADR 0080 第 2、4 条）。
     pub code: String,
     /// 网页上的三个键算不算确认。默认不算（忘了关比忘了开危险）；开发机上没有真键时打开。
     pub keys: bool,
+    /// 人没在屏上开关过时，控制台开不开（ADR 0080 第 1 条）。`false`：有控制台，可是开机不监听，人在「设置 → 系统」里打开才监听。
+    pub default_on: bool,
 }
 
 impl Default for ConsoleCfg {
@@ -1430,6 +1462,7 @@ impl Default for ConsoleCfg {
             listen: "0.0.0.0:8080".into(),
             code: String::new(),
             keys: false,
+            default_on: true,
         }
     }
 }
@@ -1634,7 +1667,7 @@ mod tests {
         assert!(d.night.is_some());
         // 文件不在：开不了机前就说清楚
         std::fs::write(dir.join("qing.toml"), "[screen.layout]\nslots = [\"a:b\"]\ncoords = \"home/none.toml\"\n").unwrap();
-        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("读不了坐标文件"));
+        assert!(format!("{:#}", Config::load(&dir.join("qing.toml")).unwrap_err()).contains("cannot read the coordinate file"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

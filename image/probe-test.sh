@@ -26,9 +26,11 @@ WASM=${PROBE_WASM:-target/wasm32-unknown-unknown/release/probe_test.wasm}
 [ -n "${PROBE_WASM:-}" ] || cargo build --release --quiet --target wasm32-unknown-unknown -p probe-test || exit 1
 cargo build --release --quiet -p qmcp --features wasm-compile --bin qwasm-compile || exit 1
 STATE_DIR=$(mktemp -d)
-mkdir -p "$STATE_DIR/apps/probe/bin"
+mkdir -p "$STATE_DIR/apps/probe/.native"
+# 这里编的本机码放在设备放本机码的地方（.native/），当作设备自己编的：开机不清（ADR 0034 第 9 条）。
+touch "$STATE_DIR/apps/.cwasm-scrubbed"
 cp crates/probe-test/app.toml "$STATE_DIR/apps/probe/"
-target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/bin/probe.cwasm" aarch64-unknown-linux-musl || exit 1
+target/release/qwasm-compile "$WASM" "$STATE_DIR/apps/probe/.native/probe.cwasm" aarch64-unknown-linux-musl || exit 1
 rm -f "$STATE"; truncate -s 256M "$STATE"; mkfs.ext4 -q -F -L qing-state -d "$STATE_DIR" "$STATE"; rm -rf "$STATE_DIR"
 
 echo "== Mac 上起假服务：TCP 给 banner 再回一遍收到的，UDP 原样回"
@@ -129,14 +131,14 @@ def f(v):
 evs=[e for e in (f(json.load(sys.stdin)) or []) if e.get("tag")==sys.argv[1]]
 print(json.dumps(evs[-1] if evs else None))' "$1"; }
 
-check "开机" wait_for "它在等你说话" 150
-code=$(clean | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
-check "日志说 probe 能探本网段" wait_for "\[probe\] probe 能探本网段" 5
+check "开机" wait_for "type a sentence" 150
+code=$(clean | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
+check "日志说 probe 能探本网段" wait_for "\[probe\] probe can probe the local network" 5
 G=10.0.2.2
 r=$(call "{\"tool\":\"probe.start\",\"args\":{\"ports\":[\"$G:$OPEN\",\"$G:$CLOSED\"],\"banner\":\"$G:$OPEN\",\"udp\":[\"$G:$UDP\"]}}")
 check "三个请求都给了编号（$(echo "$r" | pick ids)）" test "$(echo "$r" | pick ids | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(bool(v) and all(i>0 for i in v))')" = True
 check "本网段是 10.0.2.15/24" test "$(echo "$r" | pick net | python3 -I -c 'import json,sys; v=json.load(sys.stdin) or {}; print(v.get("ip"), v.get("prefix"))')" = "10.0.2.15 24"
-check "日志写了探了几个目标" wait_for "\[probe\] probe tcp_probe 2 个目标" 5
+check "日志写了探了几个目标" wait_for "\[probe\] probe tcp_probe 2 targets" 5
 sleep 4
 ports=$(event ports)
 check "开着的端口是 open（${ports}）" test "$(echo "$ports" | python3 -I -c 'import json,sys; v=json.load(sys.stdin); print(v["ok"]["results"][0]["state"])' 2>/dev/null)" = open
@@ -160,7 +162,7 @@ up=$(speed "$G:$SPEED_TCP" up 6)
 check "上行测速服务收到字节（${up}）" test "$(echo "$up" | python3 -I -c 'import json,sys; v=json.load(sys.stdin)["ok"]; print(v["bytes"]>65536 and 1000<=v["ms"]<=4000)' 2>/dev/null)" = True
 echo_=$(speed "$G:$SPEED_UDP" echo 3)
 check "延迟 40 个包都回了（$(echo "$echo_" | head -c 160)…）" test "$(echo "$echo_" | python3 -I -c 'import json,sys; v=json.load(sys.stdin)["ok"]["rtt_ms"]; print(len(v)==40 and all(r is not None for r in v))' 2>/dev/null)" = True
-check "日志写了测速" wait_for "\[probe\] probe lan_speed down $G:$SPEED_TCP 2 秒" 2
+check "日志写了测速" wait_for "\[probe\] probe lan_speed down $G:$SPEED_TCP 2 s" 2
 low=$(speed "$G:80" down 1)
 check "端口小于 1024 拿到错（${low}）" test "$(echo "$low" | python3 -I -c 'import json,sys; print("1024" in json.load(sys.stdin).get("error",""))' 2>/dev/null)" = True
 clean | grep -a -q "panicked" && { echo "  FAIL 运行时 panic 了"; fail=1; }

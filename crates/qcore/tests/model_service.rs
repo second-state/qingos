@@ -84,7 +84,7 @@ async fn scrubs_secrets_budgets_and_records() {
     svc.complete(req("user:dragon")).await.unwrap();
     svc.complete(req("user:dragon")).await.unwrap(); // 16 < 20，允许
     let e = svc.complete(req("user:dragon")).await.unwrap_err();
-    assert!(e.to_string().contains("额度"), "{e}");
+    assert!(e.to_string().contains("quota"), "{e}");
     // 别的主体不受影响。
     svc.complete(req("agent:旅行助手")).await.unwrap();
 
@@ -99,7 +99,7 @@ async fn scrubs_secrets_budgets_and_records() {
         })
         .await
         .unwrap_err();
-    assert!(e.to_string().contains("本机"), "{e}");
+    assert!(e.to_string().contains("no local model"), "{e}");
 }
 
 #[test]
@@ -206,7 +206,7 @@ async fn reach_keeps_a_role_near() {
     only_cloud.model.reach.insert("judge".into(), "lan".into());
     let svc = ModelService::new(&only_cloud, Arc::new(Down), None);
     let e = svc.complete(req()).await.unwrap_err();
-    assert!(e.to_string().contains("不能出局域网"), "{e}");
+    assert!(e.to_string().contains("must not leave Lan"), "{e}");
 }
 
 /// app 标的私事：发去云上的替成 <私事>；本机的后端看得到原文。太短的不收。

@@ -42,6 +42,8 @@ pub mod place;
 pub mod model;
 pub mod presence;
 pub mod runtime;
+pub mod said;
+pub mod seal;
 pub mod skill;
 pub mod store;
 pub mod tidy;
@@ -97,7 +99,7 @@ pub const RESET_FLAG: &str = "/var/qing/reset-requested";
 /// 要恢复出厂：写标记。调用的人接着重启。
 pub fn request_factory_reset() -> anyhow::Result<()> {
     use anyhow::Context;
-    std::fs::write(RESET_FLAG, "要恢复出厂\n").with_context(|| format!("写不了 {RESET_FLAG}"))
+    std::fs::write(RESET_FLAG, "要恢复出厂\n").with_context(|| format!("cannot write {RESET_FLAG}"))
 }
 
 /// 断电也不留半个文件地写：先写同目录的临时文件、刷盘，再换名、刷目录。断在哪一步，留下的不是旧的就是新的。

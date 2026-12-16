@@ -13,6 +13,11 @@ use std::sync::{Arc, Mutex};
 
 const FIRST_UID: u32 = 1001;
 
+/// 这个 wasm app 还没有本机码，要从 `.wasm` 编：本机码不在，`.wasm`（[`CapProcess::wasm_source`]）在。
+pub fn unbuilt(spec: &CapProcess) -> bool {
+    spec.command.ends_with(".cwasm") && !Path::new(&spec.command).exists() && spec.wasm_source().is_some_and(|w| w.is_file())
+}
+
 /// 一个跑着的 app：它的进程（或者 wasm 实例）和它带来的人格。
 struct Running {
     proc: Arc<McpProcess>,
@@ -40,10 +45,18 @@ impl Apps {
 
     /// 起一个 app。同名的先停掉。人格的 tools 没写就是它自己的全部能力。
     pub async fn start(&self, spec: &CapProcess, agents: &[AgentCfg]) -> Result<Arc<McpProcess>> {
+        // 还没有本机码的（后装的 app 只带 .wasm，ADR 0034 第 9 条）：先在别的线程编好，别挡着事件循环。
+        #[cfg(feature = "device-compile")]
+        if let Some(src) = spec.wasm_source().filter(|_| unbuilt(spec)) {
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            let t = std::time::Instant::now();
+            tokio::task::spawn_blocking(move || crate::wasm::compile(&src, &cwasm)).await.context("the compile thread died")?.with_context(|| format!("cannot compile {} to native code", spec.name))?;
+            eprintln!("[app] {} compiled from .wasm to native code in {:.2} s", spec.name, t.elapsed().as_secs_f64());
+        }
         self.stop(&spec.name);
         let uid = spec.uid.unwrap_or_else(|| self.next_uid.fetch_add(1, Ordering::Relaxed));
         let p = McpProcess::spawn(spec, uid, self.bus.clone()).await?;
-        for cap in p.tools().await.with_context(|| format!("{} 的能力清单拿不到", spec.name))? {
+        for cap in p.tools().await.with_context(|| format!("cannot get the capability list of {}", spec.name))? {
             self.registry.add(cap);
         }
         let mut names = Vec::new();
@@ -76,15 +89,16 @@ impl Apps {
                 Ok(p) => out.push(p),
                 Err(e) => failed.push((spec.name.clone(), e)),
             }
-            eprintln!("[app] {} 起好了，用了 {:.2} 秒", spec.name, t.elapsed().as_secs_f64());
+            eprintln!("[app] {} started in {:.2} s", spec.name, t.elapsed().as_secs_f64());
         }
         (out, failed)
     }
 
-    /// 从一个 app 目录装：读清单、起它。装完立刻能用。
+    /// 起一个后装的 app（集市、控制台、推送装的）：读清单、起它。装完立刻能用。
+    /// 本机码只认设备编的（`qcore::apps::installed_process`），包里的不用。
     pub async fn start_dir(&self, dir: &Path) -> Result<Arc<McpProcess>> {
         let m = AppManifest::load(dir)?;
-        let spec = m.process(dir);
+        let spec = qcore::apps::installed_process(&m, dir)?;
         self.start(&spec, &m.agents).await
     }
 
@@ -122,13 +136,16 @@ mod tests {
     #[tokio::test]
     async fn start_registers_and_stop_removes() {
         let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../apps/list");
-        if !src.join("bin/list.cwasm").is_file() {
+        if !src.join("bin/list.cwasm").is_file() || !src.join("bin/list.wasm").is_file() {
             eprintln!("没有 list.cwasm，跳过");
             return;
         }
         let dir = std::env::temp_dir().join(format!("qing-apps-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
-        std::fs::copy(src.join("bin/list.cwasm"), dir.join("bin/list.cwasm")).unwrap();
+        std::fs::create_dir_all(dir.join(".native")).unwrap();
+        // 后装的 app 读 .native/ 里设备编的；这里拿编好的放进去，省得测试里编。
+        std::fs::copy(src.join("bin/list.cwasm"), dir.join(".native/list.cwasm")).unwrap();
+        std::fs::copy(src.join("bin/list.wasm"), dir.join("bin/list.wasm")).unwrap();
         let manifest = std::fs::read_to_string(src.join("app.toml")).unwrap();
         std::fs::write(dir.join("app.toml"), manifest + "\n[[agent]]\nname = \"清单助手\"\nprompt = \"你管清单。\"\n").unwrap();
         let registry = Registry::new();

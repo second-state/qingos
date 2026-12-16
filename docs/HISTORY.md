@@ -2353,3 +2353,215 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 - 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。
 - 页要开外面的链接（`tel:` 这一类）的请求，`qbrowser` 本来就丢掉，不交给系统。
 - worker 一件事的预算 `qbrowser` 原来就设 5 亿步，比 Gloria 给设备建议的 10 亿小，不改。
+
+## 2026-12-13 后装的包不再用包里的本机码
+
+- 起因：一位家长问掌机安不安全，我们审了代码。卡上的包、控制台从网址装的、开发机推的包，里面的 `.cwasm` 直接加载。
+  `.cwasm` 是本机码，wasm 的隔离管不住它。卡上的包开机自己装，不问人。所以换一张卡就能在运行时的进程里跑任意代码。
+  解包时照着符号链接拷文件，设备上别的文件能拷进 app 的目录（单元测试先证实了：拷进来的是那个文件的内容）。
+- 改（ADR 0034 第 9 条）：所有后装的路（卡、控制台、推送、集市、附近的掌机）都走 `qcore::apps::stage_tgz`。
+  暂存时删掉包里所有的 `.cwasm`；command 要是包里的 `.cwasm`，旁边有 `.wasm`，不然不装。包里只收普通文件和目录。
+  `stage_tgz_unbuilt` 删了：两种包现在一样处理。
+- 本机码在 `qmcp::Apps::start` 里编：没有就先在别的线程编好再起。开机时这些 app 放到后台一个一个编，不挡开机，屏上开它说「在准备」。
+- 升级以前装的：开机时把后装目录里的 `.cwasm` 删一次（`scrub_installed`，记号是 `.cwasm-scrubbed`）。
+  QEMU 的验收脚本往状态盘里直接放编好的 app，所以先放这个记号。
+- 量的数：Mac 上一个 540 KB 的游戏编 0.9 秒（用户态），最多 44 MB。H700 上照 ADR 0039 估计 5 到 10 秒一个。
+- 验：单元测试先证实两个洞，再修（`qcore::apps` 五条；`qmcp::wasm` 的 `a_packaged_cwasm_is_never_loaded`：包里放另一个模块编的本机码，不修时跑的是它）。
+  QEMU 里 `image/push-test.sh` 加了几项：包里的 `.cwasm` 换成 full-color 编的，卡上装、推送、从网址装都跑 block 的代码；带符号链接的、没有 `.wasm` 的三条路都不收。
+  `image/market-test.sh` 全过。`image/game-test.sh` 只有「往下翻」一项没过：系统页多了「重启或关机」一行（1e100a5），脚本按三下落到了重启上，和这次无关。
+- 没验：H700 真机上编一个游戏要几秒；开机时后台编的时候开游戏，屏上说「在准备」（QEMU 里编得快，没赶上）。
+- 往状态盘里直接放编好的 app 的验收脚本（八个）先放 `.cwasm-scrubbed`，不然开机删掉它们的本机码。
+
+
+## 2026-12-13 #308 审查后补：本机码放在包决定不了的地方
+
+- 审查找到一个能绕过的洞：`command = "bin/.cwasm"`。判断用 `ends_with(".cwasm")`，过了；删用 `extension()`，Rust 认为 `.cwasm` 没有扩展名，没删。
+  包里的本机码照样加载。另外 `bin/..cwasm` 照 `with_extension("wasm")` 算出来是 `bin/..`，指到目录上。
+- 改（ADR 0034 第 9 条）：
+  - 设备编的本机码放在 `<app 目录>/.native/<名字>.cwasm`（`qcore::apps::native_path`）。后装的 app 起的时候只认这里（`installed_process`），包里的本机码一个都不读。
+    暂存时删掉包里的 `.native` 目录。
+  - 删和判断用同一套规则：名字小写以 `.cwasm` 结尾的都删；command 要 `wasm_of` 认（扩展名正好是 `cwasm`，主干不空、不以点开头）。
+    算 `.wasm` 的路径只用 `wasm_of`。`compile` 改成给源和目标两个路径，`WasmApp::load` 多一个源的参数。
+  - `.wasm` 不超过 32 MB，包解开不超过 128 MB（解包时看包头上的大小）。
+  - 编之前记一次（`.native/<名字>.tries`）。编了两次没编出来就不再编，屏上开它时说要重新装。
+  - 以前装的进程 app 开机不起，屏上开它时说要卸掉。`scrub_installed` 清的时候也删 `.native`，给进程 app 记一句。
+- 八个往状态盘里直接放 app 的验收脚本：本机码改放 `.native/<名字>.cwasm`。
+- 验：单元测试加了 `bin/.cwasm`、`bin/..cwasm`、`bin/x.CwAsM`、包里的 `.native/`，暂存、起、`scrub_installed` 三处都覆盖；编了两次停、`.wasm` 太大两条。
+  `cargo test --workspace`、`./demo-day.sh` 全过。QEMU 里 `image/push-test.sh` 全过：卡上、推送、从网址装的包都带了 `.native/` 下的假本机码，跑的都是 block；`command = "bin/.cwasm"` 的包卡上和推送都不收。
+  `image/game-test.sh` 有两项没过：「往下翻」和「关机前替第一款游戏存了一份」。3d7e1dd 出的镜像一样没过，和这次无关（掌机机型不带 app，往上四下落到了「设置」上）。
+- 没验：真机上内存不够时编到一半被杀、下次开机不再编；屏上开一个起不来的 app 时的那句话（只在单元测试和代码里看过）。
+
+
+## 2026-12-13 家里网络上的安全（ADR 0080）
+
+- 起因：VibePlay 的一位客户问掌机在家里网络上安不安全。审代码找到八处，dragon 定了修法。
+- 控制台能关：设置 → 系统里有「控制台」开关，关了马上不监听，存在设置 `console.on`，重启后照它。
+  机型配置 `[console] default_on = false` 是开机就关着，人打开以前不监听。不写是开着，别的机型照旧。
+- 口令六位，开机随机。防猜的锁按来源的地址算：一个地址错了被锁，别的地址照常（IPv6 按前 64 位）。
+- 口令不进日志：`/run/qing.log`、按天的日志、`/api/syslog` 里都没有。只印在硬件串口上，调试线的串口只在开发者模式下印。屏上照样显示。念口令时全文记录里也不写数字。
+- `/api/ota`：系统包要带签过名的 `VERSION`（`scripts/ota-pack.sh` 写）。不在开发者模式下只装比这台新的版本。
+- 自动升级（设置 `update.auto`）、app 自动更新（`market.auto`）能关，默认开。关了自动升级，后台不查，紧急修复也只在人点「检查」后显示，不自己装。
+- 登录页 Wi‑Fi 的检测先连 `connectivitycheck.gstatic.com`，连不上再连 `www.google.cn`。
+- 去掉卡上配 Wi‑Fi（第 8 条）：卡上的明文口令拔卡就能读。删了 `[card] wifi`、读文件的代码、`image/card-wifi-test.sh`。老配置里的 `wifi = ...` 不报错，不起作用。
+- 坑：开机时串口的缓冲常是满的，不阻塞地写口令会丢。改成另开线程，写不进去等一会儿再写。
+- 验：x86 的 `image/smoke.sh` 过 84 项，旧版本的包被拒。失败的一项是以前就有的 `[family] tick 1`。
+- 审查后改的（同一天）：
+  - 镜像没写 `[update] version` 的，`/api/ota` 不在开发者模式下不装：拿 `Cargo.toml` 的版本比，旧包标高一点就能装上。参考机型 `qemu` 写了 `version = "1.0.0"`。
+  - 锁的账满了挤掉最早的、没锁着的地址：以前满了谁都进不去。比口令用定长时间。读不到 `/dev/urandom` 就不起控制台。
+  - 关着自动升级时每 10 分钟看一次开关。`qing ota sign` 不签没有 `VERSION` 的包。集市那行关着自动更新时叫人点「更新」。
+  - 屏的「要不要重画」以前不比控制台、两个开关：只有它们变了不重画。补上了。
+  - `image/market-test.sh` 加了一段：关了 app 自动更新，新版不自己装，停用单照样管用。17 项都过。
+  - 重跑：`image/console-switch-test.sh` 14 项、x86 的 `image/smoke.sh` 84 项（旧包拒的是「不比这台的 1.0.0 新」）、`./demo-day.sh` 都过。
+
+
+## 2026-12-13 整屏 app 能知道自己在不在前台
+
+- 起因：VibeBuddy 只在配对页显示在屏上时接受配对（vibebuddy PR #317）。系统不告诉 app 在不在前台，它只能用帧率猜，要等 2 秒。
+- 改（ADR 0082）：前台是「画面在屏上、按键交给它」。菜单层、叫人的层、问话、合盖都算不在前台。
+  qingos-sdk 加导入函数 `front`（`qapp::full::front()`）和事件 `{kind: "front", on}`（`qapp::Event::Front`）。状态在 `qfull::full::Full` 里，Player 一直在前台。
+  运行时起实例前设成不在前台，屏调 `FullApp::pause` 时一起设（qdevice 的 `FullScreen`），变了由 `WasmApp::set_front` 发事件。
+- SDK 在 second-state/qingos-sdk 的 `front-event` 分支。Cargo.lock 先钉在那个分支的提交（8281f31），SDK 合并后跟到 main。
+- 验：qingos-sdk 的单元测试；qmcp 的 `front_is_read_at_start_and_sent_on_change`；QEMU 里 `image/front-test.sh`
+  （起来问到 0，打开、菜单层、合盖、开盖、换到 block，问到的和事件 `s0 1 0 1 0 1 0` 都对）。`image/call-test.sh` 重跑过。
+- 没验：真机；叫人的层、会话条盖上来时的事件（和菜单层走同一处，没单独跑）。
+
+
+## 2026-12-13 卡上装 app：不许用局域网，不换别处装的同名 app
+
+- 起因：#308 以后接着审卡上装 app。「不要权限」漏了 `lan`：卡上的包能在局域网上收发。卡上的包还会换掉集市装的同名 app、盖过预装的，拿到它的数据。
+- 改（ADR 0034 第 10 条）：`plain_full` 加上 `lan` 和 `mdns`，卡上、推送两条路都用它。`mdns` 本来要和 `listen` 一起写，已经挡住了，这里直接查。
+  卡上的包和预装的同名不装；已装的同名 app 目录里没有 `.from-card`、`.from-push` 的不换。日志里说一句。推送装的现在放 `.from-push`。
+- 验：qcore 的 `card_refuses_lan_and_mdns`、`card_replaces_only_what_card_or_push_installed`（先红后绿）。QEMU 里 `image/push-test.sh` 加了卡上的 `lan` 包、和状态盘上 `kept` 同名的包、推 `lan` 包三项。
+- 没改：推送对已装的同名 app（包括集市装的）照旧不问就换。要不要也限，等定。
+
+
+## 2026-12-13 控制台从网址装 app：要开发者模式，新 app 在屏上问
+
+- 起因：拿到控制台口令，不在开发者模式下也能从任意网址装没签名的 app，屏上不问。ADR 0080 当时接受了这一点。dragon 12-13 定改成和推送一样。
+- 改（ADR 0080 第 9 条）：`/api/apps/stage`、`/api/apps/install` 不在开发者模式下回 404。装新 app 先走推送的屏上问话（`ask_new`，两处共用），按 A 才装；同名的照旧直接换。
+  控制台网页上，不在开发者模式时网址框关着，写着要先开。屏上问话的中文从「开发机推来的」改成「电脑上装来的」。
+- 查过别的入口：推送、`qdb.push`、`qing.build` 已经要开发者模式。集市的包有签名，不在这次。设备上的命令 `qing app install` 不走控制台。
+- 验：qconsole 的 `installing_from_a_url_needs_dev_mode`、`installing_a_new_app_asks_on_the_screen`（先红后绿）。QEMU 里 `image/push-test.sh` 从网址装改成按 B 不装、再按 A 装。
+- 没做：屏上的问话只写名字，不列权限。从网址装的 app 可以要权限，人在网页上看到清单，屏上只看到名字。
+
+
+## 2026-12-13 屏上问装 app：列出权限，换同名的多要了也问
+
+- 起因：#312 以后屏上的问话只写名字。从网址装的 app 能要权限，人只在网页上看到清单，网页不可信。推送对已装的同名 app 不问就换，包括集市装的。
+- 改（ADR 0080 第 9 条，dragon 12-13 同意）：屏上问装新 app 时，名字底下列出要的权限，中英文都有，什么都不要写「不要任何权限」。
+  换同名的：新版多要了权限就问，只写多出来的；换集市装的、预装的，权限没多也问（来源变了）。换上集市装的以后去掉它的集市记录。
+  比法复用集市的：`Perms::added`（`adds_to` 改用它）、`Perms::lines`。是否要问在 `qcore::apps::install_ask`，推送和从网址装都走 `ask_new`。
+- 验：qcore 的 `install_ask_lists_new_and_added_permissions`；qconsole 的 `replacing_with_more_permissions_asks_on_the_screen`（先红后绿）、`replacing_a_market_app_asks_and_leaves_the_market`。
+  QEMU 里 `image/push-test.sh` 加一段：从网址装一个多要联网的新版，屏上写着多要的；按 B 旧的还在，再装一次按 A 换上。推的包不许要权限，所以这段走网址。
+- 没验：真机屏上的字。换预装的 app 只有单元测试。
+
+
+## 2026-12-13 从电脑装 app 不要开发者模式，每次在屏上问
+
+- 起因：上午定的「从网址装要开发者模式」（#312）让人为装一个游戏打开开发者模式。它还打开看屏、点屏、摄像头、经 Wi‑Fi 的调试工具、进程 app、串口 shell，又要重启。dragon 下午推翻。
+- 改（ADR 0080 第 9 条重写）：`/api/apps/push`（GET、POST）、`/api/apps/stage`、`/api/apps/install` 不要开发者模式。
+  不在开发者模式时每次装都在屏上问，同一个再装也问；集市不收的（MCU、身体、人格）不装。开发者模式下照上一段：新的、多要权限的、换集市装的或预装的才问。
+  屏上问话列全部权限，换同名的再写比原来多要的。网页上装 app 那块不再关着，写着「装的时候在设备屏上按 A」。别的调试入口还要开发者模式。
+- 验：qconsole 的 `installing_from_a_computer_needs_no_dev_mode`（先红后绿）、`outside_dev_mode_every_install_asks`；qscreen 的 `install_note_lists_permissions`。
+  QEMU 里 `image/push-test.sh` 加第二次开机，不开开发者模式：推新的按 B 没装、按 A 装上，同一个再推还问。
+- 没验：真机屏上的字。网站和 SDK 里「要开发者模式」的说法由另一个会话改。
+
+
+## 2026-12-13 登录页 Wi‑Fi 的检测只连 gstatic
+
+- dragon 定：去掉 `www.google.cn` 兜底。掌机不在中国大陆卖，美国的家长在网站的服务器表里看到 .cn 会起疑（ADR 0080 第 7 条改写）。
+  `qnet::portal::URLS` 只剩 gstatic。连不上时照旧算说不清，不算登录页 Wi‑Fi。qbrowser 的登录测试里假网关拦的地址也换成 gstatic。
+- 顺手：屏上装 app 那张截图的测试改用真的 `install_note`。以前测试自己拼那句话，拼出了多余的空格、少了「它要：」。屏上真的那句本来就对。
+
+
+## 2026-12-13 存下的 Wi‑Fi 口令加密（ADR 0083）
+
+- 起因：口令明文存在状态盘的 `wifi.key`、`wifi-known.json`。RG34XXSP 的状态盘在 TF 卡上，拔卡就能读。网站的安全页已经写了会加密。
+- 改：两个文件换成一行 `qseal1:<来源>:<base64>`，ChaCha20-Poly1305（`ring`）。新模块 `qcore::seal`。
+  密钥用 HKDF 从芯片编号派生，现在只认全志的 SID（`sunxi-sid0`），`rg34xxsp` 的内核开了 `CONFIG_NVMEM_SUNXI_SID`。
+  读不到芯片编号退回状态盘上的随机密钥 `seal.key`，不算保护。旧明文开机时加密写回，先在原处用 0 盖掉。解不开当作没存过。
+  `qdb.run` 不许读的文件加上 `wifi-known.json`、`seal.key`，遮掉的值用解出来的口令。不改成只存 PSK（理由在 ADR 第 6 条）。
+- 验：`qcore::seal` 的四个单元测试，qdevice 的 `known_networks_are_not_stored_in_plain_text`（先红后绿）。
+  QEMU 里 `image/setup-ap-test.sh`（参考机型 `headless`）：状态盘上先放明文的旧口令，连上以后关机，镜像里找不到新旧口令。
+  这个脚本 12-06 换成 Toybox 以后就跑不通了（手机那头用了 `udhcpc`、`nslookup`、`wget --header`），也没跟上配网页标题改成英文。
+  这次改成固定地址、`host`、`nc`，不再验热点的 DHCP。
+- 没验：真的 RG34XXSP 上读不读得到 SID；开了驱动的内核没重新编。
+
+## 2026-12-14 开发者口令；存着的更新通道只在开发者模式下管用（ADR 0084）
+
+- 起因：VibePlay 的用户能在屏上开开发者模式，再换到 beta。关了开发者模式，存着的 beta 还管用。dragon 定：开发者模式只给自己的人，用户只在 stable 上。
+- 改：`Ident::current` 多一个 `dev`，不是开发者模式就用出厂的通道。产品配置加 `[dev] screen`（默认 true）和 `[dev] unlock`（口令的 SHA-256）。
+  控制台加 `POST /api/dev/unlock`：口令对了，屏跳到系统页最后问一句，人按「开启」才开。`/api/state` 加 `dev_unlock`。网页上的通道那一行只在开发者模式下有。
+- 验：三个单元测试（ADR 0084「怎么验」）。QEMU 里 `image/dev-unlock-test.sh` 全过：开三次机，口令开、换 beta、删开关后回到 stable。
+- 坑：Mac 上 `LANG` 是 UTF-8 时，串口日志里半个汉字的字节让 `sed` 报错，`wait_for` 什么都看不到。新脚本设了 `LC_ALL=C`。别的验收脚本没改。
+- 没验：真掌机。
+
+## 2026-12-14 rg34xxsp 的 CPU 降频
+
+- 起因：同事说掌机耗电快。查代码：降频的驱动在 defconfig 里是模块，我们不装模块，CPU 一直停在 1008 MHz。
+- 改：`kernel.config` 把 `ARM_ALLWINNER_SUN50I_CPUFREQ_NVMEM` 编进内核。设备树去掉 1008 MHz 以上的几档：先只省电。`/api/debug` 加「CPU 频率」「温度」。
+- 没验：没上板，没量过耗电。上板先看能开机、键好用，再看 `/api/debug` 的 `time_in_state`。
+- 还没做的耗电点：没有休眠（合盖 30 分钟才关机）；Wi‑Fi 省电关着（11-20 开着收不到包）；画面不用 GPU。
+- 同一天又加两处：合盖关机从 30 分钟改成 3 分钟（`LID_OFF_AFTER`，没有休眠时先这样少掉电）；
+  开发者模式的控制台加 `POST /api/wifi/power_save {"on":true}`，临时开、关 Wi‑Fi 省电，量耗电、看掉不掉包。默认还是关。
+- 休眠没做：要改 TF‑A、加 5 个内核补丁，QEMU 里验不了，等掌机在手边再做。
+
+
+## 2026-12-15 开发者模式开和关都只在控制台（ADR 0084 第 2 条改）
+
+- 起因：dragon 在真机（VibePlay 1.0.21）上看到系统页还有「开发者模式」。那台以前开着，原来的做法是开着时留这一行用来关。dragon 定：屏上不要这一行。
+- 改：`[dev] screen = false` 时，系统页只在口令对了问话的那一会儿有这一行。控制台加 `POST /api/dev/lock`：删开关、重启。
+- 坑：输口令的那一行原来放在控制台的「开发者」页，那一页只在开发者模式开着时有，关着时人找不到。QEMU 的验收直接调接口，没走网页，没查出来。挪到了「设置」页。
+- 验：`image/dev-unlock-test.sh` 全过（第三次开机改成用 `/api/dev/lock` 关）。网页上的位置没在浏览器里看过，等真机。
+
+## 2026-12-15 整屏 app 的一帧直接拷到屏上
+
+- 起因：RG34XXSP 耗电快。真机（1.0.21）上游戏开着时 `top -H`：`rate-skyfire` 55%，`qscreen` 48%，负载 1.4 到 2.0。电量 2.6 分钟掉 1%，停在家时约 6 分钟掉 1%。
+- qscreen 那一半：每帧把 720×480 转两遍格式（0RGB → RGBA → 乘亮度 → XRGB）。有背光时亮度不用乘，0RGB 在小端上就是 XRGB。
+- 改：有背光、没提示条、不截图、屏不转、不是电子纸时，`blit_xrgb` 整行拷。别的情况走原来的路。
+- 没验：QEMU 没有背光，走不到这条路。真机上看画面对不对、`qscreen` 占多少。
+- 量耗电的坑：AXP717 电池的 `current_now` 放电时不动（417000 上下），不是放电电流。只能看电量百分比掉多快。
+- 还没做：游戏自己那一半（wasm 里每秒画 60 帧）；默认亮度是最大。
+
+## 2026-12-15 日志全改成英文（ADR 0085）
+
+- dragon 定：QingOS 的日志都写英文。版本行以前写「擎 0.1.0」，现在写 `QingOS 0.1.0 (日期 提交)`。
+- 改：运行时、qinit、音频、感知、运动、浏览器几个进程和自带的 app。内容照原样：人说的话、能力写的那一句总结。
+  人在界面上也看得到的错误，用新模块 `qcore::said` 写中英两句。控制台和屏按界面的语言取。
+- 顺手：状态盘上的日志不再带颜色控制码（控制台的 Logs 页以前露出 `[2m`、`[0m`），qinit 写之前去掉。断网、重连各打两行一样的，去掉一行。
+- 新加 `scripts/log-lint.py`：查打日志的语句里有没有中文。
+- 坑：`runtime.rs` 靠错误里的字判断连不连得上，屏靠 `Notice` 的中文来源判断是不是升级。改这些字以前，先搜谁在认它。
+- 坑：验收脚本从日志里取口令，原来写 `口令 [0-9]*`。英文日志里先有一句 `the password is on the screen`，取到空的。现在都写六位数字。
+- 验收脚本里有几步早就过时了，这次修了：
+  - `front-test.sh` 只取口令的前四位，本机码也没放在 `.native/`。
+  - `wifi-reconnect-test.sh` 等开机时的「网断了」，11-21 起就不打这一句。
+  - `qdb-test.sh` 的状态盘只放 `wifi.key`。12-13 起这份文件加密，遮口令要靠连上过的网那份清单。
+- 还没过的两步，改动前也不过：`game-test.sh` 的「往下翻」和「替第一款游戏存了一份」。系统页多了电源那一行，`handheld` 也不再预装游戏，脚本没跟上。
+- 验了：cargo test（qinit、qmotion 在容器里跑）、彩排、`desk`、`handheld`、`headless` 和几份产品配置的 QEMU 验收。没上板。`robot-test.sh`、`voice-test.sh`、`powercut-test.sh`、`sim/robot/e2e.sh`、真模型的几个没跑。
+- 等连的日志在 SDK 里（`qfull/src/listen.rs`，qingos-sdk#18 已合并，`Cargo.lock` 跟到了 ac49c14）。
+  本机用 patch 指到 `~/workspace/qingos-sdk` 的，要先拉那边的 main，不然 `listen-test.sh`、`call-test.sh`、`front-test.sh` 认不到新的字。
+- 上面 `game-test.sh` 没过的两步，同一天修了，只改脚本，`handheld` 在 QEMU 里 38 项全过：
+  - 「往下翻」从末尾数：选中框先下一下，再往上两下。系统页上面再加行，次数不变。
+  - 低电量关机前的存档改用 `block` 验。退出只是停着 app，再开时方块还在原处，也查了。
+
+## 2026-12-16 能连没有密码的 Wi‑Fi（ADR 0086）
+
+- 起因：dragon 在酒店里，Long Mini 连不上 `#JSW-FREE`，屏上写「不是 WPA2，不能连接」。设备只认 WPA2‑PSK，网页登录做好了也用不上。
+- 改：没有密码的能连，点了就连，不出键盘。不存，重启后不自动连。掉线自己重连。
+- 同名的不互相顶替：存了口令的，不会连到同名的、没有密码的热点。
+- 屏上分开说连不了的原因：只认 WPA3、要账号、加密方式不支持。以前都写「不是 WPA2」，所以照片看不出那个酒店是哪一种。
+- 时钟没对准时，先照网关的 `Date` 头拨。登录以前对不了时，时钟在 1970 年，HTTPS 的登录页验不过证书。
+- 顺手：列表里有时多一行打叉的方框。那是藏起来的热点，名字是一串 0，现在跳过。
+  设备的字体里没有的字（泰文、韩文、表情符号）还是画成方框。
+- 验了：cargo test（qnet 在容器里跑，有 Linux 那部分）、clippy、彩排。QEMU 里新脚本 `image/open-wifi-test.sh` 13 项全过；
+  `wifi-test.sh`、`wifi-reconnect-test.sh`、`portal-test.sh`、`weblogin-test.sh`、`setup-ap-test.sh` 过；
+  `smoke.sh` 过 85 项，失败的一项是以前就有的 `[family] tick 1`。没上板，没在真的酒店 Wi‑Fi 上试。
+- 坑：`smoke.sh`、彩排认 `target/` 这个目录。设了 `CARGO_TARGET_DIR` 会有一大片假的失败。
+- 坑：容器 8 GB 内存，两个会话同时编镜像，编译器会被杀（SIGKILL）。
+
+## 2026-12-16 登录页的两处英文
+
+- 验 wardmend-box 1.1.8 的截图时看到：英文界面上，登录页的关按钮写成 `Turn off`，键盘的标题是中文「输入」。
+- 「关闭」在翻译表里是关开发者模式用的 `Turn off`。登录页的改成 `Close`，单独写。
+- 键盘的标题有翻译。可是键盘由浏览器进程叫出来，那个线程没设过语言。现在先设语言。
+- 验了：`cargo test -p qscreen`；wardmend-box 的产品配置在 QEMU 里（arm64，480×320）跑 `image/weblogin-test.sh`，看了截图。没上板。

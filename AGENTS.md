@@ -16,6 +16,7 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
 - **任何 key、链接不进仓库、不进日志**：模型 key 只在 `QING_MODEL_KEY` 或 `/var/qing/model.key`；推送地址、日历私密链接、语音网关地址只在环境变量、`.env`（已 gitignore）、控制台设置里。
   提交前 `git diff` 看一眼。升级包的签名私钥在 dragon 的 Mac 上（`~/.config/qing/ota-signing.key`）。
 - **"app" 这个名字保留**，文档和代码里都用小写 app。"能力"指 app 提供的一个动作，不指 app 本身。
+- **日志写英文**（ADR 0085）：内容（人说的话、能力的一句总结）照原样。人在界面上也看得到的错误用 `qcore::said::both` 写中英两句。`python3 scripts/log-lint.py` 必须干净。
 - **运行时不认任何 app 的词**（灯、外卖、航班……只能出现在 apps/ 里）：`python3 scripts/boundary-lint.py` 必须干净。
 - 提交信息用中文，说"为什么"；每个 commit 末尾带 `Co-Authored-By` 和 `Claude-Session` 两行（新会话换成自己的）。
 - 做之前不问，做完说结果；只有不可逆、两边都说得通的决定才停下来问。
@@ -23,12 +24,12 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
 ## 每次改完要过的
 
 ```sh
-cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/language-lint.py
+cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/log-lint.py && python3 scripts/language-lint.py
 ./demo-day.sh                 # 七场景彩排，假模型假外网，约两分钟；Mac 上也能跑
 ```
 **CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
 
-## 现在到哪了（2026-12-11）
+## 现在到哪了（2026-12-13）
 
 这里只写现状、入口和坑。做过的细节在 docs/HISTORY.md 和各份 ADR。
 
@@ -43,7 +44,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **游戏机**（产品 VibePlay）：在私有仓库 second-state/vibeplay（ADR 0047），放在平级的 `../vibeplay`。产品的现状写在它的 AGENTS.md。
   - 系统这头在这里：整屏 app 和十字键（ADR 0030 到 0033）、640×480 的真彩画面（0036）、等连和 mDNS（0035）、后台收连接叫人（0042）、
     集市的设备端（0037 到 0041）、附近的掌机互相装（0043）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
-  - 没电前自动存 11-12 做了（低到 3%、合盖 30 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
+  - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
   - 板子 `rg34xxsp` 编通了，没上板。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
@@ -100,6 +101,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
+**没有密码的 Wi‑Fi**：12-16 起能连（ADR 0086）。人在屏上点了才连，不存，重启后不自动连。QEMU 里 `image/open-wifi-test.sh` 验过，没上板。
+
 **登录页 Wi‑Fi**：联上网后检测（`qnet::portal`，12-10），是的话家上挂横条。12-11 能在设备上登录了（ADR 0079 第 12 到 15 条）：
 点横条开登录页，屏上的键盘填表，外网通了页自己关。配置写 `[browser]` 才有，现在 `desk`、`longmini` 写了。QEMU 里 `image/weblogin-test.sh` 验过，没上板。
 - 浏览器进程 `qbrowser` 在 `crates/qbrowser`，自己一个 Cargo 工作区，不在 `cargo test --workspace` 里：进它的目录另跑 `cargo test`、`cargo clippy`。
@@ -116,7 +119,11 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 `image/get-tools.sh` 用 musl 静态编，四个架构都行。出货时附 mksh 的版权声明（镜像里的 `/tools/share/licenses/mksh`）和 strace 的源码地址。toysh 不能当 sh：没有 `read`，不认 `set -e`。
 
 **在线升级**：机制写在 ADR 0060（两个槽、签名的发布清单、三次起不来退回、三种引导）。动升级以前读它，不用重读代码。
+系统包要带签过名的 `VERSION`，不在开发者模式下只装比镜像的 `[update] version` 新的；镜像没写版本的（`desk` 等）只在开发者模式下装（ADR 0080 第 5 条）。
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
+
+**家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。
+自动升级和 app 自动更新能关。卡上配 Wi‑Fi 去掉了。QEMU 里 `image/console-switch-test.sh` 验两个开关。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
 `unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。
@@ -126,11 +133,12 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - 本机一起改 SDK 时，`../.cargo/config.toml` 的 patch 指到本地。这时 Cargo.lock 少了 git 来源，别提交它。
 - 在 worktree 里跑真模型，先 `ln -s <主仓库>/.env .env`。
 - 私有仓库里钉的 app（`[[image.git]]`）在容器里取不了：`image/docker/build.sh` 先在本机用 `image/git-fetch.sh` 取。
+- 后装的包只用 `.wasm`（ADR 0034 第 9 条，12-13）：包里的 `.cwasm` 装的时候删掉，设备自己编。后装的 app 只读设备编的 `<app 目录>/.native/<名字>.cwasm`。验收脚本往状态盘的 apps/ 里直接放编好的 app：本机码放那里，再放 `.cwasm-scrubbed`，不然开机清掉。
 
 先不做（dragon 定）：页上的按钮过守门人、每天打扰的总次数、RTC 记差、换字体、画屏再提速。
 集市的做法归 QingOS，用哪个集市归产品（ADR 0037 第 16 条）：集市地址和公钥写在产品配置里。`QING_MARKET_URL` 只给 QEMU 测试用，`image/market-test.sh` 验设备这头。
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
-以后做：key 的保护、状态盘加密。外来 agent、多设备、多用户，等有需要再做。
+以后做：key 的保护、状态盘加密。存下的 Wi‑Fi 口令 12-13 加密了（ADR 0083）：密钥从芯片编号来，只挡住只拿到卡的人；读不到芯片编号的板子没有保护。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。
 还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭和游戏机的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
 

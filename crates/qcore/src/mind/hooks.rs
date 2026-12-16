@@ -73,13 +73,16 @@ pub(super) fn before_step(m: &Mind, step: usize, background: bool, messages: &mu
 /// 模型用不用得了，屏上要看得见：没成就挂横条，成了就摘。
 pub(super) fn model_ok(m: &Mind) {
     if m.model_bad.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        eprintln!("[mind] the model works again");
         m.bus.emit(Event::Notice { source: "模型".into(), text: "好了".into() });
     }
 }
 
 pub(super) fn model_failed(m: &Mind, e: &anyhow::Error) {
     m.model_bad.store(true, std::sync::atomic::Ordering::Relaxed);
-    m.bus.emit(Event::Notice { source: "模型".into(), text: e.to_string() });
+    eprintln!("[mind] no answer from the model: {e:#}");
+    let text = if m.model.ui_language_now().starts_with("en") { e.to_string() } else { crate::said::zh_top(e) };
+    m.bus.emit(Event::Notice { source: "模型".into(), text });
 }
 
 /// 执行能力前。

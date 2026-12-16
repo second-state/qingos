@@ -1,7 +1,6 @@
 //! 设备上的网页登录（ADR 0079）：屏上点了「Wi‑Fi 要网页登录」，起浏览器进程去登录页；
 //! 它的画面贴进屏上的框，点屏、打的字交给它；每取完一页看一次外网通了没有，通了就关掉它。
 
-use crate::{DIM, RESET};
 use qmcp::browser::{Browser, Cmd, Seen};
 use qscreen::{WebHandle, WebReq, WEB_CANVAS};
 use std::sync::{Arc, Mutex};
@@ -10,13 +9,13 @@ use std::sync::{Arc, Mutex};
 pub fn requests(cfg: &qcore::Config, h: WebHandle) -> Option<Arc<dyn Fn(WebReq) + Send + Sync>> {
     let bcfg = cfg.browser.clone()?;
     if !std::path::Path::new(&bcfg.command).is_file() {
-        println!("{DIM}配置写了 [browser]，可是没有 {}：不能在设备上登录网页{RESET}", bcfg.command);
+        println!("[browser] the configuration has [browser], but there is no {}: no web sign-in on the device", bcfg.command);
         return None;
     }
     let web = match qnet::web::Web::new(false) {
         Ok(w) => w,
         Err(e) => {
-            println!("{DIM}浏览器用的网络起不来：{e:#}{RESET}");
+            println!("[browser] cannot start the network for the browser: {e:#}");
             return None;
         }
     };
@@ -46,11 +45,11 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
                 let on = seen(h.clone(), running.clone());
                 *now = match qmcp::browser::start(bcfg, fonts, h.en(), web.clone(), on) {
                     Ok(b) => {
-                        println!("{DIM}浏览器进程起来了（pid {}，{}）{RESET}", b.pid, if b.isolated { "隔离着" } else { "没隔离：运行时不是 root" });
+                        println!("[browser] the browser process started (pid {}, {})", b.pid, if b.isolated { "isolated" } else { "not isolated: the runtime is not root" });
                         Some(b)
                     }
                     Err(e) => {
-                        println!("{DIM}浏览器进程起不来：{e:#}{RESET}");
+                        println!("[browser] cannot start the browser process: {e:#}");
                         let en = h.en();
                         h.update(|w| {
                             w.loading = false;
@@ -63,7 +62,7 @@ fn handle(req: WebReq, bcfg: &qcore::config::BrowserCfg, fonts: &[String], web: 
             }
             WebReq::Close => {
                 if now.take().is_some() {
-                    println!("{DIM}浏览器进程关了{RESET}");
+                    println!("[browser] the browser process is closed");
                 }
                 return;
             }
@@ -103,12 +102,12 @@ fn seen(h: WebHandle, running: Arc<Mutex<Option<Browser>>>) -> Arc<dyn Fn(Seen) 
         Seen::Input { kind, value } => h.input(&kind, &value),
         Seen::Alert(text) => h.update(|w| w.note = text),
         Seen::Loaded { url, status } => {
-            println!("{DIM}网页取完了：{}（{status}）{RESET}", host_of(&url));
+            println!("[browser] page loaded: {} ({status})", host_of(&url));
             let (h, running) = (h.clone(), running.clone());
             tokio::spawn(async move {
                 // 登录成了没有，不看页上写了什么：再测一次外网。
                 if crate::portal_check().await == qnet::portal::Check::Open {
-                    println!("{DIM}网页登录成了：外网通{RESET}");
+                    println!("[browser] web sign-in done: the internet is reachable");
                     running.lock().unwrap().take();
                     h.close();
                     crate::after_login();
@@ -116,7 +115,7 @@ fn seen(h: WebHandle, running: Arc<Mutex<Option<Browser>>>) -> Arc<dyn Fn(Seen) 
             });
         }
         Seen::Gone(why) => {
-            println!("{DIM}{why}{RESET}");
+            println!("[browser] {why}");
             running.lock().unwrap().take();
             let en = h.en();
             h.update(|w| {

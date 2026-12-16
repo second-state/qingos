@@ -178,7 +178,7 @@ impl Mind {
                     let text: String = result.to_string().chars().take(600).collect();
                     out.push_str(&format!("{}（{name}）：{}\n", spec.description, data(app_of(name), &text)));
                 }
-                Performed::Done { .. } => eprintln!("[mind] agent 包的 [context] from 里的 {name} 不是只读的，不带"),
+                Performed::Done { .. } => eprintln!("[mind] {name} in [context] from of the agent pack is not read-only, left out"),
                 _ => {}
             }
         }

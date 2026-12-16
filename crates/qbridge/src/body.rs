@@ -9,6 +9,7 @@
 //!
 //! 对面从来没说过话（比如小黄鸭现在的固件不认通道 2），就当没有身体，什么也不报。
 
+use qcore::said::both;
 use anyhow::{bail, Result};
 use qbody::{Change, Msg, Progress, State, Watch};
 use qcore::config::BodyCfg;
@@ -96,11 +97,11 @@ impl Body {
                         let mut i = body.inner.lock().unwrap();
                         if i.watch.check(now) == Some(Change::Lost) {
                             i.status.alive = false;
-                            eprintln!("[身体] {}：{} 毫秒没心跳了，不再发命令", body.name, i.watch.lost().as_millis());
+                            eprintln!("[body] {}: no heartbeat for {} ms, no more commands sent", body.name, i.watch.lost().as_millis());
                         }
                         if i.ack_due.is_some_and(|t| now > t) {
                             i.ack_due = None;
-                            eprintln!("[身体] {}：发了全部停下，没回「停了」", body.name);
+                            eprintln!("[body] {}: sent stop, but no \"stopped\" reply", body.name);
                         }
                         if i.halted {
                             State::Halted
@@ -147,7 +148,7 @@ impl Body {
                 while let Some(p) = inp.recv().await {
                     match Msg::decode(&p) {
                         Some(m) => body.got(m, &bus),
-                        None => eprintln!("[身体] {}：看不懂的一帧（{} 字节）", body.name, p.len()),
+                        None => eprintln!("[body] {}: unknown frame ({} bytes)", body.name, p.len()),
                     }
                 }
             });
@@ -159,9 +160,9 @@ impl Body {
         match m {
             Msg::Hello { proto, name, version } => {
                 if proto != qbody::msg::PROTO {
-                    eprintln!("[身体] {}：对面的协议是 v{proto}，这里是 v{}", self.name, qbody::msg::PROTO);
+                    eprintln!("[body] {}: the other side uses protocol v{proto}, this side uses v{}", self.name, qbody::msg::PROTO);
                 }
-                eprintln!("[身体] {}：对面是 {name} {version}", self.name);
+                eprintln!("[body] {}: the other side is {name} {version}", self.name);
                 let mut i = self.inner.lock().unwrap();
                 i.status.name = name;
                 i.status.version = version;
@@ -173,14 +174,14 @@ impl Body {
                     i.status.alive = true;
                     if i.status.state != Some(state) {
                         if i.status.state.is_some() || state != State::Ready {
-                            eprintln!("[身体] {}：对面{}", self.name, state.name());
+                            eprintln!("[body] {}: the other side is {}", self.name, state.name());
                         }
                         i.status.state = Some(state);
                     }
                     came
                 };
                 if came {
-                    eprintln!("[身体] {}：有心跳了", self.name);
+                    eprintln!("[body] {}: heartbeat received", self.name);
                     // 对面可能刚起来，没听到开头那句，也不知道系统的上限。
                     self.send(&hello());
                     let speed_pct = self.inner.lock().unwrap().speed_pct;
@@ -188,27 +189,27 @@ impl Body {
                 }
             }
             Msg::Halt => {
-                eprintln!("[身体] {}：对面要全部停下", self.name);
+                eprintln!("[body] {}: the other side asks for a full stop", self.name);
                 self.send(&Msg::Halted);
                 bus.emit(Event::Halt);
             }
             Msg::Halted => {
                 self.inner.lock().unwrap().ack_due = None;
-                eprintln!("[身体] {}：对面停了", self.name);
+                eprintln!("[body] {}: the other side stopped", self.name);
             }
             Msg::TaskState { id, progress, note } => {
                 let what = match progress {
-                    Progress::Accepted => "接了",
-                    Progress::Done => "做完了",
-                    Progress::Refused => "不做",
-                    Progress::Failed => "出错了",
+                    Progress::Accepted => "accepted",
+                    Progress::Done => "done",
+                    Progress::Refused => "refused",
+                    Progress::Failed => "failed",
                 };
-                let sep = if note.is_empty() { "" } else { "：" };
-                eprintln!("[身体] {}：「做什么」{id} {what}{sep}{note}", self.name);
+                let sep = if note.is_empty() { "" } else { ": " };
+                eprintln!("[body] {}: task {id} {what}{sep}{note}", self.name);
                 let _ = self.progress.send((id, progress, note));
             }
             Msg::Health { json } => self.inner.lock().unwrap().status.health = Some(json),
-            Msg::Log { text } => eprintln!("[身体] {}：{text}", self.name),
+            Msg::Log { text } => eprintln!("[body] {}: {text}", self.name),
             // 只有运行时发这几种。
             Msg::Task { .. } | Msg::Target { .. } | Msg::Limits { .. } => {}
         }
@@ -222,10 +223,10 @@ impl Body {
     fn ready(&self) -> Result<()> {
         let i = self.inner.lock().unwrap();
         if !i.status.alive {
-            bail!("身体没心跳");
+            bail!(both("the body has no heartbeat", "身体没心跳"));
         }
         if i.halted {
-            bail!("全部停下了");
+            bail!(both("everything is stopped", "全部停下了"));
         }
         Ok(())
     }
@@ -252,7 +253,7 @@ impl Body {
     pub fn target(&self, joints: &[f32]) -> Result<()> {
         self.ready()?;
         if self.inner.lock().unwrap().status.state == Some(State::Halted) {
-            bail!("身体停着，先发一个「做什么」");
+            bail!(both("the body is stopped. Send a task first", "身体停着，先发一个「做什么」"));
         }
         self.send(&Msg::Target { joints: joints.to_vec() });
         Ok(())
@@ -288,11 +289,11 @@ impl qcore::body::BodyPort for Body {
     fn status(&self) -> String {
         let s = self.status();
         format!(
-            "{} {}，{}，{}",
+            "{} {}, {}, {}",
             s.name,
             s.version,
-            if s.alive { "有心跳" } else { "没心跳" },
-            s.state.map(|x| x.name()).unwrap_or("没报过")
+            if s.alive { "heartbeat" } else { "no heartbeat" },
+            s.state.map(|x| x.name()).unwrap_or("no report")
         )
     }
 }

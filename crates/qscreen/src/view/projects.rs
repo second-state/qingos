@@ -118,13 +118,13 @@ pub(crate) fn progress(v: &mut View, dir: String, step: Step) {
     match &step {
         Step::Installed(_) => {
             if v.projects.layer.as_deref() == Some(dir.as_str()) {
-                eprintln!("[project] 收起玩着改的那一层：{dir}");
+                eprintln!("[project] closed the edit layer: {dir}");
                 v.projects.layer = None;
             }
         }
         _ if playing && !v.projects.quiet => {
             if v.projects.layer.is_none() {
-                eprintln!("[project] 盖上玩着改的那一层：{dir}");
+                eprintln!("[project] opened the edit layer: {dir}");
                 v.focus = None;
             }
             v.projects.layer = Some(dir.clone());

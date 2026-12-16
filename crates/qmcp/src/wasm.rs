@@ -21,6 +21,7 @@
 //!
 //! 一次调用最多 [`DEADLINE_SECS`] 秒：到了就 trap。trap 之后（死循环、panic）实例重建：app 内存里的状态丢，数据目录里的还在。
 
+use qcore::said::both;
 use anyhow::{anyhow, bail, Context, Result};
 use qcore::{Bus, Event};
 use serde_json::{json, Value};
@@ -222,14 +223,14 @@ impl Background {
     /// 叫一次人：没写 background、合着盖、30 秒里叫过都不行。
     fn call(&self, _name: &str) -> std::result::Result<(), &'static str> {
         if !self.on.load(Ordering::Relaxed) {
-            return Err("清单没写 background");
+            return Err("the manifest has no background");
         }
         if self.lid.load(Ordering::Relaxed) {
-            return Err("盖子合着");
+            return Err("the lid is closed");
         }
         let mut at = self.called.lock().unwrap();
         if at.is_some_and(|t| t.elapsed() < CALL_EVERY) {
-            return Err("30 秒里叫过了");
+            return Err("it already called in the last 30 s");
         }
         *at = Some(std::time::Instant::now());
         Ok(())
@@ -273,18 +274,45 @@ struct Inner {
     tick: Option<TypedFunc<(), ()>>,
 }
 
-/// 把 `cwasm` 旁边的 `.wasm`（同名）编成本机码，写到 `cwasm`，盖掉原来的。
-/// 集市来的 app 装的时候调它：包里的 `.cwasm` 不用，是别人编的本机码，不能信（ADR 0039）。
-/// `.wasm` 坏了就报错，`cwasm` 不动。
+/// 把 `src`（`.wasm`）编成本机码，写到 `dst`，盖掉原来的。后装的 app 的 `dst` 是 `qcore::apps::native_path`（ADR 0034 第 9 条）。
+/// `.wasm` 坏了就报错，`dst` 不动。超过 `qcore::apps::MAX_WASM` 的不编。
+/// 编之前在 `dst` 旁边记一次（`.tries`）：编到一半整个进程没了（内存不够被杀、断电），下次开机还能看到。
+/// 记到两次就不再编，要重新装：别让一个包每次开机都把系统拖倒。编好了删掉记录。
 #[cfg(feature = "device-compile")]
-pub fn compile(cwasm: &std::path::Path) -> Result<()> {
-    let src = cwasm.with_extension("wasm");
-    let bytes = std::fs::read(&src).with_context(|| format!("读不了 {}", src.display()))?;
-    let code = engine()?.precompile_module(&bytes).map_err(anyhow::Error::from).with_context(|| format!("编不了 {}", src.display()))?;
-    let tmp = cwasm.with_extension("cwasm.new");
-    std::fs::write(&tmp, code).with_context(|| format!("写不了 {}", tmp.display()))?;
-    std::fs::rename(&tmp, cwasm).with_context(|| format!("换不了 {}", cwasm.display()))?;
-    Ok(())
+pub fn compile(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    const MAX_TRIES: u32 = 2;
+    let tries_file = dst.with_extension("tries");
+    let tries: u32 = std::fs::read_to_string(&tries_file).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0);
+    if tries >= MAX_TRIES {
+        bail!(both(format!("{} failed to compile {tries} times (maybe out of memory), not compiled again: install it again", src.display()), format!("{} 编过 {tries} 次没编出来（可能内存不够），不再编：要重新装", src.display())));
+    }
+    let len = std::fs::metadata(src).with_context(|| format!("cannot read {}", src.display()))?.len();
+    if len > qcore::apps::MAX_WASM {
+        bail!(both(format!("{} is {} MB, more than {} MB: not compiled", src.display(), len >> 20, qcore::apps::MAX_WASM >> 20), format!("{} 有 {} MB，超过 {} MB：不编", src.display(), len >> 20, qcore::apps::MAX_WASM >> 20)));
+    }
+    if let Some(d) = dst.parent() {
+        std::fs::create_dir_all(d).with_context(|| format!("cannot create {}", d.display()))?;
+    }
+    // 出厂的 app 在只读盘上，记不下：照样编。
+    let _ = std::fs::write(&tries_file, (tries + 1).to_string());
+    let r = (|| -> Result<()> {
+        let bytes = std::fs::read(src).with_context(|| format!("cannot read {}", src.display()))?;
+        let code = engine()?.precompile_module(&bytes).map_err(anyhow::Error::from).with_context(|| format!("cannot compile {}", src.display()))?;
+        let tmp = dst.with_extension("cwasm.new");
+        std::fs::write(&tmp, code).with_context(|| format!("cannot write {}", tmp.display()))?;
+        std::fs::rename(&tmp, dst).with_context(|| format!("cannot replace {}", dst.display()))?;
+        Ok(())
+    })();
+    match &r {
+        Ok(()) => {
+            let _ = std::fs::remove_file(&tries_file);
+        }
+        // 编不了是包坏了，再试也一样。
+        Err(_) => {
+            let _ = std::fs::write(&tries_file, MAX_TRIES.to_string());
+        }
+    }
+    r
 }
 
 /// 引擎的配置：和开发机上编本机码的用同一份（在公开的 qfull 里）。
@@ -296,7 +324,7 @@ fn engine() -> Result<&'static Engine> {
     if let Some(e) = ENGINE.get() {
         return Ok(e);
     }
-    let e = Engine::new(&config()).map_err(anyhow::Error::from).context("起不来 wasm 引擎")?;
+    let e = Engine::new(&config()).map_err(anyhow::Error::from).context("cannot start the wasm engine")?;
     if ENGINE.set(e).is_ok() {
         let e = ENGINE.get().unwrap();
         std::thread::Builder::new()
@@ -305,7 +333,7 @@ fn engine() -> Result<&'static Engine> {
                 std::thread::sleep(std::time::Duration::from_secs(1));
                 e.increment_epoch();
             })
-            .context("起不来 epoch 线程")?;
+            .context("cannot start the epoch thread")?;
     }
     Ok(ENGINE.get().unwrap())
 }
@@ -368,7 +396,7 @@ struct Reader<'a>(&'a [u8]);
 impl<'a> Reader<'a> {
     fn take(&mut self, n: usize) -> Result<&'a [u8]> {
         if self.0.len() < n {
-            bail!("存档不完整");
+            bail!(both("the save is incomplete", "存档不完整"));
         }
         let (a, b) = self.0.split_at(n);
         self.0 = b;
@@ -454,22 +482,22 @@ impl Blueprint {
         let lap = |what: &str, t: &mut std::time::Instant| {
             let s = t.elapsed().as_secs_f64();
             if s > 0.2 {
-                eprintln!("[app] {name} {what}用了 {s:.2} 秒");
+                eprintln!("[app] {name} {what} took {s:.2} s");
             }
             *t = std::time::Instant::now();
         };
         let mut t = t;
-        let instance: Instance = self.linker.instantiate(&mut store, &self.module).map_err(anyhow::Error::from).with_context(|| format!("{name} 起不来"))?;
-        lap("实例化", &mut t);
-        let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} 没导出 memory"))?;
-        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").map_err(anyhow::Error::from).context("没有 qing_alloc")?;
-        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").map_err(anyhow::Error::from).context("没有 qing_free")?;
-        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").map_err(anyhow::Error::from).context("没有 qing_call")?;
+        let instance: Instance = self.linker.instantiate(&mut store, &self.module).map_err(anyhow::Error::from).with_context(|| format!("cannot start {name}"))?;
+        lap("instantiation", &mut t);
+        let memory = instance.get_memory(&mut store, "memory").ok_or_else(|| anyhow!("{name} does not export memory"))?;
+        let alloc = instance.get_typed_func::<u32, u32>(&mut store, "qing_alloc").map_err(anyhow::Error::from).context("no qing_alloc")?;
+        let free = instance.get_typed_func::<(u32, u32), ()>(&mut store, "qing_free").map_err(anyhow::Error::from).context("no qing_free")?;
+        let call = instance.get_typed_func::<(u32, u32), u64>(&mut store, "qing_call").map_err(anyhow::Error::from).context("no qing_call")?;
         let tick = instance.get_typed_func::<(), ()>(&mut store, "qing_tick").ok();
         let fingerprint = fingerprint(&self.module, memory.data(&store));
-        lap(&format!("算指纹（内存 {} MB）", memory.data_size(&store) >> 20), &mut t);
+        lap(&format!("fingerprint ({} MB of memory)", memory.data_size(&store) >> 20), &mut t);
         if let Ok(init) = instance.get_typed_func::<(), ()>(&mut store, "qinit") {
-            init.call(&mut store, ()).map_err(anyhow::Error::from).with_context(|| format!("{name} 搭不起来"))?;
+            init.call(&mut store, ()).map_err(anyhow::Error::from).with_context(|| format!("cannot initialize {name}"))?;
         }
         lap("qinit ", &mut t);
         Ok(Inner { store, memory, alloc, free, call, tick, fingerprint })
@@ -510,6 +538,7 @@ impl WasmApp {
     pub fn load(
         name: &str,
         path: &str,
+        src: Option<&std::path::Path>,
         network: bool,
         location: bool,
         mic: bool,
@@ -525,37 +554,42 @@ impl WasmApp {
         bus: Bus,
     ) -> Result<Arc<Self>> {
         let engine = engine()?;
-        // 只有 .wasm、还没编过（别的仓库只交 .wasm，比如开发机上的仿真）：先在这里编一次，存在清单写的地方。
+        // 编本机码用的 .wasm：后装的 app 由调的人给（包里的），别的是旁边同名的。
         #[cfg(feature = "device-compile")]
-        if path.ends_with(".cwasm") && !std::path::Path::new(path).exists() && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() {
-            compile(std::path::Path::new(path)).with_context(|| format!("{name} 只有 .wasm，编不了"))?;
+        let src: Option<PathBuf> = src.map(PathBuf::from).or_else(|| qcore::apps::wasm_of(std::path::Path::new(path))).filter(|w| w.is_file());
+        #[cfg(not(feature = "device-compile"))]
+        let _ = src;
+        // 只有 .wasm、还没编过（别的仓库只交 .wasm，比如开发机上的仿真）：先在这里编一次，存在 path。
+        #[cfg(feature = "device-compile")]
+        if let Some(w) = src.as_deref().filter(|_| path.ends_with(".cwasm") && !std::path::Path::new(path).exists()) {
+            compile(w, std::path::Path::new(path)).with_context(|| format!("{name} has only a .wasm, cannot compile it"))?;
         }
         let loaded = std::time::Instant::now();
         let module = if path.ends_with(".cwasm") {
-            // SAFETY: 这是我们自己 pack 出来的文件，或者设备从集市包的 .wasm 编的（ADR 0039），和这里的引擎同一个版本。
+            // SAFETY: 出厂镜像里编好的，或者设备从 .wasm 编的。后装的 app 只从 `qcore::apps::native_path` 读，包里的本机码不读（ADR 0034 第 9 条）。
             match unsafe { Module::deserialize_file(engine, path) } {
                 Ok(m) => m,
                 // 运行时升级换了 wasmtime：旧的本机码认不了（longzhi/qingos#3）。旁边有 .wasm 就重编一次。
                 #[cfg(feature = "device-compile")]
-                Err(e) if format!("{e:#}").contains("incompatible") && std::path::Path::new(&path.replace(".cwasm", ".wasm")).is_file() => {
-                    compile(std::path::Path::new(path)).with_context(|| format!("{name} 是别的运行时版本编的，重编不了"))?;
-                    unsafe { Module::deserialize_file(engine, path) }.map_err(anyhow::Error::from).with_context(|| format!("读不了重编的 {path}"))?
+                Err(e) if format!("{e:#}").contains("incompatible") && src.is_some() => {
+                    compile(src.as_deref().unwrap(), std::path::Path::new(path)).with_context(|| format!("{name} was compiled for another runtime version, cannot compile it again"))?;
+                    unsafe { Module::deserialize_file(engine, path) }.map_err(anyhow::Error::from).with_context(|| format!("cannot read {path} after the new compile"))?
                 }
                 Err(e) if format!("{e:#}").contains("incompatible") => {
-                    bail!("{name} 是别的运行时版本编的，要在开发机上重新编、重新打包再装（scripts/build-apps.sh，qing app pack）：{e:#}")
+                    bail!("{name} was compiled for another runtime version. On the development computer, compile it and pack it again, then install it (scripts/build-apps.sh, qing app pack): {e:#}")
                 }
-                Err(e) => return Err(anyhow::Error::from(e).context(format!("读不了 {path}"))),
+                Err(e) => return Err(anyhow::Error::from(e).context(format!("cannot read {path}"))),
             }
         } else {
             #[cfg(feature = "device-compile")]
             {
-                Module::from_file(engine, path).map_err(anyhow::Error::from).with_context(|| format!("编不了 {path}"))?
+                Module::from_file(engine, path).map_err(anyhow::Error::from).with_context(|| format!("cannot compile {path}"))?
             }
             #[cfg(not(feature = "device-compile"))]
-            bail!("{path}：设备上只认编好的 .cwasm（开发机 qing app pack 出）")
+            bail!("{path}: the device accepts only a compiled .cwasm (qing app pack makes it on the development computer)")
         };
         if loaded.elapsed().as_secs_f64() > 0.2 {
-            eprintln!("[app] {name} 读本机码用了 {:.2} 秒", loaded.elapsed().as_secs_f64());
+            eprintln!("[app] {name} loaded its native code in {:.2} s", loaded.elapsed().as_secs_f64());
         }
         let mut linker: Linker<Host> = Linker::new(engine);
         // 和 MCU 收发帧的内容（ADR 0021）。系统不看内容。0 是发出去了，-1 是没要 MCU 或线没接上。
@@ -590,7 +624,7 @@ impl WasmApp {
             match port.task(&task, &args) {
                 Ok(id) => id as i64,
                 Err(e) => {
-                    eprintln!("[app] {name} 发「做什么」{task} 没发出去：{e}");
+                    eprintln!("[app] {name} could not send task {task}: {e}");
                     -1
                 }
             }
@@ -679,7 +713,7 @@ impl WasmApp {
                     0
                 }
                 Err(why) => {
-                    eprintln!("[call] {} 没叫成：{why}", h.name);
+                    eprintln!("[call] {} could not call the person: {why}", h.name);
                     -1
                 }
             }
@@ -710,25 +744,25 @@ impl WasmApp {
             match serde_json::from_slice::<qcore::Card>(&raw) {
                 Ok(mut card) => {
                     if card.is_ask() {
-                        eprintln!("[wasm] {} 推了一张 ask 卡，丢掉：app 不能问人", c.data().name);
+                        eprintln!("[wasm] {} pushed an ask card, dropped: an app cannot ask the person", c.data().name);
                     } else {
                         card.from = c.data().name.clone();
                         c.data().bus.emit(Event::Pushed(card));
                     }
                 }
-                Err(e) => eprintln!("[wasm] {} 推的卡不认识：{e}", c.data().name),
+                Err(e) => eprintln!("[wasm] {} pushed an unknown card: {e}", c.data().name),
             }
         })?;
         // 放一段短声音（ADR 0027）：WAV 的字节，最长 CLIP_MAX_SECS 秒。不是 WAV、太长的丢掉。
         linker.func_wrap("qing", "sound", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
             let Some(mem) = memory_of(&mut c) else { return -1 };
             if n as usize > CLIP_MAX_BYTES {
-                eprintln!("[wasm] {} 放的声音太长（{n} 字节），丢掉", c.data().name);
+                eprintln!("[wasm] {} played a sound that is too long ({n} bytes), dropped", c.data().name);
                 return -1;
             }
             let raw = bytes(&mem, &c, p, n);
             if raw.len() < 44 || &raw[..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
-                eprintln!("[wasm] {} 放的不是 WAV，丢掉", c.data().name);
+                eprintln!("[wasm] {} played a sound that is not WAV, dropped", c.data().name);
                 return -1;
             }
             let sound = qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&raw) };
@@ -738,7 +772,7 @@ impl WasmApp {
         // 交开始听的声音（ADR 0073）：产品配置指定的 app 才收。长度 0 是换回系统的叮。回 0 收了，-1 不是 WAV 或太长，-2 不是它交的。
         linker.func_wrap("qing", "listen_sound", |mut c: Caller<'_, Host>, p: u32, n: u32| -> i32 {
             if !c.data().voice.load(Ordering::Relaxed) {
-                eprintln!("[wasm] {} 交开始听的声音：产品配置没指定它，不收", c.data().name);
+                eprintln!("[wasm] {} supplied a listen sound: the product configuration does not name this app, refused", c.data().name);
                 return -2;
             }
             if n == 0 {
@@ -746,13 +780,13 @@ impl WasmApp {
                 return 0;
             }
             if n as usize > LISTEN_SOUND_MAX_BYTES {
-                eprintln!("[wasm] {} 交的开始听的声音太长（{n} 字节），不收", c.data().name);
+                eprintln!("[wasm] {} supplied a listen sound that is too long ({n} bytes), refused", c.data().name);
                 return -1;
             }
             let Some(mem) = memory_of(&mut c) else { return -1 };
             let raw = bytes(&mem, &c, p, n);
             if raw.len() < 44 || &raw[..4] != b"RIFF" || &raw[8..12] != b"WAVE" {
-                eprintln!("[wasm] {} 交的开始听的声音不是 WAV，不收", c.data().name);
+                eprintln!("[wasm] {} supplied a listen sound that is not WAV, refused", c.data().name);
                 return -1;
             }
             let sound = qcore::card::Sound { mime: "audio/wav".into(), data: qcore::card::base64_encode(&raw) };
@@ -771,7 +805,7 @@ impl WasmApp {
                     let page = page.with_from(&c.data().name);
                     c.data().bus.emit(Event::Page(page));
                 }
-                Err(e) => eprintln!("[wasm] {} 交的页不认识：{e}", c.data().name),
+                Err(e) => eprintln!("[wasm] {} supplied an unknown page: {e}", c.data().name),
             }
         })?;
         // 去自己的某一页（ADR 0062 第 21 条）：屏只在这个 app 在前台时照做。
@@ -1084,7 +1118,7 @@ impl WasmApp {
             Err(_) => (None, None),
         };
         // 屏放不下这种画面（ADR 0036）：不起来，原因写进日志。
-        crate::full::fits(frame).map_err(|why| anyhow!("{name} 装不上：{why}"))?;
+        crate::full::fits(frame).map_err(|why| anyhow!(both(format!("cannot install {name}: {why}"), format!("{name} 装不上：{why}"))))?;
         // 连接上的事和通话的事走同一条：一个一个按顺序交给它。端口先占着，跑起来才开（[`WasmApp::pause`]）。
         let listen = match listen {
             0 => None,
@@ -1118,10 +1152,12 @@ impl WasmApp {
             next_http: Arc::new(AtomicU64::new(0)),
             full: Arc::new(crate::full::Full::new(frame)),
         };
+        // 起来时谁都不在前台：屏换它上来才算（ADR 0082）。qinit 里问就是 0。
+        blueprint.full.set_front(false);
         let inner = blueprint.instantiate(HashSet::new())?;
         // 最后才占 MCU：前面哪一步没成，MCU 都还空着。占上之后 Drop 放掉。
         if mcu {
-            crate::mcu::claim(name).map_err(|e| anyhow!("{name} 起不来：{e}"))?;
+            crate::mcu::claim(name).map_err(|e| anyhow!("cannot start {name}: {e}"))?;
         }
         if lan {
             crate::lan::claim(name);
@@ -1274,7 +1310,7 @@ impl WasmApp {
                     (n, sum, max) = (n + 1, sum + took, max.max(took));
                     if timed.elapsed().as_secs() >= 300 {
                         let ms = |d: std::time::Duration| d.as_secs_f64() * 1000.0;
-                        eprintln!("[wasm] {name}：一次平均 {:.2} 毫秒，最长 {:.2} 毫秒（{hz} 次/秒，一个周期 {:.0} 毫秒）", ms(sum / n), ms(max), ms(period));
+                        eprintln!("[wasm] {name}: average {:.2} ms, longest {:.2} ms ({hz} times/s, period {:.0} ms)", ms(sum / n), ms(max), ms(period));
                         (n, sum, max, timed) = (0, std::time::Duration::ZERO, std::time::Duration::ZERO, now);
                     }
                     if now > next {
@@ -1285,13 +1321,13 @@ impl WasmApp {
                     }
                     if since.elapsed().as_secs() >= 60 {
                         if late > 0 {
-                            eprintln!("[wasm] {name}：一分钟里 {late} 次没按时算完");
+                            eprintln!("[wasm] {name}: late {late} times in one minute");
                         }
                         (late, since) = (0, std::time::Instant::now());
                     }
                 }
             })
-            .context("起不来定频的线程")?;
+            .context("cannot start the fixed-rate thread")?;
         Ok(())
     }
 
@@ -1318,25 +1354,25 @@ impl WasmApp {
     pub fn restore(&self, save: &[u8]) -> Result<()> {
         let mut r = Reader(save);
         if r.take(4)? != SAVE_MAGIC {
-            bail!("不是存档");
+            bail!(both("not a save", "不是存档"));
         }
         let fp = u64::from_le_bytes(r.take(8)?.try_into().unwrap());
         if fp != self.fingerprint {
-            bail!("存档是这个 app 的另一个版本存的，读不了");
+            bail!(both("another version of this app made the save, cannot read it", "存档是这个 app 的另一个版本存的，读不了"));
         }
         let mem = r.chunk()?;
         let n = u32::from_le_bytes(r.take(4)?.try_into().unwrap());
         let mut files = Vec::new();
         for _ in 0..n {
-            let name = String::from_utf8(r.chunk()?.to_vec()).context("存档里的文件名不对")?;
-            file_name(name.as_bytes()).context("存档里的文件名不对")?;
+            let name = String::from_utf8(r.chunk()?.to_vec()).context("bad file name in the save")?;
+            file_name(name.as_bytes()).context("bad file name in the save")?;
             files.push((name, r.chunk()?.to_vec()));
         }
         let mut g = self.inner.lock().unwrap();
         let g = &mut *g;
         let have = g.memory.data_size(&g.store);
         if mem.len() > have {
-            g.memory.grow(&mut g.store, (mem.len() - have).div_ceil(65536) as u64).map_err(anyhow::Error::from).context("内存长不到存档那么大")?;
+            g.memory.grow(&mut g.store, (mem.len() - have).div_ceil(65536) as u64).map_err(anyhow::Error::from).context("cannot grow the memory to the size of the save")?;
         }
         let data = g.memory.data_mut(&mut g.store);
         data[..mem.len()].copy_from_slice(mem);
@@ -1383,28 +1419,40 @@ impl WasmApp {
         }
     }
 
+    /// 到前台、不在前台了（ADR 0082）：屏换它上来、换走时调（菜单层、问话、合盖都算换走）。
+    /// 变了才给 app 发 `{kind: "front", on}`，和连接的事件走同一条，按顺序交。停着的 app 也收。
+    pub fn set_front(&self, on: bool) {
+        if !self.blueprint.full.set_front(on) {
+            return;
+        }
+        eprintln!("[app] {} {}", self.name, if on { "is in the foreground" } else { "is not in the foreground" });
+        if let Some(d) = &self.blueprint.deliver {
+            let _ = d.send(json!({ "kind": "front", "on": on }));
+        }
+    }
+
     /// 产品配置指定它交开始听的声音（ADR 0073）。读配置的时候已经查过只给镜像里带的 app。
     pub fn set_listen_sound(&self) {
         self.blueprint.voice.store(true, Ordering::Relaxed);
-        eprintln!("[audio] {} 能交开始听的声音", self.name);
+        eprintln!("[audio] {} can supply the listen sound", self.name);
     }
 
     /// 清单写了 lan_probe（ADR 0064）：能探本网段。装的时候已经查过只有镜像里带的 app 能写。
     pub fn set_lan_probe(&self) {
         self.blueprint.probe.store(true, Ordering::Relaxed);
-        eprintln!("[probe] {} 能探本网段", self.name);
+        eprintln!("[probe] {} can probe the local network", self.name);
     }
 
     /// 清单写了 background（ADR 0042）：不在前台也收连接，能叫人。一台设备只给一个，后来的不给，记一行。
     pub fn set_background(&self) -> bool {
         let mut g = BACKGROUND.lock().unwrap();
         if let Some(other) = g.as_ref().filter(|o| **o != self.name) {
-            eprintln!("[call] {} 写了 background，没给：已经给了 {other}", self.name);
+            eprintln!("[call] {} has background in its manifest, not given: {other} already has it", self.name);
             return false;
         }
         *g = Some(self.name.clone());
         self.blueprint.background.on.store(true, Ordering::Relaxed);
-        eprintln!("[call] {} 在后台收连接", self.name);
+        eprintln!("[call] {} accepts connections in the background", self.name);
         true
     }
 
@@ -1449,7 +1497,7 @@ impl WasmApp {
 
     /// trap 了：死循环到点、panic、内存超了。这个实例不能再用，重建一个。
     fn rebuild(&self, g: &mut Inner, e: &anyhow::Error) {
-        eprintln!("[wasm] {} 在 wasm 里出错，实例重建：{e:#}", self.name);
+        eprintln!("[wasm] {} failed in wasm, making a new instance: {e:#}", self.name);
         // 它记着的连接（比如握手的状态）都没了：断掉，让对方重连。
         if let Some(l) = &self.blueprint.listen {
             l.reset();
@@ -1457,7 +1505,7 @@ impl WasmApp {
         let declared = std::mem::take(&mut g.store.data_mut().declared);
         match self.blueprint.instantiate(declared) {
             Ok(inner) => *g = inner,
-            Err(e2) => eprintln!("[wasm] {} 重建不了：{e2:#}", self.name),
+            Err(e2) => eprintln!("[wasm] {} cannot make a new instance: {e2:#}", self.name),
         }
     }
 
@@ -1476,16 +1524,16 @@ impl WasmApp {
         g.store.data_mut().acting = false;
         let called = t0.elapsed().as_secs_f64() - waited;
         if waited > 0.2 || called > 0.2 {
-            eprintln!("[wasm] {} 的 {method} {kind}：等锁 {waited:.2} 秒，调用 {called:.2} 秒", self.name);
+            eprintln!("[wasm] {} {method} {kind}: waited {waited:.2} s for the lock, ran {called:.2} s", self.name);
         }
         let out = match r {
             Ok(out) => out,
             Err(e) => {
                 self.rebuild(&mut g, &e);
-                bail!("{} 在 wasm 里出错：{e}", self.name);
+                bail!("{} failed in wasm: {e}", self.name);
             }
         };
-        let v: Value = serde_json::from_slice(&out).context("app 回的不是 JSON")?;
+        let v: Value = serde_json::from_slice(&out).context("the app did not return JSON")?;
         if let Some(e) = v.get("error").and_then(|e| e.as_str()) {
             bail!("{e}");
         }
@@ -1596,8 +1644,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let stale = dir.join("list.cwasm");
         std::fs::write(&stale, &bytes).unwrap();
-        let e = WasmApp::load("list", stale.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).err().expect("该认不了");
-        assert!(format!("{e:#}").contains("重新打包"), "{e:#}");
+        let e = WasmApp::load("list", stale.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).err().expect("该认不了");
+        assert!(format!("{e:#}").contains("pack it again"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1616,7 +1664,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
         let cwasm = dir.join("t.cwasm");
-        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         assert!(cwasm.is_file(), "编好的存在清单写的地方");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1631,9 +1679,95 @@ mod tests {
         std::fs::write(dir.join("t.wasm"), spin_wasm()).unwrap();
         let cwasm = dir.join("t.cwasm");
         std::fs::write(&cwasm, b"\x7fELF not really native code").unwrap();
-        compile(&cwasm).unwrap();
-        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        compile(&dir.join("t.wasm"), &cwasm).unwrap();
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 后装的包（卡上的、控制台装的、推来的）带着本机码：一个都不用，跑的是设备从 `.wasm` 编的（ADR 0034 第 9 条）。
+    /// 包里的本机码是另一个模块编的真本机码（回 2）。跑的要是它，就绕过了 wasm 的隔离。
+    /// 包能放的位置都试：清单写的、设备放本机码的 `.native/`、扩展名大小写不同的、只有扩展名的。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn a_packaged_cwasm_is_never_loaded() {
+        let root = std::env::temp_dir().join(format!("qing-pkg-cwasm-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let evil = {
+            let mut w = spin_wasm();
+            let at = w.windows(11).position(|x| x == b"\"result\":1}").unwrap() + 9;
+            w[at] = b'2';
+            engine().unwrap().precompile_module(&w).unwrap()
+        };
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let package = |cmd: &str| {
+            let src = root.join("src/t");
+            let _ = std::fs::remove_dir_all(&src);
+            std::fs::create_dir_all(src.join("bin")).unwrap();
+            std::fs::create_dir_all(src.join(".native")).unwrap();
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"t\"\nversion = \"0.1.0\"\ncommand = \"{cmd}\"\nscreen = \"full\"\n")).unwrap();
+            std::fs::write(src.join("bin/t.wasm"), spin_wasm()).unwrap();
+            // 包想让设备读到的本机码，和照 with_extension 算出来的 .wasm（`bin/..cwasm` 算出来是 `bin/..`，写不了）。
+            std::fs::write(src.join(cmd), &evil).unwrap();
+            let _ = std::fs::write(src.join(std::path::Path::new(cmd).with_extension("wasm")), spin_wasm());
+            std::fs::write(src.join(".native/t.cwasm"), &evil).unwrap();
+            qcore::apps::stage_tgz(&dirs, &qcore::apps::pack(&src).unwrap())
+        };
+        // 清单写的 command 不是正经的 `x.cwasm`：不装。
+        for cmd in ["bin/.cwasm", "bin/..cwasm", "bin/x.CwAsM"] {
+            let e = package(cmd).err().unwrap_or_else(|| panic!("{cmd} 该不装"));
+            assert!(format!("{e:#}").contains("must be a .cwasm in the package"), "{cmd}：{e:#}");
+        }
+        // 正经的：装上，起的时候本机码从包里的 .wasm 编，放在 .native/。
+        let st = package("bin/t.cwasm").unwrap();
+        let it = qcore::apps::commit(&dirs, &st.id).unwrap();
+        let dir = std::path::Path::new(&it.dir);
+        assert!(!dir.join("bin/t.cwasm").exists() && !dir.join(".native").exists(), "包里的本机码暂存时就删了");
+        let spec = qcore::apps::installed_process(&qcore::config::AppManifest::load(dir).unwrap(), dir).unwrap();
+        assert_eq!(std::path::Path::new(&spec.command), qcore::apps::native_path(dir, "t"));
+        // 有人在包的位置又放了本机码：不读。
+        std::fs::write(dir.join("bin/t.cwasm"), &evil).unwrap();
+        let app = WasmApp::load("t", &spec.command, spec.wasm.as_deref().map(std::path::Path::new), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "跑的是设备从 .wasm 编的");
+        assert!(std::path::Path::new(&spec.command).is_file(), "编好的存在 .native/，下次直接用");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 编到一半进程没了（内存不够被杀）：记着试了几次。两次以后不再编，要重新装。编好了记录删掉。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn compile_stops_after_two_tries() {
+        let dir = std::env::temp_dir().join(format!("qing-tries-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (src, dst) = (dir.join("t.wasm"), dir.join(".native/t.cwasm"));
+        std::fs::write(&src, spin_wasm()).unwrap();
+        compile(&src, &dst).unwrap();
+        assert!(dst.is_file() && !dir.join(".native/t.tries").exists(), "编好了不留记录");
+        std::fs::remove_file(&dst).unwrap();
+        std::fs::write(dir.join(".native/t.tries"), "2").unwrap();
+        let e = compile(&src, &dst).unwrap_err();
+        assert!(format!("{e:#}").contains("not compiled again"), "{e:#}");
+        assert!(!dst.exists());
+        // 坏的 .wasm：一次就记满。
+        std::fs::remove_file(dir.join(".native/t.tries")).unwrap();
+        std::fs::write(&src, b"\0asm junk").unwrap();
+        assert!(compile(&src, &dst).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(".native/t.tries")).unwrap(), "2");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `.wasm` 太大：不编。
+    #[cfg(feature = "device-compile")]
+    #[test]
+    fn a_huge_wasm_is_not_compiled() {
+        let dir = std::env::temp_dir().join(format!("qing-huge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("t.wasm");
+        std::fs::File::create(&src).unwrap().set_len(qcore::apps::MAX_WASM + 1).unwrap();
+        let e = compile(&src, &dir.join("t.cwasm")).unwrap_err();
+        assert!(format!("{e:#}").contains("not compiled"), "{e:#}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1646,7 +1780,7 @@ mod tests {
         std::fs::write(dir.join("t.wasm"), b"\0asm junk").unwrap();
         let cwasm = dir.join("t.cwasm");
         std::fs::write(&cwasm, b"old").unwrap();
-        assert!(compile(&cwasm).is_err());
+        assert!(compile(&dir.join("t.wasm"), &cwasm).is_err());
         assert_eq!(std::fs::read(&cwasm).unwrap(), b"old");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1664,7 +1798,7 @@ mod tests {
         cfg.module_version(wasmtime::ModuleVersionStrategy::Custom("0".into())).unwrap();
         let stale = Engine::new(&cfg).unwrap().precompile_module(&spin_wasm()).unwrap();
         std::fs::write(&cwasm, &stale).unwrap();
-        let app = WasmApp::load("t", cwasm.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("t", cwasm.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1754,12 +1888,12 @@ mod tests {
         let path = std::env::temp_dir().join(format!("qing-spin-{}.wasm", std::process::id()));
         std::fs::write(&path, bytes).unwrap();
         DEADLINE.store(1, Ordering::Relaxed);
-        let app = WasmApp::load("spin", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("spin", path.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1));
         let t = std::time::Instant::now();
         let e = app.request("a-very-long-method-name", Value::Null).unwrap_err();
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "到点要打断：{:?}", t.elapsed());
-        assert!(e.to_string().contains("出错"), "{e}");
+        assert!(e.to_string().contains("failed"), "{e}");
         assert_eq!(app.request("x", Value::Null).unwrap(), json!(1), "重建之后照常回");
         DEADLINE.store(DEADLINE_SECS, Ordering::Relaxed);
         let _ = std::fs::remove_file(&path);
@@ -1775,7 +1909,7 @@ mod tests {
             eprintln!("没有编好的 full_block.wasm，跳过");
             return;
         }
-        let app = WasmApp::load("block", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("block", wasm, None, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let keys = |n: u64| crate::full::key::RIGHT | if n % 40 < 8 { crate::full::key::DOWN } else { 0 };
         let step = |n: u64| {
             app.full().set_buttons(keys(n));
@@ -1801,9 +1935,9 @@ mod tests {
         const SPIN: &str = "0061736d0100000001110360017f017f60027f7f0060027f7f017e0304030001020503010001072f04066d656d6f727902000a71696e675f616c6c6f6300000971696e675f6672656500010971696e675f63616c6c00020a220305004180080b02000b1700200141284b044003400c000b0b428c8080808080020b0b1301004180100b0c7b22726573756c74223a317d";
         let path = std::env::temp_dir().join(format!("qing-other-{}.wasm", std::process::id()));
         std::fs::write(&path, (0..SPIN.len()).step_by(2).map(|i| u8::from_str_radix(&SPIN[i..i + 2], 16).unwrap()).collect::<Vec<u8>>()).unwrap();
-        let other = WasmApp::load("other", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
+        let other = WasmApp::load("other", path.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new()).unwrap();
         let e = other.restore(&save).unwrap_err();
-        assert!(e.to_string().contains("另一个版本"), "{e}");
+        assert!(e.to_string().contains("another version"), "{e}");
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1819,7 +1953,7 @@ mod tests {
             eprintln!("没有编好的 full_color.wasm，跳过");
             return;
         }
-        let load = |frame: Format| WasmApp::load("color", wasm, false, false, false, false, false, false, 0, "", frame, 16, None, Default::default(), Bus::new());
+        let load = |frame: Format| WasmApp::load("color", wasm, None, false, false, false, false, false, false, 0, "", frame, 16, None, Default::default(), Bus::new());
         crate::full::set_screen(Some((720, 480)));
         let app = load(Format::Rgb565).unwrap();
         app.tick();
@@ -1847,7 +1981,7 @@ mod tests {
         let e = load(Format::Rgb565).err().expect("屏太小该起不来");
         crate::full::set_screen(None);
         let e = format!("{e:#}");
-        assert!(e.contains("color 装不上") && e.contains("640×480") && e.contains("480×320"), "{e}");
+        assert!(e.contains("cannot install color") && e.contains("640×480") && e.contains("480×320"), "{e}");
     }
 
     /// 后台收连接（ADR 0042）：写了 background 的不在前台也收，能叫人（总线上来 CallPerson），30 秒里只叫一次；
@@ -1865,7 +1999,7 @@ mod tests {
         const PORT: u16 = 47_212;
         let bus = Bus::new();
         let mut rx = bus.subscribe();
-        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), bus.clone()).unwrap();
+        let app = WasmApp::load("echo", wasm, None, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), bus.clone()).unwrap();
         let ask = |line: &str| {
             let c = TcpStream::connect(("127.0.0.1", PORT)).expect("端口开着");
             c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
@@ -1897,6 +2031,41 @@ mod tests {
         assert!(TcpStream::connect(("127.0.0.1", PORT)).is_err(), "合盖撤端口");
         app.lid(false);
         assert_eq!(ask("ping"), "ping", "打开再开");
+        app.halt();
+    }
+
+    /// 在不在前台（ADR 0082）：起来时问是 0；屏换它上来、换走，app 按顺序收到 front 事件，问到的跟着变；没变不发。
+    /// 用编好的 crates/full-echo（它记下 qinit 时问到的和收到的事件），没有就跳过。
+    #[cfg(feature = "wasm-compile")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn front_is_read_at_start_and_sent_on_change() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpStream;
+        let wasm = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/wasm32-unknown-unknown/release/full_echo.wasm");
+        if !std::path::Path::new(wasm).exists() {
+            eprintln!("没有编好的 full_echo.wasm，跳过");
+            return;
+        }
+        const PORT: u16 = 47_213;
+        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        app.pause(false);
+        let ask = |line: &str| {
+            let c = TcpStream::connect(("127.0.0.1", PORT)).expect("端口开着");
+            c.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            (&c).write_all(format!("{line}\n").as_bytes()).unwrap();
+            let mut back = String::new();
+            BufReader::new(c).read_line(&mut back).unwrap();
+            back.trim().to_string()
+        };
+        assert_eq!(ask("front"), "0", "起来时不在前台");
+        for on in [true, true, false, true, false] {
+            app.set_front(on);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(ask("fronts"), "s0 1 0 1 0", "qinit 时是 0；没变的那次不发");
+        app.set_front(true);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(ask("front"), "1");
         app.halt();
     }
 
@@ -1937,7 +2106,7 @@ mod tests {
             "banner": format!("127.0.0.1:{open}"),
             "udp": [format!("127.0.0.1:{echo}")],
         }, "name": "probe.start" });
-        let app = WasmApp::load("probe", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("probe", wasm, None, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let start = |app: &WasmApp| app.request("tools/call", args.clone()).unwrap()["structuredContent"]["result"].clone();
         assert_eq!(start(&app)["ids"], json!([0, 0, 0]), "清单没写 lan_probe 不给");
         app.set_lan_probe();
@@ -1996,7 +2165,7 @@ mod tests {
                 let _ = udp.send_to(&b[..n], from).await;
             }
         });
-        let app = WasmApp::load("wifiprobe", wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("wifiprobe", wasm, None, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let call = |name: &str, args: Value| app.request("tools/call", json!({ "name": name, "arguments": args })).unwrap()["structuredContent"]["result"].clone();
         let speed = json!({ "to": format!("127.0.0.1:{echo}"), "mode": "echo" });
         assert_eq!(call("probe.wifi", json!({ "bands": ["5"] }))["id"], 0, "清单没写 lan_probe 不给");
@@ -2036,7 +2205,7 @@ mod tests {
             return;
         }
         const PORT: u16 = 47_211;
-        let app = WasmApp::load("echo", wasm, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("echo", wasm, None, false, false, false, false, false, false, PORT, "_qing-echo._tcp", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         let l = app.blueprint.listen.clone().unwrap();
         assert_eq!(l.bound(), None, "装上先不开：跑起来才开");
         assert_eq!(*l.mdns.lock().unwrap(), ("echo-test".to_string(), vec!["v=1".to_string()]), "app 起来时设的实例名和 TXT");
@@ -2086,7 +2255,7 @@ mod tests {
             eprintln!("没给 QING_CANVAS_WASM，跳过");
             return;
         };
-        let app = WasmApp::load("oraki", &wasm, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("oraki", &wasm, None, false, false, false, false, false, false, 0, "", Default::default(), 16, None, Default::default(), Bus::new()).unwrap();
         app.pause(false);
         app.tick();
         assert!(qcore::canvas::frame("oraki").is_none(), "没登记 canvas 交不上");
@@ -2126,7 +2295,7 @@ mod tests {
         std::fs::write(&path, bytes).unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         crate::mcu::connect(tx);
-        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), false, false, false, false, true, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new());
+        let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), None, false, false, false, false, true, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new());
         let app = load("one").unwrap();
         let e = load("two").err().expect("MCU 已经归 one 了");
         assert!(format!("{e:#}").contains("一台设备只给一个 app"), "{e:#}");
@@ -2156,9 +2325,9 @@ mod tests {
         let bus = Bus::new();
         let mut rx = bus.subscribe();
         let tap = json!({ "kind": "action", "key": "voice" });
-        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
+        let deaf = WasmApp::load("deaf", path.to_str().unwrap(), None, false, false, false, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(deaf.request("notifications/qing/event", tap.clone()).unwrap(), json!(0), "清单没要 mic");
-        let app = WasmApp::load("rec", path.to_str().unwrap(), false, false, true, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
+        let app = WasmApp::load("rec", path.to_str().unwrap(), None, false, false, true, false, false, false, 0, "", Default::default(), 1, None, Default::default(), bus.clone()).unwrap();
         assert_eq!(app.request("notifications/qing/event", json!({ "kind": "tick" })).unwrap(), json!(0), "tick 里不能录");
         assert_eq!(app.request("tools/call", json!({})).unwrap(), json!(0), "agent 调它的工具时不能录");
         assert_eq!(app.request("notifications/qing/event", tap.clone()).unwrap(), json!(1), "人点了按钮");
@@ -2188,7 +2357,7 @@ mod tests {
         let dir = std::env::temp_dir().join("qing-wasm-bench");
         let _ = std::fs::remove_dir_all(&dir);
         let t = std::time::Instant::now();
-        let app = WasmApp::load("list", path, false, false, false, false, false, false, 0, "", Default::default(), 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
+        let app = WasmApp::load("list", path, None, false, false, false, false, false, false, 0, "", Default::default(), 16, Some(dir.clone()), Default::default(), Bus::new()).unwrap();
         println!("装上：{:?}", t.elapsed());
         app.request("tools/call", json!({ "name": "list.add", "arguments": { "item": "牛奶" } })).unwrap();
         let n = 1000;

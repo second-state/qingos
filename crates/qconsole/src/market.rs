@@ -3,6 +3,7 @@
 //! 列表的格式和状态盘上的记录在 `qcore::market`。这里做要网、要运行时的事。
 //! 集市的地址出镜像时从 `QING_MARKET_URL` 来，写在 qing.toml 的 `[market] url`；没写就没有集市。
 
+use qcore::said::both;
 use anyhow::{bail, Context, Result};
 use qcore::apps::{AppDirs, Installed};
 use qcore::config::AppManifest;
@@ -55,15 +56,15 @@ impl Market {
     /// 拿一个路径（相对集市地址）的字节。
     async fn get(&self, path: &str, max: u64) -> Result<Vec<u8>> {
         if path.contains("..") || path.contains("://") || path.starts_with('/') {
-            bail!("列表里有奇怪的路径：{path}");
+            bail!("the list has a bad path: {path}");
         }
-        let resp = qnet::http_client()?.get(format!("{}/{path}", self.url)).send().await.with_context(|| format!("取 {path}"))?.error_for_status().with_context(|| path.to_string())?;
+        let resp = qnet::http_client()?.get(format!("{}/{path}", self.url)).send().await.with_context(|| format!("get {path}"))?.error_for_status().with_context(|| path.to_string())?;
         if resp.content_length().is_some_and(|n| n > max) {
-            bail!("{path} 太大");
+            bail!("{path} is too large");
         }
-        let bytes = resp.bytes().await.with_context(|| format!("取 {path}"))?;
+        let bytes = resp.bytes().await.with_context(|| format!("get {path}"))?;
         if bytes.len() as u64 > max {
-            bail!("{path} 太大");
+            bail!("{path} is too large");
         }
         Ok(bytes.to_vec())
     }
@@ -71,13 +72,13 @@ impl Market {
     /// 从集市拉一份全列表：验签名、比 seq、存下、照停用单停 app。
     pub async fn refresh(&self) -> Result<List> {
         let bytes = self.get("list.json", 8 << 20).await?;
-        let sig = String::from_utf8(self.get("list.json.sig", 4096).await?).context("签名不是文字")?;
+        let sig = String::from_utf8(self.get("list.json.sig", 4096).await?).context("the signature is not text")?;
         self.take(&bytes, &sig)
     }
 
     /// 收一份列表的字节（拉来的，以后也有蓝牙、线传来的，ADR 0040）。
     pub fn take(&self, bytes: &[u8], sig: &str) -> Result<List> {
-        crate::ota::verify(bytes, sig, &crate::ota::load_keys(&self.keys)).context("集市列表的签名不对，不收")?;
+        crate::ota::verify(bytes, sig, &crate::ota::load_keys(&self.keys)).context("the signature of the market list is wrong, refused")?;
         let l = self.disk.accept(bytes, sig)?;
         self.apply_stops(&l);
         Ok(l)
@@ -90,14 +91,14 @@ impl Market {
             let dir = self.dirs.user.join(&name);
             if l.stop(&name).is_some() {
                 if self.apps.stop(&name) {
-                    eprintln!("[market] 停用单上有 {name}：停了，存档留着");
+                    eprintln!("[market] {name} is on the stop list: stopped, its saves stay");
                 }
             } else if !running.contains(&name) && dir.join("app.toml").is_file() {
                 let apps = self.apps.clone();
                 tokio::spawn(async move {
                     match apps.start_dir(&dir).await {
-                        Ok(_) => eprintln!("[market] {name} 不在停用单上了：起来了"),
-                        Err(e) => eprintln!("[market] {name} 起不来：{e:#}"),
+                        Ok(_) => eprintln!("[market] {name} is not on the stop list any more: started"),
+                        Err(e) => eprintln!("[market] cannot start {name}: {e:#}"),
                     }
                 });
             }
@@ -107,7 +108,7 @@ impl Market {
     /// 一个 app 的封面（PNG 的字节）。拿过的存在状态盘上，换版本才再拿。
     pub async fn cover(&self, e: &Entry) -> Result<Vec<u8>> {
         if e.cover.is_empty() {
-            bail!("{} 没有封面", e.name);
+            bail!("{} has no cover", e.name);
         }
         let path = self.disk.dir.join("img").join(format!("{}-{}.png", e.name, e.version));
         if let Ok(b) = std::fs::read(&path) {
@@ -159,17 +160,17 @@ impl Market {
     /// 和 `install` 一样，`peer` 有的话包从附近的掌机拿（ADR 0043 第 6 条）。
     /// 列表、权限、sha256 都对着自己收下的列表查，和从集市下的一样。
     pub async fn install_from(&self, name: &str, via: &str, peer: Option<std::net::SocketAddr>, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
-        let list = self.disk.list().context("还没有集市的列表")?;
-        let e = list.app(name).with_context(|| format!("集市的列表里没有 {name}"))?.clone();
+        let list = self.disk.list().context("there is no market list yet")?;
+        let e = list.app(name).with_context(|| format!("the market list does not have {name}"))?.clone();
         if let Some(why) = self.blocked(&e) {
             bail!("{}", why.text(false));
         }
         if list.stop(name).is_some() {
-            bail!("{name} 在停用单上");
+            bail!("{name} is on the stop list");
         }
         step(Step::Download);
         if e.size > MAX_PACKAGE {
-            bail!("包太大：{} 字节", e.size);
+            bail!("the package is too large: {} bytes", e.size);
         }
         let bytes = match peer {
             Some(at) => crate::nearby::fetch(at, &format!("pkg/{name}"), MAX_PACKAGE).await?,
@@ -178,9 +179,9 @@ impl Market {
         step(Step::Check);
         let got = crate::ota::hex(&Sha256::digest(&bytes));
         if got != e.sha256.to_lowercase() {
-            bail!("包的 sha256 对不上列表：不装");
+            bail!("the sha256 of the package does not match the list: not installed");
         }
-        let staged = qcore::apps::stage_tgz_unbuilt(&self.dirs, &bytes)?;
+        let staged = qcore::apps::stage_tgz(&self.dirs, &bytes)?;
         let id = staged.id.clone();
         let r = self.check_and_build(&e, Path::new(&staged.path), step).await;
         if let Err(err) = r {
@@ -191,60 +192,68 @@ impl Market {
         // 旧的停掉再换。存档在数据目录里，不动。
         self.apps.stop(name);
         let it = qcore::apps::commit(&self.dirs, &id)?;
-        self.apps.start_dir(Path::new(&it.dir)).await.context("装进去了，起不来")?;
+        self.apps.start_dir(Path::new(&it.dir)).await.context("installed, but it does not start")?;
         // 集市的 app 一直不能给系统 agent 声明能力（ADR 0037 第 5 条）。服务端查过；这里再查一遍。
         let prefix = format!("{name}.");
         if self.registry.specs().iter().any(|s| s.name.starts_with(&prefix)) {
             self.apps.stop(name);
             let _ = qcore::apps::uninstall(&self.dirs, name);
             let _ = self.disk.set_record(name, None);
-            bail!("{name} 给系统 agent 声明了能力，集市的 app 不能这样：卸掉了");
+            bail!("{name} declares capabilities for the system agent. A market app cannot do this: removed");
         }
         self.disk.set_record(name, Some(Record { version: e.version.clone(), sha256: e.sha256.clone(), author: e.author.clone(), perms: e.permissions.clone() }))?;
         // 包留着，附近的掌机能从这台装（ADR 0043 第 5 条）。存不下不算装失败。
         let pkg = self.disk.pkg(name);
         if let Err(err) = std::fs::create_dir_all(pkg.parent().unwrap()).and_then(|_| qcore::write_atomic(&pkg, &bytes, None)) {
-            eprintln!("[market] {name} 的包没留下：{err}");
+            eprintln!("[market] cannot keep the package of {name}: {err}");
         }
-        eprintln!("[market] 装了 {name} {}，作者 {}，sha256 {}，走的{via}", e.version, e.author, qcore::market::short(&e.sha256));
+        eprintln!("[market] installed {name} {}, author {}, sha256 {}, through {via}", e.version, e.author, qcore::market::short(&e.sha256));
         Ok(it)
     }
 
     /// 包里的清单和列表对一遍，再从 .wasm 编本机码（ADR 0039）。
     async fn check_and_build(&self, e: &Entry, dir: &Path, step: &(dyn Fn(Step) + Send + Sync)) -> Result<()> {
-        let m = AppManifest::load(dir).context("包里的清单读不了")?;
+        let m = AppManifest::load(dir).context("cannot read the manifest in the package")?;
         check_manifest(&m, e)?;
         step(Step::Prepare);
-        let cwasm = dir.join(&m.app.command);
-        // 包里的 .cwasm 是别人编的本机码，不用（ADR 0039）。
-        let _ = std::fs::remove_file(&cwasm);
-        tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")??;
+        // 包里的本机码暂存时就删了（ADR 0039、0034 第 9 条）。编到设备放本机码的地方，装上以后起的时候只认那里。
+        let spec = qcore::apps::installed_process(&m, dir)?;
+        let src = spec.wasm_source().context("the package has no .wasm")?;
+        let cwasm = std::path::PathBuf::from(&spec.command);
+        tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("the compile thread died")??;
         Ok(())
     }
+}
+
+/// 集市一直不收的东西（ADR 0037 第 5 条）。不在开发者模式时从电脑装的 app 也照它（ADR 0080 第 9 条）。
+pub(crate) fn refused(m: &AppManifest) -> Result<()> {
+    let a = &m.app;
+    if a.mcu {
+        bail!(both(format!("{} needs the MCU: the market refuses it", a.name), format!("{} 要 MCU：集市不收", a.name)));
+    }
+    if a.body {
+        bail!(both(format!("{} needs the body: the market refuses it", a.name), format!("{} 要身体：集市不收", a.name)));
+    }
+    if !m.agents.is_empty() {
+        bail!(both(format!("{} has a persona: the market refuses it", a.name), format!("{} 带人格：集市不收", a.name)));
+    }
+    Ok(())
 }
 
 /// 包里的清单和列表里的那一项对得上，也没有集市一直不收的东西（ADR 0037 第 5 条）。
 fn check_manifest(m: &AppManifest, e: &Entry) -> Result<()> {
     let a = &m.app;
     if a.name != e.name || a.version != e.version {
-        bail!("包里的是 {} {}，列表里是 {} {}", a.name, a.version, e.name, e.version);
+        bail!("the package is {} {}, the list says {} {}", a.name, a.version, e.name, e.version);
     }
-    if a.mcu {
-        bail!("{} 要 MCU：集市不收", a.name);
-    }
-    if a.body {
-        bail!("{} 要身体：集市不收", a.name);
-    }
-    if !m.agents.is_empty() {
-        bail!("{} 带人格：集市不收", a.name);
-    }
+    refused(m)?;
     // 清单里还没有 hosts（ADR 0041 第 7 步做）：先不比它。
     let want = Perms { hosts: Vec::new(), ..e.permissions.clone() };
     if Perms::of(m) != want {
-        bail!("{} 包里要的权限和列表里写的不一样：不装", a.name);
+        bail!("the permissions in the package of {} differ from the list: not installed", a.name);
     }
     if !a.command.starts_with("bin/") || !a.command.ends_with(".cwasm") || a.command.contains("..") {
-        bail!("{} 的 command 要是 bin/<名字>.cwasm", a.name);
+        bail!("the command of {} must be bin/<name>.cwasm", a.name);
     }
     Ok(())
 }
@@ -275,8 +284,8 @@ mod tests {
     fn mcu_persona_and_hidden_permissions_are_refused() {
         assert!(check_manifest(&manifest("mcu = true\n"), &entry()).unwrap_err().to_string().contains("MCU"));
         let persona = manifest("[[agent]]\nname = \"x\"\n");
-        assert!(check_manifest(&persona, &entry()).unwrap_err().to_string().contains("人格"));
-        assert!(check_manifest(&manifest("listen = 9000\n"), &entry()).unwrap_err().to_string().contains("权限"), "列表里没写的权限");
+        assert!(check_manifest(&persona, &entry()).unwrap_err().to_string().contains("persona"));
+        assert!(check_manifest(&manifest("listen = 9000\n"), &entry()).unwrap_err().to_string().contains("permissions"), "列表里没写的权限");
         let mut e = entry();
         e.permissions.listen = 9000;
         check_manifest(&manifest("listen = 9000\n"), &e).unwrap();

@@ -3,7 +3,7 @@
 //! 手机或电脑连上同一个局域网，打开 `http://<设备地址>/`：看状态、对它说话、看日志、管权限、
 //! 选模型填 key。没有框架，HTTP/1.1 自己解析，页面是编进程序里的一个 HTML 文件。
 //!
-//! 安全：只在局域网；第一次打开要输配对口令（开机随机四位数，印在串口上）；key 写进设备上的文件，
+//! 安全：只在局域网；第一次打开要输配对口令（开机随机六位数，屏上和串口上看，不进日志，ADR 0080）；key 写进设备上的文件，
 //! 不回显；网页上的三个键算不算确认由 `[console] keys` 决定——板子上 MCU 接好之后关掉它。
 
 mod http;
@@ -68,7 +68,9 @@ pub struct Deps {
     /// 手动加一台附近的掌机（地址:端口）。QEMU 不过组播，找不到别的掌机。也只在开发者模式下给（/api/nearby，ADR 0043）。
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
-    pub ask_install: Option<Arc<dyn Fn(&qcore::apps::Installed) -> Option<bool> + Send + Sync>>,
+    pub ask_install: Option<AskInstall>,
+    /// 开发者口令对了，在屏上问人开不开开发者模式（docs/adr/0084 第 3 条）。人按了屏上的「开启」才开、重启。没屏的设备没有。
+    pub ask_dev: Option<Arc<dyn Fn() + Send + Sync>>,
     /// 调试工具的说明书（`qdb::register` 回的）。开发者模式关着时是空的，MCP 的入口也不开（ADR 0055）。
     pub qdb_tools: Vec<ToolSpec>,
 }
@@ -81,8 +83,25 @@ impl Deps {
 }
 
 pub struct Console {
-    pub addr: String,
     pub code: String,
+    inner: Arc<Inner>,
+    /// 开控制台时在这里接客：屏上的开关是在画屏的线程里按的，不在 tokio 里。
+    rt: tokio::runtime::Handle,
+    run: Mutex<Option<Running>>,
+}
+
+/// 开着的控制台：监听的地址、接客的任务。
+struct Running {
+    addr: String,
+    accept: tokio::task::JoinHandle<()>,
+    /// 丢掉它，正连着的请求（包括一直开着的事件流）都断（ADR 0080 第 1 条：关了立刻停）。
+    _stop: tokio::sync::watch::Sender<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.accept.abort();
+    }
 }
 
 /// 最近发生的事，页面打开时先补上。
@@ -97,10 +116,11 @@ struct Inner {
     code: Mutex<String>,
     started: Instant,
     live: Mutex<Live>,
-    lock: Mutex<Lockout>,
+    lock: Mutex<Lockouts>,
 }
 
-/// 命令词猜错的账：一分钟里错五次就锁一分钟。四位数不限速一万次就穷举完了。
+/// 口令猜错的账，按来源的地址记：一分钟里错五次，这个地址锁一分钟（ADR 0080 第 3 条）。
+/// 不锁整台设备：有人在网里乱猜，人从自己的地址照样能进。
 #[derive(Default)]
 struct Lockout {
     fails: u32,
@@ -109,6 +129,8 @@ struct Lockout {
 
 const LOCK_AFTER: u32 = 5;
 const LOCK_WINDOW: Duration = Duration::from_secs(60);
+/// 最多记这么多个地址：不让换着地址猜的人把账撑大。记满了，挤掉最早记下、没锁着的那条；都锁着才不让新地址试。
+const LOCK_ADDRS: usize = 256;
 
 impl Lockout {
     fn locked(&mut self, now: Instant) -> bool {
@@ -128,32 +150,68 @@ impl Lockout {
         self.first.get_or_insert(now);
         self.fails += 1;
     }
-    fn ok(&mut self) {
-        *self = Lockout::default();
+    fn expired(&self, now: Instant) -> bool {
+        self.first.is_none_or(|t| now.duration_since(t) >= LOCK_WINDOW)
+    }
+}
+
+/// 每个来源一本账。IPv6 按前 64 位记：一台机器在一个网里能随手换很多个地址，前 64 位换不了。
+#[derive(Default)]
+struct Lockouts {
+    by: std::collections::HashMap<std::net::IpAddr, Lockout>,
+}
+
+impl Lockouts {
+    fn key(ip: std::net::IpAddr) -> std::net::IpAddr {
+        match ip {
+            std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+                Some(v4) => v4.into(),
+                None => std::net::Ipv6Addr::from(u128::from(v6) & !((1u128 << 64) - 1)).into(),
+            },
+            v4 => v4,
+        }
+    }
+    fn locked(&mut self, ip: std::net::IpAddr, now: Instant) -> bool {
+        let k = Self::key(ip);
+        if let Some(l) = self.by.get_mut(&k) {
+            return l.locked(now);
+        }
+        // 没记过的地址：账满了先清掉过期的；还满，挤掉最早记下、没锁着的那条；都锁着才当锁着。
+        // 不挤的话，有人用 256 个地址各错一次，设备的人从自己的地址来也进不去。
+        if self.by.len() >= LOCK_ADDRS {
+            self.by.retain(|_, l| !l.expired(now));
+        }
+        if self.by.len() >= LOCK_ADDRS {
+            let oldest = self.by.iter_mut().filter_map(|(k, l)| (!l.locked(now)).then_some((*k, l.first))).min_by_key(|(_, first)| *first);
+            match oldest {
+                Some((k, _)) => {
+                    self.by.remove(&k);
+                }
+                None => return true,
+            }
+        }
+        false
+    }
+    fn fail(&mut self, ip: std::net::IpAddr, now: Instant) {
+        if self.locked(ip, now) {
+            return;
+        }
+        self.by.entry(Self::key(ip)).or_default().fail(now);
+    }
+    fn ok(&mut self, ip: std::net::IpAddr) {
+        self.by.remove(&Self::key(ip));
     }
 }
 
 impl Console {
+    /// 起控制台。开不开照屏上存的开关，没存过照 `[console] default_on`（ADR 0080 第 1 条）。关着时不监听端口。
     pub async fn start(deps: Deps) -> Result<Arc<Console>> {
-        let listener = match TcpListener::bind(&deps.cfg.console.listen).await {
-            Ok(l) => l,
-            // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                let host = deps.cfg.console.listen.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
-                let l = TcpListener::bind(format!("{host}:0"))
-                    .await
-                    .with_context(|| format!("控制台监听不了 {}，换空端口也不行", deps.cfg.console.listen))?;
-                eprintln!("[console] {} 被占着，改用 {}", deps.cfg.console.listen, l.local_addr()?);
-                l
-            }
-            Err(e) => return Err(e).with_context(|| format!("控制台监听不了 {}", deps.cfg.console.listen)),
-        };
-        let addr = listener.local_addr()?.to_string();
         let code = if deps.cfg.console.code.trim().is_empty() {
-            random_code()
+            random_code()?
         } else {
             deps.cfg.console.code.trim().to_string()
         };
+        let on = deps.store.switch(qcore::config::SETTING_CONSOLE, deps.cfg.console.default_on);
         let inner = Arc::new(Inner {
             deps,
             code: Mutex::new(code.clone()),
@@ -162,7 +220,7 @@ impl Console {
                 ring: RingState::Idle,
                 recent: VecDeque::new(),
             }),
-            lock: Mutex::new(Lockout::default()),
+            lock: Mutex::new(Lockouts::default()),
         });
 
         // 跟着总线记最近的事。
@@ -191,23 +249,80 @@ impl Console {
             });
         }
 
-        // 接客。
-        {
-            let inner = inner.clone();
-            tokio::spawn(async move {
-                loop {
-                    let Ok((sock, _)) = listener.accept().await else {
-                        continue;
-                    };
-                    let inner = inner.clone();
-                    tokio::spawn(async move {
-                        let _ = serve(inner, sock).await;
-                    });
-                }
-            });
+        let c = Console { code, inner, rt: tokio::runtime::Handle::current(), run: Mutex::new(None) };
+        if on {
+            c.listen()?;
         }
+        Ok(Arc::new(c))
+    }
 
-        Ok(Arc::new(Console { addr, code }))
+    /// 现在监听的地址（`0.0.0.0:80`）。关着是 None。
+    pub fn addr(&self) -> Option<String> {
+        self.run.lock().unwrap().as_ref().map(|r| r.addr.clone())
+    }
+
+    /// 配置里写的监听地址：关着时给人看的地址照它写。
+    pub fn listen_addr(&self) -> &str {
+        &self.inner.deps.cfg.console.listen
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.run.lock().unwrap().is_some()
+    }
+
+    /// 开或关，存进设置，重启后照它（ADR 0080 第 1 条）。关：马上不监听，正连着的请求也断。
+    pub fn set_on(&self, on: bool) -> Result<()> {
+        if on {
+            self.listen()?;
+        } else {
+            self.run.lock().unwrap().take();
+            eprintln!("[console] off, not listening any more");
+        }
+        self.inner.deps.store.set_switch(qcore::config::SETTING_CONSOLE, on)
+    }
+
+    /// 开始监听。已经开着就不动。
+    fn listen(&self) -> Result<()> {
+        let mut run = self.run.lock().unwrap();
+        if run.is_some() {
+            return Ok(());
+        }
+        let want = &self.inner.deps.cfg.console.listen;
+        let std = match std::net::TcpListener::bind(want) {
+            Ok(l) => l,
+            // 端口被占（多半是上一个 qing 还没退）：换一个空的端口，地址照样打在终端和屏上，不是只打一行就没控制台。
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                let host = want.rsplit_once(':').map(|(h, _)| h).unwrap_or("0.0.0.0");
+                let l = std::net::TcpListener::bind(format!("{host}:0")).with_context(|| format!("the console cannot listen on {want}, and not on a free port"))?;
+                eprintln!("[console] {want} is in use, using {}", l.local_addr()?);
+                l
+            }
+            Err(e) => return Err(e).with_context(|| format!("the console cannot listen on {want}")),
+        };
+        std.set_nonblocking(true)?;
+        let addr = std.local_addr()?.to_string();
+        let _rt = self.rt.enter();
+        let listener = TcpListener::from_std(std)?;
+        let (stop, stopped) = tokio::sync::watch::channel(());
+        let inner = self.inner.clone();
+        let accept = self.rt.spawn(async move {
+            loop {
+                let Ok((sock, _)) = listener.accept().await else {
+                    continue;
+                };
+                let inner = inner.clone();
+                let mut stopped = stopped.clone();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        _ = serve(inner, sock) => {}
+                        _ = stopped.changed() => {}
+                    }
+                });
+            }
+        });
+        eprintln!("[console] listening on {addr}");
+        *run = Some(Running { addr, accept, _stop: stop });
+        Ok(())
     }
 }
 
@@ -267,34 +382,48 @@ fn chrono_now() -> String {
 pub const SETTING_CODE: &str = "console.code";
 
 /// 人自己设的口令行不行：4 到 8 位数字（大脑念口令只念数字）。
+/// 开发者口令对不对（docs/adr/0084 第 3 条）。`hash` 是产品配置里的 `sha256:<十六进制>`。
+/// 回 None：没配口令，或者配的写法不对。口令是长的随机串，所以不加盐、不用慢哈希。
+fn dev_unlock_ok(hash: &str, password: &str) -> Option<bool> {
+    use sha2::{Digest, Sha256};
+    let want = hash.trim().strip_prefix("sha256:")?.to_ascii_lowercase();
+    if want.len() != 64 || !want.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let got = ota::hex(&Sha256::digest(password.as_bytes()));
+    // 逐字节比完，不早退。
+    Some(!password.is_empty() && got.bytes().zip(want.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0)
+}
+
 fn check_code(code: &str) -> Result<(), &'static str> {
     if (4..=8).contains(&code.len()) && code.bytes().all(|b| b.is_ascii_digit()) {
         Ok(())
     } else {
-        Err("控制台口令要 4 到 8 位数字")
+        Err("the console password must be 4 to 8 digits")
     }
 }
 
-/// 四位配对口令。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
-pub fn random_code() -> String {
-    // 四位数，别是 0000。取自 /dev/urandom，没有就拿时间凑。
-    // 只读两个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
+/// 六位配对口令（ADR 0080 第 2 条）。设备进程开机时配置里没写就拿这个生成一个，塞回配置，大脑也能念出来。
+pub fn random_code() -> Result<String> {
+    // 六位数，第一位不是 0。取自 /dev/urandom。读不到就报错，不拿时间凑：时间凑的能猜（ADR 0080 第 2 条）。
+    // 只读四个字节：/dev/urandom 没有尽头，std::fs::read 会一直读到内存吃光。
     use std::io::Read;
-    let mut b = [0u8; 2];
-    let n = match std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)) {
-        Ok(()) => u16::from_le_bytes(b) as u32,
-        Err(_) => std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos())
-            .unwrap_or(1234),
-    };
-    format!("{:04}", 1000 + n % 9000)
+    let mut b = [0u8; 4];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).context("cannot read /dev/urandom, cannot make a random password")?;
+    Ok(format!("{:06}", 100_000 + u32::from_le_bytes(b) % 900_000))
+}
+
+/// 比口令：花的时间和哪一位不对无关（ADR 0080 第 3 条）。长度不一样直接不对：长度不是秘密。
+fn same_code(given: &str, code: &str) -> bool {
+    given.len() == code.len() && given.bytes().zip(code.bytes()).fold(0u8, |d, (a, b)| d | (a ^ b)) == 0
 }
 
 // ---- 路由 ----
 
 async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()> {
-    let req = match http::read_request(&mut sock, |head| authorized(&inner, head)).await? {
+    // 口令猜错按来源的地址记（ADR 0080 第 3 条）。拿不到地址的连接不接。
+    let ip = sock.peer_addr()?.ip();
+    let req = match http::read_request(&mut sock, |head| authorized(&inner, head, ip)).await? {
         Some(r) => r,
         None => return Ok(()),
     };
@@ -312,15 +441,15 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
     if req.method == "POST" && path == "/api/login" {
         let body: Value = req.json().unwrap_or(Value::Null);
         let code = body["code"].as_str().unwrap_or("").trim();
-        if inner.lock.lock().unwrap().locked(Instant::now()) {
+        if inner.lock.lock().unwrap().locked(ip, Instant::now()) {
             return Response::json(json!({"ok":false,"error":"错太多次了，一分钟后再试"}))
                 .status(429)
                 .write(&mut sock)
                 .await;
         }
-        let right = code == *inner.code.lock().unwrap();
+        let right = same_code(code, &inner.code.lock().unwrap());
         return if right {
-            inner.lock.lock().unwrap().ok();
+            inner.lock.lock().unwrap().ok(ip);
             Response::json(json!({"ok":true}))
                 .header(
                     "Set-Cookie",
@@ -329,14 +458,14 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .write(&mut sock)
                 .await
         } else {
-            inner.lock.lock().unwrap().fail(Instant::now());
+            inner.lock.lock().unwrap().fail(ip, Instant::now());
             Response::json(json!({"ok":false,"error":"口令不对"}))
                 .status(401)
                 .write(&mut sock)
                 .await
         };
     }
-    if !authorized(&inner, &req) {
+    if !authorized(&inner, &req, ip) {
         return Response::json(json!({"error":"要先配对"}))
             .status(401)
             .write(&mut sock)
@@ -392,18 +521,18 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 let Some(path) = debug::day_log(&day) else {
                     return Response::text("day 要是 YYYY-MM-DD").status(400).write(&mut sock).await;
                 };
-                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有 {day} 的日志：{e}）"));
+                let text = std::fs::read(&path).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("(no log for {day}: {e})"));
                 return Response::text(&debug::tail(&text, n)).write(&mut sock).await;
             }
             if req.query("prev").as_deref() == Some("1") {
-                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("（没有上次的日志：{e}）"));
+                let prev = std::fs::read(debug::PREV_BOOT_LOG).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_else(|e| format!("(no log from the previous start: {e})"));
                 return Response::text(&debug::tail(&prev, n)).write(&mut sock).await;
             }
             // 按字节读：日志里有半个字（截断、串口乱码）也照样看，不能整段读不出来。
             let runtime = debug::tail(&String::from_utf8_lossy(&std::fs::read("/run/qing.log").unwrap_or_default()), n);
             let kernel = debug::tail(&debug::dmesg(), n);
             if req.query("format").as_deref() == Some("text") {
-                return Response::text(&format!("== 运行时 ==\n{runtime}\n\n== 内核 ==\n{kernel}\n")).write(&mut sock).await;
+                return Response::text(&format!("== runtime ==\n{runtime}\n\n== kernel ==\n{kernel}\n")).write(&mut sock).await;
             }
             Response::json(json!({ "runtime": runtime, "kernel": kernel })).write(&mut sock).await
         }
@@ -431,7 +560,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             match tokio::task::spawn_blocking(move || qcore::camera::snapshot(w, h)).await {
                 Ok(Ok(jpeg)) if qcore::camera::looks_like_jpeg(&jpeg) => Response::bytes(jpeg, "image/jpeg").write(&mut sock).await,
                 Ok(Ok(bad)) => Response::json(json!({"ok":false,"error":format!("拿到 {} 字节，不是完整的 JPEG", bad.len())})).status(502).write(&mut sock).await,
-                Ok(Err(e)) => Response::json(json!({"ok":false,"error":format!("{e:#}")})).status(404).write(&mut sock).await,
+                Ok(Err(e)) => Response::json(json!({"ok":false,"error":why(&inner.deps, &e)})).status(404).write(&mut sock).await,
                 Err(e) => Response::json(json!({"ok":false,"error":e.to_string()})).status(500).write(&mut sock).await,
             }
         }
@@ -461,7 +590,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(match r {
                 Ok(pid) => json!({"ok": true, "running": pid.is_some()}),
-                Err(e) => json!({"ok": false, "error": format!("{e:#}")}),
+                Err(e) => json!({"ok": false, "error": why(&inner.deps, &e)}),
             })
             .write(&mut sock)
             .await
@@ -534,6 +663,30 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
+        ("POST", "/api/wifi/power_save") => {
+            // 开发者临时开、关 Wi‑Fi 省电：{"on":true}。量耗电、看开着掉不掉包（12-14 RG34XXSP）。重连、重启以后回到关。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            #[cfg(target_os = "linux")]
+            let (card, set) = (qnet::wifi::first_wireless(), qnet::wifi::power_save as fn(&str, bool) -> Result<()>);
+            // 开发机上没有 nl80211。
+            #[cfg(not(target_os = "linux"))]
+            let (card, set) = (None::<String>, (|_, _| Ok(())) as fn(&str, bool) -> Result<()>);
+            let r = match (card, body["on"].as_bool()) {
+                (Some(ifname), Some(on)) => match set(&ifname, on) {
+                    Ok(()) => {
+                        eprintln!("[console] Wi‑Fi 省电{}", if on { "开了" } else { "关了" });
+                        json!({"ok":true,"on":on})
+                    }
+                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                },
+                (None, _) => json!({"ok":false,"error":"没有无线网卡"}),
+                (_, None) => json!({"ok":false,"error":"要写 on：true 或 false"}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
         ("POST", "/api/nearby") => {
             // 开发者手动加一台附近的掌机：{"addr":"10.0.2.2:7351"}。QEMU 的用户网络不过组播，验收脚本用（ADR 0043）。
             if !qcore::dev_mode() {
@@ -560,18 +713,13 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             Response::json(json!({"ok": ok})).write(&mut sock).await
         }
         ("GET", "/api/apps/push") => {
-            // 开发机配对时问一下（ADR 0034）：口令对、开发者模式开着才回 200。
-            if !qcore::dev_mode() {
-                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
+            // 开发机配对时问一下（ADR 0034）：口令对就回 200。不要开发者模式（ADR 0080 第 9 条）。
             let apps: Vec<String> = inner.deps.apps.running().iter().filter(|p| p.full().is_some()).map(|p| p.name.clone()).collect();
             Response::json(json!({"device": inner.deps.cfg.device.name, "apps": apps})).write(&mut sock).await
         }
         ("POST", "/api/apps/push") => {
-            // 开发机推来一个整屏 app 的包（ADR 0034）：同名的换掉再打开；新的先在屏上问人。
-            if !qcore::dev_mode() {
-                return Response::json(json!({"error":"要开发者模式"})).status(404).write(&mut sock).await;
-            }
+            // 开发机推来一个整屏 app 的包（ADR 0034）：同名的换掉再打开。不要开发者模式；
+            // 不在开发者模式时每次都在屏上问，开发者模式下新的、多要权限的才问（ADR 0080 第 9 条）。
             let d = &inner.deps;
             let push = qdb::PushDeps { apps: d.apps.clone(), ask_install: d.ask_install.clone(), full: d.full.clone() };
             let (status, body) = push_app(&push, &req.body).await;
@@ -696,52 +844,35 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
         }
         ("POST", "/api/apps/stage") => {
             // 装一个 app，第一步：从网址拿包，解开、校验，给人看清单。人点头了再 /api/apps/install。
+            // 和推送一样，不要开发者模式，装的时候在屏上问（ADR 0080 第 9 条）。
             let body: Value = req.json().unwrap_or(Value::Null);
             let url = body["url"].as_str().map(str::trim).unwrap_or("");
             if url.is_empty() {
                 return Response::json(json!({"ok":false,"error":"要 url"})).status(400).write(&mut sock).await;
             }
+            let dirs = qcore::apps::AppDirs::default();
             let r = async {
                 let bytes = qnet::http_client()?.get(url).send().await?.error_for_status()?.bytes().await?;
-                qcore::apps::stage_tgz(&qcore::apps::AppDirs::default(), &bytes)
+                let s = qcore::apps::stage_tgz(&dirs, &bytes)?;
+                // 不在开发者模式：集市不收的这里也不收，暂存时就说。
+                if let Err(e) = outside_dev(qcore::dev_mode(), std::path::Path::new(&s.path)) {
+                    qcore::apps::discard(&dirs, &s.id);
+                    return Err(e);
+                }
+                Ok(s)
             }
             .await;
             // 家现在是不是通用家：装带版面的 app 时，「家用它的版面」默认勾不勾（ADR 0008 补记）。
             let home_generic = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &qcore::apps::AppDirs::default()).is_none();
             let r = match r {
                 Ok(s) => json!({"ok":true,"stage":s.id,"app":s.app,"home_generic":home_generic}),
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/install") => {
             let body: Value = req.json().unwrap_or(Value::Null);
-            let stage = body["stage"].as_str().unwrap_or("");
-            let dirs = qcore::apps::AppDirs::default();
-            let r = if body["cancel"].as_bool().unwrap_or(false) {
-                qcore::apps::discard(&dirs, stage);
-                json!({"ok":true})
-            } else {
-                // 装之前在用的家：不用它的版面时把这个定住。
-                let before = qcore::layout::Layout::current(Some(&inner.deps.store), inner.deps.cfg.screen.layout.as_ref(), &dirs);
-                match qcore::apps::commit(&dirs, stage) {
-                    // 装完立刻起：能力和人格当场登记，不用重启。
-                    Ok(a) => match inner.deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
-                        Ok(_) => {
-                            if let Some(first) = a.layouts.first() {
-                                let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
-                                if let Err(e) = qcore::layout::Layout::after_install(&inner.deps.store, &a.name, first, use_it, before.as_ref()) {
-                                    eprintln!("[console] 存版面：{e:#}");
-                                }
-                            }
-                            inner.deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
-                            json!({"ok":true,"app":a})
-                        }
-                        Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{e:#}")}),
-                    },
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
-                }
-            };
+            let r = install_staged(&inner.deps, &qcore::apps::AppDirs::default(), &qcore::market::Disk::default(), qcore::dev_mode(), &body).await;
             Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/apps/file") => {
@@ -750,11 +881,11 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let (app, name) = (req.query("app").unwrap_or_default(), req.query("name").map(|n| percent_decode(&n)).unwrap_or_default());
             let r = match receive_file(&req, &mut sock, &app, &name).await {
                 Ok((key, size)) => {
-                    eprintln!("[console] 给 {app} 传了 {name}（{size} 字节）");
+                    eprintln!("[console] sent {name} to {app} ({size} bytes)");
                     inner.deps.bus.emit(Event::File { app, key: key.clone(), size });
                     json!({"ok":true,"bytes":size,"key":key})
                 }
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -767,7 +898,45 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     inner.deps.apps.stop(name);
                     json!({"ok":true})
                 }
-                Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/dev/unlock") => {
+            // 开发者口令（docs/adr/0084 第 3 条）：口令对了只在屏上问，人在设备上按「开启」才开。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let pw = body["password"].as_str().unwrap_or("");
+            let r = if qcore::dev_mode() {
+                json!({"ok":false,"error":"开发者模式已经开着"})
+            } else {
+                match (&inner.deps.ask_dev, dev_unlock_ok(&inner.deps.cfg.dev.unlock, pw)) {
+                    (None, _) | (_, None) => json!({"ok":false,"error":"这台设备不能用口令开开发者模式"}),
+                    (_, Some(false)) => {
+                        eprintln!("[console] wrong developer password");
+                        json!({"ok":false,"error":"口令不对"})
+                    }
+                    (Some(ask), Some(true)) => {
+                        eprintln!("[console] correct developer password, asking on the screen");
+                        ask();
+                        json!({"ok":true})
+                    }
+                }
+            };
+            Response::json(r).write(&mut sock).await
+        }
+        ("POST", "/api/dev/lock") => {
+            // 关开发者模式（docs/adr/0084 第 2 条）：产品把屏上的那一行拿掉了，在这里关。删开关、重启，不问：关是往安全的方向走。
+            let r = if !qcore::dev_mode() {
+                json!({"ok":false,"error":"开发者模式没开着"})
+            } else {
+                match std::fs::remove_file(qcore::DEV_FLAG) {
+                    Err(e) if e.kind() != std::io::ErrorKind::NotFound => json!({"ok":false,"error":format!("删不了 {}：{e}", qcore::DEV_FLAG)}),
+                    _ => {
+                        eprintln!("[console] developer mode turned off in the console, restarting");
+                        inner.deps.bus.emit(Event::Reboot);
+                        json!({"ok":true})
+                    }
+                }
             };
             Response::json(r).write(&mut sock).await
         }
@@ -782,7 +951,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             } else {
                 match inner.deps.store.set_setting(qcore::config::SETTING_UPDATE_CHANNEL, ch) {
                     Ok(()) => json!({"ok":true,"channel":ch}),
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                    Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
                 }
             };
             Response::json(r).write(&mut sock).await
@@ -798,7 +967,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let lang = ui_lang(&inner);
             let install = req.method == "POST";
             let r = match release::fetch(&base, &me).await {
-                Err(e) => json!({"ok":false,"error":format!("查不了更新：{e:#}"),"version":me.version,"channel":me.channel}),
+                Err(e) => json!({"ok":false,"error":format!("查不了更新：{}", why(&inner.deps, &e)),"version":me.version,"channel":me.channel}),
                 Ok(m) => {
                     let newer = release::newer(&m.version, &me.version);
                     let mut r = json!({
@@ -812,7 +981,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                                 r["message"] = json!(msg);
                             }
                             Err(e) => {
-                                let msg = format!("升级没成：{e:#}");
+                                let msg = format!("升级没成：{}", why(&inner.deps, &e));
                                 inner.deps.bus.emit(Event::Notice { source: "升级".into(), text: msg.clone() });
                                 r = json!({"ok":false,"error":msg});
                             }
@@ -838,7 +1007,9 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     .await;
             }
             // 升级不念：进度和结果都在屏上的升级页，控制台也回了。念出来没用（2026-10-27 dragon）。
-            let r = match ota::upgrade(&url, &inner.deps.bus).await {
+            // 只装比这台新的；镜像没写版本的不装（ADR 0080 第 5 条）。开发者模式下开发的人要退回旧版，什么版本都装。
+            let mine = own_version(&inner.deps.cfg);
+            let r = match ota::upgrade(&url, &inner.deps.bus, mine, qcore::dev_mode()).await {
                 Ok(m) => {
                     // 屏上的升级页靠它换成「写好了」：以前只念不发，屏一直停在「正在升级 · 别断电」（2026-10-26 板子上）。
                     inner.deps.bus.emit(Event::Notice {
@@ -848,7 +1019,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                     json!({"ok":true,"message":m,"slot":ota::current_slot()})
                 }
                 Err(e) => {
-                    let m = format!("升级没成：{e:#}");
+                    let m = format!("升级没成：{}", why(&inner.deps, &e));
                     inner.deps.bus.emit(Event::Notice {
                         source: "升级".into(),
                         text: m.clone(),
@@ -908,7 +1079,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 _ if inner.deps.cfg.screen.enabled => json!({"ok":false,"error":"这台有屏，在屏上的设置里换语言"}),
                 Some(l @ ("zh" | "en")) => match inner.deps.store.set_setting(qcore::config::SETTING_LANGUAGE, l) {
                     Ok(()) => json!({"ok":true,"lang":l,"restart":true}),
-                    Err(e) => json!({"ok":false,"error":format!("{e:#}")}),
+                    Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
                 },
                 _ => json!({"ok":false,"error":"lang 要是 zh 或 en"}),
             };
@@ -927,7 +1098,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             } else {
                 match qcore::place::search(&inner.deps.cfg.device.geocode_url, &q).await {
                     Ok(found) => json!({ "ok": true, "found": found.iter().map(|p| json!({ "label": p.label(), "place": p })).collect::<Vec<_>>() }),
-                    Err(e) => json!({ "ok": false, "error": format!("{e:#}") }),
+                    Err(e) => json!({ "ok": false, "error": why(&inner.deps, &e) }),
                 }
             };
             Response::json(r).write(&mut sock).await
@@ -939,10 +1110,10 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 .and_then(|v| serde_json::from_value::<qcore::Place>(v).ok())
                 .filter(|p| !p.name.trim().is_empty() && (-90.0..=90.0).contains(&p.lat) && (-180.0..=180.0).contains(&p.lon))
                 .ok_or_else(|| anyhow::anyhow!("要地名和经纬度"))
-                .and_then(|p| qcore::place::save(&inner.deps.store, &p, &format!("console:{}", inner.deps.cfg.user.name), "控制台").map(|_| p));
+                .and_then(|p| qcore::place::save(&inner.deps.store, &p, &format!("console:{}", inner.deps.cfg.user.name), "in the console").map(|_| p));
             Response::json(match r {
                 Ok(p) => json!({ "ok": true, "label": p.label() }),
-                Err(e) => json!({ "ok": false, "error": e.to_string() }),
+                Err(e) => json!({ "ok": false, "error": why(&inner.deps, &e) }),
             })
             .write(&mut sock)
             .await
@@ -973,7 +1144,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let body: Value = req.json().unwrap_or(Value::Null);
             let r = match apply_model(&inner, &body) {
                 Ok(name) => json!({"ok":true,"model":name}),
-                Err(e) => json!({"ok":false,"error":e.to_string()}),
+                Err(e) => json!({"ok":false,"error":why(&inner.deps, &e)}),
             };
             Response::json(r).write(&mut sock).await
         }
@@ -1014,6 +1185,93 @@ pub(crate) async fn call_tool(deps: &Deps, name: String, args: Value, agent: Opt
         .unwrap_or_else(|_| json!({"ok":false,"error":"等了三分钟没做完"}))
 }
 
+/// 控制台装 app 的第二步：暂存的包装上、起来。`body`：`stage`，`cancel` 是不装了，`use_layout` 是家用它的版面。
+/// 先在屏上问人，和推送一样（ADR 0080 第 9 条）：`dev` 是开发者模式，只问新 app、多要权限的新版；不是就每次都问，
+/// 集市不收的也不收。
+async fn install_staged(deps: &Deps, dirs: &qcore::apps::AppDirs, market: &qcore::market::Disk, dev: bool, body: &Value) -> Value {
+    let stage = body["stage"].as_str().unwrap_or("");
+    if body["cancel"].as_bool().unwrap_or(false) {
+        qcore::apps::discard(dirs, stage);
+        json!({"ok":true})
+    } else {
+        let app = match qcore::apps::staged(dirs, stage) {
+            Ok(a) => a,
+            Err(e) => return json!({"ok":false,"error":why(deps, &e)}),
+        };
+        if let Err(e) = outside_dev(dev, std::path::Path::new(&app.dir)) {
+            qcore::apps::discard(dirs, stage);
+            return json!({"ok":false,"error":why(deps, &e)});
+        }
+        if let Some(state) = ask_new(deps.ask_install.clone(), dirs, market, &app, !dev).await {
+            qcore::apps::discard(dirs, stage);
+            let error = if state == "timeout" { "设备屏上没人按：没装" } else { "设备屏上选了不安装" };
+            return json!({"ok":false,"state":state,"error":error});
+        }
+        // 装之前在用的家：不用它的版面时把这个定住。
+        let before = qcore::layout::Layout::current(Some(&deps.store), deps.cfg.screen.layout.as_ref(), dirs);
+        match qcore::apps::commit(dirs, stage) {
+            // 装完立刻起：能力和人格当场登记，不用重启。
+            Ok(a) => {
+                left_market(market, &a.name);
+                match deps.apps.start_dir(std::path::Path::new(&a.dir)).await {
+                    Ok(_) => {
+                        if let Some(first) = a.layouts.first() {
+                            let use_it = body["use_layout"].as_bool().unwrap_or(before.is_none());
+                            if let Err(e) = qcore::layout::Layout::after_install(&deps.store, &a.name, first, use_it, before.as_ref()) {
+                                eprintln!("[console] cannot save the layout: {e:#}");
+                            }
+                        }
+                        deps.presence_say(&format!("装好了{}，现在就能用。", a.title));
+                        json!({"ok":true,"app":a})
+                    }
+                    Err(e) => json!({"ok":false,"error":format!("装进去了，起不来：{}", why(deps, &e))}),
+                }
+            }
+            Err(e) => json!({"ok":false,"error":why(deps, &e)}),
+        }
+    }
+}
+
+/// 电脑上装来的 app 要问的先在屏上问人，人按了才装（ADR 0034、ADR 0080 第 9 条）。`always`（不在开发者模式）：每次都问。
+/// 开发者模式下问新 app、多要了权限的新版，换掉集市装的、预装的（[`qcore::apps::install_ask`]）。回 None 是可以装；
+/// 不装回原因：`declined` 是人选了不装（没有屏也算），`timeout` 是没人按。
+async fn ask_new(ask: Option<AskInstall>, dirs: &qcore::apps::AppDirs, market: &qcore::market::Disk, app: &qcore::apps::Installed, always: bool) -> Option<&'static str> {
+    let records = market.records();
+    let q = qcore::apps::install_ask(dirs, |n| records.contains_key(n), app, always)?;
+    let yes = match ask {
+        Some(f) => tokio::task::spawn_blocking(move || f(&q)).await.ok().flatten(),
+        // 没有屏的设备没法问：不装。
+        None => Some(false),
+    };
+    match yes {
+        Some(true) => None,
+        Some(false) => Some("declined"),
+        None => Some("timeout"),
+    }
+}
+
+/// 在屏上问人装不装：回 None 是没人按。
+pub type AskInstall = Arc<dyn Fn(&qcore::apps::InstallAsk) -> Option<bool> + Send + Sync>;
+
+/// 不在开发者模式时，从电脑装的 app 和集市装的守一样的规矩：集市不收的不装（ADR 0080 第 9 条）。
+/// 后装的 app 写了 background、lan_probe、sense 也不算，那由运行时管（`qcore::config`）。
+fn outside_dev(dev: bool, dir: &std::path::Path) -> Result<()> {
+    if dev {
+        return Ok(());
+    }
+    let m = qcore::config::AppManifest::load(dir).context("包里的清单读不了")?;
+    market::refused(&m).context("不在开发者模式")
+}
+
+/// 换掉了集市装的 app：它不再是集市的了。去掉记录，集市不再自动换它（ADR 0080 第 9 条）。
+fn left_market(market: &qcore::market::Disk, name: &str) {
+    if market.records().contains_key(name) {
+        if let Err(e) = market.set_record(name, None) {
+            eprintln!("[console] cannot remove the market record of {name}: {e:#}");
+        }
+    }
+}
+
 /// 装云上编出来的包（`qing.build`，ADR 0063）：和 `/api/apps/push` 同一条路，
 /// 只是本机码由设备从包里的 `.wasm` 编，和集市一样（ADR 0039）。回 `{name, state}`。
 pub async fn install_built(deps: &qdb::PushDeps, bytes: &[u8]) -> anyhow::Result<Value> {
@@ -1027,64 +1285,62 @@ pub(crate) async fn push_app(deps: &qdb::PushDeps, bytes: &[u8]) -> (u16, Value)
     push_app_with(deps, bytes, false).await
 }
 
-/// `compile`：本机码由设备从 `.wasm` 编，包里的 `.cwasm` 不用。
-async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], compile: bool) -> (u16, Value) {
+/// `cloud`：云上编出来的包。只差在日志里怎么说：本机码都由设备从 `.wasm` 编。
+async fn push_app_with(deps: &qdb::PushDeps, bytes: &[u8], cloud: bool) -> (u16, Value) {
     let dirs = qcore::apps::AppDirs::default();
-    let staged = if compile { qcore::apps::stage_tgz_unbuilt(&dirs, bytes) } else { qcore::apps::stage_tgz(&dirs, bytes) };
+    let market = qcore::market::Disk::default();
+    // 包里的 .cwasm 暂存时就删了：两条路都由设备从 .wasm 编（ADR 0034 第 9 条）。
+    let staged = qcore::apps::stage_tgz(&dirs, bytes);
     let s = match staged {
         Ok(s) => s,
-        Err(e) => return (400, json!({"error": format!("{e:#}")})),
+        Err(e) => return (400, json!({"error": qcore::said::zh(&e)})),
     };
     let a = &s.app;
     if !qcore::apps::plain_full(&s) {
         qcore::apps::discard(&dirs, &s.id);
         return (400, json!({"error": "推的只能是不要权限的整屏 app。别的在控制台「装 app」里装"}));
     }
-    if compile {
+    // 先编好再问人：.wasm 坏了当场说。
+    {
         let dir = std::path::PathBuf::from(&s.path);
         let built = async {
             let m = qcore::config::AppManifest::load(&dir).context("包里的清单读不了")?;
-            let cwasm = dir.join(&m.app.command);
-            let _ = std::fs::remove_file(&cwasm);
-            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&cwasm)).await.context("编的线程没了")?
+            let spec = qcore::apps::installed_process(&m, &dir)?;
+            let src = spec.wasm_source().context("包里没有 .wasm")?;
+            let cwasm = std::path::PathBuf::from(&spec.command);
+            tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("编的线程没了")?
         };
         if let Err(e) = built.await {
             qcore::apps::discard(&dirs, &s.id);
-            return (400, json!({"error": format!("本机码编不出来：{e:#}")}));
+            return (400, json!({"error": format!("本机码编不出来：{}", qcore::said::zh(&e))}));
         }
     }
     let name = a.name.clone();
     let known = qcore::apps::installed(&dirs).iter().any(|i| i.name == name);
-    if !known {
-        let ask = deps.ask_install.clone();
-        // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
-        let app = a.clone();
-        let yes = match ask {
-            Some(f) => tokio::task::spawn_blocking(move || f(&app)).await.ok().flatten(),
-            // 没有屏的设备没法问：不装。
-            None => Some(false),
-        };
-        match yes {
-            Some(true) => {}
-            other => {
-                qcore::apps::discard(&dirs, &s.id);
-                return (200, json!({"name": name, "state": if other.is_none() { "timeout" } else { "declined" }}));
-            }
-        }
+    // 屏按自己的语言挑名字（清单的 title_zh、title_en）。
+    // 不在开发者模式时每次都问（ADR 0080 第 9 条）。
+    if let Some(state) = ask_new(deps.ask_install.clone(), &dirs, &market, a, !qcore::dev_mode()).await {
+        qcore::apps::discard(&dirs, &s.id);
+        return (200, json!({"name": name, "state": state}));
     }
     // 旧的停掉再换：屏上开着它的话，下面打开时换成新的。存档在数据目录里，不动。
     deps.apps.stop(&name);
     let r = match qcore::apps::commit(&dirs, &s.id) {
-        Ok(i) => deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ()),
+        Ok(i) => {
+            // 记下是推送装的：卡上同名的包以后可以换它。
+            let _ = std::fs::write(std::path::Path::new(&i.dir).join(qcore::apps::PUSH_MARK), "");
+            left_market(&market, &name);
+            deps.apps.start_dir(std::path::Path::new(&i.dir)).await.map(|_| ())
+        }
         Err(e) => Err(e),
     };
     if let Err(e) = r {
-        return (500, json!({"error": format!("装进去了，起不来：{e:#}")}));
+        return (500, json!({"error": format!("装进去了，起不来：{}", qcore::said::zh(&e))}));
     }
     if let Some(open) = deps.full.clone() {
         open(&name);
     }
-    eprintln!("[console] {} {name}（{} 字节），{}", if compile { "云上编好的" } else { "开发机推来" }, bytes.len(), if known { "换掉了" } else { "新装" });
+    eprintln!("[console] {} {name} ({} bytes), {}", if cloud { "cloud build" } else { "pushed from the development computer" }, bytes.len(), if known { "replaced" } else { "new install" });
     (200, json!({"name": name, "state": if known { "updated" } else { "installed" }}))
 }
 
@@ -1184,7 +1440,7 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-fn authorized(inner: &Inner, req: &Request) -> bool {
+fn authorized(inner: &Inner, req: &Request, ip: std::net::IpAddr) -> bool {
     // MCP 的客户端多半只会带 Authorization：`Bearer <口令>` 也认。
     let given = req
         .header("x-qing-code")
@@ -1199,33 +1455,45 @@ fn authorized(inner: &Inner, req: &Request) -> bool {
     let Some(given) = given else { return false };
     let mut lock = inner.lock.lock().unwrap();
     let now = Instant::now();
-    if lock.locked(now) {
+    if lock.locked(ip, now) {
         return false;
     }
-    if given == *inner.code.lock().unwrap() {
-        lock.ok();
+    if same_code(&given, &inner.code.lock().unwrap()) {
+        lock.ok(ip);
         true
     } else {
-        lock.fail(now);
+        lock.fail(ip, now);
         false
     }
 }
 
+/// 这台现在是哪一版：镜像的 `[update] version`。没写是 `None`：QingOS 自己的版本号（Cargo.toml）不随包变，不能拿来比。
+fn own_version(cfg: &Config) -> Option<&str> {
+    Some(cfg.update.version.trim()).filter(|v| !v.is_empty())
+}
+
 /// 设备现在的语言：屏上设置里改过的（存在 store）盖过 qing.toml。屏上一改，控制台下次取状态就跟着变。
 fn ui_lang(inner: &Inner) -> String {
-    inner
-        .deps
-        .store
+    lang(&inner.deps)
+}
+
+fn lang(deps: &Deps) -> String {
+    deps.store
         .setting(qcore::config::SETTING_LANGUAGE)
         .ok()
         .flatten()
         .filter(|v| !v.trim().is_empty())
-        .unwrap_or_else(|| inner.deps.cfg.device.language.clone())
+        .unwrap_or_else(|| deps.cfg.device.language.clone())
+}
+
+/// 给控制台页看的错误：照界面的语言。日志里另写英文。
+fn why(deps: &Deps, e: &anyhow::Error) -> String {
+    qcore::said::pick(e, lang(deps).starts_with("en"))
 }
 
 /// 这台设备是谁（`[update]`），通道用设置里换过的。
 fn update_ident(inner: &Inner) -> Option<release::Ident> {
-    release::Ident::current(&inner.deps.cfg.update, &inner.deps.store)
+    release::Ident::current(&inner.deps.cfg.update, &inner.deps.store, qcore::dev_mode())
 }
 
 fn state(inner: &Inner) -> Value {
@@ -1246,6 +1514,8 @@ fn state(inner: &Inner) -> Value {
         "screen": cfg.screen.enabled,
         // 开发者模式开着时，页上多一栏开发者用的（看屏、点屏、试音）。
         "dev": qcore::dev_mode(),
+        // 能用开发者口令开（docs/adr/0084 第 3 条）：页上给输口令的那一行。
+        "dev_unlock": !qcore::dev_mode() && inner.deps.ask_dev.is_some() && !inner.deps.cfg.dev.unlock.is_empty(),
         // 这个镜像自己查更新（有 [update]）时，页上给「查更新」。
         "update": update_ident(inner).map(|me| json!({"version": me.version, "channel": me.channel})),
         "uptime_secs": inner.started.elapsed().as_secs(),
@@ -1686,20 +1956,381 @@ mod tests {
         assert_eq!(cfg.console.code, "4821");
     }
 
-    #[test]
-    fn five_wrong_codes_lock_for_a_minute() {
-        let t0 = Instant::now();
-        let mut l = Lockout::default();
-        for _ in 0..4 {
-            l.fail(t0);
+    /// 测试里没有集市装的 app。
+    fn no_market() -> qcore::market::Disk {
+        qcore::market::Disk { dir: std::env::temp_dir().join("qconsole-no-market") }
+    }
+
+    fn deps(default_on: bool, store: Arc<Store>) -> Deps {
+        let mut cfg = Config::default();
+        cfg.console.listen = "127.0.0.1:0".into();
+        cfg.console.default_on = default_on;
+        let bus = Bus::new();
+        let model: Arc<dyn qcore::model::Model> = Arc::new(qcore::model::mock::MockModel);
+        Deps {
+            model: ModelService::new(&cfg, model, None),
+            apps: qmcp::Apps::new(qcore::Registry::new(), Arc::new(std::sync::RwLock::new(Vec::new())), bus.clone()),
+            cfg,
+            bus,
+            keys: None,
+            store,
+            procs: Vec::new(),
+            bridge: None,
+            specs: Vec::new(),
+            sense: None,
+            screen: None,
+            touch: None,
+            type_text: None,
+            full: None,
+            lid: None,
+            battery: None,
+            nearby_peer: None,
+            ask_install: None,
+            ask_dev: None,
+            qdb_tools: Vec::new(),
         }
-        assert!(!l.locked(t0));
-        l.fail(t0);
-        assert!(l.locked(t0 + Duration::from_secs(30)));
-        assert!(!l.locked(t0 + LOCK_WINDOW));
-        l.fail(t0 + LOCK_WINDOW);
-        l.ok();
-        assert!(!l.locked(t0 + LOCK_WINDOW));
+    }
+
+    /// 开发者口令（docs/adr/0084 第 3 条）：配置写 sha256 的哈希，对上才算；没配、写法不对都不能用。
+    #[test]
+    fn dev_unlock_checks_the_sha256() {
+        use sha2::Digest;
+        let real = format!("sha256:{}", ota::hex(&sha2::Sha256::digest(b"correct horse")));
+        assert_eq!(dev_unlock_ok(&real, "correct horse"), Some(true));
+        assert_eq!(dev_unlock_ok(&real.to_uppercase().replace("SHA256:", "sha256:"), "correct horse"), Some(true));
+        assert_eq!(dev_unlock_ok(&real, "correct horsE"), Some(false));
+        assert_eq!(dev_unlock_ok(&real, ""), Some(false));
+        assert_eq!(dev_unlock_ok("", "x"), None);
+        assert_eq!(dev_unlock_ok("md5:abc", "x"), None);
+        assert_eq!(dev_unlock_ok("sha256:abc", "x"), None);
+    }
+
+    /// 发一个请求，回状态码。连不上是 None。
+    async fn status(addr: &str, req: &str) -> Option<u16> {
+        use tokio::io::AsyncReadExt;
+        let mut s = tokio::net::TcpStream::connect(addr).await.ok()?;
+        s.write_all(req.as_bytes()).await.ok()?;
+        let mut out = Vec::new();
+        s.read_to_end(&mut out).await.ok()?;
+        String::from_utf8_lossy(&out).split_whitespace().nth(1)?.parse().ok()
+    }
+
+    #[tokio::test]
+    async fn console_off_by_default_does_not_listen_until_switched_on_and_stays_as_saved() {
+        let store = Arc::new(Store::in_memory().unwrap());
+        let c = Console::start(deps(false, store.clone())).await.unwrap();
+        assert!(!c.is_on() && c.addr().is_none(), "default_on = false：开机不监听");
+        assert_eq!(c.code.len(), 6);
+
+        c.set_on(true).unwrap();
+        let addr = c.addr().expect("开了就监听");
+        assert_eq!(status(&addr, "GET / HTTP/1.1\r\n\r\n").await, Some(200));
+        let auth = format!("GET /api/state HTTP/1.1\r\nX-Qing-Code: {}\r\n\r\n", c.code);
+        assert_eq!(status(&addr, &auth).await, Some(200));
+        assert_eq!(store.setting(qcore::config::SETTING_CONSOLE).unwrap().as_deref(), Some("on"));
+
+        c.set_on(false).unwrap();
+        assert!(c.addr().is_none());
+        tokio::task::yield_now().await;
+        assert_eq!(status(&addr, "GET / HTTP/1.1\r\n\r\n").await, None, "关了：端口不再接");
+        assert_eq!(store.setting(qcore::config::SETTING_CONSOLE).unwrap().as_deref(), Some("off"));
+
+        // 重启：存着的开关盖过配置。
+        let again = Console::start(deps(true, store.clone())).await.unwrap();
+        assert!(!again.is_on(), "人关过：配置写默认开也不开");
+        store.set_switch(qcore::config::SETTING_CONSOLE, true).unwrap();
+        let third = Console::start(deps(false, store)).await.unwrap();
+        assert!(third.is_on(), "人开过：配置写默认关也开");
+    }
+
+    /// 从电脑装 app 不要开发者模式，每次在屏上问（dragon 12-13 定，ADR 0080 第 9 条）。别的调试入口还要。测试进程里没有 QING_DEV。
+    #[tokio::test]
+    async fn installing_from_a_computer_needs_no_dev_mode() {
+        assert!(!qcore::dev_mode());
+        let c = Console::start(deps(true, Arc::new(Store::in_memory().unwrap()))).await.unwrap();
+        let addr = c.addr().unwrap();
+        let req = |m: &str, path: &str, body: &str| format!("{m} {path} HTTP/1.1\r\nX-Qing-Code: {}\r\nContent-Length: {}\r\n\r\n{body}", c.code, body.len());
+        assert_eq!(status(&addr, &req("GET", "/api/apps/push", "")).await, Some(200), "配对");
+        assert_eq!(status(&addr, &req("POST", "/api/apps/push", "not a package")).await, Some(400), "推：包坏了，不是 404");
+        assert_eq!(status(&addr, &req("POST", "/api/apps/stage", r#"{"url":"http://127.0.0.1:9/x.qpk"}"#)).await, Some(200), "暂存：拿不到包，回 ok false");
+        for (m, path) in [("GET", "/api/screen"), ("GET", "/api/camera"), ("POST", "/api/touch"), ("POST", "/api/type"), ("POST", "/api/full")] {
+            let got = status(&addr, &req(m, path, "{}")).await;
+            assert!(matches!(got, Some(403 | 404)), "{path} 还要开发者模式：{got:?}");
+        }
+    }
+
+    /// 装新 app 先在屏上问人，人按了才装。已装的同名的不问，照推送的做法。
+    #[tokio::test]
+    async fn installing_a_new_app_asks_on_the_screen() {
+        let root = std::env::temp_dir().join(format!("qconsole-install-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = root.join("src/dial");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"dial\"\nversion = \"0.1.0\"\ncommand = \"bin/dial.cwasm\"\nnetwork = true\n").unwrap();
+        std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let n = asked.clone();
+            d.ask_install = Some(Arc::new(move |_: &qcore::apps::InstallAsk| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer
+            }));
+            d
+        };
+        let names = || qcore::apps::installed(&dirs).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // 人按了「不安装」、没人按、没有屏：都不装，暂存的删掉。
+        for d in [with(Some(false)), with(None), deps(false, Arc::new(Store::in_memory().unwrap()))] {
+            let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+            let r = install_staged(&d, &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(names().is_empty() && !std::path::Path::new(&st.path).exists(), "{r}");
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+        // 人按了「安装」：装上（假的 .wasm 起不来，那是另一回事）。
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!(names(), ["dial"]);
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+        // 再装同名的：不问。
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(false)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 3);
+        assert!(!std::path::Path::new(&st.path).exists(), "换上了");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 换已装的同名 app：新版多要了权限，屏上问；不多要直接换（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn replacing_with_more_permissions_asks_on_the_screen() {
+        let root = std::env::temp_dir().join(format!("qconsole-more-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = |version: &str, extra: &str| {
+            let src = root.join(format!("src/dial-{version}"));
+            std::fs::create_dir_all(src.join("bin")).unwrap();
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"dial\"\nversion = \"{version}\"\ncommand = \"bin/dial.cwasm\"\n{extra}")).unwrap();
+            std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+            src
+        };
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let n = asked.clone();
+            d.ask_install = Some(Arc::new(move |_: &qcore::apps::InstallAsk| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                answer
+            }));
+            d
+        };
+        let count = || asked.load(std::sync::atomic::Ordering::SeqCst);
+        let version = || qcore::apps::installed(&dirs).into_iter().find(|a| a.name == "dial").map(|a| a.version);
+        let st = qcore::apps::stage_dir(&dirs, &src("0.1.0", "")).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.1.0".into()), 1));
+        // 新版要联网：按 B、没人按、没有屏，都不换，旧的留着，暂存的删掉。
+        let more = src("0.2.0", "network = true\n");
+        for d in [with(Some(false)), with(None), deps(false, Arc::new(Store::in_memory().unwrap()))] {
+            let st = qcore::apps::stage_dir(&dirs, &more).unwrap();
+            let r = install_staged(&d, &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+            assert_eq!(r["ok"], false, "{r}");
+            assert!(!std::path::Path::new(&st.path).exists(), "{r}");
+            assert_eq!(version(), Some("0.1.0".into()), "{r}");
+        }
+        assert_eq!(count(), 3);
+        let st = qcore::apps::stage_dir(&dirs, &more).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.2.0".into()), 4));
+        // 再一版，权限没多：不问，直接换。
+        let st = qcore::apps::stage_dir(&dirs, &src("0.3.0", "network = true\n")).unwrap();
+        install_staged(&with(Some(false)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert_eq!((version(), count()), (Some("0.3.0".into()), 4));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 不在开发者模式：每次都问，同一个再装也问；集市不收的不装（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn outside_dev_mode_every_install_asks() {
+        let root = std::env::temp_dir().join(format!("qconsole-nodev-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let src = |name: &str, extra: &str| {
+            let src = root.join(format!("src/{name}"));
+            std::fs::create_dir_all(src.join("bin")).unwrap();
+            std::fs::write(src.join("app.toml"), format!("[app]\nname = \"{name}\"\nversion = \"0.1.0\"\ncommand = \"bin/{name}.cwasm\"\n{extra}")).unwrap();
+            std::fs::write(src.join(format!("bin/{name}.wasm")), b"\0asm").unwrap();
+            src
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let seen = seen.clone();
+            d.ask_install = Some(Arc::new(move |q: &qcore::apps::InstallAsk| {
+                seen.lock().unwrap().push((q.replaces.clone(), q.asks.lines(false)));
+                answer
+            }));
+            d
+        };
+        let dial = src("dial", "network = true\n");
+        let names = || qcore::apps::installed(&dirs).into_iter().map(|a| a.name).collect::<Vec<_>>();
+        // 新的：按 B 不装；按 A 装上。
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        install_staged(&with(Some(false)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert!(names().is_empty());
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert_eq!(names(), ["dial"]);
+        // 同一个再装：还问，列全部权限；按 B 旧的留着，暂存的删掉。
+        let st = qcore::apps::stage_dir(&dirs, &dial).unwrap();
+        let r = install_staged(&with(Some(false)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+        assert_eq!(r["state"], "declined", "{r}");
+        assert!(names() == ["dial"] && !std::path::Path::new(&st.path).exists());
+        let want = |r: Option<qcore::apps::Replaces>| (r, vec!["上网".to_string()]);
+        assert_eq!(*seen.lock().unwrap(), [want(None), want(None), want(Some(qcore::apps::Replaces::Other))]);
+        // 集市不收的：MCU、身体、人格，不问就不装。开发者模式下装得上。
+        for (name, extra) in [("m", "mcu = true\n"), ("b", "body = true\n"), ("p", "[[agent]]\nname = \"x\"\nprompt = \"y\"\n")] {
+            let st = qcore::apps::stage_dir(&dirs, &src(name, extra)).unwrap();
+            let r = install_staged(&with(Some(true)), &dirs, &no_market(), false, &json!({"stage": st.id})).await;
+            assert!(r["error"].as_str().unwrap_or("").contains("集市不收"), "{name}：{r}");
+            assert!(!std::path::Path::new(&st.path).exists());
+        }
+        assert_eq!(seen.lock().unwrap().len(), 3, "集市不收的没问");
+        let st = qcore::apps::stage_dir(&dirs, &src("m", "mcu = true\n")).unwrap();
+        install_staged(&with(Some(true)), &dirs, &no_market(), true, &json!({"stage": st.id})).await;
+        assert!(names().contains(&"m".to_string()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// 换集市装的 app：权限没多也问（来源变了）；换上以后去掉集市的记录（ADR 0080 第 9 条）。
+    #[tokio::test]
+    async fn replacing_a_market_app_asks_and_leaves_the_market() {
+        let root = std::env::temp_dir().join(format!("qconsole-mkt-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dirs = qcore::apps::AppDirs { factory: root.join("apps"), user: root.join("var") };
+        let market = qcore::market::Disk { dir: root.join("market") };
+        let src = root.join("src/dial");
+        std::fs::create_dir_all(src.join("bin")).unwrap();
+        std::fs::write(src.join("app.toml"), "[app]\nname = \"dial\"\nversion = \"0.1.0\"\ncommand = \"bin/dial.cwasm\"\n").unwrap();
+        std::fs::write(src.join("bin/dial.wasm"), b"\0asm").unwrap();
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        qcore::apps::commit(&dirs, &st.id).unwrap();
+        market.set_record("dial", Some(qcore::market::Record { version: "0.1.0".into(), ..Default::default() })).unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let with = |answer: Option<bool>| {
+            let mut d = deps(false, Arc::new(Store::in_memory().unwrap()));
+            let seen = seen.clone();
+            d.ask_install = Some(Arc::new(move |q: &qcore::apps::InstallAsk| {
+                seen.lock().unwrap().push(q.replaces.clone());
+                answer
+            }));
+            d
+        };
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        let r = install_staged(&with(Some(false)), &dirs, &market, true, &json!({"stage": st.id})).await;
+        assert_eq!(r["state"], "declined", "{r}");
+        assert!(market.records().contains_key("dial"), "没换：还是集市的");
+        let st = qcore::apps::stage_dir(&dirs, &src).unwrap();
+        install_staged(&with(Some(true)), &dirs, &market, true, &json!({"stage": st.id})).await;
+        assert!(!market.records().contains_key("dial"), "换上了：集市不再管它");
+        assert_eq!(*seen.lock().unwrap(), [Some(qcore::apps::Replaces::Market), Some(qcore::apps::Replaces::Market)]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn wrong_codes_lock_only_the_guessing_address() {
+        let c = Console::start(deps(true, Arc::new(Store::in_memory().unwrap()))).await.unwrap();
+        let addr = c.addr().unwrap();
+        for _ in 0..5 {
+            assert_eq!(status(&addr, "GET /api/state HTTP/1.1\r\nX-Qing-Code: 000000\r\n\r\n").await, Some(401));
+        }
+        let right = format!("GET /api/state HTTP/1.1\r\nX-Qing-Code: {}\r\n\r\n", c.code);
+        assert_eq!(status(&addr, &right).await, Some(401), "这个地址锁着：对的口令也不认");
+        // 人自己的地址不跟着锁。
+        let owner: std::net::IpAddr = "192.168.1.23".parse().unwrap();
+        assert!(!c.inner.lock.lock().unwrap().locked(owner, Instant::now()));
+    }
+
+    #[test]
+    fn five_wrong_codes_lock_that_address_for_a_minute() {
+        let t0 = Instant::now();
+        let (bad, owner): (std::net::IpAddr, std::net::IpAddr) = ("192.168.1.66".parse().unwrap(), "192.168.1.23".parse().unwrap());
+        let mut l = Lockouts::default();
+        for _ in 0..4 {
+            l.fail(bad, t0);
+        }
+        assert!(!l.locked(bad, t0));
+        l.fail(bad, t0);
+        assert!(l.locked(bad, t0 + Duration::from_secs(30)));
+        assert!(!l.locked(owner, t0 + Duration::from_secs(30)), "别的地址不跟着锁：人照样进得来");
+        assert!(!l.locked(bad, t0 + LOCK_WINDOW));
+        l.fail(bad, t0 + LOCK_WINDOW);
+        l.ok(bad);
+        assert!(!l.locked(bad, t0 + LOCK_WINDOW));
+    }
+
+    #[test]
+    fn ipv6_addresses_in_one_prefix_share_a_lock() {
+        let t0 = Instant::now();
+        let mut l = Lockouts::default();
+        for i in 0..5 {
+            l.fail(format!("2001:db8:1:2::{i:x}").parse().unwrap(), t0);
+        }
+        assert!(l.locked("2001:db8:1:2::ffff".parse().unwrap(), t0), "换后 64 位不算新地址");
+        assert!(!l.locked("2001:db8:1:3::1".parse().unwrap(), t0));
+        // IPv4 映射成 IPv6 的地址和原来的 IPv4 是同一个。
+        for _ in 0..5 {
+            l.fail("10.0.0.9".parse().unwrap(), t0);
+        }
+        assert!(l.locked("::ffff:10.0.0.9".parse().unwrap(), t0));
+    }
+
+    /// 账满了：新地址挤掉最早记下、没锁着的那条，能试；记着的锁照旧。都锁着时新地址才不让试，过期了又能试。
+    #[test]
+    fn full_book_drops_the_oldest_unlocked_address() {
+        let t0 = Instant::now();
+        let ip = |i: usize| -> std::net::IpAddr { std::net::Ipv4Addr::from(0x0a00_0000 + i as u32).into() };
+        let mut l = Lockouts::default();
+        for _ in 0..LOCK_AFTER {
+            l.fail(ip(0), t0);
+        }
+        for i in 1..LOCK_ADDRS {
+            l.fail(ip(i), t0 + Duration::from_millis(i as u64));
+        }
+        let me: std::net::IpAddr = "172.16.0.1".parse().unwrap();
+        assert!(!l.locked(me, t0 + Duration::from_secs(1)), "账满了，设备的人从自己的地址来照样能试");
+        l.fail(me, t0 + Duration::from_secs(1));
+        assert_eq!(l.by.len(), LOCK_ADDRS, "挤掉了一条，账没变大");
+        assert!(l.by.contains_key(&ip(0)), "锁着的那条不挤");
+        assert!(!l.by.contains_key(&ip(1)), "挤掉的是最早记下、没锁着的");
+        assert!(l.locked(ip(0), t0 + Duration::from_secs(1)), "锁着的照旧锁着");
+
+        let mut l = Lockouts::default();
+        for i in 0..LOCK_ADDRS {
+            for _ in 0..LOCK_AFTER {
+                l.fail(ip(i), t0);
+            }
+        }
+        assert!(l.locked(me, t0), "都锁着：新地址不让试");
+        assert!(!l.locked(me, t0 + LOCK_WINDOW), "过期了清掉，新地址能试");
+    }
+
+    #[test]
+    fn random_code_is_six_digits() {
+        for _ in 0..200 {
+            let c = random_code().unwrap();
+            assert_eq!(c.len(), 6, "{c}");
+            assert!(c.bytes().all(|b| b.is_ascii_digit()) && !c.starts_with('0'), "{c}");
+        }
+    }
+
+    #[test]
+    fn codes_compare_by_every_digit() {
+        assert!(same_code("123456", "123456"));
+        assert!(!same_code("123450", "123456"));
+        assert!(!same_code("023456", "123456"));
+        assert!(!same_code("12345", "123456"));
+        assert!(!same_code("", "123456"));
     }
 
     /// 传文件时名字在查询串里，中文是 %XX（ADR 0061）。

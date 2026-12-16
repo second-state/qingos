@@ -63,15 +63,15 @@ rm -f "$FIFO" "$MON"; mkfifo "$FIFO"
 # 拿一个文件当麦克风：屏上才有说话键（掌机的麦克风是插上的）。
 ( env QING_DEV=1 QING_TOUCH=0 QING_MIC=/usr/share/qing/test/mic.wav QING_SCREEN=720x480 QING_MONITOR=$MON QING_STATE=$STATE QING_CONSOLE_PORT=8082 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
 exec 3>"$FIFO"
-check "开机（开发者模式）" wait_for "它在等你说话" 150
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+check "开机（开发者模式）" wait_for "type a sentence" 150
+CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 api -X POST -d "{\"backend\":\"anthropic\",\"model\":\"claude-haiku-4-5-20251001\",\"base_url\":\"http://10.0.2.2:$PORT/anthropic\",\"key\":\"sk-project-test\"}" "$CON/api/model" >/dev/null
 
 echo "== 一、进项目列表，新建"
 # 家上只有「做东西」一行（掌机没有预装的游戏）：十字键出选中框，A 进去。列表是空的，选中框在「新建一个」上。
 key down; key x 2; shot list; key x 3
-check "从模板建了 app1" wait_for "\[project\] 从模板建了 app1" 20
-check "进了 app1 的会话页，它是当前项目" wait_for "\[project\] 当前项目：app1" 10
+check "从模板建了 app1" wait_for "\[project\] created app1 from the template" 20
+check "进了 app1 的会话页，它是当前项目" wait_for "\[project\] current project: app1" 10
 shot new
 
 echo "== 二、说「改坏」：留上一版，编不过"
@@ -83,24 +83,24 @@ sleep 3; shot failed
 echo "== 三、退回上一版：再编，装上打开"
 # 屏一直在 app1 的会话页上（不再换到「最近」）：Y（键盘的 A）是退回上一版。
 key a 2
-check "退回了上一版" wait_for "\[project\] app1 退回了上一版" 20
-wait_for "屏上问装不装" 40 && sleep 1 && shot install
-check "再编、屏上问过、装上了" press_a_until "\[build\] app1（源码 [0-9]* 字节）编好了：rocks installed" 60
+check "退回了上一版" wait_for "\[project\] app1 is back on the previous version" 20
+wait_for "asking on the screen to install" 40 && sleep 1 && shot install
+check "再编、屏上问过、装上了" press_a_until "\[build\] app1 ([0-9]* bytes of source) built: rocks installed" 60
 # 改坏的那份编不过（假编译服务见 compile_error! 回 422）：这次编过了，说明源码换回了改之前留的那份。
 
 echo "== 四、玩着改：说「改一下」"
 sleep 3
 say '改一下'
-check "盖上玩着改的那一层" wait_for "\[project\] 盖上玩着改的那一层：app1" 20
+check "盖上玩着改的那一层" wait_for "\[project\] opened the edit layer: app1" 20
 shot strip
 # 串口上两行会插在一起：这句在守门人的日志和屏上的流里各有一份，认哪份都行。
 check "编好换了新版" wait_for "编了 app1：updated" 60
-check "收起那一层" wait_for "\[project\] 收起玩着改的那一层：app1" 10
+check "收起那一层" wait_for "\[project\] closed the edit layer: app1" 10
 
 echo "== 五、在玩时按住说话键"
 sleep 3
 mon "sendkey r 4000"; sleep 2; shot talk
-check "按住说话：盖上会话条" wait_for "\[project\] 按住说话：盖上会话条" 5
+check "按住说话：盖上会话条" wait_for "\[project\] hold to talk: showing the chat bar" 5
 sleep 4; shot talk-done
 key z 2
 printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-

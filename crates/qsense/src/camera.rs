@@ -48,7 +48,7 @@ pub fn serve<O: Opener>(opener: &mut O, ae: bool, say: &mut dyn FnMut(Value), sl
             Ok(c) => c,
             Err(e) => {
                 if !quiet {
-                    say(json!({ "event": "error", "what": format!("摄像头开不了：{e}。过一会儿再试") }));
+                    say(json!({ "event": "error", "what": format!("cannot open the camera: {e}. Trying again later") }));
                     quiet = true;
                 }
                 sleep(backoff);
@@ -81,7 +81,7 @@ pub fn serve<O: Opener>(opener: &mut O, ae: bool, say: &mut dyn FnMut(Value), sl
                     }
                 }
                 Err(e) => {
-                    say(json!({ "event": "error", "what": format!("摄像头没了：{e}。等它回来") }));
+                    say(json!({ "event": "error", "what": format!("the camera is gone: {e}. Waiting for it to come back") }));
                     quiet = true;
                     break;
                 }
@@ -237,7 +237,7 @@ mod tests {
         let (said, _, _) = play(vec![Ok(3), Err("开流：没有设备"), Err("开流：没有设备"), Ok(100)], 6);
         let events: Vec<&str> = said.iter().map(|v| v["event"].as_str().unwrap()).collect();
         assert_eq!(events, vec!["ready", "error", "ready"]);
-        assert!(said[1]["what"].as_str().unwrap().contains("没了"));
+        assert!(said[1]["what"].as_str().unwrap().contains("gone"));
     }
 
     /// 画面暗：每 3 帧调一次曝光，越调越长。

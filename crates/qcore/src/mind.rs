@@ -9,6 +9,7 @@
 
 mod hooks;
 mod ops;
+pub use ops::CODE_SAID;
 mod prompt;
 mod show;
 mod turn;
@@ -100,7 +101,7 @@ impl Mind {
         let me = Principal::agent(cfg.device.name.clone());
         let user = Principal::user(cfg.user.name.clone());
         let rx = bus.subscribe();
-        eprintln!("[mind] agent 包 {}", pack.stamp());
+        eprintln!("[mind] agent pack {}", pack.stamp());
         let transcripts = Transcripts::beside(&cfg.storage.path, model.scrubber());
         transcripts.prune();
         Mind {
@@ -155,7 +156,7 @@ impl Mind {
                     let now = chrono::Local::now();
                     if !crate::clock_ok(now) {
                         if !said {
-                            eprintln!("[mind] 时钟还没对准（{}），对时以前不发走表", now.format("%Y-%m-%d %H:%M"));
+                            eprintln!("[mind] the clock is not set yet ({}), no ticks before it is", now.format("%Y-%m-%d %H:%M"));
                             said = true;
                         }
                         continue;
@@ -222,7 +223,7 @@ impl Mind {
                     }
                     Ok(Event::Foreground(f)) => self.screen.lock().unwrap().fore = f,
                     Ok(e) => backlog.push_back(e),
-                    Err(RecvError::Lagged(n)) => eprintln!("[mind] 事件来得太快，丢了 {n} 个"),
+                    Err(RecvError::Lagged(n)) => eprintln!("[mind] events arrive too fast, dropped {n}"),
                 }
                 continue;
             }
@@ -289,7 +290,7 @@ impl Mind {
                     // 超了不扔：人自己定的提醒也从这里来，扔了就再也看不到（2026-11-04 scripts/soak.sh）。
                     if q.len() >= limit {
                         eprintln!(
-                            "[mind] {} 一小时推了 {} 张卡，这张只画不念：{}",
+                            "[mind] {} pushed {} cards in an hour, this one is shown but not spoken: {}",
                             card.from,
                             q.len(),
                             card.spoken
@@ -314,7 +315,7 @@ impl Mind {
                 // app 放的一段短声音（ADR 0027）：不攒，现在放。静音时丢掉（停着时上面就丢了）。
                 Ok(Event::Play { from, sound }) => {
                     if self.voice.muted() {
-                        eprintln!("[mind] 静音：{from} 的声音不放");
+                        eprintln!("[mind] muted: not playing the sound of {from}");
                     } else {
                         // 16 kHz 单声道 16 位：一秒 32000 字节。base64 四个字变三个字节。前面排着的不算，所以多给 2 秒。
                         let secs = (sound.data.len() * 3 / 4) as f64 / 32000.0 + 2.0;
@@ -326,10 +327,10 @@ impl Mind {
                 Ok(Event::PlayStop { from }) => match &playing {
                     Some((who, until)) if *who == from && std::time::Instant::now() < *until => {
                         playing = None;
-                        eprintln!("[mind] {from} 停了它放的声音");
+                        eprintln!("[mind] {from} stopped its sound");
                         self.bus.emit(Event::Hush);
                     }
-                    _ => eprintln!("[mind] {from} 要停声音，它没有在放的"),
+                    _ => eprintln!("[mind] {from} wants to stop its sound, but it plays none"),
                 },
                 // 每分钟：免打扰过了、人也不在说话，攒着的卡放出来；订阅了 tick 的 agent 想一想。
                 Ok(Event::Tick(at)) => {
@@ -371,7 +372,7 @@ impl Mind {
                 // 外设报的事：念出来。静音了就只记着不说。订阅了的 agent 也想一想。
                 Ok(Event::Notice { source, text }) => {
                     if self.voice.muted() {
-                        eprintln!("[mind] 静音中，{source}说：{text}");
+                        eprintln!("[mind] muted, notice from {source}: {text}");
                     } else {
                         self.presence.say(text.clone());
                     }
@@ -419,7 +420,7 @@ impl Mind {
     async fn word(&self, w: &str, rx: &mut Receiver<Event>) {
         let local: Vec<crate::types::ToolSpec> = self.specs_for(None).into_iter().filter(|s| s.risk == crate::types::Risk::Local).collect();
         let Some(call) = crate::intent::exact(w, &local) else {
-            eprintln!("[mind] 命令词「{w}」对不上本地能力");
+            eprintln!("[mind] the command word \"{w}\" matches no local capability");
             return;
         };
         let mut rec = self.transcripts.start(json!({ "who": self.me.id(), "origin": "person", "agent": self.pack.stamp() }));
@@ -533,7 +534,7 @@ impl Mind {
             let mut rec = self.transcripts.start(json!({ "who": me.id(), "origin": "event", "event": kind, "agent": self.pack.stamp() }));
             rec.line(json!({ "type": "input", "text": text }));
             if let Err(e) = self.think(&text, Some(&a), &me, rx, true, &mut rec).await {
-                eprintln!("[mind] {} 处理事件 {kind} 没成：{e}", a.name);
+                eprintln!("[mind] {} could not handle event {kind}: {e}", a.name);
             }
         }
     }
@@ -552,8 +553,8 @@ impl Mind {
         let r = self.think(&text, None, &self.me, rx, true, &mut rec).await;
         self.tidying.store(false, std::sync::atomic::Ordering::Relaxed);
         match r {
-            Ok(()) => eprintln!("[mind] 整理了记忆"),
-            Err(e) => eprintln!("[mind] 整理记忆没成：{e}"),
+            Ok(()) => eprintln!("[mind] tidied the memory"),
+            Err(e) => eprintln!("[mind] cannot tidy the memory: {e}"),
         }
     }
 

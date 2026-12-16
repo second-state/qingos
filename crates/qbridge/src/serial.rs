@@ -21,7 +21,7 @@ pub fn open(path: &str, baud: u32) -> Result<(Port, Port)> {
         .write(true)
         .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
         .open(path)
-        .with_context(|| format!("打不开 {path}"))?;
+        .with_context(|| format!("cannot open {path}"))?;
     configure(f.as_raw_fd(), baud)?;
     let w = f.try_clone()?;
     Ok((
@@ -53,7 +53,7 @@ fn configure(fd: i32, baud: u32) -> Result<()> {
             921600 => libc::B921600,
             1_000_000 => libc::B1000000,
             2_000_000 => libc::B2000000,
-            _ => bail!("不支持的波特率 {baud}"),
+            _ => bail!("baud rate {baud} is not supported"),
         };
         // Mac 上 speed_t 就是波特率本身，没有 B460800 这些常量。
         #[cfg(not(target_os = "linux"))]
@@ -65,7 +65,7 @@ fn configure(fd: i32, baud: u32) -> Result<()> {
         t.c_cc[libc::VMIN] = 1;
         t.c_cc[libc::VTIME] = 0;
         if libc::tcsetattr(fd, libc::TCSANOW, &t) < 0 {
-            bail!("设串口参数失败：{}", std::io::Error::last_os_error());
+            bail!("cannot set the serial port parameters: {}", std::io::Error::last_os_error());
         }
         libc::tcflush(fd, libc::TCIOFLUSH);
     }

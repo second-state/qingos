@@ -1,5 +1,6 @@
 //! 核心这头：起能力进程、隔离它、把它的工具登记成本地能力。
 
+use qcore::said::both;
 use anyhow::{anyhow, bail, Context, Result};
 use async_trait::async_trait;
 use qcore::{Bus, CapProcess, Capability, Effect, Event, Outcome, Registry, Risk, ToolSpec};
@@ -51,10 +52,10 @@ impl McpProcess {
         // wasm 的 app：不起进程，装成 wasm app。
         if spec.command.ends_with(".wasm") || spec.command.ends_with(".cwasm") {
             let env: std::collections::HashMap<String, String> = spec.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
+            let app = crate::wasm::WasmApp::load(&spec.name, &spec.command, spec.wasm.as_deref().map(std::path::Path::new), spec.network, spec.location, spec.mic, spec.call, spec.mcu, spec.lan, spec.listen, &spec.mdns, crate::full::Format::parse(&spec.frame).unwrap_or_default(), spec.memory_mb, data_dir.clone().map(Into::into), env, bus.clone())?;
             // 身体（ADR 0051）：最后才占，前面哪一步没成，身体都还空着。app 卸了 Drop 放掉。
             if spec.body {
-                crate::body::claim(&spec.name).map_err(|e| anyhow::anyhow!("{} 起不来：{e}", spec.name))?;
+                crate::body::claim(&spec.name).map_err(|e| anyhow::anyhow!("cannot start {}: {e}", spec.name))?;
             }
             let full_screen = spec.screen == "full";
             // 后台收连接、叫人（ADR 0042）：要在 pause 之前定，停着的时候才知道端口留不留。
@@ -96,7 +97,7 @@ impl McpProcess {
         }
         // 进程 app 直接调内核，隔离比 wasm 弱：设备上只在开发者模式下起（docs/adr/0010）。
         if !qcore::process_apps_allowed() {
-            anyhow::bail!("{} 是进程 app，这台设备只跑 wasm app（开发者模式下才能起进程 app）", spec.name);
+            anyhow::bail!(both(format!("{} is a process app. This device runs only wasm apps (process apps need developer mode)", spec.name), format!("{} 是进程 app，这台设备只跑 wasm app（开发者模式下才能起进程 app）", spec.name)));
         }
         let mut extra_env: Vec<(String, String)> = spec
             .env
@@ -123,15 +124,15 @@ impl McpProcess {
             pass_fd: None,
             confine: None,
         })
-        .with_context(|| format!("起不来能力进程 {}（{}）", spec.name, spec.command))?;
+        .with_context(|| format!("cannot start the app process {} ({})", spec.name, spec.command))?;
         let crate::isolate::Spawned {
             mut child,
             pid,
             isolated,
         } = spawned;
 
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("没有 stdout"))?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("没有 stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| anyhow!("no stdout"))?;
+        let stdin = child.stdin.take().ok_or_else(|| anyhow!("no stdin"))?;
         let me = Arc::new(McpProcess {
             name: spec.name.clone(),
             pid,
@@ -159,7 +160,7 @@ impl McpProcess {
             }),
         )
         .await
-        .with_context(|| format!("{} 不说 MCP", spec.name))?;
+        .with_context(|| format!("{} does not speak MCP", spec.name))?;
         me.notify("notifications/initialized", json!({})).await?;
         Self::first_tick(&me, spec);
         Ok(me)
@@ -243,7 +244,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住摇杆：{e:#}");
+                                eprintln!("[app] {mine} did not accept the stick: {e:#}");
                             }
                         }
                         // 感知信号（ADR 0066）：原样加上 kind。
@@ -254,7 +255,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住感知信号：{err:#}");
+                                eprintln!("[app] {mine} did not accept the sense signal: {err:#}");
                             }
                         }
                         // 系统要一页（ADR 0062 第 21 条）：问 app，交回去。没有这一页、没答上来，交一页「出错」。
@@ -272,7 +273,7 @@ impl McpProcess {
                                         p
                                     }
                                     Err(e) => {
-                                        eprintln!("[app] {mine2} 没交出页 {addr}：{e:#}");
+                                        eprintln!("[app] {mine2} did not supply page {addr}: {e:#}");
                                         let mut p = qcore::page::Page::failed("", "这个 app 现在没有回答。").with_from(&mine2);
                                         p.ref_ = addr.clone();
                                         p
@@ -287,7 +288,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住位置：{e:#}");
+                                eprintln!("[app] {mine} did not accept the place: {e:#}");
                             }
                         }
                         // 自己的页上屏、离屏（ADR 0062 第 28 条）。
@@ -306,7 +307,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住传来的文件 {key}：{e:#}");
+                                eprintln!("[app] {mine} did not accept the uploaded file {key}: {e:#}");
                             }
                         }
                         Ok(Event::Action { from, key, item, card }) if from == mine => {
@@ -320,7 +321,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住动作 {key}：{e:#}");
+                                eprintln!("[app] {mine} did not accept the action {key}: {e:#}");
                             }
                         }
                         Ok(Event::Halt) => {
@@ -332,7 +333,7 @@ impl McpProcess {
                                 if me2.gone() {
                                     break;
                                 }
-                                eprintln!("[app] {mine} 没接住全部停下：{e:#}");
+                                eprintln!("[app] {mine} did not accept the full stop: {e:#}");
                             }
                         }
                         Ok(Event::Quit) | Err(tokio::sync::broadcast::error::RecvError::Closed) => {
@@ -387,7 +388,7 @@ impl McpProcess {
                         if me2.gone() {
                             break;
                         }
-                        eprintln!("[app] {} 没接住事件：{e:#}", me2.name);
+                        eprintln!("[app] {} did not accept the event: {e:#}", me2.name);
                     }
                 }
             });
@@ -411,7 +412,7 @@ impl McpProcess {
             .filter(|t| {
                 let ok = own_tool(&self.name, t["name"].as_str().unwrap_or(""));
                 if !ok {
-                    eprintln!("[mcp] {} 声明了 {}：名字要以 {}. 开头，丢掉", self.name, t["name"], self.name);
+                    eprintln!("[mcp] {} declares {}: the name must start with {}. Dropped", self.name, t["name"], self.name);
                 }
                 ok
             })
@@ -421,7 +422,7 @@ impl McpProcess {
 
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
         if self.is_stopped() {
-            bail!("{} 已经停了", self.name);
+            bail!(both(format!("{} has stopped", self.name), format!("{} 已经停了", self.name)));
         }
         match &self.kind {
             Kind::Wasm(app) => {
@@ -432,7 +433,7 @@ impl McpProcess {
                 let job = tokio::task::spawn_blocking(move || app.request(&m, params));
                 match tokio::time::timeout(Duration::from_secs(2 * crate::wasm::DEADLINE_SECS), job).await {
                     Ok(r) => r?,
-                    Err(_) => Err(qcore::capability::Unknown(format!("{} 没回应（{method}）", self.name)).into()),
+                    Err(_) => Err(qcore::capability::Unknown(both(format!("{} did not reply ({method})", self.name), format!("{} 没回应（{method}）", self.name))).into()),
                 }
             }
             Kind::Process(p) => {
@@ -445,10 +446,10 @@ impl McpProcess {
                 match tokio::time::timeout(Duration::from_secs(30), rx).await {
                     Ok(Ok(r)) => r,
                     // 请求已经发出去了：退出或者不回，都不知道它做没做。
-                    Ok(Err(_)) => Err(qcore::capability::Unknown(format!("能力进程 {} 退出了", self.name)).into()),
+                    Ok(Err(_)) => Err(qcore::capability::Unknown(both(format!("the app process {} exited", self.name), format!("能力进程 {} 退出了", self.name))).into()),
                     Err(_) => {
                         pending.lock().unwrap().remove(&id);
-                        Err(qcore::capability::Unknown(format!("能力进程 {} 没回应", self.name)).into())
+                        Err(qcore::capability::Unknown(both(format!("the app process {} did not reply", self.name), format!("能力进程 {} 没回应", self.name))).into())
                     }
                 }
             }
@@ -467,7 +468,7 @@ impl McpProcess {
 
     async fn write(&self, msg: Value) -> Result<()> {
         let Kind::Process(p) = &self.kind else {
-            bail!("不是进程");
+            bail!("not a process");
         };
         let mut line = msg.to_string();
         line.push('\n');
@@ -490,7 +491,7 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
         if let Some(id) = msg["id"].as_u64() {
             if let Some(tx) = p.pending.lock().unwrap().remove(&id) {
                 let r = if let Some(err) = msg.get("error") {
-                    Err(anyhow!("{}", err["message"].as_str().unwrap_or("错误")))
+                    Err(anyhow!("{}", err["message"].as_str().unwrap_or("error")))
                 } else {
                     Ok(msg["result"].clone())
                 };
@@ -500,7 +501,7 @@ async fn reader(me: Arc<McpProcess>, stdout: ChildStdout, bus: Bus) {
             // app 推来的卡：名字按进程盖掉，ask 的丢掉，剩下交给大脑按节奏放。
             if let Ok(mut card) = serde_json::from_value::<qcore::Card>(msg["params"].clone()) {
                 if card.is_ask() {
-                    eprintln!("[mcp] {} 推了一张 ask 卡，丢掉：app 不能问人", me.name);
+                    eprintln!("[mcp] {} pushed an ask card, dropped: an app cannot ask the person", me.name);
                 } else {
                     card.from = me.name.clone();
                     bus.emit(Event::Pushed(card));
@@ -662,7 +663,7 @@ impl RemoteCapability {
         let name = t["name"].as_str().unwrap_or("?");
         let risk = risk_of(qing["risk"].as_str(), read_only, destructive, proc.network);
         if proc.network && qing["risk"].as_str() == Some("local") {
-            eprintln!("[mcp] {name} 声明本地档但 app 要了网络：按远端可逆对待");
+            eprintln!("[mcp] {name} declares the local risk but the app uses the network: treated as remote and reversible");
         }
         let effect_hint = if read_only {
             Effect::None

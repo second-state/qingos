@@ -31,8 +31,8 @@ pub fn near(ip: IpAddr) -> bool {
 
 /// 开分享服务，一直跑。停就 abort 它的任务：端口跟着关。
 pub async fn serve(disk: Disk) -> Result<()> {
-    let l = TcpListener::bind(("0.0.0.0", PORT)).await.with_context(|| format!("开不了 {PORT} 端口"))?;
-    eprintln!("[nearby] 在 {PORT} 端口让附近的掌机装");
+    let l = TcpListener::bind(("0.0.0.0", PORT)).await.with_context(|| format!("cannot open port {PORT}"))?;
+    eprintln!("[nearby] nearby handhelds can install from port {PORT}");
     loop {
         let (mut sock, from) = l.accept().await?;
         if !near(from.ip()) {
@@ -80,7 +80,7 @@ async fn answer(disk: &Disk, sock: &mut TcpStream, from: SocketAddr) -> Result<(
         Some(Ask::Apps) => Response::json(serde_json::json!(disk.shareable())),
         Some(Ask::Pkg(name)) if disk.shareable().iter().any(|o| o.name == name) => match std::fs::read(disk.pkg(&name)) {
             Ok(b) => {
-                eprintln!("[nearby] 给 {} 传了 {name}", from.ip());
+                eprintln!("[nearby] sent {name} to {}", from.ip());
                 Response::bytes(b, "application/gzip")
             }
             Err(_) => missing(),
@@ -93,15 +93,15 @@ async fn answer(disk: &Disk, sock: &mut TcpStream, from: SocketAddr) -> Result<(
 /// 从附近的一台掌机拿一个路径（`/nearby/` 后面的部分）的字节。
 pub async fn fetch(at: SocketAddr, path: &str, max: u64) -> Result<Vec<u8>> {
     if !near(at.ip()) {
-        bail!("{at} 不在局域网里");
+        bail!("{at} is not on the local network");
     }
     let resp = qnet::http_client()?.get(format!("http://{at}/nearby/{path}")).send().await.with_context(|| format!("从 {at} 取 {path}"))?.error_for_status().with_context(|| path.to_string())?;
     if resp.content_length().is_some_and(|n| n > max) {
-        bail!("{path} 太大");
+        bail!("{path} is too large");
     }
-    let bytes = resp.bytes().await.with_context(|| format!("从 {at} 取 {path}"))?;
+    let bytes = resp.bytes().await.with_context(|| format!("get {path} from {at}"))?;
     if bytes.len() as u64 > max {
-        bail!("{path} 太大");
+        bail!("{path} is too large");
     }
     Ok(bytes.to_vec())
 }
@@ -110,13 +110,13 @@ pub async fn fetch(at: SocketAddr, path: &str, max: u64) -> Result<Vec<u8>> {
 /// 对方的列表签名对、比自己的新，先收下；再对着自己的列表挑，被挡的不要。
 pub async fn look(m: &Market, at: SocketAddr) -> Result<Vec<Offer>> {
     let bytes = fetch(at, "list.json", 8 << 20).await?;
-    let sig = String::from_utf8(fetch(at, "list.json.sig", 4096).await?).context("签名不是文字")?;
+    let sig = String::from_utf8(fetch(at, "list.json.sig", 4096).await?).context("the signature is not text")?;
     let seq = qcore::market::List::parse(&bytes)?.seq;
     if seq > m.disk.seq() {
-        m.take(&bytes, &sig).with_context(|| format!("{at} 的集市列表"))?;
-        eprintln!("[nearby] 收下了 {at} 的集市列表，seq {seq}");
+        m.take(&bytes, &sig).with_context(|| format!("the market list of {at}"))?;
+        eprintln!("[nearby] accepted the market list of {at}, seq {seq}");
     }
-    let offers: Vec<Offer> = serde_json::from_slice(&fetch(at, "apps", 1 << 20).await?).context("对方给的不是认得的 JSON")?;
+    let offers: Vec<Offer> = serde_json::from_slice(&fetch(at, "apps", 1 << 20).await?).context("the other side did not send known JSON")?;
     let list = m.disk.list();
     Ok(m.disk.wanted(&offers).into_iter().filter(|o| list.as_ref().and_then(|l| l.app(&o.name)).is_some_and(|e| m.blocked(e).is_none())).collect())
 }

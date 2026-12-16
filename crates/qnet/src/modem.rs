@@ -160,7 +160,7 @@ impl<S: Shared> Rmtfs<S> {
             RMTFS_ALLOC_BUFF => self.alloc(&m),
             RMTFS_GET_DEV_ERROR => self.caller(node, &m).map(|_| vec![(0x10, vec![0])]),
             other => {
-                eprintln!("[modem] rmtfs 不认识的请求 {other}");
+                eprintln!("[modem] rmtfs unknown request {other}");
                 return None;
             }
         };
@@ -171,7 +171,7 @@ impl<S: Shared> Rmtfs<S> {
         let raw = m.get(1).ok_or(qmi::ERR_MALFORMED)?;
         let path = String::from_utf8_lossy(raw).trim_end_matches('\0').to_string();
         let Some(&(_, label)) = PARTITIONS.iter().find(|(p, _)| *p == path) else {
-            eprintln!("[modem] rmtfs 要不认识的分区 {path}");
+            eprintln!("[modem] rmtfs wants the unknown partition {path}");
             return Err(qmi::ERR_INTERNAL);
         };
         let id = |i: usize| Ok(vec![(0x10, (i as u32).to_le_bytes().to_vec())]);
@@ -180,10 +180,10 @@ impl<S: Shared> Rmtfs<S> {
         }
         let i = self.callers.iter().position(Option::is_none).ok_or(qmi::ERR_INTERNAL)?;
         let data = (self.load)(label).map_err(|e| {
-            eprintln!("[modem] rmtfs 读不了分区 {label}：{e}");
+            eprintln!("[modem] rmtfs cannot read partition {label}: {e}");
             qmi::ERR_INTERNAL
         })?;
-        eprintln!("[modem] rmtfs 打开 {path}（{label}，{} 字节）", data.len());
+        eprintln!("[modem] rmtfs opened {path} ({label}, {} bytes)", data.len());
         self.callers[i] = Some(Caller { node, label, data });
         id(i)
     }
@@ -205,7 +205,7 @@ impl<S: Shared> Rmtfs<S> {
     fn alloc(&mut self, m: &qmi::Msg) -> Result<Vec<(u8, Vec<u8>)>, u16> {
         let size = m.u32(2).ok_or(qmi::ERR_MALFORMED)? as u64;
         if size > self.mem.size() {
-            eprintln!("[modem] rmtfs 要 {size} 字节，共用内存只有 {}", self.mem.size());
+            eprintln!("[modem] rmtfs wants {size} bytes, the shared memory has only {}", self.mem.size());
             return Err(qmi::ERR_INTERNAL);
         }
         Ok(vec![(0x10, self.mem.addr().to_le_bytes().to_vec())])
@@ -233,7 +233,7 @@ impl<S: Shared> Rmtfs<S> {
                 let at = (sector + j) as usize * SECTOR;
                 let p = phys + j * SECTOR as u64;
                 if p < addr || p + SECTOR as u64 > addr + size {
-                    eprintln!("[modem] rmtfs 的地址 {p:#x} 不在共用内存里");
+                    eprintln!("[modem] rmtfs address {p:#x} is not in the shared memory");
                     return Err(qmi::ERR_INTERNAL);
                 }
                 let r = if write {
@@ -254,7 +254,7 @@ impl<S: Shared> Rmtfs<S> {
                     mem.write_at(p - addr, &buf)
                 };
                 if let Err(e) = r {
-                    eprintln!("[modem] rmtfs 扇区 {} 读写不了：{e}", sector + j);
+                    eprintln!("[modem] rmtfs cannot read or write sector {}: {e}", sector + j);
                     return Err(qmi::ERR_INTERNAL);
                 }
             }
@@ -311,24 +311,24 @@ pub mod tftp {
 
     /// RRQ / WRQ：操作码、文件名、模式，后面一对一对的选项。
     pub fn parse_request(b: &[u8]) -> Result<Request, (u16, &'static str)> {
-        let op = u16::from_be_bytes([*b.first().ok_or((ERR_BAD_OP, "空包"))?, *b.get(1).ok_or((ERR_BAD_OP, "空包"))?]);
+        let op = u16::from_be_bytes([*b.first().ok_or((ERR_BAD_OP, "empty packet"))?, *b.get(1).ok_or((ERR_BAD_OP, "empty packet"))?]);
         if op != RRQ && op != WRQ {
-            return Err((ERR_BAD_OP, "不是读写请求"));
+            return Err((ERR_BAD_OP, "not a read or write request"));
         }
-        let (path, rest) = cstr(&b[2..]).ok_or((ERR_BAD_OP, "文件名不完整"))?;
-        let (mode, mut rest) = cstr(rest).ok_or((ERR_BAD_OP, "模式不完整"))?;
+        let (path, rest) = cstr(&b[2..]).ok_or((ERR_BAD_OP, "the file name is incomplete"))?;
+        let (mode, mut rest) = cstr(rest).ok_or((ERR_BAD_OP, "the mode is incomplete"))?;
         if !mode.eq_ignore_ascii_case("octet") {
-            return Err((ERR_BAD_OP, "只支持 octet"));
+            return Err((ERR_BAD_OP, "only octet is supported"));
         }
         let opts = if rest.is_empty() {
             None
         } else {
             let mut o = Opts::default();
             while !rest.is_empty() {
-                let (k, r) = cstr(rest).ok_or((ERR_OPTION, "选项不完整"))?;
-                let (v, r) = cstr(r).ok_or((ERR_OPTION, "选项不完整"))?;
+                let (k, r) = cstr(rest).ok_or((ERR_OPTION, "an option is incomplete"))?;
+                let (v, r) = cstr(r).ok_or((ERR_OPTION, "an option is incomplete"))?;
                 rest = r;
-                let num = |lo: u64, hi: u64| v.parse::<u64>().ok().filter(|n| (lo..=hi).contains(n)).ok_or((ERR_OPTION, "选项的值不对"));
+                let num = |lo: u64, hi: u64| v.parse::<u64>().ok().filter(|n| (lo..=hi).contains(n)).ok_or((ERR_OPTION, "bad option value"));
                 match k {
                     "blksize" => o.blksize = Some(num(8, 65464)? as usize),
                     "tsize" => o.tsize = true,
@@ -579,10 +579,10 @@ mod sys {
         fn open() -> Result<SharedMem> {
             let hex = |name: &str| -> Result<u64> {
                 let p = format!("/sys/class/rmtfs/qcom_rmtfs_mem1/{name}");
-                let s = std::fs::read_to_string(&p).with_context(|| format!("读不了 {p}"))?;
+                let s = std::fs::read_to_string(&p).with_context(|| format!("cannot read {p}"))?;
                 Ok(u64::from_str_radix(s.trim().trim_start_matches("0x"), 16)?)
             };
-            let file = File::options().read(true).write(true).open("/dev/qcom_rmtfs_mem1").context("开不了 /dev/qcom_rmtfs_mem1（内核要 CONFIG_QCOM_RMTFS_MEM）")?;
+            let file = File::options().read(true).write(true).open("/dev/qcom_rmtfs_mem1").context("cannot open /dev/qcom_rmtfs_mem1 (the kernel needs CONFIG_QCOM_RMTFS_MEM)")?;
             Ok(SharedMem { file, addr: hex("phys_addr")?, size: hex("size")? })
         }
     }
@@ -613,7 +613,7 @@ mod sys {
             .collect();
         // 插着 U 盘时可能重名：eMMC 优先。
         devs.sort_by_key(|d| !d.starts_with("mmcblk"));
-        let dev = devs.first().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("没有卷标 {label} 的分区")))?;
+        let dev = devs.first().ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no partition has the label {label}")))?;
         std::fs::read(format!("/dev/{dev}"))
     }
 
@@ -676,9 +676,9 @@ mod sys {
             return Ok(true);
         }
         let mem = SharedMem::open()?;
-        eprintln!("[modem] 共用内存 {:#x}，{} KB", mem.addr, mem.size / 1024);
+        eprintln!("[modem] shared memory {:#x}, {} KB", mem.addr, mem.size / 1024);
         let rmtfs = Rmtfs::new(mem, Box::new(read_partition));
-        let sock = Qrtr::open(None).context("开不了 QRTR socket（内核要 CONFIG_QRTR）")?;
+        let sock = Qrtr::open(None).context("cannot open the QRTR socket (the kernel needs CONFIG_QRTR)")?;
         sock.publish(RMTFS_SERVICE, 1, 0)?;
         std::thread::Builder::new().name("rmtfs".into()).spawn(move || serve_rmtfs(sock, rmtfs))?;
         let sock = Qrtr::open(None)?;
@@ -687,11 +687,11 @@ mod sys {
 
         let state = std::fs::read_to_string(rproc.join("state")).unwrap_or_default();
         if state.trim() == "offline" {
-            std::fs::write(rproc.join("state"), "start").map_err(|e| anyhow!("modem 起不来：{e}"))?;
-            eprintln!("[modem] rmtfs、TFTP 起好了，modem 启动了");
+            std::fs::write(rproc.join("state"), "start").map_err(|e| anyhow!("cannot start the modem: {e}"))?;
+            eprintln!("[modem] rmtfs and TFTP are up, the modem started");
         } else {
             // 运行时重起过：modem 还在跑，服务重新发布了它会再来找。
-            eprintln!("[modem] rmtfs、TFTP 起好了，modem 本来就在（{}）", state.trim());
+            eprintln!("[modem] rmtfs and TFTP are up, the modem was already running ({})", state.trim());
         }
         Ok(true)
     }
@@ -704,7 +704,7 @@ mod sys {
                 Ok((n, from)) => {
                     if let Some(reply) = rmtfs.handle(from.node, &buf[..n]) {
                         if let Err(e) = sock.send_to(from, &reply) {
-                            eprintln!("[modem] rmtfs 回不了：{e}");
+                            eprintln!("[modem] rmtfs cannot reply: {e}");
                         }
                     }
                 }
@@ -712,12 +712,12 @@ mod sys {
                 Err(e) if e.raw_os_error() == Some(libc::ENETRESET) => match Qrtr::open(None).and_then(|s| s.publish(RMTFS_SERVICE, 1, 0).map(|_| s)) {
                     Ok(s) => sock = s,
                     Err(e) => {
-                        eprintln!("[modem] rmtfs 重开不了：{e}");
+                        eprintln!("[modem] rmtfs cannot open again: {e}");
                         std::thread::sleep(Duration::from_secs(1));
                     }
                 },
                 Err(e) => {
-                    eprintln!("[modem] rmtfs 收不到：{e}");
+                    eprintln!("[modem] rmtfs cannot receive: {e}");
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
@@ -734,19 +734,19 @@ mod sys {
                     // 每次传送一个线程、一个 socket：块之间要等对方确认。
                     std::thread::spawn(move || {
                         if let Err(e) = transfer(&pkt, from) {
-                            eprintln!("[modem] TFTP：{e:#}");
+                            eprintln!("[modem] TFTP: {e:#}");
                         }
                     });
                 }
                 Err(e) if e.raw_os_error() == Some(libc::ENETRESET) => match Qrtr::open(None).and_then(|s| s.publish(TFTP_SERVICE, 1, 0).map(|_| s)) {
                     Ok(s) => sock = s,
                     Err(e) => {
-                        eprintln!("[modem] TFTP 重开不了：{e}");
+                        eprintln!("[modem] TFTP cannot open again: {e}");
                         std::thread::sleep(Duration::from_secs(1));
                     }
                 },
                 Err(e) => {
-                    eprintln!("[modem] TFTP 收不到：{e}");
+                    eprintln!("[modem] TFTP cannot receive: {e}");
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
@@ -763,7 +763,7 @@ mod sys {
             Ok(r) => r,
             Err((code, why)) => {
                 sock.send(&tftp::error(code, why))?;
-                return Err(anyhow!("请求不对：{why}"));
+                return Err(anyhow!("bad request: {why}"));
             }
         };
         let file = match tftp::translate(&req.path) {
@@ -775,7 +775,7 @@ mod sys {
             let code = if req.write { tftp::ERR_ACCESS } else { tftp::ERR_NOT_FOUND };
             sock.send(&tftp::error(code, "file not found"))?;
             // modem 会挨个试几个路径，找不到是常事：只记一行。
-            eprintln!("[modem] TFTP 没有 {}", req.path);
+            eprintln!("[modem] TFTP has no {}", req.path);
             return Ok(());
         };
         if req.write {
@@ -790,7 +790,7 @@ mod sys {
             Ok(f) => f,
             Err(e) => {
                 sock.send(&tftp::error(tftp::ERR_NOT_FOUND, "file not found"))?;
-                eprintln!("[modem] TFTP 没有 {}（{e}）", req.path);
+                eprintln!("[modem] TFTP has no {} ({e})", req.path);
                 return Ok(());
             }
         };
@@ -799,9 +799,9 @@ mod sys {
         let plan = tftp::Plan::new(len, &o);
         if plan.last > u16::MAX as u32 {
             sock.send(&tftp::error(tftp::ERR_OPTION, "file too large"))?;
-            return Err(anyhow!("{} 太大，块号不够", path.display()));
+            return Err(anyhow!("{} is too large for the block numbers", path.display()));
         }
-        eprintln!("[modem] TFTP 送 {} → {}（{} 字节）", req.path, path.display(), plan.total);
+        eprintln!("[modem] TFTP sends {} → {} ({} bytes)", req.path, path.display(), plan.total);
         let send_blocks = |acked: u32| -> Result<()> {
             let mut buf = vec![0u8; plan.blksize];
             for n in plan.next(acked) {
@@ -820,7 +820,7 @@ mod sys {
         loop {
             let n = match sock.recv_from(&mut buf) {
                 Ok((n, _)) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(anyhow!("{} 等确认超时", req.path)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(anyhow!("{}: no acknowledgement in time", req.path)),
                 Err(e) => return Err(e.into()),
             };
             if n < 4 {
@@ -831,7 +831,7 @@ mod sys {
                 tftp::ACK if arg as u32 >= plan.last => return Ok(()),
                 tftp::ACK => send_blocks(arg as u32)?,
                 tftp::ERROR if arg == tftp::END_OF_TRANSFER => return Ok(()),
-                tftp::ERROR => return Err(anyhow!("modem 说 {} 出错 {arg}", req.path)),
+                tftp::ERROR => return Err(anyhow!("the modem says {} has error {arg}", req.path)),
                 _ => {}
             }
         }
@@ -854,7 +854,7 @@ mod sys {
         loop {
             let n = match sock.recv_from(&mut buf) {
                 Ok((n, _)) => n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(anyhow!("{} 等数据超时", req.path)),
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Err(anyhow!("{}: no data in time", req.path)),
                 Err(e) => return Err(e.into()),
             };
             if n < 4 || u16::from_be_bytes([buf[0], buf[1]]) != tftp::DATA {
@@ -872,7 +872,7 @@ mod sys {
             }
             if done {
                 write_atomic(path, &data)?;
-                eprintln!("[modem] TFTP 存 {} → {}（{} 字节）", req.path, path.display(), data.len());
+                eprintln!("[modem] TFTP saves {} → {} ({} bytes)", req.path, path.display(), data.len());
                 return Ok(());
             }
             expect = expect.wrapping_add(1);

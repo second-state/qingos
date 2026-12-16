@@ -85,10 +85,10 @@ rm -f "$FIFO" "$MON" "$LOG"; mkfifo "$FIFO"
 exec 3>"$FIFO"
 
 echo "== 一、开机，检测出要登录"
-check "串口上说要先在网页上登录" wait_for "要先在网页上登录" 150
+check "串口上说要先在网页上登录" wait_for "needs a web sign-in first" 150
 # 慢的机器上外网的检测比控制台先说完：等控制台打出口令再取。
-wait_for '口令 [0-9]\{4\}' 60
-CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+wait_for 'password [0-9]\{6\}' 60
+CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 sleep 3; shot 1-home
 
 echo "== 二、点横条，开登录页"
@@ -99,25 +99,25 @@ python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}" >/dev/null || { RED
 RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${CNT[@]}" | cut -d' ' -f3)
 AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}")
 check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
-check "浏览器进程起来了" wait_for "浏览器进程起来了" 20
+check "浏览器进程起来了" wait_for "the browser process started" 20
 WANT="/welcome /login /style.css /portal.js"
 case "${1:-}" in heap|dom|img|drag) WANT="/welcome /login" ;; esac
 check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
 
 if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
   echo "== 三、页一直要内存"
-  check "浏览器进程隔离着（内存上限设上了）" wait_for "浏览器进程起来了.*隔离着" 5
-  check "浏览器进程停了" wait_for "浏览器进程退出了" 120
+  check "浏览器进程隔离着（内存上限设上了）" wait_for "the browser process started.*isolated)" 5
+  check "浏览器进程停了" wait_for "the browser process exited" 120
   if [ "$1" != img ]; then
-    check "是引擎停的：到了它的上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q '这一页用的内存太多'"
+    check "是引擎停的：到了它的上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'this page uses too much memory'"
   else
     check "是内核停的：进程到了内存上限" sh -c "sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -qi 'out of memory\|oom-kill\|Killed process'"
   fi
   sleep 2; shot 2-stopped
   check "系统照常：控制台还答话，屏还画得出" sh -c "test -s '$SHOTS/2-stopped.png' && python3 -I image/png-find.py '$SHOTS/2-stopped.png' d70015 1 >/dev/null; curl -s -m 10 -o /dev/null -w '%{http_code}' -H 'X-Qing-Code: $CODE' $CON/api/screen | grep -q 200"
-  check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac '口令 [0-9]\{4\}') -le 2"
+  check "运行时没有重启" sh -c "test \$(sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -ac 'password [0-9]\{6\}') -le 2"
   printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
-  clean | grep -aiE "浏览器|out of memory|oom|Killed process|内存太多" | head -12
+  clean | grep -aiE "browser|out of memory|oom|Killed process|too much memory" | head -12
   if [ -z "$fail" ]; then echo "== 要内存的页（$1）被停下，过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${SHOTS}/"; exit 1; fi
   exit 0
 fi
@@ -152,19 +152,19 @@ check "点了「连接」" tap dc2828 6-agree 10
 check "网关收到的表单是对的（房间号、同意、脚本算的口令、cookie）" gw_wait "POST /auth room=1208 agree=on token=T[0-9a-f]* cookie=sid=s42 -> ok" 15
 
 echo "== 四、放行以后"
-check "设备再测，外网通了" wait_for "外网通" 30
+check "设备再测，外网通了" wait_for "the internet is reachable" 30
 sleep 3; shot 7-after
 RED1=$(python3 -I image/png-find.py "$SHOTS/7-after.png" "${CNT[@]}" | cut -d' ' -f3)
 if [ "${RED[1]}" = 50 ]; then
   check "页关了，横条摘了（红的 ${RED0:-?} → ${RED1:-0} 个像素）" test "${RED1:-0}" -lt "${RED0:-0}"
 else
   # 版面家上那一行摘了提示，后面的字补上来，红的不一定变少：看页关了（屏上没有登录页的格子）。提示摘没摘，qscreen 的单元测试管。
-  check "页关了" sh -c "grep -q '网页登录成了' '$LOG' && ! python3 -I image/png-find.py '$SHOTS/7-after.png' c8e6ff >/dev/null"
+  check "页关了" sh -c "grep -q 'web sign-in done' '$LOG' && ! python3 -I image/png-find.py '$SHOTS/7-after.png' c8e6ff >/dev/null"
 fi
 check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
 check "日志里没有填的口令" sh -c "! grep -q 'qing2026' '$LOG'"
 check "没有错的提交" sh -c "! grep -q -- '-> bad' '$GW'"
 
 printf '/quit\n' >&3; sleep 2; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-
-clean | grep -aE "外网|网页上登录|浏览器|脚本出错" | head -12
+clean | grep -aE "the internet|web sign-in|browser|script error" | head -12
 if [ -z "$fail" ]; then echo "== 在设备上登录登录页 Wi‑Fi 过了，截图在 ${SHOTS}/"; else echo "== 没过，看 ${LOG}、${GW}、${SHOTS}/"; exit 1; fi

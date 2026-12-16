@@ -57,7 +57,7 @@ QING_DISPLAY="cocoa,show-cursor=on" QING_CAP_ENV="QING_FAMILY_SERVER=http://10.0
 
 ## 出问题怎么办
 
-- 窗口是黑的：等两秒。还黑就看终端有没有「小屏：」那一行。
+- 窗口是黑的：等两秒。还黑就看终端有没有 `[screen] 1280x800` 那一行。
 - 点不中：窗口被缩放了。QEMU 窗口菜单 View 选 100%。
 - 想重来：`/quit`，再跑 demo.sh。授权、设置、记忆在 image/out/qing-state.img 里，删了就是出厂。
 - 说了没反应：右上角是不是「静音」。没在听时按过 C 就是静音了，再按 C 解开。

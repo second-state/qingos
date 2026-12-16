@@ -10,9 +10,9 @@ pub fn setup(prio: i32, cores: &[usize]) {
     // SAFETY: 都是不带指针或者指针指向这里的值的系统调用。
     unsafe {
         if libc::mlockall(libc::MCL_CURRENT | libc::MCL_FUTURE) == 0 {
-            done.push("锁了内存".to_string());
+            done.push("memory locked".to_string());
         } else {
-            eprintln!("[运动] 锁不住内存：{}", io::Error::last_os_error());
+            eprintln!("[motion] cannot lock the memory: {}", io::Error::last_os_error());
         }
         if prio > 0 {
             // musl 的 sched_param 多几个字段：先全清零，再填优先级。
@@ -20,9 +20,9 @@ pub fn setup(prio: i32, cores: &[usize]) {
             p.sched_priority = prio;
             // musl 的 sched_setscheduler 故意不做（总是 ENOSYS），直接调系统调用。0 是调它的这条线程。
             if libc::syscall(libc::SYS_sched_setscheduler, 0, libc::SCHED_FIFO, &p as *const libc::sched_param) == 0 {
-                done.push(format!("实时优先级 {prio}"));
+                done.push(format!("real-time priority {prio}"));
             } else {
-                eprintln!("[运动] 拿不到实时优先级 {prio}：{}", io::Error::last_os_error());
+                eprintln!("[motion] cannot get real-time priority {prio}: {}", io::Error::last_os_error());
             }
         }
         if !cores.is_empty() {
@@ -31,12 +31,12 @@ pub fn setup(prio: i32, cores: &[usize]) {
                 libc::CPU_SET(*c, &mut set);
             }
             if libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set) == 0 {
-                done.push(format!("绑在核 {cores:?}"));
+                done.push(format!("bound to cores {cores:?}"));
             } else {
-                eprintln!("[运动] 绑不到核 {cores:?}：{}", io::Error::last_os_error());
+                eprintln!("[motion] cannot bind to cores {cores:?}: {}", io::Error::last_os_error());
             }
         }
-        eprintln!("[运动] 用户 {}，{}", libc::getuid(), if done.is_empty() { "准时的几样都没做到".into() } else { done.join("、") });
+        eprintln!("[motion] user {}, {}", libc::getuid(), if done.is_empty() { "no real-time measure is active".into() } else { done.join(", ") });
     }
 }
 

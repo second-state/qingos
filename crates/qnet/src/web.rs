@@ -44,7 +44,7 @@ impl reqwest::dns::Resolve for Outside {
             let ips = crate::resolve(name.as_str()).await.map_err(|e| -> Box<dyn std::error::Error + Send + Sync> { e.into() })?;
             let ips: Vec<IpAddr> = ips.into_iter().filter(|ip| local || !inside(ip)).collect();
             if ips.is_empty() {
-                return Err("这个名字指到设备自己，不取".into());
+                return Err("this name points to the device itself, refused".into());
             }
             let addrs: reqwest::dns::Addrs = Box::new(ips.into_iter().map(|ip| std::net::SocketAddr::new(ip, 0)));
             Ok(addrs)
@@ -58,14 +58,14 @@ fn inside(ip: &IpAddr) -> bool {
 
 /// 这个地址能不能取：只取 http 和 https，不取设备自己。
 fn allowed(url: &str, local: bool) -> Result<reqwest::Url, String> {
-    let u = reqwest::Url::parse(url).map_err(|e| format!("地址不对：{e}"))?;
+    let u = reqwest::Url::parse(url).map_err(|e| format!("bad address: {e}"))?;
     if !matches!(u.scheme(), "http" | "https") {
-        return Err(format!("不取 {} 的地址", u.scheme()));
+        return Err(format!("refused an address with scheme {}", u.scheme()));
     }
     let host = u.host_str().unwrap_or_default().trim_start_matches('[').trim_end_matches(']').to_string();
     let own = host.eq_ignore_ascii_case("localhost") || host.to_ascii_lowercase().ends_with(".localhost") || host.parse::<IpAddr>().is_ok_and(|ip| inside(&ip));
     if host.is_empty() || (own && !local) {
-        return Err("不取设备自己的地址".into());
+        return Err("refused an address of the device itself".into());
     }
     Ok(u)
 }
@@ -93,7 +93,7 @@ impl Web {
 
     async fn run(&self, f: Fetch, on: &mut impl FnMut(Got)) -> Result<(), String> {
         let url = allowed(&f.url, self.local)?;
-        let method = reqwest::Method::from_bytes(f.method.as_bytes()).map_err(|_| format!("不认识的方法 {}", f.method))?;
+        let method = reqwest::Method::from_bytes(f.method.as_bytes()).map_err(|_| format!("unknown method {}", f.method))?;
         let mut req = self.client.request(method, url);
         for (k, v) in &f.headers {
             // 这几个由连接自己定。
@@ -105,13 +105,15 @@ impl Web {
             req = req.body(f.body);
         }
         let mut r = req.send().await.map_err(|e| format!("{e}"))?;
+        // 检测时网关没给时间的，登录页的回答里多半有。
+        crate::sntp::set_from_web(r.headers());
         let headers = r.headers().iter().filter_map(|(k, v)| Some((k.as_str().to_string(), v.to_str().ok()?.to_string()))).collect();
         on(Got::Response { status: r.status().as_u16(), headers, url: r.url().to_string() });
         let mut total = 0;
         while let Some(chunk) = r.chunk().await.map_err(|e| format!("{e}"))? {
             total += chunk.len();
             if total > MAX_BODY {
-                return Err("内容太大，不取了".into());
+                return Err("the content is too large".into());
             }
             on(Got::Data(chunk.to_vec()));
         }

@@ -58,13 +58,13 @@ boot() {  # 开一次机，等到能说话。$1 是给 run.sh 的环境变量
   rm -f "$FIFO" "$MON"; mkfifo "$FIFO"
   ( env $1 QING_TOUCH=0 QING_SCREEN=720x480 QING_MONITOR=$MON QING_STATE=$STATE QING_CONSOLE_PORT=8082 ARCH=arm64 image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
-  wait_for "它在等你说话" 150
+  wait_for "type a sentence" 150
 }
 halt() { printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-; }
 CON=http://127.0.0.1:8082
 api() { curl -s -m 20 -H "X-Qing-Code: $CODE" "$@"; }
 claude() {
-  CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   api -X POST -d "{\"backend\":\"anthropic\",\"model\":\"claude-haiku-4-5-20251001\",\"base_url\":\"http://10.0.2.2:$PORT/anthropic\",\"key\":\"sk-build-test\"}" "$CON/api/model" >/dev/null
 }
 say() { api -X POST --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$1")" "$CON/api/say" >/dev/null; }
@@ -83,13 +83,13 @@ say '编一下：rocks'
 # 远端档第一次问人。
 check "源码要出设备，先问人" allow_always
 check "要先登录，码交回模型" wait_for "user_code QING-1234" 30
-check "后台问到令牌，存下来" wait_for "\[build\] tester 登录好了" 20
+check "后台问到令牌，存下来" wait_for "\[build\] tester signed in" 20
 
 echo "== 二、编 rocks：发源码，拿回包，装上打开"
 say '编一下：rocks'
-check "设备编了本机码，屏上问过，装上了" press_a_until "\[build\] rocks（源码 [0-9]* 字节）编好了：rocks installed" 60
+check "设备编了本机码，屏上问过，装上了" press_a_until "\[build\] rocks ([0-9]* bytes of source) built: rocks installed" 60
 check "只发了那五样" grep -qx "Cargo.toml app.toml assets assets/ship.txt src src/main.rs" "$WORK/names.txt"
-check "装进去、打开了" has "云上编好的 rocks.*新装"
+check "装进去、打开了" has "cloud build rocks.*new install"
 
 echo "== 三、编 broken：编译器的输出交回模型"
 say '编一下：broken'

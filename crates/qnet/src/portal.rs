@@ -5,8 +5,9 @@
 
 use std::time::Duration;
 
-/// 按顺序试的地址。都只回一个空的 204。第一个在国内也能取到。
-pub const URLS: &[&str] = &["http://www.google.cn/generate_204", "http://connectivitycheck.gstatic.com/generate_204"];
+/// 按顺序试的地址。都只回一个空的 204。
+/// 只有 gstatic：多数系统用它。掌机不在中国大陆卖，不留 google.cn 兜底（2026-12-13 dragon 定，ADR 0080 第 7 条）。
+pub const URLS: &[&str] = &["http://connectivitycheck.gstatic.com/generate_204"];
 
 /// 检测的结果。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,17 +39,18 @@ pub async fn check_at(urls: &[&str]) -> Check {
         Ok(c) => c,
         Err(e) => return Check::Unknown(format!("{e:#}")),
     };
-    let mut last = String::from("没有地址可试");
+    let mut last = String::from("no address to try");
     for url in urls {
         match client.get(*url).send().await {
             Ok(r) => {
+                crate::sntp::set_from_web(r.headers());
                 let status = r.status().as_u16();
                 let location = r.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
                 // 有的网关回 200 加一页登录的 HTML，有的回 204 却带着内容：只认空的 204。
                 let body = r.bytes().await.map(|b| b.len()).unwrap_or(0);
                 return judge(status, location, body);
             }
-            Err(e) => last = format!("{url}：{e}"),
+            Err(e) => last = format!("{url}: {e}"),
         }
     }
     Check::Unknown(last)
@@ -108,6 +110,11 @@ mod tests {
         assert!(matches!(check_at(&[&dead]).await, Check::Unknown(_)));
         let url = serve("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n").await;
         assert_eq!(check_at(&[&dead, &url]).await, Check::Open, "第一个连不上，试第二个");
+    }
+
+    #[test]
+    fn only_gstatic_is_tried() {
+        assert_eq!(URLS, ["http://connectivitycheck.gstatic.com/generate_204"]);
     }
 
     #[test]

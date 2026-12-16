@@ -57,13 +57,13 @@ boot() {  # 开一次机，等到能说话。$1 是给 run.sh 的环境变量
   rm -f "$FIFO" "$OUT/monitor.sock" "$OUT/qmp.sock"; mkfifo "$FIFO"
   ( env $1 QING_STATE=$STATE QING_CONSOLE_PORT=8081 ARCH=$ARCH image/run.sh < "$FIFO" > "$LOG" 2>&1 ) & Q=$!
   exec 3>"$FIFO"
-  wait_for "它在等你说话" 150
+  wait_for "type a sentence" 150
 }
 halt() { printf '/quit\n' >&3; sleep 3; kill $Q 2>/dev/null; wait $Q 2>/dev/null; exec 3>&-; }
 CON=http://127.0.0.1:8081
 api() { curl -s -m 20 -H "X-Qing-Code: $CODE" "$@"; }
 claude() {  # 控制台里把模型换成宿主机上假的 Claude
-  CODE=$(clean | grep -ao '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+  CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
   api -X POST -d "{\"backend\":\"anthropic\",\"model\":\"claude-haiku-4-5-20251001\",\"base_url\":\"http://10.0.2.2:$PORT/anthropic\",\"key\":\"sk-workspace-test\"}" "$CON/api/model" >/dev/null
 }
 say() { api -X POST --data-binary "$(python3 -c 'import json,sys; print(json.dumps({"text": sys.argv[1]}))' "$1")" "$CON/api/say" >/dev/null; }
@@ -80,7 +80,7 @@ check "测试跑完" wait_for "ws-tests-exit-[0-9]" 120
 check "八个都过" has "test result: ok. 8 passed"
 check "隔离的那个没有跳过" test -z "$(clean | grep '不是 root')"
 printf 'exit\n' >&3
-check "exit 回到擎" wait_for "回到擎" 10
+check "exit 回到擎" wait_for "back in QingOS" 10
 halt
 
 python3 image/fakeweb.py $PORT >/dev/null 2>&1 & WEB=$!
@@ -103,7 +103,7 @@ state
 check "开机（lsm=lockdown）" boot "QING_APPEND=lsm=lockdown"
 claude
 say '跑一下：echo ran > b.txt'
-check "报内核没有 Landlock" wait_for "内核没有 Landlock" 30
+check "报内核没有 Landlock" wait_for "the kernel has no Landlock" 30
 halt
 check "命令没有跑" test -z "$(debugfs -R 'cat /workspace/b.txt' "$STATE" 2>/dev/null)"
 

@@ -33,7 +33,7 @@ shot() { sleep "${2:-1.5}"; python3 image/shot.py "$SHOTS/$1.png"; }
 echo "== 等开机（看串口上出现小屏那一行）；开机画面能截到就截几张"
 n=0
 for i in $(seq 480); do
-  grep -q '小屏' "$LOG" 2>/dev/null && break
+  grep -q '\[screen\] .*[0-9]×[0-9]' "$LOG" 2>/dev/null && break
   if [ -S "$OUT/monitor.sock" ] && grep -q 'qinit' "$LOG" 2>/dev/null && [ "$n" -lt 4 ]; then
     n=$((n+1))
     python3 image/shot.py "$SHOTS/00-boot-$n.png" >/dev/null 2>&1 || true
@@ -42,8 +42,8 @@ for i in $(seq 480); do
   sleep 0.25
   [ "$i" = 480 ] && { echo "开机超时，串口记录："; tail -20 "$LOG"; exit 1; }
 done
-grep '小屏' "$LOG" | head -1
-CODE=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o '口令 [0-9]\{4\}' | head -1 | cut -d' ' -f2)
+grep '\[screen\] .*[0-9]×[0-9]' "$LOG" | head -1
+CODE=$(sed 's/\x1b\[[0-9;]*m//g' "$LOG" | grep -o 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 CON=http://127.0.0.1:${QING_CONSOLE_PORT:-8080}
 sleep 3
 

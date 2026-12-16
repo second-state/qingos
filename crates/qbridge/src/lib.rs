@@ -89,8 +89,8 @@ impl Bridge {
                             knob,
                         }) => {
                             eprintln!(
-                                "[bridge] {tag}：MCU 在线 v{version}，{leds} 颗灯，{buttons} 个键{}",
-                                if knob { "，有旋钮" } else { "" }
+                                "[bridge] {tag}: MCU online v{version}, {leds} LEDs, {buttons} buttons{}",
+                                if knob { ", knob" } else { "" }
                             );
                             // 它刚复位（或者刚被我们问到），把当前状态补给它。
                             let ring = *last_ring.lock().unwrap();
@@ -107,7 +107,7 @@ impl Bridge {
                         Some(FromMcu::KnobHold) => bus.emit(Event::Halt),
                         Some(FromMcu::Knob(steps)) => bus.emit(Event::Knob(steps)),
                         Some(FromMcu::KnobClick) => {
-                            eprintln!("[bridge] 旋钮点了一下");
+                            eprintln!("[bridge] knob pressed");
                             bus.emit(Event::KnobClick)
                         }
                         Some(FromMcu::Mute(on)) => bus.emit(Event::Mute(on)),
@@ -115,10 +115,10 @@ impl Bridge {
                         Some(FromMcu::Pong) => {}
                         Some(FromMcu::Halt) => bus.emit(Event::Halt),
                         Some(FromMcu::Log(text)) => eprintln!("[mcu] {text}"),
-                        None => eprintln!("[bridge] {tag}：看不懂：{line}"),
+                        None => eprintln!("[bridge] {tag}: unknown line: {line}"),
                     }
                 }
-                eprintln!("[bridge] {tag}：线断了");
+                eprintln!("[bridge] {tag}: disconnected");
             });
         }
 
@@ -191,13 +191,13 @@ impl Bridge {
             .unwrap_or(false);
         if is_socket {
             let s = std::os::unix::net::UnixStream::connect(path)
-                .with_context(|| format!("连不上 {path}"))?;
+                .with_context(|| format!("cannot connect to {path}"))?;
             s.set_nonblocking(true)?;
             let s = tokio::net::UnixStream::from_std(s)?;
             let (r, w) = s.into_split();
             return Ok(Self::start(path, r, w, bus, keys));
         }
-        let (r, w) = serial::open(path, baud).with_context(|| format!("打不开串口 {path}"))?;
+        let (r, w) = serial::open(path, baud).with_context(|| format!("cannot open serial port {path}"))?;
         Ok(Self::start(path, r, w, bus, keys))
     }
 }

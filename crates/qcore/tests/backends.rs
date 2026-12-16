@@ -290,9 +290,9 @@ async fn private_sentences_are_not_sent_out_to_synthesize() {
     let svc = qcore::model::ModelService::new(&cfg, Arc::new(qcore::model::mock::MockModel), None);
     svc.mark_private(["朝阳区望京街 8 号".to_string()]);
     let err = svc.speak("user:dragon", "家在朝阳区望京街 8 号。", &mut |_: &[u8]| {}).await.unwrap_err();
-    assert!(err.to_string().contains("私事"), "{err}");
+    assert!(err.to_string().contains("private"), "{err}");
     let err = svc.speak("user:dragon", "明天晴。", &mut |_: &[u8]| {}).await.unwrap_err();
-    assert!(!err.to_string().contains("私事"), "{err}");
+    assert!(!err.to_string().contains("private"), "{err}");
 }
 
 fn sse(events: &[Value]) -> String {

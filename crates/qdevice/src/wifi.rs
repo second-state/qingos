@@ -8,32 +8,31 @@ use std::time::Duration;
 pub enum Joined {
     /// 连上了。`saved` 是存口令和名字有没有成：成了下次开机连它。
     Ok { info: qnet::NetInfo, saved: anyhow::Result<()> },
-    /// 没连上。`why` 是给人看的原因；`back` 是退回去的那个网（名字、地址），没退回去就是 None。
+    /// 没连上。`why` 是原因（英文，写日志用；给人看的用 [`failed`]）；`back` 是退回去的那个网（名字、地址），没退回去就是 None。
     Failed { why: String, back: Option<(String, qnet::NetInfo)> },
 }
 
-/// 连 `ssid`。口令不打印。
+/// 连 `ssid`。口令不打印。空口令是连没有密码的：连上了也不存，原来存的那个不动，下次开机还连原来的。
+/// 为什么不存：没有密码的热点谁都能开一个同名的，自己连过去会连到假的。
 pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined {
     // 连不上时回到原来那个：设置里存的，或者开机配的。
     let mut before = net.clone();
     if let Ok(Some(s)) = store.setting(SETTING_WIFI_SSID) {
         before.wifi_ssid = s;
     }
-    let before = before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p }));
+    let before = qnet::wifi_open().or_else(|| before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p })));
     let timeout = Duration::from_secs(net.timeout_secs.max(20));
     match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() })).await {
+        Ok(info) if psk.is_empty() => Joined::Ok { info, saved: Ok(()) },
         Ok(info) => {
-            // 连上了才存：口令写文件（只有 root 能读），名字进设置；再记进连上过的网里。
-            let saved = qcore::model::write_key(&net.wifi_psk_file, psk)
+            // 连上了才存：口令加密后写文件（只有 root 能读，ADR 0083），名字进设置；再记进连上过的网里。
+            let saved = qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI, std::path::Path::new(&net.wifi_psk_file), psk.as_bytes())
                 .and_then(|_| store.set_setting(SETTING_WIFI_SSID, ssid))
                 .and_then(|_| remember(net, ssid, psk));
             Joined::Ok { info, saved }
         }
         Err(e) => {
-            let mut why = format!("连不上 {ssid}：{e:#}");
-            if why.contains("握手") {
-                why.push_str("。口令对吗？");
-            }
+            let why = format!("{e:#}");
             let back = match before.filter(|b| b.ssid != ssid) {
                 Some(b) => {
                     let old = b.ssid.clone();
@@ -49,25 +48,41 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str) -> Joined 
 /// 最多记多少个连上过的网。
 const KNOWN_MAX: usize = 16;
 
-/// 连上过的网存在口令文件旁边的 wifi-known.json（只有 root 能读）：`[["名字","口令"], …]`，最近连的在前。
+/// 读连上过的网（`NetCfg::known_file`，加密的：`[["名字","口令"], …]`，最近连的在前）。没有、解不开是空的。
 /// 恢复出厂时和状态盘上别的文件一起删掉。
-fn known_path(net: &NetCfg) -> std::path::PathBuf {
-    std::path::Path::new(&net.wifi_psk_file).with_file_name("wifi-known.json")
-}
-
-/// 读连上过的网。没有、读不了是空的。
 pub fn load_known(net: &NetCfg) -> Vec<qnet::WifiCfg> {
-    let Ok(bytes) = std::fs::read(known_path(net)) else { return Vec::new() };
-    let pairs: Vec<(String, String)> = serde_json::from_slice(&bytes).unwrap_or_default();
-    pairs.into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
+    net.known_wifi().into_iter().map(|(ssid, psk)| qnet::WifiCfg { ssid, psk }).collect()
 }
 
 fn save_known(net: &NetCfg, known: &[qnet::WifiCfg]) -> anyhow::Result<()> {
     let pairs: Vec<(&str, &str)> = known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect();
-    let path = known_path(net);
-    qcore::write_atomic(&path, &serde_json::to_vec(&pairs)?, Some(0o600)).map_err(|e| anyhow::anyhow!("写不了 {}：{e}", path.display()))?;
+    qcore::seal::write(&net.seal_keys(), qcore::config::SEAL_WIFI_KNOWN, &net.known_file(), &serde_json::to_vec(&pairs)?)?;
     qnet::set_known(known.to_vec());
     Ok(())
+}
+
+/// 开机时先调：加密以前的明文、用状态盘密钥加密而现在读得到芯片编号的，重新加密写回（ADR 0083 第 3、4 条）。
+/// 解不开的说一句，不动它：当作没存过。
+pub fn seal_at_boot(net: &NetCfg) {
+    use qcore::seal::Opened;
+    let keys = net.seal_keys();
+    for (path, purpose) in [(std::path::PathBuf::from(&net.wifi_psk_file), qcore::config::SEAL_WIFI), (net.known_file(), qcore::config::SEAL_WIFI_KNOWN)] {
+        let plain = match qcore::seal::read(&keys, purpose, &path) {
+            None | Some(Opened::Sealed { stale: false, .. }) => continue,
+            Some(Opened::Foreign(_)) => {
+                eprintln!("[wifi] cannot decrypt the password in {} (was the card in another device?): treated as not saved, connect again", path.display());
+                continue;
+            }
+            Some(Opened::Plain(p)) => p,
+            Some(Opened::Sealed { plain, .. }) => plain,
+        };
+        // 旧的口令文件末尾有换行：去掉再存。
+        let plain = if purpose == qcore::config::SEAL_WIFI { String::from_utf8_lossy(&plain).trim().as_bytes().to_vec() } else { plain };
+        match qcore::seal::write(&keys, purpose, &path, &plain) {
+            Ok(()) => eprintln!("[wifi] encrypted {}", path.display()),
+            Err(e) => eprintln!("[wifi] cannot encrypt {}: {e:#}", path.display()),
+        }
+    }
 }
 
 /// 记下一个连上了的网，放到最前面（同名的旧口令换掉）。
@@ -109,13 +124,13 @@ pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::
             Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk).await {
                 Joined::Ok { info, saved } => {
                     if let Err(e) = saved {
-                        eprintln!("[ap] 连上 {} 了，可是没存住：{e:#}", w.ssid);
+                        eprintln!("[ap] connected to {}, but not saved: {e:#}", w.ssid);
                     }
                     tell(bus, true, format!("连上 {} 了", w.ssid));
                     return Some(info);
                 }
                 Joined::Failed { why, back } => {
-                    eprintln!("[ap] {why}");
+                    eprintln!("[ap] cannot connect to {}: {why}", w.ssid);
                     tell(bus, false, format!("没连上 {}，配网热点再开一次", w.ssid));
                     // 回到原来那个网了：不用再配。
                     if let Some((_, info)) = back {
@@ -127,7 +142,7 @@ pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::
             Ok(None) if net.wifi().is_some() => tokio::time::sleep(Duration::from_secs(60)).await,
             Ok(None) => {}
             Err(e) => {
-                eprintln!("[ap] 配网热点开不了：{e:#}");
+                eprintln!("[ap] cannot start the setup access point: {e:#}");
                 return None;
             }
         }
@@ -141,34 +156,37 @@ fn tell(bus: &Bus, ok: bool, text: String) {
     bus.emit(Event::Say(text));
 }
 
-/// 英文界面上连不上的提示：qnet 的原因是中文的，换成一句英文，说清卡在哪一步（扫描、关联、握手、拿地址），
+/// 界面上连不上的提示：说清卡在哪一步（扫描、关联、握手、拿地址），
 /// 看屏幕照片就知道往哪查（12-10 同事真机上连不上，屏上只有一句 Could not connect，得等日志）。
-/// 认不出的只说没连上，带上 os error 号（中文的原因在日志里）。`why` 是 [`join`] 给的 `Joined::Failed` 的原因。
-pub fn failed_en(ssid: &str, why: &str) -> String {
+/// `why` 是 [`join`] 给的 `Joined::Failed` 的原因：qnet 的英文。认不出的只说没连上，带上 os error 号。
+pub fn failed(ssid: &str, why: &str, en: bool) -> String {
     let has = |k: &str| why.contains(k);
-    if has("8 到 63") {
-        "The Wi‑Fi password must be 8 to 63 characters.".to_string()
-    } else if has("扫不到热点") {
-        format!("Could not find {ssid} nearby.")
-    } else if has("不是 WPA2") {
-        format!("{ssid} does not use WPA2‑PSK. This device can't join it.")
-    } else if let Some(code) = between(why, "状态码 ", "）") {
-        format!("{ssid} refused to connect (status {code}).")
-    } else if has("热点断开了") {
-        format!("{ssid} dropped the connection. Try again.")
-    } else if has("等关联") {
-        format!("{ssid} did not answer. Try again.")
-    } else if has("握手") || has("MIC") {
-        format!("Could not connect to {ssid}. Is the password right?")
-    } else if has("钥匙") {
-        format!("Could not set up encryption with {ssid}.")
-    } else if has("DHCP") || has("没拿到地址") || has("raw socket") {
-        format!("Joined {ssid}, but got no IP address from it.")
+    let (e, zh) = if has("8 to 63") {
+        ("The Wi‑Fi password must be 8 to 63 characters.".to_string(), "Wi‑Fi 口令要 8 到 63 个字符。".to_string())
+    } else if has("cannot find the access point") {
+        (format!("Could not find {ssid} nearby."), format!("附近扫不到 {ssid}。"))
+    } else if has("not an open network") {
+        (format!("{ssid} now needs a password. Scan again."), format!("{ssid} 现在要密码。再扫一遍。"))
+    } else if has("not WPA2") {
+        (format!("{ssid} does not use WPA2‑PSK. This device can't join it."), format!("{ssid} 不是 WPA2‑PSK，这台设备连不了。"))
+    } else if let Some(code) = between(why, "status code ", ")") {
+        (format!("{ssid} refused to connect (status {code})."), format!("{ssid} 拒绝了连接（状态码 {code}）。"))
+    } else if has("the access point disconnected") {
+        (format!("{ssid} dropped the connection. Try again."), format!("{ssid} 断开了连接，再试一次。"))
+    } else if has("wait for the association") {
+        (format!("{ssid} did not answer. Try again."), format!("{ssid} 没有回应，再试一次。"))
+    } else if has("handshake") || has("MIC") {
+        (format!("Could not connect to {ssid}. Is the password right?"), format!("连不上 {ssid}。口令对吗？"))
+    } else if has("group key") || has("pairwise key") {
+        (format!("Could not set up encryption with {ssid}."), format!("和 {ssid} 配不成加密。"))
+    } else if has("DHCP") || has("no address in") || has("raw socket") {
+        (format!("Joined {ssid}, but got no IP address from it."), format!("连上了 {ssid}，可是没拿到地址。"))
     } else if let Some(n) = between(why, "os error ", ")") {
-        format!("Could not connect to {ssid} (error {n}).")
+        (format!("Could not connect to {ssid} (error {n})."), format!("连不上 {ssid}（错误 {n}）。"))
     } else {
-        format!("Could not connect to {ssid}.")
-    }
+        (format!("Could not connect to {ssid}."), format!("连不上 {ssid}。"))
+    };
+    if en { e } else { zh }
 }
 
 /// `s` 里 `start` 后面、`end` 前面的那段。
@@ -179,7 +197,24 @@ fn between<'a>(s: &'a str, start: &str, end: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_en, wants_setup_ap};
+    use super::{failed, wants_setup_ap};
+
+    /// 连上过的网存成密文，读回来一样（ADR 0083）。盘上找不到口令。
+    #[test]
+    fn known_networks_are_not_stored_in_plain_text() {
+        let dir = std::env::temp_dir().join(format!("qing-known-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let net = qcore::config::NetCfg { wifi_psk_file: dir.join("wifi.key").to_string_lossy().into_owned(), ..Default::default() };
+        super::remember(&net, "home", "hunter2-password").unwrap();
+        let known = super::load_known(&net);
+        assert_eq!(known.iter().map(|w| (w.ssid.as_str(), w.psk.as_str())).collect::<Vec<_>>(), [("home", "hunter2-password")]);
+        for e in std::fs::read_dir(&dir).unwrap().flatten() {
+            let bytes = std::fs::read(e.path()).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("hunter2-password"), "{} 里有明文", e.path().display());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn setup_ap_only_without_a_screen() {
@@ -193,27 +228,30 @@ mod tests {
         assert!(!wants_setup_ap(&net, false));
     }
 
+    /// 左边是 qnet 会报的英文原因。改了 qnet 的字，这里要跟着改。
     #[test]
-    fn failed_en_has_no_chinese() {
-        for (why, want) in [
-            ("连不上 Cafe：握手第三帧的 MIC 对不上：口令多半错了。口令对吗？", "Is the password right?"),
-            ("连不上 Cafe：等握手帧超时。口令对吗？", "Is the password right?"),
-            ("连不上 Cafe：扫不到热点「Cafe」", "nearby"),
-            ("连不上 Cafe：热点「Cafe」不是 WPA2‑PSK（CCMP），不会连", "WPA2"),
-            ("连不上 Cafe：Wi‑Fi 口令要 8 到 63 个字符", "8 to 63"),
-            ("连不上 Cafe：DHCP 等不到回复（类型 5）", "IP address"),
-            ("连不上 Cafe：等关联：热点拒绝了关联（状态码 17）", "refused to connect (status 17)"),
-            ("连不上 Cafe：等关联：热点断开了", "dropped the connection"),
-            ("连不上 Cafe：等关联：超时", "did not answer"),
-            ("连不上 Cafe：第三帧里没有组播钥匙", "encryption"),
-            ("连不上 Cafe：20s 内没拿到地址；先用链路本地地址 169.254.1.2（只在局域网里能找到它）", "IP address"),
-            ("连不上 Cafe：开不了 raw socket：Operation not permitted (os error 1)；先用链路本地地址 169.254.1.2", "IP address"),
-            ("连不上 Cafe：连不上热点：nl80211 说不行：Device or resource busy (os error 16)", "(error 16)"),
-            ("连不上 Cafe：内核没回 netlink", "Could not connect to Cafe."),
+    fn failed_names_the_step_in_both_languages() {
+        for (why, want, zh) in [
+            ("the MIC of handshake message 3 does not match: probably a wrong password", "Is the password right?", "口令对吗"),
+            ("timeout waiting for a handshake frame", "Is the password right?", "口令对吗"),
+            ("cannot find the access point \"Cafe\"", "nearby", "扫不到"),
+            ("the access point \"Cafe\" is not WPA2‑PSK (CCMP), cannot connect", "WPA2", "WPA2"),
+            ("the access point \"Cafe\" is not an open network, cannot connect without a password", "now needs a password", "现在要密码"),
+            ("the Wi‑Fi password must be 8 to 63 characters", "8 to 63", "8 到 63"),
+            ("no DHCP reply (type 5)", "IP address", "没拿到地址"),
+            ("wait for the association: the access point refused the association (status code 17)", "refused to connect (status 17)", "状态码 17"),
+            ("wait for the association: the access point disconnected", "dropped the connection", "断开了"),
+            ("wait for the association: timeout", "did not answer", "没有回应"),
+            ("cannot install the group key: nl80211 refused", "encryption", "加密"),
+            ("no address in 20s. Using the link-local address 169.254.1.2 for now (visible only on the local network)", "IP address", "没拿到地址"),
+            ("cannot open a raw socket: Operation not permitted (os error 1). Using the link-local address 169.254.1.2", "IP address", "没拿到地址"),
+            ("cannot connect to the access point: nl80211 refused: Device or resource busy (os error 16)", "(error 16)", "错误 16"),
+            ("the kernel did not answer netlink", "Could not connect to Cafe.", "连不上 Cafe"),
         ] {
-            let got = failed_en("Cafe", why);
-            assert!(got.contains(want), "{why} → {got}");
-            assert!(!got.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{got}");
+            let (e, z) = (failed("Cafe", why, true), failed("Cafe", why, false));
+            assert!(e.contains(want), "{why} → {e}");
+            assert!(z.contains(zh), "{why} → {z}");
+            assert!(!e.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)), "{e}");
         }
     }
 }

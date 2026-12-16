@@ -1,6 +1,7 @@
 //! 项目页要运行时做的事（docs/adr/0063 第 6 条）：列项目、从模板新建、退回上一版。
 //! 工作区的文件都在隔离的进程里动（ADR 0054 第 3 条）。退回以后照常走 `qing.build` 那条路编、装。
 
+use qcore::said::both;
 use crate::build::Build;
 use crate::workspace::Workspace;
 use anyhow::{anyhow, bail, Result};
@@ -40,24 +41,24 @@ impl Projects {
 
     /// 从模板新建，回新目录的名字。
     pub async fn create(&self) -> Result<String> {
-        let t = self.template.as_ref().ok_or_else(|| anyhow!("agent 包里没有模板"))?;
+        let t = self.template.as_ref().ok_or_else(|| anyhow!(both("the agent pack has no template", "agent 包里没有模板")))?;
         let taken: Vec<String> = self.ws.projects().await?.into_iter().map(|(d, _)| d).collect();
         let name = qcore::project::next_name(&taken);
         let tar = qcore::project::template_tar(t)?;
         self.ws.create(&name, &tar).await?;
-        eprintln!("[project] 从模板建了 {name}");
+        eprintln!("[project] created {name} from the template");
         Ok(name)
     }
 
     /// 退回上一版，再编、装上。编不了（没有 [build]、不是开发者模式）就只换源码。
     pub async fn restore(&self, dir: &str) -> Result<()> {
         self.ws.restore(dir).await?;
-        eprintln!("[project] {dir} 退回了上一版");
+        eprintln!("[project] {dir} is back on the previous version");
         match &self.build {
             Some(b) if qcore::dev_mode() => {
                 let out = b.make(dir).await?;
                 if out.result["need_login"].as_bool() == Some(true) {
-                    bail!("源码退回了。要先登录才能编：屏上有码");
+                    bail!(both("the source is back on the previous version. Sign in to build it: the code is on the screen", "源码退回了。要先登录才能编：屏上有码"));
                 }
                 Ok(())
             }

@@ -1,15 +1,16 @@
-//! Wi‑Fi：连一个 WPA2‑PSK 的热点，纯 Rust，不带 wpa_supplicant。
+//! Wi‑Fi：连一个 WPA2‑PSK 的、或者没有密码的热点，纯 Rust，不带 wpa_supplicant。
 //!
 //! 三层：
 //! - `nl`：netlink 的封包和 nl80211 的几条命令（找网卡、扫描、连接、装钥匙、放行）。
 //! - `wpa`：WPA2 的算法（PBKDF2 算 PMK、PRF 算 PTK、HMAC‑SHA1 做 MIC、AES 解钥匙）和 EAPOL‑Key 帧。
-//! - [`connect`]：扫描 → 连接 → 四次握手 → 装钥匙 → 放行。之后 DHCP 照旧。
+//! - [`connect`]：扫描 → 连接 → 四次握手 → 装钥匙 → 放行。没有密码的连上就完了。之后 DHCP 照旧。
 //!
 //! 反过来当热点（配网用）在 `crate::ap`，用的也是这两层。
 //!
-//! 只做 WPA2‑PSK（家里的路由器都是）。WPA3、企业认证、WEP 不做。
+//! 只做 WPA2‑PSK（家里的路由器都是）和没有密码的（酒店、商场）。WPA3、企业认证、WEP、OWE 不做。
 //! 编号都从内核头文件 include/uapi/linux/nl80211.h 抄的（7.2；ADR 0078 加的几个对过 7.3）。
 
+use crate::nl80211::Security;
 use anyhow::{anyhow, bail, Context, Result};
 use std::time::{Duration, Instant};
 
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant};
 #[derive(Clone)]
 pub struct WifiCfg {
     pub ssid: String,
-    /// 口令（8 到 63 个字符）。
+    /// 口令（8 到 63 个字符）。空的是连没有密码的热点。
     pub psk: String,
 }
 
@@ -113,7 +114,7 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
             Ok(Some((from, f))) if from == ap => f,
             Ok(_) => continue,
             Err(e) => {
-                eprintln!("[wifi] 钥匙帧收不到了：{e:#}");
+                eprintln!("[wifi] cannot receive key frames any more: {e:#}");
                 return;
             }
         };
@@ -126,9 +127,9 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
                 match done.and_then(|_| eapol.send_to(&ap, &r.reply)) {
                     Ok(()) => {
                         replay = r.replay;
-                        eprintln!("[wifi] 热点换了组播钥匙，换上了");
+                        eprintln!("[wifi] the access point changed the group key, installed");
                     }
-                    Err(e) => eprintln!("[wifi] 组播钥匙换不上：{e:#}"),
+                    Err(e) => eprintln!("[wifi] cannot install the new group key: {e:#}"),
                 }
             }
             // 别的连接已经开始了（connect_once 先改了 LINK_GEN）：这一帧是那边的，不管，退出。
@@ -136,7 +137,7 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
             Ok(None) if wpa::parse(&frame).is_some_and(|k| wpa::is_msg1(&k)) => {
                 // 热点重新握手（换单播钥匙，或者网卡的固件自己重新关联了）：就地答完，装上新钥匙。
                 // 以前是断开等重连：Kindle PW1 的 ath6kl 连 SINGTEL 的路由器，一两分钟来一次，网就一直断（11-29 真机）。
-                let m1 = wpa::parse(&frame).expect("刚 parse 过");
+                let m1 = wpa::parse(&frame).expect("just parsed");
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let done = wpa::handshake_from(&eapol, &pmk, own, ap, &m1, deadline).and_then(|k| {
                     // 第 4 帧要用旧钥匙加密发出去，热点收到它才装新钥匙。新钥匙装得太快，网卡（ath6kl 在固件里加密）
@@ -153,17 +154,17 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
                     Ok(k) => {
                         replay = k.replay;
                         keys = k;
-                        eprintln!("[wifi] 热点重新握手，答完了，换上了新钥匙");
+                        eprintln!("[wifi] the access point started a new handshake, answered, new keys installed");
                     }
                     Err(e) => {
-                        eprintln!("[wifi] 热点重新握手没答成（{e:#}）：断开，等着重连");
+                        eprintln!("[wifi] cannot answer the new handshake ({e:#}): disconnecting, then connecting again");
                         let _ = disconnect(ifname);
                         return;
                     }
                 }
             }
             Ok(None) => {}
-            Err(e) => eprintln!("[wifi] 钥匙帧不对，不理：{e:#}"),
+            Err(e) => eprintln!("[wifi] bad key frame, ignored: {e:#}"),
         }
     }
 }
@@ -174,10 +175,20 @@ fn watch_disconnect(idx: u32, link_gen: u64) {
     while LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
         if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_secs(1)) {
             if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) == link_gen {
-                eprintln!("[wifi] 断开了：原因码 {reason}，{}", if by_ap { "热点断的" } else { "本机这边断的" });
+                eprintln!("[wifi] disconnected: reason code {reason}, {}", if by_ap { "by the access point" } else { "by this device" });
             }
             return;
         }
+    }
+}
+
+/// 一个名字下面有几种热点时先看哪种：要口令的在前，没有密码的最后。
+/// 谁都能开一个同名的、没有密码的热点：不能因为它信号强就把真的那个挡住。
+fn rank(s: Security) -> u8 {
+    match s {
+        Security::Psk => 2,
+        Security::Wpa3 | Security::Enterprise | Security::Other => 1,
+        Security::Open => 0,
     }
 }
 
@@ -187,13 +198,26 @@ pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     for b in found.into_iter().filter(|b| !b.ssid.is_empty()) {
         let dbm = b.signal_mbm / 100;
         match out.iter_mut().find(|n| n.ssid == b.ssid) {
-            Some(n) if n.signal_dbm >= dbm => {}
-            Some(n) => *n = crate::Network { ssid: b.ssid, signal_dbm: dbm, wpa2: b.rsn_ccmp_psk },
-            None => out.push(crate::Network { ssid: b.ssid, signal_dbm: dbm, wpa2: b.rsn_ccmp_psk }),
+            Some(n) if (rank(n.security), n.signal_dbm) >= (rank(b.security), dbm) => {}
+            Some(n) => *n = crate::Network { ssid: b.ssid, signal_dbm: dbm, security: b.security },
+            None => out.push(crate::Network { ssid: b.ssid, signal_dbm: dbm, security: b.security }),
         }
     }
     out.sort_by(|a, b| b.signal_dbm.cmp(&a.signal_dbm));
     out
+}
+
+/// 照名字和加密方式挑一个热点，取信号最强的。只有别种加密的同名热点时报错：
+/// 有口令的不连没有密码的（那可能是假的），没有密码的也不拿去连要口令的。一个同名的都没有是 None。
+fn choose(found: Vec<nl::Bss>, ssid: &str, open: bool) -> Result<Option<nl::Bss>> {
+    let want = if open { Security::Open } else { Security::Psk };
+    let (good, other): (Vec<_>, Vec<_>) = found.into_iter().filter(|b| b.ssid == ssid).partition(|b| b.security == want);
+    match good.into_iter().max_by_key(|b| b.signal_mbm) {
+        Some(b) => Ok(Some(b)),
+        None if other.is_empty() => Ok(None),
+        None if open => bail!("the access point \"{ssid}\" is not an open network, cannot connect without a password"),
+        None => bail!("the access point \"{ssid}\" is not WPA2‑PSK (CCMP), cannot connect"),
+    }
 }
 
 /// 第几次连接。连上时起的看钥匙的线程（[`watch_keys`]）看到它变了就退。
@@ -209,12 +233,17 @@ pub fn disconnect(ifname: &str) -> Result<()> {
     }
 }
 
+/// 开、关网卡的省电。连上时我们关掉它（见 [`connect`] 第 5 步）；这里给调试用：量耗电、看开着还掉不掉包。重连以后又是关的。
+pub fn power_save(ifname: &str, on: bool) -> Result<()> {
+    nl::Nl80211::open()?.set_power_save(ifindex(ifname)?, on)
+}
+
 /// 连一次。握手帧等超时了再来一次：第一帧可能在我们开始听以前就过去了
 /// （2026-11-29 Kindle PW1 的 ath6kl 上，开机后第一次连超时，第二次同一个口令就连上）。口令错也是超时，所以只多试一次。
 pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     match connect_once(ifname, cfg, timeout) {
-        Err(e) if format!("{e:#}").contains("等握手帧超时") => {
-            eprintln!("[wifi] 握手帧等超时，断开再连一次");
+        Err(e) if format!("{e:#}").contains("timeout waiting for a handshake frame") => {
+            eprintln!("[wifi] timeout waiting for a handshake frame, disconnecting and trying once more");
             let _ = disconnect(ifname);
             std::thread::sleep(Duration::from_millis(500));
             connect_once(ifname, cfg, timeout)
@@ -223,10 +252,11 @@ pub fn connect(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
     }
 }
 
-/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。整个过程最多等 `timeout`。
+/// 扫描 → 连接 → 四次握手 → 装钥匙 → 放行。没有密码的连上就放行了。整个过程最多等 `timeout`。
 fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> {
-    if cfg.psk.len() < 8 || cfg.psk.len() > 63 {
-        bail!("Wi‑Fi 口令要 8 到 63 个字符");
+    let open = cfg.psk.is_empty();
+    if !open && !(8..=63).contains(&cfg.psk.len()) {
+        bail!("the Wi‑Fi password must be 8 to 63 characters");
     }
     let deadline = Instant::now() + timeout;
     let idx = ifindex(ifname)?;
@@ -240,7 +270,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let bss = loop {
         if let Err(e) = s.trigger_scan(idx, &cfg.ssid) {
             // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
-            eprintln!("[wifi] {e:#}，等一下再扫");
+            eprintln!("[wifi] {e:#}, scanning again soon");
             std::thread::sleep(Duration::from_secs(2));
             if Instant::now() + Duration::from_secs(3) >= deadline {
                 return Err(e);
@@ -248,25 +278,32 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
             continue;
         }
         let done = s.wait_scan_done(idx, deadline)?;
-        let found = if done { s.scan_results(idx)?.into_iter().filter(|b| b.ssid == cfg.ssid).max_by_key(|b| b.signal_mbm) } else { None };
+        let found = if done { choose(s.scan_results(idx)?, &cfg.ssid, open)? } else { None };
         match found {
             Some(b) => break b,
             None if Instant::now() + Duration::from_secs(3) < deadline => {
                 std::thread::sleep(Duration::from_secs(2));
             }
-            None => bail!("扫不到热点「{}」", cfg.ssid),
+            None => bail!("cannot find the access point \"{}\"", cfg.ssid),
         }
     };
-    if !bss.rsn_ccmp_psk {
-        bail!("热点「{}」不是 WPA2‑PSK（CCMP），不会连", cfg.ssid);
+    eprintln!("[wifi] found {}: {} dBm, {} MHz", cfg.ssid, bss.signal_mbm / 100, bss.freq);
+
+    let link = Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 };
+    // 没有密码的：关联上就能走数据，没有握手和钥匙。
+    if open {
+        s.connect_open(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
+        s.wait_connected(idx, deadline)?;
+        eprintln!("[wifi] associated, no password on this network");
+        after_connect(&mut s, idx);
+        return Ok(link);
     }
-    eprintln!("[wifi] 扫到 {}：{} dBm，{} MHz", cfg.ssid, bss.signal_mbm / 100, bss.freq);
 
     // 2. 连接：内核管认证和关联；钥匙由我们握手之后装，所以 802.1X 的门先关着。
     let eapol = wpa::Eapol::open(idx)?;
     s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
     s.wait_connected(idx, deadline)?;
-    eprintln!("[wifi] 关联上了，开始握手");
+    eprintln!("[wifi] associated, starting the handshake");
 
     // 3. 四次握手。
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
@@ -279,21 +316,28 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     // 自己管关联的网卡（fullmac，比如 ath6kl）在普通模式下不认这条：门由固件开，钥匙装上就能走数据。
     // ath6kl 的 change_station 不是热点模式就回 EOPNOTSUPP（95）。wpa_supplicant 也不把这条失败当回事。
     match s.set_authorized(idx, &bss.bssid) {
-        Err(e) if format!("{e:#}").contains("os error 95") => eprintln!("[wifi] 网卡不认放行这条，门由固件开"),
+        Err(e) if format!("{e:#}").contains("os error 95") => eprintln!("[wifi] the network card does not know the authorize command, its firmware opens the port"),
         r => r?,
     }
-    eprintln!("[wifi] 握手好了，钥匙装上了");
-    // 5. 关掉省电：RG34XXSP 的 rtw88（SDIO）省电时闲一阵就收不到包，载波还在，看着像连着（11-20 真机）。
-    if let Err(e) = s.set_power_save(idx, false) {
-        eprintln!("[wifi] 省电关不掉：{e:#}");
-    }
+    eprintln!("[wifi] handshake done, keys installed");
+    // 5. 关省电，看着什么时候断开。
+    let link_gen = after_connect(&mut s, idx);
     // 6. 看着热点后来发的钥匙帧：每小时换组播钥匙（不答就被踢，11-20 真机上整点 10 分掉一次），要重新握手就断开重连。
-    let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
     let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
-    // 7. 断开时记下原因码：网卡的固件自己断的时候，日志里只有「网断了」，看不出为什么（11-29 Kindle PW1 一两分钟掉一次）。
+    Ok(link)
+}
+
+/// 连上以后都要做的。返回这是第几次连接（[`LINK_GEN`]）。
+fn after_connect(s: &mut nl::Nl80211, idx: u32) -> u64 {
+    // 关掉省电：RG34XXSP 的 rtw88（SDIO）省电时闲一阵就收不到包，载波还在，看着像连着（11-20 真机）。
+    if let Err(e) = s.set_power_save(idx, false) {
+        eprintln!("[wifi] cannot turn off power save: {e:#}");
+    }
+    let link_gen = LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    // 断开时记下原因码：网卡的固件自己断的时候，日志里只有「网断了」，看不出为什么（11-29 Kindle PW1 一两分钟掉一次）。
     let _ = std::thread::Builder::new().name("wifi-events".into()).spawn(move || watch_disconnect(idx, link_gen));
-    Ok(Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 })
+    link_gen
 }
 
 // ---------------------------------------------------------------------------
@@ -486,14 +530,14 @@ pub mod nl {
             // SAFETY: 标准的 socket / bind 调用，参数都是我们填的结构。
             let fd = unsafe { libc::socket(libc::AF_NETLINK, libc::SOCK_RAW | libc::SOCK_CLOEXEC, NETLINK_GENERIC) };
             if fd < 0 {
-                return Err(std::io::Error::last_os_error()).context("开不了 netlink");
+                return Err(std::io::Error::last_os_error()).context("cannot open netlink");
             }
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             let mut addr: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
             addr.nl_family = libc::AF_NETLINK as u16;
             let r = unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_nl>() as u32) };
             if r < 0 {
-                return Err(std::io::Error::last_os_error()).context("netlink 绑不上");
+                return Err(std::io::Error::last_os_error()).context("cannot bind netlink");
             }
             let mut s = Nl80211 { fd, family: 0, seq: 1, mcast_scan: 0, mcast_mlme: 0, pending: Vec::new() };
             s.resolve_family()?;
@@ -506,9 +550,9 @@ pub mod nl {
             let mut m = Msg::new(GENL_ID_CTRL, NLM_F_ACK, self.seq, CTRL_CMD_GETFAMILY);
             m.attr(CTRL_ATTR_FAMILY_NAME, b"nl80211\0");
             let replies = self.request(m)?;
-            let r = replies.first().ok_or_else(|| anyhow!("内核没有 nl80211（CFG80211 没编？）"))?;
+            let r = replies.first().ok_or_else(|| anyhow!("the kernel has no nl80211 (is CFG80211 compiled?)"))?;
             let a = attrs(&r.attrs);
-            self.family = find(&a, CTRL_ATTR_FAMILY_ID).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).ok_or_else(|| anyhow!("nl80211 的家族号没拿到"))?;
+            self.family = find(&a, CTRL_ATTR_FAMILY_ID).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).ok_or_else(|| anyhow!("cannot get the nl80211 family ID"))?;
             if let Some(groups) = find(&a, CTRL_ATTR_MCAST_GROUPS) {
                 for (_, g) in attrs(groups) {
                     let ga = attrs(g);
@@ -527,7 +571,7 @@ pub mod nl {
         fn join(&self, group: u32) -> Result<()> {
             let r = unsafe { libc::setsockopt(self.fd.as_raw_fd(), SOL_NETLINK, NETLINK_ADD_MEMBERSHIP, &group as *const u32 as *const libc::c_void, 4) };
             if r < 0 {
-                return Err(std::io::Error::last_os_error()).context("进不了 nl80211 的组播组");
+                return Err(std::io::Error::last_os_error()).context("cannot join an nl80211 multicast group");
             }
             Ok(())
         }
@@ -538,7 +582,7 @@ pub mod nl {
             let buf = m.finish();
             let n = unsafe { libc::send(self.fd.as_raw_fd(), buf.as_ptr() as *const libc::c_void, buf.len(), 0) };
             if n < 0 {
-                return Err(std::io::Error::last_os_error()).context("netlink 发不出去");
+                return Err(std::io::Error::last_os_error()).context("cannot send netlink");
             }
             Ok(seq)
         }
@@ -553,7 +597,7 @@ pub mod nl {
             let mut buf = vec![0u8; 65536];
             let n = unsafe { libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
             if n < 0 {
-                return Err(std::io::Error::last_os_error()).context("netlink 收不到");
+                return Err(std::io::Error::last_os_error()).context("cannot receive netlink");
             }
             buf.truncate(n as usize);
             let mut out = Vec::new();
@@ -588,7 +632,7 @@ pub mod nl {
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    bail!("内核没回 netlink");
+                    bail!("the kernel did not answer netlink");
                 }
                 let Some(replies) = self.recv(left)? else { continue };
                 for r in replies {
@@ -599,7 +643,7 @@ pub mod nl {
                     if r.ty == NLMSG_ERROR {
                         if r.error != 0 {
                             let e = std::io::Error::from_raw_os_error(-r.error);
-                            bail!("nl80211 说不行：{e}");
+                            bail!("nl80211 refused: {e}");
                         }
                         return Ok(got);
                     }
@@ -618,7 +662,7 @@ pub mod nl {
         pub fn trigger_scan(&mut self, idx: u32, ssid: &str) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
             m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
-            self.request(m).context("扫描起不来")?;
+            self.request(m).context("cannot start the scan")?;
             Ok(())
         }
 
@@ -633,7 +677,7 @@ pub mod nl {
                 }
                 Some(Ok(r.cmd == CMD_NEW_SCAN_RESULTS))
             })
-            .context("等扫描结果")?
+            .context("wait for the scan result")?
         }
 
         pub fn scan_results(&mut self, idx: u32) -> Result<Vec<Bss>> {
@@ -659,7 +703,7 @@ pub mod nl {
         pub fn disconnect(&mut self, idx: u32) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_DISCONNECT);
             m.u32(ATTR_IFINDEX, idx);
-            self.request(m).context("断不开")?;
+            self.request(m).context("cannot disconnect")?;
             Ok(())
         }
 
@@ -682,7 +726,15 @@ pub mod nl {
                 // 四次握手的帧是装钥匙之前发的，本来就不加密。
                 .flag(ATTR_CONTROL_PORT)
                 .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes());
-            self.request(m).context("连不上热点")?;
+            self.request(m).context("cannot connect to the access point")?;
+            Ok(())
+        }
+
+        /// 连一个没有密码的热点。不设 CONTROL_PORT：关联上内核就放行。
+        pub fn connect_open(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
+            m.u32(ATTR_IFINDEX, idx).attr(ATTR_SSID, ssid.as_bytes()).attr(ATTR_MAC, bssid).u32(ATTR_WIPHY_FREQ, freq).u32(ATTR_AUTH_TYPE, AUTHTYPE_OPEN_SYSTEM);
+            self.request(m).context("cannot connect to the access point")?;
             Ok(())
         }
 
@@ -693,12 +745,12 @@ pub mod nl {
                 CMD_CONNECT => {
                     let a = attrs(&r.attrs);
                     let status = find(&a, ATTR_STATUS_CODE).and_then(|d| d.get(..2)).map(|d| u16::from_ne_bytes([d[0], d[1]])).unwrap_or(0);
-                    Some(if status == 0 { Ok(()) } else { Err(anyhow!("热点拒绝了关联（状态码 {status}）")) })
+                    Some(if status == 0 { Ok(()) } else { Err(anyhow!("the access point refused the association (status code {status})")) })
                 }
-                CMD_DISCONNECT => Some(Err(anyhow!("热点断开了"))),
+                CMD_DISCONNECT => Some(Err(anyhow!("the access point disconnected"))),
                 _ => None,
             })
-            .context("等关联")?
+            .context("wait for the association")?
         }
 
         /// 等一秒，看有没有断开的事件。有就回（原因码，是不是热点断的）。
@@ -727,7 +779,7 @@ pub mod nl {
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    bail!("超时");
+                    bail!("timeout");
                 }
                 let Some(replies) = self.recv(left)? else { continue };
                 for r in replies {
@@ -741,21 +793,21 @@ pub mod nl {
         pub fn new_key_pairwise(&mut self, idx: u32, bssid: &[u8; 6], tk: &[u8]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_NEW_KEY);
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, bssid).attr(ATTR_KEY_DATA, tk).u32(ATTR_KEY_CIPHER, CIPHER_CCMP).u8(ATTR_KEY_IDX, 0);
-            self.request(m).context("单播钥匙装不上")?;
+            self.request(m).context("cannot install the pairwise key")?;
             Ok(())
         }
 
         pub fn new_key_group(&mut self, idx: u32, key_idx: u8, gtk: &[u8], rsc: &[u8; 6]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_NEW_KEY);
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_KEY_DATA, gtk).u32(ATTR_KEY_CIPHER, CIPHER_CCMP).u8(ATTR_KEY_IDX, key_idx).attr(ATTR_KEY_SEQ, rsc);
-            self.request(m).context("组播钥匙装不上")?;
+            self.request(m).context("cannot install the group key")?;
             Ok(())
         }
 
         pub fn set_default_key(&mut self, idx: u32, key_idx: u8) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_SET_KEY);
             m.u32(ATTR_IFINDEX, idx).u8(ATTR_KEY_IDX, key_idx).flag(ATTR_KEY_DEFAULT);
-            self.request(m).context("组播钥匙设不成默认")?;
+            self.request(m).context("cannot make the group key the default")?;
             Ok(())
         }
 
@@ -763,7 +815,7 @@ pub mod nl {
         pub fn set_power_save(&mut self, idx: u32, on: bool) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_SET_POWER_SAVE);
             m.u32(ATTR_IFINDEX, idx).u32(ATTR_PS_STATE, u32::from(on));
-            self.request(m).context("省电设不了")?;
+            self.request(m).context("cannot set power save")?;
             Ok(())
         }
 
@@ -780,10 +832,10 @@ pub mod nl {
             match self.request(m) {
                 Ok(_) => Ok(()),
                 Err(e) if e.chain().any(|c| c.downcast_ref::<std::io::Error>().is_some_and(|io| io.raw_os_error() == Some(95))) || format!("{e:#}").contains("os error 95") => {
-                    eprintln!("[wifi] 驱动不认「放行」，当它自己放行了");
+                    eprintln!("[wifi] the driver does not know \"authorize\", assuming that it authorized the port itself");
                     Ok(())
                 }
-                Err(e) => Err(e).context("放行不了"),
+                Err(e) => Err(e).context("cannot authorize the port"),
             }
         }
 
@@ -793,7 +845,7 @@ pub mod nl {
         pub fn set_iftype(&mut self, idx: u32, ap: bool) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_SET_INTERFACE);
             m.u32(ATTR_IFINDEX, idx).u32(ATTR_IFTYPE, if ap { IFTYPE_AP } else { IFTYPE_STATION });
-            self.request(m).context("网卡换不了模式")?;
+            self.request(m).context("cannot change the mode of the network card")?;
             Ok(())
         }
 
@@ -801,7 +853,7 @@ pub mod nl {
         pub fn register_frame(&mut self, idx: u32, stype: u16) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_REGISTER_FRAME);
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_FRAME_TYPE, &stype.to_ne_bytes()).attr(ATTR_FRAME_MATCH, &[]);
-            self.request(m).with_context(|| format!("要不到管理帧 {stype:#06x}"))?;
+            self.request(m).with_context(|| format!("cannot get the management frames {stype:#06x}"))?;
             Ok(())
         }
 
@@ -826,14 +878,14 @@ pub mod nl {
                 .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes())
                 .flag(ATTR_CONTROL_PORT_NO_ENCRYPT)
                 .flag(ATTR_SOCKET_OWNER);
-            self.request(m).context("热点开不起来")?;
+            self.request(m).context("cannot start the access point")?;
             Ok(())
         }
 
         pub fn stop_ap(&mut self, idx: u32) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_STOP_AP);
             m.u32(ATTR_IFINDEX, idx);
-            self.request(m).context("热点关不掉")?;
+            self.request(m).context("cannot stop the access point")?;
             Ok(())
         }
 
@@ -841,7 +893,7 @@ pub mod nl {
         pub fn send_frame(&mut self, idx: u32, freq: u32, frame: &[u8]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_FRAME);
             m.u32(ATTR_IFINDEX, idx).u32(ATTR_WIPHY_FREQ, freq).attr(ATTR_FRAME, frame).flag(ATTR_DONT_WAIT_FOR_ACK);
-            self.request(m).context("管理帧发不出去")?;
+            self.request(m).context("cannot send the management frame")?;
             Ok(())
         }
 
@@ -858,14 +910,14 @@ pub mod nl {
                 .attr(ATTR_STA_LISTEN_INTERVAL, &listen.to_ne_bytes())
                 .attr(ATTR_STA_SUPPORTED_RATES, rates)
                 .attr(ATTR_STA_FLAGS2, &flags);
-            self.request(m).context("记不下连上来的那台")?;
+            self.request(m).context("cannot register the station that connected")?;
             Ok(())
         }
 
         pub fn del_station(&mut self, idx: u32, mac: &[u8; 6]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_DEL_STATION);
             m.u32(ATTR_IFINDEX, idx).attr(ATTR_MAC, mac);
-            self.request(m).context("删不掉走了的那台")?;
+            self.request(m).context("cannot delete the station that left")?;
             Ok(())
         }
 
@@ -873,7 +925,7 @@ pub mod nl {
         pub fn set_default_multicast_key(&mut self, idx: u32, key_idx: u8) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_SET_KEY);
             m.u32(ATTR_IFINDEX, idx).u8(ATTR_KEY_IDX, key_idx).flag(ATTR_KEY_DEFAULT).nested(ATTR_KEY_DEFAULT_TYPES, &[(KEY_DEFAULT_TYPE_MULTICAST, &[])]);
-            self.request(m).context("组播钥匙设不成默认")?;
+            self.request(m).context("cannot make the group key the default")?;
             Ok(())
         }
 
@@ -990,13 +1042,13 @@ pub mod wpa {
             return Ok(None);
         }
         if mic(kck, frame) != k.mic {
-            bail!("MIC 对不上");
+            bail!("the MIC does not match");
         }
         if k.replay <= last_replay {
-            bail!("重放计数没变大（{} ≤ {last_replay}）", k.replay);
+            bail!("the replay counter did not increase ({} ≤ {last_replay})", k.replay);
         }
-        let plain = if k.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &k.data).ok_or_else(|| anyhow!("组播钥匙解不开"))? } else { k.data.clone() };
-        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("里面没有组播钥匙"))?;
+        let plain = if k.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &k.data).ok_or_else(|| anyhow!("cannot unwrap the group key"))? } else { k.data.clone() };
+        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("no group key in it"))?;
         let mut reply = build(KI_VERSION_2 | KI_MIC | KI_SECURE, k.replay, &[0u8; 32], &[]);
         sign(kck, &mut reply);
         let mut rsc = [0u8; 6];
@@ -1016,7 +1068,7 @@ pub mod wpa {
             // SAFETY: 标准的 AF_PACKET socket。
             let fd = unsafe { libc::socket(libc::AF_PACKET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, proto) };
             if fd < 0 {
-                return Err(std::io::Error::last_os_error()).context("开不了 EAPOL 的 socket");
+                return Err(std::io::Error::last_os_error()).context("cannot open the EAPOL socket");
             }
             let fd = unsafe { OwnedFd::from_raw_fd(fd) };
             let mut addr: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
@@ -1025,7 +1077,7 @@ pub mod wpa {
             addr.sll_ifindex = ifindex as i32;
             let r = unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32) };
             if r < 0 {
-                return Err(std::io::Error::last_os_error()).context("EAPOL 的 socket 绑不上网卡");
+                return Err(std::io::Error::last_os_error()).context("cannot bind the EAPOL socket to the network card");
             }
             Ok(Eapol { fd, ifindex })
         }
@@ -1041,7 +1093,7 @@ pub mod wpa {
                 libc::sendto(self.fd.as_raw_fd(), frame.as_ptr() as *const libc::c_void, frame.len(), 0, &addr as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_ll>() as u32)
             };
             if n < 0 {
-                return Err(std::io::Error::last_os_error()).context("握手帧发不出去");
+                return Err(std::io::Error::last_os_error()).context("cannot send the handshake frame");
             }
             Ok(())
         }
@@ -1050,7 +1102,7 @@ pub mod wpa {
             loop {
                 let left = deadline.saturating_duration_since(Instant::now());
                 if left.is_zero() {
-                    bail!("等握手帧超时");
+                    bail!("timeout waiting for a handshake frame");
                 }
                 let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
                 let r = unsafe { libc::poll(&mut pfd, 1, left.as_millis().min(i32::MAX as u128) as i32) };
@@ -1060,7 +1112,7 @@ pub mod wpa {
                 let mut buf = vec![0u8; 2048];
                 let n = unsafe { libc::recv(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
                 if n < 0 {
-                    return Err(std::io::Error::last_os_error()).context("握手帧收不到");
+                    return Err(std::io::Error::last_os_error()).context("cannot receive the handshake frame");
                 }
                 buf.truncate(n as usize);
                 return Ok(buf);
@@ -1082,7 +1134,7 @@ pub mod wpa {
             // SAFETY: buf 和 from 都是我们的，长度如实给。
             let n = unsafe { libc::recvfrom(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0, &mut from as *mut _ as *mut libc::sockaddr, &mut len) };
             if n < 0 {
-                return Err(std::io::Error::last_os_error()).context("握手帧收不到");
+                return Err(std::io::Error::last_os_error()).context("cannot receive the handshake frame");
             }
             buf.truncate(n as usize);
             let mut mac = [0u8; 6];
@@ -1203,7 +1255,7 @@ pub mod wpa {
     pub fn handshake_from(sock: &Eapol, pmk: &[u8; 32], own: [u8; 6], ap: [u8; 6], m1: &KeyFrame, deadline: Instant) -> Result<Keys> {
         let rng = ring::rand::SystemRandom::new();
         let mut snonce = [0u8; 32];
-        ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("随机数拿不到"))?;
+        ring::rand::SecureRandom::fill(&rng, &mut snonce).map_err(|_| anyhow!("cannot get random numbers"))?;
         let anonce = m1.nonce;
         let ptk = ptk(pmk, &own, &ap, &anonce, &snonce);
         let (kck, kek, tk) = (&ptk[..16], &ptk[16..32], &ptk[32..48]);
@@ -1219,15 +1271,15 @@ pub mod wpa {
                 continue;
             }
             if mic(kck, &f) != k.mic {
-                bail!("握手第三帧的 MIC 对不上：口令多半错了");
+                bail!("the MIC of handshake message 3 does not match: probably a wrong password");
             }
             if k.replay <= m1.replay && k.replay != m1.replay + 1 {
                 continue;
             }
             break k;
         };
-        let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("组播钥匙解不开"))? } else { m3.data.clone() };
-        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("第三帧里没有组播钥匙"))?;
+        let plain = if m3.key_info & KI_ENCRYPTED != 0 { aes_key_unwrap(kek, &m3.data).ok_or_else(|| anyhow!("cannot unwrap the group key"))? } else { m3.data.clone() };
+        let (gtk_idx, gtk) = find_gtk(&plain).ok_or_else(|| anyhow!("no group key in handshake message 3"))?;
         // 第 4 帧：知道了。
         let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, m3.replay, &[0u8; 32], &[]);
         sign(kck, &mut m4);
@@ -1388,7 +1440,7 @@ pub mod wpa {
 
     /// RFC 3394 的包：明文是 8 的倍数、至少 16 字节，结果多 8 字节。
     pub fn aes_key_wrap(kek: &[u8; 16], plain: &[u8]) -> Vec<u8> {
-        assert!(plain.len() >= 16 && plain.len().is_multiple_of(8), "要包的钥匙数据长度不对");
+        assert!(plain.len() >= 16 && plain.len().is_multiple_of(8), "bad length of the key data to wrap");
         let n = plain.len() / 8;
         let mut a = [0xA6u8; 8];
         let mut r: Vec<[u8; 8]> = plain.as_chunks::<8>().0.to_vec();
@@ -1490,6 +1542,26 @@ mod tests {
         let k2 = wpa::parse(&f).unwrap();
         assert_eq!(wpa::mic(&kck, &f), k2.mic);
         assert!(wpa::parse(&[0u8; 10]).is_none());
+    }
+
+    fn bss(ssid: &str, dbm: i32, security: Security) -> nl::Bss {
+        nl::Bss { bssid: [dbm as u8; 6], freq: 2437, signal_mbm: dbm * 100, ssid: ssid.into(), security, ies: Vec::new(), seen_ms_ago: None, associated: false }
+    }
+
+    /// 同名的假热点没有密码、信号更强：存了口令的不连它，列表里也不盖住真的那个。
+    #[test]
+    fn open_twin_does_not_replace_the_real_network() {
+        let both = || vec![bss("home", -70, Security::Psk), bss("home", -30, Security::Open)];
+        assert_eq!(choose(both(), "home", false).unwrap().unwrap().signal_mbm, -7000);
+        assert_eq!(choose(both(), "home", true).unwrap().unwrap().signal_mbm, -3000);
+        for found in [both(), both().into_iter().rev().collect()] {
+            let list = networks(found);
+            assert_eq!((list.len(), list[0].security, list[0].signal_dbm), (1, Security::Psk, -70));
+        }
+        let only_open = || vec![bss("home", -30, Security::Open)];
+        assert!(choose(only_open(), "home", false).unwrap_err().to_string().contains("not WPA2"));
+        assert!(choose(vec![bss("home", -30, Security::Psk)], "home", true).unwrap_err().to_string().contains("not an open network"));
+        assert!(choose(only_open(), "cafe", false).unwrap().is_none());
     }
 
     /// PTK 和两边的先后无关：谁的 MAC、谁的随机数在前都一样。

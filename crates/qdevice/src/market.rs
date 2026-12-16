@@ -22,7 +22,7 @@ pub fn add_peer(addr: &str) -> bool {
             if !g.contains(&a) {
                 g.push(a);
             }
-            eprintln!("[nearby] 手动加了一台：{a}");
+            eprintln!("[nearby] added by hand: {a}");
             true
         }
         _ => false,
@@ -70,7 +70,7 @@ async fn install(m: &Market, h: &MarketHandle, name: &str, via: &str, peer: Opti
     let step = move |s: Step| h2.update(|v| v.busy = Some((n.clone(), step_of(s), Instant::now())));
     let r = m.install_from(name, via, peer, &step).await;
     if let Err(e) = &r {
-        eprintln!("[market] 装 {name} 没成：{e:#}");
+        eprintln!("[market] cannot install {name}: {e:#}");
     }
     show(m, h);
     h.done(name, r.is_ok());
@@ -89,16 +89,19 @@ async fn refresh(m: &Market, h: &MarketHandle) {
         };
     });
     if let Err(e) = &r {
-        eprintln!("[market] 拉列表没成：{e:#}");
+        eprintln!("[market] cannot get the list: {e:#}");
     }
     show(m, h);
     covers(m, h).await;
-    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。
+    // 不加权限的更新自动装，app 不在前台时换（ADR 0037 第 8 条）。人在设置里关了就不装，在集市里点「更新」才装（ADR 0080 第 6 条）。
+    if !h.auto_market() {
+        return;
+    }
     if let Some(list) = m.disk.list() {
         for (name, u) in m.updates(&list) {
             if let Update::Auto(_) = u {
                 if h.foreground().as_deref() != Some(name.as_str()) {
-                    install(m, h, &name, "集市（自动更新）", None).await;
+                    install(m, h, &name, "the market (automatic update)", None).await;
                 }
             }
         }
@@ -120,7 +123,7 @@ fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
     let disk = m.disk.clone();
     let serve = tokio::spawn(async move {
         if let Err(e) = nearby::serve(disk).await {
-            eprintln!("[nearby] 分享服务停了：{e:#}");
+            eprintln!("[nearby] the share service stopped: {e:#}");
         }
     });
     #[cfg(target_os = "linux")]
@@ -149,7 +152,7 @@ fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
                 let Ok(_one) = one.try_lock() else { continue };
                 match nearby::look(&m, at).await {
                     Ok(offers) => peers.push(MarketPeer { name, addr: at.to_string(), apps: offers.into_iter().map(|o| o.name).collect() }),
-                    Err(e) => eprintln!("[nearby] 问 {at} 没成：{e:#}"),
+                    Err(e) => eprintln!("[nearby] cannot ask {at}: {e:#}"),
                 }
             }
             show(&m, &h);
@@ -167,7 +170,7 @@ fn near_off(n: Near) {
     n.look.abort();
     #[cfg(target_os = "linux")]
     qnet::mdns::withdraw(MDNS_KEY);
-    eprintln!("[nearby] 关了：端口关了，mDNS 撤了");
+    eprintln!("[nearby] off: the port is closed, mDNS is withdrawn");
 }
 
 /// 起集市：回屏发请求用的那个函数。`me` 是设备名，附近的掌机看到的就是它。
@@ -210,10 +213,10 @@ pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Se
             let _one = one.lock().await;
             match req {
                 MarketReq::Refresh => refresh(&m, &h).await,
-                MarketReq::Install(name) => install(&m, &h, &name, "集市", None).await,
+                MarketReq::Install(name) => install(&m, &h, &name, "the market", None).await,
                 MarketReq::InstallFrom(name, p) => match p.addr.parse::<SocketAddr>() {
-                    Ok(at) => install(&m, &h, &name, &format!("附近 {}", p.name), Some(at)).await,
-                    Err(_) => eprintln!("[nearby] {} 的地址不对：{}", p.name, p.addr),
+                    Ok(at) => install(&m, &h, &name, &format!("the nearby device {}", p.name), Some(at)).await,
+                    Err(_) => eprintln!("[nearby] bad address of {}: {}", p.name, p.addr),
                 },
                 MarketReq::Nearby(_) => {}
             }

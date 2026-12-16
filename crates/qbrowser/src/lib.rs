@@ -247,7 +247,7 @@ impl Browser {
         // 页的脚本出的错写到标准错误，运行时记进日志：登录不了时靠它查。控制台的普通输出不记（里面什么都可能有）。
         for e in self.page.take_log() {
             if e.level == gloria::page::LogLevel::Error {
-                eprintln!("脚本出错：{}", e.text.chars().take(300).collect::<String>());
+                eprintln!("script error: {}", e.text.chars().take(300).collect::<String>());
             }
         }
         let now = (self.page.url().to_string(), self.page.title().to_string(), pump.loading, self.page.can_go_back());

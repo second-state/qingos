@@ -505,7 +505,7 @@ fn rumble_once(ms: u16) {
     // EVIOCSFF = _IOW('E', 0x80, struct ff_effect)
     let req = ((1u64 << 30) | ((eff.len() as u64) << 16) | (0x45u64 << 8) | 0x80) as libc::c_ulong;
     if unsafe { libc::ioctl(file.as_raw_fd(), req as _, eff.as_mut_ptr()) } < 0 {
-        eprintln!("[screen] 震动马达传不上效果：{}", std::io::Error::last_os_error());
+        eprintln!("[screen] cannot upload the effect to the vibration motor: {}", std::io::Error::last_os_error());
         return;
     }
     *id = i16::from_ne_bytes([eff[2], eff[3]]);
@@ -515,7 +515,7 @@ fn rumble_once(ms: u16) {
     ev[EV_T + 2..EV_T + 4].copy_from_slice(&(*id as u16).to_ne_bytes());
     ev[EV_T + 4..EV_LEN].copy_from_slice(&1i32.to_ne_bytes());
     if let Err(e) = file.write_all(&ev) {
-        eprintln!("[screen] 震动马达放不了：{e}");
+        eprintln!("[screen] cannot run the vibration motor: {e}");
     }
 }
 

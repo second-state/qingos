@@ -40,7 +40,7 @@ pub mod wifi;
 #[cfg(not(target_os = "linux"))]
 pub mod mdns {
     pub fn start(_name: &str, _ip: std::net::Ipv4Addr) -> anyhow::Result<()> {
-        anyhow::bail!("mDNS 只在 Linux 上")
+        anyhow::bail!("mDNS works only on Linux")
     }
 }
 
@@ -64,7 +64,7 @@ impl std::fmt::Display for NetInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{} {}/{}", self.ifname, self.ip, mask_bits(self.mask))?;
         if let Some(gw) = self.gateway {
-            write!(f, " 网关 {gw}")?;
+            write!(f, " gateway {gw}")?;
         }
         if !self.dns.is_empty() {
             let d: Vec<String> = self.dns.iter().map(|d| d.to_string()).collect();
@@ -119,6 +119,7 @@ fn parse_wireless(text: &str, ifname: &str) -> Option<i32> {
 #[derive(Clone)]
 pub struct WifiCfg {
     pub ssid: String,
+    /// 空的是没有密码的 Wi‑Fi。这种不存：重启以后要人再选。
     pub psk: String,
 }
 
@@ -148,12 +149,25 @@ pub fn wifi_ssid() -> Option<String> {
     None
 }
 
+/// 现在想连的是一个没有密码的 Wi‑Fi 时，给出它。它没存过（重启就忘），换网没换成时照它退回去。
+pub fn wifi_open() -> Option<WifiCfg> {
+    #[cfg(target_os = "linux")]
+    return WANT.lock().unwrap().clone().filter(|w| w.psk.is_empty());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// 挑一个连：想连的附近有，或者什么都没扫到，就连想连的；不然连附近有的、最近连过的那个。都不在附近还是想连的。
-pub fn pick(want: WifiCfg, known: &[WifiCfg], seen: &[String]) -> WifiCfg {
-    if seen.is_empty() || seen.contains(&want.ssid) {
+/// 名字和加密方式都对才算有：存了口令的，附近只有一个没有密码的同名热点，不算。
+pub fn pick(want: WifiCfg, known: &[WifiCfg], seen: &[Network]) -> WifiCfg {
+    let there = |w: &WifiCfg| {
+        let security = if w.psk.is_empty() { nl80211::Security::Open } else { nl80211::Security::Psk };
+        seen.iter().any(|n| n.ssid == w.ssid && n.security == security)
+    };
+    if seen.is_empty() || there(&want) {
         return want;
     }
-    known.iter().find(|k| seen.contains(&k.ssid)).cloned().unwrap_or(want)
+    known.iter().find(|k| there(k)).cloned().unwrap_or(want)
 }
 
 /// 开机、掉线重连用：想连的附近没有时，先扫一遍，连附近有的、连上过的那个（[`set_known`]）。
@@ -187,10 +201,10 @@ async fn roam(want: WifiCfg) -> WifiCfg {
         wifi::scan(&wl, Duration::from_secs(10))
     })
     .await;
-    let seen: Vec<String> = match scanned {
-        Ok(Ok(found)) => found.into_iter().map(|n| n.ssid).collect(),
+    let seen = match scanned {
+        Ok(Ok(found)) => found,
         Ok(Err(e)) => {
-            eprintln!("[wifi] 扫不了附近的网，照原来的连：{e:#}");
+            eprintln!("[wifi] cannot scan for networks, connecting to the same one: {e:#}");
             return want;
         }
         Err(_) => return want,
@@ -198,7 +212,7 @@ async fn roam(want: WifiCfg) -> WifiCfg {
     let old = want.ssid.clone();
     let got = pick(want, &known, &seen);
     if got.ssid != old {
-        eprintln!("[wifi] 附近没有 {old}，连连过的 {}", got.ssid);
+        eprintln!("[wifi] {old} is not nearby, connecting to the known network {}", got.ssid);
     }
     got
 }
@@ -208,21 +222,21 @@ async fn roam(want: WifiCfg) -> WifiCfg {
 pub struct Network {
     pub ssid: String,
     pub signal_dbm: i32,
-    /// 是 WPA2‑PSK（CCMP）。别的（开放的、WPA3、企业认证）我们连不了。
-    pub wpa2: bool,
+    /// 用哪种加密。[`nl80211::Security`] 的头两种我们连得了。
+    pub security: nl80211::Security,
 }
 
 /// 扫一遍附近的 Wi‑Fi，信号强的在前。没有无线网卡就报错。
 #[cfg(target_os = "linux")]
 pub async fn scan_wifi(timeout: Duration) -> Result<Vec<Network>> {
-    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("no wireless network card"))?;
     ifconfig::up(&wl)?;
     tokio::task::spawn_blocking(move || wifi::scan(&wl, timeout)).await?
 }
 
 #[cfg(not(target_os = "linux"))]
 pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
-    Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+    Err(anyhow!("Wi‑Fi scan works only on Linux"))
 }
 
 /// 扫一遍附近的 Wi‑Fi，扫到的热点一个不少，带信息元素原样（ADR 0078）。没有无线网卡就报错。
@@ -230,7 +244,7 @@ pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
 #[cfg(target_os = "linux")]
 pub async fn scan_bss(timeout: Duration) -> Result<Vec<nl80211::Bss>> {
     static LAST: tokio::sync::Mutex<Option<std::time::Instant>> = tokio::sync::Mutex::const_new(None);
-    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("no wireless network card"))?;
     let mut last = LAST.lock().await;
     if last.is_some_and(|t| t.elapsed() < RESCAN) {
         return tokio::task::spawn_blocking(move || wifi::last_scan(&wl)).await?;
@@ -243,7 +257,7 @@ pub async fn scan_bss(timeout: Duration) -> Result<Vec<nl80211::Bss>> {
 
 #[cfg(not(target_os = "linux"))]
 pub async fn scan_bss(_timeout: Duration) -> Result<Vec<nl80211::Bss>> {
-    Err(anyhow!("扫 Wi‑Fi 只在 Linux 上"))
+    Err(anyhow!("Wi‑Fi scan works only on Linux"))
 }
 
 /// 两次扫描至少隔多久（[`scan_bss`]）。
@@ -252,13 +266,13 @@ pub const RESCAN: Duration = Duration::from_secs(10);
 /// 现在连着的 Wi‑Fi：热点和它那头的 station（ADR 0078）。没有无线网卡是 Err，没连着是 Ok(None)。
 #[cfg(target_os = "linux")]
 pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
-    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("没有无线网卡"))?;
+    let wl = wifi::first_wireless().ok_or_else(|| anyhow!("no wireless network card"))?;
     wifi::link_now(&wl)
 }
 
 #[cfg(not(target_os = "linux"))]
 pub fn wifi_link() -> Result<Option<(nl80211::Bss, Option<nl80211::Station>)>> {
-    Err(anyhow!("Wi‑Fi 只在 Linux 上"))
+    Err(anyhow!("Wi‑Fi works only on Linux"))
 }
 
 /// 无线网卡每个信道的忙闲（ADR 0078）。没有网卡、驱动不给是空的。
@@ -272,7 +286,7 @@ pub fn wifi_survey() -> Vec<nl80211::Survey> {
 /// 用 DHCP 把第一块网卡配好。整个过程最多等 `timeout`。
 #[cfg(not(target_os = "linux"))]
 pub async fn bring_up(_timeout: Duration, _wifi: Option<WifiCfg>) -> Result<NetInfo> {
-    Err(anyhow!("底座的联网只在 Linux 上；这里走系统的网络"))
+    Err(anyhow!("QingOS manages the network only on Linux. Here the host system does"))
 }
 
 /// 把网卡配好：给了 Wi‑Fi 就先连热点（纯 Rust 的 WPA2 握手），再 DHCP；没给或者没无线网卡就用第一块有线的。
@@ -287,7 +301,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
     let modem = match tokio::task::spawn_blocking(modem::start).await? {
         Ok(m) => m,
         Err(e) => {
-            eprintln!("[modem] 起不来：{e:#}");
+            eprintln!("[modem] cannot start: {e:#}");
             false
         }
     };
@@ -307,11 +321,11 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             let cfg = wifi::WifiCfg { ssid: w.ssid, psk: w.psk };
             // 连热点是同步的 socket 活，别占住 tokio 的线程。
             let link = tokio::task::spawn_blocking(move || wifi::connect(&wl, &cfg, timeout)).await??;
-            eprintln!("[wifi] 连上 {}（{} dBm）", link.ifname, link.signal_dbm);
+            eprintln!("[wifi] connected {} ({} dBm)", link.ifname, link.signal_dbm);
             link.ifname
         }
         (Some(_), None) => {
-            eprintln!("[wifi] 配了 Wi‑Fi，可没有无线网卡；用有线");
+            eprintln!("[wifi] Wi‑Fi is configured but there is no wireless network card. Using the wired network");
             ifconfig::first_interface()?
         }
         (None, _) => ifconfig::first_interface()?,
@@ -327,7 +341,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
         other => {
             let why = match other {
                 Ok(Err(e)) => e.to_string(),
-                _ => format!("{timeout:?} 内没拿到地址"),
+                _ => format!("no address in {timeout:?}"),
             };
             let ip = Ipv4Addr::new(169, 254, mac[4].clamp(1, 254), mac[5].clamp(1, 254));
             let mask = Ipv4Addr::new(255, 255, 0, 0);
@@ -342,7 +356,7 @@ pub async fn bring_up(timeout: Duration, wifi: Option<WifiCfg>) -> Result<NetInf
             };
             *STATE.write().unwrap() = Some(info.clone());
             return Err(anyhow!(
-                "{why}；先用链路本地地址 {ip}（只在局域网里能找到它）"
+                "{why}. Using the link-local address {ip} for now (visible only on the local network)"
             ));
         }
     };
@@ -410,7 +424,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         if let Some(info) = now_up {
             // 断着的时候别处把网连上了：也报一次，屏上的图标、地址才跟着换（11-21 真机上连着网，顶上还是没网）。
             if lost {
-                eprintln!("[net] 网连上了：{info}");
+                eprintln!("[net] online: {info}");
                 on(Change::Back(info.clone()));
             }
             lost = false;
@@ -422,7 +436,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
                 } else if gw_answers {
                     gw_misses += 1;
                     if gw_misses >= 3 {
-                        eprintln!("[net] 网关 {gw} 30 秒没回 ping：载波还在，包不通，断开重连");
+                        eprintln!("[net] gateway {gw} did not answer ping for 30 s: the carrier is up but no packets pass. Disconnecting and connecting again");
                         (gw_answers, gw_misses) = (false, 0);
                         let _ = wifi::disconnect(&info.ifname);
                         continue;
@@ -433,12 +447,12 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             if LEASED_AT.lock().unwrap().is_some_and(|t| t.elapsed() >= half) {
                 match renew(&info.ifname, timeout).await {
                     Ok(new) if new.ip != info.ip => {
-                        eprintln!("[net] 续租，地址换了：{} → {}", info.ip, new.ip);
+                        eprintln!("[net] lease renewed, the address changed: {} → {}", info.ip, new.ip);
                         on(Change::Back(new));
                     }
-                    Ok(_) => eprintln!("[net] 续租了（{}）", info.ip),
+                    Ok(_) => eprintln!("[net] lease renewed ({})", info.ip),
                     // 续不上不动地址：下一轮再续；租约真到期之前多半能续上。
-                    Err(e) => eprintln!("[net] 续租没成：{e:#}"),
+                    Err(e) => eprintln!("[net] cannot renew the lease: {e:#}"),
                 }
             }
             continue;
@@ -447,7 +461,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             lost = true;
             (gw_answers, gw_misses) = (false, 0);
             let name = current().map(|i| i.ifname).unwrap_or_default();
-            eprintln!("[net] 网断了（{name}），{}秒后重连", wait.as_secs());
+            eprintln!("[net] offline ({name}), connecting again in {} s", wait.as_secs());
             on(Change::Lost(name));
             next_try = std::time::Instant::now() + wait;
         }
@@ -458,7 +472,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
         // 换了地方（掉线是因为离开了原来那个网）：连附近连上过的。
         match bring_up_known(timeout, want).await {
             Ok(info) => {
-                eprintln!("[net] 重连上了：{info}");
+                eprintln!("[net] online again: {info}");
                 lost = false;
                 wait = TICK;
                 on(Change::Back(info));
@@ -466,7 +480,7 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             Err(e) => {
                 wait = (wait * 2).min(MAX_WAIT);
                 next_try = std::time::Instant::now() + wait;
-                eprintln!("[net] 重连没成：{e:#}；{} 秒后再试", wait.as_secs());
+                eprintln!("[net] cannot connect again: {e:#}. Trying again in {} s", wait.as_secs());
             }
         }
     }
@@ -546,7 +560,7 @@ fn inet_checksum(b: &[u8]) -> u16 {
 async fn renew(ifname: &str, timeout: Duration) -> Result<NetInfo> {
     let _busy = BUSY.lock().await;
     let mac = ifconfig::hwaddr(ifname)?;
-    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac)).await.map_err(|_| anyhow!("{timeout:?} 内没续上"))??;
+    let lease = tokio::time::timeout(timeout, dhcp::obtain(ifname, mac)).await.map_err(|_| anyhow!("not renewed in {timeout:?}"))??;
     apply(ifname.to_string(), lease)
 }
 
@@ -559,7 +573,7 @@ async fn wait_wireless(wait: Duration) -> Option<String> {
             return Some(w);
         }
         if std::time::Instant::now() >= deadline {
-            eprintln!("[wifi] {wait:?} 内没等到无线网卡");
+            eprintln!("[wifi] no wireless network card after {wait:?}");
             return None;
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -600,11 +614,11 @@ pub async fn resolve(name: &str) -> Result<Vec<IpAddr>> {
         let addrs = tokio::net::lookup_host((name, 0)).await?;
         return Ok(addrs.map(|a| a.ip()).collect());
     }
-    let mut last = anyhow!("没有 DNS");
+    let mut last = anyhow!("no DNS");
     for server in servers {
         match dns::lookup_a(name, server, Duration::from_secs(3)).await {
             Ok(ips) if !ips.is_empty() => return Ok(ips.into_iter().map(IpAddr::V4).collect()),
-            Ok(_) => last = anyhow!("{name} 没有 A 记录"),
+            Ok(_) => last = anyhow!("{name} has no A record"),
             Err(e) => last = e,
         }
     }
@@ -687,6 +701,8 @@ fn own_route(table: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::nl80211::Security;
+
     #[test]
     fn own_default_route_means_no_borrowing() {
         let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
@@ -728,7 +744,8 @@ mod tests {
     #[test]
     fn picks_a_known_network_nearby() {
         let known = [w("home"), w("cafe"), w("office")];
-        let seen = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let net = |ssid: &str, security| super::Network { ssid: ssid.into(), signal_dbm: -50, security };
+        let seen = |s: &[&str]| s.iter().map(|x| net(x, Security::Psk)).collect::<Vec<_>>();
         assert_eq!(super::pick(w("home"), &known, &seen(&["office", "other"])).ssid, "office");
         assert_eq!(super::pick(w("home"), &known, &seen(&["office", "cafe"])).psk, "cafe-psk");
         // 想连的在附近：不换。
@@ -736,6 +753,12 @@ mod tests {
         // 认得的都不在、什么都没扫到：还是想连的。
         assert_eq!(super::pick(w("home"), &known, &seen(&["other"])).ssid, "home");
         assert_eq!(super::pick(w("home"), &known, &[]).ssid, "home");
+        // 附近只有一个同名的、没有密码的（谁都能开）：不算在附近，连别的认得的。
+        assert_eq!(super::pick(w("home"), &known, &[net("home", Security::Open), net("cafe", Security::Psk)]).ssid, "cafe");
+        // 想连的是没有密码的：附近的同名热点也没有密码才算。
+        let open = super::WifiCfg { ssid: "hotel".into(), psk: String::new() };
+        assert_eq!(super::pick(open.clone(), &known, &[net("hotel", Security::Open), net("home", Security::Psk)]).ssid, "hotel");
+        assert_eq!(super::pick(open, &known, &[net("hotel", Security::Psk), net("home", Security::Psk)]).ssid, "home");
     }
 
     #[test]

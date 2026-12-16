@@ -208,7 +208,7 @@ pub struct Can {
 
 impl Can {
     pub fn open(ifname: &str, cfg: CanCfg) -> io::Result<Can> {
-        let name = std::ffi::CString::new(ifname).map_err(|_| io::Error::other("网口名不对"))?;
+        let name = std::ffi::CString::new(ifname).map_err(|_| io::Error::other("bad interface name"))?;
         // SAFETY: 都是普通的系统调用，参数是这里建的、活着的值。
         unsafe {
             let ifindex = libc::if_nametoindex(name.as_ptr());

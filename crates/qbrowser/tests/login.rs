@@ -119,7 +119,7 @@ fn login_page_wifi_from_redirect_to_connected() {
     let mut gw = Gateway { posted: None };
     let mut b = Browser::new(&[], false).unwrap();
     b.handle(In::Size { w: 480, h: 640, scale: 2.0 });
-    b.handle(In::Open("http://www.google.cn/generate_204".into()));
+    b.handle(In::Open("http://connectivitycheck.gstatic.com/generate_204".into()));
     let outs = run(&mut b, &mut gw);
     assert_eq!(last_page(&outs), Some(("http://gw.test/login".into(), "酒店 Wi‑Fi".into())), "跟着网关到了登录页");
     assert!(outs.iter().any(|o| matches!(o, Out::Loaded { url, status: 200 } if url == "http://gw.test/login")));

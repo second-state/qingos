@@ -85,7 +85,7 @@ impl<'a> Pb<'a> {
             match p.next() {
                 Some(Some(f)) => out.push(f),
                 Some(None) => return Ok(out),
-                None => return Err("ONNX 文件坏了".into()),
+                None => return Err("the ONNX file is damaged".into()),
             }
         }
     }
@@ -108,7 +108,7 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             (1, Val::Bytes(packed)) => {
                 let mut p = Pb(packed);
                 while !p.0.is_empty() {
-                    dims.push(p.varint().ok_or("维度坏了")? as usize);
+                    dims.push(p.varint().ok_or("a dimension is damaged")? as usize);
                 }
             }
             (2, Val::Int(t)) => kind = t,
@@ -116,15 +116,15 @@ fn tensor(b: &[u8]) -> Result<(String, Tensor), String> {
             (4, Val::Fixed32(x)) => data.push(f32::from_bits(x)),
             (8, Val::Bytes(n)) => name = text(n),
             (9, Val::Bytes(raw)) => data = raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect(),
-            (13, _) => return Err(format!("{name}：权重放在外面的文件里，不认")),
+            (13, _) => return Err(format!("{name}: the weights are in an external file, not supported")),
             _ => {}
         }
     }
     if kind != 1 {
-        return Err(format!("{name}：只认 float32 的权重"));
+        return Err(format!("{name}: only float32 weights are supported"));
     }
     if data.len() != dims.iter().product::<usize>() {
-        return Err(format!("{name}：权重的个数和维度对不上"));
+        return Err(format!("{name}: the number of weights does not match the dimensions"));
     }
     Ok((name, Tensor { dims, data }))
 }
@@ -203,7 +203,7 @@ impl Policy {
                 (7, Val::Bytes(g)) => Some(g),
                 _ => None,
             })
-            .ok_or("ONNX 文件里没有图")?;
+            .ok_or("the ONNX file has no graph")?;
         let (mut nodes, mut inits, mut inputs) = (Vec::new(), HashMap::new(), Vec::new());
         for (f, v) in Pb::fields(graph)? {
             match (f, v) {
@@ -217,29 +217,29 @@ impl Policy {
             }
         }
         // 权重也可能列在输入里：真的输入是不在权重里的那个。
-        let (in_name, in_dims) = inputs.into_iter().find(|(n, _)| !inits.contains_key(n)).ok_or("找不到图的输入")?;
-        let n_in = *in_dims.last().ok_or("输入的维度不知道")?;
+        let (in_name, in_dims) = inputs.into_iter().find(|(n, _)| !inits.contains_key(n)).ok_or("the graph has no input")?;
+        let n_in = *in_dims.last().ok_or("the dimension of the input is unknown")?;
         let mut width: HashMap<String, (usize, usize)> = HashMap::new(); // 名字 → （第几个缓冲，宽度）
         width.insert(in_name, (0, n_in));
         let mut bufs = vec![vec![0.0; n_in]];
         let mut ops = Vec::new();
         let mut pending_matmul: Option<(String, Vec<f32>, usize, usize, usize)> = None;
         for n in nodes {
-            let src = |name: &str| width.get(name).copied().ok_or(format!("{} 的输入 {name} 不知道从哪来", n.op));
+            let src = |name: &str| width.get(name).copied().ok_or(format!("{}: the source of input {name} is unknown", n.op));
             let (op, from, w_out) = match n.op.as_str() {
                 "Gemm" => {
                     let (from, w_in) = src(&n.inputs[0])?;
                     let a = |k: &str, d: f32| n.attrs.get(k).copied().unwrap_or(d);
                     if a("transB", 0.0) != 1.0 || a("alpha", 1.0) != 1.0 || a("beta", 1.0) != 1.0 || a("transA", 0.0) != 0.0 {
-                        return Err("Gemm 只认 transB=1、alpha=1、beta=1".into());
+                        return Err("Gemm supports only transB=1, alpha=1, beta=1".into());
                     }
-                    let w = inits.get(&n.inputs[1]).ok_or("Gemm 的权重不在文件里")?;
+                    let w = inits.get(&n.inputs[1]).ok_or("the weights of Gemm are not in the file")?;
                     let (n_out, k) = (w.dims[0], w.dims[1]);
                     if k != w_in {
-                        return Err(format!("Gemm 的宽度对不上：{k} 和 {w_in}"));
+                        return Err(format!("the width of Gemm does not match: {k} and {w_in}"));
                     }
                     let b = match n.inputs.get(2) {
-                        Some(b) => inits.get(b).ok_or("Gemm 的偏置不在文件里")?.data.clone(),
+                        Some(b) => inits.get(b).ok_or("the bias of Gemm is not in the file")?.data.clone(),
                         None => vec![0.0; n_out],
                     };
                     (Op::Gemm { w: w.data.clone(), b, n_in: k, n_out }, from, n_out)
@@ -247,10 +247,10 @@ impl Policy {
                 "MatMul" => {
                     // x·W，W 是 [in, out]：转成 Gemm 的 [out, in]，等后面的 Add 给偏置。
                     let (from, w_in) = src(&n.inputs[0])?;
-                    let w = inits.get(&n.inputs[1]).ok_or("MatMul 的权重不在文件里")?;
+                    let w = inits.get(&n.inputs[1]).ok_or("the weights of MatMul are not in the file")?;
                     let (k, n_out) = (w.dims[0], w.dims[1]);
                     if k != w_in {
-                        return Err(format!("MatMul 的宽度对不上：{k} 和 {w_in}"));
+                        return Err(format!("the width of MatMul does not match: {k} and {w_in}"));
                     }
                     let mut wt = vec![0.0; k * n_out];
                     for i in 0..k {
@@ -263,9 +263,9 @@ impl Policy {
                 }
                 "Add" => {
                     let Some((name, w, from, k, n_out)) = pending_matmul.take().filter(|p| n.inputs.contains(&p.0)) else {
-                        return Err("Add 只认跟在 MatMul 后面加偏置".into());
+                        return Err("Add is supported only as the bias after MatMul".into());
                     };
-                    let bias = n.inputs.iter().find(|i| **i != name).and_then(|i| inits.get(i)).ok_or("Add 的偏置不在文件里")?;
+                    let bias = n.inputs.iter().find(|i| **i != name).and_then(|i| inits.get(i)).ok_or("the bias of Add is not in the file")?;
                     (Op::Gemm { w, b: bias.data.clone(), n_in: k, n_out }, from, n_out)
                 }
                 "Elu" | "Relu" | "Tanh" => {
@@ -277,7 +277,7 @@ impl Policy {
                     };
                     (op, from, w)
                 }
-                other => return Err(format!("不认的算子 {other}：只认全连接的网络")),
+                other => return Err(format!("operator {other} is not supported: only fully connected networks are")),
             };
             bufs.push(vec![0.0; w_out]);
             let to = bufs.len() - 1;
@@ -285,11 +285,11 @@ impl Policy {
             ops.push((op, from, to));
         }
         if pending_matmul.is_some() {
-            return Err("MatMul 后面没有 Add".into());
+            return Err("no Add after MatMul".into());
         }
         let n_out = bufs.last().map(Vec::len).unwrap_or(0);
         if ops.is_empty() {
-            return Err("图里没有算子".into());
+            return Err("the graph has no operators".into());
         }
         Ok(Policy { ops, bufs, n_in, n_out })
     }

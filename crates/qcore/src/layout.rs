@@ -181,7 +181,7 @@ impl Node {
         self.named(&mut named);
         for i in &named {
             if *i == 0 || *i > n {
-                bail!("格子点了第 {i} 个槽，只有 {n} 个");
+                bail!("the grid names slot {i}, but there are only {n}");
             }
         }
         Ok(())
@@ -272,11 +272,11 @@ impl Layout {
 
     pub fn check(&self) -> Result<()> {
         if self.slots.is_empty() || self.slots.len() > 8 {
-            bail!("槽要一到八个");
+            bail!("a layout must have one to eight slots");
         }
         if let Some(d) = &self.coords {
             if self.grid.is_some() {
-                bail!("coords 和 grid 只写一个");
+                bail!("write coords or grid, not both");
             }
             if let DesignRef::Loaded(d) = d {
                 d.check()?;
@@ -284,10 +284,10 @@ impl Layout {
             return self.check_slots();
         }
         match &self.grid {
-            None => bail!("要写 grid 或 coords（旧名 template、style、design、preset 11-27 起不认，ADR 0057）"),
+            None => bail!("grid or coords is necessary (the old names template, style, design, preset are not valid since 11-27, ADR 0057)"),
             Some(Grid::Named(name)) => {
                 if builtin(name).is_none() {
-                    bail!("没有现成的格子 {name}（只有 stack / side / photo）");
+                    bail!("there is no grid {name} (only stack / side / photo)");
                 }
             }
             Some(Grid::Own(t)) => t.check(self.slots.len())?,
@@ -299,10 +299,10 @@ impl Layout {
         for s in &self.slots {
             if let Some(name) = s.strip_prefix("sys:") {
                 if sys_block(name).is_none() {
-                    bail!("没有系统块 {name}（只有 clock / date / date-full / full / settings）");
+                    bail!("there is no system block {name} (only clock / date / date-full / full / settings)");
                 }
             } else if s.is_empty() {
-                bail!("槽不能空");
+                bail!("a slot cannot be empty");
             }
         }
         Ok(())
@@ -421,8 +421,8 @@ impl DesignRef {
         let DesignRef::File(name) = self else { return Ok(self.clone()) };
         let read = |n: &str| -> Result<Design> {
             let p = base.join(n);
-            let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("读不了坐标文件 {}：{e}", p.display()))?;
-            let mut d: Design = toml::from_str(&text).map_err(|e| anyhow::anyhow!("坐标文件 {} 格式不对：{e}", p.display()))?;
+            let text = std::fs::read_to_string(&p).map_err(|e| anyhow::anyhow!("cannot read the coordinate file {}: {e}", p.display()))?;
+            let mut d: Design = toml::from_str(&text).map_err(|e| anyhow::anyhow!("bad format in the coordinate file {}: {e}", p.display()))?;
             d.assets = Some(assets.to_string_lossy().into_owned());
             Ok(d)
         };
@@ -506,32 +506,32 @@ pub struct Overlay {
 impl Design {
     pub fn check(&self) -> Result<()> {
         if self.items.is_empty() {
-            bail!("坐标里一个元素都没有");
+            bail!("the coordinates have no elements");
         }
         for (i, it) in self.items.iter().enumerate() {
             let kinds = [it.text.is_some(), it.image.is_some(), !it.spans.is_empty(), it.canvas.is_some(), it.icon.is_some()].iter().filter(|b| **b).count();
             if kinds > 1 {
-                bail!("第 {} 个元素：text、image、spans、canvas、icon 只写一个", i + 1);
+                bail!("element {}: write only one of text, image, spans, canvas, icon", i + 1);
             }
             if let Some(f) = &it.font {
                 if !FONTS.contains(&f.as_str()) {
-                    bail!("第 {} 个元素：没有字体 {f}（只有 {}）", i + 1, FONTS.join(" / "));
+                    bail!("element {}: there is no font {f} (only {})", i + 1, FONTS.join(" / "));
                 }
             }
             if !it.frames.is_empty() {
                 let n = i + 1;
                 if it.image.is_none() {
-                    bail!("第 {n} 个元素：写了 frames 也要写 image（不动的时候画的那张）");
+                    bail!("element {n}: frames also needs image (the picture when nothing moves)");
                 }
                 if it.frames.len() > MAX_FRAMES {
-                    bail!("第 {n} 个元素：frames 最多 {MAX_FRAMES} 张");
+                    bail!("element {n}: at most {MAX_FRAMES} frames");
                 }
                 for (img, s) in &it.frames {
                     if !img.starts_with("asset:") {
-                        bail!("第 {n} 个元素：frames 里只能写 app 自带的图（asset:名字.png），不是 {img}");
+                        bail!("element {n}: frames can have only pictures of the app (asset:name.png), not {img}");
                     }
                     if !(MIN_FRAME_SECS..=60.0).contains(s) {
-                        bail!("第 {n} 个元素：一帧放 {MIN_FRAME_SECS} 到 60 秒，不是 {s}");
+                        bail!("element {n}: a frame lasts {MIN_FRAME_SECS} to 60 s, not {s}");
                     }
                 }
             }
@@ -736,9 +736,9 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
             let src = format!("[[item]]\n{}frames = {frames}\n", if image { "image = \"asset:a.png\"\n" } else { "" });
             toml::from_str::<Design>(&src).unwrap().check().unwrap_err().to_string()
         };
-        assert!(bad(r#"[["asset:a.png", 1.0]]"#, false).contains("也要写 image"));
-        assert!(bad(r#"[["{photo}", 1.0]]"#, true).contains("只能写 app 自带的图"));
-        assert!(bad(r#"[["asset:a.png", 0.01]]"#, true).contains("0.06 到 60 秒"));
+        assert!(bad(r#"[["asset:a.png", 1.0]]"#, false).contains("also needs image"));
+        assert!(bad(r#"[["{photo}", 1.0]]"#, true).contains("only pictures of the app"));
+        assert!(bad(r#"[["asset:a.png", 0.01]]"#, true).contains("to 60 s"));
     }
 
     #[test]
@@ -796,7 +796,7 @@ frames = [["asset:open.png", 2.0], ["asset:half.png", 0.1], ["asset:shut.png", 0
         assert_eq!(named.grid, Some(Grid::Named("side".into())));
         assert_eq!(serde_json::from_str::<Layout>(&serde_json::to_string(&named).unwrap()).unwrap(), named);
         // 改名前的键（preset、style）不认：没写 grid。
-        assert!(Layout::from_toml("preset = \"side\"\nslots = [\"a\"]").unwrap_err().to_string().contains("要写 grid 或 coords"));
+        assert!(Layout::from_toml("preset = \"side\"\nslots = [\"a\"]").unwrap_err().to_string().contains("grid or coords is necessary"));
     }
 
     /// 装带版面的 app（ADR 0008 补记）：勾了用它的；没勾就把装之前的家定住；人选过的不改。

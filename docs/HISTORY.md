@@ -2322,7 +2322,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
-## 2026-12-13 qbrowser 跟到 Gloria aac3f5c
+## 2026-12-13 qbrowser 跟到 Gloria f76c959
 
 - Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
   worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
@@ -2351,6 +2351,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   验：合上 main 以后，arm64 八种、riscv64（`longmini` 加一份只写了联网的产品配置，480×320）六种都过。没上板。
 - 第十四次（12-17，aac3f5c）：CSS 变量吃内存的缺陷修了，一张新页占的内存少了一半。网页能用 IndexedDB 了，`qbrowser` 给它设 8 MiB 的上限（引擎默认 256 MiB），只在内存里，页关了就没了。
   `weblogin-test.sh` 里弹窗按钮的颜色和位置写死过，浅色的 480×320 对不上，改成在截图里找。
+  验：arm64 八种、riscv64 六种都过。没上板。
+- 第十五次（12-17，f76c959）：SVG 和 CSS 补全，SVG 里的链接能点，按钮里的字会换行。没改代码。
+  在 Mac 上用恶意的 SVG 量了内存：元素太多的由引擎停下，峰值 107 MB；40 张很大的 SVG 图到 330 MB，设备上由内核停。Gloria 以后有图片的内存上限，跟到那时要设小。
   验：arm64 八种、riscv64 六种都过。没上板。
 - `cargo test` 过，clippy 没有新警告。
 - 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。

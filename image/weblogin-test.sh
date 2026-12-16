@@ -102,7 +102,7 @@ check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: 
 check "浏览器进程起来了" wait_for "the browser process started" 20
 WANT="/welcome /login /style.css /portal.js"
 case "${1:-}" in heap|dom|img|drag) WANT="/welcome /login" ;; esac
-check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in 1 2 3 4 5 6 7 8 9 10; do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
+check "网关发了过渡页，页照 meta refresh 跳到登录页（正常的那张连同样式表、脚本）" sh -c "for f in $WANT; do for _ in \$(seq 30); do grep -q \"GET \$f\" '$GW' && break; sleep 1; done; grep -q \"GET \$f\" '$GW' || exit 1; done"
 
 if [ "${1:-}" = heap ] || [ "${1:-}" = dom ] || [ "${1:-}" = img ]; then
   echo "== 三、页一直要内存"

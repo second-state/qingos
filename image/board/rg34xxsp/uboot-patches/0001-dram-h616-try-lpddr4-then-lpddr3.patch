@@ -1,9 +1,10 @@
 --- a/arch/arm/mach-sunxi/dram_sun50i_h616.c
 +++ b/arch/arm/mach-sunxi/dram_sun50i_h616.c
-@@ -23,6 +23,50 @@
+@@ -22,7 +22,51 @@
+ #include <asm/arch/prcm.h>
  #include <linux/bitops.h>
  #include <linux/delay.h>
- 
++
 +#ifdef CONFIG_QING_DRAM_AUTO
 +/*
 + * QingOS: one SPL for boards with LPDDR4 and boards with LPDDR3.
@@ -34,7 +35,7 @@
 +	}
 +}
 +#define mctl_await_completion qing_await_completion
-+
+ 
 +void mctl_set_timing_params_lpddr3(const struct dram_para *para);
 +void mctl_set_timing_params_lpddr4(const struct dram_para *para);
 +
@@ -51,32 +52,34 @@
  enum {
  	MBUS_QOS_LOWEST = 0,
  	MBUS_QOS_LOW,
-@@ -246,6 +290,14 @@
+@@ -245,7 +289,15 @@
+ 	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x01,
  	0x18, 0x04, 0x1a
  #endif
- };
++};
 +#ifdef CONFIG_QING_DRAM_AUTO
 +static const u8 phy_init_lpddr3[] = {
 +	0x18, 0x00, 0x04, 0x09, 0x06, 0x05, 0x02, 0x19,
 +	0x17, 0x03, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 +	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
 +	0x08, 0x01, 0x1a
-+};
+ };
 +#endif
  #else /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
  static const u8 phy_init[] = {
  #ifdef CONFIG_SUNXI_DRAM_H616_DDR3_1333
-@@ -265,6 +317,14 @@
+@@ -264,7 +316,15 @@
+ 	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x01,
  	0x18, 0x03, 0x1a
  #endif
- };
++};
 +#ifdef CONFIG_QING_DRAM_AUTO
 +static const u8 phy_init_lpddr3[] = {
 +	0x18, 0x06, 0x00, 0x05, 0x04, 0x03, 0x09, 0x02,
 +	0x08, 0x01, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e, 0x0f,
 +	0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x07,
 +	0x17, 0x19, 0x1a
-+};
+ };
 +#endif
  #endif /* CONFIG_DRAM_SUNXI_PHY_ADDR_MAP_0 */
  #define MASK_BYTE(reg, nr) (((reg) >> ((nr) * 8)) & 0x1f)
@@ -86,21 +89,20 @@
  
  	ptr = (u32 *)(SUNXI_DRAM_PHY0_BASE + 0xc0);
 +#ifdef CONFIG_QING_DRAM_AUTO
- 	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
++	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
 +		writel(para->type == SUNXI_DRAM_TYPE_LPDDR3 ?
 +		       phy_init_lpddr3[i] : phy_init[i], &ptr[i]);
 +#else
-+	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
+ 	for (i = 0; i < ARRAY_SIZE(phy_init); i++)
  		writel(phy_init[i], &ptr[i]);
 +#endif
  
  	if (para->tpr10 & TPR10_CA_BIT_DELAY)
  		mctl_phy_ca_bit_delay_compensation(para, config);
-@@ -1338,8 +1404,96 @@
- 	.tpr10 = CONFIG_DRAM_SUNXI_TPR10,
+@@ -1339,7 +1405,121 @@
  	.tpr11 = CONFIG_DRAM_SUNXI_TPR11,
  	.tpr12 = CONFIG_DRAM_SUNXI_TPR12,
-+};
+ };
 +
 +#ifdef CONFIG_QING_DRAM_AUTO
 +/* The values of anbernic_rg35xx_h700_lpddr3_defconfig. */
@@ -117,8 +119,8 @@
 +	.tpr10 = 0x402f4489,
 +	.tpr11 = 0x10121013,
 +	.tpr12 = 0x0d0e0d0e,
- };
- 
++};
++
 +/* Training passed: make sure that the memory keeps what we write. */
 +static bool qing_mem_ok(void)
 +{
@@ -136,7 +138,7 @@
 +	}
 +	return true;
 +}
-+
+ 
 +/* The same order as mctl_auto_detect_rank_width(), but a failure returns. */
 +static bool qing_try(const struct dram_para *p, struct dram_config *config)
 +{
@@ -151,6 +153,13 @@
 +		qing_timeout = false;
 +		if (mctl_core_init(p, config) && !qing_timeout)
 +			return true;
++		/*
++		 * With the right type a wrong geometry fails in training and
++		 * never times out (the original code panics on a timeout).
++		 * A timeout means the wrong type: do not try the rest.
++		 */
++		if (qing_timeout)
++			return false;
 +	}
 +	return false;
 +}
@@ -168,23 +177,42 @@
 +}
 +
 +/*
-+ * LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V: the supply only goes up.
++ * The type that worked is kept in a general purpose register of the RTC
++ * (it stays while the battery has power). The next boot tries that type
++ * first. The register only sets the order: a wrong or lost value costs
++ * time, nothing else.
++ */
++#define QING_MEMO		((u32 *)0x07000118)
++#define QING_MEMO_LPDDR4	0x51440008
++#define QING_MEMO_LPDDR3	0x51440007
++#define QING_R_RTC_BGR		0x20c
++
++/*
++ * Without a memo: LPDDR4 at 1.1 V first, then LPDDR3 at 1.2 V.
 + * U-Boot proper and the kernel read the type from the controller (MSTR).
 + */
 +static void qing_detect(struct dram_config *config)
 +{
-+	axp_set_dcdc3(1100);
-+	mdelay(5);
-+	if (qing_try(&para, config) && qing_finish(&para, config)) {
-+		printf(" LPDDR4");
-+		return;
-+	}
-+	axp_set_dcdc3(1200);
-+	mdelay(5);
-+	if (qing_try(&para_lpddr3, config) &&
-+	    qing_finish(&para_lpddr3, config)) {
-+		printf(" LPDDR3");
-+		return;
++	void *const prcm = (void *)SUNXI_PRCM_BASE;
++	bool lp3_first;
++	unsigned int n;
++
++	setbits_le32(prcm + QING_R_RTC_BGR, BIT(0));
++	lp3_first = readl(QING_MEMO) == QING_MEMO_LPDDR3;
++
++	for (n = 0; n < 2; n++) {
++		bool lp3 = lp3_first ^ (n == 1);
++		const struct dram_para *p = lp3 ? &para_lpddr3 : &para;
++		u32 memo = lp3 ? QING_MEMO_LPDDR3 : QING_MEMO_LPDDR4;
++
++		axp_set_dcdc3(lp3 ? 1200 : 1100);
++		mdelay(5);
++		if (qing_try(p, config) && qing_finish(p, config)) {
++			if (readl(QING_MEMO) != memo)
++				writel(memo, QING_MEMO);
++			printf(lp3 ? " LPDDR3" : " LPDDR4");
++			return;
++		}
 +	}
 +	panic("No DRAM setup works.\n");
 +}
@@ -193,7 +221,7 @@
  unsigned long sunxi_dram_init(void)
  {
  	void *const prcm = (void *)SUNXI_PRCM_BASE;
-@@ -1349,10 +1503,14 @@
+@@ -1349,10 +1529,14 @@
  	setbits_le32(prcm + CCU_PRCM_RES_CAL_CTRL, BIT(8));
  	clrbits_le32(prcm + CCU_PRCM_OHMS240, 0x3f);
  

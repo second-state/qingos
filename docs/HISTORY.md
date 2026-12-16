@@ -2322,7 +2322,7 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
-## 2026-12-13 qbrowser 跟到 Gloria 72ea5fb
+## 2026-12-13 qbrowser 跟到 Gloria aac3f5c
 
 - Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
   worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
@@ -2349,6 +2349,9 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   以后 Gloria 的排版省了内存，要重看这个数。
   验收加了一种 `drag`：走 QEMU 的触摸设备拖滑块、滚页。
   验：合上 main 以后，arm64 八种、riscv64（`longmini` 加一份只写了联网的产品配置，480×320）六种都过。没上板。
+- 第十四次（12-17，aac3f5c）：CSS 变量吃内存的缺陷修了，一张新页占的内存少了一半。网页能用 IndexedDB 了，`qbrowser` 给它设 8 MiB 的上限（引擎默认 256 MiB），只在内存里，页关了就没了。
+  `weblogin-test.sh` 里弹窗按钮的颜色和位置写死过，浅色的 480×320 对不上，改成在截图里找。
+  验：arm64 八种、riscv64 六种都过。没上板。
 - `cargo test` 过，clippy 没有新警告。
 - 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
 - 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。

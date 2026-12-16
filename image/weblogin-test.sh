@@ -92,10 +92,10 @@ CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 sleep 3; shot 1-home
 
 echo "== 二、弹窗，点「去登录」"
-# 「去登录」在弹窗的右边。弹窗在屏的正中，位置照屏的大小定。
-if [ "$(python3 -I -c 'import struct,sys; print(struct.unpack(">I", open(sys.argv[1],"rb").read()[16:20])[0])' "$SHOTS/1-home.png")" = 480 ]; then AT="340 201"; else AT="787 455"; fi
-# 弹窗的蓝按钮是屏上最大的一块蓝。
-check "弹窗在屏上" python3 -I image/png-find.py "$SHOTS/1-home.png" $([ "$AT" = "787 455" ] && echo 0071e3 8000 || echo 5b9dff 4000)
+# 弹窗的蓝按钮是屏上最大的一块蓝，就是「去登录」。屏小按钮也小；深色的家（产品配置写了 [screen.layout]）蓝得浅一些。
+if [ "$(python3 -I -c 'import struct,sys; print(struct.unpack(">I", open(sys.argv[1],"rb").read()[16:20])[0])' "$SHOTS/1-home.png")" = 480 ]; then MIN=1500; else MIN=8000; fi
+AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" 0071e3 $MIN || python3 -I image/png-find.py "$SHOTS/1-home.png" 5b9dff 4000)
+check "弹窗在屏上" test -n "$AT"
 check "点了弹窗的「去登录」" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "the browser process started" 20
 WANT="/welcome /login /style.css /portal.js"

@@ -1597,13 +1597,25 @@ async fn place_request(req: qscreen::PlaceReq, h: &qscreen::PlaceHandle, url: &s
     }
 }
 
+#[cfg(feature = "screen")]
+fn wifi_kind(s: qnet::nl80211::Security) -> qscreen::WifiKind {
+    use qnet::nl80211::Security;
+    match s {
+        Security::Psk => qscreen::WifiKind::Password,
+        Security::Open => qscreen::WifiKind::Open,
+        Security::Wpa3 => qscreen::WifiKind::Wpa3,
+        Security::Enterprise => qscreen::WifiKind::Account,
+        Security::Other => qscreen::WifiKind::Other,
+    }
+}
+
 /// 屏上「Wi‑Fi」页要做的事：扫，或者连一个。结果写回屏上。口令不打印。
 #[cfg(feature = "screen")]
 async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcore::config::NetCfg, store: &Store, console: Option<Arc<qconsole::Console>>) {
     match req {
         qscreen::WifiReq::Scan => match qnet::scan_wifi(Duration::from_secs(10)).await {
             Ok(list) => h.update(|w| {
-                w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, wpa2: n.wpa2 }).collect();
+                w.nearby = list.into_iter().map(|n| qscreen::WifiNet { ssid: n.ssid, signal_dbm: n.signal_dbm, kind: wifi_kind(n.security) }).collect();
                 w.busy = None;
                 w.note.clear();
                 w.note_ok = false;
@@ -1630,6 +1642,8 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                         w.current = Some((ssid.clone(), ip));
                         w.note_ok = saved.is_ok();
                         w.note = match (saved, en) {
+                            (Ok(()), false) if psk.is_empty() => format!("连上 {ssid} 了。它没有密码，重启后不自动连。"),
+                            (Ok(()), true) if psk.is_empty() => format!("Connected to {ssid}. No password, so no auto-join after a restart."),
                             (Ok(()), false) => format!("连上 {ssid} 了。下次开机也连它。"),
                             (Ok(()), true) => format!("Connected to {ssid}. It connects again at startup."),
                             (Err(e), false) => format!("连上 {ssid} 了，可是没存住：{e:#}"),

@@ -43,6 +43,7 @@ pub async fn check_at(urls: &[&str]) -> Check {
     for url in urls {
         match client.get(*url).send().await {
             Ok(r) => {
+                crate::sntp::set_from_web(r.headers());
                 let status = r.status().as_u16();
                 let location = r.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()).map(str::to_string);
                 // 有的网关回 200 加一页登录的 HTML，有的回 204 却带着内容：只认空的 204。

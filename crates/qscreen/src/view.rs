@@ -1,7 +1,7 @@
 //! 把状态流变成 qui 的元素树。三个入口，四个设置页，七种卡。
 //! 这里只决定"画什么、点了做什么"，不碰像素。
 
-use crate::{button_of, first_sentence, Form, PlaceReq, Shown, UpdateReq, View, WifiReq};
+use crate::{button_of, first_sentence, Form, PlaceReq, Shown, UpdateReq, View, WifiKind, WifiReq};
 use qcore::layout::{Layout, Look, Node, Rest, Shade, Slot, SysBlock};
 use qcore::{Bus, Card, CardBody, Event, RingState, Store};
 use qui::kit::*;
@@ -482,8 +482,13 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
             }
         }
         Act::WifiPick(ssid) => {
-            v.entry = Some(Entry::wifi(&ssid));
             v.note.clear();
+            // 没有密码的不出键盘，直接连。
+            if v.wifi.nearby.iter().any(|n| n.ssid == ssid && n.kind == WifiKind::Open) {
+                join_wifi(v, ssid, String::new());
+            } else {
+                v.entry = Some(Entry::wifi(&ssid));
+            }
         }
         Act::Open { app, ref_ } => {
             // app 给这个 ref 交过页：开页，不开卡（ADR 0009）。
@@ -883,11 +888,10 @@ pub fn act(v: &mut View, a: Act, bus: &Bus, store: Option<&Store>) {
                         v.note = pick(format!("口令要 8 到 63 个字符，现在是 {n} 个。"), format!("The password needs 8 to 63 characters. It has {n}."));
                         return;
                     }
+                    let ssid = ssid.clone();
                     v.entry = None;
                     v.note.clear();
-                    v.wifi.busy = Some(pick(format!("在连 {ssid}…"), format!("Joining {ssid}…")));
-                    v.wifi.note.clear();
-                    (v.wifi_req)(WifiReq::Join { ssid: ssid.clone(), psk });
+                    join_wifi(v, ssid, psk);
                     return;
                 }
             };
@@ -4379,6 +4383,13 @@ fn screen_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     rows
 }
 
+/// 去连这个 Wi‑Fi，页上写在连。没有密码的 `psk` 是空的。
+fn join_wifi(v: &mut View, ssid: String, psk: String) {
+    v.wifi.busy = Some(pick(format!("在连 {ssid}…"), format!("Joining {ssid}…")));
+    v.wifi.note.clear();
+    (v.wifi_req)(WifiReq::Join { ssid, psk });
+}
+
 /// 设置「Wi‑Fi」：正在做什么、连着哪个，下面是附近的网络，信号强的在前。点「连」输口令。
 fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
     let w = &v.wifi;
@@ -4410,15 +4421,20 @@ fn wifi_rows(v: &View, b: &mut B) -> Vec<El> {
         let here = w.current.as_ref().filter(|(s, _)| *s == n.ssid);
         let line = match here {
             Some((_, ip)) => format!("{strength} · {ip}"),
-            None if n.wpa2 => format!("{strength} · {} dBm", n.signal_dbm),
-            None => pick(format!("{strength} · 不是 WPA2，不能连接"), format!("{strength} · not WPA2, cannot join")),
+            None => match n.kind {
+                WifiKind::Password => format!("{strength} · {} dBm", n.signal_dbm),
+                WifiKind::Open => pick(format!("{strength} · 没有密码"), format!("{strength} · no password")),
+                WifiKind::Wpa3 => pick(format!("{strength} · 只认 WPA3，不能连接"), format!("{strength} · WPA3 only, cannot join")),
+                WifiKind::Account => pick(format!("{strength} · 要账号，不能连接"), format!("{strength} · needs an account, cannot join")),
+                WifiKind::Other => pick(format!("{strength} · 加密方式不支持"), format!("{strength} · this encryption is not supported")),
+            },
         };
         let right = match here {
             Some(_) => vec![check_mark()],
-            None if n.wpa2 && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
+            None if matches!(n.kind, WifiKind::Password | WifiKind::Open) && w.busy.is_none() => vec![button_s(b.id(Act::WifiPick(n.ssid.clone())), tr("连接"))],
             None => vec![],
         };
-        rows.push(icon_row(if n.wpa2 { Glyph::Lock } else { Glyph::Wifi }, title(&n.ssid), Some(meta(line)), right));
+        rows.push(icon_row(if n.kind == WifiKind::Open { Glyph::Wifi } else { Glyph::Lock }, title(&n.ssid), Some(meta(line)), right));
     }
     if rows.is_empty() {
         rows.push(plain_row(pick(format!("附近没有扫到网络。{}「再扫」。", tap(v)), format!("No networks found. {} Scan to try again.", tap(v)))));
@@ -6397,7 +6413,7 @@ mod tests {
         ves.page = Page::Wifi;
         ves.list_scroll = 0;
         ves.wifi.current = Some(("Home".into(), "192.168.1.20".into()));
-        ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, wpa2: true }];
+        ves.wifi.nearby = vec![crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password }, crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -80, kind: WifiKind::Password }];
         cases.push(("pixel-en-wifi", ves.clone()));
         // app 页：一页两行，行右边是「开」「卸载」，底下「往下翻」。四样都得在屏里（11-19 真机上底下的按钮被切掉了）。
         ves.page = Page::Apps;
@@ -8361,12 +8377,12 @@ col = [
         v.entry = Some(e);
         cases.push(("entry-portrait", v.clone()));
         v.entry = None;
-        // Wi‑Fi：连着一个，附近四个，有一个不是 WPA2。
-        let net = |ssid: &str, signal_dbm: i32, wpa2: bool| crate::WifiNet { ssid: ssid.into(), signal_dbm, wpa2 };
+        // Wi‑Fi：连着一个，附近四个：一个没有密码，一个要账号（连不了）。
+        let net = |ssid: &str, signal_dbm: i32, kind: WifiKind| crate::WifiNet { ssid: ssid.into(), signal_dbm, kind };
         v.page = Page::Wifi;
         v.wifi = crate::WifiView {
             current: Some(("ByteTrade".into(), "192.168.1.34".into())),
-            nearby: vec![net("ByteTrade", -47, true), net("SINGTEL-97WD", -52, true), net("ByteTrade Guest", -60, false), net("楼下的网", -81, true)],
+            nearby: vec![net("ByteTrade", -47, WifiKind::Password), net("SINGTEL-97WD", -52, WifiKind::Account), net("ByteTrade Guest", -60, WifiKind::Open), net("楼下的网", -81, WifiKind::Password)],
             busy: None,
             note: String::new(),
             note_ok: false,
@@ -8450,7 +8466,7 @@ col = [
         (v.tabs, v.mic, v.touch, v.exit_top) = (false, false, true, true);
         v.tab = Tab::Settings;
         v.page = Page::Wifi;
-        v.wifi.nearby = (0..30).map(|i| crate::WifiNet { ssid: format!("net-{i:02}"), signal_dbm: -50 - i, wpa2: true }).collect();
+        v.wifi.nearby = (0..30).map(|i| crate::WifiNet { ssid: format!("net-{i:02}"), signal_dbm: -50 - i, kind: WifiKind::Password }).collect();
         let text_of = |v: &View| {
             let tree = build(v, "20:14", "", &PageData::default(), Form::Desk, 0, false);
             let mut text = String::new();
@@ -8513,6 +8529,31 @@ col = [
         assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
         assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+    }
+
+    /// 没有密码的 Wi‑Fi 点了就连，不出键盘；连不了的没有按钮，说为什么。
+    #[test]
+    fn open_wifi_joins_without_a_password() {
+        let _theme = theme_lock();
+        use std::sync::Mutex;
+        let got: Arc<Mutex<Vec<WifiReq>>> = Arc::new(Mutex::new(Vec::new()));
+        let g = got.clone();
+        let mut v = View { wifi_req: Arc::new(move |r| g.lock().unwrap().push(r)), tab: Tab::Settings, page: Page::Wifi, ..Default::default() };
+        v.sys = Sys::None;
+        v.lang = "zh".into();
+        let net = |ssid: &str, kind| crate::WifiNet { ssid: ssid.into(), signal_dbm: -50, kind };
+        v.wifi.nearby = vec![net("Hotel", WifiKind::Open), net("Corp", WifiKind::Account), net("New", WifiKind::Wpa3)];
+        let built = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
+        let mut text = String::new();
+        all_text(&built.el, &mut text);
+        for want in ["没有密码", "要账号，不能连接", "只认 WPA3，不能连接"] {
+            assert!(text.contains(want), "{text}");
+        }
+        assert_eq!(built.actions.iter().filter(|(_, a)| matches!(a, Act::WifiPick(_))).count(), 1, "只有没有密码的那个能点");
+        act(&mut v, Act::WifiPick("Hotel".into()), &Bus::new(), None);
+        assert!(v.entry.is_none(), "不出键盘");
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 Hotel…"));
+        assert_eq!(*got.lock().unwrap(), vec![WifiReq::Join { ssid: "Hotel".into(), psk: String::new() }]);
     }
 
     /// 连着的 Wi‑Fi 要网页登录：家上挂横条，点了去 Wi‑Fi 页；设置里那行也这么写。断了网就只说没有网络。
@@ -8786,9 +8827,9 @@ col = [
         cases.push(("system-dev", v));
         set.page = Page::Wifi;
         set.wifi.nearby = vec![
-            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true },
-            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, wpa2: true },
-            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, wpa2: false },
+            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, kind: WifiKind::Open },
         ];
         cases.push(("wifi", set.clone()));
         let mut v = set.clone();
@@ -9012,13 +9053,13 @@ col = [
         v.update.busy = None;
         v.update.note = "升级没成：network down".into();
         push("system-update-note", v);
-        // Wi‑Fi：连着一个，附近三个（一个不是 WPA2）；在连；一个都没扫到；填口令。
+        // Wi‑Fi：连着一个，附近三个（一个没有密码）；在连；一个都没扫到；填口令。
         let mut w = set.clone();
         w.page = Page::Wifi;
         w.wifi.nearby = vec![
-            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, wpa2: true },
-            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, wpa2: true },
-            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, wpa2: false },
+            crate::WifiNet { ssid: "Home".into(), signal_dbm: -50, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Cafe".into(), signal_dbm: -65, kind: WifiKind::Password },
+            crate::WifiNet { ssid: "Open".into(), signal_dbm: -80, kind: WifiKind::Open },
         ];
         push("wifi", w.clone());
         let mut v = w.clone();

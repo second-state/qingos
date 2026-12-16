@@ -119,6 +119,7 @@ fn parse_wireless(text: &str, ifname: &str) -> Option<i32> {
 #[derive(Clone)]
 pub struct WifiCfg {
     pub ssid: String,
+    /// 空的是没有密码的 Wi‑Fi。这种不存：重启以后要人再选。
     pub psk: String,
 }
 
@@ -148,12 +149,25 @@ pub fn wifi_ssid() -> Option<String> {
     None
 }
 
+/// 现在想连的是一个没有密码的 Wi‑Fi 时，给出它。它没存过（重启就忘），换网没换成时照它退回去。
+pub fn wifi_open() -> Option<WifiCfg> {
+    #[cfg(target_os = "linux")]
+    return WANT.lock().unwrap().clone().filter(|w| w.psk.is_empty());
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
 /// 挑一个连：想连的附近有，或者什么都没扫到，就连想连的；不然连附近有的、最近连过的那个。都不在附近还是想连的。
-pub fn pick(want: WifiCfg, known: &[WifiCfg], seen: &[String]) -> WifiCfg {
-    if seen.is_empty() || seen.contains(&want.ssid) {
+/// 名字和加密方式都对才算有：存了口令的，附近只有一个没有密码的同名热点，不算。
+pub fn pick(want: WifiCfg, known: &[WifiCfg], seen: &[Network]) -> WifiCfg {
+    let there = |w: &WifiCfg| {
+        let security = if w.psk.is_empty() { nl80211::Security::Open } else { nl80211::Security::Psk };
+        seen.iter().any(|n| n.ssid == w.ssid && n.security == security)
+    };
+    if seen.is_empty() || there(&want) {
         return want;
     }
-    known.iter().find(|k| seen.contains(&k.ssid)).cloned().unwrap_or(want)
+    known.iter().find(|k| there(k)).cloned().unwrap_or(want)
 }
 
 /// 开机、掉线重连用：想连的附近没有时，先扫一遍，连附近有的、连上过的那个（[`set_known`]）。
@@ -187,8 +201,8 @@ async fn roam(want: WifiCfg) -> WifiCfg {
         wifi::scan(&wl, Duration::from_secs(10))
     })
     .await;
-    let seen: Vec<String> = match scanned {
-        Ok(Ok(found)) => found.into_iter().map(|n| n.ssid).collect(),
+    let seen = match scanned {
+        Ok(Ok(found)) => found,
         Ok(Err(e)) => {
             eprintln!("[wifi] cannot scan for networks, connecting to the same one: {e:#}");
             return want;
@@ -208,8 +222,8 @@ async fn roam(want: WifiCfg) -> WifiCfg {
 pub struct Network {
     pub ssid: String,
     pub signal_dbm: i32,
-    /// 是 WPA2‑PSK（CCMP）。别的（开放的、WPA3、企业认证）我们连不了。
-    pub wpa2: bool,
+    /// 用哪种加密。[`nl80211::Security`] 的头两种我们连得了。
+    pub security: nl80211::Security,
 }
 
 /// 扫一遍附近的 Wi‑Fi，信号强的在前。没有无线网卡就报错。
@@ -687,6 +701,8 @@ fn own_route(table: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use super::nl80211::Security;
+
     #[test]
     fn own_default_route_means_no_borrowing() {
         let head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n";
@@ -728,7 +744,8 @@ mod tests {
     #[test]
     fn picks_a_known_network_nearby() {
         let known = [w("home"), w("cafe"), w("office")];
-        let seen = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let net = |ssid: &str, security| super::Network { ssid: ssid.into(), signal_dbm: -50, security };
+        let seen = |s: &[&str]| s.iter().map(|x| net(x, Security::Psk)).collect::<Vec<_>>();
         assert_eq!(super::pick(w("home"), &known, &seen(&["office", "other"])).ssid, "office");
         assert_eq!(super::pick(w("home"), &known, &seen(&["office", "cafe"])).psk, "cafe-psk");
         // 想连的在附近：不换。
@@ -736,6 +753,12 @@ mod tests {
         // 认得的都不在、什么都没扫到：还是想连的。
         assert_eq!(super::pick(w("home"), &known, &seen(&["other"])).ssid, "home");
         assert_eq!(super::pick(w("home"), &known, &[]).ssid, "home");
+        // 附近只有一个同名的、没有密码的（谁都能开）：不算在附近，连别的认得的。
+        assert_eq!(super::pick(w("home"), &known, &[net("home", Security::Open), net("cafe", Security::Psk)]).ssid, "cafe");
+        // 想连的是没有密码的：附近的同名热点也没有密码才算。
+        let open = super::WifiCfg { ssid: "hotel".into(), psk: String::new() };
+        assert_eq!(super::pick(open.clone(), &known, &[net("hotel", Security::Open), net("home", Security::Psk)]).ssid, "hotel");
+        assert_eq!(super::pick(open, &known, &[net("hotel", Security::Psk), net("home", Security::Psk)]).ssid, "home");
     }
 
     #[test]

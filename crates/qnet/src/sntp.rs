@@ -113,6 +113,30 @@ pub fn set_from_host(unix: f64) -> TimeSync {
     r
 }
 
+/// 时钟没对准（早于 2025 年，和 `qcore::clock_ok` 一样）时，照一个网页回答的 `Date` 头拨。
+/// 为什么：登录页 Wi‑Fi 登录以前多半对不了时，登录页又常是 HTTPS。时钟在 1970 年，什么证书都验不过。
+/// 这个时间是网关说的，不一定准：所以不写 RTC，不算对过时；登录成了马上照 NTP 对。
+pub fn set_from_web(headers: &reqwest::header::HeaderMap) {
+    if unix_now() >= YEAR_2025 {
+        return;
+    }
+    let Some(unix) = web_time(headers) else { return };
+    match set_clock(unix) {
+        Ok(()) => eprintln!("[net] the clock was not set, using the time from the web server for now"),
+        Err(e) => eprintln!("[net] cannot use the time from the web server: {e:#}"),
+    }
+}
+
+/// 2025-01-01 00:00 UTC。
+const YEAR_2025: f64 = 1_735_689_600.0;
+
+/// `Date` 头里的时间。没有、看不懂、早于 2025 年（网关自己也没对时）都不要。
+fn web_time(headers: &reqwest::header::HeaderMap) -> Option<f64> {
+    let text = headers.get(reqwest::header::DATE)?.to_str().ok()?;
+    let unix = chrono::DateTime::parse_from_rfc2822(text).ok()?.timestamp() as f64;
+    (unix >= YEAR_2025).then_some(unix)
+}
+
 fn unix_now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -256,6 +280,19 @@ fn set_rtc(_unix: f64) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_time_is_read_from_the_date_header() {
+        let of = |text: &str| {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert(reqwest::header::DATE, text.parse().unwrap());
+            web_time(&h)
+        };
+        assert_eq!(of("Wed, 16 Dec 2026 04:00:00 GMT"), Some(1_797_393_600.0));
+        assert_eq!(of("Thu, 01 Jan 1970 00:00:10 GMT"), None, "网关自己也没对时");
+        assert_eq!(of("yesterday"), None);
+        assert_eq!(web_time(&Default::default()), None);
+    }
 
     #[test]
     fn ntp_timestamp_round_trips() {

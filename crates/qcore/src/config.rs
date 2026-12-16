@@ -728,7 +728,9 @@ impl NetCfg {
                 None => Err(anyhow::anyhow!("no Wi‑Fi password in the environment variable {} or in the file {}", self.wifi_psk_env, self.wifi_psk_file)),
                 Some(crate::seal::Opened::Foreign(_)) => Err(anyhow::anyhow!("cannot decrypt the saved Wi‑Fi password, connect again")),
                 Some(o) => Ok(String::from_utf8_lossy(&o.plain().unwrap_or_default()).trim().to_string()),
-            });
+            })
+            // 空口令在 qnet 里是「连没有密码的」。这里存的、配的都是要口令的：空的是坏了，不拿去连同名的没有密码的热点。
+            .and_then(|p| if p.is_empty() { Err(anyhow::anyhow!("the saved Wi‑Fi password is empty, connect again")) } else { Ok(p) });
         Some((ssid.to_string(), psk))
     }
 

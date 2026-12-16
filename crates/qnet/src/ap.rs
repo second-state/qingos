@@ -74,7 +74,7 @@ pub async fn setup(name: &str, psk: &str, timeout: std::time::Duration) -> anyho
     ifconfig::up(&wl)?;
     let w = wl.clone();
     match tokio::task::spawn_blocking(move || wifi::scan(&w, Duration::from_secs(10))).await? {
-        Ok(list) => *NEARBY.lock().unwrap() = list.into_iter().filter(|n| n.wpa2).collect(),
+        Ok(list) => *NEARBY.lock().unwrap() = list.into_iter().filter(|n| n.security == crate::nl80211::Security::Psk).collect(),
         Err(e) => eprintln!("[ap] cannot scan for Wi‑Fi: {e:#}"),
     }
 

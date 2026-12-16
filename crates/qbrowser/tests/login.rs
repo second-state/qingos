@@ -25,6 +25,10 @@ document.getElementById('go').addEventListener('click', function () {
 /// 两张只要内存的页，留着不放。一张要大块（引擎给脚本一个 RangeError），一张要很多小对象（引擎停掉这件事）。
 const BIG: &str = "<title>要大块</title><script>var a = []; for (;;) a.push(new ArrayBuffer(8 << 20));</script>";
 const DEEP: &str = "<title>要排版</title><body><script>var s = '<div><span>x</span><b>y</b></div>'; for (var i = 0; i < 14; i++) s += s; for (i = 0; i < 16; i++) document.body.insertAdjacentHTML('beforeend', s);</script>";
+/// 往 IndexedDB 里一直存 1 MB 的东西，存到不让存为止。
+const STORE: &str = "<title>要存</title><script>var r = indexedDB.open('d'), n = 0; r.onupgradeneeded = function () { r.result.createObjectStore('s'); };
+r.onsuccess = function () { (function put() { var t = r.result.transaction('s', 'readwrite'); t.objectStore('s').put(new Uint8Array(1 << 20), n);
+t.oncomplete = function () { if (++n < 40) put(); else document.title = '没拦 ' + n; }; t.onabort = function () { document.title = t.error.name + ' ' + (n > 0 && n <= 8); }; })(); };</script>";
 const HOG: &str = "<title>要内存</title><script>var a = []; for (;;) a.push({ k: [1, 2, 3, 4], s: 'x' + a.length });</script>";
 
 /// 要手指拖的几样：只听触摸的滑块（滑动验证常这样写）、自己能滚的小框、比屏高的页。页一开就把焦点放在一格里。
@@ -60,6 +64,7 @@ impl Gateway {
             }
             ("GET", "http://gw.test/ok") => html("<title>连上了</title><p>连上了</p>"),
             ("GET", "http://gw.test/drag") => html(DRAG),
+            ("GET", "http://gw.test/store") => html(STORE),
             ("GET", "http://gw.test/hog") => html(HOG),
             ("GET", "http://gw.test/deep") => html(DEEP),
             ("GET", "http://gw.test/big") => html(BIG),
@@ -179,6 +184,18 @@ fn a_page_that_takes_all_memory_is_stopped() {
     b.handle(In::Open("http://gw.test/hog".into()));
     run(&mut b, &mut gw);
     assert!(b.full(), "要内存的页没被停");
+}
+
+/// 页往 IndexedDB 里存：到了上限脚本收到错，页还在。
+#[test]
+fn a_page_cannot_fill_the_memory_with_databases() {
+    let mut gw = Gateway { posted: None };
+    let mut b = Browser::new(&[], false).unwrap();
+    b.handle(In::Size { w: 480, h: 640, scale: 1.0 });
+    b.handle(In::Open("http://gw.test/store".into()));
+    let outs = run(&mut b, &mut gw);
+    assert_eq!(last_page(&outs).map(|p| p.1).as_deref(), Some("QuotaExceededError true"));
+    assert!(!b.full());
 }
 
 /// 页加了几十万个元素：到了排版的上限，浏览器也说「满了」。

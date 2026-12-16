@@ -130,6 +130,8 @@ const BLOBS: usize = 8 << 20;
 const FRAMES: usize = 8;
 /// 页用 `pushState` 存的东西（引擎的默认是 32 MiB）。登录页用不到几 KiB。
 const HISTORY: usize = 4 << 20;
+/// IndexedDB，所有来源一起（引擎的默认是 256 MiB）。只在内存里，页关了就没了。
+const DATABASES: usize = 8 << 20;
 
 pub struct Browser {
     page: Page,
@@ -173,6 +175,7 @@ impl Browser {
         page.set_blob_limit(BLOBS);
         page.set_frame_limit(FRAMES);
         page.set_history_limit(HISTORY);
+        page.databases().set_limit(DATABASES);
         // 有触摸屏，只报一个手指。要在开第一页以前说：页照它决定听触摸还是听鼠标。
         page.set_touch_points(1);
         page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };

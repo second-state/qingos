@@ -2526,3 +2526,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   `smoke.sh` 过 85 项，失败的一项是以前就有的 `[family] tick 1`。没上板，没在真的酒店 Wi‑Fi 上试。
 - 坑：`smoke.sh`、彩排认 `target/` 这个目录。设了 `CARGO_TARGET_DIR` 会有一大片假的失败。
 - 坑：容器 8 GB 内存，两个会话同时编镜像，编译器会被杀（SIGKILL）。
+
+## 2026-12-16 登录页的两处英文
+
+- 验 wardmend-box 1.1.8 的截图时看到：英文界面上，登录页的关按钮写成 `Turn off`，键盘的标题是中文「输入」。
+- 「关闭」在翻译表里是关开发者模式用的 `Turn off`。登录页的改成 `Close`，单独写。
+- 键盘的标题有翻译。可是键盘由浏览器进程叫出来，那个线程没设过语言。现在先设语言。
+- 验了：`cargo test -p qscreen`；wardmend-box 的产品配置在 QEMU 里（arm64，480×320）跑 `image/weblogin-test.sh`，看了截图。没上板。

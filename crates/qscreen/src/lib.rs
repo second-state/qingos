@@ -671,6 +671,8 @@ impl WebHandle {
     pub fn input(&self, kind: &str, value: &str) {
         let mut v = self.view.lock().unwrap();
         if v.web.on {
+            // 这里不在画的那一帧里，标题又是现在就定的：先设好语言。
+            view::en::set(&v.lang);
             v.entry = Some(view::Entry::web(kind, value));
             v.note.clear();
         }

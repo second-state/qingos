@@ -13,7 +13,7 @@ use std::time::Instant;
 
 pub(crate) mod chat;
 mod design;
-mod en;
+pub(crate) mod en;
 pub(crate) mod market;
 pub(crate) mod pages;
 pub(crate) mod projects;
@@ -1593,7 +1593,7 @@ fn web_screen(v: &View, b: &mut B) -> El {
             .id(id)
     };
     let mut bar = vec![
-        btn(b.id(Act::WebClose), tr("关闭")),
+        btn(b.id(Act::WebClose), pick("关闭", "Close")), // 表里的「关闭」是关开发者模式的 Turn off
         El::Space(12.0, 0.0),
         El::col(vec![
             El::text(title, TextStyle::new(fs_px(pages::dp(18.0 * k.sqrt())), ink()).bold().leading(1.1).lines(1)),
@@ -8583,6 +8583,28 @@ col = [
         v.lang = "en".into();
         v.offline = false;
         assert!(text(&v).contains("Wi‑Fi needs a web sign-in"), "{}", text(&v));
+    }
+
+    /// 英文界面上，登录页的关按钮和键盘的标题也是英文。键盘由浏览器进程叫出来，不在画的那一帧里：
+    /// 叫它的线程上还没设过语言。
+    #[test]
+    fn web_page_and_its_keyboard_are_in_english() {
+        let _theme = theme_lock();
+        let mut v = View { lang: "en".into(), ..Default::default() };
+        v.sys = Sys::None;
+        v.web.on = true;
+        let view = Arc::new(std::sync::Mutex::new(v));
+        let text = || {
+            let mut t = String::new();
+            all_text(&build(&view.lock().unwrap(), "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut t);
+            t
+        };
+        let page = text();
+        assert!(page.contains("Close") && !page.contains("Turn off"), "{page}");
+        let web = crate::WebHandle { view: view.clone() };
+        std::thread::spawn(move || web.input("text", "")).join().unwrap();
+        let keys = text();
+        assert!(keys.contains("Enter text") && !keys.contains("输入"), "{keys}");
     }
 
     /// 带着浏览器的设备（ADR 0079）：横条点了开浏览器的页；点输入框出键盘，填完交给浏览器；关闭收起。

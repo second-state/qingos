@@ -677,7 +677,7 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
             let r = match (card, body["on"].as_bool()) {
                 (Some(ifname), Some(on)) => match set(&ifname, on) {
                     Ok(()) => {
-                        eprintln!("[console] Wi‑Fi 省电{}", if on { "开了" } else { "关了" });
+                        eprintln!("[console] Wi‑Fi power save is {}", if on { "on" } else { "off" });
                         json!({"ok":true,"on":on})
                     }
                     Err(e) => json!({"ok":false,"error":format!("{e:#}")}),

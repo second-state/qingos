@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 语音开机验收：数据盘上的测试录音当麦克风，看音频进程能不能起来、按 A 之后切出两句话。
+# 语音开机验收：数据盘上的测试录音当麦克风，看音频进程能不能起来、按 A 之后切出一句话。
 # 识别和合成不在镜像里（docs/adr/0004），所以这里只验到"录音交给了运行时"。
 # 虚拟机慢（没有 KVM 时模型要加载一两分钟），所以不按秒喂，而是盯着串口等关键句子。
 #
@@ -43,15 +43,16 @@ step() { if wait_for "$1" "$(( ${2:-300} * SLOW ))"; then echo "  ok   $1 ($SECO
 fail=0
 
 echo "== 开机、联网、音频进程就绪"
-step "秒亮灯" 120
-step "[audio] 就绪：麦克风 file，音箱 alsa" 400
+step "light on after" 120
+step "[audio] ready: microphone file, speaker alsa" 400
 echo "== 按 A，然后两句话的录音"
 send "/a"
-step "听到：按键" 60
-step "[audio] 录了" 120
-# 测试录音里有两句话。
-deadline=$((SECONDS + 120 * SLOW)); until [ "$(grep -c '\[audio\] recorded' "$LOG")" -ge 2 ] || [ $SECONDS -ge $deadline ]; do sleep 2; done
-[ "$(grep -c '\[audio\] recorded' "$LOG")" -ge 2 ] && echo "  ok   两句话都录下来了 ($SECONDS s)" || { echo "  FAIL 第二句没录到"; fail=1; }
+step "woken by the key" 60
+step "[audio] recorded" 120
+# 测试录音里有两句话。回答是「没听清」，不是问话，不开追问窗口：第二句不录。
+step "[audio] the file that stands in for the microphone ended" 60
+n=$(grep -c '\[audio\] recorded' "$LOG")
+[ "$n" = 1 ] && echo "  ok   只录了按 A 以后的那一句 ($SECONDS s)" || { echo "  FAIL 录了 $n 句（要 1 句）"; fail=1; }
 send "/quit"
 step "Power down" 60
 [ "$fail" = 0 ] && echo "== 全部通过" || echo "== 有失败，看 $LOG"

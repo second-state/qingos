@@ -244,7 +244,7 @@ rate_hz = 60
   第 (x, y) 个点在 `pixels[(y * 640 + x) * 2]` 和它后面一个字节。画完 `frame.show()`。
 - 系统一直显示最后交的那一帧。画面没变就不用交，省电。
 - 系统不放大：一个像素就是屏上一个像素，放在屏中间，四周涂黑。720×480 的掌机上左右各 40 个黑点。
-- 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] color 起不来，跳过：color 装不上：要 640×480 的屏（清单的 frame），这台的屏是 480×320`。
+- 屏比 640×480 小的机型上，app 起不来，日志写着原因：`[app] cannot start color, skipped: cannot install color: it needs a 640×480 screen (frame in the manifest), this screen is 480×320`。
 - 写了 `frame` 的 app 只交 `Frame565`：调 240×160 的 `Frame::show()` 回 false。没写的调 `Frame565::show()` 也回 false。
 - 键、音调、短录音、随时存档、等连都照旧。
 - 截图（菜单键加 A、`vibeplay shot`）存 640×480 的 PNG，不放大。`vibeplay run` 的窗口是 720×480，画面在中间。网页版还不认。
@@ -301,7 +301,7 @@ vibeplay push <app>                                      # 推到设备上，设
   清单再写 `background = true` 的例外（docs/adr/0042），见下一节。
   普通的 app 装上就开，卸了才关。你的实例重建（panic、死循环）时，系统断掉所有连接：你记着的握手状态都没了，让对方重连。
 - 两个 app 要同一个端口，后装的装不上。
-- 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 来了 192.168.1.20`）。收发的内容不记。
+- 日志：开端口、撤端口、每条连接来和走，各记一行（`[listen] echo 7343 connected 192.168.1.20`）。收发的内容不记。
 - 不要权限的整屏 app 才能从卡上装、从开发机推（ADR 0034）。写了 `listen`、`mdns` 的不算：在控制台「装 app」里装，人看得到。
 - 开发机上：`vibeplay run` 照清单真开端口，`QING_LISTEN_PORT` 换端口，几个仿真互不串。mDNS 只记日志，不发。
   连接上的事在每一帧开头交给你。`crates/full-echo` 是例子：收一行回一行，收到 `bye` 关掉。
@@ -318,7 +318,7 @@ vibeplay push <app>                                      # 推到设备上，设
   系统叠一层，写着你的名字和这句话，两个按钮「去看看」「接着玩」。「去看看」把你换到前台；B 或菜单键是接着玩。
   英文和中文各一句，界面是哪种用哪种，中文空着用英文。最多 60 个字。字是系统画的，你画不了这一层。
 - 30 秒里最多叫一次。没写 `background`、合着盖、叫得太勤、text 空着回 false。你自己就在前台时不叠。
-- 日志：`[call] echo 在后台收连接`、`[call] echo 停下了 skyfire`、`[call] 人去看 echo`。那句话不记。
+- 日志：`[call] echo accepts connections in the background`、`[call] echo paused skyfire`、`[call] the person opened echo`。那句话不记。
 - 单元测试里：`host::test::called()` 看你叫了什么。
 
 ### 让人直接开你：摇杆

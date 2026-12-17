@@ -78,11 +78,11 @@ lsblk
 
 | 看什么 | 怎么看 | 没通的话 |
 |---|---|---|
-| 内核起来、串口有输出 | `[init] ... 开机 x 秒` | 配置或设备树的事：换回出厂的 dtb（启动项里 `devicetree /dtb/qcom/qrb2210-arduino-imola.dtb`）试试 |
+| 内核起来、串口有输出 | `[init] qinit · PID 1 · … · uptime x s` | 配置或设备树的事：换回出厂的 dtb（启动项里 `devicetree /dtb/qcom/qrb2210-arduino-imola.dtb`）试试 |
 | USB 网卡拿到地址 | `online: eth0 ...` | 扩展坞整个不认（dmesg 里没有 usb 1-1）：Type‑C 没谈拢，启动项换退路设备树 `-host.dtb`；没有 DHCP（网线直接插电脑）会自己用 169.254.x.y，`qing.local` 照样能开；网卡芯片不在 kernel.config 的列表里就加上 |
 | 控制台 | 手机开 `http://qing.local/`（mDNS）或 `http://<地址>/`，口令出厂配置里固定是 1234 | 手机不认 `.local` 就去路由器上找地址 |
 | MCU 那条线 | 烧好固件，`[bridge] /dev/ttyHS1`，`MCU online` | 串口名不对就改 `qing.toml` 的 `[bridge] serial`，或者启动项加 `qing.bridge=/dev/ttyXXX` |
-| USB 声卡 | `音频进程：pid ...`，按 A 说话 | 声卡打不开会在串口上说原因；没有就退回打字 |
+| USB 声卡 | `[audio] audio process: pid …`，按 A 说话 | 声卡打不开会在串口上说原因；没有就退回打字 |
 | 字体 | 设备用 `qing-data-device.squashfs`（只有字体；`qing-data.squashfs` 还带 QEMU 验收用的测试文件）。install.sh 把它放到启动分区；也能放状态分区根目录，改名 `qing-data.squashfs`（init 用 loop 挂） | 升级包里带上它也行（SHA256SUMS 列进去） |
 
 ## 状态分区：授权、设置、key、模型
@@ -146,7 +146,7 @@ curl -X POST http://<QingOS 的地址>/api/reboot -H 'X-Qing-Code: <口令>'
 ## app 和触摸
 
 - 出厂的 app 在 initramfs 的 `/apps/<name>/`；后装的放状态分区 `/var/qing/apps/<name>/`（`qing app install <目录>`，或者 adb push 进去），开机扫目录各起一个进程。怎么写一个 app 看 `docs/APP.md`。
-- 触摸：扩展坞上接 USB 触摸屏（HID 多点触摸）就有，运行时直接读 `/dev/input/event*`，开机会打印 `触摸 /dev/input/eventN`。板子自带的屏和它的触摸芯片等上板再开。
+- 触摸：扩展坞上接 USB 触摸屏（HID 多点触摸）就有，运行时直接读 `/dev/input/event*`，开机会打印 `touch /dev/input/eventN`。板子自带的屏和它的触摸芯片等上板再开。
 
 ## 接线
 

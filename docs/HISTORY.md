@@ -2570,3 +2570,10 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   改成：要不要弹先记下，能不能登录到画的时候再看。
 - 坑：`open-wifi-test.sh` 第一遍没抓到它，因为脚本点的是固定的位置，弹窗在不在都过。现在先看截图里有弹窗，再点。
 - 验了：cargo test、clippy。QEMU（arm64 的 `desk`）里 `weblogin-test.sh`、`open-wifi-test.sh`、`wifi-test.sh` 过。没上板。
+
+## 2026-12-16 文档和语音验收跟上英文日志
+
+- 12-15 日志改成英文时，漏了六份文档里引用的旧日志，和 `voice-test.sh` 要找的字。拿那次删掉的中文逐条比对，都换了。
+- `voice-test.sh` 还等着录到第二句。10-27 起，回答是问话才接着听，所以第二句本来就不录。现在查只录了一句。
+- 12-14 新加的「Wi‑Fi 省电」那句日志是中文，也改了。
+- 验了：`voice-test.sh`（`desk`，arm64）、`cargo test -p qconsole`、clippy、彩排、`log-lint.py`。没上板。

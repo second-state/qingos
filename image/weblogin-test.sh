@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # 在设备上登录「登录页 Wi‑Fi」（ADR 0079）在 QEMU 里的验收。浏览器进程是 qbrowser，链接 Gloria。
 # 宿主机上起假网关（image/weblogin-gateway.py）：没登录时什么都引到登录页，表单填对了才放行。走一遍：
-#   一、开机：检测出要登录，家上挂横条。
-#   二、点横条：开浏览器的页，画出登录页（样式表、脚本都是另取的）。
+#   一、开机：检测出要登录，家上弹窗。
+#   二、点弹窗的「去登录」：开浏览器的页，画出登录页（样式表、脚本都是另取的）。
 #   三、点房间号、口令两格，用屏上的键盘填；勾同意；点「连接」。页里的脚本算口令再提交。
-#   四、网关放行：设备再测一次外网，通了，页自己关，横条摘掉。
+#   四、网关放行：设备再测一次外网，通了，页自己关，弹窗说能上网了。
 # 该点哪里是在截图里找颜色算的（image/png-find.py）。每一步截一张屏，放在 image/out/weblogin-shots/。
 #
 #   ARCH=arm64 image/docker/build.sh      # 机型的配置要有 [browser]（desk 有）
@@ -65,14 +65,12 @@ wait_for 'password [0-9]\{6\}' 60
 CODE=$(clean | grep -ao 'password [0-9]\{6\}' | head -1 | cut -d' ' -f2)
 sleep 3; shot 1-home
 
-echo "== 二、点横条，开登录页"
-# 横条的图标是红的，在家上最上面：点它。记下屏上红的有多少，登录以后要少。
-# 家按版面占整屏时（产品配置写了 [screen.layout]）没有横条，只有顶上一行红字：点那一行。
-RED=(d70015 50 top); CNT=(d70015 1)
-python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}" >/dev/null || { RED=(red 20 head); CNT=(red 1 head); }
-RED0=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${CNT[@]}" | cut -d' ' -f3)
-AT=$(python3 -I image/png-find.py "$SHOTS/1-home.png" "${RED[@]}")
-check "点了家上的横条" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
+echo "== 二、弹窗，点「去登录」"
+# 「去登录」在弹窗的右边。弹窗在屏的正中，位置照屏的大小定。
+if [ "$(python3 -I -c 'import struct,sys; print(struct.unpack(">I", open(sys.argv[1],"rb").read()[16:20])[0])' "$SHOTS/1-home.png")" = 480 ]; then AT="340 201"; else AT="787 455"; fi
+# 弹窗的蓝按钮是屏上最大的一块蓝。
+check "弹窗在屏上" python3 -I image/png-find.py "$SHOTS/1-home.png" $([ "$AT" = "787 455" ] && echo 0071e3 8000 || echo 5b9dff 4000)
+check "点了弹窗的「去登录」" sh -c "set -- $AT; curl -s -m 20 -H 'X-Qing-Code: $CODE' -X POST -d \"{\\\"x\\\":\$1,\\\"y\\\":\$2}\" $CON/api/touch | grep -q '\"ok\":true'"
 check "浏览器进程起来了" wait_for "the browser process started" 20
 WANT="/login /style.css /portal.js"
 case "${1:-}" in heap|dom|img) WANT=/login ;; esac
@@ -112,14 +110,10 @@ check "网关收到的表单是对的（房间号、同意、脚本算的口令�
 
 echo "== 四、放行以后"
 check "设备再测，外网通了" wait_for "the internet is reachable" 30
-sleep 3; shot 7-after
-RED1=$(python3 -I image/png-find.py "$SHOTS/7-after.png" "${CNT[@]}" | cut -d' ' -f3)
-if [ "${RED[1]}" = 50 ]; then
-  check "页关了，横条摘了（红的 ${RED0:-?} → ${RED1:-0} 个像素）" test "${RED1:-0}" -lt "${RED0:-0}"
-else
-  # 版面家上那一行摘了提示，后面的字补上来，红的不一定变少：看页关了（屏上没有登录页的格子）。提示摘没摘，qscreen 的单元测试管。
-  check "页关了" sh -c "grep -q 'web sign-in done' '$LOG' && ! python3 -I image/png-find.py '$SHOTS/7-after.png' c8e6ff >/dev/null"
-fi
+shot 7-online
+sleep 4; shot 8-after
+# 登录页的格子不在屏上了。弹窗、横条摘没摘，qscreen 的单元测试管。
+check "页关了" sh -c "grep -q 'web sign-in done' '$LOG' && ! python3 -I image/png-find.py '$SHOTS/8-after.png' c8e6ff >/dev/null"
 check "日志里没有登录页地址里的参数" sh -c "! grep -q '52-54-00' '$LOG'"
 check "日志里没有填的口令" sh -c "! grep -q 'qing2026' '$LOG'"
 check "没有错的提交" sh -c "! grep -q -- '-> bad' '$GW'"

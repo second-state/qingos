@@ -200,6 +200,10 @@ fn release_manifest(image: &Path, out: &Path, channel: &str, o: &Opts, sk: &[u8]
     if data.exists() && !kexec {
         pick.push((data, "qing-data.squashfs".into()));
     }
+    // 开机固件（rg34xxsp）：镜像目录里有就带上，两种内存都认的一份。设备自己换（qconsole::bootfw）。
+    if image.join("firmware.bin").is_file() && !kexec {
+        pick.push((image.join("firmware.bin"), "firmware.bin".into()));
+    }
     let mut files = Vec::new();
     for (src, name) in pick {
         std::fs::copy(&src, dst.join(&name)).with_context(|| format!("拷不了 {}", src.display()))?;
@@ -310,7 +314,7 @@ mod tests {
             format!("[update]\nurl = \"https://u/vibeplay\"\nproduct = \"vibeplay\"\nmachine = \"game\"\nversion = \"{version}\"\nchannel = \"stable\"\nbuild = \"qingos a · vibeplay b\"\n"),
         )
         .unwrap();
-        for (n, b) in [("Image", "k"), ("initramfs.cpio.gz", "i"), ("v1.dtb", "1"), ("v2.dtb", "2"), ("qing-data-device.squashfs", "d"), ("card.img", "cardcard")] {
+        for (n, b) in [("Image", "k"), ("initramfs.cpio.gz", "i"), ("v1.dtb", "1"), ("v2.dtb", "2"), ("qing-data-device.squashfs", "d"), ("card.img", "cardcard"), ("firmware.bin", "fw")] {
             std::fs::write(dir.join(n), b).unwrap();
         }
     }
@@ -344,7 +348,7 @@ mod tests {
         assert_eq!(m.version, "1.0.0");
         assert_eq!(m.interface, qcore::INTERFACE);
         let names: Vec<_> = m.files.iter().map(|f| f.name.as_str()).collect();
-        assert_eq!(names, ["Image", "initramfs.cpio.gz", "v2.dtb", "qing-data.squashfs"], "只带 --dtb 写的那份");
+        assert_eq!(names, ["Image", "initramfs.cpio.gz", "v2.dtb", "qing-data.squashfs", "firmware.bin"], "只带 --dtb 写的那份，开机固件带上");
         assert_eq!(std::fs::read(out.join(&m.files[3].path)).unwrap(), b"d");
         let card = m.card.as_ref().unwrap();
         assert_eq!(card.extract_size, 8);

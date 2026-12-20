@@ -1679,7 +1679,13 @@ function listen() {
     if (ev.t === 'halt' || ev.t === 'resume') drawHalt();
     if (ev.t === 'acted') { loadGrants(); loadUsage(); loadFacts(); }
   };
-  es.onerror = () => { es.close(); dropped = true; if (paired) { $('#conn').classList.add('off'); $('#connText').textContent = t('connOff'); } setTimeout(listen, 3000); };
+  es.onerror = () => { es.close(); dropped = true; if (paired) { $('#conn').classList.add('off'); $('#connText').textContent = t('connOff'); } setTimeout(relisten, 3000); };
+}
+// 断了以后先取一次状态再重连。口令换了（设备重启过）就停在配对框：
+// 不停的话每 3 秒错一次，设备会把这个地址锁住，同一台电脑上别的访问也进不去。
+async function relisten() {
+  try { await loadState(); } catch (e) { if (paired) setTimeout(relisten, 3000); return; }
+  listen();
 }
 
 function reloadAll() {

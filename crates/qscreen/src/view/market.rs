@@ -397,7 +397,9 @@ fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     let mut rows = vec![tabs(b, 2), El::Space(0.0, 16.0)];
     let list = v.market.list.as_ref();
     let mut offers: Vec<Tile> = v.market.nearby.iter().flat_map(|p| p.apps.iter().filter_map(move |n| list.and_then(|l| l.app(n)).map(|e| Tile::Listed(p, e)))).collect();
-    offers.extend(v.market.nearby.iter().flat_map(|p| p.own.iter().map(move |o| Tile::Own(p, o))));
+    // 一个游戏传开以后好几台都有（ADR 0087 第 7 条）：同名同版本的只列头一台的。
+    let mut seen = std::collections::HashSet::new();
+    offers.extend(v.market.nearby.iter().flat_map(|p| p.own.iter().map(move |o| (p, o))).filter(|(_, o)| seen.insert((o.name.as_str(), o.version.as_str()))).map(|(p, o)| Tile::Own(p, o)));
     // 说明只在还没有格子时写：每次进这一栏都先看到它。掌机的屏上说明、一排格子、翻页放不下，会压到屏底的常用键上。
     if offers.is_empty() {
         rows.push(El::text(
@@ -615,7 +617,7 @@ fn access(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
 }
 
 /// 附近的掌机上人自己做的游戏（ADR 0087 第 4 条）。它没有签名，集市也没见过它：
-/// 这一页说清楚是哪台掌机上做的、没人审过、它要不了权限。按「安装」（A）才装。
+/// 这一页说清楚是从哪台掌机来的、没人审过、它要不了权限。按「安装」（A）才装。
 fn own(v: &View, b: &mut B, name: &str, peer: &Peer, landscape: bool) -> El {
     // 对方现在给的那一份；对方刚走开就用点进来时的那一份。
     let now = v.market.nearby.iter().find(|p| p.addr == peer.addr).unwrap_or(peer);
@@ -624,7 +626,7 @@ fn own(v: &View, b: &mut B, name: &str, peer: &Peer, landscape: bool) -> El {
     };
     let who = &peer.name;
     let mut content = vec![
-        El::text(pick(format!("{}   附近的「{who}」上做的", o.version), format!("{}   made on {who} nearby", o.version)), TextStyle::new(fs_small(), ink2()).lines(1)),
+        El::text(pick(format!("{}   来自附近的「{who}」", o.version), format!("{}   from {who} nearby", o.version)), TextStyle::new(fs_small(), ink2()).lines(1)),
         El::Space(0.0, 14.0),
         El::text(
             pick("没有人审核过它。信得过做它的人再装。", "Nobody has checked it. Install only if you trust who made it."),

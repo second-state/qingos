@@ -261,7 +261,7 @@ impl Market {
         let who: String = from.chars().filter(|c| !c.is_control()).take(40).collect();
         std::fs::write(Path::new(&it.dir).join(qcore::apps::NEARBY_MARK), format!("{who}\n")).context("cannot record where it came from")?;
         self.apps.start_dir(Path::new(&it.dir)).await.context("installed, but it does not start")?;
-        eprintln!("[nearby] installed {name} {} made on the nearby device {who}: not signed, {} bytes", it.version, bytes.len());
+        eprintln!("[nearby] installed {name} {} from the nearby device {who}: not signed, {} bytes", it.version, bytes.len());
         Ok(it)
     }
 }

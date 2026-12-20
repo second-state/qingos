@@ -88,13 +88,14 @@ async fn install_own(m: &Market, h: &MarketHandle, name: &str, peer: MarketPeer)
     let step = move |s: Step| h2.update(|v| v.busy = Some((n.clone(), step_of(s), Instant::now())));
     let r = m.install_own(name, at, &peer.name, &step).await;
     if let Err(e) = &r {
-        eprintln!("[nearby] cannot install {name} made on {}: {e:#}", peer.name);
+        eprintln!("[nearby] cannot install {name} from {}: {e:#}", peer.name);
     }
     show(m, h);
     h.done_own(name, r.is_ok(), peer);
 }
 
 /// 对方自己做的游戏，这台怎么看：名字照界面的语言挑，同名的装不了，从附近装过的记着（ADR 0087 第 3、5 条）。
+/// 这台自己推来的同名同版本的不列：那是这台给出去的又传回来了（第 7 条）。
 async fn own_of(m: &Market, h: &MarketHandle, at: SocketAddr) -> Vec<MarketOwn> {
     let own = nearby::look_own(at).await;
     if own.is_empty() {
@@ -102,7 +103,9 @@ async fn own_of(m: &Market, h: &MarketHandle, at: SocketAddr) -> Vec<MarketOwn> 
     }
     let en = h.en();
     let here = qcore::apps::installed(&m.dirs);
+    let mine = |o: &qcore::market::Own| here.iter().any(|i| i.name == o.name && i.version == o.version && std::path::Path::new(&i.dir).join(qcore::apps::PUSH_MARK).is_file());
     own.into_iter()
+        .filter(|o| !mine(o))
         .map(|o| MarketOwn { title: o.title_in(en), taken: m.own_taken(&o.name), have: here.iter().any(|i| i.name == o.name && qcore::apps::from_nearby(i).is_some()), name: o.name, version: o.version })
         .collect()
 }

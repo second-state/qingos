@@ -8,7 +8,7 @@
 #   人自己做的游戏（ADR 0087）：
 #     拿的这头：假掌机的 own 里有 mycat 和 lent。mycat 的问话页写着没人审过，按 A 才装；
 #       包换成要联网的以后再装，不装；lent 和这台集市装的同名，问话页上没有「安装」。
-#     给的这头：状态盘上先放一个推送装的 made。own 里有它，包里没有记号和本机码；集市装的 lent 不在 own 里。
+#     给的这头：状态盘上先放一个推送装的 made。own 里有它，包里没有记号和本机码；集市装的 lent 不在 own 里；从附近装的 mycat 在，接着往下给。
 # 截图放在 image/out/unoq/nearby-shots/。
 #
 #   QING_MARKET_URL=http://10.0.2.2:8790 MACHINE=handheld ARCH=arm64 image/docker/build.sh
@@ -120,18 +120,18 @@ key right right x; sleep 1     # mycat 的问话页
 shot 6-own-ask
 check "只看问话页：还没装" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'installed mycat'"
 key x
-check "按了 A：从附近装了 mycat，日志写着没签名" wait_for "\[nearby\] installed mycat 0.1.0 made on the nearby device 10.0.2.2:$PEER_PORT: not signed" 60
+check "按了 A：从附近装了 mycat，日志写着没签名" wait_for "\[nearby\] installed mycat 0.1.0 from the nearby device 10.0.2.2:$PEER_PORT: not signed" 60
 sleep 6; shot 7-own-installed  # 回了「附近」，mycat 那格写着装了
 # 假掌机把 mycat 换成要联网的：再装一次，不装，旧的留着。
 cp "$OWN/net/pkg/mycat-0.1.0.qpk" "$PEER/nearby/own/mycat"
 key right right x; sleep 1; key x
-check "要联网的不装" wait_for "cannot install mycat made on 10.0.2.2:$PEER_PORT: mycat needs permissions" 30
+check "要联网的不装" wait_for "cannot install mycat from 10.0.2.2:$PEER_PORT: mycat needs permissions" 30
 sleep 1; shot 8-own-refused
 key z; sleep 1
 key right x; sleep 1           # lent：这台有集市装的同名 app
 shot 9-own-taken
 key x; sleep 1                 # 页上只有「回去」
-check "同名的没装" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'installed lent .* made on'"
+check "同名的没装" bash -c "! sed 's/\x1b\[[0-9;]*m//g' '$LOG' | grep -q 'installed lent .* from the nearby device'"
 
 echo "== 给的这头（还开着「附近」）"
 T=$(mktemp -d)
@@ -143,13 +143,15 @@ check "列表能拿" test "$(share "$T/list.json" list.json)" = 200
 check "没装的 plain 拿不到" test "$(share "$T/x" pkg/plain)" = 404
 check "别的文件拿不到" test "$(share "$T/x" from.json)" = 404
 check "own 里有推送装的 made" bash -c "curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/own | grep -q '\"made\"'"
-check "own 里没有集市装的 lent、从附近装的 mycat" bash -c "! curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/own | grep -q '\"lent\"\|\"mycat\"'"
+check "own 里没有集市装的 lent" bash -c "! curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/own | grep -q '\"lent\"'"
+check "own 里有从附近装的 mycat" bash -c "curl -s -m 5 http://127.0.0.1:$SHARE_PORT/nearby/own | grep -q '\"mycat\"'"
 check "made 的包能拿" test "$(share "$T/made.qpk" own/made)" = 200
 check "包里有清单和 .wasm" bash -c "tar tzf '$T/made.qpk' | grep -q '^made/app.toml$' && tar tzf '$T/made.qpk' | grep -q '^made/bin/made.wasm$'"
 check "包里没有记号和本机码" bash -c "! tar tzf '$T/made.qpk' | grep -q 'from-push\|\.native\|cwasm'"
-check "日志说给了 made，写着没签名" wait_for "\[nearby\] sent made (made here, not signed) to" 5
+check "日志说给了 made，写着没签名" wait_for "\[nearby\] sent made (homemade, not signed) to" 5
 check "集市装的 lent 不能当自己做的拿" test "$(share "$T/x" own/lent)" = 404
-check "从附近装的 mycat 不再往外给" test "$(share "$T/x" own/mycat)" = 404
+check "从附近装的 mycat 接着往下给" test "$(share "$T/mycat.qpk" own/mycat)" = 200
+check "mycat 的包里没有上一台的记号和本机码" bash -c "tar tzf '$T/mycat.qpk' | grep -q '^mycat/app.toml$' && ! tar tzf '$T/mycat.qpk' | grep -q 'from-nearby\|\.native\|cwasm'"
 key z; sleep 2                 # B 回家
 check "回家：端口关了，mDNS 撤了" wait_for "\[nearby\] off" 5
 check "回家以后拿不到" bash -c "[ \"\$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://127.0.0.1:$SHARE_PORT/nearby/apps)\" != 200 ]"

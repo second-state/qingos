@@ -98,7 +98,7 @@ async fn answer(disk: &Disk, dirs: &AppDirs, sock: &mut TcpStream, from: SocketA
         Some(Ask::Own) => Response::json(serde_json::json!(qcore::apps::own_made(dirs).iter().map(Own::of).collect::<Vec<_>>())),
         Some(Ask::OwnPkg(name)) => match qcore::apps::own_made(dirs).iter().find(|a| a.name == name).map(|a| qcore::apps::pack_installed(std::path::Path::new(&a.dir))) {
             Some(Ok(b)) => {
-                eprintln!("[nearby] sent {name} (made here, not signed) to {}", from.ip());
+                eprintln!("[nearby] sent {name} (homemade, not signed) to {}", from.ip());
                 Response::bytes(b, "application/gzip")
             }
             Some(Err(e)) => {

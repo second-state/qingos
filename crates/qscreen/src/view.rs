@@ -6742,6 +6742,29 @@ mod tests {
                     vp.market_page = Some(page);
                     cases.push((format!("pixel-market-{tag}-{lang}"), vp));
                 }
+                // 多于一页（12-20）：翻页那一行以前在底下，格子放不下，「>」压到屏底的常用键上。三栏都查，第一页和第二页。
+                let mut vg = vm.clone();
+                let mut many = list.clone();
+                for i in 0..4 {
+                    let mut e = many.apps[0].clone();
+                    e.name = format!("more{i}");
+                    e.permissions = Default::default();
+                    many.apps.push(e);
+                }
+                vg.market.records = many.apps.iter().map(|e| (e.name.clone(), qcore::market::Record { version: e.version.clone(), ..Default::default() })).collect();
+                vg.market.nearby = vec![crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:7350".into(), apps: many.apps.iter().map(|e| e.name.clone()).collect(), own: vec![] }];
+                vg.market.list = Some(many);
+                for top in [0, 3] {
+                    for (tag, page) in [
+                        ("list", crate::view::market::MarketPage::List { installed: false, top }),
+                        ("installed", crate::view::market::MarketPage::List { installed: true, top }),
+                        ("nearby", crate::view::market::MarketPage::Nearby { top }),
+                    ] {
+                        let mut vp = vg.clone();
+                        vp.market_page = Some(page);
+                        cases.push((format!("pixel-market-{tag}-page{}-{lang}", top / 3 + 1), vp));
+                    }
+                }
                 // 附近的掌机上人自己做的游戏（ADR 0087）：「附近」一栏里的格子，问话那页的三种样子。
                 let own = |name: &str, title: &str, taken: bool, have: bool| crate::view::market::Own { name: name.into(), title: title.into(), version: "0.1.0".into(), taken, have };
                 let peer = crate::view::market::Peer {
@@ -6760,8 +6783,6 @@ mod tests {
                     vp.market_page = Some(crate::view::market::MarketPage::Own { name: name.into(), peer: peer.clone() });
                     cases.push((format!("pixel-market-own-{tag}-{lang}"), vp));
                 }
-                // 一页三格。多于三格要翻页，那一行在掌机上本来就超出一点（「全部」一栏也一样），不在这里查。
-                vn.market.nearby[0].own.truncate(2);
                 vn.market_page = Some(crate::view::market::MarketPage::Nearby { top: 0 });
                 cases.push((format!("pixel-market-nearby-own-{lang}"), vn));
             }

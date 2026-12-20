@@ -220,6 +220,36 @@ pub struct Offer {
     pub sha256: String,
 }
 
+/// 一台掌机上人自己做的一个 app（ADR 0087，`/nearby/own` 的一项）。没有签名，收的那头在屏上说清楚。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Own {
+    pub name: String,
+    pub version: String,
+    pub title: String,
+    pub title_zh: Option<String>,
+    pub title_en: Option<String>,
+}
+
+impl Own {
+    pub fn of(a: &crate::apps::Installed) -> Own {
+        Own { name: a.name.clone(), version: a.version.clone(), title: a.title.clone(), title_zh: a.title_zh.clone(), title_en: a.title_en.clone() }
+    }
+
+    /// 名字只有字母、数字、`-`、`_`，不超过 64 个：它要进路径。
+    pub fn name_ok(name: &str) -> bool {
+        !name.is_empty() && name.len() <= 64 && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    }
+
+    /// 这种语言的界面上叫什么。对方写的，最多 40 个字。
+    pub fn title_in(&self, en: bool) -> String {
+        let own = if en { &self.title_en } else { &self.title_zh };
+        let t = own.clone().filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.title.clone());
+        let t: String = t.trim().chars().filter(|c| !c.is_control()).take(40).collect();
+        if t.is_empty() { self.name.clone() } else { t }
+    }
+}
+
 /// 集市在状态盘上的东西。测试里换成临时目录。
 #[derive(Debug, Clone)]
 pub struct Disk {

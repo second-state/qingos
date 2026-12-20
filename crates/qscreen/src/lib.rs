@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer};
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Own as MarketOwn, Peer as MarketPeer};
 pub use view::chat::HistoryFn as ChatHistoryFn;
 pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
@@ -752,6 +752,16 @@ impl MarketHandle {
 
     /// 装完了。没成的话屏上说是哪一步（设计稿 Installing），细节在日志里。还在「在装」那页就回详情页。
     pub fn done(&self, name: &str, ok: bool) {
+        self.done_to(name, ok, MarketPage::Detail(name.to_string()));
+    }
+
+    /// 从附近装完了一个人自己做的游戏（ADR 0087）：装上了回「附近」，没成回问话那页，页上说是哪一步。
+    pub fn done_own(&self, name: &str, ok: bool, peer: MarketPeer) {
+        let to = if ok { MarketPage::Nearby { top: 0 } } else { MarketPage::Own { name: name.to_string(), peer } };
+        self.done_to(name, ok, to);
+    }
+
+    fn done_to(&self, name: &str, ok: bool, to: MarketPage) {
         let mut v = self.view.lock().unwrap();
         let en = !v.lang.starts_with("zh");
         let step = v.market.busy.take().map(|(_, s, _)| s);
@@ -769,8 +779,11 @@ impl MarketHandle {
             (false, None) => if en { "It did not install.".into() } else { "没装上。".into() },
         };
         if v.market_page == Some(MarketPage::Installing(name.to_string())) {
-            v.market_page = Some(MarketPage::Detail(name.to_string()));
-            v.focus = Some(0);
+            if !matches!(to, MarketPage::Detail(_)) {
+                v.market.from_peer = None;
+            }
+            v.focus = view::market::focus_for(Some(&to));
+            v.market_page = Some(to);
         }
     }
 }

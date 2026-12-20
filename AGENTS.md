@@ -43,7 +43,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   机型在 vibeduck 的 `machine/`。这里留着帧的格式（`crates/qbridge`）和手机端的接口（docs/PHONE.md）。
 - **游戏机**（产品 VibePlay）：在私有仓库 second-state/vibeplay（ADR 0047），放在平级的 `../vibeplay`。产品的现状写在它的 AGENTS.md。
   - 系统这头在这里：整屏 app 和十字键（ADR 0030 到 0033）、640×480 的真彩画面（0036）、等连和 mDNS（0035）、后台收连接叫人（0042）、
-    集市的设备端（0037 到 0041）、附近的掌机互相装（0043）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
+    集市的设备端（0037 到 0041）、附近的掌机互相装（0043），人自己做的也能传（0087，12-20，只在 QEMU 里验过）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
   - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
   - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
   - 板子 `rg34xxsp` 编通了，没上板。

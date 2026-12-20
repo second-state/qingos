@@ -12,6 +12,7 @@ pub mod qdb;
 mod mcp;
 pub mod market;
 pub mod nearby;
+pub mod bootfw;
 pub mod ota;
 pub mod release;
 mod page;
@@ -662,6 +663,43 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 _ => false,
             };
             Response::json(json!({"ok": ok})).write(&mut sock).await
+        }
+        ("POST", "/api/debug/suspend") => {
+            // 开发者试休眠（rg34xxsp，12-15）：先回话，一秒后往 /sys/power/state 写 mem。醒了在日志里说睡了多久。
+            // 合盖就睡的逻辑没接上之前，只有这一个入口。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let states = std::fs::read_to_string("/sys/power/state").unwrap_or_default();
+            if !states.split_whitespace().any(|s| s == "mem") {
+                return Response::json(json!({"ok":false,"error":format!("内核不能休眠：/sys/power/state 是「{}」", states.trim())})).write(&mut sock).await;
+            }
+            // {"secs":5,"times":50}：用 RTC 的闹钟自己醒，连睡这么多次，数醒不过来的有几次（醒不过来看门狗会重启，日志就断在那一次）。
+            // 不写 secs：睡到有人按电源键或开盖。
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let secs = body["secs"].as_u64();
+            let times = body["times"].as_u64().unwrap_or(1).clamp(1, 1000);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                for n in 1..=times {
+                    if let Some(secs) = secs {
+                        // 先清掉旧的闹钟再定新的：还有没到点的闹钟时直接写会报忙。
+                        let _ = std::fs::write("/sys/class/rtc/rtc0/wakealarm", "0");
+                        if let Err(e) = std::fs::write("/sys/class/rtc/rtc0/wakealarm", format!("+{secs}")) {
+                            eprintln!("[console] cannot set the RTC alarm: {e}");
+                            return;
+                        }
+                    }
+                    eprintln!("[console] suspend {n}/{times}: writing mem");
+                    let t = std::time::SystemTime::now();
+                    match std::fs::write("/sys/power/state", "mem") {
+                        Ok(()) => eprintln!("[console] woke up {n}/{times}: {:.0} s passed on the wall clock", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+                        Err(e) => eprintln!("[console] suspend failed {n}/{times}: {e}"),
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                }
+            });
+            Response::json(json!({"ok":true,"states":states.trim()})).write(&mut sock).await
         }
         ("POST", "/api/wifi/power_save") => {
             // 开发者临时开、关 Wi‑Fi 省电：{"on":true}。量耗电、看开着掉不掉包（12-14 RG34XXSP）。重连、重启以后回到关。

@@ -1130,7 +1130,31 @@ fn auto_save(v: &View) {
 pub(crate) const BATTERY_OFF_AT: u8 = 3;
 /// 盖子合着超过这么久：先存档再关机（ADR 0030 第 20 条）。
 // 12-14 从 30 分钟改成 3 分钟：没有休眠，合着盖 CPU 和 Wi‑Fi 都开着，放在包里电掉得快。关机前存一份，开机接着玩。
-pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+// 12-15 改成 15 分钟，充电时不关：3 分钟太快，合上去接个电话回来就得重新开机；充电时关机没有理由（dragon 定）。休眠接上以后这里只管睡了很久的情况。
+pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
+pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
+    let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
+    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+}
+
+/// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
+/// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
+/// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
+pub(crate) fn lid_sleep(v: &mut View) {
+    auto_save(v);
+    eprintln!("[screen] lid closed, suspending");
+    let t = std::time::SystemTime::now();
+    match std::fs::write("/sys/power/state", "mem") {
+        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Err(e) => eprintln!("[screen] suspend failed: {e}"),
+    }
+    v.slept_at = Some(Instant::now());
+}
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。
@@ -1142,7 +1166,7 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
     }
     let why = if power.is_some_and(|p| !p.charging && p.percent <= BATTERY_OFF_AT) {
         "battery at the power-off level"
-    } else if v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
+    } else if !v.charging && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
         "lid closed for a long time"
     } else {
         return;
@@ -2893,8 +2917,8 @@ impl Themes {
     }
 }
 
-/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
-const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。这是默认的；机型用 `[screen] dim_secs` 改。
+pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
 /// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
@@ -2906,7 +2930,7 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
-    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
+    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
 }
 
 /// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
@@ -2939,7 +2963,7 @@ pub(crate) fn brightness(v: &View) -> f32 {
 /// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
 pub(crate) fn light(v: &View, epaper: bool) -> f32 {
     if epaper && !v.lid_closed {
-        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > v.dim_after);
         let base = if idle { 0.15 } else { 1.0 };
         return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
     }
@@ -4220,6 +4244,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                     vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
                 ));
             }
+            // 亮度：设置首页没有「屏幕」那一项的机型（掌机只列三项）放在这里。不然人只能靠菜单键加上下调，没人知道（12-15 dragon）。
+            if v.light && !v.settings.is_empty() && !v.settings.iter().any(|k| k == "screen") {
+                rows.push(list_row(
+                    El::text(tr("亮度"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                    Some(meta(format!("{}%", v.bright))),
+                    vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))],
+                ));
+            }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
             let (line, right) = if v.factory_ask {
                 ("下次开机进出厂系统，现在重启。回擎要在出厂系统里安装。", vec![button_s(b.id(Act::Factory(false)), tr("取消")), button_s(b.id(Act::Factory(true)), tr("确定"))])
@@ -5024,7 +5056,7 @@ pub(crate) fn update_ask_tick(v: &mut View) {
         && v.entry.is_none()
         && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     let idle = v.touched.elapsed();
-    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < v.dim_after;
     let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
     let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
     let touched_again = v.update_asked.is_none_or(|t| v.touched > t);
@@ -9886,6 +9918,25 @@ col = [
         s.clear();
         all_text(&off_screen(&v, true), &mut s);
         assert!(s.contains("正在重启"), "{s}");
+    }
+
+    /// 合盖休眠（rg34xxsp，12-15）：机型开了才睡；盖子合 3 秒才睡；醒了盖子还合着，再过 3 秒才再睡；开着盖不睡。
+    #[test]
+    fn lid_sleep_waits_and_does_not_loop() {
+        let mut v = View::default();
+        v.sys = Sys::None;
+        let t0 = Instant::now();
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "机型没开合盖休眠");
+        v.lid_sleep = true;
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.slept_at = Some(shut + LID_SLEEP_AFTER);
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
+        set_lid(&mut v, false);
+        assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
     }
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；

@@ -15,6 +15,8 @@ pub enum MarketPage {
     Detail(String),
     /// 要权限的 app：装之前列出来，人按 A 才装。
     Access(String),
+    /// 附近的掌机上人自己做的游戏：说清楚是谁做的、没人审过，人按 A 才装（ADR 0087 第 4 条）。
+    Own { name: String, peer: Peer },
     Installing(String),
 }
 
@@ -38,14 +40,29 @@ pub enum MarketReq {
     Nearby(bool),
     /// 从附近的一台掌机装或更新这个。要权限的，屏上已经问过人。
     InstallFrom(String, Peer),
+    /// 从附近的一台掌机装它上面人自己做的游戏（ADR 0087）。屏上已经说过没人审过，人按过 A。
+    InstallOwn(String, Peer),
 }
 
-/// 附近的一台掌机：名字（设备名）、地址（ip:端口）、它给的、这台能装的 app。
+/// 附近的一台掌机：名字（设备名）、地址（ip:端口）、它给的、这台能装的 app，它上面人自己做的游戏。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Peer {
     pub name: String,
     pub addr: String,
     pub apps: Vec<String>,
+    pub own: Vec<Own>,
+}
+
+/// 附近的掌机上人自己做的一个游戏（ADR 0087）。没有签名。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Own {
+    pub name: String,
+    pub title: String,
+    pub version: String,
+    /// 这台已经有同名的 app，不是从附近装的：装不了。
+    pub taken: bool,
+    /// 这台从附近装过它。再装是换成对方现在的这一版。
+    pub have: bool,
 }
 
 /// 集市的页画什么。运行时写，屏读。
@@ -122,6 +139,17 @@ pub(crate) fn focus_for(p: Option<&MarketPage>) -> Option<usize> {
 
 /// 点了「装」「更新」：要权限的先去问，不要的直接装（ADR 0037 第 8 条）。
 pub(crate) fn get(v: &mut View, name: &str) {
+    // 人自己做的游戏：那一页就是问话，按了「安装」直接装。
+    if let Some(MarketPage::Own { name: n, peer }) = v.market_page.clone() {
+        if n == name {
+            v.market.note.clear();
+            (v.market_req)(MarketReq::InstallOwn(n, peer.clone()));
+            v.market.from_peer = Some(peer);
+            v.market_page = Some(MarketPage::Installing(name.to_string()));
+            v.focus = focus_for(v.market_page.as_ref());
+        }
+        return;
+    }
     let Some(e) = v.market.list.as_ref().and_then(|l| l.app(name)).cloned() else { return };
     let asked = v.market_page == Some(MarketPage::Access(name.to_string()));
     let old = v.market.records.get(name).map(|r| r.perms.clone()).unwrap_or_default();
@@ -154,6 +182,7 @@ fn tab_back(v: &View) -> MarketPage {
 pub(crate) fn back(v: &mut View) {
     v.market_page = match v.market_page.take() {
         Some(MarketPage::Access(n)) => Some(MarketPage::Detail(n)),
+        Some(MarketPage::Own { .. }) => Some(MarketPage::Nearby { top: 0 }),
         Some(MarketPage::Detail(_)) | Some(MarketPage::Installing(_)) => Some(tab_back(v)),
         _ => None,
     };
@@ -166,7 +195,7 @@ pub(crate) fn back(v: &mut View) {
 /// 「附近」开着才叫运行时分享、找附近的掌机（ADR 0043 第 2 条）：在家上、看着这一栏（或从它点进去的详情）、没开游戏、盖子开着。
 /// 屏每一帧都叫这个，变了才发请求。
 pub(crate) fn sync_nearby(v: &mut View) {
-    let want = v.market.on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && (matches!(v.market_page, Some(MarketPage::Nearby { .. })) || (v.market.from_peer.is_some() && v.market_page.is_some()));
+    let want = v.market.on && v.tab == Tab::Home && v.full.is_none() && !v.lid_closed && (matches!(v.market_page, Some(MarketPage::Nearby { .. }) | Some(MarketPage::Own { .. })) || (v.market.from_peer.is_some() && v.market_page.is_some()));
     if want != v.market.sharing {
         v.market.sharing = want;
         if !want {
@@ -185,6 +214,7 @@ pub(super) fn page(v: &View, b: &mut B, p: &MarketPage, status: El, landscape: b
         MarketPage::Detail(n) if small => detail_small(v, b, n),
         MarketPage::Detail(n) => detail(v, b, n, landscape),
         MarketPage::Access(n) => access(v, b, n, landscape),
+        MarketPage::Own { name, peer } => own(v, b, name, peer, landscape),
         MarketPage::Installing(n) => installing(v, n, landscape),
     }
 }
@@ -236,12 +266,15 @@ fn foot(v: &View, b: &mut B, at: impl Fn(usize) -> MarketPage, top: usize, total
 fn cover_el(v: &View, e: &Entry, h: f32) -> El {
     match v.market.covers.get(&e.name) {
         Some(img) => El::Image { img: img.clone(), h, radius: radius_s(), w: Len::Fill(1.0) },
-        None => {
-            let first: String = title_of(e).chars().take(1).collect();
-            let mid = El::row(vec![El::fill(), El::text(first, TextStyle::new(fs_px(90.0), accent()).bold().leading(1.0)), El::fill()]);
-            El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), mid, El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(h))
-        }
+        None => letter_el(&title_of(e), h),
     }
+}
+
+/// 没有封面的：画名字的第一个字。
+fn letter_el(title: &str, h: f32) -> El {
+    let first: String = title.chars().take(1).collect();
+    let mid = El::row(vec![El::fill(), El::text(first, TextStyle::new(fs_px(90.0), accent()).bold().leading(1.0)), El::fill()]);
+    El::boxed(Surface::Solid(hi()), radius_s(), El::col(vec![El::vfill(), mid, El::vfill()]).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Px(h))
 }
 
 /// 列表上一格底下那行小字：装了、要权限、作者。
@@ -353,20 +386,30 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
-/// 「附近」那一栏：附近的掌机给的、这台能装的，一格一个（ADR 0043）。
+/// 「附近」那一栏的一格：集市的 app，或者对方自己做的游戏。
+enum Tile<'a> {
+    Listed(&'a Peer, &'a Entry),
+    Own(&'a Peer, &'a Own),
+}
+
+/// 「附近」那一栏：附近的掌机给的、这台能装的，一格一个（ADR 0043）。对方自己做的游戏排在后面（ADR 0087）。
 fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     let mut rows = vec![tabs(b, 2), El::Space(0.0, 16.0)];
-    rows.push(El::text(
-        pick("开着这一栏时，附近的掌机也能从这台装。要连同一个 Wi‑Fi。", "While this tab is open, handhelds nearby can install from this one too. Both must be on the same Wi‑Fi."),
-        TextStyle::new(fs_small(), ink2()).lines(2),
-    ));
-    rows.push(El::Space(0.0, 12.0));
+    let list = v.market.list.as_ref();
+    let mut offers: Vec<Tile> = v.market.nearby.iter().flat_map(|p| p.apps.iter().filter_map(move |n| list.and_then(|l| l.app(n)).map(|e| Tile::Listed(p, e)))).collect();
+    offers.extend(v.market.nearby.iter().flat_map(|p| p.own.iter().map(move |o| Tile::Own(p, o))));
+    // 说明只在还没有格子时写：每次进这一栏都先看到它。掌机的屏上说明、一排格子、翻页放不下，会压到屏底的常用键上。
+    if offers.is_empty() {
+        rows.push(El::text(
+            pick("开着这一栏时，附近的掌机也能从这台装，你自己做的也给。要连同一个 Wi‑Fi。", "While this tab is open, handhelds nearby can install from this one, also what you made. Both must be on the same Wi‑Fi."),
+            TextStyle::new(fs_small(), ink2()).lines(3),
+        ));
+        rows.push(El::Space(0.0, 12.0));
+    }
     if !v.market.note.is_empty() {
         rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
         rows.push(El::Space(0.0, 12.0));
     }
-    let list = v.market.list.as_ref();
-    let offers: Vec<(&Peer, &Entry)> = v.market.nearby.iter().flat_map(|p| p.apps.iter().filter_map(move |n| list.and_then(|l| l.app(n)).map(|e| (p, e)))).collect();
     if offers.is_empty() {
         let line = if v.market.nearby.is_empty() {
             pick("在找附近的掌机……", "Looking for handhelds nearby…")
@@ -377,15 +420,22 @@ fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     }
     let top = top.min(offers.len().saturating_sub(1)) / PER * PER;
     let mut tiles = Vec::new();
-    for (p, e) in offers.iter().skip(top).take(PER) {
+    for t in offers.iter().skip(top).take(PER) {
+        let (cover, title, line, act) = match t {
+            Tile::Listed(p, e) => (cover_el(v, e, 120.0), title_of(e), pick(format!("「{}」上有", p.name), format!("On {}", p.name)), Act::NearbyPick(e.name.clone(), (*p).clone())),
+            Tile::Own(p, o) => {
+                let line = if o.have { pick("装了".to_string(), "Installed".to_string()) } else { pick(format!("自己做的 · {}", p.name), format!("Homemade · {}", p.name)) };
+                (letter_el(&o.title, 120.0), o.title.clone(), line, Act::Market(Some(MarketPage::Own { name: o.name.clone(), peer: (*p).clone() })))
+            }
+        };
         let col = El::col(vec![
-            cover_el(v, e, 120.0),
+            cover,
             El::Space(0.0, 10.0),
-            El::text(title_of(e), TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center(),
-            El::text(pick(format!("「{}」上有", p.name), format!("On {}", p.name)), TextStyle::new(fs_small(), ink2()).lines(1)).center(),
+            El::text(title, TextStyle::new(fs_row_h(), ink()).leading(1.2).lines(1)).center(),
+            El::text(line, TextStyle::new(fs_small(), ink2()).lines(1)).center(),
         ])
         .w(Len::Fill(1.0));
-        tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(12.0)).w(Len::Fill(1.0)).id(b.id(Act::NearbyPick(e.name.clone(), (*p).clone()))));
+        tiles.push(El::boxed(Surface::Flat, radius(), col).pad(Edges::all(12.0)).w(Len::Fill(1.0)).id(b.id(act)));
         tiles.push(El::Space(28.0, 0.0));
     }
     tiles.pop();
@@ -564,6 +614,58 @@ fn access(v: &View, b: &mut B, name: &str, landscape: bool) -> El {
     right_column(h1(head), None, content, landscape)
 }
 
+/// 附近的掌机上人自己做的游戏（ADR 0087 第 4 条）。它没有签名，集市也没见过它：
+/// 这一页说清楚是哪台掌机上做的、没人审过、它要不了权限。按「安装」（A）才装。
+fn own(v: &View, b: &mut B, name: &str, peer: &Peer, landscape: bool) -> El {
+    // 对方现在给的那一份；对方刚走开就用点进来时的那一份。
+    let now = v.market.nearby.iter().find(|p| p.addr == peer.addr).unwrap_or(peer);
+    let Some(o) = now.own.iter().chain(peer.own.iter()).find(|o| o.name == name) else {
+        return right_column(h1(pick("集市", "Market")), None, vec![El::text(pick("它不在了。", "It is gone."), TextStyle::new(fs_body(), ink2()))], landscape);
+    };
+    let who = &peer.name;
+    let mut content = vec![
+        El::text(pick(format!("{}   附近的「{who}」上做的", o.version), format!("{}   made on {who} nearby", o.version)), TextStyle::new(fs_small(), ink2()).lines(1)),
+        El::Space(0.0, 14.0),
+        El::text(
+            pick("没有人审核过它。信得过做它的人再装。", "Nobody has checked it. Install only if you trust who made it."),
+            TextStyle::new(fs_body(), ink()).lines(2),
+        ),
+        El::Space(0.0, 10.0),
+        El::text(pick("它上不了网，录不了音。", "It cannot use the internet or the microphone."), TextStyle::new(fs_small(), ink2()).lines(1)),
+    ];
+    let state = if !v.market.note.is_empty() {
+        Some((v.market.note.clone(), red()))
+    } else if o.taken {
+        Some((pick("这台掌机上已经有同名的 app，装不了。", "This handheld already has an app with the same name. It cannot be installed.").to_string(), red()))
+    } else if o.have {
+        Some((pick("已经装了。再装会换成这一版，存档留着。", "Already installed. Installing again replaces it and keeps the saves.").to_string(), ink2()))
+    } else {
+        None
+    };
+    if let Some((t, c)) = state {
+        content.push(El::Space(0.0, 10.0));
+        content.push(El::text(t, TextStyle::new(fs_small(), c).lines(2)));
+    }
+    content.push(El::vfill());
+    let mut buttons: Vec<(u32, String, bool)> = Vec::new();
+    if !o.taken {
+        buttons.push((b.id(Act::MarketGet(name.to_string())), if o.have { pick("再装一次", "Install again").to_string() } else { tr("安装").to_string() }, true));
+    }
+    if !syspages::paper(v) {
+        buttons.push((b.id(Act::Market(Some(MarketPage::Nearby { top: 0 }))), pick("回去", "Back").to_string(), false));
+    }
+    if stacked(v, landscape) {
+        content.extend(full_width(buttons));
+    } else {
+        content.push(El::row(buttons.into_iter().map(|(id, l, strong)| if strong { button_accent(id, &l) } else { button(id, &l) }).collect::<Vec<_>>()).gap(18.0).w(Len::Fit));
+    }
+    if own_hint(v) {
+        content.push(El::Space(0.0, 12.0));
+        content.push(El::text(pick("按 A 安装，按 B 回去", "A install, B back"), TextStyle::new(fs_small(), ink3())));
+    }
+    right_column(h1(pick(format!("安装《{}》吗？", o.title), format!("Install {}?", o.title))), None, content, landscape)
+}
+
 /// 上下排：页头带「回」的竖屏产品（电子纸）上，一个 app 的页照「书的介绍」那样排：字从上往下，按钮在底下占满一行，不放封面。
 /// 封面是一个大字，竖屏上放在旁边挤窄了介绍，放在上面占掉半屏。
 fn stacked(v: &View, landscape: bool) -> bool {
@@ -581,8 +683,10 @@ fn full_width(buttons: Vec<(u32, String, bool)>) -> Vec<El> {
 }
 
 fn installing(v: &View, name: &str, landscape: bool) -> El {
-    let e = v.market.list.as_ref().and_then(|l| l.app(name));
-    let title = e.map(title_of).unwrap_or_else(|| name.to_string());
+    // 在装对方自己做的游戏：名字用对方给的，不画集市里同名 app 的封面。
+    let own = v.market.from_peer.as_ref().and_then(|p| p.own.iter().find(|o| o.name == name));
+    let e = v.market.list.as_ref().and_then(|l| l.app(name)).filter(|_| own.is_none());
+    let title = own.map(|o| o.title.clone()).or_else(|| e.map(title_of)).unwrap_or_else(|| name.to_string());
     let steps = [
         (MarketStep::Download, pick("下载", "Download")),
         (MarketStep::Check, pick("校验", "Check")),

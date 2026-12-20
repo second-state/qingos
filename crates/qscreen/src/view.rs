@@ -5783,7 +5783,7 @@ mod tests {
         market::sync_nearby(&mut v);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Nearby(true)], "开了「附近」：只发一次");
-        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()] };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()], own: vec![] };
         v.market.nearby = vec![ann.clone()];
         let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
         let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
@@ -5806,6 +5806,54 @@ mod tests {
         set_lid(&mut v, true);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
+    }
+
+    /// 附近的掌机上人自己做的游戏（ADR 0087）：排在集市的 app 后面；点进去是问话那页，写着哪台掌机上做的、没人审过；
+    /// 按「安装」才发请求；同名的装不了，没有「安装」。
+    #[test]
+    fn nearby_tab_asks_before_installing_a_game_someone_made() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        v.market_req = Arc::new(move |r| s2.lock().unwrap().push(r));
+        v.market.on = true;
+        v.market.list = Some(qcore::market::List::parse(br#"{"format":1,"seq":1,"apps":[{"name":"sky","version":"1.0.0"}]}"#).unwrap());
+        let take = || std::mem::take(&mut *sent.lock().unwrap());
+        let own = |name: &str, taken: bool| market::Own { name: name.into(), title: format!("My {name}"), version: "0.1.0".into(), taken, have: false };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into()], own: vec![own("cat", false), own("dog", true)] };
+        act(&mut v, Act::Market(Some(market::MarketPage::Nearby { top: 0 })), &bus, None);
+        market::sync_nearby(&mut v);
+        take();
+        v.market.nearby = vec![ann.clone()];
+        let texts = |v: &View| {
+            let mut out = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut out);
+            out
+        };
+        let acts = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>();
+        let a = acts(&v);
+        assert!(a[3].starts_with("NearbyPick(\"sky\""), "集市的 app 在前：{a:?}");
+        assert!(a[4].starts_with("Market(Some(Own { name: \"cat\""), "自己做的在后：{a:?}");
+        assert!(texts(&v).contains("Homemade · Ann"), "{}", texts(&v));
+        let page = |n: &str| market::MarketPage::Own { name: n.into(), peer: ann.clone() };
+        act(&mut v, Act::Market(Some(page("cat"))), &bus, None);
+        market::sync_nearby(&mut v);
+        assert!(take().is_empty(), "看问话那页：还开着「附近」，没装");
+        let t = texts(&v);
+        assert!(t.contains("Install My cat?") && t.contains("made on Ann") && t.contains("Nobody has checked it"), "{t}");
+        assert_eq!(v.focus, Some(0), "选中框在「安装」上");
+        act(&mut v, Act::MarketGet("cat".into()), &bus, None);
+        assert_eq!(take(), [market::MarketReq::InstallOwn("cat".into(), ann.clone())], "按了「安装」才装");
+        assert_eq!(v.market_page, Some(market::MarketPage::Installing("cat".into())));
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }), "B 回「附近」");
+        act(&mut v, Act::Market(Some(page("dog"))), &bus, None);
+        assert!(texts(&v).contains("already has an app with the same name"));
+        assert!(!acts(&v).iter().any(|a| a.starts_with("MarketGet")), "同名的装不了：没有「安装」");
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }));
     }
 
     #[test]
@@ -6672,7 +6720,7 @@ mod tests {
                         }
                         if extra {
                             vd.market.note = "装不了：取 https://api.vibeplay.korekore.ai/apps/block/0.1.0.vp：连不上".into();
-                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()] });
+                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()], own: vec![] });
                         }
                         vd.market_page = Some(crate::view::market::MarketPage::Detail("block".into()));
                         cases.push((format!("pixel-market-{tag}{}-{lang}", if extra { "-note" } else { "" }), vd));
@@ -6689,6 +6737,28 @@ mod tests {
                     vp.market_page = Some(page);
                     cases.push((format!("pixel-market-{tag}-{lang}"), vp));
                 }
+                // 附近的掌机上人自己做的游戏（ADR 0087）：「附近」一栏里的格子，问话那页的三种样子。
+                let own = |name: &str, title: &str, taken: bool, have: bool| crate::view::market::Own { name: name.into(), title: title.into(), version: "0.1.0".into(), taken, have };
+                let peer = crate::view::market::Peer {
+                    name: "dragon 的掌机".into(),
+                    addr: "10.0.0.2:7350".into(),
+                    apps: vec!["block".into()],
+                    own: vec![own("cat", "Rooftop Cat", false, false), own("dog", "Mochi", true, false), own("star", "Ten Stars Rocket", false, true)],
+                };
+                let mut vn = vm.clone();
+                vn.market.nearby = vec![peer.clone()];
+                for (tag, name, note) in [("new", "cat", false), ("taken", "dog", false), ("have", "star", false), ("failed", "cat", true)] {
+                    let mut vp = vn.clone();
+                    if note {
+                        vp.market.note = if lang == "zh" { "「下载」这一步没成，什么都没装。".into() } else { "The Download step failed. Nothing was installed.".into() };
+                    }
+                    vp.market_page = Some(crate::view::market::MarketPage::Own { name: name.into(), peer: peer.clone() });
+                    cases.push((format!("pixel-market-own-{tag}-{lang}"), vp));
+                }
+                // 一页三格。多于三格要翻页，那一行在掌机上本来就超出一点（「全部」一栏也一样），不在这里查。
+                vn.market.nearby[0].own.truncate(2);
+                vn.market_page = Some(crate::view::market::MarketPage::Nearby { top: 0 });
+                cases.push((format!("pixel-market-nearby-own-{lang}"), vn));
             }
         }
         // 在听（12-04 真机拍照）：屏矮，话筒圆、条、提示叠到了底下的按键行上。

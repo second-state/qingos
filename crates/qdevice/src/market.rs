@@ -3,7 +3,7 @@
 
 use qconsole::market::{Market, Step, Update};
 use qconsole::nearby;
-use qscreen::{MarketHandle, MarketPeer, MarketReq, MarketStep};
+use qscreen::{MarketHandle, MarketOwn, MarketPeer, MarketReq, MarketStep};
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,6 +76,37 @@ async fn install(m: &Market, h: &MarketHandle, name: &str, via: &str, peer: Opti
     h.done(name, r.is_ok());
 }
 
+/// 从附近的掌机装它上面人自己做的游戏（ADR 0087）。屏上问过了。
+async fn install_own(m: &Market, h: &MarketHandle, name: &str, peer: MarketPeer) {
+    let Ok(at) = peer.addr.parse::<SocketAddr>() else {
+        eprintln!("[nearby] bad address of {}: {}", peer.name, peer.addr);
+        return h.done_own(name, false, peer);
+    };
+    h.update(|v| v.busy = Some((name.to_string(), MarketStep::Download, Instant::now())));
+    let h2 = h.clone();
+    let n = name.to_string();
+    let step = move |s: Step| h2.update(|v| v.busy = Some((n.clone(), step_of(s), Instant::now())));
+    let r = m.install_own(name, at, &peer.name, &step).await;
+    if let Err(e) = &r {
+        eprintln!("[nearby] cannot install {name} made on {}: {e:#}", peer.name);
+    }
+    show(m, h);
+    h.done_own(name, r.is_ok(), peer);
+}
+
+/// 对方自己做的游戏，这台怎么看：名字照界面的语言挑，同名的装不了，从附近装过的记着（ADR 0087 第 3、5 条）。
+async fn own_of(m: &Market, h: &MarketHandle, at: SocketAddr) -> Vec<MarketOwn> {
+    let own = nearby::look_own(at).await;
+    if own.is_empty() {
+        return Vec::new();
+    }
+    let en = h.en();
+    let here = qcore::apps::installed(&m.dirs);
+    own.into_iter()
+        .map(|o| MarketOwn { title: o.title_in(en), taken: m.own_taken(&o.name), have: here.iter().any(|i| i.name == o.name && qcore::apps::from_nearby(i).is_some()), name: o.name, version: o.version })
+        .collect()
+}
+
 async fn refresh(m: &Market, h: &MarketHandle) {
     h.update(|v| v.refreshing = true);
     let en = h.en();
@@ -120,9 +151,9 @@ const MDNS_KEY: &str = "qing-nearby";
 
 /// 开「附近」：开分享服务，回 mDNS，每隔一会儿找附近的掌机，问它们有什么能装的（ADR 0043）。
 fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>, me: &str) -> Near {
-    let disk = m.disk.clone();
+    let (disk, dirs) = (m.disk.clone(), m.dirs.clone());
     let serve = tokio::spawn(async move {
-        if let Err(e) = nearby::serve(disk).await {
+        if let Err(e) = nearby::serve(disk, dirs).await {
             eprintln!("[nearby] the share service stopped: {e:#}");
         }
     });
@@ -151,7 +182,7 @@ fn near_on(m: &Arc<Market>, h: &MarketHandle, one: &Arc<tokio::sync::Mutex<()>>,
                 // 正在装的时候不问：问的时候可能收下新列表。
                 let Ok(_one) = one.try_lock() else { continue };
                 match nearby::look(&m, at).await {
-                    Ok(offers) => peers.push(MarketPeer { name, addr: at.to_string(), apps: offers.into_iter().map(|o| o.name).collect() }),
+                    Ok(offers) => peers.push(MarketPeer { name, addr: at.to_string(), apps: offers.into_iter().map(|o| o.name).collect(), own: own_of(&m, &h, at).await }),
                     Err(e) => eprintln!("[nearby] cannot ask {at}: {e:#}"),
                 }
             }
@@ -218,6 +249,7 @@ pub fn start(m: Market, h: MarketHandle, me: &str) -> Arc<dyn Fn(MarketReq) + Se
                     Ok(at) => install(&m, &h, &name, &format!("the nearby device {}", p.name), Some(at)).await,
                     Err(_) => eprintln!("[nearby] bad address of {}: {}", p.name, p.addr),
                 },
+                MarketReq::InstallOwn(name, p) => install_own(&m, &h, &name, p).await,
                 MarketReq::Nearby(_) => {}
             }
         });

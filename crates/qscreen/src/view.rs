@@ -5808,7 +5808,7 @@ mod tests {
         assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
     }
 
-    /// 附近的掌机上人自己做的游戏（ADR 0087）：排在集市的 app 后面；点进去是问话那页，写着哪台掌机上做的、没人审过；
+    /// 附近的掌机上人自己做的游戏（ADR 0087）：排在集市的 app 后面；点进去是问话那页，写着从哪台掌机来的、没人审过；
     /// 按「安装」才发请求；同名的装不了，没有「安装」。
     #[test]
     fn nearby_tab_asks_before_installing_a_game_someone_made() {
@@ -5837,12 +5837,17 @@ mod tests {
         assert!(a[3].starts_with("NearbyPick(\"sky\""), "集市的 app 在前：{a:?}");
         assert!(a[4].starts_with("Market(Some(Own { name: \"cat\""), "自己做的在后：{a:?}");
         assert!(texts(&v).contains("Homemade · Ann"), "{}", texts(&v));
+        // 传开以后另一台也有 cat：同名同版本的只列一格。
+        let bob = market::Peer { name: "Bob".into(), addr: "192.168.1.6:7350".into(), apps: vec![], own: vec![own("cat", false)] };
+        v.market.nearby.push(bob);
+        assert_eq!(acts(&v).iter().filter(|a| a.starts_with("Market(Some(Own { name: \"cat\"")).count(), 1, "{:?}", acts(&v));
+        v.market.nearby.pop();
         let page = |n: &str| market::MarketPage::Own { name: n.into(), peer: ann.clone() };
         act(&mut v, Act::Market(Some(page("cat"))), &bus, None);
         market::sync_nearby(&mut v);
         assert!(take().is_empty(), "看问话那页：还开着「附近」，没装");
         let t = texts(&v);
-        assert!(t.contains("Install My cat?") && t.contains("made on Ann") && t.contains("Nobody has checked it"), "{t}");
+        assert!(t.contains("Install My cat?") && t.contains("from Ann nearby") && t.contains("Nobody has checked it"), "{t}");
         assert_eq!(v.focus, Some(0), "选中框在「安装」上");
         act(&mut v, Act::MarketGet("cat".into()), &bus, None);
         assert_eq!(take(), [market::MarketReq::InstallOwn("cat".into(), ann.clone())], "按了「安装」才装");

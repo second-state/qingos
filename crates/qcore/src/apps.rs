@@ -657,9 +657,10 @@ pub const PUSH_MARK: &str = ".from-push";
 /// 从附近的掌机装的、没签过名的 app 目录里放这个文件，里面是给它的那台掌机的名字（ADR 0087）。
 pub const NEARBY_MARK: &str = ".from-nearby";
 
-/// 这台设备上人自己做的 app：从电脑推来的（[`PUSH_MARK`]）。附近的掌机能要这些（ADR 0087 第 1 条）。
+/// 这台设备上人自己做的 app：从电脑推来的（[`PUSH_MARK`]），和从附近装来的（[`NEARBY_MARK`]，别人做的，接着往下传）。
+/// 附近的掌机能要这些（ADR 0087 第 1、7 条）。
 pub fn own_made(dirs: &AppDirs) -> Vec<Installed> {
-    installed(dirs).into_iter().filter(|i| !i.factory && Path::new(&i.dir).join(PUSH_MARK).is_file()).collect()
+    installed(dirs).into_iter().filter(|i| !i.factory && [PUSH_MARK, NEARBY_MARK].iter().any(|m| Path::new(&i.dir).join(m).is_file())).collect()
 }
 
 /// 它是从附近的哪台掌机装的。不是从附近装的回 None。
@@ -943,8 +944,8 @@ mod tests {
         std::fs::create_dir_all(mine.join(NATIVE)).unwrap();
         std::fs::write(native_path(&mine, "mine"), b"native").unwrap();
         let own = own_made(&dirs);
-        assert_eq!(own.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["mine"], "只有推来的算自己做的");
-        // 收的那头：包里没有记号和本机码，装上以后不算它自己做的。
+        assert_eq!(own.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["mine"], "集市装的不算");
+        // 收的那头：包里没有记号和本机码。记下从附近来的以后，它接着往下给（ADR 0087 第 7 条）。
         let (_d2, other) = self::dirs();
         let st = stage_tgz(&other, &pack_installed(&mine).unwrap()).unwrap();
         let it = commit(&other, &st.id).unwrap();
@@ -954,6 +955,11 @@ mod tests {
         assert_eq!(from_nearby(&it), None);
         std::fs::write(got.join(NEARBY_MARK), "Ann\n").unwrap();
         assert_eq!(from_nearby(&it).as_deref(), Some("Ann"));
+        assert_eq!(own_made(&other).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["mine"], "从附近装来的接着往下给");
+        let again = pack_installed(got).unwrap();
+        let (_d3, third) = self::dirs();
+        let st = stage_tgz(&third, &again).unwrap();
+        assert!(!Path::new(&commit(&third, &st.id).unwrap().dir).join(NEARBY_MARK).exists(), "再打的包里没有上一台的记号");
     }
 
     #[test]

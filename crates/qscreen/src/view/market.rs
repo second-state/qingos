@@ -242,13 +242,9 @@ fn own_hint(v: &View) -> bool {
     v.touch && !syspages::paper(v)
 }
 
-/// 底下一行：提示，翻页。`at` 给出翻到第几个时是哪一页。
-fn foot(v: &View, b: &mut B, at: impl Fn(usize) -> MarketPage, top: usize, total: usize, hint: &str) -> El {
-    if !own_hint(v) && total <= PER {
-        return El::Space(0.0, 0.0);
-    }
-    let hint = if own_hint(v) { hint } else { "" };
-    let mut row = vec![El::text(hint.to_string(), TextStyle::new(fs_small(), ink3())), El::fill()];
+/// 翻页的那几样：「<」、第几页、「>」。只有一页是空的。`at` 给出翻到第几个时是哪一页。
+fn pager(b: &mut B, at: impl Fn(usize) -> MarketPage, top: usize, total: usize) -> Vec<El> {
+    let mut row = Vec::new();
     if top > 0 {
         row.push(button_s(b.id(Act::Market(Some(at(top.saturating_sub(PER))))), "<"));
         row.push(El::Space(12.0, 0.0));
@@ -260,7 +256,25 @@ fn foot(v: &View, b: &mut B, at: impl Fn(usize) -> MarketPage, top: usize, total
         row.push(El::Space(12.0, 0.0));
         row.push(button_s(b.id(Act::Market(Some(at(top + PER)))), ">"));
     }
-    El::row(row).cross(Cross::Center)
+    row
+}
+
+/// 列表页顶上和底下的两行：三栏的按钮（`tabs`），提示和翻页。先画完格子再叫它：翻页按钮的号排在格子后面，进页时选中框还在第一格。
+/// 页自己写提示的（有触摸的）：翻页和提示在底下一行。
+/// 不写提示的（掌机）：翻页放在三栏那一行的右边，底下不占地方。底下多一行的话格子放不下，翻页按钮压到屏底的常用键上（12-20 截图）。
+fn head_foot(v: &View, b: &mut B, tabs: El, at: impl Fn(usize) -> MarketPage, top: usize, total: usize, hint: &str) -> (El, El) {
+    let mut pages = pager(b, at, top, total);
+    if own_hint(v) {
+        let mut row = vec![El::text(hint.to_string(), TextStyle::new(fs_small(), ink3())), El::fill()];
+        row.append(&mut pages);
+        return (tabs, El::row(row).cross(Cross::Center));
+    }
+    if pages.is_empty() {
+        return (tabs, El::Space(0.0, 0.0));
+    }
+    let mut row = vec![tabs, El::fill()];
+    row.append(&mut pages);
+    (El::row(row).cross(Cross::Center), El::Space(0.0, 0.0))
 }
 
 fn cover_el(v: &View, e: &Entry, h: f32) -> El {
@@ -291,7 +305,8 @@ fn tile_line(v: &View, e: &Entry) -> String {
 }
 
 fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 0), El::Space(0.0, 16.0)];
+    let head = tabs(b, 0);
+    let mut rows = vec![El::Space(0.0, 16.0)];
     let stopped = |n: &str| v.market.list.as_ref().is_some_and(|l| l.stop(n).is_some());
     let apps: Vec<&Entry> = v.market.list.as_ref().map(|l| l.apps.iter().filter(|e| !stopped(&e.name)).collect()).unwrap_or_default();
     if !v.market.note.is_empty() {
@@ -323,13 +338,16 @@ fn list(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     if !apps.is_empty() {
         rows.push(El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0)));
     }
+    let (head, foot) = head_foot(v, b, head, |top| MarketPage::List { installed: false, top }, top, apps.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back"));
+    rows.insert(0, head);
     rows.push(El::vfill());
-    rows.push(foot(v, b, |top| MarketPage::List { installed: false, top }, top, apps.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
+    rows.push(foot);
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
 fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 1), El::Space(0.0, 22.0)];
+    let head = tabs(b, 1);
+    let mut rows = vec![El::Space(0.0, 22.0)];
     if !v.market.note.is_empty() {
         rows.push(El::text(v.market.note.clone(), TextStyle::new(fs_small(), red())));
         rows.push(El::Space(0.0, 12.0));
@@ -381,8 +399,10 @@ fn installed(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El
         );
         rows.push(El::Divider);
     }
+    let (head, foot) = head_foot(v, b, head, |top| MarketPage::List { installed: true, top }, top, names.len(), pick("十字键选，A 按，B 回去", "D-pad to move, A to press, B back"));
+    rows.insert(0, head);
     rows.push(El::vfill());
-    rows.push(foot(v, b, |top| MarketPage::List { installed: true, top }, top, names.len(), pick("十字键选，A 按，B 回去", "D-pad to move, A to press, B back")));
+    rows.push(foot);
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 
@@ -394,11 +414,12 @@ enum Tile<'a> {
 
 /// 「附近」那一栏：附近的掌机给的、这台能装的，一格一个（ADR 0043）。对方自己做的游戏排在后面（ADR 0087）。
 fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
-    let mut rows = vec![tabs(b, 2), El::Space(0.0, 16.0)];
+    let head = tabs(b, 2);
+    let mut rows = vec![El::Space(0.0, 16.0)];
     let list = v.market.list.as_ref();
     let mut offers: Vec<Tile> = v.market.nearby.iter().flat_map(|p| p.apps.iter().filter_map(move |n| list.and_then(|l| l.app(n)).map(|e| Tile::Listed(p, e)))).collect();
     offers.extend(v.market.nearby.iter().flat_map(|p| p.own.iter().map(move |o| Tile::Own(p, o))));
-    // 说明只在还没有格子时写：每次进这一栏都先看到它。掌机的屏上说明、一排格子、翻页放不下，会压到屏底的常用键上。
+    // 说明只在还没有格子时写：每次进这一栏都先看到它。掌机的屏上说明加一排格子放不下，会压到屏底的常用键上。
     if offers.is_empty() {
         rows.push(El::text(
             pick("开着这一栏时，附近的掌机也能从这台装，你自己做的也给。要连同一个 Wi‑Fi。", "While this tab is open, handhelds nearby can install from this one, also what you made. Both must be on the same Wi‑Fi."),
@@ -446,8 +467,10 @@ fn nearby(v: &View, b: &mut B, top: usize, status: El, landscape: bool) -> El {
     if !offers.is_empty() {
         rows.push(El::row(tiles).cross(Cross::Start).w(Len::Fill(1.0)));
     }
+    let (head, foot) = head_foot(v, b, head, |top| MarketPage::Nearby { top }, top, offers.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back"));
+    rows.insert(0, head);
     rows.push(El::vfill());
-    rows.push(foot(v, b, |top| MarketPage::Nearby { top }, top, offers.len(), pick("十字键选，A 看，B 回去", "D-pad to move, A details, B back")));
+    rows.push(foot);
     right_column(h1(pick("集市", "Market")), Some(status), rows, landscape)
 }
 

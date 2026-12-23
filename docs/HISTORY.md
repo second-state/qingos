@@ -2615,5 +2615,5 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 ## 2026-12-23 QingOS 发固定的版本（ADR 0089）
 
 起因是 dragon 问产品该不该依赖固定的版本。查到 VibePlay 1.0.32 的构建记录带 `-dirty`：那个提交的 `Cargo.lock` 没钉住 qingos-sdk。
-第一个版本是 `v0.2.0`。产品写 `product/qingos.toml`，发布脚本核对提交号、标签和构建记录。先只用在 VibePlay。
+第一个能用的版本是 `v0.2.1`：`v0.2.0` 的锁文件漏改了 `apps/` 的三个包，VibePlay 的发布检查拦下来的。产品写 `product/qingos.toml`，发布脚本核对提交号、标签和构建记录。先只用在 VibePlay。
 坑：`demo-day.sh` 在 23:52 以后跑，日历那两条会失败。假日历把站会放在 8 分钟后，跨过零点就成了明天。

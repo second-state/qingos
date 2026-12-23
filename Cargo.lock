@@ -19,7 +19,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "agenda"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -813,21 +813,21 @@ dependencies = [
 
 [[package]]
 name = "full-block"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qapp",
 ]
 
 [[package]]
 name = "full-color"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qapp",
 ]
 
 [[package]]
 name = "full-echo"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qapp",
 ]
@@ -1376,7 +1376,7 @@ checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
 
 [[package]]
 name = "list"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "qapp",
@@ -1753,7 +1753,7 @@ dependencies = [
 
 [[package]]
 name = "probe-test"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qapp",
 ]
@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "qaudio"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "hound",
@@ -1847,15 +1847,15 @@ dependencies = [
 
 [[package]]
 name = "qbody"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "qbootenv"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "qbridge"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1867,7 +1867,7 @@ dependencies = [
 
 [[package]]
 name = "qcaps"
-version = "0.1.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -1881,7 +1881,7 @@ dependencies = [
 
 [[package]]
 name = "qconsole"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "qcore"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1922,7 +1922,7 @@ dependencies = [
 
 [[package]]
 name = "qdevice"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1953,7 +1953,7 @@ dependencies = [
 
 [[package]]
 name = "qinit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "nix",
@@ -1962,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "qmcp"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1980,7 +1980,7 @@ dependencies = [
 
 [[package]]
 name = "qmotion"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "qbody",
@@ -1991,7 +1991,7 @@ dependencies = [
 
 [[package]]
 name = "qnet"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2006,7 +2006,7 @@ dependencies = [
 
 [[package]]
 name = "qscreen"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2021,7 +2021,7 @@ dependencies = [
 
 [[package]]
 name = "qsense"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -2038,7 +2038,7 @@ dependencies = [
 
 [[package]]
 name = "qui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cosmic-text",
  "skrifa 0.44.0",
@@ -2433,7 +2433,7 @@ dependencies = [
 
 [[package]]
 name = "sense-test"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "qapp",
 ]

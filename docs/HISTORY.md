@@ -2620,6 +2620,6 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 
 ## 2026-12-24 所有产品都绑固定的 QingOS 版本（ADR 0089）
 
-dragon 定：所有产品的发布脚本都要核对版本。orakimini、wardmend-box、vibepaper 的发布脚本加了核对。没有发布脚本的产品，规则写在 AGENTS.md 里。
+dragon 定：所有产品的发布脚本都要核对版本。orakimini、wardmend-box、vibepaper 的发布脚本加了核对。原来没有发布脚本的五个产品也加了。
 Long Mini 带浏览器，所以 `product/qingos.toml` 多一行 `gloria`：不钉它，同一版 QingOS 会编出不一样的浏览器。
 wardmend-box 推到了私有仓库 longzhi/wardmend-box，默认分支改成 main。

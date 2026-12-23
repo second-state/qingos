@@ -40,6 +40,8 @@
 
 ## 没做
 
-- vibeduck、vibemochi、vibestudy、drrobotics、family-moments 还没有发布脚本。规则写在它们的 AGENTS.md 里，第一次发布前加版本文件和核对。
+- vibemochi 和 drrobotics 还出不了板子的镜像：发布脚本写好了，一开头就停。
+- vibeduck、vibestudy、family-moments 还没有签名的钥匙，第一次发布前生成。
+- 发布脚本每个产品仓库一份，内容大半一样。改一处要改九处。
 - vibepaper 的 `boot.img` 里没有构建记录，发布脚本查不到它用哪一版编的。
 - 不长期维护旧版本。

@@ -61,6 +61,10 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **U-Boot**：LPDDR4 用主线的 `anbernic_rg35xx_h700_defconfig`，LPDDR3 用 ROCKNIX 的配置加它的 TPR6 补丁。都把 `BOOTDELAY` 设成 0。
 - **两个槽**（ADR 0053 第 7 条）：启动分区上 `boot.cmd` 编成的 `boot.scr` 选槽，次数存在 `uboot.env`。槽是 `a/`、`b/`，数据盘跟着槽走。
   qinit 跑满 20 秒记成功（`qbootenv`），在线升级写另一个槽。一个槽连着三次没起来，就起另一个。
+- **关着机插充电线不开机**：AXP717 见到 VBUS 就上电，是出厂烧定的，没有寄存器能关。qinit 一起来读芯片的开机来源
+  （寄存器 0x20：第 0 位是电源键，第 2 位是插上 VBUS），只有第 2 位就关机，芯片关着机接着充。
+  关机前把 `boot.scr` 减掉的那一次还给这个槽（`Env::give_back`）：不还的话，插三次线就退回旧槽。读不到寄存器照常开机。
+  真机上四种开机读到的值（12-21）：按键 `01`，关着机插线 `04`，插着线按键 `01`，插着线重启 `01`。
 
 ## 还没做的
 

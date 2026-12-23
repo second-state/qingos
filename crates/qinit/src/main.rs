@@ -53,6 +53,8 @@ fn main() {
     }
 
     mounts();
+    // 关着机插充电线，电源芯片自己开机（rg34xxsp）：不是人按的，还次数、关机，接着充。
+    cable_start();
     std::thread::spawn(watchdog);
     std::thread::spawn(usb_gadget);
     // 板子上没串口线时靠灯看走到了哪：第二颗灯亮蓝 = init 起来了。
@@ -991,6 +993,71 @@ fn bless_uboot(slot: &str) {
     }
 }
 
+/// 关着机插上充电线，AXP717 自己开机（出厂烧定的，没有寄存器能关）。这样开的机就关掉：电源芯片关着机也充电。
+/// 试装（install.sh --try）不管：它靠次数往下数回出厂系统。
+fn cable_start() {
+    let Some(source) = axp717_power_on_source() else { return };
+    if !started_by_cable(source) || trial() {
+        return;
+    }
+    say(&format!("started by the charger cable (power-on source 0x{source:02x}), powering off"));
+    // boot.scr 已经给这个槽减了一次，这次又跑不到记成功的 20 秒：不还的话，插三次线就退回旧槽。
+    wait_for_emmc();
+    mount_esp();
+    if boot_kind() == Some(BootKind::UBoot) {
+        give_back_uboot(&current_slot());
+    }
+    poweroff();
+}
+
+/// AXP717 的「开机来源」寄存器（0x20，数据手册的 PWRON status）。不是这颗芯片、读不到是 None。
+/// 从内核的 regmap 调试文件读：控制台的快照（qconsole 的 debug.rs）读的是同一个。
+fn axp717_power_on_source() -> Option<u8> {
+    let dev = fs::read_dir("/sys/bus/i2c/devices").ok()?.flatten().find(|e| {
+        e.file_name().to_string_lossy().ends_with("-0034")
+            && fs::read(e.path().join("of_node/compatible")).is_ok_and(|c| String::from_utf8_lossy(&c).contains("x-powers,axp717"))
+    })?;
+    let text = fs::read_to_string(Path::new("/sys/kernel/debug/regmap").join(dev.file_name()).join("registers")).ok()?;
+    reg_in(&text, 0x20)
+}
+
+/// regmap 的 `registers` 文件一行一个 `地址: 值`，都是十六进制。
+fn reg_in(text: &str, reg: u8) -> Option<u8> {
+    text.lines().find_map(|line| {
+        let (addr, val) = line.split_once(':')?;
+        (u8::from_str_radix(addr.trim(), 16).ok()? == reg).then(|| u8::from_str_radix(val.trim(), 16).ok())?
+    })
+}
+
+/// 第 2 位是「插上了 VBUS」，第 0 位是「按了电源键」。只有前一个才是线开的机。
+fn started_by_cable(source: u8) -> bool {
+    source & 0x05 == 0x04
+}
+
+/// 把这次开机用掉的一次还给这个槽（[`cable_start`]）。还不了说一声，不拦着关机。
+fn give_back_uboot(slot: &str) {
+    let store = qbootenv::Store::find(Path::new(ESP_DIR));
+    let mut env = match store.read() {
+        Ok(Ok(env)) => env,
+        Ok(Err(e)) => return say(&format!("cannot give back the try of slot {slot}: {store}: {e}")),
+        Err(e) => return say(&format!("cannot give back the try of slot {slot}: cannot read {store}: {e}")),
+    };
+    let before = env.left(slot);
+    if !env.give_back(slot) {
+        return;
+    }
+    if store.on_esp() && !esp_writable(true) {
+        return;
+    }
+    match store.write(&env) {
+        Ok(()) => say(&format!("gave back the try of slot {slot}: {} → {}", before.map_or("?".into(), |n| n.to_string()), env.left(slot).map_or("?".into(), |n| n.to_string()))),
+        Err(e) => say(&format!("cannot give back the try of slot {slot}: {e}")),
+    }
+    if store.on_esp() {
+        esp_writable(false);
+    }
+}
+
 fn bless_systemd_boot(slot: &str) {
     let entries = Path::new(ESP_DIR).join("loader/entries");
     let prefix = format!("qing-{slot}+");
@@ -1412,6 +1479,35 @@ fn say(msg: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 真机（RG34XXSP，VibePlay 1.0.31）上读到的头几行和 0x20 那一行，12-21。
+    fn registers(r00: &str, r01: &str, r20: &str) -> String {
+        format!("00: {r00}\n01: {r01}\n02: 00\n03: ff\n1f: 02\n20: {r20}\n21: 02\n22: 16\n")
+    }
+
+    #[test]
+    fn power_on_source_from_the_regmap_file() {
+        // A：没插线，按电源键。B：关着机插线，自己开机。C：插着线按电源键。D：插着线从菜单重启。
+        assert_eq!(reg_in(&registers("18", "d0", "01"), 0x20), Some(0x01), "A");
+        assert_eq!(reg_in(&registers("39", "b2", "04"), 0x20), Some(0x04), "B");
+        assert_eq!(reg_in(&registers("28", "94", "01"), 0x20), Some(0x01), "C、D");
+        assert_eq!(reg_in(&registers("18", "d0", "01"), 0x00), Some(0x18));
+        assert_eq!(reg_in("", 0x20), None);
+        assert_eq!(reg_in("00: 18\n01: d0\n21: 02\n", 0x20), None, "缺 20 那一行");
+        assert_eq!(reg_in("20: XX\n", 0x20), None, "regmap 读不了的寄存器写 XX");
+        assert_eq!(reg_in("(no 0x34 in regmap)", 0x20), None);
+    }
+
+    #[test]
+    fn only_a_cable_without_the_power_key_powers_off() {
+        assert!(started_by_cable(0x04), "B");
+        for source in [0x01, 0x05, 0x00, 0x08, 0x10, 0x02] {
+            assert!(!started_by_cable(source), "0x{source:02x}");
+        }
+        // 四份真机数据从头到尾：只有 B 关机。
+        let off = |r20| reg_in(&registers("00", "00", r20), 0x20).is_some_and(started_by_cable);
+        assert!(!off("01") && off("04"));
+    }
 
     #[test]
     fn camera_nodes() {

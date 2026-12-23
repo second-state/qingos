@@ -4836,6 +4836,57 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     vec![system, section(tr("人格"), None, rows)]
 }
 
+/// 产品的开机、关机画面（`[screen.boot]`，ADR 0088）：名字和两个颜色。摆法归系统。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BootLook {
+    pub name: String,
+    pub bg: Color,
+    pub ink: Color,
+}
+
+impl BootLook {
+    /// 名字空着是没有。颜色写错了用黑底白字，打一行日志。
+    pub(crate) fn from_cfg(c: &qcore::config::BootCfg) -> Option<BootLook> {
+        if c.name.trim().is_empty() {
+            return None;
+        }
+        let (bg, ink) = match (Color::from_hex(&c.background), Color::from_hex(&c.ink)) {
+            (Some(bg), Some(ink)) => (bg, ink),
+            _ => {
+                eprintln!("[screen] [screen.boot] has a bad color (background {}, ink {}), using white on black", c.background, c.ink);
+                (Color::rgb(0, 0, 0), ON_DARK)
+            }
+        };
+        Some(BootLook { name: c.name.trim().to_string(), bg, ink })
+    }
+}
+
+/// 产品的开机、关机画面：产品名在中间，`below` 在它下面，底部是小的标记和 QingOS。
+fn product_screen(look: &BootLook, bg: Color, ink: Color, below: Vec<El>) -> El {
+    // 名字长的用小一半的字，不然一行放不下。汉字算两个。
+    let wide: usize = look.name.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+    let size = if wide > 10 { 60.0 } else { 120.0 };
+    let mut col = vec![
+        El::vfill(),
+        El::text(look.name.clone(), TextStyle::new(fs_px(size), ink).bold().leading(1.1).lines(1)).center(),
+        El::Space(0.0, 44.0),
+    ];
+    col.extend(below);
+    col.push(El::vfill());
+    col.push(
+        El::row(vec![
+            El::fill(),
+            mark_on(90.0, ink, bg),
+            El::Space(4.0, 0.0),
+            El::text("QingOS", TextStyle::new(fs_px(30.0), ink).mono().weight(600).leading(1.0).nowrap()),
+            El::fill(),
+        ])
+        .cross(Cross::Center),
+    );
+    col.push(El::Space(0.0, 24.0));
+    El::boxed(Surface::Solid(bg), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
+}
+
 /// 开机：一个字，一条进度，几步。
 fn boot_screen(v: &View, phase: u32) -> El {
     let done = v.boot_steps.iter().filter(|s| s.1).count();
@@ -4844,18 +4895,25 @@ fn boot_screen(v: &View, phase: u32) -> El {
     let _ = phase;
     // 照 iOS 的开机：黑底，标记（黑洞）加 QingOS（dragon 定：不画「擎」字），底下一条细的进度。
     // 步骤名（内核、状态盘、联网）不画：给人看太专业（11-19 dragon 定）。慢在哪一步看日志的 [boot] 行。
-    let bar = El::row(vec![El::empty_box(Surface::Solid(hi()), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
-    let track = El::boxed(Surface::Solid(hi().with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    let fg = v.boot.as_ref().map_or(ON_DARK, |l| l.ink);
+    let bar = El::row(vec![El::empty_box(Surface::Solid(fg), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
+    let track = El::boxed(Surface::Solid(fg.with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    if let Some(look) = &v.boot {
+        return product_screen(look, look.bg, look.ink, vec![El::row(vec![El::fill(), track, El::fill()])]);
+    }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(300.0, hi()), El::fill()]),
+        El::row(vec![El::fill(), mark(300.0, ON_DARK), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(56.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(56.0), ON_DARK).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 50.0),
         El::row(vec![El::fill(), track, El::fill()]),
         El::vfill(),
     ])
 }
+
+/// 黑底上的标记和字：白。不用主题的 `hi`，深色的主题里它是深色，黑底上看不清。
+const ON_DARK: Color = Color::rgb(255, 255, 255);
 
 /// 黑底的整屏（开机、关机）。
 fn dark_screen(col: Vec<El>) -> El {
@@ -4865,6 +4923,20 @@ fn dark_screen(col: Vec<El>) -> El {
 /// 关机或者重启：黑底，字淡。
 /// 电子纸断电以后留着最后一屏：整屏黑看上去像没关好。所以电子纸上画白底，关机时写「已关机」和怎么开机。
 fn off_screen(v: &View, reboot: bool) -> El {
+    if let Some(look) = &v.boot {
+        // 电子纸：白底黑字，不用产品的颜色。
+        let (bg, ink) = if v.epaper { (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)) } else { (look.bg, look.ink) };
+        let (title, hint) = match (v.epaper, reboot) {
+            (_, true) => ("正在重启", "数据写好了。"),
+            (true, false) => ("已关机", "长按电源键开机。"),
+            (false, false) => ("正在关机", "数据写好了。"),
+        };
+        return product_screen(look, bg, ink, vec![
+            El::text(tr(title), TextStyle::new(fs_px(40.0), ink).bold().leading(1.0)).center(),
+            El::Space(0.0, 16.0),
+            El::text(tr(hint), TextStyle::new(fs_body(), ink)).center(),
+        ]);
+    }
     if v.epaper {
         let black = Color::rgb(0, 0, 0);
         let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
@@ -4883,13 +4955,13 @@ fn off_screen(v: &View, reboot: bool) -> El {
     }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
+        El::row(vec![El::fill(), mark(240.0, ON_DARK.with_alpha(140)), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(48.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(48.0), ON_DARK.with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 30.0),
-        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
+        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), ON_DARK).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
-        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
+        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), ON_DARK.with_alpha(150))).center(),
         El::vfill(),
     ])
 }
@@ -6582,7 +6654,24 @@ mod tests {
         let mut vb = v.clone();
         vb.sys = Sys::Booting;
         vb.boot_steps = vec![("内核".into(), true), ("状态盘".into(), true), ("联网".into(), false)];
+        let vb0 = vb.clone();
         cases.push(("pixel-boot", vb));
+        let mut vo = v.clone();
+        vo.sys = Sys::Off { reboot: false };
+        cases.push(("pixel-off", vo.clone()));
+        // 产品的开机、关机画面（ADR 0088）：名字和颜色从产品配置来。
+        let look = BootLook::from_cfg(&cfg.screen.boot).expect("产品配置写了 [screen.boot]");
+        let mut vpb = vb0;
+        vpb.boot = Some(look.clone());
+        cases.push(("pixel-boot-product", vpb));
+        let mut vpl = v.clone();
+        vpl.sys = Sys::Booting;
+        vpl.boot = Some(BootLook { name: "wardmend-box".into(), ..look.clone() });
+        cases.push(("pixel-boot-long-name", vpl));
+        vo.boot = Some(look);
+        cases.push(("pixel-off-product", vo.clone()));
+        vo.lang = "en".into();
+        cases.push(("pixel-off-product-en", vo));
         let mut vht = v.clone();
         vht.sys = Sys::Halted;
         cases.push(("pixel-halted", vht));
@@ -6841,16 +6930,20 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
                 crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
             }
+            // 开机、关机是黑底：上面的标记和字是白的，不跟主题的 `hi`（这套主题里它是深紫，黑底上看不清）。
+            if name == "pixel-boot" || name == "pixel-off" {
+                assert!(q.pixels().chunks(4).any(|p| p[..3] == [255, 255, 255]), "{name}：黑底上有白的字");
+            }
             // 没有混出来的颜色：每个点都在主题的色板里，或者是封面上原有的（预乘 RGBA，底不透明）。封面放大没糊也在这里查。
             let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2]) && cover_colors.binary_search(&[p[0], p[1], p[2]]).is_err()).count();
-            // 开机画面的黑洞是径向渐变，本来就有混出来的颜色。
-            assert!(name == "pixel-boot" || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
+            // 开机、关机画面的黑洞是径向渐变，本来就有混出来的颜色。
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
         }
         assert!(over.is_empty(), "内容比给它的地方高，会压住别的：\n{}", over.join("\n"));
         qui::theme::set(qui::theme::Theme::DEFAULT);
@@ -9901,6 +9994,26 @@ col = [
         act(&mut v, Act::PowerOff(true), &bus, None);
         assert_eq!(v.sys, Sys::Off { reboot: false });
         assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
+    }
+
+    /// 产品的开机、关机画面（ADR 0088）：写产品名，也写 QingOS。没写名字是系统自己的。颜色写错了用黑底白字。
+    #[test]
+    fn product_boot_screen_names_the_product_and_the_system() {
+        let _theme = theme_lock();
+        let cfg = |name: &str, bg: &str| qcore::config::BootCfg { name: name.into(), background: bg.into(), ..Default::default() };
+        assert_eq!(BootLook::from_cfg(&cfg(" ", "#FFD23F")), None);
+        let bad = BootLook::from_cfg(&cfg("VibePlay", "yellow")).unwrap();
+        assert_eq!((bad.bg, bad.ink), (Color::rgb(0, 0, 0), ON_DARK));
+        let mut v = View { boot: Some(bad), ..View::default() };
+        for epaper in [false, true] {
+            v.epaper = epaper;
+            for sys in [Sys::Booting, Sys::Off { reboot: false }, Sys::Off { reboot: true }] {
+                v.sys = sys;
+                let mut text = String::new();
+                all_text(&build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut text);
+                assert!(text.contains("VibePlay") && text.contains("QingOS"), "{:?}：{text}", v.sys);
+            }
+        }
     }
 
     /// 电子纸断电以后留着最后一屏：关机画面写「已关机」和怎么开机，不写「正在关机」。带背光的屏不变。

@@ -471,9 +471,13 @@ pub fn back(id: u32, _text: &str) -> El {
 }
 
 /// 擎的标记：一个黑洞（dragon 2026-10-30 定，带光晕那版）。黑的中心、亮的吸积环、往外散开的光，径向渐变画。
-/// `d` 是整个（含光晕）的边长；`color` 是环的颜色（开机是白）。只在黑底上用。
+/// `d` 是整个（含光晕）的边长；`color` 是环的颜色（开机是白）。只在黑底上用，别的底色用 `mark_on`。
 pub fn mark(d: f32, color: Color) -> El {
-    let k = Color::rgb(0, 0, 0);
+    mark_on(d, color, Color::rgb(0, 0, 0))
+}
+
+/// 标记画在别的底色上：中心填底色 `k`。
+pub fn mark_on(d: f32, color: Color, k: Color) -> El {
     let c = |a: u8| color.with_alpha(a);
     let stops = vec![(0.0, k), (0.46, k), (0.52, c(255)), (0.62, c(230)), (0.68, c(80)), (0.78, c(40)), (1.0, c(0))];
     // 右下角一个被吸进去的人（dragon 定）：头已经在环里面，身子跨过环拉长出去。和环合起来像一个 Q。

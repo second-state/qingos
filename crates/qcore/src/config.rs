@@ -1573,6 +1573,9 @@ pub struct ScreenCfg {
     /// 常开 app（docs/adr/0065）：`[screen.always] app = "名字"`。开机就进它的整屏页，一直在前台，没有家。
     /// 写成子表，产品配置才加得上（机型写了 [screen]）。
     pub always: AlwaysCfg,
+    /// 开机、关机画面上的产品名和颜色（docs/adr/0088）：`[screen.boot] name = "名字"`。
+    /// 写成子表，产品配置才加得上（机型写了 [screen]）。
+    pub boot: BootCfg,
 }
 
 /// 问话屏的角色框给哪个 app 画。要是清单写了 canvas 的 app。空的是没有角色框。
@@ -1587,6 +1590,21 @@ pub struct CharacterCfg {
 #[serde(default)]
 pub struct AlwaysCfg {
     pub app: String,
+}
+
+/// 开机、关机画面：产品名，底色和字的颜色（"#rrggbb"）。名字空着是系统自己的画面：黑底，大的 QingOS。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BootCfg {
+    pub name: String,
+    pub background: String,
+    pub ink: String,
+}
+
+impl Default for BootCfg {
+    fn default() -> Self {
+        BootCfg { name: String::new(), background: "#000000".into(), ink: "#FFFFFF".into() }
+    }
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -1652,6 +1670,7 @@ impl Default for ScreenCfg {
             factory: true,
             character: CharacterCfg::default(),
             always: AlwaysCfg::default(),
+            boot: BootCfg::default(),
         }
     }
 }

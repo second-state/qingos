@@ -213,6 +213,7 @@ async fn main() -> Result<()> {
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
             character: cfg.screen.character.app.clone(),
             always: cfg.screen.always.app.clone(),
+            boot: cfg.screen.boot.clone(),
         };
         // 机身上的键（evdev 的游戏键、Long Mini 的三个键）在屏这头选中按钮：算实体键（ADR 0030）。手指点屏的不算。
         match qscreen::Face::start(opts, bus.clone(), keys.touch(), keys.physical()) {

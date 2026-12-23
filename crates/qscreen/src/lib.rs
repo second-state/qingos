@@ -187,6 +187,8 @@ pub struct Options {
     pub character: String,
     /// 常开 app（`[screen.always] app`，ADR 0065）。空的是没有。
     pub always: String,
+    /// 开机、关机画面上的产品名和颜色（`[screen.boot]`，ADR 0088）。名字空着是系统自己的画面。
+    pub boot: qcore::config::BootCfg,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -998,6 +1000,8 @@ pub(crate) struct View {
     pub character: Option<String>,
     /// 常开 app（ADR 0065）：它起来了就开它的整屏页，不叠菜单层，人关不掉。
     pub always: Option<String>,
+    /// 产品的开机、关机画面（ADR 0088）。没有就是系统自己的。
+    pub boot: Option<view::BootLook>,
     /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
     pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
@@ -1243,6 +1247,7 @@ impl Default for View {
             anim_ms: None,
             character: None,
             always: None,
+            boot: None,
             character_live: false,
             waking: false,
             epaper: false,
@@ -1568,6 +1573,7 @@ impl Face {
             v.lang = opts.lang.clone();
             v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
             v.always = Some(opts.always.clone()).filter(|c| !c.is_empty());
+            v.boot = view::BootLook::from_cfg(&opts.boot);
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));

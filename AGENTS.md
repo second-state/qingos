@@ -66,10 +66,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
   orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型；产品和实现都由 claude.ai 的会话「儿童AI对话学习硬件」在做）。
   wardmend-box（`~/workspace/wardmend-box`）也用它：探本网段（ADR 0064）；看附近的 Wi‑Fi、测网速（ADR 0078，12-10 QEMU 里验过，没上板）。
-  orakimini 的远端是私有仓库 longzhi/orakimini，vibestudy 还没有远端；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
+  远端是私有仓库 longzhi/orakimini、longzhi/vibestudy、longzhi/wardmend-box；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
   app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。
-  设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在私有仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
+  设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在公开仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
   11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.3 加电子纸驱动 mxc-epdc（主线没有，补丁取自 akemnade 的树），从出厂系统里经 kexec 起来，不写出厂的分区。
   电子纸、触摸、Wi‑Fi 芯片、eMMC、调试线都认到，QingOS 画出了页，微信读书 app 走到了扫码登录。小屏认电子纸：`[screen] panel = "epaper"`。
   在线升级也能用（两个槽在用户盘上，选槽的是出厂系统里的脚本，ota.rs 里叫 `Kexec`），真机上升级和退回都验过。
@@ -123,7 +123,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 
 **QingOS 的版本**（ADR 0089，12-23）：给产品固定用的标签 `vX.Y.Z`，清单和验过什么在 docs/RELEASES.md。有产品要发布才打标签。
-产品在 `product/qingos.toml` 里写版本和提交号，发布脚本核对。现在只有 VibePlay 用。
+产品在 `product/qingos.toml` 里写版本和提交号，发布脚本核对。每个产品仓库都有发布脚本。vibemochi 和 drrobotics 的一开头就停：还出不了板子的镜像。
 
 **家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。
 自动升级和 app 自动更新能关。卡上配 Wi‑Fi 去掉了。QEMU 里 `image/console-switch-test.sh` 验两个开关。

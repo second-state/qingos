@@ -1,6 +1,6 @@
 # QingOS 发固定的版本：标签加提交号，产品固定一个，发布前核对
 
-状态：2026-12-23，dragon 定要做（「VibePlay 他们可能需要依赖一个固定的 QingOS 的版本，不能只是依赖 main」）。先只用在 VibePlay。
+状态：2026-12-23，dragon 定要做（「VibePlay 他们可能需要依赖一个固定的 QingOS 的版本，不能只是依赖 main」）。12-24 起所有产品都照做。
 
 ## 背景
 
@@ -29,7 +29,8 @@
    平时出镜像不查，照样能用 main。只出不传（`DRY_RUN=1`）时，前两样不对只提醒。
 7. **急修走分支**：产品停在 `v0.2.0`，main 已经往前走时，从标签开 `release/0.2`，修完打 `v0.2.1`。同一个修复也合进 main。用到时再开。
 8. **产品的版本号自己走**（ADR 0060）。人看产品的版本。
-9. **Gloria 平时照旧跟主干**（ADR 0079）。配置写了 `[browser]` 的产品，发布时设 `GLORIA_REV=`，用 `docs/RELEASES.md` 里的那个提交。
+9. **Gloria 平时照旧跟主干**（ADR 0079）。配置写了 `[browser]` 的产品，把 `docs/RELEASES.md` 里的那个提交写进
+   `product/qingos.toml` 的 `gloria`，发布脚本用它设 `GLORIA_REV=`。
 
 真机的验收在产品的 `beta` 上做。过了才放到 `stable`。
 
@@ -39,5 +40,8 @@
 
 ## 没做
 
-- 别的产品还没写 `product/qingos.toml`。VibePlay 用顺了再推。
+- vibemochi 和 drrobotics 还出不了板子的镜像：发布脚本写好了，一开头就停。
+- vibeduck、vibestudy、family-moments 还没有签名的钥匙，第一次发布前生成。
+- 发布脚本每个产品仓库一份，内容大半一样。改一处要改九处。
+- vibepaper 的 `boot.img` 里没有构建记录，发布脚本查不到它用哪一版编的。
 - 不长期维护旧版本。

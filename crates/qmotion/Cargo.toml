@@ -3,6 +3,7 @@ name = "qmotion"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "擎 · 运动进程：按固定的频率准时跑运动控制，和运行时分开（ADR 0050）"
 
 [[bin]]

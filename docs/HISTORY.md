@@ -2623,3 +2623,11 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
 dragon 定：所有产品的发布脚本都要核对版本。orakimini、wardmend-box、vibepaper 的发布脚本加了核对。原来没有发布脚本的五个产品也加了。
 Long Mini 带浏览器，所以 `product/qingos.toml` 多一行 `gloria`：不钉它，同一版 QingOS 会编出不一样的浏览器。
 wardmend-box 推到了私有仓库 longzhi/wardmend-box，默认分支改成 main。
+
+## 2026-12-25 准备开源（ADR 0090）
+
+dragon 定把 QingOS 开源。许可证选 Apache-2.0：有专利条款，做产品的人能用，和 MIT 的 SDK 不冲突。不用 GPL-3.0，因为它和签名的升级包冲突。
+加了 `LICENSE`、`NOTICE`、`CONTRIBUTING.md`（中英）、`SECURITY.md`。两份 README 重写：设备写到七种，每种写清楚在真机上还是在 QEMU 里。
+查了全部 1422 个提交，没有 key、私钥和私密链接。板子 unoq 的设备树补了 SPDX 那一行。
+官网（qingos-site）加了 GitHub 的入口和「开源」一段。
+还要 dragon 做：把仓库设成公开；确认 `crates/qscreen/tests/designed-app/assets/` 里的照片能公开。

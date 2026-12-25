@@ -3,6 +3,7 @@ name = "qnet"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "擎 · 底座里的网络：网卡配置、DHCP、DNS，纯 Rust，不带任何 C 库"
 
 [dependencies]

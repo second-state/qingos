@@ -3,6 +3,7 @@ name = "qinit"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "qing · PID 1：挂文件系统、起运行时、崩了拉起来、关机"
 
 [[bin]]

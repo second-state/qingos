@@ -3,6 +3,7 @@ name = "go2"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 description = "仿真里四足的参考 app（ADR 0051）：站起来、趴下。验 app 经身体接口发命令"
 
 # 不在 qingos 的工作区里：和产品仓库的 app 一样，自己编（ADR 0047）。

@@ -3,6 +3,7 @@ name = "qbrowser"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 description = "QingOS · 浏览器进程（ADR 0079）：链接 Gloria，把网页画成一帧一帧的图。不碰屏，不碰网络"
 
 # 自己一个工作区，不在上面那个里：见根目录 Cargo.toml 的 exclude。

@@ -35,8 +35,8 @@ issue 和 pull request 用中文或英文写都行。
    ./demo-day.sh
    ```
 
-   GitHub 对每个 pull request 还跑两个工作流：`boot` 和 `unoq`。它们出镜像，在 QEMU 里开机。
-   它们不跑 `clippy`、三个 lint 脚本和 `demo-day.sh`。这几项要在你电脑上跑。
+   GitHub 对每个 pull request 还跑 `boot` 工作流。它出镜像，在 QEMU 里开机。
+   它不跑 `clippy`、三个 lint 脚本和 `demo-day.sh`。这几项要在你电脑上跑。
 4. 动了镜像、内核、init 进程、网络或升级，再跑那一部分的验收。清单在 [image/README.md](image/README.md)。
 5. 开 pull request。写为什么要改、验了什么。没上真机的照实写。
 

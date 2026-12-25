@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 载板 CAMERA0 座上的 IMX219（树莓派 v2 那种 22 针、两路数据的模块）。2026-11-08 写，模块没到，只编过。
 // 照 Arduino 出厂内核的 overlay 改：qrb2210-arduino-imola-carrier-media-common.dtsi
 // 和 ...-camera-imx219-csi0-2lanes.dtso（armbian 的 qrb2210-7.3 补丁 0006 里有全文）。

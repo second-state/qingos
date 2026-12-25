@@ -3,6 +3,7 @@ name = "qcore"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "qing · 系统本体：事件总线、大脑、守门人、存储、记忆、表情"
 
 [dependencies]

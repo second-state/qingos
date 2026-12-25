@@ -3,6 +3,7 @@ name = "qcaps"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "qing · 七个样板 app 共用的一个 wasm 模块：灯、计时、航班、外卖、里程（假的），天气、发消息（真的）。装成哪个看清单里的名字"
 
 [lib]

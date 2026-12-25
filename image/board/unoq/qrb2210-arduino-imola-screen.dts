@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR MIT)
 // 板子自己的屏：UNO Q + Media Carrier + 微雪 8-DSI-TOUCH-A（800×1280，JD9365，触摸 GT9271）。
 // 照 Arduino 出厂内核的 overlay（qrb2210-arduino-imola-carrier-media-panel-8in_touch_a-dsi.dtso）改成一份完整设备树，
 // 驱动都是主线 7.2 的。2026-10-12 写，只编过，没上板验过；到货对出厂系统（first-boot.sh 第二步记的）再改。

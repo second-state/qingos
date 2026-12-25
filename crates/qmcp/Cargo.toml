@@ -3,6 +3,7 @@ name = "qmcp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "qing · 核心和能力进程之间的线：MCP 协议，stdio 传输，独立用户，cgroup"
 
 [dependencies]

@@ -3,17 +3,18 @@ name = "qbrowser"
 version = "0.1.0"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
 description = "QingOS · 浏览器进程（ADR 0079）：链接 Gloria，把网页画成一帧一帧的图。不碰屏，不碰网络"
 
 # 自己一个工作区，不在上面那个里：见根目录 Cargo.toml 的 exclude。
 [workspace]
 
 [dependencies]
-# Gloria（longzhi/gloria）：跟主干，不钉提交（dragon 12-11 定）。Cargo.lock 记着上次用的提交：`cargo update -p gloria -p gloria-ref` 跟到最新。
+# Gloria（second-state/gloria）：跟主干，不钉提交（dragon 12-11 定）。Cargo.lock 记着上次用的提交：`cargo update -p gloria -p gloria-ref` 跟到最新。
 # 出镜像时用的是主干当时最新的（image/gloria-fetch.sh），不看 Cargo.lock。gloria-ref 的画法和排字用的是 tiny-skia、cosmic-text，和 qui 同一版。
-gloria = { git = "https://github.com/longzhi/gloria", branch = "main" }
+gloria = { git = "https://github.com/second-state/gloria", branch = "main" }
 # 不要 fontconfig（设备上没有），不要全部语言的数据（只带中文、英文，小 5 MB 左右）。
-gloria-ref = { git = "https://github.com/longzhi/gloria", branch = "main", default-features = false }
+gloria-ref = { git = "https://github.com/second-state/gloria", branch = "main", default-features = false }
 serde_json = "1"
 
 # 和系统别的程序一样：按体积优化。

@@ -161,7 +161,7 @@ if [ "$BROWSER" = True ]; then
   BX=()
   G=$PWD/image/out/src/gloria/crates
   if [ -d "$G/gloria" ]; then
-    BX=(--config "patch.\"https://github.com/longzhi/gloria\".gloria.path=\"$G/gloria\"" --config "patch.\"https://github.com/longzhi/gloria\".gloria-ref.path=\"$G/gloria-ref\"")
+    BX=(--config "patch.\"https://github.com/second-state/gloria\".gloria.path=\"$G/gloria\"" --config "patch.\"https://github.com/second-state/gloria\".gloria-ref.path=\"$G/gloria-ref\"")
     cp crates/qbrowser/Cargo.lock "$OUT/.qbrowser.lock.keep"
   fi
   cargo build --release --quiet --target "$TARGET" --target-dir "$TDIR" --manifest-path crates/qbrowser/Cargo.toml ${BX[@]+"${BX[@]}"} || { [ ${#BX[@]} -eq 0 ] || cp "$OUT/.qbrowser.lock.keep" crates/qbrowser/Cargo.lock; exit 1; }

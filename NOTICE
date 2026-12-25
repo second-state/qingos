@@ -1,0 +1,22 @@
+QingOS
+Copyright 2026 Second State
+
+Licensed under the Apache License, Version 2.0. See the LICENSE file.
+
+This repository also holds files that come from other projects.
+Those files keep the license of their project:
+
+- Linux kernel patches, device trees and kernel configuration, in
+  image/board/*/patches, image/board/*/linux-patches and next to them:
+  GPL-2.0-only, the license of the Linux kernel. The device tree files
+  that we wrote state their license in the first line; most of them are
+  dual-licensed (GPL-2.0 or MIT).
+- U-Boot patches, in image/board/*/uboot-patches: GPL-2.0-or-later,
+  the license of U-Boot.
+- Glyph data made from Fusion Pixel Font (scripts/fonts/fusion-pixel-font):
+  SIL Open Font License 1.1. The license texts are in that directory.
+
+A QingOS image also holds programs that this repository downloads at build
+time and does not hold itself, for example the Linux kernel (GPL-2.0-only),
+Toybox (0BSD) and mksh (MirOS). image/README.md and docs/adr/0072 say which
+ones, and what a shipped device must carry for them.

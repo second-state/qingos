@@ -101,7 +101,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
-**开源**（ADR 0090，12-25）：许可证是 Apache-2.0，内核的补丁跟内核走 GPL-2.0，清单在 `NOTICE`。仓库要挪到 second-state/qingos（dragon 12-25 定），文档里的地址已经写新的。挪仓库和设成公开都等 dragon 做。
+**开源**（ADR 0090，12-25）：许可证是 Apache-2.0，内核的补丁跟内核走 GPL-2.0，清单在 `NOTICE`。仓库 12-25 迁到了 second-state/qingos，还是私有的。设成公开等 dragon 做，公开时带着历史。
 对外的入口是 `README.md`（英文）和 `README.zh-CN.md`，两份一起改。`CONTRIBUTING.md` 也是中英两份。官网在 second-state/qingos-site。
 
 **没有密码的 Wi‑Fi**：12-16 起能连（ADR 0086）。人在屏上点了才连，不存，重启后不自动连。QEMU 里 `image/open-wifi-test.sh` 验过，没上板。

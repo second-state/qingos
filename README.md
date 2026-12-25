@@ -35,7 +35,7 @@ The list of versions is in [docs/RELEASES.md](docs/RELEASES.md). It also says wh
 | Desk screen | Arduino UNO Q, Media Carrier, 8-inch portrait touch screen (arm64) | Runs on the hardware each day. It gets updates over Wi-Fi. |
 | E-reader | Kindle Paperwhite, first generation (i.MX50, 32-bit ARM, 256 MB) | Starts on the hardware. The e-paper screen, the touch screen and updates work. |
 | Personal agent | Long Mini (SpacemiT K1, riscv64), 3.5-inch screen | The system and the agent run on the hardware. The drivers for the screen and the keys are not complete. |
-| Game handheld | Anbernic RG 34XXSP (Allwinner H700, arm64) | Runs in QEMU. The image for the board builds. We did not test it on the board. |
+| Game handheld | Anbernic RG 34XXSP (Allwinner H700, arm64) | Runs on the real device, as the product [VibePlay](https://vibeplay.korekore.ai). It gets updates over Wi-Fi. |
 | Small robot | VibeDuck, based on the XGO-Duck kit (Arduino UNO Q) | Runs in QEMU and in a MuJoCo simulation. |
 | Desk companion robot | Radxa Cubie A7Z (Allwinner A733, arm64) | The SD card image builds. We did not test it on the board. |
 | Legged robot | No board yet | Runs in QEMU with a MuJoCo simulation of a four-legged robot. |

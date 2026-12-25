@@ -777,7 +777,7 @@ async fn main() -> Result<()> {
         // 真模型但没 key：屏上状态行提醒。假模型不算。
         f.no_model(cfg.model.backend != "mock" && cfg.model.api_key().is_err());
         // 集市（ADR 0037）：镜像写了地址才有。屏上发请求，market 模块去做。
-        let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle(), &cfg.device.name));
+        let market = (!cfg.market.url.trim().is_empty()).then(|| market::start(qconsole::market::Market::new(&cfg.market.url, apps.clone(), registry.clone()), f.market_handle(), &cfg.device.name, cfg.bluetooth.clone()));
         f.ready(qscreen::Ready {
             info,
             // 会话页照会话记录画（ADR 0077 第 3 条）：屏另开一份只读的。
@@ -856,6 +856,8 @@ async fn main() -> Result<()> {
                     rt.spawn(async move { place_request(req, &h, &url, &store, &user).await });
                 })
             },
+            // 蓝牙（ADR 0081）：有集市、配置写了 [bluetooth] 才有设置里的开关和「网站」那一栏。
+            bluetooth: market.is_some() && cfg.bluetooth.is_some(),
             market,
             // 系统更新（ADR 0053 第 5 条）：镜像有 [update] 才有那行。一次只做一件。设备也自己查（update_auto）。
             update: qconsole::release::Ident::from_cfg(&cfg.update).map(|_| {

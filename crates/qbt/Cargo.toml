@@ -1,0 +1,17 @@
+[package]
+name = "qbt"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "QingOS · 蓝牙：运行时这头的 mgmt，蓝牙进程（GATT 服务、从网站装的消息），不用 BlueZ（ADR 0081）"
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "qbt"
+path = "src/main.rs"
+
+[dependencies]
+serde_json.workspace = true
+libc = "0.2"

@@ -189,6 +189,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bt-fake"
+version = "0.2.1"
+dependencies = [
+ "libc",
+ "qbt",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1866,6 +1874,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "qbt"
+version = "0.2.1"
+dependencies = [
+ "libc",
+ "serde_json",
+]
+
+[[package]]
 name = "qcaps"
 version = "0.2.1"
 dependencies = [
@@ -1928,6 +1944,7 @@ dependencies = [
  "libc",
  "mimalloc",
  "qbridge",
+ "qbt",
  "qconsole",
  "qcore",
  "qmcp",

@@ -21,7 +21,7 @@
 3. **写 app 的库不改，还是 MIT**（qingos-sdk、vibeplay-sdk）。app 的作者自己定 app 的许可证。
 4. **不要贡献者另签协议。** 提交的内容按 Apache-2.0 第 5 条用同一份许可证。写在 `CONTRIBUTING.md` 里。
 5. **许可证不给商标。** QingOS 这个名字和标记不随许可证给出去。写在 README 里。
-6. **版权人写 longzhi**，和两个 SDK 的 `LICENSE` 一样。
+6. **版权人写 Second State**（dragon 12-25 定）。两个 SDK 的 `LICENSE` 写的是 longzhi，没有改。
 
 ## 为什么不用另外两种
 
@@ -45,5 +45,7 @@ Apache-2.0 的代码能用 MIT 的库，所以系统和 SDK 两种许可证不�
 ## 公开以前要人做的
 
 - 把仓库设成公开。这一步只有 dragon 能做。
-- `crates/qscreen/tests/designed-app/assets/` 里有三张人的照片（`sample-*.jpg`）和设计图。公开以前，dragon 要确认这些图能公开。
+- `crates/qscreen/tests/designed-app/assets/` 里原来有三张人的照片（`sample-*.jpg`）。12-25 换成了画出来的房间一角，没有人。
+  旧的照片还在 git 的历史里。把这个仓库直接设成公开，历史也一起公开。要不带历史，就往新仓库推一个干净的提交。等 dragon 定。
+- 同一个目录里的两张底图（`backdrop*.jpg`）是家庭时光屏的设计图，没有换。
 - `crates/qbrowser` 链接的 Gloria 还是私有仓库。外面的人编不了浏览器进程，系统别的部分不受影响。README 里写了。

@@ -23,11 +23,11 @@ Website and documents: <https://qingos.korekore.ai>
     <td>The card stream. The agent asks before it books a flight.</td>
   </tr>
   <tr>
-    <td><img src="docs/images/designed-app.png" alt="A full-screen app with its own design"></td>
+    <td><img src="docs/images/designed-app.png" alt="A full-screen app with its own layout"></td>
     <td align="center"><img src="docs/images/epaper.png" alt="A page on an e-paper screen" width="62%"></td>
   </tr>
   <tr>
-    <td>An app can draw the full screen with its own design.</td>
+    <td>An app can draw the full screen with its own layout.</td>
     <td>The same system draws on an e-paper screen.</td>
   </tr>
 </table>

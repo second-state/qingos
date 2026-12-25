@@ -38,7 +38,7 @@ The tests of `crates/qscreen` draw these pictures. To draw all of them: `QING_SH
 
 - **Small and closed.** The kernel starts our init process. The init process starts the runtime. A shipped device has no shell, no desktop and no package manager.
 - **The model and the agent are part of the system.** The person gives the device one model key. Then the system agent can use each app on the device. An app does not bring its own model or agent.
-- **Apps are wasm modules.** Each app is a wasm module and a manifest, `app.toml`. An app cannot make system calls. It can use only the functions that the runtime gives it.
+- **Apps are Wasm modules.** Each app is a Wasm module and a manifest, `app.toml`. An app cannot make system calls. It can use only the functions that the runtime gives it.
 - **The agent works through apps.** An app offers its actions as MCP tools. The system agent does a task through these actions. The agent cannot do more than the apps let it.
 - **A guard checks each action.** Each action has a risk tier. Some actions need permission. Some actions cannot be undone, and a person must confirm them each time. The guard calls no model. It writes each action to the log.
 - **Voice.** Speech recognition and speech synthesis run in the cloud. The wake word is recognized on the device.
@@ -86,7 +86,7 @@ To talk to a real model, give your own model key: `QING_MODEL_KEY=... ./talk.sh 
 
 ## Write an app
 
-An app is a Rust crate that compiles to wasm, and a manifest.
+An app is a Rust crate that compiles to Wasm, and a manifest.
 The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/second-state/qingos-sdk). Their license is MIT.
 
 - [Your first app](https://qingos.korekore.ai/docs/first-app/)
@@ -100,7 +100,7 @@ The tools for full-screen games are in [vibeplay-sdk](https://github.com/second-
 | Folder | What it holds |
 |---|---|
 | `crates/qcore` | The core: message bus, agent, guard, storage, memory, model service |
-| `crates/qmcp` | The app runtime: wasm apps, process apps over MCP, the audio process |
+| `crates/qmcp` | The app runtime: Wasm apps, process apps over MCP, the audio process |
 | `crates/qdevice` | The `qing` program that runs on the device |
 | `crates/qinit` | The init process |
 | `crates/qnet` | The network: DHCP, DNS, SNTP, Wi-Fi |

@@ -2334,6 +2334,45 @@ Wi‑Fi 一个多小时断一次（`PREV_AUTH_NOT_VALID`），每次自己连回
   页关没关看屏上还有没有登录页的格子。发版时设 `GLORIA_REV=` 钉在验过的 Gloria 提交（`image/gloria-fetch.sh`）。
 - 验：wardmend-box 的配置出 riscv64 镜像，480×320，五种都过（正常、`gbk`、`heap`、`dom`、`img`）。arm64 六种也重跑过。Gloria 是 `f03db28`。
 
+## 2026-12-13 qbrowser 跟到 Gloria f76c959
+
+- Gloria 这几次提交：堆按源计量；元素多的页提速；URL 驻留和 shape 的泄漏修了，网址最长 2 MiB；解释器多出的时间从 4.5% 降到 1.0%；
+  worker 的定时器按片跑；绑定照 Web IDL 的顺序转换参数；两轮安全审查的 19 个缺陷修了（最重的是 frame 里的页能跳出限制，读父页的数据）。
+- 12-14 再跟两次：加了 `BroadcastChannel`（它排着的消息算在 `qbrowser` 设的消息上限里）；表单能带自定义元素（ElementInternals）。
+- 12-14 第三次：表单读属性不再遍历整个文档；页上的脚本冻住或改写引擎算出来的属性（如 `Object.freeze(el.childNodes)`），以前让引擎 panic，现在不会。
+  panic 只停 `qbrowser` 一个进程（`panic = "abort"`），运行时报浏览器进程退出、关掉登录页，系统不受影响。
+- 12-14 第四次：Gloria 给 `pushState` 存的东西单独一份预算（`Page::set_history_limit`，默认 32 MiB），`qbrowser` 设成 4 MiB。
+  同时修了几处能绕过预算、吃到几 GB 的路子（同一个 Blob 的多份副本、长网址、`FormData` 重复放文件）；在 `qbrowser` 里它们原来也只会碰到 cgroup 被停掉。
+- 验收的假网关先给一张过渡页，用 meta refresh 跳到登录页（真的网关常这样），六种都过。
+- 12-15 第五次：Gloria 把空白的处理改成照标准（只认 ASCII 空白；`http-equiv=" refresh"` 不再跳），还有编译器链式、`createAttribute`。只改 Cargo.lock，六种都过，meta refresh 照常跳。
+- 12-15 第六次：Gloria 又堵了几处绕过预算的路子；HTML 的数字照标准解析（`type=email` 去掉两头空格）；Attr 节点；编译器的栈帧变小。只改 Cargo.lock，六种都过。
+- 12-15 第七次：脚本设单选按钮的 `checked` 时，同组的其他按钮以前不取消，现在照标准取消（登录页常用单选选登录方式）；表单重置照标准恢复；属性的命名空间；数字属性照标准解析。只改 Cargo.lock，六种都过。
+- 12-15 第八次：脚本改 `value` 后光标移到末尾；控件换表单时单选按钮也只留一个；移除的元素不再报旧的位置；XML 片段照 XML 解析。只改 Cargo.lock，六种都过。
+- 第九次：`Referer` 照标准的策略发；校验脚本的 `integrity`；响应边收边给；日期和颜色控件能请宿主弹选择器（`qbrowser` 没接，日期照样能手动输入）；还有滤镜、双向文本、多列、字体加载、字节流、装饰器。
+  带 `crossorigin` 的跨源脚本，服务器没发 `Access-Control-Allow-Origin` 的，以前能加载，现在照标准不加载。六种验收没有专门测这一条。只改 Cargo.lock，六种都过。
+- 第十次：Gloria 有了 HTTP 缓存，宿主给了才用；`qbrowser` 不开，登录页要拿网关最新的回答，也省内存。还有文档里选文字和编辑、Web Animations API。只改 Cargo.lock，六种都过。
+- 第十一次：竖排、换行和空白照新的标准、`calc-size()`、OffscreenCanvas、定制内置元素。竖排的字由 `gloria-ref` 画，`qbrowser` 不用改。只改 Cargo.lock，六种都过。
+  Gloria 在开发机上量到排版变慢：从 71d955b 到它还没推送的 1bad255，慢 12% 到 23%，这一版占一部分。它在查原因。板子上没量。
+- 第十二次：CSS 文件里图片的相对地址照 CSS 文件的目录算（以前照文档的目录，背景图会取错地址）；修了 8 处画错的根因，QQ 邮箱、百度、Gitee、163 的登录页都碰到过；注音；表单控件的尺寸。只改 Cargo.lock，六种都过。
+  这就是上面说慢 12% 到 23% 的那一版。Gloria 已经修好，还没推送。给产品发版等修好的那一版。
+- 第十三次（12-16，72ea5fb）：排版比 71d955b 快了 15% 到 40%（开发机上量的）；内容安全策略、混合内容、禁用端口；`popstate` 照标准发。WebSocket 要宿主接网络，`qbrowser` 没接。
+  这次改了代码（ADR 0079 第 17 条）：手指的落下、挪、抬起原样交给网页，代替「点了哪里」「往下滚多少」。滑块、页里能滚的小框、横着滚都能用了。
+  坑：一个元素占的排版从约 4.7 KB 降到 1.8 KB，48 MB 的上限放得下更多元素，堆跟着涨。`dom` 那种页先撞上进程的 192 MB，引擎来不及停。上限改成 32 MB。
+  以后 Gloria 的排版省了内存，要重看这个数。
+  验收加了一种 `drag`：走 QEMU 的触摸设备拖滑块、滚页。
+  验：合上 main 以后，arm64 八种、riscv64（`longmini` 加一份只写了联网的产品配置，480×320）六种都过。没上板。
+- 第十四次（12-17，aac3f5c）：CSS 变量吃内存的缺陷修了，一张新页占的内存少了一半。网页能用 IndexedDB 了，`qbrowser` 给它设 8 MiB 的上限（引擎默认 256 MiB），只在内存里，页关了就没了。
+  `weblogin-test.sh` 里弹窗按钮的颜色和位置写死过，浅色的 480×320 对不上，改成在截图里找。
+  验：arm64 八种、riscv64 六种都过。没上板。
+- 第十五次（12-17，f76c959）：SVG 和 CSS 补全，SVG 里的链接能点，按钮里的字会换行。没改代码。
+  在 Mac 上用恶意的 SVG 量了内存：元素太多的由引擎停下，峰值 107 MB；40 张很大的 SVG 图到 330 MB，设备上由内核停。Gloria 以后有图片的内存上限，跟到那时要设小。
+  验：arm64 八种、riscv64 六种都过。没上板。
+- `cargo test` 过，clippy 没有新警告。
+- 验：arm64 六种（正常、480×320、`gbk`、`heap`、`dom`、`img`）都过。
+- 行为变了：页给 `location` 赋无效的网址，现在抛错；参数转换的顺序照标准；页上的时间精确到 0.1 ms。验收的登录页没碰到。
+- 页要开外面的链接（`tel:` 这一类）的请求，`qbrowser` 本来就丢掉，不交给系统。
+- worker 一件事的预算 `qbrowser` 原来就设 5 亿步，比 Gloria 给设备建议的 10 亿小，不改。
+
 ## 2026-12-13 后装的包不再用包里的本机码
 
 - 起因：一位家长问掌机安不安全，我们审了代码。卡上的包、控制台从网址装的、开发机推的包，里面的 `.cwasm` 直接加载。
@@ -2652,3 +2691,5 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 又查了一遍全部分支和 pull request 的历史（gitleaks 加自己的几条规则）：没有 key，没有私钥。
 测试里的 Wi‑Fi 名字原来是两个真的网络名，换成了编的（dragon 12-25 说的）。历史里的提交还带着旧名字。
 #282 的改动（字体的注释、`get-fonts.sh` 的 `curl -f`）和 main 冲突，搬到了这次的 PR 里。
+#306（qbrowser 跟到 Gloria f76c959，手指的事件原样交给网页）12-17 起一直开着，和 main 只在锁文件上冲突。合到了这次的 PR 里。
+合上以后跑了：`crates/qbrowser` 的测试 5 个过，qscreen、qmcp、qdevice、qcore 的测试过，log-lint、boundary-lint 干净。`image/weblogin-test.sh` 没重跑。

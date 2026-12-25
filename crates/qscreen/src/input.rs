@@ -16,6 +16,8 @@ pub enum Gesture {
     Up,
     /// 手指按着在竖着挪：离上一次报的位置挪了多少，往上为正。列表跟着手指走。
     Drag(i32),
+    /// 手指按着挪到了哪里。只在 [`MOVES`] 开着时报（手指按在网页上）。
+    Move(i32, i32),
     Tap(i32, i32),
     LongPress(i32, i32),
     /// 往上划（手指从下往上）为正。
@@ -36,6 +38,9 @@ pub enum Gesture {
     /// 说话键按下去了（true）、松开了（false）：按住说话（机型配置的 `[screen] talk`，ADR 0077 第 6 条）。这个键不给游戏。
     Talk(bool),
 }
+
+/// 手指挪到哪里要不要一点一点报。手指落在网页上时开（ADR 0079 第 17 条），别的页用不着，不报省得白忙。
+pub static MOVES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// 内核的 struct input_event 有多长：时间是两个 long，后面是 type(2)、code(2)、value(4)。64 位上 24 字节，32 位上 16 字节。
 const EV_LEN: usize = 2 * std::mem::size_of::<libc::c_long>() + 8;
@@ -544,6 +549,8 @@ fn reader(
     let mut down: Option<(i32, i32, Instant)> = None;
     // 拖：按下之后竖着挪过了一段就算拖，之后每挪一点报一点；抬起时不再当成划或点。
     let mut drag_from: Option<i32> = None;
+    // 上一次报的手指在哪里（`Move`）。
+    let mut moved = (0, 0);
     let drag_start = (h / 20).max(12);
     let scale = |v: i32, a: &AbsInfo, n: i32| {
         ((v - a.minimum) as i64 * n as i64 / (a.maximum - a.minimum).max(1) as i64) as i32
@@ -566,6 +573,12 @@ fn reader(
                     let (x, y) = rot.to_view(px, py);
                     // 一组坐标报完了：按着的话看看是不是在拖。
                     if let Some((x0, y0, _)) = down {
+                        if (x, y) != moved && MOVES.load(std::sync::atomic::Ordering::Relaxed) {
+                            moved = (x, y);
+                            if tx.send(Gesture::Move(x, y)).is_err() {
+                                return;
+                            }
+                        }
                         match drag_from {
                             Some(last) => {
                                 let d = last - y;
@@ -591,6 +604,7 @@ fn reader(
                     if value == 1 {
                         down = Some((x, y, Instant::now()));
                         drag_from = None;
+                        moved = (x, y);
                         if tx.send(Gesture::Down(x, y)).is_err() {
                             return;
                         }

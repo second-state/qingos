@@ -44,9 +44,9 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 - **游戏机**（产品 VibePlay）：在私有仓库 second-state/vibeplay（ADR 0047），放在平级的 `../vibeplay`。产品的现状写在它的 AGENTS.md。
   - 系统这头在这里：整屏 app 和十字键（ADR 0030 到 0033）、640×480 的真彩画面（0036）、等连和 mDNS（0035）、后台收连接叫人（0042）、
     集市的设备端（0037 到 0041）、附近的掌机互相装（0043），人自己做的也能传（0087，12-20，只在 QEMU 里验过）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
-  - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
+  - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。摇杆 11-20 做了（VibePlay 1.0.3）。
   - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
-  - 板子 `rg34xxsp` 编通了，没上板。
+  - 板子 `rg34xxsp` 11-20 上了真机，走 Wi‑Fi 升级。产品 12-21 发到 1.0.32。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
     项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。
     12-09 改成一页会话（ADR 0077）：项目列表和会话页两层，一个项目一个会话，按住 R2 说话。QEMU 里验过，没上板。
@@ -132,7 +132,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 自动升级和 app 自动更新能关。卡上配 Wi‑Fi 去掉了。QEMU 里 `image/console-switch-test.sh` 验两个开关。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
-`unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。
+`unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 11-28 以后出的镜像都是 7.3，VibePlay 1.0.21 在真机上跑过。
 
 坑：
 - `.cwasm` 跟 `qmcp::wasm::config()` 绑着。改了它，要重跑 `scripts/build-apps.sh`。
@@ -146,7 +146,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
 以后做：key 的保护、状态盘加密。存下的 Wi‑Fi 口令 12-13 加密了（ADR 0083）：密钥从芯片编号来，只挡住只拿到卡的人；读不到芯片编号的板子没有保护。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。
-还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭和游戏机的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
+还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
 
 ## 目录速览
 

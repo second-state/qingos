@@ -57,7 +57,7 @@ QingOS 还在开发，版本是 0.2。接口在版本之间会变。
 | 桌屏 | Arduino UNO Q、Media Carrier、8 寸竖屏触摸屏（arm64） | 每天在真机上跑，走 Wi-Fi 升级。 |
 | 电子书 | Kindle Paperwhite 第一代（i.MX50，32 位 ARM，256 MB） | 在真机上起来了。电子纸、触摸和在线升级能用。 |
 | 个人 agent | 码客龙 Long Mini（SpacemiT K1，riscv64），3.5 寸屏 | 系统和 agent 在真机上跑。屏和键的驱动还没补完。 |
-| 游戏掌机 | Anbernic RG 34XXSP（全志 H700，arm64） | 在 QEMU 里跑。板子的镜像编得出来，没上板。 |
+| 游戏掌机 | Anbernic RG 34XXSP（全志 H700，arm64） | 在真机上跑，产品是 [VibePlay](https://vibeplay.korekore.ai)。走 Wi-Fi 升级。 |
 | 小机器人 | 小黄鸭 VibeDuck，照 XGO-Duck 套件（Arduino UNO Q） | 在 QEMU 和 MuJoCo 仿真里跑。 |
 | 桌面陪伴机器人 | Radxa Cubie A7Z（全志 A733，arm64） | SD 卡镜像出得来，没上板。 |
 | 足式机器人 | 还没有板子 | 在 QEMU 里跑，接 MuJoCo 里的四足仿真。 |

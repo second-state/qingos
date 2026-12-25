@@ -233,7 +233,7 @@ dependencies = [
 [[package]]
 name = "gloria"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f03db2848db6abb96d476edd693d76e298437af7"
+source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
 dependencies = [
  "cssparser",
  "encoding_rs",
@@ -250,12 +250,12 @@ dependencies = [
 [[package]]
 name = "gloria-js"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f03db2848db6abb96d476edd693d76e298437af7"
+source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
 
 [[package]]
 name = "gloria-locale-data"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f03db2848db6abb96d476edd693d76e298437af7"
+source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
 dependencies = [
  "gloria-js",
 ]
@@ -263,7 +263,7 @@ dependencies = [
 [[package]]
 name = "gloria-ref"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f03db2848db6abb96d476edd693d76e298437af7"
+source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
 dependencies = [
  "cosmic-text",
  "gloria",
@@ -277,7 +277,7 @@ dependencies = [
 [[package]]
 name = "gloria-tzif"
 version = "0.0.1"
-source = "git+https://github.com/second-state/gloria?branch=main#f03db2848db6abb96d476edd693d76e298437af7"
+source = "git+https://github.com/second-state/gloria?branch=main#f76c959246f1be2f6d2d0b9c33c0cf269de72986"
 dependencies = [
  "gloria-js",
 ]

@@ -95,8 +95,8 @@ The tools for full-screen games are in [vibeplay-sdk](https://github.com/second-
 Each product has its own repository. It holds the product's machine file, product file and apps.
 A product repository calls the tools in this repository to build its image. Some product repositories are not public.
 
-The browser process links Gloria, our own browser engine. Gloria is not public yet.
-Thus `crates/qbrowser` is not in the Cargo workspace, and you can build and test the system without it.
+The browser process links [Gloria](https://github.com/second-state/gloria), our own browser engine. Gloria is also open source.
+`crates/qbrowser` has its own Cargo workspace. You can build and test the system without it.
 
 ## More to read
 

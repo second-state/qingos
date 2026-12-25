@@ -95,8 +95,8 @@ ARCH=arm64 image/smoke.sh          # 在 QEMU 里开机，验它起得来
 每个产品有自己的仓库，放产品的机型文件、产品文件和 app。
 产品仓库调这个仓库的工具出镜像。有的产品仓库没有公开。
 
-浏览器进程链接 Gloria。Gloria 是我们自己写的浏览器引擎，还没有公开。
-所以 `crates/qbrowser` 不在 Cargo 工作区里。没有它，系统照样能编、能测。
+浏览器进程链接 [Gloria](https://github.com/second-state/gloria)。Gloria 是我们自己写的浏览器引擎，也是开源的。
+`crates/qbrowser` 自己一个 Cargo 工作区。没有它，系统照样能编、能测。
 
 ## 再往下读
 

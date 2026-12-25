@@ -101,7 +101,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
-**开源**（ADR 0090，12-25）：许可证是 Apache-2.0，内核的补丁跟内核走 GPL-2.0，清单在 `NOTICE`。仓库 12-25 迁到了 second-state/qingos，还是私有的。设成公开等 dragon 做，公开时带着历史。
+**开源**（ADR 0090，12-25）：许可证是 Apache-2.0，内核的补丁跟内核走 GPL-2.0，清单在 `NOTICE`。仓库 12-25 迁到了 second-state/qingos，同一天公开，带着历史。
 对外的入口是 `README.md`（英文）和 `README.zh-CN.md`，两份一起改。`CONTRIBUTING.md` 也是中英两份。官网在 second-state/qingos-site。
 
 **没有密码的 Wi‑Fi**：12-16 起能连（ADR 0086）。人在屏上点了才连，不存，重启后不自动连。QEMU 里 `image/open-wifi-test.sh` 验过，没上板。
@@ -110,8 +110,8 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 点「去登录」开登录页，屏上的键盘填表，外网通了页自己关。登录没成，「再试一次」会重连。人刚点了加入的，登录页自己打开（第 17 条）。配置写 `[browser]` 才有，现在 `desk`、`longmini` 写了。QEMU 里 `image/weblogin-test.sh` 验过，没上板。
 - 浏览器进程 `qbrowser` 在 `crates/qbrowser`，自己一个 Cargo 工作区，不在 `cargo test --workspace` 里：进它的目录另跑 `cargo test`、`cargo clippy`。
   它没有网络，网页由运行时替它取（`qnet::web`、`qmcp::browser`、`qdevice` 的 `web.rs`）。arm64 上 7 MB。
-- 它链接 Gloria（自己写的浏览器，私有仓库 second-state/gloria，平级的 `../gloria`），跟主干，不钉提交（dragon 12-11 定）。
-  出镜像时 `image/gloria-fetch.sh` 在本机取主干最新的，打出提交号；容器里不连私有仓库。发版时设 `GLORIA_REV=` 钉在验过的提交。开发机上 `cargo update -p gloria -p gloria-ref` 跟到最新。
+- 它链接 Gloria（自己写的浏览器，公开仓库 second-state/gloria，12-25 公开，平级的 `../gloria`），跟主干，不钉提交（dragon 12-11 定）。
+  出镜像时 `image/gloria-fetch.sh` 在本机取主干最新的，打出提交号；容器里不取它。发版时设 `GLORIA_REV=` 钉在验过的提交。开发机上 `cargo update -p gloria -p gloria-ref` 跟到最新。
   坑：Gloria 的宿主接口一变，这边出镜像时会编不过，改 `crates/qbrowser/src/lib.rs`。发版前跑 `image/weblogin-test.sh`。
 - 网页能用多少内存有两层上限（ADR 0079 第 16 条，12-12）：进程的 cgroup（192 MB），和 `qbrowser` 设小的 Gloria 的各项上限。
   Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom`、`img` 验要内存的页会被停下（前两种引擎停，`img` 内核停）。

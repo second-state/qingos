@@ -48,4 +48,4 @@ Apache-2.0 的代码能用 MIT 的库，所以系统和 SDK 两种许可证不�
 - `crates/qscreen/tests/designed-app/assets/` 里有三张人的照片（`sample-*.jpg`）。dragon 12-25 看过：不是私人照片，能公开，不换。
 - 公开时带着历史：仓库已经迁到 second-state/qingos，直接把它设成公开（dragon 12-25 定，不另建新仓库）。
   全部提交查过：没有 key、私钥、私密链接、真的 Wi‑Fi 口令和电话号码。历史里的交接记录和私有仓库的名字会一起公开。
-- `crates/qbrowser` 链接的 Gloria 还是私有仓库。外面的人编不了浏览器进程，系统别的部分不受影响。README 里写了。
+- `crates/qbrowser` 链接的 Gloria 同一天迁到 second-state/gloria，也公开了。它的许可证是 MIT 和 Apache-2.0 两选一。

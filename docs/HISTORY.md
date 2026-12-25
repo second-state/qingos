@@ -2633,4 +2633,4 @@ dragon 定把 QingOS 开源。许可证选 Apache-2.0：有专利条款，做产
 dragon 同一天定把仓库挪到 second-state/qingos。README、`Cargo.toml`、官网里的地址都写新的。代码注释里的 `longzhi/qingos#3` 这类不改：挪了以后旧地址会跳过去。
 dragon 定版权人写 Second State。测试素材里三张人的照片 dragon 看过，能公开，不换。
 dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另建新仓库。还要 dragon 做：把仓库设成公开。
-同一天 dragon 把仓库设成了公开，官网和 qingos-sdk 的改动也合了。Gloria 迁到了 second-state/gloria，还是私有的。
+同一天 dragon 把仓库设成了公开，官网和 qingos-sdk 的改动也合了。Gloria 迁到了 second-state/gloria，也公开了。

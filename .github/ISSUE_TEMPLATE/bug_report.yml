@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in QingOS does not work as the documents say.
+labels: [needs-triage]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for the report. You can write in English or Chinese.
+        For a security problem, do not open an issue. See SECURITY.md.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what you saw.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest set of commands that shows the problem.
+      render: sh
+    validations:
+      required: true
+  - type: input
+    id: commit
+    attributes:
+      label: Commit or tag
+      placeholder: git rev-parse --short HEAD
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where it runs
+      options:
+        - Development machine (cargo test, demo-day.sh)
+        - QEMU (image/smoke.sh and the other scripts in image/)
+        - A real board
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Architecture, machine and board
+      placeholder: "arm64, machine desk, board unoq"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Remove keys, private links and Wi-Fi passwords before you paste a log.
+      render: text

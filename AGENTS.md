@@ -27,7 +27,7 @@ QingOS 是基于 Linux 内核的 agentic 操作系统：内核之上是自己的
 cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-lint.py && python3 scripts/log-lint.py && python3 scripts/language-lint.py
 ./demo-day.sh                 # 七场景彩排，假模型假外网，约两分钟；Mac 上也能跑
 ```
-**CI 从 2026-10-05 起停着**（Actions 额度用完，dragon 不调预算），推上去的红叉不用看。动镜像时的验收脚本在 image/README.md。
+**CI 12-25 又跑了**：仓库公开以后 Actions 不算额度（10-05 到 12-25 停着）。`boot` 和 `unoq` 两个工作流出镜像、在 QEMU 里开机，红了要看。动镜像时的验收脚本在 image/README.md。
 
 ## 现在到哪了（2026-12-13）
 

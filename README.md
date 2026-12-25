@@ -2,6 +2,7 @@
 
 English · [中文](README.zh-CN.md)
 
+[![boot](https://github.com/second-state/qingos/actions/workflows/boot.yml/badge.svg?branch=main)](https://github.com/second-state/qingos/actions/workflows/boot.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 QingOS is an agentic operating system for small devices. It runs on the Linux kernel.
@@ -11,6 +12,27 @@ A person and an agent use the same device. The model runs in the cloud.
 Permissions, confirmations and logs stay on the device.
 
 Website and documents: <https://qingos.korekore.ai>
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/home.png" alt="The home page"></td>
+    <td width="50%"><img src="docs/images/stream.png" alt="The card stream"></td>
+  </tr>
+  <tr>
+    <td>The home page. Each app puts a card on it.</td>
+    <td>The card stream. The agent asks before it books a flight.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/designed-app.png" alt="A full-screen app with its own design"></td>
+    <td align="center"><img src="docs/images/epaper.png" alt="A page on an e-paper screen" width="62%"></td>
+  </tr>
+  <tr>
+    <td>An app can draw the full screen with its own design.</td>
+    <td>The same system draws on an e-paper screen.</td>
+  </tr>
+</table>
+
+The tests of `crates/qscreen` draw these pictures. To draw all of them: `QING_SHOTS=/tmp/shots cargo test -p qscreen`.
 
 ## Features
 
@@ -111,6 +133,7 @@ These documents are in Chinese. The documents on the website are in English and 
 
 Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 To report a security problem, see [SECURITY.md](SECURITY.md).
+All who take part follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

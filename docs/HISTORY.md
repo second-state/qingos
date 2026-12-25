@@ -2634,3 +2634,7 @@ dragon 同一天定把仓库挪到 second-state/qingos。README、`Cargo.toml`�
 dragon 定版权人写 Second State。测试素材里三张人的照片 dragon 看过，能公开，不换。
 dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另建新仓库。还要 dragon 做：把仓库设成公开。
 同一天 dragon 把仓库设成了公开，官网和 qingos-sdk 的改动也合了。Gloria 迁到了 second-state/gloria，也公开了。
+
+公开以后照外面的人的眼光看了一遍仓库（12-25）。加了：issue 和 pull request 的模板、行为准则（Contributor Covenant 2.1）、README 里的四张屏的图和 `boot` 的徽章。
+仓库公开以后 Actions 又跑了。`unoq` 工作流红着：运行机上没有 fonttools，字体裁不出来。给它装上了。
+又查了一遍全部分支和 pull request 的历史（gitleaks 加自己的几条规则）：没有 key，没有私钥。

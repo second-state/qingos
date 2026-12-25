@@ -2,6 +2,7 @@
 name = "bt-fake"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 publish.workspace = true
 description = "QEMU 里验蓝牙用：经 /dev/vhci 假一个低功耗蓝牙的控制器，再当一个网页连上来、照 docs/BLUETOOTH.md 传 app（image/bt-test.sh）"
 

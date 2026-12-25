@@ -20,7 +20,7 @@ BOARD=rg34xxsp MACHINE=../vibeplay/machine PRODUCT=../vibeplay/product ARCH=arm6
 |---|---|
 | `Image` | 内核：kernel.org 的主线（版本在 image/kernel-version.sh）加 ROCKNIX 的 7 个 H700 补丁和 linux-patches/ 里自己的。两版面板和 Wi‑Fi 的固件编在里面 |
 | `qing-rg34xx-sp.dtb`、`qing-rg34xx-sp-v2.dtb` | 两版屏的设备树（内存 LPDDR4）。`*-lpddr3.dtb` 是 LPDDR3 的，vdd-dram 1.2 V |
-| `u-boot-lpddr4.bin`、`u-boot-lpddr3.bin` | SPL + BL31（TF-A 2.12.0）+ U-Boot 2026.01，两种内存各一份 |
+| `firmware.bin` | 开机固件：SPL + BL31（TF-A 2.12.0，带休眠）+ U-Boot 2026.01。SPL 先照 LPDDR4 试，不成再照 LPDDR3 试（`uboot-patches/`），一份两种内存都认。卡上各写两份，在线升级也带（`crates/qconsole/src/bootfw.rs`） |
 | `initramfs.cpio.gz`、`qing-data.squashfs` | QingOS 自己（image/build.sh 出的，和 UNO Q 那份一样） |
 | `qing-rg34xxsp.img` | 拼好的 SD 卡镜像（`mk-sd.sh`），默认屏 v2、LPDDR3。`PANEL=`、`DDR=` 换 |
 
@@ -61,6 +61,10 @@ sudo dd if=image/out/rg34xxsp/qing-rg34xxsp.img of=/dev/rdiskN bs=4m
 - **U-Boot**：LPDDR4 用主线的 `anbernic_rg35xx_h700_defconfig`，LPDDR3 用 ROCKNIX 的配置加它的 TPR6 补丁。都把 `BOOTDELAY` 设成 0。
 - **两个槽**（ADR 0053 第 7 条）：启动分区上 `boot.cmd` 编成的 `boot.scr` 选槽，次数存在 `uboot.env`。槽是 `a/`、`b/`，数据盘跟着槽走。
   qinit 跑满 20 秒记成功（`qbootenv`），在线升级写另一个槽。一个槽连着三次没起来，就起另一个。
+- **关着机插充电线不开机**：AXP717 见到 VBUS 就上电，是出厂烧定的，没有寄存器能关。qinit 一起来读芯片的开机来源
+  （寄存器 0x20：第 0 位是电源键，第 2 位是插上 VBUS），只有第 2 位就关机，芯片关着机接着充。
+  关机前把 `boot.scr` 减掉的那一次还给这个槽（`Env::give_back`）：不还的话，插三次线就退回旧槽。读不到寄存器照常开机。
+  真机上四种开机读到的值（12-21）：按键 `01`，关着机插线 `04`，插着线按键 `01`，插着线重启 `01`。
 
 ## 还没做的
 

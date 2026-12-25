@@ -43,10 +43,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   机型在 vibeduck 的 `machine/`。这里留着帧的格式（`crates/qbridge`）和手机端的接口（docs/PHONE.md）。
 - **游戏机**（产品 VibePlay）：在私有仓库 second-state/vibeplay（ADR 0047），放在平级的 `../vibeplay`。产品的现状写在它的 AGENTS.md。
   - 系统这头在这里：整屏 app 和十字键（ADR 0030 到 0033）、640×480 的真彩画面（0036）、等连和 mDNS（0035）、后台收连接叫人（0042）、
-    集市的设备端（0037 到 0041）、附近的掌机互相装（0043）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
-  - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。还没做：摇杆。
+    集市的设备端（0037 到 0041）、附近的掌机互相装（0043），人自己做的也能传（0087，12-20，只在 QEMU 里验过）。用参考机型 `handheld` 验：`image/game-test.sh` 这几个，清单在 image/README.md。
+  - 没电前自动存 11-12 做了（低到 3%、合盖 3 分钟），QEMU 里用控制台报电量验，真电池等硬件。摇杆 11-20 做了（VibePlay 1.0.3）。
   - 系统界面有英文和中文，`handheld` 默认英文。桌屏的页（Long Mini 走得到的）12-10 补了英文；每台有屏的都能在设置 → 系统里换语言。
-  - 板子 `rg34xxsp` 编通了，没上板。
+  - 板子 `rg34xxsp` 11-20 上了真机，走 Wi‑Fi 升级。产品 12-21 发到 1.0.32。
   - 说话做游戏（ADR 0063）：插上的麦克风、说话键 R2、内核的 USB 主机和 Landlock 做了（12-04，没上板）。云上编译（`qing.build`，只在开发者模式下）和掌机登录做了，QEMU 里对假服务验过（`image/build-test.sh`）。
     项目页和玩着改做了（产品配置写 `[projects]`，模板在产品 agent 包的 `new-project/`），QEMU 里验过（`image/project-test.sh`）。项目页只画在掌机那种家上。
     12-09 改成一页会话（ADR 0077）：项目列表和会话页两层，一个项目一个会话，按住 R2 说话。QEMU 里验过，没上板。
@@ -66,10 +66,10 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   dragon 手上的设备其实是码客龙 Long Mini（K1 加 3.5 寸触摸屏、三个键、双麦），机型是这里的 `longmini`，两个产品共用：
   orakimini（`~/workspace/orakimini`，把 Oraki 搬到 QingOS 上的概念验证，五个 app）、vibestudy（`~/workspace/vibestudy`，孩子的 AI 学习设备，原型；产品和实现都由 claude.ai 的会话「儿童AI对话学习硬件」在做）。
   wardmend-box（`~/workspace/wardmend-box`）也用它：探本网段（ADR 0064）；看附近的 Wi‑Fi、测网速（ADR 0078，12-10 QEMU 里验过，没上板）。
-  orakimini 的远端是私有仓库 longzhi/orakimini，vibestudy 还没有远端；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
+  远端是私有仓库 longzhi/orakimini、longzhi/vibestudy、longzhi/wardmend-box；现状在它们的 AGENTS.md。屏 480×320 和机身的键（算实体键）在 QEMU 里验过。下一步要在出厂系统里取设备树，定屏、键、声卡、Wi‑Fi 怎么补。libc 要打补丁（image/rv64-libc），app 的本机码要按有 V 扩展编。现状在 image/board/musepipro/README.md。
 - **32 位 ARM**（架构 `armv7`，11-28 加的）：起因是 dragon 要在一台老 Kindle 上跑 QingOS。没有板子，只在 QEMU 的 virt 里跑：`ARCH=armv7 image/docker/build.sh`，`ARCH=armv7 image/smoke.sh` 过。
   app 解释着跑（wasmtime 的 Pulley），比本机码慢 15 到 38 倍。整个系统用 48 MB 左右。
-  设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在私有仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
+  设备是 Kindle Paperwhite 第一代（EY21，i.MX50，256 MB，固件 5.3.3）。产品叫 VibePaper，在公开仓库 longzhi/vibepaper，放在平级的 `../vibepaper`。
   11-28 在真机上起来了：板子 `kindlepw1`（image/board/kindlepw1，README 里有做法和坑），主线内核 7.3 加电子纸驱动 mxc-epdc（主线没有，补丁取自 akemnade 的树），从出厂系统里经 kexec 起来，不写出厂的分区。
   电子纸、触摸、Wi‑Fi 芯片、eMMC、调试线都认到，QingOS 画出了页，微信读书 app 走到了扫码登录。小屏认电子纸：`[screen] panel = "epaper"`。
   在线升级也能用（两个槽在用户盘上，选槽的是出厂系统里的脚本，ota.rs 里叫 `Kexec`），真机上升级和退回都验过。
@@ -101,14 +101,17 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
   同一天做了又删了两样（dragon 定）：断网时在本机认话（代码在提交 66ff5e8）、经历（代码在提交 274ee76）。
   评测（12-08）：`eval/run.py`，34 条用例，每条跑 4 次，全对才算过。改回合的代码、改 `agent/prompts/`、换模型以前和以后各跑一次。做法在 eval/README.md。
 
+**开源**（ADR 0090，12-25）：许可证是 Apache-2.0，内核的补丁跟内核走 GPL-2.0，清单在 `NOTICE`。仓库 12-25 迁到了 second-state/qingos，同一天公开，带着历史。
+对外的入口是 `README.md`（英文）和 `README.zh-CN.md`，两份一起改。`CONTRIBUTING.md` 也是中英两份。官网在 second-state/qingos-site。
+
 **没有密码的 Wi‑Fi**：12-16 起能连（ADR 0086）。人在屏上点了才连，不存，重启后不自动连。QEMU 里 `image/open-wifi-test.sh` 验过，没上板。
 
 **登录页 Wi‑Fi**：联上网后检测（`qnet::portal`，12-10），是的话弹窗问去不去登录（第 20 条）。12-11 能在设备上登录了（ADR 0079 第 12 到 15 条）：
 点「去登录」开登录页，屏上的键盘填表，外网通了页自己关。登录没成，「再试一次」会重连。人刚点了加入的，登录页自己打开（第 17 条）。配置写 `[browser]` 才有，现在 `desk`、`longmini` 写了。QEMU 里 `image/weblogin-test.sh` 验过，没上板。
 - 浏览器进程 `qbrowser` 在 `crates/qbrowser`，自己一个 Cargo 工作区，不在 `cargo test --workspace` 里：进它的目录另跑 `cargo test`、`cargo clippy`。
   它没有网络，网页由运行时替它取（`qnet::web`、`qmcp::browser`、`qdevice` 的 `web.rs`）。arm64 上 7 MB。
-- 它链接 Gloria（自己写的浏览器，私有仓库 longzhi/gloria，平级的 `../gloria`），跟主干，不钉提交（dragon 12-11 定）。
-  出镜像时 `image/gloria-fetch.sh` 在本机取主干最新的，打出提交号；容器里不连私有仓库。发版时设 `GLORIA_REV=` 钉在验过的提交。开发机上 `cargo update -p gloria -p gloria-ref` 跟到最新。
+- 它链接 Gloria（自己写的浏览器，公开仓库 second-state/gloria，12-25 公开，平级的 `../gloria`），跟主干，不钉提交（dragon 12-11 定）。
+  出镜像时 `image/gloria-fetch.sh` 在本机取主干最新的，打出提交号；容器里不取它。发版时设 `GLORIA_REV=` 钉在验过的提交。开发机上 `cargo update -p gloria -p gloria-ref` 跟到最新。
   坑：Gloria 的宿主接口一变，这边出镜像时会编不过，改 `crates/qbrowser/src/lib.rs`。发版前跑 `image/weblogin-test.sh`。
 - 网页能用多少内存有两层上限（ADR 0079 第 16 条，12-12）：进程的 cgroup（192 MB），和 `qbrowser` 设小的 Gloria 的各项上限。
   Gloria 加了新的上限时，在 `crates/qbrowser/src/lib.rs` 开头设小。`image/weblogin-test.sh heap`、`dom`、`img` 验要内存的页会被停下（前两种引擎停，`img` 内核停）。
@@ -122,11 +125,14 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 系统包要带签过名的 `VERSION`，不在开发者模式下只装比镜像的 `[update] version` 新的；镜像没写版本的（`desk` 等）只在开发者模式下装（ADR 0080 第 5 条）。
 代码注释里的「ADR 0053 第 N 条」指的不是这个仓库的 0053。
 
+**QingOS 的版本**（ADR 0089，12-23）：给产品固定用的标签 `vX.Y.Z`，清单和验过什么在 docs/RELEASES.md。有产品要发布才打标签。
+产品在 `product/qingos.toml` 里写版本和提交号，发布脚本核对。每个产品仓库都有发布脚本。vibemochi 和 drrobotics 的一开头就停：还出不了板子的镜像。
+
 **家里网络上的安全**（ADR 0080，12-13）：控制台能在设置 → 系统里关，机型写 `[console] default_on = false` 开机就关着。口令六位，按来源的地址锁，不进日志（只印在串口上）。
 自动升级和 app 自动更新能关。卡上配 Wi‑Fi 去掉了。QEMU 里 `image/console-switch-test.sh` 验两个开关。
 
 **内核**：所有板子和 QEMU 用同一个主线版本（ADR 0059），现在是 7.3，只写在 `image/kernel-version.sh`。板子的差别放在板子的补丁目录里。
-`unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 换到 7.3 以后也还没上板。
+`unoq` 11-28 从高通的分支 `qcom-7.2` 换到主线 7.3 加两个声音的补丁，编得过，QEMU 过，**还没上板**；退回改 `image/board/unoq/versions.sh` 一行。`rg34xxsp` 11-28 以后出的镜像都是 7.3，VibePlay 1.0.21 在真机上跑过。
 
 坑：
 - `.cwasm` 跟 `qmcp::wasm::config()` 绑着。改了它，要重跑 `scripts/build-apps.sh`。
@@ -140,7 +146,7 @@ cargo test --workspace && cargo clippy --workspace && python3 scripts/boundary-l
 等 dragon 定：独立安装（要一起定分区）、守门人拆成单独进程（ADR 0012）。
 以后做：key 的保护、状态盘加密。存下的 Wi‑Fi 口令 12-13 加密了（ADR 0083）：密钥从芯片编号来，只挡住只拿到卡的人；读不到芯片编号的板子没有保护。外来 agent、多设备、多用户，等有需要再做。
 长时间跑：断网 `scripts/offline.sh`，连跑 `scripts/soak.sh`（`MIN=` 定分钟）。断电和升级失败退回在 QEMU 里验（image/README.md）。
-还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭和游戏机的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
+还没验：板子上连跑几周；真麦克风、真喇叭、有噪声的房间；小黄鸭的真硬件；ADR 0047 改的出镜像（要在 Mac 上出一遍）。
 
 ## 目录速览
 
@@ -154,7 +160,7 @@ image/（镜像、QEMU、验收脚本）· firmware/（MCU 和 Atom 的固件）
 
 ### Issue tracker
 
-issue 放在 GitHub（longzhi/qingos），用 `gh` 读写。见 `docs/agents/issue-tracker.md`。
+issue 放在 GitHub（second-state/qingos），用 `gh` 读写。见 `docs/agents/issue-tracker.md`。
 
 ### Triage labels
 

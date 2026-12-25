@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Peer as MarketPeer};
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Own as MarketOwn, Peer as MarketPeer};
 pub use view::chat::HistoryFn as ChatHistoryFn;
 pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
@@ -187,6 +187,8 @@ pub struct Options {
     pub character: String,
     /// 常开 app（`[screen.always] app`，ADR 0065）。空的是没有。
     pub always: String,
+    /// 开机、关机画面上的产品名和颜色（`[screen.boot]`，ADR 0088）。名字空着是系统自己的画面。
+    pub boot: qcore::config::BootCfg,
 }
 
 /// store 里存屏转几度的键。开机时 qconsole::overlay_settings 把它叠到配置上。
@@ -445,6 +447,12 @@ pub struct Ready {
     pub dev_set: Arc<dyn Fn(bool) -> anyhow::Result<()> + Send + Sync>,
     /// 关着时系统页上有没有开发者模式这一行（产品配置 `[dev] screen`，docs/adr/0084 第 2 条）。
     pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
+    /// 出厂的亮度（`[screen] bright`）。设置里存了人调的就用人调的。
+    pub bright: u32,
+    /// 合上盖子就休眠（`[screen] lid_sleep`）。
+    pub lid_sleep: bool,
     /// 模型服务：设置页「模型」读后端、角色、今天的用量。
     pub model: Option<Arc<qcore::ModelService>>,
     /// 装着的人格。
@@ -752,6 +760,16 @@ impl MarketHandle {
 
     /// 装完了。没成的话屏上说是哪一步（设计稿 Installing），细节在日志里。还在「在装」那页就回详情页。
     pub fn done(&self, name: &str, ok: bool) {
+        self.done_to(name, ok, MarketPage::Detail(name.to_string()));
+    }
+
+    /// 从附近装完了一个人自己做的游戏（ADR 0087）：装上了回「附近」，没成回问话那页，页上说是哪一步。
+    pub fn done_own(&self, name: &str, ok: bool, peer: MarketPeer) {
+        let to = if ok { MarketPage::Nearby { top: 0 } } else { MarketPage::Own { name: name.to_string(), peer } };
+        self.done_to(name, ok, to);
+    }
+
+    fn done_to(&self, name: &str, ok: bool, to: MarketPage) {
         let mut v = self.view.lock().unwrap();
         let en = !v.lang.starts_with("zh");
         let step = v.market.busy.take().map(|(_, s, _)| s);
@@ -769,8 +787,11 @@ impl MarketHandle {
             (false, None) => if en { "It did not install.".into() } else { "没装上。".into() },
         };
         if v.market_page == Some(MarketPage::Installing(name.to_string())) {
-            v.market_page = Some(MarketPage::Detail(name.to_string()));
-            v.focus = Some(0);
+            if !matches!(to, MarketPage::Detail(_)) {
+                v.market.from_peer = None;
+            }
+            v.focus = view::market::focus_for(Some(&to));
+            v.market_page = Some(to);
         }
     }
 }
@@ -871,6 +892,9 @@ impl Default for Ready {
             dev: false,
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
+            bright: 100,
+            lid_sleep: false,
             model: None,
             agents: Vec::new(),
             wifi: Arc::new(|_| {}),
@@ -976,6 +1000,8 @@ pub(crate) struct View {
     pub character: Option<String>,
     /// 常开 app（ADR 0065）：它起来了就开它的整屏页，不叠菜单层，人关不掉。
     pub always: Option<String>,
+    /// 产品的开机、关机画面（ADR 0088）。没有就是系统自己的。
+    pub boot: Option<view::BootLook>,
     /// 那个 app 起来了、能交画布：问话屏才留角色框，不然照原来画。画画的线程每一帧填。
     pub character_live: bool,
     /// 屏暗着时手指落下：这一下只点亮，不点按钮、不翻页、不进设置。下一次落下时重新看。
@@ -1033,6 +1059,10 @@ pub(crate) struct View {
     pub lid_closed: bool,
     /// 盖子什么时候合上的。合久了要关机（ADR 0030 第 20 条）。
     pub lid_at: Option<Instant>,
+    /// 合上盖子就休眠（`[screen] lid_sleep`）。
+    pub lid_sleep: bool,
+    /// 上一次试着休眠是什么时候：醒了以后隔一会儿才再睡，等开盖的事件到。
+    pub slept_at: Option<Instant>,
     /// 菜单层换到了存档、读档那一页。
     pub slots: Option<view::SaveMode>,
     /// 菜单层上的一句话：存好了、读不了。
@@ -1066,6 +1096,8 @@ pub(crate) struct View {
     pub dev_ask: bool,
     /// 关着时系统页上有没有开发者模式这一行（docs/adr/0084 第 2 条）。
     pub dev_screen: bool,
+    /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
+    pub dim_after: Duration,
     /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
     pub console: Option<ConsoleView>,
     pub console_set: ConsoleSetFn,
@@ -1215,6 +1247,7 @@ impl Default for View {
             anim_ms: None,
             character: None,
             always: None,
+            boot: None,
             character_live: false,
             waking: false,
             epaper: false,
@@ -1247,6 +1280,8 @@ impl Default for View {
             charging: false,
             lid_closed: false,
             lid_at: None,
+            lid_sleep: false,
+            slept_at: None,
             slots: None,
             menu_note: String::new(),
             lang: "zh".into(),
@@ -1265,6 +1300,7 @@ impl Default for View {
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_ask: false,
             dev_screen: true,
+            dim_after: view::DAY_DIM_AFTER,
             console: None,
             console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
             auto_update: true,
@@ -1367,7 +1403,8 @@ impl Face {
         if let Some(a) = self.store.lock().unwrap().as_ref().and_then(|s| s.setting(SETTING_APPEARANCE).ok().flatten()).and_then(|s| view::Appearance::parse(&s)) {
             v.appearance = a;
         }
-        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。
+        // 音量和亮度：设置里存的（运行时开机也叠这一份音量）。没存过亮度用机型出厂的。
+        v.bright = r.bright.clamp(view::BRIGHT_STEP, 100);
         if let Some(st) = self.store.lock().unwrap().as_ref() {
             let get = |k: &str| st.setting(k).ok().flatten().and_then(|s| s.parse::<u32>().ok());
             if let Some(n) = get("audio.volume") {
@@ -1389,6 +1426,8 @@ impl Face {
         v.dev = r.dev;
         v.dev_set = r.dev_set;
         v.dev_screen = r.dev_screen;
+        v.dim_after = r.dim_after;
+        v.lid_sleep = r.lid_sleep;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
             v.console_set = set;
@@ -1534,6 +1573,7 @@ impl Face {
             v.lang = opts.lang.clone();
             v.character = Some(opts.character.clone()).filter(|c| !c.is_empty());
             v.always = Some(opts.always.clone()).filter(|c| !c.is_empty());
+            v.boot = view::BootLook::from_cfg(&opts.boot);
         }
         let hits = Arc::new(Mutex::new(Hits::default()));
         let store: Arc<Mutex<Option<Arc<Store>>>> = Arc::new(Mutex::new(None));
@@ -1938,6 +1978,9 @@ impl Face {
                             view::always_tick(&mut v);
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
+                            }
+                            if view::lid_sleep_due(&v, Instant::now()) {
+                                view::lid_sleep(&mut v);
                             }
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);

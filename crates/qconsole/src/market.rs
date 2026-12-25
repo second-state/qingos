@@ -216,13 +216,63 @@ impl Market {
         let m = AppManifest::load(dir).context("cannot read the manifest in the package")?;
         check_manifest(&m, e)?;
         step(Step::Prepare);
-        // 包里的本机码暂存时就删了（ADR 0039、0034 第 9 条）。编到设备放本机码的地方，装上以后起的时候只认那里。
-        let spec = qcore::apps::installed_process(&m, dir)?;
-        let src = spec.wasm_source().context("the package has no .wasm")?;
-        let cwasm = std::path::PathBuf::from(&spec.command);
-        tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("the compile thread died")??;
-        Ok(())
+        build(&m, dir).await
     }
+
+    /// 附近的掌机上人自己做的这个名字，这台装不了：已经有同名的，又不是从附近装的；或者在停用单上（ADR 0087 第 5 条）。
+    /// 换掉同名的，新的那个会接着用旧的存档，人自己做的那个也没了。
+    pub fn own_taken(&self, name: &str) -> bool {
+        let other = qcore::apps::installed(&self.dirs).iter().any(|i| i.name == name && qcore::apps::from_nearby(i).is_none());
+        other || self.disk.list().is_some_and(|l| l.stop(name).is_some())
+    }
+
+    /// 从附近的掌机装一个人自己做的游戏（ADR 0087）。它没有签名：调这个之前屏上说过是谁做的、没人审过，人按过 A。
+    /// 只收不要权限的整屏 app，集市不收的也不收。`from` 是对方的设备名，记在 app 目录里。
+    pub async fn install_own(&self, name: &str, at: std::net::SocketAddr, from: &str, step: &(dyn Fn(Step) + Send + Sync)) -> Result<Installed> {
+        if self.own_taken(name) {
+            bail!("this device already has an app named {name} that did not come from nearby: not replaced");
+        }
+        step(Step::Download);
+        let bytes = crate::nearby::fetch(at, &format!("own/{name}"), MAX_PACKAGE).await?;
+        step(Step::Check);
+        let staged = qcore::apps::stage_tgz(&self.dirs, &bytes)?;
+        let id = staged.id.clone();
+        let dir = std::path::PathBuf::from(&staged.path);
+        let r = async {
+            if staged.app.name != name {
+                bail!("the package is {}, not {name}", staged.app.name);
+            }
+            if !qcore::apps::plain_full(&staged) {
+                bail!("{name} needs permissions or is not a full-screen app: not installed from nearby");
+            }
+            let m = AppManifest::load(&dir).context("cannot read the manifest in the package")?;
+            refused(&m)?;
+            step(Step::Prepare);
+            build(&m, &dir).await
+        }
+        .await;
+        if let Err(err) = r {
+            qcore::apps::discard(&self.dirs, &id);
+            return Err(err);
+        }
+        step(Step::Install);
+        self.apps.stop(name);
+        let it = qcore::apps::commit(&self.dirs, &id)?;
+        let who: String = from.chars().filter(|c| !c.is_control()).take(40).collect();
+        std::fs::write(Path::new(&it.dir).join(qcore::apps::NEARBY_MARK), format!("{who}\n")).context("cannot record where it came from")?;
+        self.apps.start_dir(Path::new(&it.dir)).await.context("installed, but it does not start")?;
+        eprintln!("[nearby] installed {name} {} from the nearby device {who}: not signed, {} bytes", it.version, bytes.len());
+        Ok(it)
+    }
+}
+
+/// 从 .wasm 编本机码。包里的本机码暂存时就删了（ADR 0039、0034 第 9 条）。编到设备放本机码的地方，装上以后起的时候只认那里。
+async fn build(m: &AppManifest, dir: &Path) -> Result<()> {
+    let spec = qcore::apps::installed_process(m, dir)?;
+    let src = spec.wasm_source().context("the package has no .wasm")?;
+    let cwasm = std::path::PathBuf::from(&spec.command);
+    tokio::task::spawn_blocking(move || qmcp::wasm::compile(&src, &cwasm)).await.context("the compile thread died")??;
+    Ok(())
 }
 
 /// 集市一直不收的东西（ADR 0037 第 5 条）。不在开发者模式时从电脑装的 app 也照它（ADR 0080 第 9 条）。

@@ -1130,7 +1130,31 @@ fn auto_save(v: &View) {
 pub(crate) const BATTERY_OFF_AT: u8 = 3;
 /// 盖子合着超过这么久：先存档再关机（ADR 0030 第 20 条）。
 // 12-14 从 30 分钟改成 3 分钟：没有休眠，合着盖 CPU 和 Wi‑Fi 都开着，放在包里电掉得快。关机前存一份，开机接着玩。
-pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+// 12-15 改成 15 分钟，充电时不关：3 分钟太快，合上去接个电话回来就得重新开机；充电时关机没有理由（dragon 定）。休眠接上以后这里只管睡了很久的情况。
+pub(crate) const LID_OFF_AFTER: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 盖子合上这么久就休眠。也是醒了以后盖子还合着、再睡之前等的时间：开盖的事件要到，电源键按醒的人要来得及开盖。
+pub(crate) const LID_SLEEP_AFTER: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// 该不该休眠：机型开了合盖休眠、盖子合了一会儿、不在关机、离上一次试也过了一会儿。
+pub(crate) fn lid_sleep_due(v: &View, now: Instant) -> bool {
+    let waited = |t: Option<Instant>| t.is_none_or(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER);
+    v.lid_sleep && v.lid_closed && !matches!(v.sys, Sys::Off { .. }) && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_SLEEP_AFTER) && waited(v.slept_at)
+}
+
+/// 休眠：先替游戏存一份（睡着睡着没电了，开机能接着玩），再往 /sys/power/state 写 mem。写的这一下要到醒了才回来。
+/// 开盖、按电源键会醒。醒了盖子还合着（电源键按醒的）：过 [`LID_SLEEP_AFTER`] 再睡。
+/// 单调钟在睡着时不走，所以「盖子合久了关机」只算醒着的时间：睡了一夜不会一开盖就关机。
+pub(crate) fn lid_sleep(v: &mut View) {
+    auto_save(v);
+    eprintln!("[screen] lid closed, suspending");
+    let t = std::time::SystemTime::now();
+    match std::fs::write("/sys/power/state", "mem") {
+        Ok(()) => eprintln!("[screen] woke up after {:.0} s", t.elapsed().map(|d| d.as_secs_f64()).unwrap_or(0.0)),
+        Err(e) => eprintln!("[screen] suspend failed: {e}"),
+    }
+    v.slept_at = Some(Instant::now());
+}
 
 /// 隔一会儿看一次：电量低到关机线、盖子合久了，就先替整屏 app 存一份 `auto.sav` 再关机。
 /// 和人选「关机」走同一条路，下次打开问接着玩。
@@ -1142,7 +1166,7 @@ pub(crate) fn power_watch(v: &mut View, bus: &Bus, power: Option<crate::Power>, 
     }
     let why = if power.is_some_and(|p| !p.charging && p.percent <= BATTERY_OFF_AT) {
         "battery at the power-off level"
-    } else if v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
+    } else if !v.charging && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_OFF_AFTER) {
         "lid closed for a long time"
     } else {
         return;
@@ -2893,8 +2917,8 @@ impl Themes {
     }
 }
 
-/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。
-const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
+/// 白天多久没人碰屏调暗一些（dragon 2026-10-30 定：调暗，不关屏）。这是默认的；机型用 `[screen] dim_secs` 改。
+pub(crate) const DAY_DIM_AFTER: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// 定屏多亮：夜里（免打扰时段，半分钟没人碰）5%；白天五分钟没人碰一成半；别的全亮。
 /// 背光的数和眼睛看到的亮度不成正比：七成、四成在板子上都看不出暗（dragon 2026-11-02 看过定的）。
@@ -2906,7 +2930,7 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     let idle = v.touched.elapsed();
     v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
-    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > DAY_DIM_AFTER;
+    v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
 }
 
 /// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
@@ -2939,7 +2963,7 @@ pub(crate) fn brightness(v: &View) -> f32 {
 /// 5% 的前光看起来就是灭了（2026-11-28 在 Kindle 上，dragon 以为前光坏了）。人调的亮度和合盖照旧。
 pub(crate) fn light(v: &View, epaper: bool) -> f32 {
     if epaper && !v.lid_closed {
-        let idle = v.day_dim || (v.night && v.touched.elapsed() > DAY_DIM_AFTER);
+        let idle = v.day_dim || (v.night && v.touched.elapsed() > v.dim_after);
         let base = if idle { 0.15 } else { 1.0 };
         return base * v.bright.clamp(BRIGHT_STEP, 100) as f32 / 100.0;
     }
@@ -4220,6 +4244,14 @@ fn settings(v: &View, b: &mut B, d: &PageData, status: El, form: Form, landscape
                     vec![toggle(b.id(Act::Mute(!v.muted)), v.muted)],
                 ));
             }
+            // 亮度：设置首页没有「屏幕」那一项的机型（掌机只列三项）放在这里。不然人只能靠菜单键加上下调，没人知道（12-15 dragon）。
+            if v.light && !v.settings.is_empty() && !v.settings.iter().any(|k| k == "screen") {
+                rows.push(list_row(
+                    El::text(tr("亮度"), TextStyle::new(fs_row_h(), ink()).leading(1.2)),
+                    Some(meta(format!("{}%", v.bright))),
+                    vec![button_s(b.id(Act::Light(-1)), tr("暗一点")), button_s(b.id(Act::Light(1)), tr("亮一点"))],
+                ));
+            }
             // 回出厂系统：开发板上才有用（出厂系统里用 adb 装新版）。点一次问一句，再点才做。
             let (line, right) = if v.factory_ask {
                 ("下次开机进出厂系统，现在重启。回擎要在出厂系统里安装。", vec![button_s(b.id(Act::Factory(false)), tr("取消")), button_s(b.id(Act::Factory(true)), tr("确定"))])
@@ -4804,6 +4836,57 @@ fn agent_rows(v: &View, b: &mut B, d: &PageData) -> Vec<El> {
     vec![system, section(tr("人格"), None, rows)]
 }
 
+/// 产品的开机、关机画面（`[screen.boot]`，ADR 0088）：名字和两个颜色。摆法归系统。
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct BootLook {
+    pub name: String,
+    pub bg: Color,
+    pub ink: Color,
+}
+
+impl BootLook {
+    /// 名字空着是没有。颜色写错了用黑底白字，打一行日志。
+    pub(crate) fn from_cfg(c: &qcore::config::BootCfg) -> Option<BootLook> {
+        if c.name.trim().is_empty() {
+            return None;
+        }
+        let (bg, ink) = match (Color::from_hex(&c.background), Color::from_hex(&c.ink)) {
+            (Some(bg), Some(ink)) => (bg, ink),
+            _ => {
+                eprintln!("[screen] [screen.boot] has a bad color (background {}, ink {}), using white on black", c.background, c.ink);
+                (Color::rgb(0, 0, 0), ON_DARK)
+            }
+        };
+        Some(BootLook { name: c.name.trim().to_string(), bg, ink })
+    }
+}
+
+/// 产品的开机、关机画面：产品名在中间，`below` 在它下面，底部是小的标记和 QingOS。
+fn product_screen(look: &BootLook, bg: Color, ink: Color, below: Vec<El>) -> El {
+    // 名字长的用小一半的字，不然一行放不下。汉字算两个。
+    let wide: usize = look.name.chars().map(|c| if c.is_ascii() { 1 } else { 2 }).sum();
+    let size = if wide > 10 { 60.0 } else { 120.0 };
+    let mut col = vec![
+        El::vfill(),
+        El::text(look.name.clone(), TextStyle::new(fs_px(size), ink).bold().leading(1.1).lines(1)).center(),
+        El::Space(0.0, 44.0),
+    ];
+    col.extend(below);
+    col.push(El::vfill());
+    col.push(
+        El::row(vec![
+            El::fill(),
+            mark_on(90.0, ink, bg),
+            El::Space(4.0, 0.0),
+            El::text("QingOS", TextStyle::new(fs_px(30.0), ink).mono().weight(600).leading(1.0).nowrap()),
+            El::fill(),
+        ])
+        .cross(Cross::Center),
+    );
+    col.push(El::Space(0.0, 24.0));
+    El::boxed(Surface::Solid(bg), 0.0, El::col(col).h(Len::Fill(1.0))).w(Len::Fill(1.0)).h(Len::Fill(1.0)).cross(Cross::Stretch)
+}
+
 /// 开机：一个字，一条进度，几步。
 fn boot_screen(v: &View, phase: u32) -> El {
     let done = v.boot_steps.iter().filter(|s| s.1).count();
@@ -4812,18 +4895,25 @@ fn boot_screen(v: &View, phase: u32) -> El {
     let _ = phase;
     // 照 iOS 的开机：黑底，标记（黑洞）加 QingOS（dragon 定：不画「擎」字），底下一条细的进度。
     // 步骤名（内核、状态盘、联网）不画：给人看太专业（11-19 dragon 定）。慢在哪一步看日志的 [boot] 行。
-    let bar = El::row(vec![El::empty_box(Surface::Solid(hi()), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
-    let track = El::boxed(Surface::Solid(hi().with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    let fg = v.boot.as_ref().map_or(ON_DARK, |l| l.ink);
+    let bar = El::row(vec![El::empty_box(Surface::Solid(fg), 3.0).w(Len::Fill(value)).h(Len::Px(6.0)), El::empty_box(Surface::None, 0.0).w(Len::Fill(1.0 - value))]);
+    let track = El::boxed(Surface::Solid(fg.with_alpha(70)), 3.0, bar).w(Len::Px(360.0)).h(Len::Px(6.0)).cross(Cross::Stretch);
+    if let Some(look) = &v.boot {
+        return product_screen(look, look.bg, look.ink, vec![El::row(vec![El::fill(), track, El::fill()])]);
+    }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(300.0, hi()), El::fill()]),
+        El::row(vec![El::fill(), mark(300.0, ON_DARK), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(56.0), hi()).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(56.0), ON_DARK).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 50.0),
         El::row(vec![El::fill(), track, El::fill()]),
         El::vfill(),
     ])
 }
+
+/// 黑底上的标记和字：白。不用主题的 `hi`，深色的主题里它是深色，黑底上看不清。
+const ON_DARK: Color = Color::rgb(255, 255, 255);
 
 /// 黑底的整屏（开机、关机）。
 fn dark_screen(col: Vec<El>) -> El {
@@ -4833,6 +4923,20 @@ fn dark_screen(col: Vec<El>) -> El {
 /// 关机或者重启：黑底，字淡。
 /// 电子纸断电以后留着最后一屏：整屏黑看上去像没关好。所以电子纸上画白底，关机时写「已关机」和怎么开机。
 fn off_screen(v: &View, reboot: bool) -> El {
+    if let Some(look) = &v.boot {
+        // 电子纸：白底黑字，不用产品的颜色。
+        let (bg, ink) = if v.epaper { (Color::rgb(255, 255, 255), Color::rgb(0, 0, 0)) } else { (look.bg, look.ink) };
+        let (title, hint) = match (v.epaper, reboot) {
+            (_, true) => ("正在重启", "数据写好了。"),
+            (true, false) => ("已关机", "长按电源键开机。"),
+            (false, false) => ("正在关机", "数据写好了。"),
+        };
+        return product_screen(look, bg, ink, vec![
+            El::text(tr(title), TextStyle::new(fs_px(40.0), ink).bold().leading(1.0)).center(),
+            El::Space(0.0, 16.0),
+            El::text(tr(hint), TextStyle::new(fs_body(), ink)).center(),
+        ]);
+    }
     if v.epaper {
         let black = Color::rgb(0, 0, 0);
         let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
@@ -4851,13 +4955,13 @@ fn off_screen(v: &View, reboot: bool) -> El {
     }
     dark_screen(vec![
         El::vfill(),
-        El::row(vec![El::fill(), mark(240.0, hi().with_alpha(140)), El::fill()]),
+        El::row(vec![El::fill(), mark(240.0, ON_DARK.with_alpha(140)), El::fill()]),
         El::Space(0.0, 6.0),
-        El::text("QingOS", TextStyle::new(fs_px(48.0), hi().with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
+        El::text("QingOS", TextStyle::new(fs_px(48.0), ON_DARK.with_alpha(120)).mono().weight(600).leading(1.0).tracking(0.1)).center(),
         El::Space(0.0, 30.0),
-        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), hi()).bold().leading(1.0)).center(),
+        El::text(tr(if reboot { "正在重启" } else { "正在关机" }), TextStyle::new(fs_px(40.0), ON_DARK).bold().leading(1.0)).center(),
         El::Space(0.0, 16.0),
-        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), hi().with_alpha(150))).center(),
+        El::text(tr("数据写好了。"), TextStyle::new(fs_body(), ON_DARK.with_alpha(150))).center(),
         El::vfill(),
     ])
 }
@@ -5024,7 +5128,7 @@ pub(crate) fn update_ask_tick(v: &mut View) {
         && v.entry.is_none()
         && !v.front.as_ref().is_some_and(|f| !f.card.actions.is_empty());
     let idle = v.touched.elapsed();
-    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < DAY_DIM_AFTER;
+    let here = !v.lid_closed && !v.night && !v.day_dim && idle >= UPDATE_ASK_AFTER && idle < v.dim_after;
     let power = v.charging || v.battery.is_none_or(|p| p >= UPDATE_MIN_BATTERY);
     let later = v.update_later.is_some_and(|t| t.elapsed() < UPDATE_LATER_FOR);
     let touched_again = v.update_asked.is_none_or(|t| v.touched > t);
@@ -5783,7 +5887,7 @@ mod tests {
         market::sync_nearby(&mut v);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Nearby(true)], "开了「附近」：只发一次");
-        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()] };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into(), "gone".into()], own: vec![] };
         v.market.nearby = vec![ann.clone()];
         let tree = build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true);
         let acts: Vec<String> = tree.actions.iter().map(|(_, a)| format!("{a:?}")).collect();
@@ -5806,6 +5910,59 @@ mod tests {
         set_lid(&mut v, true);
         market::sync_nearby(&mut v);
         assert_eq!(take(), [market::MarketReq::Refresh], "合着盖不分享");
+    }
+
+    /// 附近的掌机上人自己做的游戏（ADR 0087）：排在集市的 app 后面；点进去是问话那页，写着从哪台掌机来的、没人审过；
+    /// 按「安装」才发请求；同名的装不了，没有「安装」。
+    #[test]
+    fn nearby_tab_asks_before_installing_a_game_someone_made() {
+        let _theme = theme_lock();
+        let bus = qcore::Bus::new();
+        let mut v = game_view("en");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s2 = sent.clone();
+        v.market_req = Arc::new(move |r| s2.lock().unwrap().push(r));
+        v.market.on = true;
+        v.market.list = Some(qcore::market::List::parse(br#"{"format":1,"seq":1,"apps":[{"name":"sky","version":"1.0.0"}]}"#).unwrap());
+        let take = || std::mem::take(&mut *sent.lock().unwrap());
+        let own = |name: &str, taken: bool| market::Own { name: name.into(), title: format!("My {name}"), version: "0.1.0".into(), taken, have: false };
+        let ann = market::Peer { name: "Ann".into(), addr: "192.168.1.5:7350".into(), apps: vec!["sky".into()], own: vec![own("cat", false), own("dog", true)] };
+        act(&mut v, Act::Market(Some(market::MarketPage::Nearby { top: 0 })), &bus, None);
+        market::sync_nearby(&mut v);
+        take();
+        v.market.nearby = vec![ann.clone()];
+        let texts = |v: &View| {
+            let mut out = String::new();
+            all_text(&build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut out);
+            out
+        };
+        let acts = |v: &View| build(v, "19:28", "", &PageData::default(), Form::Desk, 0, true).actions.iter().map(|(_, a)| format!("{a:?}")).collect::<Vec<_>>();
+        let a = acts(&v);
+        assert!(a[3].starts_with("NearbyPick(\"sky\""), "集市的 app 在前：{a:?}");
+        assert!(a[4].starts_with("Market(Some(Own { name: \"cat\""), "自己做的在后：{a:?}");
+        assert!(texts(&v).contains("Homemade · Ann"), "{}", texts(&v));
+        // 传开以后另一台也有 cat：同名同版本的只列一格。
+        let bob = market::Peer { name: "Bob".into(), addr: "192.168.1.6:7350".into(), apps: vec![], own: vec![own("cat", false)] };
+        v.market.nearby.push(bob);
+        assert_eq!(acts(&v).iter().filter(|a| a.starts_with("Market(Some(Own { name: \"cat\"")).count(), 1, "{:?}", acts(&v));
+        v.market.nearby.pop();
+        let page = |n: &str| market::MarketPage::Own { name: n.into(), peer: ann.clone() };
+        act(&mut v, Act::Market(Some(page("cat"))), &bus, None);
+        market::sync_nearby(&mut v);
+        assert!(take().is_empty(), "看问话那页：还开着「附近」，没装");
+        let t = texts(&v);
+        assert!(t.contains("Install My cat?") && t.contains("from Ann nearby") && t.contains("Nobody has checked it"), "{t}");
+        assert_eq!(v.focus, Some(0), "选中框在「安装」上");
+        act(&mut v, Act::MarketGet("cat".into()), &bus, None);
+        assert_eq!(take(), [market::MarketReq::InstallOwn("cat".into(), ann.clone())], "按了「安装」才装");
+        assert_eq!(v.market_page, Some(market::MarketPage::Installing("cat".into())));
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }), "B 回「附近」");
+        act(&mut v, Act::Market(Some(page("dog"))), &bus, None);
+        assert!(texts(&v).contains("already has an app with the same name"));
+        assert!(!acts(&v).iter().any(|a| a.starts_with("MarketGet")), "同名的装不了：没有「安装」");
+        market::back(&mut v);
+        assert_eq!(v.market_page, Some(market::MarketPage::Nearby { top: 0 }));
     }
 
     #[test]
@@ -6497,7 +6654,24 @@ mod tests {
         let mut vb = v.clone();
         vb.sys = Sys::Booting;
         vb.boot_steps = vec![("内核".into(), true), ("状态盘".into(), true), ("联网".into(), false)];
+        let vb0 = vb.clone();
         cases.push(("pixel-boot", vb));
+        let mut vo = v.clone();
+        vo.sys = Sys::Off { reboot: false };
+        cases.push(("pixel-off", vo.clone()));
+        // 产品的开机、关机画面（ADR 0088）：名字和颜色从产品配置来。
+        let look = BootLook::from_cfg(&cfg.screen.boot).expect("产品配置写了 [screen.boot]");
+        let mut vpb = vb0;
+        vpb.boot = Some(look.clone());
+        cases.push(("pixel-boot-product", vpb));
+        let mut vpl = v.clone();
+        vpl.sys = Sys::Booting;
+        vpl.boot = Some(BootLook { name: "wardmend-box".into(), ..look.clone() });
+        cases.push(("pixel-boot-long-name", vpl));
+        vo.boot = Some(look);
+        cases.push(("pixel-off-product", vo.clone()));
+        vo.lang = "en".into();
+        cases.push(("pixel-off-product-en", vo));
         let mut vht = v.clone();
         vht.sys = Sys::Halted;
         cases.push(("pixel-halted", vht));
@@ -6672,7 +6846,7 @@ mod tests {
                         }
                         if extra {
                             vd.market.note = "装不了：取 https://api.vibeplay.korekore.ai/apps/block/0.1.0.vp：连不上".into();
-                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()] });
+                            vd.market.from_peer = Some(crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:8080".into(), apps: vec!["block".into()], own: vec![] });
                         }
                         vd.market_page = Some(crate::view::market::MarketPage::Detail("block".into()));
                         cases.push((format!("pixel-market-{tag}{}-{lang}", if extra { "-note" } else { "" }), vd));
@@ -6689,6 +6863,49 @@ mod tests {
                     vp.market_page = Some(page);
                     cases.push((format!("pixel-market-{tag}-{lang}"), vp));
                 }
+                // 多于一页（12-20）：翻页那一行以前在底下，格子放不下，「>」压到屏底的常用键上。三栏都查，第一页和第二页。
+                let mut vg = vm.clone();
+                let mut many = list.clone();
+                for i in 0..4 {
+                    let mut e = many.apps[0].clone();
+                    e.name = format!("more{i}");
+                    e.permissions = Default::default();
+                    many.apps.push(e);
+                }
+                vg.market.records = many.apps.iter().map(|e| (e.name.clone(), qcore::market::Record { version: e.version.clone(), ..Default::default() })).collect();
+                vg.market.nearby = vec![crate::view::market::Peer { name: "dragon 的掌机".into(), addr: "10.0.0.2:7350".into(), apps: many.apps.iter().map(|e| e.name.clone()).collect(), own: vec![] }];
+                vg.market.list = Some(many);
+                for top in [0, 3] {
+                    for (tag, page) in [
+                        ("list", crate::view::market::MarketPage::List { installed: false, top }),
+                        ("installed", crate::view::market::MarketPage::List { installed: true, top }),
+                        ("nearby", crate::view::market::MarketPage::Nearby { top }),
+                    ] {
+                        let mut vp = vg.clone();
+                        vp.market_page = Some(page);
+                        cases.push((format!("pixel-market-{tag}-page{}-{lang}", top / 3 + 1), vp));
+                    }
+                }
+                // 附近的掌机上人自己做的游戏（ADR 0087）：「附近」一栏里的格子，问话那页的三种样子。
+                let own = |name: &str, title: &str, taken: bool, have: bool| crate::view::market::Own { name: name.into(), title: title.into(), version: "0.1.0".into(), taken, have };
+                let peer = crate::view::market::Peer {
+                    name: "dragon 的掌机".into(),
+                    addr: "10.0.0.2:7350".into(),
+                    apps: vec!["block".into()],
+                    own: vec![own("cat", "Rooftop Cat", false, false), own("dog", "Mochi", true, false), own("star", "Ten Stars Rocket", false, true)],
+                };
+                let mut vn = vm.clone();
+                vn.market.nearby = vec![peer.clone()];
+                for (tag, name, note) in [("new", "cat", false), ("taken", "dog", false), ("have", "star", false), ("failed", "cat", true)] {
+                    let mut vp = vn.clone();
+                    if note {
+                        vp.market.note = if lang == "zh" { "「下载」这一步没成，什么都没装。".into() } else { "The Download step failed. Nothing was installed.".into() };
+                    }
+                    vp.market_page = Some(crate::view::market::MarketPage::Own { name: name.into(), peer: peer.clone() });
+                    cases.push((format!("pixel-market-own-{tag}-{lang}"), vp));
+                }
+                vn.market_page = Some(crate::view::market::MarketPage::Nearby { top: 0 });
+                cases.push((format!("pixel-market-nearby-own-{lang}"), vn));
             }
         }
         // 在听（12-04 真机拍照）：屏矮，话筒圆、条、提示叠到了底下的按键行上。
@@ -6713,16 +6930,20 @@ mod tests {
                 let s = q.scale();
                 focus_ring(&mut q.canvas, area, s);
             }
-            assert!(name == "pixel-boot" || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || name.starts_with("pixel-market-installing") || name.starts_with("pixel-listening") || !hits.is_empty(), "{name}：有能按的");
             if let Some(d) = &out {
                 let mut big = vec![0u8; 720 * 480 * 4];
                 crate::upscale(q.pixels(), 360, 240, 2, 720, &mut big);
                 crate::pixmap(&big, (720, 480)).unwrap().save_png(format!("{d}/{name}.png")).unwrap();
             }
+            // 开机、关机是黑底：上面的标记和字是白的，不跟主题的 `hi`（这套主题里它是深紫，黑底上看不清）。
+            if name == "pixel-boot" || name == "pixel-off" {
+                assert!(q.pixels().chunks(4).any(|p| p[..3] == [255, 255, 255]), "{name}：黑底上有白的字");
+            }
             // 没有混出来的颜色：每个点都在主题的色板里，或者是封面上原有的（预乘 RGBA，底不透明）。封面放大没糊也在这里查。
             let stray = q.pixels().chunks(4).filter(|p| !palette.iter().any(|c| c.0 == p[0] && c.1 == p[1] && c.2 == p[2]) && cover_colors.binary_search(&[p[0], p[1], p[2]]).is_err()).count();
-            // 开机画面的黑洞是径向渐变，本来就有混出来的颜色。
-            assert!(name == "pixel-boot" || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
+            // 开机、关机画面的黑洞是径向渐变，本来就有混出来的颜色。
+            assert!(name.starts_with("pixel-boot") || name.starts_with("pixel-off") || stray < 40, "{name}：{stray} 个点不是主题里的颜色（抗锯齿没关干净）");
         }
         assert!(over.is_empty(), "内容比给它的地方高，会压住别的：\n{}", over.join("\n"));
         qui::theme::set(qui::theme::Theme::DEFAULT);
@@ -9775,6 +9996,26 @@ col = [
         assert!(matches!(rx.try_recv(), Ok(Event::Quit)));
     }
 
+    /// 产品的开机、关机画面（ADR 0088）：写产品名，也写 QingOS。没写名字是系统自己的。颜色写错了用黑底白字。
+    #[test]
+    fn product_boot_screen_names_the_product_and_the_system() {
+        let _theme = theme_lock();
+        let cfg = |name: &str, bg: &str| qcore::config::BootCfg { name: name.into(), background: bg.into(), ..Default::default() };
+        assert_eq!(BootLook::from_cfg(&cfg(" ", "#FFD23F")), None);
+        let bad = BootLook::from_cfg(&cfg("VibePlay", "yellow")).unwrap();
+        assert_eq!((bad.bg, bad.ink), (Color::rgb(0, 0, 0), ON_DARK));
+        let mut v = View { boot: Some(bad), ..View::default() };
+        for epaper in [false, true] {
+            v.epaper = epaper;
+            for sys in [Sys::Booting, Sys::Off { reboot: false }, Sys::Off { reboot: true }] {
+                v.sys = sys;
+                let mut text = String::new();
+                all_text(&build(&v, "19:28", "", &PageData::default(), Form::Desk, 0, true).el, &mut text);
+                assert!(text.contains("VibePlay") && text.contains("QingOS"), "{:?}：{text}", v.sys);
+            }
+        }
+    }
+
     /// 电子纸断电以后留着最后一屏：关机画面写「已关机」和怎么开机，不写「正在关机」。带背光的屏不变。
     #[test]
     fn epaper_off_screen_says_how_to_turn_on() {
@@ -9790,6 +10031,25 @@ col = [
         s.clear();
         all_text(&off_screen(&v, true), &mut s);
         assert!(s.contains("正在重启"), "{s}");
+    }
+
+    /// 合盖休眠（rg34xxsp，12-15）：机型开了才睡；盖子合 3 秒才睡；醒了盖子还合着，再过 3 秒才再睡；开着盖不睡。
+    #[test]
+    fn lid_sleep_waits_and_does_not_loop() {
+        let mut v = View::default();
+        v.sys = Sys::None;
+        let t0 = Instant::now();
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER), "机型没开合盖休眠");
+        v.lid_sleep = true;
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER - std::time::Duration::from_millis(1)), "刚合上");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER));
+        v.slept_at = Some(shut + LID_SLEEP_AFTER);
+        assert!(!lid_sleep_due(&v, shut + LID_SLEEP_AFTER + std::time::Duration::from_secs(1)), "刚醒");
+        assert!(lid_sleep_due(&v, shut + LID_SLEEP_AFTER * 2), "醒了盖子还合着：再睡");
+        set_lid(&mut v, false);
+        assert!(!lid_sleep_due(&v, t0 + std::time::Duration::from_secs(60)), "盖子开着");
     }
 
     /// 产品关了屏上的开关（docs/adr/0084 第 2、3 条）：关着时系统页上没有这一行，点也不问；

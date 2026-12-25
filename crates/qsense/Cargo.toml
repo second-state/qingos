@@ -3,6 +3,7 @@ name = "qsense"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "QingOS · 感知进程：摄像头的画面只在这里算，出来的是感知信号（ADR 0066）"
 
 [[bin]]

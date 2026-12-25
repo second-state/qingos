@@ -9,7 +9,7 @@
 |---|---|---|---|---|
 | MPU | 高通 QRB2210，4×Cortex‑A53 2.0 GHz，Adreno GPU | — | MPU | QingOS 跑在这。内核 qualcomm-linux `qcom-7.2`，`kernel.config` 开机要的全是 =y，只在 QEMU virt 里验过 |
 | 内存 / eMMC | **4 GB**（`free -m` 3669）；eMMC 29 GB | — | MPU | 10-20 对过。ESP 67、根 68、`/home/arduino` 69（18 GB）。状态分区用 69 |
-| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：QingOS 的桥收到 `MCU 在线`。编法和坑在 firmware/qmcu/README.md |
+| MCU | STM32U585，Cortex‑M33 160 MHz，2 MB Flash | 和 MPU 之间一条串口：`/dev/ttyHS1`（GENI uart2 是 geni-uart，驱动起名 ttyHS；主线 7.2 的设备树也是这样）；MCU 那头 Serial2 | MCU | 固件 firmware/qmcu，**10-23 上板跑通**：QingOS 的桥收到 `MCU online`。编法和坑在 firmware/qmcu/README.md |
 | Wi‑Fi / 蓝牙 | WCBN3536A 模块（Wi‑Fi 5 双频，BT 5.1；芯片 WCN3988，ath10k） | Wi‑Fi 的固件跑在 modem DSP 上 | MPU | **10-20 通了**：qnet::modem 起 rmtfs、TFTP，modem 送固件，qnet::wifi 握手、DHCP。屏上「设置 → Wi‑Fi」能扫能连 |
 | USB‑C | dwc3 otg + usb-role-switch；连接器挂在 ANX7625 下 | 一个口。出厂 adb 在上面 | MPU | 主机侧（TCPM、ANX7625、QMP PHY）编进去了，没上板验。谈不拢有退路设备树 `-host.dtb`。当主机时**不往外给 5 V**（二极管只进不出，排针的 5V 也不通到这里），插的设备要别处供电 |
 | Qwiic | I2C | 口在板边 | MCU | Modulino 由固件管 |
@@ -126,7 +126,7 @@
 - 开发者模式（docs/adr/0010）：`install.sh --try --dev`，或者设置 → 系统「开发者模式」（点两次，重启）。开着时口令是 1234，
   串口上 `/sh` 进 shell（开发盘里的 Toybox、mksh 和 strace，挂在 /tools，ADR 0072），`exit` 回到 QingOS；Ctrl-C 只打断 shell 里的程序。关着时口令开机随机，屏上看。
 - 掉线重连（qnet::keep）：热点没了、开机没联上，自己隔一会儿重连；租约过半续租。上板验法：开着 QingOS，路由器断电一分钟再通电，
-  串口或 `board-log.sh now net` 里该有「网断了」「重连上了」，屏上「没有网络」出现再消失。
+  串口或 `board-log.sh now net` 里该有 `[net] offline`、`[net] online again`，屏上「没有网络」出现再消失。
 - 恢复出厂：设置 → 系统「恢复出厂」（点两次），或串口 `/reset yes`。下次开机 qinit 清状态盘，固件留着（Wi‑Fi 照样起）。
 - 断电：启动分区平时只读挂（`mount | grep efi` 看是 ro），要写的那一下才换成可写。上板验法：开机后各个时刻拔电十来次，
   每次都要能起来、Wi‑Fi 自己连上、清单和记住的事还在。
@@ -243,7 +243,7 @@
 4. 回 QingOS：出厂系统里 `sudo -n /usr/bin/bash /home/arduino/qing/install.sh --back`，重启。只改默认启动项，不装文件。
    **不要用 `--default`**：它把 `/home/arduino/qing` 里的旧文件装进 a 槽、版本号设成最高，在线升级装的新版就被顶掉了（10-23 踩过，靠把 b 槽的 version 调高救回来）。
    板子上那份 install.sh 要是还没有 `--back`，先 `adb push image/board/unoq/install.sh /home/arduino/qing/`。
-5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU 在线 v1，8 颗灯，3 个键`。10-23 有了。
+5. 看日志：`QING_CODE=1234 scripts/board-log.sh all bridge`，要有 `MCU online v1, 8 LEDs, 3 buttons`。10-23 有了。
 6. **dragon**：让它做一件不可逆的事（家庭时光屏「告诉孩子……」），在 Modulino 上按 A。
    日志里守门人那一行要有 `pressed the key`（ADR 0023 以前看的是账本的 `confirmed_by`）。
 7. 板子 qing.toml 改 `[console] keys = false`，出包在线升级。之后控制台按 A 回 403。

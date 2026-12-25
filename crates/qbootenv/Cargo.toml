@@ -3,6 +3,7 @@ name = "qbootenv"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+license.workspace = true
 description = "U-Boot 的环境（uboot.env 或分区外的两份）：读、改、写，给两个槽记次数（ADR 0060）"
 
 [dependencies]

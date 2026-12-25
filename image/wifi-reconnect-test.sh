@@ -3,7 +3,7 @@
 # 开发者模式进 shell 当「路由器」那头的人：
 #   1. 开机热点连上了，可是没有 DHCP，只有链路本地地址：算没联上，擎自己隔一会儿重试。
 #   2. shell 里给 wlan1 开开发盘上 Toybox 的 dhcpd（租约 60 秒）：擎下一次重试就拿到地址（「online again」），30 秒后续租（「lease renewed」）。
-#   3. 杀掉 hostapd：擎看到「网断了」。再开 hostapd：擎自己连回去（第二次「网回来了」）。
+#   3. 杀掉 hostapd：擎看到网断了（「offline」）。再开 hostapd：擎自己连回去（第二次「online again」）。
 #
 #   image/wifi-reconnect-test.sh      # 要先 ARCH=arm64 image/docker/build.sh；约五分钟
 set -uo pipefail

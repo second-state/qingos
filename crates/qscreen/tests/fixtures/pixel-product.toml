@@ -44,3 +44,9 @@ line = "#3A3556"
 [screen.layout]
 slots = ["sys:full"]
 grid = { col = [{ slot = 1 }] }
+
+# 开机、关机画面（docs/adr/0088）：产品名和颜色。
+[screen.boot]
+name = "VibePlay"
+background = "#FFD23F"
+ink = "#1E1B2E"

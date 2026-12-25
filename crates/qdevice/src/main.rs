@@ -213,6 +213,7 @@ async fn main() -> Result<()> {
             knob: cfg.bridge.serial.is_some() || cfg.bridge.mcu.is_some(),
             character: cfg.screen.character.app.clone(),
             always: cfg.screen.always.app.clone(),
+            boot: cfg.screen.boot.clone(),
         };
         // 机身上的键（evdev 的游戏键、Long Mini 的三个键）在屏这头选中按钮：算实体键（ADR 0030）。手指点屏的不算。
         match qscreen::Face::start(opts, bus.clone(), keys.touch(), keys.physical()) {
@@ -281,6 +282,8 @@ async fn main() -> Result<()> {
     if qconsole::release::Ident::from_cfg(&cfg.update).is_some() {
         tokio::spawn(qconsole::release::prove_new_slot(cfg.update.clone(), store.clone()));
     }
+    // 槽带着开机固件（rg34xxsp）：和卡上的不一样就换，断电也不变砖。别的板子它马上就回。
+    tokio::spawn(qconsole::bootfw::settle());
     let user = qcore::Principal::user(cfg.user.name.clone()).id();
     qconsole::overlay_settings(&mut cfg, &store);
     // 人在设置里关掉的探本网段（ADR 0064 第 6 条）：app 起来之前读好。
@@ -806,6 +809,10 @@ async fn main() -> Result<()> {
                 Arc::new(move |on: bool| set_dev_mode(on, &user))
             },
             dev_screen: cfg.dev.screen,
+            dim_after: std::time::Duration::from_secs(cfg.screen.dim_secs),
+            bright: cfg.screen.bright,
+            // 开机固件要带休眠（mem_sleep 里有 deep）。升级上来、固件还是老的机器先不睡，照旧合久了关机。
+            lid_sleep: cfg.screen.lid_sleep && std::fs::read_to_string("/sys/power/mem_sleep").is_ok_and(|s| s.contains("deep")),
             uninstall: {
                 let apps = apps.clone();
                 Arc::new(move |name: &str| {

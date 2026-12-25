@@ -654,6 +654,48 @@ const CARD_MARK: &str = ".from-card";
 /// 开发机推送装的 app 目录里放这个空文件：卡上同名的包可以换它。
 pub const PUSH_MARK: &str = ".from-push";
 
+/// 从附近的掌机装的、没签过名的 app 目录里放这个文件，里面是给它的那台掌机的名字（ADR 0087）。
+pub const NEARBY_MARK: &str = ".from-nearby";
+
+/// 这台设备上人自己做的 app：从电脑推来的（[`PUSH_MARK`]），和从附近装来的（[`NEARBY_MARK`]，别人做的，接着往下传）。
+/// 附近的掌机能要这些（ADR 0087 第 1、7 条）。
+pub fn own_made(dirs: &AppDirs) -> Vec<Installed> {
+    installed(dirs).into_iter().filter(|i| !i.factory && [PUSH_MARK, NEARBY_MARK].iter().any(|m| Path::new(&i.dir).join(m).is_file())).collect()
+}
+
+/// 它是从附近的哪台掌机装的。不是从附近装的回 None。
+pub fn from_nearby(app: &Installed) -> Option<String> {
+    std::fs::read_to_string(Path::new(&app.dir).join(NEARBY_MARK)).ok().map(|s| s.trim().to_string())
+}
+
+/// 把一个装着的 app 打成包，给附近的掌机（ADR 0087 第 2 条）。
+/// 顶层以点开头的不带：本机码（[`NATIVE`]）、从哪来的记号。收的那头自己编、自己记。
+pub fn pack_installed(dir: &Path) -> Result<Vec<u8>> {
+    let m = AppManifest::load(dir)?;
+    let mut buf = Vec::new();
+    {
+        let gz = flate2::write::GzEncoder::new(&mut buf, flate2::Compression::default());
+        let mut ar = tar::Builder::new(gz);
+        let mut subs: Vec<PathBuf> = std::fs::read_dir(dir)?.flatten().map(|e| e.path()).collect();
+        subs.sort();
+        for p in subs {
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().into_owned()) else { continue };
+            if name.starts_with('.') {
+                continue;
+            }
+            let to = Path::new(&m.app.name).join(&name);
+            let meta = std::fs::symlink_metadata(&p)?;
+            if meta.is_dir() {
+                ar.append_dir_all(&to, &p).with_context(|| format!("cannot pack {}", p.display()))?;
+            } else if meta.is_file() {
+                ar.append_path_with_name(&p, &to).with_context(|| format!("cannot pack {}", p.display()))?;
+            }
+        }
+        ar.into_inner()?.finish()?;
+    }
+    Ok(buf)
+}
+
 /// 不要了：删掉暂存的。
 pub fn discard(dirs: &AppDirs, stage_id: &str) {
     if !stage_id.contains('/') && !stage_id.contains("..") {
@@ -890,6 +932,36 @@ mod tests {
     }
 
     /// 太大的不装：`.wasm` 超过 32 MB，或者解开超过 128 MB（包头上写的大小就够判断，不用真解开）。
+    #[test]
+    fn own_made_apps_pack_without_marks_and_native_code() {
+        let (d, dirs) = dirs();
+        for name in ["mine", "bought"] {
+            let st = stage_tgz(&dirs, &card_pkg(d.path(), name, "1.0.0", "")).unwrap();
+            commit(&dirs, &st.id).unwrap();
+        }
+        let mine = dirs.user.join("mine");
+        std::fs::write(mine.join(PUSH_MARK), "").unwrap();
+        std::fs::create_dir_all(mine.join(NATIVE)).unwrap();
+        std::fs::write(native_path(&mine, "mine"), b"native").unwrap();
+        let own = own_made(&dirs);
+        assert_eq!(own.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["mine"], "集市装的不算");
+        // 收的那头：包里没有记号和本机码。记下从附近来的以后，它接着往下给（ADR 0087 第 7 条）。
+        let (_d2, other) = self::dirs();
+        let st = stage_tgz(&other, &pack_installed(&mine).unwrap()).unwrap();
+        let it = commit(&other, &st.id).unwrap();
+        let got = Path::new(&it.dir);
+        assert!(got.join("app.toml").is_file() && !got.join(PUSH_MARK).exists() && !got.join(NATIVE).exists());
+        assert!(own_made(&other).is_empty());
+        assert_eq!(from_nearby(&it), None);
+        std::fs::write(got.join(NEARBY_MARK), "Ann\n").unwrap();
+        assert_eq!(from_nearby(&it).as_deref(), Some("Ann"));
+        assert_eq!(own_made(&other).iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["mine"], "从附近装来的接着往下给");
+        let again = pack_installed(got).unwrap();
+        let (_d3, third) = self::dirs();
+        let st = stage_tgz(&third, &again).unwrap();
+        assert!(!Path::new(&commit(&third, &st.id).unwrap().dir).join(NEARBY_MARK).exists(), "再打的包里没有上一台的记号");
+    }
+
     #[test]
     fn a_huge_package_is_refused() {
         let (d, dirs) = dirs();

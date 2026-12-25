@@ -25,14 +25,16 @@ members = [
     "crates/full-color",
 ]
 
-# 浏览器进程（ADR 0079）自己一个工作区：它引的 Gloria 现在是私有仓库，放在外面，没有权限的人照样编得了系统。
+# 浏览器进程（ADR 0079）自己一个工作区：它引的 Gloria 跟主干走，放在外面，Gloria 变了也不挡系统的编译和测试。
 # 配置写了 [browser] 才编它：cargo build --manifest-path crates/qbrowser/Cargo.toml
 exclude = ["crates/qbrowser"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.1"
 edition = "2021"
 publish = false
+license = "Apache-2.0"
+repository = "https://github.com/second-state/qingos"
 
 [workspace.dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }

@@ -1521,6 +1521,12 @@ pub struct ScreenCfg {
     pub form: String,
     /// 最前面的卡停多久再退进卡流（秒）。
     pub front_secs: u64,
+    /// 白天多久没人碰就把屏调暗（秒）。掌机靠电池，背光占一半的电，写短一点。
+    pub dim_secs: u64,
+    /// 出厂的亮度（百分比，10 到 100）。人调过以后用人调的。
+    pub bright: u32,
+    /// 合上盖子就休眠（往 /sys/power/state 写 mem），开盖或按电源键醒。板子的内核和开机固件要支持（rg34xxsp）。
+    pub lid_sleep: bool,
     pub theme: ThemeCfg,
     /// 镜像 qing.toml 定的版面（docs/adr/0008）。设置里存的优先；这里的优先于 app 清单的建议。
     pub layout: Option<crate::layout::Layout>,
@@ -1567,6 +1573,9 @@ pub struct ScreenCfg {
     /// 常开 app（docs/adr/0065）：`[screen.always] app = "名字"`。开机就进它的整屏页，一直在前台，没有家。
     /// 写成子表，产品配置才加得上（机型写了 [screen]）。
     pub always: AlwaysCfg,
+    /// 开机、关机画面上的产品名和颜色（docs/adr/0088）：`[screen.boot] name = "名字"`。
+    /// 写成子表，产品配置才加得上（机型写了 [screen]）。
+    pub boot: BootCfg,
 }
 
 /// 问话屏的角色框给哪个 app 画。要是清单写了 canvas 的 app。空的是没有角色框。
@@ -1581,6 +1590,21 @@ pub struct CharacterCfg {
 #[serde(default)]
 pub struct AlwaysCfg {
     pub app: String,
+}
+
+/// 开机、关机画面：产品名，底色和字的颜色（"#rrggbb"）。名字空着是系统自己的画面：黑底，大的 QingOS。
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct BootCfg {
+    pub name: String,
+    pub background: String,
+    pub ink: String,
+}
+
+impl Default for BootCfg {
+    fn default() -> Self {
+        BootCfg { name: String::new(), background: "#000000".into(), ink: "#FFFFFF".into() }
+    }
 }
 
 /// 主题（ADR 0017）：名字和值，空着用默认。镜像在这里换，app 不能换。名字由 qui 认：
@@ -1622,6 +1646,9 @@ impl Default for ScreenCfg {
             fonts: vec!["/usr/share/qing/fonts".into()],
             form: "desk".into(),
             front_secs: 45,
+            dim_secs: 300,
+            bright: 100,
+            lid_sleep: false,
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,
@@ -1643,6 +1670,7 @@ impl Default for ScreenCfg {
             factory: true,
             character: CharacterCfg::default(),
             always: AlwaysCfg::default(),
+            boot: BootCfg::default(),
         }
     }
 }

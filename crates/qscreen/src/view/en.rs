@@ -399,6 +399,9 @@ fn english(s: &str) -> Option<&'static str> {
         "没有安装人格。" => "No agents installed.",
         // 没有入口栏的产品（ADR 0062）：系统的页、问人的层
         "集市" => "Market",
+        // 系统页的蓝牙开关（ADR 0081）
+        "蓝牙" => "Bluetooth",
+        "从网站装 app 时用" => "Used to install apps from the website",
         "关了以后，按一下电源键开机。你读到哪里不会丢。" => "Press the power key to turn it on again. Your place is kept.",
         "有新的版本可以安装" => "A new version is ready to install",
         "安装时设备要重启一次。你读到哪里不会丢。" => "The device restarts once to install it. Your place is kept.",

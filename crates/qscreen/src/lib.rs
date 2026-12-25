@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
-pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Own as MarketOwn, Peer as MarketPeer};
+pub use view::market::{MarketPage, MarketReq, MarketStep, MarketView, Own as MarketOwn, Peer as MarketPeer, SiteView};
 pub use view::chat::HistoryFn as ChatHistoryFn;
 pub use view::projects::{ProjectPage, ProjectReq, ProjectView, Row as ProjectRow};
 pub use view::{Page, Sys, Tab};
@@ -465,6 +465,8 @@ pub struct Ready {
     pub place: Arc<dyn Fn(PlaceReq) + Send + Sync>,
     /// 集市要做的事（拉列表、装）。没有集市是 None。运行时做完用 [`MarketHandle`] 写回屏上。
     pub market: Option<Arc<dyn Fn(MarketReq) + Send + Sync>>,
+    /// 有蓝牙（配置写了 [bluetooth]）：系统页有蓝牙开关，集市有「网站」那一栏（ADR 0081）。
+    pub bluetooth: bool,
     /// 系统更新要做的事（查、装）。镜像没有 [update] 是 None，系统页不画那行。运行时做完用 [`UpdateHandle`] 写回屏上。
     pub update: Option<Arc<dyn Fn(UpdateReq) + Send + Sync>>,
     /// 项目页（ADR 0063 第 6 条）：开头的样子和要运行时做的事。没有是 None。运行时做完用 [`ProjectHandle`] 写回屏上。
@@ -790,7 +792,7 @@ impl MarketHandle {
             if !matches!(to, MarketPage::Detail(_)) {
                 v.market.from_peer = None;
             }
-            v.focus = view::market::focus_for(Some(&to));
+            v.focus = view::market::focus_for(&v, Some(&to));
             v.market_page = Some(to);
         }
     }
@@ -901,6 +903,7 @@ impl Default for Ready {
             web: None,
             place: Arc::new(|_| {}),
             market: None,
+            bluetooth: false,
             update: None,
         }
     }
@@ -1414,6 +1417,7 @@ impl Face {
                 v.bright = n.clamp(view::BRIGHT_STEP, 100);
             }
             v.last_full = st.setting(view::SETTING_LAST_FULL).ok().flatten().filter(|s| !s.is_empty());
+            v.market.bt_on = st.setting(qcore::config::SETTING_BLUETOOTH).ok().flatten().as_deref() == Some("on");
         }
         v.info = r.info;
         v.lang = r.lang;
@@ -1448,6 +1452,7 @@ impl Face {
         if let Some(m) = r.market {
             v.market_req = m;
         }
+        v.market.bt = r.bluetooth;
         if let Some((p, req)) = r.projects {
             v.projects = p;
             v.projects_req = req;
@@ -1984,6 +1989,8 @@ impl Face {
                             }
                             // 「附近」一栏开着才分享、才找附近的掌机（ADR 0043 第 2 条）。
                             view::market::sync_nearby(&mut v);
+                            // 「网站」那一栏开着才开蓝牙、广播（ADR 0081）。
+                            view::market::sync_site(&mut v);
                             view::projects::sync_current(&v);
                             if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
                                 power_at = Some(Instant::now());

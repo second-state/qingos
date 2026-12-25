@@ -12,6 +12,8 @@ members = [
     "crates/qbootenv",
     "crates/qaudio",
     "crates/qsense",
+    "crates/qbt",
+    "crates/bt-fake",
     "crates/qbody",
     "crates/qbridge",
     "crates/qmotion",

@@ -136,7 +136,7 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
             Ok(None) if LINK_GEN.load(std::sync::atomic::Ordering::SeqCst) != link_gen => return,
             Ok(None) if wpa::parse(&frame).is_some_and(|k| wpa::is_msg1(&k)) => {
                 // 热点重新握手（换单播钥匙，或者网卡的固件自己重新关联了）：就地答完，装上新钥匙。
-                // 以前是断开等重连：Kindle PW1 的 ath6kl 连 SINGTEL 的路由器，一两分钟来一次，网就一直断（11-29 真机）。
+                // 以前是断开等重连：Kindle PW1 的 ath6kl 连一台家用路由器，一两分钟来一次，网就一直断（11-29 真机）。
                 let m1 = wpa::parse(&frame).expect("just parsed");
                 let deadline = Instant::now() + Duration::from_secs(10);
                 let done = wpa::handshake_from(&eapol, &pmk, own, ap, &m1, deadline).and_then(|k| {

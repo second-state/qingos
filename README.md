@@ -2,6 +2,7 @@
 
 English · [中文](README.zh-CN.md)
 
+[![boot](https://github.com/second-state/qingos/actions/workflows/boot.yml/badge.svg?branch=main)](https://github.com/second-state/qingos/actions/workflows/boot.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 QingOS is an agentic operating system for small devices. It runs on the Linux kernel.
@@ -12,11 +13,32 @@ Permissions, confirmations and logs stay on the device.
 
 Website and documents: <https://qingos.korekore.ai>
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/home.png" alt="The home page"></td>
+    <td width="50%"><img src="docs/images/stream.png" alt="The card stream"></td>
+  </tr>
+  <tr>
+    <td>The home page. Each app puts a card on it.</td>
+    <td>The card stream. The agent asks before it books a flight.</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/designed-app.png" alt="A full-screen app with its own layout"></td>
+    <td align="center"><img src="docs/images/epaper.png" alt="A page on an e-paper screen" width="62%"></td>
+  </tr>
+  <tr>
+    <td>An app can draw the full screen with its own layout.</td>
+    <td>The same system draws on an e-paper screen.</td>
+  </tr>
+</table>
+
+The tests of `crates/qscreen` draw these pictures. To draw all of them: `QING_SHOTS=/tmp/shots cargo test -p qscreen`.
+
 ## Features
 
 - **Small and closed.** The kernel starts our init process. The init process starts the runtime. A shipped device has no shell, no desktop and no package manager.
 - **The model and the agent are part of the system.** The person gives the device one model key. Then the system agent can use each app on the device. An app does not bring its own model or agent.
-- **Apps are wasm modules.** Each app is a wasm module and a manifest, `app.toml`. An app cannot make system calls. It can use only the functions that the runtime gives it.
+- **Apps are Wasm modules.** Each app is a Wasm module and a manifest, `app.toml`. An app cannot make system calls. It can use only the functions that the runtime gives it.
 - **The agent works through apps.** An app offers its actions as MCP tools. The system agent does a task through these actions. The agent cannot do more than the apps let it.
 - **A guard checks each action.** Each action has a risk tier. Some actions need permission. Some actions cannot be undone, and a person must confirm them each time. The guard calls no model. It writes each action to the log.
 - **Voice.** Speech recognition and speech synthesis run in the cloud. The wake word is recognized on the device.
@@ -64,7 +86,7 @@ To talk to a real model, give your own model key: `QING_MODEL_KEY=... ./talk.sh 
 
 ## Write an app
 
-An app is a Rust crate that compiles to wasm, and a manifest.
+An app is a Rust crate that compiles to Wasm, and a manifest.
 The libraries for apps (qtypes, qapp, qfull) are in [qingos-sdk](https://github.com/second-state/qingos-sdk). Their license is MIT.
 
 - [Your first app](https://qingos.korekore.ai/docs/first-app/)
@@ -78,7 +100,7 @@ The tools for full-screen games are in [vibeplay-sdk](https://github.com/second-
 | Folder | What it holds |
 |---|---|
 | `crates/qcore` | The core: message bus, agent, guard, storage, memory, model service |
-| `crates/qmcp` | The app runtime: wasm apps, process apps over MCP, the audio process |
+| `crates/qmcp` | The app runtime: Wasm apps, process apps over MCP, the audio process |
 | `crates/qdevice` | The `qing` program that runs on the device |
 | `crates/qinit` | The init process |
 | `crates/qnet` | The network: DHCP, DNS, SNTP, Wi-Fi |
@@ -111,6 +133,7 @@ These documents are in Chinese. The documents on the website are in English and 
 
 Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 To report a security problem, see [SECURITY.md](SECURITY.md).
+All who take part follow the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

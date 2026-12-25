@@ -1,4 +1,4 @@
-//! 字：cosmic-text 排版，skrifa 出字形（强 hinting，`hinted`）；彩色的字形（emoji）还是 swash 出。中文用思源黑体，数字和编号用 JetBrains Mono。
+//! 字：cosmic-text 排版，skrifa 出字形（强 hinting，`hinted`）；彩色的字形（emoji）还是 swash 出。中文用思源黑体，拉丁字母和数字用 Inter。
 //! 设计稿还能按角色选字体（`Font`）：数字、宋、楷、手写，数据盘里带着开源的那几款。
 //! 没有字体文件时从系统字体里找。
 
@@ -39,7 +39,7 @@ pub enum Font {
     /// 黑体：思源黑体。
     #[default]
     Sans,
-    /// 等宽：JetBrains Mono。
+    /// 等宽：画的时候换成主题的数字字体（`font_number`，默认 Inter Display，ADR 0017）。主题写 mono 才用 JetBrains Mono。
     Mono,
     /// 宋体：思源宋体。
     Serif,

@@ -24,8 +24,8 @@ const MAX_FETCHES: usize = 32;
 pub enum Cmd {
     Open(String),
     Size { w: u32, h: u32, scale: f32 },
-    Tap { x: f32, y: f32 },
-    Scroll { dy: f32 },
+    /// `phase` 是 start、move、end、cancel。
+    Touch { x: f32, y: f32, phase: &'static str },
     Text(String),
     Blur,
     Back,
@@ -70,8 +70,7 @@ impl Browser {
         let head = match c {
             Cmd::Open(url) => json!({ "op": "open", "url": url }),
             Cmd::Size { w, h, scale } => json!({ "op": "size", "w": w, "h": h, "scale": scale }),
-            Cmd::Tap { x, y } => json!({ "op": "tap", "x": x, "y": y }),
-            Cmd::Scroll { dy } => json!({ "op": "scroll", "dy": dy }),
+            Cmd::Touch { x, y, phase } => json!({ "op": "touch", "x": x, "y": y, "phase": phase }),
             Cmd::Text(value) => json!({ "op": "text", "value": value }),
             Cmd::Blur => json!({ "op": "blur" }),
             Cmd::Back => json!({ "op": "back" }),

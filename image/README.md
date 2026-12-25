@@ -13,7 +13,7 @@ CI 从 2026-10-05 起停着，验收都在开发机上做。动镜像、内核�
 | `image/wifi-reconnect-test.sh` | 掉线重连、续租 |
 | `image/setup-ap-test.sh` | 配网热点 |
 | `image/portal-test.sh` | 登录页 Wi‑Fi 的检测：假网关重定向时串口说要登录、屏上挂横条；真外网时说外网通 |
-| `image/weblogin-test.sh` | 在设备上登录登录页 Wi‑Fi（ADR 0079）：假网关要表单填对才放行；点横条开登录页，屏上的键盘填表，放行后页自己关、横条摘掉。写 `gbk`：登录页用 GBK 发。写 `heap`、`dom`、`img`：登录页换成一张只要内存的页，验浏览器进程被停下、系统照常 |
+| `image/weblogin-test.sh` | 在设备上登录登录页 Wi‑Fi（ADR 0079）：假网关要表单填对才放行；点横条开登录页，屏上的键盘填表，放行后页自己关、横条摘掉。写 `gbk`：登录页用 GBK 发。写 `heap`、`dom`、`img`：登录页换成一张只要内存的页，验浏览器进程被停下、系统照常。写 `drag`：用手指拖滑块、滚页 |
 | `image/watchdog-test.sh` | 停喂看门狗，硬件重启 |
 | `image/hang-test.sh` | 运行时卡死，qinit 杀掉重起 |
 | `image/powercut-test.sh` | 随机断电八次再开机（x86） |

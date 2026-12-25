@@ -2,6 +2,7 @@
 
 [English](README.md) · 中文
 
+[![boot](https://github.com/second-state/qingos/actions/workflows/boot.yml/badge.svg?branch=main)](https://github.com/second-state/qingos/actions/workflows/boot.yml)
 [![许可证：Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 QingOS 是给小设备用的 agentic 操作系统，跑在 Linux 内核上。
@@ -12,11 +13,32 @@ QingOS 是给小设备用的 agentic 操作系统，跑在 Linux 内核上。
 
 网站和文档：<https://qingos.korekore.ai/zh/>
 
+<table>
+  <tr>
+    <td width="50%"><img src="docs/images/home.png" alt="家"></td>
+    <td width="50%"><img src="docs/images/stream.png" alt="卡流"></td>
+  </tr>
+  <tr>
+    <td>家。每个 app 在上面放一张卡。</td>
+    <td>卡流。订航班以前，agent 先问人。</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/designed-app.png" alt="自己设计整屏的 app"></td>
+    <td align="center"><img src="docs/images/epaper.png" alt="电子纸屏上的一页" width="62%"></td>
+  </tr>
+  <tr>
+    <td>app 可以照自己的设计画整屏。</td>
+    <td>同一个系统也画在电子纸屏上。</td>
+  </tr>
+</table>
+
+这些图是 `crates/qscreen` 的测试画的。要全部画一遍：`QING_SHOTS=/tmp/shots cargo test -p qscreen`。
+
 ## 特点
 
 - **小，而且封闭。** 内核起我们的 init 进程，init 进程起运行时。出货的设备上没有 shell，没有桌面，没有包管理器。
 - **模型和 agent 归系统。** 人给设备一个模型 key，系统 agent 就能用设备上的每个 app。app 不用自己带模型和 agent。
-- **app 是 wasm 模块。** 一个 app 是一个 wasm 模块加一份清单 `app.toml`。app 不能做系统调用，只能用运行时给的函数。
+- **app 是 Wasm 模块。** 一个 app 是一个 Wasm 模块加一份清单 `app.toml`。app 不能做系统调用，只能用运行时给的函数。
 - **agent 通过 app 做事。** app 把能力写成 MCP 的工具。系统 agent 只用这些能力做事。app 不让做的，agent 也做不了。
 - **守门人查每一个动作。** 每个动作有风险档。有的动作要权限。有的动作不能撤回，每次都要人确认。守门人不调模型，每个动作都写进日志。
 - **语音。** 识别和合成在云上做。唤醒词在设备上认。
@@ -64,7 +86,7 @@ ARCH=arm64 image/smoke.sh          # 在 QEMU 里开机，验它起得来
 
 ## 写一个 app
 
-一个 app 是一个编成 wasm 的 Rust 包，加一份清单。
+一个 app 是一个编成 Wasm 的 Rust 包，加一份清单。
 写 app 的库（qtypes、qapp、qfull）在 [qingos-sdk](https://github.com/second-state/qingos-sdk)，许可证是 MIT。
 
 - [第一个 app](https://qingos.korekore.ai/zh/docs/first-app/)
@@ -78,7 +100,7 @@ ARCH=arm64 image/smoke.sh          # 在 QEMU 里开机，验它起得来
 | 目录 | 放什么 |
 |---|---|
 | `crates/qcore` | 核心：总线、agent、守门人、存储、记忆、模型服务 |
-| `crates/qmcp` | 跑 app：wasm app、走 MCP 的进程 app、音频进程 |
+| `crates/qmcp` | 跑 app：Wasm app、走 MCP 的进程 app、音频进程 |
 | `crates/qdevice` | 设备上跑的 `qing` 程序 |
 | `crates/qinit` | init 进程 |
 | `crates/qnet` | 网络：DHCP、DNS、SNTP、Wi-Fi |
@@ -109,6 +131,7 @@ ARCH=arm64 image/smoke.sh          # 在 QEMU 里开机，验它起得来
 
 欢迎提 issue 和 pull request。先读 [CONTRIBUTING.zh-CN.md](CONTRIBUTING.zh-CN.md)。
 报告安全问题，见 [SECURITY.md](SECURITY.md)。
+参与的人都守[行为准则](CODE_OF_CONDUCT.md)（英文）。
 
 ## 许可证
 

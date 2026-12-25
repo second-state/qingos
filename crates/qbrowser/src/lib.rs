@@ -8,8 +8,7 @@
 //! 运行时 → 浏览器：
 //! - `{"op":"open","url":…}` 开一个地址
 //! - `{"op":"size","w":…,"h":…,"scale":…}` 框有多大（屏上的像素），一个 CSS 像素合几个屏上的像素
-//! - `{"op":"tap","x":…,"y":…}` 点了框里的一处（屏上的像素）
-//! - `{"op":"scroll","dy":…}` 往下滚多少（屏上的像素，负的是往上）
+//! - `{"op":"touch","x":…,"y":…,"phase":"start"|"move"|"end"|"cancel"}` 手指在框里的哪里（屏上的像素）。点、滚、拖滑块由引擎认
 //! - `{"op":"text","value":…}` 人在屏上的键盘里填完了：换掉正在填的那一格
 //! - `{"op":"blur"}` 人没填，收起了键盘
 //! - `{"op":"back"}` 回上一页
@@ -33,7 +32,7 @@ use std::rc::Rc;
 use gloria::host::{Clock, Network, NetworkEvent, Request, RequestId};
 use gloria::input::TextInputKind;
 use gloria::navigate::PageEvent;
-use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, PointerButton, Viewport};
+use gloria::page::{Dialogs, Hosts, InputEvent, Key, Modifiers, Page, TouchPhase, Viewport};
 use gloria_ref::{CosmicText, SharedText};
 use serde_json::{json, Value};
 
@@ -42,8 +41,7 @@ use serde_json::{json, Value};
 pub enum In {
     Open(String),
     Size { w: u32, h: u32, scale: f32 },
-    Tap { x: f32, y: f32 },
-    Scroll { dy: f32 },
+    Touch { x: f32, y: f32, phase: TouchPhase },
     Text(String),
     Blur,
     Back,
@@ -115,8 +113,9 @@ const MIN_WAIT_MS: f64 = 30.0;
 // 登录页很小：这些数给它留了几十倍的余量，加起来在进程的上限以内。引擎的数是估的，进程实际用的会多一些，多出来的靠 cgroup 兜住。
 /// 页的脚本的堆。Gloria 量过的登录页用 5 到 100 MB。
 const HEAP: usize = 96 << 20;
-/// 一份文档的排版。Gloria 量过的大网页最多用 107 MB，登录页小得多。
-const LAYOUT: usize = 48 << 20;
+/// 页的排版。Gloria 72ea5fb 起一个元素约 1.8 KB，这个数放得下一万多个元素，登录页小得多。
+/// 堆也随元素一起涨：设成 48 MB 时，页一次加五万个元素会先撞上进程的上限，引擎来不及停。
+const LAYOUT: usize = 32 << 20;
 /// 一个 worker 的堆，和最多几个 worker。
 const WORKER_HEAP: usize = 16 << 20;
 const WORKERS: usize = 2;
@@ -129,6 +128,10 @@ const MESSAGES: usize = 4 << 20;
 const BLOBS: usize = 8 << 20;
 /// 最多几个 iframe。
 const FRAMES: usize = 8;
+/// 页用 `pushState` 存的东西（引擎的默认是 32 MiB）。登录页用不到几 KiB。
+const HISTORY: usize = 4 << 20;
+/// IndexedDB，所有来源一起（引擎的默认是 256 MiB）。只在内存里，页关了就没了。
+const DATABASES: usize = 8 << 20;
 
 pub struct Browser {
     page: Page,
@@ -171,6 +174,10 @@ impl Browser {
         page.set_message_limit(MESSAGES);
         page.set_blob_limit(BLOBS);
         page.set_frame_limit(FRAMES);
+        page.set_history_limit(HISTORY);
+        page.databases().set_limit(DATABASES);
+        // 有触摸屏，只报一个手指。要在开第一页以前说：页照它决定听触摸还是听鼠标。
+        page.set_touch_points(1);
         page.settings_mut().accept_language = if en { "en".into() } else { "zh-CN,zh;q=0.9,en;q=0.8".into() };
         Ok(Browser { page, text, out, events, clock, scale: 1.0, sized: false, dirty: false, tapped: false, status: 0, last: Default::default(), full: false })
     }
@@ -190,15 +197,11 @@ impl Browser {
                 self.sized = w > 0 && h > 0;
                 self.dirty = true;
             }
-            In::Tap { x, y } => {
-                let (x, y) = (x / self.scale, y / self.scale);
-                self.page.handle_event(InputEvent::PointerMove { x, y });
-                self.page.handle_event(InputEvent::PointerDown { x, y, button: PointerButton::Primary });
-                self.page.pump();
-                self.page.handle_event(InputEvent::PointerUp { x, y, button: PointerButton::Primary });
-                self.tapped = true;
+            In::Touch { x, y, phase } => {
+                // 滚完抬起不算点：页自己放了焦点的格子，滚一下不该弹键盘。
+                self.tapped |= phase == TouchPhase::End && !self.page.touch_scrolls();
+                self.page.handle_event(InputEvent::Touch { id: 0, x: x / self.scale, y: y / self.scale, phase });
             }
-            In::Scroll { dy } => self.page.scroll_by(0.0, dy / self.scale),
             In::Text(value) => {
                 if self.page.text_input_state().is_some() {
                     self.page.select_all();
@@ -322,8 +325,17 @@ pub fn decode(head: &Value, body: Vec<u8>) -> Option<In> {
     Some(match head["op"].as_str()? {
         "open" => In::Open(head["url"].as_str()?.to_string()),
         "size" => In::Size { w: head["w"].as_u64()? as u32, h: head["h"].as_u64()? as u32, scale: f("scale").unwrap_or(1.0) },
-        "tap" => In::Tap { x: f("x")?, y: f("y")? },
-        "scroll" => In::Scroll { dy: f("dy")? },
+        "touch" => In::Touch {
+            x: f("x")?,
+            y: f("y")?,
+            phase: match head["phase"].as_str()? {
+                "start" => TouchPhase::Start,
+                "move" => TouchPhase::Move,
+                "end" => TouchPhase::End,
+                "cancel" => TouchPhase::Cancel,
+                _ => return None,
+            },
+        },
         "text" => In::Text(head["value"].as_str()?.to_string()),
         "blur" => In::Blur,
         "back" => In::Back,

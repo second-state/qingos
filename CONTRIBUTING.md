@@ -35,7 +35,8 @@ For a security problem, do not open an issue. See [SECURITY.md](SECURITY.md).
    ./demo-day.sh
    ```
 
-   The continuous integration on GitHub is off at this time. Thus these checks on your computer are the checks.
+   GitHub also runs the `boot` workflow on each pull request. It builds the image and starts it in QEMU.
+   It does not run `clippy`, the three lint scripts or `demo-day.sh`. Thus run those on your computer.
 4. If you change the image, the kernel, the init process, the network or the updates, also run the tests for that part. The list is in [image/README.md](image/README.md).
 5. Open the pull request. Say why the change is necessary and what you tested. If you did not test on hardware, say so.
 

@@ -3,7 +3,7 @@
 //! 画的东西和灯环、语音是同一条状态流：灯环、状态字、卡、它说的话、问人的话。
 //! 三个入口：家（时间 + 常驻卡）、卡流（最近的卡 + 问话卡）、设置（系统、权限、记住的事）。
 //! 触摸直接读 evdev；点问话卡的键算"人在场"。画用 qui：纯 Rust，没有窗口系统。
-//! 字体从数据盘来（思源黑体 + JetBrains Mono）；没有字体就用系统的；都没有就只画框。
+//! 字体从数据盘来（思源黑体、Inter，主题要的别的几款，image/pick-fonts.py 挑）；没有字体就用系统的；都没有就只画框。
 
 mod backlight;
 mod canvas;
@@ -650,9 +650,9 @@ pub enum WebReq {
     Back,
     /// 框有多大；一个 CSS 像素合几个屏上的像素。
     Size { w: u32, h: u32, scale: f32 },
-    Tap { x: f32, y: f32 },
-    /// 往下滚多少（负的是往上）。
-    Scroll { dy: f32 },
+    /// 手指落下、挪、抬起（`start`、`move`、`end`）；`cancel` 是系统的东西盖上来了，这一下不算。
+    /// 点、滚、拖滑块都由网页的引擎从这里认。
+    Touch { x: f32, y: f32, phase: &'static str },
     /// 人在键盘上填完了页上的一格。
     Text(String),
     /// 人没填，收起了键盘。
@@ -1619,6 +1619,8 @@ impl Face {
                     // 排错：QING_SCREEN_DEBUG=1（开发机）或内核命令行 qing.screen_debug（QEMU：QING_SCREEN_DEBUG=1 image/run.sh）。
                     let debug = std::env::var("QING_SCREEN_DEBUG").is_ok()
                         || std::fs::read_to_string("/proc/cmdline").map(|c| c.contains("qing.screen_debug")).unwrap_or(false);
+                    // 手指按在网页上：网页的框在哪里、手指在框里的哪里。
+                    let mut web: Option<([f32; 2], [f32; 2])> = None;
                     for g in grx {
                         if debug {
                             eprintln!("[screen] gesture {g:?}");
@@ -1740,18 +1742,38 @@ impl Face {
                                 v.pressed = id.map(|id| (id, Instant::now() + Duration::from_secs(10)));
                                 v.drag_px = 0;
                                 view::hold_start(&mut v, x, y);
+                                let page = {
+                                    let h = hits.lock().unwrap();
+                                    id.filter(|id| h.actions.iter().any(|(i, a)| i == id && matches!(a, view::Act::WebTap)))
+                                        .and_then(|id| h.hits.iter().find(|h| h.id == id).map(|h| [h.area.x, h.area.y]))
+                                };
+                                web = page.filter(|_| view::web_front(&v)).map(|a| (a, [x as f32 / px as f32 - a[0], y as f32 / px as f32 - a[1]]));
+                                input::MOVES.store(web.is_some(), std::sync::atomic::Ordering::Relaxed);
+                                if let Some((_, [x, y])) = web {
+                                    (v.web_req)(WebReq::Touch { x, y, phase: "start" });
+                                }
+                            }
+                            Gesture::Move(x, y) => {
+                                if let Some((a, at)) = &mut web {
+                                    *at = [x as f32 / px as f32 - a[0], y as f32 / px as f32 - a[1]];
+                                    (v.web_req)(WebReq::Touch { x: at[0], y: at[1], phase: "move" });
+                                }
                             }
                             Gesture::Up => {
                                 v.hold = None;
+                                input::MOVES.store(false, std::sync::atomic::Ordering::Relaxed);
+                                if let Some((_, [x, y])) = web.take() {
+                                    let phase = if view::web_front(&v) { "end" } else { "cancel" };
+                                    (v.web_req)(WebReq::Touch { x, y, phase });
+                                }
                                 if let Some((id, _)) = v.pressed {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(80)));
                                 }
                             }
-                            // 浏览器的页在前面：手指挪多少，页滚多少。别的手势不管。
-                            Gesture::Drag(dy) if view::web_front(&v) => {
+                            // 浏览器的页在前面：手指怎么动已经交给它了，认出来的手势不管。
+                            Gesture::Drag(_) if view::web_front(&v) => {
                                 v.pressed = None;
                                 v.hold = None;
-                                (v.web_req)(WebReq::Scroll { dy: dy as f32 / px as f32 });
                             }
                             Gesture::LongPress(..) | Gesture::SwipeVertical(_) | Gesture::SwipeHorizontal(_) if view::web_front(&v) => {}
                             Gesture::Drag(dy) => {
@@ -1791,14 +1813,9 @@ impl Face {
                                 let act = {
                                     let h = hits.lock().unwrap();
                                     let hit = h.hits.iter().rev().find(|h| h.area.contains((x / px as i32) as f32, (y / px as i32) as f32));
-                                    hit.and_then(|hit| h.actions.iter().find(|(i, _)| *i == hit.id).map(|(_, a)| (hit.id, a.clone(), hit.area)))
+                                    hit.and_then(|hit| h.actions.iter().find(|(i, _)| *i == hit.id).map(|(_, a)| (hit.id, a.clone())))
                                 };
-                                if let Some((id, act, area)) = act {
-                                    if matches!(act, view::Act::WebTap) {
-                                        // 点在网页上：交给浏览器，位置换成框里的。
-                                        (v.web_req)(WebReq::Tap { x: x as f32 / px as f32 - area.x, y: y as f32 / px as f32 - area.y });
-                                        continue;
-                                    }
+                                if let Some((id, act)) = act {
                                     v.pressed = Some((id, Instant::now() + Duration::from_millis(160)));
                                     if let view::Act::Key(b) = act {
                                         touch.press(b);

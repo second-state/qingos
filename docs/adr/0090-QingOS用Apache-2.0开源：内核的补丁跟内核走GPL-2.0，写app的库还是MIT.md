@@ -4,7 +4,7 @@
 
 ## 背景
 
-- dragon 要把 longzhi/qingos 公开。仓库里以前没有许可证文件。
+- dragon 要把 second-state/qingos 公开。仓库里以前没有许可证文件。
 - 已经公开的几个仓库用了两种许可证：
   - qingos-sdk、vibeplay-sdk：MIT。它们是写 app 用的库。
   - VibeBuddy：GPL-3.0-or-later，素材另用 CC BY-SA 4.0。它是给人直接用的桌面程序和固件。

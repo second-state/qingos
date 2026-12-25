@@ -2630,4 +2630,5 @@ dragon 定把 QingOS 开源。许可证选 Apache-2.0：有专利条款，做产
 加了 `LICENSE`、`NOTICE`、`CONTRIBUTING.md`（中英）、`SECURITY.md`。两份 README 重写：设备写到七种，每种写清楚在真机上还是在 QEMU 里。
 查了全部 1422 个提交，没有 key、私钥和私密链接。板子 unoq 的设备树补了 SPDX 那一行。
 官网（qingos-site）加了 GitHub 的入口和「开源」一段。
-还要 dragon 做：把仓库设成公开；确认 `crates/qscreen/tests/designed-app/assets/` 里的照片能公开。
+dragon 同一天定把仓库挪到 second-state/qingos。README、`Cargo.toml`、官网里的地址都写新的。代码注释里的 `longzhi/qingos#3` 这类不改：挪了以后旧地址会跳过去。
+还要 dragon 做：挪仓库；把仓库设成公开；确认 `crates/qscreen/tests/designed-app/assets/` 里的照片能公开。

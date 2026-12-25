@@ -47,7 +47,7 @@ QingOS 还在开发，版本是 0.2。接口在版本之间会变。
 要 Rust。系统的大部分在 Mac 或 Linux 电脑上就能跑，不用开虚拟机。
 
 ```sh
-git clone https://github.com/longzhi/qingos && cd qingos
+git clone https://github.com/second-state/qingos && cd qingos
 cargo test --workspace         # 全部测试
 ./demo-day.sh                  # 七个场景，假模型、假外网，约两分钟
 ```

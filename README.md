@@ -47,7 +47,7 @@ The boards and the machines are in [docs/MACHINES.md](docs/MACHINES.md).
 You need Rust. Most of the system also runs on a Mac or a Linux computer without a virtual machine.
 
 ```sh
-git clone https://github.com/longzhi/qingos && cd qingos
+git clone https://github.com/second-state/qingos && cd qingos
 cargo test --workspace         # all tests
 ./demo-day.sh                  # seven scenes with a fake model and a fake network, about two minutes
 ```

@@ -8734,8 +8734,8 @@ col = [
         let net = |ssid: &str, signal_dbm: i32, kind: WifiKind| crate::WifiNet { ssid: ssid.into(), signal_dbm, kind };
         v.page = Page::Wifi;
         v.wifi = crate::WifiView {
-            current: Some(("ByteTrade".into(), "192.168.1.34".into())),
-            nearby: vec![net("ByteTrade", -47, WifiKind::Password), net("SINGTEL-97WD", -52, WifiKind::Account), net("ByteTrade Guest", -60, WifiKind::Open), net("楼下的网", -81, WifiKind::Password)],
+            current: Some(("Home".into(), "192.168.1.34".into())),
+            nearby: vec![net("Home", -47, WifiKind::Password), net("Cafe-2F", -52, WifiKind::Account), net("Home Guest", -60, WifiKind::Open), net("楼下的网", -81, WifiKind::Password)],
             busy: None,
             note: String::new(),
             note_ok: false,
@@ -8747,9 +8747,9 @@ col = [
         cases.push(("settings-wifi", v.clone()));
         cases.push(("settings-wifi-portrait", v.clone()));
         let mut vb = v.clone();
-        vb.wifi.busy = Some("在连 SINGTEL-97WD…".into());
+        vb.wifi.busy = Some("在连 Cafe-2F…".into());
         cases.push(("settings-wifi-busy", vb));
-        let mut e = Entry::wifi("SINGTEL-97WD");
+        let mut e = Entry::wifi("Cafe-2F");
         e.fields[0].value = "abc12345".into();
         v.entry = Some(e);
         cases.push(("entry-wifi", v.clone()));
@@ -8867,7 +8867,7 @@ col = [
         assert_eq!(*got.lock().unwrap(), vec![WifiReq::Scan]);
         v.wifi.busy = None;
         // 点一个网络，口令太短：不连，说为什么。
-        act(&mut v, Act::WifiPick("ByteTrade".into()), &bus, None);
+        act(&mut v, Act::WifiPick("Home".into()), &bus, None);
         for c in "abc 123".chars() {
             act(&mut v, Act::Type(if c == ' ' { Key::Space } else { Key::Char(c) }), &bus, None);
         }
@@ -8882,9 +8882,9 @@ col = [
         // 够长了，按键盘的「完成」：口令原样交出去（空格也算），表收起，页上说在连。
         act(&mut v, Act::Type(Key::Char('4')), &bus, None);
         act(&mut v, Act::Type(Key::Done), &bus, None);
-        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "ByteTrade".into(), psk: "abc 1234".into() }));
+        assert_eq!(got.lock().unwrap().last(), Some(&WifiReq::Join { ssid: "Home".into(), psk: "abc 1234".into() }));
         assert!(v.entry.is_none());
-        assert_eq!(v.wifi.busy.as_deref(), Some("在连 ByteTrade…"));
+        assert_eq!(v.wifi.busy.as_deref(), Some("在连 Home…"));
     }
 
     /// 没有密码的 Wi‑Fi 点了就连，不出键盘；连不了的没有按钮，说为什么。

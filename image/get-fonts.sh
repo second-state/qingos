@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # 小屏的字体：思源黑体（OFL）两个字重，JetBrains Mono（OFL）两个字重。放到 image/out/fonts。
+# JetBrains Mono 只在主题的数字字体写 mono 时用（ADR 0017）。默认的数字字体是 Inter Display。
 # 这里拉全部的。进数据盘的只有机型用到的几个：image/pick-fonts.py 挑。
 # 设计稿（apps 的版面 design）还按角色要几款，都是 OFL：思源黑体另三个字重、思源宋体四个字重、霞鹜文楷、龙藏体（手写）、
 # Inter Display（大数字）。这些裁到常用字（image/font-subset.py，要 fonttools），一款一两 MB。
@@ -8,13 +9,14 @@
 set -euo pipefail
 D=$(cd "$(dirname "$0")" && pwd)/out/fonts
 mkdir -p "$D"
-get() { [ -f "$D/$1" ] || { echo "   拉 $1"; curl -sSL -o "$D/$1" "$2"; }; }
+# -f：下载出错时停下，不把错误页存成字体文件。
+get() { [ -f "$D/$1" ] || { echo "   拉 $1"; curl -sSfL -o "$D/$1" "$2"; }; }
 N=https://github.com/notofonts/noto-cjk/raw/main/Sans/SubsetOTF/SC
 get NotoSansSC-Regular.otf $N/NotoSansSC-Regular.otf
 get NotoSansSC-Bold.otf $N/NotoSansSC-Bold.otf
 if [ ! -f "$D/JetBrainsMono-Regular.ttf" ]; then
   echo "   拉 JetBrains Mono"
-  curl -sSL -o "$D/jbm.zip" https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
+  curl -sSfL -o "$D/jbm.zip" https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip
   (cd "$D" && unzip -qo jbm.zip 'fonts/ttf/JetBrainsMono-Regular.ttf' 'fonts/ttf/JetBrainsMono-Bold.ttf' && mv fonts/ttf/*.ttf . && rm -rf fonts jbm.zip)
 fi
 # 设计稿的字体：原版下到临时目录，裁好放进来。

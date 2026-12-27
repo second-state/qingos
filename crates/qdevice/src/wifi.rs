@@ -174,7 +174,11 @@ pub fn failed(ssid: &str, why: &str, en: bool) -> String {
     let (e, zh) = if has("8 to 63") {
         ("The Wi‑Fi password must be 8 to 63 characters.".to_string(), "Wi‑Fi 口令要 8 到 63 个字符。".to_string())
     } else if has("cannot find the access point") {
-        (format!("Could not find {ssid} nearby."), format!("附近扫不到 {ssid}。"))
+        // 手机离开「个人热点」那一页，热点可能就不广播了（12-27 dragon 的掌机：列表里有，去连时没有了）。
+        (
+            format!("Could not find {ssid} nearby. For a phone hotspot, keep its hotspot page open."),
+            format!("附近扫不到 {ssid}。是手机热点的话，让手机停在热点那一页。"),
+        )
     } else if has("not an open network") {
         (format!("{ssid} now needs a password. Scan again."), format!("{ssid} 现在要密码。再扫一遍。"))
     } else if has("not WPA2") {

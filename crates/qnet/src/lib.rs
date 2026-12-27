@@ -244,6 +244,11 @@ pub struct Network {
     pub security: nl80211::Security,
 }
 
+/// 屏上扫附近的网，最多等多久。扫完了马上回，不等满。
+/// 连着网时 RG34XXSP 的 rtw88 在内核里一个信道一个信道地扫，扫一两个就回原来的信道停 0.2 秒，照内核的停留时间算全程要十几秒。
+/// 5 GHz 排在 2.4 GHz 后面：以前等 10 秒，149 到 165 信道常常来不及扫，开在那里的手机热点列不出来。
+pub const SCAN_WAIT: Duration = Duration::from_secs(25);
+
 /// 扫一遍附近的 Wi‑Fi，信号强的在前。没有无线网卡就报错。
 #[cfg(target_os = "linux")]
 pub async fn scan_wifi(timeout: Duration) -> Result<Vec<Network>> {

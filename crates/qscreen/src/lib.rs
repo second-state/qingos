@@ -318,6 +318,40 @@ pub struct Power {
     pub charging: bool,
 }
 
+/// 隔多久往日志里记一次电量：查放着不动、合着盖时掉得多快（ADR 0091）。
+const POWER_LOG_EVERY: Duration = Duration::from_secs(600);
+
+/// 日志里的一行电量，连着那时屏、盖子、Wi‑Fi 的样子。
+fn power_line(p: Power, millivolts: Option<u32>, screen_off: bool, lid_closed: bool, net_resting: bool, load: &str) -> String {
+    format!(
+        "battery {}%{}, {}, screen {}, lid {}, Wi‑Fi {}, load {load}",
+        p.percent,
+        millivolts.map(|m| format!(" {m} mV")).unwrap_or_default(),
+        if p.charging { "charging" } else { "discharging" },
+        if screen_off || lid_closed { "off" } else { "on" },
+        if lid_closed { "closed" } else { "open" },
+        if net_resting { "rests" } else { "not resting" },
+    )
+}
+
+/// 电池的电压（毫伏）。读不到是 None。
+fn battery_millivolts() -> Option<u32> {
+    std::fs::read_dir("/sys/class/power_supply").ok()?.flatten().find_map(|e| {
+        let p = e.path();
+        if std::fs::read_to_string(p.join("type")).ok()?.trim() != "Battery" {
+            return None;
+        }
+        Some(std::fs::read_to_string(p.join("voltage_now")).ok()?.trim().parse::<u32>().ok()? / 1000)
+    })
+}
+
+/// 一、五、十五分钟的平均负载。读不到是 `-`。
+fn load_average() -> String {
+    let s = std::fs::read_to_string("/proc/loadavg").unwrap_or_default();
+    let three = s.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
+    if three.is_empty() { "-".into() } else { three }
+}
+
 /// 开发者替电池报的电量（控制台 /api/battery）。QEMU 里没有电池，验收用它。
 static FAKE_POWER: Mutex<Option<Power>> = Mutex::new(None);
 
@@ -1917,6 +1951,7 @@ impl Face {
                     let mut data_at: Option<Instant> = None;
                     // 上次看电池、盖子是什么时候：隔一会儿看一次要不要关机。
                     let mut power_at: Option<Instant> = None;
+                    let mut power_log_at: Option<Instant> = None;
                     let mut data_lang = String::new();
                     let mut phase: u32 = 0;
                     // 长按的进度圈画在这一帧上：没有圈的那一帧留一份，圈走一格就从它重画，不重排整棵树。
@@ -2021,7 +2056,12 @@ impl Face {
                             view::projects::sync_current(&v);
                             if power_at.is_none_or(|t| t.elapsed() >= POWER_EVERY) {
                                 power_at = Some(Instant::now());
-                                view::power_watch(&mut v, &bus3, power(), Instant::now());
+                                let p = power();
+                                view::power_watch(&mut v, &bus3, p, Instant::now());
+                                if let Some(p) = p.filter(|_| power_log_at.is_none_or(|t| t.elapsed() >= POWER_LOG_EVERY)) {
+                                    power_log_at = Some(Instant::now());
+                                    eprintln!("[power] {}", power_line(p, battery_millivolts(), v.screen_off, v.lid_closed, v.net_resting, &load_average()));
+                                }
                             }
                             if DEV_ASK.swap(false, std::sync::atomic::Ordering::SeqCst) {
                                 view::dev_ask_open(&mut v);
@@ -2929,6 +2969,13 @@ mod queue_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn power_line_says_what_was_on() {
+        let p = Power { percent: 69, charging: false };
+        assert_eq!(power_line(p, Some(3712), true, false, false, "0.10 0.12 0.09"), "battery 69% 3712 mV, discharging, screen off, lid open, Wi‑Fi not resting, load 0.10 0.12 0.09");
+        assert_eq!(power_line(Power { charging: true, ..p }, None, false, true, true, "-"), "battery 69%, charging, screen off, lid closed, Wi‑Fi rests, load -");
+    }
 
     fn shown(c: Card) -> Shown {
         Shown { card: c, at: Instant::now(), when: "08:30".into() }

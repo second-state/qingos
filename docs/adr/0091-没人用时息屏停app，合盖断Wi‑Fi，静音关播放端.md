@@ -35,6 +35,14 @@
 - 单元测试：qscreen 的 `screen_turns_off_and_the_first_key_only_lights_it`、`lid_rests_wifi`，qmcp 的 `paused_thread_wakes_at_once`。
 - 真机：看日志 `screen off, nobody used it`、`Wi‑Fi rests`、`Wi‑Fi rest is over`；量改以前和以后各掉多少电。
 
+## 真机上量到的（2026-12-27，VibePlay 1.0.34）
+
+- 开着盖放着不动，53 分钟掉 10%（79% 到 69%），中间屏确实黑了。按 3300 mAh 粗算约 1.3 瓦。只量了这一次。
+- 息屏后还开着的：Wi‑Fi（省电关着）、显示控制器和面板、内存、只会 WFI 的 CPU。各占多少没量过。
+- 所以息屏不够，要休眠。为查清休眠时为什么重启，加两样日志：
+  - qinit 开机时读 RTC 的通用寄存器，说上次休眠停在哪一步（`crates/qinit/src/sleeplog.rs`）。只在 H700 上读。
+  - 有电池的设备每 10 分钟记一行电量、电压、屏、盖子、Wi‑Fi、负载（`[power]`）。
+
 ## 后果
 
 - 放着音乐的 app 五分钟没人按也会停。以后有要常响的 app，再加清单的字段。

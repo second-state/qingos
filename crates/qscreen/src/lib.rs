@@ -374,6 +374,8 @@ pub fn open_full(name: &str) -> bool {
 
 /// 隔多久看一次电池和盖子，要不要关机（ADR 0030 第 20 条）。
 const POWER_EVERY: Duration = Duration::from_secs(10);
+/// 屏黑着（息屏、合盖）时，画屏的线程多久看一次（毫秒）。按键最多晚这么久点亮。
+const DARK_LOOK: u64 = 150;
 
 /// 替合盖传感器报一下（控制台 /api/lid）：画屏的线程下一圈取走。QEMU 里没有合盖开关，验收用它。
 static LID: Mutex<Option<bool>> = Mutex::new(None);
@@ -449,6 +451,10 @@ pub struct Ready {
     pub dev_screen: bool,
     /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
     pub dim_after: Duration,
+    /// 多久没人碰就息屏（`[screen] off_secs`）。None 是不息屏（ADR 0091）。
+    pub off_after: Option<Duration>,
+    /// 让 Wi‑Fi 歇着、接着连（`[screen] lid_wifi_off`）。None 是合盖不断网（ADR 0091）。
+    pub net_rest: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// 出厂的亮度（`[screen] bright`）。设置里存了人调的就用人调的。
     pub bright: u32,
     /// 合上盖子就休眠（`[screen] lid_sleep`）。
@@ -895,6 +901,8 @@ impl Default for Ready {
             dev_set: Arc::new(|_| anyhow::bail!("这台设备没有开发者模式")),
             dev_screen: true,
             dim_after: view::DAY_DIM_AFTER,
+            off_after: None,
+            net_rest: None,
             bright: 100,
             lid_sleep: false,
             model: None,
@@ -996,6 +1004,12 @@ pub(crate) struct View {
     pub quiet_now: bool,
     /// 白天没人碰屏，调暗一些（`view::dim`）。
     pub day_dim: bool,
+    /// 息屏了：很久没人碰，背光关着，整屏 app 停着（`view::dim`，ADR 0091）。按键、碰屏点亮。
+    pub screen_off: bool,
+    /// 点亮屏的那几个键还没松开：松开以前不给 app。
+    pub wake_held: u32,
+    /// 已经让 Wi‑Fi 歇着了。
+    pub net_resting: bool,
     /// 版面里的帧放到哪一刻（毫秒，Unix 时间）。None 是不放：写了帧的图画 `image` 那张（测试、截图默认这样）。
     /// 画画的线程每一帧填，不进 `same`：换没换帧看 `view::frame_key`。
     pub anim_ms: Option<u64>,
@@ -1101,6 +1115,10 @@ pub(crate) struct View {
     pub dev_screen: bool,
     /// 白天多久没人碰就把屏调暗（`[screen] dim_secs`）。
     pub dim_after: Duration,
+    /// 多久没人碰就息屏（`[screen] off_secs`）。None 是不息屏（ADR 0091）。
+    pub off_after: Option<Duration>,
+    /// 让 Wi‑Fi 歇着、接着连（`[screen] lid_wifi_off`）。None 是合盖不断网（ADR 0091）。
+    pub net_rest: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// 局域网控制台那行（ADR 0080 第 1 条）。没有控制台是 None。
     pub console: Option<ConsoleView>,
     pub console_set: ConsoleSetFn,
@@ -1247,6 +1265,9 @@ impl Default for View {
             appearance: view::Appearance::Light,
             quiet_now: false,
             day_dim: false,
+            screen_off: false,
+            wake_held: 0,
+            net_resting: false,
             anim_ms: None,
             character: None,
             always: None,
@@ -1304,6 +1325,8 @@ impl Default for View {
             dev_ask: false,
             dev_screen: true,
             dim_after: view::DAY_DIM_AFTER,
+            off_after: None,
+            net_rest: None,
             console: None,
             console_set: Arc::new(|_| anyhow::bail!("这台设备没有控制台")),
             auto_update: true,
@@ -1431,6 +1454,9 @@ impl Face {
         v.dev_set = r.dev_set;
         v.dev_screen = r.dev_screen;
         v.dim_after = r.dim_after;
+        // 电子纸不亮也看得见，不息屏。
+        v.off_after = r.off_after.filter(|_| !v.epaper);
+        v.net_rest = r.net_rest;
         v.lid_sleep = r.lid_sleep;
         if let Some((c, set)) = r.console {
             v.console = Some(c);
@@ -1640,11 +1666,18 @@ impl Face {
                             continue;
                         }
                         v.touched = Instant::now();
+                        // 息着屏：电源键、菜单键、音量键这些的第一下只点亮，不做别的。
+                        // 碰屏的走下面那条；松开说话键照常报。
+                        if v.screen_off && !matches!(g, Gesture::Down(..) | Gesture::Talk(false)) {
+                            view::screen_on(&mut v);
+                            continue;
+                        }
                         // 屏暗着：这一下只点亮。手指落下时定，后面的拖、点、长按、划都不算，直到这一下的手势报完。
                         if let Gesture::Down(..) = g {
                             // 睡着时碰屏：这一下只醒，不点底下的东西。哪种屏都一样。
-                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep;
+                            v.waking = (wake_only && (v.night || v.day_dim)) || v.asleep || v.screen_off;
                             v.asleep = false;
+                            view::screen_on(&mut v);
                         }
                         // 音量键、菜单键的组合归系统，哪一页都一样，不停游戏（ADR 0030 第 21 条）。
                         match g {
@@ -1984,6 +2017,7 @@ impl Face {
                             if let Some(closed) = LID.lock().unwrap().take() {
                                 view::set_lid(&mut v, closed);
                             }
+                            view::net_rest_tick(&mut v, Instant::now());
                             if view::lid_sleep_due(&v, Instant::now()) {
                                 view::lid_sleep(&mut v);
                             }
@@ -2010,6 +2044,8 @@ impl Face {
                             // 叫人的那层刚叠上来：玩的时候正按着的键不算，免得一下就按到「去看看」（ADR 0042）。
                             let fresh_call = v.calling.as_ref().is_some_and(|c| c.3.elapsed() < view::CALL_GRACE);
                             let down = if v.lid_closed || fresh_call { 0 } else { down };
+                            // 息着屏时按的第一下只点亮（ADR 0091）。
+                            let down = view::wake_keys(&mut v, down, input::buttons());
                             // 玩游戏按的键也算有人在用：屏不暗。
                             let held = if v.lid_closed { 0 } else { input::buttons() };
                             view::keys_used(&mut v, down, held);
@@ -2111,9 +2147,10 @@ impl Face {
                         // 整屏页：app 交了新的一帧就放大画上去，不排版。问话来了停下、让给问话。
                         let live = {
                             let v = view.lock().unwrap();
-                            v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !view::projects::layer_on(&v) && !v.lid_closed && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone())
+                            let app = v.full.as_ref().filter(|_| !v.full_menu && v.calling.is_none() && !view::projects::layer_on(&v) && !v.lid_closed && !v.screen_off && v.ask.is_empty() && matches!(v.sys, Sys::None)).map(|(_, a)| a.clone());
+                            app.map(|a| (a, input::buttons() & !v.wake_held))
                         };
-                        if let Some(app) = live {
+                        if let Some((app, held)) = live {
                             let fresh = !full_on.as_ref().is_some_and(|a| Arc::ptr_eq(a, &app));
                             if fresh {
                                 if let Some(old) = full_on.take() {
@@ -2122,7 +2159,7 @@ impl Face {
                                 app.pause(false);
                                 full_on = Some(app.clone());
                             }
-                            app.set_buttons(input::buttons());
+                            app.set_buttons(held);
                             let want = WANT_FRAME.load(std::sync::atomic::Ordering::SeqCst);
                             let toast_moved = toast != full_toast;
                             if app.draw(&mut full_buf, size.0 as usize, size.1 as usize, fresh || want || toast_moved) {
@@ -2337,7 +2374,9 @@ impl Face {
                             last_frames = frames;
                         }
                         // 有画布的框：勤着看 app 交没交新的一块（一秒约三十次）。
-                        std::thread::sleep(Duration::from_millis(if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
+                        // 屏黑着没有东西要画，只等按键和开盖：少醒几次（ADR 0091）。
+                        let dark = v.lid_closed || v.screen_off;
+                        std::thread::sleep(Duration::from_millis(if dark { DARK_LOOK } else if !boxes.is_empty() { 30 } else if animating { 100 } else { 60 }));
                     }
                 })
                 .context("cannot start the drawing thread")?;
@@ -2800,6 +2839,7 @@ fn same(a: &View, b: &View) -> bool {
         && a.appearance == b.appearance
         && a.quiet_now == b.quiet_now
         && a.day_dim == b.day_dim
+        && a.screen_off == b.screen_off
         && a.asking == b.asking
         && a.opened == b.opened
         && a.pages == b.pages

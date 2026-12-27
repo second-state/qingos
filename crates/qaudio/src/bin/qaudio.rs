@@ -97,6 +97,8 @@ struct Args {
     call_fd: Option<i32>,
     /// 插话（ADR 0024）：说话时也听，消掉回声，人开口就停下来听。
     barge: bool,
+    /// 静音这么久就关掉播放端（ADR 0091）。没给是一直开着。
+    idle_close: Option<Duration>,
     /// 唤醒词（ADR 0071）：模型的目录、名字、模型认的写法、门限。
     wake_model: Option<PathBuf>,
     wake_word: String,
@@ -122,6 +124,7 @@ fn parse_args() -> Args {
         realtime: false,
         call_fd: None,
         barge: false,
+        idle_close: None,
         wake_model: None,
         wake_word: String::new(),
         wake_tokens: String::new(),
@@ -145,6 +148,7 @@ fn parse_args() -> Args {
             "--realtime" => a.realtime = true,
             "--call-fd" => a.call_fd = it.next().and_then(|v| v.parse().ok()),
             "--barge" => a.barge = true,
+            "--idle-close-secs" => a.idle_close = it.next().and_then(|v| v.parse().ok()).filter(|n| *n > 0).map(Duration::from_secs),
             "--wake-model" => a.wake_model = it.next().map(PathBuf::from),
             "--wake-word" => a.wake_word = it.next().unwrap_or_default(),
             "--wake-tokens" => a.wake_tokens = it.next().unwrap_or_default(),
@@ -324,7 +328,7 @@ fn main() -> Result<()> {
     // 音箱。开了插话，喇叭放的声音同样交一份给回声消除。
     let far = args.barge.then(Far::default);
     let speaker = match &args.alsa {
-        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone(), game.clone()),
+        Some(spec) => open_playback(spec.clone(), args.mixer.clone(), gain_of(args.volume), line.clone(), far.clone(), game.clone(), args.idle_close),
         None => Speaker::None,
     };
     let mut barge = far.map(|f| Barge::new(f, threshold));
@@ -863,6 +867,8 @@ const CAPTURE_TRIES: &[(u32, u32)] = &[
     (48_000, 6),
     (48_000, 8),
 ];
+/// 播放端关着时多久看一次有没有游戏、通话的声音。
+const REST_LOOK: Duration = Duration::from_millis(50);
 /// 播放按这个顺序试。
 const PLAYBACK_TRIES: &[(u32, u32)] = &[
     (48_000, 2),
@@ -1109,14 +1115,18 @@ fn tick_tone() -> Vec<f32> {
     tone(0.05)
 }
 
-fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>, game: Game) -> Speaker {
+fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: Option<Far>, game: Game, idle_close: Option<Duration>) -> Speaker {
     let (tx, rx) = mpsc::channel::<(Vec<f32>, u32, u64)>();
     let cut = Arc::new(AtomicU64::new(0));
     let busy = Arc::new(AtomicBool::new(false));
     let followed = Arc::new(AtomicU8::new(0));
     let gain = Arc::new(AtomicU32::new(gain.to_bits()));
     let (cut2, busy2, followed2, gain2) = (cut.clone(), busy.clone(), followed.clone(), gain.clone());
+    // 回声消除要喇叭和参考一直对得上：开着插话时不关。
+    let idle_close = idle_close.filter(|_| far.is_none());
     std::thread::spawn(move || {
+        // 上一次是没声音自己关的：再开时不再打一遍控件。
+        let mut rested = false;
         let mut watch = Watch::new("speaker", Instant::now() + BOOT_GRACE);
         let mut queue: std::collections::VecDeque<(Vec<f32>, u32, u64)> =
             std::collections::VecDeque::new();
@@ -1133,7 +1143,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                         set_mixer(card, &mixer);
                         mixed = true;
                         // 控件和现在的值打一份：USB 声卡没声音时看音量是不是最低、是不是静音。控件太多的（板载声卡）不列。
-                        if let Ok(list) = alsa::mixer_list(card, 32) {
+                        if let Some(list) = (!rested).then(|| alsa::mixer_list(card, 32).ok()).flatten() {
                             emit(json!({ "event": "mixer", "card": card, "controls": list }));
                         }
                     }
@@ -1166,6 +1176,9 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 emit(json!({ "event": "error", "what": what }));
             }
             // 流一直开着：没话说就灌静音。不停不启，就没有欠载和重启的事。写不进去（拔了）就关掉重开。
+            // 写了 `idle_close` 的机型：静音够久就关掉，codec 和功放跟着断电（ADR 0091）。
+            let mut quiet_since = Instant::now();
+            rested = false;
             let ch = pcm.channels as usize;
             let step = pcm.period_frames as usize;
             let silence = vec![0i16; step * ch];
@@ -1185,6 +1198,12 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                     if let Some((secs, t0, cut)) = run.take() {
                         emit(json!({ "event": "level", "v": 0.0 }));
                         emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": cut }));
+                    }
+                    if lock(&line).is_some() || !lock(&game).is_empty() {
+                        quiet_since = Instant::now();
+                    } else if idle_close.is_some_and(|d| quiet_since.elapsed() >= d) {
+                        rested = true;
+                        break 'play;
                     }
                     // 在通话：放对方的一帧（20 ms），写满了会等，放的速度由声卡定。没在通话就灌静音。
                     let call_far = lock(&line).as_mut().map(|c| c.next_far());
@@ -1279,6 +1298,7 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                     r.2 |= cut || broken;
                 }
                 busy2.store(false, Ordering::Relaxed);
+                quiet_since = Instant::now();
                 if broken {
                     break 'play;
                 }
@@ -1287,6 +1307,17 @@ fn open_playback(spec: String, mixer: Vec<String>, gain: f32, line: Line, far: O
                 emit(json!({ "event": "played", "secs": secs, "took_ms": t0.elapsed().as_millis() as u64, "cut": true }));
             }
             drop(pcm);
+            if rested {
+                // 等到有声音要放再开。
+                while queue.is_empty() && lock(&line).is_none() && lock(&game).is_empty() {
+                    match rx.recv_timeout(REST_LOOK) {
+                        Ok(item) => queue.push_back(item),
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                    }
+                }
+                continue;
+            }
             watch.lost(Instant::now());
             std::thread::sleep(RETRY);
         }

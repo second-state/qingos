@@ -43,6 +43,7 @@ mic_plug = true                      # 麦克风是插上的（真机只有 USB 
 silence_secs = 0.9                   # 停 0.9 秒才算说完：说「把飞船……改快一点」时句中常停，0.5 会切断
 command = "/bin/qaudio"
 alsa = "auto"
+idle_close_secs = 5                  # 静音 5 秒就关播放端，有声音再开（ADR 0091）
 memory_mb = 64
 
 [screen]
@@ -50,6 +51,8 @@ enabled = true
 device = "/dev/dri/card0"
 form = "handheld"                    # 掌机：像素画法开着时一个点放大 2 倍（Form::pixel_size）
 front_secs = 45
+off_secs = 300                       # 5 分钟没人碰就息屏、停下整屏 app；插着充电线不息（ADR 0091）
+lid_wifi_off = true                  # 合盖 10 秒断 Wi‑Fi，打开再连（ADR 0091）
 home = "full"                        # 家只列整屏 app（ADR 0031）
 tabs = false                         # 不画「家 / 设置」那排入口：屏矮。设置在家的最下面一行，B 回家
 settings = ["system", "wifi", "apps"] # 设置首页只列这三项：没有麦克风，用不到 agent、模型、权限、记忆；家固定，没有版面和家在哪

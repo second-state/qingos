@@ -115,6 +115,9 @@ impl AudioProcess {
         if cfg.barge {
             args.push("--barge".into());
         }
+        if cfg.idle_close_secs > 0 {
+            args.extend(["--idle-close-secs".into(), cfg.idle_close_secs.to_string()]);
+        }
         // 开始听的声音（ADR 0073）：app 上次交的那段。读不了就用系统的叮。
         if let Some(data) = &cfg.listen_wav {
             match sound_file(&qcore::card::Sound { mime: "audio/wav".into(), data: data.clone() }) {

@@ -30,6 +30,9 @@ fn fits_on(format: Format, screen: Option<(usize, usize)>) -> Result<(), String>
 /// 设备上交给音频进程的采样率：和通话一样 16 kHz。
 pub const DEVICE_RATE: u32 = 16_000;
 
+/// 没有整屏 app 在跑时多久看一次有没有新的在跑。游戏开起来，第一声最多晚这么久。
+const IDLE_LOOK: std::time::Duration = std::time::Duration::from_millis(100);
+
 /// 设备上的声音：每 20 ms 把在跑的整屏 app 的合成器混一帧，交给音频进程（`call::send_game`）。
 /// `apps` 每次给现在跑着的整屏 app。停着的、不响的跳过；都不响就不发。
 pub fn pump(apps: impl Fn() -> Vec<Arc<Full>> + Send + 'static) {
@@ -38,19 +41,23 @@ pub fn pump(apps: impl Fn() -> Vec<Arc<Full>> + Send + 'static) {
         .spawn(move || {
             let n = DEVICE_RATE as usize / 50;
             let (mut buf, mut one) = (vec![0f32; n], vec![0f32; n]);
-            let t0 = std::time::Instant::now();
+            let mut t0 = std::time::Instant::now();
             let mut k = 0u32;
             loop {
                 k += 1;
                 if let Some(wait) = (std::time::Duration::from_millis(20) * k).checked_sub(t0.elapsed()) {
                     std::thread::sleep(wait);
                 }
+                let playing: Vec<Arc<Full>> = apps().into_iter().filter(|f| !f.paused()).collect();
+                if playing.is_empty() {
+                    // 没有在跑的：不用一秒看五十次（ADR 0091）。接着跑时重新对时，不补停着的那一段。
+                    std::thread::sleep(IDLE_LOOK);
+                    (t0, k) = (std::time::Instant::now(), 0);
+                    continue;
+                }
                 buf.fill(0.0);
                 let mut any = false;
-                for f in apps() {
-                    if f.paused() {
-                        continue;
-                    }
+                for f in playing {
                     f.synth(|s| {
                         if s.busy() {
                             s.render(&mut one);

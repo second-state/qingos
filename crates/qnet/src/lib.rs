@@ -92,6 +92,19 @@ static LEASED_AT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mute
 #[cfg(target_os = "linux")]
 static BUSY: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// 让 Wi‑Fi 歇着（ADR 0091）：合着盖时省电。[`keep`] 照它断开或重连。
+static REST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static REST_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+/// 歇着（`true`）：断开 Wi‑Fi、放下无线网卡，不重连。`false`：拉起来，连回去。有线的网不动。
+pub fn rest(on: bool) {
+    if REST.swap(on, std::sync::atomic::Ordering::SeqCst) != on {
+        #[cfg(target_os = "linux")]
+        REST_CHANGED.notify_one();
+    }
+}
+
 /// 现在联着的网。
 pub fn current() -> Option<NetInfo> {
     STATE.read().unwrap().clone()
@@ -419,8 +432,35 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
     let mut next_try = std::time::Instant::now() + if lost { wait } else { Duration::ZERO };
     // 网关回过 ping 没有（有的网关不回 ping：那就不靠它判断），连着几次没回。
     let (mut gw_answers, mut gw_misses) = (false, 0u32);
+    let mut resting = false;
     loop {
-        tokio::time::sleep(TICK).await;
+        tokio::select! {
+            _ = tokio::time::sleep(TICK) => {}
+            _ = REST_CHANGED.notified() => {}
+        }
+        // 歇着（ADR 0091）：断开、放下无线网卡，不重连。不歇了马上重连，不等退避。
+        let want_rest = REST.load(std::sync::atomic::Ordering::SeqCst);
+        if want_rest && !resting {
+            // 别人正在连：等它连完再放下，免得它连上以后网卡一直开着。
+            let _busy = BUSY.lock().await;
+            // 等的时候可能又打开了。
+            if REST.load(std::sync::atomic::Ordering::SeqCst) {
+                resting = true;
+                if let Some(wl) = wifi::first_wireless() {
+                    eprintln!("[net] Wi‑Fi rests, {wl} goes down");
+                    let _ = wifi::disconnect(&wl);
+                    if let Err(e) = ifconfig::down(&wl) {
+                        eprintln!("[net] cannot bring {wl} down: {e:#}");
+                    }
+                }
+            }
+        }
+        if !want_rest && resting {
+            resting = false;
+            eprintln!("[net] Wi‑Fi rest is over");
+            wait = TICK;
+            next_try = std::time::Instant::now();
+        }
         if BUSY.try_lock().is_err() {
             continue;
         }
@@ -468,7 +508,10 @@ pub async fn keep(timeout: Duration, on: impl Fn(Change)) {
             let name = current().map(|i| i.ifname).unwrap_or_default();
             eprintln!("[net] offline ({name}), connecting again in {} s", wait.as_secs());
             on(Change::Lost(name));
-            next_try = std::time::Instant::now() + wait;
+            next_try = std::time::Instant::now() + if resting { Duration::ZERO } else { wait };
+        }
+        if resting {
+            continue;
         }
         if std::time::Instant::now() < next_try {
             continue;

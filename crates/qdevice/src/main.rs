@@ -810,6 +810,8 @@ async fn main() -> Result<()> {
             },
             dev_screen: cfg.dev.screen,
             dim_after: std::time::Duration::from_secs(cfg.screen.dim_secs),
+            off_after: (cfg.screen.off_secs > 0).then(|| std::time::Duration::from_secs(cfg.screen.off_secs)),
+            net_rest: cfg.screen.lid_wifi_off.then(|| Arc::new(qnet::rest) as Arc<dyn Fn(bool) + Send + Sync>),
             bright: cfg.screen.bright,
             // 开机固件要带休眠（mem_sleep 里有 deep）。升级上来、固件还是老的机器先不睡，照旧合久了关机。
             lid_sleep: cfg.screen.lid_sleep && std::fs::read_to_string("/sys/power/mem_sleep").is_ok_and(|s| s.contains("deep")),

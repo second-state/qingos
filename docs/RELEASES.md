@@ -13,7 +13,11 @@
 - **所有产品都会变的**：停着的整屏 app，线程从一秒醒 60 次降到 1 次。没有开关。
 - **Gloria**：`f76c9592`。
 - **验过的**：测试、clippy、边界和日志的 lint、七场景彩排。CI 的 `mac` 和 `boot`（x86 的 QEMU 开机）。
-- **没验的**：真机一块都没上，省了多少电没量过。QEMU（arm64）里掌机的验收还没跑，打标签以前补上。
+  QEMU（arm64）里：`game`、`market`、`nearby`、`front`、`call`、`listen`、`frame`、`console-switch`、`dev-unlock` 九个 `image/*-test.sh`，VibePlay 的 `git-app-test.sh`。
+  省电的三样在 `handheld` 上另外看过：息屏后第一下按键只点亮；充电时不息屏；静音关播放端，有声音再开；合盖 10 秒断 Wi‑Fi（模拟网卡），打开后重新连上热点。
+  VibePlay 的发布脚本只出不传跑过，构建记录里没有 `-dirty`。
+- **没验的**：真机一块都没上。真 Wi‑Fi 开盖后拿不拿得到地址、喇叭关开时有没有爆音、省了多少电，都要在真机上看。
+  登录页（`weblogin-test.sh`）、没有密码的 Wi‑Fi、工作区、桌屏和别的机型，这一版没有重跑。用 Gloria 的产品先跑 `weblogin-test.sh` 再用这一版。
 
 ## v0.2.1（2026-12-24）
 

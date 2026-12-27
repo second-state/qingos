@@ -2693,3 +2693,16 @@ dragon 把仓库迁到了 second-state/qingos。公开时带着历史，不另�
 #282 的改动（字体的注释、`get-fonts.sh` 的 `curl -f`）和 main 冲突，搬到了这次的 PR 里。
 #306（qbrowser 跟到 Gloria f76c959，手指的事件原样交给网页）12-17 起一直开着，和 main 只在锁文件上冲突。合到了这次的 PR 里。
 合上以后跑了：`crates/qbrowser` 的测试 5 个过，qscreen、qmcp、qdevice、qcore 的测试过，log-lint、boundary-lint 干净。`image/weblogin-test.sh` 没重跑。
+
+## 2026-12-27 掌机没人用时省电（ADR 0091）
+
+- 起因：dragon 说 VibePlay 1.0.33 放着没动、合盖以后都耗电快。读代码：没人用时屏只调暗，别的都在跑。
+- 改：
+  - `[screen] off_secs`：没人碰够久就息屏、停下整屏 app。第一下按键只点亮。插着充电线不息屏。
+  - `[screen] lid_wifi_off`：合盖 10 秒断 Wi‑Fi、放下网卡，打开再连。
+  - `[audio] idle_close_secs`：静音够久就关播放端。以前一直灌静音，codec 和功放停不下来。
+  - 停着的 app 的线程以前一秒醒 60 次，现在一秒一次，接着跑时马上叫醒。所有机型都一样。
+  - 屏黑着时，画屏的线程从 60 毫秒看一次改成 150 毫秒。
+- 三个配置默认都关。参考机型 `handheld` 打开了。
+- 没验：没上板，没量过省了多少。上板先听关、开播放端有没有「噗」的一声，再看开盖后 Wi‑Fi 连不连得回来。
+- 没做：合盖休眠（下一步）；息屏时关掉显示控制器和面板。

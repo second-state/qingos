@@ -195,6 +195,32 @@ pub struct WasmApp {
     timer_gen: Arc<AtomicU64>,
     /// 停了（卸了）：端口不再开。
     halted: std::sync::atomic::AtomicBool,
+    /// 定频的线程停着时在这里等（ADR 0091）：[`WasmApp::pause`] 接着跑时叫醒它。
+    wake: Arc<Wake>,
+}
+
+/// 让停着的定频线程睡，接着跑时马上醒。里面是接着跑过几次：等之前记下，变了就不等，不会漏掉一次。
+#[derive(Default)]
+struct Wake {
+    runs: Mutex<u64>,
+    cond: std::sync::Condvar,
+}
+
+impl Wake {
+    fn seen(&self) -> u64 {
+        *self.runs.lock().unwrap()
+    }
+
+    fn wake(&self) {
+        *self.runs.lock().unwrap() += 1;
+        self.cond.notify_all();
+    }
+
+    /// 等到有人叫，最多 `longest`。`seen` 以后叫过就不等。
+    fn wait(&self, seen: u64, longest: std::time::Duration) {
+        let g = self.runs.lock().unwrap();
+        let _ = self.cond.wait_timeout_while(g, longest, |n| *n == seen).unwrap();
+    }
 }
 
 /// 在后台收连接、叫人（docs/adr/0042）。清单写了 background 才开，一台设备只给一个 app。
@@ -213,6 +239,8 @@ static BACKGROUND: Mutex<Option<String>> = Mutex::new(None);
 pub const CALL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// 在后台时一秒调几次 `qing_tick`：收连接靠事件，不靠帧，少调省电。
 const BACKGROUND_HZ: u32 = 2;
+/// 停着的 app 的定频线程最多睡多久：醒来只看 app 还在不在（ADR 0091）。以前按帧率醒，一个 app 一秒 60 次。
+const PAUSED_NAP: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl Background {
     /// 开着后台，盖子也开着。
@@ -1171,6 +1199,7 @@ impl WasmApp {
             fingerprint,
             timer_gen: timer_gen.clone(),
             halted: std::sync::atomic::AtomicBool::new(false),
+            wake: Arc::default(),
         });
         if let Some(mut rx) = timer_rx {
             let weak = Arc::downgrade(&me);
@@ -1267,7 +1296,7 @@ impl WasmApp {
     pub fn every(self: &Arc<Self>, hz: u32) -> Result<()> {
         let period = std::time::Duration::from_secs_f64(1.0 / hz.clamp(1, MAX_RATE_HZ) as f64);
         let weak = Arc::downgrade(self);
-        let name = self.name.clone();
+        let (name, wake) = (self.name.clone(), self.wake.clone());
         std::thread::Builder::new()
             .name(format!("rate-{name}"))
             .spawn(move || {
@@ -1291,6 +1320,8 @@ impl WasmApp {
                         next = std::time::Instant::now();
                         continue;
                     }
+                    // 先记下再看停没停：看完以后才接着跑的，下面不会等。
+                    let seen = wake.seen();
                     if app.full().paused() {
                         let behind = app.blueprint.background.live() && !app.halted.load(Ordering::Relaxed);
                         if behind && bg_at.elapsed().as_secs_f64() >= 1.0 / BACKGROUND_HZ as f64 {
@@ -1298,7 +1329,8 @@ impl WasmApp {
                             app.tick();
                         }
                         drop(app);
-                        std::thread::sleep(period);
+                        let every = std::time::Duration::from_secs_f64(1.0 / BACKGROUND_HZ as f64);
+                        wake.wait(seen, if behind { every.saturating_sub(bg_at.elapsed()).max(period) } else { PAUSED_NAP });
                         next = std::time::Instant::now();
                         continue;
                     }
@@ -1410,6 +1442,9 @@ impl WasmApp {
     /// 写了 background 的：不在前台照开端口，只有合盖撤（ADR 0042）。
     pub fn pause(&self, on: bool) {
         self.blueprint.full.pause(on);
+        if !on {
+            self.wake.wake();
+        }
         let Some(l) = &self.blueprint.listen else { return };
         let behind = on && self.blueprint.background.live();
         if (on && !behind) || self.halted.load(Ordering::Relaxed) {
@@ -2284,9 +2319,28 @@ mod tests {
         app.halt();
     }
 
+    /// 停着的定频线程（ADR 0091）：接着跑时马上醒；等之前就叫过的不漏。
+    #[test]
+    fn paused_thread_wakes_at_once() {
+        let long = std::time::Duration::from_secs(20);
+        let w = Arc::new(Wake::default());
+        let seen = w.seen();
+        w.wake();
+        let t = std::time::Instant::now();
+        w.wait(seen, long);
+        assert!(t.elapsed().as_secs() < 5, "等之前叫过：不等");
+        let (w2, seen) = (w.clone(), w.seen());
+        let h = std::thread::spawn(move || w2.wait(seen, long));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        w.wake();
+        h.join().unwrap();
+        assert!(t.elapsed().as_secs() < 5);
+        w.wait(w.seen(), std::time::Duration::from_millis(1));
+    }
+
     /// 一个手拼的模块：每次 `qing_tick` 给 MCU 发 "abc"（ADR 0021）。
     /// 按 100 Hz 调，0.3 秒里该发二三十帧；MCU 只给一个 app，前一个卸了才轮到下一个。
-    #[cfg(feature = "wasm-compile")]
+    #[cfg(feature = "device-compile")]
     #[test]
     fn ticks_at_rate_and_mcu_has_one_owner() {
         const TICK: &str = "0061736d01000000011a0560027f7f017f60017f017f60027f7f0060027f7f017e6000000211010471696e67086d63755f73656e640000030504010203040503010001073b05066d656d6f727902000a71696e675f616c6c6f6300010971696e675f6672656500020971696e675f63616c6c00030971696e675f7469636b00040a190405004180080b02000b040042000b09004110410310001a0b0b09010041100b03616263";
@@ -2298,7 +2352,7 @@ mod tests {
         let load = |name: &str| WasmApp::load(name, path.to_str().unwrap(), None, false, false, false, false, true, false, 0, "", Default::default(), 1, None, Default::default(), Bus::new());
         let app = load("one").unwrap();
         let e = load("two").err().expect("MCU 已经归 one 了");
-        assert!(format!("{e:#}").contains("一台设备只给一个 app"), "{e:#}");
+        assert!(format!("{e:#}").contains("only one app on a device can have it"), "{e:#}");
         app.every(100).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(300));
         drop(app);

@@ -1553,6 +1553,8 @@ pub(crate) fn call_person(v: &mut View, app: &str, text: &str, text_zh: &str) {
         eprintln!("[call] {app} calls the person, the lid is closed, not shown");
         return;
     }
+    // 要人看：息着的屏点亮（ADR 0091）。它自己在前台、因为息屏停着的也走这里。
+    screen_on(v);
     let front = v.full.as_ref().map(|f| f.0.clone()).unwrap_or_else(|| "家".into());
     if front == app {
         // 它自己就在前台：人看得见它，不用叠。
@@ -2931,6 +2933,46 @@ pub(crate) fn dim(v: &mut View, quiet_now: bool) {
     v.quiet_now = quiet_now;
     v.night = quiet_now && calm && idle > std::time::Duration::from_secs(30);
     v.day_dim = !v.night && calm && v.near_until.is_none() && idle > v.dim_after;
+    // 插着充电线不息屏：不耗电池，摆在桌上当钟的还看得见。
+    let off = calm && !v.charging && v.near_until.is_none() && v.off_after.is_some_and(|d| idle > d);
+    if off != v.screen_off {
+        eprintln!("[screen] screen {}", if off { "off, nobody used it" } else { "on" });
+    }
+    v.screen_off = off;
+}
+
+/// 点亮息着的屏（ADR 0091）。整屏 app 从停下的那一帧接着跑。
+pub(crate) fn screen_on(v: &mut View) {
+    v.touched = Instant::now();
+    if std::mem::take(&mut v.screen_off) {
+        eprintln!("[screen] screen on");
+    }
+}
+
+/// 息着屏时按了游戏键：只点亮，这一下不算，按着的键松开以前也不给 app。返回还算数的键。
+pub(crate) fn wake_keys(v: &mut View, down: u32, held: u32) -> u32 {
+    v.wake_held &= held;
+    if v.lid_closed || !v.screen_off || (down | held) == 0 {
+        return down;
+    }
+    screen_on(v);
+    v.wake_held = held;
+    0
+}
+
+/// 盖子合上多久断 Wi‑Fi：合一下就打开的不断，重连要十几秒。
+pub(crate) const LID_NET_AFTER: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// 合着盖时断开 Wi‑Fi，打开就连回来（ADR 0091）。合着盖后台的 app 本来就不收连接（ADR 0042），断了不少什么。
+/// 插着充电线、正在升级、正在装 app 时不断。
+pub(crate) fn net_rest_tick(v: &mut View, now: Instant) {
+    let Some(rest) = v.net_rest.clone() else { return };
+    let busy = v.charging || v.sys != Sys::None || v.update.busy.is_some() || v.market.busy.is_some();
+    let on = v.lid_closed && !busy && v.lid_at.is_some_and(|t| now.saturating_duration_since(t) >= LID_NET_AFTER);
+    if on != v.net_resting {
+        v.net_resting = on;
+        rest(on);
+    }
 }
 
 /// 按了或按着游戏键（`down` 是这一圈按下过的，`held` 是正按着的）也算有人在用。
@@ -2944,7 +2986,7 @@ pub(crate) fn keys_used(v: &mut View, down: u32, held: u32) {
 /// 屏的亮度，0 到 1：有背光调背光，没有就每个点乘它。
 pub(crate) fn brightness(v: &View) -> f32 {
     // 盖子合着：屏黑着（有背光关背光）。
-    if v.lid_closed {
+    if v.lid_closed || v.screen_off {
         return 0.0;
     }
     let base = if v.night {
@@ -10261,6 +10303,89 @@ col = [
         v.sys = Sys::Booting;
         dim(&mut v, false);
         assert_eq!(brightness(&v), 1.0);
+    }
+
+    /// 息屏（ADR 0091）：没人碰够久就关背光；充电、有人要看时不息；第一下按键只点亮，松开以前不给 app。
+    #[test]
+    fn screen_turns_off_and_the_first_key_only_lights_it() {
+        let _theme = theme_lock();
+        let ago = |s: u64| Instant::now() - std::time::Duration::from_secs(s);
+        let mut v = game_view("en");
+        v.sys = Sys::None;
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(!v.screen_off && brightness(&v) > 0.0, "机型没写就不息屏");
+        v.off_after = Some(std::time::Duration::from_secs(300));
+        v.touched = ago(299);
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.touched = ago(301);
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        assert_eq!(brightness(&v), 0.0);
+        assert_eq!(wake_keys(&mut v, 0, 0), 0);
+        assert!(v.screen_off, "没按键不亮");
+        // 按 A：只点亮。
+        assert_eq!(wake_keys(&mut v, crate::input::KEY_A, crate::input::KEY_A), 0, "这一下不算");
+        dim(&mut v, false);
+        assert!(!v.screen_off && brightness(&v) > 0.0);
+        assert_eq!(v.wake_held, crate::input::KEY_A, "松开以前不给 app");
+        assert_eq!(wake_keys(&mut v, crate::input::KEY_B, crate::input::KEY_A | crate::input::KEY_B), crate::input::KEY_B, "亮了以后按别的照常");
+        assert_eq!(wake_keys(&mut v, 0, 0), 0);
+        assert_eq!(v.wake_held, 0);
+        // 插着充电线不息屏。
+        v.touched = ago(1000);
+        v.charging = true;
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.charging = false;
+        // 守门人在问：亮着。
+        v.ask = "?".into();
+        dim(&mut v, false);
+        assert!(!v.screen_off);
+        v.ask.clear();
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        // 后台的 app 叫人：点亮。它自己就在前台也一样。
+        call_person(&mut v, "timer", "x", "x");
+        assert!(!v.screen_off && v.calling.is_some());
+        v.calling = None;
+        open_full(&mut v, "skyfire");
+        v.touched = ago(1000);
+        dim(&mut v, false);
+        assert!(v.screen_off);
+        call_person(&mut v, "skyfire", "x", "x");
+        assert!(!v.screen_off && v.calling.is_none());
+    }
+
+    /// 合盖断 Wi‑Fi（ADR 0091）：合够 10 秒才断，打开马上连；充电、升级时不断。
+    #[test]
+    fn lid_rests_wifi() {
+        let _theme = theme_lock();
+        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let l = log.clone();
+        let mut v = View::default();
+        v.sys = Sys::None;
+        v.net_rest = Some(std::sync::Arc::new(move |on| l.lock().unwrap().push(on)));
+        set_lid(&mut v, true);
+        let shut = v.lid_at.unwrap();
+        net_rest_tick(&mut v, shut + LID_NET_AFTER - std::time::Duration::from_millis(1));
+        assert!(log.lock().unwrap().is_empty(), "合一下就开的不断");
+        v.update.busy = Some("x".into());
+        net_rest_tick(&mut v, shut + LID_NET_AFTER);
+        assert!(log.lock().unwrap().is_empty(), "正在升级不断");
+        v.update.busy = None;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER);
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true], "只说一次");
+        v.charging = true;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true, false], "插上充电线就连回来");
+        v.charging = false;
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        set_lid(&mut v, false);
+        net_rest_tick(&mut v, shut + LID_NET_AFTER * 2);
+        assert_eq!(*log.lock().unwrap(), [true, false, true, false], "打开就连");
     }
 
     #[test]

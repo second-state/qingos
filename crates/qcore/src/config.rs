@@ -1275,6 +1275,8 @@ pub struct AudioCfg {
     pub mic: bool,
     /// 插话（ADR 0024）：设备说话时也听，消掉回声，人开口就停下来听。真房间里还没验过，先默认关。
     pub barge: bool,
+    /// 静音这么久就关掉播放端，有声音再开（秒）。0 是一直开着灌静音。靠电池的机型用；开着插话时不管用（docs/adr/0091）。
+    pub idle_close_secs: u32,
     /// 唤醒词（ADR 0071）：在音频进程里本地认。产品配置写 `[audio.wake]` 才有，不写就只有键能叫它听。
     pub wake: Option<WakeCfg>,
     /// 开始听的声音由哪个 app 交（ADR 0073）。产品配置写 `[audio.listen_sound] app = "名字"`。不写就是系统的叮。
@@ -1335,6 +1337,7 @@ impl Default for AudioCfg {
             volume: 100,
             mic: true,
             barge: false,
+            idle_close_secs: 0,
             wake: None,
             listen_sound: None,
             listen_wav: None,
@@ -1523,10 +1526,14 @@ pub struct ScreenCfg {
     pub front_secs: u64,
     /// 白天多久没人碰就把屏调暗（秒）。掌机靠电池，背光占一半的电，写短一点。
     pub dim_secs: u64,
+    /// 多久没人碰就息屏（秒），0 是不息屏。息屏时背光关、整屏 app 停下；插着充电线不息屏（docs/adr/0091）。
+    pub off_secs: u64,
     /// 出厂的亮度（百分比，10 到 100）。人调过以后用人调的。
     pub bright: u32,
     /// 合上盖子就休眠（往 /sys/power/state 写 mem），开盖或按电源键醒。板子的内核和开机固件要支持（rg34xxsp）。
     pub lid_sleep: bool,
+    /// 合上盖子就断开 Wi‑Fi、放下无线网卡，打开再连。插着充电线、正在升级或装 app 时不断（docs/adr/0091）。
+    pub lid_wifi_off: bool,
     pub theme: ThemeCfg,
     /// 镜像 qing.toml 定的版面（docs/adr/0008）。设置里存的优先；这里的优先于 app 清单的建议。
     pub layout: Option<crate::layout::Layout>,
@@ -1647,8 +1654,10 @@ impl Default for ScreenCfg {
             form: "desk".into(),
             front_secs: 45,
             dim_secs: 300,
+            off_secs: 0,
             bright: 100,
             lid_sleep: false,
+            lid_wifi_off: false,
             theme: ThemeCfg::default(),
             layout: None,
             rotate: 0,

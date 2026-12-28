@@ -478,19 +478,16 @@ pub fn mark(d: f32, color: Color) -> El {
 
 /// 标记画在别的底色上：中心填底色 `k`。
 pub fn mark_on(d: f32, color: Color, k: Color) -> El {
-    let c = |a: u8| color.with_alpha(a);
-    let stops = vec![(0.0, k), (0.46, k), (0.52, c(255)), (0.62, c(230)), (0.68, c(80)), (0.78, c(40)), (1.0, c(0))];
-    // 右下角一个被吸进去的人（dragon 定）：头已经在环里面，身子跨过环拉长出去。和环合起来像一个 Q。
-    // 人的框居中在环上（半径 0.31d，45°），框边 0.4d。
-    let f = d * 0.4;
-    let pad = d - f - (0.5 + 0.31 * 0.707 - 0.2) * d;
-    let figure = El::Icon { icon: crate::Icon::Glyph(crate::Glyph::MarkFigure), d: f, color };
+    // 颜色带透明度时（关机画面），环和人一起淡。
+    let c = |a: u8| color.with_alpha((a as u32 * color.3 as u32 / 255) as u8);
+    let stops = vec![(0.0, k), (0.475, k), (0.505, c(255)), (0.62, c(255)), (0.655, c(92)), (0.76, c(38)), (1.0, c(0))];
+    // 右下角一个被吸进去的人（dragon 定）：头已经在环里面，身子跨过环出去。和环合起来像一个 Q。
+    // 人的下面先用底色画大一圈的，人和环之间留一道缝。
+    let part = |g: crate::Glyph, color: Color| El::Icon { icon: crate::Icon::Glyph(g), d, color };
+    let figure = El::stack(part(crate::Glyph::MarkFigureGap, k), part(crate::Glyph::MarkFigure, color));
     El::boxed(Surface::None, 0.0, figure)
         .w(Len::Px(d))
         .h(Len::Px(d))
-        .main(Main::End)
-        .cross(Cross::End)
-        .pad(Edges::new(0.0, 0.0, pad, pad))
         .paint(Some(crate::Fill::Radial(0.5, 0.5, 0.5, stops)), None, None, 0.0)
 }
 

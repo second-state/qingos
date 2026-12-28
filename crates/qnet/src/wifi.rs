@@ -318,7 +318,10 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let keys = match wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(Instant::now() + HANDSHAKE)) {
         Ok(k) => k,
         Err(e) => {
-            // 热点在握手中间断开过的话，记下原因码：查为什么没连上要靠它。
+            // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
+            if let Some(c) = s.station_counts(idx) {
+                eprintln!("[wifi] handshake failed, link counters: {c}");
+            }
             if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
                 eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
             }
@@ -708,6 +711,13 @@ pub mod nl {
             let mut m = self.cmd(NLM_F_DUMP, CMD_GET_STATION);
             m.u32(ATTR_IFINDEX, idx);
             Ok(self.request(m)?.iter().filter_map(|r| crate::nl80211::parse_station(&r.attrs)).collect())
+        }
+
+        /// 和热点之间收发了多少，写日志用（[`crate::nl80211::station_counts`]）。
+        pub fn station_counts(&mut self, idx: u32) -> Option<String> {
+            let mut m = self.cmd(NLM_F_DUMP, CMD_GET_STATION);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).ok()?.iter().find_map(|r| crate::nl80211::station_counts(&r.attrs))
         }
 
         /// 每个信道的忙闲（GET_SURVEY 的 dump）。驱动不支持时内核回错。
@@ -1271,8 +1281,10 @@ pub mod wpa {
         // 第 1 帧：带热点的随机数。
         let m1 = loop {
             let f = sock.recv(deadline)?;
-            if let Some(k) = parse(&f).filter(is_msg1) {
-                break k;
+            match parse(&f) {
+                Some(k) if is_msg1(&k) => break k,
+                Some(k) => eprintln!("[wifi] key frame ignored while waiting for handshake message 1: key info {:#06x}", k.key_info),
+                None => eprintln!("[wifi] frame ignored while waiting for handshake message 1: {} bytes", f.len()),
             }
         };
         handshake_from(sock, pmk, own, ap, &m1, deadline)
@@ -1311,6 +1323,7 @@ pub mod wpa {
         // （重发的第 1 帧和我们的第 2 帧在路上错过）。只留最后一次的钥匙，MIC 就对不上，口令对也连不上。
         let started = Instant::now();
         let mut tries = vec![(answer(&m1.nonce, m1.replay)?, m1.replay)];
+        eprintln!("[wifi] got handshake message 1, sent message 2");
         let mut bad_mic = false;
         // 第 3 帧：验 MIC，解出组播钥匙。
         let (keys, m3) = loop {
@@ -1350,6 +1363,7 @@ pub mod wpa {
         let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, m3.replay, &[0u8; 32], &[]);
         sign(kck, &mut m4);
         sock.send_to(&ap, &m4)?;
+        eprintln!("[wifi] got handshake message 3, sent message 4");
         let mut tk16 = [0u8; 16];
         tk16.copy_from_slice(tk);
         let mut rsc = [0u8; 6];

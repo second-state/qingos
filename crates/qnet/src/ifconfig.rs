@@ -38,6 +38,20 @@ pub fn hwaddr(ifname: &str) -> Result<[u8; 6]> {
     bytes.try_into().map_err(|_| anyhow!("bad MAC length"))
 }
 
+/// 换网卡的 MAC。网卡要先放下来。
+pub fn set_hwaddr(ifname: &str, mac: [u8; 6]) -> Result<()> {
+    let fd = control_socket()?;
+    let mut req = ifreq(ifname)?;
+    // SAFETY: 全零的 sockaddr 是合法值；下面逐字段填。
+    let mut sa: libc::sockaddr = unsafe { std::mem::zeroed() };
+    sa.sa_family = libc::ARPHRD_ETHER as libc::sa_family_t;
+    for (dst, src) in sa.sa_data.iter_mut().zip(mac) {
+        *dst = src as libc::c_char;
+    }
+    req.ifr_ifru.ifru_hwaddr = sa;
+    ioctl(&fd, libc::SIOCSIFHWADDR, &mut req as *mut _ as *mut _, "set the MAC address")
+}
+
 fn control_socket() -> Result<OwnedFd> {
     // SAFETY: 标准的 socket(2)。
     let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM, 0) };

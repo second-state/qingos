@@ -279,27 +279,8 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     // 把这次连接断掉（11-29 真机：「关联上了，开始握手」紧跟着「热点要重新握手：断开」，再等 20 秒超时）。
     LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-    // 1. 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
-    let bss = loop {
-        if let Err(e) = s.trigger_scan(idx, &cfg.ssid) {
-            // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
-            eprintln!("[wifi] {e:#}, scanning again soon");
-            std::thread::sleep(Duration::from_secs(2));
-            if Instant::now() + Duration::from_secs(3) >= deadline {
-                return Err(e);
-            }
-            continue;
-        }
-        let done = s.wait_scan_done(idx, deadline)?;
-        let found = if done { choose(s.scan_results(idx)?, &cfg.ssid, open)? } else { None };
-        match found {
-            Some(b) => break b,
-            None if Instant::now() + Duration::from_secs(3) < deadline => {
-                std::thread::sleep(Duration::from_secs(2));
-            }
-            None => bail!("cannot find the access point \"{}\"", cfg.ssid),
-        }
-    };
+    // 1. 扫描。
+    let bss = find_ap(&mut s, idx, &cfg.ssid, open, deadline)?;
     eprintln!("[wifi] found {}: {} dBm, {} MHz", cfg.ssid, bss.signal_mbm / 100, bss.freq);
 
     let link = Link { ifname: ifname.to_string(), bssid: bss.bssid, freq: bss.freq, signal_dbm: bss.signal_mbm / 100 };
@@ -317,23 +298,10 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
     let mut round = 0;
     let (eapol, keys) = loop {
-        // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
-        let eapol = wpa::Eapol::open(idx)?;
-        s.connect(idx, &cfg.ssid, &bss.bssid, bss.freq)?;
-        s.wait_connected(idx, deadline)?;
-        eprintln!("[wifi] associated, starting the handshake");
-        let now = Instant::now();
-        let e = match wpa::handshake(&eapol, &pmk, own, bss.bssid, deadline.min(now + FIRST_FRAME[round]), deadline.min(now + HANDSHAKE)) {
-            Ok(k) => break (eapol, k),
+        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, false, &mut Instant::now()) {
+            Ok(done) => break done,
             Err(e) => e,
         };
-        // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
-        if let Some(c) = s.station_counts(idx) {
-            eprintln!("[wifi] handshake failed, link counters: {c}");
-        }
-        if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
-            eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
-        }
         round += 1;
         if !wpa::no_first_frame(&format!("{e:#}")) || round == FIRST_FRAME.len() || Instant::now() + FIRST_FRAME[0] >= deadline {
             return Err(e);
@@ -361,6 +329,61 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let (kname, bssid) = (ifname.to_string(), bss.bssid);
     let _ = std::thread::Builder::new().name("wifi-keys".into()).spawn(move || watch_keys(&kname, idx, eapol, pmk, own, bssid, keys, link_gen));
     Ok(link)
+}
+
+/// 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
+pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, deadline: Instant) -> Result<nl::Bss> {
+    loop {
+        if let Err(e) = s.trigger_scan(idx, ssid) {
+            // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
+            eprintln!("[wifi] {e:#}, scanning again soon");
+            std::thread::sleep(Duration::from_secs(2));
+            if Instant::now() + Duration::from_secs(3) >= deadline {
+                return Err(e);
+            }
+            continue;
+        }
+        let done = s.wait_scan_done(idx, deadline)?;
+        let found = if done { choose(s.scan_results(idx)?, ssid, open)? } else { None };
+        match found {
+            Some(b) => return Ok(b),
+            None if Instant::now() + Duration::from_secs(3) < deadline => {
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            None => bail!("cannot find the access point \"{}\"", ssid),
+        }
+    }
+}
+
+/// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`no_ht` 是请求里不带 802.11n（只有比较做法时用，[`crate::trial`]）。
+/// `associated` 写成关联上的时刻。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, no_ht: bool, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
+    // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
+    let eapol = wpa::Eapol::open(idx)?;
+    s.connect(idx, ssid, &bss.bssid, bss.freq, no_ht)?;
+    s.wait_connected(idx, deadline)?;
+    eprintln!("[wifi] associated, starting the handshake");
+    let now = Instant::now();
+    *associated = now;
+    match wpa::handshake(&eapol, pmk, own, bss.bssid, deadline.min(now + first), deadline.min(now + HANDSHAKE)) {
+        Ok(k) => Ok((eapol, k)),
+        Err(e) => {
+            // 查为什么没连上要靠这两行：收发了多少（断开以后就没有了），热点在握手中间断开过的话是什么原因码。
+            if let Some(c) = s.station_counts(idx) {
+                eprintln!("[wifi] handshake failed, link counters: {c}");
+            }
+            if let Some((reason, by_ap)) = s.next_disconnect(idx, Duration::from_millis(50)) {
+                eprintln!("[wifi] disconnected during the handshake: reason {reason}{}", if by_ap { ", by the access point" } else { "" });
+            }
+            Err(e)
+        }
+    }
+}
+
+/// 让上一次连接看钥匙的线程停下。
+pub(crate) fn new_link() {
+    LINK_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 }
 
 /// 连上以后都要做的。返回这是第几次连接（[`LINK_GEN`]）。
@@ -446,6 +469,7 @@ pub mod nl {
     const ATTR_CIPHER_SUITE_GROUP: u16 = 74;
     const ATTR_WPA_VERSIONS: u16 = 75;
     const ATTR_AKM_SUITES: u16 = 76;
+    const ATTR_DISABLE_HT: u16 = 147;
     const ATTR_CONTROL_PORT_ETHERTYPE: u16 = 102;
     const ATTR_CONTROL_PORT_NO_ENCRYPT: u16 = 103;
     const ATTR_IFTYPE: u16 = 5;
@@ -749,7 +773,7 @@ pub mod nl {
             Ok(())
         }
 
-        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32) -> Result<()> {
+        pub fn connect(&mut self, idx: u32, ssid: &str, bssid: &[u8; 6], freq: u32, no_ht: bool) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_CONNECT);
             m.u32(ATTR_IFINDEX, idx)
                 .attr(ATTR_SSID, ssid.as_bytes())
@@ -768,6 +792,9 @@ pub mod nl {
                 // 四次握手的帧是装钥匙之前发的，本来就不加密。
                 .flag(ATTR_CONTROL_PORT)
                 .attr(ATTR_CONTROL_PORT_ETHERTYPE, &(ETH_P_PAE as u16).to_ne_bytes());
+            if no_ht {
+                m.flag(ATTR_DISABLE_HT);
+            }
             self.request(m).context("cannot connect to the access point")?;
             Ok(())
         }

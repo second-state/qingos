@@ -5001,7 +5001,7 @@ fn off_screen(v: &View, reboot: bool) -> El {
         let (title, hint) = if reboot { ("正在重启", "数据写好了。") } else { ("已关机", "长按电源键开机。") };
         let col = vec![
             El::vfill(),
-            El::row(vec![El::fill(), mark(240.0, black), El::fill()]),
+            El::row(vec![El::fill(), mark_on(240.0, black, Color::rgb(255, 255, 255)), El::fill()]),
             El::Space(0.0, 6.0),
             El::text("QingOS", TextStyle::new(fs_px(48.0), black).mono().weight(600).leading(1.0).tracking(0.1)).center(),
             El::Space(0.0, 30.0),

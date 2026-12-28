@@ -84,6 +84,11 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
     s.scan_results(idx)
 }
 
+/// 停掉这块网卡正在扫的那一遍。没在扫时内核回错。
+pub fn stop_scan(ifname: &str) -> Result<()> {
+    nl::Nl80211::open()?.abort_scan(ifindex(ifname)?)
+}
+
 /// 内核留着的扫描结果，不重新扫。
 pub fn last_scan(ifname: &str) -> Result<Vec<nl::Bss>> {
     nl::Nl80211::open()?.scan_results(ifindex(ifname)?)
@@ -448,6 +453,7 @@ pub mod nl {
     pub const CMD_TRIGGER_SCAN: u8 = 33;
     pub const CMD_NEW_SCAN_RESULTS: u8 = 34;
     pub const CMD_SCAN_ABORTED: u8 = 35;
+    const CMD_ABORT_SCAN: u8 = 114;
     pub const CMD_CONNECT: u8 = 46;
     pub const CMD_DISCONNECT: u8 = 48;
     const CMD_GET_SURVEY: u8 = 50;
@@ -737,6 +743,13 @@ pub mod nl {
             let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
             m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
             self.request(m).context("cannot start the scan")?;
+            Ok(())
+        }
+
+        pub fn abort_scan(&mut self, idx: u32) -> Result<()> {
+            let mut m = self.cmd(NLM_F_ACK, CMD_ABORT_SCAN);
+            m.u32(ATTR_IFINDEX, idx);
+            self.request(m).context("cannot stop the scan")?;
             Ok(())
         }
 

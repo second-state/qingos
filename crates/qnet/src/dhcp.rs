@@ -217,10 +217,19 @@ async fn open(ifname: &str, port: u16) -> Result<UdpSocket> {
     }
 }
 
+/// 第 `i` 遍的请求：单播、广播的回复轮着要。
+/// 手机热点的广播要攒到信标后面才发，刚连上时容易丢（12-28 真机：握手过了，等 16 秒没等到地址）。
+/// 手机和电脑都要单播的，raw socket 也收得到。有的路由器只会广播，所以两样都试。
+fn ask_for_reply(packet: &[u8], i: usize) -> Vec<u8> {
+    let mut p = packet.to_vec();
+    p[10..12].copy_from_slice(&(if i.is_multiple_of(2) { 0u16 } else { 0x8000 }).to_be_bytes());
+    p
+}
+
 async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8, tries: &[u64]) -> Result<Lease> {
     let mut buf = vec![0u8; 1500];
     for (i, secs) in tries.iter().enumerate() {
-        sock.send(packet).await?;
+        sock.send(&ask_for_reply(packet, i)).await?;
         let deadline = tokio::time::Instant::now() + Duration::from_secs(*secs);
         loop {
             let got = tokio::time::timeout_at(deadline, sock.recv(&mut buf)).await;
@@ -228,7 +237,7 @@ async fn exchange(sock: &Raw, packet: &[u8], xid: u32, want: u8, tries: &[u64]) 
             match parse(&buf[range], xid) {
                 Some((kind, lease)) if kind == want => {
                     if i > 0 {
-                        eprintln!("[net] DHCP answered (type {want}) after {} requests", i + 1);
+                        eprintln!("[net] DHCP answered (type {want}) after {} requests, the last one asked for a {} reply", i + 1, if i % 2 == 0 { "unicast" } else { "broadcast" });
                     }
                     return Ok(lease);
                 }
@@ -370,7 +379,7 @@ fn build(
     p.push(0); // hops
     p.extend_from_slice(&xid.to_be_bytes());
     p.extend_from_slice(&0u16.to_be_bytes()); // secs
-    p.extend_from_slice(&0x8000u16.to_be_bytes()); // flags: 请广播回复
+    p.extend_from_slice(&0x8000u16.to_be_bytes()); // flags: 每遍发之前再定（ask_for_reply）
     p.extend_from_slice(&[0; 16]); // ciaddr yiaddr siaddr giaddr
     p.extend_from_slice(&mac);
     p.extend_from_slice(&[0; 10]); // chaddr 补齐 16
@@ -481,6 +490,15 @@ mod tests {
         assert_eq!(lease.dns.len(), 2);
         assert_eq!(lease.lease_secs, 3600);
         assert!(parse(&p, xid ^ 1).is_none(), "xid 不对就不是给我们的");
+    }
+
+    /// 第一遍要单播的回复，第二遍要广播的，别的字节不变。
+    #[test]
+    fn requests_alternate_between_unicast_and_broadcast_replies() {
+        let p = build(DISCOVER, 1, [2, 0, 0, 0, 0, 1], None, None);
+        let (a, b) = (ask_for_reply(&p, 0), ask_for_reply(&p, 1));
+        assert_eq!((&a[10..12], &b[10..12]), (&[0u8, 0][..], &[0x80u8, 0][..]));
+        assert_eq!((&a[..10], &a[12..]), (&b[..10], &b[12..]));
     }
 
     /// 拼出来的 IP/UDP 包：源 0.0.0.0:68、目的 255.255.255.255:67，IP 头校验和对。

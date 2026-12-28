@@ -169,7 +169,15 @@ fn watch_keys(ifname: &str, idx: u32, eapol: wpa::Eapol, pmk: [u8; 32], own: [u8
                     }
                 }
             }
-            Ok(None) => {}
+            Ok(None) => {
+                if let Some((n, m4)) = wpa::message_3_again(&keys.kck, &frame, replay) {
+                    replay = n;
+                    match eapol.send_to(&ap, &m4) {
+                        Ok(()) => eprintln!("[wifi] the access point sent handshake message 3 again, answered"),
+                        Err(e) => eprintln!("[wifi] cannot answer the repeated handshake message 3: {e:#}"),
+                    }
+                }
+            }
             Err(e) => eprintln!("[wifi] bad key frame, ignored: {e:#}"),
         }
     }
@@ -1160,6 +1168,19 @@ pub mod wpa {
         Ok(Some(Rekey { gtk_idx, gtk, rsc, replay: k.replay, reply }))
     }
 
+    /// 热点重发了第 3 帧：它没收到我们的第 4 帧。验过就拼好第 4 帧和新的重放计数；钥匙不重装（重装会让加密的计数从头来）。
+    /// 不回的话热点一直当握手没完，不放行数据。不是这种帧回 None。
+    pub fn message_3_again(kck: &[u8; 16], frame: &[u8], last_replay: u64) -> Option<(u64, Vec<u8>)> {
+        let k = parse(frame)?;
+        let want = KI_PAIRWISE | KI_INSTALL | KI_ACK | KI_MIC;
+        if k.key_info & want != want || k.replay <= last_replay || mic(kck, frame) != k.mic {
+            return None;
+        }
+        let mut m4 = build(KI_VERSION_2 | KI_PAIRWISE | KI_MIC | KI_SECURE, k.replay, &[0u8; 32], &[]);
+        sign(kck, &mut m4);
+        Some((k.replay, m4))
+    }
+
     /// EAPOL 走原始 socket：只收发 0x888E 这一种。
     pub struct Eapol {
         fd: OwnedFd,
@@ -1775,6 +1796,19 @@ mod tests {
         let ap = FakeAp::new("right-password", vec![[1; 32], [2; 32]], Some(0));
         assert_eq!(shake(&ap).unwrap().gtk, vec![7; 16]);
         assert!(ap.done.get(), "回了第 4 帧");
+    }
+
+    /// 连上以后热点重发第 3 帧：回第 4 帧，计数照它的。旧的、MIC 不对的不回。
+    #[test]
+    fn a_repeated_message_3_gets_message_4_again() {
+        let kck = [9u8; 16];
+        let ki = wpa::KI_VERSION_2 | wpa::KI_PAIRWISE | wpa::KI_INSTALL | wpa::KI_ACK | wpa::KI_MIC | wpa::KI_SECURE | wpa::KI_ENCRYPTED;
+        let mut m3 = wpa::build(ki, 51, &[1; 32], &[0; 24]);
+        wpa::sign(&kck, &mut m3);
+        let (n, m4) = wpa::message_3_again(&kck, &m3, 50).unwrap();
+        assert_eq!((n, wpa::parse(&m4).unwrap().replay), (51, 51));
+        assert!(wpa::message_3_again(&kck, &m3, 51).is_none(), "重放的");
+        assert!(wpa::message_3_again(&[8; 16], &m3, 50).is_none(), "MIC 不对");
     }
 
     /// 热点一口气重发好几帧，不能就算口令不对。

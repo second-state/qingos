@@ -17,6 +17,7 @@
 //! - `{"event": "offer", "name": "...", "list": "<base64>", "sig": "<base64>", "pkg": "<base64>"}`：收齐了，list、sig 可以没有。
 //!
 //!   qbt [--name QingOS]
+//!   qbt speed-…               # 量两台掌机之间的速度，见 src/speed.rs
 
 fn main() {
     #[cfg(target_os = "linux")]
@@ -137,6 +138,10 @@ mod linux {
 
     pub fn run() {
         let args: Vec<String> = std::env::args().skip(1).collect();
+        // 量速度（ADR 0092）：不是蓝牙进程平时做的事。
+        if args.first().is_some_and(|a| a.starts_with("speed-")) {
+            std::process::exit(qbt::speed::command(&args));
+        }
         let name = args.iter().position(|a| a == "--name").and_then(|i| args.get(i + 1)).cloned().unwrap_or_else(|| "QingOS".into());
         let (tx, rx) = mpsc::channel::<Option<Cmd>>();
         std::thread::spawn(move || {

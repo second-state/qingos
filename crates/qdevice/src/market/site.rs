@@ -293,7 +293,7 @@ fn advertise(irk: &[u8], name: &str) -> anyhow::Result<()> {
     let idx = mg.first_index()?.context("there is no bluetooth controller")?;
     let info = mg.info(idx)?;
     eprintln!("[bt] controller hci{idx}: address {}, version {}, manufacturer {}", info.address_text(), info.version, info.manufacturer);
-    mg.advertise(idx, k, &qbt::adv_data(), &qbt::scan_rsp(name))?;
+    mg.advertise(idx, k, &qbt::adv_data(qbt::SERVICE), &qbt::scan_rsp(name))?;
     Ok(())
 }
 

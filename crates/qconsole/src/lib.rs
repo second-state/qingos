@@ -68,6 +68,8 @@ pub struct Deps {
     pub battery: Option<Arc<dyn Fn(u8, bool) -> bool + Send + Sync>>,
     /// 手动加一台附近的掌机（地址:端口）。QEMU 不过组播，找不到别的掌机。也只在开发者模式下给（/api/nearby，ADR 0043）。
     pub nearby_peer: Option<Arc<dyn Fn(&str) -> bool + Send + Sync>>,
+    /// 量两台掌机之间蓝牙的速度（true 是给，false 是拿）：起了就回，结果在日志里。配置写了 `[bluetooth]` 才有。也只在开发者模式下给（/api/debug/bt-speed，ADR 0092）。
+    pub bt_speed: Option<Arc<dyn Fn(bool) + Send + Sync>>,
     /// 在屏上问人装不装一个新 app（它的清单），等人按。回 None 是没人按。也只在开发者模式下用（/api/apps/push）。
     pub ask_install: Option<AskInstall>,
     /// 开发者口令对了，在屏上问人开不开开发者模式（docs/adr/0084 第 3 条）。人按了屏上的「开启」才开、重启。没屏的设备没有。
@@ -700,6 +702,23 @@ async fn serve(inner: Arc<Inner>, mut sock: tokio::net::TcpStream) -> Result<()>
                 }
             });
             Response::json(json!({"ok":true,"states":states.trim()})).write(&mut sock).await
+        }
+        ("POST", "/api/debug/bt-speed") => {
+            // 开发者量两台掌机之间蓝牙的速度（ADR 0092「先后」第 2 条）：先在一台上 {"role":"give"}，再在另一台上 {"role":"take"}。
+            // 马上回，结果在日志里，每一行开头是 [bt-speed]。
+            if !qcore::dev_mode() {
+                return Response::json(json!({"ok":false,"error":"要开发者模式"})).status(403).write(&mut sock).await;
+            }
+            let body: Value = req.json().unwrap_or(Value::Null);
+            let r = match (inner.deps.bt_speed.clone(), body["role"].as_str()) {
+                (None, _) => json!({"ok":false,"error":"这个镜像没有蓝牙：机型要写 [bluetooth]"}),
+                (Some(f), Some(role @ ("give" | "take"))) => {
+                    f(role == "give");
+                    json!({"ok":true,"log":"[bt-speed]"})
+                }
+                _ => json!({"ok":false,"error":"role 要是 give 或 take"}),
+            };
+            Response::json(r).write(&mut sock).await
         }
         ("POST", "/api/wifi/power_save") => {
             // 开发者临时开、关 Wi‑Fi 省电：{"on":true}。量耗电、看开着掉不掉包（12-14 RG34XXSP）。重连、重启以后回到关。
@@ -2023,6 +2042,7 @@ mod tests {
             lid: None,
             battery: None,
             nearby_peer: None,
+            bt_speed: None,
             ask_install: None,
             ask_dev: None,
             qdb_tools: Vec::new(),

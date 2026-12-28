@@ -20,13 +20,22 @@ const SET_POWERED: u16 = 0x0005;
 const SET_BONDABLE: u16 = 0x0009;
 const DISCONNECT: u16 = 0x0014;
 const SET_LE: u16 = 0x000D;
+const START_DISCOVERY: u16 = 0x0023;
+const STOP_DISCOVERY: u16 = 0x0024;
 const SET_BREDR: u16 = 0x002A;
+const LOAD_CONN_PARAM: u16 = 0x0035;
 const SET_PRIVACY: u16 = 0x002F;
 const ADD_ADVERTISING: u16 = 0x003E;
 const REMOVE_ADVERTISING: u16 = 0x003F;
+const SET_DEF_SYSTEM_CONFIG: u16 = 0x004C;
 
 const EV_CMD_COMPLETE: u16 = 0x0001;
 const EV_CMD_STATUS: u16 = 0x0002;
+const EV_DEVICE_FOUND: u16 = 0x0012;
+const EV_DISCOVERING: u16 = 0x0013;
+
+/// 扫描的种类：低功耗的公开地址（bit 1）和随机地址（bit 2）。
+const SCAN_LE: u8 = 0x06;
 
 /// mgmt 的状态码里几个要认的。
 pub const NOT_SUPPORTED: u8 = 0x0C;
@@ -88,6 +97,45 @@ impl Info {
     }
 }
 
+/// 扫到的一台。`addr` 是内核给的原样的 6 个字节，`kind` 是 1（公开地址）或 2（随机地址）。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    pub addr: [u8; 6],
+    pub kind: u8,
+    pub rssi: i8,
+}
+
+/// 低功耗连接的参数，见 [`Mgmt::set_connection`]。间隔一格 1.25 毫秒，`timeout` 一格 10 毫秒。
+#[derive(Debug, Clone, Copy)]
+pub struct Connection {
+    pub min: u16,
+    pub max: u16,
+    pub timeout: u16,
+}
+
+impl Connection {
+    /// 内核自己的默认值（`hci_alloc_dev`）：30 到 50 毫秒，420 毫秒算断。
+    pub const KERNEL: Connection = Connection { min: 24, max: 40, timeout: 42 };
+}
+
+/// 「扫到一台」的事件：广播的数据里有没有 `uuid`（128 位的服务）。没有回 None。
+fn found(p: &[u8], uuid: [u8; 16]) -> Option<Found> {
+    let len = u16::from_le_bytes([*p.get(12)?, *p.get(13)?]) as usize;
+    let mut eir = p.get(14..14 + len)?;
+    while let [n, rest @ ..] = eir {
+        let n = *n as usize;
+        if n == 0 || rest.len() < n {
+            return None;
+        }
+        // 0x06、0x07：128 位的服务，列了一部分、列全了。
+        if matches!(rest[0], 0x06 | 0x07) && rest[1..n].chunks(16).any(|u| u == uuid) {
+            return Some(Found { addr: p[..6].try_into().ok()?, kind: p[6], rssi: p[7] as i8 });
+        }
+        eir = &rest[n..];
+    }
+    None
+}
+
 impl Mgmt {
     pub fn open() -> io::Result<Mgmt> {
         // SAFETY: 普通的 socket、bind；fd 交给 OwnedFd 管。
@@ -102,6 +150,35 @@ impl Mgmt {
                 return Err(io::Error::last_os_error());
             }
             Ok(Mgmt { fd })
+        }
+    }
+
+    /// 等一个 mgmt 的事件读进 `buf`，回字节数。到了 `deadline` 还没有就回 None。
+    fn read(&self, buf: &mut [u8], deadline: Instant) -> io::Result<Option<usize>> {
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Ok(None);
+            }
+            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            // SAFETY: 一个 pollfd。不到 1 毫秒的当 1 毫秒，不空转。
+            let r = unsafe { libc::poll(&mut pfd, 1, left.as_millis().max(1) as i32) };
+            if r < 0 {
+                let e = io::Error::last_os_error();
+                if e.kind() == io::ErrorKind::Interrupted {
+                    continue;
+                }
+                return Err(e);
+            }
+            if r == 0 {
+                continue;
+            }
+            // SAFETY: 读进自己的缓冲。
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) };
+            if n < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            return Ok(Some(n as usize));
         }
     }
 
@@ -120,29 +197,10 @@ impl Mgmt {
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut buf = vec![0u8; 1024];
         loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
+            let Some(n) = self.read(&mut buf, deadline)? else {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, format!("等不到 0x{op:04x} 的回应")).into());
-            }
-            let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-            // SAFETY: 一个 pollfd。
-            let r = unsafe { libc::poll(&mut pfd, 1, left.as_millis() as i32) };
-            if r < 0 {
-                let e = io::Error::last_os_error();
-                if e.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(e.into());
-            }
-            if r == 0 {
-                continue;
-            }
-            // SAFETY: 读进自己的缓冲。
-            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr() as *mut _, buf.len()) };
-            if n < 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            let b = &buf[..n as usize];
+            };
+            let b = &buf[..n];
             if b.len() < 9 {
                 continue;
             }
@@ -189,9 +247,9 @@ impl Mgmt {
         self.set(SET_POWERED, index, false)
     }
 
-    /// 只开低功耗、不配对、会变的私有地址、开电、广播（从网站装那一页开着时）。
+    /// 只开低功耗、不配对、会变的私有地址、开电。
     /// `irk` 是这一次的随机数：地址照它变，下次开再换一个，路过的人认不出是同一台。
-    pub fn advertise(&self, index: u16, irk: [u8; 16], adv: &[u8], scan_rsp: &[u8]) -> Result<(), Fail> {
+    pub fn power_on(&self, index: u16, irk: [u8; 16]) -> Result<(), Fail> {
         // 下面几项要在关电时改。
         self.set(SET_POWERED, index, false)?;
         self.set(SET_BONDABLE, index, false)?;
@@ -209,7 +267,12 @@ impl Mgmt {
                 r?;
             }
         }
-        self.set(SET_POWERED, index, true)?;
+        self.set(SET_POWERED, index, true)
+    }
+
+    /// 开电（[`Mgmt::power_on`]），再广播（从网站装那一页开着时）。
+    pub fn advertise(&self, index: u16, irk: [u8; 16], adv: &[u8], scan_rsp: &[u8]) -> Result<(), Fail> {
+        self.power_on(index, irk)?;
         let mut a = vec![1u8];
         a.extend_from_slice(&(ADV_CONNECTABLE | ADV_DISCOV).to_le_bytes());
         a.extend_from_slice(&0u16.to_le_bytes()); // duration：用默认
@@ -219,6 +282,58 @@ impl Mgmt {
         a.extend_from_slice(adv);
         a.extend_from_slice(scan_rsp);
         self.call(ADD_ADVERTISING, index, &a).map(|_| ())
+    }
+
+    /// 主动扫描，找广播里带着 `uuid` 这个服务的。找到第一个就停，找满 `wait` 还没有回 None。
+    pub fn find(&self, index: u16, uuid: [u8; 16], wait: Duration) -> Result<Option<Found>, Fail> {
+        let end = Instant::now() + wait;
+        let mut buf = vec![0u8; 1024];
+        while Instant::now() < end {
+            self.call(START_DISCOVERY, index, &[SCAN_LE])?;
+            // 内核扫 10 秒左右自己停，停了再开。
+            while let Some(n) = self.read(&mut buf, end)? {
+                let b = &buf[..n];
+                if b.len() < 6 || u16::from_le_bytes([b[2], b[3]]) != index {
+                    continue;
+                }
+                match u16::from_le_bytes([b[0], b[1]]) {
+                    EV_DEVICE_FOUND => {
+                        if let Some(f) = found(&b[6..], uuid) {
+                            let _ = self.call(STOP_DISCOVERY, index, &[SCAN_LE]);
+                            return Ok(Some(f));
+                        }
+                    }
+                    EV_DISCOVERING if b.len() >= 8 && b[7] == 0 => break,
+                    _ => {}
+                }
+            }
+        }
+        let _ = self.call(STOP_DISCOVERY, index, &[SCAN_LE]);
+        Ok(None)
+    }
+
+    /// 以后的低功耗连接用什么间隔（一格 1.25 毫秒）、多久没消息算断（一格 10 毫秒）。
+    /// 连的一方照它发起。被连的一方照它看：间隔不在这个范围里，内核会请对方改。
+    pub fn set_connection(&self, index: u16, c: Connection) -> Result<(), Fail> {
+        let mut p = Vec::new();
+        for (kind, v) in [(0x0017u16, c.min), (0x0018, c.max), (0x001a, c.timeout)] {
+            p.extend_from_slice(&kind.to_le_bytes());
+            p.push(2);
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        self.call(SET_DEF_SYSTEM_CONFIG, index, &p).map(|_| ())
+    }
+
+    /// 连 `to` 这一台时用什么参数。内核第一次连一台时就把参数记在它名下，
+    /// 以后改 [`Mgmt::set_connection`] 对它不管用，要在这里改。别的台记着的会清掉。
+    pub fn set_connection_to(&self, index: u16, to: &Found, c: Connection) -> Result<(), Fail> {
+        let mut p = 1u16.to_le_bytes().to_vec();
+        p.extend_from_slice(&to.addr);
+        p.push(to.kind);
+        for v in [c.min, c.max, 0, c.timeout] {
+            p.extend_from_slice(&v.to_le_bytes());
+        }
+        self.call(LOAD_CONN_PARAM, index, &p).map(|_| ())
     }
 
     /// 断开一条连接。`addr` 是内核给的原样的 6 个字节，`kind` 是 1（公开地址）或 2（随机地址）。
@@ -233,5 +348,39 @@ impl Mgmt {
     pub fn stop(&self, index: u16) -> Result<(), Fail> {
         let _ = self.call(REMOVE_ADVERTISING, index, &[0]);
         self.power_off(index)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn event(eir: &[u8]) -> Vec<u8> {
+        let mut p = vec![1, 2, 3, 4, 5, 6, 2, (-60i8) as u8, 0, 0, 0, 0];
+        p.extend_from_slice(&(eir.len() as u16).to_le_bytes());
+        p.extend_from_slice(eir);
+        p
+    }
+
+    #[test]
+    fn finds_the_service_in_an_advert() {
+        let uuid = crate::uuid128(crate::SERVICE);
+        let mut eir = vec![2, 0x01, 0x06];
+        eir.extend_from_slice(&crate::adv_data(crate::SERVICE));
+        assert_eq!(found(&event(&eir), uuid), Some(Found { addr: [1, 2, 3, 4, 5, 6], kind: 2, rssi: -60 }));
+        assert_eq!(found(&event(&eir), [9; 16]), None);
+    }
+
+    #[test]
+    fn bad_adverts_do_not_panic() {
+        let uuid = [7; 16];
+        assert_eq!(found(&[], uuid), None);
+        assert_eq!(found(&event(&[]), uuid), None);
+        assert_eq!(found(&event(&[0, 0]), uuid), None);
+        assert_eq!(found(&event(&[1, 0x07]), uuid), None);
+        assert_eq!(found(&event(&[17, 0x07, 1]), uuid), None);
+        let mut cut = event(&[17, 0x07, 1]);
+        cut.truncate(15);
+        assert_eq!(found(&cut, uuid), None);
     }
 }

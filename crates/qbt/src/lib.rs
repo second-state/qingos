@@ -5,11 +5,14 @@
 //!   它解析的是空口上任何人发来的字节：单独一个进程，普通用户，不碰状态盘。
 //!
 //! 现在只有一个用途：从网站装（ADR 0040）。消息的格式写在 docs/BLUETOOTH.md。
+//! `speed` 是量速度用的：两台掌机之间开一条 L2CAP 的通道传 220 KB（ADR 0092「先后」第 2 条）。量完、写功能时去掉或改用。
 
 pub mod att;
 pub mod b64;
 #[cfg(target_os = "linux")]
 pub mod mgmt;
+#[cfg(target_os = "linux")]
+pub mod speed;
 pub mod web;
 
 /// 从网站装的 GATT 服务。网页用 Web Bluetooth 按它找掌机。
@@ -30,9 +33,9 @@ pub fn uuid128(s: &str) -> [u8; 16] {
 }
 
 /// 广播里带的东西：服务的 UUID。flags 由内核加（mgmt 的广播开关里写了「一般可发现」），所以要在 28 字节以内。
-pub fn adv_data() -> Vec<u8> {
+pub fn adv_data(service: &str) -> Vec<u8> {
     let mut d = vec![17, 0x07];
-    d.extend_from_slice(&uuid128(SERVICE));
+    d.extend_from_slice(&uuid128(service));
     d
 }
 
@@ -57,7 +60,7 @@ mod tests {
 
     #[test]
     fn adverts_fit() {
-        assert!(adv_data().len() <= 28);
+        assert!(adv_data(SERVICE).len() <= 28);
         assert!(scan_rsp(&"x".repeat(40)).len() <= 31);
         assert_eq!(scan_rsp("QingOS"), b"\x07\x09QingOS");
     }

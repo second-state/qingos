@@ -66,6 +66,22 @@ fn parse_args() -> Args {
     args
 }
 
+/// 量两台掌机之间蓝牙的速度（ADR 0092「先后」第 2 条）：控制台的 /api/debug/bt-speed 用。另起一条线程做，马上回。
+#[cfg(target_os = "linux")]
+fn bt_speed(cfg: &Config) -> Option<Arc<dyn Fn(bool) + Send + Sync>> {
+    use qbt::speed::{run, Role, Setup};
+    let bt = cfg.bluetooth.clone()?;
+    Some(Arc::new(move |give| {
+        let s = Setup { command: bt.command.clone(), uid: bt.uid, hci: None };
+        std::thread::spawn(move || run(if give { Role::Give } else { Role::Take }, &s));
+    }))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn bt_speed(_: &Config) -> Option<Arc<dyn Fn(bool) + Send + Sync>> {
+    None
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     // `qing app check/install …`：开发者的工具，不起设备。
@@ -728,6 +744,7 @@ async fn main() -> Result<()> {
                     None
                 }
             },
+            bt_speed: bt_speed(&cfg),
             ask_install,
             ask_dev,
             qdb_tools,

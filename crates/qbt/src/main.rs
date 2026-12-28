@@ -156,7 +156,7 @@ mod linux {
             .filter_map(|k| match listen(k) {
                 Ok(fd) => Some(fd),
                 Err(e) => {
-                    say(json!({ "event": "error", "what": format!("听不了 ATT（地址类型 {k}）：{e}") }));
+                    say(json!({ "event": "error", "what": format!("cannot listen for ATT (address type {k}): {e}") }));
                     None
                 }
             })

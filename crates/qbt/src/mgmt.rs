@@ -58,7 +58,7 @@ pub enum Fail {
 impl std::fmt::Display for Fail {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
-            Fail::Status(op, s) => write!(f, "mgmt 命令 0x{op:04x} 回了状态 0x{s:02x}"),
+            Fail::Status(op, s) => write!(f, "mgmt command 0x{op:04x} returned status 0x{s:02x}"),
             Fail::Io(e) => write!(f, "mgmt：{e}"),
         }
     }
@@ -122,7 +122,7 @@ impl Mgmt {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             if left.is_zero() {
-                return Err(io::Error::new(io::ErrorKind::TimedOut, format!("等不到 0x{op:04x} 的回应")).into());
+                return Err(io::Error::new(io::ErrorKind::TimedOut, format!("no reply to mgmt command 0x{op:04x}")).into());
             }
             let mut pfd = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
             // SAFETY: 一个 pollfd。
@@ -172,7 +172,7 @@ impl Mgmt {
     pub fn info(&self, index: u16) -> Result<Info, Fail> {
         let r = self.call(READ_INFO, index, &[])?;
         if r.len() < 17 {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "控制器的信息太短").into());
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the controller info is too short").into());
         }
         let mut address = [0u8; 6];
         address.copy_from_slice(&r[..6]);

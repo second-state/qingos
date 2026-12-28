@@ -23,9 +23,11 @@ pub enum Way {
     NewMac,
     /// 关联请求里不带 802.11n。
     NoHt,
+    /// 关联上以后主动请热点开始（EAPOL-Start）。
+    Start,
 }
 
-pub const WAYS: [Way; 6] = [Way::Scan, Way::Quick, Way::Wait, Way::Reset, Way::NewMac, Way::NoHt];
+pub const WAYS: [Way; 7] = [Way::Scan, Way::Quick, Way::Wait, Way::Reset, Way::NewMac, Way::NoHt, Way::Start];
 
 /// 一次的结果：第 1 帧到握手完花了多少毫秒，或者为什么没成。
 type Outcome = std::result::Result<u128, String>;
@@ -114,7 +116,7 @@ fn one(ifname: &str, cfg: &WifiCfg, pmk: &[u8; 32], way: Way) -> Result<u128> {
     };
     let own = ifconfig::hwaddr(ifname)?;
     let mut associated = Instant::now();
-    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, way == Way::NoHt, &mut associated)?;
+    wifi::shake_once(&mut s, idx, &cfg.ssid, &bss, pmk, own, Duration::from_secs(3), deadline, way == Way::NoHt, way == Way::Start, &mut associated)?;
     Ok(associated.elapsed().as_millis())
 }
 

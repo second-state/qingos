@@ -298,7 +298,7 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     let pmk = wpa::pmk(&cfg.psk, cfg.ssid.as_bytes());
     let mut round = 0;
     let (eapol, keys) = loop {
-        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, false, &mut Instant::now()) {
+        let e = match shake_once(&mut s, idx, &cfg.ssid, &bss, &pmk, own, FIRST_FRAME[round], deadline, false, false, &mut Instant::now()) {
             Ok(done) => break done,
             Err(e) => e,
         };
@@ -356,9 +356,9 @@ pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, dea
 }
 
 /// 关联一遍，走四次握手，不装钥匙。`first` 是等第 1 帧多久。`no_ht` 是请求里不带 802.11n（只有比较做法时用，[`crate::trial`]）。
-/// `associated` 写成关联上的时刻。
+/// `start` 是关联上以后发 EAPOL-Start（也只在比较时用）。`associated` 写成关联上的时刻。
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, no_ht: bool, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
+pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bss, pmk: &[u8; 32], own: [u8; 6], first: Duration, deadline: Instant, no_ht: bool, start: bool, associated: &mut Instant) -> Result<(wpa::Eapol, wpa::Keys)> {
     // 每遍开新的 socket：上一遍迟到的第 1 帧不能算到这一遍。
     let eapol = wpa::Eapol::open(idx)?;
     s.connect(idx, ssid, &bss.bssid, bss.freq, no_ht)?;
@@ -366,6 +366,10 @@ pub(crate) fn shake_once(s: &mut nl::Nl80211, idx: u32, ssid: &str, bss: &nl::Bs
     eprintln!("[wifi] associated, starting the handshake");
     let now = Instant::now();
     *associated = now;
+    if start {
+        // 版本 2、类型 1（Start）、长度 0。
+        eapol.send_to(&bss.bssid, &[2, 1, 0, 0])?;
+    }
     match wpa::handshake(&eapol, pmk, own, bss.bssid, deadline.min(now + first), deadline.min(now + HANDSHAKE)) {
         Ok(k) => Ok((eapol, k)),
         Err(e) => {

@@ -240,12 +240,20 @@ pub fn networks(found: Vec<nl::Bss>) -> Vec<crate::Network> {
     out
 }
 
-/// 照名字和加密方式挑一个热点，取信号最强的。只有别种加密的同名热点时报错：
+/// 同名的两个频段都在时更想连哪个：分越高越好，单位是百分之一 dBm。
+/// 5 GHz 信号够用（-70 dBm 以上）就先连它。路由器的 2.4 GHz 常常比 5 GHz 强几 dB，只看信号多半连到 2.4 GHz；
+/// 12-27 到 12-29 dragon 的掌机连同一个路由器，2.4 GHz 掉线 21 次，5 GHz 连了 6 小时一次没掉。
+fn preference(b: &nl::Bss) -> i32 {
+    let good_5ghz = b.freq > 4900 && b.signal_mbm >= -7000;
+    b.signal_mbm + if good_5ghz { 10_000 } else { 0 }
+}
+
+/// 照名字和加密方式挑一个热点，取信号最强的，5 GHz 优先（[`preference`]）。只有别种加密的同名热点时报错：
 /// 有口令的不连没有密码的（那可能是假的），没有密码的也不拿去连要口令的。一个同名的都没有是 None。
 fn choose(found: Vec<nl::Bss>, ssid: &str, open: bool) -> Result<Option<nl::Bss>> {
     let want = if open { Security::Open } else { Security::Psk };
     let (good, other): (Vec<_>, Vec<_>) = found.into_iter().filter(|b| b.ssid == ssid).partition(|b| b.security == want);
-    match good.into_iter().max_by_key(|b| b.signal_mbm) {
+    match good.into_iter().max_by_key(preference) {
         Some(b) => Ok(Some(b)),
         None if other.is_empty() => Ok(None),
         None if open => bail!("the access point \"{ssid}\" is not an open network, cannot connect without a password"),
@@ -1907,6 +1915,17 @@ mod tests {
         assert!(e.contains("probably a wrong password"), "{e}");
         assert!(wpa::worth_retry(&e));
         assert!(!wpa::worth_retry("cannot find the access point \"phone\""));
+    }
+
+    /// 同名的两个频段：5 GHz 够强就连它，太弱还是连 2.4 GHz。
+    #[test]
+    fn a_good_5ghz_twin_wins() {
+        let on = |freq: u32, dbm: i32| nl::Bss { freq, ..bss("Home", dbm, Security::Psk) };
+        let pick = |found: Vec<nl::Bss>| choose(found, "Home", false).unwrap().unwrap().freq;
+        assert_eq!(pick(vec![on(2452, -40), on(5180, -58)]), 5180);
+        assert_eq!(pick(vec![on(5180, -76), on(2452, -60)]), 2452);
+        assert_eq!(pick(vec![on(5180, -68), on(5745, -50), on(2452, -30)]), 5745, "都是 5 GHz 比信号");
+        assert_eq!(pick(vec![on(2452, -60), on(2412, -50)]), 2412);
     }
 
     /// iPhone 17 的热点 12-28 发的信标，去掉长的。

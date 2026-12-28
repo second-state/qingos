@@ -887,10 +887,14 @@ impl WifiHandle {
     /// 改 Wi‑Fi 页上的字。连完了（`busy` 没了）从现在起重新数没人碰屏多久：连要一分钟的话，不能刚报结果屏就回家。
     pub fn update(&self, f: impl FnOnce(&mut WifiView)) {
         let mut v = self.view.lock().unwrap();
-        let busy = v.wifi.busy.is_some();
+        let busy = v.wifi.busy.clone();
         f(&mut v.wifi);
-        if busy && v.wifi.busy.is_none() {
+        if busy.is_some() && v.wifi.busy.is_none() {
             v.touched = Instant::now();
+        }
+        // 正在做的事变了、有结果了：人可能翻到了后面，回第一页给人看。
+        if busy.is_some() && v.wifi.busy != busy {
+            view::wifi_top(&mut v);
         }
     }
 

@@ -1,7 +1,14 @@
 # 真机上验蓝牙底座、量两台掌机之间的速度
 
 照 ADR 0092「先后」的第 1、2 步。2026-12-28 写的，还没有人照着跑过。
-在 dragon 的 Mac Studio 上跑：签名的私钥在那里。不发公开通道，掌机从 Mac 上拿升级包。
+不发公开通道，掌机从局域网里的 Mac 上拿升级包。
+
+用两台 Mac，它们不用在同一个网络：
+
+| 哪台 | 做什么 | 为什么 |
+|---|---|---|
+| Mac Studio | 第 1 节：出镜像、签名 | 签名的私钥、出镜像的工具在那里 |
+| MacBook Pro | 第 2 节起的全部 | 它和掌机连同一个 Wi‑Fi。不要私钥，不要 Docker |
 
 **先看这三条：**
 
@@ -9,7 +16,7 @@
 - 第 1 到 4 节要一台掌机，第 5、6 节要两台。两台都装同一份测试镜像。
 - 掌机要在开发者模式。没开的话，在控制台「升级」那一栏输开发者口令。
 
-## 1. 出测试镜像
+## 1. 出测试镜像（Mac Studio）
 
 内核配置变了，内核会重编，约二十分钟。以前一次出镜像的目录约 44 GB，先看硬盘够不够。
 
@@ -52,11 +59,34 @@ ls -l vibeplay/out/image-rg34xxsp/rootfs/bin/qbt
 QING_OTA_SRC=$PWD/vibeplay/out/image-rg34xxsp QING_OTA_KEY=~/.config/qing/vibeplay-update.key qingos/scripts/ota-pack.sh $PWD/ota
 ```
 
-要印出「包的版本：1.0.35-bt1」和「签好了」。
+要印出「包的版本：1.0.35-bt1」和「签好了」。打成一个文件：
 
-## 2. 装到掌机上
+```sh
+tar -cf bt-ota.tar ota
+ls -lh bt-ota.tar
+```
 
-掌机和 Mac 连同一个 Wi‑Fi。掌机上：设置 → 系统 → 打开控制台，记下地址和六位口令。
+把 `bt-ota.tar` 传到 MacBook Pro 的「下载」里。用 iCloud 云盘、隔空投送、`scp` 都行。不要传到公开的地方。
+包是签过名的，路上被改了掌机不装。
+
+## 2. 装到掌机上（从这里起都在 MacBook Pro 上）
+
+拿看日志的脚本，解开升级包：
+
+```sh
+mkdir ~/vibeplay-bt-test
+cd ~/vibeplay-bt-test
+git clone --depth 1 -b claude/bt-nearby-adr https://github.com/second-state/qingos
+tar -xf ~/Downloads/bt-ota.tar
+```
+
+看包传全了没有，每一行都要是 `OK`：
+
+```sh
+(cd ota && shasum -a 256 -c SHA256SUMS)
+```
+
+掌机和 MacBook Pro 连同一个 Wi‑Fi。掌机上：设置 → 系统 → 打开控制台，记下地址和六位口令。
 两台都叫 `qing.local`，会撞名，所以下面都用 IP 地址。换成你的：
 
 ```sh
@@ -66,7 +96,7 @@ export MAC=$(ipconfig getifaddr en0)
 echo $MAC
 ```
 
-最后一行要印出 Mac 的地址。空的话 Mac 走的是别的网口，把 `en0` 换成 `en1` 再试。
+最后一行要印出 MacBook Pro 的地址。空的话它走的是别的网口，把 `en0` 换成 `en1` 再试。
 
 另开一个终端窗口，把包递出去，一直开着。macOS 问让不让 Python 接收连接时，点允许：
 
@@ -205,4 +235,4 @@ QING_HOST=$B QING_CODE=$CB qingos/scripts/board-log.sh all bt > b-bt.log
 curl -H "X-Qing-Code: $CA" -d '{"channel":"beta"}' http://$A/api/update/channel
 ```
 
-都量完，测试镜像的目录可以删。
+都量完，两台 Mac 上的 `~/vibeplay-bt-test` 可以删。

@@ -14,8 +14,9 @@ pub enum Joined {
 
 /// 连 `ssid`。口令不打印。空口令是连没有密码的：连上了也不存，原来存的那个不动，下次开机还连原来的。
 /// 为什么不存：没有密码的热点谁都能开一个同名的，自己连过去会连到假的。
+/// iPhone 的热点不肯让我们加入时调一次 `ask_phone`，再接着试一分钟（`qnet::wifi::PHONE_WAIT`）。
 /// 没连上、开始往回连时调 `going_back(原因, 原来那个网)`：往回连也要几秒到几十秒，先让人知道没连上。
-pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str, going_back: impl Fn(&str, &str)) -> Joined {
+pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str, ask_phone: Option<qnet::AskPhone>, going_back: impl Fn(&str, &str)) -> Joined {
     // 连不上时回到原来那个：设置里存的，或者开机配的。
     let mut before = net.clone();
     if let Ok(Some(s)) = store.setting(SETTING_WIFI_SSID) {
@@ -23,7 +24,7 @@ pub async fn join(net: &NetCfg, store: &Store, ssid: &str, psk: &str, going_back
     }
     let before = qnet::wifi_open().or_else(|| before.wifi().and_then(|(s, p)| p.ok().map(|p| qnet::WifiCfg { ssid: s, psk: p })));
     let timeout = Duration::from_secs(net.timeout_secs.max(20));
-    match qnet::bring_up(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() })).await {
+    match qnet::bring_up_asking(timeout, Some(qnet::WifiCfg { ssid: ssid.to_string(), psk: psk.to_string() }), ask_phone).await {
         Ok(info) if psk.is_empty() => Joined::Ok { info, saved: Ok(()) },
         Ok(info) => {
             // 连上了才存：口令加密后写文件（只有 root 能读，ADR 0083），名字进设置；再记进连上过的网里。
@@ -137,7 +138,7 @@ pub async fn setup_loop(net: &NetCfg, store: &Store, bus: &Bus) -> Option<qnet::
             return None;
         }
         match qnet::ap::setup(net.setup_ap.trim(), &net.setup_psk, Duration::from_secs(600)).await {
-            Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk, |_, _| {}).await {
+            Ok(Some(w)) => match join(net, store, &w.ssid, &w.psk, None, |_, _| {}).await {
                 Joined::Ok { info, saved } => {
                     if let Err(e) = saved {
                         eprintln!("[ap] connected to {}, but not saved: {e:#}", w.ssid);
@@ -172,6 +173,16 @@ fn tell(bus: &Bus, ok: bool, text: String) {
     bus.emit(Event::Say(text));
 }
 
+/// iPhone 的热点不肯让我们加入，还在接着试：请人去打开那一页。
+#[cfg(feature = "screen")]
+pub fn ask_phone(en: bool) -> &'static str {
+    if en {
+        "On the iPhone, open Settings > Personal Hotspot and stay on that page. Still trying…"
+    } else {
+        "在 iPhone 上打开「设置 > 个人热点」，停在那一页。正在接着试…"
+    }
+}
+
 /// 界面上连不上的提示：说清卡在哪一步（扫描、关联、握手、拿地址），
 /// 看屏幕照片就知道往哪查（12-10 同事真机上连不上，屏上只有一句 Could not connect，得等日志）。
 /// `why` 是 [`join`] 给的 `Joined::Failed` 的原因：qnet 的英文。认不出的只说没连上，带上 os error 号。
@@ -195,6 +206,12 @@ pub fn failed(ssid: &str, why: &str, en: bool) -> String {
         (format!("{ssid} dropped the connection. Try again."), format!("{ssid} 断开了连接，再试一次。"))
     } else if has("wait for the association") {
         (format!("{ssid} did not answer. Try again."), format!("{ssid} 没有回应，再试一次。"))
+    } else if has("this is an iPhone hotspot") {
+        // iPhone 离开「个人热点」那一页一阵以后，不让普通的设备加入（qnet::wifi::PHONE_WAIT）。
+        (
+            format!("The iPhone did not let this device join {ssid}. On the iPhone, open Settings > Personal Hotspot, stay on that page, then try again."),
+            format!("iPhone 没让这台设备加入 {ssid}。在 iPhone 上打开「设置 > 个人热点」，停在那一页，再试一次。"),
+        )
     } else if has("timeout waiting for a handshake frame") || has("MIC of handshake message 3") {
         // 热点没发来握手的帧，或者只发了一次，或者它的第 3 帧对不上（它肯发，就是认了我们的口令）：看不出口令对不对，不怪口令（12-27 dragon：口令没错，屏上却让查口令）。
         (format!("{ssid} stopped answering while connecting. The password may be fine. Try again."), format!("{ssid} 连到一半没有回应。口令不一定错，再试一次。"))
@@ -256,6 +273,7 @@ mod tests {
     fn failed_names_the_step_in_both_languages() {
         for (why, want, zh) in [
             ("the MIC of handshake message 3 does not match", "The password may be fine", "口令不一定错"),
+            ("this is an iPhone hotspot: timeout waiting for a handshake frame: the access point did not send message 1", "stay on that page", "停在那一页"),
             ("timeout waiting for a handshake frame", "The password may be fine", "口令不一定错"),
             ("timeout waiting for a handshake frame: the access point did not send message 1", "The password may be fine", "口令不一定错"),
             ("the access point did not accept handshake message 2 (3 times): probably a wrong password", "Is the password right?", "口令对吗"),

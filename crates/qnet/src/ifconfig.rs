@@ -13,7 +13,7 @@ pub fn first_interface() -> Result<String> {
         .context("no /sys/class/net")?
         .flatten()
         .map(|e| e.file_name().to_string_lossy().to_string())
-        .filter(|n| n != "lo" && n != crate::sniff::NAME)
+        .filter(|n| n != "lo")
         // 无线网卡要先连热点才有用（wifi.rs）：这里只找有线的。
         .filter(|n| !std::path::Path::new(&format!("/sys/class/net/{n}/wireless")).exists())
         // 调试线的网卡（ADR 0055）只通到电脑，不经它上网。

@@ -138,14 +138,21 @@ pub fn parse_bss(msg: &[u8]) -> Option<Bss> {
     Some(Bss { bssid, freq, signal_mbm, ssid, security, ies, seen_ms_ago: u32_of(&b, BSS_SEEN_MS_AGO), associated })
 }
 
+/// 一个一个拆信息元素：编号和内容。最后一个不全就停在那里。
+pub fn elements(mut ies: &[u8]) -> impl Iterator<Item = (u8, &[u8])> {
+    std::iter::from_fn(move || {
+        let (id, len) = (*ies.first()?, *ies.get(1)? as usize);
+        let body = ies.get(2..2 + len)?;
+        ies = &ies[2 + len..];
+        Some((id, body))
+    })
+}
+
 /// 信息元素：名字（id 0）和 RSN（id 48）。
 pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
     let mut ssid = String::new();
     let mut rsn = None;
-    let mut i = 0;
-    while i + 2 <= ies.len() {
-        let (id, len) = (ies[i], ies[i + 1] as usize);
-        let Some(body) = ies.get(i + 2..i + 2 + len) else { break };
+    for (id, body) in elements(ies) {
         match id {
             // 藏起来的热点，有的发空名字，有的发一串 0：都当没名字。
             0 if body.iter().all(|b| *b == 0) => ssid.clear(),
@@ -153,7 +160,6 @@ pub fn parse_ies(ies: &[u8]) -> (String, Option<&[u8]>) {
             48 => rsn = Some(body),
             _ => {}
         }
-        i += 2 + len;
     }
     (ssid, rsn)
 }

@@ -1790,7 +1790,14 @@ async fn wifi_request(req: qscreen::WifiReq, h: &qscreen::WifiHandle, net: &qcor
                 let failed = wifi::failed(&ssid, why, en);
                 h.update(|w| w.busy = Some(if en { format!("{failed} Going back to {old}…") } else { format!("{failed}正在连回 {old}…") }));
             };
-            match wifi::join(net, store, &ssid, &psk, going_back).await {
+            let ask_phone: qnet::AskPhone = {
+                let h = h.clone();
+                Arc::new(move || {
+                    let en = h.en();
+                    h.update(|w| w.busy = Some(wifi::ask_phone(en).into()));
+                })
+            };
+            match wifi::join(net, store, &ssid, &psk, Some(ask_phone), going_back).await {
                 wifi::Joined::Ok { info, saved } => {
                     println!("[net] online: {info}");
                     let ip = info.ip.to_string();

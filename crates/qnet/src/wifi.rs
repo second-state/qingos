@@ -64,7 +64,7 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
     let idx = ifindex(ifname)?;
     let mut s = nl::Nl80211::open()?;
     // 网卡正忙（刚起来、正在连）时扫描起不来：等一下再试。
-    while let Err(e) = s.trigger_scan(idx, "") {
+    while let Err(e) = s.trigger_scan(idx, "", &[]) {
         if Instant::now() + Duration::from_secs(2) >= deadline {
             return Err(e);
         }
@@ -79,9 +79,28 @@ pub fn scan_all(ifname: &str, timeout: Duration) -> Result<Vec<nl::Bss>> {
             return Err(e);
         }
         eprintln!("[wifi] the scan did not finish in {} s, the list may miss some networks", timeout.as_secs());
+        remember(&found);
         return Ok(found);
     }
-    s.scan_results(idx)
+    let found = s.scan_results(idx)?;
+    remember(&found);
+    Ok(found)
+}
+
+/// 每个名字的热点上次在哪几个频率上扫到过。加入时先只扫这几个。
+static SEEN_ON: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u32>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// 记下全扫一遍的结果，换掉以前记的。
+fn remember(found: &[nl::Bss]) {
+    let mut seen = std::collections::BTreeMap::<String, Vec<u32>>::new();
+    for b in found.iter().filter(|b| !b.ssid.is_empty()) {
+        let on = seen.entry(b.ssid.clone()).or_default();
+        if !on.contains(&b.freq) {
+            on.push(b.freq);
+        }
+    }
+    // 这一遍没扫到的留着：漏扫常有，多记一个频率只多花几十毫秒。
+    SEEN_ON.lock().unwrap().extend(seen);
 }
 
 /// 停掉这块网卡正在扫的那一遍。没在扫时内核回错。
@@ -344,10 +363,30 @@ fn connect_once(ifname: &str, cfg: &WifiCfg, timeout: Duration) -> Result<Link> 
     Ok(link)
 }
 
+/// 只扫 `on` 这几个频率。只认这一遍真听到的：内核还留着三十秒里的旧结果，热点可能已经不在那里了。
+fn find_on(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, on: &[u32], deadline: Instant) -> Result<Option<nl::Bss>> {
+    let began = Instant::now();
+    s.trigger_scan(idx, ssid, on)?;
+    if !s.wait_scan_done(idx, deadline.min(began + Duration::from_secs(3)))? {
+        return Ok(None);
+    }
+    let age = began.elapsed().as_millis() as u32 + 50;
+    choose(s.scan_results(idx)?.into_iter().filter(|b| b.seen_ms_ago.is_some_and(|ms| ms <= age)).collect(), ssid, open)
+}
+
 /// 扫描，找这个名字的热点，取信号最强的。扫不到就再扫，热点可能刚起来。
+/// 先只扫它上次在的频率，零点几秒；全扫一遍要五秒左右（12-28 RG34XXSP），加入的时间大半花在这里。
 pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, deadline: Instant) -> Result<nl::Bss> {
+    let on = SEEN_ON.lock().unwrap().get(ssid).cloned().unwrap_or_default();
+    if !on.is_empty() {
+        match find_on(s, idx, ssid, open, &on, deadline) {
+            Ok(Some(b)) => return Ok(b),
+            Ok(None) => eprintln!("[wifi] {ssid} is not on {on:?} MHz any more, scanning all channels"),
+            Err(e) => eprintln!("[wifi] cannot scan only {on:?} MHz, scanning all channels: {e:#}"),
+        }
+    }
     loop {
-        if let Err(e) = s.trigger_scan(idx, ssid) {
+        if let Err(e) = s.trigger_scan(idx, ssid, &[]) {
             // 网卡正忙（刚起来、上一次扫描没完）：等一下再来。
             eprintln!("[wifi] {e:#}, scanning again soon");
             std::thread::sleep(Duration::from_secs(2));
@@ -357,7 +396,13 @@ pub(crate) fn find_ap(s: &mut nl::Nl80211, idx: u32, ssid: &str, open: bool, dea
             continue;
         }
         let done = s.wait_scan_done(idx, deadline)?;
-        let found = if done { choose(s.scan_results(idx)?, ssid, open)? } else { None };
+        let found = if done {
+            let all = s.scan_results(idx)?;
+            remember(&all);
+            choose(all, ssid, open)?
+        } else {
+            None
+        };
         match found {
             Some(b) => return Ok(b),
             None if Instant::now() + Duration::from_secs(3) < deadline => {
@@ -492,6 +537,7 @@ pub mod nl {
     const ATTR_STA_FLAGS2: u16 = 67;
     const ATTR_WIPHY_FREQ: u16 = 38;
     const ATTR_IE: u16 = 42;
+    const ATTR_SCAN_FREQUENCIES: u16 = 44;
     const ATTR_SCAN_SSIDS: u16 = 45;
     const ATTR_SSID: u16 = 52;
     const ATTR_AUTH_TYPE: u16 = 53;
@@ -755,9 +801,15 @@ pub mod nl {
             Msg::new(self.family, flags, self.seq, cmd)
         }
 
-        pub fn trigger_scan(&mut self, idx: u32, ssid: &str) -> Result<()> {
+        /// `freqs` 是只扫哪几个频率（MHz），空的是全扫。
+        pub fn trigger_scan(&mut self, idx: u32, ssid: &str, freqs: &[u32]) -> Result<()> {
             let mut m = self.cmd(NLM_F_ACK, CMD_TRIGGER_SCAN);
             m.u32(ATTR_IFINDEX, idx).nested(ATTR_SCAN_SSIDS, &[(1, ssid.as_bytes())]);
+            if !freqs.is_empty() {
+                let list: Vec<[u8; 4]> = freqs.iter().map(|f| f.to_ne_bytes()).collect();
+                let items: Vec<(u16, &[u8])> = list.iter().enumerate().map(|(i, f)| (i as u16 + 1, &f[..])).collect();
+                m.nested(ATTR_SCAN_FREQUENCIES, &items);
+            }
             self.request(m).context("cannot start the scan")?;
             Ok(())
         }

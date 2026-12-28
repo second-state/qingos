@@ -262,6 +262,16 @@ pub async fn scan_wifi(_timeout: Duration) -> Result<Vec<Network>> {
     Err(anyhow!("Wi‑Fi scan works only on Linux"))
 }
 
+/// 停掉正在扫的那一遍：等着它的 [`scan_wifi`] 马上回来。没在扫、驱动停不了都不算错，那就等它扫完。
+#[cfg(target_os = "linux")]
+pub async fn stop_scan() {
+    let Some(wl) = wifi::first_wireless() else { return };
+    let _ = tokio::task::spawn_blocking(move || wifi::stop_scan(&wl)).await;
+}
+
+#[cfg(not(target_os = "linux"))]
+pub async fn stop_scan() {}
+
 /// 扫一遍附近的 Wi‑Fi，扫到的热点一个不少，带信息元素原样（ADR 0078）。没有无线网卡就报错。
 /// 同一时刻只扫一次；上一次扫完不到 [`RESCAN`]，不再扫，直接读内核留着的结果：扫描时网卡要离开自己的信道，扫多了自己的网会卡。
 #[cfg(target_os = "linux")]
